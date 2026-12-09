@@ -95,8 +95,8 @@ MUTANTI = [
     ("zi citire: ziua deschiderii ignorata", "inainte == dupa == self._zi0 and isinstance(zb, str) and zb == self._zi0.isoformat()",
      "inainte == dupa and isinstance(zb, str) and zb == inainte.isoformat()"),
     # completarea: scheletele ramase aduse in ecran, cu limite
-    ("completare: dezactivata", "if rez[\"motiv\"] != \"DERULARE_DISCONTINUA\": self._completeaza(inst)", "if False: self._completeaza(inst)"),
-    ("completare: si dupa o derulare discontinua", "if rez[\"motiv\"] != \"DERULARE_DISCONTINUA\": self._completeaza(inst)", "if True: self._completeaza(inst)"),
+    ("completare: dezactivata", "            self._completeaza(inst)\n            self._extinde(inst)\n", "            self._extinde(inst)\n"),
+    ("completare: si dupa o derulare discontinua", "if rez[\"motiv\"] != \"DERULARE_DISCONTINUA\":\n            self._completeaza(inst)\n", "if True:\n            self._completeaza(inst)\n"),
     ("completare: fara captura dupa aducere", "for _a in range(self.ASTEPTARI_INCARCARE):", "for _a in range(0):"),
     ("completare: capturi si dupa incarcare", "if k in chei_incarcate([s]): self.completari[\"incarcate\"] += 1; break", "if k in chei_incarcate([s]): self.completari[\"incarcate\"] += 1"),
     ("completare: aceeasi cheie adusa de mai multe ori", "lipsa = [k for k in lipsa if k not in incercate and RE_ID_MESAJ.match(k)]", "lipsa = [k for k in lipsa if RE_ID_MESAJ.match(k)]"),
@@ -109,6 +109,38 @@ MUTANTI = [
     ("citire: sus de tot fara asteptare", "    ASTEPTARI_SUS = 3\n", "    ASTEPTARI_SUS = 0\n"),
     ("citire: panou nederulabil tratat ca sus", "if mutat is None: return incomplet(\"DERULARE_IMPOSIBILA\")", "if mutat is None: mutat = False"),
     ("citire: scheletele numarate la n", "return len(chei_incarcate(inst)) >= n or", "return len({cheie_rand(r) for s in inst for r in s[\"randuri\"] if cheie_rand(r)}) >= n or"),
+    # runda 3 (09.12.2026): „Afiseaza mai mult” — rezolvarea cheii restranse in planifica
+    ("extindere: prefixul textului neverificat", "if pre != pre_k or not (intreg.startswith(p0) or intreg.startswith(p0.rstrip())) or intreg == partial",
+     "if pre != pre_k or intreg == partial"),
+    ("extindere: cresterea textului neverificata", " or intreg == partial or len(intreg) <= len(partial):", " or intreg == partial:"),
+    ("extindere: ora (data-pre-plain-text) neverificata", "if pre != pre_k or not (intreg", "if not (intreg"),
+    ("extindere: elipsa pastrata in prefix", "p0 = partial[:-len(ELIPSA)] if partial.endswith(ELIPSA) else partial", "p0 = partial"),
+    ("extindere: prefixul fara toleranta la albul taieturii", "intreg.startswith(p0) or intreg.startswith(p0.rstrip())", "intreg.startswith(p0)"),
+    ("extindere: nepotrivitele persistate", "    for k in nepotrivite | prea_lungi: del mesaje[k]\n", "    for k in prea_lungi: del mesaje[k]\n"),
+    ("extindere: doar prima aparitie restransa verificata", "        for partial, pre in apar:\n", "        for partial, pre in apar[:1]:\n"),
+    ("restrans: lipsa pe aparitii, nu pe chei", "+ nr[\"nerezolvate\"] + nr[\"ore_nededuse\"] + nr[\"extinse_esuat\"])", "+ nr[\"nerezolvate\"] + nr[\"ore_nededuse\"] + nr[\"restrans\"])"),
+    ("restrans: neextinsele nu murdaresc citirea", " and nr[\"extinse_esuat\"] == 0)", ")"),
+    # runda 3: pasul de extindere al cititorului
+    ("extindere: pasul dezactivat", "            self._extinde(inst)\n", ""),
+    ("extindere: si dupa o derulare discontinua", "            self._completeaza(inst)\n            self._extinde(inst)\n", "            self._completeaza(inst)\n        self._extinde(inst)\n"),
+    ("extindere: fara aducerea in ecran", "if self.page.evaluate(_JS_ADUCE, arg) is not True: self.extinderi[\"negasite\"] += 1; continue",
+     "if False: self.extinderi[\"negasite\"] += 1; continue"),
+    ("extindere: efectele neverificate", "if self.page.evaluate(_JS_EFECTE) != r[\"efecte\"]: raise", "if False: raise"),
+    ("extindere: fara recitire dupa apasare", "for _a in range(self.ASTEPTARI_EXTINDERE):", "for _a in range(0):"),
+    ("extindere: acelasi mesaj apasat de mai multe ori", "tinte = [k for k in restranse_neextinse(inst) if k not in incercate and RE_ID_MESAJ.match(k)]",
+     "tinte = [k for k in restranse_neextinse(inst) if RE_ID_MESAJ.match(k)]"),
+    ("extindere: fara limita de mesaje", "for _ in range(self.MAX_EXTINDERI):", "for _ in range(10 ** 4):"),
+    ("extindere: butonul cautat o singura data", "for _i in range(self.INCERCARI_BUTON):", "for _i in range(1):"),
+    ("extindere: cautarea repetata si dupa un refuz de forma", "r.get(\"motiv\") == \"FARA_BUTON\"): break", "r.get(\"motiv\") in (\"FARA_BUTON\", \"BUTON\", \"FORMA\", \"ETICHETA\")): break"),
+    ("extindere: aparitia restransa = extinsa", "cheie_rand(r) == k and r.get(\"incarcat\") is True and r.get(\"restrans\") is not True and r.get(\"sistem\") is not True",
+     "cheie_rand(r) == k and r.get(\"incarcat\") is True and r.get(\"sistem\") is not True"),
+    ("extindere (jak r3-r1 P1-1): textul neschimbat = extins (cititor)", "               and len(_text_rand(r)) > prag for r in s[\"randuri\"])", "               for r in s[\"randuri\"])"),
+    ("extindere (jak r3-r1 P1-1): pragul fara „…” (cititor)", "if isinstance(r, dict) and cheie_rand(r) == k and r.get(\"incarcat\") is True and r.get(\"restrans\") is True), default=0)",
+     "if isinstance(r, dict) and cheie_rand(r) == k and r.get(\"incarcat\") is True and r.get(\"restrans\") is True), default=0) - 1"),
+    ("extindere (jak r3-r1 P1-1): textul neschimbat = extins (planifica)", " or intreg == partial or len(intreg) <= len(partial):", " or len(intreg) <= len(p0.rstrip()):"),
+    ("conflict (jak r3-r1 P1-2): prima versiune persistata", "    for k in conflictuale: mesaje.pop(k, None)\n", ""),
+    ("extindere (jak r3-r1 P1-3): textul extins salvat trunchiat", "        if k not in nepotrivite and semne_k[k][\"trunchiat\"]: prea_lungi.add(k)\n", ""),
+    ("extindere: numaratorile nu pornesc de la zero la fiecare citire", "        self.extinderi = self._extinderi_zero()\n        inst = []\n", "        inst = []\n"),
 ]
 
 
@@ -148,17 +180,85 @@ MUTANTI_JS = [
 MUTANTI_ADUCE = [
     ("aduce: titlul neverificat", "if (!t || String(t.textContent || '') !== a.titlu) return false", "if (!t) return false"),
     ("aduce: numarul neverificat", "if (!nr.length || nr.some((x) => x !== a.cifre)) return false", "if (false) return false"),
-    ("aduce: un numar bun ajunge", "nr.some((x) => x !== a.cifre)", "!nr.includes(a.cifre)"),
-    ("aduce: si in afara #main", "document.querySelectorAll('#main [data-id]')", "document.querySelectorAll('[data-id]')"),
+    ("aduce: un numar bun ajunge", "nr.some((x) => x !== a.cifre)) return false", "!nr.includes(a.cifre)) return false"),
+    ("aduce: si in afara #main", "document.querySelectorAll('#main [data-id]')].filter((x) => x.getAttribute('data-id') === a.id)\n  if (e.length !== 1) return false",
+     "document.querySelectorAll('[data-id]')].filter((x) => x.getAttribute('data-id') === a.id)\n  if (e.length !== 1) return false"),
     ("aduce: primul din mai multe", "if (e.length !== 1) return false", "if (!e.length) return false"),
-    ("aduce: potrivire pe prefix", "x.getAttribute('data-id') === a.id", "(x.getAttribute('data-id') || '').startsWith(a.id)"),
+    ("aduce: potrivire pe prefix", "x.getAttribute('data-id') === a.id)\n  if (e.length !== 1) return false", "(x.getAttribute('data-id') || '').startsWith(a.id))\n  if (e.length !== 1) return false"),
+    # runda 3: apasarea „Afiseaza mai mult” (_JS_EXTINDE / _JS_EFECTE), prinsi de sectiunea 4 a probei jsdom
+    ("extinde: titlul neverificat", "if (!t || String(t.textContent || '') !== a.titlu) return { apasat: false, motiv: 'TITLU' }", "if (!t) return { apasat: false, motiv: 'TITLU' }"),
+    ("extinde: numarul neverificat", "if (!nr.length || nr.some((x) => x !== a.cifre)) return { apasat: false, motiv: 'NUMAR' }", "if (false) return { apasat: false, motiv: 'NUMAR' }"),
+    ("extinde: un numar bun ajunge", "nr.some((x) => x !== a.cifre)) return { apasat: false, motiv: 'NUMAR' }", "!nr.includes(a.cifre)) return { apasat: false, motiv: 'NUMAR' }"),
+    ("extinde: si in afara #main", "document.querySelectorAll('#main [data-id]')].filter((x) => x.getAttribute('data-id') === a.id)\n  if (e.length !== 1) return { apasat",
+     "document.querySelectorAll('[data-id]')].filter((x) => x.getAttribute('data-id') === a.id)\n  if (e.length !== 1) return { apasat"),
+    ("extinde: primul din mai multe randuri", "if (e.length !== 1) return { apasat: false, motiv: 'RAND' }", "if (!e.length) return { apasat: false, motiv: 'RAND' }"),
+    ("extinde: potrivire pe prefix", "x.getAttribute('data-id') === a.id)\n  if (e.length !== 1) return { apasat", "(x.getAttribute('data-id') || '').startsWith(a.id))\n  if (e.length !== 1) return { apasat"),
+    ("extinde: butonul cautat in toata pagina", "const b = [...e[0].querySelectorAll('[data-testid=\"caption-read-more-button\"]')]", "const b = [...document.querySelectorAll('[data-testid=\"caption-read-more-button\"]')]"),
+    ("extinde: butonul in afara bulei acceptat", "if (!cont || b.length !== 1 || !cont.contains(b[0]))", "if (b.length !== 1)"),
+    ("extinde: primul din mai multe butoane", "if (!cont || b.length !== 1 || !cont.contains(b[0]))", "if (!cont || !cont.contains(b[0]))"),
+    ("extinde: link / text / camp editabil acceptate", " || x.closest('a, [href], span.selectable-text, [contenteditable]')) return", ") return"),
+    ("extinde: doar linkul verificat", "x.closest('a, [href], span.selectable-text, [contenteditable]')", "x.closest('a')"),
+    ("extinde: role neverificat", "if (x.getAttribute('role') !== 'button' || x.children.length", "if (x.children.length"),
+    ("extinde: copiii butonului ignorati", "|| x.children.length || x.closest(", "|| x.closest("),
+    ("extinde: orice eticheta", "if (!/^(Afi[șş]ează mai mult|Cite[șş]te mai mult|Read more)$/.test(", "if (false && /^(Afi[șş]ează mai mult|Cite[șş]te mai mult|Read more)$/.test("),
+    ("extinde: eticheta pe subsir", "/^(Afi[șş]ează mai mult|Cite[șş]te mai mult|Read more)$/", "/(Afi[șş]ează mai mult|Cite[șş]te mai mult|Read more)/"),
+    ("efecte: dialogurile necitite", "_JS_EFECTE = r\"\"\"() => ({ adresa: location.href, dialoguri: document.querySelectorAll('[role=\"dialog\"]').length,",
+     "_JS_EFECTE = r\"\"\"() => ({ adresa: location.href, dialoguri: 0,"),
+]
+
+
+# runda 3: propunerea listei de urmarire (wa_lista_propunere.py), prinsi de test_wa_lista_propunere.py
+MUTANTI_LISTA = [
+    ("lista: grupurile propuse ca individuale", "            tip = \"grup\"\n", "            tip = \"individuala\"\n"),
+    ("lista: canalele propuse ca individuale", "tip = \"canal\" if srv == \"newsletter\" else \"alt\"", "tip = \"individuala\""),
+    ("lista: contul propriu (numar) propus", "if c[\"numar\"] is not None and c[\"numar\"] == propriu: rez[\"eu\"] += 1; continue", "if False: rez[\"eu\"] += 1; continue"),
+    ("lista: „(Tu)” propus", "if RE_EU.search(fara_marcaje(t)): rez[\"eu\"] += 1; continue", "if False: rez[\"eu\"] += 1; continue"),
+    ("lista: nume dublat in bara acceptat", "if titluri.count(t) > 1: neclar(\"nume_dublat_in_bara\"); continue", "if False: neclar(\"nume_dublat_in_bara\"); continue"),
+    ("lista: nume ambiguu = prima conversatie", "if len(cand) > 1: neclar(\"nume_ambiguu\"); continue", "if False: neclar(\"nume_ambiguu\"); continue"),
+    ("lista: titlul numeric = numarul", "prop.append({\"nume_afisat\": t, \"numar\": c[\"numar\"],",
+     "prop.append({\"nume_afisat\": t, \"numar\": (J.norm_numar(tn) if RE_NUMERIC.fullmatch(tn) else None) or c[\"numar\"],"),
+    ("lista: titlul numeric leaga si contacte cu nume", "c[\"tip\"] == \"individuala\" and not c[\"nume\"] and c[\"numar\"]", "c[\"tip\"] == \"individuala\" and c[\"numar\"]"),
+    ("lista: numarul nevalidat", "m = RE_NUMAR_CONTACT.match(pn) if isinstance(pn, str) else None\n    return J.norm_numar(m.group(1)) if m else None",
+     "m = RE_NUMAR_CONTACT.match(pn) if isinstance(pn, str) else None\n    return m.group(1) if m else (pn.split(\"@\")[0] if isinstance(pn, str) else None)"),
+    ("lista: contul propriu necunoscut acceptat", "if propriu is None: raise Ilizibil(", "if False: raise Ilizibil("),
+    ("lista: bara: filtrul neverificat", "if st.get(\"toate\") is not True: raise Ilizibil(", "if False: raise Ilizibil("),
+    ("lista: bara: cautarea neverificata", "if st.get(\"cautare_goala\") is not True: raise Ilizibil(", "if False: raise Ilizibil("),
+    ("lista: bara: numitorul neverificat", "if len(vazute) != total: raise Ilizibil(", "if False: raise Ilizibil("),
+    ("lista: bara: numitor lipsa acceptat", "if not (isinstance(total, int) and not isinstance(total, bool) and total >= 0): raise Ilizibil(", "if False: raise Ilizibil("),
+    ("lista: bara: fara recitiri la capat", "for _r in range(RECITIRI_CAPAT):", "for _r in range(0):"),
+    ("lista: bara: pozitia initiala nerefacuta", "        r = page.evaluate(_JS_BARA_DERULEAZA, st[\"pozitie\"])\n", "        r = {\"dupa\": st[\"pozitie\"]}\n"),
+    ("lista: bara: lista reordonata ignorata", "if p in vazute and vazute[p] != r.get(\"titlu\"): raise Ilizibil(", "if False: raise Ilizibil("),
+    ("lista: bara: fara limita de pasi", "        else:\n            raise Ilizibil(\"BARA_LIMITA", "        if False:\n            raise Ilizibil(\"BARA_LIMITA"),
+    ("lista: csv: formulele neutralizate scoase", "return (\"'\" + v, True) if v[:1] in (\"=\", \"+\", \"-\", \"@\", \"\\t\", \"\\r\") else (v, False)", "return (v, False)"),
+    ("lista: csv: deja_in_lista = „nu” fara dovada", "w.writerow(rand + [\"\", \";\".join(obs)])", "w.writerow(rand + [\"nu\", \";\".join(obs)])"),
+    ("lista: stocare: baza creata daca lipseste", "r.onupgradeneeded = () => { r.transaction.abort(); rej(new Error('UPGRADE')) } ", ""),
+    ("lista: stocare: citire cu drept de scriere", "'group-metadata'], 'readonly')", "'group-metadata'], 'readwrite')"),
+    # jak r3-r1 P2-4 / P2-5
+    ("lista (jak r3-r1 P2-4): stocare in tranzactii separate", "q = tx.objectStore(s).getAll()", "q = db.transaction(s, 'readonly').objectStore(s).getAll()"),
+    ("lista (jak r3-r1 P2-4): starea barei nereverificata", "        if not (isinstance(st2, dict) and st2.get(\"toate\") is True and st2.get(\"cautare_goala\") is True and st2.get(\"total\") == total):\n",
+     "        if False:\n"),
+    ("lista (jak r3-r1 P2-4): numitorul nereverificat dupa citire", " and st2.get(\"total\") == total):", "):"),
+    ("lista (jak r3-r1 P2-4): bara necitita a doua oara dupa stocare", "    t2 = citeste_bara(page, asteapta)\n", "    t2 = t1\n"),
+    ("lista (jak r3-r1 P2-5): refacerea pozitiei neverificata", "    if not refacut: raise Ilizibil(", "    if False: raise Ilizibil("),
+    ("lista (jak r3-r1 P2-5): refacerea = orice raspuns", "and abs(r[\"dupa\"] - st[\"pozitie\"]) <= 1)", "and True)"),
+]
+
+
+# runda 3: JS-ul barei laterale, prinsi de sectiunea 5 a probei jsdom
+MUTANTI_LISTA_JS = [
+    ("bara js: orice filtru apasat = „Toate”", ".filter((b) => /^(Toate|All)$/.test(String(b.textContent || '').trim()))", ".filter(() => true)"),
+    ("bara js: cautarea ignorata", "cautare_goala: cautare.every((s) => s === '')", "cautare_goala: true"),
+    ("bara js: numitorul = randurile randate", "? Number(g[0].getAttribute('aria-rowcount')) : null", "? ps.querySelectorAll('[role=\"row\"]').length : null"),
+    ("bara js: numitorul fara validare", "g.length === 1 && /^[0-9]{1,5}$/.test(g[0].getAttribute('aria-rowcount') || '')", "g.length"),
+    ("bara js: titlul din previzualizare", "r.querySelector('[data-testid=\"cell-frame-title\"] span[title]')", "r.querySelector('[data-testid=\"last-msg-status\"]')"),
+    ("bara js: pozitia relativa la ecran", "Math.round(r.getBoundingClientRect().top - sus + ps.scrollTop)", "Math.round(r.getBoundingClientRect().top)"),
 ]
 
 
 # Rezultatul unei rulari: "trece" | "picat" (cel putin o ASERTIUNE picata = mutant prins) | "eroare" (doar erori de infrastructura / import / exceptii:
 # NU conteaza ca prins — jak r1: un cod nenul nu dovedeste ca testul relevant a prins abaterea)
-def ruleaza(dosar):
-    r = subprocess.run([sys.executable, "-X", "utf8", "-m", "unittest", "-q", "test_wa_colector"], cwd=dosar, capture_output=True, text=True, encoding="utf-8", timeout=300)
+def ruleaza(dosar, modul="test_wa_colector"):
+    r = subprocess.run([sys.executable, "-X", "utf8", "-m", "unittest", "-q", modul], cwd=dosar, capture_output=True, text=True, encoding="utf-8", timeout=300)
     if r.returncode == 0: return "trece"
     return "picat" if "FAILED (failures=" in r.stderr else "eroare"
 
@@ -211,16 +311,20 @@ def main():
         lucru = os.path.join(rad, "scripts", "wa")                 # aceeasi adancime ca in repo: proba jsdom gaseste extractorul si colectorul in copie
         shutil.copytree(AICI, lucru, ignore=shutil.ignore_patterns("__pycache__"))
         if ruleaza(lucru) != "trece": print("MARTOR PICAT: suita Python nu trece pe sursa nemutata"); return 1
-        print("martor: suita Python trece pe sursa nemutata")
+        if ruleaza(lucru, "test_wa_lista_propunere") != "trece": print("MARTOR PICAT: suita listei nu trece pe sursa nemutata"); return 1
+        print("martor: suitele Python (colector, lista) trec pe sursa nemutata")
         rau = mutanti(os.path.join(AICI, "wa_colector.py"), os.path.join(lucru, "wa_colector.py"), MUTANTI, lambda: ruleaza(lucru), "colector")
+        rau += mutanti(os.path.join(AICI, "wa_lista_propunere.py"), os.path.join(lucru, "wa_lista_propunere.py"), MUTANTI_LISTA,
+                       lambda: ruleaza(lucru, "test_wa_lista_propunere"), "lista")
         if jsdom:
             if ruleaza_js(lucru, jsdom) != "trece": print("MARTOR PICAT: proba jsdom nu trece pe sursa nemutata"); return 1
             print("martor: proba jsdom trece pe sursa nemutata")
             if not autoverificare(lucru, jsdom): print("AUTOVERIFICARE PICATA: o eroare de infrastructura ar fi numarata ca mutant prins"); return 1
             rau += mutanti(os.path.join(AICI, "wa_extrage_rand.js"), os.path.join(lucru, "wa_extrage_rand.js"), MUTANTI_JS, lambda: ruleaza_js(lucru, jsdom), "extractor")
-            rau += mutanti(os.path.join(AICI, "wa_colector.py"), os.path.join(lucru, "wa_colector.py"), MUTANTI_ADUCE, lambda: ruleaza_js(lucru, jsdom), "aducere")
+            rau += mutanti(os.path.join(AICI, "wa_colector.py"), os.path.join(lucru, "wa_colector.py"), MUTANTI_ADUCE, lambda: ruleaza_js(lucru, jsdom), "aducere + extindere")
+            rau += mutanti(os.path.join(AICI, "wa_lista_propunere.py"), os.path.join(lucru, "wa_lista_propunere.py"), MUTANTI_LISTA_JS, lambda: ruleaza_js(lucru, jsdom), "bara js")
         else:
-            print(f"extractor + aducere: {len(MUTANTI_JS) + len(MUTANTI_ADUCE)} mutanti SARITI (fara --jsdom); rezultatul NU acopera extractorul")
+            print(f"extractor + aducere + bara: {len(MUTANTI_JS) + len(MUTANTI_ADUCE) + len(MUTANTI_LISTA_JS)} mutanti SARITI (fara --jsdom); rezultatul NU acopera JS-ul")
             rau += 1
         return 0 if rau == 0 else 1
     finally:

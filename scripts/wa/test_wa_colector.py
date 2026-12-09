@@ -312,6 +312,7 @@ class Imbinare(unittest.TestCase):
     def test_conflict_si_discontinuitate(self):
         p = plan([[rand(1), rand(2)], [rand(1), rand(2, parti=["alt text"])]])
         self.assertEqual(p["numar"]["conflicte"], 1); self.assertFalse(p["curat"])
+        self.assertEqual(ids(p["lot"]), [1])                                                     # jak r3-r1 P1-2: nicio versiune a cheii in conflict nu se persista
         p = plan([[rand(5), rand(6)], [rand(1), rand(2)]])
         self.assertEqual(p["numar"]["discontinuu"], 1); self.assertFalse(p["curat"])
 
@@ -525,14 +526,19 @@ class Trecere(unittest.TestCase):
         self.assertFalse(t["rezultate"][0]["ok"]); self.assertTrue(t["rezultate"][1]["ok"])
 
 
+EFECTE = {"adresa": "https://web.whatsapp.com/", "dialoguri": 0, "meniuri": 0, "popup": 0}
+
+
 class FakePage:
     """Pagina Playwright falsa: evaluate() intoarce capturile pregatite (titlu + numerele din panou + randuri), in ordine; derularea are raspuns separat;
     butoane = cate butoane „Inchide” vizibile intoarce locator().all()."""
-    def __init__(self, capturi, derulare="miscare", butoane=1, panou_ramane=True, dispare=True, aduce=True):
+    def __init__(self, capturi, derulare="miscare", butoane=1, panou_ramane=True, dispare=True, aduce=True, extinde=None, efecte=None):
         """butoane = cate butoane de inchidere vizibile IN containerul panoului; panou_ramane = panoul inca exista la termina(); dispare = dupa click panoul dispare;
-        aduce = raspunsul pasului de completare (randul gasit unic si adus in ecran)."""
+        aduce = raspunsul pasului de completare (randul gasit unic si adus in ecran); extinde = raspunsurile lui _JS_EXTINDE, in ordine (ultimul se repeta);
+        efecte = raspunsurile lui _JS_EFECTE dupa apasare (implicit aceleasi ca inainte)."""
         self.capturi = list(capturi); self.derulari = 0; self.clickuri = []; self.butoane = butoane; self.panou_prezent = False
         self.panou_ramane = panou_ramane; self.dispare = dispare; self.aduce = aduce; self.aduse = []; self.argumente = []; self.asteptari = 0
+        self.extinde = list(extinde or [{"apasat": True, "efecte": dict(EFECTE)}]); self.efecte = list(efecte or [dict(EFECTE)]); self.extinse = []; self.ordine = []
         self.derulare = {"miscare": {"inainte": 5000, "dupa": 4000}, "sus": {"inainte": 0, "dupa": 0}, None: None}[derulare]
         pg = self
         class _Loc:
@@ -553,7 +559,12 @@ class FakePage:
         self._Loc = _Loc
     def evaluate(self, js, arg=None):
         if js == C._JS_DERULARE: self.derulari += 1; return self.derulare
-        if js == C._JS_ADUCE: self.aduse.append(arg["id"]); self.argumente.append(arg); return self.aduce
+        if js == C._JS_ADUCE: self.aduse.append(arg["id"]); self.argumente.append(arg); self.ordine.append("aduce"); return self.aduce
+        if js == C._JS_EXTINDE:
+            self.extinse.append(arg); self.ordine.append("extinde")
+            return self.extinde.pop(0) if len(self.extinde) > 1 else self.extinde[0]
+        if js == C._JS_EFECTE: self.ordine.append("efecte"); return self.efecte.pop(0) if len(self.efecte) > 1 else self.efecte[0]
+        self.ordine.append("captura")
         c = self.capturi.pop(0) if len(self.capturi) > 1 else self.capturi[0]
         # browserul real intoarce si fusul IANA; capturile pregatite fara el = Europe/Bucharest (testele de fus il pun explicit)
         return dict(c, fus=C.FUS_ROMANIA) if isinstance(c, dict) and "fus" not in c else c
@@ -907,7 +918,8 @@ class ConversatiaDeProba(unittest.TestCase):
                                                                           18: "2026-12-07T14:55:00Z", 19: "2026-12-07T16:20:00Z"})
         self.assertEqual((n["ore_deduse"], n["ore_din_separator"], n["ore_nededuse"], n["separatoare_contrazise"]), (11, 11, 0, 0))
         self.assertEqual((n["nerezolvate"], n["schelete_rezolvate"], n["neincarcat"], n["restrans"], n["discontinuu"]), (0, 19, 34, 5, 0))
-        self.assertEqual(C.lipsa_din(n), 5); self.assertFalse(p["curat"])                     # doar mesajul restrans ramane lipsa (pe 5 aparitii)
+        # doar mesajul restrans ramane lipsa: 5 aparitii restranse, O cheie neextinsa (runda 3: lipsa pe chei, extinse_esuat)
+        self.assertEqual((C.lipsa_din(n), n["extinse_esuat"], n["extinse_ok"]), (1, 1, 0)); self.assertFalse(p["curat"])
 
     def test_fiecare_reparatie_singura_ajunge(self):
         # fara separatoare: marginea de sus = ora mesajului restrans
@@ -930,7 +942,7 @@ class ConversatiaDeProba(unittest.TestCase):
     def test_colectarea_pe_forma_reala(self):
         b = FakeBaza(); c = FakeCititor({"instantanee": conversatia_de_proba(), "incomplet": False})
         r = C.colecteaza_conversatia(b, c, LISTA[0], n=40, log=TACUT, acum=ACUM_08)
-        self.assertTrue(r["ok"]); self.assertEqual(r["valide"], 20); self.assertEqual(r["lipsa_semnalata"], 5); self.assertFalse(r["reper_mutat"])
+        self.assertTrue(r["ok"]); self.assertEqual(r["valide"], 20); self.assertEqual(r["lipsa_semnalata"], 1); self.assertFalse(r["reper_mutat"])
         self.assertIn("ore_din_separator 11", b.progres()[0][5][0]); self.assertIn("schelete_rezolvate 19", b.progres()[0][5][0])
 
 
@@ -1007,6 +1019,177 @@ class CititorZiSiCompletare(unittest.TestCase):
         c = cititor_fals([inst([criptare(), rand(1), schelet(2), rand(3)]), inst([criptare(), rand(1), rand(2), rand(3)], numere=NUMERE_B)])
         with self.assertRaises(RuntimeError) as cm: c.mesaje(40)
         self.assertIn("ABORT_CONVERSATIA_SCHIMBATA", str(cm.exception))
+
+
+# ------------------------------------------------------------------------------------------- runda 3 (09.12.2026): „Afiseaza mai mult” apasat de colector
+# Forma sondata pe conversatia de proba (09.12.2026, doar lungimi / booleene): textul restrans se termina cu „…” (U+2026), dupa apasare butonul dispare in
+# < 600 ms, textul creste (762 -> 1235 de caractere), textul restrans fara „…” e prefixul celui intreg, aceeasi data-pre-plain-text; continutul de aici e INVENTAT.
+EL = chr(0x2026)
+PARTIAL = "Raport lung: punctul unu, punctul doi" + EL
+INTREG = "Raport lung: punctul unu, punctul doi, punctul trei\n* final"
+
+
+def restr(k, partial=PARTIAL, **extra):
+    return rand(k, out=True, parti=[partial], restrans=True, **extra)
+
+
+def intreg(k, text=INTREG, **extra):
+    return rand(k, out=True, parti=[text], **extra)
+
+
+class Extindere(unittest.TestCase):
+    def test_cheia_restransa_rezolvata_de_aparitia_intreaga(self):
+        for ordinea in ((restr(2), intreg(2)), (intreg(2), restr(2))):                         # ordinea instantaneelor nu conteaza
+            p = plan([[rand(1), ordinea[0], rand(3)], [rand(1), ordinea[1], rand(3)]])
+            n = p["numar"]
+            self.assertEqual(ids(p["lot"]), [1, 2, 3]); self.assertEqual(p["lot"][1]["text"], INTREG)
+            self.assertEqual((n["restrans"], n["extinse_ok"], n["extinse_esuat"], n["extinse_nepotrivite"], C.lipsa_din(n)), (1, 1, 0, 0, 0))
+            self.assertTrue(p["curat"]); self.assertTrue(p["complet"])
+        # restrans in toate instantaneele: lipsa pe CHEIE (o data), nu pe aparitii; nepersistat
+        p = plan([[rand(1), restr(2), rand(3)], [rand(1), restr(2), rand(3)]])
+        n = p["numar"]
+        self.assertEqual((ids(p["lot"]), n["restrans"], n["extinse_ok"], n["extinse_esuat"], n["extinse_nepotrivite"], C.lipsa_din(n)), ([1, 3], 2, 0, 1, 0, 1))
+        self.assertFalse(p["curat"])
+
+    def test_textul_extins_trebuie_sa_continue_textul_restrans(self):
+        cazuri = [
+            ("textul nu a crescut (acelasi text, fara „…”)", restr(2), intreg(2, "Raport lung: punctul unu, punctul doi")),
+            ("textul intreg mai scurt", restr(2), intreg(2, "Raport lung")),
+            ("alt inceput", restr(2), intreg(2, "Alt raport: punctul unu, punctul doi, punctul trei")),
+            ("alta ora (data-pre-plain-text)", restr(2), intreg(2, pre="[10:59, 06.12.2026] " + EU + ": ")),
+            ("restrans fara „…” si acelasi text", restr(2, partial="abc"), intreg(2, "abc")),
+        ]
+        for nume, a, b in cazuri:
+            p = plan([[rand(1), a, rand(3)], [rand(1), b, rand(3)]])
+            n = p["numar"]
+            self.assertEqual((ids(p["lot"]), n["extinse_ok"], n["extinse_esuat"], n["extinse_nepotrivite"], C.lipsa_din(n)), ([1, 3], 0, 1, 1, 1), nume)
+            self.assertFalse(p["curat"], nume)
+        # o singura aparitie restransa nepotrivita ajunge (a doua se potriveste)
+        p = plan([[rand(1), restr(2), rand(3)], [rand(1), restr(2, partial="Alt text" + EL), rand(3)], [rand(1), intreg(2), rand(3)]])
+        self.assertEqual((ids(p["lot"]), p["numar"]["extinse_nepotrivite"]), ([1, 3], 1))
+        # jak r3-r1 P1-1: butonul disparut, dar textul NESCHIMBAT („Raport…” recitit identic) nu e extindere
+        for acelasi in (PARTIAL, PARTIAL[:-1]):
+            p = plan([[rand(1), restr(2), rand(3)], [rand(1), intreg(2, acelasi), rand(3)]])
+            self.assertEqual((ids(p["lot"]), p["numar"]["extinse_ok"], p["numar"]["extinse_nepotrivite"]), ([1, 3], 0, 1), acelasi)
+            self.assertFalse(p["complet"])
+        # jak r3-r1 P1-2: doua continuari diferite ale aceluiasi text restrans = conflict, nicio versiune salvata, nicio extindere reusita
+        p = plan([[rand(1), restr(2), rand(3)], [rand(1), intreg(2), rand(3)], [rand(1), intreg(2, INTREG + " altceva"), rand(3)]])
+        n = p["numar"]
+        self.assertEqual((ids(p["lot"]), n["conflicte"], n["extinse_ok"], n["extinse_esuat"]), ([1, 3], 1, 0, 1)); self.assertFalse(p["curat"])
+        # jak r3-r1 P1-3: textul extins peste limita contractului (20.000) NU se salveaza trunchiat; reperul ramane
+        lung = PARTIAL[:-1] + "x" * 20010
+        p = plan([[rand(1), restr(2), rand(3)], [rand(1), intreg(2, lung), rand(3)]])
+        n = p["numar"]
+        self.assertEqual((ids(p["lot"]), n["extinse_ok"], n["extinse_esuat"], n["extinse_prea_lungi"], C.lipsa_din(n)), ([1, 3], 0, 1, 1, 1))
+        self.assertFalse(p["curat"])
+        # taietura dupa un spatiu pe care DOM-ul nu il mai arata: prefixul fara albul final
+        p = plan([[rand(1), restr(2, partial="Raport lung " + EL), rand(3)], [rand(1), intreg(2, "Raport lung\ncontinuare"), rand(3)]])
+        self.assertEqual((ids(p["lot"]), p["numar"]["extinse_ok"]), ([1, 2, 3], 1))
+
+    def test_conversatia_de_proba_extinsa_e_completa(self):
+        inst_ = conversatia_de_proba()
+        ultim = inst_[-1]
+        r20 = next(r for r in ultim["randuri"] if r.get("id") == cheie(20))
+        ext = dict(r20, restrans=False, parti=[r20["parti"][0] + " si restul mesajului"])
+        inst_.append(dict(ultim, randuri=[ext if r.get("id") == cheie(20) else r for r in ultim["randuri"]]))
+        p = C.planifica(inst_, None, T, ACUM_08, NUMAR)
+        n = p["numar"]
+        self.assertEqual(ids(p["lot"]), [22] + list(range(1, 21)))                                # 21 de mesaje: si cel restrans, intreg
+        self.assertEqual((n["restrans"], n["extinse_ok"], n["extinse_esuat"], C.lipsa_din(n), n["ore_nededuse"]), (5, 1, 0, 0, 0))
+        self.assertTrue(p["curat"]); self.assertTrue(p["complet"])
+        b = FakeBaza(); c = FakeCititor({"instantanee": inst_, "incomplet": False, "extinderi": {"apasate": 1, "extinse": 1}})
+        r = C.colecteaza_conversatia(b, c, LISTA[0], n=40, log=TACUT, acum=ACUM_08)
+        self.assertTrue(r["ok"]); self.assertTrue(r["complet"]); self.assertTrue(r["reper_mutat"]); self.assertEqual((r["valide"], r["lipsa_semnalata"]), (21, 0))
+        self.assertEqual(r["apasari"], {"apasate": 1, "extinse": 1}); self.assertIn("extinse_ok 1", b.progres()[0][5][0])
+        self.assertNotIn("INCOMPLET", b.progres()[0][5][0])
+
+    # --- cititorul real pe pagina falsa
+    BAZA = [criptare(), rand(1), restr(2), rand(3)]
+    EXTINS = [criptare(), rand(1), intreg(2), rand(3)]
+
+    def test_extinderea_apasa_butonul_mesajului_si_reciteste(self):
+        c = cititor_fals([inst(self.BAZA), inst(self.EXTINS)])
+        r = c.mesaje(40)
+        pg = c.page
+        self.assertEqual(pg.aduse, [cheie(2)]); self.assertEqual(pg.extinse, [{"id": cheie(2), "titlu": T, "cifre": NUMAR}])   # identitatea in ACELASI apel
+        self.assertEqual(pg.ordine[-4:], ["aduce", "extinde", "captura", "efecte"])                     # adus in ecran -> apasat -> recitit -> efectele verificate
+        self.assertEqual(r["extinderi"], {"incercate": 1, "negasite": 0, "refuzate": 0, "apasate": 1, "extinse": 1})
+        p = C.planifica(r["instantanee"], None, T, ACUM, NUMAR)
+        self.assertEqual((ids(p["lot"]), p["numar"]["extinse_ok"]), ([1, 2, 3], 1)); self.assertTrue(p["curat"])
+        r2 = c.mesaje(40)                                                                              # o citire noua: mesajul e deja intreg, nimic apasat
+        self.assertEqual((len(c.page.extinse), r2["extinderi"]), (1, C.CititorCdp._extinderi_zero()))
+
+    def test_butonul_negasit_sau_nesigur_nu_apasa_nimic(self):
+        for raspuns, incercari in (({"apasat": False, "motiv": "FARA_BUTON"}, C.CititorCdp.INCERCARI_BUTON), ({"apasat": False, "motiv": "BUTON"}, 1),
+                                   ({"apasat": False, "motiv": "FORMA"}, 1), ({"apasat": False, "motiv": "ETICHETA"}, 1), (None, 1), ({"apasat": True}, 1)):
+            c = cititor_fals([inst(self.BAZA)], extinde=[raspuns])
+            r = c.mesaje(40)
+            self.assertEqual((len(c.page.extinse), len(r["instantanee"])), (incercari, 1), raspuns)            # nicio captura in plus, nicio verificare de efecte
+            self.assertNotIn("efecte", c.page.ordine, raspuns)
+            self.assertEqual((r["extinderi"]["refuzate"], r["extinderi"]["apasate"]), (1, 0), raspuns)
+            self.assertEqual(C.planifica(r["instantanee"], None, T, ACUM, NUMAR)["numar"]["extinse_esuat"], 1)
+        # butonul apare la a doua cautare (randul randat cu intarziere)
+        c = cititor_fals([inst(self.BAZA), inst(self.EXTINS)], extinde=[{"apasat": False, "motiv": "FARA_BUTON"}, {"apasat": True, "efecte": dict(EFECTE)}])
+        r = c.mesaje(40)
+        self.assertEqual((len(c.page.extinse), r["extinderi"]["extinse"]), (2, 1))
+        # randul nu poate fi adus in ecran: nicio apasare
+        c = cititor_fals([inst(self.BAZA)], aduce=False); r = c.mesaje(40)
+        self.assertEqual((c.page.extinse, r["extinderi"]["negasite"]), ([], 1))
+
+    def test_textul_care_nu_creste_si_limita_de_timp(self):
+        c = cititor_fals([inst(self.BAZA)])                                                          # dupa apasare ramane restrans
+        r = c.mesaje(40)
+        self.assertEqual(len(r["instantanee"]), 1 + C.CititorCdp.ASTEPTARI_EXTINDERE)                    # limita: atatea capturi, apoi renunta
+        self.assertEqual((r["extinderi"]["apasate"], r["extinderi"]["extinse"]), (1, 0)); self.assertEqual(len(c.page.extinse), 1)   # o singura apasare
+        self.assertEqual(C.planifica(r["instantanee"], None, T, ACUM, NUMAR)["numar"]["extinse_esuat"], 1)
+        # randul re-randat ca schelet dupa apasare: nu e „extins”
+        c = cititor_fals([inst(self.BAZA), inst([criptare(), rand(1), schelet(2), rand(3)])]); r = c.mesaje(40)
+        self.assertEqual(r["extinderi"]["extinse"], 0)
+        # jak r3-r1 P1-1: butonul dispare inaintea textului — captura cu textul neschimbat NU e dovada; se mai asteapta pana creste
+        acelasi = [criptare(), rand(1), intreg(2, PARTIAL), rand(3)]
+        c = cititor_fals([inst(self.BAZA), inst(acelasi), inst(self.EXTINS)]); r = c.mesaje(40)
+        self.assertEqual((len(r["instantanee"]), r["extinderi"]["extinse"]), (3, 1))
+        # aparitia „intreaga” cu textul neschimbat + cea extinsa = doua versiuni = conflict: nimic salvat (lipsa semnalata, nu text trunchiat)
+        self.assertEqual(C.planifica(r["instantanee"], None, T, ACUM, NUMAR)["numar"]["extinse_ok"], 0)
+        c = cititor_fals([inst(self.BAZA), inst(acelasi)]); r = c.mesaje(40)                      # textul nu creste niciodata: limita, neextins
+        self.assertEqual((len(r["instantanee"]), r["extinderi"]["extinse"]), (1 + C.CititorCdp.ASTEPTARI_EXTINDERE, 0))
+        # textul a crescut, dar mesajul e TOT restrans (butonul inca acolo): nu e extindere
+        mai_mult = [criptare(), rand(1), restr(2, partial=PARTIAL[:-1] + ", punctul trei" + EL), rand(3)]
+        c = cititor_fals([inst(self.BAZA), inst(mai_mult)]); r = c.mesaje(40)
+        self.assertEqual((len(r["instantanee"]), r["extinderi"]["extinse"]), (1 + C.CititorCdp.ASTEPTARI_EXTINDERE, 0))
+        self.assertEqual(C.planifica(r["instantanee"], None, T, ACUM, NUMAR)["numar"]["extinse_esuat"], 1)
+
+    def test_limita_de_mesaje_si_o_singura_incercare_pe_mesaj(self):
+        c = cititor_fals([inst([criptare()] + [restr(k) for k in range(1, 16)])]); c.MAX_EXTINDERI = 3
+        r = c.mesaje(40)
+        self.assertEqual([a["id"] for a in c.page.extinse], [cheie(1), cheie(2), cheie(3)])
+        self.assertEqual(r["extinderi"]["incercate"], 3)
+        self.assertEqual(C.planifica(r["instantanee"], None, T, ACUM, NUMAR)["numar"]["extinse_esuat"], 15)
+
+    def test_efect_secundar_opreste_citirea(self):
+        for alt in ({**EFECTE, "dialoguri": 1}, {**EFECTE, "meniuri": 1}, {**EFECTE, "popup": 1}, {**EFECTE, "adresa": "https://web.whatsapp.com/#altceva"}, None):
+            c = cititor_fals([inst(self.BAZA), inst(self.EXTINS)], efecte=[alt])
+            with self.assertRaises(RuntimeError, msg=alt) as cm: c.mesaje(40)
+            self.assertIn("ABORT_EXTINDERE_EFECT", str(cm.exception))
+        # in colectare: citirea anulata, nimic scris
+        c = C.CititorCdp("9999", "asistent", tempfile.mkdtemp(prefix="wa_lacat_"))
+        c.page = FakePage([inst(self.BAZA, numere=[], panou=False), inst(self.BAZA), inst(self.BAZA), inst(self.EXTINS)], efecte=[{**EFECTE, "dialoguri": 1}])
+        b = FakeBaza(); r = C.colecteaza_conversatia(b, c, LISTA[0], n=40, log=TACUT, acum=ACUM)
+        self.assertEqual(len(c.page.extinse), 1)                                                         # a ajuns la apasare (deschiderea reala, nu scurtatura)
+        self.assertFalse(r["ok"]); self.assertIn("ABORT_EXTINDERE_EFECT", r["eroare"]); self.assertNotIn("wa.srv_mesaje_scrie", b.functii())
+
+    def test_identitatea_verificata_dupa_apasare_si_fara_extindere_dupa_discontinuitate(self):
+        c = cititor_fals([inst(self.BAZA), inst(self.EXTINS, numere=NUMERE_B)])
+        with self.assertRaises(RuntimeError) as cm: c.mesaje(40)
+        self.assertIn("ABORT_CONVERSATIA_SCHIMBATA", str(cm.exception))
+        c = cititor_fals([inst([rand(50), restr(51), rand(52)]), inst([rand(1), rand(2)])])
+        r = c.mesaje(40)
+        self.assertEqual((r["motiv"], c.page.extinse, c.page.aduse), ("DERULARE_DISCONTINUA", [], []))
+
+    def test_extractorul_si_apasarea_fara_invizibile(self):
+        for t in (C._JS_EXTINDE, C._JS_EFECTE):
+            self.assertFalse(any(0x200B <= ord(ch) <= 0x200F or 0x202A <= ord(ch) <= 0x202E or 0x2060 <= ord(ch) <= 0x206F or ch == chr(0xFEFF) for ch in t))
+        self.assertIn("x.click()", C._JS_EXTINDE); self.assertEqual(C._JS_EXTINDE.count(".click()"), 1)          # un singur click, pe butonul verificat
 
 
 class Lacat(unittest.TestCase):
