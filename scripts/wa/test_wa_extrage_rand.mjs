@@ -213,6 +213,90 @@ ok(pg.aduce(arg(2)) === false && pg.derulate.length === 0, 'alt număr în „De
 pg = pagina({ panouNr: NRP.replace('</span></span>', '</span><span>+40 710 000 002</span></span>') })
 ok(pg.aduce(arg(2)) === false && pg.derulate.length === 0, 'două numere diferite în panou: nimic derulat')
 
+console.log('4. extinderea unui mesaj restrâns (_JS_EXTINDE din wa_colector.py): doar butonul LUI, cu identitatea verificată în același apel')
+const sursaPy = (nume) => { const i = pySrc.indexOf(nume + ' = r"""'); return i >= 0 ? pySrc.slice(i + nume.length + 7, pySrc.indexOf('"""', i + nume.length + 7)) : null }
+const extSrc = sursaPy('_JS_EXTINDE'), efSrc = sursaPy('_JS_EFECTE')
+ok(extSrc !== null && extSrc.trim().startsWith('(a) =>') && efSrc !== null && efSrc.trim().startsWith('() =>'), '_JS_EXTINDE și _JS_EFECTE găsite în wa_colector.py')
+// forma reală (sonda 09.12.2026): DIV role=button data-testid=caption-read-more-button, fără copii, eticheta „Afişează mai mult” (ş cu sedilă), frate cu textul
+// trunchiat (terminat cu „…”) în DIV.copyable-text[data-pre-plain-text], în msg-container, în elementul cu data-id
+const BUT = 'Afi' + ch(0x15F) + 'ează mai mult'
+const buton = (eticheta = BUT, extra = '') => `<div role="button" tabindex="0" data-testid="caption-read-more-button"${extra}>${eticheta}</div>`
+const rRestr = (k, { b = buton(), afara = '', cont = true } = {}) => `<div role="row"><div data-id="${id(k)}" data-testid="conv-msg-${id(k)}">` +
+  (cont ? `<div><div data-testid="msg-container"><div class="copyable-text" data-pre-plain-text="[10:07, 06.12.2026] Asistent: "><div>${sel('<span>Început' + ch(0x2026) + '</span>')}${b}</div></div></div></div>` : `<div>${b}</div>`) +
+  `${afara}</div></div>`
+const paginaExt = ({ titlu = T, panouNr = NRP, randuri = rRestr(7) + r0a(8), afara = '' } = {}) => {
+  const w = new JSDOM(`<!doctype html><div id="main"><header><span data-testid="conversation-info-header-chat-title">${titlu}</span></header><div data-testid="conversation-panel-messages">${randuri}</div></div>${afara}${panouNr}`,
+    { runScripts: 'outside-only', url: 'https://web.whatsapp.com/' }).window
+  const apasate = []
+  w.document.addEventListener('click', (e) => apasate.push(e.target), true)
+  return { extinde: w.eval('(' + extSrc + ')'), efecte: w.eval('(' + efSrc + ')'), apasate, w }
+}
+const argE = (k = 7) => ({ id: id(k), titlu: T, cifre: '40710000001' })
+let pe = paginaExt()
+let re = pe.extinde(argE())
+ok(re.apasat === true && pe.apasate.length === 1 && pe.apasate[0].getAttribute('data-testid') === 'caption-read-more-button' && pe.apasate[0].closest('[data-id]').getAttribute('data-id') === id(7),
+  'forma reală: exact butonul mesajului cerut, o singură apăsare')
+ok(re.apasat === true && JSON.stringify(re.efecte) === JSON.stringify(pe.efecte()) && re.efecte.adresa === 'https://web.whatsapp.com/' && re.efecte.dialoguri === 0 && re.efecte.meniuri === 0,
+  'efectele de dinainte (adresa, dialoguri, meniuri) = cele citite de _JS_EFECTE')
+const cap = extractor(pe.w.document).randuri
+ok(cap[0].restrans === true && JSON.stringify(cap[0].parti) === JSON.stringify(['Început' + ch(0x2026)]) && cap[0].pre === '[10:07, 06.12.2026] Asistent: ', 'extractorul pe forma reală: restrâns, eticheta butonului NU intră în text, data-pre-plain-text exterior')
+pe = paginaExt({ randuri: rRestr(7) + rRestr(8) }); re = pe.extinde(argE(8))
+ok(re.apasat === true && pe.apasate.length === 1 && pe.apasate[0].closest('[data-id]').getAttribute('data-id') === id(8), 'două mesaje restrânse: se apasă doar butonul celui cerut')
+for (const [et, okEt] of [['Citește mai mult', true], ['Cite' + ch(0x15F) + 'te mai mult', true], ['Read more', true], ['Afișează mai mult', true], ['Șterge mesajul', false], ['Afişează mai mult acum', false], ['', false]]) {
+  pe = paginaExt({ randuri: rRestr(7, { b: buton(et) }) }); re = pe.extinde(argE())
+  ok(re.apasat === okEt && pe.apasate.length === (okEt ? 1 : 0) && (okEt || re.motiv === 'ETICHETA'), `eticheta „${et}”: ${okEt ? 'apăsat' : 'refuz ETICHETA, nimic apăsat'}`)
+}
+const refuz = (nume, motiv, opt, a = argE()) => {
+  const p = paginaExt(opt); const r = p.extinde(a)
+  ok(r.apasat === false && r.motiv === motiv && p.apasate.length === 0, `${nume}: refuz ${motiv}, nimic apăsat` + (r.apasat ? ' (APĂSAT)' : ` (${r.motiv})`))
+}
+refuz('butonul lipsește', 'FARA_BUTON', { randuri: rRestr(7, { b: '' }) })
+refuz('două butoane în mesaj', 'BUTON', { randuri: rRestr(7, { b: buton() + buton() }) })
+refuz('butonul în afara bulei (în rând, nu în msg-container)', 'BUTON', { randuri: rRestr(7, { b: '', afara: buton() }) })
+refuz('mesaj fără msg-container', 'BUTON', { randuri: rRestr(7, { cont: false }) })
+refuz('butonul într-un link', 'FORMA', { randuri: rRestr(7, { b: '<a href="https://exemplu.invalid/">' + buton() + '</a>' }) })
+refuz('butonul în textul mesajului (span.selectable-text)', 'FORMA', { randuri: rRestr(7, { b: sel(buton()) }) })
+refuz('butonul într-un câmp editabil', 'FORMA', { randuri: rRestr(7, { b: '<div contenteditable="true">' + buton() + '</div>' }) })
+refuz('butonul cu copii', 'FORMA', { randuri: rRestr(7, { b: `<div role="button" data-testid="caption-read-more-button"><span>${BUT}</span></div>` }) })
+refuz('butonul fără role=button', 'FORMA', { randuri: rRestr(7, { b: `<div data-testid="caption-read-more-button">${BUT}</div>` }) })
+refuz('alt titlu în antet', 'TITLU', { titlu: 'Alt Contact' })
+refuz('„Detalii contact” închis', 'PANOU', { panouNr: '' })
+refuz('alt număr în „Detalii contact”', 'NUMAR', { panouNr: NRP.replace('001', '002') })
+refuz('două numere în panou', 'NUMAR', { panouNr: NRP.replace('</span></span>', '</span><span>+40 710 000 002</span></span>') })
+refuz('același id de două ori în #main', 'RAND', { randuri: rRestr(7) + rRestr(7) })
+refuz('id-ul doar în afara #main', 'RAND', { randuri: r0a(8), afara: `<div id="lateral">${rRestr(7)}</div>` })
+refuz('prefixul unui id (singurul rând care îl conține)', 'RAND', { randuri: rRestr(7) }, { ...argE(), id: id(7).slice(0, -1) })
+pe = paginaExt(); pe.w.document.body.insertAdjacentHTML('beforeend', '<div role="dialog"></div><div role="menu"></div>')
+ok(pe.efecte().dialoguri === 1 && pe.efecte().meniuri === 1, '_JS_EFECTE vede un dialog / meniu deschis (cititorul compară înainte / după)')
+
+console.log('5. bara laterală (wa_lista_propunere.py): starea listei și titlurile, doar citire')
+const lpSrc = readFileSync(join(ROOT, 'scripts/wa/wa_lista_propunere.py'), 'utf8')
+const sursaLp = (nume) => { const i = lpSrc.indexOf(nume + ' = r"""'); return i >= 0 ? lpSrc.slice(i + nume.length + 7, lpSrc.indexOf('"""', i + nume.length + 7)) : null }
+const stareSrc = sursaLp('_JS_BARA_STARE'), citSrc = sursaLp('_JS_BARA_CITESTE')
+ok(stareSrc !== null && citSrc !== null, '_JS_BARA_STARE și _JS_BARA_CITESTE găsite în wa_lista_propunere.py')
+// forma reală (sonda 09.12.2026): filtrele = butoane aria-pressed în #side; #pane-side > [role=grid aria-rowcount] > [role=row] (76 px, virtualizate) cu
+// [data-testid=cell-frame-title] span[title] = numele și [data-testid=last-msg-status][title] = previzualizarea (nu e nume)
+const chip = (t, apasat) => `<button aria-pressed="${apasat}">${t}</button>`
+const rBara = (nume, poz) => `<div role="row" data-testid="list-item-0" data-top="${poz}"><div data-testid="cell-frame-container"><div data-testid="cell-frame-title"><span dir="auto" title="${nume}">${nume}</span></div>` +
+  `<div data-testid="cell-frame-secondary"><span data-testid="last-msg-status" title="Previzualizare: text">Previzualizare: text</span></div></div></div>`
+const bara = ({ chips = chip('Toate', true) + chip('Necitite 6', false) + chip('Grupuri 5', false), cautare = '', randuri = rBara('Contact A', 1000) + rBara('Grup B', 1076) + '<div role="row" data-top="1152"></div>', rc = '28', grile = 1, scroll = 994 } = {}) => {
+  const w = new JSDOM(`<!doctype html><div id="side"><input type="text" value="${cautare}">${chips}<div id="pane-side">` +
+    Array.from({ length: grile }, () => `<div role="grid" aria-rowcount="${rc}">${randuri}</div>`).join('') + '</div></div>', { runScripts: 'outside-only' }).window
+  const ps = w.document.querySelector('#pane-side')
+  Object.defineProperty(ps, 'scrollTop', { value: scroll, writable: true })
+  ps.getBoundingClientRect = () => ({ top: 100, bottom: 994, left: 0, right: 400, width: 400, height: 894 })
+  w.Element.prototype.getBoundingClientRect = function () { const t = Number(this.getAttribute('data-top') || 0); return { top: 100 + t - scroll, bottom: 176 + t - scroll, left: 0, right: 400, width: 400, height: 76 } }
+  return { stare: w.eval('(' + stareSrc + ')'), citeste: w.eval('(' + citSrc + ')') }
+}
+let bs = bara()
+ok(JSON.stringify(bs.stare()) === JSON.stringify({ pozitie: 994, toate: true, cautare_goala: true, total: 28 }), 'starea: poziția, filtrul „Toate” apăsat, căutarea goală, numitorul aria-rowcount' + ` (${JSON.stringify(bs.stare())})`)
+ok(JSON.stringify(bs.citeste()) === JSON.stringify([{ titlu: 'Contact A', pozitie: 1000 }, { titlu: 'Grup B', pozitie: 1076 }, { titlu: null, pozitie: 1152 }]),
+  'titlurile din cell-frame-title (nu previzualizarea), poziția absolută în listă, rândul fără titlu = null' + ` (${JSON.stringify(bs.citeste())})`)
+ok(bara({ chips: chip('Toate', false) + chip('Necitite 6', true) }).stare().toate === false, 'alt filtru activ: toate = false')
+ok(bara({ chips: chip('Necitite 6', false) }).stare().toate === false, 'fără butonul „Toate”: toate = false')
+ok(bara({ cautare: 'Ion' }).stare().cautare_goala === false, 'căutare activă: cautare_goala = false')
+ok(bara({ rc: '' }).stare().total === null && bara({ rc: '2x' }).stare().total === null && bara({ grile: 2 }).stare().total === null, 'numitor lipsă / invalid / două grile: total null (unealta refuză)')
+
 } catch (e) {
   // DOAR accesul la date lipsă (TypeError: rând / mesaj / rezultat așteptat inexistent) e verificare picată; orice altă excepție = INFRA
   if (!(e instanceof TypeError)) infra('excepție neașteptată în probă: ' + ((e && e.name) || 'Error'))

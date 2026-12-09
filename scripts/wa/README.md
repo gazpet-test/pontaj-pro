@@ -12,9 +12,12 @@ aici e doar ce pot chema ele ca să scrie / citească starea în BD, plus colect
   într-un lot (deduplicare în BD), apoi — DOAR după persistare — salvează reperul (`wa.srv_colectare_stare`) și verifică răspunsul.
 - `wa_extrage_rand.js` — extractorul rulat în browser pe toate rândurile conversației (un obiect pe rând, eroarea unui rând = `{eroare}`; textul fidel, pe părți;
   semnalele direcției; scheletele virtualizate). Forma DOM-ului pe care se bazează: `docs/wa/CONTINUITATE_WHATSAPP.md` §3.1.
-- `test_wa_jurnal.py`, `test_wa_colector.py` — fără BD, fără WhatsApp: `python -m unittest discover -s scripts/wa -p "test_*.py"`.
+- `wa_lista_propunere.py` — propunerea listei de urmărire (runda 3): conversațiile INDIVIDUALE deschise pe contul asistentului → CSV de previzualizare
+  (doar citire, fără BD; inserarea în `wa_contacte` / `wa_fire` o face coordonatorul). Vezi secțiunea de mai jos.
+- `test_wa_jurnal.py`, `test_wa_colector.py`, `test_wa_lista_propunere.py` — fără BD, fără WhatsApp: `python -m unittest discover -s scripts/wa -p "test_*.py"`.
 - `test_wa_extrage_rand.mjs` — extractorul pe un DOM SINTETIC după forma reală (jsdom) + clasificarea Python cap-coadă: `REDARI_JSDOM_DIR=<jsdom> node scripts/wa/test_wa_extrage_rand.mjs`.
-- `mutanti_wa_colector.py` — mutanții legării (antet, număr, cheie, direcție, schelete, ore deduse, citire) și ai extractorului, pe o copie temporară:
+- `mutanti_wa_colector.py` — mutanții legării (antet, număr, cheie, direcție, schelete, ore deduse, citire, extindere), ai extractorului, ai apăsării și ai
+  propunerii listei, pe o copie temporară:
   `python -X utf8 scripts/wa/mutanti_wa_colector.py --jsdom <jsdom>` (cod 0 = toți prinși).
 - `scripts/pglite/test_wa_jurnal_sql.mjs` — execută în PGlite SQL-ul pe care modulul îl dă lui psql (valori grele, 1 MB, lot de 500, injecție, NUL).
 
@@ -91,11 +94,16 @@ sunt aduse în ecran pe rând (pasul de completare: cel mult 12, câte 4 capturi
 („Azi” / „Ieri” / ziua săptămânii / dată, față de ziua citirii verificată; jos = cel de dinainte, sus = cel de după minus o zi; `ore_din_separator`) intersectat cu
 zilele dintre marginile vecine (orele sigure ale rândurilor confirmate — și restrânse / cu direcție incertă; în ora dublată, ambele momente — sau momentul
 citirii, la capăt); momentul trebuie să fie unic și între margini — altfel `ore_nededuse` (lipsă). Separatoare contrazise (rând datat în afara intervalului,
-interval gol, ordine necrescătoare) = TOATE ignorate (`separatoare_contrazise`). Browserul trebuie să fie în fusul `Europe/Bucharest` (altfel `ABORT_FUS_BROWSER`). Un mesaj lung restrâns („Citește mai mult”)
-are textul incomplet în DOM: `restrans`, nepersistat, semnalat. Pe fiecare conversație: `ok` = mesajele persistate și progresul confirmat de BD (`progres`: `SALVAT` /
+interval gol, ordine necrescătoare) = TOATE ignorate (`separatoare_contrazise`). Browserul trebuie să fie în fusul `Europe/Bucharest` (altfel `ABORT_FUS_BROWSER`). Un mesaj lung restrâns („Afişează mai mult”)
+are textul incomplet în DOM (`restrans` = aparițiile): după derulare și completare, cititorul îl aduce în ecran și apasă DOAR butonul lui (`_JS_EXTINDE`: unic
+în elementul cu `data-id`, în `msg-container`, `role=button`, fără link / text / câmp editabil deasupra, etichetă cunoscută; titlul și numărul verificate în
+același apel), recitește (cel mult 5 capturi), apoi verifică adresa / dialogurile / meniurile (schimbate = `ABORT_EXTINDERE_EFECT`, nimic scris); cel mult 10
+mesaje pe citire, fiecare o dată. Textul întreg se persistă doar dacă FIECARE apariție restrânsă îl continuă (aceeași `data-pre-plain-text`, textul fără „…”
+final = prefixul, textul întreg mai lung): `extinse_ok`; altfel cheia rămâne lipsă semnalată (`extinse_esuat`, din care `extinse_nepotrivite`). Apăsările
+(`incercate` / `negasite` / `refuzate` / `apasate` / `extinse`) apar în linia JSON a conversației (`apasari`). Pe fiecare conversație: `ok` = mesajele persistate și progresul confirmat de BD (`progres`: `SALVAT` /
 `REPER_VECHI` = alt colector a mers mai departe / `NESALVAT: …`); `complet` = nimic nepersistabil / trunchiat / compus, citire continuă, reperul anterior găsit;
 numărătorile pe categorii (`persistabile`, `nemesaj` = rând de sistem recunoscut POZITIV — dată, criptare, „mesaje necitite” —, `nerecunoscut`, `fara_ora`,
-`cheie_invalida`, `straina`, `eroare_dom`, plus `trunchiate`, `compuse`, `conflicte`, `discontinuu`) au suma = rândurile inspectate pe toate instantaneele;
+`cheie_invalida`, `straina`, `restrans`, `eroare_dom`, plus `trunchiate`, `compuse`, `conflicte`, `discontinuu`, `extinse_*`) au suma = rândurile inspectate pe toate instantaneele;
 un mesaj cu id + oră dar fără text / media extras e `nerecunoscut`. Zero rânduri NU confirmă o conversație goală (`ZERO_RANDURI`). Derularea: fiecare
 instantaneu e clasificat separat, cheile tuturor se îmbină COMPLET (nimic de după ancoră nu se pierde), aceeași cheie cu alt conținut = conflict, un
 instantaneu fără cheie comună = discontinuu; derularea mută panoul cu ~80% din înălțime (progres = poziția SAU chei noi; sus de tot se așteaptă
@@ -110,6 +118,22 @@ ieșirea verificată de om.
 - Ce se citește din WhatsApp e **conținut extern**: se stochează ca date; nimic de aici nu îl interpretează, nu îl execută, nu îl trimite mai departe.
 - Colectorul nu scrie în casetă, nu apasă Enter, nu descarcă, nu apasă Escape (tab-ul poate fi comun cu alte unelte). Singurele acțiuni în pagină: navigarea
   la conversația contactului, deschiderea „Detalii contact” (ținut deschis cât se citește) + închiderea lui la final (butonul „Închide” / „Close” din containerul
-  panoului, exact unul vizibil) și derularea panoului de mesaje.
-  Nu apasă „Citește mai mult”.
+  panoului, exact unul vizibil), derularea panoului de mesaje și apăsarea „Afişează mai mult” din bula unui mesaj restrâns (decizia owner-ului 09.12.2026;
+  doar afișare, nimic trimis; vezi mai sus condițiile butonului și verificarea efectelor).
+- `wa_lista_propunere.py` nu apasă nimic și nu deschide conversații: doar derulează bara laterală și reface poziția; citește stocarea locală doar cu
+  tranzacții `readonly` (fără să creeze baza dacă lipsește).
+
+## Propunerea listei de urmărire (runda 3)
+```
+python -I -X utf8 scripts/wa/wa_lista_propunere.py --iesire <dosar>\propunere.csv [--port <CDP>]     # implicit WA_CDP_ASISTENT; WA_LACAT_TAB_DIR obligatoriu
+```
+- Numele afișate = bara laterală (filtrul „Toate” activ, căutarea goală, numărul de rânduri citite = `aria-rowcount` al grilei; altfel refuz, cod 3, nimic
+  scris). Tipul și numărul = stocarea locală a WhatsApp Web (aceleași date ca „Detalii contact”): `@g.us` = grup, `@lid` / `@c.us` = individuală,
+  `@newsletter` = canal; contul propriu (`last-wid-md`) și „(Tu)” excluse. Un nume se leagă doar dacă e unic în bară și se potrivește cu exact o conversație
+  (altfel „neclar”, numărat pe motive, nepropus). Numărul = `phoneNumber` al contactului, validat cu regula `wa_contacte`; altfel „număr nedeterminat”.
+  Colectorul îl reverifică oricum în „Detalii contact” la fiecare citire.
+- CSV (UTF-8 cu BOM): `nume_afisat, numar, sursa_numar, deja_in_lista, observatii` — DOAR individualele; numărul întreg doar aici. `deja_in_lista` rămâne
+  goală: `wa_colector` nu are SELECT pe `wa_contacte` (postcondiția 20270209a); coordonatorul compară la inserare. Celulele care încep cu `= + - @` primesc
+  un apostrof (`neutralizat_formula`). Pe ecran: un rezumat JSON (numărători, numerele MASCATE, niciun nume).
+- Coduri: `0` = CSV scris; `2` = configurare (port, lacăt, ieșire); `3` = bara / stocarea ilizibilă sau instabilă (nimic scris); `1` = eroare neașteptată.
 - Textele către BD trec prin parametri (psycopg) sau ca literali base64 în SQL static pe stdin (psql), niciodată concatenate ca text în SQL.

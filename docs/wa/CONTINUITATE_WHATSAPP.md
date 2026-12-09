@@ -100,7 +100,7 @@ DOAR pe ea, iar orice altă formă iese pe o categorie de refuz (nu ca mesaj gre
 | Direcția | NU mai există `message-in` / `message-out`; trimise: bife în `msg-meta` (`aria-label` „Citit” / „Livrat” …), „Tu:” la primul din grup, `tail-out`, bula la dreapta; primite: `msg-meta` fără stare, „<titlu>:”, `tail-in`, bula la stânga. Părintele flex al `msg-container` are `align-items: flex-end` (trimise) / `flex-start` (primite); cu fereastra îngustă (945 px, „Detalii contact” deschis) bulele documentelor stau la +12 / -22 px de centru (sub pragul de 40) | minim 2 semnale concordante, niciunul contrar; așezarea (alinierea calculată + poziția) = UN semnal, contrazis = pe ambele părți |
 | Ora | `data-pre-plain-text` „[HH:MM, ZZ.LL.AAAA] Expeditor: ” pe `.copyable-text` EXTERIOR; documentele / media fără text NU îl au (doar „HH:MM” în `msg-meta`) | zilele candidate = intersecția dintre intervalul din separatoare și zilele dintre marginile vecine (orele sigure ale rândurilor confirmate, inclusiv restrânse / cu direcție incertă; în ora dublată marginea = ambele momente posibile); momentul trebuie să fie unic și între margini |
 | Text pe mai multe rânduri | `span.selectable-text` > `<span>linie</span><span>\n</span><span><ul><li><span … data-pre-plain-text="* ">…</span></li>\n…</ul></span>` | o singură parte, „* ” pus în text, liniile întregi |
-| Text restrâns | `[data-testid="caption-read-more-button"]` („Citește mai mult”): textul din DOM e incomplet | `restrans`: nepersistat, semnalat ca lipsă |
+| Text restrâns | `DIV[role=button][data-testid="caption-read-more-button"]` („Afi**ş**ează mai mult”, ş cu sedilă, fără copii), frate cu textul trunchiat (terminat cu „…”) în `.copyable-text[data-pre-plain-text]`, în `msg-container` (sondă 09.12.2026). Apăsat: butonul dispare în < 600 ms, textul crește (762 → 1235 de caractere), textul vechi fără „…” e prefixul celui nou, adresa / dialogurile / meniurile neschimbate, extinderea rămâne după derulare | cititorul apasă DOAR acest buton (unic în elementul cu `data-id`, în `msg-container`, fără link / text / câmp editabil deasupra, etichetă cunoscută), în același apel JS cu verificarea titlului și a numărului, apoi recitește (cu limită) și verifică efectele; textul întreg se persistă doar dacă continuă textul restrâns (prefix, aceeași oră, mai lung): `extinse_ok`; altfel `extinse_esuat` (lipsă semnalată pe cheie) |
 | Media | `document-thumb` (+ `title` „Descarcă / Vezi „nume””), `image-thumb`, `video-content` | tipul mesajului |
 | Separatoare de zi | „duminică” / „Ieri” / „Azi” = DIV fără `role` / `data-testid`, frate cu rândul împachetat, înaintea primului rând PREZENT al zilei; randate și lângă schelete (sondă 08.12, 23:20) | extractorul dă fiecărui rând marcajele de dinaintea lui (în ordinea documentului); colectorul rezolvă eticheta față de ziua citirii (browserul în fusul `Europe/Bucharest`, altfel citirea se oprește; data lui = ziua României la deschidere, înainte și după captură): „Azi” / „Ieri” / ziua săptămânii doar pentru 2–6 zile în urmă / „ZZ.LL.AAAA” / „Z lună AAAA”; orice alt marcaj (și „N mesaje necitite”, forma „/”, fără an, din viitor) nu dă nicio margine. Ziua unui rând = INTERVAL, doar din poziția separatoarelor prezente: jos = separatorul de dinainte, sus = separatorul de după minus o zi (un separator lipsă doar lărgește intervalul); intersecția pe instantanee; separatoare necrescătoare, interval gol sau un rând cu oră sigură în afara intervalului lui = TOATE separatoarele ignorate |
 
@@ -117,6 +117,23 @@ oricărui rând confirmat (și restrâns / cu direcție incertă) e margine; ziu
 persistate, 0 ore nededuse; rămâne semnalat doar mesajul restrâns. Proba fără BD a cititorului pe DOM-ul real (08.12, 23:50, fereastra de 945 px) a
 arătat încă o problemă: documentele trimise ieșeau `directie_incerta` (bula la +12 px de centru, deci doar bifele ca semnal) → semnalul de așezare ia și
 alinierea calculată a containerului. După reparații, aceeași probă: 20 de mesaje cu zi și oră, 0 nededuse, 0 direcții incerte, 0 schelete rămase.
+
+Runda 3 (decizia owner-ului 09.12.2026, W1 = A): colectorul apasă singur „Afişează mai mult” și salvează textul ÎNTREG (vezi rândul „Text restrâns”).
+Proba reală a coordonatorului (08.12 22:22) avea `restrans 5` = un singur mesaj pe 5 instantanee; de acum lipsa se numără pe CHEI (`extinse_esuat`), nu pe apariții.
+Proba fără BD pe DOM-ul real (09.12, contul asistent, contactul de probă 1): fără extindere 2 mesaje restrânse (9 apariții), 20 persistabile, incomplet; cu
+extindere 2 apăsări, 2 extinse (`extinse_ok 2`, `extinse_esuat 0`), 22 de mesaje, lipsă 0, citire completă.
+
+### 3.2 Propunerea listei de urmărire (W2, 09.12.2026)
+
+Decizia owner-ului: persoanele cu care contul asistentului are deja conversații INDIVIDUALE intră în lista de urmărire (grupurile nu acum). Unealta
+`scripts/wa/wa_lista_propunere.py` scrie doar un CSV de previzualizare; inserarea în `wa_contacte` / `wa_fire` o face coordonatorul. Sondă (doar citire):
+rândurile din bara laterală (`#pane-side [role=row]`, virtualizate, ~24 randate din 28, numitorul în `aria-rowcount` al grilei) NU au niciun semn sigur de tip
+(un grup cunoscut apărea fără avatar de grup și fără „Expeditor:” în previzualizare), iar „Detalii contact” cere deschiderea conversației (care marchează
+mesajele citite). Sursa tipului și a numărului = stocarea locală a WhatsApp Web (IndexedDB `model-storage`, doar citire: `chat` cu id `@g.us` / `@lid` /
+`@newsletter`, `contact` cu numele salvat și `phoneNumber` „<cifre>@c.us”, `group-metadata`, contul propriu din `last-wid-md`), legată de numele afișat în
+bară doar dacă numele e unic în bară și se potrivește cu exact o conversație; altfel „neclar” (numărat, nepropus). Rolul `wa_colector` nu are SELECT pe
+`wa_contacte` (postcondiția 20270209a), deci `deja_in_lista` rămâne goală. Proba pe contul asistentului (09.12): 28 de rânduri = numitorul; 15 individuale
+cu număr, 11 grupuri, 1 cont propriu, 1 neclar.
 
 ## 4. Ce rămâne la om
 
@@ -136,11 +153,14 @@ alinierea calculată a containerului. După reparații, aceeași probă: 20 de m
 - Concurența (cluster dispensabil): `supabase/tests/20270209a_wa_continuitate_concurenta.sh` — `postgres` NOSUPERUSER în toate scenariile.
 - Pe clonă (coordonatorul): `supabase/tests/20270209a_wa_continuitate_preview.sql` (doar citire, înainte), runnerul cu `--plafon-tranzactie-ms 5000
   --amprenta-globala … --diferente-globale`, apoi `supabase/tests/20270209a_wa_continuitate_dryrun.sql` (ROLLBACK).
-- Python: `python -m unittest discover -s scripts/wa -p "test_*.py"` (fără WhatsApp real, fără BD: client fals + funcții pure).
+- Python: `python -m unittest discover -s scripts/wa -p "test_*.py"` (fără WhatsApp real, fără BD: client fals + funcții pure; și `test_wa_lista_propunere.py`).
 - Extractorul (jsdom, fixture-uri sintetice după forma reală): `REDARI_JSDOM_DIR=<jsdom> node scripts/wa/test_wa_extrage_rand.mjs`; mutanții legării și ai
   extractorului: `python -X utf8 scripts/wa/mutanti_wa_colector.py --jsdom <jsdom>`.
 
 ## Istoric
+- 09.12.2026 (runda 3) — „Afişează mai mult” apăsat de colector (doar butonul mesajului, identitatea verificată în același apel, recitire cu limită, efectele
+  verificate; textul întreg doar dacă continuă textul restrâns), lipsa mesajelor restrânse numărată pe chei (`extinse_ok` / `extinse_esuat` /
+  `extinse_nepotrivite`); unealta de propunere a listei de urmărire (`wa_lista_propunere.py`, doar citire, CSV de previzualizare). Fără schimbări de BD.
 - 08.12.2026 (runda 2) — ziua mesajelor fără dată din separatoarele de zi reale (cu ziua citirii verificată și anularea la contrazicere), orele sigure ale
   rândurilor restrânse / cu direcție incertă ca margini, pasul de completare pentru scheletele rămase (aducere în ecran, cu limită), alinierea calculată a
   bulei în semnalul de așezare (independentă de lățimea ferestrei). Fără schimbări de BD.
