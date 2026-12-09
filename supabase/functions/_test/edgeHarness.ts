@@ -244,12 +244,12 @@ async function dispecer(input: RequestInfo | URL, init?: RequestInit): Promise<R
   if (metoda === 'PATCH') {
     const gasite = filtreaza(rows, url)
     for (const r of gasite) Object.assign(r, date)
-    return reprez ? intoarce(gasite.map((r) => ({ ...r })), 200) : new Response('', { status: 204 })
+    return reprez ? intoarce(gasite.map((r) => ({ ...r })), 200) : new Response(null, { status: 204 })
   }
   if (metoda === 'DELETE') {
     const gasite = filtreaza(rows, url)
     stare.tabele[tabel] = toateRandurile.filter((r) => !gasite.includes(r))
-    return reprez ? intoarce(gasite, 200) : new Response('', { status: 204 })
+    return reprez ? intoarce(gasite, 200) : new Response(null, { status: 204 })
   }
   throw new TypeError(`banc: metodă nesuportată ${metoda} ${url}`)
 }
