@@ -61,7 +61,7 @@ class LucruManualSiLacat(unittest.TestCase):
         self.assertTrue(L.manual_activ("x", acum, stat=self.st(acum - 60))[0])
         self.assertTrue(L.manual_activ("x", acum, stat=self.st(acum - 899))[0])
         self.assertFalse(L.manual_activ("x", acum, stat=self.st(acum - 900))[0])
-        self.assertTrue(L.manual_activ("x", acum, stat=self.st(acum + 120))[0])                                   # ora in viitor = activ
+        self.assertEqual(L.manual_activ("x", acum, stat=self.st(acum + 120)), (True, ".wa_manual cu ora in viitor"))   # ora in viitor = activ, cu motivul ei
         self.assertTrue(L.manual_activ("x", acum, stat=lambda c: (_ for _ in ()).throw(PermissionError()))[0])     # ilizibil = activ
         d = tempfile.mkdtemp(prefix="wa_lans_"); f = os.path.join(d, ".wa_manual")
         self.assertFalse(L.manual_activ(f, time.time())[0])
@@ -216,6 +216,7 @@ class Integrare(unittest.TestCase):
                "def manual():\n    open(cai['manual'], 'w').close(); t = datetime.datetime.fromisoformat(ore[-1]).timestamp(); os.utime(cai['manual'], (t - 5, t - 5))\n"
                "if n == 'creeaza_oprit': cai['unelte_wa_active'] = efect(oprit)\n"
                "elif n == 'creeaza_manual': cai['unelte_wa_active'] = efect(manual)\n"
+               "elif n == 'marcheaza': cai['unelte_wa_active'] = efect(lambda: open(os.path.join(os.path.dirname(sys.argv[1]), 'enumerat'), 'w').close())\n"
                "elif n != 'real': cai['unelte_wa_active'] = (lambda: n)\n"
                "L._principal(argv=json.loads(sys.argv[3]), ceas=ceas, cai=cai, limita_s=int(sys.argv[6]))\n")
         env = dict(os.environ, **(mediu or {}))
@@ -259,6 +260,11 @@ class Integrare(unittest.TestCase):
         ora = utc(2026, 12, 9, 10, 0); t = ora.timestamp()                                                       # varsta fata de ceasul lansatorului
         open(self.manual, "w").close(); os.utime(self.manual, (t - 60, t - 60))
         self.ruleaza(ora=ora); self.assertIsNone(self.marcaj()); self.assertIn("amanat: lucru manual", self.jurnal())
+        # verificarea timpurie: inainte de perimetru / cod (cu un cod stricat, jurnalul arata DOAR amanarea)
+        p = os.path.join(self.cod, "scripts", "wa", "wa_colector.py"); vechi = open(p, "rb").read()
+        open(p, "ab").write(b"# stricat\n")
+        self.ruleaza(ora=ora); self.assertNotIn("nu pornesc", self.jurnal()); self.assertNotIn("difera de commit", self.jurnal())
+        open(p, "wb").write(vechi)
         os.utime(self.manual, (t + 600, t + 600))
         self.ruleaza(ora=ora); self.assertIsNone(self.marcaj()); self.assertIn("amanat: .wa_manual cu ora in viitor", self.jurnal())
         os.utime(self.manual, (t - 16 * 60, t - 16 * 60))
@@ -267,7 +273,8 @@ class Integrare(unittest.TestCase):
     def test_lacatul_tab_ului_si_uneltele_in_lucru(self):
         lac = os.path.join(self.lacat, "wa_tab_asistent.lock")
         open(lac, "w").write('{"pid": 1, "unealta": "wa_send"}')
-        self.ruleaza(); self.assertIsNone(self.marcaj()); self.assertIn("amanat: lacatul tab-ului asistent e luat", self.jurnal())
+        self.ruleaza(unelte="marcheaza"); self.assertIsNone(self.marcaj()); self.assertIn("amanat: lacatul tab-ului asistent e luat", self.jurnal())
+        self.assertFalse(os.path.exists(os.path.join(self.baza, "enumerat")))                                      # enumerarea nu a rulat
         self.assertEqual(open(lac).read(), '{"pid": 1, "unealta": "wa_send"}')                                        # neatins
         os.remove(lac)
         self.ruleaza(unelte=2); self.assertIsNone(self.marcaj()); self.assertIn("amanat: 2 unelte WhatsApp in lucru", self.jurnal())
@@ -306,6 +313,8 @@ class Integrare(unittest.TestCase):
     def test_proba_nu_porneste_colectorul(self):
         r = self.ruleaza(argv=["--proba"], ora=utc(2026, 12, 9, 23, 0))
         self.assertIn("OK: in job, perimetru strict", r.stdout); self.assertIn("fereastra inchisa", r.stdout); self.assertIsNone(self.marcaj())
+        r = self.ruleaza(argv=["--proba"], ora=utc(2026, 12, 9, 10, 0))
+        self.assertIn("fereastra deschisa; lucru manual nu; tab liber", r.stdout); self.assertIsNone(self.marcaj()); self.assertNotIn("pornesc", self.jurnal())
 
     def test_deriva_codului(self):
         p = lambda: os.path.join(self.cod, "scripts", "wa", "wa_colector.py")                                  # calea DUPA refacerea dosarului

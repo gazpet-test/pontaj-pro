@@ -1322,7 +1322,8 @@ class LucruManual(unittest.TestCase):
         acum = 1_000_000.0
         self.assertEqual(C.manual_activ("x", acum, stat=lambda c: (_ for _ in ()).throw(FileNotFoundError())), (False, None))
         self.assertTrue(C.manual_activ("x", acum, stat=st(acum - 899))[0]); self.assertFalse(C.manual_activ("x", acum, stat=st(acum - 900))[0])
-        self.assertTrue(C.manual_activ("x", acum, stat=st(acum + 5))[0])
+        self.assertEqual(C.manual_activ("x", acum, stat=st(acum + 5)), (True, ".wa_manual cu ora in viitor"))
+        self.assertEqual(C.manual_activ("x", acum, stat=st(acum - 10)), (True, "lucru manual pe WhatsApp (.wa_manual proaspat)"))
         self.assertTrue(C.manual_activ("x", acum, stat=lambda c: (_ for _ in ()).throw(PermissionError()))[0])
 
     def lista(self, k):
