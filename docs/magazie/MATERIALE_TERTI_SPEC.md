@@ -6,7 +6,9 @@ regulile de etalonare, soldul ca sumă cu semn, anularea ieșirilor, recepții p
 veche, drepturile CTC, deciziile owner-ului înaintea feliilor) · v3: după r2 (NO-GO, 12 constatări noi, toate preluate: EXECUTE pe funcțiile
 din politici, jurnalul după dreptul actual, amprenta așteptată la verificarea CTC, obligațiile documentelor ca predicat, reînnoire ≠
 înlocuire, data evaluării pe toate stările, ZIP pe fișier, pagini corectabile, anvelopa canonică și refuzurile, Q10 înainte de PR 1,
-dependențele dintre PR-uri, ciclul de viață al documentelor).
+dependențele dintre PR-uri, ciclul de viață al documentelor) · v4: după r3 (NO-GO, 6 constatări, toate preluate: dreptul pe fiecare
+operație de document, referința la document cu versiune în ieșire / înlocuire / creare, înlocuirea cu un document existent, Q16 B pe fișier,
+predicatul unic „dosar incomplet” fără liniile anulate, `nr_document` text + `nr_cheie`).
 
 ## 0. Scop și decizia owner-ului
 
@@ -114,7 +116,7 @@ opțional („loc de depozitare”). Fără depozite: `logistica_depozite` e în
   | RPC-urile din §3.11, `fn_mat_terti_pot`, `fn_mat_terti_operatie_stare` | DEFINER | da | apelate din ecran |
   | `fn_mat_terti_drept`, `fn_mat_terti_financiar` | DEFINER (citesc `user_module_access` / `profiles`) | da | apelate din politici. Întorc doar un boolean pentru apelant. Pentru un cont nerestrâns, `fn_executie_proiect_permis` e adevărat pe orice id, deci nu spun dacă un proiect există |
   | `fn_mat_terti_cheie`, `fn_mat_terti_cale_proiect` | IMMUTABLE, fără citiri | da | coloane generate / politici Storage |
-  | `fn_mat_terti_acopera`, `_lipsuri`, `_data_evaluare`, `_stare`, `_amprenta_*`, `_obligatii` | **INVOKER** | da | apelate din vederi. Citesc doar prin RLS-ul apelantului, deci nu pot scoate nimic ce apelantul nu vede deja. RPC-urile DEFINER le cheamă cu drepturile proprietarului, după verificarea dreptului |
+  | `fn_mat_terti_acopera`, `_lipsuri`, `_data_evaluare`, `_stare`, `_amprenta_*`, `_obligatii`, `_doc_confirmat`, `_dosar_incomplet` | **INVOKER** | da | apelate din vederi. Citesc doar prin RLS-ul apelantului, deci nu pot scoate nimic ce apelantul nu vede deja. RPC-urile DEFINER le cheamă cu drepturile proprietarului, după verificarea dreptului |
 * vederile sunt `WITH (security_invoker = on)`;
 * identitatea vine din `auth.uid()`; NULL = refuz. Coloanele de autor / moment / proiect le scrie serverul și sunt înghețate (L08);
 * `proiect_id`, `receptie_id` și legăturile spre părinte sunt înghețate după inserare (gardă BEFORE UPDATE). Nimic nu se mută între recepții
@@ -260,7 +262,10 @@ nu apare nicăieri.
 * `id`, `proiect_id`, `fisier_id`;
 * `tip` CHECK ∈ (`aviz`, `pv_predare_primire`, `certificat_calitate`, `declaratie_conformitate`, `certificat_inspectie_31`,
   `buletin_metrologic`, `certificat_etalonare`, `fisa_tehnica`, `pv_predare_beneficiar`, `aviz_retur`, `alt_document`);
-* `nr_document`, `data_document` date NULL (la etalonare = data etalonării), `data_expirare` date NULL;
+* `nr_document` text NULL: `trim()`, cu CHECK `nr_document IS NULL OR nr_document ~ '[^[:space:]]'` (șirul gol se salvează ca NULL);
+* `nr_cheie` text, coloană generată = `fn_mat_terti_cheie(nr_document)` (aceeași normalizare ca la recepție; NULL rămâne NULL). Validarea din
+  RPC și deduplicarea o folosesc pe ea;
+* `data_document` date NULL (la etalonare = data etalonării), `data_expirare` date NULL;
 * CHECK `data_expirare IS NULL OR data_document IS NULL OR data_expirare >= data_document`;
 * `pagina_de_la` / `pagina_pana_la` int NULL: documentul ocupă doar o parte din fișier, ca aviz + declarație în același PDF. CHECK:
   * amândouă sau niciuna;
@@ -271,6 +276,28 @@ nu apare nicăieri.
 
 Unicitate: index unic parțial pe `(fisier_id, tip, nr_cheie, pagina_de_la) NULLS NOT DISTINCT WHERE stare = 'activ'`. Același rol pe același
 fișier nu se dublează, dar același fișier poate avea mai multe roluri.
+
+**Referința la un document în RPC-uri** (aceeași formă peste tot: ieșire, înlocuire, creare):
+* `p_document` = `{"id": <id>, "versiune": <v>}` **reutilizează** un document existent. Sub lock-ul proiectului se verifică CAS pe
+  `versiune`, starea `activ`, proiectul și tipul cerut; legarea îi crește versiunea.
+* `p_document` = `{"creeaza": {"fisier_id", "tip", "nr_document", "data_document", "data_expirare", "pagina_de_la", "pagina_pana_la"}}`
+  **creează** un document nou. Dacă un document activ cu aceeași cheie de unicitate există deja, refuz `document_existent`, cu id-ul și
+  versiunea lui. Ecranul i-l arată operatorului, care îl alege explicit (forma de reutilizare), fără reîncercare automată.
+* Operatorul vede deci întotdeauna versiunea pe care o leagă: un PV corectat între afișare și confirmarea ieșirii dă `conflict_versiune`.
+
+**Dreptul pe fiecare operație de document (L07 / L09)**: un document e **„sub dovadă confirmată”** dacă are cel puțin o legătură activă cu o
+recepție confirmată, cu o linie a unei recepții confirmate sau cu o operație de ieșire neanulată. Predicatul e unic:
+`fn_mat_terti_doc_confirmat(document)`.
+
+| Operația | Document neconfirmat (ciornă / nelegat) | Document sub dovadă confirmată |
+|---|---|---|
+| creare, reînnoire (document nou + legare), legare | scriere | scriere (adaugă dovadă, nu schimbă) |
+| corectare metadate | scriere | **corectie** |
+| înlocuire (ca **sursă**, dovada greșită) | scriere | **corectie** |
+| retragere, dezlegare | scriere | **corectie** (și doar dacă obligațiile rămân îndeplinite) |
+| `fisier_pagini` | §3.5 „Numărul de pagini” | idem |
+
+Dreptul se evaluează pe proiectul documentului, iar toate țintele afectate sunt din același proiect (§3.5, L09).
 
 **Ciclul de viață și versiunea (L01, L03)**:
 * `versiune` crește la **orice** operație pe document: corectare, înlocuire, retragere, legare, dezlegare.
@@ -300,11 +327,15 @@ fișier nu se dublează, dar același fișier poate avea mai multe roluri.
 * Documentul rămâne același rând.
 
 **Înlocuirea = dovada era greșită** (alt fișier pentru același document: scan ilizibil, certificatul greșit):
-* `fn_mat_terti_document_inlocuieste` creează documentul nou și trece vechiul în `inlocuit` (cu `inlocuit_de`).
-* Pentru fiecare legătură a celui vechi inserează o legătură identică pe cel nou și o șterge pe cea veche. Legăturile nu se modifică prin
-  UPDATE, deci înghețarea părinților rămâne valabilă.
-* Fiecare mutare are rând în `mat_terti_istoric` (vechi, nou, autor, moment).
-* Totul e atomic, cu reverificarea obligațiilor.
+* `fn_mat_terti_document_inlocuieste(p_cheie, p_sursa_id, p_sursa_versiune, p_destinatie, p_motiv)` primește ca destinație fie un document
+  nou (`creeaza`), fie unul **existent** (`{id, versiune}`, de exemplu documentul corect din alt PDF, deja legat de altă linie). Pe cel existent
+  se verifică CAS.
+* Sursa trece în `inlocuit` (cu `inlocuit_de` = destinația).
+* Pentru fiecare legătură a sursei: inserare pe destinație cu `ON CONFLICT (pereche) DO NOTHING` (fără duplicate, dacă destinația era deja
+  legată acolo), apoi ștergerea legăturii sursei. Legăturile nu se modifică prin UPDATE, deci înghețarea părinților rămâne valabilă.
+* Fiecare mutare are rând în `mat_terti_istoric` (vechi, nou, „deja legat” dacă a fost cazul, autor, moment).
+* Versiunile sursei și destinației cresc. Totul e atomic, cu reverificarea obligațiilor.
+* Sursa și destinația nu pot fi același document. Destinația trebuie să fie activă și din același proiect.
 
 **Reînnoirea ≠ înlocuirea**: un buletin nou după reverificare, sau un certificat suplimentar, se **adaugă** ca document nou, legat de aceeași
 linie. Cel vechi rămâne activ, ca istoric. Buletinul aplicabil la o dată se alege după §3.9, deci reînnoirea nu schimbă evaluarea unei
@@ -483,7 +514,9 @@ Lipsurile se calculează și pentru liniile **închise**: dosarul trebuie comple
 * `v_mat_terti_carte`: manifestul cărții (§5.3). Un rând pe (categorie, document, rol: intrare / linie / ieșire), cu fișierul, paginile,
   starea verificării și lipsurile liniilor.
 * `v_mat_terti_sold_proiect`: pe proiect, cei trei indicatori de la §4.3: pozițiile cu sold > 0, cele cu `destinatie_nejustificata` și cele cu
-  dosar incomplet (lipsuri nevide, **inclusiv liniile închise**). Data recepției la terminare nu intră aici: ecranul o citește separat, cu
+  dosar incomplet. „Dosar incomplet” are un predicat unic, `fn_mat_terti_dosar_incomplet(p)` = linia **nu e anulată** și lipsurile ei sunt
+  nevide, **inclusiv la liniile închise**. Codul `{anulat}` nu contează niciodată. Vederea, indicatorii și listele de detaliu din toate
+  ecranele folosesc același predicat. Testul cuprinde o recepție anulată care nu crește indicatorul. Data recepției la terminare nu intră aici: ecranul o citește separat, cu
   drepturile apelantului; nedisponibilă = „necunoscută”, nu „fără recepție” (L18).
 
 ### 3.11 RPC-urile (toate cu `p_cheie uuid`, jurnal §3.7, lock pe proiect)
@@ -497,9 +530,9 @@ Lipsurile se calculează și pentru liniile **închise**: dosarul trebuie comple
 | `fn_mat_terti_corectie(p_cheie, p_pozitie, p_versiune_receptie, p_tip, p_cantitate, p_motiv)` | corectie | `corectie_plus` / `corectie_minus`, doar pe linii fără serie dintr-o recepție confirmată; soldul rămâne în [0, primit]. Minusul marchează `destinatie_nejustificata` (Q15). |
 | `fn_mat_terti_fisier_ataseaza(p_cheie, p_proiect, p_sha256, p_nr_pagini)` | scriere | verifică obiectul din `storage.objects` (calea calculată, mimetype PDF, 1 KB – 20 MB). Același sha256 pe proiect → fișierul existent; obiectul poate fi încărcat de alt coleg, pentru că a doua încărcare a aceluiași conținut primește 409. |
 | `fn_mat_terti_fisier_pagini(p_cheie, p_fisier, p_versiune, p_nr_pagini, p_motiv)` | scriere (din NULL) / corectie | §3.5 „Numărul de pagini”. |
-| `fn_mat_terti_document_creeaza(p_cheie, p_fisier, p_meta, p_legaturi)` | scriere | documentul + legăturile lui, într-un apel (tot așa se face și reînnoirea unui buletin). |
-| `fn_mat_terti_document_leaga` / `_dezleaga` / `_corecteaza` / `_inlocuieste` / `_retrage` (fiecare cu `p_versiune_document`) | scriere (corectarea unui document al unei recepții confirmate: corectie) | după §3.5: CAS pe document, istoric, reverificarea obligațiilor fiecărei ținte afectate înainte de COMMIT. |
-| `fn_mat_terti_iesire(p_cheie, p_proiect, p_tip, p_data, p_linii, p_document, p_destinatar, p_motiv)` | scriere | ieșiri pe cel mult 500 de linii din același proiect, într-o tranzacție. Cantitatea ≤ sold; la o linie cu serie, doar bucata întreagă. Documentul obligatoriu, legat atomic de operație: `pv_predare_beneficiar` la predat, `aviz_retur` la retur. La montat depinde de Q3, care se decide înainte de PR 1 (§12). |
+| `fn_mat_terti_document_creeaza(p_cheie, p_document /* forma creeaza */, p_legaturi)` | scriere | documentul + legăturile lui, într-un apel (tot așa se face și reînnoirea unui buletin); `document_existent` la duplicat. |
+| `fn_mat_terti_document_leaga` / `_dezleaga` / `_corecteaza` / `_inlocuieste` / `_retrage` (fiecare cu versiunea așteptată a documentului) | după tabelul „Dreptul pe fiecare operație de document” (§3.5) | CAS pe document(e), istoric, reverificarea obligațiilor fiecărei ținte afectate înainte de COMMIT. |
+| `fn_mat_terti_iesire(p_cheie, p_proiect, p_tip, p_data, p_linii, p_document, p_destinatar, p_motiv)` | scriere | ieșiri pe cel mult 500 de linii din același proiect, într-o tranzacție. Cantitatea ≤ sold; la o linie cu serie, doar bucata întreagă. Documentul obligatoriu (`p_document` în una dintre cele două forme din §3.5: reutilizare cu versiune așteptată sau creare), legat atomic de operație: `pv_predare_beneficiar` la predat, `aviz_retur` la retur. La montat depinde de Q3, care se decide înainte de PR 1 (§12). |
 | `fn_mat_terti_iesire_anuleaza(p_cheie, p_operatie, p_motiv)` | corectie | anulează **întreaga** operație de ieșire: `storno` pe fiecare mișcare, soldul revine. Dacă între timp o linie cu aceeași serie a reintrat în stocul activ (altă recepție), refuz `serie_duplicat`: se rezolvă întâi cealaltă. Documentele ieșirii rămân legate, ca istoric. Nu există anulare parțială: se anulează și se refac. |
 | `fn_mat_terti_ctc_verifica(p_cheie, p_tinta_tip, p_tinta_id, p_amprenta_asteptata, p_rezultat, p_observatii)` | verificare_ctc | adaugă o verificare doar dacă amprenta curentă = cea așteptată (§3.8). |
 | `fn_mat_terti_operatie_stare(p_cheie)` | doar autorul cheii | `{exista, tip_operatie, creat_la}` (§3.7). |
@@ -610,7 +643,14 @@ are și cheia `magazie`), sau i se cere magaziei.
   * lipsesc paginile.
 
   Secțiunea nu se omite niciodată în tăcere.
-* **Ce intră**: implicit tot ce e activ; documentele neverificate sau neconforme apar marcate ca atare. Dacă intră doar ce e „conform” = Q16.
+* **Ce intră**: implicit (Q16 A) tot ce e activ; documentele neverificate sau neconforme apar marcate ca atare. La Q16 B (doar „conform”)
+  filtrul se aplică **pe fișier**, pentru că ZIP-ul conține fișiere întregi:
+  * un fișier intră în ZIP doar dacă **toate** documentele active din el sunt conforme;
+  * un fișier mixt (aviz conform + declarație neconformă) e exclus întreg, iar documentele lui conforme apar în borderou ca „omis — fișier
+    mixt cu document neconform / neverificat”, cu „EXPORT INCOMPLET”;
+  * nimic exclus nu ajunge fizic în ZIP fără rândul care îi explică starea.
+
+  Extragerea intervalelor de pagini în PDF-uri separate nu face parte din această lucrare.
 
 ### 5.4 Cărțile existente, toate proiectele și drepturile
 
@@ -766,7 +806,7 @@ Total pentru PR 1–4: ~11–15 zile de lucru.
 | Q13 | PR 3 | Conturile CTC care au doar steagul vechi `can_access_ctc` | owner-ul le dă cheia `ctc` (lista o pregătește chat-ul) | rămân fără secțiune (mesaj „fără drept”) |
 | Q14 | PR 2 | Calea veche „beneficiar” din recepția de bucăți (§8) | modalul trimite spre fila nouă (doar ecran) + semnalare în raport | A + impunere în BD (ritualul porților, felie separată) |
 | Q15 | PR 1 | Poate o corecție minus să închidă custodia (lipsă / pierdere)? | da, cu motiv, dar rămâne „destinație nejustificată” până o vede owner-ul / contabilitatea | nu: corecția minus doar până la cantitatea care rămâne de justificat cu montat / predat / retur |
-| Q16 | PR 3 | Documentele neverificate / neconforme în export | intră, marcate | intră doar cele „conform” |
+| Q16 | PR 3 | Documentele neverificate / neconforme în export | intră, marcate | intră doar cele „conform”; un PDF care amestecă un document conform cu unul neconform / neverificat se omite întreg, cu mențiune (§5.3) |
 
 ## 13. Regulile din review-uri (L01–L25) în acest design
 
