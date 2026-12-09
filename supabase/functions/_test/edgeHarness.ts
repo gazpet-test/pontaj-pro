@@ -293,7 +293,8 @@ export const bearer = (t: string) => ({ Authorization: `Bearer ${t}` })
 
 // Pentru mutanți: rescrie sursa unei funcții într-un fișier temporar (lângă original, ca importurile relative să meargă).
 export async function cuSursaModificata<T>(original: URL, inlocuiri: [string, string][], f: (url: URL) => Promise<T>): Promise<T> {
-  let src = await Deno.readTextFile(original)
+  // CRLF (checkout Windows cu autocrlf) → LF, ca textele mutanților să fie aceleași pe Windows și pe CI
+  let src = (await Deno.readTextFile(original)).replace(/\r\n/g, '\n')
   for (const [vechi, nou] of inlocuiri) {
     if (src.split(vechi).length !== 2) throw new Error(`mutant: textul nu apare exact o dată: ${vechi.slice(0, 80)}`)
     src = src.replace(vechi, () => nou)

@@ -34,7 +34,7 @@ const baza = (): Stare => ({
 })
 const st = async (r: Response) => { await r.body?.cancel(); return r.status }
 const atinge = (j: Jurnal) => j.extern.length > 0 || j.scrieri.length > 0 || j.rpc.some((r) => r.args?.p_name === 'SALUS_USER' || r.args?.p_name === 'SALUS_PASS')
-const COGNITO: [string, string][] = [['const t = await cognitoLogin(u, p);', "const t = { id: 'id-test', access: 'acc-test', refresh: 'r' };"]]
+const COGNITO: [string, string][] = [['try { t = await cognitoLogin(u, p); }', "try { t = { id: 'id-test', access: 'acc-test', refresh: 'r' }; }"]]
 
 Deno.test('fără JWT / cheia anon → 401; cont fără Clădire → 403; nici Vault SALUS, nici cloud, nici scrieri', async () => {
   for (const [ant, cod] of [[{}, 401], [bearer('cheie-anon-test'), 401], [bearer('tok-strain'), 403], [{ 'x-iot-secret': 'gresit' }, 401]] as const) {
@@ -73,6 +73,81 @@ Deno.test('sincronizare completă: interfața NU primește dispozitivele private
     b = await r.json()
     assert.equal(r.status, 200)
     assert.deepEqual(b.dispozitive.map((d: { device: string }) => d.device).sort(), ['dev-casa', 'dev-firma'])
+  })
+})
+
+// r2 (review jak F02b r1, P1-1): configurația gateway-urilor eșuează ÎNCHIS
+Deno.test('configurație indisponibilă / lipsă / goală / nevalidă → nicio sincronizare: fără Vault, fără cloud, fără scrieri de dispozitive', async () => {
+  const variante: [string, (s: Stare) => void][] = [
+    ['eroare la citire', (s) => { s.eroriTabel = { iot_integrari: 'cădere' } }],
+    ['rând lipsă', (s) => { s.tabele.iot_integrari = [] }],
+    ['gateways gol', (s) => { s.tabele.iot_integrari[0].config = { gateways: {} } }],
+    ['gateways nevalid', (s) => { s.tabele.iot_integrari[0].config = { gateways: ['gw-firma'] } }],
+    ['intrare nevalidă', (s) => { s.tabele.iot_integrari[0].config = { gateways: { 'gw-firma': true } } }],
+  ]
+  await cuSursaModificata(ENTRY, COGNITO, async (u) => {
+    const hm = await incarcaEntrypoint(u)
+    for (const [nume, f] of variante) {
+      for (const ant of [bearer('tok-cladire'), { 'x-iot-secret': 'iot-cron-ok' }]) {
+        const s = baza(); f(s)
+        const j = pregateste(s)
+        const r = await hm(cerere({ actiune: 'sync' }, ant))
+        const b = await r.json()
+        assert.equal(r.status, 500, nume)
+        assert.equal(j.extern.length, 0, `${nume}: fără cloud`)
+        assert.equal(j.rpc.some((x) => x.args?.p_name === 'SALUS_USER'), false, `${nume}: fără Vault`)
+        assert.equal(j.scrieri.some((x) => x.tabel === 'iot_dispozitive' || x.tabel === 'iot_citiri'), false, `${nume}: fără scrieri`)
+        assert.ok(!JSON.stringify(b).includes('casa'), nume)
+      }
+    }
+  })
+})
+
+// r2 (P1-2): erorile furnizorului nu ajung (identificatori / corp) nici în răspuns, nici în iot_integrari.eroare
+Deno.test('eroare la detaliile gateway-ului privat: răspuns generic către interfață, mesaj controlat în BD, fără id / corpul furnizorului', async () => {
+  await cuSursaModificata(ENTRY, COGNITO, async (u) => {
+    const hm = await incarcaEntrypoint(u)
+    for (const ant of [bearer('tok-cladire'), { 'x-iot-secret': 'iot-cron-ok' }]) {
+      const s = baza(); const ext = s.extern!
+      s.extern = (url, init) => url.pathname.endsWith('/slider_details') && url.searchParams.get('id') === 'gw-casa'
+        ? new Response(JSON.stringify({ message: 'Casa Popescu, str. Secretă 7' }), { status: 500 }) : ext(url, init)
+      const j = pregateste(s)
+      const r = await hm(cerere({ actiune: 'sync' }, ant))
+      const text = await r.text()
+      assert.equal(r.status, 500)
+      for (const interzis of ['gw-casa', 'Popescu', 'Secretă']) assert.ok(!text.includes(interzis), `răspuns: ${interzis}`)
+      const eroare = j.scrieri.filter((x) => x.tabel === 'iot_integrari').map((x) => JSON.stringify(x.corp)).join(' ')
+      assert.match(eroare, /SALUS detaliile unui gateway: HTTP 500/)
+      for (const interzis of ['gw-casa', 'Popescu', 'Secretă']) assert.ok(!eroare.includes(interzis), `BD: ${interzis}`)
+      if ('Authorization' in ant) assert.match(text, /sincronizarea SALUS a eșuat/)
+    }
+  })
+})
+
+Deno.test('mutanți r2: config „fără listă = toate” (codul vechi) și erorile brute → casa ajunge în răspuns / BD (testele r2 ar pica)', async () => {
+  const VECHI_CFG: [string, string][] = [
+    ...COGNITO,
+    ["    if (!cfgGw) throw new EroareSalus('configurația gateway-urilor SALUS lipsește sau nu e validă (iot_integrari.config.gateways)');\n", ''],
+    ['const cfgGw = gatewayuriConfigurate(integ?.config);', 'const cfgGw: Record<string, { nume?: string; privat?: boolean }> = integ?.config?.gateways || {};'],
+    ['Object.hasOwn(cfgGw, String(x.id))', '(!Object.keys(cfgGw).length || cfgGw[x.id])'],
+  ]
+  await cuSursaModificata(ENTRY, VECHI_CFG, async (u) => {
+    const hm = await incarcaEntrypoint(u)
+    const s = baza(); s.tabele.iot_integrari = []
+    const j = pregateste(s)
+    const r = await hm(cerere({ actiune: 'sync' }, bearer('tok-cladire')))
+    const b = await r.json()
+    assert.equal(r.status, 200); assert.ok(JSON.stringify(b).includes('dev-casa'), 'mutantul publică dispozitivul casei')
+    assert.equal(j.scrieri.find((x) => x.tabel === 'iot_dispozitive' && x.corp?.extern_id === 'dev-casa')?.corp?.privat, false)
+  })
+  await cuSursaModificata(ENTRY, [...COGNITO, ['throw new EroareSalus(`SALUS ${etapa}: HTTP ${r.status}`);', 'throw new EroareSalus(`${path}: ${r.status} ${JSON.stringify(j).slice(0, 200)}`);'], ["return json({ error: dinCron ? msg : 'sincronizarea SALUS a eșuat (detaliile sunt în integrare)' }, 500);", 'return json({ error: msg }, 500);']], async (u) => {
+    const hm = await incarcaEntrypoint(u)
+    const s = baza(); const ext = s.extern!
+    s.extern = (url, init) => url.pathname.endsWith('/slider_details') && url.searchParams.get('id') === 'gw-casa'
+      ? new Response(JSON.stringify({ message: 'Casa Popescu' }), { status: 500 }) : ext(url, init)
+    pregateste(s)
+    const text = await (await hm(cerere({ actiune: 'sync' }, bearer('tok-cladire')))).text()
+    assert.ok(text.includes('gw-casa') && text.includes('Popescu'), 'mutantul scapă id-ul și corpul furnizorului')
   })
 })
 
