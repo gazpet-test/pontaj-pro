@@ -17,17 +17,41 @@ Toate comenzile rulează pe server, din `<clona>\scripts`, cu `<py>` = interpret
 | 3. Starea | `<py> -B -m ocr_local coada stare [--cine chat]` |
 | 4. Anularea | `<py> -B -m ocr_local coada anuleaza c000012` (doar cererile `asteapta`) |
 
-- **Ce se acceptă:** un director cu `plan.json` complet (`plan_complete`, imaginile neschimbate), **sub `C:\Users\Public\paw-data\`**,
-  cale absolută, fără UNC (`\\server`, `//server`, `\\?\`), fără ADS (`fișier:flux`), fără symlink / junction pe drum. Același plan
+- **Ce se acceptă:** un director cu `plan.json` complet (`plan_complete`, imaginile neschimbate), **sub `C:\Users\Public\paw-data\`**
+  sau **strict sub `C:\Users\Gazpet-Ai\proiecte_citire\<COD>\ocr\`** (citirea proiectelor, gazpet-proiecte §16.3: textele cu
+  date personale nu trec prin paw-data; `<COD>` = majuscule, cifre, `_`, fără `_` la început; nu `text\`, `propuneri\`,
+  `_coordonare\`, `_confirmari\`, nici folderul `ocr` însuși — decizia Răzvan 08.12.2026, varianta C). A doua rădăcină e
+  doar pentru planuri: **rădăcina cozii (`--root`) rămâne sub paw-data**. COD-ul se verifică pe numele efectiv al
+  folderului de pe disc. Pentru aceste planuri, PDF-ul sursă al textului convocator se citește DOAR din copia
+  `<COD>\ocr\…\pdf\<nume>.pdf` (fără reparse / legături fizice, cu drepturile T-A de mai jos): sursa din `plan.json`
+  nu se deschide, nici pe NAS (litera `Z:` nu dovedește NAS-ul: poate fi `subst` sau altă mapare — Jakarinos #1321 r2),
+  deci originalul se copiază întâi acolo. Sha-ul și textul se fac din aceiași bytes (o singură citire). Arborele planului
+  (reparse, legături fizice) se verifică înainte de orice citire de conținut (`load_plan`, sha). Cale absolută, fără UNC (`\\server`, `//server`, `\\?\`), fără ADS (`fișier:flux`), fără symlink / junction pe drum. Același plan
   într-o cerere încă activă = refuz cu numărul cererii. Cel mult 200 de planuri pe cerere. **Și înăuntrul planului** (acolo se
   scriu rezultatele): niciun symlink / junction, nicio legătură fizică (hard link), folderele benzilor = foldere, fișierele
   rezultatelor = fișiere; verificat la adăugare și din nou înaintea fiecărei citiri (încălcat = `eroare` pe acea cerere).
+- **Drepturile pe `proiecte_citire` (varianta T-A, Răzvan 08.12.2026, Jakarinos #1321 r1 P1):** pentru planurile de acolo,
+  la adăugare și înaintea fiecărei faze (citire, comparare), coada citește proprietarul și DACL-ul (GetNamedSecurityInfo):
+  pe lanțul `proiecte_citire\<COD>\ocr\…\plan` și pe tot arborele planului, doar SYSTEM, Administrators și identitatea
+  procesului cozii (plus OWNER RIGHTS, cu proprietarul verificat) pot avea drept de scriere / ștergere / schimbare de
+  drepturi sau de proprietar, inclusiv în ACE-urile doar de moștenire (fișierele pe care le va scrie cititorul). Pe TOȚI
+  strămoșii rădăcinii, până la rădăcina discului (ancora: `C:\`, proprietar TrustedInstaller), se verifică ce ar permite
+  ștergerea / redenumirea strămoșului sau a copilului lui de pe lanț (DELETE, FILE_DELETE_CHILD) ori schimbarea drepturilor
+  / proprietarului (Jakarinos #1321 r2); acolo e permis și TrustedInstaller. Aceeași verificare (strămoși + lanț) și pe
+  PDF-ul local al textului convocator. DACL nul, tip de ACE necunoscut, proprietar străin
+  sau un alt principal cu astfel de drepturi = refuz. Planurile din paw-data nu trec prin această verificare (neschimbat).
+  **Limita, spusă deschis:** verificarea nu închide fereastra dintre validare și folosire (cititorul `read.py` redeschide
+  căile după nume). Ea arată doar că nimeni mai slab decât procesul cozii nu poate profita de fereastră: cine poate înlocui
+  un folder are deja toate drepturile procesului. O cursă a **aceleiași** identități (alt proces `Gazpet-Ai`) nu e oprită.
 - **Stări:** `asteapta` → `citeste_lighton` → `citeste_mineru` → `compara` → `gata` / `eroare` (cu `motiv`) / `anulata`.
   `stare` arată și `dezacorduri` (total pe cerere), `pagini_nerezolvate` (pagini cu orientarea neconfirmată: NU se citesc —
   confirmi orientarea pe foaia de contact și refaci planul) și `proces` (faza procesului unic și ora ultimei scrieri).
 - **Rezultatele** stau în fiecare plan: `read_lighton.json`, `read_mineru.json`, `comparatie.json`, `dezacorduri.jsonl` și, dacă
-  PDF-ul sursă se găsește neschimbat (`<parinte>\pdf\<nume>.pdf` sau sursa din plan pe paw-data / Z: / G: / NAS, cu același
-  sha256), `text_conv.txt`. Dezacordurile se arbitrează de om (sau, cu „da”-ul lui Răzvan, prin pașii plătiți existenți).
+  PDF-ul sursă se găsește neschimbat (`<parinte>\pdf\<nume>.pdf` sau, doar pentru planurile din paw-data, sursa din plan pe
+  paw-data / Z: / G: / NAS, cu același sha256), `text_conv.txt`. PDF-ul se citește o singură dată, cel mult
+  `MAX_PDF_TEXT_OCTETI` (200 MB; mărimea verificată înainte, citirea plafonată la limită + 1 octet): peste limită textul se
+  sare cu motivul „PDF prea mare” — PDF-ul se taie pe bucăți (`_OCR_..._parteN.pdf`), fiecare cu planul ei (Jakarinos #1321 r3).
+  Sub limită, comportamentul pentru paw-data e cel dinainte (forma veche citea oricum tot fișierul pentru sha, fără plafon). Dezacordurile se arbitrează de om (sau, cu „da”-ul lui Răzvan, prin pașii plătiți existenți).
 - **`eroare` pe o cerere nu oprește coada.** Motive tipice: plan schimbat după adăugare, imagine schimbată, citire oprită
   (`stopped_no_retry`: termen / transport), bandă întreruptă la o cădere (`interrupted_needs_review`: rămâne la om, ca până
   acum — după verificare se șterge `request_started.json` al benzii și se adaugă din nou cererea), cerere invalidă (fișier

@@ -93,11 +93,14 @@ async function monteaza({ drept = { citire: true, scriere: true, export: true },
     fn_sud_amprenta_pachet: a => ({ data: { 21: A('a'), 22: A('b') }[a.p_pachet], error: null }),
     fn_sud_export_deblocheaza: { data: 55, error: null },
     fn_sud_export_inregistreaza: { data: 77, error: null },
+    fn_sud_export_tronson_deblocheaza: { data: 56, error: null },
+    fn_sud_export_tronson_inregistreaza: { data: 78, error: null },
     ...rpc,
   }
   const j = new JSDOM('<!doctype html><div id="r"></div>', { url: 'https://erp.invalid/' })
   j.window.URL.createObjectURL = vi.fn(() => 'blob:fals')
   j.window.URL.revokeObjectURL = vi.fn()
+  j.window.HTMLAnchorElement.prototype.click = vi.fn()
   const vechi = { window: globalThis.window, document: globalThis.document, URL: globalThis.URL }
   Object.assign(globalThis, { window: j.window, document: j.window.document })
   globalThis.URL.createObjectURL = j.window.URL.createObjectURL
@@ -114,7 +117,7 @@ async function monteaza({ drept = { citire: true, scriere: true, export: true },
   const d = j.window.document
   const text = () => d.body.textContent
   const buton = t => [...d.querySelectorAll('button')].find(b => b.textContent.includes(t))
-  const click = async el => { await act(async () => { el.click() }); await asteapta(); for (let i = 0; i < 5; i++) await new Promise(r => setTimeout(r, 5)); await asteapta() }
+  const click = async el => { await act(async () => { el.click(); for (let i = 0; i < 5; i++) await new Promise(r => setTimeout(r, 5)) }); await asteapta() }
   const scrie = async (el, v) => {
     const proto = el.tagName === 'TEXTAREA' ? j.window.HTMLTextAreaElement.prototype : el.tagName === 'SELECT' ? j.window.HTMLSelectElement.prototype : j.window.HTMLInputElement.prototype
     await act(async () => { Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, v); el.dispatchEvent(new j.window.Event(el.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true })) })
@@ -125,13 +128,63 @@ async function monteaza({ drept = { citire: true, scriere: true, export: true },
 const genereaza = u => u.buton('Generează')
 
 dom('IzoExportInventarModal', () => {
+  it('Tot tronsonul: enumeră pachetele, exportă cumulativ și arată ambele tipuri în istoric', async () => {
+    const u = await monteaza({ tabele: t => ({ ...t,
+      executie_pachete_documente: [{ id: 1, pachet_id: 21, tip_document: 'altul', observatii: 'Export INVENTAR după lansare', fisier_nume: 'pachet.xlsx', fisier_path: '21/pachet.xlsx' }],
+      sud_exporturi: [{ id: 2, tip: 'inventar_tronson', tronson_id: 5, pachet_id: null, fisier_path: '22/tot.xlsx', creat_la: '2026-12-01' }],
+    }) })
+    expect(u.text()).toContain('pachet.xlsx')
+    expect(u.text()).toContain('tot.xlsx')
+    await u.click(u.buton('Tot tronsonul'))
+    expect(u.text()).toContain('Pachete incluse (revizii active): DOC-A')
+    expect(u.text()).toContain('DOC-B')
+    expect(u.text()).toContain('Suduri pe tronson')
+    expect(u.text()).toContain('Tronson_T10_Inventar.xlsx')
+    expect(genereaza(u).disabled).toBe(false)
+    await u.click(genereaza(u))
+    expect(st.rpc.find(([n]) => n === 'fn_sud_export_tronson_inregistreaza')[1]).toMatchObject({ p_tronson: 5, p_deblocare_id: null,
+      p_fotografie: { tip: 'inventar_tronson', pachet: null, pachete: [{ id: 21, amprenta: A('a') }, { id: 22, amprenta: A('b') }] } })
+    expect(st.inserari).toEqual([])
+    expect(u.ev.onSuccess).toHaveBeenCalledWith(expect.stringContaining('(4 suduri)'))
+  })
+  it('cumulativ: lipsurile altui pachet cer deblocare; schimbarea modului resetează acordul', async () => {
+    const u = await monteaza({ tabele: t => ({ ...t, sud_coordonate: t.sud_coordonate.filter(c => c.id !== 904) }) })
+    expect(genereaza(u).disabled).toBe(false)
+    await u.click(u.buton('Tot tronsonul'))
+    expect(u.text()).toContain('T10S3: fără coordonate confirmate')
+    expect(genereaza(u).disabled).toBe(true)
+    await u.click(u.d.querySelector('input[type="checkbox"]'))
+    await u.scrie(u.d.querySelector('textarea'), 'coordonatele vin mâine')
+    expect(genereaza(u).disabled).toBe(false)
+    await u.click([...u.d.querySelectorAll('button')].find(b => b.textContent === 'Pachet'))
+    await u.click(u.buton('Tot tronsonul'))
+    expect(genereaza(u).disabled).toBe(true)
+    expect(u.d.querySelector('input[type="checkbox"]').checked).toBe(false)
+  })
+  it('o citire întârziată a modului anterior nu înlocuiește fotografia cumulativă (L24)', async () => {
+    const u = await monteaza()
+    let termina, intarzie = true
+    st.rpcRaspuns.fn_sud_amprenta_pachet = a => {
+      if (intarzie) { intarzie = false; return new Promise(resolve => { termina = () => resolve({ data: A('a'), error: null }) }) }
+      return { data: { 21: A('a'), 22: A('b') }[a.p_pachet], error: null }
+    }
+    await u.click(u.buton('Tot tronsonul'))
+    expect(genereaza(u).disabled).toBe(true)
+    await u.click([...u.d.querySelectorAll('button')].find(b => b.textContent === 'Pachet'))
+    expect(u.text()).toContain('DOC-A_rev0_Inventar.xlsx')
+    const { act } = await import('react')
+    await act(async () => { termina(); for (let i=0;i<80;i++) await Promise.resolve() })
+    expect(u.d.querySelector('button[aria-pressed="true"]').textContent).toBe('Pachet')
+    expect(u.text()).toContain('DOC-A_rev0_Inventar.xlsx')
+    expect(u.text()).not.toContain('Pachete incluse (revizii active)')
+  })
   it('complet: o singură citire, „Nicio lipsă”, butonul activ; exportul se înregistrează ca inventar și fereastra se închide', async () => {
     const u = await monteaza()
     expect(u.text()).toContain('Nicio lipsă: inventarul e complet.')
     expect(u.text()).toContain('DOC-A_rev0_Inventar.xlsx')
     // o singură citire a fotografiei (ultimul export se citește o dată pe citire; listele = keyset, deci pagina + pagina goală);
     // sud_exporturi = ultimul export (1) + exporturile fără document din istoric (1: keyset pe tabel gol)
-    expect(st.cereri.filter(t => t === 'sud_exporturi')).toHaveLength(2)
+    expect(st.cereri.filter(t => t === 'sud_exporturi')).toHaveLength(3)
     expect(st.cereri.filter(t => t === 'executie_tevi')).toHaveLength(2)
     expect(genereaza(u).disabled).toBe(false)
     await u.click(genereaza(u))
@@ -182,9 +235,9 @@ dom('IzoExportInventarModal', () => {
     expect(st.scoase).toHaveLength(1)
     expect(u.ev.onSurseSchimbate).toHaveBeenCalledWith(21)
     expect(u.ev.onClose).not.toHaveBeenCalled()
-    expect(st.cereri.filter(t => t === 'sud_exporturi')).toHaveLength(2)   // ultimul export + istoricul (vezi primul test)
+    expect(st.cereri.filter(t => t === 'sud_exporturi')).toHaveLength(3)   // ultimul export + istoricul pachet + tronson
     await u.click(u.buton('Redeschide verificarea'))
-    expect(st.cereri.filter(t => t === 'sud_exporturi')).toHaveLength(4)
+    expect(st.cereri.filter(t => t === 'sud_exporturi')).toHaveLength(6)
     expect(u.text()).not.toContain('Sursele s-au schimbat — redeschide')
   })
   it('export depășit: ultimul export are alte poziții confirmate → lista diferențelor', async () => {

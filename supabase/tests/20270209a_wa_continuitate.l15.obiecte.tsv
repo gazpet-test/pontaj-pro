@@ -1,0 +1,305 @@
+# 20270209a_wa_continuitate: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18+ scoase)
+coloana	coloana public.v_wa_fire_rezumat.acord_referinta	creat
+coloana	coloana public.v_wa_fire_rezumat.acord_text	creat
+coloana	coloana public.v_wa_fire_rezumat.actualizat_la	creat
+coloana	coloana public.v_wa_fire_rezumat.asteapta_de_mult	creat
+coloana	coloana public.v_wa_fire_rezumat.colectare_gol_la	creat
+coloana	coloana public.v_wa_fire_rezumat.colectare_reusita_la	creat
+coloana	coloana public.v_wa_fire_rezumat.cont	creat
+coloana	coloana public.v_wa_fire_rezumat.contact_activ	creat
+coloana	coloana public.v_wa_fire_rezumat.contact_id	creat
+coloana	coloana public.v_wa_fire_rezumat.continut_sters_la	creat
+coloana	coloana public.v_wa_fire_rezumat.creat_la	creat
+coloana	coloana public.v_wa_fire_rezumat.employee_id	creat
+coloana	coloana public.v_wa_fire_rezumat.eticheta_wa	creat
+coloana	coloana public.v_wa_fire_rezumat.id	creat
+coloana	coloana public.v_wa_fire_rezumat.inchis_la	creat
+coloana	coloana public.v_wa_fire_rezumat.intrebare_deschisa	creat
+coloana	coloana public.v_wa_fire_rezumat.intrebare_la	creat
+coloana	coloana public.v_wa_fire_rezumat.mesaje_neprelucrate	creat
+coloana	coloana public.v_wa_fire_rezumat.promisiuni	creat
+coloana	coloana public.v_wa_fire_rezumat.rezumat_decizii	creat
+coloana	coloana public.v_wa_fire_rezumat.stare	creat
+coloana	coloana public.v_wa_fire_rezumat.tema	creat
+coloana	coloana public.v_wa_fire_rezumat.termen_depasit	creat
+coloana	coloana public.v_wa_fire_rezumat.termen_revenire	creat
+coloana	coloana public.v_wa_fire_rezumat.trimiteri_in_curs	creat
+coloana	coloana public.v_wa_fire_rezumat.trimiteri_incerte	creat
+coloana	coloana public.v_wa_fire_rezumat.trimiteri_lacat_expirat	creat
+coloana	coloana public.v_wa_fire_rezumat.ultimul_primit_la	creat
+coloana	coloana public.v_wa_fire_rezumat.ultimul_trimis_la	creat
+coloana	coloana public.v_wa_fire_rezumat.versiune	creat
+coloana	coloana public.wa_colectari.cont	creat
+coloana	coloana public.wa_colectari.contact_id	creat
+coloana	coloana public.wa_colectari.gol_nota	creat
+coloana	coloana public.wa_colectari.gol_semnalat_la	creat
+coloana	coloana public.wa_colectari.reper_cheie	creat
+coloana	coloana public.wa_colectari.reper_ora	creat
+coloana	coloana public.wa_colectari.ultima_colectare_la	creat
+coloana	coloana public.wa_colectari.ultima_reusita_la	creat
+coloana	coloana public.wa_colectari.ultimul_rezultat	creat
+coloana	coloana public.wa_contacte.activ	creat
+coloana	coloana public.wa_contacte.actualizat_de	creat
+coloana	coloana public.wa_contacte.actualizat_la	creat
+coloana	coloana public.wa_contacte.creat_de	creat
+coloana	coloana public.wa_contacte.creat_la	creat
+coloana	coloana public.wa_contacte.employee_id	creat
+coloana	coloana public.wa_contacte.eticheta_wa	creat
+coloana	coloana public.wa_contacte.id	creat
+coloana	coloana public.wa_contacte.nota	creat
+coloana	coloana public.wa_contacte.numar	creat
+coloana	coloana public.wa_contacte.versiune	creat
+coloana	coloana public.wa_fire.acord_referinta	creat
+coloana	coloana public.wa_fire.acord_text	creat
+coloana	coloana public.wa_fire.actualizat_de	creat
+coloana	coloana public.wa_fire.actualizat_la	creat
+coloana	coloana public.wa_fire.cont	creat
+coloana	coloana public.wa_fire.contact_id	creat
+coloana	coloana public.wa_fire.continut_sters_la	creat
+coloana	coloana public.wa_fire.creat_de	creat
+coloana	coloana public.wa_fire.creat_la	creat
+coloana	coloana public.wa_fire.id	creat
+coloana	coloana public.wa_fire.inchis_la	creat
+coloana	coloana public.wa_fire.intrebare_deschisa	creat
+coloana	coloana public.wa_fire.intrebare_la	creat
+coloana	coloana public.wa_fire.promisiuni	creat
+coloana	coloana public.wa_fire.rezumat_decizii	creat
+coloana	coloana public.wa_fire.stare	creat
+coloana	coloana public.wa_fire.tema	creat
+coloana	coloana public.wa_fire.termen_revenire	creat
+coloana	coloana public.wa_fire.versiune	creat
+coloana	coloana public.wa_mesaje.atasament_ref	creat
+coloana	coloana public.wa_mesaje.cheie_sursa	creat
+coloana	coloana public.wa_mesaje.colectat_de	creat
+coloana	coloana public.wa_mesaje.colectat_la	creat
+coloana	coloana public.wa_mesaje.cont	creat
+coloana	coloana public.wa_mesaje.contact_id	creat
+coloana	coloana public.wa_mesaje.directie	creat
+coloana	coloana public.wa_mesaje.fir_id	creat
+coloana	coloana public.wa_mesaje.id	creat
+coloana	coloana public.wa_mesaje.ora_mesaj	creat
+coloana	coloana public.wa_mesaje.prelucrat_de	creat
+coloana	coloana public.wa_mesaje.prelucrat_la	creat
+coloana	coloana public.wa_mesaje.sters_la	creat
+coloana	coloana public.wa_mesaje.text	creat
+coloana	coloana public.wa_mesaje.tip	creat
+coloana	coloana public.wa_trimiteri.actualizat_la	creat
+coloana	coloana public.wa_trimiteri.cheie_idempotenta	creat
+coloana	coloana public.wa_trimiteri.cont	creat
+coloana	coloana public.wa_trimiteri.contact_id	creat
+coloana	coloana public.wa_trimiteri.creat_de	creat
+coloana	coloana public.wa_trimiteri.creat_la	creat
+coloana	coloana public.wa_trimiteri.fir_id	creat
+coloana	coloana public.wa_trimiteri.id	creat
+coloana	coloana public.wa_trimiteri.lacat_de	creat
+coloana	coloana public.wa_trimiteri.lacat_generatie	creat
+coloana	coloana public.wa_trimiteri.lacat_pana	creat
+coloana	coloana public.wa_trimiteri.mesaj_id	creat
+coloana	coloana public.wa_trimiteri.noapte_acord	creat
+coloana	coloana public.wa_trimiteri.rezolvare_nota	creat
+coloana	coloana public.wa_trimiteri.rezolvat_de	creat
+coloana	coloana public.wa_trimiteri.rezolvat_la	creat
+coloana	coloana public.wa_trimiteri.rezultat	creat
+coloana	coloana public.wa_trimiteri.stare	creat
+coloana	coloana public.wa_trimiteri.sters_la	creat
+coloana	coloana public.wa_trimiteri.sursa	creat
+coloana	coloana public.wa_trimiteri.text	creat
+coloana	coloana public.wa_trimiteri.text_hash	creat
+coloana	coloana public.wa_trimiteri.trimis_la	creat
+constrangere	constrangere tabel public.wa_colectari.wa_colectari_cont_ck	creat
+constrangere	constrangere tabel public.wa_colectari.wa_colectari_contact_fk	creat
+constrangere	constrangere tabel public.wa_colectari.wa_colectari_gol_nota_ck	creat
+constrangere	constrangere tabel public.wa_colectari.wa_colectari_pk	creat
+constrangere	constrangere tabel public.wa_colectari.wa_colectari_reper_ck	creat
+constrangere	constrangere tabel public.wa_colectari.wa_colectari_reper_ora_ck	creat
+constrangere	constrangere tabel public.wa_colectari.wa_colectari_rezultat_ck	creat
+constrangere	constrangere tabel public.wa_contacte.wa_contacte_employee_fk	creat
+constrangere	constrangere tabel public.wa_contacte.wa_contacte_eticheta_ck	creat
+constrangere	constrangere tabel public.wa_contacte.wa_contacte_nota_ck	creat
+constrangere	constrangere tabel public.wa_contacte.wa_contacte_numar_ck	creat
+constrangere	constrangere tabel public.wa_contacte.wa_contacte_numar_uq	creat
+constrangere	constrangere tabel public.wa_contacte.wa_contacte_pkey	creat
+constrangere	constrangere tabel public.wa_contacte.wa_contacte_versiune_ck	creat
+constrangere	constrangere tabel public.wa_fire.wa_fire_acord_ref_ck	creat
+constrangere	constrangere tabel public.wa_fire.wa_fire_acord_text_ck	creat
+constrangere	constrangere tabel public.wa_fire.wa_fire_cont_ck	creat
+constrangere	constrangere tabel public.wa_fire.wa_fire_contact_fk	creat
+constrangere	constrangere tabel public.wa_fire.wa_fire_inchis_ck	creat
+constrangere	constrangere tabel public.wa_fire.wa_fire_intrebare_ck	creat
+constrangere	constrangere tabel public.wa_fire.wa_fire_intrebare_la_ck	creat
+constrangere	constrangere tabel public.wa_fire.wa_fire_pkey	creat
+constrangere	constrangere tabel public.wa_fire.wa_fire_promisiuni_ck	creat
+constrangere	constrangere tabel public.wa_fire.wa_fire_rezumat_ck	creat
+constrangere	constrangere tabel public.wa_fire.wa_fire_stare_ck	creat
+constrangere	constrangere tabel public.wa_fire.wa_fire_sters_ck	creat
+constrangere	constrangere tabel public.wa_fire.wa_fire_tema_ck	creat
+constrangere	constrangere tabel public.wa_fire.wa_fire_versiune_ck	creat
+constrangere	constrangere tabel public.wa_mesaje.wa_mesaje_atasament_ck	creat
+constrangere	constrangere tabel public.wa_mesaje.wa_mesaje_cheie_ck	creat
+constrangere	constrangere tabel public.wa_mesaje.wa_mesaje_cheie_uq	creat
+constrangere	constrangere tabel public.wa_mesaje.wa_mesaje_colectat_de_ck	creat
+constrangere	constrangere tabel public.wa_mesaje.wa_mesaje_cont_ck	creat
+constrangere	constrangere tabel public.wa_mesaje.wa_mesaje_contact_fk	creat
+constrangere	constrangere tabel public.wa_mesaje.wa_mesaje_directie_ck	creat
+constrangere	constrangere tabel public.wa_mesaje.wa_mesaje_fir_fk	creat
+constrangere	constrangere tabel public.wa_mesaje.wa_mesaje_pkey	creat
+constrangere	constrangere tabel public.wa_mesaje.wa_mesaje_prelucrat_ck	creat
+constrangere	constrangere tabel public.wa_mesaje.wa_mesaje_sters_ck	creat
+constrangere	constrangere tabel public.wa_mesaje.wa_mesaje_text_ck	creat
+constrangere	constrangere tabel public.wa_mesaje.wa_mesaje_tip_ck	creat
+constrangere	constrangere tabel public.wa_trimiteri.wa_trimiteri_cheie_uq	creat
+constrangere	constrangere tabel public.wa_trimiteri.wa_trimiteri_cont_ck	creat
+constrangere	constrangere tabel public.wa_trimiteri.wa_trimiteri_contact_fk	creat
+constrangere	constrangere tabel public.wa_trimiteri.wa_trimiteri_fir_fk	creat
+constrangere	constrangere tabel public.wa_trimiteri.wa_trimiteri_generatie_ck	creat
+constrangere	constrangere tabel public.wa_trimiteri.wa_trimiteri_hash_ck	creat
+constrangere	constrangere tabel public.wa_trimiteri.wa_trimiteri_lacat_ck	creat
+constrangere	constrangere tabel public.wa_trimiteri.wa_trimiteri_lacat_de_ck	creat
+constrangere	constrangere tabel public.wa_trimiteri.wa_trimiteri_mesaj_ck	creat
+constrangere	constrangere tabel public.wa_trimiteri.wa_trimiteri_mesaj_fk	creat
+constrangere	constrangere tabel public.wa_trimiteri.wa_trimiteri_noapte_ck	creat
+constrangere	constrangere tabel public.wa_trimiteri.wa_trimiteri_pkey	creat
+constrangere	constrangere tabel public.wa_trimiteri.wa_trimiteri_rezolvare_ck	creat
+constrangere	constrangere tabel public.wa_trimiteri.wa_trimiteri_rezolvat_ck	creat
+constrangere	constrangere tabel public.wa_trimiteri.wa_trimiteri_rezultat_ck	creat
+constrangere	constrangere tabel public.wa_trimiteri.wa_trimiteri_sent_ck	creat
+constrangere	constrangere tabel public.wa_trimiteri.wa_trimiteri_stare_ck	creat
+constrangere	constrangere tabel public.wa_trimiteri.wa_trimiteri_sursa_ck	creat
+constrangere	constrangere tabel public.wa_trimiteri.wa_trimiteri_sursa_creat_ck	creat
+constrangere	constrangere tabel public.wa_trimiteri.wa_trimiteri_text_ck	creat
+constrangere	constrangere tabel public.wa_trimiteri.wa_trimiteri_text_prezent_ck	creat
+functie	functie public.wa_apelant_owner()	creat
+functie	functie public.wa_colectari_garda()	creat
+functie	functie public.wa_contacte_garda()	creat
+functie	functie public.wa_e_owner()	creat
+functie	functie public.wa_fire_garda()	creat
+functie	functie public.wa_mesaje_garda()	creat
+functie	functie public.wa_noapte(timestamp with time zone)	creat
+functie	functie public.wa_norm_numar(text)	creat
+functie	functie public.wa_op()	creat
+functie	functie public.wa_owner_curatare_retentie()	creat
+functie	functie public.wa_owner_mesaj_prelucrat(bigint,bigint)	creat
+functie	functie public.wa_owner_trimitere_pune(uuid,text,bigint,bigint,text)	creat
+functie	functie public.wa_owner_trimitere_rezolva(bigint,text,text)	creat
+functie	functie public.wa_refuz()	creat
+functie	functie public.wa_text_canonic(text)	creat
+functie	functie public.wa_text_hash(text)	creat
+functie	functie public.wa_tranzitie_permisa(text,text)	creat
+functie	functie public.wa_trimiteri_garda()	creat
+functie	functie wa.curatare_retentie(timestamp with time zone)	creat
+functie	functie wa.lacate_expirate(timestamp with time zone)	creat
+functie	functie wa.owner_mesaj_prelucrat(bigint,bigint)	creat
+functie	functie wa.owner_trimitere_rezolva(bigint,text,text)	creat
+functie	functie wa.refuz_json(text,text)	creat
+functie	functie wa.srv_colectare_stare(bigint,text,text,boolean,boolean,text)	creat
+functie	functie wa.srv_curatare_retentie(timestamp with time zone)	creat
+functie	functie wa.srv_fir_actualizeaza(bigint,integer,jsonb)	creat
+functie	functie wa.srv_fir_deschide(bigint,text,text,text,text,text,text,timestamp with time zone)	creat
+functie	functie wa.srv_lacate_expirate(timestamp with time zone)	creat
+functie	functie wa.srv_lista_alba()	creat
+functie	functie wa.srv_mesaje_scrie(bigint,text,jsonb)	creat
+functie	functie wa.srv_trimitere_marcheaza(uuid,integer,text,text,timestamp with time zone,text)	creat
+functie	functie wa.srv_trimitere_preia(uuid,text,integer,text,timestamp with time zone)	creat
+functie	functie wa.srv_trimitere_pune(uuid,text,bigint,bigint,text)	creat
+functie	functie wa.trimitere_pune_intern(uuid,text,bigint,bigint,text,text,uuid)	creat
+membru	membru wa_colector <- postgres de supabase_admin	creat
+politica	politica public.wa_colectari.wa_colectari_owner_select	creat
+politica	politica public.wa_contacte.wa_contacte_owner_insert	creat
+politica	politica public.wa_contacte.wa_contacte_owner_select	creat
+politica	politica public.wa_contacte.wa_contacte_owner_update	creat
+politica	politica public.wa_fire.wa_fire_owner_insert	creat
+politica	politica public.wa_fire.wa_fire_owner_select	creat
+politica	politica public.wa_fire.wa_fire_owner_update	creat
+politica	politica public.wa_mesaje.wa_mesaje_owner_select	creat
+politica	politica public.wa_trimiteri.wa_trimiteri_owner_select	creat
+regula	regula public.v_wa_fire_rezumat."_RETURN"	creat
+relatie	relatie public.v_wa_fire_rezumat	creat
+relatie	relatie public.wa_colectari	creat
+relatie	relatie public.wa_colectari_pk	creat
+relatie	relatie public.wa_contacte	creat
+relatie	relatie public.wa_contacte_employee_idx	creat
+relatie	relatie public.wa_contacte_id_seq	creat
+relatie	relatie public.wa_contacte_numar_uq	creat
+relatie	relatie public.wa_contacte_pkey	creat
+relatie	relatie public.wa_fire	creat
+relatie	relatie public.wa_fire_contact_idx	creat
+relatie	relatie public.wa_fire_deschis_uq	creat
+relatie	relatie public.wa_fire_id_seq	creat
+relatie	relatie public.wa_fire_pkey	creat
+relatie	relatie public.wa_fire_termen_idx	creat
+relatie	relatie public.wa_mesaje	creat
+relatie	relatie public.wa_mesaje_cheie_uq	creat
+relatie	relatie public.wa_mesaje_contact_idx	creat
+relatie	relatie public.wa_mesaje_fir_idx	creat
+relatie	relatie public.wa_mesaje_id_seq	creat
+relatie	relatie public.wa_mesaje_neprelucrate_idx	creat
+relatie	relatie public.wa_mesaje_pkey	creat
+relatie	relatie public.wa_trimiteri	creat
+relatie	relatie public.wa_trimiteri_cheie_uq	creat
+relatie	relatie public.wa_trimiteri_contact_idx	creat
+relatie	relatie public.wa_trimiteri_fir_idx	creat
+relatie	relatie public.wa_trimiteri_id_seq	creat
+relatie	relatie public.wa_trimiteri_pkey	creat
+relatie	relatie public.wa_trimiteri_stare_idx	creat
+rol	rol wa_colector	creat
+schema	schema wa	creat
+setare_rol	setare_rol * wa_colector	creat
+tip	tip public.v_wa_fire_rezumat	creat
+tip	tip public.v_wa_fire_rezumat[]	creat
+tip	tip public.wa_colectari	creat
+tip	tip public.wa_colectari[]	creat
+tip	tip public.wa_contacte	creat
+tip	tip public.wa_contacte[]	creat
+tip	tip public.wa_fire	creat
+tip	tip public.wa_fire[]	creat
+tip	tip public.wa_mesaje	creat
+tip	tip public.wa_mesaje[]	creat
+tip	tip public.wa_trimiteri	creat
+tip	tip public.wa_trimiteri[]	creat
+trigger	trigger public.employees intern wa_contacte_employee_fk "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.employees intern wa_contacte_employee_fk "RI_FKey_restrict_del"() 9	creat
+trigger	trigger public.wa_colectari intern wa_colectari_contact_fk "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.wa_colectari intern wa_colectari_contact_fk "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.wa_colectari.trg_wa_colectari_fara_stergere	creat
+trigger	trigger public.wa_colectari.trg_wa_colectari_fara_truncate	creat
+trigger	trigger public.wa_colectari.trg_wa_colectari_garda	creat
+trigger	trigger public.wa_contacte intern wa_colectari_contact_fk "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.wa_contacte intern wa_colectari_contact_fk "RI_FKey_restrict_del"() 9	creat
+trigger	trigger public.wa_contacte intern wa_contacte_employee_fk "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.wa_contacte intern wa_contacte_employee_fk "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.wa_contacte intern wa_fire_contact_fk "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.wa_contacte intern wa_fire_contact_fk "RI_FKey_restrict_del"() 9	creat
+trigger	trigger public.wa_contacte intern wa_mesaje_contact_fk "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.wa_contacte intern wa_mesaje_contact_fk "RI_FKey_restrict_del"() 9	creat
+trigger	trigger public.wa_contacte intern wa_trimiteri_contact_fk "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.wa_contacte intern wa_trimiteri_contact_fk "RI_FKey_restrict_del"() 9	creat
+trigger	trigger public.wa_contacte.trg_wa_contacte_fara_stergere	creat
+trigger	trigger public.wa_contacte.trg_wa_contacte_fara_truncate	creat
+trigger	trigger public.wa_contacte.trg_wa_contacte_garda	creat
+trigger	trigger public.wa_fire intern wa_fire_contact_fk "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.wa_fire intern wa_fire_contact_fk "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.wa_fire intern wa_mesaje_fir_fk "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.wa_fire intern wa_mesaje_fir_fk "RI_FKey_restrict_del"() 9	creat
+trigger	trigger public.wa_fire intern wa_trimiteri_fir_fk "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.wa_fire intern wa_trimiteri_fir_fk "RI_FKey_restrict_del"() 9	creat
+trigger	trigger public.wa_fire.trg_wa_fire_fara_stergere	creat
+trigger	trigger public.wa_fire.trg_wa_fire_fara_truncate	creat
+trigger	trigger public.wa_fire.trg_wa_fire_garda	creat
+trigger	trigger public.wa_mesaje intern wa_mesaje_contact_fk "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.wa_mesaje intern wa_mesaje_contact_fk "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.wa_mesaje intern wa_mesaje_fir_fk "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.wa_mesaje intern wa_mesaje_fir_fk "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.wa_mesaje intern wa_trimiteri_mesaj_fk "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.wa_mesaje intern wa_trimiteri_mesaj_fk "RI_FKey_restrict_del"() 9	creat
+trigger	trigger public.wa_mesaje.trg_wa_mesaje_fara_stergere	creat
+trigger	trigger public.wa_mesaje.trg_wa_mesaje_fara_truncate	creat
+trigger	trigger public.wa_mesaje.trg_wa_mesaje_garda	creat
+trigger	trigger public.wa_trimiteri intern wa_trimiteri_contact_fk "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.wa_trimiteri intern wa_trimiteri_contact_fk "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.wa_trimiteri intern wa_trimiteri_fir_fk "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.wa_trimiteri intern wa_trimiteri_fir_fk "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.wa_trimiteri intern wa_trimiteri_mesaj_fk "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.wa_trimiteri intern wa_trimiteri_mesaj_fk "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.wa_trimiteri.trg_wa_trimiteri_fara_stergere	creat
+trigger	trigger public.wa_trimiteri.trg_wa_trimiteri_fara_truncate	creat
+trigger	trigger public.wa_trimiteri.trg_wa_trimiteri_garda	creat
