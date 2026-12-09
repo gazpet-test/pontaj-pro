@@ -8,6 +8,7 @@
 // Credentiale in Vault: SALUS_USER / SALUS_PASS (iot_secret_get). Actiuni: sync (cron x-iot-secret sau JWT), test (JWT owner).
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { CognitoUserPool, CognitoUser, AuthenticationDetails } from 'npm:amazon-cognito-identity-js@6.3.12';
+import { poartaModul } from '../_shared/poartaModul.ts';
 
 const REGION = 'eu-central-1';
 const POOL_ID = 'eu-central-1_XGRz3CgoY';
@@ -48,12 +49,12 @@ Deno.serve(async (req: Request) => {
     const { data: cs } = await db.rpc('iot_secret_get', { p_name: 'IOT_CRON_SECRET' });
     if (!cs || cs !== sec) return json({ error: 'secret invalid' }, 401);
   } else {
-    const jwt = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
-    if (!jwt) return json({ error: 'fără autentificare' }, 401);
-    const uc = createClient(SUPA_URL, Deno.env.get('SUPABASE_ANON_KEY')!, { global: { headers: { Authorization: `Bearer ${jwt}` } } });
-    const { data } = await uc.auth.getUser();
-    if (!data?.user) return json({ error: 'token invalid' }, 401);
+    // F02 (audit edge 09.12.2026): din interfață, doar cu acces la modulul Clădire (owner sau intrare explicită pe 'cladire'),
+    // verificat înaintea Vault-ului SALUS, a cloud-ului și a scrierilor; eroare la citirea dreptului = refuz.
+    const acces = await poartaModul(req, db, ['cladire']);
+    if (!acces.ok) return json({ error: acces.error }, acces.status);
   }
+  const dinCron = !!sec;
   const setInteg = (patch: any) => db.from('iot_integrari').update({ ...patch, actualizat_la: new Date().toISOString() }).eq('cheie', 'salus');
 
   try {
@@ -88,7 +89,7 @@ Deno.serve(async (req: Request) => {
       const rep = shadows[d.device_code]?.state?.reported || {};
       let props: any = null, model = d.model;
       for (const [k, val] of Object.entries(rep)) if (val && typeof val === 'object' && 'properties' in (val as any)) { props = (val as any).properties; model = (val as any).model || model; break; }
-      if (!props) { out.push({ device: d.device_code, nume: d.name, ok: false, motiv: 'fără shadow' }); continue; }
+      if (!props) { out.push({ device: d.device_code, nume: d.name, ok: false, motiv: 'fără shadow', _privat: d._privat }); continue; }
       const x100 = (k: string) => typeof props[k] === 'number' ? props[k] / 100 : null;
       const v: Record<string, unknown> = {
         temp: x100('ep9:sIT600TH:LocalTemperature_x100'),
@@ -102,7 +103,7 @@ Deno.serve(async (req: Request) => {
         online: d.online ?? d.dashboard_attributes?.online ?? null,
       };
       const este_termostat = v.temp != null;
-      if (!este_termostat && v.onoff == null) { out.push({ device: d.device_code, nume: d.name, model, ok: true, sarit: 'fără senzori (TRV/receptor/repeater/gateway)' }); continue; }
+      if (!este_termostat && v.onoff == null) { out.push({ device: d.device_code, nume: d.name, model, ok: true, sarit: 'fără senzori (TRV/receptor/repeater/gateway)', _privat: d._privat }); continue; }
       const { data: disp } = await db.from('iot_dispozitive').upsert({
         sursa: 'salus', extern_id: d.device_code, nume: d.name || model || d.device_code,
         meta: { model, gateway: d._gw, gateway_nume: d._gw_nume, tip: este_termostat ? 'termostat' : (v.onoff != null ? 'releu' : 'senzor'), props_chei: Object.keys(props).slice(0, 60) },
@@ -110,10 +111,14 @@ Deno.serve(async (req: Request) => {
         ultima_citire: v, citit_la: new Date().toISOString(),
       }, { onConflict: 'sursa,extern_id', ignoreDuplicates: false }).select('id').single();
       if (disp?.id) await db.from('iot_citiri').insert({ dispozitiv_id: disp.id, valori: v });
-      out.push({ device: d.device_code, nume: d.name, model, ok: true, ...v });
+      out.push({ device: d.device_code, nume: d.name, model, ok: true, ...v, _privat: d._privat });
     }
     await setInteg({ stare: 'conectat', eroare: null, conectat_la: new Date().toISOString() });
-    return json({ ok: true, gateways: gws.length, dispozitive: out });
+    // F02: dispozitivele marcate private (gateway privat în config) nu intră în răspunsul către interfață — doar numărul lor;
+    // în BD rămân cu privat=true (vizibile prin regula lor). Cron-ul primește lista completă (răspuns păstrat doar de pg_net).
+    const publice = out.filter((x) => !x._privat).map(({ _privat, ...x }) => x);
+    const dispozitive = dinCron ? out.map(({ _privat, ...x }) => x) : publice;
+    return json({ ok: true, gateways: dinCron ? gws.length : gws.filter((g) => !cfgGw[g.id]?.privat).length, dispozitive, private_omise: dinCron ? 0 : out.length - publice.length });
   } catch (e) {
     const msg = (e as Error)?.message || String(e);
     await setInteg({ stare: 'eroare', eroare: msg });
