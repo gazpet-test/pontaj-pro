@@ -9,8 +9,7 @@
 
 import { useState, useEffect, useCallback } from 'react'
 import { supabase } from './lib/supabase.js'
-import { planFactura, costMediuDupaIntrare, actualizeazaStocCas } from './productieFacturaPlan.js'
-import { paginareKeyset } from './hrDeciziiUtil.js'
+import { planFactura, costMediuDupaIntrare, actualizeazaStocCas, cautaMaterialeComplet } from './productieFacturaPlan.js'
 import { dataAziBucuresti } from './magazieEipLogica.js'
 import { verificaFinalizare, esecSigur } from './productieLot.js'
 
@@ -772,16 +771,8 @@ function FacturaAiModal({ pending, onClose, onSaved, onError }) {
     try {
       // #4 (bug hunt 09.12.2026): planul complet ÎNAINTEA oricărei scrieri — material identificat neambiguu (denumire exactă,
       // fără ilike(...).limit(1)), UM identic cu al materialului, linii de stoc valide (productieFacturaPlan.js)
-      // r2: candidații se citesc COMPLET (keyset pe id până la pagina goală), fără plafon care ar putea ascunde o dublură
-      const rezPlan = await planFactura(ex.linii, async model => {
-        try {
-          return { data: await paginareKeyset((ultim, n) => {
-            let q = supabase.from('productie_materiale').select('id, denumire, um, cantitate, cost_mediu')
-              .ilike('denumire', model).order('id', { ascending: true }).limit(n)
-            return ultim == null ? q : q.gt('id', ultim)
-          }), error: null }
-        } catch (e) { return { data: null, error: e } }
-      })
+      // r2/r3: candidații se citesc COMPLET (keyset până la pagina goală, pagină fără listă = eroare), fără plafon
+      const rezPlan = await planFactura(ex.linii, model => cautaMaterialeComplet(supabase, model))
       if (!rezPlan.ok) { onError(rezPlan.eroare); return }
       const { data: { user } } = await supabase.auth.getUser()
       const antet = {

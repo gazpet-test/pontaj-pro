@@ -10,6 +10,7 @@
 // Linia „serviciu” (nebifată) nu intră în stoc, ca înainte.
 import { normalizeazaNumar } from './eipIntrareLogica.js'
 import { eroareCantitateIntrare } from './magazieIntrareStoc.js'
+import { paginareKeyset } from './hrDeciziiUtil.js'
 
 export const canonDenumire = s => String(s ?? '').normalize('NFC').trim().replace(/\s+/g, ' ').toLocaleLowerCase('ro-RO')
 // UM: litere mici, fără spații și puncte („Buc.” = „buc”); alte sinonime (m / ml / metri) NU se ghicesc.
@@ -66,6 +67,23 @@ export async function planFactura(linii, cauta) {
     materialPeNume.set(canon, m)
   }
   return { ok: true, plan: deStoc.map(p => ({ ...p, material: materialPeNume.get(p.canon) })) }
+}
+
+// Candidații pentru planFactura: TOATE materialele care potrivesc modelul, keyset pe id până la pagina GOALĂ ([]).
+// r3 (Jakarinos): o pagină fără listă (data lipsă / nu e tablou) NU încheie citirea — e eroare (L18 / L23), altfel o listă
+// incompletă ar ascunde un duplicat sau ar crea un material nou. Întoarce { data, error } cum cere planFactura.
+export async function cautaMaterialeComplet(db, model, pas = 1000) {
+  try {
+    const data = await paginareKeyset(async (ultim, n) => {
+      let q = db.from('productie_materiale').select('id, denumire, um, cantitate, cost_mediu')
+        .ilike('denumire', model).order('id', { ascending: true }).limit(n)
+      if (ultim != null) q = q.gt('id', ultim)
+      const r = await q
+      if (!r?.error && !Array.isArray(r?.data)) return { data: null, error: new Error('pagină de materiale fără listă (citire incompletă)') }
+      return r
+    }, pas)
+    return { data, error: null }
+  } catch (e) { return { data: null, error: e } }
 }
 
 // UPDATE-ul de stoc al unui material existent, condiționat (CAS, L01) pe TOT ce a decis planul: cantitate, cost, UM, denumire.

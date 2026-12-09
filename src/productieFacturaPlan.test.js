@@ -1,7 +1,7 @@
 // Bug hunt 09.12.2026 #4: factura de producție — material identificat neambiguu, refuz la UM diferită, plan înaintea scrierilor.
 import { describe, it } from 'vitest'
 import assert from 'node:assert/strict'
-import { planFactura, canonDenumire, canonUm, modelIlike, costMediuDupaIntrare, actualizeazaStocCas } from './productieFacturaPlan.js'
+import { planFactura, canonDenumire, canonUm, modelIlike, costMediuDupaIntrare, actualizeazaStocCas, cautaMaterialeComplet } from './productieFacturaPlan.js'
 
 // Căutarea simulată: ILIKE (fără diferență de litere, % = orice, \ escapează) pe lista de materiale.
 const cautaIn = materiale => async model => {
@@ -101,6 +101,51 @@ describe('planFactura (#4)', () => {
     assert.equal(canonDenumire('  Țeavă   OL '), 'țeavă ol')
     assert.equal(canonUm(' Buc. '), 'buc')
     assert.notEqual(canonUm('m'), canonUm('ml'))
+  })
+})
+
+describe('cautaMaterialeComplet + planFactura (#4 r3, L18 / L23)', () => {
+  // BD simulat cu plafon de server; `strica(nrPagina)` poate întoarce o pagină fără listă și fără eroare
+  const db = (randuri, { cap = 2, strica = () => false } = {}) => {
+    let nr = 0
+    return {
+      from() {
+        const st = { f: [] }
+        const q = {
+          select() { return q }, order() { return q },
+          ilike(c, model) { const re = new RegExp('^' + model.replace(/%/g, '.*') + '$', 'is'); st.f.push(r => re.test(r[c])); return q },
+          limit(n) { st.n = n; return q },
+          gt(c, v) { st.f.push(r => r[c] > v); return q },
+          then(res, rej) {
+            nr++
+            if (strica(nr)) return Promise.resolve({ data: null, error: null }).then(res, rej)
+            const data = randuri.filter(r => st.f.every(f => f(r))).sort((a, b) => a.id - b.id).slice(0, Math.min(st.n, cap))
+            return Promise.resolve({ data, error: null }).then(res, rej)
+          },
+        }
+        return q
+      },
+    }
+  }
+  const BD = [
+    { id: 1, denumire: 'Tabla', um: 'kg', cantitate: 5, cost_mediu: 1 },
+    { id: 2, denumire: 'Tabla zincata', um: 'kg', cantitate: 5, cost_mediu: 1 },
+    { id: 3, denumire: ' Tabla ', um: 'm', cantitate: 3, cost_mediu: 2 },
+  ]
+  const cauta = baza => model => cautaMaterialeComplet(baza, model, 2)
+
+  it('citire completă pe pagini (plafon 2): dublura de pe pagina a doua e văzută → ambiguu', async () => {
+    const r = await planFactura([linie({ descriere: 'Tabla', um: 'kg' })], cauta(db(BD)))
+    assert.equal(r.ok, false)
+    assert.match(r.eroare, /2 materiale/)
+  })
+
+  it('contraexemplul Jakarinos: PRIMA pagină fără listă → excepție, nu „material nou”', async () => {
+    await assert.rejects(planFactura([linie({ descriere: 'Tabla', um: 'kg' })], cauta(db(BD, { strica: n => n === 1 }))), /Nimic nu a fost scris/)
+  })
+
+  it('contraexemplul Jakarinos: o pagină ULTERIOARĂ fără listă → excepție, nu ambiguitate ascunsă', async () => {
+    await assert.rejects(planFactura([linie({ descriere: 'Tabla', um: 'kg' })], cauta(db(BD, { strica: n => n === 2 }))), /Nimic nu a fost scris/)
   })
 })
 
