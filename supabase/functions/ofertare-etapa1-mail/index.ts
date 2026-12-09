@@ -15,6 +15,7 @@
 // scris literal în cod, ci se verifică prin Vault (fn_verifica_radar_secret), care acceptă și
 // valoarea precedentă cât ține fereastra de rotire. Calea pe JWT rămâne neatinsă.
 import { createClient } from 'npm:@supabase/supabase-js@2';
+import { poartaOfertare } from '../_shared/poartaOfertare.ts';
 
 const CORS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -45,15 +46,27 @@ Deno.serve(async (req: Request) => {
     if (okSecret === true) eCron = true;
     else return json({ error: 'secret invalid' }, 401);
   }
+  // F02 (audit edge 09.12.2026): fiecare cale își are acțiunile ei, decise ÎNAINTEA oricărei citiri service_role:
+  //   - secretul cron autorizează DOAR raport_zilnic (nu previzualizare / trimiterea Etapei 1);
+  //   - utilizatorul trebuie să aibă acces la modulul Ofertare (fn_are_acces_ofertare pe clientul LUI, _shared/poartaOfertare.ts)
+  //     și nu poate porni raport_zilnic (mailurile de reminder către echipă sunt ale cron-ului).
+  if (eCron && actiune !== 'raport_zilnic') return json({ error: 'secretul cron autorizează doar raport_zilnic' }, 403);
   if (!eCron) {
-    const jwt = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
-    if (!jwt) return json({ error: 'fără autentificare' }, 401);
-    const uc = createClient(SUPA_URL, Deno.env.get('SUPABASE_ANON_KEY')!, { global: { headers: { Authorization: `Bearer ${jwt}` } } });
-    const { data: ud } = await uc.auth.getUser();
-    if (!ud?.user) return json({ error: 'token invalid' }, 401);
-    userId = ud.user.id;
+    const ctx: { userId?: string } = {};
+    const refuz = await poartaOfertare(req, { context: ctx });
+    if (refuz) return refuz;
+    if (!ctx.userId) return json({ error: 'unauthorized' }, 401);
+    if (actiune !== 'etapa1' && actiune !== 'previzualizare') return json({ error: `acțiune nepermisă din interfață: ${actiune}` }, 403);
+    userId = ctx.userId;
     const { data: me } = await db.from('profiles').select('name, email').eq('id', userId).maybeSingle();
-    meNume = me?.name || ud.user.email || meNume; meMail = me?.email || ud.user.email || OFFICE;
+    // fallback ca înainte: emailul din identitatea verificată (Auth) când profilul n-are email / nume (review jak F02a r1, P2)
+    let emailAuth: string | null = null;
+    if (!me?.email || !me?.name) {
+      const jwt = /^Bearer\s+(\S+)$/i.exec(req.headers.get('Authorization') || '')?.[1] || '';
+      const { data: au } = await db.auth.getUser(jwt);
+      emailAuth = au?.user?.id === userId ? au.user.email ?? null : null;
+    }
+    meNume = me?.name || emailAuth || meNume; meMail = me?.email || emailAuth || OFFICE;
   }
 
   // echipa Ofertare = acces explicit la modul + ownerii
