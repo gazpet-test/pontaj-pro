@@ -8,8 +8,10 @@ dedicată, merge-ul și acordul owner-ului.
 ## Instalarea pe serverul AI (după merge și „da”-ul owner-ului)
 
 Lansatorul `scripts/server/grafic_worker_lansator.py` face o singură preluare (`--o-data`) la fiecare pornire și iese; coada goală = fără apel AI.
-1. `C:\ProgramData\Gazpet\grafic-automat\` (ACL: contul serverului, SYSTEM, Administrators) cu `lansator.py` = copia byte cu byte din main și `cod\` =
-   clonă git a repo-ului pe commit-ul din main care conține workerul (actualizarea = pas deliberat: `git -C cod fetch` + `checkout <commit>`).
+1. `C:\ProgramData\Gazpet\grafic-automat\` (ACL fără moștenire: doar contul serverului, SYSTEM, Administrators — lansatorul refuză dacă un grup
+   larg are drept de scriere) cu `lansator.py` = copia byte cu byte din main și `cod\` = clonă git a repo-ului făcută cu `-c core.autocrlf=false`
+   (fișierele trebuie să fie identice byte cu byte cu blob-urile din commit), pe commit-ul din main care conține workerul; actualizarea = pas
+   deliberat: `git -C cod fetch origin main` + `checkout <commit>`. Dosarul `cod` nu primește `npm install` (workerul nu are dependențe externe).
 2. Secretele în `C:\Users\Gazpet-Ai\.secrete\`: `grafic_worker_secret.txt` (scripts/server/secret_nou.sh) și `grafic_anthropic_api_key.txt` (cheia dedicată).
 3. Proba: `python -I -B lansator.py --proba` (verifică tot, nu pornește workerul).
 4. Task-ul: `bash scripts/server/task_nou.sh "Grafic automat worker (Gazpet)" C:/ProgramData/Gazpet/grafic-automat/lansator.py 2`.
