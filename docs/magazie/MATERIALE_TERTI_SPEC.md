@@ -8,7 +8,9 @@ din politici, jurnalul după dreptul actual, amprenta așteptată la verificarea
 înlocuire, data evaluării pe toate stările, ZIP pe fișier, pagini corectabile, anvelopa canonică și refuzurile, Q10 înainte de PR 1,
 dependențele dintre PR-uri, ciclul de viață al documentelor) · v4: după r3 (NO-GO, 6 constatări, toate preluate: dreptul pe fiecare
 operație de document, referința la document cu versiune în ieșire / înlocuire / creare, înlocuirea cu un document existent, Q16 B pe fișier,
-predicatul unic „dosar incomplet” fără liniile anulate, `nr_document` text + `nr_cheie`).
+predicatul unic „dosar incomplet” fără liniile anulate, `nr_document` text + `nr_cheie`) · v5: după r4 (GO cu condiții, 3 P2 preluate:
+eligibilitatea pe fișier din `v_mat_terti_fisiere_export`, rândurile „omis” fără pagini pentru orice fișier exclus, `drept_cerut` memorat
+în jurnal pentru reluare).
 
 ## 0. Scop și decizia owner-ului
 
@@ -411,6 +413,8 @@ Trigger-e refuză UPDATE / DELETE / TRUNCATE.
 ### 3.7 Jurnalul operațiilor — `mat_terti_operatii` (idempotență, L04 / L05)
 
 * `cheie` uuid PK, `tip_operatie`, `proiect_id`, `autor`;
+* `drept_cerut` CHECK ∈ (`scriere`, `corectie`, `verificare_ctc`): acțiunea de autorizare **cerută la execuția reușită**, stabilită sub
+  lock-ul proiectului înaintea oricărei modificări (de exemplu `corectie` pentru înlocuirea unui document sub dovadă confirmată);
 * `hash_cerere` = sha256 pe **anvelopa canonică** `{"op": <numele RPC-ului>, "v": 1, "args": {<toate argumentele în afară de p_cheie,
   inclusiv versiunile așteptate>}}`, serializată jsonb cu cheile sortate. Operația intră în hash, deci două RPC-uri diferite cu argumente
   identice dau hash-uri diferite;
@@ -424,8 +428,8 @@ Trigger-e refuză UPDATE / DELETE / TRUNCATE.
   prima a fost refuzată, e evaluată de la capăt.
 
 **Reluarea și dreptul actual (L09)**:
-* aceeași cheie, același autor, aceeași operație și același hash → rezultatul salvat, dar **numai dacă apelantul are acum** dreptul cerut de
-  operație pe proiect; altfel `drept`;
+* aceeași cheie, același autor, aceeași operație și același hash → rezultatul salvat, dar **numai dacă apelantul are acum**
+  `fn_mat_terti_drept(proiect_id, drept_cerut)` (dreptul memorat; nu se recalculează din starea de după operație); altfel `drept`;
 * alt hash, altă operație sau alt autor → `cheie_refolosita`;
 * RLS pe jurnal: `autor = auth.uid() AND fn_mat_terti_drept(proiect_id, 'citire')`. După retragerea accesului, contul nu mai citește
   payload-ul sau rezultatul;
@@ -511,6 +515,7 @@ Lipsurile se calculează și pentru liniile **închise**: dosarul trebuie comple
 
 * `v_mat_terti_stoc`: o linie pe poziție, cu recepția, categoria, cantitățile, starea derivată și `lipsuri` (la data din
   `fn_mat_terti_data_evaluare`).
+* `v_mat_terti_fisiere_export`: un rând pe fișier, cu eligibilitatea pentru exportul „doar conform” și motivele (§5.3).
 * `v_mat_terti_carte`: manifestul cărții (§5.3). Un rând pe (categorie, document, rol: intrare / linie / ieșire), cu fișierul, paginile,
   starea verificării și lipsurile liniilor.
 * `v_mat_terti_sold_proiect`: pe proiect, cei trei indicatori de la §4.3: pozițiile cu sold > 0, cele cu `destinatie_nejustificata` și cele cu
@@ -645,9 +650,15 @@ are și cheia `magazie`), sau i se cere magaziei.
   Secțiunea nu se omite niciodată în tăcere.
 * **Ce intră**: implicit (Q16 A) tot ce e activ; documentele neverificate sau neconforme apar marcate ca atare. La Q16 B (doar „conform”)
   filtrul se aplică **pe fișier**, pentru că ZIP-ul conține fișiere întregi:
-  * un fișier intră în ZIP doar dacă **toate** documentele active din el sunt conforme;
-  * un fișier mixt (aviz conform + declarație neconformă) e exclus întreg, iar documentele lui conforme apar în borderou ca „omis — fișier
-    mixt cu document neconform / neverificat”, cu „EXPORT INCOMPLET”;
+  * eligibilitatea se ia din vederea `v_mat_terti_fisiere_export` (security_invoker): un rând pe fișier, cu `eligibil_doar_conform`
+    calculat peste **toate** documentele active ale fișierului, inclusiv cele nelegate sau legate în altă categorie, plus `motive` (lista
+    documentelor neconforme / neverificate, cu tipul și numărul). Manifestul consumă acest rezultat; nu îl recalculează din rândurile
+    cărții. Testul cuprinde un document activ nelegat, neverificat, care face fișierul neeligibil;
+  * un fișier intră în ZIP doar dacă e eligibil;
+  * **orice** fișier exclus (mixt sau numai cu documente neconforme / neverificate) primește în borderou, în locul primei lui apariții, un rând
+    „omis: <documentele categoriei din el> — motiv: <motive>”. O categorie cu toate fișierele excluse apare doar cu aceste rânduri, nu dispare;
+  * fișierele omise **nu consumă pagini** în numerotarea exportului și nu apar ca fișiere livrate (fără nume `MT-<nnn>`);
+  * orice omisiune pune „EXPORT INCOMPLET” pe borderou și pe ZIP;
   * nimic exclus nu ajunge fizic în ZIP fără rândul care îi explică starea.
 
   Extragerea intervalelor de pagini în PDF-uri separate nu face parte din această lucrare.
