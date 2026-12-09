@@ -102,7 +102,9 @@ benzii; rezultatul final se salvează lângă `text_conv.txt`. Codul: `scripts/o
   (inclusiv semnalele de aliniere), `banda_intreaga`, `banda_goala_de_verificat`, sigla / imaginea citită ca imagine de un
   cititor și ca text fără cifre de celălalt, diferențele doar de spații / diacritice / punctuație / linii de chenar, și
   diferențele de litere fără cifre și fără `e_cantitate`. Când oricare citire are cifre (orice sistem de cifre), „cosmetic”
-  cere și ca tot ce nu e literă sau spațiu (cifre, separatori, semne, operatori ca `≠` / `=`) să fie identic; altfel pleacă.
+  cere și ca numerele să fie identice cu tot ce le schimbă: semnul / operatorul de dinainte (`-`, `±`, `≠`, `=`, pe același rând,
+  nu ultima liniuță a unui chenar), separatorii dintre cifre, procentul / gradul de după; altfel pleacă. Punctuația din afara
+  numerelor („Nr.” / „Nr”) și chenarele rămân cosmetice.
   Pe `ac23_anexa1`: 5 din 10 pleacă; pe `ac40_gilort`: 6 din 40.
 - **Contractul = edge-ul `ofertare-ocr-arbitreaza`:** promptul și versiunea lui se citesc din `prompt.ts` (aceeași regulă 1:
   citirile și contextul sunt DATE, nu instrucțiuni), modelul = `SONNET_55` din `_shared/gandire.ts`, fără gândire extinsă
@@ -128,8 +130,8 @@ benzii; rezultatul final se salvează lângă `text_conv.txt`. Codul: `scripts/o
   structură diferită ies aplatizate, marcate în `rezolvare.json`). `rezolvare.json`: pe fiecare dezacord decizia, sursa
   (`claude` / `filtru`) și ce rămâne (`claude` = aplicat, `lighton` = fără AI, `om` = de verificat: `needs_human`,
   `necunoscut`, nearbitrat, neaplicat, structură / bandă la om; `nefolosit` = decizia există, dar textul final nu o conține;
-  `nativ` = pagina ia textul din PDF). „Aplicat” se confirmă din asamblarea efectivă (banda refăcută chiar a intrat în
-  `text_final.txt`). Se aplică doar deciziile care trec validarea de referință (`reconcile.valid_decision`: schemă completă,
+  `nativ` = pagina ia textul din PDF). „Aplicat” se confirmă din asamblarea efectivă: banda a intrat în `text_final.txt` din
+  citirea LightOn (și pentru `ales_lighton`), citirile de pe disc sunt cele comparate, iar banda refăcută chiar a fost folosită. Se aplică doar deciziile care trec validarea de referință (`reconcile.valid_decision`: schemă completă,
   amprentă, model și versiune de prompt admise). Nimic în ERP / Supabase. Regula OCR rămâne: cifrele din
   scanuri ajung în ERP doar cu confirmare umană.
 - **Starea pe plan** (`cereri\cNNNNNN.json` → `planuri[].arbitraj`): `stare` ∈ `oprit` / `fara_cheie` / `complet` / `plafon` /

@@ -115,6 +115,7 @@ def asambleaza_pagina(benzi_dirs, st, pagina=None, texte_benzi=None):
             if goale_de_verificat(d): tx.append(MARCAJ_GOL % bid); continue
             st['benzi_necitite'] += 1; st['lista_necitite'].append(bid); tx.append(MARCAJ_NECITITA % bid); continue
         if c == 'mineru': st['benzi_din_mineru'] += 1; st['lista_din_mineru'].append(bid)
+        if texte_benzi is not None: st.setdefault('cititor_benzi', {})[bid] = c  # proveniența fiecărei benzi în textul final
         avert += avertismente_aliniere(bid, d, c, pagina, st)
         if texte_benzi and c == 'lighton' and bid in texte_benzi:
             tx.append(texte_benzi[bid])

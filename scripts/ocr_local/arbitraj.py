@@ -65,6 +65,17 @@ STARI = ('oprit', 'fara_cheie', 'complet', 'plafon', 'oprit_needs_human', 'eroar
 DECIZII_CLAUDE = ('ales_lighton', 'ales_mineru', 'text_propus', 'needs_human')
 
 
+def _zi_valida(z):
+    """Zi calendaristica reala AAAA-LL-ZZ (Jakarinos r2 P2: „2026-99-99” trecea de forma si ieșea din totalul zilei)."""
+    import datetime as dt
+    if not (isinstance(z, str) and re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', z)):
+        return False
+    try:
+        return dt.date.fromisoformat(z).isoformat() == z
+    except ValueError:
+        return False
+
+
 def unitati(x):
     """Bani in unitati intregi de 0,0001 USD (ca in edge): comparatiile nu depind de virgula mobila."""
     return int(round(x * 1e4))
@@ -263,19 +274,18 @@ def cheie_continut(s):
     return ''.join(out)
 
 
+# un numar cu ce il schimba: semnul / operatorul lipit (sau separat prin spatii) dinainte, cifrele din ORICE sistem (\d e Unicode
+# in Python, plus exponentii / fractiile uzuale), separatorii dintre cifre si procentul / gradul de dupa
+_CIFRA = r'(?:\d|[²³¹¼½¾])'
+# semnul: doar pe acelasi rand ([ \t], nu \s - un chenar de pe randul de deasupra nu e minus) si nu ca ultim caracter al unui chenar
+NUMAR_SEMNIFICATIV = re.compile(r'(?:(?<![-=_])[-+±−–=≠<>≤≥≈~][ \t]*)?' + _CIFRA + r'+(?:[.,/:]' + _CIFRA + r'+)*(?:[ \t]*[%‰°])?')
+
+
 def proiectie_numerica(s):
-    """Tot ce nu e litera, semn al literei sau spatiu, in forma NEDESCOMPUSA: cifrele (orice sistem), separatorii, semnele (- − ±),
-    operatorii (≠ = ≤ <), unitatile-simbol. Doua citiri cu cifre se pot declara „cosmetice” doar daca proiectia e identica
-    (Jakarinos r1 P1: „١,٥” / „١٥”, „-٥” / „٥”, „≠ 50” / „= 50”)."""
-    out, dupa_litera = [], False
-    for ch in unicodedata.normalize('NFC', s):
-        cat = unicodedata.category(ch)
-        if cat[0] == 'M' and dupa_litera:
-            continue
-        dupa_litera = cat[0] == 'L'
-        if cat[0] != 'L' and not ch.isspace():
-            out.append(ch)
-    return ''.join(out)
+    """Numerele citirii, in forma NFC, fiecare cu semnul / operatorul de dinainte si separatorii lui (spatiile scoase). Doua citiri
+    cu cifre se pot declara „cosmetice” doar daca proiectia e identica (Jakarinos r1 P1: „١,٥” / „١٥”, „-٥” / „٥”, „≠ 50” / „= 50”).
+    Punctuatia din afara numerelor („Nr.” / „Nr”) si chenarele raman cosmetice (Jakarinos r2 P2)."""
+    return [re.sub(r'[ \t]+', '', m.group(0)) for m in NUMAR_SEMNIFICATIV.finditer(unicodedata.normalize('NFC', s))]
 
 
 def are_cifre(s):
@@ -402,8 +412,8 @@ class Arbitraj:
                 raise RuntimeError('registrul de cost are o linie invalida: verificare manuala')
             cheie = (x['a'], x['k'])
             if x['faza'] == 'rezervat':
-                if cheie in inc or not (isinstance(x.get('zi'), str) and re.fullmatch(r'\d{4}-\d{2}-\d{2}', x['zi'])
-                                        and isinstance(x.get('cerere'), str) and re.fullmatch(r'c\d{6}', x['cerere'])):
+                if cheie in inc or not (_zi_valida(x.get('zi'))
+                                        and isinstance(x.get('cerere'), str) and re.fullmatch(r'c[0-9]{6}', x['cerere'])):
                     raise RuntimeError('registrul de cost: rezervare dubla sau incompleta: verificare manuala')
                 inc[cheie] = {'zi': x['zi'], 'cerere': x['cerere'], 'u': unitati(usd), 'decontat': False}
             else:
@@ -693,10 +703,11 @@ def reconciliaza(d, doc, text_fn, cerere=None):
     for band in doc['bands']:
         bi = pe_banda.get(band['id'], [])
         aplic = {i['id']: v for i in bi for v in [_validata(m.get(i['item_sha256']), i, politica)] if v is not None}
-        schimbari = [i for i in bi if i['id'] in aplic and aplic[i['id']]['decizie'] != 'ales_lighton']
-        if not schimbari:
-            aplicat.update(i['id'] for i in bi if i['id'] in aplic)  # ales_lighton = textul de baza, deja corect
+        if not aplic:
             continue
+        schimbari = [i for i in bi if i['id'] in aplic and aplic[i['id']]['decizie'] != 'ales_lighton']
+        # citirile se verifica pe ORICE banda cu decizii aplicabile, si pe cele doar cu ales_lighton (Jakarinos r2 P2): decizia e
+        # legata de citirile comparate; alta citire pe disc = decizia nu mai descrie textul
         motiv = None
         if any(i['tip'] in ('banda_intreaga', 'banda_goala_de_verificat') for i in bi):
             motiv = 'banda la om (citire incompleta / goala)'
@@ -710,6 +721,9 @@ def reconciliaza(d, doc, text_fn, cerere=None):
             if raws is None or not ok_l or any(hashlib.sha256(raws[r].encode('utf-8')).hexdigest() != (i.get('raw_sha256') or {}).get(r)
                                                for i in bi for r in raws):
                 motiv = 'citirile benzii nu mai sunt cele comparate'
+        if motiv is None and not schimbari:
+            aplicat.update(i['id'] for i in bi if i['id'] in aplic)  # doar ales_lighton: textul de baza (confirmat mai jos din asamblare)
+            continue
         if motiv is None:
             # structura_tabele (tabel la un cititor, text la celalalt) nu se arbitreaza: banda se reface pe textul aplatizat al LightOn,
             # exact cum a comparat-o compare_band (pozitiile itemilor sunt in acel text)
@@ -731,14 +745,17 @@ def reconciliaza(d, doc, text_fn, cerere=None):
                     benzi.append({'band': band['id'], 'page': band['page'],
                                   'aplatizata': any(i['tip'] == 'structura_tabele' or i.get('semnal') == 'structura_diferita' for i in bi)})
         if motiv is not None:
-            for i in schimbari:
-                neaplicat[i['id']] = motiv
+            for i in bi:
+                if i['id'] in aplic:
+                    neaplicat[i['id']] = motiv
     tf = text_fn(d, doc, texte_benzi=texte, nume='text_final.txt')
     # „aplicat” se confirma din asamblarea EFECTIVA (Jakarinos r1 P2): textul final scris, banda refacuta folosita, pagina fara text
     # nativ (pe o pagina nativa textul vine din PDF si citirile OCR nu intra deloc)
     scris = isinstance(tf, dict) and isinstance(tf.get('sha256'), str)
     folosite = set(tf.get('benzi_inlocuite') or []) if scris else set()
     native = set(tf.get('lista_pagini_native') or []) if scris else set()
+    # cititorul din care a intrat fiecare banda in textul final: orice decizie (si ales_lighton) e pe baza LightOn (Jakarinos r2 P2)
+    cititor = (tf.get('cititor_benzi') or {}) if scris else {}
     for b in benzi:
         b['folosita'] = b['band'] in folosite
     lista = []
@@ -753,6 +770,8 @@ def reconciliaza(d, doc, text_fn, cerere=None):
             ramane, motiv = 'om', 'neaplicat: ' + neaplicat[it['id']]
         elif it['id'] in aplicat and not scris:
             ramane, motiv = 'nefolosit', 'text final nescris (%s)' % str(tf.get('sarit') or tf.get('eroare') or '?')[:150]
+        elif it['id'] in aplicat and cititor.get(it['band']) != 'lighton':
+            ramane, motiv = 'nefolosit', 'textul final are banda din alt cititor (%s), nu din LightOn' % cititor.get(it['band'])
         elif schimba and it['band'] not in folosite:
             ramane, motiv = 'nefolosit', 'banda refacuta nu a intrat in textul final'
         elif it['id'] in aplicat:

@@ -64,7 +64,8 @@ def text_fn(d, doc, texte_benzi=None, nume='text_conv.txt', nativ=''):
     (pathlib.Path(d) / nume).write_text(text, encoding='utf-8', newline='\n')
     out = {'cale': str(pathlib.Path(d) / nume), 'caractere': st['caractere'], 'sha256': st['sha256']}
     if texte_benzi is not None:
-        out.update(benzi_inlocuite=st.get('benzi_inlocuite', []), lista_pagini_native=st.get('lista_pagini_native', []))
+        out.update(benzi_inlocuite=st.get('benzi_inlocuite', []), lista_pagini_native=st.get('lista_pagini_native', []),
+                   cititor_benzi=st.get('cititor_benzi', {}))
     return out
 
 
@@ -161,8 +162,18 @@ class FiltruTests(unittest.TestCase):
 
     def test_diacritice_langa_cifre_raman_cosmetice(self):
         self.assertEqual(ARB.clasifica(it('text', 'Ștefănești 12', 'Stefanesti 12', True))[0], 'fara_ai')
-        # punctuatie in plus cand exista cifre: conservator, pleaca (proiectia numerica difera)
-        self.assertEqual(ARB.clasifica(it('text', 'Ştefăneşti, 12', 'Ștefănești 12', True))[0], 'trimite')
+        self.assertEqual(ARB.clasifica(it('text', 'Ştefăneşti, 12', 'Ștefănești 12', True))[0], 'fara_ai')
+
+    def test_punctuatia_si_chenarele_langa_numere_raman_cosmetice(self):
+        # Jakarinos r2 P2: punctuatia din afara numerelor si chenarele nu consuma plafonul
+        for a, b in (('Nr. 12', 'Nr 12'), ('105 mc\n---', '105 mc'), ('---\n105 mc', '105 mc'), ('=====\n-----\n7 buc', '7 buc'),
+                     ('(12)', '12'), ('art. 5:', 'art 5'),
+                     ('pozitia -\n105 mc', 'pozitia 105 mc'),   # cratima de la capat de rand nu e minusul numarului de dedesubt
+                     ('---- 12 buc', '12 buc')):                 # ultima liniuta a unui chenar nu e minus
+            self.assertEqual(ARB.clasifica(it('text', a, b, True))[0], 'fara_ai', (a, b))
+        # dar semnul / separatorul lipit de numar ramane semnificativ, si pe acelasi rand separat prin spatiu
+        for a, b in (('- 5 mc', '5 mc'), ('AB-12', 'AB12'), ('1 000', '1000'), ('12:30', '1230'), ('5 %', '5'), ('± 2', '2')):
+            self.assertEqual(ARB.clasifica(it('text', a, b, True))[0], 'trimite', (a, b))
 
     def test_fara_ai_tipuri_si_diferente_fara_cifre(self):
         for tip in ('structura_tabele', 'banda_intreaga', 'banda_goala_de_verificat'):
@@ -328,6 +339,22 @@ class PlanTests(unittest.TestCase):
             rec = ARB.reconciliaza(d, plan, lambda *a, **k: dict(text_fn(*a, **k), benzi_inlocuite=[]))
             self.assertEqual((rec['sumar']['nefolosite'], rec['sumar']['aplicate_claude']), (1, 1))  # ales_lighton ramane valid
 
+    def test_ales_lighton_confirmat_din_provenienta(self):
+        # Jakarinos r2 P2: ales_lighton nu e „claude” daca banda a intrat din MinerU sau citirea LightOn s-a schimbat / invalidat
+        with temporar() as tmp:
+            d, plan = self.pregateste(tmp)
+            ARB.Arbitraj(tmp / 'coada', 'c000001', CFG, CHEIE, ARB.contract_arbitru(), http=Api(lambda c, n: raspuns('ales_lighton'))).plan(d, plan)
+            rec = ARB.reconciliaza(d, plan, lambda *a, **k: dict(text_fn(*a, **k), cititor_benzi={'p0001_b0': 'mineru'}))
+            self.assertEqual((rec['sumar']['aplicate_claude'], rec['sumar']['nefolosite']), (0, 2))
+            (d / 'rezolvare.json').unlink()
+            r = d / 'page0001' / 'p0001_b0' / 'lighton' / 'result.json'
+            j = json.loads(r.read_text(encoding='utf-8'))
+            j['ok'] = False
+            r.write_text(json.dumps(j), encoding='utf-8')
+            rec = ARB.reconciliaza(d, plan, text_fn)
+            self.assertEqual((rec['sumar']['aplicate_claude'], rec['sumar']['la_om']), (0, 2))
+            self.assertTrue(all('nu mai sunt cele comparate' in x['motiv'] for x in rec['dezacorduri'] if x['sursa'] == 'claude'))
+
     def test_text_final_nescris_deciziile_nefolosite(self):
         with temporar() as tmp:
             d, plan = self.pregateste(tmp)
@@ -482,6 +509,20 @@ class SigurantaTests(unittest.TestCase):
             self.assertEqual(zi, cer)
             self.assertEqual(cer, sum(ARB.unitati(y['usd']) for y in rez_))
             self.assertGreater(cer, 0)
+
+    def test_zi_imposibila_in_registru_blocheaza(self):
+        # Jakarinos r2 P2: forma corecta, data imposibila
+        for zi in ('2026-99-99', '2026-02-30', '2026-13-01', '0000-01-01'):
+            with temporar() as tmp:
+                d = tmp / 'plan'
+                items_sintetice(d, 1)
+                (tmp / 'coada').mkdir()
+                (tmp / 'coada' / ARB.FISIER_COST).write_text(json.dumps({'a': 'x', 'k': 1, 'faza': 'rezervat', 'usd': 3.0, 'zi': zi,
+                                                                         'cerere': 'c000009'}) + '\n', encoding='utf-8')
+                api = Api(lambda c, n: raspuns('ales_mineru'))
+                with self.assertRaises(RuntimeError, msg=zi):
+                    self.arb(tmp / 'coada', api).plan(d, None)
+                self.assertEqual(len(api.cereri), 0)
 
     def test_registru_inconsistent_blocheaza_apelurile(self):
         azi = time.strftime('%Y-%m-%d')

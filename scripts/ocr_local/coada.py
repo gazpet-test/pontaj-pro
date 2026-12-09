@@ -820,7 +820,8 @@ def text_plan(plan_dir, doc, texte_benzi=None, nume='text_conv.txt'):
            'pagini_native': st.get('native'), 'pagini_ocr': st.get('ocr'),
            'aliniere_de_verificat': st.get('aliniere_de_verificat'), 'lista_aliniere': st.get('lista_aliniere')}  # aliniere.py (27.11.2026)
     if texte_benzi is not None:  # textul final: ce benzi refăcute au intrat efectiv, ce pagini au luat textul nativ
-        out.update(benzi_inlocuite=st.get('benzi_inlocuite', []), lista_pagini_native=st.get('lista_pagini_native', []))
+        out.update(benzi_inlocuite=st.get('benzi_inlocuite', []), lista_pagini_native=st.get('lista_pagini_native', []),
+                   cititor_benzi=st.get('cititor_benzi', {}))
     return out
 
 
