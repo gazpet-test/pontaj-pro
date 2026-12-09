@@ -534,7 +534,7 @@ class FakePage:
     butoane = cate butoane „Inchide” vizibile intoarce locator().all()."""
     def __init__(self, capturi, derulare="miscare", butoane=1, panou_ramane=True, dispare=True, aduce=True, extinde=None, efecte=None,
                  rezultate=None, casete=1, caseta="", caseta_blocata=False, aplicatie=True, incarcare_ok=True, main_inainte=None, main_dupa=None,
-                 panou_initial=False, rand_schimbat=False, info_schimbat=None, caseta_blocata_dupa=0):
+                 panou_initial=False, rand_schimbat=False, info_schimbat=None, caseta_blocata_dupa=0, capat=None):
         """butoane = cate butoane de inchidere vizibile IN containerul panoului; panou_ramane = panoul inca exista la termina(); dispare = dupa click panoul dispare;
         aduce = raspunsul pasului de completare (randul gasit unic si adus in ecran); extinde = raspunsurile lui _JS_EXTINDE, in ordine (ultimul se repeta);
         efecte = raspunsurile lui _JS_EFECTE dupa apasare (implicit aceleasi ca inainte).
@@ -555,6 +555,8 @@ class FakePage:
         self.main_inainte = main_inainte or {"titlu": None, "ids": []}; self.main_dupa = main_dupa
         # info_schimbat = functie (info -> info) pentru lista recitita la alegerea randului; caseta_blocata_dupa = primele N goliri ignorate (apoi merg)
         self.info_schimbat = info_schimbat; self.caseta_blocata_dupa = caseta_blocata_dupa
+        # capat = raspunsurile derularii la capat (_JS_LA_CAPAT), in ordine (ultimul se repeta); implicit: deja jos, inaltimea constanta
+        self.capat = list(capat or [{"derulabil": True, "sus": 4000, "vizibil": 1000, "inaltime": 5000}])
         self.rand_schimbat = rand_schimbat; self.url = None; self.adrese = []; self.umpleri = []; self.clic_rezultat = []; self.deschisa = False
         pg = self
         class _Loc:
@@ -588,6 +590,9 @@ class FakePage:
             return self.extinde.pop(0) if len(self.extinde) > 1 else self.extinde[0]
         if js == C._JS_EFECTE: self.ordine.append("efecte"); return self.efecte.pop(0) if len(self.efecte) > 1 else self.efecte[0]
         if js == C._JS_APLICATIE: self.ordine.append("aplicatie"); return self.aplicatie
+        if js == C._JS_LA_CAPAT:
+            self.ordine.append("capat"); v = self.capat.pop(0) if len(self.capat) > 1 else self.capat[0]
+            return dict(v) if isinstance(v, dict) else v
         if js == C._JS_MAIN:
             if not self.deschisa: return dict(self.main_inainte)
             return dict(self.main_dupa) if self.main_dupa else {"titlu": T, "ids": [cheie(1000 + len(self.clic_rezultat))]}
@@ -956,6 +961,28 @@ class DeschidereFaraReincarcare(unittest.TestCase):
         with self.assertRaises(RuntimeError) as cm: c.deschide("asistent", NUMAR, T)
         self.assertIn("ABORT_WRONG_CHAT", str(cm.exception))
 
+    def test_citirea_porneste_de_la_mesajele_recente(self):
+        # jak r2 P1: conversatia tinta deja deschisa, ramasa derulata in istoric: inainte de prima captura cu panoul, panoul e adus la capat pana la doua
+        # citiri consecutive la capat cu aceeasi inaltime (WhatsApp incarca mesajele noi: inaltimea creste)
+        acelasi = {"titlu": T, "ids": [cheie(1), cheie(2)]}
+        sus = {"derulabil": True, "sus": 0, "vizibil": 1000, "inaltime": 5000}
+        jos5, jos6_nu, jos6 = dict(sus, sus=4000), dict(sus, sus=4000, inaltime=6000), dict(sus, sus=5000, inaltime=6000)
+        c = pagina_cautare(main_inainte=acelasi, main_dupa=acelasi, capat=[sus, jos5, jos6_nu, jos6, jos6])
+        self.assertEqual(self.ok(c), T); self.assertTrue(c.numar_verificat)
+        o = c.page.ordine
+        self.assertEqual(o.count("capat"), 5)
+        self.assertLess(ultima(o, "capat"), ultima(o, "captura"))                                      # la capat INAINTEA capturii cu panoul
+        self.assertLess(o.index("click #main header [data-testid=\"conversation-info-header-button\"]"), o.index("capat"))
+        # nici un panou derulabil (totul in ecran): o singura verificare
+        c = pagina_cautare(capat=[{"derulabil": False}]); self.ok(c)
+        self.assertEqual(c.page.ordine.count("capat"), 1)
+        # nu ajunge niciodata la capat / raspuns ilizibil: refuz, nimic citit / scris (si pe calea de rezerva)
+        for capat, k in (([sus], {}), ([None], {}), ([sus], {"casete": 0})):
+            b = FakeBaza(); c = pagina_cautare(capat=capat, **k)
+            r = C.colecteaza_conversatia(b, c, LISTA[0], n=40, log=TACUT, acum=ACUM)
+            self.assertIn("ABORT_CAPAT_NECONFIRMAT", r.get("eroare") or ""); self.assertNotIn("wa.srv_mesaje_scrie", b.functii())
+            self.assertEqual(c.page.ordine.count("capat"), C.CititorCdp.PASI_CAPAT)
+
     def test_rezultate_recunoscute_dar_instabile_abandon(self):
         # jak r1 P2-5: antetul „Conversaţii” recunoscut la fiecare citire, dar lista se schimba mereu -> ABORT_CAUTARE (nu rezerva)
         a, b_ = {"sectiuni": ["conv"], "rezultate": [conv("A")]}, {"sectiuni": ["conv"], "rezultate": [conv("B")]}
@@ -990,7 +1017,7 @@ class DeschidereFaraReincarcare(unittest.TestCase):
 
     def test_caseta_doar_in_bara_laterala_si_codul_js(self):
         self.assertTrue(all(s.strip().startswith("#side ") for s in C.CititorCdp.SEL_CAUTARE.split(",")))
-        for t in (C._JS_CAUTARE, C._JS_MAIN, C._JS_APLICATIE):
+        for t in (C._JS_CAUTARE, C._JS_MAIN, C._JS_APLICATIE, C._JS_LA_CAPAT):
             self.assertFalse(any(0x200B <= ord(ch) <= 0x200F or 0x202A <= ord(ch) <= 0x202E or 0x2060 <= ord(ch) <= 0x206F or ch == chr(0xFEFF) for ch in t))
             self.assertNotIn(".click(", t); self.assertNotIn("Enter", t)                               # JS-ul doar citeste / alege; clicul il da cititorul
 

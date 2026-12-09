@@ -822,6 +822,20 @@ _JS_EXTINDE = r"""(a) => {
 }"""
 _JS_EFECTE = r"""() => ({ adresa: location.href, dialoguri: document.querySelectorAll('[role="dialog"]').length, meniuri: document.querySelectorAll('[role="menu"]').length,
   popup: document.querySelectorAll('[data-animate-modal-popup]').length })"""
+# aducerea conversatiei la mesajele RECENTE inaintea citirii (jak r2 P1: conversatia tinta deja deschisa poate fi ramasa derulata in istoric de trecerea
+# anterioara): acelasi panou derulabil ca _JS_DERULARE, derulat la capat. {derulabil: false} = niciun panou derulabil (totul incape / fara randuri);
+# altfel {derulabil: true, sus, vizibil, inaltime} dupa derulare. Proba: test_wa_extrage_rand.mjs (sectiunea 7).
+_JS_LA_CAPAT = r"""() => {
+  const r = document.querySelector('#main [role="row"]')
+  for (let e = r; e; e = e.parentElement) {
+    const s = getComputedStyle(e)
+    if (e.scrollHeight > e.clientHeight + 4 && /(auto|scroll)/.test(s.overflowY)) {
+      e.scrollTop = e.scrollHeight
+      return { derulabil: true, sus: e.scrollTop, vizibil: e.clientHeight, inaltime: e.scrollHeight }
+    }
+  }
+  return { derulabil: false }
+}"""
 # aplicatia incarcata si logata: bara laterala cu lista conversatiilor (pe ecranul de conectare / incarcare nu exista)
 _JS_APLICATIE = r"""() => !!(document.querySelector('#side') && document.querySelector('#pane-side'))"""
 # cautarea din bara laterala (deschiderea fara reincarcare, 09.12.2026). Caseta = EXACT un camp editabil in #side (contenteditable role=textbox sau
@@ -947,7 +961,8 @@ class CititorCdp:
     nu trimite, nu descarca, nu apasa Escape / Enter; singurele actiuni in pagina: incarcarea paginii (doar daca nu e incarcata, o data pe trecere),
     deschiderea conversatiei contactului prin caseta de CAUTARE din bara laterala (doar numarul, apoi golita; rezerva: navigarea dupa numar), deschiderea
     „Detalii contact” (tinut deschis pe toata citirea: numarul e in fiecare instantaneu) si inchiderea lui la final (termina) sau la inceputul urmatoarei
-    deschideri, derularea panoului (si aducerea in ecran a scheletelor ramase, in aceeasi conversatie), apasarea „Afiseaza mai mult” pe mesajele restranse
+    deschideri, derularea panoului (la capat, inaintea citirii; apoi in sus si aducerea in ecran a scheletelor ramase, in aceeasi conversatie), apasarea
+    „Afiseaza mai mult” pe mesajele restranse
     (_extinde, doar acel buton). Tine lacatul tab-ului (obligatoriu) pe toata trecerea."""
 
     MAX_PASI = 30
@@ -961,6 +976,7 @@ class CititorCdp:
     PASI_SCHIMBARE = 30          # verificari (la 500 ms) ca, dupa clic, antetul e al contactului si randurile conversatiei anterioare au disparut
     PASI_GOLIRE = 6              # verificari (la 300 ms) ca, dupa golire, caseta de cautare e goala
     PASI_ACTIV = 4               # conversatia tinta era deja deschisa: cat se asteapta schimbarea randurilor inainte de a o accepta (panoul decide)
+    PASI_CAPAT = 10              # derulari la capat (la 600 ms) pana la doua citiri consecutive „la capat, aceeasi inaltime” (mesajele noi incarcate)
     URL_APLICATIE = "https://web.whatsapp.com/"
     SEL_TITLU = '#main header [data-testid="conversation-info-header-chat-title"]'
     # caseta de cautare: DOAR in bara laterala (#side); caseta de scris mesaje e in #main (footer) si nu poate fi atinsa de acest selector
@@ -1057,6 +1073,8 @@ class CititorCdp:
         try: page.locator('[data-testid="chat-info-drawer"]').first.wait_for(timeout=15000)
         except Exception as e: raise RuntimeError("ABORT_DETALII_INDISPONIBILE") from e
         page.wait_for_timeout(800)
+        # citirea porneste MEREU de la mesajele recente (si cand conversatia era deja deschisa, derulata in istoric; jak r2 P1)
+        self._la_capat()
         # captura cu panoul deschis = PRIMUL instantaneu al citirii (titlu + numar + randuri, verificate iar in planifica)
         c = self._captura()
         self._titlu = titlu; self._prima = c; self.numar_verificat = instantaneu_confirmat(c, titlu, self._numar)
@@ -1087,6 +1105,23 @@ class CititorCdp:
         inchise[0].click(timeout=5000)
         try: page.locator(self.SEL_PANOU).first.wait_for(state="detached", timeout=10000)
         except Exception as e: raise RuntimeError("ABORT_DETALII_NEINCHISE (panoul nu a disparut)") from e
+
+    def _la_capat(self):
+        """Aduce conversatia la mesajele recente: deruleaza panoul la capat (_JS_LA_CAPAT) pana la doua citiri CONSECUTIVE la capat cu aceeasi inaltime
+        (WhatsApp incarca mesajele mai noi cand panoul ajunge jos: inaltimea creste, se mai deruleaza). Niciun panou derulabil = totul e in ecran. Altfel,
+        dupa PASI_CAPAT, ABORT_CAPAT_NECONFIRMAT (nimic citit, nimic scris)."""
+        prec = None
+        for _ in range(self.PASI_CAPAT):
+            d = self.page.evaluate(_JS_LA_CAPAT)
+            if isinstance(d, dict) and d.get("derulabil") is False: return
+            if isinstance(d, dict) and d.get("derulabil") is True and all(isinstance(d.get(k), (int, float)) and not isinstance(d.get(k), bool) for k in ("sus", "vizibil", "inaltime")):
+                jos = d["sus"] + d["vizibil"] >= d["inaltime"] - 4
+                if jos and prec is not None and prec == d["inaltime"]: return
+                prec = d["inaltime"] if jos else None
+            else:
+                prec = None
+            self.page.wait_for_timeout(600)
+        raise RuntimeError("ABORT_CAPAT_NECONFIRMAT (conversatia nu a putut fi adusa la mesajele recente)")
 
     def _pregateste(self):
         """O data pe trecere (prima deschidere): aplicatia trebuie sa fie incarcata si logata (#side + #pane-side). Daca e, nimic; altfel O SINGURA incarcare

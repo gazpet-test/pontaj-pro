@@ -445,6 +445,22 @@ ok(paginaC().apl() === true && paginaC({ pane: false }).apl() === false, '_JS_AP
 const mm = paginaC({ main: r0a(1) + r0a(2) })
 mm.w.document.querySelector('#side').insertAdjacentHTML('beforeend', `<div data-id="${id(9)}"></div>`)
 ok(J_(mm.main()) === J_({ titlu: T, ids: [id(1), id(2)] }), '_JS_MAIN: titlul antetului + id-urile rândurilor DOAR din #main' + ` (${J_(mm.main())})`)
+// jak r2 P1: aducerea la mesajele recente (_JS_LA_CAPAT): panoul derulabil al rândurilor (jsdom fără layout: dimensiunile simulate) e derulat la capăt
+const capSrc = sursaPy('_JS_LA_CAPAT')
+ok(capSrc !== null && capSrc.trim().startsWith('() =>'), '_JS_LA_CAPAT găsit în wa_colector.py')
+const paginaCap = (derulabil = true) => {
+  const w = new JSDOM(`<!doctype html><div id="main"><header></header><div id="panou" style="overflow-y: auto"><div>${r0a(1) + r0a(2)}</div></div></div>`, { runScripts: 'outside-only' }).window
+  const p = w.document.querySelector('#panou')
+  let sus = 0
+  Object.defineProperty(p, 'scrollHeight', { get: () => (derulabil ? 5000 : 800) })
+  Object.defineProperty(p, 'clientHeight', { get: () => 800 })
+  Object.defineProperty(p, 'scrollTop', { get: () => sus, set: (v) => { sus = Math.max(0, Math.min(v, (derulabil ? 5000 : 800) - 800)) } })
+  return { cap: w.eval('(' + capSrc + ')'), p }
+}
+let pcap = paginaCap()
+let rcap = pcap.cap()
+ok(J_(rcap) === J_({ derulabil: true, sus: 4200, vizibil: 800, inaltime: 5000 }) && pcap.p.scrollTop === 4200, 'panoul derulat la capăt (scrollTop = scrollHeight - clientHeight)' + ` (${J_(rcap)})`)
+ok(J_(paginaCap(false).cap()) === J_({ derulabil: false }), 'totul încape în ecran: niciun panou derulabil')
 
 } catch (e) {
   // DOAR accesul la date lipsă (TypeError: rând / mesaj / rezultat așteptat inexistent) e verificare picată; orice altă excepție = INFRA
