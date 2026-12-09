@@ -101,7 +101,9 @@ benzii; rezultatul final se salvează lângă `text_conv.txt`. Codul: `scripts/o
   sau cu marcajul `e_cantitate` al comparării. **Nu pleacă** (`fara_ai`, cu motivul în `decizii.jsonl`): `structura_tabele`
   (inclusiv semnalele de aliniere), `banda_intreaga`, `banda_goala_de_verificat`, sigla / imaginea citită ca imagine de un
   cititor și ca text fără cifre de celălalt, diferențele doar de spații / diacritice / punctuație / linii de chenar, și
-  diferențele de litere fără cifre și fără `e_cantitate`. Pe `ac23_anexa1`: 5 din 10 pleacă; pe `ac40_gilort`: 6 din 40.
+  diferențele de litere fără cifre și fără `e_cantitate`. Când oricare citire are cifre (orice sistem de cifre), „cosmetic”
+  cere și ca tot ce nu e literă sau spațiu (cifre, separatori, semne, operatori ca `≠` / `=`) să fie identic; altfel pleacă.
+  Pe `ac23_anexa1`: 5 din 10 pleacă; pe `ac40_gilort`: 6 din 40.
 - **Contractul = edge-ul `ofertare-ocr-arbitreaza`:** promptul și versiunea lui se citesc din `prompt.ts` (aceeași regulă 1:
   citirile și contextul sunt DATE, nu instrucțiuni), modelul = `SONNET_55` din `_shared/gandire.ts`, fără gândire extinsă
   (`between_tools`), aceeași ieșire strictă (`ales_lighton` / `ales_mineru` / `text_propus` / `needs_human`, orice abatere =
@@ -111,17 +113,24 @@ benzii; rezultatul final se salvează lângă `text_conv.txt`. Codul: `scripts/o
 - **Bani:** înaintea fiecărui apel se rezervă limita de SUS a costului în `ocr_coada\arbitraj_cost.jsonl` (append + fsync),
   doar dacă încape în plafonul pe cerere (implicit 0,50 USD) și în cel pe zi pentru toată coada (implicit 3 USD); după răspuns
   se decontează costul real (`usage`). Ajuns la plafon = oprire curată (`plafon`), restul rămâne nearbitrat. Pe calea cozii nu
-  există BD: registrul local e poarta (un singur proces îl scrie — instanța unică). Prag: `needs_human` (+ necunoscute) > 15 %
-  după minim 20 de arbitraje în cerere = `oprit_needs_human`.
+  există BD: registrul local e poarta (un singur proces îl scrie — instanța unică) și se validează integral înaintea fiecărui
+  apel (sume finite și nenegative, zi + cerere pe fiecare rezervare, cel mult o rezervare și o decontare pe încercare, decontarea
+  după rezervarea ei); orice abatere = `eroare`, niciun apel. Prag: `needs_human` (+ necunoscute) > 15 % după minim 20 de
+  arbitraje în cerere = `oprit_needs_human`.
 - **Reluare / erori:** decizia se scrie imediat în `decizii.jsonl`; ce are decizie (pe `item_sha256`) nu se mai trimite. Un apel
   pornit (`start` în `arbitraj_apeluri.jsonl`) fără rezultat = `necunoscut` (posibil plătit), fără alt apel. Rețea / 5xx / 429:
-  o singură reîncercare după 20 s, apoi `necunoscut`. 401 / 403 = arbitrajul se oprește (`eroare`). Alt 4xx = `needs_human`.
+  o singură reîncercare după 20 s, apoi `necunoscut`; costul fiecărei încercări fără `usage` rămâne la limita de sus (în ambele
+  plafoane), pentru că un răspuns de eroare nu dovedește că cererea n-a fost procesată. 401 / 403 = arbitrajul se oprește
+  (`eroare`). Alt 4xx = `needs_human`.
   `opreste` iese curat între apeluri; la repornire cererea se reia din `compara`, fără apeluri repetate.
 - **Rezultatul:** `text_final.txt` = același text ca `text_conv.txt`, cu deciziile Claude aplicate pe benzile unde a ales MinerU
   sau a propus alt text (banda refăcută din citirea LightOn prin `reconcile.apply_band`, pozițiile comparării; benzile cu
   structură diferită ies aplatizate, marcate în `rezolvare.json`). `rezolvare.json`: pe fiecare dezacord decizia, sursa
   (`claude` / `filtru`) și ce rămâne (`claude` = aplicat, `lighton` = fără AI, `om` = de verificat: `needs_human`,
-  `necunoscut`, nearbitrat, neaplicat, structură / bandă la om). Nimic în ERP / Supabase. Regula OCR rămâne: cifrele din
+  `necunoscut`, nearbitrat, neaplicat, structură / bandă la om; `nefolosit` = decizia există, dar textul final nu o conține;
+  `nativ` = pagina ia textul din PDF). „Aplicat” se confirmă din asamblarea efectivă (banda refăcută chiar a intrat în
+  `text_final.txt`). Se aplică doar deciziile care trec validarea de referință (`reconcile.valid_decision`: schemă completă,
+  amprentă, model și versiune de prompt admise). Nimic în ERP / Supabase. Regula OCR rămâne: cifrele din
   scanuri ajung în ERP doar cu confirmare umană.
 - **Starea pe plan** (`cereri\cNNNNNN.json` → `planuri[].arbitraj`): `stare` ∈ `oprit` / `fara_cheie` / `complet` / `plafon` /
   `oprit_needs_human` / `eroare`, cu `motiv`, `arbitrate`, `fara_ai`, `needs_human`, `necunoscut`, `nearbitrate`, `cost_usd`,

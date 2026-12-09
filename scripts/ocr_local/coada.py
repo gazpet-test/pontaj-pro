@@ -816,9 +816,12 @@ def text_plan(plan_dir, doc, texte_benzi=None, nume='text_conv.txt'):
         native = {n: pdf[n - 1].get_text() for n in pagini if 1 <= n <= pdf.page_count}
     text, st = asambleaza_document(plan_dir.parent, plan_dir.name, pagini_native=native, texte_benzi=texte_benzi)
     (plan_dir / nume).write_text(text, encoding='utf-8', newline='\n')
-    return {'cale': str(plan_dir / nume), 'caractere': st['caractere'], 'sha256': st['sha256'],
-            'pagini_native': st.get('native'), 'pagini_ocr': st.get('ocr'),
-            'aliniere_de_verificat': st.get('aliniere_de_verificat'), 'lista_aliniere': st.get('lista_aliniere')}  # aliniere.py (27.11.2026)
+    out = {'cale': str(plan_dir / nume), 'caractere': st['caractere'], 'sha256': st['sha256'],
+           'pagini_native': st.get('native'), 'pagini_ocr': st.get('ocr'),
+           'aliniere_de_verificat': st.get('aliniere_de_verificat'), 'lista_aliniere': st.get('lista_aliniere')}  # aliniere.py (27.11.2026)
+    if texte_benzi is not None:  # textul final: ce benzi refăcute au intrat efectiv, ce pagini au luat textul nativ
+        out.update(benzi_inlocuite=st.get('benzi_inlocuite', []), lista_pagini_native=st.get('lista_pagini_native', []))
+    return out
 
 
 # --- procesul unic -------------------------------------------------------------------------------------------------------

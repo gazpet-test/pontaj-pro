@@ -116,7 +116,11 @@ def asambleaza_pagina(benzi_dirs, st, pagina=None, texte_benzi=None):
             st['benzi_necitite'] += 1; st['lista_necitite'].append(bid); tx.append(MARCAJ_NECITITA % bid); continue
         if c == 'mineru': st['benzi_din_mineru'] += 1; st['lista_din_mineru'].append(bid)
         avert += avertismente_aliniere(bid, d, c, pagina, st)
-        tx.append(texte_benzi[bid] if texte_benzi and c == 'lighton' and bid in texte_benzi else text_banda(raw))
+        if texte_benzi and c == 'lighton' and bid in texte_benzi:
+            tx.append(texte_benzi[bid])
+            st.setdefault('benzi_inlocuite', []).append(bid)  # dovada folosirii (arbitraj.reconciliaza)
+        else:
+            tx.append(text_banda(raw))
     if not tx: return ''
     t = join_bands(tx, [], nu_numara=frozenset({'|'}))
     if t is None: st['cusaturi_nesigure'] += 1; t = '\n'.join(tx)
@@ -141,7 +145,9 @@ def asambleaza_document(rulare_dir, doc, pagini_native=None, texte_benzi=None):
     st = stare_noua(); parti = []
     for n in sorted(pagini_native):
         nativ = (pagini_native[n] or '').strip()
-        if len(nativ) > PRAG_NATIV: t = nativ; st['native'] += 1
+        if len(nativ) > PRAG_NATIV:
+            t = nativ; st['native'] += 1
+            if texte_benzi is not None: st.setdefault('lista_pagini_native', []).append(n)  # doar pentru textul final (arbitraj)
         else:
             t = asambleaza_pagina([(b['id'], rd / doc / ('page%04d' % n) / b['id']) for b in sorted(benzi.get(n, []), key=lambda b: b['index'])], st, n, texte_benzi)
             st['ocr'] += 1
