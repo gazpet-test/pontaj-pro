@@ -22,6 +22,11 @@ type Config = {
   rpcTronsoane?: (args: Record<string, unknown>) => { data: unknown; error: unknown };
   insertAlimEroare?: { code: string; message: string };
   insertAlimEroareDoarPrimul?: boolean;
+  // F04 (09.12.2026): PIN-uri greșite în fereastră (pe utilaj / pe IP) și erorile celor două limite
+  esecuriPinUtilaj?: number;
+  esecuriPinIp?: number;
+  limitaPinEroare?: boolean;
+  limitaOraEroare?: boolean;
 };
 const UTILAJ = { id: 101, marca: "MARCA_T", model: "EXCAVATOR_T", nr_inmatriculare: null, cod_intern: "UT_T_101", deep_sleep: false, vandut: false, non_motor: false };
 const AUTO = { ...UTILAJ, id: 102, model: "AUTO_T", nr_inmatriculare: "XX00AAA" };
@@ -37,7 +42,15 @@ function bazaFalsa(cfg: Config = {}) {
   let inserturiFacute = 0;
   // deno-lint-ignore no-explicit-any
   const rezultat = (op: Op, mod: "multi" | "single" | "maybe"): any => {
-    if (op.tabel === "logistica_qr_submit_log" && op.tip === "select") return { count: cfg.rateCount ?? 0, data: null, error: null };
+    if (op.tabel === "logistica_qr_submit_log" && op.tip === "select") {
+      // F04: numărătoarea PIN-urilor greșite (rezultat = pin_invalid) vs limita pe oră (rezultat = success)
+      if (op.filtre.some(f => f[0] === "eq" && f[1] === "rezultat" && f[2] === "pin_invalid")) {
+        if (cfg.limitaPinEroare) return { count: null, data: null, error: { code: "57014", message: "timeout" } };
+        return { count: op.filtre.some(f => f[1] === "ip_address") ? (cfg.esecuriPinIp ?? 0) : (cfg.esecuriPinUtilaj ?? 0), data: null, error: null };
+      }
+      if (cfg.limitaOraEroare) return { count: null, data: null, error: { code: "57014", message: "timeout" } };
+      return { count: cfg.rateCount ?? 0, data: null, error: null };
+    }
     if (op.tabel === "logistica_qr_submit_log" && op.tip === "insert") return { data: null, error: null };
     if (op.tabel === "logistica_active") {
       return cfg.utilajEroare ? { data: null, error: { code: "57014", message: "timeout" } } : { data: cfg.utilaj === undefined ? UTILAJ : cfg.utilaj, error: null };
@@ -116,6 +129,8 @@ async function trimiteCu(h: Handler, corp: Record<string, unknown>, cfg: Config 
 const trimite = (corp: Record<string, unknown>, cfg: Config = {}) => trimiteCu(handler, corp, cfg);
 const inserturiAlim = (ops: Op[]) => ops.filter(o => o.tabel === "logistica_alimentari" && o.tip === "insert");
 const jurnal = (ops: Op[]) => ops.filter(o => o.tabel === "logistica_qr_submit_log" && o.tip === "insert").map(o => o.date as Record<string, unknown>);
+// F04: citirea limitei pe oră (succese) — distinctă de numărătoarea PIN-urilor greșite, care rulează pe toate căile înaintea PIN-ului
+const citireLimitaOra = (ops: Op[]) => ops.some(o => o.tabel === "logistica_qr_submit_log" && o.tip === "select" && o.filtre.some(f => f[1] === "rezultat" && f[2] === "success"));
 
 Deno.test("rezervor: pagina veche (fără cheie) merge ca înainte — serverul pune o cheie nouă pe trimitere (tranziția), fără căutarea cererii", async () => {
   const r1 = await trimite(oscar({ qr_cerere_id: undefined }));
@@ -246,7 +261,7 @@ Deno.test("rezervor: cererea DEJA salvată se reconciliază peste limita pe oră
   assertEquals(salvata.corp.deja, true);
   assertEquals(salvata.uploaduri.length, 0);
   assertEquals(salvata.rpcuri.find(x => x.nume === "fn_qr_alimentare_oscar")?.args.p_foto_pompa, `101/oscar_${K}_${SHA_POZA}.jpg`);
-  assertEquals(salvata.ops.some(o => o.tabel === "logistica_qr_submit_log" && o.tip === "select"), false);
+  assertEquals(citireLimitaOra(salvata.ops), false);
   const cautare = salvata.ops.find(o => o.tabel === "logistica_alimentari" && o.tip === "select");
   assertEquals(cautare?.filtre, [["eq", "qr_cerere_id", K]]);
   const noua = await trimite(oscar(), { rateCount: 5, cerereSalvata: false });
@@ -261,7 +276,7 @@ Deno.test("r3: căutarea cererii picată = necunoscut (503), nu „nesalvată”
   assertMatch(r.corp.error, /Apasă din nou «Trimite» — nu se dublează/);
   assertEquals(r.rpcuri.some(x => x.nume === "fn_qr_alimentare_oscar"), false);
   assertEquals(r.uploaduri.length, 0);
-  assertEquals(r.ops.some(o => o.tabel === "logistica_qr_submit_log" && o.tip === "select"), false);
+  assertEquals(citireLimitaOra(r.ops), false);
 });
 
 Deno.test("r4: eroarea la citirea utilajului / la verificarea PIN-ului = necunoscut (503) la rezervor cu cheia paginii; celelalte căi ca înainte", async () => {
@@ -313,8 +328,10 @@ Deno.test("r3: pagina veche (fără cheie) — rezultatul necunoscut NU promite 
 Deno.test("limita pe oră numără doar succesele obișnuite (fără reconcilierile „deja”), pe toate sursele", async () => {
   for (const corp of [oscar(), { active_id: 101, pin: "1234", qr_sursa: "rompetrol", cantitate_litri: 50, site_id: 4, ore_la_alimentare: 1300 }]) {
     const r = await trimite(corp);
-    const lim = r.ops.find(o => o.tabel === "logistica_qr_submit_log" && o.tip === "select");
-    assertEquals(lim?.filtre.map(f => `${f[0]}:${f[1]}`), ["eq:active_id", "eq:pin_provided", "eq:rezultat", "gte:created_at", "is:error_msg"]);
+    const lim = r.ops.find(o => o.tabel === "logistica_qr_submit_log" && o.tip === "select" && o.filtre.some(f => f[1] === "rezultat" && f[2] === "success"));
+    // F04: pe șoferul autentificat (sofer_id_match), nu pe PIN-ul brut
+    assertEquals(lim?.filtre.map(f => `${f[0]}:${f[1]}`), ["eq:active_id", "eq:sofer_id_match", "eq:rezultat", "gte:created_at", "is:error_msg"]);
+    assertEquals(lim?.filtre[1][2], 500);
     assertEquals(lim?.filtre[4][2], null);
   }
 });
@@ -572,4 +589,99 @@ Deno.test({ name: "varianta B: mutanți — refuzul după bon / după citirea ut
     prinsi.push(nume);
   }
   assertEquals(prinsi.length, 5);
+} });
+
+// ── F04 (audit edge 09.12.2026): PIN-ul nu intră în jurnal; limita pe PIN-uri greșite înaintea PIN-ului; eroarea limitelor = refuz distinct ──
+const PIN_T = "4821";   // PIN scris de mână, ușor de căutat în orice scriere
+const rp = (extra: Record<string, unknown> = {}) => ({ active_id: 101, pin: PIN_T, qr_sursa: "rompetrol", cantitate_litri: 50, site_id: 4, ore_la_alimentare: 1300, ...extra });
+const contineSecret = (ops: Op[]) => ops.some(o => o.tip !== "select" && JSON.stringify(o.date ?? null).includes(PIN_T));
+
+Deno.test("F04: PIN-ul NU apare în nicio scriere (jurnal, alimentare), pe refuzuri și pe succes; jurnalul are pin_provided NULL", async () => {
+  const cazuri: Array<[string, Record<string, unknown>, Config]> = [
+    ["format invalid", rp({ pin: PIN_T + "x" }), {}],
+    ["cantitate invalidă", rp({ cantitate_litri: 0 }), {}],
+    ["utilaj inexistent", rp(), { utilaj: null }],
+    ["PIN greșit", rp(), { sofer: null }],
+    ["limită pe oră", rp(), { rateCount: 5 }],
+    ["PIN blocat", rp(), { esecuriPinUtilaj: 10 }],
+    ["succes rompetrol", rp(), {}],
+    ["succes rezervor", oscar({ pin: PIN_T }), {}],
+  ];
+  for (const [nume, corp, cfg] of cazuri) {
+    const r = await trimite(corp, cfg);
+    assertEquals(contineSecret(r.ops), false, `${nume}: PIN-ul a ajuns într-o scriere`);
+    for (const rand of jurnal(r.ops)) assertEquals(rand.pin_provided, null, nume);
+    assert(jurnal(r.ops).length > 0, `${nume}: jurnalul există în continuare`);
+  }
+  // după autentificare, jurnalul are identificatorul fără secret (șoferul)
+  const ok = await trimite(rp());
+  assertEquals(jurnal(ok.ops).find(j => j.rezultat === "success")?.sofer_id_match, 500);
+});
+
+Deno.test("F04: prea multe PIN-uri greșite (pe utilaj sau pe IP) → 429 PIN_BLOCAT ÎNAINTEA verificării PIN-ului; sub prag trece", async () => {
+  for (const cfg of [{ esecuriPinUtilaj: 10 }, { esecuriPinIp: 10 }, { esecuriPinUtilaj: 25, esecuriPinIp: 25 }]) {
+    for (const corp of [rp(), oscar()]) {
+      const r = await trimite(corp, cfg);
+      assertEquals([r.status, r.corp.cod], [429, "PIN_BLOCAT"], JSON.stringify(cfg));
+      assertEquals(r.rpcuri.some(x => x.nume === "fn_qr_lookup_pin"), false, "PIN-ul nu se mai verifică");
+      assertEquals(inserturiAlim(r.ops).length, 0);
+      assertEquals(r.rpcuri.some(x => x.nume === "fn_qr_alimentare_oscar"), false);
+    }
+  }
+  const sub = await trimite(rp(), { esecuriPinUtilaj: 9, esecuriPinIp: 9 });
+  assertEquals(sub.status, 200);
+  // numărătoarea: doar PIN-uri reale respinse (pin_invalid + „no match”), în fereastra de 15 minute, pe utilaj și pe IP-ul cererii
+  const sel = sub.ops.filter(o => o.tabel === "logistica_qr_submit_log" && o.tip === "select" && o.filtre.some(f => f[2] === "pin_invalid"));
+  assertEquals(sel.map(o => o.filtre.map(f => `${f[0]}:${f[1]}=${f[0] === "gte" ? "t" : f[2]}`)).sort(), [
+    ["eq:active_id=101", "eq:rezultat=pin_invalid", "eq:error_msg=no match", "gte:created_at=t"],
+    ["eq:ip_address=10.0.0.1", "eq:rezultat=pin_invalid", "eq:error_msg=no match", "gte:created_at=t"],
+  ]);
+  const t = Date.parse(String(sel[0].filtre.find(f => f[0] === "gte")?.[2]));
+  assert(Math.abs(Date.now() - 15 * 60 * 1000 - t) < 60_000, "fereastra = 15 minute");
+});
+
+Deno.test("F04: eroarea la verificarea limitelor = 503 LIMITA_INDISPONIBILA (refuz distinct), nimic scris în afara jurnalului", async () => {
+  const pinLim = await trimite(rp(), { limitaPinEroare: true });
+  assertEquals([pinLim.status, pinLim.corp.cod], [503, "LIMITA_INDISPONIBILA"]);
+  assertEquals(pinLim.rpcuri.some(x => x.nume === "fn_qr_lookup_pin"), false);
+  for (const corp of [rp(), oscar()]) {
+    const ora = await trimite(corp, { limitaOraEroare: true });
+    assertEquals([ora.status, ora.corp.cod], [503, "LIMITA_INDISPONIBILA"]);
+    assertEquals(inserturiAlim(ora.ops).length, 0);
+    assertEquals(ora.rpcuri.some(x => x.nume === "fn_qr_alimentare_oscar"), false);
+    assertEquals(ora.uploaduri.length, 0);
+  }
+  // înainte: eroarea citirii devenea „0” și alimentarea trecea; diferit de 429 (limită atinsă)
+  assertEquals((await trimite(rp(), { rateCount: 5 })).status, 429);
+});
+
+Deno.test({ name: "F04: mutanți — PIN în jurnal / limita PIN după verificare / eroarea limitei = 0 sunt prinși; martorul curat", ignore: !PERM, fn: async () => {
+  const src = Deno.readTextFileSync(new URL("./handler.ts", import.meta.url)).replace(/\r\n/g, "\n");
+  const inl = (din: string, in_: string) => { if (src.split(din).length !== 2) throw new Error(`mutant: „${din.slice(0, 60)}” nu apare exact o dată`); return src.replace(din, () => in_); };
+  const blocLim = src.slice(src.indexOf("  const lp = await limitaEsecuriPin("), src.indexOf("  const { data: soferiData, error: pinErr }"));
+  const mutanti: Array<[string, string, (h: Handler) => Promise<boolean>]> = [
+    ["martor", src, async () => false],
+    ["PIN-ul înapoi în jurnal", inl("active_id: data.active_id ?? null, pin_provided: null,", "active_id: data.active_id ?? null, pin_provided: data.pin ?? null,"),
+      async (h) => contineSecret((await trimiteCu(h, rp(), { sofer: null })).ops)],
+    ["limita PIN DUPĂ verificarea PIN-ului", src.replace(blocLim, "").replace("  const sofer = Array.isArray(soferiData)", blocLim + "  const sofer = Array.isArray(soferiData)"),
+      async (h) => (await trimiteCu(h, rp(), { esecuriPinUtilaj: 10 })).rpcuri.some(x => x.nume === "fn_qr_lookup_pin")],
+    ["eroarea limitei PIN = 0", inl("if (pu.error || pi.error || typeof pu.count !== \"number\" || typeof pi.count !== \"number\") return { ok: false, eroare: true };", ""),
+      async (h) => (await trimiteCu(h, rp(), { limitaPinEroare: true })).status !== 503],
+    ["eroarea limitei pe oră = 0", inl("if (error || typeof count !== \"number\") return { ok: false, count: 0, eroare: true };", "if (error || typeof count !== \"number\") return { ok: true, count: 0 };"),
+      async (h) => inserturiAlim((await trimiteCu(h, rp(), { limitaOraEroare: true })).ops).length > 0],
+  ];
+  const prinsi: string[] = [];
+  for (const [nume, text, abatere] of mutanti) {
+    if (nume !== "martor") assert(text !== src, `${nume}: mutantul nu s-a aplicat`);
+    const f = new URL(`./.mutant_f04_${crypto.randomUUID().slice(0, 8)}.ts`, import.meta.url);
+    Deno.writeTextFileSync(f, text);
+    let prins: boolean;
+    try { prins = await abatere((await import(f.href)).handler as Handler); }
+    catch (e) { throw new Error(`${nume}: probă INVALIDĂ (eroare la încărcare / rulare): ${e}`); }
+    finally { Deno.removeSync(f); }
+    if (nume === "martor") { assertEquals(prins, false, "martorul are abatere"); continue; }
+    assert(prins, `${nume}: NEPRINS`);
+    prinsi.push(nume);
+  }
+  assertEquals(prinsi.length, 4);
 } });
