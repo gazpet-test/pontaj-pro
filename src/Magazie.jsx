@@ -13,6 +13,7 @@ import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { supabase } from './lib/supabase.js'
 import { dataAziBucuresti, eroareTotalEchipament, eroareCantitatePredare, eroareDataPredare } from './magazieEipLogica.js'
+import { payloadEchipament, modificariEchipament, cuConditii, MESAJ_CONFLICT_ECHIPAMENT } from './magazieEchipamentEditare.js'
 import { aplicaIntrare, cheieIntentie, citesteEchipamente, eroareCantitateIntrare, fmtCantitate, inserareNecunoscuta, intentieRand, judecaRandFactura, MESAJ_CONFLICT, MESAJ_INSERARE_NECUNOSCUTA, MESAJ_REF_ALT, motivFaraIntrare, potrivireExistente, pregatesteIntrare, randuriDupaSalvare, refNou, salveazaFactura, sumaStoc, tintaRand, validareIntrare } from './magazieIntrareStoc.js'
 import ReceptieBucatiModal from './ReceptieBucatiModal.jsx'
 import { MISCARE_META_RETUR, mesajEroareCF } from './achizitiiRetur.js'
@@ -584,20 +585,20 @@ function EchipamenteTab() {
       const eroareTotal = eroareTotalEchipament(form.cantitate_total, form.id ? editModal.cantitate_asignata : 0)
       if (eroareTotal) throw new Error(eroareTotal)
       if (form.id && !window.confirm(`Confirmi salvarea echipamentului „${form.denumire.trim()}”?\nTotal în evidență (inclusiv ce e predat): ${fmtNr(editModal.cantitate_total)} → ${fmtNr(form.cantitate_total)} ${form.um}.`)) return
-      const payload = {
-        denumire: form.denumire.trim(),
-        categorie: form.categorie,
-        este_eip: form.categorie === 'eip' ? true : !!form.este_eip,
-        um: form.um.trim() || 'buc',
-        serie: form.serie?.trim() || null,
-        cantitate_total: Number(form.cantitate_total),
-        stare: form.stare,
-        observatii: form.observatii?.trim() || null,
-      }
+      const payload = payloadEchipament(form)
       if (form.id) {
-        const { data, error } = await supabase.from('magazie_echipamente').update(payload).eq('id', form.id).select('id')
+        // #7 (bug hunt 09.12.2026): doar câmpurile schimbate față de rândul văzut, cu CAS pe valorile văzute — o intrare de
+        // stoc făcută între timp de altcineva nu mai e suprascrisă cu totalul / observațiile vechi
+        // rândul așa cum era la DESCHIDEREA formularului (nu lista curentă, care poate fi reîncărcată între timp)
+        const vazut = editModal?._vazut
+        if (!vazut || String(vazut.id) !== String(form.id)) throw new Error('Formularul nu mai corespunde echipamentului. Închide-l, reîncarcă și reia modificarea.')
+        const { schimbate, conditii } = modificariEchipament(vazut, form)
+        if (!Object.keys(schimbate).length) { setEditModal(null); return }
+        const { data, error } = await cuConditii(
+          supabase.from('magazie_echipamente').update(schimbate).eq('id', form.id), conditii).select('id')
         if (error) throw error
-        if (data?.length !== 1) throw new Error('Actualizarea nu a confirmat exact un echipament. Reîncarcă lista și verifică totalul înainte de a reîncerca.')
+        if (!data?.length) { setEditModal(null); await loadAll(); alert(MESAJ_CONFLICT_ECHIPAMENT); return }
+        if (data.length !== 1) throw new Error('Actualizarea nu a confirmat exact un echipament. Reîncarcă lista și verifică totalul înainte de a reîncerca.')
       } else {
         payload.created_by = uid
         const { error } = await supabase.from('magazie_echipamente').insert(payload)
@@ -769,7 +770,7 @@ function EchipamenteTab() {
                     <button onClick={() => setPredaModal(e)} disabled={Number(e.cantitate_disponibila) <= 0} title="Predă către angajat"
                       style={{ ...S.btnS, padding:'5px 10px', fontSize:12, opacity: Number(e.cantitate_disponibila) <= 0 ? .4 : 1, color:G.green, borderColor:G.green + '66' }}>👤 Predă</button>
                     <button onClick={() => setExpandId(expanded ? null : e.id)} style={{ ...S.btnS, padding:'5px 10px', fontSize:12 }}>{expanded ? '▲' : `▾ ${asigList.length}`}</button>
-                    <button onClick={() => setEditModal({ ...e, este_eip: !!e.este_eip })} style={{ ...S.btnS, padding:'5px 10px', fontSize:12 }}>✏️</button>
+                    <button onClick={() => setEditModal({ ...e, este_eip: !!e.este_eip, _vazut: e })} style={{ ...S.btnS, padding:'5px 10px', fontSize:12 }}>✏️</button>
                     <button onClick={() => stergeEchip(e)} style={{ ...S.btnS, padding:'5px 10px', fontSize:12, color:G.red, borderColor:G.red + '44' }}>🗑</button>
                   </div>
                 </div>
