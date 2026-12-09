@@ -185,6 +185,30 @@ MUTANTI = [
      "    except OSError as e: return False, f'.wa_manual ilizibil"),
     ("manual r4: prag de 1 minut", "MANUAL_PROASPAT_S = 15 * 60 ",
      "MANUAL_PROASPAT_S = 60 "),
+    # deschiderea fara reincarcare (09.12.2026): cautarea in bara laterala, rezerva = navigarea o singura data
+    ("cautare: ambiguu = primul rezultat", "if len(cand) != 1: return None, (", "if not cand: return None, ("),
+    ("cautare: si rezultatele din Mesaje / Contacte", "and x.get(\"sectiune\") == \"conv\" and isinstance(x.get(\"titlu\"), str)", "and isinstance(x.get(\"titlu\"), str)"),
+    ("cautare: titlul rezultatului neverificat", "            and antet_confirma(x[\"titlu\"], numar, eticheta)]", "            and True]"),
+    ("cautare: antete nerecunoscute acceptate", "            and any(s in SECTIUNI_CAUTARE for s in r[\"sectiuni\"]))", "            )"),
+    ("cautare: caseta cu alt text acceptata", "return (isinstance(r, dict) and r.get(\"caseta\") == q and", "return (isinstance(r, dict) and"),
+    ("cautare: prima citire, fara stabilitate", "if r == prec: stabil = r; break", "stabil = r; break"),
+    ("cautare: caseta negolita dupa deschidere ignorata", "if deschis and not golita: raise RuntimeError(\"ABORT_CAUTARE_NEGOLITA", "if False: raise RuntimeError(\"ABORT_CAUTARE_NEGOLITA"),
+    ("cautare: caseta negolita la final", "            try: golita = self._goleste_cautarea()\n            except Exception: golita = False\n", "            golita = True\n"),
+    ("cautare: fara golirea initiala", "if r[\"caseta\"] != \"\" and not self._goleste_cautarea(): return \"CAUTARE_NEGOLITA_LA_INCEPUT\"", "pass"),
+    ("schimbare: titlul neverificat dupa clic", "if isinstance(s, dict) and isinstance(s.get(\"titlu\"), str) and antet_confirma(s[\"titlu\"], numar, eticheta):", "if isinstance(s, dict):"),
+    ("schimbare: randurile conversatiei anterioare ignorate", "if not inainte or (ids and not ids & inainte): return", "return"),
+    ("schimbare: fara randuri noi acceptat", "if not inainte or (ids and not ids & inainte): return", "if not inainte or not ids & inainte: return"),
+    ("rezerva: interfata lipsa = abandon", ": return \"CAUTARE_LIPSA\"", ": raise RuntimeError(\"ABORT_CAUTARE (lipsa)\")"),
+    ("rezerva: navigarea de doua ori", "            page.goto(f\"https://web.whatsapp.com/send?phone={self._numar}\", wait_until=\"domcontentloaded\", timeout=120000)\n",
+     "            page.goto(f\"https://web.whatsapp.com/send?phone={self._numar}\", wait_until=\"domcontentloaded\", timeout=120000)\n"
+     "            page.goto(f\"https://web.whatsapp.com/send?phone={self._numar}\", wait_until=\"domcontentloaded\", timeout=120000)\n"),
+    ("rezerva: numarata ca deschidere prin cautare", "self.mod_deschidere = \"rezerva: \" + motiv; self.deschideri[\"rezerva\"] += 1",
+     "self.mod_deschidere = \"cautare\"; self.deschideri[\"cautare\"] += 1"),
+    ("rezerva: nemarcata in rezultatul conversatiei", "\"deschidere_rezerva\": mod.startswith(\"rezerva\")", "\"deschidere_rezerva\": False"),
+    ("pregatire: verificata la fiecare deschidere", "        if self._pregatit: return\n", ""),
+    ("pregatire: incarcare chiar daca e incarcata", "if self.page.evaluate(_JS_APLICATIE) is not True:", "if True:"),
+    ("pregatire: neincarcata acceptata", "            except Exception as e: raise RuntimeError(\"ABORT_WHATSAPP_NEINCARCAT\") from e", "            except Exception as e: pass"),
+    ("stare: Detalii contact ramas deschis ignorat", "        self._inchide_panou()\n        motiv = self._deschide_prin_cautare", "        motiv = self._deschide_prin_cautare"),
 ]
 
 
@@ -276,6 +300,24 @@ MUTANTI_ADUCE = [
      "  if (!pEl) return { apasat: false, motiv: 'PANOU' }\n  const nr = [...pEl.querySelectorAll('[data-testid=\"contact-info-secondary-title\"] span, [data-testid=\"contact-info-secondary-title\"] div')]"),
     ("extinde r4: lista grupurilor comune inclusa", "  if (!pEl) return { apasat: false, motiv: 'PANOU' }\n  const nr = [...pEl.querySelectorAll('[data-testid=\"contact-info-secondary-title\"] span, [data-testid=\"contact-info-secondary-title\"] div, [data-testid=\"container_with_separator\"] [data-testid=\"selectable-text\"], [data-testid=\"container_with_separator\"] [data-testid=\"selectable-text\"] span')]\n    .filter((e) => !e.children.length && !e.closest('[role=\"listitem\"], [data-testid=\"chat-subtitle\"]')).map(",
      "  if (!pEl) return { apasat: false, motiv: 'PANOU' }\n  const nr = [...pEl.querySelectorAll('[data-testid=\"contact-info-secondary-title\"] span, [data-testid=\"contact-info-secondary-title\"] div, [data-testid=\"container_with_separator\"] [data-testid=\"selectable-text\"], [data-testid=\"container_with_separator\"] [data-testid=\"selectable-text\"] span')]\n    .filter((e) => !e.children.length).map("),
+]
+
+
+# deschiderea fara reincarcare (09.12.2026): _JS_CAUTARE / _JS_MAIN / _JS_APLICATIE (stringuri JS in wa_colector.py), prinsi de sectiunea 7 a probei jsdom
+MUTANTI_CAUTARE_JS = [
+    ("cautare js: caseta si din #main", "const casete = [...side.querySelectorAll(", "const casete = [...document.querySelectorAll("),
+    ("cautare js: prima caseta din mai multe", "if (casete.length !== 1) return null", "if (!casete.length) return null"),
+    ("cautare js: Mesaje = Conversatii", "/^(Mesaje|Messages)$/i.test(t) ? 'mesaje'", "/^(Mesaje|Messages)$/i.test(t) ? 'conv'"),
+    ("cautare js: Conversatii cu virgula nerecunoscut", "Conversa[țţt]ii", "Conversa[ţt]ii"),
+    ("cautare js: antetul necunoscut ignorat", "    if (t && !sectiune(t)) ev.push({ e: r, antet: 'necunoscuta' })\n", ""),
+    ("cautare js: antete in randurile de rezultat", "if (t && !inRezultat(e) && ", "if (t && "),
+    ("cautare js: ordinea documentului ignorata", "  ev.sort(", "  if (false) ev.sort("),
+    ("cautare js: alegerea fara verificarea casetei", "if (caseta !== a.caseta || !x", "if (!x"),
+    ("cautare js: alegerea fara sectiune", " || x.sectiune !== 'conv' || ", " || "),
+    ("cautare js: alegerea fara titlu", " || x.titlu !== a.titlu || ", " || "),
+    ("cautare js: alegerea fara unicitate", "  if (rez.filter((y) => y.sectiune === 'conv' && y.titlu === a.titlu).length !== 1) return null\n", ""),
+    ("main js: id-uri si din afara #main", "[...document.querySelectorAll('#main [data-id]')].map(", "[...document.querySelectorAll('[data-id]')].map("),
+    ("aplicatie js: fara #pane-side", "() => !!(document.querySelector('#side') && document.querySelector('#pane-side'))", "() => !!(document.querySelector('#side'))"),
 ]
 
 
@@ -394,9 +436,10 @@ def main():
             if not autoverificare(lucru, jsdom): print("AUTOVERIFICARE PICATA: o eroare de infrastructura ar fi numarata ca mutant prins"); return 1
             rau += mutanti(os.path.join(AICI, "wa_extrage_rand.js"), os.path.join(lucru, "wa_extrage_rand.js"), MUTANTI_JS, lambda: ruleaza_js(lucru, jsdom), "extractor")
             rau += mutanti(os.path.join(AICI, "wa_colector.py"), os.path.join(lucru, "wa_colector.py"), MUTANTI_ADUCE, lambda: ruleaza_js(lucru, jsdom), "aducere + extindere")
+            rau += mutanti(os.path.join(AICI, "wa_colector.py"), os.path.join(lucru, "wa_colector.py"), MUTANTI_CAUTARE_JS, lambda: ruleaza_js(lucru, jsdom), "cautare js")
             rau += mutanti(os.path.join(AICI, "wa_lista_propunere.py"), os.path.join(lucru, "wa_lista_propunere.py"), MUTANTI_LISTA_JS, lambda: ruleaza_js(lucru, jsdom), "bara js")
         else:
-            print(f"extractor + aducere + bara: {len(MUTANTI_JS) + len(MUTANTI_ADUCE) + len(MUTANTI_LISTA_JS)} mutanti SARITI (fara --jsdom); rezultatul NU acopera JS-ul")
+            print(f"extractor + aducere + cautare + bara: {len(MUTANTI_JS) + len(MUTANTI_ADUCE) + len(MUTANTI_CAUTARE_JS) + len(MUTANTI_LISTA_JS)} mutanti SARITI (fara --jsdom); rezultatul NU acopera JS-ul")
             rau += 1
         return 0 if rau == 0 else 1
     finally:

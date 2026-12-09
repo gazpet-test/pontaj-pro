@@ -532,14 +532,28 @@ EFECTE = {"adresa": "https://web.whatsapp.com/", "dialoguri": 0, "meniuri": 0, "
 class FakePage:
     """Pagina Playwright falsa: evaluate() intoarce capturile pregatite (titlu + numerele din panou + randuri), in ordine; derularea are raspuns separat;
     butoane = cate butoane „Inchide” vizibile intoarce locator().all()."""
-    def __init__(self, capturi, derulare="miscare", butoane=1, panou_ramane=True, dispare=True, aduce=True, extinde=None, efecte=None):
+    def __init__(self, capturi, derulare="miscare", butoane=1, panou_ramane=True, dispare=True, aduce=True, extinde=None, efecte=None,
+                 rezultate=None, casete=1, caseta="", caseta_blocata=False, aplicatie=True, incarcare_ok=True, main_inainte=None, main_dupa=None,
+                 panou_initial=False, rand_schimbat=False):
         """butoane = cate butoane de inchidere vizibile IN containerul panoului; panou_ramane = panoul inca exista la termina(); dispare = dupa click panoul dispare;
         aduce = raspunsul pasului de completare (randul gasit unic si adus in ecran); extinde = raspunsurile lui _JS_EXTINDE, in ordine (ultimul se repeta);
-        efecte = raspunsurile lui _JS_EFECTE dupa apasare (implicit aceleasi ca inainte)."""
-        self.capturi = list(capturi); self.derulari = 0; self.clickuri = []; self.butoane = butoane; self.panou_prezent = False
+        efecte = raspunsurile lui _JS_EFECTE dupa apasare (implicit aceleasi ca inainte).
+        Cautarea (deschiderea fara reincarcare): rezultate = ce arata lista cand caseta contine textul cautat ({sectiuni, rezultate}; implicit un singur
+        rezultat in „Conversatii” cu titlul T; None = interfata fara antete recunoscute); casete = cate casete de cautare in #side (0 = interfata lipsa);
+        caseta = textul initial; caseta_blocata = caseta nu se goleste (fill("") ignorat); aplicatie = #side + #pane-side prezente; incarcare_ok = dupa
+        incarcarea paginii lista apare; main_inainte / main_dupa = {titlu, ids} din #main inainte / dupa clicul pe rezultat; panou_initial = „Detalii contact”
+        ramas deschis inainte de deschidere; rand_schimbat = la cererea randului (clic) lista s-a schimbat (null)."""
+        self.capturi = list(capturi); self.derulari = 0; self.clickuri = []; self.butoane = butoane; self.panou_prezent = panou_initial
         self.panou_ramane = panou_ramane; self.dispare = dispare; self.aduce = aduce; self.aduse = []; self.argumente = []; self.asteptari = 0
         self.extinde = list(extinde or [{"apasat": True, "efecte": dict(EFECTE)}]); self.efecte = list(efecte or [dict(EFECTE)]); self.extinse = []; self.ordine = []
         self.derulare = {"miscare": {"inainte": 5000, "dupa": 4000}, "sus": {"inainte": 0, "dupa": 0}, None: None}[derulare]
+        # starile listei de rezultate, in ordine: fiecare citire cu caseta completata o consuma pe prima (ultima se repeta)
+        st = {"sectiuni": ["conv"], "rezultate": [{"sectiune": "conv", "titlu": T}]} if rezultate is None else rezultate
+        self.stari = list(st) if isinstance(st, list) else [st]
+        self.casete = casete; self.caseta = caseta; self.caseta_blocata = caseta_blocata; self.aplicatie = aplicatie; self.incarcare_ok = incarcare_ok
+        # #main dupa fiecare clic: implicit conversatia contactului, cu randuri NOI la fiecare clic (alta conversatie decat cea de dinainte)
+        self.main_inainte = main_inainte or {"titlu": None, "ids": []}; self.main_dupa = main_dupa
+        self.rand_schimbat = rand_schimbat; self.url = None; self.adrese = []; self.umpleri = []; self.clic_rezultat = []; self.deschisa = False
         pg = self
         class _Loc:
             def __init__(self, sel): self.sel = sel
@@ -547,13 +561,19 @@ class FakePage:
             def first(self): return self
             def count(self):
                 if self.sel == C.CititorCdp.SEL_PANOU: return 1 if pg.panou_prezent and pg.panou_ramane else 0
+                if self.sel == C.CititorCdp.SEL_CAUTARE: return pg.casete
                 return 1
+            def fill(self, text, timeout=None):
+                assert self.sel == C.CititorCdp.SEL_CAUTARE, self.sel                       # nicio alta caseta nu e completata
+                pg.umpleri.append(text); pg.ordine.append("fill")
+                if not (pg.caseta_blocata and text == ""): pg.caseta = text
             def click(self, timeout=None):
-                pg.clickuri.append(self.sel)
+                pg.clickuri.append(self.sel); pg.ordine.append("click " + self.sel)
                 if self.sel == '#main header [data-testid="conversation-info-header-button"]': pg.panou_prezent = True
                 if self.sel == C.CititorCdp.SEL_INCHIDE and pg.dispare: pg.panou_prezent = False
             def wait_for(self, timeout=None, state=None):
                 if self.sel == C.CititorCdp.SEL_PANOU and state == "detached" and pg.panou_prezent and pg.panou_ramane: raise TimeoutError("panoul nu a disparut")
+                if self.sel == "#pane-side" and not pg.aplicatie: raise TimeoutError("lista conversatiilor nu a aparut")
             def all(self): return [self] * (pg.butoane if self.sel == C.CititorCdp.SEL_INCHIDE else 1)
             def is_visible(self): return True
         self._Loc = _Loc
@@ -564,6 +584,16 @@ class FakePage:
             self.extinse.append(arg); self.ordine.append("extinde")
             return self.extinde.pop(0) if len(self.extinde) > 1 else self.extinde[0]
         if js == C._JS_EFECTE: self.ordine.append("efecte"); return self.efecte.pop(0) if len(self.efecte) > 1 else self.efecte[0]
+        if js == C._JS_APLICATIE: self.ordine.append("aplicatie"); return self.aplicatie
+        if js == C._JS_MAIN:
+            if not self.deschisa: return dict(self.main_inainte)
+            return dict(self.main_dupa) if self.main_dupa else {"titlu": T, "ids": [cheie(1000 + len(self.clic_rezultat))]}
+        if js == C._JS_CAUTARE:
+            assert arg == {"index": None}, arg                                              # citirea; randul de apasat vine doar prin evaluate_handle
+            if not self.casete: return None
+            if not self.caseta: return {"caseta": "", "sectiuni": [], "rezultate": []}
+            st = self.stari.pop(0) if len(self.stari) > 1 else self.stari[0]
+            return {"caseta": self.caseta, "sectiuni": list(st["sectiuni"]), "rezultate": [dict(x) for x in st["rezultate"]]}
         self.ordine.append("captura")
         c = self.capturi.pop(0) if len(self.capturi) > 1 else self.capturi[0]
         # browserul real intoarce si fusul IANA; capturile pregatite fara el = Europe/Bucharest (testele de fus il pun explicit)
@@ -572,7 +602,27 @@ class FakePage:
     def inchideri_panou(self): return self.clickuri.count(C.CititorCdp.SEL_INCHIDE)
     def locator(self, s): return self._Loc(s)
     def wait_for_timeout(self, ms): self.asteptari += 1
-    def goto(self, url, **k): self.url = url
+    def goto(self, url, **k):
+        self.url = url; self.adrese.append(url); self.ordine.append("goto")
+        self.caseta = ""                                                                    # pagina reincarcata: cautarea goala
+        if url == C.CititorCdp.URL_APLICATIE and self.incarcare_ok: self.aplicatie = True
+    def evaluate_handle(self, js, arg=None):
+        assert js == C._JS_CAUTARE and isinstance(arg.get("index"), int), arg
+        pg = self
+        class _El:
+            def click(self, timeout=None): pg.clic_rezultat.append(dict(arg)); pg.ordine.append("clic rezultat"); pg.deschisa = True
+        class _H:
+            def __init__(self): self.eliberat = False
+            def as_element(self):
+                # aceeasi verificare ca in JS: caseta = cautarea, rezultatul din „Conversatii” cu acel titlu, unic
+                st = pg.stari[0]
+                x = st["rezultate"][arg["index"]] if arg["index"] < len(st["rezultate"]) else None
+                ok = (not pg.rand_schimbat and pg.caseta == arg["caseta"] and x is not None and x["sectiune"] == "conv" and x["titlu"] == arg["titlu"]
+                      and sum(1 for y in st["rezultate"] if y["sectiune"] == "conv" and y["titlu"] == arg["titlu"]) == 1)
+                return _El() if ok else None
+            def dispose(self): pg.ordine.append("dispose")
+        self.ordine.append("handle")
+        return _H()
 
 
 def cititor_fals(capturi, n_max=None, **k):
@@ -636,7 +686,9 @@ class CititorReal(unittest.TestCase):
         fara = dict(numere=[], panou=False)
         c = self.deschide([inst([rand(1)], **fara), inst([rand(1), rand(2)]), inst([criptare(), rand(1), rand(2)])])
         self.assertEqual(c.deschide("asistent", NUMAR, T), T)
-        self.assertTrue(c.numar_verificat); self.assertEqual(c.page.url, f"https://web.whatsapp.com/send?phone={NUMAR}")
+        self.assertTrue(c.numar_verificat)
+        # fara reincarcare (09.12.2026): deschisa prin cautare (numarul scris in caseta, apoi golita), nicio navigare
+        self.assertEqual((c.page.adrese, c.page.umpleri, c.mod_deschidere), ([], [NUMAR, ""], "cautare"))
         self.assertEqual((c.page.deschideri_panou(), c.page.inchideri_panou()), (1, 0))                # panoul RAMANE deschis pe toata citirea
         r = c.mesaje(40)
         self.assertEqual(r["instantanee"][0], C._instantaneu_norm(inst([rand(1), rand(2)])))           # captura cu panoul deschis = primul instantaneu
@@ -704,6 +756,178 @@ class CititorReal(unittest.TestCase):
         for gresit in ([], None, ["+40 710 000 002"], ["+40 710 000 001", "+40 710 000 002"], ["+40 710 000 001", "123"], [5]):
             self.assertFalse(C.numar_din_detalii(gresit, NUMAR), gresit)
         self.assertFalse(C.numar_din_detalii(["+40 710 000 001"], "abc"))
+
+
+# ------------------------------------------------------------------------------------------- deschiderea fara reincarcarea paginii (decizia owner-ului 09.12.2026)
+DESCHISA = [inst([rand(1)], numere=[], panou=False), inst([rand(1), rand(2)])]     # captura de dupa deschidere (fara panou) + cea cu „Detalii contact”
+
+
+def conv(titlu=T, sectiune="conv"):
+    return {"sectiune": sectiune, "titlu": titlu}
+
+
+def pagina_cautare(capturi=None, **k):
+    c = C.CititorCdp("9999", "asistent", tempfile.mkdtemp(prefix="wa_lacat_"))
+    c.page = FakePage(capturi or list(DESCHISA), **k)
+    return c
+
+
+def ultima(o, eveniment):
+    return len(o) - 1 - o[::-1].index(eveniment)
+
+
+class DeschidereFaraReincarcare(unittest.TestCase):
+    NAV = f"https://web.whatsapp.com/send?phone={NUMAR}"
+
+    def ok(self, c, eticheta=T):
+        """Deschiderea asteptata reusita: un refuz = asertiune picata (nu eroare: mutantii se numara doar pe asertiuni)."""
+        try: return c.deschide("asistent", NUMAR, eticheta)
+        except RuntimeError as e: self.fail(f"deschiderea a refuzat: {e}")
+
+    def test_textul_cautat_si_alegerea_rezultatului(self):
+        self.assertEqual((C.text_cautare(NUMAR), C.text_cautare("+40 710 000 001"), C.text_cautare("abc")), (NUMAR, NUMAR, None))
+        self.assertEqual(C.alege_rezultat([conv("Alt"), conv()], NUMAR, T), (1, None))
+        self.assertEqual(C.alege_rezultat([conv("+40 710 000 001")], NUMAR, None), (0, None))                # contact nesalvat: titlul = numarul
+        for rez in ([], [conv("Alt")], [conv(T, "mesaje")], [conv(T, "contacte")], [conv(T, None)], [conv(T, "necunoscuta")], [conv("+40 710 000 002")],
+                    [conv(T), conv(T)], [conv(T), conv("+40 710 000 001")], [{"sectiune": "conv", "titlu": None}], "x"):
+            self.assertIsNone(C.alege_rezultat(rez, NUMAR, T)[0], rez)
+        self.assertIn("ambiguu", C.alege_rezultat([conv(T), conv(T)], NUMAR, T)[1])
+        self.assertTrue(C.rezultate_citite({"caseta": NUMAR, "sectiuni": ["mesaje"], "rezultate": []}, NUMAR))
+        for r in (None, {"caseta": NUMAR + "1", "sectiuni": ["conv"], "rezultate": []}, {"caseta": NUMAR, "sectiuni": [], "rezultate": [conv()]},
+                  {"caseta": NUMAR, "sectiuni": ["necunoscuta"], "rezultate": [conv()]}, {"caseta": NUMAR, "sectiuni": ["conv"]}):
+            self.assertFalse(C.rezultate_citite(r, NUMAR), r)
+
+    def test_deschiderea_prin_cautare(self):
+        c = pagina_cautare()
+        self.assertEqual(self.ok(c), T)
+        self.assertTrue(c.numar_verificat)
+        self.assertEqual((c.page.adrese, c.page.umpleri, c.page.caseta), ([], [NUMAR, ""], ""))                  # nicio reincarcare; caseta golita
+        self.assertEqual(c.page.clic_rezultat, [{"index": 0, "titlu": T, "caseta": NUMAR}])
+        self.assertEqual((c.mod_deschidere, c.deschideri), ("cautare", {"cautare": 1, "rezerva": 0, "incarcari": 0}))
+        o = c.page.ordine
+        # clic pe rezultat -> caseta golita -> abia apoi captura de identitate si „Detalii contact”
+        self.assertLess(o.index("clic rezultat"), ultima(o, "fill")); self.assertLess(ultima(o, "fill"), o.index("captura"))
+        self.assertLess(o.index("handle"), o.index("dispose")); self.assertEqual(c.page.deschideri_panou(), 1)
+        # contact nesalvat (titlul = numarul), fara eticheta: rezultatul numeric e cel apasat
+        nr_t = "+40 710 000 001"
+        c = pagina_cautare([inst([rand(1)], nr_t, numere=[], panou=False), inst([rand(1)], nr_t)],
+                           rezultate={"sectiuni": ["conv", "mesaje"], "rezultate": [conv("Alt Contact"), conv(nr_t), conv(nr_t, "mesaje")]},
+                           main_dupa={"titlu": nr_t, "ids": [cheie(1)]})
+        self.assertEqual(self.ok(c, None), nr_t); self.assertTrue(c.numar_verificat)
+        self.assertEqual([x["index"] for x in c.page.clic_rezultat], [1])
+
+    def test_rezultatele_se_citesc_pana_la_doua_citiri_identice(self):
+        # prima citire = lista inca nefiltrata (alt rezultat pe pozitia 0, contactul pe 1); dupa filtrare contactul e singurul: se apasa pozitia din lista STABILA
+        c = pagina_cautare(rezultate=[{"sectiuni": ["conv"], "rezultate": [conv("Alt Contact"), conv()]}, {"sectiuni": ["conv"], "rezultate": [conv()]}])
+        self.ok(c)
+        self.assertEqual([x["index"] for x in c.page.clic_rezultat], [0]); self.assertEqual(c.mod_deschidere, "cautare")
+
+    def test_rezultat_ambiguu_sau_lipsa_abandon_fara_scriere(self):
+        cazuri = (({"sectiuni": ["conv"], "rezultate": [conv(), conv()]}, "ambiguu"),
+                  ({"sectiuni": ["conv"], "rezultate": [conv("Alt Contact")]}, "niciun rezultat"),
+                  ({"sectiuni": ["conv"], "rezultate": []}, "niciun rezultat"),
+                  # contactul doar in „Mesaje” / „Contacte” / dupa un antet necunoscut: nu se apasa (ar deschide conversatia la un mesaj vechi)
+                  ({"sectiuni": ["conv", "mesaje"], "rezultate": [conv("Alt Contact"), conv(T, "mesaje")]}, "niciun rezultat"),
+                  ({"sectiuni": ["contacte"], "rezultate": [conv(T, "contacte")]}, "niciun rezultat"),
+                  ({"sectiuni": ["conv", "necunoscuta"], "rezultate": [conv(T, "necunoscuta")]}, "niciun rezultat"))
+        for st, motiv in cazuri:
+            c = pagina_cautare(rezultate=st)
+            with self.assertRaises(RuntimeError, msg=st) as cm: c.deschide("asistent", NUMAR, T)
+            self.assertIn("ABORT_CAUTARE", str(cm.exception)); self.assertIn(motiv, str(cm.exception))
+            # nimic apasat, nicio navigare, caseta golita, „Detalii contact” neatins
+            self.assertEqual((c.page.clic_rezultat, c.page.adrese, c.page.umpleri, c.page.caseta, c.page.deschideri_panou()), ([], [], [NUMAR, ""], "", 0), st)
+            b = FakeBaza(); r = C.colecteaza_conversatia(b, pagina_cautare(rezultate=st), LISTA[0], n=40, log=TACUT, acum=ACUM)
+            self.assertFalse(r["ok"]); self.assertIn("ABORT_CAUTARE", r["eroare"]); self.assertNotIn("wa.srv_mesaje_scrie", b.functii())
+        # rezultatul s-a schimbat intre citire si clic (verificat iar in acelasi apel cu alegerea randului): nimic apasat
+        c = pagina_cautare(rand_schimbat=True)
+        with self.assertRaises(RuntimeError) as cm: c.deschide("asistent", NUMAR, T)
+        self.assertIn("ABORT_CAUTARE", str(cm.exception)); self.assertEqual((c.page.clic_rezultat, c.page.caseta), ([], ""))
+        self.assertLess(c.page.ordine.index("handle"), c.page.ordine.index("dispose"))
+
+    def test_conversatie_gresita_dupa_cautare(self):
+        for main_inainte, main_dupa in (
+                (None, {"titlu": "Alt Contact", "ids": [cheie(50)]}),                                       # clicul a deschis alt contact
+                ({"titlu": T, "ids": [cheie(50), cheie(51)]}, {"titlu": T, "ids": [cheie(51), cheie(52)]}),  # acelasi nume salvat: conversatia anterioara a ramas
+                ({"titlu": T, "ids": [cheie(50)]}, {"titlu": T, "ids": []})):                              # nimic nou incarcat
+            c = pagina_cautare(main_inainte=main_inainte, main_dupa=main_dupa)
+            with self.assertRaises(RuntimeError) as cm: c.deschide("asistent", NUMAR, T)
+            self.assertIn("ABORT_WRONG_CHAT", str(cm.exception)); self.assertEqual((c.page.caseta, c.page.deschideri_panou()), ("", 0))
+            self.assertEqual(c.page.ordine.count("captura"), 0)                                        # nimic capturat
+        # conversatia anterioara a altui contact: schimbarea e dovedita (titlu + randuri noi) -> deschisa
+        c = pagina_cautare(main_inainte={"titlu": "Alt Contact", "ids": [cheie(50)]})
+        self.assertEqual(self.ok(c), T)
+        # antetul capturii de identitate nu e al contactului -> ABORT_WRONG_CHAT (verificarea de dupa deschidere, neschimbata)
+        c = pagina_cautare([inst([rand(1)], "Alt Contact")])
+        with self.assertRaises(RuntimeError) as cm: c.deschide("asistent", NUMAR, T)
+        self.assertIn("ABORT_WRONG_CHAT", str(cm.exception))
+        # contact omonim: „Detalii contact” arata alt numar -> IDENTITATE prin colectare, nimic scris
+        b = FakeBaza(); c = pagina_cautare([inst([rand(1)], numere=[], panou=False), inst([rand(50)], numere=NUMERE_B)])
+        r = C.colecteaza_conversatia(b, c, LISTA[0], n=40, log=TACUT, acum=ACUM)
+        self.assertIn("IDENTITATE", r["eroare"]); self.assertNotIn("wa.srv_mesaje_scrie", b.functii()); self.assertTrue(r["deschis_prin_cautare"])
+
+    def test_rezerva_navigarea_o_singura_data(self):
+        for k, motiv, umpleri in ((dict(casete=0), "CAUTARE_LIPSA", []), (dict(casete=2), "CAUTARE_LIPSA", []),
+                                  (dict(rezultate={"sectiuni": [], "rezultate": [conv()]}), "CAUTARE_NERECUNOSCUTA", [NUMAR, ""]),
+                                  (dict(rezultate={"sectiuni": ["necunoscuta"], "rezultate": [conv(T, "necunoscuta")]}), "CAUTARE_NERECUNOSCUTA", [NUMAR, ""]),
+                                  (dict(caseta="Ion", caseta_blocata=True), "CAUTARE_NEGOLITA_LA_INCEPUT", [""])):
+            c = pagina_cautare(**k)
+            self.assertEqual(self.ok(c), T, motiv); self.assertTrue(c.numar_verificat)
+            # o singura navigare (ca inainte), cautarea nu se reia, nimic apasat in lista
+            self.assertEqual((c.page.adrese, c.page.clic_rezultat, c.page.umpleri), ([self.NAV], [], umpleri), motiv)
+            self.assertEqual((c.mod_deschidere, c.deschideri), ("rezerva: " + motiv, {"cautare": 0, "rezerva": 1, "incarcari": 0}))
+            self.assertEqual(c.page.ordine.count("goto"), 1)
+        # numaratorile ajung in rezultatul conversatiei (booleene: trec de filtrul jurnalului lansatorului)
+        b = FakeBaza(); r = C.colecteaza_conversatia(b, pagina_cautare(casete=0), LISTA[0], n=40, log=TACUT, acum=ACUM)
+        self.assertEqual((r["deschidere_rezerva"], r["deschis_prin_cautare"], r["deschidere"]), (True, False, "rezerva: CAUTARE_LIPSA"))
+        r = C.colecteaza_conversatia(FakeBaza(), pagina_cautare(), LISTA[0], n=40, log=TACUT, acum=ACUM)
+        self.assertEqual((r["deschidere_rezerva"], r["deschis_prin_cautare"]), (False, True))
+
+    def test_caseta_golita(self):
+        # un text ramas in caseta: golit INAINTE de cautare
+        c = pagina_cautare(caseta="Ion")
+        self.ok(c)
+        self.assertEqual((c.page.umpleri, c.page.caseta, c.mod_deschidere), (["", NUMAR, ""], "", "cautare"))
+        # caseta nu se goleste dupa deschidere: refuz inainte de orice citire
+        c = pagina_cautare(caseta_blocata=True)
+        with self.assertRaises(RuntimeError) as cm: c.deschide("asistent", NUMAR, T)
+        self.assertIn("ABORT_CAUTARE_NEGOLITA", str(cm.exception))
+        self.assertEqual((c.page.deschideri_panou(), c.page.ordine.count("captura"), c.page.adrese), (0, 0, []))
+
+    def test_pagina_incarcata_o_singura_data_pe_trecere(self):
+        c = pagina_cautare(DESCHISA * 2, aplicatie=False)
+        self.ok(c); c.termina(); self.ok(c)
+        self.assertEqual(c.page.adrese, [C.CititorCdp.URL_APLICATIE])                                 # o singura incarcare, apoi doar cautari
+        self.assertEqual(c.deschideri, {"cautare": 2, "rezerva": 0, "incarcari": 1})
+        self.assertEqual(c.page.ordine.count("aplicatie"), 1)                                         # verificata o data pe trecere
+        c = pagina_cautare(DESCHISA * 2)
+        self.ok(c); c.termina(); self.ok(c)
+        self.assertEqual((c.page.adrese, c.deschideri["incarcari"]), ([], 0))                          # deja incarcata: nimic reincarcat
+        c = pagina_cautare(aplicatie=False, incarcare_ok=False)                                         # ecranul de conectare: refuz, nimic cautat
+        with self.assertRaises(RuntimeError) as cm: c.deschide("asistent", NUMAR, T)
+        self.assertIn("ABORT_WHATSAPP_NEINCARCAT", str(cm.exception)); self.assertEqual(c.page.umpleri, [])
+
+    def test_detalii_contact_ramas_deschis_se_inchide_inainte(self):
+        c = pagina_cautare(panou_initial=True)
+        self.ok(c)
+        o = c.page.ordine
+        self.assertIn("click " + C.CititorCdp.SEL_INCHIDE, o)                                         # panoul ramas a fost inchis
+        self.assertLess(o.index("click " + C.CititorCdp.SEL_INCHIDE), o.index("fill"))
+        self.assertEqual((c.page.inchideri_panou(), c.page.deschideri_panou()), (1, 1))
+        c = pagina_cautare(panou_initial=True, butoane=2)                                               # nu se poate inchide sigur: refuz, nimic cautat
+        with self.assertRaises(RuntimeError) as cm: c.deschide("asistent", NUMAR, T)
+        self.assertIn("ABORT_DETALII_NEINCHISE", str(cm.exception)); self.assertEqual((c.page.umpleri, c.page.inchideri_panou()), ([], 0))
+        # doua conversatii la rand fara termina() intre ele: panoul primei e inchis inainte de cautarea celei de-a doua
+        c = pagina_cautare(DESCHISA * 2)
+        self.ok(c); self.ok(c)
+        self.assertEqual((c.page.inchideri_panou(), c.page.deschideri_panou(), c.deschideri["cautare"]), (1, 2, 2))
+        o = c.page.ordine
+        self.assertLess(o.index("click " + C.CititorCdp.SEL_INCHIDE), o.index("fill", o.index("click " + C.CititorCdp.SEL_INCHIDE)))
+
+    def test_caseta_doar_in_bara_laterala_si_codul_js(self):
+        self.assertTrue(all(s.strip().startswith("#side ") for s in C.CititorCdp.SEL_CAUTARE.split(",")))
+        for t in (C._JS_CAUTARE, C._JS_MAIN, C._JS_APLICATIE):
+            self.assertFalse(any(0x200B <= ord(ch) <= 0x200F or 0x202A <= ord(ch) <= 0x202E or 0x2060 <= ord(ch) <= 0x206F or ch == chr(0xFEFF) for ch in t))
+            self.assertNotIn(".click(", t); self.assertNotIn("Enter", t)                               # JS-ul doar citeste / alege; clicul il da cititorul
 
 
 # ------------------------------------------------------------------------------------------- runda 2 pe DOM-ul real (08.12.2026 seara): zilele, marginile, completarea

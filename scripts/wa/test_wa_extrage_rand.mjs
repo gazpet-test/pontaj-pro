@@ -378,6 +378,59 @@ ok(rx.apasat === true && px.apasate.length === 1, '_JS_EXTINDE: identitatea conf
 refuz('_JS_EXTINDE: alt număr în cardul de afaceri', 'NUMAR', { panouNr: NRB('+40 710 000 002') })
 refuz('_JS_EXTINDE: numărul altcuiva doar în lista grupurilor comune', 'NUMAR', { panouNr: NRB().replace('+40 710 000 001', 'fara numar') })
 
+console.log('7. căutarea din bara laterală (_JS_CAUTARE / _JS_MAIN / _JS_APLICATIE din wa_colector.py): deschiderea fără reîncărcarea paginii')
+// DOM SINTETIC după forma barei laterale sondată pentru lista de urmărire (#side cu caseta, #pane-side cu rânduri [data-testid=cell-frame-title] span[title]);
+// antetele secțiunilor rezultatelor („Conversaţii” / „Mesaje” / „Contacte”) NU au fost sondate pe DOM-ul real: proba acoperă ambele forme (rând fără titlu /
+// element simplu între rânduri) și regula de refuz; caseta de scris mesaje din #main nu e niciodată numărată
+const cautSrc = sursaPy('_JS_CAUTARE'), mainSrc = sursaPy('_JS_MAIN'), aplSrc = sursaPy('_JS_APLICATIE')
+ok(cautSrc !== null && cautSrc.trim().startsWith('(a) =>') && mainSrc !== null && mainSrc.trim().startsWith('() =>') && aplSrc !== null && aplSrc.trim().startsWith('() =>'),
+  '_JS_CAUTARE, _JS_MAIN și _JS_APLICATIE găsite în wa_colector.py')
+const Q = '40710000001'
+const CONVS = 'Conversa' + ch(0x163) + 'ii'                                   // „Conversaţii” (ţ cu sedilă, ca restul textelor WhatsApp)
+const rC = (titlu, prev = 'ultimul mesaj') => `<div role="listitem"><div data-testid="cell-frame-container"><div data-testid="cell-frame-title"><span dir="auto" title="${titlu}">${titlu}</span></div>` +
+  `<div data-testid="cell-frame-secondary"><span title="${prev}">${prev}</span></div></div></div>`
+const ant = (t, rand = true) => rand ? `<div role="listitem"><div><div>${t}</div></div></div>` : `<div><span>${t}</span></div>`
+const paginaC = ({ caseta = Q, input = false, lista = ant(CONVS) + rC(T) + ant('Mesaje') + rC(T, 'numărul meu e ' + Q), casete = 1, pane = true, main = '' } = {}) => {
+  const box = input ? `<input type="text" value="${caseta}">` : `<div contenteditable="true" role="textbox" data-tab="3"><p><span>${caseta}</span></p></div>`
+  const w = new JSDOM(`<!doctype html><div id="app"><div id="side"><header></header><div>${Array.from({ length: casete }, () => box).join('')}</div>` +
+    (pane ? `<div id="pane-side"><div role="grid">${lista}</div></div>` : '') + `</div><div id="main"><header><span data-testid="conversation-info-header-chat-title">${T}</span></header>` +
+    `<div>${main}</div><footer><div contenteditable="true" role="textbox"><p>ciorna</p></div></footer></div></div>`, { runScripts: 'outside-only' }).window
+  return { caut: w.eval('(' + cautSrc + ')'), main: w.eval('(' + mainSrc + ')'), apl: w.eval('(' + aplSrc + ')'), w }
+}
+const J_ = (x) => JSON.stringify(x)
+let pc = paginaC()
+let ic = pc.caut({ index: null })
+ok(J_(ic) === J_({ caseta: Q, sectiuni: ['conv', 'mesaje'], rezultate: [{ sectiune: 'conv', titlu: T }, { sectiune: 'mesaje', titlu: T }] }),
+  'citirea: caseta (doar cea din #side; caseta de mesaje din #main nu contează), secțiunile în ordine, rezultatul din „Mesaje” marcat ca atare' + ` (${J_(ic)})`)
+let el = pc.caut({ index: 0, titlu: T, caseta: Q })
+ok(el && el.getAttribute('role') === 'listitem' && el.querySelector('[data-testid="cell-frame-title"] span[title]').getAttribute('title') === T && el.closest('#pane-side'),
+  'alegerea: rândul rezultatului din „Conversaţii” (elementul de apăsat, în #pane-side)')
+ok(pc.caut({ index: 1, titlu: T, caseta: Q }) === null, 'rezultatul din „Mesaje” nu se întoarce niciodată (ar deschide conversația la un mesaj vechi)')
+ok(pc.caut({ index: 0, titlu: T, caseta: Q + '9' }) === null, 'caseta schimbată între citire și alegere: nimic')
+ok(pc.caut({ index: 0, titlu: 'Alt Contact', caseta: Q }) === null && pc.caut({ index: 7, titlu: T, caseta: Q }) === null, 'alt titlu / index inexistent: nimic')
+ok(paginaC({ lista: ant(CONVS) + rC(T) + rC('Ion') }).caut({ index: 0, titlu: 'Ion', caseta: Q }) === null, 'titlul cerut există (unic) în „Conversaţii”, dar pe alt rând decât indexul: nimic')
+ok(paginaC({ lista: ant(CONVS) + rC(T) + rC(T) }).caut({ index: 0, titlu: T, caseta: Q }) === null, 'același titlu de două ori în „Conversaţii”: nimic (ambiguu)')
+ic = paginaC({ input: true }).caut({ index: null })
+ok(ic.caseta === Q && J_(ic.sectiuni) === J_(['conv', 'mesaje']), 'caseta ca <input type=text>: valoarea ei')
+ic = paginaC({ lista: ant(CONVS, false) + rC(T) + ant('Mesaje', false) + rC('Alt Contact') }).caut({ index: null })
+ok(J_(ic.rezultate) === J_([{ sectiune: 'conv', titlu: T }, { sectiune: 'mesaje', titlu: 'Alt Contact' }]), 'antetele ca elemente simple între rânduri (nu rânduri): aceleași secțiuni' + ` (${J_(ic.rezultate)})`)
+ic = paginaC({ lista: ant('Chats') + rC('Mesaje', 'Mesaje') + rC(T) + ant('Contacts') + rC('Ion') }).caut({ index: null })
+ok(J_(ic) === J_({ caseta: Q, sectiuni: ['conv', 'contacte'], rezultate: [{ sectiune: 'conv', titlu: 'Mesaje' }, { sectiune: 'conv', titlu: T }, { sectiune: 'contacte', titlu: 'Ion' }] }),
+  'o conversație numită „Mesaje” (titlu / previzualizare) nu e antet; „Chats” / „Contacts” recunoscute' + ` (${J_(ic)})`)
+ic = paginaC({ lista: ant('Conversa' + ch(0x21B) + 'ii') + rC('Ion') + ant('Nu sunt în agendă') + rC(T) }).caut({ index: null })
+ok(J_(ic.sectiuni) === J_(['conv', 'necunoscuta']) && J_(ic.rezultate) === J_([{ sectiune: 'conv', titlu: 'Ion' }, { sectiune: 'necunoscuta', titlu: T }]),
+  'un antet necunoscut (rând fără titlu cu alt text): rezultatele de după el nu sunt „Conversaţii”' + ` (${J_(ic)})`)
+ok(paginaC({ lista: ant(CONVS) + rC('Ion') + ant('Nu sunt în agendă') + rC(T) }).caut({ index: 1, titlu: T, caseta: Q }) === null, 'rezultatul de după antetul necunoscut nu se întoarce')
+ic = paginaC({ lista: rC(T) + rC('Ion') }).caut({ index: null })
+ok(J_(ic.sectiuni) === '[]' && J_(ic.rezultate) === J_([{ sectiune: null, titlu: T }, { sectiune: null, titlu: 'Ion' }]), 'fără niciun antet recunoscut: secțiunile goale (colectorul trece pe rezervă)')
+ok(paginaC({ casete: 2 }).caut({ index: null }) === null && paginaC({ casete: 0 }).caut({ index: null }) === null && paginaC({ pane: false }).caut({ index: null }) === null,
+  'două casete / nicio casetă în #side / fără #pane-side: null (interfața lipsă)')
+ok(paginaC({ caseta: '' }).caut({ index: null }).caseta === '', 'caseta goală citită ca „”')
+ok(paginaC().apl() === true && paginaC({ pane: false }).apl() === false, '_JS_APLICATIE: lista conversațiilor prezentă / lipsă')
+const mm = paginaC({ main: r0a(1) + r0a(2) })
+mm.w.document.querySelector('#side').insertAdjacentHTML('beforeend', `<div data-id="${id(9)}"></div>`)
+ok(J_(mm.main()) === J_({ titlu: T, ids: [id(1), id(2)] }), '_JS_MAIN: titlul antetului + id-urile rândurilor DOAR din #main' + ` (${J_(mm.main())})`)
+
 } catch (e) {
   // DOAR accesul la date lipsă (TypeError: rând / mesaj / rezultat așteptat inexistent) e verificare picată; orice altă excepție = INFRA
   if (!(e instanceof TypeError)) infra('excepție neașteptată în probă: ' + ((e && e.name) || 'Error'))

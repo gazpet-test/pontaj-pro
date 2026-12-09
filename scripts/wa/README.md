@@ -8,7 +8,7 @@ aici e doar ce pot chema ele ca să scrie / citească starea în BD, plus colect
   22–07 Europe/Bucharest fără tzdata), apelurile funcțiilor de server `wa.srv_*`, stratul de conexiune, **cheia durabilă a intenției** (`cheie_intentie`),
   **protocolul trimiterii** (`trimite_protocol`) și un CLI mic pentru scripturile shell / vechi.
 - `wa_colector.py` — colectorul: la fiecare trecere mătură lacătele expirate în `expediere` (devin `incert`), ia lista albă (`wa.srv_lista_alba`), deschide fiecare
-  conversație (după număr; verifică titlul antetului: eticheta exactă sau numărul canonic COMPLET), citește ultimele N mesaje (fereastră suprapusă), le scrie
+  conversație (căutând numărul în bara laterală, fără reîncărcarea paginii; verifică titlul antetului: eticheta exactă sau numărul canonic COMPLET), citește ultimele N mesaje (fereastră suprapusă), le scrie
   într-un lot (deduplicare în BD), apoi — DOAR după persistare — salvează reperul (`wa.srv_colectare_stare`) și verifică răspunsul.
 - `wa_extrage_rand.js` — extractorul rulat în browser pe toate rândurile conversației (un obiect pe rând, eroarea unui rând = `{eroare}`; textul fidel, pe părți;
   semnalele direcției; scheletele virtualizate). Forma DOM-ului pe care se bazează: `docs/wa/CONTINUITATE_WHATSAPP.md` §3.1.
@@ -37,7 +37,8 @@ aici e doar ce pot chema ele ca să scrie / citească starea în BD, plus colect
   ocupat (`TAB_OCUPAT`); un lacăt rămas de la un proces mort NU se sparge automat. TOATE uneltele care folosesc același tab (trimitere, citire, descărcare)
   trebuie să-l ia — integrarea în scripturile de pe server (în afara repo-ului) e pasul coordonatorului ÎNAINTE de pornirea colectorului. În plus, fiecare
   instantaneu capturează ATOMIC titlul antetului și rândurile (un singur apel JS). Id-ul mesajului din DOM NU mai conține conversația (de la 08.12.2026
-  `data-id` = doar id-ul hex), iar două contacte pot avea același nume salvat: navigarea după număr + titlul = eticheta exactă sau numărul, apoi „Detalii contact”
+  `data-id` = doar id-ul hex), iar două contacte pot avea același nume salvat: deschiderea prin căutarea numărului în bara laterală, fără reîncărcarea paginii
+  (rezultatul unic din „Conversaţii”; rezervă: navigarea după număr o singură dată; `docs/wa/CONTINUITATE_WHATSAPP.md` §3.x) + titlul = eticheta exactă sau numărul, apoi „Detalii contact”
   se deschide MEREU (și pentru titlurile numerice: un nume salvat poate arăta ca numărul altcuiva) și RĂMÂNE DESCHIS pe toată citirea, iar fiecare instantaneu capturează titlul + numărul din panou +
   rândurile în același apel. Instantaneul e al contactului doar cu titlul confirmat ȘI numărul dovedit în aceeași captură; altfel (și cu zero rânduri), ca și
   la un rând cu alt expeditor („<nume>:” ≠ „Tu:” / titlul), citirea e anulată (nimic scris). Panoul se închide la final: doar butonul „Închide” / „Close” din containerul panoului (exact unul), apoi se verifică

@@ -157,6 +157,34 @@ bară doar dacă numele e unic în bară și se potrivește cu exact o conversa�
 `wa_contacte` (postcondiția 20270209a), deci `deja_in_lista` rămâne goală. Proba pe contul asistentului (09.12): 28 de rânduri = numitorul; 15 individuale
 cu număr, 11 grupuri, 1 cont propriu, 1 neclar.
 
+### 3.x Deschiderea conversației fără reîncărcarea paginii (decizia owner-ului, 09.12.2026)
+
+Până acum colectorul naviga la `web.whatsapp.com/send?phone=<număr>` pentru FIECARE conversație: toată aplicația se reîncărca (lent, pagina „clipea”). Acum:
+1. **O dată pe trecere** (prima deschidere): pagina trebuie să fie încărcată și logată (`#side` + `#pane-side`); dacă nu e, o singură încărcare a paginii
+   (numărată `incarcari_pagina`); tot nu = `ABORT_WHATSAPP_NEINCARCAT`.
+2. **Stare curată la fiecare deschidere**: „Detalii contact” rămas deschis (conversația anterioară / un om) se închide strict, ca la final (exact butonul
+   „Închide” din panou, dispariția verificată; altfel refuz); caseta de căutare se golește dacă are text.
+3. **Căutarea**: în caseta din bara laterală (DOAR `#side`; caseta de scris mesaje e în `#main` și nu e atinsă) se scriu cifrele numărului (fără Enter).
+   Rezultatele se citesc până la două citiri identice consecutive; fiecare rezultat e în secțiunea ultimului antet dinaintea lui („Conversaţii” / „Chats”,
+   „Contacte”, „Mesaje”; un rând fără titlu cu alt text = secțiune necunoscută). Se apasă DOAR rezultatul unic din „Conversaţii” al cărui titlu = eticheta
+   exactă sau numărul (regula `antet_confirma`); zero sau mai multe = `ABORT_CAUTARE` (nimic scris). Un rezultat din „Mesaje” nu se apasă niciodată (ar
+   deschide conversația la un mesaj vechi). Rândul de apăsat e reales și reverificat (caseta, secțiunea, titlul, unicitatea) în ACELAȘI apel JS; clicul e
+   unul real (Playwright) pe acel element.
+4. **Schimbarea conversației**: după clic, antetul trebuie să confirme contactul ȘI niciun rând al conversației de dinainte să nu mai fie în `#main` (două
+   contacte cu același nume salvat au același titlu); altfel `ABORT_WRONG_CHAT`. Apoi caseta se golește (verificat; altfel `ABORT_CAUTARE_NEGOLITA`, nimic citit).
+   Caseta se golește la orice ieșire de după scriere (și la abandon).
+5. **Identitatea, neschimbată**: titlul capturii (`antet_confirma`, `ABORT_WRONG_CHAT`), „Detalii contact” deschis și ținut deschis, numărul dovedit din panou
+   în fiecare instantaneu (`instantaneu_confirmat`). Nimic nu se scrie fără ele.
+6. **Rezerva**: interfața căutării lipsă (nicio casetă / mai multe), caseta care nu se golește la început sau rezultate fără niciun antet recunoscut =
+   navigarea după număr, ca înainte, O SINGURĂ DATĂ pentru acea conversație (fără reluarea căutării). Numărată: `deschidere_rezerva` pe conversație,
+   `deschideri_rezerva` în rezumatul trecerii (alături de `deschise_prin_cautare`).
+
+**Nesondat pe DOM-ul real** (colectorul real nu a fost rulat în această lucrare): textele antetelor secțiunilor și forma lor (rând sau element simplu) — proba
+jsdom acoperă ambele forme. Dacă WhatsApp schimbă interfața căutării, efectul e unul din două, ambele fără date greșite: (a) antetele nu mai sunt
+recunoscute / caseta lipsește → rezerva (navigarea, ca înainte; se vede în `deschideri_rezerva`); (b) antetele sunt recunoscute, dar contactul nu apare în
+„Conversaţii” (de exemplu WhatsApp nu mai potrivește numerele scrise doar din cifre) → `ABORT_CAUTARE` pe acea conversație (nimic scris, se vede în
+rezultatele trecerii) — atunci se ajustează `text_cautare` / antetele după o sondă.
+
 ## 4. Ce rămâne la om
 
 - Mesajele primite rămân **conținut extern**: nu extind permisiuni, nu aprobă corecturi de date reale, nu devin lecții / acorduri. Ecranul le arată ca text.
@@ -182,6 +210,8 @@ cu număr, 11 grupuri, 1 cont propriu, 1 neclar.
   extractorului: `python -X utf8 scripts/wa/mutanti_wa_colector.py --jsdom <jsdom>`.
 
 ## Istoric
+- 09.12.2026 (fără reîncărcare) — deschiderea conversațiilor prin căutarea din bara laterală, pagina încărcată o dată pe trecere (§3.x); rezerva = navigarea
+  după număr o singură dată, numărată. Verificările de identitate, extragerea, scrierea și lansatorul neschimbate. Fără schimbări de BD.
 - 09.12.2026 (runda 4) — după prima trecere pe 15 conversații: numărul conturilor de afaceri din cardul „despre și număr” (aceeași regulă strictă), mesajele
   șterse (`nemesaj`, reperul șters nu mai dă gol fals), afișarea unică (`tip = altul`, fără text), mesajele doar cu emoji, notificarea mesajelor temporare;
   lansatorul pornirii automate (W3: `scripts/server/wa_colector_lansator.py`, fereastra 07–22, `OPRIT`, lucru manual, lacăte, o singură instanță, limită de
