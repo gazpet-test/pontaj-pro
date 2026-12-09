@@ -21,7 +21,7 @@ Deno.test('F02: generatorul persistă propunere, fără aprobare implicită', as
     clarificari: [{ subiect: 'Termenul de execuție', cerinte_ids: [1], referinta: 'Caiet, p. 2',
       fragment: 'Durata de execuție diferă între cele două secțiuni ale documentației.',
       intrebare: 'Vă rugăm să precizați durata de execuție aplicabilă în vederea pregătirii ofertei.', prioritate: 'importanta' }],
-  }) }], usage: { input_tokens: 1, output_tokens: 1 } }), { status: 200 }))) as typeof fetch;
+  }) }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'end_turn' }), { status: 200 }))) as typeof fetch;
   try {
     const r = await propuneClarificari(supa, { licitatie_id: 95 });
     assertEquals(r.scrise, 1, JSON.stringify(r));
@@ -94,7 +94,7 @@ Deno.test('R5 capăt-la-capăt: select-ul citește status, iar promptul nu mai c
   const fetchVechi = globalThis.fetch
   globalThis.fetch = ((_u: unknown, init?: RequestInit) => {
     corp = String(init?.body || '')
-    return Promise.resolve(new Response(JSON.stringify({ content: [{ type: 'text', text: '{"clarificari":[]}' }], usage: { input_tokens: 1, output_tokens: 1 } }), { status: 200 }))
+    return Promise.resolve(new Response(JSON.stringify({ content: [{ type: 'text', text: '{"clarificari":[]}' }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'end_turn' }), { status: 200 }))
   }) as typeof fetch
   try {
     const r = await propuneClarificari(supa, { licitatie_id: 95, dry_run: true })
@@ -124,7 +124,7 @@ Deno.test('R5 condiția 2: 45 de rânduri cu diferențe => promptul spune „40 
     const fetchVechi = globalThis.fetch
     globalThis.fetch = ((_u: unknown, init?: RequestInit) => {
       corp = String(init?.body || '')
-      return Promise.resolve(new Response(JSON.stringify({ content: [{ type: 'text', text: '{"clarificari":[]}' }], usage: { input_tokens: 1, output_tokens: 1 } }), { status: 200 }))
+      return Promise.resolve(new Response(JSON.stringify({ content: [{ type: 'text', text: '{"clarificari":[]}' }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'end_turn' }), { status: 200 }))
     }) as typeof fetch
     try { await propuneClarificari(supa, { licitatie_id: 95, dry_run: true }) } finally { globalThis.fetch = fetchVechi }
     return JSON.parse(corp).messages[0].content as string
@@ -145,7 +145,7 @@ Deno.test('sarcina 2: conflictele transferului fără rând intră în prompt; v
     const fetchVechi = globalThis.fetch
     globalThis.fetch = ((_u: unknown, init?: RequestInit) => {
       corp = String(init?.body || '')
-      return Promise.resolve(new Response(JSON.stringify({ content: [{ type: 'text', text: '{"clarificari":[]}' }], usage: { input_tokens: 1, output_tokens: 1 } }), { status: 200 }))
+      return Promise.resolve(new Response(JSON.stringify({ content: [{ type: 'text', text: '{"clarificari":[]}' }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'end_turn' }), { status: 200 }))
     }) as typeof fetch
     try { await propuneClarificari(supa, { licitatie_id: 95, dry_run: true }) } finally { globalThis.fetch = fetchVechi }
     return JSON.parse(corp).messages[0].content as string
@@ -191,7 +191,7 @@ async function rulareLot(tabele: Record<string, any[]>, opt: { motive?: Record<n
   const fetchVechi = globalThis.fetch
   globalThis.fetch = ((_u: unknown, init?: RequestInit) => {
     corpuri.push(String(init?.body || ''))
-    return Promise.resolve(new Response(JSON.stringify({ content: [{ type: 'text', text: '{"clarificari":[]}' }], usage: { input_tokens: 1, output_tokens: 1 } }), { status: 200 }))
+    return Promise.resolve(new Response(JSON.stringify({ content: [{ type: 'text', text: '{"clarificari":[]}' }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'end_turn' }), { status: 200 }))
   }) as typeof fetch
   try { return { r: await propuneClarificari(supa, { licitatie_id: 95, dry_run: true }), corpuri, apeluri } } finally { globalThis.fetch = fetchVechi }
 }
@@ -254,7 +254,7 @@ Deno.test('loturi r2: răspuns din document blocat / conflict pe planșă blocat
       : fromVechi(t)
     let corp = ''
     const fetchVechi = globalThis.fetch
-    globalThis.fetch = ((_u: unknown, init?: RequestInit) => { corp = String(init?.body || ''); return Promise.resolve(new Response(JSON.stringify({ content: [{ type: 'text', text: '{"clarificari":[]}' }], usage: { input_tokens: 1, output_tokens: 1 } }), { status: 200 })) }) as typeof fetch
+    globalThis.fetch = ((_u: unknown, init?: RequestInit) => { corp = String(init?.body || ''); return Promise.resolve(new Response(JSON.stringify({ content: [{ type: 'text', text: '{"clarificari":[]}' }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'end_turn' }), { status: 200 })) }) as typeof fetch
     try { await propuneClarificari(supa, { licitatie_id: 95, dry_run: true }) } finally { globalThis.fetch = fetchVechi }
     return corp ? JSON.parse(corp).messages[0].content as string : ''
   }
@@ -317,7 +317,7 @@ Deno.test('proveniență r5: propunerea nouă se scrie cu surse_cerinte_ids + su
     clarificari: [{ subiect: 'Termenul de execuție', cerinte_ids: [1, 2], referinta: 'Caiet, p. 2',
       fragment: 'Durata de execuție diferă între cele două secțiuni ale documentației.',
       intrebare: 'Vă rugăm să precizați durata de execuție aplicabilă în vederea pregătirii ofertei.', prioritate: 'importanta' }],
-  }) }], usage: { input_tokens: 1, output_tokens: 1 } }), { status: 200 }))) as typeof fetch
+  }) }], usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'end_turn' }), { status: 200 }))) as typeof fetch
   try {
     await propuneClarificari(supa, { licitatie_id: 95 })
     assertEquals([scrise[0].surse_cerinte_ids, scrise[0].surse_document_ids, scrise[0].surse_cantitati_ids], [[1, 2], [10, 20], [7]])
@@ -327,4 +327,47 @@ Deno.test('proveniență r5: propunerea nouă se scrie cu surse_cerinte_ids + su
 Deno.test('model (17.10.2026): implicit Sonnet 5.5 la 2/10 $ (nu 3/15); „claude-sonnet-5” din coadă → 5.5; Opus 5 rămâne', () => {
   assertEquals(MODEL_IMPLICIT, 'claude-sonnet-5-5'); assertEquals(MODELE['claude-sonnet-5-5'], { in: 2 / 1e6, out: 10 / 1e6 })
   assertEquals([modelCerut('claude-sonnet-5'), modelCerut('claude-opus-5'), modelCerut(undefined), modelCerut('x')], ['claude-sonnet-5-5', 'claude-opus-5', 'claude-sonnet-5-5', 'claude-sonnet-5-5'])
+})
+
+// ── F08 (audit edge 09.12.2026): răspunsul AI trunchiat / refuzat / incomplet = eroare ÎNAINTEA upsert-ului (nimic scris) ──
+const PROPUNERE_VALIDA = { subiect: 'Termenul de execuție', cerinte_ids: [1], referinta: 'Caiet, p. 2',
+  fragment: 'Durata de execuție diferă între cele două secțiuni ale documentației.',
+  intrebare: 'Vă rugăm să precizați durata de execuție aplicabilă în vederea pregătirii ofertei.', prioritate: 'importanta' }
+async function rulareF08(stop: unknown, fn: typeof propuneClarificari = propuneClarificari) {
+  const baza = supaFals({ ofertare_licitatii: [{ id: 95, stare_loturi: 'fara_loturi' }], ofertare_cerinte: [{ id: 1, text_cerinta: 'Cerință verificabilă' }] })
+  const scrise: any[] = []
+  const supa = { rpc: baza.rpc, from(t: string) {
+    const b = baza.from(t)
+    if (t === 'ofertare_clarificari') b.upsert = (rows: any[]) => { scrise.push(...rows); return { select: () => Promise.resolve({ data: rows.map((_, i) => ({ id: i + 1 })), error: null }) } }
+    return b
+  } }
+  const vechi = globalThis.fetch
+  globalThis.fetch = (() => Promise.resolve(new Response(JSON.stringify({ content: [{ type: 'text', text: JSON.stringify({ clarificari: [PROPUNERE_VALIDA] }) }],
+    usage: { input_tokens: 1, output_tokens: 1 }, ...(stop === undefined ? {} : { stop_reason: stop }) }), { status: 200 }))) as typeof fetch
+  try { return { r: await fn(supa, { licitatie_id: 95 }), scrise } } finally { globalThis.fetch = vechi }
+}
+
+Deno.test('F08: max_tokens / refusal / pause_turn / stop lipsă cu JSON VALID = eroare, nimic scris; end_turn = propunerea scrisă', async () => {
+  for (const stop of ['max_tokens', 'refusal', 'pause_turn', undefined]) {
+    const { r, scrise } = await rulareF08(stop)
+    assertEquals(typeof r.error, 'string', String(stop))
+    assertEquals(scrise.length, 0, String(stop))
+  }
+  const ok = await rulareF08('end_turn')
+  assertEquals([ok.r.scrise, ok.scrise.length, ok.r.trunchiat], [1, 1, false])
+})
+
+Deno.test('F08: mutant fără verdict (codul vechi) → răspunsul tăiat la max_tokens ajunge la scriere (testul de refuz ar pica)', async () => {
+  const sursa = new URL('./core.ts', import.meta.url)
+  let src = (await Deno.readTextFile(sursa)).replace(/\r\n/g, '\n')
+  const din = '    const verdict = verdictRaspunsAi(data)\n    if (!verdict.ok) return fail(verdict.mesaj)\n'
+  assertEquals(src.split(din).length, 2, 'textul mutantului apare exact o dată')
+  src = src.replace(din, () => "    const verdict = { ok: true as const, text: (data.content || []).filter((c: any) => c.type === 'text').map((c: any) => c.text).join('') }\n")
+  const tmp = new URL(`./_mutant_${crypto.randomUUID().slice(0, 8)}.ts`, sursa)
+  await Deno.writeTextFile(tmp, src)
+  try {
+    const m = await import(tmp.href)
+    const { r, scrise } = await rulareF08('max_tokens', m.propuneClarificari)
+    assertEquals([r.scrise, scrise.length], [1, 1])
+  } finally { await Deno.remove(tmp).catch(() => {}) }
 })
