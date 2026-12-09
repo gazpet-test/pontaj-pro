@@ -1265,10 +1265,13 @@ class CititorCdp:
         if ramas > 0: self.page.wait_for_timeout(int(ramas * 1000))
         self._la_capat()
         s = self._instantaneu()
-        noi = chei_incarcate([s]) - chei_incarcate(inst)
+        # chei NOI = orice cheie din captura (incarcata SAU schelet) absenta din ordinea citita (jak r4 P1: un schelet nou e dovada unui mesaj necitit;
+        # adaugata, captura il face numarat in planifica ca nerezolvat -> lipsa semnalata, reperul pastrat); plus cheile vazute doar ca schelete pana acum
+        # si incarcate abia aici (se adauga si ele: continutul lor e citit)
+        cunoscute = set(ordine_imbinata(inst))
+        noi = {k for k in (cheie_rand(r) for r in s["randuri"] if isinstance(r, dict)) if k and k not in cunoscute} | (chei_incarcate([s]) - chei_incarcate(inst))
         self.capat_final = {"chei_noi": len(noi)}
         if not noi: return
-        cunoscute = set(ordine_imbinata(inst))
         inst.append(s)
         if not any(cheie_rand(r) in cunoscute for r in s["randuri"] if isinstance(r, dict)):
             rez["incomplet"] = True; rez["motiv"] = "CAPAT_MUTAT"

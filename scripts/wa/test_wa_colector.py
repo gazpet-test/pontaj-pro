@@ -1000,6 +1000,18 @@ class DeschidereFaraReincarcare(unittest.TestCase):
         self.assertEqual((r["incomplet"], r["motiv"]), (True, "CAPAT_MUTAT"))
         b = FakeBaza(); rz = C.colecteaza_conversatia(b, FakeCititor(r), LISTA[0], n=40, log=TACUT, acum=ACUM)     # citirea aceasta, prin colectare
         self.assertFalse(rz["complet"]); self.assertFalse(rz["reper_mutat"]); self.assertTrue(any("CITIRE_INCOMPLETA (CAPAT_MUTAT)" in str(x) for x in b.progres()[-1]))
+        # jak r4 P1: captura de la capat are un SCHELET nou (mesaj aparut, neincarcat): captura se adauga -> nerezolvat, lipsa semnalata, reperul ramane
+        c = cititor_fals([inst(vechi), inst([rand(k) for k in range(45, 51)] + [schelet(51)])])
+        r = c.mesaje(40)
+        self.assertEqual((len(r["instantanee"]), c.capat_final), (2, {"chei_noi": 1}))
+        p = C.planifica(r["instantanee"], None, T, ACUM, NUMAR)
+        self.assertEqual(p["numar"]["nerezolvate"], 1); self.assertFalse(p["curat"]); self.assertFalse(p["complet"])
+        b = FakeBaza(); rz = C.colecteaza_conversatia(b, FakeCititor(r), LISTA[0], n=40, log=TACUT, acum=ACUM)
+        self.assertEqual((rz["complet"], rz["reper_mutat"], rz["lipsa_semnalata"]), (False, False, 1))
+        # o cheie vazuta pana acum doar ca schelet, incarcata abia in captura de la capat: adaugata (continutul ei e citit)
+        c = cititor_fals([inst(vechi[:-1] + [schelet(50)]), inst([rand(k) for k in range(45, 51)])], aduce=False)    # completarea nu l-a putut aduce
+        r = c.mesaje(40)
+        self.assertEqual(c.capat_final, {"chei_noi": 1}); self.assertEqual(ids(C.planifica(r["instantanee"], None, T, ACUM, NUMAR)["lot"]), list(range(1, 51)))
         # nimic nou la capat: captura nu se adauga, citirea ramane cum era
         c = cititor_fals([inst(vechi)])
         r = c.mesaje(40)
