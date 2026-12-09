@@ -18,10 +18,10 @@ const sha = t => createHash('sha256').update(t, 'utf8').digest('hex')
 
 // ───────────────────────────────────────── cost ─────────────────────────────────────────
 describe('cost', () => {
-  it('costul real din usage: formula scrisă de mână (Opus 5 / 25 $ pe 1M; cache 1,25× / 0,1×)', () => {
-    expect(costDinUsage('claude-opus-5-5', { input_tokens: 1000, output_tokens: 2000 })).toBe(0.055)        // 1000·5e-6 + 2000·25e-6
+  it('costul real din usage: formula scrisă de mână (Opus 4 / 20 $ pe 1M; cache 1,25× / 0,1×)', () => {
+    expect(costDinUsage('claude-opus-5-5', { input_tokens: 1000, output_tokens: 2000 })).toBe(0.044)        // 1000·4e-6 + 2000·20e-6
     expect(costDinUsage('claude-opus-5-5', { input_tokens: 100, output_tokens: 0, cache_read_input_tokens: 10000, cache_creation_input_tokens: 4000 }))
-      .toBe(0.0305)                                                                                              // 0,0005 + 0,005 + 0,025
+      .toBe(0.0244)                                                                                              // 0,0004 + 0,004 + 0,02
     expect(costDinUsage('claude-sonnet-5-5', { input_tokens: 1_000_000, output_tokens: 100_000 })).toBe(3)    // 2 + 1
   })
   it('usage lipsă / invalid = cost NECUNOSCUT (null), nu 0', () => {
@@ -39,15 +39,13 @@ describe('cost', () => {
       expect(costDinUsage('claude-sonnet-5-5', u)).toBe(rotunjesteSus(costApel('claude-sonnet-5-5', u)))
     }
   })
-  it('tariful Opus = cel din izo-ndt-citeste (singura sursă din repo) și Sonnet = PRETURI_HAIKU', () => {
-    const ndt = readFileSync(new URL('../../supabase/functions/izo-ndt-citeste/handler.ts', import.meta.url), 'utf8')
-    expect(ndt).toMatch(/\[OPUS_55\]: \{ in: 5 \/ 1e6, out: 25 \/ 1e6 \}/)
-    expect(PRETURI['claude-opus-5-5']).toEqual({ in: 5 / 1e6, out: 25 / 1e6 })
+  it('tariful Opus = tariful public (4 / 20 $) și Sonnet = PRETURI_HAIKU', () => {
+    expect(PRETURI['claude-opus-5-5']).toEqual({ in: 4 / 1e6, out: 20 / 1e6 })
     expect(PRETURI['claude-sonnet-5-5']).toEqual({ in: 2 / 1e6, out: 10 / 1e6 })
   })
   it('rezervarea maximă acoperă orice consum posibil (tokeni ≤ octeți + partea ascunsă, ieșire ≤ max_tokens, totul la prețul scrierii în cache)', () => {
     const octeti = 20000, max = 32000, r = rezervaMaxima('claude-opus-5-5', octeti, max)
-    expect(r).toBe(rotunjesteSus((octeti + TOKENI_ASCUNSI) * 5e-6 * 1.25 + max * 25e-6))
+    expect(r).toBe(rotunjesteSus((octeti + TOKENI_ASCUNSI) * 4e-6 * 1.25 + max * 20e-6))
     for (const [tin, cr, cw] of [[octeti + TOKENI_ASCUNSI, 0, 0], [0, 0, octeti + TOKENI_ASCUNSI], [1000, 10000, 13000]])
       expect(costDinUsage('claude-opus-5-5', { input_tokens: tin, output_tokens: max, cache_read_input_tokens: cr, cache_creation_input_tokens: cw })).toBeLessThanOrEqual(r)
   })
@@ -215,12 +213,12 @@ describe('generatorul', () => {
     const r = await rulare(api, plata)
     expect(r.iesire).toEqual(GRAFIC_MIC())
     expect(r.apeluri).toBe(2)
-    expect(r.cost_usd).toBe(0.0175 + 0.065)                                   // (1000·5 + 500·25)e-6 + (3000·5 + 2000·25)e-6
+    expect(r.cost_usd).toBe(0.014 + 0.052)                                    // (1000·4 + 500·20)e-6 + (3000·4 + 2000·20)e-6
     expect(plata.ev.map(e => e[0])).toEqual(['rezerva', 'deconteaza', 'semnal', 'rezerva', 'deconteaza', 'semnal'])
     const [rz1, dc1] = [plata.ev[0], plata.ev[1]]
     expect(dc1[1]).toBe(rz1[1])                                                // aceeași cheie
-    expect(dc1.slice(2)).toEqual(['decontat', 0.0175, 1000, 500])
-    expect(rz1[2]).toBeGreaterThanOrEqual(0.0175)
+    expect(dc1.slice(2)).toEqual(['decontat', 0.014, 1000, 500])
+    expect(rz1[2]).toBeGreaterThanOrEqual(0.014)
     expect(rz1[2]).toBeLessThanOrEqual(5)
     expect(rz1[3]).toBe('claude-opus-5-5')
     // cererea a doua conține documentul ca REZULTAT DE UNEALTĂ, cu tagurile neutralizate (nu poate închide blocul) — nu ca instrucțiune

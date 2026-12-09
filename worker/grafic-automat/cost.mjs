@@ -1,13 +1,14 @@
 // Costul apelurilor AI ale generatorului (L22): rezervarea MAXIMĂ înaintea apelului și costul real din `usage` după el.
 // Doar modele cu tarif CUNOSCUT în repo: alt model = refuz la pornirea workerului (rezervarea trebuie făcută la tariful corect).
-//   - Opus 5.5: 5 / 25 $ pe 1M tokeni — tariful din supabase/functions/izo-ndt-citeste/handler.ts, marcat acolo „DE CONFIRMAT” → de confirmat și aici
-//     înainte de deploy (raportul etapei 2);
+//   - Opus 5.5: 4 / 20 $ pe 1M tokeni — tariful public Anthropic pentru claude-opus-5-5 (verificat 09.12.2026); izo-ndt-citeste are încă 5 / 25
+//     (supraestimare, direcția sigură) — se corectează acolo separat;
 //   - Sonnet 5.5: 2 / 10 $ pe 1M (= PRETURI_HAIKU din supabase/functions/_shared/haiku55.ts).
 // Prompt caching: scrierea în cache costă 1,25 × intrarea, citirea 0,1 × (aceeași regulă ca costApel din _shared/haiku55.ts; paritatea e testată).
+// Citirea din cache costă de fapt 0,05 × la Opus / Sonnet 5.5 — 0,1 × o supraestimează, deci rezervarea și plafonul rămân de partea sigură.
 // Modelul cel mai capabil al spec-ului (Fable) NU e în listă: tariful lui nu e în repo — se adaugă după confirmare, cu test.
 
 export const PRETURI = Object.freeze({
-  'claude-opus-5-5': Object.freeze({ in: 5 / 1e6, out: 25 / 1e6 }),
+  'claude-opus-5-5': Object.freeze({ in: 4 / 1e6, out: 20 / 1e6 }),
   'claude-sonnet-5-5': Object.freeze({ in: 2 / 1e6, out: 10 / 1e6 }),
 })
 export const MODEL_IMPLICIT = 'claude-opus-5-5'

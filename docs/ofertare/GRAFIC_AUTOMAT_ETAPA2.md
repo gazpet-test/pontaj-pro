@@ -87,7 +87,7 @@ Clasa 55 și `P0002` ar fi ieșit HTTP 500, pe care workerul îl tratează ca �
 Conținutul extern (pct. 10): documentele ajung la model doar ca rezultat de unealtă, între `<document>…</document>`, cu tagurile neutralizate (un document nu
 poate închide blocul); datele din ERP în `<date_erp>` cu `<` scris ca escape JSON. Promptul spune explicit: date, nu instrucțiuni; fără web; fără alte licitații.
 
-**Costul** (`cost.mjs`): doar modele cu tarif cunoscut în repo — Opus 5.5 (5 / 25 $ pe 1M, tariful din `izo-ndt-citeste`, marcat acolo „DE CONFIRMAT”) și
+**Costul** (`cost.mjs`): doar modele cu tarif cunoscut în repo — Opus 5.5 (4 / 20 $ pe 1M, tariful public verificat 09.12.2026) și
 Sonnet 5.5 (2 / 10 $). Rezervarea = (octeții cererii + 4.000) × prețul de scriere în cache (1,25×) + `max_tokens` × prețul ieșirii. Costul real = formula
 `costApel` din `_shared/haiku55.ts` (paritate testată). 5xx / rețea / timeout / `usage` lipsă = **cost necunoscut**, fără reîncercare; 429 / 529 = 0 $, cel mult
 2 reîncercări cu cheie nouă; alt 4xx = 0 $, eroare. Plafonul pe cerere (25 $) e impus în BD la fiecare rezervare.
@@ -111,7 +111,7 @@ Sonnet 5.5 (2 / 10 $). Rezervarea = (octeții cererii + 4.000) × prețul de scr
    parte din migrare; aprobarea owner-ului o acoperă explicit.
 2. **Secretul** `GRAFIC_WORKER_SECRET` în Vault (64 hex; până atunci RPC-urile workerului refuză tot) și aceeași valoare în mediul workerului.
 3. **Cheia API Anthropic dedicată** (spec §12), cu plafon lunar în consolă; numele variabilei: `GRAFIC_ANTHROPIC_API_KEY`.
-4. **Modelul și tariful**: implicit `claude-opus-5-5` la 5 / 25 $ pe 1M (de confirmat); Fable nu are tarif în repo — se adaugă după confirmare.
+4. **Modelul și tariful**: implicit `claude-opus-5-5` la 4 / 20 $ pe 1M (tariful public, verificat 09.12.2026); Fable nu are tarif în repo — se adaugă după confirmare.
 5. **Deploy-ul workerului** pe serverul AI (proces Node, `node worker/grafic-automat/main.mjs`) și rândul din `public.automatizari` cu fișa de mai sus.
 6. Proba LIVE pe licitația 103 (SANDBOX) cu `--o-data`, după aplicare.
 
