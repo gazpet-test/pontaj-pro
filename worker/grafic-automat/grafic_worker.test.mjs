@@ -240,16 +240,13 @@ describe('generatorul', () => {
     const refuz = api2.cereri[2].corp.messages.at(-1).content[0]
     expect(refuz).toMatchObject({ is_error: true }); expect(refuz.content).toMatch(/O2.*nu a fost corectată/)
     expect(api.cereri.length).toBe(2)
-    // review r2 (P1): bucată fără „obiect” respinsă → finalul e refuzat; o bucată validă din aceeași tură NU o rezolvă, una dintr-o tură ulterioară da
-    const api4 = apiFals([raspunsApi([unealta('preda_bucata', { activitati: [act('X')] }, '1'), unealta('preda_bucata', { obiect: 'O1', activitati: [act('A')] }, '2')]),
-      raspunsApi([unealta('preda_grafic', { tip: 'grafic' }, '3')]),
-      raspunsApi([unealta('preda_bucata', { obiect: 'O2', activitati: [act('X')] }, '4')]),
-      raspunsApi([unealta('preda_grafic', { tip: 'grafic' }, '5')])])
-    const r4 = await rulare(api4)
-    expect(r4.iesire.activitati).toEqual([act('A'), act('X')])
-    const refuz4 = api4.cereri[2].corp.messages.at(-1).content[0]
-    expect(refuz4).toMatchObject({ is_error: true }); expect(refuz4.content).toMatch(/fără nume de obiect valid/)
-    expect(api4.cereri[1].corp.messages.at(-1).content.map(x => !!x.is_error)).toEqual([true, false])
+    // review r2/r3 (P1): bucată fără „obiect” valid (lipsă, gol, prea lung) → cererea se oprește imediat, fără alt apel; nimic nu se pierde tacit
+    for (const obiect of [undefined, '', '   ', 'x'.repeat(61)]) {
+      const api4 = apiFals([raspunsApi([unealta('preda_bucata', { obiect: 'O1', activitati: [act('A')] }, '1'), unealta('preda_bucata', { ...(obiect === undefined ? {} : { obiect }), activitati: [act('X')] }, '2')]),
+        raspunsApi([unealta('preda_grafic', { tip: 'grafic' }, '3')])])
+      expect((await rulare(api4).catch(e => e)).motiv).toBe('bucata_invalida')
+      expect(api4.cereri.length).toBe(1)
+    }
     // trunchiere după o tură cu tool_result: avertizarea se adaugă la mesajul cu tool_result, alternanța rămâne user/assistant
     const api3 = apiFals([raspunsApi([unealta('preda_bucata', { obiect: 'O1', activitati: [act('A')] }, '1')]),
       raspunsApi([{ type: 'text', text: 'TAIAT' }], 'max_tokens'), raspunsApi([unealta('preda_grafic', { tip: 'grafic' }, '2')])])

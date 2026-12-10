@@ -98,7 +98,6 @@ export async function genereaza({ intrari, parametriEfectivi, model, apiKey, fet
   const documente = new Map((intrari.documente || []).map(d => [Number(d.id), d]))
   const messages = [{ role: 'user', content: [{ type: 'text', text: mesajInitial(intrari, parametriEfectivi) }] }]
   const bucati = new Map(), respingeri = new Map()
-  let turaAnonima = -1
   let apeluri = 0, cost = 0, corecturi = 0, ocupat = 0, indemnuri = 0, trunchieri = 0, numarareNesigura = false
   for (let tura = 0; tura < limite.ture; tura++) {
     const corp = { model, max_tokens: limite.maxTokens, system: [{ type: 'text', text: PROMPT_SISTEM, cache_control: { type: 'ephemeral' } }],
@@ -174,17 +173,16 @@ export async function genereaza({ intrari, parametriEfectivi, model, apiKey, fet
     for (const b of unelte) {
       if (b.name === 'preda_bucata') {
         const brut = b.input?.obiect, v = valideazaBucata(b.input)
-        // fără nume de obiect valid → cheia '' (review r2, P1): blochează și ea finalul; se consideră corectată doar de o bucată validă dintr-o tură ULTERIOARĂ
         const obiect = typeof brut === 'string' && brut.trim() && brut.length <= 60 ? brut : ''
+        // fără nume de obiect valid (review r2/r3, P1): nu se poate lega de o corectură anume → cererea se oprește, nimic nu se pierde tacit
+        if (obiect === '') throw new EroareGenerator('bucata_invalida', 'o bucată a fost predată fără nume de obiect valid (câmpul „obiect” e obligatoriu)')
         if (!v.ok) {
           const n = (respingeri.get(obiect) || 0) + 1
           respingeri.set(obiect, n)
-          if (obiect === '') turaAnonima = tura
           if (n >= 3) throw new EroareGenerator('bucata_invalida', `Bucata ${JSON.stringify(obiect)} a fost respinsă de 3 ori: ${v.erori.join('; ')}`)
           rezultate.push({ type: 'tool_result', tool_use_id: b.id, is_error: true, content: v.erori.join('\n') })
         } else {
           respingeri.delete(obiect)
-          if (respingeri.has('') && turaAnonima < tura) respingeri.delete('')
           if (!bucati.has(obiect) && bucati.size >= (limite.bucati ?? LIMITE_GENERATOR.bucati)) throw new EroareGenerator('prea_multe_bucati', 'Prea multe bucăți')
           const candidate = new Map(bucati); candidate.set(obiect, v.iesire)
           const toate = [...candidate.values()]
@@ -210,9 +208,7 @@ export async function genereaza({ intrari, parametriEfectivi, model, apiKey, fet
       // o bucată respinsă și necorectată blochează predarea finală (review r1, P1): nu se predă un grafic fără ea sau cu versiunea ei veche
       const nerezolvate = [...respingeri.keys()]
       const v = b.input?.tip === 'grafic' && nerezolvate.length
-        ? { ok: false, erori: nerezolvate.map(o => o === ''
-          ? 'o bucată fără nume de obiect valid a fost respinsă și nu a fost corectată: retrimite-o validă (cu „obiect”) cu preda_bucata înainte de preda_grafic'
-          : `bucata ${JSON.stringify(o)} a fost respinsă și nu a fost corectată: retrimite-o validă cu preda_bucata înainte de preda_grafic`) }
+        ? { ok: false, erori: nerezolvate.map(o => `bucata ${JSON.stringify(o)} a fost respinsă și nu a fost corectată: retrimite-o validă cu preda_bucata înainte de preda_grafic`) }
         : b.input?.tip === 'grafic' && bucati.size ? combinaBucati([...bucati.values()], b.input) : valideazaIesire(b.input)
       if (v.ok) { finalValid = v.iesire; rezultate[finalCandidat.loc] = { type: 'tool_result', tool_use_id: b.id, content: 'Rezultat primit.' } }
       else {
