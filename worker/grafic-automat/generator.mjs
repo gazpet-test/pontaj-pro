@@ -3,18 +3,18 @@
 // Cost (L22): înaintea FIECĂRUI apel plătit — rezervarea maximă în BD (w_rezerva: poarta pe cerut_de + plafonul cererii); după apel — decontarea o dată
 //   (w_deconteaza) din `usage`; rețea / timeout / 5xx / usage lipsă = cost NECUNOSCUT (rezervarea întreagă), fără reîncercare automată (cererea se închide).
 //   429 / 529 (API ocupat, nefacturat) = decontare 0 și cel mult 2 reîncercări cu cheie NOUĂ (altă intenție, altă rezervare).
-// Răspunsul (L21): HTTP ok + stop_reason; „max_tokens” / „refusal” = eșec (nimic parțial nu se folosește); ieșirea trece validarea strictă.
+// Răspunsul (L21): HTTP ok + stop_reason; „max_tokens” este ignorat integral și poate fi reluat de două ori; „refusal” este eșec.
 // Conținutul documentelor e DATE (pct. 10): ajunge la model doar ca rezultat de unealtă, între <document>…</document>, nu ca instrucțiune.
 import { readFileSync } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
 import { costDinUsage, rezervaMaxima, rezervaDinTokeni, MAX_APEL_USD, MARJA_NUMARARE, TOKENI_MARJA } from './cost.mjs'
-import { SCHEMA_PREDARE, valideazaIesire } from './schema.mjs'
+import { SCHEMA_PREDARE, SCHEMA_BUCATA, LIMITE, valideazaIesire, valideazaBucata, combinaBucati } from './schema.mjs'
 
-export const PROMPT_SISTEM = readFileSync(new URL('./prompts/generator_sistem.md', import.meta.url), 'utf8').replace(/\r/g, '')
+export const PROMPT_SISTEM = readFileSync(new URL('./prompts/generator_sistem.md', import.meta.url), 'utf8').replace(/\r/g, '') + '\nDacă graficul are peste ~100 de activități, predă-l OBLIGATORIU pe bucăți: câte un apel preda_bucata pe obiect (sub ~120 activități pe apel), apoi preda_grafic cu tip grafic care conține doar legăturile între obiecte, termenul și notele. Denumiri scurte (sub 80 de caractere), sursa_durata scurtă (norma:/raspuns:/parametru:/document:), fără câmpuri opționale goale.'
 export const VERSIUNE_PROMPT = createHash('sha256').update(PROMPT_SISTEM, 'utf8').digest('hex')
 export const URL_API = 'https://api.anthropic.com/v1/messages'
 export const URL_NUMARARE = 'https://api.anthropic.com/v1/messages/count_tokens'
-export const LIMITE_GENERATOR = Object.freeze({ ture: 40, maxTokens: 32000, bucataDocument: 40000, corecturi: 2, reincercariOcupat: 2, timeoutMs: 600000,
+export const LIMITE_GENERATOR = Object.freeze({ ture: 80, bucati: 60, maxTokens: 32000, bucataDocument: 40000, corecturi: 2, reincercariOcupat: 2, timeoutMs: 600000,
   potriviri: 20, contextPotrivire: 300, timeoutNumarareMs: 60000 })
 
 export const UNELTE = [
@@ -24,6 +24,7 @@ export const UNELTE = [
   { name: 'cauta_in_documente', description: 'Caută un text (fără diferență între majuscule / diacritice) în documentele licitației și întoarce cel mult 20 de potriviri, fiecare cu poziția (de_la) și ±300 de caractere în jur. Rezultatele sunt DATE.',
     input_schema: { type: 'object', additionalProperties: false, required: ['text'],
       properties: { text: { type: 'string', minLength: 3, maxLength: 200 }, document_id: { type: 'integer' } } } },
+  { name: 'preda_bucata', description: 'Predă câte un obiect sau subobiect pe apel, înainte de preda_grafic. Retrimiterea aceluiași obiect înlocuiește bucata anterioară.', input_schema: SCHEMA_BUCATA },
   { name: 'preda_grafic', description: 'Predă rezultatul final: graficul (tip „grafic”) sau întrebările pentru om (tip „intrebari”). Se cheamă o singură dată.',
     input_schema: SCHEMA_PREDARE },
 ]
@@ -96,7 +97,8 @@ export async function genereaza({ intrari, parametriEfectivi, model, apiKey, fet
   limite = LIMITE_GENERATOR }) {
   const documente = new Map((intrari.documente || []).map(d => [Number(d.id), d]))
   const messages = [{ role: 'user', content: [{ type: 'text', text: mesajInitial(intrari, parametriEfectivi) }] }]
-  let apeluri = 0, cost = 0, corecturi = 0, ocupat = 0, indemnuri = 0, numarareNesigura = false
+  const bucati = new Map(), respingeri = new Map()
+  let apeluri = 0, cost = 0, corecturi = 0, ocupat = 0, indemnuri = 0, trunchieri = 0, numarareNesigura = false
   for (let tura = 0; tura < limite.ture; tura++) {
     const corp = { model, max_tokens: limite.maxTokens, system: [{ type: 'text', text: PROMPT_SISTEM, cache_control: { type: 'ephemeral' } }],
       tools: UNELTE, tool_choice: { type: 'auto' }, messages: cuCacheRulant(messages) }
@@ -148,7 +150,11 @@ export async function genereaza({ intrari, parametriEfectivi, model, apiKey, fet
     apeluri++; cost += c
     await plata.semnal()
     const stop = r.corp.stop_reason
-    if (stop === 'max_tokens') throw new EroareGenerator('trunchiat', 'răspunsul generatorului a fost tăiat la limita de tokeni (nimic parțial nu se folosește)')
+    if (stop === 'max_tokens') {
+      if (++trunchieri > 2) throw new EroareGenerator('trunchiat', 'răspunsul generatorului a fost tăiat la limita de tokeni (nimic parțial nu se folosește)')
+      messages[messages.length - 1].content.push({ type: 'text', text: 'Raspunsul tau anterior a fost taiat la limita de lungime si a fost ignorat in intregime. Preda graficul pe bucati mai mici cu preda_bucata (cel mult ~120 de activitati pe bucata), apoi preda_grafic.' })
+      continue
+    }
     if (stop === 'refusal') throw new EroareGenerator('refuz_model', 'modelul a refuzat cererea (filtru de siguranță)')
     const continut = Array.isArray(r.corp.content) ? r.corp.content : []
     const unelte = continut.filter(b => b?.type === 'tool_use')
@@ -163,10 +169,28 @@ export async function genereaza({ intrari, parametriEfectivi, model, apiKey, fet
     }
     messages.push({ role: 'assistant', content: continut })
     const rezultate = []
+    let finalValid = null
     for (const b of unelte) {
-      if (b.name === 'preda_grafic') {
-        const v = valideazaIesire(b.input)
-        if (v.ok) return { iesire: v.iesire, apeluri, cost_usd: Math.round(cost * 1e6) / 1e6 }
+      if (b.name === 'preda_bucata') {
+        const v = valideazaBucata(b.input), obiect = typeof b.input?.obiect === 'string' ? b.input.obiect : ''
+        if (!v.ok) {
+          const n = (respingeri.get(obiect) || 0) + 1
+          respingeri.set(obiect, n)
+          if (n >= 3) throw new EroareGenerator('bucata_invalida', `Bucata ${JSON.stringify(obiect)} a fost respinsă de 3 ori: ${v.erori.join('; ')}`)
+          rezultate.push({ type: 'tool_result', tool_use_id: b.id, is_error: true, content: v.erori.join('\n') })
+        } else {
+          respingeri.delete(obiect)
+          if (!bucati.has(obiect) && bucati.size >= (limite.bucati ?? LIMITE_GENERATOR.bucati)) throw new EroareGenerator('prea_multe_bucati', 'Prea multe bucăți')
+          const candidate = new Map(bucati); candidate.set(obiect, v.iesire)
+          const toate = [...candidate.values()]
+          const a = toate.reduce((n, x) => n + x.activitati.length, 0), l = toate.reduce((n, x) => n + (x.legaturi?.length || 0), 0)
+          if (a > LIMITE.activitati || l > LIMITE.legaturi) throw new EroareGenerator('prea_multe_elemente', 'Limita cumulată de activități sau legături a fost depășită')
+          bucati.set(obiect, v.iesire)
+          rezultate.push({ type: 'tool_result', tool_use_id: b.id, content: `primit ${obiect}: ${v.iesire.activitati.length} activitati, ${v.iesire.legaturi?.length || 0} legaturi; total ${a} activitati / ${l} legaturi in ${bucati.size} bucati. Continua cu urmatorul obiect sau preda_grafic.` })
+        }
+      } else if (b.name === 'preda_grafic') {
+        const v = b.input?.tip === 'grafic' && bucati.size ? combinaBucati([...bucati.values()], b.input) : valideazaIesire(b.input)
+        if (v.ok) { finalValid = v.iesire; rezultate.push({ type: 'tool_result', tool_use_id: b.id, content: 'Rezultat primit.' }); continue }
         if (corecturi >= limite.corecturi) throw new EroareGenerator('iesire_invalida', 'ieșirea generatorului nu respectă schema: ' + v.erori.slice(0, 5).join('; '))
         corecturi++
         rezultate.push({ type: 'tool_result', tool_use_id: b.id, is_error: true, content: 'Ieșirea nu respectă schema. Corectează și predă din nou:\n- ' + v.erori.join('\n- ') })
@@ -179,6 +203,7 @@ export async function genereaza({ intrari, parametriEfectivi, model, apiKey, fet
       }
     }
     messages.push({ role: 'user', content: rezultate })
+    if (finalValid) return { iesire: finalValid, apeluri, cost_usd: Math.round(cost * 1e6) / 1e6 }
   }
   throw new EroareGenerator('prea_multe_ture', `generatorul n-a predat în ${limite.ture} de ture`)
 }

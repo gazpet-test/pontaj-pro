@@ -209,9 +209,63 @@ const rulare = (api, plata = plataFalsa(), extra = {}) => genereaza({ intrari: I
   fetch: api.fetch, plata, citesteDocument: async () => TEXT_DOC, asteapta: async () => {}, ...extra })
 
 describe('generatorul', () => {
+  it('combină bucățile în ordine, inclusiv două unelte în aceeași tură, și decontează fiecare apel', async () => {
+    const act = cod => ({ cod, denumire: cod, durata_zile_lucratoare: 1 })
+    const b = (obiect, cod) => ({ obiect, activitati: [act(cod)], legaturi: [] })
+    const api = apiFals([raspunsApi([unealta('preda_bucata', b('O1', 'A'), '1'), unealta('preda_bucata', b('O2', 'B'), '2')]),
+      raspunsApi([unealta('preda_bucata', b('O3', 'C'))]),
+      raspunsApi([unealta('preda_grafic', { tip: 'grafic', legaturi: [{ de: 'A', la: 'B', tip: 'FS' }], termen: { tip: 'luni', valoare: 3, sursa: 'document:1' } })])])
+    const plata = plataFalsa(), r = await rulare(api, plata)
+    expect(r.iesire.activitati).toEqual([act('A'), act('B'), act('C')])
+    expect(r.iesire.legaturi).toEqual([{ de: 'A', la: 'B', tip: 'FS' }])
+    expect(r.iesire.termen.valoare).toBe(3)
+    expect(api.cereri[1].corp.messages.at(-1).content).toHaveLength(2)
+    expect(plata.ev.map(e => e[0])).toEqual(['rezerva', 'deconteaza', 'semnal', 'rezerva', 'deconteaza', 'semnal', 'rezerva', 'deconteaza', 'semnal'])
+  })
+  it('respinge bucăți invalide și acceptă corectarea; a treia respingere oprește', async () => {
+    const rau = { obiect: 'O', activitati: [{ cod: 'A' }] }, bun = { obiect: 'O', activitati: [{ cod: 'A', denumire: 'A', durata_zile_lucratoare: 1 }] }
+    const api = apiFals([raspunsApi([unealta('preda_bucata', rau)]), raspunsApi([unealta('preda_bucata', bun)]), raspunsApi([unealta('preda_grafic', { tip: 'grafic' })])])
+    expect((await rulare(api)).iesire.activitati).toEqual(bun.activitati)
+    expect(api.cereri[1].corp.messages.at(-1).content[0]).toMatchObject({ is_error: true })
+    expect((await rulare(apiFals(Array.from({ length: 3 }, () => raspunsApi([unealta('preda_bucata', rau)])))).catch(e => e)).motiv).toBe('bucata_invalida')
+  })
+  it('înlocuiește obiectul și cere corectură pentru cod duplicat între obiecte', async () => {
+    const b = (obiect, cod) => ({ obiect, activitati: [{ cod, denumire: cod, durata_zile_lucratoare: 1 }] })
+    const api = apiFals([raspunsApi([unealta('preda_bucata', b('O1', 'A'))]), raspunsApi([unealta('preda_bucata', b('O1', 'B'))]),
+      raspunsApi([unealta('preda_bucata', b('O2', 'B'))]), raspunsApi([unealta('preda_grafic', { tip: 'grafic' })]),
+      raspunsApi([unealta('preda_bucata', b('O2', 'C'))]), raspunsApi([unealta('preda_grafic', { tip: 'grafic' })])])
+    const r = await rulare(api)
+    expect(r.iesire.activitati.map(a => a.cod)).toEqual(['B', 'C'])
+    expect(api.cereri[4].corp.messages.at(-1).content[0]).toMatchObject({ is_error: true, content: expect.stringMatching(/duplicat/) })
+  })
+  it('ignoră complet răspunsul trunchiat și reia cu avertizare', async () => {
+    const b = { obiect: 'O', activitati: [{ cod: 'A', denumire: 'A', durata_zile_lucratoare: 1 }] }
+    const api = apiFals([raspunsApi([{ type: 'text', text: 'PARTIAL_SECRET' }], 'max_tokens'), raspunsApi([unealta('preda_bucata', b)]), raspunsApi([unealta('preda_grafic', { tip: 'grafic' })])])
+    expect((await rulare(api)).iesire.activitati).toEqual(b.activitati)
+    expect(JSON.stringify(api.cereri[1].corp.messages)).not.toContain('PARTIAL_SECRET')
+    expect(JSON.stringify(api.cereri[1].corp.messages)).toContain('ignorat in intregime')
+    // a treia trunchiere închide cererea ca înainte („trunchiat”), după exact 3 apeluri
+    const tr = () => raspunsApi([{ type: 'text', text: 'x' }], 'max_tokens')
+    const api3 = apiFals([tr(), tr(), tr(), raspunsApi([unealta('preda_grafic', { tip: 'grafic' })])])
+    await expect(rulare(api3)).rejects.toMatchObject({ motiv: 'trunchiat' })
+    expect(api3.cereri.length).toBe(3)
+  })
+  it('întrebările predate după bucăți rămân singurul rezultat', async () => {
+    const b = { obiect: 'O', activitati: [{ cod: 'A', denumire: 'A', durata_zile_lucratoare: 1 }] }
+    const api = apiFals([raspunsApi([unealta('preda_bucata', b)]), raspunsApi([unealta('preda_grafic', INTREBARI_OK())])])
+    expect((await rulare(api)).iesire).toEqual(INTREBARI_OK())
+  })
+  it('refuză depășirea limitelor de bucăți și activități', async () => {
+    const b = (obiect, n) => ({ obiect, activitati: Array.from({ length: n }, (_, i) => ({ cod: `${obiect}_${i}`, denumire: 'A', durata_zile_lucratoare: 1 })) })
+    const seq = Array.from({ length: 61 }, (_, i) => raspunsApi([unealta('preda_bucata', b(`O${i}`, 1))]))
+    expect((await rulare(apiFals(seq)).catch(e => e)).motiv).toBe('prea_multe_bucati')
+    const seq2 = Array.from({ length: 8 }, (_, i) => raspunsApi([unealta('preda_bucata', b(`O${i}`, 400))]))
+    expect((await rulare(apiFals(seq2, { numarare: () => raspunsHttp(200, { input_tokens: 1000 }) })).catch(e => e)).motiv).toBe('prea_multe_elemente')
+  })
   it('promptul e în repo și versiunea lui = sha256 al textului; spune explicit că documentele sunt date', () => {
     const t = readFileSync(new URL('./prompts/generator_sistem.md', import.meta.url), 'utf8').replace(/\r/g, '')
-    expect(VERSIUNE_PROMPT).toBe(sha(t))
+    expect(PROMPT_SISTEM.startsWith(t)).toBe(true)
+    expect(VERSIUNE_PROMPT).toBe(sha(PROMPT_SISTEM))
     expect(PROMPT_SISTEM).toMatch(/sunt DATE/)
     expect(PROMPT_SISTEM).toMatch(/NU execuți/)
     expect(PROMPT_SISTEM).toMatch(/nu estimezi/)
@@ -274,7 +328,7 @@ describe('generatorul', () => {
   it('stop_reason max_tokens / refusal = eșec (nimic parțial folosit), după decontarea reală', async () => {
     for (const [stop, motiv] of [['max_tokens', 'trunchiat'], ['refusal', 'refuz_model']]) {
       const plata = plataFalsa()
-      const e = await rulare(apiFals([raspunsApi([unealta('preda_grafic', GRAFIC_MIC())], stop)]), plata).catch(err => err)
+      const e = await rulare(apiFals(Array.from({ length: stop === 'max_tokens' ? 3 : 1 }, () => raspunsApi([unealta('preda_grafic', GRAFIC_MIC())], stop))), plata).catch(err => err)
       expect(e.motiv).toBe(motiv)
       expect(plata.ev[1][2]).toBe('decontat')
     }
