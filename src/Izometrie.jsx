@@ -2090,7 +2090,7 @@ const ETICHETE_LIPSURI = {
   randuri_lipsa: 'Rândurile pachetului necitite', setare_metode_lipsa: 'Metodele obligatorii nesetate pe proiect',
   stare_buletine_lipsa: 'Arhiva de buletine necitită', tronson_lipsa: 'Tronson necunoscut', eliminate_lipsa: 'Sudurile eliminate necitite',
   eliminata_invalida: 'Sudură eliminată cu cod invalid', km_start_lipsa: 'Km start lipsă', serie_dublata: 'Serie dublată',
-  sudura_dublata: 'Sudură dublată', element_incomplet: 'Țeavă / curbă incompletă', sudura_cod_nerecunoscut: 'Cod de sudură nerecunoscut',
+  sudura_dublata: 'Sudură dublată', element_incomplet: 'Țeavă / curbă incompletă', spatiu_liber: 'Poziție lăsată liberă', sudura_cod_nerecunoscut: 'Cod de sudură nerecunoscut',
   buletin_lipsa: 'Sudură fără buletin la o metodă obligatorie', respins_fara_refacere: 'Respinsă, fără refacere acceptată',
   buletin_conflict: 'Buletine în conflict', buletin_fara_pdf: 'Buletin fără PDF', sudura_in_sant: 'Sudură „în șanț”',
   metoda_neobligatorie_lipsa: 'Metodă neobligatorie lipsă', sudura_eliminata: 'Sudură eliminată prin tăiere', gol_km: 'Gol de km față de pachetul anterior',
