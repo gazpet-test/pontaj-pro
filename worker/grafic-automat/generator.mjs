@@ -60,7 +60,7 @@ export function mesajInitial(intrari, parametriEfectivi) {
   }
   const date = {
     licitatie: intrari.licitatie, mod: intrari.cerere?.mod, iteratie: intrari.cerere?.iteratie,
-    cerinte: (intrari.cerinte || []).map(c => ({ id: c.id, tip: c.tip, stare: c.stare, document_id: c.document_id, pagina: c.pagina,
+    cerinte: (intrari.cerinte || []).map(c => ({ id: c.id, tip: c.tip, stare: c.stare, document_id: c.document_id, pagina: c.pagina, sectiune: c.sectiune, cand: c.cand,
       text: typeof c.text === 'string' && c.text.length > 300 ? c.text.slice(0, 300) + `... [+${c.text.length - 300} caractere: citeste_cerinta]` : c.text })),
     articole: { coloane: ['cod', 'cod_deviz', 'denumire', 'um', 'cantitate'], pe_obiect },
     norme: intrari.norme, parametri: parametriEfectivi, raspunsuri,
@@ -290,7 +290,11 @@ export function citesteCerinte(input, cerinte) {
     return { is_error: true, content: 'ids trebuie să conțină între 1 și 20 de id-uri întregi.' }
   const gasite = input.ids.map(id => cerinte.find(c => c.id === id))
   if (gasite.some(c => !c)) return { is_error: true, content: 'Cerință necunoscută în licitație.' }
-  return { content: gasite.map(c => `<document id="${c.id}">\n${neutralizeazaTaguri(c.text ?? '')}\n</document>`).join('\n') }
+  // metadatele (tip, secțiune, momentul prezentării, sursa) pe primul rând, ca JSON; totul trece prin neutralizeazaTaguri (DATE, nu instrucțiuni)
+  return { content: gasite.map(c => {
+    const meta = JSON.stringify({ id: c.id, tip: c.tip ?? null, stare: c.stare ?? null, sectiune: c.sectiune ?? null, cand: c.cand ?? null, document_id: c.document_id ?? null, pagina: c.pagina ?? null })
+    return `<document id="${Number(c.id)}">\n${neutralizeazaTaguri(meta)}\n${neutralizeazaTaguri(c.text ?? '')}\n</document>`
+  }).join('\n') }
 }
 
 async function bucataDocument(input, documente, citesteDocument, limite) {
