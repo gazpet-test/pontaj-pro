@@ -18,8 +18,12 @@ export const FACTOR_CITIRE_CACHE = 0.1
 export const TOKENI_ASCUNSI = 4000
 // plafonul unui singur apel: 2 $ (decizia owner-ului 09.12.2026 — o cerere nu poate consuma plafonul lunar al cheii de 16 $ dintr-un apel).
 // CHECK-ul rezervat_usd din BD rămâne > 0 și ≤ 5 $ (limita de siguranță a schemei); codul e mai strict. La Opus 5.5 (4 / 20 $) cu max_tokens
-// 32000, 2 $ lasă ~268 KB de cerere — peste atât generarea se oprește cu „context_prea_mare”, înaintea oricărei rezervări.
+// 32000, 2 $ lasă ~268 KB de cerere socotită pe OCTEȚI — sau ~272k tokeni NUMĂRAȚI (count_tokens, decizia owner-ului 10.12.2026: costul exact înaintea
+// apelului, plafonul rămâne 2 $). Peste, generarea se oprește cu „context_prea_mare”, înaintea oricărei rezervări.
 export const MAX_APEL_USD = 2
+// marja peste numărătoarea API-ului (count_tokens e o estimare care poate diferi puțin de facturare): +5 % + 1000 de tokeni
+export const MARJA_NUMARARE = 1.05
+export const TOKENI_MARJA = 1000
 // plafonul unei CERERI, ținut de worker (decizia owner-ului 09.12.2026, varianta A): consumat + rezervat + apelul următor ≤ min(plafonul din BD, 5 $).
 // BD are implicit 25 $ (20270214a) până la migrarea etapei 4; plafonul din BD rămâne poarta lui w_rezerva, acesta e o limită în plus, mai strictă.
 export const PLAFON_CERERE_USD = 5
@@ -47,6 +51,14 @@ export function rezervaMaxima(model, octetiCerere, maxTokens) {
   const p = pretModel(model)
   if (!intregNenegativ(octetiCerere) || !(Number.isInteger(maxTokens) && maxTokens > 0)) throw new Error('rezervaMaxima: argumente invalide')
   return rotunjesteSus((octetiCerere + TOKENI_ASCUNSI) * p.in * FACTOR_SCRIERE_CACHE + maxTokens * p.out)
+}
+
+// Rezervarea din tokenii NUMĂRAȚI de API (count_tokens): aceeași regulă (intrarea la prețul scrierii în cache + toată ieșirea permisă), cu marja de mai sus.
+// Nici numărătoarea, nici octeții nu sunt limite GARANTATE (ambele sunt ipoteze declarate, spec §6): generatorul ia MINIMUL și verifică după apel numărătoarea.
+export function rezervaDinTokeni(model, tokeniNumarati, maxTokens) {
+  const p = pretModel(model)
+  if (!(Number.isInteger(tokeniNumarati) && tokeniNumarati > 0) || !(Number.isInteger(maxTokens) && maxTokens > 0)) throw new Error('rezervaDinTokeni: argumente invalide')
+  return rotunjesteSus((Math.ceil(tokeniNumarati * MARJA_NUMARARE) + TOKENI_MARJA) * p.in * FACTOR_SCRIERE_CACHE + maxTokens * p.out)
 }
 
 // 6 zecimale (numeric(12,6) în BD), rotunjit în SUS: rezervarea nu poate ieși mai mică decât calculul
