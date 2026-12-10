@@ -143,6 +143,9 @@
   const numere = []
   // textele panoului (elementele frunza), FARA listele de membri / grupuri comune si fara iconite: titlul si marcajul de grup (colectorul le compara)
   const panouGrup = []
+  // textele BRUTE ale ACELORASI frunze (textContent neprelucrat, peste 120 de puncte de cod = '<lung>'): DOAR din ele verifica colectorul marcajul de grup
+  // (jak #1359 r2: nici \p{Cf} scos, nici trim inainte); panouGrup (curatat) serveste numai comparatiei cu titlul
+  const panouGrupBrut = []
   // textul unei frunze = ACELASI ca _JS_TEXT_PANOU din wa_colector.py (verificat textual de test_wa_marcaj_grup.mjs): un text cu caractere de control /
   // separatoare de rand in forma BRUTA ajunge la colector ca '<control>' (marcajul de grup nu poate fi „curatat” peste granite de rand; jak #1359 r1)
   const textPanou = (b) => {
@@ -160,7 +163,7 @@
     for (const e of pEl.querySelectorAll('*')) {
       if (e.children.length || e.closest('[role="listitem"], [role="list"], [data-testid="chat-subtitle"], svg')) continue
       const s = textPanou(e.textContent)
-      if (s) panouGrup.push(s.length > 120 ? '<lung>' : s)
+      if (s) { panouGrup.push(s.length > 120 ? '<lung>' : s); const b = String(e.textContent || ''); panouGrupBrut.push([...b].length > 120 ? '<lung>' : b) }
       if (panouGrup.length >= 60) break
     }
   }
@@ -173,5 +176,5 @@
   // fusul IANA al browserului: colectorul refuza citirea daca nu e Europe/Bucharest (orele si etichetele de zi sunt scrise in el)
   let fus = null
   try { fus = Intl.DateTimeFormat().resolvedOptions().timeZone || null } catch (e) { fus = null }
-  return { titlu, panou: !!pEl, numere, panou_grup: panouGrup, zi_browser: ziBrowser, fus, randuri: [...d.querySelectorAll('#main [role="row"]')].map(cuMarcaje) }
+  return { titlu, panou: !!pEl, numere, panou_grup: panouGrup, panou_grup_brut: panouGrupBrut, zi_browser: ziBrowser, fus, randuri: [...d.querySelectorAll('#main [role="row"]')].map(cuMarcaje) }
 }

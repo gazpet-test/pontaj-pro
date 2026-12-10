@@ -410,7 +410,7 @@ MUTANTI_GRUP = [
      "ok, motiv = True, None; page.evaluate(_JS_STOCARE_GRUP)"),
     ("grup: stocarea cu doua conversatii cu acelasi titlu acceptata", "if len(cand) != 1: return False,", "if not cand: return False,"),
     ("grup: alt id in stocare acceptat", "if cand[0][\"tip\"] != \"grup\" or cand[0][\"id\"] != jid:", "if cand[0][\"tip\"] != \"grup\":"),
-    ("grup: Info grup fara marcaj acceptat", "return t in curate and any(marcaj_grup(x) for x in texte)", "return t in curate"),
+    ("grup: Info grup fara marcaj acceptat", "return t in curate and any(marcaj_grup(x) for x in brute)", "return t in curate"),
     # marcajul de grup (jak #1359 r1): regula comuna Python / browser, prinsi de tabelul comun din test_wa_grupuri.py
     # NU sunt in lista mutantii „verificarea controlului scoasa / redusa la CR-LF / fara C1 / fara U+2028-2029”: sunt ECHIVALENTI cu regula de azi (un
     # caracter de control nu e in _GRUP_SPATII si nu trece de RE_GRUP_PANOU, deci e respins oricum; verificarea e garda pentru o normalizare viitoare).
@@ -430,7 +430,14 @@ MUTANTI_GRUP = [
     ("marcaj: fara doua puncte acceptat", "|(?:membri|members|participanti|participants) ?: ?[0-9]{1,4})\")", "|(?:membri|members|participanti|participants) ?:? ?[0-9]{1,4})\")"),
     ("marcaj: Membru: acceptat", "|(?:membri|members|participanti|participants) ?: ?[0-9]{1,4})\")", "|(?:membri|membru|members|participanti|participants) ?: ?[0-9]{1,4})\")"),
     ("grup: Info grup fara titlu acceptat", "return t in curate and any(", "return any("),
-    ("grup: instantaneul fara Info grup acceptat", "return s.get(\"panou\") is True and grup_din_panou(s.get(\"panou_grup\"), titlu)", "return s.get(\"panou\") is True"),
+    ("grup: instantaneul fara Info grup acceptat", "return s.get(\"panou\") is True and grup_din_panou(s.get(\"panou_grup\"), titlu, s.get(\"panou_grup_brut\"))", "return s.get(\"panou\") is True"),
+    # jak #1359 r2: marcajul DOAR pe textele brute
+    ("grup (jak r2): marcajul pe textele curatate", "return t in curate and any(marcaj_grup(x) for x in brute)", "return t in curate and any(marcaj_grup(x) for x in texte)"),
+    ("grup (jak r2): marcajul pe orice lista", "return t in curate and any(marcaj_grup(x) for x in brute)", "return t in curate and any(marcaj_grup(x) for x in list(texte) + list(brute or []))"),
+    ("grup (jak r2): instantaneul cu panou_grup ca texte brute", "grup_din_panou(s.get(\"panou_grup\"), titlu, s.get(\"panou_grup_brut\"))", "grup_din_panou(s.get(\"panou_grup\"), titlu, s.get(\"panou_grup\"))"),
+    ("grup (jak r2): lista bruta lipsa acceptata", "if not t or not isinstance(texte, list) or not isinstance(brute, list): return False", "if not t or not isinstance(texte, list): return False\n    brute = brute if isinstance(brute, list) else texte"),
+    ("marcaj (jak r2): fara limita de lungime", "if not isinstance(brut, str) or len(brut) > LIMITA_MARCAJ: return False", "if not isinstance(brut, str): return False"),
+    ("marcaj (jak r2): textul taiat inainte (strip)", "    t = []\n    for ch in brut:", "    t = []\n    for ch in brut.strip():"),
     ("grup: alt expeditor tratat ca strain", "if not grup and et and et not in ETICHETE_EU", "if et and et not in ETICHETE_EU"),
     ("grup: expeditorul din pre ca semnal de directie", "if exp is not None and not grup:", "if exp is not None:"),
     ("grup: autorul doar din pre (eticheta ignorata)", "if src is None and isinstance(info, dict):", "if False:"),
@@ -453,20 +460,28 @@ MUTANTI_GRUP_EXTRACTOR = [
     ("grup js: membrii grupului in textele panoului", "if (e.children.length || e.closest('[role=\"listitem\"], [role=\"list\"], [data-testid=\"chat-subtitle\"], svg')) continue",
      "if (e.children.length) continue"),
     ("grup js: panoul de grup necapturat", "|| d.querySelector('[data-testid=\"group-info-drawer\"]')", ""),
-    ("grup js: titlul panoului cu spatiile stranse", "if (s) panouGrup.push(s.length > 120 ? '<lung>' : s)", "if (s) panouGrup.push(s.replace(/\\s+/g, ' '))"),
+    ("grup js: titlul panoului cu spatiile stranse", "if (s) { panouGrup.push(s.length > 120 ? '<lung>' : s);", "if (s) { panouGrup.push(s.replace(/\\s+/g, ' '));"),
+    # jak #1359 r2: textele BRUTE ale frunzelor (panou_grup_brut) trimise colectorului
+    ("grup js (jak r2): textul brut = cel curatat", "const b = String(e.textContent || ''); panouGrupBrut.push(", "const b = s; panouGrupBrut.push("),
+    ("grup js (jak r2): textul brut taiat", "const b = String(e.textContent || ''); panouGrupBrut.push(", "const b = String(e.textContent || '').trim(); panouGrupBrut.push("),
+    ("grup js (jak r2): textele brute netrimise", "panou_grup_brut: panouGrupBrut, ", ""),
+    ("grup js (jak r2): textul brut lung netaiat", "panouGrupBrut.push([...b].length > 120 ? '<lung>' : b)", "panouGrupBrut.push(b)"),
 ]
 MUTANTI_GRUP_JS = [
-    ("grup js: aducerea fara marcajul de grup", "if (!tc || !tx.includes(tc) || !tx.some((s) => marcajGrup(s))) return false", "if (!tc || !tx.includes(tc)) return false"),
-    ("grup js: aducerea fara titlul din panou", "if (!tc || !tx.includes(tc) || !tx.some((s) => marcajGrup(s))) return false", "if (!tc || !tx.some((s) => marcajGrup(s))) return false"),
-    ("grup js: extinderea fara marcajul de grup", "!tx.some((s) => marcajGrup(s))) return { apasat: false, motiv: 'GRUP' }", "false) return { apasat: false, motiv: 'GRUP' }"),
-    ("grup js (jak #1359 r1): aducerea pe textul fara verificarea controlului",
-     "      .map((e) => textPanou(e.textContent))\n    if (!tc || !tx.includes(tc) || !tx.some((s) => marcajGrup(s))) return false",
-     "      .map((e) => String(e.textContent || '').replace(/\\p{Cf}/gu, '').trim())\n    if (!tc || !tx.includes(tc) || !tx.some((s) => marcajGrup(s))) return false"),
+    ("grup js: aducerea fara marcajul de grup", "if (!tc || !tx.includes(tc) || !fr.some((e) => marcajGrup(e.textContent))) return false", "if (!tc || !tx.includes(tc)) return false"),
+    ("grup js: aducerea fara titlul din panou", "if (!tc || !tx.includes(tc) || !fr.some((e) => marcajGrup(e.textContent))) return false",
+     "if (!tc || !fr.some((e) => marcajGrup(e.textContent))) return false"),
+    ("grup js: extinderea fara marcajul de grup", "!fr.some((e) => marcajGrup(e.textContent))) return { apasat: false, motiv: 'GRUP' }", "false) return { apasat: false, motiv: 'GRUP' }"),
+    # jak #1359 r2: marcajul pe textul curatat de textPanou (Cf scos + trim) in loc de textContent brut
+    ("grup js (jak r2): aducerea cu marcajul pe textul curatat", "!fr.some((e) => marcajGrup(e.textContent))) return false", "!tx.some((s) => marcajGrup(s))) return false"),
+    ("grup js (jak r2): extinderea cu marcajul pe textul curatat", "!fr.some((e) => marcajGrup(e.textContent))) return { apasat: false, motiv: 'GRUP' }",
+     "!tx.some((s) => marcajGrup(s))) return { apasat: false, motiv: 'GRUP' }"),
+    ("grup js (jak r2): aducerea cu marcajul pe textul taiat", "!fr.some((e) => marcajGrup(e.textContent))) return false", "!fr.some((e) => marcajGrup(e.textContent.trim()))) return false"),
     ("grup js: aducerea pe grup accepta panoul persoanei", "const pEl = document.querySelector(a.grup ? '[data-testid=\"chat-info-drawer\"], [data-testid=\"group-info-drawer\"]' : '[data-testid=\"chat-info-drawer\"]')\n  if (!pEl) return false\n  if (a.grup) {",
      "const pEl = document.querySelector(a.grup ? '[data-testid=\"chat-info-drawer\"], [data-testid=\"group-info-drawer\"]' : '[data-testid=\"chat-info-drawer\"]')\n  if (!pEl) return false\n  if (a.grup && false) {"),
 ]
 # jak #1359 r1: regula marcajului de grup in browser (_JS_MARCAJ_GRUP / _JS_TEXT_PANOU din wa_colector.py; textPanou din wa_extrage_rand.js), prinsi de
-# proba Node fara jsdom test_wa_marcaj_grup.mjs (tabelul comun cu Python + identitatea textuala a textPanou)
+# proba Node fara jsdom test_wa_marcaj_grup.mjs (tabelul comun cu Python + identitatea textuala a textPanou + traseul real _JS_ADUCE / _JS_EXTINDE, jak r2)
 MUTANTI_MARCAJ_JS = [
     # ca la MUTANTI_GRUP: „verificarea scoasa / redusa” e mutant ECHIVALENT (controlul pica oricum la regex); clasa periculoasa = controlul curatat / spatiu
     ("marcaj js: controlul curatat in loc de respins", "      if (k < 32 || (k > 126 && k < 160) || k === 8232 || k === 8233) return false", "      if (k < 32 || (k > 126 && k < 160) || k === 8232 || k === 8233) continue"),
@@ -486,6 +501,11 @@ MUTANTI_MARCAJ_JS = [
     ("marcaj js: Membru: acceptat", "|(?:membri|members|participanti|participants) ?: ?[0-9]{1,4})$/.test(t)", "|(?:membri|membru|members|participanti|participants) ?: ?[0-9]{1,4})$/.test(t)"),
     ("marcaj js: textPanou fara verificarea controlului", "    for (let i = 0; i < b.length; i++) { const k = b.charCodeAt(i); if (k < 32 || (k > 126 && k < 160) || k === 8232 || k === 8233) return '<control>' }\n    return s\n  }\"\"\"",
      "    return s\n  }\"\"\""),
+    ("marcaj js (jak r2): fara limita de lungime", "    if ([...s].length > 120) return false\n", ""),
+    ("marcaj js (jak r2): aducerea cu marcajul pe textul curatat", "!fr.some((e) => marcajGrup(e.textContent))) return false", "!tx.some((s) => marcajGrup(s))) return false"),
+    ("marcaj js (jak r2): extinderea cu marcajul pe textul curatat", "!fr.some((e) => marcajGrup(e.textContent))) return { apasat: false, motiv: 'GRUP' }",
+     "!tx.some((s) => marcajGrup(s))) return { apasat: false, motiv: 'GRUP' }"),
+    ("marcaj js (jak r2): textul taiat inainte (trim)", "    for (const ch of s) {\n      const k = ch.codePointAt(0)", "    for (const ch of s.trim()) {\n      const k = ch.codePointAt(0)"),
     ("marcaj js: o singura functie primeste regula", "}\"\"\".replace(\"__JS_TEXT_PANOU__\", _JS_TEXT_PANOU).replace(\"__JS_MARCAJ_GRUP__\", _JS_MARCAJ_GRUP)\n# extinderea",
      "}\"\"\".replace(\"__JS_TEXT_PANOU__\", _JS_TEXT_PANOU)\n# extinderea"),
 ]

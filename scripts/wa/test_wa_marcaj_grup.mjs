@@ -53,10 +53,51 @@ ok(extractorSrc.split('  const textPanou = ' + TEXT_PANOU + LF).length === 2 && 
   'extractorul (wa_extrage_rand.js) foloseste EXACT acelasi textPanou')
 for (const nume of ['_JS_ADUCE', '_JS_EXTINDE']) {
   const s = sursaPy(nume) || ''
-  ok(s.split('const textPanou = __JS_TEXT_PANOU__, marcajGrup = __JS_MARCAJ_GRUP__').length === 2 && s.includes('.map((e) => textPanou(e.textContent))')
-    && s.includes('!tx.some((s) => marcajGrup(s))') && !s.includes("normalize('NFD')"), `${nume}: regula comuna (o data), fara normalizarea veche`)
+  ok(s.split('const textPanou = __JS_TEXT_PANOU__, marcajGrup = __JS_MARCAJ_GRUP__').length === 2 && s.includes('const tx = fr.map((e) => textPanou(e.textContent))')
+    && s.split('!fr.some((e) => marcajGrup(e.textContent))').length === 2 && !s.includes('tx.some(') && !s.includes("normalize('NFD')"),
+  `${nume}: regula comuna (o data), titlul pe textPanou, marcajul pe textContent BRUT (jak #1359 r2), fara normalizarea veche`)
 }
 ok(pySrc.split('.replace("__JS_TEXT_PANOU__", _JS_TEXT_PANOU).replace("__JS_MARCAJ_GRUP__", _JS_MARCAJ_GRUP)').length === 3, 'inlocuirea marcajelor in ambele functii JS')
+
+console.log('2b. TRASEUL REAL din browser (jak #1359 r2): _JS_ADUCE / _JS_EXTINDE intregi, pe o pagina falsa cu frunzele panoului, pentru TOT tabelul')
+// pagina falsa minima (fara jsdom): antetul cu titlul, panoul cu doua frunze (titlul grupului + textul de probat, BRUT, ca textContent) si un rand cu
+// data-id. _JS_ADUCE: marcaj valid = true (randul derulat), altfel false. _JS_EXTINDE: marcaj valid = trece de GRUP si se opreste la FARA_BUTON.
+const TG = 'Grup  de proba - Lot1'
+const cuGrup = (s) => s === null ? null : s.split('__JS_TEXT_PANOU__').join(TEXT_PANOU).split('__JS_MARCAJ_GRUP__').join(MARCAJ)
+let aduce, extinde
+const paginaFalsa = (textMarcaj, titluPanou = TG) => {
+  const frunza = (t) => ({ children: [], textContent: t, closest: () => null })
+  const derulate = []
+  const rand = { getAttribute: (n) => (n === 'data-id' ? 'ID1' : null), closest: () => rand, scrollIntoView: () => derulate.push(1), querySelector: () => null, querySelectorAll: () => [] }
+  const panou = { querySelectorAll: (s) => (s === '*' ? [frunza(titluPanou), frunza(textMarcaj)] : []) }
+  const titlu = { textContent: TG }
+  const document = { querySelector: (s) => (s.includes('conversation-info-header-chat-title') ? titlu : s.includes('drawer') ? panou : null),
+    querySelectorAll: (s) => (s === '#main [data-id]' ? [rand] : []) }
+  return { document, location: { href: 'https://web.whatsapp.com/' }, derulate }
+}
+try {
+  const fa = cuGrup(sursaPy('_JS_ADUCE')), fe = cuGrup(sursaPy('_JS_EXTINDE'))
+  // eslint-disable-next-line no-new-func
+  aduce = (p, a) => new Function('document', 'location', 'return (' + fa + ')')(p.document, p.location)(a)
+  // eslint-disable-next-line no-new-func
+  extinde = (p, a) => new Function('document', 'location', 'return (' + fe + ')')(p.document, p.location)(a)
+} catch (e) { infra('_JS_ADUCE / _JS_EXTINDE nu se evalueaza (' + ((e && e.name) || 'eroare') + ')') }
+const argG = { id: 'ID1', titlu: TG, cifre: null, grup: true }
+const traseuBrowser = (text) => {
+  const p = paginaFalsa(text), a = aduce(p, argG)
+  const x = extinde(paginaFalsa(text), argG)
+  // cele doua functii trebuie sa dea acelasi verdict; altfel = null (verificare picata)
+  if (a === true && p.derulate.length === 1 && x && x.motiv === 'FARA_BUTON') return true
+  if (a === false && p.derulate.length === 0 && x && x.motiv === 'GRUP') return false
+  return null
+}
+for (const c of cazuri) ok(traseuBrowser(c.text) === c.valid, `traseul browser ${c.valid ? 'valid' : 'respins'}: ${c.caz} ${J_(c.text)}`)
+ok(traseuBrowser('Grup ' + B + ' Membri: 19') === true && (() => { const p = paginaFalsa('Grup ' + B + ' Membri: 19', 'Alt grup'); return aduce(p, argG) === false && p.derulate.length === 0 })(),
+  'traseul browser: marcaj valid langa ALT titlu = respins (titlul ramane obligatoriu)')
+// marcajul cu Cf / spatii Unicode pe care textPanou le-ar fi scos: textPanou il „curata” intr-o forma valida, dar traseul real il respinge
+const curatabile = cazuri.filter((c) => !c.valid && marcajGrup(textPanou(c.text)))
+ok(curatabile.length >= 8 && curatabile.every((c) => traseuBrowser(c.text) === false),
+  `textele pe care textPanou le-ar fi facut valide (${curatabile.length}: ${curatabile.map((c) => c.caz).slice(0, 4).join('; ')}…) sunt respinse pe traseul real`)
 
 console.log('3. comparatia directa cu Python (marcaj_grup) pe intrari generate')
 // determinist (mulberry32): forme valide mutate cu bucati „periculoase” (control, separatoare, spatii, invizibile, diacritice, omoglife, cifre late)
@@ -88,6 +129,8 @@ if (!Array.isArray(p) || p.length !== intrari.length) {
   const j = intrari.map((s) => marcajGrup(s))
   const dif = intrari.filter((s, i) => p[i] !== j[i])
   ok(dif.length === 0, `aceleasi verdicte JS / Python pe ${intrari.length} intrari` + (dif.length ? ` (diferente: ${dif.length}, ex. ${dif.slice(0, 3).map(J_).join(' ')})` : ''))
+  const difB = intrari.filter((s, i) => traseuBrowser(s) !== p[i])
+  ok(difB.length === 0, `traseul real din browser (_JS_ADUCE / _JS_EXTINDE) = Python pe aceleasi ${intrari.length} intrari` + (difB.length ? ` (diferente: ${difB.length}, ex. ${difB.slice(0, 3).map(J_).join(' ')})` : ''))
   ok(j.filter(Boolean).length > 200 && j.filter((x) => !x).length > 200, `ambele clase prezente (${j.filter(Boolean).length} valide, ${j.filter((x) => !x).length} respinse)`)
 }
 

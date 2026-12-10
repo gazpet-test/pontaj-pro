@@ -61,7 +61,8 @@ PE_CHEI = ("trunchiate", "compuse", "conflicte", "discontinuu", "nerezolvate", "
            "extinse_prea_lungi", "sterse", "afisare_unica", "autor_necunoscut")
 # grupurile (20270216a, decizia owner-ului 10.12.2026): id-ul grupului din stocarea WhatsApp Web; marcajul „Info grup” (forma reala, sonda 10.12.2026:
 # „Grup · Membri: 19”, un singur element; si „Grup · 12 membri”), verificat de marcaj_grup (Python) si _JS_MARCAJ_GRUP (browser) cu ACEEASI regula
-# (jak #1359 r1): (1) orice caracter de control / separator de rand in textul BRUT (U+0000-U+001F, U+007F-U+009F, U+2028, U+2029) = respins, inainte de
+# (jak #1359 r1, r2): (0) DOAR pe textul BRUT al elementului (textContent, fara \p{Cf} scos / trim inainte; forma curatata a extractorului serveste numai
+# titlului), cel mult LIMITA_MARCAJ puncte de cod; (1) orice caracter de control / separator de rand in textul BRUT (U+0000-U+001F, U+007F-U+009F, U+2028, U+2029) = respins, inainte de
 # orice transformare; (2) scoase doar marcajele invizibile din _GRUP_INVIZIBILE; (3) spatiu / NBSP / NNBSP -> spatiu, comprimate, taiate la capete;
 # (4) A-Z -> a-z si DOAR diacriticele romanesti (ă â î ș ş ț ţ, mari si mici) -> ASCII; orice alt caracter ramane si pica la RE_GRUP_PANOU (ex. „Mémbri”).
 # Cazurile comune (rulate si in Python, si in Node): wa_marcaj_grup_cazuri.json
@@ -70,6 +71,7 @@ RE_GRUP_PANOU = re.compile(r"(grup|group) ?" + chr(0xB7) + r" ?(?:[0-9]{1,4} (?:
                            r"|(?:membri|members|participanti|participants) ?: ?[0-9]{1,4})")   # chr(0xB7) = „·”; folosit DOAR cu fullmatch
 _GRUP_INVIZIBILE = frozenset((0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2060, 0x2066, 0x2067, 0x2068, 0x2069, 0xFEFF))
 _GRUP_SPATII = frozenset((0x20, 0xA0, 0x202F))
+LIMITA_MARCAJ = 120        # puncte de cod ale textului BRUT; acelasi prag in _JS_MARCAJ_GRUP si in extractor (peste = '<lung>')
 _GRUP_DIACRITICE = {0x103: "a", 0x102: "a", 0xE2: "a", 0xC2: "a", 0xEE: "i", 0xCE: "i", 0x219: "s", 0x218: "s", 0x15F: "s", 0x15E: "s",
                     0x21B: "t", 0x21A: "t", 0x163: "t", 0x162: "t"}
 RE_NUMAR_AFISAT = re.compile(r"^\+?[0-9][0-9 ()\-.]{7,29}$")
@@ -355,15 +357,17 @@ def _instantaneu_norm(s):
     if isinstance(s, dict) and isinstance(s.get("randuri"), list):
         return {"titlu": s.get("titlu"), "panou": s.get("panou") is True, "numere": s.get("numere") if isinstance(s.get("numere"), list) else [], "randuri": s["randuri"],
                 "zi": s.get("zi") if isinstance(s.get("zi"), str) else None,
-                "panou_grup": s.get("panou_grup") if isinstance(s.get("panou_grup"), list) else []}
-    if isinstance(s, list): return {"titlu": None, "panou": False, "numere": [], "randuri": s, "zi": None, "panou_grup": []}
+                "panou_grup": s.get("panou_grup") if isinstance(s.get("panou_grup"), list) else [],
+                "panou_grup_brut": s.get("panou_grup_brut") if isinstance(s.get("panou_grup_brut"), list) else []}
+    if isinstance(s, list): return {"titlu": None, "panou": False, "numere": [], "randuri": s, "zi": None, "panou_grup": [], "panou_grup_brut": []}
     raise TypeError("instantaneu invalid")
 
 
 def marcaj_grup(brut):
     """Marcajul „Info grup” („Grup · Membri: 19” / „Grup · 12 membri”) dupa regula comuna cu _JS_MARCAJ_GRUP (vezi RE_GRUP_PANOU): controlul / separatorul de
-    rand din textul BRUT = False inainte de orice transformare; apoi doar marcajele invizibile scoase, spatiile, A-Z si diacriticele romanesti; fullmatch."""
-    if not isinstance(brut, str): return False
+    rand din textul BRUT = False inainte de orice transformare; apoi doar marcajele invizibile scoase, spatiile, A-Z si diacriticele romanesti; fullmatch.
+    `brut` = textul NEPRELUCRAT al elementului (jak #1359 r2: nici \\p{Cf} scos, nici trim inainte); peste LIMITA_MARCAJ caractere (puncte de cod) = False."""
+    if not isinstance(brut, str) or len(brut) > LIMITA_MARCAJ: return False
     t = []
     for ch in brut:
         k = ord(ch)
@@ -373,13 +377,14 @@ def marcaj_grup(brut):
     return RE_GRUP_PANOU.fullmatch(re.sub(" +", " ", "".join(t)).strip(" ")) is not None
 
 
-def grup_din_panou(texte, titlu):
-    """„Info grup” (deschis) arata grupul cerut DOAR daca printre textele panoului (fara listele de membri) e EXACT titlul confirmat si un marcaj de grup
-    (marcaj_grup, pe textul primit de la extractor). Lista lipsa / goala / alt titlu / fara marcaj = False (fail-closed)."""
+def grup_din_panou(texte, titlu, brute):
+    """„Info grup” (deschis) arata grupul cerut DOAR daca printre textele panoului (fara listele de membri) e EXACT titlul confirmat (`texte` = textele
+    curatate de extractor, textPanou) si un marcaj de grup in textele BRUTE ale acelorasi elemente (`brute` = textContent neprelucrat, jak #1359 r2: marcajul
+    nu se valideaza niciodata pe forma curatata). Lista lipsa / goala / alt titlu / fara marcaj in `brute` = False (fail-closed)."""
     t = fara_marcaje(titlu) if isinstance(titlu, str) else ""
-    if not t or not isinstance(texte, list): return False
+    if not t or not isinstance(texte, list) or not isinstance(brute, list): return False
     curate = [fara_marcaje(x) for x in texte if isinstance(x, str)]
-    return t in curate and any(marcaj_grup(x) for x in texte)
+    return t in curate and any(marcaj_grup(x) for x in brute)
 
 
 def grup_unic_in_stocare(stocare, titlu, jid):
@@ -404,7 +409,7 @@ def instantaneu_confirmat(s, titlu, numar, grup=False):
     if grup:
         if titlu is None or not isinstance(s, dict) or s.get("titlu") is None: return False
         if fara_marcaje(s["titlu"]) != fara_marcaje(titlu) or not fara_marcaje(titlu): return False
-        return s.get("panou") is True and grup_din_panou(s.get("panou_grup"), titlu)
+        return s.get("panou") is True and grup_din_panou(s.get("panou_grup"), titlu, s.get("panou_grup_brut"))
     if titlu is None or J.norm_numar(numar) is None or not isinstance(s, dict) or s.get("titlu") is None: return False
     if fara_marcaje(s["titlu"]) != fara_marcaje(titlu) or not fara_marcaje(titlu): return False
     # numarul DOAR din panou, si pentru titlurile numerice: un nume salvat poate arata ca numarul altui contact (jak r2 P1)
@@ -918,7 +923,8 @@ _JS_DERULARE = r"""() => {
 }"""
 # „Info grup” in browser (jak #1359 r1): textul unei frunze a panoului, ACELASI ca in extractor (wa_extrage_rand.js, `const textPanou = ...`, verificat
 # textual de test_wa_marcaj_grup.mjs): \p{Cf} scos + taiat; gol = ''; orice caracter de control / separator de rand in textul BRUT = '<control>' (Python
-# nu primeste niciodata o forma „curatata” a unui astfel de text). Marcajul = _JS_MARCAJ_GRUP, aceeasi regula ca marcaj_grup (RE_GRUP_PANOU).
+# nu primeste niciodata o forma „curatata” a unui astfel de text). textPanou serveste DOAR comparatiei cu titlul; marcajul = _JS_MARCAJ_GRUP pe textContent
+# BRUT al aceleiasi frunze (jak #1359 r2), aceeasi regula ca marcaj_grup (RE_GRUP_PANOU).
 _JS_TEXT_PANOU = r"""(b) => {
     const s = String(b || '').replace(/\p{Cf}/gu, '').trim()
     if (!s) return ''
@@ -930,6 +936,7 @@ _JS_MARCAJ_GRUP = r"""(s) => {
     const inviz = [8203, 8204, 8205, 8206, 8207, 8234, 8235, 8236, 8237, 8238, 8288, 8294, 8295, 8296, 8297, 65279]
     const spatii = [32, 160, 8239]
     const diacr = { 259: 'a', 258: 'a', 226: 'a', 194: 'a', 238: 'i', 206: 'i', 537: 's', 536: 's', 351: 's', 350: 's', 539: 't', 538: 't', 355: 't', 354: 't' }
+    if ([...s].length > 120) return false
     let t = ''
     for (const ch of s) {
       const k = ch.codePointAt(0)
@@ -951,9 +958,9 @@ _JS_ADUCE = r"""(a) => {
   if (a.grup) {
     const tc = String(a.titlu || '').replace(/\p{Cf}/gu, '').trim()
     const textPanou = __JS_TEXT_PANOU__, marcajGrup = __JS_MARCAJ_GRUP__
-    const tx = [...pEl.querySelectorAll('*')].filter((e) => !e.children.length && !e.closest('[role="listitem"], [role="list"], [data-testid="chat-subtitle"], svg'))
-      .map((e) => textPanou(e.textContent))
-    if (!tc || !tx.includes(tc) || !tx.some((s) => marcajGrup(s))) return false
+    const fr = [...pEl.querySelectorAll('*')].filter((e) => !e.children.length && !e.closest('[role="listitem"], [role="list"], [data-testid="chat-subtitle"], svg'))
+    const tx = fr.map((e) => textPanou(e.textContent))
+    if (!tc || !tx.includes(tc) || !fr.some((e) => marcajGrup(e.textContent))) return false
   } else {
     const nr = [...pEl.querySelectorAll('[data-testid="contact-info-secondary-title"] span, [data-testid="contact-info-secondary-title"] div, [data-testid="container_with_separator"] [data-testid="selectable-text"], [data-testid="container_with_separator"] [data-testid="selectable-text"] span')]
       .filter((e) => !e.children.length && !e.closest('[role="listitem"], [data-testid="chat-subtitle"]')).map((e) => String(e.textContent || '').replace(/\p{Cf}/gu, '').trim())
@@ -979,9 +986,9 @@ _JS_EXTINDE = r"""(a) => {
   if (a.grup) {
     const tc = String(a.titlu || '').replace(/\p{Cf}/gu, '').trim()
     const textPanou = __JS_TEXT_PANOU__, marcajGrup = __JS_MARCAJ_GRUP__
-    const tx = [...pEl.querySelectorAll('*')].filter((e) => !e.children.length && !e.closest('[role="listitem"], [role="list"], [data-testid="chat-subtitle"], svg'))
-      .map((e) => textPanou(e.textContent))
-    if (!tc || !tx.includes(tc) || !tx.some((s) => marcajGrup(s))) return { apasat: false, motiv: 'GRUP' }
+    const fr = [...pEl.querySelectorAll('*')].filter((e) => !e.children.length && !e.closest('[role="listitem"], [role="list"], [data-testid="chat-subtitle"], svg'))
+    const tx = fr.map((e) => textPanou(e.textContent))
+    if (!tc || !tx.includes(tc) || !fr.some((e) => marcajGrup(e.textContent))) return { apasat: false, motiv: 'GRUP' }
   } else {
     const nr = [...pEl.querySelectorAll('[data-testid="contact-info-secondary-title"] span, [data-testid="contact-info-secondary-title"] div, [data-testid="container_with_separator"] [data-testid="selectable-text"], [data-testid="container_with_separator"] [data-testid="selectable-text"] span')]
       .filter((e) => !e.children.length && !e.closest('[role="listitem"], [data-testid="chat-subtitle"]')).map((e) => String(e.textContent || '').replace(/\p{Cf}/gu, '').trim())

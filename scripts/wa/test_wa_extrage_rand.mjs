@@ -496,8 +496,9 @@ import wa_colector as C
 c = json.load(sys.stdin)
 acum = datetime.datetime(2026, 12, 6, 14, 0, tzinfo=datetime.timezone.utc)
 p = C.planifica([c], None, sys.argv[2], acum, None, grup=True)
-fara = C.planifica([dict(c, panou_grup=[sys.argv[2]])], None, sys.argv[2], acum, None, grup=True)
-print(json.dumps({"lot": p["lot"], "curat": p["curat"], "nepotrivit": fara["numar"]["antet_nepotrivit"]}, ensure_ascii=False))
+fara = C.planifica([dict(c, panou_grup=[sys.argv[2]], panou_grup_brut=[sys.argv[2]])], None, sys.argv[2], acum, None, grup=True)
+fara_brut = C.planifica([dict(c, panou_grup_brut=[sys.argv[2]])], None, sys.argv[2], acum, None, grup=True)
+print(json.dumps({"lot": p["lot"], "curat": p["curat"], "nepotrivit": fara["numar"]["antet_nepotrivit"], "nepotrivit_brut": fara_brut["numar"]["antet_nepotrivit"]}, ensure_ascii=False))
 `
 let pyg = null
 try {
@@ -509,6 +510,8 @@ ok(pyg && pyg.curat === true && lotG[id(31)]?.autor_nume === 'Ion Pop' && lotG[i
   && lotG[id(32)]?.autor_nume === undefined && lotG[id(33)]?.directie === 'trimis' && lotG[id(33)]?.autor_nume === undefined,
   'cap-coadă (Python, grup): autorii pe mesajele primite (nume / număr), mesajul propriu fără autor, nimic „străin”' + ` (${J_(pyg?.lot?.map((m) => [m.directie, m.autor_nume, m.autor_numar]))})`)
 ok(pyg && pyg.nepotrivit === 1, 'aceeași captură fără marcajul de grup în panou = instantaneu nepotrivit (nimic legat)')
+ok(pyg && pyg.nepotrivit_brut === 1 && J_(capG.panou_grup_brut) === J_(capG.panou_grup.map((s) => (s === TG ? ch(0x202A) + TG + ch(0x202C) : s))),
+  'marcajul DOAR în textele curățate (panou_grup_brut fără el) = nepotrivit; textele brute = aceleași frunze, cu marcajele de direcție păstrate' + ` (${J_(capG.panou_grup_brut)})`)
 const pgG = ({ panou = PG(), randuri = r0a(41) + r0a(42) } = {}) => {
   const w = new JSDOM(`<!doctype html><div id="main"><header><span data-testid="conversation-info-header-chat-title">${TG}</span></header><div data-testid="conversation-panel-messages">${randuri}</div></div>${panou}`, { runScripts: 'outside-only' }).window
   const derulate = []
@@ -540,7 +543,9 @@ const REAL = 'Grup ' + ch(0xB7) + ' Membri: 19'
 g = pgG({ panou: PG(TG, REAL), randuri: rRestr(43) + r0a(44) })
 ok(g.aduce(argG(44)) === true && g.derulate.length === 1 && g.ext(argG(43))?.apasat === true, '_JS_ADUCE / _JS_EXTINDE pe grup: forma reală „Grup · Membri: 19” acceptată')
 for (const [et, m] of [['rând nou', 'Grup ' + ch(0xB7) + ' Membri:' + ch(10) + '19'], ['rând nou la capăt', REAL + ch(10)], ['U+001C', 'Grup ' + ch(0xB7) + ' Membri:' + ch(0x1C) + '19'],
-  ['U+2028', 'Grup ' + ch(0xB7) + ' Membri:' + ch(0x2028) + '19'], ['diacritic străin', 'Grup ' + ch(0xB7) + ' M' + ch(0xE9) + 'mbri: 19']]) {
+  ['U+2028', 'Grup ' + ch(0xB7) + ' Membri:' + ch(0x2028) + '19'], ['diacritic străin', 'Grup ' + ch(0xB7) + ' M' + ch(0xE9) + 'mbri: 19'],
+  // jak #1359 r2: forme pe care textPanou (Cf scos + trim) le-ar fi „curățat” într-un marcaj valid
+  ['cratimă moale la capăt', REAL + ch(0xAD)], ['cratimă moale în cuvânt', 'Grup ' + ch(0xB7) + ' Me' + ch(0xAD) + 'mbri: 19'], ['spațiu em la început', ch(0x2003) + REAL]]) {
   g = pgG({ panou: PG(TG, m), randuri: rRestr(43) + r0a(44) })
   ok(g.aduce(argG(44)) === false && g.derulate.length === 0 && J_(g.ext(argG(43))) === J_({ apasat: false, motiv: 'GRUP' }), `_JS_ADUCE / _JS_EXTINDE pe grup: marcajul cu ${et} = nimic derulat / apăsat`)
 }
@@ -549,6 +554,36 @@ wR.Element.prototype.getBoundingClientRect = wg.Element.prototype.getBoundingCli
 const capR = extractor(wR.document)
 ok(capR.panou_grup.includes(TG) && capR.panou_grup.includes('<control>') && !capR.panou_grup.some((s) => s.includes('Membri')),
   'extractor: marcajul cu rând nou ajunge la colector ca <control> (nu în forma „curățată”)' + ` (${J_(capR.panou_grup)})`)
+// jak #1359 r2: TOT tabelul comun (wa_marcaj_grup_cazuri.json) pe traseul REAL extractor -> Python (instantaneu_confirmat pe ramura de grup). Textul de
+// probat e pus ca textContent (prin DOM, nu prin HTML: parserul ar schimba CR / NUL), deci ajunge în extractor exact cum îl dă WhatsApp Web.
+const cazuriM = JSON.parse(readFileSync(join(ROOT, 'scripts/wa/wa_marcaj_grup_cazuri.json'), 'utf8')).cazuri
+const capturiM = cazuriM.map((c) => {
+  const w = domGrup(PG(TG, 'MARCAJ_DE_PROBA'))
+  w.Element.prototype.getBoundingClientRect = wg.Element.prototype.getBoundingClientRect
+  const sp = [...w.document.querySelectorAll('[data-testid="group-info-drawer"] span')].filter((e) => e.textContent === 'MARCAJ_DE_PROBA')
+  if (sp.length !== 1) throw new TypeError('frunza marcajului lipsește din panoul sintetic')
+  sp[0].textContent = c.text
+  return extractor(w.document)
+})
+ok(capturiM.every((cp, i) => cp.panou_grup.includes(TG) && (cazuriM[i].text === '' || cp.panou_grup_brut.includes([...cazuriM[i].text].length > 120 ? '<lung>' : cazuriM[i].text))),
+  `extractor: textul BRUT al frunzei ajunge neschimbat în panou_grup_brut (${cazuriM.length} cazuri; peste 120 de puncte de cod = <lung>)`)
+const PYM = `
+import sys, json
+sys.path.insert(0, sys.argv[1])
+import wa_colector as C
+print(json.dumps([C.instantaneu_confirmat(c, sys.argv[2], None, grup=True) for c in json.load(sys.stdin)]))
+`
+let pym = null
+try {
+  pym = JSON.parse(execFileSync('bash', ['-c', 'exec "$1" -X utf8 -c "$2" "$3" "$4"', '_', process.env.WA_PROBA_PYTHON || 'python3', PYM, join(ROOT, 'scripts/wa'), TG],
+    { input: JSON.stringify(capturiM), encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 1 << 24 }))
+} catch (e) { if (e && (e.code || e.status === 127)) infra('procesul Python nu a pornit'); pym = null }
+ok(Array.isArray(pym) && pym.length === cazuriM.length, 'cap-coadă (Python): un verdict pe fiecare captură')
+for (const [i, c] of cazuriM.entries()) ok(pym?.[i] === c.valid, `extractor -> Python ${c.valid ? 'valid' : 'respins'}: ${c.caz} ${J_(c.text)}`)
+// cazurile pe care forma curățată (panou_grup) le-ar fi lăsat să treacă: respinse pentru că marcajul se citește DOAR din panou_grup_brut
+const curatateM = cazuriM.map((c, i) => [c, capturiM[i]]).filter(([c, cp]) => !c.valid && cp.panou_grup.some((s) => /^Grup · (Membri: 19|12 membri)$/.test(s.replace(/ +/g, ' '))))
+ok(curatateM.length >= 8 && curatateM.every(([c]) => pym?.[cazuriM.indexOf(c)] === false),
+  `extractor -> Python: ${curatateM.length} marcaje „curățate” valide în panou_grup, respinse pe textul brut (${curatateM.slice(0, 3).map(([c]) => c.caz).join('; ')}…)`)
 
 } catch (e) {
   // DOAR accesul la date lipsă (TypeError: rând / mesaj / rezultat așteptat inexistent) e verificare picată; orice altă excepție = INFRA

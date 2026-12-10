@@ -25,8 +25,15 @@ def rg(k, autor="Ion Pop", out=False, **extra):
     return rand(k, out=out, **baza)
 
 
-def ig(randuri, titlu=TG, panou_grup=None, panou=True):
-    return {"titlu": titlu, "panou": panou, "numere": [], "panou_grup": PANOU_G if panou_grup is None else panou_grup, "randuri": randuri}
+def ig(randuri, titlu=TG, panou_grup=None, panou=True, panou_grup_brut=None):
+    """Instantaneu de grup; textele BRUTE (pentru marcaj) = aceleasi ca cele curatate, daca nu sunt date separat (ca la extractor pe un text fara Cf / spatii)."""
+    pg = PANOU_G if panou_grup is None else panou_grup
+    return {"titlu": titlu, "panou": panou, "numere": [], "panou_grup": pg, "panou_grup_brut": pg if panou_grup_brut is None else panou_grup_brut, "randuri": randuri}
+
+
+def gp(texte, titlu, brute=0):
+    """grup_din_panou cu textele brute = cele curatate (implicit)."""
+    return C.grup_din_panou(texte, titlu, texte if brute == 0 else brute)
 
 
 def stocare(chat=None, contact=None, gm=None):
@@ -143,16 +150,34 @@ class ClasificareGrup(unittest.TestCase):
 
 class IdentitateGrup(unittest.TestCase):
     def test_panou(self):
-        self.assertTrue(C.grup_din_panou(PANOU_G, TG))
-        self.assertTrue(C.grup_din_panou([chr(0x200E) + TG, "Group " + chr(0xB7) + " 3 members"], TG))
-        self.assertTrue(C.grup_din_panou([TG, "Grup" + chr(0xB7) + "1 membru"], TG))
+        self.assertTrue(gp(PANOU_G, TG))
+        self.assertTrue(gp([chr(0x200E) + TG, "Group " + chr(0xB7) + " 3 members"], TG))
+        self.assertTrue(gp([TG, "Grup" + chr(0xB7) + "1 membru"], TG))
         # forma reala pe WhatsApp Web (sonda 10.12.2026): „Grup · Membri: 19”
-        self.assertTrue(C.grup_din_panou([TG, "Grup " + chr(0xB7) + " Membri: 19"], TG))
-        self.assertFalse(C.grup_din_panou([TG, "Grup " + chr(0xB7) + " Membri 19"], TG))
-        self.assertFalse(C.grup_din_panou([TG, "Grup " + chr(0xB7) + " Membri: "], TG))
+        self.assertTrue(gp([TG, "Grup " + chr(0xB7) + " Membri: 19"], TG))
+        self.assertFalse(gp([TG, "Grup " + chr(0xB7) + " Membri 19"], TG))
+        self.assertFalse(gp([TG, "Grup " + chr(0xB7) + " Membri: "], TG))
         for texte, titlu in (([TG], TG), ([MARCAJ], TG), (["Grup  de proba - Lot2", MARCAJ], TG), ([TG.replace("  ", " "), MARCAJ], TG),
                              ([TG, "Grup " + chr(0xB7) + " 12 membri activi"], TG), ([TG, "12 membri"], TG), (None, TG), ([TG, MARCAJ], ""), ([TG, MARCAJ], None)):
-            with self.subTest(texte=texte): self.assertFalse(C.grup_din_panou(texte, titlu))
+            with self.subTest(texte=texte): self.assertFalse(gp(texte, titlu))
+
+    def test_marcaj_doar_din_textul_brut(self):
+        """jak #1359 r2: marcajul se verifica DOAR pe textele BRUTE; forma curatata (textPanou: Cf scos + trim) serveste numai titlului."""
+        R = "Grup " + chr(0xB7) + " Membri: 19"
+        for brut in (R + chr(0xAD), "Grup " + chr(0xB7) + " Me" + chr(0xAD) + "mbri: 19", chr(0x2003) + R, R + chr(0x3000), "<control>", "<lung>"):
+            with self.subTest(brut=brut):
+                # textul curatat ARATA valid, dar cel brut nu: respins
+                self.assertFalse(C.grup_din_panou([TG, R], TG, [TG, brut]))
+        self.assertTrue(C.grup_din_panou([TG, R], TG, [TG, chr(0x202A) + R + chr(0x202C)]))
+        # marcajul doar in lista curatata / lista bruta lipsa sau de alt tip = respins (fail-closed)
+        for brute in ([TG], [], None, "x", {"0": R}):
+            with self.subTest(brute=brute): self.assertFalse(C.grup_din_panou([TG, R], TG, brute))
+        # titlul se cauta in lista CURATATA, nu in cea bruta
+        self.assertFalse(C.grup_din_panou([R], TG, [TG, R]))
+        self.assertTrue(C.instantaneu_confirmat(ig([], panou_grup=[TG, R], panou_grup_brut=[TG, R]), TG, None, grup=True))
+        self.assertFalse(C.instantaneu_confirmat(ig([], panou_grup=[TG, R], panou_grup_brut=[TG, R + chr(0xAD)]), TG, None, grup=True))
+        s = ig([], panou_grup=[TG, R]); del s["panou_grup_brut"]
+        self.assertFalse(C.instantaneu_confirmat(s, TG, None, grup=True))
 
     def test_marcaj_cazuri_comune(self):
         """jak #1359 r1: ACELASI tabel ca test_wa_marcaj_grup.mjs (Node, _JS_MARCAJ_GRUP), aceleasi asteptari; si prin grup_din_panou (langa titlu)."""
@@ -161,7 +186,9 @@ class IdentitateGrup(unittest.TestCase):
         for c in cazuri:
             with self.subTest(caz=c["caz"], text=c["text"]):
                 self.assertIs(C.marcaj_grup(c["text"]), c["valid"])
-                self.assertIs(C.grup_din_panou([TG, c["text"]], TG), c["valid"])
+                self.assertIs(gp([TG, c["text"]], TG), c["valid"])
+                # traseul real: titlul din lista curatata, marcajul din textele brute (alaturi de un text curatat care ar fi trecut)
+                self.assertIs(C.grup_din_panou([TG, "Grup " + chr(0xB7) + " Membri: 19"], TG, [TG, c["text"]]), c["valid"])
         for x in (None, 19, b"Grup", ["Grup " + chr(0xB7) + " Membri: 19"]):
             with self.subTest(tip=type(x).__name__): self.assertFalse(C.marcaj_grup(x))
 
@@ -172,6 +199,9 @@ class IdentitateGrup(unittest.TestCase):
                 self.assertNotIn("__JS_", src)
                 self.assertEqual(src.count("const textPanou = " + C._JS_TEXT_PANOU + ", marcajGrup = " + C._JS_MARCAJ_GRUP + "\n"), 1)
                 self.assertNotIn("normalize('NFD')", src)
+                # jak #1359 r2: marcajul pe textContent BRUT al frunzelor, nu pe textul curatat de textPanou
+                self.assertEqual(src.count("!fr.some((e) => marcajGrup(e.textContent))"), 1)
+                self.assertNotIn("tx.some(", src)
 
     def test_instantaneu(self):
         self.assertTrue(C.instantaneu_confirmat(ig([]), TG, None, grup=True))
