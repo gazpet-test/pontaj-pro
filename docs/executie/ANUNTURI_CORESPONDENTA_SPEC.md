@@ -171,8 +171,10 @@ ERP. Consecințe:
 
 - o instrucțiune nu poate trece printr-o dată sau o sumă;
 - un telefon, un CNP sau o adresă nu pot trece nici ele: nu au forma unei date și nu sunt urmate de monedă pe același rând
-  în forma cerută (un CNP are 13 cifre legate, fără separatori și fără monedă). Deci scurgerea de date personale **în
-  textul anunțului** e închisă prin construcție, nu prin detectare;
+  în forma cerută (un CNP are 13 cifre legate, fără separatori și fără monedă). Scurgerea de date personale **în textul
+  anunțului** e deci mult îngustată prin construcție, dar nu dovedită imposibilă: forma tokenului nu dovedește înțelesul
+  lui (o dată de naștere pe un rând cu „până la”, un număr scurt urmat de „lei”). Limita aceasta rămâne, iar poarta ei
+  este aprobarea: owner-ul vede câmpurile extrase lângă legătura spre document (§4.1);
 - ce rămâne pentru detectare (§9.4) este altă întrebare: dacă documentul **este despre o persoană** (HR, act personal),
   caz în care nu se propune niciun anunț.
 
@@ -217,9 +219,13 @@ arată starea trimiterii printr-un view care leagă cele două tabele pe cheie.
 
 **Trimiterea (contractul cu coada WhatsApp, fără funcții noi acolo):**
 
-- coordonatoarea pune cererea cu funcția existentă de punere în coadă, cu: cheia = `trimitere_cheie`, contul
-  asistentului, contactul = grupul configurat, textul = textul aprobat. Actorul și drepturile sunt cele pe care funcția
-  le cere deja; specificația nu le lărgește;
+- **punerea în coadă e atomică și pe server** (corecție după review r3, neverificată încă de o rundă nouă): o funcție
+  nouă, în migrarea PR-2, primește doar id-ul anunțului. În aceeași tranzacție: blochează rândul (`FOR UPDATE`), verifică
+  starea `aprobat` și că aprobarea nu a depășit 7 zile, ia **din rând** textul și cheia și **din configurare** contul și
+  grupul, apoi apelează funcția existentă de punere în coadă. Apelantul nu poate da text, cheie sau destinatar. Jobul de
+  expirare ia același lacăt de rând, deci expirarea și punerea în coadă nu se pot intercala: ori anunțul e în coadă, ori
+  e expirat. Funcția existentă din coada WhatsApp nu se modifică; drepturile noi (cine poate apela funcția nouă) se
+  stabilesc în PR-2, cu acordul owner-ului;
 - `text_hash` din rândul anunțului se calculează cu aceeași funcție ca în coada WhatsApp (`wa_text_hash`), deci cele două
   amprente se pot compara direct;
 - funcția existentă refuză o a doua cerere cu aceeași cheie dacă textul, contul sau contactul diferă; cu aceeași cheie și
@@ -387,9 +393,11 @@ dat aceeași dată; zero → câmp gol, motiv `termen_negasit`; doi sau mai mul�
 `termen_ambiguu`; modelul a dat altă dată → câmp gol, motiv `termen_nepotrivit`.
 
 **Candidați de sumă.** Token numeric: grupe de cifre cu separator de mii `.` sau spațiu și, opțional, `,` urmat de exact
-două zecimale; fără semn; mărginit la stânga de început de rând, spațiu sau `:` și la dreapta de spațiu urmat de monedă
+două zecimale; mărginit la stânga de început de rând, spațiu sau `:` și la dreapta de spațiu urmat de monedă
 (`lei`, `RON`, `EUR`, `euro`) pe același rând — deci `100` nu se găsește în `1000 lei`, iar un număr fără monedă lângă el
-nu e candidat. Valoare > 0 și < 1.000.000.000. Rezultat, la fel: exact un candidat distinct (valoare + monedă) în tot
+nu e candidat. **Semnul face parte din token:** dacă înaintea cifrelor, peste orice spații orizontale, stă `-`, `−`, `–`,
+`+`, `±` sau `(` (sumă în paranteze), tokenul e „cu semn” și **nu e candidat**; în plus, prezența lui face suma
+`suma_ambigua` pentru tot documentul (teste: `-100 lei`, `- 100 lei`, `(100) lei`, `: 100 lei`, `100 lei`). Valoare > 0 și < 1.000.000.000. Rezultat, la fel: exact un candidat distinct (valoare + monedă) în tot
 textul și egal cu al modelului → acela; altfel câmp gol, cu motiv `suma_negasita` / `suma_ambigua` / `suma_nepotrivita`.
 „Cu și fără TVA” în același document înseamnă două sume → `suma_ambigua`, anunțul pleacă fără sumă.
 
