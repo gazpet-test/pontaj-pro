@@ -462,6 +462,79 @@ let rcap = pcap.cap()
 ok(J_(rcap) === J_({ derulabil: true, sus: 4200, vizibil: 800, inaltime: 5000 }) && pcap.p.scrollTop === 4200, 'panoul derulat la capăt (scrollTop = scrollHeight - clientHeight)' + ` (${J_(rcap)})`)
 ok(J_(paginaCap(false).cap()) === J_({ derulabil: false }), 'totul încape în ecran: niciun panou derulabil')
 
+console.log('8. GRUPURILE (20270216a): „Info grup” capturat cu titlul și marcajul (fără membri), autorii pe rânduri, _JS_ADUCE / _JS_EXTINDE pe ramura de grup')
+// forma panoului de grup e PRESUPUSĂ (nesondată pe DOM-ul real): același container drawer-right, data-testid group-info-drawer, titlul + „Grup · N membri”,
+// lista membrilor în role=list / listitem (cu numerele ALTOR oameni: nu intră în textele panoului)
+const TG = 'Grup  de proba - Lot1'
+const MARCAJ = 'Grup ' + ch(0xB7) + ' 12 membri'
+const PG = (titlu = TG, marcaj = MARCAJ) => `<div data-testid="drawer-right"><div data-testid="group-info-drawer"><div><span dir="auto">${ch(0x202A)}${titlu}${ch(0x202C)}</span></div>` +
+  `<div><span>${marcaj}</span></div><div role="list"><div role="listitem"><span>+40 710 000 009</span><span>Ion Pop</span></div></div>` +
+  `<button aria-label="${'Închide'}"><svg><title>x</title></svg></button></div></div>`
+const randuriGrup = rand(31, bula({ lat: 'st', eticheta: 'Ion Pop:', pre: '[10:31, 06.12.2026] Ion Pop: ', coada: 'in', ora: '10:31', corp: sel('<span>primul</span>') })) +
+  rand(32, bula({ lat: 'st', eticheta: '+40 712 345 678:', pre: '[10:32, 06.12.2026] +40 712 345 678: ', coada: 'in', ora: '10:32', corp: sel('<span>al doilea</span>') })) +
+  rand(33, bula({ lat: 'dr', pre: '[10:33, 06.12.2026] Asistent: ', coada: 'out', ora: '10:33', corp: sel('<span>raspunsul</span>') }))
+const domGrup = (panou = PG()) => new JSDOM(`<!doctype html><div id="main"><header><span data-testid="conversation-info-header-chat-title">${TG}</span></header>` +
+  `<div data-testid="conversation-panel-messages">${randuriGrup}</div></div>${panou}`).window
+const wg = domGrup()
+const zeroG = { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 }
+wg.Element.prototype.getBoundingClientRect = function () {
+  const lat = this.getAttribute && this.getAttribute('data-lat')
+  if (lat === 'st') return { ...zeroG, left: 10, right: 210, width: 200 }
+  if (lat === 'dr') return { ...zeroG, left: 590, right: 790, width: 200 }
+  if (this.getAttribute && this.getAttribute('data-testid') === 'conversation-panel-messages') return { ...zeroG, left: 0, right: 800, width: 800 }
+  return zeroG
+}
+const capG = extractor(wg.document)
+ok(capG.panou === true && J_(capG.numere) === '[]' && capG.panou_grup.includes(TG) && capG.panou_grup.includes(MARCAJ)
+  && !capG.panou_grup.some((s) => /710 000 009|Ion Pop/.test(s)) && !capG.panou_grup.includes('x'),
+  '„Info grup”: titlul EXACT (spațiile păstrate, marcajele de direcție scoase) și marcajul, fără lista membrilor și fără iconițe' + ` (${J_(capG.panou_grup)})`)
+const PYG = `
+import sys, json, datetime
+sys.path.insert(0, sys.argv[1])
+import wa_colector as C
+c = json.load(sys.stdin)
+acum = datetime.datetime(2026, 12, 6, 14, 0, tzinfo=datetime.timezone.utc)
+p = C.planifica([c], None, sys.argv[2], acum, None, grup=True)
+fara = C.planifica([dict(c, panou_grup=[sys.argv[2]])], None, sys.argv[2], acum, None, grup=True)
+print(json.dumps({"lot": p["lot"], "curat": p["curat"], "nepotrivit": fara["numar"]["antet_nepotrivit"]}, ensure_ascii=False))
+`
+let pyg = null
+try {
+  pyg = JSON.parse(execFileSync('bash', ['-c', 'exec "$1" -X utf8 -c "$2" "$3" "$4"', '_', process.env.WA_PROBA_PYTHON || 'python3', PYG, join(ROOT, 'scripts/wa'), TG],
+    { input: JSON.stringify(capG), encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }))
+} catch (e) { if (e && (e.code || e.status === 127)) infra('procesul Python nu a pornit'); pyg = null }
+const lotG = Object.fromEntries((pyg?.lot || []).map((m) => [m.cheie_sursa, m]))
+ok(pyg && pyg.curat === true && lotG[id(31)]?.autor_nume === 'Ion Pop' && lotG[id(31)]?.directie === 'primit' && lotG[id(32)]?.autor_numar === '40712345678'
+  && lotG[id(32)]?.autor_nume === undefined && lotG[id(33)]?.directie === 'trimis' && lotG[id(33)]?.autor_nume === undefined,
+  'cap-coadă (Python, grup): autorii pe mesajele primite (nume / număr), mesajul propriu fără autor, nimic „străin”' + ` (${J_(pyg?.lot?.map((m) => [m.directie, m.autor_nume, m.autor_numar]))})`)
+ok(pyg && pyg.nepotrivit === 1, 'aceeași captură fără marcajul de grup în panou = instantaneu nepotrivit (nimic legat)')
+const pgG = ({ panou = PG(), randuri = r0a(41) + r0a(42) } = {}) => {
+  const w = new JSDOM(`<!doctype html><div id="main"><header><span data-testid="conversation-info-header-chat-title">${TG}</span></header><div data-testid="conversation-panel-messages">${randuri}</div></div>${panou}`, { runScripts: 'outside-only' }).window
+  const derulate = []
+  w.Element.prototype.scrollIntoView = function () { derulate.push(this) }
+  return { aduce: w.eval('(' + aduceSrc + ')'), ext: w.eval('(' + extSrc + ')'), derulate, w }
+}
+const argG = (k) => ({ id: id(k), titlu: TG, cifre: null, grup: true })
+let g = pgG()
+ok(g.aduce(argG(42)) === true && g.derulate.length === 1, '_JS_ADUCE pe grup: titlul + „Info grup” (titlu + marcaj) confirmate: rândul adus în ecran')
+g = pgG({ panou: PG(TG, 'Grup') })
+ok(g.aduce(argG(42)) === false && g.derulate.length === 0, '_JS_ADUCE pe grup: panoul fără marcajul „N membri” = nimic derulat')
+g = pgG({ panou: PG('Grup  de proba - Lot2') })
+ok(g.aduce(argG(42)) === false && g.derulate.length === 0, '_JS_ADUCE pe grup: panoul altui grup = nimic derulat')
+g = pgG({ panou: PG(TG.replace('  ', ' ')) })
+ok(g.aduce(argG(42)) === false, '_JS_ADUCE pe grup: titlul cu spațiile strânse NU e același titlu')
+g = pgG({ panou: '' })
+ok(g.aduce(argG(42)) === false, '_JS_ADUCE pe grup: „Info grup” închis = nimic derulat')
+g = pgG({ panou: NRP })
+const gPers = pgG()
+ok(g.aduce(argG(42)) === false && gPers.aduce({ id: id(42), titlu: TG, cifre: '40710000001' }) === false && gPers.derulate.length === 0,
+  '_JS_ADUCE: panoul unei persoane nu confirmă un grup, iar ramura persoanei (fără „grup”) nu acceptă panoul de grup')
+g = pgG({ panou: PG(), randuri: rRestr(43) + r0a(44) })
+const rg1 = g.ext(argG(43))
+ok(rg1 && rg1.apasat === true, '_JS_EXTINDE pe grup: butonul mesajului apăsat cu identitatea grupului verificată' + ` (${J_(rg1)})`)
+g = pgG({ panou: PG(TG, 'Detalii'), randuri: rRestr(43) + r0a(44) })
+ok(J_(g.ext(argG(43))) === J_({ apasat: false, motiv: 'GRUP' }), '_JS_EXTINDE pe grup: fără marcajul de grup = nimic apăsat (GRUP)')
+
 } catch (e) {
   // DOAR accesul la date lipsă (TypeError: rând / mesaj / rezultat așteptat inexistent) e verificare picată; orice altă excepție = INFRA
   if (!(e instanceof TypeError)) infra('excepție neașteptată în probă: ' + ((e && e.name) || 'Error'))

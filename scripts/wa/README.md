@@ -14,7 +14,11 @@ aici e doar ce pot chema ele ca să scrie / citească starea în BD, plus colect
   semnalele direcției; scheletele virtualizate). Forma DOM-ului pe care se bazează: `docs/wa/CONTINUITATE_WHATSAPP.md` §3.1.
 - `wa_lista_propunere.py` — propunerea listei de urmărire (runda 3): conversațiile INDIVIDUALE deschise pe contul asistentului → CSV de previzualizare
   (doar citire, fără BD; inserarea în `wa_contacte` / `wa_fire` o face coordonatorul). Vezi secțiunea de mai jos.
-- `test_wa_jurnal.py`, `test_wa_colector.py`, `test_wa_lista_propunere.py` — fără BD, fără WhatsApp: `python -m unittest discover -s scripts/wa -p "test_*.py"`.
+- `wa_intervale.json` — intervalele colectorului (20270216a; O SINGURĂ definiție): task-ul la `grupuri_min` (10), persoanele la `persoane_min` (25), toleranța.
+- `wa_urmarire_erp.py` — urmărirea coordonatoarei citită din ERP, fără browser (20270216a; înlocuiește `poll_fire_v2.sh`, același contract de ieșire);
+  `wa_urmarire_fire.exemplu.json` = forma configurării (fișierul real stă în afara repo-ului). Secțiunea „Grupurile și urmărirea din ERP” de mai jos.
+- `test_wa_jurnal.py`, `test_wa_colector.py`, `test_wa_lista_propunere.py`, `test_wa_grupuri.py`, `test_wa_urmarire_erp.py` — fără BD, fără WhatsApp:
+  `python -m unittest discover -s scripts/wa -p "test_*.py"`.
 - `test_wa_extrage_rand.mjs` — extractorul pe un DOM SINTETIC după forma reală (jsdom) + clasificarea Python cap-coadă: `REDARI_JSDOM_DIR=<jsdom> node scripts/wa/test_wa_extrage_rand.mjs`.
 - `mutanti_wa_colector.py` — mutanții legării (antet, număr, cheie, direcție, schelete, ore deduse, citire, extindere), ai extractorului, ai apăsării și ai
   propunerii listei, pe o copie temporară:
@@ -164,7 +168,9 @@ Instalarea (după merge și „da”-ul owner-ului; o face owner-ul / coordonato
    `C:\Users\Public\paw-data\wa_lacat` existent. DSN-ul e fixat în lansator (pooler-ul Supabase, portul 5432, rolul `wa_colector.<ref>`, `sslmode=require`).
 5. Proba: `"C:\Program Files\Python313\python.exe" -I -B C:\ProgramData\Gazpet\wa-colector\lansator.py --proba` → `OK: in job, perimetru strict, cod …`
    (verifică tot și NU pornește colectorul).
-6. Task-ul: `bash scripts/server/task_nou.sh "WA colector (Gazpet)" C:/ProgramData/Gazpet/wa-colector/lansator.py 30`.
+6. Task-ul: `bash scripts/server/task_nou.sh "WA colector (Gazpet)" C:/ProgramData/Gazpet/wa-colector/lansator.py 10` (= `grupuri_min` din
+   `scripts/wa/wa_intervale.json`; de la 20270216a — înainte era 30). Limita unei treceri rămâne 25 de minute: o pornire care găsește trecerea anterioară
+   încă în lucru iese (lacătul `lansator.lock`), deci o trecere lungă doar amână grupurile, nu le dublează.
 Oprire de urgență: fișierul `OPRIT` în `C:\ProgramData\Gazpet\wa-colector\`. Ștergerea task-ului o face owner-ul.
 
 Riscuri reziduale (de știut înainte de „da”):
@@ -176,6 +182,26 @@ Riscuri reziduale (de știut înainte de „da”):
 - procesele fără linie de comandă vizibilă (alt context) nu sunt văzute de enumerare;
 - perimetrul prinde DERIVA (cod editat, fișiere în plus, alt commit, drepturi lărgite), nu autentifică proveniența față de cine poate deja scrie în dosar;
 - o trecere pornită la 21:59 poate rula până la ~22:24 (doar citire); deschiderea conversațiilor marchează mesajele ca citite în WhatsApp.
+
+## Grupurile și urmărirea din ERP (20270216a, NEAPLICATĂ; decizia owner-ului 10.12.2026)
+Specificația: `docs/wa/CONTINUITATE_WHATSAPP.md` §3.4 (grupurile, intervalele, identitatea) și §3.5 (urmărirea).
+- Colectorul cere `wa.srv_lista_colectare()` (persoane + grupuri); fără migrarea 20270216a funcția lipsește = cod 3 (BD), nimic citit — deci codul se
+  îmbină DUPĂ aplicarea migrării. Grupurile: la fiecare trecere, primele; persoanele: doar dacă au trecut 25 de minute de la ultima lor colectare.
+- Un grup se deschide prin căutarea titlului EXACT (fără rezervă prin navigare), cu identitatea din stocarea WhatsApp Web (titlul unic + id-ul grupului)
+  și din „Info grup” ținut deschis; mesajele primite poartă autorul (`autor_nume` / `autor_numar`).
+- Urmărirea: `python -I -X utf8 scripts/wa/wa_urmarire_erp.py --config <fire.json> [--stare <dosar>] [--tick 180]` — fără browser, fără lacătul tab-ului
+  (nu atinge WhatsApp), cu `WA_URMARIRE_DSN=postgresql://wa_cititor.<ref>@<pooler>:5432/postgres?sslmode=require` (fără parolă; pgpass).
+
+Instalarea (DUPĂ aplicarea migrării de către coordonator, cu „da”-ul owner-ului; nimic din ce urmează nu îl face o sesiune de cod):
+1. Parola rolului NOU `wa_cititor` (`ALTER ROLE wa_cititor PASSWORD '…'`, în afara repo-ului) și rândul lui în `pgpass`-ul contului serverului.
+2. Grupurile în ERP (owner, prin RLS sau coordonatorul cu „da”): pe fiecare grup un rând `wa_contacte` (`tip = 'grup'`, `grup_jid` = id-ul „<cifre>@g.us”
+   din stocarea WhatsApp Web, `eticheta_wa` = titlul EXACT) + un fir `wa_fire` pe contul `asistent`. Id-ul grupului: aceeași citire readonly a stocării ca
+   `wa_lista_propunere.py` (o variantă a ei care listează și grupurile = pasul următor, dacă e nevoie).
+3. Configurarea urmăririi (în afara repo-ului, ex. lângă `fire_urmarite.txt`): cheile din `fire_urmarite.txt` → `contact_id` din ERP; `autori_ignorati` =
+   numele afișate ale owner-ului în grupuri (mesajele lui sunt „primite” pe contul asistentului).
+4. Task-ul colectorului la 10 minute (pasul 6 de mai sus) și oprirea vechiului `poll_fire_v2.sh` (sesiunea coordonatoarei pornește `wa_urmarire_erp.py` în
+   locul lui, cu același contract). Arhiva grupurilor de la 21:55 (`arhiva_grupuri.sh`) NU mai e pornită de urmărire: rămâne pasul coordonatoarei.
+5. Prima trecere pe un grup = cu omul de față (forma „Info grup” e nesondată: un refuz `IDENTITATE` / `ABORT_GRUP_IDENTITATE` înseamnă sondă + ajustare).
 
 ## Securitate
 - Ce se citește din WhatsApp e **conținut extern**: se stochează ca date; nimic de aici nu îl interpretează, nu îl execută, nu îl trimite mai departe.

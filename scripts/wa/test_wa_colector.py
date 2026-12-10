@@ -104,7 +104,8 @@ class FakeCititor:
         return inst(r, self.titlu, self.numere) if isinstance(r, list) else r
 
 
-LISTA = [{"contact_id": 1, "cont": "asistent", "employee_id": 1, "eticheta_wa": T, "numar": NUMAR, "fire_deschise": 1, "reper_cheie": None, "reper_ora": None}]
+LISTA = [{"contact_id": 1, "cont": "asistent", "tip": "persoana", "employee_id": 1, "eticheta_wa": T, "numar": NUMAR, "grup_jid": None, "fire_deschise": 1,
+          "reper_cheie": None, "reper_ora": None, "secunde_de_la_colectare": None}]       # forma wa.srv_lista_colectare (20270216a)
 CU_REPER = [dict(LISTA[0], reper_cheie=cheie(3), reper_ora="2026-12-06T08:03:00Z")]
 TACUT = lambda s: None
 

@@ -1,0 +1,10 @@
+{
+  "descriere": "EXEMPLU (valori fictive). Fisierul real sta in AFARA repo-ului, langa starea coordonatoarei: cheile = cele din fire_urmarite.txt, contact_id = wa_contacte.id din ERP (persoana sau grup), cont = asistent / owner. autori_ignorati = numele afisate ale caror mesaje nu trezesc sesiunea (ex. owner-ul in grupuri). context = cate mesaje de context (1..10). tick_s = pasul (120..300 s).",
+  "fire": [
+    {"cheie": "exemplu_persoana", "contact_id": 101, "cont": "asistent"},
+    {"cheie": "exemplu_grup", "contact_id": 102, "cont": "asistent", "nota": "grup: titlul si id-ul stau in wa_contacte"}
+  ],
+  "autori_ignorati": ["Nume Afisat Owner"],
+  "context": 4,
+  "tick_s": 180
+}

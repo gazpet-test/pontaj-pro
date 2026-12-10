@@ -9,19 +9,19 @@ MUTANTI = [
     # identitatea: titlul + numarul verificate la FIECARE instantaneu (planifica) si la citire (cititorul)
     ("antet: instantaneu fara titlu acceptat", "or not isinstance(s, dict) or s.get(\"titlu\") is None: return False\n    if fara_marcaje(s[\"titlu\"]) != fara_marcaje(titlu)",
      "or not isinstance(s, dict): return False\n    if s.get(\"titlu\") is not None and fara_marcaje(s[\"titlu\"]) != fara_marcaje(titlu)"),
-    ("antet: titlu schimbat intre instantanee acceptat", "if fara_marcaje(s[\"titlu\"]) != fara_marcaje(titlu) or not fara_marcaje(titlu): return False",
-     "if not fara_marcaje(titlu): return False"),
-    ("antet: verificarea pe instantaneu scoasa", "if not instantaneu_confirmat(s, tc, numar):", "if False:"),
+    ("antet: titlu schimbat intre instantanee acceptat", "if fara_marcaje(s[\"titlu\"]) != fara_marcaje(titlu) or not fara_marcaje(titlu): return False\n    # numarul DOAR din panou",
+     "if not fara_marcaje(titlu): return False\n    # numarul DOAR din panou"),
+    ("antet: verificarea pe instantaneu scoasa", "if not instantaneu_confirmat(s, tc, numar, grup):", "if False:"),
     ("identitate (jak r1 P1): numele singur = identitate (numarul din panou ignorat)",
      "return s.get(\"panou\") is True and numar_din_detalii(s.get(\"numere\"), numar)", "return True"),
     ("identitate (jak r2 P1): titlul numeric = dovada numarului", "return s.get(\"panou\") is True and numar_din_detalii(s.get(\"numere\"), numar)",
      "return antet_confirma(s[\"titlu\"], numar, None) or (s.get(\"panou\") is True and numar_din_detalii(s.get(\"numere\"), numar))"),
     ("identitate: panou inchis acceptat", "return s.get(\"panou\") is True and numar_din_detalii(", "return numar_din_detalii("),
-    ("identitate: cititorul nu mai verifica numarul pe instantaneu", "if c.get(\"titlu\") != self._titlu or not instantaneu_confirmat(c, self._titlu, self._numar): raise",
+    ("identitate: cititorul nu mai verifica numarul pe instantaneu", "if c.get(\"titlu\") != self._titlu or not instantaneu_confirmat(c, self._titlu, self._numar, self._grup): raise",
      "if c.get(\"titlu\") != self._titlu: raise"),
     ("identitate: numarul la deschidere presupus verificat", "self.numar_verificat = instantaneu_confirmat(c, titlu, self._numar)", "self.numar_verificat = True"),
-    ("identitate: numarul neverificat acceptat", "if getattr(cititor, \"numar_verificat\", False) is not True or not isinstance(titlu, str)",
-     "if not isinstance(titlu, str)"),
+    ("identitate: numarul neverificat acceptat", "if not grup and (getattr(cititor, \"numar_verificat\", False) is not True or not isinstance(titlu, str)",
+     "if not grup and (not isinstance(titlu, str)"),
     ("identitate: Detalii contact = orice numar care contine numarul cerut", "return can == {b}", "return b in can"),
     ("identitate (jak r1 P2): instantaneu gol cu alt antet ignorat", "if nr[\"straina\"] or nr[\"antet_nepotrivit\"]:", "if nr[\"straina\"]:"),
     ("panou (jak r2 P2): butonul de inchidere cautat global", "    SEL_INCHIDE = ('[data-testid=\"drawer-right\"]:has([data-testid=\"chat-info-drawer\"]) [aria-label=\"Închide\"], '\n",
@@ -31,7 +31,7 @@ MUTANTI = [
      "        try: pass\n"),
     ("panou: inchidere cu mai multe butoane vizibile", "if len(inchise) != 1: raise RuntimeError(f\"ABORT_DETALII_NEINCHISE", "if not inchise: raise RuntimeError(f\"ABORT_DETALII_NEINCHISE"),
     ("panou: colectarea nu inchide panoul", "        if callable(termina):\n", "        if False:\n"),
-    ("identitate: alt expeditor acceptat", "if et and et not in ETICHETE_EU and et != titlu + \":\": return \"straina\"", "if False: return \"straina\""),
+    ("identitate: alt expeditor acceptat", "if not grup and et and et not in ETICHETE_EU and et != titlu + \":\": return \"straina\"", "if False: return \"straina\""),
     ("identitate: titlu neconfirmat acceptat", "if titlu is None: return \"straina\", None, semne, cheie", "if titlu is None: titlu = \"\""),
     # cheia
     ("cheie: forma veche / orice text acceptat", "RE_ID_MESAJ = re.compile(r\"^[0-9A-F]{16,64}$\")", "RE_ID_MESAJ = re.compile(r\"^[0-9A-Za-z_@.:-]{6,200}$\")"),
@@ -397,6 +397,70 @@ MUTANTI_LISTA_JS = [
 ]
 
 
+# 20270216a: grupurile in colector (wa_colector.py), prinsi de test_wa_grupuri.py
+MUTANTI_GRUP = [
+    ("grup: identitatea din stocare ignorata", "ok, motiv = grup_unic_in_stocare(page.evaluate(_JS_STOCARE_GRUP), eticheta, jid)",
+     "ok, motiv = True, None; page.evaluate(_JS_STOCARE_GRUP)"),
+    ("grup: stocarea cu doua conversatii cu acelasi titlu acceptata", "if len(cand) != 1: return False,", "if not cand: return False,"),
+    ("grup: alt id in stocare acceptat", "if cand[0][\"tip\"] != \"grup\" or cand[0][\"id\"] != jid:", "if cand[0][\"tip\"] != \"grup\":"),
+    ("grup: Info grup fara marcaj acceptat", "return t in curate and any(RE_GRUP_PANOU.match(_norm_zi(x)) for x in curate)", "return t in curate"),
+    ("grup: Info grup fara titlu acceptat", "return t in curate and any(", "return any("),
+    ("grup: instantaneul fara Info grup acceptat", "return s.get(\"panou\") is True and grup_din_panou(s.get(\"panou_grup\"), titlu)", "return s.get(\"panou\") is True"),
+    ("grup: alt expeditor tratat ca strain", "if not grup and et and et not in ETICHETE_EU", "if et and et not in ETICHETE_EU"),
+    ("grup: expeditorul din pre ca semnal de directie", "if exp is not None and not grup:", "if exp is not None:"),
+    ("grup: autorul doar din pre (eticheta ignorata)", "if src is None and isinstance(info, dict):", "if False:"),
+    ("grup: numarul afisat salvat ca nume", "if RE_NUMAR_AFISAT.match(a) and J.norm_numar(a): return None, J.norm_numar(a)", "pass"),
+    ("grup: autorul lung taiat in loc de necunoscut", "if len(a) > LIMITA_AUTOR: return None, None", "a = a[:LIMITA_AUTOR]"),
+    ("grup: caracterele de control pastrate in autor", "if unicodedata.category(ch) not in (\"Cc\", \"Cf\")", "if True"),
+    ("grup: autorul in afara amprentei", "+ ([autor[0], autor[1]] if grup else [])", ""),
+    ("grup: autorul pe mesajele trimise", "autor = autor_din_rand(info) if grup and directie == \"primit\" else (None, None)", "autor = autor_din_rand(info) if grup else (None, None)"),
+    ("grup: grupurile filtrate de interval", "if r.get(\"tip\") == \"grup\": grupuri.append(r); continue", "pass"),
+    ("grup: persoanele mereu colectate", "if isinstance(s, int) and not isinstance(s, bool) and 0 <= s < prag: sarite.append(r)", "if False: sarite.append(r)"),
+    ("grup: toleranta ignorata", "prag = intervale[\"persoane_min\"] * 60 - intervale[\"toleranta_s\"]", "prag = intervale[\"persoane_min\"] * 60"),
+    ("grup: chei in plus in intervale acceptate", "set(d) - {\"descriere\"} != set(LIMITE_INTERVALE)", "not set(LIMITE_INTERVALE) <= set(d)"),
+    ("grup: lista veche in trecere", "try: lista = J.lista_colectare(baza)", "try: lista = J.lista_alba(baza)"),
+    ("grup: grupul neverificat citit", "if grup and (getattr(cititor, \"grup_verificat\", False) is not True or", "if grup and ("),
+    ("grup: cautarea pe grup cu rezerva prin navigare", "raise RuntimeError(f\"ABORT_CAUTARE_GRUP ({motiv}; un grup nu se deschide prin navigare)\")",
+     "self.page.goto(self.URL_APLICATIE)"),
+]
+# 20270216a: „Info grup” in extractor (wa_extrage_rand.js) si ramura de grup din _JS_ADUCE / _JS_EXTINDE, prinsi de sectiunea 8 din test_wa_extrage_rand.mjs
+MUTANTI_GRUP_EXTRACTOR = [
+    ("grup js: membrii grupului in textele panoului", "if (e.children.length || e.closest('[role=\"listitem\"], [role=\"list\"], [data-testid=\"chat-subtitle\"], svg')) continue",
+     "if (e.children.length) continue"),
+    ("grup js: panoul de grup necapturat", "|| d.querySelector('[data-testid=\"group-info-drawer\"]')", ""),
+    ("grup js: titlul panoului cu spatiile stranse", "if (s) panouGrup.push(s.length > 120 ? '<lung>' : s)", "if (s) panouGrup.push(s.replace(/\\s+/g, ' '))"),
+]
+MUTANTI_GRUP_JS = [
+    ("grup js: aducerea fara marcajul de grup", "if (!tc || !tx.includes(tc) || !tx.some((s) => /^(grup|group)\\s*" + chr(0xB7) + "\\s*[0-9]{1,4}\\s+(membri|membru|members|member|participanti|participants)$/u.test(norm(s)))) return false",
+     "if (!tc || !tx.includes(tc)) return false"),
+    ("grup js: aducerea fara titlul din panou", "if (!tc || !tx.includes(tc) || !tx.some((s) => /^(grup|group)\\s*" + chr(0xB7) + "\\s*[0-9]{1,4}\\s+(membri|membru|members|member|participanti|participants)$/u.test(norm(s)))) return false",
+     "if (!tc || !tx.some((s) => /^(grup|group)\\s*" + chr(0xB7) + "\\s*[0-9]{1,4}\\s+(membri|membru|members|member|participanti|participants)$/u.test(norm(s)))) return false"),
+    ("grup js: extinderea fara marcajul de grup", "!tx.some((s) => /^(grup|group)\\s*" + chr(0xB7) + "\\s*[0-9]{1,4}\\s+(membri|membru|members|member|participanti|participants)$/u.test(norm(s)))) return { apasat: false, motiv: 'GRUP' }",
+     "false) return { apasat: false, motiv: 'GRUP' }"),
+    ("grup js: aducerea pe grup accepta panoul persoanei", "const pEl = document.querySelector(a.grup ? '[data-testid=\"chat-info-drawer\"], [data-testid=\"group-info-drawer\"]' : '[data-testid=\"chat-info-drawer\"]')\n  if (!pEl) return false\n  if (a.grup) {",
+     "const pEl = document.querySelector(a.grup ? '[data-testid=\"chat-info-drawer\"], [data-testid=\"group-info-drawer\"]' : '[data-testid=\"chat-info-drawer\"]')\n  if (!pEl) return false\n  if (a.grup && false) {"),
+]
+# 20270216a: urmarirea din ERP (wa_urmarire_erp.py), prinsi de test_wa_urmarire_erp.py
+MUTANTI_URMARIRE = [
+    ("urmarire: fara deduplicare", "        if sid in st[\"vazute\"]: continue\n", ""),
+    ("urmarire: linia de baza raporteaza", "        if baza_noua: continue\n", ""),
+    ("urmarire: autorii ignorati raportati", "        if (m.get(\"autor_nume\") or \"\").strip().casefold() in cfg[\"autori_ignorati\"]: continue\n", ""),
+    ("urmarire: fara fereastra suprapusa", "        din = ultima - SUPRAPUNERE", "        din = ultima"),
+    ("urmarire: runda mutata si cand paginile nu s-au terminat", "    if complet: st[\"ultima_runda\"] = J.iso(ora_bd)", "    st[\"ultima_runda\"] = J.iso(ora_bd)"),
+    ("urmarire: paginarea fara keyset", "mesaje.append(m); dupa = m[\"id\"]", "mesaje.append(m)"),
+    ("urmarire: dimineata fara oprire", "return hm >= OPRIRE or hm < PORNIRE", "return hm >= OPRIRE"),
+    ("urmarire: erorile repetate ignorate", "if erori >= ERORI_MAX:", "if erori >= ERORI_MAX + 1000:"),
+    ("urmarire: o runda reusita nu reseteaza erorile", "erori = erori + 1 if rez == \"EROARE\" else 0", "erori = erori + 1 if rez == \"EROARE\" else erori"),
+    ("urmarire: raspunsul invalid acceptat", "if not (isinstance(r, dict) and r.get(\"ok\") is True and isinstance(r.get(\"mesaje\"), list) and isinstance(r.get(\"mai_multe\"), bool)):",
+     "if not isinstance(r, dict):"),
+    ("urmarire: reperul stricat luat de la zero", "    except (OSError, ValueError) as e: raise EroareConfigurare(f\"reperul", "    except (OSError, ValueError) as e: return None\n    if False: raise EroareConfigurare(f\"reperul"),
+    ("urmarire: contactul nemapat ignorat", "or f\"contact_{m.get('contact_id')}\"", "or None"),
+    ("urmarire: fara re-armare", "if monoton() - start + tick >= RE_ARMARE_S:", "if False:"),
+    ("urmarire: mesajul trimis in context ca primit", "if m.get(\"directie\") == \"trimis\": autor = \"Tu\"", "if False: autor = \"Tu\""),
+    ("urmarire: textul netaiat", "[:limita]", ""),
+]
+
+
 # Rezultatul unei rulari: "trece" | "picat" (cel putin o ASERTIUNE picata = mutant prins) | "eroare" (doar erori de infrastructura / import / exceptii:
 # NU conteaza ca prins — jak r1: un cod nenul nu dovedeste ca testul relevant a prins abaterea)
 def ruleaza(dosar, modul="test_wa_colector"):
@@ -454,10 +518,15 @@ def main():
         shutil.copytree(AICI, lucru, ignore=shutil.ignore_patterns("__pycache__"))
         if ruleaza(lucru) != "trece": print("MARTOR PICAT: suita Python nu trece pe sursa nemutata"); return 1
         if ruleaza(lucru, "test_wa_lista_propunere") != "trece": print("MARTOR PICAT: suita listei nu trece pe sursa nemutata"); return 1
-        print("martor: suitele Python (colector, lista) trec pe sursa nemutata")
+        for m in ("test_wa_grupuri", "test_wa_urmarire_erp"):
+            if ruleaza(lucru, m) != "trece": print(f"MARTOR PICAT: suita {m} nu trece pe sursa nemutata"); return 1
+        print("martor: suitele Python (colector, lista, grupuri, urmarire) trec pe sursa nemutata")
         rau = mutanti(os.path.join(AICI, "wa_colector.py"), os.path.join(lucru, "wa_colector.py"), MUTANTI, lambda: ruleaza(lucru), "colector")
         rau += mutanti(os.path.join(AICI, "wa_lista_propunere.py"), os.path.join(lucru, "wa_lista_propunere.py"), MUTANTI_LISTA,
                        lambda: ruleaza(lucru, "test_wa_lista_propunere"), "lista")
+        rau += mutanti(os.path.join(AICI, "wa_colector.py"), os.path.join(lucru, "wa_colector.py"), MUTANTI_GRUP, lambda: ruleaza(lucru, "test_wa_grupuri"), "grupuri")
+        rau += mutanti(os.path.join(AICI, "wa_urmarire_erp.py"), os.path.join(lucru, "wa_urmarire_erp.py"), MUTANTI_URMARIRE,
+                       lambda: ruleaza(lucru, "test_wa_urmarire_erp"), "urmarire")
         if jsdom:
             if ruleaza_js(lucru, jsdom) != "trece": print("MARTOR PICAT: proba jsdom nu trece pe sursa nemutata"); return 1
             print("martor: proba jsdom trece pe sursa nemutata")
@@ -466,6 +535,8 @@ def main():
             rau += mutanti(os.path.join(AICI, "wa_colector.py"), os.path.join(lucru, "wa_colector.py"), MUTANTI_ADUCE, lambda: ruleaza_js(lucru, jsdom), "aducere + extindere")
             rau += mutanti(os.path.join(AICI, "wa_colector.py"), os.path.join(lucru, "wa_colector.py"), MUTANTI_CAUTARE_JS, lambda: ruleaza_js(lucru, jsdom), "cautare js")
             rau += mutanti(os.path.join(AICI, "wa_lista_propunere.py"), os.path.join(lucru, "wa_lista_propunere.py"), MUTANTI_LISTA_JS, lambda: ruleaza_js(lucru, jsdom), "bara js")
+            rau += mutanti(os.path.join(AICI, "wa_extrage_rand.js"), os.path.join(lucru, "wa_extrage_rand.js"), MUTANTI_GRUP_EXTRACTOR, lambda: ruleaza_js(lucru, jsdom), "grup extractor")
+            rau += mutanti(os.path.join(AICI, "wa_colector.py"), os.path.join(lucru, "wa_colector.py"), MUTANTI_GRUP_JS, lambda: ruleaza_js(lucru, jsdom), "grup aducere + extindere")
         else:
             print(f"extractor + aducere + cautare + bara: {len(MUTANTI_JS) + len(MUTANTI_ADUCE) + len(MUTANTI_CAUTARE_JS) + len(MUTANTI_LISTA_JS)} mutanti SARITI (fara --jsdom); rezultatul NU acopera JS-ul")
             rau += 1

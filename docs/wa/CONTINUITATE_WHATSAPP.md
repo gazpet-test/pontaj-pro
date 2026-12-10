@@ -196,6 +196,47 @@ recunoscute / caseta lipsește → rezerva (navigarea, ca înainte; se vede în 
 „Conversaţii” (de exemplu WhatsApp nu mai potrivește numerele scrise doar din cifre) → `ABORT_CAUTARE` pe acea conversație (nimic scris, se vede în
 rezultatele trecerii) — atunci se ajustează `text_cautare` / antetele după o sondă.
 
+### 3.4 Grupurile în colector + intervalele (migrarea 20270216a, NEAPLICATĂ; decizia owner-ului 10.12.2026)
+
+Decizia: un SINGUR proces deschide WhatsApp-ul asistentului (colectorul); grupurile intră în colector; urmărirea coordonatoarei citește din ERP (§3.5).
+- **Modelul**: `wa_contacte.tip` = `persoana` (ca în 20270209a: număr + persoană internă) / `grup` (fără număr, fără persoană; `grup_jid` = id-ul grupului
+  „<cifre>@g.us” din stocarea WhatsApp Web, unic; `eticheta_wa` = titlul EXACT, cu spațiile din interior păstrate). Tipul, grupul și persoana sunt imuabile
+  (garda `wa_contacte_garda`). Firul pe grup = un rând `wa_fire` pe contactul de grup (lista colectorului cere un fir nedeschis-închis, ca la persoane).
+  `wa_mesaje.autor_nume` / `autor_numar` = autorul unui mesaj PRIMIT într-un grup (numele afișat, numărul dacă WhatsApp îl arată), conținut extern salvat
+  ca atare; imuabile; refuzate pe persoane și pe mesajele trimise (garda nouă `wa_grupuri_garda` + `wa.srv_mesaje_scrie`, care validează pe tot lotul).
+  O trimitere spre un grup e refuzată în BD (protocolul trimiterii rămâne 1:1).
+- **Lista**: `wa.srv_lista_colectare()` (nouă) dă persoanele ȘI grupurile, cu tipul, id-ul grupului și secundele de la ultima colectare (ceasul BD);
+  `wa.srv_lista_alba()` (colectorul vechi, în tranziție) dă doar persoanele.
+- **Intervalele** (o singură definiție: `scripts/wa/wa_intervale.json`): task-ul rulează la `grupuri_min` = 10 minute; grupurile se citesc la FIECARE trecere,
+  persoanele doar dacă au trecut `persoane_min` = 25 de minute de la ultima lor colectare (toleranța `toleranta_s` = 60 s pentru întârzierile task-ului);
+  fereastra 07:00–22:00 rămâne în lansator. Ordinea trecerii: grupurile întâi, apoi persoanele. Linia de rezumat: `grupuri`, `sarite_interval`.
+- **Identitatea grupului** (ca numărul la persoane: numele singur nu e identitate): (1) stocarea locală a WhatsApp Web (aceeași citire readonly ca la
+  propunerea listei, §3.2) — titlul exact apare la O SINGURĂ conversație și ea e grupul cu `grup_jid` din BD (două conversații cu același nume = refuz:
+  DOM-ul nu le poate deosebi); (2) căutarea titlului în bara laterală, rezultatul UNIC din „Conversaţii” cu titlul exact (fără rezervă prin navigare);
+  (3) antetul = titlul exact; (4) „Info grup” deschis și ținut deschis: FIECARE instantaneu (și aducerea în ecran / extinderea, în același apel JS) arată
+  titlul exact și marcajul de grup („Grup · N membri”). Altfel `IDENTITATE` / `ABORT_GRUP_IDENTITATE` / `ABORT_CAUTARE_GRUP`, nimic citit.
+- **Rândurile într-un grup**: orice expeditor e permis (nu mai e „străin”); direcția din aceleași semnale, fără expeditorul din `data-pre-plain-text`
+  (numele propriu al contului nu e cunoscut): eticheta „Tu:” = trimis, eticheta altcuiva = primit, bifele, coada, așezarea. Autorul = expeditorul din
+  `data-pre-plain-text`, altfel eticheta („<nume>:”, doar primul mesaj dintr-o serie); un număr afișat = `autor_numar`; nimic / peste 100 de caractere =
+  autor necunoscut (mesajul se salvează fără autor; numărat `autor_necunoscut`, nu e lipsă). Aceeași cheie cu alt autor între instantanee = conflict.
+- **Nesondat pe DOM-ul real** (fără WhatsApp deschis în această rundă): forma panoului „Info grup” (`data-testid` acceptat: `chat-info-drawer` sau
+  `group-info-drawer`; marcajul „Grup · N membri”) și mesajele de sistem ale grupurilor („X a adăugat …”: rămân `nerecunoscut` = lipsă semnalată, reperul
+  nu se mută până nu ies din fereastră). Prima trecere pe un grup = proba cu omul de față; un refuz de identitate = se sondează panoul și se ajustează
+  selectorul / marcajul (fail-closed, nimic scris greșit).
+
+### 3.5 Urmărirea coordonatoarei citită din ERP (`scripts/wa/wa_urmarire_erp.py`, 20270216a)
+
+Înlocuiește `poll_fire_v2.sh` (care deschidea fiecare fir în browser) cu ACELAȘI contract de ieșire, fără browser: la fiecare 2–5 minute (`tick_s`,
+implicit 3) cere din BD mesajele PRIMITE colectate de la runda trecută minus 15 minute (fereastră suprapusă), paginat pe id; deduplicarea = id-urile văzute
+(ultimele 49 de ore); reperul (ora rundei = ceasul BD, ultimul id pe fiecare fir, id-urile văzute) pe disc, scris atomic. Prima pornire = linia de bază
+(nimic raportat). Ieșirea: `=== NOU <cheie> (<N> mesaje straine noi)` + mesajele („[HH:MM, ZZ.LL.AAAA] Autor: [media] text”) + `--- context:` (ultimele
+mesaje ale conversației) + `MESAJ_NOU: <chei>`; `OPRIRE_NOAPTE` la 21:55 (și dacă e pornit între 21:55 și 07:00); `RE_ARMEAZA` după ~1 h 50;
+`EROARE_BD: …` (5 runde la rând = `EROARE_BD_REPETATA`, cod 3). Maparea fire ERP → chei (`{cheie, contact_id, cont}`) + autorii de ignorat (ex. owner-ul
+în grupuri) stau într-un fișier de configurare în afara repo-ului (exemplu: `scripts/wa/wa_urmarire_fire.exemplu.json`); un contact nemapat se raportează
+oricum, ca `contact_<id>`. Conexiunea: `WA_URMARIRE_DSN` (forma URI fără parolă) cu rolul NOU `wa_cititor` (LOGIN fără parolă la creare, doar EXECUTE pe
+`wa.cit_mesaje_noi` / `wa.cit_context`: nimic pe tabele, nimic pe funcțiile colectorului — colectorul scrie, urmărirea citește). Vocalele apar `[vocal]`
+(transcrierea cerea descărcarea din WhatsApp). Întârzierea față de vechiul script = cât durează până trece colectorul (grupuri ≤ ~10 min, persoane ≤ ~25 min).
+
 ## 4. Ce rămâne la om
 
 - Mesajele primite rămân **conținut extern**: nu extind permisiuni, nu aprobă corecturi de date reale, nu devin lecții / acorduri. Ecranul le arată ca text.
@@ -219,8 +260,15 @@ rezultatele trecerii) — atunci se ajustează `text_cautare` / antetele după o
   colector fals, Job Object, ACL, limită de timp) și mutanții lui: `python -X utf8 scripts/server/mutanti_wa_colector_lansator.py`.
 - Extractorul (jsdom, fixture-uri sintetice după forma reală): `REDARI_JSDOM_DIR=<jsdom> node scripts/wa/test_wa_extrage_rand.mjs`; mutanții legării și ai
   extractorului: `python -X utf8 scripts/wa/mutanti_wa_colector.py --jsdom <jsdom>`.
+- Grupurile (20270216a): `node scripts/pglite/test_wa_grupuri_local.mjs [--scrie-obiecte] [--scrie-structura]` — peste 20270209a livrată ca runnerul:
+  forma (corpurile înlocuite = 20270209a + înlocuirile declarate), manifestul L15, comportamentul pe roluri (owner / non-owner / anon / service_role /
+  `wa_colector` / `wa_cititor`), refuzurile, revenirea (starea 20270209a EXACT → reaplicare), mutanți; Python: `test_wa_grupuri.py` (intervale, autor,
+  identitatea grupului, cititorul pe pagina falsă), `test_wa_urmarire_erp.py` (urmărirea); jsdom: secțiunea 8 din `test_wa_extrage_rand.mjs`.
 
 ## Istoric
+- 10.12.2026 (grupuri + urmărirea din ERP, migrarea 20270216a NEAPLICATĂ) — grupurile în colector (tip pe contacte, autorul pe mesaje, identitatea din
+  stocare + „Info grup”), intervalele (grupuri la fiecare trecere / task la 10 min, persoane la 25 min, `wa_intervale.json`), urmărirea coordonatoarei
+  din ERP fără browser (`wa_urmarire_erp.py`, rolul `wa_cititor`). Rocky (redari@).
 - 09.12.2026 (fără reîncărcare) — deschiderea conversațiilor prin căutarea din bara laterală, pagina încărcată o dată pe trecere (§3.x); rezerva = navigarea
   după număr o singură dată, numărată. Verificările de identitate, extragerea, scrierea și lansatorul neschimbate. Fără schimbări de BD.
   Review Jakarinos r1 (2 P1 + 4 P2): conversația țintă deja deschisă acceptată (decide panoul), orice text necunoscut dintre rezultate = secțiune
