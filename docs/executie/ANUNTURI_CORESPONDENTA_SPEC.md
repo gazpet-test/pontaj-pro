@@ -1,9 +1,10 @@
-# Anunțuri din corespondență pe WhatsApp — specificație v2 (10.12.2026)
+# Anunțuri din corespondență pe WhatsApp — specificație v3 (10.12.2026)
 
 Stare: **propunere, nimic livrat**. Fără migrare, fără deploy, fără modificări în Apps Script și fără activare până la
-„da”-ul owner-ului. v2 răspunde review-ului r1 (NO-GO, 5 × P1 + 1 × P2): niciun text liber din document nu mai ajunge în
-anunț, confirmarea umană e fixă în v1, OCR-ul și retenția au inventar, F0 are limite, tabelul are matrice de stări, iar
-PR-1 are contracte (§9).
+„da”-ul owner-ului. v2 a răspuns review-ului r1 (niciun text liber din document în anunț, aprobare fixă în v1, contracte
+pentru PR-1). v3 răspunde review-ului r2 (NO-GO, 6 × P1 + 2 × P2): starea trimiterii nu se mai dublează (se citește din
+coada WhatsApp existentă), reconcilierea merge pe etichetă fără reper de pagină, valorile se potrivesc pe token întreg,
+data documentului a fost scoasă din anunț, retenția ține cont de stare, cererile OCR blocate au procedură.
 
 ## 1. Scop
 
@@ -11,7 +12,7 @@ Când prin filtrul de mail al unui proiect intră în ERP un document important 
 de amplasament, convocare la recepție, adresă cu termen, notificare de penalități, cerere legată de garanție, factură),
 sistemul îl citește și **propune** un anunț scurt pentru grupul de WhatsApp al firmei. Exemplu:
 
-> 📨 Segarcea Lot 2 — a venit un ordin de începere (contract 805), de la beneficiar, din 10.12.2026. Documentul e în ERP la proiect.
+> 📨 Segarcea Lot 2 — a venit un ordin de începere (contract 805), de la beneficiar, primit pe 10.12.2026. Documentul e în ERP la proiect.
 
 Anunțul trimite oamenii la ERP. Nu înlocuiește documentul și nu îl pune pe grup.
 
@@ -62,25 +63,31 @@ nou + diff); dacă diferă, diagnosticul se reface pe versiunea publicată.
 
 Edge-ul **nu se schimbă** (propunerea „există?” din v1 e retrasă): deduplicarea rămâne cea de azi — verificare înainte de
 încărcare plus indexul unic din baza de date, care închide și cursa dintre două cereri simultane (a doua primește
-`duplicat`). Fișierul din Storage are calea derivată din (proiect, mesaj, nume), deci o reîncărcare scrie peste același
-obiect.
+`duplicat`). Calea din Storage e derivată din (proiect, **data mesajului**, mesaj, nume). La reîncercare scriptul trimite
+aceeași dată — data mesajului din Gmail, care nu se schimbă — deci aceeași cale și același obiect (`upsert`). Un obiect
+orfan ar apărea doar dacă data trimisă ar diferi între două încercări ale aceluiași mesaj; scriptul nu are altă sursă
+pentru ea. Nu se propune schimbarea căii.
 
 | Gol | Reparație | Limite |
 |---|---|---|
-| G1 | trecere de reconciliere, o dată pe zi, odată cu sincronizarea configurației: `has:attachment newer_than:14d {label:… label:…}` | etichetele în grupe de cel mult 15 pe interogare (lungimea interogării); paginare de 100, cel mult 300 de conversații pe zi în total; dacă se atinge plafonul, a doua zi se continuă de la grupa la care a rămas (indicele grupei ținut în proprietățile scriptului) |
-| G2 | la filtru creat / refăcut: o căutare cu criteriile filtrului + `newer_than:30d`, eticheta se adaugă pe conversațiile găsite | cel mult 100 de conversații pe proiect; ce depășește se scrie în jurnal ca `BACKFILL_PLAFON` și rămâne pentru o recuperare cerută de om |
-| G3 | fișierele rămase „fără ERP” se țin într-o listă de reîncercare (id-ul fișierului din Drive + datele mesajului); fiecare rulare reîncearcă cel mult 10 | cel mult 5 încercări pe fișier, apoi `ERP_ABANDONAT` în jurnal; lista are cel mult 200 de intrări |
+| G1 | trecere de reconciliere, o dată pe zi, odată cu sincronizarea configurației. **O etichetă pe rând**, în ordine circulară: `label:<eticheta> has:attachment newer_than:14d`, paginat până la capăt | cel mult 100 de conversații pe etichetă și 300 pe zi. Eticheta se procesează întreagă sau deloc: dacă nu mai încape în bugetul zilei, rămâne prima pentru a doua zi (se ține doar numele etichetei următoare, nu o poziție de pagină). O etichetă cu peste 100 de conversații în 14 zile nu se taie în tăcere: se procesează primele 100 și se scrie `RECONC_PLAFON` cu numărul găsit — semnal pentru o recuperare făcută de om |
+| G2 | la filtru creat / refăcut: o căutare cu criteriile filtrului + `newer_than:30d`, eticheta se adaugă pe conversațiile găsite | cel mult 100 de conversații pe proiect; depășirea se scrie ca `BACKFILL_PLAFON` cu numărul găsit |
+| G3 | fără listă separată. După o trimitere reușită spre ERP, fișierul din Drive primește în descriere marcajul `ERP: ok`. Reconcilierea (G1), când găsește fișierul deja în Drive **fără** marcaj și creat după data publicării F0, retrimite conținutul; edge-ul răspunde `duplicat` dacă rândul există | acoperă 14 zile; un fișier care tot pică după 14 zile apare zilnic în jurnal ca `SALVAT_FARA_ERP` până atunci, apoi rămâne pentru recuperare de om. Fișierele dinaintea publicării nu au marcaj și nu se retrimit |
 
 **Cota Gmail, spus corect:** o căutare nu e o singură operație — fiecare conversație returnată costă citirea mesajelor și
-a atașamentelor ei. Reconcilierea adaugă pe zi cel mult 300 de conversații citite (azi, fiecare rulare citește deja toate
-conversațiile cu atașamente din fereastra ei). Conversațiile deja salvate se opresc la verificarea numelui în Drive, fără
-copierea conținutului. Eroarea „too many times” oprește rularea curată, ca acum, iar reconcilierea se reia a doua zi.
+a atașamentelor ei. Reconcilierea adaugă pe zi cel mult 300 de conversații citite. Conversațiile deja salvate se opresc la
+verificarea numelui în Drive, fără copierea conținutului. Eroarea „too many times” oprește rularea curată, ca acum;
+eticheta în lucru nu e marcată ca făcută și se reia a doua zi (reluarea e sigură: Drive și ERP deduplică).
 
 **Ferestre care rămân neacoperite:** mailuri etichetate de mână la peste 14 zile de la sosire și mailuri mai vechi de 30
 de zile la crearea filtrului. Pentru ele rămâne recuperarea la cerere (ca aceea din 14.10), făcută de om.
 
 **Dubluri:** în Drive — verificarea numelui în folderul lunii (ca acum); în ERP — indexul unic. Reconcilierea nu poate
 crea al doilea rând pentru același fișier.
+
+**Teste (scriptul are funcții pure pentru ordinea etichetelor și buget):** o etichetă cu 350 de conversații (→ 100 +
+`RECONC_PLAFON`), 5 etichete × 90 (→ trei azi, două mâine, niciuna pe jumătate), eroare de cotă la mijlocul unei etichete
+(→ aceeași etichetă a doua zi).
 
 F0 nu depinde de restul și se poate livra prima. Fără F0, anunțurile funcționează doar pe ce intră deja.
 
@@ -114,20 +121,29 @@ Verificarea HR pe subiect și pe numele fișierului (§9.4) se face **înainte**
 
 Inventarul copiilor pentru un document scanat, toate sub `paw-data\anunturi_coresp\<id>\`:
 
-| Copie | Cine o scrie |
-|---|---|
-| `pdf\<nume>.pdf` — primele 3 pagini | componenta |
-| imaginile benzilor + `plan.json` | pasul `plan` |
-| `read_lighton.json`, `read_mineru.json`, `comparatie.json`, `dezacorduri.jsonl`, `text_conv.txt` | coada OCR |
+| Copie | Cine o scrie | Conține text din document? |
+|---|---|---|
+| `pdf\doc.pdf` — primele 3 pagini (nume fix, nu numele original) | componenta | da |
+| imaginile benzilor + `plan.json` | pasul `plan` | da |
+| `read_lighton.json`, `read_mineru.json`, `comparatie.json`, `dezacorduri.jsonl`, `text_conv.txt` | coada OCR | da |
+| `ocr_coada\cereri\cNNNNNN.json` și rândurile din `ocr_coada\jurnal.jsonl` | coada OCR | nu — căi, stări, numărători; calea conține doar `<id>` numeric. Rămân după regulile cozii, nu le șterge componenta |
 
-Curățarea: componenta șterge tot folderul `<id>` imediat ce a preluat rezultatul. O trecere zilnică șterge orice folder
-`<id>` mai vechi de 7 zile a cărui cerere e în stare finală (`gata`, `eroare`, `anulata`) sau care nu are cerere deloc
-(cădere între `plan` și `adauga`). Un folder cu cerere încă activă nu se atinge; dacă depășește 7 zile, se anulează întâi
-cererea (`coada anuleaza`, posibil doar în `asteapta`) și se raportează în jurnal. Jurnalul componentei conține doar
-id-uri, stări și numărători, niciodată text din document.
+Curățarea, pe stări ale cererii:
 
-Textul folosit dintr-un scan este doar cel de pe benzile **fără dezacord** între cititori. Dacă un câmp extras (dată,
-termen, sumă) cade pe o bandă cu dezacord, câmpul rămâne gol; dacă tipul se sprijină doar pe benzi cu dezacord → `neclar`.
+- **preluat rezultatul** (`gata`): componenta șterge imediat folderul `<id>`;
+- **stare finală fără rezultat** (`eroare`, `anulata`) sau **fără cerere** (cădere între `plan` și `adauga`): trecerea
+  zilnică șterge folderul; anunțul devine `neclar`, motiv `ocr_esuat`;
+- **`asteapta` de peste 24 de ore**: componenta anulează cererea (`coada anuleaza`), apoi ca mai sus;
+- **activă (`citeste_*`, `compara`) de peste 24 de ore**: coada nu permite anularea. Componenta **nu atinge folderul**,
+  trece anunțul în `neclar` cu motivul `ocr_blocat` și scrie o alertă în jurnalul ei, repetată zilnic. Deblocarea e a
+  omului, cu procedura cozii (`COADA_CITIRE.md`, „Revenire” și cazul `interrupted_needs_review`); după ce cererea ajunge
+  în stare finală, trecerea zilnică șterge folderul. Limita de 7 zile din fișa de securitate e deci o țintă pentru
+  cazurile normale; un blocaj o poate depăși, vizibil în alertă.
+
+Jurnalul componentei conține doar id-uri, stări și numărători, niciodată text din document.
+
+Textul folosit dintr-un scan este doar cel de pe benzile **fără dezacord** între cititori. Dacă un câmp extras (termen,
+sumă) cade pe o bandă cu dezacord, câmpul rămâne gol; dacă tipul se sprijină doar pe benzi cu dezacord → `neclar`.
 
 ### F3 — Clasificare și extragere
 
@@ -144,14 +160,21 @@ Câmpurile și **singura sursă admisă** pentru fiecare:
 | nr. contract | ERP: `nr_contract` al proiectului | cifre, litere, `/ . -`, cel mult 20; altfel se omite |
 | tip | listă închisă (11 valori) | reguli = model |
 | emitent | listă închisă: `beneficiar`, `diriginte`, `proiectant`, `autoritate`, `subcontractor`, `alt_emitent` | valoare din listă; niciun nume propriu în anunț |
-| data documentului | document | formă de dată; apare ca atare în text; între 60 de zile în urmă și azi |
-| termen | document | formă de dată; apare ca atare în text; între azi − 7 zile și azi + 365 |
-| sumă + monedă | document, doar la `notificare_penalitati`, `garantie`, `factura` | apare ca atare în text, pe același rând cu moneda (lei / RON / EUR); cel mult două zecimale |
+| data primirii | ERP: `data_mail` a mesajului (nu documentul) | dată validă; în anunț „primit pe” |
+| termen | document | regulile din §9.3: token întreg, pe un rând cu expresie de termen, unic; între azi − 7 zile și azi + 365 |
+| sumă + monedă | document, doar la `notificare_penalitati`, `garantie`, `factura` | regulile din §9.3: token întreg, moneda pe același rând, unică în text; mai mare ca 0 și sub 1.000.000.000; cel mult două zecimale |
 | ce se cere | **listă închisă** (corecție față de v1, unde era text liber): `transmitere_documente`, `prezenta`, `plata`, `remediere`, `raspuns`, `luare_la_cunostinta` | valoare din listă; fiecare are un text fix în șablon |
 
-**În v1 niciun șir de caractere scris de expeditor nu ajunge în anunț.** Din document trec doar date calendaristice și
-sume, validate ca formă și ca interval. O dată sau o sumă nu pot purta o instrucțiune și nu sunt date personale în sensul
-deciziei 3; riscul rămas (o sumă reală, dar a altui lucru din document) e acoperit de aprobarea owner-ului.
+**În v1 niciun șir de caractere scris de expeditor nu ajunge în anunț.** Din document trec cel mult **o dată (termenul) și
+o sumă**, fiecare într-o formă strictă. Data documentului nu se mai extrage: anunțul folosește data primirii mailului, din
+ERP. Consecințe:
+
+- o instrucțiune nu poate trece printr-o dată sau o sumă;
+- un telefon, un CNP sau o adresă nu pot trece nici ele: nu au forma unei date și nu sunt urmate de monedă pe același rând
+  în forma cerută (un CNP are 13 cifre legate, fără separatori și fără monedă). Deci scurgerea de date personale **în
+  textul anunțului** e închisă prin construcție, nu prin detectare;
+- ce rămâne pentru detectare (§9.4) este altă întrebare: dacă documentul **este despre o persoană** (HR, act personal),
+  caz în care nu se propune niciun anunț.
 
 Reguli de încredere:
 
@@ -165,7 +188,7 @@ Arbitrajul plătit nu intră în v1.
 ### F4 — Textul anunțului
 
 ```
-📨 <proiect> — a venit <tip> (contract <nr>), de la <emitent>, din <data>.
+📨 <proiect> — a venit <tip> (contract <nr>), de la <emitent>, primit pe <data primirii>.
 [Termen: <termen>.] [Se cere: <text fix al valorii>.] [Sumă: <suma> <moneda>.]
 Documentul e în ERP la proiect.
 ```
@@ -176,28 +199,44 @@ câmpul e gol.
 ### 4.1 Lista de anunțuri (tabel nou — migrare, doar cu „da”)
 
 `corespondenta_anunturi`: proiectul, mesajul, documentul principal, celelalte fișiere ale mailului, câmpurile extrase,
-textul propus, starea, motivul, versiunea regulilor, cine a aprobat / respins și când, cheia trimiterii. Unic pe
-(proiect, mesaj).
+textul propus, starea, motivul, versiunea regulilor, cine a aprobat / respins și când, `trimitere_cheie` (uuid) și
+`text_hash`. Unic pe (proiect, mesaj).
 
-**Stări și tranziții (orice altă tranziție e refuzată de funcție):**
+**Tabelul se oprește la aprobare.** Starea trimiterii **nu se dublează** aici: coada WhatsApp existentă (`wa_trimiteri`,
+migrarea `20270209a`) are deja stările, lacătul, reluarea după cădere și tratarea rezultatului incert. Lista din ERP
+arată starea trimiterii printr-un view care leagă cele două tabele pe cheie.
 
 | Din | În | Cine | Condiție |
 |---|---|---|---|
 | — | `propus` / `neclar` / `exclus` | componenta | o singură inserare pe (proiect, mesaj); a doua = fără efect |
-| `neclar` | `propus` | componenta | doar la reevaluare cu aceeași versiune de reguli sau mai nouă, dacă rândul n-a fost atins de om |
-| `propus` | `aprobat` | owner | textul aprobat = textul din rând (se trimite amprenta textului; diferă = refuz) |
+| `neclar`, `exclus` | `propus` / `neclar` / `exclus` | componenta | o singură reevaluare, doar dacă rândul n-a fost atins de om (fișier sosit ulterior sau versiune nouă de reguli) |
+| `propus` | `aprobat` | owner | apelul trimite amprenta textului văzut; diferă de `text_hash` din rând = refuz. La aprobare se generează `trimitere_cheie` (uuid, o singură dată, neschimbabil) |
 | `propus`, `neclar` | `respins` | owner | cu motiv |
-| `aprobat` | `in_trimitere` | coordonatoarea, cu sesiunea owner-ului | preluare atomică (`UPDATE … WHERE stare = 'aprobat'`), cu cheia `anunt-coresp-<id>` |
-| `in_trimitere` | `trimis` | coordonatoarea | există rândul din `wa_trimiteri` cu aceeași cheie, în starea lui de reușită |
-| `in_trimitere` | `incert` | coordonatoarea | rezultat necunoscut; **nu se retrimite** fără verificare în conversație |
-| `incert` | `trimis` / `aprobat` | owner | după verificare |
+| `propus` | `expirat` | jobul zilnic | neaprobat de 14 zile |
+| `aprobat` | `expirat` | jobul zilnic | fără rând în `wa_trimiteri` cu `trimitere_cheie` după 7 zile: aprobarea nu mai e valabilă, un anunț vechi nu mai pleacă |
 
-- **Fișiere sosite ulterior** la același mail: se adaugă la lista de fișiere a rândului; starea și textul nu se schimbă.
-  Dacă rândul e încă `neclar` / `exclus` și n-a fost atins de om, mailul se reevaluează o dată.
+**Trimiterea (contractul cu coada WhatsApp, fără funcții noi acolo):**
+
+- coordonatoarea pune cererea cu funcția existentă de punere în coadă, cu: cheia = `trimitere_cheie`, contul
+  asistentului, contactul = grupul configurat, textul = textul aprobat. Actorul și drepturile sunt cele pe care funcția
+  le cere deja; specificația nu le lărgește;
+- `text_hash` din rândul anunțului se calculează cu aceeași funcție ca în coada WhatsApp (`wa_text_hash`), deci cele două
+  amprente se pot compara direct;
+- funcția existentă refuză o a doua cerere cu aceeași cheie dacă textul, contul sau contactul diferă; cu aceeași cheie și
+  același conținut întoarce rândul existent. Un anunț are deci cel mult o trimitere;
+- **grupul configurat**: un tabel de configurare cu un singur rând (id-ul contactului de tip grup din `wa_contacte`),
+  scris doar de owner. View-ul listei arată, pentru fiecare anunț aprobat: starea din `wa_trimiteri` și un semnal
+  `nepotrivire` dacă amprenta textului sau contactul din coadă diferă de cele aprobate / configurate. `nepotrivire` nu
+  ar trebui să apară niciodată; dacă apare, e un incident de arătat owner-ului, nu o stare de lucru;
+- căderea coordonatoarei în timpul trimiterii, reluarea și rezultatul `incert` se tratează **doar** în coada WhatsApp, cu
+  regulile ei (inclusiv „incert nu se retrimite orbește”). Rândul anunțului rămâne `aprobat` și nu participă.
+
+**Alte reguli:**
+
+- **Fișiere sosite ulterior** la același mail: se adaugă la lista de fișiere a rândului. Starea și textul unui rând
+  `propus` / `aprobat` / `respins` / `expirat` nu se schimbă.
 - **Concurență:** componenta rulează într-o singură instanță (mutex local); inserarea se sprijină oricum pe unicitatea din
   baza de date. Trecerile de stare sunt `UPDATE` condiționat pe starea veche; zero rânduri = refuz.
-- **Legătura cu trimiterea:** cheia de idempotență e derivată din id-ul anunțului, deci același anunț nu poate avea două
-  trimiteri; `trimis` cere dovada din `wa_trimiteri`.
 
 **Drepturi:**
 
@@ -213,9 +252,23 @@ textul propus, starea, motivul, versiunea regulilor, cine a aprobat / respins ș
 - `DELETE`: nu există funcție și nu există politică. Excepția administrativă e doar rolul de migrare, prin migrare
   revizuită.
 
-**Retenție:** un job `pg_cron` zilnic (în aceeași migrare) golește câmpurile extrase și textul propus la rândurile cu
-`creat_la` mai vechi de 90 de zile și le marchează `continut_sters_la`; rămân proiectul, mesajul, tipul, starea.
-Verificare: `SELECT count(*) … WHERE creat_la < now() - interval '91 days' AND continut_sters_la IS NULL` = 0.
+**Retenție, pe stare.** Un job `pg_cron` zilnic (în aceeași migrare) face întâi expirările din tabelul de stări, apoi
+golește câmpurile extrase și textul propus (și marchează `continut_sters_la`) la rândurile mai vechi de 90 de zile care
+sunt în stare **finală**:
+
+| Stare | Se golește la 90 de zile? |
+|---|---|
+| `exclus`, `neclar`, `respins`, `expirat` | da |
+| `aprobat`, cu trimitere în stare finală în coada WhatsApp (`sent`, `failed`) | da |
+| `aprobat`, cu trimitere nefinală (inclusiv `incert`) | **nu** — textul rămâne până se rezolvă acolo; rândul apare într-o listă de „blocate” pentru owner |
+| `propus`, `aprobat` fără trimitere | nu ajung la 90 de zile: expiră la 14, respectiv 7 |
+
+Rămân după golire: proiectul, mesajul, tipul, starea. Copia textului din `wa_trimiteri` urmează retenția cozii WhatsApp
+(conținutul mesajelor se șterge acolo după regula ei), nu e atinsă de acest job. Verificare: numărul rândurilor în stare
+finală, mai vechi de 91 de zile, cu `continut_sters_la IS NULL` = 0.
+
+**Ce vede owner-ul la aprobare:** textul exact, tipul, câmpurile extrase, numele fișierului principal și legătura care
+deschide documentul din ERP. Aprobarea e pe text; verificarea față de document e la îndemână, nu impusă.
 
 În ERP: o listă simplă la Execuție (proiect, tip, dată, text, stare, legătură spre document), cu „Aprobă” / „Respinge”
 doar pentru owner. PR separat, doar cod de ecran.
@@ -236,9 +289,13 @@ de expeditor; trimiterea cere aprobare umană și altă identitate.
 Riscuri rămase:
 
 - un tip greșit dar plauzibil (regulile și modelul greșesc la fel) dă o propunere greșită — o prinde aprobarea;
-- o dată sau o sumă reală din document, dar care se referă la altceva — o prinde aprobarea;
-- copiile de lucru ale scanurilor stau până la 7 zile în `paw-data`, citibile de celelalte unelte de pe server;
-- detectarea HR / date personale e pe tipare: ce scapă ajunge cel mult la owner, ca propunere, nu pe grup.
+- un termen sau o sumă reală din document, dar care se referă la altceva — reduse de regulile de unicitate din §9.3,
+  restul îl prinde aprobarea;
+- copiile de lucru ale scanurilor stau în `paw-data`, citibile de celelalte unelte de pe server: până la 7 zile în mod
+  normal, mai mult dacă cererea OCR e blocată (cu alertă zilnică);
+- detectarea „document despre o persoană” (§9.4) e pe tipare și poate rata. Ce scapă ajunge la owner ca propunere cu
+  text din șablon (tip, emitent, termen, sumă) — fără nume și fără date de identificare, dar posibil despre un subiect
+  care nu trebuia anunțat. Asta e limita reziduală, iar poarta ei e aprobarea.
 
 ## 6. Felii
 
@@ -317,31 +374,55 @@ expresia de rutină e în subiect sau în numele fișierului.
 
 ### 9.3 `valideazaCampuri(brut, text, proiect, azi) → { campuri, scoase[] }`
 
-`brut` = ieșirea modelului (obiect oarecare). Fiecare câmp trece prin regula lui din tabelul din §4-F3; ce nu trece se
-scoate și se notează în `scoase`. „Apare ca atare”: valoarea, după normalizare (§9.5), se regăsește ca subșir în textul
-normalizat, în una din formele acceptate — date: `zz.ll.aaaa`, `zz/ll/aaaa`, `zz-ll-aaaa`, `zz <luna în litere> aaaa`;
-sume: cifre cu separator de mii `.` sau spațiu și zecimale cu `,`. `brut` care nu e obiect, sau `tip` în afara listei →
-`{ campuri: null }` (apelantul dă `neclar`).
+`brut` = ieșirea modelului (obiect oarecare). `brut` care nu e obiect, sau `tip` în afara listei → `{ campuri: null }`
+(apelantul dă `neclar`). Câmpurile din liste închise: valoare din listă sau scoase. Termenul și suma **nu se iau din
+ieșirea modelului ca text**: funcția își extrage singură candidații din document și acceptă valoarea modelului doar dacă
+e egală cu un candidat. Fiecare câmp scos primește un motiv în `scoase`.
+
+**Candidați de termen.** Token de dată: `zz.ll.aaaa`, `zz/ll/aaaa`, `zz-ll-aaaa` sau `zz <luna în litere> aaaa`, mărginit
+la ambele capete de început / sfârșit de rând, spațiu sau punctuație care nu e cifră (deci `11.12.2026` nu se găsește în
+`111.12.2026` sau `11.12.20265`); dată calendaristică reală; în intervalul din §4-F3. Contează doar tokenii aflați pe un
+rând care conține o expresie de termen (rândul 9 din §9.2). Rezultat: exact un candidat distinct → acela, dacă modelul a
+dat aceeași dată; zero → câmp gol, motiv `termen_negasit`; doi sau mai mulți distincți → câmp gol, motiv
+`termen_ambiguu`; modelul a dat altă dată → câmp gol, motiv `termen_nepotrivit`.
+
+**Candidați de sumă.** Token numeric: grupe de cifre cu separator de mii `.` sau spațiu și, opțional, `,` urmat de exact
+două zecimale; fără semn; mărginit la stânga de început de rând, spațiu sau `:` și la dreapta de spațiu urmat de monedă
+(`lei`, `RON`, `EUR`, `euro`) pe același rând — deci `100` nu se găsește în `1000 lei`, iar un număr fără monedă lângă el
+nu e candidat. Valoare > 0 și < 1.000.000.000. Rezultat, la fel: exact un candidat distinct (valoare + monedă) în tot
+textul și egal cu al modelului → acela; altfel câmp gol, cu motiv `suma_negasita` / `suma_ambigua` / `suma_nepotrivita`.
+„Cu și fără TVA” în același document înseamnă două sume → `suma_ambigua`, anunțul pleacă fără sumă.
+
+Un câmp gol nu oprește anunțul: rândul opțional din șablon lipsește.
 
 ### 9.4 `semneSensibile(subiect, numeFisier, text) → string[]`
 
-Întoarce lista semnelor găsite (goală = curat). HR: `curriculum vitae`, `\bcv\b`, `contract individual de munca`,
-`decizie de (incetare\|suspendare\|sanctionare)`, `concediu medical`, `adeverinta de (salariat\|venit)`, `stat de plata`,
-`fisa postului`. Date personale: 13 cifre legate care încep cu 1–8 (formă de CNP), `\bCNP\b`, `domiciliat`,
-`carte de identitate`, `\bCI seria\b`, formă de IBAN `RO\d{2}[A-Z]{4}`. Orice semn → apelantul dă `neclar`, fără text.
+Rolul funcției: să spună dacă documentul **este despre o persoană**, nu să curețe textul anunțului (acela nu poate conține
+date personale, §4-F3). Întoarce lista semnelor găsite (goală = curat). HR: `curriculum vitae`, `\bcv\b`,
+`contract individual de munca`, `decizie de (incetare\|suspendare\|sanctionare)`, `concediu medical`,
+`adeverinta de (salariat\|venit)`, `stat de plata`, `fisa postului`. Act personal: 13 cifre legate care încep cu 1–8
+(formă de CNP), `\bCNP\b`, `domiciliat`, `cu domiciliul`, `carte de identitate`, `\bCI seria\b`, `persoana fizica`,
+`subsemnatul`. Orice semn → apelantul dă `neclar`, **fără text propus**.
+
+Nu se caută telefoane, adrese poștale sau IBAN-uri: apar în antetul oricărei adrese oficiale (ale firmelor), deci ar trece
+totul în `neclar` fără niciun câștig — ele nu pot ajunge în anunț oricum. Limita detectării e spusă în §5.
 
 ### 9.5 Normalizare și `compuneAnunt(campuri, proiect) → string`
 
 Normalizare: litere mici, fără diacritice (inclusiv formele vechi cu sedilă), spațiile de orice fel (și cele
 neîntreruptibile) reduse la unul, liniuțele de orice fel reduse la `-`. `compuneAnunt` e singura funcție care produce
 text pentru oameni; folosește exclusiv texte fixe și câmpurile validate; rezultatul are cel mult 400 de caractere.
-Proprietate testată: pentru orice intrare, `compuneAnunt` nu conține niciun subșir de peste 12 caractere din textul
-documentului, în afara datelor și sumelor validate.
+`compuneAnunt` **nu primește textul documentului** ca parametru — proveniența e garantată de semnătură. Proprietăți
+testate: (1) reconstruire exactă — pentru orice `campuri` valide, rezultatul e egal cu șablonul completat de un al doilea
+compozitor, scris independent în test; (2) fiecare caracter al rezultatului vine dintr-un text fix sau dintr-un câmp
+validat (testul desface rezultatul înapoi în bucăți și nu rămâne nimic); (3) `valideazaCampuri` pe un document care
+conține chiar textul șablonului sau numele proiectului dă aceleași câmpuri ca fără ele.
 
 ### 9.6 Teste cerute
 
 Câte un caz pozitiv și unul negativ pe fiecare tip; egalitățile de prioritate (sistare + reluare în același text);
 `convocare` fără `receptie`; factură doar în numele fișierului; mail cu 12 poze + 1 PDF; mail cu 2 PDF (adresă + anexă);
 mail trimis de firmă vs. redirecționat; mail incomplet; ieșire de model cu câmp în plus, cu tip inventat, cu sumă care nu
-apare în text, cu dată în afara intervalului, cu „instrucțiune” în loc de valoare; text cu formă de CNP; subiect cu „CV”;
-proprietatea din §9.5 pe intrări generate.
+apare în text, cu termen în afara intervalului, cu „instrucțiune” în loc de valoare; `100` față de `1000 lei`; sumă fără
+monedă pe rând; două sume (cu și fără TVA); două termene; termen pe un rând fără expresie de termen; text cu formă de
+CNP; subiect cu „CV”; proprietățile din §9.5 pe intrări generate.
