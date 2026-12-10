@@ -53,6 +53,15 @@ export function etichetaPropusa(codIntern, nume) {
     .slice(0, 60)
 }
 
+// Proiecte active CU etichetă Gmail dar fără niciun criteriu de filtru (expeditor / subiect / căutare): scriptul de ingestie nu are după ce
+// eticheta mailurile noi, deci corespondența nu ajunge în ERP (cazul Huedin–Lugașu, 10.12.2026: ordinul de începere ratat).
+export function proiecteFaraFiltruGmail(proiecte) {
+  const gol = v => !String(v || '').trim()
+  return (proiecte || [])
+    .filter(p => p.activ !== false && !gol(p.eticheta_gmail) && gol(p.filtru_gmail_from) && gol(p.filtru_gmail_subject) && gol(p.filtru_gmail_query))
+    .map(p => ({ id: p.id, nume: p.nume, cod_intern: p.cod_intern, eticheta: String(p.eticheta_gmail).trim() }))
+}
+
 // Proiecte active fără etichetă Gmail → rânduri de alertă (sursa „gmail” din Administrator → Alerte).
 export function proiecteFaraEticheta(proiecte) {
   return (proiecte || [])

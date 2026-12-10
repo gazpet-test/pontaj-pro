@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { potrivesteCandidati, candidatiFaraProiect, etichetaPropusa, proiecteFaraEticheta, clasificaNonExecutie } from './documenteDeRepartizatLogic.js'
+import { potrivesteCandidati, candidatiFaraProiect, etichetaPropusa, proiecteFaraEticheta, proiecteFaraFiltruGmail, clasificaNonExecutie } from './documenteDeRepartizatLogic.js'
 import { alerteGmail, SURSE_ADMIN, areAccesSursa } from './adminAlerte.js'
 
 const proiecte = [
@@ -70,5 +70,26 @@ describe('alerta Administrator', () => {
     expect(a).toHaveLength(1)
     expect(a[0]).toMatchObject({ id: 'gmail:27', source: 'gmail', path: '/executie?proiect=27' })
     expect(a[0].reference).toContain('Finta-Gheboaia')
+  })
+  it('proiect cu etichetă dar fără niciun filtru → alertă „corespondența nu e legată” (cazul Huedin, 10.12.2026)', () => {
+    const lista = [
+      { id: 33, nume: 'Huedin - Lugașu', eticheta_gmail: 'Huedin-Lugasu', activ: true },
+      { id: 22, nume: 'Cosmești', eticheta_gmail: 'Cosmesti', filtru_gmail_query: '(Cosmesti)', activ: true },
+      { id: 25, nume: 'Hoghilag', eticheta_gmail: 'Hoghilag', filtru_gmail_from: 'primarie@x.ro', activ: true },
+      { id: 26, nume: 'Ialomița', eticheta_gmail: 'ADI', filtru_gmail_subject: 'Ialomita', activ: true },
+      { id: 50, nume: 'Inactiv', eticheta_gmail: 'Inactiv', activ: false },
+      { id: 51, nume: 'Spații', eticheta_gmail: 'Spatii', filtru_gmail_from: '  ', filtru_gmail_subject: '', filtru_gmail_query: null, activ: true },
+    ]
+    expect(proiecteFaraFiltruGmail(lista).map(p => p.id)).toEqual([33, 51])
+    const a = alerteGmail(lista)
+    expect(a.map(x => x.id)).toEqual(['gmail:33', 'gmail:51'])
+    expect(a[0].title).toContain('Corespondența pe mail nu e legată')
+    expect(a[0].reference).toContain('etichetă: Huedin-Lugasu')
+    expect(a[0].path).toBe('/executie?proiect=33')
+  })
+  it('fără etichetă și fără filtru → doar alerta „fără etichetă” (nu două alerte pe același proiect)', () => {
+    const a = alerteGmail([{ id: 27, nume: 'Finta', eticheta_gmail: null, activ: true }])
+    expect(a).toHaveLength(1)
+    expect(a[0].title).toContain('fără etichetă Gmail')
   })
 })
