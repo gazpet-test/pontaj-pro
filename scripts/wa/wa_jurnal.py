@@ -212,8 +212,9 @@ def valideaza_dsn(dsn):
     utilizator, aron, gazda = u.netloc.rpartition("@")
     if not aron: raise EroareBaza("WA_DB_DSN: rolul lipseste (postgresql://wa_colector@host...)")
     if ":" in utilizator or "%" in utilizator: raise EroareBaza("WA_DB_DSN contine parola (sau rol codat): scoate-o (pgpass / PGPASSFILE)")
-    # rolul simplu, SAU forma pooler-ului Supabase (Supavisor) „wa_colector.<ref proiect>” (ref = 20 de litere mici) — DOAR pentru wa_colector
-    if not (re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", utilizator) or re.fullmatch(r"wa_colector\.[a-z]{20}", utilizator)):
+    # rolul simplu, SAU forma pooler-ului Supabase (Supavisor) „<rol>.<ref proiect>” (ref = 20 de litere mici) — DOAR pentru wa_colector (colectorul) si
+    # wa_cititor (urmarirea din ERP, 20270216a)
+    if not (re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", utilizator) or re.fullmatch(r"(wa_colector|wa_cititor)\.[a-z]{20}", utilizator)):
         raise EroareBaza("WA_DB_DSN: rol invalid")
     if not re.fullmatch(r"[A-Za-z0-9.\-]{1,253}(:[0-9]{1,5})?", gazda): raise EroareBaza("WA_DB_DSN: un singur host (nume / IPv4), port optional")
     if not re.fullmatch(r"/[A-Za-z0-9_]{1,63}", u.path or ""): raise EroareBaza("WA_DB_DSN: baza lipseste sau e invalida")
@@ -330,8 +331,21 @@ def lista_alba(baza):
     return r
 
 
+def lista_colectare(baza):
+    """Lista colectorului (20270216a): persoanele SI grupurile, cu tip, grup_jid si secunde_de_la_colectare (ceasul BD). Raspuns invalid = EroareBaza."""
+    r = baza.set_json("wa.srv_lista_colectare")
+    if not isinstance(r, list) or not all(isinstance(x, dict) and x.get("tip") in ("persoana", "grup") for x in r):
+        raise EroareBaza("lista colectarii: raspuns invalid")
+    return r
+
+
+LIMITA_AUTOR = 100
+RE_AUTOR_NUMAR = re.compile(r"^[1-9][0-9]{7,14}$")
+
+
 def mesaje_scrie(baza, contact_id, cont, lot):
-    """lot = lista de dict {cheie_sursa, directie, ora_mesaj (iso), tip?, text?, atasament_ref?}; validarea de forma se face si aici (L12: nimic tacit)."""
+    """lot = lista de dict {cheie_sursa, directie, ora_mesaj (iso), tip?, text?, atasament_ref?, autor_nume?, autor_numar?}; validarea de forma se face si
+    aici (L12: nimic tacit). Autorul (20270216a) e permis de BD DOAR pe mesajele primite ale unui grup (altfel MESAJ_INVALID, nimic scris)."""
     if not isinstance(lot, list) or not lot or len(lot) > 500: raise ValueError("lotul e o lista de 1..500 mesaje")
     for i, m in enumerate(lot, 1):
         if not RE_CHEIE_SURSA.match(m.get("cheie_sursa") or ""): raise ValueError(f"mesajul {i}: cheie_sursa invalida")
@@ -339,6 +353,11 @@ def mesaje_scrie(baza, contact_id, cont, lot):
         if m.get("tip", "text") not in TIPURI: raise ValueError(f"mesajul {i}: tip invalid")
         if not isinstance(m.get("ora_mesaj"), str): raise ValueError(f"mesajul {i}: ora_mesaj lipsa")
         if len(m.get("text") or "") > 20000 or len(m.get("atasament_ref") or "") > 300: raise ValueError(f"mesajul {i}: text / atasament peste limita")
+        an, anr = m.get("autor_nume"), m.get("autor_numar")
+        if an is not None and (not isinstance(an, str) or len(an.strip()) > LIMITA_AUTOR or any(ord(ch) < 32 or ord(ch) == 127 for ch in an)):
+            raise ValueError(f"mesajul {i}: autor_nume invalid")
+        if anr is not None and not (isinstance(anr, str) and RE_AUTOR_NUMAR.match(anr)): raise ValueError(f"mesajul {i}: autor_numar invalid")
+        if (an or anr) and m.get("directie") != "primit": raise ValueError(f"mesajul {i}: autorul doar pe mesajele primite")
     return baza.apel("wa.srv_mesaje_scrie", [(int(contact_id), "bigint"), (_cont(cont), "text"), (lot, "jsonb")])
 
 
@@ -351,6 +370,22 @@ def colectare_stare(baza, contact_id, cont, reper_cheie, reusita, gol, rezultat)
 def lacate_expirate(baza):
     """Trimiterile cu lacatul expirat in 'expediere' devin incert (owner-ul verifica conversatia); colectorul o cheama la fiecare trecere."""
     return baza.apel("wa.srv_lacate_expirate", [(None, "ts")])
+
+
+# ----------------------------------------------------------------------------------------------------------------------- urmarirea din ERP (rolul wa_cititor)
+def mesaje_noi(baza, din, dupa_id, limita=200):
+    """Mesajele PRIMITE colectate de la `din` (datetime aware, cel mult 48 h in urma), cu id > dupa_id, cel mult `limita` (1..500), in ordinea id-ului:
+    {ok, mesaje: [...], numar, mai_multe, acum}. Doar wa_cititor are EXECUTE (wa.cit_mesaje_noi, 20270216a)."""
+    if not isinstance(din, datetime.datetime) or din.tzinfo is None: raise ValueError("din = datetime cu fus")
+    if not isinstance(dupa_id, int) or isinstance(dupa_id, bool) or dupa_id < 0: raise ValueError("dupa_id = intreg >= 0")
+    if not isinstance(limita, int) or isinstance(limita, bool) or not 1 <= limita <= 500: raise ValueError("limita = 1..500")
+    return baza.apel("wa.cit_mesaje_noi", [(din, "ts"), (dupa_id, "bigint"), (limita, "int")])
+
+
+def context_conversatie(baza, contact_id, cont, n=4):
+    """Ultimele n (1..10) mesaje ale conversatiei, ambele directii, in ordine cronologica (textul taiat la 300): {ok, mesaje}. Doar wa_cititor (wa.cit_context)."""
+    if not isinstance(n, int) or isinstance(n, bool) or not 1 <= n <= 10: raise ValueError("n = 1..10")
+    return baza.apel("wa.cit_context", [(int(contact_id), "bigint"), (_cont(cont), "text"), (n, "int")])
 
 
 def trimitere_pune(baza, cheie, cont, contact_id, fir_id, text):

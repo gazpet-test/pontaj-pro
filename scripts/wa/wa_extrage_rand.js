@@ -137,13 +137,23 @@
   // identitatea conversatiei legata de numar la fiecare instantaneu (doua contacte pot avea acelasi nume salvat)
   // doar subtitlul contactului (contul personal) si cardul „despre si numar” al conturilor DE AFACERI (container_with_separator > selectable-text, DOM-ul
   // real 09.12.2026), fara listele de grupuri comune (listitem / chat-subtitle), doar forma „+cifre…”: datele / numaratorile din panou nu sunt numere
-  const pEl = d.querySelector('[data-testid="chat-info-drawer"]')
+  // „Info grup” (20270216a, conversatiile de GRUP): acelasi panou din dreapta, cu alt data-testid posibil (forma NESONDATA inca pe DOM-ul real: ambele
+  // nume acceptate, colectorul cere oricum titlul exact + marcajul „Grup · N membri” in textele panoului, altfel IDENTITATE)
+  const pEl = d.querySelector('[data-testid="chat-info-drawer"]') || d.querySelector('[data-testid="group-info-drawer"]')
   const numere = []
+  // textele panoului (elementele frunza), FARA listele de membri / grupuri comune si fara iconite: titlul si marcajul de grup (colectorul le compara)
+  const panouGrup = []
   if (pEl) {
     for (const e of pEl.querySelectorAll('[data-testid="contact-info-secondary-title"] span, [data-testid="contact-info-secondary-title"] div, [data-testid="container_with_separator"] [data-testid="selectable-text"], [data-testid="container_with_separator"] [data-testid="selectable-text"] span')) {
       if (e.children.length || e.closest('[role="listitem"], [data-testid="chat-subtitle"]')) continue
       const s = String(e.textContent || '').replace(/\p{Cf}/gu, '').trim()
       if (/^\+[0-9][0-9 ()\-.]{7,}$/.test(s)) numere.push(s)
+    }
+    for (const e of pEl.querySelectorAll('*')) {
+      if (e.children.length || e.closest('[role="listitem"], [role="list"], [data-testid="chat-subtitle"], svg')) continue
+      const s = String(e.textContent || '').replace(/\p{Cf}/gu, '').trim()
+      if (s) panouGrup.push(s.length > 120 ? '<lung>' : s)
+      if (panouGrup.length >= 60) break
     }
   }
   const cuMarcaje = (r) => {
@@ -155,5 +165,5 @@
   // fusul IANA al browserului: colectorul refuza citirea daca nu e Europe/Bucharest (orele si etichetele de zi sunt scrise in el)
   let fus = null
   try { fus = Intl.DateTimeFormat().resolvedOptions().timeZone || null } catch (e) { fus = null }
-  return { titlu, panou: !!pEl, numere, zi_browser: ziBrowser, fus, randuri: [...d.querySelectorAll('#main [role="row"]')].map(cuMarcaje) }
+  return { titlu, panou: !!pEl, numere, panou_grup: panouGrup, zi_browser: ziBrowser, fus, randuri: [...d.querySelectorAll('#main [role="row"]')].map(cuMarcaje) }
 }

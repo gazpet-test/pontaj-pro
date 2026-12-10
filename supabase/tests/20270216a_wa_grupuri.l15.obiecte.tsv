@@ -1,0 +1,28 @@
+# 20270216a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18+ scoase)
+coloana	coloana public.wa_contacte.employee_id	schimbat
+coloana	coloana public.wa_contacte.grup_jid	creat
+coloana	coloana public.wa_contacte.numar	schimbat
+coloana	coloana public.wa_contacte.tip	creat
+coloana	coloana public.wa_mesaje.autor_numar	creat
+coloana	coloana public.wa_mesaje.autor_nume	creat
+constrangere	constrangere tabel public.wa_contacte.wa_contacte_grup_jid_ck	creat
+constrangere	constrangere tabel public.wa_contacte.wa_contacte_grup_jid_uq	creat
+constrangere	constrangere tabel public.wa_contacte.wa_contacte_tip_ck	creat
+constrangere	constrangere tabel public.wa_contacte.wa_contacte_tip_forma_ck	creat
+constrangere	constrangere tabel public.wa_mesaje.wa_mesaje_autor_numar_ck	creat
+constrangere	constrangere tabel public.wa_mesaje.wa_mesaje_autor_nume_ck	creat
+constrangere	constrangere tabel public.wa_mesaje.wa_mesaje_autor_sters_ck	creat
+functie	functie public.wa_contacte_garda()	schimbat
+functie	functie public.wa_grupuri_garda()	creat
+functie	functie wa.cit_context(bigint,text,integer)	creat
+functie	functie wa.cit_mesaje_noi(timestamp with time zone,bigint,integer)	creat
+functie	functie wa.srv_lista_alba()	schimbat
+functie	functie wa.srv_lista_colectare()	creat
+functie	functie wa.srv_mesaje_scrie(bigint,text,jsonb)	schimbat
+membru	membru wa_cititor <- postgres de supabase_admin	creat
+relatie	relatie public.wa_contacte_grup_jid_uq	creat
+rol	rol wa_cititor	creat
+schema	schema wa	schimbat
+setare_rol	setare_rol * wa_cititor	creat
+trigger	trigger public.wa_mesaje.trg_wa_mesaje_grup	creat
+trigger	trigger public.wa_trimiteri.trg_wa_trimiteri_grup	creat
