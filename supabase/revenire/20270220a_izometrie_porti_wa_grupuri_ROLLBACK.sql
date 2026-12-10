@@ -21,7 +21,7 @@ BEGIN
   PERFORM set_config('lock_timeout', '100ms', true);
   PERFORM set_config('search_path', 'public, pg_temp', true);
   IF NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang WHERE p.oid = to_regprocedure('public.fn_izo_porti_lipsa()')
-       AND md5(p.prosrc) = 'f0bf7cb52803e399f93a796082f3806a' AND p.prosecdef AND p.provolatile = 's' AND l.lanname = 'plpgsql' AND pg_get_userbyid(p.proowner) = 'postgres'
+       AND md5(p.prosrc) = '0088ce5cc15ca17cb7e823d6b59ba245' AND p.prosecdef AND p.provolatile = 's' AND l.lanname = 'plpgsql' AND pg_get_userbyid(p.proowner) = 'postgres'
        AND p.proconfig = ARRAY['search_path=public, pg_temp'] AND p.proacl::text = '{postgres=X/postgres,izo_registru_writer=X/postgres,izo_doc_editor=X/postgres,izo_receptie_writer=X/postgres,izo_cor_editor=X/postgres,izo_corectie_writer=X/postgres}') THEN
     RAISE EXCEPTION '20270220a: fn_izo_porti_lipsa() nu e cea din migrare (corp / proprietati / ACL)';
   END IF;

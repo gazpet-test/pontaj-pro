@@ -8,7 +8,8 @@
 --   INVOKER, STABLE, aceeași cale fixă); nu face set_config, nu are SQL dinamic, nu citește și nu scrie registrul Izometrie; doar RAISE /
 --   golește autor_nume / autor_numar pe NEW. Cale: fixă, fără schemele platformei. → excepție revizuită, ca celelalte 9 trigger-e din listă.
 -- Ce face (o tranzacție): (1) PRE: protocolul runnerului, corpul + proprietățile + ACL-ul porții = cele de pe producție (md5 23da4c3c9e4639f3600197f3d7b88977),
---   porțile roșii EXACT cu cele două lipsuri, obiectele WA = cele revizuite (corp md5 + amprentele trigger-elor după formula porții);
+--   porțile roșii EXACT cu cele două lipsuri, obiectele WA = cele revizuite;
+--   plus (Jakarinos r1 P1) amprenta lui wa_op() fixată în poartă: o schimbare a ei înroșește poarta (corp md5 + amprentele trigger-elor după formula porții);
 --   (2) CREATE OR REPLACE fn_izo_porti_lipsa(): corpul de pe producție cu EXACT două intrări noi în c_implicite_revizuite
 --   (amprenta = md5(tip | identitate | funcție | owner | DEFINER | proconfig | limbaj | md5(corp)), aceeași expresie ca poarta);
 --   (3) refacerea celor 5 ștampile (ca 20261230a / 20270207a); (4) POST: proprietăți + ACL neschimbate, porțile VERZI.
@@ -411,6 +412,14 @@ AS $function$
       LOOP
         v := array_append(v, 'invocare implicită neanalizată: ' || k_s || ' (citire nerevizuită)');
       END LOOP;
+      -- 20270220a (Jakarinos P1): excepțiile WA de mai sus amprentează doar corpul wa_grupuri_garda(); funcția pe care o cheamă, wa_op(),
+      -- se fixează aici: owner | DEFINER | proconfig | limbaj | volatilitate | md5(corp). Schimbată (sau lipsă cât există garda) = poarta roșie.
+      IF to_regprocedure('public.wa_grupuri_garda()') IS NOT NULL AND NOT EXISTS (
+           SELECT 1 FROM pg_proc q JOIN pg_language l ON l.oid = q.prolang WHERE q.oid = to_regprocedure('public.wa_op()')
+              AND md5(concat_ws('|', pg_get_userbyid(q.proowner), q.prosecdef::text, coalesce(q.proconfig::text, ''), l.lanname, q.provolatile::text,
+                                md5(q.prosrc || '|' || coalesce(q.prosqlbody::text, '')))) = 'b24dd127b21635cbc66dc4ecbfe8c6de') THEN
+        v := array_append(v, 'excepția WA (20270220a): wa_op() diferă de cea revizuită (citire nerevizuită)');
+      END IF;
       IF EXISTS (SELECT 1 FROM pg_class vw WHERE vw.oid = ANY (c_rel)   -- alias ≠ variabila v
                   AND (vw.relkind = 'm' OR (vw.relkind = 'v' AND NOT coalesce(vw.reloptions && ARRAY['security_invoker=true','security_invoker=on','security_invoker=1'], false)))) THEN
         v := array_append(v, 'un view / view materializat citește registrul fără security_invoker (citire nerevizuită)');
@@ -462,7 +471,7 @@ END $stampile$;
 DO $post$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang WHERE p.oid = to_regprocedure('public.fn_izo_porti_lipsa()')
-       AND md5(p.prosrc) = 'f0bf7cb52803e399f93a796082f3806a' AND p.prosecdef AND p.provolatile = 's' AND l.lanname = 'plpgsql' AND pg_get_userbyid(p.proowner) = 'postgres'
+       AND md5(p.prosrc) = '0088ce5cc15ca17cb7e823d6b59ba245' AND p.prosecdef AND p.provolatile = 's' AND l.lanname = 'plpgsql' AND pg_get_userbyid(p.proowner) = 'postgres'
        AND p.proconfig = ARRAY['search_path=public, pg_temp'] AND p.proacl::text = '{postgres=X/postgres,izo_registru_writer=X/postgres,izo_doc_editor=X/postgres,izo_receptie_writer=X/postgres,izo_cor_editor=X/postgres,izo_corectie_writer=X/postgres}') THEN
     RAISE EXCEPTION '20270220a: fn_izo_porti_lipsa() nu e cea noua (corp / proprietati / ACL)';
   END IF;
