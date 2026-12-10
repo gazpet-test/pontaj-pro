@@ -1827,7 +1827,11 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
     if (!form.model.trim()) { showToast('Modelul este obligatoriu', 'error'); return }
     // 28.10.2026 (Răzvan): activ NOU doar cu nr. din registrul imobilizărilor; cele vechi se completează treptat
     // (trigger-ul trg_active_nr_inventar din BD refuză la fel inserarea fără număr și golirea unui număr existent).
-    if (mode === 'create' && !form.nr_inventar.trim()) { showToast('Nr. inventar (registrul imobilizărilor) este obligatoriu la activ nou', 'error'); return }
+    // 10.12.2026 (Răzvan, migrarea 20270217a): închiriat / comodat nu sunt în registrul imobilizărilor → fără nr. inventar obligatoriu;
+    // trecerea lor pe firma / leasing cere însă număr (aceeași regulă ca trg_active_nr_inventar).
+    const faraInventar = tp => tp === 'inchiriat' || tp === 'comodat'
+    if (mode === 'create' && !faraInventar(form.tip_proprietate) && !form.nr_inventar.trim()) { showToast('Nr. inventar (registrul imobilizărilor) este obligatoriu la activ nou', 'error'); return }
+    if (mode !== 'create' && faraInventar(activ?.tip_proprietate) && !faraInventar(form.tip_proprietate) && !form.nr_inventar.trim()) { showToast('La trecerea pe proprietatea firmei / leasing, nr. de inventar e obligatoriu', 'error'); return }
     if (mode !== 'create' && activ?.nr_inventar?.trim() && !form.nr_inventar.trim()) { showToast('Nr. inventar nu se poate șterge, doar corecta', 'error'); return }
     if (!form.cod_intern.trim() && !form.nr_inmatriculare.trim()) {
       showToast('Trebuie cod intern SAU plăcuță înmatriculare', 'error'); return
@@ -2065,7 +2069,9 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
           <div style={{fontSize: 11, color: G.logistica, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.6px', marginBottom: 8}}>🆔 Identificare</div>
           <div style={{display:'grid', gridTemplateColumns:'1fr 1fr', gap: 12}}>
             <FieldText label="Cod intern (TST...)" value={form.cod_intern} onChange={v => setField('cod_intern', v)} placeholder="ex: TST094" readonly={isReadOnly} />
-            <FieldText label="Nr inventar (registrul imobilizărilor)" value={form.nr_inventar} onChange={v => setField('nr_inventar', v)} placeholder="ex: MF-00123" required={mode === 'create' || (!isReadOnly && !!activ?.nr_inventar?.trim())} readonly={isReadOnly} />
+            <FieldText label={(form.tip_proprietate === 'inchiriat' || form.tip_proprietate === 'comodat') ? 'Nr inventar (nu e necesar la închiriat / comodat)' : 'Nr inventar (registrul imobilizărilor)'} value={form.nr_inventar} onChange={v => setField('nr_inventar', v)} placeholder="ex: MF-00123"
+              required={!isReadOnly && ((mode === 'create' && form.tip_proprietate !== 'inchiriat' && form.tip_proprietate !== 'comodat') || !!activ?.nr_inventar?.trim()
+                || (mode !== 'create' && (activ?.tip_proprietate === 'inchiriat' || activ?.tip_proprietate === 'comodat') && form.tip_proprietate !== 'inchiriat' && form.tip_proprietate !== 'comodat'))} readonly={isReadOnly} />
             <FieldText label="Plăcuță înmatriculare" value={form.nr_inmatriculare} onChange={v => setField('nr_inmatriculare', v)} placeholder="ex: PH 99 GAZ" readonly={isReadOnly} />
             <FieldSelect label="Tip" value={form.tip} onChange={v => setField('tip', v)} options={tipuri} required={!isReadOnly} placeholder="— alege tipul —" readonly={isReadOnly} />
             <FieldSelect label="Subcategorie" value={form.subcategorie} onChange={v => setField('subcategorie', v)} options={subcategoriiDisponibile} placeholder={subcategoriiDisponibile.length > 1 ? '— alege subcategorie —' : '— niciuna —'} readonly={isReadOnly} />
