@@ -16,6 +16,9 @@ BEGIN
     RAISE EXCEPTION '20270217a revenire: armare persistenta refuzata';
   END IF;
   PERFORM set_config('lock_timeout', '5s', true);
+  -- același lacăt ca runnerul de migrări (scripts/livrare_migrare.sh, 1_pre), luat ÎNAINTEA verificării: nicio migrare concurentă nu poate
+  -- schimba funcția / triggerul între verificarea stării și înlocuire (jak #1365 r2); se eliberează la COMMIT / ROLLBACK
+  PERFORM pg_advisory_xact_lock(hashtext('gazpet.livrare_migrare'));
   -- pornește DOAR din starea exactă 20270217a (altfel ar șterge o corecție ulterioară)
   IF (SELECT md5(p.prosrc) FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_active_nr_inventar_obligatoriu()')) IS DISTINCT FROM '6bd5120cdf28b257456565919e91c376'
      OR (SELECT count(*) FROM pg_trigger t WHERE t.tgrelid = 'public.logistica_active'::regclass AND t.tgname = 'trg_active_nr_inventar'
