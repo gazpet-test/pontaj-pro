@@ -52,7 +52,7 @@ const textBun = (x, max) => typeof x === 'string' && x.trim().length > 0 && x.le
 
 export const SCHEMA_BUCATA = {
   type: 'object', additionalProperties: false, required: ['obiect', 'activitati'],
-  properties: { obiect: s(60), activitati: { ...SCHEMA_PREDARE.properties.activitati, maxItems: 400 },
+  properties: { obiect: s(60), activitati: { ...SCHEMA_PREDARE.properties.activitati, maxItems: 80 },
     legaturi: { ...SCHEMA_PREDARE.properties.legaturi, maxItems: 1500 } },
 }
 
@@ -61,7 +61,8 @@ export function valideazaBucata(x) {
   const erori = []
   for (const k of Object.keys(x)) if (!['obiect', 'activitati', 'legaturi'].includes(k)) erori.push(`bucata: cheie necunoscută „${k}”`)
   if (!textBun(x.obiect, 60)) erori.push('obiect: text nevid ≤ 60')
-  if (!Array.isArray(x.activitati) || x.activitati.length > 400) erori.push('activitati: listă de cel mult 400 elemente')
+  if (!Array.isArray(x.activitati)) erori.push('activitati: listă obligatorie')
+  else if (x.activitati.length > 80) erori.push('cel mult 80 de activitati pe bucata; imparte obiectul in subobiecte')
   if (x.legaturi !== undefined && (!Array.isArray(x.legaturi) || x.legaturi.length > 1500)) erori.push('legaturi: listă de cel mult 1500 elemente')
   const v = valideazaIesire({ tip: 'grafic', activitati: x.activitati, legaturi: x.legaturi }, { bucata: true })
   if (!v.ok) erori.push(...v.erori)
