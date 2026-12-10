@@ -6,7 +6,10 @@
 //
 // Stocul rezervorului îl ține trigger-ul trg_achizitii_stoc (update_stoc_achizitie, AFTER INSERT/UPDATE/DELETE):
 // la UPDATE adună NEW.cantitate_litri − OLD.cantitate_litri, deci schimbarea cantității pe rândul existent
-// se reflectă o singură dată. Ecranul NU scrie stocul.
+// se reflectă o singură dată. Ecranul NU scrie stocul. Trigger-ul corectează DOAR NEW.rezervor_id, deci
+// completarea nu are voie să schimbe rezervor_id (CAMPURI_COMPLETARE + condiția CAS pe rezervor).
+
+import { paginareKeyset } from '../hrDeciziiUtil.js'
 
 export const ZILE_DUBLURA = 3            // ±3 zile față de data intrării noi
 export const TOLERANTA_DUBLURA = 0.01    // ±1% din cantitatea intrării noi
@@ -118,6 +121,50 @@ export function fereastraDubluri(zi) {
   return de && pana ? { de, pana } : null
 }
 
+const sutimiText = s => `${Math.floor(s / 100)}.${String(s % 100).padStart(2, '0')}`
+
+/**
+ * Intervalul de cantitate (±1%) trimis pe server, ca text zecimal (fără erori de virgulă mobilă).
+ * E calculat în sutimi întregi și LĂRGIT spre exterior (min în jos, max în sus), deci conține sigur
+ * toate cantitățile la ±1%; potrivirea exactă o face apoi gasesteDubluri. null la cantitate invalidă.
+ */
+export function intervalCantitateDubluri(cantitate) {
+  const cS = inSutimi(cantitate)
+  if (cS == null || cS <= 0) return null
+  const minS = Math.floor(cS * (100 - TOLERANTA_DUBLURA * 100) / 100)
+  const maxS = Math.ceil(cS * (100 + TOLERANTA_DUBLURA * 100) / 100)
+  return { min: sutimiText(minS), max: sutimiText(maxS) }
+}
+
+/** Toate filtrele căutării de dubluri pe server: rezervor, perioadă ±3 zile, cantitate ±1%. null = date invalide. */
+export function filtruDubluriServer(nou) {
+  const fer = fereastraDubluri(nou?.data_achizitie)
+  const cant = intervalCantitateDubluri(nou?.cantitate_litri)
+  if (!fer || !cant || nou?.rezervor_id == null || nou.rezervor_id === '') return null
+  return { rezervor_id: nou.rezervor_id, ...fer, ...cant }
+}
+
+export const COLOANE_DUBLURI = 'id, rezervor_id, data_achizitie, cantitate_litri, numar_factura'
+
+/**
+ * Citește de pe server TOATE intrările candidate la dublură (L23: toate filtrele pe server, paginare
+ * keyset pe id până la pagina goală, fără plafon tăcut) și întoarce dublurile exacte, ordonate.
+ * Eroarea de citire se aruncă (L18: nu înseamnă „nicio dublură”).
+ */
+export async function cautaDubluri(client, nou, { pas = 1000 } = {}) {
+  const f = filtruDubluriServer(nou)
+  if (!f) throw new Error('Data sau cantitatea nu sunt valide pentru verificarea dublurilor.')
+  const vecine = await paginareKeyset((ultim, n) => {
+    let q = client.from('logistica_achizitii_vrac').select(COLOANE_DUBLURI)
+      .eq('rezervor_id', f.rezervor_id)
+      .gte('data_achizitie', f.de).lte('data_achizitie', f.pana)
+      .gte('cantitate_litri', f.min).lte('cantitate_litri', f.max)
+    if (ultim != null) q = q.gt('id', ultim)
+    return q.order('id').limit(n)
+  }, pas)
+  return gasesteDubluri(vecine, nou)
+}
+
 /** Mesajul de avertizare (cererea lui Răzvan, textul exact) pentru prima dublură, plus câte mai sunt. */
 export function textAvertizareDubluri(dubluri) {
   if (!dubluri?.length) return ''
@@ -177,12 +224,27 @@ export function notaFactura(dataFactura, vechiLitri, nouLitri) {
   return t
 }
 
+/** Singurele coloane pe care „Completează factura” le poate scrie. NICIODATĂ rezervor_id / data_achizitie:
+ *  trigger-ul de stoc ajustează doar NEW.rezervor_id cu NEW − OLD, deci mutarea rândului pe alt rezervor
+ *  ar lăsa stocul vechiului rezervor necorectat. */
+export const CAMPURI_COMPLETARE = Object.freeze(['numar_factura', 'cantitate_litri', 'observatii', 'cost_total', 'pret_per_litru'])
+
+/** Coloanele citite care intră în condiția CAS: tot ce e folosit în calcul, în validare sau în textul notei. */
+export const CAMPURI_CAS = Object.freeze(['id', 'rezervor_id', 'data_achizitie', 'cantitate_litri', 'furnizor', 'numar_factura', 'cost_total', 'pret_per_litru', 'observatii'])
+
+/** Mesajul la 0 rânduri actualizate (CAS pierdut). */
+export const MESAJ_RAND_SCHIMBAT = 'Rândul s-a schimbat între timp, reîncarcă. Am reîncărcat lista: verifică rândul înainte să completezi din nou.'
+
 /**
- * UPDATE-ul pe același rând + condițiile CAS (L01): rândul se schimbă doar dacă are încă exact
- * cantitatea, numărul facturii și observațiile citite. 0 rânduri = altcineva l-a schimbat între timp.
- * `valori` = rezultatul valid din valideazaFactura.
+ * UPDATE-ul pe același rând + condițiile CAS (L01): rândul se schimbă doar dacă are încă exact TOATE
+ * câmpurile citite și folosite (rezervor, dată, cantitate, furnizor, factură, cost, preț, observații).
+ * 0 rânduri = altcineva l-a schimbat între timp. `valori` = rezultatul valid din valideazaFactura.
+ * `rezervorId` = rezervorul ferestrei: dacă rândul nu e al lui, refuz (nu se mută între rezervoare).
  */
-export function construiesteCompletare(intrare, valori) {
+export function construiesteCompletare(intrare, valori, rezervorId) {
+  if (rezervorId !== undefined && String(intrare?.rezervor_id) !== String(rezervorId)) {
+    throw new Error('Intrarea nu aparține acestui rezervor; reîncarcă lista.')
+  }
   const obsVechi = intrare.observatii == null ? null : String(intrare.observatii)
   const nota = notaFactura(valori.data, intrare.cantitate_litri, valori.cantitate)
   const patch = {
@@ -194,12 +256,12 @@ export function construiesteCompletare(intrare, valori) {
   if (valori.cost != null) patch.cost_total = valori.cost
   // Prețul pe litru urmează costul pe cantitatea nouă (prețul mediu ponderat al rezervorului îl folosește).
   if (cost != null && Number.isFinite(cost) && valori.cantitate > 0) patch.pret_per_litru = Number((cost / valori.cantitate).toFixed(4))
-  const cas = {
-    id: intrare.id,
-    rezervor_id: intrare.rezervor_id,
-    cantitate_litri: intrare.cantitate_litri,
-    numar_factura: intrare.numar_factura == null ? null : intrare.numar_factura,
-    observatii: obsVechi,
+  for (const k of Object.keys(patch)) if (!CAMPURI_COMPLETARE.includes(k)) throw new Error(`Câmp nepermis la completarea facturii: ${k}`)
+  const cas = {}
+  for (const k of CAMPURI_CAS) {
+    // Coloană necitită = nu știm ce compar → refuz, nu IS NULL presupus (fail-closed)
+    if (intrare[k] === undefined) throw new Error(`Lipsește coloana ${k} din rândul citit; reîncarcă lista.`)
+    cas[k] = k === 'observatii' ? obsVechi : intrare[k]
   }
   return { patch, cas }
 }

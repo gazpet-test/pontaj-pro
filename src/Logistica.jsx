@@ -15,7 +15,7 @@ import LitriTronsonLuna from './LitriTronsonLuna.jsx'
 import { paginareKeyset } from './hrDeciziiUtil.js'
 import { STATUS_DESCHIS, FILTRU_BLOCATE, esteTransportBlocat, incarcaTransporturi, filtreazaTransporturi } from './lib/logisticaTransporturi.js'
 import { ziBucuresti } from './adminAlerte.js'
-import { ziUtc, adunaZile, dataRo, litri as fmtLitri, litriCuSemn, lipsesteFactura, avizDinObservatii, dataFacturiiDinObservatii, observatiiLibere, observatiiCuAviz, gasesteDubluri, fereastraDubluri, textAvertizareDubluri, valideazaFactura, construiesteCompletare, aplicaCas, ordoneazaIntrari } from './lib/intrariVrac.js'  // 10.12.2026: intrările vrac + factura pe același rând
+import { ziUtc, adunaZile, dataRo, litri as fmtLitri, litriCuSemn, lipsesteFactura, avizDinObservatii, dataFacturiiDinObservatii, observatiiLibere, observatiiCuAviz, filtruDubluriServer, cautaDubluri, textAvertizareDubluri, valideazaFactura, construiesteCompletare, aplicaCas, ordoneazaIntrari, MESAJ_RAND_SCHIMBAT } from './lib/intrariVrac.js'  // 10.12.2026: intrările vrac + factura pe același rând
 import { creeazaActiunePv, mesajRezultatPv } from './pvPredareAvizActiune.js'  // TKT-2026-0379 r2 (L24), mic și fără dependențe
 import { citesteArhivaCompleta, ARHIVA_INSTABILA, intervalPerioada, incarcaNumeAngajati, proprietariDisponibili, numeAngajat, esteComodatNeatribuit, proprietarComodatId, COMODAT_NEATRIBUIT, SURSA_ROMPETROL_TOATE, surseRompetrol, potrivesteSursa } from './lib/arhivaAlimentari.js'
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
@@ -775,20 +775,22 @@ function AchizitieVracModal({ rezervor, onClose, onSaved, showToast }) {
     if (!form.cantitate_litri || Number(form.cantitate_litri) <= 0) { showToast('Cantitatea trebuie > 0', 'error'); return }
 
     // 10.12.2026 (Răzvan): avizul și factura aceleiași livrări se treceau de două ori → stocul creștea dublu.
-    // Caut pe server intrările rezervorului din ±3 zile; eroarea de citire NU e „nicio dublură” (L18).
-    const fer = fereastraDubluri(form.data_achizitie)
-    if (!fer) { showToast('Data achiziției nu e validă', 'error'); return }
+    // Caut pe server intrările rezervorului din ±3 zile cu cantitatea la ±1%, paginat complet (L23);
+    // eroarea de citire NU e „nicio dublură” (L18).
+    const nou = { rezervor_id: rezervor.id, data_achizitie: form.data_achizitie, cantitate_litri: form.cantitate_litri }
+    if (!filtruDubluriServer(nou)) { showToast('Data sau cantitatea nu sunt valide (cantitatea: cel mult 2 zecimale)', 'error'); return }
     const gen = ++salvareRef.current
     setSaving(true)
-    const { data: vecine, error: errVecine } = await supabase.from('logistica_achizitii_vrac')
-      .select('id, rezervor_id, data_achizitie, cantitate_litri, numar_factura')
-      .eq('rezervor_id', rezervor.id)
-      .gte('data_achizitie', fer.de)
-      .lte('data_achizitie', fer.pana)
-      .order('id')
+    let dubluri
+    try {
+      dubluri = await cautaDubluri(supabase, nou)
+    } catch (e) {
+      if (gen !== salvareRef.current) return
+      setSaving(false)
+      showToast(`Nu am putut verifica dacă livrarea e deja trecută (${e?.message || String(e)}). Încearcă din nou.`, 'error')
+      return
+    }
     if (gen !== salvareRef.current) return
-    if (errVecine) { setSaving(false); showToast(`Nu am putut verifica dacă livrarea e deja trecută (${errVecine.message}). Încearcă din nou.`, 'error'); return }
-    const dubluri = gasesteDubluri(vecine || [], { rezervor_id: rezervor.id, data_achizitie: form.data_achizitie, cantitate_litri: form.cantitate_litri })
     if (dubluri.length) {
       const ok = window.confirm(`⚠️ ${textAvertizareDubluri(dubluri)}\n\nE totuși o livrare NOUĂ și vrei s-o adaugi?`)
       if (!ok) { setSaving(false); return }
@@ -1068,11 +1070,17 @@ function CompleteazaFacturaVracModal({ intrare, rezervor, onClose, onSaved, show
     if (v.erori.length) { showToast(v.erori[0], 'error'); return }
     if (!diferentaOk) { showToast('Confirmă diferența de cantitate față de aviz', 'error'); return }
     if (v.avertizari.length && !window.confirm(`⚠️ ${v.avertizari.join('\n')}\n\nSalvezi totuși?`)) return
-    const { patch, cas } = construiesteCompletare(intrare, v.valori)
+    let patch, cas
+    try {
+      // Rezervorul nu se schimbă niciodată aici (trigger-ul de stoc corectează doar NEW.rezervor_id)
+      ;({ patch, cas } = construiesteCompletare(intrare, v.valori, rezervor.id))
+    } catch (e) {
+      showToast(e?.message || String(e), 'error'); return
+    }
     setSaving(true)
     let res
     try {
-      // CAS (L01): rândul se schimbă doar dacă are încă exact ce am citit (fără factură, aceeași cantitate și observații)
+      // CAS (L01): rândul se schimbă doar dacă are încă exact tot ce am citit și folosit (rezervor, dată, cantitate, factură, cost, preț, observații)
       res = await aplicaCas(supabase.from('logistica_achizitii_vrac').update(patch), cas).select('id')
     } catch (e) {
       res = { data: null, error: e, status: 0 }
@@ -1088,7 +1096,7 @@ function CompleteazaFacturaVracModal({ intrare, rezervor, onClose, onSaved, show
       return
     }
     if (!res.data?.length) {
-      showToast('Rândul a fost schimbat între timp (poate factura e deja completată). Am reîncărcat lista.', 'error')
+      showToast(MESAJ_RAND_SCHIMBAT, 'error')
       onSaved({ inchide: true })
       return
     }
