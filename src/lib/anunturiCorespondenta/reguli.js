@@ -63,7 +63,8 @@ export function tipDinNume(numeFisier) {
  */
 export function clasificaReguli(subiect, numeFisier, text) {
   const surse = {
-    text: normalizeaza(text).split('\n').filter(r => r).slice(0, RANDURI_TEXT).join('\n'),
+    // rândurile goale se păstrează: și la limita de 40, și la „rânduri vecine” (convocare / recepție)
+    text: normalizeaza(text).split('\n').slice(0, RANDURI_TEXT).join('\n'),
     nume: normalizeazaNume(numeFisier),
     subiect: normalizeaza(subiect).replace(/\n/g, ' '),
   }

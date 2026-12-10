@@ -5,9 +5,17 @@
 const SPATII = /[\t    -​  　﻿]+/g
 const LINIUTE = /[‐-―−﹘﹣－]/g
 
+// Caractere invizibile sau de control (format, uz privat, nealocate, control în afara de tab / rând nou).
+// Pot ascunde un semn sau o margine de token: rândurile care le conțin nu dau candidați de termen / sumă (campuri.js).
+const INVIZIBILE = /[\p{Cf}\p{Co}\p{Cn}\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u
+const INVIZIBILE_G = new RegExp(INVIZIBILE.source, 'gu')
+export const areInvizibile = s => INVIZIBILE.test(String(s ?? ''))
+
 /** Litere mici, fără diacritice (și formele cu sedilă), spații reduse, liniuțe de orice fel → '-'. Păstrează rândurile. */
 export function normalizeaza(s) {
   return String(s ?? '')
+    .replace(/﻿/g, ' ').replace(/[​⁠]/g, ' ') // despărțitoare invizibile: tratate ca spațiu, nu lipite
+    .replace(INVIZIBILE_G, '')
     .normalize('NFD').replace(/[̀-ͯ]/g, '')
     .toLowerCase()
     .replace(/\r\n?/g, '\n')

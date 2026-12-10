@@ -1,7 +1,7 @@
 // Singura funcție care produce text pentru oameni (spec §4-F4 și §9.5).
 // NU primește textul documentului: tot ce scrie vine din texte fixe de aici sau din câmpurile validate.
 import { dataRo, esteDataIso } from './normalizare.js'
-import { EMITENTI, CERERI } from './campuri.js'
+import { EMITENTI, CERERI, NUME_PROIECT, NR_CONTRACT } from './campuri.js'
 
 export const TEXT_TIP = {
   ordin_incepere: 'un ordin de începere',
@@ -38,9 +38,15 @@ export const LUNGIME_MAX = 400
  * @returns {string|null} null când tipul nu se anunță sau un câmp nu are forma validată
  */
 export function compuneAnunt(c) {
-  if (!c || !TEXT_TIP[c.tip]) return null
-  if (!EMITENTI.includes(c.emitent) || !esteDataIso(c.dataPrimirii) || typeof c.proiect !== 'string' || !c.proiect) return null
-  if (c.ceCere != null && !CERERI.includes(c.ceCere)) return null
+  // Garda proprie: compozitorul nu se bazează pe apelant. Doar șiruri primitive, chei proprii ale mapărilor
+  // (nu `constructor` / `toString` din prototip) și forma validată a numelui de proiect și a contractului.
+  const sir = v => typeof v === 'string'
+  if (!c || typeof c !== 'object' || !sir(c.tip) || !Object.hasOwn(TEXT_TIP, c.tip)) return null
+  if (!sir(c.emitent) || !EMITENTI.includes(c.emitent) || !Object.hasOwn(TEXT_EMITENT, c.emitent)) return null
+  if (!sir(c.proiect) || !NUME_PROIECT.test(c.proiect) || !esteDataIso(c.dataPrimirii)) return null
+  if (c.contract != null && !(sir(c.contract) && NR_CONTRACT.test(c.contract))) return null
+  if (c.ceCere != null && !(sir(c.ceCere) && CERERI.includes(c.ceCere) && Object.hasOwn(TEXT_CERERE, c.ceCere))) return null
+  if (c.suma != null && !sir(c.suma)) return null
   if (c.termen != null && !esteDataIso(c.termen)) return null
   if (c.suma != null && !(/^\d{1,3}(?:\.\d{3})*(?:,\d{2})?$/.test(c.suma) && (c.moneda === 'lei' || c.moneda === 'EUR'))) return null
 

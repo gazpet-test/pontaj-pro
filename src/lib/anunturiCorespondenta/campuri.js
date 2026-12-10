@@ -1,22 +1,28 @@
 // Validarea câmpurilor (spec §4-F3 și §9.3). Ieșirea modelului e doar o PROPUNERE: termenul și suma se extrag aici,
 // din document, ca tokeni întregi; valoarea modelului e acceptată doar dacă e egală cu un candidat unic.
-import { normalizeaza, esteDataIso, dataValida, iso, adunaZile } from './normalizare.js'
+import { normalizeaza, areInvizibile, esteDataIso, dataValida, iso, adunaZile } from './normalizare.js'
 import { TIPURI, TIPURI_CU_SUMA, EXPR_TERMEN } from './reguli.js'
 
 export const EMITENTI = ['beneficiar', 'diriginte', 'proiectant', 'autoritate', 'subcontractor', 'alt_emitent']
 export const CERERI = ['transmitere_documente', 'prezenta', 'plata', 'remediere', 'raspuns', 'luare_la_cunostinta']
 
 const LUNI = ['ianuarie', 'februarie', 'martie', 'aprilie', 'mai', 'iunie', 'iulie', 'august', 'septembrie', 'octombrie', 'noiembrie', 'decembrie']
-// Margini: nu lipit de altă cifră și nu continuarea unui alt șir cu separatori (111.12.2026, 11.12.20265, 1.11.12.2026).
-const DATA_NUM = /(?<![\d./-])(\d{1,2})([./-])(\d{1,2})\2(\d{4})(?![\d])(?![./-]\d)/g
-const DATA_LIT = new RegExp(`(?<![\\d./-])(\\d{1,2}) (${LUNI.join('|')}) (\\d{4})(?!\\d)`, 'g')
+// Margini: nu lipit de literă sau cifră (abc15.12.2026xyz) și nu continuarea unui alt șir cu separatori
+// (111.12.2026, 11.12.20265, 1.11.12.2026).
+const DATA_NUM = /(?<![\p{L}\p{N}./-])(\d{1,2})([./-])(\d{1,2})\2(\d{4})(?![\p{L}\p{N}])(?![./-][\p{L}\p{N}])/gu
+const DATA_LIT = new RegExp(`(?<![\\p{L}\\p{N}./-])(\\d{1,2}) (${LUNI.join('|')}) (\\d{4})(?![\\p{L}\\p{N}])(?![./-][\\p{L}\\p{N}])`, 'gu')
+
+// Rândurile textului brut, fiecare cu forma normalizată și cu semnalul „are caractere invizibile”.
+function randuri(text) {
+  return String(text ?? '').split(/\r\n?|\n/).map(brut => ({ rand: normalizeaza(brut).replace(/\n/g, ' '), suspect: areInvizibile(brut) }))
+}
 
 /** Candidații de termen: date reale, în interval, de pe rândurile cu expresie de termen. Întoarce ISO-uri distincte. */
 export function candidatiTermen(text, azi) {
   const min = adunaZile(azi, -7), max = adunaZile(azi, 365)
   const gasite = new Set()
-  for (const rand of normalizeaza(text).split('\n')) {
-    if (!EXPR_TERMEN.test(rand)) continue
+  for (const { rand, suspect } of randuri(text)) {
+    if (suspect || !EXPR_TERMEN.test(rand)) continue // rând cu caractere invizibile: marginile nu se pot judeca sigur
     const adauga = (z, l, a) => { if (dataValida(a, l, z)) { const d = iso(a, l, z); if (d >= min && d <= max) gasite.add(d) } }
     for (const m of rand.matchAll(DATA_NUM)) adauga(+m[1], +m[3], +m[4])
     for (const m of rand.matchAll(DATA_LIT)) adauga(+m[1], LUNI.indexOf(m[2]) + 1, +m[3])
@@ -48,16 +54,19 @@ const SUMA = /(?<![\d.,])(\d{1,3}(?:[. ]\d{3})+|\d+)(,\d+)?( ?\))? (lei|ron|eur|
 export function candidatiSuma(text) {
   const candidati = new Map()
   let ambigua = false
-  for (const rand of normalizeaza(text).split('\n')) {
+  for (const { rand, suspect } of randuri(text)) {
     for (const m of rand.matchAll(SUMA)) {
+      if (suspect) { ambigua = true; continue }       // caractere invizibile pe rând: semnul / marginea nu se pot judeca sigur
       const inainte = rand.slice(0, m.index)
       const lipit = inainte.slice(-1)                 // caracterul imediat dinainte
       const anterior = inainte.trimEnd().slice(-1)    // primul caracter ne-spațiu dinainte
       const inchisaDupaNumar = !!m[3], inchisaDupaMoneda = !!m[5]
       const deschisa = lipit === '(' || (lipit === ' ' && anterior === '(')
       if (deschisa || inchisaDupaNumar || inchisaDupaMoneda) { ambigua = true; continue } // paranteze = „cu semn” (sau necurat)
-      if ('-+±'.includes(anterior) && anterior !== '') { ambigua = true; continue }        // semn, peste orice spații
       if (!(lipit === '' || lipit === ' ' || lipit === ':')) { ambigua = true; continue }   // margine stângă necurată
+      // Listă albă pentru ce poate sta înaintea sumei, peste spații: început de rând, literă, cifră sau „: . , ;”.
+      // Orice altceva (minus, plus, ±, tilde, variante Unicode de semn, simboluri) = semn posibil → ambiguu.
+      if (anterior !== '' && !/[\p{L}\p{N}:.,;]/u.test(anterior)) { ambigua = true; continue }
       if (m[2] && m[2].length !== 3) { ambigua = true; continue }                           // zecimale: exact două
       const intreg = m[1].replace(/[. ]/g, '')
       if (intreg.length > 12) { ambigua = true; continue }
@@ -89,8 +98,8 @@ export function sumaRo(bani) {
   return rest ? `${cuPuncte},${String(rest).padStart(2, '0')}` : cuPuncte
 }
 
-const NUME_PROIECT = /^[\p{L}\p{N}][\p{L}\p{N} -]{0,39}$/u
-const NR_CONTRACT = /^[\p{L}\p{N}/.-]{1,20}$/u
+export const NUME_PROIECT = /^[\p{L}\p{N}][\p{L}\p{N} -]{0,39}$/u
+export const NR_CONTRACT = /^[\p{L}\p{N}/.-]{1,20}$/u
 
 /**
  * @param {unknown} brut ieșirea modelului (obiect oarecare)

@@ -92,6 +92,28 @@ describe('clasificaReguli', () => {
   for (const [t, text] of Object.entries(pozitive)) {
     it(`pozitiv: ${t}`, () => expect(tip('', 'doc.pdf', text)).toBe(t))
   }
+  // Câte un negativ pe fiecare tip: text apropiat ca vocabular, care NU trebuie să dea tipul respectiv.
+  const negative = {
+    ordin_sistare: 'S-a discutat despre o eventuală sistare, fără ordin.',
+    ordin_reluare: 'Reluarea discuțiilor are loc săptămâna viitoare.',
+    ordin_incepere: 'Începerea lucrărilor depinde de ordinul administrativ ce urmează.',
+    predare_amplasament: 'Amplasamentul a fost vizitat; predarea documentelor se face separat.',
+    convocare_receptie: 'Recepția materialelor s-a făcut ieri.\n\n\nConvocare la ședința de șantier de joi.',
+    notificare_penalitati: 'Notificare privind schimbarea adresei de corespondență.',
+    garantie: 'Perioada de garanție a echipamentului este de 24 de luni.',
+    factura: 'Vă transmitem factura proforma atașată.',
+    adresa_cu_termen: 'Lucrările continuă până la finalizare, în termenul contractual.',
+    rutina: 'Raportul comisiei de evaluare este atașat.',
+  }
+  for (const [t, text] of Object.entries(negative)) {
+    it(`negativ: ${t}`, () => expect(tip('', 'doc.pdf', text)).not.toBe(t))
+  }
+  it('rândurile goale se păstrează: „rânduri vecine” și limita de 40', () => {
+    expect(tip('', 'doc.pdf', 'convocare\n\nrecepție')).toBe('altul')
+    expect(tip('', 'doc.pdf', 'convocare\nrecepție')).toBe('convocare_receptie')
+    expect(tip('', 'doc.pdf', '\n'.repeat(40) + 'ordin de sistare')).toBe('altul')
+    expect(tip('', 'doc.pdf', '\n'.repeat(39) + 'ordin de sistare')).toBe('ordin_sistare')
+  })
   it('negativ: text fără nicio expresie → altul', () => {
     expect(tip('Buna ziua', 'doc.pdf', 'Vă transmitem atașat planșele solicitate.')).toBe('altul')
   })
@@ -145,6 +167,20 @@ describe('candidatiTermen', () => {
     expect(candidatiTermen('până la 11.12.20265', AZI)).toEqual([])
     expect(candidatiTermen('până la 1.11.12.2026', AZI)).toEqual([])
   })
+  it('nu găsește o dată lipită de litere (ambele margini, ambele forme)', () => {
+    expect(candidatiTermen('până la abc15.12.2026xyz', AZI)).toEqual([])
+    expect(candidatiTermen('până la abc15.12.2026', AZI)).toEqual([])
+    expect(candidatiTermen('până la 15.12.2026xyz', AZI)).toEqual([])
+    expect(candidatiTermen('până la ț15.12.2026', AZI)).toEqual([])
+    expect(candidatiTermen('până la x5 ianuarie 2027', AZI)).toEqual([])
+    expect(candidatiTermen('până la 5 ianuarie 2027x', AZI)).toEqual([])
+    expect(candidatiTermen('până la (15.12.2026), ora 10', AZI)).toEqual(['2026-12-15'])
+  })
+  it('rând cu caractere invizibile: niciun candidat', () => {
+    expect(candidatiTermen('până la 15.12⁠.2026', AZI)).toEqual([])
+    expect(candidatiTermen('până la 1​5.12.2026', AZI)).toEqual([])
+    expect(candidatiTermen('până la ‮15.12.2026', AZI)).toEqual([])
+  })
   it('data de pe un rând fără expresie de termen nu contează', () => {
     expect(candidatiTermen('Nr. 100 din 15.12.2026\nvă rugăm să răspundeți', AZI)).toEqual([])
   })
@@ -173,6 +209,16 @@ describe('candidatiSuma', () => {
   })
   it('semnul face parte din token', () => {
     for (const t of ['-100 lei', '- 100 lei', '− 100 lei', '+100 lei', '± 100 lei']) expect(una(t), t).toEqual({ candidati: [], ambigua: true })
+  })
+  it('semn ascuns de un caracter invizibil sau scris cu alt simbol: ambiguu, niciun candidat', () => {
+    const cazuri = ['-⁠ 100 lei', '-⁠100 lei', '-​ 100 lei', '-­100 lei', '‭- 100 lei', '(⁠100) lei', '(100⁠) lei',
+      '~ 100 lei', '˗ 100 lei', '⁻100 lei', '= 100 lei', '< 100 lei']
+    for (const t of cazuri) expect(una(t), JSON.stringify(t)).toEqual({ candidati: [], ambigua: true })
+    expect(una('250 lei\n-⁠ 100 lei')).toEqual({ candidati: [{ bani: 25000, moneda: 'lei' }], ambigua: true })
+  })
+  it('caracter invizibil în interiorul numărului: ambiguu', () => {
+    expect(una('1⁠000 lei').ambigua).toBe(true)
+    expect(una('10​0 lei').ambigua).toBe(true)
   })
   it('suma în paranteze e „cu semn”', () => {
     for (const t of ['(100) lei', '( 100 ) lei', '(100 lei)', '( 100 lei )']) expect(una(t), t).toEqual({ candidati: [], ambigua: true })
@@ -265,6 +311,46 @@ describe('compuneAnunt', () => {
   it('rândul opțional', () => {
     const t = compuneAnunt({ ...C, tip: 'notificare_penalitati', termen: '2026-12-20', ceCere: 'plata', suma: '1.250,50', moneda: 'lei' })
     expect(t.split('\n')[1]).toBe('Termen: 20.12.2026. Se cere: o plată. Sumă: 1.250,50 lei.')
+  })
+  // Textele contractuale, scrise aici de mână (NU luate din constantele codului): o schimbare a unui text fix pică aici.
+  it('textele fixe, așteptări independente', () => {
+    const tipuri = {
+      ordin_incepere: 'un ordin de începere', ordin_sistare: 'un ordin de sistare', ordin_reluare: 'un ordin de reluare',
+      predare_amplasament: 'un proces-verbal de predare a amplasamentului', convocare_receptie: 'o convocare la recepție',
+      adresa_cu_termen: 'o adresă cu termen', notificare_penalitati: 'o notificare de penalități',
+      garantie: 'o adresă privind garanția', factura: 'o factură',
+    }
+    const emitenti = {
+      beneficiar: 'beneficiar', diriginte: 'dirigintele de șantier', proiectant: 'proiectant', autoritate: 'o autoritate',
+      subcontractor: 'un subcontractant', alt_emitent: 'alt emitent',
+    }
+    const cereri = {
+      transmitere_documente: 'transmiterea unor documente', prezenta: 'prezența la data anunțată', plata: 'o plată',
+      remediere: 'remedierea unor lucrări', raspuns: 'un răspuns', luare_la_cunostinta: 'luare la cunoștință',
+    }
+    expect(Object.keys(tipuri).sort()).toEqual([...TIPURI_ANUNTABILE].sort())
+    expect(Object.keys(emitenti).sort()).toEqual([...EMITENTI].sort())
+    expect(Object.keys(cereri).sort()).toEqual([...CERERI].sort())
+    for (const [tip, tt] of Object.entries(tipuri)) for (const [emitent, te] of Object.entries(emitenti)) {
+      expect(compuneAnunt({ ...C, tip, emitent, contract: null }))
+        .toBe(`📨 Valea Mare Lot 2 — a venit ${tt}, de la ${te}, primit pe 10.12.2026.\nDocumentul e în ERP la proiect.`)
+    }
+    for (const [ceCere, tc] of Object.entries(cereri)) {
+      expect(compuneAnunt({ ...C, ceCere }).split('\n')[1]).toBe(`Se cere: ${tc}.`)
+    }
+  })
+  it('garda proprie: chei din prototip, tipuri neprimitive, proiect / contract cu formă nevalidată → null', () => {
+    for (const tip of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) expect(compuneAnunt({ ...C, tip }), tip).toBeNull()
+    expect(compuneAnunt({ ...C, emitent: 'constructor' })).toBeNull()
+    expect(compuneAnunt({ ...C, ceCere: 'toString' })).toBeNull()
+    expect(compuneAnunt({ ...C, tip: ['ordin_incepere'] })).toBeNull()
+    expect(compuneAnunt({ ...C, proiect: { toString: () => 'x' } })).toBeNull()
+    expect(compuneAnunt({ ...C, proiect: 'mesaj arbitrar: sunați acum!' })).toBeNull()
+    expect(compuneAnunt({ ...C, proiect: 'x'.repeat(41) })).toBeNull()
+    expect(compuneAnunt({ ...C, contract: 'instrucțiune arbitrară' })).toBeNull()
+    expect(compuneAnunt({ ...C, contract: 805 })).toBeNull()
+    expect(compuneAnunt({ ...C, suma: 100, moneda: 'lei' })).toBeNull()
+    expect(compuneAnunt('text')).toBeNull()
   })
   it('tip neanunțabil sau câmp cu formă nevalidată → null', () => {
     expect(compuneAnunt({ ...C, tip: 'rutina' })).toBeNull()
