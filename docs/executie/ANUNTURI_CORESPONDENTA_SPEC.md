@@ -300,8 +300,8 @@ Riscuri rămase:
 - copiile de lucru ale scanurilor stau în `paw-data`, citibile de celelalte unelte de pe server: până la 7 zile în mod
   normal, mai mult dacă cererea OCR e blocată (cu alertă zilnică);
 - detectarea „document despre o persoană” (§9.4) e pe tipare și poate rata. Ce scapă ajunge la owner ca propunere cu
-  text din șablon (tip, emitent, termen, sumă) — fără nume și fără date de identificare, dar posibil despre un subiect
-  care nu trebuia anunțat. Asta e limita reziduală, iar poarta ei e aprobarea.
+  text din șablon (tip, emitent, termen, sumă) — fără nume, dar posibil despre un subiect care nu trebuia anunțat, iar
+  termenul sau suma pot avea, rar, înțeles personal (§4-F3). Asta e limita reziduală, iar poarta ei e aprobarea.
 
 ## 6. Felii
 
@@ -396,8 +396,11 @@ dat aceeași dată; zero → câmp gol, motiv `termen_negasit`; doi sau mai mul�
 două zecimale; mărginit la stânga de început de rând, spațiu sau `:` și la dreapta de spațiu urmat de monedă
 (`lei`, `RON`, `EUR`, `euro`) pe același rând — deci `100` nu se găsește în `1000 lei`, iar un număr fără monedă lângă el
 nu e candidat. **Semnul face parte din token:** dacă înaintea cifrelor, peste orice spații orizontale, stă `-`, `−`, `–`,
-`+`, `±` sau `(` (sumă în paranteze), tokenul e „cu semn” și **nu e candidat**; în plus, prezența lui face suma
-`suma_ambigua` pentru tot documentul (teste: `-100 lei`, `- 100 lei`, `(100) lei`, `: 100 lei`, `100 lei`). Valoare > 0 și < 1.000.000.000. Rezultat, la fel: exact un candidat distinct (valoare + monedă) în tot
+`+` sau `±`, tokenul e „cu semn” și **nu e candidat**. **Suma în paranteze** se recunoaște separat, ca pereche: `(`,
+spații opționale, tokenul numeric, spații opționale, `)`, apoi spațiu și moneda — sau moneda înăuntrul parantezei
+(`(100 lei)`); și ea e „cu semn”. Orice sumă cu semn găsită oriunde în text dă `suma_ambigua` pentru tot documentul,
+**chiar dacă există și o altă sumă pozitivă validă** (teste: `-100 lei`, `- 100 lei`, `(100) lei`, `( 100 ) lei`,
+`(100 lei)`, `250 lei` + `(100) lei` în același text → ambiguă; `: 100 lei`, `100 lei` → candidat). Valoare > 0 și < 1.000.000.000. Rezultat, la fel: exact un candidat distinct (valoare + monedă) în tot
 textul și egal cu al modelului → acela; altfel câmp gol, cu motiv `suma_negasita` / `suma_ambigua` / `suma_nepotrivita`.
 „Cu și fără TVA” în același document înseamnă două sume → `suma_ambigua`, anunțul pleacă fără sumă.
 
@@ -405,15 +408,16 @@ Un câmp gol nu oprește anunțul: rândul opțional din șablon lipsește.
 
 ### 9.4 `semneSensibile(subiect, numeFisier, text) → string[]`
 
-Rolul funcției: să spună dacă documentul **este despre o persoană**, nu să curețe textul anunțului (acela nu poate conține
-date personale, §4-F3). Întoarce lista semnelor găsite (goală = curat). HR: `curriculum vitae`, `\bcv\b`,
+Rolul funcției: să spună dacă documentul **este despre o persoană**, nu să curețe textul anunțului (în acela intră din
+document doar un termen și o sumă, cu limita reziduală din §4-F3). Întoarce lista semnelor găsite (goală = curat). HR: `curriculum vitae`, `\bcv\b`,
 `contract individual de munca`, `decizie de (incetare\|suspendare\|sanctionare)`, `concediu medical`,
 `adeverinta de (salariat\|venit)`, `stat de plata`, `fisa postului`. Act personal: 13 cifre legate care încep cu 1–8
 (formă de CNP), `\bCNP\b`, `domiciliat`, `cu domiciliul`, `carte de identitate`, `\bCI seria\b`, `persoana fizica`,
 `subsemnatul`. Orice semn → apelantul dă `neclar`, **fără text propus**.
 
 Nu se caută telefoane, adrese poștale sau IBAN-uri: apar în antetul oricărei adrese oficiale (ale firmelor), deci ar trece
-totul în `neclar` fără niciun câștig — ele nu pot ajunge în anunț oricum. Limita detectării e spusă în §5.
+totul în `neclar` fără niciun câștig, iar forma lor nu trece de regulile pentru termen și sumă (§9.3). Limita detectării
+e spusă în §5.
 
 ### 9.5 Normalizare și `compuneAnunt(campuri, proiect) → string`
 
