@@ -186,7 +186,7 @@ console.log('3. aducerea în ecran a unui schelet (_JS_ADUCE din wa_colector.py)
 const pySrc = readFileSync(join(ROOT, 'scripts/wa/wa_colector.py'), 'utf8')
 const sursaPy = (nume) => { const i = pySrc.indexOf(nume + ' = r"""'); return i >= 0 ? pySrc.slice(i + nume.length + 7, pySrc.indexOf('"""', i + nume.length + 7)) : null }
 // _JS_ADUCE / _JS_EXTINDE primesc in Python textul lui _JS_TEXT_PANOU si _JS_MARCAJ_GRUP in locul marcajelor __JS_...__ (aceeasi inlocuire aici)
-const cuGrup = (s) => s === null ? null : s.split('__JS_TEXT_PANOU__').join(sursaPy('_JS_TEXT_PANOU')).split('__JS_MARCAJ_GRUP__').join(sursaPy('_JS_MARCAJ_GRUP'))
+const cuGrup = (s) => s === null ? null : s.split('__JS_TEXT_PANOU__').join(sursaPy('_JS_TEXT_PANOU')).split('__JS_MARCAJ_GRUP__').join(sursaPy('_JS_MARCAJ_GRUP')).split('__JS_CANDIDATI_PANOU__').join(sursaPy('_JS_CANDIDATI_PANOU'))
 const aduceSrc = cuGrup(sursaPy('_JS_ADUCE'))
 ok(aduceSrc !== null && aduceSrc.trim().startsWith('(a) =>'), '_JS_ADUCE găsit în wa_colector.py')
 const NRP = `<div data-testid="drawer-right"><div data-testid="chat-info-drawer"><span data-testid="contact-info-secondary-title"><span>${ch(0x202A)}+40 710 000 001${ch(0x202C)}</span></span></div></div>`
@@ -573,6 +573,35 @@ for (const [et, inter] of [['fără numărul de membri', '<span dir="auto">Grup<
   ['cu text în plus', '<span dir="auto">Grup</span>  ' + ch(0xB7) + ' <button type="button">Membri: 19</button> <span>Admin</span>']]) {
   g = pgG({ panou: PGR(TG, inter), randuri: rRestr(43) + r0a(44) })
   ok(g.aduce(argG(44)) === false && g.derulate.length === 0 && J_(g.ext(argG(43))) === J_({ apasat: false, motiv: 'GRUP' }), `forma compusă ${et} = nimic derulat / apăsat`)
+}
+// jak #1360 r1: (P1) un container care cuprinde lista membrilor / o descriere cu <br> / un compus mare NU poate forma marcajul; (P2) aceleași candidate
+// și plafoane în extractor -> Python și în _JS_ADUCE / _JS_EXTINDE (60 de frunze cu text, 60 de compuse), deci aceeași decizie pe ambele trasee
+const PGX = (corp) => `<div data-testid="drawer-right"><div data-testid="chat-info-drawer"><div><span dir="auto">${TG}</span></div>${corp}</div></div>`
+const PYC = (cap) => { try { return JSON.parse(execFileSync('bash', ['-c', 'exec "$1" -X utf8 -c "$2" "$3" "$4"', '_', process.env.WA_PROBA_PYTHON || 'python3', PYG, join(ROOT, 'scripts/wa'), TG],
+  { input: JSON.stringify(cap), encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] })) } catch (e) { if (e && (e.code || e.status === 127)) infra('procesul Python nu a pornit'); return null } }
+const decizii = (corp) => {
+  const w = domGrup(PGX(corp)); w.Element.prototype.getBoundingClientRect = wg.Element.prototype.getBoundingClientRect
+  const py = PYC(extractor(w.document)); const gg = pgG({ panou: PGX(corp), randuri: rRestr(43) + r0a(44) })
+  return { py: !!(py && py.curat === true && py.lot.length === 3), aduce: gg.aduce(argG(44)) === true, ext: gg.ext(argG(43))?.apasat === true }
+}
+const MB = '<span>Grup</span> ' + ch(0xB7) + ' '
+for (const [et, corp, asteptat] of [
+  ['compus valid (control)', `<div><span>${MB}<button>Membri: 19</button></span></div>`, true],
+  ['container peste lista membrilor', `<div><span>${MB}</span><div role="list"><div role="listitem"><span>Membri: 19</span></div></div></div>`, false],
+  ['descriere cu <br>', `<div><span>Grup ${ch(0xB7)}<br>Membri: 19</span></div>`, false],
+  ['compus cu iconiță', `<div><span>${MB}<svg><title>Membri: 19</title></svg></span></div>`, false],
+  ['compus mare (5 elemente)', `<div><span><b>G</b><b>r</b><b>u</b><b>p</b> ${ch(0xB7)} <b>Membri: 19</b></span></div>`, false],
+  ['marcaj după 60 de frunze', '<div>' + '<span>x</span>'.repeat(60) + `<span>${MB}<button>Membri: 19</button></span></div>`, true],
+  ['titlu după 60 de frunze', '<div>' + '<span>x</span>'.repeat(60) + '</div>', null]]) {
+  const corp2 = asteptat === null ? '' : corp
+  const d = asteptat === null ? (() => {
+    const html = `<div data-testid="drawer-right"><div data-testid="chat-info-drawer">${'<span>x</span>'.repeat(60)}<div><span dir="auto">${TG}</span></div><div><span>${MB}<button>Membri: 19</button></span></div></div></div>`
+    const w = domGrup(html); w.Element.prototype.getBoundingClientRect = wg.Element.prototype.getBoundingClientRect
+    const py = PYC(extractor(w.document)); const gg = pgG({ panou: html, randuri: rRestr(43) + r0a(44) })
+    return { py: !!(py && py.curat === true && py.lot.length === 3), aduce: gg.aduce(argG(44)) === true, ext: gg.ext(argG(43))?.apasat === true }
+  })() : decizii(corp2)
+  const exp = asteptat === null ? false : asteptat
+  ok(d.py === exp && d.aduce === exp && d.ext === exp, `paritate extractor -> Python / _JS_ADUCE / _JS_EXTINDE: ${et} = ${exp ? 'acceptat' : 'respins'} pe toate trei` + ` (${J_(d)})`)
 }
 const brL = extractor(domGrup(PGR(TG, '<span dir="auto">Grup</span> <span>' + 'x'.repeat(130) + '</span>')).document).panou_grup_brut
 ok(brL.includes('<lung>') && !brL.some((s) => s.includes('x'.repeat(130))), 'compusele peste 120 de puncte de cod nu intră (frunza lungă ajunge doar ca <lung>)')

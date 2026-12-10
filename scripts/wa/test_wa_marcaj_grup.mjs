@@ -49,21 +49,24 @@ for (const k of [10, 13, 0, 9, 0x1C, 0x7F, 0x85, 0x2028, 0x2029]) {
   }
 }
 ok(ctrl, 'control / separator de rand in textul BRUT (in interior si la capete) = <control>, deci niciun marcaj')
-ok(extractorSrc.split('  const textPanou = ' + TEXT_PANOU + LF).length === 2 && extractorSrc.includes('const s = textPanou(e.textContent)'),
+const CANDIDATI = sursaPy('_JS_CANDIDATI_PANOU')
+ok(extractorSrc.split('  const textPanou = ' + TEXT_PANOU + LF).length === 2 && extractorSrc.includes('const s = textPanou(e.textContent)')
+  && !!CANDIDATI && extractorSrc.split('    const candidatiPanou = ' + CANDIDATI + LF).length === 2 && extractorSrc.includes('const cand = candidatiPanou(pEl, textPanou)'),
   'extractorul (wa_extrage_rand.js) foloseste EXACT acelasi textPanou')
 for (const nume of ['_JS_ADUCE', '_JS_EXTINDE']) {
   const s = sursaPy(nume) || ''
-  ok(s.split('const textPanou = __JS_TEXT_PANOU__, marcajGrup = __JS_MARCAJ_GRUP__').length === 2 && s.includes('const tx = fr.map((e) => textPanou(e.textContent))')
-    && s.split('!toate.some((e) => marcajGrup(e.textContent))').length === 2 && !s.includes('fr.some(') && !s.includes('tx.some(') && !s.includes("normalize('NFD')"),
+  ok(s.split('const textPanou = __JS_TEXT_PANOU__, marcajGrup = __JS_MARCAJ_GRUP__, candidatiPanou = __JS_CANDIDATI_PANOU__').length === 2
+    && s.includes('const cand = candidatiPanou(pEl, textPanou)') && s.split('![...cand.frunze, ...cand.compuse].some((e) => marcajGrup(e.textContent))').length === 2
+    && !s.includes('fr.some(') && !s.includes('toate.some(') && !s.includes('tx.some(') && !s.includes("normalize('NFD')"),
   `${nume}: regula comuna (o data), titlul pe textPanou, marcajul pe textContent BRUT (jak #1359 r2), fara normalizarea veche`)
 }
-ok(pySrc.split('.replace("__JS_TEXT_PANOU__", _JS_TEXT_PANOU).replace("__JS_MARCAJ_GRUP__", _JS_MARCAJ_GRUP)').length === 3, 'inlocuirea marcajelor in ambele functii JS')
+ok(pySrc.split('.replace("__JS_TEXT_PANOU__", _JS_TEXT_PANOU).replace("__JS_MARCAJ_GRUP__", _JS_MARCAJ_GRUP).replace("__JS_CANDIDATI_PANOU__", _JS_CANDIDATI_PANOU)').length === 3, 'inlocuirea marcajelor in ambele functii JS')
 
 console.log('2b. TRASEUL REAL din browser (jak #1359 r2): _JS_ADUCE / _JS_EXTINDE intregi, pe o pagina falsa cu frunzele panoului, pentru TOT tabelul')
 // pagina falsa minima (fara jsdom): antetul cu titlul, panoul cu doua frunze (titlul grupului + textul de probat, BRUT, ca textContent) si un rand cu
 // data-id. _JS_ADUCE: marcaj valid = true (randul derulat), altfel false. _JS_EXTINDE: marcaj valid = trece de GRUP si se opreste la FARA_BUTON.
 const TG = 'Grup  de proba - Lot1'
-const cuGrup = (s) => s === null ? null : s.split('__JS_TEXT_PANOU__').join(TEXT_PANOU).split('__JS_MARCAJ_GRUP__').join(MARCAJ)
+const cuGrup = (s) => s === null ? null : s.split('__JS_TEXT_PANOU__').join(TEXT_PANOU).split('__JS_MARCAJ_GRUP__').join(MARCAJ).split('__JS_CANDIDATI_PANOU__').join(CANDIDATI)
 let aduce, extinde
 const paginaFalsa = (textMarcaj, titluPanou = TG) => {
   const frunza = (t) => ({ children: [], textContent: t, closest: () => null })

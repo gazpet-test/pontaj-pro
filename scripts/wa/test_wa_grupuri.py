@@ -197,10 +197,10 @@ class IdentitateGrup(unittest.TestCase):
         for nume, src in (("aducere", C._JS_ADUCE), ("extindere", C._JS_EXTINDE)):
             with self.subTest(nume=nume):
                 self.assertNotIn("__JS_", src)
-                self.assertEqual(src.count("const textPanou = " + C._JS_TEXT_PANOU + ", marcajGrup = " + C._JS_MARCAJ_GRUP + "\n"), 1)
+                self.assertEqual(src.count("const textPanou = " + C._JS_TEXT_PANOU + ", marcajGrup = " + C._JS_MARCAJ_GRUP + ", candidatiPanou = " + C._JS_CANDIDATI_PANOU + "\n"), 1)
                 self.assertNotIn("normalize('NFD')", src)
                 # jak #1359 r2: marcajul pe textContent BRUT al frunzelor, nu pe textul curatat de textPanou
-                self.assertEqual(src.count("!toate.some((e) => marcajGrup(e.textContent))"), 1); self.assertNotIn("fr.some(", src)
+                self.assertEqual(src.count("![...cand.frunze, ...cand.compuse].some((e) => marcajGrup(e.textContent))"), 1); self.assertNotIn("fr.some(", src); self.assertNotIn("toate.some(", src)
                 self.assertNotIn("tx.some(", src)
 
     def test_instantaneu(self):
