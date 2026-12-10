@@ -141,3 +141,11 @@ Neschimbat intenționat: `w_deconteaza` acceptă un cost raportat ≤ 100 $ (lim
 - Numerotarea versiunilor: `max + 1` sub lock-ul cererii; o inserare concurentă din ecranul vechi pe aceeași licitație dă 23505 → rezultatul se reia
   idempotent (același token).
 - Proba de concurență nu a rulat pe un cluster real în sesiunea de cod (fără PostgreSQL local); sintaxa și extragerea ei sunt verificate pe PGlite.
+
+## Predarea pe bucăți (10.12.2026)
+
+La testul Șincai–Balda, predarea integrală a depășit limita de 32.000 de tokeni. Generatorul poate preda câte un obiect sau subobiect prin `preda_bucata`, apoi încheie cu `preda_grafic`. Retrimiterea aceluiași obiect îl înlocuiește; bucățile se combină în ordinea primei primiri, iar graficul complet trece prin aceeași validare și același motor. Codurile duplicate sunt respinse explicit.
+
+Sunt permise cel mult 60 de bucăți și 80 de ture; o bucată are cel mult 400 de activități și 1.500 de legături, iar totalul respectă limitele graficului (3.000 și 10.000). Un răspuns trunchiat este ignorat integral și se cere reluarea pe bucăți mai mici; după două trunchieri, a treia oprește cererea. Fiecare tură este un apel obișnuit, rezervat și decontat, inclusiv cele trunchiate; contextul anterior folosește cache-ul rulant.
+
+Raport implementare: `schema.mjs` validează și combină bucățile; `generator.mjs` gestionează uneltele, limitele și trunchierea; `grafic_worker.test.mjs` adaugă probe simulate pentru combinare, corectare, înlocuire, duplicate, întrebări, trunchiere și limite. Testele rulează în vitest (worker/grafic-automat), cu API-ul simulat.

@@ -50,8 +50,34 @@ export const SCHEMA_PREDARE = {
 const eObiect = x => x !== null && typeof x === 'object' && !Array.isArray(x)
 const textBun = (x, max) => typeof x === 'string' && x.trim().length > 0 && x.length <= max
 
+export const SCHEMA_BUCATA = {
+  type: 'object', additionalProperties: false, required: ['obiect', 'activitati'],
+  properties: { obiect: s(60), activitati: { ...SCHEMA_PREDARE.properties.activitati, maxItems: 400 },
+    legaturi: { ...SCHEMA_PREDARE.properties.legaturi, maxItems: 1500 } },
+}
+
+export function valideazaBucata(x) {
+  if (!eObiect(x)) return { ok: false, erori: ['bucata: obiect obligatoriu'] }
+  const erori = []
+  for (const k of Object.keys(x)) if (!['obiect', 'activitati', 'legaturi'].includes(k)) erori.push(`bucata: cheie necunoscută „${k}”`)
+  if (!textBun(x.obiect, 60)) erori.push('obiect: text nevid ≤ 60')
+  if (!Array.isArray(x.activitati) || x.activitati.length > 400) erori.push('activitati: listă de cel mult 400 elemente')
+  if (x.legaturi !== undefined && (!Array.isArray(x.legaturi) || x.legaturi.length > 1500)) erori.push('legaturi: listă de cel mult 1500 elemente')
+  const v = valideazaIesire({ tip: 'grafic', activitati: x.activitati, legaturi: x.legaturi }, { bucata: true })
+  if (!v.ok) erori.push(...v.erori)
+  return erori.length ? { ok: false, erori } : { ok: true, iesire: x }
+}
+
+export function combinaBucati(bucati, final) {
+  if (!eObiect(final)) return { ok: false, erori: ['ieșirea nu e un obiect'] }
+  if (final.activitati !== undefined && !Array.isArray(final.activitati)) return { ok: false, erori: ['activitati: listă obligatorie'] }
+  if (final.legaturi !== undefined && !Array.isArray(final.legaturi)) return { ok: false, erori: ['legaturi: listă obligatorie'] }
+  return valideazaIesire({ ...final, activitati: [...bucati.flatMap(b => b.activitati), ...(final.activitati || [])],
+    legaturi: [...bucati.flatMap(b => b.legaturi || []), ...(final.legaturi || [])] })
+}
+
 // → { ok: true, iesire } sau { ok: false, erori: [...] } (cel mult 50 de erori, ca mesajul înapoi spre generator să rămână mic)
-export function valideazaIesire(x) {
+export function valideazaIesire(x, { bucata = false } = {}) {
   const erori = []
   const e = m => { if (erori.length < 50) erori.push(m) }
   const chei = (o, permise, unde) => { for (const k of Object.keys(o)) if (!permise.includes(k)) e(`${unde}: cheie necunoscută „${k}”`) }
@@ -94,7 +120,7 @@ export function valideazaIesire(x) {
   } else if (x.tip === 'grafic') {
     if (x.intrebari !== undefined) e('ieșire: un grafic nu are întrebări (cu date lipsă se predau doar întrebările)')
     const coduri = new Set()
-    if (!Array.isArray(x.activitati) || x.activitati.length < 1 || x.activitati.length > LIMITE.activitati) e(`activitati: listă de 1–${LIMITE.activitati} elemente`)
+    if (!Array.isArray(x.activitati) || (!bucata && x.activitati.length < 1) || x.activitati.length > LIMITE.activitati) e(`activitati: listă de 1–${LIMITE.activitati} elemente`)
     else x.activitati.forEach((a, i) => {
       const u = `activitati[${i}]`
       if (!eObiect(a)) return e(`${u}: nu e obiect`)
@@ -125,7 +151,7 @@ export function valideazaIesire(x) {
       const u = `legaturi[${i}]`
       if (!eObiect(l)) return e(`${u}: nu e obiect`)
       chei(l, ['de', 'la', 'tip', 'lag_zile', 'motiv', 'control'], u)
-      for (const k of ['de', 'la']) if (!(typeof l[k] === 'string' && coduri.has(l[k]))) e(`${u}.${k}: cod de activitate existent`)
+      for (const k of ['de', 'la']) if (!(typeof l[k] === 'string' && (bucata ? textBun(l[k], 40) : coduri.has(l[k])))) e(`${u}.${k}: cod de activitate existent`)
       if (!TIPURI_LEGATURA.includes(l.tip)) e(`${u}.tip: ${TIPURI_LEGATURA.join(' / ')}`)
       if (l.lag_zile !== undefined && !(Number.isInteger(l.lag_zile) && Math.abs(l.lag_zile) <= 500)) e(`${u}.lag_zile: întreg −500…500`)
       if (l.motiv !== undefined && !textBun(l.motiv, 500)) e(`${u}.motiv: text nevid ≤ 500`)
