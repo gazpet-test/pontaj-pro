@@ -160,12 +160,27 @@
       const s = String(e.textContent || '').replace(/\p{Cf}/gu, '').trim()
       if (/^\+[0-9][0-9 ()\-.]{7,}$/.test(s)) numere.push(s)
     }
+    // candidatii panoului = ACEEASI functie ca _JS_CANDIDATI_PANOU din wa_colector.py (verificat textual de test_wa_marcaj_grup.mjs; jak #1360 r1):
+    // frunzele (primele 60 cu text) dau titlul; marcajul se cauta pe frunze SI pe compusele mici (forma reala 10.12.2026: <span><span>Grup</span>  ·
+    // <button>Membri: 19</button></span>) — compus = cel mult 4 elemente in el, fara liste / subtitlu / iconite / <br> in el, cel mult 120 de puncte de cod
+    const candidatiPanou = (pEl, textPanou) => {
+    const ex = '[role="listitem"], [role="list"], [data-testid="chat-subtitle"], svg'
+    const frunze = [], compuse = []
     for (const e of pEl.querySelectorAll('*')) {
-      if (e.children.length || e.closest('[role="listitem"], [role="list"], [data-testid="chat-subtitle"], svg')) continue
-      const s = textPanou(e.textContent)
-      if (s) { panouGrup.push(s.length > 120 ? '<lung>' : s); const b = String(e.textContent || ''); panouGrupBrut.push([...b].length > 120 ? '<lung>' : b) }
-      if (panouGrup.length >= 60) break
+      if (e.closest(ex)) continue
+      if (!e.children.length) { if (frunze.length < 60 && textPanou(e.textContent)) frunze.push(e); continue }
+      if (compuse.length >= 60 || e.querySelector(ex + ', br') || e.querySelectorAll('*').length > 4) continue
+      const b = String(e.textContent || '')
+      if (b.trim() && [...b].length <= 120) compuse.push(e)
     }
+    return { frunze, compuse }
+  }
+    const cand = candidatiPanou(pEl, textPanou)
+    for (const e of cand.frunze) {
+      const s = textPanou(e.textContent)
+      panouGrup.push(s.length > 120 ? '<lung>' : s); const b = String(e.textContent || ''); panouGrupBrut.push([...b].length > 120 ? '<lung>' : b)
+    }
+    for (const e of cand.compuse) panouGrupBrut.push(String(e.textContent || ''))
   }
   const cuMarcaje = (r) => {
     const o = extrage(r)

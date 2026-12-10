@@ -379,8 +379,8 @@ def marcaj_grup(brut):
 
 def grup_din_panou(texte, titlu, brute):
     """„Info grup” (deschis) arata grupul cerut DOAR daca printre textele panoului (fara listele de membri) e EXACT titlul confirmat (`texte` = textele
-    curatate de extractor, textPanou) si un marcaj de grup in textele BRUTE ale acelorasi elemente (`brute` = textContent neprelucrat, jak #1359 r2: marcajul
-    nu se valideaza niciodata pe forma curatata). Lista lipsa / goala / alt titlu / fara marcaj in `brute` = False (fail-closed)."""
+    curatate de extractor, textPanou) si un marcaj de grup in textele BRUTE (`brute` = textContent neprelucrat al frunzelor + al elementelor compuse scurte,
+    forma reala 10.12.2026: „Grup  · Membri: 19” e un span cu copii; jak #1359 r2: marcajul nu se valideaza niciodata pe forma curatata). Lista lipsa / goala / alt titlu / fara marcaj in `brute` = False (fail-closed)."""
     t = fara_marcaje(titlu) if isinstance(titlu, str) else ""
     if not t or not isinstance(texte, list) or not isinstance(brute, list): return False
     curate = [fara_marcaje(x) for x in texte if isinstance(x, str)]
@@ -924,12 +924,28 @@ _JS_DERULARE = r"""() => {
 # „Info grup” in browser (jak #1359 r1): textul unei frunze a panoului, ACELASI ca in extractor (wa_extrage_rand.js, `const textPanou = ...`, verificat
 # textual de test_wa_marcaj_grup.mjs): \p{Cf} scos + taiat; gol = ''; orice caracter de control / separator de rand in textul BRUT = '<control>' (Python
 # nu primeste niciodata o forma „curatata” a unui astfel de text). textPanou serveste DOAR comparatiei cu titlul; marcajul = _JS_MARCAJ_GRUP pe textContent
-# BRUT al aceleiasi frunze (jak #1359 r2), aceeasi regula ca marcaj_grup (RE_GRUP_PANOU).
+# BRUT al oricarui element al panoului in afara listelor (frunza sau compus: forma reala 10.12.2026 e <span><span>Grup</span>  · <button>Membri: 19</button>
+# </span>; jak #1359 r2), aceeasi regula ca marcaj_grup (RE_GRUP_PANOU), integral, peste 120 de puncte de cod = respins.
 _JS_TEXT_PANOU = r"""(b) => {
     const s = String(b || '').replace(/\p{Cf}/gu, '').trim()
     if (!s) return ''
     for (let i = 0; i < b.length; i++) { const k = b.charCodeAt(i); if (k < 32 || (k > 126 && k < 160) || k === 8232 || k === 8233) return '<control>' }
     return s
+  }"""
+# candidatii panoului „Info grup” (jak #1360 r1), ACEEASI functie ca `const candidatiPanou = ...` din wa_extrage_rand.js (verificat textual): frunzele (primele
+# 60 cu text, titlul) + compusele mici (marcajul compus din forma reala: <=4 elemente in el, fara liste / subtitlu / iconite / <br> in el, <=120 puncte de cod,
+# primele 60); aceleasi plafoane in extractor si in _JS_ADUCE / _JS_EXTINDE, deci aceeasi decizie in ambele trasee
+_JS_CANDIDATI_PANOU = r"""(pEl, textPanou) => {
+    const ex = '[role="listitem"], [role="list"], [data-testid="chat-subtitle"], svg'
+    const frunze = [], compuse = []
+    for (const e of pEl.querySelectorAll('*')) {
+      if (e.closest(ex)) continue
+      if (!e.children.length) { if (frunze.length < 60 && textPanou(e.textContent)) frunze.push(e); continue }
+      if (compuse.length >= 60 || e.querySelector(ex + ', br') || e.querySelectorAll('*').length > 4) continue
+      const b = String(e.textContent || '')
+      if (b.trim() && [...b].length <= 120) compuse.push(e)
+    }
+    return { frunze, compuse }
   }"""
 _JS_MARCAJ_GRUP = r"""(s) => {
     if (typeof s !== 'string') return false
@@ -957,10 +973,10 @@ _JS_ADUCE = r"""(a) => {
   if (!pEl) return false
   if (a.grup) {
     const tc = String(a.titlu || '').replace(/\p{Cf}/gu, '').trim()
-    const textPanou = __JS_TEXT_PANOU__, marcajGrup = __JS_MARCAJ_GRUP__
-    const fr = [...pEl.querySelectorAll('*')].filter((e) => !e.children.length && !e.closest('[role="listitem"], [role="list"], [data-testid="chat-subtitle"], svg'))
-    const tx = fr.map((e) => textPanou(e.textContent))
-    if (!tc || !tx.includes(tc) || !fr.some((e) => marcajGrup(e.textContent))) return false
+    const textPanou = __JS_TEXT_PANOU__, marcajGrup = __JS_MARCAJ_GRUP__, candidatiPanou = __JS_CANDIDATI_PANOU__
+    const cand = candidatiPanou(pEl, textPanou)
+    const tx = cand.frunze.map((e) => { const s = textPanou(e.textContent); return s.length > 120 ? '<lung>' : s })
+    if (!tc || !tx.includes(tc) || ![...cand.frunze, ...cand.compuse].some((e) => marcajGrup(e.textContent))) return false
   } else {
     const nr = [...pEl.querySelectorAll('[data-testid="contact-info-secondary-title"] span, [data-testid="contact-info-secondary-title"] div, [data-testid="container_with_separator"] [data-testid="selectable-text"], [data-testid="container_with_separator"] [data-testid="selectable-text"] span')]
       .filter((e) => !e.children.length && !e.closest('[role="listitem"], [data-testid="chat-subtitle"]')).map((e) => String(e.textContent || '').replace(/\p{Cf}/gu, '').trim())
@@ -972,7 +988,7 @@ _JS_ADUCE = r"""(a) => {
   const r = e[0].closest('[role="row"]') || e[0]
   r.scrollIntoView({ block: 'center' })
   return true
-}""".replace("__JS_TEXT_PANOU__", _JS_TEXT_PANOU).replace("__JS_MARCAJ_GRUP__", _JS_MARCAJ_GRUP)
+}""".replace("__JS_TEXT_PANOU__", _JS_TEXT_PANOU).replace("__JS_MARCAJ_GRUP__", _JS_MARCAJ_GRUP).replace("__JS_CANDIDATI_PANOU__", _JS_CANDIDATI_PANOU)
 # extinderea unui mesaj restrans (runda 3, decizia owner-ului 09.12.2026): apasa DOAR butonul „Afiseaza mai mult” al mesajului cu EXACT acest data-id, in
 # ACELASI apel cu verificarea identitatii (titlu + numarul din „Detalii contact”, ca _JS_ADUCE). Butonul (forma reala 09.12.2026: DIV role=button
 # data-testid=caption-read-more-button, fara copii, in msg-container, langa textul trunchiat cu „…”) trebuie sa fie UNIC in elementul cu data-id, in
@@ -985,10 +1001,10 @@ _JS_EXTINDE = r"""(a) => {
   if (!pEl) return { apasat: false, motiv: 'PANOU' }
   if (a.grup) {
     const tc = String(a.titlu || '').replace(/\p{Cf}/gu, '').trim()
-    const textPanou = __JS_TEXT_PANOU__, marcajGrup = __JS_MARCAJ_GRUP__
-    const fr = [...pEl.querySelectorAll('*')].filter((e) => !e.children.length && !e.closest('[role="listitem"], [role="list"], [data-testid="chat-subtitle"], svg'))
-    const tx = fr.map((e) => textPanou(e.textContent))
-    if (!tc || !tx.includes(tc) || !fr.some((e) => marcajGrup(e.textContent))) return { apasat: false, motiv: 'GRUP' }
+    const textPanou = __JS_TEXT_PANOU__, marcajGrup = __JS_MARCAJ_GRUP__, candidatiPanou = __JS_CANDIDATI_PANOU__
+    const cand = candidatiPanou(pEl, textPanou)
+    const tx = cand.frunze.map((e) => { const s = textPanou(e.textContent); return s.length > 120 ? '<lung>' : s })
+    if (!tc || !tx.includes(tc) || ![...cand.frunze, ...cand.compuse].some((e) => marcajGrup(e.textContent))) return { apasat: false, motiv: 'GRUP' }
   } else {
     const nr = [...pEl.querySelectorAll('[data-testid="contact-info-secondary-title"] span, [data-testid="contact-info-secondary-title"] div, [data-testid="container_with_separator"] [data-testid="selectable-text"], [data-testid="container_with_separator"] [data-testid="selectable-text"] span')]
       .filter((e) => !e.children.length && !e.closest('[role="listitem"], [data-testid="chat-subtitle"]')).map((e) => String(e.textContent || '').replace(/\p{Cf}/gu, '').trim())
@@ -1008,7 +1024,7 @@ _JS_EXTINDE = r"""(a) => {
     popup: document.querySelectorAll('[data-animate-modal-popup]').length }
   x.click()
   return { apasat: true, efecte }
-}""".replace("__JS_TEXT_PANOU__", _JS_TEXT_PANOU).replace("__JS_MARCAJ_GRUP__", _JS_MARCAJ_GRUP)
+}""".replace("__JS_TEXT_PANOU__", _JS_TEXT_PANOU).replace("__JS_MARCAJ_GRUP__", _JS_MARCAJ_GRUP).replace("__JS_CANDIDATI_PANOU__", _JS_CANDIDATI_PANOU)
 _JS_EFECTE = r"""() => ({ adresa: location.href, dialoguri: document.querySelectorAll('[role="dialog"]').length, meniuri: document.querySelectorAll('[role="menu"]').length,
   popup: document.querySelectorAll('[data-animate-modal-popup]').length })"""
 # aducerea conversatiei la mesajele RECENTE inaintea citirii (jak r2 P1: conversatia tinta deja deschisa poate fi ramasa derulata in istoric de trecerea
