@@ -13,6 +13,8 @@ export const TEXT_TIP = {
   notificare_penalitati: 'o notificare de penalități',
   garantie: 'o adresă privind garanția',
   factura: 'o factură',
+  nota_constatare: 'o notă de constatare',
+  act_aditional: 'un act adițional',
 }
 export const TEXT_EMITENT = {
   beneficiar: 'beneficiar',

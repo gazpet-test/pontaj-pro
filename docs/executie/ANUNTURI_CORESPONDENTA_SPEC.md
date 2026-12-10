@@ -1,4 +1,4 @@
-# Anunțuri din corespondență pe WhatsApp — specificație v3 (10.12.2026)
+# Anunțuri din corespondență pe WhatsApp — specificație v3.4 (10.12.2026)
 
 Stare: **propunere, nimic livrat**. Fără migrare, fără deploy, fără modificări în Apps Script și fără activare până la
 „da”-ul owner-ului. v2 a răspuns review-ului r1 (niciun text liber din document în anunț, aprobare fixă în v1, contracte
@@ -35,6 +35,10 @@ Anunțul trimite oamenii la ERP. Nu înlocuiește documentul și nu îl pune pe 
    separă deja), și atașamentul în sine.
 4. Trimiterea pe WhatsApp o face **doar sesiunea coordonatoare**, de pe contul asistentului. Componenta descrisă aici nu
    trimite nimic.
+
+5. **Răspunsurile owner-ului din 10.12.2026 seara** (prin coordonatoare): anunțurile pleacă doar în zile lucrătoare,
+   08:00–18:00; se anunță doar ce **primim**, nu și mailurile trimise de firmă; repararea ingestiei (F0) se face acum;
+   se anunță și **nota de constatare** de la beneficiar și **actul adițional** (tipuri noi, în reguli din v3.4).
 
 **Poarta fixă a v1 (nu e întrebare deschisă):** fiecare text propus este văzut și aprobat de owner înainte de trimitere.
 Sunt doi pași distincți: (1) **aprobarea** — owner-ul, pe textul exact; (2) **trimiterea** — coordonatoarea, doar pentru
@@ -341,11 +345,11 @@ Riscuri rămase:
 
 ## 8. Întrebări deschise pentru owner
 
-1. **Program**: anunțurile aprobate pleacă doar în zile lucrătoare 08:00–18:00? Recomandare: da.
-2. **Mailurile trimise de firmă** (intră și ele prin filtru): se propun anunțuri doar pentru ce primim? Recomandare: da;
-   §9.1 pornește de la acest răspuns.
-3. **F0**: reparăm ingestia acum, sau etichetăm de mână cele două mailuri de test și reparăm după? Recomandare: acum.
-4. **Cine etichetează setul de probă** (§7.1)?
+Întrebările 1–3 din versiunile anterioare (programul, doar mailuri primite, F0) au răspuns: vezi §2, punctul 5.
+Setul de probă (§7.1) e pre-etichetat de sesiunea de lucru, iar un eșantion îl verifică owner-ul cu coordonatoarea.
+
+1. **Documentele emise de firmă și redirecționate de un coleg cu „FW:”** trec azi drept primite (§9.2.1, capcana).
+   Regula de excludere se alege după proba pe textul documentelor (PR-3).
 
 ## 9. Contractele nucleului (PR-1)
 
@@ -382,11 +386,13 @@ subiect 1. Tipul cu scorul cel mai mare câștigă; egalitate → ordinea priori
 | 6 | `notificare_penalitati` | `penalitati`, `daune[- ]interese`, `notificare( de)? intarziere` |
 | 7 | `garantie` | `garanti(e\|a) de buna executie`, `scrisoare de garantie`, `polita de garantie` |
 | 8 | `factura` | `factura (fiscala\|nr|seria)` în text; numele fișierului singur nu ajunge |
-| 9 | `adresa_cu_termen` | `(pana la( data de)?\|in termen de\|cel tarziu( la)?)` urmat, în cel mult 40 de caractere, de o dată sau de „N zile” |
-| 10 | `rutina` | `raport (zilnic\|saptamanal\|lunar)`, `jurnal(e)? de santier`, `situati(e\|i) de lucrari`, `centralizator`, `minuta` |
-| 11 | `altul` | nimic din cele de mai sus |
+| 9 | `nota_constatare` | `nota de constatare` |
+| 10 | `act_aditional` | `act(ul)? aditional`, dar nu „act adițional (nr. N) la polița …” (hârtie de asigurator) |
+| 11 | `adresa_cu_termen` | `(pana la( data de)?\|in termen de\|cel tarziu( la)?)` urmat, în cel mult 40 de caractere, de o dată sau de „N zile” |
+| 12 | `rutina` | `raport (zilnic\|saptamanal\|lunar)`, `jurnal(e)? de santier`, `situati(e\|i) de lucrari`, `centralizator`, `minuta` |
+| 13 | `altul` | nimic din cele de mai sus |
 
-`adresa_cu_termen` se dă doar când niciun tip 1–8 nu are scor. `rutina` câștigă în fața lui `adresa_cu_termen` doar dacă
+`adresa_cu_termen` se dă doar când niciun tip 1–10 nu are scor. `rutina` câștigă în fața lui `adresa_cu_termen` doar dacă
 expresia de rutină e în subiect sau în numele fișierului.
 
 ### 9.3 `valideazaCampuri(brut, proiect) → { campuri, scoase[] }` (v1) și citirea termenului / sumei (v2, neconectată)
@@ -460,7 +466,7 @@ proba pe textul documentelor (PR-3), expresie cu expresie, cu numărul de anunț
 | `convocare_receptie` | `receptie (a )?lucrari(lor)?`; `receptia la terminarea lucrarilor`; `receptie finala` — fără cuvântul „convocare” | subiect („Recepție lucrări zona …”) | „recepții materiale”, „recepția materialelor” (rutină) — de exclus explicit |
 | `notificare_penalitati` | `notificare (de )?intarziere (a )?(executiei\|lucrarilor)`; `intarziere executie lucrari` | nume de fișier | notificările **emise de firmă** către subcontractanți |
 | `adresa_cu_termen` | `adresa nr\.? \d+` de la beneficiar, când textul conține termen | subiect | nu se poate judeca fără text |
-| tipuri care lipsesc din listă | `nota de constatare`; `act aditional` (ciornă primită); `punct de vedere` | subiect și nume de fișier | decizia owner-ului dacă devin tipuri anunțabile |
+| tip care lipsește din listă | `punct de vedere` (la contestații) | subiect și nume de fișier | ține de ofertare / litigiu; nu s-a cerut |
 | `rutina` (de întărit) | `jurnale? de santier`; `centralizator`; `schema de montaj`; `pachet de lansare`; `raport lunar`; `situati(e\|i) de (plata\|lucrari)`; `sl ?\d+`; `borderou`; `f3`; `masuratori factori de mediu` | subiect și nume de fișier | — (reduce `neclar`) |
 
 **Capcană găsită, de rezolvat la PR-3, nu prin vocabular:** un document **emis de firmă** și redirecționat de un coleg cu
