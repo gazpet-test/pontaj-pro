@@ -101,7 +101,7 @@ export async function genereaza({ intrari, parametriEfectivi, model, apiKey, fet
     const corp = { model, max_tokens: limite.maxTokens, system: [{ type: 'text', text: PROMPT_SISTEM, cache_control: { type: 'ephemeral' } }],
       tools: UNELTE, tool_choice: { type: 'auto' }, messages: cuCacheRulant(messages) }
     const corpText = JSON.stringify(corp)
-    // rezervarea: minimul dintre estimarea pe octeți (limită sigură, dar de 3–4 ori prea mare) și cea din tokenii numărați de API (decizia owner-ului 10.12.2026);
+    // rezervarea: minimul dintre estimarea pe octeți (ipoteza veche tokeni ≤ octeți + 4000, de 3–4 ori prea mare) și cea din tokenii numărați de API (decizia owner-ului 10.12.2026);
     // numărarea eșuată = doar octeții (ca înainte). Plafonul de 2 $ pe apel se aplică pe rezervarea aleasă.
     // Numărătoarea API-ului NU e o limită garantată (review r1 P1): după fiecare apel, intrarea facturată se compară cu numărătoarea + marja; o depășire
     // face numărarea „nesigură” pentru restul cererii (doar octeții, ca înainte). Riscul rezidual = un singur apel, cel care a arătat abaterea (spec §6).

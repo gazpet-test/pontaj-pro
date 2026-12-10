@@ -54,7 +54,7 @@ export function rezervaMaxima(model, octetiCerere, maxTokens) {
 }
 
 // Rezervarea din tokenii NUMĂRAȚI de API (count_tokens): aceeași regulă (intrarea la prețul scrierii în cache + toată ieșirea permisă), cu marja de mai sus.
-// Numărătoarea nu e o limită dovedită ca octeții, de aceea generatorul ia MINIMUL dintre cele două rezervări (octeții rămân plafonul de siguranță).
+// Nici numărătoarea, nici octeții nu sunt limite GARANTATE (ambele sunt ipoteze declarate, spec §6): generatorul ia MINIMUL și verifică după apel numărătoarea.
 export function rezervaDinTokeni(model, tokeniNumarati, maxTokens) {
   const p = pretModel(model)
   if (!(Number.isInteger(tokeniNumarati) && tokeniNumarati > 0) || !(Number.isInteger(maxTokens) && maxTokens > 0)) throw new Error('rezervaDinTokeni: argumente invalide')

@@ -450,6 +450,14 @@ describe('numărarea tokenilor înaintea apelului', () => {
       { numarare: () => raspunsHttp(200, { input_tokens: 5000 }) })
     await rulare(a2)
     expect(a2.numarari).toHaveLength(2)
+    // review r2 P2: depășirea venită din tokenii de CACHE (citire / scriere) contează la fel: 1000 + 5251 = 6251 > 6250
+    for (const u of [{ input_tokens: 1000, output_tokens: 500, cache_read_input_tokens: 5251, cache_creation_input_tokens: 0 },
+                     { input_tokens: 1000, output_tokens: 500, cache_read_input_tokens: 0, cache_creation_input_tokens: 5251 }]) {
+      const a = apiFals([raspunsApi([unealta('citeste_document', { document_id: 601 })], 'tool_use', u), raspunsApi([unealta('preda_grafic', GRAFIC_MIC())])],
+        { numarare: () => raspunsHttp(200, { input_tokens: 5000 }) })
+      await rulare(a)
+      expect(a.numarari).toHaveLength(1)
+    }
     // cu numărarea nesigură, contextul mare se oprește pe octeți și mesajul spune de ce
     const x = INTRARI(), mare = 'a'.repeat(300000)
     const a3 = apiFals([raspunsApi([unealta('citeste_document', { document_id: 601 })], 'tool_use', usage(9000, 500))], { numarare: () => raspunsHttp(200, { input_tokens: 5000 }) })
