@@ -141,6 +141,10 @@ class IdentitateGrup(unittest.TestCase):
         self.assertTrue(C.grup_din_panou(PANOU_G, TG))
         self.assertTrue(C.grup_din_panou([chr(0x200E) + TG, "Group " + chr(0xB7) + " 3 members"], TG))
         self.assertTrue(C.grup_din_panou([TG, "Grup" + chr(0xB7) + "1 membru"], TG))
+        # forma reala pe WhatsApp Web (sonda 10.12.2026): „Grup · Membri: 19”
+        self.assertTrue(C.grup_din_panou([TG, "Grup " + chr(0xB7) + " Membri: 19"], TG))
+        self.assertFalse(C.grup_din_panou([TG, "Grup " + chr(0xB7) + " Membri 19"], TG))
+        self.assertFalse(C.grup_din_panou([TG, "Grup " + chr(0xB7) + " Membri: "], TG))
         for texte, titlu in (([TG], TG), ([MARCAJ], TG), (["Grup  de proba - Lot2", MARCAJ], TG), ([TG.replace("  ", " "), MARCAJ], TG),
                              ([TG, "Grup " + chr(0xB7) + " 12 membri activi"], TG), ([TG, "12 membri"], TG), (None, TG), ([TG, MARCAJ], ""), ([TG, MARCAJ], None)):
             with self.subTest(texte=texte): self.assertFalse(C.grup_din_panou(texte, titlu))

@@ -62,7 +62,8 @@ PE_CHEI = ("trunchiate", "compuse", "conflicte", "discontinuu", "nerezolvate", "
 # grupurile (20270216a, decizia owner-ului 10.12.2026): id-ul grupului din stocarea WhatsApp Web; marcajul „Info grup” („Grup · 12 membri”), comparat dupa
 # _norm_zi (litere mici, fara diacritice); forma panoului de grup NESONDATA inca pe DOM-ul real (prima trecere = proba cu omul; fail-closed: IDENTITATE)
 RE_GRUP_JID = re.compile(r"^[0-9]{6,40}(-[0-9]{6,20})?@g\.us$")
-RE_GRUP_PANOU = re.compile(r"^(grup|group)\s*" + chr(0xB7) + r"\s*[0-9]{1,4}\s+(membri|membru|members|member|participanti|participants)$")   # chr(0xB7) = „·”
+RE_GRUP_PANOU = re.compile(r"^(grup|group)\s*" + chr(0xB7) + r"\s*(?:[0-9]{1,4}\s+(membri|membru|members|member|participanti|participants)"
+                           r"|(membri|members|participanti|participants)\s*:\s*[0-9]{1,4})$")   # chr(0xB7) = „·”; forma reala 10.12.2026: „Grup · Membri: 19”   # chr(0xB7) = „·”
 RE_NUMAR_AFISAT = re.compile(r"^\+?[0-9][0-9 ()\-.]{7,29}$")
 LIMITA_AUTOR = 100
 INTERVALE_FISIER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wa_intervale.json")
@@ -907,7 +908,7 @@ _JS_ADUCE = r"""(a) => {
     const tx = [...pEl.querySelectorAll('*')].filter((e) => !e.children.length && !e.closest('[role="listitem"], [role="list"], [data-testid="chat-subtitle"], svg'))
       .map((e) => String(e.textContent || '').replace(/\p{Cf}/gu, '').trim())
     const norm = (s) => s.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '')
-    if (!tc || !tx.includes(tc) || !tx.some((s) => /^(grup|group)\s*·\s*[0-9]{1,4}\s+(membri|membru|members|member|participanti|participants)$/u.test(norm(s)))) return false
+    if (!tc || !tx.includes(tc) || !tx.some((s) => /^(grup|group)\s*·\s*(?:[0-9]{1,4}\s+(membri|membru|members|member|participanti|participants)|(membri|members|participanti|participants)\s*:\s*[0-9]{1,4})$/u.test(norm(s)))) return false
   } else {
     const nr = [...pEl.querySelectorAll('[data-testid="contact-info-secondary-title"] span, [data-testid="contact-info-secondary-title"] div, [data-testid="container_with_separator"] [data-testid="selectable-text"], [data-testid="container_with_separator"] [data-testid="selectable-text"] span')]
       .filter((e) => !e.children.length && !e.closest('[role="listitem"], [data-testid="chat-subtitle"]')).map((e) => String(e.textContent || '').replace(/\p{Cf}/gu, '').trim())
@@ -935,7 +936,7 @@ _JS_EXTINDE = r"""(a) => {
     const tx = [...pEl.querySelectorAll('*')].filter((e) => !e.children.length && !e.closest('[role="listitem"], [role="list"], [data-testid="chat-subtitle"], svg'))
       .map((e) => String(e.textContent || '').replace(/\p{Cf}/gu, '').trim())
     const norm = (s) => s.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '')
-    if (!tc || !tx.includes(tc) || !tx.some((s) => /^(grup|group)\s*·\s*[0-9]{1,4}\s+(membri|membru|members|member|participanti|participants)$/u.test(norm(s)))) return { apasat: false, motiv: 'GRUP' }
+    if (!tc || !tx.includes(tc) || !tx.some((s) => /^(grup|group)\s*·\s*(?:[0-9]{1,4}\s+(membri|membru|members|member|participanti|participants)|(membri|members|participanti|participants)\s*:\s*[0-9]{1,4})$/u.test(norm(s)))) return { apasat: false, motiv: 'GRUP' }
   } else {
     const nr = [...pEl.querySelectorAll('[data-testid="contact-info-secondary-title"] span, [data-testid="contact-info-secondary-title"] div, [data-testid="container_with_separator"] [data-testid="selectable-text"], [data-testid="container_with_separator"] [data-testid="selectable-text"] span')]
       .filter((e) => !e.children.length && !e.closest('[role="listitem"], [data-testid="chat-subtitle"]')).map((e) => String(e.textContent || '').replace(/\p{Cf}/gu, '').trim())
