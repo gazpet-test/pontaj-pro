@@ -6,9 +6,13 @@ export const VERSIUNE_REGULI = 'r1'
 // Ordinea = prioritatea la egalitate de scor.
 export const TIPURI = [
   'ordin_sistare', 'ordin_reluare', 'ordin_incepere', 'predare_amplasament', 'convocare_receptie',
-  'notificare_penalitati', 'garantie', 'factura', 'adresa_cu_termen', 'rutina', 'altul',
+  'notificare_penalitati', 'garantie', 'factura',
+  'nota_constatare', 'act_aditional', // adăugate la decizia owner-ului din 10.12.2026: se anunță și ele
+  'adresa_cu_termen', 'rutina', 'altul',
 ]
-export const TIPURI_ANUNTABILE = TIPURI.slice(0, 9)
+// Tipurile „tari”: când oricare are scor, `adresa_cu_termen` nu se mai dă.
+const TIPURI_TARI = TIPURI.slice(0, TIPURI.indexOf('adresa_cu_termen'))
+export const TIPURI_ANUNTABILE = TIPURI.slice(0, TIPURI.indexOf('rutina'))
 export const TIPURI_CU_SUMA = ['notificare_penalitati', 'garantie', 'factura']
 
 // Expresia de termen: folosită și la extragerea termenului (campuri.js).
@@ -24,6 +28,10 @@ const EXPRESII = {
   notificare_penalitati: [/penalitati/, /daune[- ]interese/, /notificare(?: de)? intarziere/],
   garantie: [/garanti(?:e|a) de buna executie/, /scrisoare de garantie/, /polita de garantie/],
   factura: [/factura (?:fiscala|nr|seria)/],
+  nota_constatare: [/nota de constatare/],
+  // actul adițional la o poliță de asigurare e hârtie de asigurator, nu act la contractul de lucrări
+  // (și cu număr în orice formă uzuală: „nr. 2”, „nr. 2/2026”, „nr 2 2026” din numele de fișier, „6 din 25.11.2026”)
+  act_aditional: [/act(?:ul)? aditional(?!(?: nr\.?)?(?: ?(?:din )?[\d./-]+){0,3} la polit)/],
   adresa_cu_termen: [ADRESA_CU_TERMEN],
   rutina: [/raport (?:zilnic|saptamanal|lunar)/, /jurnal(?:e)? de santier/, /situati(?:e|i) de lucrari/, /centralizator/, /minuta/],
 }
@@ -77,7 +85,7 @@ export function clasificaReguli(subiect, numeFisier, text) {
     }
   }
   // adresa_cu_termen doar când niciun tip „tare” (primele 8) nu are scor
-  if (TIPURI.slice(0, 8).some(t => scor[t])) delete scor.adresa_cu_termen
+  if (TIPURI_TARI.some(t => scor[t])) delete scor.adresa_cu_termen
   // rutina bate adresa_cu_termen doar dacă expresia de rutină e în subiect sau în numele fișierului
   if (scor.rutina && scor.adresa_cu_termen) {
     const rutinaTare = dovezi.some(d => d.tip === 'rutina' && d.sursa !== 'text')

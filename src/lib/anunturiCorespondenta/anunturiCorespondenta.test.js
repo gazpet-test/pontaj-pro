@@ -86,6 +86,8 @@ describe('clasificaReguli', () => {
     notificare_penalitati: 'Vă notificăm calculul de penalități de întârziere',
     garantie: 'privind garanția de bună execuție constituită',
     factura: 'Factura fiscală seria AB nr. 12',
+    nota_constatare: 'NOTĂ DE CONSTATARE nr. 1 încheiată astăzi',
+    act_aditional: 'Act adițional nr. 5 la contractul de lucrări',
     adresa_cu_termen: 'Vă rugăm să transmiteți documentele până la data de 15.12.2026',
     rutina: 'Raport lunar de activitate',
   }
@@ -102,6 +104,8 @@ describe('clasificaReguli', () => {
     notificare_penalitati: 'Notificare privind schimbarea adresei de corespondență.',
     garantie: 'Perioada de garanție a echipamentului este de 24 de luni.',
     factura: 'Vă transmitem factura proforma atașată.',
+    nota_constatare: 'Am constatat că nota de plată lipsește.',
+    act_aditional: 'Act adițional nr. 2 la polița de asigurare; actul adițional la poliță se anexează.',
     adresa_cu_termen: 'Lucrările continuă până la finalizare, în termenul contractual.',
     rutina: 'Raportul comisiei de evaluare este atașat.',
   }
@@ -129,6 +133,21 @@ describe('clasificaReguli', () => {
   })
   it('factură doar în numele fișierului nu ajunge', () => {
     expect(tip('', 'Factura nr 12.pdf', 'Vă transmitem documentul.')).toBe('altul')
+  })
+  it('tipurile noi: prioritate și vecinătăți', () => {
+    expect(tip('', 'doc.pdf', 'Notă de constatare\nremediați până la data de 15.12.2026')).toBe('nota_constatare')
+    expect(tip('', 'Act aditional 05 contract.docx', 'Vă rugăm confirmați.')).toBe('act_aditional')
+    expect(tip('', 'doc.pdf', 'Act adițional nr. 6 la polița de garanție de bună execuție')).toBe('garantie')
+    expect(tip('', 'doc.pdf', 'Factura fiscală nr. 3 conform actului adițional nr. 2')).toBe('factura')
+  })
+  it('actul adițional la o poliță nu e act adițional la contract, oricum ar fi scris numărul (text și nume de fișier)', () => {
+    for (const t of ['Act adițional nr. 2/2026 la polița de asigurare', 'Act aditional 2 la polita CAR', 'Actul adițional nr.6 din 25.11.2026 la polița',
+      'act aditional nr 2-2026 la politele de asigurare', 'Act adițional la polița GBE']) expect(tip('', 'doc.pdf', t), t).not.toBe('act_aditional')
+    for (const n of ['Act aditional nr 2_2026 la polita.pdf', 'Act aditional 2 la polita CAR F123.pdf', 'Act_aditional_nr.5_la_polita_GBE.pdf'])
+      expect(tip('', n, ''), n).not.toBe('act_aditional')
+    for (const t of ['Act adițional nr. 2/2026 la contractul de lucrări', 'Act adițional nr. 5', 'Actul adițional 3 din 10.12.2026 privind prelungirea'])
+      expect(tip('', 'doc.pdf', t), t).toBe('act_aditional')
+    expect(tip('', 'Act aditional nr 5_2026 contract.pdf', '')).toBe('act_aditional')
   })
   it('un tip tare oprește adresa_cu_termen', () => {
     expect(tip('', 'doc.pdf', 'garanția de bună execuție se prelungește până la data de 15.12.2026')).toBe('garantie')
@@ -223,6 +242,7 @@ describe('compuneAnunt', () => {
       predare_amplasament: 'un proces-verbal de predare a amplasamentului', convocare_receptie: 'o convocare la recepție',
       adresa_cu_termen: 'o adresă cu termen', notificare_penalitati: 'o notificare de penalități',
       garantie: 'o adresă privind garanția', factura: 'o factură',
+      nota_constatare: 'o notă de constatare', act_aditional: 'un act adițional',
     }
     const emitenti = {
       beneficiar: 'beneficiar', diriginte: 'dirigintele de șantier', proiectant: 'proiectant', autoritate: 'o autoritate',
@@ -291,7 +311,7 @@ describe('compuneAnunt', () => {
         expect([m[1], m[3] ?? null]).toEqual([proiect, contract])
         n++
       }
-    expect(n).toBe(9 * 6 * 7 * 3 * 3)
+    expect(n).toBe(11 * 6 * 7 * 3 * 3)
   })
 
   it('lanțul întreg: ieșire ostilă a modelului → în anunț ajung doar bucăți fixe și date din ERP', () => {
