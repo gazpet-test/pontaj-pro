@@ -248,7 +248,7 @@ MUTANTI_JS = [
     ("js: pozitia inversata", "poz = Math.round((b.left + b.right) / 2 - (dp.left + dp.right) / 2)", "poz = Math.round((dp.left + dp.right) / 2 - (b.left + b.right) / 2)"),
     ("js: starea (bifele) necitita", "const stare = meta ? [...meta.querySelectorAll('[aria-label]')]", "const stare = false ? [...meta.querySelectorAll('[aria-label]')]"),
     ("js: numerele din „Detalii contact” necitite", "const pEl = d.querySelector('[data-testid=\"chat-info-drawer\"]')", "const pEl = null"),
-    ("js: marcajele invizibile din numar pastrate", ".replace(/\\p{Cf}/gu, '').trim()", ".trim()"),
+    ("js: marcajele invizibile din numar pastrate", ".replace(/\\p{Cf}/gu, '').trim()\n      if (/^\\+", ".trim()\n      if (/^\\+"),
     ("js: orice text numeric din panou = numar", "pEl.querySelectorAll('[data-testid=\"contact-info-secondary-title\"] span, [data-testid=\"contact-info-secondary-title\"] div, [data-testid=\"container_with_separator\"] [data-testid=\"selectable-text\"], [data-testid=\"container_with_separator\"] [data-testid=\"selectable-text\"] span')",
      "pEl.querySelectorAll('span, div')"),
     ("js: conv-msg-<id> necitit","const idTest = tid.startsWith('conv-msg-') ? tid.slice(9) : null", "const idTest = null"),
@@ -287,6 +287,16 @@ MUTANTI_JS = [
 
 
 # mutanti pe _JS_ADUCE (string JS in wa_colector.py), prinsi de sectiunea 3 a probei jsdom (jak r1 P2)
+_SEL_NR_SUBTITLU = "[data-testid=\"contact-info-secondary-title\"] span, [data-testid=\"contact-info-secondary-title\"] div"
+_SEL_NR = _SEL_NR_SUBTITLU + ", [data-testid=\"container_with_separator\"] [data-testid=\"selectable-text\"], [data-testid=\"container_with_separator\"] [data-testid=\"selectable-text\"] span"
+
+
+def _bloc_nr(refuz, sel=_SEL_NR, filtru="!e.children.length && !e.closest('[role=\"listitem\"], [data-testid=\"chat-subtitle\"]')"):
+    """Blocul numerelor din ramura persoanei a _JS_ADUCE / _JS_EXTINDE (forma de dupa 20270216a), pana la refuzul functiei."""
+    return (f"    const nr = [...pEl.querySelectorAll('{sel}')]\n      .filter((e) => {filtru}).map((e) => String(e.textContent || '').replace(/\\p{{Cf}}/gu, '').trim())\n"
+            f"      .filter((s) => /^\\+[0-9][0-9 ()\\-.]{{7,}}$/.test(s)).map((s) => s.replace(/[^0-9]/g, ''))\n    if (!nr.length || nr.some((x) => x !== a.cifre)) return {refuz}")
+
+
 MUTANTI_ADUCE = [
     ("aduce: titlul neverificat", "if (!t || String(t.textContent || '') !== a.titlu) return false", "if (!t) return false"),
     ("aduce: numarul neverificat", "if (!nr.length || nr.some((x) => x !== a.cifre)) return false", "if (false) return false"),
@@ -315,14 +325,11 @@ MUTANTI_ADUCE = [
     ("efecte: dialogurile necitite", "_JS_EFECTE = r\"\"\"() => ({ adresa: location.href, dialoguri: document.querySelectorAll('[role=\"dialog\"]').length,",
      "_JS_EFECTE = r\"\"\"() => ({ adresa: location.href, dialoguri: 0,"),
     # runda 4: numarul contului de afaceri in aducere / extindere
-    ("aduce r4: cardul de afaceri necitit", "  if (!pEl) return false\n  const nr = [...pEl.querySelectorAll('[data-testid=\"contact-info-secondary-title\"] span, [data-testid=\"contact-info-secondary-title\"] div, [data-testid=\"container_with_separator\"] [data-testid=\"selectable-text\"], [data-testid=\"container_with_separator\"] [data-testid=\"selectable-text\"] span')]",
-     "  if (!pEl) return false\n  const nr = [...pEl.querySelectorAll('[data-testid=\"contact-info-secondary-title\"] span, [data-testid=\"contact-info-secondary-title\"] div')]"),
-    ("aduce r4: lista grupurilor comune inclusa", "  if (!pEl) return false\n  const nr = [...pEl.querySelectorAll('[data-testid=\"contact-info-secondary-title\"] span, [data-testid=\"contact-info-secondary-title\"] div, [data-testid=\"container_with_separator\"] [data-testid=\"selectable-text\"], [data-testid=\"container_with_separator\"] [data-testid=\"selectable-text\"] span')]\n    .filter((e) => !e.children.length && !e.closest('[role=\"listitem\"], [data-testid=\"chat-subtitle\"]')).map(",
-     "  if (!pEl) return false\n  const nr = [...pEl.querySelectorAll('[data-testid=\"contact-info-secondary-title\"] span, [data-testid=\"contact-info-secondary-title\"] div, [data-testid=\"container_with_separator\"] [data-testid=\"selectable-text\"], [data-testid=\"container_with_separator\"] [data-testid=\"selectable-text\"] span')]\n    .filter((e) => !e.children.length).map("),
-    ("extinde r4: cardul de afaceri necitit", "  if (!pEl) return { apasat: false, motiv: 'PANOU' }\n  const nr = [...pEl.querySelectorAll('[data-testid=\"contact-info-secondary-title\"] span, [data-testid=\"contact-info-secondary-title\"] div, [data-testid=\"container_with_separator\"] [data-testid=\"selectable-text\"], [data-testid=\"container_with_separator\"] [data-testid=\"selectable-text\"] span')]",
-     "  if (!pEl) return { apasat: false, motiv: 'PANOU' }\n  const nr = [...pEl.querySelectorAll('[data-testid=\"contact-info-secondary-title\"] span, [data-testid=\"contact-info-secondary-title\"] div')]"),
-    ("extinde r4: lista grupurilor comune inclusa", "  if (!pEl) return { apasat: false, motiv: 'PANOU' }\n  const nr = [...pEl.querySelectorAll('[data-testid=\"contact-info-secondary-title\"] span, [data-testid=\"contact-info-secondary-title\"] div, [data-testid=\"container_with_separator\"] [data-testid=\"selectable-text\"], [data-testid=\"container_with_separator\"] [data-testid=\"selectable-text\"] span')]\n    .filter((e) => !e.children.length && !e.closest('[role=\"listitem\"], [data-testid=\"chat-subtitle\"]')).map(",
-     "  if (!pEl) return { apasat: false, motiv: 'PANOU' }\n  const nr = [...pEl.querySelectorAll('[data-testid=\"contact-info-secondary-title\"] span, [data-testid=\"contact-info-secondary-title\"] div, [data-testid=\"container_with_separator\"] [data-testid=\"selectable-text\"], [data-testid=\"container_with_separator\"] [data-testid=\"selectable-text\"] span')]\n    .filter((e) => !e.children.length).map("),
+] + [
+    # 20270216a: ramura persoanei din _JS_ADUCE / _JS_EXTINDE e acum in „else” (indentata); ancora = blocul intreg pana la refuzul LUI (unic pe functie)
+    (f"{fn} r4: cardul de afaceri necitit", _bloc_nr(refuz), _bloc_nr(refuz, sel=_SEL_NR_SUBTITLU)) for fn, refuz in (("aduce", "false"), ("extinde", "{ apasat: false, motiv: 'NUMAR' }"))
+] + [
+    (f"{fn} r4: lista grupurilor comune inclusa", _bloc_nr(refuz), _bloc_nr(refuz, filtru="!e.children.length")) for fn, refuz in (("aduce", "false"), ("extinde", "{ apasat: false, motiv: 'NUMAR' }"))
 ]
 
 
