@@ -15,6 +15,7 @@ Un ecran pe proiect, pornit tot timpul în containerul site managerului, cu mai 
 7. **Raportul de lucru** pe ziua precedentă.
 8. **Utilaje**: defecte vs funcționale (inclusiv deep sleep / în service).
 9. **Alerte**: când se fac jurnalele de șantier, când se face situația de lucrări etc.
+10. **Magazia șantierului** (cerere Răzvan, 10.12 seara): echipamentele din magazie (scule / EIP / echipamente, cu ce e împrumutat și cui) și materialele primite recent (recepții: ce a intrat, când, de la cine, ce mai e de primit din comenzi).
 
 ## Propuneri în plus (din ce se discută pe grupuri și în ERP)
 - **Avertizări**: ITP / RCA / revizii expirate la utilajele de pe șantier; autorizații de sudură care expiră (ex. PHH, 11.12.2026); fișe medicale expirate.
@@ -26,6 +27,13 @@ Un ecran pe proiect, pornit tot timpul în containerul site managerului, cu mai 
 - **SSM**: zile fără accident, instructaje / permise de lucru la termen.
 - **Tichete deschise** pentru proiect (ERP, parc auto).
 - **Grafic**: progres realizat vs planificat (după ce graficul de execuție e în ERP).
+
+## Forma: „slide-uri” care sar în ochi (cerere Răzvan)
+Propunerea coordonatoarei, de discutat în dezbatere:
+- **Bară fixă sus**, mereu vizibilă: zile rămase până la termen (mare, colorată: verde > 30, galben 10–30, roșu < 10), oameni pe șantier azi, vremea acum, numărul de alerte deschise, ceasul.
+- **Slide-uri care se rotesc** dedesubt (20–30 s fiecare): câte unul pe filă (oameni, alimentări, comenzi, magazie, utilaje, raport de ieri, calitate...).
+- **Alertele întrerup rotația**: o alertă roșie (ex. „azi e ultima zi pentru situația de lucrări”, „ITP expirat la utilajul X de pe șantier”, „termen de notificare a revendicării în 3 zile”) apare pe tot ecranul, între slide-uri, până se rezolvă în ERP sau până o confirmă MP-ul din ERP / telefon.
+- **Text mare și puțin**: maximum 5–7 rânduri pe slide, cifre mari, culori de stare (verde / galben / roșu), citibil de la 4–5 m.
 
 ## Cerințe tehnice (propunere)
 - Rută ERP dedicată, doar citire (ex. `/tv/<proiect>`), mod chioșc: ecran complet, fonturi mari, temă întunecată, file rotite la 20–30 s, reîmprospătare automată, ceas, „ultima actualizare la …”, iar la cădere de rețea arată datele vechi marcate clar.
