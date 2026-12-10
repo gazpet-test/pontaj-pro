@@ -7,10 +7,17 @@ export const EMITENTI = ['beneficiar', 'diriginte', 'proiectant', 'autoritate', 
 export const CERERI = ['transmitere_documente', 'prezenta', 'plata', 'remediere', 'raspuns', 'luare_la_cunostinta']
 
 const LUNI = ['ianuarie', 'februarie', 'martie', 'aprilie', 'mai', 'iunie', 'iulie', 'august', 'septembrie', 'octombrie', 'noiembrie', 'decembrie']
-// Margini: nu lipit de literă sau cifră (abc15.12.2026xyz) și nu continuarea unui alt șir cu separatori
-// (111.12.2026, 11.12.20265, 1.11.12.2026).
-const DATA_NUM = /(?<![\p{L}\p{N}./-])(\d{1,2})([./-])(\d{1,2})\2(\d{4})(?![\p{L}\p{N}])(?![./-][\p{L}\p{N}])/gu
-const DATA_LIT = new RegExp(`(?<![\\p{L}\\p{N}./-])(\\d{1,2}) (${LUNI.join('|')}) (\\d{4})(?![\\p{L}\\p{N}])(?![./-][\\p{L}\\p{N}])`, 'gu')
+// Expresiile găsesc forma; MARGINILE se judecă în cod, pe listă albă (margineData): la stânga început de rând, spațiu
+// sau „( : , ;”, la dreapta sfârșit de rând, spațiu sau „. , ; : ) ! ?” neurmat de literă / cifră. Orice altceva
+// (literă, cifră, €, /, -, simbol) = tokenul nu e o dată de sine stătătoare (abc15.12.2026xyz, 111.12.2026, 15.12.2026€).
+const DATA_NUM = /(\d{1,2})([./-])(\d{1,2})\2(\d{4})/g
+const DATA_LIT = new RegExp(`(\\d{1,2}) (${LUNI.join('|')}) (\\d{4})`, 'g')
+function margineData(rand, m) {
+  const st = rand[m.index - 1] ?? '', dr = rand[m.index + m[0].length] ?? '', dupa = rand[m.index + m[0].length + 1] ?? ''
+  if (!(st === '' || st === ' ' || '(:,;'.includes(st))) return false
+  if (dr === '' || dr === ' ') return true
+  return '.,;:)!?'.includes(dr) && !/[\p{L}\p{N}]/u.test(dupa)
+}
 
 // Rândurile textului brut, fiecare cu forma normalizată și cu semnalul „are caractere invizibile”.
 function randuri(text) {
@@ -24,8 +31,8 @@ export function candidatiTermen(text, azi) {
   for (const { rand, suspect } of randuri(text)) {
     if (suspect || !EXPR_TERMEN.test(rand)) continue // rând cu caractere invizibile: marginile nu se pot judeca sigur
     const adauga = (z, l, a) => { if (dataValida(a, l, z)) { const d = iso(a, l, z); if (d >= min && d <= max) gasite.add(d) } }
-    for (const m of rand.matchAll(DATA_NUM)) adauga(+m[1], +m[3], +m[4])
-    for (const m of rand.matchAll(DATA_LIT)) adauga(+m[1], LUNI.indexOf(m[2]) + 1, +m[3])
+    for (const m of rand.matchAll(DATA_NUM)) if (margineData(rand, m)) adauga(+m[1], +m[3], +m[4])
+    for (const m of rand.matchAll(DATA_LIT)) if (margineData(rand, m)) adauga(+m[1], LUNI.indexOf(m[2]) + 1, +m[3])
   }
   return [...gasite].sort()
 }
@@ -43,46 +50,57 @@ function termenDinModel(v) {
 
 const MONEDE = { lei: 'lei', ron: 'lei', eur: 'EUR', euro: 'EUR' }
 const MAX_BANI = 1_000_000_000 * 100
-// Număr urmat (eventual după „)”) de monedă pe același rând. Curățenia tokenului se judecă în cod, nu în expresie.
-const SUMA = /(?<![\d.,])(\d{1,3}(?:[. ]\d{3})+|\d+)(,\d+)?( ?\))? (lei|ron|eur|euro)(?![a-z0-9])( ?\))?/g
+// Extragerea pornește de la MONEDĂ, nu de la număr: fiecare apariție a unei monede cu cifre înaintea ei este un
+// „token monetar”. Ori are forma strictă, întreagă (și devine candidat), ori face TOT documentul ambiguu — nu există
+// token monetar ignorat. Așa, o sumă scrisă altfel (-100.00 lei, 100,5 lei, (100) lei, 100 lei/zi) nu poate fi sărită.
+const MONEDA = /(?<![\p{L}])(lei|ron|eur|euro)(?![\p{L}\p{N}])/gu
+// Alte semne de bani, pe care nu le citim: prezența lor lângă cifre face suma ambiguă.
+const ALTA_MONEDA = /\d[^\p{L}\n]*(?:[€$£]|(?<![\p{L}])usd(?![\p{L}]))|[€$£] ?\d/u
+// Tot ce stă între ultima literă și monedă trebuie să fie exact: [un singur „: . , ;”] spațiu NUMĂR spațiu.
+const PREFIX_STRICT = /^[:.,;]? (\d{1,3}(?:[. ]\d{3})+|\d+)(,\d{2})? $/ // spațiul dinaintea numărului e obligatoriu (abc100 lei cade)
+const PREFIX_INCEPUT_RAND = /^(\d{1,3}(?:[. ]\d{3})+|\d+)(,\d{2})? $/
 
 /**
  * Candidații de sumă din tot textul.
- * @returns {{candidati:{bani:number, moneda:string}[], ambigua:boolean}} `ambigua` = există o sumă cu semn / în paranteze /
- *   cu formă necurată; atunci nicio sumă nu se acceptă, chiar dacă există și una pozitivă validă.
+ * @returns {{candidati:{bani:number, moneda:string}[], ambigua:boolean}} `ambigua` = există un token monetar cu semn, în
+ *   paranteze, cu formă necurată sau cu continuare de unitate; atunci nicio sumă nu se acceptă, chiar dacă există și
+ *   una pozitivă validă.
  */
 export function candidatiSuma(text) {
   const candidati = new Map()
   let ambigua = false
   for (const { rand, suspect } of randuri(text)) {
-    for (const m of rand.matchAll(SUMA)) {
-      if (suspect) { ambigua = true; continue }       // caractere invizibile pe rând: semnul / marginea nu se pot judeca sigur
+    if (ALTA_MONEDA.test(rand)) ambigua = true
+    for (const m of rand.matchAll(MONEDA)) {
       const inainte = rand.slice(0, m.index)
-      const lipit = inainte.slice(-1)                 // caracterul imediat dinainte
-      const anterior = inainte.trimEnd().slice(-1)    // primul caracter ne-spațiu dinainte
-      const inchisaDupaNumar = !!m[3], inchisaDupaMoneda = !!m[5]
-      const deschisa = lipit === '(' || (lipit === ' ' && anterior === '(')
-      if (deschisa || inchisaDupaNumar || inchisaDupaMoneda) { ambigua = true; continue } // paranteze = „cu semn” (sau necurat)
-      if (!(lipit === '' || lipit === ' ' || lipit === ':')) { ambigua = true; continue }   // margine stângă necurată
-      // Listă albă pentru ce poate sta înaintea sumei, peste spații: început de rând, literă, cifră sau „: . , ;”.
-      // Orice altceva (minus, plus, ±, tilde, variante Unicode de semn, simboluri) = semn posibil → ambiguu.
-      if (anterior !== '' && !/[\p{L}\p{N}:.,;]/u.test(anterior)) { ambigua = true; continue }
-      if (m[2] && m[2].length !== 3) { ambigua = true; continue }                           // zecimale: exact două
-      const intreg = m[1].replace(/[. ]/g, '')
+      const prefix = /[^\p{L}]*$/u.exec(inainte)[0]   // tot ce nu e literă, până la monedă
+      if (!/\p{N}/u.test(prefix)) continue            // moneda fără nicio cifră înainte: nu e token monetar („plata în lei”)
+      if (suspect) { ambigua = true; continue }       // caractere invizibile pe rând: semnul / marginea nu se pot judeca sigur
+      const laInceput = prefix.length === inainte.length
+      const p = (laInceput ? PREFIX_INCEPUT_RAND.exec(prefix) : null) || PREFIX_STRICT.exec(prefix)
+      if (!p) { ambigua = true; continue }            // semn, paranteză, alt separator, zecimale ≠ 2, lipit de literă etc.
+      // Dreapta monedei: sfârșit de rând, spațiu sau „. , ; : ! ?”. Altceva (/zi, %, paranteză) schimbă înțelesul.
+      const dr = rand[m.index + m[0].length] ?? ''
+      if (!(dr === '' || dr === ' ' || '.,;:!?'.includes(dr))) { ambigua = true; continue }
+      const intreg = p[1].replace(/[. ]/g, '')
       if (intreg.length > 12) { ambigua = true; continue }
-      const bani = Number(intreg) * 100 + (m[2] ? Number(m[2].slice(1)) : 0)
+      const bani = Number(intreg) * 100 + (p[2] ? Number(p[2].slice(1)) : 0)
       if (!(bani > 0 && bani < MAX_BANI)) { ambigua = true; continue }
-      const moneda = MONEDE[m[4]]
+      const moneda = MONEDE[m[1]]
       candidati.set(bani + '|' + moneda, { bani, moneda })
     }
   }
   return { candidati: [...candidati.values()], ambigua }
 }
 
-// Valoarea propusă de model, în bani; acceptă număr sau text (formă românească sau cu punct zecimal). Mai multe citiri posibile.
+// Valoarea propusă de model, în bani; acceptă număr sau text (formă românească sau cu punct zecimal). Mai multe citiri
+// posibile. Fără rotunjire care schimbă valoarea: un număr cu fracțiuni de ban (100.004) nu dă nicio citire.
 function baniDinModel(v) {
   const out = new Set()
-  if (typeof v === 'number' && Number.isFinite(v)) out.add(Math.round(v * 100))
+  if (typeof v === 'number' && Number.isFinite(v) && v > 0 && v < 1e9) {
+    const b = Math.round(v * 100)
+    if (Math.abs(v * 100 - b) < 1e-6) out.add(b)
+  }
   if (typeof v === 'string') {
     const s = v.trim().replace(/ /g, ' ')
     if (/^\d{1,3}(?:[. ]\d{3})*(?:,\d{2})?$|^\d+(?:,\d{2})?$/.test(s)) out.add(Math.round(Number(s.replace(/[. ]/g, '').replace(',', '.')) * 100))

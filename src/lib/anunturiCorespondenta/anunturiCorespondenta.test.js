@@ -176,6 +176,12 @@ describe('candidatiTermen', () => {
     expect(candidatiTermen('până la 5 ianuarie 2027x', AZI)).toEqual([])
     expect(candidatiTermen('până la (15.12.2026), ora 10', AZI)).toEqual(['2026-12-15'])
   })
+  it('margini pe listă albă: simbol, bară, liniuță lângă dată → niciun candidat', () => {
+    for (const t of ['până la 15.12.2026€', 'până la 15.12.2026/2', 'până la 15.12.2026-16.12.2026', 'până la #15.12.2026', 'până la 15.12.2026.5',
+      'până la 5 ianuarie 2027€', 'până la -5 ianuarie 2027']) expect(candidatiTermen(t, AZI), t).toEqual([])
+    for (const t of ['până la 15.12.2026', 'până la 15.12.2026.', 'până la: 15.12.2026;', 'până la 15.12.2026, ora 10', 'până la 15.12.2026!'])
+      expect(candidatiTermen(t, AZI), t).toEqual(['2026-12-15'])
+  })
   it('rând cu caractere invizibile: niciun candidat', () => {
     expect(candidatiTermen('până la 15.12⁠.2026', AZI)).toEqual([])
     expect(candidatiTermen('până la 1​5.12.2026', AZI)).toEqual([])
@@ -215,6 +221,16 @@ describe('candidatiSuma', () => {
       '~ 100 lei', '˗ 100 lei', '⁻100 lei', '= 100 lei', '< 100 lei']
     for (const t of cazuri) expect(una(t), JSON.stringify(t)).toEqual({ candidati: [], ambigua: true })
     expect(una('250 lei\n-⁠ 100 lei')).toEqual({ candidati: [{ bani: 25000, moneda: 'lei' }], ambigua: true })
+  })
+  it('niciun token monetar nu e ignorat: forma nerecunoscută face documentul ambiguu', () => {
+    for (const t of ['-100.00 lei', '100.00 lei', '1,234.50 lei', '100,50,2 lei', '100lei', '1 00 lei', '٣٠٠ lei', '100 lei/zi', '100 lei%', '100 lei-',
+      '100 €', '€ 100', '100 USD', '$100']) {
+      expect(una(t), t).toEqual({ candidati: [], ambigua: true })
+      expect(una('250 lei\n' + t), t).toEqual({ candidati: [{ bani: 25000, moneda: 'lei' }], ambigua: true })
+    }
+  })
+  it('moneda fără cifre înainte nu e token monetar', () => {
+    expect(una('plata se face în lei, conform contractului')).toEqual({ candidati: [], ambigua: false })
   })
   it('caracter invizibil în interiorul numărului: ambiguu', () => {
     expect(una('1⁠000 lei').ambigua).toBe(true)
@@ -271,6 +287,18 @@ describe('valideazaCampuri', () => {
     expect(v({ ...BRUT, suma: 1250.5 }).campuri.suma).toBe('1.250,50')
     expect(v({ ...BRUT, suma: '1250.50' }).campuri.suma).toBe('1.250,50')
     expect(v({ ...BRUT, moneda: 'EUR' }).scoase).toContain('suma_nepotrivita')
+  })
+  it('fără rotunjire care schimbă valoarea modelului', () => {
+    expect(v({ ...BRUT, suma: 100.004 }, 'penalități 100 lei').scoase).toContain('suma_nepotrivita')
+    expect(v({ ...BRUT, suma: 99.999 }, 'penalități 100 lei').scoase).toContain('suma_nepotrivita')
+    expect(v({ ...BRUT, suma: '100.004' }, 'penalități 100 lei').scoase).toContain('suma_nepotrivita')
+    expect(v({ ...BRUT, suma: 100 }, 'penalități 100 lei').campuri.suma).toBe('100')
+    expect(v({ ...BRUT, suma: 0.1 + 0.2 }, 'penalități 0,30 lei').campuri.suma).toBe('0,30')
+  })
+  it('sumă pozitivă propusă, dar documentul are și o sumă negativă scrisă altfel → fără sumă', () => {
+    const r = v({ ...BRUT, suma: '250' }, 'penalități 250 lei\n-100.00 lei')
+    expect(r.campuri.suma).toBeNull()
+    expect(r.scoase).toContain('suma_ambigua')
   })
   it('două sume (cu și fără TVA) → fără sumă; anunțul rămâne', () => {
     const r = v(BRUT, 'penalități 1.250,50 lei fără TVA, 1.488,10 lei cu TVA')
