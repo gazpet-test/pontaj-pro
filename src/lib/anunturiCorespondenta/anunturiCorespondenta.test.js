@@ -140,6 +140,15 @@ describe('clasificaReguli', () => {
     expect(tip('', 'doc.pdf', 'Act adițional nr. 6 la polița de garanție de bună execuție')).toBe('garantie')
     expect(tip('', 'doc.pdf', 'Factura fiscală nr. 3 conform actului adițional nr. 2')).toBe('factura')
   })
+  it('actul adițional la o poliță nu e act adițional la contract, oricum ar fi scris numărul (text și nume de fișier)', () => {
+    for (const t of ['Act adițional nr. 2/2026 la polița de asigurare', 'Act aditional 2 la polita CAR', 'Actul adițional nr.6 din 25.11.2026 la polița',
+      'act aditional nr 2-2026 la politele de asigurare', 'Act adițional la polița GBE']) expect(tip('', 'doc.pdf', t), t).not.toBe('act_aditional')
+    for (const n of ['Act aditional nr 2_2026 la polita.pdf', 'Act aditional 2 la polita CAR F123.pdf', 'Act_aditional_nr.5_la_polita_GBE.pdf'])
+      expect(tip('', n, ''), n).not.toBe('act_aditional')
+    for (const t of ['Act adițional nr. 2/2026 la contractul de lucrări', 'Act adițional nr. 5', 'Actul adițional 3 din 10.12.2026 privind prelungirea'])
+      expect(tip('', 'doc.pdf', t), t).toBe('act_aditional')
+    expect(tip('', 'Act aditional nr 5_2026 contract.pdf', '')).toBe('act_aditional')
+  })
   it('un tip tare oprește adresa_cu_termen', () => {
     expect(tip('', 'doc.pdf', 'garanția de bună execuție se prelungește până la data de 15.12.2026')).toBe('garantie')
   })

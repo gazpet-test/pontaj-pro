@@ -30,7 +30,8 @@ const EXPRESII = {
   factura: [/factura (?:fiscala|nr|seria)/],
   nota_constatare: [/nota de constatare/],
   // actul adițional la o poliță de asigurare e hârtie de asigurator, nu act la contractul de lucrări
-  act_aditional: [/act(?:ul)? aditional(?!(?: nr\.? ?\d+)? la polita)/],
+  // (și cu număr în orice formă uzuală: „nr. 2”, „nr. 2/2026”, „nr 2 2026” din numele de fișier, „6 din 25.11.2026”)
+  act_aditional: [/act(?:ul)? aditional(?!(?: nr\.?)?(?: ?(?:din )?[\d./-]+){0,3} la polit)/],
   adresa_cu_termen: [ADRESA_CU_TERMEN],
   rutina: [/raport (?:zilnic|saptamanal|lunar)/, /jurnal(?:e)? de santier/, /situati(?:e|i) de lucrari/, /centralizator/, /minuta/],
 }
