@@ -510,8 +510,9 @@ ok(pyg && pyg.curat === true && lotG[id(31)]?.autor_nume === 'Ion Pop' && lotG[i
   && lotG[id(32)]?.autor_nume === undefined && lotG[id(33)]?.directie === 'trimis' && lotG[id(33)]?.autor_nume === undefined,
   'cap-coadă (Python, grup): autorii pe mesajele primite (nume / număr), mesajul propriu fără autor, nimic „străin”' + ` (${J_(pyg?.lot?.map((m) => [m.directie, m.autor_nume, m.autor_numar]))})`)
 ok(pyg && pyg.nepotrivit === 1, 'aceeași captură fără marcajul de grup în panou = instantaneu nepotrivit (nimic legat)')
-ok(pyg && pyg.nepotrivit_brut === 1 && J_(capG.panou_grup_brut) === J_(capG.panou_grup.map((s) => (s === TG ? ch(0x202A) + TG + ch(0x202C) : s))),
-  'marcajul DOAR în textele curățate (panou_grup_brut fără el) = nepotrivit; textele brute = aceleași frunze, cu marcajele de direcție păstrate' + ` (${J_(capG.panou_grup_brut)})`)
+ok(pyg && pyg.nepotrivit_brut === 1 && J_(capG.panou_grup_brut.slice(0, capG.panou_grup.length)) === J_(capG.panou_grup.map((s) => (s === TG ? ch(0x202A) + TG + ch(0x202C) : s)))
+  && capG.panou_grup_brut.slice(capG.panou_grup.length).every((s) => [...s].length <= 120 && !/710 000 009|Ion Pop/.test(s)),
+  'marcajul DOAR în textele curățate (panou_grup_brut fără el) = nepotrivit; textele brute = întâi aceleași frunze (marcajele de direcție păstrate), apoi compusele scurte, fără membri' + ` (${J_(capG.panou_grup_brut)})`)
 const pgG = ({ panou = PG(), randuri = r0a(41) + r0a(42) } = {}) => {
   const w = new JSDOM(`<!doctype html><div id="main"><header><span data-testid="conversation-info-header-chat-title">${TG}</span></header><div data-testid="conversation-panel-messages">${randuri}</div></div>${panou}`, { runScripts: 'outside-only' }).window
   const derulate = []
@@ -549,6 +550,32 @@ for (const [et, m] of [['rând nou', 'Grup ' + ch(0xB7) + ' Membri:' + ch(10) + 
   g = pgG({ panou: PG(TG, m), randuri: rRestr(43) + r0a(44) })
   ok(g.aduce(argG(44)) === false && g.derulate.length === 0 && J_(g.ext(argG(43))) === J_({ apasat: false, motiv: 'GRUP' }), `_JS_ADUCE / _JS_EXTINDE pe grup: marcajul cu ${et} = nimic derulat / apăsat`)
 }
+// forma reală PRECISĂ (sonda 10.12.2026, 12:40, IDENTITATE pe Probleme comune): marcajul NU e frunză — span cu copii: <span>Grup</span>, textul „  · ”,
+// <button>Membri: 19</button>. Extractorul aduce textul compus în panou_grup_brut, Python îl acceptă, _JS_ADUCE / _JS_EXTINDE la fel
+const PGR = (titlu = TG, interior = '<span dir="auto">Grup</span>  ' + ch(0xB7) + ' <button type="button">Membri: 19</button>') =>
+  `<div data-testid="drawer-right"><div data-testid="chat-info-drawer"><div data-testid="group-info-drawer-body"><div><span dir="auto">${titlu}</span></div>` +
+  `<div data-testid="group-info-top-card-subtitle"><span dir="auto">${interior}</span></div><div role="list"><div role="listitem"><span>+40 710 000 009</span></div></div></div></div></div>`
+const wC = domGrup(PGR())
+wC.Element.prototype.getBoundingClientRect = wg.Element.prototype.getBoundingClientRect
+const capC = extractor(wC.document)
+let pyc = null
+try {
+  pyc = JSON.parse(execFileSync('bash', ['-c', 'exec "$1" -X utf8 -c "$2" "$3" "$4"', '_', process.env.WA_PROBA_PYTHON || 'python3', PYG, join(ROOT, 'scripts/wa'), TG],
+    { input: JSON.stringify(capC), encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }))
+} catch (e) { if (e && (e.code || e.status === 127)) infra('procesul Python nu a pornit'); pyc = null }
+ok(capC.panou_grup.includes('Grup') && capC.panou_grup.includes('Membri: 19') && capC.panou_grup_brut.includes('Grup  ' + ch(0xB7) + ' Membri: 19')
+  && pyc && pyc.curat === true && pyc.lot.length === 3,
+  'forma reală compusă (span Grup + „ · ” + buton Membri: 19): textul compus ajunge în panou_grup_brut și Python confirmă grupul' + ` (${J_(capC.panou_grup_brut)})`)
+g = pgG({ panou: PGR(), randuri: rRestr(43) + r0a(44) })
+ok(g.aduce(argG(44)) === true && g.derulate.length === 1 && g.ext(argG(43))?.apasat === true, '_JS_ADUCE / _JS_EXTINDE pe grup: forma reală compusă acceptată')
+for (const [et, inter] of [['fără numărul de membri', '<span dir="auto">Grup</span>  ' + ch(0xB7) + ' <button type="button">Membri</button>'],
+  ['cu rând nou în compus', '<span dir="auto">Grup</span>' + ch(10) + ch(0xB7) + ' <button type="button">Membri: 19</button>'],
+  ['cu text în plus', '<span dir="auto">Grup</span>  ' + ch(0xB7) + ' <button type="button">Membri: 19</button> <span>Admin</span>']]) {
+  g = pgG({ panou: PGR(TG, inter), randuri: rRestr(43) + r0a(44) })
+  ok(g.aduce(argG(44)) === false && g.derulate.length === 0 && J_(g.ext(argG(43))) === J_({ apasat: false, motiv: 'GRUP' }), `forma compusă ${et} = nimic derulat / apăsat`)
+}
+const brL = extractor(domGrup(PGR(TG, '<span dir="auto">Grup</span> <span>' + 'x'.repeat(130) + '</span>')).document).panou_grup_brut
+ok(brL.includes('<lung>') && !brL.some((s) => s.includes('x'.repeat(130))), 'compusele peste 120 de puncte de cod nu intră (frunza lungă ajunge doar ca <lung>)')
 const wR = domGrup(PG(TG, 'Grup ' + ch(0xB7) + ' Membri:' + ch(10) + '19'))
 wR.Element.prototype.getBoundingClientRect = wg.Element.prototype.getBoundingClientRect
 const capR = extractor(wR.document)

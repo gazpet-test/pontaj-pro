@@ -166,6 +166,15 @@
       if (s) { panouGrup.push(s.length > 120 ? '<lung>' : s); const b = String(e.textContent || ''); panouGrupBrut.push([...b].length > 120 ? '<lung>' : b) }
       if (panouGrup.length >= 60) break
     }
+    // forma reala (sonda 10.12.2026, 12:40): marcajul NU e o frunza — <span><span>Grup</span>  · <button>Membri: 19</button></span> (textContent
+    // „Grup  · Membri: 19”). Se adauga si textele BRUTE ale elementelor COMPUSE scurte (copii, cel mult 120 de puncte de cod, aceleasi excluderi: liste,
+    // subtitlu, iconite); colectorul valideaza marcajul pe fiecare text in parte, tot integral (fullmatch), deci un container lung nu poate trece
+    for (const e of pEl.querySelectorAll('*')) {
+      if (panouGrupBrut.length >= 120) break
+      if (!e.children.length || e.closest('[role="listitem"], [role="list"], [data-testid="chat-subtitle"], svg')) continue
+      const b = String(e.textContent || '')
+      if (b.trim() && [...b].length <= 120) panouGrupBrut.push(b)
+    }
   }
   const cuMarcaje = (r) => {
     const o = extrage(r)

@@ -54,7 +54,7 @@ ok(extractorSrc.split('  const textPanou = ' + TEXT_PANOU + LF).length === 2 && 
 for (const nume of ['_JS_ADUCE', '_JS_EXTINDE']) {
   const s = sursaPy(nume) || ''
   ok(s.split('const textPanou = __JS_TEXT_PANOU__, marcajGrup = __JS_MARCAJ_GRUP__').length === 2 && s.includes('const tx = fr.map((e) => textPanou(e.textContent))')
-    && s.split('!fr.some((e) => marcajGrup(e.textContent))').length === 2 && !s.includes('tx.some(') && !s.includes("normalize('NFD')"),
+    && s.split('!toate.some((e) => marcajGrup(e.textContent))').length === 2 && !s.includes('fr.some(') && !s.includes('tx.some(') && !s.includes("normalize('NFD')"),
   `${nume}: regula comuna (o data), titlul pe textPanou, marcajul pe textContent BRUT (jak #1359 r2), fara normalizarea veche`)
 }
 ok(pySrc.split('.replace("__JS_TEXT_PANOU__", _JS_TEXT_PANOU).replace("__JS_MARCAJ_GRUP__", _JS_MARCAJ_GRUP)').length === 3, 'inlocuirea marcajelor in ambele functii JS')

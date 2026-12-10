@@ -379,8 +379,8 @@ def marcaj_grup(brut):
 
 def grup_din_panou(texte, titlu, brute):
     """„Info grup” (deschis) arata grupul cerut DOAR daca printre textele panoului (fara listele de membri) e EXACT titlul confirmat (`texte` = textele
-    curatate de extractor, textPanou) si un marcaj de grup in textele BRUTE ale acelorasi elemente (`brute` = textContent neprelucrat, jak #1359 r2: marcajul
-    nu se valideaza niciodata pe forma curatata). Lista lipsa / goala / alt titlu / fara marcaj in `brute` = False (fail-closed)."""
+    curatate de extractor, textPanou) si un marcaj de grup in textele BRUTE (`brute` = textContent neprelucrat al frunzelor + al elementelor compuse scurte,
+    forma reala 10.12.2026: „Grup  · Membri: 19” e un span cu copii; jak #1359 r2: marcajul nu se valideaza niciodata pe forma curatata). Lista lipsa / goala / alt titlu / fara marcaj in `brute` = False (fail-closed)."""
     t = fara_marcaje(titlu) if isinstance(titlu, str) else ""
     if not t or not isinstance(texte, list) or not isinstance(brute, list): return False
     curate = [fara_marcaje(x) for x in texte if isinstance(x, str)]
@@ -924,7 +924,8 @@ _JS_DERULARE = r"""() => {
 # „Info grup” in browser (jak #1359 r1): textul unei frunze a panoului, ACELASI ca in extractor (wa_extrage_rand.js, `const textPanou = ...`, verificat
 # textual de test_wa_marcaj_grup.mjs): \p{Cf} scos + taiat; gol = ''; orice caracter de control / separator de rand in textul BRUT = '<control>' (Python
 # nu primeste niciodata o forma „curatata” a unui astfel de text). textPanou serveste DOAR comparatiei cu titlul; marcajul = _JS_MARCAJ_GRUP pe textContent
-# BRUT al aceleiasi frunze (jak #1359 r2), aceeasi regula ca marcaj_grup (RE_GRUP_PANOU).
+# BRUT al oricarui element al panoului in afara listelor (frunza sau compus: forma reala 10.12.2026 e <span><span>Grup</span>  · <button>Membri: 19</button>
+# </span>; jak #1359 r2), aceeasi regula ca marcaj_grup (RE_GRUP_PANOU), integral, peste 120 de puncte de cod = respins.
 _JS_TEXT_PANOU = r"""(b) => {
     const s = String(b || '').replace(/\p{Cf}/gu, '').trim()
     if (!s) return ''
@@ -960,7 +961,8 @@ _JS_ADUCE = r"""(a) => {
     const textPanou = __JS_TEXT_PANOU__, marcajGrup = __JS_MARCAJ_GRUP__
     const fr = [...pEl.querySelectorAll('*')].filter((e) => !e.children.length && !e.closest('[role="listitem"], [role="list"], [data-testid="chat-subtitle"], svg'))
     const tx = fr.map((e) => textPanou(e.textContent))
-    if (!tc || !tx.includes(tc) || !fr.some((e) => marcajGrup(e.textContent))) return false
+    const toate = [...pEl.querySelectorAll('*')].filter((e) => !e.closest('[role="listitem"], [role="list"], [data-testid="chat-subtitle"], svg'))
+    if (!tc || !tx.includes(tc) || !toate.some((e) => marcajGrup(e.textContent))) return false
   } else {
     const nr = [...pEl.querySelectorAll('[data-testid="contact-info-secondary-title"] span, [data-testid="contact-info-secondary-title"] div, [data-testid="container_with_separator"] [data-testid="selectable-text"], [data-testid="container_with_separator"] [data-testid="selectable-text"] span')]
       .filter((e) => !e.children.length && !e.closest('[role="listitem"], [data-testid="chat-subtitle"]')).map((e) => String(e.textContent || '').replace(/\p{Cf}/gu, '').trim())
@@ -988,7 +990,8 @@ _JS_EXTINDE = r"""(a) => {
     const textPanou = __JS_TEXT_PANOU__, marcajGrup = __JS_MARCAJ_GRUP__
     const fr = [...pEl.querySelectorAll('*')].filter((e) => !e.children.length && !e.closest('[role="listitem"], [role="list"], [data-testid="chat-subtitle"], svg'))
     const tx = fr.map((e) => textPanou(e.textContent))
-    if (!tc || !tx.includes(tc) || !fr.some((e) => marcajGrup(e.textContent))) return { apasat: false, motiv: 'GRUP' }
+    const toate = [...pEl.querySelectorAll('*')].filter((e) => !e.closest('[role="listitem"], [role="list"], [data-testid="chat-subtitle"], svg'))
+    if (!tc || !tx.includes(tc) || !toate.some((e) => marcajGrup(e.textContent))) return { apasat: false, motiv: 'GRUP' }
   } else {
     const nr = [...pEl.querySelectorAll('[data-testid="contact-info-secondary-title"] span, [data-testid="contact-info-secondary-title"] div, [data-testid="container_with_separator"] [data-testid="selectable-text"], [data-testid="container_with_separator"] [data-testid="selectable-text"] span')]
       .filter((e) => !e.children.length && !e.closest('[role="listitem"], [data-testid="chat-subtitle"]')).map((e) => String(e.textContent || '').replace(/\p{Cf}/gu, '').trim())
