@@ -1,5 +1,5 @@
 // V1: reguli locale, numai citire. Nu scrie drepturi, notificări sau statusuri.
-import { proiecteFaraEticheta } from './documenteDeRepartizatLogic.js'
+import { proiecteFaraEticheta, proiecteFaraFiltruGmail } from './documenteDeRepartizatLogic.js'
 export const ADMIN_ALERTE_KEY = 'admin_alerte'
 export const SURSE_ADMIN = [
   { id: 'ofertare', label: 'Ofertare', module: 'ofertare', path: '/ofertare' },
@@ -328,7 +328,7 @@ export const SELECT_ADMIN = {
   comenzi_furnizor_aprobari: 'id,comanda:comenzi_furnizor(id,numar_comanda,moneda,status,linii:comenzi_furnizor_linii(cantitate,pret_unitar))',
   logistica_comenzi_transport: 'id,numar_comanda,data_transport,status',
   v_admin_conturi_alerte: 'id,cod,profile_id,email,tip_cont,is_owner,employee_id,employee_name,employee_active,termination_date,banned_until,jurnal_id,inchis_la,candidati,alocari',
-  executie_proiecte: 'id,nume,cod_intern,eticheta_gmail,activ',
+  executie_proiecte: 'id,nume,cod_intern,eticheta_gmail,filtru_gmail_from,filtru_gmail_subject,filtru_gmail_query,activ',
   v_sms_sold: 'id,credit,citit_la,eroare,eroare_la,prag,sub_prag,citire_veche,eroare_dupa_citire,alerta,furnizor_ultim,furnizor_la,simulator,monitorizare_oprita,furnizor_neconfigurat',
 }
 
@@ -342,7 +342,15 @@ export function alerteGmail(proiecte) {
     impact: `Mailurile proiectului nu intră automat în ERP. Setează eticheta Gmail (propunere: ${p.propusa || '—'}) și, dacă e cazul, filtrul.`,
     reason: 'Calculat din executie_proiecte (activ = true, eticheta_gmail goală). Nu se modifică nimic automat.',
     locator: `executie_proiecte #${p.id}`,
-  }))
+  })).concat(proiecteFaraFiltruGmail(proiecte).map(p => alerta('gmail', p.id, {
+    title: `Corespondența pe mail nu e legată: ${p.nume || p.cod_intern || '#' + p.id}`,
+    reference: [p.cod_intern, `etichetă: ${p.eticheta}`].filter(Boolean).join(' · '),
+    priority: 'attention', owner: 'Owner · Execuție → proiect → Editează',
+    path: `/executie?proiect=${p.id}`,
+    impact: 'Proiectul are etichetă Gmail, dar niciun filtru (expeditor / subiect / căutare): mailurile noi nu se etichetează și nu intră în ERP. Completează expeditorul beneficiarului (ex. dcc…@transgaz.ro) sau cuvintele din subiect.',
+    reason: 'Calculat din executie_proiecte (activ = true, eticheta_gmail completată, filtru_gmail_from / _subject / _query goale). Nu se modifică nimic automat.',
+    locator: `executie_proiecte #${p.id}`,
+  })))
 }
 
 // Soldul SMSLink: alerta o decide BD-ul (fn_sold_sms_stare: sub_prag / citire_veche / eroare_dupa_citire / monitorizare_oprita); aici
