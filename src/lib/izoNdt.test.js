@@ -471,6 +471,18 @@ describe('verificaExport', () => {
       ['element_incomplet', 2, 'Curbă fără dimensiune.'],
     ])
   })
+  it('TKT-0411: rând țeavă / curbă COMPLET gol = spațiu liber (avertisment, nu blocaj); pe jumătate completat rămâne blocant', () => {
+    const r = v({ randuri: [
+      teava(1, 'X-001', 'T12S1'),
+      { poz_in_pachet: 2, tip_rand: 'teava', serie_unica: '', sarja: null, lungime_m: null, dimensiune: ' ', sudura_cod: '' },
+      { poz_in_pachet: 3, tip_rand: 'curba', serie_unica: null, sarja: '', lungime_m: '', dimensiune: null, sudura_cod: null },
+      { poz_in_pachet: 4, tip_rand: 'teava', serie_unica: '', sarja: '', lungime_m: null, dimensiune: '', sudura_cod: 'T12S2' },
+      { poz_in_pachet: 5, tip_rand: 'teava', serie_unica: 'X-005', sarja: '', lungime_m: null, dimensiune: '', sudura_cod: '' },
+      { poz_in_pachet: 6, tip_rand: 'teava', serie_unica: '', sarja: '', lungime_m: 0, dimensiune: '', sudura_cod: '' },
+    ] })
+    expect(r.avertismente.filter(e => e.cod === 'spatiu_liber').map(e => e.rand)).toEqual([2, 3])
+    expect(r.blocaje.filter(e => e.cod === 'element_incomplet').map(e => e.rand)).toEqual([4, 5, 6])
+  })
   it('lipsă buletin la metodă obligatorie → deblocabil', () => {
     const r = v({ metodeObligatorii: ['PA-UT', 'PM', 'UT'] })
     expect(r.blocajeDeblocabile.map(e => [e.cod, e.rand])).toEqual([['buletin_lipsa', 1], ['buletin_lipsa', 3]])
