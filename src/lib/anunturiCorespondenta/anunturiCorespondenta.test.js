@@ -182,6 +182,17 @@ describe('candidatiTermen', () => {
     for (const t of ['până la 15.12.2026', 'până la 15.12.2026.', 'până la: 15.12.2026;', 'până la 15.12.2026, ora 10', 'până la 15.12.2026!'])
       expect(candidatiTermen(t, AZI), t).toEqual(['2026-12-15'])
   })
+  it('data trebuie să urmeze imediat expresia de termen: data documentului de pe același rând nu e termen', () => {
+    expect(candidatiTermen('document din 15.12.2026, răspuns în termen de 5 zile', AZI)).toEqual([])
+    expect(candidatiTermen('adresa 15.12.2026 la care răspundeți până la sfârșitul lunii', AZI)).toEqual([])
+    expect(candidatiTermen('până la sfârșitul zilei de 15.12.2026', AZI)).toEqual([])
+    expect(candidatiTermen('nr. 7 din 12.12.2026: răspuns până la data de 15.12.2026', AZI)).toEqual(['2026-12-15'])
+    expect(candidatiTermen('cel târziu la: (15.12.2026)', AZI)).toEqual(['2026-12-15'])
+  })
+  it('continuare de token prin mai multe semne: niciun candidat', () => {
+    for (const t of ['până la 15.12.2026./2', 'până la 15.12.2026,;x', 'până la 15.12.2026).3', 'până la ((#15.12.2026', 'până la 5 ianuarie 2027./2'])
+      expect(candidatiTermen(t, AZI), t).toEqual([])
+  })
   it('rând cu caractere invizibile: niciun candidat', () => {
     expect(candidatiTermen('până la 15.12⁠.2026', AZI)).toEqual([])
     expect(candidatiTermen('până la 1​5.12.2026', AZI)).toEqual([])
@@ -225,6 +236,12 @@ describe('candidatiSuma', () => {
   it('niciun token monetar nu e ignorat: forma nerecunoscută face documentul ambiguu', () => {
     for (const t of ['-100.00 lei', '100.00 lei', '1,234.50 lei', '100,50,2 lei', '100lei', '1 00 lei', '٣٠٠ lei', '100 lei/zi', '100 lei%', '100 lei-',
       '100 €', '€ 100', '100 USD', '$100']) {
+      expect(una(t), t).toEqual({ candidati: [], ambigua: true })
+      expect(una('250 lei\n' + t), t).toEqual({ candidati: [{ bani: 25000, moneda: 'lei' }], ambigua: true })
+    }
+  })
+  it('moneda lipită de o cifră sau pusă înaintea numărului; alte monede în orice ordine: ambiguu', () => {
+    for (const t of ['-100 lei2', '100 lei2', 'lei 100', 'EUR 100', 'RON: 100', 'USD 100', 'usd100', '100 chf', 'GBP 100', '¥100', '100 lei./zi', '100 lei,5']) {
       expect(una(t), t).toEqual({ candidati: [], ambigua: true })
       expect(una('250 lei\n' + t), t).toEqual({ candidati: [{ bani: 25000, moneda: 'lei' }], ambigua: true })
     }
@@ -299,6 +316,16 @@ describe('valideazaCampuri', () => {
     const r = v({ ...BRUT, suma: '250' }, 'penalități 250 lei\n-100.00 lei')
     expect(r.campuri.suma).toBeNull()
     expect(r.scoase).toContain('suma_ambigua')
+  })
+  it('cazurile din review r3: termen din alt context și sumă lângă un token necurat → câmpuri goale', () => {
+    const t = v({ ...BRUT, termen: '15.12.2026', suma: null }, 'document din 15.12.2026, răspuns în termen de 5 zile')
+    expect(t.campuri.termen).toBeNull()
+    expect(t.scoase).toContain('termen_negasit')
+    for (const doc of ['penalități 250 lei\n-100 lei2', 'penalități 250 lei\nUSD 100']) {
+      const r = v({ ...BRUT, suma: 250, termen: null }, doc)
+      expect(r.campuri.suma, doc).toBeNull()
+      expect(r.scoase, doc).toContain('suma_ambigua')
+    }
   })
   it('două sume (cu și fără TVA) → fără sumă; anunțul rămâne', () => {
     const r = v(BRUT, 'penalități 1.250,50 lei fără TVA, 1.488,10 lei cu TVA')
