@@ -126,9 +126,19 @@ def citeste_cheie(mediu=None):
     return k if re.fullmatch(r'[A-Za-z0-9_\-]{20,300}', k) else None
 
 
+# Instructiunea LOCALA de format (10.12.2026, primul test real ac23_anexa1: 3 din 5 raspunsuri Sonnet refuzate ca „nu e un obiect
+# JSON”). Promptul edge-ului cere deja „EXCLUSIV un singur obiect JSON, fara blocuri de cod”; aici se repeta la FINALUL promptului de
+# sistem, doar pe calea cozii (fisierul edge nu se schimba). Textul trimis difera de cel al edge-ului, deci versiunea are sufixul
+# SUFIX_LOCAL („arb-v3-local1”), admisa separat in protocol.json. Fara „prefill” cu „{”: vezi docs/PIPELINE_CITIRE_DOCUMENTE.md §2.6b.
+SUFIX_LOCAL = 'local1'
+PROMPT_LOCAL = ('\n\nFORMATUL RĂSPUNSULUI (obligatoriu): primul caracter al răspunsului tău este „{” și ultimul este „}”. '
+                'Nu pui obiectul într-un bloc de cod (fără ```), nu scrii „json” și nici vreun cuvânt înainte sau după obiect.')
+
+
 def contract_arbitru(radacina=None):
-    """Promptul, versiunea lui si modelul, din sursele edge-ului (o singura sursa de adevar). Fisierele din repo pot fi CRLF pe
-    Windows: textul se normalizeaza la LF, ca in fisierul publicat. Forma neasteptata = ValueError (fara arbitraj)."""
+    """Promptul, versiunea lui si modelul, din sursele edge-ului (o singura sursa de adevar) + instructiunea locala de format
+    (PROMPT_LOCAL, versiunea edge-ului cu sufixul SUFIX_LOCAL). Fisierele din repo pot fi CRLF pe Windows: textul se normalizeaza
+    la LF, ca in fisierul publicat. Forma neasteptata = ValueError (fara arbitraj)."""
     rad = pathlib.Path(radacina or RADACINA_REPO)
     ts = (rad / PROMPT_TS).read_text(encoding='utf-8').replace('\r\n', '\n')
     g = (rad / GANDIRE_TS).read_text(encoding='utf-8').replace('\r\n', '\n')
@@ -139,10 +149,11 @@ def contract_arbitru(radacina=None):
         raise ValueError('prompt.ts / gandire.ts: forma neasteptata')
     pol = json.loads((pathlib.Path(__file__).with_name('protocol.json')).read_text(encoding='utf-8'))['arbitru']
     model = s55.group(1)
-    if model not in pol['modele_admise'] or v.group(1) not in pol['prompt_versiuni_admise'] or model not in PRETURI:
+    versiune = '%s-%s' % (v.group(1), SUFIX_LOCAL)
+    if model not in pol['modele_admise'] or versiune not in pol['prompt_versiuni_admise'] or model not in PRETURI:
         raise ValueError('modelul / versiunea promptului nu sunt admise in protocol.json sau modelul nu are pret')
     # faraGandire din gandire.ts: Sonnet 5.5 nu accepta 'disabled'; 'between_tools' = fara gandire extinsa (nu avem unelte)
-    return {'prompt': p.group(1), 'versiune': v.group(1), 'model': model,
+    return {'prompt': p.group(1) + PROMPT_LOCAL, 'versiune': versiune, 'versiune_edge': v.group(1), 'model': model,
             'gandire': {'type': 'between_tools'} if model == s55.group(1) else {'type': 'disabled'}}
 
 
@@ -173,12 +184,34 @@ def _lungime_js(s):
     return len(s.encode('utf-16-le')) // 2  # .length din JS (unitati UTF-16), ca limitele sa fie aceleasi
 
 
+# EXACT un bloc de cod pe tot textul (dupa strip): gardul de deschidere ``` sau ```json (orice majuscule), rand nou, continutul,
+# rand nou, gardul de inchidere. Continutul nu poate contine alt ``` (blocuri multiple / imbricate = om, chiar daca ``` ar sta
+# intr-un sir JSON: fara ambiguitate de parsare).
+BLOC_COD = re.compile(r'```(?:[Jj][Ss][Oo][Nn])?[ \t]*\r?\n(.*)\r?\n[ \t]*```', re.S)
+
+
+def obiect_din_iesire(txt):
+    """(textul obiectului JSON, forma) sau (None, None). Forme admise (10.12.2026): 'json' = textul gol, dupa strip, incepe cu „{”
+    si se termina cu „}” (ca pana acum); 'bloc_cod' = EXACT un bloc ```json … ``` / ``` … ``` care cuprinde tot textul (in afara lui
+    doar spatii) si al carui continut, dupa strip, incepe cu „{” si se termina cu „}”. Orice altceva (fraza inainte / dupa, mai
+    multe blocuri, bloc gol, alt limbaj, bloc pe un singur rand) = None. JSON-ul insusi (un singur obiect, cheile, tipurile) il
+    verifica decizie_din_iesire, la fel pe ambele forme."""
+    t = txt.strip()
+    if t.startswith('{') and t.endswith('}'):
+        return t, 'json'
+    m = BLOC_COD.fullmatch(t)
+    if m is None or '```' in m.group(1):
+        return None, None
+    o = m.group(1).strip()
+    return (o, 'bloc_cod') if o.startswith('{') and o.endswith('}') else (None, None)
+
+
 def decizie_din_iesire(txt, item):
     def om(motiv):
         return {'decizie': 'needs_human', 'text': '', 'motiv': motiv, 'e_cantitate': item.get('e_cantitate') is True,
                 'anomalie_separator': item.get('anomalie_separator') is True}
-    t = txt.strip()
-    if not (t.startswith('{') and t.endswith('}')):
+    t, _ = obiect_din_iesire(txt)
+    if t is None:
         return om('iesire in afara schemei (nu e un obiect JSON)')
     try:
         o = json.loads(t)
@@ -224,6 +257,72 @@ def text_din_raspuns(data):
     if len(texte) != 1 or not isinstance(texte[0], str):
         return '', 'raspuns API in afara schemei (numarul de blocuri text)'
     return texte[0], None
+
+
+# --- diagnosticul formei raspunsului (10.12.2026): FARA continut ---------------------------------------------------------
+STOP_CUNOSCUTE = ('end_turn', 'max_tokens', 'stop_sequence', 'tool_use', 'pause_turn', 'refusal', 'model_context_window_exceeded')
+
+
+def _clasa(ch):
+    """Clasa unui caracter (nu caracterul): '{', '}', '`', 'litera', 'cifra', 'spatiu', 'alt'; None = text gol."""
+    if ch is None:
+        return None
+    if ch in '{}`':
+        return ch
+    if ch.isspace():
+        return 'spatiu'
+    if ch.isnumeric():
+        return 'cifra'
+    if unicodedata.category(ch).startswith('L'):
+        return 'litera'
+    return 'alt'
+
+
+def obiecte_nivel_sus(t):
+    """(cate obiecte „{…}” de nivel sus incep in text, daca ultimul a ramas neinchis). Sirurile JSON se urmaresc doar IN obiect
+    (acoladele din „"…}…"” nu inchid nimic); in afara obiectelor ghilimelele sunt text oarecare."""
+    n, adancime, in_sir, esc = 0, 0, False, False
+    for ch in t:
+        if in_sir:
+            if esc:
+                esc = False
+            elif ch == '\\':
+                esc = True
+            elif ch == '"':
+                in_sir = False
+        elif ch == '{':
+            n += adancime == 0
+            adancime += 1
+        elif ch == '}' and adancime:
+            adancime -= 1
+        elif ch == '"' and adancime:
+            in_sir = True
+    return n, adancime > 0
+
+
+def forma_raspuns(data):
+    """Forma raspunsului API pentru jurnalul arbitraj_apeluri.jsonl, FARA niciun caracter din text (confidentialitate: textul
+    modelului poate repeta citirile documentului): stop_reason (doar din lista STOP_CUNOSCUTE, altfel 'altul' / 'lipsa'), numarul de
+    blocuri pe tip si, cand exista EXACT un bloc text: lungimea, clasa primului / ultimului caracter dupa strip, spatii pe margini,
+    numarul de garduri ```, daca exista un gard ```json, cate obiecte {…} de nivel sus incep (si daca ultimul e neinchis) si forma
+    acceptata de obiect_din_iesire ('json' / 'bloc_cod' / None)."""
+    data = data if isinstance(data, dict) else {}
+    sr = data.get('stop_reason')
+    c = data.get('content') if isinstance(data.get('content'), list) else []
+    tipuri = [x.get('type') if isinstance(x, dict) else None for x in c]
+    f = {'stop_reason': sr if sr in STOP_CUNOSCUTE else 'lipsa' if sr is None else 'altul',
+         'blocuri_text': tipuri.count('text'), 'blocuri_gandire': sum(x in ('thinking', 'redacted_thinking') for x in tipuri),
+         'blocuri_altele': sum(x not in ('text', 'thinking', 'redacted_thinking') for x in tipuri)}
+    texte = [x.get('text') for x in c if isinstance(x, dict) and x.get('type') == 'text']
+    if len(texte) != 1 or not isinstance(texte[0], str):
+        return f
+    txt = texte[0]
+    t = txt.strip()
+    n, neinchis = obiecte_nivel_sus(t)
+    f.update(lungime=len(txt), inceput=_clasa(t[0] if t else None), sfarsit=_clasa(t[-1] if t else None),
+             spatii_margine=t != txt, garduri_cod=t.count('```'), gard_json=bool(re.search(r'```[ \t]*json', t, re.I)),
+             obiecte_sus=n, obiect_neinchis=neinchis, acceptat=obiect_din_iesire(txt)[1])
+    return f
 
 
 # regula 10 (arb-v3) = bazaFaraDiacritice / doarDiacritice / propunereDoarDiacritice din arbitreaza.ts. Semnele din lista INCHISA:
@@ -656,6 +755,7 @@ class Arbitraj:
         u = data.get('usage') if isinstance(data.get('usage'), dict) else {}
         tin, tout = u.get('input_tokens'), u.get('output_tokens')
         usage_ok = all(isinstance(x, int) and not isinstance(x, bool) and x >= 0 for x in (tin, tout))
+        forma = forma_raspuns(data)  # inaintea oricarei scrieri: o exceptie aici nu lasa o decizie fara `gata`
         txt, respins = text_din_raspuns(data)
         dz = decizie_din_iesire(txt, it) if respins is None else {
             'decizie': 'needs_human', 'text': '', 'motiv': respins, 'e_cantitate': it.get('e_cantitate') is True,
@@ -674,7 +774,8 @@ class Arbitraj:
              'tokens_in': tin if usage_ok else None, 'tokens_out': tout if usage_ok else None, 'la_om': dz['decizie'] == 'needs_human',
              'cerere': self.cerere, 'a': a, 'la': int(self.acum())}
         _adauga(decizii, r)  # decizia INAINTEA decontarii: o cadere intre ele lasa rezervarea (limita de sus) in plafon
-        _adauga(apeluri, {'a': a, 'faza': 'gata', 'rezultat': 'decizie', 'la': int(self.acum())})
+        # forma raspunsului (lungimi, clase, numaratori; niciodata textul): diagnosticul iesirilor refuzate (10.12.2026)
+        _adauga(apeluri, {'a': a, 'faza': 'gata', 'rezultat': 'decizie', 'forma': forma, 'la': int(self.acum())})
         self._deconteaza(a, 1, cost)
         return r
 

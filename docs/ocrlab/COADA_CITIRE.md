@@ -120,6 +120,17 @@ benzii; rezultatul final se salvează lângă `text_conv.txt`. Codul: `scripts/o
   diacritice, aceleași prețuri și aceeași limită de sus a costului
   (`_shared/ocrLocal.ts`, paritate verificată în teste). Fără cascada Haiku. Un context > 2000 de caractere, o imagine
   schimbată / lipsă / peste limitele API = `needs_human` fără apel.
+- **Formatul ieșirii (10.12.2026, după primul test real pe `ac23_anexa1`: 3 din 5 răspunsuri refuzate ca „nu e un obiect JSON”):**
+  (1) la finalul promptului de sistem se adaugă o instrucțiune locală de format (`arbitraj.PROMPT_LOCAL`: primul caracter `{`,
+  ultimul `}`, fără bloc de cod, fără cuvinte în jur); fișierul edge nu se schimbă, iar deciziile poartă versiunea
+  `arb-v3-local1` (admisă în `protocol.json`; `arb-v3` rămâne admisă pentru deciziile deja plătite). (2) Pe lângă JSON-ul gol
+  se acceptă EXACT un bloc de cod ```` ```json ```` / ```` ``` ```` care cuprinde tot răspunsul (în afară doar spații) și conține
+  un singur obiect; fraza înainte / după, mai multe blocuri, blocul gol, alt limbaj, blocul pe un singur rând = `needs_human`,
+  ca înainte. Validarea cheilor / tipurilor / lungimilor e aceeași pe ambele forme. (3) `arbitraj_apeluri.jsonl` (faza `gata`)
+  primește `forma` răspunsului, fără niciun caracter din el: `stop_reason` (din listă), numărul de blocuri pe tip, lungimea,
+  clasa primului / ultimului caracter, spații pe margini, numărul de garduri ```` ``` ````, gard `json`, obiectele `{…}` de
+  nivel sus (și dacă ultimul e neînchis), forma acceptată (`json` / `bloc_cod` / niciuna). Fără „prefill” cu `{`: modelele
+  recente refuză mesajul asistentului pre-completat (HTTP 400 = fiecare item la om), iar fără apel plătit nu se poate verifica.
 - **Bani:** înaintea fiecărui apel se rezervă limita de SUS a costului în `ocr_coada\arbitraj_cost.jsonl` (append + fsync),
   doar dacă încape în plafonul pe cerere (implicit 0,50 USD) și în cel pe zi pentru toată coada (implicit 3 USD); după răspuns
   se decontează costul real (`usage`). Ajuns la plafon = oprire curată (`plafon`), restul rămâne nearbitrat. Pe calea cozii nu
