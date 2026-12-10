@@ -6,13 +6,22 @@ pentru PR-1). v3 răspunde review-ului r2 (NO-GO, 6 × P1 + 2 × P2): starea tri
 coada WhatsApp existentă), reconcilierea merge pe etichetă fără reper de pagină, valorile se potrivesc pe token întreg,
 data documentului a fost scoasă din anunț, retenția ține cont de stare, cererile OCR blocate au procedură.
 
+> **Schimbare pentru v1 (10.12.2026, decizia coordonatoarei, după 4 runde de review pe cod): anunțul pleacă FĂRĂ sumă și
+> FĂRĂ termen.** Citirea lor din document a tot acceptat valori care trebuiau omise (ultima rundă: „până la X sau Y”,
+> „nu până la X”, o monedă necunoscută lângă suma validă). În v1 anunțul conține: proiectul, tipul documentului,
+> emitentul, data primirii, „ce se cere” din lista închisă și trimiterea la ERP. Suma și termenul le citește omul în
+> document. Codul de citire rămâne în `src/lib/anunturiCorespondenta/termenSuma.js`, cu testele lui și cu defectele
+> deschise notate, **neconectat**. Unde textul de mai jos vorbește despre termen și sumă în anunț (§4-F3, §4-F4, §9.3),
+> el descrie v2; pentru v1 valabil e acest paragraf. Consecință: în v1 **nimic din document nu ajunge în textul
+> anunțului** — nici măcar o dată sau o cifră — deci limita reziduală pe date personale din §4-F3 și §5 nu se aplică v1.
+
 ## 1. Scop
 
 Când prin filtrul de mail al unui proiect intră în ERP un document important (ordin de începere, sistare, reluare, predare
 de amplasament, convocare la recepție, adresă cu termen, notificare de penalități, cerere legată de garanție, factură),
 sistemul îl citește și **propune** un anunț scurt pentru grupul de WhatsApp al firmei. Exemplu:
 
-> 📨 Segarcea Lot 2 — a venit un ordin de începere (contract 805), de la beneficiar, primit pe 10.12.2026. Documentul e în ERP la proiect.
+> 📨 Segarcea Lot 2 — a venit un ordin de începere (contract 805), de la beneficiar, primit pe 10.12.2026. Documentul și detaliile sunt în ERP la proiect.
 
 Anunțul trimite oamenii la ERP. Nu înlocuiește documentul și nu îl pune pe grup.
 
@@ -191,9 +200,11 @@ Arbitrajul plătit nu intră în v1.
 
 ```
 📨 <proiect> — a venit <tip> (contract <nr>), de la <emitent>, primit pe <data primirii>.
-[Termen: <termen>.] [Se cere: <text fix al valorii>.] [Sumă: <suma> <moneda>.]
-Documentul e în ERP la proiect.
+[Se cere: <text fix al valorii>.]
+Documentul și detaliile sunt în ERP la proiect.
 ```
+
+(v1. În v2, pe rândul opțional se adaugă `Termen: …` și `Sumă: …`, după repararea citirii lor.)
 
 Toate bucățile sunt fie texte fixe din cod, fie câmpuri validate din tabelul de mai sus. Rândurile opționale lipsesc când
 câmpul e gol.
@@ -378,7 +389,13 @@ subiect 1. Tipul cu scorul cel mai mare câștigă; egalitate → ordinea priori
 `adresa_cu_termen` se dă doar când niciun tip 1–8 nu are scor. `rutina` câștigă în fața lui `adresa_cu_termen` doar dacă
 expresia de rutină e în subiect sau în numele fișierului.
 
-### 9.3 `valideazaCampuri(brut, text, proiect, azi) → { campuri, scoase[] }`
+### 9.3 `valideazaCampuri(brut, proiect) → { campuri, scoase[] }` (v1) și citirea termenului / sumei (v2, neconectată)
+
+**v1:** funcția nu primește textul documentului. Din ieșirea modelului trec doar `tip`, `emitent` și `ce_cere`, fiecare
+din lista lui închisă; `termen` / `suma` / `moneda` se ignoră și se notează (`termen_neconectat_v1`,
+`suma_neconectata_v1`). Restul secțiunii descrie `valideazaTermenSiSuma(brut, text, azi)` din `termenSuma.js`, pentru v2.
+Înainte de conectare trebuie închise: alternativele de dată după aceeași expresie („până la X sau Y”), expresiile negate
+(„nu până la X”), monedele necunoscute (orice cod de trei litere lângă un număr), plus o rundă de review dedicată.
 
 `brut` = ieșirea modelului (obiect oarecare). `brut` care nu e obiect, sau `tip` în afara listei → `{ campuri: null }`
 (apelantul dă `neclar`). Câmpurile din liste închise: valoare din listă sau scoase. Termenul și suma **nu se iau din
@@ -429,6 +446,27 @@ testate: (1) reconstruire exactă — pentru orice `campuri` valide, rezultatul 
 compozitor, scris independent în test; (2) fiecare caracter al rezultatului vine dintr-un text fix sau dintr-un câmp
 validat (testul desface rezultatul înapoi în bucăți și nu rămâne nimic); (3) `valideazaCampuri` pe un document care
 conține chiar textul șablonului sau numele proiectului dă aceleași câmpuri ca fără ele.
+
+### 9.2.1 Vocabular de adăugat — listă, NEVALIDATĂ (10.12.2026)
+
+Din pre-etichetarea a 136 de mailuri (30 de zile), făcută doar după subiect și numele fișierelor: din 13 mailuri „de
+anunțat”, regulile de mai sus au nimerit unul. Lista de mai jos e ce lipsea. **Nu e în cod.** Intră în reguli doar după
+proba pe textul documentelor (PR-3), expresie cu expresie, cu numărul de anunțuri false pe care îl aduce fiecare.
+
+| Tip | Expresii candidate (text normalizat) | Unde au apărut | Risc de fals pozitiv |
+|---|---|---|---|
+| `garantie` | `\bgbe\b`; `garanti(e\|a\|i\|ei\|ilor)` + (`restituire\|eliberare\|deblocare\|prelungire\|actualizare\|constituire`) în același rând; `restituire (gp\|garantie)`; `polita (gbe\|car)`; `act aditional .* la polita` | subiect și nume de fișier | mare pe „garanție” singur (garanția echipamentelor); de aceea doar în pereche cu verbul |
+| `factura` | `factura` în **subiect**, urmat de nume de firmă sau număr; `e-factura`; `factura_` / `factura ` la începutul numelui de fișier | subiect și nume de fișier | facturile emise de firmă (trebuie regula „trimis de noi”, vezi mai jos); „factură proforma” |
+| `convocare_receptie` | `receptie (a )?lucrari(lor)?`; `receptia la terminarea lucrarilor`; `receptie finala` — fără cuvântul „convocare” | subiect („Recepție lucrări zona …”) | „recepții materiale”, „recepția materialelor” (rutină) — de exclus explicit |
+| `notificare_penalitati` | `notificare (de )?intarziere (a )?(executiei\|lucrarilor)`; `intarziere executie lucrari` | nume de fișier | notificările **emise de firmă** către subcontractanți |
+| `adresa_cu_termen` | `adresa nr\.? \d+` de la beneficiar, când textul conține termen | subiect | nu se poate judeca fără text |
+| tipuri care lipsesc din listă | `nota de constatare`; `act aditional` (ciornă primită); `punct de vedere` | subiect și nume de fișier | decizia owner-ului dacă devin tipuri anunțabile |
+| `rutina` (de întărit) | `jurnale? de santier`; `centralizator`; `schema de montaj`; `pachet de lansare`; `raport lunar`; `situati(e\|i) de (plata\|lucrari)`; `sl ?\d+`; `borderou`; `f3`; `masuratori factori de mediu` | subiect și nume de fișier | — (reduce `neclar`) |
+
+**Capcană găsită, de rezolvat la PR-3, nu prin vocabular:** un document **emis de firmă** și redirecționat de un coleg cu
+„FW:” trece de regula „trimis de noi” (§9.1). Două căi posibile: (a) numele fișierului sau antetul documentului poartă
+numărul de ieșire al firmei („Adresa nr. … Gazpet”, codul de document cu prefixul firmei); (b) emitentul extras de model
+= firma → `exclus`. De ales după proba pe text.
 
 ### 9.6 Teste cerute
 

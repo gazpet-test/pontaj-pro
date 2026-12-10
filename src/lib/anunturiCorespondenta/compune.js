@@ -30,7 +30,7 @@ export const TEXT_CERERE = {
   raspuns: 'un răspuns',
   luare_la_cunostinta: 'luare la cunoștință',
 }
-export const TEXT_FINAL = 'Documentul e în ERP la proiect.'
+export const TEXT_FINAL = 'Documentul și detaliile sunt în ERP la proiect.'
 export const LUNGIME_MAX = 400
 
 /**
@@ -46,17 +46,11 @@ export function compuneAnunt(c) {
   if (!sir(c.proiect) || !NUME_PROIECT.test(c.proiect) || !esteDataIso(c.dataPrimirii)) return null
   if (c.contract != null && !(sir(c.contract) && NR_CONTRACT.test(c.contract))) return null
   if (c.ceCere != null && !(sir(c.ceCere) && CERERI.includes(c.ceCere) && Object.hasOwn(TEXT_CERERE, c.ceCere))) return null
-  if (c.suma != null && !sir(c.suma)) return null
-  if (c.termen != null && !esteDataIso(c.termen)) return null
-  if (c.suma != null && !(/^\d{1,3}(?:\.\d{3})*(?:,\d{2})?$/.test(c.suma) && (c.moneda === 'lei' || c.moneda === 'EUR'))) return null
+  // v1: fără sumă și fără termen. Câmpurile `termen` / `suma` / `moneda` nu se citesc deloc, orice ar conține.
 
   const contract = c.contract ? ` (contract ${c.contract})` : ''
   const randuri = [`📨 ${c.proiect} — a venit ${TEXT_TIP[c.tip]}${contract}, de la ${TEXT_EMITENT[c.emitent]}, primit pe ${dataRo(c.dataPrimirii)}.`]
-  const optionale = []
-  if (c.termen) optionale.push(`Termen: ${dataRo(c.termen)}.`)
-  if (c.ceCere) optionale.push(`Se cere: ${TEXT_CERERE[c.ceCere]}.`)
-  if (c.suma) optionale.push(`Sumă: ${c.suma} ${c.moneda}.`)
-  if (optionale.length) randuri.push(optionale.join(' '))
+  if (c.ceCere) randuri.push(`Se cere: ${TEXT_CERERE[c.ceCere]}.`)
   randuri.push(TEXT_FINAL)
   const text = randuri.join('\n')
   return text.length <= LUNGIME_MAX ? text : null
