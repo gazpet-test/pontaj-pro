@@ -24,9 +24,9 @@ export const MAX_APEL_USD = 2
 // marja peste numărătoarea API-ului (count_tokens e o estimare care poate diferi puțin de facturare): +5 % + 1000 de tokeni
 export const MARJA_NUMARARE = 1.05
 export const TOKENI_MARJA = 1000
-// plafonul unei CERERI, ținut de worker (decizia owner-ului 09.12.2026, varianta A): consumat + rezervat + apelul următor ≤ min(plafonul din BD, 5 $).
+// plafonul unei CERERI, ținut de worker (decizia owner-ului 09.12.2026, varianta A): consumat + rezervat + apelul următor ≤ min(plafonul din BD, 10 $) (ridicat de la 5 $ la 10.12.2026, migrarea 20270218a).
 // BD are implicit 25 $ (20270214a) până la migrarea etapei 4; plafonul din BD rămâne poarta lui w_rezerva, acesta e o limită în plus, mai strictă.
-export const PLAFON_CERERE_USD = 5
+export const PLAFON_CERERE_USD = 10
 
 const intregNenegativ = x => Number.isInteger(x) && x >= 0
 
