@@ -163,3 +163,8 @@ src/lib/izoCentralizator.js text eol=lf
 src/lib/izoSubcontractor.js text eol=lf
 src/IzoSubcontractor* text eol=lf
 src/izoSubcontractor* text eol=lf
+
+supabase/migrations/20270219a_izometrie_km_manual.sql text eol=lf
+supabase/revenire/20270219a_izometrie_km_manual_ROLLBACK.sql text eol=lf
+supabase/tests/20270219a_* text eol=lf
+scripts/pglite/test_izometrie_km_manual_local.mjs text eol=lf
