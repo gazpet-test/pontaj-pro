@@ -330,6 +330,36 @@ async function scenariu(db) {
     const r3 = await own(db, `SELECT count(*)::int AS n FROM public.wa_contacte WHERE tip = 'grup'`)
     return [r.c === 2 && r2.c === 0 && r3.c === 1, JSON.stringify([r.c ?? cod(r), r2.c ?? cod(r2), r3.c ?? cod(r3)])]
   })
+  // ═══ E. retenția (90 de zile; Jakarinos #1357 r1 P2, varianta B): golește textul ȘI autorul în același UPDATE; altă schimbare a autorului = refuz ═══
+  const legat = Number((await db.query(`SELECT id FROM public.wa_mesaje WHERE cheie_sursa = '${HEX(1001)}'`)).rows[0]?.id)    // legat de firul (deschis) al grupului
+  const randLegat = async () => (await db.query(`SELECT autor_nume, autor_numar, sters_la, text FROM public.wa_mesaje WHERE id = ${legat}`)).rows[0]
+  await pas('retentie_goleste_autorul', async () => {
+    const inainte = (await db.query(`SELECT count(*)::int AS n FROM public.wa_mesaje WHERE fir_id IS NULL AND (autor_nume IS NOT NULL OR autor_numar IS NOT NULL)`)).rows[0].n
+    const r = await srv(db, `SELECT wa.srv_curatare_retentie(now() + interval '91 days') AS r`)
+    const s = (await db.query(`SELECT count(*)::int AS n, count(*) FILTER (WHERE autor_nume IS NOT NULL OR autor_numar IS NOT NULL OR text IS NOT NULL)::int AS cu,
+                                      count(*) FILTER (WHERE contact_id = ${g1})::int AS g FROM public.wa_mesaje WHERE sters_la IS NOT NULL`)).rows[0]
+    const l = await randLegat()
+    // ștersele (fără fir, 90 de zile) = fără text și fără autor; mesajul legat de un fir deschis rămâne neatins, cu autorul lui
+    return [r.c?.ok === true && inainte === 2 && s.g >= inainte && s.cu === 0 && l?.autor_nume === 'Ion  Popescu' && l?.autor_numar === '40710000011' && l?.sters_la === null
+      && l?.text === 'mesaj de proba 1', JSON.stringify({ r: r.c ?? cod(r), inainte, s, l })]
+  })
+  await pas('retentie_doar_golire', async () => {
+    const r = await pgTx(db, `SELECT set_config('wa.op', 'retentie', true); UPDATE public.wa_mesaje SET text = NULL, atasament_ref = NULL, sters_la = now(), autor_nume = 'Altcineva' WHERE id = ${legat}`)
+    const r2 = await pgTx(db, `SELECT set_config('wa.op', 'retentie', true); UPDATE public.wa_mesaje SET text = NULL, atasament_ref = NULL, sters_la = now(), autor_numar = '40710000099' WHERE id = ${legat}`)
+    const sters = Number((await db.query(`SELECT id FROM public.wa_mesaje WHERE sters_la IS NOT NULL AND contact_id = ${g1} ORDER BY id LIMIT 1`)).rows[0]?.id)
+    const r3 = await pgTx(db, `SELECT set_config('wa.op', 'prelucrare', true); UPDATE public.wa_mesaje SET autor_nume = 'Revine' WHERE id = ${sters}`)
+    const l = await randLegat()
+    return [r.code === '23514' && /retentia doar il goleste/.test(r.message) && r2.code === '23514' && /retentia doar il goleste/.test(r2.message)
+      && r3.code === '23514' && /autorul mesajului e imuabil$/.test(r3.message) && l?.autor_nume === 'Ion  Popescu' && l?.sters_la === null,
+      JSON.stringify({ r: [cod(r), r.message], r2: cod(r2), r3: [cod(r3), r3.message], l })]
+  })
+  await pas('check_sters_fara_autor', async () => {
+    // garda grupurilor oprită (doar în această tranzacție, anulată): constrângerea singură refuză un rând șters cu autor
+    const r = await pgTx(db, `ALTER TABLE public.wa_mesaje DISABLE TRIGGER trg_wa_mesaje_grup; SELECT set_config('wa.op', 'retentie', true); UPDATE public.wa_mesaje SET text = NULL, atasament_ref = NULL, sters_la = now() WHERE id = ${legat}`)
+    const l = await randLegat()
+    const tg = (await db.query(`SELECT tgenabled::text AS e FROM pg_trigger WHERE tgname = 'trg_wa_mesaje_grup'`)).rows[0]?.e
+    return [r.code === '23514' && /wa_mesaje_autor_sters_ck/.test(r.message) && l?.sters_la === null && l?.autor_nume === 'Ion  Popescu' && tg === 'O', JSON.stringify({ r: [cod(r), r.message], l, tg })]
+  })
   return v
 }
 
@@ -495,6 +525,7 @@ if (process.argv.includes('--scrie-structura')) {
     'constrangere tabel public.wa_contacte.wa_contacte_grup_jid_ck creat', 'constrangere tabel public.wa_contacte.wa_contacte_grup_jid_uq creat',
     'constrangere tabel public.wa_contacte.wa_contacte_tip_ck creat', 'constrangere tabel public.wa_contacte.wa_contacte_tip_forma_ck creat',
     'constrangere tabel public.wa_mesaje.wa_mesaje_autor_numar_ck creat', 'constrangere tabel public.wa_mesaje.wa_mesaje_autor_nume_ck creat',
+    'constrangere tabel public.wa_mesaje.wa_mesaje_autor_sters_ck creat',
     'functie public.wa_contacte_garda() schimbat', 'functie public.wa_grupuri_garda() creat', 'functie wa.cit_context(bigint,text,integer) creat',
     'functie wa.cit_mesaje_noi(timestamp with time zone,bigint,integer) creat', 'functie wa.srv_lista_alba() schimbat', 'functie wa.srv_lista_colectare() creat',
     'functie wa.srv_mesaje_scrie(bigint,text,jsonb) schimbat', 'membru wa_cititor <- postgres de supabase_admin creat', 'relatie public.wa_contacte_grup_jid_uq creat',
@@ -522,7 +553,7 @@ if (process.argv.includes('--scrie-structura')) {
 
 // ═════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
 console.log('2. comportamentul (conturile scenariului, valorile scrise de mână)')
-const NR_VERIFICARI = 25
+const NR_VERIFICARI = 28
 {
   const { db, eroare } = await bazaCuMigrare()
   if (!db) ok(false, 'migrarea se aplică pe baza 20270209a: ' + eroare)
@@ -605,7 +636,16 @@ const REFUZURI_REV = [
   ['derivă: corpul cit_context schimbat după 20270216a', true, "CREATE OR REPLACE FUNCTION wa.cit_context(p_contact_id bigint, p_cont text, p_n integer) RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $x$ SELECT '{}'::jsonb $x$", /wa\.cit_context\(bigint,text,integer\) nu e cea livrata/],
   ['derivă: o coloană în plus pe wa_contacte', true, 'ALTER TABLE public.wa_contacte ADD COLUMN proba text', /structura wa_contacte \/ wa_mesaje nu e cea livrata/],
   ['derivă: o funcție wa în plus', true, "CREATE FUNCTION wa.x_proba() RETURNS int LANGUAGE sql AS 'SELECT 1'", /inventarul functiilor wa/],
+  // rolul wa_cititor schimbat după 20270216a (L14, Jakarinos #1357 r1 P2): refuz, nu ștergere
+  ['derivă: o setare în plus pe rolul wa_cititor (ALTER ROLE … SET)', true, "ALTER ROLE wa_cititor SET work_mem = '8MB'", /rolul wa_cititor nu e cel creat de 20270216a/],
+  ['derivă: o setare a rolului wa_cititor pe baza postgres', true, "ALTER ROLE wa_cititor IN DATABASE postgres SET statement_timeout = '5s'", /rolul wa_cititor nu e cel creat de 20270216a/],
+  ['derivă: setarea statement_timeout schimbată', true, "ALTER ROLE wa_cititor SET statement_timeout = '60s'", /rolul wa_cititor nu e cel creat de 20270216a/],
+  ['derivă: limita de conexiuni a rolului schimbată', true, 'ALTER ROLE wa_cititor CONNECTION LIMIT 5', /rolul wa_cititor nu e cel creat de 20270216a/],
+  ['derivă: rolul wa_cititor membru în wa_colector', true, 'GRANT wa_colector TO wa_cititor', /rolul wa_cititor nu e cel creat de 20270216a/],
+  ['derivă: rolul wa_cititor membru într-un rol nou', true, 'CREATE ROLE proba_grup NOLOGIN; GRANT proba_grup TO wa_cititor', /rolul wa_cititor nu e cel creat de 20270216a/],
 ]
+// pentru mutantul (f): derivele pe care DOAR comparația rolului le prinde (apartenența la wa_colector e refuzată și de VECINI, care numără apartenențele lui)
+const ROL_REV = REFUZURI_REV.filter(c => /rolul wa_cititor nu e cel creat/.test(String(c[3])) && !/wa_colector/.test(c[0]))
 async function refuzRev(text, [nume, cu16, pregatire, motiv]) {
   const d = cu16 ? (await baza16()) : await baza09()
   try {
@@ -645,6 +685,8 @@ console.log('5. MUTANȚI: fiecare prins de verificarea LUI')
     ['garda trimiterilor lipsă', [['CREATE TRIGGER trg_wa_trimiteri_grup BEFORE INSERT ON public.wa_trimiteri FOR EACH ROW EXECUTE FUNCTION public.wa_grupuri_garda();\n', '']], /trigger-ele wa_\* nu sunt exact cele 17/],
     ['constrângerea formei lipsă', [["ALTER TABLE public.wa_contacte ADD CONSTRAINT wa_contacte_tip_forma_ck CHECK ((tip = 'persoana' AND employee_id IS NOT NULL AND numar IS NOT NULL AND grup_jid IS NULL) OR (tip = 'grup' AND employee_id IS NULL AND numar IS NULL AND grup_jid IS NOT NULL));\n", '']], /postconditie: structura/],
     ['unicitatea jid-ului lipsă', [['ALTER TABLE public.wa_contacte ADD CONSTRAINT wa_contacte_grup_jid_uq UNIQUE (grup_jid);\n', '']], /postconditie: structura/],
+    ['constrângerea „șters ⇒ fără autor” lipsă', [['ALTER TABLE public.wa_mesaje ADD CONSTRAINT wa_mesaje_autor_sters_ck CHECK (sters_la IS NULL OR (autor_nume IS NULL AND autor_numar IS NULL));\n', '']], /postconditie: structura/],
+    ['garda: retenția nu golește autorul', [['      NEW.autor_nume := NULL; NEW.autor_numar := NULL;\n', '']], /postconditie functie public\.wa_grupuri_garda/],
     ['corpul cit_context schimbat', [['     LIMIT p_n) x;', '     LIMIT p_n + 1) x;']], /postconditie functie wa\.cit_context/],
     ['o politică în plus pe wa_fire', [['-- ─── 9. Postcondiții', "CREATE POLICY proba ON public.wa_fire FOR SELECT TO authenticated USING (true);\n-- ─── 9. Postcondiții"]], /vecinii s-au schimbat/],
     ['un rând scris', [['-- ─── 9. Postcondiții', "UPDATE public.employees SET name = name;\nINSERT INTO public.employees (name, department, active) VALUES ('X', 'Y', true);\n-- ─── 9. Postcondiții"]], /vecinii s-au schimbat/],
@@ -678,6 +720,11 @@ console.log('5. MUTANȚI: fiecare prins de verificarea LUI')
     ['scrie: autorul necomparat la diferite', [['\n         OR m.autor_nume IS DISTINCT FROM v_an OR m.autor_numar IS DISTINCT FROM v_anr) THEN', ') THEN'], FARA_POST_FN], 'diferite_pe_autor'],
     ['garda: autorul mutabil', [["    IF NEW.autor_nume IS DISTINCT FROM OLD.autor_nume OR NEW.autor_numar IS DISTINCT FROM OLD.autor_numar THEN", '    IF false THEN'], FARA_POST_FN], 'autor_imuabil'],
     ['garda: autorul direct pe persoană', [["    IF (v_grup AND NEW.directie = 'primit' AND NEW.colectat_de = 'colector') IS NOT TRUE THEN", '    IF false THEN'], FARA_POST_FN], 'autor_direct_refuzat'],
+    // retenția (Jakarinos #1357 r1 P2, varianta B)
+    ['garda: retenția nu golește autorul', [['      NEW.autor_nume := NULL; NEW.autor_numar := NULL;\n', ''], FARA_POST_FN], 'retentie_goleste_autorul'],
+    ['garda: retenția acceptă alt autor', [["        RAISE EXCEPTION 'wa: autorul mesajului e imuabil (retentia doar il goleste)' USING ERRCODE = '23514';", '        NULL;'], FARA_POST_FN], 'retentie_doar_golire'],
+    ['garda: retenția golește doar numele', [['      NEW.autor_nume := NULL; NEW.autor_numar := NULL;\n', '      NEW.autor_nume := NULL;\n'], FARA_POST_FN], 'retentie_goleste_autorul'],
+    ['fără constrângerea „șters ⇒ fără autor”', [['ALTER TABLE public.wa_mesaje ADD CONSTRAINT wa_mesaje_autor_sters_ck CHECK (sters_la IS NULL OR (autor_nume IS NULL AND autor_numar IS NULL));\n', ''], FARA_POST_STR], 'check_sters_fara_autor'],
     ['garda: trimitere spre grup', [["    IF (SELECT c.tip FROM public.wa_contacte c WHERE c.id = NEW.contact_id) IS DISTINCT FROM 'persoana' THEN", '    IF false THEN'], FARA_POST_FN], 'trimitere_spre_grup_refuzata'],
     ['cit: și mesajele trimise', [["     WHERE m.directie = 'primit' AND m.colectat_la >= p_din AND m.id > p_dupa_id", '     WHERE m.colectat_la >= p_din AND m.id > p_dupa_id'], FARA_POST_FN], 'cititor_mesaje_noi'],
     ['cit: mai_multe mereu fals', [["    'mai_multe', v_ultim IS NOT NULL AND EXISTS", "    'mai_multe', false AND EXISTS"], FARA_POST_FN], 'cititor_paginare'],
@@ -740,6 +787,11 @@ console.log('5. MUTANȚI: fiecare prins de verificarea LUI')
     const r = await revino(d, t)
     ok(!r.ok && /revenire: postconditie: structura/.test(r.eroare) && await stare(d) === sx, `mutant „revenirea lasă numar NULL-abil” prins de postcondiția structurii (${(r.eroare || 'REVENITA').slice(0, 90)})`)
     await d.close()
+  }
+  {
+    // (f) revenirea fără comparația rolului (Jakarinos #1357 r1 P2): fiecare derivă a rolului ar fi ștearsă în tăcere → refuzul ei nu mai apare
+    const t = aplica(REV, [["    RAISE EXCEPTION '20270216a revenire: rolul wa_cititor nu e cel creat de 20270216a (atribute / setari / apartenente); nimic schimbat';", '    NULL;']])
+    for (const c of ROL_REV) { const r = await refuzRev(t, c); ok(!r.prins && r.det === 'REVENITA', `mutant „revenirea fără comparația rolului” prins de „${c[0]}” (mutantul: ${r.det})`) }
   }
   {
     const t = aplica(REV, [['DROP ROLE wa_cititor;\n', '']])

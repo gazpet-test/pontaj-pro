@@ -204,12 +204,16 @@ Decizia: un SINGUR proces deschide WhatsApp-ul asistentului (colectorul); grupur
   (garda `wa_contacte_garda`). Firul pe grup = un rând `wa_fire` pe contactul de grup (lista colectorului cere un fir nedeschis-închis, ca la persoane).
   `wa_mesaje.autor_nume` / `autor_numar` = autorul unui mesaj PRIMIT într-un grup (numele afișat, numărul dacă WhatsApp îl arată), conținut extern salvat
   ca atare; imuabile; refuzate pe persoane și pe mesajele trimise (garda nouă `wa_grupuri_garda` + `wa.srv_mesaje_scrie`, care validează pe tot lotul).
+  **Retenția** (90 de zile, `wa.curatare_retentie` din 20270209a, neschimbată): în același UPDATE în care golește textul, garda golește și autorul
+  (`autor_nume` / `autor_numar` = NULL) — singura schimbare permisă a autorului; orice altă valoare (și în retenție) = refuz. Constrângerea
+  `wa_mesaje_autor_sters_ck` cere „șters ⇒ fără autor”. (Decizia coordonatoarei, varianta B, după Jakarinos #1357 r1.)
   O trimitere spre un grup e refuzată în BD (protocolul trimiterii rămâne 1:1).
 - **Lista**: `wa.srv_lista_colectare()` (nouă) dă persoanele ȘI grupurile, cu tipul, id-ul grupului și secundele de la ultima colectare (ceasul BD);
   `wa.srv_lista_alba()` (colectorul vechi, în tranziție) dă doar persoanele.
 - **Intervalele** (o singură definiție: `scripts/wa/wa_intervale.json`): task-ul rulează la `grupuri_min` = 10 minute; grupurile se citesc la FIECARE trecere,
-  persoanele doar dacă au trecut `persoane_min` = 25 de minute de la ultima lor colectare (toleranța `toleranta_s` = 60 s pentru întârzierile task-ului);
-  fereastra 07:00–22:00 rămâne în lansator. Ordinea trecerii: grupurile întâi, apoi persoanele. Linia de rezumat: `grupuri`, `sarite_interval`.
+  persoanele doar dacă au trecut `persoane_min` = 25 de minute de la ultima lor colectare (toleranța `toleranta_s` = 60 s pentru întârzierile task-ului:
+  pragul EFECTIV = 25 min − 60 s = **24 min**). Cu task-ul la 10 minute, o persoană e citită la a treia trecere, adică la ~30 de minute de la ultima ei
+  colectare (testul `test_pragul_efectiv_si_cadenta`); fereastra 07:00–22:00 rămâne în lansator. Ordinea trecerii: grupurile întâi, apoi persoanele. Linia de rezumat: `grupuri`, `sarite_interval`.
 - **Identitatea grupului** (ca numărul la persoane: numele singur nu e identitate): (1) stocarea locală a WhatsApp Web (aceeași citire readonly ca la
   propunerea listei, §3.2) — titlul exact apare la O SINGURĂ conversație și ea e grupul cu `grup_jid` din BD (două conversații cu același nume = refuz:
   DOM-ul nu le poate deosebi); (2) căutarea titlului în bara laterală, rezultatul UNIC din „Conversaţii” cu titlul exact (fără rezervă prin navigare);
@@ -227,15 +231,17 @@ Decizia: un SINGUR proces deschide WhatsApp-ul asistentului (colectorul); grupur
 ### 3.5 Urmărirea coordonatoarei citită din ERP (`scripts/wa/wa_urmarire_erp.py`, 20270216a)
 
 Înlocuiește `poll_fire_v2.sh` (care deschidea fiecare fir în browser) cu ACELAȘI contract de ieșire, fără browser: la fiecare 2–5 minute (`tick_s`,
-implicit 3) cere din BD mesajele PRIMITE colectate de la runda trecută minus 15 minute (fereastră suprapusă), paginat pe id; deduplicarea = id-urile văzute
-(ultimele 49 de ore); reperul (ora rundei = ceasul BD, ultimul id pe fiecare fir, id-urile văzute) pe disc, scris atomic. Prima pornire = linia de bază
-(nimic raportat). Ieșirea: `=== NOU <cheie> (<N> mesaje straine noi)` + mesajele („[HH:MM, ZZ.LL.AAAA] Autor: [media] text”) + `--- context:` (ultimele
+implicit 3) cere din BD mesajele PRIMITE colectate de la runda trecută minus 15 minute (fereastră suprapusă), paginat pe id (500 pe pagină): fiecare
+pagină continuă de la ultimul id citit, până la capăt, fără plafon de pagini (o rundă nu se încheie cu mesaje necitite); deduplicarea = id-urile văzute
+(ultimele 49 de ore); reperul (ora rundei = ceasul BD, ultimul id pe fiecare fir, id-urile văzute) pe disc, scris atomic. Ordinea: toată ieșirea (inclusiv
+`MESAJ_NOU`) se scrie și se golește ÎNAINTE de salvarea reperului — o cădere între ele = aceleași mesaje raportate din nou, niciodată pierdute. Termenul
+21:55 se verifică înaintea FIECĂREI runde, iar somnul dintre runde se oprește la 21:55. Prima pornire = linia de bază (nimic raportat). Ieșirea: `=== NOU <cheie> (<N> mesaje straine noi)` + mesajele („[HH:MM, ZZ.LL.AAAA] Autor: [media] text”) + `--- context:` (ultimele
 mesaje ale conversației) + `MESAJ_NOU: <chei>`; `OPRIRE_NOAPTE` la 21:55 (și dacă e pornit între 21:55 și 07:00); `RE_ARMEAZA` după ~1 h 50;
 `EROARE_BD: …` (5 runde la rând = `EROARE_BD_REPETATA`, cod 3). Maparea fire ERP → chei (`{cheie, contact_id, cont}`) + autorii de ignorat (ex. owner-ul
 în grupuri) stau într-un fișier de configurare în afara repo-ului (exemplu: `scripts/wa/wa_urmarire_fire.exemplu.json`); un contact nemapat se raportează
 oricum, ca `contact_<id>`. Conexiunea: `WA_URMARIRE_DSN` (forma URI fără parolă) cu rolul NOU `wa_cititor` (LOGIN fără parolă la creare, doar EXECUTE pe
 `wa.cit_mesaje_noi` / `wa.cit_context`: nimic pe tabele, nimic pe funcțiile colectorului — colectorul scrie, urmărirea citește). Vocalele apar `[vocal]`
-(transcrierea cerea descărcarea din WhatsApp). Întârzierea față de vechiul script = cât durează până trece colectorul (grupuri ≤ ~10 min, persoane ≤ ~25 min).
+(transcrierea cerea descărcarea din WhatsApp). Întârzierea față de vechiul script = cât durează până trece colectorul (grupuri ≤ ~10 min, persoane ≤ ~30 min, §3.4).
 
 ## 4. Ce rămâne la om
 
@@ -269,6 +275,10 @@ oricum, ca `contact_<id>`. Conexiunea: `WA_URMARIRE_DSN` (forma URI fără parol
 - 10.12.2026 (grupuri + urmărirea din ERP, migrarea 20270216a NEAPLICATĂ) — grupurile în colector (tip pe contacte, autorul pe mesaje, identitatea din
   stocare + „Info grup”), intervalele (grupuri la fiecare trecere / task la 10 min, persoane la 25 min, `wa_intervale.json`), urmărirea coordonatoarei
   din ERP fără browser (`wa_urmarire_erp.py`, rolul `wa_cititor`). Rocky (redari@).
+  Review Jakarinos r1 (1 P1 + 4 P2 + o notă), reparat în r2: urmărirea scrie și golește ieșirea completă înaintea reperului; paginarea până la capăt de la
+  ultimul id citit (test cu 10.050 de mesaje); termenul 21:55 înaintea fiecărei runde și somnul limitat la el; retenția golește și autorul (garda permite doar
+  golirea + `wa_mesaje_autor_sters_ck`); revenirea compară atributele și setările rolului `wa_cititor` înainte de DROP ROLE (orice diferență = refuz, L14);
+  pragul persoanelor documentat (24 min efectiv, ~30 min cu task-ul la 10 min).
 - 09.12.2026 (fără reîncărcare) — deschiderea conversațiilor prin căutarea din bara laterală, pagina încărcată o dată pe trecere (§3.x); rezerva = navigarea
   după număr o singură dată, numărată. Verificările de identitate, extragerea, scrierea și lansatorul neschimbate. Fără schimbări de BD.
   Review Jakarinos r1 (2 P1 + 4 P2): conversația țintă deja deschisă acceptată (decide panoul), orice text necunoscut dintre rezultate = secțiune

@@ -14,7 +14,7 @@ aici e doar ce pot chema ele ca să scrie / citească starea în BD, plus colect
   semnalele direcției; scheletele virtualizate). Forma DOM-ului pe care se bazează: `docs/wa/CONTINUITATE_WHATSAPP.md` §3.1.
 - `wa_lista_propunere.py` — propunerea listei de urmărire (runda 3): conversațiile INDIVIDUALE deschise pe contul asistentului → CSV de previzualizare
   (doar citire, fără BD; inserarea în `wa_contacte` / `wa_fire` o face coordonatorul). Vezi secțiunea de mai jos.
-- `wa_intervale.json` — intervalele colectorului (20270216a; O SINGURĂ definiție): task-ul la `grupuri_min` (10), persoanele la `persoane_min` (25), toleranța.
+- `wa_intervale.json` — intervalele colectorului (20270216a; O SINGURĂ definiție): task-ul la `grupuri_min` (10), persoanele la `persoane_min` (25), toleranța (60 s: pragul efectiv al persoanelor = 24 min; cu task-ul la 10 min, o persoană e citită la ~30 min).
 - `wa_urmarire_erp.py` — urmărirea coordonatoarei citită din ERP, fără browser (20270216a; înlocuiește `poll_fire_v2.sh`, același contract de ieșire);
   `wa_urmarire_fire.exemplu.json` = forma configurării (fișierul real stă în afara repo-ului). Secțiunea „Grupurile și urmărirea din ERP” de mai jos.
 - `test_wa_jurnal.py`, `test_wa_colector.py`, `test_wa_lista_propunere.py`, `test_wa_grupuri.py`, `test_wa_urmarire_erp.py` — fără BD, fără WhatsApp:
@@ -186,7 +186,7 @@ Riscuri reziduale (de știut înainte de „da”):
 ## Grupurile și urmărirea din ERP (20270216a, NEAPLICATĂ; decizia owner-ului 10.12.2026)
 Specificația: `docs/wa/CONTINUITATE_WHATSAPP.md` §3.4 (grupurile, intervalele, identitatea) și §3.5 (urmărirea).
 - Colectorul cere `wa.srv_lista_colectare()` (persoane + grupuri); fără migrarea 20270216a funcția lipsește = cod 3 (BD), nimic citit — deci codul se
-  îmbină DUPĂ aplicarea migrării. Grupurile: la fiecare trecere, primele; persoanele: doar dacă au trecut 25 de minute de la ultima lor colectare.
+  îmbină DUPĂ aplicarea migrării. Grupurile: la fiecare trecere, primele; persoanele: doar dacă au trecut 25 de minute (minus toleranța de 60 s = 24 min) de la ultima lor colectare — practic la a treia trecere, ~30 min.
 - Un grup se deschide prin căutarea titlului EXACT (fără rezervă prin navigare), cu identitatea din stocarea WhatsApp Web (titlul unic + id-ul grupului)
   și din „Info grup” ținut deschis; mesajele primite poartă autorul (`autor_nume` / `autor_numar`).
 - Urmărirea: `python -I -X utf8 scripts/wa/wa_urmarire_erp.py --config <fire.json> [--stare <dosar>] [--tick 180]` — fără browser, fără lacătul tab-ului

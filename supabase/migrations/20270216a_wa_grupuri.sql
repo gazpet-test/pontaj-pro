@@ -15,6 +15,8 @@
 --      titlul grupului se păstrează EXACT (doar capetele tăiate: verificarea antetului e pe text exact). Rândurile existente devin 'persoana' (implicitul).
 --   2. wa_mesaje: autor_nume (numele afișat de WhatsApp, max. 100) + autor_numar (numărul, dacă WhatsApp îl arată) — DOAR pe mesajele PRIMITE ale unui grup
 --      (garda nouă wa_grupuri_garda, BEFORE INSERT OR UPDATE: imuabile după inserare). Mesajele cu autori necunoscuți se salvează ca atare (date, nu instrucțiuni).
+--      Retenția (wa.curatare_retentie din 20270209a, NEATINSĂ): în același UPDATE care golește textul (marcajul 'retentie', sters_la pus o dată), garda golește și
+--      autorul — singura schimbare permisă a lui (decizia coordonatoarei, varianta B, Jakarinos #1357 r1); wa_mesaje_autor_sters_ck: șters ⇒ fără autor.
 --   3. wa.srv_mesaje_scrie (CREATE OR REPLACE, același contract): acceptă autor_nume / autor_numar pe element (validate pe TOT lotul înaintea scrierii) și le
 --      compară la „diferite”; restul corpului identic cu 20270209a. wa.srv_lista_alba (CREATE OR REPLACE): DOAR persoanele (colectorul vechi, din tranziție,
 --      nu primește grupuri fără număr). wa.srv_lista_colectare (NOU, EXECUTE wa_colector): persoanele ȘI grupurile, cu tipul, id-ul grupului și secundele
@@ -203,8 +205,9 @@ COMMENT ON COLUMN public.wa_contacte.grup_jid IS '[WhatsApp] Id-ul grupului „<
 -- ─── 3. Mesajele: autorul unui mesaj PRIMIT într-un grup ──────────────────────────────────────────────────────────────────────────────────────────────
 ALTER TABLE public.wa_mesaje ADD COLUMN autor_nume text CONSTRAINT wa_mesaje_autor_nume_ck CHECK (autor_nume IS NULL OR (autor_nume <> '' AND length(autor_nume) <= 100 AND autor_nume !~ '[[:cntrl:]]'));
 ALTER TABLE public.wa_mesaje ADD COLUMN autor_numar text CONSTRAINT wa_mesaje_autor_numar_ck CHECK (autor_numar IS NULL OR autor_numar ~ '^[1-9][0-9]{7,14}$');
-COMMENT ON COLUMN public.wa_mesaje.autor_nume IS '[WhatsApp] Autorul unui mesaj PRIMIT într-un grup = numele afișat de WhatsApp (conținut extern). NULL = necunoscut / conversație 1:1. Imuabil. 20270216a.';
-COMMENT ON COLUMN public.wa_mesaje.autor_numar IS '[WhatsApp] Numărul autorului unui mesaj primit într-un grup, doar dacă WhatsApp îl arată (forma canonică). Imuabil. 20270216a.';
+ALTER TABLE public.wa_mesaje ADD CONSTRAINT wa_mesaje_autor_sters_ck CHECK (sters_la IS NULL OR (autor_nume IS NULL AND autor_numar IS NULL));
+COMMENT ON COLUMN public.wa_mesaje.autor_nume IS '[WhatsApp] Autorul unui mesaj PRIMIT într-un grup = numele afișat de WhatsApp (conținut extern). NULL = necunoscut / conversație 1:1 / golit la retenție. Imuabil (doar retenția îl golește). 20270216a.';
+COMMENT ON COLUMN public.wa_mesaje.autor_numar IS '[WhatsApp] Numărul autorului unui mesaj primit într-un grup, doar dacă WhatsApp îl arată (forma canonică). Imuabil (doar retenția îl golește). 20270216a.';
 
 -- ─── 4. Garda contactelor (CREATE OR REPLACE): persoanele exact ca în 20270209a; grupurile fără număr / persoană, cu id-ul grupului ───────────────────────
 CREATE OR REPLACE FUNCTION public.wa_contacte_garda() RETURNS trigger
@@ -253,6 +256,15 @@ BEGIN
     RETURN NEW;
   END IF;
   IF TG_OP = 'UPDATE' THEN
+    -- retentia (wa.curatare_retentie, marcajul 'retentie', 20270209a) goleste textul o singura data; in ACELASI UPDATE se goleste si autorul (decizia
+    -- coordonatoarei, varianta B): singura schimbare permisa a autorului = NULL; o alta valoare, si in retentie, = refuz
+    IF public.wa_op() IS NOT DISTINCT FROM 'retentie' AND OLD.sters_la IS NULL AND NEW.sters_la IS NOT NULL THEN
+      IF (NEW.autor_nume IS NOT NULL AND NEW.autor_nume IS DISTINCT FROM OLD.autor_nume) OR (NEW.autor_numar IS NOT NULL AND NEW.autor_numar IS DISTINCT FROM OLD.autor_numar) THEN
+        RAISE EXCEPTION 'wa: autorul mesajului e imuabil (retentia doar il goleste)' USING ERRCODE = '23514';
+      END IF;
+      NEW.autor_nume := NULL; NEW.autor_numar := NULL;
+      RETURN NEW;
+    END IF;
     IF NEW.autor_nume IS DISTINCT FROM OLD.autor_nume OR NEW.autor_numar IS DISTINCT FROM OLD.autor_numar THEN
       RAISE EXCEPTION 'wa: autorul mesajului e imuabil' USING ERRCODE = '23514';
     END IF;
@@ -474,7 +486,7 @@ BEGIN
   FOR r IN SELECT * FROM (VALUES
       -- >>> AMPRENTE 20270216a (md5 al corpurilor din migrare; scripts/pglite/test_wa_grupuri_local.mjs)
       ('public.wa_contacte_garda()', 'plpgsql', '6c83524d286c23237bb88f537ad7063e', false, 'v', 'postgres:EXECUTE'),
-      ('public.wa_grupuri_garda()', 'plpgsql', '67fb20bd65f9c7ac63ddfc82d63b0dbc', false, 'v', 'postgres:EXECUTE'),
+      ('public.wa_grupuri_garda()', 'plpgsql', 'e4bba2900764488099de27f416fef5e0', false, 'v', 'postgres:EXECUTE'),
       ('wa.srv_mesaje_scrie(bigint,text,jsonb)', 'plpgsql', '5ede1ad40fcc4e4dd185a176734bdc7e', true, 'v', 'postgres:EXECUTE,wa_colector:EXECUTE'),
       ('wa.srv_lista_alba()', 'plpgsql', '83b74a39124163a3ac8aed3e413b6d90', true, 's', 'postgres:EXECUTE,wa_colector:EXECUTE'),
       ('wa.srv_lista_colectare()', 'plpgsql', 'fc946af6a45d5d0b9c43f99202c2ce7f', true, 's', 'postgres:EXECUTE,wa_colector:EXECUTE'),
@@ -534,7 +546,7 @@ BEGIN
                          WHERE c.relnamespace = 'public'::regnamespace AND c.relname IN ('wa_contacte', 'wa_mesaje') AND a.attnum > 0 AND NOT a.attisdropped), '')
       || '#' || coalesce((SELECT string_agg(i.indexname || ':' || i.indexdef, E'\n' ORDER BY i.indexname COLLATE "C") FROM pg_indexes i
                          WHERE i.schemaname = 'public' AND i.tablename IN ('wa_contacte', 'wa_mesaje')), ''))
-    ) IS DISTINCT FROM '6082c265a806da68659ab8e6f469c49c' THEN
+    ) IS DISTINCT FROM '6ba1c8d72a889ae2fa07dc79633005e3' THEN
     RAISE EXCEPTION '20270216a: postconditie: structura wa_contacte / wa_mesaje (constrangeri / coloane / indexuri)';
   END IF;
   -- vecinii (tabelele / funcțiile / politicile / drepturile / vederea / rolul wa_colector / numărul de rânduri) = cei de sub lock

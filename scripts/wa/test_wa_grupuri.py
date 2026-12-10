@@ -61,6 +61,23 @@ class Intervale(unittest.TestCase):
         # grupurile intai (si cel citit acum 30 s), apoi persoanele: niciodata colectata / prag exact 25 min - 60 s / peste / forma necunoscuta
         self.assertEqual([r["contact_id"] for r in alese], [5, 7, 1, 3, 4, 6, 8]); self.assertEqual([r["contact_id"] for r in sarite], [2])
 
+    def test_pragul_efectiv_si_cadenta(self):
+        """Jakarinos #1357 r1 (nota): pragul efectiv al persoanelor = persoane_min * 60 - toleranta_s = 24 min cu fisierul din repo (documentat in
+        wa_intervale.json / README). Cu task-ul la 10 min, o persoana e citita la a TREIA trecere (~30 min), grupurile la fiecare."""
+        iv = C.citeste_intervale()
+        prag = iv["persoane_min"] * 60 - iv["toleranta_s"]
+        self.assertEqual(prag, 24 * 60)
+        p = lambda s: dict(LISTA[0], contact_id=1, secunde_de_la_colectare=s)
+        self.assertEqual(len(C.de_colectat([p(prag - 1)], iv)[1]), 1); self.assertEqual(len(C.de_colectat([p(prag)], iv)[0]), 1)
+        # trecerile la 0, 10, 20, 30, ... minute (+ 20 s intarzierea task-ului); persoana colectata la prima (secundele = de la ultima ei colectare)
+        ultima, citite = None, []
+        for k in range(7):
+            t = k * iv["grupuri_min"] * 60 + 20
+            alese, _ = C.de_colectat([p(None if ultima is None else t - ultima), dict(GRUP, contact_id=9, secunde_de_la_colectare=600)], iv)
+            if any(r["contact_id"] == 1 for r in alese): ultima = t; citite.append(k)
+            self.assertTrue(any(r["contact_id"] == 9 for r in alese))
+        self.assertEqual(citite, [0, 3, 6])
+
     def test_trecerea_cu_intervale(self):
         lista = [dict(LISTA[0], secunde_de_la_colectare=600), dict(GRUP)]
         b = FakeBaza(lista=lista)

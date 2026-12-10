@@ -1,5 +1,5 @@
 {
-  "descriere": "Intervalele colectorului WhatsApp (decizia owner-ului 10.12.2026): task-ul ruleaza la grupuri_min minute; grupurile se citesc la fiecare trecere, persoanele doar daca au trecut persoane_min minute de la ultima lor colectare (ceasul BD), cu toleranta_s secunde pentru intarzierile task-ului. O singura definitie: wa_colector.citeste_intervale.",
+  "descriere": "Intervalele colectorului WhatsApp (decizia owner-ului 10.12.2026): task-ul ruleaza la grupuri_min minute; grupurile se citesc la fiecare trecere, persoanele doar daca au trecut persoane_min minute de la ultima lor colectare (ceasul BD), cu toleranta_s secunde pentru intarzierile task-ului: pragul efectiv = persoane_min * 60 - toleranta_s (24 min). Cu task-ul la 10 min, o persoana e citita la a treia trecere (~30 min de la ultima ei colectare). O singura definitie: wa_colector.citeste_intervale.",
   "grupuri_min": 10,
   "persoane_min": 25,
   "toleranta_s": 60

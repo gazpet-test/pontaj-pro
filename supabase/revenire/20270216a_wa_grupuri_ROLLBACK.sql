@@ -3,8 +3,9 @@
 --   wa_grupuri_garda cu cele două trigger-e, coloanele wa_contacte.tip / grup_jid (cu constrângerile lor) și wa_mesaje.autor_nume / autor_numar; readuce
 --   corpurile wa_contacte_garda / wa.srv_mesaje_scrie / wa.srv_lista_alba identice octet cu octet cu cele din 20270209a (CREATE OR REPLACE: proprietarul,
 --   drepturile rămân; verificate în postcondiții) și NOT NULL pe wa_contacte.employee_id / numar.
--- Refuz (nimic schimbat): starea nu e EXACT cea livrată de 20270216a (amprentele celor 7 funcții, structura wa_contacte / wa_mesaje, rolul); ORICE grup în
---   wa_contacte sau ORICE autor salvat în wa_mesaje (date noi: se decide separat, nu se șterge nimic).
+-- Refuz (nimic schimbat): starea nu e EXACT cea livrată de 20270216a (amprentele celor 7 funcții, structura wa_contacte / wa_mesaje, rolul wa_cititor cu
+--   atributele, setările și apartenențele lui — comparate sub lock, ÎNAINTEA lui DROP ROLE); ORICE grup în wa_contacte sau ORICE autor salvat în wa_mesaje
+--   (date noi: se decide separat, nu se șterge nimic; un autor golit de retenție nu mai e „salvat”).
 -- IZO_PORTI: neatins — revenirea atinge doar rolul wa_cititor, schema wa, wa_contacte / wa_mesaje / wa_trimiteri și funcțiile wa_* / wa.*; nimic izo_* / executie_* / storage.
 -- LIVRAREA = prin runner, DOAR cu plafon (revenirile se livrează fără amprenta globală, docs/LIVRARE_L15_V2.md §9):
 --   bash scripts/livrare_migrare.sh --migrare supabase/revenire/20270216a_wa_grupuri_ROLLBACK.sql --sha256 <sha256 al fișierului>
@@ -42,7 +43,7 @@ BEGIN
   FOR r IN SELECT * FROM (VALUES
       -- >>> AMPRENTE 20270216a (md5 al corpurilor din migrare; scripts/pglite/test_wa_grupuri_local.mjs)
       ('public.wa_contacte_garda()', 'plpgsql', '6c83524d286c23237bb88f537ad7063e', false, 'v', 'postgres:EXECUTE'),
-      ('public.wa_grupuri_garda()', 'plpgsql', '67fb20bd65f9c7ac63ddfc82d63b0dbc', false, 'v', 'postgres:EXECUTE'),
+      ('public.wa_grupuri_garda()', 'plpgsql', 'e4bba2900764488099de27f416fef5e0', false, 'v', 'postgres:EXECUTE'),
       ('wa.srv_mesaje_scrie(bigint,text,jsonb)', 'plpgsql', '5ede1ad40fcc4e4dd185a176734bdc7e', true, 'v', 'postgres:EXECUTE,wa_colector:EXECUTE'),
       ('wa.srv_lista_alba()', 'plpgsql', '83b74a39124163a3ac8aed3e413b6d90', true, 's', 'postgres:EXECUTE,wa_colector:EXECUTE'),
       ('wa.srv_lista_colectare()', 'plpgsql', 'fc946af6a45d5d0b9c43f99202c2ce7f', true, 's', 'postgres:EXECUTE,wa_colector:EXECUTE'),
@@ -84,7 +85,7 @@ BEGIN
                          WHERE c.relnamespace = 'public'::regnamespace AND c.relname IN ('wa_contacte', 'wa_mesaje') AND a.attnum > 0 AND NOT a.attisdropped), '')
       || '#' || coalesce((SELECT string_agg(i.indexname || ':' || i.indexdef, E'\n' ORDER BY i.indexname COLLATE "C") FROM pg_indexes i
                          WHERE i.schemaname = 'public' AND i.tablename IN ('wa_contacte', 'wa_mesaje')), ''))
-    ) IS DISTINCT FROM '6082c265a806da68659ab8e6f469c49c' THEN
+    ) IS DISTINCT FROM '6ba1c8d72a889ae2fa07dc79633005e3' THEN
     RAISE EXCEPTION '20270216a revenire: structura wa_contacte / wa_mesaje nu e cea livrata de 20270216a; nimic schimbat';
   END IF;
   -- date noi = refuz (nimic nu se șterge: grupurile și autorii salvați se decid separat)
@@ -93,6 +94,22 @@ BEGIN
   END IF;
   IF EXISTS (SELECT 1 FROM public.wa_mesaje m WHERE m.autor_nume IS NOT NULL OR m.autor_numar IS NOT NULL) THEN
     RAISE EXCEPTION '20270216a revenire: exista mesaje cu autor (date noi: se decide separat); nimic schimbat';
+  END IF;
+  -- rolul wa_cititor = EXACT cel creat de 20270216a (L14, Jakarinos #1357 r1 P2): atributele, cele 2 setări globale (nicio setare în plus, nici pe o bază anume),
+  -- nicio apartenență a lui, membrii = doar ADMIN-ul implicit al creatorului NOSUPERUSER. Parola o pune coordonatorul după aplicare (nu se compară). Orice
+  -- diferență (ex. un ALTER ROLE … SET adăugat ulterior) = refuz, nu ștergere: DROP ROLE ar pierde-o în tăcere.
+  IF NOT EXISTS (SELECT 1 FROM pg_roles ro WHERE ro.rolname = 'wa_cititor' AND ro.rolcanlogin AND NOT ro.rolinherit AND NOT ro.rolbypassrls AND NOT ro.rolsuper AND NOT ro.rolcreaterole
+                   AND NOT ro.rolcreatedb AND NOT ro.rolreplication AND ro.rolconnlimit = 2 AND ro.rolvaliduntil IS NULL
+                   AND coalesce((SELECT string_agg(CASE WHEN s.setdatabase = 0 THEN '*' ELSE coalesce((SELECT d.datname::text FROM pg_database d WHERE d.oid = s.setdatabase), '?' || s.setdatabase) END
+                                                   || '=' || (SELECT string_agg(c, ';' ORDER BY c) FROM unnest(s.setconfig) c), '|' ORDER BY s.setdatabase)
+                                   FROM pg_db_role_setting s WHERE s.setrole = ro.oid), '-') = '*=idle_in_transaction_session_timeout=30s;statement_timeout=20s')
+     OR EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.member = 'wa_cititor'::regrole)
+     OR EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.roleid = 'wa_cititor'::regrole
+                 AND NOT (m.member = to_regrole(current_user)::oid AND m.admin_option AND NOT m.inherit_option AND NOT m.set_option
+                          AND EXISTS (SELECT 1 FROM pg_roles g WHERE g.oid = m.grantor AND g.rolsuper)))
+     OR (SELECT count(*) FROM pg_auth_members m WHERE m.roleid = 'wa_cititor'::regrole) > 1
+     OR ((SELECT count(*) FROM pg_auth_members m WHERE m.roleid = 'wa_cititor'::regrole) = 1) <> ((SELECT NOT rolsuper FROM pg_roles WHERE rolname = current_user)) THEN
+    RAISE EXCEPTION '20270216a revenire: rolul wa_cititor nu e cel creat de 20270216a (atribute / setari / apartenente); nimic schimbat';
   END IF;
   PERFORM set_config('gazpet.wa_grupuri_vecini', (
     -- >>> VECINI 20270216a

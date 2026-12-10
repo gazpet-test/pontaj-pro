@@ -9,8 +9,13 @@
 #   cate mesaje de context, pasul (tick_s, 120..300).
 # Reperul (pe disc, ATOMIC: fisier temporar + os.replace, in --stare): ora ultimei runde (ceasul BD), ultimul id vazut pe fiecare fir si id-urile vazute in
 #   ultimele 49 de ore. Fiecare runda cere mesajele colectate de la ultima runda minus 15 minute (fereastra suprapusa: o tranzactie a colectorului comisa
-#   mai tarziu decat a inceput nu se pierde), paginat pe id (keyset, L23); deduplicarea = id-urile vazute (identitatea faptului, nu ora). Prima pornire (fara
-#   reper) = linia de baza: tot ce e in ultimele 24 de ore e marcat vazut, nimic raportat (ca poll_fire_v2.sh).
+#   mai tarziu decat a inceput nu se pierde), paginat pe id (keyset, L23): in runda, fiecare pagina continua de la ultimul id citit, PANA LA CAPAT (fara
+#   plafon de pagini: o runda nu se incheie cu mesaje necitite; Jakarinos #1357 r1 P2). Intre runde NU se porneste de la un id salvat: un id mai mic comis
+#   mai tarziu ar fi sarit; fereastra pe colectat_la + id-urile vazute fac deduplicarea (identitatea faptului, nu ora). Prima pornire (fara reper) = linia de
+#   baza: tot ce e in ultimele 24 de ore e marcat vazut, nimic raportat (ca poll_fire_v2.sh).
+# Ordinea in runda (L02 / L05, Jakarinos #1357 r1 P1): TOATA iesirea (=== NOU ..., MESAJ_NOU: ...) se scrie si se GOLESTE (flush) INAINTE de salvarea
+#   reperului; reperul se muta doar dupa. O cadere intre ele = aceleasi mesaje raportate din nou (cel putin o data), niciodata marcate vazute fara notificare.
+# Oprirea (Jakarinos #1357 r1 P2): termenul 21:55 se verifica INAINTEA fiecarei runde, iar somnul dintre runde e limitat la timpul ramas pana la 21:55.
 # Iesirea (contractul poll_fire_v2.sh; procesul iese = treziri ale sesiunii):
 #   === NOU <cheie> (<N> mesaje straine noi)        apoi mesajele noi („[HH:MM, ZZ.LL.AAAA] Autor: [media] text”, max. 300) si „--- context:” + ultimele mesaje
 #   MESAJ_NOU: <cheie> <cheie> ...                  -> cod 0
@@ -29,7 +34,7 @@ SUPRAPUNERE = datetime.timedelta(minutes=15)
 FEREASTRA_MAX = datetime.timedelta(hours=47)          # functia BD accepta cel mult 48 h
 LINIE_DE_BAZA = datetime.timedelta(hours=24)
 PASTRARE_VAZUTE = datetime.timedelta(hours=49)
-PAGINA, PAGINI_MAX = 200, 50
+PAGINA = 500                                            # maximul acceptat de wa.cit_mesaje_noi; numarul de pagini NU e plafonat
 RE_ARMARE_S = 6600
 ERORI_MAX = 5
 OPRIRE, PORNIRE = (21, 55), (7, 0)
@@ -72,6 +77,12 @@ def e_noapte(moment):
     l = J.ora_locala(moment)
     hm = (l.hour, l.minute)
     return hm >= OPRIRE or hm < PORNIRE
+
+
+def secunde_pana_la_oprire(moment):
+    """Secundele de la `moment` pana la 21:55 ora Romaniei din aceeasi zi (<= 0 = termenul a trecut). Somnul dintre runde e limitat la ele."""
+    l = J.ora_locala(moment)
+    return (l.replace(hour=OPRIRE[0], minute=OPRIRE[1], second=0, microsecond=0) - l).total_seconds()
 
 
 def _ts(s):
@@ -147,19 +158,21 @@ def runda(baza, cfg, st, acum_local=None):
         if din < acum_local - FEREASTRA_MAX:
             av.append("AVERTISMENT: pauza peste 47 de ore: mesajele colectate mai devreme nu se mai raporteaza")
             din = acum_local - FEREASTRA_MAX
-    mesaje, dupa, ora_bd, complet = [], 0, None, False
-    for _ in range(PAGINI_MAX):
+    # keyset pe id, PANA LA CAPAT: fiecare pagina porneste de la ultimul id citit; progresul e garantat (id strict crescator, o pagina „mai_multe” fara
+    # niciun mesaj = raspuns invalid), deci bucla se termina fara plafon de pagini
+    mesaje, dupa, ora_bd = [], 0, None
+    while True:
         r = J.mesaje_noi(baza, din, dupa, PAGINA)
         if not (isinstance(r, dict) and r.get("ok") is True and isinstance(r.get("mesaje"), list) and isinstance(r.get("mai_multe"), bool)):
             raise J.EroareBaza("raspuns invalid: " + (str(r.get("cod")) if isinstance(r, dict) else type(r).__name__))
         if ora_bd is None: ora_bd = _ts(r.get("acum"))
+        if r["mai_multe"] and not r["mesaje"]: raise J.EroareBaza("raspuns invalid: mai_multe fara mesaje")
         for m in r["mesaje"]:
             if not (isinstance(m, dict) and isinstance(m.get("id"), int) and not isinstance(m.get("id"), bool) and m["id"] > dupa):
                 raise J.EroareBaza("raspuns invalid: mesaj fara id crescator")
             mesaje.append(m); dupa = m["id"]
-        if not r["mai_multe"]: complet = True; break
+        if not r["mai_multe"]: break
     if ora_bd is None: raise J.EroareBaza("raspuns invalid: fara ora BD")
-    if not complet: av.append(f"AVERTISMENT: peste {PAGINA * PAGINI_MAX} de mesaje noi intr-o runda: restul la runda urmatoare")
     noi = {}
     for m in mesaje:
         sid = str(m["id"])
@@ -171,8 +184,8 @@ def runda(baza, cfg, st, acum_local=None):
         if baza_noua: continue
         if (m.get("autor_nume") or "").strip().casefold() in cfg["autori_ignorati"]: continue
         noi.setdefault(k, []).append(m)
-    # ora rundei = ceasul BD de la prima pagina (aceeasi sursa ca colectat_la); mutata DOAR daca toate paginile au fost citite
-    if complet: st["ultima_runda"] = J.iso(ora_bd)
+    # ora rundei = ceasul BD de la prima pagina (aceeasi sursa ca colectat_la); toate paginile au fost citite (altfel exceptie, starea neschimbata)
+    st["ultima_runda"] = J.iso(ora_bd)
     prag = ora_bd - PASTRARE_VAZUTE
     st["vazute"] = {i: t for i, t in st["vazute"].items() if (_ts(t) or ora_bd) >= prag}
     return st, noi, av
@@ -195,26 +208,36 @@ def bloc_nou(baza, cfg, k, mesaje):
     return out
 
 
-def o_runda_completa(baza, cfg, cale_stare, scrie=print, acum_local=None):
-    """O runda cu iesirea ei. Intoarce 'NOU' (s-a scris MESAJ_NOU), 'NIMIC' sau 'EROARE'. Ordinea: mesajele se TIPARESC inainte de salvarea reperului
-    (cel putin o data: o cadere intre ele = aceleasi mesaje raportate din nou, nu pierdute)."""
+def _scrie_iesire(linie):
+    print(linie, flush=True)
+
+
+def _goleste_iesire():
+    sys.stdout.flush()
+
+
+def o_runda_completa(baza, cfg, cale_stare, scrie=_scrie_iesire, acum_local=None, goleste=_goleste_iesire):
+    """O runda cu iesirea ei. Intoarce 'NOU' (s-a scris MESAJ_NOU), 'NIMIC' sau 'EROARE'. Ordinea (L02 / L05): iesirea COMPLETA (avertismentele, blocurile
+    === NOU si linia MESAJ_NOU) se scrie si se goleste (flush) INAINTE de salvarea reperului; reperul se muta doar dupa. O cadere (sau o eroare de scriere a
+    iesirii) inainte de salvare = reperul vechi ramane, aceleasi mesaje se raporteaza din nou: cel putin o data, niciodata vazute fara notificare."""
     st = citeste_stare(cale_stare)
     try:
         st2, noi, av = runda(baza, cfg, st, acum_local)
     except (J.EroareBaza, ValueError) as e:
         scrie("EROARE_BD: " + str(e)[:200]); return "EROARE"
-    for a in av: scrie(a)
     chei = [k for k in cfg["chei"] if k in noi] + sorted(k for k in noi if k not in cfg["chei"])
-    for k in chei:
-        for l in bloc_nou(baza, cfg, k, noi[k]): scrie(l)
+    linii = list(av)
+    for k in chei: linii += bloc_nou(baza, cfg, k, noi[k])
+    if chei: linii.append("MESAJ_NOU: " + " ".join(chei))
+    for l in linii: scrie(l)
+    goleste()                                              # o exceptie aici (ex. iesirea inchisa) = reperul NU se muta
     try: scrie_stare(cale_stare, st2)
-    except OSError as e: scrie("EROARE_STARE: reperul nu s-a putut salva (" + type(e).__name__ + "); mesajele pot reveni la runda urmatoare")
-    if chei:
-        scrie("MESAJ_NOU: " + " ".join(chei)); return "NOU"
-    return "NIMIC"
+    except OSError as e:
+        scrie("EROARE_STARE: reperul nu s-a putut salva (" + type(e).__name__ + "); mesajele de mai sus pot reveni la runda urmatoare"); goleste()
+    return "NOU" if chei else "NIMIC"
 
 
-def main(argv=None, baza_factory=None, ceas=None, dormi=time.sleep, scrie=print, monoton=time.monotonic):
+def main(argv=None, baza_factory=None, ceas=None, dormi=time.sleep, scrie=_scrie_iesire, monoton=time.monotonic, goleste=_goleste_iesire):
     ap = argparse.ArgumentParser(prog="wa_urmarire_erp", description="Urmarirea firelor WhatsApp din ERP (fara browser; 20270216a)")
     ap.add_argument("--config", required=True); ap.add_argument("--stare"); ap.add_argument("--tick", type=int); ap.add_argument("--o-runda", action="store_true")
     a = ap.parse_args(argv)
@@ -232,18 +255,23 @@ def main(argv=None, baza_factory=None, ceas=None, dormi=time.sleep, scrie=print,
         scrie("EROARE_CONFIGURARE: " + str(e)); return 2
     except J.EroareBaza as e:
         scrie("EROARE_CONFIGURARE: " + str(e).replace("WA_DB_DSN", "WA_URMARIRE_DSN")); return 2
-    if e_noapte(ceas()): scrie("OPRIRE_NOAPTE (21:55; urmarirea din ERP se reia dimineata, dupa 07:00)"); return 0
     start, erori = monoton(), 0
     while True:
-        try: rez = o_runda_completa(baza, cfg, cale, scrie, ceas())
+        # termenul INAINTEA fiecarei runde (si a primeia): dupa 21:55 nu se mai citeste nimic
+        acum = ceas()
+        if e_noapte(acum): scrie("OPRIRE_NOAPTE (21:55; urmarirea din ERP se reia dimineata, dupa 07:00)"); return 0
+        try: rez = o_runda_completa(baza, cfg, cale, scrie, acum, goleste)
         except EroareConfigurare as e: scrie("EROARE_CONFIGURARE: " + str(e)); return 2
         if rez == "NOU": return 0
         erori = erori + 1 if rez == "EROARE" else 0
         if erori >= ERORI_MAX: scrie(f"EROARE_BD_REPETATA ({erori} runde la rand fara raspuns valid din BD)"); return 3
         if a.o_runda: return 0
-        if e_noapte(ceas()): scrie("OPRIRE_NOAPTE (21:55; urmarirea din ERP se reia dimineata, dupa 07:00)"); return 0
         if monoton() - start + tick >= RE_ARMARE_S: scrie("RE_ARMEAZA"); return 0
-        dormi(tick)
+        # somnul = pasul, dar cel mult pana la 21:55 (apoi verificarea de sus opreste); termenul deja atins = oprire imediata
+        acum = ceas()
+        ramas = secunde_pana_la_oprire(acum)
+        if e_noapte(acum) or ramas <= 0: scrie("OPRIRE_NOAPTE (21:55; urmarirea din ERP se reia dimineata, dupa 07:00)"); return 0
+        dormi(min(tick, ramas))
 
 
 if __name__ == "__main__":
