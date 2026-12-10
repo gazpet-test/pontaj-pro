@@ -137,12 +137,23 @@
   // identitatea conversatiei legata de numar la fiecare instantaneu (doua contacte pot avea acelasi nume salvat)
   // doar subtitlul contactului (contul personal) si cardul „despre si numar” al conturilor DE AFACERI (container_with_separator > selectable-text, DOM-ul
   // real 09.12.2026), fara listele de grupuri comune (listitem / chat-subtitle), doar forma „+cifre…”: datele / numaratorile din panou nu sunt numere
-  // „Info grup” (20270216a, conversatiile de GRUP): acelasi panou din dreapta, cu alt data-testid posibil (forma NESONDATA inca pe DOM-ul real: ambele
-  // nume acceptate, colectorul cere oricum titlul exact + marcajul „Grup · N membri” in textele panoului, altfel IDENTITATE)
+  // „Info grup” (20270216a, conversatiile de GRUP): acelasi panou din dreapta (sonda 10.12.2026: chat-info-drawer, cu group-info-drawer-body in el; ambele
+  // nume acceptate), colectorul cere oricum titlul exact + marcajul „Grup · Membri: N” / „Grup · N membri” in textele panoului, altfel IDENTITATE
   const pEl = d.querySelector('[data-testid="chat-info-drawer"]') || d.querySelector('[data-testid="group-info-drawer"]')
   const numere = []
   // textele panoului (elementele frunza), FARA listele de membri / grupuri comune si fara iconite: titlul si marcajul de grup (colectorul le compara)
   const panouGrup = []
+  // textele BRUTE ale ACELORASI frunze (textContent neprelucrat, peste 120 de puncte de cod = '<lung>'): DOAR din ele verifica colectorul marcajul de grup
+  // (jak #1359 r2: nici \p{Cf} scos, nici trim inainte); panouGrup (curatat) serveste numai comparatiei cu titlul
+  const panouGrupBrut = []
+  // textul unei frunze = ACELASI ca _JS_TEXT_PANOU din wa_colector.py (verificat textual de test_wa_marcaj_grup.mjs): un text cu caractere de control /
+  // separatoare de rand in forma BRUTA ajunge la colector ca '<control>' (marcajul de grup nu poate fi „curatat” peste granite de rand; jak #1359 r1)
+  const textPanou = (b) => {
+    const s = String(b || '').replace(/\p{Cf}/gu, '').trim()
+    if (!s) return ''
+    for (let i = 0; i < b.length; i++) { const k = b.charCodeAt(i); if (k < 32 || (k > 126 && k < 160) || k === 8232 || k === 8233) return '<control>' }
+    return s
+  }
   if (pEl) {
     for (const e of pEl.querySelectorAll('[data-testid="contact-info-secondary-title"] span, [data-testid="contact-info-secondary-title"] div, [data-testid="container_with_separator"] [data-testid="selectable-text"], [data-testid="container_with_separator"] [data-testid="selectable-text"] span')) {
       if (e.children.length || e.closest('[role="listitem"], [data-testid="chat-subtitle"]')) continue
@@ -151,8 +162,8 @@
     }
     for (const e of pEl.querySelectorAll('*')) {
       if (e.children.length || e.closest('[role="listitem"], [role="list"], [data-testid="chat-subtitle"], svg')) continue
-      const s = String(e.textContent || '').replace(/\p{Cf}/gu, '').trim()
-      if (s) panouGrup.push(s.length > 120 ? '<lung>' : s)
+      const s = textPanou(e.textContent)
+      if (s) { panouGrup.push(s.length > 120 ? '<lung>' : s); const b = String(e.textContent || ''); panouGrupBrut.push([...b].length > 120 ? '<lung>' : b) }
       if (panouGrup.length >= 60) break
     }
   }
@@ -165,5 +176,5 @@
   // fusul IANA al browserului: colectorul refuza citirea daca nu e Europe/Bucharest (orele si etichetele de zi sunt scrise in el)
   let fus = null
   try { fus = Intl.DateTimeFormat().resolvedOptions().timeZone || null } catch (e) { fus = null }
-  return { titlu, panou: !!pEl, numere, panou_grup: panouGrup, zi_browser: ziBrowser, fus, randuri: [...d.querySelectorAll('#main [role="row"]')].map(cuMarcaje) }
+  return { titlu, panou: !!pEl, numere, panou_grup: panouGrup, panou_grup_brut: panouGrupBrut, zi_browser: ziBrowser, fus, randuri: [...d.querySelectorAll('#main [role="row"]')].map(cuMarcaje) }
 }

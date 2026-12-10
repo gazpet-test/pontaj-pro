@@ -59,10 +59,21 @@ CATEGORII = ("persistabile", "ora_de_dedus", "nemesaj", "neincarcat", "restrans"
 PE_CHEI = ("trunchiate", "compuse", "conflicte", "discontinuu", "nerezolvate", "margine", "ore_deduse", "ore_nededuse", "antet_nepotrivit",
            "schelete_rezolvate", "ore_din_separator", "separatoare_contrazise", "extinse_ok", "extinse_esuat", "extinse_nepotrivite",
            "extinse_prea_lungi", "sterse", "afisare_unica", "autor_necunoscut")
-# grupurile (20270216a, decizia owner-ului 10.12.2026): id-ul grupului din stocarea WhatsApp Web; marcajul „Info grup” („Grup · 12 membri”), comparat dupa
-# _norm_zi (litere mici, fara diacritice); forma panoului de grup NESONDATA inca pe DOM-ul real (prima trecere = proba cu omul; fail-closed: IDENTITATE)
+# grupurile (20270216a, decizia owner-ului 10.12.2026): id-ul grupului din stocarea WhatsApp Web; marcajul „Info grup” (forma reala, sonda 10.12.2026:
+# „Grup · Membri: 19”, un singur element; si „Grup · 12 membri”), verificat de marcaj_grup (Python) si _JS_MARCAJ_GRUP (browser) cu ACEEASI regula
+# (jak #1359 r1, r2): (0) DOAR pe textul BRUT al elementului (textContent, fara \p{Cf} scos / trim inainte; forma curatata a extractorului serveste numai
+# titlului), cel mult LIMITA_MARCAJ puncte de cod; (1) orice caracter de control / separator de rand in textul BRUT (U+0000-U+001F, U+007F-U+009F, U+2028, U+2029) = respins, inainte de
+# orice transformare; (2) scoase doar marcajele invizibile din _GRUP_INVIZIBILE; (3) spatiu / NBSP / NNBSP -> spatiu, comprimate, taiate la capete;
+# (4) A-Z -> a-z si DOAR diacriticele romanesti (ă â î ș ş ț ţ, mari si mici) -> ASCII; orice alt caracter ramane si pica la RE_GRUP_PANOU (ex. „Mémbri”).
+# Cazurile comune (rulate si in Python, si in Node): wa_marcaj_grup_cazuri.json
 RE_GRUP_JID = re.compile(r"^[0-9]{6,40}(-[0-9]{6,20})?@g\.us$")
-RE_GRUP_PANOU = re.compile(r"^(grup|group)\s*" + chr(0xB7) + r"\s*[0-9]{1,4}\s+(membri|membru|members|member|participanti|participants)$")   # chr(0xB7) = „·”
+RE_GRUP_PANOU = re.compile(r"(grup|group) ?" + chr(0xB7) + r" ?(?:[0-9]{1,4} (?:membri|membru|members|member|participanti|participants)"
+                           r"|(?:membri|members|participanti|participants) ?: ?[0-9]{1,4})")   # chr(0xB7) = „·”; folosit DOAR cu fullmatch
+_GRUP_INVIZIBILE = frozenset((0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2060, 0x2066, 0x2067, 0x2068, 0x2069, 0xFEFF))
+_GRUP_SPATII = frozenset((0x20, 0xA0, 0x202F))
+LIMITA_MARCAJ = 120        # puncte de cod ale textului BRUT; acelasi prag in _JS_MARCAJ_GRUP si in extractor (peste = '<lung>')
+_GRUP_DIACRITICE = {0x103: "a", 0x102: "a", 0xE2: "a", 0xC2: "a", 0xEE: "i", 0xCE: "i", 0x219: "s", 0x218: "s", 0x15F: "s", 0x15E: "s",
+                    0x21B: "t", 0x21A: "t", 0x163: "t", 0x162: "t"}
 RE_NUMAR_AFISAT = re.compile(r"^\+?[0-9][0-9 ()\-.]{7,29}$")
 LIMITA_AUTOR = 100
 INTERVALE_FISIER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wa_intervale.json")
@@ -346,18 +357,34 @@ def _instantaneu_norm(s):
     if isinstance(s, dict) and isinstance(s.get("randuri"), list):
         return {"titlu": s.get("titlu"), "panou": s.get("panou") is True, "numere": s.get("numere") if isinstance(s.get("numere"), list) else [], "randuri": s["randuri"],
                 "zi": s.get("zi") if isinstance(s.get("zi"), str) else None,
-                "panou_grup": s.get("panou_grup") if isinstance(s.get("panou_grup"), list) else []}
-    if isinstance(s, list): return {"titlu": None, "panou": False, "numere": [], "randuri": s, "zi": None, "panou_grup": []}
+                "panou_grup": s.get("panou_grup") if isinstance(s.get("panou_grup"), list) else [],
+                "panou_grup_brut": s.get("panou_grup_brut") if isinstance(s.get("panou_grup_brut"), list) else []}
+    if isinstance(s, list): return {"titlu": None, "panou": False, "numere": [], "randuri": s, "zi": None, "panou_grup": [], "panou_grup_brut": []}
     raise TypeError("instantaneu invalid")
 
 
-def grup_din_panou(texte, titlu):
-    """„Info grup” (deschis) arata grupul cerut DOAR daca printre textele panoului (fara listele de membri) e EXACT titlul confirmat si un marcaj de grup
-    („Grup · 12 membri”, RE_GRUP_PANOU dupa _norm_zi). Lista lipsa / goala / alt titlu / fara marcaj = False (fail-closed)."""
+def marcaj_grup(brut):
+    """Marcajul „Info grup” („Grup · Membri: 19” / „Grup · 12 membri”) dupa regula comuna cu _JS_MARCAJ_GRUP (vezi RE_GRUP_PANOU): controlul / separatorul de
+    rand din textul BRUT = False inainte de orice transformare; apoi doar marcajele invizibile scoase, spatiile, A-Z si diacriticele romanesti; fullmatch.
+    `brut` = textul NEPRELUCRAT al elementului (jak #1359 r2: nici \\p{Cf} scos, nici trim inainte); peste LIMITA_MARCAJ caractere (puncte de cod) = False."""
+    if not isinstance(brut, str) or len(brut) > LIMITA_MARCAJ: return False
+    t = []
+    for ch in brut:
+        k = ord(ch)
+        if k < 0x20 or 0x7F <= k <= 0x9F or k in (0x2028, 0x2029): return False
+        if k in _GRUP_INVIZIBILE: continue
+        t.append(" " if k in _GRUP_SPATII else chr(k + 32) if 0x41 <= k <= 0x5A else _GRUP_DIACRITICE.get(k, ch))
+    return RE_GRUP_PANOU.fullmatch(re.sub(" +", " ", "".join(t)).strip(" ")) is not None
+
+
+def grup_din_panou(texte, titlu, brute):
+    """„Info grup” (deschis) arata grupul cerut DOAR daca printre textele panoului (fara listele de membri) e EXACT titlul confirmat (`texte` = textele
+    curatate de extractor, textPanou) si un marcaj de grup in textele BRUTE ale acelorasi elemente (`brute` = textContent neprelucrat, jak #1359 r2: marcajul
+    nu se valideaza niciodata pe forma curatata). Lista lipsa / goala / alt titlu / fara marcaj in `brute` = False (fail-closed)."""
     t = fara_marcaje(titlu) if isinstance(titlu, str) else ""
-    if not t or not isinstance(texte, list): return False
+    if not t or not isinstance(texte, list) or not isinstance(brute, list): return False
     curate = [fara_marcaje(x) for x in texte if isinstance(x, str)]
-    return t in curate and any(RE_GRUP_PANOU.match(_norm_zi(x)) for x in curate)
+    return t in curate and any(marcaj_grup(x) for x in brute)
 
 
 def grup_unic_in_stocare(stocare, titlu, jid):
@@ -382,7 +409,7 @@ def instantaneu_confirmat(s, titlu, numar, grup=False):
     if grup:
         if titlu is None or not isinstance(s, dict) or s.get("titlu") is None: return False
         if fara_marcaje(s["titlu"]) != fara_marcaje(titlu) or not fara_marcaje(titlu): return False
-        return s.get("panou") is True and grup_din_panou(s.get("panou_grup"), titlu)
+        return s.get("panou") is True and grup_din_panou(s.get("panou_grup"), titlu, s.get("panou_grup_brut"))
     if titlu is None or J.norm_numar(numar) is None or not isinstance(s, dict) or s.get("titlu") is None: return False
     if fara_marcaje(s["titlu"]) != fara_marcaje(titlu) or not fara_marcaje(titlu): return False
     # numarul DOAR din panou, si pentru titlurile numerice: un nume salvat poate arata ca numarul altui contact (jak r2 P1)
@@ -894,6 +921,32 @@ _JS_DERULARE = r"""() => {
   }
   return null
 }"""
+# „Info grup” in browser (jak #1359 r1): textul unei frunze a panoului, ACELASI ca in extractor (wa_extrage_rand.js, `const textPanou = ...`, verificat
+# textual de test_wa_marcaj_grup.mjs): \p{Cf} scos + taiat; gol = ''; orice caracter de control / separator de rand in textul BRUT = '<control>' (Python
+# nu primeste niciodata o forma „curatata” a unui astfel de text). textPanou serveste DOAR comparatiei cu titlul; marcajul = _JS_MARCAJ_GRUP pe textContent
+# BRUT al aceleiasi frunze (jak #1359 r2), aceeasi regula ca marcaj_grup (RE_GRUP_PANOU).
+_JS_TEXT_PANOU = r"""(b) => {
+    const s = String(b || '').replace(/\p{Cf}/gu, '').trim()
+    if (!s) return ''
+    for (let i = 0; i < b.length; i++) { const k = b.charCodeAt(i); if (k < 32 || (k > 126 && k < 160) || k === 8232 || k === 8233) return '<control>' }
+    return s
+  }"""
+_JS_MARCAJ_GRUP = r"""(s) => {
+    if (typeof s !== 'string') return false
+    const inviz = [8203, 8204, 8205, 8206, 8207, 8234, 8235, 8236, 8237, 8238, 8288, 8294, 8295, 8296, 8297, 65279]
+    const spatii = [32, 160, 8239]
+    const diacr = { 259: 'a', 258: 'a', 226: 'a', 194: 'a', 238: 'i', 206: 'i', 537: 's', 536: 's', 351: 's', 350: 's', 539: 't', 538: 't', 355: 't', 354: 't' }
+    if ([...s].length > 120) return false
+    let t = ''
+    for (const ch of s) {
+      const k = ch.codePointAt(0)
+      if (k < 32 || (k > 126 && k < 160) || k === 8232 || k === 8233) return false
+      if (inviz.includes(k)) continue
+      t += spatii.includes(k) ? ' ' : (k >= 65 && k <= 90) ? String.fromCharCode(k + 32) : (diacr[k] || ch)
+    }
+    t = t.replace(/ +/g, ' ').replace(/^ | $/g, '')
+    return /^(grup|group) ?· ?(?:[0-9]{1,4} (?:membri|membru|members|member|participanti|participants)|(?:membri|members|participanti|participants) ?: ?[0-9]{1,4})$/.test(t)
+  }"""
 # pasul de completare: aduce in ecran randul cu EXACT acest data-id (comparatie pe atribut, nu selector construit din text, doar in #main, unic); doar
 # derulare, niciun click. In ACELASI apel, inainte de derulare: titlul antetului = cel confirmat si „Detalii contact” deschis cu numerele = exact numarul
 # (jak r1 P2: identitatea dovedita in momentul derularii, nu doar in captura de dupa). Intoarce true doar daca a derulat. Proba: test_wa_extrage_rand.mjs.
@@ -904,10 +957,10 @@ _JS_ADUCE = r"""(a) => {
   if (!pEl) return false
   if (a.grup) {
     const tc = String(a.titlu || '').replace(/\p{Cf}/gu, '').trim()
-    const tx = [...pEl.querySelectorAll('*')].filter((e) => !e.children.length && !e.closest('[role="listitem"], [role="list"], [data-testid="chat-subtitle"], svg'))
-      .map((e) => String(e.textContent || '').replace(/\p{Cf}/gu, '').trim())
-    const norm = (s) => s.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '')
-    if (!tc || !tx.includes(tc) || !tx.some((s) => /^(grup|group)\s*·\s*[0-9]{1,4}\s+(membri|membru|members|member|participanti|participants)$/u.test(norm(s)))) return false
+    const textPanou = __JS_TEXT_PANOU__, marcajGrup = __JS_MARCAJ_GRUP__
+    const fr = [...pEl.querySelectorAll('*')].filter((e) => !e.children.length && !e.closest('[role="listitem"], [role="list"], [data-testid="chat-subtitle"], svg'))
+    const tx = fr.map((e) => textPanou(e.textContent))
+    if (!tc || !tx.includes(tc) || !fr.some((e) => marcajGrup(e.textContent))) return false
   } else {
     const nr = [...pEl.querySelectorAll('[data-testid="contact-info-secondary-title"] span, [data-testid="contact-info-secondary-title"] div, [data-testid="container_with_separator"] [data-testid="selectable-text"], [data-testid="container_with_separator"] [data-testid="selectable-text"] span')]
       .filter((e) => !e.children.length && !e.closest('[role="listitem"], [data-testid="chat-subtitle"]')).map((e) => String(e.textContent || '').replace(/\p{Cf}/gu, '').trim())
@@ -919,7 +972,7 @@ _JS_ADUCE = r"""(a) => {
   const r = e[0].closest('[role="row"]') || e[0]
   r.scrollIntoView({ block: 'center' })
   return true
-}"""
+}""".replace("__JS_TEXT_PANOU__", _JS_TEXT_PANOU).replace("__JS_MARCAJ_GRUP__", _JS_MARCAJ_GRUP)
 # extinderea unui mesaj restrans (runda 3, decizia owner-ului 09.12.2026): apasa DOAR butonul „Afiseaza mai mult” al mesajului cu EXACT acest data-id, in
 # ACELASI apel cu verificarea identitatii (titlu + numarul din „Detalii contact”, ca _JS_ADUCE). Butonul (forma reala 09.12.2026: DIV role=button
 # data-testid=caption-read-more-button, fara copii, in msg-container, langa textul trunchiat cu „…”) trebuie sa fie UNIC in elementul cu data-id, in
@@ -932,10 +985,10 @@ _JS_EXTINDE = r"""(a) => {
   if (!pEl) return { apasat: false, motiv: 'PANOU' }
   if (a.grup) {
     const tc = String(a.titlu || '').replace(/\p{Cf}/gu, '').trim()
-    const tx = [...pEl.querySelectorAll('*')].filter((e) => !e.children.length && !e.closest('[role="listitem"], [role="list"], [data-testid="chat-subtitle"], svg'))
-      .map((e) => String(e.textContent || '').replace(/\p{Cf}/gu, '').trim())
-    const norm = (s) => s.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '')
-    if (!tc || !tx.includes(tc) || !tx.some((s) => /^(grup|group)\s*·\s*[0-9]{1,4}\s+(membri|membru|members|member|participanti|participants)$/u.test(norm(s)))) return { apasat: false, motiv: 'GRUP' }
+    const textPanou = __JS_TEXT_PANOU__, marcajGrup = __JS_MARCAJ_GRUP__
+    const fr = [...pEl.querySelectorAll('*')].filter((e) => !e.children.length && !e.closest('[role="listitem"], [role="list"], [data-testid="chat-subtitle"], svg'))
+    const tx = fr.map((e) => textPanou(e.textContent))
+    if (!tc || !tx.includes(tc) || !fr.some((e) => marcajGrup(e.textContent))) return { apasat: false, motiv: 'GRUP' }
   } else {
     const nr = [...pEl.querySelectorAll('[data-testid="contact-info-secondary-title"] span, [data-testid="contact-info-secondary-title"] div, [data-testid="container_with_separator"] [data-testid="selectable-text"], [data-testid="container_with_separator"] [data-testid="selectable-text"] span')]
       .filter((e) => !e.children.length && !e.closest('[role="listitem"], [data-testid="chat-subtitle"]')).map((e) => String(e.textContent || '').replace(/\p{Cf}/gu, '').trim())
@@ -955,7 +1008,7 @@ _JS_EXTINDE = r"""(a) => {
     popup: document.querySelectorAll('[data-animate-modal-popup]').length }
   x.click()
   return { apasat: true, efecte }
-}"""
+}""".replace("__JS_TEXT_PANOU__", _JS_TEXT_PANOU).replace("__JS_MARCAJ_GRUP__", _JS_MARCAJ_GRUP)
 _JS_EFECTE = r"""() => ({ adresa: location.href, dialoguri: document.querySelectorAll('[role="dialog"]').length, meniuri: document.querySelectorAll('[role="menu"]').length,
   popup: document.querySelectorAll('[data-animate-modal-popup]').length })"""
 # aducerea conversatiei la mesajele RECENTE inaintea citirii (jak r2 P1: conversatia tinta deja deschisa poate fi ramasa derulata in istoric de trecerea

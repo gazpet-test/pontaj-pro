@@ -1,0 +1,390 @@
+{
+ "descriere": "Cazurile comune ale marcajului de grup din Info grup (jak #1359 r1): rulate de test_wa_grupuri.py (marcaj_grup) si de test_wa_marcaj_grup.mjs (_JS_MARCAJ_GRUP), cu aceleasi asteptari; jak #1359 r2: si prin traseul real (textPanou / frunzele din browser, extractor -> Python), marcajul doar pe textul BRUT.",
+ "cazuri": [
+  {
+   "text": "Grup \u00b7 Membri: 19",
+   "valid": true,
+   "caz": "forma reala (sonda 10.12.2026)"
+  },
+  {
+   "text": "Grup \u00b7 12 membri",
+   "valid": true,
+   "caz": "forma numar + membri"
+  },
+  {
+   "text": "Group \u00b7 3 members",
+   "valid": true,
+   "caz": "engleza"
+  },
+  {
+   "text": "Grup\u00b71 membru",
+   "valid": true,
+   "caz": "fara spatii in jurul punctului"
+  },
+  {
+   "text": "GRUP \u00b7 MEMBRI: 7",
+   "valid": true,
+   "caz": "majuscule ASCII"
+  },
+  {
+   "text": "grup \u00b7 membri: 19",
+   "valid": true,
+   "caz": "litere mici"
+  },
+  {
+   "text": "Grup \u00b7 Membri : 19",
+   "valid": true,
+   "caz": "spatiu inaintea doua puncte"
+  },
+  {
+   "text": "Grup  \u00b7  Membri:  19",
+   "valid": true,
+   "caz": "spatii multiple comprimate"
+  },
+  {
+   "text": "  Grup \u00b7 12 membri  ",
+   "valid": true,
+   "caz": "spatii la capete"
+  },
+  {
+   "text": "Grup\u00a0\u00b7\u00a0Membri:\u00a019",
+   "valid": true,
+   "caz": "NBSP"
+  },
+  {
+   "text": "Grup \u00b7 Membri:\u202f19",
+   "valid": true,
+   "caz": "NNBSP"
+  },
+  {
+   "text": "\u202aGrup \u00b7 Membri: 19\u202c",
+   "valid": true,
+   "caz": "marcaje de directie"
+  },
+  {
+   "text": "Grup \u00b7 Membri: 19\u200b",
+   "valid": true,
+   "caz": "spatiu de latime zero"
+  },
+  {
+   "text": "\ufeffGrup \u00b7 Membri: 19",
+   "valid": true,
+   "caz": "BOM"
+  },
+  {
+   "text": "Grup \u00b7 Participan\u021bi: 5",
+   "valid": true,
+   "caz": "t cu virgula"
+  },
+  {
+   "text": "Grup \u00b7 Participan\u0163i: 5",
+   "valid": true,
+   "caz": "t cu sedila"
+  },
+  {
+   "text": "Grup \u00b7 PARTICIPAN\u021aI: 5",
+   "valid": true,
+   "caz": "T cu virgula, majuscula"
+  },
+  {
+   "text": "Grup \u00b7 9999 membri",
+   "valid": true,
+   "caz": "4 cifre"
+  },
+  {
+   "text": "Grup \u00b7 Membri: 0",
+   "valid": true,
+   "caz": "zero"
+  },
+  {
+   "text": "Grup \u00b7 Membri:\n19",
+   "valid": false,
+   "caz": "newline (jak r1)"
+  },
+  {
+   "text": "Grup \u00b7 Membri: 19\n",
+   "valid": false,
+   "caz": "newline la final"
+  },
+  {
+   "text": "\nGrup \u00b7 Membri: 19",
+   "valid": false,
+   "caz": "newline la inceput"
+  },
+  {
+   "text": "Grup \u00b7 Membri:\r19",
+   "valid": false,
+   "caz": "CR"
+  },
+  {
+   "text": "Grup \u00b7 Membri:\r\n19",
+   "valid": false,
+   "caz": "CRLF"
+  },
+  {
+   "text": "Grup \u00b7 Membri:\u001c19",
+   "valid": false,
+   "caz": "U+001C (jak r1)"
+  },
+  {
+   "text": "Grup \u00b7 Membri:\u000019",
+   "valid": false,
+   "caz": "NUL"
+  },
+  {
+   "text": "Grup \u00b7 Membri:\t19",
+   "valid": false,
+   "caz": "TAB"
+  },
+  {
+   "text": "Grup \u00b7 Membri:\u000b19",
+   "valid": false,
+   "caz": "VT"
+  },
+  {
+   "text": "Grup \u00b7 Membri:\f19",
+   "valid": false,
+   "caz": "FF"
+  },
+  {
+   "text": "Grup \u00b7 Membri: 19\u007f",
+   "valid": false,
+   "caz": "DEL"
+  },
+  {
+   "text": "Grup \u00b7 Membri:\u008519",
+   "valid": false,
+   "caz": "NEL"
+  },
+  {
+   "text": "Grup \u00b7 Membri:\u202819",
+   "valid": false,
+   "caz": "LINE SEPARATOR"
+  },
+  {
+   "text": "Grup \u00b7 Membri:\u202919",
+   "valid": false,
+   "caz": "PARAGRAPH SEPARATOR"
+  },
+  {
+   "text": "Grup \u00b7 M\u00e9mbri: 19",
+   "valid": false,
+   "caz": "diacritic strain precompus (jak r1)"
+  },
+  {
+   "text": "Grup \u00b7 Me\u0301mbri: 19",
+   "valid": false,
+   "caz": "diacritic strain combinat"
+  },
+  {
+   "text": "Grup \u00b7 Membr\u00ef: 19",
+   "valid": false,
+   "caz": "i cu trema"
+  },
+  {
+   "text": "Grup \u00b7 \u041cembri: 19",
+   "valid": false,
+   "caz": "M chirilic"
+  },
+  {
+   "text": "Grup \u00b7 Membri: \u0661\u0669",
+   "valid": false,
+   "caz": "cifre arabe"
+  },
+  {
+   "text": "Grup \u00b7 Membri: \uff11\uff19",
+   "valid": false,
+   "caz": "cifre late"
+  },
+  {
+   "text": "Grup \u00b7 Membri\uff1a 19",
+   "valid": false,
+   "caz": "doua puncte late"
+  },
+  {
+   "text": "Grup \u2003\u00b7 Membri: 19",
+   "valid": false,
+   "caz": "spatiu em (nu e in setul de spatii)"
+  },
+  {
+   "text": "Grup \u00b7 Membri: 19\u00ad",
+   "valid": false,
+   "caz": "cratima moale"
+  },
+  {
+   "text": "Grup \u00b7 Membri 19",
+   "valid": false,
+   "caz": "fara doua puncte"
+  },
+  {
+   "text": "Grup \u00b7 Membri: ",
+   "valid": false,
+   "caz": "fara numar"
+  },
+  {
+   "text": "Grup \u00b7 Membri:",
+   "valid": false,
+   "caz": "fara numar, fara spatiu"
+  },
+  {
+   "text": "Grup \u00b7 Membri: 12345",
+   "valid": false,
+   "caz": "peste 4 cifre"
+  },
+  {
+   "text": "Grup \u00b7 12345 membri",
+   "valid": false,
+   "caz": "peste 4 cifre, forma veche"
+  },
+  {
+   "text": "Grup \u00b7 Membri: -3",
+   "valid": false,
+   "caz": "negativ"
+  },
+  {
+   "text": "Grup \u00b7 Membri: 1,5",
+   "valid": false,
+   "caz": "zecimal cu virgula"
+  },
+  {
+   "text": "Grup \u00b7 Membri: 1.5",
+   "valid": false,
+   "caz": "zecimal cu punct"
+  },
+  {
+   "text": "Grup \u00b7 12membri",
+   "valid": false,
+   "caz": "fara spatiu intre numar si cuvant"
+  },
+  {
+   "text": "Grup Membri: 19",
+   "valid": false,
+   "caz": "fara punct median"
+  },
+  {
+   "text": "Grup . Membri: 19",
+   "valid": false,
+   "caz": "punct in loc de punct median"
+  },
+  {
+   "text": "x Grup \u00b7 Membri: 19",
+   "valid": false,
+   "caz": "prefix"
+  },
+  {
+   "text": "Grupul \u00b7 Membri: 19",
+   "valid": false,
+   "caz": "prefix lipit"
+  },
+  {
+   "text": "Grup \u00b7 Membri: 19 activi",
+   "valid": false,
+   "caz": "sufix"
+  },
+  {
+   "text": "Grup \u00b7 12 membri activi",
+   "valid": false,
+   "caz": "sufix, forma veche"
+  },
+  {
+   "text": "Grup \u00b7 Membri: 19x",
+   "valid": false,
+   "caz": "sufix lipit"
+  },
+  {
+   "text": "12 membri",
+   "valid": false,
+   "caz": "fara Grup"
+  },
+  {
+   "text": "Grup \u00b7 Membru: 1",
+   "valid": false,
+   "caz": "Membru cu doua puncte (forma neconfirmata)"
+  },
+  {
+   "text": "Grup \u00b7 Member: 1",
+   "valid": false,
+   "caz": "Member cu doua puncte (forma neconfirmata)"
+  },
+  {
+   "text": "",
+   "valid": false,
+   "caz": "gol"
+  },
+  {
+   "text": "Grup",
+   "valid": false,
+   "caz": "doar Grup"
+  },
+  {
+   "text": "Grup \u00b7 Me\u00admbri: 19",
+   "valid": false,
+   "caz": "cratima moale in cuvant (jak r2: scoasa de textPanou)"
+  },
+  {
+   "text": "\u00adGrup \u00b7 Membri: 19",
+   "valid": false,
+   "caz": "cratima moale la inceput"
+  },
+  {
+   "text": "\u2003Grup \u00b7 Membri: 19",
+   "valid": false,
+   "caz": "prefix spatiu em (jak r2: taiat de trim)"
+  },
+  {
+   "text": "Grup \u00b7 Membri: 19\u2003",
+   "valid": false,
+   "caz": "sufix spatiu em"
+  },
+  {
+   "text": "\u3000Grup \u00b7 Membri: 19",
+   "valid": false,
+   "caz": "prefix spatiu ideografic"
+  },
+  {
+   "text": "Grup \u00b7 Membri: 19\u205f",
+   "valid": false,
+   "caz": "sufix spatiu matematic"
+  },
+  {
+   "text": "\u1680Grup \u00b7 Membri: 19",
+   "valid": false,
+   "caz": "prefix spatiu ogham"
+  },
+  {
+   "text": "Grup \u00b7 Membri: 19\u2009",
+   "valid": false,
+   "caz": "sufix spatiu subtire"
+  },
+  {
+   "text": "Grup \u00b7 Membri: 19\u180e",
+   "valid": false,
+   "caz": "sufix separator mongol (Cf, nu e in lista)"
+  },
+  {
+   "text": "\u061cGrup \u00b7 Membri: 19",
+   "valid": false,
+   "caz": "prefix marcaj arab (Cf, nu e in lista)"
+  },
+  {
+   "text": "Grup \u00b7 Membri: 19\u2061",
+   "valid": false,
+   "caz": "sufix aplicare de functie (Cf, nu e in lista)"
+  },
+  {
+   "text": "Grup \u00b7 Membri: 19\u2060",
+   "valid": true,
+   "caz": "sufix word joiner (in lista de invizibile)"
+  },
+  {
+   "text": "                                                                                                       Grup \u00b7 Membri: 19",
+   "valid": true,
+   "caz": "120 de puncte de cod (limita)"
+  },
+  {
+   "text": "                                                                                                        Grup \u00b7 Membri: 19",
+   "valid": false,
+   "caz": "121 de puncte de cod (peste limita)"
+  }
+ ]
+}

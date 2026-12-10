@@ -20,6 +20,11 @@ aici e doar ce pot chema ele ca să scrie / citească starea în BD, plus colect
 - `test_wa_jurnal.py`, `test_wa_colector.py`, `test_wa_lista_propunere.py`, `test_wa_grupuri.py`, `test_wa_urmarire_erp.py` — fără BD, fără WhatsApp:
   `python -m unittest discover -s scripts/wa -p "test_*.py"`.
 - `test_wa_extrage_rand.mjs` — extractorul pe un DOM SINTETIC după forma reală (jsdom) + clasificarea Python cap-coadă: `REDARI_JSDOM_DIR=<jsdom> node scripts/wa/test_wa_extrage_rand.mjs`.
+- `test_wa_marcaj_grup.mjs` — marcajul de grup din „Info grup” („Grup · Membri: 19”): aceeași regulă în Python și în browser, pe tabelul comun
+  `wa_marcaj_grup_cazuri.json` (rulat și de `test_wa_grupuri.py`) + comparație directă cu Python pe intrări generate; Node simplu, fără jsdom:
+  `node scripts/wa/test_wa_marcaj_grup.mjs` (vitest îl pornește prin `wa_marcaj_grup.test.mjs`). Marcajul se verifică DOAR pe textul BRUT al frunzei
+  (`textContent`, fără Cf scos / trim înainte; extractorul îl trimite în `panou_grup_brut`, iar `panou_grup` curățat servește doar titlului); tabelul
+  rulează și prin traseul real: `_JS_ADUCE` / `_JS_EXTINDE` întregi aici, extractor → Python în `test_wa_extrage_rand.mjs`.
 - `mutanti_wa_colector.py` — mutanții legării (antet, număr, cheie, direcție, schelete, ore deduse, citire, extindere), ai extractorului, ai apăsării și ai
   propunerii listei, pe o copie temporară:
   `python -X utf8 scripts/wa/mutanti_wa_colector.py --jsdom <jsdom>` (cod 0 = toți prinși).
