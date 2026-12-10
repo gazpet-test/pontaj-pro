@@ -16,14 +16,19 @@ describe('km manual', () => {
   ]
   const pozitii = rows => calculeazaPozKm(rows, 1000).map(r => r._poz_km)
   it('păstrează formula existentă', () => {
-    expect(pozitii(randuri)).toEqual([1000, 1000, 1012.5, null, 1012.5, 1015.5])
+    expect(pozitii(randuri)).toEqual([1000, 1000, 1013, null, 1013, 1016])
   })
   it('continuă de la ancora manuală și ignoră separatorul', () => {
     const rows = randuri.map((r, i) => ({ ...r, ...(i === 1 ? { poz_km_manual_m: 1200 } : {}), ...(i === 3 ? { poz_km_manual_m: 9000 } : {}) }))
-    expect(pozitii(rows)).toEqual([1000, 1200, 1212.5, null, 1212.5, 1215.5])
-    // fmtKm existent rotunjește restul: 1212.5 este afișat 1+213.
+    expect(pozitii(rows)).toEqual([1000, 1200, 1213, null, 1213, 1216])   // = serverul (proba pe clonă: 1000,1200,1213,n,1213,1216)
   })
   it('folosește ancora de pe primul rând', () => {
     expect(pozitii([{ ...randuri[0], poz_km_manual_m: 1500 }, ...randuri.slice(1)])[0]).toBe(1500)
+  })
+  it('km start NULL: toate NULL, ca pe server (și cu km manual)', () => {
+    expect(calculeazaPozKm([{ ...randuri[0], poz_km_manual_m: 1500 }, ...randuri.slice(1)], null).map(r => r._poz_km)).toEqual([null, null, null, null, null, null])
+  })
+  it('rotunjirea la metru ca serverul: 999,5 → 1000 (nu 0+1000 din rest)', () => {
+    expect(calculeazaPozKm([{ tip_rand: 'teava', lungime_m: 1 }, { tip_rand: 'teava', lungime_m: 0.5 }], 999).map(r => r._poz_km)).toEqual([999, 1000])
   })
 })

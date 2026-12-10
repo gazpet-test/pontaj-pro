@@ -16,11 +16,14 @@ export function parseazaKmManual(text) {
   return { valoare: Math.round(metri) }
 }
 
+// Aceeași regulă ca fn_executie_recalc_poz_km (20270219a): km start NULL = toate NULL; ancora manuală pe rândurile ne-separator;
+// cumulatul rămâne exact, valoarea afișată e rotunjită la metru ca pe server (ROUND numeric; pozitiv, deci = Math.round).
 export function calculeazaPozKm(tevi, kmStart) {
-  let cumulat = kmStart
+  if (kmStart == null || kmStart === '' || !Number.isFinite(Number(kmStart))) return tevi.map(t => ({ ...t, _poz_km: null }))
+  let cumulat = Number(kmStart)
   return tevi.map((t, i) => {
-    if (t.tip_rand !== 'separator' && t.poz_km_manual_m != null) cumulat = t.poz_km_manual_m
+    if (t.tip_rand !== 'separator' && t.poz_km_manual_m != null) cumulat = Number(t.poz_km_manual_m)
     else if (i > 0 && (t.tip_rand === 'teava' || t.tip_rand === 'curba') && t.lungime_m) cumulat += Number(t.lungime_m)
-    return { ...t, _poz_km: t.tip_rand === 'separator' ? null : cumulat }
+    return { ...t, _poz_km: t.tip_rand === 'separator' ? null : Math.round(cumulat) }
   })
 }

@@ -885,7 +885,7 @@ function PachetEditor({ pachetId, tronsoane, proiectId, onClose, onError, onSucc
   //   - i>0 + teava/curba cu lungime: cumulat += lungime ÎNAINTE de atribuire (= poziția sudurii la capătul țevii)
   //   - legare: nu adaugă lungime, dar are POZ KM = poziția sudurii (= cumulat curent)
   //   - separator: POZ KM = NULL (fără semnificație fizică)
-  const teviWithPozKm = useMemo(() => pachet ? calculeazaPozKm(tevi, pachet.km_start_m || 0) : tevi, [tevi, pachet])
+  const teviWithPozKm = useMemo(() => pachet ? calculeazaPozKm(tevi, pachet.km_start_m) : tevi, [tevi, pachet])
 
   // ───────── Arhiva NDT → evaluarea curentă, coloanele pe rând, „export depășit” ─────────
   const evaluareNdt = useMemo(() => (arhivaNdt && pachet ? evalueazaExportIzo({ pachet, tronson, tevi, arhiva: arhivaNdt }) : null),
