@@ -20,6 +20,10 @@ def mesaj(i, contact=12, autor="Ion Pop", text=None, tip="text", grup=True, cole
     m.update(extra); return m
 
 
+class _Bucla(Exception):
+    pass
+
+
 class BazaFalsa:
     """wa.cit_mesaje_noi: mesajele cu colectat_la >= din si id > dupa, paginate; wa.cit_context: lista pregatita. esec = exceptii pe rand."""
     def __init__(self, mesaje=(), acum=ZI, context=None, esecuri=0, raspuns=None):
@@ -46,8 +50,11 @@ class Mediu(unittest.TestCase):
         self.cfg = U.citeste_config(self.cfg_cale); self.stare = os.path.join(self.d, U.FISIER_REPER); self.out = []
 
     def runda(self, b, acum=ZI):
+        """Rezultatul rundei; o exceptie neasteptata = „EXCEPTIE” (o verificare picata, nu o eroare a testului: mutantii se numara pe asertiuni)."""
         self.out = []
-        return U.o_runda_completa(b, self.cfg, self.stare, self.out.append, acum)
+        try: return U.o_runda_completa(b, self.cfg, self.stare, self.out.append, acum)
+        except U.EroareConfigurare: raise
+        except Exception as e: return "EXCEPTIE " + type(e).__name__
 
 
 class Configurare(Mediu):
@@ -193,8 +200,12 @@ class Bucla(Mediu):
         dormiri = []; out = []
         t = [0.0]
         def mono(): return t[0]
-        def dormi(s): dormiri.append(s); t[0] += s
-        cod = U.main(["--config", self.cfg_cale], baza_factory=lambda: b, ceas=ceas, dormi=dormi, scrie=out.append, monoton=monoton or mono)
+        def dormi(s):
+            dormiri.append(s); t[0] += s
+            if len(dormiri) > 500: raise _Bucla()                    # bucla fara iesire = verificare picata, nu test blocat
+        try: cod = U.main(["--config", self.cfg_cale], baza_factory=lambda: b, ceas=ceas, dormi=dormi, scrie=out.append, monoton=monoton or mono)
+        except _Bucla: cod = "BUCLA"
+        except Exception as e: cod = "EXCEPTIE " + type(e).__name__
         return cod, out, dormiri
 
     def test_noaptea(self):
@@ -227,6 +238,17 @@ class Bucla(Mediu):
         self.assertEqual(cod, 3); self.assertTrue(out[-1].startswith("EROARE_BD_REPETATA")); self.assertEqual(sum(1 for x in out if x.startswith("EROARE_BD: ")), 5)
         cod, out, d = self.ruleaza(BazaFalsa([mesaj(1)], esecuri=3), [ZI] * 200)
         self.assertEqual(cod, 0); self.assertEqual(out[-1], "RE_ARMEAZA")                          # 3 erori, apoi revine: nu iese pe eroare
+
+        class Alterneaza(BazaFalsa):
+            """3 runde picate, una reusita, iar 3 picate ...: niciodata 5 LA RAND -> nu iese pe eroare (o runda reusita reseteaza numaratoarea)."""
+            n = 0
+            def apel(self, f, a):
+                if f == "wa.cit_mesaje_noi":
+                    Alterneaza.n += 1
+                    if Alterneaza.n % 4 != 0: raise J.EroareBaza("BD: conexiune")
+                return super().apel(f, a)
+        cod, out, d = self.ruleaza(Alterneaza([mesaj(1)]), [ZI] * 200)
+        self.assertEqual(cod, 0); self.assertEqual(out[-1], "RE_ARMEAZA"); self.assertGreater(sum(1 for x in out if x.startswith("EROARE_BD: ")), 5)
 
 
 if __name__ == "__main__":
