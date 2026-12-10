@@ -91,7 +91,9 @@ poate închide blocul); datele din ERP în `<date_erp>` cu `<` scris ca escape J
 Sonnet 5.5 (2 / 10 $). Rezervarea = (octeții cererii + 4.000) × prețul de scriere în cache (1,25×) + `max_tokens` × prețul ieșirii. **Din 10.12.2026** (decizia
 owner-ului, după testul Șincai–Balda oprit la 2,61 $ estimați pe octeți): înaintea fiecărui apel corpul se numără la `POST /v1/messages/count_tokens` (gratuit,
 fără `max_tokens`), iar rezervarea = MINIMUL dintre cea pe octeți și (tokeni numărați × 1,05 + 1.000) × 1,25 × intrarea + `max_tokens` × ieșirea; numărarea
-eșuată (rețea, HTTP ≠ 200, răspuns nevalid) = doar octeții, ca înainte. Plafonul de 2 $ pe apel se aplică pe rezervarea aleasă. Costul real = formula
+eșuată (rețea, HTTP ≠ 200, răspuns nevalid) = doar octeții, ca înainte. Plafonul de 2 $ pe apel se aplică pe rezervarea aleasă. Numărătoarea e o estimare a
+API-ului, nu o limită garantată: după fiecare apel, intrarea facturată (`usage`) se compară cu numărătoarea + marja; la depășire, restul cererii revine la octeți
+(riscul rezidual = apelul care a arătat abaterea; costul lui real se decontează oricum, iar BD oprește cererea peste plafon). Costul real = formula
 `costApel` din `_shared/haiku55.ts` (paritate testată). 5xx / rețea / timeout / `usage` lipsă = **cost necunoscut**, fără reîncercare; 429 / 529 = 0 $, cel mult
 2 reîncercări cu cheie nouă; alt 4xx = 0 $, eroare. Plafonul pe cerere (25 $) e impus în BD la fiecare rezervare.
 

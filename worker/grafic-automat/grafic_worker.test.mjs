@@ -426,6 +426,40 @@ describe('numărarea tokenilor înaintea apelului', () => {
     expect(api.numarari).toHaveLength(2)
     expect(api.numarari[1].corp.messages).toEqual(api.cereri[1].corp.messages)
   })
+  it('ordinea într-un jurnal comun: numărare → rezervare → apel plătit → decontare, la fiecare tură', async () => {
+    const jurnal = [], api = apiFals([raspunsApi([unealta('citeste_document', { document_id: 601 })]), raspunsApi([unealta('preda_grafic', GRAFIC_MIC())])],
+      { numarare: () => raspunsHttp(200, { input_tokens: 5000 }) })
+    const fetch = async (u, o) => { jurnal.push(u === URL_NUMARARE ? 'numarare' : 'apel'); return api.fetch(u, o) }
+    const p = plataFalsa(), plata = { ...p, rezerva: async (...a) => { jurnal.push('rezerva'); return p.rezerva(...a) },
+      deconteaza: async (...a) => { jurnal.push('deconteaza'); return p.deconteaza(...a) }, semnal: async () => ({ ok: true }) }
+    await rulare({ fetch }, plata)
+    expect(jurnal).toEqual(['numarare', 'rezerva', 'apel', 'deconteaza', 'numarare', 'rezerva', 'apel', 'deconteaza'])
+  })
+  it('review r1 P1: numărătoarea NU e garantată — intrarea facturată peste numărare + marjă face numărarea nesigură pentru restul cererii (doar octeți)', async () => {
+    // tura 1: numărate 5000, facturate 7000 > 5250 + 1000 → tura 2 fără numărare, rezervarea pe octeți
+    const api = apiFals([raspunsApi([unealta('citeste_document', { document_id: 601 })], 'tool_use', usage(7000, 500)), raspunsApi([unealta('preda_grafic', GRAFIC_MIC())])],
+      { numarare: () => raspunsHttp(200, { input_tokens: 5000 }) })
+    const plata = plataFalsa()
+    await rulare(api, plata)
+    expect(api.numarari).toHaveLength(1)
+    const rz = plata.ev.filter(e => e[0] === 'rezerva')
+    expect(rz[0][2]).toBe(rezervaDinTokeni('claude-opus-5-5', 5000, LIMITE_GENERATOR.maxTokens))
+    expect(rz[1][2]).toBe(rezervaMaxima('claude-opus-5-5', Buffer.byteLength(JSON.stringify(api.cereri[1].corp), 'utf8'), LIMITE_GENERATOR.maxTokens))
+    // la limită (6250 = ceil(5000 · 1,05) + 1000) numărarea rămâne de încredere
+    const a2 = apiFals([raspunsApi([unealta('citeste_document', { document_id: 601 })], 'tool_use', usage(6250, 500)), raspunsApi([unealta('preda_grafic', GRAFIC_MIC())])],
+      { numarare: () => raspunsHttp(200, { input_tokens: 5000 }) })
+    await rulare(a2)
+    expect(a2.numarari).toHaveLength(2)
+    // cu numărarea nesigură, contextul mare se oprește pe octeți și mesajul spune de ce
+    const x = INTRARI(), mare = 'a'.repeat(300000)
+    const a3 = apiFals([raspunsApi([unealta('citeste_document', { document_id: 601 })], 'tool_use', usage(9000, 500))], { numarare: () => raspunsHttp(200, { input_tokens: 5000 }) })
+    const p3 = plataFalsa()
+    const e = await genereaza({ intrari: x, parametriEfectivi: x.parametri, model: 'claude-opus-5-5', apiKey: 'k', fetch: a3.fetch, plata: p3,
+      citesteDocument: async () => mare, asteapta: async () => {}, limite: { ...LIMITE_GENERATOR, bucataDocument: 300000 } }).catch(err => err)
+    expect(e.motiv).toBe('context_prea_mare')
+    expect(e.message).toMatch(/numărarea a subestimat un apel anterior/)
+    expect(a3.cereri).toHaveLength(1)
+  })
 })
 
 // ───────────────────────────────────────── workerul (coada simulată, motorul real) ─────────────────────────────────────────

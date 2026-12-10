@@ -7,7 +7,7 @@
 // Conținutul documentelor e DATE (pct. 10): ajunge la model doar ca rezultat de unealtă, între <document>…</document>, nu ca instrucțiune.
 import { readFileSync } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
-import { costDinUsage, rezervaMaxima, rezervaDinTokeni, MAX_APEL_USD } from './cost.mjs'
+import { costDinUsage, rezervaMaxima, rezervaDinTokeni, MAX_APEL_USD, MARJA_NUMARARE, TOKENI_MARJA } from './cost.mjs'
 import { SCHEMA_PREDARE, valideazaIesire } from './schema.mjs'
 
 export const PROMPT_SISTEM = readFileSync(new URL('./prompts/generator_sistem.md', import.meta.url), 'utf8').replace(/\r/g, '')
@@ -96,19 +96,22 @@ export async function genereaza({ intrari, parametriEfectivi, model, apiKey, fet
   limite = LIMITE_GENERATOR }) {
   const documente = new Map((intrari.documente || []).map(d => [Number(d.id), d]))
   const messages = [{ role: 'user', content: [{ type: 'text', text: mesajInitial(intrari, parametriEfectivi) }] }]
-  let apeluri = 0, cost = 0, corecturi = 0, ocupat = 0, indemnuri = 0
+  let apeluri = 0, cost = 0, corecturi = 0, ocupat = 0, indemnuri = 0, numarareNesigura = false
   for (let tura = 0; tura < limite.ture; tura++) {
     const corp = { model, max_tokens: limite.maxTokens, system: [{ type: 'text', text: PROMPT_SISTEM, cache_control: { type: 'ephemeral' } }],
       tools: UNELTE, tool_choice: { type: 'auto' }, messages: cuCacheRulant(messages) }
     const corpText = JSON.stringify(corp)
     // rezervarea: minimul dintre estimarea pe octeți (limită sigură, dar de 3–4 ori prea mare) și cea din tokenii numărați de API (decizia owner-ului 10.12.2026);
     // numărarea eșuată = doar octeții (ca înainte). Plafonul de 2 $ pe apel se aplică pe rezervarea aleasă.
+    // Numărătoarea API-ului NU e o limită garantată (review r1 P1): după fiecare apel, intrarea facturată se compară cu numărătoarea + marja; o depășire
+    // face numărarea „nesigură” pentru restul cererii (doar octeții, ca înainte). Riscul rezidual = un singur apel, cel care a arătat abaterea (spec §6).
     const dupaOcteti = rezervaMaxima(model, Buffer.byteLength(corpText, 'utf8'), limite.maxTokens)
-    const tokeni = await numaraTokeni({ fetch: f, apiKey, corp, timeoutMs: limite.timeoutNumarareMs })
+    const tokeni = numarareNesigura ? null : await numaraTokeni({ fetch: f, apiKey, corp, timeoutMs: limite.timeoutNumarareMs })
     const suma = tokeni === null ? dupaOcteti : Math.min(dupaOcteti, rezervaDinTokeni(model, tokeni, limite.maxTokens))
     if (suma > MAX_APEL_USD) {
       throw new EroareGenerator('context_prea_mare', `contextul a crescut prea mult: un apel ar putea costa ${suma} $ (> ${MAX_APEL_USD} $; `
-        + (tokeni === null ? 'numărarea tokenilor n-a reușit, estimare pe octeți)' : `${tokeni} tokeni numărați)`))
+        + (tokeni !== null ? `${tokeni} tokeni numărați)` : numarareNesigura ? 'numărarea a subestimat un apel anterior, estimare pe octeți)'
+          : 'numărarea tokenilor n-a reușit, estimare pe octeți)'))
     }
     const cheie = randomUUID()
     const rz = await plata.rezerva(cheie, suma, model)
@@ -139,7 +142,9 @@ export async function genereaza({ intrari, parametriEfectivi, model, apiKey, fet
       throw new EroareGenerator('usage_lipsa', 'răspunsul API nu are consumul (usage): costul e necunoscut', { costNecunoscut: true })
     }
     const u = r.corp.usage
-    await plata.deconteaza(cheie, 'decontat', c, u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0), u.output_tokens)
+    const intrareFacturata = u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0)
+    if (tokeni !== null && intrareFacturata > Math.ceil(tokeni * MARJA_NUMARARE) + TOKENI_MARJA) numarareNesigura = true
+    await plata.deconteaza(cheie, 'decontat', c, intrareFacturata, u.output_tokens)
     apeluri++; cost += c
     await plata.semnal()
     const stop = r.corp.stop_reason
