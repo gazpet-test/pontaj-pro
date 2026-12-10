@@ -29,7 +29,10 @@ BEGIN
   -- triggerul e exact cel din 20261122a: BEFORE INSERT OR UPDATE OF nr_inventar, FOR EACH ROW, activ
   IF (SELECT count(*) FROM pg_trigger t WHERE t.tgrelid = 'public.logistica_active'::regclass AND t.tgname = 'trg_active_nr_inventar'
         AND t.tgfoid = v_fn AND t.tgenabled = 'O' AND t.tgtype = 23
-        AND t.tgattr::text = (SELECT attnum::text FROM pg_attribute WHERE attrelid = 'public.logistica_active'::regclass AND attname = 'nr_inventar' AND NOT attisdropped)) <> 1 THEN
+        AND t.tgattr::text = (SELECT attnum::text FROM pg_attribute WHERE attrelid = 'public.logistica_active'::regclass AND attname = 'nr_inventar' AND NOT attisdropped)
+        AND t.tgqual IS NULL AND t.tgnargs = 0 AND NOT t.tgisinternal
+        AND pg_get_triggerdef(t.oid) = 'CREATE TRIGGER trg_active_nr_inventar BEFORE INSERT OR UPDATE OF nr_inventar ON public.logistica_active FOR EACH ROW EXECUTE FUNCTION fn_active_nr_inventar_obligatoriu()') <> 1
+     OR (SELECT count(*) FROM pg_trigger WHERE tgrelid = 'public.logistica_active'::regclass AND tgname = 'trg_active_nr_inventar') <> 1 THEN
     RAISE EXCEPTION '20270217a: trg_active_nr_inventar difera de cel din 20261122a';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.logistica_active'::regclass AND attname = 'tip_proprietate' AND NOT attisdropped) THEN
@@ -67,8 +70,13 @@ BEGIN
   IF (SELECT count(*) FROM pg_trigger t WHERE t.tgrelid = 'public.logistica_active'::regclass AND t.tgname = 'trg_active_nr_inventar'
         AND t.tgfoid = v_fn AND t.tgenabled = 'O' AND t.tgtype = 23
         AND (SELECT array_agg(a.attname::text ORDER BY a.attname) FROM pg_attribute a
-              WHERE a.attrelid = t.tgrelid AND a.attnum = ANY (t.tgattr::int2[])) = ARRAY['nr_inventar', 'tip_proprietate']) <> 1 THEN
+              WHERE a.attrelid = t.tgrelid AND a.attnum = ANY (t.tgattr::int2[])) = ARRAY['nr_inventar', 'tip_proprietate']
+        AND t.tgqual IS NULL AND t.tgnargs = 0
+        AND pg_get_triggerdef(t.oid) = 'CREATE TRIGGER trg_active_nr_inventar BEFORE INSERT OR UPDATE OF nr_inventar, tip_proprietate ON public.logistica_active FOR EACH ROW EXECUTE FUNCTION fn_active_nr_inventar_obligatoriu()') <> 1 THEN
     RAISE EXCEPTION '20270217a: postconditie trigger';
+  END IF;
+  IF (SELECT md5(prosrc) FROM pg_proc WHERE oid = v_fn) IS DISTINCT FROM '6bd5120cdf28b257456565919e91c376' THEN
+    RAISE EXCEPTION '20270217a: postconditie corp functie';
   END IF;
   IF (SELECT prosecdef FROM pg_proc WHERE oid = v_fn) OR has_function_privilege('anon', v_fn, 'EXECUTE') OR has_function_privilege('authenticated', v_fn, 'EXECUTE') THEN
     RAISE EXCEPTION '20270217a: postconditie atribute / drepturi functie';
