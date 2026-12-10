@@ -6,7 +6,7 @@ BEGIN
  IF current_user IS DISTINCT FROM 'postgres' OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270219a_izometrie_km_manual:' || txid_current() THEN RAISE EXCEPTION '20270219a: garda start invalida'; END IF;
  IF EXISTS (SELECT 1 FROM pg_db_role_setting s, unnest(s.setconfig) c WHERE lower(c) LIKE 'gazpet.livrare_migrare=%') THEN RAISE EXCEPTION '20270219a: armare persistenta'; END IF;
  IF current_setting('transaction_isolation') IS DISTINCT FROM 'read committed' OR current_setting('server_version_num')::int < 170000 THEN RAISE EXCEPTION '20270219a: necesita PG17 si READ COMMITTED'; END IF;
- SELECT setting || '/' || source INTO v_plafon FROM pg_catalog.pg_settings WHERE name='transaction_timeout';
+ SELECT setting || '/' || source INTO v_plafon FROM pg_catalog.pg_settings WHERE name = 'transaction_timeout';
  IF v_plafon IS DISTINCT FROM '15000/session' OR current_setting('gazpet.plafon_tranzactie', true) IS DISTINCT FROM '15000:' || txid_current() THEN RAISE EXCEPTION '20270219a: plafon invalid'; END IF;
  PERFORM set_config('lock_timeout','100ms',true);
  PERFORM set_config('search_path','public, pg_temp',true);

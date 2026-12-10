@@ -35,6 +35,7 @@ import IzoStocTeava from './IzoStocTeava.jsx'
 import { patchDinRegistru, indexFolosite, sugestiiRegistru, citesteTot, paznicCereri, reimprospateaza, salveazaAlegereRegistru, dezleagaDinRegistru } from './lib/izoRegistru.js'
 import { planMutare, ordineDinRanduri, lipsaRpcMutare, stareMutareDinSonda, mesajEroareMutare } from './izoMutaPozitie.js'
 import { propuneKmStart, textPropunere, citesteKmStart, salveazaKmStart, efecteSchimbare, citestePacheteTronson, recitestePachet, kmText } from './lib/izoKmStart.js'   // TKT-2026-0401
+import { parseazaKmManual, calculeazaPozKm } from './lib/izoKmManual.js'
 import { adaugaRandLaFinal, citesteRandurilePachetului, mesajAdaugare } from './lib/izoPozitieRand.js'   // TKT-2026-0402
 const IzometrieTeren = lazy(() => import('./IzometrieTeren.jsx'))
 const IzometrieAprobare = lazy(() => import('./IzometrieAprobare.jsx'))
@@ -645,7 +646,7 @@ const COL_DEFS = [
   { key:'dimensiune',  label:'Dimensiune',width:140, edit:'text' },
   { key:'sarja',       label:'Șarja', width:90,  edit:'text', mono:true },
   { key:'lungime_m',   label:'Cant (m)', width:60,  align:'right', edit:'number' },
-  { key:'_poz_km',     label:'POZ KM', width:78,  align:'right', edit:false, mono:true },
+  { key:'_poz_km',     label:'POZ KM', width:78,  align:'right', edit:'text', mono:true },
   { key:'sudura_cod',  label:'Sudură',width:88,  edit:'text', validate:'sudura', mono:true },
   { key:'pm_cod',      label:'PM',    width:80,  edit:'text', mono:true },
   { key:'pa_ut_cod',   label:'PA-UT', width:92,  edit:'text', mono:true },
@@ -656,9 +657,9 @@ const COL_DEFS = [
 
 // Câmpurile editabile pe tip_rand (separator = nimic, legare = doar sudura+PM)
 const EDITABLE_FIELDS = {
-  teava:    new Set(['lot','serie_unica','tip','dimensiune','sarja','lungime_m','sudura_cod','pm_cod','pa_ut_cod','ut_cod','observatii']),
-  curba:    new Set(['lot','serie_unica','tip','dimensiune','sarja','lungime_m','sudura_cod','pm_cod','pa_ut_cod','ut_cod','observatii']),
-  legare:   new Set(['sudura_cod','pm_cod','pa_ut_cod','ut_cod','observatii']),
+  teava:    new Set(['_poz_km','lot','serie_unica','tip','dimensiune','sarja','lungime_m','sudura_cod','pm_cod','pa_ut_cod','ut_cod','observatii']),
+  curba:    new Set(['_poz_km','lot','serie_unica','tip','dimensiune','sarja','lungime_m','sudura_cod','pm_cod','pa_ut_cod','ut_cod','observatii']),
+  legare:   new Set(['_poz_km','sudura_cod','pm_cod','pa_ut_cod','ut_cod','observatii']),
   separator:new Set(['observatii']),
 }
 
@@ -884,19 +885,7 @@ function PachetEditor({ pachetId, tronsoane, proiectId, onClose, onError, onSucc
   //   - i>0 + teava/curba cu lungime: cumulat += lungime ÎNAINTE de atribuire (= poziția sudurii la capătul țevii)
   //   - legare: nu adaugă lungime, dar are POZ KM = poziția sudurii (= cumulat curent)
   //   - separator: POZ KM = NULL (fără semnificație fizică)
-  const teviWithPozKm = useMemo(() => {
-    if (!pachet) return tevi
-    let cumulat = pachet.km_start_m || 0
-    return tevi.map((t, i) => {
-      // Pentru i>0, adunăm lungimea elementului CURENT ÎNAINTE de atribuire
-      // (POZ KM = poziția sudurii la capătul țevii curente)
-      if (i > 0 && (t.tip_rand === 'teava' || t.tip_rand === 'curba') && t.lungime_m) {
-        cumulat += Number(t.lungime_m)
-      }
-      // Separator → NULL, restul → cumulat curent
-      return { ...t, _poz_km: t.tip_rand === 'separator' ? null : cumulat }
-    })
-  }, [tevi, pachet])
+  const teviWithPozKm = useMemo(() => pachet ? calculeazaPozKm(tevi, pachet.km_start_m || 0) : tevi, [tevi, pachet])
 
   // ───────── Arhiva NDT → evaluarea curentă, coloanele pe rând, „export depășit” ─────────
   const evaluareNdt = useMemo(() => (arhivaNdt && pachet ? evalueazaExportIzo({ pachet, tronson, tevi, arhiva: arhivaNdt }) : null),
@@ -1083,7 +1072,8 @@ function PachetEditor({ pachetId, tronsoane, proiectId, onClose, onError, onSucc
     // PM / PA-UT / UT luate din arhiva de buletine nu se editează aici (corectura = anularea buletinului, R5)
     if (METODA_CAMP[field] && ndtPeRand[rowId]?.val?.sursa?.[field] === 'arhiva') return
     setEditingCell({ rowId, field })
-    setDraft(row[field] != null ? String(row[field]) : '')
+    const valoare = field === '_poz_km' ? row.poz_km_manual_m : row[field]
+    setDraft(valoare != null ? String(valoare) : '')
   }
 
   function cancelEdit() {
@@ -1099,8 +1089,13 @@ function PachetEditor({ pachetId, tronsoane, proiectId, onClose, onError, onSucc
     const row = tevi.find(r => r.id === rowId)
     if (!row) { cancelEdit(); return }
 
-    const original = row[field]
+    const original = field === '_poz_km' ? row.poz_km_manual_m : row[field]
     let newValue = draft
+    if (field === '_poz_km') {
+      const rezultat = parseazaKmManual(draft)
+      if (rezultat.eroare) { onError(rezultat.eroare); cancelEdit(); return }
+      newValue = rezultat.valoare
+    }
 
     // Parse numeric
     if (field === 'lungime_m') {
@@ -1110,7 +1105,7 @@ function PachetEditor({ pachetId, tronsoane, proiectId, onClose, onError, onSucc
         cancelEdit()
         return
       }
-    } else if (typeof newValue === 'string') {
+    } else if (field !== '_poz_km' && typeof newValue === 'string') {
       newValue = newValue.trim()
       if (newValue === '') newValue = null
     }
@@ -1122,7 +1117,7 @@ function PachetEditor({ pachetId, tronsoane, proiectId, onClose, onError, onSucc
     }
 
     // Construim patch
-    const patch = { [field]: newValue }
+    const patch = { [field === '_poz_km' ? 'poz_km_manual_m' : field]: newValue }
 
     // Special: sudura_cod cu sufix R → toggle sudura_refacuta
     if (field === 'sudura_cod' && typeof newValue === 'string') {
@@ -1138,6 +1133,42 @@ function PachetEditor({ pachetId, tronsoane, proiectId, onClose, onError, onSucc
       patch.unghi_curba = extractUnghi(newValue)
     }
 
+    if (field === '_poz_km') {
+      const gen = paznicPachet.actuala()
+      setTevi(prev => prev.map(r => r.id === rowId ? { ...r, ...patch } : r))
+      cancelEdit()
+      setSaving(true)
+      try {
+        let query = supabase.from('executie_tevi').update(patch).eq('id', rowId).eq('pachet_id', pachetId).eq('tip_rand', row.tip_rand)
+        query = original == null ? query.is('poz_km_manual_m', null) : query.eq('poz_km_manual_m', original)
+        const { data, error } = await query.select('id')
+        if (!paznicPachet.curenta(gen)) return
+        if (error) onError('Rezultatul salvării km poate fi necunoscut. Se reîncarcă datele: ' + error.message)
+        else if (!data?.length) onError('Rândul a fost modificat între timp. Se reîncarcă datele.')
+      } catch {
+        if (!paznicPachet.curenta(gen)) return
+        onError('Rezultatul salvării km este necunoscut. Se reîncarcă datele.')
+      } finally {
+        if (paznicPachet.curenta(gen)) {
+          try {
+            const rezultat = await citesteRandurilePachetului(supabase, pachetId)
+            if (paznicPachet.curenta(gen)) {
+              if (!rezultat.ok) {
+                setTevi(prev => prev.map(r => r.id === rowId ? { ...r, poz_km_manual_m: original } : r))
+                onError('Reîncărcarea a eșuat. Rezultatul salvării km rămâne necunoscut; reîncărcați pachetul.')
+              } else setTevi(rezultat.data)
+            }
+            await refetchPachet()
+          } catch {
+            if (paznicPachet.curenta(gen)) {
+              setTevi(prev => prev.map(r => r.id === rowId ? { ...r, poz_km_manual_m: original } : r))
+              onError('Reîncărcarea a eșuat. Rezultatul salvării km rămâne necunoscut; reîncărcați pachetul.')
+            }
+          } finally { if (paznicPachet.curenta(gen)) setSaving(false) }
+        }
+      }
+      return
+    }
     // Optimistic update local
     setTevi(prev => prev.map(r => r.id === rowId ? { ...r, ...patch } : r))
     cancelEdit()
@@ -2751,11 +2782,13 @@ function Cell({ row, col, isEditing, draft, setDraft, onStartEdit, onCommit, onC
     )
   }
 
-  // Celula POZ KM (preview readonly)
-  if (col.key === '_poz_km') {
+  // Celula POZ KM: preview și editare
+  if (col.key === '_poz_km' && !isEditing) {
     return (
-      <td style={{...tdStyle, padding:'6px 8px', textAlign:'right', color: G.muted, fontFamily:'monospace', fontSize: 11, width: col.width}}>
-        {fmtKm(row._poz_km)}
+      <td onClick={isEditableField ? () => onStartEdit(col.key) : undefined}
+        title={row.tip_rand !== 'separator' && row.poz_km_manual_m != null ? 'Km scris de mână — rândurile următoare continuă de aici. Șterge valoarea ca să revină la calculul automat.' : undefined}
+        style={{...tdStyle, padding:'6px 8px', textAlign:'right', color: row.tip_rand !== 'separator' && row.poz_km_manual_m != null ? G.orange : G.muted, fontFamily:'monospace', fontSize: 11, width: col.width, cursor: isEditableField ? 'pointer' : 'default'}}>
+        {row.tip_rand !== 'separator' && row.poz_km_manual_m != null && '✎ '}{fmtKm(row._poz_km)}
       </td>
     )
   }
