@@ -1,0 +1,4 @@
+coloana	coloana public.executie_tevi.poz_km_manual_m	creat
+constrangere	constrangere tabel public.executie_tevi.executie_tevi_poz_km_manual_m_check	creat
+functie	functie public.fn_executie_recalc_poz_km(bigint)	schimbat
+functie	functie public.fn_executie_tevi_trg_update_recalc()	schimbat
