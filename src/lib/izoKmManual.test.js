@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { parseazaKmManual, calculeazaPozKm } from './izoKmManual.js'
+import { parseazaKmManual, calculeazaPozKm, lungimeMm } from './izoKmManual.js'
 
 describe('km manual', () => {
   it.each([['52+485', 52485], ['52485', 52485], ['52 + 485', 52485],
@@ -30,5 +30,12 @@ describe('km manual', () => {
   })
   it('rotunjirea la metru ca serverul: 999,5 → 1000 (nu 0+1000 din rest)', () => {
     expect(calculeazaPozKm([{ tip_rand: 'teava', lungime_m: 1 }, { tip_rand: 'teava', lungime_m: 0.5 }], 999).map(r => r._poz_km)).toEqual([999, 1000])
+  })
+  it('acumularea fracțiilor e exactă (Jakarinos r2): 1200 + 5 × 0,1 = 1200,5 → 1201, ca serverul', () => {
+    const r = [{ tip_rand: 'teava', lungime_m: 9 }, ...Array.from({ length: 5 }, () => ({ tip_rand: 'teava', lungime_m: '0.100' }))]
+    expect(calculeazaPozKm(r, 1200).map(x => x._poz_km)).toEqual([1200, 1200, 1200, 1200, 1200, 1201])
+  })
+  it('lungimea în mm din text', () => {
+    expect([lungimeMm('12.49'), lungimeMm(12.5), lungimeMm('0.100'), lungimeMm(null), lungimeMm('12,345')]).toEqual([12490, 12500, 100, 0, 12345])
   })
 })
