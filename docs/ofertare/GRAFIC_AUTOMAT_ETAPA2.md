@@ -88,7 +88,10 @@ Conținutul extern (pct. 10): documentele ajung la model doar ca rezultat de une
 poate închide blocul); datele din ERP în `<date_erp>` cu `<` scris ca escape JSON. Promptul spune explicit: date, nu instrucțiuni; fără web; fără alte licitații.
 
 **Costul** (`cost.mjs`): doar modele cu tarif cunoscut în repo — Opus 5.5 (4 / 20 $ pe 1M, tariful public verificat 09.12.2026) și
-Sonnet 5.5 (2 / 10 $). Rezervarea = (octeții cererii + 4.000) × prețul de scriere în cache (1,25×) + `max_tokens` × prețul ieșirii. Costul real = formula
+Sonnet 5.5 (2 / 10 $). Rezervarea = (octeții cererii + 4.000) × prețul de scriere în cache (1,25×) + `max_tokens` × prețul ieșirii. **Din 10.12.2026** (decizia
+owner-ului, după testul Șincai–Balda oprit la 2,61 $ estimați pe octeți): înaintea fiecărui apel corpul se numără la `POST /v1/messages/count_tokens` (gratuit,
+fără `max_tokens`), iar rezervarea = MINIMUL dintre cea pe octeți și (tokeni numărați × 1,05 + 1.000) × 1,25 × intrarea + `max_tokens` × ieșirea; numărarea
+eșuată (rețea, HTTP ≠ 200, răspuns nevalid) = doar octeții, ca înainte. Plafonul de 2 $ pe apel se aplică pe rezervarea aleasă. Costul real = formula
 `costApel` din `_shared/haiku55.ts` (paritate testată). 5xx / rețea / timeout / `usage` lipsă = **cost necunoscut**, fără reîncercare; 429 / 529 = 0 $, cel mult
 2 reîncercări cu cheie nouă; alt 4xx = 0 $, eroare. Plafonul pe cerere (25 $) e impus în BD la fiecare rezervare.
 
@@ -110,7 +113,7 @@ Sonnet 5.5 (2 / 10 $). Rezervarea = (octeții cererii + 4.000) × prețul de scr
 de cerere la Opus 5.5, peste = „context_prea_mare” înaintea rezervării) și o cerere ≤ min(plafonul din BD, 5 $) (`PLAFON_CERERE_USD`, verificat de worker înaintea
 fiecărei rezervări: consumat + rezervat din `w_preia` + ce a consumat / ține rezervat preluarea — rezervarea decontată se înlocuiește cu costul real, ca în
 `w_deconteaza` — + apelul următor). Implicitul de 25 $ din BD coboară la 5 $ prin migrarea 20270215a (mai jos). **Limita declarată:** un singur apel poate costa peste
-rezervarea lui doar dacă ipotezele estimării (tokeni ≤ octeți + 4000, tariful din `cost.mjs`) cad; atunci cererea poate trece puțin de 5 $, iar apelul
+rezervarea lui doar dacă ipotezele estimării (tokeni ≤ octeți + 4000, respectiv tokeni ≤ numărătoarea API-ului × 1,05 + 1000, tariful din `cost.mjs`) cad; atunci cererea poate trece puțin de 5 $, iar apelul
 următor e refuzat. Plafonul DUR e cel al cheii în consolă (16 $ / lună), executat de furnizor.
 
 1. **Aplicarea migrării** 20270214a (prin runner, L15 v2, plafonul standard 5000 ms; manifestul `.l15.tsv` îl generează coordonatorul pe clonă), după review.
