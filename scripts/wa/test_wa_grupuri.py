@@ -133,6 +133,11 @@ class ClasificareGrup(unittest.TestCase):
         b = C.clasifica_rand(rg(1, "Ion Pop", pre="[10:01, 06.12.2026] Ion Pop: "), TG, grup=True)[2]["amprenta"]
         c = C.clasifica_rand(rg(1, "Ana Pop", pre="[10:01, 06.12.2026] Ana Pop: "), TG, grup=True)[2]["amprenta"]
         self.assertEqual(a, b); self.assertNotEqual(a, c)
+        # doar autorul diferă (fără data-pre-plain-text, mijlocul unui șir de mesaje): amprenta tot diferă (mutantul „autorul în afara amprentei”, #1359)
+        d = C.clasifica_rand(rg(1, "Ion Pop", pre="", ora_meta="10:01"), TG, grup=True)
+        e = C.clasifica_rand(rg(1, "Ana Pop", pre="", ora_meta="10:01"), TG, grup=True)
+        self.assertEqual((d[0], d[1].get("autor_nume"), e[1].get("autor_nume")), ("ora_de_dedus", "Ion Pop", "Ana Pop"))
+        self.assertNotEqual(d[2]["amprenta"], e[2]["amprenta"])
         self.assertEqual(C.clasifica_rand(rand(1), T)[2]["amprenta"], C.clasifica_rand(rand(1), T, grup=False)[2]["amprenta"])   # persoanele neschimbate
 
 
@@ -148,6 +153,25 @@ class IdentitateGrup(unittest.TestCase):
         for texte, titlu in (([TG], TG), ([MARCAJ], TG), (["Grup  de proba - Lot2", MARCAJ], TG), ([TG.replace("  ", " "), MARCAJ], TG),
                              ([TG, "Grup " + chr(0xB7) + " 12 membri activi"], TG), ([TG, "12 membri"], TG), (None, TG), ([TG, MARCAJ], ""), ([TG, MARCAJ], None)):
             with self.subTest(texte=texte): self.assertFalse(C.grup_din_panou(texte, titlu))
+
+    def test_marcaj_cazuri_comune(self):
+        """jak #1359 r1: ACELASI tabel ca test_wa_marcaj_grup.mjs (Node, _JS_MARCAJ_GRUP), aceleasi asteptari; si prin grup_din_panou (langa titlu)."""
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "wa_marcaj_grup_cazuri.json"), encoding="utf-8") as f: cazuri = json.load(f)["cazuri"]
+        self.assertGreaterEqual(sum(1 for c in cazuri if c["valid"]), 15); self.assertGreaterEqual(sum(1 for c in cazuri if not c["valid"]), 40)
+        for c in cazuri:
+            with self.subTest(caz=c["caz"], text=c["text"]):
+                self.assertIs(C.marcaj_grup(c["text"]), c["valid"])
+                self.assertIs(C.grup_din_panou([TG, c["text"]], TG), c["valid"])
+        for x in (None, 19, b"Grup", ["Grup " + chr(0xB7) + " Membri: 19"]):
+            with self.subTest(tip=type(x).__name__): self.assertFalse(C.marcaj_grup(x))
+
+    def test_marcaj_js_inlocuit(self):
+        """_JS_ADUCE / _JS_EXTINDE poarta EXACT textul regulii comune (nu o copie): marcajele __JS_...__ inlocuite, o singura definitie fiecare."""
+        for nume, src in (("aducere", C._JS_ADUCE), ("extindere", C._JS_EXTINDE)):
+            with self.subTest(nume=nume):
+                self.assertNotIn("__JS_", src)
+                self.assertEqual(src.count("const textPanou = " + C._JS_TEXT_PANOU + ", marcajGrup = " + C._JS_MARCAJ_GRUP + "\n"), 1)
+                self.assertNotIn("normalize('NFD')", src)
 
     def test_instantaneu(self):
         self.assertTrue(C.instantaneu_confirmat(ig([]), TG, None, grup=True))

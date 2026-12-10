@@ -184,8 +184,10 @@ ok(py.numar.ore_deduse === 3 && py.numar.ore_din_separator === 3 && py.numar.sep
 
 console.log('3. aducerea în ecran a unui schelet (_JS_ADUCE din wa_colector.py), cu identitatea verificată în același apel')
 const pySrc = readFileSync(join(ROOT, 'scripts/wa/wa_colector.py'), 'utf8')
-const inceput = pySrc.indexOf('_JS_ADUCE = r"""')
-const aduceSrc = inceput >= 0 ? pySrc.slice(inceput + 16, pySrc.indexOf('"""', inceput + 16)) : null
+const sursaPy = (nume) => { const i = pySrc.indexOf(nume + ' = r"""'); return i >= 0 ? pySrc.slice(i + nume.length + 7, pySrc.indexOf('"""', i + nume.length + 7)) : null }
+// _JS_ADUCE / _JS_EXTINDE primesc in Python textul lui _JS_TEXT_PANOU si _JS_MARCAJ_GRUP in locul marcajelor __JS_...__ (aceeasi inlocuire aici)
+const cuGrup = (s) => s === null ? null : s.split('__JS_TEXT_PANOU__').join(sursaPy('_JS_TEXT_PANOU')).split('__JS_MARCAJ_GRUP__').join(sursaPy('_JS_MARCAJ_GRUP'))
+const aduceSrc = cuGrup(sursaPy('_JS_ADUCE'))
 ok(aduceSrc !== null && aduceSrc.trim().startsWith('(a) =>'), '_JS_ADUCE găsit în wa_colector.py')
 const NRP = `<div data-testid="drawer-right"><div data-testid="chat-info-drawer"><span data-testid="contact-info-secondary-title"><span>${ch(0x202A)}+40 710 000 001${ch(0x202C)}</span></span></div></div>`
 const r0a = (k) => `<div role="row"><div data-id="${id(k)}" data-testid="conv-msg-${id(k)}"></div></div>`
@@ -214,8 +216,7 @@ pg = pagina({ panouNr: NRP.replace('</span></span>', '</span><span>+40 710 000 0
 ok(pg.aduce(arg(2)) === false && pg.derulate.length === 0, 'două numere diferite în panou: nimic derulat')
 
 console.log('4. extinderea unui mesaj restrâns (_JS_EXTINDE din wa_colector.py): doar butonul LUI, cu identitatea verificată în același apel')
-const sursaPy = (nume) => { const i = pySrc.indexOf(nume + ' = r"""'); return i >= 0 ? pySrc.slice(i + nume.length + 7, pySrc.indexOf('"""', i + nume.length + 7)) : null }
-const extSrc = sursaPy('_JS_EXTINDE'), efSrc = sursaPy('_JS_EFECTE')
+const extSrc = cuGrup(sursaPy('_JS_EXTINDE')), efSrc = sursaPy('_JS_EFECTE')
 ok(extSrc !== null && extSrc.trim().startsWith('(a) =>') && efSrc !== null && efSrc.trim().startsWith('() =>'), '_JS_EXTINDE și _JS_EFECTE găsite în wa_colector.py')
 // forma reală (sonda 09.12.2026): DIV role=button data-testid=caption-read-more-button, fără copii, eticheta „Afişează mai mult” (ş cu sedilă), frate cu textul
 // trunchiat (terminat cu „…”) în DIV.copyable-text[data-pre-plain-text], în msg-container, în elementul cu data-id
@@ -534,6 +535,20 @@ const rg1 = g.ext(argG(43))
 ok(rg1 && rg1.apasat === true, '_JS_EXTINDE pe grup: butonul mesajului apăsat cu identitatea grupului verificată' + ` (${J_(rg1)})`)
 g = pgG({ panou: PG(TG, 'Detalii'), randuri: rRestr(43) + r0a(44) })
 ok(J_(g.ext(argG(43))) === J_({ apasat: false, motiv: 'GRUP' }), '_JS_EXTINDE pe grup: fără marcajul de grup = nimic apăsat (GRUP)')
+// forma reală (sonda 10.12.2026: „Grup · Membri: 19”, un singur element) și marcajele respinse în textul BRUT (jak #1359 r1; tabelul complet: test_wa_marcaj_grup.mjs)
+const REAL = 'Grup ' + ch(0xB7) + ' Membri: 19'
+g = pgG({ panou: PG(TG, REAL), randuri: rRestr(43) + r0a(44) })
+ok(g.aduce(argG(44)) === true && g.derulate.length === 1 && g.ext(argG(43))?.apasat === true, '_JS_ADUCE / _JS_EXTINDE pe grup: forma reală „Grup · Membri: 19” acceptată')
+for (const [et, m] of [['rând nou', 'Grup ' + ch(0xB7) + ' Membri:' + ch(10) + '19'], ['rând nou la capăt', REAL + ch(10)], ['U+001C', 'Grup ' + ch(0xB7) + ' Membri:' + ch(0x1C) + '19'],
+  ['U+2028', 'Grup ' + ch(0xB7) + ' Membri:' + ch(0x2028) + '19'], ['diacritic străin', 'Grup ' + ch(0xB7) + ' M' + ch(0xE9) + 'mbri: 19']]) {
+  g = pgG({ panou: PG(TG, m), randuri: rRestr(43) + r0a(44) })
+  ok(g.aduce(argG(44)) === false && g.derulate.length === 0 && J_(g.ext(argG(43))) === J_({ apasat: false, motiv: 'GRUP' }), `_JS_ADUCE / _JS_EXTINDE pe grup: marcajul cu ${et} = nimic derulat / apăsat`)
+}
+const wR = domGrup(PG(TG, 'Grup ' + ch(0xB7) + ' Membri:' + ch(10) + '19'))
+wR.Element.prototype.getBoundingClientRect = wg.Element.prototype.getBoundingClientRect
+const capR = extractor(wR.document)
+ok(capR.panou_grup.includes(TG) && capR.panou_grup.includes('<control>') && !capR.panou_grup.some((s) => s.includes('Membri')),
+  'extractor: marcajul cu rând nou ajunge la colector ca <control> (nu în forma „curățată”)' + ` (${J_(capR.panou_grup)})`)
 
 } catch (e) {
   // DOAR accesul la date lipsă (TypeError: rând / mesaj / rezultat așteptat inexistent) e verificare picată; orice altă excepție = INFRA

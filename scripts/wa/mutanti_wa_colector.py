@@ -410,7 +410,25 @@ MUTANTI_GRUP = [
      "ok, motiv = True, None; page.evaluate(_JS_STOCARE_GRUP)"),
     ("grup: stocarea cu doua conversatii cu acelasi titlu acceptata", "if len(cand) != 1: return False,", "if not cand: return False,"),
     ("grup: alt id in stocare acceptat", "if cand[0][\"tip\"] != \"grup\" or cand[0][\"id\"] != jid:", "if cand[0][\"tip\"] != \"grup\":"),
-    ("grup: Info grup fara marcaj acceptat", "return t in curate and any(RE_GRUP_PANOU.match(_norm_zi(x)) for x in curate)", "return t in curate"),
+    ("grup: Info grup fara marcaj acceptat", "return t in curate and any(marcaj_grup(x) for x in texte)", "return t in curate"),
+    # marcajul de grup (jak #1359 r1): regula comuna Python / browser, prinsi de tabelul comun din test_wa_grupuri.py
+    # NU sunt in lista mutantii „verificarea controlului scoasa / redusa la CR-LF / fara C1 / fara U+2028-2029”: sunt ECHIVALENTI cu regula de azi (un
+    # caracter de control nu e in _GRUP_SPATII si nu trece de RE_GRUP_PANOU, deci e respins oricum; verificarea e garda pentru o normalizare viitoare).
+    # Clasa periculoasa (controlul „curatat” = granita de rand inghitita, jak #1359 r1) e prinsa: scos sau facut spatiu.
+    ("marcaj: controlul curatat in loc de respins", "if k < 0x20 or 0x7F <= k <= 0x9F or k in (0x2028, 0x2029): return False", "if k < 0x20 or 0x7F <= k <= 0x9F or k in (0x2028, 0x2029): continue"),
+    ("marcaj: controlul facut spatiu", "if k < 0x20 or 0x7F <= k <= 0x9F or k in (0x2028, 0x2029): return False", "if k < 0x20 or 0x7F <= k <= 0x9F or k in (0x2028, 0x2029): t.append(\" \"); continue"),
+    ("marcaj: separatoarele Unicode de rand facute spatiu", "if k < 0x20 or 0x7F <= k <= 0x9F or k in (0x2028, 0x2029): return False",
+     "if k in (0x2028, 0x2029): t.append(\" \"); continue\n        if k < 0x20 or 0x7F <= k <= 0x9F: return False"),
+    ("marcaj: C1 (NEL) curatat", "if k < 0x20 or 0x7F <= k <= 0x9F or k in (0x2028, 0x2029): return False",
+     "if 0x7F <= k <= 0x9F: continue\n        if k < 0x20 or k in (0x2028, 0x2029): return False"),
+    ("marcaj: NFD (diacritice straine acceptate)", "_GRUP_DIACRITICE.get(k, ch))", "_GRUP_DIACRITICE.get(k, unicodedata.normalize(\"NFD\", ch)[0]))"),
+    ("marcaj: orice spatiu Unicode", "t.append(\" \" if k in _GRUP_SPATII else", "t.append(\" \" if k in _GRUP_SPATII or ch.isspace() else"),
+    ("marcaj: invizibilele pastrate", "if k in _GRUP_INVIZIBILE: continue", "pass"),
+    ("marcaj: litere mari Unicode (lower)", "chr(k + 32) if 0x41 <= k <= 0x5A else", "ch.lower() if ch.isupper() else"),
+    ("marcaj: prefix / sufix acceptat (match)", "return RE_GRUP_PANOU.fullmatch(", "return RE_GRUP_PANOU.search("),
+    ("marcaj: peste 4 cifre", "|(?:membri|members|participanti|participants) ?: ?[0-9]{1,4})\")", "|(?:membri|members|participanti|participants) ?: ?[0-9]{1,5})\")"),
+    ("marcaj: fara doua puncte acceptat", "|(?:membri|members|participanti|participants) ?: ?[0-9]{1,4})\")", "|(?:membri|members|participanti|participants) ?:? ?[0-9]{1,4})\")"),
+    ("marcaj: Membru: acceptat", "|(?:membri|members|participanti|participants) ?: ?[0-9]{1,4})\")", "|(?:membri|membru|members|participanti|participants) ?: ?[0-9]{1,4})\")"),
     ("grup: Info grup fara titlu acceptat", "return t in curate and any(", "return any("),
     ("grup: instantaneul fara Info grup acceptat", "return s.get(\"panou\") is True and grup_din_panou(s.get(\"panou_grup\"), titlu)", "return s.get(\"panou\") is True"),
     ("grup: alt expeditor tratat ca strain", "if not grup and et and et not in ETICHETE_EU", "if et and et not in ETICHETE_EU"),
@@ -438,15 +456,45 @@ MUTANTI_GRUP_EXTRACTOR = [
     ("grup js: titlul panoului cu spatiile stranse", "if (s) panouGrup.push(s.length > 120 ? '<lung>' : s)", "if (s) panouGrup.push(s.replace(/\\s+/g, ' '))"),
 ]
 MUTANTI_GRUP_JS = [
-    ("grup js: aducerea fara marcajul de grup", "if (!tc || !tx.includes(tc) || !tx.some((s) => /^(grup|group)\\s*" + chr(0xB7) + "\\s*[0-9]{1,4}\\s+(membri|membru|members|member|participanti|participants)$/u.test(norm(s)))) return false",
-     "if (!tc || !tx.includes(tc)) return false"),
-    ("grup js: aducerea fara titlul din panou", "if (!tc || !tx.includes(tc) || !tx.some((s) => /^(grup|group)\\s*" + chr(0xB7) + "\\s*[0-9]{1,4}\\s+(membri|membru|members|member|participanti|participants)$/u.test(norm(s)))) return false",
-     "if (!tc || !tx.some((s) => /^(grup|group)\\s*" + chr(0xB7) + "\\s*[0-9]{1,4}\\s+(membri|membru|members|member|participanti|participants)$/u.test(norm(s)))) return false"),
-    ("grup js: extinderea fara marcajul de grup", "!tx.some((s) => /^(grup|group)\\s*" + chr(0xB7) + "\\s*[0-9]{1,4}\\s+(membri|membru|members|member|participanti|participants)$/u.test(norm(s)))) return { apasat: false, motiv: 'GRUP' }",
-     "false) return { apasat: false, motiv: 'GRUP' }"),
+    ("grup js: aducerea fara marcajul de grup", "if (!tc || !tx.includes(tc) || !tx.some((s) => marcajGrup(s))) return false", "if (!tc || !tx.includes(tc)) return false"),
+    ("grup js: aducerea fara titlul din panou", "if (!tc || !tx.includes(tc) || !tx.some((s) => marcajGrup(s))) return false", "if (!tc || !tx.some((s) => marcajGrup(s))) return false"),
+    ("grup js: extinderea fara marcajul de grup", "!tx.some((s) => marcajGrup(s))) return { apasat: false, motiv: 'GRUP' }", "false) return { apasat: false, motiv: 'GRUP' }"),
+    ("grup js (jak #1359 r1): aducerea pe textul fara verificarea controlului",
+     "      .map((e) => textPanou(e.textContent))\n    if (!tc || !tx.includes(tc) || !tx.some((s) => marcajGrup(s))) return false",
+     "      .map((e) => String(e.textContent || '').replace(/\\p{Cf}/gu, '').trim())\n    if (!tc || !tx.includes(tc) || !tx.some((s) => marcajGrup(s))) return false"),
     ("grup js: aducerea pe grup accepta panoul persoanei", "const pEl = document.querySelector(a.grup ? '[data-testid=\"chat-info-drawer\"], [data-testid=\"group-info-drawer\"]' : '[data-testid=\"chat-info-drawer\"]')\n  if (!pEl) return false\n  if (a.grup) {",
      "const pEl = document.querySelector(a.grup ? '[data-testid=\"chat-info-drawer\"], [data-testid=\"group-info-drawer\"]' : '[data-testid=\"chat-info-drawer\"]')\n  if (!pEl) return false\n  if (a.grup && false) {"),
 ]
+# jak #1359 r1: regula marcajului de grup in browser (_JS_MARCAJ_GRUP / _JS_TEXT_PANOU din wa_colector.py; textPanou din wa_extrage_rand.js), prinsi de
+# proba Node fara jsdom test_wa_marcaj_grup.mjs (tabelul comun cu Python + identitatea textuala a textPanou)
+MUTANTI_MARCAJ_JS = [
+    # ca la MUTANTI_GRUP: „verificarea scoasa / redusa” e mutant ECHIVALENT (controlul pica oricum la regex); clasa periculoasa = controlul curatat / spatiu
+    ("marcaj js: controlul curatat in loc de respins", "      if (k < 32 || (k > 126 && k < 160) || k === 8232 || k === 8233) return false", "      if (k < 32 || (k > 126 && k < 160) || k === 8232 || k === 8233) continue"),
+    ("marcaj js: controlul facut spatiu", "      if (k < 32 || (k > 126 && k < 160) || k === 8232 || k === 8233) return false",
+     "      if (k < 32 || (k > 126 && k < 160) || k === 8232 || k === 8233) { t += ' '; continue }"),
+    ("marcaj js: separatoarele Unicode de rand facute spatiu", "      if (k < 32 || (k > 126 && k < 160) || k === 8232 || k === 8233) return false",
+     "      if (k === 8232 || k === 8233) { t += ' '; continue }\n      if (k < 32 || (k > 126 && k < 160)) return false"),
+    ("marcaj js: C1 (NEL) curatat", "      if (k < 32 || (k > 126 && k < 160) || k === 8232 || k === 8233) return false",
+     "      if (k > 126 && k < 160) continue\n      if (k < 32 || k === 8232 || k === 8233) return false"),
+    ("marcaj js: normalizarea veche (NFD + \\s)", "    t = t.replace(/ +/g, ' ').replace(/^ | $/g, '')",
+     "    t = s.toLowerCase().normalize('NFD').replace(/\\p{M}/gu, '').replace(/\\s+/g, ' ').trim()"),
+    ("marcaj js: diacritice straine prin NFD", "(diacr[k] || ch)", "(diacr[k] || ch.normalize('NFD')[0])"),
+    ("marcaj js: litere mari Unicode (toLowerCase)", "(k >= 65 && k <= 90) ? String.fromCharCode(k + 32) :", "ch !== ch.toLowerCase() ? ch.toLowerCase() :"),
+    ("marcaj js: invizibilele pastrate", "      if (inviz.includes(k)) continue\n", ""),
+    ("marcaj js: spatiile la capete pastrate", ".replace(/^ | $/g, '')", ""),
+    ("marcaj js: prefix / sufix acceptat", "return /^(grup|group) ?", "return /(grup|group) ?"),
+    ("marcaj js: Membru: acceptat", "|(?:membri|members|participanti|participants) ?: ?[0-9]{1,4})$/.test(t)", "|(?:membri|membru|members|participanti|participants) ?: ?[0-9]{1,4})$/.test(t)"),
+    ("marcaj js: textPanou fara verificarea controlului", "    for (let i = 0; i < b.length; i++) { const k = b.charCodeAt(i); if (k < 32 || (k > 126 && k < 160) || k === 8232 || k === 8233) return '<control>' }\n    return s\n  }\"\"\"",
+     "    return s\n  }\"\"\""),
+    ("marcaj js: o singura functie primeste regula", "}\"\"\".replace(\"__JS_TEXT_PANOU__\", _JS_TEXT_PANOU).replace(\"__JS_MARCAJ_GRUP__\", _JS_MARCAJ_GRUP)\n# extinderea",
+     "}\"\"\".replace(\"__JS_TEXT_PANOU__\", _JS_TEXT_PANOU)\n# extinderea"),
+]
+MUTANTI_MARCAJ_EXTRACTOR = [
+    ("marcaj extractor: textPanou fara verificarea controlului", "    for (let i = 0; i < b.length; i++) { const k = b.charCodeAt(i); if (k < 32 || (k > 126 && k < 160) || k === 8232 || k === 8233) return '<control>' }\n", ""),
+    ("marcaj extractor: frunzele panoului fara textPanou", "const s = textPanou(e.textContent)", "const s = String(e.textContent || '').replace(/\\p{Cf}/gu, '').trim()"),
+]
+
+
 # 20270216a: urmarirea din ERP (wa_urmarire_erp.py), prinsi de test_wa_urmarire_erp.py
 MUTANTI_URMARIRE = [
     ("urmarire: fara deduplicare", "        if sid in st[\"vazute\"]: continue\n", ""),
@@ -493,6 +541,14 @@ def ruleaza_js(dosar, jsdom, **env):
     jsdom / Python / bash nu pornesc; exceptie necapturata; alt cod) = eroare (jak r2 P2: o eroare de infrastructura nu e mutant prins)."""
     r = subprocess.run(["node", os.path.join(dosar, "test_wa_extrage_rand.mjs")], cwd=dosar, capture_output=True, text=True, encoding="utf-8", timeout=300,
                        env=dict(os.environ, REDARI_JSDOM_DIR=jsdom, **env))
+    if r.returncode == 0: return "trece"
+    if r.returncode == 1 and "verificări picate" in r.stdout and "\n  NU  " in r.stdout and "INFRA:" not in r.stdout and not r.stderr.strip(): return "picat"
+    return "eroare"
+
+
+def ruleaza_node(dosar, proba="test_wa_marcaj_grup.mjs"):
+    """Proba Node fara jsdom: aceeasi clasificare ca ruleaza_js (cod 1 + „verificări picate” + linii „NU” + fara „INFRA:” + stderr gol = picat)."""
+    r = subprocess.run(["node", os.path.join(dosar, proba)], cwd=dosar, capture_output=True, text=True, encoding="utf-8", timeout=300)
     if r.returncode == 0: return "trece"
     if r.returncode == 1 and "verificări picate" in r.stdout and "\n  NU  " in r.stdout and "INFRA:" not in r.stdout and not r.stderr.strip(): return "picat"
     return "eroare"
@@ -546,6 +602,12 @@ def main():
         rau += mutanti(os.path.join(AICI, "wa_colector.py"), os.path.join(lucru, "wa_colector.py"), MUTANTI_GRUP, lambda: ruleaza(lucru, "test_wa_grupuri"), "grupuri")
         rau += mutanti(os.path.join(AICI, "wa_urmarire_erp.py"), os.path.join(lucru, "wa_urmarire_erp.py"), MUTANTI_URMARIRE,
                        lambda: ruleaza(lucru, "test_wa_urmarire_erp"), "urmarire")
+        # marcajul de grup in browser (jak #1359 r1): proba Node fara jsdom; martorul intai
+        if ruleaza_node(lucru) != "trece": print("MARTOR PICAT: proba Node a marcajului de grup nu trece pe sursa nemutata"); return 1
+        print("martor: proba Node a marcajului de grup trece pe sursa nemutata")
+        rau += mutanti(os.path.join(AICI, "wa_colector.py"), os.path.join(lucru, "wa_colector.py"), MUTANTI_MARCAJ_JS, lambda: ruleaza_node(lucru), "marcaj js")
+        rau += mutanti(os.path.join(AICI, "wa_extrage_rand.js"), os.path.join(lucru, "wa_extrage_rand.js"), MUTANTI_MARCAJ_EXTRACTOR, lambda: ruleaza_node(lucru),
+                       "marcaj extractor")
         if jsdom:
             if ruleaza_js(lucru, jsdom) != "trece": print("MARTOR PICAT: proba jsdom nu trece pe sursa nemutata"); return 1
             print("martor: proba jsdom trece pe sursa nemutata")
