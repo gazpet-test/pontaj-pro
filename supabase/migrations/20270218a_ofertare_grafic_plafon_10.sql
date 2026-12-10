@@ -6,7 +6,7 @@
 -- Ce NU face: implicitul plafon_usd rămâne 5; ofertare_grafic_porneste rămâne cu limita ≤ 5 la pornire (o cerere nouă are tot 5 $); plafonul pe apel
 --   (rezervat_usd ≤ 2) neschimbat; nu scrie date. Ridicarea plafonului unei cereri anume (peste 5) e un UPDATE separat, cu acordul owner-ului.
 -- Workerul: worker/grafic-automat/cost.mjs PLAFON_CERERE_USD 5 → 10 (în același PR); limita efectivă = min(plafon_usd al cererii, 10).
--- Refuz (nimic schimbat): constrângerea nu e exact cea din 20270215a; ocupat = 55P03 (NOWAIT).
+-- Refuz (nimic schimbat): constrângerea nu e exact cea din 20270215a (expresie + validată); ocupat = 55P03 (NOWAIT).
 -- IZO_PORTI: neatins — doar tabela ofertare_grafic_coada; nimic izo_* / executie_* / storage.
 -- Revenire: supabase/revenire/20270218a_ofertare_grafic_plafon_10_ROLLBACK.sql (refuză dacă există o cerere cu plafon_usd > 5).
 BEGIN;
@@ -16,7 +16,7 @@ LOCK TABLE public.ofertare_grafic_coada IN ACCESS EXCLUSIVE MODE NOWAIT;
 DO $pre$
 BEGIN
   IF (SELECT count(*) FROM pg_constraint k WHERE k.conrelid = 'public.ofertare_grafic_coada'::regclass
-        AND k.conname = 'ofertare_grafic_coada_plafon_ck'
+        AND k.conname = 'ofertare_grafic_coada_plafon_ck' AND k.convalidated
         AND pg_get_constraintdef(k.oid) = 'CHECK (((plafon_usd > (0)::numeric) AND (plafon_usd <= (5)::numeric)))') <> 1 THEN
     RAISE EXCEPTION '20270218a: constrangerea de plafon nu e cea din 20270215a (plafon_usd <= 5); nimic schimbat';
   END IF;
@@ -26,7 +26,7 @@ ALTER TABLE public.ofertare_grafic_coada ADD CONSTRAINT ofertare_grafic_coada_pl
 DO $post$
 BEGIN
   IF (SELECT count(*) FROM pg_constraint k WHERE k.conrelid = 'public.ofertare_grafic_coada'::regclass
-        AND k.conname = 'ofertare_grafic_coada_plafon_ck'
+        AND k.conname = 'ofertare_grafic_coada_plafon_ck' AND k.convalidated
         AND pg_get_constraintdef(k.oid) = 'CHECK (((plafon_usd > (0)::numeric) AND (plafon_usd <= (10)::numeric)))') <> 1 THEN
     RAISE EXCEPTION '20270218a: postconditie esuata';
   END IF;
