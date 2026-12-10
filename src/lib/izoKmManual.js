@@ -17,7 +17,7 @@ export function parseazaKmManual(text) {
 }
 
 // Lungimea în milimetri, exact (executie_tevi.lungime_m e numeric(8,3)): din text, fără aritmetică în virgulă mobilă
-// (Jakarinos r2: 1200 + 5 × 0,1 în JS = 1200,4999… → 1200, serverul 1200,5 → 1201). Peste 3 zecimale: rotunjire la mm.
+// (Jakarinos r2: 1200 + 5 × 0,1 în JS = 1200,4999… → 1200, serverul 1200,5 → 1201). Peste 3 zecimale: rotunjire la mm din cifre.
 export function lungimeMm(v) {
   if (v == null || v === '') return 0
   const t = String(v).trim().replace(',', '.')
@@ -25,7 +25,8 @@ export function lungimeMm(v) {
   if (!m) { const n = Number(t); return Number.isFinite(n) && n > 0 ? Math.round(n * 1000) : 0 }
   const fr = m[2] || ''
   if (fr.length <= 3) return Number(m[1]) * 1000 + Number(fr.padEnd(3, '0'))
-  return Number(m[1]) * 1000 + Math.round(Number('0.' + fr) * 1000)
+  // rotunjirea la mm din cifre (ca numeric(8,3): jumătatea în sus pe pozitive), fără virgulă mobilă — Jakarinos r3: '0.5005' → 501
+  return Number(m[1]) * 1000 + Number(fr.slice(0, 3)) + (Number(fr[3]) >= 5 ? 1 : 0)
 }
 
 // Aceeași regulă ca fn_executie_recalc_poz_km (20270219a): km start NULL = toate NULL; ancora manuală pe rândurile ne-separator;

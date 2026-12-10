@@ -37,5 +37,7 @@ describe('km manual', () => {
   })
   it('lungimea în mm din text', () => {
     expect([lungimeMm('12.49'), lungimeMm(12.5), lungimeMm('0.100'), lungimeMm(null), lungimeMm('12,345')]).toEqual([12490, 12500, 100, 0, 12345])
+    expect([lungimeMm('0.5005'), lungimeMm(0.5005), lungimeMm('0.5004'), lungimeMm('1.9996')]).toEqual([501, 501, 500, 2000])
+    expect(calculeazaPozKm([{ tip_rand: 'teava', lungime_m: 1 }, { tip_rand: 'teava', lungime_m: '0.5005' }], 1200).map(x => x._poz_km)).toEqual([1200, 1201])
   })
 })
