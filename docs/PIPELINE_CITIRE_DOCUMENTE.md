@@ -371,7 +371,7 @@ aceeași ieșire strictă, aceeași poartă pe diacritice, aceleași prețuri / 
   `arb-v3-local1`, admisă în `protocol.json`; fișierul edge neschimbat); se acceptă JSON-ul gol sau EXACT un bloc
   ```` ```json ```` / ```` ``` ```` cu un singur obiect și doar spații în jur, restul = `needs_human`; `arbitraj_apeluri.jsonl`
   (`gata`) primește `forma` răspunsului (lungimi, clase de caractere, numărători, `stop_reason`), niciodată textul. Fără
-  „prefill” cu `{` (refuzat de modelele recente, neverificabil fără apel plătit).
+  „prefill” cu `{` (poate fi refuzat de modelele recente, neverificabil fără apel plătit).
 - **Rezultat:** `text_final.txt` (= `text_conv.txt` + deciziile Claude aplicate prin `reconcile.apply_band`) + `rezolvare.json` (ce s-a
   ales unde, ce rămâne la om, `complet` / `text_final_stare`; banda aplatizată rămâne la om), publicate atomic și legate prin
   generație + sha256 (`citeste_rezolvare`). Nimic în ERP / BD. Detalii: `docs/ocrlab/COADA_CITIRE.md`.

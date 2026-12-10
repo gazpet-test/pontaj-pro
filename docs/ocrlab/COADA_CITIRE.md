@@ -129,8 +129,8 @@ benzii; rezultatul final se salvează lângă `text_conv.txt`. Codul: `scripts/o
   ca înainte. Validarea cheilor / tipurilor / lungimilor e aceeași pe ambele forme. (3) `arbitraj_apeluri.jsonl` (faza `gata`)
   primește `forma` răspunsului, fără niciun caracter din el: `stop_reason` (din listă), numărul de blocuri pe tip, lungimea,
   clasa primului / ultimului caracter, spații pe margini, numărul de garduri ```` ``` ````, gard `json`, obiectele `{…}` de
-  nivel sus (și dacă ultimul e neînchis), forma acceptată (`json` / `bloc_cod` / niciuna). Fără „prefill” cu `{`: modelele
-  recente refuză mesajul asistentului pre-completat (HTTP 400 = fiecare item la om), iar fără apel plătit nu se poate verifica.
+  nivel sus (și dacă ultimul e neînchis), forma acceptată (`json` / `bloc_cod` / niciuna). Fără „prefill” cu `{`: pe modelele
+  recente mesajul asistentului pre-completat poate fi refuzat (HTTP 400 = fiecare item la om), neverificabil fără apel plătit.
 - **Bani:** înaintea fiecărui apel se rezervă limita de SUS a costului în `ocr_coada\arbitraj_cost.jsonl` (append + fsync),
   doar dacă încape în plafonul pe cerere (implicit 0,50 USD) și în cel pe zi pentru toată coada (implicit 3 USD); după răspuns
   se decontează costul real (`usage`). Ajuns la plafon = oprire curată (`plafon`), restul rămâne nearbitrat. Pe calea cozii nu
