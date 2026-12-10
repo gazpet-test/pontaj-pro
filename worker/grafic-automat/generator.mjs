@@ -169,7 +169,7 @@ export async function genereaza({ intrari, parametriEfectivi, model, apiKey, fet
     }
     messages.push({ role: 'assistant', content: continut })
     const rezultate = []
-    let finalValid = null
+    let finalValid = null, finalCandidat = null
     for (const b of unelte) {
       if (b.name === 'preda_bucata') {
         const v = valideazaBucata(b.input), obiect = typeof b.input?.obiect === 'string' ? b.input.obiect : ''
@@ -189,17 +189,29 @@ export async function genereaza({ intrari, parametriEfectivi, model, apiKey, fet
           rezultate.push({ type: 'tool_result', tool_use_id: b.id, content: `primit ${obiect}: ${v.iesire.activitati.length} activitati, ${v.iesire.legaturi?.length || 0} legaturi; total ${a} activitati / ${l} legaturi in ${bucati.size} bucati. Continua cu urmatorul obiect sau preda_grafic.` })
         }
       } else if (b.name === 'preda_grafic') {
-        const v = b.input?.tip === 'grafic' && bucati.size ? combinaBucati([...bucati.values()], b.input) : valideazaIesire(b.input)
-        if (v.ok) { finalValid = v.iesire; rezultate.push({ type: 'tool_result', tool_use_id: b.id, content: 'Rezultat primit.' }); continue }
-        if (corecturi >= limite.corecturi) throw new EroareGenerator('iesire_invalida', 'ieșirea generatorului nu respectă schema: ' + v.erori.slice(0, 5).join('; '))
-        corecturi++
-        rezultate.push({ type: 'tool_result', tool_use_id: b.id, is_error: true, content: 'Ieșirea nu respectă schema. Corectează și predă din nou:\n- ' + v.erori.join('\n- ') })
+        // evaluată DUPĂ toate uneltele turei (review r1, P1): o bucată venită după preda_grafic în aceeași tură nu se pierde
+        if (finalCandidat) rezultate[finalCandidat.loc] = { type: 'tool_result', tool_use_id: finalCandidat.b.id, is_error: true, content: 'Ignorat: în aceeași tură contează doar ultima predare preda_grafic.' }
+        finalCandidat = { b, loc: rezultate.length }; rezultate.push(null)
       } else if (b.name === 'citeste_document') {
         rezultate.push({ type: 'tool_result', tool_use_id: b.id, ...(await bucataDocument(b.input, documente, citesteDocument, limite)) })
       } else if (b.name === 'cauta_in_documente') {
         rezultate.push({ type: 'tool_result', tool_use_id: b.id, ...(await cautaInDocumente(b.input, documente, citesteDocument, limite)) })
       } else {
         rezultate.push({ type: 'tool_result', tool_use_id: b.id, is_error: true, content: `Unealtă necunoscută: ${String(b.name).slice(0, 60)}` })
+      }
+    }
+    if (finalCandidat) {
+      const b = finalCandidat.b
+      // o bucată respinsă și necorectată blochează predarea finală (review r1, P1): nu se predă un grafic fără ea sau cu versiunea ei veche
+      const nerezolvate = [...respingeri.keys()].filter(o => o !== '')
+      const v = b.input?.tip === 'grafic' && nerezolvate.length
+        ? { ok: false, erori: nerezolvate.map(o => `bucata ${JSON.stringify(o)} a fost respinsă și nu a fost corectată: retrimite-o validă cu preda_bucata înainte de preda_grafic`) }
+        : b.input?.tip === 'grafic' && bucati.size ? combinaBucati([...bucati.values()], b.input) : valideazaIesire(b.input)
+      if (v.ok) { finalValid = v.iesire; rezultate[finalCandidat.loc] = { type: 'tool_result', tool_use_id: b.id, content: 'Rezultat primit.' } }
+      else {
+        if (corecturi >= limite.corecturi) throw new EroareGenerator('iesire_invalida', 'ieșirea generatorului nu respectă schema: ' + v.erori.slice(0, 5).join('; '))
+        corecturi++
+        rezultate[finalCandidat.loc] = { type: 'tool_result', tool_use_id: b.id, is_error: true, content: 'Ieșirea nu respectă schema. Corectează și predă din nou:\n- ' + v.erori.join('\n- ') }
       }
     }
     messages.push({ role: 'user', content: rezultate })

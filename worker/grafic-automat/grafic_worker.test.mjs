@@ -222,6 +222,34 @@ describe('generatorul', () => {
     expect(api.cereri[1].corp.messages.at(-1).content).toHaveLength(2)
     expect(plata.ev.map(e => e[0])).toEqual(['rezerva', 'deconteaza', 'semnal', 'rezerva', 'deconteaza', 'semnal', 'rezerva', 'deconteaza', 'semnal'])
   })
+  it('review r1 (P1): preda_grafic înaintea unei bucăți în aceeași tură nu o pierde; o bucată respinsă blochează predarea finală până e corectată', async () => {
+    const act = cod => ({ cod, denumire: cod, durata_zile_lucratoare: 1 })
+    // aceeași tură: preda_grafic, apoi preda_bucata → finalul se evaluează după bucată, care intră în grafic
+    const api = apiFals([raspunsApi([unealta('preda_bucata', { obiect: 'O1', activitati: [act('A')] }, '1')]),
+      raspunsApi([unealta('preda_grafic', { tip: 'grafic' }, '2'), unealta('preda_bucata', { obiect: 'O2', activitati: [act('B')] }, '3')])])
+    const r = await rulare(api)
+    expect(r.iesire.activitati).toEqual([act('A'), act('B')])
+    // O2 respinsă (fără denumire), apoi preda_grafic → refuzat (corectură), O2 corectată → abia acum grafic cu A și B
+    const rau = { obiect: 'O2', activitati: [{ cod: 'B' }] }
+    const api2 = apiFals([raspunsApi([unealta('preda_bucata', { obiect: 'O1', activitati: [act('A')] }, '1'), unealta('preda_bucata', rau, '2')]),
+      raspunsApi([unealta('preda_grafic', { tip: 'grafic' }, '3')]),
+      raspunsApi([unealta('preda_bucata', { obiect: 'O2', activitati: [act('B')] }, '4')]),
+      raspunsApi([unealta('preda_grafic', { tip: 'grafic' }, '5')])])
+    const r2 = await rulare(api2)
+    expect(r2.iesire.activitati).toEqual([act('A'), act('B')])
+    const refuz = api2.cereri[2].corp.messages.at(-1).content[0]
+    expect(refuz).toMatchObject({ is_error: true }); expect(refuz.content).toMatch(/O2.*nu a fost corectată/)
+    // fiecare tool_use din tura cu două unelte are tool_result-ul lui, în ordine
+    expect(api.cereri.length).toBe(2)
+    // trunchiere după o tură cu tool_result: avertizarea se adaugă la mesajul cu tool_result, alternanța rămâne user/assistant
+    const api3 = apiFals([raspunsApi([unealta('preda_bucata', { obiect: 'O1', activitati: [act('A')] }, '1')]),
+      raspunsApi([{ type: 'text', text: 'TAIAT' }], 'max_tokens'), raspunsApi([unealta('preda_grafic', { tip: 'grafic' }, '2')])])
+    expect((await rulare(api3)).iesire.activitati).toEqual([act('A')])
+    const m = api3.cereri[2].corp.messages
+    expect(m.map(x => x.role)).toEqual(['user', 'assistant', 'user'])
+    expect(m[2].content.map(x => x.type)).toEqual(['tool_result', 'text'])
+    expect(JSON.stringify(m)).not.toContain('TAIAT')
+  })
   it('respinge bucăți invalide și acceptă corectarea; a treia respingere oprește', async () => {
     const rau = { obiect: 'O', activitati: [{ cod: 'A' }] }, bun = { obiect: 'O', activitati: [{ cod: 'A', denumire: 'A', durata_zile_lucratoare: 1 }] }
     const api = apiFals([raspunsApi([unealta('preda_bucata', rau)]), raspunsApi([unealta('preda_bucata', bun)]), raspunsApi([unealta('preda_grafic', { tip: 'grafic' })])])
