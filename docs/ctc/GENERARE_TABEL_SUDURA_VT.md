@@ -54,3 +54,44 @@ iar ecranul spune că nu s-a putut verifica (cu „Reîncearcă”).
 ## Fișiere
 `src/ctc/ctcGenerareSudura.js` (logica pură), `ctcGenerareSuduraDb.js` (citiri + ciorna), `ctcGenerareSuduraPdf.js` (HTML + PDF), `CtcGenerareSudura.jsx`
 (fereastra), `CtcCarteDetaliu.jsx` (butonul + eticheta). Teste: `ctcGenerareSudura*.test.js`, `CtcGenerareSudura.test.jsx`.
+
+---
+
+# „PV verificare izolație” (defectoscop cu scânteie) generat din ERP, pe tronson — al treilea generator
+
+Data: 11.12.2026 · Doar ecran + logică (`src/ctc`), fără schemă nouă, fără migrare, fără RPC nou.
+
+## Unde și cine
+Poziția din checklist pe tronson a cărei denumire e un PV (PV / PVV / proces-verbal) de verificare / control / defectoscop al **izolației**
+(ex. „PV verificare izolatie (defectoscop cu scanteie)”) → **⚙ Din ERP**, cu ACELEAȘI condiții de drept ca la tabelul de sudură / buletinul VT.
+Recunoașterea vine după cele două tipuri existente: o denumire care le potrivea își păstrează tipul.
+
+## Sursa (doar citire)
+Țevile din pachetele de lansare ale tronsonului: `executie_pachete_lansare` (proiectul + tronsonul cărții) → `executie_tevi`
+(`tip_rand`, `dimensiune`, `lungime_m`, `poz_in_pachet`), aceleași tabele și drepturi ca banda tronsonului din Izometrie; paginat keyset (L23).
+Ordinea: pachetele după `km_start_m` (fără km la urmă), apoi poziția în pachet.
+
+## Regulile (toate în `CONFIG_IZOLATIE`, `src/ctc/ctcGenerareIzolatie.js`)
+1. Țeava se grupează pe grosime (din `dimensiune`: „610X7.1”, „610X7,1”, „610 X 10”, „610.00X8.00 15 grade”). Țeava **de linie** = grosimea cu lungimea
+   totală cea mai mare (la egalitate, cea mai subțire).
+2. Țeava de linie: PV-uri de câte `pasLungimeM` (500 m) pe lungimea cumulată a TOT tronsonului (peste pachete), ultimul cu restul EXACT.
+   Sumele se fac în milimetri întregi; pe PV metrii întregi apar fără zecimale („500m”), restul cu 2 zecimale („413,05m”), iar un rest cu milimetri
+   care nu încap în 2 zecimale apare cu 3 și e semnalat în rezumat (fără rotunjire).
+3. Altă grosime de țeavă: un PV pe grosime, cu lungimea totală exactă.
+4. Curbele (orice grosime): un PV pe tronson cu `<suduriPeCurba × nr. curbe> buc`; grosimile curbelor, crescător („610 x 8 / 10mm”).
+5. Ordinea în PDF: linia, celelalte grosimi (crescător), curbele. Fără nicio țeavă / curbă = nimic de generat.
+6. Dn din diametrul exterior după tabelul standard (`dnDupaDiametru`, 610 → Dn600); diametru necunoscut / mai multe diametre = rubrică goală + avertisment.
+7. Aparatul: lista cu perioadele de valabilitate (`aparate`); ales după „Data lansării (prima / ultima)” completată de om (opțional, nu se tipărește).
+   Fără dată = primul aparat + avertisment; ziua de graniță = primul aparat (cel vechi); date pe aparate diferite = aparatul primei date + avertisment;
+   dată în afara tuturor perioadelor = rubrică goală + avertisment.
+8. Rânduri fără lungime / cu dimensiune necitibilă / nici țeavă nici curbă, pachete „draft”: numărate în rezumat, nu ascunse (L12).
+
+## Documentul
+Un PDF A4 portret, un PV pe pagină, după modelul CTC: antetul formularului (cod `codFormular`, obiectivul din carte), titlul, „LA ȚEAVA Dn… -TRONSON n”,
+parametrii (dimensiuni, lungime / bucăți, tip izolație, uniformitate, aspect, aparat + serie, tensiunea, normele), concluzia, rubricile ȘEF ȘANTIER /
+CONTROLOR **goale**. Fără dată. Ciorna se pune pe poziție exact ca la celelalte două (`ataseazaCiorna`, fișier `CIORNA_PV_verificare_izolatie_<tronson>.pdf`).
+
+## Fișiere
+`ctcGenerareIzolatie.js` (logica pură + configurarea), `ctcGenerareIzolatieDb.js` (citirea țevilor), `ctcGenerareIzolatiePdf.js` (HTML + PDF),
+`CtcGenerareIzolatie.jsx` (fereastra), `CtcCarteDetaliu.jsx` (alegerea ferestrei după tip). Teste: `ctcGenerareIzolatie.test.js`,
+`ctcGenerareIzolatieDb.test.js`, `CtcGenerareIzolatie.test.jsx`.

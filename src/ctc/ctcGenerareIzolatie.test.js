@@ -1,0 +1,177 @@
+// Teste pentru logica pură a generatorului „PV verificare izolație” (ctcGenerareIzolatie.js).
+// Date SINTETICE care reproduc sumele reale ale tronsoanelor T1 / T3 / T7 (fără serii sau nume reale); așteptările sunt scrise de mână din regulile CTC
+// (sursă independentă de cod, L25): 500 m la rând pe tot tronsonul, restul exact; altă grosime = un PV cu lungimea totală; curbele = un PV cu 2 × nr. curbe.
+import { describe, it, expect } from 'vitest'
+import {
+  CONFIG_IZOLATIE, estePozitieIzolatie, citesteDimensiune, lungimeMm, afisMetri, ordoneazaRanduri, alegeAparat, imparteInPv, textePv, dimensiuneText,
+  lungimeText, tronsonDinCod, rezumatIzolatie,
+} from './ctcGenerareIzolatie.js'
+import { tipGenerare } from './ctcGenerareSudura.js'
+
+// țevi de max 12 m care însumează exact `totalMm` (ultima = restul), cu dimensiunea dată; `n` = forțează numărul de bucăți
+function tevi(dim, totalMm, n = null) {
+  const buc = n || Math.ceil(totalMm / 12000)
+  const baza = Math.floor(totalMm / buc)
+  return Array.from({ length: buc }, (_, i) => ({ tip_rand: 'teava', dimensiune: dim, lungime_m: ((i === buc - 1 ? totalMm - baza * (buc - 1) : baza) / 1000).toFixed(3) }))
+}
+const curbe = (dim, n) => Array.from({ length: n }, () => ({ tip_rand: 'curba', dimensiune: dim, lungime_m: '3.100' }))
+const rezumat = (r) => r.pv.map(p => (p.fel === 'curbe' ? `curbe:${p.bucati}` : `${p.grosimi[0]}:${afisMetri(p.lungimeMm)}`))
+
+describe('poziția din carte', () => {
+  it('recunoaște PV-ul de izolație după denumire, cu sau fără diacritice', () => {
+    expect(estePozitieIzolatie('PV verificare izolatie (defectoscop cu scanteie)')).toBe(true)
+    expect(estePozitieIzolatie('PV verificare izolație (defectoscop cu scânteie)')).toBe(true)
+    expect(estePozitieIzolatie('Proces-verbal de control al izolației')).toBe(true)
+    expect(estePozitieIzolatie('Certificat izolatie teava')).toBe(false)
+    expect(estePozitieIzolatie('PV receptie protectie mecanica')).toBe(false)
+  })
+  it('tipGenerare întoarce pv_izolatie pe tronson; tabelul / buletinul VT rămân neschimbate', () => {
+    expect(tipGenerare({ denumire_document: 'PV verificare izolatie (defectoscop cu scanteie)', tronson: 'T3' })).toBe('pv_izolatie')
+    expect(tipGenerare({ denumire_document: 'PV verificare izolatie (defectoscop cu scanteie)', tronson: '' })).toBe(null)
+    expect(tipGenerare({ denumire_document: 'Tabel executie suduri', tronson: 'T3' })).toBe('tabel_sudura')
+    expect(tipGenerare({ denumire_document: 'Buletin examinare vizuala', tronson: 'T3' })).toBe('buletin_vt')
+  })
+})
+
+describe('numere și dimensiuni', () => {
+  it('citește dimensiunea cu punct, virgulă, spații și unghi', () => {
+    expect(citesteDimensiune('610X7.1')).toMatchObject({ diametru: '610', grosime: '7,1' })
+    expect(citesteDimensiune('610X7,1')).toMatchObject({ diametru: '610', grosime: '7,1' })
+    expect(citesteDimensiune('610 X 10')).toMatchObject({ diametru: '610', grosime: '10' })
+    expect(citesteDimensiune('610.00X8.00 15 grade')).toMatchObject({ diametru: '610', grosime: '8' })
+    expect(citesteDimensiune('DN600')).toBe(null)
+    expect(citesteDimensiune('')).toBe(null)
+  })
+  it('lungimea în milimetri exacți, afișarea fără rotunjire', () => {
+    expect(lungimeMm('12.345')).toBe(12345)
+    expect(lungimeMm(12.34)).toBe(12340)
+    expect(lungimeMm('12.3456')).toBe(null)
+    expect(lungimeMm(null)).toBe(null)
+    expect(afisMetri(413050)).toBe('413,05')
+    expect(afisMetri(500000)).toBe('500,00')
+    expect(afisMetri(1005)).toBe('1,005')
+  })
+  it('numărul tronsonului din cod', () => {
+    expect(tronsonDinCod('T3')).toBe('3')
+    expect(tronsonDinCod('TR 12')).toBe('12')
+    expect(tronsonDinCod('Tronson 7')).toBe('7')
+    expect(tronsonDinCod('TA2')).toBe('TA2')
+  })
+})
+
+describe('împărțirea în PV-uri — cifrele tronsoanelor', () => {
+  it('T1: 7,1 = 1881,12 m; 8,8 = 28,67 m (7 buc); 17 curbe → 6 PV', () => {
+    const r = imparteInPv([...tevi('610X7.1', 1881120), ...tevi('610X8.8', 28670, 7), ...curbe('610X8', 9), ...curbe('610X10', 8)])
+    expect(rezumat(r)).toEqual(['7,1:500,00', '7,1:500,00', '7,1:500,00', '7,1:381,12', '8,8:28,67', 'curbe:34'])
+    expect(r.pv.at(-1).grosimi).toEqual(['8', '10'])
+    expect(r.totaluri.find(t => t.grosime === '8,8').bucati).toBe(7)
+  })
+  it('T3: 7,1 = 4464,74 m; 8,8 = 429,23 m; 25 curbe → 11 PV', () => {
+    const r = imparteInPv([...tevi('610X7.1', 4464740), ...tevi('610X8.8', 429230), ...curbe('610X10', 25)])
+    expect(r.pv).toHaveLength(11)
+    expect(rezumat(r)).toEqual([...Array(8).fill('7,1:500,00'), '7,1:464,74', '8,8:429,23', 'curbe:50'])
+  })
+  it('T7: două pachete 3920,17 + 992,88 m → 9 × 500 + 413,05 (la rând, nu 8 + 2), 18 curbe → 11 PV', () => {
+    const pachete = [{ id: 2, km_start_m: 5000 }, { id: 1, km_start_m: 1000 }]
+    const r1 = tevi('610X7.1', 3920170).map((t, i) => ({ ...t, id: 100 + i, pachet_id: 1, poz_in_pachet: i }))
+    const r2 = tevi('610X7.1', 992880).map((t, i) => ({ ...t, id: 500 + i, pachet_id: 2, poz_in_pachet: i }))
+    const c = [...curbe('610X8', 12).map((t, i) => ({ ...t, id: 900 + i, pachet_id: 1, poz_in_pachet: 1000 + i })),
+      ...curbe('610X8', 6).map((t, i) => ({ ...t, id: 950 + i, pachet_id: 2, poz_in_pachet: 1000 + i }))]
+    const ord = ordoneazaRanduri(pachete, [...r2, ...c, ...r1])
+    expect(ord[0].pachet_id).toBe(1)
+    const r = imparteInPv(ord)
+    expect(rezumat(r)).toEqual([...Array(9).fill('7,1:500,00'), '7,1:413,05', 'curbe:36'])
+  })
+})
+
+describe('margini', () => {
+  it('total multiplu exact de pas: fără PV de 0 m', () => {
+    expect(rezumat(imparteInPv(tevi('610X7.1', 1000000)))).toEqual(['7,1:500,00', '7,1:500,00'])
+  })
+  it('doar curbe: un singur PV de curbe', () => {
+    const r = imparteInPv(curbe('610X10', 3))
+    expect(rezumat(r)).toEqual(['curbe:6'])
+    expect(r.liniei).toBe(null)
+  })
+  it('fără curbe: niciun PV de curbe', () => {
+    expect(imparteInPv(tevi('610X7.1', 120000)).pv.every(p => p.fel !== 'curbe')).toBe(true)
+  })
+  it('nimic în pachete = gol', () => {
+    expect(imparteInPv([]).gol).toBe(true)
+  })
+  it('rând fără lungime: avertisment, nu intră în sumă', () => {
+    const r = imparteInPv([...tevi('610X7.1', 12000), { tip_rand: 'teava', dimensiune: '610X7.1', lungime_m: null }])
+    expect(rezumat(r)).toEqual(['7,1:12,00'])
+    expect(r.avertismente.join(' ')).toMatch(/1 țevi fără lungime/)
+  })
+  it('dimensiune necitibilă: avertisment, nu intră', () => {
+    const r = imparteInPv([...tevi('610X7.1', 12000), { tip_rand: 'teava', dimensiune: '??', lungime_m: '12' }])
+    expect(r.totaluri.reduce((s, t) => s + t.mm, 0)).toBe(12000)
+    expect(r.avertismente.join(' ')).toMatch(/dimensiunea necitibilă/)
+  })
+  it('rest cu milimetri: afișat cu 3 zecimale și semnalat', () => {
+    const r = imparteInPv(tevi('610X7.1', 501005))
+    expect(rezumat(r)).toEqual(['7,1:500,00', '7,1:1,005'])
+    expect(r.avertismente.join(' ')).toMatch(/3 zecimale/)
+  })
+  it('parametrii schimbați dau rezultatul corespunzător (nu sunt cifre în cod)', () => {
+    const r = imparteInPv([...tevi('610X7.1', 1000000), ...curbe('610X8', 5)], { ...CONFIG_IZOLATIE, pasLungimeM: 400, suduriPeCurba: 1 })
+    expect(rezumat(r)).toEqual(['7,1:400,00', '7,1:400,00', '7,1:200,00', 'curbe:5'])
+  })
+  it('linia = grosimea cu lungimea cea mai mare, chiar dacă nu e cea mai subțire', () => {
+    const r = imparteInPv([...tevi('610X7.1', 100000), ...tevi('610X8.8', 700000)])
+    expect(rezumat(r)).toEqual(['8,8:500,00', '8,8:200,00', '7,1:100,00'])
+  })
+  it('Dn din diametrul exterior; diametru necunoscut = gol + avertisment', () => {
+    expect(dimensiuneText(imparteInPv(tevi('610X7.1', 12000)).pv[0])).toBe('Dn600 ( 610 x 7,1mm)')
+    const r = imparteInPv(tevi('600X7.1', 12000))
+    expect(r.pv[0].dn).toBe(null)
+    expect(r.avertismente.join(' ')).toMatch(/Dn/)
+  })
+})
+
+describe('aparatul', () => {
+  const A = CONFIG_IZOLATIE.aparate
+  it('alegerea după perioadă; granița 23.11.2026 = aparatul vechi', () => {
+    expect(alegeAparat(A, { prima: '2025-10-07', ultima: '2026-07-08' }).aparat.serie).toBe('44423')
+    expect(alegeAparat(A, { prima: '2026-11-24' }).aparat.serie).toBe('43790')
+    expect(alegeAparat(A, { prima: '2026-11-23' }).aparat.serie).toBe('44423')
+  })
+  it('fără dată: primul aparat, cu avertisment', () => {
+    const r = alegeAparat(A, {})
+    expect(r.aparat.serie).toBe('44423')
+    expect(r.avertisment).toBe(true)
+    expect(r.motiv).toMatch(/implicit/)
+  })
+  it('date pe aparate diferite / în afara perioadelor / invalide', () => {
+    expect(alegeAparat(A, { prima: '2026-10-01', ultima: '2026-12-01' })).toMatchObject({ avertisment: true })
+    expect(alegeAparat(A, { prima: '2023-01-01' }).aparat).toBe(null)
+    expect(alegeAparat(A, { prima: '07.10.2025' }).aparat).toBe(null)
+    expect(alegeAparat(A, { prima: '2026-05-01', ultima: '2026-01-01' }).aparat).toBe(null)
+  })
+})
+
+describe('textele PV-ului și rezumatul', () => {
+  it('textele fixe, fără dată, cu aparatul ales', () => {
+    const r = imparteInPv([...tevi('610X7.1', 12000), ...curbe('610X8', 1), ...curbe('610X10', 1)])
+    const t = textePv(r.pv[0], { tronsonNr: '3', aparat: CONFIG_IZOLATIE.aparate[0] })
+    expect(t.subtitlu).toBe('LA ȚEAVA  Dn600 ( 610 x 7,1mm) -TRONSON 3')
+    expect(t).toMatchObject({ lungime: '12m', tensiuneKv: '25', serie: '44423', uniformitate: 'F.BUNĂ', aspect: 'CORESPUNDE' })
+    expect(JSON.stringify(t)).not.toMatch(/\d{2}\.\d{2}\.\d{4}|\d{4}-\d{2}-\d{2}/)
+    const c = textePv(r.pv[1], { tronsonNr: '3', aparat: null })
+    expect(c.dimensiuni).toBe('Dn600 ( 610 x 8 / 10mm)')
+    expect(c.lungime).toBe('4 buc')
+    expect(c.aparat).toBe('')
+    expect(lungimeText(r.pv[1])).toBe('4 buc')
+    expect(lungimeText({ fel: 'linie', lungimeMm: 381120 })).toBe('381,12m')
+  })
+  it('rezumatul: lista, totalurile, pachetele draft și aparatul', () => {
+    const imp = imparteInPv([...tevi('610X7.1', 600000), ...curbe('610X8', 2)])
+    const z = rezumatIzolatie(imp, { aparatAles: alegeAparat(CONFIG_IZOLATIE.aparate, {}), pachete: [{ status: 'draft' }, { status: 'aprobat' }] })
+    expect(z.nrPv).toBe(3)
+    expect(z.lista.map(x => x.lungime)).toEqual(['500m', '100m', '4 buc'])
+    expect(z.totaluri).toEqual([{ grosime: '7,1', lungime: '600,00 m', bucati: 50, liniei: true }])
+    expect(z.avertismente.join(' ')).toMatch(/1 pachete de lansare sunt încă în stare „draft”/)
+    expect(z.avertismente.join(' ')).toMatch(/implicit/)
+  })
+})

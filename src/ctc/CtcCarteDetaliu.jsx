@@ -24,6 +24,8 @@ import CtcPaginiCarte from './CtcPaginiCarte.jsx'   // TKT-2026-0399: pagini din
 import { formatIntervale } from './ctcPagini.js'
 // tabelul de execuție a sudurilor / buletinul VT generate din ERP, ca ciornă fără semnături (decizia owner-ului 07.12.2026)
 import CtcGenerareSudura from './CtcGenerareSudura.jsx'
+import CtcGenerareIzolatie from './CtcGenerareIzolatie.jsx'
+import { TIP_IZOLATIE } from './ctcGenerareIzolatie.js'
 import { tipGenerare, esteCiornaGenerata } from './ctcGenerareSudura.js'
 import { dreptGenerare } from './ctcGenerareSuduraDb.js'
 // diagrama probei de presiune generată din Excel-ul manometrului înregistrator (cerere din teren, 07.12.2026)
@@ -514,7 +516,7 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
       )}
       {poateGenera === null && areGenerabile && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', background: G.yellow + '14', border: `1px solid ${G.yellow}55`, borderRadius: 10, padding: '8px 12px', marginBottom: 12, fontSize: 12.5 }}>
-          <span style={{ color: G.yellow, flex: 1 }}>⚠ Dreptul de a genera tabelul de sudură / buletinul VT din ERP (scrierea în carte + accesul la proiect) nu s-a putut verifica: butoanele „⚙ Din ERP” nu apar.</span>
+          <span style={{ color: G.yellow, flex: 1 }}>⚠ Dreptul de a genera documentele din ERP (tabel sudură / buletin VT / PV izolație) (scrierea în carte + accesul la proiect) nu s-a putut verifica: butoanele „⚙ Din ERP” nu apar.</span>
           <button onClick={() => setReverificaDrept(x => x + 1)} style={btnMic(G.muted)}>↻ Reîncearcă</button>
         </div>
       )}
@@ -587,15 +589,18 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
         <CtcPaginiCarte doc={docViu(modal.doc)} carteScanata={carteScanata} onCarteScanata={schimbaCarteScanata} folosite={paginiFolosite}
           onAtaseaza={(file, pag) => ataseazaPagini(docViu(modal.doc), file, pag)} onClose={() => setModal(null)} />
       )}
-      {modal?.tip === 'generare' && (
-        <CtcGenerareSudura key={modal.doc.id} carte={carte} doc={modal.doc} tip={modal.generare} profile={profile} onClose={() => setModal(null)}
-          onAtasat={(row, info) => {
-            if (row) {
-              inlocuieste(row); setModal(null)
-              showToast(info?.avertisment || `✓ Ciorna (${info?.pagini || '?'} pag.) e pe poziție, nesemnată: tipărește, semnează și încarcă apoi exemplarul semnat.`, info?.avertisment ? 'warn' : 'success')
-            } else if (info?.reincarca) incarca()   // conflict sau rezultat necunoscut (L05): recitirea arată ce e de fapt pe poziție
-          }} />
-      )}
+      {modal?.tip === 'generare' && (() => {
+        const onAtasat = (row, info) => {
+          if (row) {
+            inlocuieste(row); setModal(null)
+            showToast(info?.avertisment || `✓ Ciorna (${info?.pagini || '?'} pag.) e pe poziție, nesemnată: tipărește, semnează și încarcă apoi exemplarul semnat.`, info?.avertisment ? 'warn' : 'success')
+          } else if (info?.reincarca) incarca()   // conflict sau rezultat necunoscut (L05): recitirea arată ce e de fapt pe poziție
+        }
+        // PV verificare izolație = fereastra lui (țevile din pachete); tabelul / buletinul VT = fereastra sudurilor
+        return modal.generare === TIP_IZOLATIE
+          ? <CtcGenerareIzolatie key={modal.doc.id} carte={carte} doc={modal.doc} profile={profile} onClose={() => setModal(null)} onAtasat={onAtasat} />
+          : <CtcGenerareSudura key={modal.doc.id} carte={carte} doc={modal.doc} tip={modal.generare} profile={profile} onClose={() => setModal(null)} onAtasat={onAtasat} />
+      })()}
       {modal?.tip === 'arhiva' && <ArhivaPicker carte={carte} docs={docs} onClose={() => setModal(null)} onAlege={(cfd) => ataseaza(modal.doc, cfd)} />}
     </div>
   )
