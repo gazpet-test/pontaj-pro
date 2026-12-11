@@ -1,5 +1,6 @@
 // V1: reguli locale, numai citire. Nu scrie drepturi, notificări sau statusuri.
 import { proiecteFaraEticheta, proiecteFaraFiltruGmail } from './documenteDeRepartizatLogic.js'
+import { activStationar } from './lib/logisticaActivStationar.js'
 export const ADMIN_ALERTE_KEY = 'admin_alerte'
 export const SURSE_ADMIN = [
   { id: 'ofertare', label: 'Ofertare', module: 'ofertare', path: '/ofertare' },
@@ -118,10 +119,11 @@ export function alerteFlota(docs, assets, types, today) {
   return docs.flatMap(row => {
     if (row.fara_expirare || (row.entitate_tip && row.entitate_tip !== 'activ')) return []
     const asset = byAsset.get(String(row.active_id || row.entitate_id))
-    if (!asset || asset.vandut || asset.deep_sleep) return []
+    // activ nefuncțional / în service: documentele lui nu sunt alerte cât stă (aceeași regulă ca în Logistică)
+    if (!asset || asset.vandut || asset.deep_sleep || activStationar(asset)) return []
     const item = expirare('flota', row.id, `${byType.get(String(row.tip_id)) || 'Document'} · ${asset.nr_inmatriculare || asset.cod_intern || `Activ #${asset.id}`}`, row.data_expirare, today, {
       reference: [asset.marca, asset.model, row.numar_document].filter(Boolean).join(' · '), locator: `logistica_documente · ID ${row.id}; activ ${asset.id}`,
-      reason: 'Document asociat unui activ nevândut, în afara deep-sleep. Nu se deduce automat blocarea unui transport sau șantier.',
+      reason: 'Document asociat unui activ nevândut, în uz (nu nefuncțional / în service), în afara deep-sleep. Nu se deduce automat blocarea unui transport sau șantier.',
     })
     return item ? [item] : []
   })
@@ -319,7 +321,7 @@ export const SELECT_ADMIN = {
   v_hr_autorizatii_status: 'id,employee_id,employee_name,tip_denumire,numar_autorizatie,data_expirare,fara_expirare,necesita_confirmare_rsvti,rsvti_urmatoarea_confirmare,inlocuita_de_id',
   documente_firma: 'id,denumire,numar_document,data_valabilitate,fara_expirare,se_reemite,activ',
   logistica_documente: 'id,active_id,entitate_id,entitate_tip,tip_id,numar_document,data_expirare,fara_expirare',
-  logistica_active: 'id,cod_intern,nr_inmatriculare,marca,model,vandut,deep_sleep',
+  logistica_active: 'id,cod_intern,nr_inmatriculare,marca,model,vandut,deep_sleep,stare',
   logistica_tipuri_documente: 'id,nume',
   v_gbe_per_contract: 'contract_id,numar_contract,denumire,gbe_ramas,gbe_data_estimata_recuperare,gbe_cont_valabil_pana,status',
   gbe_polite: 'id,contract_id,numar_polita,data_expirare,activ',

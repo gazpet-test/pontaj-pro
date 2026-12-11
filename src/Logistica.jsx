@@ -7,6 +7,7 @@ import { stareSectiunePin, scriePin, mesajScriere, PIN_NOU } from './lib/pinQrDr
 
 import { removeLogisticaFiles } from './utils/logisticaStorage.js'
 import { recalculeazaPret, sursaBonComunValida } from './lib/logisticaPrB.js'
+import { filtreazaAlerteActiveStationare } from './lib/logisticaActivStationar.js'
 import { confirmaCitiriAlimentari, confirmaAjustareManuala, incarcaSurseMaxime, textSursaValoriiActiv } from './lib/citiriBord.js'
 import { alocaFaraQr } from './alimentariAlocare.js'
 import { separaDejaPrinQr, perimetruCitireQr, citesteQrRezervor, citesteRezervoare, mesajImportFisa } from './lib/importFisaQr.js'  // 07.12.2026: fișa sare peste ce a venit deja prin QR din rezervor
@@ -2606,6 +2607,7 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
           {activ?.id ? (
             <DocumenteUtilajList canDelete={canDelete}
               activId={activ.id}
+              activ={activ}
               canEdit={accessLevel === 'admin' || accessLevel === 'editor'}
               showToast={showToast}
             />
@@ -11749,6 +11751,8 @@ export default function LogisticaPage() {
     }
   }, [])
   const [alerteGlobale, setAlerteGlobale] = useState([])
+  // activele nefuncționale / în service nu mai apar în butonul și panoul „Alerte” (filtrul e în ecran, view-ul rămâne neschimbat)
+  const alerteVizibile = useMemo(() => filtreazaAlerteActiveStationare(alerteGlobale, active), [alerteGlobale, active])
   const [showAlerte, setShowAlerte] = useState(false)
   const [citesteOpen, setCitesteOpen] = useState(false)  // 02.07.2026: panel „Citește Orice" (AI Document Router)
   
@@ -12665,7 +12669,7 @@ export default function LogisticaPage() {
             📥 Citește Orice
           </button>
         )}
-        <AlerteGlobalButton alerte={alerteGlobale} onClick={() => setShowAlerte(true)} />
+        <AlerteGlobalButton alerte={alerteVizibile} onClick={() => setShowAlerte(true)} />
       </div>
       {/* Etapa 14: Widget Tichete Logistica */}
       {profile && <TicheteWidget departament="logistica" profile={profile} accent={G.orange} />}
@@ -13593,7 +13597,7 @@ export default function LogisticaPage() {
       <AlerteGlobaleSidebar 
         open={showAlerte}
         onClose={() => setShowAlerte(false)}
-        alerte={alerteGlobale}
+        alerte={alerteVizibile}
         onNavigate={(targetTab, assetId) => {
           setShowAlerte(false)
           setTab(targetTab)
