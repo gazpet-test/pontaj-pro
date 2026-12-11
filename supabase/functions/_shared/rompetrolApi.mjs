@@ -109,8 +109,8 @@ async function citesteCuLimita(flux, limita, codEsec) {
 
 const lungimeBase64 = octeti => Math.ceil(octeti / 3) * 4
 
-// responseCompressed: JSON → GZip → Base64. Orice abatere = 'format'.
-export async function decomprima(text, limite = LIMITE) {
+// responseCompressed: conținut → GZip → Base64. Întoarce textul UTF-8 decomprimat. Orice abatere = 'format'.
+export async function decomprimaText(text, limite = LIMITE) {
   if (typeof text !== 'string' || text.length === 0) throw new EroareRompetrol('format')
   if (text.length > lungimeBase64(limite.octetiComprimat)) throw new EroareRompetrol('format')
   if (text.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(text)) throw new EroareRompetrol('format')
@@ -125,13 +125,25 @@ export async function decomprima(text, limite = LIMITE) {
   let flux
   try { flux = new Blob([octeti]).stream().pipeThrough(new DecompressionStream('gzip')) } catch (_) { throw new EroareRompetrol('format') }
   const brut = await citesteCuLimita(flux, limite.octetiDecomprimat, 'format')
-  try {
-    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(brut))
-  } catch (_) { throw new EroareRompetrol('format') }
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(brut) } catch (_) { throw new EroareRompetrol('format') }
+}
+
+// Metodele de date întorc JSON (getTransactions: listă de obiecte, verificat la proba reală din 11.12.2026).
+export async function decomprima(text, limite = LIMITE) {
+  const s = await decomprimaText(text, limite)
+  try { return JSON.parse(s) } catch (_) { throw new EroareRompetrol('format') }
 }
 
 const RE_CHEIE = /^[A-Za-z0-9]{4,12}(-[A-Za-z0-9]{2,12}){2,6}$/
-// PRESUPUNERE (furnizorul nu dă forma exactă): cheia vine ca text JSON, ca obiect cu un câmp authKey, sau ca listă cu un astfel de element.
+// login întoarce cheia ca TEXT SIMPLU comprimat, nu ca JSON (proba reală 11.12.2026: 36 de octeți, forma 8-4-4-4-12).
+// Se acceptă și formele JSON (text, obiect cu authKey, listă cu un element), în caz că furnizorul o schimbă.
+function cheieDinText(s) {
+  const t = s.trim()
+  if (RE_CHEIE.test(t)) return t
+  let v
+  try { v = JSON.parse(t) } catch (_) { throw new EroareRompetrol('format') }
+  return cheieDinRaspuns(v)
+}
 function cheieDinRaspuns(v) {
   if (Array.isArray(v) && v.length === 1) v = v[0]
   if (v && typeof v === 'object' && !Array.isArray(v)) {
@@ -173,6 +185,7 @@ export function creeazaClient(cfg) {
   const asteapta = async ms => { try { await asteaptaBrut(ms) } catch (_) { throw new EroareRompetrol('retea') } }
 
   // Un apel HTTP. `cheie` e literal în cod (doar 'login' / 'tranzactii'); `corp` e text scris de corpLogin / corpTranzactii.
+  // Întoarce conținutul decomprimat ca TEXT; fiecare operație îl interpretează (login = text simplu, tranzacții = JSON).
   async function apel(cheie, corp) {
     const url = urlOperatie(cheie) // refuză înaintea oricărui apel de rețea
     let raspuns
@@ -216,7 +229,7 @@ export function creeazaClient(cfg) {
       // errorDescription NU se citește mai departe: e text extern și poate reflecta parola sau cheia.
       if (areEroare) throw new EroareRompetrol(cheie === 'login' ? 'autentificare' : 'api', idText)
     }
-    return await decomprima(json.responseCompressed, limite)
+    return await decomprimaText(json.responseCompressed, limite)
   }
 
   // Reîncercările unui apel: `pauze` = pauzele pentru rețea / 5xx; 429 se reia o singură dată, doar cu Retry-After scurt. Se termină mereu.
@@ -239,9 +252,12 @@ export function creeazaClient(cfg) {
     const f = fereastraValida(intrare)
     if (!areSecrete || limiteGresite) throw new EroareRompetrol('config')
     let authKey
-    try { authKey = cheieDinRaspuns(await cuReincercari('login', corpLogin(user, parola), [limite.pauzaLoginMs])) }
+    try { authKey = cheieDinText(await cuReincercari('login', corpLogin(user, parola), [limite.pauzaLoginMs])) }
     catch (e) { throw e instanceof EroareRompetrol && e.cod === 'retea' ? new EroareRompetrol('retea_login') : e }
-    return { randuri: listaDinRaspuns(await cuReincercari('tranzactii', corpTranzactii(authKey, f), limite.pauzeReteaMs)) }
+    const text = await cuReincercari('tranzactii', corpTranzactii(authKey, f), limite.pauzeReteaMs)
+    let date
+    try { date = JSON.parse(text) } catch (_) { throw new EroareRompetrol('format') }
+    return { randuri: listaDinRaspuns(date) }
   }
 
   return Object.freeze({ citesteTranzactii })

@@ -211,6 +211,18 @@ sunt 3 `esuata` la rând sau dacă există semnale nelămurite mai vechi de 3 zi
 5. Stornări / anulări: litri negativi, dispariție sau câmp de stare?
 6. Filtru pe IP? Limită de apeluri? Cont API doar cu drept de citire?
 
+### 9.A Rezultatul probei reale (11.12.2026, cu acordul owner-ului; contul de portal existent; 2 rulări, câte un login + o citire pe 08–10.12)
+
+Se ține minte doar forma, nu valori. **Login**: răspunsul e GZip + Base64, dar conținutul e **text simplu** (cheia, 36 de caractere, forma
+8-4-4-4-12), nu JSON — clientul a fost corectat. **getTransactions**: listă JSON de obiecte (30 de rânduri în 3 zile). Câmpuri: `Transaction_ID`
+(număr, **unic pe rând** → răspunde la §9.2: există identificator), `Transaction_Date` (`AAAA-LL-ZZ HH:MM:SS`, fără fus → §9.3: oră locală a României,
+de confirmat la trecerea orei), `Transaction_Volume`, `Transaction_Total`, `Transaction_PricePerLiter`, `Transaction_KmOnBoard` (numere), `Plate_Number` și
+`Device_Code` (amândouă, text → §9.4: vine eticheta vehiculului), `Station_Name`, `Fuel` (text), `Station_ID`, `Pump_Number`, `Fleet_Code` (numere),
+`Fleet_Name` (text), `Invoice_Number` (null în probă). Corespondența din `rompetrolNormalizare.mjs` e acum exactă.
+Rămân deschise (§9.5, §9.6): stornările, stabilitatea `Transaction_ID` la recitiri, limitele de apeluri, filtrul pe IP (proba a mers de pe serverul din
+rețea, nu dintr-o funcție edge), blocarea contului, un cont doar cu drept de citire. Consecință pentru R2: cu `Transaction_ID` stabil, §12.3 (grupuri fără
+referință) devine rezervă, nu calea principală.
+
 ## 10. Feliile, dependențele și ce cere „da”
 
 | Felia | Conține | Probe | Depinde de / „da” |

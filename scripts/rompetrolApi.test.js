@@ -1,5 +1,5 @@
 // Teste pentru clientul Rompetrol Fill&Go (felia R1, docs/logistica/ROMPETROL_API.md §3, §7, §9).
-// Mock-ul e construit după documentul furnizorului; numele câmpurilor tranzacției sunt PRESUPUNERI (vezi rompetrolNormalizare.mjs).
+// Mock-ul folosește numele de câmpuri și formele văzute la proba reală din 11.12.2026 (vezi rompetrolNormalizare.mjs); valorile sunt inventate.
 // Valorile așteptate sunt scrise de mână aici, nu calculate cu codul testat (L25).
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
@@ -12,6 +12,8 @@ const USER = 'utilizator-de-test', PAROLA = 'Parola#De!Test-9431', CHEIE = 'AGDH
 const INTERZISE = ['sendFleetLimits', 'sendVehicleDRYActiveLevel', 'sendVehicleDRYLimits', 'sendVehicleWETLimits']
 const comprima = v => gzipSync(Buffer.from(JSON.stringify(v), 'utf8')).toString('base64')
 const plic = v => ({ error: { errorID: null, errorDescription: null }, responseCompressed: comprima(v) })
+// login: cheia vine ca TEXT SIMPLU comprimat (proba reală), nu ca JSON
+const plicText = s => ({ error: { errorID: null, errorDescription: null }, responseCompressed: gzipSync(Buffer.from(s, 'utf8')).toString('base64') })
 const raspuns = (corp, status = 200, headers = {}) => new Response(typeof corp === 'string' ? corp : JSON.stringify(corp), { status, headers })
 const F = { deLa: '2026-12-04', panaLa: '2026-12-07' }
 const cod = async p => { try { await p; return 'fara_eroare' } catch (e) { expect(e).toBeInstanceOf(EroareRompetrol); return e.cod } }
@@ -35,8 +37,8 @@ const client = (coada, extra = {}) => {
   return { c, apeluri: r.apeluri, pauze }
 }
 const TRANZ = [
-  { Transaction_ID: 'T-1001', Transaction_Date: '2026-12-05 08:17:39', Device_Code: '7001', Vehicle_Name: 'PH 03 GAZ', Station_Name: 'Rompetrol Ploiesti Sud', Product_Name: 'Efix Motorina', Quantity: 52.37, Amount: 398.01, Odometer: 184532 },
-  { Transaction_ID: 'T-1002', Transaction_Date: '2026-12-06 17:02:10', Device_Code: '7014', Vehicle_Name: 'GAZPET14', Station_Name: 'Rompetrol Baicoi', Product_Name: 'Efix Motorina', Quantity: '20,5', Amount: '155,80' },
+  { Transaction_ID: 'T-1001', Transaction_Date: '2026-12-05 08:17:39', Device_Code: '7001', Plate_Number: 'PH 03 GAZ', Station_Name: 'Rompetrol Ploiesti Sud', Fuel: 'Efix Motorina', Transaction_Volume: 52.37, Transaction_Total: 398.01, Transaction_KmOnBoard: 184532 },
+  { Transaction_ID: 'T-1002', Transaction_Date: '2026-12-06 17:02:10', Device_Code: '7014', Plate_Number: 'GAZPET14', Station_Name: 'Rompetrol Baicoi', Fuel: 'Efix Motorina', Transaction_Volume: '20,5', Transaction_Total: '155,80' },
 ]
 
 describe('doar citire: lista albă de operații', () => {
@@ -220,7 +222,7 @@ describe('erori (§7)', () => {
   })
 })
 
-describe('normalizare (nume de câmpuri PRESUPUSE)', () => {
+describe('normalizare (nume de câmpuri din proba reală)', () => {
   const sha = s => createHash('sha256').update(s, 'utf8').digest('hex')
   it('rând complet: valori, zi locală, amprentă calculată independent', async () => {
     const r = await normalizeazaRand(TRANZ[0], F)
@@ -235,7 +237,7 @@ describe('normalizare (nume de câmpuri PRESUPUSE)', () => {
   it('zecimale cu virgulă; valoare și km lipsă = null, nu 0', async () => {
     const r = await normalizeazaRand(TRANZ[1], F)
     expect(r.tranzactie).toMatchObject({ litri: 20.5, valoare: 155.8, km: null, eticheta_vehicul: 'GAZPET14' })
-    const fara = await normalizeazaRand({ Transaction_Date: '2026-12-05 08:00:00', Device_Code: '7001', Quantity: 10 }, F)
+    const fara = await normalizeazaRand({ Transaction_Date: '2026-12-05 08:00:00', Device_Code: '7001', Transaction_Volume: 10 }, F)
     expect(fara.tranzactie).toMatchObject({ valoare: null, km: null, tranzactie_ref: null, statie: null, eticheta_vehicul: null })
   })
   it('numere: formă strictă, restul neînțeles', () => {
@@ -261,18 +263,18 @@ describe('normalizare (nume de câmpuri PRESUPUSE)', () => {
     expect(dataTranzactiei('2026-10-25 04:00:00')).toEqual({ ms: Date.UTC(2026, 9, 25, 2, 0, 0), ambigua: false })
   })
   it('ziua alimentării e cea din România, nu cea UTC', async () => {
-    const r = await normalizeazaRand({ Transaction_Date: '2026-12-05T22:30:00Z', Device_Code: '1', Quantity: 5 }, F)
+    const r = await normalizeazaRand({ Transaction_Date: '2026-12-05T22:30:00Z', Device_Code: '1', Transaction_Volume: 5 }, F)
     expect(r.tranzactie.data_alimentare).toBe('2026-12-06')
   })
   it('fiecare motiv de respingere', async () => {
-    const b = { Transaction_Date: '2026-12-05 08:00:00', Device_Code: '7001', Quantity: 10 }
+    const b = { Transaction_Date: '2026-12-05 08:00:00', Device_Code: '7001', Transaction_Volume: 10 }
     const cazuri = [
       [null, 'nu_e_obiect'], ['x', 'nu_e_obiect'], [[b], 'nu_e_obiect'],
       [{ ...b, Transaction_Date: undefined }, 'data_lipsa'], [{ ...b, Transaction_Date: '  ' }, 'data_lipsa'],
       [{ ...b, Transaction_Date: 'ieri' }, 'data_neinteleasa'], [{ ...b, Transaction_Date: '2026-03-29 03:30:00' }, 'ora_inexistenta'],
       [{ ...b, Transaction_Date: '2026-12-02 23:59:59' }, 'in_afara_ferestrei'], [{ ...b, Transaction_Date: '2026-12-09 00:00:00' }, 'in_afara_ferestrei'],
-      [{ ...b, Quantity: undefined }, 'litri_lipsa'], [{ ...b, Quantity: '1.234,5' }, 'numar_neinteles'], [{ ...b, Amount: 'mult' }, 'numar_neinteles'],
-      [{ ...b, Quantity: 0 }, 'litri_nepozitivi'], [{ ...b, Quantity: -40 }, 'litri_nepozitivi'],
+      [{ ...b, Transaction_Volume: undefined }, 'litri_lipsa'], [{ ...b, Transaction_Volume: '1.234,5' }, 'numar_neinteles'], [{ ...b, Transaction_Total: 'mult' }, 'numar_neinteles'],
+      [{ ...b, Transaction_Volume: 0 }, 'litri_nepozitivi'], [{ ...b, Transaction_Volume: -40 }, 'litri_nepozitivi'],
       [{ ...b, Device_Code: undefined }, 'fara_card_vehicul'],
     ]
     for (const [rand, motiv] of cazuri) expect(await normalizeazaRand(rand, F), JSON.stringify(rand)).toEqual({ ok: false, motiv })
@@ -281,34 +283,34 @@ describe('normalizare (nume de câmpuri PRESUPUSE)', () => {
     expect((await normalizeazaRand({ ...b, Transaction_Date: '2026-12-08 23:59:59' }, F)).ok).toBe(true)
   })
   it('lotul: nimic nu dispare — fiecare rând e valid sau invalid; plinurile identice primesc apariții 1, 2', async () => {
-    const dublu = { Transaction_Date: '2026-12-05 08:00:00', Device_Code: '7001', Quantity: 10, Station_Name: 'A' }
-    const lot = [TRANZ[0], dublu, { ...dublu }, 'gunoi', { ...dublu, Quantity: -10 }, TRANZ[1]]
+    const dublu = { Transaction_Date: '2026-12-05 08:00:00', Device_Code: '7001', Transaction_Volume: 10, Station_Name: 'A' }
+    const lot = [TRANZ[0], dublu, { ...dublu }, 'gunoi', { ...dublu, Transaction_Volume: -10 }, TRANZ[1]]
     const r = await normalizeazaLot(lot, F)
     expect(r.valide.length + r.invalide.length).toBe(lot.length)
     expect(r.valide.map(v => v.aparitie)).toEqual([1, 1, 2, 1])
     expect(r.valide[1].amprenta).toBe(r.valide[2].amprenta)
-    expect(r.invalide).toEqual([{ index: 3, motiv: 'nu_e_obiect', continut: 'gunoi' }, { index: 4, motiv: 'litri_nepozitivi', continut: { ...dublu, Quantity: -10 } }])
+    expect(r.invalide).toEqual([{ index: 3, motiv: 'nu_e_obiect', continut: 'gunoi' }, { index: 4, motiv: 'litri_nepozitivi', continut: { ...dublu, Transaction_Volume: -10 } }])
     expect(r.complet).toBe(false)
     expect((await normalizeazaLot([TRANZ[0]], F)).complet).toBe(true)
     expect(await normalizeazaLot([], F)).toEqual({ valide: [], invalide: [], complet: true })
   })
   it('același rând cu chei în altă ordine are același continut_hash; alt conținut, alt hash', async () => {
-    const a = await normalizeazaRand({ Transaction_Date: '2026-12-05 08:00:00', Device_Code: '7001', Quantity: 10 }, F)
-    const b = await normalizeazaRand({ Quantity: 10, Device_Code: '7001', Transaction_Date: '2026-12-05 08:00:00' }, F)
-    const c = await normalizeazaRand({ Quantity: 10.01, Device_Code: '7001', Transaction_Date: '2026-12-05 08:00:00' }, F)
+    const a = await normalizeazaRand({ Transaction_Date: '2026-12-05 08:00:00', Device_Code: '7001', Transaction_Volume: 10 }, F)
+    const b = await normalizeazaRand({ Transaction_Volume: 10, Device_Code: '7001', Transaction_Date: '2026-12-05 08:00:00' }, F)
+    const c = await normalizeazaRand({ Transaction_Volume: 10.01, Device_Code: '7001', Transaction_Date: '2026-12-05 08:00:00' }, F)
     expect(a.tranzactie.continut_hash).toBe(b.tranzactie.continut_hash)
     expect(a.tranzactie.continut_hash).not.toBe(c.tranzactie.continut_hash)
   })
   it('forma răspunsului pentru proba dry: doar nume sigure, nicio valoare', () => {
-    const f = formaRaspunsului([{ Quantity: 5, 'nume cu spatii si date': 'x', Station_Name: 'Secret SRL' }, null, { Quantity: 1, ['a'.repeat(41)]: 1 }])
-    expect(f).toEqual({ nr_randuri: 3, campuri: ['Quantity', 'Station_Name'], nr_campuri_cu_nume_nesigur: 2 })
+    const f = formaRaspunsului([{ Transaction_Volume: 5, 'nume cu spatii si date': 'x', Station_Name: 'Secret SRL' }, null, { Transaction_Volume: 1, ['a'.repeat(41)]: 1 }])
+    expect(f).toEqual({ nr_randuri: 3, campuri: ['Station_Name', 'Transaction_Volume'], nr_campuri_cu_nume_nesigur: 2 })
     expect(JSON.stringify(f).includes('Secret')).toBe(false)
   })
 })
 
 describe('întăriri după review (r1 pe cod)', () => {
   const sha = s => createHash('sha256').update(s, 'utf8').digest('hex')
-  const b = { Transaction_Date: '2026-12-05 08:00:00', Device_Code: '7001', Quantity: 10 }
+  const b = { Transaction_Date: '2026-12-05 08:00:00', Device_Code: '7001', Transaction_Volume: 10 }
   it('fereastra cu getter (valoare care se schimbă între citiri) e refuzată, fără apel', async () => {
     let n = 0
     const p = { panaLa: '2026-12-07' }
@@ -397,17 +399,17 @@ describe('întăriri după review (r1 pe cod)', () => {
   })
   it('nimic nu se ghicește: câmpuri contradictorii, text care nu e text, text prea lung, cantitate care se rotunjește la 0, km negativ', async () => {
     const cazuri = [
-      [{ ...b, quantity: 11 }, 'campuri_contradictorii'], [{ ...b, Card_Number: '7002' }, 'campuri_contradictorii'],
-      [{ ...b, Station_Name: { a: 1 } }, 'camp_neinteles'], [{ ...b, Device_Code: ['7001'] }, 'camp_neinteles'], [{ ...b, Vehicle_Name: true }, 'camp_neinteles'],
+      [{ ...b, transaction_volume: 11 }, 'campuri_contradictorii'], [{ ...b, DEVICE_CODE: '7002' }, 'campuri_contradictorii'],
+      [{ ...b, Station_Name: { a: 1 } }, 'camp_neinteles'], [{ ...b, Device_Code: ['7001'] }, 'camp_neinteles'], [{ ...b, Plate_Number: true }, 'camp_neinteles'],
       [{ ...b, Station_Name: 'S'.repeat(201) }, 'text_prea_lung'],
-      [{ ...b, Quantity: 0.004 }, 'litri_nepozitivi'], [{ ...b, Odometer: -5 }, 'numar_neinteles'],
+      [{ ...b, Transaction_Volume: 0.004 }, 'litri_nepozitivi'], [{ ...b, Transaction_KmOnBoard: -5 }, 'numar_neinteles'],
     ]
     for (const [rand, motiv] of cazuri) expect(await normalizeazaRand(rand, F), JSON.stringify(rand).slice(0, 80)).toEqual({ ok: false, motiv })
     // aceeași valoare sub două nume nu e contradicție; text de exact 200 trece; km 0 = necunoscut; km cu zecimale se rotunjește
-    expect((await normalizeazaRand({ ...b, quantity: 10 }, F)).ok).toBe(true)
+    expect((await normalizeazaRand({ ...b, transaction_volume: 10 }, F)).ok).toBe(true)
     expect((await normalizeazaRand({ ...b, Station_Name: 'S'.repeat(200) }, F)).tranzactie.statie.length).toBe(200)
-    expect((await normalizeazaRand({ ...b, Odometer: 0 }, F)).tranzactie.km).toBe(null)
-    expect((await normalizeazaRand({ ...b, Odometer: '184532,6' }, F)).tranzactie.km).toBe(184533)
+    expect((await normalizeazaRand({ ...b, Transaction_KmOnBoard: 0 }, F)).tranzactie.km).toBe(null)
+    expect((await normalizeazaRand({ ...b, Transaction_KmOnBoard: '184532,6' }, F)).tranzactie.km).toBe(184533)
     expect((await normalizeazaRand({ ...b, Device_Code: 7001 }, F)).tranzactie.device_code).toBe('7001')
   })
   it('separatorul din text nu poate face două tranzacții să aibă aceeași amprentă', async () => {
@@ -418,17 +420,17 @@ describe('întăriri după review (r1 pe cod)', () => {
     expect((await normalizeazaRand(b, F)).tranzactie.amprenta).toBe(sha('["7001","2026-12-05T06:00:00.000Z","10.00",null]'))
   })
   it('continut_hash = SHA-256 pe JSON-ul cu chei sortate (valoare calculată independent)', async () => {
-    const r = await normalizeazaRand({ Transaction_Date: '2026-12-05 08:00:00', Quantity: 10, Device_Code: '7001', Extra: { z: 1, a: [2, null] } }, F)
-    expect(r.tranzactie.continut_hash).toBe(sha('{"Device_Code":"7001","Extra":{"a":[2,null],"z":1},"Quantity":10,"Transaction_Date":"2026-12-05 08:00:00"}'))
+    const r = await normalizeazaRand({ Transaction_Date: '2026-12-05 08:00:00', Transaction_Volume: 10, Device_Code: '7001', Extra: { z: 1, a: [2, null] } }, F)
+    expect(r.tranzactie.continut_hash).toBe(sha('{"Device_Code":"7001","Extra":{"a":[2,null],"z":1},"Transaction_Date":"2026-12-05 08:00:00","Transaction_Volume":10}'))
   })
   it('numere uriașe nu devin Infinity / null tacit: rând invalid', async () => {
-    for (const camp of ['Quantity', 'Amount', 'Odometer']) {
+    for (const camp of ['Transaction_Volume', 'Transaction_Total', 'Transaction_KmOnBoard']) {
       for (const v of [1e308, 1.0000001e9, -1e308, '99999999999', Number.MAX_VALUE]) {
         const r = await normalizeazaRand({ ...b, [camp]: v }, F)
         expect(r, camp + ' ' + v).toEqual({ ok: false, motiv: 'numar_neinteles' })
       }
     }
-    const r = await normalizeazaRand({ ...b, Quantity: 1e9, Amount: '1000000000', Odometer: 999999999.4 }, F)
+    const r = await normalizeazaRand({ ...b, Transaction_Volume: 1e9, Transaction_Total: '1000000000', Transaction_KmOnBoard: 999999999.4 }, F)
     expect(r.tranzactie).toMatchObject({ litri: 1e9, valoare: 1e9, km: 999999999 })
     expect(JSON.parse(JSON.stringify(r.tranzactie)).litri).toBe(1e9)
     expect(numarStrict(1e9 + 1)).toEqual({ neinteles: true }); expect(numarStrict('1000000000,5')).toEqual({ neinteles: true })
@@ -445,6 +447,39 @@ describe('întăriri după review (r1 pe cod)', () => {
     Object.defineProperty(capcana, 'Station_Name', { enumerable: true, get() { throw new Error('bum') } })
     const r = await normalizeazaLot([b, capcana, b], F)
     expect(r.valide.length).toBe(2); expect(r.invalide.map(i => [i.index, i.motiv])).toEqual([[1, 'eroare_interna']])
+  })
+})
+
+describe('forma reală a răspunsurilor (proba din 11.12.2026)', () => {
+  it('login întoarce cheia ca text simplu comprimat: e acceptată, cu sau fără spații / linie nouă', async () => {
+    for (const s of [CHEIE, CHEIE + String.fromCharCode(10), '  ' + CHEIE + String.fromCharCode(13, 10)]) {
+      const { c, apeluri } = client([raspuns(plicText(s)), raspuns(plic([]))])
+      expect((await c.citesteTranzactii({ ...F })).randuri).toEqual([])
+      expect(apeluri[1].corp.authKey).toBe(CHEIE)
+    }
+  })
+  it('login cu text care nu e cheie (nici JSON valid) → format, fără al doilea apel', async () => {
+    for (const s of ['', 'OK', 'cheie cu spatii in ea', '<html>eroare</html>', CHEIE + ' ' + CHEIE]) {
+      const { c, apeluri } = client([raspuns(plicText(s))])
+      expect(await cod(c.citesteTranzactii({ ...F })), JSON.stringify(s)).toBe('format')
+      expect(apeluri.length).toBe(1)
+    }
+  })
+  it('tranzacțiile trebuie să fie JSON: text simplu → format', async () => {
+    const { c } = client([raspuns(plicText(CHEIE)), raspuns(plicText('nu e json'))])
+    expect(await cod(c.citesteTranzactii({ ...F }))).toBe('format')
+  })
+  it('un rând cu exact câmpurile reale se normalizează complet', async () => {
+    const rand = { Transaction_ID: 912345678, Transaction_Date: '2026-12-06 14:05:33', Transaction_Total: 412.37, Transaction_Volume: 54.2,
+      Transaction_PricePerLiter: 7.61, Plate_Number: 'PH 03 GAZ', Device_Code: '7001', Transaction_KmOnBoard: 184600, Invoice_Number: null,
+      Station_Name: 'Rompetrol Ploiesti Sud', Station_ID: 1234, Pump_Number: 3, Fuel: 'Efix Motorina', Fleet_Code: 214748, Fleet_Name: 'Flota' }
+    const r = await normalizeazaRand(rand, F)
+    expect(r.ok).toBe(true)
+    expect(r.tranzactie).toMatchObject({
+      tranzactie_ref: '912345678', tranzactie_la: '2026-12-06T12:05:33.000Z', ora_ambigua: false, data_alimentare: '2026-12-06',
+      device_code: '7001', eticheta_vehicul: 'PH 03 GAZ', statie: 'Rompetrol Ploiesti Sud', produs: 'Efix Motorina', litri: 54.2, valoare: 412.37, km: 184600,
+    })
+    expect(r.tranzactie.continut).toBe(rand) // câmpurile nefolosite (preț pe litru, pompă, flotă, factură) rămân în conținutul brut
   })
 })
 

@@ -1,19 +1,21 @@
 // Normalizarea tranzacțiilor Fill&Go (docs/logistica/ROMPETROL_API.md §5.1, §9, felia R1). Funcții pure, fără rețea și fără BD.
-// ATENȚIE — PRESUPUNERI: furnizorul nu documentează câmpurile răspunsului getTransactions. Numele din CORESPONDENTA sunt
-// variante plauzibile, NU un contract verificat; se fixează din prima probă reală (§9.1). Testele dovedesc logica, nu compatibilitatea.
+// Câmpurile răspunsului getTransactions sunt cele văzute la PROBA REALĂ din 11.12.2026 (30 de rânduri, 08–10.12.2026; doar nume, tipuri și
+// formate, fără valori): Transaction_ID (număr, unic pe rând), Transaction_Date („AAAA-LL-ZZ HH:MM:SS”, fără fus), Transaction_Volume,
+// Transaction_Total, Transaction_PricePerLiter, Transaction_KmOnBoard (numere), Plate_Number, Device_Code, Station_Name, Fuel (text),
+// Station_ID, Pump_Number, Fleet_Code (numere), Fleet_Name (text), Invoice_Number (null în probă). Potrivirea numelor nu ține cont de majuscule.
 // Ce vine de la furnizor e conținut extern: se păstrează ca date, nu se interpretează.
 // Regula de bază: nimic nu se ghicește și nimic nu se pierde tacit — ce nu se înțelege exact face rândul „invalid”, cu motiv, pentru om.
 
 export const CORESPONDENTA = Object.freeze({
-  tranzactie_ref: ['transaction_id', 'transactionid', 'trans_id', 'id_transaction', 'receipt_no', 'receiptnumber'],
-  tranzactie_la: ['transaction_date', 'transactiondate', 'trans_date', 'date_time', 'datetime', 'date'],
-  device_code: ['device_code', 'devicecode', 'card_number', 'cardnumber'],
-  eticheta_vehicul: ['vehicle_name', 'vehiclename', 'vehicle', 'license_plate', 'licenseplate', 'vehicle_id'],
-  statie: ['station_name', 'stationname', 'station'],
-  produs: ['product_name', 'productname', 'product'],
-  litri: ['quantity', 'qty', 'volume', 'liters', 'litri'],
-  valoare: ['amount', 'value', 'total', 'total_value'],
-  km: ['odometer', 'km', 'mileage'],
+  tranzactie_ref: ['transaction_id'],
+  tranzactie_la: ['transaction_date'],
+  device_code: ['device_code'],
+  eticheta_vehicul: ['plate_number'],
+  statie: ['station_name'],
+  produs: ['fuel'],
+  litri: ['transaction_volume'],
+  valoare: ['transaction_total'],
+  km: ['transaction_kmonboard'],
 })
 
 export const MOTIVE = Object.freeze(['nu_e_obiect', 'campuri_contradictorii', 'camp_neinteles', 'text_prea_lung', 'data_lipsa', 'data_neinteleasa', 'ora_inexistenta',
