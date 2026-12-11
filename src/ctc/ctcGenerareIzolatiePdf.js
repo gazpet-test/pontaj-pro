@@ -1,0 +1,70 @@
+// ════════════════════════════════════════════════════════════════
+// ctcGenerareIzolatiePdf.js — PDF A4 portret pentru „PV verificare izolație”: câte un proces-verbal pe pagină (toate PV-urile tronsonului, în ordinea
+// imparteInPv). Macheta după modelul CTC; FĂRĂ dată, rubricile de semnătură (șef șantier / controlor) GOALE: se semnează pe hârtie (decizia owner-ului
+// 07.12.2026). Nimic din document nu spune cum a fost produs. html2canvas + jsPDF încărcate DINAMIC; 2× requestAnimationFrame înainte de captură.
+// ════════════════════════════════════════════════════════════════
+import { textePv, CONFIG_IZOLATIE } from './ctcGenerareIzolatie.js'
+
+export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+export const ROLURI_SEMNATURA_IZOLATIE = ['ȘEF ȘANTIER,', 'CONTROLOR,']
+const FMT = { latime: 794, inaltime: 1123, mm: [210, 297] }
+
+const rand = (eticheta, valoare) => `<div style="margin:0 0 14px"><span>${esc(eticheta)}</span> ${valoare}</div>`
+const b = (v) => `<b>${esc(v)}</b>`
+
+// O pagină = un PV. `ctx` = { tronsonNr, aparat, obiectiv } (obiectivul = denumirea din cartea CTC; lipsă = rubrică goală).
+export function paginaPvHtml(pv, ctx, cfg = CONFIG_IZOLATIE) {
+  const t = textePv(pv, ctx, cfg)
+  return `<div data-pagina="1" style="width:${FMT.latime}px;height:${FMT.inaltime}px;padding:70px 72px 60px;box-sizing:border-box;background:#fff;color:#000;font-family:'Times New Roman',Times,serif;font-size:15px;line-height:1.35;position:relative;overflow:hidden">
+    <div style="font-size:12px;border-bottom:1px solid #000;padding-bottom:6px;margin-bottom:40px">
+      <div style="display:flex;justify-content:space-between;font-weight:700"><span>S.C GAZPET INSTAL SRL PLOIEȘTI</span><span>${esc(cfg.codFormular)}</span></div>
+      <div style="margin-top:4px"><b>OBIECTIVUL:</b> ${ctx.obiectiv ? `„${esc(ctx.obiectiv)}”` : ''}</div>
+    </div>
+    <div style="text-align:center;font-size:18px;font-weight:700;margin-bottom:6px">${esc(t.titlu)}</div>
+    <div style="text-align:center;font-size:16px;font-weight:700;margin-bottom:40px">${esc(t.subtitlu)}</div>
+    <div style="font-weight:700;text-decoration:underline;margin-bottom:18px">Valori efective ale principalilor parametri:</div>
+    ${rand('Dimensiunile țevii :', b(t.dimensiuni))}
+    ${rand('Lungime traseu verificat :', b(t.lungime))}
+    ${rand('Tip izolație :', b(t.tipIzolatie))}
+    ${rand('Uniformitate:', b(t.uniformitate))}
+    ${rand('Aspect:', b(t.aspect))}
+    ${rand('Aparat utilizat :', `${b(t.aparat)} , seria : ${b(t.serie)}`)}
+    ${rand('Tensiunea de încercare a continuității cu  defectoscopul cu scântei', `......${b(t.tensiuneKv)}...... (KV)`)}
+    ${rand('Verificarea s-a efectuat în conformitate cu :', b(t.norme))}
+    <div style="margin:26px 0 0"><span style="font-weight:700">În concluzie :</span> ${esc(t.concluzie)}</div>
+    <div data-semnaturi="1" style="display:flex;justify-content:space-between;margin-top:80px;font-weight:700">
+      ${ROLURI_SEMNATURA_IZOLATIE.map(r => `<div style="width:40%"><div>${esc(r)}</div><div style="height:60px"></div></div>`).join('')}
+    </div>
+  </div>`
+}
+
+// Depășirea paginii: pagina are overflow:hidden, deci tot conținutul (inclusiv un text lung care iese din propriul bloc) se vede în scrollHeight /
+// scrollWidth ale paginii și ale fiecărui descendent; oricare peste dimensiunea lui vizibilă = conținut tăiat.
+export function depasestePagina(el) {
+  if (el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1) return true
+  for (const c of el.querySelectorAll('*')) if (c.scrollWidth > c.clientWidth + 1 && getComputedStyle(c).overflow !== 'visible') return true
+  return false
+}
+
+/** → { blob, pagini }: un PV pe pagină. `pv` = imparteInPv(...).pv. */
+export async function genereazaPdfIzolatie({ pv, tronsonNr, aparat, obiectiv, cfg = CONFIG_IZOLATIE }) {
+  if (!Array.isArray(pv) || !pv.length) throw new Error('Nu e niciun PV de generat.')
+  const [{ default: jsPDF }, { default: html2canvas }] = await Promise.all([import('jspdf'), import('html2canvas')])
+  const host = document.createElement('div')
+  host.style.cssText = 'position:fixed;left:-20000px;top:0'
+  host.innerHTML = pv.map(p => paginaPvHtml(p, { tronsonNr, aparat, obiectiv }, cfg)).join('')
+  document.body.appendChild(host)
+  try {
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+    const pdf = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait' })
+    for (let i = 0; i < host.children.length; i++) {
+      const el = host.children[i]
+      // o pagină al cărei conținut depășește A4 s-ar tăia: eroare explicită (L12)
+      if (depasestePagina(el)) throw new Error(`PV-ul ${i + 1} nu încape pe o pagină A4.`)
+      const canvas = await html2canvas(el, { scale: 2, backgroundColor: '#fff' })
+      if (i > 0) pdf.addPage('a4', 'portrait')
+      pdf.addImage(canvas.toDataURL('image/jpeg', 0.92), 'JPEG', 0, 0, FMT.mm[0], FMT.mm[1])
+    }
+    return { blob: pdf.output('blob'), pagini: host.children.length }
+  } finally { document.body.removeChild(host) }
+}
