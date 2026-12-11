@@ -76,6 +76,7 @@ const RedariRaspunsPublic = lazy(() => import('./RedariRaspunsPublic.jsx'))   //
 const RedariInformarePublic = lazy(() => import('./RedariInformarePublic.jsx'))   // informarea GDPR completă (țintă QR/link din convocator), fără login
 // 📱 SMS (20261130b): ruta proprie /sms pentru owner și modulul 'sms' (utilizator / test); nivelul real îl dă BD-ul (fn_sms_nivel)
 const SmsPagina = lazy(() => import('./sms/SmsPagina.jsx'))
+const TvSantier = lazy(() => import('./tv/TvSantier.jsx'))   // 📺 dashboard TV în containerul de șantier, /tv/:proiect (doar citire)
 const AuthContext = createContext(null)
 const useAuth = () => useContext(AuthContext)
 
@@ -8957,10 +8958,14 @@ function SmsRoute() {
 
 // CHATBOT GATE - afișează ChatbotWidget DOAR pentru useri logați (cu profile)
 // ════════════════════════════════════════════════════════════════════════════
+// Dashboard TV (/tv/…): ecran de afișaj fără butoane plutitoare (chat, tichete, raportare)
+const usePeTv = () => useLocation().pathname.startsWith('/tv/')
+
 function ChatbotWidgetGate() {
   const { session, profile } = useAuth()
+  const peTv = usePeTv()
   // NU afișa dacă: nu există sesiune SAU profilul nu s-a încărcat încă SAU pe pagina login
-  if (!session || !profile) return null
+  if (!session || !profile || peTv) return null
   return <ChatbotWidget profile={profile} />
 }
 
@@ -8969,7 +8974,8 @@ function ChatbotWidgetGate() {
 // ════════════════════════════════════════════════════════════════════════════
 function InternalChatGate() {
   const { session, profile } = useAuth()
-  if (!session || !profile) return null
+  const peTv = usePeTv()
+  if (!session || !profile || peTv) return null
   return <InternalChat profile={profile} />
 }
 
@@ -8978,7 +8984,8 @@ function InternalChatGate() {
 // ════════════════════════════════════════════════════════════════════════════
 function BugReportGate() {
   const { session, profile } = useAuth()
-  if (!session || !profile) return null
+  const peTv = usePeTv()
+  if (!session || !profile || peTv) return null
   return <BugReportButton profile={profile} />
 }
 
@@ -8987,7 +8994,8 @@ function BugReportGate() {
 // ════════════════════════════════════════════════════════════════════════════
 function TichetModulGate() {
   const { session, profile } = useAuth()
-  if (!session || !profile) return null
+  const peTv = usePeTv()
+  if (!session || !profile || peTv) return null
   return <TichetModulButton profile={profile} />
 }
 
@@ -9053,6 +9061,8 @@ export default function App() {
         <Route path="/sms" element={<ProtectedRoute requireModule="sms"><Layout><SmsRoute/></Layout></ProtectedRoute>}/>
         <Route path="/integrari/:tab" element={<ProtectedRoute><Integrari/></ProtectedRoute>}/>
         <Route path="/integrari" element={<ProtectedRoute><Integrari/></ProtectedRoute>}/>
+        {/* Dashboard TV de șantier (docs/proiectare/DASHBOARD_TV_SANTIER.md): doar citire, fără Layout, pe tot ecranul */}
+        <Route path="/tv/:proiect" element={<ProtectedRoute requireModule="executie"><Suspense fallback={<LoadingScreen/>}><TvSantier/></Suspense></ProtectedRoute>}/>
         <Route path="*" element={<Navigate to="/" replace/>}/>
       </Routes>
       <ChatbotWidgetGate />
