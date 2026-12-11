@@ -4,6 +4,7 @@
 import React, { useEffect, useMemo, useState, useRef, useCallback } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { supabase } from './lib/supabase.js'
+import TichetCorecturaPontaj from './TichetCorecturaPontaj.jsx'   // corecturi de pontaj: Aprob / Resping (owner)
 import { AUTOR_AUTOMAT, ETICHETA_AUTOMAT, idsComentariiAutomate, autorComentariu, asteaptaRaspunsulTau, incarcaEvidenta, idsTichetePentruEvidenta, creeazaGeneratie } from './ticheteClarificari.js'
 
 const G = { bg:'#0D1117',surface:'#161B22',border:'#21262D',border2:'#30363D',text:'#E6EDF3',muted:'#8B949E',dim:'#6E7681',blue:'#58A6FF',green:'#3FB950',red:'#F85149',yellow:'#D29922',purple:'#BC8CFF',orange:'#F0883E',pink:'#F778BA',greenDim:'#1A3A1A',redDim:'#3A1A1A',yellowDim:'#3A2A0A',purpleDim:'#2A1F3A',blueDim:'#1A2A3A' }
@@ -1244,7 +1245,14 @@ function TichetDetailModal({ tichet: initialT, profiles, subcategorii, profile, 
   const genEvidentaT = useRef(creeazaGeneratie())
   useEffect(()=>{ genEvidentaT.current.incepe(t.id); setEvidentaT([]); setEvidentaEroare(false) }, [t.id])
 
+  // L24: doar ultima reîncărcare pentru tichetul curent aplică tichetul (Jak #1375 r2 P2)
+  const genReloadT = useRef(0)
+  const montatT = useRef(true)
+  useEffect(()=>{ montatT.current = true; return ()=>{ montatT.current = false; genReloadT.current++ } }, [])
+  useEffect(()=>{ genReloadT.current++ }, [t.id])
   const reload = useCallback(async()=>{
+    const gReload = ++genReloadT.current
+    const idReload = t.id
     const jetonEv = genEvidentaT.current.incepe(t.id)
     const [tkRes, comRes, istRes, asgRes, evRes] = await Promise.all([
       supabase.from('tichete').select('*').eq('id', t.id).maybeSingle(),
@@ -1254,7 +1262,11 @@ function TichetDetailModal({ tichet: initialT, profiles, subcategorii, profile, 
       // tabelul lipsă (migrare neaplicată) = nimic în plus; doar tichetele din butonul de raportare au evidență
       incarcaEvidenta(supabase, idsTichetePentruEvidenta([t]))
     ])
+    // garda se verifică înaintea FIECĂREI aplicări, și după fiecare await (Jak #1375 r3 P2)
+    const eCurenta = () => montatT.current && genReloadT.current === gReload && idReload === t.id
+    if(!eCurenta()) return null
     if(tkRes.data) setT(tkRes.data)
+    if(tkRes.error) show('Nu am putut reîncărca tichetul: ' + tkRes.error.message, 'error')
     if (genEvidentaT.current.eCurent(jetonEv)) { setEvidentaT(evRes.randuri); setEvidentaEroare(!!evRes.eroare) }
     setComentarii(comRes.data || [])
     setIstoric(istRes.data || [])
@@ -1270,6 +1282,7 @@ function TichetDetailModal({ tichet: initialT, profiles, subcategorii, profile, 
       const failed = []
       for(const p of tkRes.data.poze_paths){
         const { data, error } = await supabase.storage.from('tichete-atasamente').createSignedUrl(p, 600)
+        if(!eCurenta()) return null   // o citire mai nouă (sau alt tichet) a preluat între timp
         if(error || !data?.signedUrl){
           console.error('Eroare semnare poză:', p, error)
           failed.push(p.split('/').pop() || p)
@@ -1285,6 +1298,9 @@ function TichetDetailModal({ tichet: initialT, profiles, subcategorii, profile, 
     } else {
       setPozeUrls([])
     }
+    // corecturi de pontaj: true doar dacă ACEASTĂ citire a fost aplicată; false = eroare; null = depășită de o citire mai nouă
+    if(!eCurenta()) return null
+    return !tkRes.error && !!tkRes.data
   }, [t.id, show])
 
   useEffect(()=>{ reload() }, [reload])
@@ -1436,6 +1452,8 @@ function TichetDetailModal({ tichet: initialT, profiles, subcategorii, profile, 
           </div>
         </div>
       )}
+
+      <TichetCorecturaPontaj tichet={t} profile={profile} show={show} onDecis={async()=>{ const ok = await reload(); onChanged(); return ok }} />
 
       {/* Info meta */}
       <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:10,marginBottom:14,fontSize:12}}>
