@@ -1262,9 +1262,11 @@ function TichetDetailModal({ tichet: initialT, profiles, subcategorii, profile, 
       // tabelul lipsă (migrare neaplicată) = nimic în plus; doar tichetele din butonul de raportare au evidență
       incarcaEvidenta(supabase, idsTichetePentruEvidenta([t]))
     ])
-    const curentT = montatT.current && genReloadT.current === gReload && idReload === t.id
-    if(curentT && tkRes.data) setT(tkRes.data)
-    if(curentT && tkRes.error) show('Nu am putut reîncărca tichetul: ' + tkRes.error.message, 'error')
+    // garda se verifică înaintea FIECĂREI aplicări, și după fiecare await (Jak #1375 r3 P2)
+    const eCurenta = () => montatT.current && genReloadT.current === gReload && idReload === t.id
+    if(!eCurenta()) return null
+    if(tkRes.data) setT(tkRes.data)
+    if(tkRes.error) show('Nu am putut reîncărca tichetul: ' + tkRes.error.message, 'error')
     if (genEvidentaT.current.eCurent(jetonEv)) { setEvidentaT(evRes.randuri); setEvidentaEroare(!!evRes.eroare) }
     setComentarii(comRes.data || [])
     setIstoric(istRes.data || [])
@@ -1280,6 +1282,7 @@ function TichetDetailModal({ tichet: initialT, profiles, subcategorii, profile, 
       const failed = []
       for(const p of tkRes.data.poze_paths){
         const { data, error } = await supabase.storage.from('tichete-atasamente').createSignedUrl(p, 600)
+        if(!eCurenta()) return null   // o citire mai nouă (sau alt tichet) a preluat între timp
         if(error || !data?.signedUrl){
           console.error('Eroare semnare poză:', p, error)
           failed.push(p.split('/').pop() || p)
@@ -1296,7 +1299,7 @@ function TichetDetailModal({ tichet: initialT, profiles, subcategorii, profile, 
       setPozeUrls([])
     }
     // corecturi de pontaj: true doar dacă ACEASTĂ citire a fost aplicată; false = eroare; null = depășită de o citire mai nouă
-    if(!(montatT.current && genReloadT.current === gReload)) return null
+    if(!eCurenta()) return null
     return !tkRes.error && !!tkRes.data
   }, [t.id, show])
 
