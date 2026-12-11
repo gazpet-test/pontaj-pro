@@ -620,6 +620,12 @@ describe('răspunsul în flux (SSE)', () => {
       'stop de bloc după message_delta (review r2)': fluxComplet({ inchide: false }).flatMap(e => (e.type === 'message_delta' ? [e, { type: 'content_block_stop', index: 2 }] : [e])),
       'două message_delta (review r2)': cu(idxDeltaMesaj + 1, ev[idxDeltaMesaj]),
       'tip de bloc moștenit toString (review r2)': cu(idxStartText, { type: 'content_block_start', index: 1, content_block: { type: 'toString' } }),
+      'unealtă fără nicio delta JSON (review r4)': ev.filter(e => !(e.type === 'content_block_delta' && e.index === 2)),
+      'message_delta fără stop_reason, cu motiv provizoriu în message_start (review r4)': ev.map(e => (e.type === 'message_start' ? { ...e, message: { ...e.message, stop_reason: 'tool_use' } }
+        : e.type === 'message_delta' ? { ...e, delta: { stop_sequence: null } } : e)),
+      'bloc text cu text inițial (review r4)': ev.map(e => (e.type === 'content_block_start' && e.index === 1 ? { ...e, content_block: { type: 'text', text: 'injectat' } } : e)),
+      'unealtă cu input inițial (review r4)': ev.map(e => (e.type === 'content_block_start' && e.index === 2 ? { ...e, content_block: { ...e.content_block, input: { tip: 'grafic' } } } : e)),
+      'unealtă fără nume (review r4)': ev.map(e => (e.type === 'content_block_start' && e.index === 2 ? { ...e, content_block: { type: 'tool_use', id: 'tu_1', input: {} } } : e)),
       'message_delta fără usage (review r3)': ev.map(e => (e.type === 'message_delta' ? { type: 'message_delta', delta: e.delta } : e)),
       'bloc 1 deschis înainte de închiderea blocului 0 (review r3)': ev.filter(e => !(e.type === 'content_block_stop' && e.index === 0)).flatMap(e => (e.type === 'content_block_start' && e.index === 1 ? [e, { type: 'content_block_stop', index: 0 }] : [e])),
       'indice text "0" (review r3)': cu(4, { type: 'content_block_delta', index: '0', delta: { type: 'signature_delta', signature: 'z' } }),

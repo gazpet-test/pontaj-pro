@@ -134,8 +134,13 @@ function asambleazaFluxStrict(text) {
     if (e.type === 'content_block_start') {
       const cb = e.content_block
       if (deltaMesaj || e.index !== continut.length || (continut.length && !inchise.has(continut.length - 1)) || !cb || typeof cb !== 'object' || typeof cb.type !== 'string' || !Object.hasOwn(BLOCURI_FLUX, cb.type)) return null
+      // câmpurile inițiale ale blocului, exact cum le trimite API-ul (review r4 P2): text gol, gândire goală, unealtă cu id / nume și input {}
+      const gol = v => v && typeof v === 'object' && !Array.isArray(v) && !Object.keys(v).length
+      if ((cb.type === 'text' && cb.text !== '') || (cb.type === 'thinking' && (cb.thinking !== '' || typeof cb.signature !== 'string'))
+        || (cb.type === 'tool_use' && (typeof cb.id !== 'string' || !cb.id || typeof cb.name !== 'string' || !cb.name || !gol(cb.input)))
+        || (cb.type === 'redacted_thinking' && typeof cb.data !== 'string')) return null
       const nou = { ...cb }
-      if (nou.type === 'tool_use') { nou.input = {}; json.set(e.index, '') }
+      if (nou.type === 'tool_use') { nou.input = {}; json.set(e.index, null) }   // null = nicio delta JSON primită încă
       continut.push(nou)
     } else if (e.type === 'content_block_delta') {
       const cb = Number.isInteger(e.index) ? continut[e.index] : undefined, d = e.delta
@@ -143,7 +148,7 @@ function asambleazaFluxStrict(text) {
       if (d.type === 'text_delta' && typeof d.text === 'string') cb.text = (cb.text ?? '') + d.text
       else if (d.type === 'thinking_delta' && typeof d.thinking === 'string') cb.thinking = (cb.thinking ?? '') + d.thinking
       else if (d.type === 'signature_delta' && typeof d.signature === 'string') cb.signature = (cb.signature ?? '') + d.signature
-      else if (d.type === 'input_json_delta' && typeof d.partial_json === 'string') json.set(e.index, json.get(e.index) + d.partial_json)
+      else if (d.type === 'input_json_delta' && typeof d.partial_json === 'string') json.set(e.index, (json.get(e.index) ?? '') + d.partial_json)
       else return null
     } else if (e.type === 'content_block_stop') {
       const cb = Number.isInteger(e.index) ? continut[e.index] : undefined
@@ -151,15 +156,17 @@ function asambleazaFluxStrict(text) {
       inchise.add(e.index)
       if (cb.type === 'tool_use') {
         const j = json.get(e.index)
+        // o unealtă fără nicio delta JSON nu e o predare completă (review r4 P1); uneltele generatorului au toate câmpuri obligatorii
         let v
-        try { v = j.trim() ? JSON.parse(j) : {} } catch { v = undefined }
+        try { v = j === null ? undefined : JSON.parse(j) } catch { v = undefined }
         // inputul unei unelte e un obiect JSON; null, listă, număr, text sau JSON rupt = abatere (review r2 P1: și literalul null)
         if (v === null || typeof v !== 'object' || Array.isArray(v)) { cb.input = null; rupte.add(e.index) } else cb.input = v
       }
     } else if (e.type === 'message_delta') {
-      if (deltaMesaj || !e.delta || typeof e.delta !== 'object') return null   // un singur message_delta
+      // un singur message_delta, cu stop_reason explicit (review r4 P1: nu se păstrează motivul provizoriu din message_start)
+      if (deltaMesaj || !e.delta || typeof e.delta !== 'object' || typeof e.delta.stop_reason !== 'string' || !e.delta.stop_reason) return null
       deltaMesaj = true
-      if ('stop_reason' in e.delta) mesaj.stop_reason = e.delta.stop_reason
+      mesaj.stop_reason = e.delta.stop_reason
       if ('stop_sequence' in e.delta) mesaj.stop_sequence = e.delta.stop_sequence
       // consumul final vine în message_delta (cumulat); fără el, output_tokens din message_start e doar provizoriu → abatere (review r3 P1)
       if (!e.usage || typeof e.usage !== 'object' || !Number.isInteger(e.usage.output_tokens) || e.usage.output_tokens < 0) return null
