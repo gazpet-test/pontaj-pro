@@ -20,7 +20,13 @@ export default function TichetCorecturaPontaj({ tichet, profile, onDecis, show }
     return () => { stare.current.montat = false; stare.current.generatie++ }
   }, [])
   useEffect(() => { setLucreaza(false); setNereconciliat(false) }, [tichet?.id])
-  const reincarca = async (curent) => { const ok = await onDecis(); if (curent()) setNereconciliat(ok === false) }
+  // orice eșec al reîncărcării (false, null = depășită de altă citire, excepție) păstrează blocajul până la o citire reușită (Jak #1375 r2 P1)
+  const reincarca = async (curent) => {
+    let ok = false
+    try { ok = (await onDecis()) === true } catch (_) { ok = false }
+    if (curent()) setNereconciliat(!ok)
+    return ok
+  }
 
   const r = citesteCorectura(tichet?.metadata)
   const decide = async (valoare) => {

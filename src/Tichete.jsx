@@ -1245,7 +1245,14 @@ function TichetDetailModal({ tichet: initialT, profiles, subcategorii, profile, 
   const genEvidentaT = useRef(creeazaGeneratie())
   useEffect(()=>{ genEvidentaT.current.incepe(t.id); setEvidentaT([]); setEvidentaEroare(false) }, [t.id])
 
+  // L24: doar ultima reîncărcare pentru tichetul curent aplică tichetul (Jak #1375 r2 P2)
+  const genReloadT = useRef(0)
+  const montatT = useRef(true)
+  useEffect(()=>{ montatT.current = true; return ()=>{ montatT.current = false; genReloadT.current++ } }, [])
+  useEffect(()=>{ genReloadT.current++ }, [t.id])
   const reload = useCallback(async()=>{
+    const gReload = ++genReloadT.current
+    const idReload = t.id
     const jetonEv = genEvidentaT.current.incepe(t.id)
     const [tkRes, comRes, istRes, asgRes, evRes] = await Promise.all([
       supabase.from('tichete').select('*').eq('id', t.id).maybeSingle(),
@@ -1255,8 +1262,9 @@ function TichetDetailModal({ tichet: initialT, profiles, subcategorii, profile, 
       // tabelul lipsă (migrare neaplicată) = nimic în plus; doar tichetele din butonul de raportare au evidență
       incarcaEvidenta(supabase, idsTichetePentruEvidenta([t]))
     ])
-    if(tkRes.data) setT(tkRes.data)
-    if(tkRes.error) show('Nu am putut reîncărca tichetul: ' + tkRes.error.message, 'error')
+    const curentT = montatT.current && genReloadT.current === gReload && idReload === t.id
+    if(curentT && tkRes.data) setT(tkRes.data)
+    if(curentT && tkRes.error) show('Nu am putut reîncărca tichetul: ' + tkRes.error.message, 'error')
     if (genEvidentaT.current.eCurent(jetonEv)) { setEvidentaT(evRes.randuri); setEvidentaEroare(!!evRes.eroare) }
     setComentarii(comRes.data || [])
     setIstoric(istRes.data || [])
@@ -1287,7 +1295,9 @@ function TichetDetailModal({ tichet: initialT, profiles, subcategorii, profile, 
     } else {
       setPozeUrls([])
     }
-    return !tkRes.error && !!tkRes.data   // corecturi de pontaj: false = starea nu s-a putut reconcilia
+    // corecturi de pontaj: true doar dacă ACEASTĂ citire a fost aplicată; false = eroare; null = depășită de o citire mai nouă
+    if(!(montatT.current && genReloadT.current === gReload)) return null
+    return !tkRes.error && !!tkRes.data
   }, [t.id, show])
 
   useEffect(()=>{ reload() }, [reload])
