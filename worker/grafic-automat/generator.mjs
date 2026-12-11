@@ -14,7 +14,9 @@ export const PROMPT_SISTEM = readFileSync(new URL('./prompts/generator_sistem.md
 export const VERSIUNE_PROMPT = createHash('sha256').update(PROMPT_SISTEM, 'utf8').digest('hex')
 export const URL_API = 'https://api.anthropic.com/v1/messages'
 export const URL_NUMARARE = 'https://api.anthropic.com/v1/messages/count_tokens'
-export const LIMITE_GENERATOR = Object.freeze({ ture: 80, bucati: 60, maxTokens: 20000, bucataDocument: 40000, corecturi: 2, reincercariOcupat: 2, timeoutMs: 600000,
+// maxTokens 32000 + effort „low” (11.12.2026, testul Șincai cererea 4): la Opus 5.5 gândirea nu se poate opri și intră în max_tokens,
+// iar la effort implicit („medium”) 3 apeluri la rând s-au oprit la exact 20000 de tokeni. effort scurtează gândirea; 32000 lasă loc unei bucăți.
+export const LIMITE_GENERATOR = Object.freeze({ ture: 80, bucati: 60, maxTokens: 32000, effort: 'low', bucataDocument: 40000, corecturi: 2, reincercariOcupat: 2, timeoutMs: 600000,
   potriviri: 20, contextPotrivire: 300, timeoutNumarareMs: 60000 })
 
 export const UNELTE = [
@@ -87,10 +89,11 @@ export async function apelApi({ fetch: f, apiKey, corpText, timeoutMs = LIMITE_G
   try { return { fel: 'ok', corp: JSON.parse(await r.text()) } } catch { return { fel: 'necunoscut', status: 200 } }
 }
 
-// Numărarea tokenilor cererii (POST /v1/messages/count_tokens — gratuită, nu rulează modelul): exact corpul apelului, fără max_tokens.
+// Numărarea tokenilor cererii (POST /v1/messages/count_tokens — gratuită, nu rulează modelul): exact corpul apelului, fără max_tokens și output_config
+// (parametri de ieșire, nu schimbă intrarea; un câmp respins de count_tokens ar arunca rezervarea pe estimarea pe octeți, de 3–4 ori prea mare).
 // → numărul (întreg > 0) sau null la ORICE abatere (rețea, timeout, HTTP ≠ 200, corp ilizibil, câmp lipsă / nevalid): atunci rămâne estimarea pe octeți.
 export async function numaraTokeni({ fetch: f, apiKey, corp, timeoutMs = LIMITE_GENERATOR.timeoutNumarareMs }) {
-  const { max_tokens: _, ...deNumarat } = corp
+  const { max_tokens: _, output_config: _o, ...deNumarat } = corp
   try {
     const r = await f(URL_NUMARARE, { method: 'POST', headers: { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
       body: JSON.stringify(deNumarat), signal: AbortSignal.timeout(timeoutMs) })
@@ -104,15 +107,27 @@ export async function numaraTokeni({ fetch: f, apiKey, corp, timeoutMs = LIMITE_
 //   plata = { rezerva(cheie, suma, model) → {ok, motiv?}, deconteaza(cheie, rezultat, cost, tin, tout), semnal() } — legate de cererea preluată
 //   citesteDocument(id) → text (deja verificat pe sha256 de worker)
 // → { iesire (validată), apeluri, cost_usd }   |   aruncă EroareGenerator
+// Rezumatul unui răspuns tăiat, fără conținut: numărul de blocuri de gândire, lungimea textului, numele uneltelor. Merge în nota cererii.
+export function descrieTaiere(continut) {
+  const b = Array.isArray(continut) ? continut : []
+  const gandire = b.filter(x => x?.type === 'thinking' || x?.type === 'redacted_thinking').length
+  const text = b.filter(x => x?.type === 'text').reduce((n, x) => n + String(x.text ?? '').length, 0)
+  const unelte = b.filter(x => x?.type === 'tool_use').map(x => /^[a-z_]{1,40}$/.test(String(x.name)) ? x.name : '?')
+  return `gândire ${gandire}, text ${text} car., unelte ${unelte.length ? unelte.join('+') : 'niciuna'}`
+}
+
 export async function genereaza({ intrari, parametriEfectivi, model, apiKey, fetch: f = globalThis.fetch, plata, citesteDocument, asteapta = ms => new Promise(r => setTimeout(r, ms)),
   limite = LIMITE_GENERATOR }) {
   const documente = new Map((intrari.documente || []).map(d => [Number(d.id), d]))
   const messages = [{ role: 'user', content: [{ type: 'text', text: mesajInitial(intrari, parametriEfectivi) }] }]
   const bucati = new Map(), respingeri = new Map()
   let apeluri = 0, cost = 0, corecturi = 0, ocupat = 0, indemnuri = 0, trunchieri = 0, numarareNesigura = false
+  const taieri = []
   for (let tura = 0; tura < limite.ture; tura++) {
     const corp = { model, max_tokens: limite.maxTokens, system: [{ type: 'text', text: PROMPT_SISTEM, cache_control: { type: 'ephemeral' } }],
-      tools: UNELTE, tool_choice: { type: 'auto' }, messages: cuCacheRulant(messages) }
+      tools: UNELTE, tool_choice: { type: 'auto', disable_parallel_tool_use: true }, messages: cuCacheRulant(messages) }
+    // o singură unealtă pe răspuns: o bucată de cel mult 80 de activități nu mai poate fi lipită de alte bucăți în același răspuns
+    if (limite.effort) corp.output_config = { effort: limite.effort }
     const corpText = JSON.stringify(corp)
     // rezervarea: minimul dintre estimarea pe octeți (ipoteza veche tokeni ≤ octeți + 4000, de 3–4 ori prea mare) și cea din tokenii numărați de API (decizia owner-ului 10.12.2026);
     // numărarea eșuată = doar octeții (ca înainte). Plafonul de 2 $ pe apel se aplică pe rezervarea aleasă.
@@ -162,7 +177,9 @@ export async function genereaza({ intrari, parametriEfectivi, model, apiKey, fet
     await plata.semnal()
     const stop = r.corp.stop_reason
     if (stop === 'max_tokens') {
-      if (++trunchieri > 2) throw new EroareGenerator('trunchiat', 'răspunsul generatorului a fost tăiat la limita de tokeni (nimic parțial nu se folosește)')
+      // diagnostic fără conținut (11.12.2026): ce tipuri de blocuri au venit în răspunsul tăiat — gândire, text, unelte (doar numele)
+      taieri.push(descrieTaiere(r.corp.content))
+      if (++trunchieri > 2) throw new EroareGenerator('trunchiat', `răspunsul generatorului a fost tăiat la limita de tokeni (nimic parțial nu se folosește); răspunsuri tăiate: ${taieri.join(' / ')}`)
       messages[messages.length - 1].content.push({ type: 'text', text: 'Raspunsul tau anterior a fost taiat la limita de lungime si a fost ignorat in intregime. Preda mai putin intr-un apel: preda_bucata cu cel mult 60 de activitati, sau cel mult 25 de intrebari pe predare, apoi preda_grafic.' })
       continue
     }

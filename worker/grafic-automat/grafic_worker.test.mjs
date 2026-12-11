@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto'
 import { costDinUsage, rezervaMaxima, rezervaDinTokeni, MARJA_NUMARARE, TOKENI_MARJA, rotunjesteSus, PRETURI, TOKENI_ASCUNSI, MAX_APEL_USD, PLAFON_CERERE_USD } from './cost.mjs'
 import { valideazaIesire, valideazaBucata, SCHEMA_BUCATA, LIMITE } from './schema.mjs'
 import { creeazaRpc, creeazaCoada, cuReluare, EroareRpc } from './rpc.mjs'
-import { genereaza, EroareGenerator, PROMPT_SISTEM, VERSIUNE_PROMPT, mesajInitial, citesteCerinte, neutralizeazaTaguri, LIMITE_GENERATOR, cautaInDocumente, normalizeazaCuHarta, cuCacheRulant, numaraTokeni, URL_NUMARARE, URL_API } from './generator.mjs'
+import { genereaza, EroareGenerator, PROMPT_SISTEM, VERSIUNE_PROMPT, mesajInitial, citesteCerinte, descrieTaiere, neutralizeazaTaguri, LIMITE_GENERATOR, cautaInDocumente, normalizeazaCuHarta, cuCacheRulant, numaraTokeni, URL_NUMARARE, URL_API } from './generator.mjs'
 import { proceseazaCerere, parametriEfectivi, intrebariDeterministe, rezultatMotor, dataValida, limitaCerere, semnalOprire, codIesireCerere } from './worker.mjs'
 import { citesteConfig } from './config.mjs'
 import { costApel } from '../../supabase/functions/_shared/haiku55.ts'
@@ -430,6 +430,16 @@ describe('generatorul', () => {
       expect(plata.ev[1][2]).toBe('decontat')
     }
   })
+  it('trunchierea: nota spune ce tipuri de blocuri au venit (gândire / text / unelte), fără conținut', async () => {
+    const taiat = c => raspunsApi(c, 'max_tokens')
+    const api = apiFals([taiat([{ type: 'thinking', thinking: '' }]), taiat([{ type: 'thinking', thinking: '' }, { type: 'text', text: 'abc SECRET' }]),
+      taiat([{ type: 'thinking', thinking: '' }, unealta('preda_bucata', { obiect: 'O1', activitati: [] }), unealta('Rău<x>', {})])])
+    const e = await rulare(api, plataFalsa()).catch(err => err)
+    expect(e.motiv).toBe('trunchiat')
+    expect(e.message).toContain('gândire 1, text 0 car., unelte niciuna / gândire 1, text 10 car., unelte niciuna / gândire 1, text 0 car., unelte preda_bucata+?')
+    expect(e.message).not.toContain('SECRET'); expect(e.message).not.toContain('O1'); expect(e.message).not.toContain('Rău')
+    expect(descrieTaiere(null)).toBe('gândire 0, text 0 car., unelte niciuna')
+  })
   it('rezervarea refuzată de BD (poarta / plafon) = niciun apel la API', async () => {
     const api = apiFals([])
     const e = await rulare(api, plataFalsa({ refuz: 'plafon' })).catch(err => err)
@@ -502,10 +512,10 @@ describe('generatorul', () => {
     expect(e.message).toMatch(/> 2 \$/)
     expect(plata.ev).toHaveLength(0)
   })
-  it('plafonul pe apel = 2 $ (decizia owner-ului 09.12.2026): cu max_tokens 20000 încap ~316 KB de cerere ((316000 + 4000) · 5e-6 + 0,4 = 2), peste nu', () => {
+  it('plafonul pe apel = 2 $ (decizia owner-ului 09.12.2026): cu max_tokens 32000 încap ~268 KB de cerere ((268000 + 4000) · 5e-6 + 0,64 = 2), peste nu', () => {
     expect(MAX_APEL_USD).toBe(2)
-    expect(rezervaMaxima('claude-opus-5-5', 300000, LIMITE_GENERATOR.maxTokens)).toBeLessThanOrEqual(MAX_APEL_USD)
-    expect(rezervaMaxima('claude-opus-5-5', 330000, LIMITE_GENERATOR.maxTokens)).toBeGreaterThan(MAX_APEL_USD)
+    expect(rezervaMaxima('claude-opus-5-5', 260000, LIMITE_GENERATOR.maxTokens)).toBeLessThanOrEqual(MAX_APEL_USD)
+    expect(rezervaMaxima('claude-opus-5-5', 280000, LIMITE_GENERATOR.maxTokens)).toBeGreaterThan(MAX_APEL_USD)
   })
 })
 
@@ -545,9 +555,20 @@ describe('numărarea tokenilor înaintea apelului', () => {
     const r = await ruleazaMare(api, plata)
     expect(r.iesire).toEqual(GRAFIC_MIC())
     expect(api.numarari).toHaveLength(1); expect(api.cereri).toHaveLength(1)
-    expect(plata.ev[0]).toEqual(['rezerva', plata.ev[0][1], 0.72, 'claude-opus-5-5'])
+    expect(plata.ev[0]).toEqual(['rezerva', plata.ev[0][1], 0.96, 'claude-opus-5-5'])   // (63000 + 1000) · 5e-6 + 32000 · 20e-6
     expect(api.numarari[0].corp.messages).toEqual(api.cereri[0].corp.messages)     // s-a numărat exact ce a plecat
-    expect(api.cereri[0].corp.max_tokens).toBe(20000)
+    expect(api.cereri[0].corp.max_tokens).toBe(32000)
+  })
+  it('o singură unealtă pe răspuns + effort low pe apel; count_tokens primește tool_choice, dar nu output_config (11.12.2026)', async () => {
+    const plata = plataFalsa(), api = apiFals([raspunsApi([unealta('preda_grafic', GRAFIC_MIC())])], { numarare: () => raspunsHttp(200, { input_tokens: 60000 }) })
+    await ruleazaMare(api, plata)
+    expect(api.cereri[0].corp.tool_choice).toEqual({ type: 'auto', disable_parallel_tool_use: true })
+    expect(api.cereri[0].corp.output_config).toEqual({ effort: 'low' })
+    expect(api.cereri[0].corp.thinking).toBeUndefined()
+    expect(api.numarari[0].corp.tool_choice).toEqual({ type: 'auto', disable_parallel_tool_use: true })
+    expect(api.numarari[0].corp).not.toHaveProperty('output_config'); expect(api.numarari[0].corp).not.toHaveProperty('max_tokens')
+    const { max_tokens: _m, output_config: _o, ...fara } = api.cereri[0].corp
+    expect(api.numarari[0].corp).toEqual(fara)
   })
   it('numărarea eșuată = estimarea pe octeți (ca înainte): ~300 KB se oprește înaintea rezervării și a apelului plătit, cu motivul spus', async () => {
     for (const x of ['retea', raspunsHttp(500, {}), raspunsHttp(200, {})]) {

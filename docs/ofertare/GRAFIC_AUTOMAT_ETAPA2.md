@@ -151,3 +151,15 @@ Sunt permise cel mult 60 de bucăți și 80 de ture; o bucată are cel mult 80 d
 Contextul inițial folosește JSON compact, articole tabelare grupate și texte scurtate, pentru a reduce costul primului apel. În fixture-ul sintetic cu 520 de articole și 520 de cerințe lungi, mesajul scade de la 1.169.712 la 300.392 caractere (74,32%); reducerea reală depinde de date. Denumirile articolelor sunt limitate la 120 de caractere, iar cerințele la 300, cu marcarea restului. `citeste_cerinta` poate citi integral 1–20 de cerințe ale licitației, ca date delimitate; un ID necunoscut respinge citirea.
 
 Raport implementare: `schema.mjs` validează și combină bucățile; `generator.mjs` gestionează uneltele, limitele și trunchierea; `grafic_worker.test.mjs` adaugă probe simulate pentru combinare, corectare, înlocuire, duplicate, întrebări, trunchiere și limite. Testele rulează în vitest (worker/grafic-automat), cu API-ul simulat.
+
+### Gândirea modelului și o unealtă pe răspuns (11.12.2026)
+
+Testul pe cererea 4 (Șincai–Balda) s-a oprit după 2,00 $: toate cele trei răspunsuri au avut exact 20.000 de tokeni la ieșire și au fost tăiate.
+La Claude Opus 5.5 gândirea nu se poate opri și intră în `max_tokens`; la efortul implicit (`medium`) planificarea a ~500 de activități
+consumă tot bugetul înainte de vreo bucată. Schimbări:
+- `output_config.effort = "low"` pe fiecare apel (gândire scurtă); `max_tokens` revine la 32.000, ca să încapă gândirea plus o bucată.
+  Rezervarea pe apel la ~138k tokeni de intrare: ~1,37 $ (sub plafonul de 2 $).
+- `tool_choice = { type: "auto", disable_parallel_tool_use: true }`: cel mult o unealtă pe răspuns, deci o singură bucată (≤ 80 de activități).
+- `count_tokens` primește același corp fără `max_tokens` și `output_config` (parametri de ieșire).
+- La un răspuns tăiat, nota cererii spune ce blocuri au venit (gândire, lungimea textului, numele uneltelor), fără conținut.
+  Răspunsul tăiat rămâne ignorat integral: cu o singură unealtă pe răspuns nu există bucăți complete de salvat dintr-un răspuns tăiat.
