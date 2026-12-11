@@ -4,6 +4,7 @@
 import React, { useEffect, useMemo, useState, useRef, useCallback } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { supabase } from './lib/supabase.js'
+import TichetCorecturaPontaj from './TichetCorecturaPontaj.jsx'   // corecturi de pontaj: Aprob / Resping (owner)
 import { AUTOR_AUTOMAT, ETICHETA_AUTOMAT, idsComentariiAutomate, autorComentariu, asteaptaRaspunsulTau, incarcaEvidenta, idsTichetePentruEvidenta, creeazaGeneratie } from './ticheteClarificari.js'
 
 const G = { bg:'#0D1117',surface:'#161B22',border:'#21262D',border2:'#30363D',text:'#E6EDF3',muted:'#8B949E',dim:'#6E7681',blue:'#58A6FF',green:'#3FB950',red:'#F85149',yellow:'#D29922',purple:'#BC8CFF',orange:'#F0883E',pink:'#F778BA',greenDim:'#1A3A1A',redDim:'#3A1A1A',yellowDim:'#3A2A0A',purpleDim:'#2A1F3A',blueDim:'#1A2A3A' }
@@ -1436,6 +1437,8 @@ function TichetDetailModal({ tichet: initialT, profiles, subcategorii, profile, 
           </div>
         </div>
       )}
+
+      <TichetCorecturaPontaj tichet={t} profile={profile} show={show} onDecis={async()=>{ await reload(); onChanged() }} />
 
       {/* Info meta */}
       <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:10,marginBottom:14,fontSize:12}}>
