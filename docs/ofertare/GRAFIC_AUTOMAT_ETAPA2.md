@@ -163,3 +163,12 @@ consumă tot bugetul înainte de vreo bucată. Schimbări:
 - `count_tokens` primește același corp fără `max_tokens` și `output_config` (parametri de ieșire).
 - La un răspuns tăiat, nota cererii spune ce blocuri au venit (gândire, lungimea textului, numele uneltelor), fără conținut.
   Răspunsul tăiat rămâne ignorat integral: cu o singură unealtă pe răspuns nu există bucăți complete de salvat dintr-un răspuns tăiat.
+
+### Răspunsul în flux (11.12.2026, seara)
+
+Testul pe cererea 6 s-a oprit după 5 minute, fără răspuns: fetch-ul din Node (undici) închide conexiunea dacă antetul răspunsului nu vine
+în 300 de secunde, iar un apel fără flux trimite antetul abia când răspunsul e gata. Costul apelului a rămas necunoscut (socotit la rezervare, 1,37 $).
+Acum apelul cere `stream: true`: antetul vine imediat, datele curg pe parcurs, iar `asambleazaFlux` reconstruiește mesajul ca la un apel fără flux
+(gândirea cu semnătura neatinsă, textul, uneltele din JSON-ul pe bucăți, `stop_reason`, consumul cumulat din `message_delta`).
+Orice abatere (eveniment `error`, flux fără `message_stop`, JSON ilizibil, bloc neînchis într-un răspuns netăiat) = cost necunoscut, ca înainte.
+`count_tokens` primește corpul fără `stream`. Limita de 10 minute pe apel rămâne.

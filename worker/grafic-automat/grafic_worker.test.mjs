@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto'
 import { costDinUsage, rezervaMaxima, rezervaDinTokeni, MARJA_NUMARARE, TOKENI_MARJA, rotunjesteSus, PRETURI, TOKENI_ASCUNSI, MAX_APEL_USD, PLAFON_CERERE_USD } from './cost.mjs'
 import { valideazaIesire, valideazaBucata, SCHEMA_BUCATA, LIMITE } from './schema.mjs'
 import { creeazaRpc, creeazaCoada, cuReluare, EroareRpc } from './rpc.mjs'
-import { genereaza, EroareGenerator, PROMPT_SISTEM, VERSIUNE_PROMPT, mesajInitial, citesteCerinte, descrieTaiere, neutralizeazaTaguri, LIMITE_GENERATOR, cautaInDocumente, normalizeazaCuHarta, cuCacheRulant, numaraTokeni, URL_NUMARARE, URL_API } from './generator.mjs'
+import { genereaza, EroareGenerator, PROMPT_SISTEM, VERSIUNE_PROMPT, mesajInitial, citesteCerinte, descrieTaiere, asambleazaFlux, apelApi, neutralizeazaTaguri, LIMITE_GENERATOR, cautaInDocumente, normalizeazaCuHarta, cuCacheRulant, numaraTokeni, URL_NUMARARE, URL_API } from './generator.mjs'
 import { proceseazaCerere, parametriEfectivi, intrebariDeterministe, rezultatMotor, dataValida, limitaCerere, semnalOprire, codIesireCerere } from './worker.mjs'
 import { citesteConfig } from './config.mjs'
 import { costApel } from '../../supabase/functions/_shared/haiku55.ts'
@@ -520,6 +520,67 @@ describe('generatorul', () => {
 })
 
 // ─────────────── costul exact înaintea apelului (count_tokens, decizia owner-ului 10.12.2026; plafonul de 2 $ pe apel rămâne) ───────────────
+// ─────────────── răspunsul în flux (SSE), 11.12.2026: fără flux, fetch-ul din Node închide conexiunea după 5 minute fără antet ───────────────
+const sse = evs => evs.map(e => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join('')
+const fluxComplet = ({ stop = 'tool_use', input = '{"tip": "grafic"}', inchide = true, final = true } = {}) => [
+  { type: 'message_start', message: { id: 'msg_1', type: 'message', role: 'assistant', model: 'claude-opus-5-5', content: [], stop_reason: null,
+    usage: { input_tokens: 1000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 1 } } },
+  { type: 'ping' },
+  { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '', signature: '' } },
+  { type: 'content_block_delta', index: 0, delta: { type: 'signature_delta', signature: 'SIG-' } },
+  { type: 'content_block_delta', index: 0, delta: { type: 'signature_delta', signature: 'abc' } },
+  { type: 'content_block_stop', index: 0 },
+  { type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } },
+  { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'Pred' } },
+  { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'au.' } },
+  { type: 'content_block_stop', index: 1 },
+  { type: 'content_block_start', index: 2, content_block: { type: 'tool_use', id: 'tu_1', name: 'preda_grafic', input: {} } },
+  { type: 'content_block_delta', index: 2, delta: { type: 'input_json_delta', partial_json: input.slice(0, 5) } },
+  { type: 'content_block_delta', index: 2, delta: { type: 'input_json_delta', partial_json: input.slice(5) } },
+  ...(inchide ? [{ type: 'content_block_stop', index: 2 }] : []),
+  { type: 'message_delta', delta: { stop_reason: stop, stop_sequence: null }, usage: { output_tokens: 777 } },
+  ...(final ? [{ type: 'message_stop' }] : []),
+]
+describe('răspunsul în flux (SSE)', () => {
+  it('reconstruiește mesajul: gândirea cu semnătura întreagă, textul, unealta din JSON-ul pe bucăți, stop_reason și consumul cumulat', () => {
+    const m = asambleazaFlux(sse(fluxComplet()))
+    expect(m.content).toEqual([{ type: 'thinking', thinking: '', signature: 'SIG-abc' }, { type: 'text', text: 'Predau.' },
+      { type: 'tool_use', id: 'tu_1', name: 'preda_grafic', input: { tip: 'grafic' } }])
+    expect(m.stop_reason).toBe('tool_use')
+    expect(m.usage).toEqual({ input_tokens: 1000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 777 })
+  })
+  it('abaterile = null (cost necunoscut): eveniment error, fără message_stop, JSON de unealtă rupt sau bloc neînchis într-un răspuns netăiat, date ilizibile', () => {
+    expect(asambleazaFlux(sse([...fluxComplet().slice(0, 4), { type: 'error', error: { type: 'overloaded_error', message: 'x' } }]))).toBeNull()
+    expect(asambleazaFlux(sse(fluxComplet({ final: false })))).toBeNull()
+    expect(asambleazaFlux(sse(fluxComplet({ input: '{"tip": "gra' })))).toBeNull()
+    expect(asambleazaFlux(sse(fluxComplet({ inchide: false })))).toBeNull()
+    expect(asambleazaFlux('event: message_start\ndata: {nu e json\n\n')).toBeNull()
+    expect(asambleazaFlux(sse([{ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }]))).toBeNull()
+  })
+  it('un răspuns tăiat (max_tokens) cu unealta neterminată e acceptat ca tăiat: input null, numele rămâne pentru diagnostic', () => {
+    const m = asambleazaFlux(sse(fluxComplet({ stop: 'max_tokens', input: '{"tip": "gra', inchide: false })))
+    expect(m.stop_reason).toBe('max_tokens'); expect(m.content[2]).toMatchObject({ type: 'tool_use', name: 'preda_grafic' })
+    expect(descrieTaiere(m.content)).toBe('gândire 1, text 7 car., unelte preda_grafic')
+  })
+  it('apelApi: fluxul valid = ok cu corpul reconstruit; fluxul rupt = necunoscut; JSON-ul simplu merge ca înainte', async () => {
+    const f = corp => async () => raspunsHttp(200, corp)
+    const ok = await apelApi({ fetch: f(sse(fluxComplet())), apiKey: 'k', corpText: '{}' })
+    expect(ok.fel).toBe('ok'); expect(ok.corp.content[2].input).toEqual({ tip: 'grafic' })
+    expect(await apelApi({ fetch: f(sse(fluxComplet({ final: false }))), apiKey: 'k', corpText: '{}' })).toEqual({ fel: 'necunoscut', status: 200 })
+    expect((await apelApi({ fetch: f({ content: [], stop_reason: 'end_turn', usage: usage() }), apiKey: 'k', corpText: '{}' })).fel).toBe('ok')
+  })
+  it('cap-coadă: generatorul primește fluxul, deconteaza consumul din message_delta și predă graficul', async () => {
+    const corp = JSON.stringify(GRAFIC_MIC())
+    const plata = plataFalsa()
+    const api = apiFals([raspunsHttp(200, sse(fluxComplet({ input: corp })))])
+    const r = await rulare(api, plata)
+    expect(r.iesire).toEqual(GRAFIC_MIC())
+    expect(api.cereri[0].corp.stream).toBe(true)
+    const dec = plata.ev.find(e => e[0] === 'deconteaza')
+    expect(dec).toBeTruthy(); expect(dec).toContain(777)
+  })
+})
+
 describe('numărarea tokenilor înaintea apelului', () => {
   const CORP = { model: 'claude-opus-5-5', max_tokens: 32000, system: [{ type: 'text', text: 's', cache_control: { type: 'ephemeral' } }],
     tools: [{ name: 't', input_schema: { type: 'object' } }], tool_choice: { type: 'auto' }, messages: [{ role: 'user', content: [{ type: 'text', text: 'x' }] }] }
@@ -567,7 +628,8 @@ describe('numărarea tokenilor înaintea apelului', () => {
     expect(api.cereri[0].corp.thinking).toBeUndefined()
     expect(api.numarari[0].corp.tool_choice).toEqual({ type: 'auto', disable_parallel_tool_use: true })
     expect(api.numarari[0].corp).not.toHaveProperty('output_config'); expect(api.numarari[0].corp).not.toHaveProperty('max_tokens')
-    const { max_tokens: _m, output_config: _o, ...fara } = api.cereri[0].corp
+    expect(api.cereri[0].corp.stream).toBe(true); expect(api.numarari[0].corp).not.toHaveProperty('stream')
+    const { max_tokens: _m, output_config: _o, stream: _s, ...fara } = api.cereri[0].corp
     expect(api.numarari[0].corp).toEqual(fara)
   })
   it('numărarea eșuată = estimarea pe octeți (ca înainte): ~300 KB se oprește înaintea rezervării și a apelului plătit, cu motivul spus', async () => {

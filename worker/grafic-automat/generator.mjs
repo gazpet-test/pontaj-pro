@@ -86,14 +86,75 @@ export async function apelApi({ fetch: f, apiKey, corpText, timeoutMs = LIMITE_G
   if (r.status === 429 || r.status === 529) return { fel: 'ocupat', status: r.status }
   if (r.status >= 400 && r.status < 500) return { fel: 'refuz', status: r.status }
   if (r.status !== 200) return { fel: 'necunoscut', status: r.status }
-  try { return { fel: 'ok', corp: JSON.parse(await r.text()) } } catch { return { fel: 'necunoscut', status: 200 } }
+  let text
+  try { text = await r.text() } catch { return { fel: 'necunoscut', status: 200 } }
+  // răspuns în flux (SSE, „stream: true”) sau JSON simplu: amândouă dau același corp de mesaj
+  if (/^\s*(event|data):/.test(text)) {
+    const corp = asambleazaFlux(text)
+    return corp ? { fel: 'ok', corp } : { fel: 'necunoscut', status: 200 }
+  }
+  try { return { fel: 'ok', corp: JSON.parse(text) } } catch { return { fel: 'necunoscut', status: 200 } }
+}
+
+// Fluxul SSE al API-ului (11.12.2026, cererea 6): fără flux, fetch-ul din Node închide conexiunea dacă antetul răspunsului nu vine în 5 minute
+// (headersTimeout), iar un răspuns lung al generatorului durează mai mult. Cu flux, antetul vine imediat și datele curg pe parcurs.
+// Reconstruiește mesajul ca la un apel fără flux: content (text, tool_use, thinking cu semnătura neatinsă, redacted_thinking), stop_reason, usage.
+// → corpul mesajului, sau null la orice abatere (eveniment „error”, flux fără message_stop, JSON ilizibil) = cost necunoscut, ca înainte.
+export function asambleazaFlux(text) {
+  let mesaj = null, oprit = false, jsonRupt = false
+  const continut = [], jsonPartial = new Map(), inchise = new Set()
+  for (const bloc of String(text).split(/\r?\n\r?\n/)) {
+    const date = bloc.split(/\r?\n/).filter(l => l.startsWith('data:')).map(l => l.slice(5).replace(/^ /, '')).join('\n')
+    if (!date.trim()) continue
+    let e
+    try { e = JSON.parse(date) } catch { return null }
+    if (e?.type === 'message_start') {
+      if (!e.message || typeof e.message !== 'object') return null
+      mesaj = { ...e.message, content: continut, usage: { ...(e.message.usage || {}) } }
+    } else if (e?.type === 'content_block_start') {
+      if (!mesaj || !Number.isInteger(e.index) || !e.content_block) return null
+      const cb = { ...e.content_block }
+      if (cb.type === 'tool_use') { cb.input = {}; jsonPartial.set(e.index, '') }
+      continut[e.index] = cb
+    } else if (e?.type === 'content_block_delta') {
+      const cb = continut[e.index], d = e.delta || {}
+      if (!cb) return null
+      if (d.type === 'text_delta') cb.text = (cb.text ?? '') + (d.text ?? '')
+      else if (d.type === 'thinking_delta') cb.thinking = (cb.thinking ?? '') + (d.thinking ?? '')
+      else if (d.type === 'signature_delta') cb.signature = (cb.signature ?? '') + (d.signature ?? '')
+      else if (d.type === 'input_json_delta') jsonPartial.set(e.index, (jsonPartial.get(e.index) ?? '') + (d.partial_json ?? ''))
+    } else if (e?.type === 'content_block_stop') {
+      const cb = continut[e.index]
+      if (!cb) return null
+      inchise.add(e.index)
+      if (cb.type === 'tool_use') {
+        const j = jsonPartial.get(e.index) ?? ''
+        try { cb.input = j.trim() ? JSON.parse(j) : {} } catch { cb.input = null; jsonRupt = true }
+      }
+    } else if (e?.type === 'message_delta') {
+      if (!mesaj) return null
+      if (e.delta && 'stop_reason' in e.delta) mesaj.stop_reason = e.delta.stop_reason
+      if (e.delta && 'stop_sequence' in e.delta) mesaj.stop_sequence = e.delta.stop_sequence
+      if (e.usage && typeof e.usage === 'object') Object.assign(mesaj.usage, e.usage)   // consumul din message_delta e cumulat
+    } else if (e?.type === 'message_stop') {
+      oprit = true
+    } else if (e?.type === 'error') {
+      return null
+    }
+  }
+  if (!mesaj || !oprit || continut.some(x => x === undefined)) return null
+  // un JSON de unealtă rupt e acceptat doar într-un răspuns tăiat (care se ignoră oricum integral)
+  if (jsonRupt && mesaj.stop_reason !== 'max_tokens') return null
+  // un bloc neînchis (fără content_block_stop) e acceptat doar într-un răspuns tăiat
+  if (mesaj.stop_reason !== 'max_tokens' && continut.some((_, i) => !inchise.has(i))) return null
+  return mesaj
 }
 
 // Numărarea tokenilor cererii (POST /v1/messages/count_tokens — gratuită, nu rulează modelul): exact corpul apelului, fără max_tokens și output_config
 // (parametri de ieșire, nu schimbă intrarea; un câmp respins de count_tokens ar arunca rezervarea pe estimarea pe octeți, de 3–4 ori prea mare).
 // → numărul (întreg > 0) sau null la ORICE abatere (rețea, timeout, HTTP ≠ 200, corp ilizibil, câmp lipsă / nevalid): atunci rămâne estimarea pe octeți.
 export async function numaraTokeni({ fetch: f, apiKey, corp, timeoutMs = LIMITE_GENERATOR.timeoutNumarareMs }) {
-  const { max_tokens: _, output_config: _o, ...deNumarat } = corp
+  const { max_tokens: _, output_config: _o, stream: _s, ...deNumarat } = corp
   try {
     const r = await f(URL_NUMARARE, { method: 'POST', headers: { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
       body: JSON.stringify(deNumarat), signal: AbortSignal.timeout(timeoutMs) })
@@ -127,7 +188,7 @@ export async function genereaza({ intrari, parametriEfectivi, model, apiKey, fet
   const taieri = []
   for (let tura = 0; tura < limite.ture; tura++) {
     const corp = { model, max_tokens: limite.maxTokens, system: [{ type: 'text', text: PROMPT_SISTEM, cache_control: { type: 'ephemeral' } }],
-      tools: UNELTE, tool_choice: { type: 'auto', disable_parallel_tool_use: true }, messages: cuCacheRulant(messages) }
+      tools: UNELTE, tool_choice: { type: 'auto', disable_parallel_tool_use: true }, messages: cuCacheRulant(messages), stream: true }
     // o singură unealtă pe răspuns: o bucată de cel mult 80 de activități nu mai poate fi lipită de alte bucăți în același răspuns
     if (limite.effort) corp.output_config = { effort: limite.effort }
     const corpText = JSON.stringify(corp)
