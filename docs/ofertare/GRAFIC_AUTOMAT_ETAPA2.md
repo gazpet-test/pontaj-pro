@@ -170,5 +170,5 @@ Testul pe cererea 6 s-a oprit după 5 minute, fără răspuns: fetch-ul din Node
 în 300 de secunde, iar un apel fără flux trimite antetul abia când răspunsul e gata. Costul apelului a rămas necunoscut (socotit la rezervare, 1,37 $).
 Acum apelul cere `stream: true`: antetul vine imediat, datele curg pe parcurs, iar `asambleazaFlux` reconstruiește mesajul ca la un apel fără flux
 (gândirea cu semnătura neatinsă, textul, uneltele din JSON-ul pe bucăți, `stop_reason`, consumul cumulat din `message_delta`).
-Orice abatere (eveniment `error`, flux fără `message_stop`, JSON ilizibil, bloc neînchis într-un răspuns netăiat) = cost necunoscut, ca înainte.
+Verificare strictă de secvență (review r1): un singur `message_start`, blocuri pe indici consecutivi deschise și închise o dată, delta potrivită cu tipul blocului, nimic după `message_delta` / `message_stop`, tipuri necunoscute respinse; un bloc neînchis sau o unealtă cu JSON rupt se acceptă doar ca ultim bloc al unui răspuns tăiat (ignorat integral). Cu flux cerut, un JSON simplu la HTTP 200 nu e acceptat. Orice abatere = cost necunoscut, ca înainte.
 `count_tokens` primește corpul fără `stream`. Limita de 10 minute pe apel rămâne.

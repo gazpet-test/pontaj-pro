@@ -176,7 +176,29 @@ const INTRARI = () => ({
   intrebari: [], documente: [{ id: 601, nume: 'fisa de date.pdf', tip: 'fisa_date', lungime: 120, sha256: 'x' }],
 })
 const usage = (i = 1000, o = 500) => ({ input_tokens: i, output_tokens: o, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 })
-const raspunsApi = (continut, stop = 'tool_use', u = usage()) => raspunsHttp(200, { content: continut, stop_reason: stop, usage: u })
+// răspunsurile false ale API-ului vin ca flux SSE, ca în producție (stream: true); fluxDin reconstruiește blocurile prin evenimentele API-ului
+const fluxDin = (continut, stop, u) => {
+  const ev = [{ type: 'message_start', message: { id: 'msg_t', type: 'message', role: 'assistant', model: 'claude-opus-5-5', content: [], stop_reason: null,
+    usage: u ? { ...u, output_tokens: 1 } : {} } }]
+  continut.forEach((b, i) => {
+    if (b.type === 'tool_use') {
+      ev.push({ type: 'content_block_start', index: i, content_block: { type: 'tool_use', id: b.id, name: b.name, input: {} } })
+      ev.push({ type: 'content_block_delta', index: i, delta: { type: 'input_json_delta', partial_json: JSON.stringify(b.input ?? {}) } })
+    } else if (b.type === 'thinking') {
+      ev.push({ type: 'content_block_start', index: i, content_block: { type: 'thinking', thinking: '', signature: '' } })
+      if (b.thinking) ev.push({ type: 'content_block_delta', index: i, delta: { type: 'thinking_delta', thinking: b.thinking } })
+      if (b.signature) ev.push({ type: 'content_block_delta', index: i, delta: { type: 'signature_delta', signature: b.signature } })
+    } else if (b.type === 'text') {
+      ev.push({ type: 'content_block_start', index: i, content_block: { type: 'text', text: '' } })
+      if (b.text) ev.push({ type: 'content_block_delta', index: i, delta: { type: 'text_delta', text: b.text } })
+    } else ev.push({ type: 'content_block_start', index: i, content_block: b })
+    ev.push({ type: 'content_block_stop', index: i })
+  })
+  ev.push({ type: 'message_delta', delta: { stop_reason: stop, stop_sequence: null }, ...(u ? { usage: { output_tokens: u.output_tokens } } : {}) })
+  ev.push({ type: 'message_stop' })
+  return ev.map(e => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join('')
+}
+const raspunsApi = (continut, stop = 'tool_use', u = usage()) => raspunsHttp(200, fluxDin(continut, stop, u))
 const unealta = (name, input, id = 'tu_' + name) => ({ type: 'tool_use', id, name, input })
 function plataFalsa({ refuz = null } = {}) {
   const ev = []
@@ -562,12 +584,49 @@ describe('răspunsul în flux (SSE)', () => {
     expect(m.stop_reason).toBe('max_tokens'); expect(m.content[2]).toMatchObject({ type: 'tool_use', name: 'preda_grafic' })
     expect(descrieTaiere(m.content)).toBe('gândire 1, text 7 car., unelte preda_grafic')
   })
-  it('apelApi: fluxul valid = ok cu corpul reconstruit; fluxul rupt = necunoscut; JSON-ul simplu merge ca înainte', async () => {
+  it('apelApi: cu flux cerut, doar un flux SSE valid e ok (JSON simplu / flux rupt = necunoscut); fără flux, JSON-ul trebuie să fie un mesaj', async () => {
     const f = corp => async () => raspunsHttp(200, corp)
-    const ok = await apelApi({ fetch: f(sse(fluxComplet())), apiKey: 'k', corpText: '{}' })
+    const ok = await apelApi({ fetch: f(sse(fluxComplet())), apiKey: 'k', corpText: '{}', flux: true })
     expect(ok.fel).toBe('ok'); expect(ok.corp.content[2].input).toEqual({ tip: 'grafic' })
-    expect(await apelApi({ fetch: f(sse(fluxComplet({ final: false }))), apiKey: 'k', corpText: '{}' })).toEqual({ fel: 'necunoscut', status: 200 })
+    expect(await apelApi({ fetch: f(sse(fluxComplet({ final: false }))), apiKey: 'k', corpText: '{}', flux: true })).toEqual({ fel: 'necunoscut', status: 200 })
+    expect(await apelApi({ fetch: f({ content: [], stop_reason: 'end_turn', usage: usage() }), apiKey: 'k', corpText: '{}', flux: true })).toEqual({ fel: 'necunoscut', status: 200 })
     expect((await apelApi({ fetch: f({ content: [], stop_reason: 'end_turn', usage: usage() }), apiKey: 'k', corpText: '{}' })).fel).toBe('ok')
+    for (const rau of [{ type: 'error', error: { type: 'overloaded_error' } }, { content: 'x', stop_reason: 'end_turn' }, { content: [] }, null, []])
+      expect(await apelApi({ fetch: f(rau), apiKey: 'k', corpText: '{}' })).toEqual({ fel: 'necunoscut', status: 200 })
+  })
+  it('review r1 (P1): secvența strictă — orice abatere de ordine / indice / tip = null (cost necunoscut)', () => {
+    const ev = fluxComplet()
+    const fara = i => ev.filter((_, j) => j !== i), cu = (i, e) => [...ev.slice(0, i), e, ...ev.slice(i)]
+    const idxStartText = ev.findIndex(e => e.type === 'content_block_start' && e.index === 1)
+    const idxDeltaMesaj = ev.findIndex(e => e.type === 'message_delta')
+    const cazuri = {
+      'indice sărit': ev.map(e => (e.index === 2 ? { ...e, index: 3 } : e)),
+      'bloc deschis de două ori': cu(idxStartText + 1, ev[idxStartText]),
+      'delta nepotrivită (text_delta pe gândire)': cu(4, { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'x' } }),
+      'delta necunoscută': cu(4, { type: 'content_block_delta', index: 0, delta: { type: 'citations_delta', x: 1 } }),
+      'delta după închiderea blocului': cu(idxStartText, { type: 'content_block_delta', index: 0, delta: { type: 'signature_delta', signature: 'z' } }),
+      'închis de două ori': cu(idxStartText, { type: 'content_block_stop', index: 0 }),
+      'bloc după message_delta': cu(idxDeltaMesaj + 1, { type: 'content_block_start', index: 3, content_block: { type: 'text', text: '' } }),
+      'eveniment după message_stop': [...ev, { type: 'content_block_start', index: 3, content_block: { type: 'text', text: '' } }],
+      'tip de eveniment necunoscut': cu(2, { type: 'message_extra' }),
+      'tip de bloc necunoscut': cu(idxStartText, { type: 'content_block_start', index: 1, content_block: { type: 'server_tool_use' } }),
+      'fără message_delta': fara(idxDeltaMesaj),
+      'două message_start': cu(1, ev[0]),
+      'eveniment înainte de message_start': [ev[2], ...ev],
+      'input de unealtă care nu e obiect': fluxComplet({ input: '[1,2]' }),
+    }
+    for (const [nume, evs] of Object.entries(cazuri)) expect(asambleazaFlux(sse(evs)), nume).toBeNull()
+    // un bloc neînchis care NU e ultimul, chiar într-un răspuns tăiat = abatere
+    const t = fluxComplet({ stop: 'max_tokens' })
+    expect(asambleazaFlux(sse(t.filter(e => !(e.type === 'content_block_stop' && e.index === 1))))).toBeNull()
+  })
+  it('review r1 (P1): o predare dintr-un răspuns tăiat nu se folosește — nici cu unealta completă', async () => {
+    const plata = plataFalsa()
+    const api = apiFals([raspunsHttp(200, sse(fluxComplet({ stop: 'max_tokens', input: JSON.stringify(GRAFIC_MIC()) }))),
+      raspunsHttp(200, sse(fluxComplet({ stop: 'max_tokens', input: JSON.stringify(GRAFIC_MIC()) }))),
+      raspunsHttp(200, sse(fluxComplet({ stop: 'max_tokens', input: JSON.stringify(GRAFIC_MIC()) })))])
+    const e = await rulare(api, plata).catch(err => err)
+    expect(e.motiv).toBe('trunchiat'); expect(api.cereri).toHaveLength(3)
   })
   it('cap-coadă: generatorul primește fluxul, deconteaza consumul din message_delta și predă graficul', async () => {
     const corp = JSON.stringify(GRAFIC_MIC())
