@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { CAMPURI, citesteCorectura, poateDecide, construiesteDecizie, statusDupaDecizie } from './tichetCorectura.js'
+import { CAMPURI, citesteCorectura, poateDecide, construiesteDecizie, statusDupaDecizie, amprentaCorectura } from './tichetCorectura.js'
 
 const rand = { pontaj_id: 43912, employee_id: 90, angajat: 'PANTEA CONSTANTIN', data: '2026-11-20', camp: 'ore', inainte: '0', dupa: '8' }
 const metadata = () => ({ alta_cheie: 'păstrată', corectura_pontaj: { versiune: 1, generat_la: '2026-12-10T12:00:00Z', randuri: [{ ...rand }], nota: 'Notă' } })
@@ -82,4 +82,42 @@ it('maparea statusului refuză valori necunoscute', () => {
   expect(statusDupaDecizie('aprobat')).toBe('in_lucru')
   expect(statusDupaDecizie('respins')).toBe('respins')
   expect(() => statusDupaDecizie('altceva')).toThrow()
+})
+
+describe('validarea câmpurilor afișate (Jak #1375 r1 P1-2)', () => {
+  it.each([
+    ['notă obiect', { nota: {} }],
+    ['dată inexistentă 30.02', { randuri: [{ ...rand, data: '2026-02-30' }] }],
+    ['lună 13', { randuri: [{ ...rand, data: '2026-13-01' }] }],
+    ['decizie cu valoare necunoscută', { decizie: { valoare: 'altceva', de: 'x', la: '2026-12-11T10:00:00Z' } }],
+    ['decizie fără autor', { decizie: { valoare: 'aprobat', la: '2026-12-11T10:00:00Z' } }],
+    ['decizie fără dată', { decizie: { valoare: 'aprobat', de: 'x', la: 'ieri' } }],
+    ['decizie cu motiv obiect', { decizie: { valoare: 'respins', de: 'x', la: '2026-12-11T10:00:00Z', motiv: {} } }],
+    ['generat_la număr', { generat_la: 5 }],
+  ])('refuză %s', (_caz, modificare) => {
+    const date = metadata()
+    Object.assign(date.corectura_pontaj, modificare)
+    expect(citesteCorectura(date).ok).toBe(false)
+  })
+  it('acceptă 29.02 în an bisect și o decizie completă', () => {
+    const date = metadata()
+    date.corectura_pontaj.randuri = [{ ...rand, data: '2028-02-29' }]
+    date.corectura_pontaj.decizie = { valoare: 'respins', de: 'profil-1', de_nume: 'Owner', la: '2026-12-11T10:00:00Z', motiv: 'greșit' }
+    expect(citesteCorectura(date).ok).toBe(true)
+  })
+})
+
+describe('amprentaCorectura', () => {
+  it('aceeași previzualizare → aceeași amprentă; orice rând / notă / generat_la schimbat → alta', () => {
+    const a = metadata().corectura_pontaj
+    expect(amprentaCorectura(a)).toBe(amprentaCorectura(metadata().corectura_pontaj))
+    expect(amprentaCorectura({ ...a, randuri: [{ ...rand, dupa: '9' }] })).not.toBe(amprentaCorectura(a))
+    expect(amprentaCorectura({ ...a, nota: 'alta' })).not.toBe(amprentaCorectura(a))
+    expect(amprentaCorectura({ ...a, generat_la: '2026-12-11T00:00:00Z' })).not.toBe(amprentaCorectura(a))
+  })
+  it('decizia nu schimbă amprenta (amprenta e a previzualizării)', () => {
+    const a = metadata().corectura_pontaj
+    expect(amprentaCorectura({ ...a, decizie: { valoare: 'aprobat' } })).toBe(amprentaCorectura(a))
+  })
+  it('null → null', () => { expect(amprentaCorectura(null)).toBeNull() })
 })

@@ -1256,6 +1256,7 @@ function TichetDetailModal({ tichet: initialT, profiles, subcategorii, profile, 
       incarcaEvidenta(supabase, idsTichetePentruEvidenta([t]))
     ])
     if(tkRes.data) setT(tkRes.data)
+    if(tkRes.error) show('Nu am putut reîncărca tichetul: ' + tkRes.error.message, 'error')
     if (genEvidentaT.current.eCurent(jetonEv)) { setEvidentaT(evRes.randuri); setEvidentaEroare(!!evRes.eroare) }
     setComentarii(comRes.data || [])
     setIstoric(istRes.data || [])
@@ -1286,6 +1287,7 @@ function TichetDetailModal({ tichet: initialT, profiles, subcategorii, profile, 
     } else {
       setPozeUrls([])
     }
+    return !tkRes.error && !!tkRes.data   // corecturi de pontaj: false = starea nu s-a putut reconcilia
   }, [t.id, show])
 
   useEffect(()=>{ reload() }, [reload])
@@ -1438,7 +1440,7 @@ function TichetDetailModal({ tichet: initialT, profiles, subcategorii, profile, 
         </div>
       )}
 
-      <TichetCorecturaPontaj tichet={t} profile={profile} show={show} onDecis={async()=>{ await reload(); onChanged() }} />
+      <TichetCorecturaPontaj tichet={t} profile={profile} show={show} onDecis={async()=>{ const ok = await reload(); onChanged(); return ok }} />
 
       {/* Info meta */}
       <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:10,marginBottom:14,fontSize:12}}>
