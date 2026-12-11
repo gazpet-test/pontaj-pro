@@ -433,11 +433,11 @@ describe('generatorul', () => {
   it('trunchierea: nota spune ce tipuri de blocuri au venit (gândire / text / unelte), fără conținut', async () => {
     const taiat = c => raspunsApi(c, 'max_tokens')
     const api = apiFals([taiat([{ type: 'thinking', thinking: '' }]), taiat([{ type: 'thinking', thinking: '' }, { type: 'text', text: 'abc SECRET' }]),
-      taiat([{ type: 'thinking', thinking: '' }, unealta('preda_bucata', { obiect: 'O1', activitati: [] }), unealta('Rău<x>', {})])])
+      taiat([{ type: 'thinking', thinking: '' }, unealta('preda_bucata', { obiect: 'O1', activitati: [] }), unealta('Rău<x>', {}), unealta('date_secrete_ion', {})])])
     const e = await rulare(api, plataFalsa()).catch(err => err)
     expect(e.motiv).toBe('trunchiat')
-    expect(e.message).toContain('gândire 1, text 0 car., unelte niciuna / gândire 1, text 10 car., unelte niciuna / gândire 1, text 0 car., unelte preda_bucata+?')
-    expect(e.message).not.toContain('SECRET'); expect(e.message).not.toContain('O1'); expect(e.message).not.toContain('Rău')
+    expect(e.message).toContain('gândire 1, text 0 car., unelte niciuna / gândire 1, text 10 car., unelte niciuna / gândire 1, text 0 car., unelte preda_bucata+?+?')
+    expect(e.message).not.toContain('SECRET'); expect(e.message).not.toContain('O1'); expect(e.message).not.toContain('Rău'); expect(e.message).not.toContain('date_secrete')
     expect(descrieTaiere(null)).toBe('gândire 0, text 0 car., unelte niciuna')
   })
   it('rezervarea refuzată de BD (poarta / plafon) = niciun apel la API', async () => {

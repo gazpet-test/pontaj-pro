@@ -112,7 +112,9 @@ export function descrieTaiere(continut) {
   const b = Array.isArray(continut) ? continut : []
   const gandire = b.filter(x => x?.type === 'thinking' || x?.type === 'redacted_thinking').length
   const text = b.filter(x => x?.type === 'text').reduce((n, x) => n + String(x.text ?? '').length, 0)
-  const unelte = b.filter(x => x?.type === 'tool_use').map(x => /^[a-z_]{1,40}$/.test(String(x.name)) ? x.name : '?')
+  // doar numele exacte ale uneltelor declarate (review r1 P1): orice alt nume poate purta date și devine „?”
+  const cunoscute = new Set(UNELTE.map(u => u.name))
+  const unelte = b.filter(x => x?.type === 'tool_use').map(x => cunoscute.has(x.name) ? x.name : '?')
   return `gândire ${gandire}, text ${text} car., unelte ${unelte.length ? unelte.join('+') : 'niciuna'}`
 }
 
