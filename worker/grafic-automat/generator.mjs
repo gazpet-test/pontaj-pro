@@ -108,6 +108,9 @@ export async function apelApi({ fetch: f, apiKey, corpText, timeoutMs = LIMITE_G
 // necunoscut = abatere. Orice abatere → null = cost necunoscut (posibil facturat), ca înainte.
 const BLOCURI_FLUX = { text: ['text_delta'], thinking: ['thinking_delta', 'signature_delta'], tool_use: ['input_json_delta'], redacted_thinking: [] }
 export function asambleazaFlux(text) {
+  try { return asambleazaFluxStrict(text) } catch { return null }   // orice excepție neprevăzută = abatere (review r2 P1)
+}
+function asambleazaFluxStrict(text) {
   let mesaj = null, deltaMesaj = false, oprit = false
   const continut = [], json = new Map(), inchise = new Set(), rupte = new Set()
   for (const bloc of String(text).split(/\r?\n\r?\n/)) {
@@ -126,13 +129,13 @@ export function asambleazaFlux(text) {
     if (!mesaj) return null                                                    // orice altceva înainte de message_start
     if (e.type === 'content_block_start') {
       const cb = e.content_block
-      if (deltaMesaj || e.index !== continut.length || !cb || typeof cb !== 'object' || !(cb.type in BLOCURI_FLUX)) return null
+      if (deltaMesaj || e.index !== continut.length || !cb || typeof cb !== 'object' || typeof cb.type !== 'string' || !Object.hasOwn(BLOCURI_FLUX, cb.type)) return null
       const nou = { ...cb }
       if (nou.type === 'tool_use') { nou.input = {}; json.set(e.index, '') }
       continut.push(nou)
     } else if (e.type === 'content_block_delta') {
       const cb = continut[e.index], d = e.delta
-      if (!cb || inchise.has(e.index) || !d || typeof d !== 'object' || !BLOCURI_FLUX[cb.type].includes(d.type)) return null
+      if (deltaMesaj || !cb || inchise.has(e.index) || !d || typeof d !== 'object' || !BLOCURI_FLUX[cb.type].includes(d.type)) return null
       if (d.type === 'text_delta' && typeof d.text === 'string') cb.text = (cb.text ?? '') + d.text
       else if (d.type === 'thinking_delta' && typeof d.thinking === 'string') cb.thinking = (cb.thinking ?? '') + d.thinking
       else if (d.type === 'signature_delta' && typeof d.signature === 'string') cb.signature = (cb.signature ?? '') + d.signature
@@ -140,15 +143,17 @@ export function asambleazaFlux(text) {
       else return null
     } else if (e.type === 'content_block_stop') {
       const cb = continut[e.index]
-      if (!cb || inchise.has(e.index)) return null
+      if (deltaMesaj || !cb || inchise.has(e.index)) return null              // după message_delta nu mai vine niciun eveniment de bloc (review r2 P1)
       inchise.add(e.index)
       if (cb.type === 'tool_use') {
         const j = json.get(e.index)
-        try { cb.input = j.trim() ? JSON.parse(j) : {} } catch { cb.input = null; rupte.add(e.index) }
-        if (cb.input !== null && (typeof cb.input !== 'object' || Array.isArray(cb.input))) { cb.input = null; rupte.add(e.index) }
+        let v
+        try { v = j.trim() ? JSON.parse(j) : {} } catch { v = undefined }
+        // inputul unei unelte e un obiect JSON; null, listă, număr, text sau JSON rupt = abatere (review r2 P1: și literalul null)
+        if (v === null || typeof v !== 'object' || Array.isArray(v)) { cb.input = null; rupte.add(e.index) } else cb.input = v
       }
     } else if (e.type === 'message_delta') {
-      if (!e.delta || typeof e.delta !== 'object') return null
+      if (deltaMesaj || !e.delta || typeof e.delta !== 'object') return null   // un singur message_delta
       deltaMesaj = true
       if ('stop_reason' in e.delta) mesaj.stop_reason = e.delta.stop_reason
       if ('stop_sequence' in e.delta) mesaj.stop_sequence = e.delta.stop_sequence

@@ -614,6 +614,14 @@ describe('răspunsul în flux (SSE)', () => {
       'două message_start': cu(1, ev[0]),
       'eveniment înainte de message_start': [ev[2], ...ev],
       'input de unealtă care nu e obiect': fluxComplet({ input: '[1,2]' }),
+      'input de unealtă null (review r2)': fluxComplet({ input: 'null' }),
+      'input de unealtă text (review r2)': fluxComplet({ input: '"x"' }),
+      'delta după message_delta (review r2)': cu(idxDeltaMesaj + 1, { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'x' } }),
+      'stop de bloc după message_delta (review r2)': fluxComplet({ inchide: false }).flatMap(e => (e.type === 'message_delta' ? [e, { type: 'content_block_stop', index: 2 }] : [e])),
+      'două message_delta (review r2)': cu(idxDeltaMesaj + 1, ev[idxDeltaMesaj]),
+      'tip de bloc moștenit toString (review r2)': cu(idxStartText, { type: 'content_block_start', index: 1, content_block: { type: 'toString' } }),
+      'tip de bloc constructor + delta (review r2)': [...ev.slice(0, idxStartText), { type: 'content_block_start', index: 1, content_block: { type: 'constructor' } },
+        { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'x' } }],
     }
     for (const [nume, evs] of Object.entries(cazuri)) expect(asambleazaFlux(sse(evs)), nume).toBeNull()
     // un bloc neînchis care NU e ultimul, chiar într-un răspuns tăiat = abatere
