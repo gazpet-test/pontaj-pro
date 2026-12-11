@@ -38,6 +38,14 @@ export function paginaPvHtml(pv, ctx, cfg = CONFIG_IZOLATIE) {
   </div>`
 }
 
+// Depășirea paginii: pagina are overflow:hidden, deci tot conținutul (inclusiv un text lung care iese din propriul bloc) se vede în scrollHeight /
+// scrollWidth ale paginii și ale fiecărui descendent; oricare peste dimensiunea lui vizibilă = conținut tăiat.
+export function depasestePagina(el) {
+  if (el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1) return true
+  for (const c of el.querySelectorAll('*')) if (c.scrollWidth > c.clientWidth + 1 && getComputedStyle(c).overflow !== 'visible') return true
+  return false
+}
+
 /** → { blob, pagini }: un PV pe pagină. `pv` = imparteInPv(...).pv. */
 export async function genereazaPdfIzolatie({ pv, tronsonNr, aparat, obiectiv, cfg = CONFIG_IZOLATIE }) {
   if (!Array.isArray(pv) || !pv.length) throw new Error('Nu e niciun PV de generat.')
@@ -52,8 +60,7 @@ export async function genereazaPdfIzolatie({ pv, tronsonNr, aparat, obiectiv, cf
     for (let i = 0; i < host.children.length; i++) {
       const el = host.children[i]
       // o pagină al cărei conținut depășește A4 s-ar tăia: eroare explicită (L12)
-      const continut = [...el.children].reduce((h, c) => Math.max(h, c.offsetTop + c.offsetHeight), 0)
-      if (continut > FMT.inaltime) throw new Error(`PV-ul ${i + 1} nu încape pe o pagină A4.`)
+      if (depasestePagina(el)) throw new Error(`PV-ul ${i + 1} nu încape pe o pagină A4.`)
       const canvas = await html2canvas(el, { scale: 2, backgroundColor: '#fff' })
       if (i > 0) pdf.addPage('a4', 'portrait')
       pdf.addImage(canvas.toDataURL('image/jpeg', 0.92), 'JPEG', 0, 0, FMT.mm[0], FMT.mm[1])

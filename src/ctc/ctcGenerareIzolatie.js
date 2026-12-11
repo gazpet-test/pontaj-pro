@@ -59,7 +59,7 @@ export function numarDim(s) {
 }
 // textul „dimensiune” al rândului: "610X7.1", "610.00X8.00 15 grade", "610 X 10", "610X7,1" → { diametru, grosime } (texte normalizate) sau null
 export function citesteDimensiune(s) {
-  const m = txt(s).match(/^([0-9]+(?:[.,][0-9]+)?)\s*[xX×]\s*([0-9]+(?:[.,][0-9]+)?)(?![0-9.,])/)
+  const m = txt(s).match(/^([0-9]+(?:[.,][0-9]+)?)\s*[xX×]\s*([0-9]+(?:[.,][0-9]+)?)(?=\s|$)/)
   if (!m) return null
   const d = numarDim(m[1]), g = numarDim(m[2])
   if (!d || !g || !(d.valoare > 0) || !(g.valoare > 0)) return null
@@ -97,11 +97,18 @@ export function ordoneazaRanduri(pachete, tevi) {
 
 // ── 4. alegerea aparatului după data lansării (prima / ultima, ISO AAAA-LL-ZZ, completate de om; opționale) ──
 const ISO = /^\d{4}-\d{2}-\d{2}$/
+// dată calendaristică reală (nu doar formatul): 2026-02-30 = invalidă; fără new Date pe text local (L17), doar aritmetică UTC
+const dataValida = (d) => {
+  if (!ISO.test(d)) return false
+  const [a, l, z] = d.split('-').map(Number)
+  const t = new Date(Date.UTC(a, l - 1, z))
+  return t.getUTCFullYear() === a && t.getUTCMonth() === l - 1 && t.getUTCDate() === z
+}
 const aparatPeData = (aparate, d) => aparate.find(a => a.deLa <= d && d <= a.panaLa) || null
 export function alegeAparat(aparate, { prima, ultima } = {}) {
   const lista = Array.isArray(aparate) ? aparate : []
   const date = [prima, ultima].map(txt).filter(Boolean)
-  for (const d of date) if (!ISO.test(d)) return { aparat: null, motiv: `data „${d}” nu e validă (AAAA-LL-ZZ)`, avertisment: true }
+  for (const d of date) if (!dataValida(d)) return { aparat: null, motiv: `data „${d}” nu e validă (AAAA-LL-ZZ)`, avertisment: true }
   if (!date.length) return lista.length
     ? { aparat: lista[0], motiv: 'aparat ales implicit: verifică data lansării', avertisment: true }
     : { aparat: null, motiv: 'nu e configurat niciun aparat', avertisment: true }
@@ -140,8 +147,10 @@ export function imparteInPv(randuri, cfg = CONFIG_IZOLATIE) {
     }
     if (fel !== 'teava') { altTip++; continue }
     const mm = lungimeMm(r?.lungime_m)
-    if (!dim) { faraDim++; continue }
-    if (mm == null || mm === 0) { faraLungime++; continue }
+    // cele două lipsuri se numără independent (un rând le poate avea pe amândouă, L12)
+    if (!dim) faraDim++
+    if (mm == null || mm === 0) faraLungime++
+    if (!dim || mm == null || mm === 0) continue
     if (!peGrosime.has(dim.grosime)) peGrosime.set(dim.grosime, { grosime: dim.grosime, grosimeMm: dim.grosimeMm, mm: 0, bucati: 0, diametre: new Set() })
     const g = peGrosime.get(dim.grosime)
     g.mm += mm; g.bucati++; g.diametre.add(dim.diametru)

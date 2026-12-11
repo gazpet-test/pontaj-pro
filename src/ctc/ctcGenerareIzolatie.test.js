@@ -104,6 +104,14 @@ describe('margini', () => {
     expect(rezumat(r)).toEqual(['7,1:12,00'])
     expect(r.avertismente.join(' ')).toMatch(/1 țevi fără lungime/)
   })
+  it('rând fără dimensiune ȘI fără lungime: numărat la ambele lipsuri', () => {
+    const r = imparteInPv([...tevi('610X7.1', 12000), { tip_rand: 'teava', dimensiune: null, lungime_m: null }])
+    expect(r.avertismente.join(' ')).toMatch(/1 țevi fără lungime/)
+    expect(r.avertismente.join(' ')).toMatch(/1 țevi au dimensiunea necitibilă/)
+  })
+  it('dimensiune cu cifre lipite după grosime nu se citește pe jumătate', () => {
+    expect(citesteDimensiune('610X7.1A')).toBe(null)
+  })
   it('dimensiune necitibilă: avertisment, nu intră', () => {
     const r = imparteInPv([...tevi('610X7.1', 12000), { tip_rand: 'teava', dimensiune: '??', lungime_m: '12' }])
     expect(r.totaluri.reduce((s, t) => s + t.mm, 0)).toBe(12000)
@@ -131,32 +139,39 @@ describe('margini', () => {
 })
 
 describe('aparatul', () => {
-  const A = CONFIG_IZOLATIE.aparate
-  it('alegerea după perioadă; granița 23.11.2026 = aparatul vechi', () => {
-    expect(alegeAparat(A, { prima: '2025-10-07', ultima: '2026-07-08' }).aparat.serie).toBe('44423')
-    expect(alegeAparat(A, { prima: '2026-11-24' }).aparat.serie).toBe('43790')
-    expect(alegeAparat(A, { prima: '2026-11-23' }).aparat.serie).toBe('44423')
+  // listă SINTETICĂ (fără seriile reale), cu aceeași formă: două perioade care se ating într-o zi de graniță
+  const A = [{ denumire: 'Aparat vechi', serie: 'SER-A', deLa: '2024-01-01', panaLa: '2025-06-30' }, { denumire: 'Aparat nou', serie: 'SER-B', deLa: '2025-06-30', panaLa: '2027-12-31' }]
+  it('alegerea după perioadă; ziua de graniță = aparatul vechi (primul din listă)', () => {
+    expect(alegeAparat(A, { prima: '2024-03-01', ultima: '2025-01-15' }).aparat.serie).toBe('SER-A')
+    expect(alegeAparat(A, { prima: '2025-07-01' }).aparat.serie).toBe('SER-B')
+    expect(alegeAparat(A, { prima: '2025-06-30' }).aparat.serie).toBe('SER-A')
   })
   it('fără dată: primul aparat, cu avertisment', () => {
     const r = alegeAparat(A, {})
-    expect(r.aparat.serie).toBe('44423')
+    expect(r.aparat.serie).toBe('SER-A')
     expect(r.avertisment).toBe(true)
     expect(r.motiv).toMatch(/implicit/)
   })
-  it('date pe aparate diferite / în afara perioadelor / invalide', () => {
-    expect(alegeAparat(A, { prima: '2026-10-01', ultima: '2026-12-01' })).toMatchObject({ avertisment: true })
+  it('date pe aparate diferite / în afara perioadelor / invalide / inexistente în calendar', () => {
+    expect(alegeAparat(A, { prima: '2025-05-01', ultima: '2025-08-01' })).toMatchObject({ avertisment: true })
     expect(alegeAparat(A, { prima: '2023-01-01' }).aparat).toBe(null)
-    expect(alegeAparat(A, { prima: '07.10.2025' }).aparat).toBe(null)
-    expect(alegeAparat(A, { prima: '2026-05-01', ultima: '2026-01-01' }).aparat).toBe(null)
+    expect(alegeAparat(A, { prima: '01.03.2024' }).aparat).toBe(null)
+    expect(alegeAparat(A, { prima: '2025-02-30' }).aparat).toBe(null)
+    expect(alegeAparat(A, { prima: '2025-05-01', ultima: '2025-01-01' }).aparat).toBe(null)
+  })
+  it('configurarea implicită are perioade ordonate și care se ating', () => {
+    const c = CONFIG_IZOLATIE.aparate
+    expect(c.length).toBeGreaterThan(0)
+    for (let i = 0; i < c.length; i++) { expect(c[i].deLa <= c[i].panaLa).toBe(true); if (i) expect(c[i].deLa).toBe(c[i - 1].panaLa) }
   })
 })
 
 describe('textele PV-ului și rezumatul', () => {
   it('textele fixe, fără dată, cu aparatul ales', () => {
     const r = imparteInPv([...tevi('610X7.1', 12000), ...curbe('610X8', 1), ...curbe('610X10', 1)])
-    const t = textePv(r.pv[0], { tronsonNr: '3', aparat: CONFIG_IZOLATIE.aparate[0] })
+    const t = textePv(r.pv[0], { tronsonNr: '3', aparat: { denumire: 'Aparat test', serie: 'SER-T' } })
     expect(t.subtitlu).toBe('LA ȚEAVA  Dn600 ( 610 x 7,1mm) -TRONSON 3')
-    expect(t).toMatchObject({ lungime: '12m', tensiuneKv: '25', serie: '44423', uniformitate: 'F.BUNĂ', aspect: 'CORESPUNDE' })
+    expect(t).toMatchObject({ lungime: '12m', tensiuneKv: '25', serie: 'SER-T', uniformitate: 'F.BUNĂ', aspect: 'CORESPUNDE' })
     expect(JSON.stringify(t)).not.toMatch(/\d{2}\.\d{2}\.\d{4}|\d{4}-\d{2}-\d{2}/)
     const c = textePv(r.pv[1], { tronsonNr: '3', aparat: null })
     expect(c.dimensiuni).toBe('Dn600 ( 610 x 8 / 10mm)')

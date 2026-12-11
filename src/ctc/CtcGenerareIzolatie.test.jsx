@@ -48,6 +48,7 @@ vi.mock('../lib/supabase.js', () => {
   } }
 })
 import CtcGenerareIzolatie from './CtcGenerareIzolatie.jsx'
+import { CONFIG_IZOLATIE } from './ctcGenerareIzolatie.js'
 
 let JSDOM = null
 const surse = [import.meta.url, process.env.REDARI_JSDOM_DIR && path.join(process.env.REDARI_JSDOM_DIR, 'package.json')].filter(Boolean)
@@ -80,6 +81,8 @@ async function monteaza(element) {
 }
 
 const CARTE = { id: 2, proiect_id: 5, denumire_obiectiv: 'Conductă test' }
+// aparate SINTETICE (fără seriile reale)
+const CFG = { ...CONFIG_IZOLATIE, aparate: [{ denumire: 'Aparat vechi', serie: 'SER-A', deLa: '2024-01-01', panaLa: '2025-06-30' }, { denumire: 'Aparat nou', serie: 'SER-B', deLa: '2025-06-30', panaLa: '2027-12-31' }] }
 const DOC = { id: 55, carte_id: 2, tronson: 'T3', denumire_document: 'PV verificare izolatie (defectoscop cu scanteie)', sursa: 'upload', fisier_bucket: 'ctc-documente', referinta_id: null, status: 'lipsa', fisier_path: null }
 const teava = (id, dim, l, pachet = 1) => ({ id, pachet_id: pachet, poz_in_pachet: id, tip_rand: 'teava', dimensiune: dim, lungime_m: l })
 const pregateste = (drept = true, proiect = true) => {
@@ -106,35 +109,35 @@ dom('CtcGenerareIzolatie — rezumat, aparat și ciornă', () => {
   it(numeDom('fără drept: butonul oprit, nimic încărcat'), async () => {
     pregateste(false)
     const pdf = vi.fn()
-    const m = await monteaza(<CtcGenerareIzolatie carte={CARTE} doc={DOC} onClose={() => {}} genereazaPdf={pdf} />)
+    const m = await monteaza(<CtcGenerareIzolatie cfg={CFG} carte={CARTE} doc={DOC} onClose={() => {}} genereazaPdf={pdf} />)
     expect(m.text()).toContain('Nu ai drept de editare în cartea CTC')
     expect(m.buton('Generează ciorna').disabled).toBe(true)
     expect(fals.upload).toEqual([])
   })
   it(numeDom('rezumatul: 600 m de linie = 2 PV, 8,8 separat, curbele 4 buc; aparatul implicit cu avertisment; pachet draft semnalat'), async () => {
     pregateste(true)
-    const m = await monteaza(<CtcGenerareIzolatie carte={CARTE} doc={DOC} onClose={() => {}} genereazaPdf={vi.fn()} />)
+    const m = await monteaza(<CtcGenerareIzolatie cfg={CFG} carte={CARTE} doc={DOC} onClose={() => {}} genereazaPdf={vi.fn()} />)
     expect(m.d.querySelector('select').value).toBe('7')
     expect(m.text()).toContain('Rezumat: 4 procese-verbale')
     const r = [...m.d.querySelectorAll('[data-pv]')].map(x => x.textContent.replace(/\s+/g, ' '))
     expect(r[0]).toContain('500m'); expect(r[1]).toContain('100m'); expect(r[2]).toContain('11,50m'); expect(r[3]).toContain('4 buc')
-    expect(m.text()).toContain('seria 44423')
+    expect(m.text()).toContain('seria SER-A')
     expect(m.text()).toContain('implicit')
     expect(m.text()).toContain('stare „draft”')
     expect(m.buton('Generează ciorna').disabled).toBe(false)
   })
-  it(numeDom('data lansării după 23.11.2026 alege aparatul nou; generarea trimite PV-urile și aparatul ales, ciorna e „încărcat”'), async () => {
+  it(numeDom('data lansării după ziua de graniță alege aparatul nou; generarea trimite PV-urile și aparatul ales, ciorna e „încărcat”'), async () => {
     pregateste(true)
     const pdf = vi.fn(async () => ({ blob: { size: 10 }, pagini: 4 }))
     const atasat = vi.fn()
-    const m = await monteaza(<CtcGenerareIzolatie carte={CARTE} doc={DOC} profile={{ id: 'u1' }} onClose={() => {}} onAtasat={atasat} genereazaPdf={pdf} />)
-    await setData(m, 'prima', '2026-11-25')
-    expect(m.d.querySelector('[data-aparat]').textContent).toContain('43790')
+    const m = await monteaza(<CtcGenerareIzolatie cfg={CFG} carte={CARTE} doc={DOC} profile={{ id: 'u1' }} onClose={() => {}} onAtasat={atasat} genereazaPdf={pdf} />)
+    await setData(m, 'prima', '2025-07-01')
+    expect(m.d.querySelector('[data-aparat]').textContent).toContain('SER-B')
     expect(fals.upload).toEqual([])
     await m.apasa(m.buton('Generează ciorna'))
     const a = pdf.mock.calls[0][0]
     expect(a.pv).toHaveLength(4)
-    expect(a.aparat.serie).toBe('43790')
+    expect(a.aparat.serie).toBe('SER-B')
     expect(a.tronsonNr).toBe('3')
     expect(a.obiectiv).toBe('Conductă test')
     expect(fals.upload[0]).toMatch(/^carte-2\/generat\/55_pv_izolatie_/)
@@ -143,14 +146,14 @@ dom('CtcGenerareIzolatie — rezumat, aparat și ciornă', () => {
   })
   it(numeDom('documentul încărcat de un om: oprit, cu motiv'), async () => {
     pregateste(true)
-    const m = await monteaza(<CtcGenerareIzolatie carte={CARTE} doc={{ ...DOC, status: 'incarcat', fisier_path: 'carte-2/55_1_scan.pdf' }} onClose={() => {}} genereazaPdf={vi.fn()} />)
+    const m = await monteaza(<CtcGenerareIzolatie cfg={CFG} carte={CARTE} doc={{ ...DOC, status: 'incarcat', fisier_path: 'carte-2/55_1_scan.pdf' }} onClose={() => {}} genereazaPdf={vi.fn()} />)
     expect(m.text()).toContain('Poziția are deja un document încărcat')
     expect(m.buton('Generează ciorna').disabled).toBe(true)
   })
   it(numeDom('tronson fără țevi în pachete: nimic de generat'), async () => {
     pregateste(true)
     fals.tabele.executie_tevi = []
-    const m = await monteaza(<CtcGenerareIzolatie carte={CARTE} doc={DOC} onClose={() => {}} genereazaPdf={vi.fn()} />)
+    const m = await monteaza(<CtcGenerareIzolatie cfg={CFG} carte={CARTE} doc={DOC} onClose={() => {}} genereazaPdf={vi.fn()} />)
     expect(m.text()).toContain('nu e nimic de generat')
     expect(m.buton('Generează ciorna').disabled).toBe(true)
   })

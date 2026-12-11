@@ -161,7 +161,10 @@ export async function ataseazaCiorna(sb, { carteId, doc, tip, tronsonCod, blob, 
   // o poziție redenumită / mutată pe alt tronson între timp = 0 rânduri = conflict
   }).eq('id', doc.id).eq('carte_id', carteId).eq('sursa', 'upload').eq('status', doc.status)
     .eq('denumire_document', doc.denumire_document).eq('tronson', doc.tronson)
+    // și câmpurile pe care decizieCiorna le-a folosit ca să permită scrierea: legătura cu alt registru și bucket-ul fișierului citit
+    .is('referinta_id', null)
   q = doc.fisier_path ? q.eq('fisier_path', doc.fisier_path) : q.is('fisier_path', null)
+  q = doc.fisier_bucket ? q.eq('fisier_bucket', doc.fisier_bucket) : q.is('fisier_bucket', null)
   let res
   try { res = await q.select() } catch (e) { res = { error: { message: mesaj(e) }, status: 0 } }
   if (res.error) {

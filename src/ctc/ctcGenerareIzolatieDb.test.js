@@ -3,7 +3,7 @@
 // atașarea ciornei urmează EXACT regulile generatoarelor existente (poziție goală / ciornă proprie = scriere; document pus de om = refuz).
 import { describe, it, expect } from 'vitest'
 import { citesteTeviTronson } from './ctcGenerareIzolatieDb.js'
-import { paginaPvHtml, ROLURI_SEMNATURA_IZOLATIE } from './ctcGenerareIzolatiePdf.js'
+import { paginaPvHtml, ROLURI_SEMNATURA_IZOLATIE, depasestePagina } from './ctcGenerareIzolatiePdf.js'
 import { CONFIG_IZOLATIE, imparteInPv } from './ctcGenerareIzolatie.js'
 import { ataseazaCiorna } from './ctcGenerareSuduraDb.js'
 import { caleCiorna, decizieCiorna } from './ctcGenerareSudura.js'
@@ -77,11 +77,11 @@ describe('citesteTeviTronson', () => {
 
 describe('pagina PDF', () => {
   const imp = imparteInPv([{ tip_rand: 'teava', dimensiune: '610X7.1', lungime_m: '12' }, { tip_rand: 'curba', dimensiune: '610X8', lungime_m: null }])
-  const html = paginaPvHtml(imp.pv[0], { tronsonNr: '3', aparat: CONFIG_IZOLATIE.aparate[0], obiectiv: 'Conductă de test' })
+  const html = paginaPvHtml(imp.pv[0], { tronsonNr: '3', aparat: { denumire: 'Aparat test', serie: 'SER-T' }, obiectiv: 'Conductă de test' })
   const text = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
   it('are textele fixe ale modelului', () => {
     for (const s of ['PROCES VERBAL DE VERIFICARE A IZOLAȚIEI', 'LA ȚEAVA Dn600 ( 610 x 7,1mm) -TRONSON 3', 'Valori efective ale principalilor parametri:',
-      'Lungime traseu verificat : 12m', CONFIG_IZOLATIE.tipIzolatie, 'F.BUNĂ', 'CORESPUNDE', 'Isotest 4S Plus , seria : 44423', '25', CONFIG_IZOLATIE.norme,
+      'Lungime traseu verificat : 12m', CONFIG_IZOLATIE.tipIzolatie, 'F.BUNĂ', 'CORESPUNDE', 'Aparat test , seria : SER-T', '25', CONFIG_IZOLATIE.norme,
       'În concluzie :', 'OBIECTIVUL:', 'Conductă de test', CONFIG_IZOLATIE.codFormular]) expect(text).toContain(s)
   })
   it('fără dată, semnăturile goale, fără nume și fără mențiuni despre cum a fost produs', () => {
@@ -89,6 +89,16 @@ describe('pagina PDF', () => {
     const semn = html.slice(html.indexOf('<div data-semnaturi'))
     expect(semn.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()).toBe(ROLURI_SEMNATURA_IZOLATIE.join(' '))
     expect(text).not.toMatch(/ERP|generat|automat|Claude|AI\b/i)
+  })
+  it('depășirea paginii: înălțime / lățime peste pagină sau un bloc tăiat = depășit', () => {
+    const el = (o, copii = []) => ({ scrollHeight: 100, clientHeight: 100, scrollWidth: 50, clientWidth: 50, querySelectorAll: () => copii, ...o })
+    globalThis.getComputedStyle = (c) => ({ overflow: c.overflow || 'visible' })
+    expect(depasestePagina(el({}))).toBe(false)
+    expect(depasestePagina(el({ scrollHeight: 140 }))).toBe(true)
+    expect(depasestePagina(el({ scrollWidth: 90 }))).toBe(true)
+    expect(depasestePagina(el({}, [{ scrollWidth: 90, clientWidth: 50, overflow: 'hidden' }]))).toBe(true)
+    expect(depasestePagina(el({}, [{ scrollWidth: 90, clientWidth: 50, overflow: 'visible' }]))).toBe(false)
+    delete globalThis.getComputedStyle
   })
   it('PV-ul de curbe arată numărul de bucăți', () => {
     const c = paginaPvHtml(imp.pv[1], { tronsonNr: '3', aparat: null }).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
@@ -107,12 +117,22 @@ describe('ciorna pe poziția de izolație (aceleași reguli ca generatoarele exi
     expect(sb.jurnal.update[0].patch.fisier_nume).toBe('CIORNA_PV_verificare_izolatie_T3.pdf')
     expect(sb.jurnal.update[0].patch.status).toBe('incarcat')
     expect(r.inlocuit).toBe(false)
+    const f = sb.jurnal.update[0].filtre
+    expect(f).toContainEqual(['referinta_id', 'is', null])
+    expect(f).toContainEqual(['fisier_bucket', 'is', null])
+    expect(f).toContainEqual(['fisier_path', 'is', null])
+  })
+  it('poziția schimbată concurent (legată de registru / alt bucket): 0 rânduri = conflict, fișierul nou scos', async () => {
+    const sb = clientFals({ update: () => ({ data: [], error: null, status: 200 }) })
+    await expect(ataseazaCiorna(sb, { carteId: 2, doc: POZ, tip: 'pv_izolatie', tronsonCod: 'T3', blob, unic: 'u5' })).rejects.toMatchObject({ conflict: true })
+    expect(sb.jurnal.remove).toEqual(sb.jurnal.upload)
   })
   it('peste propria ciornă: înlocuiește și scoate fișierul vechi după rând', async () => {
     const veche = { ...POZ, status: 'incarcat', fisier_bucket: 'ctc-documente', fisier_path: caleCiorna(2, 40, 'pv_izolatie', 'u0') }
     const sb = clientFals()
     const r = await ataseazaCiorna(sb, { carteId: 2, doc: veche, tip: 'pv_izolatie', tronsonCod: 'T3', blob, nrPagini: 11, unic: 'u2' })
     expect(r.inlocuit).toBe(true)
+    expect(sb.jurnal.update[0].filtre).toContainEqual(['fisier_bucket', 'eq', 'ctc-documente'])
     expect(sb.jurnal.remove).toEqual([veche.fisier_path])
   })
   it('document pus de om = refuz, nimic încărcat', async () => {
