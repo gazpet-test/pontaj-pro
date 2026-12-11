@@ -620,10 +620,19 @@ describe('răspunsul în flux (SSE)', () => {
       'stop de bloc după message_delta (review r2)': fluxComplet({ inchide: false }).flatMap(e => (e.type === 'message_delta' ? [e, { type: 'content_block_stop', index: 2 }] : [e])),
       'două message_delta (review r2)': cu(idxDeltaMesaj + 1, ev[idxDeltaMesaj]),
       'tip de bloc moștenit toString (review r2)': cu(idxStartText, { type: 'content_block_start', index: 1, content_block: { type: 'toString' } }),
+      'message_delta fără usage (review r3)': ev.map(e => (e.type === 'message_delta' ? { type: 'message_delta', delta: e.delta } : e)),
+      'bloc 1 deschis înainte de închiderea blocului 0 (review r3)': ev.filter(e => !(e.type === 'content_block_stop' && e.index === 0)).flatMap(e => (e.type === 'content_block_start' && e.index === 1 ? [e, { type: 'content_block_stop', index: 0 }] : [e])),
+      'indice text "0" (review r3)': cu(4, { type: 'content_block_delta', index: '0', delta: { type: 'signature_delta', signature: 'z' } }),
       'tip de bloc constructor + delta (review r2)': [...ev.slice(0, idxStartText), { type: 'content_block_start', index: 1, content_block: { type: 'constructor' } },
         { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'x' } }],
     }
     for (const [nume, evs] of Object.entries(cazuri)) expect(asambleazaFlux(sse(evs)), nume).toBeNull()
+    // review r3: un eveniment fără date („event: error” gol) sau cu numele diferit de tip = abatere; comentariile SSE („:”) sunt ignorate
+    const text = sse(ev)
+    expect(asambleazaFlux(text.replace('event: ping\n', 'event: error\n\nevent: ping\n'))).toBeNull()
+    expect(asambleazaFlux(text.replace('event: ping\n', 'event: message_stop\n'))).toBeNull()
+    expect(asambleazaFlux(': comentariu\n\n' + text)).not.toBeNull()
+    expect(asambleazaFlux(text)).not.toBeNull()
     // un bloc neînchis care NU e ultimul, chiar într-un răspuns tăiat = abatere
     const t = fluxComplet({ stop: 'max_tokens' })
     expect(asambleazaFlux(sse(t.filter(e => !(e.type === 'content_block_stop' && e.index === 1))))).toBeNull()

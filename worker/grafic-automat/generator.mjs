@@ -114,11 +114,15 @@ function asambleazaFluxStrict(text) {
   let mesaj = null, deltaMesaj = false, oprit = false
   const continut = [], json = new Map(), inchise = new Set(), rupte = new Set()
   for (const bloc of String(text).split(/\r?\n\r?\n/)) {
-    const date = bloc.split(/\r?\n/).filter(l => l.startsWith('data:')).map(l => l.slice(5).replace(/^ /, '')).join('\n')
-    if (!date.trim()) continue
+    const linii = bloc.split(/\r?\n/).filter(l => l !== '' && !l.startsWith(':'))   // „:” = comentariu SSE
+    if (!linii.length) continue
+    const date = linii.filter(l => l.startsWith('data:')).map(l => l.slice(5).replace(/^ /, '')).join('\n')
+    const nume = linii.filter(l => l.startsWith('event:')).map(l => l.slice(6).trim())
+    // un eveniment fără date sau cu nume care nu se potrivește tipului = abatere (review r3 P1: nu se sare peste „event: error” fără data)
+    if (!date.trim() || nume.length > 1) return null
     let e
     try { e = JSON.parse(date) } catch { return null }
-    if (!e || typeof e !== 'object') return null
+    if (!e || typeof e !== 'object' || (nume.length === 1 && nume[0] !== e.type)) return null
     if (e.type === 'ping') continue
     if (oprit) return null                                                     // nimic după message_stop
     if (e.type === 'message_start') {
@@ -129,12 +133,12 @@ function asambleazaFluxStrict(text) {
     if (!mesaj) return null                                                    // orice altceva înainte de message_start
     if (e.type === 'content_block_start') {
       const cb = e.content_block
-      if (deltaMesaj || e.index !== continut.length || !cb || typeof cb !== 'object' || typeof cb.type !== 'string' || !Object.hasOwn(BLOCURI_FLUX, cb.type)) return null
+      if (deltaMesaj || e.index !== continut.length || (continut.length && !inchise.has(continut.length - 1)) || !cb || typeof cb !== 'object' || typeof cb.type !== 'string' || !Object.hasOwn(BLOCURI_FLUX, cb.type)) return null
       const nou = { ...cb }
       if (nou.type === 'tool_use') { nou.input = {}; json.set(e.index, '') }
       continut.push(nou)
     } else if (e.type === 'content_block_delta') {
-      const cb = continut[e.index], d = e.delta
+      const cb = Number.isInteger(e.index) ? continut[e.index] : undefined, d = e.delta
       if (deltaMesaj || !cb || inchise.has(e.index) || !d || typeof d !== 'object' || !BLOCURI_FLUX[cb.type].includes(d.type)) return null
       if (d.type === 'text_delta' && typeof d.text === 'string') cb.text = (cb.text ?? '') + d.text
       else if (d.type === 'thinking_delta' && typeof d.thinking === 'string') cb.thinking = (cb.thinking ?? '') + d.thinking
@@ -142,7 +146,7 @@ function asambleazaFluxStrict(text) {
       else if (d.type === 'input_json_delta' && typeof d.partial_json === 'string') json.set(e.index, json.get(e.index) + d.partial_json)
       else return null
     } else if (e.type === 'content_block_stop') {
-      const cb = continut[e.index]
+      const cb = Number.isInteger(e.index) ? continut[e.index] : undefined
       if (deltaMesaj || !cb || inchise.has(e.index)) return null              // după message_delta nu mai vine niciun eveniment de bloc (review r2 P1)
       inchise.add(e.index)
       if (cb.type === 'tool_use') {
@@ -157,7 +161,9 @@ function asambleazaFluxStrict(text) {
       deltaMesaj = true
       if ('stop_reason' in e.delta) mesaj.stop_reason = e.delta.stop_reason
       if ('stop_sequence' in e.delta) mesaj.stop_sequence = e.delta.stop_sequence
-      if (e.usage !== undefined) { if (!e.usage || typeof e.usage !== 'object') return null; Object.assign(mesaj.usage, e.usage) }   // consumul din message_delta e cumulat
+      // consumul final vine în message_delta (cumulat); fără el, output_tokens din message_start e doar provizoriu → abatere (review r3 P1)
+      if (!e.usage || typeof e.usage !== 'object' || !Number.isInteger(e.usage.output_tokens) || e.usage.output_tokens < 0) return null
+      Object.assign(mesaj.usage, e.usage)
     } else if (e.type === 'message_stop') {
       oprit = true
     } else {
