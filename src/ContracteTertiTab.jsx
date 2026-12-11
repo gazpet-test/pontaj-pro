@@ -18,6 +18,7 @@ import { supabase } from './lib/supabase.js'
 import { norm } from './lib/diacritice.js'
 import GeneratorContractMontaj from './GeneratorContractMontaj.jsx'
 import { stareLegaturaDinCitire, santierInitial, salveazaContractSiLegatura } from './executieContractLegatura.js'
+import { confirmaNrContractNou } from './lib/contracteNrDuplicat.js'
 // Polițe 20261205a: citirea documentului la încărcare (propunere de confirmat) + salvarea confirmată
 import PolitaCitire, { stilCampPropus } from './PolitaCitire.jsx'
 import { formDinPropunere, mesajEroare, aplicaPropunere, esecDeterminist } from './polite.js'
@@ -1135,6 +1136,11 @@ function ContractModal({ item, beneficiari, onClose, onSaved, onError, onAiSucce
     const valori = valoriContract(f, modValoare)
     if (valori.error) return onError(valori.error)
     setSaving(true)
+    // Contract nou cu același număr ca unul ACTIV: avertisment + confirmare (nu blochează; citire eșuată = întreabă)
+    if (!idContract && !(await confirmaNrContractNou(supabase, f.numar_contract, t => window.confirm(t)))) {
+      setSaving(false)
+      return
+    }
     const payload = {
       beneficiar_id: partenerMode === 'beneficiar' && f.beneficiar_id ? Number(f.beneficiar_id) : null,
       partener_text: partenerMode === 'text' ? f.partener_text.trim() : null,
