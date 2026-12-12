@@ -199,8 +199,9 @@ if vrea("F"):
     r = c.jurnal()
     ef_a = [ts for tip, et, pid, ts, x in r if pid == pa.pid and tip in ("EF", "START", "END")]
     luat_b = [ts for tip, et, pid, ts, x in r if pid == pb.pid and tip == "LUAT"]
-    ok("F2 comanda in curs la termen + browser care aplica efectele cu intarziere: zero efecte ale lui A dupa ce B a luat tab-ul",
-       ef_a and luat_b and max(ef_a) < luat_b[0] and pa.returncode == 1 and ultima(oa).startswith("ABORT_TERMEN_INTERN") and c.fara_lacat(15),
+    ok("F2 comanda in curs la termen + browser care aplica efectele cu intarziere: driverul oprit, zero efecte ale lui A dupa ce B a luat tab-ul",
+       ef_a and luat_b and max(ef_a) < luat_b[0] and pa.returncode == 1 and ultima(oa).startswith("ABORT_TERMEN_INTERN") and c.fara_lacat(15)
+       and max(ef_a) - min(ef_a) < 15,   # driverul OPRIT de ajutor (comanda LUNG ar fi mers 30 s): bariera singura ar fi asteptat-o, nu ar fi oprit-o
        (pa.returncode, oa, ea[-300:], max(ef_a) if ef_a else None, luat_b))
     ok("F3 dupa anulare, firul principal nu mai scrie dupa linia gardianului (ERR_DUPA / INCA_SCRIU nu apar dupa ea) si nu mai porneste comenzi",
        not re.search(r"ABORT_TERMEN_INTERN[\s\S]*(ERR_DUPA|INCA_SCRIU)", oa) and not any(x == "DUPA" for tip, et, pid, ts, x in r if pid == pa.pid), (oa,))
