@@ -106,6 +106,14 @@ const completeaza = async (m, den, a, b, mod) => {
 }
 
 dom('CtcGenerareProtectie — traversări, rezumat și ciornă', () => {
+  it(numeDom('traversările cu tub din registrul cărții sunt propuse; rezumatul arată concluzia'), async () => {
+    pregateste()
+    fals.tabele.ctc_subtraversari = [{ id: 1, carte_id: 2, tronson_id: 7, stare: 'activa', tip: 'tub_protectie', cod: 'Prop 1', km_start_m: 6024, km_end_m: 6060, metoda: 'foraj_orizontal' }]
+    const m = await monteaza(<CtcGenerareProtectie cfg={CFG} carte={CARTE} doc={DOC} onClose={() => {}} genereazaPdf={vi.fn()} />)
+    expect(m.d.querySelector('[data-traversare="0"] [data-camp="denumire"]').value).toBe('Prop 1')
+    expect(m.text()).toContain('4 buc suduri S102 - S105')
+    expect(m.d.querySelector('[data-concluzie="0"]').textContent).toContain(CFG.concluzii.foraj)
+  })
   it(numeDom('fără traversări: butonul oprit cu motiv; nimic încărcat'), async () => {
     pregateste()
     const m = await monteaza(<CtcGenerareProtectie cfg={CFG} carte={CARTE} doc={DOC} onClose={() => {}} genereazaPdf={vi.fn()} />)
@@ -116,7 +124,7 @@ dom('CtcGenerareProtectie — traversări, rezumat și ciornă', () => {
   it(numeDom('km sfârșit înaintea începutului = eroare de validare'), async () => {
     pregateste()
     const m = await monteaza(<CtcGenerareProtectie cfg={CFG} carte={CARTE} doc={DOC} onClose={() => {}} genereazaPdf={vi.fn()} />)
-    await completeaza(m, 'TD3', '6+100', '6+000', 'foraj')
+    await completeaza(m, 'Trav B', '6+100', '6+000', 'foraj')
     expect(m.text()).toContain('km de sfârșit e înaintea')
     expect(m.buton('Generează ciorna').disabled).toBe(true)
   })
@@ -125,14 +133,14 @@ dom('CtcGenerareProtectie — traversări, rezumat și ciornă', () => {
     const pdf = vi.fn(async () => ({ blob: { size: 5 }, pagini: 1 }))
     const atasat = vi.fn()
     const m = await monteaza(<CtcGenerareProtectie cfg={CFG} carte={CARTE} doc={DOC} profile={{ id: 'u1' }} onClose={() => {}} onAtasat={atasat} genereazaPdf={pdf} />)
-    await completeaza(m, 'TD3 - DC18', '6+024', '6+060', 'foraj')
+    await completeaza(m, 'Trav A', '6+024', '6+060', 'foraj')
     expect(m.text()).toContain('Rezumat: 1 procese-verbale')
     expect(m.text()).toContain('4 buc suduri S102 - S105')
     await scrie(m, '[data-semnatar="sefSantier"]', 'Nume Sef')
     await m.apasa(m.buton('Generează ciorna'))
     const a = pdf.mock.calls[0][0]
     expect(a.pv).toHaveLength(1)
-    expect(a.pv[0]).toMatchObject({ traversare: 'TD3 - DC18', mod: 'foraj', suduri: 4, prima: 'S102', ultima: 'S105' })
+    expect(a.pv[0]).toMatchObject({ traversare: 'Trav A', mod: 'foraj', suduri: 4, prima: 'S102', ultima: 'S105' })
     expect(a.semnatari).toEqual({ sefSantier: 'Nume Sef', controlor: '' })
     expect(fals.upload[0]).toMatch(/^carte-2\/generat\/56_pv_protectie_mecanica_/)
     expect(fals.update[0].patch).toMatchObject({ status: 'incarcat', fisier_nume: 'CIORNA_PV_verificare_protectie_mecanica_T3.pdf' })

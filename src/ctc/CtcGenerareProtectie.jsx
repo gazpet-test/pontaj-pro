@@ -12,8 +12,8 @@ import { G, inputSt, btn, Modal } from './ctcUi.jsx'
 import { TIPURI_GENERARE, propuneTronson, decizieCiorna, antetDocument } from './ctcGenerareSudura.js'
 import { dreptGenerare, tronsoaneProiect, ataseazaCiorna } from './ctcGenerareSuduraDb.js'
 import { alegeAparat, tronsonDinCod } from './ctcGenerareIzolatie.js'
-import { CONFIG_PROTECTIE, TIP_PROTECTIE, MODURI, valideazaTraversari, pvPeTraversari, rezumatProtectie } from './ctcGenerareProtectie.js'
-import { citesteTeviTronson } from './ctcGenerareIzolatieDb.js'
+import { CONFIG_PROTECTIE, TIP_PROTECTIE, MODURI, valideazaTraversari, pvPeTraversari, rezumatProtectie, traversariPropuse } from './ctcGenerareProtectie.js'
+import { citesteTeviTronson, citesteSubtraversariTronson } from './ctcGenerareIzolatieDb.js'
 import { genereazaPdfProtectie } from './ctcGenerareProtectiePdf.js'
 
 const unicNou = () => `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
@@ -54,9 +54,12 @@ export default function CtcGenerareProtectie({ carte, doc, profile, onClose, onA
     if (!tr) { setFoto({ stare: 'nimic' }); return }
     setFoto({ stare: 'incarc', tronsonId: tr.id })
     try {
-      const f = await citesteTeviTronson(supabase, { carte, tronson: tr })
+      const [f, sub] = await Promise.all([citesteTeviTronson(supabase, { carte, tronson: tr }), citesteSubtraversariTronson(supabase, { carte, tronson: tr })])
       if (g !== gen.current) return
-      setFoto({ stare: 'gata', f, tronsonId: tr.id })
+      setFoto({ stare: 'gata', f, tronsonId: tr.id, sub })
+      // propunerea din registrul subtraversărilor: doar dacă omul n-a scris încă nimic (nu suprascrie ce a introdus)
+      const prop = sub.stare === 'ok' ? traversariPropuse(sub.randuri, tr.id) : []
+      if (prop.length) setTraversari(x => (x.length === 1 && !Object.values(x[0]).some(v => String(v).trim()) ? prop : x))
     } catch (e) { if (g === gen.current) setFoto({ stare: 'eroare', mesaj: e?.message || String(e), tronsonId: tr.id }) }
   }
   useEffect(() => { if (baza.stare === 'gata') citeste(tronson) }, [tronson, baza.stare])   // eslint-disable-line react-hooks/exhaustive-deps
@@ -67,7 +70,7 @@ export default function CtcGenerareProtectie({ carte, doc, profile, onClose, onA
     try { return { ok: pvPeTraversari(foto.f.randuri, validare.ok, cfg) } } catch (e) { return { eroare: e?.message || String(e) } }
   }, [foto, validare, cfg])
   const aparatAles = useMemo(() => alegeAparat(cfg.aparate, { prima: date.prima, ultima: date.ultima }), [cfg, date])
-  const rezumat = useMemo(() => (imp?.ok ? rezumatProtectie(imp.ok, { aparatAles, pachete: foto.f.pachete, validare }) : null), [imp, aparatAles, foto, validare])
+  const rezumat = useMemo(() => (imp?.ok ? rezumatProtectie(imp.ok, { aparatAles, pachete: foto.f.pachete, validare }, cfg) : null), [imp, aparatAles, foto, validare, cfg])
   const dec = decizieCiorna(doc, carte.id)
 
   const oprit = baza.stare !== 'gata' ? 'se încarcă' : baza.drept === null ? 'Dreptul de scriere în cartea CTC / accesul la proiect nu s-a putut verifica: reîncearcă.'
@@ -129,8 +132,8 @@ export default function CtcGenerareProtectie({ carte, doc, profile, onClose, onA
             <div style={{ fontWeight: 700, marginBottom: 6 }}>Traversările cu tub ale tronsonului (un PV pe traversare)</div>
             {traversari.map((t, i) => (
               <div key={i} data-traversare={i} style={{ display: 'flex', gap: 6, marginBottom: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-                <input data-camp="denumire" placeholder="Denumire (ex. TD3 - DC18)" value={t.denumire} disabled={!!lucru} maxLength={60} onChange={e => schimbaTrav(i, 'denumire', e.target.value)} style={{ ...inputSt, width: 190, padding: '5px 8px' }} />
-                <input data-camp="kmInceput" placeholder="km început (23+166)" value={t.kmInceput} disabled={!!lucru} maxLength={14} onChange={e => schimbaTrav(i, 'kmInceput', e.target.value)} style={{ ...inputSt, width: 130, padding: '5px 8px' }} />
+                <input data-camp="denumire" placeholder="Denumire traversare" value={t.denumire} disabled={!!lucru} maxLength={60} onChange={e => schimbaTrav(i, 'denumire', e.target.value)} style={{ ...inputSt, width: 190, padding: '5px 8px' }} />
+                <input data-camp="kmInceput" placeholder="km început (nn+nnn)" value={t.kmInceput} disabled={!!lucru} maxLength={14} onChange={e => schimbaTrav(i, 'kmInceput', e.target.value)} style={{ ...inputSt, width: 130, padding: '5px 8px' }} />
                 <input data-camp="kmSfarsit" placeholder="km sfârșit" value={t.kmSfarsit} disabled={!!lucru} maxLength={14} onChange={e => schimbaTrav(i, 'kmSfarsit', e.target.value)} style={{ ...inputSt, width: 110, padding: '5px 8px' }} />
                 <select data-camp="mod" value={t.mod} disabled={!!lucru} onChange={e => schimbaTrav(i, 'mod', e.target.value)} style={{ ...inputSt, width: 130, padding: '5px 8px' }}>
                   <option value="">— mod —</option>
@@ -151,18 +154,23 @@ export default function CtcGenerareProtectie({ carte, doc, profile, onClose, onA
           </div>
           {foto.stare === 'incarc' && <div style={{ color: G.muted, fontSize: 12.5 }}>Se citesc țevile tronsonului…</div>}
           {foto.stare === 'eroare' && <div style={{ color: G.red, fontSize: 12.5 }}>⚠ Datele tronsonului nu s-au putut citi: {foto.mesaj}</div>}
+          {foto.stare === 'gata' && foto.sub?.stare === 'eroare' && <div style={{ color: G.yellow, fontSize: 12 }}>Registrul subtraversărilor nu s-a putut citi ({foto.sub.mesaj}): traversările se scriu de mână.</div>}
           {rezumat && (
             <div data-rezumat="1" style={{ border: `1px solid ${G.border}`, borderRadius: 10, padding: '10px 12px', marginBottom: 10 }}>
               <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 6 }}>Rezumat: {rezumat.nrPv} procese-verbale</div>
               <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
-                <tbody>{rezumat.lista.map((p, i) => (
+                <tbody>{rezumat.lista.flatMap((p, i) => [
                   <tr key={i} data-pv="1">
                     <td style={{ padding: '2px 6px', width: 30, color: G.dim }}>{i + 1}.</td>
                     <td style={{ padding: '2px 6px' }}>{p.traversare} · {p.km} · {p.mod}</td>
                     <td style={{ padding: '2px 6px' }}>{p.dimensiune}</td>
                     <td style={{ padding: '2px 6px', fontWeight: 700, textAlign: 'right' }}>{p.suduri}</td>
-                  </tr>
-                ))}</tbody>
+                  </tr>,
+                  <tr key={`c${i}`} data-concluzie={i}>
+                    <td />
+                    <td colSpan={3} style={{ padding: '0 6px 6px', color: G.dim, fontSize: 11.5 }}>Concluzia: {p.concluzie}</td>
+                  </tr>,
+                ])}</tbody>
               </table>
               <div data-aparat="1" style={{ fontSize: 12, marginTop: 4 }}>Aparat: <b>{rezumat.aparat}</b>{rezumat.motivAparat ? ` — ${rezumat.motivAparat}` : ''}</div>
               {rezumat.avertismente.map((n, i) => <div key={i} style={{ fontSize: 11.5, color: G.yellow, marginTop: 4 }}>• {n}</div>)}

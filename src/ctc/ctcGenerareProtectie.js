@@ -35,7 +35,7 @@ export function estePozitieProtectie(denumire) {
   return /\b(?:pv|pvv|proces(?:ul)?[ -]?verbal)\b/.test(n) && /\bverificar\w*/.test(n) && /\bprotecti\w*\s+mecanic/.test(n)
 }
 
-// ── 2. km: „23+166”, „23+166,5”, „23+166.5”, „23166”, „23166,5” → metri (număr); invalid → null ──
+// ── 2. km: „12+345”, „12+345,5”, „12+345.5”, „12345”, „12345,5” → metri (număr); invalid → null ──
 export function kmInMetri(s) {
   const t = txt(s).replace(/\s+/g, '').replace(',', '.').replace(/^km/i, '')
   let m = t.match(/^(\d{1,4})\+(\d{3}(?:\.\d+)?)$/)
@@ -57,16 +57,21 @@ export function valideazaTraversari(randuri, tronson) {
   ;(randuri || []).forEach((r, i) => {
     const den = txt(r?.denumire), de = kmInMetri(r?.kmInceput), pana = kmInMetri(r?.kmSfarsit)
     if (!den) return erori.push({ index: i, mesaj: 'lipsește denumirea traversării' })
-    if (de == null || pana == null) return erori.push({ index: i, mesaj: `km scris greșit (ex. 23+166 sau 23+166,5)` })
+    if (de == null || pana == null) return erori.push({ index: i, mesaj: `km scris greșit (ex. 12+345 sau 12+345,5)` })
     if (pana < de) return erori.push({ index: i, mesaj: 'km de sfârșit e înaintea celui de început' })
     if (!MODURI[r?.mod]) return erori.push({ index: i, mesaj: 'alege modul de execuție (foraj / șanț deschis)' })
     ok.push({ denumire: den, de, pana, mod: r.mod, index: i })
   })
   const av = []
-  const a = Number(tronson?.km_start_m), b = Number(tronson?.km_end_m)
-  if (Number.isFinite(a) && Number.isFinite(b)) for (const t of ok) if (t.de < a || t.pana > b) av.push(`Traversarea „${t.denumire}” (${kmText(t.de)} – ${kmText(t.pana)}) iese din limitele tronsonului (${kmText(a)} – ${kmText(b)}).`)
+  // limitele tronsonului: lipsă (null / gol) = necunoscute, nu 0 (L18)
+  const lim = (v) => (v === null || v === undefined || v === '' ? null : Number.isFinite(Number(v)) ? Number(v) : null)
+  const a = lim(tronson?.km_start_m), b = lim(tronson?.km_end_m)
+  if (a != null && b != null) {
+    for (const t of ok) if (t.de < a || t.pana > b) av.push(`Traversarea „${t.denumire}” (${kmText(t.de)} – ${kmText(t.pana)}) iese din limitele tronsonului (${kmText(a)} – ${kmText(b)}).`)
+  } else if (ok.length) av.push('Limitele de km ale tronsonului nu sunt în ERP: nu s-a verificat dacă traversările sunt pe tronson.')
   const s = ok.slice().sort((x, y) => x.de - y.de)
-  for (let i = 1; i < s.length; i++) if (s[i].de <= s[i - 1].pana) av.push(`Traversările „${s[i - 1].denumire}” și „${s[i].denumire}” se suprapun.`)
+  // suprapuneri: toate perechile (și intervalele imbricate, nu doar vecinii)
+  for (let i = 0; i < s.length; i++) for (let j = i + 1; j < s.length; j++) if (s[j].de <= s[i].pana && s[i].de <= s[j].pana) av.push(`Traversările „${s[i].denumire}” și „${s[j].denumire}” se suprapun.`)
   return { ok: s, erori, avertismente: av }
 }
 
@@ -122,17 +127,27 @@ export function textePvProtectie(p, { tronsonNr, aparat }, cfg = CONFIG_PROTECTI
   }
 }
 
-export function rezumatProtectie(rez, { aparatAles, pachete, validare } = {}) {
+export function rezumatProtectie(rez, { aparatAles, pachete, validare } = {}, cfg = CONFIG_PROTECTIE) {
   const av = [...(validare?.avertismente || []), ...rez.avertismente]
   const drafturi = (pachete || []).filter(p => txt(p.status) === 'draft').length
   if (drafturi) av.push(`${drafturi} pachete de lansare sunt încă în stare „draft”: sudurile lor intră în calcul.`)
   if (aparatAles?.avertisment) av.push(`Aparat: ${aparatAles.motiv}.`)
   return {
     nrPv: rez.pv.length,
-    lista: rez.pv.map(p => ({ traversare: p.traversare, km: `${kmText(p.de)} – ${kmText(p.pana)}`, dimensiune: dimensiuneText(p), suduri: sudurileText(p), mod: MODURI[p.mod] })),
+    lista: rez.pv.map(p => ({ traversare: p.traversare, km: `${kmText(p.de)} – ${kmText(p.pana)}`, dimensiune: dimensiuneText(p), suduri: sudurileText(p), mod: MODURI[p.mod],
+      concluzie: cfg?.concluzii?.[p.mod] ?? '' })),
     aparat: aparatAles?.aparat ? `${aparatAles.aparat.denumire}, seria ${aparatAles.aparat.serie}` : '—',
     motivAparat: aparatAles?.motiv || '',
     avertismente: av,
     gol: rez.pv.length === 0,
   }
+}
+
+// Traversările cu tub ale cărții pentru tronson (ctc_subtraversari, registrul S6) → rânduri propuse în fereastră; metoda → modul (necunoscut = de ales).
+const MOD_DIN_METODA = { foraj_orizontal: 'foraj', sapatura_deschisa: 'sant' }
+export function traversariPropuse(subtraversari, tronsonId) {
+  return (subtraversari || []).filter(x => x && x.stare === 'activa' && x.tip === 'tub_protectie' && x.tronson_id === tronsonId
+    && Number.isFinite(Number(x.km_start_m)) && Number.isFinite(Number(x.km_end_m)) && x.km_start_m !== null && x.km_end_m !== null)
+    .sort((x, y) => Number(x.km_start_m) - Number(y.km_start_m) || x.id - y.id)
+    .map(x => ({ denumire: txt(x.cod) || txt(x.denumire), kmInceput: kmText(Number(x.km_start_m)), kmSfarsit: kmText(Number(x.km_end_m)), mod: MOD_DIN_METODA[x.metoda] || '' }))
 }
