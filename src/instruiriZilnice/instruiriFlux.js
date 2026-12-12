@@ -5,7 +5,7 @@ import { paginiZi } from '../lib/instruiriZilnice/instruiriDocs.js'
 import { genereazaPdfInstruiri } from '../lib/instruiriZilnice/instruiriPdf.js'
 import * as api from './instruiriApi.js'
 
-export async function genereazaSiConfirma({ client, proiect, setari, data, ziId, randuri, utilaje, roluri, pdf = genereazaPdfInstruiri, citesteSemnaturi = api.semnaturiZi, pas = () => {} }) {
+export async function genereazaSiConfirma({ client, proiect, setari, data, ziId, randuri, utilaje, roluri, pdf = genereazaPdfInstruiri, citesteSemnaturi = api.semnaturiZi, citestePrezenta = api.prezentaZiBd, pas = () => {} }) {
   const probleme = valideaza(randuri)
   if (probleme.length) throw Object.assign(new Error(probleme.join(' ')), { validare: true })
   pas('Salvez prezența…'); await api.salveazaPrezenta(client, ziId, randuri, true)
@@ -22,6 +22,14 @@ export async function genereazaSiConfirma({ client, proiect, setari, data, ziId,
   pas('Generez PDF-ul…')
   const blob = await pdf(paginiZi(contextZi({ proiect, setari, data, randuri, docsRezervate, utilaje, roluri, semnaturi })))
   pas('Încarc PDF-ul…'); const path = await api.incarcaPdf(client, proiect.id, data, blob)
+  // ultima verificare înainte de confirmare: prezența din BD trebuie să fie EXACT cea din care s-au generat documentele și semnăturile (altcineva a putut-o schimba între timp).
+  // Nu e atomică cu confirmarea (ar cere o verificare în RPC); reduce fereastra la cererea de confirmare.
+  pas('Verific prezența…')
+  const bd = await citestePrezenta(client, proiect.id, data)
+  const cheie = r => `${r.employee_id}|${r.tronson_cod || ''}|${r.echipa || ''}`
+  const dorite = randuri.filter(r => r.prezent).map(cheie).sort()
+  const reale = bd.filter(r => r.prezent && r.confirmata).map(cheie).sort()
+  if (dorite.length !== reale.length || dorite.some((x, i) => x !== reale[i])) throw new Error('Prezența a fost schimbată de altcineva în timpul generării. Documentele NU au fost confirmate: reîncarcă lista și reia.')
   pas('Confirm…'); await api.confirmaZi(client, ziId, path)
   return path
 }

@@ -24,7 +24,7 @@ function client({ pica = null } = {}) {
     storage: { from: b => ({ upload: async (p, blob, o) => { calls.push(['upload', b, p, o]); return { error: null } } }) },
   }
 }
-const baza = c => ({ citesteSemnaturi: async () => ({ 1: { activa: null, asteptare: null }, 2: { activa: null, asteptare: null } }), client: c, proiect, setari, data: '2026-12-14', ziId: 99, randuri, utilaje: [{ tip: 'Excavator', buc: 1 }], roluri: { sefSantier: 'S', mp: 'M', supraveghetor: 'V' } })
+const baza = c => ({ citesteSemnaturi: async () => ({ 1: { activa: null, asteptare: null }, 2: { activa: null, asteptare: null } }), citestePrezenta: async () => randuri.map(r => ({ ...r, confirmata: true })), client: c, proiect, setari, data: '2026-12-14', ziId: 99, randuri, utilaje: [{ tip: 'Excavator', buc: 1 }], roluri: { sefSantier: 'S', mp: 'M', supraveghetor: 'V' } })
 
 describe('semnaturiZi (răspuns validat)', () => {
   const cl = r => ({ functions: { invoke: async () => r } })
@@ -69,6 +69,13 @@ describe('genereazaSiConfirma', () => {
     const c = client()
     await expect(genereazaSiConfirma({ ...baza(c), citesteSemnaturi: async () => { throw new Error('semnături indisponibile') } })).rejects.toThrow('semnături indisponibile')
     expect(c.calls.map(x => x[1])).toEqual(['fn_instruiri_prezenta_seteaza'])
+  })
+  it('prezența schimbată în BD între generare și confirmare → eroare, dosarul NU se confirmă', async () => {
+    const c = client()
+    for (const bd of [randuri.slice(0, 1).map(r => ({ ...r, confirmata: true })), randuri.map(r => ({ ...r, confirmata: true, prezent: r.employee_id !== 2 })), randuri.map(r => ({ ...r, confirmata: false })), randuri.map(r => ({ ...r, confirmata: true, echipa: 'Z' }))]) {
+      await expect(genereazaSiConfirma({ ...baza(c), pdf: async () => new Blob(['x']), citestePrezenta: async () => bd })).rejects.toThrow(/schimbată de altcineva/)
+    }
+    expect(c.calls.map(x => x[1]).filter(n => n === 'fn_instruiri_confirma_zi')).toEqual([])
   })
   it('validarea oprește totul înainte de orice scriere', async () => {
     const c = client()

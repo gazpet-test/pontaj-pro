@@ -29,7 +29,7 @@ function clientFals({ semnaturi = null, setari = { proiect_id: 7, instruiri_acti
   return {
     apeluri,
     from: tabeleFalse(T, { erori }).from,
-    rpc: async (n, args) => { apeluri.push([n, args]); if (erori[n]) return { data: null, error: erori[n] }; if (n === 'fn_instruiri_zi_deschide') return { data: 99, error: null }; if (n === 'fn_instruiri_invitatie_creeaza') return { data: { token: 'a'.repeat(64), expira_la: '2026-12-16T08:00:00Z' }, error: null }; if (n === 'fn_instruiri_rezerva_numere') return { data: [{ tip: 'permis_foc', tronson_cod: 'T1', echipa: null, numar_text: '1' }, { tip: 'pv_instruire', tronson_cod: 'T1', echipa: null, numar_text: '1' }], error: null }; return { data: 1, error: null } },
+    rpc: async (n, args) => { apeluri.push([n, args]); if (erori[n]) return { data: null, error: erori[n] }; if (n === 'fn_instruiri_prezenta_seteaza') { T.instruiri_prezenta.length = 0; T.instruiri_prezenta.push(...args.p_randuri.map(r => ({ ...r, tronson_cod: r.tronson_cod, confirmat_la: args.p_confirma ? '2026-12-14T08:00:00Z' : null }))) } if (n === 'fn_instruiri_zi_deschide') return { data: 99, error: null }; if (n === 'fn_instruiri_invitatie_creeaza') return { data: { token: 'a'.repeat(64), expira_la: '2026-12-16T08:00:00Z' }, error: null }; if (n === 'fn_instruiri_rezerva_numere') return { data: [{ tip: 'permis_foc', tronson_cod: 'T1', echipa: null, numar_text: '1' }, { tip: 'pv_instruire', tronson_cod: 'T1', echipa: null, numar_text: '1' }], error: null }; return { data: 1, error: null } },
     storage: { from: () => ({ upload: async () => ({ error: null }), createSignedUrl: async () => ({ data: { signedUrl: 'http://x' }, error: null }) }) },
     auth: { getUser: async () => ({ data: { user: { id: 'u1' } } }) },
     functions: { invoke: async (n, o) => { apeluri.push(['functions:' + n, o?.body]); if (erori.semnaturi) return { data: null, error: erori.semnaturi }; return { data: { ok: true, semnaturi: semnaturi ?? { 1: { activa: null, asteptare: null }, 2: { activa: null, asteptare: null } } }, error: null } } },
@@ -104,6 +104,7 @@ dom('InstruiriZilniceTab (jsdom + react-dom)', () => {
     await u.apasa(u.q('confirma'))
     expect(u.q('eroare').textContent).toMatch(/fara drept/)
     expect(u.d.querySelectorAll('[data-test="rand"]').length).toBe(2)   // lista s-a reîncărcat, eroarea a rămas
+    expect([...u.d.querySelectorAll('[data-test="tronson"]')].map(x => x.value)).toEqual(['T1', 'T1'])   // alegerile nesalvate NU s-au pierdut la eroare
   })
   it('dublu-click pe „Confirmă”: o singură rulare', async () => {
     const c = clientFals(); const u = await monteaza(c)

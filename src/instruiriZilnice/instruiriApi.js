@@ -127,6 +127,12 @@ export const rezervaNumere = async (client, ziId) => ok(await client.rpc('fn_ins
 export const confirmaZi = async (client, ziId, pdfPath) => ok(await client.rpc('fn_instruiri_confirma_zi', { p_zi: ziId, p_pdf_path: pdfPath }))
 export const anuleazaZi = async (client, ziId) => ok(await client.rpc('fn_instruiri_anuleaza_zi', { p_zi: ziId }))
 
+// prezența ZILEI așa cum e în BD (pentru verificarea de dinaintea confirmării dosarului): [{ employee_id, prezent, tronson_cod, echipa, confirmata }]
+export async function prezentaZiBd(client, proiectId, data) {
+  const rows = await toate(() => client.from('instruiri_prezenta').select('id,employee_id,tronson_cod,echipa,prezent,confirmat_la').eq('proiect_id', Number(proiectId)).eq('data', data))
+  return rows.map(r => ({ employee_id: r.employee_id, prezent: !!r.prezent, tronson_cod: r.tronson_cod || '', echipa: r.echipa || '', confirmata: !!r.confirmat_la }))
+}
+
 // ── semnături electronice (E3b / S3): funcțiile edge din #1400 + RPC-urile din #1399 (migrarea 20270224a)
 // semnăturile persoanelor PREZENTE din dosar: { [employee_id]: { activa: data-URL | null, asteptare: { id, imagine } | null } }. Orice răspuns neașteptat = EROARE (nu „fără semnături”).
 export async function semnaturiZi(client, ziId) {

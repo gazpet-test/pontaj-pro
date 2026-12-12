@@ -102,7 +102,7 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
     try { await f(inca); if (inca()) await incarca(true) }
     catch (e) {
       // rezultat necunoscut / refuz: starea reală se recitește din BD, DAR eroarea rămâne vizibilă
-      if (inca()) { setEroare(e?.validare ? e.message : textEroare(e)); await incarca(true).catch(() => {}) }
+      if (inca()) { setEroare(e?.validare ? e.message : textEroare(e)); await incarca(true, true).catch(() => {}) }   // starea dosarului se recitește, lista locală (bifări / tronson / echipă nesalvate) NU se înlocuiește
     } finally { ocupat.current = false; if (viu.current) setLucru('') }
   }
   const asiguraZi = async () => ctx.zi?.id || api.deschideZi(client, proiect.id, data)
