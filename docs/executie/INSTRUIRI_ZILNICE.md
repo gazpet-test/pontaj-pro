@@ -1,3 +1,5 @@
+> **STATUS (13.12.2026):** E1–S4 livrate, E4 pregătită (neaplicată). Documentul final: `INSTRUIRI_ZILNICE_FINAL.md`; trimitere / NAS: `INSTRUIRI_E4.md`. Acesta rămâne ca planul inițial pe etape.
+
 # Instruiri zilnice de șantier — plan pe etape (12.12.2026)
 
 Trei documente zilnice generate din ERP pe proiect: **permis de lucru cu foc**, **listă echipamente**, **PV de instruire SSM**. Modelele Word și ghidul de codificare stau pe NAS / paw-data (nu în repo). Fără nume, contacte sau prețuri în acest fișier (repo public).

@@ -1,3 +1,5 @@
+> **STATUS (13.12.2026): LIVRAT** (S1 #1399, S2 #1400, S3 + S4 #1402; migrările 20270224a și 20270225a aplicate). Documentul final: `INSTRUIRI_ZILNICE_FINAL.md`. Acesta rămâne ca plan și fișă de securitate a–e pentru E3b.
+
 # Instruiri zilnice — E3b: semnături electronice (plan + fișa de securitate a–e)
 
 Context: decizia owner-ului 12.12.2026 (pct. 6): fiecare om își înregistrează semnătura (a) printr-un **link trimis pe telefon** și (b) **pe tabletă**, în paralel; până le avem pe toate, în PDF rămâne loc liber de semnat de mână și **scanul semnat** se încarcă în ERP (făcut în E3, #1396). Semnătura unui om apare pe PV doar dacă e **pontat** și **MP-ul a confirmat prezența**. Azi: `hr_semnaturi_electronice` (14 active din 126), bucketul `hr-semnaturi` (cale `<employee_id>/<data>_<hash>.png`), citibil doar de HR / de omul însuși — deci MP-ul NU poate citi semnăturile altora direct (nici tabelul, nici fișierele).
