@@ -265,9 +265,8 @@ dom('InstruiriZilniceTab (jsdom + react-dom)', () => {
   it('imagini care nu sunt data-URL PNG / JPEG / WebP nu se randează (fără cereri externe)', async () => {
     const u = await monteaza(clientFals({ zi: ZI_CIORNA, semnaturi: { 1: { activa: 'http://evil.example/x.png', asteptare: null }, 2: { activa: null, asteptare: { id: 5, imagine: 'https://evil.example/n.png' } } } }))
     expect([...u.d.querySelectorAll('img')].map(i => i.getAttribute('src')).filter(x => /^https?:/.test(x))).toEqual([])
-    expect(u.q('imagine-invalida')).not.toBeNull()
-    await u.apasa(u.q('vezi'))
-    expect(u.q('revizuire')).toBeNull(); expect(u.q('eroare').textContent).toMatch(/nu este validă/)
+    expect(u.q('semn-eroare').textContent).toMatch(/Răspuns incomplet/)   // imagini care nu sunt data-URL = eroare (nu se randează nimic, nu se generează PDF)
+    expect(u.q('vezi')).toBeNull()
   })
   it('dosar confirmat: câmpurile înghețate, PDF și scan disponibile, fără butonul de confirmare', async () => {
     const u = await monteaza(clientFals({ zi: { id: 99, status: 'confirmat', pdf_path: '7/2026-12-14/x.pdf' } }))

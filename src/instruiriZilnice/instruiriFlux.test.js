@@ -31,7 +31,7 @@ describe('semnaturiZi (răspuns validat)', () => {
   const bun = { 1: { activa: null, asteptare: null }, 2: { activa: 'data:image/png;base64,AA', asteptare: { id: 3, imagine: 'data:image/png;base64,BB' } } }
   it('răspuns corect trece', async () => { expect(await semnaturiZi(cl({ data: { ok: true, semnaturi: bun }, error: null }), 9)).toEqual(bun) })
   it('intrări incomplete / greșite = eroare, nu absență', async () => {
-    for (const semnaturi of [{ 1: null }, { 1: {} }, { 1: { activa: null } }, { 1: { activa: 5, asteptare: null } }, { 1: { activa: null, asteptare: { id: 'x', imagine: 'a' } } }, { 1: { activa: null, asteptare: {} } }, { abc: { activa: null, asteptare: null } }, []]) {
+    for (const semnaturi of [{ 1: { activa: '', asteptare: null } }, { 1: { activa: 'data:text/html;base64,AAAA', asteptare: null } }, { 1: { activa: null, asteptare: { id: 3, imagine: 'http://x/y.png' } } }, { 1: null }, { 1: {} }, { 1: { activa: null } }, { 1: { activa: 5, asteptare: null } }, { 1: { activa: null, asteptare: { id: 'x', imagine: 'a' } } }, { 1: { activa: null, asteptare: {} } }, { abc: { activa: null, asteptare: null } }, []]) {
       await expect(semnaturiZi(cl({ data: { ok: true, semnaturi }, error: null }), 9)).rejects.toThrow()
     }
     await expect(semnaturiZi(cl({ data: { ok: false, mesaj: 'x' }, error: null }), 9)).rejects.toThrow('x')

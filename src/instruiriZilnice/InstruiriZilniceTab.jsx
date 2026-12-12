@@ -302,19 +302,19 @@ function SetariPanel({ proiect, client, setari, isOwner, activ, lucru, onRuleaza
   const seteaza = tip => onRuleaza(async () => { try { await api.seteazaContor(client, proiect.id, tip, Number(contor[tip])); if (montat.current && activ()) await onSalvat() } catch (e) { if (montat.current && activ()) onEroare(e) } })
   return (
     <div style={Sx.card} data-test="setari">
-      <label><input type="checkbox" checked={v.instruiri_active} onChange={e => setV({ ...v, instruiri_active: e.target.checked })} data-test="activ" /> Instruiri zilnice pornite pe acest proiect</label>
+      <label><input type="checkbox" disabled={!!lucru} checked={v.instruiri_active} onChange={e => setV({ ...v, instruiri_active: e.target.checked })} data-test="activ" /> Instruiri zilnice pornite pe acest proiect</label>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 8, marginTop: 8 }}>
-        <label style={Sx.mic}>Supraveghetor șantier<select value={v.supraveghetor_employee_id} onChange={e => setV({ ...v, supraveghetor_employee_id: e.target.value })} style={{ ...Sx.inp, width: '100%' }}><option value="">—</option>{angajati.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}</select></label>
-        {coloanaAjutor && <label style={Sx.mic}>Permis foc: „ajutat de”<select value={v.ajutor_permis_employee_id} onChange={e => setV({ ...v, ajutor_permis_employee_id: e.target.value })} style={{ ...Sx.inp, width: '100%' }} data-test="ajutor"><option value="">— (linie)</option>{angajati.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}</select></label>}
-        <label style={Sx.mic}>Cod Transgaz (subsol)<input value={v.cod_transgaz} onChange={e => setV({ ...v, cod_transgaz: e.target.value })} style={{ ...Sx.inp, width: '100%' }} placeholder="29-30-TGN-HSE-DOC-00001" data-test="cod" /></label>
-        <label style={Sx.mic}>ISU la care se anunță<input value={v.isu_text} onChange={e => setV({ ...v, isu_text: e.target.value })} style={{ ...Sx.inp, width: '100%' }} placeholder="ISU DR.TR.SEVERIN" data-test="isu" /></label>
+        <label style={Sx.mic}>Supraveghetor șantier<select disabled={!!lucru} value={v.supraveghetor_employee_id} onChange={e => setV({ ...v, supraveghetor_employee_id: e.target.value })} style={{ ...Sx.inp, width: '100%' }}><option value="">—</option>{angajati.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}</select></label>
+        {coloanaAjutor && <label style={Sx.mic}>Permis foc: „ajutat de”<select disabled={!!lucru} value={v.ajutor_permis_employee_id} onChange={e => setV({ ...v, ajutor_permis_employee_id: e.target.value })} style={{ ...Sx.inp, width: '100%' }} data-test="ajutor"><option value="">— (linie)</option>{angajati.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}</select></label>}
+        <label style={Sx.mic}>Cod Transgaz (subsol)<input disabled={!!lucru} value={v.cod_transgaz} onChange={e => setV({ ...v, cod_transgaz: e.target.value })} style={{ ...Sx.inp, width: '100%' }} placeholder="29-30-TGN-HSE-DOC-00001" data-test="cod" /></label>
+        <label style={Sx.mic}>ISU la care se anunță<input disabled={!!lucru} value={v.isu_text} onChange={e => setV({ ...v, isu_text: e.target.value })} style={{ ...Sx.inp, width: '100%' }} placeholder="ISU DR.TR.SEVERIN" data-test="isu" /></label>
       </div>
       <button style={{ ...Sx.inp, marginTop: 8 }} disabled={!!lucru} onClick={salveaza} data-test="salveaza-setari">Salvează setările</button>
       {isOwner && (
         <div style={{ marginTop: 10 }} data-test="contoare">
           <div style={Sx.mic}>Număr de pornire (owner): următorul număr de ordine. Curent: permis {setari?.nr_permis ?? 1}, PV {setari?.nr_pv ?? 1}. Se poate seta doar înainte de primul număr emis.</div>
           {[['permis_foc', 'Permis'], ['pv_instruire', 'PV']].map(([tip, nume]) => (
-            <span key={tip} style={{ marginRight: 12 }}>{nume}: <input type="number" min="1" value={contor[tip]} onChange={e => setContor({ ...contor, [tip]: e.target.value })} style={{ ...Sx.inp, width: 80 }} data-test={'contor-' + tip} /> <button style={Sx.inp} onClick={() => seteaza(tip)} disabled={!contor[tip] || !!lucru}>Setează</button></span>
+            <span key={tip} style={{ marginRight: 12 }}>{nume}: <input type="number" min="1" disabled={!!lucru} value={contor[tip]} onChange={e => setContor({ ...contor, [tip]: e.target.value })} style={{ ...Sx.inp, width: 80 }} data-test={'contor-' + tip} /> <button style={Sx.inp} onClick={() => seteaza(tip)} disabled={!contor[tip] || !!lucru}>Setează</button></span>
           ))}
         </div>
       )}

@@ -2,6 +2,7 @@
 // fn_instruiri_zi_deschide / _prezenta_seteaza / _doc_seteaza / _rezerva_numere / _confirma_zi / _anuleaza_zi / _seteaza_contor.
 // Clientul se dă ca parametru (testele folosesc un client fals). Erorile se aruncă (ecranul le arată; eroarea NU e „listă goală”).
 import { ultimaZiLucratoare } from './instruiriPlan.js'
+import { imagineSigura } from '../lib/instruiriZilnice/instruiriDocs.js'
 
 // Bucketul EXISTENT al Execuției (politici permisive pentru authenticated + politicile RESTRICTIVE pe proiect din 20261209a: proiectul vine din PRIMUL segment al căii,
 // forma „<proiect>/…” din inventar). Nicio migrare de Storage: conturile restrânse văd / scriu doar căile propriului proiect.
@@ -136,8 +137,8 @@ export async function semnaturiZi(client, ziId) {
   // fiecare intrare trebuie să respecte contractul (activa: șir | null, asteptare: null | { id numeric, imagine șir }); altfel EROARE, nu „fără semnătură”
   for (const [id, s] of Object.entries(data.semnaturi)) {
     const bun = /^[0-9]+$/.test(id) && s && typeof s === 'object' && !Array.isArray(s)
-      && (s.activa === null || typeof s.activa === 'string')
-      && (s.asteptare === null || (s.asteptare && typeof s.asteptare === 'object' && Number.isInteger(s.asteptare.id) && typeof s.asteptare.imagine === 'string'))
+      && (s.activa === null || !!imagineSigura(s.activa))   // un șir care nu e imagine (gol / invalid) = eroare, nu „semnătură activă” omisă tacit din PDF
+      && (s.asteptare === null || (s.asteptare && typeof s.asteptare === 'object' && Number.isInteger(s.asteptare.id) && !!imagineSigura(s.asteptare.imagine)))
     if (!bun) throw new Error('Răspuns incomplet de la serviciul de semnături (intrarea ' + id + ').')
   }
   return data.semnaturi
