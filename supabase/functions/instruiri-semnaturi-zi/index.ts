@@ -3,7 +3,7 @@
 // să vadă cea nouă lângă cea veche. MP-ul nu are drept pe tabelul / bucketul HR: de aceea citirea se face cu service_role, DAR numai după ce fn_instruiri_semnatura_status (chemată cu
 // JWT-ul utilizatorului) a confirmat dreptul pe proiectul dosarului și a întors persoanele; nu scrie nimic. Fișa a–e: docs/executie/INSTRUIRI_SEMNATURI.md.
 import { createClient } from 'jsr:@supabase/supabase-js@2'
-import { proceseazaSemnaturiZi, BUCKET_SEMNATURI } from '../_shared/instruiriSemnatura.mjs'
+import { proceseazaSemnaturiZi, esteFisierInexistent, BUCKET_SEMNATURI } from '../_shared/instruiriSemnatura.mjs'
 
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type', 'Access-Control-Allow-Methods': 'POST, OPTIONS' }
 const json = (corp: unknown, status = 200) => new Response(JSON.stringify(corp), { status, headers: new Headers({ ...CORS, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }) })
@@ -34,8 +34,7 @@ Deno.serve(async (req: Request) => {
     descarca: async (cale: string) => {
       const { data, error } = await sb.storage.from(BUCKET_SEMNATURI).download(cale)
       if (error) {
-        const st = Number((error as { status?: number, statusCode?: number | string }).status ?? (error as { statusCode?: number | string }).statusCode)
-        if (st === 404 || st === 400 || /not.?found/i.test(String((error as Error).message))) return null   // fișier inexistent
+        if (esteFisierInexistent(error)) return null   // doar „obiect inexistent” precis (nu orice 400)
         throw error                                                                                         // orice altă eroare de Storage = eroare de serviciu (502), nu „lipsă”
       }
       return data ? new Uint8Array(await data.arrayBuffer()) : null

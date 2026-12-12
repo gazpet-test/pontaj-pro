@@ -3,7 +3,7 @@ import { describe, it, expect, vi } from 'vitest'
 import zlib from 'node:zlib'
 import {
   MAX_PNG, esteTokenHex, sha256Hex, hmacHex, ipDinAntete, parseDataUrlPng, bytesLaDataUrl, valideazaPng, tipImagine, caleSemnatura,
-  proceseazaDepunere, proceseazaSemnaturiZi, MESAJE,
+  proceseazaDepunere, proceseazaSemnaturiZi, esteFisierInexistent, MESAJE,
 } from '../supabase/functions/_shared/instruiriSemnatura.mjs'
 
 const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0 } return t })()
@@ -127,6 +127,18 @@ describe('valideazaPng — structură PNG', () => {
     expect((await valideazaPng(nec)).motiv).toBe('structura')
     const cons = cat(SIG, ihdr, chunk('tEXt', new Uint8Array(120)), chunk('IDAT', mic.subarray(0, 20)), chunk('IDAT', mic.subarray(20)), chunk('IEND', new Uint8Array(0)))
     expect((await valideazaPng(cons)).ok).toBe(true)
+  })
+  const indexat = (depth, intrari, indici) => {
+    const w = 600, h = 200, octeti = Math.ceil(w * depth / 8), brut = new Uint8Array((octeti + 1) * h)
+    for (let y = 0; y < h; y++) for (let px = 0; px < w; px++) { const bit = px * depth, k = y * (octeti + 1) + 1 + (bit >> 3); brut[k] |= (indici(px, y) & ((1 << depth) - 1)) << (8 - depth - (bit & 7)) }
+    return cat(SIG, chunk('IHDR', cat(be32(w), be32(h), Uint8Array.of(depth, 3, 0, 0, 0))), chunk('PLTE', new Uint8Array(intrari * 3)), chunk('IDAT', new Uint8Array(zlib.deflateSync(brut))), chunk('IEND', new Uint8Array(0)))
+  }
+  it('indexat valid: indici în paletă → ok; paletă prea mare pentru adâncime sau indice în afara paletei → respins', async () => {
+    expect((await valideazaPng(indexat(8, 5, (px) => px % 5))).ok).toBe(true)
+    expect((await valideazaPng(indexat(2, 4, (px) => px % 4))).ok).toBe(true)
+    expect((await valideazaPng(indexat(2, 5, (px) => px % 4))).motiv).toBe('structura')   // 5 intrări > 2^2
+    expect((await valideazaPng(indexat(8, 5, (px) => px % 6))).motiv).toBe('decodare')    // indice 5 ≥ 5 intrări
+    expect((await valideazaPng(indexat(4, 3, (px, y) => (y === 199 && px === 599 ? 3 : 0)))).motiv).toBe('decodare')   // doar ultimul pixel e în afara paletei
   })
   it('culoare indexată fără PLTE → structura', async () => {
     const ihdr = chunk('IHDR', cat(be32(600), be32(200), Uint8Array.of(8, 3, 0, 0, 0)))
@@ -255,7 +267,7 @@ const PNG_OK = png(300, 100)
 function mediuF2({ rows, active = [], asteptari = [], fisiere = {} }) {
   return {
     ziId: 5,
-    rpcUser: vi.fn(async () => (rows instanceof Error ? { data: null, error: { message: 'drept' } } : { data: rows, error: null })),
+    rpcUser: vi.fn(async () => (rows instanceof Error ? { data: null, error: { code: '42501', message: 'drept' } } : { data: rows, error: null })),
     citesteActive: vi.fn(async () => active),
     citesteAsteptare: vi.fn(async () => asteptari),
     descarca: vi.fn(async (c) => fisiere[c] ?? null),
@@ -310,6 +322,21 @@ describe('proceseazaSemnaturiZi (F2)', () => {
     expect((await proceseazaSemnaturiZi(n)).status).toBe(502)
     const o = mediuF2({ rows: [{ employee_id: 1, are_activa: true, asteptare_id: null }] }); o.citesteActive = vi.fn(async () => { throw new Error('db') })
     expect((await proceseazaSemnaturiZi(o)).status).toBe(502)
+  })
+  it('eroare RPC: 42501 → 403; orice altă eroare → 502', async () => {
+    const m = mediuF2({ rows: [] }); m.rpcUser = vi.fn(async () => ({ data: null, error: { code: '42501', message: 'x' } }))
+    expect((await proceseazaSemnaturiZi(m)).status).toBe(403)
+    for (const error of [{ code: '08006', message: 'retea' }, { message: 'fetch failed' }]) {
+      m.rpcUser = vi.fn(async () => ({ data: null, error })); expect((await proceseazaSemnaturiZi(m)).status).toBe(502)
+    }
+  })
+  it('esteFisierInexistent: doar 404 precis, nu orice 400', () => {
+    expect(esteFisierInexistent({ statusCode: '404', message: 'x' })).toBe(true)
+    expect(esteFisierInexistent({ status: 404 })).toBe(true)
+    expect(esteFisierInexistent({ message: 'Object not found' })).toBe(true)
+    expect(esteFisierInexistent({ status: 400, statusCode: '400', message: 'Bad Request' })).toBe(false)
+    expect(esteFisierInexistent({ message: 'bucket not found' })).toBe(false)
+    expect(esteFisierInexistent(null)).toBe(false)
   })
   it('prea mulți oameni într-un dosar → 400; dosar fără prezenți → 200 gol fără citiri', async () => {
     const multi = Array.from({ length: 301 }, (_, i) => ({ employee_id: i + 1, are_activa: false, asteptare_id: null }))

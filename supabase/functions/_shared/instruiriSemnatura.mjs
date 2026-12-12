@@ -9,6 +9,11 @@ export const BUCKET_SEMNATURI = 'hr-semnaturi'
 export const MAX_ANGAJATI_ZI = 300
 export const MAX_IMAGINE_ACTIVA = 1048576      // semnăturile active existente (încărcate de HR) pot fi PNG / JPEG / WebP de până la 1 MB
 
+// eroarea Storage care înseamnă PRECIS „obiect inexistent” (statusCode 404 în corpul erorii, ori 404 HTTP, ori mesajul exact); un 400 generic NU e „lipsă”
+export function esteFisierInexistent(e) {
+  if (!e) return false
+  return String(e.statusCode ?? '') === '404' || Number(e.status) === 404 || /^object not found$/i.test(String(e.message || '').trim())
+}
 export const esteTokenHex = t => typeof t === 'string' && /^[0-9a-f]{64}$/.test(t)
 const hexDe = bytes => [...bytes].map(b => b.toString(16).padStart(2, '0')).join('')
 const enc = s => new TextEncoder().encode(s)
@@ -64,7 +69,7 @@ export async function valideazaPng(b) {
       prima = false
     } else if (tip === 'IHDR') return nu('structura')                                   // un singur IHDR, primul
     else if (tip === 'IDAT') { if (idatInchis) return nu('structura'); idat++; idatBucati.push(b.subarray(p + 8, p + 8 + len)) }   // IDAT-urile sunt consecutive
-    else if (tip === 'PLTE') { if (idat || plte || len % 3 !== 0 || len === 0 || len > 768 || [0, 4].includes(culoare)) return nu('structura'); plte++ }
+    else if (tip === 'PLTE') { if (idat || plte || len % 3 !== 0 || len === 0 || len > 768 || [0, 4].includes(culoare) || (culoare === 3 && len / 3 > (1 << adancime))) return nu('structura'); plte = len / 3 }   // la tipul 3: cel mult 2^adâncime intrări
     else if (!(b[p + 4] & 0x20) && tip !== 'IEND') return nu('structura')               // bucată critică necunoscută (litera mare la început)
     else if (tip === 'IEND') { if (len !== 0) return nu('structura'); iend = true }
     if (tip !== 'IDAT' && idat) idatInchis = true
@@ -80,9 +85,34 @@ export async function valideazaPng(b) {
   const brut = await desface(cat(idatBucati), asteptat)
   if (!brut || brut.length !== asteptat) return nu('decodare')
   for (let y = 0; y < h; y++) if (brut[y * (octetiRand + 1)] > 4) return nu('decodare')
+  if (culoare === 3 && !indiciInPaleta(brut, w, h, adancime, octetiRand, plte)) return nu('decodare')   // indecși în afara paletei = imagine nedecodabilă corect
   return { ok: true, w, h, marime: b.length }
 }
 const ADANCIMI = { 0: [1, 2, 4, 8, 16], 2: [8, 16], 3: [1, 2, 4, 8], 4: [8, 16], 6: [8, 16] }   // combinații culoare × adâncime permise de PNG
+// culoare indexată: desface filtrele PNG (bpp = 1 octet pentru adâncimi ≤ 8) și verifică că fiecare indice < numărul de intrări din paletă
+function indiciInPaleta(brut, w, h, adancime, octetiRand, intrari) {
+  let ant = new Uint8Array(octetiRand), cur = new Uint8Array(octetiRand)
+  for (let y = 0; y < h; y++) {
+    const f = brut[y * (octetiRand + 1)], o = y * (octetiRand + 1) + 1
+    for (let i = 0; i < octetiRand; i++) {
+      const x = brut[o + i], a = i > 0 ? cur[i - 1] : 0, b = ant[i], c = i > 0 ? ant[i - 1] : 0
+      let v
+      if (f === 0) v = x
+      else if (f === 1) v = x + a
+      else if (f === 2) v = x + b
+      else if (f === 3) v = x + ((a + b) >> 1)
+      else { const pp = a + b - c, pa = Math.abs(pp - a), pb = Math.abs(pp - b), pc = Math.abs(pp - c); v = x + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c) }
+      cur[i] = v & 255
+    }
+    const mask = (1 << adancime) - 1
+    for (let px = 0; px < w; px++) {
+      const bit = px * adancime, idx = (cur[bit >> 3] >> (8 - adancime - (bit & 7))) & mask
+      if (idx >= intrari) return false
+    }
+    const t = ant; ant = cur; cur = t
+  }
+  return true
+}
 const MAX_DECODAT = 2000 * 800 * 8 + 800   // plafon absolut (RGBA 16-bit ar depăși, dar atunci ar pica și la mărime)
 const cat = (parti) => { const o = new Uint8Array(parti.reduce((a, x) => a + x.length, 0)); let q = 0; for (const x of parti) { o.set(x, q); q += x.length } return o }
 // zlib → octeți, oprit la limită + 1 (bombă de decompresie); orice eroare / flux trunchiat → null
@@ -173,7 +203,10 @@ export async function proceseazaSemnaturiZi(dep) {
 async function semnaturiZi({ ziId, rpcUser, citesteActive, citesteAsteptare, descarca }) {
   if (!Number.isInteger(ziId) || ziId <= 0) return { status: 400, corp: { ok: false, mesaj: MESAJE.cerere } }
   const st = await rpcUser('fn_instruiri_semnatura_status', { p_zi: ziId })
-  if (st.error) return { status: 403, corp: { ok: false, mesaj: 'Fără drept pe acest dosar.' } }
+  if (st.error) {   // refuzul de autorizare al BD (42501) ≠ eroare de serviciu
+    if (String(st.error.code || '') === '42501') return { status: 403, corp: { ok: false, mesaj: 'Fără drept pe acest dosar.' } }
+    return { status: 502, corp: { ok: false, mesaj: 'Serviciul de semnături nu este disponibil momentan.' } }
+  }
   if (!Array.isArray(st.data)) return { status: 502, corp: { ok: false, mesaj: 'Răspuns neașteptat de la server.' } }
   const rows = st.data
   if (rows.length > MAX_ANGAJATI_ZI) return { status: 400, corp: { ok: false, mesaj: MESAJE.cerere } }
