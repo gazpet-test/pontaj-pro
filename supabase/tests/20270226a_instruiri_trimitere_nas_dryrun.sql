@@ -182,6 +182,12 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM public.fn_instruiri_trimitere_de_facut(TIMESTAMPTZ '2027-04-12 08:56:30+03') WHERE zi_id = za) THEN RAISE EXCEPTION 'confirmare tarzie: trebuia sa fie eligibila imediat'; END IF;
   IF EXISTS (SELECT 1 FROM public.fn_instruiri_trimitere_de_facut(TIMESTAMPTZ '2027-04-12 08:55:59+03') WHERE zi_id = za) THEN RAISE EXCEPTION 'eligibil inainte de confirmare'; END IF;
   IF EXISTS (SELECT 1 FROM public.fn_instruiri_trimitere_de_facut(TIMESTAMPTZ '2027-04-12 09:00:00+03') WHERE zi_id = za) THEN RAISE EXCEPTION 'confirmare tarzie: nimic de la 09:00'; END IF;
+  -- confirmare de la 08:59:00 (prima rulare ar fi la 09:00): NICIODATA automat, nici la 08:59:30, nici la 08:59:59
+  RESET ROLE; UPDATE public.instruiri_zi SET confirmat_la = TIMESTAMPTZ '2027-04-12 08:59:10+03' WHERE id = za; SET LOCAL ROLE service_role;
+  IF EXISTS (SELECT 1 FROM public.fn_instruiri_trimitere_de_facut(TIMESTAMPTZ '2027-04-12 08:59:30+03') WHERE zi_id = za) OR EXISTS (SELECT 1 FROM public.fn_instruiri_trimitere_revendica(za, TIMESTAMPTZ '2027-04-12 08:59:59+03')) THEN RAISE EXCEPTION 'confirmare de la 08:59 trimisa automat'; END IF;
+  RESET ROLE; UPDATE public.instruiri_zi SET confirmat_la = TIMESTAMPTZ '2027-04-12 08:58:59+03' WHERE id = za; SET LOCAL ROLE service_role;
+  IF NOT EXISTS (SELECT 1 FROM public.fn_instruiri_trimitere_de_facut(TIMESTAMPTZ '2027-04-12 08:59:00+03') WHERE zi_id = za) THEN RAISE EXCEPTION 'confirmare 08:58:59 trebuia eligibila la prima rulare (08:59:00)'; END IF;
+  RESET ROLE; UPDATE public.instruiri_zi SET confirmat_la = TIMESTAMPTZ '2027-04-12 08:56:00+03' WHERE id = za; SET LOCAL ROLE service_role;
   -- zb: confirmat 08:30 => regula de 5 minute (nu eligibil la 08:34:59, eligibil la 08:35:00)
   IF EXISTS (SELECT 1 FROM public.fn_instruiri_trimitere_de_facut(TIMESTAMPTZ '2027-04-13 08:34:59+03') WHERE zi_id = zb) THEN RAISE EXCEPTION 'zb: inainte de 5 minute'; END IF;
   IF NOT EXISTS (SELECT 1 FROM public.fn_instruiri_trimitere_de_facut(TIMESTAMPTZ '2027-04-13 08:35:00+03') WHERE zi_id = zb) THEN RAISE EXCEPTION 'zb: dupa 5 minute'; END IF;
