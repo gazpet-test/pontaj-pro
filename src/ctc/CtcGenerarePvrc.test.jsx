@@ -159,6 +159,30 @@ dom('CtcGenerarePvrc — rezumat pe lot și ciornă', () => {
     expect(m.text()).toContain('Datele lotului s-au schimbat de la citire')
     expect(m.text()).toContain('15 grade = 3 buc')
   })
+  it(numeDom('patru rubrici: câmpurile din configurare, limita 30, valorile luate la click, blocate în timpul generării'), async () => {
+    pregateste()
+    let elibereaza
+    const pdf = vi.fn(() => new Promise(r => { elibereaza = () => r({ blob: { size: 5 }, pagini: 1 }) }))
+    const m = await monteaza(<CtcGenerarePvrc carte={CARTE} doc={DOC} onClose={() => {}} genereazaPdf={pdf} />)
+    const campuri = [...m.d.querySelectorAll('[data-semnatar]')]
+    expect(campuri.map(c => c.getAttribute('data-semnatar'))).toEqual(['ctc', 'sefSantier', 'diriginte', 'rte'])
+    expect(campuri.map(c => c.placeholder)).toEqual(['CTC', 'ȘEF DE ȘANTIER', 'DIRIGINTE DE ȘANTIER', 'RTE'])
+    expect(campuri.every(c => c.maxLength === 30 && c.value === '')).toBe(true)   // fără valori implicite
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+    for (const [k, v] of [['ctc', 'A Ctc'], ['sefSantier', 'B Sef'], ['diriginte', 'C Dir'], ['rte', 'D Rte']]) {
+      const el = m.d.querySelector(`[data-semnatar="${k}"]`)
+      await m.act(async () => { setter.call(el, v); el.dispatchEvent(new window.Event('input', { bubbles: true })) })
+    }
+    await m.asteapta()
+    const b = m.buton('Generează ciorna')
+    await m.act(async () => { b.dispatchEvent(new window.MouseEvent('click', { bubbles: true })) })
+    await m.asteapta()
+    expect(pdf.mock.calls[0][0].ctx.semnatari).toEqual({ ctc: 'A Ctc', sefSantier: 'B Sef', diriginte: 'C Dir', rte: 'D Rte' })
+    expect([...m.d.querySelectorAll('[data-semnatar]')].every(c => c.disabled)).toBe(true)   // blocate cât se generează
+    await m.act(async () => { elibereaza() })
+    await m.asteapta()
+    expect([...m.d.querySelectorAll('[data-semnatar]')].every(c => !c.disabled)).toBe(true)
+  })
   it(numeDom('poziția cu document pus de om: oprit, cu motiv'), async () => {
     pregateste()
     const m = await monteaza(<CtcGenerarePvrc carte={CARTE} doc={{ ...DOC, status: 'incarcat', fisier_path: 'carte-2/77_1_scan.pdf' }} onClose={() => {}} genereazaPdf={vi.fn()} />)
