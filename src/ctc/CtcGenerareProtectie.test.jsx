@@ -22,9 +22,12 @@ vi.mock('../lib/supabase.js', () => {
       update: (p) => { patch = p; return q },
       then: (a, b) => {
         if (patch) { fals.update.push({ tabel, patch }); return Promise.resolve({ data: [{ id: 55, ...patch }], error: null, status: 200 }).then(a, b) }
-        let d = (fals.tabele[tabel] || []).filter(r => f.every(p => p(r)))
-        if (lim != null) d = d.slice(0, lim)
-        return Promise.resolve({ data: d, error: null }).then(a, b)
+        // fals.intarziere[tabel] = o promisiune: răspunsul acelui tabel vine abia după ea (citire lentă), cu datele de la momentul răspunsului
+        return Promise.resolve(fals.intarziere?.[tabel]).then(() => {
+          let d = (fals.tabele[tabel] || []).filter(r => f.every(p => p(r)))
+          if (lim != null) d = d.slice(0, lim)
+          return { data: d, error: null }
+        }).then(a, b)
       },
     }
     return q
@@ -84,7 +87,7 @@ const CARTE = { id: 2, proiect_id: 5, denumire_obiectiv: 'Conductă test' }
 const CFG = { ...CONFIG_PROTECTIE, aparate: [{ denumire: 'Aparat vechi', serie: 'SER-A', deLa: '2024-01-01', panaLa: '2025-06-30' }] }
 const DOC = { id: 56, carte_id: 2, tronson: 'T3', denumire_document: 'PV verificare protecție mecanică', sursa: 'upload', fisier_bucket: 'ctc-documente', referinta_id: null, status: 'lipsa', fisier_path: null }
 const pregateste = () => {
-  fals.rpc = []; fals.update = []; fals.upload = []; fals.remove = []; fals.drept = true; fals.proiect = true; fals.laUpload = null
+  fals.rpc = []; fals.update = []; fals.upload = []; fals.remove = []; fals.drept = true; fals.proiect = true; fals.laUpload = null; fals.intarziere = {}
   fals.tabele = {
     executie_tronsoane: [{ id: 7, cod: 'T3', proiect_id: 5, km_start_m: 5000, km_end_m: 10000 }],
     executie_pachete_lansare: [{ id: 1, proiect_id: 5, tronson_id: 7, km_start_m: 5000, status: 'aprobat' }],
@@ -106,6 +109,29 @@ const completeaza = async (m, den, a, b, mod) => {
 }
 
 dom('CtcGenerareProtectie — traversări, rezumat și ciornă', () => {
+  it(numeDom('răspuns întârziat al registrului: ce scrie omul între timp NU e suprascris de propuneri'), async () => {
+    pregateste()
+    fals.tabele.ctc_subtraversari = [{ id: 1, carte_id: 2, tronson_id: 7, stare: 'activa', tip: 'tub_protectie', cod: 'Prop 1', km_start_m: 6024, km_end_m: 6060, metoda: 'foraj_orizontal' }]
+    let elibereaza
+    fals.intarziere.ctc_subtraversari = new Promise(r => { elibereaza = r })
+    const m = await monteaza(<CtcGenerareProtectie cfg={CFG} carte={CARTE} doc={DOC} onClose={() => {}} genereazaPdf={vi.fn()} />)
+    expect(m.text()).toContain('Se citesc')   // citirea e încă în curs
+    await completeaza(m, 'Scris de om', '6+000', '6+012', 'sant')
+    await m.act(async () => { elibereaza() })
+    await m.asteapta()
+    expect(m.d.querySelector('[data-traversare="0"] [data-camp="denumire"]').value).toBe('Scris de om')
+    expect(m.text()).not.toContain('Prop 1')
+  })
+  it(numeDom('răspuns întârziat cu tabelul neatins: propunerile intră'), async () => {
+    pregateste()
+    fals.tabele.ctc_subtraversari = [{ id: 1, carte_id: 2, tronson_id: 7, stare: 'activa', tip: 'tub_protectie', cod: 'Prop 1', km_start_m: 6024, km_end_m: 6060, metoda: 'foraj_orizontal' }]
+    let elibereaza
+    fals.intarziere.ctc_subtraversari = new Promise(r => { elibereaza = r })
+    const m = await monteaza(<CtcGenerareProtectie cfg={CFG} carte={CARTE} doc={DOC} onClose={() => {}} genereazaPdf={vi.fn()} />)
+    await m.act(async () => { elibereaza() })
+    await m.asteapta()
+    expect(m.d.querySelector('[data-traversare="0"] [data-camp="denumire"]').value).toBe('Prop 1')
+  })
   it(numeDom('la schimbarea tronsonului traversările scrise pe cel vechi nu rămân (se pornește de la zero / propunerile noului tronson)'), async () => {
     pregateste()
     fals.tabele.executie_tronsoane.push({ id: 8, cod: 'T4', proiect_id: 5, km_start_m: 10000, km_end_m: 14000 })
