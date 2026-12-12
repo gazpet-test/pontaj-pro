@@ -1,0 +1,99 @@
+import { describe, it, expect, vi } from 'vitest'
+vi.mock('../lib/supabase.js', () => ({ supabase: null }))
+import { genereazaSiConfirma } from './instruiriFlux'
+import { incarcaContext, salveazaSetari, MIGRARE_LIPSA } from './instruiriApi'
+
+const randuri = [
+  { employee_id: 1, nume: 'SUDOR UNU', functie: 'SUDOR', meserie: '', tronson_cod: 'T1', echipa: 'A', prezent: true },
+  { employee_id: 2, nume: 'MUNCITOR DOI', functie: 'MUNCITOR', meserie: '', tronson_cod: 'T1', echipa: 'A', prezent: true },
+]
+const proiect = { id: 7, nume: 'Lot 1 - Proba', site_id: 4 }
+const setari = { cod_transgaz: '29-30-TGN-HSE-DOC-00001', isu_text: 'ISU X' }
+// client fals: înregistrează ordinea apelurilor; rpc-urile pot fi făcute să pice
+function client({ pica = null } = {}) {
+  const calls = []
+  return {
+    calls,
+    rpc: async (nume, args) => {
+      calls.push(['rpc', nume, args])
+      if (pica === nume) return { data: null, error: { message: 'pica ' + nume } }
+      if (nume === 'fn_instruiri_rezerva_numere') return { data: [{ tip: 'permis_foc', tronson_cod: 'T1', echipa: null, numar_text: '86' }, { tip: 'pv_instruire', tronson_cod: 'T1', echipa: 'A', numar_text: '85A' }, { tip: 'utilaje', tronson_cod: null, echipa: null, numar_text: null }], error: null }
+      return { data: 1, error: null }
+    },
+    storage: { from: b => ({ upload: async (p, blob, o) => { calls.push(['upload', b, p, o]); return { error: null } } }) },
+  }
+}
+const baza = c => ({ client: c, proiect, setari, data: '2026-12-14', ziId: 99, randuri, utilaje: [{ tip: 'Excavator', buc: 1 }], roluri: { sefSantier: 'S', mp: 'M', supraveghetor: 'V' } })
+
+describe('genereazaSiConfirma', () => {
+  it('ordinea pașilor: prezență confirmată → documente → numere → PDF → încărcare → confirmare', async () => {
+    const c = client(); const pdf = vi.fn(async pagini => { c.calls.push(['pdf', pagini.length]); return new Blob(['x']) })
+    const path = await genereazaSiConfirma({ ...baza(c), pdf })
+    expect(c.calls.map(x => x[1] && x[0] === 'rpc' ? x[1] : x[0])).toEqual(['rpc', 'rpc', 'rpc', 'pdf', 'upload', 'rpc'].map((t, i) => t === 'rpc' ? ['fn_instruiri_prezenta_seteaza', 'fn_instruiri_doc_seteaza', 'fn_instruiri_rezerva_numere', null, null, 'fn_instruiri_confirma_zi'][i] : t))
+    expect(c.calls[0][2]).toMatchObject({ p_zi: 99, p_confirma: true })
+    expect(c.calls[0][2].p_randuri).toHaveLength(2)
+    expect(c.calls[1][2].p_docuri).toEqual([{ tip: 'permis_foc', tronson_cod: 'T1' }, { tip: 'pv_instruire', tronson_cod: 'T1', echipa: 'A' }, { tip: 'utilaje' }])
+    expect(c.calls[3][1]).toBe(3)   // permis + PV + utilaje = 3 pagini
+    expect(path).toBe('7/2026-12-14/instruiri_2026-12-14.pdf')
+    expect(c.calls[5][2]).toEqual({ p_zi: 99, p_pdf_path: path })
+  })
+  it('validarea oprește totul înainte de orice scriere', async () => {
+    const c = client()
+    await expect(genereazaSiConfirma({ ...baza(c), randuri: [{ ...randuri[0], tronson_cod: '' }] })).rejects.toMatchObject({ validare: true })
+    expect(c.calls).toEqual([])
+  })
+  it('o eroare după rezervare nu confirmă și nu încarcă; reluarea refolosește numerele (RPC idempotent)', async () => {
+    const c = client()
+    await expect(genereazaSiConfirma({ ...baza(c), pdf: async () => { throw new Error('PDF picat') } })).rejects.toThrow('PDF picat')
+    expect(c.calls.some(x => x[1] === 'fn_instruiri_confirma_zi' || x[0] === 'upload')).toBe(false)
+    expect(c.calls.filter(x => x[1] === 'fn_instruiri_rezerva_numere')).toHaveLength(1)
+  })
+  it('eroarea unui RPC se propagă și oprește fluxul', async () => {
+    const c = client({ pica: 'fn_instruiri_doc_seteaza' })
+    await expect(genereazaSiConfirma({ ...baza(c), pdf: async () => new Blob([]) })).rejects.toMatchObject({ message: 'pica fn_instruiri_doc_seteaza' })
+    expect(c.calls.map(x => x[1])).toEqual(['fn_instruiri_prezenta_seteaza', 'fn_instruiri_doc_seteaza'])
+  })
+})
+
+describe('api', () => {
+  it('setările: update sau insert doar pe cele 4 câmpuri (fără contoare, fără proiect_id în SET)', async () => {
+    const ap = []
+    const c = { from: t => ({ update: v => ({ eq: (k, id) => { ap.push(['update', t, v, k, id]); return Promise.resolve({ data: null, error: null }) } }), insert: v => { ap.push(['insert', t, v]); return Promise.resolve({ data: null, error: null }) } }) }
+    await salveazaSetari(c, 7, true, { instruiri_active: true, cod_transgaz: ' 29-30 ', isu_text: '', supraveghetor_employee_id: 5, nr_permis: 99 })
+    await salveazaSetari(c, 7, false, { instruiri_active: false })
+    expect(ap[0]).toEqual(['update', 'instruiri_proiect_setari', { instruiri_active: true, supraveghetor_employee_id: 5, cod_transgaz: '29-30', isu_text: null }, 'proiect_id', 7])
+    expect(ap[1][2]).toEqual({ proiect_id: 7, instruiri_active: false, supraveghetor_employee_id: null, cod_transgaz: null, isu_text: null })
+  })
+  it('migrarea lipsă e recunoscută din mesajele PostgREST / Postgres', () => {
+    for (const m of ['relation "instruiri_zi" does not exist', 'Could not find the function public.fn_instruiri_zi_deschide', '42P01']) expect(MIGRARE_LIPSA.test(m)).toBe(true)
+    expect(MIGRARE_LIPSA.test('permission denied')).toBe(false)
+  })
+})
+
+describe('incarcaContext', () => {
+  // client fals pe tabel: întoarce rândurile configurate, ignoră filtrele (testul verifică asamblarea, nu SQL-ul)
+  const T = {
+    instruiri_proiect_setari: { maybe: { proiect_id: 7, instruiri_active: true, cod_transgaz: 'C', supraveghetor_employee_id: 3 } },
+    executie_proiecte: { maybe: { id: 7, nume: 'Lot 1 - X', site_id: 4, mp_employee_id: 10, sef_santier_employee_id: 11 } },
+    instruiri_zi: { maybe: null },
+    instruiri_prezenta: [{ employee_id: 1, tronson_cod: 'T2', echipa: 'B', data: '2026-12-12' }, { employee_id: 1, tronson_cod: 'T1', echipa: '', data: '2026-12-11' }],
+    pontaj_records: [{ employee_id: 1 }, { employee_id: 2 }],
+    executie_tronsoane: [{ cod: 'T1', ordine: 1 }, { cod: 'T2', ordine: 2 }],
+    employees: [{ id: 1, name: 'A', functie: 'SUDOR' }, { id: 2, name: 'B', functie: 'MUNCITOR' }, { id: 3, name: 'SUP', functie: '' }, { id: 10, name: 'MPN', functie: '' }, { id: 11, name: 'SEF', functie: '' }],
+    executie_alocari_personal: [{ employee_id: 2, meserie: 'sudor', data_start: '2026-01-01', data_end: null }, { employee_id: 1, meserie: 'sofer', data_start: '2027-01-01', data_end: null }],
+    logistica_alocari: [{ active_id: 5, data_start: '2026-01-01', data_end: null, data_finalizare: null }, { active_id: 6, data_start: '2026-01-01', data_end: '2026-06-01', data_finalizare: null }, { active_id: 7, data_start: '2026-01-01', data_end: null, data_finalizare: '2026-02-01' }],
+    logistica_active: [{ id: 5, categorie_id: 1, vandut: false }],
+    logistica_categorii: [{ id: 1, tip: 'Excavator' }],
+  }
+  const fals = { from: t => { const q = { select: () => q, eq: () => q, lt: () => q, in: () => q, order: () => q, limit: () => q, maybeSingle: () => Promise.resolve({ data: T[t].maybe ?? null, error: null }), then: (a, b) => Promise.resolve({ data: T[t], error: null }).then(a, b) }; return q } }
+  it('asamblează lista: ultima prezență per om, meserii active, utilaje alocate în perioadă, roluri', async () => {
+    const c = await incarcaContext(fals, { id: 7, site_id: 4 }, '2026-12-14')   // rândul din view nu are responsabilii: se completează din tabel
+    expect(c.proiect).toMatchObject({ id: 7, nume: 'Lot 1 - X', mp_employee_id: 10 })
+    expect(c.ultimaPrezenta[1]).toEqual({ tronson_cod: 'T2', echipa: 'B' })   // cea mai recentă (primul rând, ordinea descrescătoare)
+    expect(c.meserii).toEqual({ 2: 'sudor' })                                  // alocarea viitoare a lui 1 nu se ia
+    expect(c.utilaje).toEqual([{ tip: 'Excavator', buc: 1 }])                   // 6 a expirat, 7 e finalizat
+    expect(c.roluri).toEqual({ mp: 'MPN', sefSantier: 'SEF', supraveghetor: 'SUP' })
+    expect(c.tronsoane).toEqual(['T1', 'T2'])
+    expect(c.angajati[1]).toEqual({ nume: 'A', functie: 'SUDOR' })
+  })
+})

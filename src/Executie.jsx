@@ -29,6 +29,7 @@ import TabMeteoIstoric from './TabMeteoIstoric.jsx'        // 🌧️ Meteo: ist
 import ExecutieGrafic from './ExecutieGrafic.jsx'   // „📅 Grafic”: graficul de execuție importat din MS Project (20261204a)
 import DevizVsExecutatTab from './DevizVsExecutatTab.jsx'   // „📋 Deviz vs executat”: ținte din deviz, executat, rest, alerte, Excel (20261208a)
 import ContractProiectTab from './ContractProiectTab.jsx'   // fișa contractului: clauze, căi de prelungire, termene, registrul evenimentelor (20261203a)
+import InstruiriZilniceTab from './instruiriZilnice/InstruiriZilniceTab.jsx'   // „🦺 Instruiri zilnice”: permis foc + listă utilaje + PV instruire SSM, pe tronson / echipă (20270223a)
 import ExecutieSemnale, { SemnaleOwnerPanel } from './ExecutieSemnale.jsx'   // „🔔 Semnale”: semnalele agentului verificator, pe proiect + lista owner-ului (20270106a)
 import RestDecontatTab from './restDecontat/RestDecontatTab.jsx'   // „💰 Rest de decontat”: bază − situații confirmate, pe articol / obiect / proiect (20270105a/b)
 import { useDreptRestDecontat, filaVizibila, dreptEroare } from './restDecontat/dreptRestDecontat.js'
@@ -109,6 +110,7 @@ const CONTEXT_TABS = [
   { key: 'meteo',          label: 'Meteo',          icon: '🌧️', color: G.teal,   desc: 'Istoric zilnic · Zile nelucrabile · Excel' },
   { key: 'contract',       label: 'Contract',       icon: '📜', color: G.yellow, desc: 'Clauze · Căi de prelungire · Termene · Registrul evenimentelor' },
   { key: 'semnale',        label: 'Semnale',        icon: '🔔', color: G.red,    desc: 'Semnalele agentului verificator · stare · responsabil (owner, MP, responsabil)' },
+  { key: 'instruiri',      label: 'Instruiri zilnice', icon: '🦺', color: G.orange, desc: 'Permis lucru cu foc · Listă utilaje · PV instruire SSM, pe tronson / echipă' },
 ]
 // „💰 Rest de decontat” (20270105a): fila apare DOAR când BD-ul răspunde că contul poate citi restul proiectului (fn_rest_decontat_drept, prin RPC;
 // accesul general la Execuție nu ajunge), imediat după „Situații plată”
@@ -288,7 +290,7 @@ export default function ExecutiePage() {
           tab={tabStr}
           onBack={goBack}
           onSubTab={changeTab}
-          canEdit={canEdit}
+          canEdit={canEdit} isOwner={profile?.is_owner === true}
           acces={acces}
           dreptRest={dreptRest}
         />
@@ -309,7 +311,7 @@ export default function ExecutiePage() {
 // ===========================================================================
 // onSubTab: sub-fila aleasă se scrie în URL (tab=uscare etc.), ca banda de sus să știe ce ecran e deschis și ca reîncărcarea să revină pe ea
 const SUB_FILE_IZOMETRIE = ['izometrie', 'tronsoane', 'nod', 'probe', 'uscare', 'fibra']
-function ProiectContextView({ proiectId, tab, onBack, onSubTab, canEdit, acces, dreptRest }) {
+function ProiectContextView({ proiectId, tab, onBack, onSubTab, canEdit, acces, dreptRest, isOwner = false }) {
   // undefined = se încarcă; null = serverul n-a întors proiectul (nu există sau nu e permis contului); obiect = găsit
   const [proiectRand, setProiectRand] = useState(undefined)
   const [eroareProiect, setEroareProiect] = useState(null)
@@ -423,6 +425,7 @@ function ProiectContextView({ proiectId, tab, onBack, onSubTab, canEdit, acces, 
       {tab === 'meteo'          && <TabMeteoIstoric proiectId={Number(proiectId)} codProiect={proiect?.cod_intern} client={supabase} />}
       {tab === 'contract'       && <ContractProiectTab proiectId={proiectId} />}
       {tab === 'semnale'        && <ExecutieSemnale proiectId={Number(proiectId)} client={supabase} />}
+      {tab === 'instruiri'      && <InstruiriZilniceTab proiect={proiect} client={supabase} canEdit isOwner={isOwner} />   /* scrierea o decid RPC-urile după accesul pe proiect (MP-ul nu are neapărat „contracte”): butoanele apar, BD-ul refuză ce nu e voie */}
 
       {/* ── Izometrie + Tronsoane (sub-tabs) ── */}
       {SUB_FILE_IZOMETRIE.includes(tab) && (
