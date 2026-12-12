@@ -1,5 +1,14 @@
 -- ROLLBACK 20270222a — readuce v_kpi_logistica la definiția de dinainte (md5 9a64164c442d8662d31f5f254d736016).
-BEGIN;
+-- Tranzacția o deschide runner-ul (scripts/livrare_migrare.sh, psql --single-transaction); fișierul nu are BEGIN / COMMIT.
+DO $garda$ BEGIN
+  IF current_user IS DISTINCT FROM 'postgres'
+     OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270222a_logistica_kpi_fara_stationare_ROLLBACK:' || txid_current() THEN
+    RAISE EXCEPTION 'ROLLBACK 20270222a: garda start invalida';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_db_role_setting s, unnest(s.setconfig) c WHERE lower(c) LIKE 'gazpet.livrare_migrare=%') THEN
+    RAISE EXCEPTION 'ROLLBACK 20270222a: armare persistenta refuzata';
+  END IF;
+END $garda$;
 -- coordonare DDL (L15): lock exclusiv pe view ÎNAINTEA verificării definiției; o altă schimbare concurentă așteaptă până la COMMIT
 LOCK TABLE public.v_kpi_logistica IN ACCESS EXCLUSIVE MODE;
 -- preflight: se revine DOAR de la definiția introdusă de 20270222a (md5 0ce1cb2fec3cfa8f13a0e1d94fe27163); altă definiție = oprire
@@ -43,4 +52,8 @@ DO $post$ BEGIN
     RAISE EXCEPTION 'ROLLBACK 20270222a: definiția readusă diferă de cea originală';
   END IF;
 END $post$;
-COMMIT;
+DO $garda_fin$ BEGIN
+  IF current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270222a_logistica_kpi_fara_stationare_ROLLBACK:' || txid_current() THEN
+    RAISE EXCEPTION 'ROLLBACK 20270222a: garda finala invalida';
+  END IF;
+END $garda_fin$;
