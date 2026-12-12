@@ -1,7 +1,7 @@
 # L15 v2 - manifestul diferentelor pentru 20270225a_instruiri_extern_amprenta (AMPRENTA_GLOBALA v2); familie TAB eticheta TAB operatie TAB amprenta
 # generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 4868f6e15ca81f7f094fa7b8245438b0e6bb4766225498c142b2e58480e99273
 # clona: server_version_num 170006, rol postgres
-# clona: GLOBAL inainte 0d9c5685440627fc2f9b1d8ad43d095b (31080 randuri), dupa 32cc5ca86ddf25b8ffafa3a525a80cfa (31096 randuri); 18 obiecte
+# clona: GLOBAL inainte 3646e52c41fae3a6357ff729061f58fb (31080 randuri), dupa 32cc5ca86ddf25b8ffafa3a525a80cfa (31096 randuri); 18 obiecte
 coloana	coloana public.instruiri_proiect_setari.ajutor_permis_extern_id	creat	d81a2aa5d502a5b3a0c4fe9546032c38
 coloana	coloana public.instruiri_proiect_setari.supraveghetor_extern_id	creat	d00ee7be1dfae45549d1ed7df84aa150
 constrangere	constrangere tabel public.instruiri_proiect_setari.instruiri_proiect_setari_ajutor_permis_extern_id_fkey	creat	32ae989f0c6c85bcf788bb968580e798
