@@ -66,6 +66,29 @@ export function citesteDimensiune(s) {
   if (!d || !g || !(d.valoare > 0) || !(g.valoare > 0)) return null
   return { diametru: d.text, grosime: g.text, grosimeMm: g.valoare }
 }
+// Unghiul curbei din textul dimensiunii („610.00X8.00 15 grade”, „610X8 22,5°”) — O SINGURĂ definiție (L19), folosită de PV izolație și PVRC curbe.
+// Ancorat: numărul e un token separat, ca „1015 grade” să nu dea „15” (L13); forma canonică „15”, „15.0”, „15,00” → „15”; „22.5” → „22,5”.
+export function unghiDin(dimensiune) {
+  const m = txt(dimensiune).match(/(?:^|\s)(\d{1,3}(?:[.,]\d+)?)\s*(?:grade|grad|°)(?=\s|$|[.,;)])/i)
+  if (!m) return null
+  const u = Number(m[1].replace(',', '.'))
+  if (!(u > 0 && u <= 180)) return null
+  return String(u).replace('.', ',')
+}
+// Un rând importat ca „curbă” care NU e curbă (decizia owner-ului 12.12.2026, varianta B1, fără schimbare de date): accesoriile din schemă (îmbinare
+// electroizolantă, robinet / ANSI, flanșă, teu, reducție) sau orice „curbă” fără unghi recognoscibil în dimensiune (toate curbele reale de pe Lot 1 au
+// unghiul scris). Se sar în PV-uri și se listează separat în avertismente — nu dispar tăcut (L12).
+const RE_ACCESORIU = /\b(?:imbinare|electroizol\w*|robinet\w*|ansi\s*\d*|flans\w*|teu\w*|reducti\w*|reductie)\b/
+export function nuECurba(r) {
+  if (!r || r.tip_rand !== 'curba') return false
+  return RE_ACCESORIU.test(fara(r.tip)) || unghiDin(r.dimensiune) == null
+}
+export function descriereAccesorii(lista) {
+  const n = lista.length
+  const det = lista.slice(0, 10).map(r => `${txt(r.sudura_cod) || 'rând ' + (r.id ?? '?')} (${[txt(r.tip), txt(r.dimensiune)].filter(Boolean).join(', ') || 'fără detalii'})`)
+  return `${n} rânduri de tip „curbă” nu sunt curbe (accesorii sau fără unghi): ${det.join('; ')}${n > 10 ? ` și încă ${n - 10}` : ''} — nu intră în PV-ul de curbe.`
+}
+
 // lungime_m (numeric din PostgREST: număr sau text) → milimetri întregi; mai mult de 3 zecimale / negativ / gol → null
 export function lungimeMm(v) {
   if (v === null || v === undefined || v === '') return null
@@ -138,9 +161,11 @@ export function imparteInPv(randuri, cfg = CONFIG_IZOLATIE) {
   const peGrosime = new Map()   // grosime text → { grosime, grosimeMm, mm, bucati, diametre:Set }
   const curbe = { n: 0, grosimi: new Map(), diametre: new Set(), faraDim: 0 }
   let faraLungime = 0, faraDim = 0, altTip = 0
+  const accesorii = []
   for (const r of randuri || []) {
     const fel = r?.tip_rand == null ? 'teava' : txt(r.tip_rand)
     const dim = citesteDimensiune(r?.dimensiune)
+    if (fel === 'curba' && nuECurba(r)) { accesorii.push(r); continue }
     if (fel === 'curba') {
       curbe.n++
       if (dim) { curbe.grosimi.set(dim.grosime, dim); curbe.diametre.add(dim.diametru) } else curbe.faraDim++
@@ -160,6 +185,7 @@ export function imparteInPv(randuri, cfg = CONFIG_IZOLATIE) {
   if (faraDim) av.push(`${faraDim} țevi au dimensiunea necitibilă (nu se știe grosimea): nu intră în niciun PV.`)
   if (curbe.faraDim) av.push(`${curbe.faraDim} curbe au dimensiunea necitibilă: se numără la bucăți, dar grosimea lor nu apare.`)
   if (altTip) av.push(`${altTip} rânduri din pachete nu sunt nici țeavă, nici curbă: nu intră.`)
+  if (accesorii.length) av.push(descriereAccesorii(accesorii))
 
   // țeava de linie = grosimea cu lungimea totală cea mai mare (egalitate: grosimea mai mică)
   const grupe = [...peGrosime.values()]
