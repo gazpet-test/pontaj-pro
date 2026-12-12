@@ -37,10 +37,11 @@ export const MESAJ_VERIFICARE_ESUATA =
 
 // Citește TOATE contractele active cu număr (keyset pe id, peste plafonul de 1000 al serverului) și le compară.
 // Rezultat: { potriviri } sau { eroare } — o citire eșuată NU înseamnă „niciun duplicat”.
-export async function cautaContracteCuAcelasiNumar(client, numar) {
+export async function cautaContracteCuAcelasiNumar(client, numar, esteValid = () => true) {
   if (!normNrContract(numar)) return { potriviri: [] }
   try {
     const active = await paginareKeyset((ultim, pas) => {
+      if (!esteValid()) throw Object.assign(new Error('verificare abandonată'), { abandonat: true })   // formularul închis: nu mai citim
       let q = client.from('contracte_terti')
         .select('id, numar_contract, denumire, data_semnare, status')
         .eq('status', 'activ')
@@ -54,14 +55,17 @@ export async function cautaContracteCuAcelasiNumar(client, numar) {
     })
     return { potriviri: contracteCuAcelasiNumar(numar, active) }
   } catch (e) {
+    if (e?.abandonat) return { abandonat: true }
     return { eroare: e?.message || String(e) }
   }
 }
 
 // Pasul dinaintea salvării unui contract nou: true = continuă salvarea, false = utilizatorul a renunțat.
 // confirma = window.confirm (sau o funcție falsă în teste).
-export async function confirmaNrContractNou(client, numar, confirma) {
-  const rez = await cautaContracteCuAcelasiNumar(client, numar)
+// esteValid() = formularul e încă deschis și neschimbat: altfel nu se mai întreabă nimic și nu se salvează (false).
+export async function confirmaNrContractNou(client, numar, confirma, esteValid = () => true) {
+  const rez = await cautaContracteCuAcelasiNumar(client, numar, esteValid)
+  if (rez.abandonat || !esteValid()) return false
   if (rez.eroare) return !!confirma(MESAJ_VERIFICARE_ESUATA)
   if (!rez.potriviri.length) return true
   return !!confirma(mesajDuplicat(numar, rez.potriviri))

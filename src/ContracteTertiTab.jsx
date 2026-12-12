@@ -1021,6 +1021,7 @@ function ContractModal({ item, beneficiari, onClose, onSaved, onError, onAiSucce
   // formularul încă deschis (L24): verificarea numărului e asincronă; închis între timp = nu se mai salvează nimic
   const deschis = useRef(true)
   useEffect(() => { deschis.current = true; return () => { deschis.current = false } }, [])
+  const fCurent = useRef(null)   // ultima stare a formularului (setată la fiecare randare), ca verificarea asincronă să vadă o modificare făcută între timp
   const [f, setF] = useState({
     beneficiar_id: item.beneficiar_id || '',
     partener_text: item.partener_text || '',
@@ -1052,6 +1053,7 @@ function ContractModal({ item, beneficiari, onClose, onSaved, onError, onAiSucce
     contact_resp_exec_telefon: item.contact_resp_exec_telefon || '',
     santiere_ids: (item.santiere_ids || []).map(Number),
   })
+  fCurent.current = f
   const [saving, setSaving] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [aiLoading, setAiLoading] = useState(false)
@@ -1141,10 +1143,14 @@ function ContractModal({ item, beneficiari, onClose, onSaved, onError, onAiSucce
     setSaving(true)
     // Contract nou cu același număr ca unul ACTIV: avertisment + confirmare (nu blochează; citire eșuată = întreabă)
     if (!idContract) {
+      const fLaClick = f
+      // valid = formularul e deschis ȘI neschimbat față de ce s-a verificat (altfel s-ar salva valorile vechi, L24)
+      const esteValid = () => deschis.current && fCurent.current === fLaClick
       let continua
-      try { continua = await confirmaNrContractNou(supabase, f.numar_contract, t => window.confirm(t)) }
+      try { continua = await confirmaNrContractNou(supabase, f.numar_contract, t => window.confirm(t), esteValid) }
       catch (e) { if (deschis.current) { setSaving(false); onError('Verificarea numărului de contract a eșuat: ' + (e?.message || e)) } return }
       if (!deschis.current) return   // formularul s-a închis în timpul verificării: nimic salvat
+      if (fCurent.current !== fLaClick) { setSaving(false); onError('Formularul s-a modificat în timpul verificării numărului: apasă din nou Salvează.'); return }
       if (!continua) { setSaving(false); return }
     }
     const payload = {

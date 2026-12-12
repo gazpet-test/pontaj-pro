@@ -126,3 +126,23 @@ describe('confirmaNrContractNou', () => {
     expect(await confirmaNrContractNou(clientFals(lista, { eroare: 'x' }), '686/2024', () => false)).toBe(false)
   })
 })
+
+describe('formular închis / schimbat în timpul verificării', () => {
+  const lista = [C(1, '686/2024', 'activ', { denumire: 'Existent' })]
+  it('invalid înainte de citire: nicio citire, nicio întrebare, nu se salvează', async () => {
+    const cl = clientFals(lista)
+    const intrebari = []
+    expect(await confirmaNrContractNou(cl, '686/2024', t => { intrebari.push(t); return true }, () => false)).toBe(false)
+    expect(cl.apeluri.length).toBe(0)
+    expect(intrebari).toEqual([])
+  })
+  it('devenit invalid după citire (formular închis): fără întrebare, nu se salvează', async () => {
+    let valid = true
+    const cl = clientFals(lista)
+    const orig = cl.from.bind(cl)
+    cl.from = (t) => { const q = orig(t); const lim = q.limit; q.limit = (n) => { const r = lim(n); valid = false; return r }; return q }
+    const intrebari = []
+    expect(await confirmaNrContractNou(cl, '686/2024', t => { intrebari.push(t); return true }, () => valid)).toBe(false)
+    expect(intrebari).toEqual([])
+  })
+})
