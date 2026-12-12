@@ -7,8 +7,8 @@
 --        pe fiecare rol (angajat SAU extern, nu amândouă); drept pe coloane pentru authenticated ca la celelalte câmpuri de configurare. Persoana e legată de FIRMĂ / persoană, nu de proiect:
 --        fără unicitate între proiecte (EUROTEAM pe Lot 1 și Lot 2), iar în cadrul unui proiect setarea are UN titular pe rol (un rând de setări pe proiect).
 --   2. public.fn_instruiri_confirma_zi(bigint, text, text): ÎNLOCUIEȘTE varianta (bigint, text). Al treilea argument (p_amprenta, sha256 hex) e OBLIGATORIU: sub lock-urile deja luate
---        (rândul dosarului, documentele, rândurile de prezență) se calculează amprenta prezenței „prezent” a zilei — sha256 din liniile „<angajat>|<tronson>|<echipă>” ordonate după angajat,
---        unite cu LF — și confirmarea REFUZĂ dacă diferă de cea a clientului (prezența a fost schimbată între generarea documentelor și confirmare). Restul regulilor, neschimbate.
+--        (rândul dosarului, documentele, rândurile de prezență) se calculează amprenta prezenței „prezent” a zilei — sha256 din liniile „<angajat>:<octeți tronson>:<tronson>:<octeți echipă>:<echipă>”
+--        (câmpuri cu LUNGIME în octeți: reprezentare NEAMBIGUĂ, tronsonul poate conține orice caracter), ordonate după angajat, unite cu LF — și confirmarea REFUZĂ dacă diferă de cea a clientului (prezența a fost schimbată între generarea documentelor și confirmare). Restul regulilor, neschimbate.
 -- Ce NU face: nu atinge executie_proiecte / pontaj / hr_personal_extern (structura), nu scrie date, nu trimite nimic.
 -- Revenire: supabase/revenire/20270225a_instruiri_extern_amprenta_ROLLBACK.sql (refuză dacă vreun rol extern e setat).
 DO $pre$
@@ -104,7 +104,7 @@ BEGIN
     RAISE EXCEPTION 'exista persoane prezente neconfirmate' USING ERRCODE = 'check_violation';
   END IF;
   -- prezența curentă (sub lock-urile de mai sus: nimeni n-o poate schimba până la COMMIT) trebuie să fie EXACT cea din care clientul a generat documentele și semnăturile
-  SELECT encode(sha256(convert_to(coalesce(string_agg(p.employee_id::text || '|' || coalesce(p.tronson_cod, '') || '|' || coalesce(p.echipa, ''), E'\n' ORDER BY p.employee_id), ''), 'UTF8')), 'hex')
+  SELECT encode(sha256(convert_to(coalesce(string_agg(p.employee_id::text || ':' || octet_length(coalesce(p.tronson_cod, ''))::text || ':' || coalesce(p.tronson_cod, '') || ':' || octet_length(coalesce(p.echipa, ''))::text || ':' || coalesce(p.echipa, ''), E'\n' ORDER BY p.employee_id), ''), 'UTF8')), 'hex')
     INTO v_real FROM public.instruiri_prezenta p WHERE p.proiect_id = v_proiect AND p.data = v_data AND p.prezent;
   IF v_real IS DISTINCT FROM p_amprenta THEN
     RAISE EXCEPTION 'prezenta s-a schimbat fata de documentele generate: reincarca lista si reia' USING ERRCODE = 'check_violation';

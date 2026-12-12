@@ -30,11 +30,18 @@ const baza = c => ({ citesteSemnaturi: async () => ({ 1: { activa: null, astepta
 describe('amprenta prezenței (20270225a)', () => {
   it('aceeași valoare fixă ca în proba SQL (supabase/tests/20270225a_..._dryrun.sql)', async () => {
     expect(await amprentaPrezenta([{ employee_id: 9302, tronson_cod: 'T1', echipa: 'A', prezent: true }, { employee_id: 9303, tronson_cod: 'T2', echipa: '', prezent: true }]))
-      .toBe('b726366e1dcb37bd879d79c523ee77c2493051950caae773271140eef70bb418')
+      .toBe('8f67dd249ac648c9646d8f489a0a7f1989285326e4dddbaf9d45d9a029bcc65f')
+  })
+  it('fără coliziuni: un singur rând cu separatori în tronson ≠ două rânduri; caractere non-ASCII numărate în octeți', async () => {
+    const un = [{ employee_id: 1, tronson_cod: 'T|A\n2|T', echipa: 'A', prezent: true }]
+    const doua = [{ employee_id: 1, tronson_cod: 'T', echipa: 'A', prezent: true }, { employee_id: 2, tronson_cod: 'T', echipa: 'A', prezent: true }]
+    expect(textPrezenta(un)).not.toBe(textPrezenta(doua)); expect(await amprentaPrezenta(un)).not.toBe(await amprentaPrezenta(doua))
+    expect(await amprentaPrezenta([{ employee_id: 1, tronson_cod: 'Ț1', echipa: '', prezent: true }])).not.toBe(await amprentaPrezenta([{ employee_id: 1, tronson_cod: 'Ț', echipa: '1', prezent: true }]))
+    expect(textPrezenta([{ employee_id: 1, tronson_cod: 'Ț1', echipa: '', prezent: true }])).toBe('1:3:Ț1:0:')   // Ț = 2 octeți
   })
   it('doar cei prezenți, ordonați NUMERIC după angajat (nu text), tronson / echipă nule = gol; mulțimea goală = sha256 al șirului gol', async () => {
     const r = [{ employee_id: 10, tronson_cod: 'T1', echipa: null, prezent: true }, { employee_id: 9, tronson_cod: 'T2', echipa: 'B', prezent: true }, { employee_id: 5, tronson_cod: 'T9', echipa: 'C', prezent: false }]
-    expect(textPrezenta(r)).toBe('9|T2|B\n10|T1|')
+    expect(textPrezenta(r)).toBe('9:2:T2:1:B\n10:2:T1:0:')
     expect(await amprentaPrezenta([])).toBe('e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855')
   })
 })
@@ -62,7 +69,7 @@ describe('genereazaSiConfirma', () => {
     expect(c.calls[1][2].p_docuri).toEqual([{ tip: 'permis_foc', tronson_cod: 'T1' }, { tip: 'pv_instruire', tronson_cod: 'T1', echipa: 'A' }, { tip: 'utilaje' }])
     expect(c.calls[3][1]).toBe(3)   // permis + PV + utilaje = 3 pagini
     expect(path).toMatch(/^7\/instruiri\/2026-12-14\/instruiri_2026-12-14_[a-z0-9]+\.pdf$/)
-    expect(c.calls[5][2]).toEqual({ p_zi: 99, p_pdf_path: path, p_amprenta: 'cb32fb30828b092b510357d0c72923df4ae5afef652a51832ffea03e39cc3569' })   // sha256('1|T1|A\\n2|T1|A')
+    expect(c.calls[5][2]).toEqual({ p_zi: 99, p_pdf_path: path, p_amprenta: 'd03ae9cbab4a7856bad5cf2548acf39c4958cb1dceb9ca4b71dbab3773adadd0' })   // sha256('1|T1|A\\n2|T1|A')
   })
   it('semnăturile ACTIVE ajung în pagini (PV + permis), cele în așteptare nu; ordinea: prezență → semnături → documente', async () => {
     const c = client(); const SEM = 'data:image/png;base64,AAAA'

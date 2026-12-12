@@ -1,7 +1,7 @@
 # L15 v2 - manifestul diferentelor pentru 20270225a_instruiri_extern_amprenta (AMPRENTA_GLOBALA v2); familie TAB eticheta TAB operatie TAB amprenta
-# generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 760ed8f037617c4f09680d8e8b1b0c4af55c05a804d137289726814de8beb4ad
+# generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 4868f6e15ca81f7f094fa7b8245438b0e6bb4766225498c142b2e58480e99273
 # clona: server_version_num 170006, rol postgres
-# clona: GLOBAL inainte 0d9c5685440627fc2f9b1d8ad43d095b (31080 randuri), dupa 6fbb4ee16ab74481e0069be7b5fa1353 (31096 randuri); 18 obiecte
+# clona: GLOBAL inainte 0d9c5685440627fc2f9b1d8ad43d095b (31080 randuri), dupa 32cc5ca86ddf25b8ffafa3a525a80cfa (31096 randuri); 18 obiecte
 coloana	coloana public.instruiri_proiect_setari.ajutor_permis_extern_id	creat	d81a2aa5d502a5b3a0c4fe9546032c38
 coloana	coloana public.instruiri_proiect_setari.supraveghetor_extern_id	creat	d00ee7be1dfae45549d1ed7df84aa150
 constrangere	constrangere tabel public.instruiri_proiect_setari.instruiri_proiect_setari_ajutor_permis_extern_id_fkey	creat	32ae989f0c6c85bcf788bb968580e798
@@ -9,7 +9,7 @@ constrangere	constrangere tabel public.instruiri_proiect_setari.instruiri_proiec
 constrangere	constrangere tabel public.instruiri_proiect_setari.instruiri_setari_ajutor_unul_ck	creat	5ef7b6725470de6a922997198cd4de34
 constrangere	constrangere tabel public.instruiri_proiect_setari.instruiri_setari_supr_unul_ck	creat	2697644aaaac807a6124e914bb9938f9
 functie	functie public.fn_instruiri_confirma_zi(bigint,text)	sters	-
-functie	functie public.fn_instruiri_confirma_zi(bigint,text,text)	creat	43f4bde571b432b7f997832eb7702172
+functie	functie public.fn_instruiri_confirma_zi(bigint,text,text)	creat	f4b10e1c59e645c2784f2c26a4b80ee1
 relatie	relatie public.instruiri_setari_ajutor_extern_ix	creat	0666d02a69e2ec680b1f4935e450bad9
 relatie	relatie public.instruiri_setari_supr_extern_ix	creat	61c329ca49dda7746f26d4d7950dbdc6
 trigger	trigger public.hr_personal_extern intern instruiri_proiect_setari_ajutor_permis_extern_id_fkey "RI_FKey_noaction_upd"() 17	creat	e003ed5da4b7d455b5526e5bc254b1b2

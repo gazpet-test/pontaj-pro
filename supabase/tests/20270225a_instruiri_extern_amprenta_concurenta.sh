@@ -11,8 +11,14 @@ set -euo pipefail
 : "${PSQL:?PSQL lipseste}"
 OWN=f0000000-0000-4000-8000-0000000000ab
 T=$(mktemp -d)
-cleanup() { $PSQL -q -c "DELETE FROM public.instruiri_zi_doc WHERE proiect_id = ${PID:-0}; DELETE FROM public.instruiri_prezenta WHERE proiect_id = ${PID:-0}; DELETE FROM public.instruiri_zi WHERE proiect_id = ${PID:-0}; DELETE FROM public.instruiri_proiect_setari WHERE proiect_id = ${PID:-0}; DELETE FROM public.executie_proiecte WHERE id = ${PID:-0}; DELETE FROM public.employees WHERE id IN (9401, 9402, 9403); DELETE FROM public.profiles WHERE id = '$OWN'; DELETE FROM auth.users WHERE id = '$OWN'" >/dev/null 2>&1 || true; [ -n "${ORIG:-}" ] && echo "$ORIG" | $PSQL -q >/dev/null 2>&1 || true; rm -rf "$T"; }
+cleanup() { if [ "${CREATED:-0}" = 1 ]; then $PSQL -q -c "DELETE FROM public.instruiri_zi_doc WHERE proiect_id = ${PID:-0}; DELETE FROM public.instruiri_prezenta WHERE proiect_id = ${PID:-0}; DELETE FROM public.instruiri_zi WHERE proiect_id = ${PID:-0}; DELETE FROM public.instruiri_proiect_setari WHERE proiect_id = ${PID:-0}; DELETE FROM public.executie_proiecte WHERE id = ${PID:-0}; DELETE FROM public.employees WHERE id IN (9401, 9402, 9403); DELETE FROM public.profiles WHERE id = '$OWN'; DELETE FROM auth.users WHERE id = '$OWN'" >/dev/null 2>&1 || true; fi; if [ "${MUTAT:-0}" = 1 ] && [ -n "${ORIG:-}" ]; then echo "$ORIG" | $PSQL -q >/dev/null 2>&1 || true; fi; rm -rf "$T"; }
 trap cleanup EXIT
+# PRECONDITII (clona dispensabila, linistita): proba sterge DOAR ce a creat ea; refuza daca ID-urile fixe exista deja sau ruleaza alte sesiuni
+EXISTA=$($PSQL -At -c "SELECT (SELECT count(*) FROM public.employees WHERE id IN (9401, 9402, 9403)) + (SELECT count(*) FROM auth.users WHERE id = '$OWN') + (SELECT count(*) FROM public.profiles WHERE id = '$OWN') + (SELECT count(*) FROM public.executie_proiecte WHERE cod_intern = 'AMP-P')")
+[ "$EXISTA" = 0 ] || { echo "REFUZ: exista deja obiecte cu ID-urile probei (nu le-a creat proba): nimic modificat"; exit 2; }
+ACTIVE=$($PSQL -At -c "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND state <> 'idle'")
+[ "$ACTIVE" = 0 ] || { echo "REFUZ: ruleaza alte sesiuni pe aceasta baza (proba presupune o clona linistita): nimic modificat"; exit 2; }
+CREATED=1
 $PSQL -v ON_ERROR_STOP=1 -q <<SQL
 INSERT INTO auth.users (id) VALUES ('$OWN') ON CONFLICT DO NOTHING;
 INSERT INTO public.profiles (id, is_owner, role) VALUES ('$OWN', true, 'teren') ON CONFLICT (id) DO UPDATE SET is_owner = true;
@@ -22,7 +28,7 @@ SQL
 PID=$($PSQL -At -c "SELECT id FROM public.executie_proiecte WHERE cod_intern = 'AMP-P'")
 $PSQL -v ON_ERROR_STOP=1 -q -c "INSERT INTO public.instruiri_proiect_setari (proiect_id, instruiri_active) VALUES ($PID, true)"
 CLAIM="SELECT set_config('request.jwt.claim.sub', '$OWN', true), set_config('request.jwt.claims', '{\"sub\":\"$OWN\",\"role\":\"authenticated\"}', true);"
-H_OLD=$($PSQL -At -c "SELECT encode(sha256(convert_to('9401|T1|A' || E'\n' || '9402|T1|A', 'UTF8')), 'hex')")
+H_OLD=$($PSQL -At -c "SELECT encode(sha256(convert_to('9401:2:T1:1:A' || E'\n' || '9402:2:T1:1:A', 'UTF8')), 'hex')")
 ORIG=$($PSQL -At -c "SELECT pg_get_functiondef('public.fn_instruiri_confirma_zi(bigint,text,text)'::regprocedure)")
 
 nou_dosar() {   # $1 = data; creeaza dosar cu 2 persoane prezente confirmate (T1/A), documente numerotate; scrie ZI
@@ -95,10 +101,11 @@ import sys,re
 s=sys.stdin.read()
 a=s.index('  IF v_real IS DISTINCT FROM p_amprenta THEN'); b=s.index('END IF;', a)+len('END IF;')
 print(s[:a]+s[b:])")
+MUTAT=1
 echo "$MUT" | $PSQL -v ON_ERROR_STOP=1 -q >/dev/null
 proba1 2027-05-05
 if grep -q "prezenta s-a schimbat" "$T/a.out" || [ "$(cat $T/st)" != confirmat ]; then echo "FAIL (3): mutantul (fara comparare) NU a fost prins: $(cat $T/a.out) / $(cat $T/st)"; echo "$ORIG" | $PSQL -q >/dev/null; exit 1; fi
 echo "(3) mutant (fara compararea amprentei): confirma gresit => proba (1) il prinde: ok"
-echo "$ORIG" | $PSQL -v ON_ERROR_STOP=1 -q >/dev/null; ORIG=
+echo "$ORIG" | $PSQL -v ON_ERROR_STOP=1 -q >/dev/null; MUTAT=0
 $PSQL -q -c "GRANT EXECUTE ON FUNCTION public.fn_instruiri_confirma_zi(bigint,text,text) TO authenticated, service_role" >/dev/null
 echo "OK 20270225a concurenta"

@@ -20,10 +20,20 @@ END $fix$;
 -- ── amprenta: formula SQL = formula clientului (valoare fixa verificata si in vitest) ──
 DO $t$
 BEGIN
-  IF encode(sha256(convert_to('9302|T1|A' || E'\n' || '9303|T2|', 'UTF8')), 'hex') <> 'b726366e1dcb37bd879d79c523ee77c2493051950caae773271140eef70bb418' THEN
+  IF encode(sha256(convert_to('9302:2:T1:1:A' || E'\n' || '9303:2:T2:0:', 'UTF8')), 'hex') <> '8f67dd249ac648c9646d8f489a0a7f1989285326e4dddbaf9d45d9a029bcc65f' THEN
     RAISE EXCEPTION 'amprenta: valoarea fixa difera';
   END IF;
   RAISE NOTICE 'amprenta formula ok';
+END $t$;
+
+DO $t$
+DECLARE un text; doua text; f text := $f$encode(sha256(convert_to(coalesce(string_agg(v.employee_id::text || ':' || octet_length(coalesce(v.tronson_cod, ''))::text || ':' || coalesce(v.tronson_cod, '') || ':' || octet_length(coalesce(v.echipa, ''))::text || ':' || coalesce(v.echipa, ''), E'\n' ORDER BY v.employee_id), ''), 'UTF8')), 'hex')$f$;
+BEGIN
+  -- fara coliziuni: un rand cu separatori in tronson <> doua randuri
+  EXECUTE 'SELECT ' || f || E' FROM (VALUES (1, ''T|A' || chr(10) || '2|T'', ''A'')) v(employee_id, tronson_cod, echipa)' INTO un;
+  EXECUTE 'SELECT ' || f || E' FROM (VALUES (1, ''T'', ''A''), (2, ''T'', ''A'')) v(employee_id, tronson_cod, echipa)' INTO doua;
+  IF un = doua THEN RAISE EXCEPTION 'amprenta: coliziune intre un rand cu separatori si doua randuri'; END IF;
+  RAISE NOTICE 'amprenta fara coliziuni ok';
 END $t$;
 
 -- ── t_owner: persoana externa pe setari ──
@@ -59,7 +69,7 @@ BEGIN
   PERFORM public.fn_instruiri_prezenta_seteaza(z, '[{"employee_id":9302,"tronson_cod":"T1","echipa":"A"},{"employee_id":9303,"tronson_cod":"T2"}]'::jsonb, true);
   PERFORM public.fn_instruiri_doc_seteaza(z, '[{"tip":"permis_foc","tronson_cod":"T1"},{"tip":"pv_instruire","tronson_cod":"T1","echipa":"A"},{"tip":"pv_instruire","tronson_cod":"T2"},{"tip":"utilaje"}]'::jsonb);
   PERFORM public.fn_instruiri_rezerva_numere(z);
-  h := encode(sha256(convert_to('9302|T1|A' || E'\n' || '9303|T2|', 'UTF8')), 'hex');
+  h := encode(sha256(convert_to('9302:2:T1:1:A' || E'\n' || '9303:2:T2:0:', 'UTF8')), 'hex');
   BEGIN PERFORM public.fn_instruiri_confirma_zi(z, 'x/y.pdf', NULL); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;               -- amprenta obligatorie
   BEGIN PERFORM public.fn_instruiri_confirma_zi(z, 'x/y.pdf', 'nu-e-hex'); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
   BEGIN PERFORM public.fn_instruiri_confirma_zi(z, 'x/y.pdf', repeat('0', 64)); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;             -- amprenta gresita
