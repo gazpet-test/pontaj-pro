@@ -344,6 +344,12 @@ BEGIN
   BEGIN PERFORM 1 FROM public.instruiri_alerte; RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   RAISE NOTICE 'fara drept ok';
 END $t$;
+-- manual: ora „tarziu” se citeste dupa lock cu clock_timestamp() (now() = inceputul tranzactiei: o cursa care trece de 09:00 in asteptarea lock-ului nu poate fi simulata determinist; se verifica forma)
+DO $t$
+DECLARE d text := pg_get_functiondef('public.fn_instruiri_trimite_manual_revendica(bigint,boolean)'::regprocedure);
+BEGIN
+  IF d NOT LIKE '%v_acum := clock_timestamp()%' OR d LIKE '%(now() AT TIME ZONE%' THEN RAISE EXCEPTION 'manual: ora trebuie citita dupa lock cu clock_timestamp()'; END IF;
+END $t$;
 RESET ROLE;
 DO $t$ BEGIN RAISE NOTICE 'dryrun 20270226a ok'; END $t$;
 ROLLBACK;

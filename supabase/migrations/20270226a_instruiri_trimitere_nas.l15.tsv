@@ -1,7 +1,7 @@
 # L15 v2 - manifestul diferentelor pentru 20270226a_instruiri_trimitere_nas (AMPRENTA_GLOBALA v2); familie TAB eticheta TAB operatie TAB amprenta
-# generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 ed929d01cf680815acddb8e66ee74f343f7387da03202b3037de7dd97982d8ba
+# generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 c2ec102d92ccf5b465f3c04ccd6f891661d253f8d32c0ab9c1760ccbba58a94d
 # clona: server_version_num 170006, rol postgres
-# clona: GLOBAL inainte 32cc5ca86ddf25b8ffafa3a525a80cfa (31096 randuri), dupa daa0553e4aef607b02eb995f71fee8ee (31148 randuri); 52 obiecte
+# clona: GLOBAL inainte 32cc5ca86ddf25b8ffafa3a525a80cfa (31096 randuri), dupa f87c6e6bd973cc581173de8094ca8c0d (31148 randuri); 52 obiecte
 coloana	coloana public.instruiri_alerte.catre	creat	8eaff66595cbf9d877f84092855870a5
 coloana	coloana public.instruiri_alerte.creat_la	creat	e9ef82fa5e746a0a6a0daeae7d61f8c7
 coloana	coloana public.instruiri_alerte.data	creat	418acd60bd13f494efebc02faee2202d
@@ -38,7 +38,7 @@ functie	functie public.fn_instruiri_destinatari_lipsa(bigint,boolean)	creat	f82d
 functie	functie public.fn_instruiri_nas_de_facut(integer)	creat	c05d1fe62b3ee4c21c17ed893d594e24
 functie	functie public.fn_instruiri_nas_esec(bigint,text)	creat	ec36686bb3014e5801cfe2a2a1cafbb8
 functie	functie public.fn_instruiri_nas_marcheaza(bigint,text,text)	creat	29be7a3750b8b93a03e00d2d7cd56110
-functie	functie public.fn_instruiri_trimite_manual_revendica(bigint,boolean)	creat	2ca6dede91f153af0095fa79e3271e65
+functie	functie public.fn_instruiri_trimite_manual_revendica(bigint,boolean)	creat	f4aa00bfe1b350a9c836fedc9edc3ef1
 functie	functie public.fn_instruiri_trimitere_de_facut(timestamp with time zone)	creat	022cd7c6830698688733ea91ca56a42e
 functie	functie public.fn_instruiri_trimitere_expira(timestamp with time zone)	creat	0c4ebfd591be5e6a9db2317e56e8677e
 functie	functie public.fn_instruiri_trimitere_revendica(bigint,timestamp with time zone)	creat	62067dbe55c0e18872443bcd2fb55863

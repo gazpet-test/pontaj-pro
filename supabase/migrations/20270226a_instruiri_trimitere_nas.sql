@@ -289,7 +289,7 @@ END $fn$;
 CREATE FUNCTION public.fn_instruiri_trimite_manual_revendica(p_zi bigint, p_confirma_tarziu boolean)
 RETURNS TABLE (zi_id bigint, proiect_id bigint, data date, pdf_path text, cale_ok boolean, proiect_nume text, destinatari text[], lipsa text[], tarziu boolean)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
-DECLARE v_proiect bigint; v_data date; v_pdf text; v_tarziu boolean;
+DECLARE v_proiect bigint; v_data date; v_pdf text; v_tarziu boolean; v_acum timestamptz;
 BEGIN
   IF auth.uid() IS NULL THEN
     RAISE EXCEPTION 'identitate lipsa' USING ERRCODE = 'insufficient_privilege';
@@ -303,11 +303,13 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION 'dosarul nu e confirmat sau trimiterea e deja in curs / facuta / cu rezultat necunoscut' USING ERRCODE = 'check_violation';
   END IF;
-  v_tarziu := NOT (v_data = (now() AT TIME ZONE 'Europe/Bucharest')::date AND (now() AT TIME ZONE 'Europe/Bucharest')::time < time '09:00');
+  -- ora se citeste DUPA obtinerea lock-ului, cu clock_timestamp() (now() = inceputul tranzactiei: un apel pornit inainte de 09:00 si deblocat dupa 09:00 ar fi considerat „nu tarziu”)
+  v_acum := clock_timestamp();
+  v_tarziu := NOT (v_data = (v_acum AT TIME ZONE 'Europe/Bucharest')::date AND (v_acum AT TIME ZONE 'Europe/Bucharest')::time < time '09:00');
   IF v_tarziu AND NOT coalesce(p_confirma_tarziu, false) THEN
     RAISE EXCEPTION 'trimitere dupa 09:00 (sau in alta zi): cere confirmare explicita' USING ERRCODE = 'check_violation';
   END IF;
-  UPDATE public.instruiri_zi z SET trimitere_stare = 'in_curs', trimitere_pornita_la = now(), trimitere_eroare = NULL, updated_at = now() WHERE z.id = p_zi;
+  UPDATE public.instruiri_zi z SET trimitere_stare = 'in_curs', trimitere_pornita_la = v_acum, trimitere_eroare = NULL, updated_at = now() WHERE z.id = p_zi;
   RETURN QUERY SELECT p_zi, v_proiect, v_data, v_pdf, public.fn_instruiri_cale_pdf_ok(v_proiect, v_data, v_pdf),
                       (SELECT p.nume FROM public.executie_proiecte p WHERE p.id = v_proiect), public.fn_instruiri_destinatari(v_proiect, false), public.fn_instruiri_destinatari_lipsa(v_proiect, false), v_tarziu;
 END $fn$;
