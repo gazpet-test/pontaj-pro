@@ -165,6 +165,37 @@ BEGIN
   RAISE NOTICE 'esec / necunoscut ok';
 END $t$;
 
+-- ── confirmare tarzie (planul beneficiarului): de la 08:54 in ziua dosarului => eligibil imediat (nu mai exista rulare cu 5 minute dupa si inainte de 09:00); inainte de 08:54 => 5 minute; alta zi => 5 minute ──
+RESET ROLE;
+DO $t$
+DECLARE p1 bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'p1'); z bigint; za bigint; zb bigint; zc bigint; d date; n int;
+BEGIN
+  FOR d IN SELECT x::date FROM generate_series(DATE '2027-04-12', DATE '2027-04-14', interval '1 day') x LOOP
+    INSERT INTO public.instruiri_zi (proiect_id, data, status, pdf_path, confirmat_de, confirmat_la)
+    VALUES (p1, d, 'confirmat', p1::text || '/instruiri/' || to_char(d, 'YYYY-MM-DD') || '/instruiri_' || to_char(d, 'YYYY-MM-DD') || '_ab12cd.pdf', 'f0000000-0000-4000-8000-0000000000b1',
+            CASE d WHEN DATE '2027-04-12' THEN TIMESTAMPTZ '2027-04-12 08:56:00+03' WHEN DATE '2027-04-13' THEN TIMESTAMPTZ '2027-04-13 08:30:00+03' ELSE TIMESTAMPTZ '2027-04-13 08:56:00+03' END)
+    RETURNING id INTO z;
+    IF d = DATE '2027-04-12' THEN za := z; ELSIF d = DATE '2027-04-13' THEN zb := z; ELSE zc := z; END IF;
+  END LOOP;
+  SET LOCAL ROLE service_role;
+  -- za: confirmat 08:56 in ziua dosarului => eligibil imediat (08:56:30), NU inainte de confirmare (08:55:59), NU de la 09:00
+  IF NOT EXISTS (SELECT 1 FROM public.fn_instruiri_trimitere_de_facut(TIMESTAMPTZ '2027-04-12 08:56:30+03') WHERE zi_id = za) THEN RAISE EXCEPTION 'confirmare tarzie: trebuia sa fie eligibila imediat'; END IF;
+  IF EXISTS (SELECT 1 FROM public.fn_instruiri_trimitere_de_facut(TIMESTAMPTZ '2027-04-12 08:55:59+03') WHERE zi_id = za) THEN RAISE EXCEPTION 'eligibil inainte de confirmare'; END IF;
+  IF EXISTS (SELECT 1 FROM public.fn_instruiri_trimitere_de_facut(TIMESTAMPTZ '2027-04-12 09:00:00+03') WHERE zi_id = za) THEN RAISE EXCEPTION 'confirmare tarzie: nimic de la 09:00'; END IF;
+  -- zb: confirmat 08:30 => regula de 5 minute (nu eligibil la 08:34:59, eligibil la 08:35:00)
+  IF EXISTS (SELECT 1 FROM public.fn_instruiri_trimitere_de_facut(TIMESTAMPTZ '2027-04-13 08:34:59+03') WHERE zi_id = zb) THEN RAISE EXCEPTION 'zb: inainte de 5 minute'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.fn_instruiri_trimitere_de_facut(TIMESTAMPTZ '2027-04-13 08:35:00+03') WHERE zi_id = zb) THEN RAISE EXCEPTION 'zb: dupa 5 minute'; END IF;
+  -- zc: dosarul zilei 14.04, dar confirmat in ALTA zi la 08:56 => NU e „tarzie in ziua dosarului”: regula de 5 minute (de 14.04 08:00 e eligibil: confirmat de ieri)
+  IF NOT EXISTS (SELECT 1 FROM public.fn_instruiri_trimitere_de_facut(TIMESTAMPTZ '2027-04-14 08:00:00+03') WHERE zi_id = zc) THEN RAISE EXCEPTION 'zc: confirmat de ieri trebuia eligibil prin regula de 5 minute'; END IF;
+  -- revendicarea aplica aceeasi regula
+  IF EXISTS (SELECT 1 FROM public.fn_instruiri_trimitere_revendica(za, TIMESTAMPTZ '2027-04-12 08:55:59+03')) THEN RAISE EXCEPTION 'revendicare inainte de confirmare'; END IF;
+  IF EXISTS (SELECT 1 FROM public.fn_instruiri_trimitere_revendica(za, TIMESTAMPTZ '2027-04-12 09:00:00+03')) THEN RAISE EXCEPTION 'revendicare tarzie dupa 09:00'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.fn_instruiri_trimitere_revendica(za, TIMESTAMPTZ '2027-04-12 08:57:00+03')) THEN RAISE EXCEPTION 'revendicare tarzie valida respinsa'; END IF;
+  RESET ROLE;
+  DELETE FROM public.instruiri_zi WHERE id IN (za, zb, zc);   -- nu influenteaza blocurile urmatoare (expirare / alerte)
+  RAISE NOTICE 'confirmare tarzie ok';
+END $t$;
+
 -- ── expirarea „in_curs” fara raspuns ──
 DO $t$
 DECLARE p1 bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'p1'); z bigint; n int;

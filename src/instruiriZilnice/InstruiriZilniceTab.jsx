@@ -114,7 +114,7 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
   const confirma = () => ruleaza('Confirm…', async inca => {
     const zi = await asiguraZi()
     await genereazaSiConfirma({ client, proiect: ctx.proiect, setari: ctx.setari, data, ziId: zi, randuri, utilaje: ctx.utilaje, roluri: ctx.roluri, pas: t => { if (inca()) setLucru(t) } })
-    if (inca()) setMesaj('Prezența e confirmată, numerele sunt rezervate, PDF-ul e generat și salvat.' + mesajTrimitere(data))
+    if (inca()) setMesaj('Prezența e confirmată, numerele sunt rezervate, PDF-ul e generat și salvat.' + mesajTrimitere(data, new Date(), !!ctx.setari && 'folder_nas' in ctx.setari))
   })
   const anuleaza = () => { if (!window.confirm('Anulezi dosarul zilei? Numerele deja rezervate rămân consumate (document anulat).')) return; return ruleaza('Anulez…', async inca => { await api.anuleazaZi(client, ctx.zi.id); if (inca()) setMesaj('Dosarul a fost anulat.') }) }
   // „Trimite acum”: în fereastra automată nu e nevoie (se trimite singur); după 09:00 / altă zi cere confirmare explicită (decide și serverul)

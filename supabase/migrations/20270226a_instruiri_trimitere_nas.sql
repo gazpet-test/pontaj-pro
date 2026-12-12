@@ -145,7 +145,9 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
    WHERE z.status = 'confirmat' AND z.trimitere_stare = 'netrimis' AND z.pdf_path IS NOT NULL
      AND z.data = (p_acum AT TIME ZONE 'Europe/Bucharest')::date
      AND (p_acum AT TIME ZONE 'Europe/Bucharest')::time < time '09:00'
-     AND z.confirmat_la <= p_acum - interval '5 minutes'
+     AND z.confirmat_la <= p_acum
+     AND (z.confirmat_la <= p_acum - interval '5 minutes'   -- de regula: cel putin 5 minute dupa confirmare
+          OR ((z.confirmat_la AT TIME ZONE 'Europe/Bucharest')::date = z.data AND (z.confirmat_la AT TIME ZONE 'Europe/Bucharest')::time >= time '08:54'))   -- planul beneficiarului: confirmare tarzie (de la 08:54, in ziua dosarului) => trimitere la prima rulare (cronul ruleaza la minute intregi: nu exista altfel o rulare cu 5 minute dupa si inainte de 09:00)
      AND EXISTS (SELECT 1 FROM public.profiles c WHERE c.id = z.confirmat_de AND (c.is_owner OR (c.employee_id IS NOT NULL AND c.employee_id IN (p.mp_employee_id, p.sef_santier_employee_id))))
    ORDER BY z.id
 $fn$;
@@ -161,7 +163,9 @@ BEGIN
    WHERE z.id = p_zi AND z.status = 'confirmat' AND z.trimitere_stare = 'netrimis' AND z.pdf_path IS NOT NULL
      AND z.data = (p_acum AT TIME ZONE 'Europe/Bucharest')::date
      AND (p_acum AT TIME ZONE 'Europe/Bucharest')::time < time '09:00'
-     AND z.confirmat_la <= p_acum - interval '5 minutes'
+     AND z.confirmat_la <= p_acum
+     AND (z.confirmat_la <= p_acum - interval '5 minutes'   -- de regula: cel putin 5 minute dupa confirmare
+          OR ((z.confirmat_la AT TIME ZONE 'Europe/Bucharest')::date = z.data AND (z.confirmat_la AT TIME ZONE 'Europe/Bucharest')::time >= time '08:54'))   -- planul beneficiarului: confirmare tarzie (de la 08:54, in ziua dosarului) => trimitere la prima rulare (cronul ruleaza la minute intregi: nu exista altfel o rulare cu 5 minute dupa si inainte de 09:00)
      AND EXISTS (SELECT 1 FROM public.profiles c JOIN public.executie_proiecte p ON p.id = z.proiect_id WHERE c.id = z.confirmat_de AND (c.is_owner OR (c.employee_id IS NOT NULL AND c.employee_id IN (p.mp_employee_id, p.sef_santier_employee_id))))
   RETURNING z.proiect_id, z.data, z.pdf_path INTO v_p, v_d, v_pdf;
   IF NOT FOUND THEN RETURN; END IF;

@@ -1,9 +1,8 @@
 -- Version 20270226130000. NEAPLICAT. Runner: scripts/livrare_migrare.sh --plafon-tranzactie-ms 5000 --amprenta-globala <GLOBAL> --diferente-globale
 -- 20270226b_instruiri_trimite_cron — Instruiri zilnice, E4: programarea cronului „instruiri_trimite” (pg_cron → pg_net → edge „instruiri-trimite”, cu x-intern-secret din Vault).
 --   SE APLICĂ DOAR DUPĂ: 20270226a aplicată ȘI edge-ul „instruiri-trimite” publicat (verify_jwt=false, în NO_JWT) ȘI probă manuală reușită (docs/executie/INSTRUIRI_E4.md, ordinea de livrare).
---   '* 21-23,0-6 * * *' (UTC, pg_cron pe GMT) = în fiecare minut între 21:00 și 06:59 UTC, în fiecare zi = de la 00:00 ora României (EEST: 21:00 UTC; EET: 22:00 UTC) până la 09:00 / 10:00 ora României:
---   acoperă ORICE confirmare dinaintea termenului de 09:00 din ziua dosarului (mailul pleacă la ≥ 5 minute după confirmare, fără excepții de fereastră) și expirarea trimiterilor „în curs”. Nu există filtru de
---   zi a săptămânii în cron: luni–sâmbătă pentru alerte e regulă în SQL (isodow 1–6); un dosar confirmat duminica, dacă ar exista, se trimite după aceleași reguli. Regulile de timp
+--   '* * * * *' (UTC, pg_cron pe GMT) = în fiecare minut, tot timpul: rularea e ieftină (3 RPC-uri scurte, fără mail dacă nu e nimic de făcut) și acoperă ORICE confirmare dinaintea termenului de 09:00,
+--   expirarea trimiterilor „în curs” (15 minute) la orice oră — inclusiv după o trimitere manuală căzută la mijlocul zilei — și alertele; nu există ferestre de program care să lase cazuri neacoperite. Regulile de timp
 --   (ziua dosarului, ≥ 5 minute după confirmare, înainte de 09:00; alertele 08:30 / 08:50) le aplică funcțiile SQL din 20270226a, NU cronul.
 -- Ce face: UN job pg_cron. Nu creează obiecte de schemă. Revenire: supabase/revenire/20270226b_instruiri_trimite_cron_ROLLBACK.sql (cron.unschedule).
 DO $pre$
@@ -50,11 +49,11 @@ BEGIN
   END IF;
 END $stare$;
 
-SELECT cron.schedule('instruiri_trimite', '* 21-23,0-6 * * *', $cmd$SELECT net.http_post(url := 'https://dxczwkbciseqniprspcu.supabase.co/functions/v1/instruiri-trimite', body := '{"mod":"cron"}'::jsonb, headers := jsonb_build_object('Content-Type', 'application/json', 'x-intern-secret', (SELECT s.decrypted_secret FROM vault.decrypted_secrets s WHERE s.name = 'INTERN_EDGE_SECRET')), timeout_milliseconds := 30000)$cmd$);
+SELECT cron.schedule('instruiri_trimite', '* * * * *', $cmd$SELECT net.http_post(url := 'https://dxczwkbciseqniprspcu.supabase.co/functions/v1/instruiri-trimite', body := '{"mod":"cron"}'::jsonb, headers := jsonb_build_object('Content-Type', 'application/json', 'x-intern-secret', (SELECT s.decrypted_secret FROM vault.decrypted_secrets s WHERE s.name = 'INTERN_EDGE_SECRET')), timeout_milliseconds := 30000)$cmd$);
 
 DO $post$
 BEGIN
-  IF (SELECT count(*) FROM cron.job WHERE jobname = 'instruiri_trimite' AND schedule = '* 21-23,0-6 * * *' AND active AND command LIKE '%/functions/v1/instruiri-trimite%' AND command LIKE '%INTERN_EDGE_SECRET%') <> 1 THEN
+  IF (SELECT count(*) FROM cron.job WHERE jobname = 'instruiri_trimite' AND schedule = '* * * * *' AND active AND command LIKE '%/functions/v1/instruiri-trimite%' AND command LIKE '%INTERN_EDGE_SECRET%') <> 1 THEN
     RAISE EXCEPTION '20270226b: postconditie cron';
   END IF;
 END $post$;

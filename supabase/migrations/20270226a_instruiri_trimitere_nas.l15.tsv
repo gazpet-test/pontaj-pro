@@ -1,7 +1,7 @@
 # L15 v2 - manifestul diferentelor pentru 20270226a_instruiri_trimitere_nas (AMPRENTA_GLOBALA v2); familie TAB eticheta TAB operatie TAB amprenta
-# generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 38ef2e80d7f943a518407d3aa5dacd463ef11d89fc5929ec84ce96e3ec0c4a8e
+# generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 f46378aad5ab8e33a88d47b7c62bd1f071c6d2cb8d2ce082060867075045f853
 # clona: server_version_num 170006, rol postgres
-# clona: GLOBAL inainte 32cc5ca86ddf25b8ffafa3a525a80cfa (31096 randuri), dupa 4160db9478a24f0ca95abac9cd033819 (31148 randuri); 52 obiecte
+# clona: GLOBAL inainte 32cc5ca86ddf25b8ffafa3a525a80cfa (31096 randuri), dupa 6b465c17f5a37a6a85ce2ed4111c550a (31148 randuri); 52 obiecte
 coloana	coloana public.instruiri_alerte.catre	creat	8eaff66595cbf9d877f84092855870a5
 coloana	coloana public.instruiri_alerte.creat_la	creat	e9ef82fa5e746a0a6a0daeae7d61f8c7
 coloana	coloana public.instruiri_alerte.data	creat	418acd60bd13f494efebc02faee2202d
@@ -39,9 +39,9 @@ functie	functie public.fn_instruiri_nas_de_facut(integer)	creat	c05d1fe62b3ee4c2
 functie	functie public.fn_instruiri_nas_esec(bigint,text)	creat	ec36686bb3014e5801cfe2a2a1cafbb8
 functie	functie public.fn_instruiri_nas_marcheaza(bigint,text,text)	creat	29be7a3750b8b93a03e00d2d7cd56110
 functie	functie public.fn_instruiri_trimite_manual_revendica(bigint,boolean)	creat	2ca6dede91f153af0095fa79e3271e65
-functie	functie public.fn_instruiri_trimitere_de_facut(timestamp with time zone)	creat	645702a199993ba4e9b237bfefe33900
+functie	functie public.fn_instruiri_trimitere_de_facut(timestamp with time zone)	creat	ce261b5f3012b2bdce509e2d2cbac409
 functie	functie public.fn_instruiri_trimitere_expira(timestamp with time zone)	creat	0c4ebfd591be5e6a9db2317e56e8677e
-functie	functie public.fn_instruiri_trimitere_revendica(bigint,timestamp with time zone)	creat	1297794e506023ad15678ffc71cf55c1
+functie	functie public.fn_instruiri_trimitere_revendica(bigint,timestamp with time zone)	creat	61163bc64675f8ae983750ab891e44e0
 functie	functie public.fn_instruiri_trimitere_rezultat(bigint,text,text[],text,text)	creat	57dc4fdd6d5030f878b5ec550cb2b37c
 relatie	relatie public.instruiri_alerte	creat	f669c1ec487ec45537b2333f635e7f44
 relatie	relatie public.instruiri_alerte_id_seq	creat	171d5b6397ece84223ccafc32e9d2a27
