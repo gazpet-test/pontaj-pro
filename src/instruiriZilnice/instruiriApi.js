@@ -126,6 +126,26 @@ export const rezervaNumere = async (client, ziId) => ok(await client.rpc('fn_ins
 export const confirmaZi = async (client, ziId, pdfPath) => ok(await client.rpc('fn_instruiri_confirma_zi', { p_zi: ziId, p_pdf_path: pdfPath }))
 export const anuleazaZi = async (client, ziId) => ok(await client.rpc('fn_instruiri_anuleaza_zi', { p_zi: ziId }))
 
+// ── semnături electronice (E3b / S3): funcțiile edge din #1400 + RPC-urile din #1399 (migrarea 20270224a)
+// semnăturile persoanelor PREZENTE din dosar: { [employee_id]: { activa: data-URL | null, asteptare: { id, imagine } | null } }. Orice răspuns neașteptat = EROARE (nu „fără semnături”).
+export async function semnaturiZi(client, ziId) {
+  if (!client?.functions?.invoke) throw new Error('Serviciul de semnături nu este disponibil în acest client.')
+  const { data, error } = await client.functions.invoke('instruiri-semnaturi-zi', { body: { zi_id: Number(ziId) } })
+  if (error) throw error
+  if (!data || data.ok !== true || !data.semnaturi || typeof data.semnaturi !== 'object' || Array.isArray(data.semnaturi)) throw new Error(data?.mesaj || 'Răspuns neașteptat de la serviciul de semnături.')
+  return data.semnaturi
+}
+// invitația (tokenul se întoarce O SINGURĂ DATĂ); canal: 'telefon' (link trimis de MP) | 'tableta' (omul semnează pe tableta MP-ului)
+export async function creeazaInvitatie(client, employeeId, canal) {
+  const r = ok(await client.rpc('fn_instruiri_invitatie_creeaza', { p_employee_id: Number(employeeId), p_canal: canal }))
+  if (!r || typeof r.token !== 'string' || !/^[0-9a-f]{64}$/.test(r.token)) throw new Error('Răspuns neașteptat la crearea invitației.')
+  return { token: r.token, expira_la: r.expira_la || null }
+}
+// tokenul stă în FRAGMENT (#t=…): nu ajunge în jurnalele serverului, iar pagina îl scoate din adresă după citire
+export const linkSemnatura = (bazaUrl, token) => `${String(bazaUrl || '').replace(/\/+$/, '')}/functions/v1/instruiri-semnatura-primeste#t=${token}`
+export const confirmaSemnatura = async (client, asteptareId) => ok(await client.rpc('fn_instruiri_semnatura_confirma', { p_asteptare_id: Number(asteptareId) }))
+export const respingeSemnatura = async (client, asteptareId) => ok(await client.rpc('fn_instruiri_semnatura_respinge', { p_asteptare_id: Number(asteptareId) }))
+
 export async function incarcaPdf(client, proiectId, data, blob) {
   // cale NOUĂ la fiecare generare, fără suprascriere: PDF-ul confirmat al unui dosar nu poate fi înlocuit de o generare concurentă (calea bună e cea scrisă în dosar)
   const path = `${caleInstruiri(proiectId, data)}/instruiri_${data}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}.pdf`

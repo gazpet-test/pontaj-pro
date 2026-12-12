@@ -72,7 +72,8 @@ export function titluProiect(nume) {
 export const lotDinNume = nume => (/lot\s+(\d+)/i.exec(String(nume || '')) || [])[1] || ''
 
 // contextul de randare (instruiriDocs.paginiZi) după ce numerele sunt rezervate (docsRezervate = răspunsul fn_instruiri_rezerva_numere)
-export function contextZi({ proiect, setari, data, randuri, docsRezervate = [], utilaje = [], roluri = {} }) {
+export function contextZi({ proiect, setari, data, randuri, docsRezervate = [], utilaje = [], roluri = {}, semnaturi = {} }) {
+  const sem = r => semnaturi[r.employee_id] || undefined   // data-URL al semnăturii ACTIVE (doar persoane prezente + confirmate)
   const prez = randuri.filter(r => r.prezent && r.tronson_cod)
   const numar = (tip, tronson, echipa) => (docsRezervate.find(d => d.tip === tip && (d.tronson_cod || '') === (tronson || '') && (d.echipa || '') === (echipa || '')) || {}).numar_text || ''
   const cod = setari?.cod_transgaz || ''
@@ -80,7 +81,7 @@ export function contextZi({ proiect, setari, data, randuri, docsRezervate = [], 
   const comun = { cod, data }
   const permise = [...new Set(prez.filter(persoanaLucreazaCuFoc).map(r => r.tronson_cod))].sort(compareTronson).map(t => ({
     ...comun, loc: t, numarText: numar('permis_foc', t, null), eliberatLa: roluri.supraveghetor || '', ajutatDe: roluri.ajutor || '', emitent: sef, sefSector: mp, supraveghetor: roluri.supraveghetor || '',
-    controlMasuri: sef, isu: setari?.isu_text || '', executanti: prez.filter(r => r.tronson_cod === t && persoanaLucreazaCuFoc(r)).map(r => ({ nume: r.nume })),
+    controlMasuri: sef, isu: setari?.isu_text || '', executanti: prez.filter(r => r.tronson_cod === t && persoanaLucreazaCuFoc(r)).map(r => ({ nume: r.nume, semnatura: sem(r) })),
   }))
   const pv = [...new Map(prez.map(r => [`${r.tronson_cod}|${r.echipa || ''}`, r])).values()]
     .sort((a, b) => compareTronson(a.tronson_cod, b.tronson_cod) || String(a.echipa).localeCompare(String(b.echipa)))
@@ -88,7 +89,7 @@ export function contextZi({ proiect, setari, data, randuri, docsRezervate = [], 
       const os = String(r.tronson_cod).toUpperCase() === 'OS'
       return { ...comun, titluProiect: titluProiect(proiect?.nume), numarText: numar('pv_instruire', r.tronson_cod, r.echipa || null), lot: lotDinNume(proiect?.nume),
         tronson: os ? '-' : String(r.tronson_cod).replace(/^T/i, ''), os: os ? 'OS' : '-', echipa: r.echipa || '', instructor: sef,
-        persoane: prez.filter(x => x.tronson_cod === r.tronson_cod && (x.echipa || '') === (r.echipa || '')).map(x => ({ nume: x.nume, functie: x.functie })) }
+        persoane: prez.filter(x => x.tronson_cod === r.tronson_cod && (x.echipa || '') === (r.echipa || '')).map(x => ({ nume: x.nume, functie: x.functie, semnatura: sem(x) })) }
     })
   return { permise, utilaje: { ...comun, titluProiect: titluProiect(proiect?.nume), responsabil: sef, utilaje }, pv }
 }

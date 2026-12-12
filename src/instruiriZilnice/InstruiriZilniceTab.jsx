@@ -1,8 +1,9 @@
 // „🦺 Instruiri zilnice” — Execuție (E3). Ecranul MP-ului: lista oamenilor pontați (sau din ultima zi lucrătoare), tronson / echipă, bifat „prezent”,
 // apoi „Confirmă și generează PDF” (prezența confirmată în masă → numere rezervate fără goluri → PDF unic permis → utilaje → PV → încărcat → dosar confirmat).
 // Toate scrierile prin RPC-urile migrării 20270223a (src/instruiriZilnice/instruiriApi.js). Eroarea NU e „listă goală”; încărcările au token de generație.
-// Trimiterea pe mail și salvarea pe NAS sunt automatizări separate (E4); semnăturile electronice (link / tabletă) vin în E3b — până atunci rubrica rămâne liberă de semnat
-// de mână, iar scanul semnat se încarcă aici.
+// Trimiterea pe mail și salvarea pe NAS sunt automatizări separate (E4). Semnăturile electronice (E3b / S3): coloana „Semnătură” (✓ activă / ⏳ în așteptare → „Vezi și confirmă” /
+// — lipsă → „Trimite link” (copiat și trimis de MP, NU automat) sau „Pe tabletă”); în PDF intră doar semnăturile ACTIVE ale celor prezenți și confirmați. Cine nu are semnătură
+// electronică rămâne cu rubrica liberă de semnat de mână, iar scanul semnat se încarcă aici.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from '../lib/supabase.js'
 import { ziBucuresti } from '../lib/izoTeren.js'
@@ -31,7 +32,7 @@ const textEroare = e => {
   return api.MIGRARE_LIPSA.test(m) ? 'Instruirile zilnice nu sunt disponibile încă (baza de date nu are migrarea 20270223a aplicată).' : m
 }
 
-export default function InstruiriZilniceTab({ proiect, client = supabase, canEdit = false, isOwner = false, azi = ziBucuresti() }) {
+export default function InstruiriZilniceTab({ proiect, client = supabase, canEdit = false, isOwner = false, azi = ziBucuresti(), bazaUrl = import.meta.env?.VITE_SUPABASE_URL }) {
   const [data, setData] = useState(azi)
   const [ctx, setCtx] = useState(null)
   const [randuri, setRandur] = useState([])
@@ -63,6 +64,20 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
   useEffect(() => { viu.current = true; return () => { viu.current = false } }, [])
   const ocupat = useRef(false)   // gardă SINCRONĂ: o a doua declanșare înainte de rerandare nu pornește a doua acțiune
 
+  // semnăturile persoanelor prezente din dosar (funcția edge): citire SEPARATĂ de lista de lucru — o eroare aici nu strică ecranul și nu e „fără semnături”
+  const [semn, setSemn] = useState(null)        // null = necitit; { date } = citit; { eroare } = eșuat
+  const [invitatie, setInvitatie] = useState(null)   // { employee_id, nume, link, canal, expira_la } — tokenul se vede O SINGURĂ DATĂ
+  const [revizuire, setRevizuire] = useState(null)   // { employee_id, nume, id, noua, veche }
+  const ziId = ctx?.zi?.id || null
+  const genSem = useRef(0)
+  const incarcaSemnaturi = useCallback(async () => {
+    const g = ++genSem.current
+    if (!ziId) { setSemn(null); return }
+    try { const date = await api.semnaturiZi(client, ziId); if (g === genSem.current) setSemn({ date }) }
+    catch (e) { if (g === genSem.current) setSemn({ eroare: e?.message || String(e) }) }
+  }, [client, ziId])
+  useEffect(() => { incarcaSemnaturi(); return () => { genSem.current++ } }, [incarcaSemnaturi])
+  useEffect(() => { setInvitatie(null); setRevizuire(null) }, [proiect.id, data])
   const status = ctx?.zi?.status || null
   const ingheta = !!status && status !== 'ciorna'
   const activ = !!ctx?.setari?.instruiri_active
@@ -101,6 +116,52 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
     await api.incarcaScan(client, proiect.id, ctx.zi.id, data, f, user?.id); if (inca()) setMesaj('Scanul semnat a fost încărcat.')
   })
 
+  // acțiunile pe semnături NU reîncarcă lista de lucru (ar pierde bifările nesalvate): doar recitesc semnăturile
+  const ruleazaSemn = async (text, f) => {
+    if (ocupat.current) return
+    ocupat.current = true
+    const k = cheieCurenta.current
+    const inca = () => viu.current && cheieCurenta.current === k
+    setEroare(''); setMesaj(''); setLucru(text)
+    try { await f(inca); if (inca()) await incarcaSemnaturi() }
+    catch (e) { if (inca()) { setEroare(textEroare(e)); await incarcaSemnaturi() } }
+    finally { ocupat.current = false; if (viu.current) setLucru('') }
+  }
+  const trimiteLink = (r, canal) => ruleazaSemn('Creez linkul…', async inca => {
+    const inv = await api.creeazaInvitatie(client, r.employee_id, canal)
+    if (!inca()) return
+    const link = api.linkSemnatura(bazaUrl, inv.token)
+    setInvitatie({ employee_id: r.employee_id, nume: r.nume, link, canal, expira_la: inv.expira_la })
+    if (canal === 'tableta') window.open(link, '_blank', 'noopener')
+  })
+  const deschideRevizuire = r => { const s = semn?.date?.[r.employee_id]; if (s?.asteptare) setRevizuire({ employee_id: r.employee_id, nume: r.nume, id: s.asteptare.id, noua: s.asteptare.imagine, veche: s.activa || null }) }
+  const decide = (tip) => ruleazaSemn(tip === 'confirma' ? 'Confirm semnătura…' : 'Resping semnătura…', async inca => {
+    const id = revizuire.id
+    if (tip === 'confirma') await api.confirmaSemnatura(client, id); else await api.respingeSemnatura(client, id)
+    if (inca()) { setRevizuire(null); setMesaj(tip === 'confirma' ? 'Semnătura a fost confirmată și e activă.' : 'Semnătura a fost respinsă.') }
+  })
+  const copiaza = async () => { try { await navigator.clipboard.writeText(invitatie.link); setMesaj('Linkul a fost copiat.') } catch { setMesaj('Nu am putut copia automat: selectează linkul și copiază-l.') } }
+  const celulaSemn = r => {
+    if (!ziId) return <span style={Sx.mic} title="Salvează ciorna ca să vezi semnăturile">—</span>
+    if (!semn) return <span style={Sx.mic}>…</span>
+    if (semn.eroare) return <span style={{ ...Sx.mic, color: G.red }} title={semn.eroare}>?</span>
+    const s = semn.date[r.employee_id]
+    const butoane = canEdit && !ingheta
+    return (
+      <span data-test="semn" data-stare={s?.activa ? (s.asteptare ? 'activa+asteptare' : 'activa') : s?.asteptare ? 'asteptare' : 'lipsa'}>
+        {s?.activa && <img src={s.activa} alt="semnătură activă" style={{ height: 22, verticalAlign: 'middle', background: '#fff', border: `1px solid ${G.border2}`, borderRadius: 4, marginRight: 4 }} />}
+        {s?.asteptare && <button style={{ ...Sx.inp, background: G.yellow + '33' }} disabled={!!lucru || !canEdit} onClick={() => deschideRevizuire(r)} data-test="vezi">⏳ Vezi și confirmă</button>}
+        {!s?.activa && !s?.asteptare && <span style={Sx.mic}>— lipsă </span>}
+        {!s?.activa && !s?.asteptare && butoane && (
+          <>
+            <button style={Sx.inp} disabled={!!lucru} onClick={() => trimiteLink(r, 'telefon')} data-test="link">Trimite link</button>{' '}
+            <button style={Sx.inp} disabled={!!lucru} onClick={() => trimiteLink(r, 'tableta')} data-test="tableta">Pe tabletă</button>
+          </>
+        )}
+      </span>
+    )
+  }
+
   const [stNume, stCuloare] = STARE[status] || ['Neînceput', G.muted]
   return (
     <div data-test="instruiri-zilnice">
@@ -132,7 +193,7 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
               {sursa === 'nimeni' && 'Nu am găsit pe nimeni pontat azi sau în ultima zi lucrătoare.'}
             </div>
             <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-              <thead><tr><th style={Sx.th}>Prezent</th><th style={Sx.th}>Nume</th><th style={Sx.th}>Funcția</th><th style={Sx.th}>Tronson</th><th style={Sx.th}>Echipă</th><th style={Sx.th}>Confirmat</th></tr></thead>
+              <thead><tr><th style={Sx.th}>Prezent</th><th style={Sx.th}>Nume</th><th style={Sx.th}>Funcția</th><th style={Sx.th}>Tronson</th><th style={Sx.th}>Echipă</th><th style={Sx.th}>Semnătură</th><th style={Sx.th}>Confirmat</th></tr></thead>
               <tbody>
                 {randuri.map(r => (
                   <tr key={r.employee_id} data-test="rand" data-id={r.employee_id} style={r.prezent ? undefined : { opacity: 0.5 }}>
@@ -148,13 +209,41 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
                         {ECHIPE.map(x => <option key={x} value={x}>{x || '—'}</option>)}
                       </select>
                     </td>
+                    <td style={Sx.td}>{celulaSemn(r)}</td>
                     <td style={Sx.td}>{r.confirmata ? '✓' : ''}</td>
                   </tr>
                 ))}
-                {!randuri.length && <tr><td colSpan={6} style={Sx.td}>Nicio persoană în listă.</td></tr>}
+                {!randuri.length && <tr><td colSpan={7} style={Sx.td}>Nicio persoană în listă.</td></tr>}
               </tbody>
             </table>
           </div>
+          {semn?.eroare && <div style={{ ...Sx.mic, color: G.red, marginBottom: 8 }} data-test="semn-eroare">Semnăturile electronice nu s-au putut citi ({semn.eroare}). Generarea PDF-ului cere citirea lor: reîncarcă pagina sau încearcă mai târziu.</div>}
+          {invitatie && (
+            <div style={Sx.card} data-test="invitatie">
+              <b>Link de semnat pentru {invitatie.nume}</b>
+              <div style={Sx.mic}>Valabil 48 de ore, folosibil o singură dată. Trimite-l tu (de ex. pe WhatsApp) — nu se trimite automat. Linkul se vede doar acum: dacă îl pierzi, creezi altul.</div>
+              <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                <input readOnly value={invitatie.link} onFocus={e => e.target.select()} style={{ ...Sx.inp, flex: 1 }} data-test="link-valoare" />
+                <button style={Sx.inp} onClick={copiaza} data-test="copiaza">Copiază</button>
+                <button style={Sx.inp} onClick={() => setInvitatie(null)} data-test="inchide-link">Închide</button>
+              </div>
+            </div>
+          )}
+          {revizuire && (
+            <div style={Sx.card} data-test="revizuire">
+              <b>Semnătură nouă — {revizuire.nume}</b>
+              <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', margin: '8px 0' }}>
+                <div><div style={Sx.mic}>Nouă (de confirmat)</div><img src={revizuire.noua} alt="semnătură nouă" style={{ maxWidth: 260, maxHeight: 100, background: '#fff', border: `1px solid ${G.border2}`, borderRadius: 6 }} data-test="img-noua" /></div>
+                <div><div style={Sx.mic}>Actuală</div>{revizuire.veche ? <img src={revizuire.veche} alt="semnătură actuală" style={{ maxWidth: 260, maxHeight: 100, background: '#fff', border: `1px solid ${G.border2}`, borderRadius: 6 }} data-test="img-veche" /> : <div style={Sx.mic}>— nu există —</div>}</div>
+              </div>
+              <div style={Sx.mic}>Confirmă doar dacă ești sigur că semnătura e a persoanei. Cea nouă o înlocuiește pe cea actuală.</div>
+              <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
+                <button style={{ ...Sx.inp, background: G.green + '33', fontWeight: 700 }} disabled={!!lucru} onClick={() => decide('confirma')} data-test="confirma-semn">✅ Confirmă</button>
+                <button style={{ ...Sx.inp, color: G.red }} disabled={!!lucru} onClick={() => decide('respinge')} data-test="respinge-semn">✖ Respinge</button>
+                <button style={Sx.inp} disabled={!!lucru} onClick={() => setRevizuire(null)} data-test="inchide-revizuire">Închide</button>
+              </div>
+            </div>
+          )}
           <div style={Sx.card} data-test="documente">
             <b>Documentele zilei</b>
             <div style={Sx.mic}>

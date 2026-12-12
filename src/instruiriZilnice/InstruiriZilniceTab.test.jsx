@@ -17,7 +17,7 @@ const dom = JSDOM ? describe : describe.skip
 
 const AZI = '2026-12-14'   // luni
 const PROIECT = { id: 7, nume: 'Lot 1 - Proba', site_id: 4 }
-function clientFals({ setari = { proiect_id: 7, instruiri_active: true, cod_transgaz: '29-30-TGN-HSE-DOC-00001', isu_text: 'ISU X', supraveghetor_employee_id: null }, zi = null, erori = {} } = {}) {
+function clientFals({ semnaturi = null, setari = { proiect_id: 7, instruiri_active: true, cod_transgaz: '29-30-TGN-HSE-DOC-00001', isu_text: 'ISU X', supraveghetor_employee_id: null }, zi = null, erori = {} } = {}) {
   const T = {
     executie_proiecte: { maybe: { id: 7, nume: 'Lot 1 - Proba', site_id: 4, mp_employee_id: 10, sef_santier_employee_id: 11 } },
     instruiri_proiect_setari: { maybe: setari }, instruiri_zi: { maybe: zi }, instruiri_prezenta: [], instruiri_zi_doc: [],
@@ -29,9 +29,10 @@ function clientFals({ setari = { proiect_id: 7, instruiri_active: true, cod_tran
   return {
     apeluri,
     from: tabeleFalse(T, { erori }).from,
-    rpc: async (n, args) => { apeluri.push([n, args]); if (erori[n]) return { data: null, error: erori[n] }; if (n === 'fn_instruiri_zi_deschide') return { data: 99, error: null }; if (n === 'fn_instruiri_rezerva_numere') return { data: [{ tip: 'permis_foc', tronson_cod: 'T1', echipa: null, numar_text: '1' }, { tip: 'pv_instruire', tronson_cod: 'T1', echipa: null, numar_text: '1' }], error: null }; return { data: 1, error: null } },
+    rpc: async (n, args) => { apeluri.push([n, args]); if (erori[n]) return { data: null, error: erori[n] }; if (n === 'fn_instruiri_zi_deschide') return { data: 99, error: null }; if (n === 'fn_instruiri_invitatie_creeaza') return { data: { token: 'a'.repeat(64), expira_la: '2026-12-16T08:00:00Z' }, error: null }; if (n === 'fn_instruiri_rezerva_numere') return { data: [{ tip: 'permis_foc', tronson_cod: 'T1', echipa: null, numar_text: '1' }, { tip: 'pv_instruire', tronson_cod: 'T1', echipa: null, numar_text: '1' }], error: null }; return { data: 1, error: null } },
     storage: { from: () => ({ upload: async () => ({ error: null }), createSignedUrl: async () => ({ data: { signedUrl: 'http://x' }, error: null }) }) },
     auth: { getUser: async () => ({ data: { user: { id: 'u1' } } }) },
+    functions: { invoke: async (n, o) => { apeluri.push(['functions:' + n, o?.body]); if (erori.semnaturi) return { data: null, error: erori.semnaturi }; return { data: { ok: true, semnaturi: semnaturi ?? {} }, error: null } } },
   }
 }
 let curata = []
@@ -78,7 +79,7 @@ dom('InstruiriZilniceTab (jsdom + react-dom)', () => {
     expect(u.q('documente').textContent).toMatch(/PV instruire T1/)
     expect(u.q('confirma').disabled).toBe(false)
     await u.apasa(u.q('confirma')); await u.termina()
-    expect(c.apeluri.map(a => a[0])).toEqual(['fn_instruiri_zi_deschide', 'fn_instruiri_prezenta_seteaza', 'fn_instruiri_doc_seteaza', 'fn_instruiri_rezerva_numere', 'fn_instruiri_confirma_zi'])
+    expect(c.apeluri.map(a => a[0])).toEqual(['fn_instruiri_zi_deschide', 'fn_instruiri_prezenta_seteaza', 'functions:instruiri-semnaturi-zi', 'fn_instruiri_doc_seteaza', 'fn_instruiri_rezerva_numere', 'fn_instruiri_confirma_zi'])
     expect(c.apeluri[1][1]).toMatchObject({ p_zi: 99, p_confirma: true })
     expect(u.q('mesaj').textContent).toMatch(/confirmată/)
   })
@@ -125,6 +126,68 @@ dom('InstruiriZilniceTab (jsdom + react-dom)', () => {
     const u = await monteaza(clientFals())
     await u.apasa(u.q('setari-buton'))
     expect(u.q('ajutor')).toBeNull(); expect(u.q('cod')).not.toBeNull()
+  })
+  const SEM_A = 'data:image/png;base64,AAAA', SEM_B = 'data:image/png;base64,BBBB'
+  const ZI_CIORNA = { id: 99, status: 'ciorna', pdf_path: null }
+  it('semnături: ✓ activă / ⏳ în așteptare / — lipsă, per persoană', async () => {
+    const u = await monteaza(clientFals({ zi: ZI_CIORNA, semnaturi: { 1: { activa: SEM_A, asteptare: null }, 2: { activa: null, asteptare: { id: 5, imagine: SEM_B } } } }))
+    const stari = [...u.d.querySelectorAll('[data-test="semn"]')].map(x => x.getAttribute('data-stare'))
+    expect(stari).toEqual(['asteptare', 'activa'])   // ordine alfabetică: MUNCITOR DOI (2, în așteptare), SUDOR UNU (1, activă)
+  })
+  it('„Trimite link”: creează invitația pe canalul „telefon”, arată linkul cu tokenul în fragment și NU trimite nimic', async () => {
+    const c = clientFals({ zi: ZI_CIORNA, semnaturi: { 1: { activa: null, asteptare: null }, 2: { activa: null, asteptare: null } } })
+    const u = await monteaza(c, { bazaUrl: 'https://x.supabase.co' })
+    await u.apasa(u.d.querySelector('[data-test="link"]'))
+    const inv = c.apeluri.find(a => a[0] === 'fn_instruiri_invitatie_creeaza')
+    expect(inv[1]).toMatchObject({ p_canal: 'telefon' }); expect([1, 2]).toContain(inv[1].p_employee_id)
+    expect(u.q('link-valoare').value).toBe('https://x.supabase.co/functions/v1/instruiri-semnatura-primeste#t=' + 'a'.repeat(64))
+    expect(u.q('invitatie').textContent).toMatch(/nu se trimite automat/)
+    expect(c.apeluri.map(a => a[0]).filter(n => /trimite|mail|sms/i.test(n))).toEqual([])
+  })
+  it('„Pe tabletă”: canal „tableta” și se deschide linkul într-o filă nouă', async () => {
+    const c = clientFals({ zi: ZI_CIORNA, semnaturi: { 1: { activa: null, asteptare: null }, 2: { activa: null, asteptare: null } } })
+    const u = await monteaza(c, { bazaUrl: 'https://x.supabase.co' })
+    const deschise = []; u.d.defaultView.open = (...a) => { deschise.push(a); return null }
+    await u.apasa(u.d.querySelector('[data-test="tableta"]'))
+    expect(c.apeluri.find(a => a[0] === 'fn_instruiri_invitatie_creeaza')[1]).toMatchObject({ p_canal: 'tableta' })
+    expect(deschise[0][0]).toMatch(/#t=a{64}$/); expect(deschise[0][2]).toBe('noopener')
+  })
+  it('„Vezi și confirmă”: arată noua lângă cea veche; „Confirmă” cheamă RPC-ul cu id-ul rândului arătat și recitește semnăturile; lista de lucru nu se pierde', async () => {
+    const c = clientFals({ zi: ZI_CIORNA, semnaturi: { 1: { activa: SEM_A, asteptare: { id: 5, imagine: SEM_B } }, 2: { activa: null, asteptare: null } } })
+    const u = await monteaza(c)
+    const boxes = u.d.querySelectorAll('[data-test="rand"] input[type="checkbox"]'); await u.apasa(boxes[0])   // modificare nesalvată
+    await u.apasa(u.q('vezi'))
+    expect(u.q('img-noua').getAttribute('src')).toBe(SEM_B); expect(u.q('img-veche').getAttribute('src')).toBe(SEM_A)
+    const inainte = c.apeluri.filter(a => a[0] === 'functions:instruiri-semnaturi-zi').length
+    await u.apasa(u.q('confirma-semn'))
+    expect(c.apeluri.find(a => a[0] === 'fn_instruiri_semnatura_confirma')[1]).toEqual({ p_asteptare_id: 5 })
+    expect(c.apeluri.filter(a => a[0] === 'functions:instruiri-semnaturi-zi').length).toBe(inainte + 1)
+    expect(u.q('revizuire')).toBeNull(); expect(u.q('mesaj').textContent).toMatch(/confirmată/)
+    expect(u.d.querySelectorAll('[data-test="rand"] input[type="checkbox"]')[0].checked).toBe(boxes[0].checked)   // bifarea nesalvată a rămas
+  })
+  it('„Respinge” cheamă RPC-ul de respingere; refuzul BD rămâne vizibil', async () => {
+    const c = clientFals({ zi: ZI_CIORNA, semnaturi: { 1: { activa: null, asteptare: { id: 7, imagine: SEM_B } }, 2: { activa: null, asteptare: null } }, erori: { fn_instruiri_semnatura_respinge: { message: 'fara drept pentru acest angajat' } } })
+    const u = await monteaza(c)
+    await u.apasa(u.q('vezi')); await u.apasa(u.q('respinge-semn'))
+    expect(c.apeluri.find(a => a[0] === 'fn_instruiri_semnatura_respinge')[1]).toEqual({ p_asteptare_id: 7 })
+    expect(u.q('eroare').textContent).toMatch(/fara drept/)
+  })
+  it('semnăturile nu se pot citi: avertisment vizibil (nu „fără semnături”) și „Confirmă” NU rezervă numere / nu generează PDF', async () => {
+    const c = clientFals({ zi: ZI_CIORNA, erori: { semnaturi: { message: 'functie indisponibila' } } })
+    const u = await monteaza(c)
+    expect(u.q('semn-eroare').textContent).toMatch(/nu s-au putut citi/)
+    for (const sel of u.d.querySelectorAll('[data-test="tronson"]')) await u.alege(sel, 'T1')
+    await u.apasa(u.q('confirma')); await u.termina()
+    expect(c.apeluri.map(a => a[0])).not.toContain('fn_instruiri_rezerva_numere')
+    expect(u.q('eroare').textContent).toMatch(/indisponibila/)
+  })
+  it('fără dosar încă: coloana arată „—”, fără butoane de link și fără apel la funcția de semnături', async () => {
+    const c = clientFals(); const u = await monteaza(c)
+    expect(u.q('link')).toBeNull(); expect(c.apeluri.map(a => a[0])).not.toContain('functions:instruiri-semnaturi-zi')
+  })
+  it('dosar confirmat: fără butoane de link / tabletă', async () => {
+    const v = await monteaza(clientFals({ zi: { id: 99, status: 'confirmat', pdf_path: 'x.pdf' }, semnaturi: { 1: { activa: null, asteptare: null }, 2: { activa: null, asteptare: null } } }))
+    expect(v.q('link')).toBeNull(); expect(v.q('tableta')).toBeNull()
   })
   it('dosar confirmat: câmpurile înghețate, PDF și scan disponibile, fără butonul de confirmare', async () => {
     const u = await monteaza(clientFals({ zi: { id: 99, status: 'confirmat', pdf_path: '7/2026-12-14/x.pdf' } }))

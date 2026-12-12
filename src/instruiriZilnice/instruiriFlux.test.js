@@ -24,7 +24,7 @@ function client({ pica = null } = {}) {
     storage: { from: b => ({ upload: async (p, blob, o) => { calls.push(['upload', b, p, o]); return { error: null } } }) },
   }
 }
-const baza = c => ({ client: c, proiect, setari, data: '2026-12-14', ziId: 99, randuri, utilaje: [{ tip: 'Excavator', buc: 1 }], roluri: { sefSantier: 'S', mp: 'M', supraveghetor: 'V' } })
+const baza = c => ({ citesteSemnaturi: async () => ({}), client: c, proiect, setari, data: '2026-12-14', ziId: 99, randuri, utilaje: [{ tip: 'Excavator', buc: 1 }], roluri: { sefSantier: 'S', mp: 'M', supraveghetor: 'V' } })
 
 describe('genereazaSiConfirma', () => {
   it('ordinea pașilor: prezență confirmată → documente → numere → PDF → încărcare → confirmare', async () => {
@@ -37,6 +37,20 @@ describe('genereazaSiConfirma', () => {
     expect(c.calls[3][1]).toBe(3)   // permis + PV + utilaje = 3 pagini
     expect(path).toMatch(/^7\/instruiri\/2026-12-14\/instruiri_2026-12-14_[a-z0-9]+\.pdf$/)
     expect(c.calls[5][2]).toEqual({ p_zi: 99, p_pdf_path: path })
+  })
+  it('semnăturile ACTIVE ajung în pagini (PV + permis), cele în așteptare nu; ordinea: prezență → semnături → documente', async () => {
+    const c = client(); const SEM = 'data:image/png;base64,AAAA'
+    let pagini = null
+    const pdf = async p => { pagini = p; return new Blob(['x']) }
+    await genereazaSiConfirma({ ...baza(c), pdf, citesteSemnaturi: async () => ({ 1: { activa: SEM, asteptare: null }, 2: { activa: null, asteptare: { id: 5, imagine: 'data:image/png;base64,BBBB' } } }) })
+    const html = JSON.stringify(pagini)
+    expect(html).toContain(SEM); expect(html).not.toContain('BBBB')
+    expect(c.calls.map(x => x[1])[0]).toBe('fn_instruiri_prezenta_seteaza')
+  })
+  it('eroare la citirea semnăturilor: se oprește înainte de documente / numere / PDF', async () => {
+    const c = client()
+    await expect(genereazaSiConfirma({ ...baza(c), citesteSemnaturi: async () => { throw new Error('semnături indisponibile') } })).rejects.toThrow('semnături indisponibile')
+    expect(c.calls.map(x => x[1])).toEqual(['fn_instruiri_prezenta_seteaza'])
   })
   it('validarea oprește totul înainte de orice scriere', async () => {
     const c = client()
