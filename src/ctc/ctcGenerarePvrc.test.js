@@ -133,6 +133,11 @@ describe('amprenta surselor (varianta B)', () => {
     for (const a of toate) expect(a).not.toBe(baza)
     expect(new Set(toate.slice(-2)).size).toBe(2)   // null și '' sunt diferite
   })
+  it('câmp lipsă ≠ orice valoare (inclusiv textul unui marcaj), ≠ null, ≠ gol', () => {
+    const r = (v) => ({ ...f, randuri: [{ id: 5, pachet_id: 1, tip_rand: 'teava', dimensiune: '610X7.1', lungime_m: v }] })
+    const lipsa = amprentaLot({ ...f, randuri: [{ id: 5, pachet_id: 1, tip_rand: 'teava', dimensiune: '610X7.1' }] })
+    for (const v of ['∅', null, '', '[0]', 0]) expect(amprentaLot(r(v))).not.toBe(lipsa)
+  })
   it('fără coliziuni din separatori: „a|b” + „c” ≠ „a” + „b|c”', () => {
     const r = (d, l) => ({ ...f, randuri: [{ id: 5, pachet_id: 1, tip_rand: 'teava', dimensiune: d, lungime_m: l }] })
     expect(amprentaLot(r('610X7.1|12', '3'))).not.toBe(amprentaLot(r('610X7.1', '12|3')))

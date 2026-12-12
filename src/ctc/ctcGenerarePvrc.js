@@ -215,7 +215,7 @@ export function traversariTub(sub) {
 // verificarea atomică ar cere un RPC pe server. Amprenta = JSON determinist: id-urile + câmpurile folosite în calcul, sortate după id.
 export function amprentaLot(f) {
   // JSON pe valori (nu text lipit cu separatori): un câmp care conține „|” sau „;” nu se poate confunda cu altul; null ≠ '' ≠ lipsă (L18)
-  const lista = (arr, campuri) => (arr || []).slice().sort((a, b) => (a.id > b.id ? 1 : a.id < b.id ? -1 : 0)).map(r => campuri.map(c => (r[c] === undefined ? '∅' : r[c])))
+  const lista = (arr, campuri) => (arr || []).slice().sort((a, b) => (a.id > b.id ? 1 : a.id < b.id ? -1 : 0)).map(r => campuri.map(c => (r[c] === undefined ? [0] : [1, r[c]])))   // [0] = câmp lipsă, [1, valoare] = prezent (nicio valoare nu se confundă cu marcajul)
   return JSON.stringify({
     p: lista(f?.pachete, ['id', 'tronson_id', 'status']),
     r: lista(f?.randuri, ['id', 'pachet_id', 'tip_rand', 'dimensiune', 'lungime_m']),
