@@ -119,6 +119,25 @@ describe('pagina PDF', () => {
 describe('amprenta surselor (varianta B)', () => {
   const f = { pachete: [{ id: 2, tronson_id: 8, status: 'aprobat' }, { id: 1, tronson_id: 7, status: 'draft' }], randuri: [{ id: 5, pachet_id: 1, tip_rand: 'teava', dimensiune: '610X7.1', lungime_m: '12' }],
     tronsoaneFaraPachet: [], sub: { stare: 'ok', randuri: [] }, proceduri: { stare: 'ok', randuri: [{ id: 1, tip: 'wpqr', numar: '1', revizie: '', stare: 'activa' }] } }
+  it('fiecare câmp folosit, schimbat pe rând, schimbă amprenta; null ≠ gol', () => {
+    const baza = amprentaLot(f)
+    const variante = [
+      ...['id', 'tronson_id', 'status'].map(c => ({ ...f, pachete: [{ ...f.pachete[0], [c]: 'X' }, f.pachete[1]] })),
+      ...['id', 'pachet_id', 'tip_rand', 'dimensiune', 'lungime_m'].map(c => ({ ...f, randuri: [{ ...f.randuri[0], [c]: 'X' }] })),
+      ...['id', 'tip', 'numar', 'revizie', 'stare'].map(c => ({ ...f, proceduri: { stare: 'ok', randuri: [{ ...f.proceduri.randuri[0], [c]: 'X' }] } })),
+      { ...f, tronsoaneFaraPachet: ['T9'] },
+      { ...f, randuri: [{ ...f.randuri[0], lungime_m: null }] },
+      { ...f, randuri: [{ ...f.randuri[0], lungime_m: '' }] },
+    ]
+    const toate = variante.map(amprentaLot)
+    for (const a of toate) expect(a).not.toBe(baza)
+    expect(new Set(toate.slice(-2)).size).toBe(2)   // null și '' sunt diferite
+  })
+  it('fără coliziuni din separatori: „a|b” + „c” ≠ „a” + „b|c”', () => {
+    const r = (d, l) => ({ ...f, randuri: [{ id: 5, pachet_id: 1, tip_rand: 'teava', dimensiune: d, lungime_m: l }] })
+    expect(amprentaLot(r('610X7.1|12', '3'))).not.toBe(amprentaLot(r('610X7.1', '12|3')))
+    expect(amprentaLot(r('a;b', '1'))).not.toBe(amprentaLot(r('a', 'b;1')))
+  })
   it('aceleași date în altă ordine = aceeași amprentă; orice câmp folosit schimbat = altă amprentă', () => {
     expect(amprentaLot({ ...f, pachete: f.pachete.slice().reverse() })).toBe(amprentaLot(f))
     expect(amprentaLot({ ...f, randuri: [{ ...f.randuri[0], lungime_m: '12.5' }] })).not.toBe(amprentaLot(f))
