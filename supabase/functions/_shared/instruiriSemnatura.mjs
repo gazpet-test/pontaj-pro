@@ -1,0 +1,170 @@
+// instruiriSemnatura.mjs — logica PURĂ (fără Deno / fără rețea) a funcțiilor edge pentru semnăturile electronice ale instruirilor zilnice (E3b / S2).
+// Importată de supabase/functions/instruiri-semnatura-primeste (publică) și instruiri-semnaturi-zi (autentificată) și testată cu vitest (src/instruiriSemnaturaEdge.test.js).
+// Dependențele (RPC-uri, Storage, ceas, aleatoriu) se INJECTEAZĂ: aici nu există niciun apel de rețea. Planul și fișa a–e: docs/executie/INSTRUIRI_SEMNATURI.md.
+
+export const MAX_PNG = 307200                  // 300 KB
+export const MAX_DATAURL = 420000              // data-URL-ul (base64) nu depășește ~ 1,37 × 300 KB + antet
+export const DIM = { wMin: 200, wMax: 2000, hMin: 60, hMax: 800 }
+export const BUCKET_SEMNATURI = 'hr-semnaturi'
+export const MAX_ANGAJATI_ZI = 300
+export const MAX_IMAGINE_ACTIVA = 1048576      // semnăturile active existente (încărcate de HR) pot fi PNG / JPEG / WebP de până la 1 MB
+
+export const esteTokenHex = t => typeof t === 'string' && /^[0-9a-f]{64}$/.test(t)
+const hexDe = bytes => [...bytes].map(b => b.toString(16).padStart(2, '0')).join('')
+const enc = s => new TextEncoder().encode(s)
+
+export async function sha256Hex(text) { return hexDe(new Uint8Array(await crypto.subtle.digest('SHA-256', enc(text)))) }
+export async function hmacHex(cheie, text) {
+  const k = await crypto.subtle.importKey('raw', enc(cheie), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+  return hexDe(new Uint8Array(await crypto.subtle.sign('HMAC', k, enc(text))))
+}
+
+// IP-ul clientului din antetul platformei (primul element din x-forwarded-for); orice altceva = „necunoscut” (cheie fixă: tot sub limită, nu ocolește)
+export function ipDinAntete(get) {
+  const v = String(get('x-forwarded-for') || '').split(',')[0].trim()
+  return /^[0-9a-fA-F:.]{3,45}$/.test(v) ? v.toLowerCase() : 'necunoscut'
+}
+
+// data-URL PNG → octeți, sau null (prefix strict, lungime plafonată, alfabet base64 strict)
+export function parseDataUrlPng(s) {
+  const P = 'data:image/png;base64,'
+  if (typeof s !== 'string' || s.length > MAX_DATAURL || !s.startsWith(P)) return null
+  const b64 = s.slice(P.length)
+  if (!b64.length || b64.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(b64)) return null
+  try { const bin = atob(b64); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u } catch { return null }
+}
+export function bytesLaDataUrl(bytes, mime) {
+  let bin = ''
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  return `data:${mime};base64,${btoa(bin)}`
+}
+
+const CRC_T = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0 } return t })()
+const crc32 = (b, de, pana) => { let c = 0xffffffff; for (let i = de; i < pana; i++) c = CRC_T[(c ^ b[i]) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0 }
+const u32 = (b, i) => ((b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3]) >>> 0
+
+// PNG STRICT: semnătură, IHDR (13 octeți) cu dimensiuni în limite, TOATE bucățile cu CRC corect, cel puțin un IDAT, IEND exact la sfârșit, nicio bucată peste plafon
+export function valideazaPng(b) {
+  const nu = motiv => ({ ok: false, motiv })
+  if (!(b instanceof Uint8Array) || b.length < 100 || b.length > MAX_PNG) return nu('marime')
+  const SIG = [137, 80, 78, 71, 13, 10, 26, 10]
+  if (!SIG.every((v, i) => b[i] === v)) return nu('semnatura')
+  let p = 8, w = 0, h = 0, idat = 0, iend = false, prima = true
+  while (p < b.length) {
+    if (iend || p + 12 > b.length) return nu('structura')
+    const len = u32(b, p), tip = String.fromCharCode(b[p + 4], b[p + 5], b[p + 6], b[p + 7])
+    if (len > b.length || p + 12 + len > b.length) return nu('structura')
+    if (u32(b, p + 8 + len) !== crc32(b, p + 4, p + 8 + len)) return nu('crc')
+    if (prima) {
+      if (tip !== 'IHDR' || len !== 13) return nu('ihdr')
+      w = u32(b, p + 8); h = u32(b, p + 12)
+      const adancime = b[p + 16], culoare = b[p + 17], interlace = b[p + 20]
+      if (![1, 2, 4, 8, 16].includes(adancime) || ![0, 2, 3, 4, 6].includes(culoare) || b[p + 18] !== 0 || b[p + 19] !== 0 || ![0, 1].includes(interlace)) return nu('ihdr')
+      prima = false
+    } else if (tip === 'IDAT') idat++
+    else if (tip === 'IEND') { if (len !== 0) return nu('structura'); iend = true }
+    p += 12 + len
+  }
+  if (!iend || !idat || p !== b.length) return nu('structura')
+  if (w < DIM.wMin || w > DIM.wMax || h < DIM.hMin || h > DIM.hMax) return nu('dimensiuni')
+  return { ok: true, w, h, marime: b.length }
+}
+// imaginile ACTIVE existente (încărcate de HR): doar tipul real contează (magic bytes), ca să fie afișate / puse în PDF
+export function tipImagine(b) {
+  if (!(b instanceof Uint8Array) || b.length < 12 || b.length > MAX_IMAGINE_ACTIVA) return null
+  if (b[0] === 137 && b[1] === 80 && b[2] === 78 && b[3] === 71) return 'image/png'
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg'
+  if (b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) return 'image/webp'
+  return null
+}
+
+const FMT_RO = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Bucharest', year: 'numeric', month: '2-digit', day: '2-digit' })
+export const caleSemnatura = (employeeId, acum, hex16) => `${Number(employeeId)}/${FMT_RO.format(acum)}_${hex16}.png`
+
+const MESAJE = {
+  indisponibil: 'Serviciul nu este disponibil momentan. Încearcă mai târziu.',
+  cerere: 'Cererea nu este validă.',
+  limita: 'Prea multe încercări. Încearcă din nou peste câteva minute.',
+  link: 'Linkul nu este valid sau a expirat. Cere un link nou de la responsabil.',
+  imagine: 'Semnătura nu a putut fi citită. Desenează din nou și trimite.',
+  eroare: 'Nu am putut salva semnătura. Spune-i responsabilului și încearcă din nou cu un link nou.',
+  ok: 'Semnătura a fost trimisă. Mulțumim! Un responsabil o va confirma.',
+}
+const r = (status, cheie) => ({ status, corp: { ok: status === 200, mesaj: MESAJE[cheie] } })
+export { MESAJE }
+
+// ── F1: depunerea semnăturii (publică). Dependențe injectate: rpc(nume, args) → {data, error}; urca(cale, octeti) → {error}; sterge(cale); acum(): Date; hexAleator(): 16 hex.
+// Ordinea (fiecare pas poate opri; răspunsul e același pentru token necunoscut / expirat / folosit):
+//   0 cheia HMAC lipsește → 503 (fail-closed, înainte de orice apel); 1 corp + format token; 2 admite (limită de rată atomică în BD); 3 valideaza (doar citire);
+//   4 imaginea validată ÎNAINTE de orice scriere; 5 urcare la cale decisă de server; 6 depune (consum + înregistrare, atomic); 7 rezultat.
+export async function proceseazaDepunere({ corp, get, cheieHmac, rpc, urca, sterge, acum, hexAleator }) {
+  if (!cheieHmac) return r(503, 'indisponibil')
+  const token = corp && typeof corp.token === 'string' ? corp.token : ''
+  const imagine = corp && typeof corp.imagine === 'string' ? corp.imagine : ''
+  if (!token || !imagine) return r(400, 'cerere')
+  const ipHash = await hmacHex(cheieHmac, 'ip:' + ipDinAntete(get))
+  const formatOk = esteTokenHex(token)
+  const tokenHash = formatOk ? await sha256Hex(token) : null
+  const adm = await rpc('fn_instruiri_semnatura_admite', { p_ip_hash: ipHash, p_token_hash: tokenHash })
+  if (adm.error) return r(500, 'eroare')
+  if (adm.data == null) return r(429, 'limita')
+  const incercare = adm.data
+  const rezultat = async motiv => { try { await rpc('fn_instruiri_semnatura_rezultat', { p_id: incercare, p_motiv: motiv }) } catch { /* jurnalul nu blochează răspunsul */ } }
+  if (!formatOk) { await rezultat('token'); return r(400, 'link') }
+  const val = await rpc('fn_instruiri_invitatie_valideaza', { p_token_hash: tokenHash })
+  if (val.error) { await rezultat('alta'); return r(500, 'eroare') }
+  if (val.data == null) { await rezultat('token'); return r(400, 'link') }
+  const angajat = Number(val.data)
+  const octeti = parseDataUrlPng(imagine)
+  const v = octeti ? valideazaPng(octeti) : { ok: false }
+  if (!v.ok) { await rezultat('imagine'); return r(400, 'imagine') }
+  const cale = caleSemnatura(angajat, acum(), hexAleator())
+  const up = await urca(cale, octeti)
+  if (up && up.error) { await rezultat('alta'); return r(500, 'eroare') }
+  const dep = await rpc('fn_instruiri_semnatura_depune', { p_token_hash: tokenHash, p_cale: cale, p_marime: v.marime, p_w: v.w, p_h: v.h })
+  if (dep.error) { await rezultat('alta'); return r(500, 'eroare') }   // rezultat ambiguu (poate fi comis): fișierul NU se șterge; calea e unică, orfanul e inofensiv
+  if (dep.data == null) {                                              // curat: tokenul nu mai e valid (cursă pierdută / consumat între timp) → fișierul urcat se șterge
+    try { await sterge(cale) } catch { /* orfan inofensiv */ }
+    await rezultat('token'); return r(400, 'link')
+  }
+  await rezultat('ok')
+  return r(200, 'ok')
+}
+
+// ── F2: semnăturile persoanelor prezente dintr-un dosar (autentificată). rpcUser = RPC cu JWT-ul utilizatorului (dreptul e verificat de BD); service_role DOAR pentru citire:
+// citesteActive(ids) → [{employee_id, fisier_path}], citesteAsteptare(ids) → [{id, employee_id, fisier_path}], descarca(cale) → Uint8Array | null.
+export async function proceseazaSemnaturiZi({ ziId, rpcUser, citesteActive, citesteAsteptare, descarca }) {
+  if (!Number.isInteger(ziId) || ziId <= 0) return { status: 400, corp: { ok: false, mesaj: MESAJE.cerere } }
+  const st = await rpcUser('fn_instruiri_semnatura_status', { p_zi: ziId })
+  if (st.error) return { status: 403, corp: { ok: false, mesaj: 'Fără drept pe acest dosar.' } }
+  const rows = Array.isArray(st.data) ? st.data : []
+  if (rows.length > MAX_ANGAJATI_ZI) return { status: 400, corp: { ok: false, mesaj: MESAJE.cerere } }
+  const ids = rows.map(x => x.employee_id)
+  const out = {}
+  for (const x of rows) out[x.employee_id] = { activa: null, asteptare: null }
+  if (ids.length) {
+    const act = await citesteActive(ids)
+    const mapAct = new Map()
+    for (const a of act) if (!mapAct.has(a.employee_id)) mapAct.set(a.employee_id, a)   // citirea vine ordonată descrescător după id: primul rând = cel mai nou
+    for (const x of rows) {
+      const a = mapAct.get(x.employee_id)
+      if (!a || !x.are_activa) continue
+      const b = await descarca(a.fisier_path)
+      const mime = b ? tipImagine(b) : null
+      if (mime) out[x.employee_id].activa = bytesLaDataUrl(b, mime)
+    }
+    const dorite = rows.filter(x => x.asteptare_id != null)
+    if (dorite.length) {
+      const ast = await citesteAsteptare(dorite.map(x => Number(x.asteptare_id)))
+      const mapAst = new Map(ast.map(a => [Number(a.id), a]))
+      for (const x of dorite) {
+        const a = mapAst.get(Number(x.asteptare_id))
+        if (!a || a.employee_id !== x.employee_id) continue    // rândul trebuie să fie EXACT cel arătat de BD pentru acest om
+        const b = await descarca(a.fisier_path)
+        const v = b ? valideazaPng(b) : { ok: false }
+        if (v.ok) out[x.employee_id].asteptare = { id: Number(x.asteptare_id), imagine: bytesLaDataUrl(b, 'image/png') }
+      }
+    }
+  }
+  return { status: 200, corp: { ok: true, semnaturi: out } }
+}
