@@ -18,6 +18,7 @@ import { supabase } from './lib/supabase.js'
 import { norm } from './lib/diacritice.js'
 import GeneratorContractMontaj from './GeneratorContractMontaj.jsx'
 import { stareLegaturaDinCitire, santierInitial, salveazaContractSiLegatura } from './executieContractLegatura.js'
+import { confirmaNrContractNou } from './lib/contracteNrDuplicat.js'
 // Polițe 20261205a: citirea documentului la încărcare (propunere de confirmat) + salvarea confirmată
 import PolitaCitire, { stilCampPropus } from './PolitaCitire.jsx'
 import { formDinPropunere, mesajEroare, aplicaPropunere, esecDeterminist } from './polite.js'
@@ -1017,6 +1018,10 @@ function ContractModal({ item, beneficiari, onClose, onSaved, onError, onAiSucce
   // ca o salvare repetată (modal rămas deschis după o eroare la legare) să facă UPDATE, nu un al doilea INSERT.
   const [idContract, setIdContract] = useState(item.id || null)
   const isNew = !idContract
+  // formularul încă deschis (L24): verificarea numărului e asincronă; închis între timp = nu se mai salvează nimic
+  const deschis = useRef(true)
+  useEffect(() => { deschis.current = true; return () => { deschis.current = false } }, [])
+  const fCurent = useRef(null)   // ultima stare a formularului (setată la fiecare randare), ca verificarea asincronă să vadă o modificare făcută între timp
   const [f, setF] = useState({
     beneficiar_id: item.beneficiar_id || '',
     partener_text: item.partener_text || '',
@@ -1070,6 +1075,8 @@ function ContractModal({ item, beneficiari, onClose, onSaved, onError, onAiSucce
   // Jakarinos r2 P2: „citire eșuată” ≠ „nicio legătură”. 'in_curs' | 'ok' | 'eroare' — cât nu e 'ok', salvarea
   // nu atinge legătura, șantierul nu se ghicește și câmpul Șantier e blocat (până la o citire reușită)
   const [stareLegatura, setStareLegatura] = useState(isNew ? 'ok' : 'in_curs')
+  // instantaneul stărilor din care se construiește salvarea (verificarea asincronă a numărului îl compară, L24)
+  fCurent.current = [f, partenerMode, modValoare, siteIdSelectat, proiectLegat, dezleagaCerut, stareLegatura]
   const [eroareLegatura, setEroareLegatura] = useState(null)
 
   // Proiectul legat se caută după contract_id (cu sau fără șantier); șantierul lui (sau cel ghicit după denumire,
@@ -1110,6 +1117,7 @@ function ContractModal({ item, beneficiari, onClose, onSaved, onError, onAiSucce
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleUpload = async file => {
+    if (saving) return   // în timpul salvării nu se schimbă PDF-ul (nici prin tragere în zona PDF, care nu e câmp de formular)
     if (!file) return
     if (file.size > 20 * 1024 * 1024) return onError('PDF prea mare (max 20MB)')
     if (file.type !== 'application/pdf') return onError('Doar fișiere PDF')
@@ -1135,6 +1143,21 @@ function ContractModal({ item, beneficiari, onClose, onSaved, onError, onAiSucce
     const valori = valoriContract(f, modValoare)
     if (valori.error) return onError(valori.error)
     setSaving(true)
+    // instantaneul TUTUROR stărilor din care se construiește salvarea (câmpuri, mod partener, mod valoare, legătura cu Execuția), luat la click;
+    // reverificat după fiecare așteptare și imediat înaintea scrierii (L24): o schimbare (inclusiv o citire asincronă a legăturii) = nu se scrie
+    const laClick = fCurent.current
+    const neschimbat = () => fCurent.current.length === laClick.length && fCurent.current.every((v, i) => Object.is(v, laClick[i]))
+    // Contract nou cu același număr ca unul ACTIV: avertisment + confirmare (nu blochează; citire eșuată = întreabă)
+    if (!idContract) {
+      // valid = formularul e deschis ȘI neschimbat față de ce s-a verificat (altfel s-ar salva valorile vechi, L24)
+      const esteValid = () => deschis.current && neschimbat()
+      let continua
+      try { continua = await confirmaNrContractNou(supabase, f.numar_contract, t => window.confirm(t), esteValid) }
+      catch (e) { if (deschis.current) { setSaving(false); onError('Verificarea numărului de contract a eșuat: ' + (e?.message || e)) } return }
+      if (!deschis.current) return   // formularul s-a închis în timpul verificării: nimic salvat
+      if (!neschimbat()) { setSaving(false); onError('Formularul s-a modificat în timpul verificării numărului: apasă din nou Salvează.'); return }
+      if (!continua) { setSaving(false); return }
+    }
     const payload = {
       beneficiar_id: partenerMode === 'beneficiar' && f.beneficiar_id ? Number(f.beneficiar_id) : null,
       partener_text: partenerMode === 'text' ? f.partener_text.trim() : null,
@@ -1174,6 +1197,8 @@ function ContractModal({ item, beneficiari, onClose, onSaved, onError, onAiSucce
     try {
       let creatDe = null
       if (!idContract) { const { data: { user } } = await supabase.auth.getUser(); creatDe = user?.id ?? null }
+      if (!deschis.current) { rez = null; return }   // formularul închis în timpul ultimei așteptări: nu se mai scrie nimic
+      if (!neschimbat()) { setSaving(false); onError('Formularul s-a actualizat în timpul salvării (de ex. legătura cu șantierul): verifică și apasă din nou Salvează.'); return }
       rez = await salveazaContractSiLegatura(supabase, {
         idCurent: idContract, payload, creatDe, laInserat: setIdContract,
         legatura: {
@@ -1223,6 +1248,8 @@ function ContractModal({ item, beneficiari, onClose, onSaved, onError, onAiSucce
 
   return (
     <ModalShell title={isNew ? '+ Contract nou' : `✏️ ${item.denumire || f.denumire}`} onClose={onClose} wide>
+      {/* cât timp se salvează (inclusiv verificarea asincronă a numărului) formularul e blocat: nu se poate edita ce urmează să fie scris (L24) */}
+      <fieldset disabled={saving} style={{border:0, margin:0, padding:0, minWidth:0}}>
       <div style={{display:'flex', flexDirection:'column', gap:14}}>
         {/* Categorie + Sens */}
         <div style={{display:'grid', gridTemplateColumns:'1fr 1fr', gap:12}}>
@@ -1519,6 +1546,7 @@ function ContractModal({ item, beneficiari, onClose, onSaved, onError, onAiSucce
           </div>
         )}
       </div>
+      </fieldset>
     </ModalShell>
   )
 }
