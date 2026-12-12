@@ -1,0 +1,62 @@
+-- 20270222a — Logistică: KPI-urile „Scadențe 30z” și „Doc. expirate” (v_kpi_logistica) nu mai numără documentele activelor
+-- nefuncționale / în service — aceeași regulă ca ecranul (#1380, src/lib/logisticaActivStationar.js: stările 'Nefunctional',
+-- 'In service' + variantele vechi 'In_service' / 'Service', fără majuscule / spații). Un document al unui activ NEGĂSIT rămâne numărat
+-- (nu ascundem ce nu putem verifica, L18). Restul view-ului (totaluri, funcționale, în service, procent) e neschimbat.
+-- Doar CREATE OR REPLACE VIEW (aceleași coloane, aceleași tipuri, security_invoker păstrat); drepturile view-ului rămân.
+-- Rollback: 20270222a_logistica_kpi_fara_stationare_ROLLBACK.sql (definiția de dinainte, md5 9a64164c442d8662d31f5f254d736016).
+BEGIN;
+
+-- preflight: definiția curentă e cea revizuită (altfel cineva a schimbat-o între timp — oprire)
+DO $pre$ BEGIN
+  IF md5(pg_get_viewdef('public.v_kpi_logistica'::regclass, true)) <> '9a64164c442d8662d31f5f254d736016' THEN
+    RAISE EXCEPTION '20270222a: v_kpi_logistica are altă definiție decât cea revizuită — nu se aplică';
+  END IF;
+END $pre$;
+
+CREATE OR REPLACE VIEW public.v_kpi_logistica WITH (security_invoker = on) AS
+ WITH total AS (
+         SELECT count(*)::integer AS nr_total_active,
+            count(*) FILTER (WHERE logistica_active.stare = 'Functional'::text)::integer AS nr_functionale,
+            count(*) FILTER (WHERE logistica_active.stare = 'Nefunctional'::text)::integer AS nr_nefunctionale
+           FROM logistica_active
+          WHERE logistica_active.vandut = false
+        ), in_service AS (
+         SELECT count(DISTINCT logistica_service_fise.activ_id)::integer AS nr_in_service
+           FROM logistica_service_fise
+          WHERE logistica_service_fise.status = ANY (ARRAY['deschis'::text, 'in_lucru'::text])
+        ), alerte AS (
+         SELECT count(*) FILTER (WHERE al.status = ANY (ARRAY['expira_30z'::text, 'expira_60z'::text]))::integer AS nr_scadente_30_zile,
+            count(*) FILTER (WHERE al.status = 'expirat'::text)::integer AS nr_documente_expirate
+           FROM v_logistica_alerte al
+             LEFT JOIN logistica_active a ON a.id = al.entitate_id
+          WHERE al.entitate_tip::text = 'activ'::text
+            AND NOT (lower(btrim(COALESCE(a.stare, ''::text))) = ANY (ARRAY['nefunctional'::text, 'in service'::text, 'in_service'::text, 'service'::text]))
+        )
+ SELECT t.nr_total_active,
+    t.nr_functionale,
+    t.nr_nefunctionale,
+    s.nr_in_service,
+    a.nr_scadente_30_zile,
+    a.nr_documente_expirate,
+        CASE
+            WHEN t.nr_total_active > 0 THEN round(100.0 * t.nr_functionale::numeric / t.nr_total_active::numeric, 1)
+            ELSE 0::numeric
+        END AS procent_functionale
+   FROM total t
+     CROSS JOIN in_service s
+     CROSS JOIN alerte a;
+
+-- postcondiții: security_invoker păstrat, aceleași 7 coloane în aceeași ordine
+DO $post$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                 WHERE n.nspname = 'public' AND c.relname = 'v_kpi_logistica' AND 'security_invoker=on' = ANY (c.reloptions)) THEN
+    RAISE EXCEPTION '20270222a: security_invoker lipsește pe v_kpi_logistica';
+  END IF;
+  IF (SELECT string_agg(column_name, ',' ORDER BY ordinal_position) FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'v_kpi_logistica')
+     <> 'nr_total_active,nr_functionale,nr_nefunctionale,nr_in_service,nr_scadente_30_zile,nr_documente_expirate,procent_functionale' THEN
+    RAISE EXCEPTION '20270222a: coloanele v_kpi_logistica s-au schimbat';
+  END IF;
+END $post$;
+
+COMMIT;

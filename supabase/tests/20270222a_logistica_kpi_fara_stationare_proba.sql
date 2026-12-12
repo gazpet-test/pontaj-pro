@@ -1,0 +1,19 @@
+-- Proba 20270222a pe clonă (date SINTETICE, totul în tranzacție anulată la final): KPI-urile de documente nu numără activele
+-- nefuncționale / în service; activul funcțional și cel negăsit rămân numărați.
+BEGIN;
+INSERT INTO logistica_tipuri_documente (id, nume) VALUES (990001, 'TIP PROBA');
+INSERT INTO logistica_active (id, stare, vandut, nr_inventar) VALUES
+  (990001, 'Functional', false, 'PR-1'), (990002, 'Nefunctional', false, 'PR-2'), (990003, 'In service', false, 'PR-3'), (990004, 'Nefunctional', false, 'PR-4'), (990005, 'Functional', false, 'PR-5');
+INSERT INTO logistica_documente (id, tip_id, entitate_tip, entitate_id, data_expirare, fara_expirare) VALUES
+  (990001, 990001, 'activ', 990001, current_date - 5, false),    -- funcțional, expirat → numărat
+  (990002, 990001, 'activ', 990002, current_date - 5, false),    -- nefuncțional → NU
+  (990003, 990001, 'activ', 990003, current_date - 5, false),    -- în service → NU
+  (990004, 990001, 'activ', 990004, current_date + 10, false),   -- nefuncțional, expiră în 30z → NU (variantele vechi „In_service” nu mai trec de CHECK-ul tabelei)
+  (990005, 990001, 'activ', 990005, current_date + 10, false),   -- funcțional, expiră în 30z → numărat (coloana stare e NOT NULL + CHECK: alte valori nu există în tabel)
+  (990006, 990001, 'activ', 990099, current_date - 1, false);    -- activ negăsit → numărat (nu ascundem)
+DO $t$ DECLARE r record; BEGIN
+  SELECT nr_documente_expirate AS exp, nr_scadente_30_zile AS s30 INTO r FROM v_kpi_logistica;
+  IF r.exp <> 2 OR r.s30 <> 1 THEN RAISE EXCEPTION 'PROBA PICATA: expirate=% (asteptat 2), scadente30=% (asteptat 1)', r.exp, r.s30; END IF;
+  RAISE NOTICE 'PROBA OK: expirate=%, scadente30=%', r.exp, r.s30;
+END $t$;
+ROLLBACK;
