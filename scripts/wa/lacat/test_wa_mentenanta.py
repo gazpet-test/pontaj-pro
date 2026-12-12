@@ -238,6 +238,50 @@ rr = incearca(M.recupereaza, c.cfg, bak, ACC)
 ok("N19 garda amestecata (un lacat al altei mentenante): REFUZ, nimic eliberat", rr[0] == "REFUZ" and "alte" in rr[1] and WL.citeste_octeti(os.path.join(c.K, "wa_mentenanta.lock")) == g0["wa_mentenanta.lock"], rr)
 c.sterge()
 
+# N20-N22 (Jakarinos r5): lacatul de recuperare luat INAINTEA citirilor; eliberarea garzii intrerupta se poate relua; lacatul unei recuperari moarte
+c, bak, o = blocata(); rez_b = []
+def b_concurent():
+    r = subprocess.run([PY, "-X", "utf8", os.path.join(MOD, "wa_mentenanta.py"), "recupereaza", "--config", os.path.join(c.T, "cfg.json"), "--backup", bak, "--da",
+                        "--accepta-nevazute", ",".join(str(x) for x in ACC)], capture_output=True, text=True, encoding="utf-8", env=dict(os.environ, WA_LACAT_TAB_DIR=c.K))
+    rez_b.append((r.returncode, r.stdout)); rez_b.append(c.live()); rez_b.append(garda_octeti(c))
+g0 = garda_octeti(c); inainte = c.live()
+M._HOOKS["recupereaza_lacat_luat"] = b_concurent
+rr = incearca(M.recupereaza, c.cfg, bak, ACC); M._HOOKS.clear()
+ok("N20 a doua recuperare cat prima tine lacatul (inaintea citirilor): REFUZ, nimic schimbat de ea; prima termina corect",
+   rez_b and rez_b[0][0] == M.COD_REFUZ and "alta recuperare" in rez_b[0][1] and rez_b[1] == inainte and rez_b[2] == g0
+   and rr[0] == "OK" and c.e_baza() and c.garda_libera(), (rez_b, rr))
+c.sterge()
+
+c, bak, o = blocata()
+def crash(): raise KeyboardInterrupt
+M._HOOKS["recupereaza_garda_wa_tab_owner.lock"] = crash
+rr = incearca(M.recupereaza, c.cfg, bak, ACC); M._HOOKS.clear()
+partial = (os.path.exists(os.path.join(c.K, "wa_mentenanta.lock")), os.path.exists(os.path.join(c.K, "wa_tab_owner.lock")), os.path.exists(os.path.join(c.K, "wa_tab_asistent.lock")))
+ok("N21a intrerupere intre eliberarile garzii: BLOCAT, marcajul RAMANE (lacatele de tab deja scoase), live la baza",
+   rr[0] == "BLOCAT" and partial == (True, False, False) and c.e_baza(), (rr, partial))
+pu = subprocess.run([PY, "-X", "utf8", "-c", "import os,sys; sys.path.insert(0, sys.argv[1]); import wa_lacat; wa_lacat.ia('unealta', cont='asistent'); print('LUAT')", MOD],
+                    env=dict(os.environ, WA_LACAT_TAB_DIR=c.K, WA_TERMEN_INTERN="0", WA_LACAT_ASTEPTARE="1"), capture_output=True, text=True)
+ok("N21b cu marcajul ramas, nicio unealta nu ia tab-ul (desi lacatul de tab lipseste)", pu.returncode == 4 and "LUAT" not in pu.stdout, pu.stdout)
+rr = incearca(M.recupereaza, c.cfg, bak, ACC)
+ok("N21 reluarea recuperarii: OK, garda eliberata, live la baza", rr[0] == "OK" and c.garda_libera() and c.e_baza(), rr)
+c.sterge()
+
+c, bak, o = blocata()
+mort = subprocess.Popen([PY, "-c", "pass"]); mort.wait()
+open(os.path.join(c.K, "wa_mentenanta_recuperare.lock"), "wb").write(json.dumps({"pid": mort.pid, "la": WL._iso_acum(), "unealta": "mentenanta:recuperare", "token": "y" * 32}).encode())
+rr = incearca(M.recupereaza, c.cfg, bak, ACC)
+ok("N22 lacatul unei recuperari moarte (titular dovedit mort): spart prin CAS, recuperarea merge", rr[0] == "OK" and c.e_baza() and c.garda_libera()
+   and not os.path.exists(os.path.join(c.K, "wa_mentenanta_recuperare.lock")), rr)
+c.sterge()
+
+c, bak, o = blocata(); g0 = garda_octeti(c); inainte = c.live()
+viu = subprocess.Popen([PY, "-c", "import time; time.sleep(60)"]); time.sleep(0.5)
+open(os.path.join(c.K, "wa_mentenanta_recuperare.lock"), "wb").write(json.dumps({"pid": viu.pid, "la": WL._iso_acum(), "unealta": "mentenanta:recuperare", "token": "z" * 32,
+                                                                                 "proc_creat": WL._proces(viu.pid)[1]}).encode())
+rr = incearca(M.recupereaza, c.cfg, bak, ACC); viu.kill(); viu.wait()
+ok("N22b lacatul unei recuperari VII: REFUZ, nimic schimbat", rr[0] == "REFUZ" and "alta recuperare" in rr[1] and garda_octeti(c) == g0 and c.live() == inainte, rr)
+c.sterge()
+
 c = Caz()
 def ctrlc(): raise KeyboardInterrupt
 M._HOOKS[f"dupa_mutare_{N}_wa_send.py"] = ctrlc

@@ -346,16 +346,22 @@ def _manifest_verificat(cfg, bak):
 
 
 def _garda_ramasa(dosar_lacat, WL):
-    """[(cale, octeti)] ale garzii ramase (marcaj + ambele lacate), DOAR daca toate trei exista, sunt ale aceleiasi mentenante (acelasi token,
-    unealta „mentenanta:”) si titularul ei e dovedit mort. Altfel Refuz."""
-    r, tok, info0 = [], None, None
-    for nume in ("wa_mentenanta.lock", "wa_tab_owner.lock", "wa_tab_asistent.lock"):
+    """[(cale, octeti)] ale garzii ramase, DOAR daca: marcajul de mentenanta exista (se elibereaza ULTIMUL, deci cat exista nicio unealta nu ia
+    tab-ul si nicio mentenanta noua nu porneste), lacatele de tab prezente sunt ale ACELEIASI mentenante (acelasi token si pid) — un lacat de tab
+    lipsa e acceptat doar cu marcajul prezent (eliberare intrerupta a unei recuperari anterioare / luare intrerupta) —, iar titularul e dovedit
+    mort. Altfel Refuz."""
+    r, info0 = [], None
+    cm = os.path.join(dosar_lacat, "wa_mentenanta.lock"); om = WL.citeste_octeti(cm)
+    if om is None: raise Refuz("lipseste marcajul de mentenanta (wa_mentenanta.lock): nu e starea lasata de o mentenanta blocata; verificare umana")
+    info0 = WL.interpreteaza(om)
+    if not info0 or not str(info0.get("unealta", "")).startswith("mentenanta:") or not info0.get("token"): raise Refuz("wa_mentenanta.lock nu e garda unei mentenante")
+    r.append((cm, om))
+    for nume in ("wa_tab_owner.lock", "wa_tab_asistent.lock"):
         cale = os.path.join(dosar_lacat, nume); o = WL.citeste_octeti(cale)
-        if o is None: raise Refuz(f"garda incompleta: lipseste {nume} (nu e starea lasata de o mentenanta blocata; verificare umana)")
+        if o is None: continue
         info = WL.interpreteaza(o)
-        if not info or not str(info.get("unealta", "")).startswith("mentenanta:") or not info.get("token"): raise Refuz(f"{nume} nu e garda unei mentenante")
-        if tok is None: tok, info0 = info["token"], info
-        elif info.get("token") != tok or info.get("pid") != info0.get("pid"): raise Refuz(f"{nume} e al altei mentenante (token / pid diferit)")
+        if not info or info.get("token") != info0["token"] or info.get("pid") != info0.get("pid") or not str(info.get("unealta", "")).startswith("mentenanta:"):
+            raise Refuz(f"{nume} e al altei mentenante / al unei unelte (token / pid diferit): verificare umana")
         r.append((cale, o))
     s = WL.stare_titular(info0)
     if s != "mort": raise Refuz(f"titularul garzii (pid {info0.get('pid')}) e {s}: mentenanta poate fi inca in curs; nu se recupereaza")
@@ -375,41 +381,49 @@ def _surse(cfg, bak, F):
 
 
 def recupereaza(cfg, bak, accepta_nevazute=(), comanda_enum=None):
-    """Calea manuala sigura dupa STARE_BLOCATA (instalare sau revenire). Pasi, toate verificarile INAINTE de orice scriere:
-    (1) garda ramasa: marcaj + ambele lacate ale ACELEIASI mentenante, titular dovedit mort; (2) manifestul backup-ului = inventarul aprobat
-    (fisiere + sha256 din config); (3) enumerarea verificata: niciun proces WhatsApp / interpretor nevazut; (4) reconciliere: versiunea tinta e
-    BAZA (originalele) daca toate originalele se gasesc (live / backup, dupa sha256), altfel versiunea INSTALATA (din live / backup / copiile noi);
-    orice fisier live cu alt sha256 decat original / instalat = refuz; (5) intai se scot din live toate fisierele care nu sunt tinta (in
-    recuperare_*), abia apoi se pun cele lipsa (copie + sha256 + rename fara suprascriere) — niciodata versiuni amestecate; (6) verificare + a doua
-    enumerare; (7) garda eliberata prin CAS DOAR pe octetii verificati la pasul 1; (8) jurnal recuperare.json + stare.json. Refuz = nimic schimbat."""
+    """Calea manuala sigura dupa STARE_BLOCATA (instalare sau revenire). (0) INTAI lacatul propriu de recuperare (o singura recuperare odata;
+    al unei recuperari moarte se sparge doar cu titular dovedit mort, prin CAS); toate citirile decisive se fac SUB el. Apoi, inainte de orice
+    scriere: (1) garda ramasa: marcajul + lacatele de tab ale ACELEIASI mentenante, titular dovedit mort (lacatele de tab lipsa sunt acceptate:
+    eliberare intrerupta, marcajul tine tot); (2) manifestul backup-ului = inventarul aprobat (fisiere + sha256 din config); (3) enumerarea
+    verificata: niciun proces WhatsApp / interpretor nevazut; (4) reconciliere: tinta = BAZA daca toate originalele se gasesc (live / backup /
+    copiile noi, dupa sha256), altfel versiunea INSTALATA; fisier live cu alt sha256 = refuz; (5) intai se scot din live toate fisierele care nu
+    sunt tinta, abia apoi se pun cele lipsa — niciodata versiuni amestecate; (6) verificare + a doua enumerare; (7) garda eliberata prin CAS DOAR
+    pe octetii verificati, lacatele de tab intai, MARCAJUL ULTIMUL (o intrerupere lasa marcajul: recuperarea se poate relua); (8) jurnal.
+    Refuz = nimic schimbat."""
     sys.path.insert(0, AICI)
     import wa_lacat as WL
     L = cfg["live"]
-    garda, titular = _garda_ramasa(cfg["lacat"], WL)
-    m, F = _manifest_verificat(cfg, bak)
-    gasite, nevazute = procese_wa(nume_de_cautat(cfg) + list(F), accepta_nevazute, comanda_enum)
-    if gasite or nevazute:
-        raise Refuz("ruleaza procese WhatsApp / neverificabile: " + json.dumps({"gasite": gasite, "nevazute": nevazute}, ensure_ascii=False)[:1500])
-    src = _surse(cfg, bak, F)
-    live = {f: (sha(os.path.join(L, f)) if os.path.isfile(os.path.join(L, f)) else None) for f in F}
-    for f in F:
-        if os.path.exists(os.path.join(L, f)) and live[f] is None: raise Refuz(f"{f} live nu e un fisier obisnuit")
-        if live[f] is not None and live[f] not in (m["fisiere"][f]["original"], m["fisiere"][f]["instalat"]):
-            raise Refuz(f"{f} live are un continut necunoscut (nici original, nici instalat): verificare umana")
-    def tinta(cheie): return {f: m["fisiere"][f][cheie] for f in F}
-    alegere = None
-    for cheie in ("original", "instalat"):
-        t = tinta(cheie)
-        if all(t[f] is None or t[f] in src for f in F): alegere = cheie; break
-    if alegere is None: raise Refuz("nici versiunea de baza, nici cea instalata nu se pot reface complet din fisierele gasite (sha256): verificare umana")
-    T = tinta(alegere)
-    jurnal = {"la": datetime.datetime.now().isoformat(timespec="seconds"), "titular_mort": titular, "tinta": alegere, "inainte": live, "pasi": []}
-    rec = os.path.join(bak, "recuperare_" + datetime.datetime.now().strftime("%H%M%S") + "_" + uuid.uuid4().hex[:6])
-    # garda de recuperare (o singura recuperare odata); creata atomic, stearsa prin CAS
-    WL_tok = uuid.uuid4().hex; gr = os.path.join(cfg["lacat"], "wa_mentenanta_recuperare.lock")
-    gc = json.dumps({"pid": os.getpid(), "la": WL._iso_acum(), "unealta": "mentenanta:recuperare", "token": WL_tok}).encode("utf-8")
-    if not WL.creeaza_atomic(gr, gc, WL_tok): raise Refuz("o alta recuperare e in curs (wa_mentenanta_recuperare.lock)")
+    os.makedirs(cfg["lacat"], exist_ok=True)
+    tok = uuid.uuid4().hex; gr = os.path.join(cfg["lacat"], "wa_mentenanta_recuperare.lock")
+    gc = json.dumps({"pid": os.getpid(), "la": WL._iso_acum(), "unealta": "mentenanta:recuperare", "token": tok, "proc_creat": WL.creare_proprie()}).encode("utf-8")
+    if not WL.creeaza_atomic(gr, gc, tok):
+        o = WL.citeste_octeti(gr); info = WL.interpreteaza(o)
+        if not o or WL.stare_titular(info) != "mort" or WL.sterge_daca_identic(gr, o) != "scos" or not WL.creeaza_atomic(gr, gc, tok):
+            raise Refuz("o alta recuperare e in curs (wa_mentenanta_recuperare.lock, titular viu / necunoscut)")
+    _punct("recupereaza_lacat_luat")
+    scris, jurnal, rec = False, {"pasi": []}, None
     try:
+        garda, titular = _garda_ramasa(cfg["lacat"], WL)
+        m, F = _manifest_verificat(cfg, bak)
+        gasite, nevazute = procese_wa(nume_de_cautat(cfg) + list(F), accepta_nevazute, comanda_enum)
+        if gasite or nevazute:
+            raise Refuz("ruleaza procese WhatsApp / neverificabile: " + json.dumps({"gasite": gasite, "nevazute": nevazute}, ensure_ascii=False)[:1500])
+        src = _surse(cfg, bak, F)
+        live = {f: (sha(os.path.join(L, f)) if os.path.isfile(os.path.join(L, f)) else None) for f in F}
+        for f in F:
+            if os.path.exists(os.path.join(L, f)) and live[f] is None: raise Refuz(f"{f} live nu e un fisier obisnuit")
+            if live[f] is not None and live[f] not in (m["fisiere"][f]["original"], m["fisiere"][f]["instalat"]):
+                raise Refuz(f"{f} live are un continut necunoscut (nici original, nici instalat): verificare umana")
+        def tinta(cheie): return {f: m["fisiere"][f][cheie] for f in F}
+        alegere = None
+        for cheie in ("original", "instalat"):
+            t = tinta(cheie)
+            if all(t[f] is None or t[f] in src for f in F): alegere = cheie; break
+        if alegere is None: raise Refuz("nici versiunea de baza, nici cea instalata nu se pot reface complet din fisierele gasite (sha256): verificare umana")
+        T = tinta(alegere)
+        jurnal = {"la": datetime.datetime.now().isoformat(timespec="seconds"), "titular_mort": titular, "tinta": alegere, "inainte": live, "pasi": []}
+        rec = os.path.join(bak, "recuperare_" + datetime.datetime.now().strftime("%H%M%S") + "_" + uuid.uuid4().hex[:6])
+        scris = True
         os.makedirs(rec)
         for f in F:                                                   # (5a) scot tot ce nu e tinta
             if live[f] is not None and live[f] != T[f]:
@@ -426,15 +440,19 @@ def recupereaza(cfg, bak, accepta_nevazute=(), comanda_enum=None):
             else: _verifica_sintaxa(lv)
         g2, n2 = procese_wa(nume_de_cautat(cfg) + list(F), accepta_nevazute, comanda_enum)
         if g2 or n2: raise Refuz("procese WhatsApp pornite in timpul recuperarii: " + json.dumps({"gasite": g2, "nevazute": n2}, ensure_ascii=False)[:600])
-        for cale, o in reversed(garda):                               # (7) CAS doar pe garda verificata
+        for cale, o in reversed(garda):                               # (7) CAS doar pe garda verificata; marcajul (primul in lista) ULTIMUL
             r = WL.sterge_daca_identic(cale, o); jurnal["pasi"].append(["garda", os.path.basename(cale), r])
             if r != "scos": raise Refuz(f"garda {os.path.basename(cale)} nu s-a putut elibera ({r}): s-a schimbat intre timp")
+            _punct("recupereaza_garda_" + os.path.basename(cale))
     except BaseException as e:
+        if not scris: raise                                           # refuz inainte de orice scriere: nimic schimbat
         jurnal["eroare"] = f"{type(e).__name__}: {e}"
-        _scrie_json_atomic(os.path.join(bak, f"recuperare_{os.path.basename(rec)}.json"), jurnal)
+        cj = os.path.join(bak, f"recuperare_{os.path.basename(rec)}.json")
+        try: _scrie_json_atomic(cj, jurnal)
+        except Exception: pass
         _stare_sigur(bak, faza="STARE_BLOCATA", recuperare_esuata=jurnal["eroare"])
-        raise Blocat(f"recuperarea s-a oprit ({jurnal['eroare']}); garda ramasa NEatinsa daca nu apare in jurnal; detalii: "
-                     f"{os.path.join(bak, 'recuperare_' + os.path.basename(rec) + '.json')}") from None
+        raise Blocat(f"recuperarea s-a oprit ({jurnal['eroare']}); marcajul de mentenanta RAMANE daca nu apare „scos” in jurnal — se poate relua "
+                     f"`recupereaza`; detalii: {cj}") from None
     finally:
         WL.sterge_daca_identic(gr, gc)
     jurnal["dupa"] = {f: T[f] for f in F}
