@@ -4,7 +4,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   CONFIG_IZOLATIE, estePozitieIzolatie, citesteDimensiune, lungimeMm, afisMetri, ordoneazaRanduri, alegeAparat, imparteInPv, textePv, dimensiuneText,
-  lungimeText, tronsonDinCod, rezumatIzolatie, unghiDin,
+  lungimeText, tronsonDinCod, rezumatIzolatie, unghiDin, eAccesoriu, nuECurba, descriereAccesorii,
 } from './ctcGenerareIzolatie.js'
 import { tipGenerare } from './ctcGenerareSudura.js'
 
@@ -118,6 +118,21 @@ describe('rânduri importate ca „curbă” care nu sunt curbe (B1, 12.12.2026)
     const r = imparteInPv([{ tip_rand: 'curba', tip: 'ANSI600', dimensiune: '610X10', sudura_cod: 'A' }])
     expect(r.pv).toEqual([])
     expect(r.avertismente.join(' ')).toMatch(/nu sunt curbe/)
+  })
+  it('familiile de accesorii: pozitive și negative', () => {
+    for (const x of ['IMBINARE ELEC.', 'Îmbinare electroizolantă', 'ELECTROIZOLANT', 'Robinet sferic', 'ROBINETI', 'ANSI600', 'ansi 300', 'Flanșă', 'FLANSA', 'Teu egal', 'TEURI', 'Reducție', 'REDUCTIE', 'reductii'])
+      expect([x, eAccesoriu(x)]).toEqual([x, true])
+    for (const x of ['CIC', 'CURBA', 'curba 15', 'Teava', 'TEUAVA', 'transilvania', 'reductibil', 'flaneta', '', null])
+      expect([x, eAccesoriu(x)]).toEqual([x, false])
+    expect(nuECurba({ tip_rand: 'curba', tip: 'CIC', dimensiune: '610X10 15 grade' })).toBe(false)
+    expect(nuECurba({ tip_rand: 'teava', tip: 'ANSI600', dimensiune: '610X10' })).toBe(false)   // doar rândurile „curbă”
+  })
+  it('avertismentul listează TOATE rândurile, și peste 10', () => {
+    const lista = Array.from({ length: 13 }, (_, i) => ({ tip_rand: 'curba', tip: 'ANSI600', dimensiune: '610X10', sudura_cod: `A${i + 1}` }))
+    const t = descriereAccesorii(lista)
+    expect(t).toMatch(/^13 rânduri/)
+    for (let i = 1; i <= 13; i++) expect(t).toContain(`A${i} (`)
+    expect(t).not.toMatch(/și încă/)
   })
   it('unghiDin e definiția comună (PVRC o reexportă)', () => {
     expect(unghiDin('610.00X10. 15°')).toBe('15')

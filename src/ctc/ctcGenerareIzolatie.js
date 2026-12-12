@@ -78,15 +78,17 @@ export function unghiDin(dimensiune) {
 // Un rând importat ca „curbă” care NU e curbă (decizia owner-ului 12.12.2026, varianta B1, fără schimbare de date): accesoriile din schemă (îmbinare
 // electroizolantă, robinet / ANSI, flanșă, teu, reducție) sau orice „curbă” fără unghi recognoscibil în dimensiune (toate curbele reale de pe Lot 1 au
 // unghiul scris). Se sar în PV-uri și se listează separat în avertismente — nu dispar tăcut (L12).
-const RE_ACCESORIU = /\b(?:imbinare|electroizol\w*|robinet\w*|ansi\s*\d*|flans\w*|teu\w*|reducti\w*|reductie)\b/
+const RE_ACCESORIU = /\b(?:imbinare|electroizol\w*|robinet\w*|ansi\s*\d*|flans\w*|teu|teuri|reductie|reductii|reductia)\b/
+export function eAccesoriu(tip) { return RE_ACCESORIU.test(fara(tip)) }
 export function nuECurba(r) {
   if (!r || r.tip_rand !== 'curba') return false
-  return RE_ACCESORIU.test(fara(r.tip)) || unghiDin(r.dimensiune) == null
+  return eAccesoriu(r.tip) || unghiDin(r.dimensiune) == null
 }
 export function descriereAccesorii(lista) {
   const n = lista.length
-  const det = lista.slice(0, 10).map(r => `${txt(r.sudura_cod) || 'rând ' + (r.id ?? '?')} (${[txt(r.tip), txt(r.dimensiune)].filter(Boolean).join(', ') || 'fără detalii'})`)
-  return `${n} rânduri de tip „curbă” nu sunt curbe (accesorii sau fără unghi): ${det.join('; ')}${n > 10 ? ` și încă ${n - 10}` : ''} — nu intră în PV-ul de curbe.`
+  // toate rândurile, fără tăiere (L12): avertismentul e singurul loc unde se văd
+  const det = lista.map(r => `${txt(r.sudura_cod) || 'rând ' + (r.id ?? '?')} (${[txt(r.tip), txt(r.dimensiune)].filter(Boolean).join(', ') || 'fără detalii'})`)
+  return `${n} rânduri de tip „curbă” nu sunt curbe (accesorii sau fără unghi): ${det.join('; ')} — nu intră în PV-ul de curbe.`
 }
 
 // lungime_m (numeric din PostgREST: număr sau text) → milimetri întregi; mai mult de 3 zecimale / negativ / gol → null
