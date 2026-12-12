@@ -14,7 +14,7 @@
 --   4. public.instruiri_zi_doc — documentele din dosar (permis_foc / utilaje / pv_instruire), cu numărul de ordine (unic pe proiect și tip).
 --   5. public.instruiri_semnatura_invitatii — invitația „înregistrează-ți semnătura” (telefon / tabletă): se ține DOAR hash-ul tokenului, cu expirare.
 --   6. public.instruiri_scanuri — fișierul semnat de mână, încărcat în ERP (până au toți semnătură electronică).
---   7. public.fn_instruiri_aloca_numar(proiect, tip) — numărul următor, atomic (UPDATE … RETURNING), SECURITY INVOKER: cine nu poate scrie pe proiect
+--   7. public.fn_instruiri_rezerva_numere(dosar) — numerele permisului / PV-ului, FĂRĂ goluri (un singur pas atomic, idempotent), SECURITY INVOKER: cine nu poate scrie pe proiect
 --        (RLS pe executie_proiecte) nu primește număr.
 --   RLS pe toate tabelele noi, cu aceleași funcții de acces ca restul modulului Execuție (fn_executie_acces_*); invitațiile: doar owner / superadmin /
 --   manager_santier / HR cu date personale. Drepturi: authenticated + service_role (funcțiile de trimitere / semnătură publică vin în PR-urile următoare).
@@ -65,7 +65,7 @@ BEGIN
      OR to_regclass('public.instruiri_prezenta') IS NOT NULL OR to_regclass('public.instruiri_zi') IS NOT NULL
      OR to_regclass('public.instruiri_zi_doc') IS NOT NULL OR to_regclass('public.instruiri_semnatura_invitatii') IS NOT NULL
      OR to_regclass('public.instruiri_scanuri') IS NOT NULL
-     OR to_regprocedure('public.fn_instruiri_aloca_numar(bigint,text)') IS NOT NULL
+     OR to_regprocedure('public.fn_instruiri_rezerva_numere(bigint)') IS NOT NULL
      OR to_regprocedure('public.fn_instruiri_zi_garda()') IS NOT NULL OR to_regprocedure('public.fn_instruiri_prezenta_garda()') IS NOT NULL
      OR to_regprocedure('public.fn_instruiri_doc_garda()') IS NOT NULL THEN
     RAISE EXCEPTION '20270223a: obiectele exista deja (aplicata?)';
@@ -188,25 +188,42 @@ CREATE TABLE public.instruiri_scanuri (
 );
 CREATE INDEX instruiri_scanuri_zi_ix ON public.instruiri_scanuri (zi_id);
 
--- 7. numărul următor, atomic (INVOKER: RLS-ul pe executie_proiecte decide cine poate)
-CREATE FUNCTION public.fn_instruiri_aloca_numar(p_proiect bigint, p_tip text) RETURNS integer
+-- 7. Numerele permisului / PV-ului, FARA goluri (decizia owner-ului 12.12.2026): rezervarea e un singur pas atomic pe dosarul zilei (rand dosar FOR UPDATE →
+--    UPDATE contor ... RETURNING → numar pe document), idempotent (doar documentele fara numar), SECURITY INVOKER (RLS pe executie_proiecte decide cine poate).
+--    Numerele nu se mai pot scrie / schimba / sterge de client (garda documentului); un dosar cu documente numerotate nu se mai sterge, doar se anuleaza
+--    (numarul ramane consumat de un document anulat, ca intr-un registru). Browserul: rezerva → construieste PDF-ul cu numerele → incarca → confirma.
+CREATE FUNCTION public.fn_instruiri_rezerva_numere(p_zi bigint) RETURNS jsonb
 LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
-DECLARE v integer;
+DECLARE z public.instruiri_zi%ROWTYPE; d record; v integer;
 BEGIN
-  IF p_tip = 'permis_foc' THEN
-    UPDATE public.executie_proiecte SET instruiri_nr_permis = instruiri_nr_permis + 1 WHERE id = p_proiect RETURNING instruiri_nr_permis - 1 INTO v;
-  ELSIF p_tip = 'pv_instruire' THEN
-    UPDATE public.executie_proiecte SET instruiri_nr_pv = instruiri_nr_pv + 1 WHERE id = p_proiect RETURNING instruiri_nr_pv - 1 INTO v;
-  ELSE
-    RAISE EXCEPTION 'tip de document fara numar: %', p_tip USING ERRCODE = 'invalid_parameter_value';
+  SELECT * INTO z FROM public.instruiri_zi WHERE id = p_zi FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'dosar inexistent sau fara drept' USING ERRCODE = 'insufficient_privilege';
   END IF;
-  IF v IS NULL THEN
-    RAISE EXCEPTION 'proiect inexistent sau fara drept de scriere' USING ERRCODE = 'insufficient_privilege';
+  IF z.status <> 'ciorna' THEN
+    RAISE EXCEPTION 'numerele se rezerva doar pe ciorna' USING ERRCODE = 'check_violation';
   END IF;
-  RETURN v;
+  PERFORM set_config('instruiri.rpc', txid_current()::text, true);
+  FOR d IN SELECT x.id, x.tip FROM public.instruiri_zi_doc x WHERE x.zi_id = p_zi AND x.tip <> 'utilaje' AND x.numar IS NULL
+           ORDER BY x.tip, coalesce(x.tronson_cod, ''), coalesce(x.echipa, ''), x.id LOOP
+    v := NULL;
+    IF d.tip = 'permis_foc' THEN
+      UPDATE public.executie_proiecte SET instruiri_nr_permis = instruiri_nr_permis + 1 WHERE id = z.proiect_id RETURNING instruiri_nr_permis - 1 INTO v;
+    ELSE
+      UPDATE public.executie_proiecte SET instruiri_nr_pv = instruiri_nr_pv + 1 WHERE id = z.proiect_id RETURNING instruiri_nr_pv - 1 INTO v;
+    END IF;
+    IF v IS NULL THEN
+      RAISE EXCEPTION 'proiect inexistent sau fara drept de scriere' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    UPDATE public.instruiri_zi_doc SET numar = v WHERE id = d.id;
+  END LOOP;
+  PERFORM set_config('instruiri.rpc', '', true);
+  RETURN (SELECT coalesce(jsonb_agg(jsonb_build_object('id', x.id, 'tip', x.tip, 'tronson_cod', x.tronson_cod, 'echipa', x.echipa, 'numar', x.numar, 'numar_text', x.numar_text)
+                                    ORDER BY x.tip, x.tronson_cod, x.echipa, x.id), '[]'::jsonb)
+            FROM public.instruiri_zi_doc x WHERE x.zi_id = p_zi);
 END $fn$;
-REVOKE ALL ON FUNCTION public.fn_instruiri_aloca_numar(bigint, text) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.fn_instruiri_aloca_numar(bigint, text) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.fn_instruiri_rezerva_numere(bigint) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.fn_instruiri_rezerva_numere(bigint) TO authenticated, service_role;
 
 -- 8. Gărzile de stare și de proveniență (L07 / L08 / L20): oricine scrie ca UTILIZATOR (auth.uid() NU e NULL) trece prin ele; serverul (service_role /
 --    postgres: auth.uid() NULL) nu e limitat de ele — doar el scrie trimis_* / nas_*. SECURITY INVOKER, fără SQL dinamic.
@@ -311,7 +328,7 @@ CREATE TRIGGER trg_instruiri_prezenta_garda BEFORE INSERT OR UPDATE OR DELETE ON
 
 CREATE FUNCTION public.fn_instruiri_doc_garda() RETURNS trigger
 LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
-DECLARE v_p bigint; v_d date; v_zi bigint;
+DECLARE v_p bigint; v_d date; v_zi bigint; v_rpc boolean;
 BEGIN
   -- textul numarului il calculeaza BD-ul (numar + litera echipei la PV), pe toate caile
   IF TG_OP <> 'DELETE' THEN
@@ -335,11 +352,26 @@ BEGIN
       RAISE EXCEPTION 'dosarul nu mai e ciorna: documentele nu se mai schimba' USING ERRCODE = 'check_violation';
     END IF;
   END IF;
+  v_rpc := coalesce(current_setting('instruiri.rpc', true), '') = txid_current()::text;
   IF TG_OP = 'DELETE' THEN
+    IF OLD.numar IS NOT NULL THEN
+      RAISE EXCEPTION 'documentul numerotat nu se sterge (dosarul se anuleaza)' USING ERRCODE = 'check_violation';
+    END IF;
     RETURN OLD;
   END IF;
   IF EXISTS (SELECT 1 FROM public.instruiri_zi z WHERE z.id = NEW.zi_id AND z.status <> 'ciorna') THEN
     RAISE EXCEPTION 'dosarul nu mai e ciorna: documentele nu se mai schimba' USING ERRCODE = 'check_violation';
+  END IF;
+  IF TG_OP = 'INSERT' AND NEW.numar IS NOT NULL THEN
+    RAISE EXCEPTION 'numarul vine doar din rezervare (fn_instruiri_rezerva_numere)' USING ERRCODE = 'check_violation';
+  END IF;
+  IF TG_OP = 'UPDATE' THEN
+    IF NEW.numar IS DISTINCT FROM OLD.numar AND NOT (v_rpc AND OLD.numar IS NULL) THEN
+      RAISE EXCEPTION 'numarul nu se schimba (doar rezervarea il pune, o singura data)' USING ERRCODE = 'check_violation';
+    END IF;
+    IF OLD.numar IS NOT NULL AND (NEW.tip <> OLD.tip OR NEW.echipa IS DISTINCT FROM OLD.echipa) THEN
+      RAISE EXCEPTION 'tipul si echipa unui document numerotat nu se schimba' USING ERRCODE = 'check_violation';
+    END IF;
   END IF;
   IF TG_OP = 'UPDATE' AND (NEW.zi_id <> OLD.zi_id OR NEW.proiect_id <> OLD.proiect_id) THEN
     RAISE EXCEPTION 'documentul nu isi schimba dosarul' USING ERRCODE = 'check_violation';
@@ -374,7 +406,8 @@ CREATE POLICY instruiri_zi_upd ON public.instruiri_zi FOR UPDATE TO authenticate
   USING ((SELECT public.fn_executie_acces_nerestrans()) OR proiect_id = ANY ((SELECT public.fn_executie_acces_proprii_scriere())::bigint[]))
   WITH CHECK ((SELECT public.fn_executie_acces_nerestrans()) OR proiect_id = ANY ((SELECT public.fn_executie_acces_proprii_scriere())::bigint[]));
 CREATE POLICY instruiri_zi_del ON public.instruiri_zi FOR DELETE TO authenticated
-  USING (status = 'ciorna' AND ((SELECT public.fn_executie_acces_nerestrans()) OR proiect_id = ANY ((SELECT public.fn_executie_acces_proprii_scriere())::bigint[])));
+  USING (status = 'ciorna' AND NOT EXISTS (SELECT 1 FROM public.instruiri_zi_doc d WHERE d.zi_id = instruiri_zi.id AND d.numar IS NOT NULL)
+         AND ((SELECT public.fn_executie_acces_nerestrans()) OR proiect_id = ANY ((SELECT public.fn_executie_acces_proprii_scriere())::bigint[])));
 
 CREATE POLICY instruiri_zi_doc_sel ON public.instruiri_zi_doc FOR SELECT TO authenticated
   USING ((SELECT public.fn_executie_acces_nerestrans()) OR proiect_id = ANY ((SELECT public.fn_executie_acces_proprii_citire())::bigint[]));
@@ -435,11 +468,11 @@ BEGIN
     RAISE EXCEPTION '20270223a: postconditie drepturi invitatii';
   END IF;
   -- functiile: INVOKER; numerotarea doar authenticated / service_role; gardile de trigger fara EXECUTE pentru clienti
-  IF EXISTS (SELECT 1 FROM pg_proc WHERE oid = ANY (ARRAY['public.fn_instruiri_aloca_numar(bigint,text)'::regprocedure, 'public.fn_instruiri_zi_garda()'::regprocedure,
+  IF EXISTS (SELECT 1 FROM pg_proc WHERE oid = ANY (ARRAY['public.fn_instruiri_rezerva_numere(bigint)'::regprocedure, 'public.fn_instruiri_zi_garda()'::regprocedure,
         'public.fn_instruiri_prezenta_garda()'::regprocedure, 'public.fn_instruiri_doc_garda()'::regprocedure]) AND prosecdef) THEN
     RAISE EXCEPTION '20270223a: functiile trebuie sa fie INVOKER';
   END IF;
-  IF has_function_privilege('anon', 'public.fn_instruiri_aloca_numar(bigint,text)', 'EXECUTE') OR NOT has_function_privilege('authenticated', 'public.fn_instruiri_aloca_numar(bigint,text)', 'EXECUTE')
+  IF has_function_privilege('anon', 'public.fn_instruiri_rezerva_numere(bigint)', 'EXECUTE') OR NOT has_function_privilege('authenticated', 'public.fn_instruiri_rezerva_numere(bigint)', 'EXECUTE')
      OR has_function_privilege('authenticated', 'public.fn_instruiri_zi_garda()', 'EXECUTE') OR has_function_privilege('anon', 'public.fn_instruiri_prezenta_garda()', 'EXECUTE') THEN
     RAISE EXCEPTION '20270223a: postconditie drepturi functii';
   END IF;

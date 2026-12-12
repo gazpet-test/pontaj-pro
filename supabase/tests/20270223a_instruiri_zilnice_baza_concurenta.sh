@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Proba cu doua sesiuni pentru 20270223a (CLONA dispensabila, migrarea aplicata): (1) numerotarea atomica — doua sesiuni cheama in paralel
-# fn_instruiri_aloca_numar de 25 de ori fiecare → 50 de valori distincte 1..50, contorul ajunge la 51; (2) revenirea in cursa cu o scriere
+# fn_instruiri_rezerva_numere pe 25 de dosare fiecare → 50 de valori distincte 1..50, contorul ajunge la 51; (2) revenirea in cursa cu o scriere
 # necomisa — cu un rand necomis in instruiri_zi, revenirea REFUZA pe lock (55P03) si nu pierde nimic; dupa comitere refuza pe „contin randuri”.
 # Utilizare: PSQL="psql -X -w -h 127.0.0.1 -p 5434 -U supabase_admin -d postgres" bash <acest fisier> <fisier_revenire_impachetat.sql>
 set -euo pipefail
@@ -9,11 +9,15 @@ $PSQL -v ON_ERROR_STOP=1 -q -c "INSERT INTO public.executie_proiecte (cod_intern
 PID=$($PSQL -At -c "SELECT id FROM public.executie_proiecte WHERE cod_intern = 'CONC-P'")
 trap '$PSQL -q -c "DELETE FROM public.instruiri_zi WHERE proiect_id = $PID; DELETE FROM public.executie_proiecte WHERE id = $PID" >/dev/null 2>&1 || true' EXIT
 T=$(mktemp -d)
-for k in 1 2; do ( for i in $(seq 25); do $PSQL -At -c "SELECT public.fn_instruiri_aloca_numar($PID, 'permis_foc')"; done > "$T/n$k.txt" ) & done
+$PSQL -v ON_ERROR_STOP=1 -q -c "INSERT INTO public.instruiri_zi (proiect_id, data) SELECT $PID, DATE '2027-01-01' + g FROM generate_series(0, 49) g"
+$PSQL -v ON_ERROR_STOP=1 -q -c "INSERT INTO public.instruiri_zi_doc (zi_id, proiect_id, tip, tronson_cod) SELECT id, proiect_id, 'permis_foc', 'T1' FROM public.instruiri_zi WHERE proiect_id = $PID AND data >= DATE '2027-01-01'"
+ZIS=($($PSQL -At -c "SELECT id FROM public.instruiri_zi WHERE proiect_id = $PID AND data >= DATE '2027-01-01' ORDER BY id"))
+for k in 0 1; do ( for i in $(seq 0 24); do $PSQL -At -c "SELECT (jsonb_array_elements(public.fn_instruiri_rezerva_numere(${ZIS[$((k*25+i))]})) ->> 'numar')" ; done > "$T/n$k.txt" ) & done
 wait
 N=$(cat "$T"/n*.txt | sort -n | uniq | wc -l); MAX=$(cat "$T"/n*.txt | sort -n | tail -1); CNT=$($PSQL -At -c "SELECT instruiri_nr_permis FROM public.executie_proiecte WHERE id = $PID")
 [ "$N" = 50 ] && [ "$MAX" = 50 ] && [ "$CNT" = 51 ] || { echo "FAIL numerotare: distincte=$N max=$MAX contor=$CNT"; exit 1; }
-echo "numerotare ok (50 distincte, contor 51)"
+echo "numerotare fara goluri ok (50 distincte 1..50, contor 51)"
+$PSQL -q -c "DELETE FROM public.instruiri_zi_doc WHERE proiect_id = $PID; DELETE FROM public.instruiri_zi WHERE proiect_id = $PID"
 $PSQL -q -c "UPDATE public.executie_proiecte SET instruiri_nr_permis = 1 WHERE id = $PID"
 ( $PSQL -q -c "BEGIN; INSERT INTO public.instruiri_zi (proiect_id, data) VALUES ($PID, DATE '2026-12-30'); SELECT pg_sleep(6); COMMIT;" ) &
 sleep 2

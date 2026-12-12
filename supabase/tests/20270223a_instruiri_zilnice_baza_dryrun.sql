@@ -35,11 +35,13 @@ END $t$;
 SELECT set_config('request.jwt.claim.sub', 'f0000000-0000-4000-8000-00000000000a', true), set_config('request.jwt.claims', '{"sub":"f0000000-0000-4000-8000-00000000000a","role":"authenticated"}', true);
 SET LOCAL ROLE authenticated;
 DO $t$
-DECLARE p1 bigint := (SELECT v FROM ir_fix WHERE k = 'p1'); z bigint; n int; e text;
+DECLARE p1 bigint := (SELECT v FROM ir_fix WHERE k = 'p1'); z bigint; n int; e text; rez jsonb;
 BEGIN
   IF current_user <> 'authenticated' OR auth.uid() IS DISTINCT FROM 'f0000000-0000-4000-8000-00000000000a'::uuid THEN RAISE EXCEPTION 't_owner: identitate'; END IF;
   INSERT INTO public.instruiri_zi (proiect_id, data) VALUES (p1, DATE '2026-12-14') RETURNING id INTO z;
   INSERT INTO ir_fix VALUES ('z1', z);
+  INSERT INTO public.instruiri_zi (proiect_id, data) VALUES ((SELECT f.v FROM ir_fix f WHERE f.k = 'p2'), DATE '2026-12-14') RETURNING id INTO n;
+  INSERT INTO ir_fix VALUES ('z2', n);
   INSERT INTO public.instruiri_prezenta (proiect_id, data, employee_id, tronson_cod, echipa) VALUES (p1, DATE '2026-12-14', 9202, 'T1', 'A');
   -- un om, un singur loc pe zi
   BEGIN INSERT INTO public.instruiri_prezenta (proiect_id, data, employee_id, tronson_cod) VALUES (p1, DATE '2026-12-14', 9202, 'T2'); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN unique_violation THEN NULL; END;
@@ -48,11 +50,28 @@ BEGIN
   -- confirmare completa sau deloc
   INSERT INTO public.instruiri_prezenta (proiect_id, data, employee_id, confirmat_la) VALUES (p1, DATE '2026-12-14', 9203, now());   -- ora fara persoana = ignorata de BD
   IF (SELECT confirmat_la FROM public.instruiri_prezenta WHERE data = DATE '2026-12-14' AND employee_id = 9203) IS NOT NULL THEN RAISE EXCEPTION 't_owner: confirmat_la fara confirmat_de'; END IF;
-  -- documente: numar unic pe proiect si tip; utilajele fara numar
-  INSERT INTO public.instruiri_zi_doc (zi_id, proiect_id, tip, tronson_cod, echipa, numar, numar_text) VALUES (z, p1, 'pv_instruire', 'T1', 'C', 85, '85C');
+  -- documente: numarul NU se scrie din client; utilajele nu au numar
+  INSERT INTO public.instruiri_zi_doc (zi_id, proiect_id, tip, tronson_cod, echipa) VALUES (z, p1, 'pv_instruire', 'T1', 'C');
+  INSERT INTO public.instruiri_zi_doc (zi_id, proiect_id, tip, tronson_cod) VALUES (z, p1, 'permis_foc', 'T1');
   INSERT INTO public.instruiri_zi_doc (zi_id, proiect_id, tip) VALUES (z, p1, 'utilaje');
-  BEGIN INSERT INTO public.instruiri_zi_doc (zi_id, proiect_id, tip, tronson_cod, echipa, numar) VALUES (z, p1, 'pv_instruire', 'T2', 'A', 85); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN unique_violation THEN NULL; END;
+  BEGIN INSERT INTO public.instruiri_zi_doc (zi_id, proiect_id, tip, tronson_cod, echipa, numar) VALUES (z, p1, 'pv_instruire', 'T2', 'A', 85); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
   BEGIN INSERT INTO public.instruiri_zi_doc (zi_id, proiect_id, tip, numar) VALUES (z, p1, 'utilaje', 5); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
+  -- confirmarea fara numere = refuz; apoi rezervarea (un pas atomic, idempotent, fara goluri)
+  BEGIN UPDATE public.instruiri_zi SET status = 'confirmat', confirmat_de = auth.uid(), pdf_path = 'x.pdf' WHERE id = z; RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
+  rez := public.fn_instruiri_rezerva_numere(z);
+  IF jsonb_array_length(rez) <> 3 OR (SELECT numar_text FROM public.instruiri_zi_doc WHERE zi_id = z AND tip = 'pv_instruire') <> '1C'
+     OR (SELECT numar_text FROM public.instruiri_zi_doc WHERE zi_id = z AND tip = 'permis_foc') <> '1'
+     OR (SELECT numar FROM public.instruiri_zi_doc WHERE zi_id = z AND tip = 'utilaje') IS NOT NULL THEN RAISE EXCEPTION 't_owner: rezervare %', rez; END IF;
+  IF (SELECT instruiri_nr_permis FROM public.executie_proiecte WHERE id = p1) <> 2 OR (SELECT instruiri_nr_pv FROM public.executie_proiecte WHERE id = p1) <> 2 THEN RAISE EXCEPTION 't_owner: contoare'; END IF;
+  PERFORM public.fn_instruiri_rezerva_numere(z);   -- a doua oara: aceleasi numere, contoarele neschimbate (fara goluri)
+  IF (SELECT instruiri_nr_permis FROM public.executie_proiecte WHERE id = p1) <> 2 OR (SELECT instruiri_nr_pv FROM public.executie_proiecte WHERE id = p1) <> 2 THEN RAISE EXCEPTION 't_owner: idempotenta'; END IF;
+  BEGIN UPDATE public.instruiri_zi_doc SET numar = 9 WHERE zi_id = z AND tip = 'permis_foc'; RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
+  BEGIN UPDATE public.instruiri_zi_doc SET numar = NULL WHERE zi_id = z AND tip = 'permis_foc'; RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
+  BEGIN UPDATE public.instruiri_zi_doc SET echipa = 'B' WHERE zi_id = z AND tip = 'pv_instruire'; RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
+  BEGIN DELETE FROM public.instruiri_zi_doc WHERE zi_id = z AND tip = 'permis_foc'; RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
+  -- dosarul cu documente numerotate nu se sterge (0 randuri), doar se anuleaza
+  DELETE FROM public.instruiri_zi WHERE id = z; GET DIAGNOSTICS n = ROW_COUNT;
+  IF n <> 0 THEN RAISE EXCEPTION 't_owner: dosar numerotat sters'; END IF;
   -- confirmat fara PDF = refuz; ciorna ok
   BEGIN UPDATE public.instruiri_zi SET status = 'confirmat', confirmat_la = now(), confirmat_de = auth.uid() WHERE id = z; RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
   UPDATE public.instruiri_zi SET status = 'confirmat', confirmat_la = now(), confirmat_de = auth.uid(), pdf_path = 'instruiri/p1/2026-12-14.pdf' WHERE id = z;
@@ -63,13 +82,8 @@ BEGIN
   -- stergerea dosarului confirmat e refuzata de politica (doar ciorna): 0 randuri
   DELETE FROM public.instruiri_zi WHERE id = z; GET DIAGNOSTICS n = ROW_COUNT;
   IF n <> 0 THEN RAISE EXCEPTION 't_owner: dosar confirmat sters'; END IF;
-  -- numere alocate atomic
-  IF public.fn_instruiri_aloca_numar(p1, 'permis_foc') <> 1 OR public.fn_instruiri_aloca_numar(p1, 'permis_foc') <> 2 OR public.fn_instruiri_aloca_numar(p1, 'pv_instruire') <> 1 THEN
-    RAISE EXCEPTION 't_owner: numerotare'; END IF;
-  IF (SELECT instruiri_nr_permis FROM public.executie_proiecte WHERE id = p1) <> 3 OR (SELECT instruiri_nr_pv FROM public.executie_proiecte WHERE id = p1) <> 2 THEN
-    RAISE EXCEPTION 't_owner: contoare'; END IF;
-  BEGIN PERFORM public.fn_instruiri_aloca_numar(p1, 'utilaje'); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
-  BEGIN PERFORM public.fn_instruiri_aloca_numar(-1, 'permis_foc'); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN PERFORM public.fn_instruiri_rezerva_numere(-1); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN PERFORM public.fn_instruiri_rezerva_numere(z); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;   -- dosar confirmat
   -- invitatie: doar hash-ul tokenului, 64 hex
   INSERT INTO public.instruiri_semnatura_invitatii (employee_id, token_hash, creat_de, expira_la) VALUES (9202, repeat('a', 64), auth.uid(), now() + interval '2 days');
   BEGIN INSERT INTO public.instruiri_semnatura_invitatii (employee_id, token_hash, creat_de, expira_la) VALUES (9202, 'tokenul-in-clar', auth.uid(), now() + interval '2 days'); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
@@ -107,8 +121,8 @@ BEGIN
   INSERT INTO public.instruiri_zi_doc (zi_id, proiect_id, tip, tronson_cod) VALUES (z, p1, 'permis_foc', 'T1') RETURNING id INTO d;
   BEGIN UPDATE public.instruiri_zi SET status = 'confirmat', confirmat_de = 'f0000000-0000-4000-8000-00000000000b', confirmat_la = now(), pdf_path = 'a.pdf' WHERE id = z; RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
   BEGIN UPDATE public.instruiri_zi SET status = 'confirmat', confirmat_de = auth.uid(), confirmat_la = now(), pdf_path = 'a.pdf' WHERE id = z; RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
-  UPDATE public.instruiri_zi_doc SET numar = 7, numar_text = '7X' WHERE id = d;   -- textul vine din BD, nu din client
-  IF (SELECT numar_text FROM public.instruiri_zi_doc WHERE id = d) <> '7' THEN RAISE EXCEPTION 't_garzi: numar_text calculat'; END IF;
+  PERFORM public.fn_instruiri_rezerva_numere(z);
+  IF (SELECT numar_text FROM public.instruiri_zi_doc WHERE id = d) <> '2' THEN RAISE EXCEPTION 't_garzi: numar_text calculat de BD (asteptat 2)'; END IF;
   UPDATE public.instruiri_zi SET status = 'confirmat', confirmat_de = auth.uid(), confirmat_la = now() - interval '5 days', pdf_path = 'a.pdf' WHERE id = z;
   IF (SELECT confirmat_la FROM public.instruiri_zi WHERE id = z) < now() - interval '1 minute' THEN RAISE EXCEPTION 't_garzi: confirmat_la trebuia pus de BD'; END IF;
   -- confirmarea prezentei: pe contul propriu, cu ora pusa de BD
@@ -145,8 +159,7 @@ BEGIN
   SELECT count(*) INTO n FROM public.instruiri_zi WHERE proiect_id = p1; IF n <> 3 THEN RAISE EXCEPTION 't_mp: nu vede dosarele P1 (%)', n; END IF;
   INSERT INTO public.instruiri_prezenta (proiect_id, data, employee_id, tronson_cod) VALUES (p1, DATE '2026-12-15', 9202, 'T1');
   BEGIN INSERT INTO public.instruiri_prezenta (proiect_id, data, employee_id, tronson_cod) VALUES (p2, DATE '2026-12-15', 9203, 'T1'); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
-  IF public.fn_instruiri_aloca_numar(p1, 'permis_foc') <> 3 THEN RAISE EXCEPTION 't_mp: numar'; END IF;
-  BEGIN PERFORM public.fn_instruiri_aloca_numar(p2, 'permis_foc'); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN PERFORM public.fn_instruiri_rezerva_numere((SELECT v FROM ir_fix WHERE k = 'z2')); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;   -- dosarul altui proiect e invizibil pentru MP
   RAISE NOTICE 't_mp ok';
 END $t$;
 
@@ -157,12 +170,13 @@ SET LOCAL ROLE authenticated;
 DO $t$
 DECLARE p1 bigint := (SELECT v FROM ir_fix WHERE k = 'p1');
 BEGIN
-  IF (SELECT count(*) FROM public.instruiri_zi) + (SELECT count(*) FROM public.instruiri_prezenta) + (SELECT count(*) FROM public.instruiri_zi_doc)
+  IF (SELECT count(*) FROM public.instruiri_zi WHERE proiect_id = p1) + (SELECT count(*) FROM public.instruiri_prezenta WHERE proiect_id = p1) + (SELECT count(*) FROM public.instruiri_zi_doc WHERE proiect_id = p1)
      + (SELECT count(*) FROM public.instruiri_semnatura_invitatii) + (SELECT count(*) FROM public.instruiri_scanuri) <> 0 THEN RAISE EXCEPTION 't_restrans: vede randuri'; END IF;
+  IF (SELECT count(*) FROM public.instruiri_zi WHERE proiect_id = (SELECT v FROM ir_fix WHERE k = 'p2')) <> 1 THEN RAISE EXCEPTION 't_restrans: nu-si vede proiectul'; END IF;
   BEGIN INSERT INTO public.instruiri_zi (proiect_id, data) VALUES (p1, DATE '2026-12-16'); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   BEGIN INSERT INTO public.instruiri_zi (proiect_id, data) VALUES ((SELECT v FROM ir_fix WHERE k = 'p2'), DATE '2026-12-16'); RAISE EXCEPTION 'viewer nu scrie'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   BEGIN INSERT INTO public.instruiri_semnatura_invitatii (employee_id, token_hash, creat_de, expira_la) VALUES (9202, repeat('b', 64), auth.uid(), now() + interval '1 day'); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
-  BEGIN PERFORM public.fn_instruiri_aloca_numar(p1, 'permis_foc'); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN PERFORM public.fn_instruiri_rezerva_numere((SELECT v FROM ir_fix WHERE k = 'z1')); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   RAISE NOTICE 't_restrans ok';
 END $t$;
 
@@ -172,7 +186,7 @@ SET LOCAL ROLE anon;
 DO $t$ BEGIN
   BEGIN PERFORM 1 FROM public.instruiri_zi; RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   BEGIN PERFORM 1 FROM public.instruiri_semnatura_invitatii; RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
-  BEGIN PERFORM public.fn_instruiri_aloca_numar(1, 'permis_foc'); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN PERFORM public.fn_instruiri_rezerva_numere(1); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   RAISE NOTICE 't_anon ok';
 END $t$;
 RESET ROLE;

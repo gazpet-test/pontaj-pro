@@ -13,7 +13,7 @@ Trei documente zilnice generate din ERP pe proiect: **permis de lucru cu foc**, 
 - Salvare: ERP + NAS (worker ca `gazpet-facturi-sync`: `pdf_path` / `nas_synced` / `nas_path`). Documentele NU intră în cartea tehnică.
 
 ## Etape (câte un PR)
-1. **E1 — BD** (`20270223a_instruiri_zilnice_baza`, NEAPLICATĂ): coloane noi pe `executie_proiecte` (rol supraveghetor, cod Transgaz, ISU, contoare, comutator pe proiect), tabelele `instruiri_prezenta`, `instruiri_zi`, `instruiri_zi_doc`, `instruiri_semnatura_invitatii`, `instruiri_scanuri`, funcția `fn_instruiri_aloca_numar`. Pontajul și SalariiPage rămân neatinse (mutările / debifările MP-ului se țin în `instruiri_prezenta`).
+1. **E1 — BD** (`20270223a_instruiri_zilnice_baza`, NEAPLICATĂ): coloane noi pe `executie_proiecte` (rol supraveghetor, cod Transgaz, ISU, contoare, comutator pe proiect), tabelele `instruiri_prezenta`, `instruiri_zi`, `instruiri_zi_doc`, `instruiri_semnatura_invitatii`, `instruiri_scanuri`, funcția `fn_instruiri_rezerva_numere` (numere fără goluri, rezervare atomică pe dosar). Pontajul și SalariiPage rămân neatinse (mutările / debifările MP-ului se țin în `instruiri_prezenta`).
 2. **E2 — generare PDF** în browser (jspdf / html2canvas), cele 3 documente.
 3. **E3 — ecranul MP** (confirmare în masă, semnături, scan) + funcția publică de înregistrare a semnăturii (token, doar hash în BD).
 4. **E4 — automatizări**: trimitere Resend + alerte 08:30 / 08:50 + worker NAS; cu fișa a–e (CLAUDE.md pct. 7).
