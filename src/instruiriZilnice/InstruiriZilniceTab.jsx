@@ -12,7 +12,7 @@ import { esteZiLucratoare, formatData, imagineSigura } from '../lib/instruiriZil
 import { listaDeLucru, valideaza, planDocumente, compareTronson } from './instruiriPlan.js'
 import { genereazaSiConfirma } from './instruiriFlux.js'
 import * as api from './instruiriApi.js'
-import { esteTarziu, seTrimiteAutomat, TEXT_STARE } from './instruiriTrimitere.js'
+import { esteTarziu, mesajTrimitere, TEXT_STARE } from './instruiriTrimitere.js'
 
 const Sx = {
   card: { background: G.surface, border: `1px solid ${G.border2}`, borderRadius: 12, padding: '10px 12px', marginBottom: 12 },
@@ -114,7 +114,7 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
   const confirma = () => ruleaza('Confirm…', async inca => {
     const zi = await asiguraZi()
     await genereazaSiConfirma({ client, proiect: ctx.proiect, setari: ctx.setari, data, ziId: zi, randuri, utilaje: ctx.utilaje, roluri: ctx.roluri, pas: t => { if (inca()) setLucru(t) } })
-    if (inca()) setMesaj('Prezența e confirmată, numerele sunt rezervate, PDF-ul e generat și salvat.' + (seTrimiteAutomat(data) ? ' PDF-ul se trimite automat pe mail în ~5 minute.' : ' Nu se mai trimite automat (după 08:55 sau altă zi): folosește „Trimite acum”.'))
+    if (inca()) setMesaj('Prezența e confirmată, numerele sunt rezervate, PDF-ul e generat și salvat.' + mesajTrimitere(data))
   })
   const anuleaza = () => { if (!window.confirm('Anulezi dosarul zilei? Numerele deja rezervate rămân consumate (document anulat).')) return; return ruleaza('Anulez…', async inca => { await api.anuleazaZi(client, ctx.zi.id); if (inca()) setMesaj('Dosarul a fost anulat.') }) }
   // „Trimite acum”: în fereastra automată nu e nevoie (se trimite singur); după 09:00 / altă zi cere confirmare explicită (decide și serverul)

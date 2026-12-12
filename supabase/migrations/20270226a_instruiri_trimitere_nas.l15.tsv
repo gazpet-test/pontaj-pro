@@ -1,7 +1,7 @@
 # L15 v2 - manifestul diferentelor pentru 20270226a_instruiri_trimitere_nas (AMPRENTA_GLOBALA v2); familie TAB eticheta TAB operatie TAB amprenta
-# generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 d027728ce59a041862cc7b0cc2aa30e431f7d2663249f3695b3b7fef9551d1bd
+# generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 81838f465b1de9c2140a63589b0180bf8075be05e78508c36451006af13396cc
 # clona: server_version_num 170006, rol postgres
-# clona: GLOBAL inainte 32cc5ca86ddf25b8ffafa3a525a80cfa (31096 randuri), dupa 24390ce946f614f6d0e0e445e9246b21 (31148 randuri); 52 obiecte
+# clona: GLOBAL inainte 32cc5ca86ddf25b8ffafa3a525a80cfa (31096 randuri), dupa 835e9cf7ef415be203f63f0a7066f640 (31148 randuri); 52 obiecte
 coloana	coloana public.instruiri_alerte.catre	creat	8eaff66595cbf9d877f84092855870a5
 coloana	coloana public.instruiri_alerte.creat_la	creat	e9ef82fa5e746a0a6a0daeae7d61f8c7
 coloana	coloana public.instruiri_alerte.data	creat	418acd60bd13f494efebc02faee2202d
@@ -33,8 +33,8 @@ functie	functie public.fn_instruiri_alerta_revendica(bigint,date,text,timestamp 
 functie	functie public.fn_instruiri_alerta_rezultat(bigint,text,text[],text)	creat	f6d0b3c87329eba95c6099a896aece9d
 functie	functie public.fn_instruiri_alerte_de_facut(timestamp with time zone)	creat	331572461bf79c2037fc136c4828f2f9
 functie	functie public.fn_instruiri_cale_pdf_ok(bigint,date,text)	creat	3dd2b83d5bcc6270e823ce8e2b81cbf5
-functie	functie public.fn_instruiri_destinatari(bigint,boolean)	creat	52ec6e7e13cc9d9673ea5887b56f2af6
-functie	functie public.fn_instruiri_destinatari_lipsa(bigint,boolean)	creat	f584b30a7613a69a57dcde6236eb96f1
+functie	functie public.fn_instruiri_destinatari(bigint,boolean)	creat	b980ec2b744b8c94df1aca594e6af80f
+functie	functie public.fn_instruiri_destinatari_lipsa(bigint,boolean)	creat	f82d354bfd196e6a0b2f29f26df4120a
 functie	functie public.fn_instruiri_nas_de_facut(integer)	creat	c05d1fe62b3ee4c21c17ed893d594e24
 functie	functie public.fn_instruiri_nas_esec(bigint,text)	creat	ec36686bb3014e5801cfe2a2a1cafbb8
 functie	functie public.fn_instruiri_nas_marcheaza(bigint,text,text)	creat	aea55677148a70a2af74af3a65a8b073

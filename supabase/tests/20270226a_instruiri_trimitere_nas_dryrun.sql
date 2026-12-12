@@ -66,6 +66,12 @@ BEGIN
   UPDATE public.executie_proiecte SET sef_santier_employee_id = 9501 WHERE id = p1;   -- aceeasi persoana MP si sef: o singura adresa, nimic lipsa
   IF public.fn_instruiri_destinatari(p1, false) <> ARRAY['mp@test.ro'] OR public.fn_instruiri_destinatari_lipsa(p1, false) <> ARRAY[]::text[] THEN RAISE EXCEPTION 'aceeasi persoana'; END IF;
   UPDATE public.executie_proiecte SET sef_santier_employee_id = 9502 WHERE id = p1;
+  -- adresa peste 254 de caractere (trece regex-ul, dar edge-ul o respinge): aceeasi regula in SQL => rolul e „lipsa”, nu se trimite doar la celalalt rol
+  UPDATE public.profiles SET email = repeat('a', 250) || '@test.ro' WHERE id = 'f0000000-0000-4000-8000-0000000000c1';
+  IF public.fn_instruiri_destinatari_lipsa(p1, false) <> ARRAY['sef de santier'] OR public.fn_instruiri_destinatari(p1, false) <> ARRAY['mp@test.ro'] THEN RAISE EXCEPTION 'adresa de peste 254 de caractere trebuia sa fie lipsa'; END IF;
+  UPDATE public.profiles SET email = repeat('a', 245) || '@test.ro' WHERE id = 'f0000000-0000-4000-8000-0000000000c1';   -- exact 254: acceptata
+  IF public.fn_instruiri_destinatari_lipsa(p1, false) <> ARRAY[]::text[] OR cardinality(public.fn_instruiri_destinatari(p1, false)) <> 2 THEN RAISE EXCEPTION 'adresa de 254 de caractere trebuia acceptata'; END IF;
+  UPDATE public.profiles SET email = 'sef@test.ro' WHERE id = 'f0000000-0000-4000-8000-0000000000c1';
   RAISE NOTICE 'destinatari lipsa ok';
 END $t$;
 

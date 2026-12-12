@@ -23,6 +23,19 @@ function caleFizica(base, folder, fisier) {
   return { dirProiect, dir, fisier: f, relativ: `${path.basename(b)}/${folder}/${SUBFOLDER}/${fisier}` }
 }
 
+// căile FIZICE: folderul proiectului și „instruiri zilnice” trebuie să fie foldere REALE (nu legături simbolice) aflate direct sub rădăcina reală NAS_BASE; `path.resolve` verifică doar forma lexicală,
+// iar statSync urmărește symlink-urile, deci aici se folosesc lstat + realpath. Risc rezidual (documentat în INSTRUIRI_E4.md): o înlocuire cu symlink exact între verificare și link nu poate fi exclusă fără
+// openat() (inexistent în Node); folderele NAS sunt gestionate de personal de încredere, iar verificarea se repetă înainte și după creare / publicare, iar marcarea se face doar dacă și ultima verificare trece.
+function folderReal(fs, p, asteptat) {
+  try { const st = fs.lstatSync(p); return !st.isSymbolicLink() && st.isDirectory() && fs.realpathSync(p) === asteptat } catch { return false }
+}
+function caleFizicaOk(fs, base, c, cuSubfolder) {
+  let rb
+  try { rb = fs.realpathSync(base) } catch { return false }
+  const proj = path.join(rb, path.basename(c.dirProiect))
+  return folderReal(fs, c.dirProiect, proj) && (!cuSubfolder || folderReal(fs, c.dir, path.join(proj, SUBFOLDER)))
+}
+
 // FĂRĂ lock: corectitudinea nu depinde de excluderea reciprocă a proceselor (un lock pe fișiere nu poate fi făcut atomic fără sprijin de la filesystem), ci de PUBLICAREA ATOMICĂ FĂRĂ SUPRASCRIERE:
 // fișierul complet se scrie întâi într-un temporar cu nume unic, apoi se publică printr-un link dur (linkSync eșuează cu EEXIST dacă ținta există; fișierul apare dintr-o dată și complet).
 // Două procese pe aceeași țintă: unul publică, celălalt primește EEXIST și compară conținutul (identic = gata; diferit = nume cu sufix, unic pe dosar). Nu există stare intermediară vizibilă.
@@ -51,15 +64,17 @@ async function proceseaza({ rows, rpc, descarca, fs, base, dryRun = false, log =
       if (!z.folder_nas) { log(`skip #${z.zi_id}: proiectul ${z.proiect_id} nu are folder_nas (nu se ghiceste folderul)`); rez.sarite++; continue }
       let c = caleFizica(base, z.folder_nas, numeFisier(z.data, z.zi_id))
       if (!c) { log(`skip #${z.zi_id}: folder_nas invalid`); await esec(z, 'folder_nas invalid'); rez.sarite++; continue }
-      if (!fs.existsSync(c.dirProiect) || !fs.statSync(c.dirProiect).isDirectory()) { log(`skip #${z.zi_id}: folderul proiectului nu exista pe NAS: ${z.folder_nas}`); await esec(z, 'folderul proiectului nu exista pe NAS'); rez.sarite++; continue }
+      if (!caleFizicaOk(fs, base, c, false)) { log(`skip #${z.zi_id}: folderul proiectului nu exista pe NAS sau nu e un folder real (symlink?): ${z.folder_nas}`); await esec(z, 'folderul proiectului nu exista pe NAS sau nu e un folder real'); rez.sarite++; continue }
       const bytes = await descarca(z.pdf_path)
       if (!pdfValid(bytes)) throw new Error('PDF lipsa / prea mare / nu e PDF')
       if (dryRun) { log(`[DRY] as scrie ${c.relativ}`); rez.copiate++; continue }
       fs.mkdirSync(c.dir, { recursive: true })   // doar subfolderul „instruiri zilnice” se creeaza daca lipseste
+      if (!caleFizicaOk(fs, base, c, true)) throw new Error('subfolderul „instruiri zilnice” nu e un folder real sub folderul proiectului (symlink?): nu se scrie')
       const h = sha(bytes)
       let t = incearca(fs, c.fisier, bytes, h, sufixTmp)
       if (t === 'diferit') { c = caleFizica(base, z.folder_nas, numeFisier(z.data, z.zi_id, true)); t = incearca(fs, c.fisier, bytes, h, sufixTmp) }   // alt conținut sub același nume: nu se suprascrie, sufix cu id-ul dosarului
       if (t === 'diferit') throw new Error('fisierul tinta exista cu alt continut (nu se suprascrie)')
+      if (!caleFizicaOk(fs, base, c, true)) throw new Error('calea fizica s-a schimbat in timpul publicarii (symlink?): nu se marcheaza')
       const r = await rpc('fn_instruiri_nas_marcheaza', { p_zi: z.zi_id, p_pdf_path: z.pdf_path, p_nas_path: c.relativ })
       if (r.error) throw new Error('marcare: ' + (r.error.message || r.error))
       if (r.data !== true) throw new Error('marcare respinsa (dosarul nu mai e eligibil, e deja marcat sau PDF-ul s-a schimbat)')

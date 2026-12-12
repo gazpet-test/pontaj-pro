@@ -123,15 +123,15 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
                      FROM public.profiles pr JOIN public.executie_proiecte p ON p.id = p_proiect
                     WHERE pr.employee_id IS NOT NULL
                       AND (pr.employee_id = p.mp_employee_id OR (NOT p_doar_mp AND pr.employee_id = p.sef_santier_employee_id))
-                      AND btrim(pr.email) ~ '^[^@[:space:]]+@[^@[:space:]]+[.][^@[:space:]]+$'), ARRAY[]::text[])
+                      AND length(btrim(pr.email)) <= 254 AND btrim(pr.email) ~ '^[^@[:space:]]+@[^@[:space:]]+[.][^@[:space:]]+$'), ARRAY[]::text[])
 $fn$;
 
 -- rolurile (MP / șef de șantier) fără profil cu email valid SAU nesetate pe proiect: dacă lista nu e goală, trimiterea nu pleacă (se cer AMBII destinatari; aceeași persoană pe ambele roluri = o singură adresă)
 CREATE FUNCTION public.fn_instruiri_destinatari_lipsa(p_proiect bigint, p_doar_mp boolean) RETURNS text[]
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
   SELECT coalesce(array_remove(ARRAY[
-    CASE WHEN p.mp_employee_id IS NULL OR NOT EXISTS (SELECT 1 FROM public.profiles pr WHERE pr.employee_id = p.mp_employee_id AND btrim(pr.email) ~ '^[^@[:space:]]+@[^@[:space:]]+[.][^@[:space:]]+$') THEN 'MP' END,
-    CASE WHEN NOT p_doar_mp AND (p.sef_santier_employee_id IS NULL OR NOT EXISTS (SELECT 1 FROM public.profiles pr WHERE pr.employee_id = p.sef_santier_employee_id AND btrim(pr.email) ~ '^[^@[:space:]]+@[^@[:space:]]+[.][^@[:space:]]+$')) THEN 'sef de santier' END
+    CASE WHEN p.mp_employee_id IS NULL OR NOT EXISTS (SELECT 1 FROM public.profiles pr WHERE pr.employee_id = p.mp_employee_id AND length(btrim(pr.email)) <= 254 AND btrim(pr.email) ~ '^[^@[:space:]]+@[^@[:space:]]+[.][^@[:space:]]+$') THEN 'MP' END,
+    CASE WHEN NOT p_doar_mp AND (p.sef_santier_employee_id IS NULL OR NOT EXISTS (SELECT 1 FROM public.profiles pr WHERE pr.employee_id = p.sef_santier_employee_id AND length(btrim(pr.email)) <= 254 AND btrim(pr.email) ~ '^[^@[:space:]]+@[^@[:space:]]+[.][^@[:space:]]+$')) THEN 'sef de santier' END
   ], NULL), ARRAY[]::text[])
     FROM public.executie_proiecte p WHERE p.id = p_proiect
 $fn$;

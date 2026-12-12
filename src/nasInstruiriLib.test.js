@@ -12,9 +12,11 @@ const row = (o = {}) => ({ zi_id: 5, proiect_id: 7, data: '2027-03-15', pdf_path
 // fs în memorie: directoare + fișiere (cale → Buffer)
 function fsMem({ dirs = [], files = {} } = {}) {
   const d = new Set(dirs.map(x => path.resolve(x))), f = new Map(Object.entries(files).map(([k, v]) => [path.resolve(k), v]))
-  const jurnal = [], mtimes = new Map()
+  const jurnal = [], mtimes = new Map(), symlinks = new Map()   // symlinks: cale → țintă
   return {
-    jurnal, dirs: d, files: f, mtimes,
+    jurnal, dirs: d, files: f, mtimes, symlinks,
+    lstatSync: p => { const k = path.resolve(p); if (!d.has(k) && !f.has(k)) { const e = new Error('nu exista'); e.code = 'ENOENT'; throw e } return { isSymbolicLink: () => symlinks.has(k), isDirectory: () => d.has(k) && !symlinks.has(k) } },
+    realpathSync: p => { const k = path.resolve(p); return symlinks.get(k) ?? k },
     existsSync: p => d.has(path.resolve(p)) || f.has(path.resolve(p)),
     statSync: p => ({ isDirectory: () => d.has(path.resolve(p)), mtimeMs: mtimes.get(path.resolve(p)) ?? 0 }),
     mkdirSync: (p) => { jurnal.push(['mkdir', path.resolve(p)]); d.add(path.resolve(p)) },
@@ -100,6 +102,20 @@ describe('proceseaza', () => {
       expect(r).toEqual({ copiate: 0, sarite: 0, esuate: 1 })
       expect([...m.fs.files.keys()]).toEqual([]); expect(m.rpc.mock.calls.map(c => c[0])).toEqual(['fn_instruiri_nas_esec']); expect(m.rpc.mock.calls[0][1].p_eroare).toMatch(/link dur/)
     }
+  })
+  it('legături simbolice: folderul proiectului symlink → sărit și notat (nimic descărcat / scris); subfolderul „instruiri zilnice” symlink → eșec, NIMIC scris în ținta legăturii, nemarcat', async () => {
+    const proj = path.join(BASE, 'Lot 1 - Prunisor'), sub = path.join(proj, 'instruiri zilnice'), afara = path.resolve('/alt/loc')
+    let m = mediu(); m.fs.symlinks.set(proj, afara)   // folderul proiectului e legătură simbolică spre altundeva
+    let r = await proceseaza({ rows: [row()], rpc: m.rpc, descarca: m.descarca, fs: m.fs, base: BASE, log: m.log, sufixTmp: () => 'abc' })
+    expect(r).toEqual({ copiate: 0, sarite: 1, esuate: 0 }); expect(m.descarca).not.toHaveBeenCalled(); expect(m.fs.jurnal).toEqual([]); expect(m.rpc.mock.calls.map(c => c[0])).toEqual(['fn_instruiri_nas_esec'])
+    m = mediu({ fs: fsMem({ dirs: [BASE, proj, sub] }) }); m.fs.symlinks.set(sub, afara)   // subfolderul există, dar e legătură simbolică
+    r = await proceseaza({ rows: [row()], rpc: m.rpc, descarca: m.descarca, fs: m.fs, base: BASE, log: m.log, sufixTmp: () => 'abc' })
+    expect(r).toEqual({ copiate: 0, sarite: 0, esuate: 1 }); expect(m.fs.jurnal.filter(x => x[0] === 'write' || x[0] === 'link')).toEqual([]); expect(m.rpc.mock.calls.map(c => c[0])).toEqual(['fn_instruiri_nas_esec'])
+    expect(m.rpc.mock.calls[0][1].p_eroare).toMatch(/folder real/)
+    m = mediu(); m.fs.symlinks.set(sub, afara)   // legătura apare doar după creare (alt proces): verificarea de după mkdir o prinde
+    const mk = m.fs.mkdirSync; m.fs.mkdirSync = p => { mk(p); m.fs.symlinks.set(sub, afara) }
+    r = await proceseaza({ rows: [row()], rpc: m.rpc, descarca: m.descarca, fs: m.fs, base: BASE, log: m.log, sufixTmp: () => 'abc' })
+    expect(r.esuate).toBe(1); expect(m.rpc.mock.calls.some(c => c[0] === 'fn_instruiri_nas_marcheaza')).toBe(false)
   })
   it('descărcare eșuată / nu e PDF → „esuat” notat; marcare respinsă (false) sau cu eroare → „esuat” (NU succes); nimic marcat copiat fără scriere', async () => {
     let m = mediu({ descarca: async () => { throw new Error('storage jos') } })
