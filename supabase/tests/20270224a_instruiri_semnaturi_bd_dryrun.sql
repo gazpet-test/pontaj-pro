@@ -46,19 +46,18 @@ BEGIN
   RAISE NOTICE 't_owner ok';
 END $t$;
 
--- ── t_mp: dreptul MP-ului = doar angajati prezenti pe proiectul lui (30 de zile) ──
+-- ── t_mp: dreptul MP-ului + status + „ajutat de” ──
 RESET ROLE;
 SELECT set_config('request.jwt.claim.sub', 'f0000000-0000-4000-8000-00000000000b', true), set_config('request.jwt.claims', '{"sub":"f0000000-0000-4000-8000-00000000000b","role":"authenticated"}', true);
 SET LOCAL ROLE authenticated;
 DO $t$
-DECLARE p1 bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'p1'); z bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'z1'); r jsonb; s record; n int;
+DECLARE p1 bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'p1'); z bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'z1'); s record;
 BEGIN
   BEGIN PERFORM public.fn_instruiri_invitatie_creeaza(9203, 'telefon'); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;   -- neprezent nicaieri
-  UPDATE public.instruiri_proiect_setari SET ajutor_permis_employee_id = 9202 WHERE proiect_id = p1;                                                         -- MP-ul scrie „ajutat de”
+  UPDATE public.instruiri_proiect_setari SET ajutor_permis_employee_id = 9202 WHERE proiect_id = p1;
   BEGIN UPDATE public.instruiri_proiect_setari SET nr_pv = 77 WHERE proiect_id = p1; RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
-  -- status: 9202 prezent, fara semnatura
   SELECT * INTO s FROM public.fn_instruiri_semnatura_status(z) WHERE employee_id = 9202;
-  IF NOT FOUND OR s.are_activa OR s.in_asteptare THEN RAISE EXCEPTION 't_mp: status initial'; END IF;
+  IF NOT FOUND OR s.are_activa OR s.asteptare_id IS NOT NULL THEN RAISE EXCEPTION 't_mp: status initial'; END IF;
   BEGIN PERFORM public.fn_instruiri_semnatura_status((SELECT f.v::bigint FROM ir_fix f WHERE f.k = 'z2')); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege OR no_data_found THEN NULL; END;
   RAISE NOTICE 't_mp ok';
 END $t$;
@@ -66,61 +65,66 @@ END $t$;
 -- ── t_srv: ce face functia publică (service_role = aici rolul postgres, EXECUTE explicit) ──
 RESET ROLE;
 DO $t$
-DECLARE tok text := (SELECT v FROM ir_fix WHERE k = 'token1'); h text; id1 bigint; id2 bigint; n int; i int;
+DECLARE tok text := (SELECT v FROM ir_fix WHERE k = 'token1'); h text := encode(sha256(convert_to((SELECT v FROM ir_fix WHERE k = 'token1'), 'UTF8')), 'hex'); id1 bigint; id2 bigint; a bigint; n int; i int; hh text;
 BEGIN
-  h := encode(sha256(convert_to(tok, 'UTF8')), 'hex');
-  -- consum o singură dată, atomic
-  IF public.fn_instruiri_invitatie_consuma(h) IS DISTINCT FROM 9202 THEN RAISE EXCEPTION 't_srv: consum'; END IF;
-  IF public.fn_instruiri_invitatie_consuma(h) IS NOT NULL THEN RAISE EXCEPTION 't_srv: a doua folosire'; END IF;
-  IF public.fn_instruiri_invitatie_consuma('xyz') IS NOT NULL OR public.fn_instruiri_invitatie_consuma(NULL) IS NOT NULL OR public.fn_instruiri_invitatie_consuma(repeat('0', 64)) IS NOT NULL THEN RAISE EXCEPTION 't_srv: token necunoscut'; END IF;
-  -- eliberare: doar imediat dupa consum
-  IF NOT public.fn_instruiri_invitatie_elibereaza(h) THEN RAISE EXCEPTION 't_srv: eliberare'; END IF;
-  IF public.fn_instruiri_invitatie_consuma(h) IS DISTINCT FROM 9202 THEN RAISE EXCEPTION 't_srv: reconsum'; END IF;
-  UPDATE public.instruiri_semnatura_invitatii SET folosit_la = now() - interval '5 minutes' WHERE token_hash = h;
-  IF public.fn_instruiri_invitatie_elibereaza(h) THEN RAISE EXCEPTION 't_srv: eliberare tarzie'; END IF;
+  -- valideaza: doar citire; necunoscut / invalid = NULL
+  IF public.fn_instruiri_invitatie_valideaza(h) IS DISTINCT FROM 9202 THEN RAISE EXCEPTION 't_srv: valideaza'; END IF;
+  IF public.fn_instruiri_invitatie_valideaza(h) IS DISTINCT FROM 9202 THEN RAISE EXCEPTION 't_srv: valideaza nu consuma'; END IF;
+  IF public.fn_instruiri_invitatie_valideaza(repeat('0', 64)) IS NOT NULL OR public.fn_instruiri_invitatie_valideaza('xyz') IS NOT NULL OR public.fn_instruiri_invitatie_valideaza(NULL) IS NOT NULL THEN RAISE EXCEPTION 't_srv: token necunoscut'; END IF;
+  -- depune: cale / dimensiuni invalide = EXCEPTIE si tokenul ramane NECONSUMAT (tranzactia se anuleaza)
+  FOR i IN 1..8 LOOP
+    BEGIN PERFORM public.fn_instruiri_semnatura_depune(h, (ARRAY['9203/2026-12-14_abcdef12.png', '9202/../x/2026-12-14_abcdef12.png', '9202/2026-12-14_ABCDEF12.png', '9202/2026-12-14_abcdef12.jpg', '9202/2026-12-14_abc.png', '/9202/2026-12-14_abcdef12.png', '9202/2026-12-14_abcdef12.png/x', NULL])[i], 5000, 600, 200); RAISE EXCEPTION 'cale % trebuia refuzata', i; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
+  END LOOP;
+  FOR i IN 1..8 LOOP
+    BEGIN PERFORM public.fn_instruiri_semnatura_depune(h, '9202/2026-12-14_abcdef12.png', (ARRAY[50, 400000, NULL, 5000, 5000, 5000, 5000, 5000])[i], (ARRAY[600, 600, 600, 100, 3000, 600, 600, NULL])[i], (ARRAY[200, 200, 200, 200, 200, 30, 900, 200])[i]); RAISE EXCEPTION 'dimensiune % trebuia refuzata', i; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
+  END LOOP;
+  IF public.fn_instruiri_invitatie_valideaza(h) IS DISTINCT FROM 9202 THEN RAISE EXCEPTION 't_srv: tokenul s-a consumat desi depunerea a esuat'; END IF;
+  -- depune valid: consum + rand in asteptare legat de invitatie
+  id1 := public.fn_instruiri_semnatura_depune(h, '9202/2026-12-14_abcdef12.png', 5000, 600, 200);
+  IF id1 IS NULL OR NOT EXISTS (SELECT 1 FROM public.instruiri_semnatura_asteptare a JOIN public.instruiri_semnatura_invitatii i ON i.id = a.invitatie_id
+                                 WHERE a.id = id1 AND a.stare = 'asteptare' AND a.employee_id = 9202 AND i.token_hash = h AND i.folosit_la IS NOT NULL) THEN RAISE EXCEPTION 't_srv: depunere'; END IF;
+  IF public.fn_instruiri_semnatura_depune(h, '9202/2026-12-14_abcdef99.png', 5000, 600, 200) IS NOT NULL THEN RAISE EXCEPTION 't_srv: a doua folosire'; END IF;
+  IF public.fn_instruiri_invitatie_valideaza(h) IS NOT NULL THEN RAISE EXCEPTION 't_srv: token folosit inca valid'; END IF;
+  IF public.fn_instruiri_semnatura_depune(repeat('0', 64), '9202/2026-12-14_abcdef12.png', 5000, 600, 200) IS NOT NULL OR public.fn_instruiri_semnatura_depune(NULL, 'x', 1, 1, 1) IS NOT NULL THEN RAISE EXCEPTION 't_srv: token necunoscut la depunere'; END IF;
   -- expirat
   UPDATE public.instruiri_semnatura_invitatii SET creat_la = now() - interval '3 days', expira_la = now() - interval '1 day' WHERE id = (SELECT min(id) FROM public.instruiri_semnatura_invitatii WHERE folosit_la IS NULL);
-  IF public.fn_instruiri_invitatie_consuma((SELECT token_hash FROM public.instruiri_semnatura_invitatii WHERE expira_la < now())) IS NOT NULL THEN RAISE EXCEPTION 't_srv: expirat'; END IF;
-  -- inregistrare: cale validata strict, dimensiuni, inlocuirea celor in asteptare
-  id1 := public.fn_instruiri_semnatura_inregistreaza(9202, '9202/2026-12-14_abcdef12.png', 5000, 600, 200);
-  IF NOT EXISTS (SELECT 1 FROM public.hr_semnaturi_electronice WHERE id = id1 AND NOT activ AND observatii LIKE 'instruiri-link: în așteptare%' AND fisier_nume = '2026-12-14_abcdef12.png' AND uploadat_de IS NULL) THEN RAISE EXCEPTION 't_srv: rand in asteptare'; END IF;
-  FOR i IN 1..8 LOOP
-    BEGIN PERFORM public.fn_instruiri_semnatura_inregistreaza(9202, (ARRAY['9203/2026-12-14_abcdef12.png', '9202/../x/2026-12-14_abcdef12.png', '9202/2026-12-14_ABCDEF12.png', '9202/2026-12-14_abcdef12.jpg', '9202/2026-12-14_abc.png', '/9202/2026-12-14_abcdef12.png', '9202/2026-12-14_abcdef12.png/x', NULL])[i], 5000, 600, 200); RAISE EXCEPTION 'cale % trebuia refuzata', i; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
-  END LOOP;
-  FOR i IN 1..8 LOOP
-    BEGIN PERFORM public.fn_instruiri_semnatura_inregistreaza(9202, '9202/2026-12-14_abcdef12.png', (ARRAY[50, 400000, NULL, 5000, 5000, 5000, 5000, 5000])[i], (ARRAY[600, 600, 600, 100, 3000, 600, 600, NULL])[i], (ARRAY[200, 200, 200, 200, 200, 30, 900, 200])[i]); RAISE EXCEPTION 'dimensiune % trebuia refuzata', i; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
-  END LOOP;
-  BEGIN PERFORM public.fn_instruiri_semnatura_inregistreaza(9999, '9999/2026-12-14_abcdef12.png', 5000, 600, 200); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
-  id2 := public.fn_instruiri_semnatura_inregistreaza(9202, '9202/2026-12-15_abcdef34.png', 6000, 700, 220);
-  IF (SELECT deleted_at FROM public.hr_semnaturi_electronice WHERE id = id1) IS NULL THEN RAISE EXCEPTION 't_srv: cea veche in asteptare trebuia inlocuita'; END IF;
-  INSERT INTO ir_fix VALUES ('pend', id2::text);
-  -- limita de rata: 5 / token, 10 / IP, in 10 minute
-  h := repeat('a', 64);
-  IF NOT public.fn_instruiri_semnatura_incercare_permisa(repeat('b', 64), h) THEN RAISE EXCEPTION 't_srv: permis initial'; END IF;
-  FOR i IN 1..5 LOOP PERFORM public.fn_instruiri_semnatura_incercare_noteaza(NULL, h, 'token'); END LOOP;
-  IF public.fn_instruiri_semnatura_incercare_permisa(NULL, h) THEN RAISE EXCEPTION 't_srv: limita pe token'; END IF;
-  IF NOT public.fn_instruiri_semnatura_incercare_permisa(NULL, repeat('c', 64)) THEN RAISE EXCEPTION 't_srv: alt token'; END IF;
-  FOR i IN 1..10 LOOP PERFORM public.fn_instruiri_semnatura_incercare_noteaza(repeat('d', 64), NULL, 'imagine'); END LOOP;
-  IF public.fn_instruiri_semnatura_incercare_permisa(repeat('d', 64), NULL) THEN RAISE EXCEPTION 't_srv: limita pe IP'; END IF;
-  IF public.fn_instruiri_semnatura_incercare_permisa('zz', NULL) THEN RAISE EXCEPTION 't_srv: hash invalid'; END IF;
+  hh := (SELECT token_hash FROM public.instruiri_semnatura_invitatii WHERE expira_la < now());
+  IF public.fn_instruiri_invitatie_valideaza(hh) IS NOT NULL OR public.fn_instruiri_semnatura_depune(hh, '9202/2026-12-14_abcdef12.png', 5000, 600, 200) IS NOT NULL THEN RAISE EXCEPTION 't_srv: expirat'; END IF;
+  -- o semnatura noua inlocuieste pe cea in asteptare (un singur „asteptare” pe om)
+  hh := (SELECT token_hash FROM public.instruiri_semnatura_invitatii WHERE folosit_la IS NULL AND expira_la > now() ORDER BY id LIMIT 1);
+  id2 := public.fn_instruiri_semnatura_depune(hh, '9202/2026-12-15_abcdef34.png', 6000, 700, 220);
+  IF id2 IS NULL OR (SELECT stare FROM public.instruiri_semnatura_asteptare WHERE id = id1) <> 'inlocuita' OR (SELECT count(*) FROM public.instruiri_semnatura_asteptare WHERE employee_id = 9202 AND stare = 'asteptare') <> 1 THEN RAISE EXCEPTION 't_srv: inlocuire'; END IF;
+  INSERT INTO ir_fix VALUES ('ast_veche', id1::text), ('ast_noua', id2::text);
+  -- limita de rata ATOMICA: 8 / token, 30 / IP, 300 global, in 10 minute; peste limita nu se mai scrie nimic
+  hh := repeat('a', 64);
+  FOR i IN 1..8 LOOP a := public.fn_instruiri_semnatura_admite(repeat('b', 64), hh); IF a IS NULL THEN RAISE EXCEPTION 't_srv: admitere % sub limita token', i; END IF; PERFORM public.fn_instruiri_semnatura_rezultat(a, 'token'); END LOOP;
+  IF public.fn_instruiri_semnatura_admite(repeat('b', 64), hh) IS NOT NULL THEN RAISE EXCEPTION 't_srv: a 9-a pe token'; END IF;
+  IF (SELECT count(*) FROM public.instruiri_semnatura_incercari WHERE token_hash = hh) <> 8 THEN RAISE EXCEPTION 't_srv: peste limita nu se scrie'; END IF;
+  IF public.fn_instruiri_semnatura_admite(repeat('c', 64), repeat('d', 64)) IS NULL THEN RAISE EXCEPTION 't_srv: alt IP + alt token'; END IF;
+  FOR i IN 1..29 LOOP IF public.fn_instruiri_semnatura_admite(repeat('e', 64), NULL) IS NULL THEN RAISE EXCEPTION 't_srv: IP sub limita %', i; END IF; END LOOP;
+  IF public.fn_instruiri_semnatura_admite(repeat('e', 64), NULL) IS NULL THEN RAISE EXCEPTION 't_srv: a 30-a pe IP trebuia admisa'; END IF;
+  IF public.fn_instruiri_semnatura_admite(repeat('e', 64), NULL) IS NOT NULL THEN RAISE EXCEPTION 't_srv: a 31-a pe IP'; END IF;
+  IF public.fn_instruiri_semnatura_admite('zz', NULL) IS NOT NULL OR public.fn_instruiri_semnatura_admite(NULL, NULL) IS NOT NULL OR public.fn_instruiri_semnatura_admite(repeat('f', 64), 'nu-e-hash') IS NOT NULL THEN RAISE EXCEPTION 't_srv: hash invalid / NULL'; END IF;
   UPDATE public.instruiri_semnatura_incercari SET la = now() - interval '11 minutes';
-  IF NOT public.fn_instruiri_semnatura_incercare_permisa(repeat('d', 64), h) THEN RAISE EXCEPTION 't_srv: fereastra de 10 minute'; END IF;
-  BEGIN PERFORM public.fn_instruiri_semnatura_incercare_noteaza(NULL, NULL, 'altceva'); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
-  BEGIN PERFORM public.fn_instruiri_semnatura_incercare_noteaza('nu-e-hash', NULL, 'alta'); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
-  -- curatarea > 30 de zile
-  UPDATE public.instruiri_semnatura_incercari SET la = now() - interval '40 days' WHERE id = (SELECT min(id) FROM public.instruiri_semnatura_incercari);
-  PERFORM public.fn_instruiri_semnatura_incercare_noteaza(NULL, NULL, 'alta');
-  IF EXISTS (SELECT 1 FROM public.instruiri_semnatura_incercari WHERE la < now() - interval '30 days') THEN RAISE EXCEPTION 't_srv: curatare'; END IF;
+  IF public.fn_instruiri_semnatura_admite(repeat('b', 64), hh) IS NULL OR public.fn_instruiri_semnatura_admite(repeat('e', 64), NULL) IS NULL THEN RAISE EXCEPTION 't_srv: fereastra de 10 minute'; END IF;
+  INSERT INTO public.instruiri_semnatura_incercari (ip_hash) SELECT repeat('9', 64) FROM generate_series(1, 300);   -- global
+  IF public.fn_instruiri_semnatura_admite(repeat('7', 64), NULL) IS NOT NULL THEN RAISE EXCEPTION 't_srv: limita globala'; END IF;
+  DELETE FROM public.instruiri_semnatura_incercari;
+  BEGIN PERFORM public.fn_instruiri_semnatura_rezultat(1, 'altceva'); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
   RAISE NOTICE 't_srv ok';
 END $t$;
 
--- ── t_confirma: confirmarea umana (MP) — cea veche se dezactiveaza, cea noua devine activa; respingere; drepturi ──
+-- ── t_confirma: confirmarea umană, legată de rândul EXACT previzualizat ──
 INSERT INTO public.hr_semnaturi_electronice (employee_id, fisier_path, fisier_nume, activ, observatii) VALUES (9202, '9202/veche.png', 'veche.png', true, 'incarcata de HR');
+-- un rând HR obisnuit, inactiv, cu un text care SEAMANA cu marcajul vechi: NU trebuie confundat cu o semnatura venita prin link
+INSERT INTO public.hr_semnaturi_electronice (employee_id, fisier_path, fisier_nume, activ, observatii) VALUES (9202, '9202/falsa.png', 'falsa.png', false, 'instruiri-link: în așteptare confirmare');
 SELECT set_config('request.jwt.claim.sub', 'f0000000-0000-4000-8000-00000000000c', true), set_config('request.jwt.claims', '{"sub":"f0000000-0000-4000-8000-00000000000c","role":"authenticated"}', true);
 SET LOCAL ROLE authenticated;
-DO $t$ BEGIN
-  BEGIN PERFORM public.fn_instruiri_semnatura_confirma(9202); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;   -- viewer pe alt proiect
-  BEGIN PERFORM public.fn_instruiri_semnatura_respinge(9202); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+DO $t$
+DECLARE noua bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'ast_noua');
+BEGIN
+  BEGIN PERFORM public.fn_instruiri_semnatura_confirma(noua); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;   -- viewer pe alt proiect
+  BEGIN PERFORM public.fn_instruiri_semnatura_respinge(noua); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   BEGIN PERFORM public.fn_instruiri_invitatie_creeaza(9202, 'telefon'); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   RAISE NOTICE 't_confirma (neautorizat) ok';
 END $t$;
@@ -128,35 +132,57 @@ RESET ROLE;
 SELECT set_config('request.jwt.claim.sub', 'f0000000-0000-4000-8000-00000000000b', true), set_config('request.jwt.claims', '{"sub":"f0000000-0000-4000-8000-00000000000b","role":"authenticated"}', true);
 SET LOCAL ROLE authenticated;
 DO $t$
-DECLARE z bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'z1'); pend bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'pend'); s record;
+DECLARE z bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'z1'); veche bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'ast_veche'); noua bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'ast_noua'); s record;
 BEGIN
   SELECT * INTO s FROM public.fn_instruiri_semnatura_status(z) WHERE employee_id = 9202;
-  IF NOT (s.are_activa AND s.in_asteptare) THEN RAISE EXCEPTION 't_confirma: status cu activa + in asteptare (% %)', s.are_activa, s.in_asteptare; END IF;
-  PERFORM public.fn_instruiri_semnatura_confirma(9202);
+  IF NOT s.are_activa OR s.asteptare_id IS DISTINCT FROM noua THEN RAISE EXCEPTION 't_confirma: status (activa %, asteptare %)', s.are_activa, s.asteptare_id; END IF;   -- rândul HR „fals” nu se vede ca in asteptare
+  BEGIN PERFORM public.fn_instruiri_semnatura_confirma(veche); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;   -- cea veche (inlocuita) nu se mai poate confirma
+  BEGIN PERFORM public.fn_instruiri_semnatura_confirma(-5); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN PERFORM public.fn_instruiri_semnatura_confirma(NULL); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  PERFORM public.fn_instruiri_semnatura_confirma(noua);
   RESET ROLE;
-  IF (SELECT activ FROM public.hr_semnaturi_electronice WHERE id = pend) IS NOT TRUE OR (SELECT activ FROM public.hr_semnaturi_electronice WHERE fisier_path = '9202/veche.png') IS NOT FALSE
-     OR (SELECT count(*) FROM public.hr_semnaturi_electronice WHERE employee_id = 9202 AND activ AND deleted_at IS NULL) <> 1 THEN RAISE EXCEPTION 't_confirma: activare / dezactivare'; END IF;
-  IF (SELECT observatii FROM public.hr_semnaturi_electronice WHERE id = pend) NOT LIKE 'instruiri-link: confirmata de f0000000-0000-4000-8000-00000000000b%' THEN RAISE EXCEPTION 't_confirma: observatii'; END IF;
+  IF (SELECT stare FROM public.instruiri_semnatura_asteptare WHERE id = noua) <> 'confirmata' OR (SELECT decis_de FROM public.instruiri_semnatura_asteptare WHERE id = noua) <> 'f0000000-0000-4000-8000-00000000000b'::uuid THEN RAISE EXCEPTION 't_confirma: stare'; END IF;
+  IF (SELECT activ FROM public.hr_semnaturi_electronice WHERE fisier_path = '9202/veche.png') IS NOT FALSE OR (SELECT count(*) FROM public.hr_semnaturi_electronice WHERE employee_id = 9202 AND activ AND deleted_at IS NULL) <> 1
+     OR NOT EXISTS (SELECT 1 FROM public.hr_semnaturi_electronice WHERE fisier_path = '9202/2026-12-15_abcdef34.png' AND activ AND observatii LIKE 'instruiri-link #%confirmata de f0000000-0000-4000-8000-00000000000b%' AND uploadat_de = 'f0000000-0000-4000-8000-00000000000b')
+     OR (SELECT activ FROM public.hr_semnaturi_electronice WHERE fisier_path = '9202/falsa.png') IS NOT FALSE THEN RAISE EXCEPTION 't_confirma: hr dupa confirmare'; END IF;
   SET LOCAL ROLE authenticated;
-  BEGIN PERFORM public.fn_instruiri_semnatura_confirma(9202); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;   -- nimic in asteptare
-  RESET ROLE;
-  PERFORM public.fn_instruiri_semnatura_inregistreaza(9202, '9202/2026-12-16_abcdef56.png', 6000, 700, 220);
-  SET LOCAL ROLE authenticated;
-  IF public.fn_instruiri_semnatura_respinge(9202) <> 1 THEN RAISE EXCEPTION 't_confirma: respingere'; END IF;
-  SELECT * INTO s FROM public.fn_instruiri_semnatura_status(z) WHERE employee_id = 9202;
-  IF NOT (s.are_activa AND NOT s.in_asteptare) THEN RAISE EXCEPTION 't_confirma: status dupa respingere'; END IF;
+  BEGIN PERFORM public.fn_instruiri_semnatura_confirma(noua); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;   -- a doua oara
   RAISE NOTICE 't_confirma ok';
 END $t$;
 
--- ── t_privilegii: functiile pentru service_role / interne nu pot fi chemate de clienti; jurnalul nu se atinge; anon nimic ──
+-- ── t_versiune: între previzualizare și confirmare vine o semnătură NOUĂ → confirmarea celei previzualizate refuză; apoi respingere ──
+RESET ROLE;
+DO $t$
+DECLARE hh text; r jsonb; a bigint; b bigint;
+BEGIN
+  hh := (SELECT token_hash FROM public.instruiri_semnatura_invitatii WHERE folosit_la IS NULL AND expira_la > now() ORDER BY id LIMIT 1);
+  a := public.fn_instruiri_semnatura_depune(hh, '9202/2026-12-16_abcdef56.png', 6000, 700, 220);
+  INSERT INTO ir_fix VALUES ('prev', a::text);
+  hh := (SELECT token_hash FROM public.instruiri_semnatura_invitatii WHERE folosit_la IS NULL AND expira_la > now() ORDER BY id LIMIT 1);
+  b := public.fn_instruiri_semnatura_depune(hh, '9202/2026-12-16_abcdef78.png', 6000, 700, 220);
+  INSERT INTO ir_fix VALUES ('nou', b::text);
+END $t$;
+SELECT set_config('request.jwt.claim.sub', 'f0000000-0000-4000-8000-00000000000b', true), set_config('request.jwt.claims', '{"sub":"f0000000-0000-4000-8000-00000000000b","role":"authenticated"}', true);
+SET LOCAL ROLE authenticated;
+DO $t$
+DECLARE prev bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'prev'); nou bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'nou');
+BEGIN
+  BEGIN PERFORM public.fn_instruiri_semnatura_confirma(prev); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;   -- operatorul a vazut „prev”, dar acum e „nou”
+  PERFORM public.fn_instruiri_semnatura_respinge(nou);
+  BEGIN PERFORM public.fn_instruiri_semnatura_respinge(nou); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
+  RAISE NOTICE 't_versiune ok';
+END $t$;
+
+-- ── t_privilegii: functiile pentru service_role / interne nu pot fi chemate de clienti; tabelele noi nu se ating; anon nimic ──
 DO $t$ BEGIN
-  BEGIN PERFORM public.fn_instruiri_invitatie_consuma(repeat('0', 64)); RAISE EXCEPTION 'consuma'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
-  BEGIN PERFORM public.fn_instruiri_invitatie_elibereaza(repeat('0', 64)); RAISE EXCEPTION 'elibereaza'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
-  BEGIN PERFORM public.fn_instruiri_semnatura_inregistreaza(9202, '9202/2026-12-14_abcdef12.png', 5000, 600, 200); RAISE EXCEPTION 'inregistreaza'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
-  BEGIN PERFORM public.fn_instruiri_semnatura_incercare_permisa(NULL, NULL); RAISE EXCEPTION 'permisa'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
-  BEGIN PERFORM public.fn_instruiri_semnatura_incercare_noteaza(NULL, NULL, 'alta'); RAISE EXCEPTION 'noteaza'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN PERFORM public.fn_instruiri_semnatura_admite(repeat('a', 64), NULL); RAISE EXCEPTION 'admite'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN PERFORM public.fn_instruiri_semnatura_rezultat(1, 'ok'); RAISE EXCEPTION 'rezultat'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN PERFORM public.fn_instruiri_invitatie_valideaza(repeat('0', 64)); RAISE EXCEPTION 'valideaza'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN PERFORM public.fn_instruiri_semnatura_depune(repeat('0', 64), '9202/2026-12-14_abcdef12.png', 5000, 600, 200); RAISE EXCEPTION 'depune'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   BEGIN PERFORM public.fn_instruiri_poate_semnatura(9202); RAISE EXCEPTION 'poate'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   BEGIN PERFORM 1 FROM public.instruiri_semnatura_incercari; RAISE EXCEPTION 'jurnal'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN PERFORM 1 FROM public.instruiri_semnatura_asteptare; RAISE EXCEPTION 'asteptare select'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN INSERT INTO public.instruiri_semnatura_asteptare (employee_id, invitatie_id, fisier_path, fisier_size_bytes, width_px, height_px) VALUES (9202, 1, 'x', 1, 1, 1); RAISE EXCEPTION 'asteptare insert'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   BEGIN INSERT INTO public.hr_semnaturi_electronice (employee_id, fisier_path, fisier_nume, activ) VALUES (9202, 'x', 'x', true); RAISE EXCEPTION 'hr direct'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   RAISE NOTICE 't_privilegii ok';
 END $t$;
@@ -164,7 +190,7 @@ RESET ROLE;
 SET LOCAL ROLE anon;
 DO $t$ BEGIN
   BEGIN PERFORM public.fn_instruiri_invitatie_creeaza(9202, 'telefon'); RAISE EXCEPTION 'anon creeaza'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
-  BEGIN PERFORM public.fn_instruiri_invitatie_consuma(repeat('0', 64)); RAISE EXCEPTION 'anon consuma'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN PERFORM public.fn_instruiri_semnatura_depune(repeat('0', 64), 'x', 1, 1, 1); RAISE EXCEPTION 'anon depune'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   BEGIN PERFORM public.fn_instruiri_semnatura_status(1); RAISE EXCEPTION 'anon status'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   RAISE NOTICE 't_anon ok';
 END $t$;

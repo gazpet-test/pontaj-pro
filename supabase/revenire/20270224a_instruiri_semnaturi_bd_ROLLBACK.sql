@@ -1,7 +1,7 @@
 -- Version 20270224120001. NEAPLICAT. Runner: scripts/livrare_migrare.sh --plafon-tranzactie-ms 2000 (fara amprenta globala, ca revenirile 20270223a).
--- Revenirea 20270224a: sterge cele 10 functii noi, jurnalul de incercari si coloana ajutor_permis_employee_id din instruiri_proiect_setari.
--- REFUZ (nimic schimbat) daca jurnalul are randuri sau daca vreun proiect are „ajutat de” setat. Randurile hr_semnaturi_electronice create prin link NU se sterg
--- (sunt date HR: raman cu observatiile lor; cele in asteptare raman invizibile pe documente).
+-- Revenirea 20270224a: sterge cele 9 functii noi, tabelele instruiri_semnatura_asteptare si instruiri_semnatura_incercari si coloana ajutor_permis_employee_id.
+-- REFUZ (nimic schimbat) daca exista semnaturi venite prin link (orice stare: sunt istoric / dovada confirmarilor), randuri in jurnalul de incercari, sau „ajutat de” setat.
+-- Randurile hr_semnaturi_electronice create prin confirmare raman (sunt date HR, cu observatiile lor). Invitatiile (tabel din 20270223a) nu se ating.
 DO $pre$
 DECLARE v_plafon text;
 BEGIN
@@ -25,12 +25,16 @@ END $pre$;
 
 LOCK TABLE public.instruiri_proiect_setari IN ACCESS EXCLUSIVE MODE NOWAIT;
 LOCK TABLE public.instruiri_semnatura_incercari IN ACCESS EXCLUSIVE MODE NOWAIT;
+LOCK TABLE public.instruiri_semnatura_asteptare IN ACCESS EXCLUSIVE MODE NOWAIT;
 LOCK TABLE public.employees IN SHARE ROW EXCLUSIVE MODE NOWAIT;
 
 DO $stare$
 BEGIN
   IF EXISTS (SELECT 1 FROM public.instruiri_semnatura_incercari) THEN
     RAISE EXCEPTION '20270224a ROLLBACK: jurnalul de incercari contine randuri; nimic schimbat';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.instruiri_semnatura_asteptare) THEN
+    RAISE EXCEPTION '20270224a ROLLBACK: exista semnaturi venite prin link (istoric / dovada confirmarilor); nimic schimbat';
   END IF;
   IF EXISTS (SELECT 1 FROM public.instruiri_proiect_setari WHERE ajutor_permis_employee_id IS NOT NULL) THEN
     RAISE EXCEPTION '20270224a ROLLBACK: „ajutat de” e setat pe cel putin un proiect; nimic schimbat';
@@ -39,20 +43,20 @@ END $stare$;
 
 DROP FUNCTION public.fn_instruiri_invitatie_creeaza(integer, text);
 DROP FUNCTION public.fn_instruiri_semnatura_status(bigint);
-DROP FUNCTION public.fn_instruiri_semnatura_confirma(integer);
-DROP FUNCTION public.fn_instruiri_semnatura_respinge(integer);
-DROP FUNCTION public.fn_instruiri_invitatie_consuma(text);
-DROP FUNCTION public.fn_instruiri_invitatie_elibereaza(text);
-DROP FUNCTION public.fn_instruiri_semnatura_inregistreaza(integer, text, integer, integer, integer);
-DROP FUNCTION public.fn_instruiri_semnatura_incercare_permisa(text, text);
-DROP FUNCTION public.fn_instruiri_semnatura_incercare_noteaza(text, text, text);
+DROP FUNCTION public.fn_instruiri_semnatura_confirma(bigint);
+DROP FUNCTION public.fn_instruiri_semnatura_respinge(bigint);
+DROP FUNCTION public.fn_instruiri_semnatura_admite(text, text);
+DROP FUNCTION public.fn_instruiri_semnatura_rezultat(bigint, text);
+DROP FUNCTION public.fn_instruiri_invitatie_valideaza(text);
+DROP FUNCTION public.fn_instruiri_semnatura_depune(text, text, integer, integer, integer);
 DROP FUNCTION public.fn_instruiri_poate_semnatura(integer);
+DROP TABLE public.instruiri_semnatura_asteptare;
 DROP TABLE public.instruiri_semnatura_incercari;
 ALTER TABLE public.instruiri_proiect_setari DROP COLUMN ajutor_permis_employee_id;
 
 DO $post$
 BEGIN
-  IF to_regclass('public.instruiri_semnatura_incercari') IS NOT NULL
+  IF to_regclass('public.instruiri_semnatura_incercari') IS NOT NULL OR to_regclass('public.instruiri_semnatura_asteptare') IS NOT NULL
      OR EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.instruiri_proiect_setari'::regclass AND attname = 'ajutor_permis_employee_id' AND NOT attisdropped)
      OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_instruiri\_%') <> 7 THEN
     RAISE EXCEPTION '20270224a ROLLBACK: postconditie esuata (asteptate cele 7 functii din 20270223a)';
