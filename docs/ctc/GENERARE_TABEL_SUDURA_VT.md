@@ -77,7 +77,7 @@ Ordinea: pachetele după `km_start_m` (fără km la urmă), apoi poziția în pa
 2. Țeava de linie: PV-uri de câte `pasLungimeM` (500 m) pe lungimea cumulată a TOT tronsonului (peste pachete), ultimul cu restul EXACT.
    Sumele se fac în milimetri întregi; pe PV metrii întregi apar fără zecimale („500m”), restul cu 2 zecimale („413,05m”), iar un rest cu milimetri
    care nu încap în 2 zecimale apare cu 3 și e semnalat în rezumat (fără rotunjire).
-3. Altă grosime de țeavă: un PV pe grosime, cu lungimea totală exactă.
+3. Altă grosime de țeavă: PV-uri separate pe grosime, tot la câte `pasLungimeM`, restul exact (regula CTC 12.12.2026; `imparteToateGrosimile: false` = un PV cu lungimea totală).
 4. Curbele (orice grosime): un PV pe tronson cu `<suduriPeCurba × nr. curbe> buc`; grosimile curbelor, crescător („610 x 8 / 10mm”).
 5. Ordinea în PDF: linia, celelalte grosimi (crescător), curbele. Fără nicio țeavă / curbă = nimic de generat.
 6. Dn din diametrul exterior după tabelul standard (`dnDupaDiametru`, 610 → Dn600); diametru necunoscut / mai multe diametre = rubrică goală + avertisment.

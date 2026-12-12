@@ -1,6 +1,6 @@
 // Teste pentru logica pură a generatorului „PV verificare izolație” (ctcGenerareIzolatie.js).
 // Date SINTETICE care reproduc sumele reale ale tronsoanelor T1 / T3 / T7 (fără serii sau nume reale); așteptările sunt scrise de mână din regulile CTC
-// (sursă independentă de cod, L25): 500 m la rând pe tot tronsonul, restul exact; altă grosime = un PV cu lungimea totală; curbele = un PV cu 2 × nr. curbe.
+// (sursă independentă de cod, L25): 500 m la rând pe tot tronsonul, restul exact; fiecare altă grosime separat, tot la 500 m (regula CTC 12.12.2026); curbele = un PV cu 2 × nr. curbe.
 import { describe, it, expect } from 'vitest'
 import {
   CONFIG_IZOLATIE, estePozitieIzolatie, citesteDimensiune, lungimeMm, afisMetri, ordoneazaRanduri, alegeAparat, imparteInPv, textePv, dimensiuneText,
@@ -81,6 +81,21 @@ describe('împărțirea în PV-uri — cifrele tronsoanelor', () => {
     expect(ord[0].pachet_id).toBe(1)
     const r = imparteInPv(ord)
     expect(rezumat(r)).toEqual([...Array(9).fill('7,1:500,00'), '7,1:413,05', 'curbe:36'])
+  })
+})
+
+describe('celelalte grosimi la 500 m (regula CTC 12.12)', () => {
+  it('T9: 8 mm = 1802,97 m -> 500/500/500/302,97; 8,8 mm = 506,61 m -> 500/6,61', () => {
+    const r = imparteInPv([...tevi('610X7.1', 4000000), ...tevi('610X8', 1802970), ...tevi('610X8.8', 506610)])
+    expect(rezumat(r)).toEqual([...Array(8).fill('7,1:500,00'), '8:500,00', '8:500,00', '8:500,00', '8:302,97', '8,8:500,00', '8,8:6,61'])
+  })
+  it('grosime secundară multiplu exact de pas: fără PV de 0 m', () => {
+    const r = imparteInPv([...tevi('610X7.1', 1500000), ...tevi('610X8.8', 1000000)])
+    expect(rezumat(r)).toEqual(['7,1:500,00', '7,1:500,00', '7,1:500,00', '8,8:500,00', '8,8:500,00'])
+  })
+  it('imparteToateGrosimile: false = un PV cu lungimea totală (regula veche)', () => {
+    const r = imparteInPv([...tevi('610X7.1', 1000000), ...tevi('610X8.8', 506610)], { ...CONFIG_IZOLATIE, imparteToateGrosimile: false })
+    expect(rezumat(r)).toEqual(['7,1:500,00', '7,1:500,00', '8,8:506,61'])
   })
 })
 
