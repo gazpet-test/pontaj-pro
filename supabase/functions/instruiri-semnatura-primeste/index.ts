@@ -58,9 +58,22 @@ Deno.serve(async (req: Request) => {
   if (req.method !== 'POST') return new Response(null, { status: 405, headers: new Headers({ ...ANTETE, Allow: 'GET, POST' }) })
   const lungime = Number(req.headers.get('content-length') || '0')
   if (lungime > MAX_CORP) return json({ ok: false, mesaj: MESAJE.cerere }, 413)
+  // citire INCREMENTALĂ, oprită la plafon (nu se bazează pe Content-Length): corpul peste MAX_CORP nu ajunge niciodată integral în memorie
   let text = ''
-  try { text = await req.text() } catch { return json({ ok: false, mesaj: MESAJE.cerere }, 400) }
-  if (text.length > MAX_CORP) return json({ ok: false, mesaj: MESAJE.cerere }, 413)
+  try {
+    const rd = req.body?.getReader()
+    if (!rd) return json({ ok: false, mesaj: MESAJE.cerere }, 400)
+    const parti: Uint8Array[] = []; let total = 0
+    for (;;) {
+      const { done, value } = await rd.read()
+      if (done) break
+      total += value.length
+      if (total > MAX_CORP) { try { await rd.cancel() } catch { /* ignorat */ } return json({ ok: false, mesaj: MESAJE.cerere }, 413) }
+      parti.push(value)
+    }
+    const toti = new Uint8Array(total); let q = 0; for (const x of parti) { toti.set(x, q); q += x.length }
+    text = new TextDecoder().decode(toti)
+  } catch { return json({ ok: false, mesaj: MESAJE.cerere }, 400) }
   let corp: unknown = null
   try { corp = JSON.parse(text) } catch { return json({ ok: false, mesaj: MESAJE.cerere }, 400) }
   const sb = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, { auth: { persistSession: false } })

@@ -33,8 +33,12 @@ Deno.serve(async (req: Request) => {
     },
     descarca: async (cale: string) => {
       const { data, error } = await sb.storage.from(BUCKET_SEMNATURI).download(cale)
-      if (error || !data) return null
-      return new Uint8Array(await data.arrayBuffer())
+      if (error) {
+        const st = Number((error as { status?: number, statusCode?: number | string }).status ?? (error as { statusCode?: number | string }).statusCode)
+        if (st === 404 || st === 400 || /not.?found/i.test(String((error as Error).message))) return null   // fișier inexistent
+        throw error                                                                                         // orice altă eroare de Storage = eroare de serviciu (502), nu „lipsă”
+      }
+      return data ? new Uint8Array(await data.arrayBuffer()) : null
     },
   })
   return json(rez.corp, rez.status)

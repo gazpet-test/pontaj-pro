@@ -49,7 +49,7 @@ export async function valideazaPng(b) {
   if (!(b instanceof Uint8Array) || b.length < 100 || b.length > MAX_PNG) return nu('marime')
   const SIG = [137, 80, 78, 71, 13, 10, 26, 10]
   if (!SIG.every((v, i) => b[i] === v)) return nu('semnatura')
-  let p = 8, w = 0, h = 0, idat = 0, iend = false, prima = true, adancime = 0, culoare = 0
+  let p = 8, w = 0, h = 0, idat = 0, iend = false, prima = true, adancime = 0, culoare = 0, plte = 0, idatInchis = false
   const idatBucati = []
   while (p < b.length) {
     if (iend || p + 12 > b.length) return nu('structura')
@@ -60,13 +60,17 @@ export async function valideazaPng(b) {
       if (tip !== 'IHDR' || len !== 13) return nu('ihdr')
       w = u32(b, p + 8); h = u32(b, p + 12)
       adancime = b[p + 16]; culoare = b[p + 17]; const interlace = b[p + 20]
-      if (![1, 2, 4, 8, 16].includes(adancime) || ![0, 2, 3, 4, 6].includes(culoare) || b[p + 18] !== 0 || b[p + 19] !== 0 || interlace !== 0) return nu('ihdr')   // doar fără interlace (canvas-ul nu produce altfel)
+      if (!ADANCIMI[culoare] || !ADANCIMI[culoare].includes(adancime) || b[p + 18] !== 0 || b[p + 19] !== 0 || interlace !== 0) return nu('ihdr')   // doar fără interlace (canvas-ul nu produce altfel)
       prima = false
-    } else if (tip === 'IDAT') { idat++; idatBucati.push(b.subarray(p + 8, p + 8 + len)) }
+    } else if (tip === 'IHDR') return nu('structura')                                   // un singur IHDR, primul
+    else if (tip === 'IDAT') { if (idatInchis) return nu('structura'); idat++; idatBucati.push(b.subarray(p + 8, p + 8 + len)) }   // IDAT-urile sunt consecutive
+    else if (tip === 'PLTE') { if (idat || plte || len % 3 !== 0 || len === 0 || len > 768 || [0, 4].includes(culoare)) return nu('structura'); plte++ }
+    else if (!(b[p + 4] & 0x20) && tip !== 'IEND') return nu('structura')               // bucată critică necunoscută (litera mare la început)
     else if (tip === 'IEND') { if (len !== 0) return nu('structura'); iend = true }
+    if (tip !== 'IDAT' && idat) idatInchis = true
     p += 12 + len
   }
-  if (!iend || !idat || p !== b.length) return nu('structura')
+  if (!iend || !idat || p !== b.length || (culoare === 3 && !plte)) return nu('structura')
   if (w < DIM.wMin || w > DIM.wMax || h < DIM.hMin || h > DIM.hMax) return nu('dimensiuni')
   // DECODARE: datele IDAT concatenate trebuie să se desfacă (zlib) EXACT în h × (1 + octeți/rând) octeți, cu octeți de filtru 0–4; plafon de resurse = dimensiunea așteptată (+1)
   const canale = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[culoare]
@@ -78,6 +82,7 @@ export async function valideazaPng(b) {
   for (let y = 0; y < h; y++) if (brut[y * (octetiRand + 1)] > 4) return nu('decodare')
   return { ok: true, w, h, marime: b.length }
 }
+const ADANCIMI = { 0: [1, 2, 4, 8, 16], 2: [8, 16], 3: [1, 2, 4, 8], 4: [8, 16], 6: [8, 16] }   // combinații culoare × adâncime permise de PNG
 const MAX_DECODAT = 2000 * 800 * 8 + 800   // plafon absolut (RGBA 16-bit ar depăși, dar atunci ar pica și la mărime)
 const cat = (parti) => { const o = new Uint8Array(parti.reduce((a, x) => a + x.length, 0)); let q = 0; for (const x of parti) { o.set(x, q); q += x.length } return o }
 // zlib → octeți, oprit la limită + 1 (bombă de decompresie); orice eroare / flux trunchiat → null
@@ -160,11 +165,17 @@ export async function proceseazaDepunere({ corp, get, cheieHmac, rpc, urca, ster
 
 // ── F2: semnăturile persoanelor prezente dintr-un dosar (autentificată). rpcUser = RPC cu JWT-ul utilizatorului (dreptul e verificat de BD); service_role DOAR pentru citire:
 // citesteActive(ids) → [{employee_id, fisier_path}], citesteAsteptare(ids) → [{id, employee_id, fisier_path}], descarca(cale) → Uint8Array | null.
-export async function proceseazaSemnaturiZi({ ziId, rpcUser, citesteActive, citesteAsteptare, descarca }) {
+export async function proceseazaSemnaturiZi(dep) {
+  // erorile de serviciu (Storage / citiri) NU se confundă cu „nu există semnătură”: ies ca 502, nu ca 200 cu imagini lipsă
+  try { return await semnaturiZi(dep) } catch { return { status: 502, corp: { ok: false, mesaj: 'Serviciul de semnături nu este disponibil momentan.' } } }
+}
+// descarca(cale) → Uint8Array | null (null DOAR dacă fișierul nu există) sau aruncă la orice altă eroare de Storage
+async function semnaturiZi({ ziId, rpcUser, citesteActive, citesteAsteptare, descarca }) {
   if (!Number.isInteger(ziId) || ziId <= 0) return { status: 400, corp: { ok: false, mesaj: MESAJE.cerere } }
   const st = await rpcUser('fn_instruiri_semnatura_status', { p_zi: ziId })
   if (st.error) return { status: 403, corp: { ok: false, mesaj: 'Fără drept pe acest dosar.' } }
-  const rows = Array.isArray(st.data) ? st.data : []
+  if (!Array.isArray(st.data)) return { status: 502, corp: { ok: false, mesaj: 'Răspuns neașteptat de la server.' } }
+  const rows = st.data
   if (rows.length > MAX_ANGAJATI_ZI) return { status: 400, corp: { ok: false, mesaj: MESAJE.cerere } }
   const ids = rows.map(x => x.employee_id)
   const out = {}

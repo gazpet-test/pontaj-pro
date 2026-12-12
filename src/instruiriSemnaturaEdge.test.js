@@ -107,6 +107,36 @@ describe('valideazaPng — decodare zlib', () => {
   })
 })
 
+describe('valideazaPng — structură PNG', () => {
+  const ihdrBytes = (b) => b.subarray(8, 8 + 12 + 13)
+  it('combinație culoare × adâncime nepermisă (RGBA pe 1 bit) → ihdr', async () => {
+    const b = png(600, 200); b[8 + 8 + 8] = 1   // adâncime 1; CRC-ul IHDR devine greșit, deci refacem CRC-ul
+    const c = crc(b.subarray(12, 8 + 8 + 13)); b.set(be32(c), 8 + 8 + 13)
+    expect((await valideazaPng(b)).motiv).toBe('ihdr')
+  })
+  it('al doilea IHDR, bucată critică necunoscută, PLTE după IDAT, IDAT neconsecutive → structura', async () => {
+    const dateIhdr = cat(be32(600), be32(200), Uint8Array.of(8, 6, 0, 0, 0))
+    const inchide = (x) => png(600, 200, { extra: x })
+    expect((await valideazaPng(inchide(chunk('IHDR', dateIhdr)))).motiv).toBe('structura')
+    expect((await valideazaPng(inchide(chunk('ABCD', new Uint8Array(120))))).motiv).toBe('structura')
+    expect((await valideazaPng(inchide(chunk('PLTE', new Uint8Array(120))))).motiv).toBe('structura')
+    // IDAT – tEXt – IDAT: construim manual
+    const mic = new Uint8Array(zlib.deflateSync(new Uint8Array((600 * 4 + 1) * 200)))
+    const ihdr = chunk('IHDR', dateIhdr)
+    const nec = cat(SIG, ihdr, chunk('IDAT', mic.subarray(0, 20)), chunk('tEXt', new Uint8Array(120)), chunk('IDAT', mic.subarray(20)), chunk('IEND', new Uint8Array(0)))
+    expect((await valideazaPng(nec)).motiv).toBe('structura')
+    const cons = cat(SIG, ihdr, chunk('tEXt', new Uint8Array(120)), chunk('IDAT', mic.subarray(0, 20)), chunk('IDAT', mic.subarray(20)), chunk('IEND', new Uint8Array(0)))
+    expect((await valideazaPng(cons)).ok).toBe(true)
+  })
+  it('culoare indexată fără PLTE → structura', async () => {
+    const ihdr = chunk('IHDR', cat(be32(600), be32(200), Uint8Array.of(8, 3, 0, 0, 0)))
+    const idat = chunk('IDAT', new Uint8Array(zlib.deflateSync(new Uint8Array((600 + 1) * 200))))
+    const f = cat(SIG, ihdr, chunk('tEXt', new Uint8Array(120)), idat, chunk('IEND', new Uint8Array(0)))
+    expect((await valideazaPng(f)).motiv).toBe('structura')
+  })
+  void ihdrBytes
+})
+
 describe('tipImagine (semnături active existente)', () => {
   it('png / jpeg / webp după magic bytes; altceva → null', () => {
     const z = new Uint8Array(20)
@@ -271,6 +301,15 @@ describe('proceseazaSemnaturiZi (F2)', () => {
     const m = mediuF2({ rows: [{ employee_id: 1, are_activa: true, asteptare_id: null }], active: [{ employee_id: 1, fisier_path: 'nou.png', id: 9 }, { employee_id: 1, fisier_path: 'vechi.png', id: 2 }], fisiere: { 'nou.png': PNG_OK, 'vechi.png': Uint8Array.of(0xff, 0xd8, 0xff, ...new Uint8Array(30)) } })
     const r = await proceseazaSemnaturiZi(m)
     expect(r.corp.semnaturi[1].activa).toBe(durl(PNG_OK))
+  })
+  it('eroare la descărcare din Storage → 502 (nu 200 cu imagini lipsă); răspuns RPC cu formă neașteptată → 502', async () => {
+    const m = mediuF2({ rows: [{ employee_id: 1, are_activa: true, asteptare_id: null }], active: [{ employee_id: 1, fisier_path: 'a.png', id: 1 }] })
+    m.descarca = vi.fn(async () => { throw new Error('storage jos') })
+    expect((await proceseazaSemnaturiZi(m)).status).toBe(502)
+    const n = mediuF2({ rows: [] }); n.rpcUser = vi.fn(async () => ({ data: { x: 1 }, error: null }))
+    expect((await proceseazaSemnaturiZi(n)).status).toBe(502)
+    const o = mediuF2({ rows: [{ employee_id: 1, are_activa: true, asteptare_id: null }] }); o.citesteActive = vi.fn(async () => { throw new Error('db') })
+    expect((await proceseazaSemnaturiZi(o)).status).toBe(502)
   })
   it('prea mulți oameni într-un dosar → 400; dosar fără prezenți → 200 gol fără citiri', async () => {
     const multi = Array.from({ length: 301 }, (_, i) => ({ employee_id: i + 1, are_activa: false, asteptare_id: null }))
