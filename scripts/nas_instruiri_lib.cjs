@@ -6,7 +6,6 @@ const crypto = require('crypto')
 
 const SUBFOLDER = 'instruiri zilnice'
 const MAX_PDF = 10 * 1024 * 1024
-const LOCK_VECHI_MS = 10 * 60 * 1000
 // aceeași formă ca CHECK-ul instruiri_setari_folder_nas_ck din 20270226a: un singur nivel, fără separatori / „..”
 const FOLDER_OK = /^[A-Za-z0-9ĂÂÎȘȚăâîșț][A-Za-z0-9ĂÂÎȘȚăâîșț ._()+&,-]*$/
 const folderOk = f => typeof f === 'string' && f.length >= 1 && f.length <= 120 && f === f.trim() && FOLDER_OK.test(f) && !f.includes('..')
@@ -24,42 +23,29 @@ function caleFizica(base, folder, fisier) {
   return { dirProiect, dir, fisier: f, relativ: `${path.basename(b)}/${folder}/${SUBFOLDER}/${fisier}` }
 }
 
-// lock pe DESTINAȚIE (folder + dată: toate dosarele care scriu același fișier folosesc același lock), cu PROPRIETAR: conținutul lock-ului = un token unic; creare EXCLUSIVĂ („wx”);
-// un lock mai vechi de 10 minute (proces mort) se preia ATOMIC (rename într-un nume unic: din doi preluători câștigă unul), iar eliberarea șterge DOAR lock-ul cu tokenul propriu
-function ia(fs, lock, token, acum) {
-  for (let i = 0; i < 2; i++) {
-    try { fs.writeFileSync(lock, token, { flag: 'wx' }); return true } catch (e) {
-      if (!e || e.code !== 'EEXIST') throw e
-      let vechi = false
-      try { vechi = acum() - fs.statSync(lock).mtimeMs > LOCK_VECHI_MS } catch { vechi = false }
-      if (!vechi) return false
-      const mort = `${lock}.vechi.${token}`
-      try { fs.renameSync(lock, mort) } catch { return false }
-      try { fs.unlinkSync(mort) } catch { /* ignorat */ }
-    }
-  }
-  return false
-}
-function elibereaza(fs, lock, token) {
-  try { if (String(fs.readFileSync(lock)) === token) fs.unlinkSync(lock) } catch { /* lock deja sters sau al altcuiva */ }
-}
-// publică fișierul FĂRĂ suprascriere: link dur din temporar (EEXIST dacă ținta există), cu rezervă copyFile EXCL pe volume fără link-uri dure
-function publica(fs, tmp, tinta) {
-  try { fs.linkSync(tmp, tinta) } catch (e) {
-    if (e && e.code === 'EEXIST') throw e
-    fs.copyFileSync(tmp, tinta, fs.constants.COPYFILE_EXCL)
-  }
+// FĂRĂ lock: corectitudinea nu depinde de excluderea reciprocă a proceselor (un lock pe fișiere nu poate fi făcut atomic fără sprijin de la filesystem), ci de PUBLICAREA ATOMICĂ FĂRĂ SUPRASCRIERE:
+// fișierul complet se scrie întâi într-un temporar cu nume unic, apoi se publică printr-un link dur (linkSync eșuează cu EEXIST dacă ținta există; fișierul apare dintr-o dată și complet).
+// Două procese pe aceeași țintă: unul publică, celălalt primește EEXIST și compară conținutul (identic = gata; diferit = nume cu sufix, unic pe dosar). Nu există stare intermediară vizibilă.
+// FĂRĂ rezervă „copyFile”: o copiere nu e atomică (fișier parțial vizibil după o întrerupere). Dacă filesystemul nu admite link-uri dure, publicarea EȘUEAZĂ cu mesaj clar (verificare de instalare: docs/executie/INSTRUIRI_E4.md).
+function incearca(fs, fisier, bytes, h, sufixTmp) {
+  const citit = () => (sha(fs.readFileSync(fisier)) === h ? 'identic' : 'diferit')
+  if (fs.existsSync(fisier)) return citit()
+  const tmp = `${fisier}.${sufixTmp()}.tmp`
+  fs.writeFileSync(tmp, bytes)
+  try { fs.linkSync(tmp, fisier); return 'scris' } catch (e) {
+    if (e && e.code === 'EEXIST') return citit()
+    throw new Error(`publicare fara suprascriere imposibila (link dur indisponibil pe acest sistem de fisiere?): ${e && (e.code || e.message)}`)
+  } finally { try { fs.unlinkSync(tmp) } catch { /* temporar deja sters */ } }
 }
 
-// rows = rezultatul fn_instruiri_nas_de_facut; rpc(nume,args) → {data,error}; descarca(cale) → Buffer; fs = { existsSync, mkdirSync, readFileSync, writeFileSync, linkSync, copyFileSync, constants, renameSync, statSync, unlinkSync }
-async function proceseaza({ rows, rpc, descarca, fs, base, dryRun = false, log = () => {}, acum = () => Date.now(), sufixTmp = () => crypto.randomBytes(4).toString('hex') }) {
+// rows = rezultatul fn_instruiri_nas_de_facut; rpc(nume,args) → {data,error}; descarca(cale) → Buffer; fs = { existsSync, mkdirSync, readFileSync, writeFileSync, linkSync, statSync, unlinkSync }
+async function proceseaza({ rows, rpc, descarca, fs, base, dryRun = false, log = () => {}, sufixTmp = () => crypto.randomBytes(4).toString('hex') }) {
   const rez = { copiate: 0, sarite: 0, esuate: 0 }
   const esec = async (z, motiv) => {   // notează încercarea (rotația cozii) și motivul; eșecul notării nu oprește bucla
     if (dryRun) return
     try { const r = await rpc('fn_instruiri_nas_esec', { p_zi: z.zi_id, p_eroare: motiv }); if (r && r.error) log(`  (nu am putut nota esecul #${z.zi_id}: ${r.error.message || r.error})`) } catch (e) { log(`  (nu am putut nota esecul #${z.zi_id}: ${e.message})`) }
   }
   for (const z of rows) {
-    let lock = null, token = null
     try {
       if (!z.cale_ok || !caleOk(z.proiect_id, z.data, z.pdf_path)) { log(`skip #${z.zi_id}: calea PDF invalida`); await esec(z, 'calea PDF invalida'); rez.sarite++; continue }
       if (!z.folder_nas) { log(`skip #${z.zi_id}: proiectul ${z.proiect_id} nu are folder_nas (nu se ghiceste folderul)`); rez.sarite++; continue }
@@ -70,26 +56,15 @@ async function proceseaza({ rows, rpc, descarca, fs, base, dryRun = false, log =
       if (!pdfValid(bytes)) throw new Error('PDF lipsa / prea mare / nu e PDF')
       if (dryRun) { log(`[DRY] as scrie ${c.relativ}`); rez.copiate++; continue }
       fs.mkdirSync(c.dir, { recursive: true })   // doar subfolderul „instruiri zilnice” se creeaza daca lipseste
-      lock = path.join(c.dir, `.instruiri_${z.data}.lock`)   // pe destinatie (folder + data), nu pe dosar
-      token = `${process.pid}-${Date.now()}-${sufixTmp()}`
-      if (!ia(fs, lock, token, acum)) { lock = null; log(`skip #${z.zi_id}: alta instanta scrie in aceeasi destinatie`); rez.sarite++; continue }
-      // sub lock: destinatia se (re)evalueaza; alt continut sub acelasi nume => nu se suprascrie, sufix cu id-ul dosarului
-      if (fs.existsSync(c.fisier) && sha(fs.readFileSync(c.fisier)) !== sha(bytes)) c = caleFizica(base, z.folder_nas, numeFisier(z.data, z.zi_id, true))
-      if (!fs.existsSync(c.fisier)) {
-        const tmp = `${c.fisier}.${sufixTmp()}.tmp`
-        fs.writeFileSync(tmp, bytes)
-        try { publica(fs, tmp, c.fisier) }
-        catch (e) { if (!(e && e.code === 'EEXIST') || sha(fs.readFileSync(c.fisier)) !== sha(bytes)) throw e.code === 'EEXIST' ? new Error('fisierul tinta a aparut intre timp cu alt continut (nu se suprascrie)') : e }
-        finally { try { fs.unlinkSync(tmp) } catch { /* temporar deja sters */ } }
-      } else if (sha(fs.readFileSync(c.fisier)) !== sha(bytes)) {
-        throw new Error('fisierul tinta exista cu alt continut (nu se suprascrie)')
-      }
+      const h = sha(bytes)
+      let t = incearca(fs, c.fisier, bytes, h, sufixTmp)
+      if (t === 'diferit') { c = caleFizica(base, z.folder_nas, numeFisier(z.data, z.zi_id, true)); t = incearca(fs, c.fisier, bytes, h, sufixTmp) }   // alt conținut sub același nume: nu se suprascrie, sufix cu id-ul dosarului
+      if (t === 'diferit') throw new Error('fisierul tinta exista cu alt continut (nu se suprascrie)')
       const r = await rpc('fn_instruiri_nas_marcheaza', { p_zi: z.zi_id, p_pdf_path: z.pdf_path, p_nas_path: c.relativ })
       if (r.error) throw new Error('marcare: ' + (r.error.message || r.error))
       if (r.data !== true) throw new Error('marcare respinsa (dosarul nu mai e eligibil, e deja marcat sau PDF-ul s-a schimbat)')
       log(`ok #${z.zi_id} ${c.relativ}`); rez.copiate++
     } catch (e) { log(`ESEC #${z.zi_id}: ${e.message}`); await esec(z, e.message); rez.esuate++ }
-    finally { if (lock) elibereaza(fs, lock, token) }
   }
   return rez
 }

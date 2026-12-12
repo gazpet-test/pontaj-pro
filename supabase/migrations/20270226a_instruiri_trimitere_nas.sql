@@ -150,37 +150,45 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
    ORDER BY z.id
 $fn$;
 
--- revendicarea: UN singur UPDATE condiționat (aceleași reguli de timp) — doi executanți în paralel: unul singur primește TRUE
-CREATE FUNCTION public.fn_instruiri_trimitere_revendica(p_zi bigint, p_acum timestamptz) RETURNS boolean
+-- revendicarea: UN singur UPDATE condiționat (aceleași reguli de timp) — doi executanți în paralel: unul singur primește rândul; rândul întors are datele CITITE DUPĂ revendicare
+-- (calea PDF, proiect, destinatari), ca trimiterea să folosească exact ce a validat revendicarea, nu lista veche; zero rânduri = nu a revendicat
+CREATE FUNCTION public.fn_instruiri_trimitere_revendica(p_zi bigint, p_acum timestamptz)
+RETURNS TABLE (zi_id bigint, proiect_id bigint, data date, pdf_path text, cale_ok boolean, proiect_nume text, destinatari text[], lipsa text[])
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
+DECLARE v_p bigint; v_d date; v_pdf text; v_nume text;
 BEGIN
   UPDATE public.instruiri_zi z SET trimitere_stare = 'in_curs', trimitere_pornita_la = now(), trimitere_eroare = NULL, updated_at = now()
    WHERE z.id = p_zi AND z.status = 'confirmat' AND z.trimitere_stare = 'netrimis' AND z.pdf_path IS NOT NULL
      AND z.data = (p_acum AT TIME ZONE 'Europe/Bucharest')::date
      AND (p_acum AT TIME ZONE 'Europe/Bucharest')::time < time '09:00'
      AND z.confirmat_la <= p_acum - interval '5 minutes'
-     AND EXISTS (SELECT 1 FROM public.profiles c JOIN public.executie_proiecte p ON p.id = z.proiect_id WHERE c.id = z.confirmat_de AND (c.is_owner OR (c.employee_id IS NOT NULL AND c.employee_id IN (p.mp_employee_id, p.sef_santier_employee_id))));
-  RETURN FOUND;
+     AND EXISTS (SELECT 1 FROM public.profiles c JOIN public.executie_proiecte p ON p.id = z.proiect_id WHERE c.id = z.confirmat_de AND (c.is_owner OR (c.employee_id IS NOT NULL AND c.employee_id IN (p.mp_employee_id, p.sef_santier_employee_id))))
+  RETURNING z.proiect_id, z.data, z.pdf_path INTO v_p, v_d, v_pdf;
+  IF NOT FOUND THEN RETURN; END IF;
+  SELECT p.nume INTO v_nume FROM public.executie_proiecte p WHERE p.id = v_p;
+  RETURN QUERY SELECT p_zi, v_p, v_d, v_pdf, public.fn_instruiri_cale_pdf_ok(v_p, v_d, v_pdf), v_nume, public.fn_instruiri_destinatari(v_p, false), public.fn_instruiri_destinatari_lipsa(v_p, false);
 END $fn$;
 
--- rezultatul: doar dintr-o trimitere „in_curs”; „trimis” trece dosarul în status „trimis”; dacă dosarul nu mai e „confirmat” (anulat între timp) rezultatul e „necunoscut” (mailul poate fi plecat)
-CREATE FUNCTION public.fn_instruiri_trimitere_rezultat(p_zi bigint, p_stare text, p_catre text[], p_id_extern text, p_eroare text) RETURNS boolean
+-- rezultatul (întoarce starea efectiv scrisă, NULL dacă a fost refuzat): doar dintr-o trimitere „in_curs”; „trimis” trece dosarul în status „trimis”; dacă dosarul nu mai e „confirmat” (anulat între timp) rezultatul e „necunoscut” (mailul poate fi plecat)
+CREATE FUNCTION public.fn_instruiri_trimitere_rezultat(p_zi bigint, p_stare text, p_catre text[], p_id_extern text, p_eroare text) RETURNS text
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
-DECLARE v_status text; v_t text;
+DECLARE v_status text; v_t text; v_rez text;
 BEGIN
   IF p_stare IS NULL OR p_stare NOT IN ('trimis', 'esuat', 'necunoscut') THEN
     RAISE EXCEPTION 'stare invalida' USING ERRCODE = 'invalid_parameter_value';
   END IF;
   SELECT z.status, z.trimitere_stare INTO v_status, v_t FROM public.instruiri_zi z WHERE z.id = p_zi FOR UPDATE;
-  IF NOT FOUND OR v_t <> 'in_curs' THEN RETURN false; END IF;
+  IF NOT FOUND OR v_t <> 'in_curs' THEN RETURN NULL; END IF;
+  v_rez := p_stare;
   IF p_stare = 'trimis' AND v_status = 'confirmat' AND p_catre IS NOT NULL AND cardinality(p_catre) > 0 THEN
     UPDATE public.instruiri_zi SET status = 'trimis', trimis_la = now(), trimis_catre = p_catre, trimitere_stare = 'trimis', trimitere_id_extern = left(p_id_extern, 200), trimitere_eroare = NULL, updated_at = now() WHERE id = p_zi;
   ELSIF p_stare = 'trimis' THEN
+    v_rez := 'necunoscut';
     UPDATE public.instruiri_zi SET trimitere_stare = 'necunoscut', trimitere_id_extern = left(p_id_extern, 200), trimitere_eroare = 'mail plecat, dar dosarul nu mai e confirmat sau lista de destinatari e goala: verifica in Resend', updated_at = now() WHERE id = p_zi;
   ELSE
     UPDATE public.instruiri_zi SET trimitere_stare = p_stare, trimitere_eroare = left(coalesce(p_eroare, 'fara detalii'), 500), trimitere_id_extern = left(p_id_extern, 200), updated_at = now() WHERE id = p_zi;
   END IF;
-  RETURN true;
+  RETURN v_rez;   -- starea EFECTIV înregistrată (poate fi „necunoscut” deși apelantul a cerut „trimis”); NULL = refuzat
 END $fn$;
 
 -- „in_curs” fără răspuns > 15 minute (funcție căzută la mijloc) → „necunoscut”: NU se retrimite orbește, omul verifică în Resend / Trimise
@@ -223,7 +231,7 @@ BEGIN
   RETURN v_id;
 END $fn$;
 
-CREATE FUNCTION public.fn_instruiri_alerta_rezultat(p_id bigint, p_stare text, p_catre text[], p_eroare text) RETURNS boolean
+CREATE FUNCTION public.fn_instruiri_alerta_rezultat(p_id bigint, p_stare text, p_catre text[], p_eroare text) RETURNS text
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
 BEGIN
   IF p_stare IS NULL OR p_stare NOT IN ('trimis', 'esuat', 'necunoscut') THEN
@@ -231,7 +239,8 @@ BEGIN
   END IF;
   UPDATE public.instruiri_alerte SET stare = p_stare, trimis_la = CASE WHEN p_stare = 'trimis' THEN now() END, catre = p_catre, eroare = left(p_eroare, 500)
    WHERE id = p_id AND stare = 'in_curs';
-  RETURN FOUND;
+  IF NOT FOUND THEN RETURN NULL; END IF;   -- refuzat (ex.: expirat între timp în „necunoscut”): apelantul NU raportează „trimis”
+  RETURN p_stare;
 END $fn$;
 
 -- 7. coada NAS: dosare confirmate / trimise cu PDF, încă necopiate, ale căror proiecte AU folder_nas (fără folder = nu intră în coadă, deci nu blochează pe nimeni); un dosar încercat în ultimele 10 minute

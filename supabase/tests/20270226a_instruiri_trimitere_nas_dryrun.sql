@@ -44,10 +44,10 @@ BEGIN
   SELECT count(*) INTO n FROM public.fn_instruiri_trimitere_de_facut(TIMESTAMPTZ '2027-03-15 09:00:00+02'); IF n <> 0 THEN RAISE EXCEPTION 'trimitere: NICIODATA de la 09:00'; END IF;
   SELECT count(*) INTO n FROM public.fn_instruiri_trimitere_de_facut(TIMESTAMPTZ '2027-03-16 08:30:00+02'); IF n <> 0 THEN RAISE EXCEPTION 'trimitere: alta zi'; END IF;
   -- vara (EEST, UTC+3): 08:30 locale = 05:30 UTC; dosar de vara confirmat la 08:00 locale; 08:59 locale permis, 09:00 locale nu
-  IF public.fn_instruiri_trimitere_revendica(z, TIMESTAMPTZ '2027-03-15 09:00:00+02') THEN RAISE EXCEPTION 'revendicare dupa 09:00'; END IF;
-  IF public.fn_instruiri_trimitere_revendica(z, TIMESTAMPTZ '2027-03-15 08:04:00+02') THEN RAISE EXCEPTION 'revendicare inainte de 5 minute'; END IF;
-  IF NOT public.fn_instruiri_trimitere_revendica(z, TIMESTAMPTZ '2027-03-15 08:10:00+02') THEN RAISE EXCEPTION 'revendicare valida respinsa'; END IF;
-  IF public.fn_instruiri_trimitere_revendica(z, TIMESTAMPTZ '2027-03-15 08:10:00+02') THEN RAISE EXCEPTION 'a doua revendicare trebuia refuzata'; END IF;
+  IF EXISTS (SELECT 1 FROM public.fn_instruiri_trimitere_revendica(z, TIMESTAMPTZ '2027-03-15 09:00:00+02')) THEN RAISE EXCEPTION 'revendicare dupa 09:00'; END IF;
+  IF EXISTS (SELECT 1 FROM public.fn_instruiri_trimitere_revendica(z, TIMESTAMPTZ '2027-03-15 08:04:00+02')) THEN RAISE EXCEPTION 'revendicare inainte de 5 minute'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.fn_instruiri_trimitere_revendica(z, TIMESTAMPTZ '2027-03-15 08:10:00+02')) THEN RAISE EXCEPTION 'revendicare valida respinsa'; END IF;
+  IF EXISTS (SELECT 1 FROM public.fn_instruiri_trimitere_revendica(z, TIMESTAMPTZ '2027-03-15 08:10:00+02')) THEN RAISE EXCEPTION 'a doua revendicare trebuia refuzata'; END IF;
   IF (SELECT count(*) FROM public.fn_instruiri_trimitere_de_facut(TIMESTAMPTZ '2027-03-15 08:10:00+02')) <> 0 THEN RAISE EXCEPTION 'dosarul revendicat mai apare in lista'; END IF;
   RESET ROLE;
   RAISE NOTICE 'ferestre + revendicare ok';
@@ -80,7 +80,7 @@ BEGIN
   UPDATE public.instruiri_zi SET confirmat_de = 'f0000000-0000-4000-8000-0000000000d1' WHERE id = z;   -- scriitor simplu (nu MP / sef / owner)
   SET LOCAL ROLE service_role;
   SELECT count(*) INTO n FROM public.fn_instruiri_trimitere_de_facut(TIMESTAMPTZ '2027-03-22 08:30:00+02') WHERE zi_id = z; IF n <> 0 THEN RAISE EXCEPTION 'confirmat de un scriitor simplu: nu trebuia sa intre in trimiterea automata'; END IF;
-  IF public.fn_instruiri_trimitere_revendica(z, TIMESTAMPTZ '2027-03-22 08:30:00+02') THEN RAISE EXCEPTION 'revendicare pe dosar confirmat de un scriitor simplu'; END IF;
+  IF EXISTS (SELECT 1 FROM public.fn_instruiri_trimitere_revendica(z, TIMESTAMPTZ '2027-03-22 08:30:00+02')) THEN RAISE EXCEPTION 'revendicare pe dosar confirmat de un scriitor simplu'; END IF;
   RESET ROLE;
   UPDATE public.instruiri_zi SET confirmat_de = 'f0000000-0000-4000-8000-0000000000a1' WHERE id = z;   -- owner
   SET LOCAL ROLE service_role;
@@ -106,10 +106,10 @@ DECLARE z bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'z'); r record;
 BEGIN
   SET LOCAL ROLE service_role;
   BEGIN PERFORM public.fn_instruiri_trimitere_rezultat(z, 'altceva', NULL, NULL, NULL); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
-  IF NOT public.fn_instruiri_trimitere_rezultat(z, 'trimis', ARRAY['mp@test.ro', 'sef@test.ro'], 're_123', NULL) THEN RAISE EXCEPTION 'rezultat trimis respins'; END IF;
+  IF public.fn_instruiri_trimitere_rezultat(z, 'trimis', ARRAY['mp@test.ro', 'sef@test.ro'], 're_123', NULL) IS DISTINCT FROM 'trimis' THEN RAISE EXCEPTION 'rezultat trimis respins'; END IF;
   SELECT status, trimitere_stare, trimis_catre, trimitere_id_extern, trimis_la IS NOT NULL AS la INTO r FROM public.instruiri_zi WHERE id = z;
   IF r.status <> 'trimis' OR r.trimitere_stare <> 'trimis' OR r.trimis_catre <> ARRAY['mp@test.ro', 'sef@test.ro'] OR r.trimitere_id_extern <> 're_123' OR NOT r.la THEN RAISE EXCEPTION 'rezultat: stare gresita %', r; END IF;
-  IF public.fn_instruiri_trimitere_rezultat(z, 'esuat', NULL, NULL, 'x') THEN RAISE EXCEPTION 'rezultat dupa trimis trebuia refuzat'; END IF;
+  IF public.fn_instruiri_trimitere_rezultat(z, 'esuat', NULL, NULL, 'x') IS NOT NULL THEN RAISE EXCEPTION 'rezultat dupa trimis trebuia refuzat'; END IF;
   RESET ROLE;
   RAISE NOTICE 'rezultat ok';
 END $t$;
@@ -133,21 +133,27 @@ DECLARE z1 bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'z1'); z2 bigint :=
 BEGIN
   SET LOCAL ROLE service_role;
   -- esec: stare 'esuat' cu eroare; nu se retrimite singur (nu mai e „netrimis”)
-  IF NOT public.fn_instruiri_trimitere_revendica(z1, TIMESTAMPTZ '2027-03-16 08:10:00+02') THEN RAISE EXCEPTION 'z1 revendicare'; END IF;
-  IF NOT public.fn_instruiri_trimitere_rezultat(z1, 'esuat', NULL, NULL, 'Resend 422') THEN RAISE EXCEPTION 'z1 esuat'; END IF;
+  -- revendicarea intoarce datele CITITE DUPA revendicare: calea PDF schimbata intre listare si revendicare apare cu valoarea noua
+  SELECT l.pdf_path INTO r FROM public.fn_instruiri_trimitere_de_facut(TIMESTAMPTZ '2027-03-16 08:10:00+02') l WHERE l.zi_id = z1;
+  RESET ROLE;
+  UPDATE public.instruiri_zi SET pdf_path = (SELECT proiect_id::text FROM public.instruiri_zi WHERE id = z1) || '/instruiri/2027-03-16/instruiri_2027-03-16_zz99aa.pdf' WHERE id = z1;
+  SET LOCAL ROLE service_role;
+  SELECT * INTO r FROM public.fn_instruiri_trimitere_revendica(z1, TIMESTAMPTZ '2027-03-16 08:10:00+02');
+  IF r.zi_id IS DISTINCT FROM z1 OR r.pdf_path NOT LIKE '%_zz99aa.pdf' OR NOT r.cale_ok OR r.proiect_nume IS NULL OR r.destinatari IS NULL OR r.lipsa IS NULL THEN RAISE EXCEPTION 'z1 revendicare: rand incomplet sau cu date vechi %', r; END IF;
+  IF public.fn_instruiri_trimitere_rezultat(z1, 'esuat', NULL, NULL, 'Resend 422') IS DISTINCT FROM 'esuat' THEN RAISE EXCEPTION 'z1 esuat'; END IF;
   SELECT status, trimitere_stare, trimitere_eroare INTO r FROM public.instruiri_zi WHERE id = z1;
   IF r.status <> 'confirmat' OR r.trimitere_stare <> 'esuat' OR r.trimitere_eroare <> 'Resend 422' THEN RAISE EXCEPTION 'z1 stare %', r; END IF;
   IF (SELECT count(*) FROM public.fn_instruiri_trimitere_de_facut(TIMESTAMPTZ '2027-03-16 08:30:00+02')) <> 0 THEN RAISE EXCEPTION 'dosarul esuat reapare automat'; END IF;
   -- „trimis” fara destinatari = necunoscut (mailul poate fi plecat): nu se marcheaza trimis
-  IF NOT public.fn_instruiri_trimitere_revendica(z2, TIMESTAMPTZ '2027-03-17 08:10:00+02') THEN RAISE EXCEPTION 'z2 revendicare'; END IF;
-  IF NOT public.fn_instruiri_trimitere_rezultat(z2, 'trimis', ARRAY[]::text[], 're_x', NULL) THEN RAISE EXCEPTION 'z2 rezultat'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.fn_instruiri_trimitere_revendica(z2, TIMESTAMPTZ '2027-03-17 08:10:00+02')) THEN RAISE EXCEPTION 'z2 revendicare'; END IF;
+  IF public.fn_instruiri_trimitere_rezultat(z2, 'trimis', ARRAY[]::text[], 're_x', NULL) IS DISTINCT FROM 'necunoscut' THEN RAISE EXCEPTION 'z2 rezultat'; END IF;
   IF (SELECT trimitere_stare FROM public.instruiri_zi WHERE id = z2) <> 'necunoscut' OR (SELECT status FROM public.instruiri_zi WHERE id = z2) <> 'confirmat' THEN RAISE EXCEPTION 'z2: trimis fara destinatari trebuia sa fie necunoscut'; END IF;
   -- anulat in timpul trimiterii => necunoscut
-  IF NOT public.fn_instruiri_trimitere_revendica(z3, TIMESTAMPTZ '2027-03-18 08:10:00+02') THEN RAISE EXCEPTION 'z3 revendicare'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.fn_instruiri_trimitere_revendica(z3, TIMESTAMPTZ '2027-03-18 08:10:00+02')) THEN RAISE EXCEPTION 'z3 revendicare'; END IF;
   RESET ROLE;
   UPDATE public.instruiri_zi SET status = 'anulat' WHERE id = z3;
   SET LOCAL ROLE service_role;
-  IF NOT public.fn_instruiri_trimitere_rezultat(z3, 'trimis', ARRAY['mp@test.ro'], 're_y', NULL) THEN RAISE EXCEPTION 'z3 rezultat'; END IF;
+  IF public.fn_instruiri_trimitere_rezultat(z3, 'trimis', ARRAY['mp@test.ro'], 're_y', NULL) IS DISTINCT FROM 'necunoscut' THEN RAISE EXCEPTION 'z3 rezultat'; END IF;
   IF (SELECT trimitere_stare FROM public.instruiri_zi WHERE id = z3) <> 'necunoscut' OR (SELECT status FROM public.instruiri_zi WHERE id = z3) <> 'anulat' THEN RAISE EXCEPTION 'z3: anulat in timpul trimiterii trebuia sa fie necunoscut'; END IF;
   RESET ROLE;
   RAISE NOTICE 'esec / necunoscut ok';
@@ -186,8 +192,8 @@ BEGIN
   a := public.fn_instruiri_alerta_revendica(p1, DATE '2027-03-26', '0830', TIMESTAMPTZ '2027-03-26 08:31:00+02'); IF a IS NULL THEN RAISE EXCEPTION 'alerta revendicare'; END IF;
   IF public.fn_instruiri_alerta_revendica(p1, DATE '2027-03-26', '0830', TIMESTAMPTZ '2027-03-26 08:32:00+02') IS NOT NULL THEN RAISE EXCEPTION 'alerta revendicata de doua ori'; END IF;
   IF (SELECT count(*) FROM public.fn_instruiri_alerte_de_facut(TIMESTAMPTZ '2027-03-26 08:33:00+02') WHERE proiect_id = p1 AND tip = '0830') <> 0 THEN RAISE EXCEPTION 'alerta trimisa mai apare'; END IF;
-  IF NOT public.fn_instruiri_alerta_rezultat(a, 'trimis', ARRAY['mp@test.ro'], NULL) THEN RAISE EXCEPTION 'alerta rezultat'; END IF;
-  IF public.fn_instruiri_alerta_rezultat(a, 'esuat', NULL, 'x') THEN RAISE EXCEPTION 'alerta rezultat dupa trimis'; END IF;
+  IF public.fn_instruiri_alerta_rezultat(a, 'trimis', ARRAY['mp@test.ro'], NULL) IS DISTINCT FROM 'trimis' THEN RAISE EXCEPTION 'alerta rezultat'; END IF;
+  IF public.fn_instruiri_alerta_rezultat(a, 'esuat', NULL, 'x') IS NOT NULL THEN RAISE EXCEPTION 'alerta rezultat dupa trimis'; END IF;
   -- cu dosar confirmat azi: nicio alerta (dosarul z4 confirmat vineri)
   RESET ROLE;
   INSERT INTO public.instruiri_zi (proiect_id, data, status, pdf_path, confirmat_de, confirmat_la) VALUES (p1, DATE '2027-04-02', 'confirmat', p1::text || '/instruiri/2027-04-02/instruiri_2027-04-02_ab12cd.pdf', 'f0000000-0000-4000-8000-0000000000b1', TIMESTAMPTZ '2027-04-02 08:00:00+03');

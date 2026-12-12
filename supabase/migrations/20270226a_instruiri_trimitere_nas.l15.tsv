@@ -1,7 +1,7 @@
 # L15 v2 - manifestul diferentelor pentru 20270226a_instruiri_trimitere_nas (AMPRENTA_GLOBALA v2); familie TAB eticheta TAB operatie TAB amprenta
-# generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 19d3e7ff54849a4ab34f358c8311660c6c6137b2b19b6757db55576a7b9cbcb9
+# generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 d027728ce59a041862cc7b0cc2aa30e431f7d2663249f3695b3b7fef9551d1bd
 # clona: server_version_num 170006, rol postgres
-# clona: GLOBAL inainte 76619059f80a63992cc78e896f241f0b (31096 randuri), dupa 1c06817f0d1c11cea619d5f7d7ce057b (31148 randuri); 52 obiecte
+# clona: GLOBAL inainte 32cc5ca86ddf25b8ffafa3a525a80cfa (31096 randuri), dupa 24390ce946f614f6d0e0e445e9246b21 (31148 randuri); 52 obiecte
 coloana	coloana public.instruiri_alerte.catre	creat	8eaff66595cbf9d877f84092855870a5
 coloana	coloana public.instruiri_alerte.creat_la	creat	e9ef82fa5e746a0a6a0daeae7d61f8c7
 coloana	coloana public.instruiri_alerte.data	creat	418acd60bd13f494efebc02faee2202d
@@ -30,7 +30,7 @@ constrangere	constrangere tabel public.instruiri_zi.instruiri_zi_trimitere_coere
 constrangere	constrangere tabel public.instruiri_zi.instruiri_zi_trimitere_curs_ck	creat	619887fa0a6a7c87e3a52971749b6c3e
 constrangere	constrangere tabel public.instruiri_zi.instruiri_zi_trimitere_stare_ck	creat	9c3d5d39992264ace04a6d6c0e25e214
 functie	functie public.fn_instruiri_alerta_revendica(bigint,date,text,timestamp with time zone)	creat	42ea0fd9ff97dd73ee0806cd141bd4e5
-functie	functie public.fn_instruiri_alerta_rezultat(bigint,text,text[],text)	creat	1dc4cdbab4d05a2abec677f9deb5a964
+functie	functie public.fn_instruiri_alerta_rezultat(bigint,text,text[],text)	creat	f6d0b3c87329eba95c6099a896aece9d
 functie	functie public.fn_instruiri_alerte_de_facut(timestamp with time zone)	creat	331572461bf79c2037fc136c4828f2f9
 functie	functie public.fn_instruiri_cale_pdf_ok(bigint,date,text)	creat	3dd2b83d5bcc6270e823ce8e2b81cbf5
 functie	functie public.fn_instruiri_destinatari(bigint,boolean)	creat	52ec6e7e13cc9d9673ea5887b56f2af6
@@ -41,8 +41,8 @@ functie	functie public.fn_instruiri_nas_marcheaza(bigint,text,text)	creat	aea556
 functie	functie public.fn_instruiri_trimite_manual_revendica(bigint,boolean)	creat	2ca6dede91f153af0095fa79e3271e65
 functie	functie public.fn_instruiri_trimitere_de_facut(timestamp with time zone)	creat	645702a199993ba4e9b237bfefe33900
 functie	functie public.fn_instruiri_trimitere_expira(timestamp with time zone)	creat	0c4ebfd591be5e6a9db2317e56e8677e
-functie	functie public.fn_instruiri_trimitere_revendica(bigint,timestamp with time zone)	creat	12fb981cbb823bdb65fa44a581a41fea
-functie	functie public.fn_instruiri_trimitere_rezultat(bigint,text,text[],text,text)	creat	1cff1ef9ad0e21b0604943c92f3db098
+functie	functie public.fn_instruiri_trimitere_revendica(bigint,timestamp with time zone)	creat	1297794e506023ad15678ffc71cf55c1
+functie	functie public.fn_instruiri_trimitere_rezultat(bigint,text,text[],text,text)	creat	57dc4fdd6d5030f878b5ec550cb2b37c
 relatie	relatie public.instruiri_alerte	creat	f669c1ec487ec45537b2333f635e7f44
 relatie	relatie public.instruiri_alerte_id_seq	creat	171d5b6397ece84223ccafc32e9d2a27
 relatie	relatie public.instruiri_alerte_pkey	creat	de0c83cd8536184473243f781a58cef8

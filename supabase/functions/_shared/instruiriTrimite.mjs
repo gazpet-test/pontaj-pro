@@ -67,16 +67,20 @@ export async function proceseazaCron({ acum, rpc, descarca, trimite, jurnal = ()
   const rez = { expirate: 0, dosare: [], alerte: [] }
   const apel = async (nume, args) => { const r = await rpc(nume, args); if (r.error) throw new Error(`${nume}: ${r.error.message || r.error}`); return r.data }
   rez.expirate = Number(await apel('fn_instruiri_trimitere_expira', { p_acum: iso })) || 0
-  for (const z of dupa(await apel('fn_instruiri_trimitere_de_facut', { p_acum: iso }), 50)) {
-    const intrare = { zi_id: z.zi_id, rezultat: null }
+  for (const cand of dupa(await apel('fn_instruiri_trimitere_de_facut', { p_acum: iso }), 50)) {
+    const intrare = { zi_id: cand.zi_id, rezultat: null }
     rez.dosare.push(intrare)
     try {
-      if (!(await apel('fn_instruiri_trimitere_revendica', { p_zi: z.zi_id, p_acum: acumFn().toISOString() }))) { intrare.rezultat = 'deja_revendicat'; continue }
+      // revendicarea întoarce datele CITITE DUPĂ revendicare (cale PDF, proiect, destinatari): se trimite exact ce a validat ea, nu lista veche de la listare
+      const rev = await apel('fn_instruiri_trimitere_revendica', { p_zi: cand.zi_id, p_acum: acumFn().toISOString() })
+      const z = Array.isArray(rev) ? rev[0] : rev
+      if (!z || Number(z.zi_id) !== Number(cand.zi_id)) { intrare.rezultat = 'deja_revendicat'; continue }
       const destinatari = dupa(z.destinatari, 10).filter(esteEmail)
       const rezultat = async (stare, catre, id, eroare) => {
         const scris = await apel('fn_instruiri_trimitere_rezultat', { p_zi: z.zi_id, p_stare: stare, p_catre: catre, p_id_extern: id || null, p_eroare: eroare || null })
-        if (scris !== true) { intrare.rezultat = 'rezultat_pierdut'; jurnal('rezultat_pierdut', z.zi_id, `${stare} ${id || ''}`); return }   // BD a refuzat rezultatul (ex.: expirat între timp în „necunoscut”): NU se raportează „trimis”
-        intrare.rezultat = stare
+        if (typeof scris !== 'string' || !scris) { intrare.rezultat = 'rezultat_pierdut'; jurnal('rezultat_pierdut', z.zi_id, `${stare} ${id || ''}`); return }   // BD a refuzat rezultatul (ex.: expirat între timp în „necunoscut”): NU se raportează „trimis”
+        if (scris !== stare) jurnal('rezultat_diferit', z.zi_id, `cerut ${stare}, scris ${scris} ${id || ''}`)   // ex.: dosar anulat în timpul trimiterii: BD a scris „necunoscut”, nu „trimis”
+        intrare.rezultat = scris
       }
       if (!z.cale_ok || !caleOk(z.proiect_id, z.data, z.pdf_path)) { await rezultat('esuat', null, null, 'calea PDF-ului nu respecta forma <proiect>/instruiri/<data>/…: nu se ataseaza'); continue }
       if (!destinatari.length || dupa(z.lipsa, 5).length) { await rezultat('esuat', null, null, `lipsesc adrese de mail valide pentru: ${dupa(z.lipsa, 5).join(', ') || 'MP / sef de santier'} (profiles.email)`); continue }
@@ -89,7 +93,7 @@ export async function proceseazaCron({ acum, rpc, descarca, trimite, jurnal = ()
       await rezultat(r.stare, r.stare === 'trimis' ? destinatari : null, r.id, r.eroare)
     } catch (e) {
       intrare.rezultat = 'eroare: ' + String(e?.message || e).slice(0, 200)
-      jurnal('dosar', z.zi_id, intrare.rezultat)   // dosarul rămâne „in_curs”: fn_instruiri_trimitere_expira îl trece în „necunoscut” după 15 minute (nu se retrimite orbește)
+      jurnal('dosar', cand.zi_id, intrare.rezultat)   // dosarul rămâne „in_curs”: fn_instruiri_trimitere_expira îl trece în „necunoscut” după 15 minute (nu se retrimite orbește)
     }
   }
   for (const a of dupa(await apel('fn_instruiri_alerte_de_facut', { p_acum: iso }), 50)) {
@@ -99,7 +103,11 @@ export async function proceseazaCron({ acum, rpc, descarca, trimite, jurnal = ()
       const id = await apel('fn_instruiri_alerta_revendica', { p_proiect: a.proiect_id, p_data: a.data, p_tip: a.tip, p_acum: acumFn().toISOString() })
       if (id == null) { intrare.rezultat = 'deja_revendicata'; continue }
       const destinatari = dupa(a.destinatari, 5).filter(esteEmail)
-      const rezultat = async (stare, catre, eroare) => { await apel('fn_instruiri_alerta_rezultat', { p_id: id, p_stare: stare, p_catre: catre, p_eroare: eroare || null }); intrare.rezultat = stare }
+      const rezultat = async (stare, catre, eroare) => {
+        const scris = await apel('fn_instruiri_alerta_rezultat', { p_id: id, p_stare: stare, p_catre: catre, p_eroare: eroare || null })
+        if (typeof scris !== 'string' || !scris) { intrare.rezultat = 'rezultat_pierdut'; jurnal('alerta_rezultat_pierdut', a.proiect_id, stare); return }   // expirat între timp: NU se raportează „trimis”
+        intrare.rezultat = scris
+      }
       if (!destinatari.length || dupa(a.lipsa, 5).length) { await rezultat('esuat', null, 'MP-ul nu are profil cu email valid'); continue }
       const mail = emailAlerta({ proiectNume: a.proiect_nume, data: a.data, tip: a.tip })
       const r = await trimite({ to: destinatari, subject: mail.subject, html: mail.html, cheieIdempotenta: `instruiri-alerta-${a.proiect_id}-${a.data}-${a.tip}` })
@@ -121,7 +129,7 @@ export async function proceseazaManual({ ziId, confirmaTarziu, rpcUser, rpc, des
   }
   const z = Array.isArray(c.data) ? c.data[0] : c.data
   if (!z || !Number.isInteger(Number(z.zi_id))) return { status: 502, corp: { ok: false, mesaj: 'Raspuns neasteptat.' } }
-  const rezultat = async (stare, catre, id, eroare) => { const r = await rpc('fn_instruiri_trimitere_rezultat', { p_zi: z.zi_id, p_stare: stare, p_catre: catre, p_id_extern: id || null, p_eroare: eroare || null }); if (r.error) throw new Error(r.error.message || String(r.error)); return r.data === true }
+  const rezultat = async (stare, catre, id, eroare) => { const r = await rpc('fn_instruiri_trimitere_rezultat', { p_zi: z.zi_id, p_stare: stare, p_catre: catre, p_id_extern: id || null, p_eroare: eroare || null }); if (r.error) throw new Error(r.error.message || String(r.error)); return typeof r.data === 'string' && r.data ? r.data : null }   // starea EFECTIV scrisă sau null (refuzat)
   try {
     const destinatari = dupa(z.destinatari, 10).filter(esteEmail)
     if (!z.cale_ok || !caleOk(z.proiect_id, z.data, z.pdf_path)) { await rezultat('esuat', null, null, 'calea PDF-ului nu respecta forma asteptata: nu se ataseaza'); return { status: 422, corp: { ok: false, mesaj: 'Calea PDF-ului nu e valida: nu se trimite.' } } }
@@ -132,7 +140,7 @@ export async function proceseazaManual({ ziId, confirmaTarziu, rpcUser, rpc, des
     const mail = emailDosar({ proiectNume: z.proiect_nume, data: z.data })
     const r = await trimite({ to: destinatari, subject: mail.subject, html: mail.html, atasament: { nume: numeFisier(z.data, z.proiect_id), bytes }, cheieIdempotenta: `instruiri-zi-${z.zi_id}` })
     const scris = await rezultat(r.stare, r.stare === 'trimis' ? destinatari : null, r.id, r.eroare)
-    if (!scris) return { status: 409, corp: { ok: false, stare: 'necunoscut', mesaj: `Starea dosarului s-a schimbat între timp (expirat / anulat): mailul poate fi plecat${r.id ? ' (id Resend ' + r.id + ')' : ''}. Verifică în Resend / Trimise înainte să retrimiți.` } }
+    if (!scris || (r.stare === 'trimis' && scris !== 'trimis')) return { status: 409, corp: { ok: false, stare: 'necunoscut', mesaj: `Starea dosarului s-a schimbat între timp (expirat / anulat): mailul poate fi plecat${r.id ? ' (id Resend ' + r.id + ')' : ''}. Verifică în Resend / Trimise înainte să retrimiți.` } }
     if (r.stare === 'trimis') return { status: 200, corp: { ok: true, mesaj: 'Documentele au fost trimise.', catre: destinatari } }
     return { status: r.stare === 'esuat' ? 502 : 504, corp: { ok: false, stare: r.stare, mesaj: r.stare === 'esuat' ? 'Trimiterea a eșuat: ' + (r.eroare || '') : 'Rezultat necunoscut: verifică în Resend / Trimise înainte să retrimiți.' } }
   } catch (e) {

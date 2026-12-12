@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Proba cu mai multe sesiuni pentru 20270226a — pe CLONA dispensabila, cu migrarea aplicata. BARIERA REALA: N sesiuni sunt pornite si BLOCATE pe un advisory lock partajat (verificat in pg_stat_activity),
 # detinatorul lock-ului asteapta sa le VADA pe toate N blocate (timeout care PICA explicit) si abia apoi comite: toate N pornesc in acelasi moment. Codul de iesire al fiecarui lucrator se verifica.
-# (1) 12 sesiuni revendica ACELASI dosar pentru trimitere: EXACT una primeste TRUE;
+# (1) 12 sesiuni revendica ACELASI dosar pentru trimitere: EXACT una primeste randul (zero randuri = nu a revendicat);
 # (2) cursa „trimitere automata” (1 sesiune) vs „Trimite acum” (3 sesiuni, authenticated) pe acelasi dosar: EXACT un castigator;
 # (3) 12 sesiuni revendica aceeasi alerta (proiect / zi / tip): EXACT una primeste un id, un singur rand;
 # (4) MUTANT: aceeasi cursa (1) cu revendicarea FARA conditia de stare trebuie sa dea MAI MULTE TRUE (proba detecteaza lipsa conditiei); apoi functia reala se reface si se VERIFICA.
@@ -84,10 +84,10 @@ ies() { cat "$T"/c*.out | grep -v '^$' || true; }   # liniile cu rezultat (fara 
 
 # (1) 12 revendicari ale aceluiasi dosar
 Z=$(nou 2027-05-18)
-CMD1="SELECT public.fn_instruiri_trimitere_revendica($Z, TIMESTAMPTZ '2027-05-18 08:10:00+03')"
+CMD1="SELECT zi_id FROM public.fn_instruiri_trimitere_revendica($Z, TIMESTAMPTZ '2027-05-18 08:10:00+03')"
 cursa 12 "$CMD1" || { echo "FAIL (1): $(ies | head -3)"; exit 1; }
-N=$(ies | grep -c '^t$' || true)
-[ "$N" = 1 ] || { echo "FAIL (1): $N sesiuni au primit TRUE (trebuia exact 1): $(ies | tr '\n' ' ')"; exit 1; }
+N=$(ies | grep -c "^$Z\$" || true)
+[ "$N" = 1 ] || { echo "FAIL (1): $N sesiuni au primit randul (trebuia exact 1): $(ies | tr '\n' ' ')"; exit 1; }
 [ "$($PSQL -At -c "SELECT trimitere_stare FROM public.instruiri_zi WHERE id = $Z")" = in_curs ] || { echo "FAIL (1): stare"; exit 1; }
 echo "(1) 12 revendicari simultane (bariera): exact UNA a primit TRUE; stare in_curs: ok"
 # (2) automat (1) vs manual (3, authenticated)
@@ -103,16 +103,18 @@ rm -f "$T"/c*.out
 HP=$!
 for i in $(seq 1 100); do [ "$($PSQL -At -c "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = $BAR AND granted")" -ge 1 ] && break; sleep 0.05; done
 pids=()
-( $PSQL -v ON_ERROR_STOP=1 -At -c "SELECT pg_advisory_lock_shared($BAR); SELECT public.fn_instruiri_trimitere_revendica($Z2, TIMESTAMPTZ '2027-05-19 08:10:00+03')" > "$T/c0.out" 2>&1 ) & pids+=($!)
+( $PSQL -v ON_ERROR_STOP=1 -At -c "SELECT pg_advisory_lock_shared($BAR); SELECT zi_id FROM public.fn_instruiri_trimitere_revendica($Z2, TIMESTAMPTZ '2027-05-19 08:10:00+03')" > "$T/c0.out" 2>&1 ) & pids+=($!)
 for i in 1 2 3; do ( $PSQL -v ON_ERROR_STOP=1 -At -c "BEGIN; SET LOCAL ROLE authenticated; $CLAIM SELECT pg_advisory_lock_shared($BAR); SELECT zi_id FROM public.fn_instruiri_trimite_manual_revendica($Z2, true); COMMIT;" > "$T/c$i.out" 2>&1 ) & pids+=($!); done
 wait $HP || { echo "FAIL (2): bariera: $(cat $T/holder.out)"; exit 1; }
 for p in "${pids[@]}"; do wait $p || true; done   # refuzurile (check_violation) ies cu cod != 0: se judeca dupa continut
-CASTIG=0; grep -q '^t$' "$T/c0.out" && CASTIG=$((CASTIG+1))
+grep -qi 'error' "$T/c0.out" && { echo "FAIL (2): automatul a dat eroare: $(cat $T/c0.out)"; exit 1; }
+AUTO=0; grep -q "^$Z2\$" "$T/c0.out" && AUTO=1
+CASTIG=$AUTO
 for i in 1 2 3; do grep -q "^$Z2\$" "$T/c$i.out" && CASTIG=$((CASTIG+1)); done
 REFUZ=0; for i in 1 2 3; do grep -q "dosarul nu e confirmat sau trimiterea e deja in curs" "$T/c$i.out" && REFUZ=$((REFUZ+1)); done
 [ "$CASTIG" = 1 ] || { echo "FAIL (2): $CASTIG castigatori (trebuia exact 1): $(cat $T/c*.out | tr '\n' ' ')"; exit 1; }
-if grep -q '^t$' "$T/c0.out"; then [ "$REFUZ" = 3 ] || { echo "FAIL (2): automatul a castigat, dar cele 3 manuale nu au fost refuzate cu motivul exact ($REFUZ)"; exit 1; }
-else [ "$REFUZ" = 2 ] && grep -q '^f$' "$T/c0.out" || { echo "FAIL (2): un manual a castigat; trebuiau 2 refuzuri exacte + automat FALSE ($REFUZ)"; exit 1; }; fi
+if [ "$AUTO" = 1 ]; then [ "$REFUZ" = 3 ] || { echo "FAIL (2): automatul a castigat, dar cele 3 manuale nu au fost refuzate cu motivul exact ($REFUZ)"; exit 1; }
+else [ "$REFUZ" = 2 ] || { echo "FAIL (2): un manual a castigat; trebuiau 2 refuzuri exacte + automat fara rand ($REFUZ)"; exit 1; }; fi
 echo "(2) automat vs manual (1 + 3, bariera): exact UN castigator, ceilalti refuzati cu motivul exact: ok"
 # (3) alerta
 $PSQL -q -c "DELETE FROM public.instruiri_alerte WHERE proiect_id = $PID"
@@ -127,8 +129,8 @@ MUT=$(echo "$ORIG" | python3 -c "import sys; print(sys.stdin.read().replace(\"AN
 MUTAT=1
 echo "$MUT" | $PSQL -v ON_ERROR_STOP=1 -q >/dev/null
 Z4=$(nou 2027-05-21)
-cursa 12 "SELECT public.fn_instruiri_trimitere_revendica($Z4, TIMESTAMPTZ '2027-05-21 08:10:00+03')" || { echo "FAIL (4): $(ies | head -3)"; exit 1; }
-M=$(ies | grep -c '^t$' || true)
+cursa 12 "SELECT zi_id FROM public.fn_instruiri_trimitere_revendica($Z4, TIMESTAMPTZ '2027-05-21 08:10:00+03')" || { echo "FAIL (4): $(ies | head -3)"; exit 1; }
+M=$(ies | grep -c "^$Z4\$" || true)
 echo "$ORIG" | $PSQL -v ON_ERROR_STOP=1 -q >/dev/null; MUTAT=0
 $PSQL -q -c "GRANT EXECUTE ON FUNCTION public.fn_instruiri_trimitere_revendica(bigint, timestamptz) TO service_role; REVOKE ALL ON FUNCTION public.fn_instruiri_trimitere_revendica(bigint, timestamptz) FROM PUBLIC, anon, authenticated" >/dev/null
 [ "$M" -gt 1 ] || { echo "FAIL (4): mutantul (fara conditia de stare) trebuia sa dea mai multe TRUE in cursa; a dat $M"; exit 1; }

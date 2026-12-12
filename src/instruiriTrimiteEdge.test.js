@@ -8,13 +8,16 @@ const dosar = (o = {}) => ({ zi_id: 5, proiect_id: 7, data: '2027-03-15', pdf_pa
 const alerta = (o = {}) => ({ proiect_id: 7, proiect_nume: 'Lot 1', data: '2027-03-15', tip: '0830', destinatari: ['mp@t.ro'], lipsa: [], ...o })
 
 // RPC fals: ține evidența apelurilor; răspunsurile se configurează pe nume
-function mediu({ dosare = [], alerte = [], revendica = true, alertaId = 11, erori = {}, descarca = async () => PDF, trimite = async () => ({ stare: 'trimis', id: 're_1' }) } = {}) {
+function mediu({ dosare = [], alerte = [], revendica = true, claim = null, rezultat = null, alertaRezultat = null, alertaId = 11, erori = {}, descarca = async () => PDF, trimite = async () => ({ stare: 'trimis', id: 're_1' }) } = {}) {
   const apeluri = []
   const rpc = vi.fn(async (nume, args) => {
     apeluri.push([nume, args])
     if (erori[nume]) return { data: null, error: { message: erori[nume] } }
-    const d = { fn_instruiri_trimitere_expira: 0, fn_instruiri_trimitere_de_facut: dosare, fn_instruiri_trimitere_revendica: revendica, fn_instruiri_trimitere_rezultat: true,
-      fn_instruiri_alerte_de_facut: alerte, fn_instruiri_alerta_revendica: alertaId, fn_instruiri_alerta_rezultat: true }
+    // revendicarea întoarce rândul CITIT DUPĂ revendicare (implicit = rândul din listă; `claim` îl poate schimba; revendica:false = zero rânduri); rezultatul întoarce starea EFECTIV scrisă (implicit = cea cerută)
+    const d = { fn_instruiri_trimitere_expira: 0, fn_instruiri_trimitere_de_facut: dosare,
+      fn_instruiri_trimitere_revendica: revendica === false ? [] : claim ? claim(args) : dosare.filter(x => x.zi_id === args.p_zi),
+      fn_instruiri_trimitere_rezultat: rezultat ? rezultat(args) : args.p_stare,
+      fn_instruiri_alerte_de_facut: alerte, fn_instruiri_alerta_revendica: alertaId, fn_instruiri_alerta_rezultat: alertaRezultat ? alertaRezultat(args) : args.p_stare }
     return { data: d[nume], error: null }
   })
   const desc = vi.fn(descarca), tr = vi.fn(trimite), jurnal = vi.fn()
@@ -126,9 +129,26 @@ describe('proceseazaCron — dosare', () => {
   })
   it('BD refuză rezultatul (revendicare expirată între timp): nu se raportează „trimis”; se jurnalizează cu id-ul Resend', async () => {
     const m = mediu({ dosare: [dosar()] }); const baza = m.rpc.getMockImplementation()
-    m.rpc.mockImplementation(async (n, a) => (n === 'fn_instruiri_trimitere_rezultat' ? (m.apeluri.push([n, a]), { data: false, error: null }) : baza(n, a)))
+    m.rpc.mockImplementation(async (n, a) => (n === 'fn_instruiri_trimitere_rezultat' ? (m.apeluri.push([n, a]), { data: null, error: null }) : baza(n, a)))
     const r = await proceseazaCron(m.argumente)
     expect(r.dosare[0].rezultat).toBe('rezultat_pierdut'); expect(m.jurnal).toHaveBeenCalledWith('rezultat_pierdut', 5, 'trimis re_1')
+  })
+  it('trimiterea folosește datele din REVENDICARE, nu din lista veche: destinatari / cale PDF schimbate între listare și revendicare', async () => {
+    const nou = { ...dosar(), zi_id: 5, pdf_path: '7/instruiri/2027-03-15/instruiri_2027-03-15_zz99aa.pdf', destinatari: ['nou@t.ro'], lipsa: [] }
+    const m = mediu({ dosare: [dosar()], claim: () => [nou] }); await proceseazaCron(m.argumente)
+    expect(m.desc).toHaveBeenCalledWith('7/instruiri/2027-03-15/instruiri_2027-03-15_zz99aa.pdf'); expect(m.tr.mock.calls[0][0].to).toEqual(['nou@t.ro']); expect(rezultate(m)[0]).toMatchObject({ p_stare: 'trimis', p_catre: ['nou@t.ro'] })
+    const m2 = mediu({ dosare: [dosar()], claim: () => [{ ...nou, cale_ok: false }] }); await proceseazaCron(m2.argumente)   // calea din revendicare e invalidă → nu se atașează, nu se trimite
+    expect(m2.tr).not.toHaveBeenCalled(); expect(rezultate(m2)[0]).toMatchObject({ p_stare: 'esuat' })
+    const m3 = mediu({ dosare: [dosar()], claim: () => [{ ...nou, destinatari: [], lipsa: ['MP'] }] }); await proceseazaCron(m3.argumente)   // rolurile s-au schimbat: lipsește MP → nu se trimite nimănui
+    expect(m3.tr).not.toHaveBeenCalled(); expect(rezultate(m3)[0]).toMatchObject({ p_stare: 'esuat' })
+  })
+  it('dosar anulat în timpul trimiterii: BD scrie „necunoscut” deși s-a cerut „trimis” → cronul raportează „necunoscut” (NU „trimis”) și jurnalizează', async () => {
+    const m = mediu({ dosare: [dosar()], rezultat: () => 'necunoscut' }); const r = await proceseazaCron(m.argumente)
+    expect(r.dosare[0].rezultat).toBe('necunoscut'); expect(m.jurnal).toHaveBeenCalledWith('rezultat_diferit', 5, expect.stringContaining('cerut trimis, scris necunoscut'))
+  })
+  it('alertă expirată între timp: BD refuză rezultatul (null) → „rezultat_pierdut”, NU „trimis”', async () => {
+    const m = mediu({ alerte: [alerta()], alertaRezultat: () => null }); const r = await proceseazaCron(m.argumente)
+    expect(r.alerte[0].rezultat).toBe('rezultat_pierdut'); expect(m.jurnal).toHaveBeenCalledWith('alerta_rezultat_pierdut', 7, 'trimis')
   })
   it('eroare la lista „de făcut” sau la expirare: se aruncă (cronul raportează eroare, nu „nimic de făcut”)', async () => {
     await expect(proceseazaCron(mediu({ erori: { fn_instruiri_trimitere_de_facut: 'x' } }).argumente)).rejects.toThrow(/de_facut/)
@@ -161,7 +181,7 @@ describe('proceseazaManual („Trimite acum”)', () => {
   const manual = (o = {}) => {
     const apeluri = []
     const rpcUser = vi.fn(async (n, a) => { apeluri.push([n, a]); return o.userRez ?? { data: [{ zi_id: 5, proiect_id: 7, data: '2027-03-15', pdf_path: '7/instruiri/2027-03-15/instruiri_2027-03-15_ab12cd.pdf', cale_ok: true, proiect_nume: 'L', destinatari: ['mp@t.ro'], lipsa: [], tarziu: false }], error: null } })
-    const rpc = vi.fn(async (n, a) => { apeluri.push([n, a]); return { data: true, error: null } })
+    const rpc = vi.fn(async (n, a) => { apeluri.push([n, a]); return { data: n === 'fn_instruiri_trimitere_rezultat' ? (o.rezultat ? o.rezultat(a) : a.p_stare) : true, error: null } })
     const tr = vi.fn(o.trimite || (async () => ({ stare: 'trimis', id: 're_m' }))), desc = vi.fn(o.descarca || (async () => PDF))
     return { apeluri, rpcUser, rpc, tr, desc, arg: { ziId: 'ziId' in o ? o.ziId : 5, confirmaTarziu: o.confirma, rpcUser, rpc, descarca: desc, trimite: tr } }
   }
@@ -194,8 +214,12 @@ describe('proceseazaManual („Trimite acum”)', () => {
     const r = await proceseazaManual(m.arg); expect(r.status).toBe(422); expect(m.tr).not.toHaveBeenCalled(); expect(m.apeluri.at(-1)[1].p_stare).toBe('esuat')
   })
   it('manual: rezultat refuzat de BD (expirat / anulat între timp) → 409 „necunoscut” cu id-ul Resend, NU „trimis”', async () => {
-    const m = manual(); m.rpc.mockImplementation(async (n, a) => { m.apeluri.push([n, a]); return { data: false, error: null } })
+    const m = manual(); m.rpc.mockImplementation(async (n, a) => { m.apeluri.push([n, a]); return { data: null, error: null } })
     const r = await proceseazaManual(m.arg); expect(r.status).toBe(409); expect(r.corp.ok).toBe(false); expect(r.corp.mesaj).toMatch(/re_m/)
+  })
+  it('manual: dosar anulat în timpul trimiterii (BD scrie „necunoscut” deși mailul a plecat) → 409, NU 200 „trimis”', async () => {
+    const m = manual({ rezultat: () => 'necunoscut' }); const r = await proceseazaManual(m.arg)
+    expect(r.status).toBe(409); expect(r.corp.ok).toBe(false); expect(r.corp.stare).toBe('necunoscut'); expect(r.corp.mesaj).toMatch(/re_m/)
   })
   it('Resend: refuz → 502 „esuat”; necunoscut → 504 cu mesaj de verificare manuală', async () => {
     let r = await proceseazaManual(manual({ trimite: async () => ({ stare: 'esuat', eroare: 'Resend 422' }) }).arg); expect(r.status).toBe(502)
