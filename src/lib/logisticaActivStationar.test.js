@@ -72,6 +72,7 @@ describe('paritate cu SQL (v_kpi_logistica, migrarea 20270222a)', () => {
   })
   it('comportament: pentru valorile permise de CHECK, aceeași decizie ca regula SQL (lower(btrim(stare)) ∈ listă)', () => {
     const sqlStationar = (v) => STARI_STATIONAR.has(String(v).trim().toLowerCase())
+    // aceleași trei cazuri ca proba SQL (supabase/tests/20270222a_…_proba.sql), care le trece prin view-ul real: Functional numărat, celelalte nu
     for (const v of ['Functional', 'Nefunctional', 'In service']) expect(activStationar({ stare: v })).toBe(sqlStationar(v))
     expect(['Functional', 'Nefunctional', 'In service'].filter(v => activStationar({ stare: v }))).toEqual(['Nefunctional', 'In service'])
   })

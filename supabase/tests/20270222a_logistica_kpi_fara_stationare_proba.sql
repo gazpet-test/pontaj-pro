@@ -26,6 +26,9 @@ DO $t$ DECLARE r record; BEGIN
 END $t$;
 RESET ROLE;
 -- aceeași probă cu un profil NON-owner (politicile de citire nu depind de owner, deci același rezultat e cerut)
+DO $t$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM profiles WHERE is_owner IS NOT TRUE) THEN RAISE EXCEPTION 'PROBA INVALIDA: clona nu are niciun profil non-owner'; END IF;
+END $t$;
 SELECT set_config('request.jwt.claims', json_build_object('sub', (SELECT id FROM profiles WHERE is_owner IS NOT TRUE ORDER BY id LIMIT 1), 'role', 'authenticated')::text, true);
 SET LOCAL ROLE authenticated;
 DO $t$ DECLARE r record; BEGIN
@@ -34,12 +37,7 @@ DO $t$ DECLARE r record; BEGIN
   RAISE NOTICE 'PROBA OK (non-owner): expirate=%, scadente30=%', r.exp, r.s30;
 END $t$;
 RESET ROLE;
--- paritate COMPORTAMENTALĂ cu ecranul: pentru fiecare valoare permisă de CHECK, regula SQL = regula JS (staționar doar Nefunctional / In service)
-DO $t$ DECLARE v text; sql_stat boolean; BEGIN
-  FOREACH v IN ARRAY ARRAY['Functional','Nefunctional','In service'] LOOP
-    sql_stat := lower(btrim(v)) = ANY (ARRAY['nefunctional','in service','in_service','service']);
-    IF sql_stat <> (v IN ('Nefunctional','In service')) THEN RAISE EXCEPTION 'PARITATE PICATA pentru %', v; END IF;
-  END LOOP;
-  RAISE NOTICE 'PARITATE OK pe valorile CHECK';
-END $t$;
+-- paritate cu ecranul pe implementarea REALĂ: blocul de mai sus trece prin view-ul v_kpi_logistica câte un document pentru fiecare valoare permisă de
+-- CHECK (Functional = numărat; Nefunctional și In service = NU), deci decizia SQL pe fiecare stare e verificată direct; regula din ecran
+-- (activStationar) are aceleași trei cazuri în src/lib/logisticaActivStationar.test.js, iar lista stărilor e comparată din fișierul migrării.
 ROLLBACK;
