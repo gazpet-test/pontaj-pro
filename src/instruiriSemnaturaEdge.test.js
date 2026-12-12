@@ -13,10 +13,11 @@ const cat = (...xs) => { const o = new Uint8Array(xs.reduce((s, x) => s + x.leng
 const chunk = (tip, data, crcGresit = false) => { const t = new TextEncoder().encode(tip); const c = crc(cat(t, data)); return cat(be32(data.length), t, data, be32(crcGresit ? c ^ 1 : c)) }
 const SIG = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10)
 // PNG RGBA de w×h, cu zgomot ca să treacă pragul de 100 de octeți chiar și când e comprimat
-function png(w = 600, h = 200, { crcGresit = false, faraIend = false, faraIdat = false, extra = null, ihdrTip = 'IHDR', pad = 0 } = {}) {
+function png(w = 600, h = 200, { crcGresit = false, faraIend = false, faraIdat = false, extra = null, ihdrTip = 'IHDR', idat = null } = {}) {
   const ihdr = cat(be32(w), be32(h), Uint8Array.of(8, 6, 0, 0, 0))
-  const rand = new Uint8Array((w * 4 + 1) * h); for (let i = 0; i < rand.length; i++) rand[i] = (i * 2654435761) >>> 24
-  const idatData = new Uint8Array(zlib.deflateSync(rand.subarray(0, Math.min(rand.length, 4000 + pad))))
+  const rand = new Uint8Array((w * 4 + 1) * h)   // filtru 0 pe fiecare rând + pixeli „în dungi” (compresibil, dar real decodabil)
+  for (let y = 0; y < h; y++) for (let x = 0; x < w * 4; x++) rand[y * (w * 4 + 1) + 1 + x] = ((x >> 3) + y) % 5 === 0 ? 255 : 0
+  const idatData = idat ? idat(rand) : new Uint8Array(zlib.deflateSync(rand))
   const parts = [SIG, chunk(ihdrTip, ihdr, crcGresit)]
   if (!faraIdat) parts.push(chunk('IDAT', idatData))
   if (extra) parts.push(extra)
@@ -25,6 +26,7 @@ function png(w = 600, h = 200, { crcGresit = false, faraIend = false, faraIdat =
 }
 const durl = (b) => bytesLaDataUrl(b, 'image/png')
 const TOKEN = 'a'.repeat(64)
+const PAD = chunk('tEXt', new TextEncoder().encode('x'.repeat(120)))   // umple fișierul peste pragul minim când IDAT-ul de test e mic
 
 describe('helpers', () => {
   it('esteTokenHex: doar 64 hex minuscule', () => {
@@ -61,29 +63,47 @@ describe('helpers', () => {
 })
 
 describe('valideazaPng (strict)', () => {
-  it('acceptă un PNG corect și întoarce dimensiunile', () => {
-    const b = png(600, 200); const v = valideazaPng(b)
+  it('acceptă un PNG corect și întoarce dimensiunile', async () => {
+    const b = png(600, 200); const v = await valideazaPng(b)
     expect(v).toMatchObject({ ok: true, w: 600, h: 200, marime: b.length })
   })
-  it('refuză: prea mic / prea mare / semnătură / CRC / lipsă IEND / lipsă IDAT / bucăți după IEND / IHDR lipsă / dimensiuni', () => {
-    expect(valideazaPng(new Uint8Array(10)).motiv).toBe('marime')
-    expect(valideazaPng(new Uint8Array(MAX_PNG + 1)).motiv).toBe('marime')
-    const rau = png(); rau[0] = 0; expect(valideazaPng(rau).motiv).toBe('semnatura')
-    expect(valideazaPng(png(600, 200, { crcGresit: true })).motiv).toBe('crc')
-    expect(valideazaPng(png(600, 200, { faraIend: true })).motiv).toBe('structura')
-    expect(valideazaPng(png(600, 200, { faraIdat: true, extra: chunk('tEXt', new TextEncoder().encode('x'.repeat(120))) })).motiv).toBe('structura')   // fără IDAT (umplut cu o bucată auxiliară ca să nu pice pe mărime)
-    expect(valideazaPng(png(600, 200, { extra: chunk('tEXt', new TextEncoder().encode('x'.repeat(40))), faraIend: false })).ok).toBe(true)
+  it('refuză: prea mic / prea mare / semnătură / CRC / lipsă IEND / lipsă IDAT / bucăți după IEND / IHDR lipsă / dimensiuni', async () => {
+    expect((await valideazaPng(new Uint8Array(10))).motiv).toBe('marime')
+    expect((await valideazaPng(new Uint8Array(MAX_PNG + 1))).motiv).toBe('marime')
+    const rau = png(); rau[0] = 0; expect((await valideazaPng(rau)).motiv).toBe('semnatura')
+    expect((await valideazaPng(png(600, 200, { crcGresit: true }))).motiv).toBe('crc')
+    expect((await valideazaPng(png(600, 200, { faraIend: true }))).motiv).toBe('structura')
+    expect((await valideazaPng(png(600, 200, { faraIdat: true, extra: chunk('tEXt', new TextEncoder().encode('x'.repeat(120))) }))).motiv).toBe('structura')   // fără IDAT (umplut cu o bucată auxiliară ca să nu pice pe mărime)
+    expect((await valideazaPng(png(600, 200, { extra: chunk('tEXt', new TextEncoder().encode('x'.repeat(40))), faraIend: false }))).ok).toBe(true)
     const dupaIend = cat(png(), chunk('IDAT', new Uint8Array(20)))
-    expect(valideazaPng(dupaIend).ok).toBe(false)
-    expect(valideazaPng(png(600, 200, { ihdrTip: 'IDHR' })).motiv).toBe('ihdr')
-    expect(valideazaPng(png(100, 200)).motiv).toBe('dimensiuni')
-    expect(valideazaPng(png(600, 20)).motiv).toBe('dimensiuni')
-    expect(valideazaPng(png(2500, 200)).motiv).toBe('dimensiuni')
-    expect(valideazaPng(png(600, 900)).motiv).toBe('dimensiuni')
+    expect((await valideazaPng(dupaIend)).ok).toBe(false)
+    expect((await valideazaPng(png(600, 200, { ihdrTip: 'IDHR' }))).motiv).toBe('ihdr')
+    expect((await valideazaPng(png(100, 200))).motiv).toBe('dimensiuni')
+    expect((await valideazaPng(png(600, 20))).motiv).toBe('dimensiuni')
+    expect((await valideazaPng(png(2500, 200))).motiv).toBe('dimensiuni')
+    expect((await valideazaPng(png(600, 900))).motiv).toBe('dimensiuni')
   })
-  it('refuză lungime de bucată mincinoasă și trunchiere', () => {
-    const b = png(); expect(valideazaPng(b.subarray(0, b.length - 5)).ok).toBe(false)
-    const m = png(); m[8 + 4 + 4 + 13 + 4 + 0] = 0xff; expect(valideazaPng(m).ok).toBe(false)
+  it('refuză lungime de bucată mincinoasă și trunchiere', async () => {
+    const b = png(); expect((await valideazaPng(b.subarray(0, b.length - 5))).ok).toBe(false)
+    const m = png(); m[8 + 4 + 4 + 13 + 4 + 0] = 0xff; expect((await valideazaPng(m)).ok).toBe(false)
+  })
+})
+
+describe('valideazaPng — decodare zlib', () => {
+  it('IDAT cu CRC corect dar date care nu sunt zlib → decodare', async () => {
+    expect((await valideazaPng(png(600, 200, { idat: () => new Uint8Array(500).fill(7) }))).motiv).toBe('decodare')
+  })
+  it('IDAT trunchiat (mai puține rânduri decât declară IHDR) → decodare', async () => {
+    const mic = new Uint8Array(zlib.deflateSync(new Uint8Array(4000)))
+    expect((await valideazaPng(png(600, 200, { idat: () => mic, extra: PAD }))).motiv).toBe('decodare')
+  })
+  it('date decomprimate PESTE mărimea declarată (bombă) → decodare', async () => {
+    const mare = new Uint8Array(zlib.deflateSync(new Uint8Array((600 * 4 + 1) * 200 + 5000)))
+    expect((await valideazaPng(png(600, 200, { idat: () => mare }))).motiv).toBe('decodare')
+  })
+  it('octet de filtru > 4 → decodare', async () => {
+    const buf = new Uint8Array((600 * 4 + 1) * 200); buf[0] = 9
+    expect((await valideazaPng(png(600, 200, { idat: () => new Uint8Array(zlib.deflateSync(buf)) }))).motiv).toBe('decodare')
   })
 })
 

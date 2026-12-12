@@ -44,12 +44,13 @@ const crc32 = (b, de, pana) => { let c = 0xffffffff; for (let i = de; i < pana; 
 const u32 = (b, i) => ((b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3]) >>> 0
 
 // PNG STRICT: semnătură, IHDR (13 octeți) cu dimensiuni în limite, TOATE bucățile cu CRC corect, cel puțin un IDAT, IEND exact la sfârșit, nicio bucată peste plafon
-export function valideazaPng(b) {
+export async function valideazaPng(b) {
   const nu = motiv => ({ ok: false, motiv })
   if (!(b instanceof Uint8Array) || b.length < 100 || b.length > MAX_PNG) return nu('marime')
   const SIG = [137, 80, 78, 71, 13, 10, 26, 10]
   if (!SIG.every((v, i) => b[i] === v)) return nu('semnatura')
-  let p = 8, w = 0, h = 0, idat = 0, iend = false, prima = true
+  let p = 8, w = 0, h = 0, idat = 0, iend = false, prima = true, adancime = 0, culoare = 0
+  const idatBucati = []
   while (p < b.length) {
     if (iend || p + 12 > b.length) return nu('structura')
     const len = u32(b, p), tip = String.fromCharCode(b[p + 4], b[p + 5], b[p + 6], b[p + 7])
@@ -58,16 +59,41 @@ export function valideazaPng(b) {
     if (prima) {
       if (tip !== 'IHDR' || len !== 13) return nu('ihdr')
       w = u32(b, p + 8); h = u32(b, p + 12)
-      const adancime = b[p + 16], culoare = b[p + 17], interlace = b[p + 20]
-      if (![1, 2, 4, 8, 16].includes(adancime) || ![0, 2, 3, 4, 6].includes(culoare) || b[p + 18] !== 0 || b[p + 19] !== 0 || ![0, 1].includes(interlace)) return nu('ihdr')
+      adancime = b[p + 16]; culoare = b[p + 17]; const interlace = b[p + 20]
+      if (![1, 2, 4, 8, 16].includes(adancime) || ![0, 2, 3, 4, 6].includes(culoare) || b[p + 18] !== 0 || b[p + 19] !== 0 || interlace !== 0) return nu('ihdr')   // doar fără interlace (canvas-ul nu produce altfel)
       prima = false
-    } else if (tip === 'IDAT') idat++
+    } else if (tip === 'IDAT') { idat++; idatBucati.push(b.subarray(p + 8, p + 8 + len)) }
     else if (tip === 'IEND') { if (len !== 0) return nu('structura'); iend = true }
     p += 12 + len
   }
   if (!iend || !idat || p !== b.length) return nu('structura')
   if (w < DIM.wMin || w > DIM.wMax || h < DIM.hMin || h > DIM.hMax) return nu('dimensiuni')
+  // DECODARE: datele IDAT concatenate trebuie să se desfacă (zlib) EXACT în h × (1 + octeți/rând) octeți, cu octeți de filtru 0–4; plafon de resurse = dimensiunea așteptată (+1)
+  const canale = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[culoare]
+  const octetiRand = Math.ceil(w * canale * adancime / 8)
+  const asteptat = h * (octetiRand + 1)
+  if (asteptat > MAX_DECODAT) return nu('dimensiuni')
+  const brut = await desface(cat(idatBucati), asteptat)
+  if (!brut || brut.length !== asteptat) return nu('decodare')
+  for (let y = 0; y < h; y++) if (brut[y * (octetiRand + 1)] > 4) return nu('decodare')
   return { ok: true, w, h, marime: b.length }
+}
+const MAX_DECODAT = 2000 * 800 * 8 + 800   // plafon absolut (RGBA 16-bit ar depăși, dar atunci ar pica și la mărime)
+const cat = (parti) => { const o = new Uint8Array(parti.reduce((a, x) => a + x.length, 0)); let q = 0; for (const x of parti) { o.set(x, q); q += x.length } return o }
+// zlib → octeți, oprit la limită + 1 (bombă de decompresie); orice eroare / flux trunchiat → null
+async function desface(date, limita) {
+  try {
+    const rd = new Blob([date]).stream().pipeThrough(new DecompressionStream('deflate')).getReader()
+    const bucati = []; let total = 0
+    for (;;) {
+      const { done, value } = await rd.read()
+      if (done) break
+      total += value.length
+      if (total > limita) { try { await rd.cancel() } catch { /* ignorat */ } return null }
+      bucati.push(value)
+    }
+    return cat(bucati)
+  } catch { return null }
 }
 // imaginile ACTIVE existente (încărcate de HR): doar tipul real contează (magic bytes), ca să fie afișate / puse în PDF
 export function tipImagine(b) {
@@ -95,8 +121,9 @@ export { MESAJE }
 
 // ── F1: depunerea semnăturii (publică). Dependențe injectate: rpc(nume, args) → {data, error}; urca(cale, octeti) → {error}; sterge(cale); acum(): Date; hexAleator(): 16 hex.
 // Ordinea (fiecare pas poate opri; răspunsul e același pentru token necunoscut / expirat / folosit):
-//   0 cheia HMAC lipsește → 503 (fail-closed, înainte de orice apel); 1 corp + format token; 2 admite (limită de rată atomică în BD); 3 valideaza (doar citire);
-//   4 imaginea validată ÎNAINTE de orice scriere; 5 urcare la cale decisă de server; 6 depune (consum + înregistrare, atomic); 7 rezultat.
+//   0 cheia HMAC lipsește → 503 (fail-closed, înainte de orice apel); 1 corp + format token; 2 admite (limită de rată atomică în BD — SINGURA scriere dinaintea validării: rândul de jurnal / contor
+//   al încercării, necesar tocmai ca validarea de imagine, costisitoare, să nu se poată cere nelimitat; nu atinge date de afaceri); 3 valideaza (doar citire);
+//   4 imaginea validată (inclusiv decodarea zlib) ÎNAINTE de orice urcare / depunere; 5 urcare la cale decisă de server; 6 depune (consum + înregistrare, atomic); 7 rezultat.
 export async function proceseazaDepunere({ corp, get, cheieHmac, rpc, urca, sterge, acum, hexAleator }) {
   if (!cheieHmac) return r(503, 'indisponibil')
   const token = corp && typeof corp.token === 'string' ? corp.token : ''
@@ -116,7 +143,7 @@ export async function proceseazaDepunere({ corp, get, cheieHmac, rpc, urca, ster
   if (val.data == null) { await rezultat('token'); return r(400, 'link') }
   const angajat = Number(val.data)
   const octeti = parseDataUrlPng(imagine)
-  const v = octeti ? valideazaPng(octeti) : { ok: false }
+  const v = octeti ? await valideazaPng(octeti) : { ok: false }
   if (!v.ok) { await rezultat('imagine'); return r(400, 'imagine') }
   const cale = caleSemnatura(angajat, acum(), hexAleator())
   const up = await urca(cale, octeti)
@@ -161,7 +188,7 @@ export async function proceseazaSemnaturiZi({ ziId, rpcUser, citesteActive, cite
         const a = mapAst.get(Number(x.asteptare_id))
         if (!a || a.employee_id !== x.employee_id) continue    // rândul trebuie să fie EXACT cel arătat de BD pentru acest om
         const b = await descarca(a.fisier_path)
-        const v = b ? valideazaPng(b) : { ok: false }
+        const v = b ? await valideazaPng(b) : { ok: false }
         if (v.ok) out[x.employee_id].asteptare = { id: Number(x.asteptare_id), imagine: bytesLaDataUrl(b, 'image/png') }
       }
     }
