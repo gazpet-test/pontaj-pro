@@ -65,6 +65,16 @@ describe('api', () => {
     expect(ap[0]).toEqual(['update', 'instruiri_proiect_setari', { instruiri_active: true, supraveghetor_employee_id: 5, cod_transgaz: '29-30', isu_text: null }, 'proiect_id', 7])
     expect(ap[1][2]).toEqual({ proiect_id: 7, instruiri_active: false, supraveghetor_employee_id: null, cod_transgaz: null, isu_text: null })
   })
+  it('„ajutat de” (după 20270224a): trimis cu id sau null când cheia e în obiect; netrimis când lipsește (înainte de migrare)', async () => {
+    const ap = []
+    const c = { from: t => ({ update: v => ({ eq: () => ({ select: () => { ap.push(v); return Promise.resolve({ data: [{ proiect_id: 7 }], error: null }) } }) }) }) }
+    await salveazaSetari(c, 7, true, { instruiri_active: true, ajutor_permis_employee_id: 12 })
+    await salveazaSetari(c, 7, true, { instruiri_active: true, ajutor_permis_employee_id: '' })
+    await salveazaSetari(c, 7, true, { instruiri_active: true })
+    expect(ap[0].ajutor_permis_employee_id).toBe(12)
+    expect(ap[1]).toHaveProperty('ajutor_permis_employee_id', null)
+    expect(ap[2]).not.toHaveProperty('ajutor_permis_employee_id')
+  })
   it('setările: 0 rânduri actualizate = eroare, nu succes (filtrat de RLS / fără drept)', async () => {
     const mk = zero => ({ from: () => ({ update: () => ({ eq: () => ({ select: () => Promise.resolve({ data: zero ? [] : [{ proiect_id: 7 }], error: null }) }) }) }) })
     await expect(salveazaSetari(mk(true), 7, true, { instruiri_active: true })).rejects.toThrow(/nu s-au salvat/)
@@ -94,13 +104,13 @@ describe('api', () => {
 describe('incarcaContext', () => {
   // client fals pe tabel: întoarce rândurile configurate, ignoră filtrele (testul verifică asamblarea, nu SQL-ul)
   const T = {
-    instruiri_proiect_setari: { maybe: { proiect_id: 7, instruiri_active: true, cod_transgaz: 'C', supraveghetor_employee_id: 3 } },
+    instruiri_proiect_setari: { maybe: { proiect_id: 7, instruiri_active: true, cod_transgaz: 'C', supraveghetor_employee_id: 3, ajutor_permis_employee_id: 12 } },
     executie_proiecte: { maybe: { id: 7, nume: 'Lot 1 - X', site_id: 4, mp_employee_id: 10, sef_santier_employee_id: 11 } },
     instruiri_zi: { maybe: null },
     instruiri_prezenta: [{ employee_id: 1, tronson_cod: 'T2', echipa: 'B', data: '2026-12-12' }, { employee_id: 1, tronson_cod: 'T1', echipa: '', data: '2026-12-11' }],
     pontaj_records: [{ employee_id: 1 }, { employee_id: 2 }],
     executie_tronsoane: [{ cod: 'T1', ordine: 1 }, { cod: 'T2', ordine: 2 }],
-    employees: [{ id: 1, name: 'A', functie: 'SUDOR' }, { id: 2, name: 'B', functie: 'MUNCITOR' }, { id: 3, name: 'SUP', functie: '' }, { id: 10, name: 'MPN', functie: '' }, { id: 11, name: 'SEF', functie: '' }],
+    employees: [{ id: 1, name: 'A', functie: 'SUDOR' }, { id: 2, name: 'B', functie: 'MUNCITOR' }, { id: 3, name: 'SUP', functie: '' }, { id: 10, name: 'MPN', functie: '' }, { id: 11, name: 'SEF', functie: '' }, { id: 12, name: 'AJUTOR', functie: '' }],
     executie_alocari_personal: [{ employee_id: 2, meserie: 'sudor', data_start: '2026-01-01', data_end: null }, { employee_id: 1, meserie: 'sofer', data_start: '2027-01-01', data_end: null }],
     logistica_alocari: [{ active_id: 5, data_start: '2026-01-01', data_end: null, data_finalizare: null }, { active_id: 6, data_start: '2026-01-01', data_end: '2026-06-01', data_finalizare: null }, { active_id: 7, data_start: '2026-01-01', data_end: null, data_finalizare: '2026-02-01' }, { active_id: 8, data_start: '2026-01-01', data_end: null, data_finalizare: '2026-12-20T10:00:00Z' }, { active_id: 9, data_start: '2026-01-01', data_end: null, data_finalizare: null }],
     logistica_active: [{ id: 5, categorie_id: 1, vandut: false }, { id: 8, categorie_id: 1, vandut: false }, { id: 9, categorie_id: 1, vandut: true, data_vanzare: '2026-12-20' }],
@@ -113,7 +123,7 @@ describe('incarcaContext', () => {
     expect(c.ultimaPrezenta[1]).toEqual({ tronson_cod: 'T2', echipa: 'B' })   // cea mai recentă (primul rând, ordinea descrescătoare)
     expect(c.meserii).toEqual({ 2: 'sudor' })                                  // alocarea viitoare a lui 1 nu se ia
     expect(c.utilaje).toEqual([{ tip: 'Excavator', buc: 1 }, { tip: 'Excavator', buc: 1 }, { tip: 'Excavator', buc: 1 }])   // 5 + 8 (finalizat DUPĂ 14.12) + 9 (vândut DUPĂ 14.12); 6 a expirat, 7 era finalizat înainte
-    expect(c.roluri).toEqual({ mp: 'MPN', sefSantier: 'SEF', supraveghetor: 'SUP', ajutor: '' })
+    expect(c.roluri).toEqual({ mp: 'MPN', sefSantier: 'SEF', supraveghetor: 'SUP', ajutor: 'AJUTOR' })
     expect(c.tronsoane).toEqual(['T1', 'T2'])
     expect(c.angajati[1]).toEqual({ nume: 'A', functie: 'SUDOR' })
   })

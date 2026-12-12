@@ -22,7 +22,7 @@ function clientFals({ setari = { proiect_id: 7, instruiri_active: true, cod_tran
     executie_proiecte: { maybe: { id: 7, nume: 'Lot 1 - Proba', site_id: 4, mp_employee_id: 10, sef_santier_employee_id: 11 } },
     instruiri_proiect_setari: { maybe: setari }, instruiri_zi: { maybe: zi }, instruiri_prezenta: [], instruiri_zi_doc: [],
     pontaj_records: [{ employee_id: 1 }, { employee_id: 2 }], executie_tronsoane: [{ cod: 'T1', ordine: 1 }],
-    employees: [{ id: 1, name: 'SUDOR UNU', functie: 'SUDOR' }, { id: 2, name: 'MUNCITOR DOI', functie: 'MUNCITOR' }, { id: 10, name: 'MP N', functie: '' }, { id: 11, name: 'SEF N', functie: '' }],
+    employees: [{ id: 5, name: 'AJUTOR CINCI', functie: '' }, { id: 1, name: 'SUDOR UNU', functie: 'SUDOR' }, { id: 2, name: 'MUNCITOR DOI', functie: 'MUNCITOR' }, { id: 10, name: 'MP N', functie: '' }, { id: 11, name: 'SEF N', functie: '' }],
     executie_alocari_personal: [], logistica_alocari: [], logistica_active: [], logistica_categorii: [],
   }
   const apeluri = []
@@ -109,6 +109,22 @@ dom('InstruiriZilniceTab (jsdom + react-dom)', () => {
     for (const sel of u.d.querySelectorAll('[data-test="tronson"]')) await u.alege(sel, 'T1')
     await u.apasaDublu(u.q('confirma')); await u.termina()
     expect(c.apeluri.filter(a => a[0] === 'fn_instruiri_rezerva_numere')).toHaveLength(1)
+  })
+  it('setări: „ajutat de” apare DOAR când rândul are coloana (după migrare) și se salvează cu id; înainte de migrare nu apare', async () => {
+    const dupa = clientFals({ setari: { proiect_id: 7, instruiri_active: true, cod_transgaz: 'C', isu_text: 'I', supraveghetor_employee_id: null, ajutor_permis_employee_id: null } })
+    const upd = []
+    const fromVechi = dupa.from
+    dupa.from = t => { const q = fromVechi(t); if (t === 'instruiri_proiect_setari') q.update = v => ({ eq: () => ({ select: () => { upd.push(v); return Promise.resolve({ data: [{ proiect_id: 7 }], error: null }) } }) }); return q }
+    const u = await monteaza(dupa)
+    await u.apasa(u.q('setari-buton'))
+    const sel = u.q('ajutor'); expect(sel).not.toBeNull()
+    await u.alege(sel, '5'); await u.apasa(u.q('salveaza-setari'))
+    expect(upd[0]).toMatchObject({ ajutor_permis_employee_id: 5, instruiri_active: true })
+  })
+  it('setări înainte de migrare (rândul fără coloană): nu se arată select-ul „ajutat de”', async () => {
+    const u = await monteaza(clientFals())
+    await u.apasa(u.q('setari-buton'))
+    expect(u.q('ajutor')).toBeNull(); expect(u.q('cod')).not.toBeNull()
   })
   it('dosar confirmat: câmpurile înghețate, PDF și scan disponibile, fără butonul de confirmare', async () => {
     const u = await monteaza(clientFals({ zi: { id: 99, status: 'confirmat', pdf_path: '7/2026-12-14/x.pdf' } }))
