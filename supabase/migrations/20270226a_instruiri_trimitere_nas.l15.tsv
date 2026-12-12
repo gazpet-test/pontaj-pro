@@ -1,7 +1,7 @@
 # L15 v2 - manifestul diferentelor pentru 20270226a_instruiri_trimitere_nas (AMPRENTA_GLOBALA v2); familie TAB eticheta TAB operatie TAB amprenta
-# generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 81838f465b1de9c2140a63589b0180bf8075be05e78508c36451006af13396cc
+# generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 a63875c20155055529689f7dda4ce124495d41b463b6dcac16db7c3a7872dae1
 # clona: server_version_num 170006, rol postgres
-# clona: GLOBAL inainte 32cc5ca86ddf25b8ffafa3a525a80cfa (31096 randuri), dupa 835e9cf7ef415be203f63f0a7066f640 (31148 randuri); 52 obiecte
+# clona: GLOBAL inainte 32cc5ca86ddf25b8ffafa3a525a80cfa (31096 randuri), dupa 8c8613d8f35d6c9c4990775eb2ff560a (31148 randuri); 52 obiecte
 coloana	coloana public.instruiri_alerte.catre	creat	8eaff66595cbf9d877f84092855870a5
 coloana	coloana public.instruiri_alerte.creat_la	creat	e9ef82fa5e746a0a6a0daeae7d61f8c7
 coloana	coloana public.instruiri_alerte.data	creat	418acd60bd13f494efebc02faee2202d
@@ -29,7 +29,7 @@ constrangere	constrangere tabel public.instruiri_proiect_setari.instruiri_setari
 constrangere	constrangere tabel public.instruiri_zi.instruiri_zi_trimitere_coerent_ck	creat	f22613ffdac548ed3badfe7c533e357e
 constrangere	constrangere tabel public.instruiri_zi.instruiri_zi_trimitere_curs_ck	creat	619887fa0a6a7c87e3a52971749b6c3e
 constrangere	constrangere tabel public.instruiri_zi.instruiri_zi_trimitere_stare_ck	creat	9c3d5d39992264ace04a6d6c0e25e214
-functie	functie public.fn_instruiri_alerta_revendica(bigint,date,text,timestamp with time zone)	creat	42ea0fd9ff97dd73ee0806cd141bd4e5
+functie	functie public.fn_instruiri_alerta_revendica(bigint,date,text,timestamp with time zone)	creat	a31efadabd010a0e9bb24084a756b6ab
 functie	functie public.fn_instruiri_alerta_rezultat(bigint,text,text[],text)	creat	f6d0b3c87329eba95c6099a896aece9d
 functie	functie public.fn_instruiri_alerte_de_facut(timestamp with time zone)	creat	331572461bf79c2037fc136c4828f2f9
 functie	functie public.fn_instruiri_cale_pdf_ok(bigint,date,text)	creat	3dd2b83d5bcc6270e823ce8e2b81cbf5

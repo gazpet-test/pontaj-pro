@@ -1,14 +1,15 @@
 // Teste pentru supabase/functions/_shared/instruiriTrimite.mjs (logica funcției edge „instruiri-trimite”, E4). Fără rețea: RPC, Storage și Resend sunt injectate.
 import { describe, it, expect, vi } from 'vitest'
-import { caleOk, inFereastra, esteEmail, pdfValid, emailDosar, emailAlerta, numeFisier, trimiteResend, proceseazaCron, proceseazaManual, MAX_PDF, EXPEDITOR } from '../supabase/functions/_shared/instruiriTrimite.mjs'
+import { caleOk, inFereastra, inFereastraAlerta, esteEmail, pdfValid, emailDosar, emailAlerta, numeFisier, trimiteResend, proceseazaCron, proceseazaManual, MAX_PDF, EXPEDITOR } from '../supabase/functions/_shared/instruiriTrimite.mjs'
 
 const PDF = Uint8Array.from([0x25, 0x50, 0x44, 0x46, 0x2d, ...new Array(200).fill(7)])
 const ACUM = new Date('2027-03-15T06:10:00Z')
 const dosar = (o = {}) => ({ zi_id: 5, proiect_id: 7, data: '2027-03-15', pdf_path: '7/instruiri/2027-03-15/instruiri_2027-03-15_ab12cd.pdf', cale_ok: true, proiect_nume: 'Lot 1 <b>x</b>', destinatari: ['mp@t.ro', 'sef@t.ro'], lipsa: [], ...o })
+const ACUM_ALERTA = new Date('2027-03-15T06:35:00Z')   // 08:35 ora României (EET): în fereastra alertei „0830”
 const alerta = (o = {}) => ({ proiect_id: 7, proiect_nume: 'Lot 1', data: '2027-03-15', tip: '0830', destinatari: ['mp@t.ro'], lipsa: [], ...o })
 
 // RPC fals: ține evidența apelurilor; răspunsurile se configurează pe nume
-function mediu({ dosare = [], alerte = [], revendica = true, claim = null, rezultat = null, alertaRezultat = null, alertaId = 11, erori = {}, descarca = async () => PDF, trimite = async () => ({ stare: 'trimis', id: 're_1' }) } = {}) {
+function mediu({ acum = ACUM, claimAlerta = null, dosare = [], alerte = [], revendica = true, claim = null, rezultat = null, alertaRezultat = null, alertaId = 11, erori = {}, descarca = async () => PDF, trimite = async () => ({ stare: 'trimis', id: 're_1' }) } = {}) {
   const apeluri = []
   const rpc = vi.fn(async (nume, args) => {
     apeluri.push([nume, args])
@@ -17,11 +18,12 @@ function mediu({ dosare = [], alerte = [], revendica = true, claim = null, rezul
     const d = { fn_instruiri_trimitere_expira: 0, fn_instruiri_trimitere_de_facut: dosare,
       fn_instruiri_trimitere_revendica: revendica === false ? [] : claim ? claim(args) : dosare.filter(x => x.zi_id === args.p_zi),
       fn_instruiri_trimitere_rezultat: rezultat ? rezultat(args) : args.p_stare,
-      fn_instruiri_alerte_de_facut: alerte, fn_instruiri_alerta_revendica: alertaId, fn_instruiri_alerta_rezultat: alertaRezultat ? alertaRezultat(args) : args.p_stare }
+      fn_instruiri_alerte_de_facut: alerte,
+      fn_instruiri_alerta_revendica: alertaId == null ? [] : claimAlerta ? claimAlerta(args) : alerte.filter(x => x.proiect_id === args.p_proiect && x.tip === args.p_tip).map(x => ({ ...x, alerta_id: alertaId })), fn_instruiri_alerta_rezultat: alertaRezultat ? alertaRezultat(args) : args.p_stare }
     return { data: d[nume], error: null }
   })
   const desc = vi.fn(descarca), tr = vi.fn(trimite), jurnal = vi.fn()
-  return { apeluri, rpc, desc, tr, jurnal, argumente: { acum: ACUM, rpc, descarca: desc, trimite: tr, jurnal } }
+  return { apeluri, rpc, desc, tr, jurnal, argumente: { acum, rpc, descarca: desc, trimite: tr, jurnal } }
 }
 const nume = m => m.apeluri.map(a => a[0])
 const rezultate = m => m.apeluri.filter(a => a[0] === 'fn_instruiri_trimitere_rezultat').map(a => a[1])
@@ -147,7 +149,7 @@ describe('proceseazaCron — dosare', () => {
     expect(r.dosare[0].rezultat).toBe('necunoscut'); expect(m.jurnal).toHaveBeenCalledWith('rezultat_diferit', 5, expect.stringContaining('cerut trimis, scris necunoscut'))
   })
   it('alertă expirată între timp: BD refuză rezultatul (null) → „rezultat_pierdut”, NU „trimis”', async () => {
-    const m = mediu({ alerte: [alerta()], alertaRezultat: () => null }); const r = await proceseazaCron(m.argumente)
+    const m = mediu({ acum: ACUM_ALERTA, alerte: [alerta()], alertaRezultat: () => null }); const r = await proceseazaCron(m.argumente)
     expect(r.alerte[0].rezultat).toBe('rezultat_pierdut'); expect(m.jurnal).toHaveBeenCalledWith('alerta_rezultat_pierdut', 7, 'trimis')
   })
   it('eroare la lista „de făcut” sau la expirare: se aruncă (cronul raportează eroare, nu „nimic de făcut”)', async () => {
@@ -162,17 +164,31 @@ describe('proceseazaCron — dosare', () => {
 
 describe('proceseazaCron — alerte', () => {
   it('alerta se revendică, se trimite către MP, rezultatul se scrie', async () => {
-    const m = mediu({ alerte: [alerta()] }); const r = await proceseazaCron(m.argumente)
+    const m = mediu({ acum: ACUM_ALERTA, alerte: [alerta()] }); const r = await proceseazaCron(m.argumente)
     expect(m.tr.mock.calls[0][0]).toMatchObject({ to: ['mp@t.ro'], cheieIdempotenta: 'instruiri-alerta-7-2027-03-15-0830' }); expect(m.tr.mock.calls[0][0].atasament).toBeUndefined()
     const a = m.apeluri.find(x => x[0] === 'fn_instruiri_alerta_rezultat')[1]; expect(a).toMatchObject({ p_id: 11, p_stare: 'trimis', p_catre: ['mp@t.ro'] }); expect(r.alerte[0].rezultat).toBe('trimis')
   })
   it('alertă deja revendicată (id NULL) = nimic trimis; fără email la MP = „esuat” fără mail', async () => {
-    let m = mediu({ alerte: [alerta()], alertaId: null }); await proceseazaCron(m.argumente); expect(m.tr).not.toHaveBeenCalled()
-    m = mediu({ alerte: [alerta({ destinatari: [] })] }); await proceseazaCron(m.argumente)
+    let m = mediu({ acum: ACUM_ALERTA, alerte: [alerta()], alertaId: null }); await proceseazaCron(m.argumente); expect(m.tr).not.toHaveBeenCalled()
+    m = mediu({ acum: ACUM_ALERTA, alerte: [alerta({ destinatari: [] })] }); await proceseazaCron(m.argumente)
     expect(m.tr).not.toHaveBeenCalled(); expect(m.apeluri.find(x => x[0] === 'fn_instruiri_alerta_rezultat')[1]).toMatchObject({ p_stare: 'esuat' })
   })
+  it('alerta folosește destinatarii din REVENDICARE (MP schimbat între listare și revendicare), nu din lista veche', async () => {
+    const m = mediu({ acum: ACUM_ALERTA, alerte: [alerta()], claimAlerta: () => [{ ...alerta({ destinatari: ['nou@t.ro'] }), alerta_id: 11, proiect_nume: 'Lot Nou' }] }); await proceseazaCron(m.argumente)
+    expect(m.tr.mock.calls[0][0].to).toEqual(['nou@t.ro']); expect(m.tr.mock.calls[0][0].subject).toContain('Lot Nou')
+    const m2 = mediu({ acum: ACUM_ALERTA, alerte: [alerta()], claimAlerta: () => [{ ...alerta(), alerta_id: 11, lipsa: ['MP'], destinatari: [] }] }); await proceseazaCron(m2.argumente)   // MP-ul a rămas fără adresă
+    expect(m2.tr).not.toHaveBeenCalled(); expect(m2.apeluri.find(x => x[0] === 'fn_instruiri_alerta_rezultat')[1]).toMatchObject({ p_stare: 'esuat' })
+  })
+  it('fereastra alertei se reverifică chiar înainte de Resend: revendicată la 08:49:50, dar ceasul trece de 08:50 → alerta „0830” NU mai pleacă; „0850” pleacă până la 09:00 și nu după', async () => {
+    const ore = [new Date('2027-03-15T06:49:50Z'), new Date('2027-03-15T06:50:10Z')]; let i = 0   // 08:49:50 (listare / revendicare), apoi 08:50:10 (înainte de Resend)
+    const m = mediu({ alerte: [alerta()], acum: () => ore[Math.min(i++, 1)] }); const r = await proceseazaCron(m.argumente)
+    expect(m.tr).not.toHaveBeenCalled(); expect(r.alerte[0].rezultat).toBe('esuat'); expect(m.apeluri.find(x => x[0] === 'fn_instruiri_alerta_rezultat')[1].p_eroare).toMatch(/fereastra alertei/)
+    expect(inFereastraAlerta(new Date('2027-03-15T06:50:00Z'), '2027-03-15', '0850')).toBe(true); expect(inFereastraAlerta(new Date('2027-03-15T06:59:59Z'), '2027-03-15', '0850')).toBe(true)
+    expect(inFereastraAlerta(new Date('2027-03-15T07:00:00Z'), '2027-03-15', '0850')).toBe(false); expect(inFereastraAlerta(new Date('2027-03-15T06:29:59Z'), '2027-03-15', '0830')).toBe(false)
+    expect(inFereastraAlerta(new Date('2027-03-15T06:35:00Z'), '2027-03-16', '0830')).toBe(false); expect(inFereastraAlerta(new Date('2027-03-15T06:35:00Z'), '2027-03-15', 'xx')).toBe(false)
+  })
   it('dosarul și alerta nu se amestecă: o eroare la dosar nu oprește alertele', async () => {
-    const m = mediu({ dosare: [dosar()], alerte: [alerta()], erori: { fn_instruiri_trimitere_revendica: 'x' } }); const r = await proceseazaCron(m.argumente)
+    const m = mediu({ acum: ACUM_ALERTA, dosare: [dosar()], alerte: [alerta()], erori: { fn_instruiri_trimitere_revendica: 'x' } }); const r = await proceseazaCron(m.argumente)
     expect(r.dosare[0].rezultat).toMatch(/^eroare/); expect(r.alerte[0].rezultat).toBe('trimis')
   })
 })

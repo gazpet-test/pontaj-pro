@@ -220,15 +220,18 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
    ORDER BY p.id, t.tip
 $fn$;
 
-CREATE FUNCTION public.fn_instruiri_alerta_revendica(p_proiect bigint, p_data date, p_tip text, p_acum timestamptz) RETURNS bigint
+-- revendicarea alertei: întoarce rândul (id alertă + destinatari / roluri lipsă) CITIT DUPĂ revendicare, ca edge-ul să trimită către MP-ul de ACUM, nu către cel din lista veche; zero rânduri = nu a revendicat
+CREATE FUNCTION public.fn_instruiri_alerta_revendica(p_proiect bigint, p_data date, p_tip text, p_acum timestamptz)
+RETURNS TABLE (alerta_id bigint, proiect_id bigint, proiect_nume text, data date, tip text, destinatari text[], lipsa text[])
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
 DECLARE v_id bigint;
 BEGIN
   INSERT INTO public.instruiri_alerte (proiect_id, data, tip)
   SELECT d.proiect_id, d.data, d.tip FROM public.fn_instruiri_alerte_de_facut(p_acum) d WHERE d.proiect_id = p_proiect AND d.data = p_data AND d.tip = p_tip
-  ON CONFLICT (proiect_id, data, tip) DO NOTHING
-  RETURNING id INTO v_id;
-  RETURN v_id;
+  ON CONFLICT ON CONSTRAINT instruiri_alerte_uk DO NOTHING
+  RETURNING instruiri_alerte.id INTO v_id;
+  IF v_id IS NULL THEN RETURN; END IF;
+  RETURN QUERY SELECT v_id, p.id, p.nume, p_data, p_tip, public.fn_instruiri_destinatari(p.id, true), public.fn_instruiri_destinatari_lipsa(p.id, true) FROM public.executie_proiecte p WHERE p.id = p_proiect;
 END $fn$;
 
 CREATE FUNCTION public.fn_instruiri_alerta_rezultat(p_id bigint, p_stare text, p_catre text[], p_eroare text) RETURNS text

@@ -181,7 +181,7 @@ END $t$;
 
 -- ── alertele: ferestre, luni–sambata, o singura data, MP ──
 DO $t$
-DECLARE p1 bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'p1'); r record; n int; a bigint;
+DECLARE p1 bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'p1'); r record; n int; a bigint; dest text[]; lip text[]; nume text;
 BEGIN
   SET LOCAL ROLE service_role;
   -- vineri 2027-03-26: fara dosar. 08:29 nimic; 08:30 tip 0830; 08:50 tip 0850; 09:00 nimic
@@ -194,9 +194,13 @@ BEGIN
   SELECT count(*) INTO n FROM public.fn_instruiri_alerte_de_facut(TIMESTAMPTZ '2027-03-28 08:35:00+02') WHERE proiect_id = p1; IF n <> 0 THEN RAISE EXCEPTION 'alerta duminica'; END IF;
   SELECT count(*) INTO n FROM public.fn_instruiri_alerte_de_facut(TIMESTAMPTZ '2027-03-27 08:35:00+02') WHERE proiect_id = p1; IF n <> 1 THEN RAISE EXCEPTION 'alerta sambata trebuia permisa'; END IF;
   -- revendicare: o singura data; nu in afara ferestrei
-  IF public.fn_instruiri_alerta_revendica(p1, DATE '2027-03-26', '0830', TIMESTAMPTZ '2027-03-26 08:51:00+02') IS NOT NULL THEN RAISE EXCEPTION 'alerta 0830 revendicata dupa fereastra'; END IF;
-  a := public.fn_instruiri_alerta_revendica(p1, DATE '2027-03-26', '0830', TIMESTAMPTZ '2027-03-26 08:31:00+02'); IF a IS NULL THEN RAISE EXCEPTION 'alerta revendicare'; END IF;
-  IF public.fn_instruiri_alerta_revendica(p1, DATE '2027-03-26', '0830', TIMESTAMPTZ '2027-03-26 08:32:00+02') IS NOT NULL THEN RAISE EXCEPTION 'alerta revendicata de doua ori'; END IF;
+  IF EXISTS (SELECT 1 FROM public.fn_instruiri_alerta_revendica(p1, DATE '2027-03-26', '0830', TIMESTAMPTZ '2027-03-26 08:51:00+02')) THEN RAISE EXCEPTION 'alerta 0830 revendicata dupa fereastra'; END IF;
+  -- revendicarea intoarce randul CITIT DUPA revendicare: id + destinatarii MP-ului de ACUM (adresa schimbata intre listare si revendicare apare cu valoarea noua)
+  RESET ROLE; UPDATE public.profiles SET email = 'mp.nou@test.ro' WHERE id = 'f0000000-0000-4000-8000-0000000000b1'; SET LOCAL ROLE service_role;
+  SELECT al.alerta_id, al.destinatari, al.lipsa, al.proiect_nume INTO a, dest, lip, nume FROM public.fn_instruiri_alerta_revendica(p1, DATE '2027-03-26', '0830', TIMESTAMPTZ '2027-03-26 08:31:00+02') al;
+  IF a IS NULL OR dest <> ARRAY['mp.nou@test.ro'] OR lip <> ARRAY[]::text[] OR nume IS NULL THEN RAISE EXCEPTION 'alerta revendicare: rand incomplet sau cu date vechi % % %', a, dest, lip; END IF;
+  RESET ROLE; UPDATE public.profiles SET email = ' MP@Test.ro ' WHERE id = 'f0000000-0000-4000-8000-0000000000b1'; SET LOCAL ROLE service_role;
+  IF EXISTS (SELECT 1 FROM public.fn_instruiri_alerta_revendica(p1, DATE '2027-03-26', '0830', TIMESTAMPTZ '2027-03-26 08:32:00+02')) THEN RAISE EXCEPTION 'alerta revendicata de doua ori'; END IF;
   IF (SELECT count(*) FROM public.fn_instruiri_alerte_de_facut(TIMESTAMPTZ '2027-03-26 08:33:00+02') WHERE proiect_id = p1 AND tip = '0830') <> 0 THEN RAISE EXCEPTION 'alerta trimisa mai apare'; END IF;
   IF public.fn_instruiri_alerta_rezultat(a, 'trimis', ARRAY['mp@test.ro'], NULL) IS DISTINCT FROM 'trimis' THEN RAISE EXCEPTION 'alerta rezultat'; END IF;
   IF public.fn_instruiri_alerta_rezultat(a, 'esuat', NULL, 'x') IS NOT NULL THEN RAISE EXCEPTION 'alerta rezultat dupa trimis'; END IF;

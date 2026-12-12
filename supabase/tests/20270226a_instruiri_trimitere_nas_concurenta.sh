@@ -118,8 +118,8 @@ else [ "$REFUZ" = 2 ] || { echo "FAIL (2): un manual a castigat; trebuiau 2 refu
 echo "(2) automat vs manual (1 + 3, bariera): exact UN castigator, ceilalti refuzati cu motivul exact: ok"
 # (3) alerta
 $PSQL -q -c "DELETE FROM public.instruiri_alerte WHERE proiect_id = $PID"
-cursa 12 "SELECT coalesce(public.fn_instruiri_alerta_revendica($PID, DATE '2027-05-20', '0830', TIMESTAMPTZ '2027-05-20 08:35:00+03')::text, 'null')" || { echo "FAIL (3): $(ies | head -3)"; exit 1; }
-N=$(ies | grep -vc '^null$' || true)
+cursa 12 "SELECT alerta_id FROM public.fn_instruiri_alerta_revendica($PID, DATE '2027-05-20', '0830', TIMESTAMPTZ '2027-05-20 08:35:00+03')" || { echo "FAIL (3): $(ies | head -3)"; exit 1; }
+N=$(ies | grep -c '^[0-9][0-9]*$' || true)
 [ "$N" = 1 ] && [ "$($PSQL -At -c "SELECT count(*) FROM public.instruiri_alerte WHERE proiect_id = $PID")" = 1 ] || { echo "FAIL (3): $N sesiuni au primit un id (trebuia exact 1)"; exit 1; }
 echo "(3) 12 revendicari simultane ale aceleiasi alerte: exact UNA a primit un id, un singur rand: ok"
 # (4) MUTANT in cursa reala
