@@ -7,7 +7,7 @@ tranzacție**, în forma de mai jos. Excepție: o reconciliere (ca `20261230a`),
 — intră pe lista veche cu motivul `reconciliere` și are testele ei.
 Reconcilierile de pe listă: `20261230a` (19.11.2026) și `20270220a` (porțile WA, aplicată pe producție 12.12.2026; trigger-ele
 `wa_grupuri_garda` revizuite), fiecare cu migrarea + revenirea și cu testul din `src/izoPortiRegula.test.js` (singura lipsă a migrării e
-PRE-ul verde; a revenirii, PRE + POST verzi).
+PRE-ul verde; a revenirii, care cere PRE verde și POST roșu exact cu cele două lipsuri WA, doar POST-ul verde).
 
 Forma cerută (în blocuri `DO`, fără `EXCEPTION WHEN` în ele, fără `COMMIT` / `ROLLBACK` înainte de POST):
 
