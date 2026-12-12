@@ -147,10 +147,36 @@ dom('InstruiriZilniceTab (jsdom + react-dom)', () => {
   it('„Pe tabletă”: canal „tableta” și se deschide linkul într-o filă nouă', async () => {
     const c = clientFals({ zi: ZI_CIORNA, semnaturi: { 1: { activa: null, asteptare: null }, 2: { activa: null, asteptare: null } } })
     const u = await monteaza(c, { bazaUrl: 'https://x.supabase.co' })
-    const deschise = []; u.d.defaultView.open = (...a) => { deschise.push(a); return null }
+    const deschise = []; const fila = { location: { href: '' }, opener: 'x', close() { this.inchisa = true } }
+    u.d.defaultView.open = (...a) => { deschise.push(a); return fila }
     await u.apasa(u.d.querySelector('[data-test="tableta"]'))
     expect(c.apeluri.find(a => a[0] === 'fn_instruiri_invitatie_creeaza')[1]).toMatchObject({ p_canal: 'tableta' })
-    expect(deschise[0][0]).toMatch(/#t=a{64}$/); expect(deschise[0][2]).toBe('noopener')
+    expect(deschise).toHaveLength(1); expect(deschise[0][0]).toBe('')   // fila se deschide gol, sincron în click
+    expect(fila.location.href).toMatch(/#t=a{64}$/); expect(fila.opener).toBeNull()
+  })
+  it('„Pe tabletă” cu fereastra blocată de browser: mesaj + linkul rămâne în panou', async () => {
+    const c = clientFals({ zi: ZI_CIORNA, semnaturi: { 1: { activa: null, asteptare: null }, 2: { activa: null, asteptare: null } } })
+    const u = await monteaza(c, { bazaUrl: 'https://x.supabase.co' })
+    u.d.defaultView.open = () => null
+    await u.apasa(u.d.querySelector('[data-test="tableta"]'))
+    expect(u.q('mesaj').textContent).toMatch(/blocat/); expect(u.q('link-valoare').value).toMatch(/#t=a{64}$/)
+  })
+  it('„Pe tabletă”: la eroare de invitație fila deschisă se închide și eroarea se vede', async () => {
+    const c2 = clientFals({ zi: ZI_CIORNA, semnaturi: { 1: { activa: null, asteptare: null }, 2: { activa: null, asteptare: null } }, erori: { fn_instruiri_invitatie_creeaza: { message: 'prea multe invitatii active' } } })
+    const v = await monteaza(c2); const fila = { location: { href: '' }, close() { this.inchisa = true } }
+    v.d.defaultView.open = () => fila
+    await v.apasa(v.d.querySelector('[data-test="tableta"]'))
+    expect(fila.inchisa).toBe(true); expect(v.q('eroare').textContent).toMatch(/prea multe/)
+  })
+  it('salvarea setărilor NU șterge bifările nesalvate din listă', async () => {
+    const c = clientFals({ setari: { proiect_id: 7, instruiri_active: true, cod_transgaz: 'C', isu_text: 'I', supraveghetor_employee_id: null, ajutor_permis_employee_id: null } })
+    const fromVechi = c.from
+    c.from = t => { const q = fromVechi(t); if (t === 'instruiri_proiect_setari') q.update = () => ({ eq: () => ({ select: async () => ({ data: [{ proiect_id: 7 }], error: null }) }) }); return q }
+    const u = await monteaza(c)
+    for (const sel of u.d.querySelectorAll('[data-test="tronson"]')) await u.alege(sel, 'T1')
+    await u.apasa(u.q('setari-buton')); await u.apasa(u.q('salveaza-setari')); await u.termina()
+    expect([...u.d.querySelectorAll('[data-test="tronson"]')].map(x => x.value)).toEqual(['T1', 'T1'])
+    expect(u.q('mesaj').textContent).toMatch(/Setările au fost salvate/)
   })
   it('„Vezi și confirmă”: arată noua lângă cea veche; „Confirmă” cheamă RPC-ul cu id-ul rândului arătat și recitește semnăturile; lista de lucru nu se pierde', async () => {
     const c = clientFals({ zi: ZI_CIORNA, semnaturi: { 1: { activa: SEM_A, asteptare: { id: 5, imagine: SEM_B } }, 2: { activa: null, asteptare: null } } })

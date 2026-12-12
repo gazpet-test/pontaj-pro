@@ -45,7 +45,8 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
   const gen = useRef(0)
 
   // pastreaza = reîncărcare DUPĂ o acțiune: mesajul / eroarea acțiunii rămân vizibile (altfel un refuz ar dispărea imediat)
-  const incarca = useCallback(async (pastreaza = false) => {
+  // pastreazaRanduri = reîncărcare DUPĂ o acțiune care nu privește lista (setări): lista de lucru locală (bifări / tronson / echipă nesalvate) rămâne neatinsă
+  const incarca = useCallback(async (pastreaza = false, pastreazaRanduri = false) => {
     const g = ++gen.current
     if (!pastreaza) { setEroare(''); setMesaj('') }
     setCtx(null)
@@ -53,7 +54,8 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
       const c = await api.incarcaContext(client, proiect, data)
       if (g !== gen.current) return
       const l = listaDeLucru({ pontatiAzi: c.pontatiAzi, pontatiAnterior: c.pontatiAnterior, prezentaSalvata: c.prezentaSalvata, ultimaPrezenta: c.ultimaPrezenta, angajati: c.angajati, meserii: c.meserii })
-      setCtx(c); setRandur(l.randuri); setSursa(l.sursa)
+      setCtx(c)
+      if (!pastreazaRanduri) { setRandur(l.randuri); setSursa(l.sursa) }
     } catch (e) { if (g === gen.current) setEroare(textEroare(e)) }
   }, [client, proiect, data])
   useEffect(() => { incarca() }, [incarca])
@@ -138,11 +140,18 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
     try { await f() } finally { ocupat.current = false; if (viu.current) setLucru('') }
   }
   const trimiteLink = (r, canal) => ruleazaSemn('Creez linkul…', async inca => {
-    const inv = await api.creeazaInvitatie(client, r.employee_id, canal)
-    if (!inca()) return
+    // fila se deschide SINCRON, în gestul de click (altfel browserul o poate bloca după await), apoi primește linkul; blocată → linkul rămâne în panou
+    const fila = canal === 'tableta' ? window.open('', '_blank') : null
+    if (fila) { try { fila.opener = null } catch { /* ignorat */ } }
+    let inv
+    try { inv = await api.creeazaInvitatie(client, r.employee_id, canal) } catch (e) { try { fila?.close() } catch { /* ignorat */ } throw e }
+    if (!inca()) { try { fila?.close() } catch { /* ignorat */ } return }
     const link = api.linkSemnatura(bazaUrl, inv.token)
     setInvitatie({ employee_id: r.employee_id, nume: r.nume, link, canal, expira_la: inv.expira_la })
-    if (canal === 'tableta') window.open(link, '_blank', 'noopener')
+    if (canal === 'tableta') {
+      if (fila) fila.location.href = link
+      else setMesaj('Browserul a blocat deschiderea ferestrei: copiază linkul de mai jos și deschide-l pe tabletă.')
+    }
   })
   const deschideRevizuire = r => { const s = semn?.date?.[r.employee_id]; if (s?.asteptare) { const noua = imagineSigura(s.asteptare.imagine); if (!noua) { setEroare('Imaginea semnăturii noi nu este validă; cere o semnătură nouă.'); return } setRevizuire({ employee_id: r.employee_id, nume: r.nume, id: s.asteptare.id, noua, veche: imagineSigura(s.activa) || null }) } }
   const decide = (tip) => { if (!poateSemn) { setRevizuire(null); return } return ruleazaSemn(tip === 'confirma' ? 'Confirm semnătura…' : 'Resping semnătura…', async inca => {
@@ -193,7 +202,7 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
       {setariOpen && canEdit && ctx && (
         <SetariPanel key={`${proiect.id}|${ctx.setari?.updated_at || 'nou'}`} proiect={proiect} client={client} setari={ctx.setari} isOwner={isOwner}
           activ={() => viu.current && String(cheieCurenta.current).split('|')[0] === String(proiect.id)}
-          lucru={lucru} onRuleaza={ruleazaSetari} onSalvat={async () => { const k = cheieCurenta.current; await incarca(true); if (viu.current && cheieCurenta.current === k) setMesaj('Setările au fost salvate.') }} onEroare={e => { if (viu.current) setEroare(textEroare(e)) }} />
+          lucru={lucru} onRuleaza={ruleazaSetari} onSalvat={async () => { const k = cheieCurenta.current; await incarca(true, true); if (viu.current && cheieCurenta.current === k) setMesaj('Setările au fost salvate.') }} onEroare={e => { if (viu.current) setEroare(textEroare(e)) }} />
       )}
       {!ctx && !eroare && <div style={Sx.mic}>Se încarcă…</div>}
       {ctx && !activ && <div style={Sx.card} data-test="oprit">Instruirile zilnice nu sunt pornite pe acest proiect.{canEdit ? ' Pornește-le din „⚙️ Setări proiect”.' : ' Cere unui responsabil să le pornească.'}</div>}
