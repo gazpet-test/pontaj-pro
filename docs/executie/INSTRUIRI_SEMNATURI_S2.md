@@ -19,6 +19,9 @@ Logica e în `supabase/functions/_shared/instruiriSemnatura.mjs` (pură, fără 
 
 **Secret nou (doar numele):** `INSTRUIRI_IP_HMAC_KEY` — Edge Secrets, citit doar de `instruiri-semnatura-primeste`; îl creează coordonatoarea la deploy (cu „da” direct de la Răzvan).
 
+## Verificare la deploy (coordonatoare) — IP-ul din antete
+Limita pe IP (30 / 10 min) e un strat suplimentar: IP-ul se ia din `cf-connecting-ip` / `x-real-ip` (puse de proxy), apoi din ULTIMUL element din `x-forwarded-for`. Garanțiile tari NU depind de antete: 8 încercări / token (token de 256 de biți) și 300 global / 10 min. După deploy, o probă de 1 minut: două POST-uri cu token invalid, unul cu `X-Forwarded-For: 1.2.3.4` fals, și se compară `ip_hash` din `instruiri_semnatura_incercari` (trebuie să fie identic, nu calculat din 1.2.3.4). Dacă diferă, limita pe IP se declară neîncrezătoare în fișa a–e și rămân doar limitele pe token și global.
+
 ## Rânduri de înregistrat la aplicare / deploy (NU s-au scris în BD din această sesiune)
 - `public.automatizari`: 2 rânduri (`instruiri-semnatura-primeste`, `instruiri-semnaturi-zi`), stare `pregătit` → `activ` la deploy, fișa a–e de mai sus, `secrete_nume = INSTRUIRI_IP_HMAC_KEY` (doar F1).
 - `claude_docs` slug `registru_automatizari`: secțiune nouă cu același conținut.

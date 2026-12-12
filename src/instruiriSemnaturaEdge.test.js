@@ -41,7 +41,11 @@ describe('helpers', () => {
     expect(a).toMatch(/^[0-9a-f]{64}$/); expect(a).not.toBe(b); expect(a).toBe(await hmacHex('k1', 'ip:1.2.3.4'))
   })
   it('ipDinAntete: primul element, altfel „necunoscut”', () => {
-    expect(ipDinAntete(() => '203.0.113.7, 10.0.0.1')).toBe('203.0.113.7')
+    const antete = (o) => (n) => o[n] ?? null
+    expect(ipDinAntete(antete({ 'x-forwarded-for': '1.1.1.1, 203.0.113.7' }))).toBe('203.0.113.7')               // ultimul element (adăugat de proxy), nu primul (scris de client)
+    expect(ipDinAntete(antete({ 'x-forwarded-for': '9.9.9.9, 203.0.113.7', 'cf-connecting-ip': '198.51.100.4' }))).toBe('198.51.100.4')   // antet de proxy are prioritate
+    expect(ipDinAntete(antete({ 'x-real-ip': '198.51.100.5', 'x-forwarded-for': '6.6.6.6' }))).toBe('198.51.100.5')
+    expect(ipDinAntete(antete({ 'x-forwarded-for': '203.0.113.7, garbage<' }))).toBe('necunoscut')
     expect(ipDinAntete(() => '2001:DB8::1')).toBe('2001:db8::1')
     expect(ipDinAntete(() => null)).toBe('necunoscut')
     expect(ipDinAntete(() => '<script>')).toBe('necunoscut')

@@ -35,10 +35,15 @@ export async function hmacHex(cheie, text) {
   return hexDe(new Uint8Array(await crypto.subtle.sign('HMAC', k, enc(text))))
 }
 
-// IP-ul clientului din antetul platformei (primul element din x-forwarded-for); orice altceva = „necunoscut” (cheie fixă: tot sub limită, nu ocolește)
+// IP-ul clientului, în ordinea încrederii: cf-connecting-ip / x-real-ip (puse de proxy-ul platformei, nu de client), apoi ULTIMUL element din x-forwarded-for (cel adăugat de proxy-ul
+// cel mai apropiat; elementele din față pot fi scrise de client). Orice altceva = „necunoscut” (cheie fixă: tot sub limită, nu ocolește).
+// NOTĂ DE SECURITATE: limita pe IP e un strat SUPLIMENTAR (best-effort); garanțiile tari sunt 8 / token (token de 256 de biți, nu se poate ghici) și 300 global la 10 minute,
+// care NU depind de antete. La deploy se verifică pe platforma reală că un x-forwarded-for fals nu schimbă hash-ul IP-ului din jurnal (probă în docs, secțiunea „Verificare la deploy”).
 export function ipDinAntete(get) {
-  const v = String(get('x-forwarded-for') || '').split(',')[0].trim()
-  return /^[0-9a-fA-F:.]{3,45}$/.test(v) ? v.toLowerCase() : 'necunoscut'
+  const bun = v => (/^[0-9a-fA-F:.]{3,45}$/.test(v) ? v.toLowerCase() : null)
+  for (const nume of ['cf-connecting-ip', 'x-real-ip']) { const v = bun(String(get(nume) || '').trim()); if (v) return v }
+  const parti = String(get('x-forwarded-for') || '').split(',').map(x => x.trim()).filter(Boolean)
+  return (parti.length && bun(parti[parti.length - 1])) || 'necunoscut'
 }
 
 // data-URL PNG → octeți, sau null (prefix strict, lungime plafonată, alfabet base64 strict)
