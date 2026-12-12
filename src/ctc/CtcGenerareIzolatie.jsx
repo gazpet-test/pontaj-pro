@@ -120,9 +120,9 @@ export default function CtcGenerareIzolatie({ carte, doc, profile, onClose, onAt
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, flexWrap: 'wrap', fontSize: 12.5 }}>
             <span style={{ fontWeight: 700 }}>Pe PV (doar numele):</span>
-            <input data-semnatar="sefSantier" placeholder="Șef de șantier" value={semnatari.sefSantier} disabled={!!lucru} maxLength={80}
+            <input data-semnatar="sefSantier" placeholder="Șef de șantier" value={semnatari.sefSantier} disabled={!!lucru} maxLength={40}
               onChange={e => setSemnatari(x => ({ ...x, sefSantier: e.target.value }))} style={{ ...inputSt, width: 200, padding: '5px 8px' }} />
-            <input data-semnatar="controlor" placeholder="Controlor (CTC)" value={semnatari.controlor} disabled={!!lucru} maxLength={80}
+            <input data-semnatar="controlor" placeholder="Controlor (CTC)" value={semnatari.controlor} disabled={!!lucru} maxLength={40}
               onChange={e => setSemnatari(x => ({ ...x, controlor: e.target.value }))} style={{ ...inputSt, width: 200, padding: '5px 8px' }} />
             <span style={{ fontSize: 11.5, color: G.dim }}>opțional — semnătura rămâne goală</span>
           </div>

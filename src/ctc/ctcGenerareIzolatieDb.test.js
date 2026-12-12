@@ -96,6 +96,11 @@ describe('pagina PDF', () => {
     expect(semn).toBe(`${ROLURI_SEMNATURA_IZOLATIE[0]} Nume Sef ${ROLURI_SEMNATURA_IZOLATIE[1]} Nume Controlor`)
     expect(numeSemnatari({})).toEqual(['', ''])
     expect(numeSemnatari({ semnatari: { controlor: 'X' } })).toEqual(['', 'X'])
+    // geometria: blocul de sub rubrică are aceeași înălțime fixă cu sau fără nume (pagina nu se schimbă)
+    const fara = paginaPvHtml(imp.pv[0], { tronsonNr: '3', aparat: null })
+    const bloc = (h) => h.slice(h.indexOf('<div data-semnaturi')).replace(/<div data-nume="1"([^>]*)>[^<]*<\/div>/g, '<div data-nume="1"$1></div>')
+    expect(bloc(cu)).toBe(bloc(fara))
+    expect(fara).toMatch(/data-nume="1" style="height:60px;overflow:hidden/)
     const esc = paginaPvHtml(imp.pv[0], { semnatari: { sefSantier: '<b>x</b>' } })
     expect(esc).not.toContain('<b>x</b>')
   })
@@ -105,8 +110,9 @@ describe('pagina PDF', () => {
     expect(depasestePagina(el({}))).toBe(false)
     expect(depasestePagina(el({ scrollHeight: 140 }))).toBe(true)
     expect(depasestePagina(el({ scrollWidth: 90 }))).toBe(true)
-    expect(depasestePagina(el({}, [{ scrollWidth: 90, clientWidth: 50, overflow: 'hidden' }]))).toBe(true)
-    expect(depasestePagina(el({}, [{ scrollWidth: 90, clientWidth: 50, overflow: 'visible' }]))).toBe(false)
+    expect(depasestePagina(el({}, [{ scrollWidth: 90, clientWidth: 50, scrollHeight: 10, clientHeight: 10, overflow: 'hidden' }]))).toBe(true)
+    expect(depasestePagina(el({}, [{ scrollWidth: 90, clientWidth: 50, scrollHeight: 10, clientHeight: 10, overflow: 'visible' }]))).toBe(false)
+    expect(depasestePagina(el({}, [{ scrollWidth: 50, clientWidth: 50, scrollHeight: 90, clientHeight: 60, overflow: 'hidden' }]))).toBe(true)
     delete globalThis.getComputedStyle
   })
   it('PV-ul de curbe arată numărul de bucăți', () => {

@@ -13,7 +13,8 @@ const rand = (eticheta, valoare) => `<div style="margin:0 0 14px"><span>${esc(et
 const b = (v) => `<b>${esc(v)}</b>`
 
 // Numele tipărite sub rubrici (Andruț, 12.12.2026: doar numele, semnătura rămâne goală), în ordinea ROLURI_SEMNATURA_IZOLATIE.
-// Vin DOAR din fereastră (completate de om): nicio valoare implicită în cod; gol = rubrică fără nume.
+// Vin DOAR din fereastră (completate de om): nicio valoare implicită în cod; gol = rubrică fără nume. Numele stă în ACELAȘI spațiu de 60px de sub rubrică
+// (geometria paginii e identică cu sau fără nume); un nume lung se rupe pe rânduri, iar unul care nu încape (overflow tăiat) = eroare la generare.
 export const numeSemnatari = (ctx) => [ctx?.semnatari?.sefSantier, ctx?.semnatari?.controlor].map(v => (v == null ? '' : String(v).replace(/\s+/g, ' ').trim()))
 
 // O pagină = un PV. `ctx` = { tronsonNr, aparat, obiectiv, semnatari: { sefSantier, controlor } } (obiectivul = denumirea din cartea CTC; lipsă = rubrică goală).
@@ -37,7 +38,7 @@ export function paginaPvHtml(pv, ctx, cfg = CONFIG_IZOLATIE) {
     ${rand('Verificarea s-a efectuat în conformitate cu :', b(t.norme))}
     <div style="margin:26px 0 0"><span style="font-weight:700">În concluzie :</span> ${esc(t.concluzie)}</div>
     <div data-semnaturi="1" style="display:flex;justify-content:space-between;margin-top:80px;font-weight:700">
-      ${ROLURI_SEMNATURA_IZOLATIE.map((r, i) => `<div style="width:40%"><div>${esc(r)}</div><div data-nume="1" style="font-weight:400;margin-top:6px;min-height:18px">${esc(numeSemnatari(ctx)[i])}</div><div style="height:50px"></div></div>`).join('')}
+      ${ROLURI_SEMNATURA_IZOLATIE.map((r, i) => `<div style="width:40%"><div>${esc(r)}</div><div data-nume="1" style="height:60px;overflow:hidden;font-weight:400;overflow-wrap:anywhere;word-break:break-word">${esc(numeSemnatari(ctx)[i])}</div></div>`).join('')}
     </div>
   </div>`
 }
@@ -46,7 +47,10 @@ export function paginaPvHtml(pv, ctx, cfg = CONFIG_IZOLATIE) {
 // scrollWidth ale paginii și ale fiecărui descendent; oricare peste dimensiunea lui vizibilă = conținut tăiat.
 export function depasestePagina(el) {
   if (el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1) return true
-  for (const c of el.querySelectorAll('*')) if (c.scrollWidth > c.clientWidth + 1 && getComputedStyle(c).overflow !== 'visible') return true
+  for (const c of el.querySelectorAll('*')) {
+    if (getComputedStyle(c).overflow === 'visible') continue
+    if (c.scrollWidth > c.clientWidth + 1 || c.scrollHeight > c.clientHeight + 1) return true   // bloc tăiat pe oricare axă (ex. un nume prea lung sub rubrică)
+  }
   return false
 }
 
