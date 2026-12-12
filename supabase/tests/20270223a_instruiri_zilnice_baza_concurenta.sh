@@ -46,3 +46,21 @@ wait
 [ "$($PSQL -At -c "SELECT count(*) FROM public.instruiri_zi_doc WHERE zi_id = $ZI")" = 1 ] || { echo "FAIL: documentele s-au schimbat"; exit 1; }
 $PSQL -q -c "DELETE FROM public.instruiri_zi_doc WHERE zi_id = $ZI; DELETE FROM public.instruiri_zi WHERE id = $ZI; DELETE FROM public.profiles WHERE id = '$OWN'; DELETE FROM auth.users WHERE id = '$OWN'" >/dev/null
 echo "confirmare vs document adaugat in paralel: refuz dupa asteptare, documentele neschimbate: ok"
+
+# (4) ștergerea dosarului (CASCADE spre documente) vs. un document inserat in paralel (Jakarinos r3 P2): fara ciclu de lock-uri (nicio 40P01);
+#     sesiunea A sterge dosarul ciorna cu un document si tine tranzactia 4 s; B insereaza un document in acelasi dosar → asteapta randul dosarului, apoi
+#     esueaza curat (dosarul nu mai exista) si NU e victima unui deadlock.
+$PSQL -v ON_ERROR_STOP=1 -q -c "INSERT INTO public.instruiri_zi (proiect_id, data) VALUES ($PID, DATE '2026-12-29')"
+ZI2=$($PSQL -At -c "SELECT id FROM public.instruiri_zi WHERE proiect_id = $PID AND data = DATE '2026-12-29'")
+$PSQL -q -c "INSERT INTO public.instruiri_zi_doc (zi_id, proiect_id, tip, tronson_cod) VALUES ($ZI2, $PID, 'permis_foc', 'T1')"
+INS="INSERT INTO auth.users (id) VALUES ('$OWN') ON CONFLICT DO NOTHING; INSERT INTO public.profiles (id, is_owner, role) VALUES ('$OWN', true, 'teren') ON CONFLICT (id) DO UPDATE SET is_owner = true;"
+$PSQL -q -c "$INS" >/dev/null
+( $PSQL -q -c "BEGIN; SET LOCAL ROLE authenticated; $CLAIM DELETE FROM public.instruiri_zi WHERE id = $ZI2; SELECT pg_sleep(4); COMMIT;" >/dev/null ) &
+PA=$!
+sleep 1
+OUT=$($PSQL -v ON_ERROR_STOP=1 -q -c "BEGIN; SET LOCAL ROLE authenticated; $CLAIM INSERT INTO public.instruiri_zi_doc (zi_id, proiect_id, tip, tronson_cod) VALUES ($ZI2, $PID, 'permis_foc', 'T2'); COMMIT;" 2>&1 || true)
+wait $PA
+echo "$OUT" | grep -qi "deadlock" && { echo "FAIL: deadlock intre DELETE CASCADE si INSERT: $OUT"; exit 1; }
+[ "$($PSQL -At -c "SELECT count(*) FROM public.instruiri_zi_doc WHERE zi_id = $ZI2")" = 0 ] || { echo "FAIL: documente ramase dupa stergerea dosarului"; exit 1; }
+$PSQL -q -c "DELETE FROM public.profiles WHERE id = '$OWN'; DELETE FROM auth.users WHERE id = '$OWN'" >/dev/null
+echo "DELETE cascade vs INSERT document in paralel: fara deadlock, nimic ramas: ok"

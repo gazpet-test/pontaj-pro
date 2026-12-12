@@ -325,7 +325,8 @@ BEGIN
     RAISE EXCEPTION 'identitate lipsa' USING ERRCODE = 'insufficient_privilege';
   END IF;
   v_zi := CASE WHEN TG_OP = 'DELETE' THEN OLD.zi_id ELSE NEW.zi_id END;
-  SELECT z.proiect_id, z.data INTO v_p, v_d FROM public.instruiri_zi z WHERE z.id = v_zi;
+  -- ordinea lock-urilor (aceeasi ca la confirmare si la DELETE ... CASCADE): MAI INTAI randul dosarului, APOI cheia advisory (fara ciclu)
+  SELECT z.proiect_id, z.data INTO v_p, v_d FROM public.instruiri_zi z WHERE z.id = v_zi FOR KEY SHARE;
   IF v_p IS NOT NULL THEN
     PERFORM pg_advisory_xact_lock(hashtextextended('instruiri:' || v_p || ':' || v_d, 0));
   END IF;
