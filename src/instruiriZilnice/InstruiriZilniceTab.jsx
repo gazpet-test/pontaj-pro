@@ -183,7 +183,7 @@ function SetariPanel({ proiect, client, setari, isOwner, activ, onSalvat, onEroa
   const [angajati, setAngajati] = useState([])
   const [contor, setContor] = useState({ permis_foc: '', pv_instruire: '' })
   const montat = useRef(true)
-  useEffect(() => { montat.current = true; api.listaAngajati(client).then(l => { if (montat.current) setAngajati(l) }).catch(e => { if (montat.current && activ()) onEroare(e) }); return () => { montat.current = false } }, [client]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { montat.current = true; api.listaAngajati(client).then(l => { if (montat.current && activ()) setAngajati(l) }).catch(e => { if (montat.current && activ()) onEroare(e) }); return () => { montat.current = false } }, [client]) // eslint-disable-line react-hooks/exhaustive-deps
   const salveaza = async () => { try { await api.salveazaSetari(client, proiect.id, !!setari, { ...v, supraveghetor_employee_id: v.supraveghetor_employee_id ? Number(v.supraveghetor_employee_id) : null }); if (montat.current && activ()) onSalvat() } catch (e) { if (montat.current && activ()) onEroare(e) } }
   const seteaza = async tip => { try { await api.seteazaContor(client, proiect.id, tip, Number(contor[tip])); if (montat.current && activ()) onSalvat() } catch (e) { if (montat.current && activ()) onEroare(e) } }
   return (

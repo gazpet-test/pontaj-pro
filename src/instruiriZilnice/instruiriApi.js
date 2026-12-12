@@ -19,7 +19,8 @@ async function toate(qb) {
   let ultim = 0
   for (let i = 0; i < MAX_PAGINI; i++) {
     const rows = ok(await qb().gt('id', ultim).order('id', { ascending: true }).limit(PAGINA))
-    if (!rows || !rows.length) return tot
+    if (!Array.isArray(rows)) throw new Error('Citire întreruptă: răspuns de formă necunoscută (nu se arată o listă parțială)')
+    if (!rows.length) return tot   // singura încheiere acceptată: un TABLOU gol
     for (const r of rows) {
       if (typeof r?.id !== 'number' || !Number.isFinite(r.id) || !(r.id > ultim)) throw new Error('Citire întreruptă: rând fără id sau neordonat (nu se arată o listă trunchiată)')
       ultim = r.id

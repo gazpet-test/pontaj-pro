@@ -76,6 +76,14 @@ describe('api', () => {
     expect(a).not.toBe(b); expect(a).toMatch(/^7\/2026-12-14\/instruiri_2026-12-14_[a-z0-9]+\.pdf$/)
     expect(ups.every(([, o]) => o.upsert === false)).toBe(true)
   })
+  it('între pagini: id repetat / mai mic decât ultimul = eroare; răspuns nul după o pagină = eroare (nu listă parțială)', async () => {
+    const dePagini = pagini => { let i = 0; return { from: () => { const q = { select: () => q, eq: () => q, gt: () => q, order: () => q, limit: () => q, maybeSingle: () => Promise.resolve({ data: null, error: null }), then: (a, b) => Promise.resolve({ data: pagini[Math.min(i++, pagini.length - 1)], error: null }).then(a, b) }; return q } } }
+    const rau = pagini => expect(incarcaContext(dePagini(pagini), { id: 7, site_id: 4 }, '2026-12-14')).rejects.toThrow(/fără id sau neordonat|formă necunoscută/)
+    await rau([[{ id: 1, employee_id: 1 }, { id: 2, employee_id: 2 }], [{ id: 2, employee_id: 3 }]])    // repetat între pagini
+    await rau([[{ id: 5, employee_id: 1 }], [{ id: 4, employee_id: 2 }]])                                // mai mic decât ultimul
+    await rau([[{ id: 1, employee_id: 1 }], null])                                                       // răspuns nul după o pagină
+    await rau([[{ id: 1, employee_id: 1 }], { id: 2 }])                                                  // formă invalidă
+  })
   it('migrarea lipsă e recunoscută din mesajele PostgREST / Postgres', () => {
     for (const m of ['relation "instruiri_zi" does not exist', 'Could not find the function public.fn_instruiri_zi_deschide', '42P01']) expect(MIGRARE_LIPSA.test(m)).toBe(true)
     expect(MIGRARE_LIPSA.test('permission denied')).toBe(false)
@@ -116,7 +124,7 @@ describe('incarcaContext', () => {
     expect(ctx.pontatiAzi).toHaveLength(2300)
     expect(cereri.filter(x => x.t === 'pontaj_records').every(x => x.gt != null || x === cereri.find(y => y.t === 'pontaj_records'))).toBe(true)
   })
-  it('FIECARE id contează: lipsă la mijloc, neordonat în pagină sau repetat între pagini = eroare (nu listă trunchiată)', async () => {
+  it('FIECARE id contează: lipsă la mijloc, neordonat în pagină, repetat în pagină sau id nenumeric = eroare (nu listă trunchiată)', async () => {
     for (const pagina of [[{ id: 1, employee_id: 1 }, { employee_id: 2 }, { id: 3, employee_id: 3 }], [{ id: 2, employee_id: 1 }, { id: 1, employee_id: 2 }, { id: 3, employee_id: 3 }], [{ id: 1, employee_id: 1 }, { id: 1, employee_id: 2 }], [{ id: 'x', employee_id: 1 }]]) {
       const c = { from: () => { const q = { select: () => q, eq: () => q, gt: () => q, order: () => q, limit: () => q, maybeSingle: () => Promise.resolve({ data: null, error: null }), then: (a, b) => Promise.resolve({ data: pagina, error: null }).then(a, b) }; return q } }
       await expect(incarcaContext(c, { id: 7, site_id: 4 }, '2026-12-14')).rejects.toThrow(/fără id sau neordonat/)
