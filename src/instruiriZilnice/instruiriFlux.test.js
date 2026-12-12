@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 vi.mock('../lib/supabase.js', () => ({ supabase: null }))
 import { genereazaSiConfirma } from './instruiriFlux'
-import { incarcaContext, salveazaSetari, incarcaPdf, incarcaScan, urlPdf, numeSigur, MIGRARE_LIPSA } from './instruiriApi'
+import { incarcaContext, semnaturiZi, salveazaSetari, incarcaPdf, incarcaScan, urlPdf, numeSigur, MIGRARE_LIPSA } from './instruiriApi'
 import { tabeleFalse } from './tabeleFalse'
 
 const randuri = [
@@ -24,7 +24,20 @@ function client({ pica = null } = {}) {
     storage: { from: b => ({ upload: async (p, blob, o) => { calls.push(['upload', b, p, o]); return { error: null } } }) },
   }
 }
-const baza = c => ({ citesteSemnaturi: async () => ({}), client: c, proiect, setari, data: '2026-12-14', ziId: 99, randuri, utilaje: [{ tip: 'Excavator', buc: 1 }], roluri: { sefSantier: 'S', mp: 'M', supraveghetor: 'V' } })
+const baza = c => ({ citesteSemnaturi: async () => ({ 1: { activa: null, asteptare: null }, 2: { activa: null, asteptare: null } }), client: c, proiect, setari, data: '2026-12-14', ziId: 99, randuri, utilaje: [{ tip: 'Excavator', buc: 1 }], roluri: { sefSantier: 'S', mp: 'M', supraveghetor: 'V' } })
+
+describe('semnaturiZi (răspuns validat)', () => {
+  const cl = r => ({ functions: { invoke: async () => r } })
+  const bun = { 1: { activa: null, asteptare: null }, 2: { activa: 'data:image/png;base64,AA', asteptare: { id: 3, imagine: 'data:image/png;base64,BB' } } }
+  it('răspuns corect trece', async () => { expect(await semnaturiZi(cl({ data: { ok: true, semnaturi: bun }, error: null }), 9)).toEqual(bun) })
+  it('intrări incomplete / greșite = eroare, nu absență', async () => {
+    for (const semnaturi of [{ 1: null }, { 1: {} }, { 1: { activa: null } }, { 1: { activa: 5, asteptare: null } }, { 1: { activa: null, asteptare: { id: 'x', imagine: 'a' } } }, { 1: { activa: null, asteptare: {} } }, { abc: { activa: null, asteptare: null } }, []]) {
+      await expect(semnaturiZi(cl({ data: { ok: true, semnaturi }, error: null }), 9)).rejects.toThrow()
+    }
+    await expect(semnaturiZi(cl({ data: { ok: false, mesaj: 'x' }, error: null }), 9)).rejects.toThrow('x')
+    await expect(semnaturiZi(cl({ data: null, error: { message: 'e' } }), 9)).rejects.toBeTruthy()
+  })
+})
 
 describe('genereazaSiConfirma', () => {
   it('ordinea pașilor: prezență confirmată → documente → numere → PDF → încărcare → confirmare', async () => {
@@ -46,6 +59,11 @@ describe('genereazaSiConfirma', () => {
     const html = JSON.stringify(pagini)
     expect(html).toContain(SEM); expect(html).not.toContain('BBBB')
     expect(c.calls.map(x => x[1])[0]).toBe('fn_instruiri_prezenta_seteaza')
+  })
+  it('răspuns care nu acoperă toate persoanele prezente → eroare (nu PDF fără semnături)', async () => {
+    const c = client()
+    await expect(genereazaSiConfirma({ ...baza(c), citesteSemnaturi: async () => ({ 1: { activa: null, asteptare: null } }) })).rejects.toThrow(/nu acoperă toate persoanele/)
+    expect(c.calls.map(x => x[1])).toEqual(['fn_instruiri_prezenta_seteaza'])
   })
   it('eroare la citirea semnăturilor: se oprește înainte de documente / numere / PDF', async () => {
     const c = client()

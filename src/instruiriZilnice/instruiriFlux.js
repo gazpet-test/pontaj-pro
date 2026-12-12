@@ -12,7 +12,11 @@ export async function genereazaSiConfirma({ client, proiect, setari, data, ziId,
   // semnăturile ACTIVE ale persoanelor prezente ȘI confirmate (lista vine din BD, după confirmarea prezenței); cele în așteptare NU intră. Eroare = oprire (nu un PDF tăcut fără semnături).
   pas('Citesc semnăturile…')
   const semnaturi = {}
-  for (const [id, s] of Object.entries(await citesteSemnaturi(client, ziId))) if (s && typeof s.activa === 'string' && s.activa) semnaturi[id] = s.activa
+  const raspuns = await citesteSemnaturi(client, ziId)
+  // acoperirea: orice persoană prezentă (cu tronson) din prezența tocmai confirmată TREBUIE să aibă intrare în răspuns (o intrare lipsă = răspuns incomplet, nu „fără semnătură”)
+  const lipsa = randuri.filter(r => r.prezent && r.tronson_cod && !(raspuns && typeof raspuns === 'object' && raspuns[r.employee_id] && typeof raspuns[r.employee_id] === 'object'))
+  if (lipsa.length) throw new Error(`Răspunsul serviciului de semnături nu acoperă toate persoanele prezente (${lipsa.slice(0, 3).map(r => r.nume).join(', ')}${lipsa.length > 3 ? '…' : ''}). Reîncearcă.`)
+  for (const [id, s] of Object.entries(raspuns)) if (s && typeof s.activa === 'string' && s.activa) semnaturi[id] = s.activa
   pas('Pregătesc documentele…'); await api.seteazaDocumente(client, ziId, planDocumente(randuri))
   pas('Rezerv numerele…'); const docsRezervate = await api.rezervaNumere(client, ziId)
   pas('Generez PDF-ul…')

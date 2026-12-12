@@ -65,19 +65,20 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
   const ocupat = useRef(false)   // gardă SINCRONĂ: o a doua declanșare înainte de rerandare nu pornește a doua acțiune
 
   // semnăturile persoanelor prezente din dosar (funcția edge): citire SEPARATĂ de lista de lucru — o eroare aici nu strică ecranul și nu e „fără semnături”
-  const [semn, setSemn] = useState(null)        // null = necitit; { date } = citit; { eroare } = eșuat
+  const [semnBrut, setSemn] = useState(null)    // null = necitit; { ziId, date } = citit; { ziId, eroare } = eșuat
   const [invitatie, setInvitatie] = useState(null)   // { employee_id, nume, link, canal, expira_la } — tokenul se vede O SINGURĂ DATĂ
   const [revizuire, setRevizuire] = useState(null)   // { employee_id, nume, id, noua, veche }
   const ziId = ctx?.zi?.id || null
+  const semn = semnBrut && semnBrut.ziId === ziId ? semnBrut : null   // rezultatul altui dosar (zi / proiect schimbat) nu se folosește niciodată, nici cât timp se citește cel nou
   const genSem = useRef(0)
   const incarcaSemnaturi = useCallback(async () => {
     const g = ++genSem.current
     if (!ziId) { setSemn(null); return }
-    try { const date = await api.semnaturiZi(client, ziId); if (g === genSem.current) setSemn({ date }) }
-    catch (e) { if (g === genSem.current) setSemn({ eroare: e?.message || String(e) }) }
+    try { const date = await api.semnaturiZi(client, ziId); if (g === genSem.current) setSemn({ ziId, date }) }
+    catch (e) { if (g === genSem.current) setSemn({ ziId, eroare: e?.message || String(e) }) }
   }, [client, ziId])
   useEffect(() => { incarcaSemnaturi(); return () => { genSem.current++ } }, [incarcaSemnaturi])
-  useEffect(() => { setInvitatie(null); setRevizuire(null) }, [proiect.id, data])
+  useEffect(() => { setInvitatie(null); setRevizuire(null) }, [proiect.id, data, ziId])
   // panoul de decizie nu rămâne deschis dacă dosarul s-a înghețat sau dreptul de editare a dispărut
   const poateSemn = canEdit && !!ctx?.zi && ctx.zi.status === 'ciorna'
   useEffect(() => { if (!poateSemn) setRevizuire(null) }, [poateSemn])
@@ -155,7 +156,8 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
       <span data-test="semn" data-stare={s?.activa ? (s.asteptare ? 'activa+asteptare' : 'activa') : s?.asteptare ? 'asteptare' : 'lipsa'}>
         {s?.activa && !imgActiva && <span style={{ ...Sx.mic, color: G.red }} data-test="imagine-invalida">imagine invalidă </span>}
         {imgActiva && <img src={imgActiva} alt="semnătură activă" style={{ height: 22, verticalAlign: 'middle', background: '#fff', border: `1px solid ${G.border2}`, borderRadius: 4, marginRight: 4 }} />}
-        {s?.asteptare && <button style={{ ...Sx.inp, background: G.yellow + '33' }} disabled={!!lucru || !butoane} onClick={() => deschideRevizuire(r)} data-test="vezi">⏳ Vezi și confirmă</button>}
+        {s?.asteptare && butoane && <button style={{ ...Sx.inp, background: G.yellow + '33' }} disabled={!!lucru} onClick={() => deschideRevizuire(r)} data-test="vezi">⏳ Vezi și confirmă</button>}
+        {s?.asteptare && !butoane && <span style={Sx.mic} data-test="asteptare-text">⏳ în așteptare</span>}
         {!s?.activa && !s?.asteptare && <span style={Sx.mic}>— lipsă </span>}
         {!s?.activa && !s?.asteptare && butoane && (
           <>
@@ -176,7 +178,7 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
         <button style={Sx.inp} disabled={!!lucru} onClick={() => setData(mutaZi(data, 1))} aria-label="ziua următoare">▶</button>
         <b>{ziSapt(data)} {formatData(data)}</b>
         <span style={{ color: stCuloare, border: `1px solid ${stCuloare}66`, borderRadius: 999, padding: '1px 9px', fontSize: 12, fontWeight: 700 }} data-test="stare">{stNume}</span>
-        {canEdit && <button style={Sx.inp} onClick={() => setSetariOpen(o => !o)} data-test="setari-buton">⚙️ Setări proiect</button>}
+        {canEdit && <button style={Sx.inp} disabled={!!lucru} onClick={() => setSetariOpen(o => !o)} data-test="setari-buton">⚙️ Setări proiect</button>}
       </div>
       {eroare && <div style={Sx.eroare} data-test="eroare">⚠️ {eroare}</div>}
       {mesaj && <div style={Sx.ok} data-test="mesaj">✓ {mesaj}</div>}
@@ -184,7 +186,7 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
       {setariOpen && canEdit && ctx && (
         <SetariPanel key={`${proiect.id}|${ctx.setari?.updated_at || 'nou'}`} proiect={proiect} client={client} setari={ctx.setari} isOwner={isOwner}
           activ={() => viu.current && String(cheieCurenta.current).split('|')[0] === String(proiect.id)}
-          onSalvat={async () => { const k = cheieCurenta.current; await incarca(true); if (viu.current && cheieCurenta.current === k) setMesaj('Setările au fost salvate.') }} onEroare={e => { if (viu.current) setEroare(textEroare(e)) }} />
+          onSalvat={async () => { if (ocupat.current) { setMesaj('Setările au fost salvate. Lista nu s-a reîncărcat (o acțiune e în curs): reîncarcă pagina după ce se termină.'); return } const k = cheieCurenta.current; await incarca(true); if (viu.current && cheieCurenta.current === k) setMesaj('Setările au fost salvate.') }} onEroare={e => { if (viu.current) setEroare(textEroare(e)) }} />
       )}
       {!ctx && !eroare && <div style={Sx.mic}>Se încarcă…</div>}
       {ctx && !activ && <div style={Sx.card} data-test="oprit">Instruirile zilnice nu sunt pornite pe acest proiect.{canEdit ? ' Pornește-le din „⚙️ Setări proiect”.' : ' Cere unui responsabil să le pornească.'}</div>}

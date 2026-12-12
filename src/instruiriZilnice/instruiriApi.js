@@ -133,6 +133,13 @@ export async function semnaturiZi(client, ziId) {
   const { data, error } = await client.functions.invoke('instruiri-semnaturi-zi', { body: { zi_id: Number(ziId) } })
   if (error) throw error
   if (!data || data.ok !== true || !data.semnaturi || typeof data.semnaturi !== 'object' || Array.isArray(data.semnaturi)) throw new Error(data?.mesaj || 'Răspuns neașteptat de la serviciul de semnături.')
+  // fiecare intrare trebuie să respecte contractul (activa: șir | null, asteptare: null | { id numeric, imagine șir }); altfel EROARE, nu „fără semnătură”
+  for (const [id, s] of Object.entries(data.semnaturi)) {
+    const bun = /^[0-9]+$/.test(id) && s && typeof s === 'object' && !Array.isArray(s)
+      && (s.activa === null || typeof s.activa === 'string')
+      && (s.asteptare === null || (s.asteptare && typeof s.asteptare === 'object' && Number.isInteger(s.asteptare.id) && typeof s.asteptare.imagine === 'string'))
+    if (!bun) throw new Error('Răspuns incomplet de la serviciul de semnături (intrarea ' + id + ').')
+  }
   return data.semnaturi
 }
 // invitația (tokenul se întoarce O SINGURĂ DATĂ); canal: 'telefon' (link trimis de MP) | 'tableta' (omul semnează pe tableta MP-ului)

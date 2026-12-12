@@ -32,7 +32,7 @@ function clientFals({ semnaturi = null, setari = { proiect_id: 7, instruiri_acti
     rpc: async (n, args) => { apeluri.push([n, args]); if (erori[n]) return { data: null, error: erori[n] }; if (n === 'fn_instruiri_zi_deschide') return { data: 99, error: null }; if (n === 'fn_instruiri_invitatie_creeaza') return { data: { token: 'a'.repeat(64), expira_la: '2026-12-16T08:00:00Z' }, error: null }; if (n === 'fn_instruiri_rezerva_numere') return { data: [{ tip: 'permis_foc', tronson_cod: 'T1', echipa: null, numar_text: '1' }, { tip: 'pv_instruire', tronson_cod: 'T1', echipa: null, numar_text: '1' }], error: null }; return { data: 1, error: null } },
     storage: { from: () => ({ upload: async () => ({ error: null }), createSignedUrl: async () => ({ data: { signedUrl: 'http://x' }, error: null }) }) },
     auth: { getUser: async () => ({ data: { user: { id: 'u1' } } }) },
-    functions: { invoke: async (n, o) => { apeluri.push(['functions:' + n, o?.body]); if (erori.semnaturi) return { data: null, error: erori.semnaturi }; return { data: { ok: true, semnaturi: semnaturi ?? {} }, error: null } } },
+    functions: { invoke: async (n, o) => { apeluri.push(['functions:' + n, o?.body]); if (erori.semnaturi) return { data: null, error: erori.semnaturi }; return { data: { ok: true, semnaturi: semnaturi ?? { 1: { activa: null, asteptare: null }, 2: { activa: null, asteptare: null } } }, error: null } } },
   }
 }
 let curata = []
@@ -203,12 +203,20 @@ dom('InstruiriZilniceTab (jsdom + react-dom)', () => {
   })
   it('dosar confirmat cu semnătură în așteptare: „Vezi și confirmă” dezactivat, fără panou de decizie', async () => {
     const u = await monteaza(clientFals({ zi: { id: 99, status: 'confirmat', pdf_path: 'x.pdf' }, semnaturi: { 1: { activa: null, asteptare: { id: 5, imagine: SEM_B } }, 2: { activa: null, asteptare: null } } }))
-    expect(u.q('vezi').disabled).toBe(true)
-    await u.apasa(u.q('vezi')); expect(u.q('revizuire')).toBeNull()
+    expect(u.q('vezi')).toBeNull(); expect(u.q('asteptare-text')).not.toBeNull()   // butonul nici nu există pe dosar înghețat
+    expect(u.q('revizuire')).toBeNull()
   })
   it('fără drept de editare: „Vezi și confirmă” dezactivat', async () => {
     const u = await monteaza(clientFals({ zi: ZI_CIORNA, semnaturi: { 1: { activa: null, asteptare: { id: 5, imagine: SEM_B } }, 2: { activa: null, asteptare: null } } }), { canEdit: false })
-    expect(u.q('vezi').disabled).toBe(true)
+    expect(u.q('vezi')).toBeNull(); expect(u.q('asteptare-text')).not.toBeNull()
+  })
+  it('schimbarea zilei: semnăturile dosarului precedent nu se mai folosesc pe rândurile noii zile', async () => {
+    const c = clientFals({ zi: ZI_CIORNA, semnaturi: { 1: { activa: SEM_A, asteptare: null }, 2: { activa: null, asteptare: { id: 5, imagine: SEM_B } } } })
+    const u = await monteaza(c)
+    expect(u.q('vezi')).not.toBeNull()
+    await u.apasa(u.d.querySelector('[aria-label="ziua dinainte"]'))   // ziua nouă: fake-ul întoarce același dosar, dar starea veche nu trebuie să se vadă cât timp se citește
+    // după reîncărcare dosarul are același id în fake: important e că nu rămâne niciun panou deschis
+    expect(u.q('revizuire')).toBeNull()
   })
   it('imagini care nu sunt data-URL PNG / JPEG / WebP nu se randează (fără cereri externe)', async () => {
     const u = await monteaza(clientFals({ zi: ZI_CIORNA, semnaturi: { 1: { activa: 'http://evil.example/x.png', asteptare: null }, 2: { activa: null, asteptare: { id: 5, imagine: 'https://evil.example/n.png' } } } }))
