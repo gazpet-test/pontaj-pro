@@ -15,7 +15,7 @@
 --        UTILIZATORI (authenticated): fn_instruiri_invitatie_creeaza (token din 2 × gen_random_uuid(), în BD doar sha256, 48 h, max 5 active pe om),
 --          fn_instruiri_semnatura_status (booleeni + id-ul rândului în așteptare), fn_instruiri_semnatura_confirma(id_asteptare) și fn_instruiri_semnatura_respinge(id_asteptare)
 --          — se confirmă EXACT rândul previzualizat (dacă între timp a venit alta, rândul e „inlocuita” și confirmarea refuză);
---        FUNCȚIA EDGE PUBLICĂ (EXECUTE doar service_role): fn_instruiri_semnatura_admite (admitere atomică sub limită: 8 / token, 30 / IP, 300 global în 10 minute; sub lock pe cheie;
+--        FUNCȚIA EDGE PUBLICĂ (EXECUTE doar service_role): fn_instruiri_semnatura_admite (admitere atomică sub limită: 8 / token, 30 / IP, 300 global în 10 minute; sub un lock global unic;
 --          peste limită NU se mai scrie nimic → jurnal mărginit), fn_instruiri_semnatura_rezultat (rezultatul încercării), fn_instruiri_invitatie_valideaza (doar citire: angajatul tokenului
 --          sau NULL), fn_instruiri_semnatura_depune (UN SINGUR pas atomic: consumă tokenul — o singură folosire — și înregistrează rândul în așteptare; fără „eliberare”);
 --        intern (fără EXECUTE pentru clienți): fn_instruiri_poate_semnatura (regula de drept, într-un singur loc).
@@ -224,7 +224,7 @@ BEGIN
 END $fn$;
 
 -- ── pentru funcția edge publică (EXECUTE doar service_role) ──
--- admitere ATOMICĂ sub limită: lock pe cheie (IP, apoi token), numărătoare, inserare — în aceeași tranzacție. Peste limită nu se scrie nimic (jurnal mărginit).
+-- admitere ATOMICĂ sub limită: lock global unic, numărătoare, inserare — în aceeași tranzacție. Peste limită nu se scrie nimic (jurnal mărginit).
 -- Întoarce id-ul încercării sau NULL = refuz. Limite în 10 minute: 8 / token, 30 / IP, 300 global. Curățarea > 30 de zile (pe indexul „la”) se face rar (1%).
 CREATE FUNCTION public.fn_instruiri_semnatura_admite(p_ip_hash text, p_token_hash text) RETURNS bigint
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
@@ -233,10 +233,8 @@ BEGIN
   IF p_ip_hash IS NULL OR p_ip_hash !~ '^[0-9a-f]{64}$' OR (p_token_hash IS NOT NULL AND p_token_hash !~ '^[0-9a-f]{64}$') THEN
     RETURN NULL;
   END IF;
-  PERFORM pg_advisory_xact_lock(hashtextextended('instruiri-semn-ip:' || p_ip_hash, 0));
-  IF p_token_hash IS NOT NULL THEN
-    PERFORM pg_advisory_xact_lock(hashtextextended('instruiri-semn-tok:' || p_token_hash, 0));
-  END IF;
+  -- UN SINGUR lock (global) serializează numărătoarea și inserarea pentru TOATE cheile: limitele pe IP / token / global sunt exacte; secțiunea e scurtă (3 numărători pe index + 1 inserare)
+  PERFORM pg_advisory_xact_lock(hashtextextended('instruiri-semn-admite', 0));
   IF (SELECT count(*) FROM public.instruiri_semnatura_incercari i WHERE i.ip_hash = p_ip_hash AND i.la > now() - interval '10 minutes') >= 30 THEN
     RETURN NULL;
   END IF;

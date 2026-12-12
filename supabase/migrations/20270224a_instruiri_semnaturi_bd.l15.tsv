@@ -1,7 +1,7 @@
 # L15 v2 - manifestul diferentelor pentru 20270224a_instruiri_semnaturi_bd (AMPRENTA_GLOBALA v2); familie TAB eticheta TAB operatie TAB amprenta
-# generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 df47ae12a0db82d2e253ba3e571b103b552ac50a4acb48d5ad77c022afd42163
+# generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 7f22c89b20fde3d7fbde3cf039b42259e439260bc9350bfa6efc880c74186ab1
 # clona: server_version_num 170006, rol postgres
-# clona: GLOBAL inainte 55325eb12c76cfcf82eb4aeb666d6996 (31014 randuri), dupa ec6cff26e411782933a69e82f1c98431 (31080 randuri); 66 obiecte
+# clona: GLOBAL inainte 55325eb12c76cfcf82eb4aeb666d6996 (31014 randuri), dupa 3646e52c41fae3a6357ff729061f58fb (31080 randuri); 66 obiecte
 coloana	coloana public.instruiri_proiect_setari.ajutor_permis_employee_id	creat	c3a16b3295f70a112e5e6fb6ddd1900e
 coloana	coloana public.instruiri_semnatura_asteptare.creat_la	creat	316149941f25fc299d7282b2b5b419ea
 coloana	coloana public.instruiri_semnatura_asteptare.decis_de	creat	6a0630e18304ce9eda630a22d9017835
@@ -32,15 +32,15 @@ constrangere	constrangere tabel public.instruiri_semnatura_incercari.instruiri_s
 constrangere	constrangere tabel public.instruiri_semnatura_incercari.instruiri_sem_inc_motiv_ck	creat	b3dfc5aec2fb1dbc85c766f214c770ea
 constrangere	constrangere tabel public.instruiri_semnatura_incercari.instruiri_sem_inc_token_ck	creat	ac202964baacb72201f55f198b18f1b3
 constrangere	constrangere tabel public.instruiri_semnatura_incercari.instruiri_semnatura_incercari_pkey	creat	65e3e00865c2ab764dfb4c949d71c1b1
-functie	functie public.fn_instruiri_invitatie_creeaza(integer,text)	creat	6ffab46d8b57017531f06dd20da6fc81
-functie	functie public.fn_instruiri_invitatie_valideaza(text)	creat	f912d1ad1ed830119dfac52b798ba0d6
-functie	functie public.fn_instruiri_poate_semnatura(integer)	creat	e8bf5e64c2dbd3a7fb34a8407442e6d3
-functie	functie public.fn_instruiri_semnatura_admite(text,text)	creat	cdf0b90a151e3f94db727a0634b3d46b
-functie	functie public.fn_instruiri_semnatura_confirma(bigint)	creat	d635a5f0aa89b178940576c5c0da442e
-functie	functie public.fn_instruiri_semnatura_depune(text,text,integer,integer,integer)	creat	6998f0c732581f4a99a3a00c12ae9373
-functie	functie public.fn_instruiri_semnatura_respinge(bigint)	creat	cf5c73dc95f8f9b2c380770032e026da
-functie	functie public.fn_instruiri_semnatura_rezultat(bigint,text)	creat	00e67046f4b4ddb1802594b1a3e0221e
-functie	functie public.fn_instruiri_semnatura_status(bigint)	creat	0471fb96297594fe1f5cfce928380ac1
+functie	functie public.fn_instruiri_invitatie_creeaza(integer,text)	creat	78ccc8908d4d99e55d816b73fb4c5d11
+functie	functie public.fn_instruiri_invitatie_valideaza(text)	creat	93cd8e2da9d65cc11d6baddfdaff7dea
+functie	functie public.fn_instruiri_poate_semnatura(integer)	creat	54e72a1a6faca7d873c42f1fdda6a52e
+functie	functie public.fn_instruiri_semnatura_admite(text,text)	creat	071ff551b226b07085004d8d5712a885
+functie	functie public.fn_instruiri_semnatura_confirma(bigint)	creat	ddcbd7a0215a7a46e9b494dceefaf13c
+functie	functie public.fn_instruiri_semnatura_depune(text,text,integer,integer,integer)	creat	d4ad671d89a6ada05f55c06fc00012ec
+functie	functie public.fn_instruiri_semnatura_respinge(bigint)	creat	1fb58ca25e15cad74e5d6c12aa2bfa54
+functie	functie public.fn_instruiri_semnatura_rezultat(bigint,text)	creat	a7170ba866139cfb0a66041490d11a37
+functie	functie public.fn_instruiri_semnatura_status(bigint)	creat	71824c7c11ad2eda062ce9378fff38d1
 relatie	relatie public.instruiri_sem_ast_una_uk	creat	f07d1e39e4c82440f42fd66686dd98fb
 relatie	relatie public.instruiri_sem_inc_ip_ix	creat	52688e6fa17610cd2a1ca8be14fe678c
 relatie	relatie public.instruiri_sem_inc_la_ix	creat	5dcb4845d135cc7804cd92f68f9ec246
