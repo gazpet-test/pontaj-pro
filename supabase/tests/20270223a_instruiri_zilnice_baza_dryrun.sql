@@ -47,6 +47,11 @@ BEGIN
   BEGIN INSERT INTO public.instruiri_prezenta (proiect_id, data, employee_id, echipa) VALUES (p1, DATE '2026-12-14', 9203, 'ab'); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
   -- confirmare completa sau deloc
   BEGIN INSERT INTO public.instruiri_prezenta (proiect_id, data, employee_id, confirmat_la) VALUES (p1, DATE '2026-12-14', 9203, now()); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
+  -- documente: numar unic pe proiect si tip; utilajele fara numar
+  INSERT INTO public.instruiri_zi_doc (zi_id, proiect_id, tip, tronson_cod, echipa, numar, numar_text) VALUES (z, p1, 'pv_instruire', 'T1', 'C', 85, '85C');
+  INSERT INTO public.instruiri_zi_doc (zi_id, proiect_id, tip) VALUES (z, p1, 'utilaje');
+  BEGIN INSERT INTO public.instruiri_zi_doc (zi_id, proiect_id, tip, tronson_cod, echipa, numar) VALUES (z, p1, 'pv_instruire', 'T2', 'A', 85); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN unique_violation THEN NULL; END;
+  BEGIN INSERT INTO public.instruiri_zi_doc (zi_id, proiect_id, tip, numar) VALUES (z, p1, 'utilaje', 5); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
   -- confirmat fara PDF = refuz; ciorna ok
   BEGIN UPDATE public.instruiri_zi SET status = 'confirmat', confirmat_la = now(), confirmat_de = auth.uid() WHERE id = z; RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
   UPDATE public.instruiri_zi SET status = 'confirmat', confirmat_la = now(), confirmat_de = auth.uid(), pdf_path = 'instruiri/p1/2026-12-14.pdf' WHERE id = z;
@@ -54,11 +59,6 @@ BEGIN
   BEGIN UPDATE public.instruiri_zi SET status = 'altceva' WHERE id = z; RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
   -- un dosar pe proiect si zi
   BEGIN INSERT INTO public.instruiri_zi (proiect_id, data) VALUES (p1, DATE '2026-12-14'); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN unique_violation THEN NULL; END;
-  -- documente: numar unic pe proiect si tip; utilajele fara numar
-  INSERT INTO public.instruiri_zi_doc (zi_id, proiect_id, tip, tronson_cod, echipa, numar, numar_text) VALUES (z, p1, 'pv_instruire', 'T1', 'C', 85, '85C');
-  INSERT INTO public.instruiri_zi_doc (zi_id, proiect_id, tip) VALUES (z, p1, 'utilaje');
-  BEGIN INSERT INTO public.instruiri_zi_doc (zi_id, proiect_id, tip, tronson_cod, echipa, numar) VALUES (z, p1, 'pv_instruire', 'T2', 'A', 85); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN unique_violation THEN NULL; END;
-  BEGIN INSERT INTO public.instruiri_zi_doc (zi_id, proiect_id, tip, numar) VALUES (z, p1, 'utilaje', 5); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
   -- stergerea dosarului confirmat e refuzata de politica (doar ciorna): 0 randuri
   DELETE FROM public.instruiri_zi WHERE id = z; GET DIAGNOSTICS n = ROW_COUNT;
   IF n <> 0 THEN RAISE EXCEPTION 't_owner: dosar confirmat sters'; END IF;
@@ -75,6 +75,48 @@ BEGIN
   RAISE NOTICE 't_owner ok';
 END $t$;
 
+-- ── t_garzi: legatura dosar-proiect, proveniența confirmarii, inghetarea dupa confirmare (Jakarinos r1 P1) ──
+DO $t$
+DECLARE p1 bigint := (SELECT v FROM ir_fix WHERE k = 'p1'); p2 bigint := (SELECT v FROM ir_fix WHERE k = 'p2'); z1 bigint := (SELECT v FROM ir_fix WHERE k = 'z1'); z bigint; n int; d bigint;
+BEGIN
+  -- copil cu proiect_id din alt proiect decat dosarul = refuz (FK compus)
+  INSERT INTO public.instruiri_zi (proiect_id, data) VALUES (p1, DATE '2026-12-19') RETURNING id INTO z;
+  BEGIN INSERT INTO public.instruiri_zi_doc (zi_id, proiect_id, tip, tronson_cod) VALUES (z, p2, 'permis_foc', 'T9'); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN foreign_key_violation THEN NULL; END;
+  BEGIN INSERT INTO public.instruiri_scanuri (zi_id, proiect_id, fisier_path, fisier_nume) VALUES (z, p2, 'x/y.pdf', 'y.pdf'); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN foreign_key_violation THEN NULL; END;
+  -- si prin reparentarea unui copil existent (UPDATE) — dosarul ramane al proiectului sau
+  INSERT INTO public.instruiri_zi_doc (zi_id, proiect_id, tip, tronson_cod) VALUES (z, p1, 'permis_foc', 'T9');
+  BEGIN UPDATE public.instruiri_zi_doc SET proiect_id = p2 WHERE zi_id = z; RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN foreign_key_violation OR check_violation THEN NULL; END;
+  -- dosarul confirmat (z1) e inghetat pentru utilizator: ciorna inapoi, documente, prezenta
+  BEGIN UPDATE public.instruiri_zi SET status = 'ciorna', confirmat_de = NULL, confirmat_la = NULL WHERE id = z1; RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
+  BEGIN UPDATE public.instruiri_zi SET pdf_path = 'altul.pdf' WHERE id = z1; RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
+  BEGIN UPDATE public.instruiri_zi SET trimis_la = now(), trimis_catre = ARRAY['x@y.ro'] WHERE id = z1; RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN UPDATE public.instruiri_zi_doc SET tronson_cod = 'T5' WHERE zi_id = z1; RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
+  BEGIN DELETE FROM public.instruiri_zi_doc WHERE zi_id = z1; RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
+  BEGIN INSERT INTO public.instruiri_zi_doc (zi_id, proiect_id, tip, tronson_cod) VALUES (z1, p1, 'permis_foc', 'T7'); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
+  BEGIN UPDATE public.instruiri_prezenta SET tronson_cod = 'T3' WHERE proiect_id = p1 AND data = DATE '2026-12-14'; RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
+  BEGIN DELETE FROM public.instruiri_prezenta WHERE proiect_id = p1 AND data = DATE '2026-12-14'; RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
+  BEGIN INSERT INTO public.instruiri_prezenta (proiect_id, data, employee_id) VALUES (p1, DATE '2026-12-14', 9203); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
+  -- scanul semnat de mana se poate adauga DUPA confirmare
+  INSERT INTO public.instruiri_scanuri (zi_id, proiect_id, fisier_path, fisier_nume, uploadat_de) VALUES (z1, p1, 'instruiri/p1/scan.pdf', 'scan.pdf', auth.uid());
+  -- confirmat -> anulat: da, cu campurile de confirmare neschimbate; apoi dosarul e inchis
+  UPDATE public.instruiri_zi SET status = 'anulat' WHERE id = z1;
+  BEGIN UPDATE public.instruiri_zi SET status = 'confirmat' WHERE id = z1; RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
+  -- confirmarea nu se poate pune pe contul altcuiva; fara numar pe permis / PV nu se confirma; confirmat_la il pune serverul de BD
+  INSERT INTO public.instruiri_zi (proiect_id, data) VALUES (p1, DATE '2026-12-17') RETURNING id INTO z;
+  INSERT INTO public.instruiri_zi_doc (zi_id, proiect_id, tip, tronson_cod) VALUES (z, p1, 'permis_foc', 'T1') RETURNING id INTO d;
+  BEGIN UPDATE public.instruiri_zi SET status = 'confirmat', confirmat_de = 'f0000000-0000-4000-8000-00000000000b', confirmat_la = now(), pdf_path = 'a.pdf' WHERE id = z; RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
+  BEGIN UPDATE public.instruiri_zi SET status = 'confirmat', confirmat_de = auth.uid(), confirmat_la = now(), pdf_path = 'a.pdf' WHERE id = z; RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
+  BEGIN UPDATE public.instruiri_zi_doc SET numar = 7, numar_text = '7X' WHERE id = d; RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
+  UPDATE public.instruiri_zi_doc SET numar = 7, numar_text = '7' WHERE id = d;
+  UPDATE public.instruiri_zi SET status = 'confirmat', confirmat_de = auth.uid(), confirmat_la = now() - interval '5 days', pdf_path = 'a.pdf' WHERE id = z;
+  IF (SELECT confirmat_la FROM public.instruiri_zi WHERE id = z) < now() - interval '1 minute' THEN RAISE EXCEPTION 't_garzi: confirmat_la trebuia pus de BD'; END IF;
+  -- confirmarea prezentei: pe contul propriu, cu ora pusa de BD
+  BEGIN INSERT INTO public.instruiri_prezenta (proiect_id, data, employee_id, confirmat_de, confirmat_la) VALUES (p1, DATE '2026-12-18', 9203, 'f0000000-0000-4000-8000-00000000000b', now()); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
+  INSERT INTO public.instruiri_prezenta (proiect_id, data, employee_id, confirmat_de, confirmat_la) VALUES (p1, DATE '2026-12-18', 9203, auth.uid(), now() - interval '3 days');
+  IF (SELECT confirmat_la FROM public.instruiri_prezenta WHERE data = DATE '2026-12-18' AND employee_id = 9203) < now() - interval '1 minute' THEN RAISE EXCEPTION 't_garzi: prezenta confirmat_la'; END IF;
+  RAISE NOTICE 't_garzi ok';
+END $t$;
+
 -- ── t_mp: MP-ul proiectului P1 lucreaza pe P1, nu vede / nu scrie pe P2 ──
 RESET ROLE;
 SELECT set_config('request.jwt.claim.sub', 'f0000000-0000-4000-8000-00000000000b', true), set_config('request.jwt.claims', '{"sub":"f0000000-0000-4000-8000-00000000000b","role":"authenticated"}', true);
@@ -83,7 +125,7 @@ DO $t$
 DECLARE p1 bigint := (SELECT v FROM ir_fix WHERE k = 'p1'); p2 bigint := (SELECT v FROM ir_fix WHERE k = 'p2'); n int;
 BEGIN
   IF auth.uid() IS DISTINCT FROM 'f0000000-0000-4000-8000-00000000000b'::uuid THEN RAISE EXCEPTION 't_mp: identitate'; END IF;
-  SELECT count(*) INTO n FROM public.instruiri_zi WHERE proiect_id = p1; IF n <> 1 THEN RAISE EXCEPTION 't_mp: nu vede dosarul P1 (%)', n; END IF;
+  SELECT count(*) INTO n FROM public.instruiri_zi WHERE proiect_id = p1; IF n <> 3 THEN RAISE EXCEPTION 't_mp: nu vede dosarele P1 (%)', n; END IF;
   INSERT INTO public.instruiri_prezenta (proiect_id, data, employee_id, tronson_cod) VALUES (p1, DATE '2026-12-15', 9202, 'T1');
   BEGIN INSERT INTO public.instruiri_prezenta (proiect_id, data, employee_id, tronson_cod) VALUES (p2, DATE '2026-12-15', 9203, 'T1'); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   IF public.fn_instruiri_aloca_numar(p1, 'permis_foc') <> 3 THEN RAISE EXCEPTION 't_mp: numar'; END IF;

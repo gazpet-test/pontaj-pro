@@ -23,16 +23,37 @@
 --   cu fișa a–e din CLAUDE.md pct. 7).
 -- Revenire: supabase/revenire/20270223a_instruiri_zilnice_baza_ROLLBACK.sql (refuză dacă tabelele noi conțin rânduri).
 DO $pre$
+DECLARE v_plafon text;
 BEGIN
   IF current_user IS DISTINCT FROM 'postgres'
      OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270223a_instruiri_zilnice_baza:' || txid_current() THEN
-    RAISE EXCEPTION '20270223a: garda start invalida';
+    RAISE EXCEPTION '20270223a: garda start invalida (fara marcajul runnerului din aceasta tranzactie)';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_db_role_setting s, unnest(s.setconfig) c WHERE lower(c) LIKE 'gazpet.livrare_migrare=%') THEN
     RAISE EXCEPTION '20270223a: armare persistenta refuzata';
   END IF;
-  PERFORM set_config('lock_timeout', '5s', true);
+  IF current_setting('transaction_isolation') IS DISTINCT FROM 'read committed' OR current_setting('server_version_num')::int < 170000 THEN
+    RAISE EXCEPTION '20270223a: necesita PG17 si READ COMMITTED';
+  END IF;
+  SELECT setting || '/' || source INTO v_plafon FROM pg_catalog.pg_settings WHERE name = 'transaction_timeout';
+  IF v_plafon IS DISTINCT FROM '5000/session' OR current_setting('gazpet.plafon_tranzactie', true) IS DISTINCT FROM '5000:' || txid_current() THEN
+    RAISE EXCEPTION '20270223a: PLAFON_TRANZACTIE lipsa: % (cerut 5000/session pus de runner)', coalesce(v_plafon, 'lipsa');
+  END IF;
+  PERFORM set_config('lock_timeout', '100ms', true);
   PERFORM set_config('search_path', 'public, pg_temp', true);
+  IF NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = pg_my_temp_schema() AND c.relkind = 'r' AND c.relname ~ '^ag_ina_[0-9a-f]{16}$'
+                   AND c.xmin::text = (txid_current() % 4294967296)::text
+                   AND EXISTS (SELECT 1 FROM pg_locks l WHERE l.relation = c.oid AND l.pid = pg_backend_pid() AND l.granted)) THEN
+    RAISE EXCEPTION '20270223a: AMPRENTA_GLOBALA_LIPSA (pasul inainte al runnerului lipseste)';
+  END IF;
+END $pre$;
+
+-- Lock-urile, ÎNAINTEA verificărilor de stare (L14); statice, câte unul pe linie
+LOCK TABLE public.executie_proiecte IN ACCESS EXCLUSIVE MODE NOWAIT;
+LOCK TABLE public.employees IN SHARE ROW EXCLUSIVE MODE NOWAIT;
+
+DO $stare$
+BEGIN
   IF to_regclass('public.executie_proiecte') IS NULL OR to_regclass('public.employees') IS NULL
      OR to_regprocedure('public.fn_executie_acces_nerestrans()') IS NULL
      OR to_regprocedure('public.fn_executie_acces_proprii_citire()') IS NULL
@@ -44,10 +65,12 @@ BEGIN
      OR to_regclass('public.instruiri_prezenta') IS NOT NULL OR to_regclass('public.instruiri_zi') IS NOT NULL
      OR to_regclass('public.instruiri_zi_doc') IS NOT NULL OR to_regclass('public.instruiri_semnatura_invitatii') IS NOT NULL
      OR to_regclass('public.instruiri_scanuri') IS NOT NULL
-     OR to_regprocedure('public.fn_instruiri_aloca_numar(bigint,text)') IS NOT NULL THEN
+     OR to_regprocedure('public.fn_instruiri_aloca_numar(bigint,text)') IS NOT NULL
+     OR to_regprocedure('public.fn_instruiri_zi_garda()') IS NOT NULL OR to_regprocedure('public.fn_instruiri_prezenta_garda()') IS NOT NULL
+     OR to_regprocedure('public.fn_instruiri_doc_garda()') IS NOT NULL THEN
     RAISE EXCEPTION '20270223a: obiectele exista deja (aplicata?)';
   END IF;
-END $pre$;
+END $stare$;
 
 -- 1. coloane noi pe proiect (toate cu implicit / NULL)
 ALTER TABLE public.executie_proiecte
@@ -102,7 +125,10 @@ CREATE TABLE public.instruiri_zi (
   CONSTRAINT instruiri_zi_proiect_data_uk UNIQUE (proiect_id, data),
   CONSTRAINT instruiri_zi_status_ck CHECK (status IN ('ciorna', 'confirmat', 'trimis', 'anulat')),
   CONSTRAINT instruiri_zi_confirmare_ck CHECK (status NOT IN ('confirmat', 'trimis') OR (confirmat_la IS NOT NULL AND confirmat_de IS NOT NULL AND pdf_path IS NOT NULL)),
-  CONSTRAINT instruiri_zi_trimis_ck CHECK (status <> 'trimis' OR trimis_la IS NOT NULL)
+  CONSTRAINT instruiri_zi_trimis_ck CHECK (status <> 'trimis' OR trimis_la IS NOT NULL),
+  CONSTRAINT instruiri_zi_pdf_ck CHECK (pdf_path IS NULL OR btrim(pdf_path) <> ''),
+  CONSTRAINT instruiri_zi_nas_ck CHECK (NOT nas_synced OR (nas_path IS NOT NULL AND nas_salvat_la IS NOT NULL AND pdf_path IS NOT NULL)),
+  CONSTRAINT instruiri_zi_id_proiect_uk UNIQUE (id, proiect_id)
 );
 CREATE INDEX instruiri_zi_data_ix ON public.instruiri_zi (data, status);
 -- coada workerului NAS (ca facturi_emise: pdf_path nenul si nas_synced = false)
@@ -111,7 +137,7 @@ CREATE INDEX instruiri_zi_nas_coada_ix ON public.instruiri_zi (id) WHERE pdf_pat
 -- 4. documentele din dosar
 CREATE TABLE public.instruiri_zi_doc (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  zi_id bigint NOT NULL REFERENCES public.instruiri_zi(id) ON DELETE CASCADE,
+  zi_id bigint NOT NULL,
   proiect_id bigint NOT NULL REFERENCES public.executie_proiecte(id),
   tip text NOT NULL,
   tronson_cod text,
@@ -119,6 +145,8 @@ CREATE TABLE public.instruiri_zi_doc (
   numar integer,
   numar_text text,
   created_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT instruiri_zi_doc_zi_fk FOREIGN KEY (zi_id, proiect_id) REFERENCES public.instruiri_zi (id, proiect_id) ON DELETE CASCADE,
+  CONSTRAINT instruiri_zi_doc_numar_text_ck CHECK (numar_text IS NULL OR (numar IS NOT NULL AND numar_text = numar::text || CASE WHEN tip = 'pv_instruire' THEN coalesce(echipa, '') ELSE '' END)),
   CONSTRAINT instruiri_zi_doc_tip_ck CHECK (tip IN ('permis_foc', 'utilaje', 'pv_instruire')),
   CONSTRAINT instruiri_zi_doc_echipa_ck CHECK (echipa IS NULL OR echipa ~ '^[A-Z]$'),
   CONSTRAINT instruiri_zi_doc_numar_ck CHECK (numar IS NULL OR numar >= 1),
@@ -147,14 +175,16 @@ CREATE INDEX instruiri_sem_inv_om_ix ON public.instruiri_semnatura_invitatii (em
 -- 6. scanurile semnate de mână
 CREATE TABLE public.instruiri_scanuri (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  zi_id bigint NOT NULL REFERENCES public.instruiri_zi(id) ON DELETE CASCADE,
+  zi_id bigint NOT NULL,
   proiect_id bigint NOT NULL REFERENCES public.executie_proiecte(id),
   fisier_path text NOT NULL,
   fisier_nume text NOT NULL,
   fisier_mime text,
   fisier_size_bytes bigint,
   uploadat_de uuid,
-  uploadat_la timestamptz NOT NULL DEFAULT now()
+  uploadat_la timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT instruiri_scanuri_zi_fk FOREIGN KEY (zi_id, proiect_id) REFERENCES public.instruiri_zi (id, proiect_id) ON DELETE CASCADE,
+  CONSTRAINT instruiri_scanuri_cale_ck CHECK (btrim(fisier_path) <> '' AND btrim(fisier_nume) <> '')
 );
 CREATE INDEX instruiri_scanuri_zi_ix ON public.instruiri_scanuri (zi_id);
 
@@ -177,6 +207,114 @@ BEGIN
 END $fn$;
 REVOKE ALL ON FUNCTION public.fn_instruiri_aloca_numar(bigint, text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.fn_instruiri_aloca_numar(bigint, text) TO authenticated, service_role;
+
+-- 8. Gărzile de stare și de proveniență (L07 / L08 / L20): oricine scrie ca UTILIZATOR (auth.uid() NU e NULL) trece prin ele; serverul (service_role /
+--    postgres: auth.uid() NULL) nu e limitat de ele — doar el scrie trimis_* / nas_*. SECURITY INVOKER, fără SQL dinamic.
+CREATE FUNCTION public.fn_instruiri_zi_garda() RETURNS trigger
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
+BEGIN
+  IF auth.uid() IS NULL THEN
+    RETURN NEW;
+  END IF;
+  NEW.updated_at := now();
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.status <> 'ciorna' OR NEW.confirmat_de IS NOT NULL OR NEW.confirmat_la IS NOT NULL OR NEW.trimis_la IS NOT NULL OR NEW.trimis_catre IS NOT NULL
+       OR NEW.nas_synced OR NEW.nas_path IS NOT NULL OR NEW.nas_salvat_la IS NOT NULL THEN
+      RAISE EXCEPTION 'dosarul se creeaza doar ca ciorna, fara confirmare / trimitere / NAS' USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF NEW.proiect_id <> OLD.proiect_id OR NEW.data <> OLD.data THEN
+    RAISE EXCEPTION 'proiectul si data dosarului nu se schimba' USING ERRCODE = 'check_violation';
+  END IF;
+  IF (NEW.trimis_la, NEW.trimis_catre, NEW.nas_synced, NEW.nas_path, NEW.nas_salvat_la) IS DISTINCT FROM (OLD.trimis_la, OLD.trimis_catre, OLD.nas_synced, OLD.nas_path, OLD.nas_salvat_la) THEN
+    RAISE EXCEPTION 'trimiterea si salvarea pe NAS le scrie doar serverul' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF OLD.status IN ('trimis', 'anulat') THEN
+    RAISE EXCEPTION 'dosarul e inchis (%)', OLD.status USING ERRCODE = 'check_violation';
+  END IF;
+  IF OLD.status = 'confirmat' THEN
+    IF NEW.status <> 'anulat' OR (NEW.confirmat_de, NEW.confirmat_la, NEW.pdf_path) IS DISTINCT FROM (OLD.confirmat_de, OLD.confirmat_la, OLD.pdf_path) THEN
+      RAISE EXCEPTION 'dosarul confirmat se poate doar anula, nu modifica' USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+  END IF;
+  -- OLD.status = 'ciorna'
+  IF NEW.status = 'confirmat' THEN
+    IF NEW.confirmat_de IS DISTINCT FROM auth.uid() THEN
+      RAISE EXCEPTION 'confirmarea se scrie cu contul care confirma' USING ERRCODE = 'check_violation';
+    END IF;
+    IF EXISTS (SELECT 1 FROM public.instruiri_zi_doc d WHERE d.zi_id = NEW.id AND d.tip <> 'utilaje' AND d.numar IS NULL) THEN
+      RAISE EXCEPTION 'permisul / PV-ul fara numar nu se pot confirma' USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.confirmat_la := now();
+  ELSIF NEW.status = 'ciorna' THEN
+    IF NEW.confirmat_de IS NOT NULL OR NEW.confirmat_la IS NOT NULL THEN
+      RAISE EXCEPTION 'ciorna nu are confirmare' USING ERRCODE = 'check_violation';
+    END IF;
+  ELSIF NEW.status <> 'anulat' THEN
+    RAISE EXCEPTION 'starea % o scrie doar serverul', NEW.status USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END $fn$;
+CREATE TRIGGER trg_instruiri_zi_garda BEFORE INSERT OR UPDATE ON public.instruiri_zi FOR EACH ROW EXECUTE FUNCTION public.fn_instruiri_zi_garda();
+
+CREATE FUNCTION public.fn_instruiri_prezenta_garda() RETURNS trigger
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
+DECLARE v_p bigint; v_d date;
+BEGIN
+  IF auth.uid() IS NULL THEN
+    RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+  END IF;
+  IF TG_OP <> 'INSERT' THEN
+    IF EXISTS (SELECT 1 FROM public.instruiri_zi z WHERE z.proiect_id = OLD.proiect_id AND z.data = OLD.data AND z.status IN ('confirmat', 'trimis')) THEN
+      RAISE EXCEPTION 'ziua e confirmata: prezenta nu se mai schimba' USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+  IF TG_OP = 'DELETE' THEN
+    RETURN OLD;
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.instruiri_zi z WHERE z.proiect_id = NEW.proiect_id AND z.data = NEW.data AND z.status IN ('confirmat', 'trimis')) THEN
+    RAISE EXCEPTION 'ziua e confirmata: prezenta nu se mai schimba' USING ERRCODE = 'check_violation';
+  END IF;
+  IF TG_OP = 'UPDATE' AND (NEW.proiect_id <> OLD.proiect_id OR NEW.data <> OLD.data OR NEW.employee_id <> OLD.employee_id) THEN
+    RAISE EXCEPTION 'proiectul, data si omul nu se schimba (se muta doar tronsonul / echipa)' USING ERRCODE = 'check_violation';
+  END IF;
+  NEW.updated_at := now();
+  IF NEW.confirmat_de IS NOT NULL AND (TG_OP = 'INSERT' OR NEW.confirmat_de IS DISTINCT FROM OLD.confirmat_de) THEN
+    IF NEW.confirmat_de <> auth.uid() THEN
+      RAISE EXCEPTION 'confirmarea se scrie cu contul care confirma' USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.confirmat_la := now();
+  END IF;
+  RETURN NEW;
+END $fn$;
+CREATE TRIGGER trg_instruiri_prezenta_garda BEFORE INSERT OR UPDATE OR DELETE ON public.instruiri_prezenta FOR EACH ROW EXECUTE FUNCTION public.fn_instruiri_prezenta_garda();
+
+CREATE FUNCTION public.fn_instruiri_doc_garda() RETURNS trigger
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
+BEGIN
+  IF auth.uid() IS NULL THEN
+    RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+  END IF;
+  IF TG_OP <> 'INSERT' THEN
+    IF EXISTS (SELECT 1 FROM public.instruiri_zi z WHERE z.id = OLD.zi_id AND z.status <> 'ciorna') THEN
+      RAISE EXCEPTION 'dosarul nu mai e ciorna: documentele nu se mai schimba' USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+  IF TG_OP = 'DELETE' THEN
+    RETURN OLD;
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.instruiri_zi z WHERE z.id = NEW.zi_id AND z.status <> 'ciorna') THEN
+    RAISE EXCEPTION 'dosarul nu mai e ciorna: documentele nu se mai schimba' USING ERRCODE = 'check_violation';
+  END IF;
+  IF TG_OP = 'UPDATE' AND (NEW.zi_id <> OLD.zi_id OR NEW.proiect_id <> OLD.proiect_id) THEN
+    RAISE EXCEPTION 'documentul nu isi schimba dosarul' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END $fn$;
+CREATE TRIGGER trg_instruiri_doc_garda BEFORE INSERT OR UPDATE OR DELETE ON public.instruiri_zi_doc FOR EACH ROW EXECUTE FUNCTION public.fn_instruiri_doc_garda();
+REVOKE ALL ON FUNCTION public.fn_instruiri_zi_garda(), public.fn_instruiri_prezenta_garda(), public.fn_instruiri_doc_garda() FROM PUBLIC, anon, authenticated;
 
 -- RLS + drepturi
 ALTER TABLE public.instruiri_prezenta ENABLE ROW LEVEL SECURITY;
@@ -228,30 +366,52 @@ CREATE POLICY instruiri_sem_inv_sel ON public.instruiri_semnatura_invitatii FOR 
 CREATE POLICY instruiri_sem_inv_ins ON public.instruiri_semnatura_invitatii FOR INSERT TO authenticated
   WITH CHECK (creat_de = auth.uid() AND EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = auth.uid() AND (p.is_owner OR p.can_access_personal_data OR p.role = ANY (ARRAY['superadmin', 'manager_santier']))));
 
-REVOKE ALL ON public.instruiri_prezenta, public.instruiri_zi, public.instruiri_zi_doc, public.instruiri_semnatura_invitatii, public.instruiri_scanuri FROM PUBLIC, anon;
+REVOKE ALL ON public.instruiri_prezenta, public.instruiri_zi, public.instruiri_zi_doc, public.instruiri_semnatura_invitatii, public.instruiri_scanuri FROM PUBLIC, anon, authenticated;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.instruiri_prezenta, public.instruiri_zi, public.instruiri_zi_doc, public.instruiri_scanuri TO authenticated;
 GRANT SELECT, INSERT ON public.instruiri_semnatura_invitatii TO authenticated;
 GRANT ALL ON public.instruiri_prezenta, public.instruiri_zi, public.instruiri_zi_doc, public.instruiri_semnatura_invitatii, public.instruiri_scanuri TO service_role;
 
 DO $post$
+DECLARE v_t text[] := ARRAY['instruiri_prezenta', 'instruiri_zi', 'instruiri_zi_doc', 'instruiri_semnatura_invitatii', 'instruiri_scanuri']; v_x text;
 BEGIN
   IF (SELECT count(*) FROM pg_attribute WHERE attrelid = 'public.executie_proiecte'::regclass AND NOT attisdropped
         AND attname IN ('instruiri_active', 'supraveghetor_employee_id', 'cod_transgaz', 'isu_text', 'instruiri_nr_permis', 'instruiri_nr_pv')) <> 6 THEN
     RAISE EXCEPTION '20270223a: postconditie coloane executie_proiecte';
   END IF;
-  IF (SELECT count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relrowsecurity
-        AND c.relname IN ('instruiri_prezenta', 'instruiri_zi', 'instruiri_zi_doc', 'instruiri_semnatura_invitatii', 'instruiri_scanuri')) <> 5 THEN
+  IF (SELECT count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relrowsecurity AND c.relname = ANY (v_t)) <> 5 THEN
     RAISE EXCEPTION '20270223a: postconditie RLS';
   END IF;
-  IF (SELECT count(*) FROM pg_policies WHERE schemaname = 'public' AND tablename LIKE 'instruiri\_%') <> 17 THEN
-    RAISE EXCEPTION '20270223a: postconditie politici (asteptat 17)';
+  -- politicile: EXACT cele 17 (tabela.nume), pe cele 5 tabele
+  IF (SELECT array_agg(p.tablename || '.' || p.policyname ORDER BY p.tablename, p.policyname) FROM pg_policies p WHERE p.schemaname = 'public' AND p.tablename = ANY (v_t))
+     IS DISTINCT FROM ARRAY['instruiri_prezenta.instruiri_prezenta_del', 'instruiri_prezenta.instruiri_prezenta_ins', 'instruiri_prezenta.instruiri_prezenta_sel', 'instruiri_prezenta.instruiri_prezenta_upd',
+       'instruiri_scanuri.instruiri_scanuri_del', 'instruiri_scanuri.instruiri_scanuri_ins', 'instruiri_scanuri.instruiri_scanuri_sel',
+       'instruiri_semnatura_invitatii.instruiri_sem_inv_ins', 'instruiri_semnatura_invitatii.instruiri_sem_inv_sel',
+       'instruiri_zi.instruiri_zi_del', 'instruiri_zi.instruiri_zi_ins', 'instruiri_zi.instruiri_zi_sel', 'instruiri_zi.instruiri_zi_upd',
+       'instruiri_zi_doc.instruiri_zi_doc_del', 'instruiri_zi_doc.instruiri_zi_doc_ins', 'instruiri_zi_doc.instruiri_zi_doc_sel', 'instruiri_zi_doc.instruiri_zi_doc_upd']::text[] THEN
+    RAISE EXCEPTION '20270223a: postconditie politici (lista exacta)';
   END IF;
-  IF has_table_privilege('anon', 'public.instruiri_zi', 'SELECT') OR has_table_privilege('anon', 'public.instruiri_semnatura_invitatii', 'SELECT')
-     OR has_function_privilege('anon', 'public.fn_instruiri_aloca_numar(bigint,text)', 'EXECUTE') THEN
-    RAISE EXCEPTION '20270223a: postconditie drepturi anon';
+  -- drepturile: anon nimic pe nicio tabela; authenticated fara TRUNCATE / REFERENCES / TRIGGER; invitatiile doar SELECT + INSERT
+  FOREACH v_x IN ARRAY v_t LOOP
+    IF has_table_privilege('anon', 'public.' || v_x, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+       OR has_table_privilege('authenticated', 'public.' || v_x, 'TRUNCATE, REFERENCES, TRIGGER') THEN
+      RAISE EXCEPTION '20270223a: postconditie drepturi tabela %', v_x;
+    END IF;
+  END LOOP;
+  IF has_table_privilege('authenticated', 'public.instruiri_semnatura_invitatii', 'UPDATE, DELETE')
+     OR NOT has_table_privilege('authenticated', 'public.instruiri_semnatura_invitatii', 'SELECT, INSERT') THEN
+    RAISE EXCEPTION '20270223a: postconditie drepturi invitatii';
   END IF;
-  IF (SELECT prosecdef FROM pg_proc WHERE oid = 'public.fn_instruiri_aloca_numar(bigint,text)'::regprocedure) THEN
-    RAISE EXCEPTION '20270223a: fn_instruiri_aloca_numar trebuie sa fie INVOKER';
+  -- functiile: INVOKER; numerotarea doar authenticated / service_role; gardile de trigger fara EXECUTE pentru clienti
+  IF EXISTS (SELECT 1 FROM pg_proc WHERE oid = ANY (ARRAY['public.fn_instruiri_aloca_numar(bigint,text)'::regprocedure, 'public.fn_instruiri_zi_garda()'::regprocedure,
+        'public.fn_instruiri_prezenta_garda()'::regprocedure, 'public.fn_instruiri_doc_garda()'::regprocedure]) AND prosecdef) THEN
+    RAISE EXCEPTION '20270223a: functiile trebuie sa fie INVOKER';
+  END IF;
+  IF has_function_privilege('anon', 'public.fn_instruiri_aloca_numar(bigint,text)', 'EXECUTE') OR NOT has_function_privilege('authenticated', 'public.fn_instruiri_aloca_numar(bigint,text)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.fn_instruiri_zi_garda()', 'EXECUTE') OR has_function_privilege('anon', 'public.fn_instruiri_prezenta_garda()', 'EXECUTE') THEN
+    RAISE EXCEPTION '20270223a: postconditie drepturi functii';
+  END IF;
+  IF (SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal AND tgname IN ('trg_instruiri_zi_garda', 'trg_instruiri_prezenta_garda', 'trg_instruiri_doc_garda') AND tgenabled = 'O') <> 3 THEN
+    RAISE EXCEPTION '20270223a: postconditie triggere';
   END IF;
   IF EXISTS (SELECT 1 FROM public.executie_proiecte WHERE instruiri_active OR supraveghetor_employee_id IS NOT NULL OR cod_transgaz IS NOT NULL
                OR isu_text IS NOT NULL OR instruiri_nr_permis <> 1 OR instruiri_nr_pv <> 1) THEN
