@@ -1244,6 +1244,8 @@ function ContractModal({ item, beneficiari, onClose, onSaved, onError, onAiSucce
 
   return (
     <ModalShell title={isNew ? '+ Contract nou' : `✏️ ${item.denumire || f.denumire}`} onClose={onClose} wide>
+      {/* cât timp se salvează (inclusiv verificarea asincronă a numărului) formularul e blocat: nu se poate edita ce urmează să fie scris (L24) */}
+      <fieldset disabled={saving} style={{border:0, margin:0, padding:0, minWidth:0}}>
       <div style={{display:'flex', flexDirection:'column', gap:14}}>
         {/* Categorie + Sens */}
         <div style={{display:'grid', gridTemplateColumns:'1fr 1fr', gap:12}}>
@@ -1540,6 +1542,7 @@ function ContractModal({ item, beneficiari, onClose, onSaved, onError, onAiSucce
           </div>
         )}
       </div>
+      </fieldset>
     </ModalShell>
   )
 }
