@@ -8,7 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from '../lib/supabase.js'
 import { ziBucuresti } from '../lib/izoTeren.js'
 import { G, S } from '../NodCuplareVizualizare.jsx'
-import { esteZiLucratoare, formatData } from '../lib/instruiriZilnice/instruiriDocs.js'
+import { esteZiLucratoare, formatData, imagineSigura } from '../lib/instruiriZilnice/instruiriDocs.js'
 import { listaDeLucru, valideaza, planDocumente, compareTronson } from './instruiriPlan.js'
 import { genereazaSiConfirma } from './instruiriFlux.js'
 import * as api from './instruiriApi.js'
@@ -78,6 +78,9 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
   }, [client, ziId])
   useEffect(() => { incarcaSemnaturi(); return () => { genSem.current++ } }, [incarcaSemnaturi])
   useEffect(() => { setInvitatie(null); setRevizuire(null) }, [proiect.id, data])
+  // panoul de decizie nu rămâne deschis dacă dosarul s-a înghețat sau dreptul de editare a dispărut
+  const poateSemn = canEdit && !!ctx?.zi && ctx.zi.status === 'ciorna'
+  useEffect(() => { if (!poateSemn) setRevizuire(null) }, [poateSemn])
   const status = ctx?.zi?.status || null
   const ingheta = !!status && status !== 'ciorna'
   const activ = !!ctx?.setari?.instruiri_active
@@ -134,12 +137,12 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
     setInvitatie({ employee_id: r.employee_id, nume: r.nume, link, canal, expira_la: inv.expira_la })
     if (canal === 'tableta') window.open(link, '_blank', 'noopener')
   })
-  const deschideRevizuire = r => { const s = semn?.date?.[r.employee_id]; if (s?.asteptare) setRevizuire({ employee_id: r.employee_id, nume: r.nume, id: s.asteptare.id, noua: s.asteptare.imagine, veche: s.activa || null }) }
-  const decide = (tip) => ruleazaSemn(tip === 'confirma' ? 'Confirm semnătura…' : 'Resping semnătura…', async inca => {
+  const deschideRevizuire = r => { const s = semn?.date?.[r.employee_id]; if (s?.asteptare) { const noua = imagineSigura(s.asteptare.imagine); if (!noua) { setEroare('Imaginea semnăturii noi nu este validă; cere o semnătură nouă.'); return } setRevizuire({ employee_id: r.employee_id, nume: r.nume, id: s.asteptare.id, noua, veche: imagineSigura(s.activa) || null }) } }
+  const decide = (tip) => { if (!poateSemn) { setRevizuire(null); return } return ruleazaSemn(tip === 'confirma' ? 'Confirm semnătura…' : 'Resping semnătura…', async inca => {
     const id = revizuire.id
     if (tip === 'confirma') await api.confirmaSemnatura(client, id); else await api.respingeSemnatura(client, id)
     if (inca()) { setRevizuire(null); setMesaj(tip === 'confirma' ? 'Semnătura a fost confirmată și e activă.' : 'Semnătura a fost respinsă.') }
-  })
+  }) }
   const copiaza = async () => { try { await navigator.clipboard.writeText(invitatie.link); setMesaj('Linkul a fost copiat.') } catch { setMesaj('Nu am putut copia automat: selectează linkul și copiază-l.') } }
   const celulaSemn = r => {
     if (!ziId) return <span style={Sx.mic} title="Salvează ciorna ca să vezi semnăturile">—</span>
@@ -147,10 +150,12 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
     if (semn.eroare) return <span style={{ ...Sx.mic, color: G.red }} title={semn.eroare}>?</span>
     const s = semn.date[r.employee_id]
     const butoane = canEdit && !ingheta
+    const imgActiva = imagineSigura(s?.activa)
     return (
       <span data-test="semn" data-stare={s?.activa ? (s.asteptare ? 'activa+asteptare' : 'activa') : s?.asteptare ? 'asteptare' : 'lipsa'}>
-        {s?.activa && <img src={s.activa} alt="semnătură activă" style={{ height: 22, verticalAlign: 'middle', background: '#fff', border: `1px solid ${G.border2}`, borderRadius: 4, marginRight: 4 }} />}
-        {s?.asteptare && <button style={{ ...Sx.inp, background: G.yellow + '33' }} disabled={!!lucru || !canEdit} onClick={() => deschideRevizuire(r)} data-test="vezi">⏳ Vezi și confirmă</button>}
+        {s?.activa && !imgActiva && <span style={{ ...Sx.mic, color: G.red }} data-test="imagine-invalida">imagine invalidă </span>}
+        {imgActiva && <img src={imgActiva} alt="semnătură activă" style={{ height: 22, verticalAlign: 'middle', background: '#fff', border: `1px solid ${G.border2}`, borderRadius: 4, marginRight: 4 }} />}
+        {s?.asteptare && <button style={{ ...Sx.inp, background: G.yellow + '33' }} disabled={!!lucru || !butoane} onClick={() => deschideRevizuire(r)} data-test="vezi">⏳ Vezi și confirmă</button>}
         {!s?.activa && !s?.asteptare && <span style={Sx.mic}>— lipsă </span>}
         {!s?.activa && !s?.asteptare && butoane && (
           <>
@@ -197,15 +202,15 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
               <tbody>
                 {randuri.map(r => (
                   <tr key={r.employee_id} data-test="rand" data-id={r.employee_id} style={r.prezent ? undefined : { opacity: 0.5 }}>
-                    <td style={Sx.td}><input type="checkbox" checked={r.prezent} disabled={ingheta || !canEdit} onChange={e => modifica(r.employee_id, 'prezent', e.target.checked)} /></td>
+                    <td style={Sx.td}><input type="checkbox" checked={r.prezent} disabled={ingheta || !canEdit || !!lucru} onChange={e => modifica(r.employee_id, 'prezent', e.target.checked)} /></td>
                     <td style={Sx.td}>{r.nume}</td><td style={Sx.td}>{r.functie}</td>
                     <td style={Sx.td}>
-                      <select value={r.tronson_cod} disabled={ingheta || !canEdit} onChange={e => modifica(r.employee_id, 'tronson_cod', e.target.value)} style={Sx.inp} data-test="tronson">
+                      <select value={r.tronson_cod} disabled={ingheta || !canEdit || !!lucru} onChange={e => modifica(r.employee_id, 'tronson_cod', e.target.value)} style={Sx.inp} data-test="tronson">
                         <option value="">—</option>{tronsoane.map(t => <option key={t} value={t}>{t}</option>)}
                       </select>
                     </td>
                     <td style={Sx.td}>
-                      <select value={r.echipa} disabled={ingheta || !canEdit} onChange={e => modifica(r.employee_id, 'echipa', e.target.value)} style={Sx.inp} data-test="echipa">
+                      <select value={r.echipa} disabled={ingheta || !canEdit || !!lucru} onChange={e => modifica(r.employee_id, 'echipa', e.target.value)} style={Sx.inp} data-test="echipa">
                         {ECHIPE.map(x => <option key={x} value={x}>{x || '—'}</option>)}
                       </select>
                     </td>
@@ -238,8 +243,8 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
               </div>
               <div style={Sx.mic}>Confirmă doar dacă ești sigur că semnătura e a persoanei. Cea nouă o înlocuiește pe cea actuală.</div>
               <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
-                <button style={{ ...Sx.inp, background: G.green + '33', fontWeight: 700 }} disabled={!!lucru} onClick={() => decide('confirma')} data-test="confirma-semn">✅ Confirmă</button>
-                <button style={{ ...Sx.inp, color: G.red }} disabled={!!lucru} onClick={() => decide('respinge')} data-test="respinge-semn">✖ Respinge</button>
+                <button style={{ ...Sx.inp, background: G.green + '33', fontWeight: 700 }} disabled={!!lucru || !poateSemn} onClick={() => decide('confirma')} data-test="confirma-semn">✅ Confirmă</button>
+                <button style={{ ...Sx.inp, color: G.red }} disabled={!!lucru || !poateSemn} onClick={() => decide('respinge')} data-test="respinge-semn">✖ Respinge</button>
                 <button style={Sx.inp} disabled={!!lucru} onClick={() => setRevizuire(null)} data-test="inchide-revizuire">Închide</button>
               </div>
             </div>

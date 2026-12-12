@@ -189,6 +189,34 @@ dom('InstruiriZilniceTab (jsdom + react-dom)', () => {
     const v = await monteaza(clientFals({ zi: { id: 99, status: 'confirmat', pdf_path: 'x.pdf' }, semnaturi: { 1: { activa: null, asteptare: null }, 2: { activa: null, asteptare: null } } }))
     expect(v.q('link')).toBeNull(); expect(v.q('tableta')).toBeNull()
   })
+  it('cât rulează o acțiune (acțiune ținută în așteptare) rândurile nu se pot edita', async () => {
+    const c = clientFals(); let elibereaza
+    const tine = new Promise(r => { elibereaza = r })
+    const rpcVechi = c.rpc
+    c.rpc = async (n, a) => { if (n === 'fn_instruiri_prezenta_seteaza') await tine; return rpcVechi(n, a) }
+    const u = await monteaza(c)
+    for (const sel of u.d.querySelectorAll('[data-test="tronson"]')) await u.alege(sel, 'T1')
+    await u.apasa(u.q('confirma'))   // rămâne agățat în prezenta_seteaza
+    expect(u.q('lucru')).not.toBeNull()
+    expect([...u.d.querySelectorAll('[data-test="rand"] input, [data-test="rand"] select')].every(x => x.disabled)).toBe(true)
+    elibereaza(); await u.termina()
+  })
+  it('dosar confirmat cu semnătură în așteptare: „Vezi și confirmă” dezactivat, fără panou de decizie', async () => {
+    const u = await monteaza(clientFals({ zi: { id: 99, status: 'confirmat', pdf_path: 'x.pdf' }, semnaturi: { 1: { activa: null, asteptare: { id: 5, imagine: SEM_B } }, 2: { activa: null, asteptare: null } } }))
+    expect(u.q('vezi').disabled).toBe(true)
+    await u.apasa(u.q('vezi')); expect(u.q('revizuire')).toBeNull()
+  })
+  it('fără drept de editare: „Vezi și confirmă” dezactivat', async () => {
+    const u = await monteaza(clientFals({ zi: ZI_CIORNA, semnaturi: { 1: { activa: null, asteptare: { id: 5, imagine: SEM_B } }, 2: { activa: null, asteptare: null } } }), { canEdit: false })
+    expect(u.q('vezi').disabled).toBe(true)
+  })
+  it('imagini care nu sunt data-URL PNG / JPEG / WebP nu se randează (fără cereri externe)', async () => {
+    const u = await monteaza(clientFals({ zi: ZI_CIORNA, semnaturi: { 1: { activa: 'http://evil.example/x.png', asteptare: null }, 2: { activa: null, asteptare: { id: 5, imagine: 'https://evil.example/n.png' } } } }))
+    expect([...u.d.querySelectorAll('img')].map(i => i.getAttribute('src')).filter(x => /^https?:/.test(x))).toEqual([])
+    expect(u.q('imagine-invalida')).not.toBeNull()
+    await u.apasa(u.q('vezi'))
+    expect(u.q('revizuire')).toBeNull(); expect(u.q('eroare').textContent).toMatch(/nu este validă/)
+  })
   it('dosar confirmat: câmpurile înghețate, PDF și scan disponibile, fără butonul de confirmare', async () => {
     const u = await monteaza(clientFals({ zi: { id: 99, status: 'confirmat', pdf_path: '7/2026-12-14/x.pdf' } }))
     expect(u.q('stare').textContent).toBe('Confirmat')
