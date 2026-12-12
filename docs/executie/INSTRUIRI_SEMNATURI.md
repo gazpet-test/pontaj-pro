@@ -1,4 +1,4 @@
-> **STATUS (13.12.2026): LIVRAT** (S1 #1399, S2 #1400, S3 + S4 #1402; migrările 20270224a și 20270225a aplicate). Documentul final: `INSTRUIRI_ZILNICE_FINAL.md`. Acesta rămâne ca plan și fișă de securitate a–e pentru E3b.
+> **STATUS (13.12.2026), conform rapoartelor de livrare ale sesiunii coordonatoare: LIVRAT** (S1 #1399, S2 #1400, S3 + S4 #1402; migrările 20270224a și 20270225a aplicate de ea, după „da” beneficiar; din repo nu se poate dovedi starea producției). Documentul final: `INSTRUIRI_ZILNICE_FINAL.md`. Acesta rămâne ca plan și fișă de securitate a–e pentru E3b.
 
 # Instruiri zilnice — E3b: semnături electronice (plan + fișa de securitate a–e)
 

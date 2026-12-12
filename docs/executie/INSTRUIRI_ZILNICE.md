@@ -1,4 +1,4 @@
-> **STATUS (13.12.2026):** E1–S4 livrate, E4 pregătită (neaplicată). Documentul final: `INSTRUIRI_ZILNICE_FINAL.md`; trimitere / NAS: `INSTRUIRI_E4.md` (în PR #1403, disponibil pe main după îmbinare). Acesta rămâne ca planul inițial pe etape.
+> **STATUS (13.12.2026), conform rapoartelor de livrare ale sesiunii coordonatoare:** E1–S4 livrate, E4 pregătită (neaplicată); din repo nu se poate dovedi starea producției. Documentul final: `INSTRUIRI_ZILNICE_FINAL.md`; trimitere / NAS: `INSTRUIRI_E4.md` (în PR #1403, disponibil pe main după îmbinare). Acesta rămâne ca planul inițial pe etape.
 
 # Instruiri zilnice de șantier — plan pe etape (12.12.2026)
 
