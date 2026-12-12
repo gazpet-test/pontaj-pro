@@ -12,7 +12,12 @@ const FMT = { latime: 794, inaltime: 1123, mm: [210, 297] }
 const rand = (eticheta, valoare) => `<div style="margin:0 0 14px"><span>${esc(eticheta)}</span> ${valoare}</div>`
 const b = (v) => `<b>${esc(v)}</b>`
 
-// O pagină = un PV. `ctx` = { tronsonNr, aparat, obiectiv } (obiectivul = denumirea din cartea CTC; lipsă = rubrică goală).
+// Numele tipărite sub rubrici (Andruț, 12.12.2026: doar numele, semnătura rămâne goală), în ordinea ROLURI_SEMNATURA_IZOLATIE.
+// Vin DOAR din fereastră (completate de om): nicio valoare implicită în cod; gol = rubrică fără nume. Numele stă în ACELAȘI spațiu de 60px de sub rubrică
+// (geometria paginii e identică cu sau fără nume); un nume lung se rupe pe rânduri, iar unul care nu încape (overflow tăiat) = eroare la generare.
+export const numeSemnatari = (ctx) => [ctx?.semnatari?.sefSantier, ctx?.semnatari?.controlor].map(v => (v == null ? '' : String(v).replace(/\s+/g, ' ').trim()))
+
+// O pagină = un PV. `ctx` = { tronsonNr, aparat, obiectiv, semnatari: { sefSantier, controlor } } (obiectivul = denumirea din cartea CTC; lipsă = rubrică goală).
 export function paginaPvHtml(pv, ctx, cfg = CONFIG_IZOLATIE) {
   const t = textePv(pv, ctx, cfg)
   return `<div data-pagina="1" style="width:${FMT.latime}px;height:${FMT.inaltime}px;padding:70px 72px 60px;box-sizing:border-box;background:#fff;color:#000;font-family:'Times New Roman',Times,serif;font-size:15px;line-height:1.35;position:relative;overflow:hidden">
@@ -33,7 +38,7 @@ export function paginaPvHtml(pv, ctx, cfg = CONFIG_IZOLATIE) {
     ${rand('Verificarea s-a efectuat în conformitate cu :', b(t.norme))}
     <div style="margin:26px 0 0"><span style="font-weight:700">În concluzie :</span> ${esc(t.concluzie)}</div>
     <div data-semnaturi="1" style="display:flex;justify-content:space-between;margin-top:80px;font-weight:700">
-      ${ROLURI_SEMNATURA_IZOLATIE.map(r => `<div style="width:40%"><div>${esc(r)}</div><div style="height:60px"></div></div>`).join('')}
+      ${ROLURI_SEMNATURA_IZOLATIE.map((r, i) => `<div style="width:40%"><div>${esc(r)}</div><div data-nume="1" style="height:60px;overflow:hidden;font-weight:400;overflow-wrap:anywhere;word-break:break-word">${esc(numeSemnatari(ctx)[i])}</div></div>`).join('')}
     </div>
   </div>`
 }
@@ -42,17 +47,20 @@ export function paginaPvHtml(pv, ctx, cfg = CONFIG_IZOLATIE) {
 // scrollWidth ale paginii și ale fiecărui descendent; oricare peste dimensiunea lui vizibilă = conținut tăiat.
 export function depasestePagina(el) {
   if (el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1) return true
-  for (const c of el.querySelectorAll('*')) if (c.scrollWidth > c.clientWidth + 1 && getComputedStyle(c).overflow !== 'visible') return true
+  for (const c of el.querySelectorAll('*')) {
+    if (getComputedStyle(c).overflow === 'visible') continue
+    if (c.scrollWidth > c.clientWidth + 1 || c.scrollHeight > c.clientHeight + 1) return true   // bloc tăiat pe oricare axă (ex. un nume prea lung sub rubrică)
+  }
   return false
 }
 
 /** → { blob, pagini }: un PV pe pagină. `pv` = imparteInPv(...).pv. */
-export async function genereazaPdfIzolatie({ pv, tronsonNr, aparat, obiectiv, cfg = CONFIG_IZOLATIE }) {
+export async function genereazaPdfIzolatie({ pv, tronsonNr, aparat, obiectiv, semnatari, cfg = CONFIG_IZOLATIE }) {
   if (!Array.isArray(pv) || !pv.length) throw new Error('Nu e niciun PV de generat.')
   const [{ default: jsPDF }, { default: html2canvas }] = await Promise.all([import('jspdf'), import('html2canvas')])
   const host = document.createElement('div')
   host.style.cssText = 'position:fixed;left:-20000px;top:0'
-  host.innerHTML = pv.map(p => paginaPvHtml(p, { tronsonNr, aparat, obiectiv }, cfg)).join('')
+  host.innerHTML = pv.map(p => paginaPvHtml(p, { tronsonNr, aparat, obiectiv, semnatari }, cfg)).join('')
   document.body.appendChild(host)
   try {
     await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))

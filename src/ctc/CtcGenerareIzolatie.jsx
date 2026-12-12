@@ -22,6 +22,7 @@ export default function CtcGenerareIzolatie({ carte, doc, profile, onClose, onAt
   const [tronsonId, setTronsonId] = useState(null)
   const [foto, setFoto] = useState({ stare: 'nimic' })
   const [date, setDate] = useState({ prima: '', ultima: '' })
+  const [semnatari, setSemnatari] = useState({ sefSantier: '', controlor: '' })   // doar numele, tipărite sub rubrici; fără valori implicite
   const [lucru, setLucru] = useState(null)
   const [eroare, setEroare] = useState(null)
   const gen = useRef(0)
@@ -72,11 +73,11 @@ export default function CtcGenerareIzolatie({ carte, doc, profile, onClose, onAt
 
   const genereaza = async () => {
     if (oprit || lucru) return
-    const g = gen.current, tr = tronson, pv = imp.ok.pv, aparat = aparatAles.aparat
+    const g = gen.current, tr = tronson, pv = imp.ok.pv, aparat = aparatAles.aparat, sem = { ...semnatari }
     const esteValid = () => viu.current && g === gen.current
     setLucru('genereaza'); setEroare(null)
     try {
-      const { blob, pagini } = await genereazaPdf({ pv, tronsonNr: tronsonDinCod(tr.cod), aparat, obiectiv: antetDocument(carte, tr).obiectiv, cfg })
+      const { blob, pagini } = await genereazaPdf({ pv, tronsonNr: tronsonDinCod(tr.cod), aparat, obiectiv: antetDocument(carte, tr).obiectiv, semnatari: sem, cfg })
       if (!esteValid()) return
       const r = await ataseazaCiorna(supabase, { carteId: carte.id, doc, tip, tronsonCod: tr.cod, blob, nrPagini: pagini, profileId: profile?.id, unic: unicNou(), esteValid })
       if (viu.current) onAtasat?.(r.row, { pagini, avertisment: r.avertisment, inlocuit: r.inlocuit })
@@ -116,6 +117,14 @@ export default function CtcGenerareIzolatie({ carte, doc, profile, onClose, onAt
             <input type="date" data-data="prima" value={date.prima} disabled={!!lucru} onChange={e => schimbaData('prima', e.target.value)} style={{ ...inputSt, width: 150, padding: '5px 8px' }} />
             <input type="date" data-data="ultima" value={date.ultima} disabled={!!lucru} onChange={e => schimbaData('ultima', e.target.value)} style={{ ...inputSt, width: 150, padding: '5px 8px' }} />
             <span style={{ fontSize: 11.5, color: G.dim }}>opțional — alege doar aparatul; nu se tipărește</span>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, flexWrap: 'wrap', fontSize: 12.5 }}>
+            <span style={{ fontWeight: 700 }}>Pe PV (doar numele):</span>
+            <input data-semnatar="sefSantier" placeholder="Șef de șantier" value={semnatari.sefSantier} disabled={!!lucru} maxLength={40}
+              onChange={e => setSemnatari(x => ({ ...x, sefSantier: e.target.value }))} style={{ ...inputSt, width: 200, padding: '5px 8px' }} />
+            <input data-semnatar="controlor" placeholder="Controlor (CTC)" value={semnatari.controlor} disabled={!!lucru} maxLength={40}
+              onChange={e => setSemnatari(x => ({ ...x, controlor: e.target.value }))} style={{ ...inputSt, width: 200, padding: '5px 8px' }} />
+            <span style={{ fontSize: 11.5, color: G.dim }}>opțional — semnătura rămâne goală</span>
           </div>
           {foto.stare === 'incarc' && <div style={{ color: G.muted, fontSize: 12.5 }}>Se citesc țevile tronsonului…</div>}
           {foto.stare === 'eroare' && <div style={{ color: G.red, fontSize: 12.5 }}>⚠ Datele tronsonului nu s-au putut citi: {foto.mesaj}</div>}

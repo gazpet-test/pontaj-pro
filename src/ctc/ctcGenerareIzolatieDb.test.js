@@ -3,7 +3,7 @@
 // atașarea ciornei urmează EXACT regulile generatoarelor existente (poziție goală / ciornă proprie = scriere; document pus de om = refuz).
 import { describe, it, expect } from 'vitest'
 import { citesteTeviTronson } from './ctcGenerareIzolatieDb.js'
-import { paginaPvHtml, ROLURI_SEMNATURA_IZOLATIE, depasestePagina } from './ctcGenerareIzolatiePdf.js'
+import { paginaPvHtml, ROLURI_SEMNATURA_IZOLATIE, depasestePagina, numeSemnatari } from './ctcGenerareIzolatiePdf.js'
 import { CONFIG_IZOLATIE, imparteInPv } from './ctcGenerareIzolatie.js'
 import { ataseazaCiorna } from './ctcGenerareSuduraDb.js'
 import { caleCiorna, decizieCiorna } from './ctcGenerareSudura.js'
@@ -90,14 +90,29 @@ describe('pagina PDF', () => {
     expect(semn.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()).toBe(ROLURI_SEMNATURA_IZOLATIE.join(' '))
     expect(text).not.toMatch(/ERP|generat|automat|Claude|AI\b/i)
   })
+  it('numele șefului de șantier și al controlorului (din fereastră) apar sub rubrici; fără nume = rubrici goale; nimic implicit', () => {
+    const cu = paginaPvHtml(imp.pv[0], { tronsonNr: '3', aparat: null, semnatari: { sefSantier: '  Nume  Sef ', controlor: 'Nume Controlor' } })
+    const semn = cu.slice(cu.indexOf('<div data-semnaturi')).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+    expect(semn).toBe(`${ROLURI_SEMNATURA_IZOLATIE[0]} Nume Sef ${ROLURI_SEMNATURA_IZOLATIE[1]} Nume Controlor`)
+    expect(numeSemnatari({})).toEqual(['', ''])
+    expect(numeSemnatari({ semnatari: { controlor: 'X' } })).toEqual(['', 'X'])
+    // geometria: blocul de sub rubrică are aceeași înălțime fixă cu sau fără nume (pagina nu se schimbă)
+    const fara = paginaPvHtml(imp.pv[0], { tronsonNr: '3', aparat: null })
+    const bloc = (h) => h.slice(h.indexOf('<div data-semnaturi')).replace(/<div data-nume="1"([^>]*)>[^<]*<\/div>/g, '<div data-nume="1"$1></div>')
+    expect(bloc(cu)).toBe(bloc(fara))
+    expect(fara).toMatch(/data-nume="1" style="height:60px;overflow:hidden/)
+    const esc = paginaPvHtml(imp.pv[0], { semnatari: { sefSantier: '<b>x</b>' } })
+    expect(esc).not.toContain('<b>x</b>')
+  })
   it('depășirea paginii: înălțime / lățime peste pagină sau un bloc tăiat = depășit', () => {
     const el = (o, copii = []) => ({ scrollHeight: 100, clientHeight: 100, scrollWidth: 50, clientWidth: 50, querySelectorAll: () => copii, ...o })
     globalThis.getComputedStyle = (c) => ({ overflow: c.overflow || 'visible' })
     expect(depasestePagina(el({}))).toBe(false)
     expect(depasestePagina(el({ scrollHeight: 140 }))).toBe(true)
     expect(depasestePagina(el({ scrollWidth: 90 }))).toBe(true)
-    expect(depasestePagina(el({}, [{ scrollWidth: 90, clientWidth: 50, overflow: 'hidden' }]))).toBe(true)
-    expect(depasestePagina(el({}, [{ scrollWidth: 90, clientWidth: 50, overflow: 'visible' }]))).toBe(false)
+    expect(depasestePagina(el({}, [{ scrollWidth: 90, clientWidth: 50, scrollHeight: 10, clientHeight: 10, overflow: 'hidden' }]))).toBe(true)
+    expect(depasestePagina(el({}, [{ scrollWidth: 90, clientWidth: 50, scrollHeight: 10, clientHeight: 10, overflow: 'visible' }]))).toBe(false)
+    expect(depasestePagina(el({}, [{ scrollWidth: 50, clientWidth: 50, scrollHeight: 90, clientHeight: 60, overflow: 'hidden' }]))).toBe(true)
     delete globalThis.getComputedStyle
   })
   it('PV-ul de curbe arată numărul de bucăți', () => {

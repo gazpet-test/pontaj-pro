@@ -132,6 +132,12 @@ dom('CtcGenerareIzolatie — rezumat, aparat și ciornă', () => {
     const atasat = vi.fn()
     const m = await monteaza(<CtcGenerareIzolatie cfg={CFG} carte={CARTE} doc={DOC} profile={{ id: 'u1' }} onClose={() => {}} onAtasat={atasat} genereazaPdf={pdf} />)
     await setData(m, 'prima', '2025-07-01')
+    for (const [k, v] of [['sefSantier', 'Nume Sef'], ['controlor', 'Nume Controlor']]) {
+      const el = m.d.querySelector(`[data-semnatar="${k}"]`)
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+      await m.act(async () => { setter.call(el, v); el.dispatchEvent(new window.Event('input', { bubbles: true })) })
+    }
+    await m.asteapta()
     expect(m.d.querySelector('[data-aparat]').textContent).toContain('SER-B')
     expect(fals.upload).toEqual([])
     await m.apasa(m.buton('Generează ciorna'))
@@ -140,6 +146,7 @@ dom('CtcGenerareIzolatie — rezumat, aparat și ciornă', () => {
     expect(a.aparat.serie).toBe('SER-B')
     expect(a.tronsonNr).toBe('3')
     expect(a.obiectiv).toBe('Conductă test')
+    expect(a.semnatari).toEqual({ sefSantier: 'Nume Sef', controlor: 'Nume Controlor' })
     expect(fals.upload[0]).toMatch(/^carte-2\/generat\/55_pv_izolatie_/)
     expect(fals.update[0].patch).toMatchObject({ status: 'incarcat', nr_pagini: 4, fisier_nume: 'CIORNA_PV_verificare_izolatie_T3.pdf' })
     expect(atasat).toHaveBeenCalledTimes(1)
