@@ -147,6 +147,11 @@ BEGIN
   BEGIN PERFORM public.fn_instruiri_seteaza_contor(p1, 'permis_foc', 10); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
   BEGIN PERFORM public.fn_instruiri_seteaza_contor(p1, 'permis_foc', 1); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
   BEGIN PERFORM public.fn_instruiri_seteaza_contor(p1, 'pv_instruire', 1); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
+  -- argumente NULL: respinse, iar contoarele raman neschimbate (Jakarinos r7)
+  BEGIN PERFORM public.fn_instruiri_seteaza_contor(p1, NULL, 1); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
+  BEGIN PERFORM public.fn_instruiri_seteaza_contor(p1, 'pv_instruire', NULL); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
+  BEGIN PERFORM public.fn_instruiri_seteaza_contor(NULL, 'pv_instruire', 5); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
+  IF (SELECT nr_permis FROM public.instruiri_proiect_setari WHERE proiect_id = p1) <> 3 OR (SELECT nr_pv FROM public.instruiri_proiect_setari WHERE proiect_id = p1) <> 4 THEN RAISE EXCEPTION 't_owner2: contoare schimbate de argumente NULL'; END IF;
   RAISE NOTICE 't_owner2 ok';
 END $t$;
 

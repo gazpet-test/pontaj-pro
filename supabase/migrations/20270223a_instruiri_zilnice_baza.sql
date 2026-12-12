@@ -387,7 +387,7 @@ BEGIN
   IF auth.uid() IS NULL OR NOT EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = auth.uid() AND p.is_owner) THEN
     RAISE EXCEPTION 'doar owner-ul seteaza contoarele' USING ERRCODE = 'insufficient_privilege';
   END IF;
-  IF p_tip NOT IN ('permis_foc', 'pv_instruire') OR p_valoare IS NULL OR p_valoare < 1 THEN
+  IF p_tip IS NULL OR p_tip NOT IN ('permis_foc', 'pv_instruire') OR p_valoare IS NULL OR p_valoare < 1 THEN
     RAISE EXCEPTION 'tip sau valoare invalide' USING ERRCODE = 'invalid_parameter_value';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM public.executie_proiecte e WHERE e.id = p_proiect) THEN

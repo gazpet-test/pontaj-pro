@@ -1,7 +1,7 @@
 # L15 v2 - manifestul diferentelor pentru 20270223a_instruiri_zilnice_baza (AMPRENTA_GLOBALA v2); familie TAB eticheta TAB operatie TAB amprenta
-# generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 960d0f0ab35d51442afce3884f2fa6f275155ad5502b0b16edc6c9740b00ea35
+# generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 ca0673e8d86891d917f07c20b66f2afdadd648ade2c9dddf7877b46e89da27bb
 # clona: server_version_num 170006, rol postgres
-# clona: GLOBAL inainte a4b9516e07c03d5b60f092870ba9a259 (30816 randuri), dupa 3ce4442824b1e5182424ca8aa69a1759 (31014 randuri); 198 obiecte
+# clona: GLOBAL inainte a4b9516e07c03d5b60f092870ba9a259 (30816 randuri), dupa 55325eb12c76cfcf82eb4aeb666d6996 (31014 randuri); 198 obiecte
 coloana	coloana public.instruiri_prezenta.confirmat_de	creat	cc1befc9b0e1b2b92f9a3afca2563621
 coloana	coloana public.instruiri_prezenta.confirmat_la	creat	cffebf8c42bf1ac9fcee648e0e6af194
 coloana	coloana public.instruiri_prezenta.created_at	creat	c54fcefa2363c8ea9b01033cc639337b
@@ -107,7 +107,7 @@ functie	functie public.fn_instruiri_confirma_zi(bigint,text)	creat	ee505a3817e3a
 functie	functie public.fn_instruiri_doc_seteaza(bigint,jsonb)	creat	97a18107716da69f61a7a79619579026
 functie	functie public.fn_instruiri_prezenta_seteaza(bigint,jsonb,boolean)	creat	2a51c090e2d1dce6dc529309ef66dd03
 functie	functie public.fn_instruiri_rezerva_numere(bigint)	creat	61934dcf3a9b3dc52a35b97cbc92ed54
-functie	functie public.fn_instruiri_seteaza_contor(bigint,text,integer)	creat	84d4f8ba88d7a70ab38197d6404f9cac
+functie	functie public.fn_instruiri_seteaza_contor(bigint,text,integer)	creat	44cf685b082b1df568b1d831ea901e08
 functie	functie public.fn_instruiri_zi_deschide(bigint,date)	creat	604efbf92b8f169924665b37b980a11a
 politica	politica public.instruiri_prezenta.instruiri_prezenta_sel	creat	a073c8b999440637d219fddd7316c1e5
 politica	politica public.instruiri_proiect_setari.instruiri_setari_ins	creat	c0b289b9915d5fd087aa1c96f37f0aee
