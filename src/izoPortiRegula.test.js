@@ -340,10 +340,15 @@ describe('regula porților Izometrie — detectorul (P2-2 perimetrul, P2-3 struc
     const wa = R.verifica(citeste('supabase/migrations/20270220a_izometrie_porti_wa_grupuri.sql'), P)
     expect(wa.ok).toBe(false)
     expect(wa.lipsa).toEqual([expect.stringMatching(/^PRE:/)])
-    // revenirea ei readuce starea ROȘIE (POST-ul cere exact cele două lipsuri): lipsesc PRE-ul și POST-ul verzi, ștampilele sunt calculate
-    const waRev = R.verifica(citeste('supabase/revenire/20270220a_izometrie_porti_wa_grupuri_ROLLBACK.sql'), P)
+    // revenirea ei (review Jakarinos PR #1404): PRE-ul VERDE e prezent (o derivă neanalizată nu intră în ștampile), ștampilele calculate,
+    // iar POST-ul cere porțile roșii EXACT cu cele două lipsuri WA analizate — deci singura lipsă față de formă e POST-ul verde
+    const txtRev = citeste('supabase/revenire/20270220a_izometrie_porti_wa_grupuri_ROLLBACK.sql')
+    const waRev = R.verifica(txtRev, P)
     expect(waRev.ok).toBe(false)
-    expect(waRev.lipsa).toEqual([expect.stringMatching(/^PRE:/), expect.stringMatching(/^POST:/)])
+    expect(waRev.lipsa).toEqual([expect.stringMatching(/^POST:/)])
+    const post = txtRev.slice(txtRev.indexOf('DO $post$'))
+    expect(post).toContain("IF public.fn_izo_porti_lipsa() IS DISTINCT FROM ARRAY['invocare implicită neanalizată: trigger trg_wa_mesaje_grup on table wa_mesaje")
+    expect(post.match(/invocare implicită neanalizată/g)).toHaveLength(2)
   })
   it('lexerul: comentarii imbricate, literali, corpuri $…$; text nelexabil = refuz', () => {
     const lx = R.lexeaza("SELECT 'a -- b' /* x /* y */ z */, $f$ -- c\n$f$, E'\\' -- d';")
@@ -369,7 +374,7 @@ describe('regula porților Izometrie — depozitul și lista veche', () => {
     // valori puse la introducerea regulii (19.11.2026): o listă schimbată cere schimbarea ACESTUI test, în review.
     // 13.12.2026: +2 rânduri „reconciliere” pentru 20270220a (porțile WA, aplicată pe producție; excepția din PORTI_REGULA.md) — doar atât
     expect(L.size).toBe(505)
-    expect(R.sha256(LISTA)).toBe('4dc82cad0b5157200bbcc3320a0d045d82f57dab66cdff53e0fd112f3f208ff4')
+    expect(R.sha256(LISTA)).toBe('ba220bcb6b16cd83849b3c25f55f6d3e586b02c98d30c91dd898de5b0e3f5ff6')
   })
   it('lista veche: reconcilierea și cele trei vinovate sunt în ea, cu motivul corect', () => {
     expect(L.get('migrations/20261230a_izometrie_porti_reconciliere.sql')?.motiv).toBe('reconciliere')
@@ -379,7 +384,7 @@ describe('regula porților Izometrie — depozitul și lista veche', () => {
     expect(L.get('revenire/20270220a_izometrie_porti_wa_grupuri_ROLLBACK.sql')?.motiv).toBe('reconciliere')
     expect([...L.values()].filter((e) => e.motiv === 'reconciliere').map((e) => e.sha)).toEqual([
       '47439660c3a7a306a78f709eda55791fda3fe50981ac8f0cdbd4d91d6401a7c0', '7260e0cd2e8a54ca425b0e37628269e9400160fa90e078230fe86aaf1477a4a1',
-      'f864110e78fad8bb588e3a7d9e73d1369e7ae9da891b083a4682540fc8a01e67', 'c68a98ea02173d288b07807cfa739eae656ec70a2ca4bda9d6024f1699d9790c',
+      'f864110e78fad8bb588e3a7d9e73d1369e7ae9da891b083a4682540fc8a01e67', 'ec6a9621a40f93092ace62f9db490d0c4921cb207ca384bfaf096527a058646c',
     ])
   })
   it('lista veche: rândurile invalide sau dublate sunt refuzate', () => {
