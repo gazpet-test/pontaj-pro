@@ -76,7 +76,8 @@ async function monteaza(element) {
   curata.push(() => { demonteaza(); Object.assign(globalThis, vechi) })
   const buton = text => [...d.querySelectorAll('button')].find(x => x.textContent.includes(text))
   const apasa = async el => { await act(async () => { el.dispatchEvent(new j.window.MouseEvent('click', { bubbles: true })) }); await asteapta() }
-  return { d, buton, apasa, asteapta, demonteaza, act, text: () => d.body.textContent }
+  const rerender = async (el) => { await act(async () => { root.render(el) }); await asteapta() }
+  return { d, buton, apasa, asteapta, demonteaza, act, rerender, text: () => d.body.textContent }
 }
 
 const CARTE = { id: 2, proiect_id: 5, denumire_obiectiv: 'Conductă test' }
@@ -118,6 +119,29 @@ dom('CtcGenerarePvrc — rezumat pe lot și ciornă', () => {
     expect(fals.upload[0]).toMatch(/^carte-2\/generat\/77_pvrc_materiale_/)
     expect(fals.update[0].patch).toMatchObject({ status: 'incarcat', fisier_nume: 'CIORNA_PVRC_materiale_Curbe.pdf' })
     expect(atasat).toHaveBeenCalledTimes(1)
+  })
+  it(numeDom('cartea schimbată în timpul atașării: eroarea / reîncărcarea cererii vechi nu ajung la cartea nouă; câmpurile se golesc'), async () => {
+    pregateste()
+    let elibereaza
+    fals.laUpload = () => new Promise(r => { elibereaza = r })
+    const atasat = vi.fn()
+    const pdf = async () => ({ blob: { size: 5 }, pagini: 1 })
+    const m = await monteaza(<CtcGenerarePvrc carte={CARTE} doc={DOC} onClose={() => {}} onAtasat={atasat} genereazaPdf={pdf} />)
+    const el = m.d.querySelector('[data-camp="proiectNr"]')
+    await m.act(async () => { Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(el, 'P-VECHI'); el.dispatchEvent(new window.Event('input', { bubbles: true })) })
+    await m.asteapta()
+    const b = m.buton('Generează ciorna')
+    await m.act(async () => { b.dispatchEvent(new window.MouseEvent('click', { bubbles: true })) })
+    await m.asteapta()
+    expect(fals.upload.length).toBe(1)
+    await m.rerender(<CtcGenerarePvrc carte={{ ...CARTE, id: 3 }} doc={DOC} onClose={() => {}} onAtasat={atasat} genereazaPdf={pdf} />)
+    await m.act(async () => { elibereaza() })
+    await m.asteapta()
+    expect(fals.update).toEqual([])   // cererea veche se abandonează înaintea scrierii rândului (esteValid)
+    expect(fals.remove).toEqual(fals.upload)
+    expect(atasat).not.toHaveBeenCalled()
+    expect(m.text()).not.toContain('abandonată')
+    expect(m.d.querySelector('[data-camp="proiectNr"]').value).toBe('')
   })
   it(numeDom('poziția cu document pus de om: oprit, cu motiv'), async () => {
     pregateste()

@@ -69,8 +69,11 @@ describe('tuburi, electrozi, manuale', () => {
     expect(ex.linii[0].cantitate).toBe('10,00')
     expect(ex.avertismente.join(' ')).toMatch(/2 traversări cu tub au km lipsă sau inversați/)
     expect(construiestePvrc('tuburi', { traversari: [{ de: 1000, pana: 1010 }], cantitateManuala: 'abc' }).gol).toBe(true)
-    expect(construiestePvrc('tuburi', { traversari: [], cantitateManuala: '-5' }).avertismente.join(' ')).toMatch(/nu e un număr pozitiv/)
-    expect(construiestePvrc('tuburi', { cantitateManuala: '120.5' }).linii[0]).toMatch(/= 120,50 m$/)
+    expect(construiestePvrc('tuburi', { traversari: [], cantitateManuala: '-5' }).avertismente.join(' ')).toMatch(/nu e validă/)
+    expect(construiestePvrc('tuburi', { cantitateManuala: '120,5' }).linii[0]).toMatch(/= 120,50 m$/)
+    expect(construiestePvrc('tuburi', { cantitateManuala: '120.5' }).gol).toBe(true)          // punct ambiguu: refuzat cu motiv
+    expect(construiestePvrc('tuburi', { cantitateManuala: '120,123' }).gol).toBe(true)        // peste 2 zecimale: refuzat
+    expect(construiestePvrc('tuburi', { cantitateManuala: '1.234' }).avertismente.join(' ')).toMatch(/cel mult 2 zecimale/)
     const g = construiestePvrc('tuburi', { traversari: [] })
     expect(g.gol).toBe(true)
     expect(traversariTub([{ stare: 'activa', tip: 'tub_protectie', km_start_m: 5, km_end_m: 9 }, { stare: 'activa', tip: 'lest', km_start_m: 1, km_end_m: 2 }, { stare: 'activa', tip: 'tub_protectie', km_start_m: null, km_end_m: 3 }])).toEqual([{ de: 5, pana: 9 }, { de: NaN, pana: 3 }])

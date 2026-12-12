@@ -22,7 +22,8 @@ export default function CtcGenerarePvrc({ carte, doc, profile, onClose, onAtasat
   const material = tipMaterial(doc.denumire_document)
   const [baza, setBaza] = useState({ stare: 'incarc' })
   const [foto, setFoto] = useState({ stare: 'nimic' })
-  const [camp, setCamp] = useState({ dataIso: '', proiectNr: '', documente: '', linieManuala: '', cantitateManuala: '', sefSantier: '', controlor: '' })
+  const CAMP_GOL = { dataIso: '', proiectNr: '', documente: '', linieManuala: '', cantitateManuala: '', sefSantier: '', controlor: '' }
+  const [camp, setCamp] = useState(CAMP_GOL)
   const [lucru, setLucru] = useState(null)
   const [eroare, setEroare] = useState(null)
   const gen = useRef(0)
@@ -31,7 +32,7 @@ export default function CtcGenerarePvrc({ carte, doc, profile, onClose, onAtasat
 
   useEffect(() => {
     const g = ++gen.current   // orice schimbare a cărții invalidează citirile / generarea în curs (L24)
-    setBaza({ stare: 'incarc' }); setFoto({ stare: 'nimic' }); setEroare(null)
+    setBaza({ stare: 'incarc' }); setFoto({ stare: 'nimic' }); setEroare(null); setLucru(null); setCamp(CAMP_GOL)   // datele altei cărți nu se reutilizează
     if (carte?.proiect_id == null) { setBaza({ stare: 'eroare', mesaj: 'Cartea nu e legată de un proiect din Execuție: pachetele nu se pot citi din ERP.' }); return }
     ;(async () => {
       try {
@@ -85,10 +86,10 @@ export default function CtcGenerarePvrc({ carte, doc, profile, onClose, onAtasat
       const r = await ataseazaCiorna(supabase, { carteId: carte.id, doc, tip, tronsonCod: cfg.materiale[material].eticheta, blob, nrPagini: pagini, profileId: profile?.id, unic: unicNou(), esteValid })
       if (esteValid()) onAtasat?.(r.row, { pagini, avertisment: r.avertisment, inlocuit: r.inlocuit })
     } catch (e) {
-      if (!viu.current) return
+      if (!esteValid()) return   // cererea altei cărți / ferestre închise: nicio urmă în fereastra curentă (L24)
       setEroare(e?.message || String(e))
       if (e?.necunoscut || e?.conflict) onAtasat?.(null, { reincarca: true, mesaj: e.message })
-    } finally { if (viu.current) setLucru(null) }
+    } finally { if (esteValid()) setLucru(null) }
   }
   const set = (k) => (e) => setCamp(x => ({ ...x, [k]: e.target.value }))
   const inp = (k, ph, w, extra = {}) => <input data-camp={k} placeholder={ph} value={camp[k]} disabled={!!lucru} onChange={set(k)} style={{ ...inputSt, width: w, padding: '5px 8px' }} {...extra} />

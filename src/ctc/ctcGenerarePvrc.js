@@ -176,9 +176,10 @@ export function construiestePvrc(tip, date = {}, cfg = CONFIG_PVRC) {
     linii = r.linii.map(x => umple(m.linie, { diametru: x.diametru, grosime: x.grosime, unghiuri: x.unghiuri }))
   } else if (tip === 'tuburi') {
     // lungimea scrisă în fereastră are prioritate (registrul traversărilor poate fi gol); altfel suma traversărilor cu tub
+    // format RO strict: cifre + opțional virgulă și cel mult 2 zecimale („120,50”); punctul e ambiguu (mii sau zecimale) → refuzat cu motiv (L17)
     const q = txt(date.cantitateManuala)
-    const mmQ = q ? lungimeMm(q.replace(',', '.')) : null
-    if (q && !(mmQ > 0)) av.push(`Lungimea tuburilor „${q}” nu e un număr pozitiv (ex. 120,50): nu se folosește.`)
+    const mmQ = q && /^\d{1,6}(?:,\d{1,2})?$/.test(q) ? lungimeMm(q.replace(',', '.')) : null
+    if (q && !(mmQ > 0)) av.push(`Lungimea tuburilor „${q}” nu e validă: scrie metri cu virgulă și cel mult 2 zecimale (ex. 120,50); nu se folosește.`)
     if (q && mmQ > 0) linii = [umple(m.linie, { cantitate: afisMetri(mmQ) })]
     else if (q) linii = []
     else { const r = linieTuburi(date.traversari); av = r.avertismente; linii = r.linii.map(x => umple(m.linie, { cantitate: x.cantitate })) }
