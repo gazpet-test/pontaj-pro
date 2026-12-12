@@ -19,7 +19,11 @@ export const numeSemnatari = (ctx) => [ctx?.semnatari?.sefSantier, ctx?.semnatar
 
 // O pagină = un PV. `ctx` = { tronsonNr, aparat, obiectiv, semnatari: { sefSantier, controlor } } (obiectivul = denumirea din cartea CTC; lipsă = rubrică goală).
 export function paginaPvHtml(pv, ctx, cfg = CONFIG_IZOLATIE) {
-  const t = textePv(pv, ctx, cfg)
+  return paginaDinTexte(textePv(pv, ctx, cfg), ctx, cfg)
+}
+// Macheta comună (izolație / protecție mecanică): `t` = textele PV-ului (titlu, subtitlu, dimensiuni, lungime, tipIzolatie, uniformitate, aspect, aparat, serie,
+// tensiuneKv, norme, concluzie); `cfg.codFormular` în antet.
+export function paginaDinTexte(t, ctx, cfg) {
   return `<div data-pagina="1" style="width:${FMT.latime}px;height:${FMT.inaltime}px;padding:70px 72px 60px;box-sizing:border-box;background:#fff;color:#000;font-family:'Times New Roman',Times,serif;font-size:15px;line-height:1.35;position:relative;overflow:hidden">
     <div style="font-size:12px;border-bottom:1px solid #000;padding-bottom:6px;margin-bottom:40px">
       <div style="display:flex;justify-content:space-between;font-weight:700"><span>S.C GAZPET INSTAL SRL PLOIEȘTI</span><span>${esc(cfg.codFormular)}</span></div>
@@ -57,10 +61,16 @@ export function depasestePagina(el) {
 /** → { blob, pagini }: un PV pe pagină. `pv` = imparteInPv(...).pv. */
 export async function genereazaPdfIzolatie({ pv, tronsonNr, aparat, obiectiv, semnatari, cfg = CONFIG_IZOLATIE }) {
   if (!Array.isArray(pv) || !pv.length) throw new Error('Nu e niciun PV de generat.')
+  return randeazaPagini(pv.map(p => paginaPvHtml(p, { tronsonNr, aparat, obiectiv, semnatari }, cfg)))
+}
+
+/** Paginile HTML (câte un PV) → { blob, pagini }, A4 portret; o pagină care nu încape = eroare (L12). */
+export async function randeazaPagini(pagini) {
+  if (!Array.isArray(pagini) || !pagini.length) throw new Error('Nu e niciun PV de generat.')
   const [{ default: jsPDF }, { default: html2canvas }] = await Promise.all([import('jspdf'), import('html2canvas')])
   const host = document.createElement('div')
   host.style.cssText = 'position:fixed;left:-20000px;top:0'
-  host.innerHTML = pv.map(p => paginaPvHtml(p, { tronsonNr, aparat, obiectiv, semnatari }, cfg)).join('')
+  host.innerHTML = pagini.join('')
   document.body.appendChild(host)
   try {
     await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
