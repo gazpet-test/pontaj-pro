@@ -17,6 +17,18 @@ const b = (v) => `<b>${esc(v)}</b>`
 // (geometria paginii e identică cu sau fără nume); un nume lung se rupe pe rânduri, iar unul care nu încape (overflow tăiat) = eroare la generare.
 export const numeSemnatari = (ctx) => [ctx?.semnatari?.sefSantier, ctx?.semnatari?.controlor].map(v => (v == null ? '' : String(v).replace(/\s+/g, ' ').trim()))
 
+// Rubricile de semnătură configurabile pe tipul de document: [{ cheie, eticheta }]; numele vin din ctx.semnatari[cheie] (completate în fereastră, fără valori
+// implicite în cod). Fiecare rubrică are același bloc fix de 60px sub etichetă (geometria nu depinde de nume); coloanele se împart egal.
+export const ROLURI_IZOLATIE = Object.freeze([{ cheie: 'sefSantier', eticheta: 'ȘEF ȘANTIER,' }, { cheie: 'controlor', eticheta: 'CONTROLOR,' }])
+const curat = (v) => (v == null ? '' : String(v).replace(/\s+/g, ' ').trim())
+export function blocSemnaturi(roluri, semnatari, marginSus = 80) {
+  const l = roluri || []
+  const lat = l.length > 2 ? Math.floor(96 / l.length) : 40
+  return `<div data-semnaturi="1" style="display:flex;justify-content:space-between;gap:8px;margin-top:${marginSus}px;font-weight:700">
+      ${l.map(r => `<div style="width:${lat}%;min-width:0"><div>${esc(r.eticheta)}</div><div data-nume="1" style="height:60px;overflow:hidden;font-weight:400;overflow-wrap:anywhere;word-break:break-word">${esc(curat(semnatari?.[r.cheie]))}</div></div>`).join('')}
+    </div>`
+}
+
 // O pagină = un PV. `ctx` = { tronsonNr, aparat, obiectiv, semnatari: { sefSantier, controlor } } (obiectivul = denumirea din cartea CTC; lipsă = rubrică goală).
 export function paginaPvHtml(pv, ctx, cfg = CONFIG_IZOLATIE) {
   return paginaDinTexte(textePv(pv, ctx, cfg), ctx, cfg)
@@ -41,9 +53,7 @@ export function paginaDinTexte(t, ctx, cfg) {
     ${rand('Tensiunea de încercare a continuității cu  defectoscopul cu scântei', `......${b(t.tensiuneKv)}...... (KV)`)}
     ${rand('Verificarea s-a efectuat în conformitate cu :', b(t.norme))}
     <div style="margin:26px 0 0"><span style="font-weight:700">În concluzie :</span> ${esc(t.concluzie)}</div>
-    <div data-semnaturi="1" style="display:flex;justify-content:space-between;margin-top:80px;font-weight:700">
-      ${ROLURI_SEMNATURA_IZOLATIE.map((r, i) => `<div style="width:40%"><div>${esc(r)}</div><div data-nume="1" style="height:60px;overflow:hidden;font-weight:400;overflow-wrap:anywhere;word-break:break-word">${esc(numeSemnatari(ctx)[i])}</div></div>`).join('')}
-    </div>
+    ${blocSemnaturi(cfg?.semnatari || ROLURI_IZOLATIE, ctx?.semnatari)}
   </div>`
 }
 

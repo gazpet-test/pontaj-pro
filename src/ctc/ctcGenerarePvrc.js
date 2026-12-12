@@ -13,16 +13,21 @@ export const CONFIG_PVRC = Object.freeze({
   codFormular: 'MP – 002 – F1',
   titlu: 'PROCES VERBAL DE RECEPȚIE CALITATIVĂ',
   mentiuni: 'Nu este cazul',
+  // rubricile de semnătură (inginerul CTC, 12.12.2026): patru; numele se scriu în fereastră, fără valori implicite
+  semnatari: Object.freeze([
+    Object.freeze({ cheie: 'ctc', eticheta: 'CTC' }), Object.freeze({ cheie: 'sefSantier', eticheta: 'ȘEF DE ȘANTIER' }),
+    Object.freeze({ cheie: 'diriginte', eticheta: 'DIRIGINTE DE ȘANTIER' }), Object.freeze({ cheie: 'rte', eticheta: 'RTE' }),
+  ]),
   materiale: Object.freeze({
     teava: Object.freeze({
       eticheta: 'Țeavă de linie',
-      linie: 'ȚEAVĂ SAWH  diam. {diametru} x {grosime} mm, L360NE PSL 2, conform SR EN ISO 3183, izolată exterior cu polietilenă tip HDPE B3 conform SR EN ISO 21809-1 = {cantitate} ml',
+      linie: 'ȚEAVĂ SAWH  Ø {diametru} x {grosime} mm, L360NE PSL 2, conform SR EN ISO 3183, izolată exterior cu polietilenă tip HDPE B3 conform SR EN ISO 21809-1 = {cantitate} ml',
       constatare: 'Țeava și izolația corespund din punct de vedere calitativ',
       concluzie: 'Se poate trece la montajul țevilor',
     }),
     curbe: Object.freeze({
       eticheta: 'Curbe',
-      linie: 'Curbă R= 5 x Dn conf. EN 14870-1/2011, {unghiuri} din țeavă CMF diam.{diametru} x {grosime} mm L360NE PSL2 conform EN ISO 3183',
+      linie: 'Curbă R= 5 x Dn conf. EN 14870-1/2011, {unghiuri} din țeavă CMF Ø {diametru} x {grosime} mm L360NE PSL2 conform EN ISO 3183',
       constatare: 'Curbele corespund din punct de vedere calitativ',
       concluzie: 'Materialele pot fi puse în operă',
     }),

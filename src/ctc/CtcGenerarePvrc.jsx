@@ -22,7 +22,7 @@ export default function CtcGenerarePvrc({ carte, doc, profile, onClose, onAtasat
   const material = tipMaterial(doc.denumire_document)
   const [baza, setBaza] = useState({ stare: 'incarc' })
   const [foto, setFoto] = useState({ stare: 'nimic' })
-  const CAMP_GOL = { dataIso: '', proiectNr: '', documente: '', linieManuala: '', cantitateManuala: '', sefSantier: '', controlor: '' }
+  const CAMP_GOL = { dataIso: '', proiectNr: '', documente: '', linieManuala: '', cantitateManuala: '', ...Object.fromEntries(cfg.semnatari.map(r => [r.cheie, ''])) }
   const [camp, setCamp] = useState(CAMP_GOL)
   const [lucru, setLucru] = useState(null)
   const [eroare, setEroare] = useState(null)
@@ -80,7 +80,7 @@ export default function CtcGenerarePvrc({ carte, doc, profile, onClose, onAtasat
     setLucru('genereaza'); setEroare(null)
     try {
       const ctx = { obiectiv: antetDocument(carte, null).obiectiv, proiectNr: c.proiectNr.trim(), dataIso: c.dataIso,
-        documente: c.documente.split('\n').map(x => x.trim()).filter(Boolean), semnatari: { sefSantier: c.sefSantier, controlor: c.controlor } }
+        documente: c.documente.split('\n').map(x => x.trim()).filter(Boolean), semnatari: Object.fromEntries(cfg.semnatari.map(r => [r.cheie, c[r.cheie]])) }
       const { blob, pagini } = await genereazaPdf({ pv: p, ctx, cfg })
       if (!esteValid()) return
       // varianta B: sursele se recitesc chiar înaintea atașării; altă amprentă = nu se atașează, rezumatul se reface din datele noi
@@ -126,8 +126,9 @@ export default function CtcGenerarePvrc({ carte, doc, profile, onClose, onAtasat
       </div>
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 10, fontSize: 12.5 }}>
         <span style={{ fontWeight: 700 }}>Pe PV (doar numele):</span>
-        <input data-semnatar="sefSantier" placeholder="Șef de șantier" value={camp.sefSantier} disabled={!!lucru} maxLength={40} onChange={set('sefSantier')} style={{ ...inputSt, width: 200, padding: '5px 8px' }} />
-        <input data-semnatar="controlor" placeholder="Controlor (CTC)" value={camp.controlor} disabled={!!lucru} maxLength={40} onChange={set('controlor')} style={{ ...inputSt, width: 200, padding: '5px 8px' }} />
+        {cfg.semnatari.map(r => (
+          <input key={r.cheie} data-semnatar={r.cheie} placeholder={r.eticheta} value={camp[r.cheie] ?? ''} disabled={!!lucru} maxLength={30} onChange={set(r.cheie)} style={{ ...inputSt, width: 160, padding: '5px 8px' }} />
+        ))}
       </div>
       {foto.stare === 'incarc' && <div style={{ color: G.muted, fontSize: 12.5 }}>Se citesc pachetele lotului…</div>}
       {foto.stare === 'eroare' && <div style={{ color: G.red, fontSize: 12.5 }}>⚠ Datele lotului nu s-au putut citi: {foto.mesaj}</div>}

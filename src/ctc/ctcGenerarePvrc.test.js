@@ -38,7 +38,7 @@ describe('țeava pe lot', () => {
   })
   it('linia de pe PV: textul din configurare cu diametrul, grosimea și lungimea', () => {
     const p = construiestePvrc('teava', { randuri: [t('610X7.1', '500.5')] })
-    expect(p.linii).toEqual(['ȚEAVĂ SAWH  diam. 610 x 7,1 mm, L360NE PSL 2, conform SR EN ISO 3183, izolată exterior cu polietilenă tip HDPE B3 conform SR EN ISO 21809-1 = 500,50 ml'])
+    expect(p.linii).toEqual(['ȚEAVĂ SAWH  Ø 610 x 7,1 mm, L360NE PSL 2, conform SR EN ISO 3183, izolată exterior cu polietilenă tip HDPE B3 conform SR EN ISO 21809-1 = 500,50 ml'])
     expect(p.constatare).toBe(CONFIG_PVRC.materiale.teava.constatare)
   })
 })
@@ -106,6 +106,14 @@ describe('pagina PDF', () => {
   const p = construiestePvrc('curbe', { randuri: [c('610X8 15 grade')] })
   const html = paginaPvrcHtml(p, { obiectiv: 'Obiectiv test', proiectNr: '0000/2000', dataIso: '2026-12-12', documente: ['Certificat test 1'], semnatari: { sefSantier: 'Nume Sef' } })
   const text = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
+  it('patru rubrici de semnătură (CTC, șef de șantier, diriginte, RTE), cu numele din fereastră; fără nume = rubrici goale', () => {
+    const h = paginaPvrcHtml(p, { semnatari: { ctc: 'Nume Ctc', rte: 'Nume Rte' } })
+    const semn = h.slice(h.indexOf('<div data-semnaturi')).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+    expect(semn).toBe('CTC Nume Ctc ȘEF DE ȘANTIER DIRIGINTE DE ȘANTIER RTE Nume Rte')
+    expect(CONFIG_PVRC.semnatari.map(r => r.cheie)).toEqual(['ctc', 'sefSantier', 'diriginte', 'rte'])
+    expect(text).toContain('Ø 610 x 8 mm')
+    expect(text).not.toContain('diam.')
+  })
   it('o pagină cu textele, data recepției, documentele, numele din fereastră; fără nume implicite', () => {
     expect((html.match(/data-pagina="1"/g) || []).length).toBe(1)
     for (const s of ['PROCES VERBAL DE RECEPȚIE CALITATIVĂ', 'data: 12.12.2026', '1. Curbă R= 5 x Dn', '15 grade = 1 buc', 'Proiect nr: 0000/2000', 'Certificat test 1',
