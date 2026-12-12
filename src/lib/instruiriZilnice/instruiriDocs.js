@@ -75,6 +75,7 @@ export function grupeazaUtilaje(randuri) {
 }
 
 const PAGINA = 'width:738px;height:1044px;overflow:hidden;box-sizing:border-box;padding:6px 4px 0;position:relative;background:#fff;color:#000;font-family:Arial,Helvetica,sans-serif'
+const LINIE_GOALA = '____________________'   // rubrica fără persoană rămâne cu linie (nimic de completat în ERP: se scrie de mână)
 const subsol = cod => `<div style="position:absolute;left:0;right:8px;bottom:6px;text-align:right;font-size:10px;color:#222">${esc(cod || '')}</div>`
 
 // ── PERMIS DE LUCRU CU FOC ────────────────────────────────────────────────────────────────────────────────────
@@ -114,8 +115,8 @@ export function paginiPermis(c) {
   <div style="font-weight:bold;font-size:13px">${esc(FIRMA)}</div>
   <div style="text-align:center;font-weight:bold;font-size:17px;margin:6px 0 8px">PERMIS DE LUCRU CU FOC</div>
   <div style="font-size:12px;margin-bottom:6px">Nr. <b>${esc(c.numarText || '')}</b> din <b>${esc(formatData(c.data))}</b></div>
-  <div style="font-size:12px;line-height:1.5">Se elibereaza prezentul permis de lucru cu foc domnului: <b>${esc(c.eliberatLa || '')}</b><br>
-  ajutat de <b>${esc(c.ajutatDe || '')}</b><br>
+  <div style="font-size:12px;line-height:1.5">Se elibereaza prezentul permis de lucru cu foc domnului: <b>${esc(c.eliberatLa || '') || LINIE_GOALA}</b><br>
+  ajutat de <b>${esc(c.ajutatDe || '') || LINIE_GOALA}</b><br>
   care urmeaza sa execute SUDURA/POLIZARE  folosind APARAT DE SUDURA/POLIZOR<br>
   la <b>${esc(c.loc || '')}</b><br>
   Lucrarile incep la data de <b>${esc(formatData(c.data))}</b> ora <b>${esc(c.oraInceput ?? 8)}</b> si se incheie la data de <b>${esc(formatData(c.data))}</b> ora <b>${esc(c.oraSfarsit ?? 17)}</b>.<br>
