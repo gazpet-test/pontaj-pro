@@ -20,7 +20,7 @@ class Caz:
         self.M = os.path.join(self.T, ".wa_manual")
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("WA_", "FAKE_", "PROBA_"))}
         self.env.update(WA_LACAT_TAB_DIR=self.L, WA_MANUAL_FISIER=self.M, FAKE_JURNAL=self.J, WA_LACAT_MODUL=MOD, PYTHONDONTWRITEBYTECODE="1",
-                        WA_TERMEN_INTERN="0")
+                        WA_TERMEN_INTERN="0", WA_LACAT_BARIERA_MODUL=os.path.join(FALS, "bariera_falsa.py"))
         open(self.J, "w").close()
 
     def e(self, **kw):
@@ -238,8 +238,8 @@ if vrea("F"):
     luat_b = [ts for tip, et, pid, ts, x in r if pid == pb.pid and tip == "LUAT"]
     ok("F10 driver pornit DUPA anulare (intercalarea r2): driverul a lucrat, dar zero efecte dupa ce B a luat tab-ul; lacat eliberat",
        ef_a and luat_b and max(ef_a) < luat_b[0] and c.fara_lacat(15), (pa.returncode, oa[-300:], ea[-300:], len(ef_a), max(ef_a) if ef_a else None, luat_b))
-    # F12 (Jakarinos r3 P1): driverul a trimis o comanda si a fost inchis normal (zero descendenti la eliberare); browserul o aplica 0,8 s mai
-    # tarziu (1,6 s: peste pasul de reincercare al lui B, sub decantarea de 2 s). Decantarea e neconditionata -> efectul lui A inaintea lui B.
+    # F12 (Jakarinos r3 P1): driverul a trimis o comanda si a fost inchis normal (zero descendenti la eliberare); browserul o aplica 1,6 s mai
+    # tarziu. Unealta a declarat foloseste() -> bariera confirmata inainte de eliberare -> efectul lui A inaintea lui B.
     open(c.J, "w").close(); br, port = c.browser(1.6)
     pb = None
     pa = c.porneste("A", "asistent", "efect_pendinte", "", FAKE_BROWSER_PORT=port)
@@ -248,8 +248,52 @@ if vrea("F"):
     r = c.jurnal()
     ef_a = [ts for tip, et, pid, ts, x in r if pid == pa.pid and tip == "EF"]
     luat_b = [ts for tip, et, pid, ts, x in r if pid == pb.pid and tip == "LUAT"]
-    ok("F12 driver inchis inainte de eliberare, comanda inca in browser: efectul lui A aplicat INAINTEA luarii lui B (decantare neconditionata)",
+    ok("F12 driver inchis inainte de eliberare, comanda inca in browser: efectul lui A aplicat INAINTEA luarii lui B (bariera)",
        ef_a and luat_b and max(ef_a) < luat_b[0] and pa.returncode == 0, (oa[-200:], ea[-200:], ef_a, luat_b))
+
+    # F13-F16 (Jakarinos r4 P1): latenta browserului (5 s) MAI MARE decat orice constanta veche; predarea se face doar dupa bariera confirmata.
+    def ordine(la_t, mod_a, par_a="", env_a=None, env_b=None, asteptare_b=60):
+        open(c.J, "w").close(); br, port = c.browser(la_t)
+        pa = c.porneste("A", "asistent", mod_a, par_a, FAKE_BROWSER_PORT=port, **(env_a or {}))
+        c.asteapta_fisier(c.lacat()); time.sleep(0.3)
+        pb = c.porneste("B", "asistent", "tine", 0, WA_LACAT_ASTEPTARE=asteptare_b, FAKE_BROWSER_PORT=port, **(env_b or {}))
+        oa, ea = pa.communicate(timeout=90); ob, eb = pb.communicate(timeout=120); time.sleep(0.5); br.kill(); br.wait()
+        r = c.jurnal()
+        ef_a = [ts for tip, et, pid, ts, x in r if pid == pa.pid and tip == "EF"]
+        luat_b = [ts for tip, et, pid, ts, x in r if pid == pb.pid and tip == "LUAT"]
+        bar = [ts for tip, et, pid, ts, x in r if tip == "BAR"]
+        return ef_a, luat_b, bar, (pa.returncode, oa[-200:], ea[-300:], pb.returncode, ob[-200:], eb[-300:])
+    ef_a, luat_b, bar, d = ordine(5.0, "efect_pendinte")
+    ok("F13 eliberare normala, browser cu latenta 5 s: B ia tab-ul abia DUPA efectul lui A (bariera confirmata, nu timp)",
+       ef_a and luat_b and bar and max(ef_a) < bar[0] < luat_b[0] and c.fara_lacat(5), (ef_a, bar, luat_b, d))
+    ef_a, luat_b, bar, d = ordine(5.0, "driver_lung", 30, env_a={"WA_TERMEN_INTERN": 3})
+    ok("F14 termen intern (ajutorul), browser cu latenta 5 s: zero efecte ale lui A dupa ce B a luat tab-ul (bariera in ajutor)",
+       ef_a and luat_b and bar and max(ef_a) < luat_b[0] and c.fara_lacat(5), (len(ef_a), max(ef_a) if ef_a else None, bar, luat_b, d))
+    ef_a, luat_b, bar, d = ordine(5.0, "trimite_si_mori", env_b={"WA_LACAT_SPARGE_MORT": 1})
+    ok("F15 titular mort brusc (lacat ramas), comanda in browser 5 s; spargere automata: B ia tab-ul abia DUPA efectul lui A (bariera la spargere)",
+       ef_a and luat_b and bar and max(ef_a) < luat_b[0] and c.fara_lacat(5), (ef_a, bar, luat_b, d))
+    # F16: browserul NU confirma bariera -> lacatul nu se preda: nici la eliberarea normala, nici la spargerea automata; omul poate, cu --tab-verificat
+    open(c.J, "w").close(); br, port = c.browser(0.2)
+    rc, o, e = c.ruleaza("A", "asistent", "efect_pendinte", "", FAKE_BROWSER_PORT=port, FAKE_BARIERA="esec", timeout=60)
+    ramas = WL.citeste_octeti(c.lacat())
+    ok("F16a eliberare normala fara confirmarea barierei: lacatul RAMANE, LACAT_NEELIBERAT raportat", rc == 0 and ramas and "LACAT_NEELIBERAT" in e and "bariera" in e, (rc, e[-300:]))
+    rc, o, e = c.ruleaza("B", "asistent", "tine", 0, WA_LACAT_SPARGE_MORT=1, WA_LACAT_ASTEPTARE=4, FAKE_BROWSER_PORT=port, FAKE_BARIERA="esec", timeout=60)
+    ok("F16b spargere automata fara confirmarea barierei: refuz (cod 4), lacatul neatins", rc == 4 and "LUAT" not in o and WL.citeste_octeti(c.lacat()) == ramas, (rc, o))
+    env_esec = dict(c.env, FAKE_BARIERA="esec", FAKE_BROWSER_PORT=port)
+    r1 = subprocess.run([PY, "-X", "utf8", os.path.join(MOD, "wa_lacat.py"), "elibereaza-mort", "--cont", "asistent", "--amprenta", WL.amprenta(ramas)],
+                        env=env_esec, capture_output=True, text=True, encoding="utf-8")
+    ok("F16c CLI fara --tab-verificat: REFUZ „browser”, lacatul neatins", r1.returncode == 1 and "browser" in r1.stdout and WL.citeste_octeti(c.lacat()) == ramas, (r1.stdout,))
+    r2 = subprocess.run([PY, "-X", "utf8", os.path.join(MOD, "wa_lacat.py"), "elibereaza-mort", "--cont", "asistent", "--amprenta", WL.amprenta(ramas),
+                         "--tab-verificat", "proba: tab verificat"], env=env_esec, capture_output=True, text=True, encoding="utf-8")
+    sl = open(os.path.join(c.L, "wa_lacat_sparte.log"), encoding="utf-8").read() if os.path.exists(os.path.join(c.L, "wa_lacat_sparte.log")) else ""
+    ok("F16d CLI cu --tab-verificat (omul): SPART, motivul omului in wa_lacat_sparte.log", r2.returncode == 0 and r2.stdout.startswith("SPART") and c.fara_lacat()
+       and "omul: proba: tab verificat" in sl, (r2.stdout, sl[-300:]))
+    br.kill(); br.wait()
+    # F17: modulul barierei nu se poate inlocui din mediu cu un fisier din afara test_fals/ (live nu exista test_fals)
+    strain = os.path.join(c.T, "bariera_falsa.py"); open(strain, "w").write("def bariera(cont, tok, timeout): return tok\n")
+    rc, o, e = c.ruleaza("A", "asistent", "efect_pendinte", "", WA_LACAT_BARIERA_MODUL=strain, timeout=60)
+    ok("F17 WA_LACAT_BARIERA_MODUL in afara test_fals/: refuzat -> fara confirmare, lacatul ramane", rc == 0 and os.path.exists(c.lacat()) and "LACAT_NEELIBERAT" in e, (rc, e[-300:]))
+    os.unlink(c.lacat())
     rc, o, e = c.ruleaza("AE", "asistent", "ajutor_esuat", "", WA_TERMEN_INTERN=2, timeout=40)
     ok("F11 procesul ajutator nu porneste: lacatul RAMANE (verificare umana), linia finala o spune",
        rc == 1 and "NEeliberat" in ultima(o) and os.path.exists(c.lacat()) and not c.fara_lacat(3), (rc, o))

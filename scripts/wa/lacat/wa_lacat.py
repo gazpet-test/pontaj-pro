@@ -7,6 +7,7 @@
 #   wa_lacat.la_termen(fn)                # optional: fn(stadiu) -> (text, rc), FARA I/O: codul uneltei la termenul intern
 #   wa_lacat.la_termen_jurnal(fn)         # optional: fn(text) scrie jurnalul uneltei (rulat cu limita de timp)
 #   wa_lacat.ia("wa_send", wa_cont=...)   # INAINTE de orice folosire a tab-ului
+#   wa_lacat.foloseste()                  # chiar INAINTE de connect_over_cdp (dupa ea, eliberarea cere bariera confirmata)
 #   wa_lacat.pas("enter")                 # punct de control INAINTE de o actiune ireversibila (marcheaza atomic etapa; anulat = firul se opreste aici)
 #   wa_lacat.final(rc); print(cod)        # chiar inainte de linia finala
 #
@@ -15,17 +16,23 @@
 #   Curatarea (atexit + semnale) e inregistrata INAINTE de prima scriere; la iesire se sterge doar fisierul cu octetii nostri.
 # - Orice stergere de lacat e CAS (sterge_daca_identic): fisierul deschis EXCLUSIV, octetii comparati prin acelasi handle, sters la inchidere
 #   doar daca sunt cei asteptati. Numele nu dispare niciodata inaintea verificarii; nu exista mutex de spargere.
-# - Eliberarea la iesirea normala: intai se opreste orice proces copil (driverul Playwright), decantare, apoi CAS; esecul NU se ignora.
+# - Eliberarea la iesirea normala: intai se opreste orice proces copil (driverul Playwright), apoi BARIERA (r4, Jakarinos r4 P1), apoi CAS;
+#   esecul NU se ignora. Bariera = o comanda no-op trimisa browserului si CONFIRMATA de tab (wa_lacat_bariera.py: scrie / citeste un marcaj in
+#   pagina); browserul aplica comenzile in ordinea primirii, deci confirmarea dovedeste ca toate comenzile titularului (inclusiv cele deja ajunse
+#   in browser cand driverul a murit) s-au aplicat. Fara confirmare (browser oprit / nu raspunde / modul lipsa), lacatul NU se preda: ramane, iar
+#   omul il elibereaza (elibereaza-mort --tab-verificat). Bariera e obligatorie daca tab-ul putea fi folosit: foloseste() declarat de unealta
+#   inaintea conectarii SAU un proces copil (driver) gasit la eliberare; ajutorul de la termen si spargerea o fac MEREU (nu se stie ce a facut titularul).
 # - Termenul intern (gardianul): marcheaza ANULAREA sub mutex (firul principal se opreste la urmatorul pas()/final()/print), decide codul din
 #   etapa marcata atomic cu pas(), tipareste / jurnalizeaza cu limita de timp si iese (os._exit). Lacatul il elibereaza un proces AJUTATOR,
-#   abia DUPA moartea procesului (nimic din el nu mai poate porni sau folosi driverul): opreste descendentii ramasi, decantare, apoi CAS.
+#   abia DUPA moartea procesului (nimic din el nu mai poate porni sau folosi driverul): opreste descendentii ramasi, bariera, apoi CAS.
 # - Spargerea unui lacat ramas (proces mort): implicit DOAR omul, cu `elibereaza-mort --cont X --amprenta <din stare>` (decizia B, 07.12.2026).
 #   WA_LACAT_SPARGE_MORT=1 o face automat. In ambele cazuri: titular DOVEDIT mort (proces inexistent / alt proces pe pid si niciun proces copil
-#   viu), stergere CAS pe octetii verificati; garda de mentenanta (wa_mentenanta.lock / unealta „mentenanta:”) nu se ia si nu se sparge
+#   viu), BARIERA confirmata (sau, doar omul, --tab-verificat "<ce a verificat>"), stergere CAS pe octetii verificati; garda de mentenanta (wa_mentenanta.lock / unealta „mentenanta:”) nu se ia si nu se sparge
 #   niciodata din unealta. Stare necunoscuta = refuz.
 # Variabile: WA_LACAT_TAB_DIR (altfel prima linie din wa_lacat_dosar.txt de langa modul; fara ele = refuz), WA_LACAT_ROL (manual | automat),
 #   WA_LACAT_ASTEPTARE (s), WA_TERMEN_INTERN (s de la pornirea procesului; 0 = fara gardian), WA_LACAT_SPARGE_MORT (1 = automat; implicit 0).
 # CLI:  python -I -X utf8 wa_lacat.py stare   |   python -I -X utf8 wa_lacat.py elibereaza-mort --cont owner|asistent --amprenta <hex>
+#        [--tab-verificat "<ce a verificat omul in tab>"]   (doar cand browserul nu confirma bariera; scris in wa_lacat_sparte.log)
 # Doar Windows (serverul). Nu citeste WhatsApp, nu scrie in BD, nu trimite nimic; fara secrete.
 import os, sys, json, time, atexit, signal, threading, datetime, hashlib, uuid
 
@@ -38,13 +45,14 @@ TERMEN_IMPLICIT = {"wa_citeste": 130, "wa_descarca_media": 180}   # sub `timeout
 TERMEN_ALTFEL = 900
 ASTEPTARE_IMPLICITA = {"manual": 240, "automat": 45}
 GRATIE = 4.0                     # s: cat asteapta gardianul firul principal sa ajunga la un punct de control
-DECANTARE = 2.0                  # s: dupa oprirea driverului, pentru comenzile CDP deja trimise browserului
+BARIERA_S = 30.0                 # s: cat se asteapta confirmarea barierei de la browser (nu e o garantie de timp: fara confirmare = lacatul ramane)
 REINCERCARI_S = 3.0              # s: rename / unlink reincercate (un cititor tine fisierul deschis cateva ms)
 LIMITA_IO = 2.0                  # s: tiparirea / jurnalul gardianului
 _T0 = time.monotonic()
 
 _st = {"token": None, "cale": None, "luat": False, "eliberat": False, "final": False, "rc": 0, "anulat": False, "stadiu": None,
-       "cb": [], "cb_jurnal": [], "gardian": None, "fir_gardian": None, "unealta": None, "stdout_real": None, "inregistrat": False}
+       "cb": [], "cb_jurnal": [], "gardian": None, "fir_gardian": None, "unealta": None, "stdout_real": None, "inregistrat": False,
+       "folosit": False}
 _parcat = threading.Event()
 _mutex = threading.RLock()
 _HOOKS = {}                      # doar teste: puncte de intercalare (nume -> functie)
@@ -344,6 +352,52 @@ def sterge_daca_identic(cale, asteptat):
         _k.CloseHandle(h)
 
 
+# ----------------------------------------------------------------------------------------------------------------------- bariera (r4)
+def cont_din_cale(cale):
+    n = os.path.basename(str(cale))
+    for c in CONTURI:
+        if n == f"wa_tab_{c}.lock": return c
+    return None
+
+def _modul_bariera():
+    """Implementarea barierei: wa_lacat_bariera.py de langa modul (Playwright / CDP pe Edge-ul contului). WA_LACAT_BARIERA_MODUL e acceptat
+    DOAR pentru un fisier din test_fals/ de langa modul (testele; dosarul nu se instaleaza live). None = lipsa."""
+    import importlib.util
+    p = os.path.join(D, "wa_lacat_bariera.py")
+    v = os.environ.get("WA_LACAT_BARIERA_MODUL", "").strip()
+    if v:
+        teste = os.path.normcase(os.path.realpath(os.path.join(D, "test_fals"))) + os.sep
+        if not os.path.normcase(os.path.realpath(v)).startswith(teste): _jurnal_erori("bariera_modul_refuzat", modul=v[:200]); return None
+        p = v
+    if not os.path.isfile(p): return None
+    spec = importlib.util.spec_from_file_location("wa_lacat_bariera_impl", p)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    return m
+
+def bariera(cont, motiv=""):
+    """True DOAR daca tab-ul contului a confirmat un marcaj nou (token unic): browserul a aplicat tot ce primise inaintea lui. Eroare, raspuns
+    gresit, browser oprit, modul lipsa, depasirea BARIERA_S = False (necunoscut; apelantul NU preda lacatul)."""
+    tok = uuid.uuid4().hex; rez = []
+    def ruleaza():
+        try:
+            m = _modul_bariera()
+            rez.append(None if m is None else m.bariera(cont, tok, BARIERA_S))
+        except BaseException as e: rez.append(e)
+    _punct("bariera")
+    if cont in CONTURI: _limitat(ruleaza, BARIERA_S + 5)
+    r = rez[0] if rez else None
+    if r == tok: return True
+    _jurnal_erori("bariera_neconfirmata", cont=cont, motiv=motiv, raspuns=(type(r).__name__ if isinstance(r, BaseException) else str(r)[:60]))
+    return False
+
+def foloseste():
+    """Chemata de unealta chiar INAINTE de conectarea la browser. Anulat (termen intern) -> firul se opreste aici, fara sa se conecteze."""
+    with _mutex:
+        anulat = _st["anulat"] and not _e_gardian()
+        if not anulat: _st["folosit"] = True
+    if anulat: _parcheaza()
+
+
 # ----------------------------------------------------------------------------------------------------------------------- spargerea (doar titular dovedit mort)
 def marcaj_mentenanta():
     return os.path.join(dosar(), "wa_mentenanta.lock")
@@ -351,10 +405,12 @@ def marcaj_mentenanta():
 def _e_mentenanta(info):
     return isinstance(info, dict) and str(info.get("unealta", "")).startswith("mentenanta:")
 
-def _sparge_daca_mort(cale, asteptat=None):
+def _sparge_daca_mort(cale, asteptat=None, tab_verificat=None):
     """Sparge lacatul DOAR daca titularul e dovedit mort; asteptat (octeti) = identitatea confirmata de om (CLI). Stergerea e CAS pe
     octetii verificati (sterge_daca_identic): o observatie veche nu poate sterge lacatul altcuiva. Garda de mentenanta nu se sparge niciodata
-    din unealta. -> 'spart' | 'liber' | 'viu' | 'necunoscut' | 'schimbat' | 'mentenanta' | 'eroare'."""
+    din unealta. Inainte de stergere: BARIERA confirmata (comenzile titularului mort deja ajunse in browser s-au aplicat); fara ea -> 'browser'
+    (lacatul ramane), cu exceptia omului care a verificat tab-ul (tab_verificat = textul lui, scris in jurnal).
+    -> 'spart' | 'liber' | 'viu' | 'necunoscut' | 'schimbat' | 'mentenanta' | 'browser' | 'eroare'."""
     o = citeste_octeti(cale)
     if o is None: return "liber"
     if asteptat is not None and o != asteptat: return "schimbat"
@@ -363,6 +419,8 @@ def _sparge_daca_mort(cale, asteptat=None):
     s = stare_titular(info)
     if s != "mort": return s
     _punct("dupa_verificare_mort")
+    confirmat = bariera(cont_din_cale(cale), "spargere")
+    if not confirmat and not tab_verificat: return "browser"
     r = sterge_daca_identic(cale, o)
     if r == "lipsa": return "liber"
     if r == "altul": return "schimbat"
@@ -370,6 +428,7 @@ def _sparge_daca_mort(cale, asteptat=None):
     try:
         with open(os.path.join(dosar(), "wa_lacat_sparte.log"), "a", encoding="utf-8") as f:
             f.write(json.dumps({"la": _iso_acum(), "lacat": os.path.basename(cale), "titular_mort": info, "amprenta": amprenta(o),
+                                "bariera": "confirmata" if confirmat else "omul: " + str(tab_verificat)[:200],
                                 "spart_de": {"pid": os.getpid(), "unealta": _st["unealta"]}}, ensure_ascii=False) + "\n")
     except OSError: pass
     return "spart"
@@ -450,7 +509,7 @@ def ia(unealta, wa_cont=None, cont=None, asteptare=None, termen=None):
 
 def elibereaza():
     """Elibereaza lacatul acestui proces la iesirea normala (atexit; firul principal nu mai lucreaza): (1) opreste procesele copil (driverul
-    Playwright) si asteapta decantarea, (2) sterge fisierul DOAR daca are octetii nostri (CAS, sterge_daca_identic). La termenul intern NU se
+    Playwright), (2) bariera confirmata daca tab-ul putea fi folosit, (3) sterge fisierul DOAR daca are octetii nostri (CAS, sterge_daca_identic). La termenul intern NU se
     foloseste: acolo elibereaza ajutorul, dupa moartea procesului. True = eliberat / nimic de eliberat; False = esec raportat (stderr + wa_lacat_erori.log)."""
     with _mutex:
         tok, cale = _st["token"], _st["cale"]
@@ -471,7 +530,11 @@ def elibereaza():
             _jurnal_erori("eliberare_refuzata_driver_neoprit", lacat=os.path.basename(cale))
             print(f"LACAT_NEELIBERAT ({os.path.basename(cale)}: un proces copil nu a putut fi oprit; verificare umana: wa_lacat.py stare)", file=sys.stderr, flush=True)
             return False
-        time.sleep(DECANTARE)                                         # NECONDITIONAT: o comanda deja trimise browserului, si daca driverul a murit
+        if (_st["folosit"] or cate) and not bariera(cont_din_cale(cale), "eliberare"):   # comenzi deja in browser: confirmare, nu timp
+            _jurnal_erori("eliberare_refuzata_bariera", lacat=os.path.basename(cale))
+            print(f"LACAT_NEELIBERAT ({os.path.basename(cale)}: browserul nu a confirmat bariera; verificare umana: wa_lacat.py stare / "
+                  f"elibereaza-mort --tab-verificat)", file=sys.stderr, flush=True)
+            return False
         _punct("inainte_de_scoatere")
         r = sterge_daca_identic(cale, o)
         if r == "scos":
@@ -571,7 +634,7 @@ def _la_termen_gardian():
         if not deja_final: text, rc = _cod_la_termen(stadiu)
         _parcat.wait(GRATIE)                                          # firul principal la un punct de control (sau iese singur, daca a terminat)
         # Lacatul NU se elibereaza din acest proces: firul principal ar mai putea porni / folosi driverul. Il elibereaza un proces ajutator
-        # DUPA moartea acestui proces (os._exit mai jos): opreste descendentii ramasi (driverul), decantare, apoi CAS pe octetii nostri.
+        # DUPA moartea acestui proces (os._exit mai jos): opreste descendentii ramasi (driverul), bariera, apoi CAS pe octetii nostri.
         ok = _porneste_ajutor()
         if text is not None:
             if not ok: text += " [lacatul tab-ului NEeliberat: verificare umana, wa_lacat.py stare]"
@@ -615,8 +678,8 @@ def _porneste_ajutor():
 
 def _elibereaza_dupa(pid, creat, tok, cale):
     """Procesul ajutator: (1) deschide un handle pe titular si verifica ora crearii — cat il tine, pid-ul nu poate fi refolosit; confirma pe
-    stdout; (2) asteapta moartea titularului; (3) opreste descendentii lui ramasi (prin handle-uri verificate); (4) decantare NECONDITIONATA
-    (comenzi deja trimise browserului, si cand driverul murise singur); (5) sterge lacatul DOAR daca e inca al titularului (token, CAS)."""
+    stdout; (2) asteapta moartea titularului; (3) opreste descendentii lui ramasi (prin handle-uri verificate); (4) BARIERA confirmata, MEREU
+    (nu se stie ce a trimis titularul browserului); fara ea lacatul ramane; (5) sterge lacatul DOAR daca e inca al titularului (token, CAS)."""
     if os.name != "nt": return 2
     h = _k.OpenProcess(0x100000 | 0x1000, False, pid)                # SYNCHRONIZE | QUERY_LIMITED
     if not h: _jurnal_erori("ajutor_fara_handle", pid=pid, eroare=ctypes.get_last_error()); return 1
@@ -627,7 +690,7 @@ def _elibereaza_dupa(pid, creat, tok, cale):
         if _k.WaitForSingleObject(h, 120000) != 0: _jurnal_erori("ajutor_titular_inca_viu", pid=pid); return 1
         ok, cate = _opreste_descendenti(pid, creat)
         if not ok: _jurnal_erori("ajutor_driver_neoprit", pid=pid); return 1
-        time.sleep(DECANTARE)
+        if not bariera(cont_din_cale(cale), "ajutor"): _jurnal_erori("ajutor_bariera_neconfirmata", pid=pid); return 1
         o = citeste_octeti(cale); info = interpreteaza(o)
         if not (isinstance(info, dict) and info.get("token") == tok and info.get("pid") == pid): return 0
         _punct("ajutor_inainte_de_stergere")
@@ -658,6 +721,7 @@ def main(argv=None):
     sub.add_parser("stare")
     p = sub.add_parser("elibereaza-mort"); p.add_argument("--cont", required=True, choices=CONTURI)
     p.add_argument("--amprenta", required=True, help="amprenta lacatului verificat de om (din `stare`)")
+    p.add_argument("--tab-verificat", help="DOAR omul, cand browserul nu confirma bariera: ce a verificat in tab (nicio comanda veche in curs)")
     q = sub.add_parser("_elibereaza-dupa")                            # intern: procesul ajutator al gardianului
     q.add_argument("--pid", type=int, required=True); q.add_argument("--creat", type=int, required=True)
     q.add_argument("--token", required=True); q.add_argument("--cale", required=True)
@@ -678,8 +742,12 @@ def main(argv=None):
     cale = cale_lacat(a.cont); o = citeste_octeti(cale)
     if o is None: print("LIBER (nu exista lacat)"); return 0
     if amprenta(o) != a.amprenta.strip().lower(): print("REFUZ: lacatul s-a schimbat fata de amprenta verificata; ruleaza din nou `stare`"); return 1
-    r = _sparge_daca_mort(cale, asteptat=o)
-    if r == "spart": print("SPART (titular dovedit mort, amprenta verificata)"); return 0
+    tv = (a.tab_verificat or "").strip() or None
+    r = _sparge_daca_mort(cale, asteptat=o, tab_verificat=tv)
+    if r == "spart": print("SPART (titular dovedit mort, amprenta verificata" + (", tab verificat de om)" if tv else ", bariera confirmata)")); return 0
+    if r == "browser":
+        print("REFUZ: browser (titular mort, dar tab-ul nu a confirmat bariera: comenzi vechi pot fi inca in browser). Verifica tab-ul, apoi "
+              "elibereaza-mort ... --tab-verificat \"<ce ai verificat>\""); return 1
     if r == "liber": print("LIBER (eliberat intre timp)"); return 0
     print(f"REFUZ: {r} ({json.dumps(interpreteaza(o), ensure_ascii=False)}); un lacat cu titular viu / necunoscut nu se sparge din unealta")
     return 1

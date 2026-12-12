@@ -5,8 +5,12 @@ import os, sys, shutil, subprocess, tempfile
 MOD = os.path.dirname(os.path.abspath(__file__))
 MUTANTI = [
     ("M1 ajutorul elibereaza fara sa opreasca driverul ramas (P1-1)", "        ok, cate = _opreste_descendenti(pid, creat)\n", "        ok, cate = True, 0\n", "F", "F2 "),
-    ("M17 decantare doar daca s-a oprit un driver (P1 r3)", "        time.sleep(DECANTARE)                                         # NECONDITIONAT",
-     "        if cate: time.sleep(DECANTARE)                                # NECONDITIONAT", "F", "F12"),
+    ("M17 eliberare normala fara bariera (P1 r4)", "        if (_st[\"folosit\"] or cate) and not bariera(", "        if False and not bariera(", "F", "F13"),
+    ("M19 ajutorul de la termen fara bariera (P1 r4)", "        if not bariera(cont_din_cale(cale), \"ajutor\"):", "        if False:", "F", "F14"),
+    ("M20 spargerea unui titular mort fara bariera (P1 r4)", "    confirmat = bariera(cont_din_cale(cale), \"spargere\")\n", "    confirmat = True\n", "F", "F15"),
+    ("M21 bariera neconfirmata tratata ca reusita (P1 r4)", "    if r == tok: return True\n", "    return True\n", "F", "F16a"),
+    ("M22 bariera doar cand exista un driver viu (P1 r3/r4)", "        if (_st[\"folosit\"] or cate) and not bariera(", "        if (cate) and not bariera(", "F", "F13"),
+    ("M23 modulul barierei luat din mediu fara restrictie (P1 r4)", "        if not os.path.normcase(os.path.realpath(v)).startswith(teste):", "        if False:", "F", "F17"),
     ("M18 fara a doua verificare a parintelui (pid refolosit, P2 r3)", "            if (c, p) not in perechi:", "            if False:", "G", "G19"),
     ("M2 gardianul nu anuleaza firul principal (P1-1)", "            if not deja_final: _st[\"anulat\"] = True\n", "            pass\n", "F", "F5 "),
     ("M3 spargere = citire + unlink (fara CAS) (P1-2 r2)", "    r = sterge_daca_identic(cale, o)\n    if r == \"lipsa\": return \"liber\"\n",

@@ -51,6 +51,7 @@ elif mod == "exceptie":
 elif mod == "exit3":
     wa_lacat.final(3); print("COD_FINAL", flush=True); sys.exit(3)
 elif mod == "driver_lung":               # firul principal blocat intr-o comanda Playwright lunga (driverul scrie efecte pe tab)
+    wa_lacat.foloseste()
     with sync_playwright() as p:
         os.environ["FAKE_MOD"] = "pagina"
         pg = p.chromium.connect_over_cdp("http://127.0.0.1:59334").contexts[0].pages[0]
@@ -61,6 +62,7 @@ elif mod == "driver_lung":               # firul principal blocat intr-o comanda
         except Exception: pass
         time.sleep(30)
 elif mod in ("enter_la", "gardian_lent"):  # pas("enter") exact in jurul termenului; ENTER = efect ireversibil pe tab
+    wa_lacat.foloseste()
     with sync_playwright() as p:
         os.environ["FAKE_MOD"] = "pagina"
         pg = p.chromium.connect_over_cdp("http://127.0.0.1:59334").contexts[0].pages[0]
@@ -76,10 +78,18 @@ elif mod == "driver_tarziu":             # intercalarea Jakarinos r2: firul prin
         pg = p.chromium.connect_over_cdp("http://127.0.0.1:59334").contexts[0].pages[0]
         pg.comanda("TARZIU", 30)
 elif mod == "efect_pendinte":            # Jakarinos r3: driverul trimite o comanda si e INCHIS normal; browserul o aplica dupa iesire
+    wa_lacat.foloseste()
     with sync_playwright() as p:
         os.environ["FAKE_MOD"] = "pagina"
         pg = p.chromium.connect_over_cdp("http://127.0.0.1:59334").contexts[0].pages[0]
         pg.comanda("SCURT", 0.06)
+elif mod == "trimite_si_mori":           # Jakarinos r4: comanda trimisa, apoi procesul moare brusc (fara atexit): lacatul ramane, titular mort
+    wa_lacat.foloseste()
+    p = sync_playwright().start()
+    os.environ["FAKE_MOD"] = "pagina"
+    pg = p.chromium.connect_over_cdp("http://127.0.0.1:59334").contexts[0].pages[0]
+    pg.comanda("ORFAN", 0.06)
+    p.stop(); os._exit(0)
 elif mod == "fara_pas":                  # proces care lucreaza fara puncte de control (doar CPU), dupa termen
     t = time.time() + 30
     while time.time() < t: sum(range(1000))
