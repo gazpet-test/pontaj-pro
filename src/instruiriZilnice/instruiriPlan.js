@@ -79,7 +79,7 @@ export function contextZi({ proiect, setari, data, randuri, docsRezervate = [], 
   const sef = roluri.sefSantier || '', mp = roluri.mp || ''
   const comun = { cod, data }
   const permise = [...new Set(prez.filter(persoanaLucreazaCuFoc).map(r => r.tronson_cod))].sort(compareTronson).map(t => ({
-    ...comun, loc: t, numarText: numar('permis_foc', t, null), eliberatLa: sef, ajutatDe: mp, emitent: sef, sefSector: mp, supraveghetor: roluri.supraveghetor || '',
+    ...comun, loc: t, numarText: numar('permis_foc', t, null), eliberatLa: roluri.supraveghetor || '', ajutatDe: roluri.ajutor || '', emitent: sef, sefSector: mp, supraveghetor: roluri.supraveghetor || '',
     controlMasuri: sef, isu: setari?.isu_text || '', executanti: prez.filter(r => r.tronson_cod === t && persoanaLucreazaCuFoc(r)).map(r => ({ nume: r.nume })),
   }))
   const pv = [...new Map(prez.map(r => [`${r.tronson_cod}|${r.echipa || ''}`, r])).values()]

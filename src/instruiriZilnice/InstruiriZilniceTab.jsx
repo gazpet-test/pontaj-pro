@@ -179,18 +179,21 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
 }
 
 function SetariPanel({ proiect, client, setari, isOwner, activ, onSalvat, onEroare }) {
-  const [v, setV] = useState({ instruiri_active: !!setari?.instruiri_active, supraveghetor_employee_id: setari?.supraveghetor_employee_id || '', cod_transgaz: setari?.cod_transgaz || '', isu_text: setari?.isu_text || '' })
+  const [v, setV] = useState({ instruiri_active: !!setari?.instruiri_active, supraveghetor_employee_id: setari?.supraveghetor_employee_id || '', ajutor_permis_employee_id: setari?.ajutor_permis_employee_id || '', cod_transgaz: setari?.cod_transgaz || '', isu_text: setari?.isu_text || '' })
   const [angajati, setAngajati] = useState([])
+  // coloana „ajutat de” există doar după migrarea 20270224a: select-ul apare când rândul de setări o conține
+  const coloanaAjutor = !!setari && 'ajutor_permis_employee_id' in setari
   const [contor, setContor] = useState({ permis_foc: '', pv_instruire: '' })
   const montat = useRef(true)
   useEffect(() => { montat.current = true; api.listaAngajati(client).then(l => { if (montat.current && activ()) setAngajati(l) }).catch(e => { if (montat.current && activ()) onEroare(e) }); return () => { montat.current = false } }, [client]) // eslint-disable-line react-hooks/exhaustive-deps
-  const salveaza = async () => { try { await api.salveazaSetari(client, proiect.id, !!setari, { ...v, supraveghetor_employee_id: v.supraveghetor_employee_id ? Number(v.supraveghetor_employee_id) : null }); if (montat.current && activ()) onSalvat() } catch (e) { if (montat.current && activ()) onEroare(e) } }
+  const salveaza = async () => { try { await api.salveazaSetari(client, proiect.id, !!setari, { ...(coloanaAjutor ? v : (({ ajutor_permis_employee_id, ...rest }) => rest)(v)), supraveghetor_employee_id: v.supraveghetor_employee_id ? Number(v.supraveghetor_employee_id) : null, ...(coloanaAjutor ? { ajutor_permis_employee_id: v.ajutor_permis_employee_id ? Number(v.ajutor_permis_employee_id) : null } : {}) }); if (montat.current && activ()) onSalvat() } catch (e) { if (montat.current && activ()) onEroare(e) } }
   const seteaza = async tip => { try { await api.seteazaContor(client, proiect.id, tip, Number(contor[tip])); if (montat.current && activ()) onSalvat() } catch (e) { if (montat.current && activ()) onEroare(e) } }
   return (
     <div style={Sx.card} data-test="setari">
       <label><input type="checkbox" checked={v.instruiri_active} onChange={e => setV({ ...v, instruiri_active: e.target.checked })} data-test="activ" /> Instruiri zilnice pornite pe acest proiect</label>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 8, marginTop: 8 }}>
         <label style={Sx.mic}>Supraveghetor șantier<select value={v.supraveghetor_employee_id} onChange={e => setV({ ...v, supraveghetor_employee_id: e.target.value })} style={{ ...Sx.inp, width: '100%' }}><option value="">—</option>{angajati.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}</select></label>
+        {coloanaAjutor && <label style={Sx.mic}>Permis foc: „ajutat de”<select value={v.ajutor_permis_employee_id} onChange={e => setV({ ...v, ajutor_permis_employee_id: e.target.value })} style={{ ...Sx.inp, width: '100%' }} data-test="ajutor"><option value="">— (linie)</option>{angajati.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}</select></label>}
         <label style={Sx.mic}>Cod Transgaz (subsol)<input value={v.cod_transgaz} onChange={e => setV({ ...v, cod_transgaz: e.target.value })} style={{ ...Sx.inp, width: '100%' }} placeholder="29-30-TGN-HSE-DOC-00001" data-test="cod" /></label>
         <label style={Sx.mic}>ISU la care se anunță<input value={v.isu_text} onChange={e => setV({ ...v, isu_text: e.target.value })} style={{ ...Sx.inp, width: '100%' }} placeholder="ISU DR.TR.SEVERIN" data-test="isu" /></label>
       </div>

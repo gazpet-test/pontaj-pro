@@ -93,6 +93,11 @@ describe('permis de lucru cu foc', () => {
     expect(p[1]).not.toContain('<li>')
     expect(p[1]).toContain('8. E8')
   })
+  it('rubricile „domnului” / „ajutat de” fără persoană rămân cu linie', () => {
+    const p = paginiPermis({ ...ctx, eliberatLa: '', ajutatDe: '' })[0]
+    expect(p).toContain('domnului: <b>____________________</b>')
+    expect(p).toContain('ajutat de <b>____________________</b>')
+  })
   it('numele cu caractere speciale sunt escapate', () => {
     const p = paginiPermis({ ...ctx, supraveghetor: '<img onerror=x>', executanti: [{ nume: 'A&B "x"' }] })[0]
     expect(p).not.toContain('<img onerror')

@@ -65,7 +65,7 @@ export async function incarcaContext(client, proiectBrut, data) {
     istoric.sort((x, y) => (y.data > x.data ? 1 : y.data < x.data ? -1 : y.id - x.id))
     for (const r of istoric) if (!ultimaPrezenta[r.employee_id]) ultimaPrezenta[r.employee_id] = { tronson_cod: r.tronson_cod || '', echipa: r.echipa || '' }
   }
-  const roluriIds = unice([proiect.mp_employee_id, proiect.sef_santier_employee_id, setari?.supraveghetor_employee_id])
+  const roluriIds = unice([proiect.mp_employee_id, proiect.sef_santier_employee_id, setari?.supraveghetor_employee_id, setari?.ajutor_permis_employee_id])
   const toti = unice([...ids, ...roluriIds])
   const [angRows, alocRows, utilaje] = await Promise.all([
     toti.length ? toateIn(lista => client.from('employees').select('id,name,functie').in('id', lista), toti) : Promise.resolve([]),
@@ -82,7 +82,7 @@ export async function incarcaContext(client, proiectBrut, data) {
   return {
     proiect, setari, zi, docs, prezentaSalvata, pontatiAzi: pontajAzi, pontatiAnterior: pontajAnt, ultimaPrezenta,
     angajati, meserii, tronsoane: tronsoane.map(t => t.cod), utilaje,
-    roluri: { mp: nume(proiect.mp_employee_id), sefSantier: nume(proiect.sef_santier_employee_id), supraveghetor: nume(setari?.supraveghetor_employee_id) },
+    roluri: { mp: nume(proiect.mp_employee_id), sefSantier: nume(proiect.sef_santier_employee_id), supraveghetor: nume(setari?.supraveghetor_employee_id), ajutor: nume(setari?.ajutor_permis_employee_id) },
   }
 }
 
@@ -106,6 +106,8 @@ export async function incarcaUtilaje(client, proiect, data) {
 // (un UPSERT ar trimite și proiect_id în SET, coloană fără drept de UPDATE). Rezultatul se verifică: 0 rânduri = nu s-a salvat (fără drept / filtrat de RLS), nu succes.
 export async function salveazaSetari(client, proiectId, exista, v) {
   const c = { instruiri_active: !!v.instruiri_active, supraveghetor_employee_id: v.supraveghetor_employee_id || null, cod_transgaz: v.cod_transgaz?.trim() || null, isu_text: v.isu_text?.trim() || null }
+  // „ajutat de” pe permis (coloana vine cu 20270224a): se trimite DOAR când are valoare sau ecranul a citit-o (rândul o conține) — înainte de migrare nu se scrie o coloană inexistentă
+  if ('ajutor_permis_employee_id' in v) c.ajutor_permis_employee_id = v.ajutor_permis_employee_id || null
   const r = exista
     ? ok(await client.from('instruiri_proiect_setari').update(c).eq('proiect_id', proiectId).select('proiect_id'))
     : ok(await client.from('instruiri_proiect_setari').insert({ proiect_id: proiectId, ...c }).select('proiect_id'))

@@ -73,11 +73,15 @@ describe('contextul PDF', () => {
   const randuri = [om(1, 'SUDOR UNU', { functie: 'SUDOR', tronson_cod: 'T1', echipa: 'C' }), om(2, 'MUNCITOR DOI', { tronson_cod: 'T1', echipa: 'C' }), om(3, 'OS TREI', { tronson_cod: 'OS' })]
   const docsRezervate = [{ tip: 'permis_foc', tronson_cod: 'T1', echipa: null, numar_text: '86' }, { tip: 'pv_instruire', tronson_cod: 'T1', echipa: 'C', numar_text: '85C' }, { tip: 'pv_instruire', tronson_cod: 'OS', echipa: null, numar_text: '86' }]
   const ctx = contextZi({ proiect: { nume: 'Lot 1 - COTG Prunișor' }, setari: { cod_transgaz: '29-30-TGN-HSE-DOC-00001', isu_text: 'ISU DR.TR.SEVERIN' }, data: '2026-12-14', randuri, docsRezervate,
-    utilaje: [{ tip: 'Excavator', buc: 2 }], roluri: { sefSantier: 'SEF S', mp: 'MP M', supraveghetor: 'SUP S' } })
+    utilaje: [{ tip: 'Excavator', buc: 2 }], roluri: { sefSantier: 'SEF S', mp: 'MP M', supraveghetor: 'SUP S', ajutor: 'AJUT A' } })
   it('permis: un singur tronson cu foc, roluri la locul lor, executanți doar cu foc', () => {
     expect(ctx.permise).toHaveLength(1)
-    expect(ctx.permise[0]).toMatchObject({ loc: 'T1', numarText: '86', emitent: 'SEF S', sefSector: 'MP M', supraveghetor: 'SUP S', controlMasuri: 'SEF S', isu: 'ISU DR.TR.SEVERIN', cod: '29-30-TGN-HSE-DOC-00001' })
+    expect(ctx.permise[0]).toMatchObject({ loc: 'T1', numarText: '86', eliberatLa: 'SUP S', ajutatDe: 'AJUT A', emitent: 'SEF S', sefSector: 'MP M', supraveghetor: 'SUP S', controlMasuri: 'SEF S', isu: 'ISU DR.TR.SEVERIN', cod: '29-30-TGN-HSE-DOC-00001' })
     expect(ctx.permise[0].executanti).toEqual([{ nume: 'SUDOR UNU' }])
+  })
+  it('permis: „domnului” = supraveghetorul proiectului, „ajutat de” = setarea nouă (nu MP-ul); fără ajutor rămâne gol', () => {
+    const f = contextZi({ proiect: { nume: 'Lot 1 - X' }, setari: {}, data: '2026-12-14', randuri, docsRezervate, roluri: { sefSantier: 'S', mp: 'MP M', supraveghetor: 'JENO' } })
+    expect(f.permise[0]).toMatchObject({ eliberatLa: 'JENO', ajutatDe: '' })
   })
   it('PV: număr cu litera echipei, tronson fără „T”, OS separat, instructor = șeful de șantier', () => {
     expect(ctx.pv).toHaveLength(2)

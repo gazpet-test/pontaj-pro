@@ -113,7 +113,7 @@ describe('incarcaContext', () => {
     expect(c.ultimaPrezenta[1]).toEqual({ tronson_cod: 'T2', echipa: 'B' })   // cea mai recentă (primul rând, ordinea descrescătoare)
     expect(c.meserii).toEqual({ 2: 'sudor' })                                  // alocarea viitoare a lui 1 nu se ia
     expect(c.utilaje).toEqual([{ tip: 'Excavator', buc: 1 }, { tip: 'Excavator', buc: 1 }, { tip: 'Excavator', buc: 1 }])   // 5 + 8 (finalizat DUPĂ 14.12) + 9 (vândut DUPĂ 14.12); 6 a expirat, 7 era finalizat înainte
-    expect(c.roluri).toEqual({ mp: 'MPN', sefSantier: 'SEF', supraveghetor: 'SUP' })
+    expect(c.roluri).toEqual({ mp: 'MPN', sefSantier: 'SEF', supraveghetor: 'SUP', ajutor: '' })
     expect(c.tronsoane).toEqual(['T1', 'T2'])
     expect(c.angajati[1]).toEqual({ nume: 'A', functie: 'SUDOR' })
   })
