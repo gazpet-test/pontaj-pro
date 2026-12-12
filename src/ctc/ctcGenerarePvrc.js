@@ -209,3 +209,17 @@ export function traversariTub(sub) {
   const nr = (v) => (v === null || v === undefined || v === '' ? NaN : Number(v))
   return (sub || []).filter(x => x && x.stare === 'activa' && x.tip === 'tub_protectie').map(x => ({ de: nr(x.km_start_m), pana: nr(x.km_end_m) }))
 }
+
+// Amprenta surselor citite (varianta B, decisă de owner 12.12.2026): înainte de atașare sursele se recitesc și se compară cu amprenta celor arătate în
+// rezumat; diferență = nu se atașează (ciorna ar avea date vechi). Fereastra rămasă (milisecunde între recitire și scriere) e acceptată de owner;
+// verificarea atomică ar cere un RPC pe server. Amprenta = text determinist: id-urile + câmpurile folosite în calcul, sortate după id.
+export function amprentaLot(f) {
+  const lista = (arr, campuri) => (arr || []).slice().sort((a, b) => (a.id > b.id ? 1 : a.id < b.id ? -1 : 0)).map(r => campuri.map(c => (r[c] ?? '') + '').join('|')).join(';')
+  return [
+    'p:' + lista(f?.pachete, ['id', 'tronson_id', 'status']),
+    'r:' + lista(f?.randuri, ['id', 'pachet_id', 'tip_rand', 'dimensiune', 'lungime_m']),
+    't:' + (f?.tronsoaneFaraPachet || []).join(','),
+    's:' + (f?.sub?.stare === 'ok' ? lista(f.sub.randuri, ['id', 'tip', 'stare', 'km_start_m', 'km_end_m']) : 'necitit'),
+    'w:' + (f?.proceduri?.stare === 'ok' ? lista(f.proceduri.randuri, ['id', 'tip', 'numar', 'revizie', 'stare']) : 'necitit'),
+  ].join('\n')
+}

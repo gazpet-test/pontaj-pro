@@ -10,7 +10,7 @@ import { supabase } from '../lib/supabase.js'
 import { G, inputSt, btn, Modal } from './ctcUi.jsx'
 import { TIPURI_GENERARE, decizieCiorna, antetDocument } from './ctcGenerareSudura.js'
 import { dreptGenerare, ataseazaCiorna } from './ctcGenerareSuduraDb.js'
-import { CONFIG_PVRC, TIP_PVRC, tipMaterial, construiestePvrc, traversariTub } from './ctcGenerarePvrc.js'
+import { CONFIG_PVRC, TIP_PVRC, tipMaterial, construiestePvrc, traversariTub, amprentaLot } from './ctcGenerarePvrc.js'
 import { citesteLotPvrc } from './ctcGenerareIzolatieDb.js'
 import { genereazaPdfPvrc } from './ctcGenerarePvrcPdf.js'
 
@@ -75,7 +75,7 @@ export default function CtcGenerarePvrc({ carte, doc, profile, onClose, onAtasat
 
   const genereaza = async () => {
     if (oprit || lucru) return
-    const g = gen.current, p = pv.ok, c = { ...camp }
+    const g = gen.current, p = pv.ok, c = { ...camp }, fCitit = foto.f
     const esteValid = () => viu.current && g === gen.current
     setLucru('genereaza'); setEroare(null)
     try {
@@ -83,6 +83,14 @@ export default function CtcGenerarePvrc({ carte, doc, profile, onClose, onAtasat
         documente: c.documente.split('\n').map(x => x.trim()).filter(Boolean), semnatari: { sefSantier: c.sefSantier, controlor: c.controlor } }
       const { blob, pagini } = await genereazaPdf({ pv: p, ctx, cfg })
       if (!esteValid()) return
+      // varianta B: sursele se recitesc chiar înaintea atașării; altă amprentă = nu se atașează, rezumatul se reface din datele noi
+      const nou = await citesteLotPvrc(supabase, { carte })
+      if (!esteValid()) return
+      if (amprentaLot(nou) !== amprentaLot(fCitit)) {
+        setFoto({ stare: 'gata', f: nou })
+        setEroare('Datele lotului s-au schimbat de la citire: rezumatul s-a refăcut din datele noi. Verifică-l și generează din nou (nu s-a atașat nimic).')
+        return
+      }
       const r = await ataseazaCiorna(supabase, { carteId: carte.id, doc, tip, tronsonCod: cfg.materiale[material].eticheta, blob, nrPagini: pagini, profileId: profile?.id, unic: unicNou(), esteValid })
       if (esteValid()) onAtasat?.(r.row, { pagini, avertisment: r.avertisment, inlocuit: r.inlocuit })
     } catch (e) {

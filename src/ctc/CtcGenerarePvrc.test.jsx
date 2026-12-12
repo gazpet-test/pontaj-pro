@@ -143,6 +143,22 @@ dom('CtcGenerarePvrc — rezumat pe lot și ciornă', () => {
     expect(m.text()).not.toContain('abandonată')
     expect(m.d.querySelector('[data-camp="proiectNr"]').value).toBe('')
   })
+  it(numeDom('sursele schimbate între citire și generare: nu se atașează nimic, rezumatul se reface (varianta B)'), async () => {
+    pregateste()
+    const pdf = vi.fn(async () => {
+      fals.tabele.executie_tevi.push({ id: 99, pachet_id: 2, tip_rand: 'curba', dimensiune: '610X8 15 grade', lungime_m: '3' })   // altcineva adaugă o curbă între timp
+      return { blob: { size: 5 }, pagini: 1 }
+    })
+    const atasat = vi.fn()
+    const m = await monteaza(<CtcGenerarePvrc carte={CARTE} doc={DOC} onClose={() => {}} onAtasat={atasat} genereazaPdf={pdf} />)
+    expect(m.text()).toContain('15 grade = 2 buc')
+    await m.apasa(m.buton('Generează ciorna'))
+    expect(fals.upload).toEqual([])
+    expect(fals.update).toEqual([])
+    expect(atasat).not.toHaveBeenCalled()
+    expect(m.text()).toContain('Datele lotului s-au schimbat de la citire')
+    expect(m.text()).toContain('15 grade = 3 buc')
+  })
   it(numeDom('poziția cu document pus de om: oprit, cu motiv'), async () => {
     pregateste()
     const m = await monteaza(<CtcGenerarePvrc carte={CARTE} doc={{ ...DOC, status: 'incarcat', fisier_path: 'carte-2/77_1_scan.pdf' }} onClose={() => {}} genereazaPdf={vi.fn()} />)

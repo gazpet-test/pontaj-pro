@@ -2,7 +2,7 @@
 // (12.12.2026): un PVRC pe lot pentru fiecare material, țeava pe grosimi cu lungimea totală, curbele pe grosime și unghi, WPQR din registru, data recepției.
 import { describe, it, expect } from 'vitest'
 import { CONFIG_PVRC, TIP_PVRC, tipMaterial, unghiDin, liniiTeava, liniiCurbe, linieTuburi, documenteElectrozi, construiestePvrc, dataReceptie, PUNCTE_DATA,
-  traversariTub } from './ctcGenerarePvrc.js'
+  traversariTub, amprentaLot } from './ctcGenerarePvrc.js'
 import { paginaPvrcHtml } from './ctcGenerarePvrcPdf.js'
 import { tipGenerare, decizieCiorna } from './ctcGenerareSudura.js'
 
@@ -113,5 +113,17 @@ describe('pagina PDF', () => {
     const fara = paginaPvrcHtml(p, {}).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
     expect(fara).toContain(`data: ${PUNCTE_DATA}`)
     expect(fara).toContain('Proiect nr: ..................')
+  })
+})
+
+describe('amprenta surselor (varianta B)', () => {
+  const f = { pachete: [{ id: 2, tronson_id: 8, status: 'aprobat' }, { id: 1, tronson_id: 7, status: 'draft' }], randuri: [{ id: 5, pachet_id: 1, tip_rand: 'teava', dimensiune: '610X7.1', lungime_m: '12' }],
+    tronsoaneFaraPachet: [], sub: { stare: 'ok', randuri: [] }, proceduri: { stare: 'ok', randuri: [{ id: 1, tip: 'wpqr', numar: '1', revizie: '', stare: 'activa' }] } }
+  it('aceleași date în altă ordine = aceeași amprentă; orice câmp folosit schimbat = altă amprentă', () => {
+    expect(amprentaLot({ ...f, pachete: f.pachete.slice().reverse() })).toBe(amprentaLot(f))
+    expect(amprentaLot({ ...f, randuri: [{ ...f.randuri[0], lungime_m: '12.5' }] })).not.toBe(amprentaLot(f))
+    expect(amprentaLot({ ...f, pachete: [...f.pachete, { id: 3, tronson_id: 9, status: 'draft' }] })).not.toBe(amprentaLot(f))
+    expect(amprentaLot({ ...f, proceduri: { stare: 'eroare' } })).not.toBe(amprentaLot(f))
+    expect(amprentaLot({ ...f, sub: { stare: 'ok', randuri: [{ id: 1, tip: 'tub_protectie', stare: 'activa', km_start_m: 1, km_end_m: 2 }] } })).not.toBe(amprentaLot(f))
   })
 })
