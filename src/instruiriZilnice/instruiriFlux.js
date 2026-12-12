@@ -27,8 +27,9 @@ export async function genereazaSiConfirma({ client, proiect, setari, data, ziId,
   pas('Verific prezența…')
   const bd = await citestePrezenta(client, proiect.id, data)
   const cheie = r => `${r.employee_id}|${r.tronson_cod || ''}|${r.echipa || ''}`
-  const dorite = randuri.filter(r => r.prezent).map(cheie).sort()
-  const reale = bd.filter(r => r.prezent && r.confirmata).map(cheie).sort()
+  // starea COMPLETĂ a prezenței: orice rând prezent din BD (și neconfirmat, și în plus) trebuie să corespundă exact unui rând dorit, confirmat
+  const dorite = randuri.filter(r => r.prezent).map(r => cheie(r) + '|c').sort()
+  const reale = bd.filter(r => r.prezent).map(r => cheie(r) + (r.confirmata ? '|c' : '|n')).sort()
   if (dorite.length !== reale.length || dorite.some((x, i) => x !== reale[i])) throw new Error('Prezența a fost schimbată de altcineva în timpul generării. Documentele NU au fost confirmate: reîncarcă lista și reia.')
   pas('Confirm…'); await api.confirmaZi(client, ziId, path)
   return path

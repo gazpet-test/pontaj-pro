@@ -72,7 +72,7 @@ describe('genereazaSiConfirma', () => {
   })
   it('prezența schimbată în BD între generare și confirmare → eroare, dosarul NU se confirmă', async () => {
     const c = client()
-    for (const bd of [randuri.slice(0, 1).map(r => ({ ...r, confirmata: true })), randuri.map(r => ({ ...r, confirmata: true, prezent: r.employee_id !== 2 })), randuri.map(r => ({ ...r, confirmata: false })), randuri.map(r => ({ ...r, confirmata: true, echipa: 'Z' }))]) {
+    for (const bd of [randuri.slice(0, 1).map(r => ({ ...r, confirmata: true })), randuri.map(r => ({ ...r, confirmata: true, prezent: r.employee_id !== 2 })), randuri.map(r => ({ ...r, confirmata: false })), randuri.map(r => ({ ...r, confirmata: true, echipa: 'Z' })), [...randuri.map(r => ({ ...r, confirmata: true })), { employee_id: 77, tronson_cod: 'T1', echipa: 'A', prezent: true, confirmata: false }]]) {
       await expect(genereazaSiConfirma({ ...baza(c), pdf: async () => new Blob(['x']), citestePrezenta: async () => bd })).rejects.toThrow(/schimbată de altcineva/)
     }
     expect(c.calls.map(x => x[1]).filter(n => n === 'fn_instruiri_confirma_zi')).toEqual([])
