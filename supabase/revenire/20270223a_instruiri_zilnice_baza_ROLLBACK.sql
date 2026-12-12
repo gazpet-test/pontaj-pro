@@ -45,6 +45,10 @@ BEGIN
 END $stare$;
 
 DROP FUNCTION public.fn_instruiri_rezerva_numere(bigint);
+-- politica DELETE a dosarului citeste documentele: scoasa inaintea tabelelor (altfel DROP TABLE refuza: dependenta)
+DROP POLICY instruiri_zi_del ON public.instruiri_zi;
+DROP TRIGGER trg_instruiri_contoare_garda ON public.executie_proiecte;
+DROP FUNCTION public.fn_instruiri_contoare_garda();
 -- tabelele de mai jos poarta triggerele de garda; functiile lor se scot dupa tabele
 DROP TABLE public.instruiri_scanuri;
 DROP TABLE public.instruiri_semnatura_invitatii;
@@ -66,7 +70,7 @@ ALTER TABLE public.executie_proiecte
 DO $post$
 BEGIN
   IF to_regclass('public.instruiri_zi') IS NOT NULL OR to_regclass('public.instruiri_prezenta') IS NOT NULL
-     OR to_regprocedure('public.fn_instruiri_rezerva_numere(bigint)') IS NOT NULL
+     OR to_regprocedure('public.fn_instruiri_rezerva_numere(bigint)') IS NOT NULL OR to_regprocedure('public.fn_instruiri_contoare_garda()') IS NOT NULL
      OR EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.executie_proiecte'::regclass AND NOT attisdropped
                   AND attname IN ('instruiri_active', 'supraveghetor_employee_id', 'cod_transgaz', 'isu_text', 'instruiri_nr_permis', 'instruiri_nr_pv')) THEN
     RAISE EXCEPTION '20270223a ROLLBACK: postconditie esuata';

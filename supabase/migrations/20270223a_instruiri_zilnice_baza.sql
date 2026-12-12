@@ -18,6 +18,7 @@
 --        (RLS pe executie_proiecte) nu primește număr.
 --   RLS pe toate tabelele noi, cu aceleași funcții de acces ca restul modulului Execuție (fn_executie_acces_*); invitațiile: doar owner / superadmin /
 --   manager_santier / HR cu date personale. Drepturi: authenticated + service_role (funcțiile de trimitere / semnătură publică vin în PR-urile următoare).
+--   8. 4 triggere de gardă (zi / prezență / documente / contoare): starea, proveniența confirmării, înghețarea după confirmare, numerele doar din rezervare.
 -- Ce NU face: nu atinge pontaj_records / SalariiPage / nicio funcție sau trigger existent, nu scrie date (nici măcar implicitele pe proiecte: Lot 1 / Lot 2
 --   se setează separat, cu „da”), nu creează bucket de storage (urmează cu ecranul MP), nu creează automatizări (trimiterea Resend + NAS vine în PR-ul E4,
 --   cu fișa a–e din CLAUDE.md pct. 7).
@@ -67,7 +68,7 @@ BEGIN
      OR to_regclass('public.instruiri_scanuri') IS NOT NULL
      OR to_regprocedure('public.fn_instruiri_rezerva_numere(bigint)') IS NOT NULL
      OR to_regprocedure('public.fn_instruiri_zi_garda()') IS NOT NULL OR to_regprocedure('public.fn_instruiri_prezenta_garda()') IS NOT NULL
-     OR to_regprocedure('public.fn_instruiri_doc_garda()') IS NOT NULL THEN
+     OR to_regprocedure('public.fn_instruiri_doc_garda()') IS NOT NULL OR to_regprocedure('public.fn_instruiri_contoare_garda()') IS NOT NULL THEN
     RAISE EXCEPTION '20270223a: obiectele exista deja (aplicata?)';
   END IF;
 END $stare$;
@@ -194,13 +195,17 @@ CREATE INDEX instruiri_scanuri_zi_ix ON public.instruiri_scanuri (zi_id);
 --    (numarul ramane consumat de un document anulat, ca intr-un registru). Browserul: rezerva → construieste PDF-ul cu numerele → incarca → confirma.
 CREATE FUNCTION public.fn_instruiri_rezerva_numere(p_zi bigint) RETURNS jsonb
 LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
-DECLARE z public.instruiri_zi%ROWTYPE; d record; v integer;
+DECLARE z public.instruiri_zi%ROWTYPE; d record; v integer; v_status text;
 BEGIN
-  SELECT * INTO z FROM public.instruiri_zi WHERE id = p_zi FOR UPDATE;
+  SELECT * INTO z FROM public.instruiri_zi WHERE id = p_zi;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'dosar inexistent sau fara drept' USING ERRCODE = 'insufficient_privilege';
   END IF;
-  IF z.status <> 'ciorna' THEN
+  -- ordinea lock-urilor (aceeasi ca in garzi): randurile documentelor (in ordinea id) → cheia advisory → contorul proiectului
+  PERFORM 1 FROM public.instruiri_zi_doc x WHERE x.zi_id = p_zi AND x.tip <> 'utilaje' AND x.numar IS NULL ORDER BY x.id FOR UPDATE;
+  PERFORM pg_advisory_xact_lock(hashtextextended('instruiri:' || z.proiect_id || ':' || z.data, 0));
+  SELECT y.status INTO v_status FROM public.instruiri_zi y WHERE y.id = p_zi;
+  IF v_status IS DISTINCT FROM 'ciorna' THEN
     RAISE EXCEPTION 'numerele se rezerva doar pe ciorna' USING ERRCODE = 'check_violation';
   END IF;
   PERFORM set_config('instruiri.rpc', txid_current()::text, true);
@@ -224,6 +229,35 @@ BEGIN
 END $fn$;
 REVOKE ALL ON FUNCTION public.fn_instruiri_rezerva_numere(bigint) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.fn_instruiri_rezerva_numere(bigint) TO authenticated, service_role;
+
+-- 7b. Contoarele „următorul număr” nu se scriu liber din client (fără goluri): le mișcă doar rezervarea (+1, în tranzacția ei) sau owner-ul (setează numărul de pornire,
+--    cu „da” — Răzvan stabilește numărul real după ce sistemul e gata). Declanșat DOAR când UPDATE-ul atinge aceste două coloane.
+CREATE FUNCTION public.fn_instruiri_contoare_garda() RETURNS trigger
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
+BEGIN
+  IF auth.uid() IS NULL THEN
+    IF current_user IN ('service_role', 'postgres', 'supabase_admin') THEN
+      RETURN NEW;
+    END IF;
+    RAISE EXCEPTION 'identitate lipsa' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF NEW.instruiri_nr_permis = OLD.instruiri_nr_permis AND NEW.instruiri_nr_pv = OLD.instruiri_nr_pv THEN
+    RETURN NEW;
+  END IF;
+  IF coalesce(current_setting('instruiri.rpc', true), '') = txid_current()::text THEN
+    IF NEW.instruiri_nr_permis - OLD.instruiri_nr_permis NOT IN (0, 1) OR NEW.instruiri_nr_pv - OLD.instruiri_nr_pv NOT IN (0, 1) THEN
+      RAISE EXCEPTION 'rezervarea mareste un contor cu cel mult 1' USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = auth.uid() AND p.is_owner) THEN
+    RETURN NEW;
+  END IF;
+  RAISE EXCEPTION 'contoarele de numere le seteaza doar owner-ul (sau rezervarea)' USING ERRCODE = 'insufficient_privilege';
+END $fn$;
+CREATE TRIGGER trg_instruiri_contoare_garda BEFORE UPDATE OF instruiri_nr_permis, instruiri_nr_pv ON public.executie_proiecte
+FOR EACH ROW EXECUTE FUNCTION public.fn_instruiri_contoare_garda();
+REVOKE ALL ON FUNCTION public.fn_instruiri_contoare_garda() FROM PUBLIC, anon, authenticated;
 
 -- 8. Gărzile de stare și de proveniență (L07 / L08 / L20): oricine scrie ca UTILIZATOR (auth.uid() NU e NULL) trece prin ele; serverul (service_role /
 --    postgres: auth.uid() NULL) nu e limitat de ele — doar el scrie trimis_* / nas_*. SECURITY INVOKER, fără SQL dinamic.
@@ -342,8 +376,9 @@ BEGIN
     RAISE EXCEPTION 'identitate lipsa' USING ERRCODE = 'insufficient_privilege';
   END IF;
   v_zi := CASE WHEN TG_OP = 'DELETE' THEN OLD.zi_id ELSE NEW.zi_id END;
-  -- ordinea lock-urilor (aceeasi ca la confirmare si la DELETE ... CASCADE): MAI INTAI randul dosarului, APOI cheia advisory (fara ciclu)
-  SELECT z.proiect_id, z.data INTO v_p, v_d FROM public.instruiri_zi z WHERE z.id = v_zi FOR KEY SHARE;
+  -- ordinea lock-urilor, UNICA pe toate caile: randul propriu (documentul / dosarul) → cheia advisory; NICIUN lock pe randul dosarului din garda documentului
+  -- (proiectul si data dosarului sunt imutabile: citirea simpla e sigura; la DELETE ... CASCADE dosarul nu mai e vizibil → fara advisory, deci fara ciclu)
+  SELECT z.proiect_id, z.data INTO v_p, v_d FROM public.instruiri_zi z WHERE z.id = v_zi;
   IF v_p IS NOT NULL THEN
     PERFORM pg_advisory_xact_lock(hashtextextended('instruiri:' || v_p || ':' || v_d, 0));
   END IF;
@@ -469,14 +504,14 @@ BEGIN
   END IF;
   -- functiile: INVOKER; numerotarea doar authenticated / service_role; gardile de trigger fara EXECUTE pentru clienti
   IF EXISTS (SELECT 1 FROM pg_proc WHERE oid = ANY (ARRAY['public.fn_instruiri_rezerva_numere(bigint)'::regprocedure, 'public.fn_instruiri_zi_garda()'::regprocedure,
-        'public.fn_instruiri_prezenta_garda()'::regprocedure, 'public.fn_instruiri_doc_garda()'::regprocedure]) AND prosecdef) THEN
+        'public.fn_instruiri_prezenta_garda()'::regprocedure, 'public.fn_instruiri_doc_garda()'::regprocedure, 'public.fn_instruiri_contoare_garda()'::regprocedure]) AND prosecdef) THEN
     RAISE EXCEPTION '20270223a: functiile trebuie sa fie INVOKER';
   END IF;
   IF has_function_privilege('anon', 'public.fn_instruiri_rezerva_numere(bigint)', 'EXECUTE') OR NOT has_function_privilege('authenticated', 'public.fn_instruiri_rezerva_numere(bigint)', 'EXECUTE')
-     OR has_function_privilege('authenticated', 'public.fn_instruiri_zi_garda()', 'EXECUTE') OR has_function_privilege('anon', 'public.fn_instruiri_prezenta_garda()', 'EXECUTE') THEN
+     OR has_function_privilege('authenticated', 'public.fn_instruiri_zi_garda()', 'EXECUTE') OR has_function_privilege('anon', 'public.fn_instruiri_prezenta_garda()', 'EXECUTE') OR has_function_privilege('authenticated', 'public.fn_instruiri_contoare_garda()', 'EXECUTE') THEN
     RAISE EXCEPTION '20270223a: postconditie drepturi functii';
   END IF;
-  IF (SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal AND tgname IN ('trg_instruiri_zi_garda', 'trg_instruiri_prezenta_garda', 'trg_instruiri_doc_garda') AND tgenabled = 'O') <> 3 THEN
+  IF (SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal AND tgname IN ('trg_instruiri_zi_garda', 'trg_instruiri_prezenta_garda', 'trg_instruiri_doc_garda', 'trg_instruiri_contoare_garda') AND tgenabled = 'O') <> 4 THEN
     RAISE EXCEPTION '20270223a: postconditie triggere';
   END IF;
   IF EXISTS (SELECT 1 FROM public.executie_proiecte WHERE instruiri_active OR supraveghetor_employee_id IS NOT NULL OR cod_transgaz IS NOT NULL

@@ -65,6 +65,26 @@ sleep 1
 OUT=$($PSQL -v ON_ERROR_STOP=1 -q -c "BEGIN; SET LOCAL ROLE authenticated; $CLAIM INSERT INTO public.instruiri_zi_doc (zi_id, proiect_id, tip, tronson_cod) VALUES ($ZI2, $PID, 'permis_foc', 'T2'); COMMIT;" 2>&1 || true)
 wait $PA
 echo "$OUT" | grep -qi "deadlock" && { echo "FAIL: deadlock intre DELETE CASCADE si INSERT: $OUT"; exit 1; }
+echo "$OUT" | grep -qi "foreign key\|violates" || { echo "FAIL: refuz neasteptat la INSERT dupa stergerea dosarului: $OUT"; exit 1; }
 [ "$($PSQL -At -c "SELECT count(*) FROM public.instruiri_zi_doc WHERE zi_id = $ZI2")" = 0 ] || { echo "FAIL: documente ramase dupa stergerea dosarului"; exit 1; }
 $PSQL -q -c "DELETE FROM public.profiles WHERE id = '$OWN'; DELETE FROM auth.users WHERE id = '$OWN'" >/dev/null
 echo "DELETE cascade vs INSERT document in paralel: fara deadlock, nimic ramas: ok"
+
+# (5) stres: rezervare vs UPDATE / DELETE direct pe documente, ca utilizator, in paralel, fara 40P01 (Jakarinos r4 P2). 30 de dosare x 3 documente;
+#     W1 rezerva, W2 modifica tronsonul documentelor, W3 sterge documentele fara numar — toate pe aceleasi dosare, in aceeasi vreme.
+$PSQL -q -c "$INS" >/dev/null
+$PSQL -v ON_ERROR_STOP=1 -q -c "INSERT INTO public.instruiri_zi (proiect_id, data) SELECT $PID, DATE '2027-03-01' + g FROM generate_series(0, 29) g"
+$PSQL -v ON_ERROR_STOP=1 -q -c "INSERT INTO public.instruiri_zi_doc (zi_id, proiect_id, tip, tronson_cod, echipa) SELECT z.id, z.proiect_id, t.tip, 'T' || t.i, CASE WHEN t.tip = 'pv_instruire' THEN 'A' END FROM public.instruiri_zi z, (VALUES ('permis_foc', 1), ('pv_instruire', 2), ('pv_instruire', 3)) t(tip, i) WHERE z.proiect_id = $PID AND z.data >= DATE '2027-03-01'"
+ZIS=($($PSQL -At -c "SELECT id FROM public.instruiri_zi WHERE proiect_id = $PID AND data >= DATE '2027-03-01' ORDER BY id"))
+RUN() { $PSQL -q -c "BEGIN; SET LOCAL ROLE authenticated; $CLAIM $1; COMMIT;" 2>&1 || true; }
+( for z in "${ZIS[@]}"; do RUN "SELECT public.fn_instruiri_rezerva_numere($z)"; done > "$T/w1.txt" ) &
+( for z in "${ZIS[@]}"; do RUN "UPDATE public.instruiri_zi_doc SET tronson_cod = 'T9' WHERE zi_id = $z AND tip = 'pv_instruire'"; done > "$T/w2.txt" ) &
+( for z in "${ZIS[@]}"; do RUN "DELETE FROM public.instruiri_zi_doc WHERE zi_id = $z AND numar IS NULL AND tip = 'permis_foc'"; done > "$T/w3.txt" ) &
+wait
+if grep -qi "deadlock" "$T"/w1.txt "$T"/w2.txt "$T"/w3.txt; then echo "FAIL: deadlock in proba de stres"; grep -i -m3 "deadlock" "$T"/w*.txt; exit 1; fi
+NR=$($PSQL -At -c "SELECT count(*) FROM public.instruiri_zi_doc WHERE proiect_id = $PID AND numar IS NOT NULL AND zi_id = ANY (ARRAY[$(IFS=,; echo "${ZIS[*]}")])")
+DIST=$($PSQL -At -c "SELECT count(DISTINCT numar) FROM public.instruiri_zi_doc WHERE proiect_id = $PID AND numar IS NOT NULL AND tip = 'pv_instruire'")
+PVDOCS=$($PSQL -At -c "SELECT count(*) FROM public.instruiri_zi_doc WHERE proiect_id = $PID AND numar IS NOT NULL AND tip = 'pv_instruire'")
+[ "$DIST" = "$PVDOCS" ] || { echo "FAIL: numere PV duplicate ($DIST distincte din $PVDOCS)"; exit 1; }
+$PSQL -q -c "DELETE FROM public.instruiri_zi_doc WHERE proiect_id = $PID; DELETE FROM public.instruiri_zi WHERE proiect_id = $PID; DELETE FROM public.profiles WHERE id = '$OWN'; DELETE FROM auth.users WHERE id = '$OWN'" >/dev/null
+echo "stres rezervare vs UPDATE / DELETE pe documente: fara deadlock, numere PV distincte ($PVDOCS numerotate): ok"

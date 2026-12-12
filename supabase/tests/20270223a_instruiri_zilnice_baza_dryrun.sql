@@ -129,6 +129,10 @@ BEGIN
   BEGIN INSERT INTO public.instruiri_prezenta (proiect_id, data, employee_id, confirmat_de, confirmat_la) VALUES (p1, DATE '2026-12-18', 9203, 'f0000000-0000-4000-8000-00000000000b', now()); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
   INSERT INTO public.instruiri_prezenta (proiect_id, data, employee_id, confirmat_de, confirmat_la) VALUES (p1, DATE '2026-12-18', 9203, auth.uid(), now() - interval '3 days');
   IF (SELECT confirmat_la FROM public.instruiri_prezenta WHERE data = DATE '2026-12-18' AND employee_id = 9203) < now() - interval '1 minute' THEN RAISE EXCEPTION 't_garzi: prezenta confirmat_la'; END IF;
+  -- contoarele: owner-ul le seteaza (numarul de pornire), apoi inapoi
+  UPDATE public.executie_proiecte SET instruiri_nr_pv = 50 WHERE id = p1;
+  IF (SELECT instruiri_nr_pv FROM public.executie_proiecte WHERE id = p1) <> 50 THEN RAISE EXCEPTION 't_garzi: owner nu seteaza contorul'; END IF;
+  UPDATE public.executie_proiecte SET instruiri_nr_pv = 2 WHERE id = p1;
   -- ora confirmarii prezentei nu se editeaza separat
   UPDATE public.instruiri_prezenta SET confirmat_la = now() + interval '9 days' WHERE data = DATE '2026-12-18' AND employee_id = 9203;
   IF (SELECT confirmat_la FROM public.instruiri_prezenta WHERE data = DATE '2026-12-18' AND employee_id = 9203) > now() THEN RAISE EXCEPTION 't_garzi: confirmat_la editat'; END IF;
@@ -159,6 +163,9 @@ BEGIN
   SELECT count(*) INTO n FROM public.instruiri_zi WHERE proiect_id = p1; IF n <> 3 THEN RAISE EXCEPTION 't_mp: nu vede dosarele P1 (%)', n; END IF;
   INSERT INTO public.instruiri_prezenta (proiect_id, data, employee_id, tronson_cod) VALUES (p1, DATE '2026-12-15', 9202, 'T1');
   BEGIN INSERT INTO public.instruiri_prezenta (proiect_id, data, employee_id, tronson_cod) VALUES (p2, DATE '2026-12-15', 9203, 'T1'); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  -- contoarele nu se scriu din client de catre un non-owner (refuz SAU 0 randuri), valoarea ramane
+  BEGIN UPDATE public.executie_proiecte SET instruiri_nr_pv = 100 WHERE id = p1; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  IF (SELECT instruiri_nr_pv FROM public.executie_proiecte WHERE id = p1) = 100 THEN RAISE EXCEPTION 't_mp: contor scris de non-owner'; END IF;
   BEGIN PERFORM public.fn_instruiri_rezerva_numere((SELECT v FROM ir_fix WHERE k = 'z2')); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;   -- dosarul altui proiect e invizibil pentru MP
   RAISE NOTICE 't_mp ok';
 END $t$;
