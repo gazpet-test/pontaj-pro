@@ -290,22 +290,53 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
   )
 }
 
+// rol (supraveghetor / „ajutat de”) = angajat SAU persoană externă: în select valoarea e „e:<id angajat>” / „x:<id extern>”, în BD două coloane (cel mult una setată)
+const codRol = (emp, ext) => (ext ? 'x:' + ext : emp ? 'e:' + emp : '')
+const decodRol = cod => (String(cod).startsWith('x:') ? { emp: null, ext: Number(String(cod).slice(2)) } : String(cod).startsWith('e:') ? { emp: Number(String(cod).slice(2)), ext: null } : { emp: null, ext: null })
+
 function SetariPanel({ proiect, client, setari, isOwner, activ, lucru, onRuleaza, onSalvat, onEroare }) {
-  const [v, setV] = useState({ instruiri_active: !!setari?.instruiri_active, supraveghetor_employee_id: setari?.supraveghetor_employee_id || '', ajutor_permis_employee_id: setari?.ajutor_permis_employee_id || '', cod_transgaz: setari?.cod_transgaz || '', isu_text: setari?.isu_text || '' })
+  const [v, setV] = useState({ instruiri_active: !!setari?.instruiri_active, supraveghetor: codRol(setari?.supraveghetor_employee_id, setari?.supraveghetor_extern_id), ajutor: codRol(setari?.ajutor_permis_employee_id, setari?.ajutor_permis_extern_id), cod_transgaz: setari?.cod_transgaz || '', isu_text: setari?.isu_text || '' })
   const [angajati, setAngajati] = useState([])
   // coloana „ajutat de” există doar după migrarea 20270224a: select-ul apare când rândul de setări o conține
   const coloanaAjutor = !!setari && 'ajutor_permis_employee_id' in setari
+  // persoana externă (coloanele vin cu 20270225a): listele „Personal extern — <firmă>” apar doar când rândul de setări le conține
+  const coloanaExtern = !!setari && 'supraveghetor_extern_id' in setari
+  const [externi, setExterni] = useState([])
+  const [doarContract, setDoarContract] = useState(false)   // implicit oprit: contractul EUROTEAM e pe alt șantier decât Lot 1, deci filtrul ar ascunde firma tocmai acolo
+  const [firmeContract, setFirmeContract] = useState(null)
   const [contor, setContor] = useState({ permis_foc: '', pv_instruire: '' })
   const montat = useRef(true)
   useEffect(() => { montat.current = true; api.listaAngajati(client).then(l => { if (montat.current && activ()) setAngajati(l) }).catch(e => { if (montat.current && activ()) onEroare(e) }); return () => { montat.current = false } }, [client]) // eslint-disable-line react-hooks/exhaustive-deps
-  const salveaza = () => onRuleaza(async () => { try { await api.salveazaSetari(client, proiect.id, !!setari, { ...(coloanaAjutor ? v : (({ ajutor_permis_employee_id, ...rest }) => rest)(v)), supraveghetor_employee_id: v.supraveghetor_employee_id ? Number(v.supraveghetor_employee_id) : null, ...(coloanaAjutor ? { ajutor_permis_employee_id: v.ajutor_permis_employee_id ? Number(v.ajutor_permis_employee_id) : null } : {}) }); if (montat.current && activ()) await onSalvat() } catch (e) { if (montat.current && activ()) onEroare(e) } })
+  useEffect(() => { if (!coloanaExtern) return; api.listaExterni(client).then(l => { if (montat.current && activ()) setExterni(l) }).catch(e => { if (montat.current && activ()) onEroare(e) }) }, [client, coloanaExtern]) // eslint-disable-line react-hooks/exhaustive-deps
+  const comutaContract = async on => {
+    if (!on) { setDoarContract(false); return }
+    try { const f = await api.firmeCuContractPeSantier(client, proiect.site_id); if (montat.current && activ()) { setFirmeContract(f); setDoarContract(true) } }
+    catch (e) { if (montat.current && activ()) { setDoarContract(false); onEroare(e) } }
+  }
+  const salveaza = () => onRuleaza(async () => { try {
+      const sup = decodRol(v.supraveghetor), aj = decodRol(v.ajutor)
+      const date = { instruiri_active: v.instruiri_active, cod_transgaz: v.cod_transgaz, isu_text: v.isu_text, supraveghetor_employee_id: sup.emp }
+      if (coloanaAjutor) date.ajutor_permis_employee_id = aj.emp
+      if (coloanaExtern) { date.supraveghetor_extern_id = sup.ext; date.ajutor_permis_extern_id = aj.ext }
+      await api.salveazaSetari(client, proiect.id, !!setari, date); if (montat.current && activ()) await onSalvat() } catch (e) { if (montat.current && activ()) onEroare(e) } })
   const seteaza = tip => onRuleaza(async () => { try { await api.seteazaContor(client, proiect.id, tip, Number(contor[tip])); if (montat.current && activ()) await onSalvat() } catch (e) { if (montat.current && activ()) onEroare(e) } })
+  const alese = new Set([decodRol(v.supraveghetor).ext, decodRol(v.ajutor).ext].filter(Boolean))   // persoana deja aleasă rămâne în listă chiar dacă filtrul ar ascunde-o
+  const externVizibili = externi.filter(x => alese.has(x.id) || !doarContract || (firmeContract && firmeContract.has(api.normalizeazaFirma(x.firma))))
+  const grupe = [...externVizibili.reduce((m, x) => m.set(x.firma || 'fără firmă', [...(m.get(x.firma || 'fără firmă') || []), x]), new Map())]
+  const optiuniRol = (
+    <>
+      <option value="">— (linie)</option>
+      <optgroup label="Angajați">{angajati.map(a => <option key={'e' + a.id} value={'e:' + a.id}>{a.name}</option>)}</optgroup>
+      {coloanaExtern && grupe.map(([firma, lista]) => <optgroup key={firma} label={'Personal extern — ' + firma}>{lista.map(x => <option key={'x' + x.id} value={'x:' + x.id}>{x.nume}{x.functie ? ' — ' + x.functie : ''}</option>)}</optgroup>)}
+    </>
+  )
   return (
     <div style={Sx.card} data-test="setari">
       <label><input type="checkbox" disabled={!!lucru} checked={v.instruiri_active} onChange={e => setV({ ...v, instruiri_active: e.target.checked })} data-test="activ" /> Instruiri zilnice pornite pe acest proiect</label>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 8, marginTop: 8 }}>
-        <label style={Sx.mic}>Supraveghetor șantier<select disabled={!!lucru} value={v.supraveghetor_employee_id} onChange={e => setV({ ...v, supraveghetor_employee_id: e.target.value })} style={{ ...Sx.inp, width: '100%' }}><option value="">—</option>{angajati.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}</select></label>
-        {coloanaAjutor && <label style={Sx.mic}>Permis foc: „ajutat de”<select disabled={!!lucru} value={v.ajutor_permis_employee_id} onChange={e => setV({ ...v, ajutor_permis_employee_id: e.target.value })} style={{ ...Sx.inp, width: '100%' }} data-test="ajutor"><option value="">— (linie)</option>{angajati.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}</select></label>}
+        <label style={Sx.mic}>Supraveghetor șantier<select disabled={!!lucru} value={v.supraveghetor} onChange={e => setV({ ...v, supraveghetor: e.target.value })} style={{ ...Sx.inp, width: '100%' }} data-test="supraveghetor">{optiuniRol}</select></label>
+        {coloanaAjutor && <label style={Sx.mic}>Permis foc: „ajutat de”<select disabled={!!lucru} value={v.ajutor} onChange={e => setV({ ...v, ajutor: e.target.value })} style={{ ...Sx.inp, width: '100%' }} data-test="ajutor">{optiuniRol}</select></label>}
+        {coloanaExtern && <label style={{ ...Sx.mic, display: 'flex', alignItems: 'center', gap: 6 }}><input type="checkbox" disabled={!!lucru} checked={doarContract} onChange={e => comutaContract(e.target.checked)} data-test="doar-contract" /> doar firme cu contract activ pe acest șantier</label>}
         <label style={Sx.mic}>Cod Transgaz (subsol)<input disabled={!!lucru} value={v.cod_transgaz} onChange={e => setV({ ...v, cod_transgaz: e.target.value })} style={{ ...Sx.inp, width: '100%' }} placeholder="29-30-TGN-HSE-DOC-00001" data-test="cod" /></label>
         <label style={Sx.mic}>ISU la care se anunță<input disabled={!!lucru} value={v.isu_text} onChange={e => setV({ ...v, isu_text: e.target.value })} style={{ ...Sx.inp, width: '100%' }} placeholder="ISU DR.TR.SEVERIN" data-test="isu" /></label>
       </div>

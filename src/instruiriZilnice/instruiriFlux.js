@@ -4,6 +4,7 @@ import { valideaza, planDocumente, contextZi } from './instruiriPlan.js'
 import { paginiZi } from '../lib/instruiriZilnice/instruiriDocs.js'
 import { genereazaPdfInstruiri } from '../lib/instruiriZilnice/instruiriPdf.js'
 import * as api from './instruiriApi.js'
+import { amprentaPrezenta } from './instruiriAmprenta.js'
 
 export async function genereazaSiConfirma({ client, proiect, setari, data, ziId, randuri, utilaje, roluri, pdf = genereazaPdfInstruiri, citesteSemnaturi = api.semnaturiZi, citestePrezenta = api.prezentaZiBd, pas = () => {} }) {
   const probleme = valideaza(randuri)
@@ -31,6 +32,6 @@ export async function genereazaSiConfirma({ client, proiect, setari, data, ziId,
   const dorite = randuri.filter(r => r.prezent).map(r => cheie(r) + '|c').sort()
   const reale = bd.filter(r => r.prezent).map(r => cheie(r) + (r.confirmata ? '|c' : '|n')).sort()
   if (dorite.length !== reale.length || dorite.some((x, i) => x !== reale[i])) throw new Error('Prezența a fost schimbată de altcineva în timpul generării. Documentele NU au fost confirmate: reîncarcă lista și reia.')
-  pas('Confirm…'); await api.confirmaZi(client, ziId, path)
+  pas('Confirm…'); await api.confirmaZi(client, ziId, path, await amprentaPrezenta(randuri))   // BD refuză dacă prezența s-a schimbat față de cea din care s-a generat PDF-ul (atomic, sub lock)
   return path
 }

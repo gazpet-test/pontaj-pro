@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 vi.mock('../lib/supabase.js', () => ({ supabase: null }))
 import { genereazaSiConfirma } from './instruiriFlux'
+import { amprentaPrezenta, textPrezenta } from './instruiriAmprenta'
 import { incarcaContext, semnaturiZi, salveazaSetari, incarcaPdf, incarcaScan, urlPdf, numeSigur, MIGRARE_LIPSA } from './instruiriApi'
 import { tabeleFalse } from './tabeleFalse'
 
@@ -26,6 +27,18 @@ function client({ pica = null } = {}) {
 }
 const baza = c => ({ citesteSemnaturi: async () => ({ 1: { activa: null, asteptare: null }, 2: { activa: null, asteptare: null } }), citestePrezenta: async () => randuri.map(r => ({ ...r, confirmata: true })), client: c, proiect, setari, data: '2026-12-14', ziId: 99, randuri, utilaje: [{ tip: 'Excavator', buc: 1 }], roluri: { sefSantier: 'S', mp: 'M', supraveghetor: 'V' } })
 
+describe('amprenta prezenței (20270225a)', () => {
+  it('aceeași valoare fixă ca în proba SQL (supabase/tests/20270225a_..._dryrun.sql)', async () => {
+    expect(await amprentaPrezenta([{ employee_id: 9302, tronson_cod: 'T1', echipa: 'A', prezent: true }, { employee_id: 9303, tronson_cod: 'T2', echipa: '', prezent: true }]))
+      .toBe('b726366e1dcb37bd879d79c523ee77c2493051950caae773271140eef70bb418')
+  })
+  it('doar cei prezenți, ordonați NUMERIC după angajat (nu text), tronson / echipă nule = gol; mulțimea goală = sha256 al șirului gol', async () => {
+    const r = [{ employee_id: 10, tronson_cod: 'T1', echipa: null, prezent: true }, { employee_id: 9, tronson_cod: 'T2', echipa: 'B', prezent: true }, { employee_id: 5, tronson_cod: 'T9', echipa: 'C', prezent: false }]
+    expect(textPrezenta(r)).toBe('9|T2|B\n10|T1|')
+    expect(await amprentaPrezenta([])).toBe('e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855')
+  })
+})
+
 describe('semnaturiZi (răspuns validat)', () => {
   const cl = r => ({ functions: { invoke: async () => r } })
   const bun = { 1: { activa: null, asteptare: null }, 2: { activa: 'data:image/png;base64,AA', asteptare: { id: 3, imagine: 'data:image/png;base64,BB' } } }
@@ -49,7 +62,7 @@ describe('genereazaSiConfirma', () => {
     expect(c.calls[1][2].p_docuri).toEqual([{ tip: 'permis_foc', tronson_cod: 'T1' }, { tip: 'pv_instruire', tronson_cod: 'T1', echipa: 'A' }, { tip: 'utilaje' }])
     expect(c.calls[3][1]).toBe(3)   // permis + PV + utilaje = 3 pagini
     expect(path).toMatch(/^7\/instruiri\/2026-12-14\/instruiri_2026-12-14_[a-z0-9]+\.pdf$/)
-    expect(c.calls[5][2]).toEqual({ p_zi: 99, p_pdf_path: path })
+    expect(c.calls[5][2]).toEqual({ p_zi: 99, p_pdf_path: path, p_amprenta: 'cb32fb30828b092b510357d0c72923df4ae5afef652a51832ffea03e39cc3569' })   // sha256('1|T1|A\\n2|T1|A')
   })
   it('semnăturile ACTIVE ajung în pagini (PV + permis), cele în așteptare nu; ordinea: prezență → semnături → documente', async () => {
     const c = client(); const SEM = 'data:image/png;base64,AAAA'
@@ -165,6 +178,11 @@ describe('incarcaContext', () => {
     expect(c.roluri).toEqual({ mp: 'MPN', sefSantier: 'SEF', supraveghetor: 'SUP', ajutor: 'AJUTOR' })
     expect(c.tronsoane).toEqual(['T1', 'T2'])
     expect(c.angajati[1]).toEqual({ nume: 'A', functie: 'SUDOR' })
+  })
+  it('roluri externe: supraveghetorul / „ajutat de” pot fi persoane din hr_personal_extern (aceeași persoană, două roluri); numele vine din externi', async () => {
+    const f = tabeleFalse({ ...T, instruiri_proiect_setari: { maybe: { proiect_id: 7, instruiri_active: true, supraveghetor_employee_id: null, ajutor_permis_employee_id: null, supraveghetor_extern_id: 31, ajutor_permis_extern_id: 31 } }, hr_personal_extern: [{ id: 31, nume: 'DUMITRESCU MARIUS' }] })
+    const c = await incarcaContext(f, { id: 7, site_id: 4 }, '2026-12-14')
+    expect(c.roluri).toMatchObject({ supraveghetor: 'DUMITRESCU MARIUS', ajutor: 'DUMITRESCU MARIUS' })
   })
   it('scanul: nume sigur (fără „..”), bucketul și forma căii pe proiect; URL-ul semnat folosește același bucket', async () => {
     expect(numeSigur('scan..pdf')).toBe('scan.pdf'); expect(numeSigur('../../x.pdf')).toBe('_._x.pdf'); expect(numeSigur('../../x.pdf')).not.toContain('..'); expect(numeSigur('...')).toBe('fisier'); expect(numeSigur('Șantier 1.pdf')).toBe('_antier_1.pdf')

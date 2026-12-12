@@ -120,8 +120,50 @@ dom('InstruiriZilniceTab (jsdom + react-dom)', () => {
     const u = await monteaza(dupa)
     await u.apasa(u.q('setari-buton'))
     const sel = u.q('ajutor'); expect(sel).not.toBeNull()
-    await u.alege(sel, '5'); await u.apasa(u.q('salveaza-setari'))
+    await u.alege(sel, 'e:5'); await u.apasa(u.q('salveaza-setari'))
     expect(upd[0]).toMatchObject({ ajutor_permis_employee_id: 5, instruiri_active: true })
+  })
+  const EXTERNI = [{ id: 31, nume: 'DUMITRESCU MARIUS', functie: 'responsabil SSM - serviciu extern', firma: 'EUROTEAM WORK PROTECTION SRL' }, { id: 32, nume: 'ALTUL', functie: '', firma: 'ALTA FIRMA SRL' }]
+  const SETARI_EXT = { proiect_id: 7, instruiri_active: true, cod_transgaz: 'C', isu_text: 'I', supraveghetor_employee_id: null, ajutor_permis_employee_id: null, supraveghetor_extern_id: null, ajutor_permis_extern_id: null }
+  function clientExtern(over = {}) {
+    const c = clientFals({ setari: SETARI_EXT, ...over }); const fromV = c.from; const upd = []
+    c.from = t => {
+      const q = fromV(t)
+      if (t === 'instruiri_proiect_setari') q.update = v => ({ eq: () => ({ select: () => { upd.push(v); return Promise.resolve({ data: [{ proiect_id: 7 }], error: null }) } }) })
+      if (t === 'hr_personal_extern') { const rows = EXTERNI.map(x => ({ ...x })); let g = 0; const qq = { select: () => qq, eq: () => qq, gt: (c, v) => { g = v; return qq }, order: () => qq, in: () => qq, limit: () => qq, then: (a, b) => Promise.resolve({ data: rows.filter(x => x.id > g), error: null }).then(a, b) }; return qq }
+      if (t === 'contracte_terti') { const rows = [{ id: 57, partener_text: 'EUROTEAM WORK PROTECTION SRL', status: 'activ', santiere_ids: [6] }, { id: 58, partener_text: 'ALTA FIRMA SRL', status: 'activ', santiere_ids: [4] }]; let g = 0; const qq = { select: () => qq, eq: () => qq, gt: (c, v) => { g = v; return qq }, order: () => qq, limit: () => qq, then: (a, b) => Promise.resolve({ data: rows.filter(x => x.id > g), error: null }).then(a, b) }; return qq }
+      return q
+    }
+    return { c, upd }
+  }
+  it('persoană externă: select-urile au grupul „Personal extern — <firmă>”; alegerea se salvează în coloana extern, cea de angajat rămâne NULL', async () => {
+    const { c, upd } = clientExtern(); const u = await monteaza(c)
+    await u.apasa(u.q('setari-buton'))
+    const grupuri = [...u.q('ajutor').querySelectorAll('optgroup')].map(g => g.label)
+    expect(grupuri).toEqual(['Angajați', 'Personal extern — ALTA FIRMA SRL', 'Personal extern — EUROTEAM WORK PROTECTION SRL'])
+    await u.alege(u.q('ajutor'), 'x:31'); await u.alege(u.q('supraveghetor'), 'e:5')
+    await u.apasa(u.q('salveaza-setari'))
+    expect(upd[0]).toMatchObject({ ajutor_permis_extern_id: 31, ajutor_permis_employee_id: null, supraveghetor_employee_id: 5, supraveghetor_extern_id: null })
+  })
+  it('aceeași persoană externă poate fi aleasă la ambele roluri-proiect; schimbarea extern → angajat pune extern pe NULL', async () => {
+    const { c, upd } = clientExtern({ setari: { ...SETARI_EXT, supraveghetor_extern_id: 31 } }); const u = await monteaza(c)
+    await u.apasa(u.q('setari-buton'))
+    expect(u.q('supraveghetor').value).toBe('x:31')
+    await u.alege(u.q('supraveghetor'), 'e:5'); await u.apasa(u.q('salveaza-setari'))
+    expect(upd[0]).toMatchObject({ supraveghetor_employee_id: 5, supraveghetor_extern_id: null })
+  })
+  it('comutatorul „doar firme cu contract pe șantier”: implicit oprit; pornit ascunde firmele fără contract activ pe site-ul proiectului (site 4 → doar ALTA FIRMA)', async () => {
+    const { c } = clientExtern(); const u = await monteaza(c, { proiect: { id: 7, nume: 'Lot 1 - Proba', site_id: 4 } })
+    await u.apasa(u.q('setari-buton'))
+    expect(u.q('doar-contract').checked).toBe(false)
+    await u.apasa(u.q('doar-contract'))
+    const grupuri = [...u.q('ajutor').querySelectorAll('optgroup')].map(g => g.label)
+    expect(grupuri).toEqual(['Angajați', 'Personal extern — ALTA FIRMA SRL'])
+  })
+  it('setări înainte de migrarea externilor (rândul fără coloane): fără grupuri externe', async () => {
+    const u = await monteaza(clientFals({ setari: { proiect_id: 7, instruiri_active: true, cod_transgaz: 'C', isu_text: 'I', supraveghetor_employee_id: null, ajutor_permis_employee_id: null } }))
+    await u.apasa(u.q('setari-buton'))
+    expect([...u.q('ajutor').querySelectorAll('optgroup')].map(g => g.label)).toEqual(['Angajați'])
   })
   it('setări înainte de migrare (rândul fără coloană): nu se arată select-ul „ajutat de”', async () => {
     const u = await monteaza(clientFals())

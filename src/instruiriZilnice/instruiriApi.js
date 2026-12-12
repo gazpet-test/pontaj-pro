@@ -67,8 +67,10 @@ export async function incarcaContext(client, proiectBrut, data) {
     for (const r of istoric) if (!ultimaPrezenta[r.employee_id]) ultimaPrezenta[r.employee_id] = { tronson_cod: r.tronson_cod || '', echipa: r.echipa || '' }
   }
   const roluriIds = unice([proiect.mp_employee_id, proiect.sef_santier_employee_id, setari?.supraveghetor_employee_id, setari?.ajutor_permis_employee_id])
+  const externIds = unice([setari?.supraveghetor_extern_id, setari?.ajutor_permis_extern_id])
   const toti = unice([...ids, ...roluriIds])
-  const [angRows, alocRows, utilaje] = await Promise.all([
+  const [externRows, angRows, alocRows, utilaje] = await Promise.all([
+    externIds.length ? toateIn(lista => client.from('hr_personal_extern').select('id,nume').in('id', lista), externIds) : Promise.resolve([]),
     toti.length ? toateIn(lista => client.from('employees').select('id,name,functie').in('id', lista), toti) : Promise.resolve([]),
     ids.length ? toateIn(lista => client.from('executie_alocari_personal').select('id,employee_id,meserie,data_start,data_end').eq('proiect_id', pid).in('employee_id', lista), ids) : Promise.resolve([]),
     incarcaUtilaje(client, proiect, data),
@@ -80,10 +82,11 @@ export async function incarcaContext(client, proiectBrut, data) {
     if (activa && a.meserie) meserii[a.employee_id] = a.meserie
   }
   const nume = id => angajati[id]?.nume || ''
+  const externi = Object.fromEntries(externRows.map(e => [e.id, e.nume]))
   return {
     proiect, setari, zi, docs, prezentaSalvata, pontatiAzi: pontajAzi, pontatiAnterior: pontajAnt, ultimaPrezenta,
     angajati, meserii, tronsoane: tronsoane.map(t => t.cod), utilaje,
-    roluri: { mp: nume(proiect.mp_employee_id), sefSantier: nume(proiect.sef_santier_employee_id), supraveghetor: nume(setari?.supraveghetor_employee_id), ajutor: nume(setari?.ajutor_permis_employee_id) },
+    roluri: { mp: nume(proiect.mp_employee_id), sefSantier: nume(proiect.sef_santier_employee_id), supraveghetor: nume(setari?.supraveghetor_employee_id) || externi[setari?.supraveghetor_extern_id] || '', ajutor: nume(setari?.ajutor_permis_employee_id) || externi[setari?.ajutor_permis_extern_id] || '' },
   }
 }
 
@@ -109,11 +112,24 @@ export async function salveazaSetari(client, proiectId, exista, v) {
   const c = { instruiri_active: !!v.instruiri_active, supraveghetor_employee_id: v.supraveghetor_employee_id || null, cod_transgaz: v.cod_transgaz?.trim() || null, isu_text: v.isu_text?.trim() || null }
   // „ajutat de” pe permis (coloana vine cu 20270224a): se trimite DOAR când are valoare sau ecranul a citit-o (rândul o conține) — înainte de migrare nu se scrie o coloană inexistentă
   if ('ajutor_permis_employee_id' in v) c.ajutor_permis_employee_id = v.ajutor_permis_employee_id || null
+  // persoana EXTERNĂ (coloanele vin cu 20270225a): angajat SAU extern pe rol, niciodată amândouă (CHECK în BD); se trimit doar când ecranul a citit coloanele
+  if ('supraveghetor_extern_id' in v) c.supraveghetor_extern_id = v.supraveghetor_extern_id || null
+  if ('ajutor_permis_extern_id' in v) c.ajutor_permis_extern_id = v.ajutor_permis_extern_id || null
   const r = exista
     ? ok(await client.from('instruiri_proiect_setari').update(c).eq('proiect_id', proiectId).select('proiect_id'))
     : ok(await client.from('instruiri_proiect_setari').insert({ proiect_id: proiectId, ...c }).select('proiect_id'))
   if (!r || !r.length) throw new Error('Setările nu s-au salvat (fără drept de scriere pe proiect sau rândul nu mai există). Reîncarcă și reia.')
   return r
+}
+// personalul EXTERN activ (hr_personal_extern, citire pentru orice utilizator autentificat), sortat pe firmă apoi nume
+export const listaExterni = async client => (await toate(() => client.from('hr_personal_extern').select('id,nume,functie,firma').eq('activ', true)))
+  .sort((a, b) => String(a.firma || '').localeCompare(String(b.firma || ''), 'ro') || String(a.nume).localeCompare(String(b.nume), 'ro'))
+const normFirma = s => String(s || '').trim().replace(/\s+/g, ' ').toUpperCase()
+export const normalizeazaFirma = normFirma
+// firmele (normalizate) cu contract ACTIV pe șantierul dat (contracte_terti.santiere_ids conține site-ul): pentru comutatorul „doar firme cu contract pe șantier”
+export async function firmeCuContractPeSantier(client, siteId) {
+  const rows = await toate(() => client.from('contracte_terti').select('id,partener_text,status,santiere_ids').eq('status', 'activ'))
+  return new Set(rows.filter(r => r.partener_text && Array.isArray(r.santiere_ids) && r.santiere_ids.map(Number).includes(Number(siteId))).map(r => normFirma(r.partener_text)))
 }
 export const listaAngajati = async client => (await toate(() => client.from('employees').select('id,name').eq('active', true))).sort((a, b) => String(a.name).localeCompare(String(b.name), 'ro'))
 export const seteazaContor = async (client, proiectId, tip, valoare) => ok(await client.rpc('fn_instruiri_seteaza_contor', { p_proiect: proiectId, p_tip: tip, p_valoare: valoare }))
@@ -124,7 +140,7 @@ export const salveazaPrezenta = async (client, ziId, randuri, confirma) => ok(aw
 }))
 export const seteazaDocumente = async (client, ziId, docuri) => ok(await client.rpc('fn_instruiri_doc_seteaza', { p_zi: ziId, p_docuri: docuri }))
 export const rezervaNumere = async (client, ziId) => ok(await client.rpc('fn_instruiri_rezerva_numere', { p_zi: ziId }))
-export const confirmaZi = async (client, ziId, pdfPath) => ok(await client.rpc('fn_instruiri_confirma_zi', { p_zi: ziId, p_pdf_path: pdfPath }))
+export const confirmaZi = async (client, ziId, pdfPath, amprenta) => ok(await client.rpc('fn_instruiri_confirma_zi', { p_zi: ziId, p_pdf_path: pdfPath, p_amprenta: amprenta }))   // amprenta = sha256 al prezenței (20270225a), verificată atomic în BD
 export const anuleazaZi = async (client, ziId) => ok(await client.rpc('fn_instruiri_anuleaza_zi', { p_zi: ziId }))
 
 // prezența ZILEI așa cum e în BD (pentru verificarea de dinaintea confirmării dosarului): [{ employee_id, prezent, tronson_cod, echipa, confirmata }]
