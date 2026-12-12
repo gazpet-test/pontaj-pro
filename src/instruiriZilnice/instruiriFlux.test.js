@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 vi.mock('../lib/supabase.js', () => ({ supabase: null }))
 import { genereazaSiConfirma } from './instruiriFlux'
 import { incarcaContext, salveazaSetari, incarcaPdf, MIGRARE_LIPSA } from './instruiriApi'
+import { tabeleFalse } from './tabeleFalse'
 
 const randuri = [
   { employee_id: 1, nume: 'SUDOR UNU', functie: 'SUDOR', meserie: '', tronson_cod: 'T1', echipa: 'A', prezent: true },
@@ -75,13 +76,6 @@ describe('api', () => {
     expect(a).not.toBe(b); expect(a).toMatch(/^7\/2026-12-14\/instruiri_2026-12-14_[a-z0-9]+\.pdf$/)
     expect(ups.every(([, o]) => o.upsert === false)).toBe(true)
   })
-  it('citire completă pe pagini: peste 1000 de rânduri nu se taie', async () => {
-    const mare = Array.from({ length: 2300 }, (_, i) => ({ employee_id: i + 1 }))
-    const q = (rows) => { const r = { select: () => r, eq: () => r, lt: () => r, lte: () => r, or: () => r, in: () => r, order: () => r, range: (de, pana) => Promise.resolve({ data: rows.slice(de, pana + 1), error: null }), maybeSingle: () => Promise.resolve({ data: null, error: null }) }; return r }
-    const c = { from: t => (t === 'pontaj_records' ? q(mare) : q([])) }
-    const ctx = await incarcaContext(c, { id: 7, site_id: 4 }, '2026-12-14')
-    expect(ctx.pontatiAzi).toHaveLength(2300)
-  })
   it('migrarea lipsă e recunoscută din mesajele PostgREST / Postgres', () => {
     for (const m of ['relation "instruiri_zi" does not exist', 'Could not find the function public.fn_instruiri_zi_deschide', '42P01']) expect(MIGRARE_LIPSA.test(m)).toBe(true)
     expect(MIGRARE_LIPSA.test('permission denied')).toBe(false)
@@ -103,7 +97,7 @@ describe('incarcaContext', () => {
     logistica_active: [{ id: 5, categorie_id: 1, vandut: false }, { id: 8, categorie_id: 1, vandut: false }, { id: 9, categorie_id: 1, vandut: true, data_vanzare: '2026-12-20' }],
     logistica_categorii: [{ id: 1, tip: 'Excavator' }],
   }
-  const fals = { from: t => { const q = { select: () => q, eq: () => q, lt: () => q, lte: () => q, or: () => q, in: () => q, order: () => q, limit: () => q, range: () => q, maybeSingle: () => Promise.resolve({ data: T[t].maybe ?? null, error: null }), then: (a, b) => Promise.resolve({ data: T[t], error: null }).then(a, b) }; return q } }
+  const fals = tabeleFalse(T)
   it('asamblează lista: ultima prezență per om, meserii active, utilaje alocate în perioadă, roluri', async () => {
     const c = await incarcaContext(fals, { id: 7, site_id: 4 }, '2026-12-14')   // rândul din view nu are responsabilii: se completează din tabel
     expect(c.proiect).toMatchObject({ id: 7, nume: 'Lot 1 - X', mp_employee_id: 10 })
@@ -113,5 +107,17 @@ describe('incarcaContext', () => {
     expect(c.roluri).toEqual({ mp: 'MPN', sefSantier: 'SEF', supraveghetor: 'SUP' })
     expect(c.tronsoane).toEqual(['T1', 'T2'])
     expect(c.angajati[1]).toEqual({ nume: 'A', functie: 'SUDOR' })
+  })
+  it('citire completă pe keyset: peste 1000 de rânduri și un server care taie pagina la 100 — nimic nu se pierde', async () => {
+    const mare = Array.from({ length: 2300 }, (_, i) => ({ employee_id: i + 1 }))
+    const cereri = []
+    const c = tabeleFalse({ ...T, pontaj_records: mare, instruiri_zi: { maybe: null }, instruiri_proiect_setari: { maybe: null } }, { plafon: 100, cereri })
+    const ctx = await incarcaContext(c, { id: 7, site_id: 4 }, '2026-12-14')
+    expect(ctx.pontatiAzi).toHaveLength(2300)
+    expect(cereri.filter(x => x.t === 'pontaj_records').every(x => x.gt != null || x === cereri.find(y => y.t === 'pontaj_records'))).toBe(true)
+  })
+  it('un id lipsă / neordonat = eroare (nu listă trunchiată)', async () => {
+    const c = { from: () => { const q = { select: () => q, eq: () => q, gt: () => q, order: () => q, limit: () => q, maybeSingle: () => Promise.resolve({ data: null, error: null }), then: (a, b) => Promise.resolve({ data: [{ employee_id: 1 }], error: null }).then(a, b) }; return q } }
+    await expect(incarcaContext(c, { id: 7, site_id: 4 }, '2026-12-14')).rejects.toThrow(/id lipsă|neordonat/)
   })
 })

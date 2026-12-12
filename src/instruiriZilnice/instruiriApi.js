@@ -2,6 +2,7 @@
 // fn_instruiri_zi_deschide / _prezenta_seteaza / _doc_seteaza / _rezerva_numere / _confirma_zi / _anuleaza_zi / _seteaza_contor.
 // Clientul se dă ca parametru (testele folosesc un client fals). Erorile se aruncă (ecranul le arată; eroarea NU e „listă goală”).
 import { ultimaZiLucratoare } from './instruiriPlan.js'
+import { paginareKeyset } from '../hrDeciziiUtil.js'
 
 export const BUCKET_INSTRUIRI = 'instruiri-zilnice'   // bucket NOU (migrare + politici de Storage: PR separat, înainte de prima confirmare reală)
 export const MIGRARE_LIPSA = /instruiri_|fn_instruiri|42P01|42883|PGRST20[0-9]|does not exist|Could not find the (table|function)/i
@@ -9,17 +10,18 @@ export const MIGRARE_LIPSA = /instruiri_|fn_instruiri|42P01|42883|PGRST20[0-9]|d
 const ok = ({ data, error }) => { if (error) throw error; return data }
 const unice = a => [...new Set(a.filter(x => x != null))]
 
-const PAGINA = 1000
-// citire completă prin pagini (range) până la pagina scurtă: plafonul serverului nu mai taie tacit lista. `f(de, pana)` întoarce interogarea deja filtrată și ordonată STABIL.
-async function citesteTot(f, { opreste = null, maxPagini = 200 } = {}) {
-  const toate = []
-  for (let i = 0; i < maxPagini; i++) {
-    const rows = ok(await f(i * PAGINA, (i + 1) * PAGINA - 1)) || []
-    toate.push(...rows)
-    if (rows.length < PAGINA || (opreste && opreste(toate))) return toate
-  }
-  throw new Error('Prea multe rânduri de citit (peste ' + maxPagini * PAGINA + ')')
+// Citire completă pe KEYSET (id crescător, `.gt('id', ultimul)`), până la pagina GOALĂ: nu depinde de plafonul serverului, iar inserările / ștergerile dintre pagini
+// nu deplasează rândurile (src/hrDeciziiUtil.js paginareKeyset; id lipsă / neordonat = eroare, nu listă trunchiată). `qb()` întoarce interogarea cu filtrele; selecția trebuie să includă id.
+const PAGINA = 500
+const toate = qb => paginareKeyset((ultim, pas) => qb().gt('id', ultim ?? 0).order('id', { ascending: true }).limit(pas), PAGINA)
+// `.in(coloana, valori)` pe bucăți (adresa cererii nu crește cu lista)
+async function toateIn(qb, valori, bucata = 100) {
+  const rez = []
+  for (let i = 0; i < valori.length; i += bucata) rez.push(...await toate(() => qb(valori.slice(i, i + bucata))))
+  return rez
 }
+const FEREASTRA_ISTORIC_ZILE = 120   // ultima prezență cunoscută se caută în ultimele 120 de zile (mai vechi = nu se moștenește tronsonul)
+const zileInapoi = (data, n) => { const d = new Date(data + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() - n); return d.toISOString().slice(0, 10) }
 
 export async function incarcaContext(client, proiectBrut, data) {
   const pid = Number(proiectBrut.id)
@@ -29,28 +31,27 @@ export async function incarcaContext(client, proiectBrut, data) {
   const setari = ok(await client.from('instruiri_proiect_setari').select('*').eq('proiect_id', pid).maybeSingle())
   const zi = ok(await client.from('instruiri_zi').select('*').eq('proiect_id', pid).eq('data', data).maybeSingle())
   const anterior = ultimaZiLucratoare(data)
-  const pontaj = zi_ => (proiect.site_id
-    ? citesteTot((de, pana) => client.from('pontaj_records').select('employee_id').eq('site_id', proiect.site_id).eq('date', zi_).order('employee_id', { ascending: true }).range(de, pana))
-    : Promise.resolve([]))
-  const [prezentaSalvata, docs, pontajAzi, pontajAnt, tronsoane] = await Promise.all([
-    citesteTot((de, pana) => client.from('instruiri_prezenta').select('employee_id,tronson_cod,echipa,prezent,confirmat_la').eq('proiect_id', pid).eq('data', data).order('employee_id', { ascending: true }).range(de, pana)),
-    zi ? citesteTot((de, pana) => client.from('instruiri_zi_doc').select('id,tip,tronson_cod,echipa,numar,numar_text').eq('zi_id', zi.id).order('id', { ascending: true }).range(de, pana)) : Promise.resolve([]),
+  const pontaj = zi_ => (proiect.site_id ? toate(() => client.from('pontaj_records').select('id,employee_id').eq('site_id', proiect.site_id).eq('date', zi_)) : Promise.resolve([]))
+  const [prezentaSalvata, docs, pontajAzi, pontajAnt, tronsoaneRows] = await Promise.all([
+    toate(() => client.from('instruiri_prezenta').select('id,employee_id,tronson_cod,echipa,prezent,confirmat_la').eq('proiect_id', pid).eq('data', data)),
+    zi ? toate(() => client.from('instruiri_zi_doc').select('id,tip,tronson_cod,echipa,numar,numar_text').eq('zi_id', zi.id)) : Promise.resolve([]),
     pontaj(data), pontaj(anterior),
-    citesteTot((de, pana) => client.from('executie_tronsoane').select('cod,ordine').eq('proiect_id', pid).order('ordine', { ascending: true }).order('id', { ascending: true }).range(de, pana)),
+    toate(() => client.from('executie_tronsoane').select('id,cod,ordine').eq('proiect_id', pid)),
   ])
+  const tronsoane = [...tronsoaneRows].sort((a, b) => (a.ordine ?? 1e9) - (b.ordine ?? 1e9) || a.id - b.id)
   const ids = unice([...pontajAzi, ...pontajAnt, ...prezentaSalvata].map(r => Number(r.employee_id)))
-  // ultima prezență cunoscută a fiecărui om (zile anterioare), cele mai noi întâi; citirea se oprește când toți cei din listă au una
+  // ultima prezență cunoscută a fiecărui om (zilele anterioare, în fereastra de 120 de zile): se citesc toate rândurile ferestrei (keyset) și se păstrează cel mai nou per om
   const ultimaPrezenta = {}
   if (ids.length) {
-    const istoric = await citesteTot((de, pana) => client.from('instruiri_prezenta').select('employee_id,tronson_cod,echipa,data').eq('proiect_id', pid).lt('data', data).in('employee_id', ids)
-      .order('data', { ascending: false }).order('id', { ascending: false }).range(de, pana), { opreste: acc => unice(acc.map(r => r.employee_id)).length >= ids.length })
+    const istoric = await toateIn(lista => client.from('instruiri_prezenta').select('id,employee_id,tronson_cod,echipa,data').eq('proiect_id', pid).lt('data', data).gte('data', zileInapoi(data, FEREASTRA_ISTORIC_ZILE)).in('employee_id', lista), ids)
+    istoric.sort((x, y) => (y.data > x.data ? 1 : y.data < x.data ? -1 : y.id - x.id))
     for (const r of istoric) if (!ultimaPrezenta[r.employee_id]) ultimaPrezenta[r.employee_id] = { tronson_cod: r.tronson_cod || '', echipa: r.echipa || '' }
   }
   const roluriIds = unice([proiect.mp_employee_id, proiect.sef_santier_employee_id, setari?.supraveghetor_employee_id])
   const toti = unice([...ids, ...roluriIds])
   const [angRows, alocRows, utilaje] = await Promise.all([
-    toti.length ? citesteTot((de, pana) => client.from('employees').select('id,name,functie').in('id', toti).order('id', { ascending: true }).range(de, pana)) : Promise.resolve([]),
-    ids.length ? citesteTot((de, pana) => client.from('executie_alocari_personal').select('id,employee_id,meserie,data_start,data_end').eq('proiect_id', pid).in('employee_id', ids).order('id', { ascending: true }).range(de, pana)) : Promise.resolve([]),
+    toti.length ? toateIn(lista => client.from('employees').select('id,name,functie').in('id', lista), toti) : Promise.resolve([]),
+    ids.length ? toateIn(lista => client.from('executie_alocari_personal').select('id,employee_id,meserie,data_start,data_end').eq('proiect_id', pid).in('employee_id', lista), ids) : Promise.resolve([]),
     incarcaUtilaje(client, proiect, data),
   ])
   const angajati = Object.fromEntries(angRows.map(a => [a.id, { nume: a.name, functie: a.functie || '' }]))
@@ -67,18 +68,18 @@ export async function incarcaContext(client, proiectBrut, data) {
   }
 }
 
-// utilajele ALOCATE pe șantier LA DATA zilei (alocare aprobată, în perioadă, nefinalizată până la acea zi; neprecedat de vânzare) — fără condiție de alimentare;
-// filtrele pe server, citire completă pe pagini; câte un rând pe utilaj, cu tipul categoriei. Documentele din trecut se judecă la data lor, nu la starea de azi.
+// utilajele ALOCATE pe șantier LA DATA zilei (alocare aprobată, în perioadă, nefinalizată PÂNĂ la acea zi; neprecedat de vânzare) — fără condiție de alimentare;
+// filtrele pe server, citire completă keyset; câte un rând pe utilaj, cu tipul categoriei. Documentele din trecut se judecă la data lor, nu la starea de azi.
 export async function incarcaUtilaje(client, proiect, data) {
   if (!proiect.site_id) return []
-  const aloc = await citesteTot((de, pana) => client.from('logistica_alocari').select('id,active_id,data_start,data_end,data_finalizare').eq('site_id', proiect.site_id).eq('status', 'aprobata')
-    .lte('data_start', data).or(`data_end.is.null,data_end.gte.${data}`).order('id', { ascending: true }).range(de, pana))
+  const aloc = await toate(() => client.from('logistica_alocari').select('id,active_id,data_start,data_end,data_finalizare').eq('site_id', proiect.site_id).eq('status', 'aprobata')
+    .lte('data_start', data).or(`data_end.is.null,data_end.gte.${data}`))
   const activeIds = unice(aloc.filter(a => (!a.data_start || a.data_start <= data) && (!a.data_end || a.data_end >= data) && (!a.data_finalizare || String(a.data_finalizare).slice(0, 10) > data)).map(a => a.active_id))
   if (!activeIds.length) return []
-  const acts = await citesteTot((de, pana) => client.from('logistica_active').select('id,categorie_id,vandut,data_vanzare').in('id', activeIds).order('id', { ascending: true }).range(de, pana))
+  const acts = await toateIn(lista => client.from('logistica_active').select('id,categorie_id,vandut,data_vanzare').in('id', lista), activeIds)
   const prezente = acts.filter(a => !(a.vandut && (!a.data_vanzare || a.data_vanzare <= data)))
   const cats = unice(prezente.map(a => a.categorie_id))
-  const catRows = cats.length ? await citesteTot((de, pana) => client.from('logistica_categorii').select('id,tip').in('id', cats).order('id', { ascending: true }).range(de, pana)) : []
+  const catRows = cats.length ? await toateIn(lista => client.from('logistica_categorii').select('id,tip').in('id', lista), cats) : []
   const tip = Object.fromEntries(catRows.map(c => [c.id, c.tip]))
   return prezente.filter(a => tip[a.categorie_id]).map(a => ({ tip: tip[a.categorie_id], buc: 1 }))
 }
@@ -93,7 +94,7 @@ export async function salveazaSetari(client, proiectId, exista, v) {
   if (!r || !r.length) throw new Error('Setările nu s-au salvat (fără drept de scriere pe proiect sau rândul nu mai există). Reîncarcă și reia.')
   return r
 }
-export const listaAngajati = async client => citesteTot((de, pana) => client.from('employees').select('id,name').eq('active', true).order('name', { ascending: true }).order('id', { ascending: true }).range(de, pana))
+export const listaAngajati = async client => (await toate(() => client.from('employees').select('id,name').eq('active', true))).sort((a, b) => String(a.name).localeCompare(String(b.name), 'ro'))
 export const seteazaContor = async (client, proiectId, tip, valoare) => ok(await client.rpc('fn_instruiri_seteaza_contor', { p_proiect: proiectId, p_tip: tip, p_valoare: valoare }))
 export const deschideZi = async (client, proiectId, data) => ok(await client.rpc('fn_instruiri_zi_deschide', { p_proiect: proiectId, p_data: data }))
 export const salveazaPrezenta = async (client, ziId, randuri, confirma) => ok(await client.rpc('fn_instruiri_prezenta_seteaza', {

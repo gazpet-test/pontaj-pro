@@ -7,6 +7,7 @@ import path from 'node:path'
 vi.mock('../lib/supabase.js', () => ({ supabase: null }))
 vi.mock('../lib/instruiriZilnice/instruiriPdf.js', () => ({ genereazaPdfInstruiri: async () => new Blob(['pdf']) }))
 import InstruiriZilniceTab from './InstruiriZilniceTab.jsx'
+import { tabeleFalse } from './tabeleFalse.js'
 
 let JSDOM = null
 for (const s of [import.meta.url, process.env.REDARI_JSDOM_DIR && path.join(process.env.REDARI_JSDOM_DIR, 'package.json')].filter(Boolean)) { try { JSDOM = createRequire(s)('jsdom').JSDOM; break } catch { /* următoarea sursă */ } }
@@ -27,7 +28,7 @@ function clientFals({ setari = { proiect_id: 7, instruiri_active: true, cod_tran
   const apeluri = []
   return {
     apeluri,
-    from: t => { const q = { select: () => q, eq: () => q, lt: () => q, lte: () => q, or: () => q, in: () => q, order: () => q, limit: () => q, range: () => q, maybeSingle: () => Promise.resolve(erori[t] ? { data: null, error: erori[t] } : { data: T[t].maybe ?? null, error: null }), then: (a, b) => Promise.resolve(erori[t] ? { data: null, error: erori[t] } : { data: T[t], error: null }).then(a, b) }; return q },
+    from: tabeleFalse(T, { erori }).from,
     rpc: async (n, args) => { apeluri.push([n, args]); if (erori[n]) return { data: null, error: erori[n] }; if (n === 'fn_instruiri_zi_deschide') return { data: 99, error: null }; if (n === 'fn_instruiri_rezerva_numere') return { data: [{ tip: 'permis_foc', tronson_cod: 'T1', echipa: null, numar_text: '1' }, { tip: 'pv_instruire', tronson_cod: 'T1', echipa: null, numar_text: '1' }], error: null }; return { data: 1, error: null } },
     storage: { from: () => ({ upload: async () => ({ error: null }), createSignedUrl: async () => ({ data: { signedUrl: 'http://x' }, error: null }) }) },
     auth: { getUser: async () => ({ data: { user: { id: 'u1' } } }) },

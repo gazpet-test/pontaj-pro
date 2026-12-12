@@ -40,6 +40,7 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
   const [mesaj, setMesaj] = useState('')
   const [lucru, setLucru] = useState('')   // textul pasului în curs (blochează butoanele)
   const [setariOpen, setSetariOpen] = useState(false)
+  useEffect(() => { setSetariOpen(false) }, [proiect.id])   // alt proiect = panou închis, formular nou
   const gen = useRef(0)
 
   // pastreaza = reîncărcare DUPĂ o acțiune: mesajul / eroarea acțiunii rămân vizibile (altfel un refuz ar dispărea imediat)
@@ -114,7 +115,11 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
       {eroare && <div style={Sx.eroare} data-test="eroare">⚠️ {eroare}</div>}
       {mesaj && <div style={Sx.ok} data-test="mesaj">✓ {mesaj}</div>}
       {lucru && <div style={Sx.mic} data-test="lucru">⏳ {lucru}</div>}
-      {setariOpen && canEdit && <SetariPanel proiect={proiect} client={client} setari={ctx?.setari} isOwner={isOwner} onSalvat={async () => { await incarca(true); setMesaj('Setările au fost salvate.') }} onEroare={e => setEroare(textEroare(e))} />}
+      {setariOpen && canEdit && ctx && (
+        <SetariPanel key={`${proiect.id}|${ctx.setari?.updated_at || 'nou'}`} proiect={proiect} client={client} setari={ctx.setari} isOwner={isOwner}
+          activ={() => viu.current && String(cheieCurenta.current).split('|')[0] === String(proiect.id)}
+          onSalvat={async () => { await incarca(true); if (viu.current) setMesaj('Setările au fost salvate.') }} onEroare={e => { if (viu.current) setEroare(textEroare(e)) }} />
+      )}
       {!ctx && !eroare && <div style={Sx.mic}>Se încarcă…</div>}
       {ctx && !activ && <div style={Sx.card} data-test="oprit">Instruirile zilnice nu sunt pornite pe acest proiect.{canEdit ? ' Pornește-le din „⚙️ Setări proiect”.' : ' Cere unui responsabil să le pornească.'}</div>}
       {ctx && activ && !lucrator && <div style={Sx.card} data-test="duminica">Duminica nu se face instruire zilnică.</div>}
@@ -173,13 +178,14 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
   )
 }
 
-function SetariPanel({ proiect, client, setari, isOwner, onSalvat, onEroare }) {
+function SetariPanel({ proiect, client, setari, isOwner, activ, onSalvat, onEroare }) {
   const [v, setV] = useState({ instruiri_active: !!setari?.instruiri_active, supraveghetor_employee_id: setari?.supraveghetor_employee_id || '', cod_transgaz: setari?.cod_transgaz || '', isu_text: setari?.isu_text || '' })
   const [angajati, setAngajati] = useState([])
   const [contor, setContor] = useState({ permis_foc: '', pv_instruire: '' })
-  useEffect(() => { api.listaAngajati(client).then(setAngajati).catch(onEroare) }, [client]) // eslint-disable-line react-hooks/exhaustive-deps
-  const salveaza = async () => { try { await api.salveazaSetari(client, proiect.id, !!setari, { ...v, supraveghetor_employee_id: v.supraveghetor_employee_id ? Number(v.supraveghetor_employee_id) : null }); onSalvat() } catch (e) { onEroare(e) } }
-  const seteaza = async tip => { try { await api.seteazaContor(client, proiect.id, tip, Number(contor[tip])); onSalvat() } catch (e) { onEroare(e) } }
+  const montat = useRef(true)
+  useEffect(() => { montat.current = true; api.listaAngajati(client).then(l => { if (montat.current) setAngajati(l) }).catch(e => { if (montat.current && activ()) onEroare(e) }); return () => { montat.current = false } }, [client]) // eslint-disable-line react-hooks/exhaustive-deps
+  const salveaza = async () => { try { await api.salveazaSetari(client, proiect.id, !!setari, { ...v, supraveghetor_employee_id: v.supraveghetor_employee_id ? Number(v.supraveghetor_employee_id) : null }); if (activ()) onSalvat() } catch (e) { if (activ()) onEroare(e) } }
+  const seteaza = async tip => { try { await api.seteazaContor(client, proiect.id, tip, Number(contor[tip])); if (activ()) onSalvat() } catch (e) { if (activ()) onEroare(e) } }
   return (
     <div style={Sx.card} data-test="setari">
       <label><input type="checkbox" checked={v.instruiri_active} onChange={e => setV({ ...v, instruiri_active: e.target.checked })} data-test="activ" /> Instruiri zilnice pornite pe acest proiect</label>
