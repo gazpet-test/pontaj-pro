@@ -3,7 +3,10 @@
 // Clientul se dă ca parametru (testele folosesc un client fals). Erorile se aruncă (ecranul le arată; eroarea NU e „listă goală”).
 import { ultimaZiLucratoare } from './instruiriPlan.js'
 
-export const BUCKET_INSTRUIRI = 'instruiri-zilnice'   // bucket NOU (migrare + politici de Storage: PR separat, înainte de prima confirmare reală)
+// Bucketul EXISTENT al Execuției (politici permisive pentru authenticated + politicile RESTRICTIVE pe proiect din 20261209a: proiectul vine din PRIMUL segment al căii,
+// forma „<proiect>/…” din inventar). Nicio migrare de Storage: conturile restrânse văd / scriu doar căile propriului proiect.
+export const BUCKET_INSTRUIRI = 'executie-contracte'
+export const caleInstruiri = (proiectId, data) => `${Number(proiectId)}/instruiri/${data}`
 export const MIGRARE_LIPSA = /instruiri_|fn_instruiri|42P01|42883|PGRST20[0-9]|does not exist|Could not find the (table|function)/i
 
 const ok = ({ data, error }) => { if (error) throw error; return data }
@@ -123,7 +126,7 @@ export const anuleazaZi = async (client, ziId) => ok(await client.rpc('fn_instru
 
 export async function incarcaPdf(client, proiectId, data, blob) {
   // cale NOUĂ la fiecare generare, fără suprascriere: PDF-ul confirmat al unui dosar nu poate fi înlocuit de o generare concurentă (calea bună e cea scrisă în dosar)
-  const path = `${proiectId}/${data}/instruiri_${data}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}.pdf`
+  const path = `${caleInstruiri(proiectId, data)}/instruiri_${data}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}.pdf`
   const { error } = await client.storage.from(BUCKET_INSTRUIRI).upload(path, blob, { upsert: false, contentType: 'application/pdf' })
   if (error) throw error
   return path
@@ -134,7 +137,7 @@ export async function urlPdf(client, path) {
   return data.signedUrl
 }
 export async function incarcaScan(client, proiectId, ziId, data, fisier, userId) {
-  const path = `${proiectId}/${data}/scan_${Date.now()}_${fisier.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`
+  const path = `${caleInstruiri(proiectId, data)}/scan_${Date.now()}_${fisier.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`
   const up = await client.storage.from(BUCKET_INSTRUIRI).upload(path, fisier, { upsert: false, contentType: fisier.type || undefined })
   if (up.error) throw up.error
   ok(await client.from('instruiri_scanuri').insert({ zi_id: ziId, proiect_id: proiectId, fisier_path: path, fisier_nume: fisier.name, fisier_mime: fisier.type || null, fisier_size_bytes: fisier.size, uploadat_de: userId }))

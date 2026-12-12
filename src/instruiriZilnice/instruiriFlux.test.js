@@ -35,7 +35,7 @@ describe('genereazaSiConfirma', () => {
     expect(c.calls[0][2].p_randuri).toHaveLength(2)
     expect(c.calls[1][2].p_docuri).toEqual([{ tip: 'permis_foc', tronson_cod: 'T1' }, { tip: 'pv_instruire', tronson_cod: 'T1', echipa: 'A' }, { tip: 'utilaje' }])
     expect(c.calls[3][1]).toBe(3)   // permis + PV + utilaje = 3 pagini
-    expect(path).toMatch(/^7\/2026-12-14\/instruiri_2026-12-14_[a-z0-9]+\.pdf$/)
+    expect(path).toMatch(/^7\/instruiri\/2026-12-14\/instruiri_2026-12-14_[a-z0-9]+\.pdf$/)
     expect(c.calls[5][2]).toEqual({ p_zi: 99, p_pdf_path: path })
   })
   it('validarea oprește totul înainte de orice scriere', async () => {
@@ -70,11 +70,12 @@ describe('api', () => {
     await expect(salveazaSetari(mk(true), 7, true, { instruiri_active: true })).rejects.toThrow(/nu s-au salvat/)
     await expect(salveazaSetari(mk(false), 7, true, { instruiri_active: true })).resolves.toHaveLength(1)
   })
-  it('PDF-ul: cale nouă la fiecare generare, fără suprascriere', async () => {
-    const ups = []; const c = { storage: { from: () => ({ upload: async (p, b, o) => { ups.push([p, o]); return { error: null } } }) } }
+  it('PDF-ul: cale nouă la fiecare generare, în bucketul și pe forma „<proiect>/…” cerute de politicile pe proiect, fără suprascriere', async () => {
+    const ups = []; const bucketuri = []; const c = { storage: { from: b => { bucketuri.push(b); return { upload: async (p, b2, o) => { ups.push([p, o]); return { error: null } } } } } }
     const [a, b] = [await incarcaPdf(c, 7, '2026-12-14', new Blob(['x'])), await incarcaPdf(c, 7, '2026-12-14', new Blob(['x']))]
-    expect(a).not.toBe(b); expect(a).toMatch(/^7\/2026-12-14\/instruiri_2026-12-14_[a-z0-9]+\.pdf$/)
+    expect(a).not.toBe(b); expect(a).toMatch(/^7\/instruiri\/2026-12-14\/instruiri_2026-12-14_[a-z0-9]+\.pdf$/)
     expect(ups.every(([, o]) => o.upsert === false)).toBe(true)
+    expect(bucketuri.every(b => b === 'executie-contracte')).toBe(true)
   })
   it('între pagini: id repetat / mai mic decât ultimul = eroare; răspuns nul după o pagină = eroare (nu listă parțială)', async () => {
     const dePagini = pagini => { let i = 0; return { from: () => { const q = { select: () => q, eq: () => q, gt: () => q, order: () => q, limit: () => q, maybeSingle: () => Promise.resolve({ data: null, error: null }), then: (a, b) => Promise.resolve({ data: pagini[Math.min(i++, pagini.length - 1)], error: null }).then(a, b) }; return q } } }
