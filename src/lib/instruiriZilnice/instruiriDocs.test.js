@@ -21,7 +21,8 @@ describe('zile și date', () => {
     expect(formatData(new Date('2026-10-24T21:30:00Z'))).toBe('25.10.2026')   // seara de dinaintea trecerii la ora de iarnă
   })
   it('data invalidă = eroare, nu „zi lucrătoare”', () => {
-    for (const d of ['', null, undefined, 'abc', '2026-13-01', '2026-02-30', new Date('x')]) {
+    for (const d of ['', null, undefined, 'abc', '2026-13-01', '2026-02-30', new Date('x'), '2026-03-29junk', '2026-03-29T23:30:00Z', ' 2026-03-29', '2026-03-29
+', 20260329, ['2026-03-29']]) {
       expect(() => esteZiLucratoare(d)).toThrow(/Data invalidă/)
       expect(() => formatData(d)).toThrow(/Data invalidă/)
     }

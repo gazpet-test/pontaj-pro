@@ -26,7 +26,7 @@ export function dataCivila(d) {
     if (Number.isNaN(d.getTime())) throw new Error('Data invalidă')
     ;[y, m, z] = FMT_RO.format(d).split('-').map(Number)
   } else {
-    const t = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(d ?? ''))
+    const t = /^(\d{4})-(\d{2})-(\d{2})$/.exec(typeof d === 'string' ? d : '')
     if (!t) throw new Error(`Data invalidă: ${d}`)
     ;[y, m, z] = [Number(t[1]), Number(t[2]), Number(t[3])]
     const c = new Date(Date.UTC(y, m - 1, z))
