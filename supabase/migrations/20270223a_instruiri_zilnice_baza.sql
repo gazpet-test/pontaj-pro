@@ -169,7 +169,7 @@ CREATE TABLE public.instruiri_semnatura_invitatii (
   CONSTRAINT instruiri_sem_inv_token_uk UNIQUE (token_hash),
   CONSTRAINT instruiri_sem_inv_canal_ck CHECK (canal IN ('telefon', 'tableta')),
   CONSTRAINT instruiri_sem_inv_hash_ck CHECK (token_hash ~ '^[0-9a-f]{64}$'),
-  CONSTRAINT instruiri_sem_inv_expirare_ck CHECK (expira_la > creat_la)
+  CONSTRAINT instruiri_sem_inv_expirare_ck CHECK (expira_la > creat_la AND expira_la <= creat_la + interval '7 days')
 );
 CREATE INDEX instruiri_sem_inv_om_ix ON public.instruiri_semnatura_invitatii (employee_id);
 
@@ -379,7 +379,8 @@ BEGIN
   UPDATE public.instruiri_zi SET status = 'anulat', updated_at = now() WHERE id = p_zi;
 END $fn$;
 
--- contoarele „următorul număr”: DOAR owner-ul (numărul de pornire, setat după ce sistemul e gata)
+-- contoarele „următorul număr”: DOAR owner-ul, DOAR ca număr de PORNIRE (înainte să existe vreun document numerotat de acel tip pe proiect): după emiterea unui număr
+-- contorul nu se mai schimbă (altfel ar crea goluri sau coliziuni). Lock-ul pe rândul de setări serializează cu rezervarea (care incrementează sub același lock).
 CREATE FUNCTION public.fn_instruiri_seteaza_contor(p_proiect bigint, p_tip text, p_valoare integer) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
 BEGIN
@@ -389,7 +390,14 @@ BEGIN
   IF p_tip NOT IN ('permis_foc', 'pv_instruire') OR p_valoare IS NULL OR p_valoare < 1 THEN
     RAISE EXCEPTION 'tip sau valoare invalide' USING ERRCODE = 'invalid_parameter_value';
   END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.executie_proiecte e WHERE e.id = p_proiect) THEN
+    RAISE EXCEPTION 'proiect inexistent' USING ERRCODE = 'invalid_parameter_value';
+  END IF;
   INSERT INTO public.instruiri_proiect_setari (proiect_id) VALUES (p_proiect) ON CONFLICT (proiect_id) DO NOTHING;
+  PERFORM 1 FROM public.instruiri_proiect_setari s WHERE s.proiect_id = p_proiect FOR UPDATE;
+  IF EXISTS (SELECT 1 FROM public.instruiri_zi_doc d WHERE d.proiect_id = p_proiect AND d.tip = p_tip AND d.numar IS NOT NULL) THEN
+    RAISE EXCEPTION 'contorul nu se mai schimba dupa emiterea primului numar' USING ERRCODE = 'check_violation';
+  END IF;
   IF p_tip = 'permis_foc' THEN
     UPDATE public.instruiri_proiect_setari SET nr_permis = p_valoare, updated_at = now() WHERE proiect_id = p_proiect;
   ELSE
@@ -443,8 +451,9 @@ CREATE POLICY instruiri_sem_inv_ins ON public.instruiri_semnatura_invitatii FOR 
 REVOKE ALL ON public.instruiri_proiect_setari, public.instruiri_prezenta, public.instruiri_zi, public.instruiri_zi_doc, public.instruiri_semnatura_invitatii, public.instruiri_scanuri FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON public.instruiri_prezenta, public.instruiri_zi, public.instruiri_zi_doc TO authenticated;
 GRANT SELECT, INSERT (proiect_id, instruiri_active, supraveghetor_employee_id, cod_transgaz, isu_text), UPDATE (instruiri_active, supraveghetor_employee_id, cod_transgaz, isu_text) ON public.instruiri_proiect_setari TO authenticated;
-GRANT SELECT, INSERT, DELETE ON public.instruiri_scanuri TO authenticated;
-GRANT SELECT, INSERT ON public.instruiri_semnatura_invitatii TO authenticated;
+-- proveniența (uploadat_la, creat_la, folosit_la) o pune serverul: clientul inserează doar câmpurile de conținut
+GRANT SELECT, DELETE, INSERT (zi_id, proiect_id, fisier_path, fisier_nume, fisier_mime, fisier_size_bytes, uploadat_de) ON public.instruiri_scanuri TO authenticated;
+GRANT SELECT, INSERT (employee_id, token_hash, canal, creat_de, expira_la) ON public.instruiri_semnatura_invitatii TO authenticated;
 GRANT ALL ON public.instruiri_proiect_setari, public.instruiri_prezenta, public.instruiri_zi, public.instruiri_zi_doc, public.instruiri_semnatura_invitatii, public.instruiri_scanuri TO service_role;
 
 DO $post$
@@ -476,6 +485,11 @@ BEGIN
      OR has_table_privilege('authenticated', 'public.instruiri_zi_doc', 'INSERT, UPDATE, DELETE')
      OR has_table_privilege('authenticated', 'public.instruiri_semnatura_invitatii', 'UPDATE, DELETE')
      OR has_table_privilege('authenticated', 'public.instruiri_scanuri', 'UPDATE')
+     OR has_column_privilege('authenticated', 'public.instruiri_scanuri', 'uploadat_la', 'INSERT, UPDATE')
+     OR has_column_privilege('authenticated', 'public.instruiri_semnatura_invitatii', 'creat_la', 'INSERT, UPDATE')
+     OR has_column_privilege('authenticated', 'public.instruiri_semnatura_invitatii', 'folosit_la', 'INSERT, UPDATE')
+     OR NOT has_column_privilege('authenticated', 'public.instruiri_scanuri', 'fisier_path', 'INSERT')
+     OR NOT has_column_privilege('authenticated', 'public.instruiri_semnatura_invitatii', 'token_hash', 'INSERT')
      OR has_table_privilege('authenticated', 'public.instruiri_proiect_setari', 'DELETE')
      OR has_column_privilege('authenticated', 'public.instruiri_proiect_setari', 'nr_permis', 'INSERT, UPDATE')
      OR has_column_privilege('authenticated', 'public.instruiri_proiect_setari', 'nr_pv', 'INSERT, UPDATE')

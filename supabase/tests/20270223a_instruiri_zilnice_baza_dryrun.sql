@@ -39,6 +39,8 @@ BEGIN
   PERFORM public.fn_instruiri_seteaza_contor(p2, 'pv_instruire', 50);
   IF (SELECT nr_pv FROM public.instruiri_proiect_setari WHERE proiect_id = p2) <> 50 THEN RAISE EXCEPTION 't_owner: contor'; END IF;
   BEGIN PERFORM public.fn_instruiri_seteaza_contor(p2, 'pv_instruire', 0); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
+  BEGIN PERFORM public.fn_instruiri_seteaza_contor(-5, 'pv_instruire', 3); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
+  PERFORM public.fn_instruiri_seteaza_contor(p2, 'pv_instruire', 50);   -- reluat inainte de emitere: permis
   BEGIN PERFORM public.fn_instruiri_seteaza_contor(p2, 'utilaje', 5); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
   -- constrangeri de format
   BEGIN UPDATE public.instruiri_proiect_setari SET cod_transgaz = '   ' WHERE proiect_id = p2; RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
@@ -115,6 +117,7 @@ BEGIN
   INSERT INTO public.instruiri_scanuri (zi_id, proiect_id, fisier_path, fisier_nume, uploadat_de) VALUES (z, p1, 'instruiri/p1/scan.pdf', 'scan.pdf', auth.uid());
   BEGIN INSERT INTO public.instruiri_scanuri (zi_id, proiect_id, fisier_path, fisier_nume, uploadat_de) VALUES (z, p2, 'x', 'x', auth.uid()); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN foreign_key_violation OR insufficient_privilege THEN NULL; END;
   BEGIN INSERT INTO public.instruiri_scanuri (zi_id, proiect_id, fisier_path, fisier_nume, uploadat_de) VALUES (z, p1, 'x', 'x', 'f0000000-0000-4000-8000-00000000000a'); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN INSERT INTO public.instruiri_scanuri (zi_id, proiect_id, fisier_path, fisier_nume, uploadat_de, uploadat_la) VALUES (z, p1, 'y', 'y', auth.uid(), now() - interval '40 days'); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   PERFORM public.fn_instruiri_anuleaza_zi(z);
   BEGIN PERFORM public.fn_instruiri_anuleaza_zi(z); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
   -- invitatii: MP-ul (manager_santier? rol „teren”) nu e in lista celor care trimit linkul
@@ -132,11 +135,18 @@ BEGIN
   INSERT INTO public.instruiri_semnatura_invitatii (employee_id, token_hash, creat_de, expira_la) VALUES (9202, repeat('a', 64), auth.uid(), now() + interval '2 days');
   BEGIN INSERT INTO public.instruiri_semnatura_invitatii (employee_id, token_hash, creat_de, expira_la) VALUES (9202, 'tokenul-in-clar', auth.uid(), now() + interval '2 days'); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
   BEGIN UPDATE public.instruiri_semnatura_invitatii SET folosit_la = now(); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN INSERT INTO public.instruiri_semnatura_invitatii (employee_id, token_hash, creat_de, expira_la, creat_la) VALUES (9202, repeat('c', 64), auth.uid(), now() + interval '1 day', now() - interval '30 days'); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN INSERT INTO public.instruiri_semnatura_invitatii (employee_id, token_hash, creat_de, expira_la, folosit_la) VALUES (9202, repeat('d', 64), auth.uid(), now() + interval '1 day', now()); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN INSERT INTO public.instruiri_semnatura_invitatii (employee_id, token_hash, creat_de, expira_la) VALUES (9202, repeat('e', 64), auth.uid(), now() + interval '60 days'); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
   -- ziua urmatoare: numerele continua (permis 2, PV 3), nu se reiau
   z := public.fn_instruiri_zi_deschide(p1, DATE '2026-12-15');
   PERFORM public.fn_instruiri_doc_seteaza(z, '[{"tip":"permis_foc","tronson_cod":"T1"},{"tip":"pv_instruire","tronson_cod":"T1","echipa":"A"}]'::jsonb);
   PERFORM public.fn_instruiri_rezerva_numere(z);
   IF (SELECT numar_text FROM public.instruiri_zi_doc WHERE zi_id = z AND tip = 'permis_foc') <> '2' OR (SELECT numar_text FROM public.instruiri_zi_doc WHERE zi_id = z AND tip = 'pv_instruire') <> '3A' THEN RAISE EXCEPTION 't_owner2: continuitate numere'; END IF;
+  -- dupa emiterea numerelor contorul nu se mai poate schimba (nici crescut, nici dat inapoi); alt tip de document (neemis) inca da
+  BEGIN PERFORM public.fn_instruiri_seteaza_contor(p1, 'permis_foc', 10); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
+  BEGIN PERFORM public.fn_instruiri_seteaza_contor(p1, 'permis_foc', 1); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
+  BEGIN PERFORM public.fn_instruiri_seteaza_contor(p1, 'pv_instruire', 1); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
   RAISE NOTICE 't_owner2 ok';
 END $t$;
 
