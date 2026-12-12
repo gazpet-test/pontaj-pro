@@ -16,6 +16,7 @@ export const TIP_IZOLATIE = 'pv_izolatie'
 export const CONFIG_IZOLATIE = Object.freeze({
   pasLungimeM: 500,
   suduriPeCurba: 2,
+  imparteToateGrosimile: true,   // regula CTC 12.12.2026: și celelalte grosimi de țeavă se împart la pasLungimeM (false = un PV cu lungimea totală)
   tipIzolatie: 'izolație executată în stație tip B3 conform ISO 21809-1',
   uniformitate: 'F.BUNĂ',
   aspect: 'CORESPUNDE',
@@ -176,7 +177,10 @@ export function imparteInPv(randuri, cfg = CONFIG_IZOLATIE) {
     while (rest > 0) { const l = Math.min(pas, rest); pv.push({ fel: 'linie', ...baza, lungimeMm: l }); rest -= l }
   }
   for (const g of grupe.filter(x => x !== liniei).sort(cmpGrosime)) {
-    pv.push({ fel: 'grosime', diametru: diamUnic(g.diametre), grosimi: [g.grosime], dn: dnDin(g.diametre), lungimeMm: g.mm })
+    const baza = { fel: 'grosime', diametru: diamUnic(g.diametre), grosimi: [g.grosime], dn: dnDin(g.diametre) }
+    if (cfg.imparteToateGrosimile === false) { pv.push({ ...baza, lungimeMm: g.mm }); continue }
+    let rest = g.mm
+    while (rest > 0) { const l = Math.min(pas, rest); pv.push({ ...baza, lungimeMm: l }); rest -= l }
   }
   if (curbe.n) {
     const gr = [...curbe.grosimi.values()].sort(cmpGrosime).map(x => x.grosime)

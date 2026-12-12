@@ -84,6 +84,17 @@ describe('împărțirea în PV-uri — cifrele tronsoanelor', () => {
   })
 })
 
+describe('celelalte grosimi la 500 m (regula CTC 12.12)', () => {
+  it('T9: 8 mm = 1802,97 m -> 500/500/500/302,97; 8,8 mm = 506,61 m -> 500/6,61', () => {
+    const r = imparteInPv([...tevi('610X7.1', 4000000), ...tevi('610X8', 1802970), ...tevi('610X8.8', 506610)])
+    expect(rezumat(r)).toEqual([...Array(8).fill('7,1:500,00'), '8:500,00', '8:500,00', '8:500,00', '8:302,97', '8,8:500,00', '8,8:6,61'])
+  })
+  it('imparteToateGrosimile: false = un PV cu lungimea totală (regula veche)', () => {
+    const r = imparteInPv([...tevi('610X7.1', 1000000), ...tevi('610X8.8', 506610)], { ...CONFIG_IZOLATIE, imparteToateGrosimile: false })
+    expect(rezumat(r)).toEqual(['7,1:500,00', '7,1:500,00', '8,8:506,61'])
+  })
+})
+
 describe('margini', () => {
   it('total multiplu exact de pas: fără PV de 0 m', () => {
     expect(rezumat(imparteInPv(tevi('610X7.1', 1000000)))).toEqual(['7,1:500,00', '7,1:500,00'])
