@@ -120,11 +120,18 @@ describe('amprenta surselor (varianta B)', () => {
   const f = { pachete: [{ id: 2, tronson_id: 8, status: 'aprobat' }, { id: 1, tronson_id: 7, status: 'draft' }], randuri: [{ id: 5, pachet_id: 1, tip_rand: 'teava', dimensiune: '610X7.1', lungime_m: '12' }],
     tronsoaneFaraPachet: [], sub: { stare: 'ok', randuri: [] }, proceduri: { stare: 'ok', randuri: [{ id: 1, tip: 'wpqr', numar: '1', revizie: '', stare: 'activa' }] } }
   it('fiecare câmp folosit, schimbat pe rând, schimbă amprenta; null ≠ gol', () => {
+    const cuSub = { ...f, sub: { stare: 'ok', randuri: [{ id: 1, tip: 'tub_protectie', stare: 'activa', km_start_m: 1, km_end_m: 2 }] } }
+    // subtraversările: fiecare câmp schimbat față de un rând de bază
+    for (const c of ['id', 'tip', 'stare', 'km_start_m', 'km_end_m']) {
+      expect(amprentaLot({ ...cuSub, sub: { stare: 'ok', randuri: [{ ...cuSub.sub.randuri[0], [c]: 'X' }] } })).not.toBe(amprentaLot(cuSub))
+    }
     const baza = amprentaLot(f)
     const variante = [
       ...['id', 'tronson_id', 'status'].map(c => ({ ...f, pachete: [{ ...f.pachete[0], [c]: 'X' }, f.pachete[1]] })),
       ...['id', 'pachet_id', 'tip_rand', 'dimensiune', 'lungime_m'].map(c => ({ ...f, randuri: [{ ...f.randuri[0], [c]: 'X' }] })),
       ...['id', 'tip', 'numar', 'revizie', 'stare'].map(c => ({ ...f, proceduri: { stare: 'ok', randuri: [{ ...f.proceduri.randuri[0], [c]: 'X' }] } })),
+      ...['id', 'tip', 'stare', 'km_start_m', 'km_end_m'].map(c => ({ ...f, sub: { stare: 'ok', randuri: [{ id: 1, tip: 'tub_protectie', stare: 'activa', km_start_m: 1, km_end_m: 2, [c]: 'X' }] } })),
+      { ...f, sub: { stare: 'eroare' } },
       { ...f, tronsoaneFaraPachet: ['T9'] },
       { ...f, randuri: [{ ...f.randuri[0], lungime_m: null }] },
       { ...f, randuri: [{ ...f.randuri[0], lungime_m: '' }] },
