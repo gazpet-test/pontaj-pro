@@ -15,7 +15,7 @@ function fsMem({ dirs = [], files = {} } = {}) {
   const jurnal = [], mtimes = new Map(), symlinks = new Map()   // symlinks: cale → țintă
   return {
     jurnal, dirs: d, files: f, mtimes, symlinks,
-    lstatSync: p => { const k = path.resolve(p); if (!d.has(k) && !f.has(k)) { const e = new Error('nu exista'); e.code = 'ENOENT'; throw e } return { isSymbolicLink: () => symlinks.has(k), isDirectory: () => d.has(k) && !symlinks.has(k) } },
+    lstatSync: p => { const k = path.resolve(p); if (!d.has(k) && !f.has(k) && !symlinks.has(k)) { const e = new Error('nu exista'); e.code = 'ENOENT'; throw e } return { isSymbolicLink: () => symlinks.has(k), isDirectory: () => d.has(k) && !symlinks.has(k), isFile: () => f.has(k) && !symlinks.has(k) } },
     realpathSync: p => { const k = path.resolve(p); return symlinks.get(k) ?? k },
     existsSync: p => d.has(path.resolve(p)) || f.has(path.resolve(p)),
     statSync: p => ({ isDirectory: () => d.has(path.resolve(p)), mtimeMs: mtimes.get(path.resolve(p)) ?? 0 }),
@@ -51,6 +51,8 @@ describe('validări', () => {
     expect(caleFizica(BASE, '../Alt', 'instruiri_zilnice_2027-03-15.pdf')).toBeNull(); expect(caleFizica(BASE, 'Lot 1', '../x.pdf')).toBeNull(); expect(caleFizica(BASE, 'Lot 1', 'x.pdf')).toBeNull()
   })
 })
+
+const proceseazaCron_NAS = m => proceseaza({ rows: [row()], rpc: m.rpc, descarca: m.descarca, fs: m.fs, base: BASE, log: m.log, sufixTmp: () => 'abc' })
 
 describe('proceseaza', () => {
   it('calea fericită: subfolderul se creează, PDF-ul se scrie atomic (tmp → link dur), apoi se marchează în BD cu calea relativă', async () => {
@@ -116,6 +118,13 @@ describe('proceseaza', () => {
     const mk = m.fs.mkdirSync; m.fs.mkdirSync = p => { mk(p); m.fs.symlinks.set(sub, afara) }
     r = await proceseaza({ rows: [row()], rpc: m.rpc, descarca: m.descarca, fs: m.fs, base: BASE, log: m.log, sufixTmp: () => 'abc' })
     expect(r.esuate).toBe(1); expect(m.rpc.mock.calls.some(c => c[0] === 'fn_instruiri_nas_marcheaza')).toBe(false)
+  })
+  it('ținta există dar e SYMLINK spre un PDF identic din altă parte: NU se acceptă ca „identică”, eșec, nemarcat; fișier regulat identic = succes idempotent', async () => {
+    const dir = path.join(BASE, 'Lot 1 - Prunisor', 'instruiri zilnice'), fis = path.join(dir, 'instruiri_zilnice_2027-03-15.pdf')
+    const m = mediu({ fs: fsMem({ dirs: [BASE, path.join(BASE, 'Lot 1 - Prunisor'), dir], files: { [fis]: PDF, [path.resolve('/alt/loc/x.pdf')]: PDF } }) }); m.fs.symlinks.set(fis, path.resolve('/alt/loc/x.pdf'))
+    const r = await proceseazaCron_NAS(m); expect(r).toEqual({ copiate: 0, sarite: 0, esuate: 1 }); expect(m.rpc.mock.calls.some(c => c[0] === 'fn_instruiri_nas_marcheaza')).toBe(false); expect(m.rpc.mock.calls[0][1].p_eroare).toMatch(/fisier regulat/)
+    const m2 = mediu({ fs: fsMem({ dirs: [BASE, path.join(BASE, 'Lot 1 - Prunisor'), dir], files: { [fis]: PDF } }) })
+    expect((await proceseazaCron_NAS(m2)).copiate).toBe(1)
   })
   it('descărcare eșuată / nu e PDF → „esuat” notat; marcare respinsă (false) sau cu eroare → „esuat” (NU succes); nimic marcat copiat fără scriere', async () => {
     let m = mediu({ descarca: async () => { throw new Error('storage jos') } })

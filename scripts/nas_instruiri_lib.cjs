@@ -40,9 +40,16 @@ function caleFizicaOk(fs, base, c, cuSubfolder) {
 // fișierul complet se scrie întâi într-un temporar cu nume unic, apoi se publică printr-un link dur (linkSync eșuează cu EEXIST dacă ținta există; fișierul apare dintr-o dată și complet).
 // Două procese pe aceeași țintă: unul publică, celălalt primește EEXIST și compară conținutul (identic = gata; diferit = nume cu sufix, unic pe dosar). Nu există stare intermediară vizibilă.
 // FĂRĂ rezervă „copyFile”: o copiere nu e atomică (fișier parțial vizibil după o întrerupere). Dacă filesystemul nu admite link-uri dure, publicarea EȘUEAZĂ cu mesaj clar (verificare de instalare: docs/executie/INSTRUIRI_E4.md).
+// ținta existentă trebuie să fie un FIȘIER REGULAT (lstat, nu stat): un symlink spre un PDF identic din altă parte NU e o copie în folderul cerut
+function tintaExista(fs, fisier) {
+  let st
+  try { st = fs.lstatSync(fisier) } catch (e) { if (e && e.code === 'ENOENT') return false; throw e }
+  if (st.isSymbolicLink() || !st.isFile()) throw new Error('tinta exista, dar nu e un fisier regulat (symlink?): nu se foloseste')
+  return true
+}
 function incearca(fs, fisier, bytes, h, sufixTmp) {
-  const citit = () => (sha(fs.readFileSync(fisier)) === h ? 'identic' : 'diferit')
-  if (fs.existsSync(fisier)) return citit()
+  const citit = () => { tintaExista(fs, fisier); return sha(fs.readFileSync(fisier)) === h ? 'identic' : 'diferit' }
+  if (tintaExista(fs, fisier)) return citit()
   const tmp = `${fisier}.${sufixTmp()}.tmp`
   fs.writeFileSync(tmp, bytes)
   try { fs.linkSync(tmp, fisier); return 'scris' } catch (e) {
