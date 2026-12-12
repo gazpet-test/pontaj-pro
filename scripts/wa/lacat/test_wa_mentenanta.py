@@ -170,6 +170,74 @@ pu = subprocess.run([PY, "-X", "utf8", "-c", "import os,sys; sys.path.insert(0, 
 ok("N12 in STARE_BLOCATA o unealta noua NU ia tab-ul (garda tinuta)", pu.returncode == 4 and "ABORT_TAB_OCUPAT" in pu.stdout and "mentenanta" in pu.stdout, pu.stdout)
 c.sterge()
 
+# N14-N19 (Jakarinos r4 P2): calea manuala dupa STARE_BLOCATA — `recupereaza`. Starea N11 e produsa de un PROCES separat care iese (instalatorul
+# mort lasa garda), apoi omul ruleaza comanda.
+BLOCHEAZA = """import os, sys, json; sys.path.insert(0, sys.argv[1]); import wa_mentenanta as M
+cfg = json.load(open(sys.argv[2])); acc = tuple(json.load(open(sys.argv[3]))); N = sys.argv[4]
+def pica(): raise OSError("disc plin (simulat)")
+def pica2(): raise OSError("rename blocat (simulat)")
+M._HOOKS["dupa_punere_" + N + "_wa_send.py"] = pica; M._HOOKS["revenire_dupa_scoatere_noi"] = pica2
+try: M.instaleaza(cfg, acc); print("INSTALAT")
+except M.Blocat as e: print("BLOCAT", str(e)[:200])
+except M.Refuz as e: print("REFUZ", str(e)[:200])
+"""
+def blocata():
+    c = Caz(); fc = os.path.join(c.T, "cfg.json"); fa = os.path.join(c.T, "acc.json"); fb = os.path.join(c.T, "blocheaza.py")
+    json.dump(c.cfg, open(fc, "w")); json.dump(list(ACC), open(fa, "w")); open(fb, "w", encoding="utf-8").write(BLOCHEAZA)
+    r = subprocess.run([PY, "-X", "utf8", fb, MOD, fc, fa, N], capture_output=True, text=True, encoding="utf-8", env=dict(os.environ, WA_LACAT_TAB_DIR=c.K))
+    bak = glob.glob(os.path.join(c.L, ".bak_lacat_*"))[0]
+    return c, bak, r.stdout
+def garda_octeti(c): return {x: WL.citeste_octeti(os.path.join(c.K, x)) for x in ("wa_mentenanta.lock", "wa_tab_owner.lock", "wa_tab_asistent.lock")}
+
+c, bak, o = blocata(); g0 = garda_octeti(c)
+ok("N14a instalator mort in STARE_BLOCATA: garda ramasa (3 fisiere), live gol", o.startswith("BLOCAT") and all(g0.values()) and all(x is None for x in c.live().values()), (o, g0))
+rr = incearca(M.recupereaza, c.cfg, bak, ACC)
+jr = glob.glob(os.path.join(bak, "recuperare_*.json")); st = json.load(open(os.path.join(bak, "stare.json")))
+ok("N14 recupereaza: live EXACT la baza, garda eliberata, jurnal recuperare_*.json, stare = recuperat_original",
+   rr[0] == "OK" and rr[1][0] == "original" and c.e_baza() and c.garda_libera() and jr and st.get("faza") == "recuperat_original"
+   and not os.path.exists(os.path.join(c.K, "wa_mentenanta_recuperare.lock")), (rr, c.live(), st))
+pu = subprocess.run([PY, "-X", "utf8", "-c", "import os,sys; sys.path.insert(0, sys.argv[1]); import wa_lacat; wa_lacat.ia('unealta', cont='asistent'); print('LUAT')", MOD],
+                    env=dict(os.environ, WA_LACAT_TAB_DIR=c.K, WA_TERMEN_INTERN="0", WA_LACAT_ASTEPTARE="1"), capture_output=True, text=True)
+ok("N14b dupa recuperare o unealta ia din nou tab-ul", pu.returncode == 0 and "LUAT" in pu.stdout, (pu.returncode, pu.stdout))
+rr = incearca(M.instaleaza, c.cfg, ACC)
+ok("N14c dupa recuperare instalarea se poate relua (baza verificata)", rr[0] == "OK" and c.e_nou() and c.garda_libera(), rr)
+c.sterge()
+
+c, bak, o = blocata(); g0 = garda_octeti(c); inainte = c.live()
+mp = os.path.join(bak, "manifest.json"); man = json.load(open(mp)); man["fisiere"][f"{N}_wa_comun.py"]["original"] = "0" * 64; json.dump(man, open(mp, "w"))
+rr = incearca(M.recupereaza, c.cfg, bak, ACC)
+ok("N15 manifest modificat (sha256 al unui original): REFUZ inainte de orice scriere, garda si live neatinse",
+   rr[0] == "REFUZ" and "manifest" in rr[1] and garda_octeti(c) == g0 and c.live() == inainte, rr)
+c.sterge()
+
+c, bak, o = blocata(); g0 = garda_octeti(c)
+open(os.path.join(c.L, f"{N}_wa_comun.py"), "wb").write(b"# strain\n")
+rr = incearca(M.recupereaza, c.cfg, bak, ACC)
+ok("N16 fisier live cu continut necunoscut: REFUZ, garda neatinsa, fisierul strain neatins",
+   rr[0] == "REFUZ" and "necunoscut" in rr[1] and garda_octeti(c) == g0 and open(os.path.join(c.L, f"{N}_wa_comun.py"), "rb").read() == b"# strain\n", rr)
+c.sterge()
+
+c, bak, o = blocata(); g0 = garda_octeti(c); inainte = c.live()
+open(os.path.join(c.L, f"{N}_wa_send.py"), "wb").write(VECHI[f"{N}_wa_send.py"])
+p = subprocess.Popen([PY, os.path.join(c.L, f"{N}_wa_send.py"), "60"]); time.sleep(1.0); os.unlink(os.path.join(c.L, f"{N}_wa_send.py"))
+rr = incearca(M.recupereaza, c.cfg, bak, ACC); p.kill(); p.wait()
+ok("N17 proces WhatsApp in curs: REFUZ, garda neatinsa, live neschimbat", rr[0] == "REFUZ" and "gasite" in rr[1] and garda_octeti(c) == g0 and c.live() == inainte, rr)
+c.sterge()
+
+c = Caz()
+M._HOOKS[f"dupa_punere_{N}_wa_send.py"] = pica; M._HOOKS["revenire_dupa_scoatere_noi"] = pica2
+r = incearca(M.instaleaza, c.cfg, ACC); M._HOOKS.clear(); bak = glob.glob(os.path.join(c.L, ".bak_lacat_*"))[0]; g0 = garda_octeti(c)
+rr = incearca(M.recupereaza, c.cfg, bak, ACC)
+ok("N18 titularul garzii inca VIU (acest proces; mentenanta posibil in curs): REFUZ, garda neatinsa", r[0] == "BLOCAT" and rr[0] == "REFUZ" and ("e viu" in rr[1] or "e necunoscut" in rr[1]) and "nu se recupereaza" in rr[1] and garda_octeti(c) == g0, (r, rr))
+c.sterge()
+
+c, bak, o = blocata(); g0 = garda_octeti(c)
+gx = os.path.join(c.K, "wa_tab_owner.lock"); WL.sterge_daca_identic(gx, g0["wa_tab_owner.lock"])
+open(gx, "wb").write(json.dumps({"pid": 999999, "la": WL._iso_acum(), "unealta": "mentenanta:alta", "token": "x" * 32}).encode())
+rr = incearca(M.recupereaza, c.cfg, bak, ACC)
+ok("N19 garda amestecata (un lacat al altei mentenante): REFUZ, nimic eliberat", rr[0] == "REFUZ" and "alte" in rr[1] and WL.citeste_octeti(os.path.join(c.K, "wa_mentenanta.lock")) == g0["wa_mentenanta.lock"], rr)
+c.sterge()
+
 c = Caz()
 def ctrlc(): raise KeyboardInterrupt
 M._HOOKS[f"dupa_mutare_{N}_wa_send.py"] = ctrlc
