@@ -54,7 +54,7 @@ describe('mesajDuplicat', () => {
 })
 
 // Client fals: înregistrează filtrele și servește pagini după id (keyset)
-function clientFals(randuri, { eroare = null } = {}) {
+function clientFals(randuri, { eroare = null, faraDate = false } = {}) {
   const apeluri = []
   return {
     apeluri,
@@ -69,6 +69,7 @@ function clientFals(randuri, { eroare = null } = {}) {
         limit(n) {
           st.limit = n; apeluri.push(st)
           if (eroare) return Promise.resolve({ data: null, error: { message: eroare } })
+          if (faraDate) return Promise.resolve({ data: null, error: null })
           const data = randuri.filter(r => st.gt == null || r.id > st.gt).sort((a, b) => a.id - b.id).slice(0, n)
           return Promise.resolve({ data, error: null })
         },
@@ -92,6 +93,12 @@ describe('cautaContracteCuAcelasiNumar', () => {
     const cl = clientFals([C(1, '1/2026')])
     expect(await cautaContracteCuAcelasiNumar(cl, '  ')).toEqual({ potriviri: [] })
     expect(cl.apeluri.length).toBe(0)
+  })
+  it('răspuns fără date și fără eroare = citire eșuată, nu „niciun duplicat”', async () => {
+    expect(await cautaContracteCuAcelasiNumar(clientFals([], { faraDate: true }), '1/2026')).toEqual({ eroare: 'răspuns invalid de la server' })
+    const intrebari = []
+    expect(await confirmaNrContractNou(clientFals([], { faraDate: true }), '1/2026', t => { intrebari.push(t); return false })).toBe(false)
+    expect(intrebari).toEqual([MESAJ_VERIFICARE_ESUATA])
   })
   it('citire eșuată = eroare, nu „niciun duplicat”', async () => {
     expect(await cautaContracteCuAcelasiNumar(clientFals([], { eroare: 'timeout' }), '1/2026')).toEqual({ eroare: 'timeout' })

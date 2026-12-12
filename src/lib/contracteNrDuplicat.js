@@ -46,7 +46,11 @@ export async function cautaContracteCuAcelasiNumar(client, numar) {
         .eq('status', 'activ')
         .not('numar_contract', 'is', null)
       if (ultim != null) q = q.gt('id', ultim)
-      return q.order('id', { ascending: true }).limit(pas)
+      // un răspuns fără eroare dar și fără listă NU e „pagina goală”: e citire invalidă → verificare eșuată (L18)
+      return q.order('id', { ascending: true }).limit(pas).then(r => {
+        if (!r?.error && !Array.isArray(r?.data)) throw new Error('răspuns invalid de la server')
+        return r
+      })
     })
     return { potriviri: contracteCuAcelasiNumar(numar, active) }
   } catch (e) {

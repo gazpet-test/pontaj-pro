@@ -1018,6 +1018,9 @@ function ContractModal({ item, beneficiari, onClose, onSaved, onError, onAiSucce
   // ca o salvare repetată (modal rămas deschis după o eroare la legare) să facă UPDATE, nu un al doilea INSERT.
   const [idContract, setIdContract] = useState(item.id || null)
   const isNew = !idContract
+  // formularul încă deschis (L24): verificarea numărului e asincronă; închis între timp = nu se mai salvează nimic
+  const deschis = useRef(true)
+  useEffect(() => { deschis.current = true; return () => { deschis.current = false } }, [])
   const [f, setF] = useState({
     beneficiar_id: item.beneficiar_id || '',
     partener_text: item.partener_text || '',
@@ -1137,9 +1140,12 @@ function ContractModal({ item, beneficiari, onClose, onSaved, onError, onAiSucce
     if (valori.error) return onError(valori.error)
     setSaving(true)
     // Contract nou cu același număr ca unul ACTIV: avertisment + confirmare (nu blochează; citire eșuată = întreabă)
-    if (!idContract && !(await confirmaNrContractNou(supabase, f.numar_contract, t => window.confirm(t)))) {
-      setSaving(false)
-      return
+    if (!idContract) {
+      let continua
+      try { continua = await confirmaNrContractNou(supabase, f.numar_contract, t => window.confirm(t)) }
+      catch (e) { if (deschis.current) { setSaving(false); onError('Verificarea numărului de contract a eșuat: ' + (e?.message || e)) } return }
+      if (!deschis.current) return   // formularul s-a închis în timpul verificării: nimic salvat
+      if (!continua) { setSaving(false); return }
     }
     const payload = {
       beneficiar_id: partenerMode === 'beneficiar' && f.beneficiar_id ? Number(f.beneficiar_id) : null,
