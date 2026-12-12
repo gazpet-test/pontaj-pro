@@ -39,7 +39,7 @@ BEGIN
   SET LOCAL ROLE service_role;
   SELECT count(*) INTO n FROM public.fn_instruiri_trimitere_de_facut(TIMESTAMPTZ '2027-03-15 08:04:59+02'); IF n <> 0 THEN RAISE EXCEPTION 'trimitere: inainte de 5 minute'; END IF;
   SELECT * INTO r FROM public.fn_instruiri_trimitere_de_facut(TIMESTAMPTZ '2027-03-15 08:05:00+02');
-  IF NOT FOUND OR r.zi_id <> z OR NOT r.cale_ok OR r.destinatari <> ARRAY['mp@test.ro', 'sef@test.ro'] THEN RAISE EXCEPTION 'trimitere: la 5 minute (destinatari normalizati, cale ok): %', r; END IF;
+  IF NOT FOUND OR r.zi_id <> z OR NOT r.cale_ok OR r.destinatari <> ARRAY['mp@test.ro', 'sef@test.ro'] OR r.lipsa <> ARRAY[]::text[] THEN RAISE EXCEPTION 'trimitere: la 5 minute (destinatari normalizati, cale ok, nimic lipsa): %', r; END IF;
   SELECT count(*) INTO n FROM public.fn_instruiri_trimitere_de_facut(TIMESTAMPTZ '2027-03-15 08:59:59+02'); IF n <> 1 THEN RAISE EXCEPTION 'trimitere: 08:59:59 trebuie inca permis'; END IF;
   SELECT count(*) INTO n FROM public.fn_instruiri_trimitere_de_facut(TIMESTAMPTZ '2027-03-15 09:00:00+02'); IF n <> 0 THEN RAISE EXCEPTION 'trimitere: NICIODATA de la 09:00'; END IF;
   SELECT count(*) INTO n FROM public.fn_instruiri_trimitere_de_facut(TIMESTAMPTZ '2027-03-16 08:30:00+02'); IF n <> 0 THEN RAISE EXCEPTION 'trimitere: alta zi'; END IF;
@@ -51,6 +51,22 @@ BEGIN
   IF (SELECT count(*) FROM public.fn_instruiri_trimitere_de_facut(TIMESTAMPTZ '2027-03-15 08:10:00+02')) <> 0 THEN RAISE EXCEPTION 'dosarul revendicat mai apare in lista'; END IF;
   RESET ROLE;
   RAISE NOTICE 'ferestre + revendicare ok';
+END $t$;
+SELECT set_config('request.jwt.claim.sub', 'f0000000-0000-4000-8000-0000000000a1', true), set_config('request.jwt.claims', '{"sub":"f0000000-0000-4000-8000-0000000000a1","role":"authenticated"}', true);   -- campul email pe profil il schimba doar owner-ul
+-- rolurile fara adresa valida: „lipsa” (MP si sef configurati; aceeasi persoana pe ambele roluri = o adresa)
+DO $t$
+DECLARE p1 bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'p1'); l text[];
+BEGIN
+  UPDATE public.profiles SET email = NULL WHERE id = 'f0000000-0000-4000-8000-0000000000c1';
+  IF public.fn_instruiri_destinatari_lipsa(p1, false) <> ARRAY['sef de santier'] OR public.fn_instruiri_destinatari(p1, false) <> ARRAY['mp@test.ro'] THEN RAISE EXCEPTION 'lipsa sef'; END IF;
+  IF public.fn_instruiri_destinatari_lipsa(p1, true) <> ARRAY[]::text[] THEN RAISE EXCEPTION 'alerta: doar MP conteaza'; END IF;
+  UPDATE public.profiles SET email = 'nu-e-email' WHERE id = 'f0000000-0000-4000-8000-0000000000b1';
+  IF public.fn_instruiri_destinatari_lipsa(p1, true) <> ARRAY['MP'] OR public.fn_instruiri_destinatari_lipsa(p1, false) <> ARRAY['MP', 'sef de santier'] THEN RAISE EXCEPTION 'lipsa MP'; END IF;
+  UPDATE public.profiles SET email = ' MP@Test.ro ' WHERE id = 'f0000000-0000-4000-8000-0000000000b1'; UPDATE public.profiles SET email = 'sef@test.ro' WHERE id = 'f0000000-0000-4000-8000-0000000000c1';
+  UPDATE public.executie_proiecte SET sef_santier_employee_id = 9501 WHERE id = p1;   -- aceeasi persoana MP si sef: o singura adresa, nimic lipsa
+  IF public.fn_instruiri_destinatari(p1, false) <> ARRAY['mp@test.ro'] OR public.fn_instruiri_destinatari_lipsa(p1, false) <> ARRAY[]::text[] THEN RAISE EXCEPTION 'aceeasi persoana'; END IF;
+  UPDATE public.executie_proiecte SET sef_santier_employee_id = 9502 WHERE id = p1;
+  RAISE NOTICE 'destinatari lipsa ok';
 END $t$;
 
 -- ── rezultatul ──
@@ -128,7 +144,7 @@ BEGIN
   -- vineri 2027-03-26: fara dosar. 08:29 nimic; 08:30 tip 0830; 08:50 tip 0850; 09:00 nimic
   SELECT count(*) INTO n FROM public.fn_instruiri_alerte_de_facut(TIMESTAMPTZ '2027-03-26 08:29:59+02') WHERE proiect_id = p1; IF n <> 0 THEN RAISE EXCEPTION 'alerta inainte de 08:30'; END IF;
   SELECT * INTO r FROM public.fn_instruiri_alerte_de_facut(TIMESTAMPTZ '2027-03-26 08:30:00+02') WHERE proiect_id = p1;
-  IF NOT FOUND OR r.tip <> '0830' OR r.destinatari <> ARRAY['mp@test.ro'] THEN RAISE EXCEPTION 'alerta 08:30: %', r; END IF;
+  IF NOT FOUND OR r.tip <> '0830' OR r.destinatari <> ARRAY['mp@test.ro'] OR r.lipsa <> ARRAY[]::text[] THEN RAISE EXCEPTION 'alerta 08:30: %', r; END IF;
   SELECT * INTO r FROM public.fn_instruiri_alerte_de_facut(TIMESTAMPTZ '2027-03-26 08:49:59+02') WHERE proiect_id = p1; IF NOT FOUND OR r.tip <> '0830' THEN RAISE EXCEPTION 'alerta 08:49:59'; END IF;
   SELECT * INTO r FROM public.fn_instruiri_alerte_de_facut(TIMESTAMPTZ '2027-03-26 08:50:00+02') WHERE proiect_id = p1; IF NOT FOUND OR r.tip <> '0850' THEN RAISE EXCEPTION 'alerta 08:50'; END IF;
   SELECT count(*) INTO n FROM public.fn_instruiri_alerte_de_facut(TIMESTAMPTZ '2027-03-26 09:00:00+02') WHERE proiect_id = p1; IF n <> 0 THEN RAISE EXCEPTION 'alerta de la 09:00'; END IF;
@@ -164,12 +180,12 @@ BEGIN
   SET LOCAL ROLE service_role;
   SELECT * INTO r FROM public.fn_instruiri_trimitere_de_facut(TIMESTAMPTZ '2027-04-05 08:30:00+03') WHERE zi_id = z;
   IF NOT FOUND OR r.cale_ok THEN RAISE EXCEPTION 'cale gresita (alt proiect) trebuia sa dea cale_ok = false'; END IF;
-  SELECT * INTO r FROM public.fn_instruiri_nas_de_facut(50) WHERE zi_id = z; IF NOT FOUND OR r.cale_ok OR r.folder_nas IS NOT NULL THEN RAISE EXCEPTION 'nas: cale / folder'; END IF;
+  IF EXISTS (SELECT 1 FROM public.fn_instruiri_nas_de_facut(50)) THEN RAISE EXCEPTION 'nas: proiect FARA folder_nas nu trebuie sa intre in coada'; END IF;
   RESET ROLE;
   IF public.fn_instruiri_cale_pdf_ok(1, DATE '2027-04-05', '1/instruiri/2027-04-05/../x/instruiri_2027-04-05_ab.pdf') THEN RAISE EXCEPTION 'cale cu ..'; END IF;   -- intern: doar superuser / functiile DEFINER
 END $t$;
 DO $t$
-DECLARE p1 bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'p1'); z bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'z'); r record; bad text;
+DECLARE p1 bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'p1'); z bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'z'); zr bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'zrau'); r record; bad text; n int;
 BEGIN
   FOREACH bad IN ARRAY ARRAY['../x', 'a/b', 'a\b', ' x', 'x ', '.ascuns', 'a..b', 'x:y', repeat('a', 121), ''] LOOP
     BEGIN UPDATE public.instruiri_proiect_setari SET folder_nas = bad WHERE proiect_id = p1; RAISE EXCEPTION 'folder invalid acceptat: %', bad; EXCEPTION WHEN check_violation THEN NULL; END;
@@ -177,9 +193,22 @@ BEGIN
   UPDATE public.instruiri_proiect_setari SET folder_nas = 'Lot 1 - Prunișor (Jupa), 2027' WHERE proiect_id = p1;
   SET LOCAL ROLE service_role;
   SELECT * INTO r FROM public.fn_instruiri_nas_de_facut(50) WHERE zi_id = z; IF NOT FOUND OR NOT r.cale_ok OR r.folder_nas <> 'Lot 1 - Prunișor (Jupa), 2027' THEN RAISE EXCEPTION 'nas: %', r; END IF;
-  BEGIN PERFORM public.fn_instruiri_nas_marcheaza(z, ''); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
-  IF NOT public.fn_instruiri_nas_marcheaza(z, 'Proiecte_in_Executie/Lot 1/instruiri zilnice/x.pdf') THEN RAISE EXCEPTION 'nas marcheaza'; END IF;
-  IF public.fn_instruiri_nas_marcheaza(z, 'alt/loc.pdf') THEN RAISE EXCEPTION 'nas marcheaza a doua oara'; END IF;
+  -- marcarea cere calea PDF-ului dosarului + cale NAS valida; false cand nu marcheaza nimic
+  BEGIN PERFORM public.fn_instruiri_nas_marcheaza(z, 'x.pdf', ''); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
+  IF public.fn_instruiri_nas_marcheaza(z, 'alt/pdf.pdf', 'Proiecte_in_Executie/L/instruiri zilnice/x.pdf') THEN RAISE EXCEPTION 'marcare cu alt PDF trebuia respinsa'; END IF;
+  -- rotatia: dosarul cu cale gresita esueaza si iese din coada 10 minute; dosarul bun nu e blocat de el
+  IF NOT public.fn_instruiri_nas_esec(zr, 'calea PDF invalida') THEN RAISE EXCEPTION 'esec notat'; END IF;
+  SELECT count(*) INTO n FROM public.fn_instruiri_nas_de_facut(50) WHERE zi_id = zr; IF n <> 0 THEN RAISE EXCEPTION 'dosarul esuat recent mai e in coada'; END IF;
+  RESET ROLE;
+  IF (SELECT nas_incercari FROM public.instruiri_zi WHERE id = zr) <> 1 OR (SELECT nas_eroare FROM public.instruiri_zi WHERE id = zr) <> 'calea PDF invalida' THEN RAISE EXCEPTION 'nas: evidenta esecului'; END IF;
+  UPDATE public.instruiri_zi SET nas_ultima_incercare = now() - interval '11 minutes' WHERE id = zr;
+  SET LOCAL ROLE service_role;
+  IF (SELECT zi_id FROM public.fn_instruiri_nas_de_facut(50) ORDER BY 1 LIMIT 1) IS NULL OR NOT EXISTS (SELECT 1 FROM public.fn_instruiri_nas_de_facut(50) WHERE zi_id = zr) THEN RAISE EXCEPTION 'dupa 10 minute dosarul esuat revine in coada'; END IF;
+  -- ordinea: cel NEINCERCAT (z) inaintea celui incercat acum 11 minute (zr)
+  IF (SELECT zi_id FROM public.fn_instruiri_nas_de_facut(50) LIMIT 1) <> z THEN RAISE EXCEPTION 'rotatie: neincercatul trebuia sa fie primul'; END IF;
+  IF NOT public.fn_instruiri_nas_marcheaza(z, p1::text || '/instruiri/2027-03-15/instruiri_2027-03-15_ab12cd.pdf', 'Proiecte_in_Executie/Lot 1/instruiri zilnice/x.pdf') THEN RAISE EXCEPTION 'nas marcheaza'; END IF;
+  IF public.fn_instruiri_nas_marcheaza(z, p1::text || '/instruiri/2027-03-15/instruiri_2027-03-15_ab12cd.pdf', 'alt/loc.pdf') THEN RAISE EXCEPTION 'nas marcheaza a doua oara'; END IF;
+  IF public.fn_instruiri_nas_esec(z, 'dupa copiere') THEN RAISE EXCEPTION 'esec pe un dosar deja copiat trebuia ignorat'; END IF;
   IF EXISTS (SELECT 1 FROM public.fn_instruiri_nas_de_facut(50) WHERE zi_id = z) THEN RAISE EXCEPTION 'nas: dosarul copiat mai apare'; END IF;
   RESET ROLE;
   RAISE NOTICE 'cale + nas ok';
@@ -201,7 +230,7 @@ BEGIN
   BEGIN PERFORM * FROM public.fn_instruiri_trimite_manual_revendica(zm, false); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
   IF (SELECT trimitere_stare FROM public.instruiri_zi WHERE id = zm) <> 'netrimis' THEN RAISE EXCEPTION 'refuzul a schimbat starea'; END IF;
   SELECT * INTO r FROM public.fn_instruiri_trimite_manual_revendica(zm, true);
-  IF NOT FOUND OR r.zi_id <> zm OR NOT r.tarziu OR NOT r.cale_ok OR r.destinatari <> ARRAY['mp@test.ro', 'sef@test.ro'] THEN RAISE EXCEPTION 'manual: %', r; END IF;
+  IF NOT FOUND OR r.zi_id <> zm OR NOT r.tarziu OR NOT r.cale_ok OR r.destinatari <> ARRAY['mp@test.ro', 'sef@test.ro'] OR r.lipsa <> ARRAY[]::text[] THEN RAISE EXCEPTION 'manual: %', r; END IF;
   IF (SELECT trimitere_stare FROM public.instruiri_zi WHERE id = zm) <> 'in_curs' THEN RAISE EXCEPTION 'manual: nu e in_curs'; END IF;
   BEGIN PERFORM * FROM public.fn_instruiri_trimite_manual_revendica(zm, true); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;   -- deja in curs
   RAISE NOTICE 'manual ok';
@@ -221,6 +250,8 @@ BEGIN
   BEGIN PERFORM public.fn_instruiri_trimitere_revendica(zm, now()); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   BEGIN PERFORM * FROM public.fn_instruiri_trimitere_de_facut(now()); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   BEGIN PERFORM public.fn_instruiri_destinatari(1, false); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN PERFORM public.fn_instruiri_destinatari_lipsa(1, false); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN PERFORM public.fn_instruiri_nas_esec(1, 'x'); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   BEGIN UPDATE public.instruiri_zi SET trimitere_stare = 'trimis' WHERE id = zm; RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   BEGIN PERFORM 1 FROM public.instruiri_alerte; RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   RAISE NOTICE 'fara drept ok';

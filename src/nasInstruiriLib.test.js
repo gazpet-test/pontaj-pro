@@ -12,19 +12,22 @@ const row = (o = {}) => ({ zi_id: 5, proiect_id: 7, data: '2027-03-15', pdf_path
 // fs în memorie: directoare + fișiere (cale → Buffer)
 function fsMem({ dirs = [], files = {} } = {}) {
   const d = new Set(dirs.map(x => path.resolve(x))), f = new Map(Object.entries(files).map(([k, v]) => [path.resolve(k), v]))
-  const jurnal = []
+  const jurnal = [], mtimes = new Map()
   return {
-    jurnal, dirs: d, files: f,
+    jurnal, dirs: d, files: f, mtimes,
     existsSync: p => d.has(path.resolve(p)) || f.has(path.resolve(p)),
-    statSync: p => ({ isDirectory: () => d.has(path.resolve(p)) }),
+    statSync: p => ({ isDirectory: () => d.has(path.resolve(p)), mtimeMs: mtimes.get(path.resolve(p)) ?? 0 }),
     mkdirSync: (p) => { jurnal.push(['mkdir', path.resolve(p)]); d.add(path.resolve(p)) },
     readFileSync: p => f.get(path.resolve(p)),
     writeFileSync: (p, b) => { jurnal.push(['write', path.resolve(p)]); f.set(path.resolve(p), b) },
+    openSync: (p, flag) => { const k = path.resolve(p); if (flag === 'wx' && (f.has(k))) { const e = new Error('exists'); e.code = 'EEXIST'; throw e } jurnal.push(['lock', k]); f.set(k, Buffer.alloc(0)); mtimes.set(k, Date.now()); return k },
+    closeSync: () => {},
+    unlinkSync: p => { const k = path.resolve(p); if (!f.has(k)) { const e = new Error('nu exista'); e.code = 'ENOENT'; throw e } jurnal.push(['unlock', k]); f.delete(k) },
     renameSync: (a, b) => { jurnal.push(['rename', path.resolve(a), path.resolve(b)]); f.set(path.resolve(b), f.get(path.resolve(a))); f.delete(path.resolve(a)) },
   }
 }
 const mediu = (o = {}) => {
-  const rpc = vi.fn(async () => ({ data: true, error: null })), descarca = vi.fn(o.descarca || (async () => PDF)), log = vi.fn()
+  const rpc = vi.fn(async (n) => (o.rpcRez && o.rpcRez[n]) || { data: true, error: null }), descarca = vi.fn(o.descarca || (async () => PDF)), log = vi.fn()
   return { rpc, descarca, log, fs: o.fs || fsMem({ dirs: [BASE, path.join(BASE, 'Lot 1 - Prunisor')] }) }
 }
 
@@ -48,43 +51,62 @@ describe('validări', () => {
 
 describe('proceseaza', () => {
   it('calea fericită: subfolderul se creează, PDF-ul se scrie atomic (tmp → rename), apoi se marchează în BD cu calea relativă', async () => {
-    const m = mediu(); const r = await proceseaza({ rows: [row()], rpc: m.rpc, descarca: m.descarca, fs: m.fs, base: BASE, log: m.log })
+    const m = mediu(); const r = await proceseaza({ rows: [row()], rpc: m.rpc, descarca: m.descarca, fs: m.fs, base: BASE, log: m.log, sufixTmp: () => 'abc' })
     expect(r).toEqual({ copiate: 1, sarite: 0, esuate: 0 })
     const dir = path.join(BASE, 'Lot 1 - Prunisor', 'instruiri zilnice'); const fis = path.join(dir, 'instruiri_zilnice_2027-03-15.pdf')
-    expect(m.fs.jurnal).toEqual([['mkdir', dir], ['write', fis + '.tmp'], ['rename', fis + '.tmp', fis]])
+    const lockul = path.join(dir, '.instruiri_5.lock')
+    expect(m.fs.jurnal).toEqual([['mkdir', dir], ['lock', lockul], ['write', fis + '.abc.tmp'], ['rename', fis + '.abc.tmp', fis], ['unlock', lockul]])
     expect(m.fs.files.get(fis)).toBe(PDF)
-    expect(m.rpc).toHaveBeenCalledWith('fn_instruiri_nas_marcheaza', { p_zi: 5, p_nas_path: 'Proiecte_in_Executie/Lot 1 - Prunisor/instruiri zilnice/instruiri_zilnice_2027-03-15.pdf' })
+    expect(m.rpc).toHaveBeenCalledWith('fn_instruiri_nas_marcheaza', { p_zi: 5, p_pdf_path: '7/instruiri/2027-03-15/instruiri_2027-03-15_ab12cd.pdf', p_nas_path: 'Proiecte_in_Executie/Lot 1 - Prunisor/instruiri zilnice/instruiri_zilnice_2027-03-15.pdf' })
   })
-  it('folderul PROIECTULUI lipsește pe NAS → sărit (nu se creează foldere de proiect); fără folder_nas → sărit; cale invalidă → sărit; nimic descărcat / marcat', async () => {
-    for (const [z, fs] of [[row(), fsMem({ dirs: [BASE] })], [row({ folder_nas: null }), undefined], [row({ cale_ok: false }), undefined], [row({ pdf_path: '9/instruiri/2027-03-15/instruiri_2027-03-15_ab.pdf' }), undefined], [row({ folder_nas: '../x' }), undefined]]) {
+  it('folderul PROIECTULUI lipsește pe NAS / cale invalidă / folder_nas invalid → sărit și NOTAT ca eșec (rotația cozii); fără folder_nas → sărit fără notă; nimic descărcat, scris sau marcat', async () => {
+    const cazuri = [[row(), fsMem({ dirs: [BASE] }), 'folderul proiectului'], [row({ cale_ok: false }), undefined, 'calea PDF'], [row({ pdf_path: '9/instruiri/2027-03-15/instruiri_2027-03-15_ab.pdf' }), undefined, 'calea PDF'], [row({ folder_nas: '../x' }), undefined, 'folder_nas invalid']]
+    for (const [z, fs, motiv] of cazuri) {
       const m = mediu({ fs }); const r = await proceseaza({ rows: [z], rpc: m.rpc, descarca: m.descarca, fs: m.fs, base: BASE, log: m.log })
-      expect(r).toEqual({ copiate: 0, sarite: 1, esuate: 0 }); expect(m.descarca).not.toHaveBeenCalled(); expect(m.rpc).not.toHaveBeenCalled(); expect(m.fs.jurnal.filter(x => x[0] !== 'read')).toEqual([])
+      expect(r).toEqual({ copiate: 0, sarite: 1, esuate: 0 }); expect(m.descarca).not.toHaveBeenCalled(); expect(m.fs.jurnal).toEqual([])
+      expect(m.rpc.mock.calls.map(c => c[0])).toEqual(['fn_instruiri_nas_esec']); expect(m.rpc.mock.calls[0][1].p_eroare).toMatch(new RegExp(motiv, 'i'))
     }
+    const m = mediu(); const r = await proceseaza({ rows: [row({ folder_nas: null })], rpc: m.rpc, descarca: m.descarca, fs: m.fs, base: BASE, log: m.log })
+    expect(r.sarite).toBe(1); expect(m.rpc).not.toHaveBeenCalled(); expect(m.fs.jurnal).toEqual([])
   })
   it('fișier existent cu ACELAȘI conținut: nu se rescrie, doar se marchează (idempotent); cu ALT conținut: nu se suprascrie, se scrie cu sufix _<id dosar>', async () => {
     const fis = path.join(BASE, 'Lot 1 - Prunisor', 'instruiri zilnice', 'instruiri_zilnice_2027-03-15.pdf')
     let m = mediu({ fs: fsMem({ dirs: [BASE, path.join(BASE, 'Lot 1 - Prunisor'), path.dirname(fis)], files: { [fis]: PDF } }) })
-    expect((await proceseaza({ rows: [row()], rpc: m.rpc, descarca: m.descarca, fs: m.fs, base: BASE, log: m.log })).copiate).toBe(1)
-    expect(m.fs.jurnal).toEqual([]); expect(m.rpc).toHaveBeenCalledTimes(1)
+    expect((await proceseaza({ rows: [row()], rpc: m.rpc, descarca: m.descarca, fs: m.fs, base: BASE, log: m.log, sufixTmp: () => 'abc' })).copiate).toBe(1)
+    expect(m.fs.jurnal.filter(x => x[0] === 'write' || x[0] === 'rename')).toEqual([]); expect(m.rpc).toHaveBeenCalledTimes(1)
     const altul = Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(300, 9)])
     m = mediu({ fs: fsMem({ dirs: [BASE, path.join(BASE, 'Lot 1 - Prunisor'), path.dirname(fis)], files: { [fis]: altul } }) })
-    await proceseaza({ rows: [row()], rpc: m.rpc, descarca: m.descarca, fs: m.fs, base: BASE, log: m.log })
+    await proceseaza({ rows: [row()], rpc: m.rpc, descarca: m.descarca, fs: m.fs, base: BASE, log: m.log, sufixTmp: () => 'abc' })
     expect(m.fs.files.get(fis)).toBe(altul); expect(m.fs.files.get(fis.replace('.pdf', '_5.pdf'))).toBe(PDF)
     expect(m.rpc.mock.calls[0][1].p_nas_path).toMatch(/instruiri_zilnice_2027-03-15_5\.pdf$/)
   })
-  it('descărcare eșuată / nu e PDF / marcare respinsă → „esuat”; NU se marchează copiat decât după scriere', async () => {
+  it('LOCK pe dosar: o altă instanță activă (lock proaspăt) → sărit fără scriere; lock vechi de > 10 minute (proces mort) → preluat; lock-ul se eliberează și după eșec', async () => {
+    const dir = path.join(BASE, 'Lot 1 - Prunisor', 'instruiri zilnice'); const lockul = path.join(dir, '.instruiri_5.lock')
+    let m = mediu({ fs: fsMem({ dirs: [BASE, path.join(BASE, 'Lot 1 - Prunisor'), dir], files: { [lockul]: Buffer.alloc(0) } }) }); m.fs.mtimes.set(lockul, 1_000_000)
+    let r = await proceseaza({ rows: [row()], rpc: m.rpc, descarca: m.descarca, fs: m.fs, base: BASE, log: m.log, acum: () => 1_000_000 + 60_000 })
+    expect(r).toEqual({ copiate: 0, sarite: 1, esuate: 0 }); expect(m.fs.jurnal.filter(x => x[0] === 'write')).toEqual([]); expect(m.fs.files.has(lockul)).toBe(true)   // lock-ul altuia rămâne
+    m = mediu({ fs: fsMem({ dirs: [BASE, path.join(BASE, 'Lot 1 - Prunisor'), dir], files: { [lockul]: Buffer.alloc(0) } }) }); m.fs.mtimes.set(lockul, 1_000_000)
+    r = await proceseaza({ rows: [row()], rpc: m.rpc, descarca: m.descarca, fs: m.fs, base: BASE, log: m.log, sufixTmp: () => 'abc', acum: () => 1_000_000 + 11 * 60_000 })
+    expect(r.copiate).toBe(1); expect(m.fs.files.has(lockul)).toBe(false)
+    m = mediu(); m.rpc.mockImplementation(async n => (n === 'fn_instruiri_nas_marcheaza' ? { data: null, error: { message: 'baza jos' } } : { data: true, error: null }))
+    r = await proceseaza({ rows: [row()], rpc: m.rpc, descarca: m.descarca, fs: m.fs, base: BASE, log: m.log, sufixTmp: () => 'abc' })
+    expect(r.esuate).toBe(1); expect(m.fs.files.has(lockul)).toBe(false)   // eliberat și la eșec
+  })
+  it('descărcare eșuată / nu e PDF → „esuat” notat; marcare respinsă (false) sau cu eroare → „esuat” (NU succes); nimic marcat copiat fără scriere', async () => {
     let m = mediu({ descarca: async () => { throw new Error('storage jos') } })
-    expect(await proceseaza({ rows: [row()], rpc: m.rpc, descarca: m.descarca, fs: m.fs, base: BASE, log: m.log })).toEqual({ copiate: 0, sarite: 0, esuate: 1 }); expect(m.rpc).not.toHaveBeenCalled()
+    expect(await proceseaza({ rows: [row()], rpc: m.rpc, descarca: m.descarca, fs: m.fs, base: BASE, log: m.log })).toEqual({ copiate: 0, sarite: 0, esuate: 1 })
+    expect(m.rpc.mock.calls.map(c => c[0])).toEqual(['fn_instruiri_nas_esec'])
     m = mediu({ descarca: async () => Buffer.from('nu-e-pdf'.repeat(40)) })
     expect((await proceseaza({ rows: [row()], rpc: m.rpc, descarca: m.descarca, fs: m.fs, base: BASE, log: m.log })).esuate).toBe(1); expect(m.fs.jurnal).toEqual([])
-    m = mediu(); m.rpc.mockResolvedValue({ data: null, error: { message: 'baza jos' } })
-    expect((await proceseaza({ rows: [row()], rpc: m.rpc, descarca: m.descarca, fs: m.fs, base: BASE, log: m.log })).esuate).toBe(1)
+    m = mediu({ rpcRez: { fn_instruiri_nas_marcheaza: { data: false, error: null } } })
+    expect((await proceseaza({ rows: [row()], rpc: m.rpc, descarca: m.descarca, fs: m.fs, base: BASE, log: m.log, sufixTmp: () => 'abc' })).esuate).toBe(1)
+    expect(m.rpc.mock.calls.some(c => c[0] === 'fn_instruiri_nas_esec' && /marcare respinsa/.test(c[1].p_eroare))).toBe(true)
   })
-  it('DRY RUN: nu scrie nimic și nu marchează; un dosar eșuat nu oprește următoarele', async () => {
+  it('DRY RUN: nu scrie, nu marchează, nu notează eșecuri; un dosar eșuat nu oprește următoarele', async () => {
     let m = mediu(); const r = await proceseaza({ rows: [row()], rpc: m.rpc, descarca: m.descarca, fs: m.fs, base: BASE, dryRun: true, log: m.log })
     expect(r.copiate).toBe(1); expect(m.fs.jurnal).toEqual([]); expect(m.rpc).not.toHaveBeenCalled()
     m = mediu({ descarca: vi.fn().mockRejectedValueOnce(new Error('x')).mockResolvedValue(PDF) })
-    const r2 = await proceseaza({ rows: [row({ zi_id: 5 }), row({ zi_id: 6, data: '2027-03-16', pdf_path: '7/instruiri/2027-03-16/instruiri_2027-03-16_ab12cd.pdf' })], rpc: m.rpc, descarca: m.descarca, fs: m.fs, base: BASE, log: m.log })
+    const r2 = await proceseaza({ rows: [row({ zi_id: 5 }), row({ zi_id: 6, data: '2027-03-16', pdf_path: '7/instruiri/2027-03-16/instruiri_2027-03-16_ab12cd.pdf' })], rpc: m.rpc, descarca: m.descarca, fs: m.fs, base: BASE, log: m.log, sufixTmp: () => 'abc' })
     expect(r2).toEqual({ copiate: 1, sarite: 0, esuate: 1 })
   })
 })

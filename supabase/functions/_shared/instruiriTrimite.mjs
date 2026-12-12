@@ -6,6 +6,12 @@ export const EXPEDITOR = 'PontajPRO <rapoarte@gazpet.ro>'
 const RE_EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/
 export const esteEmail = s => typeof s === 'string' && s.length <= 254 && RE_EMAIL.test(s)
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+// aceeași regulă ca în SQL (ziua dosarului, înainte de 09:00 ora României): a doua verificare, chiar înainte de apelul Resend (revendicarea a putut fi făcută cu câteva secunde în urmă)
+const FMT = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Bucharest', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+export function inFereastra(acum, data) {
+  const p = Object.fromEntries(FMT.formatToParts(acum).map(x => [x.type, x.value]))
+  return `${p.year}-${p.month}-${p.day}` === data && Number(p.hour) * 60 + Number(p.minute) < 9 * 60
+}
 export const dataRo = d => { const [a, l, z] = String(d).split('-'); return `${z}.${l}.${a}` }
 
 // aceeași formă ca fn_instruiri_cale_pdf_ok din SQL (a doua verificare, la consumator): <proiect>/instruiri/<data>/instruiri_<data>_<sufix>.pdf
@@ -56,7 +62,8 @@ const dupa = (x, n) => (Array.isArray(x) ? x : []).slice(0, n)
 
 // ── modul „cron”: expirare → dosare de trimis → alerte. `rpc(nume, args)` = client service_role; `descarca(cale)` → Uint8Array | null; `trimite(args)` = trimiteResend legat de fetch + cheie.
 export async function proceseazaCron({ acum, rpc, descarca, trimite, jurnal = () => {} }) {
-  const iso = acum.toISOString()
+  const acumFn = typeof acum === 'function' ? acum : () => acum   // ora se CITEȘTE din nou la fiecare revendicare / înainte de trimitere (o rulare lungă nu lucrează cu o oră veche)
+  const iso = acumFn().toISOString()
   const rez = { expirate: 0, dosare: [], alerte: [] }
   const apel = async (nume, args) => { const r = await rpc(nume, args); if (r.error) throw new Error(`${nume}: ${r.error.message || r.error}`); return r.data }
   rez.expirate = Number(await apel('fn_instruiri_trimitere_expira', { p_acum: iso })) || 0
@@ -64,14 +71,15 @@ export async function proceseazaCron({ acum, rpc, descarca, trimite, jurnal = ()
     const intrare = { zi_id: z.zi_id, rezultat: null }
     rez.dosare.push(intrare)
     try {
-      if (!(await apel('fn_instruiri_trimitere_revendica', { p_zi: z.zi_id, p_acum: iso }))) { intrare.rezultat = 'deja_revendicat'; continue }
+      if (!(await apel('fn_instruiri_trimitere_revendica', { p_zi: z.zi_id, p_acum: acumFn().toISOString() }))) { intrare.rezultat = 'deja_revendicat'; continue }
       const destinatari = dupa(z.destinatari, 10).filter(esteEmail)
       const rezultat = async (stare, catre, id, eroare) => { await apel('fn_instruiri_trimitere_rezultat', { p_zi: z.zi_id, p_stare: stare, p_catre: catre, p_id_extern: id || null, p_eroare: eroare || null }); intrare.rezultat = stare }
       if (!z.cale_ok || !caleOk(z.proiect_id, z.data, z.pdf_path)) { await rezultat('esuat', null, null, 'calea PDF-ului nu respecta forma <proiect>/instruiri/<data>/…: nu se ataseaza'); continue }
-      if (!destinatari.length) { await rezultat('esuat', null, null, 'niciun destinatar: MP / seful de santier nu au profil cu email valid'); continue }
+      if (!destinatari.length || dupa(z.lipsa, 5).length) { await rezultat('esuat', null, null, `lipsesc adrese de mail valide pentru: ${dupa(z.lipsa, 5).join(', ') || 'MP / sef de santier'} (profiles.email)`); continue }
       let bytes = null
       try { bytes = await descarca(z.pdf_path) } catch (e) { await rezultat('esuat', null, null, 'descarcare PDF: ' + String(e?.message || e).slice(0, 200)); continue }
       if (!pdfValid(bytes)) { await rezultat('esuat', null, null, 'PDF lipsa / prea mare / nu e PDF'); continue }
+      if (!inFereastra(acumFn(), z.data)) { await rezultat('esuat', null, null, 'termenul de 09:00 a trecut intre revendicare si trimitere: nu se mai trimite automat'); continue }
       const mail = emailDosar({ proiectNume: z.proiect_nume, data: z.data })
       const r = await trimite({ to: destinatari, subject: mail.subject, html: mail.html, atasament: { nume: numeFisier(z.data, z.proiect_id), bytes }, cheieIdempotenta: `instruiri-zi-${z.zi_id}` })
       await rezultat(r.stare, r.stare === 'trimis' ? destinatari : null, r.id, r.eroare)
@@ -84,11 +92,11 @@ export async function proceseazaCron({ acum, rpc, descarca, trimite, jurnal = ()
     const intrare = { proiect_id: a.proiect_id, tip: a.tip, rezultat: null }
     rez.alerte.push(intrare)
     try {
-      const id = await apel('fn_instruiri_alerta_revendica', { p_proiect: a.proiect_id, p_data: a.data, p_tip: a.tip, p_acum: iso })
+      const id = await apel('fn_instruiri_alerta_revendica', { p_proiect: a.proiect_id, p_data: a.data, p_tip: a.tip, p_acum: acumFn().toISOString() })
       if (id == null) { intrare.rezultat = 'deja_revendicata'; continue }
       const destinatari = dupa(a.destinatari, 5).filter(esteEmail)
       const rezultat = async (stare, catre, eroare) => { await apel('fn_instruiri_alerta_rezultat', { p_id: id, p_stare: stare, p_catre: catre, p_eroare: eroare || null }); intrare.rezultat = stare }
-      if (!destinatari.length) { await rezultat('esuat', null, 'MP-ul nu are profil cu email valid'); continue }
+      if (!destinatari.length || dupa(a.lipsa, 5).length) { await rezultat('esuat', null, 'MP-ul nu are profil cu email valid'); continue }
       const mail = emailAlerta({ proiectNume: a.proiect_nume, data: a.data, tip: a.tip })
       const r = await trimite({ to: destinatari, subject: mail.subject, html: mail.html, cheieIdempotenta: `instruiri-alerta-${a.proiect_id}-${a.data}-${a.tip}` })
       await rezultat(r.stare, r.stare === 'trimis' ? destinatari : null, r.eroare)
@@ -113,7 +121,7 @@ export async function proceseazaManual({ ziId, confirmaTarziu, rpcUser, rpc, des
   try {
     const destinatari = dupa(z.destinatari, 10).filter(esteEmail)
     if (!z.cale_ok || !caleOk(z.proiect_id, z.data, z.pdf_path)) { await rezultat('esuat', null, null, 'calea PDF-ului nu respecta forma asteptata: nu se ataseaza'); return { status: 422, corp: { ok: false, mesaj: 'Calea PDF-ului nu e valida: nu se trimite.' } } }
-    if (!destinatari.length) { await rezultat('esuat', null, null, 'niciun destinatar cu email valid'); return { status: 422, corp: { ok: false, mesaj: 'MP-ul / șeful de șantier nu au email pe profil.' } } }
+    if (!destinatari.length || dupa(z.lipsa, 5).length) { await rezultat('esuat', null, null, `lipsesc adrese de mail valide pentru: ${dupa(z.lipsa, 5).join(', ') || 'MP / sef de santier'}`); return { status: 422, corp: { ok: false, mesaj: 'MP-ul / șeful de șantier nu au toți email pe profil: nu se trimite.' } } }
     let bytes = null
     try { bytes = await descarca(z.pdf_path) } catch (e) { await rezultat('esuat', null, null, 'descarcare PDF: ' + String(e?.message || e).slice(0, 200)); return { status: 502, corp: { ok: false, mesaj: 'Nu am putut citi PDF-ul.' } } }
     if (!pdfValid(bytes)) { await rezultat('esuat', null, null, 'PDF lipsa / prea mare / nu e PDF'); return { status: 422, corp: { ok: false, mesaj: 'PDF-ul lipsește sau nu e valid.' } } }

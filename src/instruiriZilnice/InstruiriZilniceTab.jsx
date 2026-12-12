@@ -295,7 +295,7 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
                 {ctx.zi.trimitere_stare === 'trimis' && ctx.zi.trimis_la ? ` (${new Date(ctx.zi.trimis_la).toLocaleString('ro-RO')}${ctx.zi.trimis_catre?.length ? ' → ' + ctx.zi.trimis_catre.join(', ') : ''})` : ''}
                 {(ctx.zi.trimitere_stare === 'esuat' || ctx.zi.trimitere_stare === 'necunoscut') && ctx.zi.trimitere_eroare ? ` — ${ctx.zi.trimitere_eroare}` : ''}
                 {ctx.zi.trimitere_stare === 'necunoscut' ? ' · verifică în Resend / Trimise înainte să retrimiți' : ''}
-                {' · '}NAS: <b data-test="nas">{ctx.zi.nas_synced ? 'copiat' : (ctx.setari?.folder_nas ? 'în așteptare' : 'fără folder setat')}</b>
+                {' · '}NAS: <b data-test="nas">{ctx.zi.nas_synced ? 'copiat' : (ctx.setari?.folder_nas ? 'în așteptare' : 'fără folder setat')}</b>{!ctx.zi.nas_synced && ctx.zi.nas_eroare ? <span data-test="nas-eroare"> — ultima încercare: {ctx.zi.nas_eroare}</span> : ''}
               </div>
             )}
             {!ctx.setari?.cod_transgaz && <div style={{ ...Sx.mic, color: G.yellow, marginTop: 6 }}>Codul Transgaz din subsol nu e setat (⚙️ Setări proiect).</div>}

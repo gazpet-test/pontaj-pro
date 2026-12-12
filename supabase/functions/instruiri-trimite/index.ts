@@ -31,7 +31,7 @@ Deno.serve(async (req: Request) => {
 
   if (corp.mod === 'cron') {
     if (!(await esteApelIntern(req, sb as never))) return json({ ok: false, mesaj: 'Neautorizat.' }, 401)   // fara antet intern valid: nimic nu ruleaza
-    try { return json({ ok: true, ...(await proceseazaCron({ acum: new Date(), rpc, descarca, trimite, jurnal: (...a: unknown[]) => console.error('instruiri-trimite', ...a) })) }) }
+    try { return json({ ok: true, ...(await proceseazaCron({ acum: () => new Date(), rpc, descarca, trimite, jurnal: (...a: unknown[]) => console.error('instruiri-trimite', ...a) })) }) }
     catch (e) { console.error('instruiri-trimite cron', e); return json({ ok: false, mesaj: 'Eroare la rulare.' }, 500) }
   }
 

@@ -1,11 +1,11 @@
 // Teste pentru supabase/functions/_shared/instruiriTrimite.mjs (logica funcției edge „instruiri-trimite”, E4). Fără rețea: RPC, Storage și Resend sunt injectate.
 import { describe, it, expect, vi } from 'vitest'
-import { caleOk, esteEmail, pdfValid, emailDosar, emailAlerta, numeFisier, trimiteResend, proceseazaCron, proceseazaManual, MAX_PDF, EXPEDITOR } from '../supabase/functions/_shared/instruiriTrimite.mjs'
+import { caleOk, inFereastra, esteEmail, pdfValid, emailDosar, emailAlerta, numeFisier, trimiteResend, proceseazaCron, proceseazaManual, MAX_PDF, EXPEDITOR } from '../supabase/functions/_shared/instruiriTrimite.mjs'
 
 const PDF = Uint8Array.from([0x25, 0x50, 0x44, 0x46, 0x2d, ...new Array(200).fill(7)])
 const ACUM = new Date('2027-03-15T06:10:00Z')
-const dosar = (o = {}) => ({ zi_id: 5, proiect_id: 7, data: '2027-03-15', pdf_path: '7/instruiri/2027-03-15/instruiri_2027-03-15_ab12cd.pdf', cale_ok: true, proiect_nume: 'Lot 1 <b>x</b>', destinatari: ['mp@t.ro', 'sef@t.ro'], ...o })
-const alerta = (o = {}) => ({ proiect_id: 7, proiect_nume: 'Lot 1', data: '2027-03-15', tip: '0830', destinatari: ['mp@t.ro'], ...o })
+const dosar = (o = {}) => ({ zi_id: 5, proiect_id: 7, data: '2027-03-15', pdf_path: '7/instruiri/2027-03-15/instruiri_2027-03-15_ab12cd.pdf', cale_ok: true, proiect_nume: 'Lot 1 <b>x</b>', destinatari: ['mp@t.ro', 'sef@t.ro'], lipsa: [], ...o })
+const alerta = (o = {}) => ({ proiect_id: 7, proiect_nume: 'Lot 1', data: '2027-03-15', tip: '0830', destinatari: ['mp@t.ro'], lipsa: [], ...o })
 
 // RPC fals: ține evidența apelurilor; răspunsurile se configurează pe nume
 function mediu({ dosare = [], alerte = [], revendica = true, alertaId = 11, erori = {}, descarca = async () => PDF, trimite = async () => ({ stare: 'trimis', id: 're_1' }) } = {}) {
@@ -40,6 +40,16 @@ describe('helpers', () => {
     expect(m.html).not.toContain('<script>'); expect(m.html).toContain('&lt;script&gt;'); expect(m.subject).toBe('Instruiri zilnice 15.03.2027 — Lot <script>alert(1)</script> "x"')
     expect(emailAlerta({ proiectNume: 'L', data: '2027-03-15', tip: '0850' }).subject).toMatch(/^URGENT/); expect(emailAlerta({ proiectNume: 'L', data: '2027-03-15', tip: '0830' }).subject).not.toMatch(/URGENT/)
     expect(numeFisier('2027-03-15', 7)).toBe('instruiri_zilnice_2027-03-15_proiect7.pdf')
+  })
+})
+
+describe('inFereastra (a doua verificare a termenului)', () => {
+  it('doar în ziua dosarului și înainte de 09:00 ora României (iarna EET și vara EEST)', () => {
+    expect(inFereastra(new Date('2027-03-15T06:59:59Z'), '2027-03-15')).toBe(true)    // 08:59:59 EET
+    expect(inFereastra(new Date('2027-03-15T07:00:00Z'), '2027-03-15')).toBe(false)   // 09:00:00 EET
+    expect(inFereastra(new Date('2027-04-06T05:59:59Z'), '2027-04-06')).toBe(true)    // 08:59:59 EEST
+    expect(inFereastra(new Date('2027-04-06T06:00:00Z'), '2027-04-06')).toBe(false)   // 09:00:00 EEST
+    expect(inFereastra(new Date('2027-03-16T05:00:00Z'), '2027-03-15')).toBe(false)   // altă zi
   })
 })
 
@@ -87,6 +97,17 @@ describe('proceseazaCron — dosare', () => {
     m = mediu({ dosare: [dosar({ destinatari: ['nu-e-email', 'ok@t.ro', 'a b@c.ro'] })] }); await proceseazaCron(m.argumente)
     expect(m.tr.mock.calls[0][0].to).toEqual(['ok@t.ro'])
   })
+  it('lipsește adresa unui rol configurat (MP sau șef de șantier): NU pleacă mailul către celălalt; „esuat” cu rolul lipsă în motiv', async () => {
+    const m = mediu({ dosare: [dosar({ destinatari: ['mp@t.ro'], lipsa: ['sef de santier'] })] }); await proceseazaCron(m.argumente)
+    expect(m.tr).not.toHaveBeenCalled(); expect(m.desc).not.toHaveBeenCalled(); expect(rezultate(m)[0]).toMatchObject({ p_stare: 'esuat', p_catre: null }); expect(rezultate(m)[0].p_eroare).toMatch(/sef de santier/)
+  })
+  it('ora se citește DIN NOU la fiecare revendicare (nu o singură dată la început) și termenul se reverifică înainte de Resend: o rulare care trece de 09:00 nu mai trimite', async () => {
+    const ore = [new Date('2027-03-15T06:59:30Z'), new Date('2027-03-15T06:59:30Z'), new Date('2027-03-15T07:00:05Z')]; let k = 0
+    const m = mediu({ dosare: [dosar()] }); m.argumente.acum = () => ore[Math.min(k++, ore.length - 1)]
+    const r = await proceseazaCron(m.argumente)
+    const rev = m.apeluri.find(a => a[0] === 'fn_instruiri_trimitere_revendica')[1]; expect(rev.p_acum).toBe('2027-03-15T06:59:30.000Z')
+    expect(m.tr).not.toHaveBeenCalled(); expect(rezultate(m)[0]).toMatchObject({ p_stare: 'esuat' }); expect(rezultate(m)[0].p_eroare).toMatch(/09:00/); expect(r.dosare[0].rezultat).toBe('esuat')
+  })
   it('descărcare eșuată / PDF lipsă / nu e PDF / prea mare → „esuat”, fără mail', async () => {
     for (const descarca of [async () => { throw new Error('not found') }, async () => null, async () => Uint8Array.from([1, 2, 3, 4, 5, 6]), async () => new Uint8Array(MAX_PDF + 1)]) {
       const m = mediu({ dosare: [dosar()], descarca }); await proceseazaCron(m.argumente)
@@ -133,7 +154,7 @@ describe('proceseazaCron — alerte', () => {
 describe('proceseazaManual („Trimite acum”)', () => {
   const manual = (o = {}) => {
     const apeluri = []
-    const rpcUser = vi.fn(async (n, a) => { apeluri.push([n, a]); return o.userRez ?? { data: [{ zi_id: 5, proiect_id: 7, data: '2027-03-15', pdf_path: '7/instruiri/2027-03-15/instruiri_2027-03-15_ab12cd.pdf', cale_ok: true, proiect_nume: 'L', destinatari: ['mp@t.ro'], tarziu: false }], error: null } })
+    const rpcUser = vi.fn(async (n, a) => { apeluri.push([n, a]); return o.userRez ?? { data: [{ zi_id: 5, proiect_id: 7, data: '2027-03-15', pdf_path: '7/instruiri/2027-03-15/instruiri_2027-03-15_ab12cd.pdf', cale_ok: true, proiect_nume: 'L', destinatari: ['mp@t.ro'], lipsa: [], tarziu: false }], error: null } })
     const rpc = vi.fn(async (n, a) => { apeluri.push([n, a]); return { data: true, error: null } })
     const tr = vi.fn(o.trimite || (async () => ({ stare: 'trimis', id: 're_m' }))), desc = vi.fn(o.descarca || (async () => PDF))
     return { apeluri, rpcUser, rpc, tr, desc, arg: { ziId: 'ziId' in o ? o.ziId : 5, confirmaTarziu: o.confirma, rpcUser, rpc, descarca: desc, trimite: tr } }
@@ -161,6 +182,10 @@ describe('proceseazaManual („Trimite acum”)', () => {
       const m = manual(o); const r = await proceseazaManual(m.arg)
       expect(m.tr).not.toHaveBeenCalled(); expect(r.status).toBeGreaterThanOrEqual(422); expect(m.apeluri.at(-1)[1].p_stare).toBe('esuat')
     }
+  })
+  it('manual: lipsește adresa unui rol → „esuat” + 422, fără mail', async () => {
+    const m = manual({ userRez: { data: [{ zi_id: 5, proiect_id: 7, data: '2027-03-15', pdf_path: '7/instruiri/2027-03-15/instruiri_2027-03-15_ab12cd.pdf', cale_ok: true, proiect_nume: 'L', destinatari: ['mp@t.ro'], lipsa: ['sef de santier'] }], error: null } })
+    const r = await proceseazaManual(m.arg); expect(r.status).toBe(422); expect(m.tr).not.toHaveBeenCalled(); expect(m.apeluri.at(-1)[1].p_stare).toBe('esuat')
   })
   it('Resend: refuz → 502 „esuat”; necunoscut → 504 cu mesaj de verificare manuală', async () => {
     let r = await proceseazaManual(manual({ trimite: async () => ({ stare: 'esuat', eroare: 'Resend 422' }) }).arg); expect(r.status).toBe(502)

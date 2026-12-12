@@ -374,7 +374,11 @@ dom('InstruiriZilniceTab (jsdom + react-dom)', () => {
   })
   it('starea trimiterii și a NAS apare pe dosar: netrimis / trimis (cu destinatari) / eșuat (cu motiv) / necunoscut; NAS: în așteptare / copiat / fără folder', async () => {
     let u = await monteaza(clientFals({ zi: ZI_CONF({ trimitere_stare: 'esuat', trimitere_eroare: 'Resend 422' }), semnaturi: SEM_GOL }))
-    expect(u.q('trimitere').textContent).toMatch(/eșuat.*Resend 422/); expect(u.q('nas').textContent).toBe('fără folder setat')
+    expect(u.q('trimitere').textContent).toMatch(/eșuat.*Resend 422/); expect(u.q('nas').textContent).toBe('fără folder setat'); expect(u.q('nas-eroare')).toBeNull()
+  })
+  it('NAS: ultimul eșec al workerului se vede pe dosar cât timp nu e copiat', async () => {
+    const u = await monteaza(clientFals({ zi: ZI_CONF({ nas_eroare: 'folderul proiectului nu exista pe NAS' }), semnaturi: SEM_GOL, setari: { proiect_id: 7, instruiri_active: true, cod_transgaz: 'C', isu_text: 'I', supraveghetor_employee_id: null, folder_nas: 'Lot 1' } }))
+    expect(u.q('nas').textContent).toBe('în așteptare'); expect(u.q('nas-eroare').textContent).toMatch(/folderul proiectului nu exista/)
   })
   it('starea „trimis”: ora și destinatarii; NAS copiat', async () => {
     const u = await monteaza(clientFals({ zi: ZI_CONF({ status: 'trimis', trimitere_stare: 'trimis', trimis_la: '2026-12-14T06:10:00Z', trimis_catre: ['mp@t.ro', 'sef@t.ro'], nas_synced: true }), semnaturi: SEM_GOL }))

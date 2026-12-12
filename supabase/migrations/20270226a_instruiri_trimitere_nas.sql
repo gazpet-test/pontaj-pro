@@ -7,6 +7,7 @@
 --        CHECK: trimitere_stare = 'trimis' <=> status = 'trimis'. Revendicarea (netrimis → in_curs) e UN singur UPDATE condiționat: două execuții paralele nu trimit de două ori.
 --   2. public.instruiri_proiect_setari: + folder_nas (numele folderului proiectului în Proiecte_in_Executie; NULL = proiectul nu se copiază pe NAS), format validat (fără separatori de cale / „..”).
 --   3. public.instruiri_alerte — alertele de 08:30 / 08:50 către MP (o singură dată pe proiect / zi / tip: UNIQUE + revendicare atomică).
+--   3b. public.instruiri_zi: + nas_incercari / nas_ultima_incercare / nas_eroare (coada NAS rotește: un dosar eșuat / sărit nu mai blochează dosarele de după el).
 --   4. RPC-uri SECURITY DEFINER (proprietar postgres, search_path fix):
 --        service_role (edge-ul automat și workerul NAS): fn_instruiri_trimitere_de_facut / _revendica / _rezultat / _expira, fn_instruiri_alerte_de_facut / fn_instruiri_alerta_revendica / _rezultat,
 --          fn_instruiri_nas_de_facut / fn_instruiri_nas_marcheaza. REGULILE DE TIMP stau AICI (nu în client): trimitere automată doar în ziua dosarului, ≥ 5 minute după confirmare și ÎNAINTE de 09:00
@@ -78,6 +79,7 @@ ALTER TABLE public.instruiri_zi
   ADD CONSTRAINT instruiri_zi_trimitere_coerent_ck CHECK ((trimitere_stare = 'trimis') = (status = 'trimis')),
   ADD CONSTRAINT instruiri_zi_trimitere_curs_ck CHECK (trimitere_stare <> 'in_curs' OR trimitere_pornita_la IS NOT NULL);
 CREATE INDEX instruiri_zi_trimitere_ix ON public.instruiri_zi (confirmat_la) WHERE status = 'confirmat' AND trimitere_stare IN ('netrimis', 'in_curs');
+ALTER TABLE public.instruiri_zi ADD COLUMN nas_incercari integer NOT NULL DEFAULT 0, ADD COLUMN nas_ultima_incercare timestamptz, ADD COLUMN nas_eroare text;
 COMMENT ON COLUMN public.instruiri_zi.trimitere_stare IS 'Trimiterea PDF-ului pe mail: netrimis -> in_curs (revendicat) -> trimis / esuat / necunoscut (necunoscut NU se retrimite orbeste); 20270226a';
 
 -- 2. folderul NAS al proiectului (în Proiecte_in_Executie); NULL = fără copiere pe NAS
@@ -123,11 +125,21 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
                       AND btrim(pr.email) ~ '^[^@[:space:]]+@[^@[:space:]]+[.][^@[:space:]]+$'), ARRAY[]::text[])
 $fn$;
 
+-- rolurile (MP / șef de șantier) CONFIGURATE pe proiect care NU au profil cu email valid: dacă lista nu e goală, trimiterea nu pleacă (se cere AMBII destinatari; aceeași persoană pe ambele roluri = o singură adresă)
+CREATE FUNCTION public.fn_instruiri_destinatari_lipsa(p_proiect bigint, p_doar_mp boolean) RETURNS text[]
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
+  SELECT coalesce(array_remove(ARRAY[
+    CASE WHEN p.mp_employee_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.profiles pr WHERE pr.employee_id = p.mp_employee_id AND btrim(pr.email) ~ '^[^@[:space:]]+@[^@[:space:]]+[.][^@[:space:]]+$') THEN 'MP' END,
+    CASE WHEN NOT p_doar_mp AND p.sef_santier_employee_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.profiles pr WHERE pr.employee_id = p.sef_santier_employee_id AND btrim(pr.email) ~ '^[^@[:space:]]+@[^@[:space:]]+[.][^@[:space:]]+$') THEN 'sef de santier' END
+  ], NULL), ARRAY[]::text[])
+    FROM public.executie_proiecte p WHERE p.id = p_proiect
+$fn$;
+
 -- 5. trimiterea PDF-ului: ce e de făcut ACUM (regulile de timp stau aici: ziua dosarului, >= 5 minute după confirmare, înainte de 09:00 ora României)
 CREATE FUNCTION public.fn_instruiri_trimitere_de_facut(p_acum timestamptz)
-RETURNS TABLE (zi_id bigint, proiect_id bigint, data date, pdf_path text, cale_ok boolean, proiect_nume text, destinatari text[])
+RETURNS TABLE (zi_id bigint, proiect_id bigint, data date, pdf_path text, cale_ok boolean, proiect_nume text, destinatari text[], lipsa text[])
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
-  SELECT z.id, z.proiect_id, z.data, z.pdf_path, public.fn_instruiri_cale_pdf_ok(z.proiect_id, z.data, z.pdf_path), p.nume, public.fn_instruiri_destinatari(z.proiect_id, false)
+  SELECT z.id, z.proiect_id, z.data, z.pdf_path, public.fn_instruiri_cale_pdf_ok(z.proiect_id, z.data, z.pdf_path), p.nume, public.fn_instruiri_destinatari(z.proiect_id, false), public.fn_instruiri_destinatari_lipsa(z.proiect_id, false)
     FROM public.instruiri_zi z JOIN public.executie_proiecte p ON p.id = z.proiect_id
    WHERE z.status = 'confirmat' AND z.trimitere_stare = 'netrimis' AND z.pdf_path IS NOT NULL
      AND z.data = (p_acum AT TIME ZONE 'Europe/Bucharest')::date
@@ -183,9 +195,9 @@ END $fn$;
 
 -- 6. alertele: proiectele pornite, fără dosar confirmat / trimis în ziua de azi, în ferestrele 08:30–08:50 (tip 0830) și 08:50–09:00 (tip 0850), luni–sâmbătă; către MP
 CREATE FUNCTION public.fn_instruiri_alerte_de_facut(p_acum timestamptz)
-RETURNS TABLE (proiect_id bigint, proiect_nume text, data date, tip text, destinatari text[])
+RETURNS TABLE (proiect_id bigint, proiect_nume text, data date, tip text, destinatari text[], lipsa text[])
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
-  SELECT p.id, p.nume, l.zi, t.tip, public.fn_instruiri_destinatari(p.id, true)
+  SELECT p.id, p.nume, l.zi, t.tip, public.fn_instruiri_destinatari(p.id, true), public.fn_instruiri_destinatari_lipsa(p.id, true)
     FROM public.executie_proiecte p
     JOIN public.instruiri_proiect_setari s ON s.proiect_id = p.id AND s.instruiri_active
    CROSS JOIN LATERAL (SELECT (p_acum AT TIME ZONE 'Europe/Bucharest') AS loc, (p_acum AT TIME ZONE 'Europe/Bucharest')::date AS zi) l
@@ -219,30 +231,42 @@ BEGIN
   RETURN FOUND;
 END $fn$;
 
--- 7. coada NAS: dosare confirmate / trimise cu PDF, încă necopiate; folder_nas NULL = workerul le sare (nu ghicește folderul)
+-- 7. coada NAS: dosare confirmate / trimise cu PDF, încă necopiate, ale căror proiecte AU folder_nas (fără folder = nu intră în coadă, deci nu blochează pe nimeni); un dosar încercat în ultimele 10 minute
+--    așteaptă (rotație: cele neîncercate / cele mai vechi încercate primele) — un eșec persistent nu mai înfometează dosarele de după el
 CREATE FUNCTION public.fn_instruiri_nas_de_facut(p_limit integer)
 RETURNS TABLE (zi_id bigint, proiect_id bigint, data date, pdf_path text, cale_ok boolean, folder_nas text)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
   SELECT z.id, z.proiect_id, z.data, z.pdf_path, public.fn_instruiri_cale_pdf_ok(z.proiect_id, z.data, z.pdf_path), s.folder_nas
-    FROM public.instruiri_zi z LEFT JOIN public.instruiri_proiect_setari s ON s.proiect_id = z.proiect_id
+    FROM public.instruiri_zi z JOIN public.instruiri_proiect_setari s ON s.proiect_id = z.proiect_id AND s.folder_nas IS NOT NULL
    WHERE z.pdf_path IS NOT NULL AND NOT z.nas_synced AND z.status IN ('confirmat', 'trimis')
-   ORDER BY z.id LIMIT greatest(1, least(coalesce(p_limit, 20), 100))
+     AND (z.nas_ultima_incercare IS NULL OR z.nas_ultima_incercare < now() - interval '10 minutes')
+   ORDER BY coalesce(z.nas_ultima_incercare, '-infinity'::timestamptz), z.id LIMIT greatest(1, least(coalesce(p_limit, 20), 100))
 $fn$;
 
-CREATE FUNCTION public.fn_instruiri_nas_marcheaza(p_zi bigint, p_nas_path text) RETURNS boolean
+-- marcarea e legată de calea PDF-ului copiat (dacă dosarul ar avea alt PDF, nu se marchează) și întoarce false când nu a marcat nimic
+CREATE FUNCTION public.fn_instruiri_nas_marcheaza(p_zi bigint, p_pdf_path text, p_nas_path text) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
 BEGIN
-  IF p_nas_path IS NULL OR btrim(p_nas_path) = '' OR length(p_nas_path) > 500 THEN
-    RAISE EXCEPTION 'calea NAS invalida' USING ERRCODE = 'invalid_parameter_value';
+  IF p_nas_path IS NULL OR btrim(p_nas_path) = '' OR length(p_nas_path) > 500 OR p_pdf_path IS NULL OR btrim(p_pdf_path) = '' THEN
+    RAISE EXCEPTION 'cale invalida' USING ERRCODE = 'invalid_parameter_value';
   END IF;
-  UPDATE public.instruiri_zi SET nas_synced = true, nas_path = p_nas_path, nas_salvat_la = now(), updated_at = now()
-   WHERE id = p_zi AND pdf_path IS NOT NULL AND NOT nas_synced AND status IN ('confirmat', 'trimis');
+  UPDATE public.instruiri_zi SET nas_synced = true, nas_path = p_nas_path, nas_salvat_la = now(), nas_eroare = NULL, updated_at = now()
+   WHERE id = p_zi AND pdf_path = p_pdf_path AND NOT nas_synced AND status IN ('confirmat', 'trimis');
+  RETURN FOUND;
+END $fn$;
+
+-- esec / sarire: se notează încercarea (rotația cozii) și motivul, vizibil pe dosar; nu atinge dosarele deja copiate
+CREATE FUNCTION public.fn_instruiri_nas_esec(p_zi bigint, p_eroare text) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
+BEGIN
+  UPDATE public.instruiri_zi SET nas_incercari = nas_incercari + 1, nas_ultima_incercare = now(), nas_eroare = left(coalesce(p_eroare, 'fara detalii'), 300)
+   WHERE id = p_zi AND NOT nas_synced;
   RETURN FOUND;
 END $fn$;
 
 -- 8. butonul „Trimite acum” (utilizator cu drept de scriere pe proiect): dosar confirmat, trimitere netrimisă / eșuată; în afara ferestrei (după 09:00 sau altă zi) cere confirmare explicită
 CREATE FUNCTION public.fn_instruiri_trimite_manual_revendica(p_zi bigint, p_confirma_tarziu boolean)
-RETURNS TABLE (zi_id bigint, proiect_id bigint, data date, pdf_path text, cale_ok boolean, proiect_nume text, destinatari text[], tarziu boolean)
+RETURNS TABLE (zi_id bigint, proiect_id bigint, data date, pdf_path text, cale_ok boolean, proiect_nume text, destinatari text[], lipsa text[], tarziu boolean)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
 DECLARE v_proiect bigint; v_data date; v_pdf text; v_tarziu boolean;
 BEGIN
@@ -264,17 +288,17 @@ BEGIN
   END IF;
   UPDATE public.instruiri_zi z SET trimitere_stare = 'in_curs', trimitere_pornita_la = now(), trimitere_eroare = NULL, updated_at = now() WHERE z.id = p_zi;
   RETURN QUERY SELECT p_zi, v_proiect, v_data, v_pdf, public.fn_instruiri_cale_pdf_ok(v_proiect, v_data, v_pdf),
-                      (SELECT p.nume FROM public.executie_proiecte p WHERE p.id = v_proiect), public.fn_instruiri_destinatari(v_proiect, false), v_tarziu;
+                      (SELECT p.nume FROM public.executie_proiecte p WHERE p.id = v_proiect), public.fn_instruiri_destinatari(v_proiect, false), public.fn_instruiri_destinatari_lipsa(v_proiect, false), v_tarziu;
 END $fn$;
 
-REVOKE ALL ON FUNCTION public.fn_instruiri_cale_pdf_ok(bigint, date, text), public.fn_instruiri_destinatari(bigint, boolean) FROM PUBLIC, anon, authenticated, service_role;   -- interne: doar funcțiile DEFINER de mai jos le chemă
+REVOKE ALL ON FUNCTION public.fn_instruiri_cale_pdf_ok(bigint, date, text), public.fn_instruiri_destinatari(bigint, boolean), public.fn_instruiri_destinatari_lipsa(bigint, boolean) FROM PUBLIC, anon, authenticated, service_role;   -- interne: doar funcțiile DEFINER de mai jos le chemă
 REVOKE ALL ON FUNCTION public.fn_instruiri_trimitere_de_facut(timestamptz), public.fn_instruiri_trimitere_revendica(bigint, timestamptz), public.fn_instruiri_trimitere_rezultat(bigint, text, text[], text, text),
   public.fn_instruiri_trimitere_expira(timestamptz), public.fn_instruiri_alerte_de_facut(timestamptz), public.fn_instruiri_alerta_revendica(bigint, date, text, timestamptz),
-  public.fn_instruiri_alerta_rezultat(bigint, text, text[], text), public.fn_instruiri_nas_de_facut(integer), public.fn_instruiri_nas_marcheaza(bigint, text),
+  public.fn_instruiri_alerta_rezultat(bigint, text, text[], text), public.fn_instruiri_nas_de_facut(integer), public.fn_instruiri_nas_marcheaza(bigint, text, text), public.fn_instruiri_nas_esec(bigint, text),
   public.fn_instruiri_trimite_manual_revendica(bigint, boolean) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.fn_instruiri_trimitere_de_facut(timestamptz), public.fn_instruiri_trimitere_revendica(bigint, timestamptz), public.fn_instruiri_trimitere_rezultat(bigint, text, text[], text, text),
   public.fn_instruiri_trimitere_expira(timestamptz), public.fn_instruiri_alerte_de_facut(timestamptz), public.fn_instruiri_alerta_revendica(bigint, date, text, timestamptz),
-  public.fn_instruiri_alerta_rezultat(bigint, text, text[], text), public.fn_instruiri_nas_de_facut(integer), public.fn_instruiri_nas_marcheaza(bigint, text),
+  public.fn_instruiri_alerta_rezultat(bigint, text, text[], text), public.fn_instruiri_nas_de_facut(integer), public.fn_instruiri_nas_marcheaza(bigint, text, text), public.fn_instruiri_nas_esec(bigint, text),
   public.fn_instruiri_trimite_manual_revendica(bigint, boolean) TO service_role;
 GRANT EXECUTE ON FUNCTION public.fn_instruiri_trimite_manual_revendica(bigint, boolean) TO authenticated;
 
@@ -283,8 +307,9 @@ DECLARE
   v_srv regprocedure[] := ARRAY['public.fn_instruiri_trimitere_de_facut(timestamptz)'::regprocedure, 'public.fn_instruiri_trimitere_revendica(bigint,timestamptz)'::regprocedure,
     'public.fn_instruiri_trimitere_rezultat(bigint,text,text[],text,text)'::regprocedure, 'public.fn_instruiri_trimitere_expira(timestamptz)'::regprocedure,
     'public.fn_instruiri_alerte_de_facut(timestamptz)'::regprocedure, 'public.fn_instruiri_alerta_revendica(bigint,date,text,timestamptz)'::regprocedure,
-    'public.fn_instruiri_alerta_rezultat(bigint,text,text[],text)'::regprocedure, 'public.fn_instruiri_nas_de_facut(integer)'::regprocedure, 'public.fn_instruiri_nas_marcheaza(bigint,text)'::regprocedure];
-  v_int regprocedure[] := ARRAY['public.fn_instruiri_cale_pdf_ok(bigint,date,text)'::regprocedure, 'public.fn_instruiri_destinatari(bigint,boolean)'::regprocedure];
+    'public.fn_instruiri_alerta_rezultat(bigint,text,text[],text)'::regprocedure, 'public.fn_instruiri_nas_de_facut(integer)'::regprocedure, 'public.fn_instruiri_nas_marcheaza(bigint,text,text)'::regprocedure,
+    'public.fn_instruiri_nas_esec(bigint,text)'::regprocedure];
+  v_int regprocedure[] := ARRAY['public.fn_instruiri_cale_pdf_ok(bigint,date,text)'::regprocedure, 'public.fn_instruiri_destinatari(bigint,boolean)'::regprocedure, 'public.fn_instruiri_destinatari_lipsa(bigint,boolean)'::regprocedure];
   v_usr regprocedure := 'public.fn_instruiri_trimite_manual_revendica(bigint,boolean)'::regprocedure;
   v_p regprocedure;
 BEGIN
@@ -308,8 +333,8 @@ BEGIN
   IF NOT has_function_privilege('authenticated', v_usr, 'EXECUTE') OR NOT has_function_privilege('service_role', v_usr, 'EXECUTE') THEN
     RAISE EXCEPTION '20270226a: butonul „Trimite acum” trebuie sa fie chemabil de authenticated';
   END IF;
-  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_instruiri\_%') <> 28 THEN
-    RAISE EXCEPTION '20270226a: postconditie: 28 functii fn_instruiri_*';
+  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_instruiri\_%') <> 30 THEN
+    RAISE EXCEPTION '20270226a: postconditie: 30 functii fn_instruiri_*';
   END IF;
   IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.instruiri_alerte'::regclass) OR EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'instruiri_alerte')
      OR has_table_privilege('anon', 'public.instruiri_alerte', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE')
