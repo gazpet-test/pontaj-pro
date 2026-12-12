@@ -106,6 +106,16 @@ const completeaza = async (m, den, a, b, mod) => {
 }
 
 dom('CtcGenerareProtectie — traversări, rezumat și ciornă', () => {
+  it(numeDom('la schimbarea tronsonului traversările scrise pe cel vechi nu rămân (se pornește de la zero / propunerile noului tronson)'), async () => {
+    pregateste()
+    fals.tabele.executie_tronsoane.push({ id: 8, cod: 'T4', proiect_id: 5, km_start_m: 10000, km_end_m: 14000 })
+    const m = await monteaza(<CtcGenerareProtectie cfg={CFG} carte={CARTE} doc={DOC} onClose={() => {}} genereazaPdf={vi.fn()} />)
+    await completeaza(m, 'Vechi', '6+024', '6+060', 'foraj')
+    expect(m.text()).toContain('4 buc suduri')
+    await scrie(m, 'select', '8')
+    expect(m.d.querySelector('[data-traversare="0"] [data-camp="denumire"]').value).toBe('')
+    expect(m.text()).not.toContain('4 buc suduri')
+  })
   it(numeDom('traversările cu tub din registrul cărții sunt propuse; rezumatul arată concluzia'), async () => {
     pregateste()
     fals.tabele.ctc_subtraversari = [{ id: 1, carte_id: 2, tronson_id: 7, stare: 'activa', tip: 'tub_protectie', cod: 'Prop 1', km_start_m: 6024, km_end_m: 6060, metoda: 'foraj_orizontal' }]

@@ -29,6 +29,7 @@ export default function CtcGenerareProtectie({ carte, doc, profile, onClose, onA
   const [lucru, setLucru] = useState(null)
   const [eroare, setEroare] = useState(null)
   const gen = useRef(0)
+  const travPentru = useRef(null)   // tronsonul pentru care sunt traversările din tabel
   const viu = useRef(true)
   useEffect(() => { viu.current = true; return () => { viu.current = false; gen.current++ } }, [])
 
@@ -57,9 +58,12 @@ export default function CtcGenerareProtectie({ carte, doc, profile, onClose, onA
       const [f, sub] = await Promise.all([citesteTeviTronson(supabase, { carte, tronson: tr }), citesteSubtraversariTronson(supabase, { carte, tronson: tr })])
       if (g !== gen.current) return
       setFoto({ stare: 'gata', f, tronsonId: tr.id, sub })
-      // propunerea din registrul subtraversărilor: doar dacă omul n-a scris încă nimic (nu suprascrie ce a introdus)
+      // traversările țin de tronson (km-ii lor): la ALT tronson se pornește de la zero (propunerile lui sau un rând gol, L24);
+      // pe același tronson (recitire) se propune doar dacă omul n-a scris încă nimic
       const prop = sub.stare === 'ok' ? traversariPropuse(sub.randuri, tr.id) : []
-      if (prop.length) setTraversari(x => (x.length === 1 && !Object.values(x[0]).some(v => String(v).trim()) ? prop : x))
+      const gol = [{ denumire: '', kmInceput: '', kmSfarsit: '', mod: '' }]
+      if (travPentru.current !== tr.id) { travPentru.current = tr.id; setTraversari(prop.length ? prop : gol) }
+      else if (prop.length) setTraversari(x => (x.length === 1 && !Object.values(x[0]).some(v => String(v).trim()) ? prop : x))
     } catch (e) { if (g === gen.current) setFoto({ stare: 'eroare', mesaj: e?.message || String(e), tronsonId: tr.id }) }
   }
   useEffect(() => { if (baza.stare === 'gata') citeste(tronson) }, [tronson, baza.stare])   // eslint-disable-line react-hooks/exhaustive-deps

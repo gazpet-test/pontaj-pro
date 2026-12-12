@@ -75,7 +75,7 @@ export function valideazaTraversari(randuri, tronson) {
   return { ok: s, erori, avertismente: av }
 }
 
-// codul sudurii scurt: „T3S231” → „S231”; altfel codul ca atare
+// codul sudurii scurt: „T5S12” → „S12”; altfel codul ca atare
 export const sudScurta = (c) => { const t = txt(c); const m = t.match(/^T\d{1,3}(S.*)$/i); return m ? m[1] : t }
 const kmRand = (r) => (r?.poz_km_manual_m != null && r.poz_km_manual_m !== '' ? Number(r.poz_km_manual_m) : r?.poz_km_m != null && r.poz_km_m !== '' ? Number(r.poz_km_m) : null)
 
