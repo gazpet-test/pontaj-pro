@@ -1,6 +1,6 @@
 # Instruiri zilnice de șantier — documentul final (ce s-a livrat, cum se folosește, riscuri, ce urmează)
 
-Stare la 13.12.2026. Documentul cuprinde etapele E1–S4 (livrate) și E4 (pregătită, neaplicată). Planul inițial: `INSTRUIRI_ZILNICE.md`; planul semnăturilor: `INSTRUIRI_SEMNATURI.md`; fișele de securitate: `INSTRUIRI_SEMNATURI_S2.md` (funcțiile de semnătură) și `INSTRUIRI_E4.md` (trimitere / NAS); ordinea S4: `INSTRUIRI_S4_LIVRARE.md`. Modelele Word și ghidul de codificare nu sunt în repo (paw-data / NAS). Fără nume de oameni, contacte sau prețuri aici.
+Stare la 13.12.2026, conform rapoartelor de livrare ale sesiunii coordonatoare (aplicările de migrări și publicările de funcții le face ea, după „da”-ul beneficiarului). Documentul cuprinde etapele E1–S4 (livrate) și E4 (pregătită, neaplicată). Planul inițial: `INSTRUIRI_ZILNICE.md`; planul semnăturilor: `INSTRUIRI_SEMNATURI.md`; fișele de securitate: `INSTRUIRI_SEMNATURI_S2.md` (funcțiile de semnătură) și `INSTRUIRI_E4.md` (trimitere / NAS — **fișierul vine cu PR-ul #1403 și apare pe main abia după îmbinarea lui**; până atunci referințele la el din acest document nu pot fi urmate din main); ordinea S4: `INSTRUIRI_S4_LIVRARE.md`. Modelele Word și ghidul de codificare nu sunt în repo (paw-data / NAS). Fără nume de oameni, contacte sau prețuri aici.
 
 ## 1. Ce face
 Trei documente zilnice generate din ERP pentru fiecare proiect pornit, într-un singur PDF (permis → utilaje → PV): **permis de lucru cu foc**, **listă de echipamente**, **proces-verbal de instruire SSM**, pe tronson / echipă, luni–sâmbătă. Ecranul: **Execuție → proiect → „🦺 Instruiri zilnice”**.
@@ -14,7 +14,7 @@ Trei documente zilnice generate din ERP pentru fiecare proiect pornit, într-un 
 | S1 | #1399 | semnături electronice în BD: invitație (link telefon / tabletă), în așteptare → confirmare, jurnal + limită de rată, „ajutat de” pe permis | `20270224a` (aplicată) |
 | S2 | #1400 | funcțiile edge: pagina publică de desen + depunere (`instruiri-semnatura-primeste`) și citirea semnăturilor (`instruiri-semnaturi-zi`) | — (publicate; secret `INSTRUIRI_IP_HMAC_KEY`) |
 | S3 + S4 | #1402 | coloana „Semnătură” în ecran (link / tabletă / confirmare cu vechea lângă noua), semnături în PDF, **persoană externă** la supraveghetor / „ajutat de”, **amprenta prezenței** la confirmare (atomică) | `20270225a` (aplicată) |
-| E4 | #1403 | trimitere pe mail + alerte + copiere pe NAS | `20270226a`, `20270226b` (NEAPLICATE) |
+| E4 | #1403 (fișa a–e în `INSTRUIRI_E4.md`, în acel PR) | trimitere pe mail + alerte + copiere pe NAS | `20270226a`, `20270226b` (NEAPLICATE) |
 
 ## 3. Cum se folosește (MP / șef de șantier)
 1. **Pornirea pe proiect** (o dată): „⚙️ Setări proiect” → bifează „Instruiri zilnice pornite”; alege **supraveghetorul** și, la permis, **„ajutat de”** (angajat SAU persoană externă, de ex. serviciul SSM extern); completează **codul Transgaz** din subsol (același pe toate documentele proiectului) și **ISU**; ownerul poate seta **numărul de pornire** al permiselor și al PV-urilor (doar înainte de primul număr emis). Rolurile (MP, șef de șantier) vin din proiect.
