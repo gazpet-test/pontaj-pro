@@ -14,9 +14,10 @@ export async function genereazaPdfInstruiri(pagini) {
     for (let i = 0; i < host.children.length; i++) {
       const canvas = await html2canvas(host.children[i], { scale: 2, backgroundColor: '#fff' })
       if (i > 0) pdf.addPage()
-      // păstrează proporția paginii în A4 (210 mm lățime); pagina nu depășește 297 mm
-      const h = Math.min(297, (canvas.height / canvas.width) * 210)
-      pdf.addImage(canvas.toDataURL('image/jpeg', 0.92), 'JPEG', 0, 0, 210, h)
+      // proporția se păstrează MEREU (fără deformare): încape în 210 x 297 mm, centrat pe orizontală dacă pagina e mai înaltă decât A4
+      let w = 210, h = (canvas.height / canvas.width) * 210
+      if (h > 297) { w = 210 * (297 / h); h = 297 }
+      pdf.addImage(canvas.toDataURL('image/jpeg', 0.92), 'JPEG', (210 - w) / 2, 0, w, h)
     }
     return pdf.output('blob')
   } finally { document.body.removeChild(host) }

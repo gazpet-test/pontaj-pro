@@ -9,21 +9,29 @@ export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;'
 export const ORDINE_DOCUMENTE = ['permis_foc', 'utilaje', 'pv_instruire']   // ordinea în PDF-ul unic
 export const RANDURI_PV_PE_PAGINA = 24
 export const EXECUTANTI_PERMIS_PE_PAGINA = 7
+export const RANDURI_UTILAJE_PE_PAGINA = 26
 export const FIRMA = 'SC GAZPET INSTAL SRL PLOIESTI'
 
-const MESERII_FOC = ['sudor', 'lacatus', 'lacatus_mecanic', 'izolator', 'muncitor_izolator']   // folosesc arzător (decizia owner-ului 12.12.2026)
-const norm = s => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[\s-]+/g, '_').trim()
+const MESERII_FOC = new Set(['sudor', 'lacatus', 'lacatus_mecanic', 'izolator', 'muncitor_izolator'])   // folosesc arzător (decizia owner-ului 12.12.2026); potrivire EXACTĂ
+const norm = s => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim().replace(/[\s-]+/g, '_')
 
-// meseria (cheia din executie_alocari_personal sau textul funcției) lucrează cu foc?
-export function lucreazaCuFoc(meserie) {
-  const m = norm(meserie)
-  return MESERII_FOC.some(x => m === x || m.startsWith(x))
-}
+// meseria (cheia din executie_alocari_personal sau textul funcției) lucrează cu foc? Potrivire exactă pe chei cunoscute, nu pe prefix.
+export function lucreazaCuFoc(meserie) { return MESERII_FOC.has(norm(meserie)) }
 
-// „YYYY-MM-DD” sau Date → data civilă locală (fără salturi de fus orar)
+// Contractul datei: șir „YYYY-MM-DD” (data civilă, validată strict) SAU Date = un INSTANT, citit în Europe/Bucharest (aceeași zi pe orice dispozitiv).
+const FMT_RO = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Bucharest', year: 'numeric', month: '2-digit', day: '2-digit' })
 export function dataCivila(d) {
-  if (d instanceof Date) return { y: d.getFullYear(), m: d.getMonth() + 1, z: d.getDate() }
-  const [y, m, z] = String(d).slice(0, 10).split('-').map(Number)
+  let y, m, z
+  if (d instanceof Date) {
+    if (Number.isNaN(d.getTime())) throw new Error('Data invalidă')
+    ;[y, m, z] = FMT_RO.format(d).split('-').map(Number)
+  } else {
+    const t = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(d ?? ''))
+    if (!t) throw new Error(`Data invalidă: ${d}`)
+    ;[y, m, z] = [Number(t[1]), Number(t[2]), Number(t[3])]
+    const c = new Date(Date.UTC(y, m - 1, z))
+    if (c.getUTCFullYear() !== y || c.getUTCMonth() !== m - 1 || c.getUTCDate() !== z) throw new Error(`Data invalidă: ${d}`)
+  }
   return { y, m, z }
 }
 export function formatData(d) {
@@ -35,6 +43,10 @@ export function esteZiLucratoare(d) {
   const { y, m, z } = dataCivila(d)
   return new Date(Date.UTC(y, m - 1, z)).getUTCDay() !== 0
 }
+
+// semnătura = DOAR data-URL de imagine (png / jpeg / webp, base64): nicio cerere externă, fără CORS; altceva = ignorat (rubrica rămâne liberă de semnat)
+const RE_IMG = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/
+export const imagineSigura = s => (typeof s === 'string' && RE_IMG.test(s) ? s : '')
 
 // cheia de loc: „T1”, „T1 A” (tronson + echipă); „OS” = organizare de șantier
 export function etichetaLoc(tronson, echipa) { return [tronson, echipa].filter(Boolean).join(' ') }
@@ -52,15 +64,17 @@ export function grupeazaUtilaje(randuri) {
   for (const r of randuri || []) {
     const tip = String(r.tip ?? '').trim()
     if (!tip) continue
+    // un rând fără „buc” = un echipament (rândurile din registrul de active); o cantitate dată trebuie să fie întreg ≥ 1, altfel EROARE (nu se ghicește)
+    const buc = r.buc == null ? 1 : r.buc
+    if (!Number.isInteger(buc) || buc < 1) throw new Error(`Cantitate invalidă pentru „${tip}”: ${JSON.stringify(r.buc)}`)
     const k = tip.toLowerCase()
-    const buc = r.buc == null ? 1 : Number(r.buc)
-    m.set(k, { tip: m.get(k)?.tip || tip, buc: (m.get(k)?.buc || 0) + (Number.isFinite(buc) ? buc : 1) })
+    m.set(k, { tip: m.get(k)?.tip || tip, buc: (m.get(k)?.buc || 0) + buc })
   }
   const poz = t => { const n = norm(t).replace(/_/g, ' '); const i = ORDINE_TIPURI.findIndex(o => n.startsWith(o)); return i < 0 ? 999 : i }
   return [...m.values()].sort((a, b) => poz(a.tip) - poz(b.tip) || a.tip.localeCompare(b.tip, 'ro'))
 }
 
-const PAGINA = 'width:738px;min-height:1040px;box-sizing:border-box;padding:6px 4px 0;position:relative;background:#fff;color:#000;font-family:Arial,Helvetica,sans-serif'
+const PAGINA = 'width:738px;height:1044px;overflow:hidden;box-sizing:border-box;padding:6px 4px 0;position:relative;background:#fff;color:#000;font-family:Arial,Helvetica,sans-serif'
 const subsol = cod => `<div style="position:absolute;left:0;right:8px;bottom:6px;text-align:right;font-size:10px;color:#222">${esc(cod || '')}</div>`
 
 // ── PERMIS DE LUCRU CU FOC ────────────────────────────────────────────────────────────────────────────────────
@@ -93,7 +107,7 @@ export function paginiPermis(c) {
   return grupuri.map((g, gi) => {
     const rows = Array.from({ length: EXECUTANTI_PERMIS_PE_PAGINA }, (_, i) => {
       const e = g[i]
-      return `<tr><td style="padding:3px 0">${i === 0 ? 'Executantii lucrarilor cu foc :' : ''}</td><td style="padding:3px 0">${gi * EXECUTANTI_PERMIS_PE_PAGINA + i + 1}. ${esc(e?.nume || '')}</td><td style="width:30%;border-bottom:1px solid #444">${e?.semnatura ? `<img src="${esc(e.semnatura)}" style="height:22px"/>` : ''}</td></tr>`
+      return `<tr><td style="padding:3px 0">${i === 0 ? 'Executantii lucrarilor cu foc :' : ''}</td><td style="padding:3px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${gi * EXECUTANTI_PERMIS_PE_PAGINA + i + 1}. ${esc(e?.nume || '')}</td><td style="width:30%;border-bottom:1px solid #444">${imagineSigura(e?.semnatura) ? `<img src="${esc(imagineSigura(e.semnatura))}" style="height:22px"/>` : ''}</td></tr>`
     }).join('')
     const prima = gi === 0
     return `<div data-doc="permis_foc" style="${PAGINA}">
@@ -124,8 +138,13 @@ export function paginiPermis(c) {
 // ── LISTĂ ECHIPAMENTE ─────────────────────────────────────────────────────────────────────────────────────────
 // ctx: { cod, data, titluProiect (ex. „COTG Prunișor- Jupa”), responsabil, utilaje:[{tip,buc}] }
 export function paginiUtilaje(c) {
-  const rows = grupeazaUtilaje(c.utilaje).map((u, i) => `<tr><td style="border:1px solid #444;padding:4px;text-align:center">${i + 1}</td><td style="border:1px solid #444;padding:4px">${esc(u.tip)}</td><td style="border:1px solid #444;padding:4px;text-align:center">${u.buc}</td></tr>`).join('')
-  return [`<div data-doc="utilaje" style="${PAGINA}">
+  const g = grupeazaUtilaje(c.utilaje)
+  const grupuri = []
+  for (let i = 0; i < Math.max(g.length, 1); i += RANDURI_UTILAJE_PE_PAGINA) grupuri.push(g.slice(i, i + RANDURI_UTILAJE_PE_PAGINA))
+  return grupuri.map((chunk, gi) => {
+    const rows = chunk.map((u, i) => `<tr><td style="border:1px solid #444;padding:4px;text-align:center">${gi * RANDURI_UTILAJE_PE_PAGINA + i + 1}</td><td style="border:1px solid #444;padding:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(u.tip)}</td><td style="border:1px solid #444;padding:4px;text-align:center">${u.buc}</td></tr>`).join('')
+    const ultima = gi === grupuri.length - 1
+    return `<div data-doc="utilaje" style="${PAGINA}">
   <div style="text-align:center;font-weight:bold;font-size:15px;margin:6px 0 10px">Listă echipamente utilizate Proiect ${esc(c.titluProiect || '')}</div>
   <div style="font-size:12px;line-height:1.6">Constructor /Executant   <b>${esc(FIRMA)}</b><br>Data <b>${esc(formatData(c.data))}</b></div>
   <table style="width:100%;border-collapse:collapse;font-size:12px;margin:10px 0;table-layout:fixed">
@@ -133,9 +152,10 @@ export function paginiUtilaje(c) {
     <thead><tr style="background:#eee"><th style="border:1px solid #444;padding:4px"></th><th style="border:1px solid #444;padding:4px">Echipament</th><th style="border:1px solid #444;padding:4px">Buc.</th></tr></thead>
     <tbody>${rows}</tbody>
   </table>
-  <div style="font-size:12px;margin-top:18px">Responsabil șantier, Nume Prenume <b>${esc(c.responsabil || '')}</b><br><br>Semnătura_____________</div>
+  ${ultima ? `<div style="font-size:12px;margin-top:18px">Responsabil șantier, Nume Prenume <b>${esc(c.responsabil || '')}</b><br><br>Semnătura_____________</div>` : ''}
   ${subsol(c.cod)}
-</div>`]
+</div>`
+  })
 }
 
 // ── PV INSTRUIRE ZILNICĂ SSM ──────────────────────────────────────────────────────────────────────────────────
@@ -149,7 +169,7 @@ export function paginiPv(c) {
   return grupuri.map((g, gi) => {
     const rows = Array.from({ length: RANDURI_PV_PE_PAGINA }, (_, i) => {
       const x = g[i]
-      return `<tr style="height:22px"><td style="border:1px solid #444;text-align:center">${gi * RANDURI_PV_PE_PAGINA + i + 1}</td><td style="border:1px solid #444;padding:0 3px">${esc(x?.nume || '')}</td><td style="border:1px solid #444;padding:0 3px">${esc(x?.functie || '')}</td><td style="border:1px solid #444;text-align:center">${x?.semnatura ? `<img src="${esc(x.semnatura)}" style="height:18px"/>` : ''}</td><td style="border:1px solid #444;text-align:center">${x ? 'ADMIS' : ''}</td><td style="border:1px solid #444;text-align:center">${x ? esc(loc) : ''}</td></tr>`
+      return `<tr style="height:22px"><td style="border:1px solid #444;text-align:center">${gi * RANDURI_PV_PE_PAGINA + i + 1}</td><td style="border:1px solid #444;padding:0 3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(x?.nume || '')}</td><td style="border:1px solid #444;padding:0 3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(x?.functie || '')}</td><td style="border:1px solid #444;text-align:center">${imagineSigura(x?.semnatura) ? `<img src="${esc(imagineSigura(x.semnatura))}" style="height:18px"/>` : ''}</td><td style="border:1px solid #444;text-align:center">${x ? 'ADMIS' : ''}</td><td style="border:1px solid #444;text-align:center">${x ? esc(loc) : ''}</td></tr>`
     }).join('')
     return `<div data-doc="pv_instruire" style="${PAGINA}">
   <div style="text-align:center;font-weight:bold;font-size:13px">Proces Verbal de instruire zilnică în domeniul SSM, ${esc(c.titluProiect || '')}</div>
