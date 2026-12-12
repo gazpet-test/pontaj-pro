@@ -282,6 +282,34 @@ rr = incearca(M.recupereaza, c.cfg, bak, ACC); viu.kill(); viu.wait()
 ok("N22b lacatul unei recuperari VII: REFUZ, nimic schimbat", rr[0] == "REFUZ" and "alta recuperare" in rr[1] and garda_octeti(c) == g0 and c.live() == inainte, rr)
 c.sterge()
 
+# N23 (Jakarinos r6): unealta a verificat marcajul (lipsa) si e oprita INAINTE sa-si creeze lacatul de tab; intre timp o mentenanta isi pune
+# marcajul si moare inainte sa ia acel lacat de tab (simulat: instalarea blocata, apoi lacatul owner scos = nu apucase sa-l ia). Unealta isi
+# reia executia: creeaza lacatul, reverifica marcajul, se RETRAGE (tab-ul neatins). Recuperarea apoi reuseste.
+UNEALTA_PAUZA = """import os, sys, time; sys.path.insert(0, sys.argv[1]); import wa_lacat
+semnal = sys.argv[2]; st = {"o_data": True}
+def pauza():
+    if not st["o_data"]: return
+    st["o_data"] = False; print("PAUZA", flush=True)
+    while not os.path.exists(semnal): time.sleep(0.05)
+wa_lacat._HOOKS["inainte_de_creare"] = pauza
+wa_lacat.ia("unealta", cont="owner"); print("LUAT", flush=True)
+"""
+c = Caz(); fu = os.path.join(c.T, "unealta_pauza.py"); open(fu, "w", encoding="utf-8").write(UNEALTA_PAUZA); semnal = os.path.join(c.T, "continua")
+pu = subprocess.Popen([PY, "-X", "utf8", fu, MOD, semnal], env=dict(os.environ, WA_LACAT_TAB_DIR=c.K, WA_TERMEN_INTERN="0", WA_LACAT_ASTEPTARE="3"),
+                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+prima = pu.stdout.readline().strip()
+fc = os.path.join(c.T, "cfg.json"); fa = os.path.join(c.T, "acc.json"); fb = os.path.join(c.T, "blocheaza.py")
+json.dump(c.cfg, open(fc, "w")); json.dump(list(ACC) + [pu.pid], open(fa, "w")); open(fb, "w", encoding="utf-8").write(BLOCHEAZA)
+r = subprocess.run([PY, "-X", "utf8", fb, MOD, fc, fa, N], capture_output=True, text=True, encoding="utf-8", env=dict(os.environ, WA_LACAT_TAB_DIR=c.K))
+bak = glob.glob(os.path.join(c.L, ".bak_lacat_*"))[0]
+lo = os.path.join(c.K, "wa_tab_owner.lock"); WL.sterge_daca_identic(lo, WL.citeste_octeti(lo))   # mentenanta moarta INAINTE de lacatul owner
+open(semnal, "w").close(); out, err = pu.communicate(timeout=60)
+ok("N23a unealta oprita intre verificarea marcajului si creare: dupa reluare se retrage (cod 4, fara LUAT), lacatul owner NU ramane al ei",
+   prima == "PAUZA" and r.stdout.startswith("BLOCAT") and pu.returncode == 4 and "LUAT" not in out and WL.citeste_octeti(lo) is None, (prima, r.stdout[:200], pu.returncode, out, err[-300:]))
+rr = incearca(M.recupereaza, c.cfg, bak, ACC)
+ok("N23 recuperarea dupa aceasta intercalare: OK, live la baza, garda eliberata", rr[0] == "OK" and c.e_baza() and c.garda_libera(), rr)
+c.sterge()
+
 c = Caz()
 def ctrlc(): raise KeyboardInterrupt
 M._HOOKS[f"dupa_mutare_{N}_wa_send.py"] = ctrlc

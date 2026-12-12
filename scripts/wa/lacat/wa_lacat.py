@@ -475,10 +475,21 @@ def ia(unealta, wa_cont=None, cont=None, asteptare=None, termen=None):
         if os.path.exists(marcaj_mentenanta()):                       # instalare / revenire in curs (sau blocata): nu iau tab-ul, nu sparg nimic
             info = interpreteaza(citeste_octeti(marcaj_mentenanta())) or {"unealta": "mentenanta"}; titular = "mentenanta"
         else:
+            _punct("inainte_de_creare")
             try:
-                if creeaza_atomic(cale, continut, tok): break
+                creat = creeaza_atomic(cale, continut, tok)
             except OSError as e:
                 _iesi(f"ABORT_LACAT_DOSAR ({type(e).__name__}: {os.path.dirname(cale)})", 2)
+            if creat:
+                # r5 (Jakarinos r6): marcajul de mentenanta poate fi aparut INTRE verificarea de mai sus si creare (mentenanta oprita inainte sa ia
+                # lacatul acestui tab). Ambele parti scriu intai, apoi verifica partea cealalta: mentenanta isi ia lacatele de tab DUPA marcaj (esec =
+                # se retrage), unealta reverifica marcajul DUPA lacat. Marcaj prezent = unealta se retrage (CAS pe propriul lacat, tab-ul neatins).
+                if not os.path.exists(marcaj_mentenanta()): break
+                r_ret = sterge_daca_identic(cale, continut)
+                if r_ret != "scos":
+                    _jurnal_erori("retragere_mentenanta_esuata", lacat=os.path.basename(cale), rezultat=r_ret)
+                    _iesi(f"ABORT_LACAT_MENTENANTA (marcaj de mentenanta aparut la luare; retragerea a esuat: {r_ret}; verificare umana: wa_lacat.py stare)", 2)
+                continue
             o = citeste_octeti(cale)
             if o is None: continue                                    # eliberat intre timp: reincerc imediat
             info = interpreteaza(o)

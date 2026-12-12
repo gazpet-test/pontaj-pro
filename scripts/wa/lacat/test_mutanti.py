@@ -39,11 +39,13 @@ MUTANTI = [
     ("M28 identitate filtrata dupa prefixe volatile (P2 r4)", "    return t or None", "    return None if re.match(r'(?i)^(online|typing|last seen|scrie)', t) else (t or None)", "Q", "Q3 "),
     ("M29 doua identitati lipsa considerate aceeasi conversatie (P2 r4)", "return id1 is not None and id2 is not None and id1 == id2", "return id1 == id2", "Q", "Q5b"),
     ("M30 numar potrivit pe sufix (P2 r4)", "doar_cifre(n) == tel for n", "doar_cifre(n)[-9:] == tel[-9:] for n", "Q", "Q6d"),
+    ("M33 unealta nu reverifica marcajul dupa crearea lacatului de tab (r6)", "                if not os.path.exists(marcaj_mentenanta()): break", "                break", "L-", "N23a"),
     ("M11 revenire automata: vechile puse inapoi INAINTEA scoaterii noilor (versiuni amestecate)",
      "    _punct(\"revenire_partiala\")\n",
      "    _punct(\"revenire_partiala\")\n    for f in reversed(mutate):\n        if not os.path.exists(os.path.join(L, f)): _muta(os.path.join(bak, f), os.path.join(L, f))\n    mutate = [f for f in mutate if os.path.exists(os.path.join(bak, f))]\n", "-", "N11 "),
 ]
-MUTANTI = [m + (("wa_mentenanta.py", "test_wa_mentenanta.py") if m[3] == "-" else ("wa_antet.py", "test_wa_antet.py") if m[3] == "Q"
+MUTANTI = [m + (("wa_mentenanta.py", "test_wa_mentenanta.py") if m[3] == "-" else ("wa_lacat.py", "test_wa_mentenanta.py") if m[3] == "L-"
+                else ("wa_antet.py", "test_wa_antet.py") if m[3] == "Q"
                 else ("wa_lacat.py", "test_wa_lacat.py")) for m in MUTANTI]
 neprinsi = 0
 if len(sys.argv) > 1: MUTANTI = [m for m in MUTANTI if m[0].split()[0] in sys.argv[1:]]
@@ -54,7 +56,7 @@ for nume, vechi, nou, sec, test, modul, suita in MUTANTI:
     if "\r\n" in s: vechi, nou = vechi.replace("\n", "\r\n"), nou.replace("\n", "\r\n")   # checkout cu CRLF (autocrlf)
     if s.count(vechi) != 1: print("EROARE_MUTANT", nume, "(textul nu apare exact o data)"); neprinsi += 1; continue
     open(f, "w", encoding="utf-8", newline="").write(s.replace(vechi, nou))
-    r = subprocess.run([sys.executable, "-X", "utf8", os.path.join(D, suita)] + (["--doar", sec] if sec not in ("-", "Q") else []), capture_output=True, text=True,
+    r = subprocess.run([sys.executable, "-X", "utf8", os.path.join(D, suita)] + (["--doar", sec] if sec not in ("-", "Q", "L-") else []), capture_output=True, text=True,
                        encoding="utf-8", errors="replace")
     prins = any(l.startswith("FAIL " + test) for l in r.stdout.splitlines())
     print(("PRINS   " if prins else "NEPRINS ") + nume + f"  (testul {test.strip()})", flush=True)
