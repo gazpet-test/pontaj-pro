@@ -1143,11 +1143,12 @@ function ContractModal({ item, beneficiari, onClose, onSaved, onError, onAiSucce
     const valori = valoriContract(f, modValoare)
     if (valori.error) return onError(valori.error)
     setSaving(true)
+    // instantaneul TUTUROR stărilor din care se construiește salvarea (câmpuri, mod partener, mod valoare, legătura cu Execuția), luat la click;
+    // reverificat după fiecare așteptare și imediat înaintea scrierii (L24): o schimbare (inclusiv o citire asincronă a legăturii) = nu se scrie
+    const laClick = fCurent.current
+    const neschimbat = () => fCurent.current.length === laClick.length && fCurent.current.every((v, i) => Object.is(v, laClick[i]))
     // Contract nou cu același număr ca unul ACTIV: avertisment + confirmare (nu blochează; citire eșuată = întreabă)
     if (!idContract) {
-      // instantaneul TUTUROR stărilor din care se construiește salvarea (câmpuri, mod partener, mod valoare, legătura cu Execuția)
-      const laClick = fCurent.current
-      const neschimbat = () => fCurent.current.length === laClick.length && fCurent.current.every((v, i) => Object.is(v, laClick[i]))
       // valid = formularul e deschis ȘI neschimbat față de ce s-a verificat (altfel s-ar salva valorile vechi, L24)
       const esteValid = () => deschis.current && neschimbat()
       let continua
@@ -1197,6 +1198,7 @@ function ContractModal({ item, beneficiari, onClose, onSaved, onError, onAiSucce
       let creatDe = null
       if (!idContract) { const { data: { user } } = await supabase.auth.getUser(); creatDe = user?.id ?? null }
       if (!deschis.current) { rez = null; return }   // formularul închis în timpul ultimei așteptări: nu se mai scrie nimic
+      if (!neschimbat()) { setSaving(false); onError('Formularul s-a actualizat în timpul salvării (de ex. legătura cu șantierul): verifică și apasă din nou Salvează.'); return }
       rez = await salveazaContractSiLegatura(supabase, {
         idCurent: idContract, payload, creatDe, laInserat: setIdContract,
         legatura: {
