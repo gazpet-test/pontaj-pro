@@ -1,0 +1,13 @@
+// instruiriTrimitere.js — reguli de afișare pentru trimiterea pe mail (E4). Regulile REALE (5 minute, 09:00, ziua dosarului) le aplică BD-ul (20270226a); aici doar anunțul pentru MP
+// și decizia „trebuie confirmare explicită” (aceeași definiție ca în BD: altă zi SAU de la 09:00 ora României), ca butonul să știe când să întrebe.
+const FMT = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Bucharest', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+export function oraRomaniei(acum = new Date()) {
+  const p = Object.fromEntries(FMT.formatToParts(acum).map(x => [x.type, x.value]))
+  return { data: `${p.year}-${p.month}-${p.day}`, minute: Number(p.hour) * 60 + Number(p.minute) }
+}
+export const esteTarziu = (data, acum = new Date()) => { const o = oraRomaniei(acum); return !(o.data === data && o.minute < 9 * 60) }
+// la confirmare: se trimite singur doar dacă mai sunt ≥ 5 minute până la 09:00 (confirmare + 5 min < 09:00), în aceeași zi
+export const seTrimiteAutomat = (data, acum = new Date()) => { const o = oraRomaniei(acum); return o.data === data && o.minute < 9 * 60 - 5 }
+export const TEXT_STARE = {
+  netrimis: 'netrimis', in_curs: 'se trimite…', trimis: 'trimis', esuat: 'eșuat', necunoscut: 'rezultat necunoscut',
+}

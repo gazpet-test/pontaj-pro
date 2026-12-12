@@ -113,6 +113,8 @@ export async function salveazaSetari(client, proiectId, exista, v) {
   // „ajutat de” pe permis (coloana vine cu 20270224a): se trimite DOAR când are valoare sau ecranul a citit-o (rândul o conține) — înainte de migrare nu se scrie o coloană inexistentă
   if ('ajutor_permis_employee_id' in v) c.ajutor_permis_employee_id = v.ajutor_permis_employee_id || null
   // persoana EXTERNĂ (coloanele vin cu 20270225a): angajat SAU extern pe rol, niciodată amândouă (CHECK în BD); se trimit doar când ecranul a citit coloanele
+  // folderul NAS al proiectului (coloana vine cu 20270226a): NULL = nu se copiază pe NAS; formatul îl validează și BD-ul (CHECK)
+  if ('folder_nas' in v) c.folder_nas = v.folder_nas?.trim() || null
   if ('supraveghetor_extern_id' in v) c.supraveghetor_extern_id = v.supraveghetor_extern_id || null
   if ('ajutor_permis_extern_id' in v) c.ajutor_permis_extern_id = v.ajutor_permis_extern_id || null
   const r = exista
@@ -130,7 +132,7 @@ export async function coloaneSetari(client) {
     if (/42703|does not exist|Could not find the .* column|column .* of/i.test(`${error.code || ''} ${error.message || ''}`)) return false
     throw error
   }
-  return { ajutor: await are('ajutor_permis_employee_id'), extern: await are('supraveghetor_extern_id,ajutor_permis_extern_id') }
+  return { ajutor: await are('ajutor_permis_employee_id'), extern: await are('supraveghetor_extern_id,ajutor_permis_extern_id'), nas: await are('folder_nas') }
 }
 // personalul EXTERN activ (hr_personal_extern, citire pentru orice utilizator autentificat), sortat pe firmă apoi nume
 // + persoanele ALESE deja (idsAlese), chiar dacă au devenit inactive: altfel selecția ar dispărea din select și un id invizibil ar putea fi retrimis la salvare
@@ -168,6 +170,19 @@ export const anuleazaZi = async (client, ziId) => ok(await client.rpc('fn_instru
 export async function prezentaZiBd(client, proiectId, data) {
   const rows = await toate(() => client.from('instruiri_prezenta').select('id,employee_id,tronson_cod,echipa,prezent,confirmat_la').eq('proiect_id', Number(proiectId)).eq('data', data))
   return rows.map(r => ({ employee_id: r.employee_id, prezent: !!r.prezent, tronson_cod: r.tronson_cod || '', echipa: r.echipa || '', confirmata: !!r.confirmat_la }))
+}
+
+// „Trimite acum” (E4): funcția edge instruiri-trimite în modul manual; dreptul, starea și confirmarea de după 09:00 le decide BD-ul. Eroarea păstrează mesajul serverului (nu „non-2xx”)
+export async function trimiteAcum(client, ziId, confirmaTarziu) {
+  if (!client?.functions?.invoke) throw new Error('Serviciul de trimitere nu este disponibil în acest client.')
+  const { data, error } = await client.functions.invoke('instruiri-trimite', { body: { zi_id: Number(ziId), confirma_tarziu: confirmaTarziu === true } })
+  if (error) {
+    let corp = null
+    try { corp = await error.context?.json?.() } catch { /* corp ilizibil */ }
+    throw Object.assign(new Error(corp?.mesaj || error.message || 'Trimiterea a eșuat.'), { cereConfirmare: corp?.cere_confirmare === true, stareTrimitere: corp?.stare || null })
+  }
+  if (!data || data.ok !== true) throw new Error(data?.mesaj || 'Răspuns neașteptat de la serviciul de trimitere.')
+  return data
 }
 
 // ── semnături electronice (E3b / S3): funcțiile edge din #1400 + RPC-urile din #1399 (migrarea 20270224a)
