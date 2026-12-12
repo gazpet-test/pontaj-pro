@@ -160,10 +160,11 @@ export async function ataseazaCiorna(sb, { carteId, doc, tip, tronsonCod, blob, 
   // CAS pe TOT ce a decis generarea (L01 / L03): starea + fișierul citit ȘI denumirea + tronsonul poziției (ele aleg tipul documentului și conținutul lui):
   // o poziție redenumită / mutată pe alt tronson între timp = 0 rânduri = conflict
   }).eq('id', doc.id).eq('carte_id', carteId).eq('sursa', 'upload').eq('status', doc.status)
-    .eq('denumire_document', doc.denumire_document).eq('tronson', doc.tronson)
+    .eq('denumire_document', doc.denumire_document)
     // și câmpurile pe care decizieCiorna le-a folosit ca să permită scrierea: legătura cu alt registru și bucket-ul fișierului citit
     .is('referinta_id', null)
   q = doc.fisier_path ? q.eq('fisier_path', doc.fisier_path) : q.is('fisier_path', null)
+  q = doc.tronson == null ? q.is('tronson', null) : q.eq('tronson', doc.tronson)   // poziție generală (PVRC pe lot): tronson NULL, comparat cu IS
   q = doc.fisier_bucket ? q.eq('fisier_bucket', doc.fisier_bucket) : q.is('fisier_bucket', null)
   let res
   try { res = await q.select() } catch (e) { res = { error: { message: mesaj(e) }, status: 0 } }

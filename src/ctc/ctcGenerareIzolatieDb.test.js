@@ -157,6 +157,17 @@ describe('ciorna pe poziția de izolație (aceleași reguli ca generatoarele exi
     await expect(ataseazaCiorna(sb, { carteId: 2, doc: om, tip: 'pv_izolatie', tronsonCod: 'T3', blob, unic: 'u3' })).rejects.toThrow(/document încărcat/)
     expect(sb.jurnal.upload).toHaveLength(0)
   })
+  it('poziție generală (PVRC pe lot, tronson NULL): CAS-ul compară tronsonul cu IS NULL, nu cu eq', async () => {
+    const sb = clientFals()
+    const gen = { ...POZ, id: 41, tronson: null, denumire_document: 'PVRC materiale — Curbe' }
+    await ataseazaCiorna(sb, { carteId: 2, doc: gen, tip: 'pvrc_materiale', tronsonCod: 'Curbe', blob, unic: 'u6' })
+    const f = sb.jurnal.update[0].filtre
+    expect(f).toContainEqual(['tronson', 'is', null])
+    expect(f.some(([c, op]) => c === 'tronson' && op === 'eq')).toBe(false)
+    const tr = clientFals()
+    await ataseazaCiorna(tr, { carteId: 2, doc: POZ, tip: 'pv_izolatie', tronsonCod: 'T3', blob, unic: 'u7' })
+    expect(tr.jurnal.update[0].filtre).toContainEqual(['tronson', 'eq', 'T3'])
+  })
   it('tipul cerut diferit de poziție = refuz înainte de încărcare', async () => {
     const sb = clientFals()
     await expect(ataseazaCiorna(sb, { carteId: 2, doc: POZ, tip: 'tabel_sudura', tronsonCod: 'T3', blob, unic: 'u4' })).rejects.toThrow(/nu corespunde/)
