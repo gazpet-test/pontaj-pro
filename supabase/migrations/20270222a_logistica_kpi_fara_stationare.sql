@@ -3,7 +3,8 @@
 -- 'In service' + variantele vechi 'In_service' / 'Service', fără majuscule / spații). Un document al unui activ NEGĂSIT rămâne numărat
 -- (nu ascundem ce nu putem verifica, L18). Restul view-ului (totaluri, funcționale, în service, procent) e neschimbat.
 -- Doar CREATE OR REPLACE VIEW (aceleași coloane, aceleași tipuri, security_invoker păstrat); drepturile view-ului rămân.
--- Rollback: 20270222a_logistica_kpi_fara_stationare_ROLLBACK.sql (definiția de dinainte, md5 9a64164c442d8662d31f5f254d736016).
+-- Rollback: supabase/revenire/20270222a_logistica_kpi_fara_stationare_ROLLBACK.sql (definiția de dinainte, md5 9a64164c442d8662d31f5f254d736016;
+-- definiția nouă are md5 0ce1cb2fec3cfa8f13a0e1d94fe27163). Paritatea stărilor cu ecranul: src/lib/logisticaActivStationar.test.js.
 BEGIN;
 
 -- preflight: definiția curentă e cea revizuită (altfel cineva a schimbat-o între timp — oprire)
@@ -56,6 +57,9 @@ DO $post$ BEGIN
       WHERE table_schema = 'public' AND table_name = 'v_kpi_logistica')
      <> 'nr_total_active,nr_functionale,nr_nefunctionale,nr_in_service,nr_scadente_30_zile,nr_documente_expirate,procent_functionale' THEN
     RAISE EXCEPTION '20270222a: coloanele v_kpi_logistica s-au schimbat';
+  END IF;
+  IF md5(pg_get_viewdef('public.v_kpi_logistica'::regclass, true)) <> '0ce1cb2fec3cfa8f13a0e1d94fe27163' THEN
+    RAISE EXCEPTION '20270222a: definiția rezultată diferă de cea revizuită';
   END IF;
 END $post$;
 

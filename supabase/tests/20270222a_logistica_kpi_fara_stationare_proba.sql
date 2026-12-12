@@ -14,6 +14,15 @@ INSERT INTO logistica_documente (id, tip_id, entitate_tip, entitate_id, data_exp
 DO $t$ DECLARE r record; BEGIN
   SELECT nr_documente_expirate AS exp, nr_scadente_30_zile AS s30 INTO r FROM v_kpi_logistica;
   IF r.exp <> 2 OR r.s30 <> 1 THEN RAISE EXCEPTION 'PROBA PICATA: expirate=% (asteptat 2), scadente30=% (asteptat 1)', r.exp, r.s30; END IF;
-  RAISE NOTICE 'PROBA OK: expirate=%, scadente30=%', r.exp, r.s30;
+  RAISE NOTICE 'PROBA OK (postgres): expirate=%, scadente30=%', r.exp, r.s30;
 END $t$;
+-- aceeași probă ca rol authenticated (view security_invoker: RLS-ul tabelelor se aplică apelantului), cu identitatea unui profil sintetic al clonei
+SELECT set_config('request.jwt.claims', json_build_object('sub', (SELECT id FROM profiles ORDER BY is_owner DESC, id LIMIT 1), 'role', 'authenticated')::text, true);
+SET LOCAL ROLE authenticated;
+DO $t$ DECLARE r record; BEGIN
+  SELECT nr_documente_expirate AS exp, nr_scadente_30_zile AS s30 INTO r FROM v_kpi_logistica;
+  IF r.exp <> 2 OR r.s30 <> 1 THEN RAISE EXCEPTION 'PROBA PICATA (authenticated): expirate=% (asteptat 2), scadente30=% (asteptat 1)', r.exp, r.s30; END IF;
+  RAISE NOTICE 'PROBA OK (authenticated): expirate=%, scadente30=%', r.exp, r.s30;
+END $t$;
+RESET ROLE;
 ROLLBACK;
