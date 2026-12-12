@@ -14,6 +14,7 @@ describe('instruiriTrimitere', () => {
   it('mesajul de după confirmare NU promite necondiționat trimiterea automată: o condiționează de rolul confirmatorului (MP / șef / administrator) și indică „Trimite acum” pentru alt caz', () => {
     const m = mesajTrimitere('2027-02-15', LA('2027-02-15', 8, 0))
     expect(m).toMatch(/Dacă ai confirmat ca MP, șef de șantier sau administrator/); expect(m).toMatch(/în alt caz folosește „Trimite acum”/); expect(m).not.toMatch(/^ PDF-ul se trimite automat/)
+    expect(mesajTrimitere('2027-02-15', LA('2027-02-15', 8, 0))).toMatch(/în ~5 minute/); expect(mesajTrimitere('2027-02-15', LA('2027-02-15', 8, 56))).toMatch(/imediat \(confirmare târzie/)
     expect(mesajTrimitere('2027-02-15', LA('2027-02-15', 8, 59))).toMatch(/Nu se mai trimite automat \(după 08:58/)
     expect(mesajTrimitere('2027-02-15', LA('2027-02-15', 8, 0), false)).toBe('')   // migrarea E4 neaplicată: nicio promisiune despre trimitere
   })

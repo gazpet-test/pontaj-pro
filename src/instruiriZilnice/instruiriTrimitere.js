@@ -12,7 +12,7 @@ export const seTrimiteAutomat = (data, acum = new Date()) => { const o = oraRoma
 // mesajul de după confirmare: trimiterea AUTOMATĂ pleacă doar dacă dosarul e confirmat de MP / șef de șantier / owner (verifică BD-ul după confirmat_de) — clientul nu știe rolul, deci nu promite necondiționat;
 // fără E4 în BD (migrarea neaplicată: `e4 = false`) nu se promite nimic despre trimitere
 export const mesajTrimitere = (data, acum = new Date(), e4 = true) => !e4 ? '' : (seTrimiteAutomat(data, acum)
-  ? ' Dacă ai confirmat ca MP, șef de șantier sau administrator, PDF-ul se trimite automat pe mail în ~5 minute; în alt caz folosește „Trimite acum”.'
+  ? ` Dacă ai confirmat ca MP, șef de șantier sau administrator, PDF-ul se trimite automat pe mail ${oraRomaniei(acum).minute >= 8 * 60 + 54 ? 'imediat (confirmare târzie, la prima rulare)' : 'în ~5 minute'}; în alt caz folosește „Trimite acum”.`
   : ' Nu se mai trimite automat (după 08:58 sau altă zi): folosește „Trimite acum”.')
 export const TEXT_STARE = {
   netrimis: 'netrimis', in_curs: 'se trimite…', trimis: 'trimis', esuat: 'eșuat', necunoscut: 'rezultat necunoscut',
