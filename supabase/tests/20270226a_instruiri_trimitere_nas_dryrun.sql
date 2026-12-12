@@ -1,0 +1,230 @@
+-- DRY 20270226a_instruiri_trimitere_nas: se ruleaza DUPA aplicarea migrarii (peste 20270225a), intr-o singura tranzactie cu ROLLBACK la final, pe clona PG17
+-- (psql -v ON_ERROR_STOP=1 -f, ca superuser). Conturi SINTETICE: a = owner, b = MP (editor DOAR pe P1), c = fara drept. Zi de test: luni 2027-03-15 (EET, UTC+2).
+BEGIN;
+CREATE TEMP TABLE ir_fix (k text PRIMARY KEY, v text);
+GRANT ALL ON ir_fix TO PUBLIC;
+DO $fix$
+DECLARE v bigint; z bigint;
+BEGIN
+  INSERT INTO public.employees (id, name, department, active) VALUES (9501, 'TR MP', 'Executie', true), (9502, 'TR SEF', 'Executie', true), (9503, 'TR OM', 'Executie', true);
+  INSERT INTO auth.users (id) VALUES ('f0000000-0000-4000-8000-0000000000a1'), ('f0000000-0000-4000-8000-0000000000b1'), ('f0000000-0000-4000-8000-0000000000c1') ON CONFLICT (id) DO NOTHING;
+  INSERT INTO public.profiles (id, is_owner, employee_id, role, email) VALUES ('f0000000-0000-4000-8000-0000000000a1', true, NULL, 'teren', 'owner@test.ro'),
+    ('f0000000-0000-4000-8000-0000000000b1', false, 9501, 'teren', ' MP@Test.ro '), ('f0000000-0000-4000-8000-0000000000c1', false, 9502, 'teren', 'sef@test.ro')
+    ON CONFLICT (id) DO UPDATE SET is_owner = EXCLUDED.is_owner, employee_id = EXCLUDED.employee_id, role = EXCLUDED.role, email = EXCLUDED.email;
+  INSERT INTO public.executie_proiecte (cod_intern, nume, mp_employee_id, sef_santier_employee_id) VALUES ('TR-P1', 'Trimitere P1', 9501, 9502) RETURNING id INTO v; INSERT INTO ir_fix VALUES ('p1', v::text);
+  INSERT INTO public.executie_acces_proiect (profile_id, proiect_id, nivel) VALUES ('f0000000-0000-4000-8000-0000000000b1', v, 'editor');
+  INSERT INTO public.instruiri_proiect_setari (proiect_id, instruiri_active) VALUES (v, true);
+END $fix$;
+
+-- dosar confirmat luni 15.03.2027 (prin RPC-urile reale, ca MP)
+SELECT set_config('request.jwt.claim.sub', 'f0000000-0000-4000-8000-0000000000b1', true), set_config('request.jwt.claims', '{"sub":"f0000000-0000-4000-8000-0000000000b1","role":"authenticated"}', true);
+SET LOCAL ROLE authenticated;
+DO $t$
+DECLARE p1 bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'p1'); z bigint; h text;
+BEGIN
+  z := public.fn_instruiri_zi_deschide(p1, DATE '2027-03-15'); INSERT INTO ir_fix VALUES ('z', z::text);
+  PERFORM public.fn_instruiri_prezenta_seteaza(z, '[{"employee_id":9503,"tronson_cod":"T1","echipa":"A"}]'::jsonb, true);
+  PERFORM public.fn_instruiri_doc_seteaza(z, '[{"tip":"pv_instruire","tronson_cod":"T1","echipa":"A"},{"tip":"utilaje"}]'::jsonb);
+  PERFORM public.fn_instruiri_rezerva_numere(z);
+  h := encode(sha256(convert_to('9503:2:T1:1:A', 'UTF8')), 'hex');
+  PERFORM public.fn_instruiri_confirma_zi(z, p1::text || '/instruiri/2027-03-15/instruiri_2027-03-15_ab12cd.pdf', h);
+END $t$;
+RESET ROLE;
+UPDATE public.instruiri_zi SET confirmat_la = TIMESTAMPTZ '2027-03-15 08:00:00+02' WHERE id = (SELECT v::bigint FROM ir_fix WHERE k = 'z');
+
+-- ── ferestrele de trimitere (ca service_role) ──
+DO $t$
+DECLARE z bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'z'); r record; n int;
+BEGIN
+  SET LOCAL ROLE service_role;
+  SELECT count(*) INTO n FROM public.fn_instruiri_trimitere_de_facut(TIMESTAMPTZ '2027-03-15 08:04:59+02'); IF n <> 0 THEN RAISE EXCEPTION 'trimitere: inainte de 5 minute'; END IF;
+  SELECT * INTO r FROM public.fn_instruiri_trimitere_de_facut(TIMESTAMPTZ '2027-03-15 08:05:00+02');
+  IF NOT FOUND OR r.zi_id <> z OR NOT r.cale_ok OR r.destinatari <> ARRAY['mp@test.ro', 'sef@test.ro'] THEN RAISE EXCEPTION 'trimitere: la 5 minute (destinatari normalizati, cale ok): %', r; END IF;
+  SELECT count(*) INTO n FROM public.fn_instruiri_trimitere_de_facut(TIMESTAMPTZ '2027-03-15 08:59:59+02'); IF n <> 1 THEN RAISE EXCEPTION 'trimitere: 08:59:59 trebuie inca permis'; END IF;
+  SELECT count(*) INTO n FROM public.fn_instruiri_trimitere_de_facut(TIMESTAMPTZ '2027-03-15 09:00:00+02'); IF n <> 0 THEN RAISE EXCEPTION 'trimitere: NICIODATA de la 09:00'; END IF;
+  SELECT count(*) INTO n FROM public.fn_instruiri_trimitere_de_facut(TIMESTAMPTZ '2027-03-16 08:30:00+02'); IF n <> 0 THEN RAISE EXCEPTION 'trimitere: alta zi'; END IF;
+  -- vara (EEST, UTC+3): 08:30 locale = 05:30 UTC; dosar de vara confirmat la 08:00 locale; 08:59 locale permis, 09:00 locale nu
+  IF public.fn_instruiri_trimitere_revendica(z, TIMESTAMPTZ '2027-03-15 09:00:00+02') THEN RAISE EXCEPTION 'revendicare dupa 09:00'; END IF;
+  IF public.fn_instruiri_trimitere_revendica(z, TIMESTAMPTZ '2027-03-15 08:04:00+02') THEN RAISE EXCEPTION 'revendicare inainte de 5 minute'; END IF;
+  IF NOT public.fn_instruiri_trimitere_revendica(z, TIMESTAMPTZ '2027-03-15 08:10:00+02') THEN RAISE EXCEPTION 'revendicare valida respinsa'; END IF;
+  IF public.fn_instruiri_trimitere_revendica(z, TIMESTAMPTZ '2027-03-15 08:10:00+02') THEN RAISE EXCEPTION 'a doua revendicare trebuia refuzata'; END IF;
+  IF (SELECT count(*) FROM public.fn_instruiri_trimitere_de_facut(TIMESTAMPTZ '2027-03-15 08:10:00+02')) <> 0 THEN RAISE EXCEPTION 'dosarul revendicat mai apare in lista'; END IF;
+  RESET ROLE;
+  RAISE NOTICE 'ferestre + revendicare ok';
+END $t$;
+
+-- ── rezultatul ──
+DO $t$
+DECLARE z bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'z'); r record;
+BEGIN
+  SET LOCAL ROLE service_role;
+  BEGIN PERFORM public.fn_instruiri_trimitere_rezultat(z, 'altceva', NULL, NULL, NULL); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
+  IF NOT public.fn_instruiri_trimitere_rezultat(z, 'trimis', ARRAY['mp@test.ro', 'sef@test.ro'], 're_123', NULL) THEN RAISE EXCEPTION 'rezultat trimis respins'; END IF;
+  SELECT status, trimitere_stare, trimis_catre, trimitere_id_extern, trimis_la IS NOT NULL AS la INTO r FROM public.instruiri_zi WHERE id = z;
+  IF r.status <> 'trimis' OR r.trimitere_stare <> 'trimis' OR r.trimis_catre <> ARRAY['mp@test.ro', 'sef@test.ro'] OR r.trimitere_id_extern <> 're_123' OR NOT r.la THEN RAISE EXCEPTION 'rezultat: stare gresita %', r; END IF;
+  IF public.fn_instruiri_trimitere_rezultat(z, 'esuat', NULL, NULL, 'x') THEN RAISE EXCEPTION 'rezultat dupa trimis trebuia refuzat'; END IF;
+  RESET ROLE;
+  RAISE NOTICE 'rezultat ok';
+END $t$;
+
+-- ── dosar nou (marți 16.03.2027) pentru esec / necunoscut / expirare / manual ──
+RESET ROLE;
+DO $t$
+DECLARE p1 bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'p1'); d date; z bigint; h text; k int;
+BEGIN
+  -- trei dosare confirmate direct (marcate cu date alese; calea PDF valida pentru fiecare)
+  FOR k IN 1..3 LOOP
+    d := DATE '2027-03-15' + k;   -- 16, 17, 18
+    INSERT INTO public.instruiri_zi (proiect_id, data, status, pdf_path, confirmat_de, confirmat_la)
+    VALUES (p1, d, 'confirmat', p1::text || '/instruiri/' || to_char(d, 'YYYY-MM-DD') || '/instruiri_' || to_char(d, 'YYYY-MM-DD') || '_ab12cd.pdf', 'f0000000-0000-4000-8000-0000000000b1',
+            (d::text || ' 08:00:00+02')::timestamptz) RETURNING id INTO z;
+    INSERT INTO ir_fix VALUES ('z' || k, z::text);
+  END LOOP;
+END $t$;
+DO $t$
+DECLARE z1 bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'z1'); z2 bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'z2'); z3 bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'z3'); r record; n int;
+BEGIN
+  SET LOCAL ROLE service_role;
+  -- esec: stare 'esuat' cu eroare; nu se retrimite singur (nu mai e „netrimis”)
+  IF NOT public.fn_instruiri_trimitere_revendica(z1, TIMESTAMPTZ '2027-03-16 08:10:00+02') THEN RAISE EXCEPTION 'z1 revendicare'; END IF;
+  IF NOT public.fn_instruiri_trimitere_rezultat(z1, 'esuat', NULL, NULL, 'Resend 422') THEN RAISE EXCEPTION 'z1 esuat'; END IF;
+  SELECT status, trimitere_stare, trimitere_eroare INTO r FROM public.instruiri_zi WHERE id = z1;
+  IF r.status <> 'confirmat' OR r.trimitere_stare <> 'esuat' OR r.trimitere_eroare <> 'Resend 422' THEN RAISE EXCEPTION 'z1 stare %', r; END IF;
+  IF (SELECT count(*) FROM public.fn_instruiri_trimitere_de_facut(TIMESTAMPTZ '2027-03-16 08:30:00+02')) <> 0 THEN RAISE EXCEPTION 'dosarul esuat reapare automat'; END IF;
+  -- „trimis” fara destinatari = necunoscut (mailul poate fi plecat): nu se marcheaza trimis
+  IF NOT public.fn_instruiri_trimitere_revendica(z2, TIMESTAMPTZ '2027-03-17 08:10:00+02') THEN RAISE EXCEPTION 'z2 revendicare'; END IF;
+  IF NOT public.fn_instruiri_trimitere_rezultat(z2, 'trimis', ARRAY[]::text[], 're_x', NULL) THEN RAISE EXCEPTION 'z2 rezultat'; END IF;
+  IF (SELECT trimitere_stare FROM public.instruiri_zi WHERE id = z2) <> 'necunoscut' OR (SELECT status FROM public.instruiri_zi WHERE id = z2) <> 'confirmat' THEN RAISE EXCEPTION 'z2: trimis fara destinatari trebuia sa fie necunoscut'; END IF;
+  -- anulat in timpul trimiterii => necunoscut
+  IF NOT public.fn_instruiri_trimitere_revendica(z3, TIMESTAMPTZ '2027-03-18 08:10:00+02') THEN RAISE EXCEPTION 'z3 revendicare'; END IF;
+  RESET ROLE;
+  UPDATE public.instruiri_zi SET status = 'anulat' WHERE id = z3;
+  SET LOCAL ROLE service_role;
+  IF NOT public.fn_instruiri_trimitere_rezultat(z3, 'trimis', ARRAY['mp@test.ro'], 're_y', NULL) THEN RAISE EXCEPTION 'z3 rezultat'; END IF;
+  IF (SELECT trimitere_stare FROM public.instruiri_zi WHERE id = z3) <> 'necunoscut' OR (SELECT status FROM public.instruiri_zi WHERE id = z3) <> 'anulat' THEN RAISE EXCEPTION 'z3: anulat in timpul trimiterii trebuia sa fie necunoscut'; END IF;
+  RESET ROLE;
+  RAISE NOTICE 'esec / necunoscut ok';
+END $t$;
+
+-- ── expirarea „in_curs” fara raspuns ──
+DO $t$
+DECLARE p1 bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'p1'); z bigint; n int;
+BEGIN
+  INSERT INTO public.instruiri_zi (proiect_id, data, status, pdf_path, confirmat_de, confirmat_la, trimitere_stare, trimitere_pornita_la)
+  VALUES (p1, DATE '2027-03-19', 'confirmat', p1::text || '/instruiri/2027-03-19/instruiri_2027-03-19_ab12cd.pdf', 'f0000000-0000-4000-8000-0000000000b1', TIMESTAMPTZ '2027-03-19 08:00:00+02', 'in_curs', TIMESTAMPTZ '2027-03-19 08:10:00+02') RETURNING id INTO z;
+  SET LOCAL ROLE service_role;
+  IF public.fn_instruiri_trimitere_expira(TIMESTAMPTZ '2027-03-19 08:24:59+02') <> 0 THEN RAISE EXCEPTION 'expirare prea devreme'; END IF;
+  IF public.fn_instruiri_trimitere_expira(TIMESTAMPTZ '2027-03-19 08:25:01+02') <> 1 THEN RAISE EXCEPTION 'expirare dupa 15 minute'; END IF;
+  RESET ROLE;
+  IF (SELECT trimitere_stare FROM public.instruiri_zi WHERE id = z) <> 'necunoscut' THEN RAISE EXCEPTION 'expirat netrecut in necunoscut'; END IF;
+  RAISE NOTICE 'expirare ok';
+END $t$;
+
+-- ── alertele: ferestre, luni–sambata, o singura data, MP ──
+DO $t$
+DECLARE p1 bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'p1'); r record; n int; a bigint;
+BEGIN
+  SET LOCAL ROLE service_role;
+  -- vineri 2027-03-26: fara dosar. 08:29 nimic; 08:30 tip 0830; 08:50 tip 0850; 09:00 nimic
+  SELECT count(*) INTO n FROM public.fn_instruiri_alerte_de_facut(TIMESTAMPTZ '2027-03-26 08:29:59+02') WHERE proiect_id = p1; IF n <> 0 THEN RAISE EXCEPTION 'alerta inainte de 08:30'; END IF;
+  SELECT * INTO r FROM public.fn_instruiri_alerte_de_facut(TIMESTAMPTZ '2027-03-26 08:30:00+02') WHERE proiect_id = p1;
+  IF NOT FOUND OR r.tip <> '0830' OR r.destinatari <> ARRAY['mp@test.ro'] THEN RAISE EXCEPTION 'alerta 08:30: %', r; END IF;
+  SELECT * INTO r FROM public.fn_instruiri_alerte_de_facut(TIMESTAMPTZ '2027-03-26 08:49:59+02') WHERE proiect_id = p1; IF NOT FOUND OR r.tip <> '0830' THEN RAISE EXCEPTION 'alerta 08:49:59'; END IF;
+  SELECT * INTO r FROM public.fn_instruiri_alerte_de_facut(TIMESTAMPTZ '2027-03-26 08:50:00+02') WHERE proiect_id = p1; IF NOT FOUND OR r.tip <> '0850' THEN RAISE EXCEPTION 'alerta 08:50'; END IF;
+  SELECT count(*) INTO n FROM public.fn_instruiri_alerte_de_facut(TIMESTAMPTZ '2027-03-26 09:00:00+02') WHERE proiect_id = p1; IF n <> 0 THEN RAISE EXCEPTION 'alerta de la 09:00'; END IF;
+  SELECT count(*) INTO n FROM public.fn_instruiri_alerte_de_facut(TIMESTAMPTZ '2027-03-28 08:35:00+02') WHERE proiect_id = p1; IF n <> 0 THEN RAISE EXCEPTION 'alerta duminica'; END IF;
+  SELECT count(*) INTO n FROM public.fn_instruiri_alerte_de_facut(TIMESTAMPTZ '2027-03-27 08:35:00+02') WHERE proiect_id = p1; IF n <> 1 THEN RAISE EXCEPTION 'alerta sambata trebuia permisa'; END IF;
+  -- revendicare: o singura data; nu in afara ferestrei
+  IF public.fn_instruiri_alerta_revendica(p1, DATE '2027-03-26', '0830', TIMESTAMPTZ '2027-03-26 08:51:00+02') IS NOT NULL THEN RAISE EXCEPTION 'alerta 0830 revendicata dupa fereastra'; END IF;
+  a := public.fn_instruiri_alerta_revendica(p1, DATE '2027-03-26', '0830', TIMESTAMPTZ '2027-03-26 08:31:00+02'); IF a IS NULL THEN RAISE EXCEPTION 'alerta revendicare'; END IF;
+  IF public.fn_instruiri_alerta_revendica(p1, DATE '2027-03-26', '0830', TIMESTAMPTZ '2027-03-26 08:32:00+02') IS NOT NULL THEN RAISE EXCEPTION 'alerta revendicata de doua ori'; END IF;
+  IF (SELECT count(*) FROM public.fn_instruiri_alerte_de_facut(TIMESTAMPTZ '2027-03-26 08:33:00+02') WHERE proiect_id = p1 AND tip = '0830') <> 0 THEN RAISE EXCEPTION 'alerta trimisa mai apare'; END IF;
+  IF NOT public.fn_instruiri_alerta_rezultat(a, 'trimis', ARRAY['mp@test.ro'], NULL) THEN RAISE EXCEPTION 'alerta rezultat'; END IF;
+  IF public.fn_instruiri_alerta_rezultat(a, 'esuat', NULL, 'x') THEN RAISE EXCEPTION 'alerta rezultat dupa trimis'; END IF;
+  -- cu dosar confirmat azi: nicio alerta (dosarul z4 confirmat vineri)
+  RESET ROLE;
+  INSERT INTO public.instruiri_zi (proiect_id, data, status, pdf_path, confirmat_de, confirmat_la) VALUES (p1, DATE '2027-04-02', 'confirmat', p1::text || '/instruiri/2027-04-02/instruiri_2027-04-02_ab12cd.pdf', 'f0000000-0000-4000-8000-0000000000b1', TIMESTAMPTZ '2027-04-02 08:00:00+03');
+  SET LOCAL ROLE service_role;
+  SELECT count(*) INTO n FROM public.fn_instruiri_alerte_de_facut(TIMESTAMPTZ '2027-04-02 08:35:00+03') WHERE proiect_id = p1; IF n <> 0 THEN RAISE EXCEPTION 'alerta cu dosar confirmat'; END IF;
+  RESET ROLE;
+  UPDATE public.instruiri_proiect_setari SET instruiri_active = false WHERE proiect_id = p1;
+  SET LOCAL ROLE service_role;
+  SELECT count(*) INTO n FROM public.fn_instruiri_alerte_de_facut(TIMESTAMPTZ '2027-04-03 08:35:00+03') WHERE proiect_id = p1; IF n <> 0 THEN RAISE EXCEPTION 'alerta pe proiect oprit'; END IF;
+  RESET ROLE;
+  UPDATE public.instruiri_proiect_setari SET instruiri_active = true WHERE proiect_id = p1;
+  RAISE NOTICE 'alerte ok';
+END $t$;
+
+-- ── cale PDF + NAS + folder_nas ──
+DO $t$
+DECLARE p1 bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'p1'); z bigint; r record;
+BEGIN
+  INSERT INTO public.instruiri_zi (proiect_id, data, status, pdf_path, confirmat_de, confirmat_la) VALUES (p1, DATE '2027-04-05', 'confirmat', '999/instruiri/2027-04-05/instruiri_2027-04-05_ab12cd.pdf', 'f0000000-0000-4000-8000-0000000000b1', TIMESTAMPTZ '2027-04-05 08:00:00+03') RETURNING id INTO z;
+  INSERT INTO ir_fix VALUES ('zrau', z::text);
+  SET LOCAL ROLE service_role;
+  SELECT * INTO r FROM public.fn_instruiri_trimitere_de_facut(TIMESTAMPTZ '2027-04-05 08:30:00+03') WHERE zi_id = z;
+  IF NOT FOUND OR r.cale_ok THEN RAISE EXCEPTION 'cale gresita (alt proiect) trebuia sa dea cale_ok = false'; END IF;
+  SELECT * INTO r FROM public.fn_instruiri_nas_de_facut(50) WHERE zi_id = z; IF NOT FOUND OR r.cale_ok OR r.folder_nas IS NOT NULL THEN RAISE EXCEPTION 'nas: cale / folder'; END IF;
+  RESET ROLE;
+  IF public.fn_instruiri_cale_pdf_ok(1, DATE '2027-04-05', '1/instruiri/2027-04-05/../x/instruiri_2027-04-05_ab.pdf') THEN RAISE EXCEPTION 'cale cu ..'; END IF;   -- intern: doar superuser / functiile DEFINER
+END $t$;
+DO $t$
+DECLARE p1 bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'p1'); z bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'z'); r record; bad text;
+BEGIN
+  FOREACH bad IN ARRAY ARRAY['../x', 'a/b', 'a\b', ' x', 'x ', '.ascuns', 'a..b', 'x:y', repeat('a', 121), ''] LOOP
+    BEGIN UPDATE public.instruiri_proiect_setari SET folder_nas = bad WHERE proiect_id = p1; RAISE EXCEPTION 'folder invalid acceptat: %', bad; EXCEPTION WHEN check_violation THEN NULL; END;
+  END LOOP;
+  UPDATE public.instruiri_proiect_setari SET folder_nas = 'Lot 1 - Prunișor (Jupa), 2027' WHERE proiect_id = p1;
+  SET LOCAL ROLE service_role;
+  SELECT * INTO r FROM public.fn_instruiri_nas_de_facut(50) WHERE zi_id = z; IF NOT FOUND OR NOT r.cale_ok OR r.folder_nas <> 'Lot 1 - Prunișor (Jupa), 2027' THEN RAISE EXCEPTION 'nas: %', r; END IF;
+  BEGIN PERFORM public.fn_instruiri_nas_marcheaza(z, ''); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
+  IF NOT public.fn_instruiri_nas_marcheaza(z, 'Proiecte_in_Executie/Lot 1/instruiri zilnice/x.pdf') THEN RAISE EXCEPTION 'nas marcheaza'; END IF;
+  IF public.fn_instruiri_nas_marcheaza(z, 'alt/loc.pdf') THEN RAISE EXCEPTION 'nas marcheaza a doua oara'; END IF;
+  IF EXISTS (SELECT 1 FROM public.fn_instruiri_nas_de_facut(50) WHERE zi_id = z) THEN RAISE EXCEPTION 'nas: dosarul copiat mai apare'; END IF;
+  RESET ROLE;
+  RAISE NOTICE 'cale + nas ok';
+END $t$;
+
+-- ── „Trimite acum” (manual): drepturi, fereastra, confirmare, stari ──
+DO $t$
+DECLARE p1 bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'p1'); d date := DATE '2027-04-06'; z bigint;
+BEGIN
+  INSERT INTO public.instruiri_zi (proiect_id, data, status, pdf_path, confirmat_de, confirmat_la) VALUES (p1, d, 'confirmat', p1::text || '/instruiri/2027-04-06/instruiri_2027-04-06_ab12cd.pdf', 'f0000000-0000-4000-8000-0000000000b1', TIMESTAMPTZ '2027-04-06 08:00:00+03') RETURNING id INTO z;
+  INSERT INTO ir_fix VALUES ('zm', z::text);
+END $t$;
+SELECT set_config('request.jwt.claim.sub', 'f0000000-0000-4000-8000-0000000000b1', true), set_config('request.jwt.claims', '{"sub":"f0000000-0000-4000-8000-0000000000b1","role":"authenticated"}', true);
+SET LOCAL ROLE authenticated;
+DO $t$
+DECLARE zm bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'zm'); r record;
+BEGIN
+  -- „acum” real nu e 06.04.2027: dosarul e de alta zi => tarziu = true => cere confirmare
+  BEGIN PERFORM * FROM public.fn_instruiri_trimite_manual_revendica(zm, false); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
+  IF (SELECT trimitere_stare FROM public.instruiri_zi WHERE id = zm) <> 'netrimis' THEN RAISE EXCEPTION 'refuzul a schimbat starea'; END IF;
+  SELECT * INTO r FROM public.fn_instruiri_trimite_manual_revendica(zm, true);
+  IF NOT FOUND OR r.zi_id <> zm OR NOT r.tarziu OR NOT r.cale_ok OR r.destinatari <> ARRAY['mp@test.ro', 'sef@test.ro'] THEN RAISE EXCEPTION 'manual: %', r; END IF;
+  IF (SELECT trimitere_stare FROM public.instruiri_zi WHERE id = zm) <> 'in_curs' THEN RAISE EXCEPTION 'manual: nu e in_curs'; END IF;
+  BEGIN PERFORM * FROM public.fn_instruiri_trimite_manual_revendica(zm, true); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;   -- deja in curs
+  RAISE NOTICE 'manual ok';
+END $t$;
+RESET ROLE;
+-- cont fara drept pe proiect
+SELECT set_config('request.jwt.claim.sub', 'f0000000-0000-4000-8000-0000000000a1', true), set_config('request.jwt.claims', '{"sub":"f0000000-0000-4000-8000-0000000000a1","role":"authenticated"}', true);   -- garda de acces cere un actor cu drept (owner)
+INSERT INTO public.executie_proiecte (cod_intern, nume) VALUES ('TR-P2', 'Trimitere P2');
+INSERT INTO public.executie_acces_proiect (profile_id, proiect_id, nivel) VALUES ('f0000000-0000-4000-8000-0000000000c1', (SELECT id FROM public.executie_proiecte WHERE cod_intern = 'TR-P2'), 'viewer');   -- cont RESTRANS, doar pe alt proiect
+SELECT set_config('request.jwt.claim.sub', 'f0000000-0000-4000-8000-0000000000c1', true), set_config('request.jwt.claims', '{"sub":"f0000000-0000-4000-8000-0000000000c1","role":"authenticated"}', true);
+SET LOCAL ROLE authenticated;
+DO $t$
+DECLARE zm bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'zm');
+BEGIN
+  BEGIN PERFORM * FROM public.fn_instruiri_trimite_manual_revendica(zm, true); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  -- clientii NU pot chema functiile de serviciu
+  BEGIN PERFORM public.fn_instruiri_trimitere_revendica(zm, now()); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN PERFORM * FROM public.fn_instruiri_trimitere_de_facut(now()); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN PERFORM public.fn_instruiri_destinatari(1, false); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN UPDATE public.instruiri_zi SET trimitere_stare = 'trimis' WHERE id = zm; RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN PERFORM 1 FROM public.instruiri_alerte; RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  RAISE NOTICE 'fara drept ok';
+END $t$;
+RESET ROLE;
+DO $t$ BEGIN RAISE NOTICE 'dryrun 20270226a ok'; END $t$;
+ROLLBACK;
