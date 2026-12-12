@@ -218,6 +218,24 @@ dom('InstruiriZilniceTab (jsdom + react-dom)', () => {
     // după reîncărcare dosarul are același id în fake: important e că nu rămâne niciun panou deschis
     expect(u.q('revizuire')).toBeNull()
   })
+  it('persoană absentă din răspunsul de semnături (prezență nesalvată): stare necunoscută, fără link și fără „lipsă”', async () => {
+    const u = await monteaza(clientFals({ zi: ZI_CIORNA, semnaturi: { 1: { activa: SEM_A, asteptare: null } } }))   // lipsește employee 2
+    expect(u.d.querySelectorAll('[data-test="semn-necunoscut"]').length).toBe(1)
+    expect(u.q('link')).toBeNull(); expect(u.q('tableta')).toBeNull()
+  })
+  it('salvarea setărilor ține garda pe toată durata: generarea și semnăturile sunt blocate, lista nu se reîncarcă între timp', async () => {
+    const c = clientFals({ setari: { proiect_id: 7, instruiri_active: true, cod_transgaz: 'C', isu_text: 'I', supraveghetor_employee_id: null, ajutor_permis_employee_id: null } })
+    let elibereaza; const tine = new Promise(r => { elibereaza = r })
+    const fromVechi = c.from
+    c.from = t => { const q = fromVechi(t); if (t === 'instruiri_proiect_setari') q.update = () => ({ eq: () => ({ select: async () => { await tine; return { data: [{ proiect_id: 7 }], error: null } } }) }); return q }
+    const u = await monteaza(c)
+    await u.apasa(u.q('setari-buton'))
+    await u.apasa(u.q('salveaza-setari'))
+    expect(u.q('lucru').textContent).toMatch(/setările/)
+    expect(u.q('confirma').disabled).toBe(true); expect(u.q('salveaza-setari').disabled).toBe(true)
+    elibereaza(); await u.termina()
+    expect(u.q('lucru')).toBeNull(); expect(u.q('mesaj').textContent).toMatch(/Setările au fost salvate/)
+  })
   it('imagini care nu sunt data-URL PNG / JPEG / WebP nu se randează (fără cereri externe)', async () => {
     const u = await monteaza(clientFals({ zi: ZI_CIORNA, semnaturi: { 1: { activa: 'http://evil.example/x.png', asteptare: null }, 2: { activa: null, asteptare: { id: 5, imagine: 'https://evil.example/n.png' } } } }))
     expect([...u.d.querySelectorAll('img')].map(i => i.getAttribute('src')).filter(x => /^https?:/.test(x))).toEqual([])

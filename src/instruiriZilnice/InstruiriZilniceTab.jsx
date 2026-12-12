@@ -131,6 +131,12 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
     catch (e) { if (inca()) { setEroare(textEroare(e)); await incarcaSemnaturi() } }
     finally { ocupat.current = false; if (viu.current) setLucru('') }
   }
+  // salvarea setărilor ține aceeași gardă ca orice acțiune, pe TOATĂ durata ei (inclusiv reîncărcarea): nu se suprapune cu generarea / semnăturile
+  const ruleazaSetari = async f => {
+    if (ocupat.current) return
+    ocupat.current = true; setLucru('Salvez setările…')
+    try { await f() } finally { ocupat.current = false; if (viu.current) setLucru('') }
+  }
   const trimiteLink = (r, canal) => ruleazaSemn('Creez linkul…', async inca => {
     const inv = await api.creeazaInvitatie(client, r.employee_id, canal)
     if (!inca()) return
@@ -150,6 +156,7 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
     if (!semn) return <span style={Sx.mic}>…</span>
     if (semn.eroare) return <span style={{ ...Sx.mic, color: G.red }} title={semn.eroare}>?</span>
     const s = semn.date[r.employee_id]
+    if (!s) return <span style={Sx.mic} data-test="semn-necunoscut" title="Persoana nu e în prezența salvată">? salvează ciorna</span>   // starea nu e cunoscută: nicio acțiune până la sincronizare
     const butoane = canEdit && !ingheta
     const imgActiva = imagineSigura(s?.activa)
     return (
@@ -186,7 +193,7 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
       {setariOpen && canEdit && ctx && (
         <SetariPanel key={`${proiect.id}|${ctx.setari?.updated_at || 'nou'}`} proiect={proiect} client={client} setari={ctx.setari} isOwner={isOwner}
           activ={() => viu.current && String(cheieCurenta.current).split('|')[0] === String(proiect.id)}
-          onSalvat={async () => { if (ocupat.current) { setMesaj('Setările au fost salvate. Lista nu s-a reîncărcat (o acțiune e în curs): reîncarcă pagina după ce se termină.'); return } const k = cheieCurenta.current; await incarca(true); if (viu.current && cheieCurenta.current === k) setMesaj('Setările au fost salvate.') }} onEroare={e => { if (viu.current) setEroare(textEroare(e)) }} />
+          lucru={lucru} onRuleaza={ruleazaSetari} onSalvat={async () => { const k = cheieCurenta.current; await incarca(true); if (viu.current && cheieCurenta.current === k) setMesaj('Setările au fost salvate.') }} onEroare={e => { if (viu.current) setEroare(textEroare(e)) }} />
       )}
       {!ctx && !eroare && <div style={Sx.mic}>Se încarcă…</div>}
       {ctx && !activ && <div style={Sx.card} data-test="oprit">Instruirile zilnice nu sunt pornite pe acest proiect.{canEdit ? ' Pornește-le din „⚙️ Setări proiect”.' : ' Cere unui responsabil să le pornească.'}</div>}
@@ -274,7 +281,7 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
   )
 }
 
-function SetariPanel({ proiect, client, setari, isOwner, activ, onSalvat, onEroare }) {
+function SetariPanel({ proiect, client, setari, isOwner, activ, lucru, onRuleaza, onSalvat, onEroare }) {
   const [v, setV] = useState({ instruiri_active: !!setari?.instruiri_active, supraveghetor_employee_id: setari?.supraveghetor_employee_id || '', ajutor_permis_employee_id: setari?.ajutor_permis_employee_id || '', cod_transgaz: setari?.cod_transgaz || '', isu_text: setari?.isu_text || '' })
   const [angajati, setAngajati] = useState([])
   // coloana „ajutat de” există doar după migrarea 20270224a: select-ul apare când rândul de setări o conține
@@ -282,8 +289,8 @@ function SetariPanel({ proiect, client, setari, isOwner, activ, onSalvat, onEroa
   const [contor, setContor] = useState({ permis_foc: '', pv_instruire: '' })
   const montat = useRef(true)
   useEffect(() => { montat.current = true; api.listaAngajati(client).then(l => { if (montat.current && activ()) setAngajati(l) }).catch(e => { if (montat.current && activ()) onEroare(e) }); return () => { montat.current = false } }, [client]) // eslint-disable-line react-hooks/exhaustive-deps
-  const salveaza = async () => { try { await api.salveazaSetari(client, proiect.id, !!setari, { ...(coloanaAjutor ? v : (({ ajutor_permis_employee_id, ...rest }) => rest)(v)), supraveghetor_employee_id: v.supraveghetor_employee_id ? Number(v.supraveghetor_employee_id) : null, ...(coloanaAjutor ? { ajutor_permis_employee_id: v.ajutor_permis_employee_id ? Number(v.ajutor_permis_employee_id) : null } : {}) }); if (montat.current && activ()) onSalvat() } catch (e) { if (montat.current && activ()) onEroare(e) } }
-  const seteaza = async tip => { try { await api.seteazaContor(client, proiect.id, tip, Number(contor[tip])); if (montat.current && activ()) onSalvat() } catch (e) { if (montat.current && activ()) onEroare(e) } }
+  const salveaza = () => onRuleaza(async () => { try { await api.salveazaSetari(client, proiect.id, !!setari, { ...(coloanaAjutor ? v : (({ ajutor_permis_employee_id, ...rest }) => rest)(v)), supraveghetor_employee_id: v.supraveghetor_employee_id ? Number(v.supraveghetor_employee_id) : null, ...(coloanaAjutor ? { ajutor_permis_employee_id: v.ajutor_permis_employee_id ? Number(v.ajutor_permis_employee_id) : null } : {}) }); if (montat.current && activ()) await onSalvat() } catch (e) { if (montat.current && activ()) onEroare(e) } })
+  const seteaza = tip => onRuleaza(async () => { try { await api.seteazaContor(client, proiect.id, tip, Number(contor[tip])); if (montat.current && activ()) await onSalvat() } catch (e) { if (montat.current && activ()) onEroare(e) } })
   return (
     <div style={Sx.card} data-test="setari">
       <label><input type="checkbox" checked={v.instruiri_active} onChange={e => setV({ ...v, instruiri_active: e.target.checked })} data-test="activ" /> Instruiri zilnice pornite pe acest proiect</label>
@@ -293,12 +300,12 @@ function SetariPanel({ proiect, client, setari, isOwner, activ, onSalvat, onEroa
         <label style={Sx.mic}>Cod Transgaz (subsol)<input value={v.cod_transgaz} onChange={e => setV({ ...v, cod_transgaz: e.target.value })} style={{ ...Sx.inp, width: '100%' }} placeholder="29-30-TGN-HSE-DOC-00001" data-test="cod" /></label>
         <label style={Sx.mic}>ISU la care se anunță<input value={v.isu_text} onChange={e => setV({ ...v, isu_text: e.target.value })} style={{ ...Sx.inp, width: '100%' }} placeholder="ISU DR.TR.SEVERIN" data-test="isu" /></label>
       </div>
-      <button style={{ ...Sx.inp, marginTop: 8 }} onClick={salveaza} data-test="salveaza-setari">Salvează setările</button>
+      <button style={{ ...Sx.inp, marginTop: 8 }} disabled={!!lucru} onClick={salveaza} data-test="salveaza-setari">Salvează setările</button>
       {isOwner && (
         <div style={{ marginTop: 10 }} data-test="contoare">
           <div style={Sx.mic}>Număr de pornire (owner): următorul număr de ordine. Curent: permis {setari?.nr_permis ?? 1}, PV {setari?.nr_pv ?? 1}. Se poate seta doar înainte de primul număr emis.</div>
           {[['permis_foc', 'Permis'], ['pv_instruire', 'PV']].map(([tip, nume]) => (
-            <span key={tip} style={{ marginRight: 12 }}>{nume}: <input type="number" min="1" value={contor[tip]} onChange={e => setContor({ ...contor, [tip]: e.target.value })} style={{ ...Sx.inp, width: 80 }} data-test={'contor-' + tip} /> <button style={Sx.inp} onClick={() => seteaza(tip)} disabled={!contor[tip]}>Setează</button></span>
+            <span key={tip} style={{ marginRight: 12 }}>{nume}: <input type="number" min="1" value={contor[tip]} onChange={e => setContor({ ...contor, [tip]: e.target.value })} style={{ ...Sx.inp, width: 80 }} data-test={'contor-' + tip} /> <button style={Sx.inp} onClick={() => seteaza(tip)} disabled={!contor[tip] || !!lucru}>Setează</button></span>
           ))}
         </div>
       )}
