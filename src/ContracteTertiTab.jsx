@@ -1117,6 +1117,7 @@ function ContractModal({ item, beneficiari, onClose, onSaved, onError, onAiSucce
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleUpload = async file => {
+    if (saving) return   // în timpul salvării nu se schimbă PDF-ul (nici prin tragere în zona PDF, care nu e câmp de formular)
     if (!file) return
     if (file.size > 20 * 1024 * 1024) return onError('PDF prea mare (max 20MB)')
     if (file.type !== 'application/pdf') return onError('Doar fișiere PDF')
@@ -1195,6 +1196,7 @@ function ContractModal({ item, beneficiari, onClose, onSaved, onError, onAiSucce
     try {
       let creatDe = null
       if (!idContract) { const { data: { user } } = await supabase.auth.getUser(); creatDe = user?.id ?? null }
+      if (!deschis.current) { rez = null; return }   // formularul închis în timpul ultimei așteptări: nu se mai scrie nimic
       rez = await salveazaContractSiLegatura(supabase, {
         idCurent: idContract, payload, creatDe, laInserat: setIdContract,
         legatura: {
