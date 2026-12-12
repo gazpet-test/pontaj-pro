@@ -25,3 +25,24 @@ if OUT=$($PSQL -v ON_ERROR_STOP=1 -f "$REV" 2>&1); then echo "FAIL: revenirea a 
 echo "$OUT" | grep -q "contin randuri" || { echo "FAIL: refuz neasteptat dupa comitere: $OUT"; exit 1; }
 [ "$($PSQL -At -c "SELECT count(*) FROM public.instruiri_zi WHERE proiect_id = $PID")" = 1 ] || { echo "FAIL: randul s-a pierdut"; exit 1; }
 echo "revenire refuzata pe date dupa comitere, randul pastrat: ok"
+
+# (3) confirmarea vs. un document adaugat in paralel (Jakarinos r2 P1): sesiunea A confirma dosarul si tine tranzactia 4 s; sesiunea B (utilizator, rol
+#     authenticated) adauga un document in acelasi dosar → asteapta cheia comuna, apoi e REFUZATA (dosarul nu mai e ciorna); documentele raman cele de la confirmare.
+OWN=f0000000-0000-4000-8000-0000000000aa
+$PSQL -v ON_ERROR_STOP=1 -q <<SQL
+INSERT INTO auth.users (id) VALUES ('$OWN') ON CONFLICT DO NOTHING;
+INSERT INTO public.profiles (id, is_owner, role) VALUES ('$OWN', true, 'teren') ON CONFLICT (id) DO UPDATE SET is_owner = true;
+INSERT INTO public.instruiri_zi (proiect_id, data) VALUES ($PID, DATE '2026-12-31');
+SQL
+ZI=$($PSQL -At -c "SELECT id FROM public.instruiri_zi WHERE proiect_id = $PID AND data = DATE '2026-12-31'")
+$PSQL -q -c "INSERT INTO public.instruiri_zi_doc (zi_id, proiect_id, tip, numar) VALUES ($ZI, $PID, 'permis_foc', 1)"
+CLAIM="SELECT set_config('request.jwt.claim.sub', '$OWN', true), set_config('request.jwt.claims', '{\"sub\":\"$OWN\",\"role\":\"authenticated\"}', true);"
+( $PSQL -q -c "BEGIN; SET LOCAL ROLE authenticated; $CLAIM UPDATE public.instruiri_zi SET status = 'confirmat', confirmat_de = '$OWN', pdf_path = 'a.pdf' WHERE id = $ZI; SELECT pg_sleep(4); COMMIT;" >/dev/null ) &
+sleep 1
+if OUT=$($PSQL -v ON_ERROR_STOP=1 -q -c "BEGIN; SET LOCAL ROLE authenticated; $CLAIM INSERT INTO public.instruiri_zi_doc (zi_id, proiect_id, tip, tronson_cod) VALUES ($ZI, $PID, 'permis_foc', 'T9'); COMMIT;" 2>&1); then
+  echo "FAIL: documentul adaugat in paralel cu confirmarea a trecut"; exit 1; fi
+echo "$OUT" | grep -q "nu mai e ciorna" || { echo "FAIL: refuz neasteptat: $OUT"; exit 1; }
+wait
+[ "$($PSQL -At -c "SELECT count(*) FROM public.instruiri_zi_doc WHERE zi_id = $ZI")" = 1 ] || { echo "FAIL: documentele s-au schimbat"; exit 1; }
+$PSQL -q -c "DELETE FROM public.instruiri_zi_doc WHERE zi_id = $ZI; DELETE FROM public.instruiri_zi WHERE id = $ZI; DELETE FROM public.profiles WHERE id = '$OWN'; DELETE FROM auth.users WHERE id = '$OWN'" >/dev/null
+echo "confirmare vs document adaugat in paralel: refuz dupa asteptare, documentele neschimbate: ok"

@@ -214,9 +214,16 @@ CREATE FUNCTION public.fn_instruiri_zi_garda() RETURNS trigger
 LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
 BEGIN
   IF auth.uid() IS NULL THEN
-    RETURN NEW;
+    IF current_user IN ('service_role', 'postgres', 'supabase_admin') THEN
+      RETURN NEW;
+    END IF;
+    RAISE EXCEPTION 'identitate lipsa' USING ERRCODE = 'insufficient_privilege';
   END IF;
   NEW.updated_at := now();
+  IF TG_OP = 'UPDATE' THEN
+    -- serializare cu documentele / prezenta aceleiasi zile (confirmarea vs. modificarile copiilor): aceeasi cheie in cele 3 garzi
+    PERFORM pg_advisory_xact_lock(hashtextextended('instruiri:' || OLD.proiect_id || ':' || OLD.data, 0));
+  END IF;
   IF TG_OP = 'INSERT' THEN
     IF NEW.status <> 'ciorna' OR NEW.confirmat_de IS NOT NULL OR NEW.confirmat_la IS NOT NULL OR NEW.trimis_la IS NOT NULL OR NEW.trimis_catre IS NOT NULL
        OR NEW.nas_synced OR NEW.nas_path IS NOT NULL OR NEW.nas_salvat_la IS NOT NULL THEN
@@ -264,8 +271,14 @@ LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
 DECLARE v_p bigint; v_d date;
 BEGIN
   IF auth.uid() IS NULL THEN
-    RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+    IF current_user IN ('service_role', 'postgres', 'supabase_admin') THEN
+      RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+    END IF;
+    RAISE EXCEPTION 'identitate lipsa' USING ERRCODE = 'insufficient_privilege';
   END IF;
+  v_p := CASE WHEN TG_OP = 'DELETE' THEN OLD.proiect_id ELSE NEW.proiect_id END;
+  v_d := CASE WHEN TG_OP = 'DELETE' THEN OLD.data ELSE NEW.data END;
+  PERFORM pg_advisory_xact_lock(hashtextextended('instruiri:' || v_p || ':' || v_d, 0));
   IF TG_OP <> 'INSERT' THEN
     IF EXISTS (SELECT 1 FROM public.instruiri_zi z WHERE z.proiect_id = OLD.proiect_id AND z.data = OLD.data AND z.status IN ('confirmat', 'trimis')) THEN
       RAISE EXCEPTION 'ziua e confirmata: prezenta nu se mai schimba' USING ERRCODE = 'check_violation';
@@ -281,11 +294,16 @@ BEGIN
     RAISE EXCEPTION 'proiectul, data si omul nu se schimba (se muta doar tronsonul / echipa)' USING ERRCODE = 'check_violation';
   END IF;
   NEW.updated_at := now();
-  IF NEW.confirmat_de IS NOT NULL AND (TG_OP = 'INSERT' OR NEW.confirmat_de IS DISTINCT FROM OLD.confirmat_de) THEN
+  -- ora confirmarii o pune BD-ul, odata cu schimbarea persoanei; nu se poate edita separat
+  IF TG_OP = 'UPDATE' AND NEW.confirmat_de IS NOT DISTINCT FROM OLD.confirmat_de THEN
+    NEW.confirmat_la := OLD.confirmat_la;
+  ELSIF NEW.confirmat_de IS NOT NULL THEN
     IF NEW.confirmat_de <> auth.uid() THEN
       RAISE EXCEPTION 'confirmarea se scrie cu contul care confirma' USING ERRCODE = 'check_violation';
     END IF;
     NEW.confirmat_la := now();
+  ELSE
+    NEW.confirmat_la := NULL;
   END IF;
   RETURN NEW;
 END $fn$;
@@ -293,9 +311,23 @@ CREATE TRIGGER trg_instruiri_prezenta_garda BEFORE INSERT OR UPDATE OR DELETE ON
 
 CREATE FUNCTION public.fn_instruiri_doc_garda() RETURNS trigger
 LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
+DECLARE v_p bigint; v_d date; v_zi bigint;
 BEGIN
+  -- textul numarului il calculeaza BD-ul (numar + litera echipei la PV), pe toate caile
+  IF TG_OP <> 'DELETE' THEN
+    NEW.numar_text := CASE WHEN NEW.numar IS NULL THEN NULL
+                           ELSE NEW.numar::text || CASE WHEN NEW.tip = 'pv_instruire' THEN coalesce(NEW.echipa, '') ELSE '' END END;
+  END IF;
   IF auth.uid() IS NULL THEN
-    RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+    IF current_user IN ('service_role', 'postgres', 'supabase_admin') THEN
+      RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+    END IF;
+    RAISE EXCEPTION 'identitate lipsa' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  v_zi := CASE WHEN TG_OP = 'DELETE' THEN OLD.zi_id ELSE NEW.zi_id END;
+  SELECT z.proiect_id, z.data INTO v_p, v_d FROM public.instruiri_zi z WHERE z.id = v_zi;
+  IF v_p IS NOT NULL THEN
+    PERFORM pg_advisory_xact_lock(hashtextextended('instruiri:' || v_p || ':' || v_d, 0));
   END IF;
   IF TG_OP <> 'INSERT' THEN
     IF EXISTS (SELECT 1 FROM public.instruiri_zi z WHERE z.id = OLD.zi_id AND z.status <> 'ciorna') THEN

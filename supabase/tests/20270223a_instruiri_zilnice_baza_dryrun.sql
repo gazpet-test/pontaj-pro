@@ -46,7 +46,8 @@ BEGIN
   -- echipa = o litera mare
   BEGIN INSERT INTO public.instruiri_prezenta (proiect_id, data, employee_id, echipa) VALUES (p1, DATE '2026-12-14', 9203, 'ab'); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
   -- confirmare completa sau deloc
-  BEGIN INSERT INTO public.instruiri_prezenta (proiect_id, data, employee_id, confirmat_la) VALUES (p1, DATE '2026-12-14', 9203, now()); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
+  INSERT INTO public.instruiri_prezenta (proiect_id, data, employee_id, confirmat_la) VALUES (p1, DATE '2026-12-14', 9203, now());   -- ora fara persoana = ignorata de BD
+  IF (SELECT confirmat_la FROM public.instruiri_prezenta WHERE data = DATE '2026-12-14' AND employee_id = 9203) IS NOT NULL THEN RAISE EXCEPTION 't_owner: confirmat_la fara confirmat_de'; END IF;
   -- documente: numar unic pe proiect si tip; utilajele fara numar
   INSERT INTO public.instruiri_zi_doc (zi_id, proiect_id, tip, tronson_cod, echipa, numar, numar_text) VALUES (z, p1, 'pv_instruire', 'T1', 'C', 85, '85C');
   INSERT INTO public.instruiri_zi_doc (zi_id, proiect_id, tip) VALUES (z, p1, 'utilaje');
@@ -106,16 +107,32 @@ BEGIN
   INSERT INTO public.instruiri_zi_doc (zi_id, proiect_id, tip, tronson_cod) VALUES (z, p1, 'permis_foc', 'T1') RETURNING id INTO d;
   BEGIN UPDATE public.instruiri_zi SET status = 'confirmat', confirmat_de = 'f0000000-0000-4000-8000-00000000000b', confirmat_la = now(), pdf_path = 'a.pdf' WHERE id = z; RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
   BEGIN UPDATE public.instruiri_zi SET status = 'confirmat', confirmat_de = auth.uid(), confirmat_la = now(), pdf_path = 'a.pdf' WHERE id = z; RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
-  BEGIN UPDATE public.instruiri_zi_doc SET numar = 7, numar_text = '7X' WHERE id = d; RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
-  UPDATE public.instruiri_zi_doc SET numar = 7, numar_text = '7' WHERE id = d;
+  UPDATE public.instruiri_zi_doc SET numar = 7, numar_text = '7X' WHERE id = d;   -- textul vine din BD, nu din client
+  IF (SELECT numar_text FROM public.instruiri_zi_doc WHERE id = d) <> '7' THEN RAISE EXCEPTION 't_garzi: numar_text calculat'; END IF;
   UPDATE public.instruiri_zi SET status = 'confirmat', confirmat_de = auth.uid(), confirmat_la = now() - interval '5 days', pdf_path = 'a.pdf' WHERE id = z;
   IF (SELECT confirmat_la FROM public.instruiri_zi WHERE id = z) < now() - interval '1 minute' THEN RAISE EXCEPTION 't_garzi: confirmat_la trebuia pus de BD'; END IF;
   -- confirmarea prezentei: pe contul propriu, cu ora pusa de BD
   BEGIN INSERT INTO public.instruiri_prezenta (proiect_id, data, employee_id, confirmat_de, confirmat_la) VALUES (p1, DATE '2026-12-18', 9203, 'f0000000-0000-4000-8000-00000000000b', now()); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN check_violation THEN NULL; END;
   INSERT INTO public.instruiri_prezenta (proiect_id, data, employee_id, confirmat_de, confirmat_la) VALUES (p1, DATE '2026-12-18', 9203, auth.uid(), now() - interval '3 days');
   IF (SELECT confirmat_la FROM public.instruiri_prezenta WHERE data = DATE '2026-12-18' AND employee_id = 9203) < now() - interval '1 minute' THEN RAISE EXCEPTION 't_garzi: prezenta confirmat_la'; END IF;
+  -- ora confirmarii prezentei nu se editeaza separat
+  UPDATE public.instruiri_prezenta SET confirmat_la = now() + interval '9 days' WHERE data = DATE '2026-12-18' AND employee_id = 9203;
+  IF (SELECT confirmat_la FROM public.instruiri_prezenta WHERE data = DATE '2026-12-18' AND employee_id = 9203) > now() THEN RAISE EXCEPTION 't_garzi: confirmat_la editat'; END IF;
   RAISE NOTICE 't_garzi ok';
 END $t$;
+
+-- ── t_identitate_lipsa: rol authenticated FARA subiect JWT nu primeste calea de server ──
+RESET ROLE;
+SELECT set_config('request.jwt.claim.sub', '', true), set_config('request.jwt.claims', '', true);
+SET LOCAL ROLE authenticated;
+DO $t$ BEGIN
+  IF auth.uid() IS NOT NULL THEN RAISE EXCEPTION 't_identitate_lipsa: identitate'; END IF;
+  BEGIN INSERT INTO public.instruiri_zi (proiect_id, data) VALUES ((SELECT v FROM ir_fix WHERE k = 'p1'), DATE '2026-12-21'); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  RAISE NOTICE 't_identitate_lipsa ok';
+END $t$;
+RESET ROLE;
+SELECT set_config('request.jwt.claim.sub', 'f0000000-0000-4000-8000-00000000000b', true), set_config('request.jwt.claims', '{"sub":"f0000000-0000-4000-8000-00000000000b","role":"authenticated"}', true);
+SET LOCAL ROLE authenticated;
 
 -- ── t_mp: MP-ul proiectului P1 lucreaza pe P1, nu vede / nu scrie pe P2 ──
 RESET ROLE;
