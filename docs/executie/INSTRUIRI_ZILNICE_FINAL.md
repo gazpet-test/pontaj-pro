@@ -32,7 +32,7 @@ Trei documente zilnice generate din ERP pentru fiecare proiect pornit, într-un 
 
 ## 5. Riscuri rămase (cunoscute)
 - **Lista de utilaje poate ieși goală**: se citesc alocările aprobate din Logistică la data zilei; pe Lot 1 toate alocările aprobate s-au terminat la 27.08.2026, deci trebuie reînnoite în Logistică înainte de pornire.
-- **Prima zi**: fără istoric de prezență, tronsonul / echipa se aleg de la zero pentru toți (apoi se moștenesc din ultima prezență). Lista din pontaj poate include oameni care nu intră în instruire (gestionar, manager de proiect): se debifează.
+- **Prima zi**: fără istoric de prezență, tronsonul / echipa se aleg de la zero pentru toți (apoi se moștenesc din ultima prezență, dar numai dacă aceasta nu are mai mult de 120 de zile; după o pauză mai lungă se aleg din nou). Lista din pontaj poate include oameni care nu intră în instruire (gestionar, manager de proiect): se debifează.
 - **Calea PDF-ului e scrisă de client la confirmare**; până la E4 nu există o verificare server-side a formei căii (E4 o adaugă în SQL, edge și worker).
 - **Limita pe IP la linkul de semnătură** depinde de antetele proxy-ului platformei; garanțiile tari sunt limitele pe token (8) și globală (300), independente de antete (proba la deploy a ieșit: același hash cu antet fals).
 - **Semnătura activă ilizibilă** (fișier lipsă / imagine nerecunoscută) oprește generarea PDF-ului cu eroare, nu produce un PDF fără semnătură.
