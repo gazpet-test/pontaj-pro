@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { activStationar, statusDocumentActiv, filtreazaAlerteActiveStationare } from './logisticaActivStationar.js'
+import { activStationar, statusDocumentActiv, filtreazaAlerteActiveStationare, STARI_STATIONAR } from './logisticaActivStationar.js'
+import { readFileSync } from 'node:fs'
 import { alerteFlota, SELECT_ADMIN } from '../adminAlerte.js'
 
 // Valorile vin din CHECK-ul logistica_active_stare_check ('Functional' | 'Nefunctional' | 'In service')
@@ -58,5 +59,21 @@ describe('Administrator → Alerte (flotă)', () => {
   })
   it('proiecția citește coloana stare', () => {
     expect(SELECT_ADMIN.logistica_active.split(',')).toContain('stare')
+  })
+})
+
+describe('paritate cu SQL (v_kpi_logistica, migrarea 20270222a)', () => {
+  it('lista stărilor „staționar” din view e identică cu cea din ecran', () => {
+    const sql = readFileSync(new URL('../../supabase/migrations/20270222a_logistica_kpi_fara_stationare.sql', import.meta.url), 'utf8')
+    const m = sql.match(/lower\(btrim\(COALESCE\(a\.stare, ''::text\)\)\) = ANY \(ARRAY\[([^\]]+)\]\)/)
+    expect(m).toBeTruthy()
+    const dinSql = [...m[1].matchAll(/'([^']*)'::text/g)].map(x => x[1]).sort()
+    expect(dinSql).toEqual([...STARI_STATIONAR].sort())
+  })
+  it('comportament: pentru valorile permise de CHECK, aceeași decizie ca regula SQL (lower(btrim(stare)) ∈ listă)', () => {
+    const sqlStationar = (v) => STARI_STATIONAR.has(String(v).trim().toLowerCase())
+    // aceleași trei cazuri ca proba SQL (supabase/tests/20270222a_…_proba.sql), care le trece prin view-ul real: Functional numărat, celelalte nu
+    for (const v of ['Functional', 'Nefunctional', 'In service']) expect(activStationar({ stare: v })).toBe(sqlStationar(v))
+    expect(['Functional', 'Nefunctional', 'In service'].filter(v => activStationar({ stare: v }))).toEqual(['Nefunctional', 'In service'])
   })
 })

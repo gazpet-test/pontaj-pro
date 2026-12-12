@@ -6,7 +6,7 @@
 // 'Functional' | 'Nefunctional' | 'In service'; 'In_service' și 'Service' sunt variante vechi pe care ecranul le
 // afișează deja ca „În service” și le tratăm la fel. Orice altă valoare (inclusiv lipsă) = activ în uz → alertele rămân.
 
-const STARI_STATIONAR = new Set(['nefunctional', 'in service', 'in_service', 'service'])
+export const STARI_STATIONAR = new Set(['nefunctional', 'in service', 'in_service', 'service'])   // aceeași listă în SQL: v_kpi_logistica (20270222a), test de paritate
 
 // true doar pentru un activ cunoscut, marcat nefuncțional sau în service
 export function activStationar(activ) {
