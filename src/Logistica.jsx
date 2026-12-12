@@ -7,7 +7,7 @@ import { stareSectiunePin, scriePin, mesajScriere, PIN_NOU } from './lib/pinQrDr
 
 import { removeLogisticaFiles } from './utils/logisticaStorage.js'
 import { recalculeazaPret, sursaBonComunValida } from './lib/logisticaPrB.js'
-import { filtreazaAlerteActiveStationare } from './lib/logisticaActivStationar.js'
+import { filtreazaAlerteActiveStationare, activStationar } from './lib/logisticaActivStationar.js'
 import { confirmaCitiriAlimentari, confirmaAjustareManuala, incarcaSurseMaxime, textSursaValoriiActiv } from './lib/citiriBord.js'
 import { alocaFaraQr } from './alimentariAlocare.js'
 import { separaDejaPrinQr, perimetruCitireQr, citesteQrRezervor, citesteRezervoare, mesajImportFisa } from './lib/importFisaQr.js'  // 07.12.2026: fișa sare peste ce a venit deja prin QR din rezervor
@@ -12611,6 +12611,7 @@ export default function LogisticaPage() {
     const urgente = []  // <= 7 zile
     const apropiate = []  // 8-30 zile
     active.forEach(a => {
+      if (activStationar(a)) return   // nefuncțional / în service: revizia nu e alertă cât stă (aceeași regulă ca panoul „Alerte”)
       const ment = a.logistica_mentenanta_plan?.[0]
       if (!ment?.urmatoarea_data) return
       const days = daysUntil(ment.urmatoarea_data)
