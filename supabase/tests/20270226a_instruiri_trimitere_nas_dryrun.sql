@@ -253,7 +253,11 @@ BEGIN
   IF (SELECT zi_id FROM public.fn_instruiri_nas_de_facut(50) ORDER BY 1 LIMIT 1) IS NULL OR NOT EXISTS (SELECT 1 FROM public.fn_instruiri_nas_de_facut(50) WHERE zi_id = zr) THEN RAISE EXCEPTION 'dupa 10 minute dosarul esuat revine in coada'; END IF;
   -- ordinea: cel NEINCERCAT (z) inaintea celui incercat acum 11 minute (zr)
   IF (SELECT zi_id FROM public.fn_instruiri_nas_de_facut(50) LIMIT 1) <> z THEN RAISE EXCEPTION 'rotatie: neincercatul trebuia sa fie primul'; END IF;
-  IF NOT public.fn_instruiri_nas_marcheaza(z, p1::text || '/instruiri/2027-03-15/instruiri_2027-03-15_ab12cd.pdf', 'Proiecte_in_Executie/Lot 1/instruiri zilnice/x.pdf') THEN RAISE EXCEPTION 'nas marcheaza'; END IF;
+  -- destinatia trebuie sa fie folderul CURENT al proiectului: alt folder (setare schimbata intre listare si marcare) / alt subfolder => respins, dosarul ramane nemarcat
+  IF public.fn_instruiri_nas_marcheaza(z, p1::text || '/instruiri/2027-03-15/instruiri_2027-03-15_ab12cd.pdf', 'Proiecte_in_Executie/Alt folder/instruiri zilnice/x.pdf') THEN RAISE EXCEPTION 'marcare cu alt folder trebuia respinsa'; END IF;
+  IF public.fn_instruiri_nas_marcheaza(z, p1::text || '/instruiri/2027-03-15/instruiri_2027-03-15_ab12cd.pdf', 'Proiecte_in_Executie/Lot 1 - Prunișor (Jupa), 2027/alt subfolder/x.pdf') THEN RAISE EXCEPTION 'marcare cu alt subfolder trebuia respinsa'; END IF;
+  IF (SELECT nas_synced FROM public.instruiri_zi WHERE id = z) THEN RAISE EXCEPTION 'marcarea respinsa a marcat totusi'; END IF;
+  IF NOT public.fn_instruiri_nas_marcheaza(z, p1::text || '/instruiri/2027-03-15/instruiri_2027-03-15_ab12cd.pdf', 'Proiecte_in_Executie/Lot 1 - Prunișor (Jupa), 2027/instruiri zilnice/x.pdf') THEN RAISE EXCEPTION 'nas marcheaza'; END IF;
   IF public.fn_instruiri_nas_marcheaza(z, p1::text || '/instruiri/2027-03-15/instruiri_2027-03-15_ab12cd.pdf', 'alt/loc.pdf') THEN RAISE EXCEPTION 'nas marcheaza a doua oara'; END IF;
   IF public.fn_instruiri_nas_esec(z, 'dupa copiere') THEN RAISE EXCEPTION 'esec pe un dosar deja copiat trebuia ignorat'; END IF;
   IF EXISTS (SELECT 1 FROM public.fn_instruiri_nas_de_facut(50) WHERE zi_id = z) THEN RAISE EXCEPTION 'nas: dosarul copiat mai apare'; END IF;

@@ -1,7 +1,7 @@
 # L15 v2 - manifestul diferentelor pentru 20270226a_instruiri_trimitere_nas (AMPRENTA_GLOBALA v2); familie TAB eticheta TAB operatie TAB amprenta
-# generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 a63875c20155055529689f7dda4ce124495d41b463b6dcac16db7c3a7872dae1
+# generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 38ef2e80d7f943a518407d3aa5dacd463ef11d89fc5929ec84ce96e3ec0c4a8e
 # clona: server_version_num 170006, rol postgres
-# clona: GLOBAL inainte 32cc5ca86ddf25b8ffafa3a525a80cfa (31096 randuri), dupa 8c8613d8f35d6c9c4990775eb2ff560a (31148 randuri); 52 obiecte
+# clona: GLOBAL inainte 32cc5ca86ddf25b8ffafa3a525a80cfa (31096 randuri), dupa 4160db9478a24f0ca95abac9cd033819 (31148 randuri); 52 obiecte
 coloana	coloana public.instruiri_alerte.catre	creat	8eaff66595cbf9d877f84092855870a5
 coloana	coloana public.instruiri_alerte.creat_la	creat	e9ef82fa5e746a0a6a0daeae7d61f8c7
 coloana	coloana public.instruiri_alerte.data	creat	418acd60bd13f494efebc02faee2202d
@@ -37,7 +37,7 @@ functie	functie public.fn_instruiri_destinatari(bigint,boolean)	creat	b980ec2b74
 functie	functie public.fn_instruiri_destinatari_lipsa(bigint,boolean)	creat	f82d354bfd196e6a0b2f29f26df4120a
 functie	functie public.fn_instruiri_nas_de_facut(integer)	creat	c05d1fe62b3ee4c21c17ed893d594e24
 functie	functie public.fn_instruiri_nas_esec(bigint,text)	creat	ec36686bb3014e5801cfe2a2a1cafbb8
-functie	functie public.fn_instruiri_nas_marcheaza(bigint,text,text)	creat	aea55677148a70a2af74af3a65a8b073
+functie	functie public.fn_instruiri_nas_marcheaza(bigint,text,text)	creat	29be7a3750b8b93a03e00d2d7cd56110
 functie	functie public.fn_instruiri_trimite_manual_revendica(bigint,boolean)	creat	2ca6dede91f153af0095fa79e3271e65
 functie	functie public.fn_instruiri_trimitere_de_facut(timestamp with time zone)	creat	645702a199993ba4e9b237bfefe33900
 functie	functie public.fn_instruiri_trimitere_expira(timestamp with time zone)	creat	0c4ebfd591be5e6a9db2317e56e8677e

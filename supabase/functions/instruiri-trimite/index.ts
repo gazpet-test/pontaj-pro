@@ -18,14 +18,16 @@ Deno.serve(async (req: Request) => {
   const url = Deno.env.get('SUPABASE_URL')!
   const sb = createClient(url, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, { auth: { persistSession: false } })
   const rpc = async (nume: string, args: Record<string, unknown>) => { try { return await sb.rpc(nume, args) } catch (e) { return { data: null, error: e } } }
+  // termene proprii pentru apelurile de rețea (o rulare nu rămâne agățată): 30 s pe Storage și pe Resend (expirarea Resend => „necunoscut”, nu se retrimite orbește)
+  const conTimeout = <T,>(p: Promise<T>, ms: number): Promise<T> => Promise.race([p, new Promise<T>((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))])
   const descarca = async (cale: string): Promise<Uint8Array | null> => {
-    const { data, error } = await sb.storage.from(BUCKET).download(cale)
+    const { data, error } = await conTimeout(sb.storage.from(BUCKET).download(cale), 30000)
     if (error || !data) throw new Error(String((error as Error)?.message || 'fisier lipsa'))
     if (data.size > MAX_PDF) return null
-    return new Uint8Array(await data.arrayBuffer())
+    return new Uint8Array(await conTimeout(data.arrayBuffer(), 30000))
   }
   const cheie = Deno.env.get('RESEND_API_KEY') || ''
-  const trimite = (a: Record<string, unknown>) => trimiteResend({ fetchFn: fetch, cheie, ...a } as never)
+  const trimite = (a: Record<string, unknown>) => trimiteResend({ fetchFn: (u: string, o: RequestInit) => fetch(u, { ...o, signal: AbortSignal.timeout(30000) }), cheie, ...a } as never)
   let corp: { mod?: string, zi_id?: unknown, confirma_tarziu?: unknown } = {}
   try { corp = await req.json() } catch { return json({ ok: false, mesaj: 'Cerere invalida.' }, 400) }
 

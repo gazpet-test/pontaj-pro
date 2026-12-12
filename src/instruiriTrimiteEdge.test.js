@@ -80,7 +80,7 @@ describe('trimiteResend', () => {
 describe('proceseazaCron — dosare', () => {
   it('calea fericită: expira → de_facut → revendica → rezultat „trimis” cu destinatarii; atașamentul e PDF-ul descărcat; cheie de idempotență pe dosar', async () => {
     const m = mediu({ dosare: [dosar()] }); const r = await proceseazaCron(m.argumente)
-    expect(nume(m).slice(0, 4)).toEqual(['fn_instruiri_trimitere_expira', 'fn_instruiri_trimitere_de_facut', 'fn_instruiri_trimitere_revendica', 'fn_instruiri_trimitere_rezultat'])
+    expect(nume(m).slice(0, 5)).toEqual(['fn_instruiri_trimitere_expira', 'fn_instruiri_alerte_de_facut', 'fn_instruiri_trimitere_de_facut', 'fn_instruiri_trimitere_revendica', 'fn_instruiri_trimitere_rezultat'])
     expect(m.desc).toHaveBeenCalledWith('7/instruiri/2027-03-15/instruiri_2027-03-15_ab12cd.pdf')
     const a = m.tr.mock.calls[0][0]; expect(a.to).toEqual(['mp@t.ro', 'sef@t.ro']); expect(a.atasament.bytes).toBe(PDF); expect(a.cheieIdempotenta).toBe('instruiri-zi-5'); expect(a.subject).toMatch(/15\.03\.2027/)
     expect(rezultate(m)).toEqual([{ p_zi: 5, p_stare: 'trimis', p_catre: ['mp@t.ro', 'sef@t.ro'], p_id_extern: 're_1', p_eroare: null }])
@@ -107,8 +107,8 @@ describe('proceseazaCron — dosare', () => {
     expect(m.tr).not.toHaveBeenCalled(); expect(m.desc).not.toHaveBeenCalled(); expect(rezultate(m)[0]).toMatchObject({ p_stare: 'esuat', p_catre: null }); expect(rezultate(m)[0].p_eroare).toMatch(/sef de santier/)
   })
   it('ora se citește DIN NOU la fiecare revendicare (nu o singură dată la început) și termenul se reverifică înainte de Resend: o rulare care trece de 09:00 nu mai trimite', async () => {
-    const ore = [new Date('2027-03-15T06:59:30Z'), new Date('2027-03-15T06:59:30Z'), new Date('2027-03-15T07:00:05Z')]; let k = 0
-    const m = mediu({ dosare: [dosar()] }); m.argumente.acum = () => ore[Math.min(k++, ore.length - 1)]
+    const m = mediu({ dosare: [dosar()] })   // ceasul „trece” de 09:00 DUPĂ revendicare (între revendicare și Resend)
+    m.argumente.acum = () => (m.apeluri.some(a => a[0] === 'fn_instruiri_trimitere_revendica') ? new Date('2027-03-15T07:00:05Z') : new Date('2027-03-15T06:59:30Z'))
     const r = await proceseazaCron(m.argumente)
     const rev = m.apeluri.find(a => a[0] === 'fn_instruiri_trimitere_revendica')[1]; expect(rev.p_acum).toBe('2027-03-15T06:59:30.000Z')
     expect(m.tr).not.toHaveBeenCalled(); expect(rezultate(m)[0]).toMatchObject({ p_stare: 'esuat' }); expect(rezultate(m)[0].p_eroare).toMatch(/09:00/); expect(r.dosare[0].rezultat).toBe('esuat')
@@ -180,12 +180,24 @@ describe('proceseazaCron — alerte', () => {
     expect(m2.tr).not.toHaveBeenCalled(); expect(m2.apeluri.find(x => x[0] === 'fn_instruiri_alerta_rezultat')[1]).toMatchObject({ p_stare: 'esuat' })
   })
   it('fereastra alertei se reverifică chiar înainte de Resend: revendicată la 08:49:50, dar ceasul trece de 08:50 → alerta „0830” NU mai pleacă; „0850” pleacă până la 09:00 și nu după', async () => {
-    const ore = [new Date('2027-03-15T06:49:50Z'), new Date('2027-03-15T06:50:10Z')]; let i = 0   // 08:49:50 (listare / revendicare), apoi 08:50:10 (înainte de Resend)
-    const m = mediu({ alerte: [alerta()], acum: () => ore[Math.min(i++, 1)] }); const r = await proceseazaCron(m.argumente)
+    let m; const ceas = () => (m.apeluri.some(a => a[0] === 'fn_instruiri_alerta_revendica') ? new Date('2027-03-15T06:50:10Z') : new Date('2027-03-15T06:49:50Z'))   // 08:49:50 până la revendicare, apoi 08:50:10 (înainte de Resend)
+    m = mediu({ alerte: [alerta()], acum: ceas }); const r = await proceseazaCron(m.argumente)
     expect(m.tr).not.toHaveBeenCalled(); expect(r.alerte[0].rezultat).toBe('esuat'); expect(m.apeluri.find(x => x[0] === 'fn_instruiri_alerta_rezultat')[1].p_eroare).toMatch(/fereastra alertei/)
     expect(inFereastraAlerta(new Date('2027-03-15T06:50:00Z'), '2027-03-15', '0850')).toBe(true); expect(inFereastraAlerta(new Date('2027-03-15T06:59:59Z'), '2027-03-15', '0850')).toBe(true)
     expect(inFereastraAlerta(new Date('2027-03-15T07:00:00Z'), '2027-03-15', '0850')).toBe(false); expect(inFereastraAlerta(new Date('2027-03-15T06:29:59Z'), '2027-03-15', '0830')).toBe(false)
     expect(inFereastraAlerta(new Date('2027-03-15T06:35:00Z'), '2027-03-16', '0830')).toBe(false); expect(inFereastraAlerta(new Date('2027-03-15T06:35:00Z'), '2027-03-15', 'xx')).toBe(false)
+  })
+  it('alertele se procesează ÎNAINTEA dosarelor, iar o rulare lungă pe dosare se oprește la buget (restul rămân „netrimise” pentru rularea următoare)', async () => {
+    let m; let t = 0
+    m = mediu({ acum: ACUM_ALERTA, dosare: [dosar({ zi_id: 5 }), dosar({ zi_id: 6 }), dosar({ zi_id: 7 })], alerte: [alerta()] })
+    const ordine = []; const baza = m.rpc.getMockImplementation(); m.rpc.mockImplementation(async (n, a) => { ordine.push(n); return baza(n, a) })
+    await proceseazaCron(m.argumente); expect(ordine.indexOf('fn_instruiri_alerta_revendica')).toBeLessThan(ordine.indexOf('fn_instruiri_trimitere_de_facut'))
+    // buget: ceasul avansează 40 s la fiecare citire → după primul dosar bugetul (90 s) e depășit
+    const m2 = mediu({ dosare: [dosar({ zi_id: 5 }), dosar({ zi_id: 6 }), dosar({ zi_id: 7 })] }); const baza0 = Date.parse('2027-03-15T06:10:00Z')
+    m2.argumente.acum = () => new Date(baza0 + (t++) * 40_000)
+    const r = await proceseazaCron(m2.argumente)
+    expect(r.oprit).toBe('buget'); expect(r.dosare.length).toBeLessThan(3); expect(m2.apeluri.filter(a => a[0] === 'fn_instruiri_trimitere_revendica').length).toBe(r.dosare.length)   // dosarele neatinse nu au fost revendicate
+    expect(m2.jurnal).toHaveBeenCalledWith('buget', expect.any(Number), expect.stringContaining('urmatoarea rulare'))
   })
   it('dosarul și alerta nu se amestecă: o eroare la dosar nu oprește alertele', async () => {
     const m = mediu({ acum: ACUM_ALERTA, dosare: [dosar()], alerte: [alerta()], erori: { fn_instruiri_trimitere_revendica: 'x' } }); const r = await proceseazaCron(m.argumente)

@@ -266,7 +266,9 @@ BEGIN
     RAISE EXCEPTION 'cale invalida' USING ERRCODE = 'invalid_parameter_value';
   END IF;
   UPDATE public.instruiri_zi SET nas_synced = true, nas_path = p_nas_path, nas_salvat_la = now(), nas_eroare = NULL, updated_at = now()
-   WHERE id = p_zi AND pdf_path = p_pdf_path AND NOT nas_synced AND status IN ('confirmat', 'trimis');
+   WHERE id = p_zi AND pdf_path = p_pdf_path AND NOT nas_synced AND status IN ('confirmat', 'trimis')
+     -- destinatia copiata trebuie sa fie CEA CURENTA a proiectului: p_nas_path = <radacina>/<folder_nas>/instruiri zilnice/<fisier>; daca setarea folder_nas s-a schimbat intre listare si marcare, NU se marcheaza (dosarul ramane in coada pentru folderul curent)
+     AND EXISTS (SELECT 1 FROM public.instruiri_proiect_setari s WHERE s.proiect_id = instruiri_zi.proiect_id AND s.folder_nas IS NOT NULL AND split_part(p_nas_path, '/', 2) = s.folder_nas AND split_part(p_nas_path, '/', 3) = 'instruiri zilnice');
   RETURN FOUND;
 END $fn$;
 

@@ -18,6 +18,7 @@ export function inFereastraAlerta(acum, data, tip) {
   const [de, pana] = tip === '0830' ? [8 * 60 + 30, 8 * 60 + 50] : tip === '0850' ? [8 * 60 + 50, 9 * 60] : [1, 0]
   return `${p.year}-${p.month}-${p.day}` === data && m >= de && m < pana
 }
+export const BUGET_MS = 90_000   // timpul maxim al unei rulări cron pe dosare (cronul rulează în fiecare minut; ce rămâne se reia)
 export const dataRo = d => { const [a, l, z] = String(d).split('-'); return `${z}.${l}.${a}` }
 
 // aceeași formă ca fn_instruiri_cale_pdf_ok din SQL (a doua verificare, la consumator): <proiect>/instruiri/<data>/instruiri_<data>_<sufix>.pdf
@@ -71,9 +72,34 @@ export async function proceseazaCron({ acum, rpc, descarca, trimite, jurnal = ()
   const acumFn = typeof acum === 'function' ? acum : () => acum   // ora se CITEȘTE din nou la fiecare revendicare / înainte de trimitere (o rulare lungă nu lucrează cu o oră veche)
   const iso = acumFn().toISOString()
   const rez = { expirate: 0, dosare: [], alerte: [] }
+  const t0 = acumFn().getTime()
   const apel = async (nume, args) => { const r = await rpc(nume, args); if (r.error) throw new Error(`${nume}: ${r.error.message || r.error}`); return r.data }
   rez.expirate = Number(await apel('fn_instruiri_trimitere_expira', { p_acum: iso })) || 0
-  for (const cand of dupa(await apel('fn_instruiri_trimitere_de_facut', { p_acum: iso }), 50)) {
+  // ALERTELE întâi (ferestre scurte de 20 / 10 minute, puține la număr), apoi dosarele (descărcări + Resend, mai lungi): o rulare lungă pe dosare nu mai poate scăpa fereastra alertei
+  for (const a of dupa(await apel('fn_instruiri_alerte_de_facut', { p_acum: acumFn().toISOString() }), 50)) {
+    const intrare = { proiect_id: a.proiect_id, tip: a.tip, rezultat: null }
+    rez.alerte.push(intrare)
+    try {
+      // revendicarea întoarce rândul CITIT DUPĂ revendicare (destinatari / roluri lipsă): alerta pleacă către MP-ul de ACUM, nu către cel din lista veche
+      const rev = await apel('fn_instruiri_alerta_revendica', { p_proiect: a.proiect_id, p_data: a.data, p_tip: a.tip, p_acum: acumFn().toISOString() })
+      const ar = Array.isArray(rev) ? rev[0] : rev
+      if (!ar || !Number.isInteger(Number(ar.alerta_id))) { intrare.rezultat = 'deja_revendicata'; continue }
+      const id = Number(ar.alerta_id)
+      const destinatari = dupa(ar.destinatari, 5).filter(esteEmail)
+      const rezultat = async (stare, catre, eroare) => {
+        const scris = await apel('fn_instruiri_alerta_rezultat', { p_id: id, p_stare: stare, p_catre: catre, p_eroare: eroare || null })
+        if (typeof scris !== 'string' || !scris) { intrare.rezultat = 'rezultat_pierdut'; jurnal('alerta_rezultat_pierdut', a.proiect_id, stare); return }   // expirat între timp: NU se raportează „trimis”
+        intrare.rezultat = scris
+      }
+      if (!destinatari.length || dupa(ar.lipsa, 5).length) { await rezultat('esuat', null, 'MP-ul nu are profil cu email valid'); continue }
+      if (!inFereastraAlerta(acumFn(), a.data, a.tip)) { await rezultat('esuat', null, 'fereastra alertei a trecut intre revendicare si trimitere: nu se mai trimite'); continue }
+      const mail = emailAlerta({ proiectNume: ar.proiect_nume, data: a.data, tip: a.tip })
+      const r = await trimite({ to: destinatari, subject: mail.subject, html: mail.html, cheieIdempotenta: `instruiri-alerta-${a.proiect_id}-${a.data}-${a.tip}` })
+      await rezultat(r.stare, r.stare === 'trimis' ? destinatari : null, r.eroare)
+    } catch (e) { intrare.rezultat = 'eroare: ' + String(e?.message || e).slice(0, 200); jurnal('alerta', a.proiect_id, intrare.rezultat) }
+  }
+  for (const cand of dupa(await apel('fn_instruiri_trimitere_de_facut', { p_acum: acumFn().toISOString() }), 50)) {
+    if (acumFn().getTime() - t0 > BUGET_MS) { rez.oprit = 'buget'; jurnal('buget', cand.zi_id, 'bugetul de timp al rularii a fost epuizat: dosarele ramase (netrimise) se preiau la urmatoarea rulare'); break }   // rularea nu depaseste bugetul: ce a ramas „netrimis” se reia la minutul urmator (revendicarea e atomica)
     const intrare = { zi_id: cand.zi_id, rezultat: null }
     rez.dosare.push(intrare)
     try {
@@ -101,28 +127,6 @@ export async function proceseazaCron({ acum, rpc, descarca, trimite, jurnal = ()
       intrare.rezultat = 'eroare: ' + String(e?.message || e).slice(0, 200)
       jurnal('dosar', cand.zi_id, intrare.rezultat)   // dosarul rămâne „in_curs”: fn_instruiri_trimitere_expira îl trece în „necunoscut” după 15 minute (nu se retrimite orbește)
     }
-  }
-  for (const a of dupa(await apel('fn_instruiri_alerte_de_facut', { p_acum: iso }), 50)) {
-    const intrare = { proiect_id: a.proiect_id, tip: a.tip, rezultat: null }
-    rez.alerte.push(intrare)
-    try {
-      // revendicarea întoarce rândul CITIT DUPĂ revendicare (destinatari / roluri lipsă): alerta pleacă către MP-ul de ACUM, nu către cel din lista veche
-      const rev = await apel('fn_instruiri_alerta_revendica', { p_proiect: a.proiect_id, p_data: a.data, p_tip: a.tip, p_acum: acumFn().toISOString() })
-      const ar = Array.isArray(rev) ? rev[0] : rev
-      if (!ar || !Number.isInteger(Number(ar.alerta_id))) { intrare.rezultat = 'deja_revendicata'; continue }
-      const id = Number(ar.alerta_id)
-      const destinatari = dupa(ar.destinatari, 5).filter(esteEmail)
-      const rezultat = async (stare, catre, eroare) => {
-        const scris = await apel('fn_instruiri_alerta_rezultat', { p_id: id, p_stare: stare, p_catre: catre, p_eroare: eroare || null })
-        if (typeof scris !== 'string' || !scris) { intrare.rezultat = 'rezultat_pierdut'; jurnal('alerta_rezultat_pierdut', a.proiect_id, stare); return }   // expirat între timp: NU se raportează „trimis”
-        intrare.rezultat = scris
-      }
-      if (!destinatari.length || dupa(ar.lipsa, 5).length) { await rezultat('esuat', null, 'MP-ul nu are profil cu email valid'); continue }
-      if (!inFereastraAlerta(acumFn(), a.data, a.tip)) { await rezultat('esuat', null, 'fereastra alertei a trecut intre revendicare si trimitere: nu se mai trimite'); continue }
-      const mail = emailAlerta({ proiectNume: ar.proiect_nume, data: a.data, tip: a.tip })
-      const r = await trimite({ to: destinatari, subject: mail.subject, html: mail.html, cheieIdempotenta: `instruiri-alerta-${a.proiect_id}-${a.data}-${a.tip}` })
-      await rezultat(r.stare, r.stare === 'trimis' ? destinatari : null, r.eroare)
-    } catch (e) { intrare.rezultat = 'eroare: ' + String(e?.message || e).slice(0, 200); jurnal('alerta', a.proiect_id, intrare.rezultat) }
   }
   return rez
 }
