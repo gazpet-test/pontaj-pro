@@ -3,7 +3,7 @@
 // atașarea ciornei urmează EXACT regulile generatoarelor existente (poziție goală / ciornă proprie = scriere; document pus de om = refuz).
 import { describe, it, expect } from 'vitest'
 import { citesteTeviTronson } from './ctcGenerareIzolatieDb.js'
-import { paginaPvHtml, ROLURI_SEMNATURA_IZOLATIE, depasestePagina } from './ctcGenerareIzolatiePdf.js'
+import { paginaPvHtml, ROLURI_SEMNATURA_IZOLATIE, depasestePagina, numeSemnatari } from './ctcGenerareIzolatiePdf.js'
 import { CONFIG_IZOLATIE, imparteInPv } from './ctcGenerareIzolatie.js'
 import { ataseazaCiorna } from './ctcGenerareSuduraDb.js'
 import { caleCiorna, decizieCiorna } from './ctcGenerareSudura.js'
@@ -89,6 +89,15 @@ describe('pagina PDF', () => {
     const semn = html.slice(html.indexOf('<div data-semnaturi'))
     expect(semn.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()).toBe(ROLURI_SEMNATURA_IZOLATIE.join(' '))
     expect(text).not.toMatch(/ERP|generat|automat|Claude|AI\b/i)
+  })
+  it('numele șefului de șantier și al controlorului (din fereastră) apar sub rubrici; fără nume = rubrici goale; nimic implicit', () => {
+    const cu = paginaPvHtml(imp.pv[0], { tronsonNr: '3', aparat: null, semnatari: { sefSantier: '  Nume  Sef ', controlor: 'Nume Controlor' } })
+    const semn = cu.slice(cu.indexOf('<div data-semnaturi')).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+    expect(semn).toBe(`${ROLURI_SEMNATURA_IZOLATIE[0]} Nume Sef ${ROLURI_SEMNATURA_IZOLATIE[1]} Nume Controlor`)
+    expect(numeSemnatari({})).toEqual(['', ''])
+    expect(numeSemnatari({ semnatari: { controlor: 'X' } })).toEqual(['', 'X'])
+    const esc = paginaPvHtml(imp.pv[0], { semnatari: { sefSantier: '<b>x</b>' } })
+    expect(esc).not.toContain('<b>x</b>')
   })
   it('depășirea paginii: înălțime / lățime peste pagină sau un bloc tăiat = depășit', () => {
     const el = (o, copii = []) => ({ scrollHeight: 100, clientHeight: 100, scrollWidth: 50, clientWidth: 50, querySelectorAll: () => copii, ...o })
