@@ -89,5 +89,12 @@ describe('contextul PDF', () => {
     expect(ctx.pv[0].persoane.map(p => p.nume)).toEqual(['SUDOR UNU', 'MUNCITOR DOI'])
     expect(ctx.pv[1]).toMatchObject({ tronson: '-', os: 'OS', numarText: '86' })
   })
+  it('semnături: intră pe executanții permisului și pe persoanele din PV, după employee_id; cine nu are rămâne fără', () => {
+    const SEM = 'data:image/png;base64,AAAA'
+    const f = contextZi({ proiect: { nume: 'Lot 1 - X' }, setari: {}, data: '2026-12-14', randuri, docsRezervate, roluri: {}, semnaturi: { 1: SEM } })
+    expect(f.permise[0].executanti[0]).toMatchObject({ nume: 'SUDOR UNU', semnatura: SEM })
+    const pv = f.pv[0].persoane
+    expect(pv.find(p => p.nume === 'SUDOR UNU').semnatura).toBe(SEM); expect(pv.find(p => p.nume === 'MUNCITOR DOI').semnatura).toBeUndefined()
+  })
   it('utilaje: titlu și responsabil', () => { expect(ctx.utilaje).toMatchObject({ responsabil: 'SEF S', titluProiect: 'COTG Prunișor', utilaje: [{ tip: 'Excavator', buc: 2 }] }) })
 })

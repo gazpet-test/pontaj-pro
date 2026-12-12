@@ -234,11 +234,14 @@ async function semnaturiZi({ ziId, rpcUser, citesteActive, citesteAsteptare, des
     const mapAct = new Map()
     for (const a of act) if (!mapAct.has(a.employee_id)) mapAct.set(a.employee_id, a)   // citirea vine ordonată descrescător după id: primul rând = cel mai nou
     for (const x of rows) {
+      if (!x.are_activa) continue
+      // BD spune că există o semnătură activă: dacă rândul / fișierul lipsește sau imaginea nu e recunoscută, e o stare INCONSISTENTĂ (502), nu „fără semnătură”
       const a = mapAct.get(x.employee_id)
-      if (!a || !x.are_activa) continue
+      if (!a) throw new Error('semnatura activa declarata, dar rand lipsa')
       const b = await descarca(a.fisier_path)
       const mime = b ? tipImagine(b) : null
-      if (mime) out[x.employee_id].activa = bytesLaDataUrl(b, mime)
+      if (!mime) throw new Error('semnatura activa declarata, dar fisier lipsa / nerecunoscut')
+      out[x.employee_id].activa = bytesLaDataUrl(b, mime)
     }
     const dorite = rows.filter(x => x.asteptare_id != null)
     if (dorite.length) {
@@ -246,10 +249,12 @@ async function semnaturiZi({ ziId, rpcUser, citesteActive, citesteAsteptare, des
       const mapAst = new Map(ast.map(a => [Number(a.id), a]))
       for (const x of dorite) {
         const a = mapAst.get(Number(x.asteptare_id))
-        if (!a || a.employee_id !== x.employee_id) continue    // rândul trebuie să fie EXACT cel arătat de BD pentru acest om
+        if (!a) throw new Error('rand in asteptare disparut intre citiri (decis concurent): reincearca')   // starea s-a schimbat între citiri (poate a devenit ACTIVĂ): nu se ghicește, clientul reîncearcă
+        if (a.employee_id !== x.employee_id) throw new Error('rand in asteptare al altui angajat')   // rândul trebuie să fie EXACT cel arătat de BD pentru acest om
         const b = await descarca(a.fisier_path)
         const v = b ? await valideazaPng(b) : { ok: false }
-        if (v.ok) out[x.employee_id].asteptare = { id: Number(x.asteptare_id), imagine: bytesLaDataUrl(b, 'image/png') }
+        if (!v.ok) throw new Error('semnatura in asteptare ilizibila')
+        out[x.employee_id].asteptare = { id: Number(x.asteptare_id), imagine: bytesLaDataUrl(b, 'image/png') }
       }
     }
   }

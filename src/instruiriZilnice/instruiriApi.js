@@ -2,6 +2,7 @@
 // fn_instruiri_zi_deschide / _prezenta_seteaza / _doc_seteaza / _rezerva_numere / _confirma_zi / _anuleaza_zi / _seteaza_contor.
 // Clientul se dă ca parametru (testele folosesc un client fals). Erorile se aruncă (ecranul le arată; eroarea NU e „listă goală”).
 import { ultimaZiLucratoare } from './instruiriPlan.js'
+import { imagineSigura } from '../lib/instruiriZilnice/instruiriDocs.js'
 
 // Bucketul EXISTENT al Execuției (politici permisive pentru authenticated + politicile RESTRICTIVE pe proiect din 20261209a: proiectul vine din PRIMUL segment al căii,
 // forma „<proiect>/…” din inventar). Nicio migrare de Storage: conturile restrânse văd / scriu doar căile propriului proiect.
@@ -66,8 +67,10 @@ export async function incarcaContext(client, proiectBrut, data) {
     for (const r of istoric) if (!ultimaPrezenta[r.employee_id]) ultimaPrezenta[r.employee_id] = { tronson_cod: r.tronson_cod || '', echipa: r.echipa || '' }
   }
   const roluriIds = unice([proiect.mp_employee_id, proiect.sef_santier_employee_id, setari?.supraveghetor_employee_id, setari?.ajutor_permis_employee_id])
+  const externIds = unice([setari?.supraveghetor_extern_id, setari?.ajutor_permis_extern_id])
   const toti = unice([...ids, ...roluriIds])
-  const [angRows, alocRows, utilaje] = await Promise.all([
+  const [externRows, angRows, alocRows, utilaje] = await Promise.all([
+    externIds.length ? toateIn(lista => client.from('hr_personal_extern').select('id,nume').in('id', lista), externIds) : Promise.resolve([]),
     toti.length ? toateIn(lista => client.from('employees').select('id,name,functie').in('id', lista), toti) : Promise.resolve([]),
     ids.length ? toateIn(lista => client.from('executie_alocari_personal').select('id,employee_id,meserie,data_start,data_end').eq('proiect_id', pid).in('employee_id', lista), ids) : Promise.resolve([]),
     incarcaUtilaje(client, proiect, data),
@@ -79,10 +82,11 @@ export async function incarcaContext(client, proiectBrut, data) {
     if (activa && a.meserie) meserii[a.employee_id] = a.meserie
   }
   const nume = id => angajati[id]?.nume || ''
+  const externi = Object.fromEntries(externRows.map(e => [e.id, e.nume]))
   return {
     proiect, setari, zi, docs, prezentaSalvata, pontatiAzi: pontajAzi, pontatiAnterior: pontajAnt, ultimaPrezenta,
     angajati, meserii, tronsoane: tronsoane.map(t => t.cod), utilaje,
-    roluri: { mp: nume(proiect.mp_employee_id), sefSantier: nume(proiect.sef_santier_employee_id), supraveghetor: nume(setari?.supraveghetor_employee_id), ajutor: nume(setari?.ajutor_permis_employee_id) },
+    roluri: { mp: nume(proiect.mp_employee_id), sefSantier: nume(proiect.sef_santier_employee_id), supraveghetor: nume(setari?.supraveghetor_employee_id) || externi[setari?.supraveghetor_extern_id] || '', ajutor: nume(setari?.ajutor_permis_employee_id) || externi[setari?.ajutor_permis_extern_id] || '' },
   }
 }
 
@@ -108,11 +112,40 @@ export async function salveazaSetari(client, proiectId, exista, v) {
   const c = { instruiri_active: !!v.instruiri_active, supraveghetor_employee_id: v.supraveghetor_employee_id || null, cod_transgaz: v.cod_transgaz?.trim() || null, isu_text: v.isu_text?.trim() || null }
   // „ajutat de” pe permis (coloana vine cu 20270224a): se trimite DOAR când are valoare sau ecranul a citit-o (rândul o conține) — înainte de migrare nu se scrie o coloană inexistentă
   if ('ajutor_permis_employee_id' in v) c.ajutor_permis_employee_id = v.ajutor_permis_employee_id || null
+  // persoana EXTERNĂ (coloanele vin cu 20270225a): angajat SAU extern pe rol, niciodată amândouă (CHECK în BD); se trimit doar când ecranul a citit coloanele
+  if ('supraveghetor_extern_id' in v) c.supraveghetor_extern_id = v.supraveghetor_extern_id || null
+  if ('ajutor_permis_extern_id' in v) c.ajutor_permis_extern_id = v.ajutor_permis_extern_id || null
   const r = exista
     ? ok(await client.from('instruiri_proiect_setari').update(c).eq('proiect_id', proiectId).select('proiect_id'))
     : ok(await client.from('instruiri_proiect_setari').insert({ proiect_id: proiectId, ...c }).select('proiect_id'))
   if (!r || !r.length) throw new Error('Setările nu s-au salvat (fără drept de scriere pe proiect sau rândul nu mai există). Reîncarcă și reia.')
   return r
+}
+// ce coloane de configurare există în BD (independent de existența rândului de setări al proiectului): { ajutor, extern } — o interogare minimă pe coloană; eroarea „coloană inexistentă” = fals,
+// ORICE altă eroare (rețea, drepturi) se aruncă (nu se confundă cu „migrarea lipsește”)
+export async function coloaneSetari(client) {
+  const are = async col => {
+    const { error } = await client.from('instruiri_proiect_setari').select(col).limit(1)
+    if (!error) return true
+    if (/42703|does not exist|Could not find the .* column|column .* of/i.test(`${error.code || ''} ${error.message || ''}`)) return false
+    throw error
+  }
+  return { ajutor: await are('ajutor_permis_employee_id'), extern: await are('supraveghetor_extern_id,ajutor_permis_extern_id') }
+}
+// personalul EXTERN activ (hr_personal_extern, citire pentru orice utilizator autentificat), sortat pe firmă apoi nume
+// + persoanele ALESE deja (idsAlese), chiar dacă au devenit inactive: altfel selecția ar dispărea din select și un id invizibil ar putea fi retrimis la salvare
+export async function listaExterni(client, idsAlese = []) {
+  const active = (await toate(() => client.from('hr_personal_extern').select('id,nume,functie,firma,activ').eq('activ', true))).map(x => ({ ...x, activ: true }))
+  const lipsa = unice(idsAlese.map(Number)).filter(id => !active.some(x => x.id === id))
+  const extra = lipsa.length ? (await toateIn(lista => client.from('hr_personal_extern').select('id,nume,functie,firma,activ').in('id', lista), lipsa)).map(x => ({ ...x, activ: !!x.activ })) : []
+  return [...active, ...extra].sort((a, b) => String(a.firma || '').localeCompare(String(b.firma || ''), 'ro') || String(a.nume).localeCompare(String(b.nume), 'ro'))
+}
+const normFirma = s => String(s || '').trim().replace(/\s+/g, ' ').toUpperCase()
+export const normalizeazaFirma = normFirma
+// firmele (normalizate) cu contract ACTIV pe șantierul dat (contracte_terti.santiere_ids conține site-ul): pentru comutatorul „doar firme cu contract pe șantier”
+export async function firmeCuContractPeSantier(client, siteId) {
+  const rows = await toate(() => client.from('contracte_terti').select('id,partener_text,status,santiere_ids').eq('status', 'activ'))
+  return new Set(rows.filter(r => r.partener_text && Array.isArray(r.santiere_ids) && r.santiere_ids.map(Number).includes(Number(siteId))).map(r => normFirma(r.partener_text)))
 }
 export const listaAngajati = async client => (await toate(() => client.from('employees').select('id,name').eq('active', true))).sort((a, b) => String(a.name).localeCompare(String(b.name), 'ro'))
 export const seteazaContor = async (client, proiectId, tip, valoare) => ok(await client.rpc('fn_instruiri_seteaza_contor', { p_proiect: proiectId, p_tip: tip, p_valoare: valoare }))
@@ -123,8 +156,46 @@ export const salveazaPrezenta = async (client, ziId, randuri, confirma) => ok(aw
 }))
 export const seteazaDocumente = async (client, ziId, docuri) => ok(await client.rpc('fn_instruiri_doc_seteaza', { p_zi: ziId, p_docuri: docuri }))
 export const rezervaNumere = async (client, ziId) => ok(await client.rpc('fn_instruiri_rezerva_numere', { p_zi: ziId }))
-export const confirmaZi = async (client, ziId, pdfPath) => ok(await client.rpc('fn_instruiri_confirma_zi', { p_zi: ziId, p_pdf_path: pdfPath }))
+// amprenta = sha256 al prezenței (20270225a), verificată atomic în BD. Pe o bază fără 20270225a funcția cu 3 argumente nu există: mesaj propriu (NU „migrarea 20270223a lipsește”), nimic confirmat
+export async function confirmaZi(client, ziId, pdfPath, amprenta) {
+  const r = await client.rpc('fn_instruiri_confirma_zi', { p_zi: ziId, p_pdf_path: pdfPath, p_amprenta: amprenta })
+  if (r.error && /42883|PGRST202|Could not find the function/i.test(`${r.error.code || ''} ${r.error.message || ''}`)) throw new Error('Confirmarea cere migrarea 20270225a (amprenta prezenței), încă neaplicată în baza de date. Nu s-a confirmat nimic: cere aplicarea migrării.')
+  return ok(r)
+}
 export const anuleazaZi = async (client, ziId) => ok(await client.rpc('fn_instruiri_anuleaza_zi', { p_zi: ziId }))
+
+// prezența ZILEI așa cum e în BD (pentru verificarea de dinaintea confirmării dosarului): [{ employee_id, prezent, tronson_cod, echipa, confirmata }]
+export async function prezentaZiBd(client, proiectId, data) {
+  const rows = await toate(() => client.from('instruiri_prezenta').select('id,employee_id,tronson_cod,echipa,prezent,confirmat_la').eq('proiect_id', Number(proiectId)).eq('data', data))
+  return rows.map(r => ({ employee_id: r.employee_id, prezent: !!r.prezent, tronson_cod: r.tronson_cod || '', echipa: r.echipa || '', confirmata: !!r.confirmat_la }))
+}
+
+// ── semnături electronice (E3b / S3): funcțiile edge din #1400 + RPC-urile din #1399 (migrarea 20270224a)
+// semnăturile persoanelor PREZENTE din dosar: { [employee_id]: { activa: data-URL | null, asteptare: { id, imagine } | null } }. Orice răspuns neașteptat = EROARE (nu „fără semnături”).
+export async function semnaturiZi(client, ziId) {
+  if (!client?.functions?.invoke) throw new Error('Serviciul de semnături nu este disponibil în acest client.')
+  const { data, error } = await client.functions.invoke('instruiri-semnaturi-zi', { body: { zi_id: Number(ziId) } })
+  if (error) throw error
+  if (!data || data.ok !== true || !data.semnaturi || typeof data.semnaturi !== 'object' || Array.isArray(data.semnaturi)) throw new Error(data?.mesaj || 'Răspuns neașteptat de la serviciul de semnături.')
+  // fiecare intrare trebuie să respecte contractul (activa: șir | null, asteptare: null | { id numeric, imagine șir }); altfel EROARE, nu „fără semnătură”
+  for (const [id, s] of Object.entries(data.semnaturi)) {
+    const bun = /^[0-9]+$/.test(id) && s && typeof s === 'object' && !Array.isArray(s)
+      && (s.activa === null || !!imagineSigura(s.activa))   // un șir care nu e imagine (gol / invalid) = eroare, nu „semnătură activă” omisă tacit din PDF
+      && (s.asteptare === null || (s.asteptare && typeof s.asteptare === 'object' && Number.isInteger(s.asteptare.id) && !!imagineSigura(s.asteptare.imagine)))
+    if (!bun) throw new Error('Răspuns incomplet de la serviciul de semnături (intrarea ' + id + ').')
+  }
+  return data.semnaturi
+}
+// invitația (tokenul se întoarce O SINGURĂ DATĂ); canal: 'telefon' (link trimis de MP) | 'tableta' (omul semnează pe tableta MP-ului)
+export async function creeazaInvitatie(client, employeeId, canal) {
+  const r = ok(await client.rpc('fn_instruiri_invitatie_creeaza', { p_employee_id: Number(employeeId), p_canal: canal }))
+  if (!r || typeof r.token !== 'string' || !/^[0-9a-f]{64}$/.test(r.token)) throw new Error('Răspuns neașteptat la crearea invitației.')
+  return { token: r.token, expira_la: r.expira_la || null }
+}
+// tokenul stă în FRAGMENT (#t=…): nu ajunge în jurnalele serverului, iar pagina îl scoate din adresă după citire
+export const linkSemnatura = (bazaUrl, token) => `${String(bazaUrl || '').replace(/\/+$/, '')}/functions/v1/instruiri-semnatura-primeste#t=${token}`
+export const confirmaSemnatura = async (client, asteptareId) => ok(await client.rpc('fn_instruiri_semnatura_confirma', { p_asteptare_id: Number(asteptareId) }))
+export const respingeSemnatura = async (client, asteptareId) => ok(await client.rpc('fn_instruiri_semnatura_respinge', { p_asteptare_id: Number(asteptareId) }))
 
 export async function incarcaPdf(client, proiectId, data, blob) {
   // cale NOUĂ la fiecare generare, fără suprascriere: PDF-ul confirmat al unui dosar nu poate fi înlocuit de o generare concurentă (calea bună e cea scrisă în dosar)

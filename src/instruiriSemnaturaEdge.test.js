@@ -302,16 +302,27 @@ describe('proceseazaSemnaturiZi (F2)', () => {
     expect(s[2]).toEqual({ activa: null, asteptare: null })
     expect(s[3].activa).toMatch(/^data:image\/jpeg;base64,/); expect(s[3].asteptare).toBeNull()
   })
-  it('rând în așteptare al ALTUI angajat decât cel arătat de BD → ignorat', async () => {
+  it('rând în așteptare al ALTUI angajat decât cel arătat de BD → 502 (stare inconsistentă), fără descărcare', async () => {
     const m = mediuF2({ rows: [{ employee_id: 1, are_activa: false, asteptare_id: 10 }], asteptari: [{ id: 10, employee_id: 99, fisier_path: 'x.png' }], fisiere: { 'x.png': PNG_OK } })
     const r = await proceseazaSemnaturiZi(m)
-    expect(r.corp.semnaturi[1].asteptare).toBeNull(); expect(m.descarca).not.toHaveBeenCalled()
+    expect(r.status).toBe(502); expect(m.descarca).not.toHaveBeenCalled()
   })
-  it('fișier în așteptare corupt (nu trece validarea PNG) → fără imagine; fișier lipsă → fără imagine', async () => {
+  it('rând în așteptare decis între cele două citiri (confirmat / respins concurent) → 502 (instabil, se reîncearcă), nu „fără semnătură”', async () => {
+    const m = mediuF2({ rows: [{ employee_id: 1, are_activa: false, asteptare_id: 10 }], asteptari: [] })
+    expect((await proceseazaSemnaturiZi(m)).status).toBe(502)
+  })
+  it('în așteptare ilizibil (corupt / lipsă din Storage) → 502, nu „fără imagine”', async () => {
     const rau = png(300, 100, { crcGresit: true })
-    const m = mediuF2({ rows: [{ employee_id: 1, are_activa: true, asteptare_id: 10 }], active: [{ employee_id: 1, fisier_path: 'lipsa.png', id: 1 }], asteptari: [{ id: 10, employee_id: 1, fisier_path: 'rau.png' }], fisiere: { 'rau.png': rau } })
-    const r = await proceseazaSemnaturiZi(m)
-    expect(r.corp.semnaturi[1]).toEqual({ activa: null, asteptare: null })
+    for (const fisiere of [{ 'rau.png': rau }, {}]) {
+      const m = mediuF2({ rows: [{ employee_id: 1, are_activa: false, asteptare_id: 10 }], asteptari: [{ id: 10, employee_id: 1, fisier_path: 'rau.png' }], fisiere })
+      expect((await proceseazaSemnaturiZi(m)).status).toBe(502)
+    }
+  })
+  it('semnătură declarată ACTIVĂ dar fără rând / fișier lipsă / imagine nerecunoscută → 502 (nu „activa: null”)', async () => {
+    const rows = [{ employee_id: 1, are_activa: true, asteptare_id: null }]
+    expect((await proceseazaSemnaturiZi(mediuF2({ rows, active: [] }))).status).toBe(502)
+    expect((await proceseazaSemnaturiZi(mediuF2({ rows, active: [{ employee_id: 1, fisier_path: 'a.png', id: 1 }], fisiere: {} }))).status).toBe(502)
+    expect((await proceseazaSemnaturiZi(mediuF2({ rows, active: [{ employee_id: 1, fisier_path: 'a.png', id: 1 }], fisiere: { 'a.png': new Uint8Array(40) } }))).status).toBe(502)
   })
   it('mai multe rânduri active pe același om: se folosește primul (cel mai nou, citirea vine descrescător)', async () => {
     const m = mediuF2({ rows: [{ employee_id: 1, are_activa: true, asteptare_id: null }], active: [{ employee_id: 1, fisier_path: 'nou.png', id: 9 }, { employee_id: 1, fisier_path: 'vechi.png', id: 2 }], fisiere: { 'nou.png': PNG_OK, 'vechi.png': Uint8Array.of(0xff, 0xd8, 0xff, ...new Uint8Array(30)) } })
