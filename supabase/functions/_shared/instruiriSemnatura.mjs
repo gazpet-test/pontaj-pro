@@ -14,6 +14,17 @@ export function esteFisierInexistent(e) {
   if (!e) return false
   return String(e.statusCode ?? '') === '404' || Number(e.status) === 404 || /^object not found$/i.test(String(e.message || '').trim())
 }
+// adaptoare PURE pentru răspunsurile clientului Supabase (testate): orice formă neașteptată = aruncare (→ 502), niciodată „rezultat gol”
+export function listaSigura(res) {
+  if (!res || res.error || !Array.isArray(res.data)) throw (res && res.error) || new Error('raspuns neasteptat')
+  return res.data
+}
+export async function fisierSigur(res) {   // → Uint8Array | null (null DOAR la „obiect inexistent” precis)
+  if (!res) throw new Error('raspuns neasteptat')
+  if (res.error) { if (esteFisierInexistent(res.error)) return null; throw res.error }
+  if (!res.data || typeof res.data.arrayBuffer !== 'function') throw new Error('raspuns neasteptat')
+  return new Uint8Array(await res.data.arrayBuffer())
+}
 export const esteTokenHex = t => typeof t === 'string' && /^[0-9a-f]{64}$/.test(t)
 const hexDe = bytes => [...bytes].map(b => b.toString(16).padStart(2, '0')).join('')
 const enc = s => new TextEncoder().encode(s)

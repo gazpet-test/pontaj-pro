@@ -3,7 +3,7 @@ import { describe, it, expect, vi } from 'vitest'
 import zlib from 'node:zlib'
 import {
   MAX_PNG, esteTokenHex, sha256Hex, hmacHex, ipDinAntete, parseDataUrlPng, bytesLaDataUrl, valideazaPng, tipImagine, caleSemnatura,
-  proceseazaDepunere, proceseazaSemnaturiZi, esteFisierInexistent, MESAJE,
+  proceseazaDepunere, proceseazaSemnaturiZi, esteFisierInexistent, listaSigura, fisierSigur, MESAJE,
 } from '../supabase/functions/_shared/instruiriSemnatura.mjs'
 
 const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0 } return t })()
@@ -337,6 +337,18 @@ describe('proceseazaSemnaturiZi (F2)', () => {
     expect(esteFisierInexistent({ status: 400, statusCode: '400', message: 'Bad Request' })).toBe(false)
     expect(esteFisierInexistent({ message: 'bucket not found' })).toBe(false)
     expect(esteFisierInexistent(null)).toBe(false)
+  })
+  it('adaptoare: {data:null,error:null} / eroare / formă greșită aruncă; doar 404 precis dă null', async () => {
+    expect(() => listaSigura({ data: null, error: null })).toThrow()
+    expect(() => listaSigura({ data: {}, error: null })).toThrow()
+    expect(() => listaSigura({ data: [], error: { message: 'x' } })).toThrow()
+    expect(() => listaSigura(undefined)).toThrow()
+    expect(listaSigura({ data: [1], error: null })).toEqual([1])
+    await expect(fisierSigur({ data: null, error: null })).rejects.toThrow()
+    await expect(fisierSigur({ data: {}, error: null })).rejects.toThrow()
+    await expect(fisierSigur({ data: null, error: { status: 400, message: 'Bad Request' } })).rejects.toBeTruthy()
+    expect(await fisierSigur({ data: null, error: { statusCode: '404', message: 'Object not found' } })).toBeNull()
+    expect(await fisierSigur({ data: new Blob([Uint8Array.of(1, 2, 3)]), error: null })).toEqual(Uint8Array.of(1, 2, 3))
   })
   it('prea mulți oameni într-un dosar → 400; dosar fără prezenți → 200 gol fără citiri', async () => {
     const multi = Array.from({ length: 301 }, (_, i) => ({ employee_id: i + 1, are_activa: false, asteptare_id: null }))
