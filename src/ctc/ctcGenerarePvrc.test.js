@@ -54,10 +54,14 @@ describe('curbe pe lot', () => {
     expect(unghiDin('610X8 15.0 grade')).toBe('15')
     expect(unghiDin('610X8 15,00 grade')).toBe('15')
   })
-  it('grupare pe grosime și unghi, crescător; unghi necitit → avertisment + „unghi necitit = n buc”', () => {
-    const r = liniiCurbe([c('610X8 15 grade'), c('610.00X8.00 5 grade'), c('610X8 15 grade'), c('610X10 30 grade'), c('610X8'), t('610X8', '12')])
-    expect(r.linii.map(x => [x.grosime, x.unghiuri])).toEqual([['8', '5 grade = 1 buc, 15 grade = 2 buc, unghi necitit = 1 buc'], ['10', '30 grade = 1 buc']])
-    expect(r.avertismente.join(' ')).toMatch(/1 curbe au unghiul necitit/)
+  it('grupare pe grosime și unghi, crescător; „curbă” fără unghi sau accesoriu → nu intră, listată în avertisment (B1)', () => {
+    const r = liniiCurbe([c('610X8 15 grade'), c('610.00X8.00 5 grade'), c('610X8 15 grade'), c('610X10 30 grade'), c('610X8'),
+      { tip_rand: 'curba', tip: 'IMBINARE ELEC.', dimensiune: '610 X 10', sudura_cod: 'TxS9B' }, t('610X8', '12')])
+    expect(r.linii.map(x => [x.grosime, x.unghiuri])).toEqual([['8', '5 grade = 1 buc, 15 grade = 2 buc'], ['10', '30 grade = 1 buc']])
+    const a = r.avertismente.join(' ')
+    expect(a).toMatch(/2 rânduri de tip „curbă” nu sunt curbe/)
+    expect(a).toContain('TxS9B (IMBINARE ELEC., 610 X 10)')
+    expect(a).not.toMatch(/unghi necitit/)
   })
 })
 

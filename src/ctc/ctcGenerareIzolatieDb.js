@@ -29,7 +29,7 @@ export async function citesteTeviTronson(sb, { carte, tronson, acum = Date.now()
   const tevi = []
   for (const buc of bucatiChei(pachete.map(p => p.id), BUCATA)) {
     tevi.push(...await paginareKeyset((ultim, n) => {
-      let q = sb.from('executie_tevi').select('id, pachet_id, poz_in_pachet, tip_rand, dimensiune, lungime_m, poz_km_m, poz_km_manual_m, sudura_cod')
+      let q = sb.from('executie_tevi').select('id, pachet_id, poz_in_pachet, tip_rand, tip, dimensiune, lungime_m, poz_km_m, poz_km_manual_m, sudura_cod')
         .in('pachet_id', buc).order('id', { ascending: true }).limit(n)
       if (ultim != null) q = q.gt('id', ultim)
       return q
@@ -72,7 +72,7 @@ export async function citesteLotPvrc(sb, { carte, acum = Date.now() }) {
   const randuri = []
   for (const buc of bucatiChei(pachete.map(p => p.id), BUCATA)) {
     randuri.push(...await paginareKeyset((ultim, n) => {
-      let q = sb.from('executie_tevi').select('id, pachet_id, poz_in_pachet, tip_rand, dimensiune, lungime_m')
+      let q = sb.from('executie_tevi').select('id, pachet_id, poz_in_pachet, tip_rand, tip, dimensiune, lungime_m, sudura_cod')
         .in('pachet_id', buc).order('id', { ascending: true }).limit(n)
       if (ultim != null) q = q.gt('id', ultim)
       return q
