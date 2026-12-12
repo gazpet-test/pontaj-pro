@@ -27,8 +27,8 @@ function clientFals({ setari = { proiect_id: 7, instruiri_active: true, cod_tran
   const apeluri = []
   return {
     apeluri,
-    from: t => { const q = { select: () => q, eq: () => q, lt: () => q, in: () => q, order: () => q, limit: () => q, maybeSingle: () => Promise.resolve(erori[t] ? { data: null, error: erori[t] } : { data: T[t].maybe ?? null, error: null }), then: (a, b) => Promise.resolve(erori[t] ? { data: null, error: erori[t] } : { data: T[t], error: null }).then(a, b) }; return q },
-    rpc: async (n, args) => { apeluri.push([n, args]); if (n === 'fn_instruiri_zi_deschide') return { data: 99, error: null }; if (n === 'fn_instruiri_rezerva_numere') return { data: [{ tip: 'permis_foc', tronson_cod: 'T1', echipa: null, numar_text: '1' }, { tip: 'pv_instruire', tronson_cod: 'T1', echipa: null, numar_text: '1' }], error: null }; return { data: 1, error: null } },
+    from: t => { const q = { select: () => q, eq: () => q, lt: () => q, lte: () => q, or: () => q, in: () => q, order: () => q, limit: () => q, range: () => q, maybeSingle: () => Promise.resolve(erori[t] ? { data: null, error: erori[t] } : { data: T[t].maybe ?? null, error: null }), then: (a, b) => Promise.resolve(erori[t] ? { data: null, error: erori[t] } : { data: T[t], error: null }).then(a, b) }; return q },
+    rpc: async (n, args) => { apeluri.push([n, args]); if (erori[n]) return { data: null, error: erori[n] }; if (n === 'fn_instruiri_zi_deschide') return { data: 99, error: null }; if (n === 'fn_instruiri_rezerva_numere') return { data: [{ tip: 'permis_foc', tronson_cod: 'T1', echipa: null, numar_text: '1' }, { tip: 'pv_instruire', tronson_cod: 'T1', echipa: null, numar_text: '1' }], error: null }; return { data: 1, error: null } },
     storage: { from: () => ({ upload: async () => ({ error: null }), createSignedUrl: async () => ({ data: { signedUrl: 'http://x' }, error: null }) }) },
     auth: { getUser: async () => ({ data: { user: { id: 'u1' } } }) },
   }
@@ -49,8 +49,11 @@ async function monteaza(client, props = {}) {
   curata.push(() => { act(() => root.unmount()); Object.assign(globalThis, vechi) })
   const q = s => d.querySelector(`[data-test="${s}"]`)
   const apasa = async el => { await act(async () => { el.dispatchEvent(new j.window.MouseEvent('click', { bubbles: true })) }); await asteapta() }
+  // două click-uri în ACELAȘI act (înainte de rerandare): doar gărzile sincrone mai pot opri a doua rulare
+  const apasaDublu = async el => { await act(async () => { el.dispatchEvent(new j.window.MouseEvent('click', { bubbles: true })); el.dispatchEvent(new j.window.MouseEvent('click', { bubbles: true })) }); await asteapta() }
   const alege = async (sel, val) => { const set = Object.getOwnPropertyDescriptor(j.window.HTMLSelectElement.prototype, 'value').set; await act(async () => { set.call(sel, val); sel.dispatchEvent(new j.window.Event('change', { bubbles: true })) }); await asteapta() }
-  return { d, q, apasa, alege, text: () => d.body.textContent }
+  const termina = async () => { for (let i = 0; i < 6; i++) await asteapta() }   // lasă fluxul în curs să se încheie ÎNAINTE de curățare
+  return { d, q, apasa, apasaDublu, alege, termina, text: () => d.body.textContent }
 }
 
 dom('InstruiriZilniceTab (jsdom + react-dom)', () => {
@@ -73,7 +76,7 @@ dom('InstruiriZilniceTab (jsdom + react-dom)', () => {
     expect(u.q('documente').textContent).toMatch(/Permis foc T1/)    // SUDOR UNU lucrează cu foc
     expect(u.q('documente').textContent).toMatch(/PV instruire T1/)
     expect(u.q('confirma').disabled).toBe(false)
-    await u.apasa(u.q('confirma'))
+    await u.apasa(u.q('confirma')); await u.termina()
     expect(c.apeluri.map(a => a[0])).toEqual(['fn_instruiri_zi_deschide', 'fn_instruiri_prezenta_seteaza', 'fn_instruiri_doc_seteaza', 'fn_instruiri_rezerva_numere', 'fn_instruiri_confirma_zi'])
     expect(c.apeluri[1][1]).toMatchObject({ p_zi: 99, p_confirma: true })
     expect(u.q('mesaj').textContent).toMatch(/confirmată/)
@@ -92,6 +95,19 @@ dom('InstruiriZilniceTab (jsdom + react-dom)', () => {
   it('altă eroare de încărcare: se arată textul ei', async () => {
     const u = await monteaza(clientFals({ erori: { employees: { message: 'permission denied' } } }))
     expect(u.q('eroare').textContent).toMatch(/permission denied/)
+  })
+  it('refuzul unei acțiuni rămâne vizibil după reîncărcare (nu dispare imediat)', async () => {
+    const c = clientFals({ erori: { fn_instruiri_prezenta_seteaza: { message: 'dosar inexistent sau fara drept' } } }); const u = await monteaza(c)
+    for (const sel of u.d.querySelectorAll('[data-test="tronson"]')) await u.alege(sel, 'T1')
+    await u.apasa(u.q('confirma'))
+    expect(u.q('eroare').textContent).toMatch(/fara drept/)
+    expect(u.d.querySelectorAll('[data-test="rand"]').length).toBe(2)   // lista s-a reîncărcat, eroarea a rămas
+  })
+  it('dublu-click pe „Confirmă”: o singură rulare', async () => {
+    const c = clientFals(); const u = await monteaza(c)
+    for (const sel of u.d.querySelectorAll('[data-test="tronson"]')) await u.alege(sel, 'T1')
+    await u.apasaDublu(u.q('confirma')); await u.termina()
+    expect(c.apeluri.filter(a => a[0] === 'fn_instruiri_rezerva_numere')).toHaveLength(1)
   })
   it('dosar confirmat: câmpurile înghețate, PDF și scan disponibile, fără butonul de confirmare', async () => {
     const u = await monteaza(clientFals({ zi: { id: 99, status: 'confirmat', pdf_path: '7/2026-12-14/x.pdf' } }))

@@ -42,9 +42,11 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
   const [setariOpen, setSetariOpen] = useState(false)
   const gen = useRef(0)
 
-  const incarca = useCallback(async () => {
+  // pastreaza = reîncărcare DUPĂ o acțiune: mesajul / eroarea acțiunii rămân vizibile (altfel un refuz ar dispărea imediat)
+  const incarca = useCallback(async (pastreaza = false) => {
     const g = ++gen.current
-    setEroare(''); setCtx(null)
+    if (!pastreaza) { setEroare(''); setMesaj('') }
+    setCtx(null)
     try {
       const c = await api.incarcaContext(client, proiect, data)
       if (g !== gen.current) return
@@ -53,6 +55,12 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
     } catch (e) { if (g === gen.current) setEroare(textEroare(e)) }
   }, [client, proiect, data])
   useEffect(() => { incarca() }, [incarca])
+  // identitatea ecranului (proiect + zi): o acțiune pornită pentru alta nu mai atinge starea; demontarea oprește orice actualizare
+  const cheie = `${proiect.id}|${data}`
+  const cheieCurenta = useRef(cheie); cheieCurenta.current = cheie
+  const viu = useRef(true)
+  useEffect(() => { viu.current = true; return () => { viu.current = false } }, [])
+  const ocupat = useRef(false)   // gardă SINCRONĂ: o a doua declanșare înainte de rerandare nu pornește a doua acțiune
 
   const status = ctx?.zi?.status || null
   const ingheta = !!status && status !== 'ciorna'
@@ -64,33 +72,41 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
 
   const modifica = (id, camp, v) => setRandur(rs => rs.map(r => (r.employee_id === id ? { ...r, [camp]: v, confirmata: false } : r)))
   const ruleaza = async (text, f) => {
+    if (ocupat.current) return
+    ocupat.current = true
+    const k = cheieCurenta.current
+    const inca = () => viu.current && cheieCurenta.current === k   // același proiect și aceeași zi, ecran montat
     setEroare(''); setMesaj(''); setLucru(text)
-    try { await f(); await incarca() } catch (e) { setEroare(e?.validare ? e.message : textEroare(e)); await incarca().catch(() => {}) } finally { setLucru('') }
+    try { await f(inca); if (inca()) await incarca(true) }
+    catch (e) {
+      // rezultat necunoscut / refuz: starea reală se recitește din BD, DAR eroarea rămâne vizibilă
+      if (inca()) { setEroare(e?.validare ? e.message : textEroare(e)); await incarca(true).catch(() => {}) }
+    } finally { ocupat.current = false; if (viu.current) setLucru('') }
   }
   const asiguraZi = async () => ctx.zi?.id || api.deschideZi(client, proiect.id, data)
 
-  const salveaza = () => ruleaza('Salvez ciorna…', async () => {
-    const zi = await asiguraZi(); await api.salveazaPrezenta(client, zi, randuri, false); setMesaj('Ciorna a fost salvată.')
+  const salveaza = () => ruleaza('Salvez ciorna…', async inca => {
+    const zi = await asiguraZi(); await api.salveazaPrezenta(client, zi, randuri, false); if (inca()) setMesaj('Ciorna a fost salvată.')
   })
-  const confirma = () => ruleaza('Confirm…', async () => {
+  const confirma = () => ruleaza('Confirm…', async inca => {
     const zi = await asiguraZi()
-    await genereazaSiConfirma({ client, proiect: ctx.proiect, setari: ctx.setari, data, ziId: zi, randuri, utilaje: ctx.utilaje, roluri: ctx.roluri, pas: setLucru })
-    setMesaj('Prezența e confirmată, numerele sunt rezervate, PDF-ul e generat și salvat.')
+    await genereazaSiConfirma({ client, proiect: ctx.proiect, setari: ctx.setari, data, ziId: zi, randuri, utilaje: ctx.utilaje, roluri: ctx.roluri, pas: t => { if (inca()) setLucru(t) } })
+    if (inca()) setMesaj('Prezența e confirmată, numerele sunt rezervate, PDF-ul e generat și salvat.')
   })
-  const anuleaza = () => { if (!window.confirm('Anulezi dosarul zilei? Numerele deja rezervate rămân consumate (document anulat).')) return; return ruleaza('Anulez…', async () => { await api.anuleazaZi(client, ctx.zi.id); setMesaj('Dosarul a fost anulat.') }) }
+  const anuleaza = () => { if (!window.confirm('Anulezi dosarul zilei? Numerele deja rezervate rămân consumate (document anulat).')) return; return ruleaza('Anulez…', async inca => { await api.anuleazaZi(client, ctx.zi.id); if (inca()) setMesaj('Dosarul a fost anulat.') }) }
   const deschidePdf = () => ruleaza('Deschid PDF-ul…', async () => { const u = await api.urlPdf(client, ctx.zi.pdf_path); window.open(u, '_blank') })
-  const scan = f => f && ruleaza('Încarc scanul…', async () => {
+  const scan = f => f && ruleaza('Încarc scanul…', async inca => {
     const { data: { user } } = await client.auth.getUser()
-    await api.incarcaScan(client, proiect.id, ctx.zi.id, data, f, user?.id); setMesaj('Scanul semnat a fost încărcat.')
+    await api.incarcaScan(client, proiect.id, ctx.zi.id, data, f, user?.id); if (inca()) setMesaj('Scanul semnat a fost încărcat.')
   })
 
   const [stNume, stCuloare] = STARE[status] || ['Neînceput', G.muted]
   return (
     <div data-test="instruiri-zilnice">
       <div style={{ ...S?.row, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 10 }}>
-        <button style={Sx.inp} onClick={() => setData(mutaZi(data, -1))} aria-label="ziua dinainte">◀</button>
-        <input type="date" value={data} onChange={e => e.target.value && setData(e.target.value)} style={Sx.inp} data-test="data" />
-        <button style={Sx.inp} onClick={() => setData(mutaZi(data, 1))} aria-label="ziua următoare">▶</button>
+        <button style={Sx.inp} disabled={!!lucru} onClick={() => setData(mutaZi(data, -1))} aria-label="ziua dinainte">◀</button>
+        <input type="date" value={data} disabled={!!lucru} onChange={e => e.target.value && setData(e.target.value)} style={Sx.inp} data-test="data" />
+        <button style={Sx.inp} disabled={!!lucru} onClick={() => setData(mutaZi(data, 1))} aria-label="ziua următoare">▶</button>
         <b>{ziSapt(data)} {formatData(data)}</b>
         <span style={{ color: stCuloare, border: `1px solid ${stCuloare}66`, borderRadius: 999, padding: '1px 9px', fontSize: 12, fontWeight: 700 }} data-test="stare">{stNume}</span>
         {canEdit && <button style={Sx.inp} onClick={() => setSetariOpen(o => !o)} data-test="setari-buton">⚙️ Setări proiect</button>}
@@ -98,7 +114,7 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
       {eroare && <div style={Sx.eroare} data-test="eroare">⚠️ {eroare}</div>}
       {mesaj && <div style={Sx.ok} data-test="mesaj">✓ {mesaj}</div>}
       {lucru && <div style={Sx.mic} data-test="lucru">⏳ {lucru}</div>}
-      {setariOpen && canEdit && <SetariPanel proiect={proiect} client={client} setari={ctx?.setari} isOwner={isOwner} onSalvat={() => { setMesaj('Setările au fost salvate.'); incarca() }} onEroare={e => setEroare(textEroare(e))} />}
+      {setariOpen && canEdit && <SetariPanel proiect={proiect} client={client} setari={ctx?.setari} isOwner={isOwner} onSalvat={async () => { await incarca(true); setMesaj('Setările au fost salvate.') }} onEroare={e => setEroare(textEroare(e))} />}
       {!ctx && !eroare && <div style={Sx.mic}>Se încarcă…</div>}
       {ctx && !activ && <div style={Sx.card} data-test="oprit">Instruirile zilnice nu sunt pornite pe acest proiect.{canEdit ? ' Pornește-le din „⚙️ Setări proiect”.' : ' Cere unui responsabil să le pornească.'}</div>}
       {ctx && activ && !lucrator && <div style={Sx.card} data-test="duminica">Duminica nu se face instruire zilnică.</div>}

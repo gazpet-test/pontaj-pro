@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 vi.mock('../lib/supabase.js', () => ({ supabase: null }))
 import { genereazaSiConfirma } from './instruiriFlux'
-import { incarcaContext, salveazaSetari, MIGRARE_LIPSA } from './instruiriApi'
+import { incarcaContext, salveazaSetari, incarcaPdf, MIGRARE_LIPSA } from './instruiriApi'
 
 const randuri = [
   { employee_id: 1, nume: 'SUDOR UNU', functie: 'SUDOR', meserie: '', tronson_cod: 'T1', echipa: 'A', prezent: true },
@@ -34,7 +34,7 @@ describe('genereazaSiConfirma', () => {
     expect(c.calls[0][2].p_randuri).toHaveLength(2)
     expect(c.calls[1][2].p_docuri).toEqual([{ tip: 'permis_foc', tronson_cod: 'T1' }, { tip: 'pv_instruire', tronson_cod: 'T1', echipa: 'A' }, { tip: 'utilaje' }])
     expect(c.calls[3][1]).toBe(3)   // permis + PV + utilaje = 3 pagini
-    expect(path).toBe('7/2026-12-14/instruiri_2026-12-14.pdf')
+    expect(path).toMatch(/^7\/2026-12-14\/instruiri_2026-12-14_[a-z0-9]+\.pdf$/)
     expect(c.calls[5][2]).toEqual({ p_zi: 99, p_pdf_path: path })
   })
   it('validarea oprește totul înainte de orice scriere', async () => {
@@ -57,12 +57,30 @@ describe('genereazaSiConfirma', () => {
 
 describe('api', () => {
   it('setările: update sau insert doar pe cele 4 câmpuri (fără contoare, fără proiect_id în SET)', async () => {
-    const ap = []
-    const c = { from: t => ({ update: v => ({ eq: (k, id) => { ap.push(['update', t, v, k, id]); return Promise.resolve({ data: null, error: null }) } }), insert: v => { ap.push(['insert', t, v]); return Promise.resolve({ data: null, error: null }) } }) }
+    const ap = []; let zero = false
+    const c = { from: t => ({ update: v => ({ eq: (k, id) => ({ select: () => { ap.push(['update', t, v, k, id]); return Promise.resolve({ data: zero ? [] : [{ proiect_id: id }], error: null }) } }) }), insert: v => ({ select: () => { ap.push(['insert', t, v]); return Promise.resolve({ data: [{ proiect_id: v.proiect_id }], error: null }) } }) }) }
     await salveazaSetari(c, 7, true, { instruiri_active: true, cod_transgaz: ' 29-30 ', isu_text: '', supraveghetor_employee_id: 5, nr_permis: 99 })
     await salveazaSetari(c, 7, false, { instruiri_active: false })
     expect(ap[0]).toEqual(['update', 'instruiri_proiect_setari', { instruiri_active: true, supraveghetor_employee_id: 5, cod_transgaz: '29-30', isu_text: null }, 'proiect_id', 7])
     expect(ap[1][2]).toEqual({ proiect_id: 7, instruiri_active: false, supraveghetor_employee_id: null, cod_transgaz: null, isu_text: null })
+  })
+  it('setările: 0 rânduri actualizate = eroare, nu succes (filtrat de RLS / fără drept)', async () => {
+    const mk = zero => ({ from: () => ({ update: () => ({ eq: () => ({ select: () => Promise.resolve({ data: zero ? [] : [{ proiect_id: 7 }], error: null }) }) }) }) })
+    await expect(salveazaSetari(mk(true), 7, true, { instruiri_active: true })).rejects.toThrow(/nu s-au salvat/)
+    await expect(salveazaSetari(mk(false), 7, true, { instruiri_active: true })).resolves.toHaveLength(1)
+  })
+  it('PDF-ul: cale nouă la fiecare generare, fără suprascriere', async () => {
+    const ups = []; const c = { storage: { from: () => ({ upload: async (p, b, o) => { ups.push([p, o]); return { error: null } } }) } }
+    const [a, b] = [await incarcaPdf(c, 7, '2026-12-14', new Blob(['x'])), await incarcaPdf(c, 7, '2026-12-14', new Blob(['x']))]
+    expect(a).not.toBe(b); expect(a).toMatch(/^7\/2026-12-14\/instruiri_2026-12-14_[a-z0-9]+\.pdf$/)
+    expect(ups.every(([, o]) => o.upsert === false)).toBe(true)
+  })
+  it('citire completă pe pagini: peste 1000 de rânduri nu se taie', async () => {
+    const mare = Array.from({ length: 2300 }, (_, i) => ({ employee_id: i + 1 }))
+    const q = (rows) => { const r = { select: () => r, eq: () => r, lt: () => r, lte: () => r, or: () => r, in: () => r, order: () => r, range: (de, pana) => Promise.resolve({ data: rows.slice(de, pana + 1), error: null }), maybeSingle: () => Promise.resolve({ data: null, error: null }) }; return r }
+    const c = { from: t => (t === 'pontaj_records' ? q(mare) : q([])) }
+    const ctx = await incarcaContext(c, { id: 7, site_id: 4 }, '2026-12-14')
+    expect(ctx.pontatiAzi).toHaveLength(2300)
   })
   it('migrarea lipsă e recunoscută din mesajele PostgREST / Postgres', () => {
     for (const m of ['relation "instruiri_zi" does not exist', 'Could not find the function public.fn_instruiri_zi_deschide', '42P01']) expect(MIGRARE_LIPSA.test(m)).toBe(true)
@@ -81,17 +99,17 @@ describe('incarcaContext', () => {
     executie_tronsoane: [{ cod: 'T1', ordine: 1 }, { cod: 'T2', ordine: 2 }],
     employees: [{ id: 1, name: 'A', functie: 'SUDOR' }, { id: 2, name: 'B', functie: 'MUNCITOR' }, { id: 3, name: 'SUP', functie: '' }, { id: 10, name: 'MPN', functie: '' }, { id: 11, name: 'SEF', functie: '' }],
     executie_alocari_personal: [{ employee_id: 2, meserie: 'sudor', data_start: '2026-01-01', data_end: null }, { employee_id: 1, meserie: 'sofer', data_start: '2027-01-01', data_end: null }],
-    logistica_alocari: [{ active_id: 5, data_start: '2026-01-01', data_end: null, data_finalizare: null }, { active_id: 6, data_start: '2026-01-01', data_end: '2026-06-01', data_finalizare: null }, { active_id: 7, data_start: '2026-01-01', data_end: null, data_finalizare: '2026-02-01' }],
-    logistica_active: [{ id: 5, categorie_id: 1, vandut: false }],
+    logistica_alocari: [{ active_id: 5, data_start: '2026-01-01', data_end: null, data_finalizare: null }, { active_id: 6, data_start: '2026-01-01', data_end: '2026-06-01', data_finalizare: null }, { active_id: 7, data_start: '2026-01-01', data_end: null, data_finalizare: '2026-02-01' }, { active_id: 8, data_start: '2026-01-01', data_end: null, data_finalizare: '2026-12-20T10:00:00Z' }, { active_id: 9, data_start: '2026-01-01', data_end: null, data_finalizare: null }],
+    logistica_active: [{ id: 5, categorie_id: 1, vandut: false }, { id: 8, categorie_id: 1, vandut: false }, { id: 9, categorie_id: 1, vandut: true, data_vanzare: '2026-12-20' }],
     logistica_categorii: [{ id: 1, tip: 'Excavator' }],
   }
-  const fals = { from: t => { const q = { select: () => q, eq: () => q, lt: () => q, in: () => q, order: () => q, limit: () => q, maybeSingle: () => Promise.resolve({ data: T[t].maybe ?? null, error: null }), then: (a, b) => Promise.resolve({ data: T[t], error: null }).then(a, b) }; return q } }
+  const fals = { from: t => { const q = { select: () => q, eq: () => q, lt: () => q, lte: () => q, or: () => q, in: () => q, order: () => q, limit: () => q, range: () => q, maybeSingle: () => Promise.resolve({ data: T[t].maybe ?? null, error: null }), then: (a, b) => Promise.resolve({ data: T[t], error: null }).then(a, b) }; return q } }
   it('asamblează lista: ultima prezență per om, meserii active, utilaje alocate în perioadă, roluri', async () => {
     const c = await incarcaContext(fals, { id: 7, site_id: 4 }, '2026-12-14')   // rândul din view nu are responsabilii: se completează din tabel
     expect(c.proiect).toMatchObject({ id: 7, nume: 'Lot 1 - X', mp_employee_id: 10 })
     expect(c.ultimaPrezenta[1]).toEqual({ tronson_cod: 'T2', echipa: 'B' })   // cea mai recentă (primul rând, ordinea descrescătoare)
     expect(c.meserii).toEqual({ 2: 'sudor' })                                  // alocarea viitoare a lui 1 nu se ia
-    expect(c.utilaje).toEqual([{ tip: 'Excavator', buc: 1 }])                   // 6 a expirat, 7 e finalizat
+    expect(c.utilaje).toEqual([{ tip: 'Excavator', buc: 1 }, { tip: 'Excavator', buc: 1 }, { tip: 'Excavator', buc: 1 }])   // 5 + 8 (finalizat DUPĂ 14.12) + 9 (vândut DUPĂ 14.12); 6 a expirat, 7 era finalizat înainte
     expect(c.roluri).toEqual({ mp: 'MPN', sefSantier: 'SEF', supraveghetor: 'SUP' })
     expect(c.tronsoane).toEqual(['T1', 'T2'])
     expect(c.angajati[1]).toEqual({ nume: 'A', functie: 'SUDOR' })
