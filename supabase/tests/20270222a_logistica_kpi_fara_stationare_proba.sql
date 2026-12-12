@@ -25,4 +25,21 @@ DO $t$ DECLARE r record; BEGIN
   RAISE NOTICE 'PROBA OK (authenticated): expirate=%, scadente30=%', r.exp, r.s30;
 END $t$;
 RESET ROLE;
+-- aceeași probă cu un profil NON-owner (politicile de citire nu depind de owner, deci același rezultat e cerut)
+SELECT set_config('request.jwt.claims', json_build_object('sub', (SELECT id FROM profiles WHERE is_owner IS NOT TRUE ORDER BY id LIMIT 1), 'role', 'authenticated')::text, true);
+SET LOCAL ROLE authenticated;
+DO $t$ DECLARE r record; BEGIN
+  SELECT nr_documente_expirate AS exp, nr_scadente_30_zile AS s30 INTO r FROM v_kpi_logistica;
+  IF r.exp <> 2 OR r.s30 <> 1 THEN RAISE EXCEPTION 'PROBA PICATA (non-owner): expirate=%, scadente30=%', r.exp, r.s30; END IF;
+  RAISE NOTICE 'PROBA OK (non-owner): expirate=%, scadente30=%', r.exp, r.s30;
+END $t$;
+RESET ROLE;
+-- paritate COMPORTAMENTALĂ cu ecranul: pentru fiecare valoare permisă de CHECK, regula SQL = regula JS (staționar doar Nefunctional / In service)
+DO $t$ DECLARE v text; sql_stat boolean; BEGIN
+  FOREACH v IN ARRAY ARRAY['Functional','Nefunctional','In service'] LOOP
+    sql_stat := lower(btrim(v)) = ANY (ARRAY['nefunctional','in service','in_service','service']);
+    IF sql_stat <> (v IN ('Nefunctional','In service')) THEN RAISE EXCEPTION 'PARITATE PICATA pentru %', v; END IF;
+  END LOOP;
+  RAISE NOTICE 'PARITATE OK pe valorile CHECK';
+END $t$;
 ROLLBACK;

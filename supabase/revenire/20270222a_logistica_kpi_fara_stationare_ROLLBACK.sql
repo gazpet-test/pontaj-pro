@@ -1,5 +1,7 @@
 -- ROLLBACK 20270222a — readuce v_kpi_logistica la definiția de dinainte (md5 9a64164c442d8662d31f5f254d736016).
 BEGIN;
+-- coordonare DDL (L15): lock exclusiv pe view ÎNAINTEA verificării definiției; o altă schimbare concurentă așteaptă până la COMMIT
+LOCK TABLE public.v_kpi_logistica IN ACCESS EXCLUSIVE MODE;
 -- preflight: se revine DOAR de la definiția introdusă de 20270222a (md5 0ce1cb2fec3cfa8f13a0e1d94fe27163); altă definiție = oprire
 DO $pre$ BEGIN
   IF md5(pg_get_viewdef('public.v_kpi_logistica'::regclass, true)) <> '0ce1cb2fec3cfa8f13a0e1d94fe27163' THEN

@@ -70,4 +70,9 @@ describe('paritate cu SQL (v_kpi_logistica, migrarea 20270222a)', () => {
     const dinSql = [...m[1].matchAll(/'([^']*)'::text/g)].map(x => x[1]).sort()
     expect(dinSql).toEqual([...STARI_STATIONAR].sort())
   })
+  it('comportament: pentru valorile permise de CHECK, aceeași decizie ca regula SQL (lower(btrim(stare)) ∈ listă)', () => {
+    const sqlStationar = (v) => STARI_STATIONAR.has(String(v).trim().toLowerCase())
+    for (const v of ['Functional', 'Nefunctional', 'In service']) expect(activStationar({ stare: v })).toBe(sqlStationar(v))
+    expect(['Functional', 'Nefunctional', 'In service'].filter(v => activStationar({ stare: v }))).toEqual(['Nefunctional', 'In service'])
+  })
 })

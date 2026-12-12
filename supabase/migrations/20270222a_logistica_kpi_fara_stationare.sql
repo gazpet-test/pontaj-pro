@@ -6,6 +6,8 @@
 -- Rollback: supabase/revenire/20270222a_logistica_kpi_fara_stationare_ROLLBACK.sql (definiția de dinainte, md5 9a64164c442d8662d31f5f254d736016;
 -- definiția nouă are md5 0ce1cb2fec3cfa8f13a0e1d94fe27163). Paritatea stărilor cu ecranul: src/lib/logisticaActivStationar.test.js.
 BEGIN;
+-- coordonare DDL (L15): lock exclusiv pe view ÎNAINTEA verificării definiției; o altă schimbare concurentă așteaptă până la COMMIT
+LOCK TABLE public.v_kpi_logistica IN ACCESS EXCLUSIVE MODE;
 
 -- preflight: definiția curentă e cea revizuită (altfel cineva a schimbat-o între timp — oprire)
 DO $pre$ BEGIN
