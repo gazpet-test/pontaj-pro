@@ -14,9 +14,11 @@ T=$(mktemp -d)
 cleanup() {
   local rc=$?
   if [ "${CREATED:-0}" = 1 ]; then
-    if [ "${MUTAT:-0}" = 1 ] && [ -n "${ORIG:-}" ]; then echo "$ORIG" | $PSQL -v ON_ERROR_STOP=1 -q >/dev/null || echo "ATENTIE: functia reala NU s-a putut reface" >&2; fi
+    if [ "${MUTAT:-0}" = 1 ] && [ -n "${ORIG:-}" ]; then echo "$ORIG" | $PSQL -v ON_ERROR_STOP=1 -q >/dev/null || { echo "ATENTIE: functia reala NU s-a putut reface" >&2; rc=1; }; fi
+    # functia reala trebuie sa fie la loc (corpul contine comparatia amprentei) — verificat, nu presupus
+    $PSQL -At -c "SELECT pg_get_functiondef('public.fn_instruiri_confirma_zi(bigint,text,text)'::regprocedure) LIKE '%IS DISTINCT FROM p_amprenta%'" 2>/dev/null | grep -q '^t$' || { echo "ATENTIE: functia confirma_zi NU are comparatia amprentei (mutant ramas instalat?)" >&2; rc=1; }
     # stergere in O tranzactie, exact obiectele probei (proiectul e identificat dupa cod, nu dupa $PID, ca sa nu depinda de citirea lui)
-    $PSQL -v ON_ERROR_STOP=1 -q <<SQL || echo "ATENTIE: curatenia a esuat; verifica manual obiectele AMP-P / 9401-9403 / $OWN" >&2
+    $PSQL -v ON_ERROR_STOP=1 -q <<SQL
 BEGIN;
 DELETE FROM public.instruiri_zi_doc WHERE proiect_id IN (SELECT id FROM public.executie_proiecte WHERE cod_intern = 'AMP-P');
 DELETE FROM public.instruiri_prezenta WHERE proiect_id IN (SELECT id FROM public.executie_proiecte WHERE cod_intern = 'AMP-P');
@@ -28,7 +30,8 @@ DELETE FROM public.profiles WHERE id = '$OWN';
 DELETE FROM auth.users WHERE id = '$OWN';
 COMMIT;
 SQL
-    REST=$($PSQL -At -c "SELECT (SELECT count(*) FROM public.employees WHERE id IN (9401, 9402, 9403)) + (SELECT count(*) FROM auth.users WHERE id = '$OWN') + (SELECT count(*) FROM public.executie_proiecte WHERE cod_intern = 'AMP-P')" 2>/dev/null || echo "?")
+    [ $? -eq 0 ] || { echo "ATENTIE: tranzactia de curatenie a esuat; verifica manual obiectele AMP-P / 9401-9403 / $OWN" >&2; rc=1; }
+    REST=$($PSQL -At -c "SELECT (SELECT count(*) FROM public.employees WHERE id IN (9401, 9402, 9403)) + (SELECT count(*) FROM auth.users WHERE id = '$OWN') + (SELECT count(*) FROM public.profiles WHERE id = '$OWN') + (SELECT count(*) FROM public.executie_proiecte WHERE cod_intern = 'AMP-P')" 2>/dev/null || echo "?")
     [ "$REST" = 0 ] || { echo "ATENTIE: dupa curatenie raman $REST obiecte ale probei" >&2; rc=1; }
   fi
   rm -rf "$T"; exit $rc

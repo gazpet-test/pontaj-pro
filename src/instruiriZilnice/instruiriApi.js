@@ -156,7 +156,12 @@ export const salveazaPrezenta = async (client, ziId, randuri, confirma) => ok(aw
 }))
 export const seteazaDocumente = async (client, ziId, docuri) => ok(await client.rpc('fn_instruiri_doc_seteaza', { p_zi: ziId, p_docuri: docuri }))
 export const rezervaNumere = async (client, ziId) => ok(await client.rpc('fn_instruiri_rezerva_numere', { p_zi: ziId }))
-export const confirmaZi = async (client, ziId, pdfPath, amprenta) => ok(await client.rpc('fn_instruiri_confirma_zi', { p_zi: ziId, p_pdf_path: pdfPath, p_amprenta: amprenta }))   // amprenta = sha256 al prezenței (20270225a), verificată atomic în BD
+// amprenta = sha256 al prezenței (20270225a), verificată atomic în BD. Pe o bază fără 20270225a funcția cu 3 argumente nu există: mesaj propriu (NU „migrarea 20270223a lipsește”), nimic confirmat
+export async function confirmaZi(client, ziId, pdfPath, amprenta) {
+  const r = await client.rpc('fn_instruiri_confirma_zi', { p_zi: ziId, p_pdf_path: pdfPath, p_amprenta: amprenta })
+  if (r.error && /42883|PGRST202|Could not find the function/i.test(`${r.error.code || ''} ${r.error.message || ''}`)) throw new Error('Confirmarea cere migrarea 20270225a (amprenta prezenței), încă neaplicată în baza de date. Nu s-a confirmat nimic: cere aplicarea migrării.')
+  return ok(r)
+}
 export const anuleazaZi = async (client, ziId) => ok(await client.rpc('fn_instruiri_anuleaza_zi', { p_zi: ziId }))
 
 // prezența ZILEI așa cum e în BD (pentru verificarea de dinaintea confirmării dosarului): [{ employee_id, prezent, tronson_cod, echipa, confirmata }]

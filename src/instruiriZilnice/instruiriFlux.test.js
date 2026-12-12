@@ -27,6 +27,16 @@ function client({ pica = null } = {}) {
 }
 const baza = c => ({ citesteSemnaturi: async () => ({ 1: { activa: null, asteptare: null }, 2: { activa: null, asteptare: null } }), citestePrezenta: async () => randuri.map(r => ({ ...r, confirmata: true })), client: c, proiect, setari, data: '2026-12-14', ziId: 99, randuri, utilaje: [{ tip: 'Excavator', buc: 1 }], roluri: { sefSantier: 'S', mp: 'M', supraveghetor: 'V' } })
 
+describe('confirmaZi pe o bază fără 20270225a', () => {
+  it('funcția cu 3 argumente lipsește → mesaj propriu, nu „migrarea 20270223a”', async () => {
+    const { confirmaZi } = await import('./instruiriApi')
+    for (const error of [{ code: '42883', message: 'function public.fn_instruiri_confirma_zi(...) does not exist' }, { code: 'PGRST202', message: 'Could not find the function public.fn_instruiri_confirma_zi(p_amprenta, p_pdf_path, p_zi) in the schema cache' }]) {
+      await expect(confirmaZi({ rpc: async () => ({ data: null, error }) }, 9, 'x.pdf', 'a'.repeat(64))).rejects.toThrow(/migrarea 20270225a/)
+    }
+    await expect(confirmaZi({ rpc: async () => ({ data: null, error: { code: '23514', message: 'prezenta s-a schimbat' } }) }, 9, 'x.pdf', 'a'.repeat(64))).rejects.toMatchObject({ message: 'prezenta s-a schimbat' })
+  })
+})
+
 describe('amprenta prezenței (20270225a)', () => {
   it('aceeași valoare fixă ca în proba SQL (supabase/tests/20270225a_..._dryrun.sql)', async () => {
     expect(await amprentaPrezenta([{ employee_id: 9302, tronson_cod: 'T1', echipa: 'A', prezent: true }, { employee_id: 9303, tronson_cod: 'T2', echipa: '', prezent: true }]))
