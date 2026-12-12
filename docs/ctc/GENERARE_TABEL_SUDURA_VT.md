@@ -95,3 +95,21 @@ CONTROLOR **goale**. Fără dată. Ciorna se pune pe poziție exact ca la celela
 `ctcGenerareIzolatie.js` (logica pură + configurarea), `ctcGenerareIzolatieDb.js` (citirea țevilor), `ctcGenerareIzolatiePdf.js` (HTML + PDF),
 `CtcGenerareIzolatie.jsx` (fereastra), `CtcCarteDetaliu.jsx` (alegerea ferestrei după tip). Teste: `ctcGenerareIzolatie.test.js`,
 `ctcGenerareIzolatieDb.test.js`, `CtcGenerareIzolatie.test.jsx`.
+
+---
+
+# „PV verificare protecție mecanică” generat din ERP — al patrulea generator
+
+Data: 12.12.2026 · Doar ecran + logică (`src/ctc`), fără schemă, fără migrare, fără RPC. Regulile: inginerul CTC, 12.12.2026.
+
+* **Poziția:** „PV verificare protecție mecanică” pe tronson (PV, nu PVLA-ul de protecție) → **⚙ Din ERP**, cu aceleași condiții de drept și aceleași reguli de ciornă.
+* **Un PV pe fiecare traversare cu tub** (protecția mecanică s-a aplicat doar în tuburile de protecție). Traversările se introduc în fereastră, pe rânduri:
+  denumire, km început / sfârșit tub (`12+345`, `12+345,5` sau `12345`), mod (foraj / șanț deschis). ERP nu le are; nu se salvează nicăieri în afara ciornei.
+* **Sudurile din tub:** rândurile din pachetele de lansare ale tronsonului cu km-ul în [început, sfârșit] (km scris de mână, altfel cel calculat), în ordinea km;
+  pe PV: „N buc suduri <prima> - <ultima>” (cod scurt, ex. `S12`). Fără sudură în interval = avertisment și niciun PV pentru acea traversare.
+* **Validare:** sfârșit înaintea începutului / mod lipsă / denumire lipsă = eroare (butonul oprit); traversare în afara tronsonului sau suprapusă = avertisment.
+* **Texte** în `CONFIG_PROTECTIE` (`src/ctc/ctcGenerareProtectie.js`): tipul protecției, F.BUNĂ / CORESPUNDE, 35 kV, normele, concluzia după mod (foraj → gaura
+  forată; șanț deschis → tuburile montate); aparatul ca la izolație (după data lansării, netipărită); numele șefului de șantier / controlorului din fereastră.
+* **Macheta:** cea comună cu PV-ul de izolație (`paginaDinTexte` în `ctcGenerareIzolatiePdf.js`), titlul „PROCES VERBAL DE VERIFICARE A PROTECȚIEI MECANICE”,
+  „LA ȚEAVA Dn… - <traversarea> - TRONSON n”; fără dată.
+* **Fișiere:** `ctcGenerareProtectie.js`, `ctcGenerareProtectiePdf.js`, `CtcGenerareProtectie.jsx`; teste `ctcGenerareProtectie.test.js`, `CtcGenerareProtectie.test.jsx`.

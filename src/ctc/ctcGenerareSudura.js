@@ -13,12 +13,14 @@ import { cheieSudura } from '../lib/izoSudura.js'
 import { tronsonNrDinCod } from '../izoBuletineNdtLogica.js'
 import { esteProba } from './ctcUtil.js'
 import { estePozitieIzolatie, TIP_IZOLATIE } from './ctcGenerareIzolatie.js'
+import { estePozitieProtectie, TIP_PROTECTIE } from './ctcGenerareProtectie.js'
 
 export const TIPURI_GENERARE = {
   tabel_sudura: { titlu: 'Tabel de execuție a sudurilor', fisier: 'Tabel_executie_suduri' },
   buletin_vt: { titlu: 'Buletin de examinare vizuală a sudurilor', fisier: 'Buletin_examinare_vizuala' },
   // al treilea generator (ctcGenerareIzolatie.js): aceeași ciornă pe poziție, logica și PDF-ul proprii
   [TIP_IZOLATIE]: { titlu: 'PV verificare izolație', fisier: 'PV_verificare_izolatie' },
+  [TIP_PROTECTIE]: { titlu: 'PV verificare protecție mecanică', fisier: 'PV_verificare_protectie_mecanica' },
 }
 export const PREFIX_CIORNA = 'CIORNA_'
 export const DIR_GENERAT = 'generat'
@@ -42,6 +44,7 @@ export function tipGenerare(doc) {
   if (RE_TABEL.test(n) && !RE_NDT.test(n)) return 'tabel_sudura'
   // după cele două de mai sus (o denumire care le potrivea păstrează tipul de dinainte)
   if (estePozitieIzolatie(doc.denumire_document)) return TIP_IZOLATIE
+  if (estePozitieProtectie(doc.denumire_document)) return TIP_PROTECTIE
   return null
 }
 

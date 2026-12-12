@@ -68,7 +68,7 @@ export function esecCert(status) {
 }
 
 export async function tronsoaneProiect(sb, proiectId) {
-  return toate(sb, 'executie_tronsoane', 'id, cod, proiect_id', q => q.eq('proiect_id', proiectId))
+  return toate(sb, 'executie_tronsoane', 'id, cod, proiect_id, km_start_m, km_end_m', q => q.eq('proiect_id', proiectId))
 }
 
 // sursa opțională: rpc de drept → true (citește) / false (fara_drept) / eroare
