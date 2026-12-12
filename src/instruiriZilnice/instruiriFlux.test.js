@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 vi.mock('../lib/supabase.js', () => ({ supabase: null }))
 import { genereazaSiConfirma } from './instruiriFlux'
-import { incarcaContext, salveazaSetari, incarcaPdf, MIGRARE_LIPSA } from './instruiriApi'
+import { incarcaContext, salveazaSetari, incarcaPdf, incarcaScan, urlPdf, numeSigur, MIGRARE_LIPSA } from './instruiriApi'
 import { tabeleFalse } from './tabeleFalse'
 
 const randuri = [
@@ -116,6 +116,19 @@ describe('incarcaContext', () => {
     expect(c.roluri).toEqual({ mp: 'MPN', sefSantier: 'SEF', supraveghetor: 'SUP' })
     expect(c.tronsoane).toEqual(['T1', 'T2'])
     expect(c.angajati[1]).toEqual({ nume: 'A', functie: 'SUDOR' })
+  })
+  it('scanul: nume sigur (fără „..”), bucketul și forma căii pe proiect; URL-ul semnat folosește același bucket', async () => {
+    expect(numeSigur('scan..pdf')).toBe('scan.pdf'); expect(numeSigur('../../x.pdf')).toBe('_._x.pdf'); expect(numeSigur('../../x.pdf')).not.toContain('..'); expect(numeSigur('...')).toBe('fisier'); expect(numeSigur('Șantier 1.pdf')).toBe('_antier_1.pdf')
+    const ev = []
+    const c = { storage: { from: b => ({ upload: async (p, f, o) => { ev.push(['up', b, p, o]); return { error: null } }, createSignedUrl: async (p, n) => { ev.push(['url', b, p, n]); return { data: { signedUrl: 'http://s' }, error: null } } }) },
+      from: t => ({ insert: v => { ev.push(['insert', t, v]); return Promise.resolve({ data: null, error: null }) } }) }
+    const path = await incarcaScan(c, 7, 99, '2026-12-14', { name: 'scan..pdf', type: 'application/pdf', size: 10 }, 'u1')
+    expect(path).toMatch(/^7\/instruiri\/2026-12-14\/scan_\d+_scan\.pdf$/)
+    expect(path).not.toContain('..')
+    expect(ev[0].slice(0, 2)).toEqual(['up', 'executie-contracte'])
+    expect(ev[1][2]).toMatchObject({ zi_id: 99, proiect_id: 7, fisier_path: path, uploadat_de: 'u1' })
+    expect(ev[1][2]).not.toHaveProperty('uploadat_la')
+    expect(await urlPdf(c, path)).toBe('http://s'); expect(ev[2].slice(0, 2)).toEqual(['url', 'executie-contracte'])
   })
   it('citire completă pe keyset: peste 1000 de rânduri și un server care taie pagina la 100 — nimic nu se pierde', async () => {
     const mare = Array.from({ length: 2300 }, (_, i) => ({ employee_id: i + 1 }))

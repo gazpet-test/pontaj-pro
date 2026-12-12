@@ -136,8 +136,10 @@ export async function urlPdf(client, path) {
   if (error) throw error
   return data.signedUrl
 }
+// numele fișierului în cale: doar [a-zA-Z0-9._-], fără „..” (predicatul de Storage al conturilor restrânse respinge orice cale cu „..”) și fără puncte la început
+export const numeSigur = n => String(n || 'fisier').replace(/[^a-zA-Z0-9._-]/g, '_').replace(/\.{2,}/g, '.').replace(/^\.+/, '') || 'fisier'
 export async function incarcaScan(client, proiectId, ziId, data, fisier, userId) {
-  const path = `${caleInstruiri(proiectId, data)}/scan_${Date.now()}_${fisier.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`
+  const path = `${caleInstruiri(proiectId, data)}/scan_${Date.now()}_${numeSigur(fisier.name)}`
   const up = await client.storage.from(BUCKET_INSTRUIRI).upload(path, fisier, { upsert: false, contentType: fisier.type || undefined })
   if (up.error) throw up.error
   ok(await client.from('instruiri_scanuri').insert({ zi_id: ziId, proiect_id: proiectId, fisier_path: path, fisier_nume: fisier.name, fisier_mime: fisier.type || null, fisier_size_bytes: fisier.size, uploadat_de: userId }))
