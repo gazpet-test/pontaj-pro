@@ -2,7 +2,7 @@
 // așteptările scrise de mână din regulile CTC (12.12.2026): un PV pe traversarea cu tub; sudurile din pachete cu km în [început, sfârșit], în ordinea km.
 import { describe, it, expect } from 'vitest'
 import { CONFIG_PROTECTIE, TIP_PROTECTIE, estePozitieProtectie, kmInMetri, kmText, valideazaTraversari, pvPeTraversari, textePvProtectie, sudurileText,
-  rezumatProtectie, sudScurta, traversariPropuse } from './ctcGenerareProtectie.js'
+  rezumatProtectie, sudScurta, traversariPropuse, aplicaPropuneri } from './ctcGenerareProtectie.js'
 import { paginaPvProtectieHtml } from './ctcGenerareProtectiePdf.js'
 import { tipGenerare } from './ctcGenerareSudura.js'
 
@@ -72,6 +72,19 @@ describe('validare — cazuri limită', () => {
       { denumire: 'X1', kmInceput: '21+000', kmSfarsit: '21+020', mod: 'sant' },
       { denumire: 'X2', kmInceput: '21+500', kmSfarsit: '21+530', mod: 'foraj' },
     ])
+  })
+})
+
+describe('propunerile nu suprascriu ce a scris omul', () => {
+  const P = [{ denumire: 'P', kmInceput: '1+000', kmSfarsit: '1+010', mod: 'sant' }]
+  it('tabel gol → propunerile; orice câmp scris (chiar și doar modul) → tabelul rămâne', () => {
+    expect(aplicaPropuneri([{ denumire: '', kmInceput: '', kmSfarsit: '', mod: '' }], P)).toBe(P)
+    const scris = [{ denumire: '', kmInceput: '', kmSfarsit: '', mod: 'foraj' }]
+    expect(aplicaPropuneri(scris, P)).toBe(scris)
+    const doua = [{ denumire: '', kmInceput: '', kmSfarsit: '', mod: '' }, { denumire: '', kmInceput: '', kmSfarsit: '', mod: '' }]
+    expect(aplicaPropuneri(doua, P)).toBe(doua)
+    const gol = [{ denumire: '', kmInceput: '', kmSfarsit: '', mod: '' }]
+    expect(aplicaPropuneri(gol, [])).toBe(gol)
   })
 })
 

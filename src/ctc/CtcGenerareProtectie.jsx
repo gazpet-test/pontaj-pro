@@ -12,7 +12,7 @@ import { G, inputSt, btn, Modal } from './ctcUi.jsx'
 import { TIPURI_GENERARE, propuneTronson, decizieCiorna, antetDocument } from './ctcGenerareSudura.js'
 import { dreptGenerare, tronsoaneProiect, ataseazaCiorna } from './ctcGenerareSuduraDb.js'
 import { alegeAparat, tronsonDinCod } from './ctcGenerareIzolatie.js'
-import { CONFIG_PROTECTIE, TIP_PROTECTIE, MODURI, valideazaTraversari, pvPeTraversari, rezumatProtectie, traversariPropuse } from './ctcGenerareProtectie.js'
+import { CONFIG_PROTECTIE, TIP_PROTECTIE, MODURI, valideazaTraversari, pvPeTraversari, rezumatProtectie, traversariPropuse, aplicaPropuneri } from './ctcGenerareProtectie.js'
 import { citesteTeviTronson, citesteSubtraversariTronson } from './ctcGenerareIzolatieDb.js'
 import { genereazaPdfProtectie } from './ctcGenerareProtectiePdf.js'
 
@@ -54,16 +54,15 @@ export default function CtcGenerareProtectie({ carte, doc, profile, onClose, onA
     setEroare(null)
     if (!tr) { setFoto({ stare: 'nimic' }); return }
     setFoto({ stare: 'incarc', tronsonId: tr.id })
+    // traversările țin de tronson (km-ii lor): la ALT tronson tabelul se golește IMEDIAT, înaintea citirii (L24)
+    if (travPentru.current !== tr.id) { travPentru.current = tr.id; setTraversari([{ denumire: '', kmInceput: '', kmSfarsit: '', mod: '' }]) }
     try {
       const [f, sub] = await Promise.all([citesteTeviTronson(supabase, { carte, tronson: tr }), citesteSubtraversariTronson(supabase, { carte, tronson: tr })])
       if (g !== gen.current) return
       setFoto({ stare: 'gata', f, tronsonId: tr.id, sub })
-      // traversările țin de tronson (km-ii lor): la ALT tronson se pornește de la zero (propunerile lui sau un rând gol, L24);
-      // pe același tronson (recitire) se propune doar dacă omul n-a scris încă nimic
+      // propunerile din registru se pun DOAR dacă tabelul e încă gol (nimic scris de om, nici în timpul citirii); altfel nu se atinge
       const prop = sub.stare === 'ok' ? traversariPropuse(sub.randuri, tr.id) : []
-      const gol = [{ denumire: '', kmInceput: '', kmSfarsit: '', mod: '' }]
-      if (travPentru.current !== tr.id) { travPentru.current = tr.id; setTraversari(prop.length ? prop : gol) }
-      else if (prop.length) setTraversari(x => (x.length === 1 && !Object.values(x[0]).some(v => String(v).trim()) ? prop : x))
+      if (prop.length) setTraversari(x => aplicaPropuneri(x, prop))
     } catch (e) { if (g === gen.current) setFoto({ stare: 'eroare', mesaj: e?.message || String(e), tronsonId: tr.id }) }
   }
   useEffect(() => { if (baza.stare === 'gata') citeste(tronson) }, [tronson, baza.stare])   // eslint-disable-line react-hooks/exhaustive-deps

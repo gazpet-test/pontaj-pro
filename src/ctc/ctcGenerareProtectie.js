@@ -151,3 +151,8 @@ export function traversariPropuse(subtraversari, tronsonId) {
     .sort((x, y) => Number(x.km_start_m) - Number(y.km_start_m) || x.id - y.id)
     .map(x => ({ denumire: txt(x.cod) || txt(x.denumire), kmInceput: kmText(Number(x.km_start_m)), kmSfarsit: kmText(Number(x.km_end_m)), mod: MOD_DIN_METODA[x.metoda] || '' }))
 }
+
+// Propunerile registrului intră în tabel DOAR dacă tabelul e încă gol (un singur rând fără nimic scris); altfel tabelul omului rămâne neatins (L24:
+// un răspuns venit după ce omul a început să scrie nu îi suprascrie munca).
+export const tabelGol = (randuri) => Array.isArray(randuri) && randuri.length === 1 && !Object.values(randuri[0] || {}).some(v => String(v ?? '').trim())
+export const aplicaPropuneri = (curent, propuse) => (propuse?.length && tabelGol(curent) ? propuse : curent)
