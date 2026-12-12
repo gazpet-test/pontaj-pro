@@ -1053,7 +1053,6 @@ function ContractModal({ item, beneficiari, onClose, onSaved, onError, onAiSucce
     contact_resp_exec_telefon: item.contact_resp_exec_telefon || '',
     santiere_ids: (item.santiere_ids || []).map(Number),
   })
-  fCurent.current = f
   const [saving, setSaving] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [aiLoading, setAiLoading] = useState(false)
@@ -1076,6 +1075,8 @@ function ContractModal({ item, beneficiari, onClose, onSaved, onError, onAiSucce
   // Jakarinos r2 P2: „citire eșuată” ≠ „nicio legătură”. 'in_curs' | 'ok' | 'eroare' — cât nu e 'ok', salvarea
   // nu atinge legătura, șantierul nu se ghicește și câmpul Șantier e blocat (până la o citire reușită)
   const [stareLegatura, setStareLegatura] = useState(isNew ? 'ok' : 'in_curs')
+  // instantaneul stărilor din care se construiește salvarea (verificarea asincronă a numărului îl compară, L24)
+  fCurent.current = [f, partenerMode, modValoare, siteIdSelectat, proiectLegat, dezleagaCerut, stareLegatura]
   const [eroareLegatura, setEroareLegatura] = useState(null)
 
   // Proiectul legat se caută după contract_id (cu sau fără șantier); șantierul lui (sau cel ghicit după denumire,
@@ -1143,14 +1144,16 @@ function ContractModal({ item, beneficiari, onClose, onSaved, onError, onAiSucce
     setSaving(true)
     // Contract nou cu același număr ca unul ACTIV: avertisment + confirmare (nu blochează; citire eșuată = întreabă)
     if (!idContract) {
-      const fLaClick = f
+      // instantaneul TUTUROR stărilor din care se construiește salvarea (câmpuri, mod partener, mod valoare, legătura cu Execuția)
+      const laClick = fCurent.current
+      const neschimbat = () => fCurent.current.length === laClick.length && fCurent.current.every((v, i) => Object.is(v, laClick[i]))
       // valid = formularul e deschis ȘI neschimbat față de ce s-a verificat (altfel s-ar salva valorile vechi, L24)
-      const esteValid = () => deschis.current && fCurent.current === fLaClick
+      const esteValid = () => deschis.current && neschimbat()
       let continua
       try { continua = await confirmaNrContractNou(supabase, f.numar_contract, t => window.confirm(t), esteValid) }
       catch (e) { if (deschis.current) { setSaving(false); onError('Verificarea numărului de contract a eșuat: ' + (e?.message || e)) } return }
       if (!deschis.current) return   // formularul s-a închis în timpul verificării: nimic salvat
-      if (fCurent.current !== fLaClick) { setSaving(false); onError('Formularul s-a modificat în timpul verificării numărului: apasă din nou Salvează.'); return }
+      if (!neschimbat()) { setSaving(false); onError('Formularul s-a modificat în timpul verificării numărului: apasă din nou Salvează.'); return }
       if (!continua) { setSaving(false); return }
     }
     const payload = {
