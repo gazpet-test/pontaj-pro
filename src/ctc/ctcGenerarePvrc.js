@@ -87,10 +87,13 @@ export function tipMaterial(denumire) {
 
 // ── 2. unghiul curbei din textul dimensiunii: „610.00X8.00 15 grade”, „610,00X8,00 5 grade”, „610X8  15 grade”, „15°” ──
 export function unghiDin(dimensiune) {
-  const m = txt(dimensiune).match(/(\d{1,3}(?:[.,]\d+)?)\s*(?:grade|grad|°)/i)
+  // ancorat: numărul unghiului e un token separat (început sau spațiu înainte), ca „1015 grade” să nu dea „15” (L13)
+  const m = txt(dimensiune).match(/(?:^|\s)(\d{1,3}(?:[.,]\d+)?)\s*(?:grade|grad|°)(?=\s|$|[.,;)])/i)
   if (!m) return null
   const u = Number(m[1].replace(',', '.'))
-  return u > 0 && u <= 180 ? m[1].replace('.', ',') : null
+  if (!(u > 0 && u <= 180)) return null
+  // forma canonică: „15”, „15.0”, „15,00” → „15”; „22.5” → „22,5” (aceeași cheie la grupare)
+  return String(u).replace('.', ',')
 }
 
 // ── 3. țeava pe lot: o linie pe grosime, lungimea totală exactă ──
@@ -142,10 +145,13 @@ export function liniiCurbe(randuri) {
 
 // ── 5. tuburile de protecție: lungimea din traversări (metri, din km început / sfârșit) ──
 export function linieTuburi(traversari) {
-  const ok = (traversari || []).filter(t => Number.isFinite(t?.de) && Number.isFinite(t?.pana) && t.pana >= t.de)
-  if (!ok.length) return { linii: [], avertismente: ['Nicio traversare cu tub: lungimea tuburilor nu se poate calcula (se completează de mână).'] }
+  const toate = traversari || []
+  const ok = toate.filter(t => Number.isFinite(t?.de) && Number.isFinite(t?.pana) && t.pana >= t.de)
+  const excluse = toate.length - ok.length
+  const av = excluse ? [`${excluse} traversări cu tub au km lipsă sau inversați: nu intră în lungimea tuburilor (totalul ar fi incomplet — verifică sau scrie lungimea de mână).`] : []
+  if (!ok.length) return { linii: [], avertismente: [...av, 'Nicio traversare cu tub validă: lungimea tuburilor nu se poate calcula (se completează de mână).'] }
   const mm = ok.reduce((s, t) => s + Math.round((t.pana - t.de) * 1000), 0)
-  return { linii: [{ cantitate: afisMetri(mm), traversari: ok.length }], avertismente: [] }
+  return { linii: [{ cantitate: afisMetri(mm), traversari: ok.length, excluse }], avertismente: av }
 }
 
 // ── 6. documentele citate la electrozi: procedurile WPQR active din registrul CTC ──
@@ -171,7 +177,10 @@ export function construiestePvrc(tip, date = {}, cfg = CONFIG_PVRC) {
   } else if (tip === 'tuburi') {
     // lungimea scrisă în fereastră are prioritate (registrul traversărilor poate fi gol); altfel suma traversărilor cu tub
     const q = txt(date.cantitateManuala)
-    if (q) linii = [umple(m.linie, { cantitate: q })]
+    const mmQ = q ? lungimeMm(q.replace(',', '.')) : null
+    if (q && !(mmQ > 0)) av.push(`Lungimea tuburilor „${q}” nu e un număr pozitiv (ex. 120,50): nu se folosește.`)
+    if (q && mmQ > 0) linii = [umple(m.linie, { cantitate: afisMetri(mmQ) })]
+    else if (q) linii = []
     else { const r = linieTuburi(date.traversari); av = r.avertismente; linii = r.linii.map(x => umple(m.linie, { cantitate: x.cantitate })) }
   } else {
     const l = txt(date.linieManuala) || txt(m.linieImplicita)
@@ -196,6 +205,6 @@ export function dataReceptie(iso) {
 
 // traversările cu tub ale cărții (registrul S6) → intervale în metri pentru lungimea tuburilor (doar tub de protecție, activ, cu km)
 export function traversariTub(sub) {
-  return (sub || []).filter(x => x && x.stare === 'activa' && x.tip === 'tub_protectie' && x.km_start_m != null && x.km_end_m != null
-    && Number.isFinite(Number(x.km_start_m)) && Number.isFinite(Number(x.km_end_m))).map(x => ({ de: Number(x.km_start_m), pana: Number(x.km_end_m) }))
+  const nr = (v) => (v === null || v === undefined || v === '' ? NaN : Number(v))
+  return (sub || []).filter(x => x && x.stare === 'activa' && x.tip === 'tub_protectie').map(x => ({ de: nr(x.km_start_m), pana: nr(x.km_end_m) }))
 }

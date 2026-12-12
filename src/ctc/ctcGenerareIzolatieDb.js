@@ -93,5 +93,12 @@ export async function citesteLotPvrc(sb, { carte, acum = Date.now() }) {
     })),
   ])
   const tronsoane = new Set(pachete.map(p => p.tronson_id))
-  return { citit_la: acum, pachete, randuri, tronsoaneCuPachete: tronsoane.size, sub, proceduri }
+  // toate tronsoanele proiectului: cele fără niciun pachet se arată în rezumat (totalul pe lot ar fi incomplet, L12)
+  const toateTr = await paginareKeyset((ultim, n) => {
+    let q = sb.from('executie_tronsoane').select('id, cod, proiect_id').eq('proiect_id', carte.proiect_id).order('id', { ascending: true }).limit(n)
+    if (ultim != null) q = q.gt('id', ultim)
+    return q
+  })
+  const faraPachet = toateTr.filter(t => !tronsoane.has(t.id)).map(t => t.cod)
+  return { citit_la: acum, pachete, randuri, tronsoaneCuPachete: tronsoane.size, tronsoaneTotal: toateTr.length, tronsoaneFaraPachet: faraPachet, sub, proceduri }
 }

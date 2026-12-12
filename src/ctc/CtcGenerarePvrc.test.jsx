@@ -93,6 +93,7 @@ const pregateste = () => {
       { id: 14, pachet_id: 1, tip_rand: 'teava', dimensiune: '610X7.1', lungime_m: '12' },
     ],
     ctc_subtraversari: [], ctc_proceduri_sudare: [],
+    executie_tronsoane: [{ id: 7, cod: 'T1', proiect_id: 5 }, { id: 8, cod: 'T2', proiect_id: 5 }, { id: 10, cod: 'T3', proiect_id: 5 }],
   }
 }
 
@@ -107,6 +108,8 @@ dom('CtcGenerarePvrc — rezumat pe lot și ciornă', () => {
     expect(m.text()).not.toContain('45 grade')
     expect(m.text()).toContain('stare „draft”')
     expect(m.text()).toContain('Data recepției nu e completată')
+    expect(m.text()).toContain('Tronsoane fără niciun pachet de lansare: T3')
+    expect(m.text()).toContain('2 din 3 tronsoane')
     expect(fals.upload).toEqual([])
     await m.apasa(m.buton('Generează ciorna'))
     const a = pdf.mock.calls[0][0]

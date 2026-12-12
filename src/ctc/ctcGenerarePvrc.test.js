@@ -50,6 +50,9 @@ describe('curbe pe lot', () => {
     expect(unghiDin('610X8  15  grade')).toBe('15')
     expect(unghiDin('610X8 22,5°')).toBe('22,5')
     expect(unghiDin('610X8')).toBe(null)
+    expect(unghiDin('610X8 1015 grade')).toBe(null)
+    expect(unghiDin('610X8 15.0 grade')).toBe('15')
+    expect(unghiDin('610X8 15,00 grade')).toBe('15')
   })
   it('grupare pe grosime și unghi, crescător; unghi necitit → avertisment + „unghi necitit = n buc”', () => {
     const r = liniiCurbe([c('610X8 15 grade'), c('610.00X8.00 5 grade'), c('610X8 15 grade'), c('610X10 30 grade'), c('610X8'), t('610X8', '12')])
@@ -61,10 +64,16 @@ describe('curbe pe lot', () => {
 describe('tuburi, electrozi, manuale', () => {
   it('tuburi: suma traversărilor; cantitatea scrisă are prioritate; nicio traversare → avertisment', () => {
     expect(linieTuburi([{ de: 1000, pana: 1030.5 }, { de: 2000, pana: 2012 }]).linii[0].cantitate).toBe('42,50')
-    expect(construiestePvrc('tuburi', { traversari: [{ de: 1000, pana: 1010 }], cantitateManuala: '99,9' }).linii[0]).toMatch(/= 99,9 m$/)
+    expect(construiestePvrc('tuburi', { traversari: [{ de: 1000, pana: 1010 }], cantitateManuala: '99,9' }).linii[0]).toMatch(/= 99,90 m$/)
+    const ex = linieTuburi([{ de: 1000, pana: 1010 }, { de: NaN, pana: 2000 }, { de: 3000, pana: 2990 }])
+    expect(ex.linii[0].cantitate).toBe('10,00')
+    expect(ex.avertismente.join(' ')).toMatch(/2 traversări cu tub au km lipsă sau inversați/)
+    expect(construiestePvrc('tuburi', { traversari: [{ de: 1000, pana: 1010 }], cantitateManuala: 'abc' }).gol).toBe(true)
+    expect(construiestePvrc('tuburi', { traversari: [], cantitateManuala: '-5' }).avertismente.join(' ')).toMatch(/nu e un număr pozitiv/)
+    expect(construiestePvrc('tuburi', { cantitateManuala: '120.5' }).linii[0]).toMatch(/= 120,50 m$/)
     const g = construiestePvrc('tuburi', { traversari: [] })
     expect(g.gol).toBe(true)
-    expect(traversariTub([{ stare: 'activa', tip: 'tub_protectie', km_start_m: 5, km_end_m: 9 }, { stare: 'activa', tip: 'lest', km_start_m: 1, km_end_m: 2 }])).toEqual([{ de: 5, pana: 9 }])
+    expect(traversariTub([{ stare: 'activa', tip: 'tub_protectie', km_start_m: 5, km_end_m: 9 }, { stare: 'activa', tip: 'lest', km_start_m: 1, km_end_m: 2 }, { stare: 'activa', tip: 'tub_protectie', km_start_m: null, km_end_m: 3 }])).toEqual([{ de: 5, pana: 9 }, { de: NaN, pana: 3 }])
   })
   it('electrozi: WPQR active din registru, sortate; registru gol → avertisment', () => {
     const d = documenteElectrozi([{ tip: 'wpqr', numar: '10', revizie: '', stare: 'activa' }, { tip: 'wpqr', numar: '2', revizie: '1', stare: 'activa' },

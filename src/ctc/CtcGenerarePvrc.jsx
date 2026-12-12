@@ -2,7 +2,7 @@
 // CtcGenerarePvrc.jsx — fereastra „⚙ Din ERP” pe o poziție GENERALĂ „PVRC materiale — <material>” a cărții CTC (un PVRC pe lot pentru fiecare material).
 // Materialul = după denumirea poziției → citirea O DATĂ (pachetele întregului proiect, traversările cu tub, procedurile) → REZUMAT (liniile de material cu
 // cantitățile calculate, pe ce se bazează, avertismentele) → „Generează ciorna PDF” din EXACT ce arată rezumatul; ciorna se pune pe poziție (ataseazaCiorna:
-// CAS, refuz pe document pus de om). Completate de om: data recepției, nr. proiectului, documentele citate, linia / cantitatea (la materialele fără sursă în
+// CAS, refuz pe document pus de om). Completate de om: data recepției, nr. proiectului (cartea nu are câmp pentru el), documentele citate, linia / cantitatea (la materialele fără sursă în
 // ERP), numele semnatarilor. Dreptul = dreptGenerare. L24: token de generație; câmpurile blocate în timpul generării, valorile luate la click.
 // ════════════════════════════════════════════════════════════════
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -30,8 +30,9 @@ export default function CtcGenerarePvrc({ carte, doc, profile, onClose, onAtasat
   useEffect(() => { viu.current = true; return () => { viu.current = false; gen.current++ } }, [])
 
   useEffect(() => {
+    const g = ++gen.current   // orice schimbare a cărții invalidează citirile / generarea în curs (L24)
+    setBaza({ stare: 'incarc' }); setFoto({ stare: 'nimic' }); setEroare(null)
     if (carte?.proiect_id == null) { setBaza({ stare: 'eroare', mesaj: 'Cartea nu e legată de un proiect din Execuție: pachetele nu se pot citi din ERP.' }); return }
-    const g = ++gen.current
     ;(async () => {
       try {
         const drept = await dreptGenerare(supabase, carte.id, carte.proiect_id)
@@ -58,6 +59,7 @@ export default function CtcGenerarePvrc({ carte, doc, profile, onClose, onAtasat
     const f = foto.f
     const drafturi = (f.pachete || []).filter(p => p.status === 'draft').length
     if (drafturi && (material === 'teava' || material === 'curbe')) a.push(`${drafturi} pachete de lansare sunt încă în stare „draft”: rândurile lor intră în calcul.`)
+    if ((material === 'teava' || material === 'curbe') && f.tronsoaneFaraPachet?.length) a.push(`Tronsoane fără niciun pachet de lansare: ${f.tronsoaneFaraPachet.join(', ')} — totalul pe lot nu le cuprinde.`)
     if (material === 'tuburi' && f.sub.stare === 'eroare') a.push(`Registrul subtraversărilor nu s-a putut citi (${f.sub.mesaj}).`)
     if (material === 'electrozi' && f.proceduri.stare === 'eroare') a.push(`Registrul procedurilor de sudare nu s-a putut citi (${f.proceduri.mesaj}).`)
     if (!camp.proiectNr.trim()) a.push('Numărul proiectului nu e completat: pe PV rămân puncte.')
@@ -81,7 +83,7 @@ export default function CtcGenerarePvrc({ carte, doc, profile, onClose, onAtasat
       const { blob, pagini } = await genereazaPdf({ pv: p, ctx, cfg })
       if (!esteValid()) return
       const r = await ataseazaCiorna(supabase, { carteId: carte.id, doc, tip, tronsonCod: cfg.materiale[material].eticheta, blob, nrPagini: pagini, profileId: profile?.id, unic: unicNou(), esteValid })
-      if (viu.current) onAtasat?.(r.row, { pagini, avertisment: r.avertisment, inlocuit: r.inlocuit })
+      if (esteValid()) onAtasat?.(r.row, { pagini, avertisment: r.avertisment, inlocuit: r.inlocuit })
     } catch (e) {
       if (!viu.current) return
       setEroare(e?.message || String(e))
@@ -125,7 +127,7 @@ export default function CtcGenerarePvrc({ carte, doc, profile, onClose, onAtasat
           <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 6 }}>Rezumat: {pv.ok.linii.length} linii de material</div>
           {pv.ok.linii.map((l, i) => <div key={i} data-linie={i} style={{ marginBottom: 3 }}>{i + 1}. {l}</div>)}
           {pv.ok.documente.length > 0 && <div style={{ marginTop: 6 }}>Proceduri citate: {pv.ok.documente.join(', ')}</div>}
-          <div style={{ marginTop: 6, color: G.dim }}>Sursa: {foto.f.pachete.length} pachete de lansare, {foto.f.tronsoaneCuPachete} tronsoane, {foto.f.randuri.length} rânduri.</div>
+          <div style={{ marginTop: 6, color: G.dim }}>Sursa: {foto.f.pachete.length} pachete de lansare, {foto.f.tronsoaneCuPachete} din {foto.f.tronsoaneTotal} tronsoane, {foto.f.randuri.length} rânduri.</div>
           {avertismente.map((n, i) => <div key={i} style={{ fontSize: 11.5, color: G.yellow, marginTop: 4 }}>• {n}</div>)}
         </div>
       )}
