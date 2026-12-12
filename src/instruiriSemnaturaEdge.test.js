@@ -307,10 +307,9 @@ describe('proceseazaSemnaturiZi (F2)', () => {
     const r = await proceseazaSemnaturiZi(m)
     expect(r.status).toBe(502); expect(m.descarca).not.toHaveBeenCalled()
   })
-  it('rând în așteptare decis între cele două citiri (nu mai există) → fără „în așteptare”, 200', async () => {
+  it('rând în așteptare decis între cele două citiri (confirmat / respins concurent) → 502 (instabil, se reîncearcă), nu „fără semnătură”', async () => {
     const m = mediuF2({ rows: [{ employee_id: 1, are_activa: false, asteptare_id: 10 }], asteptari: [] })
-    const r = await proceseazaSemnaturiZi(m)
-    expect(r.status).toBe(200); expect(r.corp.semnaturi[1]).toEqual({ activa: null, asteptare: null })
+    expect((await proceseazaSemnaturiZi(m)).status).toBe(502)
   })
   it('în așteptare ilizibil (corupt / lipsă din Storage) → 502, nu „fără imagine”', async () => {
     const rau = png(300, 100, { crcGresit: true })

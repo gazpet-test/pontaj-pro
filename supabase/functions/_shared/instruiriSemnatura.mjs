@@ -249,7 +249,7 @@ async function semnaturiZi({ ziId, rpcUser, citesteActive, citesteAsteptare, des
       const mapAst = new Map(ast.map(a => [Number(a.id), a]))
       for (const x of dorite) {
         const a = mapAst.get(Number(x.asteptare_id))
-        if (!a) continue                                       // decis între cele două citiri (cursă benignă): nu mai e în așteptare
+        if (!a) throw new Error('rand in asteptare disparut intre citiri (decis concurent): reincearca')   // starea s-a schimbat între citiri (poate a devenit ACTIVĂ): nu se ghicește, clientul reîncearcă
         if (a.employee_id !== x.employee_id) throw new Error('rand in asteptare al altui angajat')   // rândul trebuie să fie EXACT cel arătat de BD pentru acest om
         const b = await descarca(a.fisier_path)
         const v = b ? await valideazaPng(b) : { ok: false }
