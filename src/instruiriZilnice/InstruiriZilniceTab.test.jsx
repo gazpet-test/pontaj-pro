@@ -380,6 +380,13 @@ dom('InstruiriZilniceTab (jsdom + react-dom)', () => {
     const u = await monteaza(clientFals({ zi: ZI_CONF({ nas_eroare: 'folderul proiectului nu exista pe NAS' }), semnaturi: SEM_GOL, setari: { proiect_id: 7, instruiri_active: true, cod_transgaz: 'C', isu_text: 'I', supraveghetor_employee_id: null, folder_nas: 'Lot 1' } }))
     expect(u.q('nas').textContent).toBe('în așteptare'); expect(u.q('nas-eroare').textContent).toMatch(/folderul proiectului nu exista/)
   })
+  it('dosar ANULAT în timpul trimiterii: starea „rezultat necunoscut” rămâne vizibilă (mailul poate fi plecat); fără stare de trimitere pe anulat netrimis', async () => {
+    const u = await monteaza(clientFals({ zi: ZI_CONF({ status: 'anulat', trimitere_stare: 'necunoscut', trimitere_eroare: 'mail plecat, dar dosarul nu mai e confirmat' }), semnaturi: SEM_GOL }))
+    expect(u.q('trimitere').textContent).toMatch(/rezultat necunoscut.*dosarul nu mai e confirmat.*verifică în Resend/)
+  })
+  it('dosar anulat NETRIMIS: nu se arată starea trimiterii', async () => {
+    const u = await monteaza(clientFals({ zi: ZI_CONF({ status: 'anulat', trimitere_stare: 'netrimis' }), semnaturi: SEM_GOL })); expect(u.q('trimitere')).toBeNull()
+  })
   it('starea „trimis”: ora și destinatarii; NAS copiat', async () => {
     const u = await monteaza(clientFals({ zi: ZI_CONF({ status: 'trimis', trimitere_stare: 'trimis', trimis_la: '2026-12-14T06:10:00Z', trimis_catre: ['mp@t.ro', 'sef@t.ro'], nas_synced: true }), semnaturi: SEM_GOL }))
     expect(u.q('trimitere').textContent).toMatch(/trimis.*mp@t\.ro, sef@t\.ro/); expect(u.q('nas').textContent).toBe('copiat')

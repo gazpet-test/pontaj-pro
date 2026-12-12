@@ -8,6 +8,7 @@
 --   2. public.instruiri_proiect_setari: + folder_nas (numele folderului proiectului în Proiecte_in_Executie; NULL = proiectul nu se copiază pe NAS), format validat (fără separatori de cale / „..”).
 --   3. public.instruiri_alerte — alertele de 08:30 / 08:50 către MP (o singură dată pe proiect / zi / tip: UNIQUE + revendicare atomică).
 --   3b. public.instruiri_zi: + nas_incercari / nas_ultima_incercare / nas_eroare (coada NAS rotește: un dosar eșuat / sărit nu mai blochează dosarele de după el).
+--      TRIMITEREA AUTOMATĂ pornește doar pentru dosare confirmate de MP-ul, șeful de șantier sau owner-ul proiectului (confirmat_de); orice alt scriitor poate confirma dosarul (regula din E3), dar trimiterea rămâne manuală („Trimite acum”).
 --   4. RPC-uri SECURITY DEFINER (proprietar postgres, search_path fix):
 --        service_role (edge-ul automat și workerul NAS): fn_instruiri_trimitere_de_facut / _revendica / _rezultat / _expira, fn_instruiri_alerte_de_facut / fn_instruiri_alerta_revendica / _rezultat,
 --          fn_instruiri_nas_de_facut / fn_instruiri_nas_marcheaza. REGULILE DE TIMP stau AICI (nu în client): trimitere automată doar în ziua dosarului, ≥ 5 minute după confirmare și ÎNAINTE de 09:00
@@ -125,12 +126,12 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
                       AND btrim(pr.email) ~ '^[^@[:space:]]+@[^@[:space:]]+[.][^@[:space:]]+$'), ARRAY[]::text[])
 $fn$;
 
--- rolurile (MP / șef de șantier) CONFIGURATE pe proiect care NU au profil cu email valid: dacă lista nu e goală, trimiterea nu pleacă (se cere AMBII destinatari; aceeași persoană pe ambele roluri = o singură adresă)
+-- rolurile (MP / șef de șantier) fără profil cu email valid SAU nesetate pe proiect: dacă lista nu e goală, trimiterea nu pleacă (se cer AMBII destinatari; aceeași persoană pe ambele roluri = o singură adresă)
 CREATE FUNCTION public.fn_instruiri_destinatari_lipsa(p_proiect bigint, p_doar_mp boolean) RETURNS text[]
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
   SELECT coalesce(array_remove(ARRAY[
-    CASE WHEN p.mp_employee_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.profiles pr WHERE pr.employee_id = p.mp_employee_id AND btrim(pr.email) ~ '^[^@[:space:]]+@[^@[:space:]]+[.][^@[:space:]]+$') THEN 'MP' END,
-    CASE WHEN NOT p_doar_mp AND p.sef_santier_employee_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.profiles pr WHERE pr.employee_id = p.sef_santier_employee_id AND btrim(pr.email) ~ '^[^@[:space:]]+@[^@[:space:]]+[.][^@[:space:]]+$') THEN 'sef de santier' END
+    CASE WHEN p.mp_employee_id IS NULL OR NOT EXISTS (SELECT 1 FROM public.profiles pr WHERE pr.employee_id = p.mp_employee_id AND btrim(pr.email) ~ '^[^@[:space:]]+@[^@[:space:]]+[.][^@[:space:]]+$') THEN 'MP' END,
+    CASE WHEN NOT p_doar_mp AND (p.sef_santier_employee_id IS NULL OR NOT EXISTS (SELECT 1 FROM public.profiles pr WHERE pr.employee_id = p.sef_santier_employee_id AND btrim(pr.email) ~ '^[^@[:space:]]+@[^@[:space:]]+[.][^@[:space:]]+$')) THEN 'sef de santier' END
   ], NULL), ARRAY[]::text[])
     FROM public.executie_proiecte p WHERE p.id = p_proiect
 $fn$;
@@ -145,6 +146,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
      AND z.data = (p_acum AT TIME ZONE 'Europe/Bucharest')::date
      AND (p_acum AT TIME ZONE 'Europe/Bucharest')::time < time '09:00'
      AND z.confirmat_la <= p_acum - interval '5 minutes'
+     AND EXISTS (SELECT 1 FROM public.profiles c WHERE c.id = z.confirmat_de AND (c.is_owner OR (c.employee_id IS NOT NULL AND c.employee_id IN (p.mp_employee_id, p.sef_santier_employee_id))))
    ORDER BY z.id
 $fn$;
 
@@ -156,7 +158,8 @@ BEGIN
    WHERE z.id = p_zi AND z.status = 'confirmat' AND z.trimitere_stare = 'netrimis' AND z.pdf_path IS NOT NULL
      AND z.data = (p_acum AT TIME ZONE 'Europe/Bucharest')::date
      AND (p_acum AT TIME ZONE 'Europe/Bucharest')::time < time '09:00'
-     AND z.confirmat_la <= p_acum - interval '5 minutes';
+     AND z.confirmat_la <= p_acum - interval '5 minutes'
+     AND EXISTS (SELECT 1 FROM public.profiles c JOIN public.executie_proiecte p ON p.id = z.proiect_id WHERE c.id = z.confirmat_de AND (c.is_owner OR (c.employee_id IS NOT NULL AND c.employee_id IN (p.mp_employee_id, p.sef_santier_employee_id))));
   RETURN FOUND;
 END $fn$;
 

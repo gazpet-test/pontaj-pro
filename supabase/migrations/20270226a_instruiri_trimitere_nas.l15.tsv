@@ -1,7 +1,7 @@
 # L15 v2 - manifestul diferentelor pentru 20270226a_instruiri_trimitere_nas (AMPRENTA_GLOBALA v2); familie TAB eticheta TAB operatie TAB amprenta
-# generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 0cf1c49dfb18a6791f13f3727cb4169755a35c1a9f2010c3e1173782e492795c
+# generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 19d3e7ff54849a4ab34f358c8311660c6c6137b2b19b6757db55576a7b9cbcb9
 # clona: server_version_num 170006, rol postgres
-# clona: GLOBAL inainte 32cc5ca86ddf25b8ffafa3a525a80cfa (31096 randuri), dupa 38821c371d050bf2102c9980bc21a384 (31148 randuri); 52 obiecte
+# clona: GLOBAL inainte 76619059f80a63992cc78e896f241f0b (31096 randuri), dupa 1c06817f0d1c11cea619d5f7d7ce057b (31148 randuri); 52 obiecte
 coloana	coloana public.instruiri_alerte.catre	creat	8eaff66595cbf9d877f84092855870a5
 coloana	coloana public.instruiri_alerte.creat_la	creat	e9ef82fa5e746a0a6a0daeae7d61f8c7
 coloana	coloana public.instruiri_alerte.data	creat	418acd60bd13f494efebc02faee2202d
@@ -34,14 +34,14 @@ functie	functie public.fn_instruiri_alerta_rezultat(bigint,text,text[],text)	cre
 functie	functie public.fn_instruiri_alerte_de_facut(timestamp with time zone)	creat	331572461bf79c2037fc136c4828f2f9
 functie	functie public.fn_instruiri_cale_pdf_ok(bigint,date,text)	creat	3dd2b83d5bcc6270e823ce8e2b81cbf5
 functie	functie public.fn_instruiri_destinatari(bigint,boolean)	creat	52ec6e7e13cc9d9673ea5887b56f2af6
-functie	functie public.fn_instruiri_destinatari_lipsa(bigint,boolean)	creat	580c891f96dc639c543f38980ce796c5
+functie	functie public.fn_instruiri_destinatari_lipsa(bigint,boolean)	creat	f584b30a7613a69a57dcde6236eb96f1
 functie	functie public.fn_instruiri_nas_de_facut(integer)	creat	c05d1fe62b3ee4c21c17ed893d594e24
 functie	functie public.fn_instruiri_nas_esec(bigint,text)	creat	ec36686bb3014e5801cfe2a2a1cafbb8
 functie	functie public.fn_instruiri_nas_marcheaza(bigint,text,text)	creat	aea55677148a70a2af74af3a65a8b073
 functie	functie public.fn_instruiri_trimite_manual_revendica(bigint,boolean)	creat	2ca6dede91f153af0095fa79e3271e65
-functie	functie public.fn_instruiri_trimitere_de_facut(timestamp with time zone)	creat	a4608975aa3148b7cd57a44afafec2b7
+functie	functie public.fn_instruiri_trimitere_de_facut(timestamp with time zone)	creat	645702a199993ba4e9b237bfefe33900
 functie	functie public.fn_instruiri_trimitere_expira(timestamp with time zone)	creat	0c4ebfd591be5e6a9db2317e56e8677e
-functie	functie public.fn_instruiri_trimitere_revendica(bigint,timestamp with time zone)	creat	c5629bc0368880bbeddf00e990581a54
+functie	functie public.fn_instruiri_trimitere_revendica(bigint,timestamp with time zone)	creat	12fb981cbb823bdb65fa44a581a41fea
 functie	functie public.fn_instruiri_trimitere_rezultat(bigint,text,text[],text,text)	creat	1cff1ef9ad0e21b0604943c92f3db098
 relatie	relatie public.instruiri_alerte	creat	f669c1ec487ec45537b2333f635e7f44
 relatie	relatie public.instruiri_alerte_id_seq	creat	171d5b6397ece84223ccafc32e9d2a27

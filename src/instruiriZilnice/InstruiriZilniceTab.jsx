@@ -289,7 +289,7 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
                 : docs.map(d => `${d.tip === 'permis_foc' ? 'Permis foc' : d.tip === 'pv_instruire' ? 'PV instruire' : 'Listă utilaje (' + (ctx.utilaje.length) + ' echipamente)'}${d.tronson_cod ? ' ' + d.tronson_cod : ''}${d.echipa ? ' ' + d.echipa : ''}`).join(' · ')}
             </div>
             {!ingheta && probleme.length > 0 && <div style={{ ...Sx.mic, color: G.red, marginTop: 6 }} data-test="probleme">{probleme.join(' ')}</div>}
-            {ctx.zi?.trimitere_stare && (status === 'confirmat' || status === 'trimis') && (
+            {ctx.zi?.trimitere_stare && (status === 'confirmat' || status === 'trimis' || (status === 'anulat' && ctx.zi.trimitere_stare !== 'netrimis')) && (   // și pe dosar ANULAT în timpul trimiterii: mailul poate fi plecat
               <div style={{ ...Sx.mic, marginTop: 6 }} data-test="trimitere">
                 Mail: <b>{TEXT_STARE[ctx.zi.trimitere_stare] || ctx.zi.trimitere_stare}</b>
                 {ctx.zi.trimitere_stare === 'trimis' && ctx.zi.trimis_la ? ` (${new Date(ctx.zi.trimis_la).toLocaleString('ro-RO')}${ctx.zi.trimis_catre?.length ? ' → ' + ctx.zi.trimis_catre.join(', ') : ''})` : ''}

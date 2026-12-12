@@ -124,6 +124,12 @@ describe('proceseazaCron — dosare', () => {
     const m = mediu({ dosare: [dosar({ zi_id: 5 }), dosar({ zi_id: 6 })], erori: { fn_instruiri_trimitere_rezultat: 'baza indisponibila' } }); const r = await proceseazaCron(m.argumente)
     expect(m.tr).toHaveBeenCalledTimes(2); expect(m.jurnal).toHaveBeenCalledTimes(2); expect(r.dosare.map(d => d.rezultat)).toEqual([expect.stringMatching(/^eroare/), expect.stringMatching(/^eroare/)])
   })
+  it('BD refuză rezultatul (revendicare expirată între timp): nu se raportează „trimis”; se jurnalizează cu id-ul Resend', async () => {
+    const m = mediu({ dosare: [dosar()] }); const baza = m.rpc.getMockImplementation()
+    m.rpc.mockImplementation(async (n, a) => (n === 'fn_instruiri_trimitere_rezultat' ? (m.apeluri.push([n, a]), { data: false, error: null }) : baza(n, a)))
+    const r = await proceseazaCron(m.argumente)
+    expect(r.dosare[0].rezultat).toBe('rezultat_pierdut'); expect(m.jurnal).toHaveBeenCalledWith('rezultat_pierdut', 5, 'trimis re_1')
+  })
   it('eroare la lista „de făcut” sau la expirare: se aruncă (cronul raportează eroare, nu „nimic de făcut”)', async () => {
     await expect(proceseazaCron(mediu({ erori: { fn_instruiri_trimitere_de_facut: 'x' } }).argumente)).rejects.toThrow(/de_facut/)
     await expect(proceseazaCron(mediu({ erori: { fn_instruiri_trimitere_expira: 'x' } }).argumente)).rejects.toThrow(/expira/)
@@ -186,6 +192,10 @@ describe('proceseazaManual („Trimite acum”)', () => {
   it('manual: lipsește adresa unui rol → „esuat” + 422, fără mail', async () => {
     const m = manual({ userRez: { data: [{ zi_id: 5, proiect_id: 7, data: '2027-03-15', pdf_path: '7/instruiri/2027-03-15/instruiri_2027-03-15_ab12cd.pdf', cale_ok: true, proiect_nume: 'L', destinatari: ['mp@t.ro'], lipsa: ['sef de santier'] }], error: null } })
     const r = await proceseazaManual(m.arg); expect(r.status).toBe(422); expect(m.tr).not.toHaveBeenCalled(); expect(m.apeluri.at(-1)[1].p_stare).toBe('esuat')
+  })
+  it('manual: rezultat refuzat de BD (expirat / anulat între timp) → 409 „necunoscut” cu id-ul Resend, NU „trimis”', async () => {
+    const m = manual(); m.rpc.mockImplementation(async (n, a) => { m.apeluri.push([n, a]); return { data: false, error: null } })
+    const r = await proceseazaManual(m.arg); expect(r.status).toBe(409); expect(r.corp.ok).toBe(false); expect(r.corp.mesaj).toMatch(/re_m/)
   })
   it('Resend: refuz → 502 „esuat”; necunoscut → 504 cu mesaj de verificare manuală', async () => {
     let r = await proceseazaManual(manual({ trimite: async () => ({ stare: 'esuat', eroare: 'Resend 422' }) }).arg); expect(r.status).toBe(502)

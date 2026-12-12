@@ -73,7 +73,11 @@ export async function proceseazaCron({ acum, rpc, descarca, trimite, jurnal = ()
     try {
       if (!(await apel('fn_instruiri_trimitere_revendica', { p_zi: z.zi_id, p_acum: acumFn().toISOString() }))) { intrare.rezultat = 'deja_revendicat'; continue }
       const destinatari = dupa(z.destinatari, 10).filter(esteEmail)
-      const rezultat = async (stare, catre, id, eroare) => { await apel('fn_instruiri_trimitere_rezultat', { p_zi: z.zi_id, p_stare: stare, p_catre: catre, p_id_extern: id || null, p_eroare: eroare || null }); intrare.rezultat = stare }
+      const rezultat = async (stare, catre, id, eroare) => {
+        const scris = await apel('fn_instruiri_trimitere_rezultat', { p_zi: z.zi_id, p_stare: stare, p_catre: catre, p_id_extern: id || null, p_eroare: eroare || null })
+        if (scris !== true) { intrare.rezultat = 'rezultat_pierdut'; jurnal('rezultat_pierdut', z.zi_id, `${stare} ${id || ''}`); return }   // BD a refuzat rezultatul (ex.: expirat între timp în „necunoscut”): NU se raportează „trimis”
+        intrare.rezultat = stare
+      }
       if (!z.cale_ok || !caleOk(z.proiect_id, z.data, z.pdf_path)) { await rezultat('esuat', null, null, 'calea PDF-ului nu respecta forma <proiect>/instruiri/<data>/…: nu se ataseaza'); continue }
       if (!destinatari.length || dupa(z.lipsa, 5).length) { await rezultat('esuat', null, null, `lipsesc adrese de mail valide pentru: ${dupa(z.lipsa, 5).join(', ') || 'MP / sef de santier'} (profiles.email)`); continue }
       let bytes = null
@@ -117,7 +121,7 @@ export async function proceseazaManual({ ziId, confirmaTarziu, rpcUser, rpc, des
   }
   const z = Array.isArray(c.data) ? c.data[0] : c.data
   if (!z || !Number.isInteger(Number(z.zi_id))) return { status: 502, corp: { ok: false, mesaj: 'Raspuns neasteptat.' } }
-  const rezultat = async (stare, catre, id, eroare) => { const r = await rpc('fn_instruiri_trimitere_rezultat', { p_zi: z.zi_id, p_stare: stare, p_catre: catre, p_id_extern: id || null, p_eroare: eroare || null }); if (r.error) throw new Error(r.error.message || String(r.error)) }
+  const rezultat = async (stare, catre, id, eroare) => { const r = await rpc('fn_instruiri_trimitere_rezultat', { p_zi: z.zi_id, p_stare: stare, p_catre: catre, p_id_extern: id || null, p_eroare: eroare || null }); if (r.error) throw new Error(r.error.message || String(r.error)); return r.data === true }
   try {
     const destinatari = dupa(z.destinatari, 10).filter(esteEmail)
     if (!z.cale_ok || !caleOk(z.proiect_id, z.data, z.pdf_path)) { await rezultat('esuat', null, null, 'calea PDF-ului nu respecta forma asteptata: nu se ataseaza'); return { status: 422, corp: { ok: false, mesaj: 'Calea PDF-ului nu e valida: nu se trimite.' } } }
@@ -127,7 +131,8 @@ export async function proceseazaManual({ ziId, confirmaTarziu, rpcUser, rpc, des
     if (!pdfValid(bytes)) { await rezultat('esuat', null, null, 'PDF lipsa / prea mare / nu e PDF'); return { status: 422, corp: { ok: false, mesaj: 'PDF-ul lipsește sau nu e valid.' } } }
     const mail = emailDosar({ proiectNume: z.proiect_nume, data: z.data })
     const r = await trimite({ to: destinatari, subject: mail.subject, html: mail.html, atasament: { nume: numeFisier(z.data, z.proiect_id), bytes }, cheieIdempotenta: `instruiri-zi-${z.zi_id}` })
-    await rezultat(r.stare, r.stare === 'trimis' ? destinatari : null, r.id, r.eroare)
+    const scris = await rezultat(r.stare, r.stare === 'trimis' ? destinatari : null, r.id, r.eroare)
+    if (!scris) return { status: 409, corp: { ok: false, stare: 'necunoscut', mesaj: `Starea dosarului s-a schimbat între timp (expirat / anulat): mailul poate fi plecat${r.id ? ' (id Resend ' + r.id + ')' : ''}. Verifică în Resend / Trimise înainte să retrimiți.` } }
     if (r.stare === 'trimis') return { status: 200, corp: { ok: true, mesaj: 'Documentele au fost trimise.', catre: destinatari } }
     return { status: r.stare === 'esuat' ? 502 : 504, corp: { ok: false, stare: r.stare, mesaj: r.stare === 'esuat' ? 'Trimiterea a eșuat: ' + (r.eroare || '') : 'Rezultat necunoscut: verifică în Resend / Trimise înainte să retrimiți.' } }
   } catch (e) {

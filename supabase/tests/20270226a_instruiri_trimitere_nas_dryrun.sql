@@ -69,6 +69,37 @@ BEGIN
   RAISE NOTICE 'destinatari lipsa ok';
 END $t$;
 
+-- ── confirmat de ALTCINEVA decat MP / sef / owner: nu intra in trimiterea AUTOMATA (ramane manuala); owner / sef: intra ──
+DO $t$
+DECLARE p1 bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'p1'); z bigint; n int; orig uuid;
+BEGIN
+  INSERT INTO public.instruiri_zi (proiect_id, data, status, pdf_path, confirmat_de, confirmat_la) VALUES (p1, DATE '2027-03-22', 'confirmat', p1::text || '/instruiri/2027-03-22/instruiri_2027-03-22_ab12cd.pdf', 'f0000000-0000-4000-8000-0000000000b1', TIMESTAMPTZ '2027-03-22 08:00:00+02') RETURNING id INTO z;
+  INSERT INTO auth.users (id) VALUES ('f0000000-0000-4000-8000-0000000000d1') ON CONFLICT (id) DO NOTHING;
+  INSERT INTO public.profiles (id, is_owner, employee_id, role, email) VALUES ('f0000000-0000-4000-8000-0000000000d1', false, 9503, 'teren', 'om@test.ro') ON CONFLICT (id) DO UPDATE SET is_owner = false, employee_id = 9503, email = 'om@test.ro';
+  orig := 'f0000000-0000-4000-8000-0000000000b1';
+  UPDATE public.instruiri_zi SET confirmat_de = 'f0000000-0000-4000-8000-0000000000d1' WHERE id = z;   -- scriitor simplu (nu MP / sef / owner)
+  SET LOCAL ROLE service_role;
+  SELECT count(*) INTO n FROM public.fn_instruiri_trimitere_de_facut(TIMESTAMPTZ '2027-03-22 08:30:00+02') WHERE zi_id = z; IF n <> 0 THEN RAISE EXCEPTION 'confirmat de un scriitor simplu: nu trebuia sa intre in trimiterea automata'; END IF;
+  IF public.fn_instruiri_trimitere_revendica(z, TIMESTAMPTZ '2027-03-22 08:30:00+02') THEN RAISE EXCEPTION 'revendicare pe dosar confirmat de un scriitor simplu'; END IF;
+  RESET ROLE;
+  UPDATE public.instruiri_zi SET confirmat_de = 'f0000000-0000-4000-8000-0000000000a1' WHERE id = z;   -- owner
+  SET LOCAL ROLE service_role;
+  SELECT count(*) INTO n FROM public.fn_instruiri_trimitere_de_facut(TIMESTAMPTZ '2027-03-22 08:30:00+02') WHERE zi_id = z; IF n <> 1 THEN RAISE EXCEPTION 'confirmat de owner: trebuia sa intre'; END IF;
+  RESET ROLE;
+  UPDATE public.instruiri_zi SET confirmat_de = 'f0000000-0000-4000-8000-0000000000c1' WHERE id = z;   -- seful de santier (9502)
+  SET LOCAL ROLE service_role;
+  SELECT count(*) INTO n FROM public.fn_instruiri_trimitere_de_facut(TIMESTAMPTZ '2027-03-22 08:30:00+02') WHERE zi_id = z; IF n <> 1 THEN RAISE EXCEPTION 'confirmat de sef: trebuia sa intre'; END IF;
+  RESET ROLE;
+  UPDATE public.instruiri_zi SET confirmat_de = orig WHERE id = z;
+  -- roluri NESETATE pe proiect = lipsa (ambii destinatari sunt ceruti)
+  UPDATE public.executie_proiecte SET sef_santier_employee_id = NULL WHERE id = p1;
+  IF public.fn_instruiri_destinatari_lipsa(p1, false) <> ARRAY['sef de santier'] OR public.fn_instruiri_destinatari_lipsa(p1, true) <> ARRAY[]::text[] THEN RAISE EXCEPTION 'sef nesetat trebuia sa fie lipsa'; END IF;
+  UPDATE public.executie_proiecte SET mp_employee_id = NULL WHERE id = p1;
+  IF public.fn_instruiri_destinatari_lipsa(p1, true) <> ARRAY['MP'] OR public.fn_instruiri_destinatari_lipsa(p1, false) <> ARRAY['MP', 'sef de santier'] THEN RAISE EXCEPTION 'MP nesetat trebuia sa fie lipsa'; END IF;
+  UPDATE public.executie_proiecte SET mp_employee_id = 9501, sef_santier_employee_id = 9502 WHERE id = p1;
+  RAISE NOTICE 'confirmat de / roluri nesetate ok';
+END $t$;
+
 -- ── rezultatul ──
 DO $t$
 DECLARE z bigint := (SELECT v::bigint FROM ir_fix WHERE k = 'z'); r record;
