@@ -13,11 +13,12 @@ Trei documente zilnice generate din ERP pe proiect: **permis de lucru cu foc**, 
 - Salvare: ERP + NAS (worker ca `gazpet-facturi-sync`: `pdf_path` / `nas_synced` / `nas_path`). Documentele NU intră în cartea tehnică.
 
 ## Etape (câte un PR)
-1. **E1 — BD** (`20270223a_instruiri_zilnice_baza`, NEAPLICATĂ): coloane noi pe `executie_proiecte` (rol supraveghetor, cod Transgaz, ISU, contoare, comutator pe proiect), tabelele `instruiri_prezenta`, `instruiri_zi`, `instruiri_zi_doc`, `instruiri_semnatura_invitatii`, `instruiri_scanuri`, funcția `fn_instruiri_rezerva_numere` (numere fără goluri, rezervare atomică pe dosar). Pontajul și SalariiPage rămân neatinse (mutările / debifările MP-ului se țin în `instruiri_prezenta`).
+1. **E1 — BD** (`20270223a_instruiri_zilnice_baza`, NEAPLICATĂ; refăcută 12.12.2026, varianta A): tabelul `instruiri_proiect_setari` (comutator pe proiect, supraveghetor, cod Transgaz, ISU, contoare — NICIO atingere pe `executie_proiecte`), `instruiri_prezenta`, `instruiri_zi`, `instruiri_zi_doc`, `instruiri_semnatura_invitatii`, `instruiri_scanuri`. Toate scrierile de lucru trec prin RPC-uri SECURITY DEFINER cu drept verificat în cod (`fn_instruiri_zi_deschide`, `_prezenta_seteaza`, `_doc_seteaza`, `_rezerva_numere`, `_confirma_zi`, `_anuleaza_zi`, `_seteaza_contor`); clienții au doar SELECT (plus scanuri / invitații). Ordine unică a lock-urilor: dosar → copii → setări. Numerele permisului / PV-ului sunt fără goluri (rezervare atomică, idempotentă; dosarul numerotat se anulează, nu se șterge). Pontajul și SalariiPage rămân neatinse (mutările / debifările MP-ului se țin în `instruiri_prezenta`).
 2. **E2 — generare PDF** în browser (jspdf / html2canvas), cele 3 documente.
 3. **E3 — ecranul MP** (confirmare în masă, semnături, scan) + funcția publică de înregistrare a semnăturii (token, doar hash în BD).
 4. **E4 — automatizări**: trimitere Resend + alerte 08:30 / 08:50 + worker NAS; cu fișa a–e (CLAUDE.md pct. 7).
 
 ## Note de implementare
 - `prefix_cod_document` / `urmator_numar_document` din `executie_proiecte` numerotează desenele cărții tehnice — nu se refolosesc.
-- Accesul pe proiect: un cont fără rânduri în `executie_acces_proiect` e „nerestrâns” (regula platformei); politicile noi folosesc aceleași funcții `fn_executie_acces_*`.
+- Accesul pe proiect: un cont fără rânduri în `executie_acces_proiect` e „nerestrâns” (regula platformei); politicile de citire și RPC-urile folosesc aceleași funcții `fn_executie_acces_*`.
+- Timpii de livrare: ritualul porților Izometrie (cerut doar când se atinge `executie_proiecte`) costa ~1,6 s pe clonă și depășea plafonul de 5 s pe producție; de aceea setările stau într-un tabel nou, fără ritual (≈0,9 s pe clonă în total).
