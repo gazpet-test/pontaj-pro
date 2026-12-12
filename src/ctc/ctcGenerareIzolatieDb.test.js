@@ -56,7 +56,7 @@ describe('citesteTeviTronson', () => {
     ]
     const tevi = [
       ...Array.from({ length: 1500 }, (_, k) => ({ id: 10 + k, pachet_id: 1, poz_in_pachet: k, tip_rand: 'teava', dimensiune: '610X7.1', lungime_m: '12.000' })),
-      { id: 5000, pachet_id: 2, poz_in_pachet: 2, tip_rand: 'curba', dimensiune: '610X8', lungime_m: null },
+      { id: 5000, pachet_id: 2, poz_in_pachet: 2, tip_rand: 'curba', tip: 'CIC', dimensiune: '610X8 15 grade', lungime_m: null },
       { id: 5001, pachet_id: 2, poz_in_pachet: 1, tip_rand: 'teava', dimensiune: '610X7.1', lungime_m: '6.500' },
       { id: 6000, pachet_id: 3, poz_in_pachet: 1, tip_rand: 'teava', dimensiune: '610X7.1', lungime_m: '99' },
     ]
@@ -76,7 +76,7 @@ describe('citesteTeviTronson', () => {
 })
 
 describe('pagina PDF', () => {
-  const imp = imparteInPv([{ tip_rand: 'teava', dimensiune: '610X7.1', lungime_m: '12' }, { tip_rand: 'curba', dimensiune: '610X8', lungime_m: null }])
+  const imp = imparteInPv([{ tip_rand: 'teava', dimensiune: '610X7.1', lungime_m: '12' }, { tip_rand: 'curba', tip: 'CIC', dimensiune: '610X8 15 grade', lungime_m: null }])
   const html = paginaPvHtml(imp.pv[0], { tronsonNr: '3', aparat: { denumire: 'Aparat test', serie: 'SER-T' }, obiectiv: 'Conductă de test' })
   const text = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
   it('are textele fixe ale modelului', () => {

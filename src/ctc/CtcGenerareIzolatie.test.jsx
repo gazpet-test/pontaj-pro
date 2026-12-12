@@ -93,8 +93,8 @@ const pregateste = (drept = true, proiect = true) => {
     executie_tevi: [
       ...Array.from({ length: 50 }, (_, i) => teava(10 + i, '610X7.1', '12.000')),
       teava(100, '610X8.8', '11.500'),
-      { id: 101, pachet_id: 1, poz_in_pachet: 101, tip_rand: 'curba', dimensiune: '610X8', lungime_m: '3.1' },
-      { id: 102, pachet_id: 1, poz_in_pachet: 102, tip_rand: 'curba', dimensiune: '610X10', lungime_m: '3.1' },
+      { id: 101, pachet_id: 1, poz_in_pachet: 101, tip_rand: 'curba', tip: 'CIC', dimensiune: '610X8 15 grade', lungime_m: '3.1' },
+      { id: 102, pachet_id: 1, poz_in_pachet: 102, tip_rand: 'curba', tip: 'CIC', dimensiune: '610X10 30 grade', lungime_m: '3.1' },
     ],
   }
 }

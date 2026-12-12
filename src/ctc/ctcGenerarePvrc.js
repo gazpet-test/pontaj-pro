@@ -5,7 +5,7 @@
 // (tuburile de protecție) și din registrul procedurilor (WPQR la electrozi); manșoanele / izolația / robinetele au linia și cantitatea din fereastră.
 // Textele stau în CONFIG_PVRC (parametri). Nimic inventat (L18): ce nu se poate citi rămâne în avertismente, nu în document.
 // ════════════════════════════════════════════════════════════════
-import { citesteDimensiune, lungimeMm, afisMetri } from './ctcGenerareIzolatie.js'
+import { citesteDimensiune, lungimeMm, afisMetri, unghiDin, nuECurba, descriereAccesorii } from './ctcGenerareIzolatie.js'
 
 export const TIP_PVRC = 'pvrc_materiale'
 
@@ -90,16 +90,8 @@ export function tipMaterial(denumire) {
   return null
 }
 
-// ── 2. unghiul curbei din textul dimensiunii: „610.00X8.00 15 grade”, „610,00X8,00 5 grade”, „610X8  15 grade”, „15°” ──
-export function unghiDin(dimensiune) {
-  // ancorat: numărul unghiului e un token separat (început sau spațiu înainte), ca „1015 grade” să nu dea „15” (L13)
-  const m = txt(dimensiune).match(/(?:^|\s)(\d{1,3}(?:[.,]\d+)?)\s*(?:grade|grad|°)(?=\s|$|[.,;)])/i)
-  if (!m) return null
-  const u = Number(m[1].replace(',', '.'))
-  if (!(u > 0 && u <= 180)) return null
-  // forma canonică: „15”, „15.0”, „15,00” → „15”; „22.5” → „22,5” (aceeași cheie la grupare)
-  return String(u).replace('.', ',')
-}
+// ── 2. unghiul curbei: definiția comună din ctcGenerareIzolatie.js (reexportată pentru cine o importa de aici)
+export { unghiDin }
 
 // ── 3. țeava pe lot: o linie pe grosime, lungimea totală exactă ──
 export function liniiTeava(randuri) {
@@ -126,8 +118,10 @@ export function liniiTeava(randuri) {
 export function liniiCurbe(randuri) {
   const g = new Map(), av = []
   let faraDim = 0, faraUnghi = 0
+  const accesorii = []
   for (const r of randuri || []) {
     if (r?.tip_rand !== 'curba') continue
+    if (nuECurba(r)) { accesorii.push(r); continue }   // îmbinări / robinete importate ca „curbă”, sau fără unghi: listate separat
     const d = citesteDimensiune(r?.dimensiune)
     if (!d) { faraDim++; continue }
     const u = unghiDin(r?.dimensiune)
@@ -139,6 +133,7 @@ export function liniiCurbe(randuri) {
   }
   if (faraDim) av.push(`${faraDim} curbe au dimensiunea necitibilă: nu intră.`)
   if (faraUnghi) av.push(`${faraUnghi} curbe au unghiul necitit din textul dimensiunii: apar ca „unghi necitit”.`)
+  if (accesorii.length) av.push(descriereAccesorii(accesorii))
   const nr = (s) => Number(String(s).replace(',', '.'))
   const linii = [...g.values()].sort((a, b) => a.grosimeMm - b.grosimeMm || a.diametru.localeCompare(b.diametru)).map(x => {
     const lista = [...x.unghiuri.entries()].sort((a, b) => (a[0] === 'necitit') - (b[0] === 'necitit') || nr(a[0]) - nr(b[0]))
