@@ -11,22 +11,47 @@ set -euo pipefail
 : "${PSQL:?PSQL lipseste}"
 OWN=f0000000-0000-4000-8000-0000000000ab
 T=$(mktemp -d)
-cleanup() { if [ "${CREATED:-0}" = 1 ]; then $PSQL -q -c "DELETE FROM public.instruiri_zi_doc WHERE proiect_id = ${PID:-0}; DELETE FROM public.instruiri_prezenta WHERE proiect_id = ${PID:-0}; DELETE FROM public.instruiri_zi WHERE proiect_id = ${PID:-0}; DELETE FROM public.instruiri_proiect_setari WHERE proiect_id = ${PID:-0}; DELETE FROM public.executie_proiecte WHERE id = ${PID:-0}; DELETE FROM public.employees WHERE id IN (9401, 9402, 9403); DELETE FROM public.profiles WHERE id = '$OWN'; DELETE FROM auth.users WHERE id = '$OWN'" >/dev/null 2>&1 || true; fi; if [ "${MUTAT:-0}" = 1 ] && [ -n "${ORIG:-}" ]; then echo "$ORIG" | $PSQL -q >/dev/null 2>&1 || true; fi; rm -rf "$T"; }
+cleanup() {
+  local rc=$?
+  if [ "${CREATED:-0}" = 1 ]; then
+    if [ "${MUTAT:-0}" = 1 ] && [ -n "${ORIG:-}" ]; then echo "$ORIG" | $PSQL -v ON_ERROR_STOP=1 -q >/dev/null || echo "ATENTIE: functia reala NU s-a putut reface" >&2; fi
+    # stergere in O tranzactie, exact obiectele probei (proiectul e identificat dupa cod, nu dupa $PID, ca sa nu depinda de citirea lui)
+    $PSQL -v ON_ERROR_STOP=1 -q <<SQL || echo "ATENTIE: curatenia a esuat; verifica manual obiectele AMP-P / 9401-9403 / $OWN" >&2
+BEGIN;
+DELETE FROM public.instruiri_zi_doc WHERE proiect_id IN (SELECT id FROM public.executie_proiecte WHERE cod_intern = 'AMP-P');
+DELETE FROM public.instruiri_prezenta WHERE proiect_id IN (SELECT id FROM public.executie_proiecte WHERE cod_intern = 'AMP-P');
+DELETE FROM public.instruiri_zi WHERE proiect_id IN (SELECT id FROM public.executie_proiecte WHERE cod_intern = 'AMP-P');
+DELETE FROM public.instruiri_proiect_setari WHERE proiect_id IN (SELECT id FROM public.executie_proiecte WHERE cod_intern = 'AMP-P');
+DELETE FROM public.executie_proiecte WHERE cod_intern = 'AMP-P';
+DELETE FROM public.employees WHERE id IN (9401, 9402, 9403);
+DELETE FROM public.profiles WHERE id = '$OWN';
+DELETE FROM auth.users WHERE id = '$OWN';
+COMMIT;
+SQL
+    REST=$($PSQL -At -c "SELECT (SELECT count(*) FROM public.employees WHERE id IN (9401, 9402, 9403)) + (SELECT count(*) FROM auth.users WHERE id = '$OWN') + (SELECT count(*) FROM public.executie_proiecte WHERE cod_intern = 'AMP-P')" 2>/dev/null || echo "?")
+    [ "$REST" = 0 ] || { echo "ATENTIE: dupa curatenie raman $REST obiecte ale probei" >&2; rc=1; }
+  fi
+  rm -rf "$T"; exit $rc
+}
 trap cleanup EXIT
 # PRECONDITII (clona dispensabila, linistita): proba sterge DOAR ce a creat ea; refuza daca ID-urile fixe exista deja sau ruleaza alte sesiuni
 EXISTA=$($PSQL -At -c "SELECT (SELECT count(*) FROM public.employees WHERE id IN (9401, 9402, 9403)) + (SELECT count(*) FROM auth.users WHERE id = '$OWN') + (SELECT count(*) FROM public.profiles WHERE id = '$OWN') + (SELECT count(*) FROM public.executie_proiecte WHERE cod_intern = 'AMP-P')")
 [ "$EXISTA" = 0 ] || { echo "REFUZ: exista deja obiecte cu ID-urile probei (nu le-a creat proba): nimic modificat"; exit 2; }
 ACTIVE=$($PSQL -At -c "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND state <> 'idle'")
 [ "$ACTIVE" = 0 ] || { echo "REFUZ: ruleaza alte sesiuni pe aceasta baza (proba presupune o clona linistita): nimic modificat"; exit 2; }
-CREATED=1
+# setup ATOMIC: o tranzactie (BEGIN..COMMIT); CREATED se arma abia dupa reusita, iar curatenia sterge dupa cod / id-uri fixe, nu dupa un $PID citit separat
 $PSQL -v ON_ERROR_STOP=1 -q <<SQL
-INSERT INTO auth.users (id) VALUES ('$OWN') ON CONFLICT DO NOTHING;
+BEGIN;
+INSERT INTO auth.users (id) VALUES ('$OWN');
 INSERT INTO public.profiles (id, is_owner, role) VALUES ('$OWN', true, 'teren') ON CONFLICT (id) DO UPDATE SET is_owner = true;
 INSERT INTO public.employees (id, name, department) VALUES (9401, 'A1', 'X'), (9402, 'A2', 'X'), (9403, 'A3', 'X');
 INSERT INTO public.executie_proiecte (cod_intern, nume) VALUES ('AMP-P', 'Amprenta concurenta');
+INSERT INTO public.instruiri_proiect_setari (proiect_id, instruiri_active) SELECT id, true FROM public.executie_proiecte WHERE cod_intern = 'AMP-P';
+COMMIT;
 SQL
+CREATED=1
 PID=$($PSQL -At -c "SELECT id FROM public.executie_proiecte WHERE cod_intern = 'AMP-P'")
-$PSQL -v ON_ERROR_STOP=1 -q -c "INSERT INTO public.instruiri_proiect_setari (proiect_id, instruiri_active) VALUES ($PID, true)"
+[ -n "$PID" ] || { echo "FAIL: proiectul probei nu s-a gasit"; exit 1; }
 CLAIM="SELECT set_config('request.jwt.claim.sub', '$OWN', true), set_config('request.jwt.claims', '{\"sub\":\"$OWN\",\"role\":\"authenticated\"}', true);"
 H_OLD=$($PSQL -At -c "SELECT encode(sha256(convert_to('9401:2:T1:1:A' || E'\n' || '9402:2:T1:1:A', 'UTF8')), 'hex')")
 ORIG=$($PSQL -At -c "SELECT pg_get_functiondef('public.fn_instruiri_confirma_zi(bigint,text,text)'::regprocedure)")

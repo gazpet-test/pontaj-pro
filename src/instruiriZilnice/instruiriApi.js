@@ -121,6 +121,17 @@ export async function salveazaSetari(client, proiectId, exista, v) {
   if (!r || !r.length) throw new Error('Setările nu s-au salvat (fără drept de scriere pe proiect sau rândul nu mai există). Reîncarcă și reia.')
   return r
 }
+// ce coloane de configurare există în BD (independent de existența rândului de setări al proiectului): { ajutor, extern } — o interogare minimă pe coloană; eroarea „coloană inexistentă” = fals,
+// ORICE altă eroare (rețea, drepturi) se aruncă (nu se confundă cu „migrarea lipsește”)
+export async function coloaneSetari(client) {
+  const are = async col => {
+    const { error } = await client.from('instruiri_proiect_setari').select(col).limit(1)
+    if (!error) return true
+    if (/42703|does not exist|Could not find the .* column|column .* of/i.test(`${error.code || ''} ${error.message || ''}`)) return false
+    throw error
+  }
+  return { ajutor: await are('ajutor_permis_employee_id'), extern: await are('supraveghetor_extern_id,ajutor_permis_extern_id') }
+}
 // personalul EXTERN activ (hr_personal_extern, citire pentru orice utilizator autentificat), sortat pe firmă apoi nume
 // + persoanele ALESE deja (idsAlese), chiar dacă au devenit inactive: altfel selecția ar dispărea din select și un id invizibil ar putea fi retrimis la salvare
 export async function listaExterni(client, idsAlese = []) {

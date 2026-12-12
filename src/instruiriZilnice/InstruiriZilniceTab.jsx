@@ -298,9 +298,11 @@ function SetariPanel({ proiect, client, setari, isOwner, activ, lucru, onRuleaza
   const [v, setV] = useState({ instruiri_active: !!setari?.instruiri_active, supraveghetor: codRol(setari?.supraveghetor_employee_id, setari?.supraveghetor_extern_id), ajutor: codRol(setari?.ajutor_permis_employee_id, setari?.ajutor_permis_extern_id), cod_transgaz: setari?.cod_transgaz || '', isu_text: setari?.isu_text || '' })
   const [angajati, setAngajati] = useState([])
   // coloana „ajutat de” există doar după migrarea 20270224a: select-ul apare când rândul de setări o conține
-  const coloanaAjutor = !!setari && 'ajutor_permis_employee_id' in setari
+  const [coloane, setColoane] = useState(setari ? null : undefined)   // fără rând de setări: coloanele se află dintr-o interogare minimă (altfel un proiect nou n-ar putea alege persoana externă din prima)
+  const coloanaAjutor = setari ? 'ajutor_permis_employee_id' in setari : !!coloane?.ajutor
   // persoana externă (coloanele vin cu 20270225a): listele „Personal extern — <firmă>” apar doar când rândul de setări le conține
-  const coloanaExtern = !!setari && 'supraveghetor_extern_id' in setari
+  const coloanaExtern = setari ? 'supraveghetor_extern_id' in setari : !!coloane?.extern
+  useEffect(() => { if (setari) return; api.coloaneSetari(client).then(c => { if (montat.current && activ()) setColoane(c) }).catch(e => { if (montat.current && activ()) onEroare(e) }) }, [client, !!setari]) // eslint-disable-line react-hooks/exhaustive-deps
   const [externi, setExterni] = useState([])
   const [doarContract, setDoarContract] = useState(false)   // implicit oprit: contractul EUROTEAM e pe alt șantier decât Lot 1, deci filtrul ar ascunde firma tocmai acolo
   const [firmeContract, setFirmeContract] = useState(null)

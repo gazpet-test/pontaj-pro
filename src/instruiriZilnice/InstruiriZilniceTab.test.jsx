@@ -159,6 +159,24 @@ dom('InstruiriZilniceTab (jsdom + react-dom)', () => {
     await u.alege(u.q('supraveghetor'), 'e:5'); await u.apasa(u.q('salveaza-setari'))
     expect(upd[0]).toMatchObject({ supraveghetor_employee_id: 5, supraveghetor_extern_id: null })
   })
+  it('proiect FĂRĂ rând de setări, după migrare: persoana externă se poate alege din prima și se salvează cu INSERT (coloanele se află prin interogare minimă)', async () => {
+    const { c } = clientExtern({ setari: null }); const ins = []
+    const fromV = c.from
+    c.from = t => { const q = fromV(t); if (t === 'instruiri_proiect_setari') q.insert = v => ({ select: () => { ins.push(v); return Promise.resolve({ data: [{ proiect_id: 7 }], error: null }) } }); return q }
+    const u = await monteaza(c)
+    expect(u.q('oprit')).not.toBeNull()
+    await u.apasa(u.q('setari-buton'))
+    expect([...u.q('ajutor').querySelectorAll('optgroup')].map(g => g.label)).toContain('Personal extern — EUROTEAM WORK PROTECTION SRL')
+    await u.alege(u.q('ajutor'), 'x:31'); await u.apasa(u.q('activ')); await u.apasa(u.q('salveaza-setari'))
+    expect(ins[0]).toMatchObject({ proiect_id: 7, instruiri_active: true, ajutor_permis_extern_id: 31, ajutor_permis_employee_id: null, supraveghetor_extern_id: null })
+  })
+  it('proiect fără rând de setări, ÎNAINTE de migrare (coloană inexistentă): fără grupuri externe și fără câmpul „ajutat de”', async () => {
+    const { c } = clientExtern({ setari: null }); const fromV = c.from
+    c.from = t => { const q = fromV(t); if (t === 'instruiri_proiect_setari') { const sel = q.select; q.select = cols => (/extern|ajutor/.test(String(cols)) ? { limit: () => Promise.resolve({ data: null, error: { code: '42703', message: 'column does not exist' } }) } : sel(cols)) } return q }
+    const u = await monteaza(c)
+    await u.apasa(u.q('setari-buton'))
+    expect(u.q('ajutor')).toBeNull(); expect([...u.q('supraveghetor').querySelectorAll('optgroup')].map(g => g.label)).toEqual(['Angajați'])
+  })
   it('comutatorul „doar firme cu contract pe șantier”: implicit oprit; pornit ascunde firmele fără contract activ pe site-ul proiectului (site 4 → doar ALTA FIRMA)', async () => {
     const { c } = clientExtern(); const u = await monteaza(c, { proiect: { id: 7, nume: 'Lot 1 - Proba', site_id: 4 } })
     await u.apasa(u.q('setari-buton'))
