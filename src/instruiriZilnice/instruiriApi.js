@@ -122,8 +122,13 @@ export async function salveazaSetari(client, proiectId, exista, v) {
   return r
 }
 // personalul EXTERN activ (hr_personal_extern, citire pentru orice utilizator autentificat), sortat pe firmă apoi nume
-export const listaExterni = async client => (await toate(() => client.from('hr_personal_extern').select('id,nume,functie,firma').eq('activ', true)))
-  .sort((a, b) => String(a.firma || '').localeCompare(String(b.firma || ''), 'ro') || String(a.nume).localeCompare(String(b.nume), 'ro'))
+// + persoanele ALESE deja (idsAlese), chiar dacă au devenit inactive: altfel selecția ar dispărea din select și un id invizibil ar putea fi retrimis la salvare
+export async function listaExterni(client, idsAlese = []) {
+  const active = (await toate(() => client.from('hr_personal_extern').select('id,nume,functie,firma,activ').eq('activ', true))).map(x => ({ ...x, activ: true }))
+  const lipsa = unice(idsAlese.map(Number)).filter(id => !active.some(x => x.id === id))
+  const extra = lipsa.length ? (await toateIn(lista => client.from('hr_personal_extern').select('id,nume,functie,firma,activ').in('id', lista), lipsa)).map(x => ({ ...x, activ: !!x.activ })) : []
+  return [...active, ...extra].sort((a, b) => String(a.firma || '').localeCompare(String(b.firma || ''), 'ro') || String(a.nume).localeCompare(String(b.nume), 'ro'))
+}
 const normFirma = s => String(s || '').trim().replace(/\s+/g, ' ').toUpperCase()
 export const normalizeazaFirma = normFirma
 // firmele (normalizate) cu contract ACTIV pe șantierul dat (contracte_terti.santiere_ids conține site-ul): pentru comutatorul „doar firme cu contract pe șantier”

@@ -307,7 +307,7 @@ function SetariPanel({ proiect, client, setari, isOwner, activ, lucru, onRuleaza
   const [contor, setContor] = useState({ permis_foc: '', pv_instruire: '' })
   const montat = useRef(true)
   useEffect(() => { montat.current = true; api.listaAngajati(client).then(l => { if (montat.current && activ()) setAngajati(l) }).catch(e => { if (montat.current && activ()) onEroare(e) }); return () => { montat.current = false } }, [client]) // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { if (!coloanaExtern) return; api.listaExterni(client).then(l => { if (montat.current && activ()) setExterni(l) }).catch(e => { if (montat.current && activ()) onEroare(e) }) }, [client, coloanaExtern]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (!coloanaExtern) return; api.listaExterni(client, [setari?.supraveghetor_extern_id, setari?.ajutor_permis_extern_id].filter(Boolean)).then(l => { if (montat.current && activ()) setExterni(l) }).catch(e => { if (montat.current && activ()) onEroare(e) }) }, [client, coloanaExtern]) // eslint-disable-line react-hooks/exhaustive-deps
   const comutaContract = async on => {
     if (!on) { setDoarContract(false); return }
     try { const f = await api.firmeCuContractPeSantier(client, proiect.site_id); if (montat.current && activ()) { setFirmeContract(f); setDoarContract(true) } }
@@ -327,7 +327,7 @@ function SetariPanel({ proiect, client, setari, isOwner, activ, lucru, onRuleaza
     <>
       <option value="">— (linie)</option>
       <optgroup label="Angajați">{angajati.map(a => <option key={'e' + a.id} value={'e:' + a.id}>{a.name}</option>)}</optgroup>
-      {coloanaExtern && grupe.map(([firma, lista]) => <optgroup key={firma} label={'Personal extern — ' + firma}>{lista.map(x => <option key={'x' + x.id} value={'x:' + x.id}>{x.nume}{x.functie ? ' — ' + x.functie : ''}</option>)}</optgroup>)}
+      {coloanaExtern && grupe.map(([firma, lista]) => <optgroup key={firma} label={'Personal extern — ' + firma}>{lista.map(x => <option key={'x' + x.id} value={'x:' + x.id}>{x.nume}{x.functie ? ' — ' + x.functie : ''}{x.activ === false ? ' (inactiv)' : ''}</option>)}</optgroup>)}
     </>
   )
   return (

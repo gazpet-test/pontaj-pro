@@ -130,7 +130,7 @@ dom('InstruiriZilniceTab (jsdom + react-dom)', () => {
     c.from = t => {
       const q = fromV(t)
       if (t === 'instruiri_proiect_setari') q.update = v => ({ eq: () => ({ select: () => { upd.push(v); return Promise.resolve({ data: [{ proiect_id: 7 }], error: null }) } }) })
-      if (t === 'hr_personal_extern') { const rows = EXTERNI.map(x => ({ ...x })); let g = 0; const qq = { select: () => qq, eq: () => qq, gt: (c, v) => { g = v; return qq }, order: () => qq, in: () => qq, limit: () => qq, then: (a, b) => Promise.resolve({ data: rows.filter(x => x.id > g), error: null }).then(a, b) }; return qq }
+      if (t === 'hr_personal_extern') { const toti = [...EXTERNI, ...(over.externiInactivi || [])]; let g = 0, soloActive = false, ids = null; const qq = { select: () => qq, eq: (c, v) => { if (c === 'activ') soloActive = v; return qq }, gt: (c, v) => { g = v; return qq }, order: () => qq, in: (c, l) => { ids = l; return qq }, limit: () => qq, then: (a, b) => Promise.resolve({ data: toti.filter(x => x.id > g && (!soloActive || x.activ !== false) && (!ids || ids.includes(x.id))), error: null }).then(a, b) }; return qq }
       if (t === 'contracte_terti') { const rows = [{ id: 57, partener_text: 'EUROTEAM WORK PROTECTION SRL', status: 'activ', santiere_ids: [6] }, { id: 58, partener_text: 'ALTA FIRMA SRL', status: 'activ', santiere_ids: [4] }]; let g = 0; const qq = { select: () => qq, eq: () => qq, gt: (c, v) => { g = v; return qq }, order: () => qq, limit: () => qq, then: (a, b) => Promise.resolve({ data: rows.filter(x => x.id > g), error: null }).then(a, b) }; return qq }
       return q
     }
@@ -144,6 +144,13 @@ dom('InstruiriZilniceTab (jsdom + react-dom)', () => {
     await u.alege(u.q('ajutor'), 'x:31'); await u.alege(u.q('supraveghetor'), 'e:5')
     await u.apasa(u.q('salveaza-setari'))
     expect(upd[0]).toMatchObject({ ajutor_permis_extern_id: 31, ajutor_permis_employee_id: null, supraveghetor_employee_id: 5, supraveghetor_extern_id: null })
+  })
+  it('persoană externă aleasă care a devenit inactivă: rămâne în select (marcată „inactiv”), nu dispare și nu se retrimite orb', async () => {
+    const { c } = clientExtern({ setari: { ...SETARI_EXT, ajutor_permis_extern_id: 33 }, externiInactivi: [{ id: 33, nume: 'FOST SSM', functie: '', firma: 'FIRMA VECHE SRL', activ: false }] }); const u = await monteaza(c)
+    await u.apasa(u.q('setari-buton'))
+    const opt = [...u.q('ajutor').querySelectorAll('option')].find(o => o.value === 'x:33')
+    expect(opt).toBeTruthy(); expect(opt.textContent).toMatch(/inactiv/); expect(u.q('ajutor').value).toBe('x:33')
+    expect([...u.q('supraveghetor').querySelectorAll('option')].some(o => o.value === 'x:33')).toBe(true)   // apare în ambele liste (aceeași sursă)
   })
   it('aceeași persoană externă poate fi aleasă la ambele roluri-proiect; schimbarea extern → angajat pune extern pe NULL', async () => {
     const { c, upd } = clientExtern({ setari: { ...SETARI_EXT, supraveghetor_extern_id: 31 } }); const u = await monteaza(c)
