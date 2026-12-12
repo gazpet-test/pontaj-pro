@@ -2,7 +2,6 @@
 // fn_instruiri_zi_deschide / _prezenta_seteaza / _doc_seteaza / _rezerva_numere / _confirma_zi / _anuleaza_zi / _seteaza_contor.
 // Clientul se dă ca parametru (testele folosesc un client fals). Erorile se aruncă (ecranul le arată; eroarea NU e „listă goală”).
 import { ultimaZiLucratoare } from './instruiriPlan.js'
-import { paginareKeyset } from '../hrDeciziiUtil.js'
 
 export const BUCKET_INSTRUIRI = 'instruiri-zilnice'   // bucket NOU (migrare + politici de Storage: PR separat, înainte de prima confirmare reală)
 export const MIGRARE_LIPSA = /instruiri_|fn_instruiri|42P01|42883|PGRST20[0-9]|does not exist|Could not find the (table|function)/i
@@ -11,9 +10,24 @@ const ok = ({ data, error }) => { if (error) throw error; return data }
 const unice = a => [...new Set(a.filter(x => x != null))]
 
 // Citire completă pe KEYSET (id crescător, `.gt('id', ultimul)`), până la pagina GOALĂ: nu depinde de plafonul serverului, iar inserările / ștergerile dintre pagini
-// nu deplasează rândurile (src/hrDeciziiUtil.js paginareKeyset; id lipsă / neordonat = eroare, nu listă trunchiată). `qb()` întoarce interogarea cu filtrele; selecția trebuie să includă id.
+// nu deplasează rândurile. FIECARE rând trebuie să aibă id numeric, strict crescător (în pagină și între pagini) — altfel EROARE, nu listă trunchiată.
+// `qb()` întoarce interogarea cu filtrele; selecția trebuie să includă id.
 const PAGINA = 500
-const toate = qb => paginareKeyset((ultim, pas) => qb().gt('id', ultim ?? 0).order('id', { ascending: true }).limit(pas), PAGINA)
+const MAX_PAGINI = 400
+async function toate(qb) {
+  const tot = []
+  let ultim = 0
+  for (let i = 0; i < MAX_PAGINI; i++) {
+    const rows = ok(await qb().gt('id', ultim).order('id', { ascending: true }).limit(PAGINA))
+    if (!rows || !rows.length) return tot
+    for (const r of rows) {
+      if (typeof r?.id !== 'number' || !Number.isFinite(r.id) || !(r.id > ultim)) throw new Error('Citire întreruptă: rând fără id sau neordonat (nu se arată o listă trunchiată)')
+      ultim = r.id
+    }
+    tot.push(...rows)
+  }
+  throw new Error('Prea multe rânduri de citit (peste ' + MAX_PAGINI * PAGINA + ')')
+}
 // `.in(coloana, valori)` pe bucăți (adresa cererii nu crește cu lista)
 async function toateIn(qb, valori, bucata = 100) {
   const rez = []

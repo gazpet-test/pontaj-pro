@@ -116,8 +116,10 @@ describe('incarcaContext', () => {
     expect(ctx.pontatiAzi).toHaveLength(2300)
     expect(cereri.filter(x => x.t === 'pontaj_records').every(x => x.gt != null || x === cereri.find(y => y.t === 'pontaj_records'))).toBe(true)
   })
-  it('un id lipsă / neordonat = eroare (nu listă trunchiată)', async () => {
-    const c = { from: () => { const q = { select: () => q, eq: () => q, gt: () => q, order: () => q, limit: () => q, maybeSingle: () => Promise.resolve({ data: null, error: null }), then: (a, b) => Promise.resolve({ data: [{ employee_id: 1 }], error: null }).then(a, b) }; return q } }
-    await expect(incarcaContext(c, { id: 7, site_id: 4 }, '2026-12-14')).rejects.toThrow(/id lipsă|neordonat/)
+  it('FIECARE id contează: lipsă la mijloc, neordonat în pagină sau repetat între pagini = eroare (nu listă trunchiată)', async () => {
+    for (const pagina of [[{ id: 1, employee_id: 1 }, { employee_id: 2 }, { id: 3, employee_id: 3 }], [{ id: 2, employee_id: 1 }, { id: 1, employee_id: 2 }, { id: 3, employee_id: 3 }], [{ id: 1, employee_id: 1 }, { id: 1, employee_id: 2 }], [{ id: 'x', employee_id: 1 }]]) {
+      const c = { from: () => { const q = { select: () => q, eq: () => q, gt: () => q, order: () => q, limit: () => q, maybeSingle: () => Promise.resolve({ data: null, error: null }), then: (a, b) => Promise.resolve({ data: pagina, error: null }).then(a, b) }; return q } }
+      await expect(incarcaContext(c, { id: 7, site_id: 4 }, '2026-12-14')).rejects.toThrow(/fără id sau neordonat/)
+    }
   })
 })

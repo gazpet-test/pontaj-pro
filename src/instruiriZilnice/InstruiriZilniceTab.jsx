@@ -118,7 +118,7 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
       {setariOpen && canEdit && ctx && (
         <SetariPanel key={`${proiect.id}|${ctx.setari?.updated_at || 'nou'}`} proiect={proiect} client={client} setari={ctx.setari} isOwner={isOwner}
           activ={() => viu.current && String(cheieCurenta.current).split('|')[0] === String(proiect.id)}
-          onSalvat={async () => { await incarca(true); if (viu.current) setMesaj('Setările au fost salvate.') }} onEroare={e => { if (viu.current) setEroare(textEroare(e)) }} />
+          onSalvat={async () => { const k = cheieCurenta.current; await incarca(true); if (viu.current && cheieCurenta.current === k) setMesaj('Setările au fost salvate.') }} onEroare={e => { if (viu.current) setEroare(textEroare(e)) }} />
       )}
       {!ctx && !eroare && <div style={Sx.mic}>Se încarcă…</div>}
       {ctx && !activ && <div style={Sx.card} data-test="oprit">Instruirile zilnice nu sunt pornite pe acest proiect.{canEdit ? ' Pornește-le din „⚙️ Setări proiect”.' : ' Cere unui responsabil să le pornească.'}</div>}
@@ -184,8 +184,8 @@ function SetariPanel({ proiect, client, setari, isOwner, activ, onSalvat, onEroa
   const [contor, setContor] = useState({ permis_foc: '', pv_instruire: '' })
   const montat = useRef(true)
   useEffect(() => { montat.current = true; api.listaAngajati(client).then(l => { if (montat.current) setAngajati(l) }).catch(e => { if (montat.current && activ()) onEroare(e) }); return () => { montat.current = false } }, [client]) // eslint-disable-line react-hooks/exhaustive-deps
-  const salveaza = async () => { try { await api.salveazaSetari(client, proiect.id, !!setari, { ...v, supraveghetor_employee_id: v.supraveghetor_employee_id ? Number(v.supraveghetor_employee_id) : null }); if (activ()) onSalvat() } catch (e) { if (activ()) onEroare(e) } }
-  const seteaza = async tip => { try { await api.seteazaContor(client, proiect.id, tip, Number(contor[tip])); if (activ()) onSalvat() } catch (e) { if (activ()) onEroare(e) } }
+  const salveaza = async () => { try { await api.salveazaSetari(client, proiect.id, !!setari, { ...v, supraveghetor_employee_id: v.supraveghetor_employee_id ? Number(v.supraveghetor_employee_id) : null }); if (montat.current && activ()) onSalvat() } catch (e) { if (montat.current && activ()) onEroare(e) } }
+  const seteaza = async tip => { try { await api.seteazaContor(client, proiect.id, tip, Number(contor[tip])); if (montat.current && activ()) onSalvat() } catch (e) { if (montat.current && activ()) onEroare(e) } }
   return (
     <div style={Sx.card} data-test="setari">
       <label><input type="checkbox" checked={v.instruiri_active} onChange={e => setV({ ...v, instruiri_active: e.target.checked })} data-test="activ" /> Instruiri zilnice pornite pe acest proiect</label>
