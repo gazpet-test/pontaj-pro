@@ -113,3 +113,22 @@ Data: 12.12.2026 · Doar ecran + logică (`src/ctc`), fără schemă, fără mig
 * **Macheta:** cea comună cu PV-ul de izolație (`paginaDinTexte` în `ctcGenerareIzolatiePdf.js`), titlul „PROCES VERBAL DE VERIFICARE A PROTECȚIEI MECANICE”,
   „LA ȚEAVA Dn… - <traversarea> - TRONSON n”; fără dată.
 * **Fișiere:** `ctcGenerareProtectie.js`, `ctcGenerareProtectiePdf.js`, `CtcGenerareProtectie.jsx`; teste `ctcGenerareProtectie.test.js`, `CtcGenerareProtectie.test.jsx`.
+
+---
+
+# „PVRC materiale” generat din ERP — pe LOT, câte unul pe material
+
+Data: 12.12.2026 · Doar ecran + logică (`src/ctc`), fără schemă / migrare / RPC. Regulile: inginerul CTC, 12.12.2026 (un PVRC pe tot lotul pentru
+fiecare material; fără mastic și bicomponent; pe PV se trece data recepției).
+
+* **Poziția (varianta A1, decisă cu sesiunea cărții):** o poziție GENERALĂ separată, adăugată de om în carte (cu aprobarea CTC), a cărei denumire începe cu
+  „PVRC materiale” (ex. „PVRC materiale — Curbe”). Materialul = cuvintele de după liniuță. Pozițiile „<material> — PVRC + certificate” țin certificatele puse
+  de om (o poziție are UN singur fișier) și NU primesc buton: generatorul nu le atinge. Generatorul nu creează poziții.
+* **Cantitățile** (`src/ctc/ctcGenerarePvrc.js`, textele în `CONFIG_PVRC`): țeava = o linie pe (diametru, grosime) cu lungimea totală exactă din pachetele
+  ÎNTREGULUI proiect; curbele = o linie pe (diametru, grosime) cu bucățile pe unghi (din textul dimensiunii, „15 grade”; necitit = „unghi necitit = n buc” +
+  avertisment); tuburile = lungimea scrisă în fereastră sau suma traversărilor cu tub din registrul subtraversărilor; electrozii = linia fixă + WPQR-urile
+  active din registrul procedurilor; manșoanele / izolația / robinetele = linia și cantitatea din fereastră.
+* **Fereastra:** data recepției (lipsă = puncte), nr. proiectului, documentele citate (câte unul pe rând), numele semnatarilor (ca la izolație); rezumatul arată
+  liniile, sursa (pachete / tronsoane / rânduri) și avertismentele. O pagină A4; ciorna prin `ataseazaCiorna` (CAS cu `tronson IS NULL` pe pozițiile generale).
+* **Fișiere:** `ctcGenerarePvrc.js`, `ctcGenerarePvrcPdf.js`, `CtcGenerarePvrc.jsx`, citirea `citesteLotPvrc` în `ctcGenerareIzolatieDb.js`; teste
+  `ctcGenerarePvrc.test.js`, `CtcGenerarePvrc.test.jsx`.

@@ -1,0 +1,105 @@
+// Teste pentru generatorul „PVRC materiale” pe lot (ctcGenerarePvrc.js + pagina PDF). Date SINTETICE; așteptările scrise de mână din regulile CTC
+// (12.12.2026): un PVRC pe lot pentru fiecare material, țeava pe grosimi cu lungimea totală, curbele pe grosime și unghi, WPQR din registru, data recepției.
+import { describe, it, expect } from 'vitest'
+import { CONFIG_PVRC, TIP_PVRC, tipMaterial, unghiDin, liniiTeava, liniiCurbe, linieTuburi, documenteElectrozi, construiestePvrc, dataReceptie, PUNCTE_DATA,
+  traversariTub } from './ctcGenerarePvrc.js'
+import { paginaPvrcHtml } from './ctcGenerarePvrcPdf.js'
+import { tipGenerare, decizieCiorna } from './ctcGenerareSudura.js'
+
+const t = (dim, l) => ({ tip_rand: 'teava', dimensiune: dim, lungime_m: l })
+const c = (dim) => ({ tip_rand: 'curba', dimensiune: dim, lungime_m: '3' })
+
+describe('poziția și materialul', () => {
+  it('doar pozițiile generale „PVRC materiale — <material>”; certificatele și pozițiile pe tronson nu', () => {
+    const cazuri = {
+      'PVRC materiale — Țeavă de linie': 'teava', 'PVRC materiale — Curbe': 'curbe', 'PVRC materiale — Tuburi de protecție': 'tuburi',
+      'PVRC materiale — Izolație țeavă (stație)': 'izolatie', 'PVRC materiale — Manșoane și benzi': 'mansoane',
+      'PVRC materiale — Electrozi și materiale de adaos': 'electrozi', 'PVRC materiale — Robinete': 'robinete',
+      'Țeavă de linie — PVRC + certificate inspecție 3.1 + declarații': null, 'PVRC materiale — Mastic': null, 'PVRC materiale — Bicomponent': null,
+    }
+    for (const [d, e] of Object.entries(cazuri)) expect([d, tipMaterial(d)]).toEqual([d, e])
+    expect(tipGenerare({ denumire_document: 'PVRC materiale — Curbe', tronson: null })).toBe(TIP_PVRC)
+    expect(tipGenerare({ denumire_document: 'PVRC materiale — Curbe', tronson: 'T3' })).toBe(null)
+    expect(tipGenerare({ denumire_document: 'Curbe / reducții — PVRC + certificate', tronson: null })).toBe(null)
+  })
+  it('ciorna nu înlocuiește un document pus de om (regula comună); poziția PVRC goală se poate scrie', () => {
+    const goala = { id: 9, sursa: 'upload', referinta_id: null, status: 'lipsa', fisier_path: null, denumire_document: 'PVRC materiale — Curbe', tronson: null }
+    expect(decizieCiorna(goala, 2).permis).toBe(true)
+    expect(decizieCiorna({ ...goala, status: 'incarcat', fisier_bucket: 'ctc-documente', fisier_path: 'carte-2/9_1_certificat.pdf' }, 2).permis).toBe(false)
+  })
+})
+
+describe('țeava pe lot', () => {
+  it('4 grosimi pe 3 tronsoane → 4 linii, sume exacte; „7.1”, „7,1”, „7.10” se unesc', () => {
+    const r = liniiTeava([t('610X7.1', '12.010'), t('610X7,1', '11.990'), t('610X7.10', '6.500'), t('610X8', '12'), t('610X8.8', '10.125'), t('610X10', '3.333'),
+      c('610X8 15 grade'), t('610X8.8', null)])
+    expect(r.linii.map(x => [x.grosime, x.cantitate])).toEqual([['7,1', '30,50'], ['8', '12,00'], ['8,8', '10,125'], ['10', '3,333']])
+    expect(r.avertismente.join(' ')).toMatch(/1 țevi fără lungime/)
+  })
+  it('linia de pe PV: textul din configurare cu diametrul, grosimea și lungimea', () => {
+    const p = construiestePvrc('teava', { randuri: [t('610X7.1', '500.5')] })
+    expect(p.linii).toEqual(['ȚEAVĂ SAWH  diam. 610 x 7,1 mm, L360NE PSL 2, conform SR EN ISO 3183, izolată exterior cu polietilenă tip HDPE B3 conform SR EN ISO 21809-1 = 500,50 ml'])
+    expect(p.constatare).toBe(CONFIG_PVRC.materiale.teava.constatare)
+  })
+})
+
+describe('curbe pe lot', () => {
+  it('unghiul din text: „15 grade”, „5 grade” cu virgule, spații duble, „°”', () => {
+    expect(unghiDin('610.00X8.00 15 grade')).toBe('15')
+    expect(unghiDin('610,00X8,00 5 grade')).toBe('5')
+    expect(unghiDin('610X8  15  grade')).toBe('15')
+    expect(unghiDin('610X8 22,5°')).toBe('22,5')
+    expect(unghiDin('610X8')).toBe(null)
+  })
+  it('grupare pe grosime și unghi, crescător; unghi necitit → avertisment + „unghi necitit = n buc”', () => {
+    const r = liniiCurbe([c('610X8 15 grade'), c('610.00X8.00 5 grade'), c('610X8 15 grade'), c('610X10 30 grade'), c('610X8'), t('610X8', '12')])
+    expect(r.linii.map(x => [x.grosime, x.unghiuri])).toEqual([['8', '5 grade = 1 buc, 15 grade = 2 buc, unghi necitit = 1 buc'], ['10', '30 grade = 1 buc']])
+    expect(r.avertismente.join(' ')).toMatch(/1 curbe au unghiul necitit/)
+  })
+})
+
+describe('tuburi, electrozi, manuale', () => {
+  it('tuburi: suma traversărilor; cantitatea scrisă are prioritate; nicio traversare → avertisment', () => {
+    expect(linieTuburi([{ de: 1000, pana: 1030.5 }, { de: 2000, pana: 2012 }]).linii[0].cantitate).toBe('42,50')
+    expect(construiestePvrc('tuburi', { traversari: [{ de: 1000, pana: 1010 }], cantitateManuala: '99,9' }).linii[0]).toMatch(/= 99,9 m$/)
+    const g = construiestePvrc('tuburi', { traversari: [] })
+    expect(g.gol).toBe(true)
+    expect(traversariTub([{ stare: 'activa', tip: 'tub_protectie', km_start_m: 5, km_end_m: 9 }, { stare: 'activa', tip: 'lest', km_start_m: 1, km_end_m: 2 }])).toEqual([{ de: 5, pana: 9 }])
+  })
+  it('electrozi: WPQR active din registru, sortate; registru gol → avertisment', () => {
+    const d = documenteElectrozi([{ tip: 'wpqr', numar: '10', revizie: '', stare: 'activa' }, { tip: 'wpqr', numar: '2', revizie: '1', stare: 'activa' },
+      { tip: 'wps', numar: '1', stare: 'activa' }, { tip: 'wpqr', numar: '3', stare: 'retrasa' }])
+    expect(d.documente).toEqual(['WPQR 2 rev. 1', 'WPQR 10'])
+    expect(documenteElectrozi([]).avertismente.join(' ')).toMatch(/niciun WPQR/)
+    const p = construiestePvrc('electrozi', { proceduri: [{ tip: 'wpqr', numar: '7', stare: 'activa' }] })
+    expect(p.linii).toEqual([CONFIG_PVRC.materiale.electrozi.linieImplicita])
+    expect(p.documente).toEqual(['WPQR 7'])
+  })
+  it('robinete: fără linie scrisă → gol + avertisment; cu linie și cantitate → „linie = cantitate”', () => {
+    expect(construiestePvrc('robinete', {}).gol).toBe(true)
+    expect(construiestePvrc('robinete', { linieManuala: 'Robinet test DN600', cantitateManuala: '2 buc' }).linii).toEqual(['Robinet test DN600 = 2 buc'])
+  })
+  it('data recepției: ISO valid → ZZ.LL.AAAA; lipsă / invalid → puncte', () => {
+    expect(dataReceptie('2026-12-12')).toBe('12.12.2026')
+    expect(dataReceptie('')).toBe(PUNCTE_DATA)
+    expect(dataReceptie('2026-02-30')).toBe(PUNCTE_DATA)
+  })
+  it('mastic / bicomponent nu există ca tip', () => {
+    expect(Object.keys(CONFIG_PVRC.materiale).some(k => /mastic|bicomp/.test(k))).toBe(false)
+    expect(() => construiestePvrc('mastic', {})).toThrow()
+  })
+})
+
+describe('pagina PDF', () => {
+  const p = construiestePvrc('curbe', { randuri: [c('610X8 15 grade')] })
+  const html = paginaPvrcHtml(p, { obiectiv: 'Obiectiv test', proiectNr: '0000/2000', dataIso: '2026-12-12', documente: ['Certificat test 1'], semnatari: { sefSantier: 'Nume Sef' } })
+  const text = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
+  it('o pagină cu textele, data recepției, documentele, numele din fereastră; fără nume implicite', () => {
+    expect((html.match(/data-pagina="1"/g) || []).length).toBe(1)
+    for (const s of ['PROCES VERBAL DE RECEPȚIE CALITATIVĂ', 'data: 12.12.2026', '1. Curbă R= 5 x Dn', '15 grade = 1 buc', 'Proiect nr: 0000/2000', 'Certificat test 1',
+      CONFIG_PVRC.materiale.curbe.constatare, CONFIG_PVRC.materiale.curbe.concluzie, 'Nu este cazul', 'OBIECTIVUL:', 'Obiectiv test', 'Nume Sef']) expect(text).toContain(s)
+    const fara = paginaPvrcHtml(p, {}).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
+    expect(fara).toContain(`data: ${PUNCTE_DATA}`)
+    expect(fara).toContain('Proiect nr: ..................')
+  })
+})

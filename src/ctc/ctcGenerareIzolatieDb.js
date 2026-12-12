@@ -55,3 +55,43 @@ export async function citesteSubtraversariTronson(sb, { carte, tronson }) {
     return { stare: 'ok', randuri }
   } catch (e) { return { stare: 'eroare', mesaj: e?.message || String(e) } }
 }
+
+/**
+ * PVRC materiale (pe LOT): pachetele de lansare ale ÎNTREGULUI proiect + rândurile lor (doar citire, paginat), tronsoanele, subtraversările cu tub ale
+ * cărții (opțional) și registrul procedurilor de sudare (opțional, pentru WPQR). Sursele opționale: { stare: 'ok' | 'eroare' } (necitit ≠ gol, L18).
+ */
+export async function citesteLotPvrc(sb, { carte, acum = Date.now() }) {
+  if (!carte?.id || carte.proiect_id == null) throw new Error('Cartea nu are proiect în Execuție: pachetele nu se pot citi.')
+  const pachete = await paginareKeyset((ultim, n) => {
+    let q = sb.from('executie_pachete_lansare').select('id, proiect_id, tronson_id, km_start_m, status')
+      .eq('proiect_id', carte.proiect_id).order('id', { ascending: true }).limit(n)
+    if (ultim != null) q = q.gt('id', ultim)
+    return q
+  })
+  for (const p of pachete) if (p.proiect_id !== carte.proiect_id) throw new Error(`pachetul ${p.id} nu e al proiectului cărții`)
+  const randuri = []
+  for (const buc of bucatiChei(pachete.map(p => p.id), BUCATA)) {
+    randuri.push(...await paginareKeyset((ultim, n) => {
+      let q = sb.from('executie_tevi').select('id, pachet_id, poz_in_pachet, tip_rand, dimensiune, lungime_m')
+        .in('pachet_id', buc).order('id', { ascending: true }).limit(n)
+      if (ultim != null) q = q.gt('id', ultim)
+      return q
+    }))
+  }
+  const optional = async (f) => { try { return { stare: 'ok', randuri: await f() } } catch (e) { return { stare: 'eroare', mesaj: e?.message || String(e) } } }
+  const [sub, proceduri] = await Promise.all([
+    optional(() => paginareKeyset((ultim, n) => {
+      let q = sb.from('ctc_subtraversari').select('id, carte_id, tronson_id, cod, denumire, km_start_m, km_end_m, tip, metoda, stare')
+        .eq('carte_id', carte.id).eq('stare', 'activa').order('id', { ascending: true }).limit(n)
+      if (ultim != null) q = q.gt('id', ultim)
+      return q
+    })),
+    optional(() => paginareKeyset((ultim, n) => {
+      let q = sb.from('ctc_proceduri_sudare').select('id, tip, numar, revizie, stare').eq('stare', 'activa').order('id', { ascending: true }).limit(n)
+      if (ultim != null) q = q.gt('id', ultim)
+      return q
+    })),
+  ])
+  const tronsoane = new Set(pachete.map(p => p.tronson_id))
+  return { citit_la: acum, pachete, randuri, tronsoaneCuPachete: tronsoane.size, sub, proceduri }
+}
