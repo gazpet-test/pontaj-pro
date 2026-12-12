@@ -2,7 +2,7 @@
 
 Stare: temă, cerută de Răzvan pe 10.12.2026 (televizoare mari comandate pentru containerele site managerilor). Start: luni 14.12.2026. Deschis pentru dezbatere cu echipa (Jakarinos, Gemini, Copilot), propunerile se adaugă mai jos.
 
-MVP: PR #1379 (draft, Rocky, 11.12.2026) — ecranul /tv/<proiect>, slide-uri cu date pentru oameni, alimentări, vreme, raportul de ieri, utilaje, progres; dezbaterea formei luni 14.12.
+MVP: PR #1379 (draft, Rocky, 11.12.2026) — ecranul `/tv/<proiect>`, slide-uri cu date pentru oameni, alimentări, vreme, raportul de ieri, utilaje, progres; dezbaterea formei luni 14.12.
 
 ## Ideea
 Un ecran pe proiect, pornit tot timpul în containerul site managerului, cu mai multe file care se rotesc singure: ce se întâmplă azi pe șantier, ce lipsește, ce urmează și ce s-ar putea uita.
