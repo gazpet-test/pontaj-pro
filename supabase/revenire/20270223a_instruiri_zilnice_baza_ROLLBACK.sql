@@ -21,6 +21,9 @@ BEGIN
   END IF;
   PERFORM set_config('lock_timeout', '100ms', true);
   PERFORM set_config('search_path', 'public, pg_temp', true);
+  IF public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[] THEN
+    RAISE EXCEPTION '20270223a ROLLBACK: porti Izometrie invalide inainte de migrare: %', public.fn_izo_porti_lipsa();
+  END IF;
 END $pre$;
 
 -- Lock-urile ÎNAINTEA verificării „tabele goale” (L06 / L14): după lock, nimeni nu mai poate scrie între verificare și DROP; statice, câte unul pe linie
@@ -67,6 +70,15 @@ ALTER TABLE public.executie_proiecte
   DROP COLUMN instruiri_nr_permis,
   DROP COLUMN instruiri_nr_pv;
 
+-- Ritualul porților Izometrie (executie_proiecte e amprentat): ștampilele calculate după schimbarea inversă, apoi POST verde
+DO $stampile$
+BEGIN
+  EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_definitii() IS %L', 'porti=' || public.fn_izo_porti_definitii());
+  EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e3_definitii() IS %L', 'porti_e3=' || public.fn_izo_porti_e3_definitii());
+  EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e3b_definitii() IS %L', 'porti_e3b=' || public.fn_izo_porti_e3b_definitii());
+  EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e4_definitii() IS %L', 'porti_e4=' || public.fn_izo_porti_e4_definitii());
+  EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e4b_definitii() IS %L', 'porti_e4b=' || public.fn_izo_porti_e4b_definitii());
+END $stampile$;
 DO $post$
 BEGIN
   IF to_regclass('public.instruiri_zi') IS NOT NULL OR to_regclass('public.instruiri_prezenta') IS NOT NULL
@@ -74,5 +86,8 @@ BEGIN
      OR EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.executie_proiecte'::regclass AND NOT attisdropped
                   AND attname IN ('instruiri_active', 'supraveghetor_employee_id', 'cod_transgaz', 'isu_text', 'instruiri_nr_permis', 'instruiri_nr_pv')) THEN
     RAISE EXCEPTION '20270223a ROLLBACK: postconditie esuata';
+  END IF;
+  IF public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[] THEN
+    RAISE EXCEPTION '20270223a ROLLBACK: porti Izometrie invalide dupa revenire: %', public.fn_izo_porti_lipsa();
   END IF;
 END $post$;

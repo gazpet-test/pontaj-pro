@@ -19,6 +19,8 @@
 --   RLS pe toate tabelele noi, cu aceleași funcții de acces ca restul modulului Execuție (fn_executie_acces_*); invitațiile: doar owner / superadmin /
 --   manager_santier / HR cu date personale. Drepturi: authenticated + service_role (funcțiile de trimitere / semnătură publică vin în PR-urile următoare).
 --   8. 4 triggere de gardă (zi / prezență / documente / contoare): starea, proveniența confirmării, înghețarea după confirmare, numerele doar din rezervare.
+-- IZO_PORTI: executie_proiecte (coloane + trigger) e amprentat de porțile Izometrie → ritualul din docs/izometrie/PORTI_REGULA.md e în migrare și în revenire
+--   (PRE verde, ștampilele calculate, POST verde, în aceeași tranzacție).
 -- Ce NU face: nu atinge pontaj_records / SalariiPage / nicio funcție sau trigger existent, nu scrie date (nici măcar implicitele pe proiecte: Lot 1 / Lot 2
 --   se setează separat, cu „da”), nu creează bucket de storage (urmează cu ecranul MP), nu creează automatizări (trimiterea Resend + NAS vine în PR-ul E4,
 --   cu fișa a–e din CLAUDE.md pct. 7).
@@ -46,6 +48,9 @@ BEGIN
                    AND c.xmin::text = (txid_current() % 4294967296)::text
                    AND EXISTS (SELECT 1 FROM pg_locks l WHERE l.relation = c.oid AND l.pid = pg_backend_pid() AND l.granted)) THEN
     RAISE EXCEPTION '20270223a: AMPRENTA_GLOBALA_LIPSA (pasul inainte al runnerului lipseste)';
+  END IF;
+  IF public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[] THEN
+    RAISE EXCEPTION '20270223a: porti Izometrie invalide inainte de migrare: %', public.fn_izo_porti_lipsa();
   END IF;
 END $pre$;
 
@@ -398,7 +403,7 @@ BEGIN
     RAISE EXCEPTION 'dosarul nu mai e ciorna: documentele nu se mai schimba' USING ERRCODE = 'check_violation';
   END IF;
   IF TG_OP = 'INSERT' AND NEW.numar IS NOT NULL THEN
-    RAISE EXCEPTION 'numarul vine doar din rezervare (fn_instruiri_rezerva_numere)' USING ERRCODE = 'check_violation';
+    RAISE EXCEPTION 'numarul vine doar din rezervarea numerelor' USING ERRCODE = 'check_violation';
   END IF;
   IF TG_OP = 'UPDATE' THEN
     IF NEW.numar IS DISTINCT FROM OLD.numar AND NOT (v_rpc AND OLD.numar IS NULL) THEN
@@ -472,6 +477,15 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON public.instruiri_prezenta, public.instru
 GRANT SELECT, INSERT ON public.instruiri_semnatura_invitatii TO authenticated;
 GRANT ALL ON public.instruiri_prezenta, public.instruiri_zi, public.instruiri_zi_doc, public.instruiri_semnatura_invitatii, public.instruiri_scanuri TO service_role;
 
+-- Ritualul porților Izometrie (docs/izometrie/PORTI_REGULA.md; executie_proiecte e amprentat): PRE verde (în $pre$), schimbările, ștampilele calculate, POST verde
+DO $stampile$
+BEGIN
+  EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_definitii() IS %L', 'porti=' || public.fn_izo_porti_definitii());
+  EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e3_definitii() IS %L', 'porti_e3=' || public.fn_izo_porti_e3_definitii());
+  EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e3b_definitii() IS %L', 'porti_e3b=' || public.fn_izo_porti_e3b_definitii());
+  EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e4_definitii() IS %L', 'porti_e4=' || public.fn_izo_porti_e4_definitii());
+  EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e4b_definitii() IS %L', 'porti_e4b=' || public.fn_izo_porti_e4b_definitii());
+END $stampile$;
 DO $post$
 DECLARE v_t text[] := ARRAY['instruiri_prezenta', 'instruiri_zi', 'instruiri_zi_doc', 'instruiri_semnatura_invitatii', 'instruiri_scanuri']; v_x text;
 BEGIN
@@ -517,5 +531,8 @@ BEGIN
   IF EXISTS (SELECT 1 FROM public.executie_proiecte WHERE instruiri_active OR supraveghetor_employee_id IS NOT NULL OR cod_transgaz IS NOT NULL
                OR isu_text IS NOT NULL OR instruiri_nr_permis <> 1 OR instruiri_nr_pv <> 1) THEN
     RAISE EXCEPTION '20270223a: postconditie: coloanele noi trebuie sa fie pe implicit';
+  END IF;
+  IF public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[] THEN
+    RAISE EXCEPTION '20270223a: porti Izometrie invalide dupa migrare: %', public.fn_izo_porti_lipsa();
   END IF;
 END $post$;
