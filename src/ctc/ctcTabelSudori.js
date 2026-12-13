@@ -58,13 +58,14 @@ export function randuriPosibile(persoane, azi) {
   for (const p of persoane || []) {
     const cheie = cheiePersoana(p)
     if (!cheie) continue
-    const candidati = (p.autorizatii || []).filter(a => !a.inlocuita && txt(a.numar))
+    const inHr = (p.autorizatii || []).filter(a => !a.inlocuita)          // existența în HR (neînlocuite), separat de ce se poate tipări
+    const candidati = inHr.filter(a => txt(a.numar))
       .map(a => { const st = stareAutorizatie(a, azi); return { id: a.id, text: textAutorizatie(a), procedeu: procedeuAutorizatie(a), stare: st, valabila: st === 'valabila', expirare: isoZi(a.data_expirare) } })
       .sort((x, y) => x.procedeu.localeCompare(y.procedeu, 'ro') || x.text.localeCompare(y.text, 'ro') || (x.id > y.id ? 1 : -1))
     for (const z of p.poansoane || []) {
       if (z.stare !== 'activa') continue
       r.push({ poansonId: z.id, cheie, nume: txt(p.nume), extern: p.employee_id == null, firma: p.employee_id == null ? txt(p.firma) : '',
-        poanson: txt(z.cod), deLa: isoZi(z.de_la), panaLa: isoZi(z.pana_la), candidati })
+        poanson: txt(z.cod), deLa: isoZi(z.de_la), panaLa: isoZi(z.pana_la), candidati, inHr: inHr.length, faraNumar: inHr.length - candidati.length })
     }
   }
   return r.sort((a, b) => (a.extern - b.extern) || a.firma.localeCompare(b.firma, 'ro') || a.nume.localeCompare(b.nume, 'ro')
@@ -78,13 +79,14 @@ export const alegereImplicita = (rand) => rand.candidati.filter(c => c.valabila)
 export function construiesteTabel(persoane, { azi, excluse = new Set(), alegeri = {} } = {}) {
   const toate = randuriPosibile(persoane, azi)
   const randuri = [], avertismente = []
-  const faraHr = new Map(), faraAlegere = new Map(), expirateAlese = [], necunoscute = [], inchise = []   // persoane DISTINCTE (cheie -> nume)
+  const faraHr = new Map(), faraNumar = new Map(), randuriFaraAlegere = [], expirateAlese = [], necunoscute = [], inchise = []   // persoane DISTINCTE (cheie -> nume)
   for (const r of toate) {
     if (excluse.has(r.poansonId)) continue
     const ids = alegeri[r.poansonId] ?? alegereImplicita(r)
     const alese = r.candidati.filter(c => ids.includes(c.id))
-    if (!r.candidati.length) faraHr.set(r.cheie, r.nume)
-    else if (!alese.length) faraAlegere.set(r.cheie, r.nume)
+    if (!r.inHr) faraHr.set(r.cheie, r.nume)                                     // proprietate a PERSOANEI: nimic neînlocuit în HR
+    if (r.faraNumar) faraNumar.set(r.cheie, `${r.nume} (${r.faraNumar})`)        // în HR, dar fără număr: nu se poate tipări
+    if (r.inHr && !alese.length) randuriFaraAlegere.push(`${r.nume} (poanson ${r.poanson})`)   // proprietate a RÂNDULUI: nimic ales pe el
     for (const c of alese) if (c.stare === 'expirata') expirateAlese.push(`${r.nume} (${c.text})`)
     for (const c of r.candidati) if (c.stare === 'necunoscuta') necunoscute.push(`${r.nume} (${c.text}${alese.includes(c) ? ', aleasă' : ', nealeasă'})`)
     if (r.panaLa) inchise.push(`${r.nume} (poanson ${r.poanson}, până la ${r.panaLa})`)
@@ -92,7 +94,8 @@ export function construiesteTabel(persoane, { azi, excluse = new Set(), alegeri 
   }
   randuri.forEach((r, i) => { r.nr = i + 1 })
   if (faraHr.size) avertismente.push(`${faraHr.size} sudori fără autorizație în HR (în tabel apare „-”): ${[...faraHr.values()].join(', ')}.`)
-  if (faraAlegere.size) avertismente.push(`${faraAlegere.size} sudori au autorizații în HR, dar niciuna aleasă (expirate / necompletate / debifate; în tabel apare „-”): ${[...faraAlegere.values()].join(', ')}.`)
+  if (faraNumar.size) avertismente.push(`Autorizații în HR fără număr (nu se pot tipări): ${[...faraNumar.values()].join(', ')}.`)
+  if (randuriFaraAlegere.length) avertismente.push(`Rânduri fără nicio autorizație aleasă, deși persoana are autorizații în HR (expirate / fără număr / necompletate / debifate; în tabel apare „-”): ${randuriFaraAlegere.join('; ')}.`)
   if (expirateAlese.length) avertismente.push(`Autorizații expirate la data de azi, alese totuși: ${expirateAlese.join('; ')}.`)
   if (necunoscute.length) avertismente.push(`Autorizații fără data expirării (valabilitatea nu se poate verifica; nu se aleg implicit): ${necunoscute.join('; ')}.`)
   if (inchise.length) avertismente.push(`Poansoane cu perioada închisă: ${inchise.join('; ')}.`)

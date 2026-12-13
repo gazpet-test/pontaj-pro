@@ -11,9 +11,9 @@ const fals = vi.hoisted(() => ({ rpc: [], tabele: {}, drept: true, proiect: true
 vi.mock('../lib/supabase.js', () => {
   const from = (tabel) => {
     const f = []
-    let lim = null, patch = null, numara = false
+    let lim = null, patch = null, numara = false, interval = null
     const q = {
-      select: (_c, o) => { if (o?.count) numara = true; return q }, order: () => q,
+      select: (_c, o) => { if (o?.count) numara = true; return q }, order: () => q, range: (a, b) => { interval = [a, b]; return q },
       eq: (c, v) => { f.push(r => r[c] === v); return q },
       gt: (c, v) => { f.push(r => r[c] > v); return q },
       in: (c, v) => { f.push(r => v.includes(r[c])); return q },
@@ -27,9 +27,10 @@ vi.mock('../lib/supabase.js', () => {
           if (fals.updateRezultat === 'necunoscut') return Promise.resolve({ data: null, error: { message: 'Failed to fetch' }, status: 0 }).then(a, b)
           return Promise.resolve({ data: [{ id: 55, ...patch }], error: null, status: 200 }).then(a, b)
         }
-        if (numara && tabel === 'ctc_poansoane') {   // COUNT exact al poansoanelor active din „registru” (derivat din persoane, sau forțat de test)
-          const n = fals.numarPoansoane ?? fals.persoane.reduce((k, x) => k + x.poansoane.filter(z => z.stare === 'activa').length, 0)
-          return Promise.resolve({ data: null, count: n, error: null }).then(a, b)
+        if (tabel === 'ctc_poansoane') {   // „registrul”: id-urile poansoanelor active (derivate din persoane, sau forțate de test), paginat
+          const ids = (fals.numarPoansoane ?? fals.persoane.flatMap(x => x.poansoane.filter(z => z.stare === 'activa').map(z => z.id))).slice().sort((x, y) => x - y)
+          const [de, pana] = interval || [0, ids.length]
+          return Promise.resolve({ data: ids.slice(de, pana + 1).map(id => ({ id })), error: null }).then(a, b)
         }
         let d = (fals.tabele[tabel] || []).filter(r => f.every(p => p(r)))
         if (lim != null) d = d.slice(0, lim)
@@ -192,11 +193,23 @@ dom('CtcGenerareTabelSudori — rezumat și ciornă', () => {
     expect(atasat).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ inlocuit: true }))
   })
   it(numeDom('lista sudorilor incompletă: plafonul serverului atins sau numărul poansoanelor active diferit de registru = eroare, nimic de generat'), async () => {
-    pregateste(); fals.numarPoansoane = 3
+    pregateste(); fals.numarPoansoane = [21, 22, 99]
     const m = await monteaza(<CtcGenerareTabelSudori carte={CARTE} doc={DOC} onClose={() => {}} genereazaPdf={vi.fn()} azi={AZI} />)
-    expect(m.text()).toContain('Lista sudorilor pare incompletă: 2 poansoane active citite, 3 în registru')
+    expect(m.text()).toContain('Lista sudorilor nu corespunde registrului de poansoane (2 poansoane active citite, 3 în registru')
     expect(m.buton('Generează ciorna').disabled).toBe(true)
     m.demonteaza()
+    pregateste(); fals.numarPoansoane = [21, 99]   // același NUMĂR, alt poanson (înlocuit între citiri): tot eroare
+    const m1 = await monteaza(<CtcGenerareTabelSudori carte={CARTE} doc={DOC} onClose={() => {}} genereazaPdf={vi.fn()} azi={AZI} />)
+    expect(m1.text()).toContain('Lista sudorilor nu corespunde registrului de poansoane')
+    m1.demonteaza()
+    pregateste(); fals.numarPoansoane = Array.from({ length: 1200 }, (_, i) => i + 1)   // registrul pe mai multe pagini: se citesc toate
+    const mp = await monteaza(<CtcGenerareTabelSudori carte={CARTE} doc={DOC} onClose={() => {}} genereazaPdf={vi.fn()} azi={AZI} />)
+    expect(mp.text()).toContain('2 poansoane active citite, 1200 în registru')
+    mp.demonteaza()
+    pregateste()
+    const m0 = await monteaza(<CtcGenerareTabelSudori carte={CARTE} doc={DOC} onClose={() => {}} genereazaPdf={vi.fn()} azi={AZI} />)
+    expect(m0.text()).toContain('Rezumat: 2 sudori')
+    m0.demonteaza()
     pregateste()
     fals.persoane = Array.from({ length: 1000 }, (_, i) => ({ employee_id: i + 1, extern_id: null, nume: `S${i}`, firma: null, autorizatii: [], poansoane: [] }))
     const m2 = await monteaza(<CtcGenerareTabelSudori carte={CARTE} doc={DOC} onClose={() => {}} genereazaPdf={vi.fn()} azi={AZI} />)

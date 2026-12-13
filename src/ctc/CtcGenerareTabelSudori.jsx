@@ -19,17 +19,32 @@ const PLAFON_SERVER = 1000
 // ziua de azi în Europe/Bucharest (nu UTC, L17): YYYY-MM-DD
 export const aziRo = (ms = Date.now()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Bucharest', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms))
 
-// L23: RPC-ul nu are paginare. Două dovezi de completitudine, nu doar plafonul presupus: (1) lista nu atinge plafonul (o listă tăiată la plafon e eroare);
-// (2) numărul poansoanelor ACTIVE din listă = numărul lor din registru (COUNT exact, citire separată): un plafon mai mic al serverului sau altă tăiere
-// = altă cifră = eroare, nu un tabel incomplet.
+// L23 / L03: RPC-ul nu are paginare. Dovezile de completitudine, fără schimbare pe server: (1) lista nu atinge plafonul (tăiată la plafon = eroare,
+// fail-closed); (2) MULȚIMEA id-urilor poansoanelor ACTIVE din listă = mulțimea lor din registru, citită separat, paginat până la pagina goală.
+// Un poanson schimbat / înlocuit între cele două citiri dă mulțimi diferite = eroare (nu un tabel care nu corespunde registrului). Recitirea dinaintea
+// atașării refolosește aceeași funcție (deci aceeași verificare) și compară și amprenta.
+const PAGINA_ID = 500
+async function idPoansoaneActive(sb) {
+  const ids = []
+  for (let de = 0; ; de += PAGINA_ID) {
+    const r = await sb.from('ctc_poansoane').select('id').eq('stare', 'activa').order('id', { ascending: true }).range(de, de + PAGINA_ID - 1)
+    if (r.error) throw r.error
+    const d = r.data || []
+    ids.push(...d.map(x => x.id))
+    if (d.length === 0) break
+    if (ids.length > 100000) throw new Error('Registrul de poansoane: prea multe pagini.')
+  }
+  return ids
+}
 export async function citestePersoaneSudori(sb) {
-  const [r, c] = await Promise.all([sb.rpc('fn_ctc_sudori_persoane'), sb.from('ctc_poansoane').select('id', { count: 'exact', head: true }).eq('stare', 'activa')])
+  const [r, reg] = await Promise.all([sb.rpc('fn_ctc_sudori_persoane'), idPoansoaneActive(sb)])
   if (r.error) throw r.error
-  if (c.error) throw c.error
   const d = r.data || []
-  if (d.length >= PLAFON_SERVER) throw new Error(`Persoanele: lista a atins plafonul serverului (${PLAFON_SERVER}); se cere paginare.`)
-  const active = d.reduce((n, p) => n + (p.poansoane || []).filter(z => z.stare === 'activa').length, 0)
-  if (!Number.isInteger(c.count) || c.count !== active) throw new Error(`Lista sudorilor pare incompletă: ${active} poansoane active citite, ${c.count ?? '?'} în registru. Reîncearcă; dacă se repetă, se cere paginare pe server.`)
+  if (d.length >= PLAFON_SERVER) throw new Error(`Persoanele: lista a atins plafonul serverului (${PLAFON_SERVER}); se cere paginare pe server (decizia owner-ului).`)
+  const dinLista = d.flatMap(p => (p.poansoane || []).filter(z => z.stare === 'activa').map(z => z.id))
+  const a = [...new Set(dinLista)].sort((x, y) => (x > y ? 1 : -1)), b = [...new Set(reg)].sort((x, y) => (x > y ? 1 : -1))
+  if (a.length !== dinLista.length || a.length !== b.length || a.some((x, k) => x !== b[k]))
+    throw new Error(`Lista sudorilor nu corespunde registrului de poansoane (${a.length} poansoane active citite, ${b.length} în registru, sau altele): registrul s-a schimbat în timpul citirii sau lista e tăiată. Reîncearcă.`)
   return d
 }
 

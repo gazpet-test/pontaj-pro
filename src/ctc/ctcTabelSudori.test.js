@@ -54,7 +54,7 @@ describe('rândurile', () => {
     const t = construiesteTabel(s, { azi: AZI })
     expect(t.randuri.find(r => r.nume === 'BETA EXT2').autorizatie).toBe('-')
     expect(t.avertismente.join(' ')).toMatch(/1 sudori fără autorizație în HR.*BETA EXT2/)
-    expect(t.avertismente.join(' ')).not.toMatch(/niciuna aleasă/)
+    expect(t.avertismente.join(' ')).not.toMatch(/Rânduri fără nicio autorizație aleasă/)
     expect(t.randuri.some(r => r.poanson === 'P99')).toBe(false)
     expect(t.randuri.find(r => r.nume === 'GAMMA ANG')).toBeTruthy()
     expect(t.avertismente.join(' ')).toMatch(/Poansoane cu perioada închisă: GAMMA ANG \(poanson P13, până la 2026-12-01\)/)
@@ -64,9 +64,9 @@ describe('rândurile', () => {
     expect(autorizatieValabila(s[1].autorizatii[0], AZI)).toBe(false)
     const t = construiesteTabel(s, { azi: AZI })
     expect(t.randuri.find(r => r.nume === 'GAMMA ANG').autorizatie).toBe('-')
-    // are autorizație în HR (expirată): NU „fără autorizație în HR”, ci „niciuna aleasă”
+    // are autorizație în HR (expirată): NU „fără autorizație în HR”, ci rândul fără nicio autorizație aleasă
     expect(t.avertismente.find(w => w.includes('fără autorizație în HR'))).not.toContain('GAMMA')
-    expect(t.avertismente.join(' ')).toMatch(/1 sudori au autorizații în HR, dar niciuna aleasă.*GAMMA ANG/)
+    expect(t.avertismente.join(' ')).toMatch(/Rânduri fără nicio autorizație aleasă.*GAMMA ANG \(poanson P13\)/)
     const t2 = construiesteTabel(s, { azi: AZI, alegeri: { 13: [13] } })
     expect(t2.randuri.find(r => r.nume === 'GAMMA ANG').autorizatie).toBe('AUT-G (135)')
     expect(t2.avertismente.join(' ')).toMatch(/expirate la data de azi, alese totuși: GAMMA ANG \(AUT-G \(135\)\)/)
@@ -87,6 +87,21 @@ describe('rândurile', () => {
     const t = construiesteTabel(s, { azi: AZI })
     expect(t.randuri.filter(r => r.nume === 'BETA EXT2')).toHaveLength(2)
     expect(t.avertismente.join(' ')).toMatch(/^1 sudori fără autorizație în HR/)
+  })
+  it('autorizație în HR fără număr: persoana NU e „fără autorizație în HR”; avertisment „fără număr”, rândul fără nimic de tipărit', () => {
+    const s = SET(); s[2].autorizatii = [aut(40, '', '111')]
+    const t = construiesteTabel(s, { azi: AZI })
+    expect(t.avertismente.join(' ')).not.toMatch(/sudori fără autorizație în HR/)
+    expect(t.avertismente.join(' ')).toMatch(/Autorizații în HR fără număr \(nu se pot tipări\): BETA EXT2 \(1\)/)
+    expect(t.avertismente.join(' ')).toMatch(/Rânduri fără nicio autorizație aleasă.*BETA EXT2 \(poanson P12\)/)
+    expect(t.randuri.find(r => r.nume === 'BETA EXT2').autorizatie).toBe('-')
+  })
+  it('aceeași persoană cu două poansoane: un rând cu autorizație aleasă, celălalt fără -> avertismentul numește DOAR rândul fără', () => {
+    const s = SET(); s[3].poansoane.push(poans(97, 'P97'))
+    const t = construiesteTabel(s, { azi: AZI, alegeri: { 97: [] } })
+    const w = t.avertismente.find(x => x.startsWith('Rânduri fără nicio autorizație aleasă'))
+    expect(w).toContain('ALFA ANG (poanson P97)')
+    expect(w).not.toContain('P11')
   })
   it('rând debifat: lipsește din tabel, numerotarea se reface; alegerea autorizațiilor e respectată exact', () => {
     const t = construiesteTabel(SET(), { azi: AZI, excluse: new Set([15]), alegeri: { 11: [12] } })
