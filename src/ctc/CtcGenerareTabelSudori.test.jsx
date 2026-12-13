@@ -7,13 +7,13 @@ import { afterEach, describe, it, expect, vi } from 'vitest'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 
-const fals = vi.hoisted(() => ({ rpc: [], tabele: {}, drept: true, proiect: true, update: [], upload: [], remove: [], laUpload: null, persoane: [], laCitire: null }))
+const fals = vi.hoisted(() => ({ rpc: [], tabele: {}, drept: true, proiect: true, update: [], upload: [], remove: [], laUpload: null, persoane: [], laCitire: null, updateRezultat: null, numarPoansoane: null }))
 vi.mock('../lib/supabase.js', () => {
   const from = (tabel) => {
     const f = []
-    let lim = null, patch = null
+    let lim = null, patch = null, numara = false
     const q = {
-      select: () => q, order: () => q,
+      select: (_c, o) => { if (o?.count) numara = true; return q }, order: () => q,
       eq: (c, v) => { f.push(r => r[c] === v); return q },
       gt: (c, v) => { f.push(r => r[c] > v); return q },
       in: (c, v) => { f.push(r => v.includes(r[c])); return q },
@@ -21,7 +21,16 @@ vi.mock('../lib/supabase.js', () => {
       limit: (n) => { lim = n; return q },
       update: (p) => { patch = p; return q },
       then: (a, b) => {
-        if (patch) { fals.update.push({ tabel, patch }); return Promise.resolve({ data: [{ id: 55, ...patch }], error: null, status: 200 }).then(a, b) }
+        if (patch) {
+          fals.update.push({ tabel, patch })
+          if (fals.updateRezultat === 'conflict') return Promise.resolve({ data: [], error: null, status: 200 }).then(a, b)   // CAS: 0 rânduri
+          if (fals.updateRezultat === 'necunoscut') return Promise.resolve({ data: null, error: { message: 'Failed to fetch' }, status: 0 }).then(a, b)
+          return Promise.resolve({ data: [{ id: 55, ...patch }], error: null, status: 200 }).then(a, b)
+        }
+        if (numara && tabel === 'ctc_poansoane') {   // COUNT exact al poansoanelor active din „registru” (derivat din persoane, sau forțat de test)
+          const n = fals.numarPoansoane ?? fals.persoane.reduce((k, x) => k + x.poansoane.filter(z => z.stare === 'activa').length, 0)
+          return Promise.resolve({ data: null, count: n, error: null }).then(a, b)
+        }
         let d = (fals.tabele[tabel] || []).filter(r => f.every(p => p(r)))
         if (lim != null) d = d.slice(0, lim)
         return Promise.resolve({ data: d, error: null }).then(a, b)
@@ -86,7 +95,7 @@ const DOC = { id: 78, carte_id: 2, tronson: null, denumire_document: 'Tabel sudo
 const aut = (id, numar, procedeu, extra = {}) => ({ id, numar, procedeu_hr: procedeu, data_expirare: '2099-01-01', fara_expirare: false, inlocuita: false, ...extra })
 const poans = (id, cod, extra = {}) => ({ id, cod, de_la: '2026-01-01', pana_la: null, stare: 'activa', ...extra })
 const pregateste = () => {
-  fals.rpc = []; fals.update = []; fals.upload = []; fals.remove = []; fals.drept = true; fals.proiect = true; fals.laUpload = null; fals.laCitire = null
+  fals.rpc = []; fals.update = []; fals.upload = []; fals.remove = []; fals.drept = true; fals.proiect = true; fals.laUpload = null; fals.laCitire = null; fals.updateRezultat = null; fals.numarPoansoane = null
   fals.tabele = { ctc_documente_carte: [] }
   fals.persoane = [
     { employee_id: 1, extern_id: null, nume: 'ALFA ANG', firma: null, autorizatii: [aut(11, 'AUT-1', '111'), aut(12, 'AUT-2', '141')], poansoane: [poans(21, 'P1')] },
@@ -151,6 +160,62 @@ dom('CtcGenerareTabelSudori — rezumat și ciornă', () => {
     const m2 = await monteaza(<CtcGenerareTabelSudori carte={CARTE} doc={DOC} onClose={() => {}} genereazaPdf={vi.fn()} azi={AZI} />)
     expect(m2.text()).toContain('Nu ai drept de editare')
     expect(m2.buton('Generează ciorna').disabled).toBe(true)
+  })
+  it(numeDom('CAS: poziția schimbată între timp (0 rânduri) = conflict: fișierul încărcat se șterge, reîncărcarea cărții e cerută'), async () => {
+    pregateste(); fals.updateRezultat = 'conflict'
+    const atasat = vi.fn()
+    const m = await monteaza(<CtcGenerareTabelSudori carte={CARTE} doc={DOC} onClose={() => {}} onAtasat={atasat} genereazaPdf={async () => ({ blob: { size: 5 }, pagini: 1 })} azi={AZI} />)
+    await m.apasa(m.buton('Generează ciorna'))
+    expect(fals.upload).toHaveLength(1); expect(fals.remove).toEqual(fals.upload)
+    expect(m.text()).toContain('Poziția s-a schimbat între timp')
+    expect(atasat).toHaveBeenCalledWith(null, expect.objectContaining({ reincarca: true }))
+  })
+  it(numeDom('rezultatul salvării necunoscut (rețea): nu se pretinde succes, reîncărcarea cărții e cerută, fișierul nu se șterge orb'), async () => {
+    pregateste(); fals.updateRezultat = 'necunoscut'
+    const atasat = vi.fn()
+    const m = await monteaza(<CtcGenerareTabelSudori carte={CARTE} doc={DOC} onClose={() => {}} onAtasat={atasat} genereazaPdf={async () => ({ blob: { size: 5 }, pagini: 1 })} azi={AZI} />)
+    await m.apasa(m.buton('Generează ciorna'))
+    expect(m.text()).toContain('Rezultatul salvării nu se cunoaște')
+    expect(fals.remove).toEqual([])
+    expect(atasat).toHaveBeenCalledWith(null, expect.objectContaining({ reincarca: true }))
+  })
+  it(numeDom('regenerarea propriei ciorne: butonul „Regenerează”, ciorna nouă pe poziție, cea veche ștearsă din arhivă'), async () => {
+    pregateste()
+    const veche = 'carte-2/generat/78_tabel_sudori_autorizati_vechi.pdf'
+    const doc = { ...DOC, status: 'incarcat', fisier_path: veche, fisier_nume: 'CIORNA_Tabel_sudori_autorizati_Lot.pdf' }
+    const atasat = vi.fn()
+    const m = await monteaza(<CtcGenerareTabelSudori carte={CARTE} doc={doc} onClose={() => {}} onAtasat={atasat} genereazaPdf={async () => ({ blob: { size: 5 }, pagini: 1 })} azi={AZI} />)
+    expect(m.buton('Regenerează ciorna')).toBeTruthy()
+    await m.apasa(m.buton('Regenerează ciorna'))
+    expect(fals.update).toHaveLength(1)
+    expect(fals.remove).toContain(veche)
+    expect(atasat).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ inlocuit: true }))
+  })
+  it(numeDom('lista sudorilor incompletă: plafonul serverului atins sau numărul poansoanelor active diferit de registru = eroare, nimic de generat'), async () => {
+    pregateste(); fals.numarPoansoane = 3
+    const m = await monteaza(<CtcGenerareTabelSudori carte={CARTE} doc={DOC} onClose={() => {}} genereazaPdf={vi.fn()} azi={AZI} />)
+    expect(m.text()).toContain('Lista sudorilor pare incompletă: 2 poansoane active citite, 3 în registru')
+    expect(m.buton('Generează ciorna').disabled).toBe(true)
+    m.demonteaza()
+    pregateste()
+    fals.persoane = Array.from({ length: 1000 }, (_, i) => ({ employee_id: i + 1, extern_id: null, nume: `S${i}`, firma: null, autorizatii: [], poansoane: [] }))
+    const m2 = await monteaza(<CtcGenerareTabelSudori carte={CARTE} doc={DOC} onClose={() => {}} genereazaPdf={vi.fn()} azi={AZI} />)
+    expect(m2.text()).toContain('a atins plafonul serverului')
+  })
+  it(numeDom('generarea în curs, cartea schimbată: cererea veche nu încarcă și nu scrie nimic (L24)'), async () => {
+    pregateste()
+    let elibereaza
+    const pdf = vi.fn(() => new Promise(r => { elibereaza = () => r({ blob: { size: 5 }, pagini: 1 }) }))
+    const atasat = vi.fn()
+    const m = await monteaza(<CtcGenerareTabelSudori carte={CARTE} doc={DOC} onClose={() => {}} onAtasat={atasat} genereazaPdf={pdf} azi={AZI} />)
+    const b = m.buton('Generează ciorna')
+    await m.act(async () => { b.dispatchEvent(new window.MouseEvent('click', { bubbles: true })) })
+    await m.asteapta()
+    expect(m.d.querySelector('[data-camp="rts"]').disabled).toBe(true)
+    await m.rerender(<CtcGenerareTabelSudori carte={{ ...CARTE, id: 3 }} doc={DOC} onClose={() => {}} onAtasat={atasat} genereazaPdf={pdf} azi={AZI} />)
+    await m.act(async () => { elibereaza() })
+    await m.asteapta()
+    expect(fals.upload).toEqual([]); expect(fals.update).toEqual([]); expect(atasat).not.toHaveBeenCalled()
   })
   it(numeDom('niciun rând bifat: oprit (tabel gol)'), async () => {
     pregateste()

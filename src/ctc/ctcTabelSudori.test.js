@@ -1,6 +1,6 @@
 // Teste — logica „Tabel sudori autorizați” (ctcTabelSudori.js). Date SINTETICE (fără nume, numere de autorizații sau coduri reale).
 import { describe, it, expect } from 'vitest'
-import { esteTabelSudori, randuriPosibile, construiesteTabel, impartePagini, amprentaSudori, autorizatieValabila, textAutorizatie, CONFIG_SUDORI } from './ctcTabelSudori.js'
+import { esteTabelSudori, randuriPosibile, construiesteTabel, impartePagini, amprentaSudori, autorizatieValabila, stareAutorizatie, textAutorizatie, liniiRand, CONFIG_SUDORI } from './ctcTabelSudori.js'
 import { tipGenerare } from './ctcGenerareSudura.js'
 
 const AZI = '2026-12-13'
@@ -54,6 +54,7 @@ describe('rândurile', () => {
     const t = construiesteTabel(s, { azi: AZI })
     expect(t.randuri.find(r => r.nume === 'BETA EXT2').autorizatie).toBe('-')
     expect(t.avertismente.join(' ')).toMatch(/1 sudori fără autorizație în HR.*BETA EXT2/)
+    expect(t.avertismente.join(' ')).not.toMatch(/niciuna aleasă/)
     expect(t.randuri.some(r => r.poanson === 'P99')).toBe(false)
     expect(t.randuri.find(r => r.nume === 'GAMMA ANG')).toBeTruthy()
     expect(t.avertismente.join(' ')).toMatch(/Poansoane cu perioada închisă: GAMMA ANG \(poanson P13, până la 2026-12-01\)/)
@@ -63,9 +64,29 @@ describe('rândurile', () => {
     expect(autorizatieValabila(s[1].autorizatii[0], AZI)).toBe(false)
     const t = construiesteTabel(s, { azi: AZI })
     expect(t.randuri.find(r => r.nume === 'GAMMA ANG').autorizatie).toBe('-')
+    // are autorizație în HR (expirată): NU „fără autorizație în HR”, ci „niciuna aleasă”
+    expect(t.avertismente.find(w => w.includes('fără autorizație în HR'))).not.toContain('GAMMA')
+    expect(t.avertismente.join(' ')).toMatch(/1 sudori au autorizații în HR, dar niciuna aleasă.*GAMMA ANG/)
     const t2 = construiesteTabel(s, { azi: AZI, alegeri: { 13: [13] } })
     expect(t2.randuri.find(r => r.nume === 'GAMMA ANG').autorizatie).toBe('AUT-G (135)')
     expect(t2.avertismente.join(' ')).toMatch(/expirate la data de azi, alese totuși: GAMMA ANG \(AUT-G \(135\)\)/)
+  })
+  it('expirare necompletată (fără „fără expirare”): stare necunoscută, nu se alege implicit, avertisment; aleasă de om = intră', () => {
+    const s = SET(); s[1].autorizatii[0].data_expirare = null
+    expect(stareAutorizatie(s[1].autorizatii[0], AZI)).toBe('necunoscuta')
+    expect(autorizatieValabila(s[1].autorizatii[0], AZI)).toBe(false)
+    const t = construiesteTabel(s, { azi: AZI })
+    expect(t.randuri.find(r => r.nume === 'GAMMA ANG').autorizatie).toBe('-')
+    expect(t.avertismente.join(' ')).toMatch(/fără data expirării.*GAMMA ANG \(AUT-G \(135\), nealeasă\)/)
+    const t2 = construiesteTabel(s, { azi: AZI, alegeri: { 13: [13] } })
+    expect(t2.randuri.find(r => r.nume === 'GAMMA ANG').autorizatie).toBe('AUT-G (135)')
+    expect(stareAutorizatie({ fara_expirare: true }, AZI)).toBe('valabila')
+  })
+  it('avertismentele numără persoane DISTINCTE (aceeași persoană cu două poansoane = 1)', () => {
+    const s = SET(); s[2].poansoane.push(poans(98, 'P98'))
+    const t = construiesteTabel(s, { azi: AZI })
+    expect(t.randuri.filter(r => r.nume === 'BETA EXT2')).toHaveLength(2)
+    expect(t.avertismente.join(' ')).toMatch(/^1 sudori fără autorizație în HR/)
   })
   it('rând debifat: lipsește din tabel, numerotarea se reface; alegerea autorizațiilor e respectată exact', () => {
     const t = construiesteTabel(SET(), { azi: AZI, excluse: new Set([15]), alegeri: { 11: [12] } })
@@ -85,11 +106,22 @@ describe('rândurile', () => {
 })
 
 describe('paginile și amprenta', () => {
-  it('45 de rânduri: două pagini (prima plină, restul pe a doua)', () => {
-    const r = Array.from({ length: 45 }, (_, i) => ({ nr: i + 1 }))
+  it('45 de rânduri scurte: două pagini (prima plină, restul pe a doua)', () => {
+    const r = Array.from({ length: 45 }, (_, i) => ({ nr: i + 1, nume: 'X', autorizatie: 'A', poanson: 'P' }))
     const p = impartePagini(r)
-    expect(p.map(x => x.length)).toEqual([CONFIG_SUDORI.randuriPrimaPagina, 45 - CONFIG_SUDORI.randuriPrimaPagina])
+    expect(p.map(x => x.length)).toEqual([CONFIG_SUDORI.liniiPrimaPagina, 45 - CONFIG_SUDORI.liniiPrimaPagina])
     expect(impartePagini([{ nr: 1 }]).length).toBe(1)
+  })
+  it('paginarea după spațiu: rândurile cu autorizații lungi ocupă mai multe rânduri de text -> mai multe pagini; un rând uriaș are pagina lui', () => {
+    const lung = 'AUT-0000 (111); '.repeat(6)
+    expect(liniiRand({ nume: 'X', autorizatie: lung, poanson: 'P' })).toBeGreaterThan(1)
+    const r = Array.from({ length: 24 }, (_, i) => ({ nr: i + 1, nume: 'X', autorizatie: lung, poanson: 'P' }))
+    const p = impartePagini(r)
+    expect(p.length).toBeGreaterThan(1)
+    expect(p.flat()).toHaveLength(24)
+    const urias = impartePagini([{ nr: 1, nume: 'X', autorizatie: 'A'.repeat(2000), poanson: 'P' }, { nr: 2, nume: 'Y', autorizatie: 'B', poanson: 'P' }])
+    expect(urias.map(x => x.length)).toEqual([1, 1])
+    expect(impartePagini(Array.from({ length: 10 }, () => ({ nume: 'X' })), CONFIG_SUDORI, 0).map(x => x.length)).toEqual(Array(10).fill(1))
   })
   it('amprenta: aceeași pentru aceleași date în altă ordine; alta dacă se schimbă un poanson / o autorizație', () => {
     const a = SET(), b = SET().reverse()

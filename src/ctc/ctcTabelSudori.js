@@ -11,8 +11,11 @@ export const TIP_SUDORI = 'tabel_sudori_autorizati'
 export const CONFIG_SUDORI = Object.freeze({
   titlu: 'TABEL CU SUDORII AUTORIZAȚI',
   coloane: ['Nr. crt.', 'Nume și prenume', 'Autorizație', 'Poanson'],
-  randuriPrimaPagina: 24,   // restul paginii: antetul, titlul, capul de tabel, rubrica RTS (verificat la randare: o pagină care nu încape = eroare)
-  randuriPaginaUrmatoare: 30,
+  // capacitatea paginii în RÂNDURI DE TEXT (un rând de tabel cu nume / autorizații lungi ocupă mai multe); restul paginii: antetul, titlul, capul de
+  // tabel, rubrica RTS. Estimarea e prudentă; randarea verifică oricum fiecare pagină și, dacă nu încape, reface împărțirea cu pagini mai mici.
+  liniiPrimaPagina: 24,
+  liniiPaginaUrmatoare: 30,
+  caracterePeLinie: { nume: 30, autorizatie: 26, poanson: 12 },
   eticheta: 'Lot',
 })
 
@@ -29,13 +32,16 @@ export function esteTabelSudori(denumire) {
 export const cheiePersoana = (p) => (p?.employee_id != null ? `e${p.employee_id}` : p?.extern_id != null ? `x${p.extern_id}` : null)
 const isoZi = (v) => (v ? String(v).slice(0, 10) : null)
 
-// Autorizația valabilă la `azi` (YYYY-MM-DD): neînlocuită și (fără expirare sau expirare >= azi)
-export function autorizatieValabila(a, azi) {
-  if (!a || a.inlocuita) return false
-  if (a.fara_expirare) return true
+// Starea autorizației la `azi` (YYYY-MM-DD): 'valabila' (neînlocuită și fără expirare / expirare >= azi), 'expirata', 'necunoscuta' (fără dată de expirare
+// și fără bifa „fără expirare": nu se poate dovedi valabilitatea — nu se alege implicit, L18), 'inlocuita'
+export function stareAutorizatie(a, azi) {
+  if (!a || a.inlocuita) return 'inlocuita'
+  if (a.fara_expirare) return 'valabila'
   const e = isoZi(a.data_expirare)
-  return !e || e >= azi
+  if (!e) return 'necunoscuta'
+  return e >= azi ? 'valabila' : 'expirata'
 }
+export const autorizatieValabila = (a, azi) => stareAutorizatie(a, azi) === 'valabila'
 export const procedeuAutorizatie = (a) => txt(a?.domeniu?.procedeu) || txt(a?.procedeu_hr)
 // „NUMĂR (procedeu)”; fără număr = rândul nu are ce tipări din ea
 export function textAutorizatie(a) {
@@ -53,7 +59,7 @@ export function randuriPosibile(persoane, azi) {
     const cheie = cheiePersoana(p)
     if (!cheie) continue
     const candidati = (p.autorizatii || []).filter(a => !a.inlocuita && txt(a.numar))
-      .map(a => ({ id: a.id, text: textAutorizatie(a), procedeu: procedeuAutorizatie(a), valabila: autorizatieValabila(a, azi), expirare: isoZi(a.data_expirare) }))
+      .map(a => { const st = stareAutorizatie(a, azi); return { id: a.id, text: textAutorizatie(a), procedeu: procedeuAutorizatie(a), stare: st, valabila: st === 'valabila', expirare: isoZi(a.data_expirare) } })
       .sort((x, y) => x.procedeu.localeCompare(y.procedeu, 'ro') || x.text.localeCompare(y.text, 'ro') || (x.id > y.id ? 1 : -1))
     for (const z of p.poansoane || []) {
       if (z.stare !== 'activa') continue
@@ -72,19 +78,23 @@ export const alegereImplicita = (rand) => rand.candidati.filter(c => c.valabila)
 export function construiesteTabel(persoane, { azi, excluse = new Set(), alegeri = {} } = {}) {
   const toate = randuriPosibile(persoane, azi)
   const randuri = [], avertismente = []
-  const faraAut = [], expirateAlese = [], inchise = []
+  const faraHr = new Map(), faraAlegere = new Map(), expirateAlese = [], necunoscute = [], inchise = []   // persoane DISTINCTE (cheie -> nume)
   for (const r of toate) {
     if (excluse.has(r.poansonId)) continue
     const ids = alegeri[r.poansonId] ?? alegereImplicita(r)
     const alese = r.candidati.filter(c => ids.includes(c.id))
-    if (!alese.length) faraAut.push(r.nume)
-    for (const c of alese) if (!c.valabila) expirateAlese.push(`${r.nume} (${c.text})`)
+    if (!r.candidati.length) faraHr.set(r.cheie, r.nume)
+    else if (!alese.length) faraAlegere.set(r.cheie, r.nume)
+    for (const c of alese) if (c.stare === 'expirata') expirateAlese.push(`${r.nume} (${c.text})`)
+    for (const c of r.candidati) if (c.stare === 'necunoscuta') necunoscute.push(`${r.nume} (${c.text}${alese.includes(c) ? ', aleasă' : ', nealeasă'})`)
     if (r.panaLa) inchise.push(`${r.nume} (poanson ${r.poanson}, până la ${r.panaLa})`)
     randuri.push({ ...r, autorizatie: alese.length ? alese.map(c => c.text).join('; ') : '-' })
   }
   randuri.forEach((r, i) => { r.nr = i + 1 })
-  if (faraAut.length) avertismente.push(`${faraAut.length} sudori fără autorizație în HR (în tabel apare „-”): ${faraAut.join(', ')}.`)
+  if (faraHr.size) avertismente.push(`${faraHr.size} sudori fără autorizație în HR (în tabel apare „-”): ${[...faraHr.values()].join(', ')}.`)
+  if (faraAlegere.size) avertismente.push(`${faraAlegere.size} sudori au autorizații în HR, dar niciuna aleasă (expirate / necompletate / debifate; în tabel apare „-”): ${[...faraAlegere.values()].join(', ')}.`)
   if (expirateAlese.length) avertismente.push(`Autorizații expirate la data de azi, alese totuși: ${expirateAlese.join('; ')}.`)
+  if (necunoscute.length) avertismente.push(`Autorizații fără data expirării (valabilitatea nu se poate verifica; nu se aleg implicit): ${necunoscute.join('; ')}.`)
   if (inchise.length) avertismente.push(`Poansoane cu perioada închisă: ${inchise.join('; ')}.`)
   // același cod de poanson la persoane diferite (perioade diferite): în tot registrul activ, nu doar în rândurile alese
   const peCod = new Map()
@@ -94,12 +104,24 @@ export function construiesteTabel(persoane, { azi, excluse = new Set(), alegeri 
   return { toate, randuri, avertismente, gol: randuri.length === 0 }
 }
 
-// Paginile tabelului: prima cu `randuriPrimaPagina`, următoarele cu `randuriPaginaUrmatoare` (capul de tabel se repetă pe fiecare)
-export function impartePagini(randuri, cfg = CONFIG_SUDORI) {
-  const pag = []
-  let i = 0
-  pag.push(randuri.slice(0, cfg.randuriPrimaPagina)); i = cfg.randuriPrimaPagina
-  while (i < randuri.length) { pag.push(randuri.slice(i, i + cfg.randuriPaginaUrmatoare)); i += cfg.randuriPaginaUrmatoare }
+// Câte rânduri de text ocupă un rând de tabel (estimare prudentă după lungimea textului din fiecare celulă)
+export function liniiRand(r, cfg = CONFIG_SUDORI) {
+  const c = cfg.caracterePeLinie
+  const n = (v, k) => Math.max(1, Math.ceil(txt(v).length / k))
+  return Math.max(n(r.nume, c.nume), n(r.autorizatie, c.autorizatie), n(r.poanson, c.poanson))
+}
+// Paginile tabelului, după SPAȚIUL estimat (capul de tabel se repetă pe fiecare): prima cu `liniiPrimaPagina` rânduri de text, următoarele cu
+// `liniiPaginaUrmatoare`; un rând care singur depășește capacitatea primește o pagină a lui (randarea verifică oricum, vezi ctcTabelSudoriPdf.js).
+// `scala` (0..1] micșorează capacitatea la reîncercare.
+export function impartePagini(randuri, cfg = CONFIG_SUDORI, scala = 1) {
+  const cap = (prima) => Math.max(1, Math.floor((prima ? cfg.liniiPrimaPagina : cfg.liniiPaginaUrmatoare) * scala))
+  const pag = [[]]
+  let folosit = 0
+  for (const r of randuri) {
+    const l = liniiRand(r, cfg)
+    if (pag[pag.length - 1].length && folosit + l > cap(pag.length === 1)) { pag.push([]); folosit = 0 }
+    pag[pag.length - 1].push(r); folosit += l
+  }
   return pag
 }
 

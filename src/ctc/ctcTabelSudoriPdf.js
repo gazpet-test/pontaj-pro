@@ -31,13 +31,21 @@ export function paginaTabelHtml(randuri, ctx = {}, { prima = true, ultima = true
   </div>`
 }
 
-export function paginiTabelHtml(tabel, ctx = {}, cfg = CONFIG_SUDORI) {
-  const pag = impartePagini(tabel.randuri, cfg)
+export function paginiTabelHtml(tabel, ctx = {}, cfg = CONFIG_SUDORI, scala = 1) {
+  const pag = impartePagini(tabel.randuri, cfg, scala)
   return pag.map((r, i) => paginaTabelHtml(r, ctx, { prima: i === 0, ultima: i === pag.length - 1, nrPagina: i + 1, totalPagini: pag.length }, cfg))
 }
 
-/** → { blob, pagini } */
-export async function genereazaPdfTabelSudori({ tabel, ctx, cfg = CONFIG_SUDORI }) {
+const SCALE = [1, 0.8, 0.6, 0.45, 0.3, 0.15, 0]   // 0 = câte un rând pe pagină (capacitatea minimă e 1)
+const nuIncape = (e) => /nu încape pe o pagină/.test(e?.message || '')
+/** → { blob, pagini }. Împărțirea estimată (impartePagini); dacă o pagină tot nu încape la randare (rânduri mai înalte decât estimarea), se reface
+ * împărțirea cu capacitate mai mică — tabelul CONTINUĂ pe pagina următoare, nu se taie. Eroare doar dacă un singur rând nu încape pe o pagină. */
+export async function genereazaPdfTabelSudori({ tabel, ctx, cfg = CONFIG_SUDORI, randeaza = randeazaPagini }) {
   if (!tabel || tabel.gol) throw new Error('Tabelul nu are niciun sudor ales.')
-  return randeazaPagini(paginiTabelHtml(tabel, ctx, cfg))
+  let ultima
+  for (const sc of SCALE) {
+    try { return await randeaza(paginiTabelHtml(tabel, ctx, cfg, sc)) }
+    catch (e) { if (!nuIncape(e)) throw e; ultima = e }
+  }
+  throw new Error(`Un rând al tabelului nu încape nici singur pe o pagină A4 (${ultima?.message || ''}).`)
 }

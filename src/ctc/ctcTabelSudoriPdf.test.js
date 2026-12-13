@@ -27,8 +27,25 @@ describe('macheta', () => {
     for (const x of p) expect(x.match(/<thead>/g)).toHaveLength(1)
     expect(p[0]).toContain('TABEL CU SUDORII AUTORIZAȚI'); expect(p[1]).not.toContain('TABEL CU SUDORII AUTORIZAȚI')
     expect(p[0]).not.toContain('data-rts'); expect(p[1]).toContain('data-rts')
-    expect(p[1]).toContain(`data-rand="${CONFIG_SUDORI.randuriPrimaPagina + 1}"`)
+    expect(p[1]).toContain(`data-rand="${CONFIG_SUDORI.liniiPrimaPagina + 1}"`)
     expect(p[0]).toContain('pag. 1 / 2')
+  })
+  it('randarea găsește o pagină care nu încape: se reface împărțirea cu pagini mai mici (tabelul continuă, nu se taie)', async () => {
+    const vazute = []
+    const randeaza = async (pagini) => {
+      vazute.push(pagini.length)
+      if (pagini.some(x => (x.match(/data-rand=/g) || []).length > 8)) throw new Error('PV-ul 1 nu încape pe o pagină A4.')
+      return { blob: { size: 1 }, pagini: pagini.length }
+    }
+    const r = await genereazaPdfTabelSudori({ tabel: { randuri: randuri(40) }, ctx: {}, randeaza })
+    expect(vazute.length).toBeGreaterThan(1)
+    expect(r.pagini).toBe(vazute.at(-1))
+    expect(r.pagini).toBeGreaterThan(2)
+  })
+  it('o eroare care nu e „nu încape” nu se reîncearcă; un rând care nu încape nici singur = eroare explicită', async () => {
+    await expect(genereazaPdfTabelSudori({ tabel: { randuri: randuri(3) }, ctx: {}, randeaza: async () => { throw new Error('canvas') } })).rejects.toThrow('canvas')
+    await expect(genereazaPdfTabelSudori({ tabel: { randuri: randuri(3) }, ctx: {}, randeaza: async () => { throw new Error('PV-ul 1 nu încape pe o pagină A4.') } }))
+      .rejects.toThrow(/nu încape nici singur/)
   })
   it('tabel gol = eroare (nu un PDF gol)', async () => {
     await expect(genereazaPdfTabelSudori({ tabel: { gol: true, randuri: [] }, ctx: {} })).rejects.toThrow(/niciun sudor/)
