@@ -39,6 +39,8 @@ if mod == "ajutor_esuat":                # procesul ajutator nu poate porni: lac
     wa_lacat._HOOKS["ajutor_esuat"] = True
 if mod == "copil_sistem":                # 13.12.2026: un proces de sistem inaccesibil apare ca „copil” (ppid refolosit), ca pid 1256
     wa_lacat._HOOKS["instantaneu_extra"] = lambda: [(int(os.environ["PROBA_PID_SISTEM"]), os.getpid())]
+    _ps = int(os.environ["PROBA_PID_SISTEM"]); _cr = (wa_lacat._creari_sistem() or {}).get(_ps, (0, None))[1]
+    wa_lacat._HOOKS["creari_extra"] = lambda: {_ps: (os.getpid(), _cr)}   # ca in incident: fotografia arata ppid = pid-ul uneltei
 if mod == "jurnal_termen":
     wa_lacat.la_termen_jurnal(lambda t: jurnal("JURNAL_TERMEN"))
 

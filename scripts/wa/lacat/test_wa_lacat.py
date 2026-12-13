@@ -411,21 +411,28 @@ if vrea("G"):
     ok("G20 ajutor pe pid refolosit: refuza (cod 1), procesul strain si lacatul neatinse", rr.returncode == 1 and WL._proces(v.pid)[0] == "viu"
        and WL.citeste_octeti(c.lacat()) == cont, (rr.returncode, rr.stdout, rr.stderr[-300:]))
     v.kill(); v.wait(); os.unlink(c.lacat())
-    # G21 / G22 (13.12.2026, incident productie): pid-ul uneltei a fost la pornirea Windows parintele lui csrss / wininit (ppid ramas); copiii
-    # aceia sunt INACCESIBILI (nici QUERY_LIMITED). Eliberarea si starea titularului mort nu trebuie sa se blocheze in ei.
-    sistem = next((x for x, _ in (WL._instantaneu() or []) if x > 4 and WL._inaccesibil(x)), None)
-    if sistem is None:
-        ok("G21 (sarit: niciun proces inaccesibil pe aceasta masina - rulare ca administrator?)", True)
-    else:
+    # G21-G23 (13.12.2026, incident productie): pid-ul uneltei a fost la pornirea Windows parintele lui csrss / wininit (ppid ramas); copiii
+    # aceia sunt INACCESIBILI (OpenProcess refuzat). Dovada ca nu sunt ai titularului = ora crearii din fotografia sistemului (fara handle).
+    sist0 = WL._creari_sistem() or {}
+    sistem = next((x for x, _ in (WL._instantaneu() or []) if x > 4 and WL._proces(x)[0] == "necunoscut" and x in sist0), None)
+    ok("G20b fotografia sistemului (NtQuerySystemInformation) are ora crearii pentru procesele inaccesibile si pentru procesul curent",
+       sistem is not None and sist0.get(os.getpid(), (0, None))[1] == WL.creare_proprie(), (sistem, sist0.get(os.getpid())))
+    if sistem is not None:
+        cr_sis = sist0[sistem][1]
         rc, o, e = c.ruleaza("PS", "asistent", "copil_sistem", 0, PROBA_PID_SISTEM=sistem)
         log = open(os.path.join(c.L, "wa_lacat_erori.log"), encoding="utf-8").read() if os.path.exists(os.path.join(c.L, "wa_lacat_erori.log")) else ""
-        ok("G21 copil „de sistem” inaccesibil cu ppid = pid-ul uneltei: eliberarea NU se blocheaza (lacat scos), procesul de sistem neatins, jurnal copil_inaccesibil_sarit",
-           rc == 0 and "GATA" in o and c.fara_lacat() and any(x == sistem for x, _ in (WL._instantaneu() or [])) and "copil_inaccesibil_sarit" in log, (rc, o, e[-300:], sistem))
+        ok("G21 copil inaccesibil creat INAINTEA uneltei (ppid refolosit): eliberarea NU se blocheaza, procesul neatins, jurnal copil_mai_vechi_sarit",
+           rc == 0 and "GATA" in o and c.fara_lacat() and any(x == sistem for x, _ in (WL._instantaneu() or [])) and "copil_mai_vechi_sarit" in log, (rc, o, e[-300:], sistem))
         mort_pid = 999999
         WL._HOOKS["instantaneu_extra"] = lambda: [(sistem, mort_pid)]
-        try: st = WL.stare_titular({"pid": mort_pid, "la": WL._iso_acum(), "proc_creat": 1})
-        finally: WL._HOOKS.pop("instantaneu_extra", None)
-        ok("G22 titular mort cu „copil” de sistem inaccesibil (ppid refolosit): stare = mort, nu necunoscut", st == "mort", st)
+        WL._HOOKS["creari_extra"] = lambda: {sistem: (mort_pid, cr_sis)}
+        try:
+            st_nou = WL.stare_titular({"pid": mort_pid, "la": WL._iso_acum(), "proc_creat": WL.creare_proprie()})   # titular creat DUPA proces
+            st_vechi = WL.stare_titular({"pid": mort_pid, "la": WL._iso_acum(), "proc_creat": cr_sis - 10})         # titular creat INAINTEA lui
+        finally:
+            WL._HOOKS.pop("instantaneu_extra", None); WL._HOOKS.pop("creari_extra", None)
+        ok("G22 titular mort, copil inaccesibil creat INAINTEA titularului: mort", st_nou == "mort", st_nou)
+        ok("G23 titular mort, copil inaccesibil creat DUPA titular (poate fi driverul lui): necunoscut, nespart", st_vechi == "necunoscut", st_vechi)
     # G16: 4 asteptatori sparg concurent acelasi lacat mort: o singura spargere, apoi pe rand
     mort(); n0 = open(os.path.join(c.L, "wa_lacat_sparte.log"), encoding="utf-8").read().count("titular_mort"); open(c.J, "w").close()
     ps = [subprocess.Popen([PY, "-X", "utf8", "-c",
