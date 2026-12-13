@@ -63,8 +63,11 @@ Remedierea: niciun apel nu mai vede tot graficul. Programul împarte lucrul, iar
   - **Limitele**: dacă textul comasat trece de 2000 de caractere sau reuniunea `activitati` trece de 200 (limita validatorului și a BD), cererea se oprește cu eroare de program care listează conflictul. Nu se taie.
   - **Chei deja existente în cerere** (unicitatea BD e pe cerere, nu pe iterație; `w_rezultat` ignoră o cheie existentă):
     - o cheie deja răspunsă = predare respinsă, cu corectură: „cheia X are deja răspunsul Y; folosește-l”;
-    - o cheie deja pusă și încă deschisă se păstrează, iar întrebarea veche rămâne cea afișată;
-    - înainte de salvare, programul verifică că rămâne cel puțin o întrebare blocantă NOUĂ sau deschisă; altfel eroare de program vizibilă, nu un refuz al RPC-ului.
+    - **cheie deja pusă și încă deschisă, cu conținut identic** (aceeași formă și același text): se retrimite așa; BD o ignoră, iar întrebarea afișată e aceeași;
+    - **cheie deschisă cu conținut diferit**: rândul existent nu se poate actualiza (`ON CONFLICT DO NOTHING`), deci noua variantă s-ar pierde. Cererea se oprește cu eroare de program care listează ambele variante, iar omul decide;
+    - **cheie anulată** (stare „anulata”, pusă la oprirea manuală a cererii): o cerere reluată nu o mai poate pune (BD ignoră cheia). Cererea se oprește cu eroare de program care o listează și cere o cerere nouă; nu se pierde tacit;
+    - **lista predată conține mereu cel puțin o blocantă**: dacă blocanta e una deja deschisă în BD, se retrimite identic, ca validatorul (`schema.mjs`) și RPC-ul să o accepte; dacă nu există nicio blocantă nouă sau deschisă, eroare de program vizibilă, nu un refuz al RPC-ului.
+    - Starea cheilor existente (deschisă / răspunsă / anulată și conținutul lor) se citește la preluare, împreună cu intrările.
 - **Peste 60 de întrebări distincte** (limita schemei):
   - ordinea e întâi cele blocante, apoi celelalte, fiecare grup în ordinea bucăților;
   - se predau primele 59, plus o întrebare de informare cu cheie unică pe iterație (`grafic.intrebari_ramase.iNN`, tip „text”, `unde_se_salveaza` = „grafic”, neblocantă), cu numărul celor rămase și bucățile lor;
@@ -180,7 +183,7 @@ Cerut la test (13.12.2026):
    - text comasat peste 2000 de caractere → eroare vizibilă;
    - 70 de întrebări distincte, din care una singură blocantă și ultima în ordinea bucăților → cea blocantă e prima dintre cele 59, plus întrebarea „rămase 11” cu cheia iterației;
    - aceeași cheie cu forme diferite → oprire cu lista variantelor; reuniune peste 200 de activități → oprire;
-   - cheie deja răspunsă → predare respinsă cu răspunsul existent; nicio blocantă nouă sau deschisă → eroare de program înaintea RPC-ului;
+   - cheie deja răspunsă → predare respinsă cu răspunsul existent; cheie deschisă identică → retrimisă și acceptată; cheie deschisă modificată → oprire cu ambele variante; cheie anulată → oprire; singura blocantă deja deschisă → retrimisă, iar lista trece de `valideazaIesire` și de RPC; nicio blocantă → eroare de program înaintea RPC-ului;
    - cadrul întreabă → nicio bucată nu pornește;
    - compatibilitatea cu `w_rezultat`, testată pe forma reală a RPC-ului.
 10. Problemele motorului: problema cu cod `P03.x` ajunge la P03; legătura P02→P03 și problema globală ajung la cadru.
