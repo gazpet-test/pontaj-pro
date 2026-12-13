@@ -67,7 +67,15 @@ Remedierea: niciun apel nu mai vede tot graficul. Programul împarte lucrul, iar
     - **cheie deschisă cu conținut diferit**: rândul existent nu se poate actualiza (`ON CONFLICT DO NOTHING`), deci noua variantă s-ar pierde. Cererea se oprește cu eroare de program care listează ambele variante, iar omul decide;
     - **cheie anulată** (stare „anulata”, pusă la oprirea manuală a cererii): o cerere reluată nu o mai poate pune (BD ignoră cheia). Cererea se oprește cu eroare de program care o listează și cere o cerere nouă; nu se pierde tacit;
     - **lista predată conține mereu cel puțin o blocantă**: dacă blocanta e una deja deschisă în BD, se retrimite identic, ca validatorul (`schema.mjs`) și RPC-ul să o accepte; dacă nu există nicio blocantă nouă sau deschisă, eroare de program vizibilă, nu un refuz al RPC-ului.
-    - Starea cheilor existente (deschisă / răspunsă / anulată și conținutul lor) se citește la preluare, împreună cu intrările.
+    - **Ce se poate citi azi la preluare**: intrările (`fn_ofertare_grafic_date_intrari`) dau, pentru întrebările existente, `cheie`, `stare`, `raspuns`, `ce_lipseste`, `tip_raspuns`, `unitate`, `optiuni` și `unde_se_salveaza`, dar NU `de_ce`, `activitati`, `pe_drum_critic` și `blocanta`. **Decizie deschisă pentru owner**:
+      - **(C1) fără migrare**:
+        - „identic” se compară doar pe câmpurile disponibile;
+        - blocanta unei întrebări deja deschise e necunoscută, așa că programul nu o presupune;
+        - dacă singura blocantă e una deja deschisă, cererea se oprește cu eroare de program vizibilă („așteaptă răspunsul la întrebările deschise”), nu cu refuzul RPC-ului;
+      - **(C2) migrare mică, separată**:
+        - intrările primesc și câmpurile lipsă, deci comparația și retrimiterea pot fi complete;
+        - e funcție BD, deci probă pe clonă și „da”-ul owner-ului.
+      - Până la decizie, implementarea merge pe (C1).
 - **Peste 60 de întrebări distincte** (limita schemei):
   - ordinea e întâi cele blocante, apoi celelalte, fiecare grup în ordinea bucăților;
   - se predau primele 59, plus o întrebare de informare cu cheie unică pe iterație (`grafic.intrebari_ramase.iNN`, tip „text”, `unde_se_salveaza` = „grafic”, neblocantă), cu numărul celor rămase și bucățile lor;
