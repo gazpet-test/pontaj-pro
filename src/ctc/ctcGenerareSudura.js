@@ -13,12 +13,18 @@ import { cheieSudura } from '../lib/izoSudura.js'
 import { tronsonNrDinCod } from '../izoBuletineNdtLogica.js'
 import { esteProba } from './ctcUtil.js'
 import { estePozitieIzolatie, TIP_IZOLATIE } from './ctcGenerareIzolatie.js'
+import { estePozitieProtectie, TIP_PROTECTIE } from './ctcGenerareProtectie.js'
+import { tipMaterial, TIP_PVRC } from './ctcGenerarePvrc.js'
+import { esteTabelSudori, TIP_SUDORI } from './ctcTabelSudori.js'
 
 export const TIPURI_GENERARE = {
   tabel_sudura: { titlu: 'Tabel de execuție a sudurilor', fisier: 'Tabel_executie_suduri' },
   buletin_vt: { titlu: 'Buletin de examinare vizuală a sudurilor', fisier: 'Buletin_examinare_vizuala' },
   // al treilea generator (ctcGenerareIzolatie.js): aceeași ciornă pe poziție, logica și PDF-ul proprii
   [TIP_IZOLATIE]: { titlu: 'PV verificare izolație', fisier: 'PV_verificare_izolatie' },
+  [TIP_PROTECTIE]: { titlu: 'PV verificare protecție mecanică', fisier: 'PV_verificare_protectie_mecanica' },
+  [TIP_PVRC]: { titlu: 'PVRC materiale', fisier: 'PVRC_materiale' },
+  [TIP_SUDORI]: { titlu: 'Tabel sudori autorizați', fisier: 'Tabel_sudori_autorizati' },
 }
 export const PREFIX_CIORNA = 'CIORNA_'
 export const DIR_GENERAT = 'generat'
@@ -36,12 +42,16 @@ const RE_BULETIN_VT = /\bbuletin(?:ul)?\b.*(?:\bvizual|\bvt\b)/
 // un tabel / centralizator al buletinelor NDT NU e tabelul de execuție
 const RE_NDT = /\b(?:ndt|nedistructiv\w*|radiograf\w*|ultrason\w*|pa-?ut|centralizator)\b/
 export function tipGenerare(doc) {
-  if (!doc || !areText(doc.tronson) || esteProba(doc.tronson)) return null
+  if (!doc) return null
+  // pozițiile GENERALE (fără tronson): PVRC materiale (pe lot) și „Tabel sudori autorizați” (13.12.2026); restul generatoarelor sunt pe tronson
+  if (!areText(doc.tronson)) return tipMaterial(doc.denumire_document) ? TIP_PVRC : esteTabelSudori(doc.denumire_document) ? TIP_SUDORI : null
+  if (esteProba(doc.tronson)) return null
   const n = normalizeazaDenumire(doc.denumire_document)
   if (RE_BULETIN_VT.test(n)) return 'buletin_vt'
   if (RE_TABEL.test(n) && !RE_NDT.test(n)) return 'tabel_sudura'
   // după cele două de mai sus (o denumire care le potrivea păstrează tipul de dinainte)
   if (estePozitieIzolatie(doc.denumire_document)) return TIP_IZOLATIE
+  if (estePozitieProtectie(doc.denumire_document)) return TIP_PROTECTIE
   return null
 }
 

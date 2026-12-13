@@ -88,7 +88,7 @@ jobs:
         run: node --test scripts/test-edge-dependente.mjs scripts/test-edge-identice.mjs
       # Poarta pe parola HR (hr-autorizatii-scan, hr-digest-saptamanal): handler-ele reale, compilate cu esbuild, cu env fictiv.
       - name: secret HR — parola din env, comparare în timp constant (vitest)
-        run: npx vitest run scripts/secretHr.test.js
+        run: npx vitest run scripts/secretHr.test.js scripts/rompetrolApi.test.js
       - uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x

@@ -1,0 +1,37 @@
+version: '3.8'
+
+# Gazpet — Sync „Instruiri zilnice” (PDF confirmat → \\192.168.1.52\Proiecte_in_Executie\<proiect>\instruiri zilnice)
+# MODEL pentru instalare pe Terra (TOS): Docker → Projects → +  — NU e instalat; se instalează de coordonator, după „da” Răzvan (docs/executie/INSTRUIRI_E4.md).
+# În folderul proiectului Docker trebuie să existe: docker-compose.yml (ăsta) + nas_instruiri_sync.cjs + nas_instruiri_lib.cjs
+# Cheia service_role se pune DOAR în mediul containerului de pe NAS (ca la gazpet-facturi-sync); NU se scrie în repo.
+
+services:
+  instruiri-sync:
+    image: node:22-alpine
+    container_name: gazpet-instruiri-sync
+    restart: always
+    user: "root"
+    working_dir: /app
+    environment:
+      - SUPABASE_URL=https://dxczwkbciseqniprspcu.supabase.co
+      - SUPABASE_SERVICE_ROLE_KEY=PUNE_AICI_SERVICE_KEY
+      # calea INTERNĂ din container (mapată prin volumes); fiecare folder de proiect = un folder direct sub ea
+      - NAS_BASE_PATH=/data/Proiecte_in_Executie
+      - SYNC_INTERVAL_SEC=300
+      - MAX_DOCS_PER_RUN=20
+    volumes:
+      - /Volume1/docker/gazpet-instruiri:/app
+      # :rw ca să poată scrie în subfolderul „instruiri zilnice” al fiecărui proiect
+      - /Volume1/Proiecte_in_Executie:/data/Proiecte_in_Executie:rw
+    command: >
+      sh -c "trap 'exit 0' TERM INT;
+             npm install --no-save @supabase/supabase-js >/dev/null 2>&1;
+             while true; do
+               node nas_instruiri_sync.cjs;
+               sleep $${SYNC_INTERVAL_SEC:-300} & wait $$!;
+             done"
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"

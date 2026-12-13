@@ -3,7 +3,7 @@
 // atașarea ciornei urmează EXACT regulile generatoarelor existente (poziție goală / ciornă proprie = scriere; document pus de om = refuz).
 import { describe, it, expect } from 'vitest'
 import { citesteTeviTronson } from './ctcGenerareIzolatieDb.js'
-import { paginaPvHtml, ROLURI_SEMNATURA_IZOLATIE, depasestePagina } from './ctcGenerareIzolatiePdf.js'
+import { paginaPvHtml, ROLURI_SEMNATURA_IZOLATIE, depasestePagina, numeSemnatari } from './ctcGenerareIzolatiePdf.js'
 import { CONFIG_IZOLATIE, imparteInPv } from './ctcGenerareIzolatie.js'
 import { ataseazaCiorna } from './ctcGenerareSuduraDb.js'
 import { caleCiorna, decizieCiorna } from './ctcGenerareSudura.js'
@@ -56,7 +56,7 @@ describe('citesteTeviTronson', () => {
     ]
     const tevi = [
       ...Array.from({ length: 1500 }, (_, k) => ({ id: 10 + k, pachet_id: 1, poz_in_pachet: k, tip_rand: 'teava', dimensiune: '610X7.1', lungime_m: '12.000' })),
-      { id: 5000, pachet_id: 2, poz_in_pachet: 2, tip_rand: 'curba', dimensiune: '610X8', lungime_m: null },
+      { id: 5000, pachet_id: 2, poz_in_pachet: 2, tip_rand: 'curba', tip: 'CIC', dimensiune: '610X8 15 grade', lungime_m: null },
       { id: 5001, pachet_id: 2, poz_in_pachet: 1, tip_rand: 'teava', dimensiune: '610X7.1', lungime_m: '6.500' },
       { id: 6000, pachet_id: 3, poz_in_pachet: 1, tip_rand: 'teava', dimensiune: '610X7.1', lungime_m: '99' },
     ]
@@ -76,7 +76,7 @@ describe('citesteTeviTronson', () => {
 })
 
 describe('pagina PDF', () => {
-  const imp = imparteInPv([{ tip_rand: 'teava', dimensiune: '610X7.1', lungime_m: '12' }, { tip_rand: 'curba', dimensiune: '610X8', lungime_m: null }])
+  const imp = imparteInPv([{ tip_rand: 'teava', dimensiune: '610X7.1', lungime_m: '12' }, { tip_rand: 'curba', tip: 'CIC', dimensiune: '610X8 15 grade', lungime_m: null }])
   const html = paginaPvHtml(imp.pv[0], { tronsonNr: '3', aparat: { denumire: 'Aparat test', serie: 'SER-T' }, obiectiv: 'Conductă de test' })
   const text = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
   it('are textele fixe ale modelului', () => {
@@ -90,14 +90,29 @@ describe('pagina PDF', () => {
     expect(semn.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()).toBe(ROLURI_SEMNATURA_IZOLATIE.join(' '))
     expect(text).not.toMatch(/ERP|generat|automat|Claude|AI\b/i)
   })
+  it('numele șefului de șantier și al controlorului (din fereastră) apar sub rubrici; fără nume = rubrici goale; nimic implicit', () => {
+    const cu = paginaPvHtml(imp.pv[0], { tronsonNr: '3', aparat: null, semnatari: { sefSantier: '  Nume  Sef ', controlor: 'Nume Controlor' } })
+    const semn = cu.slice(cu.indexOf('<div data-semnaturi')).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+    expect(semn).toBe(`${ROLURI_SEMNATURA_IZOLATIE[0]} Nume Sef ${ROLURI_SEMNATURA_IZOLATIE[1]} Nume Controlor`)
+    expect(numeSemnatari({})).toEqual(['', ''])
+    expect(numeSemnatari({ semnatari: { controlor: 'X' } })).toEqual(['', 'X'])
+    // geometria: blocul de sub rubrică are aceeași înălțime fixă cu sau fără nume (pagina nu se schimbă)
+    const fara = paginaPvHtml(imp.pv[0], { tronsonNr: '3', aparat: null })
+    const bloc = (h) => h.slice(h.indexOf('<div data-semnaturi')).replace(/<div data-nume="1"([^>]*)>[^<]*<\/div>/g, '<div data-nume="1"$1></div>')
+    expect(bloc(cu)).toBe(bloc(fara))
+    expect(fara).toMatch(/data-nume="1" style="height:60px;overflow:hidden/)
+    const esc = paginaPvHtml(imp.pv[0], { semnatari: { sefSantier: '<b>x</b>' } })
+    expect(esc).not.toContain('<b>x</b>')
+  })
   it('depășirea paginii: înălțime / lățime peste pagină sau un bloc tăiat = depășit', () => {
     const el = (o, copii = []) => ({ scrollHeight: 100, clientHeight: 100, scrollWidth: 50, clientWidth: 50, querySelectorAll: () => copii, ...o })
     globalThis.getComputedStyle = (c) => ({ overflow: c.overflow || 'visible' })
     expect(depasestePagina(el({}))).toBe(false)
     expect(depasestePagina(el({ scrollHeight: 140 }))).toBe(true)
     expect(depasestePagina(el({ scrollWidth: 90 }))).toBe(true)
-    expect(depasestePagina(el({}, [{ scrollWidth: 90, clientWidth: 50, overflow: 'hidden' }]))).toBe(true)
-    expect(depasestePagina(el({}, [{ scrollWidth: 90, clientWidth: 50, overflow: 'visible' }]))).toBe(false)
+    expect(depasestePagina(el({}, [{ scrollWidth: 90, clientWidth: 50, scrollHeight: 10, clientHeight: 10, overflow: 'hidden' }]))).toBe(true)
+    expect(depasestePagina(el({}, [{ scrollWidth: 90, clientWidth: 50, scrollHeight: 10, clientHeight: 10, overflow: 'visible' }]))).toBe(false)
+    expect(depasestePagina(el({}, [{ scrollWidth: 50, clientWidth: 50, scrollHeight: 90, clientHeight: 60, overflow: 'hidden' }]))).toBe(true)
     delete globalThis.getComputedStyle
   })
   it('PV-ul de curbe arată numărul de bucăți', () => {
@@ -141,6 +156,17 @@ describe('ciorna pe poziția de izolație (aceleași reguli ca generatoarele exi
     const sb = clientFals()
     await expect(ataseazaCiorna(sb, { carteId: 2, doc: om, tip: 'pv_izolatie', tronsonCod: 'T3', blob, unic: 'u3' })).rejects.toThrow(/document încărcat/)
     expect(sb.jurnal.upload).toHaveLength(0)
+  })
+  it('poziție generală (PVRC pe lot, tronson NULL): CAS-ul compară tronsonul cu IS NULL, nu cu eq', async () => {
+    const sb = clientFals()
+    const gen = { ...POZ, id: 41, tronson: null, denumire_document: 'PVRC materiale — Curbe' }
+    await ataseazaCiorna(sb, { carteId: 2, doc: gen, tip: 'pvrc_materiale', tronsonCod: 'Curbe', blob, unic: 'u6' })
+    const f = sb.jurnal.update[0].filtre
+    expect(f).toContainEqual(['tronson', 'is', null])
+    expect(f.some(([c, op]) => c === 'tronson' && op === 'eq')).toBe(false)
+    const tr = clientFals()
+    await ataseazaCiorna(tr, { carteId: 2, doc: POZ, tip: 'pv_izolatie', tronsonCod: 'T3', blob, unic: 'u7' })
+    expect(tr.jurnal.update[0].filtre).toContainEqual(['tronson', 'eq', 'T3'])
   })
   it('tipul cerut diferit de poziție = refuz înainte de încărcare', async () => {
     const sb = clientFals()

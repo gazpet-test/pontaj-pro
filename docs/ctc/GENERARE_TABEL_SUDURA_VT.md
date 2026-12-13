@@ -77,7 +77,7 @@ Ordinea: pachetele după `km_start_m` (fără km la urmă), apoi poziția în pa
 2. Țeava de linie: PV-uri de câte `pasLungimeM` (500 m) pe lungimea cumulată a TOT tronsonului (peste pachete), ultimul cu restul EXACT.
    Sumele se fac în milimetri întregi; pe PV metrii întregi apar fără zecimale („500m”), restul cu 2 zecimale („413,05m”), iar un rest cu milimetri
    care nu încap în 2 zecimale apare cu 3 și e semnalat în rezumat (fără rotunjire).
-3. Altă grosime de țeavă: un PV pe grosime, cu lungimea totală exactă.
+3. Altă grosime de țeavă: PV-uri separate pe grosime, tot la câte `pasLungimeM`, restul exact (regula CTC 12.12.2026; `imparteToateGrosimile: false` = un PV cu lungimea totală).
 4. Curbele (orice grosime): un PV pe tronson cu `<suduriPeCurba × nr. curbe> buc`; grosimile curbelor, crescător („610 x 8 / 10mm”).
 5. Ordinea în PDF: linia, celelalte grosimi (crescător), curbele. Fără nicio țeavă / curbă = nimic de generat.
 6. Dn din diametrul exterior după tabelul standard (`dnDupaDiametru`, 610 → Dn600); diametru necunoscut / mai multe diametre = rubrică goală + avertisment.
@@ -95,3 +95,60 @@ CONTROLOR **goale**. Fără dată. Ciorna se pune pe poziție exact ca la celela
 `ctcGenerareIzolatie.js` (logica pură + configurarea), `ctcGenerareIzolatieDb.js` (citirea țevilor), `ctcGenerareIzolatiePdf.js` (HTML + PDF),
 `CtcGenerareIzolatie.jsx` (fereastra), `CtcCarteDetaliu.jsx` (alegerea ferestrei după tip). Teste: `ctcGenerareIzolatie.test.js`,
 `ctcGenerareIzolatieDb.test.js`, `CtcGenerareIzolatie.test.jsx`.
+
+---
+
+# „PV verificare protecție mecanică” generat din ERP — al patrulea generator
+
+Data: 12.12.2026 · Doar ecran + logică (`src/ctc`), fără schemă, fără migrare, fără RPC. Regulile: inginerul CTC, 12.12.2026.
+
+* **Poziția:** „PV verificare protecție mecanică” pe tronson (PV, nu PVLA-ul de protecție) → **⚙ Din ERP**, cu aceleași condiții de drept și aceleași reguli de ciornă.
+* **Un PV pe fiecare traversare cu tub** (protecția mecanică s-a aplicat doar în tuburile de protecție). Traversările se introduc în fereastră, pe rânduri:
+  denumire, km început / sfârșit tub (`12+345`, `12+345,5` sau `12345`), mod (foraj / șanț deschis). ERP nu le are; nu se salvează nicăieri în afara ciornei.
+* **Sudurile din tub:** rândurile din pachetele de lansare ale tronsonului cu km-ul în [început, sfârșit] (km scris de mână, altfel cel calculat), în ordinea km;
+  pe PV: „N buc suduri <prima> - <ultima>” (cod scurt, ex. `S12`). Fără sudură în interval = avertisment și niciun PV pentru acea traversare.
+* **Validare:** sfârșit înaintea începutului / mod lipsă / denumire lipsă = eroare (butonul oprit); traversare în afara tronsonului sau suprapusă = avertisment.
+* **Texte** în `CONFIG_PROTECTIE` (`src/ctc/ctcGenerareProtectie.js`): tipul protecției, F.BUNĂ / CORESPUNDE, 35 kV, normele, concluzia după mod (foraj → gaura
+  forată; șanț deschis → tuburile montate); aparatul ca la izolație (după data lansării, netipărită); numele șefului de șantier / controlorului din fereastră.
+* **Macheta:** cea comună cu PV-ul de izolație (`paginaDinTexte` în `ctcGenerareIzolatiePdf.js`), titlul „PROCES VERBAL DE VERIFICARE A PROTECȚIEI MECANICE”,
+  „LA ȚEAVA Dn… - <traversarea> - TRONSON n”; fără dată.
+* **Fișiere:** `ctcGenerareProtectie.js`, `ctcGenerareProtectiePdf.js`, `CtcGenerareProtectie.jsx`; teste `ctcGenerareProtectie.test.js`, `CtcGenerareProtectie.test.jsx`.
+
+---
+
+# „PVRC materiale” generat din ERP — pe LOT, câte unul pe material
+
+Data: 12.12.2026 · Doar ecran + logică (`src/ctc`), fără schemă / migrare / RPC. Regulile: inginerul CTC, 12.12.2026 (un PVRC pe tot lotul pentru
+fiecare material; fără mastic și bicomponent; pe PV se trece data recepției).
+
+* **Poziția (varianta A1, decisă cu sesiunea cărții):** o poziție GENERALĂ separată, adăugată de om în carte (cu aprobarea CTC), a cărei denumire începe cu
+  „PVRC materiale” (ex. „PVRC materiale — Curbe”). Materialul = cuvintele de după liniuță. Pozițiile „<material> — PVRC + certificate” țin certificatele puse
+  de om (o poziție are UN singur fișier) și NU primesc buton: generatorul nu le atinge. Generatorul nu creează poziții.
+* **Cantitățile** (`src/ctc/ctcGenerarePvrc.js`, textele în `CONFIG_PVRC`): țeava = o linie pe (diametru, grosime) cu lungimea totală exactă din pachetele
+  ÎNTREGULUI proiect; curbele = o linie pe (diametru, grosime) cu bucățile pe unghi (din textul dimensiunii, „15 grade”; necitit = „unghi necitit = n buc” +
+  avertisment); tuburile = lungimea scrisă în fereastră sau suma traversărilor cu tub din registrul subtraversărilor; electrozii = linia fixă + WPQR-urile
+  active din registrul procedurilor; manșoanele / izolația / robinetele = linia și cantitatea din fereastră.
+* **Fereastra:** data recepției (lipsă = puncte), nr. proiectului, documentele citate (câte unul pe rând), numele semnatarilor (ca la izolație); rezumatul arată
+  liniile, sursa (pachete / tronsoane / rânduri) și avertismentele. O pagină A4; ciorna prin `ataseazaCiorna` (CAS cu `tronson IS NULL` pe pozițiile generale).
+* **Fișiere:** `ctcGenerarePvrc.js`, `ctcGenerarePvrcPdf.js`, `CtcGenerarePvrc.jsx`, citirea `citesteLotPvrc` în `ctcGenerareIzolatieDb.js`; teste
+  `ctcGenerarePvrc.test.js`, `CtcGenerarePvrc.test.jsx`.
+
+# „Tabel sudori autorizați” generat din ERP — poziție GENERALĂ (pe lot)
+
+Data: 13.12.2026 · Doar ecran + logică (`src/ctc`), fără schemă / migrare / RPC nou. Decizia owner-ului: rândul A70 din registrul de aprobări,
+varianta A (tabelul se face în ERP, din datele ERP, după modelul inginerului CTC, fără semnături).
+
+* **Unde:** poziția generală (fără tronson) „Tabel sudori autorizați” (potrivire pe denumire, cu / fără diacritice). Butonul „⚙ Din ERP”, același drept
+  (`dreptGenerare`) și aceleași reguli de ciornă ca la celelalte generatoare (`decizieCiorna`, `ataseazaCiorna`: un PDF pe poziție, „încărcat”, nesemnat).
+* **Sursa (o singură citire, existentă):** `fn_ctc_sudori_persoane()` — pe persoană (angajat sau extern): numele din ERP, firma (la externi), autorizațiile de
+  sudor din HR (fără cele șterse; cu „înlocuită”) și poansoanele din registrul CTC. Plafonul serverului atins = eroare, nu listă tăiată.
+* **Rândurile** (`src/ctc/ctcTabelSudori.js`): câte unul pentru fiecare poanson ACTIV, cu persoana lui. Ordinea: angajații, apoi externii grupați pe firmă;
+  în grup, după nume. Autorizația = numerele celor neînlocuite, „; ” între ele, ordonate după procedeu, cu procedeul în paranteză (din domeniul CTC, altfel din
+  HR). Implicit: cele valabile la data de azi (Europe/Bucharest); omul le poate alege pe fiecare rând și poate debifa rânduri (numerotarea se reface).
+  Sudor fără autorizație: „-”.
+* **Avertismente:** sudori fără autorizație; autorizații expirate alese totuși; poansoane cu perioada închisă; același cod de poanson la persoane diferite.
+* **Documentul** (`ctcTabelSudoriPdf.js`): A4 portret, antetul firmei + OBIECTIVUL din carte, „TABEL CU SUDORII AUTORIZAȚI”, tabelul cu 4 coloane; peste
+  `randuriPrimaPagina` rânduri continuă pe pagina următoare cu capul de tabel repetat; pe ultima pagină, la stânga, „RTS” + numele din fereastră (opțional).
+* **Siguranța datelor:** înaintea atașării datele se recitesc; altă amprentă = nu se atașează nimic, rezumatul se reface.
+* **Fișiere:** `ctcTabelSudori.js`, `ctcTabelSudoriPdf.js`, `CtcGenerareTabelSudori.jsx`; teste `ctcTabelSudori.test.js`, `ctcTabelSudoriPdf.test.js`,
+  `CtcGenerareTabelSudori.test.jsx`.

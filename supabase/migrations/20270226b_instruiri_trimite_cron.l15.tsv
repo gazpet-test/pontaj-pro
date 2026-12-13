@@ -1,0 +1,4 @@
+# L15 v2 - manifestul diferentelor pentru 20270226b_instruiri_trimite_cron (AMPRENTA_GLOBALA v2); familie TAB eticheta TAB operatie TAB amprenta
+# generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 bd58e3a1cb284466771ab390fd193137004fc1cff0b66ade85eeb73625becdf0
+# clona: server_version_num 170006, rol postgres
+# clona: GLOBAL inainte 675df56b7404798b72b94b0ab1cc3ef4 (31163 randuri), dupa 675df56b7404798b72b94b0ab1cc3ef4 (31163 randuri); 0 obiecte

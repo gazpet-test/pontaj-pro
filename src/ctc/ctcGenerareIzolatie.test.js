@@ -1,10 +1,10 @@
 // Teste pentru logica pură a generatorului „PV verificare izolație” (ctcGenerareIzolatie.js).
 // Date SINTETICE care reproduc sumele reale ale tronsoanelor T1 / T3 / T7 (fără serii sau nume reale); așteptările sunt scrise de mână din regulile CTC
-// (sursă independentă de cod, L25): 500 m la rând pe tot tronsonul, restul exact; altă grosime = un PV cu lungimea totală; curbele = un PV cu 2 × nr. curbe.
+// (sursă independentă de cod, L25): 500 m la rând pe tot tronsonul, restul exact; fiecare altă grosime separat, tot la 500 m (regula CTC 12.12.2026); curbele = un PV cu 2 × nr. curbe.
 import { describe, it, expect } from 'vitest'
 import {
   CONFIG_IZOLATIE, estePozitieIzolatie, citesteDimensiune, lungimeMm, afisMetri, ordoneazaRanduri, alegeAparat, imparteInPv, textePv, dimensiuneText,
-  lungimeText, tronsonDinCod, rezumatIzolatie,
+  lungimeText, tronsonDinCod, rezumatIzolatie, unghiDin, eAccesoriu, nuECurba, descriereAccesorii,
 } from './ctcGenerareIzolatie.js'
 import { tipGenerare } from './ctcGenerareSudura.js'
 
@@ -14,7 +14,8 @@ function tevi(dim, totalMm, n = null) {
   const baza = Math.floor(totalMm / buc)
   return Array.from({ length: buc }, (_, i) => ({ tip_rand: 'teava', dimensiune: dim, lungime_m: ((i === buc - 1 ? totalMm - baza * (buc - 1) : baza) / 1000).toFixed(3) }))
 }
-const curbe = (dim, n) => Array.from({ length: n }, () => ({ tip_rand: 'curba', dimensiune: dim, lungime_m: '3.100' }))
+// curbele reale au unghiul în dimensiune (ca toate curbele din pachetele Lot 1); fără unghi = nu e curbă (accesoriu), vezi testele de mai jos
+const curbe = (dim, n) => Array.from({ length: n }, () => ({ tip_rand: 'curba', tip: 'CIC', dimensiune: `${dim} 15 grade`, lungime_m: '3.100' }))
 const rezumat = (r) => r.pv.map(p => (p.fel === 'curbe' ? `curbe:${p.bucati}` : `${p.grosimi[0]}:${afisMetri(p.lungimeMm)}`))
 
 describe('poziția din carte', () => {
@@ -81,6 +82,61 @@ describe('împărțirea în PV-uri — cifrele tronsoanelor', () => {
     expect(ord[0].pachet_id).toBe(1)
     const r = imparteInPv(ord)
     expect(rezumat(r)).toEqual([...Array(9).fill('7,1:500,00'), '7,1:413,05', 'curbe:36'])
+  })
+})
+
+describe('celelalte grosimi la 500 m (regula CTC 12.12)', () => {
+  it('T9: 8 mm = 1802,97 m -> 500/500/500/302,97; 8,8 mm = 506,61 m -> 500/6,61', () => {
+    const r = imparteInPv([...tevi('610X7.1', 4000000), ...tevi('610X8', 1802970), ...tevi('610X8.8', 506610)])
+    expect(rezumat(r)).toEqual([...Array(8).fill('7,1:500,00'), '8:500,00', '8:500,00', '8:500,00', '8:302,97', '8,8:500,00', '8,8:6,61'])
+  })
+  it('grosime secundară multiplu exact de pas: fără PV de 0 m', () => {
+    const r = imparteInPv([...tevi('610X7.1', 1500000), ...tevi('610X8.8', 1000000)])
+    expect(rezumat(r)).toEqual(['7,1:500,00', '7,1:500,00', '7,1:500,00', '8,8:500,00', '8,8:500,00'])
+  })
+  it('imparteToateGrosimile: false = un PV cu lungimea totală (regula veche)', () => {
+    const r = imparteInPv([...tevi('610X7.1', 1000000), ...tevi('610X8.8', 506610)], { ...CONFIG_IZOLATIE, imparteToateGrosimile: false })
+    expect(rezumat(r)).toEqual(['7,1:500,00', '7,1:500,00', '8,8:506,61'])
+  })
+})
+
+describe('rânduri importate ca „curbă” care nu sunt curbe (B1, 12.12.2026)', () => {
+  it('îmbinările electroizolante / robinetele și „curbele” fără unghi nu intră în PV-ul de curbe și sunt listate în avertisment', () => {
+    const acc = [
+      { tip_rand: 'curba', tip: 'IMBINARE ELEC.', dimensiune: '610 X 10', sudura_cod: 'TxS1B' },
+      { tip_rand: 'curba', tip: 'ANSI600', dimensiune: '610X10', sudura_cod: 'TxR1S1' },
+      { tip_rand: 'curba', tip: 'CIC', dimensiune: '610X10', sudura_cod: 'TxS2' },          // fără unghi
+      { tip_rand: 'curba', tip: 'IMBINARE ELEC.', dimensiune: '610X10 15 grade', sudura_cod: 'TxS3' },   // marcat accesoriu, chiar cu unghi
+    ]
+    const r = imparteInPv([...tevi('610X7.1', 12000), ...curbe('610X10', 2), ...acc])
+    expect(r.pv.at(-1)).toMatchObject({ fel: 'curbe', bucati: 4 })   // doar cele 2 curbe reale × 2 suduri
+    const t = r.avertismente.join(' ')
+    expect(t).toMatch(/4 rânduri de tip „curbă” nu sunt curbe/)
+    for (const c of ['TxS1B (IMBINARE ELEC., 610 X 10)', 'TxR1S1 (ANSI600, 610X10)', 'TxS2 (CIC, 610X10)', 'TxS3']) expect(t).toContain(c)
+  })
+  it('doar accesorii, fără curbe reale: niciun PV de curbe', () => {
+    const r = imparteInPv([{ tip_rand: 'curba', tip: 'ANSI600', dimensiune: '610X10', sudura_cod: 'A' }])
+    expect(r.pv).toEqual([])
+    expect(r.avertismente.join(' ')).toMatch(/nu sunt curbe/)
+  })
+  it('familiile de accesorii: pozitive și negative', () => {
+    for (const x of ['IMBINARE ELEC.', 'Îmbinare electroizolantă', 'ELECTROIZOLANT', 'Robinet sferic', 'ROBINETI', 'ANSI600', 'ansi 300', 'Flanșă', 'FLANSA', 'Teu egal', 'TEURI', 'Reducție', 'REDUCTIE', 'reductii'])
+      expect([x, eAccesoriu(x)]).toEqual([x, true])
+    for (const x of ['CIC', 'CURBA', 'curba 15', 'Teava', 'TEUAVA', 'transilvania', 'reductibil', 'flaneta', '', null])
+      expect([x, eAccesoriu(x)]).toEqual([x, false])
+    expect(nuECurba({ tip_rand: 'curba', tip: 'CIC', dimensiune: '610X10 15 grade' })).toBe(false)
+    expect(nuECurba({ tip_rand: 'teava', tip: 'ANSI600', dimensiune: '610X10' })).toBe(false)   // doar rândurile „curbă”
+  })
+  it('avertismentul listează TOATE rândurile, și peste 10', () => {
+    const lista = Array.from({ length: 13 }, (_, i) => ({ tip_rand: 'curba', tip: 'ANSI600', dimensiune: '610X10', sudura_cod: `A${i + 1}` }))
+    const t = descriereAccesorii(lista)
+    expect(t).toMatch(/^13 rânduri/)
+    for (let i = 1; i <= 13; i++) expect(t).toContain(`A${i} (`)
+    expect(t).not.toMatch(/și încă/)
+  })
+  it('unghiDin e definiția comună (PVRC o reexportă)', () => {
+    expect(unghiDin('610.00X10. 15°')).toBe('15')
+    expect(unghiDin('610X8 1015 grade')).toBe(null)
   })
 })
 

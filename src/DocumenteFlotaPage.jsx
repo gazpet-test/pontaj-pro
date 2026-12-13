@@ -18,6 +18,7 @@ import AmcSection from './AmcSection.jsx'
 import PersonalSection from './PersonalSection.jsx'
 import DocumentScannerButton from './DocumentScannerButton.jsx'
 import { compressFileBeforeUpload } from './utils/compressFile'
+import { statusDocumentActiv } from './lib/logisticaActivStationar.js'
 
 // ─── Theme (sincron cu Logistica.jsx) ───────────────────────────────────────
 const G = {
@@ -43,6 +44,8 @@ const STARI = [
   { key:'expira_30z', label:'Expiră 30z',  color:G.orange, bg:'#3A2010'   },
   { key:'expira_90z', label:'Expiră 90z',  color:G.yellow, bg:G.yellowDim },
   { key:'ok',         label:'În regulă',   color:G.green,  bg:G.greenDim  },
+  // activ nefuncțional / în service: documentul expirat nu mai e alertă (etichetă neutră)
+  { key:'stationar',  label:'În reparație / staționar', color:G.dim, bg:G.border },
 ]
 
 const fmtDate = (d) => d ? new Date(d).toLocaleDateString('ro-RO', { day:'2-digit', month:'2-digit', year:'numeric' }) : '—'
@@ -611,7 +614,7 @@ export function DocumentFormModal({ doc, activId, activList, tipuri, onClose, on
 // LISTA COMPACTĂ — pentru integrare în ActivFormModal (pagina utilajului)
 // ════════════════════════════════════════════════════════════════════════════
 
-export function DocumenteUtilajList({ activId, canEdit, canDelete, showToast }) {
+export function DocumenteUtilajList({ activId, activ, canEdit, canDelete, showToast }) {
   const [docs, setDocs] = useState([])
   const [tipuri, setTipuri] = useState([])
   const [load, setLoad] = useState(true)
@@ -640,10 +643,10 @@ export function DocumenteUtilajList({ activId, canEdit, canDelete, showToast }) 
 
   const enriched = useMemo(() => docs.map(d => {
     const zile = daysUntilToday(d.data_expirare)
-    const status = computeStatus(zile)
+    const status = statusDocumentActiv(computeStatus(zile), activ)
     const tip = tipuri.find(t => t.id === d.tip_id)
     return { ...d, _zile:zile, _status:status, _tipNume: tip?.nume || `tip #${d.tip_id}` }
-  }), [docs, tipuri])
+  }), [docs, tipuri, activ])
 
   return (
     <>
@@ -824,14 +827,14 @@ export default function DocumenteFlotaPage({ active, accessLevel, profile, showT
       const activId = d.entitate_id ?? d.active_id
       const u = activMap[activId] || null
       const zile = daysUntilToday(d.data_expirare)
-      const status = computeStatus(zile)
+      const status = statusDocumentActiv(computeStatus(zile), u)
       const tip = tipuri.find(t => t.id === d.tip_id)
       return { ...d, _utilaj:u, _zile:zile, _status:status, _tipNume: tip?.nume || `tip #${d.tip_id}` }
     })
   }, [docs, activMap, tipuri])
 
   const kpi = useMemo(() => {
-    const k = { total: enriched.length, expirat:0, expira_30z:0, expira_90z:0, ok:0 }
+    const k = { total: enriched.length, expirat:0, expira_30z:0, expira_90z:0, ok:0, stationar:0 }
     for (const d of enriched) k[d._status]++
     return k
   }, [enriched])
@@ -905,6 +908,7 @@ export default function DocumenteFlotaPage({ active, accessLevel, profile, showT
           <option value="expira_30z">Expiră în 30 zile</option>
           <option value="expira_90z">Expiră în 90 zile</option>
           <option value="ok">În regulă</option>
+          <option value="stationar">În reparație / staționar</option>
         </select>
         <input
           type="text"

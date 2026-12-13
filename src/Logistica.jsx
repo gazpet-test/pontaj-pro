@@ -7,11 +7,13 @@ import { stareSectiunePin, scriePin, mesajScriere, PIN_NOU } from './lib/pinQrDr
 
 import { removeLogisticaFiles } from './utils/logisticaStorage.js'
 import { recalculeazaPret, sursaBonComunValida } from './lib/logisticaPrB.js'
+import { filtreazaAlerteActiveStationare, activStationar } from './lib/logisticaActivStationar.js'
 import { confirmaCitiriAlimentari, confirmaAjustareManuala, incarcaSurseMaxime, textSursaValoriiActiv } from './lib/citiriBord.js'
 import { alocaFaraQr } from './alimentariAlocare.js'
 import { separaDejaPrinQr, perimetruCitireQr, citesteQrRezervor, citesteRezervoare, mesajImportFisa } from './lib/importFisaQr.js'  // 07.12.2026: fișa sare peste ce a venit deja prin QR din rezervor
 import { citesteTronsoane, cheieTronson, aplicaTronsonFisa, textRespinseTronson, textTronson, potrivesteFiltruTronson, optiuniFiltruTronson, FILTRU_TOATE, FILTRU_NU_STIU, FILTRU_NECOMPLETAT } from './lib/tronsoaneAlimentari.js'  // 08.12.2026: tronsonul la alimentare
 import LitriTronsonLuna from './LitriTronsonLuna.jsx'
+import LogisticaAlocari from './logisticaAlocari/LogisticaAlocari.jsx'  // 13.12: alocări utilaje pe șantier (prelungire în masă, alocare, închidere, anulare)
 import { paginareKeyset } from './hrDeciziiUtil.js'
 import { STATUS_DESCHIS, FILTRU_BLOCATE, esteTransportBlocat, incarcaTransporturi, filtreazaTransporturi } from './lib/logisticaTransporturi.js'
 import { ziBucuresti } from './adminAlerte.js'
@@ -2606,6 +2608,7 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
           {activ?.id ? (
             <DocumenteUtilajList canDelete={canDelete}
               activId={activ.id}
+              activ={activ}
               canEdit={accessLevel === 'admin' || accessLevel === 'editor'}
               showToast={showToast}
             />
@@ -2975,6 +2978,7 @@ function TabsBar({ tab, setTab, canSeeBotSugestii = false, sugestiiCount = 0, co
     { key: 'service',   icon: '🔧', label: 'Service' },
     { key: 'imprumuturi', icon: '🤝', label: 'Împrumutat / Închiriat' },  // TKT-2026-0127
     { key: 'probleme',  icon: '🚨', label: 'Probleme Parc' },
+    { key: 'alocari',   icon: '🚜', label: 'Alocări utilaje' },
     { key: 'tichete',   icon: '🎫', label: 'Tichete' },
     { key: 'transporturi', icon: '🚚', label: 'Transporturi' },
     { key: 'arhiva',    icon: '📂', label: 'Arhivă Avize' },
@@ -11749,6 +11753,8 @@ export default function LogisticaPage() {
     }
   }, [])
   const [alerteGlobale, setAlerteGlobale] = useState([])
+  // activele nefuncționale / în service nu mai apar în butonul și panoul „Alerte” (filtrul e în ecran, view-ul rămâne neschimbat)
+  const alerteVizibile = useMemo(() => filtreazaAlerteActiveStationare(alerteGlobale, active), [alerteGlobale, active])
   const [showAlerte, setShowAlerte] = useState(false)
   const [citesteOpen, setCitesteOpen] = useState(false)  // 02.07.2026: panel „Citește Orice" (AI Document Router)
   
@@ -11795,7 +11801,7 @@ export default function LogisticaPage() {
   useEffect(() => {
     const params = new URLSearchParams(loc.search)
     const t = params.get('tab')
-    const valid = ['lista','alimentari','documente','service','probleme','tichete','transporturi','arhiva','arhiva_alimentari','bot-sugestii','confirmare_ai','audit_anaf','qr_recon']
+    const valid = ['lista','alimentari','documente','service','probleme','alocari','tichete','transporturi','arhiva','arhiva_alimentari','bot-sugestii','confirmare_ai','audit_anaf','qr_recon']
     if (t && valid.includes(t) && t !== tab) setTab(t)
   }, [loc.search])
   
@@ -12607,6 +12613,7 @@ export default function LogisticaPage() {
     const urgente = []  // <= 7 zile
     const apropiate = []  // 8-30 zile
     active.forEach(a => {
+      if (activStationar(a)) return   // nefuncțional / în service: revizia nu e alertă cât stă (aceeași regulă ca panoul „Alerte”)
       const ment = a.logistica_mentenanta_plan?.[0]
       if (!ment?.urmatoarea_data) return
       const days = daysUntil(ment.urmatoarea_data)
@@ -12665,7 +12672,7 @@ export default function LogisticaPage() {
             📥 Citește Orice
           </button>
         )}
-        <AlerteGlobalButton alerte={alerteGlobale} onClick={() => setShowAlerte(true)} />
+        <AlerteGlobalButton alerte={alerteVizibile} onClick={() => setShowAlerte(true)} />
       </div>
       {/* Etapa 14: Widget Tichete Logistica */}
       {profile && <TicheteWidget departament="logistica" profile={profile} accent={G.orange} />}
@@ -12724,6 +12731,8 @@ export default function LogisticaPage() {
       
       {/* TAB: Service (placeholder) */}
       {tab === 'service' && <ServiceTab canDelete={canDelete} active={active} canEdit={accessLevel === 'admin' || accessLevel === 'editor'} showToast={showToast} />}
+
+      {tab === 'alocari' && <LogisticaAlocari canEdit={accessLevel === 'admin' || accessLevel === 'editor'} />}
 
       {tab === 'imprumuturi' && <ImprumuturiEchipamente active={active} canEdit={accessLevel === 'admin' || accessLevel === 'editor'} showToast={showToast} />}
 
@@ -13593,7 +13602,7 @@ export default function LogisticaPage() {
       <AlerteGlobaleSidebar 
         open={showAlerte}
         onClose={() => setShowAlerte(false)}
-        alerte={alerteGlobale}
+        alerte={alerteVizibile}
         onNavigate={(targetTab, assetId) => {
           setShowAlerte(false)
           setTab(targetTab)

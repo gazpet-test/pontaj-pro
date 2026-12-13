@@ -93,8 +93,8 @@ const pregateste = (drept = true, proiect = true) => {
     executie_tevi: [
       ...Array.from({ length: 50 }, (_, i) => teava(10 + i, '610X7.1', '12.000')),
       teava(100, '610X8.8', '11.500'),
-      { id: 101, pachet_id: 1, poz_in_pachet: 101, tip_rand: 'curba', dimensiune: '610X8', lungime_m: '3.1' },
-      { id: 102, pachet_id: 1, poz_in_pachet: 102, tip_rand: 'curba', dimensiune: '610X10', lungime_m: '3.1' },
+      { id: 101, pachet_id: 1, poz_in_pachet: 101, tip_rand: 'curba', tip: 'CIC', dimensiune: '610X8 15 grade', lungime_m: '3.1' },
+      { id: 102, pachet_id: 1, poz_in_pachet: 102, tip_rand: 'curba', tip: 'CIC', dimensiune: '610X10 30 grade', lungime_m: '3.1' },
     ],
   }
 }
@@ -132,6 +132,12 @@ dom('CtcGenerareIzolatie — rezumat, aparat și ciornă', () => {
     const atasat = vi.fn()
     const m = await monteaza(<CtcGenerareIzolatie cfg={CFG} carte={CARTE} doc={DOC} profile={{ id: 'u1' }} onClose={() => {}} onAtasat={atasat} genereazaPdf={pdf} />)
     await setData(m, 'prima', '2025-07-01')
+    for (const [k, v] of [['sefSantier', 'Nume Sef'], ['controlor', 'Nume Controlor']]) {
+      const el = m.d.querySelector(`[data-semnatar="${k}"]`)
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+      await m.act(async () => { setter.call(el, v); el.dispatchEvent(new window.Event('input', { bubbles: true })) })
+    }
+    await m.asteapta()
     expect(m.d.querySelector('[data-aparat]').textContent).toContain('SER-B')
     expect(fals.upload).toEqual([])
     await m.apasa(m.buton('Generează ciorna'))
@@ -140,6 +146,7 @@ dom('CtcGenerareIzolatie — rezumat, aparat și ciornă', () => {
     expect(a.aparat.serie).toBe('SER-B')
     expect(a.tronsonNr).toBe('3')
     expect(a.obiectiv).toBe('Conductă test')
+    expect(a.semnatari).toEqual({ sefSantier: 'Nume Sef', controlor: 'Nume Controlor' })
     expect(fals.upload[0]).toMatch(/^carte-2\/generat\/55_pv_izolatie_/)
     expect(fals.update[0].patch).toMatchObject({ status: 'incarcat', nr_pagini: 4, fisier_nume: 'CIORNA_PV_verificare_izolatie_T3.pdf' })
     expect(atasat).toHaveBeenCalledTimes(1)
