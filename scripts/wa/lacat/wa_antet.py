@@ -72,60 +72,93 @@ def numere_contact(page):
 # Ctrl+A + Backspace + keyboard.insert_text(nume) — tastatura scrie UNDE E FOCUSUL, deci, daca clicul nu muta focusul in cautare, numele intra
 # in caseta conversatiei deschise (iar Ctrl+A + Backspace sterge ciorna altcuiva). Acum: textul se pune DIRECT in elementul de cautare
 # (locator.fill, ca la colector), se verifica valoarea lui si se verifica ca ciorna conversatiei deschise a ramas EXACT cum era.
-SEL_CAUTARE = '#side input[type="text"], #side [contenteditable="true"][role="textbox"], input[aria-label*="earch"], input[aria-label*="aut"]'
+SEL_CAUTARE = '#side input[type="text"], #side [contenteditable="true"][role="textbox"]'   # DOAR in bara laterala (Jakarinos r1 P1)
 SEL_CASETA = "#main footer [contenteditable='true']"
 
 
 class CautareNesigura(Exception):
-    """cautarea nu s-a putut face verificat (element lipsa / valoare diferita / ciorna conversatiei deschise atinsa): unealta se opreste."""
+    """cautarea / tastarea nu se poate face verificat (element lipsa / ambiguu / citire esuata / valoare diferita / ciorna sau conversatia
+    deschisa schimbata / focus in alta parte): unealta se opreste, fara Enter."""
 
 
 def _text(loc):
+    """textul exact al elementului (input: valoarea); eroare de citire = CautareNesigura (niciodata „lipsa”)."""
     try:
-        v = loc.input_value() if loc.evaluate("e => e.tagName") == "INPUT" else loc.inner_text()
-    except Exception:
-        return None
-    return re.sub(r"[​﻿]", "", v or "")
+        return loc.input_value() if loc.evaluate("e => e.tagName") == "INPUT" else loc.inner_text()
+    except Exception as e:
+        raise CautareNesigura(f"citire esuata ({type(e).__name__})") from None
+
+
+def _unic_vizibil(page, sel, ce):
+    try:
+        v = [x for x in page.locator(sel).all() if x.is_visible()]
+    except Exception as e:
+        raise CautareNesigura(f"{ce}: {type(e).__name__}") from None
+    if len(v) != 1: raise CautareNesigura(f"{ce}: {len(v)} elemente vizibile (trebuie exact 1)")
+    return v[0]
+
+
+def stare_deschisa(page):
+    """(titlul conversatiei deschise, textul EXACT al casetei ei) sau (None, None) daca nicio conversatie nu e deschisa. Caseta ambigua /
+    citire esuata = CautareNesigura."""
+    try:
+        n = page.locator(SEL_CASETA).count()
+    except Exception as e:
+        raise CautareNesigura(f"caseta: {type(e).__name__}") from None
+    if n == 0: return None, None
+    c = _unic_vizibil(page, SEL_CASETA, "caseta conversatiei")
+    try: titlu = citeste_identitate(page)
+    except Exception as e: raise CautareNesigura(f"titlul conversatiei: {type(e).__name__}") from None
+    return titlu, _text(c)
 
 
 def ciorna_deschisa(page):
-    """textul din caseta conversatiei deschise ('' = goala; None = nicio conversatie deschisa)."""
-    c = page.locator(SEL_CASETA)
-    return _text(c.last) if c.count() else None
+    return stare_deschisa(page)[1]
 
 
 def cauta(page, text, asteptare_ms=60000):
-    """Pune `text` in cautarea din bara laterala FARA tastatura (fill pe element) si verifica: (1) valoarea cautarii = text (spatii
-    comprimate); (2) ciorna conversatiei deschise neschimbata. Orice abatere = CautareNesigura (apelantul se opreste; fara Enter)."""
-    inainte = ciorna_deschisa(page)
-    s = page.locator(SEL_CAUTARE).first
-    s.wait_for(timeout=asteptare_ms)
+    """Pune `text` in cautarea din bara laterala FARA tastatura (fill pe elementul unic vizibil din #side) si verifica: (1) valoarea =
+    text (spatii comprimate); (2) conversatia deschisa si ciorna ei EXACT neschimbate. Orice abatere / eroare = CautareNesigura."""
+    inainte = stare_deschisa(page)
+    try: page.locator(SEL_CAUTARE).first.wait_for(timeout=asteptare_ms)
+    except Exception as e: raise CautareNesigura(f"cautarea nu apare ({type(e).__name__})") from None
+    s = _unic_vizibil(page, SEL_CAUTARE, "cautarea")
     tinta = " ".join(str(text).split())
-    s.fill(tinta, timeout=10000)
-    page.wait_for_timeout(300)
+    try: s.fill(tinta, timeout=10000); page.wait_for_timeout(300)
+    except Exception as e: raise CautareNesigura(f"fill esuat ({type(e).__name__})") from None
     v = _text(s)
-    if v is None or " ".join(v.split()) != tinta:
-        raise CautareNesigura(f"cautarea contine {v!r}, nu {tinta!r}")
-    dupa = ciorna_deschisa(page)
-    if inainte is not None and dupa != inainte:
-        raise CautareNesigura("ciorna conversatiei deschise s-a schimbat in timpul cautarii")
+    if " ".join(v.split()) != tinta: raise CautareNesigura(f"cautarea contine {v!r}, nu {tinta!r}")
+    if stare_deschisa(page) != inainte: raise CautareNesigura("conversatia deschisa / ciorna ei s-a schimbat in timpul cautarii")
     return s
 
 
 def goleste_cautarea(page):
-    """Goleste cautarea tot prin fill (fara Ctrl+A / Backspace pe focus); verifica ciorna conversatiei deschise neschimbata."""
-    inainte = ciorna_deschisa(page)
-    s = page.locator(SEL_CAUTARE).first
-    if not s.count(): return
-    s.fill("", timeout=10000)
-    page.wait_for_timeout(200)
-    if inainte is not None and ciorna_deschisa(page) != inainte:
-        raise CautareNesigura("ciorna conversatiei deschise s-a schimbat la golirea cautarii")
+    """Goleste cautarea prin fill('') pe elementul unic din #side; verifica valoarea goala si conversatia + ciorna neschimbate."""
+    inainte = stare_deschisa(page)
+    s = _unic_vizibil(page, SEL_CAUTARE, "cautarea")
+    try: s.fill("", timeout=10000); page.wait_for_timeout(200)
+    except Exception as e: raise CautareNesigura(f"golire esuata ({type(e).__name__})") from None
+    if _text(s).strip(): raise CautareNesigura(f"cautarea nu s-a golit ({_text(s)!r})")
+    if stare_deschisa(page) != inainte: raise CautareNesigura("conversatia deschisa / ciorna ei s-a schimbat la golirea cautarii")
 
 
 def are_focus(loc):
-    """True DOAR daca elementul (sau un descendent al lui) are focusul tastaturii: inainte de orice tastare (Ctrl+A, Backspace, text)."""
+    """True DOAR daca elementul (sau un descendent al lui) are focusul tastaturii."""
     try:
         return bool(loc.evaluate("e => e === document.activeElement || e.contains(document.activeElement)"))
     except Exception:
         return False
+
+
+def tasta(page, loc, tasta_, titlu=None):
+    """O SINGURA tasta, doar cu focusul in `loc` (si, daca e dat, cu titlul conversatiei = `titlu`), verificat chiar inainte. Altfel CautareNesigura."""
+    if not are_focus(loc): raise CautareNesigura(f"focusul nu e in caseta tinta (inainte de {tasta_})")
+    if titlu is not None and citeste_identitate(page) != titlu: raise CautareNesigura("conversatia s-a schimbat (inainte de tastare)")
+    page.keyboard.press(tasta_)
+
+
+def scrie(page, loc, text, titlu=None):
+    """Text, doar cu focusul in `loc` (si titlul conversatiei = `titlu`), verificat chiar inainte. Altfel CautareNesigura."""
+    if not are_focus(loc): raise CautareNesigura("focusul nu e in caseta tinta (inainte de text)")
+    if titlu is not None and citeste_identitate(page) != titlu: raise CautareNesigura("conversatia s-a schimbat (inainte de text)")
+    page.keyboard.insert_text(text)
