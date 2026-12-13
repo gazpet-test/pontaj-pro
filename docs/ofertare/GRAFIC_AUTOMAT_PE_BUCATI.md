@@ -58,16 +58,23 @@ Remedierea: niciun apel nu mai vede tot graficul. Programul împarte lucrul, iar
 - **Agregarea folosește DOAR contractul de azi al întrebării** (câmpurile acceptate de `w_rezultat`, aceeași cheie = un singur rând), fără câmpuri noi și fără chei schimbate. Răspunsul se leagă de cheia originală, inclusiv pentru cheile de parametru verificate de RPC (`parametru.data_oi`, `parametru.echipe.*`, `parametru.utilaje.*`).
   - **Aceeași cheie, conținut identic**: o singură întrebare; în `de_ce` se adaugă „(cerută de P01, P03)”.
   - **Aceeași cheie, conținut diferit**:
-    - păstrează forma primei bucăți (`tip_raspuns`, `unitate`, `optiuni`, `unde_se_salveaza`);
-    - textul celorlalte variante se adaugă în `de_ce`: „Variantă de la P03: …”;
-    - `blocanta` = SAU între variante, la fel `pe_drum_critic`; `activitati` = reuniunea.
-    - Nimic nu se pierde: textul fiecărei variante ajunge la om.
-  - **Limitele de text** (2000 de caractere): dacă textul comasat le depășește, cererea se oprește cu eroare de program care listează conflictul. Nu se taie.
+    - dacă diferă doar textul (`ce_lipseste`, `de_ce`), iar forma e identică (`tip_raspuns`, `unitate`, `optiuni`, `unde_se_salveaza`), se comasează: textul celorlalte variante se adaugă în `de_ce` („Variantă de la P03: …”); `blocanta` și `pe_drum_critic` = SAU; `activitati` = reuniunea;
+    - dacă diferă forma, conflictul e semantic și nu se rezolvă automat: cererea se oprește cu eroare de program care listează variantele, iar omul decide (de ex. alege cheia sau reformulează parametrul).
+  - **Limitele**: dacă textul comasat trece de 2000 de caractere sau reuniunea `activitati` trece de 200 (limita validatorului și a BD), cererea se oprește cu eroare de program care listează conflictul. Nu se taie.
+  - **Chei deja existente în cerere** (unicitatea BD e pe cerere, nu pe iterație; `w_rezultat` ignoră o cheie existentă):
+    - o cheie deja răspunsă = predare respinsă, cu corectură: „cheia X are deja răspunsul Y; folosește-l”;
+    - o cheie deja pusă și încă deschisă se păstrează, iar întrebarea veche rămâne cea afișată;
+    - înainte de salvare, programul verifică că rămâne cel puțin o întrebare blocantă NOUĂ sau deschisă; altfel eroare de program vizibilă, nu un refuz al RPC-ului.
 - **Peste 60 de întrebări distincte** (limita schemei):
   - ordinea e întâi cele blocante, apoi celelalte, fiecare grup în ordinea bucăților;
-  - se predau primele 59, plus o întrebare de informare a programului (cheie `grafic.intrebari_ramase`, tip „text”, `unde_se_salveaza` = „grafic”, neblocantă), cu numărul celor rămase și bucățile lor;
+  - se predau primele 59, plus o întrebare de informare cu cheie unică pe iterație (`grafic.intrebari_ramase.iNN`, tip „text”, `unde_se_salveaza` = „grafic”, neblocantă), cu numărul celor rămase și bucățile lor;
   - prima întrebare e blocantă, deci regula „cel puțin o întrebare blocantă” e respectată.
-- **Restul nu se pierde**: regenerarea e întreagă. După răspunsuri, bucățile care au întrebat rulează din nou și pun iar ce a rămas fără răspuns.
+- **Recuperarea celor rămase**:
+  - fără migrare, nu e deterministă: ele nu se salvează, iar la regenerare bucățile care au întrebat le pot pune din nou sau nu.
+  - **Decizie deschisă pentru owner**:
+    - (A) se acceptă acest risc, pe Șincai improbabil (ținta e mult sub 60);
+    - (B) migrare separată care salvează întrebările amânate (probă pe clonă + „da”-ul owner-ului).
+  - Până la decizie, implementarea merge pe (A), cu riscul scris în raportul cererii.
 
 ### 8. Problemele motorului din iterația anterioară
 - Problema cu cod `Pkk.*` merge la bucata `Pkk`.
@@ -78,7 +85,7 @@ Remedierea: niciun apel nu mai vede tot graficul. Programul împarte lucrul, iar
   - O bucată fără probleme primește aceleași intrări ca la prima iterație.
 
 ## Contractele uneltelor
-Activitățile și legăturile folosesc EXACT elementele din `SCHEMA_PREDARE` de azi (câmpuri obligatorii `cod`, `denumire`; legături cu `de`, `la`, `tip`, `lag_zile`, `motiv`, `control`; aceleași limite și aceeași validare strictă). Se schimbă doar regulile de coduri și listele.
+Activitățile și legăturile folosesc EXACT elementele din `SCHEMA_PREDARE` de azi, cu aceleași limite și aceeași validare strictă. Activitățile au obligatorii `cod` și `denumire`. Legăturile au obligatorii `de`, `la` și `tip`; `lag_zile`, `motiv` și `control` sunt opționale (lipsă = decalaj 0). Legăturile puse de program (jaloanele `Pkk`) sunt complete: `tip` „FS”, `lag_zile` 0, `motiv` „jalon bucată”. Se schimbă doar regulile de coduri și listele.
 - **`preda_cadru`** — `{ termen (obligatoriu), activitati (obligatoriu), legaturi (obligatoriu), note? }`:
   - **`activitati`** (cel mult 80):
     - coduri `C.` + cel mult 38 de caractere;
@@ -141,7 +148,7 @@ Ajung la model ca răspunsuri și parametri ai cererii (date, nu instrucțiuni),
 | Săpătură 250 mc/zi | **ipoteză (normă)** | durata = cantitate / 250, la fel |
 | Achizițiile | **ipoteză** | activități de achiziție integrală la început, cu termenele propuse, cele mai lungi primele |
 | 10–15 zile pentru pașii întrebați | **ipoteză** | se ia 15 (partea sigură) |
-| Marja de siguranță 4–5 zile | **fermă** | 5 zile lucrătoare între `C.FINAL` calculat și termen; motorul raportează lipsa marjei |
+| Marja de siguranță 4–5 zile | **fermă** | verificată de program după motor, nu presupusă: data `C.FINAL` + 5 zile lucrătoare ≤ termen; altfel o problemă globală („marja”) trimisă cadrului la iterația următoare |
 | 8 ore/zi | **fermă** | ziua lucrătoare a motorului |
 | Ture 10 zile lucrate + 4 libere | **nereprezentabilă azi** | motorul (`calendar.js`) are calendar luni–vineri, cu sărbători și opriri, fără ture. Nu se aproximează tacit: rămâne notă în grafic, până la o decizie a owner-ului (A: luni–vineri, ca azi; B: calendar de ture în motor, schimbare separată) |
 
@@ -168,10 +175,12 @@ Cerut la test (13.12.2026):
 8. Repornirea / preluarea pierdută în mijlocul bucăților: la preluarea următoare se pornește de la cadru, iar plafonul cererii include costul primei preluări.
 9. Întrebări:
    - aceeași cheie identică în 2 bucăți → una singură, cu „(cerută de …)”;
-   - aceeași cheie cu conținut diferit → una, cu forma primei și varianta celeilalte în `de_ce`;
+   - aceeași cheie, aceeași formă, text diferit → una, cu varianta celeilalte în `de_ce`;
    - o cheie `parametru.echipe.x` comasată își păstrează tipul „numar”, iar RPC-ul o acceptă;
    - text comasat peste 2000 de caractere → eroare vizibilă;
-   - 70 de întrebări distincte, din care una singură blocantă și ultima în ordinea bucăților → cea blocantă e prima dintre cele 59, plus întrebarea „rămase 11”;
+   - 70 de întrebări distincte, din care una singură blocantă și ultima în ordinea bucăților → cea blocantă e prima dintre cele 59, plus întrebarea „rămase 11” cu cheia iterației;
+   - aceeași cheie cu forme diferite → oprire cu lista variantelor; reuniune peste 200 de activități → oprire;
+   - cheie deja răspunsă → predare respinsă cu răspunsul existent; nicio blocantă nouă sau deschisă → eroare de program înaintea RPC-ului;
    - cadrul întreabă → nicio bucată nu pornește;
    - compatibilitatea cu `w_rezultat`, testată pe forma reală a RPC-ului.
 10. Problemele motorului: problema cu cod `P03.x` ajunge la P03; legătura P02→P03 și problema globală ajung la cadru.
