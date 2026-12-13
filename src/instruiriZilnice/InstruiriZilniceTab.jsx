@@ -12,6 +12,7 @@ import { esteZiLucratoare, formatData, imagineSigura } from '../lib/instruiriZil
 import { listaDeLucru, valideaza, planDocumente, compareTronson } from './instruiriPlan.js'
 import { genereazaSiConfirma } from './instruiriFlux.js'
 import * as api from './instruiriApi.js'
+import { esteTarziu, mesajTrimitere, TEXT_STARE } from './instruiriTrimitere.js'
 
 const Sx = {
   card: { background: G.surface, border: `1px solid ${G.border2}`, borderRadius: 12, padding: '10px 12px', marginBottom: 12 },
@@ -113,9 +114,22 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
   const confirma = () => ruleaza('Confirm…', async inca => {
     const zi = await asiguraZi()
     await genereazaSiConfirma({ client, proiect: ctx.proiect, setari: ctx.setari, data, ziId: zi, randuri, utilaje: ctx.utilaje, roluri: ctx.roluri, pas: t => { if (inca()) setLucru(t) } })
-    if (inca()) setMesaj('Prezența e confirmată, numerele sunt rezervate, PDF-ul e generat și salvat.')
+    if (inca()) setMesaj('Prezența e confirmată, numerele sunt rezervate, PDF-ul e generat și salvat.' + mesajTrimitere(data, new Date(), !!ctx.setari && 'folder_nas' in ctx.setari))
   })
   const anuleaza = () => { if (!window.confirm('Anulezi dosarul zilei? Numerele deja rezervate rămân consumate (document anulat).')) return; return ruleaza('Anulez…', async inca => { await api.anuleazaZi(client, ctx.zi.id); if (inca()) setMesaj('Dosarul a fost anulat.') }) }
+  // „Trimite acum”: în fereastra automată nu e nevoie (se trimite singur); după 09:00 / altă zi cere confirmare explicită (decide și serverul)
+  const trimiteAcum = () => {
+    const tarziu = esteTarziu(data)
+    if (tarziu && !window.confirm('Trimiți PDF-ul după 09:00 (sau pentru altă zi decât azi)? Mailul pleacă ACUM către MP și șeful de șantier.')) return
+    return ruleaza('Trimit pe mail…', async inca => {
+      try { await api.trimiteAcum(client, ctx.zi.id, tarziu) }
+      catch (e) {
+        if (e?.cereConfirmare && window.confirm('Serverul cere confirmare explicită pentru trimiterea de acum. Trimiți?')) await api.trimiteAcum(client, ctx.zi.id, true)
+        else throw e
+      }
+      if (inca()) setMesaj('Documentele au fost trimise pe mail.')
+    })
+  }
   const deschidePdf = () => ruleaza('Deschid PDF-ul…', async () => { const u = await api.urlPdf(client, ctx.zi.pdf_path); window.open(u, '_blank') })
   const scan = f => f && ruleaza('Încarc scanul…', async inca => {
     const { data: { user } } = await client.auth.getUser()
@@ -275,11 +289,21 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
                 : docs.map(d => `${d.tip === 'permis_foc' ? 'Permis foc' : d.tip === 'pv_instruire' ? 'PV instruire' : 'Listă utilaje (' + (ctx.utilaje.length) + ' echipamente)'}${d.tronson_cod ? ' ' + d.tronson_cod : ''}${d.echipa ? ' ' + d.echipa : ''}`).join(' · ')}
             </div>
             {!ingheta && probleme.length > 0 && <div style={{ ...Sx.mic, color: G.red, marginTop: 6 }} data-test="probleme">{probleme.join(' ')}</div>}
+            {ctx.zi?.trimitere_stare && (status === 'confirmat' || status === 'trimis' || (status === 'anulat' && ctx.zi.trimitere_stare !== 'netrimis')) && (   // și pe dosar ANULAT în timpul trimiterii: mailul poate fi plecat
+              <div style={{ ...Sx.mic, marginTop: 6 }} data-test="trimitere">
+                Mail: <b>{TEXT_STARE[ctx.zi.trimitere_stare] || ctx.zi.trimitere_stare}</b>
+                {ctx.zi.trimitere_stare === 'trimis' && ctx.zi.trimis_la ? ` (${new Date(ctx.zi.trimis_la).toLocaleString('ro-RO')}${ctx.zi.trimis_catre?.length ? ' → ' + ctx.zi.trimis_catre.join(', ') : ''})` : ''}
+                {(ctx.zi.trimitere_stare === 'esuat' || ctx.zi.trimitere_stare === 'necunoscut') && ctx.zi.trimitere_eroare ? ` — ${ctx.zi.trimitere_eroare}` : ''}
+                {ctx.zi.trimitere_stare === 'necunoscut' ? ' · verifică în Resend / Trimise înainte să retrimiți' : ''}
+                {' · '}NAS: <b data-test="nas">{ctx.zi.nas_synced ? 'copiat' : (ctx.setari?.folder_nas ? 'în așteptare' : 'fără folder setat')}</b>{!ctx.zi.nas_synced && ctx.zi.nas_eroare ? <span data-test="nas-eroare"> — ultima încercare: {ctx.zi.nas_eroare}</span> : ''}
+              </div>
+            )}
             {!ctx.setari?.cod_transgaz && <div style={{ ...Sx.mic, color: G.yellow, marginTop: 6 }}>Codul Transgaz din subsol nu e setat (⚙️ Setări proiect).</div>}
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             {canEdit && !ingheta && <button style={Sx.inp} disabled={!!lucru} onClick={salveaza} data-test="salveaza">💾 Salvează ciorna</button>}
             {canEdit && !ingheta && <button style={{ ...Sx.inp, background: G.green + '33', fontWeight: 700 }} disabled={!!lucru || probleme.length > 0} onClick={confirma} data-test="confirma">✅ Confirmă prezența și generează PDF</button>}
+            {canEdit && status === 'confirmat' && ['netrimis', 'esuat'].includes(ctx.zi?.trimitere_stare) && <button style={Sx.inp} disabled={!!lucru} onClick={trimiteAcum} data-test="trimite-acum">✉️ Trimite acum</button>}
             {ctx.zi?.pdf_path && <button style={Sx.inp} disabled={!!lucru} onClick={deschidePdf} data-test="pdf">📄 Deschide PDF</button>}
             {canEdit && (status === 'confirmat' || status === 'trimis') && <label style={Sx.inp}>📎 Încarcă scan semnat <input type="file" accept="application/pdf,image/*" style={{ display: 'none' }} onChange={e => { scan(e.target.files?.[0]); e.target.value = '' }} data-test="scan" /></label>}
             {canEdit && (status === 'ciorna' || status === 'confirmat') && ctx.zi && <button style={{ ...Sx.inp, color: G.red }} disabled={!!lucru} onClick={anuleaza} data-test="anuleaza">🗑️ Anulează dosarul</button>}
@@ -290,12 +314,13 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
   )
 }
 
+const FOLDER_NAS_OK = /^[A-Za-z0-9ĂÂÎȘȚăâîșț][A-Za-z0-9ĂÂÎȘȚăâîșț ._()+&,-]{0,119}$/   // aceeași formă ca CHECK-ul din BD (20270226a), fără „..” (verificat separat mai jos)
 // rol (supraveghetor / „ajutat de”) = angajat SAU persoană externă: în select valoarea e „e:<id angajat>” / „x:<id extern>”, în BD două coloane (cel mult una setată)
 const codRol = (emp, ext) => (ext ? 'x:' + ext : emp ? 'e:' + emp : '')
 const decodRol = cod => (String(cod).startsWith('x:') ? { emp: null, ext: Number(String(cod).slice(2)) } : String(cod).startsWith('e:') ? { emp: Number(String(cod).slice(2)), ext: null } : { emp: null, ext: null })
 
 function SetariPanel({ proiect, client, setari, isOwner, activ, lucru, onRuleaza, onSalvat, onEroare }) {
-  const [v, setV] = useState({ instruiri_active: !!setari?.instruiri_active, supraveghetor: codRol(setari?.supraveghetor_employee_id, setari?.supraveghetor_extern_id), ajutor: codRol(setari?.ajutor_permis_employee_id, setari?.ajutor_permis_extern_id), cod_transgaz: setari?.cod_transgaz || '', isu_text: setari?.isu_text || '' })
+  const [v, setV] = useState({ instruiri_active: !!setari?.instruiri_active, supraveghetor: codRol(setari?.supraveghetor_employee_id, setari?.supraveghetor_extern_id), ajutor: codRol(setari?.ajutor_permis_employee_id, setari?.ajutor_permis_extern_id), cod_transgaz: setari?.cod_transgaz || '', isu_text: setari?.isu_text || '', folder_nas: setari?.folder_nas || '' })
   const [angajati, setAngajati] = useState([])
   // coloana „ajutat de” există doar după migrarea 20270224a: select-ul apare când rândul de setări o conține
   const [coloane, setColoane] = useState(setari ? null : undefined)   // fără rând de setări: coloanele se află dintr-o interogare minimă (altfel un proiect nou n-ar putea alege persoana externă din prima)
@@ -303,6 +328,7 @@ function SetariPanel({ proiect, client, setari, isOwner, activ, lucru, onRuleaza
   // persoana externă (coloanele vin cu 20270225a): listele „Personal extern — <firmă>” apar doar când rândul de setări le conține
   const coloanaExtern = setari ? 'supraveghetor_extern_id' in setari : !!coloane?.extern
   useEffect(() => { if (setari) return; api.coloaneSetari(client).then(c => { if (montat.current && activ()) setColoane(c) }).catch(e => { if (montat.current && activ()) onEroare(e) }) }, [client, !!setari]) // eslint-disable-line react-hooks/exhaustive-deps
+  const coloanaNas = setari ? 'folder_nas' in setari : !!coloane?.nas
   const [externi, setExterni] = useState([])
   const [doarContract, setDoarContract] = useState(false)   // implicit oprit: contractul EUROTEAM e pe alt șantier decât Lot 1, deci filtrul ar ascunde firma tocmai acolo
   const [firmeContract, setFirmeContract] = useState(null)
@@ -319,6 +345,11 @@ function SetariPanel({ proiect, client, setari, isOwner, activ, lucru, onRuleaza
       const sup = decodRol(v.supraveghetor), aj = decodRol(v.ajutor)
       const date = { instruiri_active: v.instruiri_active, cod_transgaz: v.cod_transgaz, isu_text: v.isu_text, supraveghetor_employee_id: sup.emp }
       if (coloanaAjutor) date.ajutor_permis_employee_id = aj.emp
+      if (coloanaNas) {
+        const f = v.folder_nas.trim()
+        if (f && (!FOLDER_NAS_OK.test(f) || f.includes('..'))) throw Object.assign(new Error('Folderul NAS nu e valid: un singur nivel, fără bare, două puncte consecutive sau caractere speciale.'), { validare: true })
+        date.folder_nas = f
+      }
       if (coloanaExtern) { date.supraveghetor_extern_id = sup.ext; date.ajutor_permis_extern_id = aj.ext }
       await api.salveazaSetari(client, proiect.id, !!setari, date); if (montat.current && activ()) await onSalvat() } catch (e) { if (montat.current && activ()) onEroare(e) } })
   const seteaza = tip => onRuleaza(async () => { try { await api.seteazaContor(client, proiect.id, tip, Number(contor[tip])); if (montat.current && activ()) await onSalvat() } catch (e) { if (montat.current && activ()) onEroare(e) } })
@@ -340,6 +371,7 @@ function SetariPanel({ proiect, client, setari, isOwner, activ, lucru, onRuleaza
         {coloanaAjutor && <label style={Sx.mic}>Permis foc: „ajutat de”<select disabled={!!lucru} value={v.ajutor} onChange={e => setV({ ...v, ajutor: e.target.value })} style={{ ...Sx.inp, width: '100%' }} data-test="ajutor">{optiuniRol}</select></label>}
         {coloanaExtern && <label style={{ ...Sx.mic, display: 'flex', alignItems: 'center', gap: 6 }}><input type="checkbox" disabled={!!lucru} checked={doarContract} onChange={e => comutaContract(e.target.checked)} data-test="doar-contract" /> doar firme cu contract activ pe acest șantier</label>}
         <label style={Sx.mic}>Cod Transgaz (subsol)<input disabled={!!lucru} value={v.cod_transgaz} onChange={e => setV({ ...v, cod_transgaz: e.target.value })} style={{ ...Sx.inp, width: '100%' }} placeholder="29-30-TGN-HSE-DOC-00001" data-test="cod" /></label>
+        {coloanaNas && <label style={Sx.mic}>Folder NAS (în Proiecte_in_Executie; gol = fără copiere)<input disabled={!!lucru} value={v.folder_nas} onChange={e => setV({ ...v, folder_nas: e.target.value })} style={{ ...Sx.inp, width: '100%' }} placeholder="numele folderului proiectului" data-test="folder-nas" /></label>}
         <label style={Sx.mic}>ISU la care se anunță<input disabled={!!lucru} value={v.isu_text} onChange={e => setV({ ...v, isu_text: e.target.value })} style={{ ...Sx.inp, width: '100%' }} placeholder="ISU DR.TR.SEVERIN" data-test="isu" /></label>
       </div>
       <button style={{ ...Sx.inp, marginTop: 8 }} disabled={!!lucru} onClick={salveaza} data-test="salveaza-setari">Salvează setările</button>

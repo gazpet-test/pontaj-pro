@@ -17,7 +17,7 @@ const dom = JSDOM ? describe : describe.skip
 
 const AZI = '2026-12-14'   // luni
 const PROIECT = { id: 7, nume: 'Lot 1 - Proba', site_id: 4 }
-function clientFals({ semnaturi = null, setari = { proiect_id: 7, instruiri_active: true, cod_transgaz: '29-30-TGN-HSE-DOC-00001', isu_text: 'ISU X', supraveghetor_employee_id: null }, zi = null, erori = {} } = {}) {
+function clientFals({ trimite = null, semnaturi = null, setari = { proiect_id: 7, instruiri_active: true, cod_transgaz: '29-30-TGN-HSE-DOC-00001', isu_text: 'ISU X', supraveghetor_employee_id: null }, zi = null, erori = {} } = {}) {
   const T = {
     executie_proiecte: { maybe: { id: 7, nume: 'Lot 1 - Proba', site_id: 4, mp_employee_id: 10, sef_santier_employee_id: 11 } },
     instruiri_proiect_setari: { maybe: setari }, instruiri_zi: { maybe: zi }, instruiri_prezenta: [], instruiri_zi_doc: [],
@@ -32,7 +32,7 @@ function clientFals({ semnaturi = null, setari = { proiect_id: 7, instruiri_acti
     rpc: async (n, args) => { apeluri.push([n, args]); if (erori[n]) return { data: null, error: erori[n] }; if (n === 'fn_instruiri_prezenta_seteaza') { T.instruiri_prezenta.length = 0; T.instruiri_prezenta.push(...args.p_randuri.map(r => ({ ...r, tronson_cod: r.tronson_cod, confirmat_la: args.p_confirma ? '2026-12-14T08:00:00Z' : null }))) } if (n === 'fn_instruiri_zi_deschide') return { data: 99, error: null }; if (n === 'fn_instruiri_invitatie_creeaza') return { data: { token: 'a'.repeat(64), expira_la: '2026-12-16T08:00:00Z' }, error: null }; if (n === 'fn_instruiri_rezerva_numere') return { data: [{ tip: 'permis_foc', tronson_cod: 'T1', echipa: null, numar_text: '1' }, { tip: 'pv_instruire', tronson_cod: 'T1', echipa: null, numar_text: '1' }], error: null }; return { data: 1, error: null } },
     storage: { from: () => ({ upload: async () => ({ error: null }), createSignedUrl: async () => ({ data: { signedUrl: 'http://x' }, error: null }) }) },
     auth: { getUser: async () => ({ data: { user: { id: 'u1' } } }) },
-    functions: { invoke: async (n, o) => { apeluri.push(['functions:' + n, o?.body]); if (erori.semnaturi) return { data: null, error: erori.semnaturi }; return { data: { ok: true, semnaturi: semnaturi ?? { 1: { activa: null, asteptare: null }, 2: { activa: null, asteptare: null } } }, error: null } } },
+    functions: { invoke: async (n, o) => { apeluri.push(['functions:' + n, o?.body]); if (n === 'instruiri-trimite') return trimite ? trimite(o) : { data: { ok: true, mesaj: 'trimis' }, error: null }; if (erori.semnaturi) return { data: null, error: erori.semnaturi }; return { data: { ok: true, semnaturi: semnaturi ?? { 1: { activa: null, asteptare: null }, 2: { activa: null, asteptare: null } } }, error: null } } },
   }
 }
 let curata = []
@@ -335,6 +335,70 @@ dom('InstruiriZilniceTab (jsdom + react-dom)', () => {
     expect([...u.d.querySelectorAll('img')].map(i => i.getAttribute('src')).filter(x => /^https?:/.test(x))).toEqual([])
     expect(u.q('semn-eroare').textContent).toMatch(/Răspuns incomplet/)   // imagini care nu sunt data-URL = eroare (nu se randează nimic, nu se generează PDF)
     expect(u.q('vezi')).toBeNull()
+  })
+  const ZI_CONF = (o = {}) => ({ id: 99, status: 'confirmat', pdf_path: '7/instruiri/2026-12-14/x.pdf', trimitere_stare: 'netrimis', nas_synced: false, ...o })
+  const SEM_GOL = { 1: { activa: null, asteptare: null }, 2: { activa: null, asteptare: null } }
+  it('„Trimite acum”: apare pe dosar confirmat cu trimitere netrimisă și cu coloanele din 20270226a', async () => {
+    const u = await monteaza(clientFals({ zi: ZI_CONF(), semnaturi: SEM_GOL })); expect(u.q('trimite-acum')).not.toBeNull()
+  })
+  it('„Trimite acum”: apare și după un eșec (retrimitere explicită)', async () => {
+    const u = await monteaza(clientFals({ zi: ZI_CONF({ trimitere_stare: 'esuat', trimitere_eroare: 'Resend 422' }), semnaturi: SEM_GOL })); expect(u.q('trimite-acum')).not.toBeNull()
+  })
+  for (const [nume, zi] of [['în curs', ZI_CONF({ trimitere_stare: 'in_curs' })], ['trimis', ZI_CONF({ status: 'trimis', trimitere_stare: 'trimis', trimis_la: '2026-12-14T06:10:00Z', trimis_catre: ['a@b.ro'] })],
+    ['rezultat necunoscut (nu se retrimite orbește)', ZI_CONF({ trimitere_stare: 'necunoscut' })], ['bază fără 20270226a (fără coloană)', ZI_CONF({ trimitere_stare: undefined })]]) {
+    it(`„Trimite acum”: NU apare când trimiterea e ${nume}`, async () => {
+      const u = await monteaza(clientFals({ zi, semnaturi: SEM_GOL })); expect(u.q('trimite-acum')).toBeNull()
+    })
+  }
+  it('„Trimite acum” fără drept de editare: nu apare', async () => {
+    const u = await monteaza(clientFals({ zi: ZI_CONF(), semnaturi: SEM_GOL }), { canEdit: false }); expect(u.q('trimite-acum')).toBeNull()
+  })
+  it('„Trimite acum” pe un dosar din altă zi: cere confirmare explicită (dialog); refuzul = nimic trimis; acceptul = apel cu confirma_tarziu = true', async () => {
+    const c = clientFals({ zi: ZI_CONF(), semnaturi: SEM_GOL }); const u = await monteaza(c)
+    u.d.defaultView.confirm = () => false
+    await u.apasa(u.q('trimite-acum')); expect(c.apeluri.filter(a => a[0] === 'functions:instruiri-trimite')).toHaveLength(0)
+    u.d.defaultView.confirm = () => true
+    await u.apasa(u.q('trimite-acum'))
+    expect(c.apeluri.find(a => a[0] === 'functions:instruiri-trimite')[1]).toEqual({ zi_id: 99, confirma_tarziu: true }); expect(u.q('mesaj').textContent).toMatch(/trimise pe mail/)
+  })
+  it('„Trimite acum”: serverul cere confirmare (409) → se întreabă o dată și se reia cu confirma_tarziu = true; eroarea serverului rămâne vizibilă', async () => {
+    let n = 0
+    const c = clientFals({ zi: ZI_CONF(), semnaturi: SEM_GOL, trimite: async o => (o.body.confirma_tarziu ? { data: { ok: true }, error: null } : { data: null, error: { message: 'non-2xx', context: { json: async () => ({ ok: false, mesaj: 'cere confirmare explicita', cere_confirmare: true }) } } }) })
+    const u = await monteaza(c); u.d.defaultView.confirm = () => { n++; return true }
+    await u.apasa(u.q('trimite-acum')); expect(n).toBe(1)   // dosarul e din altă zi: o singură întrebare, apelul pleacă direct cu confirmarea
+  })
+  it('„Trimite acum”: eroarea serverului (rezultat necunoscut) rămâne vizibilă, cu mesajul serverului', async () => {
+    const c2 = clientFals({ zi: ZI_CONF(), semnaturi: SEM_GOL, trimite: async () => ({ data: null, error: { message: 'non-2xx', context: { json: async () => ({ ok: false, stare: 'necunoscut', mesaj: 'Rezultat necunoscut: verifică în Resend / Trimise înainte să retrimiți.' }) } } }) })
+    const v = await monteaza(c2); v.d.defaultView.confirm = () => true
+    await v.apasa(v.q('trimite-acum')); expect(v.q('eroare').textContent).toMatch(/Rezultat necunoscut/)
+  })
+  it('starea trimiterii și a NAS apare pe dosar: netrimis / trimis (cu destinatari) / eșuat (cu motiv) / necunoscut; NAS: în așteptare / copiat / fără folder', async () => {
+    let u = await monteaza(clientFals({ zi: ZI_CONF({ trimitere_stare: 'esuat', trimitere_eroare: 'Resend 422' }), semnaturi: SEM_GOL }))
+    expect(u.q('trimitere').textContent).toMatch(/eșuat.*Resend 422/); expect(u.q('nas').textContent).toBe('fără folder setat'); expect(u.q('nas-eroare')).toBeNull()
+  })
+  it('NAS: ultimul eșec al workerului se vede pe dosar cât timp nu e copiat', async () => {
+    const u = await monteaza(clientFals({ zi: ZI_CONF({ nas_eroare: 'folderul proiectului nu exista pe NAS' }), semnaturi: SEM_GOL, setari: { proiect_id: 7, instruiri_active: true, cod_transgaz: 'C', isu_text: 'I', supraveghetor_employee_id: null, folder_nas: 'Lot 1' } }))
+    expect(u.q('nas').textContent).toBe('în așteptare'); expect(u.q('nas-eroare').textContent).toMatch(/folderul proiectului nu exista/)
+  })
+  it('dosar ANULAT în timpul trimiterii: starea „rezultat necunoscut” rămâne vizibilă (mailul poate fi plecat); fără stare de trimitere pe anulat netrimis', async () => {
+    const u = await monteaza(clientFals({ zi: ZI_CONF({ status: 'anulat', trimitere_stare: 'necunoscut', trimitere_eroare: 'mail plecat, dar dosarul nu mai e confirmat' }), semnaturi: SEM_GOL }))
+    expect(u.q('trimitere').textContent).toMatch(/rezultat necunoscut.*dosarul nu mai e confirmat.*verifică în Resend/)
+  })
+  it('dosar anulat NETRIMIS: nu se arată starea trimiterii', async () => {
+    const u = await monteaza(clientFals({ zi: ZI_CONF({ status: 'anulat', trimitere_stare: 'netrimis' }), semnaturi: SEM_GOL })); expect(u.q('trimitere')).toBeNull()
+  })
+  it('starea „trimis”: ora și destinatarii; NAS copiat', async () => {
+    const u = await monteaza(clientFals({ zi: ZI_CONF({ status: 'trimis', trimitere_stare: 'trimis', trimis_la: '2026-12-14T06:10:00Z', trimis_catre: ['mp@t.ro', 'sef@t.ro'], nas_synced: true }), semnaturi: SEM_GOL }))
+    expect(u.q('trimitere').textContent).toMatch(/trimis.*mp@t\.ro, sef@t\.ro/); expect(u.q('nas').textContent).toBe('copiat')
+  })
+  it('setări: câmpul „Folder NAS” apare cu coloana, se salvează tăiat; format invalid (..) e refuzat înainte de scriere', async () => {
+    const mk = () => { const upd = []; const c = clientFals({ setari: { proiect_id: 7, instruiri_active: true, cod_transgaz: 'C', isu_text: 'I', supraveghetor_employee_id: null, folder_nas: null } }); const f = c.from; c.from = t => { const q = f(t); if (t === 'instruiri_proiect_setari') q.update = v => ({ eq: () => ({ select: () => { upd.push(v); return Promise.resolve({ data: [{ proiect_id: 7 }], error: null }) } }) }); return q }; return { c, upd } }
+    let { c, upd } = mk(); let u = await monteaza(c); await u.apasa(u.q('setari-buton'))
+    const inp = u.q('folder-nas'); expect(inp).not.toBeNull()
+    const set = Object.getOwnPropertyDescriptor(u.d.defaultView.HTMLInputElement.prototype, 'value').set
+    const scrie = async v => { set.call(inp, v); inp.dispatchEvent(new u.d.defaultView.Event('input', { bubbles: true })); await u.apasa(u.q('salveaza-setari')) }
+    await scrie('a..b'); expect(upd).toHaveLength(0); expect(u.q('eroare').textContent).toMatch(/Folderul NAS nu e valid/)
+    await scrie('  Lot 1 - Prunisor  '); expect(upd[0]).toMatchObject({ folder_nas: 'Lot 1 - Prunisor' })
   })
   it('dosar confirmat: câmpurile înghețate, PDF și scan disponibile, fără butonul de confirmare', async () => {
     const u = await monteaza(clientFals({ zi: { id: 99, status: 'confirmat', pdf_path: '7/2026-12-14/x.pdf' } }))
