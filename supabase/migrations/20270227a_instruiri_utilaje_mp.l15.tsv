@@ -1,7 +1,7 @@
 # L15 v2 - manifestul diferentelor pentru 20270227a_instruiri_utilaje_mp (AMPRENTA_GLOBALA v2); familie TAB eticheta TAB operatie TAB amprenta
 # generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 6175f4ad270c8d78a411e1d21a0ac074a091efa8ebdd48e6da51ef97f7c58dac
 # clona: server_version_num 170006, rol postgres
-# clona: GLOBAL inainte 32cc5ca86ddf25b8ffafa3a525a80cfa (31096 randuri), dupa c31faf7cf18e5fb3d9aedaaf3173ca63 (31130 randuri); 34 obiecte
+# clona: GLOBAL inainte f87c6e6bd973cc581173de8094ca8c0d (31148 randuri), dupa c43ed5415f513a979e632e6015035334 (31182 randuri); 34 obiecte
 coloana	coloana public.logistica_alocari_jurnal.actiune	creat	6677a222cc5a4ed72ed8d79b9ed4e1ad
 coloana	coloana public.logistica_alocari_jurnal.active_id	creat	b28921bbeecce785ee2936061ff9715e
 coloana	coloana public.logistica_alocari_jurnal.alocare_id	creat	4507a7aa561083e0e17ae1e882ffcc6a
