@@ -366,7 +366,7 @@ export default function TvSantier({ reimprospatareMs = REIMPROSPATARE_MS, timeou
         </div>
         <div style={S.celula}>
           <div style={S.etichetaMica}>Vremea acum</div>
-          <div style={S.valoareMare}>{m?.curent ? `${iconMeteo(m.curent.icon)} ${Math.round(m.curent.temp)}°` : ''}</div>
+          <div style={S.valoareMare}>{m?.curent ? `${iconMeteo(m.curent.icon)} ${Math.round(m.curent.temp)}°` : '—'}</div>
         </div>
         <div style={{ ...S.celula, background: alerteRosii.length ? '#5A1114' : G.card }}>
           <div style={S.etichetaMica}>Alerte</div>
