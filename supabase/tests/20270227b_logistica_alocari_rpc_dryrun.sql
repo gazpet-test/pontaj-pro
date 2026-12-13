@@ -76,6 +76,10 @@ BEGIN
   IF pg_temp.incearca(format('SELECT public.fn_logistica_alocari_aloca(%s, %s, %L, %L, NULL)', a, s1, d0 + 16, d0 + 25)) IS DISTINCT FROM '23514' THEN RAISE EXCEPTION 'alocare ulterioara in perioada'; END IF;
   -- inchidere: de la data de start sau mai devreme = refuz (se foloseste anulare); dupa sfarsit +1 = refuz; valida; a doua oara = refuz
   IF pg_temp.incearca(format('SELECT public.fn_logistica_alocari_inchide(%s, %L)', a3, d0 + 20)) IS DISTINCT FROM '23514' THEN RAISE EXCEPTION 'inchidere la data de start'; END IF;
+  -- trecutul nu se rescrie: inchidere cu data din trecut = refuz; mutare cu data din trecut peste o alocare existenta = refuz; mutare la data de START a alocarii existente = refuz (fara perioade inversate)
+  IF pg_temp.incearca(format('SELECT public.fn_logistica_alocari_inchide(%s, %L)', a1, d0 - 1)) IS DISTINCT FROM '23514' THEN RAISE EXCEPTION 'inchidere cu data din trecut'; END IF;
+  IF pg_temp.incearca(format('SELECT public.fn_logistica_alocari_aloca(%s, %s, %L, %L, %s)', a, s2, d0 - 1, d0 + 3, a1)) IS DISTINCT FROM '23514' THEN RAISE EXCEPTION 'mutare cu data din trecut peste alocare existenta'; END IF;
+  IF pg_temp.incearca(format('SELECT public.fn_logistica_alocari_aloca(%s, %s, %L, %L, %s)', a, s2, d0 - 10, d0 + 3, a1)) IS DISTINCT FROM '23514' THEN RAISE EXCEPTION 'mutare la data de start a alocarii existente (a1 incepe la d0-10)'; END IF;
   IF pg_temp.incearca(format('SELECT public.fn_logistica_alocari_inchide(%s, %L)', a1, d0 + 17)) IS DISTINCT FROM '23514' THEN RAISE EXCEPTION 'inchidere dupa sfarsit'; END IF;
   r := public.fn_logistica_alocari_inchide(a1, d0 + 8);
   IF NOT EXISTS (SELECT 1 FROM public.logistica_alocari x WHERE x.id = a1 AND x.data_end = d0 + 7 AND (x.data_finalizare AT TIME ZONE 'Europe/Bucharest')::date = d0 + 8 AND x.observatii_finalizare LIKE 'Inchisa de %(Logistica)%')
@@ -83,6 +87,7 @@ BEGIN
   IF pg_temp.incearca(format('SELECT public.fn_logistica_alocari_inchide(%s, %L)', a1, d0 + 8)) IS DISTINCT FROM '23514' THEN RAISE EXCEPTION 'a doua inchidere'; END IF;
   -- anulare: motiv scurt = 22023; alocare inceputa = 23514 (a2 a inceput); valida (a3 nu a inceput)
   IF pg_temp.incearca(format('SELECT public.fn_logistica_alocari_anuleaza(%s, ''ab'')', a3)) IS DISTINCT FROM '22023' THEN RAISE EXCEPTION 'motiv scurt'; END IF;
+  IF pg_temp.incearca(format('SELECT public.fn_logistica_alocari_anuleaza(%s, %L)', a3, chr(9) || chr(9) || chr(9) || chr(10))) IS DISTINCT FROM '22023' THEN RAISE EXCEPTION 'motiv doar din taburi / newline'; END IF;
   IF pg_temp.incearca(format('SELECT public.fn_logistica_alocari_anuleaza(%s, ''motiv de test'')', (SELECT v::int FROM lg_fix WHERE k='a2'))) IS DISTINCT FROM '23514' THEN RAISE EXCEPTION 'anulare alocare inceputa'; END IF;
   r := public.fn_logistica_alocari_anuleaza(a3, 'introdusa gresit');
   IF NOT EXISTS (SELECT 1 FROM public.logistica_alocari x WHERE x.id = a3 AND x.status = 'respinsa' AND x.motiv_respingere LIKE 'Anulata de %(Logistica)%introdusa gresit') OR NOT EXISTS (SELECT 1 FROM public.logistica_alocari_jurnal j WHERE j.alocare_id = a3 AND j.actiune = 'anuleaza') THEN RAISE EXCEPTION 'anulare: %', r; END IF;

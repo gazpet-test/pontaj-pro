@@ -114,6 +114,9 @@ BEGIN
    WHERE x.active_id = p_active AND x.status = 'aprobata' AND x.data_start <= p_data_start AND (x.data_end IS NULL OR x.data_end >= p_data_start)
      AND (x.data_finalizare IS NULL OR (x.data_finalizare AT TIME ZONE 'Europe/Bucharest')::date > p_data_start);
   IF cardinality(v_acoperitoare) > 1 THEN RAISE EXCEPTION 'utilajul are mai multe alocari suprapuse la acea data (%): se rezolva intai (inchide / anuleaza)', v_acoperitoare USING ERRCODE = 'check_violation'; END IF;
+  -- mutarea INCHIDE alocarea de pe alt site: nu rescrie trecutul (data mutarii >= azi) si nu produce perioade inversate (alocarea veche trebuie sa fi inceput inainte de data mutarii)
+  IF cardinality(v_acoperitoare) > 0 AND p_data_start < v_azi THEN RAISE EXCEPTION 'mutarea inchide alocarea existenta: data trebuie sa fie azi sau mai tarziu (trecutul nu se rescrie)' USING ERRCODE = 'check_violation'; END IF;
+  IF EXISTS (SELECT 1 FROM public.logistica_alocari x WHERE x.id = ANY (v_acoperitoare) AND x.data_start >= p_data_start) THEN RAISE EXCEPTION 'alocarea existenta incepe chiar la data mutarii: se foloseste „Anuleaza” (daca nu a inceput) sau se alege o data ulterioara' USING ERRCODE = 'check_violation'; END IF;
   IF p_alocare_vazuta IS DISTINCT FROM v_acoperitoare[1] THEN RAISE EXCEPTION 'starea utilajului s-a schimbat intre timp (alt cont l-a alocat / mutat): reincarca lista' USING ERRCODE = 'check_violation'; END IF;
   IF EXISTS (SELECT 1 FROM public.logistica_alocari x WHERE x.id = ANY (v_acoperitoare) AND x.site_id = p_site) THEN RAISE EXCEPTION 'utilajul e deja alocat pe acest site la acea data' USING ERRCODE = 'check_violation'; END IF;
   SELECT coalesce(array_agg(x.id ORDER BY x.id), ARRAY[]::integer[]) INTO v_altele FROM public.logistica_alocari x
@@ -138,7 +141,7 @@ BEGIN
   RETURN jsonb_build_object('alocare_id', v_id, 'actiune', v_act, 'inchise', to_jsonb(v_inchise));
 END $fn$;
 
--- închidere de la o dată (utilajul pleacă de pe site): nu rescrie trecutul (data > data_start, în ultimele 30 de zile / viitor)
+-- închidere de la o dată (utilajul pleacă de pe site): nu rescrie trecutul (data între azi și azi+366, data > data_start)
 CREATE FUNCTION public.fn_logistica_alocari_inchide(p_alocare integer, p_data date) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
 DECLARE
@@ -147,7 +150,7 @@ BEGIN
   IF v_uid IS NULL THEN RAISE EXCEPTION 'identitate lipsa' USING ERRCODE = 'insufficient_privilege'; END IF;
   IF NOT public.fn_logistica_alocari_poate_scrie() THEN RAISE EXCEPTION 'fara drept de scriere in Logistica' USING ERRCODE = 'insufficient_privilege'; END IF;
   IF p_alocare IS NULL OR p_data IS NULL THEN RAISE EXCEPTION 'alocarea si data sunt obligatorii' USING ERRCODE = 'invalid_parameter_value'; END IF;
-  IF p_data < v_azi - 30 OR p_data > v_azi + 366 THEN RAISE EXCEPTION 'data in afara limitelor (intre azi-30 si azi+366)' USING ERRCODE = 'check_violation'; END IF;
+  IF p_data < v_azi OR p_data > v_azi + 366 THEN RAISE EXCEPTION 'data in afara limitelor (intre azi si azi+366: trecutul nu se rescrie)' USING ERRCODE = 'check_violation'; END IF;
   PERFORM 1 FROM public.logistica_active a WHERE a.id = (SELECT x.active_id FROM public.logistica_alocari x WHERE x.id = p_alocare) FOR UPDATE;
   SELECT x.id, x.active_id, x.site_id, x.status, x.data_start, x.data_end, x.data_finalizare INTO r FROM public.logistica_alocari x WHERE x.id = p_alocare FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'alocare inexistenta' USING ERRCODE = 'check_violation'; END IF;
@@ -167,11 +170,11 @@ END $fn$;
 CREATE FUNCTION public.fn_logistica_alocari_anuleaza(p_alocare integer, p_motiv text) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
 DECLARE
-  v_uid uuid := auth.uid(); v_azi date := public.fn_alocari_ziua_ro(); v_nume text; r record; v_motiv text := btrim(coalesce(p_motiv, ''));
+  v_uid uuid := auth.uid(); v_azi date := public.fn_alocari_ziua_ro(); v_nume text; r record; v_motiv text := btrim(coalesce(p_motiv, ''), ' ' || chr(9) || chr(13) || chr(10));
 BEGIN
   IF v_uid IS NULL THEN RAISE EXCEPTION 'identitate lipsa' USING ERRCODE = 'insufficient_privilege'; END IF;
   IF NOT public.fn_logistica_alocari_poate_scrie() THEN RAISE EXCEPTION 'fara drept de scriere in Logistica' USING ERRCODE = 'insufficient_privilege'; END IF;
-  IF p_alocare IS NULL OR length(v_motiv) < 3 OR length(v_motiv) > 300 THEN RAISE EXCEPTION 'alocarea si un motiv de 3-300 de caractere sunt obligatorii' USING ERRCODE = 'invalid_parameter_value'; END IF;
+  IF p_alocare IS NULL OR length(v_motiv) < 3 OR length(v_motiv) > 300 OR v_motiv ~ '^[[:space:]]*$' THEN RAISE EXCEPTION 'alocarea si un motiv de 3-300 de caractere sunt obligatorii' USING ERRCODE = 'invalid_parameter_value'; END IF;
   PERFORM 1 FROM public.logistica_active a WHERE a.id = (SELECT x.active_id FROM public.logistica_alocari x WHERE x.id = p_alocare) FOR UPDATE;
   SELECT x.id, x.active_id, x.site_id, x.status, x.data_start, x.data_finalizare INTO r FROM public.logistica_alocari x WHERE x.id = p_alocare FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'alocare inexistenta' USING ERRCODE = 'check_violation'; END IF;

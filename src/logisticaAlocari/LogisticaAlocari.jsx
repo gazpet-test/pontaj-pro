@@ -20,7 +20,9 @@ const plus = (d, n) => { const x = new Date(d + 'T12:00:00Z'); x.setUTCDate(x.ge
 const fmt = d => (d ? String(d).split('-').reverse().join('.') : '—')
 const textEroare = e => { const m = e?.message || String(e || 'eroare necunoscută'); return api.MIGRARE_ALOCARI_LIPSA.test(m) ? 'Panoul de alocări nu e disponibil încă (baza de date nu are migrarea 20270227b aplicată).' : m }
 
-export default function LogisticaAlocari({ client = supabase, canEdit = false, azi = ziBucuresti() }) {
+export default function LogisticaAlocari({ client = supabase, canEdit: canEditPagina = false, azi = ziBucuresti() }) {
+  const [dreptModul, setDreptModul] = useState(false)   // dreptul REAL din BD (owner / logistica / logistica.active admin|editor), aliniat cu RPC-urile; pagina știe doar intrarea „logistica”
+  const canEdit = canEditPagina || dreptModul
   const [data, setData] = useState(azi)
   const [mod, setMod] = useState('active')
   const [siteId, setSiteId] = useState('')
@@ -49,7 +51,8 @@ export default function LogisticaAlocari({ client = supabase, canEdit = false, a
   }, [client, data, mod, siteId, doarMp])
   useEffect(() => { incarca() }, [incarca])
   useEffect(() => () => { gen.current.invalideaza(); act.current++ }, [])
-  useEffect(() => { act.current++; ocupat.current = false; setLucru(false) }, [data, mod, siteId, doarMp])
+  // acțiunile (prelungire / alocare / închidere / anulare) NU depind de filtre: schimbarea filtrului nu atinge garda și nu ascunde rezultatul unei scrieri în curs
+  useEffect(() => { let viu = true; api.areDreptScriere(client).then(d => { if (viu) setDreptModul(!!d) }).catch(() => {}); return () => { viu = false } }, [client])
   useEffect(() => {
     let viu = true
     Promise.all([api.citesteSiteuri(client), canEdit ? api.citesteUtilajeFunctionale(client) : Promise.resolve([])]).then(([s, u]) => { if (viu) { setSiteuri(s); setUtilaje(u) } }).catch(e => { if (viu) setEroare(textEroare(e)) })

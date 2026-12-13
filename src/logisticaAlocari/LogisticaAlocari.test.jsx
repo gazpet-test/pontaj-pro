@@ -82,6 +82,15 @@ dom('LogisticaAlocari', () => {
     u.window.prompt = () => 'introdusă greșit'; globalThis.window.prompt = u.window.prompt
     await u.apasa(u.qa('alocari-anuleaza')[0]); expect(c.apeluri[0]).toEqual(['fn_logistica_alocari_anuleaza', { p_alocare: 10, p_motiv: 'introdusă greșit' }])
   })
+  it('schimbarea filtrului în timpul unei acțiuni NU deblochează comenzile; rezultatul scrierii se vede după ce se termină', async () => {
+    let termina; const c = clientFals({ rpc: () => new Promise(r => { termina = r }) }); const u = await monteaza(c)
+    u.window.prompt = () => 'introdusă greșit'; globalThis.window.prompt = u.window.prompt
+    await u.apasa(u.qa('alocari-anuleaza')[0])   // RPC agățat
+    await u.alege(u.q('alocari-mod'), 'toate')
+    expect(u.qa('alocari-anuleaza')[0].disabled).toBe(true)
+    termina({ data: { ok: true }, error: null }); await u.apasa(u.q('alocari-doar-mp')); await u.apasa(u.q('alocari-doar-mp'))
+    expect(u.q('alocari-mesaj').textContent).toMatch(/a fost anulată/)
+  })
   it('alocare / mutare: citește alocarea curentă (alocarea văzută), cere confirmare pentru mutare și o trimite', async () => {
     const c = clientFals(); const u = await monteaza(c)
     await u.alege(u.q('alocari-utilaj'), '2'); await u.alege(u.q('alocari-site-nou'), '4')

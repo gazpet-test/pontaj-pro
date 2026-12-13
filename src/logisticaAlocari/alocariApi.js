@@ -38,6 +38,16 @@ export async function citesteUtilajeFunctionale(client) {
   const det = await detalii(client, bune.map(a => a.id))
   return bune.map(a => ({ id: a.id, eticheta: det.get(a.id)?.eticheta || `utilaj #${a.id}` })).sort((x, y) => x.eticheta.localeCompare(y.eticheta, 'ro'))
 }
+// dreptul de scriere în Logistică, ca în RPC-uri: owner SAU user_module_access logistica / logistica.active cu nivel admin / editor (doar pentru afișarea butoanelor; BD-ul decide)
+export async function areDreptScriere(client) {
+  const { data: { user } = {} } = (await client.auth?.getUser?.()) || {}
+  if (!user) return false
+  const [{ data: pr }, { data: acc }] = await Promise.all([
+    client.from('profiles').select('is_owner').eq('id', user.id).maybeSingle(),
+    client.from('user_module_access').select('module,access_level').eq('profile_id', user.id).in('module', ['logistica', 'logistica.active']),
+  ])
+  return !!pr?.is_owner || (acc || []).some(a => ['admin', 'editor'].includes(a.access_level))
+}
 export const prelungeste = async (client, ids, dataEnd) => ok(await client.rpc('fn_logistica_alocari_prelungeste', { p_alocari: ids, p_data_end: dataEnd }))
 export const aloca = async (client, { activeId, siteId, dataStart, dataEnd, alocareVazuta }) => ok(await client.rpc('fn_logistica_alocari_aloca', { p_active: activeId, p_site: siteId, p_data_start: dataStart, p_data_end: dataEnd, p_alocare_vazuta: alocareVazuta ?? null }))
 export const inchide = async (client, alocareId, data) => ok(await client.rpc('fn_logistica_alocari_inchide', { p_alocare: alocareId, p_data: data }))
