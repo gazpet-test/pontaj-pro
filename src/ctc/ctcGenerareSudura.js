@@ -15,6 +15,7 @@ import { esteProba } from './ctcUtil.js'
 import { estePozitieIzolatie, TIP_IZOLATIE } from './ctcGenerareIzolatie.js'
 import { estePozitieProtectie, TIP_PROTECTIE } from './ctcGenerareProtectie.js'
 import { tipMaterial, TIP_PVRC } from './ctcGenerarePvrc.js'
+import { esteTabelSudori, TIP_SUDORI } from './ctcTabelSudori.js'
 
 export const TIPURI_GENERARE = {
   tabel_sudura: { titlu: 'Tabel de execuție a sudurilor', fisier: 'Tabel_executie_suduri' },
@@ -23,6 +24,7 @@ export const TIPURI_GENERARE = {
   [TIP_IZOLATIE]: { titlu: 'PV verificare izolație', fisier: 'PV_verificare_izolatie' },
   [TIP_PROTECTIE]: { titlu: 'PV verificare protecție mecanică', fisier: 'PV_verificare_protectie_mecanica' },
   [TIP_PVRC]: { titlu: 'PVRC materiale', fisier: 'PVRC_materiale' },
+  [TIP_SUDORI]: { titlu: 'Tabel sudori autorizați', fisier: 'Tabel_sudori_autorizati' },
 }
 export const PREFIX_CIORNA = 'CIORNA_'
 export const DIR_GENERAT = 'generat'
@@ -41,8 +43,8 @@ const RE_BULETIN_VT = /\bbuletin(?:ul)?\b.*(?:\bvizual|\bvt\b)/
 const RE_NDT = /\b(?:ndt|nedistructiv\w*|radiograf\w*|ultrason\w*|pa-?ut|centralizator)\b/
 export function tipGenerare(doc) {
   if (!doc) return null
-  // PVRC materiale: pe LOT, deci pe pozițiile GENERALE (fără tronson); restul generatoarelor sunt pe tronson
-  if (!areText(doc.tronson)) return tipMaterial(doc.denumire_document) ? TIP_PVRC : null
+  // pozițiile GENERALE (fără tronson): PVRC materiale (pe lot) și „Tabel sudori autorizați” (13.12.2026); restul generatoarelor sunt pe tronson
+  if (!areText(doc.tronson)) return tipMaterial(doc.denumire_document) ? TIP_PVRC : esteTabelSudori(doc.denumire_document) ? TIP_SUDORI : null
   if (esteProba(doc.tronson)) return null
   const n = normalizeazaDenumire(doc.denumire_document)
   if (RE_BULETIN_VT.test(n)) return 'buletin_vt'

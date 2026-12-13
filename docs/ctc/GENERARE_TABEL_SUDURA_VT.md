@@ -132,3 +132,23 @@ fiecare material; fără mastic și bicomponent; pe PV se trece data recepției)
   liniile, sursa (pachete / tronsoane / rânduri) și avertismentele. O pagină A4; ciorna prin `ataseazaCiorna` (CAS cu `tronson IS NULL` pe pozițiile generale).
 * **Fișiere:** `ctcGenerarePvrc.js`, `ctcGenerarePvrcPdf.js`, `CtcGenerarePvrc.jsx`, citirea `citesteLotPvrc` în `ctcGenerareIzolatieDb.js`; teste
   `ctcGenerarePvrc.test.js`, `CtcGenerarePvrc.test.jsx`.
+
+# „Tabel sudori autorizați” generat din ERP — poziție GENERALĂ (pe lot)
+
+Data: 13.12.2026 · Doar ecran + logică (`src/ctc`), fără schemă / migrare / RPC nou. Decizia owner-ului: rândul A70 din registrul de aprobări,
+varianta A (tabelul se face în ERP, din datele ERP, după modelul inginerului CTC, fără semnături).
+
+* **Unde:** poziția generală (fără tronson) „Tabel sudori autorizați” (potrivire pe denumire, cu / fără diacritice). Butonul „⚙ Din ERP”, același drept
+  (`dreptGenerare`) și aceleași reguli de ciornă ca la celelalte generatoare (`decizieCiorna`, `ataseazaCiorna`: un PDF pe poziție, „încărcat”, nesemnat).
+* **Sursa (o singură citire, existentă):** `fn_ctc_sudori_persoane()` — pe persoană (angajat sau extern): numele din ERP, firma (la externi), autorizațiile de
+  sudor din HR (fără cele șterse; cu „înlocuită”) și poansoanele din registrul CTC. Plafonul serverului atins = eroare, nu listă tăiată.
+* **Rândurile** (`src/ctc/ctcTabelSudori.js`): câte unul pentru fiecare poanson ACTIV, cu persoana lui. Ordinea: angajații, apoi externii grupați pe firmă;
+  în grup, după nume. Autorizația = numerele celor neînlocuite, „; ” între ele, ordonate după procedeu, cu procedeul în paranteză (din domeniul CTC, altfel din
+  HR). Implicit: cele valabile la data de azi (Europe/Bucharest); omul le poate alege pe fiecare rând și poate debifa rânduri (numerotarea se reface).
+  Sudor fără autorizație: „-”.
+* **Avertismente:** sudori fără autorizație; autorizații expirate alese totuși; poansoane cu perioada închisă; același cod de poanson la persoane diferite.
+* **Documentul** (`ctcTabelSudoriPdf.js`): A4 portret, antetul firmei + OBIECTIVUL din carte, „TABEL CU SUDORII AUTORIZAȚI”, tabelul cu 4 coloane; peste
+  `randuriPrimaPagina` rânduri continuă pe pagina următoare cu capul de tabel repetat; pe ultima pagină, la stânga, „RTS” + numele din fereastră (opțional).
+* **Siguranța datelor:** înaintea atașării datele se recitesc; altă amprentă = nu se atașează nimic, rezumatul se reface.
+* **Fișiere:** `ctcTabelSudori.js`, `ctcTabelSudoriPdf.js`, `CtcGenerareTabelSudori.jsx`; teste `ctcTabelSudori.test.js`, `ctcTabelSudoriPdf.test.js`,
+  `CtcGenerareTabelSudori.test.jsx`.

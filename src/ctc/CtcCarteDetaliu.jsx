@@ -30,6 +30,8 @@ import CtcGenerareProtectie from './CtcGenerareProtectie.jsx'
 import { TIP_PROTECTIE } from './ctcGenerareProtectie.js'
 import CtcGenerarePvrc from './CtcGenerarePvrc.jsx'
 import { TIP_PVRC } from './ctcGenerarePvrc.js'
+import CtcGenerareTabelSudori from './CtcGenerareTabelSudori.jsx'
+import { TIP_SUDORI } from './ctcTabelSudori.js'
 import { tipGenerare, esteCiornaGenerata } from './ctcGenerareSudura.js'
 import { dreptGenerare } from './ctcGenerareSuduraDb.js'
 // diagrama probei de presiune generată din Excel-ul manometrului înregistrator (cerere din teren, 07.12.2026)
@@ -601,6 +603,7 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
           } else if (info?.reincarca) incarca()   // conflict sau rezultat necunoscut (L05): recitirea arată ce e de fapt pe poziție
         }
         // PV verificare izolație = fereastra lui (țevile din pachete); tabelul / buletinul VT = fereastra sudurilor
+        if (modal.generare === TIP_SUDORI) return <CtcGenerareTabelSudori key={modal.doc.id} carte={carte} doc={modal.doc} profile={profile} onClose={() => setModal(null)} onAtasat={onAtasat} />
         if (modal.generare === TIP_PVRC) return <CtcGenerarePvrc key={modal.doc.id} carte={carte} doc={modal.doc} profile={profile} onClose={() => setModal(null)} onAtasat={onAtasat} />
         if (modal.generare === TIP_PROTECTIE) return <CtcGenerareProtectie key={modal.doc.id} carte={carte} doc={modal.doc} profile={profile} onClose={() => setModal(null)} onAtasat={onAtasat} />
         return modal.generare === TIP_IZOLATIE
