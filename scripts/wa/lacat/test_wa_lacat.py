@@ -449,6 +449,21 @@ if vrea("G"):
         try: st_esec = WL.stare_titular({"pid": mort_pid, "la": WL._iso_acum(), "proc_creat": WL.creare_proprie()})
         finally: WL._HOOKS.pop("instantaneu_extra", None); WL._HOOKS.pop("creari_esec", None)
         ok("G26 titular mort, fotografia sistemului esuata: necunoscut", st_esec == "necunoscut", st_esec)
+        # G27 (#1408 r3): descendent INDIRECT inaccesibil. Intermediarul e un proces real VIU, creat dupa titular (deci copilul lui); sub el, un
+        # proces inaccesibil mai vechi decat intermediarul. Exceptia se aplica doar copiilor directi -> necunoscut (si din cauza intermediarului).
+        inter = subprocess.Popen([PY, "-c", "import time; time.sleep(30)"]); time.sleep(0.3)
+        cr_inter = WL._proces(inter.pid)[1]
+        WL._HOOKS["instantaneu_extra"] = lambda: [(inter.pid, mort_pid), (sistem, inter.pid)]
+        WL._HOOKS["creari_extra"] = lambda: {inter.pid: (mort_pid, cr_inter), sistem: (inter.pid, cr_sis)}
+        try: st_ind = WL.stare_titular({"pid": mort_pid, "la": WL._iso_acum(), "proc_creat": cr_inter - 10})
+        finally: WL._HOOKS.pop("instantaneu_extra", None); WL._HOOKS.pop("creari_extra", None)
+        ok("G27 descendent indirect inaccesibil (sub un copil viu al titularului): necunoscut, nespart", st_ind == "necunoscut", st_ind)
+        inter.kill(); inter.wait()
+        WL._HOOKS["instantaneu_extra"] = lambda: [(sistem, mort_pid)]
+        WL._HOOKS["creari_extra"] = lambda: {sistem: (mort_pid + 1, cr_sis)}                 # pid refolosit intre fotografii: alt parinte acum
+        try: st_reuz = WL.stare_titular({"pid": mort_pid, "la": WL._iso_acum(), "proc_creat": WL.creare_proprie()})
+        finally: WL._HOOKS.pop("instantaneu_extra", None); WL._HOOKS.pop("creari_extra", None)
+        ok("G28 pid refolosit intre instantaneul de procese si fotografia orelor (alt parinte in a doua): necunoscut", st_reuz == "necunoscut", st_reuz)
     # G16: 4 asteptatori sparg concurent acelasi lacat mort: o singura spargere, apoi pe rand
     mort(); n0 = open(os.path.join(c.L, "wa_lacat_sparte.log"), encoding="utf-8").read().count("titular_mort"); open(c.J, "w").close()
     ps = [subprocess.Popen([PY, "-X", "utf8", "-c",
