@@ -15,7 +15,7 @@ BEGIN
   INSERT INTO public.executie_proiecte (cod_intern, nume, site_id) VALUES ('UT-P1', 'Utilaje P1', s1) RETURNING id INTO p1; INSERT INTO public.executie_proiecte (cod_intern, nume, site_id) VALUES ('UT-P2', 'Utilaje P2', s2) RETURNING id INTO p2;
   INSERT INTO public.executie_acces_proiect (profile_id, proiect_id, nivel) VALUES ('f0000000-0000-4000-8000-0000000000b7', p1, 'editor'), ('f0000000-0000-4000-8000-0000000000c7', p2, 'editor');
   INSERT INTO public.logistica_active (stare, tip_proprietate) VALUES ('Functional', 'inchiriat') RETURNING id INTO a; INSERT INTO public.logistica_active (stare, tip_proprietate) VALUES ('Nefunctional', 'inchiriat') RETURNING id INTO b;
-  INSERT INTO public.logistica_active (stare, tip_proprietate, vandut, data_vanzare) VALUES ('Functional', 'inchiriat', true, CURRENT_DATE - 100) RETURNING id INTO c;
+  INSERT INTO public.logistica_active (stare, tip_proprietate, vandut, data_vanzare) VALUES ('Functional', 'inchiriat', true, CURRENT_DATE + 100) RETURNING id INTO c;   -- marcat vandut, cu data de vanzare VIITOARE: tot refuzat
   INSERT INTO ut_fix VALUES ('s1', s1::text), ('s2', s2::text), ('p1', p1::text), ('p2', p2::text), ('a', a::text), ('b', b::text), ('c', c::text);
 END $fix$;
 
@@ -116,6 +116,16 @@ BEGIN
   IF pg_temp.incearca(format('SELECT public.fn_instruiri_utilaj_aloca(%s, %s, %L, %L, NULL)', p1, a, d0 + 10, d0 + 30)) IS DISTINCT FROM '23514' THEN RAISE EXCEPTION 'alocare ulterioara in perioada trebuia refuzata'; END IF;
   r := public.fn_instruiri_utilaj_aloca(p1, a, d0 + 10, d0 + 15, NULL); id4 := (r->>'alocare_id')::int;   -- owner: fara restrictii pe proiect; perioada nu atinge alocarea de la d0+20
   IF r->>'actiune' <> 'aloca' THEN RAISE EXCEPTION 'owner aloca: %', r; END IF;
+  -- eliberare chiar in ziua de start a alocarii (data_start = data eliberarii): data_end = ziua dinainte (interval inchis, nu „deschis” / NULL)
+  r := public.fn_instruiri_utilaj_elibereaza(p1, a, d0 + 10, id4);
+  IF NOT EXISTS (SELECT 1 FROM public.logistica_alocari x WHERE x.id = id4 AND x.data_end = d0 + 9 AND (x.data_finalizare AT TIME ZONE 'Europe/Bucharest')::date = d0 + 10) THEN RAISE EXCEPTION 'eliberare in ziua de start: data_end trebuia sa fie ziua dinainte'; END IF;
+  -- finalizarea e la amiaza (ora Romaniei): serializata in UTC cade in ACEEASI zi (cititorii care compara primele 10 caractere)
+  IF (SELECT left(to_json(x.data_finalizare)::text, 11) FROM public.logistica_alocari x WHERE x.id = id4) <> '"' || (d0 + 10)::text THEN RAISE EXCEPTION 'data_finalizare serializata nu cade in ziua mutarii'; END IF;
+  RESET ROLE;
+  -- doua alocari suprapuse pe acelasi site la aceeasi data: refuz (nu se inchid alocari nevazute); owner
+  INSERT INTO public.logistica_alocari (active_id, site_id, status, data_start, data_end) VALUES (a, (SELECT v::int FROM ut_fix WHERE k='s1'), 'aprobata', d0 + 11, d0 + 14), (a, (SELECT v::int FROM ut_fix WHERE k='s1'), 'aprobata', d0 + 12, d0 + 14);
+  PERFORM set_config('request.jwt.claim.sub', 'f0000000-0000-4000-8000-0000000000a7', true); SET LOCAL ROLE authenticated;
+  IF pg_temp.incearca(format('SELECT public.fn_instruiri_utilaj_elibereaza(%s, %s, %L, %s)', p1, a, d0 + 13, (SELECT min(x.id) FROM public.logistica_alocari x WHERE x.active_id = a AND x.data_start = d0 + 11))) IS DISTINCT FROM '23514' THEN RAISE EXCEPTION 'eliberare cu mai multe alocari suprapuse trebuia refuzata'; END IF;
   RESET ROLE;
   RAISE NOTICE 'ulterioare + owner ok';
 END $t$;

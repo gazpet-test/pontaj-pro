@@ -93,3 +93,14 @@ dom('UtilajePanel', () => {
     await u2.alege(u2.q('utilaj-alege'), '1'); await u2.apasa(u2.q('utilaj-aloca')); expect(u2.q('utilaje-eroare').textContent).toMatch(/migrarea 20270227a/)
   })
 })
+
+// citirea „activ la data X”: data_finalizare vine serializată din timestamptz (amiaza zilei mutării, ora României ≈ 10:00 / 09:00 UTC: aceeași zi)
+import { activa } from './utilajeMpApi.js'
+describe('activa (cititorul alocărilor)', () => {
+  it('o alocare închisă la data D rămâne activă în ziua D−1 și nu mai e activă în ziua D, cu timestamp serializat în UTC', () => {
+    const inchisa = { data_start: '2026-12-01', data_end: '2026-12-15', data_finalizare: '2026-12-16T10:00:00+00:00' }
+    expect(activa(inchisa, '2026-12-15')).toBe(true); expect(activa(inchisa, '2026-12-16')).toBe(false)
+    expect(activa({ ...inchisa, data_finalizare: '2026-12-16T09:00:00.000Z' }, '2026-12-15')).toBe(true)
+    expect(activa({ data_start: '2026-12-01', data_end: null, data_finalizare: null }, '2027-01-01')).toBe(true)
+  })
+})

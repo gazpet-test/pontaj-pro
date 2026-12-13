@@ -3,7 +3,7 @@
 import { toate, toateIn, unice, ok } from './instruiriApi.js'
 
 export const MIGRARE_UTILAJE_LIPSA = /fn_instruiri_utilaj|logistica_alocari_jurnal|42883|PGRST202|Could not find the function/i
-const activa = (a, data) => (!a.data_start || a.data_start <= data) && (!a.data_end || a.data_end >= data) && (!a.data_finalizare || String(a.data_finalizare).slice(0, 10) > data)
+export const activa = (a, data) => (!a.data_start || a.data_start <= data) && (!a.data_end || a.data_end >= data) && (!a.data_finalizare || String(a.data_finalizare).slice(0, 10) > data)
 const eticheta = a => [a.nr_inmatriculare, a.nr_inventar && `inv. ${a.nr_inventar}`, [a.marca, a.model].filter(Boolean).join(' ')].filter(Boolean).join(' · ') || `utilaj #${a.id}`
 
 async function detalii(client, activeIds) {
@@ -30,7 +30,7 @@ export async function utilajeAlocate(client, proiect, data) {
 // utilajele care se pot aloca (stare „Functional”, nevândute la data): cu alocarea lor curentă (pe orice șantier), ca MP-ul să vadă de unde îl mută
 export async function utilajeDisponibile(client, proiect, data) {
   const acts = await toate(() => client.from('logistica_active').select('id,nr_inmatriculare,nr_inventar,marca,model,categorie_id,stare,vandut,data_vanzare').eq('stare', 'Functional'))
-  const bune = acts.filter(a => !(a.vandut && (!a.data_vanzare || a.data_vanzare <= data)))
+  const bune = acts.filter(a => !a.vandut)   // marcat vândut = nu se alocă (regula RPC-ului, fără excepții)
   const det = await detalii(client, bune.map(a => a.id))
   const aloc = bune.length ? (await toateIn(l => client.from('logistica_alocari').select('id,active_id,site_id,data_start,data_end,data_finalizare').eq('status', 'aprobata').lte('data_start', data).or(`data_end.is.null,data_end.gte.${data}`).in('active_id', l), bune.map(a => a.id))).filter(a => activa(a, data)) : []
   const siteIds = unice(aloc.map(a => a.site_id))

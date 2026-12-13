@@ -4,7 +4,7 @@ Decizia lui Răzvan (13.12.2026, varianta A). Migrarea `20270227a_instruiri_util
 
 ## Ce face
 - MP-ul alege un utilaj **funcțional** (`logistica_active.stare = 'Functional'`, nevândut) și îl alocă pe șantierul proiectului (`executie_proiecte.site_id`) de la ziua selectată până la o dată de sfârșit (implicit +30 de zile). Alocarea intră **imediat aprobată** în `logistica_alocari`.
-- Dacă utilajul e pe alt șantier la acea dată, alocarea veche se **închide la data mutării** (`data_finalizare` = data mutării, `data_end` = ziua dinainte), chiar dacă MP-ul nu are drept pe acel proiect (utilajul e fizic la el). Dreptul se cere DOAR pe proiectul **destinație** (`fn_executie_acces_*`); nu se acordă nimic în `user_module_access`.
+- Dacă utilajul e pe alt șantier la acea dată, alocarea veche se **închide la data mutării** (`data_finalizare` = amiaza (ora României) zilei mutării — serializată în UTC cade tot în aceeași zi —, `data_end` = ziua dinainte), chiar dacă MP-ul nu are drept pe acel proiect (utilajul e fizic la el). Dreptul se cere DOAR pe proiectul **destinație** (`fn_executie_acces_*`); nu se acordă nimic în `user_module_access`.
 - „Scoate” închide alocarea utilajului pe proiectul MP-ului, de la ziua selectată.
 - Marcajul „pusă / mutată / eliberată de MP, cine, când”: scris în coloanele de text existente (`observatii_aprobare` / `observatii_finalizare`) ȘI în jurnalul `logistica_alocari_jurnal` (nu s-a modificat structura `logistica_alocari`).
 

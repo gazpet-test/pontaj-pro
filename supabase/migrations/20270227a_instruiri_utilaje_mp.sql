@@ -97,7 +97,7 @@ LANGUAGE sql STABLE SET search_path = public, pg_temp AS $fn$ SELECT (clock_time
 CREATE FUNCTION public.fn_instruiri_utilaj_aloca(p_proiect bigint, p_active integer, p_data_start date, p_data_end date, p_alocare_vazuta integer DEFAULT NULL) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
 DECLARE
-  v_uid uuid := auth.uid(); v_site integer; v_azi date := public.fn_alocari_ziua_ro(); v_nume text; v_stare text; v_vandut boolean; v_vanzare date;
+  v_uid uuid := auth.uid(); v_site integer; v_azi date := public.fn_alocari_ziua_ro(); v_nume text; v_stare text; v_vandut boolean;
   v_acoperitoare integer[]; v_altele integer[]; v_id integer; v_inchise integer[] := ARRAY[]::integer[]; v_act text;
 BEGIN
   IF v_uid IS NULL THEN RAISE EXCEPTION 'identitate lipsa' USING ERRCODE = 'insufficient_privilege'; END IF;
@@ -110,14 +110,17 @@ BEGIN
   END IF;
   SELECT p.site_id INTO v_site FROM public.executie_proiecte p WHERE p.id = p_proiect;
   IF v_site IS NULL THEN RAISE EXCEPTION 'proiect inexistent sau fara site' USING ERRCODE = 'check_violation'; END IF;
-  SELECT a.stare, coalesce(a.vandut, false), a.data_vanzare INTO v_stare, v_vandut, v_vanzare FROM public.logistica_active a WHERE a.id = p_active FOR UPDATE;
+  SELECT a.stare, coalesce(a.vandut, false) INTO v_stare, v_vandut FROM public.logistica_active a WHERE a.id = p_active FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'utilaj inexistent' USING ERRCODE = 'check_violation'; END IF;
   IF v_stare IS DISTINCT FROM 'Functional' THEN RAISE EXCEPTION 'doar utilajele cu stare Functional pot fi alocate' USING ERRCODE = 'check_violation'; END IF;
-  IF v_vandut AND (v_vanzare IS NULL OR v_vanzare <= p_data_start) THEN RAISE EXCEPTION 'utilajul e vandut' USING ERRCODE = 'check_violation'; END IF;
+  IF v_vandut THEN RAISE EXCEPTION 'utilajul e marcat vandut' USING ERRCODE = 'check_violation'; END IF;
   -- starea curentă (după lock): alocările aprobate care acoperă data de start, și cele care se suprapun mai târziu în perioada cerută
   SELECT coalesce(array_agg(x.id ORDER BY x.id), ARRAY[]::integer[]) INTO v_acoperitoare FROM public.logistica_alocari x
    WHERE x.active_id = p_active AND x.status = 'aprobata' AND x.data_start <= p_data_start AND (x.data_end IS NULL OR x.data_end >= p_data_start)
      AND (x.data_finalizare IS NULL OR (x.data_finalizare AT TIME ZONE 'Europe/Bucharest')::date > p_data_start);
+  IF cardinality(v_acoperitoare) > 1 THEN
+    RAISE EXCEPTION 'utilajul are mai multe alocari suprapuse la acea data (%): se rezolva din Logistica', v_acoperitoare USING ERRCODE = 'check_violation';
+  END IF;
   IF p_alocare_vazuta IS DISTINCT FROM v_acoperitoare[1] THEN
     RAISE EXCEPTION 'starea utilajului s-a schimbat intre timp (alt cont l-a alocat / mutat): reincarca lista' USING ERRCODE = 'check_violation';
   END IF;
@@ -133,8 +136,8 @@ BEGIN
   v_nume := public.fn_alocari_nume_cont();
   IF cardinality(v_acoperitoare) > 0 THEN
     UPDATE public.logistica_alocari x
-       SET data_finalizare = p_data_start::timestamp AT TIME ZONE 'Europe/Bucharest',
-           data_end = CASE WHEN x.data_start < p_data_start AND (x.data_end IS NULL OR x.data_end >= p_data_start) THEN p_data_start - 1 ELSE x.data_end END,
+       SET data_finalizare = (p_data_start::timestamp + interval '12 hours') AT TIME ZONE 'Europe/Bucharest',   -- la AMIAZA zilei mutarii (ora României): serializat în UTC cade tot în aceeași zi, deci cititorii care compară primele 10 caractere văd data corectă
+           data_end = p_data_start - 1,
            observatii_finalizare = left('Inchisa prin mutare de ' || v_nume || ' (MP, Instruiri zilnice), ' || to_char(clock_timestamp() AT TIME ZONE 'Europe/Bucharest', 'DD.MM.YYYY HH24:MI') || ', la data ' || to_char(p_data_start, 'DD.MM.YYYY'), 500)
      WHERE x.id = ANY (v_acoperitoare);
     v_inchise := v_acoperitoare;
@@ -168,13 +171,16 @@ BEGIN
   SELECT coalesce(array_agg(x.id ORDER BY x.id), ARRAY[]::integer[]) INTO v_acoperitoare FROM public.logistica_alocari x
    WHERE x.active_id = p_active AND x.site_id = v_site AND x.status = 'aprobata' AND x.data_start <= p_data AND (x.data_end IS NULL OR x.data_end >= p_data)
      AND (x.data_finalizare IS NULL OR (x.data_finalizare AT TIME ZONE 'Europe/Bucharest')::date > p_data);
+  IF cardinality(v_acoperitoare) > 1 THEN
+    RAISE EXCEPTION 'utilajul are mai multe alocari suprapuse pe acest proiect la acea data (%): se rezolva din Logistica', v_acoperitoare USING ERRCODE = 'check_violation';
+  END IF;
   IF cardinality(v_acoperitoare) = 0 OR v_acoperitoare[1] IS DISTINCT FROM p_alocare_vazuta THEN
     RAISE EXCEPTION 'alocarea nu mai exista sau s-a schimbat intre timp: reincarca lista' USING ERRCODE = 'check_violation';
   END IF;
   v_nume := public.fn_alocari_nume_cont();
   UPDATE public.logistica_alocari x
-     SET data_finalizare = p_data::timestamp AT TIME ZONE 'Europe/Bucharest',
-         data_end = CASE WHEN x.data_start < p_data AND (x.data_end IS NULL OR x.data_end >= p_data) THEN p_data - 1 ELSE x.data_end END,
+     SET data_finalizare = (p_data::timestamp + interval '12 hours') AT TIME ZONE 'Europe/Bucharest',   -- la amiaza zilei (vezi aloca)
+         data_end = p_data - 1,
          observatii_finalizare = left('Eliberata de ' || v_nume || ' (MP, Instruiri zilnice), ' || to_char(clock_timestamp() AT TIME ZONE 'Europe/Bucharest', 'DD.MM.YYYY HH24:MI') || ', la data ' || to_char(p_data, 'DD.MM.YYYY'), 500)
    WHERE x.id = ANY (v_acoperitoare);
   INSERT INTO public.logistica_alocari_jurnal (de, de_nume, sursa, actiune, alocare_id, active_id, site_id, proiect_id, data_efect, alocari_inchise)

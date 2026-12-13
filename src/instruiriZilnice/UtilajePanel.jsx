@@ -28,6 +28,7 @@ export default function UtilajePanel({ client, proiect, data, canEdit = false, o
   const [alege, setAlege] = useState('')
   const [pana, setPana] = useState(plus(data, 30))
   const gen = useRef(0)
+  const act = useRef(0)   // token de generație al ACȚIUNILOR: se schimbă la proiect / zi nouă și la demontare; o acțiune întoarsă după asta nu mai atinge starea (nici A → B → A)
   const ocupat = useRef(false)
   const cheie = `${proiect.id}|${data}`
   const cheieCurenta = useRef(cheie); cheieCurenta.current = cheie
@@ -42,16 +43,17 @@ export default function UtilajePanel({ client, proiect, data, canEdit = false, o
     } catch (e) { if (g === gen.current) setEroare(textEroare(e)) }
   }, [client, proiect, data, canEdit])
   useEffect(() => { incarca() }, [incarca])
+  useEffect(() => { act.current++; return () => { act.current++; gen.current++ } }, [cheie])
   useEffect(() => { setAlege(''); setPana(plus(data, 30)); setMesaj('') }, [proiect.id, data])
 
   const ruleaza = async (f, ok) => {
     if (ocupat.current) return
     ocupat.current = true; setLucru(true); setEroare(''); setMesaj('')
-    const k = cheieCurenta.current
-    try { await f(); if (cheieCurenta.current === k) setMesaj(ok) }
-    catch (e) { if (cheieCurenta.current === k) setEroare(textEroare(e)) }
-    finally { ocupat.current = false; setLucru(false) }
-    if (cheieCurenta.current === k) { await incarca(true); onSchimbat() }
+    const a = act.current
+    try { await f(); if (act.current === a) setMesaj(ok) }
+    catch (e) { if (act.current === a) setEroare(textEroare(e)) }
+    finally { ocupat.current = false; if (act.current === a) setLucru(false) }
+    if (act.current === a) { await incarca(true); if (act.current === a) onSchimbat() }
   }
   const aseaza = () => {
     const u = disponibile.find(x => String(x.active_id) === alege); if (!u) return
@@ -97,7 +99,7 @@ export default function UtilajePanel({ client, proiect, data, canEdit = false, o
           <button style={{ ...Sx.inp, fontWeight: 700 }} disabled={lucru || !alege} onClick={aseaza} data-test="utilaj-aloca">➕ Alocă / mută aici</button>
         </div>
       )}
-      <div style={{ ...Sx.mic, marginTop: 6 }}>Alocarea intră imediat (aprobată) și apare în Logistică marcată „pusă de MP”; Logistica o poate corecta sau anula. Doar utilaje funcționale.</div>
+      <div style={{ ...Sx.mic, marginTop: 6 }}>Alocarea intră imediat (aprobată) și apare în Logistică marcată „pusă de MP”; Logistica o poate corecta sau anula. Doar utilaje funcționale și nevândute; dacă utilajul are mai multe alocări suprapuse la data cerută, MP-ul nu le atinge (se rezolvă din Logistică).</div>
     </div>
   )
 }

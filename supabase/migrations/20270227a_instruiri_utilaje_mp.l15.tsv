@@ -1,7 +1,7 @@
 # L15 v2 - manifestul diferentelor pentru 20270227a_instruiri_utilaje_mp (AMPRENTA_GLOBALA v2); familie TAB eticheta TAB operatie TAB amprenta
-# generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 6e61cdea77e96b80a80591fff337e76f65e587e3417bc37ae0b807889a897021
+# generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 5cdcd14ce303b365ed4b6a741bac40aef35b6ff7da8230c7c7b76d9a6079bfc2
 # clona: server_version_num 170006, rol postgres
-# clona: GLOBAL inainte 32cc5ca86ddf25b8ffafa3a525a80cfa (31096 randuri), dupa 85947a6e6c75aa7a74454aaf5d7a8dbd (31130 randuri); 34 obiecte
+# clona: GLOBAL inainte 32cc5ca86ddf25b8ffafa3a525a80cfa (31096 randuri), dupa 21d0d11baaf0eb9768f96c8ac1d813d4 (31130 randuri); 34 obiecte
 coloana	coloana public.logistica_alocari_jurnal.actiune	creat	6677a222cc5a4ed72ed8d79b9ed4e1ad
 coloana	coloana public.logistica_alocari_jurnal.active_id	creat	b28921bbeecce785ee2936061ff9715e
 coloana	coloana public.logistica_alocari_jurnal.alocare_id	creat	4507a7aa561083e0e17ae1e882ffcc6a
@@ -22,8 +22,8 @@ constrangere	constrangere tabel public.logistica_alocari_jurnal.logistica_alocar
 constrangere	constrangere tabel public.logistica_alocari_jurnal.logistica_alocari_jurnal_sursa_ck	creat	b37d8de5b6171e3a83574ddcea36a4f3
 functie	functie public.fn_alocari_nume_cont()	creat	413f2c598f3b0ae524505c98f2fa18a5
 functie	functie public.fn_alocari_ziua_ro()	creat	bf1a22fc6a7d9d11dd4206c84bd8814a
-functie	functie public.fn_instruiri_utilaj_aloca(bigint,integer,date,date,integer)	creat	96375abf14f2dcc3aa7c2cbd712264ca
-functie	functie public.fn_instruiri_utilaj_elibereaza(bigint,integer,date,integer)	creat	8eab8cfe7c9a6b00d2622c14eb79c2e2
+functie	functie public.fn_instruiri_utilaj_aloca(bigint,integer,date,date,integer)	creat	a6e67f35f6cf354ea04e07cae7272844
+functie	functie public.fn_instruiri_utilaj_elibereaza(bigint,integer,date,integer)	creat	6e8a3913bd1f71bd895cfb621ef55739
 politica	politica public.logistica_alocari_jurnal.logistica_alocari_jurnal_select	creat	49bd02473d597456a9a398a10d163ddd
 relatie	relatie public.logistica_alocari_jurnal	creat	ce5ff6b96be01c5d18e20c934b733eb9
 relatie	relatie public.logistica_alocari_jurnal_active_ix	creat	155b94f1e3aaf8d090493021857d56eb
