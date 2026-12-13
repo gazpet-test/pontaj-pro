@@ -37,6 +37,8 @@ if mod == "driver_tarziu":               # fereastra larga intre pasii gardianul
     wa_lacat._HOOKS["gardian_inainte_de_iesire"] = lambda: time.sleep(4)
 if mod == "ajutor_esuat":                # procesul ajutator nu poate porni: lacatul ramane, linia finala o spune
     wa_lacat._HOOKS["ajutor_esuat"] = True
+if mod == "copil_sistem":                # 13.12.2026: un proces de sistem inaccesibil apare ca „copil” (ppid refolosit), ca pid 1256
+    wa_lacat._HOOKS["instantaneu_extra"] = lambda: [(int(os.environ["PROBA_PID_SISTEM"]), os.getpid())]
 if mod == "jurnal_termen":
     wa_lacat.la_termen_jurnal(lambda t: jurnal("JURNAL_TERMEN"))
 
@@ -44,7 +46,7 @@ wa_lacat.ia(u, cont=cont)
 jurnal("LUAT")
 print("LUAT", os.getpid(), flush=True)
 
-if mod in ("tine", "kbint", "luat_marker", "cb_blocat", "jurnal_termen", "ajutor_esuat"):
+if mod in ("tine", "copil_sistem", "kbint", "luat_marker", "cb_blocat", "jurnal_termen", "ajutor_esuat"):
     time.sleep(float(par or 0) if mod == "tine" else (30 if mod in ("cb_blocat", "jurnal_termen", "ajutor_esuat") else 0))
 elif mod == "exceptie":
     raise RuntimeError("proba exceptie")

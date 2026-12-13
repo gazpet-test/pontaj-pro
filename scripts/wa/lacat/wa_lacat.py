@@ -195,9 +195,20 @@ def _instantaneu():
         while True:
             r.append((int(e.th32ProcessID), int(e.th32ParentProcessID)))
             if not _k.Process32NextW(h, ctypes.byref(e)): break
+        f = _HOOKS.get("instantaneu_extra")                           # doar teste: perechi (pid, ppid) in plus
+        if f is not None and r: r += list(f())
         return r if r else None
     finally:
         _k.CloseHandle(h)
+
+def _inaccesibil(pid):
+    """True DOAR daca procesul exista si nu poate fi deschis nici cu QUERY_LIMITED (acces refuzat): un proces de sistem protejat / al altui
+    utilizator (ex. csrss / wininit, care au ca parinte un pid de la pornirea Windows, refolosit apoi de o unealta). NU poate fi driverul
+    Playwright al uneltei: copilul pornit de ea are acelasi utilizator si se deschide (13.12.2026, lacat blocat de pid 1256 refolosit)."""
+    if os.name != "nt": return False
+    h = _k.OpenProcess(0x1000, False, int(pid))
+    if h: _k.CloseHandle(h); return False
+    return ctypes.get_last_error() == 5
 
 def _copii_vii(pid, creat_minim=None):
     """pid-urile (cu ora crearii) ale descendentilor VII ai lui pid; creat_minim filtreaza procesele mai vechi (ppid refolosit). None = nu se stie."""
@@ -210,6 +221,8 @@ def _copii_vii(pid, creat_minim=None):
             if pp != p or c in vazut or c == 0 or c == os.getpid(): continue   # niciodata procesul curent (ajutorul e copilul titularului)
             s, creat = _proces(c)
             if s == "mort": continue
+            if s == "necunoscut" and _inaccesibil(c):                 # proces de sistem cu ppid refolosit: nu e al titularului
+                _jurnal_erori("copil_inaccesibil_sarit", parinte=int(pid), copil=c); continue
             if s == "necunoscut" or creat is None: return None
             if creat_minim is not None and creat < creat_minim: continue
             vazut.add(c); coada.append(c); rez.append((c, creat))
@@ -239,8 +252,11 @@ def _opreste_descendenti(pid=None, creat=None):
                 vazut.add(c)
                 h = _k.OpenProcess(0x0001 | 0x100000 | 0x1000, False, c)  # TERMINATE | SYNCHRONIZE | QUERY_LIMITED
                 if not h:
-                    if ctypes.get_last_error() != 87: ok = False      # 87 = disparut intre timp; altceva = nu se poate dovedi
-                    continue
+                    err = ctypes.get_last_error()
+                    if err == 87: continue                            # disparut intre timp
+                    if err == 5 and _inaccesibil(c):                  # nici QUERY_LIMITED: proces de sistem cu ppid refolosit, nu driverul nostru
+                        _jurnal_erori("copil_inaccesibil_sarit", parinte=int(pid), copil=c); continue
+                    ok = False; continue                              # altceva = nu se poate dovedi
                 cc = _creare_h(h)
                 if cc is None: _k.CloseHandle(h); ok = False; continue
                 if cc < pc: _k.CloseHandle(h); continue               # mai vechi decat parintele: ppid ramas, nu e copilul lui

@@ -40,6 +40,8 @@ MUTANTI = [
     ("M29 doua identitati lipsa considerate aceeasi conversatie (P2 r4)", "return id1 is not None and id2 is not None and id1 == id2", "return id1 == id2", "Q", "Q5b"),
     ("M30 numar potrivit pe sufix (P2 r4)", "doar_cifre(n) == tel for n", "doar_cifre(n)[-9:] == tel[-9:] for n", "Q", "Q6d"),
     ("M33 unealta nu reverifica marcajul dupa crearea lacatului de tab (r6)", "                if not os.path.exists(marcaj_mentenanta()): break", "                break", "L-", "N23a"),
+    ("M34 eliberarea blocata de un copil de sistem inaccesibil (incident 13.12)", "if err == 5 and _inaccesibil(c):", "if False:", "G", "G21"),
+    ("M35 titular mort necunoscut din cauza unui copil de sistem (incident 13.12)", "if s == \"necunoscut\" and _inaccesibil(c):", "if False:", "G", "G22"),
     ("M11 revenire automata: vechile puse inapoi INAINTEA scoaterii noilor (versiuni amestecate)",
      "    _punct(\"revenire_partiala\")\n",
      "    _punct(\"revenire_partiala\")\n    for f in reversed(mutate):\n        if not os.path.exists(os.path.join(L, f)): _muta(os.path.join(bak, f), os.path.join(L, f))\n    mutate = [f for f in mutate if os.path.exists(os.path.join(bak, f))]\n", "-", "N11 "),

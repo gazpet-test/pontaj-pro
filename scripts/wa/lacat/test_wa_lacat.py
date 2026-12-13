@@ -411,6 +411,21 @@ if vrea("G"):
     ok("G20 ajutor pe pid refolosit: refuza (cod 1), procesul strain si lacatul neatinse", rr.returncode == 1 and WL._proces(v.pid)[0] == "viu"
        and WL.citeste_octeti(c.lacat()) == cont, (rr.returncode, rr.stdout, rr.stderr[-300:]))
     v.kill(); v.wait(); os.unlink(c.lacat())
+    # G21 / G22 (13.12.2026, incident productie): pid-ul uneltei a fost la pornirea Windows parintele lui csrss / wininit (ppid ramas); copiii
+    # aceia sunt INACCESIBILI (nici QUERY_LIMITED). Eliberarea si starea titularului mort nu trebuie sa se blocheze in ei.
+    sistem = next((x for x, _ in (WL._instantaneu() or []) if x > 4 and WL._inaccesibil(x)), None)
+    if sistem is None:
+        ok("G21 (sarit: niciun proces inaccesibil pe aceasta masina - rulare ca administrator?)", True)
+    else:
+        rc, o, e = c.ruleaza("PS", "asistent", "copil_sistem", 0, PROBA_PID_SISTEM=sistem)
+        log = open(os.path.join(c.L, "wa_lacat_erori.log"), encoding="utf-8").read() if os.path.exists(os.path.join(c.L, "wa_lacat_erori.log")) else ""
+        ok("G21 copil „de sistem” inaccesibil cu ppid = pid-ul uneltei: eliberarea NU se blocheaza (lacat scos), procesul de sistem neatins, jurnal copil_inaccesibil_sarit",
+           rc == 0 and "GATA" in o and c.fara_lacat() and any(x == sistem for x, _ in (WL._instantaneu() or [])) and "copil_inaccesibil_sarit" in log, (rc, o, e[-300:], sistem))
+        mort_pid = 999999
+        WL._HOOKS["instantaneu_extra"] = lambda: [(sistem, mort_pid)]
+        try: st = WL.stare_titular({"pid": mort_pid, "la": WL._iso_acum(), "proc_creat": 1})
+        finally: WL._HOOKS.pop("instantaneu_extra", None)
+        ok("G22 titular mort cu „copil” de sistem inaccesibil (ppid refolosit): stare = mort, nu necunoscut", st == "mort", st)
     # G16: 4 asteptatori sparg concurent acelasi lacat mort: o singura spargere, apoi pe rand
     mort(); n0 = open(os.path.join(c.L, "wa_lacat_sparte.log"), encoding="utf-8").read().count("titular_mort"); open(c.J, "w").close()
     ps = [subprocess.Popen([PY, "-X", "utf8", "-c",
