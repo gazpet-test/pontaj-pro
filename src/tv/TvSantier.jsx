@@ -249,7 +249,8 @@ export function construiesteSlideuri(date) {
   return slideuriInRotatie(s)
 }
 
-export default function TvSantier({ reimprospatareMs = REIMPROSPATARE_MS } = {}) {   // parametrul: doar teste
+export const TIMEOUT_INCARCARE_MS = 90000
+export default function TvSantier({ reimprospatareMs = REIMPROSPATARE_MS, timeoutIncarcareMs = TIMEOUT_INCARCARE_MS } = {}) {   // parametrii: doar teste
   const { proiect: proiectParam } = useParams()
   const [sp] = useSearchParams()
   const interval = intervalDinParam(sp.get('interval'))
@@ -274,16 +275,25 @@ export default function TvSantier({ reimprospatareMs = REIMPROSPATARE_MS } = {})
     dateRef.current = null
     setDate(null); setProiect(null); setUltimaReusita(null); setUltimaEroare(null); setStare(STARE_INITIALA)
     const viu = () => gen.current === g
-    let ruleaza = false
+    // (4) o încărcare care nu se mai termină (cerere agățată) NU blochează TV-ul (review #1379 r2): după timeoutIncarcareMs e abandonată —
+    // rezultatul ei, dacă vine târziu, e ignorat (numărul încărcării), iar următoarea reîmprospătare pornește normal (inclusiv verificarea accesului).
+    let ruleaza = false, incarcare = 0
     const incarca = async () => {
       if (ruleaza || !viu()) return
       ruleaza = true
+      const n = ++incarcare
+      const curenta = () => viu() && incarcare === n
+      const tt = setTimeout(() => {
+        if (incarcare !== n || !ruleaza) return
+        incarcare++; ruleaza = false
+        if (viu()) setUltimaEroare('timeout: citirea nu a răspuns')
+      }, timeoutIncarcareMs)
       try {
         const p = await citesteProiect(supabase, proiectId)
-        if (!viu()) return
+        if (!curenta()) return
         if (!p) { dateRef.current = null; setDate(null); setProiect(undefined); setUltimaReusita(null); return }
         const d = await citesteTot(supabase, p, new Date())
-        if (!viu()) return
+        if (!curenta()) return
         const combinat = combinaCuVechi(d, dateRef.current)
         dateRef.current = combinat
         const picate = slideuriPicate(d)
@@ -291,14 +301,14 @@ export default function TvSantier({ reimprospatareMs = REIMPROSPATARE_MS } = {})
         if (picate.length) setUltimaEroare(`incomplete: ${picate.join(', ')}`)
         else { setUltimaReusita(Date.now()); setUltimaEroare(null) }
       } catch (e) {
-        if (!viu()) return
+        if (!curenta()) return
         setUltimaEroare(e?.code || e?.message || 'rețea')
-      } finally { ruleaza = false }
+      } finally { clearTimeout(tt); if (incarcare === n) ruleaza = false }
     }
     incarca()
     const t = setInterval(incarca, reimprospatareMs)
     return () => { clearInterval(t); gen.current++ }
-  }, [proiectId])
+  }, [proiectId, reimprospatareMs, timeoutIncarcareMs])
 
   // ceasul pentru „date vechi” (o dată pe minut ajunge)
   useEffect(() => { const t = setInterval(() => setAcumMs(Date.now()), 30000); return () => clearInterval(t) }, [])
@@ -330,9 +340,11 @@ export default function TvSantier({ reimprospatareMs = REIMPROSPATARE_MS } = {})
 
   const st = stareDate(ultimaReusita, ultimaEroare, acumMs)   // fără nicio actualizare completă: „eroare” → subsolul arată DATE VECHI / incomplete
   const ter = date.termen, culTer = CUL[culoareTermen(ter.zile)]
-  const oameniAzi = date.oameni.ok ? date.oameni.date.total : null
-  const m = date.meteo.ok ? date.meteo.date : null
-  const nrAlerte = date.alerte.ok ? date.alerte.date.length : null
+  // bara arată doar valori CURENTE (review #1379 r2): o valoare păstrată „vechi” după o citire eșuată apare „—”, nu ca cifră de azi
+  const curent = r => r?.ok && !r.vechi
+  const oameniAzi = curent(date.oameni) ? date.oameni.date.total : null
+  const m = curent(date.meteo) ? date.meteo.date : null
+  const nrAlerte = curent(date.alerte) ? date.alerte.date.length : null
   const peAlerta = stare.tip === 'alerta' && alerteRosii.length > 0
   const sl = slideuri[stare.slide] || slideuri[0]
 
@@ -358,7 +370,7 @@ export default function TvSantier({ reimprospatareMs = REIMPROSPATARE_MS } = {})
         </div>
         <div style={{ ...S.celula, background: alerteRosii.length ? '#5A1114' : G.card }}>
           <div style={S.etichetaMica}>Alerte</div>
-          <div style={{ ...S.valoareMare, color: alerteRosii.length ? '#FFFFFF' : nrAlerte ? G.yellow : G.green }}>{nrAlerte == null ? '—' : nrAlerte}</div>
+          <div data-bara-alerte="1" style={{ ...S.valoareMare, color: alerteRosii.length ? '#FFFFFF' : nrAlerte ? G.yellow : G.green }}>{nrAlerte == null ? '—' : nrAlerte}</div>
         </div>
         <Ceas />
       </div>

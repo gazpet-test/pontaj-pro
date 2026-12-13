@@ -111,6 +111,8 @@ export function combinaCuVechi(nou, vechi) {
   if (!vechi) return nou
   const out = { ...nou }
   for (const k of CHEI_SLIDE) {
+    // alertele NU se păstrează vechi (review #1379 r2): o listă veche goală ar arăta „0” / „Nicio alertă” ca rezultat curent
+    if (k === 'alerte') continue
     if (nou[k] && !nou[k].ok && vechi[k]?.ok) out[k] = { ...vechi[k], vechi: true, eroare: nou[k].eroare }
   }
   return out

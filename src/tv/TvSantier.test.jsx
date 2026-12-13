@@ -7,7 +7,7 @@ import { afterEach, describe, it, expect, vi } from 'vitest'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 
-const fals = vi.hoisted(() => ({ proiect: { id: 25, cod_intern: 'P-25', nume: 'Proiect test', data_termen: '2026-12-31', site_id: 40 }, intarziere: 0, apeluriProiect: 0, inZbor: 0, maxInZbor: 0, erori: {} }))
+const fals = vi.hoisted(() => ({ proiect: { id: 25, cod_intern: 'P-25', nume: 'Proiect test', data_termen: '2026-12-31', site_id: 40 }, intarziere: 0, apeluriProiect: 0, inZbor: 0, maxInZbor: 0, erori: {}, agataPrimul: false }))
 vi.mock('../lib/supabase.js', () => {
   const from = (tabel) => {
     const st = { single: false }
@@ -16,7 +16,9 @@ vi.mock('../lib/supabase.js', () => {
       maybeSingle: () => { st.single = true; return b },
       then: async (res, rej) => {
         if (tabel === 'v_executie_dashboard') {
-          fals.apeluriProiect++; fals.inZbor++; fals.maxInZbor = Math.max(fals.maxInZbor, fals.inZbor)
+          fals.apeluriProiect++
+          if (fals.agataPrimul && fals.apeluriProiect === 1) return new Promise(() => {})   // cerere agățată: nu se termină niciodată
+          fals.inZbor++; fals.maxInZbor = Math.max(fals.maxInZbor, fals.inZbor)
           if (fals.intarziere) await new Promise(r => setTimeout(r, fals.intarziere))
           fals.inZbor--
           return Promise.resolve({ data: fals.proiect, error: null }).then(res, rej)
@@ -41,7 +43,7 @@ const dom = JSDOM ? describe : describe.skip
 let curata = []
 afterEach(() => { [...curata].reverse().forEach(f => f()); curata = [] })
 const pauza = (ms) => new Promise(r => setTimeout(r, ms))
-async function monteaza(reimprospatareMs) {
+async function monteaza(reimprospatareMs, timeoutIncarcareMs) {
   const j = new JSDOM('<!doctype html><div id="r"></div>', { pretendToBeVisual: true, url: 'https://erp.local/tv/25' })
   const vechi = { window: globalThis.window, document: globalThis.document }
   Object.assign(globalThis, { window: j.window, document: j.window.document })
@@ -50,12 +52,12 @@ async function monteaza(reimprospatareMs) {
   const { MemoryRouter, Routes, Route } = await import('react-router-dom')
   const act = React.act || (await import('react-dom/test-utils')).act
   const root = createRoot(j.window.document.getElementById('r'))
-  await act(async () => { root.render(<MemoryRouter initialEntries={['/tv/25']}><Routes><Route path="/tv/:proiect" element={<TvSantier reimprospatareMs={reimprospatareMs} />} /></Routes></MemoryRouter>) })
+  await act(async () => { root.render(<MemoryRouter initialEntries={['/tv/25']}><Routes><Route path="/tv/:proiect" element={<TvSantier reimprospatareMs={reimprospatareMs} {...(timeoutIncarcareMs ? { timeoutIncarcareMs } : {})} />} /></Routes></MemoryRouter>) })
   const asteapta = async (ms = 0) => { await act(async () => { await pauza(ms); for (let i = 0; i < 50; i++) await Promise.resolve() }) }
   curata.push(() => { act(() => root.unmount()); Object.assign(globalThis, vechi) })
-  return { text: () => j.window.document.body.textContent, asteapta }
+  return { text: () => j.window.document.body.textContent, q: sel => j.window.document.querySelector(sel), asteapta }
 }
-const pregateste = () => { fals.proiect = { id: 25, cod_intern: 'P-25', nume: 'Proiect test', data_termen: '2026-12-31', site_id: 40 }; fals.intarziere = 0; fals.apeluriProiect = 0; fals.inZbor = 0; fals.maxInZbor = 0; fals.erori = {} }
+const pregateste = () => { fals.proiect = { id: 25, cod_intern: 'P-25', nume: 'Proiect test', data_termen: '2026-12-31', site_id: 40 }; fals.intarziere = 0; fals.apeluriProiect = 0; fals.inZbor = 0; fals.maxInZbor = 0; fals.erori = {}; fals.agataPrimul = false }
 
 dom('TvSantier — reîmprospătarea (review #1379)', () => {
   it('accesul revocat la reîmprospătare: datele dispar imediat, ecranul spune că proiectul nu e accesibil', async () => {
@@ -82,5 +84,27 @@ dom('TvSantier — reîmprospătarea (review #1379)', () => {
     expect(m.text()).toContain('DATE VECHI / INCOMPLETE')
     expect(m.text()).toContain('incomplete: vremea')
     expect(m.text()).not.toContain('Actualizat la')
+  })
+  it('o cerere agățată nu blochează TV-ul: după timeout e abandonată, reîmprospătarea următoare pornește (și vede revocarea)', async () => {
+    pregateste(); fals.agataPrimul = true
+    const m = await monteaza(80, 50)
+    await m.asteapta(40)
+    expect(m.text()).not.toContain('Proiect test')
+    await m.asteapta(200)
+    expect(fals.apeluriProiect).toBeGreaterThan(1)
+    expect(m.text()).toContain('Proiect test')
+    fals.proiect = null
+    await m.asteapta(200)
+    expect(m.text()).toContain('nu există sau contul nu are acces')
+  })
+  it('alertele: o listă goală bună, apoi o citire eșuată → bara arată „—”, nu „0”, și nu „Nicio alertă”', async () => {
+    pregateste()
+    const m = await monteaza(80)
+    await m.asteapta(30)
+    expect(m.q('[data-bara-alerte]').textContent).toBe('0')
+    fals.erori = { meteo_cache: '500' }                  // alertele depind de vreme → eroare
+    await m.asteapta(150)
+    expect(m.q('[data-bara-alerte]').textContent).toBe('—')
+    expect(m.text()).not.toContain('Nicio alertă deschisă')
   })
 })

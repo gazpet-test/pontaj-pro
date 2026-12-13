@@ -101,6 +101,10 @@ describe('date vechi la eroare (L18)', () => {
     expect(r.oameni).toEqual({ ok: true, date: { total: 12, pe: [] }, vechi: true, eroare: 'cod 500' })
     expect(r.meteo).toBe(nou.meteo)
   })
+  it('alertele nu se păstrează vechi: o listă veche (chiar goală) nu acoperă o citire eșuată', () => {
+    const r = combinaCuVechi({ alerte: { ok: false, eroare: 'dependență' } }, { alerte: { ok: true, date: [] } })
+    expect(r.alerte).toEqual({ ok: false, eroare: 'dependență' })
+  })
   it('fără date anterioare, eroarea rămâne eroare (nu devine 0)', () => {
     const nou = { oameni: { ok: false, eroare: 'x' } }
     expect(combinaCuVechi(nou, null).oameni.ok).toBe(false)
