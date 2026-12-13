@@ -66,8 +66,8 @@ export default function LogisticaAlocari({ client = supabase, canEdit: canEditPa
     ocupat.current = true; setLucru(true); setEroare(''); setMesaj('')
     const a = act.current
     try { await f(); if (act.current === a) setMesaj(okText) } catch (e) { if (act.current === a) setEroare(textEroare(e)) }
-    finally { if (act.current === a) { ocupat.current = false; setLucru(false) } }
-    if (act.current === a) await incarcaRef.current(true)
+    // garda se ține PÂNĂ după reîncărcarea listei (altfel rândurile / bifările vechi ar putea porni o a doua acțiune), inclusiv pe calea de eroare
+    try { if (act.current === a) await incarcaRef.current(true) } finally { if (act.current === a) { ocupat.current = false; setLucru(false) } }
   }
   const randuri = lista?.rows || []
   const MAX_LOT = 200   // limita RPC-ului (lot atomic): bifarea nu depășește limita, ca „selectează toate” să nu producă un lot imposibil

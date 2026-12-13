@@ -69,6 +69,16 @@ dom('LogisticaAlocari', () => {
     await u.apasa(u.q('alocari-prelungeste'))
     expect(c.apeluri[0]).toEqual(['fn_logistica_alocari_prelungeste', { p_alocari: [10, 11], p_data_end: '2027-02-12' }]); expect(u.q('alocari-mesaj').textContent).toMatch(/2 alocări prelungite/)
   })
+  it('garda rămâne până se termină reîncărcarea listei de după scriere: o a doua acțiune pe rândurile vechi nu pornește', async () => {
+    const c = clientFals(); const f = c.from; let tine = false
+    c.from = t => { if (tine && t === 'logistica_alocari') { const q = { select: () => q, eq: () => q, lte: () => q, lt: () => q, gte: () => q, or: () => q, order: () => q, in: () => q, gt: () => q, limit: () => q, then: () => new Promise(() => {}) }; return q } return f(t) }
+    const u = await monteaza(c); u.window.confirm = () => true; globalThis.window.confirm = u.window.confirm
+    await u.apasa(u.qa('alocari-bifa')[0]); tine = true
+    await u.apasa(u.q('alocari-prelungeste'))   // RPC reușește, reîncărcarea rămâne în așteptare
+    expect(c.apeluri.length).toBe(1); expect(u.q('alocari-prelungeste').disabled).toBe(true)
+    await u.apasa(u.q('alocari-prelungeste')); await u.apasa(u.qa('alocari-anuleaza')[0] || u.q('alocari-prelungeste'))
+    expect(c.apeluri.length).toBe(1)   // nicio a doua acțiune cât timp lista nu s-a reîncărcat
+  })
   it('„selectează toate” nu depășește limita de 200 pe lot a RPC-ului', async () => {
     const mari = [...Array(250)].map((_, i) => ({ id: i + 100, active_id: 1, site_id: 4, status: 'aprobata', data_start: '2026-06-01', data_end: '2027-02-01', data_finalizare: null }))
     const u = await monteaza(clientFals({ alocari: mari }))
