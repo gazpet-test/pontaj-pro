@@ -5,6 +5,7 @@
 # verifica exact (toate cifrele), din titlu (contact nesalvat) sau din „Detalii contact”.
 # Nu trimite nimic, nu scrie nimic; fara date personale.
 import re
+NL = chr(10)
 
 # titlul conversatiei: elementul dedicat; altfel PRIMUL span cu atribut title din antet (titlul e primul in antet; subtitlul de stare nu are title)
 JS_TITLU = r"""() => {
@@ -109,6 +110,7 @@ def stare_deschisa(page):
     c = _unic_vizibil(page, SEL_CASETA, "caseta conversatiei")
     try: titlu = citeste_identitate(page)
     except Exception as e: raise CautareNesigura(f"titlul conversatiei: {type(e).__name__}") from None
+    if titlu is None: raise CautareNesigura("conversatie deschisa fara titlu citibil (identitatea nu se poate dovedi)")
     return titlu, _text(c)
 
 
@@ -138,7 +140,8 @@ def goleste_cautarea(page):
     s = _unic_vizibil(page, SEL_CAUTARE, "cautarea")
     try: s.fill("", timeout=10000); page.wait_for_timeout(200)
     except Exception as e: raise CautareNesigura(f"golire esuata ({type(e).__name__})") from None
-    if _text(s).strip(): raise CautareNesigura(f"cautarea nu s-a golit ({_text(s)!r})")
+    v = _text(s)
+    if v not in ("", NL): raise CautareNesigura(f"cautarea nu s-a golit ({v!r})")   # exact goala (contenteditable gol: un singur rand nou)
     if stare_deschisa(page) != inainte: raise CautareNesigura("conversatia deschisa / ciorna ei s-a schimbat la golirea cautarii")
 
 
@@ -150,15 +153,23 @@ def are_focus(loc):
         return False
 
 
-def tasta(page, loc, tasta_, titlu=None):
-    """O SINGURA tasta, doar cu focusul in `loc` (si, daca e dat, cu titlul conversatiei = `titlu`), verificat chiar inainte. Altfel CautareNesigura."""
-    if not are_focus(loc): raise CautareNesigura(f"focusul nu e in caseta tinta (inainte de {tasta_})")
-    if titlu is not None and citeste_identitate(page) != titlu: raise CautareNesigura("conversatia s-a schimbat (inainte de tastare)")
+def _inainte_de_actiune(page, loc, titlu, asteptat, ce):
+    if titlu is None: raise CautareNesigura(f"titlul conversatiei tinta lipseste (inainte de {ce})")
+    if not are_focus(loc): raise CautareNesigura(f"focusul nu e in caseta tinta (inainte de {ce})")
+    if citeste_identitate(page) != titlu: raise CautareNesigura(f"conversatia s-a schimbat (inainte de {ce})")
+    if asteptat is not None:
+        v = _text(loc)
+        if v not in (asteptat, asteptat + NL): raise CautareNesigura(f"textul casetei s-a schimbat (inainte de {ce})")
+
+
+def tasta(page, loc, tasta_, titlu, asteptat=None):
+    """O SINGURA tasta, doar daca, chiar inainte: titlul conversatiei tinta e cunoscut si neschimbat, focusul e in `loc` si (daca e dat)
+    textul casetei e EXACT `asteptat`. Altfel CautareNesigura, nimic apasat."""
+    _inainte_de_actiune(page, loc, titlu, asteptat, tasta_)
     page.keyboard.press(tasta_)
 
 
-def scrie(page, loc, text, titlu=None):
-    """Text, doar cu focusul in `loc` (si titlul conversatiei = `titlu`), verificat chiar inainte. Altfel CautareNesigura."""
-    if not are_focus(loc): raise CautareNesigura("focusul nu e in caseta tinta (inainte de text)")
-    if titlu is not None and citeste_identitate(page) != titlu: raise CautareNesigura("conversatia s-a schimbat (inainte de text)")
+def scrie(page, loc, text, titlu, asteptat=None):
+    """Text, cu aceleasi verificari ca tasta(), facute chiar inainte."""
+    _inainte_de_actiune(page, loc, titlu, asteptat, "text")
     page.keyboard.insert_text(text)

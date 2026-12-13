@@ -45,7 +45,9 @@ PAGINA = """<html><body>
   document.getElementById('cautare').addEventListener('input', e => {
     if (MOD === 'refuza') e.target.textContent = 'altceva';
     if (MOD === 'copiaza') document.getElementById('caseta').textContent += ' X';
-    if (MOD === 'nu_goleste' && !e.target.textContent) e.target.textContent = 'ramas'; });
+    if (MOD === 'nu_goleste' && !e.target.textContent) e.target.textContent = 'ramas';
+    if (MOD === 'spatii' && !e.target.textContent) e.target.textContent = String.fromCharCode(160); });
+  if (MOD === 'fara_titlu') document.querySelector('#main header').innerHTML = '';
   if (MOD === 'doua') document.getElementById('side').insertAdjacentHTML('afterbegin', '<input type="text" aria-label="Cautati">');
   if (MOD === 'afara') { document.getElementById('cautare').remove(); document.body.insertAdjacentHTML('beforeend', '<input aria-label="Search" id="alt" value="neatins">'); }
   if (MOD === 'doua_casete') document.querySelector('#main footer').insertAdjacentHTML('beforeend', '<div contenteditable="true">alta</div>');
@@ -108,6 +110,25 @@ try:
         r = incearca(lambda: A.scrie(pg, cas, "TEXT", titlu="Titi"))
         ok("Q18 scrie() cu focusul in afara casetei tinta: refuz, nimic tastat", r == "refuz" and "TEXT" not in pg.inner_text("#caseta") and "TEXT" not in pg.inner_text("#cautare"), r)
         cas.focus(); r1 = incearca(lambda: A.scrie(pg, cas, " TEXT", titlu="Titi"))
+        pg.evaluate("document.querySelector('#main header span').setAttribute('title', 'Alt grup')")
+        r2 = incearca(lambda: A.tasta(pg, cas, "Backspace", titlu="Titi"))
+        deschide("fara_titlu")
+        r = incearca(lambda: A.cauta(pg, "Gazpet"))
+        ok("Q20 conversatie deschisa fara titlu citibil: cauta() refuza (identitatea nu se poate dovedi)", r == "refuz", r)
+        deschide(); cas = pg.locator("#caseta"); cas.focus()
+        r = incearca(lambda: A.tasta(pg, cas, "Backspace", titlu="Titi", asteptat="alt text"))
+        ok("Q21 tasta() cu textul casetei diferit de cel asteptat: refuz, nimic sters", r == "refuz" and pg.inner_text("#caseta") == "ciorna Titi", (r, pg.inner_text("#caseta")))
+        deschide("fara_titlu"); cas = pg.locator("#caseta"); cas.focus()
+        r = incearca(lambda: A.tasta(pg, cas, "Backspace", titlu=None))
+        ok("Q22 tasta() fara titlul conversatiei tinta (None, pagina fara titlu): refuz", r == "refuz" and pg.inner_text("#caseta") == "ciorna Titi", r)
+        deschide(); cas = pg.locator("#caseta"); cas.focus()
+        r = incearca(lambda: A.tasta(pg, cas, "End", titlu="Titi", asteptat="ciorna Titi"))
+        ok("Q22b tasta() cu titlul, focusul si textul exacte: apasat", r == "trecut", r)
+        deschide("spatii"); A.cauta(pg, "Gazpet")
+        r = incearca(lambda: A.goleste_cautarea(pg))
+        ok("Q23 golirea lasa doar spatii: refuz (exact goala)", r == "refuz", r)
+        deschide(); cas = pg.locator("#caseta"); cas.focus()
+        r1 = incearca(lambda: A.scrie(pg, cas, " TEXT", titlu="Titi"))
         pg.evaluate("document.querySelector('#main header span').setAttribute('title', 'Alt grup')")
         r2 = incearca(lambda: A.tasta(pg, cas, "Backspace", titlu="Titi"))
         ok("Q19 scrie() cu focus si titlul corect: tastat; tasta() dupa schimbarea conversatiei: refuz, nimic sters",
