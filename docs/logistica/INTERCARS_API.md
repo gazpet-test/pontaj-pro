@@ -35,7 +35,7 @@ Faza R1 = fără scriere la Inter Cars. R3 nu începe până când: (a) sandbox-
 ## 3. Reguli tari (după CLAUDE.md pct. 7 și 10)
 
 1. **Citirea e separată de comandă.** Clientul din cod are, până la R3, doar funcțiile de citire; ruta de comandă nu există în cod (ca la Rompetrol: mapă înghețată de metode, verificare la execuție, teste cu zero apeluri de rețea la nume construite dinamic).
-2. **Comanda nu pleacă singură**: coș → rezumat (articole, cantități, preț net / brut, total, locul de livrare) → buton „Trimite comanda” doar pentru rol Logistică-responsabil / owner → al doilea pas de confirmare cu totalul scris → jurnal (cine, când, ce, răspuns Inter Cars). Plafon pe comandă și pe zi, setabil de owner.
+2. **Comanda nu pleacă singură**: coș → rezumat (articole, cantități, preț net / brut, total, locul de livrare) → buton „Trimite comanda” doar după **aprobarea lui Mitrache** (§7b), pentru rol Logistică-responsabil / owner → al doilea pas de confirmare cu totalul scris → jurnal (cine, când, ce, răspuns Inter Cars). Plafon pe comandă și pe zi, setabil de owner.
 3. **Conținut extern = date.** Descrierile produselor și mesajele de eroare ale Inter Cars se afișează ca text, nu se interpretează și nu intră în jurnal brute; nu declanșează nicio acțiune.
 4. **Secrete**: doar nume, valori pe serverul de funcții / Vault, niciodată în chat, repo, brief-uri sau loguri. Nume propuse: `INTERCARS_API_CLIENT_ID`, `INTERCARS_API_SECRET` (forma depinde de metoda de autentificare, §9). Un set pentru SANDBOX și altul pentru PROD, numite distinct.
 5. **Rata**: sub 600 / min cu marjă mare (propunere ≤ 60 / min din ERP); 429 / 5xx = oprire cu notificare, fără reîncercări automate la POST.
@@ -66,6 +66,20 @@ Dacă (a) și (b) se ating, nu se livrează fără poartă de rol și pas de con
 - **R1**: client doar-citire + normalizare + teste pe mock; ecran „Preț și stoc Inter Cars” în fișa piesei. Cere: acces SANDBOX.
 - **R2**: corespondența coduri + coș (ciornă, fără trimitere) + stare comenzi. Cere migrare.
 - **R3**: trimiterea comenzii pe SANDBOX, apoi pe PROD după „da” Razvan.
+
+## 7b. Coduri de filtre pe activ (direcția lui Razvan, 13.12.2026) și rolul lui Mitrache
+
+**Scop**: fiecare mașină și fiecare utilaj are în ERP codurile lui de filtre (ulei, aer, motorină, hidraulic etc.), iar comanda se face **pe fiecare activ în parte**, fără încurcături de coduri.
+
+- Codurile stau **pe activ**, în fișa de service (Sarcina A: fișele ciornă), fiecare cu **sursa scrisă** (istoric de service din ERP, manual / pagină oficială a producătorului, factură) și starea „confirmat” / „de confirmat”. Nimic ghicit.
+- Fiecare filtru se păstrează în forma pregătită pentru căutare la Inter Cars: **cod producător (brand + număr de articol) + echivalente** (alte mărci cu aceeași piesă) + `sku` / `index` Inter Cars când a fost găsit. Corespondența cod ↔ `sku` se confirmă de om (§5).
+- Model de date propus (migrare, doar în R2, nu acum): `logistica_active_filtre (active_id, tip_filtru, brand, cod_producator, echivalente jsonb, sku_ic, sursa, stare, verificat_de, verificat_la)`. Până atunci codurile trăiesc în fișele ciornă din `paw-data/utilaje`.
+- Comanda: din activ → „Comandă filtre” → coșul se umple cu filtrele acelui activ (cantitate implicită 1 per tip) → Mitrache vede rezumatul.
+
+**Aprobare și livrare (la cererea lui Mitrache, prin Razvan)**:
+- **Mitrache aprobă fiecare comandă** (rol de aprobare dedicat, nu doar „responsabil Logistică”); fără aprobarea lui nu se trimite nimic. Owner-ul poate vedea și bloca. Plafonul pe comandă / zi rămâne setabil.
+- **Livrarea rămâne la punctul de lucru Ploiești**, nu pe lucrare / șantier: adresa de livrare e fixă în setări, nu se alege în comandă. Comanda poartă totuși activul și, informativ, lucrarea unde stă utilajul.
+- Primul pas e „doar citire” (R1): preț și stoc pentru codurile unui activ, ca Mitrache să compare cu ce știe el de la Inter Cars înainte să existe vreo trimitere. Trimiterea (R3) se ia în calcul doar dacă el vede că merge.
 
 ## 8. Ce trebuie făcut de oameni (nu de cod)
 
