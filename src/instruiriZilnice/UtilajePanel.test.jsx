@@ -46,7 +46,8 @@ async function monteaza(client, props = {}) {
   const q = s => d.querySelector(`[data-test="${s}"]`)
   const apasa = async el => { await act(async () => { el.dispatchEvent(new j.window.MouseEvent('click', { bubbles: true })) }); await asteapta() }
   const alege = async (sel, val) => { const set = Object.getOwnPropertyDescriptor(j.window.HTMLSelectElement.prototype, 'value').set; await act(async () => { set.call(sel, val); sel.dispatchEvent(new j.window.Event('change', { bubbles: true })) }); await asteapta() }
-  return { d, q, apasa, alege, window: j.window, text: () => d.body.textContent }
+  const rerandeaza = async props => { await act(async () => { root.render(<UtilajePanel client={client} proiect={PROIECT} data={DATA} canEdit onSchimbat={() => {}} {...props} />) }); await asteapta() }
+  return { d, q, apasa, alege, rerandeaza, window: j.window, text: () => d.body.textContent }
 }
 
 dom('UtilajePanel', () => {
@@ -83,6 +84,15 @@ dom('UtilajePanel', () => {
     globalThis.window.confirm = () => true; u.window.confirm = () => true
     await u.apasa(u.q('utilaj-scoate'))
     expect(c.apeluri[0]).toEqual(['fn_instruiri_utilaj_elibereaza', { p_proiect: 7, p_active: 1, p_data: DATA, p_alocare_vazuta: 11 }]); expect(u.q('utilaje-mesaj').textContent).toMatch(/scos de pe șantier/)
+  })
+  it('acțiune în curs + schimbarea zilei: rezultatul vechi nu atinge starea, iar comenzile zilei noi NU rămân blocate', async () => {
+    let elibereaza; const c = clientFals({ rpc: () => new Promise(r => { elibereaza = r }) }); const u = await monteaza(c)
+    await u.alege(u.q('utilaj-alege'), '1'); await u.apasa(u.q('utilaj-aloca'))   // RPC rămâne agățat
+    expect(u.q('utilaj-aloca').disabled).toBe(true)
+    await u.rerandeaza({ data: '2026-12-15' })   // alt ziua: panoul rămâne montat
+    await u.alege(u.q('utilaj-alege'), '1'); expect(u.q('utilaj-aloca').disabled).toBe(false)   // nu mai e blocat de acțiunea veche
+    elibereaza({ data: { ok: true }, error: null }); await u.rerandeaza({ data: '2026-12-15' })
+    expect(u.q('utilaje-mesaj')).toBeNull()   // succesul zilei vechi nu apare pe ziua nouă
   })
   it('fără drept de scriere (canEdit=false): nicio acțiune', async () => {
     const c = clientFals({ alocari: [{ id: 11, active_id: 1, site_id: 4, status: 'aprobata', data_start: '2026-12-01', data_end: '2027-01-10', data_finalizare: null }] })

@@ -169,12 +169,13 @@ BEGIN
   PERFORM 1 FROM public.logistica_active a WHERE a.id = p_active FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'utilaj inexistent' USING ERRCODE = 'check_violation'; END IF;
   SELECT coalesce(array_agg(x.id ORDER BY x.id), ARRAY[]::integer[]) INTO v_acoperitoare FROM public.logistica_alocari x
-   WHERE x.active_id = p_active AND x.site_id = v_site AND x.status = 'aprobata' AND x.data_start <= p_data AND (x.data_end IS NULL OR x.data_end >= p_data)
+   WHERE x.active_id = p_active AND x.status = 'aprobata' AND x.data_start <= p_data AND (x.data_end IS NULL OR x.data_end >= p_data)
      AND (x.data_finalizare IS NULL OR (x.data_finalizare AT TIME ZONE 'Europe/Bucharest')::date > p_data);
+  -- TOATE alocarile acoperitoare ale utilajului (pe orice site): mai mult de una = stare ambigua, se rezolva din Logistica; unica trebuie sa fie cea vazuta ȘI sa apartina site-ului proiectului
   IF cardinality(v_acoperitoare) > 1 THEN
-    RAISE EXCEPTION 'utilajul are mai multe alocari suprapuse pe acest proiect la acea data (%): se rezolva din Logistica', v_acoperitoare USING ERRCODE = 'check_violation';
+    RAISE EXCEPTION 'utilajul are mai multe alocari suprapuse la acea data (%): se rezolva din Logistica', v_acoperitoare USING ERRCODE = 'check_violation';
   END IF;
-  IF cardinality(v_acoperitoare) = 0 OR v_acoperitoare[1] IS DISTINCT FROM p_alocare_vazuta THEN
+  IF cardinality(v_acoperitoare) = 0 OR v_acoperitoare[1] IS DISTINCT FROM p_alocare_vazuta OR NOT EXISTS (SELECT 1 FROM public.logistica_alocari x WHERE x.id = v_acoperitoare[1] AND x.site_id = v_site) THEN
     RAISE EXCEPTION 'alocarea nu mai exista sau s-a schimbat intre timp: reincarca lista' USING ERRCODE = 'check_violation';
   END IF;
   v_nume := public.fn_alocari_nume_cont();

@@ -127,6 +127,11 @@ BEGIN
   PERFORM set_config('request.jwt.claim.sub', 'f0000000-0000-4000-8000-0000000000a7', true); SET LOCAL ROLE authenticated;
   IF pg_temp.incearca(format('SELECT public.fn_instruiri_utilaj_elibereaza(%s, %s, %L, %s)', p1, a, d0 + 13, (SELECT min(x.id) FROM public.logistica_alocari x WHERE x.active_id = a AND x.data_start = d0 + 11))) IS DISTINCT FROM '23514' THEN RAISE EXCEPTION 'eliberare cu mai multe alocari suprapuse trebuia refuzata'; END IF;
   RESET ROLE;
+  -- alocari suprapuse pe site-uri DIFERITE la aceeasi data (una pe P1, una pe alt site): eliberarea de pe P1 se refuza (stare ambigua)
+  INSERT INTO public.logistica_alocari (active_id, site_id, status, data_start, data_end) VALUES (a, (SELECT v::int FROM ut_fix WHERE k='s1'), 'aprobata', d0 + 17, d0 + 19), (a, (SELECT v::int FROM ut_fix WHERE k='s2'), 'aprobata', d0 + 17, d0 + 19);
+  PERFORM set_config('request.jwt.claim.sub', 'f0000000-0000-4000-8000-0000000000a7', true); SET LOCAL ROLE authenticated;
+  IF pg_temp.incearca(format('SELECT public.fn_instruiri_utilaj_elibereaza(%s, %s, %L, %s)', p1, a, d0 + 18, (SELECT min(x.id) FROM public.logistica_alocari x WHERE x.active_id = a AND x.data_start = d0 + 17))) IS DISTINCT FROM '23514' THEN RAISE EXCEPTION 'eliberare cu alocari suprapuse pe site-uri diferite trebuia refuzata'; END IF;
+  RESET ROLE;
   RAISE NOTICE 'ulterioare + owner ok';
 END $t$;
 

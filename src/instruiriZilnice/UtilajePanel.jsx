@@ -43,7 +43,8 @@ export default function UtilajePanel({ client, proiect, data, canEdit = false, o
     } catch (e) { if (g === gen.current) setEroare(textEroare(e)) }
   }, [client, proiect, data, canEdit])
   useEffect(() => { incarca() }, [incarca])
-  useEffect(() => { act.current++; return () => { act.current++; gen.current++ } }, [cheie])
+  // la proiect / zi nouă și la demontare: acțiunea veche nu mai atinge starea ȘI nu mai ține comenzile blocate (lucru / gardă resetate)
+  useEffect(() => { act.current++; ocupat.current = false; setLucru(false); return () => { act.current++; gen.current++ } }, [cheie])
   useEffect(() => { setAlege(''); setPana(plus(data, 30)); setMesaj('') }, [proiect.id, data])
 
   const ruleaza = async (f, ok) => {
