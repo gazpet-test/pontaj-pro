@@ -43,6 +43,12 @@ export async function utilajeDisponibile(client, proiect, data) {
   }).sort((x, y) => x.eticheta.localeCompare(y.eticheta, 'ro'))
 }
 
+// „ultimul câștigă”: fiecare citire ia un număr; doar cea mai recentă (neinvalidată) își aplică rezultatul — răspunsurile întoarse în ordine inversă sau după schimbarea ecranului se ignoră
+export function ultimulCastiga() {
+  let n = 0
+  return { nou: () => ++n, curent: g => g === n, invalideaza: () => { n++ } }
+}
+
 export const alocaUtilaj = async (client, { proiectId, activeId, dataStart, dataEnd, alocareVazuta }) =>
   ok(await client.rpc('fn_instruiri_utilaj_aloca', { p_proiect: proiectId, p_active: activeId, p_data_start: dataStart, p_data_end: dataEnd, p_alocare_vazuta: alocareVazuta ?? null }))
 export const elibereazaUtilaj = async (client, { proiectId, activeId, data, alocareVazuta }) =>

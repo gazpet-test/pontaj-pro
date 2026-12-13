@@ -13,6 +13,7 @@ import { listaDeLucru, valideaza, planDocumente, compareTronson } from './instru
 import { genereazaSiConfirma } from './instruiriFlux.js'
 import * as api from './instruiriApi.js'
 import UtilajePanel from './UtilajePanel.jsx'
+import { ultimulCastiga } from './utilajeMpApi.js'
 import { esteTarziu, mesajTrimitere, TEXT_STARE } from './instruiriTrimitere.js'
 
 const Sx = {
@@ -50,6 +51,7 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
   // pastreazaRanduri = reîncărcare DUPĂ o acțiune care nu privește lista (setări): lista de lucru locală (bifări / tronson / echipă nesalvate) rămâne neatinsă
   const incarca = useCallback(async (pastreaza = false, pastreazaRanduri = false) => {
     const g = ++gen.current
+    utilGen.current?.invalideaza()   // o reluare de utilaje pornită înainte de această încărcare nu mai suprascrie contextul nou
     if (!pastreaza) { setEroare(''); setMesaj('') }
     setCtx(null)
     try {
@@ -108,10 +110,12 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
     } finally { ocupat.current = false; if (viu.current) setLucru('') }
   }
   // după o alocare / mutare din panoul de utilaje: se reia DOAR lista de utilaje din context (lista de lucru, bifările și mesajele rămân); eroarea nu se înghite
+  const utilGen = useRef(null); if (!utilGen.current) utilGen.current = ultimulCastiga()   // „ultimul câștigă” pe reluările de utilaje; invalidat la fiecare încărcare de context, la schimbarea ecranului și la demontare
+  useEffect(() => { utilGen.current.invalideaza(); return () => utilGen.current.invalideaza() }, [proiect.id, data])
   const reiaUtilaje = async () => {
-    const k = cheieCurenta.current
-    try { const u = await api.incarcaUtilaje(client, proiect, data); if (viu.current && cheieCurenta.current === k) setCtx(c => (c ? { ...c, utilaje: u } : c)) }
-    catch (e) { if (viu.current && cheieCurenta.current === k) setEroare(textEroare(e)) }
+    const g = utilGen.current.nou()
+    try { const u = await api.incarcaUtilaje(client, proiect, data); if (viu.current && utilGen.current.curent(g)) setCtx(c => (c ? { ...c, utilaje: u } : c)) }
+    catch (e) { if (viu.current && utilGen.current.curent(g)) setEroare(textEroare(e)) }
   }
   const asiguraZi = async () => ctx.zi?.id || api.deschideZi(client, proiect.id, data)
 

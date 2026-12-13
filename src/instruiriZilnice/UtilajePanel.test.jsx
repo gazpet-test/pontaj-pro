@@ -91,7 +91,11 @@ dom('UtilajePanel', () => {
     expect(u.q('utilaj-aloca').disabled).toBe(true)
     await u.rerandeaza({ data: '2026-12-15' })   // alt ziua: panoul rămâne montat
     await u.alege(u.q('utilaj-alege'), '1'); expect(u.q('utilaj-aloca').disabled).toBe(false)   // nu mai e blocat de acțiunea veche
+    // acțiunea nouă B pornește și rămâne în curs; A (veche) se termină ACUM: nu trebuie să dezarmeze garda lui B
+    let eliberB; c.rpc = () => new Promise(r => { eliberB = r })
+    await u.apasa(u.q('utilaj-aloca')); expect(u.q('utilaj-aloca').disabled).toBe(true)
     elibereaza({ data: { ok: true }, error: null }); await u.rerandeaza({ data: '2026-12-15' })
+    expect(u.q('utilaj-aloca').disabled).toBe(true)   // B încă în curs: comenzile rămân blocate (A nu le-a deblocat)
     expect(u.q('utilaje-mesaj')).toBeNull()   // succesul zilei vechi nu apare pe ziua nouă
   })
   it('fără drept de scriere (canEdit=false): nicio acțiune', async () => {
@@ -104,6 +108,15 @@ dom('UtilajePanel', () => {
   })
 })
 
+import { ultimulCastiga } from './utilajeMpApi.js'
+describe('ultimulCastiga', () => {
+  it('răspunsurile în ordine inversă sau după invalidare nu suprascriu rezultatul mai nou', () => {
+    const u = ultimulCastiga(); const a = u.nou(); const b = u.nou()
+    expect(u.curent(a)).toBe(false); expect(u.curent(b)).toBe(true)   // a (mai vechi) se întoarce după b: ignorat
+    u.invalideaza(); expect(u.curent(b)).toBe(false)                   // schimbare de ecran / demontare: nimic nu se mai aplică
+    const c = u.nou(); expect(u.curent(c)).toBe(true)
+  })
+})
 // citirea „activ la data X”: data_finalizare vine serializată din timestamptz (amiaza zilei mutării, ora României ≈ 10:00 / 09:00 UTC: aceeași zi)
 import { activa } from './utilajeMpApi.js'
 describe('activa (cititorul alocărilor)', () => {

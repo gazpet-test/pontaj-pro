@@ -53,7 +53,7 @@ export default function UtilajePanel({ client, proiect, data, canEdit = false, o
     const a = act.current
     try { await f(); if (act.current === a) setMesaj(ok) }
     catch (e) { if (act.current === a) setEroare(textEroare(e)) }
-    finally { ocupat.current = false; if (act.current === a) setLucru(false) }
+    finally { if (act.current === a) { ocupat.current = false; setLucru(false) } }   // garda o eliberează DOAR acțiunea care o deține (una veche nu dezarmează garda uneia noi)
     if (act.current === a) { await incarca(true); if (act.current === a) onSchimbat() }
   }
   const aseaza = () => {
