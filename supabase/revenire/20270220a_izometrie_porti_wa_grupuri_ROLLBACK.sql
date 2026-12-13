@@ -1,6 +1,8 @@
 -- Version 20270220120001. NEAPLICAT. Runner: scripts/livrare_migrare.sh --plafon-tranzactie-ms 2000 (fara amprenta globala, regula clasei Izometrie)
 -- Revenirea 20270220a: repune corpul EXACT de dinainte al fn_izo_porti_lipsa() (fara cele doua intrari WA) si recalculeaza stampilele;
 -- portile redevin rosii cat exista trigger-ele WA (starea de dinainte).
+-- Reconciliere (PORTI_REGULA.md, review Jakarinos PR #1404): PRE = porțile VERZI (starea lăsată de migrare; o derivă neanalizată = refuz,
+-- nu intră în ștampilele recalculate); POST = porțile roșii EXACT cu cele două lipsuri WA analizate (orice altă lipsă = refuz, rollback).
 DO $pre$
 DECLARE v_plafon text;
 BEGIN
@@ -24,6 +26,9 @@ BEGIN
        AND md5(p.prosrc) = '0088ce5cc15ca17cb7e823d6b59ba245' AND p.prosecdef AND p.provolatile = 's' AND l.lanname = 'plpgsql' AND pg_get_userbyid(p.proowner) = 'postgres'
        AND p.proconfig = ARRAY['search_path=public, pg_temp'] AND p.proacl::text = '{postgres=X/postgres,izo_registru_writer=X/postgres,izo_doc_editor=X/postgres,izo_receptie_writer=X/postgres,izo_cor_editor=X/postgres,izo_corectie_writer=X/postgres}') THEN
     RAISE EXCEPTION '20270220a: fn_izo_porti_lipsa() nu e cea din migrare (corp / proprietati / ACL)';
+  END IF;
+  IF public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[] THEN
+    RAISE EXCEPTION '20270220a: portile Izometrie nu sunt verzi inainte de revenire (deriva neanalizata): %', public.fn_izo_porti_lipsa();
   END IF;
 END $pre$;
 CREATE OR REPLACE FUNCTION public.fn_izo_porti_lipsa()
@@ -427,6 +432,9 @@ BEGIN
        AND md5(p.prosrc) = '23da4c3c9e4639f3600197f3d7b88977' AND p.prosecdef AND p.provolatile = 's' AND l.lanname = 'plpgsql' AND pg_get_userbyid(p.proowner) = 'postgres'
        AND p.proconfig = ARRAY['search_path=public, pg_temp'] AND p.proacl::text = '{postgres=X/postgres,izo_registru_writer=X/postgres,izo_doc_editor=X/postgres,izo_receptie_writer=X/postgres,izo_cor_editor=X/postgres,izo_corectie_writer=X/postgres}') THEN
     RAISE EXCEPTION '20270220a: fn_izo_porti_lipsa() nu e cea de dinainte (corp / proprietati / ACL)';
+  END IF;
+  IF public.fn_izo_porti_lipsa() IS DISTINCT FROM ARRAY['invocare implicită neanalizată: trigger trg_wa_mesaje_grup on table wa_mesaje → wa_grupuri_garda() (obiect din catalog care cheamă un mutator de cale) (citire nerevizuită)', 'invocare implicită neanalizată: trigger trg_wa_trimiteri_grup on table wa_trimiteri → wa_grupuri_garda() (obiect din catalog care cheamă un mutator de cale) (citire nerevizuită)']::text[] THEN
+    RAISE EXCEPTION '20270220a: dupa revenire portile nu sunt rosii EXACT cu cele doua lipsuri WA analizate: %', public.fn_izo_porti_lipsa();
   END IF;
   IF current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270220a_izometrie_porti_wa_grupuri_ROLLBACK:' || txid_current() THEN
     RAISE EXCEPTION '20270220a: garda finala invalida';
