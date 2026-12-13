@@ -455,9 +455,12 @@ if vrea("G"):
         cr_inter = WL._proces(inter.pid)[1]
         WL._HOOKS["instantaneu_extra"] = lambda: [(inter.pid, mort_pid), (sistem, inter.pid)]
         WL._HOOKS["creari_extra"] = lambda: {inter.pid: (mort_pid, cr_inter), sistem: (inter.pid, cr_sis)}
-        try: st_ind = WL.stare_titular({"pid": mort_pid, "la": WL._iso_acum(), "proc_creat": cr_inter - 10})
+        try:
+            st_ind = WL.stare_titular({"pid": mort_pid, "la": WL._iso_acum(), "proc_creat": cr_inter - 10})
+            cv_ind = WL._copii_vii(mort_pid, cr_inter - 10)           # descendentul indirect inaccesibil -> None (nu lista cu intermediarul)
         finally: WL._HOOKS.pop("instantaneu_extra", None); WL._HOOKS.pop("creari_extra", None)
-        ok("G27 descendent indirect inaccesibil (sub un copil viu al titularului): necunoscut, nespart", st_ind == "necunoscut", st_ind)
+        ok("G27 descendent indirect inaccesibil (sub un copil viu al titularului): _copii_vii = None (nu e omis), stare necunoscut",
+           cv_ind is None and st_ind == "necunoscut", (cv_ind, st_ind))
         inter.kill(); inter.wait()
         WL._HOOKS["instantaneu_extra"] = lambda: [(sistem, mort_pid)]
         WL._HOOKS["creari_extra"] = lambda: {sistem: (mort_pid + 1, cr_sis)}                 # pid refolosit intre fotografii: alt parinte acum
