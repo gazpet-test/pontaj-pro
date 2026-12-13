@@ -6,6 +6,7 @@ import { G } from '../NodCuplareVizualizare.jsx'
 import { ziBucuresti } from '../adminAlerte.js'
 import { ultimulCastiga } from '../instruiriZilnice/utilajeMpApi.js'
 import * as api from './alocariApi.js'
+import { ziRo } from '../instruiriZilnice/instruiriApi.js'
 
 const Sx = {
   card: { background: G.surface, border: `1px solid ${G.border2}`, borderRadius: 12, padding: '10px 12px', marginBottom: 12 },
@@ -130,7 +131,7 @@ export default function LogisticaAlocari({ client = supabase, canEdit: canEditPa
                 <td style={Sx.td}>{r.eticheta}{r.tip ? <span style={Sx.mic}> · {r.tip}</span> : null}</td>
                 <td style={Sx.td}>{r.site}</td>
                 <td style={Sx.td}>{fmt(r.data_start)} → {fmt(r.data_end)}</td>
-                <td style={Sx.td}>{r.pusa ? <span style={Sx.mic} data-test="alocari-pusa">pusă de {r.pusa.sursa === 'mp' ? 'MP' : 'Logistică'}: {r.pusa.de_nume}, {fmt(String(r.pusa.la).slice(0, 10))}</span> : ''}</td>
+                <td style={Sx.td}>{r.pusa ? <span style={Sx.mic} data-test="alocari-pusa">pusă de {r.pusa.sursa === 'mp' ? 'MP' : 'Logistică'}: {r.pusa.de_nume}, {fmt(ziRo(r.pusa.la))}</span> : ''}</td>
                 {canEdit && <td style={Sx.td}><button style={Sx.inp} disabled={lucru} onClick={() => inchide(r)} data-test="alocari-inchide">Închide</button>{' '}<button style={{ ...Sx.inp, color: G.red }} disabled={lucru} onClick={() => anuleaza(r)} data-test="alocari-anuleaza">Anulează</button></td>}
               </tr>
             ))}</tbody>

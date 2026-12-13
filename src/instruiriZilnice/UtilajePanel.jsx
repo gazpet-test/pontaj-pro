@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { G } from '../NodCuplareVizualizare.jsx'
 import * as api from './utilajeMpApi.js'
+import { ziRo } from './instruiriApi.js'
 
 const Sx = {
   card: { background: G.surface, border: `1px solid ${G.border2}`, borderRadius: 12, padding: '10px 12px', marginBottom: 12 },
@@ -84,7 +85,7 @@ export default function UtilajePanel({ client, proiect, data, canEdit = false, o
               <tr key={r.alocare_id}>
                 <td style={Sx.td}>{r.eticheta}{r.tip ? <span style={Sx.mic}> · {r.tip}</span> : null}</td>
                 <td style={Sx.td}><span style={Sx.mic}>până la {fmt(r.data_end)}</span></td>
-                <td style={Sx.td}>{r.pusa_de_mp ? <span style={Sx.mic} data-test="utilaj-mp">pusă de MP: {r.pusa_de_mp.de_nume}, {String(r.pusa_de_mp.la).slice(0, 10).split('-').reverse().join('.')}</span> : ''}</td>
+                <td style={Sx.td}>{r.pusa_de_mp ? <span style={Sx.mic} data-test="utilaj-mp">pusă de MP: {r.pusa_de_mp.de_nume}, {fmt(ziRo(r.pusa_de_mp.la))}</span> : ''}</td>
                 <td style={Sx.td}>{canEdit && <button style={Sx.inp} disabled={lucru} onClick={() => scoate(r)} data-test="utilaj-scoate">Scoate</button>}</td>
               </tr>
             ))}</tbody>
