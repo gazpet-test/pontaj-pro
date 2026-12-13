@@ -1,9 +1,9 @@
 // utilajeMpApi.js — alocarea / mutarea / eliberarea utilajelor de către MP, din fila „🦺 Instruiri zilnice” (migrarea 20270227a). Citirile merg direct pe tabele (ca incarcaUtilaje);
 // scrierile DOAR prin RPC-urile fn_instruiri_utilaj_aloca / _elibereaza (drept pe proiectul destinație, lock pe utilaj, „alocarea văzută” pentru concurență).
-import { toate, toateIn, unice, ok } from './instruiriApi.js'
+import { toate, toateIn, unice, ok, ziRo } from './instruiriApi.js'
 
 export const MIGRARE_UTILAJE_LIPSA = /fn_instruiri_utilaj|logistica_alocari_jurnal|42883|PGRST202|Could not find the function/i
-export const activa = (a, data) => (!a.data_start || a.data_start <= data) && (!a.data_end || a.data_end >= data) && (!a.data_finalizare || String(a.data_finalizare).slice(0, 10) > data)
+export const activa = (a, data) => (!a.data_start || a.data_start <= data) && (!a.data_end || a.data_end >= data) && (!a.data_finalizare || ziRo(a.data_finalizare) > data)
 const eticheta = a => [a.nr_inmatriculare, a.nr_inventar && `inv. ${a.nr_inventar}`, [a.marca, a.model].filter(Boolean).join(' ')].filter(Boolean).join(' · ') || `utilaj #${a.id}`
 
 async function detalii(client, activeIds) {

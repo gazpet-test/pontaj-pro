@@ -11,6 +11,9 @@ export const caleInstruiri = (proiectId, data) => `${Number(proiectId)}/instruir
 export const MIGRARE_LIPSA = /instruiri_|fn_instruiri|42P01|42883|PGRST20[0-9]|does not exist|Could not find the (table|function)/i
 
 export const ok = ({ data, error }) => { if (error) throw error; return data }
+// ziua (YYYY-MM-DD) a unui timestamp, în ora României — aceeași conversie ca în BD ((ts AT TIME ZONE 'Europe/Bucharest')::date), nu primele 10 caractere ale șirului UTC
+const FMT_RO = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Bucharest', year: 'numeric', month: '2-digit', day: '2-digit' })
+export const ziRo = ts => FMT_RO.format(new Date(ts))
 export const unice = a => [...new Set(a.filter(x => x != null))]
 
 // Citire completă pe KEYSET (id crescător, `.gt('id', ultimul)`), până la pagina GOALĂ: nu depinde de plafonul serverului, iar inserările / ștergerile dintre pagini
@@ -96,7 +99,7 @@ export async function incarcaUtilaje(client, proiect, data) {
   if (!proiect.site_id) return []
   const aloc = await toate(() => client.from('logistica_alocari').select('id,active_id,data_start,data_end,data_finalizare').eq('site_id', proiect.site_id).eq('status', 'aprobata')
     .lte('data_start', data).or(`data_end.is.null,data_end.gte.${data}`))
-  const activeIds = unice(aloc.filter(a => (!a.data_start || a.data_start <= data) && (!a.data_end || a.data_end >= data) && (!a.data_finalizare || String(a.data_finalizare).slice(0, 10) > data)).map(a => a.active_id))
+  const activeIds = unice(aloc.filter(a => (!a.data_start || a.data_start <= data) && (!a.data_end || a.data_end >= data) && (!a.data_finalizare || ziRo(a.data_finalizare) > data)).map(a => a.active_id))
   if (!activeIds.length) return []
   const acts = await toateIn(lista => client.from('logistica_active').select('id,categorie_id,vandut,data_vanzare').in('id', lista), activeIds)
   const prezente = acts.filter(a => !(a.vandut && (!a.data_vanzare || a.data_vanzare <= data)))

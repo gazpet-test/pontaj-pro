@@ -125,5 +125,9 @@ describe('activa (cititorul alocărilor)', () => {
     expect(activa(inchisa, '2026-12-15')).toBe(true); expect(activa(inchisa, '2026-12-16')).toBe(false)
     expect(activa({ ...inchisa, data_finalizare: '2026-12-16T09:00:00.000Z' }, '2026-12-15')).toBe(true)
     expect(activa({ data_start: '2026-12-01', data_end: null, data_finalizare: null }, '2027-01-01')).toBe(true)
+    // paritate cu BD: ziua se ia în ora României (22:30Z = 16.12 în România, deci în 15.12 alocarea e încă activă, în 16.12 nu)
+    const tarziu = { data_start: '2026-12-01', data_end: '2026-12-31', data_finalizare: '2026-12-15T22:30:00Z' }
+    expect(activa(tarziu, '2026-12-15')).toBe(true); expect(activa(tarziu, '2026-12-16')).toBe(false)
+    expect(activa({ ...tarziu, data_finalizare: '2026-12-15T21:59:59Z' }, '2026-12-15')).toBe(false)   // 23:59:59 în România pe 15.12 = ziua 15 ⇒ finalizată în 15
   })
 })
