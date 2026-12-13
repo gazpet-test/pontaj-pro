@@ -15,6 +15,10 @@ Nu exista niciun ecran sau cod care scrie în `logistica_alocari` (112 rânduri 
 ## Drept
 RPC-uri `SECURITY DEFINER` (doar `authenticated`): **owner SAU `user_module_access.module` în (`logistica`, `logistica.active`) cu `access_level` `admin` / `editor`** (decizia 13.12.2026; nu se acordă nimic nou; verificat pe producție: 3 admin — printre care Mitrache Alexandru — și 4 editor). Ecranul arată butoanele doar pentru `accessLevel` admin / editor; dreptul real e în BD.
 
+## Acces la ecran vs. drept în RPC
+Pagina Logistică (existentă) se deschide numai cu intrare explicită `logistica` (orice nivel); butoanele de scriere apar pentru `admin` / `editor` pe `logistica` SAU, citit din BD, pentru owner / `logistica.active` admin / editor. RPC-urile acceptă și `logistica.active` (decizia 13.12.2026), dar cine are DOAR `logistica.active` nu poate ajunge la pagină: azi există un singur cont cu `logistica.active` (`viewer`, care are și `logistica`), deci cazul nu apare; nu s-a schimbat regula de acces a paginii Logistică.
+Prelungirea în masă: maxim 200 de alocări pe lot atomic (bifarea e plafonată; pentru restul se repetă).
+
 ## Fișa de securitate a–e (RPC-uri, nu automatizări)
 (a) nu citesc conținut extern; (b) scriu `logistica_alocari` + jurnal, nu trimit mesaje, nu ating bani / salarii / drepturi; (c) DEFINER, `search_path` fix, `auth.uid()`, drept verificat în cod; (d) doar `authenticated` (nu `anon` / `PUBLIC` / `service_role`); (e) fiecare acțiune e un gest explicit al unui om, cu confirmare / motiv și jurnal.
 

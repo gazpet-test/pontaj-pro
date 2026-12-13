@@ -70,8 +70,9 @@ export default function LogisticaAlocari({ client = supabase, canEdit: canEditPa
     if (act.current === a) await incarcaRef.current(true)
   }
   const randuri = lista?.rows || []
-  const comuta = id => setSel(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n })
-  const toateSel = () => setSel(s => (s.size === randuri.length ? new Set() : new Set(randuri.map(r => r.id))))
+  const MAX_LOT = 200   // limita RPC-ului (lot atomic): bifarea nu depășește limita, ca „selectează toate” să nu producă un lot imposibil
+  const comuta = id => setSel(s => { const n = new Set(s); if (n.has(id)) n.delete(id); else if (n.size < MAX_LOT) n.add(id); return n })
+  const toateSel = () => setSel(s => (s.size > 0 && s.size === Math.min(randuri.length, MAX_LOT) ? new Set() : new Set(randuri.slice(0, MAX_LOT).map(r => r.id))))
   const prelungeste = () => {
     if (!sel.size) return
     if (!panaNou || panaNou < azi) { setEroare('Data nouă de sfârșit trebuie să fie azi sau mai târziu.'); return }
@@ -122,7 +123,7 @@ export default function LogisticaAlocari({ client = supabase, canEdit: canEditPa
         ? <div style={Sx.mic} data-test="alocari-gol">Nicio alocare pentru filtrele alese.</div>
         : (
           <table style={{ width: '100%', borderCollapse: 'collapse' }} data-test="alocari-lista">
-            <thead><tr>{canEdit && <th style={Sx.th}><input type="checkbox" checked={sel.size === randuri.length} onChange={toateSel} data-test="alocari-toate" /></th>}<th style={Sx.th}>Utilaj</th><th style={Sx.th}>Șantier</th><th style={Sx.th}>Perioada</th><th style={Sx.th}>Marcaj</th>{canEdit && <th style={Sx.th} />}</tr></thead>
+            <thead><tr>{canEdit && <th style={Sx.th}><input type="checkbox" checked={sel.size > 0 && sel.size === Math.min(randuri.length, MAX_LOT)} onChange={toateSel} data-test="alocari-toate" /></th>}<th style={Sx.th}>Utilaj</th><th style={Sx.th}>Șantier</th><th style={Sx.th}>Perioada</th><th style={Sx.th}>Marcaj</th>{canEdit && <th style={Sx.th} />}</tr></thead>
             <tbody>{randuri.map(r => (
               <tr key={r.id} data-test="alocari-rand">
                 {canEdit && <td style={Sx.td}><input type="checkbox" checked={sel.has(r.id)} onChange={() => comuta(r.id)} data-test="alocari-bifa" /></td>}
@@ -137,7 +138,7 @@ export default function LogisticaAlocari({ client = supabase, canEdit: canEditPa
         ))}
       {canEdit && lista && randuri.length > 0 && (
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginTop: 8 }}>
-          <span style={Sx.mic}>{sel.size} bifate</span>
+          <span style={Sx.mic} data-test="alocari-nr-bifate">{sel.size} bifate{randuri.length > MAX_LOT ? ` (maxim ${MAX_LOT} pe lot: după prelungire, reia cu restul)` : ''}</span>
           <label style={Sx.mic}>prelungește până la <input type="date" style={Sx.inp} value={panaNou} min={azi} onChange={e => setPanaNou(e.target.value)} data-test="alocari-pana" /></label>
           <button style={{ ...Sx.inp, fontWeight: 700 }} disabled={lucru || !sel.size} onClick={prelungeste} data-test="alocari-prelungeste">⏩ Prelungește bifatele</button>
         </div>

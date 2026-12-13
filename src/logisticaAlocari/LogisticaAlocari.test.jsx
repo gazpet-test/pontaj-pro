@@ -22,11 +22,11 @@ function tabele(T) {
     return q
   } }
 }
-function clientFals({ rpc = async () => ({ data: { ok: true }, error: null }), jurnal = [] } = {}) {
+function clientFals({ rpc = async () => ({ data: { ok: true }, error: null }), jurnal = [], alocari = null } = {}) {
   const T = {
     logistica_active: [{ id: 1, nr_inmatriculare: 'PH01ABC', categorie_id: 1, stare: 'Functional', vandut: false }, { id: 2, nr_inmatriculare: 'PH02XYZ', categorie_id: 1, stare: 'Functional', vandut: false }, { id: 3, nr_inmatriculare: 'PH03LIB', categorie_id: 1, stare: 'Functional', vandut: false }],
     logistica_categorii: [{ id: 1, tip: 'excavator' }], sites: [{ id: 4, name: 'Lot 1' }, { id: 6, name: 'Lot 2' }],
-    logistica_alocari: [{ id: 10, active_id: 1, site_id: 4, status: 'aprobata', data_start: '2026-06-01', data_end: '2027-01-10', data_finalizare: null }, { id: 12, active_id: 1, site_id: 4, status: 'aprobata', data_start: '2026-01-01', data_end: '2026-08-27', data_finalizare: null }, { id: 11, active_id: 2, site_id: 6, status: 'aprobata', data_start: '2026-06-01', data_end: '2027-03-01', data_finalizare: null }],
+    logistica_alocari: alocari || [{ id: 10, active_id: 1, site_id: 4, status: 'aprobata', data_start: '2026-06-01', data_end: '2027-01-10', data_finalizare: null }, { id: 12, active_id: 1, site_id: 4, status: 'aprobata', data_start: '2026-01-01', data_end: '2026-08-27', data_finalizare: null }, { id: 11, active_id: 2, site_id: 6, status: 'aprobata', data_start: '2026-06-01', data_end: '2027-03-01', data_finalizare: null }],
     logistica_alocari_jurnal: jurnal,
   }
   const apeluri = []
@@ -68,6 +68,11 @@ dom('LogisticaAlocari', () => {
     await u.apasa(u.q('alocari-toate'))
     await u.apasa(u.q('alocari-prelungeste'))
     expect(c.apeluri[0]).toEqual(['fn_logistica_alocari_prelungeste', { p_alocari: [10, 11], p_data_end: '2027-02-12' }]); expect(u.q('alocari-mesaj').textContent).toMatch(/2 alocări prelungite/)
+  })
+  it('„selectează toate” nu depășește limita de 200 pe lot a RPC-ului', async () => {
+    const mari = [...Array(250)].map((_, i) => ({ id: i + 100, active_id: 1, site_id: 4, status: 'aprobata', data_start: '2026-06-01', data_end: '2027-02-01', data_finalizare: null }))
+    const u = await monteaza(clientFals({ alocari: mari }))
+    await u.apasa(u.q('alocari-toate')); expect(u.q('alocari-nr-bifate').textContent).toMatch(/^200 bifate/)
   })
   it('refuz din BD (suprapunere / fără drept): eroarea rămâne vizibilă, fără mesaj de succes', async () => {
     const c = clientFals({ rpc: async () => ({ data: null, error: { message: 'alocarea 10: prelungirea se suprapune cu alocarile {5} ale aceluiasi utilaj' } }) }); const u = await monteaza(c)
