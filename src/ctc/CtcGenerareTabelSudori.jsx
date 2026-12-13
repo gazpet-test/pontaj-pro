@@ -24,14 +24,21 @@ export const aziRo = (ms = Date.now()) => new Intl.DateTimeFormat('en-CA', { tim
 // Un poanson schimbat / înlocuit între cele două citiri dă mulțimi diferite = eroare (nu un tabel care nu corespunde registrului). Recitirea dinaintea
 // atașării refolosește aceeași funcție (deci aceeași verificare) și compară și amprenta.
 const PAGINA_ID = 500
+// keyset pe id (nu offset): o pagină mai mică decât cererea (plafon de server mai mic) nu sare id-uri; se citește până la pagina GOALĂ;
+// id-ul trebuie să crească strict de la o pagină la alta (altfel eroare, nu buclă)
 async function idPoansoaneActive(sb) {
   const ids = []
-  for (let de = 0; ; de += PAGINA_ID) {
-    const r = await sb.from('ctc_poansoane').select('id').eq('stare', 'activa').order('id', { ascending: true }).range(de, de + PAGINA_ID - 1)
+  let dupa = null
+  for (;;) {
+    let q = sb.from('ctc_poansoane').select('id').eq('stare', 'activa')
+    if (dupa != null) q = q.gt('id', dupa)
+    const r = await q.order('id', { ascending: true }).limit(PAGINA_ID)
     if (r.error) throw r.error
     const d = r.data || []
-    ids.push(...d.map(x => x.id))
     if (d.length === 0) break
+    const ultim = d[d.length - 1].id
+    if (dupa != null && !(ultim > dupa)) throw new Error('Registrul de poansoane: paginarea nu avansează.')
+    ids.push(...d.map(x => x.id)); dupa = ultim
     if (ids.length > 100000) throw new Error('Registrul de poansoane: prea multe pagini.')
   }
   return ids
@@ -150,7 +157,7 @@ export default function CtcGenerareTabelSudori({ carte, doc, profile, onClose, o
                   <span style={{ flex: 1 }}><b>{r.nume}</b>{r.extern ? <span style={{ color: G.dim }}> — {r.firma || 'extern'}</span> : null}
                     <span style={{ color: G.dim }}> · poanson {r.poanson}{r.panaLa ? ` (până la ${r.panaLa})` : ''}</span>
                     <div style={{ marginTop: 2 }}>
-                      {r.candidati.length === 0 ? <span style={{ color: G.yellow }}>fără autorizație în HR („-”)</span>
+                      {r.candidati.length === 0 ? <span data-fara-aut={r.poansonId} style={{ color: G.yellow }}>{r.inHr ? 'autorizații în HR fără număr: nu se pot tipări („-”)' : 'fără autorizație în HR („-”)'}</span>
                         : r.candidati.map(c => (
                           <label key={c.id} style={{ marginRight: 12, whiteSpace: 'nowrap', color: c.valabila ? G.text : G.yellow }}>
                             <input type="checkbox" data-aut={`${r.poansonId}:${c.id}`} checked={alese.includes(c.id)} disabled={!!lucru || !inclus} onChange={() => comutaAut(r, c.id)} /> {c.text}{c.stare === 'expirata' ? ' (expirată)' : c.stare === 'necunoscuta' ? ' (expirare necompletată)' : ''}

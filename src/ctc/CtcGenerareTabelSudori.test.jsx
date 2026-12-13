@@ -27,10 +27,12 @@ vi.mock('../lib/supabase.js', () => {
           if (fals.updateRezultat === 'necunoscut') return Promise.resolve({ data: null, error: { message: 'Failed to fetch' }, status: 0 }).then(a, b)
           return Promise.resolve({ data: [{ id: 55, ...patch }], error: null, status: 200 }).then(a, b)
         }
-        if (tabel === 'ctc_poansoane') {   // „registrul”: id-urile poansoanelor active (derivate din persoane, sau forțate de test), paginat
+        if (tabel === 'ctc_poansoane') {   // „registrul”: id-urile poansoanelor active (derivate din persoane, sau forțate de test); keyset (gt + limit),
+          // cu un plafon de server mai mic decât cererea (fals.plafonServer), ca să se vadă că paginarea nu sare id-uri
           const ids = (fals.numarPoansoane ?? fals.persoane.flatMap(x => x.poansoane.filter(z => z.stare === 'activa').map(z => z.id))).slice().sort((x, y) => x - y)
-          const [de, pana] = interval || [0, ids.length]
-          return Promise.resolve({ data: ids.slice(de, pana + 1).map(id => ({ id })), error: null }).then(a, b)
+          fals.pagini = (fals.pagini || 0) + 1
+          const d = ids.map(id => ({ id, stare: 'activa' })).filter(r => f.every(p => p(r))).slice(0, Math.min(lim ?? ids.length, fals.plafonServer ?? Infinity))
+          return Promise.resolve({ data: d, error: null }).then(a, b)
         }
         let d = (fals.tabele[tabel] || []).filter(r => f.every(p => p(r)))
         if (lim != null) d = d.slice(0, lim)
@@ -96,7 +98,7 @@ const DOC = { id: 78, carte_id: 2, tronson: null, denumire_document: 'Tabel sudo
 const aut = (id, numar, procedeu, extra = {}) => ({ id, numar, procedeu_hr: procedeu, data_expirare: '2099-01-01', fara_expirare: false, inlocuita: false, ...extra })
 const poans = (id, cod, extra = {}) => ({ id, cod, de_la: '2026-01-01', pana_la: null, stare: 'activa', ...extra })
 const pregateste = () => {
-  fals.rpc = []; fals.update = []; fals.upload = []; fals.remove = []; fals.drept = true; fals.proiect = true; fals.laUpload = null; fals.laCitire = null; fals.updateRezultat = null; fals.numarPoansoane = null
+  fals.rpc = []; fals.update = []; fals.upload = []; fals.remove = []; fals.drept = true; fals.proiect = true; fals.laUpload = null; fals.laCitire = null; fals.updateRezultat = null; fals.numarPoansoane = null; fals.plafonServer = null; fals.pagini = 0
   fals.tabele = { ctc_documente_carte: [] }
   fals.persoane = [
     { employee_id: 1, extern_id: null, nume: 'ALFA ANG', firma: null, autorizatii: [aut(11, 'AUT-1', '111'), aut(12, 'AUT-2', '141')], poansoane: [poans(21, 'P1')] },
@@ -202,9 +204,11 @@ dom('CtcGenerareTabelSudori — rezumat și ciornă', () => {
     const m1 = await monteaza(<CtcGenerareTabelSudori carte={CARTE} doc={DOC} onClose={() => {}} genereazaPdf={vi.fn()} azi={AZI} />)
     expect(m1.text()).toContain('Lista sudorilor nu corespunde registrului de poansoane')
     m1.demonteaza()
-    pregateste(); fals.numarPoansoane = Array.from({ length: 1200 }, (_, i) => i + 1)   // registrul pe mai multe pagini: se citesc toate
+    pregateste(); fals.numarPoansoane = Array.from({ length: 1200 }, (_, i) => i + 1); fals.plafonServer = 300; fals.pagini = 0   // pagini mai mici decât cererea
     const mp = await monteaza(<CtcGenerareTabelSudori carte={CARTE} doc={DOC} onClose={() => {}} genereazaPdf={vi.fn()} azi={AZI} />)
-    expect(mp.text()).toContain('2 poansoane active citite, 1200 în registru')
+    expect(mp.text()).toContain('2 poansoane active citite, 1200 în registru')   // toate cele 1200, deși serverul dă câte 300
+    expect(fals.pagini).toBeGreaterThanOrEqual(5)
+    fals.plafonServer = null
     mp.demonteaza()
     pregateste()
     const m0 = await monteaza(<CtcGenerareTabelSudori carte={CARTE} doc={DOC} onClose={() => {}} genereazaPdf={vi.fn()} azi={AZI} />)
@@ -229,6 +233,13 @@ dom('CtcGenerareTabelSudori — rezumat și ciornă', () => {
     await m.act(async () => { elibereaza() })
     await m.asteapta()
     expect(fals.upload).toEqual([]); expect(fals.update).toEqual([]); expect(atasat).not.toHaveBeenCalled()
+  })
+  it(numeDom('eticheta din fereastră: „fără autorizație în HR” doar fără nimic în HR; autorizații fără număr = altă etichetă'), async () => {
+    pregateste()
+    fals.persoane[1].autorizatii = [aut(50, '', '111')]
+    const m = await monteaza(<CtcGenerareTabelSudori carte={CARTE} doc={DOC} onClose={() => {}} genereazaPdf={vi.fn()} azi={AZI} />)
+    expect(m.d.querySelector('[data-fara-aut="22"]').textContent).toContain('autorizații în HR fără număr')
+    expect(m.d.querySelector('[data-fara-aut="22"]').textContent).not.toContain('fără autorizație în HR')
   })
   it(numeDom('niciun rând bifat: oprit (tabel gol)'), async () => {
     pregateste()
