@@ -12,6 +12,8 @@ import { esteZiLucratoare, formatData, imagineSigura } from '../lib/instruiriZil
 import { listaDeLucru, valideaza, planDocumente, compareTronson } from './instruiriPlan.js'
 import { genereazaSiConfirma } from './instruiriFlux.js'
 import * as api from './instruiriApi.js'
+import UtilajePanel from './UtilajePanel.jsx'
+import { ultimulCastiga } from './utilajeMpApi.js'
 import { esteTarziu, mesajTrimitere, TEXT_STARE } from './instruiriTrimitere.js'
 
 const Sx = {
@@ -49,6 +51,7 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
   // pastreazaRanduri = reîncărcare DUPĂ o acțiune care nu privește lista (setări): lista de lucru locală (bifări / tronson / echipă nesalvate) rămâne neatinsă
   const incarca = useCallback(async (pastreaza = false, pastreazaRanduri = false) => {
     const g = ++gen.current
+    utilGen.current?.invalideaza()   // o reluare de utilaje pornită înainte de această încărcare nu mai suprascrie contextul nou
     if (!pastreaza) { setEroare(''); setMesaj('') }
     setCtx(null)
     try {
@@ -105,6 +108,14 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
       // rezultat necunoscut / refuz: starea reală se recitește din BD, DAR eroarea rămâne vizibilă
       if (inca()) { setEroare(e?.validare ? e.message : textEroare(e)); await incarca(true, true).catch(() => {}) }   // starea dosarului se recitește, lista locală (bifări / tronson / echipă nesalvate) NU se înlocuiește
     } finally { ocupat.current = false; if (viu.current) setLucru('') }
+  }
+  // după o alocare / mutare din panoul de utilaje: se reia DOAR lista de utilaje din context (lista de lucru, bifările și mesajele rămân); eroarea nu se înghite
+  const utilGen = useRef(null); if (!utilGen.current) utilGen.current = ultimulCastiga()   // „ultimul câștigă” pe reluările de utilaje; invalidat la fiecare încărcare de context, la schimbarea ecranului și la demontare
+  useEffect(() => { utilGen.current.invalideaza(); return () => utilGen.current.invalideaza() }, [proiect.id, data])
+  const reiaUtilaje = async () => {
+    const g = utilGen.current.nou()
+    try { const u = await api.incarcaUtilaje(client, proiect, data); if (viu.current && utilGen.current.curent(g)) setCtx(c => (c ? { ...c, utilaje: u } : c)) }
+    catch (e) { if (viu.current && utilGen.current.curent(g)) setEroare(textEroare(e)) }
   }
   const asiguraZi = async () => ctx.zi?.id || api.deschideZi(client, proiect.id, data)
 
@@ -300,6 +311,7 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
             )}
             {!ctx.setari?.cod_transgaz && <div style={{ ...Sx.mic, color: G.yellow, marginTop: 6 }}>Codul Transgaz din subsol nu e setat (⚙️ Setări proiect).</div>}
           </div>
+          {ctx.setari?.instruiri_active && proiect.site_id ? <UtilajePanel client={client} proiect={proiect} data={data} canEdit={canEdit && !ingheta} onSchimbat={reiaUtilaje} /> : null}
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             {canEdit && !ingheta && <button style={Sx.inp} disabled={!!lucru} onClick={salveaza} data-test="salveaza">💾 Salvează ciorna</button>}
             {canEdit && !ingheta && <button style={{ ...Sx.inp, background: G.green + '33', fontWeight: 700 }} disabled={!!lucru || probleme.length > 0} onClick={confirma} data-test="confirma">✅ Confirmă prezența și generează PDF</button>}
