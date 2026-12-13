@@ -40,12 +40,16 @@ export async function citesteUtilajeFunctionale(client) {
 }
 // dreptul de scriere în Logistică, ca în RPC-uri: owner SAU user_module_access logistica / logistica.active cu nivel admin / editor (doar pentru afișarea butoanelor; BD-ul decide)
 export async function areDreptScriere(client) {
-  const { data: { user } = {} } = (await client.auth?.getUser?.()) || {}
+  const g = (await client.auth?.getUser?.()) || {}
+  if (g.error) throw g.error   // eroarea de verificare NU e „fără drept”
+  const user = g.data?.user
   if (!user) return false
-  const [{ data: pr }, { data: acc }] = await Promise.all([
+  const [{ data: pr, error: e1 }, { data: acc, error: e2 }] = await Promise.all([
     client.from('profiles').select('is_owner').eq('id', user.id).maybeSingle(),
     client.from('user_module_access').select('module,access_level').eq('profile_id', user.id).in('module', ['logistica', 'logistica.active']),
   ])
+  if (e1) throw e1
+  if (e2) throw e2
   return !!pr?.is_owner || (acc || []).some(a => ['admin', 'editor'].includes(a.access_level))
 }
 export const prelungeste = async (client, ids, dataEnd) => ok(await client.rpc('fn_logistica_alocari_prelungeste', { p_alocari: ids, p_data_end: dataEnd }))

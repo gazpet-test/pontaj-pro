@@ -24,6 +24,8 @@ BEGIN
   INSERT INTO lg_fix VALUES ('s1', s1::text), ('s2', s2::text), ('a', a::text), ('b', b::text), ('n', n::text), ('v', vv::text), ('a1', a1::text), ('a2', a2::text), ('a3', a3::text);
 END $fix$;
 
+CREATE FUNCTION pg_temp.mesaj(q text) RETURNS text LANGUAGE plpgsql AS $f$ BEGIN EXECUTE q; RETURN NULL; EXCEPTION WHEN OTHERS THEN RETURN SQLERRM; END $f$;
+GRANT EXECUTE ON FUNCTION pg_temp.mesaj(text) TO PUBLIC;
 -- fara drept: viewer si cont fara modul (42501); functia interna nechemabila
 DO $t$
 DECLARE a1 int := (SELECT v::int FROM lg_fix WHERE k='a1'); a int := (SELECT v::int FROM lg_fix WHERE k='a'); s1 int := (SELECT v::int FROM lg_fix WHERE k='s1'); d0 date := pg_temp.azi(); cont text;
@@ -74,6 +76,12 @@ BEGIN
   IF pg_temp.incearca(format('SELECT public.fn_logistica_alocari_aloca(%s, 2147483000, %L, %L, NULL)', a, d0 + 12, d0 + 15)) IS DISTINCT FROM '23514' THEN RAISE EXCEPTION 'site inexistent'; END IF;
   -- alocare ulterioara in perioada (A are a3 de la d0+20 pe s2): refuz
   IF pg_temp.incearca(format('SELECT public.fn_logistica_alocari_aloca(%s, %s, %L, %L, NULL)', a, s1, d0 + 16, d0 + 25)) IS DISTINCT FROM '23514' THEN RAISE EXCEPTION 'alocare ulterioara in perioada'; END IF;
+  -- mutare EXACT la data de start a alocarii existente (alocare viitoare, data mutarii >= azi): regula „incepe chiar la data mutarii” (izolata de garda de trecut)
+  DECLARE ex int; BEGIN
+    INSERT INTO public.logistica_alocari (active_id, site_id, status, data_start, data_end) VALUES (a, s1, 'aprobata', d0 + 40, d0 + 50) RETURNING id INTO ex;
+    IF coalesce(pg_temp.mesaj(format('SELECT public.fn_logistica_alocari_aloca(%s, %s, %L, %L, %s)', a, s2, d0 + 40, d0 + 45, ex)), '') NOT LIKE '%incepe chiar la data mutarii%' THEN RAISE EXCEPTION 'mutare la data de start a unei alocari viitoare trebuia refuzata cu motivul exact'; END IF;
+    DELETE FROM public.logistica_alocari WHERE id = ex;
+  END;
   -- inchidere: de la data de start sau mai devreme = refuz (se foloseste anulare); dupa sfarsit +1 = refuz; valida; a doua oara = refuz
   IF pg_temp.incearca(format('SELECT public.fn_logistica_alocari_inchide(%s, %L)', a3, d0 + 20)) IS DISTINCT FROM '23514' THEN RAISE EXCEPTION 'inchidere la data de start'; END IF;
   -- trecutul nu se rescrie: inchidere cu data din trecut = refuz; mutare cu data din trecut peste o alocare existenta = refuz; mutare la data de START a alocarii existente = refuz (fara perioade inversate)

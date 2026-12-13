@@ -24,7 +24,7 @@ function tabele(T) {
 }
 function clientFals({ rpc = async () => ({ data: { ok: true }, error: null }), jurnal = [] } = {}) {
   const T = {
-    logistica_active: [{ id: 1, nr_inmatriculare: 'PH01ABC', categorie_id: 1, stare: 'Functional', vandut: false }, { id: 2, nr_inmatriculare: 'PH02XYZ', categorie_id: 1, stare: 'Functional', vandut: false }],
+    logistica_active: [{ id: 1, nr_inmatriculare: 'PH01ABC', categorie_id: 1, stare: 'Functional', vandut: false }, { id: 2, nr_inmatriculare: 'PH02XYZ', categorie_id: 1, stare: 'Functional', vandut: false }, { id: 3, nr_inmatriculare: 'PH03LIB', categorie_id: 1, stare: 'Functional', vandut: false }],
     logistica_categorii: [{ id: 1, tip: 'excavator' }], sites: [{ id: 4, name: 'Lot 1' }, { id: 6, name: 'Lot 2' }],
     logistica_alocari: [{ id: 10, active_id: 1, site_id: 4, status: 'aprobata', data_start: '2026-06-01', data_end: '2027-01-10', data_finalizare: null }, { id: 12, active_id: 1, site_id: 4, status: 'aprobata', data_start: '2026-01-01', data_end: '2026-08-27', data_finalizare: null }, { id: 11, active_id: 2, site_id: 6, status: 'aprobata', data_start: '2026-06-01', data_end: '2027-03-01', data_finalizare: null }],
     logistica_alocari_jurnal: jurnal,
@@ -90,6 +90,7 @@ dom('LogisticaAlocari', () => {
     expect(u.qa('alocari-anuleaza')[0].disabled).toBe(true)
     termina({ data: { ok: true }, error: null }); await u.apasa(u.q('alocari-doar-mp')); await u.apasa(u.q('alocari-doar-mp'))
     expect(u.q('alocari-mesaj').textContent).toMatch(/a fost anulată/)
+    expect(u.qa('alocari-rand').length).toBe(3)   // lista corespunde filtrului CURENT („toate nefinalizate”), nu celui de la pornirea acțiunii (active: 2)
   })
   it('alocare / mutare: citește alocarea curentă (alocarea văzută), cere confirmare pentru mutare și o trimite', async () => {
     const c = clientFals(); const u = await monteaza(c)
@@ -97,6 +98,19 @@ dom('LogisticaAlocari', () => {
     u.window.confirm = m => { expect(m).toMatch(/acum pe Lot 2/); return true }; globalThis.window.confirm = u.window.confirm
     await u.apasa(u.q('alocari-aloca'))
     expect(c.apeluri[0]).toEqual(['fn_logistica_alocari_aloca', { p_active: 2, p_site: 4, p_data_start: AZI, p_data_end: '2027-02-12', p_alocare_vazuta: 11 }])
+  })
+  it('alocare nouă (utilaj liber) cere confirmare: refuzată = nicio scriere; acceptată = RPC fără alocare văzută', async () => {
+    const c = clientFals(); const u = await monteaza(c)
+    await u.alege(u.q('alocari-utilaj'), '3'); await u.alege(u.q('alocari-site-nou'), '6')
+    let intrebari = []; u.window.confirm = m => { intrebari.push(m); return false }; globalThis.window.confirm = u.window.confirm
+    await u.apasa(u.q('alocari-aloca')); expect(c.apeluri).toEqual([]); expect(intrebari[0]).toMatch(/Aloci utilajul PH03LIB pe Lot 2/)
+    u.window.confirm = () => true; globalThis.window.confirm = u.window.confirm
+    await u.apasa(u.q('alocari-aloca')); expect(c.apeluri[0][1]).toMatchObject({ p_active: 3, p_site: 6, p_alocare_vazuta: null })
+  })
+  it('eroare la verificarea dreptului: se afișează distinct (nu e „fără drept”)', async () => {
+    const c = clientFals(); c.auth = { getUser: async () => ({ data: { user: { id: 'u1' } } }) }
+    const f = c.from; c.from = t => (t === 'profiles' ? { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: { message: 'retea cazuta' } }) }) }) } : t === 'user_module_access' ? { select: () => ({ eq: () => ({ in: async () => ({ data: [], error: null }) }) }) } : f(t))
+    const u = await monteaza(c, { canEdit: false }); expect(u.q('alocari-eroare-drept').textContent).toMatch(/retea cazuta/)
   })
   it('doar citire (canEdit=false): fără bife, fără butoane, fără formular', async () => {
     const u = await monteaza(clientFals(), { canEdit: false })

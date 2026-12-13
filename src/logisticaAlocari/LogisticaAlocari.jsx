@@ -21,6 +21,7 @@ const fmt = d => (d ? String(d).split('-').reverse().join('.') : '—')
 const textEroare = e => { const m = e?.message || String(e || 'eroare necunoscută'); return api.MIGRARE_ALOCARI_LIPSA.test(m) ? 'Panoul de alocări nu e disponibil încă (baza de date nu are migrarea 20270227b aplicată).' : m }
 
 export default function LogisticaAlocari({ client = supabase, canEdit: canEditPagina = false, azi = ziBucuresti() }) {
+  const [eroareDrept, setEroareDrept] = useState('')
   const [dreptModul, setDreptModul] = useState(false)   // dreptul REAL din BD (owner / logistica / logistica.active admin|editor), aliniat cu RPC-urile; pagina știe doar intrarea „logistica”
   const canEdit = canEditPagina || dreptModul
   const [data, setData] = useState(azi)
@@ -49,10 +50,11 @@ export default function LogisticaAlocari({ client = supabase, canEdit: canEditPa
       setLista(r); setSel(new Set())
     } catch (e) { if (gen.current.curent(g)) setEroare(textEroare(e)) }
   }, [client, data, mod, siteId, doarMp])
+  const incarcaRef = useRef(incarca); incarcaRef.current = incarca   // reîncărcarea de după o scriere folosește MEREU filtrele curente, nu cele de la pornirea acțiunii
   useEffect(() => { incarca() }, [incarca])
   useEffect(() => () => { gen.current.invalideaza(); act.current++ }, [])
   // acțiunile (prelungire / alocare / închidere / anulare) NU depind de filtre: schimbarea filtrului nu atinge garda și nu ascunde rezultatul unei scrieri în curs
-  useEffect(() => { let viu = true; api.areDreptScriere(client).then(d => { if (viu) setDreptModul(!!d) }).catch(() => {}); return () => { viu = false } }, [client])
+  useEffect(() => { let viu = true; api.areDreptScriere(client).then(d => { if (viu) { setDreptModul(!!d); setEroareDrept('') } }).catch(e => { if (viu) setEroareDrept(`Nu am putut verifica dreptul de scriere (butoanele pot lipsi): ${e?.message || e}`) }); return () => { viu = false } }, [client])
   useEffect(() => {
     let viu = true
     Promise.all([api.citesteSiteuri(client), canEdit ? api.citesteUtilajeFunctionale(client) : Promise.resolve([])]).then(([s, u]) => { if (viu) { setSiteuri(s); setUtilaje(u) } }).catch(e => { if (viu) setEroare(textEroare(e)) })
@@ -65,7 +67,7 @@ export default function LogisticaAlocari({ client = supabase, canEdit: canEditPa
     const a = act.current
     try { await f(); if (act.current === a) setMesaj(okText) } catch (e) { if (act.current === a) setEroare(textEroare(e)) }
     finally { if (act.current === a) { ocupat.current = false; setLucru(false) } }
-    if (act.current === a) await incarca(true)
+    if (act.current === a) await incarcaRef.current(true)
   }
   const randuri = lista?.rows || []
   const comuta = id => setSel(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n })
@@ -94,7 +96,9 @@ export default function LogisticaAlocari({ client = supabase, canEdit: canEditPa
     return ruleaza(async () => {
       const cur = await api.alocareCurenta(client, Number(n.activeId), n.start)
       if (cur?.multiple) throw new Error('Utilajul are mai multe alocări suprapuse la acea dată: închide / anulează întâi pe cele greșite.')
-      if (cur && cur.site_id !== Number(n.siteId) && !window.confirm(`Utilajul e acum pe ${cur.site}. Îl muți de la ${fmt(n.start)}? Alocarea de acolo se închide la această dată.`)) throw new Error('Mutare anulată.')
+      const util = utilaje.find(u => String(u.id) === String(n.activeId))?.eticheta || `utilaj #${n.activeId}`; const loc = siteuri.find(s => String(s.id) === String(n.siteId))?.name || `site ${n.siteId}`
+      const intrebare = cur && cur.site_id !== Number(n.siteId) ? `Utilajul ${util} e acum pe ${cur.site}. Îl muți pe ${loc} de la ${fmt(n.start)} până la ${fmt(n.end)}? Alocarea de acolo se închide la această dată.` : `Aloci utilajul ${util} pe ${loc} de la ${fmt(n.start)} până la ${fmt(n.end)}?`
+      if (!window.confirm(intrebare)) throw new Error('Acțiune anulată.')
       await api.aloca(client, { activeId: Number(n.activeId), siteId: Number(n.siteId), dataStart: n.start, dataEnd: n.end, alocareVazuta: cur ? cur.id : null })
     }, 'Alocarea s-a salvat.')
   }
@@ -109,6 +113,7 @@ export default function LogisticaAlocari({ client = supabase, canEdit: canEditPa
         <select style={Sx.inp} value={siteId} onChange={e => setSiteId(e.target.value)} data-test="alocari-site"><option value="">toate șantierele</option>{siteuri.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select>
         <label style={Sx.mic}><input type="checkbox" checked={doarMp} onChange={e => setDoarMp(e.target.checked)} data-test="alocari-doar-mp" /> doar puse de MP</label>
       </div>
+      {eroareDrept && <div style={Sx.eroare} data-test="alocari-eroare-drept">{eroareDrept}</div>}
       {lista === null && !eroare && <div style={Sx.mic}>Se încarcă…</div>}
       {eroare && <div style={Sx.eroare} data-test="alocari-eroare">{eroare}</div>}
       {mesaj && <div style={Sx.ok} data-test="alocari-mesaj">✓ {mesaj}</div>}
