@@ -33,5 +33,60 @@ ok("Q6e titlu cu cifre dar nu numar („Firma 711222333”): nepotrivit", not A.
 ok("Q6f fara detalii si titlu nume: nepotrivit", not A.numar_potrivit("40711222333", "Online SRL", []))
 ok("Q6g telefon prea scurt: nepotrivit", not A.numar_potrivit("123", "+123", ["+123"]))
 
+# Q7-Q12 (13.12.2026, incidentul ciornei): cautarea in bara laterala pe o pagina SINTETICA, in Edge headless separat (profil temporar,
+# fara WhatsApp, fara retea). Caseta conversatiei deschise are deja o ciorna a altcuiva si FOCUSUL; clicul pe cautare nu muta focusul (ca in
+# incident). Metoda veche (click + tastatura) scrie numele in ciorna; cauta() (fill pe element) nu.
+PAGINA = """<html><body>
+<div id="side"><div contenteditable="true" role="textbox" id="cautare" onmousedown="event.preventDefault()"></div>
+  <div id="pane-side"><span title="Gazpet - Poze Lucrari Proiecte">Gazpet - Poze Lucrari Proiecte</span></div></div>
+<div id="main"><footer><div contenteditable="true" id="caseta">ciorna Titi</div></footer></div>
+<script>document.getElementById('caseta').focus();
+  window.MOD = new URLSearchParams(location.search).get('mod');
+  document.getElementById('cautare').addEventListener('input', e => {
+    if (MOD === 'refuza') e.target.textContent = 'altceva';
+    if (MOD === 'copiaza') document.getElementById('caseta').textContent += ' X'; });
+</script></body></html>"""
+try:
+    from playwright.sync_api import sync_playwright
+    import tempfile, pathlib
+    f = pathlib.Path(tempfile.mkdtemp()) / "wa_sintetic.html"; f.write_text(PAGINA, encoding="utf-8")
+    with sync_playwright() as p:
+        b = p.chromium.launch(channel="msedge")
+        pg = b.new_page()
+        def deschide(mod=""):
+            pg.goto(f.as_uri() + "?mod=" + (mod or "nimic")); pg.wait_for_timeout(200)
+        deschide()
+        s = pg.locator(A.SEL_CAUTARE).first; s.click(); pg.keyboard.insert_text("Gazpet - Poze Lucrari Proiecte")
+        ok("Q7 metoda veche (click + tastatura) cu focusul ramas in caseta: numele ajunge in CIORNA conversatiei (reproduce incidentul)",
+           "Gazpet - Poze" in pg.inner_text("#caseta") and pg.inner_text("#cautare") == "", (pg.inner_text("#caseta"), pg.inner_text("#cautare")))
+        deschide()
+        try: A.cauta(pg, "Gazpet  - Poze Lucrari Proiecte"); r8 = "ok"
+        except A.CautareNesigura as e: r8 = "refuz: " + str(e)
+        ok("Q8 cauta(): numele in cautare (spatii comprimate), ciorna conversatiei neatinsa",
+           r8 == "ok" and pg.inner_text("#cautare") == "Gazpet - Poze Lucrari Proiecte" and pg.inner_text("#caseta") == "ciorna Titi", (pg.inner_text("#cautare"), pg.inner_text("#caseta")))
+        A.goleste_cautarea(pg)
+        ok("Q9 goleste_cautarea(): cautarea goala, ciorna neatinsa (fara Ctrl+A / Backspace pe focus)", pg.inner_text("#cautare").strip() == "" and pg.inner_text("#caseta") == "ciorna Titi",
+           (pg.inner_text("#cautare"), pg.inner_text("#caseta")))
+        deschide("refuza")
+        try: A.cauta(pg, "Gazpet - Poze Lucrari Proiecte"); r = "trecut"
+        except A.CautareNesigura as e: r = "refuz"
+        ok("Q10 cautarea nu contine textul cerut dupa fill: CautareNesigura (unealta se opreste)", r == "refuz", r)
+        deschide("copiaza")
+        try: A.cauta(pg, "Gazpet - Poze Lucrari Proiecte"); r = "trecut"
+        except A.CautareNesigura as e: r = "refuz"
+        ok("Q11 ciorna conversatiei deschise s-a schimbat in timpul cautarii: CautareNesigura", r == "refuz", r)
+        deschide()
+        pg.locator("#cautare").click()                                # clicul nu muta focusul (onmousedown preventDefault)
+        ok("Q13 are_focus(): fals pe cautare (focusul a ramas in caseta), adevarat pe caseta",
+           not A.are_focus(pg.locator("#cautare")) and A.are_focus(pg.locator("#caseta")))
+        pg.goto("about:blank"); pg.set_content('<div id="side"></div>')
+        try: A.cauta(pg, "x", asteptare_ms=1500); r = "trecut"
+        except A.CautareNesigura: r = "refuz"
+        except Exception as e: r = "exceptie " + type(e).__name__
+        ok("Q12 fara element de cautare: exceptie (timeout), nimic tastat", r.startswith("exceptie"), r)
+        b.close()
+except Exception as e:
+    ok("Q7-Q12 browserul headless (Edge, profil temporar) nu a pornit", False, repr(e)[:300])
+
 print(f"== REZULTAT: {REZ['PASS']} PASS, {REZ['FAIL']} FAIL", flush=True)
 sys.exit(REZ["FAIL"])

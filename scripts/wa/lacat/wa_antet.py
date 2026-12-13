@@ -65,3 +65,67 @@ def numere_contact(page):
             if b.is_visible(): b.click(timeout=5000); page.wait_for_timeout(600); break
         except Exception: pass
     return list(nr or [])
+
+
+# ---------------------------------------------------------------------------------------------------------------- cautarea in bara laterala
+# 13.12.2026 (incident: numele unui grup a ajuns ca ciorna in caseta conversatiei deschise, „Titi”): uneltele faceau search.click() +
+# Ctrl+A + Backspace + keyboard.insert_text(nume) — tastatura scrie UNDE E FOCUSUL, deci, daca clicul nu muta focusul in cautare, numele intra
+# in caseta conversatiei deschise (iar Ctrl+A + Backspace sterge ciorna altcuiva). Acum: textul se pune DIRECT in elementul de cautare
+# (locator.fill, ca la colector), se verifica valoarea lui si se verifica ca ciorna conversatiei deschise a ramas EXACT cum era.
+SEL_CAUTARE = '#side input[type="text"], #side [contenteditable="true"][role="textbox"], input[aria-label*="earch"], input[aria-label*="aut"]'
+SEL_CASETA = "#main footer [contenteditable='true']"
+
+
+class CautareNesigura(Exception):
+    """cautarea nu s-a putut face verificat (element lipsa / valoare diferita / ciorna conversatiei deschise atinsa): unealta se opreste."""
+
+
+def _text(loc):
+    try:
+        v = loc.input_value() if loc.evaluate("e => e.tagName") == "INPUT" else loc.inner_text()
+    except Exception:
+        return None
+    return re.sub(r"[​﻿]", "", v or "")
+
+
+def ciorna_deschisa(page):
+    """textul din caseta conversatiei deschise ('' = goala; None = nicio conversatie deschisa)."""
+    c = page.locator(SEL_CASETA)
+    return _text(c.last) if c.count() else None
+
+
+def cauta(page, text, asteptare_ms=60000):
+    """Pune `text` in cautarea din bara laterala FARA tastatura (fill pe element) si verifica: (1) valoarea cautarii = text (spatii
+    comprimate); (2) ciorna conversatiei deschise neschimbata. Orice abatere = CautareNesigura (apelantul se opreste; fara Enter)."""
+    inainte = ciorna_deschisa(page)
+    s = page.locator(SEL_CAUTARE).first
+    s.wait_for(timeout=asteptare_ms)
+    tinta = " ".join(str(text).split())
+    s.fill(tinta, timeout=10000)
+    page.wait_for_timeout(300)
+    v = _text(s)
+    if v is None or " ".join(v.split()) != tinta:
+        raise CautareNesigura(f"cautarea contine {v!r}, nu {tinta!r}")
+    dupa = ciorna_deschisa(page)
+    if inainte is not None and dupa != inainte:
+        raise CautareNesigura("ciorna conversatiei deschise s-a schimbat in timpul cautarii")
+    return s
+
+
+def goleste_cautarea(page):
+    """Goleste cautarea tot prin fill (fara Ctrl+A / Backspace pe focus); verifica ciorna conversatiei deschise neschimbata."""
+    inainte = ciorna_deschisa(page)
+    s = page.locator(SEL_CAUTARE).first
+    if not s.count(): return
+    s.fill("", timeout=10000)
+    page.wait_for_timeout(200)
+    if inainte is not None and ciorna_deschisa(page) != inainte:
+        raise CautareNesigura("ciorna conversatiei deschise s-a schimbat la golirea cautarii")
+
+
+def are_focus(loc):
+    """True DOAR daca elementul (sau un descendent al lui) are focusul tastaturii: inainte de orice tastare (Ctrl+A, Backspace, text)."""
+    try:
+        return bool(loc.evaluate("e => e === document.activeElement || e.contains(document.activeElement)"))
+    except Exception:
+        return False
