@@ -40,7 +40,12 @@ if mod == "ajutor_esuat":                # procesul ajutator nu poate porni: lac
 if mod == "copil_sistem":                # 13.12.2026: un proces de sistem inaccesibil apare ca „copil” (ppid refolosit), ca pid 1256
     wa_lacat._HOOKS["instantaneu_extra"] = lambda: [(int(os.environ["PROBA_PID_SISTEM"]), os.getpid())]
     _ps = int(os.environ["PROBA_PID_SISTEM"]); _cr = (wa_lacat._creari_sistem() or {}).get(_ps, (0, None))[1]
-    wa_lacat._HOOKS["creari_extra"] = lambda: {_ps: (os.getpid(), _cr)}   # ca in incident: fotografia arata ppid = pid-ul uneltei
+    _var = os.environ.get("PROBA_VARIANTA", "")                    # #1408 r2: variantele care TREBUIE refuzate
+    _eu = wa_lacat.creare_proprie()
+    _val = {"": (os.getpid(), _cr), "mai_nou": (os.getpid(), (_eu or 0) + 10), "egal": (os.getpid(), _eu), "alt_ppid": (os.getpid() + 1, _cr),
+            "lipsa": None, "fara_ora": (os.getpid(), None)}.get(_var, (os.getpid(), _cr))
+    wa_lacat._HOOKS["creari_extra"] = lambda: {_ps: _val}       # ca in incident: fotografia arata ppid = pid-ul uneltei
+    if _var == "esec": wa_lacat._HOOKS["creari_esec"] = True
 if mod == "jurnal_termen":
     wa_lacat.la_termen_jurnal(lambda t: jurnal("JURNAL_TERMEN"))
 

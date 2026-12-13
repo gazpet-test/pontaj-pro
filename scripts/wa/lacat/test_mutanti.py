@@ -43,6 +43,8 @@ MUTANTI = [
     ("M34 eliberarea blocata de un copil de sistem mai vechi (incident 13.12)", "if _mai_vechi_decat(c, p, pc, sist):", "if False:", "G", "G21"),
     ("M35 titular mort necunoscut din cauza unui copil de sistem mai vechi (incident 13.12)", "if _mai_vechi_decat(c, p, creat_minim, sist):", "if False:", "G", "G22"),
     ("M36 orice copil inaccesibil sarit, fara dovada varstei (Jakarinos #1408)", "    return pp == int(parinte) and isinstance(cr, int) and cr < creat_parinte", "    return True", "G", "G23"),
+    ("M49 ora egala acceptata ca mai veche (#1408 r2)", "and cr < creat_parinte", "and cr <= creat_parinte", "G", "G24 egal"),
+    ("M50 parintele din fotografie neverificat (#1408 r2)", "    return pp == int(parinte) and isinstance(cr, int)", "    return isinstance(cr, int)", "G", "G24 alt_ppid"),
     ("M11 revenire automata: vechile puse inapoi INAINTEA scoaterii noilor (versiuni amestecate)",
      "    _punct(\"revenire_partiala\")\n",
      "    _punct(\"revenire_partiala\")\n    for f in reversed(mutate):\n        if not os.path.exists(os.path.join(L, f)): _muta(os.path.join(bak, f), os.path.join(L, f))\n    mutate = [f for f in mutate if os.path.exists(os.path.join(bak, f))]\n", "-", "N11 "),

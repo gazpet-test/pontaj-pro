@@ -433,6 +433,22 @@ if vrea("G"):
             WL._HOOKS.pop("instantaneu_extra", None); WL._HOOKS.pop("creari_extra", None)
         ok("G22 titular mort, copil inaccesibil creat INAINTEA titularului: mort", st_nou == "mort", st_nou)
         ok("G23 titular mort, copil inaccesibil creat DUPA titular (poate fi driverul lui): necunoscut, nespart", st_vechi == "necunoscut", st_vechi)
+        # G24 (#1408 r2, conditiile Jakarinos): pe calea ELIBERARII, orice lipsa a dovezii de vechime = refuz (lacatul ramane, raportat)
+        for var, ce in (("mai_nou", "creat DUPA unealta"), ("egal", "ora egala"), ("alt_ppid", "alt parinte in fotografie"), ("lipsa", "lipsa din fotografie"),
+                        ("fara_ora", "fara ora crearii"), ("esec", "fotografia sistemului esuata")):
+            rc, o, e = c.ruleaza("PS", "asistent", "copil_sistem", 0, PROBA_PID_SISTEM=sistem, PROBA_VARIANTA=var)
+            ramas = os.path.exists(c.lacat())
+            ok(f"G24 {var}: copil inaccesibil {ce} -> eliberarea REFUZATA (LACAT_NEELIBERAT, lacatul ramane)", rc == 0 and ramas and "LACAT_NEELIBERAT" in e, (rc, e[-200:], ramas))
+            if ramas: os.unlink(c.lacat())
+        WL._HOOKS["instantaneu_extra"] = lambda: [(sistem, mort_pid)]
+        WL._HOOKS["creari_extra"] = lambda: {sistem: (mort_pid, cr_sis)}
+        try: st_fara = WL.stare_titular({"pid": mort_pid, "la": WL._iso_acum()})          # lacat fara proc_creat (colectorul)
+        finally: WL._HOOKS.pop("instantaneu_extra", None); WL._HOOKS.pop("creari_extra", None)
+        ok("G25 titular mort FARA proc_creat (lacat de colector) cu copil inaccesibil: necunoscut (nu se poate dovedi vechimea)", st_fara == "necunoscut", st_fara)
+        WL._HOOKS["instantaneu_extra"] = lambda: [(sistem, mort_pid)]; WL._HOOKS["creari_esec"] = True
+        try: st_esec = WL.stare_titular({"pid": mort_pid, "la": WL._iso_acum(), "proc_creat": WL.creare_proprie()})
+        finally: WL._HOOKS.pop("instantaneu_extra", None); WL._HOOKS.pop("creari_esec", None)
+        ok("G26 titular mort, fotografia sistemului esuata: necunoscut", st_esec == "necunoscut", st_esec)
     # G16: 4 asteptatori sparg concurent acelasi lacat mort: o singura spargere, apoi pe rand
     mort(); n0 = open(os.path.join(c.L, "wa_lacat_sparte.log"), encoding="utf-8").read().count("titular_mort"); open(c.J, "w").close()
     ps = [subprocess.Popen([PY, "-X", "utf8", "-c",

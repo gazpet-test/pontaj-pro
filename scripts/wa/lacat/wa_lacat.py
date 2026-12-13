@@ -223,8 +223,12 @@ def _creari_sistem():
             rez[struct.unpack_from("<Q", raw, off + 80)[0]] = (struct.unpack_from("<Q", raw, off + 88)[0], struct.unpack_from("<q", raw, off + 32)[0])
             if not nxt: break
             off += nxt
-        f = _HOOKS.get("creari_extra")                                # doar teste
-        if f is not None: rez.update(f())
+        if _HOOKS.get("creari_esec"): return None                    # doar teste: fotografia nu se poate citi
+        f = _HOOKS.get("creari_extra")                                # doar teste: (ppid, ora) inlocuite; None = procesul lipseste din fotografie
+        if f is not None:
+            for k, v in f().items():
+                if v is None: rez.pop(k, None)
+                else: rez[k] = v
         return rez or None
     except Exception:
         return None
