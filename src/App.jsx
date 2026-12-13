@@ -76,6 +76,7 @@ const RedariRaspunsPublic = lazy(() => import('./RedariRaspunsPublic.jsx'))   //
 const RedariInformarePublic = lazy(() => import('./RedariInformarePublic.jsx'))   // informarea GDPR completă (țintă QR/link din convocator), fără login
 // 📱 SMS (20261130b): ruta proprie /sms pentru owner și modulul 'sms' (utilizator / test); nivelul real îl dă BD-ul (fn_sms_nivel)
 const SmsPagina = lazy(() => import('./sms/SmsPagina.jsx'))
+import { areModulExact } from './tv/tvAcces.js'   // garda strictă a rutei /tv/ (owner sau cheia exactă)
 const TvSantier = lazy(() => import('./tv/TvSantier.jsx'))   // 📺 dashboard TV în containerul de șantier, /tv/:proiect (doar citire)
 const AuthContext = createContext(null)
 const useAuth = () => useContext(AuthContext)
@@ -141,7 +142,7 @@ function hasModuleAccess(profile, moduleName) {
   return ma.some(m => m === moduleName || m.startsWith(moduleName + '.'))
 }
 
-function ProtectedRoute({ children, adminOnly = false, salaryAccess = false, requireModule = null }) {
+function ProtectedRoute({ children, adminOnly = false, salaryAccess = false, requireModule = null, requireModuleExact = null }) {
   const { session, profile, profileReady } = useAuth()
   const location = useLocation()
   if (session === undefined) return <LoadingScreen />
@@ -154,6 +155,7 @@ function ProtectedRoute({ children, adminOnly = false, salaryAccess = false, req
   if (adminOnly && !(profile?.is_owner || profile?.can_modify_employees)) return <Navigate to="/" replace />
   if (salaryAccess && !profile?.can_access_salarii && !profile?.is_owner) return <Navigate to="/" replace />
   if (requireModule && !hasModuleAccess(profile, requireModule)) return <Navigate to="/" replace />
+  if (requireModuleExact && !areModulExact(profile, requireModuleExact)) return <Navigate to="/" replace />
   return children
 }
 
@@ -9062,7 +9064,7 @@ export default function App() {
         <Route path="/integrari/:tab" element={<ProtectedRoute><Integrari/></ProtectedRoute>}/>
         <Route path="/integrari" element={<ProtectedRoute><Integrari/></ProtectedRoute>}/>
         {/* Dashboard TV de șantier (docs/proiectare/DASHBOARD_TV_SANTIER.md): doar citire, fără Layout, pe tot ecranul */}
-        <Route path="/tv/:proiect" element={<ProtectedRoute requireModule="executie"><Suspense fallback={<LoadingScreen/>}><TvSantier/></Suspense></ProtectedRoute>}/>
+        <Route path="/tv/:proiect" element={<ProtectedRoute requireModuleExact="executie"><Suspense fallback={<LoadingScreen/>}><TvSantier/></Suspense></ProtectedRoute>}/>
         <Route path="*" element={<Navigate to="/" replace/>}/>
       </Routes>
       <ChatbotWidgetGate />

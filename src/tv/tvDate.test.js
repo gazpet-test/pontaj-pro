@@ -119,11 +119,16 @@ function clientFals(raspunsuri) {
         select(c) { st.metoda = 'select'; st.coloane = c; return b },
         eq(k, v) { st.filtre.push(['eq', k, v]); return b }, lte(k, v) { st.filtre.push(['lte', k, v]); return b },
         gte(k, v) { st.filtre.push(['gte', k, v]); return b }, in(k, v) { st.filtre.push(['in', k, v]); return b },
-        order() { return b }, limit() { return b },
+        gt(k, v) { st.gt = [k, v]; return b },   // cursorul keyset (nu un filtru de date): ținut separat
+        order() { return b }, limit(n) { st.limit = n; return b },
         maybeSingle() { st.single = true; return b },
         then(res, rej) {
           const r = raspunsuri[tabel]
-          const out = typeof r === 'function' ? r(st) : r
+          let out = typeof r === 'function' ? r(st) : r
+          if (Array.isArray(out) && !st.single) {   // paginare: gt pe id + limit, ca serverul
+            if (st.gt) out = out.filter(x => x[st.gt[0]] > st.gt[1])
+            if (st.limit != null) out = out.slice(0, st.limit)
+          }
           const v = out?.error ? { data: null, error: out.error } : { data: st.single ? (Array.isArray(out) ? out[0] ?? null : out ?? null) : (out ?? []), error: null }
           return Promise.resolve(v).then(res, rej)
         },
@@ -141,7 +146,7 @@ describe('citesteTot (client fals)', () => {
       v_pontaj_personal_santier: { sudori: 3, altii: 1 },
       meteo_cache: { curent: { temp: 2 }, alerte: [] },
       rapoarte_zilnice: st => st.filtre.some(f => f[0] === 'lte') ? { data: '2026-12-10', utilaje_snapshot: [{ active_id: 5, stare: 'functional' }] } : { lucrari_efectuate: 'sudură T2' },
-      logistica_alimentari: [{ active_id: 5, cantitate_litri: 60 }],
+      logistica_alimentari: [{ id: 1, active_id: 5, cantitate_litri: 60 }],
       logistica_active: [{ id: 5, cod_intern: 'EX-05', stare: 'Functional' }],
       executie_tronsoane: [],
       izo_documente_intrare: [],
@@ -174,10 +179,85 @@ describe('citesteTot (client fals)', () => {
     expect(d.alerte).toEqual({ ok: true, date: [] })
   })
   it('proiect fără șantier legat: slide-urile pe șantier spun asta, cele pe proiect merg', async () => {
-    const c = clientFals({ executie_tronsoane: [{ status: 'finalizat', lungime_planificata_km: 1 }], izo_documente_intrare: [] })
+    const c = clientFals({ executie_tronsoane: [{ id: 1, status: 'finalizat', lungime_planificata_km: 1 }], izo_documente_intrare: [] })
     const d = await citesteTot(c, { id: 25, site_id: null }, acum)
     expect(d.oameni.ok).toBe(false)
     expect(d.tronsoane.date.km.pct).toBe(100)
     expect(c.apeluri.map(a => a.tabel)).not.toContain('v_pontaj_personal_santier')
+  })
+})
+
+// ---- Runda 2 (review Jakarinos #1379) ----
+import { stareUtilaje as stareU, faraPlafon, toateKeyset, inBucati, slideuriPicate, progresTronsoane as progresT, PLAFON_SERVER } from './tvDate.js'
+
+describe('L18: starea necunoscută a utilajului nu devine „funcțional”', () => {
+  const act = new Map([['1', { id: 1, stare: 'Functional' }], ['2', { id: 2, stare: 'CevaNou' }]])
+  it('activ lipsă din răspuns / stare nerecunoscută (raport sau Logistică) = necunoscut; funcțional doar dovedit', () => {
+    const r = stareU([{ active_id: 1, stare: 'functional' }, { active_id: 9, stare: 'functional' }, { active_id: 1, stare: 'altceva' }, { active_id: 2, stare: 'functional' }, { cod: 'X', stare: 'functional' }], act)
+    expect(r.functional).toBe(2)          // activul 1 + rândul fără activ, cu stare „functional” recunoscută
+    expect(r.necunoscut).toBe(3)
+    expect(r.probleme.filter(u => u.stare === 'necunoscut')).toHaveLength(3)
+  })
+})
+
+describe('L23: nicio listă tăiată în tăcere', () => {
+  const pager = (rows, plafon) => {
+    const apeluri = []
+    const fa = (dupa) => { const st = { dupa }; apeluri.push(st); const b = { order: () => b, limit: (n) => { st.n = n; return b },
+      then: (res) => Promise.resolve({ data: rows.filter(r => dupa == null || r.id > dupa).slice(0, Math.min(st.n, plafon)), error: null }).then(res) }; return b }
+    return { fa, apeluri }
+  }
+  it('toateKeyset citește toate rândurile chiar dacă serverul dă pagini mai mici decât cererea', async () => {
+    const rows = Array.from({ length: 1200 }, (_, i) => ({ id: i + 1 }))
+    const p = pager(rows, 300)
+    expect(await toateKeyset(p.fa, 't')).toHaveLength(1200)
+    expect(p.apeluri.length).toBeGreaterThanOrEqual(5)
+  })
+  it('faraPlafon: o listă care atinge plafonul = eroare; inBucati: id-urile pe bucăți de 100, fără tăiere', async () => {
+    expect(() => faraPlafon(Array(PLAFON_SERVER).fill({}), 'x')).toThrow(/listă tăiată/)
+    const buc = []
+    const r = await inBucati(Array.from({ length: 250 }, (_, i) => i), b => { buc.push(b.length); return Promise.resolve({ data: b.map(id => ({ id })), error: null }) }, 'x')
+    expect(buc).toEqual([100, 100, 50]); expect(r).toHaveLength(250)
+  })
+  it('progres: tronsoanele în lucru peste cele afișate se numără (inLucruRest)', () => {
+    const t = Array.from({ length: 8 }, (_, i) => ({ id: i, status: 'in_lucru' }))
+    expect(progresT(t).inLucruRest).toBe(3)
+  })
+})
+
+describe('dependențele: o citire eșuată nu dă „zero” / subset prezentat ca proaspăt', () => {
+  const acum = new Date('2026-12-11T10:00:00Z')
+  const proiect = { id: 25, site_id: 40, data_termen: '2026-12-31' }
+  const baza = () => ({
+    v_pontaj_personal_santier: { sudori: 1 }, meteo_cache: { alerte: [] },
+    rapoarte_zilnice: st => st.filtre.some(f => f[0] === 'lte') ? { data: '2026-12-10', utilaje_snapshot: [{ active_id: 5, stare: 'functional' }] } : null,
+    logistica_alimentari: [{ id: 1, active_id: 5, cantitate_litri: 10 }], logistica_active: [{ id: 5, stare: 'Functional' }],
+    executie_tronsoane: [], izo_documente_intrare: [], v_logistica_alerte_globale: [], logistica_documente: [], logistica_tipuri_documente: [],
+  })
+  it('utilajele (logistica_active) picate: alimentările, utilajele și alertele = eroare, nu zero; slideuriPicate le numește', async () => {
+    const d = await citesteTot(clientFals({ ...baza(), logistica_active: { error: { code: '500' } } }), proiect, acum)
+    expect(d.alimentari.ok).toBe(false); expect(d.utilaje.ok).toBe(false); expect(d.alerte.ok).toBe(false)
+    expect(slideuriPicate(d)).toEqual(expect.arrayContaining(['alimentări', 'utilaje', 'alerte']))
+  })
+  it('vremea picată: alertele = eroare (nu o listă fără avertizările meteo)', async () => {
+    const d = await citesteTot(clientFals({ ...baza(), meteo_cache: { error: { code: '500' } } }), proiect, acum)
+    expect(d.alerte).toEqual({ ok: false, eroare: 'incomplete: vremea necitite' })
+  })
+  it('totul citit: nicio problemă; proiect fără șantier: nu e „citire eșuată”', async () => {
+    expect(slideuriPicate(await citesteTot(clientFals(baza()), proiect, acum))).toEqual([])
+    expect(slideuriPicate(await citesteTot(clientFals({ executie_tronsoane: [], izo_documente_intrare: [] }), { id: 25, site_id: null }, acum))).toEqual([])
+  })
+  it('magazia: a 7-a recepție nu se afișează, dar se spune că există (maiMulte)', async () => {
+    const rec = Array.from({ length: 7 }, (_, i) => ({ id: i + 1, data_document: '2026-12-10' }))
+    const d = await citesteTot(clientFals({ ...baza(), izo_documente_intrare: rec }), proiect, acum)
+    expect(d.magazie.date).toHaveLength(6); expect(d.magazie.date.maiMulte).toBe(true)
+  })
+  it('400 de utilaje pe șantier: niciunul tăiat (citiri pe bucăți)', async () => {
+    const snap = Array.from({ length: 400 }, (_, i) => ({ active_id: i + 1, stare: 'functional' }))
+    const act = Array.from({ length: 400 }, (_, i) => ({ id: i + 1, stare: 'Functional' }))
+    const c = clientFals({ ...baza(), rapoarte_zilnice: st => st.filtre.some(f => f[0] === 'lte') ? { data: '2026-12-10', utilaje_snapshot: snap } : null,
+      logistica_alimentari: [], logistica_active: st => act.filter(a => st.filtre.find(f => f[0] === 'in')[2].includes(String(a.id))) })
+    const d = await citesteTot(c, proiect, acum)
+    expect(d.utilaje.date.total).toBe(400); expect(d.utilaje.date.functional).toBe(400)
   })
 })

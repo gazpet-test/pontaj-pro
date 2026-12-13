@@ -14,7 +14,7 @@ import {
   intervalDinParam, culoareTermen, alerteCareIntrerup, slideuriInRotatie, pasUrmator, normalizeazaStare,
   durataPas, stareDate, STARE_INITIALA, REIMPROSPATARE_MS,
 } from './tvRotatie.js'
-import { citesteProiect, citesteTot, combinaCuVechi } from './tvDate.js'
+import { citesteProiect, citesteTot, combinaCuVechi, slideuriPicate } from './tvDate.js'
 
 // Temă întunecată, contrast mare (citit de la 3–5 m)
 const G = { bg: '#0B0F14', surface: '#141A22', card: '#1B232D', border: '#2C3744', text: '#F2F6FA', muted: '#A9B6C3', dim: '#7C8A98',
@@ -148,8 +148,10 @@ function SlideUtilaje({ r }) {
     <div style={{ display: 'flex', flexDirection: 'column', gap: '2.5vh' }}>
       <div style={{ display: 'flex', gap: '1.6vw' }}>
         {box(d.functional, 'funcționale', G.green)}{box(d.defect, 'defecte', G.red)}{box(d.service, 'în service', G.yellow)}{box(d.deep_sleep, 'deep sleep', G.muted)}
+        {d.necunoscut ? box(d.necunoscut, 'stare necunoscută', G.yellow) : null}
       </div>
-      {d.probleme.slice(0, 4).map((u, i) => <div key={i} style={S.rand}><span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{u.nume}</span><span style={{ color: u.stare === 'defect' ? G.red : G.yellow, whiteSpace: 'nowrap' }}>{u.stare === 'defect' ? `defect${u.motiv ? ': ' + u.motiv.slice(0, 40) : ''}` : u.stare === 'service' ? 'în service' : 'deep sleep'}</span></div>)}
+      {d.probleme.slice(0, 4).map((u, i) => <div key={i} style={S.rand}><span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{u.nume}</span><span style={{ color: u.stare === 'defect' ? G.red : G.yellow, whiteSpace: 'nowrap' }}>{u.stare === 'defect' ? `defect${u.motiv ? ': ' + u.motiv.slice(0, 40) : ''}` : u.stare === 'service' ? 'în service' : u.stare === 'deep_sleep' ? 'deep sleep' : 'stare necunoscută'}</span></div>)}
+      {d.probleme.length > 4 && <div data-mai-multe="utilaje" style={{ fontSize: '2.2vh', color: G.yellow }}>și încă {d.probleme.length - 4} utilaje cu probleme / stare necunoscută</div>}
       <div style={{ fontSize: '2vh', color: G.dim }}>Din raportul de lucru din {fmtZi(d.dinData)} și starea din Logistică.</div>
     </div>
   )
@@ -167,6 +169,7 @@ function SlideTronsoane({ r }) {
       <div><div style={{ ...S.rand, borderBottom: 'none' }}><span>Lungime finalizată</span><b>{d.km.pct == null ? '—' : `${d.km.pct}%`} <span style={{ ...S.muted, fontWeight: 400 }}>({fmtNr(d.km.finalizat, 2)} din {fmtNr(d.km.total, 2)} km)</span></b></div><Bara pct={d.km.pct} cul={G.green} /></div>
       <div><div style={{ ...S.rand, borderBottom: 'none' }}><span>Suduri executate</span><b>{d.suduri.pct == null ? '—' : `${d.suduri.pct}%`} <span style={{ ...S.muted, fontWeight: 400 }}>({fmtNr(d.suduri.exec)} din {fmtNr(d.suduri.plan)})</span></b></div><Bara pct={d.suduri.pct} cul={G.blue} /></div>
       {d.inLucru.slice(0, 4).map((t, i) => <div key={i} style={S.rand}><span>{t.cod}</span><span style={S.muted}>{t.status}{t.pct != null ? ` · suduri ${t.pct}%` : ''}</span></div>)}
+      {d.inLucru.length + (d.inLucruRest || 0) > 4 && <div data-mai-multe="tronsoane" style={{ fontSize: '2.2vh', color: G.dim }}>și încă {d.inLucru.length + (d.inLucruRest || 0) - 4} tronsoane în lucru</div>}
     </div>
   )
 }
@@ -178,6 +181,7 @@ function SlideMagazie({ r }) {
   return (
     <div>
       <div style={{ fontSize: '2.8vh', ...S.muted, marginBottom: '1vh' }}>Recepții confirmate, ultimele 14 zile</div>
+      {(d.length > MAX_RANDURI || d.maiMulte) && <div data-mai-multe="magazie" style={{ fontSize: '2.2vh', color: G.dim, marginBottom: '0.6vh' }}>Cele mai recente; există și altele în Execuție.</div>}
       {d.slice(0, MAX_RANDURI).map(x => (
         <div key={x.id} style={S.rand}>
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{fmtZi(x.data_document)} · {x.furnizor || 'furnizor necompletat'}</span>
@@ -245,7 +249,7 @@ export function construiesteSlideuri(date) {
   return slideuriInRotatie(s)
 }
 
-export default function TvSantier() {
+export default function TvSantier({ reimprospatareMs = REIMPROSPATARE_MS } = {}) {   // parametrul: doar teste
   const { proiect: proiectParam } = useParams()
   const [sp] = useSearchParams()
   const interval = intervalDinParam(sp.get('interval'))
@@ -260,30 +264,39 @@ export default function TvSantier() {
   const gen = useRef(0)
   const dateRef = useRef(null)
 
-  // Încărcare + reîmprospătare la 2 minute. L24: tokenul generației + id-ul proiectului; nimic aplicat după demontare.
+  // Încărcare + reîmprospătare la 2 minute. L24 (review #1379): (1) tokenul generației + id-ul proiectului (nimic aplicat după demontare /
+  // schimbarea proiectului); (2) încărcările SERIALIZATE — o reîmprospătare nu pornește cât rulează cea dinainte, deci o cerere veche nu se poate
+  // termina după una nouă; (3) proiectul invizibil (acces revocat / șters) = datele se ȘTERG imediat (ref + stare), nu rămân pe ecran.
+  // „Actualizat” doar când TOATE slide-urile s-au citit; altfel ultimaEroare = ce lipsește (subsolul arată DATE VECHI / incomplete).
   useEffect(() => {
     if (proiectId == null) return
     const g = ++gen.current
     dateRef.current = null
     setDate(null); setProiect(null); setUltimaReusita(null); setUltimaEroare(null); setStare(STARE_INITIALA)
     const viu = () => gen.current === g
+    let ruleaza = false
     const incarca = async () => {
+      if (ruleaza || !viu()) return
+      ruleaza = true
       try {
         const p = await citesteProiect(supabase, proiectId)
         if (!viu()) return
-        if (!p) { setProiect(undefined); return }
+        if (!p) { dateRef.current = null; setDate(null); setProiect(undefined); setUltimaReusita(null); return }
         const d = await citesteTot(supabase, p, new Date())
         if (!viu()) return
         const combinat = combinaCuVechi(d, dateRef.current)
         dateRef.current = combinat
-        setProiect(p); setDate(combinat); setUltimaReusita(Date.now()); setUltimaEroare(null)
+        const picate = slideuriPicate(d)
+        setProiect(p); setDate(combinat)
+        if (picate.length) setUltimaEroare(`incomplete: ${picate.join(', ')}`)
+        else { setUltimaReusita(Date.now()); setUltimaEroare(null) }
       } catch (e) {
         if (!viu()) return
         setUltimaEroare(e?.code || e?.message || 'rețea')
-      }
+      } finally { ruleaza = false }
     }
     incarca()
-    const t = setInterval(incarca, REIMPROSPATARE_MS)
+    const t = setInterval(incarca, reimprospatareMs)
     return () => { clearInterval(t); gen.current++ }
   }, [proiectId])
 
@@ -315,7 +328,7 @@ export default function TvSantier() {
     )
   }
 
-  const st = stareDate(ultimaReusita, ultimaEroare, acumMs)
+  const st = stareDate(ultimaReusita, ultimaEroare, acumMs)   // fără nicio actualizare completă: „eroare” → subsolul arată DATE VECHI / incomplete
   const ter = date.termen, culTer = CUL[culoareTermen(ter.zile)]
   const oameniAzi = date.oameni.ok ? date.oameni.date.total : null
   const m = date.meteo.ok ? date.meteo.date : null
@@ -365,7 +378,7 @@ export default function TvSantier() {
 
       {/* Subsol: actualizare + poziția în rotație */}
       <div style={{ ...S.subsol, color: st === 'ok' ? G.dim : G.yellow, background: st === 'ok' ? 'transparent' : '#2A2108' }}>
-        <span>{st === 'ok' ? `Actualizat la ${ora(ultimaReusita)}` : `⚠ DATE VECHI — ultima actualizare reușită la ${ora(ultimaReusita)}${ultimaEroare ? ' (fără conexiune)' : ''}`}</span>
+        <span data-subsol="1">{st === 'ok' ? `Actualizat la ${ora(ultimaReusita)}` : `⚠ DATE VECHI / INCOMPLETE — ${ultimaReusita ? `ultima actualizare completă la ${ora(ultimaReusita)}` : 'nicio actualizare completă încă'}${ultimaEroare ? ` (${String(ultimaEroare).startsWith('incomplete') ? ultimaEroare : 'fără conexiune'})` : ''}`}</span>
         <span style={{ display: 'flex', gap: '0.6vw' }}>
           {slideuri.map((x, i) => <span key={x.id} style={{ width: '1.4vh', height: '1.4vh', borderRadius: '50%', background: !peAlerta && i === stare.slide ? G.text : G.border }} />)}
         </span>
