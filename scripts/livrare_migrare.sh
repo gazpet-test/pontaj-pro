@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # ============================================================================
+# Garda portilor: instantaneu dupa lock, comparatie inainte de COMMIT.
+# --permite-porti-rosii MOTIV (minimum 10 caractere) permite diferentele si le raporteaza.
+# Functia absenta este semnalata; celelalte erori opresc livrarea.
 # Traseul OFICIAL de livrare pentru migrările cu gardă de livrare — runda 6 (verdict Copilot R5,
 # docs/LIVRARE_MIGRARE_VERDICT_COPILOT_R5.md; arhitectura rundei 5 păstrată). Domeniu: DOAR operațiile care participă
 # la tranzacția PostgreSQL.
@@ -241,6 +244,7 @@ refuz() { echo "REFUZ (neaplicat, fără conexiune): $2" >&2; exit "$1"; }
 
 MIG="" SHA="" APROBARE="" VERSIUNE="" TINTA_DB="" TINTA_SIS="" TINTA_PROI="" C_HOST="" C_PORT="" C_USER="" PLAFON_MS="" GENEREAZA=""
 AG_MD5="" AG_MAN="" EXTINS=0 ZI_ACORD="" ZI_RELATII="" ZI_VECHI=""
+PORTI_MOTIV="" PORTI_OVERRIDE=0
 while [ $# -gt 0 ]; do
   # Runda 18: --plafon-extins e singura opțiune fără valoare (o singură dată)
   if [ "$1" = --plafon-extins ]; then [ "$EXTINS" = 0 ] || refuz 2 "opțiunea --plafon-extins se dă o singură dată"; EXTINS=1; shift; continue; fi
@@ -251,6 +255,7 @@ while [ $# -gt 0 ]; do
     --tinta-proiect) TINTA_PROI="$2" ;;
     --tinta-host) C_HOST="$2" ;;    --tinta-port) C_PORT="$2" ;;   --user) C_USER="$2" ;;
     --plafon-tranzactie-ms) PLAFON_MS="$2" ;;
+    --permite-porti-rosii) [ "$PORTI_OVERRIDE" = 0 ] || refuz 2 "optiune repetata"; PORTI_OVERRIDE=1; PORTI_MOTIV="$2" ;;
     --genereaza-in) GENEREAZA="$2" ;;
     --amprenta-globala) AG_MD5="$2" ;; --diferente-globale) AG_MAN="$2" ;;
     --zi-cu-acord-owner) [ -z "$ZI_ACORD" ] || refuz 2 "opțiunea --zi-cu-acord-owner se dă o singură dată"; ZI_ACORD="$2" ;;   # runda 20
@@ -260,6 +265,9 @@ while [ $# -gt 0 ]; do
   esac
   shift 2
 done
+if [ "$PORTI_OVERRIDE" = 1 ]; then
+  [ "${#PORTI_MOTIV}" -ge 10 ] && [[ "$PORTI_MOTIV" =~ [^[:space:]] ]] || refuz 2 "motivul trebuie sa aiba minimum 10 caractere si sa nu fie gol"
+fi
 # Runda 9: niciun serviciu libpq (nici --service, nici din mediu) și nicio variabilă care redirecționează/schimbă conexiunea.
 for v in PGPASSWORD PGOPTIONS PGDATABASE PSQLRC PGHOSTADDR PGTARGETSESSIONATTRS PGLOADBALANCEHOSTS PGSERVICE PGSERVICEFILE PGSYSCONFDIR; do
   [ -z "${!v+x}" ] || refuz 2 "variabila $v e setată (parola: ~/.pgpass / PGPASSFILE; fără servicii libpq; nimic care schimbă execuția/ținta)"
@@ -403,6 +411,45 @@ $PROI_CHECK
 END \$pre\$;
 SELECT set_config('gazpet.livrare_migrare', '$NUME:' || txid_current(), true);
 SQL
+# Numele temporar este aleator; motivul este codificat, niciodata interpolat ca SQL.
+PORTI_TAB="porti_${TAG}"
+PORTI_HEX="$(printf '%s' "$PORTI_MOTIV" | od -An -tx1 | tr -d ' \n')"
+cat > "$DIR/2_porti_inainte.sql" <<SQL
+CREATE TEMP TABLE $PORTI_TAB (functie text, rosu text) ON COMMIT DROP;
+DO \$porti\$ DECLARE r record; BEGIN
+  IF to_regprocedure('public.fn_porti_rosii_toate()') IS NULL THEN
+    RAISE WARNING 'Garda portilor: functia lipseste inainte de migrare';
+    INSERT INTO pg_temp.$PORTI_TAB VALUES (NULL, NULL);
+  ELSE
+    INSERT INTO pg_temp.$PORTI_TAB SELECT f.functie, x.rosu FROM public.fn_porti_rosii_toate() f CROSS JOIN LATERAL unnest(f.rosii) x(rosu);
+    FOR r IN SELECT functie, array_agg(rosu ORDER BY rosu) AS rosii FROM pg_temp.$PORTI_TAB GROUP BY functie LOOP
+      RAISE WARNING 'Porti deja rosii: %: %', r.functie, r.rosii;
+    END LOOP;
+  END IF;
+END \$porti\$;
+SQL
+cat > "$DIR/4_porti_dupa.sql" <<SQL
+DO \$porti\$ DECLARE v text; BEGIN
+  IF to_regprocedure('public.fn_porti_rosii_toate()') IS NULL THEN
+    IF NOT EXISTS (SELECT 1 FROM pg_temp.$PORTI_TAB WHERE functie IS NULL) THEN
+      RAISE EXCEPTION 'Garda portilor: functia a disparut in migrare';
+    END IF;
+    RAISE WARNING 'Garda portilor: functia lipseste dupa migrare';
+  ELSE
+    SELECT string_agg(functie || ': ' || rosii, '; ' ORDER BY functie) INTO v FROM (
+      SELECT f.functie, string_agg(DISTINCT x.rosu, ', ' ORDER BY x.rosu) AS rosii
+      FROM public.fn_porti_rosii_toate() f CROSS JOIN LATERAL unnest(f.rosii) x(rosu)
+      WHERE NOT EXISTS (SELECT 1 FROM pg_temp.$PORTI_TAB b WHERE b.functie = f.functie AND b.rosu = x.rosu)
+      GROUP BY f.functie
+    ) diferente;
+    IF v IS NOT NULL THEN
+      IF $PORTI_OVERRIDE = 1 THEN
+        RAISE WARNING 'Migrarea inroseste portile: %; motiv: %', v, convert_from(decode('$PORTI_HEX', 'hex'), 'UTF8');
+      ELSE RAISE EXCEPTION 'Migrarea inroseste portile: %', v; END IF;
+    END IF;
+  END IF;
+END \$porti\$;
+SQL
 {
   printf 'DO $inreg$ BEGIN\n'
   printf "  IF current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '%s:' || txid_current() THEN\n" "$NUME"
@@ -451,11 +498,11 @@ if [ -n "$PLAFON_MS" ]; then
   printf 'SET transaction_timeout = %s;\n' "$PLAFON_MS" > "$DIR/00_sesiune.sql"
   # restul mesajului (după verificarea „un mesaj”): [1a_fereastra, runda 18, doar cu --plafon-extins; SAU 1b_zi_acord, runda 20, cu
   # --zi-cu-acord-owner], 1_pre, COPIA (poziția ei, pentru verificare), despărțitorul, 3_inreg, timpul, garda finală + COMMIT
-  { [ -z "$PAS_1" ] || cat "$PAS_1"; cat "$DIR/1_pre.sql"; } > "$DIR/m_rest.sql"
+  { [ -z "$PAS_1" ] || cat "$PAS_1"; cat "$DIR/1_pre.sql" "$DIR/2_porti_inainte.sql"; } > "$DIR/m_rest.sql"
   [ -z "$AG_MD5" ] || cat "$DIR/2_ag_inainte.sql" >> "$DIR/m_rest.sql"   # runda 15: înaintea copiei
   POZ_COPIE="$(lm_octeti "$DIR/m_rest.sql")"
   # runda 16: cu amprenta globală garda finală raportează și cât au fost ținute lock-urile puternice ale migrării (LOCK_TINUT)
-  { cat "$COPIE"; lm_sep; cat "$DIR/3_inreg.sql"; [ -z "$AG_MD5" ] || cat "$DIR/4_ag_dupa.sql"; lm_timp "$NUME"; lm_fin "$NUME" "$PLAFON_MS" COMMIT ${AG_MD5:+lock}; } >> "$DIR/m_rest.sql" \
+  { cat "$COPIE"; lm_sep; cat "$DIR/3_inreg.sql"; [ -z "$AG_MD5" ] || cat "$DIR/4_ag_dupa.sql"; cat "$DIR/4_porti_dupa.sql"; lm_timp "$NUME"; lm_fin "$NUME" "$PLAFON_MS" COMMIT ${AG_MD5:+lock}; } >> "$DIR/m_rest.sql" \
     || refuz 3 "forma un mesaj: generarea restului a eșuat"
   lm_mesaj "$DIR/0_prolog.sql" "$DIR/m_rest.sql" "$DIR/m_mesaj.sql" "$NUME" "$POZ_COPIE:$(lm_octeti "$COPIE"):$SHA" \
     || refuz 3 "forma un mesaj: construirea mesajului a eșuat"
@@ -475,6 +522,16 @@ DO \$drept\$ BEGIN
     RAISE EXCEPTION 'LIVRARE_FARA_DREPT_PG_CONTROL_SYSTEM: rolul % nu poate apela pg_control_system() — ținta (system_identifier) nu se poate verifica', current_user; END IF;
 END \$drept\$;
 SELECT pg_advisory_xact_lock($CHEIE);
+DO \$porti_reconc\$ DECLARE r record; BEGIN
+  IF to_regprocedure('public.fn_porti_rosii_toate()') IS NULL THEN
+    RAISE WARNING 'Reconciliere porti: functia lipseste';
+  ELSE
+    FOR r IN SELECT * FROM public.fn_porti_rosii_toate() LOOP
+      RAISE WARNING 'Reconciliere porti: %: %', r.functie, r.rosii;
+    END LOOP;
+    RAISE NOTICE 'Reconciliere porti: verificare terminata';
+  END IF;
+END \$porti_reconc\$;
 SELECT current_database() || '|' || (SELECT system_identifier::text FROM pg_control_system()) || '|' || $PROI_EXPR || '|' ||
        pg_is_in_recovery()::text || '|' ||
        count(*) || '|' ||
@@ -560,6 +617,7 @@ if ! tinta_ok; then
   echo "✗ ȚINTĂ NECONFIRMATĂ la pre-verificare: conectat la db=$R_DB system_identifier=$R_SIS in_recovery=$R_REC proiect='$R_PROI', aprobat db=$TINTA_DB system_identifier=$TINTA_SIS proiect='$TINTA_PROI' — livrarea NU s-a trimis." >&2
   exit 22
 fi
+sed -n '/Reconciliere porti:/p' "$DIR/reconc.out" >&2
 if [ "$R_REL" = 1 ] && [ "$R_EX" = 1 ]; then
   echo "✓ DEJA ÎNREGISTRATĂ: $NUME v$VERSIUNE e deja înregistrată cu artefactul aprobat (sha256 $SHA); nu s-a reaplicat." >&2; exit 11
 fi
@@ -571,12 +629,12 @@ fi
 set +e
 if [ -z "$PLAFON_MS" ] && [ -z "$AG_MD5" ]; then
   echo "→ livrare $NUME (versiune $VERSIUNE) pe ținta $TINTA_DB/$TINTA_SIS @ $C_HOST:$C_PORT: psql --single-transaction [prolog + lock + țintă + istoric + marcaj + copie + înregistrare]"
-  "$PSQL" -X -q -v ON_ERROR_STOP=1 --single-transaction -f "$DIR/0_prolog.sql" -f "$DIR/1_pre.sql" -f "$COPIE" -f "$DIR/3_inreg.sql" "${CONN[@]}"
+  "$PSQL" -X -q -v ON_ERROR_STOP=1 --single-transaction -f "$DIR/0_prolog.sql" -f "$DIR/1_pre.sql" -f "$DIR/2_porti_inainte.sql" -f "$COPIE" -f "$DIR/3_inreg.sql" -f "$DIR/4_porti_dupa.sql" "${CONN[@]}"
   RC_PSQL=$?
 elif [ -z "$PLAFON_MS" ]; then
   # Runda 15 (L15 v2) fără plafon: aceleași fișiere + amprenta globală înainte / după, în --single-transaction.
   echo "→ livrare $NUME (versiune $VERSIUNE) pe ținta $TINTA_DB/$TINTA_SIS @ $C_HOST:$C_PORT: psql --single-transaction [prolog + lock + țintă + istoric + marcaj + AMPRENTA_GLOBALA înainte + copie + înregistrare + AMPRENTA_GLOBALA după = manifest]"
-  "$PSQL" -X -q -v ON_ERROR_STOP=1 --single-transaction -f "$DIR/0_prolog.sql" -f "$DIR/1_pre.sql" -f "$DIR/2_ag_inainte.sql" -f "$COPIE" -f "$DIR/3_inreg.sql" -f "$DIR/4_ag_dupa.sql" "${CONN[@]}"
+  "$PSQL" -X -q -v ON_ERROR_STOP=1 --single-transaction -f "$DIR/0_prolog.sql" -f "$DIR/1_pre.sql" -f "$DIR/2_porti_inainte.sql" -f "$DIR/2_ag_inainte.sql" -f "$COPIE" -f "$DIR/3_inreg.sql" -f "$DIR/4_ag_dupa.sql" -f "$DIR/4_porti_dupa.sql" "${CONN[@]}"
   RC_PSQL=$?
 else
   # Runda 14: o singură conexiune; SET de sesiune, apoi TOATĂ tranzacția într-un singur mesaj (\gexec), apoi RESET.
@@ -595,6 +653,7 @@ if ! tinta_ok; then
   echo "✗ ȚINTĂ NECONFIRMATĂ la reconciliere: conectat la db=$R_DB system_identifier=$R_SIS in_recovery=$R_REC proiect='$R_PROI' ≠ ținta aprobată — starea pe ținta aprobată e NECUNOSCUTĂ (psql $RC_PSQL). NU reluați." >&2
   manual; exit 22
 fi
+sed -n '/Reconciliere porti:/p' "$DIR/reconc.out" >&2
 if [ "$R_REL" = 1 ] && [ "$R_EX" = 1 ]; then
   [ "$RC_PSQL" = 0 ] || echo "⚠ psql a raportat $RC_PSQL, dar înregistrarea exactă există acum (nu exista la pre-verificare): aplicat de această execuție (confirmare pierdută) sau de o livrare concurentă a aceluiași artefact." >&2
   echo "✓ APLICAT + ÎNREGISTRAT confirmat: $NUME v$VERSIUNE (sha256 $SHA)"
