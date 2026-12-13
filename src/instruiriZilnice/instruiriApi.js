@@ -10,15 +10,15 @@ export const BUCKET_INSTRUIRI = 'executie-contracte'
 export const caleInstruiri = (proiectId, data) => `${Number(proiectId)}/instruiri/${data}`
 export const MIGRARE_LIPSA = /instruiri_|fn_instruiri|42P01|42883|PGRST20[0-9]|does not exist|Could not find the (table|function)/i
 
-const ok = ({ data, error }) => { if (error) throw error; return data }
-const unice = a => [...new Set(a.filter(x => x != null))]
+export const ok = ({ data, error }) => { if (error) throw error; return data }
+export const unice = a => [...new Set(a.filter(x => x != null))]
 
 // Citire completă pe KEYSET (id crescător, `.gt('id', ultimul)`), până la pagina GOALĂ: nu depinde de plafonul serverului, iar inserările / ștergerile dintre pagini
 // nu deplasează rândurile. FIECARE rând trebuie să aibă id numeric, strict crescător (în pagină și între pagini) — altfel EROARE, nu listă trunchiată.
 // `qb()` întoarce interogarea cu filtrele; selecția trebuie să includă id.
 const PAGINA = 500
 const MAX_PAGINI = 400
-async function toate(qb) {
+export async function toate(qb) {
   const tot = []
   let ultim = 0
   for (let i = 0; i < MAX_PAGINI; i++) {
@@ -34,7 +34,7 @@ async function toate(qb) {
   throw new Error('Prea multe rânduri de citit (peste ' + MAX_PAGINI * PAGINA + ')')
 }
 // `.in(coloana, valori)` pe bucăți (adresa cererii nu crește cu lista)
-async function toateIn(qb, valori, bucata = 100) {
+export async function toateIn(qb, valori, bucata = 100) {
   const rez = []
   for (let i = 0; i < valori.length; i += bucata) rez.push(...await toate(() => qb(valori.slice(i, i + bucata))))
   return rez
