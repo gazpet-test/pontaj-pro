@@ -195,14 +195,56 @@ def _instantaneu():
         while True:
             r.append((int(e.th32ProcessID), int(e.th32ParentProcessID)))
             if not _k.Process32NextW(h, ctypes.byref(e)): break
+        f = _HOOKS.get("instantaneu_extra")                           # doar teste: perechi (pid, ppid) in plus
+        if f is not None and r: r += list(f())
         return r if r else None
     finally:
         _k.CloseHandle(h)
+
+def _creari_sistem():
+    """{pid: (ppid, ora_crearii FILETIME)} pentru TOATE procesele, dintr-o singura fotografie a sistemului (NtQuerySystemInformation,
+    SystemProcessInformation), FARA sa deschida vreun proces — deci si pentru procesele protejate / ale altui utilizator (csrss, wininit),
+    pe care OpenProcess le refuza. None = nu se poate citi (necunoscut). 13.12.2026: incidentul pid 1256 (ppid ramas de la pornirea Windows)."""
+    if os.name != "nt" or ctypes.sizeof(ctypes.c_void_p) != 8: return None
+    import struct
+    try:
+        nt = ctypes.WinDLL("ntdll")
+        nt.NtQuerySystemInformation.argtypes = (ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong))
+        n = 1 << 20
+        for _ in range(6):
+            buf = ctypes.create_string_buffer(n); r = ctypes.c_ulong(0)
+            st = nt.NtQuerySystemInformation(5, buf, n, ctypes.byref(r)) & 0xFFFFFFFF
+            if st == 0xC0000004: n = max(n * 2, r.value + 65536); continue   # STATUS_INFO_LENGTH_MISMATCH
+            break
+        if st != 0: return None
+        raw, off, rez = buf.raw, 0, {}
+        while True:                                                   # SYSTEM_PROCESS_INFORMATION x64: CreateTime @32, pid @80, ppid @88
+            nxt = struct.unpack_from("<I", raw, off)[0]
+            rez[struct.unpack_from("<Q", raw, off + 80)[0]] = (struct.unpack_from("<Q", raw, off + 88)[0], struct.unpack_from("<q", raw, off + 32)[0])
+            if not nxt: break
+            off += nxt
+        if _HOOKS.get("creari_esec"): return None                    # doar teste: fotografia nu se poate citi
+        f = _HOOKS.get("creari_extra")                                # doar teste: (ppid, ora) inlocuite; None = procesul lipseste din fotografie
+        if f is not None:
+            for k, v in f().items():
+                if v is None: rez.pop(k, None)
+                else: rez[k] = v
+        return rez or None
+    except Exception:
+        return None
+
+def _mai_vechi_decat(c, parinte, creat_parinte, sist):
+    """True DOAR daca fotografia sistemului arata procesul c cu acelasi parinte si creat INAINTEA parintelui: deci nu e copilul lui (ppid
+    ramas, pid-ul parintelui refolosit). Lipsa din fotografie / alt parinte / creat dupa = False (nu se poate dovedi)."""
+    if sist is None or creat_parinte is None or c not in sist: return False
+    pp, cr = sist[c]
+    return pp == int(parinte) and isinstance(cr, int) and cr < creat_parinte
 
 def _copii_vii(pid, creat_minim=None):
     """pid-urile (cu ora crearii) ale descendentilor VII ai lui pid; creat_minim filtreaza procesele mai vechi (ppid refolosit). None = nu se stie."""
     snap = _instantaneu()
     if snap is None: return None
+    sist = None
     rez, coada, vazut = [], [int(pid)], {int(pid)}
     while coada:
         p = coada.pop()
@@ -210,6 +252,10 @@ def _copii_vii(pid, creat_minim=None):
             if pp != p or c in vazut or c == 0 or c == os.getpid(): continue   # niciodata procesul curent (ajutorul e copilul titularului)
             s, creat = _proces(c)
             if s == "mort": continue
+            if s == "necunoscut" and p == int(pid) and creat_minim is not None:   # inaccesibil (ex. csrss): ora crearii din fotografia sistemului
+                if sist is None: sist = _creari_sistem()
+                if _mai_vechi_decat(c, p, creat_minim, sist):        # creat INAINTEA titularului: ppid ramas, nu copilul lui
+                    _jurnal_erori("copil_mai_vechi_sarit", parinte=int(pid), copil=c); continue
             if s == "necunoscut" or creat is None: return None
             if creat_minim is not None and creat < creat_minim: continue
             vazut.add(c); coada.append(c); rez.append((c, creat))
@@ -230,7 +276,7 @@ def _opreste_descendenti(pid=None, creat=None):
     if pid is None: pid, creat = os.getpid(), creare_proprie()
     snap = _instantaneu()
     if creat is None or snap is None: return False, 0
-    tinute, coada, vazut, ok = [], [(int(pid), creat)], {int(pid)}, True
+    tinute, coada, vazut, ok, sist = [], [(int(pid), creat)], {int(pid)}, True, None
     try:
         while coada:
             p, pc = coada.pop()
@@ -239,8 +285,13 @@ def _opreste_descendenti(pid=None, creat=None):
                 vazut.add(c)
                 h = _k.OpenProcess(0x0001 | 0x100000 | 0x1000, False, c)  # TERMINATE | SYNCHRONIZE | QUERY_LIMITED
                 if not h:
-                    if ctypes.get_last_error() != 87: ok = False      # 87 = disparut intre timp; altceva = nu se poate dovedi
-                    continue
+                    err = ctypes.get_last_error()
+                    if err == 87: continue                            # disparut intre timp
+                    if err == 5:                                      # acces refuzat (ex. csrss): ora crearii din fotografia sistemului, fara handle
+                        if sist is None: sist = _creari_sistem()
+                        if _mai_vechi_decat(c, p, pc, sist):          # creat INAINTEA parintelui: ppid ramas, nu copilul lui
+                            _jurnal_erori("copil_mai_vechi_sarit", parinte=int(p), copil=c); continue
+                    ok = False; continue                              # altceva = nu se poate dovedi
                 cc = _creare_h(h)
                 if cc is None: _k.CloseHandle(h); ok = False; continue
                 if cc < pc: _k.CloseHandle(h); continue               # mai vechi decat parintele: ppid ramas, nu e copilul lui
