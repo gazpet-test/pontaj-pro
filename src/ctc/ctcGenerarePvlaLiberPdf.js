@@ -7,11 +7,11 @@ import { randeazaPagini } from './ctcGenerareIzolatiePdf.js'
 import { paginaPvlaHtml } from './ctcGenerarePatPdf.js'
 import { textePvLiber, CONFIG_PVLA_LIBER } from './ctcGenerarePvlaLiber.js'
 
-// ctx = { proiect, plansa, obiectiv, semnatari }
+// ctx = { proiect, plansa, tronsonNr, obiectiv, semnatari }
 export const paginaPvLiberHtml = (r, ctx, cfg = CONFIG_PVLA_LIBER) => paginaPvlaHtml(textePvLiber(r, ctx, cfg), ctx, cfg)
 
 /** → { blob, pagini }: un PV pe rând, în ordinea `randuri` (= valideazaRanduriLiber(...).ok). */
-export async function genereazaPdfLiber({ randuri, proiect, plansa, obiectiv, semnatari, cfg = CONFIG_PVLA_LIBER, randeaza = randeazaPagini }) {
+export async function genereazaPdfLiber({ randuri, tronsonNr, proiect, plansa, obiectiv, semnatari, cfg = CONFIG_PVLA_LIBER, randeaza = randeazaPagini }) {
   if (!Array.isArray(randuri) || !randuri.length) throw new Error('Nu e niciun PV de generat.')
-  return randeaza(randuri.map(r => paginaPvLiberHtml(r, { proiect, plansa, obiectiv, semnatari }, cfg)))
+  return randeaza(randuri.map(r => paginaPvLiberHtml(r, { tronsonNr, proiect, plansa, obiectiv, semnatari }, cfg)))
 }

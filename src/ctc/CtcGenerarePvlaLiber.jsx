@@ -9,6 +9,7 @@ import { supabase } from '../lib/supabase.js'
 import { G, inputSt, btn, Modal } from './ctcUi.jsx'
 import { TIPURI_GENERARE, propuneTronson, decizieCiorna, antetDocument } from './ctcGenerareSudura.js'
 import { dreptGenerare, tronsoaneProiect, ataseazaCiorna } from './ctcGenerareSuduraDb.js'
+import { tronsonDinCod } from './ctcGenerareIzolatie.js'
 import { CONFIG_PVLA_LIBER, randGolLiber, randNeatinsLiber, parseazaLipireLiber, valideazaRanduriLiber, rezumatLiber } from './ctcGenerarePvlaLiber.js'
 import { genereazaPdfLiber } from './ctcGenerarePvlaLiberPdf.js'
 
@@ -53,7 +54,8 @@ export default function CtcGenerarePvlaLiber({ tip, carte, doc, profile, onClose
 
   const tronson = useMemo(() => (baza.tronsoane || []).find(t => t.id === tronsonId) || null, [baza, tronsonId])
   const validare = useMemo(() => valideazaRanduriLiber(randuri), [randuri])
-  const rezumat = useMemo(() => rezumatLiber({ validare, proiect: comune.proiect, plansa: comune.plansa }, cfg), [validare, comune, cfg])
+  const rezumat = useMemo(() => rezumatLiber({ validare, proiect: comune.proiect, plansa: comune.plansa, tronsonNr: tronson ? tronsonDinCod(tronson.cod) : '',
+    obiectiv: tronson ? antetDocument(carte, tronson).obiectiv : '' }, cfg), [validare, comune, cfg, tronson, carte])
   const dec = decizieCiorna(doc, carte.id)
 
   const oprit = !tip || !TIPURI_GENERARE[tip] ? 'Tipul poziției nu e cunoscut.' : baza.stare !== 'gata' ? 'se încarcă'
@@ -77,7 +79,7 @@ export default function CtcGenerarePvlaLiber({ tip, carte, doc, profile, onClose
     const esteValid = () => viu.current && g === gen.current
     setLucru('genereaza'); setEroare(null)
     try {
-      const { blob, pagini } = await genereazaPdf({ randuri: rs, proiect: c.proiect, plansa: c.plansa, obiectiv: antetDocument(carte, tr).obiectiv, semnatari: sem, cfg })
+      const { blob, pagini } = await genereazaPdf({ randuri: rs, tronsonNr: tronsonDinCod(tr.cod), proiect: c.proiect, plansa: c.plansa, obiectiv: antetDocument(carte, tr).obiectiv, semnatari: sem, cfg })
       if (!esteValid()) return
       const r = await ataseazaCiorna(supabase, { carteId: carte.id, doc, tip, tronsonCod: tr.cod, blob, nrPagini: pagini, profileId: profile?.id, unic: unicNou(), esteValid })
       if (viu.current) onAtasat?.(r.row, { pagini, avertisment: r.avertisment, inlocuit: r.inlocuit })

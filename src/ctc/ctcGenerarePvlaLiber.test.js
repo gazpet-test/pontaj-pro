@@ -48,7 +48,7 @@ describe('lipirea (7 câmpuri, TAB)', () => {
       linie('d', '', 'i', '', 'c'),
       linie('d', 'f', '', '', ''),
       'd;f;i;p;c',
-      linie('d', 'f', 'i', 'p', 'c', 's', 'n', 'x'),
+      linie('d', 'f', 'i', 'p', 'c', 's', 'n', ''),
       linie('d', 'f', 'i', 'p', 'c'),
     ].join('\n'))
     expect(r.randuri).toHaveLength(1)
@@ -56,7 +56,7 @@ describe('lipirea (7 câmpuri, TAB)', () => {
     expect(r.erori[0].mesaj).toBe('lipsește faza')
     expect(r.erori[1].mesaj).toBe('lipsește identificarea, concluziile')
     expect(r.erori[2].mesaj).toMatch(/nu are TAB/)
-    expect(r.erori[3].mesaj).toMatch(/8 câmpuri/)
+    expect(r.erori[3].mesaj).toMatch(/8 coloane/)   // o coloană în plus, chiar goală, e respinsă
   })
 })
 
@@ -90,6 +90,10 @@ describe('validare, texte, rezumat', () => {
     const rz = rezumatLiber({ validare: rs, proiect: 'P', plansa: 'p' })
     expect(rz.avertismente.find(x => /prea lung/.test(x))).toMatch(/rândurile 2:/)
     expect(liniiEstimate(textePvLiber(rs.ok[0], { proiect: 'P' }))).toBeLessThanOrEqual(CONFIG_PVLA_LIBER.liniiDisponibile)
+    // obiectivul lung din antet intră în estimare: același rând, cu un obiectiv foarte lung, trece pragul
+    const scurt = valideazaRanduriLiber([{ data: 'd', faza: 'f '.repeat(150), identificare: 'i', concluzii: 'c '.repeat(700), plansa: 'p' }])
+    expect(rezumatLiber({ validare: scurt, proiect: 'P', plansa: 'p', obiectiv: '' }).avertismente.some(x => /prea lung/.test(x))).toBe(false)
+    expect(rezumatLiber({ validare: scurt, proiect: 'P', plansa: 'p', obiectiv: 'O '.repeat(600) }).avertismente.some(x => /prea lung/.test(x))).toBe(true)
   })
 })
 
@@ -100,7 +104,8 @@ describe('PDF', () => {
       { data: 'D2', faza: 'faza 2', identificare: 'i2', concluzii: 'c2', plansa: 'PL-R' },
     ]).ok
     let pagini = null
-    const r = await genereazaPdfLiber({ randuri: rs, proiect: 'P', plansa: 'PL-C', obiectiv: 'Obiectiv test', semnatari: {}, randeaza: async (p) => { pagini = p; return { blob: {}, pagini: p.length } } })
+    const r = await genereazaPdfLiber({ randuri: rs, tronsonNr: '8', proiect: 'P', plansa: 'PL-C', obiectiv: 'Obiectiv test', semnatari: {}, randeaza: async (p) => { pagini = p; return { blob: {}, pagini: p.length } } })
+    for (const p of pagini) expect(p.match(/data-tronson="1">([^<]*)</)[1]).toBe('8')
     expect(r.pagini).toBe(2)
     expect(pagini.map(p => p.match(/data-data="1">([^<]*)</)[1])).toEqual(['D1', 'D2'])
     expect(pagini[0]).toContain('faza &lt;1&gt;')
@@ -115,8 +120,11 @@ describe('PDF', () => {
     await expect(genereazaPdfLiber({ randuri: rs, randeaza: async () => { throw new Error('PV-ul 1 nu încape pe o pagină A4.') } })).rejects.toThrow(/nu încape/)
     await expect(genereazaPdfLiber({ randuri: [] })).rejects.toThrow(/niciun PV/)
   })
-  it('macheta comună: pagina de pat nu are rândul „Se poate trece la”', () => {
-    expect(paginaPvPatHtml({ data: 'd', identificare: 'i', fel: 'fir' }, { tronsonNr: 1 })).not.toContain('Se poate trece la')
+  it('macheta comună: pagina de pat nu are rândul „Se poate trece la” și nici tronsonul în antet (îl are în fază)', () => {
+    const pat = paginaPvPatHtml({ data: 'd', identificare: 'i', fel: 'fir' }, { tronsonNr: 1 })
+    expect(pat).not.toContain('Se poate trece la')
+    expect(pat).not.toContain('data-tronson')
+    expect(pat).toContain('- TRONSON 1')
     expect(paginaPvLiberHtml({ data: 'd', faza: 'f', identificare: 'i', concluzii: 'c', seTrece: '' }, {})).not.toContain('Se poate trece la')
   })
 })

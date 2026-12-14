@@ -130,7 +130,7 @@ dom('CtcGenerarePvlaLiber — rânduri cu texte proprii, rezumat și ciornă', (
     const a = pdf.mock.calls[0][0]
     expect(a.randuri.map(r => r.data)).toEqual(['D1', 'D2'])
     expect(a.randuri[0]).toMatchObject({ faza: 'f1', concluzii: 'c1', seTrece: 's1', numar: '7', plansa: '' })
-    expect(a).toMatchObject({ proiect: 'P-1', plansa: 'PL-C', obiectiv: 'Conductă test' })
+    expect(a).toMatchObject({ tronsonNr: '3', proiect: 'P-1', plansa: 'PL-C', obiectiv: 'Conductă test' })
     expect(fals.upload[0]).toMatch(/^carte-2\/generat\/58_pvla_tragere_foraj_/)
     expect(fals.update[0].patch).toMatchObject({ status: 'incarcat', fisier_nume: 'CIORNA_PVLA_tragere_foraj_T3.pdf' })
     expect(atasat).toHaveBeenCalledTimes(1)
