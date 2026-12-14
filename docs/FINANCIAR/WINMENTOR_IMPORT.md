@@ -113,3 +113,19 @@ Defecte gasite DOAR pe PG real (PGlite nu are pgvector si nu ruleaza gate-ul 0e)
    ruleaza scripts/control_0e.sql dupa 1a si dupa 1a + 1b + 1c (0 randuri) + mutantul "set_config direct intr-o functie expusa" (prins de gate) + mutantul
    "helper expus authenticated" (refuzat de postconditia drepturilor exacte). SHA-urile noi: in raportul paw-data\out\rocky_winmentor_gate0e.md.
 3. Nota: rollback-ul lui 1a a durat 1780 ms din plafonul de 2000 ms pe clona; pe productie probabil mai mult -> decizie de plafon (cum la L15 v2 anterior).
+
+## 10. Proba finala pe clona, pe head 344d3252 (15.12.2026; nimic pe productie)
+Prin runner, PG 17.6 + pgvector real, GLOBAL initial = final = f87c6e6b...: apply 1a / 1b / 1c = cod 0 pe toate (gate-ul 0e curat); dry-run 1b TOTUL OK (ROLLBACK);
+reveniri 1c / 1b / 1a = cod 0, amprenta GLOBALA dupa reveniri = cea initiala; reaplicare 1a / 1b / 1c = cod 0; clona readusa la starea initiala (istoric curatat, import sintetic scos).
+Manifest 1a pe clona = 414 obiecte (lista revizuita + rand specific clonei: membru contab_owner <- postgres de supabase_admin); 1b = 62; 1c = 2. Jurnale: paw-data\out\winmentor_clona\.
+SHA-256 artefacte (head 344d3252):
+| Artefact | SHA-256 |
+|---|---|
+| 20270301a (1a) | a8930f90b9ee631d6a313f8ececa1ec4c1d64464c5b4685a13c238b882a2be8a |
+| 20270301b (1b) | 3cc7084d7d2c5cff3073172d551026b67f5386109b908c7d94880e8762f92de0 |
+| 20270301c (1c) | 39e46ec367107d5400904a9030677a5b96c1ccfdfc5c3091647dd67bd885fea3 |
+| 1a ROLLBACK | 0f4b38e6251664e327e070a6b63cc3fb11ced5e04986c23d7f327d93e1fb19ff |
+| 1b ROLLBACK | 1c6d22afe281a09b60641ff355d1a817e73d55098c8cdc8ef954c92b8e281336 |
+| 1c ROLLBACK | 565ee80b9ffd2625f3a06d542116352e77147de8e769ac0ea27196c7bcd3af3f |
+La livrare pe productie: versiunile se reconfirma peste maximul live; baseline-ul GLOBAL si manifestele se refac din productie (doar citire) si se compara cu cele de pe clona;
+plafonul de timp (rollback 1a ~1,8 s din 2 s pe clona) = decizie Razvan. Nimic din acest document nu e aprobare de aplicare.
