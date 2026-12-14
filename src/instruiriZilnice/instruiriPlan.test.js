@@ -40,6 +40,17 @@ describe('lista de lucru', () => {
   it('nimeni nu e pontat', () => { expect(listaDeLucru({}).sursa).toBe('nimeni') })
 })
 
+describe('lista de lucru: absenți', () => {
+  const ang = { 1: { nume: 'A' }, 2: { nume: 'B' }, 3: { nume: 'C' } }
+  it('angajații cu cod de absență azi (CO, LL…) nu apar, nici când lista vine din ultima zi lucrătoare; rândul deja salvat în ciornă rămâne (alegerea MP-ului)', () => {
+    const l = listaDeLucru({ pontatiAzi: [], pontatiAnterior: [{ employee_id: 1 }, { employee_id: 2 }, { employee_id: 3 }], absentiAzi: [2], angajati: ang })
+    expect(l.randuri.map(r => r.employee_id)).toEqual([1, 3]); expect(l.sursa).toBe('ultima_zi')
+    const s = listaDeLucru({ pontatiAzi: [{ employee_id: 1 }], absentiAzi: [2], prezentaSalvata: [{ employee_id: 2, tronson_cod: 'T1', echipa: '', prezent: true }], angajati: ang })
+    expect(s.randuri.map(r => r.employee_id)).toEqual([1, 2])   // salvat = rămâne (amprenta prezenței salvate)
+    expect(listaDeLucru({ pontatiAzi: [{ employee_id: 1 }], angajati: ang }).randuri.map(r => r.employee_id)).toEqual([1])   // fără absenți: neschimbat
+  })
+})
+
 describe('validare', () => {
   it('cere prezenți, tronson pe fiecare prezent, echipă = literă', () => {
     expect(valideaza([])).toEqual(['Nu e nicio persoană prezentă.'])

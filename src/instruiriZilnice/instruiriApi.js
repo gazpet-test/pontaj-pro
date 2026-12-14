@@ -53,15 +53,20 @@ export async function incarcaContext(client, proiectBrut, data) {
   const setari = ok(await client.from('instruiri_proiect_setari').select('*').eq('proiect_id', pid).maybeSingle())
   const zi = ok(await client.from('instruiri_zi').select('*').eq('proiect_id', pid).eq('data', data).maybeSingle())
   const anterior = ultimaZiLucratoare(data)
-  const pontaj = zi_ => (proiect.site_id ? toate(() => client.from('pontaj_records').select('id,employee_id').eq('site_id', proiect.site_id).eq('date', zi_)) : Promise.resolve([]))
+  // `norma` = codul de absență din pontaj (CO, LL, CFP, IP, BO…: rândul are doar `norma`, fără check_in / check_out); rândul de prezență la lucru are norma NULL
+  const pontaj = zi_ => (proiect.site_id ? toate(() => client.from('pontaj_records').select('id,employee_id,norma').eq('site_id', proiect.site_id).eq('date', zi_)) : Promise.resolve([]))
   const [prezentaSalvata, docs, pontajAzi, pontajAnt, tronsoaneRows] = await Promise.all([
     toate(() => client.from('instruiri_prezenta').select('id,employee_id,tronson_cod,echipa,prezent,confirmat_la').eq('proiect_id', pid).eq('data', data)),
     zi ? toate(() => client.from('instruiri_zi_doc').select('id,tip,tronson_cod,echipa,numar,numar_text').eq('zi_id', zi.id)) : Promise.resolve([]),
     pontaj(data), pontaj(anterior),
     toate(() => client.from('executie_tronsoane').select('id,cod,ordine').eq('proiect_id', pid)),
   ])
+  // doar PREZENȚII la lucru intră în lista de personal: cine are cod de absență în pontaj (CO, LL, CFP, IP, BO…) NU apare; absenții zilei se întorc separat (se scot și din „ultima zi lucrătoare”)
+  const absent = r => !!String(r?.norma ?? '').trim()
+  const absentiAzi = unice(pontajAzi.filter(absent).map(r => Number(r.employee_id)))
+  const pontajAziPrezent = pontajAzi.filter(r => !absent(r)), pontajAntPrezent = pontajAnt.filter(r => !absent(r))
   const tronsoane = [...tronsoaneRows].sort((a, b) => (a.ordine ?? 1e9) - (b.ordine ?? 1e9) || a.id - b.id)
-  const ids = unice([...pontajAzi, ...pontajAnt, ...prezentaSalvata].map(r => Number(r.employee_id)))
+  const ids = unice([...pontajAziPrezent, ...pontajAntPrezent, ...prezentaSalvata].map(r => Number(r.employee_id)))
   // ultima prezență cunoscută a fiecărui om (zilele anterioare, în fereastra de 120 de zile): se citesc toate rândurile ferestrei (keyset) și se păstrează cel mai nou per om
   const ultimaPrezenta = {}
   if (ids.length) {
@@ -87,7 +92,7 @@ export async function incarcaContext(client, proiectBrut, data) {
   const nume = id => angajati[id]?.nume || ''
   const externi = Object.fromEntries(externRows.map(e => [e.id, e.nume]))
   return {
-    proiect, setari, zi, docs, prezentaSalvata, pontatiAzi: pontajAzi, pontatiAnterior: pontajAnt, ultimaPrezenta,
+    proiect, setari, zi, docs, prezentaSalvata, pontatiAzi: pontajAziPrezent, pontatiAnterior: pontajAntPrezent, absentiAzi, ultimaPrezenta,
     angajati, meserii, tronsoane: tronsoane.map(t => t.cod), utilaje,
     roluri: { mp: nume(proiect.mp_employee_id), sefSantier: nume(proiect.sef_santier_employee_id), supraveghetor: nume(setari?.supraveghetor_employee_id) || externi[setari?.supraveghetor_extern_id] || '', ajutor: nume(setari?.ajutor_permis_employee_id) || externi[setari?.ajutor_permis_extern_id] || '' },
   }
