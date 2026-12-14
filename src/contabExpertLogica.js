@@ -152,12 +152,15 @@ export function venitErp(facturi, perioadaDe, perioadaPana) {
 export function categorii(rezumat) {
   const tot = rezumat?.totaluri || []
   const randuri = tot.map(t => { const e = eticheteCategorie(t.categorie); return { categorie: t.categorie, tip: e.tip, proiectId: e.proiectId, eticheta: e.tip === 'proiect' ? `Proiect #${e.proiectId}` : (CATEGORII[t.categorie] || t.categorie), venit: numar(t.venit), cheltuiala: numar(t.cheltuiala), nr: t.nr, venitText: t.venit, cheltText: t.cheltuiala } })
-  const sumaExacta = (chei) => { let s = 0n; for (const t of tot) { const [i, f = ''] = String(t[chei] || '0').split('.'); const neg = i.startsWith('-'); const v = BigInt(i.replace('-', '') || '0') * 10000n + BigInt(f.padEnd(4, '0').slice(0, 4)); s += neg ? -v : v } const neg = s < 0n; const a = neg ? -s : s; return (neg ? '-' : '') + (a / 10000n) + '.' + String(a % 10000n).padStart(4, '0') }
+  // Σ exact pe text (helperul strict al controalelor): o valoare nevalidă → null („indisponibil” pe ecran), nu excepție și nu 0 (L18)
+  const sumaExacta = (chei) => { const { suma } = sumaExactaStricta(tot, chei); return suma === null ? null : textScalat(suma) }
   const totalChelt = sumaExacta('cheltuiala'), totalVenit = sumaExacta('venit')
   const storno = randuri.reduce((s, r) => s + (r.cheltuiala < 0 ? r.cheltuiala : 0), 0)
   // rotunjirea afișării: dacă suma valorilor rotunjite la 2 zecimale diferă de totalul rotunjit → rândul explicit
-  const sumaRot = randuri.reduce((s, r) => s + Math.round(r.cheltuiala * 100), 0), totRot = Math.round(numar(totalChelt) * 100)
-  return { randuri, totalChelt, totalVenit, storno, rotunjireAfisare: sumaRot !== totRot ? (totRot - sumaRot) / 100 : 0, identitateExacta: rezumat?.total_cheltuiala ? totalChelt === rezumat.total_cheltuiala : null }
+  const sumaRot = randuri.reduce((s, r) => s + Math.round(r.cheltuiala * 100), 0), totRot = totalChelt === null ? sumaRot : Math.round(numar(totalChelt) * 100)
+  // identitatea „Σ categorii = total cheltuieli” = ACELAȘI control ca în cardul de integritate (o singură definiție, L19); indisponibil → null
+  const idCtrl = controlSumaPeAxa(tot, 'cheltuiala', rezumat?.total_cheltuiala)
+  return { randuri, totalChelt, totalVenit, storno, rotunjireAfisare: sumaRot !== totRot ? (totRot - sumaRot) / 100 : 0, identitateExacta: idCtrl.stare === 'bate' ? true : idCtrl.stare === 'nu_bate' ? false : null }
 }
 /** „Marjă din export” pe proiect: venit ERP − Σ cheltuieli ale categoriei proiect:<id>. */
 export function marjaPeProiect(rezumat, venit) {
@@ -184,14 +187,12 @@ export function avertismente(rezumat) {
   const A = { fara_total_general: 'fișierul nu are total general (sumă de control externă) — totalul se confirmă prin activare', goluri_nr_crt: 'goluri în numerotarea nr. crt.', storno: 'linii storno (sume negative)', dubluri: 'linii identice pe toate câmpurile (păstrate, nu se deduplică)', documente_in_afara_perioadei: 'documente cu data în afara perioadei declarate', sume_goale: 'linii fără venit și fără cheltuială' }
   return (rezumat?.raport_validare?.avertismente || []).map(a => `${A[a.cod] || a.cod}${a.nr ? ` (${a.nr})` : ''}${a.suma ? ` — ${lei(a.suma)} lei` : ''}`)
 }
-/** Confirmările cerute la activare, derivate din rezumat + variantă (regresie / motiv revizie). */
+/** Confirmările cerute la activare, derivate din rezumat + variantă (regresie / motiv revizie). Aceeași relație ca eticheta de poziție (relatieVariante, L19). */
 export function cereriActivare(rezumat) {
   const d = rezumat?.diff
-  return {
-    regresie: !!(d && d.activ_varianta === 'intermediar' && rezumat.varianta === 'intermediar' && rezumat.perioada_pana < d.activ_perioada_pana),
-    motivRevizie: !!(d && rezumat.varianta === 'final' && ['final', 'legacy'].includes(d.activ_varianta)),
-    ierarhie: !!(d && rezumat.varianta === 'intermediar' && ['final', 'legacy'].includes(d.activ_varianta)),
-  }
+  if (!d) return { regresie: false, motivRevizie: false, ierarhie: false }
+  const r = relatieVariante({ varianta: rezumat.varianta, perioada_pana: rezumat.perioada_pana }, { varianta: d.activ_varianta, perioada_pana: d.activ_perioada_pana })
+  return { regresie: r.regresie, motivRevizie: r.motivRevizie, ierarhie: r.ierarhie }
 }
 /** Starea unui import pentru listă (eticheta, culoarea); necunoscut = text brut. */
 export const stareAfisare = s => STARI[s] || { eticheta: s || '—', culoare: 'dim' }
@@ -201,3 +202,212 @@ export function drepturi(profile, module = []) {
   const are = c => owner || (module || []).some(m => m.module === c && ['admin', 'editor'].includes(m.access_level))
   return { owner, propune: are(CAP.propune), activeaza: are(CAP.activeaza), mapare: are(CAP.mapare), salarii: owner || profile?.can_access_salarii === true }
 }
+
+// ─── F2 WinMentor: „Situația lunii” + controalele de integritate (docs/FINANCIAR/WINMENTOR_IMPORT.md §3, §4, §5) ──────────────────────────────
+// DOAR afișare peste datele existente (lista importurilor + contab_expert_rezumat). Nicio regulă nouă, nimic blocat: activarea o decide BD-ul (§7.3).
+const RE_DATA = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/
+const RE_SHA = /^[0-9a-f]{64}$/
+const RE_ZEC = /^-?[0-9]{1,18}(\.[0-9]{1,4})?$/
+export const STARI_CANDIDAT = Object.freeze(['procesare', 'propus'])
+export const STARI_TERMINALE = Object.freeze(['invalid', 'respins', 'depasit', 'inlocuit'])
+export const POZITII = Object.freeze({
+  PRIMA: { eticheta: 'prima variantă', culoare: 'blue' }, ACTIV: { eticheta: 'ACTIV', culoare: 'green' }, DUPLICAT: { eticheta: 'DUPLICAT', culoare: 'red' },
+  RELUARE: { eticheta: 'REVIZIE DIN FIȘIER', culoare: 'purple' }, EXTINDERE: { eticheta: 'EXTINDERE', culoare: 'blue' }, ACEEASI_PERIOADA: { eticheta: 'ACEEAȘI PERIOADĂ', culoare: 'yellow' },
+  REGRESIE: { eticheta: 'REGRESIE', culoare: 'orange' }, FINALIZARE: { eticheta: 'FINALIZARE', culoare: 'green' }, REVIZIE: { eticheta: 'REVIZIE', culoare: 'yellow' },
+  IERARHIE: { eticheta: 'IERARHIE', culoare: 'red' }, NECUNOSCUT: { eticheta: 'nu se poate stabili', culoare: 'dim' },
+})
+const FINALA = v => v === 'final' || v === 'legacy'
+/**
+ * Relația dintre variantele (candidat, activul lunii) — EXACT condițiile din contab_expert_activeaza (§7.3 pas 8, SQL 1a): intermediar peste final / legacy = IERARHIE;
+ * final peste final / legacy = motiv de revizie; intermediar peste intermediar cu perioada_pana STRICT mai mică = regresie de confirmat. Folosită și de cereriActivare (L19).
+ * Perioada egală NU cere confirmare în SQL → ACEEASI_PERIOADA (informativ; „motiv la corecție cu aceeași perioadă” = decizia D-E, neaplicată aici).
+ */
+export function relatieVariante(c, a) {
+  const R = (cod, x = {}) => ({ cod, regresie: false, motivRevizie: false, ierarhie: false, motiv: null, ...x })
+  if (!a) return R('PRIMA')
+  if (!['intermediar', 'final'].includes(c?.varianta) || !['intermediar', 'final', 'legacy'].includes(a?.varianta)) return R('NECUNOSCUT', { motiv: 'varianta lipsește sau e necunoscută' })
+  if (c.varianta === 'intermediar' && FINALA(a.varianta)) return R('IERARHIE', { ierarhie: true })
+  if (c.varianta === 'final' && FINALA(a.varianta)) return R('REVIZIE', { motivRevizie: true })
+  if (c.varianta === 'final') return R('FINALIZARE')
+  if (!RE_DATA.test(String(c.perioada_pana ?? '')) || !RE_DATA.test(String(a.perioada_pana ?? ''))) return R('NECUNOSCUT', { motiv: '„date până la” lipsește' })
+  if (c.perioada_pana > a.perioada_pana) return R('EXTINDERE')
+  if (c.perioada_pana === a.perioada_pana) return R('ACEEASI_PERIOADA')
+  return R('REGRESIE', { regresie: true })
+}
+/**
+ * Eticheta de POZIȚIE a unui import față de activul lunii — funcția UNICĂ (L19); ecranul doar o afișează. Text informativ pentru om, nu regulă.
+ * c / activ: rânduri din contab_expert_importuri { id, varianta, stare, perioada_pana, sha256_fisier, precedent_id }.
+ * Întoarce null pentru stările terminale (starea spune tot); { cod, text, regresie, motivRevizie, ierarhie, amprentaNecomparabila } altfel.
+ * Același sha (amprente valide pe ambele) = DUPLICAT, cu o excepție: tentativa din „Revizie din fișierul activ” (precedent_id = activul) = REVIZIE DIN FIȘIER.
+ * Amprentă lipsă pe oricare (ex. activul legacy) → duplicatul NU se poate exclude: se spune explicit (L18), nu se presupune „diferit”.
+ */
+export function pozitieImport(c, activ, { activNeunic = false } = {}) {
+  const F = (cod, text, x = {}) => ({ cod, text, regresie: false, motivRevizie: false, ierarhie: false, amprentaNecomparabila: false, ...x })
+  if (!c) return F('NECUNOSCUT', 'importul lipsește')
+  if (STARI_TERMINALE.includes(c.stare)) return null
+  if (activNeunic) return F('NECUNOSCUT', 'luna are mai multe importuri active — poziția nu se poate stabili')
+  if (c.stare === 'activ') return activ && activ.id === c.id ? F('ACTIV', 'importul activ al lunii') : F('NECUNOSCUT', 'activul lunii nu se potrivește cu acest import')
+  if (!STARI_CANDIDAT.includes(c.stare)) return F('NECUNOSCUT', `stare necunoscută (${c.stare ?? '—'})`)
+  const r = relatieVariante(c, activ)
+  const fl = { regresie: r.regresie, motivRevizie: r.motivRevizie, ierarhie: r.ierarhie }
+  if (!activ) return F('PRIMA', 'prima variantă a lunii (nu există import activ)')
+  const comparabil = RE_SHA.test(String(c.sha256_fisier ?? '')) && RE_SHA.test(String(activ.sha256_fisier ?? ''))
+  const laActivare = fl.motivRevizie ? ' — la activare cere motivul reviziei' : fl.regresie ? ' — la activare cere confirmarea regresiei' : fl.ierarhie ? ' — activarea îl refuză (IERARHIE)' : ''
+  if (comparabil && c.sha256_fisier === activ.sha256_fisier) {
+    if (c.precedent_id != null && c.precedent_id === activ.id) return F('RELUARE', `revizie din fișierul activ #${activ.id} (același fișier, configurarea curentă)${laActivare}`, fl)
+    return F('DUPLICAT', `același fișier ca activul #${activ.id} (amprentă identică)${laActivare}`, fl)
+  }
+  const nota = comparabil ? '' : ' · amprenta fișierului lipsește pe una din părți: duplicatul nu se poate verifica'
+  const fata = `activul #${activ.id} (${VARIANTE[activ.varianta] || activ.varianta}${activ.perioada_pana ? `, până la ${activ.perioada_pana}` : ''})`
+  const T = {
+    NECUNOSCUT: `față de ${fata}: ${r.motiv}`,
+    EXTINDERE: `intermediar care acoperă mai mult decât ${fata}`,
+    ACEEASI_PERIOADA: `intermediar cu aceeași perioadă ca ${fata}`,
+    REGRESIE: `intermediar care acoperă mai puțin decât ${fata}`,
+    FINALIZARE: `final peste ${fata}`,
+    REVIZIE: `final peste ${fata}`,
+    IERARHIE: `intermediar peste ${fata}`,
+  }
+  return F(r.cod, (T[r.cod] || r.cod) + laActivare + nota, { ...fl, amprentaNecomparabila: !comparabil })
+}
+/**
+ * „Situația lunii”: pentru fiecare lună din lista importurilor — variantele (intermediar / final / legacy) cu stările lor, activul, poziția fiecărui import.
+ * Nimic nu dispare tacit (L12): luna nevalidă se grupează sub „necunoscută”, varianta lipsă sub „—”; mai multe active = alertă, nu se alege unul.
+ */
+export function situatiaLunii(importuri) {
+  const luni = new Map()
+  for (const i of importuri || []) {
+    if (!i) continue
+    const luna = /^[0-9]{4}-[0-9]{2}-01$/.test(String(i.luna ?? '')) ? i.luna : 'necunoscuta'
+    if (!luni.has(luna)) luni.set(luna, [])
+    luni.get(luna).push(i)
+  }
+  const out = []
+  for (const [luna, lista] of luni) {
+    const randuri = [...lista].sort((a, b) => Number(b.id) - Number(a.id))
+    const active = randuri.filter(i => i.stare === 'activ')
+    const activ = active.length === 1 ? active[0] : null
+    const variante = {}
+    for (const i of randuri) {
+      const v = i.varianta || '—'
+      if (!variante[v]) variante[v] = { nr: 0, stari: {} }
+      variante[v].nr++; variante[v].stari[i.stare || '—'] = (variante[v].stari[i.stare || '—'] || 0) + 1
+    }
+    out.push({
+      luna, activ, nrActive: active.length, variante,
+      alerta: active.length > 1 ? `${active.length} importuri active în aceeași lună (#${active.map(a => a.id).join(', #')}) — nu ar trebui să existe; verificați înainte de orice activare` : null,
+      randuri: randuri.map(i => ({ ...i, pozitie: pozitieImport(i, activ, { activNeunic: active.length > 1 }) })),
+    })
+  }
+  return out.sort((a, b) => (a.luna === 'necunoscuta') - (b.luna === 'necunoscuta') || (a.luna < b.luna ? 1 : a.luna > b.luna ? -1 : 0))
+}
+
+// ─── Controalele de integritate (§4): „bate” / „nu bate” / „indisponibil”. Lipsa datelor = indisponibil, NICIODATĂ „bate” (L12 / L18) ────────
+export const STARE_CONTROL = Object.freeze({ bate: { eticheta: 'bate', culoare: 'green' }, nu_bate: { eticheta: 'nu bate', culoare: 'red' }, indisponibil: { eticheta: 'indisponibil', culoare: 'yellow' } })
+/** Zecimal exact (text cu cel mult 4 zecimale) → BigInt scalat la 10^4; orice altă formă (număr JS, gol, „1,5”, 5 zecimale) → null. */
+export function zecimalScalat(v) {
+  if (typeof v !== 'string' || !RE_ZEC.test(v)) return null
+  const neg = v.startsWith('-'); const [i, f = ''] = v.replace('-', '').split('.')
+  const x = BigInt(i) * 10000n + BigInt(f.padEnd(4, '0'))
+  return neg ? -x : x
+}
+const textScalat = x => { const neg = x < 0n; const a = neg ? -x : x; return (neg ? '-' : '') + (a / 10000n) + '.' + String(a % 10000n).padStart(4, '0') }
+const intreg = v => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
+/** Σ exact al câmpului `camp` pe rânduri; null dacă lipsește lista sau oricare valoare nu e zecimal exact (nu se înlocuiește cu 0). */
+function sumaExactaStricta(randuri, camp) {
+  if (!Array.isArray(randuri)) return { suma: null, motiv: 'rezumatul nu are lista pe axă' }
+  let s = 0n
+  for (let k = 0; k < randuri.length; k++) { const x = zecimalScalat(randuri[k]?.[camp]); if (x === null) return { suma: null, motiv: `valoare nevalidă pe rândul ${k + 1} (${camp})` }; s += x }
+  return { suma: s, motiv: null }
+}
+const C = (cod, eticheta, stare, detaliu) => ({ cod, eticheta, stare, detaliu })
+/** Σ pe axă = total (exact). Listă goală: „nu bate” dacă totalul e nenul, altfel indisponibil (nimic de verificat). */
+export function controlSumaPeAxa(randuri, camp, totalText, { cod = 'suma', eticheta = 'Σ pe axă = total' } = {}) {
+  const tot = zecimalScalat(totalText)
+  if (tot === null) return C(cod, eticheta, 'indisponibil', 'totalul importului lipsește sau nu e zecimal exact')
+  const { suma, motiv } = sumaExactaStricta(randuri, camp)
+  if (suma === null) return C(cod, eticheta, 'indisponibil', motiv)
+  if (!randuri.length) return tot === 0n ? C(cod, eticheta, 'indisponibil', 'axa nu are niciun rând') : C(cod, eticheta, 'nu_bate', `axa nu are niciun rând, totalul e ${textScalat(tot)}`)
+  return suma === tot ? C(cod, eticheta, 'bate', `Σ ${textScalat(suma)} = total ${textScalat(tot)}`) : C(cod, eticheta, 'nu_bate', `Σ ${textScalat(suma)} ≠ total ${textScalat(tot)} (diferență ${textScalat(suma - tot)})`)
+}
+/**
+ * Controalele unui import SIGILAT, doar din rezumat (contab_expert_rezumat) + manifestul de pe rândul importului (coloana `manifest`, citită de listă):
+ *   linii: Σ nr pe categorii = nr_linii; nr_linii = manifest.nr_linii;
+ *   categorie: Σ cheltuieli / Σ venit pe categorii = totalurile importului (separat);
+ *   proiect: proiectele (categoriile proiect:<id>) + restul categoriilor = totalurile; id de proiect nevalid = „nu bate”;
+ *   manifest: totalurile = suma_venit / suma_chelt din manifest; control extern = total general tipărit (lipsă → „control extern lipsă” = indisponibil);
+ *   cont: rezumatul NU întoarce sume pe cont → indisponibil (fără citiri noi).
+ * Departamentele, balanța și pragul de nealocat NU sunt aici: vezi controaleAmanateF4 (deciziile D-A … D-D).
+ */
+export function controaleIntegritate(rez, manifest) {
+  const E = {
+    linii_categorii: 'Σ linii pe categorii = nr. linii', linii_manifest: 'Nr. linii = manifest', cat_chelt: 'Σ cheltuieli pe categorii = total', cat_venit: 'Σ venit pe categorii = total',
+    proiecte: 'Proiecte + restul categoriilor = total', manifest_sume: 'Totalul = sumele din manifest', extern: 'Control extern (total general tipărit în fișier)', cont: 'Σ pe conturi = total',
+  }
+  if (!rez || rez.ok !== true || rez.sigilat !== true) {
+    const motiv = !rez ? 'rezumatul nu s-a citit' : rez.ok !== true ? 'rezumatul a fost refuzat' : 'importul nu e sigilat (legacy / în procesare / invalid): rezumatul nu are totaluri'
+    return Object.entries(E).map(([cod, et]) => C(cod, et, 'indisponibil', motiv))
+  }
+  const tot = Array.isArray(rez.totaluri) ? rez.totaluri : null
+  const out = []
+  // linii pe categorii
+  if (!intreg(rez.nr_linii)) out.push(C('linii_categorii', E.linii_categorii, 'indisponibil', 'nr. linii lipsește din rezumat'))
+  else if (!tot) out.push(C('linii_categorii', E.linii_categorii, 'indisponibil', 'rezumatul nu are totalurile pe categorii'))
+  else if (tot.some(t => !intreg(t?.nr))) out.push(C('linii_categorii', E.linii_categorii, 'indisponibil', 'un rând de categorie nu are numărul de linii'))
+  else if (!tot.length) out.push(rez.nr_linii > 0 ? C('linii_categorii', E.linii_categorii, 'nu_bate', `nicio categorie, ${rez.nr_linii} linii`) : C('linii_categorii', E.linii_categorii, 'indisponibil', 'zero linii'))
+  else { const n = tot.reduce((s, t) => s + t.nr, 0); out.push(C('linii_categorii', E.linii_categorii, n === rez.nr_linii ? 'bate' : 'nu_bate', `${n} pe categorii, ${rez.nr_linii} în import`)) }
+  // linii = manifest
+  const mOk = manifest && typeof manifest === 'object' && !Array.isArray(manifest)
+  if (!mOk) out.push(C('linii_manifest', E.linii_manifest, 'indisponibil', 'manifestul nu e disponibil'))
+  else if (!intreg(manifest.nr_linii) || !intreg(rez.nr_linii)) out.push(C('linii_manifest', E.linii_manifest, 'indisponibil', 'nr. linii lipsește din manifest sau din rezumat'))
+  else out.push(C('linii_manifest', E.linii_manifest, manifest.nr_linii === rez.nr_linii ? 'bate' : 'nu_bate', `${rez.nr_linii} în import, ${manifest.nr_linii} în manifest`))
+  // categorii: cheltuială și venit separat
+  out.push(controlSumaPeAxa(tot, 'cheltuiala', rez.total_cheltuiala, { cod: 'cat_chelt', eticheta: E.cat_chelt }))
+  out.push(controlSumaPeAxa(tot, 'venit', rez.total_venit, { cod: 'cat_venit', eticheta: E.cat_venit }))
+  // proiecte
+  if (!tot) out.push(C('proiecte', E.proiecte, 'indisponibil', 'rezumatul nu are totalurile pe categorii'))
+  else {
+    const chei = tot.map(t => t?.categorie)
+    const pr = tot.filter(t => typeof t?.categorie === 'string' && t.categorie.startsWith(PREFIX_PROIECT))
+    const rest = tot.filter(t => !(typeof t?.categorie === 'string' && t.categorie.startsWith(PREFIX_PROIECT)))
+    const idRau = pr.find(t => !/^[1-9][0-9]*$/.test(t.categorie.slice(PREFIX_PROIECT.length)))
+    if (chei.some(k => typeof k !== 'string' || !k)) out.push(C('proiecte', E.proiecte, 'indisponibil', 'un rând nu are categoria'))
+    else if (idRau) out.push(C('proiecte', E.proiecte, 'nu_bate', `categorie de proiect cu id nevalid („${idRau.categorie}”)`))
+    else if (new Set(chei).size !== chei.length) out.push(C('proiecte', E.proiecte, 'nu_bate', 'categorie repetată în rezumat'))
+    else {
+      const pc = sumaExactaStricta(pr, 'cheltuiala'), rc = sumaExactaStricta(rest, 'cheltuiala'), pv = sumaExactaStricta(pr, 'venit'), rv = sumaExactaStricta(rest, 'venit')
+      const tc = zecimalScalat(rez.total_cheltuiala), tv = zecimalScalat(rez.total_venit)
+      if ([pc.suma, rc.suma, pv.suma, rv.suma, tc, tv].some(x => x === null) || !tot.length) out.push(C('proiecte', E.proiecte, 'indisponibil', 'sume lipsă sau nevalide'))
+      else {
+        const ok = pc.suma + rc.suma === tc && pv.suma + rv.suma === tv
+        out.push(C('proiecte', E.proiecte, ok ? 'bate' : 'nu_bate', `${pr.length} proiecte: cheltuieli ${textScalat(pc.suma)} + restul ${textScalat(rc.suma)}${ok ? ' = ' : ' ≠ '}total ${textScalat(tc)}; venit ${textScalat(pv.suma)} + ${textScalat(rv.suma)} vs ${textScalat(tv)}`))
+      }
+    }
+  }
+  // manifest: sumele
+  if (!mOk) out.push(C('manifest_sume', E.manifest_sume, 'indisponibil', 'manifestul nu e disponibil'))
+  else {
+    const mv = zecimalScalat(manifest.suma_venit), mc = zecimalScalat(manifest.suma_chelt), tv = zecimalScalat(rez.total_venit), tc = zecimalScalat(rez.total_cheltuiala)
+    if ([mv, mc, tv, tc].some(x => x === null)) out.push(C('manifest_sume', E.manifest_sume, 'indisponibil', 'sumele lipsesc din manifest sau din rezumat'))
+    else out.push(C('manifest_sume', E.manifest_sume, mv === tv && mc === tc ? 'bate' : 'nu_bate', `cheltuieli ${textScalat(tc)} vs manifest ${textScalat(mc)}; venit ${textScalat(tv)} vs manifest ${textScalat(mv)}`))
+  }
+  // control extern: totalul general tipărit (distinct de egalitățile pe axe, §4)
+  if (!mOk || !('total_general' in manifest)) out.push(C('extern', E.extern, 'indisponibil', 'manifestul nu e disponibil'))
+  else if (manifest.total_general === null) out.push(C('extern', E.extern, 'indisponibil', 'control extern lipsă: fișierul nu are total general'))
+  else {
+    const g = manifest.total_general, gv = zecimalScalat(g?.venit), gc = zecimalScalat(g?.chelt), tv = zecimalScalat(rez.total_venit), tc = zecimalScalat(rez.total_cheltuiala)
+    if ([gv, gc, tv, tc].some(x => x === null)) out.push(C('extern', E.extern, 'indisponibil', 'totalul general are altă formă'))
+    else out.push(C('extern', E.extern, gv === tv && gc === tc ? 'bate' : 'nu_bate', `cheltuieli ${textScalat(tc)} vs tipărit ${textScalat(gc)}; venit ${textScalat(tv)} vs tipărit ${textScalat(gv)}`))
+  }
+  // cont: rezumatul existent nu are axa pe cont (F2 nu adaugă citiri / SQL)
+  out.push(C('cont', E.cont, 'indisponibil', 'rezumatul nu întoarce sume pe cont'))
+  return out
+}
+/**
+ * TODO F4 (schelet, NEAFIȘAT): controalele care depind de decizii încă deschise (docs/FINANCIAR/WINMENTOR_IMPORT.md §7):
+ *   • Σ pe departamente (+ `nealocat` cu nr. linii și sume pe sens) = total → nomenclatorul de departamente = decizia D-A;
+ *   • pragul / tratamentul `nealocat` pe final (avertisment sau blocant derogabil) → decizia D-B;
+ *   • balanța de verificare vs analiză → decizia D-C (ce rapoarte) și D-D (informativ / blocant).
+ * Până la decizii întoarce o listă goală (nimic afișat, nimic presupus).
+ */
+export function controaleAmanateF4() { return [] }

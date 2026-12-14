@@ -180,3 +180,18 @@ SHA-uri finale in sectiunea 10 (1a 6e63c068..., 1c 975f541a...; 1b si reveniri n
 Obiectul orfan al unei reluari refuzate cu alt tip (cale determinista) = risc operational acceptat; curatarea doar dupa reconciliere cu referintele din contab_expert_importuri.storage_path.
 
 **Verdict Jak F1 (runda 3, 15.12.2026): GO cu conditii** pe codul 791c9d38 + documentatie, separat de decizia privind suma de storno din SQL-ul 1a (a owner-ului).
+
+## 15. F2 - cardul "Situatia lunii" si controalele pe axele existente (fara migrare, fara SQL nou, fara reguli noi)
+- Doar afisare in `src/ContabilitateWMTab.jsx` (fila Luna), logica in `src/contabExpertLogica.js`, teste `src/contabExpertSituatiaLunii.test.js` (fixturi sintetice).
+- **Situatia lunii** (`situatiaLunii`): pe fiecare luna din lista importurilor - variantele (intermediar / final / legacy) cu starile lor, activul, perioada; pentru luna aleasa fiecare
+  import cu **eticheta de pozitie** fata de activ, calculata de O SINGURA functie (`pozitieImport`, L19): PRIMA, ACTIV, DUPLICAT (acelasi sha), REVIZIE DIN FISIER (acelasi sha,
+  `precedent_id` = activul, adica "Revizie din fisierul activ"), EXTINDERE, ACEEASI PERIOADA, REGRESIE, FINALIZARE, REVIZIE (final peste final / legacy), IERARHIE, "nu se poate stabili".
+  Text informativ: nu blocheaza nimic. Conditiile de la activare (ierarhie / motiv / regresie) sunt EXACT cele din SQL-ul 1a (`relatieVariante`, folosita si de `cereriActivare`, test de paritate).
+  Amprenta lipsa (ex. activul legacy) = "duplicatul nu se poate verifica", nu "diferit". Mai multe active in aceeasi luna = alerta, pozitii nestabilite.
+- **Controale** (`controaleIntegritate`, din `contab_expert_rezumat` + coloana `manifest` a importului): linii pe categorii = nr. linii; nr. linii = manifest; cheltuieli / venit pe categorii = total
+  (separat, exact pe text cu 4 zecimale); proiecte + restul = total (id de proiect nevalid / categorie repetata = "nu bate"); total = sumele din manifest; control extern = total general tiparit
+  ("control extern lipsa" daca fisierul nu il are). Lipsa datelor = "indisponibil", niciodata "bate". Axa **cont** = "indisponibil": rezumatul existent nu intoarce sume pe cont.
+- Nu sunt in F2: departamente (D-A), pragul `nealocat` (D-B), balanta (D-C / D-D) - schelet `controaleAmanateF4` + `test.skip`. Observatia "noiembrie nu contine contul 704" nu exista ca
+  data in BD (nicio coloana de observatie pe import) -> nu se afiseaza si nu se deduce.
+- Diferente fata de textul §3: "intermediar cu perioada <= activul cere confirmare" - SQL-ul 1a cere confirmarea doar la perioada STRICT mai mica; F2 urmeaza SQL-ul (perioada egala =
+  ACEEASI PERIOADA, informativ; regula pentru egalitate = D-E).
