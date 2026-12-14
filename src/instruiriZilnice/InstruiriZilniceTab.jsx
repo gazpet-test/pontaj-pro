@@ -237,9 +237,9 @@ export default function InstruiriZilniceTab({ proiect, client = supabase, canEdi
           <div style={Sx.card}>
             <div style={{ ...Sx.mic, marginBottom: 6 }} data-test="sursa">
               {sursa === 'pontaj_azi' && 'Lista vine din pontajul zilei; tronsonul și echipa sunt cele din ultima prezență a fiecăruia.'}
-              {sursa === 'ultima_zi' && 'Pontajul zilei nu e făcut: lista vine din ultima zi lucrătoare. Confirmă și debifează cine lipsește.'}
+              {sursa === 'ultima_zi' && (ctx.absentiAzi?.length > 0 ? 'Pontajul zilei nu are încă prezenți (doar absențe): lista vine din ultima zi lucrătoare, fără cei cu cod de absență azi. Confirmă și debifează cine lipsește.' : 'Pontajul zilei nu e făcut: lista vine din ultima zi lucrătoare. Confirmă și debifează cine lipsește.')}
               {sursa === 'nimeni' && 'Nu am găsit pe nimeni pontat azi sau în ultima zi lucrătoare.'}
-              {ctx.absentiAzi?.length > 0 && <span data-test="absenti"> {ctx.absentiAzi.length} persoane cu cod de absență în pontajul zilei (CO, LL, CFP, IP, BO…) nu apar în listă.</span>}
+              {ctx.absentiAzi?.length > 0 && <span data-test="absenti"> {ctx.absentiAzi.length} persoane cu cod de absență în pontajul zilei (CO, LL, CFP, IP, BO…) nu sunt adăugate în listă (cele deja salvate în ciornă rămân: debifează-le dacă lipsesc).</span>}
             </div>
             <table style={{ width: '100%', borderCollapse: 'collapse' }}>
               <thead><tr><th style={Sx.th}>Prezent</th><th style={Sx.th}>Nume</th><th style={Sx.th}>Funcția</th><th style={Sx.th}>Tronson</th><th style={Sx.th}>Echipă</th><th style={Sx.th}>Semnătură</th><th style={Sx.th}>Confirmat</th></tr></thead>
