@@ -1,0 +1,5 @@
+# L15 v2 - manifestul diferentelor pentru 20270228a_executie_totaluri_pachet_vechi (AMPRENTA_GLOBALA v2); familie TAB eticheta TAB operatie TAB amprenta
+# generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 dfcc69382303503518040617fb09730dc4cda86c734ba5bc0ff113e65605ee02
+# clona: server_version_num 170006, rol postgres
+# clona: GLOBAL inainte f87c6e6bd973cc581173de8094ca8c0d (31148 randuri), dupa e1019dc245219da3d40994392e140576 (31148 randuri); 1 obiecte
+functie	functie public.fn_executie_update_pachet_totaluri()	schimbat	61f943f436910656d381a2d73010550c
