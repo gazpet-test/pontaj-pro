@@ -1,8 +1,8 @@
 -- Revenire 20270301c_financiar_contab_expert_1c_mail. NEAPLICAT. Fără GO de execuție: doar la cererea explicită a owner-ului (supabase/revenire/README.md).
 -- Scoate cele două funcții interne de citire ale etapei 1c (contab_expert_intern_mail_context, contab_expert_intern_mail_stari); fără DML. Perimetrul amprentat
---   (cele 42 de funcții rămase, politicile, trigger-ele cu definiția completă, RLS / FORCE / proprietar pe tabelele contab*, poarta, numărătorile) e identic înainte și după;
+--   (cele 43 de funcții rămase, politicile, trigger-ele cu definiția completă, RLS / FORCE / proprietar pe tabelele contab*, poarta, numărătorile) e identic înainte și după;
 --   conținutul datelor e acoperit DOAR de faptul, verificabil la citire, că nu există niciun DML aici (numărătorile nu văd un UPDATE; amprenta globală L15 acoperă catalogul).
--- Refuz (L14), nimic schimbat: 1c nu e aplicată (funcțiile lipsesc), inventarul nu e 44, sau funcțiile nu au forma livrată (proprietar / definer / drepturi).
+-- Refuz (L14), nimic schimbat: 1c nu e aplicată (funcțiile lipsesc), inventarul nu e 45, sau funcțiile nu au forma livrată (proprietar / definer / drepturi).
 -- ORDINEA: întâi funcția edge contab-expert-mail oprită / revenită și jobul cron oprit (altfel edge-ul primește PGRST202 — îl tratează ca FLUX_INACTIV), apoi aceasta;
 --   revenirea 1b se poate face DOAR după (refuză cu 1c aplicată).
 -- IZO_PORTI: neatins — doar DROP FUNCTION pe două funcții contab_* ale lui postgres; nimic izo_* / executie_* / storage / profiles / schema.
@@ -36,11 +36,11 @@ BEGIN
   IF to_regprocedure('public.contab_expert_intern_mail_context()') IS NULL OR to_regprocedure('public.contab_expert_intern_mail_stari(text[])') IS NULL THEN
     RAISE EXCEPTION '20270301c revenire: etapa 1c nu e aplicata (functiile lipsesc); nimic schimbat';
   END IF;
-  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'contab\_%') <> 44
+  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'contab\_%') <> 45
      OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid IN (to_regprocedure('public.contab_expert_intern_mail_context()'), to_regprocedure('public.contab_expert_intern_mail_stari(text[])'))
                   AND (pg_get_userbyid(p.proowner) <> 'postgres' OR NOT p.prosecdef OR p.provolatile::text <> 's' OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']
                        OR has_function_privilege('authenticated', p.oid, 'EXECUTE') OR has_function_privilege('anon', p.oid, 'EXECUTE') OR NOT has_function_privilege('service_role', p.oid, 'EXECUTE'))) THEN
-    RAISE EXCEPTION '20270301c revenire: inventarul (44) sau forma functiilor 1c nu e cea livrata; nimic schimbat';
+    RAISE EXCEPTION '20270301c revenire: inventarul (45) sau forma functiilor 1c nu e cea livrata; nimic schimbat';
   END IF;
   -- amprenta a tot ce rămâne (fără cele două funcții), recomparată în $post$
   PERFORM set_config('gazpet.contab_1c_rev', (
@@ -66,8 +66,8 @@ DROP FUNCTION public.contab_expert_intern_mail_context();
 DO $post$
 BEGIN
   IF to_regprocedure('public.contab_expert_intern_mail_context()') IS NOT NULL OR to_regprocedure('public.contab_expert_intern_mail_stari(text[])') IS NOT NULL
-     OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'contab\_%') <> 42 THEN
-    RAISE EXCEPTION '20270301c revenire: postconditie: functiile 1c mai exista sau inventarul nu e 42';
+     OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'contab\_%') <> 43 THEN
+    RAISE EXCEPTION '20270301c revenire: postconditie: functiile 1c mai exista sau inventarul nu e 43';
   END IF;
   IF (SELECT md5(coalesce(string_agg(p.oid::regprocedure::text || ':' || pg_get_userbyid(p.proowner) || ':' || p.prosecdef::text || ':' || p.provolatile::text || ':' || coalesce(array_to_string(p.proconfig, ';'), '-')
                  || ':' || coalesce((SELECT string_agg(a.d, ',' ORDER BY a.d COLLATE "C") FROM (SELECT CASE e.grantee WHEN 0 THEN 'PUBLIC' ELSE pg_get_userbyid(e.grantee) END || ':' || e.privilege_type AS d
@@ -89,5 +89,5 @@ BEGIN
   IF current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270301c_financiar_contab_expert_1c_mail_ROLLBACK:' || txid_current() THEN
     RAISE EXCEPTION '20270301c revenire: garda final invalida';
   END IF;
-  RAISE NOTICE '20270301c revenire: sfarsit la % ms de la BEGIN; cele 2 functii 1c scoase (42 contab_)', round(extract(epoch FROM clock_timestamp() - now()) * 1000);
+  RAISE NOTICE '20270301c revenire: sfarsit la % ms de la BEGIN; cele 2 functii 1c scoase (43 contab_)', round(extract(epoch FROM clock_timestamp() - now()) * 1000);
 END $post$;

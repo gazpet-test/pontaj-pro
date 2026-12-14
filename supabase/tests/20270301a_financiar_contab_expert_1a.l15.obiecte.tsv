@@ -242,6 +242,7 @@ functie	functie public.contab_expert_scadenta(date,text)	creat
 functie	functie public.contab_expert_sha256(text)	creat
 functie	functie public.contab_expert_suma_text(numeric)	creat
 functie	functie public.contab_mapare_seteaza(text,text,bigint,text)	creat
+functie	functie public.contab_op_marcaj(text)	creat
 functie	functie public.contab_perimetru_confirma(text)	creat
 membru	membru contab_owner <- postgres de postgres	creat
 politica	politica public.contab_clasif_confirmari.contab_clasif_confirmari_owner_all	creat

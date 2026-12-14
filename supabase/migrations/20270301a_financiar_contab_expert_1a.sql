@@ -26,7 +26,8 @@
 --   4. Funcțiile: regulile r1 (§6: clasa, destinația, abaterile ca SET, tratamentul implicit care bate matricea, categoria unică), hash-urile fără recursie
 --      (§7.2), internele de staging (intern_creeaza / adauga_sursa / sigileaza / invalideaza / timeout / tentativa — EXECUTE doar service_role),
 --      publicele (activeaza / respinge / derogare / rezumat / fisier_drept / config_curenta / mapare / clasif / confirmări — EXECUTE authenticated),
---      trigger-ele de imutabilitate și marcajul de operație (contab.op) pe tabelele noi.
+--      trigger-ele de imutabilitate și marcajul de operație (contab.op) pe tabelele noi; publicele pun marcajul prin interna contab_op_marcaj (EXECUTE doar
+--      contab_owner), ca textul lor să nu conțină set_config (gate-ul permanent 0e, SEC F2, scripts/control_0e.sql: 0 rânduri după livrare).
 --   5. Sub-modulele în app_modules (FK user_module_access.module): financiar.contab_propune / financiar.contab_activeaza / financiar.contab_mapare — DOAR
 --      cheile; acordarea lor în producție = decizia explicită a owner-ului (D4), nu face parte din migrare.
 -- Lock-uri (L01 / L06 / L14), statice, ÎNAINTEA verificărilor de stare, ținute până la COMMIT; ocupat = 55P03, nimic schimbat: ACCESS EXCLUSIVE pe
@@ -439,6 +440,14 @@ $f$;
 CREATE FUNCTION public.contab_expert_e_automat(p_actor uuid) RETURNS boolean
 LANGUAGE sql STABLE SET search_path = public, pg_temp AS $f$
   SELECT p_actor IS NOT NULL AND EXISTS (SELECT 1 FROM public.contab_config_flux f WHERE f.id = 1 AND f.automat_profile_id = p_actor)
+$f$;
+-- marcajul de operație (contab.op, citit de trigger-ele de gardă din §17): funcțiile EXPUSE (EXECUTE authenticated) îl pun DOAR prin această funcție INTERNĂ
+-- (gate-ul permanent 0e, SEC F2: nicio funcție expusă nu poate avea set_config în text). DEFINER al lui contab_owner, EXECUTE doar contab_owner (apelabilă
+-- numai din interiorul funcțiilor lui); set_config(…, true) e local tranzacției, deci valoarea persistă după ieșirea din funcție (o singură variabilă, nu e în
+-- SET-ul funcției) și trigger-ele o citesc identic. Internele (EXECUTE doar service_role) și blocurile migrărilor nu sunt în perimetrul gate-ului și rămân pe set_config.
+CREATE FUNCTION public.contab_op_marcaj(p_op text) RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+  SELECT set_config('contab.op', p_op, true)
 $f$;
 
 -- ─── 12. Regulile r1 (§6) — funcții versionate; o schimbare = funcții _r2 noi, cele vechi rămân ─────────────────────────────────────────
@@ -954,7 +963,7 @@ BEGIN
                             'luna', s.luna, 'varianta', s.varianta, 'perioada_pana', s.perioada_pana);
 END $f$;
 
--- ─── 16. RPC-urile publice (EXECUTE authenticated; apelantul = auth.uid() prin contab_expert_apelant, L08) ─────────────────────────────────
+-- ─── 16. RPC-urile publice (EXECUTE authenticated; apelantul = auth.uid() prin contab_expert_apelant, L08; marcajul contab.op DOAR prin contab_op_marcaj — 0e) ──
 -- activarea (§7.3), în ordinea exactă: om cu contab_activeaza (contul de automatizare refuzat) → advisory lunar → reverificarea dreptului → deja activ
 -- (idempotent) → propus → activul văzut + review_hash recalculat (CONFLICT_STALE) → D6 / nealocat / blocante nederogabile / final: D1 + perechi → ierarhie
 -- → revizie → inlocuit / activ + dovada (context_aprobare EXACT obiectul hash-uit) → obligații → audit. Lock-uri: advisory → import FOR UPDATE → activ FOR UPDATE.
@@ -1008,7 +1017,7 @@ BEGIN
     END IF;
   END IF;
   SELECT coalesce(max(x.revizie), 0) + 1 INTO v_rev FROM public.contab_expert_importuri x WHERE x.societate = i.societate AND x.luna = i.luna AND x.varianta = i.varianta;
-  PERFORM set_config('contab.op', 'activeaza', true);
+  PERFORM public.contab_op_marcaj('activeaza');
   IF a.id IS NOT NULL THEN UPDATE public.contab_expert_importuri SET stare = 'inlocuit' WHERE id = a.id; END IF;
   UPDATE public.contab_expert_importuri SET stare = 'activ', revizie = v_rev, motiv_revizie = v_motiv, activat_de = v_actor, activat_la = now(), review_hash_activat = v_rh,
          activ_comparat_id = a.id, activ_comparat_snapshot_hash = a.snapshot_hash, context_aprobare = v_ctx WHERE id = i.id;
@@ -1025,7 +1034,7 @@ BEGIN
   INSERT INTO public.contab_expert_audit (import_id, actiune, actor, detalii)
   VALUES (i.id, 'activeaza', v_actor, jsonb_build_object('review_hash', v_rh, 'revizie', v_rev, 'inlocuit_id', a.id, 'motiv_revizie', v_motiv));
   IF a.id IS NOT NULL THEN INSERT INTO public.contab_expert_audit (import_id, actiune, actor, detalii) VALUES (a.id, 'inlocuit', v_actor, jsonb_build_object('succesor_id', i.id)); END IF;
-  PERFORM set_config('contab.op', '', true);
+  PERFORM public.contab_op_marcaj('');
   RETURN jsonb_build_object('ok', true, 'import_id', i.id, 'revizie', v_rev, 'inlocuit_id', a.id, 'review_hash', v_rh, 'deja_activ', false);
 END $f$;
 
@@ -1044,10 +1053,10 @@ BEGIN
   IF NOT public.contab_expert_drept(v_actor, 'activeaza') OR public.contab_expert_e_automat(v_actor) THEN RETURN public.contab_expert_refuz_json('DREPT_LIPSA', 'contul nu poate respinge importuri'); END IF;
   IF i.stare = 'respins' THEN RETURN jsonb_build_object('ok', true, 'import_id', i.id, 'deja', true); END IF;
   IF i.stare IS DISTINCT FROM 'propus' THEN RETURN public.contab_expert_refuz_json('STARE_INVALIDA', 'doar un import propus se poate respinge'); END IF;
-  PERFORM set_config('contab.op', 'respinge', true);
+  PERFORM public.contab_op_marcaj('respinge');
   UPDATE public.contab_expert_importuri SET stare = 'respins', respins_de = v_actor, respins_la = now(), respins_motiv = v_motiv WHERE id = i.id;
   INSERT INTO public.contab_expert_audit (import_id, actiune, actor, detalii) VALUES (i.id, 'respinge', v_actor, jsonb_build_object('motiv', v_motiv));
-  PERFORM set_config('contab.op', '', true);
+  PERFORM public.contab_op_marcaj('');
   RETURN jsonb_build_object('ok', true, 'import_id', i.id, 'deja', false);
 END $f$;
 
@@ -1097,12 +1106,12 @@ BEGIN
       RETURN jsonb_build_object('ok', false, 'cod', 'DEROGARE_CONFLICT', 'mesaj', 'alta derogare da alta clasa pe aceleasi linii', 'randuri', left(v_conflict, 500));
     END IF;
   END IF;
-  PERFORM set_config('contab.op', 'derogare', true);
+  PERFORM public.contab_op_marcaj('derogare');
   INSERT INTO public.contab_expert_derogari (import_id, familie, tratament, clasa_noua, motiv, actor, nr_perechi, suma_venit, suma_chelt)
   VALUES (i.id, p_familie, p_tratament, p_clasa_noua, v_motiv, v_actor, v_n, v_sv, v_sc) RETURNING id INTO v_id;
   INSERT INTO public.contab_expert_audit (import_id, actiune, actor, detalii)
   VALUES (i.id, 'derogare', v_actor, jsonb_build_object('derogare_id', v_id, 'familie', p_familie, 'tratament', p_tratament, 'clasa_noua', p_clasa_noua, 'nr_perechi', v_n));
-  PERFORM set_config('contab.op', '', true);
+  PERFORM public.contab_op_marcaj('');
   RETURN jsonb_build_object('ok', true, 'derogare_id', v_id, 'nr_perechi', v_n, 'review_hash', public.contab_expert_review_hash(i.id));
 END $f$;
 
@@ -1200,18 +1209,18 @@ BEGIN
   IF p_motiv IS NOT NULL AND length(p_motiv) > 500 THEN RETURN public.contab_expert_refuz_json('CERERE_INVALIDA', 'motiv prea lung'); END IF;
   PERFORM pg_advisory_xact_lock(hashtext('contab_config'));
   IF NOT public.contab_expert_drept(v_actor, 'mapare') THEN RETURN public.contab_expert_refuz_json('DREPT_LIPSA', 'contul nu poate schimba maparea'); END IF;
-  PERFORM set_config('contab.op', 'config', true);
+  PERFORM public.contab_op_marcaj('config');
   -- existența proiectului o dovedește FK-ul (contab_owner nu citește executie_proiecte sub RLS); încălcarea = refuz curat, nimic scris
   BEGIN
     INSERT INTO public.contab_contract_map (contract_norm, tip, proiect_id, motiv, actualizat_de, actualizat_la) VALUES (v_norm, p_tip, p_proiect_id, p_motiv, v_actor, now())
     ON CONFLICT (contract_norm) DO UPDATE SET tip = EXCLUDED.tip, proiect_id = EXCLUDED.proiect_id, motiv = EXCLUDED.motiv, actualizat_de = EXCLUDED.actualizat_de, actualizat_la = EXCLUDED.actualizat_la;
   EXCEPTION WHEN foreign_key_violation THEN
-    PERFORM set_config('contab.op', '', true);
+    PERFORM public.contab_op_marcaj('');
     RETURN public.contab_expert_refuz_json('CERERE_INVALIDA', 'proiect inexistent');
   END;
   v_ver := public.contab_config_versiune_noua(v_actor, 'mapare ' || v_norm || ' -> ' || p_tip || coalesce(':' || p_proiect_id, ''));
   INSERT INTO public.contab_expert_audit (import_id, actiune, actor, detalii) VALUES (NULL, 'mapare', v_actor, jsonb_build_object('contract_norm', v_norm, 'tip', p_tip, 'proiect_id', p_proiect_id, 'versiune_id', v_ver));
-  PERFORM set_config('contab.op', '', true);
+  PERFORM public.contab_op_marcaj('');
   RETURN jsonb_build_object('ok', true, 'versiune_id', v_ver, 'contract_norm', v_norm);
 END $f$;
 
@@ -1228,7 +1237,7 @@ BEGIN
   END IF;
   PERFORM pg_advisory_xact_lock(hashtext('contab_config'));
   IF NOT public.contab_expert_drept(v_actor, 'mapare') THEN RETURN public.contab_expert_refuz_json('DREPT_LIPSA', 'contul nu poate schimba matricea'); END IF;
-  PERFORM set_config('contab.op', 'config', true);
+  PERFORM public.contab_op_marcaj('config');
   IF p_clasa IS NULL THEN
     DELETE FROM public.contab_cont_clasificare c WHERE c.prefix = p_prefix AND c.conditie = p_conditie;
   ELSE
@@ -1237,7 +1246,7 @@ BEGIN
   END IF;
   v_ver := public.contab_config_versiune_noua(v_actor, 'clasificare ' || p_prefix || '/' || p_conditie || ' -> ' || coalesce(p_clasa, '(scos)'));
   INSERT INTO public.contab_expert_audit (import_id, actiune, actor, detalii) VALUES (NULL, 'clasificare', v_actor, jsonb_build_object('prefix', p_prefix, 'conditie', p_conditie, 'clasa', p_clasa, 'versiune_id', v_ver));
-  PERFORM set_config('contab.op', '', true);
+  PERFORM public.contab_op_marcaj('');
   RETURN jsonb_build_object('ok', true, 'versiune_id', v_ver);
 END $f$;
 
@@ -1250,11 +1259,11 @@ BEGIN
   IF v_actor IS NULL OR NOT public.contab_expert_drept(v_actor, 'mapare') THEN RETURN public.contab_expert_refuz_json('DREPT_LIPSA', 'contul nu poate confirma matricea'); END IF;
   IF p_clasif_hash IS NULL OR p_clasif_hash !~ '^[0-9a-f]{64}$' OR (p_nota IS NOT NULL AND length(p_nota) > 500) THEN RETURN public.contab_expert_refuz_json('CERERE_INVALIDA', 'hash sau nota cu forma gresita'); END IF;
   IF NOT EXISTS (SELECT 1 FROM public.contab_config_versiuni v WHERE v.clasif_hash = p_clasif_hash) THEN RETURN public.contab_expert_refuz_json('CERERE_INVALIDA', 'hash-ul nu apartine niciunei versiuni de configurare'); END IF;
-  PERFORM set_config('contab.op', 'confirma', true);
+  PERFORM public.contab_op_marcaj('confirma');
   INSERT INTO public.contab_clasif_confirmari (clasif_hash, confirmat_de, nota) VALUES (p_clasif_hash, v_actor, p_nota) ON CONFLICT (clasif_hash) DO NOTHING;
   SELECT c.id INTO v_id FROM public.contab_clasif_confirmari c WHERE c.clasif_hash = p_clasif_hash;
   INSERT INTO public.contab_expert_audit (import_id, actiune, actor, detalii) VALUES (NULL, 'confirma_matrice', v_actor, jsonb_build_object('clasif_hash', p_clasif_hash, 'confirmare_id', v_id));
-  PERFORM set_config('contab.op', '', true);
+  PERFORM public.contab_op_marcaj('');
   RETURN jsonb_build_object('ok', true, 'confirmare_id', v_id);
 END $f$;
 
@@ -1266,11 +1275,11 @@ BEGIN
   IF NOT public.contab_expert_flux_activ() THEN RETURN public.contab_expert_refuz_json('FLUX_INACTIV', 'fluxul nou de import nu e activ'); END IF;
   IF v_actor IS NULL OR NOT public.contab_expert_drept(v_actor, 'mapare') THEN RETURN public.contab_expert_refuz_json('DREPT_LIPSA', 'contul nu poate confirma perimetrul'); END IF;
   IF p_nota IS NOT NULL AND length(p_nota) > 500 THEN RETURN public.contab_expert_refuz_json('CERERE_INVALIDA', 'nota prea lunga'); END IF;
-  PERFORM set_config('contab.op', 'confirma', true);
+  PERFORM public.contab_op_marcaj('confirma');
   INSERT INTO public.contab_perimetru_confirmari (societate, moneda, confirmat_de, nota) VALUES ('GAZPET', 'RON', v_actor, p_nota) ON CONFLICT (societate, moneda) DO NOTHING;
   SELECT p.id INTO v_id FROM public.contab_perimetru_confirmari p WHERE p.societate = 'GAZPET' AND p.moneda = 'RON';
   INSERT INTO public.contab_expert_audit (import_id, actiune, actor, detalii) VALUES (NULL, 'confirma_perimetru', v_actor, jsonb_build_object('confirmare_id', v_id));
-  PERFORM set_config('contab.op', '', true);
+  PERFORM public.contab_op_marcaj('');
   RETURN jsonb_build_object('ok', true, 'confirmare_id', v_id);
 END $f$;
 
@@ -1430,7 +1439,7 @@ BEGIN
   -- funcțiile: nimic pentru PUBLIC / anon; apoi EXACT ce trebuie
   FOREACH t IN ARRAY ARRAY['contab_expert_apelant()', 'contab_expert_drept(uuid, text)', 'contab_expert_citire()', 'contab_expert_citire_persoane()',
       'contab_expert_refuz_json(text, text)', 'contab_expert_norm(text)', 'contab_expert_contract_norm(text)', 'contab_expert_sha256(text)', 'contab_expert_suma_text(numeric)',
-      'contab_expert_scadenta(date, text)', 'contab_expert_flux_activ()', 'contab_expert_e_automat(uuid)', 'contab_expert_clasa_r1(text, text, jsonb)', 'contab_expert_destinatie_r1(text, jsonb)',
+      'contab_expert_scadenta(date, text)', 'contab_expert_flux_activ()', 'contab_expert_e_automat(uuid)', 'contab_op_marcaj(text)', 'contab_expert_clasa_r1(text, text, jsonb)', 'contab_expert_destinatie_r1(text, jsonb)',
       'contab_expert_abateri_r1(numeric, text, text, text, text)', 'contab_expert_clasa_efectiva_r1(text, text[], jsonb)', 'contab_expert_categorie_r1(numeric, text, bigint, text)',
       'contab_config_map_json()', 'contab_config_clasif_json()', 'contab_config_versiune_noua(uuid, text)', 'contab_expert_linii_efective(bigint)', 'contab_expert_context(bigint)',
       'contab_expert_review_hash(bigint)', 'contab_expert_refuz()', 'contab_expert_garda_op()', 'contab_expert_importuri_garda()',
@@ -1451,10 +1460,11 @@ BEGIN
   GRANT EXECUTE ON FUNCTION public.contab_expert_activeaza(bigint, text, bigint, bigint, text), public.contab_expert_respinge(bigint, text), public.contab_expert_derogare(bigint, text, text, text, text),
     public.contab_expert_rezumat(bigint), public.contab_expert_fisier_drept(bigint), public.contab_expert_config_curenta(), public.contab_mapare_seteaza(text, text, bigint, text),
     public.contab_clasif_seteaza(text, text, text, text), public.contab_clasif_confirma(text, text), public.contab_perimetru_confirma(text) TO authenticated;
-  -- proprietarul funcțiilor care scriu / rezolvă: contab_owner (CREATE pe public doar pe durata ALTER OWNER, ca 20261102a)
+  -- proprietarul funcțiilor care scriu / rezolvă: contab_owner (CREATE pe public doar pe durata ALTER OWNER, ca 20261102a); contab_op_marcaj rămâne DOAR a lui
+  -- (fără EXECUTE pentru postgres: nu e în bucla de GRANT de mai jos; blocurile migrărilor, rulate ca postgres, pun marcajul direct cu set_config)
   GRANT CREATE ON SCHEMA public TO contab_owner;
   FOREACH t IN ARRAY ARRAY['contab_expert_refuz_json(text, text)', 'contab_expert_norm(text)', 'contab_expert_contract_norm(text)', 'contab_expert_sha256(text)', 'contab_expert_suma_text(numeric)',
-      'contab_expert_scadenta(date, text)', 'contab_expert_flux_activ()', 'contab_expert_e_automat(uuid)', 'contab_expert_clasa_r1(text, text, jsonb)', 'contab_expert_destinatie_r1(text, jsonb)',
+      'contab_expert_scadenta(date, text)', 'contab_expert_flux_activ()', 'contab_expert_e_automat(uuid)', 'contab_op_marcaj(text)', 'contab_expert_clasa_r1(text, text, jsonb)', 'contab_expert_destinatie_r1(text, jsonb)',
       'contab_expert_abateri_r1(numeric, text, text, text, text)', 'contab_expert_clasa_efectiva_r1(text, text[], jsonb)', 'contab_expert_categorie_r1(numeric, text, bigint, text)',
       'contab_config_map_json()', 'contab_config_clasif_json()', 'contab_config_versiune_noua(uuid, text)', 'contab_expert_linii_efective(bigint)', 'contab_expert_context(bigint)',
       'contab_expert_review_hash(bigint)', 'contab_expert_refuz()', 'contab_expert_garda_op()', 'contab_expert_importuri_garda()',
@@ -1543,7 +1553,7 @@ DO $post$
 DECLARE r record; v_n integer; v_alt text; v_tg text;
   v_fn constant text[] := ARRAY['contab_expert_apelant', 'contab_expert_drept', 'contab_expert_citire', 'contab_expert_citire_persoane',
     'contab_expert_refuz_json', 'contab_expert_norm', 'contab_expert_contract_norm', 'contab_expert_sha256', 'contab_expert_suma_text', 'contab_expert_scadenta',
-    'contab_expert_flux_activ', 'contab_expert_e_automat', 'contab_expert_clasa_r1', 'contab_expert_destinatie_r1', 'contab_expert_abateri_r1', 'contab_expert_clasa_efectiva_r1',
+    'contab_expert_flux_activ', 'contab_expert_e_automat', 'contab_op_marcaj', 'contab_expert_clasa_r1', 'contab_expert_destinatie_r1', 'contab_expert_abateri_r1', 'contab_expert_clasa_efectiva_r1',
     'contab_expert_categorie_r1', 'contab_config_map_json', 'contab_config_clasif_json', 'contab_config_versiune_noua', 'contab_expert_linii_efective', 'contab_expert_context',
     'contab_expert_review_hash', 'contab_expert_refuz', 'contab_expert_garda_op', 'contab_expert_importuri_garda', 'contab_expert_intern_creeaza', 'contab_expert_intern_adauga_sursa', 'contab_expert_intern_sigileaza',
     'contab_expert_intern_invalideaza', 'contab_expert_intern_timeout', 'contab_expert_intern_tentativa', 'contab_expert_activeaza', 'contab_expert_respinge', 'contab_expert_derogare',
@@ -1621,10 +1631,10 @@ BEGIN
      || 'contab_perimetru_confirmari.trg_contab_perimetru_confirmari_garda:contab_expert_garda_op():7:A:3,contab_perimetru_confirmari.trg_contab_perimetru_confirmari_imuabil:contab_expert_refuz():27:A:0,contab_perimetru_confirmari.trg_contab_perimetru_confirmari_truncate:contab_expert_refuz():34:A:0' THEN
     RAISE EXCEPTION '20270301a: postconditie: trigger-ele tabelelor noi nu sunt cele 34 livrate: %', coalesce(v_tg, '-');
   END IF;
-  -- 5. funcțiile: exact cele 42 (după nume, câte una), limbaj / definer / volatilitate / search_path / proprietar / drepturi EXACTE
+  -- 5. funcțiile: exact cele 43 (după nume, câte una), limbaj / definer / volatilitate / search_path / proprietar / drepturi EXACTE
   SELECT count(*) INTO v_n FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'contab\_%';
-  IF v_n <> 42 OR EXISTS (SELECT 1 FROM unnest(v_fn) x WHERE (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = x) <> 1) THEN
-    RAISE EXCEPTION '20270301a: postconditie: % functii contab_ (asteptat exact cele 42, cate una)', v_n;
+  IF v_n <> 43 OR EXISTS (SELECT 1 FROM unnest(v_fn) x WHERE (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = x) <> 1) THEN
+    RAISE EXCEPTION '20270301a: postconditie: % functii contab_ (asteptat exact cele 43, cate una)', v_n;
   END IF;
   FOR r IN SELECT * FROM (VALUES
       ('public.contab_expert_apelant()', 'sql', true, 's', 'postgres', 'contab_owner:EXECUTE, postgres:EXECUTE'),
@@ -1639,6 +1649,7 @@ BEGIN
       ('public.contab_expert_scadenta(date, text)', 'sql', false, 'i', 'contab_owner', 'contab_owner:EXECUTE, postgres:EXECUTE'),
       ('public.contab_expert_flux_activ()', 'sql', false, 's', 'contab_owner', 'contab_owner:EXECUTE, postgres:EXECUTE'),
       ('public.contab_expert_e_automat(uuid)', 'sql', false, 's', 'contab_owner', 'contab_owner:EXECUTE, postgres:EXECUTE'),
+      ('public.contab_op_marcaj(text)', 'sql', true, 'v', 'contab_owner', 'contab_owner:EXECUTE'),
       ('public.contab_expert_clasa_r1(text, text, jsonb)', 'sql', false, 'i', 'contab_owner', 'contab_owner:EXECUTE, postgres:EXECUTE'),
       ('public.contab_expert_destinatie_r1(text, jsonb)', 'sql', false, 'i', 'contab_owner', 'contab_owner:EXECUTE, postgres:EXECUTE'),
       ('public.contab_expert_abateri_r1(numeric, text, text, text, text)', 'sql', false, 'i', 'contab_owner', 'contab_owner:EXECUTE, postgres:EXECUTE'),

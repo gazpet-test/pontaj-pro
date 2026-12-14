@@ -11,12 +11,12 @@
 --   EXECUTE DOAR service_role (edge-ul, după poarta lui); un JWT de om pe calea serverului (auth.uid() IS NOT NULL) = refuz {ok:false, cod:'DREPT_LIPSA'}.
 --   Ale lui postgres (doar citesc; postgres e proprietarul tabelelor, fără FORCE RLS → nu au nevoie de politici noi, de ALTER OWNER sau de GRANT pe schema).
 --   Niciun DML (nimic scris în date — asta se verifică CITIND acest fișier: singurele instrucțiuni sunt DO / CREATE FUNCTION / REVOKE / GRANT); nicio schimbare la cele
---   42 de funcții, politici, trigger-e, RLS / FORCE / proprietar pe tabelele contab*, poartă (verificat în $post$ prin amprenta luată în $pre$). Amprenta globală L15 v2
+--   43 de funcții, politici, trigger-e, RLS / FORCE / proprietar pe tabelele contab*, poartă (verificat în $post$ prin amprenta luată în $pre$). Amprenta globală L15 v2
 --   a runnerului acoperă CATALOGUL (diferența = manifestul revizuit), NU conținutul datelor; numărătorile de mai jos sunt doar o plasă grosieră, nu o dovadă.
---   CERE 1a (20270301a) + 1b (20270301b) aplicate (42 de funcții contab_*, poarta deschisă, coloana persoana_nume scoasă). Revenirea 1b refuză cu 1c aplicată.
+--   CERE 1a (20270301a) + 1b (20270301b) aplicate (43 de funcții contab_*, poarta deschisă, coloana persoana_nume scoasă). Revenirea 1b refuză cu 1c aplicată.
 -- Lock-uri: niciunul pe tabele (nu citește și nu scrie date; DDL doar în pg_proc, cu lock_timeout 100ms ca restul lanțului).
 -- IZO_PORTI: neatins — doar două funcții contab_* noi ale lui postgres, fără SQL dinamic, fără GRANT pe schema, fără ALTER OWNER; nimic izo_* / executie_* / storage / profiles.
--- Revenire: supabase/revenire/20270301c_financiar_contab_expert_1c_mail_ROLLBACK.sql (scoate cele două funcții; verifică exact 42 după, restul identic).
+-- Revenire: supabase/revenire/20270301c_financiar_contab_expert_1c_mail_ROLLBACK.sql (scoate cele două funcții; verifică exact 43 după, restul identic).
 DO $pre$
 DECLARE v_plafon text;
 BEGIN
@@ -48,7 +48,7 @@ BEGIN
   IF to_regrole('service_role') IS NULL OR to_regrole('authenticated') IS NULL OR to_regrole('anon') IS NULL OR to_regprocedure('auth.uid()') IS NULL THEN
     RAISE EXCEPTION '20270301c: rolurile API sau auth.uid() lipsesc; nimic schimbat';
   END IF;
-  -- 1a + 1b aplicate: rolul, tabelele, exact cele 42 de funcții, poarta deschisă, coloana persoana_nume scoasă, trigger-ele 1b pe tabelele vechi
+  -- 1a + 1b aplicate: rolul, tabelele, exact cele 43 de funcții, poarta deschisă, coloana persoana_nume scoasă, trigger-ele 1b pe tabelele vechi
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'contab_owner') OR to_regclass('public.contab_config_flux') IS NULL OR to_regclass('public.contab_expert_importuri') IS NULL
      OR to_regprocedure('public.contab_expert_drept(uuid, text)') IS NULL OR to_regprocedure('public.contab_expert_flux_activ()') IS NULL THEN
     RAISE EXCEPTION '20270301c: etapa 1a (20270301a) nu e aplicata; nimic schimbat';
@@ -58,10 +58,10 @@ BEGIN
      OR NOT EXISTS (SELECT 1 FROM public.contab_config_flux f WHERE f.id = 1 AND f.flux_nou_activ IS TRUE) THEN
     RAISE EXCEPTION '20270301c: etapa 1b (20270301b) nu e aplicata (coloana / trigger-ele / poarta); nimic schimbat';
   END IF;
-  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'contab\_%') <> 42
+  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'contab\_%') <> 43
      OR to_regprocedure('public.contab_expert_intern_mail_context()') IS NOT NULL OR to_regprocedure('public.contab_expert_intern_mail_stari(text[])') IS NOT NULL
      OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'contab\_expert\_intern\_mail%') THEN
-    RAISE EXCEPTION '20270301c: inventarul functiilor contab_ nu e cel al etapelor 1a + 1b (42) sau functiile 1c exista deja (reaplicare); nimic schimbat';
+    RAISE EXCEPTION '20270301c: inventarul functiilor contab_ nu e cel al etapelor 1a + 1b (43) sau functiile 1c exista deja (reaplicare); nimic schimbat';
   END IF;
   IF (SELECT pg_get_userbyid(c.relowner) FROM pg_class c WHERE c.oid = 'public.contab_expert_importuri'::regclass) IS DISTINCT FROM 'postgres'
      OR (SELECT pg_get_userbyid(c.relowner) FROM pg_class c WHERE c.oid = 'public.contab_config_flux'::regclass) IS DISTINCT FROM 'postgres'
@@ -125,9 +125,9 @@ GRANT EXECUTE ON FUNCTION public.contab_expert_intern_mail_context(), public.con
 DO $post$
 DECLARE r record; v_alt text;
 BEGIN
-  -- exact 44 de funcții; cele două noi: sql / plpgsql, DEFINER, STABLE, search_path fixat, ale lui postgres, drepturi EXACTE (postgres + service_role), fără PUBLIC / anon
-  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'contab\_%') <> 44 THEN
-    RAISE EXCEPTION '20270301c: postconditie: inventarul functiilor contab_ nu e 44';
+  -- exact 45 de funcții; cele două noi: sql / plpgsql, DEFINER, STABLE, search_path fixat, ale lui postgres, drepturi EXACTE (postgres + service_role), fără PUBLIC / anon
+  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'contab\_%') <> 45 THEN
+    RAISE EXCEPTION '20270301c: postconditie: inventarul functiilor contab_ nu e 45';
   END IF;
   FOR r IN SELECT * FROM (VALUES
       ('public.contab_expert_intern_mail_context()', 'sql'), ('public.contab_expert_intern_mail_stari(text[])', 'plpgsql')) v(fn, limbaj) LOOP
@@ -156,7 +156,7 @@ BEGIN
                   AND (p.prosrc ~* '[[:<:]]execute[[:>:]]' OR p.prosrc ~* '(fn_)?izo_|[[:<:]]sud_')) THEN
     RAISE EXCEPTION '20270301c: postconditie: functiile 1c cheama altceva decat auth.uid() / contab_expert_drept sau au cod dinamic / nume Izometrie: %', coalesce(v_alt, 'cod dinamic');
   END IF;
-  -- perimetrul amprentat în $pre$ e identic (cele 42 de funcții vechi, politicile, trigger-ele cu definiția completă, RLS / FORCE / proprietar, poarta, numărătorile)
+  -- perimetrul amprentat în $pre$ e identic (cele 43 de funcții vechi, politicile, trigger-ele cu definiția completă, RLS / FORCE / proprietar, poarta, numărătorile)
   IF (SELECT md5(coalesce(string_agg(p.oid::regprocedure::text || ':' || pg_get_userbyid(p.proowner) || ':' || p.prosecdef::text || ':' || p.provolatile::text || ':' || coalesce(array_to_string(p.proconfig, ';'), '-')
                  || ':' || coalesce((SELECT string_agg(a.d, ',' ORDER BY a.d COLLATE "C") FROM (SELECT CASE e.grantee WHEN 0 THEN 'PUBLIC' ELSE pg_get_userbyid(e.grantee) END || ':' || e.privilege_type AS d
                                        FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) e) a), '-')
@@ -183,5 +183,5 @@ BEGIN
   IF current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270301c_financiar_contab_expert_1c_mail:' || txid_current() THEN
     RAISE EXCEPTION '20270301c: garda final invalida';
   END IF;
-  RAISE NOTICE '20270301c: sfarsit la % ms de la BEGIN; 2 functii interne de citire adaugate (44 contab_)', round(extract(epoch FROM clock_timestamp() - now()) * 1000);
+  RAISE NOTICE '20270301c: sfarsit la % ms de la BEGIN; 2 functii interne de citire adaugate (45 contab_)', round(extract(epoch FROM clock_timestamp() - now()) * 1000);
 END $post$;

@@ -104,8 +104,12 @@ Defecte gasite DOAR pe PG real (PGlite nu are pgvector si nu ruleaza gate-ul 0e)
 1. **P1 corectat in acest commit (1a si 1c)**: postconditia "functiile contab_ cheama doar auth.uid() si contab_*" potrivea lexical `sum(` cu agregatele pgvector
    extensions.sum(vector/halfvec); pe productie (pgvector instalat) migrarea s-ar fi refuzat. Corectie: se ignora numele care exista si in pg_catalog (apelul fara
    schema se rezolva intai acolo). SHA nou 1a fb270208..., 1c bac55e39....
-2. **P1 NECORECTAT (de reparat de Rocky, apoi review Jak)**: gate-ul permanent 0e (scripts/control_0e.sql) marcheaza cele 7 functii expuse ale lui 1a
-   (contab_expert_activeaza / respinge / derogare, contab_mapare_seteaza, contab_clasif_seteaza / confirma, contab_perimetru_confirma) pentru ca textul lor contine
-   `set_config` (marcajul contab.op). Runnerul iese cu cod 30 (migrare comisa, livrare neconsiderata incheiata). Directie: marcajul trece printr-o functie interna
-   contab_op_marcaj(text) (DEFINER, doar contab_owner), iar functiile expuse n-o mai contin in text; actualizeaza inventarul (44 -> 45), manifestele L15, testele.
+2. **P1 corectat 15.12.2026 (de reconfirmat pe clona + review Jak)**: gate-ul permanent 0e (scripts/control_0e.sql) marca cele 7 functii expuse ale lui 1a
+   (contab_expert_activeaza / respinge / derogare, contab_mapare_seteaza, contab_clasif_seteaza / confirma, contab_perimetru_confirma) pentru ca textul lor continea
+   `set_config` (marcajul contab.op); runnerul iesea cu cod 30 (migrare comisa, livrare neconsiderata incheiata). Corectie: marcajul trece prin functia INTERNA
+   `contab_op_marcaj(text)` (SECURITY DEFINER, proprietar contab_owner, EXECUTE doar contab_owner; set_config local tranzactiei, deci trigger-ele citesc aceeasi
+   valoare), iar cele 7 functii expuse o apeleaza in aceleasi puncte (pornire + resetare la '' pe toate caile); internele service_role-only si blocurile migrarilor
+   raman pe set_config. Inventarul contab_: 1a 42 -> 43, dupa 1c 44 -> 45 (1b, 1c, revenirile, manifestele L15 regenerate pe PGlite). Testul PGlite are sectiunea 8:
+   ruleaza scripts/control_0e.sql dupa 1a si dupa 1a + 1b + 1c (0 randuri) + mutantul "set_config direct intr-o functie expusa" (prins de gate) + mutantul
+   "helper expus authenticated" (refuzat de postconditia drepturilor exacte). SHA-urile noi: in raportul paw-data\out\rocky_winmentor_gate0e.md.
 3. Nota: rollback-ul lui 1a a durat 1780 ms din plafonul de 2000 ms pe clona; pe productie probabil mai mult -> decizie de plafon (cum la L15 v2 anterior).

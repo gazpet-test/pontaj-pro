@@ -1,5 +1,5 @@
 -- Revenire 20270301a_financiar_contab_expert_1a. NEAPLICAT. Fără GO de execuție: doar la cererea explicită a owner-ului (supabase/revenire/README.md).
--- Scoate TOT ce a creat 20270301a: cele 12 tabele noi (cu seed-urile lor), cele 42 de funcții contab_*, trigger-ele lor, politicile „owner_all” și drepturile
+-- Scoate TOT ce a creat 20270301a: cele 12 tabele noi (cu seed-urile lor), cele 43 de funcții contab_* (inclusiv interna contab_op_marcaj), trigger-ele lor, politicile „owner_all” și drepturile
 --   lui contab_owner pe tabelele vechi, coloanele noi de pe contab_expert_importuri / contab_expert_linii, cele 3 chei din app_modules, rolul contab_owner;
 --   repune tipurile numeric(14,2) ale sumelor (valorile au cel mult 2 zecimale — verificat înainte). Nu atinge iulie (datele v12) și nici contab_santier_map.
 -- Refuz pe date (L14), nimic schimbat: etapa 1b aplicată (coloana persoana_nume lipsă / poarta deschisă / trigger-e pe tabelele vechi — se revine întâi 1b),
@@ -92,16 +92,16 @@ BEGIN
      OR EXISTS (SELECT 1 FROM public.contab_expert_importuri i WHERE i.total_venit <> round(i.total_venit, 2) OR i.total_cheltuiala <> round(i.total_cheltuiala, 2)) THEN
     RAISE EXCEPTION '20270301a revenire: sume cu mai mult de 2 zecimale (nu incap in numeric(14,2)); nimic schimbat';
   END IF;
-  -- starea EXACTĂ a etapei 1a: inventarul funcțiilor (42), rolul, cele 3 chei, politicile owner_all pe tabelele vechi
+  -- starea EXACTĂ a etapei 1a: inventarul funcțiilor (43), rolul, cele 3 chei, politicile owner_all pe tabelele vechi
   SELECT count(*) INTO v_n FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'contab\_%';
   SELECT string_agg(p.proname::text, ',' ORDER BY p.proname COLLATE "C") INTO v_fn FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'contab\_%';
-  IF v_n <> 42 OR v_fn IS DISTINCT FROM 'contab_clasif_confirma,contab_clasif_seteaza,contab_config_clasif_json,contab_config_map_json,contab_config_versiune_noua,contab_expert_abateri_r1,'
+  IF v_n <> 43 OR v_fn IS DISTINCT FROM 'contab_clasif_confirma,contab_clasif_seteaza,contab_config_clasif_json,contab_config_map_json,contab_config_versiune_noua,contab_expert_abateri_r1,'
        || 'contab_expert_activeaza,contab_expert_apelant,contab_expert_categorie_r1,contab_expert_citire,contab_expert_citire_persoane,contab_expert_clasa_efectiva_r1,contab_expert_clasa_r1,'
        || 'contab_expert_config_curenta,contab_expert_context,contab_expert_contract_norm,contab_expert_derogare,contab_expert_destinatie_r1,contab_expert_drept,contab_expert_e_automat,'
        || 'contab_expert_fisier_drept,contab_expert_flux_activ,contab_expert_garda_op,contab_expert_importuri_garda,contab_expert_intern_adauga_sursa,contab_expert_intern_creeaza,'
        || 'contab_expert_intern_invalideaza,contab_expert_intern_sigileaza,contab_expert_intern_tentativa,contab_expert_intern_timeout,contab_expert_linii_efective,contab_expert_norm,'
        || 'contab_expert_refuz,contab_expert_refuz_json,contab_expert_respinge,contab_expert_review_hash,contab_expert_rezumat,contab_expert_scadenta,contab_expert_sha256,contab_expert_suma_text,'
-       || 'contab_mapare_seteaza,contab_perimetru_confirma'
+       || 'contab_mapare_seteaza,contab_op_marcaj,contab_perimetru_confirma'
      OR (SELECT count(*) FROM public.app_modules m WHERE m.key LIKE 'financiar.contab\_%') <> 3
      OR (SELECT count(*) FROM pg_policy p WHERE p.polrelid IN ('public.contab_expert_importuri'::regclass, 'public.contab_expert_linii'::regclass) AND p.polname LIKE '%\_owner\_all') <> 2
      OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'contab\_%' AND pg_get_userbyid(p.proowner) NOT IN ('postgres', 'contab_owner'))
@@ -164,6 +164,7 @@ DROP FUNCTION public.contab_mapare_seteaza(text, text, bigint, text);
 DROP FUNCTION public.contab_clasif_seteaza(text, text, text, text);
 DROP FUNCTION public.contab_clasif_confirma(text, text);
 DROP FUNCTION public.contab_perimetru_confirma(text);
+DROP FUNCTION public.contab_op_marcaj(text);
 DROP FUNCTION public.contab_expert_intern_creeaza(uuid, uuid, date, text, date, text, text, text, text);
 DROP FUNCTION public.contab_expert_intern_adauga_sursa(bigint, uuid, jsonb);
 DROP FUNCTION public.contab_expert_intern_sigileaza(bigint, uuid, jsonb);

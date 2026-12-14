@@ -55,14 +55,14 @@ BEGIN
   END IF;
   PERFORM set_config('lock_timeout', '100ms', true);
   PERFORM set_config('search_path', 'public, pg_temp', true);
-  -- 20270301a aplicată: rolul, tabelele noi, funcțiile (lista exactă, 42) cu amprentele LIVRATE (md5 pe prosrc fără CR), poarta încă închisă
+  -- 20270301a aplicată: rolul, tabelele noi, funcțiile (lista exactă, 43) cu amprentele LIVRATE (md5 pe prosrc fără CR), poarta încă închisă
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'contab_owner') OR to_regclass('public.contab_config_flux') IS NULL OR to_regclass('public.contab_expert_linii_sursa') IS NULL
      OR to_regclass('public.contab_expert_linii_persoane') IS NULL OR to_regclass('public.contab_config_versiuni') IS NULL
      OR to_regprocedure('public.contab_expert_garda_op()') IS NULL OR to_regprocedure('public.contab_expert_refuz()') IS NULL OR to_regprocedure('public.contab_expert_citire()') IS NULL THEN
     RAISE EXCEPTION '20270301b: etapa 1a (20270301a) nu e aplicata; nimic schimbat';
   END IF;
-  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'contab\_%') <> 42 THEN
-    RAISE EXCEPTION '20270301b: inventarul functiilor contab_ nu e cel al etapei 1a (42); nimic schimbat';
+  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'contab\_%') <> 43 THEN
+    RAISE EXCEPTION '20270301b: inventarul functiilor contab_ nu e cel al etapei 1a (43); nimic schimbat';
   END IF;
   IF EXISTS (SELECT 1 FROM (VALUES
           -- >>> AMPRENTE 1A (verificate de scripts/pglite/test_contab_expert_local.mjs pe textul 20270301a)
