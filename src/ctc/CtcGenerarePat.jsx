@@ -122,7 +122,7 @@ export default function CtcGenerarePat({ carte, doc, profile, onClose, onAtasat,
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, flexWrap: 'wrap', fontSize: 12.5 }}>
             <span style={{ fontWeight: 700 }}>Pe toate PV-urile:</span>
             <input data-comun="proiect" placeholder="Nr. proiect" value={comune.proiect} disabled={!!lucru} maxLength={60} onChange={e => setComune(x => ({ ...x, proiect: e.target.value }))} style={{ ...inputSt, width: 150, padding: '5px 8px' }} />
-            <input data-comun="plansa" placeholder="Planșa nr." value={comune.plansa} disabled={!!lucru} maxLength={80} onChange={e => setComune(x => ({ ...x, plansa: e.target.value }))} style={{ ...inputSt, width: 180, padding: '5px 8px' }} />
+            <input data-comun="plansa" placeholder="Planșa comună" value={comune.plansa} disabled={!!lucru} maxLength={80} onChange={e => setComune(x => ({ ...x, plansa: e.target.value }))} style={{ ...inputSt, width: 180, padding: '5px 8px' }} />
             <input data-comun="grosime" placeholder="Grosime pat (cm)" value={comune.grosime} disabled={!!lucru} maxLength={6} onChange={e => setComune(x => ({ ...x, grosime: e.target.value }))} style={{ ...inputSt, width: 70, padding: '5px 8px' }} />
             <span style={{ fontSize: 11.5, color: G.dim }}>cm grosime pat</span>
           </div>
@@ -138,6 +138,7 @@ export default function CtcGenerarePat({ carte, doc, profile, onClose, onAtasat,
                     {Object.entries(FELURI).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
                   </select>
                   <input data-camp="numar" placeholder="Nr. PV (opțional)" value={r.numar} disabled={!!lucru} maxLength={30} onChange={e => schimba(i, 'numar', e.target.value)} style={{ ...inputSt, width: 110, padding: '5px 8px' }} />
+                  <input data-camp="plansa" placeholder="Planșa (gol = comună)" value={r.plansa ?? ''} disabled={!!lucru} maxLength={80} onChange={e => schimba(i, 'plansa', e.target.value)} style={{ ...inputSt, width: 150, padding: '5px 8px' }} />
                   <button onClick={() => setRanduri(x => (x.length === 1 ? [randGol()] : x.filter((_, j) => j !== i)))} disabled={!!lucru} style={btn(G.muted)}>✕</button>
                 </div>
                 {r.fel === 'subtraversare' && (
@@ -151,7 +152,7 @@ export default function CtcGenerarePat({ carte, doc, profile, onClose, onAtasat,
           </div>
           <div data-lipire="1" style={{ border: `1px solid ${G.border}`, borderRadius: 10, padding: '8px 10px', marginBottom: 10, fontSize: 12.5 }}>
             <div style={{ fontWeight: 700, marginBottom: 4 }}>Lipește rânduri</div>
-            <div style={{ fontSize: 11.5, color: G.dim, marginBottom: 4 }}>O linie pe PV, câmpurile separate prin TAB (din tabel) sau „;”: data ; identificare ; fel (fir / subtraversare, gol = fir) ; obiect ; număr</div>
+            <div style={{ fontSize: 11.5, color: G.dim, marginBottom: 4 }}>O linie pe PV, câmpurile separate prin TAB (din tabel) sau „;”: data ; identificare ; fel (fir / subtraversare, gol = fir) ; obiect ; număr ; planșă (gol = cea comună)</div>
             <textarea data-lipire-text="1" value={lipire.text} disabled={!!lucru} rows={4} onChange={e => setLipire(x => ({ ...x, text: e.target.value, erori: e.target.value.trim() ? x.erori : [] }))} style={{ ...inputSt, width: '100%', boxSizing: 'border-box', fontFamily: 'monospace', fontSize: 12 }} />
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
               <button data-lipeste="1" onClick={lipeste} disabled={!!lucru || !lipire.text.trim()} style={btn(G.ctc)}>Adaugă din text</button>
@@ -169,7 +170,7 @@ export default function CtcGenerarePat({ carte, doc, profile, onClose, onAtasat,
           </div>
           {!rezumat.gol && (
             <div data-rezumat="1" style={{ border: `1px solid ${G.border}`, borderRadius: 10, padding: '10px 12px', marginBottom: 10, fontSize: 12.5 }}>
-              <div style={{ fontWeight: 700 }}>Rezumat: {rezumat.nrPv} procese-verbale ({rezumat.peFir} pe fir, {rezumat.peSubtraversari} pe subtraversări){rezumat.grosime != null ? ` · pat ${String(rezumat.grosime).replace('.', ',')} cm` : ''}</div>
+              <div style={{ fontWeight: 700 }}>Rezumat: {rezumat.nrPv} procese-verbale ({rezumat.peFir} pe fir, {rezumat.peSubtraversari} pe subtraversări){rezumat.grosime != null ? ` · pat ${String(rezumat.grosime).replace('.', ',')} cm` : ''}{rezumat.cuPlansaProprie ? ` · ${rezumat.cuPlansaProprie} cu planșa lor` : ''}</div>
               {validare.erori.length > 0 && <div style={{ fontSize: 11.5, color: G.yellow, marginTop: 4 }}>• {validare.erori.length} rânduri incomplete (vezi tabelul): generarea e oprită până se completează sau se șterg.</div>}
               {rezumat.avertismente.map((n, i) => <div key={i} style={{ fontSize: 11.5, color: G.yellow, marginTop: 4 }}>• {n}</div>)}
             </div>

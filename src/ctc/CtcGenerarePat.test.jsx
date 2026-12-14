@@ -162,6 +162,19 @@ dom('CtcGenerarePat — rânduri, rezumat și ciornă', () => {
     expect(fals.update[0].patch).toMatchObject({ status: 'incarcat', fisier_nume: 'CIORNA_PVLA_pat_pamant_T3.pdf' })
     expect(atasat).toHaveBeenCalledTimes(1)
   })
+  it(numeDom('planșa pe rând (al 6-lea câmp la lipire) ajunge la PV-ul ei; gol = planșa comună'), async () => {
+    pregateste()
+    const pdf = vi.fn(async () => ({ blob: { size: 5 }, pagini: 2 }))
+    const m = await monteaza(<CtcGenerarePat carte={CARTE} doc={DOC} profile={{ id: 'u1' }} onClose={() => {}} onAtasat={vi.fn()} genereazaPdf={pdf} />)
+    await lipeste(m, 'D1;km A;fir\nD2;km B;subtraversare;tubul X;5;PL-SUB')
+    expect(m.d.querySelector('[data-rand="1"] [data-camp="plansa"]').value).toBe('PL-SUB')
+    await scrie(m, '[data-comun="plansa"]', 'PL-COMUNA')
+    expect(m.d.querySelector('[data-rezumat]').textContent).toContain('1 cu planșa lor')
+    await m.apasa(m.buton('Generează ciorna'))
+    const a = pdf.mock.calls[0][0]
+    expect(a.plansa).toBe('PL-COMUNA')
+    expect(a.randuri.map(r => r.plansa)).toEqual(['', 'PL-SUB'])
+  })
   it(numeDom('documentul pus de om pe poziție nu se înlocuiește'), async () => {
     pregateste()
     const docOm = { ...DOC, status: 'incarcat', fisier_path: 'carte-2/scan_semnat.pdf' }
