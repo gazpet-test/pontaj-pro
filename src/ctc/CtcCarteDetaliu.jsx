@@ -31,6 +31,7 @@ import { TIP_PROTECTIE } from './ctcGenerareProtectie.js'
 import CtcGenerarePat from './CtcGenerarePat.jsx'
 import { TIP_PAT } from './ctcGenerarePat.js'
 import CtcGenerarePvlaLiber from './CtcGenerarePvlaLiber.jsx'
+import CtcFisaTaiere from './CtcFisaTaiere.jsx'
 import { TIPURI_PVLA_LIBER } from './ctcGenerarePvlaLiber.js'
 import CtcGenerarePvrc from './CtcGenerarePvrc.jsx'
 import { TIP_PVRC } from './ctcGenerarePvrc.js'
@@ -498,6 +499,7 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
           <button onClick={borderouClick} disabled={!!busyAct} style={btn(G.ctc, true)}>{busyAct === 'borderou' ? 'Se generează…' : '📄 Borderou PDF'}</button>
           <button onClick={zipClick} disabled={!!busyAct} style={btn(G.blue)}>{busyAct === 'zip' ? (progresZip ? `Se descarcă ${progresZip}` : 'Se pregătește…') : '📦 ZIP documente'}</button>
           <button onClick={() => setModal({ tip: 'unitate' })} disabled={!!busyAct} style={btn(G.orange)}>➕ Tronson / probă</button>
+          {carte.proiect_id != null && <button data-fise-taiere="1" onClick={() => setModal({ tip: 'taiere' })} disabled={!!busyAct} style={btn(G.blue)}>✂ Fișe tăiere țeavă</button>}
         </div>
         {!!(carte.tronsoane || []).length && (
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 10 }}>
@@ -589,6 +591,7 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
       })}
       {!!docs.length && !vizibile.length && <div style={{ padding: 30, textAlign: 'center', color: G.muted }}>Nicio poziție pe filtrele curente.</div>}
 
+      {modal?.tip === 'taiere' && <CtcFisaTaiere carte={carte} onClose={() => setModal(null)} />}
       {modal?.tip === 'unitate' && <UnitateModal onClose={() => setModal(null)} onAdauga={adaugaUnit} />}
       {modal?.tip === 'incarcare' && (
         <CtcIncarcareModal key={modal.doc.id} carte={carte} doc={docViu(modal.doc)} docs={docs} fisiere={modal.fisiere}
