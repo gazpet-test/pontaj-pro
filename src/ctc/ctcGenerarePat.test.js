@@ -149,3 +149,15 @@ describe('PDF — planșa pe rând', () => {
     expect(pagini.map(p => p.match(/data-plansa="1">([^<]*)</)[1])).toEqual(['PL-MONTAJ', 'PL-SUB-7'])
   })
 })
+
+describe('planșa fără tăiere tăcută (cerere 14.12)', () => {
+  it('planșa pe rând de 120 de caractere trece întreagă; peste 300 = eroare vizibilă pe rând', async () => {
+    const { LIMITA_PLANSA, eroarePlansa } = await import('./ctcGenerarePat.js')
+    const lunga = 'des. nr. 1413-01-08-01 ; des. nr. 1413-01-08-SM ; '.repeat(3).slice(0, 120)
+    const v = valideazaRanduri([{ data: 'd', identificare: 'i', fel: 'fir', plansa: lunga }])
+    expect(v.erori).toEqual([]); expect(v.ok[0].plansa).toBe(lunga.trim())
+    const prea = valideazaRanduri([{ data: 'd', identificare: 'i', fel: 'fir', plansa: 'x'.repeat(LIMITA_PLANSA + 1) }])
+    expect(prea.erori[0].mesaj).toMatch(/301 caractere \(cel mult 300\)/)
+    expect(eroarePlansa('x'.repeat(LIMITA_PLANSA))).toBe(null)
+  })
+})

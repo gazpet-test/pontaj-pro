@@ -175,6 +175,14 @@ dom('CtcGenerarePat — rânduri, rezumat și ciornă', () => {
     expect(a.plansa).toBe('PL-COMUNA')
     expect(a.randuri.map(r => r.plansa)).toEqual(['', 'PL-SUB'])
   })
+  it(numeDom('„Planșa comună” și planșa pe rând nu mai au limita de 80 (fără tăiere tăcută); peste 300 = oprit cu motiv'), async () => {
+    pregateste()
+    const m = await monteaza(<CtcGenerarePat carte={CARTE} doc={DOC} onClose={() => {}} genereazaPdf={vi.fn()} />)
+    for (const sel of ['[data-comun="plansa"]', '[data-rand="0"] [data-camp="plansa"]']) expect(m.d.querySelector(sel).hasAttribute('maxlength')).toBe(false)
+    await lipeste(m, 'D1;km A;fir')
+    await scrie(m, '[data-comun="plansa"]', 'y'.repeat(301))
+    expect(m.d.querySelector('[data-oprit]').textContent).toContain('Planșa comună: planșa are 301 caractere')
+  })
   it(numeDom('documentul pus de om pe poziție nu se înlocuiește'), async () => {
     pregateste()
     const docOm = { ...DOC, status: 'incarcat', fisier_path: 'carte-2/scan_semnat.pdf' }

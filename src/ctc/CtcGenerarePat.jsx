@@ -11,7 +11,7 @@ import { G, inputSt, btn, Modal } from './ctcUi.jsx'
 import { TIPURI_GENERARE, propuneTronson, decizieCiorna, antetDocument } from './ctcGenerareSudura.js'
 import { dreptGenerare, tronsoaneProiect, ataseazaCiorna } from './ctcGenerareSuduraDb.js'
 import { tronsonDinCod } from './ctcGenerareIzolatie.js'
-import { CONFIG_PAT, TIP_PAT, FELURI, randGol, randNeatins, parseazaLipire, valideazaRanduri, grosimeCm, rezumatPat } from './ctcGenerarePat.js'
+import { CONFIG_PAT, TIP_PAT, FELURI, randGol, randNeatins, eroarePlansa, parseazaLipire, valideazaRanduri, grosimeCm, rezumatPat } from './ctcGenerarePat.js'
 import { genereazaPdfPat } from './ctcGenerarePatPdf.js'
 
 const unicNou = () => `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
@@ -64,6 +64,7 @@ export default function CtcGenerarePat({ carte, doc, profile, onClose, onAtasat,
   const oprit = baza.stare !== 'gata' ? 'se încarcă' : baza.drept === null ? 'Dreptul de scriere în cartea CTC / accesul la proiect nu s-a putut verifica: reîncearcă.'
     : baza.drept !== true ? 'Nu ai drept de editare în cartea CTC sau acces la proiectul ei în Execuție.' : !dec.permis ? dec.motiv : !tronson ? 'Alege tronsonul din Execuție.'
       : lipire.erori.length ? 'Lipirea are linii respinse: corectează-le în câmp și apasă din nou „Adaugă din text” (sau golește câmpul).'
+        : eroarePlansa(comune.plansa) ? `Planșa comună: ${eroarePlansa(comune.plansa)}.`
         : validare.erori.length ? `Rândul ${validare.erori[0].index + 1}: ${validare.erori[0].mesaj}.`
         : !grosime.ok ? grosime.mesaj
           : rezumat.gol ? 'Adaugă rândurile (din PV-urile de săpătură).' : null
@@ -122,7 +123,7 @@ export default function CtcGenerarePat({ carte, doc, profile, onClose, onAtasat,
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, flexWrap: 'wrap', fontSize: 12.5 }}>
             <span style={{ fontWeight: 700 }}>Pe toate PV-urile:</span>
             <input data-comun="proiect" placeholder="Nr. proiect" value={comune.proiect} disabled={!!lucru} maxLength={60} onChange={e => setComune(x => ({ ...x, proiect: e.target.value }))} style={{ ...inputSt, width: 150, padding: '5px 8px' }} />
-            <input data-comun="plansa" placeholder="Planșa comună" value={comune.plansa} disabled={!!lucru} maxLength={80} onChange={e => setComune(x => ({ ...x, plansa: e.target.value }))} style={{ ...inputSt, width: 180, padding: '5px 8px' }} />
+            <input data-comun="plansa" placeholder="Planșa comună" value={comune.plansa} disabled={!!lucru} onChange={e => setComune(x => ({ ...x, plansa: e.target.value }))} style={{ ...inputSt, width: 180, padding: '5px 8px' }} />
             <input data-comun="grosime" placeholder="Grosime pat (cm)" value={comune.grosime} disabled={!!lucru} maxLength={6} onChange={e => setComune(x => ({ ...x, grosime: e.target.value }))} style={{ ...inputSt, width: 70, padding: '5px 8px' }} />
             <span style={{ fontSize: 11.5, color: G.dim }}>cm grosime pat</span>
           </div>
@@ -138,7 +139,7 @@ export default function CtcGenerarePat({ carte, doc, profile, onClose, onAtasat,
                     {Object.entries(FELURI).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
                   </select>
                   <input data-camp="numar" placeholder="Nr. PV (opțional)" value={r.numar} disabled={!!lucru} maxLength={30} onChange={e => schimba(i, 'numar', e.target.value)} style={{ ...inputSt, width: 110, padding: '5px 8px' }} />
-                  <input data-camp="plansa" placeholder="Planșa (gol = comună)" value={r.plansa ?? ''} disabled={!!lucru} maxLength={80} onChange={e => schimba(i, 'plansa', e.target.value)} style={{ ...inputSt, width: 150, padding: '5px 8px' }} />
+                  <input data-camp="plansa" placeholder="Planșa (gol = comună)" value={r.plansa ?? ''} disabled={!!lucru} onChange={e => schimba(i, 'plansa', e.target.value)} style={{ ...inputSt, width: 150, padding: '5px 8px' }} />
                   <button onClick={() => setRanduri(x => (x.length === 1 ? [randGol()] : x.filter((_, j) => j !== i)))} disabled={!!lucru} style={btn(G.muted)}>✕</button>
                 </div>
                 {r.fel === 'subtraversare' && (
