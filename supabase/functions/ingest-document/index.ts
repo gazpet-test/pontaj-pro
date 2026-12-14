@@ -9,6 +9,14 @@
 //    documente_de_repartizat (fișierul sub _de_repartizat/AAAA/LL/), NU într-un proiect ghicit. Repartizarea o face
 //    un om din Execuție (fn_doc_repartizeaza). Dedup pe (gmail_message_id, nume_fisier).
 //  - x-ingest-secret comparat în timp constant.
+// v18 (14.12.2026): încărcarea în Storage NU mai suprascrie (upsert: false). Dacă obiectul există deja la acea cale,
+//    conținutul lui se COMPARĂ (SHA-256) cu cel primit:
+//      - identic → e același document (reîncercare după timeout, apel dublu, obiect orfan de la o încercare picată):
+//        se merge mai departe la inserarea protejată de indexul unic (rând existent = „duplicat”);
+//      - diferit → 409 `continut_diferit`, fără nicio scriere: fie alt document a ajuns pe aceeași cale (coliziune de
+//        nume), fie fișierul s-a schimbat între încercări. Nu se înregistrează niciodată un rând care arată spre
+//        conținutul altui document și nu se schimbă conținutul unui document înregistrat.
+//    Rândul primește hash_sha256 și marime_bytes calculate AICI, din conținutul comparat, nu din ce declară apelantul.
 // Fișa de securitate (CLAUDE.md pct. 7):
 //  (a) conținut extern: atașamente și metadate de mail (expeditor, subiect) — stocate ca date, niciodată interpretate;
 //  (b) scrie: Storage documente-proiect + documente_proiect / documente_de_repartizat; nu trimite mail, nu atinge bani/drepturi;
@@ -16,7 +24,7 @@
 //  (d) pornire: doar cu INGEST_SECRET (Apps Script); verify_jwt cere și cheia anon;
 //  (e) repartizarea din coadă cere om (owner / acces explicit executie) — nimic automat.
 import { createClient } from 'jsr:@supabase/supabase-js@2'
-import { esteDeRepartizat, parseCandidati, egalConstant, caleStorage, dataSigura, SLUG_DE_REPARTIZAT } from './candidati.js'
+import { esteDeRepartizat, parseCandidati, egalConstant, caleStorage, dataSigura, incarcaFaraSuprascriere, SLUG_DE_REPARTIZAT } from './candidati.js'
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
@@ -64,14 +72,13 @@ Deno.serve(async (req) => {
     const bytes = decodeaza(b64)
     if (!bytes) return json({ ok: false, error: 'base64_invalid' }, 400)
     const storagePath = caleStorage({ prefix: SLUG_DE_REPARTIZAT, dataMail, messageId, numeFisier })
-    const { error: upErr } = await sb.storage.from('documente-proiect')
-      .upload(storagePath, bytes, { contentType: p.mime_type || 'application/octet-stream', upsert: true })
-    if (upErr) return json({ ok: false, error: 'storage_upload', detaliu: upErr.message }, 500)
+    const inc = await incarcaFaraSuprascriere(sb.storage.from('documente-proiect'), storagePath, bytes, p.mime_type || 'application/octet-stream')
+    if (!inc.ok) return json({ ok: false, error: inc.eroare, detaliu: inc.detaliu }, inc.status)
     const { data: row, error: insErr } = await sb.from('documente_de_repartizat').insert({
       sursa: 'gmail', gmail_message_id: messageId, nume_fisier: numeFisier, mime_type: p.mime_type || null,
       marime_bytes: bytes.length, expeditor: p.expeditor || null, subiect: p.subiect || null,
       data_mail: dataMail.toISOString(), candidati, storage_path: storagePath,
-      drive_file_id: p.drive_file_id || null, hash_sha256: p.hash_sha256 || null,
+      drive_file_id: p.drive_file_id || null, hash_sha256: inc.hash,
     }).select('id').single()
     if (insErr) {
       if (insErr.code === '23505') return json({ ok: true, duplicat: true, coada: true })
@@ -104,10 +111,8 @@ Deno.serve(async (req) => {
   if (!bytes) return json({ ok: false, error: 'base64_invalid' }, 400)
   const storagePath = caleStorage({ prefix: String(proiect.id), dataMail, messageId, numeFisier })
 
-  const { error: upErr } = await sb.storage
-    .from('documente-proiect')
-    .upload(storagePath, bytes, { contentType: p.mime_type || 'application/octet-stream', upsert: true })
-  if (upErr) return json({ ok: false, error: 'storage_upload', detaliu: upErr.message }, 500)
+  const inc = await incarcaFaraSuprascriere(sb.storage.from('documente-proiect'), storagePath, bytes, p.mime_type || 'application/octet-stream')
+  if (!inc.ok) return json({ ok: false, error: inc.eroare, detaliu: inc.detaliu }, inc.status)
 
   const { data: row, error: insErr } = await sb
     .from('documente_proiect')
@@ -123,7 +128,7 @@ Deno.serve(async (req) => {
       data_mail: dataMail.toISOString(),
       storage_path: storagePath,
       drive_file_id: p.drive_file_id || null,
-      hash_sha256: p.hash_sha256 || null,
+      hash_sha256: inc.hash,
     })
     .select('id')
     .single()
