@@ -30,6 +30,8 @@ import CtcGenerareProtectie from './CtcGenerareProtectie.jsx'
 import { TIP_PROTECTIE } from './ctcGenerareProtectie.js'
 import CtcGenerarePat from './CtcGenerarePat.jsx'
 import { TIP_PAT } from './ctcGenerarePat.js'
+import CtcGenerarePvlaLiber from './CtcGenerarePvlaLiber.jsx'
+import { TIPURI_PVLA_LIBER } from './ctcGenerarePvlaLiber.js'
 import CtcGenerarePvrc from './CtcGenerarePvrc.jsx'
 import { TIP_PVRC } from './ctcGenerarePvrc.js'
 import CtcGenerareTabelSudori from './CtcGenerareTabelSudori.jsx'
@@ -607,6 +609,7 @@ function CtcCarteContinut({ carteId, profile, onBack }) {
         // PV verificare izolație = fereastra lui (țevile din pachete); tabelul / buletinul VT = fereastra sudurilor
         if (modal.generare === TIP_SUDORI) return <CtcGenerareTabelSudori key={modal.doc.id} carte={carte} doc={modal.doc} profile={profile} onClose={() => setModal(null)} onAtasat={onAtasat} />
         if (modal.generare === TIP_PVRC) return <CtcGenerarePvrc key={modal.doc.id} carte={carte} doc={modal.doc} profile={profile} onClose={() => setModal(null)} onAtasat={onAtasat} />
+        if (TIPURI_PVLA_LIBER[modal.generare]) return <CtcGenerarePvlaLiber key={modal.doc.id} tip={modal.generare} carte={carte} doc={modal.doc} profile={profile} onClose={() => setModal(null)} onAtasat={onAtasat} />
         if (modal.generare === TIP_PAT) return <CtcGenerarePat key={modal.doc.id} carte={carte} doc={modal.doc} profile={profile} onClose={() => setModal(null)} onAtasat={onAtasat} />
         if (modal.generare === TIP_PROTECTIE) return <CtcGenerareProtectie key={modal.doc.id} carte={carte} doc={modal.doc} profile={profile} onClose={() => setModal(null)} onAtasat={onAtasat} />
         return modal.generare === TIP_IZOLATIE

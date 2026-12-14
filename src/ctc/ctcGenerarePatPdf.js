@@ -11,7 +11,12 @@ const rand = (eticheta, valoare) => `<div style="margin:0 0 16px"><b>${esc(etich
 
 // ctx = { tronsonNr, proiect, plansa, grosime, obiectiv, semnatari }
 export function paginaPvPatHtml(r, ctx, cfg = CONFIG_PAT) {
-  const t = textePvPat(r, ctx, cfg)
+  return paginaPvlaHtml(textePvPat(r, ctx, cfg), ctx, cfg)
+}
+
+// Macheta COMUNĂ a PV-urilor de lucrări ce devin ascunse (pat de pământ și PVLA cu texte pe rând, ctcGenerarePvlaLiberPdf.js — o singură machetă, L19).
+// t = { titlu, numar, data, faza, identificare, proiect, plansa, concluzie, seTrece? } — „Se poate trece la” apare DOAR când t.seTrece e completat.
+export function paginaPvlaHtml(t, ctx, cfg) {
   return `<div data-pagina="1" style="width:${FMT.latime}px;height:${FMT.inaltime}px;padding:70px 72px 60px;box-sizing:border-box;background:#fff;color:#000;font-family:'Times New Roman',Times,serif;font-size:15px;line-height:1.4;position:relative;overflow:hidden;overflow-wrap:anywhere;word-break:break-word">
     <div style="font-size:12px;border-bottom:1px solid #000;padding-bottom:6px;margin-bottom:40px">
       <div style="display:flex;justify-content:space-between;font-weight:700"><span>S.C GAZPET INSTAL SRL PLOIEȘTI</span><span>${esc(cfg.codFormular)}</span></div>
@@ -24,6 +29,7 @@ export function paginaPvPatHtml(r, ctx, cfg = CONFIG_PAT) {
     <div style="margin:0 0 16px">Verificările s-au făcut pe baza prevederilor proiectului nr. <b data-proiect="1">${esc(t.proiect)}</b> și a planșelor nr.: <b data-plansa="1">${esc(t.plansa)}</b>
       sau a dispoziției de șantier nr. .......... din data ..........</div>
     <div style="margin:26px 0 0"><b>Concluzii:</b> <span data-concluzie="1">${esc(t.concluzie)}</span></div>
+    ${t.seTrece ? `<div style="margin:16px 0 0"><b>Se poate trece la:</b> <span data-se-trece="1">${esc(t.seTrece)}</span></div>` : ''}
     ${blocSemnaturi(cfg.semnatari, ctx?.semnatari)}
   </div>`
 }

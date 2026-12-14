@@ -1,0 +1,17 @@
+// ════════════════════════════════════════════════════════════════
+// ctcGenerarePvlaLiberPdf.js — PDF A4 portret pentru PVLA cu texte pe rând („montaj fir conductă”, „tragere în gaura forată”): o pagină pe rând, în ordinea
+// tabelului, pe macheta comună a PV-urilor de lucrări ce devin ascunse (paginaPvlaHtml din ctcGenerarePatPdf.js). Randarea și verificarea „nu încape pe A4”
+// = randeazaPagini (comună): un text care nu încape = eroare explicită, nu tăiere.
+// ════════════════════════════════════════════════════════════════
+import { randeazaPagini } from './ctcGenerareIzolatiePdf.js'
+import { paginaPvlaHtml } from './ctcGenerarePatPdf.js'
+import { textePvLiber, CONFIG_PVLA_LIBER } from './ctcGenerarePvlaLiber.js'
+
+// ctx = { proiect, plansa, obiectiv, semnatari }
+export const paginaPvLiberHtml = (r, ctx, cfg = CONFIG_PVLA_LIBER) => paginaPvlaHtml(textePvLiber(r, ctx, cfg), ctx, cfg)
+
+/** → { blob, pagini }: un PV pe rând, în ordinea `randuri` (= valideazaRanduriLiber(...).ok). */
+export async function genereazaPdfLiber({ randuri, proiect, plansa, obiectiv, semnatari, cfg = CONFIG_PVLA_LIBER, randeaza = randeazaPagini }) {
+  if (!Array.isArray(randuri) || !randuri.length) throw new Error('Nu e niciun PV de generat.')
+  return randeaza(randuri.map(r => paginaPvLiberHtml(r, { proiect, plansa, obiectiv, semnatari }, cfg)))
+}
