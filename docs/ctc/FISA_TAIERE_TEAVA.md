@@ -37,7 +37,14 @@ Repo public: fără nume, serii sau coduri reale; exemplele sunt sintetice.
 
 **Bucățile unei fișe** = rândurile „teava” cu acea serie, din toate pachetele proiectului. Starea fiecărui pachet (ex. „draft”) se afișează în fereastră: bucata e din izometrie, nu dovadă de montaj.
 
-**Ordinea, totală**: `executie_tronsoane.ordine` (gol la urmă), codul tronsonului, `cod_document_full` al pachetului (gol la urmă), `poz_in_pachet` (gol la urmă), `id`.
+**Ordinea, totală** (pe rând, la egalitate se trece la criteriul următor):
+- `executie_tronsoane.ordine`, numeric, gol la urmă;
+- codul tronsonului, text, gol la urmă;
+- `cod_document_full` al pachetului, text, gol la urmă;
+- `poz_in_pachet`, numeric, gol la urmă;
+- `id`, numeric, unic, deci ordinea e totală.
+
+Textele se compară cu `localeCompare(…, 'ro', { numeric: true })`, după `trim`; un text gol după `trim` = gol.
 
 **Lungimile** se calculează în milimetri întregi, cu helper-ele existente din `src/izoDocumenteLogica.js` (`parseNumar`, conversia m → mm, L19):
 - **bucata** = `lungime_m` × 1000, rotunjit la mm; lipsă, nefinită, zero, negativă sau 0 mm după rotunjire = lungime lipsă;
@@ -56,7 +63,7 @@ Repo public: fără nume, serii sau coduri reale; exemplele sunt sintetice.
 - între −10 mm și 0 mm inclusiv: fără rând DEPOZIT (bucățile depășesc L cu cel mult toleranța de tăiere / măsurare);
 - sub −10 mm: fișa e BLOCATĂ („bucățile depășesc lungimea inițială”).
 
-**TOTAL** = suma, în mm, a TUTUROR rândurilor tipărite în II) (bucăți + DEPOZIT), tipărită cu două zecimale. Se tipărește doar când toate lungimile acelor rânduri sunt cunoscute; altfel celula rămâne goală.
+**TOTAL** = suma, în mm, a TUTUROR rândurilor tipărite în II) (bucăți + DEPOZIT), tipărită cu două zecimale. Se tipărește doar când L e cunoscut ȘI toate lungimile bucăților sunt cunoscute (atunci se știe dacă există DEPOZIT). Altfel celula rămâne goală: fără L nu se poate ști dacă lipsește un rând DEPOZIT.
 - Cu DEPOZIT, TOTAL = L.
 - În toleranță (fără DEPOZIT), TOTAL = suma bucăților, care poate depăși L cu cel mult 10 mm. Fereastra arată diferența.
 
@@ -103,12 +110,20 @@ Bifa „generează” e activă implicit la fișele care nu sunt blocate.
 - O pagină care nu încape (multe bucăți) e măsurată înainte, ca la PVLA (`depasestePagina`), și refuzată cu motivul.
 
 ## Citirea și consistența
-- **Pachetele**: keyset pe `id`. **Rândurile**: pe bucăți de pachete (`.in`), keyset pe `id`, până la pagina goală.
+- **Paginarea** (aceeași regulă pentru pachete, rânduri și magazie):
+  - pagini de 500 de rânduri cerute explicit (`limit`), sub plafonul serverului (1000);
+  - keyset pe `id`, pagină cu pagină, până la pagina GOALĂ;
+  - o pagină plină de 500 e normală și se continuă.
+- **Pachetele**: keyset pe `id`, cu filtrul de proiect. **Rândurile**: pe loturi de 100 de pachete (`.in`), fiecare lot paginat.
 - **Magazia**: pe loturi `.in` de câte 100 de serii normalizate (filtrele de eligibilitate pe server). Fiecare lot e citit keyset pe `id`, pagină cu pagină, până la pagina GOALĂ.
   - O pagină plină e normală: se continuă.
   - Eroare = o pagină care nu avansează sau peste 10.000 de pagini per lot.
   - Abia după toate paginile unui lot se numără rădăcinile vizibile ale fiecărei serii. Un răspuns trunchiat nu poate transforma o serie ambiguă în una cu o singură potrivire.
-- **Erori**: orice eroare, pagină care nu avansează sau rezultat care atinge plafonul serverului = eroare vizibilă, fără nicio fișă (L18, L23).
+- **Erori** = eroare vizibilă, fără nicio fișă (L18, L23):
+  - orice eroare de interogare;
+  - o pagină cu mai multe rânduri decât s-au cerut;
+  - o pagină al cărei ultim `id` nu e mai mare decât al paginii precedente (nu avansează);
+  - peste 10.000 de pagini pe aceeași citire.
 - **Consistența**: citirile nu formează un instantaneu atomic al BD. O modificare făcută chiar în timpul citirii poate apărea parțial; fereastra arată ora citirii și butonul „Recitește”. Fișele sunt ciorne de tipărit și semnat, nu dovezi.
 - **Token de generație (L24)**:
   - fiecare încărcare primește un token și identitatea contextului (carte, tronson sau serie);
@@ -138,7 +153,11 @@ Bifa „generează” e activă implicit la fișele care nu sunt blocate.
   - +11 mm → DEPOZIT 0,01;
   - 0 și −10 mm → fără DEPOZIT, TOTAL = suma bucăților;
   - −11 mm → blocată.
-- **Lungimi lipsă**: TOTAL și DEPOZIT goale, fișa „cu lipsuri”, generabilă.
+- **Lungimi lipsă**:
+  - o bucată fără lungime → TOTAL și DEPOZIT goale, fișa „cu lipsuri”, generabilă;
+  - toate bucățile cunoscute dar L necunoscut → bucățile tipărite, fără DEPOZIT, TOTAL gol, lipsa „L inițial” în rezumat.
+- **Paginare**: o pagină plină (500) urmată de una cu rânduri și apoi de una goală → toate rândurile citite; o pagină cu 501 rânduri → eroare.
+- **Ordinea**: două bucăți pe tronsoane fără `ordine`, cu coduri „T2” și „T10” → T2 înainte de T10; egalitate completă → după `id`.
 - **O singură bucată montată**, L cunoscut și rest ≥ 1 mm: fișă cu bucata + DEPOZIT; rest în toleranță: fișă doar cu bucata.
 - **Semnal**: 12.600 mm → nu; 12.601 mm → da; sumă parțială 12.700 mm cu o bucată lipsă → da; sumă parțială 12.000 mm cu o bucată lipsă → nu.
 - **Suduri**:
