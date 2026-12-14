@@ -135,6 +135,18 @@ dom('CtcGenerarePvlaLiber — rânduri cu texte proprii, rezumat și ciornă', (
     expect(fals.update[0].patch).toMatchObject({ status: 'incarcat', fisier_nume: 'CIORNA_PVLA_tragere_foraj_T3.pdf' })
     expect(atasat).toHaveBeenCalledTimes(1)
   })
+  it(numeDom('măsurarea reală a paginilor: o pagină care nu încape = avertisment cu numărul rândului din tabel; măsurarea primește exact paginile PDF-ului'), async () => {
+    pregateste()
+    const vazute = []
+    const masoara = vi.fn(async (pagini) => { vazute.push(pagini); return pagini.length >= 2 ? [2] : [] })
+    const m = await monteaza(<CtcGenerarePvlaLiber tip={TIP} carte={CARTE} doc={DOC} onClose={() => {}} genereazaPdf={vi.fn()} masoara={masoara} />)
+    await lipeste(m, [L('D1', 'f1', 'km A', '', 'c1'), L('D2', 'W'.repeat(400), 'km B', '', 'c2')].join('\n'))
+    expect(m.d.querySelector('[data-prea-lung]').textContent).toContain('rândurile 2')
+    const ultima = vazute.at(-1)
+    expect(ultima).toHaveLength(2)
+    expect(ultima[1]).toContain('W'.repeat(400))
+    expect(ultima[0]).toContain('data-tronson="1">3<')
+  })
   it(numeDom('rând scris de mână fără faza = blocaj pe rând'), async () => {
     pregateste()
     const m = await monteaza(<CtcGenerarePvlaLiber tip={TIP} carte={CARTE} doc={DOC} onClose={() => {}} genereazaPdf={vi.fn()} />)

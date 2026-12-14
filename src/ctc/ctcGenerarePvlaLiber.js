@@ -24,10 +24,6 @@ export const CONFIG_PVLA_LIBER = Object.freeze({
   titlu: 'PROCES - VERBAL PENTRU VERIFICAREA CALITĂȚII LUCRĂRILOR CE DEVIN ASCUNSE',
   puncte: '..........',
   semnatari: Object.freeze([{ cheie: 'sefSantier', eticheta: 'ȘEF ȘANTIER,' }, { cheie: 'controlor', eticheta: 'CONTROLOR,' }]),
-  // estimarea „încape pe o pagină” (avertisment în rezumat înainte de generare; randarea verifică oricum pagina reală, ctcGenerareIzolatiePdf.js)
-  caracterePeLinie: 88,
-  caracterePeLinieAntet: 110,
-  liniiDisponibile: 28,   // calibrat în Edge (14.12.2026): ~29 de rânduri estimate umplu pagina până la marginea de jos; 28 lasă o marjă
 })
 
 // ordinea câmpurilor la lipire (TAB): data ; faza ; identificare ; planșa ; concluzii ; se poate trece la ; număr
@@ -83,18 +79,9 @@ export function textePvLiber(r, ctx, cfg = CONFIG_PVLA_LIBER) {
   }
 }
 
-// Estimarea rândurilor de text ale TUTUROR câmpurilor variabile ale paginii (review #1420): antetul (obiectivul + tronsonul, font mai mic), rândul cu nr. și
-// data, faza, identificarea, proiectul + planșa, concluziile, „se poate trece la”. Titlul și blocul semnăturilor au înălțime fixă (numele sub rubrică au bloc
-// fix; un nume care nu încape = eroare la randare). Estimarea e PRUDENTĂ (caractere pe rând sub media reală); verificarea sigură rămâne randarea paginii.
-export function liniiEstimate(t, ctx = {}, cfg = CONFIG_PVLA_LIBER) {
-  const l = (s, eticheta = 0, cpl = cfg.caracterePeLinie) => Math.max(1, Math.ceil((String(s || '').length + eticheta) / cpl))
-  const antet = l(`${ctx?.obiectiv || ''} TRONSON ${t.tronson || ''}`, 14, cfg.caracterePeLinieAntet) - 1   // primul rând al antetului e în spațiul fix
-  return antet + l(`Nr. ${t.numar} Data ${t.data}`, 0, cfg.caracterePeLinie) - 1 + l(t.faza, 38) + l(t.identificare, 58) + l(`${t.proiect} ${t.plansa}`, 150)
-    + l(t.concluzie, 11) + (t.seTrece ? l(t.seTrece, 20) : 0)
-}
-
 // ── 5. rezumatul înaintea generării ──
-export function rezumatLiber({ validare, proiect, plansa, tronsonNr, obiectiv }, cfg = CONFIG_PVLA_LIBER) {
+// „încape pe o pagină” NU se estimează aici: se MĂSOARĂ pe pagina reală în fereastră (paginiCareNuIncap, ctcGenerarePvlaLiberPdf.js)
+export function rezumatLiber({ validare, proiect, plansa }, cfg = CONFIG_PVLA_LIBER) {
   const ok = validare?.ok || []
   const av = []
   if (!txt(proiect)) av.push('Numărul proiectului nu e completat: pe PV rămân puncte.')
@@ -102,8 +89,6 @@ export function rezumatLiber({ validare, proiect, plansa, tronsonNr, obiectiv },
   if (faraPlansa) av.push(`Planșa nu e completată (nici comună, nici pe rând) la ${faraPlansa} PV-uri: pe ele rămân puncte.`)
   const faraNumar = ok.filter(r => !txt(r.numar)).length
   if (faraNumar) av.push(`${faraNumar} PV-uri fără număr: pe PV rămân puncte.`)
-  const lungi = ok.filter(r => liniiEstimate(textePvLiber(r, { proiect, plansa, tronsonNr }, cfg), { obiectiv }, cfg) > cfg.liniiDisponibile).map(r => r.index + 1)
-  if (lungi.length) av.push(`Text posibil prea lung pentru o pagină la rândurile ${lungi.join(', ')}: scurtează-l, altfel generarea se oprește dacă pagina nu încape.`)
   return {
     nrPv: ok.length,
     cuPlansaProprie: ok.filter(r => txt(r.plansa)).length,

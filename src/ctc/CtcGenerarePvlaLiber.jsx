@@ -11,12 +11,12 @@ import { TIPURI_GENERARE, propuneTronson, decizieCiorna, antetDocument } from '.
 import { dreptGenerare, tronsoaneProiect, ataseazaCiorna } from './ctcGenerareSuduraDb.js'
 import { tronsonDinCod } from './ctcGenerareIzolatie.js'
 import { CONFIG_PVLA_LIBER, randGolLiber, randNeatinsLiber, parseazaLipireLiber, valideazaRanduriLiber, rezumatLiber } from './ctcGenerarePvlaLiber.js'
-import { genereazaPdfLiber } from './ctcGenerarePvlaLiberPdf.js'
+import { genereazaPdfLiber, paginiCareNuIncap, paginaPvLiberHtml } from './ctcGenerarePvlaLiberPdf.js'
 
 const unicNou = () => `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
 const tabelGol = (r) => r.length === 1 && randNeatinsLiber(r[0])
 
-export default function CtcGenerarePvlaLiber({ tip, carte, doc, profile, onClose, onAtasat, genereazaPdf = genereazaPdfLiber, cfg = CONFIG_PVLA_LIBER }) {
+export default function CtcGenerarePvlaLiber({ tip, carte, doc, profile, onClose, onAtasat, genereazaPdf = genereazaPdfLiber, masoara = paginiCareNuIncap, cfg = CONFIG_PVLA_LIBER }) {
   const [randuri, setRanduri] = useState([randGolLiber()])
   const [lipire, setLipire] = useState({ text: '', erori: [], adaugate: null })
   const [baza, setBaza] = useState({ stare: 'incarc' })
@@ -54,9 +54,22 @@ export default function CtcGenerarePvlaLiber({ tip, carte, doc, profile, onClose
 
   const tronson = useMemo(() => (baza.tronsoane || []).find(t => t.id === tronsonId) || null, [baza, tronsonId])
   const validare = useMemo(() => valideazaRanduriLiber(randuri), [randuri])
-  const rezumat = useMemo(() => rezumatLiber({ validare, proiect: comune.proiect, plansa: comune.plansa, tronsonNr: tronson ? tronsonDinCod(tronson.cod) : '',
-    obiectiv: tronson ? antetDocument(carte, tronson).obiectiv : '' }, cfg), [validare, comune, cfg, tronson, carte])
+  const rezumat = useMemo(() => rezumatLiber({ validare, proiect: comune.proiect, plansa: comune.plansa }, cfg), [validare, comune, cfg])
   const dec = decizieCiorna(doc, carte.id)
+
+  // măsurarea reală a paginilor (aceeași machetă ca PDF-ul), la fiecare schimbare a rândurilor / câmpurilor comune / numelor; rezultatul unei măsurări
+  // vechi se ignoră (token). → { stare: 'gata' | 'masoara' | 'eroare', lungi: [numerele rândurilor din tabel] }
+  const [masurare, setMasurare] = useState({ stare: 'gata', lungi: [] })
+  const tokMas = useRef(0)
+  useEffect(() => {
+    const t = ++tokMas.current
+    if (!tronson || !validare.ok.length) { setMasurare({ stare: 'gata', lungi: [] }); return }
+    const ctx = { tronsonNr: tronsonDinCod(tronson.cod), proiect: comune.proiect, plansa: comune.plansa, obiectiv: antetDocument(carte, tronson).obiectiv, semnatari }
+    setMasurare(m => ({ ...m, stare: 'masoara' }))
+    Promise.resolve().then(() => masoara(validare.ok.map(r => paginaPvLiberHtml(r, ctx, cfg))))
+      .then(nr => { if (t === tokMas.current && viu.current) setMasurare({ stare: 'gata', lungi: (nr || []).map(k => validare.ok[k - 1]?.index + 1).filter(Boolean) }) })
+      .catch(() => { if (t === tokMas.current && viu.current) setMasurare({ stare: 'eroare', lungi: [] }) })
+  }, [validare, comune, semnatari, tronson, carte, cfg, masoara])
 
   const oprit = !tip || !TIPURI_GENERARE[tip] ? 'Tipul poziției nu e cunoscut.' : baza.stare !== 'gata' ? 'se încarcă'
     : baza.drept === null ? 'Dreptul de scriere în cartea CTC / accesul la proiect nu s-a putut verifica: reîncearcă.'
@@ -168,6 +181,8 @@ export default function CtcGenerarePvlaLiber({ tip, carte, doc, profile, onClose
               <div style={{ fontWeight: 700 }}>Rezumat: {rezumat.nrPv} procese-verbale{rezumat.cuPlansaProprie ? ` · ${rezumat.cuPlansaProprie} cu planșa lor` : ''}{rezumat.cuSeTrece ? ` · ${rezumat.cuSeTrece} cu „se poate trece la”` : ''}</div>
               {validare.erori.length > 0 && <div style={{ fontSize: 11.5, color: G.yellow, marginTop: 4 }}>• {validare.erori.length} rânduri incomplete (vezi tabelul): generarea e oprită până se completează sau se șterg.</div>}
               {rezumat.avertismente.map((n, i) => <div key={i} style={{ fontSize: 11.5, color: G.yellow, marginTop: 4 }}>• {n}</div>)}
+              {masurare.lungi.length > 0 && <div data-prea-lung="1" style={{ fontSize: 11.5, color: G.yellow, marginTop: 4 }}>• Textul nu încape pe o pagină la rândurile {masurare.lungi.join(', ')} (măsurat pe pagină): scurtează-l, altfel generarea se oprește.</div>}
+              {masurare.stare === 'eroare' && <div style={{ fontSize: 11.5, color: G.yellow, marginTop: 4 }}>• Paginile nu s-au putut măsura înainte de generare; verificarea se face oricum la generare.</div>}
             </div>
           )}
         </>

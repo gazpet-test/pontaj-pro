@@ -1,6 +1,6 @@
 // Teste — generatoarele PVLA cu texte pe rând („montaj fir conductă”, „tragere în gaura forată”): logica pură + macheta. Date sintetice.
 import { describe, it, expect } from 'vitest'
-import { tipPvlaLiber, TIPURI_PVLA_LIBER, parseazaLipireLiber, valideazaRanduriLiber, textePvLiber, rezumatLiber, CONFIG_PVLA_LIBER, liniiEstimate } from './ctcGenerarePvlaLiber.js'
+import { tipPvlaLiber, TIPURI_PVLA_LIBER, parseazaLipireLiber, valideazaRanduriLiber, textePvLiber, rezumatLiber, CONFIG_PVLA_LIBER } from './ctcGenerarePvlaLiber.js'
 import { genereazaPdfLiber, paginaPvLiberHtml } from './ctcGenerarePvlaLiberPdf.js'
 import { paginaPvPatHtml } from './ctcGenerarePatPdf.js'
 import { tipGenerare, TIPURI_GENERARE, decizieCiorna } from './ctcGenerareSudura.js'
@@ -81,19 +81,6 @@ describe('validare, texte, rezumat', () => {
     expect(rz.avertismente.join(' ')).toMatch(/proiectului/)
     expect(rz.avertismente.join(' ')).toMatch(/la 1 PV-uri/)
     expect(rz.avertismente.join(' ')).toMatch(/2 PV-uri fără număr/)
-  })
-  it('text foarte lung → avertisment cu numărul rândului; 600 de caractere la concluzii nu dau avertisment', () => {
-    const rs = valideazaRanduriLiber([
-      { data: 'd', faza: 'f'.repeat(200), identificare: 'i', concluzii: 'cuvânt '.repeat(86), plansa: 'p' },
-      { data: 'd', faza: 'f '.repeat(600), identificare: 'i '.repeat(300), concluzii: 'c '.repeat(900), seTrece: 's '.repeat(300), plansa: 'p' },
-    ])
-    const rz = rezumatLiber({ validare: rs, proiect: 'P', plansa: 'p' })
-    expect(rz.avertismente.find(x => /prea lung/.test(x))).toMatch(/rândurile 2:/)
-    expect(liniiEstimate(textePvLiber(rs.ok[0], { proiect: 'P' }))).toBeLessThanOrEqual(CONFIG_PVLA_LIBER.liniiDisponibile)
-    // obiectivul lung din antet intră în estimare: același rând, cu un obiectiv foarte lung, trece pragul
-    const scurt = valideazaRanduriLiber([{ data: 'd', faza: 'f '.repeat(150), identificare: 'i', concluzii: 'c '.repeat(700), plansa: 'p' }])
-    expect(rezumatLiber({ validare: scurt, proiect: 'P', plansa: 'p', obiectiv: '' }).avertismente.some(x => /prea lung/.test(x))).toBe(false)
-    expect(rezumatLiber({ validare: scurt, proiect: 'P', plansa: 'p', obiectiv: 'O '.repeat(600) }).avertismente.some(x => /prea lung/.test(x))).toBe(true)
   })
 })
 
