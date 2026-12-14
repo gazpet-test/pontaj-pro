@@ -48,3 +48,14 @@ export function caleStorage({ prefix, dataMail, messageId, numeFisier }) {
   const yyyy = d.getFullYear(), mm = String(d.getMonth() + 1).padStart(2, '0')
   return `${prefix}/${yyyy}/${mm}/${String(messageId).slice(-8)}_${storageKeySafe(numeFisier)}`
 }
+
+/**
+ * Eroarea Storage „obiectul există deja” la o încărcare fără suprascriere (upsert: false).
+ * Storage răspunde cu 409 și `Duplicate` / „The resource already exists”; orice altă eroare rămâne eroare.
+ */
+export function eObiectExistent(err) {
+  if (!err || typeof err !== 'object') return false
+  const cod = String(err.statusCode ?? err.status ?? '')
+  const text = String(err.error ?? '') + ' ' + String(err.message ?? '')
+  return cod === '409' || /\bDuplicate\b/.test(text) || /resource already exists/i.test(text)
+}

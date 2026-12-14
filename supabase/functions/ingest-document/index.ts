@@ -9,6 +9,10 @@
 //    documente_de_repartizat (fișierul sub _de_repartizat/AAAA/LL/), NU într-un proiect ghicit. Repartizarea o face
 //    un om din Execuție (fn_doc_repartizeaza). Dedup pe (gmail_message_id, nume_fisier).
 //  - x-ingest-secret comparat în timp constant.
+// v18 (14.12.2026): încărcarea în Storage NU mai suprascrie (upsert: false). Un al doilea apel pentru aceeași cheie
+//    (reîncercare după timeout, apel dublu) nu poate schimba conținutul unui document deja înregistrat: dacă obiectul
+//    există, conținutul primit se ignoră și se merge mai departe la inserarea protejată de indexul unic (rând existent
+//    = „duplicat”; obiect rămas orfan de la o încercare picată = primește acum rândul lui).
 // Fișa de securitate (CLAUDE.md pct. 7):
 //  (a) conținut extern: atașamente și metadate de mail (expeditor, subiect) — stocate ca date, niciodată interpretate;
 //  (b) scrie: Storage documente-proiect + documente_proiect / documente_de_repartizat; nu trimite mail, nu atinge bani/drepturi;
@@ -16,7 +20,7 @@
 //  (d) pornire: doar cu INGEST_SECRET (Apps Script); verify_jwt cere și cheia anon;
 //  (e) repartizarea din coadă cere om (owner / acces explicit executie) — nimic automat.
 import { createClient } from 'jsr:@supabase/supabase-js@2'
-import { esteDeRepartizat, parseCandidati, egalConstant, caleStorage, dataSigura, SLUG_DE_REPARTIZAT } from './candidati.js'
+import { esteDeRepartizat, parseCandidati, egalConstant, caleStorage, dataSigura, eObiectExistent, SLUG_DE_REPARTIZAT } from './candidati.js'
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
@@ -65,8 +69,8 @@ Deno.serve(async (req) => {
     if (!bytes) return json({ ok: false, error: 'base64_invalid' }, 400)
     const storagePath = caleStorage({ prefix: SLUG_DE_REPARTIZAT, dataMail, messageId, numeFisier })
     const { error: upErr } = await sb.storage.from('documente-proiect')
-      .upload(storagePath, bytes, { contentType: p.mime_type || 'application/octet-stream', upsert: true })
-    if (upErr) return json({ ok: false, error: 'storage_upload', detaliu: upErr.message }, 500)
+      .upload(storagePath, bytes, { contentType: p.mime_type || 'application/octet-stream', upsert: false })
+    if (upErr && !eObiectExistent(upErr)) return json({ ok: false, error: 'storage_upload', detaliu: upErr.message }, 500)
     const { data: row, error: insErr } = await sb.from('documente_de_repartizat').insert({
       sursa: 'gmail', gmail_message_id: messageId, nume_fisier: numeFisier, mime_type: p.mime_type || null,
       marime_bytes: bytes.length, expeditor: p.expeditor || null, subiect: p.subiect || null,
@@ -106,8 +110,8 @@ Deno.serve(async (req) => {
 
   const { error: upErr } = await sb.storage
     .from('documente-proiect')
-    .upload(storagePath, bytes, { contentType: p.mime_type || 'application/octet-stream', upsert: true })
-  if (upErr) return json({ ok: false, error: 'storage_upload', detaliu: upErr.message }, 500)
+    .upload(storagePath, bytes, { contentType: p.mime_type || 'application/octet-stream', upsert: false })
+  if (upErr && !eObiectExistent(upErr)) return json({ ok: false, error: 'storage_upload', detaliu: upErr.message }, 500)
 
   const { data: row, error: insErr } = await sb
     .from('documente_proiect')
