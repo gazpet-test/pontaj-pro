@@ -21,6 +21,19 @@ export const LIMITE = Object.freeze({
 export const ANTET_1 = Object.freeze(['Nr', '', 'Document', '.Parteneri', '.Articole stoc', '.Gestiuni', '.CONTRACT', 'Inca', 'drare', '.TRONSON', '.Plan conturi', '.Personal'])
 export const ANTET_2 = Object.freeze(['crt', 'Nr', 'Data', '', '', '', '', 'Venit', 'Chelt', '', '', ''])
 export const COLOANE = Object.freeze(['nr_crt', 'document_nr', 'document_data', 'partener', 'articol', 'gestiune', 'contract_brut', 'venit', 'cheltuiala', 'tronson', 'cont', 'persoana_nume'])
+// Forma antetului pentru registrul de profiluri (rapoarte/registru.mjs, WINMENTOR_IMPORT.md §1): construită din ACELEAȘI constante ca verificarea din
+// parseazaWorkbook (ANTET_1 / ANTET_2), deci o singură sursă. Fiecare variantă = o semnătură EXACTĂ a aceluiași profil (nu potrivire aproximativă): a doua e
+// forma pe care parserul o acceptă deja, B1 = „Document” (celula îmbinată B1:C1 din unele exporturi).
+export const SEMNATURA_ANTET = Object.freeze({
+  foi_vizibile: 1,
+  coloane: ANTET_1.length,
+  variante: Object.freeze([
+    Object.freeze([ANTET_1, ANTET_2]),
+    Object.freeze([Object.freeze(ANTET_1.map((v, i) => (i === 1 ? ANTET_1[2] : v))), ANTET_2]),
+  ]),
+})
+// Tipul de raport pe care îl recunoaște subiectExport (gramatica subiectului de mai jos): registrul îl compară cu tipul detectat din fișier.
+export const TIP_SUBIECT = 'analiza_descriptiva'
 const SCARA = 10000n
 const MAX_INTREG = 10n ** 12n
 
@@ -273,3 +286,4 @@ export function subiectExport(subiect) {
   return { luna: `${m[2]}-${String(LUNI.indexOf(m[1]) + 1).padStart(2, '0')}-01`, varianta: m[3] === 'finala' ? 'final' : 'intermediar' }
 }
 export const litereColoana = litere
+export const decodeazaRefCelula = decodeazaRef

@@ -24,6 +24,13 @@ pe (societate, luna) (I2) - NU se schimba cheia lock-ului.
 - Rapoarte candidate (PRESUPUNERE, de confirmat cu contabilitatea, cu exemple reale puse in paw-data, nu in repo): balanta de verificare, jurnale
   cumparari/vanzari, fisa de cont, stocuri pe gestiuni, imobilizari. Salarii/state de plata: NU se importa in marja (decizie owner D-F).
 - Fiecare parser valideaza intregul contract al celulelor si respinge forme necunoscute; `UNIQUE` pe semnatura se defineste fata de profiluri active/retrase.
+- **F1 (implementat, fara migrare)**: `supabase/functions/_shared/rapoarte/registru.mjs`. Semnatura = sha256 peste JSON-ul canonic `{algoritm: 'antet_v1',
+  foi_vizibile, coloane, antet}`: nr. foilor vizibile; primele 2 randuri ale primei foi vizibile, normalizate cu `norm` din parser (§5.1); coloane = 1 + ultima
+  coloana cu o celula nevida ORIUNDE in foaie. Un singur profil (`wme_analiza_descriptiva_v1`, familia `miscari_dimensiuni`) cu doua semnaturi exacte: antetul din
+  §5.1 (B1 gol) si forma deja acceptata de parser (B1 = "Document"). Forma vine din parser (`SEMNATURA_ANTET`), semnaturile scrise in registru se recalculeaza
+  la validare; coliziune (inclusiv cu un profil retras), cod duplicat sau semnatura neconcordanta = registru invalid, nu se proceseaza nimic. Rezultat:
+  profil | `FORMAT_NECUNOSCUT` | `AMBIGUU` | `REGISTRU_INVALID`; importul se invalideaza cu `raport_validare = {cod, semnatura, nr_foi, nr_foi_vizibile,
+  nr_coloane}` si motiv fix (fara text din fisier). Tipul din subiectul mailului (`analiza_descriptiva`) se compara cu cel detectat: diferit = `NEPOTRIVIT`.
 
 ## 2. Departamente si centre de cost - axa ortogonala, inghetata in snapshot
 - Exportul nu are coloana de departament. Departamentul = axa separata (ca destinatia si clasa), `departament_cod` + `departament_sursa` pe linia snapshot;

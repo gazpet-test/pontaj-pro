@@ -10,7 +10,10 @@
 // loturi → sigilare. Orice eroare DUPĂ creare → intern_invalideaza (durabil); înainte de creare → 4xx, nimic în BD (obiectul urcat se șterge: refuz determinist).
 // L05: rezultatul necunoscut (5xx / rețea) al unui RPC NU se tratează ca eșec: se raportează `necunoscut`, importul rămâne în 'procesare' (job-ul de timeout îl
 // invalidează după 1 h) și clientul poate relua cu aceeași cerere_id (idempotent).
-import { PARSER_VERSIUNE, LIMITE, inspecteazaZip, parseazaWorkbook, loturi } from './wmeAnalizaDescriptiva.mjs'
+// Parserul se alege prin registrul de profiluri (rapoarte/registru.mjs, WINMENTOR_IMPORT.md §1, F1): semnătura exactă a formei fișierului → profil; zero / mai
+// multe profiluri → import invalid durabil cu DOAR amprenta + numărători (fără text de antet, fără rânduri de date). Arhiva, limitele și loturile rămân comune.
+import { PARSER_VERSIUNE, LIMITE, inspecteazaZip, loturi } from './wmeAnalizaDescriptiva.mjs'
+import { detecteaza, verificaTipSubiect, raportDetectie, MOTIVE } from './rapoarte/registru.mjs'
 
 export const CAPABILITATE_PROPUNE = 'financiar.contab_propune'
 export const IDENTITATE_PROPUNE = 'edge:contab-expert-propune', IDENTITATE_REIA = 'edge:contab-expert-reia'
@@ -49,7 +52,7 @@ export function felEroareRpc(r) {
  * Parsează octeții și împinge liniile în staging pentru un import deja creat (comun lui propune și reia).
  * Întoarce { status, body }. Orice refuz al parserului sau al unui lot → intern_invalideaza (comis), răspuns 422 cu `cod: 'INVALID'`.
  */
-export async function proceseazaImport({ importId, actor, bytes, sha256, identitate }, deps) {
+export async function proceseazaImport({ importId, actor, bytes, sha256, identitate, tipSubiect = null }, deps) {
   const invalideaza = async (motiv, raport) => {
     const r = await deps.rpcServer('contab_expert_intern_invalideaza', { p_import_id: importId, p_motiv: motiv, p_raport: raport ?? null, p_identitate_tehnica: identitate, p_actor: actor })
     if (r?.error) return out(felEroareRpc(r) === 'cert' ? 500 : 503, 'invalidare_neconfirmata', { import_id: importId, motiv })
@@ -57,7 +60,14 @@ export async function proceseazaImport({ importId, actor, bytes, sha256, identit
   }
   let wb
   try { wb = deps.citesteWorkbook(bytes) } catch (e) { return invalideaza('fisier corupt sau necitibil: ' + String(e?.message || e).slice(0, 200), { probleme: ['fisier corupt sau necitibil'] }) }
-  const p = parseazaWorkbook(wb, { sha256 })
+  let profil
+  try { profil = await detecteaza(wb) } catch { return invalideaza(MOTIVE.DETECTIE_ESUATA, { cod: 'DETECTIE_ESUATA' }) }
+  if (profil.eroare) return invalideaza(MOTIVE[profil.eroare] || MOTIVE.FORMAT_NECUNOSCUT, raportDetectie(profil))
+  // tipul din subiectul mailului (dacă există) trebuie să COINCIDĂ cu tipul detectat; omul nu alege tipul
+  if (verificaTipSubiect(profil, tipSubiect) === 'nepotrivit') {
+    return invalideaza(MOTIVE.NEPOTRIVIT, { cod: 'NEPOTRIVIT', cod_parser: profil.cod_parser, tip_detectat: profil.tip_subiect, tip_subiect: tipSubiect })
+  }
+  const p = profil.parseaza(wb, { sha256 })
   if (!p.ok) return invalideaza(p.motiv, { probleme: [p.motiv], detalii: p.detalii ?? {} })
   let inserate = 0, existente = 0
   for (const lot of loturi(p.linii)) {
@@ -101,7 +111,7 @@ const esteDejaUrcat = e => Number(e?.statusCode ?? e?.status) === 409 || /alread
 export async function propuneCaActor({ actor, cerere, identitate = IDENTITATE_PROPUNE }, deps) {
   if (!UUID.test(String(actor || ''))) return out(500, 'actor_invalid')
   if (!cerere || typeof cerere !== 'object') return out(400, 'cerere_invalida')
-  const { luna, varianta, perioada_pana, cerere_id, fisier_nume, bytes, gmail_message_id = null, obiect_uuid = null } = cerere
+  const { luna, varianta, perioada_pana, cerere_id, fisier_nume, bytes, gmail_message_id = null, obiect_uuid = null, tip_subiect = null } = cerere
   if (!LUNA.test(String(luna || ''))) return out(400, 'cerere_invalida', { camp: 'luna' })
   if (!['intermediar', 'final'].includes(varianta)) return out(400, 'cerere_invalida', { camp: 'varianta' })
   if (varianta === 'intermediar' && !ZI.test(String(perioada_pana || ''))) return out(400, 'cerere_invalida', { camp: 'perioada_pana' })
@@ -109,6 +119,8 @@ export async function propuneCaActor({ actor, cerere, identitate = IDENTITATE_PR
   if (typeof fisier_nume !== 'string' || !fisier_nume.trim() || fisier_nume.length > 300 || !/\.xlsx$/i.test(fisier_nume)) return out(400, 'cerere_invalida', { camp: 'fisier_nume' })
   if (gmail_message_id !== null && !/^[A-Za-z0-9_-]{1,64}$/.test(String(gmail_message_id))) return out(400, 'cerere_invalida', { camp: 'gmail_message_id' })
   if (obiect_uuid !== null && !UUID.test(String(obiect_uuid))) return out(400, 'cerere_invalida', { camp: 'obiect_uuid' })
+  // tipul de raport din subiectul mailului (pus de contabExpertMail, nu de om): cod scurt; se compară cu tipul detectat DUPĂ creare (nepotrivit = invalid durabil)
+  if (tip_subiect !== null && !/^[a-z][a-z0-9_]{2,60}$/.test(String(tip_subiect))) return out(400, 'cerere_invalida', { camp: 'tip_subiect' })
   if (!(bytes instanceof Uint8Array) || bytes.length === 0) return out(400, 'cerere_invalida', { camp: 'fisier' })
   if (bytes.length > LIMITE.fisier_comprimat) return out(413, 'fisier_prea_mare', { limita: LIMITE.fisier_comprimat })
   const z = await inspecteazaZip(bytes)
@@ -136,7 +148,7 @@ export async function propuneCaActor({ actor, cerere, identitate = IDENTITATE_PR
     await sterge()   // aceeași cerere, deja creată: fișierul ei e deja în storage (același sha)
     if (d.stare !== 'procesare') return out(200, 'existent', { import_id: d.import_id, stare: d.stare })
   }
-  return proceseazaImport({ importId: d.import_id, actor, bytes, sha256, identitate }, deps)
+  return proceseazaImport({ importId: d.import_id, actor, bytes, sha256, identitate, tipSubiect: tip_subiect }, deps)
 }
 
 /** contab-expert-reia: tentativă nouă din fișierul unui import propus / activ; `cerere` = { sursa_id, cerere_id }. Fișierul se citește din storage. */

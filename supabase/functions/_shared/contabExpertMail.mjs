@@ -16,7 +16,7 @@
 // Poarta fluxului (contab_config_flux.flux_nou_activ) se verifică ÎNAINTEA oricărei citiri din Gmail / scrieri în storage, pe toate cele trei căi (L18 / L20).
 // Fișa a–e: în antetul funcției edge (contab-expert-mail/index.ts) și în docs/FINANCIAR/IMPORT_EXPERT_MAIL.md.
 import { propuneCaActor, poartaPropune, felEroareRpc } from './contabExpertHandler.mjs'
-import { subiectExport, LIMITE, SUBIECT_MAX } from './wmeAnalizaDescriptiva.mjs'
+import { subiectExport, LIMITE, SUBIECT_MAX, TIP_SUBIECT } from './wmeAnalizaDescriptiva.mjs'
 
 export const IDENTITATE_MAIL = 'edge:contab-expert-mail'
 export const ZILE_CRON = 10                         // fereastra cronului: mesajele din ultimele zile (rulările ratate se recuperează; dedup pe id-ul mesajului)
@@ -214,12 +214,15 @@ export async function cauta({ jwt, cerere }, deps) {
   return out(200, 'ok', { interogare: q, de_la, pagina, urmatoarea_pagina: pg.next, partial: pg.next !== null, mesaje: mesaje.map(faraIntern) })
 }
 
-/** Atașamentul unui mesaj potrivit → cererea pentru propuneCaActor (fără cerere_id / obiect_uuid: le pune apelantul). */
+/**
+ * Atașamentul unui mesaj potrivit → cererea pentru propuneCaActor (fără cerere_id / obiect_uuid: le pune apelantul). Un mesaj e „potrivit” doar dacă subiectul
+ * trece gramatica subiectExport, deci tipul din subiect = TIP_SUBIECT; registrul îl compară cu tipul detectat din fișier (nepotrivit → import invalid).
+ */
 async function cerereDinMesaj(m, deps) {
   let bytes
   try { bytes = await deps.gmail.atasament(m.id, m.atasament.attachmentId) } catch (e) { return { eroare: out(502, 'gmail_indisponibil', { pas: 'atasament', detaliu: String(e?.message || e).slice(0, 120) }) } }
   if (!(bytes instanceof Uint8Array) || !bytes.length) return { eroare: out(502, 'gmail_indisponibil', { pas: 'atasament', detaliu: 'atasament gol' }) }
-  return { cerere: { luna: m.luna, varianta: m.varianta, perioada_pana: m.varianta === 'intermediar' ? perioadaPanaDinMail(m.luna, m.data_ms) : null, fisier_nume: m.atasament.nume, bytes, gmail_message_id: m.id } }
+  return { cerere: { luna: m.luna, varianta: m.varianta, perioada_pana: m.varianta === 'intermediar' ? perioadaPanaDinMail(m.luna, m.data_ms) : null, fisier_nume: m.atasament.nume, bytes, gmail_message_id: m.id, tip_subiect: TIP_SUBIECT } }
 }
 
 /** preia: un om cu contab_propune preia atașamentul unui mesaj ales → import PROPUS (același flux ca încărcarea manuală). Poarta fluxului înaintea Gmail / storage. */
