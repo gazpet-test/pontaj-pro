@@ -6,9 +6,16 @@
 // ID = UID-ul din .xml. Antetul e în engleză (numele câmpurilor MS Project), ca maparea din Import Wizard să fie automată.
 // Runda 2 (r1 Jak): data de start = cea a CALCULULUI (snapshot.data_start), calendarul versiunii cu excepțiile lui scrise
 // în foaia „Instrucțiuni” (aceeași listă ca în .xml), separatorul ales în ecran, rândurile orfane pe primul nivel.
+// Runda 3 (r2 Jak, 3 × P1) — exportul NU ghicește: calendarul și datele se acceptă doar dacă sunt DOVEDITE coerente cu calculul.
+//   contextCalcul: ce a primit motorul, din snapshot (parametri prezent = demonstrat; lipsă = necunoscut, nu „implicit”);
+//   campuriInvalide: fiecare câmp de care depinde exportul, validat strict (lipsă ≠ valoare implicită);
+//   nepotriviriCalcul: CPM-ul refăcut din rețeaua pozițiilor + datele pe axa reconstruită (aceeași regulă ca motorul, momente.js)
+//   trebuie să dea EXACT valorile salvate. Orice abatere: .xml refuzat, Excel cu avertisment vizibil (sus în „Instrucțiuni” + toast).
 // ════════════════════════════════════════════════════════════════
 
 import { creeazaCalendar, creeazaAxa, dinIso } from './calendar.js'
+import { valideazaStructura, calculeazaCPM } from './cpm.js'
+import { dateDinIndex, dateSiMomente } from './momente.js'
 import { exceptiiCalendar, intervalExceptii } from './mspdi.js'
 
 export const ANTET_MS_PROJECT = ['ID', 'Name', 'Duration', 'Start', 'Finish', 'Predecessors', 'Resource Names', 'Outline Level', 'WBS',
@@ -45,23 +52,136 @@ const isoLocal = (d) => `${d.getFullYear()}-${doua(d.getMonth() + 1)}-${doua(d.g
 const fmtIso = (iso) => (RE_ZI.test(String(iso ?? '')) ? `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(0, 4)}` : '—')
 const ziValida = (iso) => { if (!RE_ZI.test(String(iso ?? ''))) return false; try { dinIso(iso); return true } catch { return false } }
 
-// Calendarul versiunii (grafic_versiuni.snapshot.parametri.calendar): null / lipsă = necunoscut; altă formă decât obiect = refuz (nu ghicim excepțiile)
-function calendarVersiune(calendar) {
-  if (calendar != null && (typeof calendar !== 'object' || Array.isArray(calendar))) throw new Error('calendarul versiunii are o formă necunoscută — nu se exportă')
-  return creeazaCalendar(calendar || {})
+const obiect = (v) => v != null && typeof v === 'object' && !Array.isArray(v)
+
+// (r2 Jak P1 nr. 1) Ce a primit EXACT motorul la calculul versiunii, citit din snapshot-ul ei. Workerul (worker/grafic-automat, rezultatMotor)
+// scrie snapshot.data_start = data de start dată motorului și snapshot.parametri = parametrii efectivi, din care motorul ia calendar,
+// executant_propriu și subcontractanti. Deci:
+//   parametri prezent ca obiect → contextul e DEMONSTRAT; o cheie lipsă din el = implicitul motorului, aplicat cu EXACT regula din
+//     calculeazaGrafic (calendar: `parametri.calendar || {}`; executant: `|| 'Gazpet'`; subcontractanți: listă sau []);
+//   snapshot / parametri lipsă sau de altă formă, data de start lipsă / invalidă, calendar de altă formă / invalid → NECUNOSCUT
+//     (motivele în `probleme`): .xml refuzat, Excel cu avertisment. Nu se presupune nimic.
+export function contextCalcul(snapshot) {
+  const probleme = []
+  if (!obiect(snapshot)) probleme.push('snapshot-ul versiunii lipsește')
+  else if (!obiect(snapshot.parametri)) probleme.push('parametrii calculului lipsesc din snapshot-ul versiunii')
+  const par = probleme.length ? null : snapshot.parametri
+  const dataStart = obiect(snapshot) ? snapshot.data_start : undefined
+  if (!ziValida(dataStart)) probleme.push(dataStart == null || dataStart === '' ? 'data de start a calculului lipsește din versiune' : `data de start a calculului („${dataStart}”) e invalidă`)
+  let calendar = null, cal = null
+  if (par) {
+    const c = par.calendar || {}
+    if (!obiect(c)) probleme.push('calendarul versiunii are o formă necunoscută')
+    else {
+      try { cal = creeazaCalendar(c); calendar = c } catch (e) { probleme.push(`calendarul versiunii e invalid (${e?.message || e})`) }
+    }
+  }
+  return {
+    cunoscut: probleme.length === 0, probleme, dataStart: ziValida(dataStart) ? dataStart : null, calendar, cal,
+    propriu: String(par?.executant_propriu || 'Gazpet').trim(),
+    subcontractanti: Array.isArray(par?.subcontractanti) ? par.subcontractanti.map(s => String(s).trim()) : [],
+  }
 }
 
+// (r2 Jak P1 nr. 3) Câmpurile de care depinde exportul, validate strict pe fiecare poziție: lipsă sau alt tip = problemă numită
+// (cod + câmp), niciodată înlocuit cu o valoare implicită (`predecesori` lipsă NU e `[]`).
+const INTREGI = ['nivel', 'durata', 'es', 'ef', 'ls', 'lf', 'marja']
+const BOOLEENE = ['rezumat', 'jalon', 'critic', 'limitat_la_start']
+const ZILE = ['start', 'final', 'ls_data', 'lf_data']
+const MOMENTE = ['start_moment', 'final_moment']
+export function campuriInvalide(pozitii) {
+  if (!Array.isArray(pozitii) || !pozitii.length) return ['pozițiile lipsesc']
+  const probleme = [], coduri = new Set()
+  pozitii.forEach((p, i) => {
+    if (!obiect(p)) { probleme.push(`poziția ${i + 1}: nu e obiect`); return }
+    const cod = typeof p.cod === 'string' && p.cod.trim() !== '' ? p.cod : null
+    const cine = cod ?? `poziția ${i + 1}`
+    const rau = (camp, cum) => probleme.push(`${cine}: „${camp}” ${cum}`)
+    if (!cod) rau('cod', 'lipsește sau nu e text')
+    else if (coduri.has(cod)) rau('cod', 'e dublat')
+    else coduri.add(cod)
+    if (!(p.parinte === null || (typeof p.parinte === 'string' && p.parinte.trim() !== ''))) rau('parinte', 'lipsește (trebuie null sau un cod)')
+    for (const k of INTREGI) if (!Number.isInteger(p[k])) rau(k, `lipsește sau nu e număr întreg (${JSON.stringify(p[k]) ?? 'lipsă'})`)
+    for (const k of BOOLEENE) if (typeof p[k] !== 'boolean') rau(k, `lipsește sau nu e adevărat / fals (${JSON.stringify(p[k]) ?? 'lipsă'})`)
+    for (const k of ZILE) if (!ziValida(p[k])) rau(k, 'lipsește sau nu e o dată AAAA-LL-ZZ')
+    for (const k of MOMENTE) if (!dataLocala(p[k])) rau(k, 'lipsește sau nu e un moment AAAA-LL-ZZTHH:MM:SS')
+  })
+  // legăturile, după ce toate codurile sunt cunoscute
+  pozitii.forEach((p, i) => {
+    if (!obiect(p)) return
+    const cine = typeof p.cod === 'string' && p.cod.trim() !== '' ? p.cod : `poziția ${i + 1}`
+    if (!Array.isArray(p.predecesori)) { probleme.push(`${cine}: „predecesori” lipsește sau nu e listă`); return }
+    p.predecesori.forEach((q, j) => {
+      const cum = !obiect(q) ? 'nu e obiect'
+        : !(typeof q.de === 'string' && coduri.has(q.de)) ? `„de” (${JSON.stringify(q.de) ?? 'lipsă'}) nu e un cod din grafic`
+        : !TIPURI.has(q.tip) ? `„tip” (${JSON.stringify(q.tip) ?? 'lipsă'}) nu e FS / SS / FF / SF`
+        : !Number.isInteger(q.lag) ? `„lag” (${JSON.stringify(q.lag) ?? 'lipsă'}) nu e număr întreg`
+        : null
+      if (cum) probleme.push(`${cine}: „predecesori”, legătura ${j + 1}: ${cum}`)
+    })
+  })
+  return probleme
+}
+
+// (r2 Jak P1 nr. 2) Pozițiile salvate sunt EXACT calculul motorului pe contextul dat? Refac CPM-ul din rețeaua lor (ierarhie, durate,
+// predecesori) cu funcțiile motorului (valideazaStructura + calculeazaCPM), apoi datele și momentele pe axa reconstruită
+// (creeazaCalendar(calendar) + creeazaAxa(…, data_start)) cu regula unică din momente.js. Întoarce câte un text pe fiecare poziție
+// nepotrivită (cod: câmpurile diferite). Cere câmpuri valide (campuriInvalide gol) și context cunoscut.
+const COMPARATE = ['nivel', 'durata', 'es', 'ef', 'ls', 'lf', 'marja', 'critic', 'limitat_la_start', 'start', 'final', 'ls_data', 'lf_data', 'start_moment', 'final_moment']
+export function nepotriviriCalcul(pozitii, ctx) {
+  if (!ctx?.cunoscut) throw new Error('contextul calculului nu e cunoscut')
+  const activitati = pozitii.map(p => ({ cod: p.cod, parinte: p.parinte, rezumat: p.rezumat, jalon: p.jalon, ...(p.rezumat ? {} : { durata_zile_lucratoare: p.durata }) }))
+  const legaturi = pozitii.flatMap(p => p.predecesori.map(q => ({ de: q.de, la: p.cod, tip: q.tip, lag_zile: q.lag })))
+  const st = valideazaStructura(activitati, legaturi)
+  const fatale = st.probleme.filter(x => x.fatal)
+  if (fatale.length) return fatale.map(x => `structura nu se poate recalcula: ${x.mesaj}`)
+  const cpm = calculeazaCPM(st)
+  if (!cpm.ok) return cpm.probleme.map(x => `rețeaua nu se poate recalcula: ${x.mesaj}`)
+  const adancime = (cod) => { let k = 0, q = st.dupaCod.get(cod).parinte; while (q) { k++; q = st.dupaCod.get(q).parinte } return k }
+  const recalculat = pozitii.map(p => {
+    const x = cpm.rezultate.get(p.cod)
+    return { cod: p.cod, parinte: p.parinte, rezumat: p.rezumat, jalon: p.jalon, nivel: adancime(p.cod), durata: x.d, es: x.es, ef: x.ef, ls: x.ls, lf: x.lf,
+      marja: x.marja, critic: x.critic, limitat_la_start: x.limitat_la_start === true }
+  })
+  let dm
+  try { dm = dateSiMomente(creeazaAxa(ctx.cal, ctx.dataStart), recalculat) } catch (e) { return [`datele nu se pot recalcula: ${e?.message || e}`] }
+  const out = []
+  pozitii.forEach((p, i) => {
+    const asteptat = { ...recalculat[i], ...dm.get(p.cod) }
+    const dif = COMPARATE.filter(k => p[k] !== asteptat[k])
+    if (dif.length) out.push(`${p.cod}: ${dif.map(k => `${k} ${JSON.stringify(p[k])} ≠ ${JSON.stringify(asteptat[k])}`).join(', ')}`)
+  })
+  return out
+}
+
+// Verificarea completă a unei versiuni salvate: context + câmpuri + consistență. `confirmat` = exportul reproduce exact calculul.
+export function verificaVersiune(pozitii, snapshot) {
+  const ctx = contextCalcul(snapshot)
+  const campuri = campuriInvalide(pozitii)
+  const nepotriviri = ctx.cunoscut && !campuri.length ? nepotriviriCalcul(pozitii, ctx) : []
+  return { ctx, campuri, nepotriviri, confirmat: ctx.cunoscut && !campuri.length && !nepotriviri.length }
+}
+
+const primele = (lista, n = 5) => (lista.length > n ? `${lista.slice(0, n).join('; ')} (și încă ${lista.length - n})` : lista.join('; '))
+
 // pozitii = grafic_versiuni.activitati (pozițiile motorului). Opțiuni:
-//   dataStart — snapshot.data_start (data de start a CALCULULUI); lipsă / invalidă = cea mai devreme dată de început din grafic + avertisment
-//   calendar  — snapshot.parametri.calendar ({} = calendarul implicit); null / lipsă = necunoscut → calendarul implicit + avertisment
+//   snapshot  — { data_start, parametri } din grafic_versiuni.snapshot (vezi contextCalcul); lipsă / incomplet = necunoscut → avertisment
 //   separator — „;” sau „,” (ales în ecran, după setarea Windows a calculatorului cu MS Project)
-export function foaieMSProject(pozitii, { propriu = 'Gazpet', separator = ';', dataStart = null, calendar } = {}) {
+// Excel-ul se dă și când versiunea nu se poate confirma (omul poate vrea tabelul), dar cu avertisment vizibil SUS în foaia „Instrucțiuni”
+// (`neconfirmat`) și în toast; datele din foaie sunt cele salvate, calendarul = cel din snapshot sau, dacă e necunoscut, cel implicit.
+export function foaieMSProject(pozitii, { separator = ';', snapshot } = {}) {
   if (!Array.isArray(pozitii)) throw new Error('pozițiile lipsesc — nu se exportă')
   if (separator !== ';' && separator !== ',') throw new Error(`separator necunoscut: ${JSON.stringify(separator)} (; sau ,)`)
-  const cal = calendarVersiune(calendar)
-  const avertismente = []
-  const numeProprii = txt(propriu).toLowerCase()
-  if (calendar == null) avertismente.push('Calendarul cu care s-a calculat versiunea nu e cunoscut — foaia presupune calendarul implicit (luni–vineri, cu sărbătorile legale); verifică datele în MS Project față de coloanele Start / Finish.')
+  const ver = verificaVersiune(pozitii, snapshot)
+  const { ctx } = ver
+  const cal = ctx.cal || creeazaCalendar({})
+  const dataStart = ctx.dataStart
+  const avertismente = [], neconfirmat = []
+  const numeProprii = txt(ctx.propriu).toLowerCase()
+  if (!ctx.cunoscut) neconfirmat.push(`Calendarul și datele versiunii nu se pot confirma (${ctx.probleme.join('; ')}) — foaia presupune ${ctx.cal ? 'calendarul din versiune' : 'calendarul implicit (luni–vineri, cu sărbătorile legale)'}; verifică excepțiile de calendar în MS Project față de coloanele Start / Finish.`)
+  if (ver.campuri.length) neconfirmat.push(`Poziții cu câmpuri lipsă sau greșite (fișierul .xml se refuză): ${primele(ver.campuri)}.`)
+  if (ver.nepotriviri.length) neconfirmat.push(`Datele salvate NU corespund calculului pe calendarul versiunii (versiunea a fost modificată după calcul?) — verifică în MS Project: ${primele(ver.nepotriviri)}.`)
+  avertismente.push(...neconfirmat)
   if (cal.faraSarbatori) avertismente.push('Versiunea e calculată FĂRĂ sărbătorile legale (setare doar pentru diagnoză) — graficul nu e de depus, iar excepțiile de calendar de mai sus nu conțin sărbătorile.')
 
   // ordinea de schiță, ca în mspdi.js; nivelul (Outline Level) = adâncimea în structura exportată, nu valoarea salvată
@@ -136,7 +256,8 @@ export function foaieMSProject(pozitii, { propriu = 'Gazpet', separator = ';', d
   } else {
     primaZi = celMaiDevreme ? isoLocal(celMaiDevreme) : null
     bazaInterval = primaZi
-    avertismente.push(`${dataStart == null || dataStart === '' ? 'Data de start a calculului lipsește din versiune' : `Data de start a calculului („${dataStart}”) e invalidă`} — la „Start date” e cea mai devreme dată de început din grafic (${fmtIso(primaZi)}); verific-o.`)
+    const brut = obiect(snapshot) ? snapshot.data_start : null
+    avertismente.push(`${brut == null || brut === '' ? 'Data de start a calculului lipsește din versiune' : `Data de start a calculului („${brut}”) e invalidă`} — la „Start date” e cea mai devreme dată de început din grafic (${fmtIso(primaZi)}); verific-o.`)
   }
   // excepțiile calendarului: același calendar și același interval ca în exportul .xml (intervalExceptii), deci aceeași listă
   const dataFinal = celMaiTarziu ? isoLocal(celMaiTarziu) : null
@@ -144,37 +265,29 @@ export function foaieMSProject(pozitii, { propriu = 'Gazpet', separator = ';', d
   const exceptii = interval ? exceptiiCalendar(cal, interval.de, interval.pana) : []
 
   return {
-    randuri, avertismente, primaZi, exceptii, interval,
-    instructiuni: instructiuniMSProject({ separator, avertismente, primaZi, dataStart: ziValida(dataStart) ? dataStart : null, exceptii, interval }),
+    randuri, avertismente, primaZi, exceptii, interval, confirmat: ver.confirmat, neconfirmat, verificare: ver,
+    // neconfirmarea stă sus în foaie; jos, la „Atenționări”, doar restul (fără să se repete)
+    instructiuni: instructiuniMSProject({ separator, avertismente: avertismente.slice(neconfirmat.length), neconfirmat, primaZi, dataStart: ziValida(dataStart) ? dataStart : null, exceptii, interval }),
   }
 }
 
-// Rezultatul cerut de genereazaMSPDI, refăcut din versiunea salvată (pozițiile motorului + din snapshot: data de start, calendarul,
-// executanții). Orice abatere care ar face .xml-ul să difere de calcul (structură, legături, momente, date lipsă) = refuz (aruncă), nu ghicit.
-export function rezultatPentruMSPDI(pozitii, { dataStart, calendar, propriu, subcontractanti } = {}) {
+// Rezultatul cerut de genereazaMSPDI, refăcut din versiunea salvată (pozițiile motorului + snapshot-ul ei: data de start, calendarul,
+// executanții). Se dă DOAR dacă verificaVersiune confirmă că pozițiile sunt exact calculul motorului pe contextul din snapshot;
+// altfel aruncă, cu primele motive numite (context necunoscut, câmp lipsă / greșit, poziție nepotrivită) — nu se ghicește nimic.
+export function rezultatPentruMSPDI(pozitii, snapshot) {
   if (!areCalculMotor(pozitii)) throw new Error('versiunea nu are calculul motorului')
-  if (!ziValida(dataStart)) throw new Error('data de start a calculului lipsește din versiune')
-  if (calendar == null) throw new Error('calendarul versiunii lipsește')
-  const cal = calendarVersiune(calendar)
-  const dupaCod = new Map()
-  for (const p of pozitii) { if (dupaCod.has(p.cod)) throw new Error(`${p.cod}: cod dublat`); dupaCod.set(p.cod, p) }
-  for (const p of pozitii) {
-    let k = 0, q = p
-    while (q.parinte) {
-      q = dupaCod.get(q.parinte)
-      if (!q || ++k > pozitii.length) throw new Error(`${p.cod}: ierarhie invalidă (părinte lipsă sau circular)`)
-    }
-    if (p.nivel !== k) throw new Error(`${p.cod}: nivelul salvat nu corespunde structurii`)
-    if (!dataLocala(p.start_moment) || !dataLocala(p.final_moment)) throw new Error(`${p.cod}: momentele de început / sfârșit lipsesc`)
-    const leg = p.predecesori || []
-    if (p.rezumat && leg.length) throw new Error(`${p.cod}: rezumatul are legături`)
-    for (const l of leg) if (!dupaCod.has(l?.de) || !TIPURI.has(l?.tip) || typeof l?.lag !== 'number' || !Number.isFinite(l.lag)) throw new Error(`${p.cod}: legătură invalidă`)
-  }
-  const dataFinal = pozitii.map(p => p.final).sort().at(-1)
+  const ver = verificaVersiune(pozitii, snapshot)
+  if (!ver.ctx.cunoscut) throw new Error(`calendarul / datele versiunii nu se pot confirma: ${ver.ctx.probleme.join('; ')}`)
+  if (ver.campuri.length) throw new Error(`câmpuri lipsă sau greșite: ${primele(ver.campuri, 3)}`)
+  if (ver.nepotriviri.length) throw new Error(`pozițiile salvate nu corespund calculului pe calendarul versiunii: ${primele(ver.nepotriviri, 3)}`)
+  const { ctx } = ver
+  const axa = creeazaAxa(ctx.cal, ctx.dataStart)
+  // data de final = ca în calculeazaGrafic: ziua de dinaintea sfârșitului proiectului (max EF al activităților), pe aceeași axă
+  const T = Math.max(0, ...pozitii.filter(p => !p.rezumat).map(p => p.ef))
   return {
-    calculat: true, pozitii, data_start: dataStart, prima_zi_lucratoare: creeazaAxa(cal, dataStart).start, data_final: dataFinal,
-    calendar: { parametri: calendar, fara_sarbatori_legale: cal.faraSarbatori, abateri: cal.abateri },
-    export: { executant_propriu: txt(propriu) || 'Gazpet', subcontractanti: Array.isArray(subcontractanti) ? subcontractanti.map(s => txt(s)) : [] },
+    calculat: true, pozitii, data_start: ctx.dataStart, prima_zi_lucratoare: axa.start, data_final: dateDinIndex(axa, 0, T).final,
+    calendar: { parametri: ctx.calendar, fara_sarbatori_legale: ctx.cal.faraSarbatori, abateri: ctx.cal.abateri },
+    export: { executant_propriu: ctx.propriu, subcontractanti: ctx.subcontractanti },
   }
 }
 
@@ -203,11 +316,16 @@ export function carteMSProject(XLSX, { randuri, instructiuni }) {
 
 const intervalText = (e) => (e.de === e.pana ? fmtIso(e.de) : `${fmtIso(e.de)} – ${fmtIso(e.pana)}`)
 
-export function instructiuniMSProject({ separator = ';', avertismente = [], primaZi = null, dataStart = null, exceptii = [], interval = null } = {}) {
+export function instructiuniMSProject({ separator = ';', avertismente = [], neconfirmat = [], primaZi = null, dataStart = null, exceptii = [], interval = null } = {}) {
   const deLaStart = !dataStart ? ' (cea mai devreme dată din grafic: data de start a calculului lipsește, vezi atenționările)'
     : dataStart !== primaZi ? ` (prima zi lucrătoare de la data de start a calculului, ${fmtIso(dataStart)})` : ' (data de start a calculului)'
-  const r = [
-    ['Import în MS Project — pașii'],
+  const r = [['Import în MS Project — pașii']]
+  // (r2 Jak P1) versiunea neconfirmată: avertismentul stă SUS, înaintea pașilor, nu doar în lista de la final
+  if (neconfirmat.length) {
+    r.push([''], ['⚠ ATENȚIE — versiunea NU se poate confirma ca fiind exact calculul ERP (fișierul .xml se refuză pentru ea):'])
+    for (const a of neconfirmat) r.push([`   • ${a}`])
+  }
+  r.push(
     [''],
     ['1. MS Project → File (Fișier) → Open (Deschidere) → tipul fișierului „Excel Workbook” → alegi acest fișier.'],
     ['2. Import Wizard → Next → „New map” → „As a new project” → bifezi „Tasks” și „Import includes headers” → foaia „Grafic”.'],
@@ -220,9 +338,11 @@ export function instructiuniMSProject({ separator = ';', avertismente = [], prim
     ['5. Calendarul (Project → Change Working Time, calendarul „Standard”): luni–vineri, 08:00–12:00 și 13:00–17:00 = 8 ore pe zi, 40 pe săptămână'],
     ['   (File → Options → Schedule: „Hours per day” = 8, „Hours per week” = 40; „d” din foaie = o zi lucrătoare de 8 ore).'],
     [interval
-      ? `   La „Exceptions” adaugi EXACT zilele de mai jos (${interval.de.slice(0, 4)}–${interval.pana.slice(0, 4)}, aceeași listă ca în fișierul .xml); fără ele MS Project mută datele față de grafic:`
+      ? (neconfirmat.length
+        ? `   La „Exceptions” adaugi zilele de mai jos (${interval.de.slice(0, 4)}–${interval.pana.slice(0, 4)}) — NECONFIRMATE (vezi ATENȚIE sus): compară datele după import cu coloanele Start / Finish:`
+        : `   La „Exceptions” adaugi EXACT zilele de mai jos (${interval.de.slice(0, 4)}–${interval.pana.slice(0, 4)}, aceeași listă ca în fișierul .xml); fără ele MS Project mută datele față de grafic:`)
       : '   Excepțiile calendarului nu se pot lista (graficul nu are date).'],
-  ]
+  )
   if (interval && !exceptii.length) r.push(['      (nicio excepție față de luni–vineri)'])
   for (const e of exceptii) r.push([`      • ${intervalText(e)} · ${e.lucratoare ? 'LUCRĂTOARE 08:00–12:00 și 13:00–17:00' : 'nelucrătoare'} · ${e.nume}`])
   r.push(

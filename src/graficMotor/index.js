@@ -18,21 +18,19 @@
 import { creeazaCalendar, creeazaAxa, dinIso } from './calendar.js'
 import { valideazaStructura, calculeazaCPM } from './cpm.js'
 import { verificaStructura, MODURI } from './verificari.js'
+import { dateDinIndex, dateSiMomente } from './momente.js'
 
 export { pasteOrtodox, sarbatoriLegaleRO, creeazaCalendar, creeazaAxa, adaugaLuni, adaugaZile } from './calendar.js'
 export { valideazaStructura, calculeazaCPM, TIPURI_LEGATURA } from './cpm.js'
 export { verificaStructura, dataLimita, MODURI, CATEGORII } from './verificari.js'
 export { genereazaMSPDI } from './mspdi.js'
-export { foaieMSProject, instructiuniMSProject, areCalculMotor, serialExcel, carteMSProject, rezultatPentruMSPDI, ANTET_MS_PROJECT } from './excelMSProject.js'
+export { foaieMSProject, instructiuniMSProject, areCalculMotor, serialExcel, carteMSProject, rezultatPentruMSPDI, ANTET_MS_PROJECT,
+  contextCalcul, campuriInvalide, nepotriviriCalcul, verificaVersiune } from './excelMSProject.js'
 
 export const VERSIUNE_MOTOR = 'graficMotor/1'
 
-// Datele unei poziții din indexurile ei (convenția de mai sus, aceeași ca în cpm.py din testul Jilava).
-export function dateDinIndex(axa, s, f) {
-  if (f > s) return { start: axa.zi(s), final: axa.zi(f - 1), jalon: false }
-  const d = s > 0 ? axa.zi(s - 1) : axa.zi(0)
-  return { start: d, final: d, jalon: true, la_sfarsitul_zilei: s > 0 }
-}
+// Datele unei poziții din indexurile ei + momentele: în momente.js (regula unică, folosită și de exportul MS Project).
+export { dateDinIndex, dateSiMomente }
 
 export function calculeazaGrafic(intrare = {}) {
   const mod = intrare.mod || 'lucru'
@@ -69,28 +67,13 @@ export function calculeazaGrafic(intrare = {}) {
       predecesori: n.rezumat ? [] : cpm.pred.get(n.cod).map(q => ({ de: q.de, tip: q.tip, lag: q.lag, motiv: q.motiv })),
     }
   })
-  // Momentele (dată + oră), ca în MS Project: activitatea 08:00 → 17:00; jalonul la 17:00 în ziua ES−1 (08:00 la ES = 0).
-  // Rezumatul ia cel mai devreme început și cel mai târziu sfârșit al copiilor, deci un rezumat care începe cu un jalon
-  // începe în ziua jalonului (verificat cu planificatorul MPXJ pe graficul Y: 6.2, 7.2) — nu în ziua ES.
-  const dupaCod = new Map(pozitii.map(p => [p.cod, p]))
-  // Aceeași regulă și pentru datele târzii (LS/LF), ca ES și LS ale aceluiași rezumat să rămână coerente (r1 Jak P2).
-  const moment = (data, idx, sf) => `${data}T${sf && idx > 0 ? '17:00:00' : '08:00:00'}`
+  // Momentele (dată + oră) și datele rezumatelor: regula unică din momente.js (aceeași cu care exportul MS Project
+  // verifică pozițiile salvate, r2 Jak P1 nr. 2). Ordinea cheilor din poziție rămâne cea de dinainte de extragere.
+  const dm = dateSiMomente(axa, pozitii)
   for (const p of pozitii) {
-    if (p.rezumat) continue
-    const sf = p.jalon || p.durata === 0
-    p.start_moment = moment(p.start, p.es, sf)
-    p.final_moment = sf ? p.start_moment : `${p.final}T17:00:00`
-    p.ls_moment = moment(p.ls_data, p.ls, sf)
-    p.lf_moment = sf ? p.ls_moment : `${p.lf_data}T17:00:00`
-  }
-  for (const n of [...st.noduri].filter(n => n.rezumat).sort((a, b) => dupaCod.get(b.cod).nivel - dupaCod.get(a.cod).nivel || a.ordine - b.ordine)) {
-    const p = dupaCod.get(n.cod), cs = st.copii.get(n.cod).map(c => dupaCod.get(c))
-    p.start_moment = cs.map(c => c.start_moment).sort()[0]
-    p.final_moment = cs.map(c => c.final_moment).sort().at(-1)
-    p.ls_moment = cs.map(c => c.ls_moment).sort()[0]
-    p.lf_moment = cs.map(c => c.lf_moment).sort().at(-1)
-    p.start = p.start_moment.slice(0, 10); p.final = p.final_moment.slice(0, 10)
-    p.ls_data = p.ls_moment.slice(0, 10); p.lf_data = p.lf_moment.slice(0, 10)
+    const m = dm.get(p.cod)
+    p.start_moment = m.start_moment; p.final_moment = m.final_moment; p.ls_moment = m.ls_moment; p.lf_moment = m.lf_moment
+    if (p.rezumat) { p.start = m.start; p.final = m.final; p.ls_data = m.ls_data; p.lf_data = m.lf_data }
   }
   const erori = probleme.filter(x => x.gravitate === 'eroare').length
   return {

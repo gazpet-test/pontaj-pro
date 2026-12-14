@@ -357,18 +357,19 @@ export default function PoartaGrafic({ licitatieId, profile, rows, dataStart, on
     setExportMsp({ id: v.id, fel })
     try {
       const { data, error } = await supabase.from('grafic_versiuni')
-        .select('id, licitatie_id, activitati, data_start:snapshot->>data_start, calendar:snapshot->parametri->calendar, propriu:snapshot->parametri->>executant_propriu, subcontractanti:snapshot->parametri->subcontractanti')
+        .select('id, licitatie_id, activitati, data_start:snapshot->>data_start, parametri:snapshot->parametri')
         .eq('id', v.id).eq('licitatie_id', lic).maybeSingle()
       if (!curent()) return
       if (error) throw new Error(error.message || String(error))
       if (!data) throw new Error('versiunea nu mai există')
       if (!areCalculMotor(data.activitati)) { showToast(`v${v.versiune}: versiunea nu are calculul motorului, nu se poate exporta.`, 'err'); return }
-      // workerul scrie data_start și parametrii în același snapshot; calendarul absent acolo = calendarul implicit ({}), cu care a calculat motorul.
-      // Fără data_start, snapshot-ul nu e al motorului → calendarul e necunoscut (Excel: avertisment; .xml: refuz).
-      const opt = { dataStart: data.data_start, calendar: data.data_start ? (data.calendar ?? {}) : undefined, propriu: data.propriu || 'Gazpet' }
+      // r2 Jak P1: workerul scrie în snapshot data de start și parametrii EFECTIVI dați motorului. parametri prezent = context demonstrat
+      // (cheile lipsă = implicitele motorului); parametri lipsă = necunoscut. Verificarea (contextCalcul + câmpuri + consistența datelor cu
+      // calculul refăcut) e în graficMotor/excelMSProject.js: .xml-ul se refuză dacă nu e confirmat, Excel-ul iese cu avertisment.
+      const snapshot = { data_start: data.data_start, parametri: data.parametri }
       const nume = `grafic_lic${lic}_v${v.versiune}_msproject`
       if (fel === 'xml') {
-        const xml = genereazaMSPDI(rezultatPentruMSPDI(data.activitati, { ...opt, subcontractanti: data.subcontractanti }), { titlu: `Grafic de execuție v${v.versiune}`, fisier: nume })
+        const xml = genereazaMSPDI(rezultatPentruMSPDI(data.activitati, snapshot), { titlu: `Grafic de execuție v${v.versiune}`, fisier: nume })
         const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([xml], { type: 'application/xml' })); a.download = `${nume}.xml`; a.click()
         setTimeout(() => URL.revokeObjectURL(a.href), 2000)
         showToast(`MS Project .xml v${v.versiune} descărcat (${data.activitati.length} poziții, cu calendarul versiunii).`)
@@ -376,9 +377,10 @@ export default function PoartaGrafic({ licitatieId, profile, rows, dataStart, on
       }
       const XLSX = await import('xlsx-js-style')
       if (!curent()) return
-      const foaie = foaieMSProject(data.activitati, { ...opt, separator: sep })
+      const foaie = foaieMSProject(data.activitati, { snapshot, separator: sep })
       XLSX.writeFile(carteMSProject(XLSX, foaie), `${nume}.xlsx`)
-      showToast(foaie.avertismente.length
+      if (!foaie.confirmat) showToast(`Excel MS Project v${v.versiune} descărcat, DAR calendarul / datele versiunii nu se pot confirma — verifică excepțiile în MS Project (detaliile sus în foaia „Instrucțiuni”).`, 'err')
+      else showToast(foaie.avertismente.length
         ? `Excel MS Project v${v.versiune} descărcat, cu ${foaie.avertismente.length} atenționări (vezi foaia „Instrucțiuni”).`
         : `Excel MS Project v${v.versiune} descărcat (${foaie.randuri.length - 1} rânduri, separator „${sep}”).`)
     } catch (e) { if (curent()) showToast(`Export MS Project ${fel === 'xml' ? '.xml' : 'Excel'} nereușit: ` + (e?.message || e), 'err') }
