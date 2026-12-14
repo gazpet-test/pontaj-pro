@@ -168,3 +168,13 @@ Jak: un membru de extensie aflat in `public` (in search_path) ar fi scapat excep
 Proba pe clona PG 17.6, contraexemplul lui Jak reprodus: `public.sum(text)` creat si facut MEMBRU AL EXTENSIEI vector (ALTER EXTENSION vector ADD FUNCTION) -> postconditia il SEMNALEAZA (cod 1);
 baza curata inainte si dupa trece (cod 0); obiectele temporare sterse, GLOBAL clona = initial. Ciclul complet apply / dry-run / reveniri (GLOBAL identic) / reaplicare / reveniri = cod 0; PGlite 265/265.
 SHA-uri finale in sectiunea 10 (1a 6e63c068..., 1c 975f541a...; 1b si reveniri neschimbate).
+
+## 14. F1 - runda 2 Jak (NO-GO pe 791c9d38): doua P1 tratate ca decizii / conditii de livrare
+1. **Suma de storno in `avertismente` (SQL 1a, linia ~806; persistata in raport_validare la invalidare)** - NU provine din F1: e comportamentul din #1293 (1a, revizuit GO de Jak r4). Un fisier VALID structural cu cheltuiala negativa
+   si fara versiune de configurare produce un avertisment cu suma storno, copiat in raportul de invalid. Natura datelor: o valoare financiara agregata, nu date personale; raportul de invalid e vizibil doar rolurilor cu modulul
+   Financiar / Contabilitate, care vad oricum aceleasi sume in importul propus. DECIZIE necesara (coordonator / Razvan): (a) acceptat ca atare, documentat; sau (b) corectie SQL in 1a (scoaterea valorii din avertismentul
+   persistat) = schimbare de migratie -> SHA nou 1a, ciclu clona + runda Jak. F1 nu atinge acest SQL.
+2. **Tranzitie cron (hash diferit dupa schimbarea caii)** - un import creat cu calea de baza si ramas in `procesare` ar primi CONFLICT_CERERE la reluare cu codul F1. In realitate NU exista astfel de importuri: migrarile 1a/1b/1c nu sunt
+   aplicate, edge-urile contab-expert-* nu sunt deployate, jobul cron nu exista. CONDITIE DE LIVRARE: F1 se deployaza IMPREUNA cu edge-urile #1293 (acelasi release); niciodata edge-urile #1293 fara F1 urmate de F1 mai tarziu pe o baza cu importuri
+   in procesare. Daca s-ar intampla totusi, importurile ramase in `procesare` > 1 h sunt invalidate de jobul de timeout (spec 3) si cronul le recreeaza cu calea noua; nu e nevoie de curatare manuala.
+Obiectul orfan al unei reluari refuzate cu alt tip (cale determinista) = risc operational acceptat; curatarea doar dupa reconciliere cu referintele din contab_expert_importuri.storage_path.
