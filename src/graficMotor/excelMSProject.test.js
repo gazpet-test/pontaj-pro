@@ -3,28 +3,35 @@
 // nu luate din codul testat. Datele sunt sintetice (SubX, SubY); Jilava = fixtura publică din docs/ofertare/grafic_automat_test_jilava.
 import { describe, it, expect } from 'vitest'
 import * as XLSX from 'xlsx-js-style'
-import { calculeazaGrafic, genereazaMSPDI, foaieMSProject, areCalculMotor, serialExcel, carteMSProject } from './index.js'
+import { calculeazaGrafic, genereazaMSPDI, foaieMSProject, areCalculMotor, serialExcel, carteMSProject, rezultatPentruMSPDI } from './index.js'
 import { citesteGraficY } from '../../scripts/grafic/fixtura_jilava.mjs'
 
 const act = (cod, d, extra = {}) => ({ cod, durata_zile_lucratoare: d, categorie: 'executie', ...extra })
 const L = (de, la, tip = 'FS', lag_zile = 0) => ({ de, la, tip, lag_zile })
 // Date → „AAAA-LL-ZZ HH:MM” în ora locală (ce vede Excel)
 const fmt = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+// pozițiile ca în BD (grafic_versiuni.activitati e jsonb) + opțiunile pe care ecranul le ia din snapshot (data_start, parametri.calendar)
+const caInBd = (r) => JSON.parse(JSON.stringify(r.pozitii))
+const optVersiune = (r) => ({ dataStart: r.data_start, calendar: r.calendar.parametri })
+const text = (instr) => instr.map(x => x[0]).join('\n')
 
 // Parserul coloanei Predecessors, scris aici independent de exportator: „3”, „3SS”, „3FF+2d”, „5SF-1d”.
 const RE_PRED = /^(\d+)(?:(FS|SS|FF|SF)(?:([+-])(\d+)d)?)?$/
-function parsezPredecesori(text, sep) {
-  if (text === '') return []
-  return text.split(sep).map(t => {
-    const m = RE_PRED.exec(t)
-    if (!m) throw new Error(`predecesor neînțeles: ${JSON.stringify(t)}`)
+function parsezPredecesori(t, sep) {
+  if (t === '') return []
+  return t.split(sep).map(x => {
+    const m = RE_PRED.exec(x)
+    if (!m) throw new Error(`predecesor neînțeles: ${JSON.stringify(x)}`)
     return { id: Number(m[1]), tip: m[2] || 'FS', lag: m[4] ? (m[3] === '-' ? -1 : 1) * Number(m[4]) : 0 }
   })
 }
+// Excepțiile de calendar din .xml, citite independent (FromDate / ToDate / Name / DayWorking)
+const RE_EXC = /<Exception><EnteredByOccurrences>0<\/EnteredByOccurrences><TimePeriod><FromDate>(\d{4}-\d{2}-\d{2})T00:00:00<\/FromDate><ToDate>(\d{4}-\d{2}-\d{2})T23:59:00<\/ToDate><\/TimePeriod><Occurrences>1<\/Occurrences><Name>([^<]*)<\/Name><Type>1<\/Type><DayWorking>([01])<\/DayWorking>/g
+const exceptiiDinXml = (xml) => [...xml.matchAll(RE_EXC)].map(m => ({ de: m[1], pana: m[2], nume: m[3], lucratoare: m[4] === '1' }))
 
 // Grafic mic: rezumat R1 (A, B, C), apoi D, E, jalonul J; toate cele 4 tipuri de legătură, decalaje + și −.
 // Start luni 01.03.2027: ziua 0 = 01.03, 1 = 02.03, 2 = 03.03, 3 = 04.03, 4 = 05.03 (vineri), 5 = 08.03 (luni), 6 = 09.03.
-function graficMic() {
+function graficMic(extra = {}) {
   return calculeazaGrafic({
     mod: 'schita', data_start: '2027-03-01',
     activitati: [
@@ -37,12 +44,13 @@ function graficMic() {
       { cod: 'J', jalon: true, durata_zile_lucratoare: 0, categorie: 'jalon', denumire: 'Final' },
     ],
     legaturi: [L('A', 'B', 'SS', 1), L('A', 'C', 'FF', 2), L('C', 'D', 'SF', 3), L('D', 'E', 'FS', 2), L('C', 'J'), L('E', 'J', 'FS', -1)],
+    ...extra,
   })
 }
 
 describe('foaia Excel MS Project — grafic mic calculat de mână', () => {
   const r = graficMic()
-  const { randuri, avertismente } = foaieMSProject(r.pozitii)
+  const { randuri, avertismente } = foaieMSProject(caInBd(r), optVersiune(r))
   const [antet, ...linii] = randuri
 
   it('antetul în engleză, cu câmpurile MS Project, și un rând pe fiecare poziție', () => {
@@ -72,60 +80,189 @@ describe('foaia Excel MS Project — grafic mic calculat de mână', () => {
     expect(linii.map(l => [l[0], l[8]])).toEqual(dinXml)
   })
 
-  it('separatorul „,” (MS Project în engleză) și un executant propriu cu alt nume', () => {
-    const { randuri: rv } = foaieMSProject(r.pozitii, { separator: ',', propriu: 'SubX' })
+  it('separatorul „,” (MS Project în engleză) în ambele forme (simplu + tip/decalaj) și un executant propriu cu alt nume', () => {
+    const { randuri: rv, instructiuni } = foaieMSProject(caInBd(r), { ...optVersiune(r), separator: ',', propriu: 'SubX' })
     expect(rv[7][5]).toBe('4,6FS-1d')
+    expect(parsezPredecesori(rv[7][5], ',')).toEqual([{ id: 4, tip: 'FS', lag: 0 }, { id: 6, tip: 'FS', lag: -1 }])
     expect(rv[3].slice(12)).toEqual(['SubX', ''])
     expect(rv[2].slice(12)).toEqual(['Gazpet', 'Gazpet'])
-    expect(() => foaieMSProject(r.pozitii, { separator: '|' })).toThrow(/separator/)
+    expect(text(instructiuni)).toMatch(/Exportul folosește „,”\. Îl alegi în ERP înainte de export/)
+    expect(text(instructiuni)).toMatch(/List separator/)
+    expect(() => foaieMSProject(caInBd(r), { ...optVersiune(r), separator: '|' })).toThrow(/separator/)
   })
 
-  it('a doua foaie: pașii de import, fără Start/Finish la mapare, calendarul și separatorul', () => {
-    const { instructiuni } = foaieMSProject(r.pozitii)
-    const t = instructiuni.map(x => x[0]).join('\n')
+  it('a doua foaie: pașii de import, fără Start/Finish la mapare, data de start, calendarul cu excepțiile, .xml și separatorul', () => {
+    const { instructiuni, exceptii } = foaieMSProject(caInBd(r), optVersiune(r))
+    const t = text(instructiuni)
     expect(t).toMatch(/Import Wizard/)
     expect(t).toMatch(/Start \/ Finish NU le importa/)
-    expect(t).toMatch(/Start date = 01\.03\.2027/)
-    expect(t).toMatch(/sărbătorile legale/)
-    expect(t).toMatch(/„;”/)
+    expect(t).toMatch(/Start date = 01\.03\.2027 \(data de start a calculului\)/)
+    expect(t).toMatch(/8 ore pe zi, 40 pe săptămână/)
+    expect(t).toMatch(/Hours per day” = 8/)
+    expect(t).toMatch(/2027–2028, aceeași listă ca în fișierul \.xml/)
+    // sărbătorile legale în zile lucrătoare (01.01.2027 = vineri; 24.01.2027 = duminică → nu apare)
+    expect(t).toMatch(/• 01\.01\.2027 · nelucrătoare · sărbătoare legală: Anul Nou\n/)
+    expect(t).not.toMatch(/24\.01\.2027/)
+    expect(exceptii.every(e => !e.lucratoare)).toBe(true)
+    expect(t).toMatch(/MS Project \.xml/)
+    expect(t).toMatch(/Exportul folosește „;”/)
     expect(t).not.toMatch(/Atenționări/)
+  })
+})
+
+describe('data de start a proiectului = data de start a calculului (r1 Jak P1)', () => {
+  // primul rând (rezumatul R) are doar X, care începe după Y; Y (rând ulterior, independent) începe în prima zi
+  const r = calculeazaGrafic({
+    mod: 'schita', data_start: '2027-02-27', // sâmbătă → prima zi lucrătoare luni 01.03.2027
+    activitati: [{ cod: 'R', rezumat: true, denumire: 'Etapa' }, act('X', 2, { parinte: 'R' }), act('Y', 5)],
+    legaturi: [L('Y', 'X')],
+  })
+
+  it('primul rând începe pe 08.03, dar Start date = 01.03.2027 (prima zi lucrătoare de la data de start 27.02.2027)', () => {
+    const { randuri, instructiuni, avertismente, primaZi } = foaieMSProject(caInBd(r), optVersiune(r))
+    expect(fmt(randuri[1][3])).toBe('2027-03-08 08:00')
+    expect(fmt(randuri[3][3])).toBe('2027-03-01 08:00')
+    expect(primaZi).toBe('2027-03-01')
+    expect(text(instructiuni)).toMatch(/Start date = 01\.03\.2027 \(prima zi lucrătoare de la data de start a calculului, 27\.02\.2027\)/)
+    expect(avertismente).toEqual([])
+  })
+
+  it('fără data de start în versiune: cea mai devreme dată dintre TOATE pozițiile (nu primul rând) + avertisment', () => {
+    const { instructiuni, avertismente, primaZi } = foaieMSProject(caInBd(r), { calendar: {} })
+    expect(primaZi).toBe('2027-03-01')
+    expect(text(instructiuni)).toMatch(/Start date = 01\.03\.2027 \(cea mai devreme dată din grafic: data de start a calculului lipsește/)
+    expect(avertismente).toEqual([expect.stringMatching(/^Data de start a calculului lipsește din versiune — .*\(01\.03\.2027\)/)])
+    const inv = foaieMSProject(caInBd(r), { calendar: {}, dataStart: '2027-02-30' })
+    expect(inv.avertismente).toEqual([expect.stringMatching(/^Data de start a calculului \(„2027-02-30”\) e invalidă/)])
+  })
+
+  it('activități care încep înaintea datei de start a calculului → avertisment (versiune incoerentă)', () => {
+    const { avertismente } = foaieMSProject(caInBd(r), { calendar: {}, dataStart: '2027-03-02' })
+    expect(avertismente).toEqual([expect.stringMatching(/^Încep înaintea datei de start a calculului \(02\.03\.2027\): Y —/)])
+  })
+})
+
+describe('calendarul versiunii în foaia „Instrucțiuni” (r1 Jak P1)', () => {
+  // oprire marți 02.03.2027 + sâmbătă 06.03.2027 lucrată
+  const calendar = { opriri: [{ de: '2027-03-02', pana: '2027-03-02', motiv: 'aviz' }], lucratoare_suplimentare: ['2027-03-06'] }
+  const r = calculeazaGrafic({ mod: 'schita', data_start: '2027-03-01', activitati: [act('A', 2), act('B', 5)], legaturi: [L('A', 'B')], parametri: { calendar } })
+
+  it('o activitate de 2 zile de luni se termină miercuri (oprirea de marți) și în foaie; excepțiile apar în foaie', () => {
+    const { randuri, instructiuni, avertismente } = foaieMSProject(caInBd(r), optVersiune(r))
+    expect([fmt(randuri[1][3]), fmt(randuri[1][4])]).toEqual(['2027-03-01 08:00', '2027-03-03 17:00'])
+    // B: 5 zile din joi 04.03: 04, 05, 06 (sâmbătă lucrată), 08, 09
+    expect([fmt(randuri[2][3]), fmt(randuri[2][4])]).toEqual(['2027-03-04 08:00', '2027-03-09 17:00'])
+    const t = text(instructiuni)
+    expect(t).toMatch(/• 02\.03\.2027 · nelucrătoare · oprire: aviz\n/)
+    expect(t).toMatch(/• 06\.03\.2027 · LUCRĂTOARE 08:00–12:00 și 13:00–17:00 · Zi lucrată suplimentar\n/)
+    expect(avertismente).toEqual([])
+  })
+
+  it('lista de excepții din foaie = lista din exportul .xml al aceleiași versiuni (aceleași zile, nume, tip)', () => {
+    const { exceptii, instructiuni } = foaieMSProject(caInBd(r), optVersiune(r))
+    const xml = exceptiiDinXml(genereazaMSPDI(r))
+    expect(xml.length).toBeGreaterThan(10)
+    expect(exceptii).toEqual(xml)
+    const t = text(instructiuni)
+    for (const e of xml) expect(t).toContain(`${e.nume}`)
+  })
+
+  it('fara_sarbatori_legale: true → avertisment vizibil în foaie; excepțiile nu mai au sărbătorile', () => {
+    const rf = calculeazaGrafic({ mod: 'schita', data_start: '2027-03-01', activitati: [act('A', 2)], legaturi: [], parametri: { calendar: { fara_sarbatori_legale: true } } })
+    const { instructiuni, exceptii, avertismente } = foaieMSProject(caInBd(rf), optVersiune(rf))
+    expect(avertismente).toEqual([expect.stringMatching(/^Versiunea e calculată FĂRĂ sărbătorile legale/)])
+    expect(text(instructiuni)).toMatch(/Atenționări la export\n {3}• Versiunea e calculată FĂRĂ sărbătorile legale/)
+    expect(exceptii).toEqual([])
+    expect(text(instructiuni)).toMatch(/nicio excepție față de luni–vineri/)
+  })
+
+  it('calendarul necunoscut → calendarul implicit + avertisment; calendar cu altă formă → refuz', () => {
+    const { avertismente } = foaieMSProject(caInBd(r), { dataStart: r.data_start })
+    expect(avertismente).toEqual([expect.stringMatching(/^Calendarul cu care s-a calculat versiunea nu e cunoscut/)])
+    expect(() => foaieMSProject(caInBd(r), { dataStart: r.data_start, calendar: 'opriri' })).toThrow(/formă necunoscută/)
+    expect(() => foaieMSProject(caInBd(r), { dataStart: r.data_start, calendar: { opriri: [{ de: '2027-03-05', pana: '2027-03-01' }] } })).toThrow(/inversate/)
   })
 })
 
 describe('foaia Excel MS Project — nimic nu dispare tăcut', () => {
   const r = graficMic()
-  const cu = (cod, schimbare) => r.pozitii.map(p => (p.cod === cod ? { ...p, ...schimbare } : p))
+  const cu = (cod, schimbare) => caInBd(r).map(p => (p.cod === cod ? { ...p, ...schimbare } : p))
+  const opt = optVersiune(r)
 
   it('predecesor necunoscut → avertisment, legătura scoasă doar ea', () => {
     const poz = cu('J', { predecesori: [{ de: 'C', tip: 'FS', lag: 0 }, { de: 'Z9', tip: 'FS', lag: 0 }] })
-    const { randuri, avertismente, instructiuni } = foaieMSProject(poz)
+    const { randuri, avertismente, instructiuni } = foaieMSProject(poz, opt)
     expect(randuri[7][5]).toBe('4')
     expect(avertismente).toEqual(['J: predecesorul „Z9” nu e în grafic — legătura lipsește din export'])
-    expect(instructiuni.map(x => x[0]).join('\n')).toMatch(/Atenționări la export\n {3}• J: predecesorul „Z9”/)
+    expect(text(instructiuni)).toMatch(/Atenționări la export\n {3}• J: predecesorul „Z9”/)
   })
 
   it('tip de legătură necunoscut / decalaj invalid / legătură pe rezumat → avertismente', () => {
     const poz = cu('E', { predecesori: [{ de: 'D', tip: 'XX', lag: 0 }, { de: 'D', tip: 'FS', lag: 'abc' }] })
       .map(p => (p.cod === 'R1' ? { ...p, predecesori: [{ de: 'A', tip: 'FS', lag: 0 }] } : p))
-    const { randuri, avertismente } = foaieMSProject(poz)
+    const { randuri, avertismente } = foaieMSProject(poz, opt)
     expect(randuri[6][5]).toBe('')
     expect(randuri[1][5]).toBe('')
     expect(avertismente.length).toBe(3)
   })
 
-  it('părinte lipsă → rândul la final, cu avertisment; caractere interzise în resursă → înlocuite în Resource Names, nu în Executant', () => {
-    const poz = cu('D', { parinte: 'NU_EXISTA', executant: 'Firma [Sud], SRL' })
-    const { randuri, avertismente } = foaieMSProject(poz)
+  it('orfan de nivel 2 (părinte lipsă) → la final, Outline Level 1, iar avertismentul spune exact asta (r1 Jak P2)', () => {
+    const poz = cu('B', { parinte: 'NU_EXISTA' })
+    const { randuri, avertismente } = foaieMSProject(poz, opt)
     expect(randuri.length).toBe(8)
-    expect(randuri[7][8]).toBe('D')
-    expect(randuri[7][6]).toBe('Firma (Sud) - SRL')
-    expect(randuri[7][12]).toBe('Firma [Sud], SRL')
-    expect(avertismente.length).toBe(2)
+    expect(randuri.slice(1).map(l => [l[8], l[7]])).toEqual([['R1', 1], ['A', 2], ['C', 2], ['D', 1], ['E', 1], ['J', 1], ['B', 1]])
+    expect(avertismente).toEqual(['B: părintele „NU_EXISTA” nu e în grafic — rândul e pus la final, pe primul nivel (Outline Level 1)'])
+    // legătura spre B (A → B SS+1) urmează ID-ul nou al lui B
+    expect(randuri[7][5]).toBe('2SS+1d')
+  })
+
+  it('orfan cu copii: copiii rămân sub el (ierarhia relativă păstrată), la final; un ciclu de părinți nu dispare', () => {
+    const poz = cu('R1', { parinte: 'LIPSA', nivel: 1 }).map(p => (['A', 'B', 'C'].includes(p.cod) ? { ...p, nivel: 2 } : p))
+    const { randuri, avertismente } = foaieMSProject(poz, opt)
+    expect(randuri.slice(1).map(l => [l[8], l[7]])).toEqual([['D', 1], ['E', 1], ['J', 1], ['R1', 1], ['A', 2], ['B', 2], ['C', 2]])
+    expect(avertismente).toEqual(['R1: părintele „LIPSA” nu e în grafic — rândul e pus la final, pe primul nivel (Outline Level 1), cu 3 rânduri sub el (ierarhia lor păstrată)'])
+    const ciclu = caInBd(r).map(p => (p.cod === 'D' ? { ...p, parinte: 'E' } : p.cod === 'E' ? { ...p, parinte: 'D' } : p))
+    const c = foaieMSProject(ciclu, opt)
+    expect(c.randuri.length).toBe(8)
+    expect(c.randuri.slice(-2).map(l => [l[8], l[7]])).toEqual([['D', 1], ['E', 2]])
+    expect(c.avertismente[0]).toMatch(/^D: ierarhie circulară/)
+  })
+
+  it('nivelul salvat diferit de structură → se folosește structura, cu avertisment', () => {
+    const { randuri, avertismente } = foaieMSProject(cu('A', { nivel: 3 }), opt)
+    expect(randuri[2][7]).toBe(2)
+    expect(avertismente).toEqual(['A: nivelul salvat (4) diferă de cel din structură (2) — s-a folosit structura'])
+  })
+
+  it('caractere interzise în resursă → înlocuite în Resource Names, nu în Executant', () => {
+    const { randuri, avertismente } = foaieMSProject(cu('D', { executant: 'Firma [Sud], SRL' }), opt)
+    expect(randuri[5][6]).toBe('Firma (Sud) - SRL')
+    expect(randuri[5][12]).toBe('Firma [Sud], SRL')
+    expect(avertismente.length).toBe(1)
   })
 
   it('activitate limitată la data de start → avertisment cu „Start No Earlier Than”', () => {
-    const { avertismente } = foaieMSProject(cu('D', { limitat_la_start: true }))
+    const { avertismente } = foaieMSProject(cu('D', { limitat_la_start: true }), opt)
     expect(avertismente).toEqual([expect.stringMatching(/^Încep la data de start doar prin constrângere.*: D — .*Start No Earlier Than/)])
+  })
+})
+
+describe('MS Project .xml refăcut din versiunea salvată (pozițiile + snapshot)', () => {
+  it('identic cu .xml-ul generat direct din calcul (grafic mic, cu calendar cu opriri și executant propriu)', () => {
+    const calendar = { opriri: [{ de: '2027-03-02', pana: '2027-03-03', motiv: 'aviz' }] }
+    const r = graficMic({ parametri: { calendar, executant_propriu: 'Gazpet', subcontractanti: ['SubX'] } })
+    const rez = rezultatPentruMSPDI(caInBd(r), { dataStart: r.data_start, calendar, propriu: 'Gazpet', subcontractanti: ['SubX'] })
+    expect(genereazaMSPDI(rez)).toBe(genereazaMSPDI(r))
+  })
+
+  it('refuză ce n-ar reproduce calculul: fără data de start, fără calendar, orfan, momente lipsă, legătură spre cod necunoscut', () => {
+    const r = graficMic(), poz = caInBd(r), opt = optVersiune(r)
+    expect(() => rezultatPentruMSPDI(poz, { calendar: {} })).toThrow(/data de start/)
+    expect(() => rezultatPentruMSPDI(poz, { dataStart: r.data_start })).toThrow(/calendarul/)
+    expect(() => rezultatPentruMSPDI(poz.map(p => (p.cod === 'B' ? { ...p, parinte: 'X' } : p)), opt)).toThrow(/B: ierarhie invalidă/)
+    expect(() => rezultatPentruMSPDI(poz.map(p => (p.cod === 'B' ? { ...p, start_moment: undefined } : p)), opt)).toThrow(/B: momentele/)
+    expect(() => rezultatPentruMSPDI(poz.map(p => (p.cod === 'J' ? { ...p, predecesori: [{ de: 'Z', tip: 'FS', lag: 0 }] } : p)), opt)).toThrow(/J: legătură/)
+    expect(() => rezultatPentruMSPDI([{ cod: 'A', durata_zile_lucratoare: 3 }], opt)).toThrow(/calculul motorului/)
   })
 })
 
@@ -145,7 +282,8 @@ describe('forma versiunii salvate și data Excel', () => {
 
 describe('cartea .xlsx (xlsx-js-style), scrisă și recitită', () => {
   it('două foi; Start / Finish = numere de serie cu format dată + oră; antetul și textul rămân text', () => {
-    const f = foaieMSProject(graficMic().pozitii)
+    const r = graficMic()
+    const f = foaieMSProject(caInBd(r), optVersiune(r))
     const buf = XLSX.write(carteMSProject(XLSX, f), { type: 'buffer', bookType: 'xlsx' })
     const c = XLSX.read(buf, { type: 'buffer', cellNF: true })
     expect(c.SheetNames).toEqual(['Grafic', 'Instrucțiuni'])
@@ -164,20 +302,29 @@ describe('cartea .xlsx (xlsx-js-style), scrisă și recitită', () => {
 describe('graficul Y (Jilava) — 198 de poziții', () => {
   const y = citesteGraficY()
   const r = calculeazaGrafic({ mod: 'schita', data_start: '2026-11-02', termen: { tip: 'luni', valoare: 3 }, activitati: y.activitati, legaturi: y.legaturi })
-  const { randuri, avertismente } = foaieMSProject(r.pozitii)
+  const { randuri, avertismente, exceptii } = foaieMSProject(caInBd(r), optVersiune(r))
 
   it('198 de rânduri + antet, ID-urile = UID-urile din .xml; singurele atenționări = executantul cu „;” în nume (4.6.1, 5.6.1)', () => {
     expect(r.calculat).toBe(true)
     expect(randuri.length).toBe(199)
     expect(avertismente.map(a => a.split(':')[0])).toEqual(['4.6.1', '5.6.1'])
     expect(avertismente[0]).toMatch(/caractere nepermise în numele resursei/)
-    const dinXml = [...genereazaMSPDI(r).matchAll(/<Task><UID>(\d+)<\/UID>.*?<WBS>([^<]*)<\/WBS>/g)].map(m => [Number(m[1]), m[2]])
+    const xml = genereazaMSPDI(r)
+    const dinXml = [...xml.matchAll(/<Task><UID>(\d+)<\/UID>.*?<WBS>([^<]*)<\/WBS>/g)].map(m => [Number(m[1]), m[2]])
     expect(randuri.slice(1).map(l => [l[0], l[8]])).toEqual(dinXml)
+    // aceleași niveluri și aceleași excepții de calendar ca în .xml
+    const nivXml = [...xml.matchAll(/<Task>.*?<OutlineLevel>(\d+)<\/OutlineLevel>/g)].map(m => Number(m[1]))
+    expect(randuri.slice(1).map(l => l[7])).toEqual(nivXml)
+    expect(exceptii).toEqual(exceptiiDinXml(xml))
+  })
+
+  it('.xml refăcut din versiunea salvată = .xml din calcul', () => {
+    expect(genereazaMSPDI(rezultatPentruMSPDI(caInBd(r), { dataStart: r.data_start, calendar: r.calendar.parametri }))).toBe(genereazaMSPDI(r))
   })
 
   it('predecesorii exportați refac exact legăturile (parsate înapoi, cu ambele separatoare)', () => {
     for (const sep of [';', ',']) {
-      const linii = foaieMSProject(r.pozitii, { separator: sep }).randuri.slice(1)
+      const linii = foaieMSProject(caInBd(r), { ...optVersiune(r), separator: sep }).randuri.slice(1)
       const wbs = new Map(linii.map(l => [l[0], l[8]]))
       const inapoi = linii.map(l => [l[8], parsezPredecesori(l[5], sep).map(q => ({ de: wbs.get(q.id), tip: q.tip, lag: q.lag }))])
       const asteptat = r.pozitii.map(p => [p.cod, p.predecesori.map(q => ({ de: q.de, tip: q.tip, lag: q.lag }))])

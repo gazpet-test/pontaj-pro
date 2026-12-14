@@ -9,15 +9,16 @@
 // Mod INTERN: durate din norme, cu rezerva vizibilă.
 // Norme: ofertare_norme_productivitate (PE_LANT validat 100 m/zi/echipă).
 // ════════════════════════════════════════════════════════════════
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo, useRef } from 'react'
 import { supabase } from './lib/supabase.js'
 // R5 (Copilot 25.09.2026): fronturile și rândul „cant" iau DOAR cantități validate de om (status='validat').
 import { fronturiDinCantitati, marcheazaInvalidate, mesajPropuneFronturi, sterseDupaValidare } from './ofertareCantitatiAprobare.js'
 import { citestePaginat } from './ofertareCantitatiInvalidare.js'
 // R5 runda 4: checklist-ul porții = funcție pură, recalculată ÎNTREAGĂ pe cantitățile recitite înainte de îngheț
 import { BRANS_PE_KM, totalFronturi, durataMaxDinCerinte, calculeazaPoartaGrafic } from './graficPoartaCalcul.js'
-// Export Excel pentru importul în MS Project, din versiunile calculate de motor (mod 'ai'); funcțiile pure în graficMotor/excelMSProject.js
-import { foaieMSProject, carteMSProject, areCalculMotor } from './graficMotor/excelMSProject.js'
+// Export Excel / .xml pentru MS Project, din versiunile calculate de motor (mod 'ai'); funcțiile pure în graficMotor/excelMSProject.js + mspdi.js
+import { foaieMSProject, carteMSProject, areCalculMotor, rezultatPentruMSPDI } from './graficMotor/excelMSProject.js'
+import { genereazaMSPDI } from './graficMotor/mspdi.js'
 
 const G = {
   bg:'#0D1117', surface:'#161B22', card:'#1C2128', border:'#30363D', border2:'#21262D',
@@ -214,7 +215,14 @@ export default function PoartaGrafic({ licitatieId, profile, rows, dataStart, on
   const [deschis, setDeschis] = useState(true)
   const [busy, setBusy] = useState(false)
   const [dirty, setDirty] = useState(false)
-  const [exportXls, setExportXls] = useState(null) // id-ul versiunii exportate acum în Excel (un singur export odată)
+  const [exportMsp, setExportMsp] = useState(null) // { id, fel: 'xlsx' | 'xml' } — exportul MS Project în curs (unul singur odată)
+  const [sepPred, setSepPred] = useState(';') // separatorul din coloana Predecessors (după setarea Windows a calculatorului cu MS Project)
+  // L24 (r1 Jak P2): rezultatul unui export se aplică doar dacă tokenul, licitația, versiunea și componenta sunt tot cele de la clic
+  const exportGen = useRef(0), montat = useRef(true), licCurenta = useRef(licitatieId), versiuniCurente = useRef([])
+  licCurenta.current = licitatieId
+  versiuniCurente.current = versiuni
+  useEffect(() => { montat.current = true; return () => { montat.current = false; exportGen.current++ } }, [])
+  useEffect(() => { exportGen.current++; setExportMsp(null) }, [licitatieId])
 
   // R5 runda 5 (verificator, MAJOR 1): rândurile invalidate se recunosc după ISTORICUL aprobărilor, nu doar după textul notei (pe care
   // o recitire de planșă îl rescrie). Istoric indisponibil (migrarea neaplicată) => doar prefixul notei, pe care transferul îl păstrează.
@@ -338,27 +346,47 @@ export default function PoartaGrafic({ licitatieId, profile, rows, dataStart, on
     setBusy(false)
   }
 
-  // Excel pentru MS Project: citește la clic DOAR pozițiile versiunii alese (lista nu le încarcă); fără calculul motorului = nu se exportă
-  const exportaExcelMSProject = async (v) => {
-    if (exportXls) return
-    setExportXls(v.id)
+  // MS Project (Excel sau .xml) dintr-o versiune calculată de motor: citește la clic DOAR pozițiile versiunii alese + din snapshot data de
+  // start a calculului, calendarul și executanții (nu tot snapshot-ul); fără calculul motorului = nu se exportă.
+  // L24: după fiecare await, dacă între timp s-a schimbat licitația, versiunea a dispărut din listă, componenta s-a demontat sau a pornit alt
+  // export, rezultatul se aruncă în tăcere (fără descărcare, toast sau setState în alt context).
+  const exportaMSProject = async (v, fel) => {
+    if (exportMsp) return
+    const tok = ++exportGen.current, lic = licitatieId, sep = sepPred
+    const curent = () => tok === exportGen.current && montat.current && licCurenta.current === lic && versiuniCurente.current.some(x => x.id === v.id)
+    setExportMsp({ id: v.id, fel })
     try {
-      const { data, error } = await supabase.from('grafic_versiuni').select('activitati').eq('id', v.id).maybeSingle()
+      const { data, error } = await supabase.from('grafic_versiuni')
+        .select('id, licitatie_id, activitati, data_start:snapshot->>data_start, calendar:snapshot->parametri->calendar, propriu:snapshot->parametri->>executant_propriu, subcontractanti:snapshot->parametri->subcontractanti')
+        .eq('id', v.id).eq('licitatie_id', lic).maybeSingle()
+      if (!curent()) return
       if (error) throw new Error(error.message || String(error))
       if (!data) throw new Error('versiunea nu mai există')
       if (!areCalculMotor(data.activitati)) { showToast(`v${v.versiune}: versiunea nu are calculul motorului, nu se poate exporta.`, 'err'); return }
+      // workerul scrie data_start și parametrii în același snapshot; calendarul absent acolo = calendarul implicit ({}), cu care a calculat motorul.
+      // Fără data_start, snapshot-ul nu e al motorului → calendarul e necunoscut (Excel: avertisment; .xml: refuz).
+      const opt = { dataStart: data.data_start, calendar: data.data_start ? (data.calendar ?? {}) : undefined, propriu: data.propriu || 'Gazpet' }
+      const nume = `grafic_lic${lic}_v${v.versiune}_msproject`
+      if (fel === 'xml') {
+        const xml = genereazaMSPDI(rezultatPentruMSPDI(data.activitati, { ...opt, subcontractanti: data.subcontractanti }), { titlu: `Grafic de execuție v${v.versiune}`, fisier: nume })
+        const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([xml], { type: 'application/xml' })); a.download = `${nume}.xml`; a.click()
+        setTimeout(() => URL.revokeObjectURL(a.href), 2000)
+        showToast(`MS Project .xml v${v.versiune} descărcat (${data.activitati.length} poziții, cu calendarul versiunii).`)
+        return
+      }
       const XLSX = await import('xlsx-js-style')
-      const foaie = foaieMSProject(data.activitati)
-      XLSX.writeFile(carteMSProject(XLSX, foaie), `grafic_lic${licitatieId}_v${v.versiune}_msproject.xlsx`)
+      if (!curent()) return
+      const foaie = foaieMSProject(data.activitati, { ...opt, separator: sep })
+      XLSX.writeFile(carteMSProject(XLSX, foaie), `${nume}.xlsx`)
       showToast(foaie.avertismente.length
         ? `Excel MS Project v${v.versiune} descărcat, cu ${foaie.avertismente.length} atenționări (vezi foaia „Instrucțiuni”).`
-        : `Excel MS Project v${v.versiune} descărcat (${foaie.randuri.length - 1} rânduri).`)
-    } catch (e) { showToast('Export Excel nereușit: ' + (e?.message || e), 'err') }
-    finally { setExportXls(null) }
+        : `Excel MS Project v${v.versiune} descărcat (${foaie.randuri.length - 1} rânduri, separator „${sep}”).`)
+    } catch (e) { if (curent()) showToast(`Export MS Project ${fel === 'xml' ? '.xml' : 'Excel'} nereușit: ` + (e?.message || e), 'err') }
+    finally { if (tok === exportGen.current && montat.current) setExportMsp(null) }
   }
 
   if (!p) return null
-  const culoare ={ ok: G.green, warn: G.yellow, block: G.red }
+  const culoare = { ok: G.green, warn: G.yellow, block: G.red }
   const icon = { ok: '●', warn: '●', block: '●' }
   const lbl = { fontSize: 11, color: G.muted, display: 'block', marginBottom: 2 }
 
@@ -403,10 +431,26 @@ export default function PoartaGrafic({ licitatieId, profile, rows, dataStart, on
             {versiuni.length > 0 && (
               <details style={{ marginTop: 8, fontSize: 11.5, color: G.muted }}>
                 <summary style={{ cursor: 'pointer' }}>Versiuni generate ({versiuni.length})</summary>
+                {versiuni.some(v => v.mod === 'ai') && (
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 6, margin: '6px 0 2px' }}
+                    title="Separatorul dintre predecesori în foaia Excel. Alege-l după calculatorul cu MS Project: Windows → Region → Additional settings → „List separator” (română „;”, engleză „,”).">
+                    MS Project Excel — separator predecesori:
+                    <select value={sepPred} onChange={e => setSepPred(e.target.value)} disabled={!!exportMsp}
+                      style={{ ...S.input, width: 'auto', padding: '1px 6px', fontSize: 11 }}>
+                      <option value=";">; (Windows în română)</option>
+                      <option value=",">, (Windows în engleză)</option>
+                    </select>
+                  </label>
+                )}
                 {versiuni.map(v => <div key={v.id} style={{ padding: '3px 0' }}>v{v.versiune} · {new Date(v.generat_la).toLocaleString('ro-RO')} · {v.durata_zile} zile · {v.nota}
-                  {v.mod === 'ai' && <button style={{ ...S.btnS, padding: '1px 7px', fontSize: 10.5, marginLeft: 6, opacity: exportXls ? .5 : 1 }} disabled={!!exportXls}
-                    title="Foaie Excel pentru importul în MS Project (Import Wizard); pașii sunt în foaia „Instrucțiuni”" onClick={() => exportaExcelMSProject(v)}>
-                    {exportXls === v.id ? '…' : '📊 Excel MS Project'}</button>}</div>)}
+                  {v.mod === 'ai' && <>
+                    <button style={{ ...S.btnS, padding: '1px 7px', fontSize: 10.5, marginLeft: 6, opacity: exportMsp ? .5 : 1 }} disabled={!!exportMsp}
+                      title="Foaie Excel pentru importul în MS Project (Import Wizard); pașii și calendarul sunt în foaia „Instrucțiuni”" onClick={() => exportaMSProject(v, 'xlsx')}>
+                      {exportMsp?.id === v.id && exportMsp.fel === 'xlsx' ? '…' : `📊 Excel MS Project (${sepPred})`}</button>
+                    <button style={{ ...S.btnS, padding: '1px 7px', fontSize: 10.5, marginLeft: 4, opacity: exportMsp ? .5 : 1 }} disabled={!!exportMsp}
+                      title="Fișierul MS Project (.xml, MSPDI) al versiunii: calendarul cu toate excepțiile, legăturile și resursele — varianta exactă" onClick={() => exportaMSProject(v, 'xml')}>
+                      {exportMsp?.id === v.id && exportMsp.fel === 'xml' ? '…' : '🗓 MS Project .xml'}</button>
+                  </>}</div>)}
               </details>
             )}
           </div>
