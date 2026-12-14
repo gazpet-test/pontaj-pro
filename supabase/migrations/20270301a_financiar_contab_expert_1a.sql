@@ -1694,11 +1694,12 @@ BEGIN
   END LOOP;
   -- funcțiile contab_* nu au SQL dinamic (închiderea porții E2) și cheamă în afara pg_catalog doar auth.uid() și funcții contab_*
   SELECT string_agg(DISTINCT p2.oid::regprocedure::text, ', ') INTO v_alt
-    FROM pg_proc p CROSS JOIN LATERAL regexp_matches(p.prosrc, '([[:alpha:]_][[:alnum:]_$]*)"?[[:space:]]*[(]', 'g') w
-    JOIN pg_proc p2 ON lower(p2.proname) = lower(w[1]) AND p2.oid <> p.oid
+    FROM pg_proc p CROSS JOIN LATERAL regexp_matches(p.prosrc, '(?:([[:alpha:]_][[:alnum:]_$]*)"?[[:space:]]*[.][[:space:]]*"?)?([[:alpha:]_][[:alnum:]_$]*)"?[[:space:]]*[(]', 'g') w
+    JOIN pg_proc p2 ON lower(p2.proname) = lower(w[2]) AND p2.oid <> p.oid
+     -- apel FARA schema: ajunge doar in public (search_path = public, pg_temp; pg_catalog e exclus mai jos); apel CALIFICAT: in schema numita (ex. extensions.sum)
+     AND CASE WHEN w[1] IS NULL THEN p2.pronamespace = 'public'::regnamespace ELSE p2.pronamespace IN (SELECT n.oid FROM pg_namespace n WHERE n.nspname = lower(w[1])) END
    WHERE p.pronamespace = 'public'::regnamespace AND p.proname = ANY (v_fn)
      AND p2.pronamespace NOT IN ('pg_catalog'::regnamespace, 'information_schema'::regnamespace)
-     AND NOT EXISTS (SELECT 1 FROM pg_proc c0 WHERE c0.pronamespace = 'pg_catalog'::regnamespace AND lower(c0.proname) = lower(p2.proname))  -- apelul fara schema se rezolva intai in pg_catalog (sum / avg etc. din extensii, ex. pgvector, nu sunt apelate)
      AND p2.oid IS DISTINCT FROM to_regprocedure('auth.uid()')
      AND NOT (p2.pronamespace = 'public'::regnamespace AND p2.proname = ANY (v_fn));
   IF v_alt IS NOT NULL

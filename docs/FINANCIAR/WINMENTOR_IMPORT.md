@@ -121,11 +121,19 @@ Manifest 1a pe clona = 414 obiecte (lista revizuita + rand specific clonei: memb
 SHA-256 artefacte (head 344d3252):
 | Artefact | SHA-256 |
 |---|---|
-| 20270301a (1a) | a8930f90b9ee631d6a313f8ececa1ec4c1d64464c5b4685a13c238b882a2be8a |
+| 20270301a (1a) | ed3bd72bfee151fc1219dd1f063ef144e0a86b3fa1a9070cecbd08059f6d39dd |
 | 20270301b (1b) | 3cc7084d7d2c5cff3073172d551026b67f5386109b908c7d94880e8762f92de0 |
-| 20270301c (1c) | 39e46ec367107d5400904a9030677a5b96c1ccfdfc5c3091647dd67bd885fea3 |
+| 20270301c (1c) | 5177dfc95cb62faa05bd9e0a0c1a33b9087bc66f44e5145805be2ebbaf23b241 |
 | 1a ROLLBACK | 0f4b38e6251664e327e070a6b63cc3fb11ced5e04986c23d7f327d93e1fb19ff |
 | 1b ROLLBACK | 1c6d22afe281a09b60641ff355d1a817e73d55098c8cdc8ef954c92b8e281336 |
 | 1c ROLLBACK | 565ee80b9ffd2625f3a06d542116352e77147de8e769ac0ea27196c7bcd3af3f |
 La livrare pe productie: versiunile se reconfirma peste maximul live; baseline-ul GLOBAL si manifestele se refac din productie (doar citire) si se compara cu cele de pe clona;
 plafonul de timp (rollback 1a ~1,8 s din 2 s pe clona) = decizie Razvan. Nimic din acest document nu e aprobare de aplicare.
+
+## 11. Runda Jak de confirmare (15.12.2026) si corectia postconditiei
+Jak NO-GO pe 93efedb1 (P1): ignorarea dupa NUME a functiilor din pg_catalog in postconditia 1a/1c slabea garantia (un apel calificat sau o suprasarcina cu alte tipuri putea trece nevazut).
+Corectie (head dupa acest commit): regexul extrage si calificatorul de schema; apel FARA schema -> conteaza doar functiile din public (search_path = public, pg_temp; pg_catalog ramane exclus ca inainte);
+apel CALIFICAT -> conteaza functiile din schema numita (ex. extensions.sum). Probe pe clona PG 17.6 cu pgvector real (ROLLBACK, prin manifest): pozitiv (pgvector, apel necalificat sum( ) trece;
+negativ `extensions.sum(1)` in corpul unui RPC = REFUZAT cu postconditie. Ciclul complet (apply / dry-run / reveniri GLOBAL identic / reaplicare / reveniri) cod 0 pe SHA-urile din tabel; PGlite 265/265.
+P2 Jak (contab.op e GUC personalizat: protectia vine din lipsa DML / SET ROLE pentru rolurile API, nu din ACL-ul helperului) - de reconfirmat pe baseline-ul live la livrare.
+SHA-urile 1a si 1c din sectiunea 10 sunt actualizate (1a ed3bd72b..., 1c 5177dfc9...).
