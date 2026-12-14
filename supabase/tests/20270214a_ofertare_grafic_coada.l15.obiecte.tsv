@@ -1,0 +1,164 @@
+# 20270214a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18+ scoase)
+coloana	coloana public.ofertare_grafic_apeluri.cheie	creat
+coloana	coloana public.ofertare_grafic_apeluri.coada_id	creat
+coloana	coloana public.ofertare_grafic_apeluri.cost_usd	creat
+coloana	coloana public.ofertare_grafic_apeluri.creat_la	creat
+coloana	coloana public.ofertare_grafic_apeluri.id	creat
+coloana	coloana public.ofertare_grafic_apeluri.inchis_la	creat
+coloana	coloana public.ofertare_grafic_apeluri.iteratie	creat
+coloana	coloana public.ofertare_grafic_apeluri.model	creat
+coloana	coloana public.ofertare_grafic_apeluri.preluare_id	creat
+coloana	coloana public.ofertare_grafic_apeluri.rezervat_usd	creat
+coloana	coloana public.ofertare_grafic_apeluri.stare	creat
+coloana	coloana public.ofertare_grafic_apeluri.tokeni_in	creat
+coloana	coloana public.ofertare_grafic_apeluri.tokeni_out	creat
+coloana	coloana public.ofertare_grafic_coada.actualizat_la	creat
+coloana	coloana public.ofertare_grafic_coada.cerut_de	creat
+coloana	coloana public.ofertare_grafic_coada.cerut_la	creat
+coloana	coloana public.ofertare_grafic_coada.cost_necunoscut	creat
+coloana	coloana public.ofertare_grafic_coada.cost_usd	creat
+coloana	coloana public.ofertare_grafic_coada.id	creat
+coloana	coloana public.ofertare_grafic_coada.intoarceri_structurale	creat
+coloana	coloana public.ofertare_grafic_coada.iteratie	creat
+coloana	coloana public.ofertare_grafic_coada.lease_pana	creat
+coloana	coloana public.ofertare_grafic_coada.licitatie_id	creat
+coloana	coloana public.ofertare_grafic_coada.lucrator	creat
+coloana	coloana public.ofertare_grafic_coada.mod	creat
+coloana	coloana public.ofertare_grafic_coada.nota	creat
+coloana	coloana public.ofertare_grafic_coada.oprit_de	creat
+coloana	coloana public.ofertare_grafic_coada.oprit_la	creat
+coloana	coloana public.ofertare_grafic_coada.plafon_usd	creat
+coloana	coloana public.ofertare_grafic_coada.preluare_id	creat
+coloana	coloana public.ofertare_grafic_coada.preluare_incheiata	creat
+coloana	coloana public.ofertare_grafic_coada.preluari	creat
+coloana	coloana public.ofertare_grafic_coada.preluat_la	creat
+coloana	coloana public.ofertare_grafic_coada.probleme	creat
+coloana	coloana public.ofertare_grafic_coada.rezervat_usd	creat
+coloana	coloana public.ofertare_grafic_coada.rezultat_incheiat	creat
+coloana	coloana public.ofertare_grafic_coada.stare	creat
+coloana	coloana public.ofertare_grafic_coada.ultima_versiune_id	creat
+coloana	coloana public.ofertare_grafic_coada.verificari_paw	creat
+coloana	coloana public.ofertare_grafic_intrebari.activitati	creat
+coloana	coloana public.ofertare_grafic_intrebari.blocanta	creat
+coloana	coloana public.ofertare_grafic_intrebari.ce_lipseste	creat
+coloana	coloana public.ofertare_grafic_intrebari.cheie	creat
+coloana	coloana public.ofertare_grafic_intrebari.coada_id	creat
+coloana	coloana public.ofertare_grafic_intrebari.creat_la	creat
+coloana	coloana public.ofertare_grafic_intrebari.de_ce	creat
+coloana	coloana public.ofertare_grafic_intrebari.id	creat
+coloana	coloana public.ofertare_grafic_intrebari.iteratie	creat
+coloana	coloana public.ofertare_grafic_intrebari.licitatie_id	creat
+coloana	coloana public.ofertare_grafic_intrebari.optiuni	creat
+coloana	coloana public.ofertare_grafic_intrebari.origine	creat
+coloana	coloana public.ofertare_grafic_intrebari.pe_drum_critic	creat
+coloana	coloana public.ofertare_grafic_intrebari.raspuns	creat
+coloana	coloana public.ofertare_grafic_intrebari.raspuns_de	creat
+coloana	coloana public.ofertare_grafic_intrebari.raspuns_la	creat
+coloana	coloana public.ofertare_grafic_intrebari.stare	creat
+coloana	coloana public.ofertare_grafic_intrebari.tip_raspuns	creat
+coloana	coloana public.ofertare_grafic_intrebari.unde_se_salveaza	creat
+coloana	coloana public.ofertare_grafic_intrebari.unitate	creat
+constrangere	constrangere tabel public.ofertare_grafic_apeluri.ofertare_grafic_apeluri_cheie_uq	creat
+constrangere	constrangere tabel public.ofertare_grafic_apeluri.ofertare_grafic_apeluri_coada_fk	creat
+constrangere	constrangere tabel public.ofertare_grafic_apeluri.ofertare_grafic_apeluri_cost_ck	creat
+constrangere	constrangere tabel public.ofertare_grafic_apeluri.ofertare_grafic_apeluri_decontat_ck	creat
+constrangere	constrangere tabel public.ofertare_grafic_apeluri.ofertare_grafic_apeluri_inchis_ck	creat
+constrangere	constrangere tabel public.ofertare_grafic_apeluri.ofertare_grafic_apeluri_iteratie_ck	creat
+constrangere	constrangere tabel public.ofertare_grafic_apeluri.ofertare_grafic_apeluri_model_ck	creat
+constrangere	constrangere tabel public.ofertare_grafic_apeluri.ofertare_grafic_apeluri_pkey	creat
+constrangere	constrangere tabel public.ofertare_grafic_apeluri.ofertare_grafic_apeluri_rezervat_ck	creat
+constrangere	constrangere tabel public.ofertare_grafic_apeluri.ofertare_grafic_apeluri_stare_ck	creat
+constrangere	constrangere tabel public.ofertare_grafic_apeluri.ofertare_grafic_apeluri_tin_ck	creat
+constrangere	constrangere tabel public.ofertare_grafic_apeluri.ofertare_grafic_apeluri_tout_ck	creat
+constrangere	constrangere tabel public.ofertare_grafic_coada.ofertare_grafic_coada_cost_ck	creat
+constrangere	constrangere tabel public.ofertare_grafic_coada.ofertare_grafic_coada_incheiat_ck	creat
+constrangere	constrangere tabel public.ofertare_grafic_coada.ofertare_grafic_coada_intoarceri_ck	creat
+constrangere	constrangere tabel public.ofertare_grafic_coada.ofertare_grafic_coada_iteratie_ck	creat
+constrangere	constrangere tabel public.ofertare_grafic_coada.ofertare_grafic_coada_licitatie_fk	creat
+constrangere	constrangere tabel public.ofertare_grafic_coada.ofertare_grafic_coada_lucrator_ck	creat
+constrangere	constrangere tabel public.ofertare_grafic_coada.ofertare_grafic_coada_lucru_ck	creat
+constrangere	constrangere tabel public.ofertare_grafic_coada.ofertare_grafic_coada_mod_ck	creat
+constrangere	constrangere tabel public.ofertare_grafic_coada.ofertare_grafic_coada_nota_ck	creat
+constrangere	constrangere tabel public.ofertare_grafic_coada.ofertare_grafic_coada_oprit_ck	creat
+constrangere	constrangere tabel public.ofertare_grafic_coada.ofertare_grafic_coada_paw_ck	creat
+constrangere	constrangere tabel public.ofertare_grafic_coada.ofertare_grafic_coada_pkey	creat
+constrangere	constrangere tabel public.ofertare_grafic_coada.ofertare_grafic_coada_plafon_ck	creat
+constrangere	constrangere tabel public.ofertare_grafic_coada.ofertare_grafic_coada_preluari_ck	creat
+constrangere	constrangere tabel public.ofertare_grafic_coada.ofertare_grafic_coada_probleme_ck	creat
+constrangere	constrangere tabel public.ofertare_grafic_coada.ofertare_grafic_coada_rezervat_ck	creat
+constrangere	constrangere tabel public.ofertare_grafic_coada.ofertare_grafic_coada_stare_ck	creat
+constrangere	constrangere tabel public.ofertare_grafic_coada.ofertare_grafic_coada_versiune_fk	creat
+constrangere	constrangere tabel public.ofertare_grafic_intrebari.ofertare_grafic_intrebari_activitati_ck	creat
+constrangere	constrangere tabel public.ofertare_grafic_intrebari.ofertare_grafic_intrebari_ce_ck	creat
+constrangere	constrangere tabel public.ofertare_grafic_intrebari.ofertare_grafic_intrebari_cheie_ck	creat
+constrangere	constrangere tabel public.ofertare_grafic_intrebari.ofertare_grafic_intrebari_cheie_uq	creat
+constrangere	constrangere tabel public.ofertare_grafic_intrebari.ofertare_grafic_intrebari_coada_fk	creat
+constrangere	constrangere tabel public.ofertare_grafic_intrebari.ofertare_grafic_intrebari_de_ce_ck	creat
+constrangere	constrangere tabel public.ofertare_grafic_intrebari.ofertare_grafic_intrebari_iteratie_ck	creat
+constrangere	constrangere tabel public.ofertare_grafic_intrebari.ofertare_grafic_intrebari_numar_ck	creat
+constrangere	constrangere tabel public.ofertare_grafic_intrebari.ofertare_grafic_intrebari_optiuni_ck	creat
+constrangere	constrangere tabel public.ofertare_grafic_intrebari.ofertare_grafic_intrebari_origine_ck	creat
+constrangere	constrangere tabel public.ofertare_grafic_intrebari.ofertare_grafic_intrebari_pkey	creat
+constrangere	constrangere tabel public.ofertare_grafic_intrebari.ofertare_grafic_intrebari_raspuns_ck	creat
+constrangere	constrangere tabel public.ofertare_grafic_intrebari.ofertare_grafic_intrebari_stare_ck	creat
+constrangere	constrangere tabel public.ofertare_grafic_intrebari.ofertare_grafic_intrebari_tip_ck	creat
+constrangere	constrangere tabel public.ofertare_grafic_intrebari.ofertare_grafic_intrebari_unde_ck	creat
+constrangere	constrangere tabel public.ofertare_grafic_intrebari.ofertare_grafic_intrebari_unitate_ck	creat
+functie	functie public.fn_grafic_versiuni_ai_garda()	creat
+functie	functie public.fn_ofertare_grafic_date_intrari(bigint,bigint)	creat
+functie	functie public.fn_ofertare_grafic_worker_ok(text)	creat
+functie	functie public.ofertare_grafic_opreste(bigint)	creat
+functie	functie public.ofertare_grafic_porneste(bigint,text,numeric)	creat
+functie	functie public.ofertare_grafic_raspunde(bigint,jsonb)	creat
+functie	functie public.ofertare_grafic_reia(bigint)	creat
+functie	functie public.ofertare_grafic_w_deconteaza(text,bigint,uuid,text,numeric,integer,integer)	creat
+functie	functie public.ofertare_grafic_w_document(text,bigint,uuid,bigint)	creat
+functie	functie public.ofertare_grafic_w_intrari(text,bigint,uuid)	creat
+functie	functie public.ofertare_grafic_w_preia(text,text)	creat
+functie	functie public.ofertare_grafic_w_rezerva(text,bigint,uuid,uuid,numeric,text)	creat
+functie	functie public.ofertare_grafic_w_rezultat(text,bigint,uuid,jsonb)	creat
+functie	functie public.ofertare_grafic_w_semnal(text,bigint,uuid,text)	creat
+politica	politica public.grafic_versiuni.grafic_ver_ai_doar_ofertare	creat
+politica	politica public.ofertare_grafic_coada.ofertare_grafic_coada_sel	creat
+politica	politica public.ofertare_grafic_intrebari.ofertare_grafic_intrebari_sel	creat
+relatie	relatie public.ofertare_grafic_apeluri	creat
+relatie	relatie public.ofertare_grafic_apeluri_cheie_uq	creat
+relatie	relatie public.ofertare_grafic_apeluri_deschise_idx	creat
+relatie	relatie public.ofertare_grafic_apeluri_id_seq	creat
+relatie	relatie public.ofertare_grafic_apeluri_pkey	creat
+relatie	relatie public.ofertare_grafic_coada	creat
+relatie	relatie public.ofertare_grafic_coada_id_seq	creat
+relatie	relatie public.ofertare_grafic_coada_in_coada_idx	creat
+relatie	relatie public.ofertare_grafic_coada_lease_idx	creat
+relatie	relatie public.ofertare_grafic_coada_licitatie_idx	creat
+relatie	relatie public.ofertare_grafic_coada_pkey	creat
+relatie	relatie public.ofertare_grafic_coada_versiune_idx	creat
+relatie	relatie public.ofertare_grafic_coada_vie_uq	creat
+relatie	relatie public.ofertare_grafic_intrebari	creat
+relatie	relatie public.ofertare_grafic_intrebari_cheie_uq	creat
+relatie	relatie public.ofertare_grafic_intrebari_deschise_idx	creat
+relatie	relatie public.ofertare_grafic_intrebari_id_seq	creat
+relatie	relatie public.ofertare_grafic_intrebari_pkey	creat
+tip	tip public.ofertare_grafic_apeluri	creat
+tip	tip public.ofertare_grafic_apeluri[]	creat
+tip	tip public.ofertare_grafic_coada	creat
+tip	tip public.ofertare_grafic_coada[]	creat
+tip	tip public.ofertare_grafic_intrebari	creat
+tip	tip public.ofertare_grafic_intrebari[]	creat
+trigger	trigger public.grafic_versiuni intern ofertare_grafic_coada_versiune_fk "RI_FKey_noaction_del"() 9	creat
+trigger	trigger public.grafic_versiuni intern ofertare_grafic_coada_versiune_fk "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.grafic_versiuni.trg_grafic_versiuni_ai_garda	creat
+trigger	trigger public.ofertare_grafic_apeluri intern ofertare_grafic_apeluri_coada_fk "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ofertare_grafic_apeluri intern ofertare_grafic_apeluri_coada_fk "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ofertare_grafic_coada intern ofertare_grafic_apeluri_coada_fk "RI_FKey_cascade_del"() 9	creat
+trigger	trigger public.ofertare_grafic_coada intern ofertare_grafic_apeluri_coada_fk "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.ofertare_grafic_coada intern ofertare_grafic_coada_licitatie_fk "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ofertare_grafic_coada intern ofertare_grafic_coada_licitatie_fk "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ofertare_grafic_coada intern ofertare_grafic_coada_versiune_fk "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ofertare_grafic_coada intern ofertare_grafic_coada_versiune_fk "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ofertare_grafic_coada intern ofertare_grafic_intrebari_coada_fk "RI_FKey_cascade_del"() 9	creat
+trigger	trigger public.ofertare_grafic_coada intern ofertare_grafic_intrebari_coada_fk "RI_FKey_noaction_upd"() 17	creat
+trigger	trigger public.ofertare_grafic_intrebari intern ofertare_grafic_intrebari_coada_fk "RI_FKey_check_ins"() 5	creat
+trigger	trigger public.ofertare_grafic_intrebari intern ofertare_grafic_intrebari_coada_fk "RI_FKey_check_upd"() 17	creat
+trigger	trigger public.ofertare_licitatii intern ofertare_grafic_coada_licitatie_fk "RI_FKey_cascade_del"() 9	creat
+trigger	trigger public.ofertare_licitatii intern ofertare_grafic_coada_licitatie_fk "RI_FKey_noaction_upd"() 17	creat

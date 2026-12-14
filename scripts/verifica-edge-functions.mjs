@@ -47,6 +47,7 @@
 
 import { readdir } from 'node:fs/promises'
 import { ultimaModificare } from './edgeDependente.mjs'
+import { esteIdenticVerificat } from './edgeIdentice.mjs'   // aduse în repo exact ca pe producție, fără deploy (expiră singur)
 
 const PROJECT_REF = process.env.SUPABASE_PROJECT_REF || 'dxczwkbciseqniprspcu'
 const TOKEN = process.env.SUPABASE_ACCESS_TOKEN
@@ -79,7 +80,7 @@ if (!r.ok) {
 }
 const publicate = new Map((await r.json()).map(f => [f.slug, f]))
 
-const nepublicate = [], laZi = [], niciodataPublicate = [], faraIstoric = [], nedemonstrabile = []
+const nepublicate = [], laZi = [], niciodataPublicate = [], faraIstoric = [], nedemonstrabile = [], identice = []
 const cache = new Map() // datele git ale fișierelor _shared se repetă de la o funcție la alta
 const inRepo = new Set()
 
@@ -89,6 +90,7 @@ for (const d of (await readdir(DIR, { withFileTypes: true })).sort((a, b) => a.n
   inRepo.add(slug)
   const meta = publicate.get(slug)
   if (!meta) { niciodataPublicate.push(slug); continue }
+  if ((await esteIdenticVerificat(DIR, slug, meta.version)).ok) { identice.push(`${slug} v${meta.version}`); continue }
   const um = await ultimaModificare(DIR, slug, { cache })
   if (!um) { faraIstoric.push(slug); continue }
   if (um.probleme.length) { nedemonstrabile.push({ slug, probleme: um.probleme }); continue }
@@ -103,6 +105,7 @@ const linie = x => `  ${x.slug.padEnd(32)} v${String(x.v).padEnd(4)} commit ${da
 
 console.log(`\nEdge functions din ${DIR}, față de proiectul ${PROJECT_REF}\n`)
 console.log(`✅ publicate după ultima modificare: ${laZi.length}   (toleranță ${TOLERANTA_MIN} min)`)
+if (identice.length) console.log(`✅ identice cu producția, verificate pe conținut (scripts/edgeIdentice.mjs): ${identice.join(', ')}`)
 
 if (nepublicate.length) {
   nepublicate.sort((a, b) => a.commit - b.commit)

@@ -10,6 +10,7 @@
 //                  utilizatorului — cheia anon / un cont fără financiar.garantii primește 403 (regula 7d, PR #318).
 // Auth: JWT de utilizator (UI). verify_jwt=false pentru că validăm noi tokenul (getUser).
 import { createClient } from 'npm:@supabase/supabase-js@2';
+import { poartaOfertare } from '../_shared/poartaOfertare.ts';
 
 const CORS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -53,9 +54,13 @@ Deno.serve(async (req: Request) => {
   const uc = createClient(SUPA_URL, Deno.env.get('SUPABASE_ANON_KEY')!, { global: { headers: { Authorization: `Bearer ${jwt}` } } });
   const { data: ud } = await uc.auth.getUser();
   if (!ud?.user) return json({ error: 'token invalid' }, 401);
-  const { data: me } = await db.from('profiles').select('id, name, email').eq('id', ud.user.id).maybeSingle();
-  const meNume = me?.name || ud.user.email || 'Gazpet Instal';
-  const meMail = me?.email || ud.user.email || OFFICE;
+  // profilul propriu (nume / email pentru semnătură și reply_to) se citește cu service_role abia DUPĂ poarta acțiunii (review jak F02a r1)
+  let meNume = 'Gazpet Instal', meMail = OFFICE;
+  const citesteEu = async () => {
+    const { data: me } = await db.from('profiles').select('id, name, email').eq('id', ud.user!.id).maybeSingle();
+    meNume = me?.name || ud.user!.email || 'Gazpet Instal';
+    meMail = me?.email || ud.user!.email || OFFICE;
+  };
 
   let body: any = {}; try { body = await req.json(); } catch { /* gol */ }
   const actiune = String(body.actiune || '');
@@ -64,6 +69,7 @@ Deno.serve(async (req: Request) => {
   if (actiune === 'cerere_registru') {
     const { data: poate, error: ep } = await uc.rpc('fn_poate_scrie_garantii');
     if (ep || poate !== true) return json({ error: 'nu ai drept de scriere pe garanții (financiar.garantii)' }, 403);
+    await citesteEu();
     const TIPURI = ['buna_executie', 'avans', 'car'];
     const tip = String(body.tip || '');
     if (!TIPURI.includes(tip)) return json({ error: `tip de garanție necunoscut: ${tip}` }, 400);
@@ -85,6 +91,14 @@ Deno.serve(async (req: Request) => {
       return json({ error: (e as Error)?.message || String(e) }, 502);
     }
   }
+
+  // F02 (audit edge 09.12.2026): celelalte acțiuni (cerere / actualizare / plata / achitata) trimit mailuri și scriu marcaje pe
+  // ofertare_garantii → drept pe modulul Ofertare, verificat pe clientul utilizatorului (fn_are_acces_ofertare, aceeași funcție ca
+  // politica de UPDATE pe ofertare_garantii), ÎNAINTEA citirii garanției cu service_role. Acțiune necunoscută = 400 tot după poartă.
+  const refuzOfertare = await poartaOfertare(req);
+  if (refuzOfertare) return refuzOfertare;
+  if (!['cerere', 'actualizare', 'plata', 'achitata'].includes(actiune)) return json({ error: `acțiune necunoscută: ${actiune}` }, 400);
+  await citesteEu();
 
   const gid = Number(body.garantie_id);
   if (!gid) return json({ error: 'garantie_id lipsă' }, 400);

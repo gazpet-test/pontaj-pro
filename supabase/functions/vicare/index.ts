@@ -8,6 +8,7 @@
 // Client ID (public) sta in iot_integrari.config. Rate limit Viessmann: ~1450 apeluri/zi pe planul de baza →
 // sync la 10 min = 144 rulari × (1 + nr_device) apeluri; OK pentru 1-3 device-uri.
 import { createClient } from 'npm:@supabase/supabase-js@2';
+import { poartaModul } from '../_shared/poartaModul.ts';
 
 const IAM = 'https://iam.viessmann-climatesolutions.com/idp/v3';
 const API = 'https://api.viessmann-climatesolutions.com/iot/v2';
@@ -61,14 +62,17 @@ Deno.serve(async (req: Request) => {
   if (sec) {
     const { data: cs } = await db.rpc('iot_secret_get', { p_name: 'IOT_CRON_SECRET' });
     if (!cs || cs !== sec) return json({ error: 'secret invalid' }, 401);
+    // F02 (audit edge 09.12.2026): secretul cron autorizează DOAR sincronizarea
+    if (actiune !== 'sync') return json({ error: 'secretul cron autorizează doar sync' }, 403);
   } else {
-    const jwt = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
-    if (!jwt) return json({ error: 'fără autentificare' }, 401);
-    const uc = createClient(SUPA_URL, Deno.env.get('SUPABASE_ANON_KEY')!, { global: { headers: { Authorization: `Bearer ${jwt}` } } });
-    const { data } = await uc.auth.getUser(); user = data?.user;
-    if (!user) return json({ error: 'token invalid' }, 401);
-    const { data: prof } = await db.from('profiles').select('is_owner').eq('id', user.id).maybeSingle();
-    isOwner = !!prof?.is_owner;
+    // F02: din interfață, doar cu acces la modulul Clădire (owner sau intrare explicită pe 'cladire'), înaintea citirii integrării,
+    // a tokenului din Vault și a oricărei scrieri; auth_url / callback / deconecteaza cer în plus owner (mai jos).
+    const acces = await poartaModul(req, db, ['cladire']);
+    if (!acces.ok) return json({ error: acces.error }, acces.status);
+    user = { id: acces.userId };
+    const { data: prof, error: eProf } = await db.from('profiles').select('is_owner').eq('id', user.id).maybeSingle();
+    if (eProf) return json({ error: 'Accesul nu a putut fi verificat' }, 403);
+    isOwner = prof?.is_owner === true;
   }
   const { data: integ } = await db.from('iot_integrari').select('*').eq('cheie', 'vicare').maybeSingle();
   const cfg = integ?.config || {};

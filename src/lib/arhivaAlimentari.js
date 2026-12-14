@@ -138,6 +138,28 @@ export function potrivesteSursa(statie, filtru) {
   return statie === filtru
 }
 
+// Intervalul de zile al filtrului de perioadă din arhivă (constatarea #16, 09.12.2026; L17).
+// `azi` = ziua curentă 'YYYY-MM-DD' în Europe/Bucharest (ziBucuresti din adminAlerte.js, calculată de apelant).
+// Calculul e pe zile calendaristice (Date.UTC pe componentele zilei), fără trecere prin ora locală + toISOString:
+// înainte, miezul nopții local convertit în UTC dădea 30.11 pentru „luna” din decembrie și 31.12 pentru „an”.
+// Întoarce { startDate, endDate } ('YYYY-MM-DD'); perioadă necunoscută / 'toate' / 'custom' = null-uri (le tratează apelantul).
+const ZI_UTC = (y, m, d) => new Date(Date.UTC(y, m, d)).toISOString().slice(0, 10)
+export function intervalPerioada(perioada, azi) {
+  if (typeof azi !== 'string' || !ZI_ISO.test(azi)) throw new Error('intervalPerioada: ziua curentă lipsește sau nu e AAAA-LL-ZZ')
+  const y = Number(azi.slice(0, 4)), m = Number(azi.slice(5, 7)) - 1, d = Number(azi.slice(8, 10))
+  if (ZI_UTC(y, m, d) !== azi) throw new Error('intervalPerioada: zi inexistentă ' + azi)
+  switch (perioada) {
+    case 'azi': return { startDate: azi, endDate: azi }
+    case 'ieri': { const ieri = ZI_UTC(y, m, d - 1); return { startDate: ieri, endDate: ieri } }
+    case 'sapt': return { startDate: ZI_UTC(y, m, d - 7), endDate: azi }
+    case 'luna': return { startDate: ZI_UTC(y, m, 1), endDate: azi }
+    // aceeași regulă ca vechiul setMonth(-3): ziua care nu există în luna țintă se revarsă în luna următoare (31.05 → 03.03)
+    case '3luni': return { startDate: ZI_UTC(y, m - 3, d), endDate: azi }
+    case 'an': return { startDate: ZI_UTC(y, 0, 1), endDate: azi }
+    default: return { startDate: null, endDate: null }
+  }
+}
+
 const zi = v => {
   const s = v == null ? '' : String(v).slice(0, 10)
   return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null

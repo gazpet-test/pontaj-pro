@@ -38,6 +38,17 @@ def save(path, value):
         fd = os.open(str(path.parent), os.O_RDONLY)
         try: os.fsync(fd)
         finally: os.close(fd)
+def scrie_atomic(path, date):
+    """Octetii `date` in `path` ca la save (temporar `<nume>.tmp` + fsync + os.replace): o intrerupere lasa fisierul vechi sau pe cel
+    nou, niciodata unul taiat (textele cozii OCR: text_conv.txt / text_final.txt; Jakarinos #1353 r1 P2)."""
+    path = pathlib.Path(path); tmp = path.with_name(path.name + '.tmp')
+    with tmp.open('wb') as f:
+        f.write(date); f.flush(); os.fsync(f.fileno())
+    os.replace(tmp, path)
+    if os.name == 'posix':
+        fd = os.open(str(path.parent), os.O_RDONLY)
+        try: os.fsync(fd)
+        finally: os.close(fd)
 def load(path): return json.loads(pathlib.Path(path).read_text(encoding='utf-8'))
 
 class EdgeError(RuntimeError):

@@ -46,7 +46,7 @@ registerHooks({
 });
 
 await import('../supabase/functions/extract-talon-ai/handler_test.ts');
-await import('../supabase/functions/detect_plate_orphan_msgs/handler_test.ts');
+await import('../supabase/functions/wa-ocr-propuneri/handler_test.ts');
 const { callAnthropic } = await import('../supabase/functions/nightly_patrol_bot/index.ts');
 const { transcribeBatch, searchAndAnswer } = await import('../supabase/functions/rag-utilaj/index.ts');
 const usage = { input_tokens: 100_001, output_tokens: 20, cache_read_input_tokens: 100, cache_creation_input_tokens: 40 };

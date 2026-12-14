@@ -410,6 +410,20 @@ export function randuriDinCitire(citire) {
   })
 }
 
+/** Completează numai celulele goale; o dată invalidă nu schimbă tabelul. */
+export function completeazaDataLipsa(randuri, data) {
+  const lista = Array.isArray(randuri) ? randuri : []
+  const iso = dataIso(data)
+  if (typeof iso !== 'string') return { randuri: lista, completate: 0, eroare: 'Introdu o dată validă (ZZ.LL.AAAA).' }
+  let completate = 0
+  const rezultat = lista.map(r => {
+    if (r?.data_inspectie !== null && r?.data_inspectie !== undefined && (typeof r.data_inspectie !== 'string' || r.data_inspectie.trim())) return r
+    completate++
+    return { ...r, data_inspectie: dataRo(iso) }
+  })
+  return { randuri: rezultat, completate, eroare: null }
+}
+
 // Antetul recunoscut EXPLICIT (L12, Jakarinos #1218 r1): prima celulă = una dintre etichetele coloanei de cod,
 // iar a doua (dacă există) = o etichetă a coloanei de rezultat. Forma comparată: minuscule, fără diacritice,
 // orice alt semn → un spațiu. Orice altceva (ex. „ILIZIBIL<TAB>respins”) rămâne RÂND, marcat pentru verificare.

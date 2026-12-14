@@ -13,6 +13,7 @@ import { tronsonNr } from './izoSudura.js'
 import { construiesteFotografie, codDocumentFisier, diferenteFotografie, amprentaServerValida } from './izoExportIzo.js'
 
 export const TIP_EXPORT_INVENTAR = 'inventar'
+export const TIP_EXPORT_INVENTAR_TRONSON = 'inventar_tronson'
 // „după lansare”: pachetele aprobate de Transgaz, lansate sau finalizate (finalizat = lansat și închis)
 export const STARI_PACHET_INVENTAR = ['aprobat', 'lansat', 'finalizat']
 export const pachetPermiteInventar = p => STARI_PACHET_INVENTAR.includes(p?.status)
@@ -25,8 +26,9 @@ export const esteDocumentInventar = d => d?.tip_document === TIP_DOCUMENT_INVENT
 const txt = v => (v === null || v === undefined ? '' : String(v)).replace(/\s+/g, ' ').trim()
 
 /** Numele fișierului: „COD_revN_Inventar.xlsx”; cu lipsuri deblocate nerezolvate „COD_revN_INCOMPLET_Inventar.xlsx”. */
-export function numeExportInventar(pachet, { incomplet = false } = {}) {
-  return `${codDocumentFisier(pachet)}${incomplet ? '_INCOMPLET' : ''}_Inventar.xlsx`
+export function numeExportInventar(pachet, { incomplet = false, tronson = null } = {}) {
+  const cod = tronson ? `Tronson_${String(tronson.cod || tronson.id).replace(/[^a-zA-Z0-9_-]/g, '_')}` : codDocumentFisier(pachet)
+  return `${cod}${incomplet ? '_INCOMPLET' : ''}_Inventar.xlsx`
 }
 
 /** Prefixul codului afișat: tronsoanele „TR…” (LOT 2) → „TR”, restul → „T” (ca în modelul LOT 1). */
@@ -95,7 +97,7 @@ const esteTipNecunoscut = m => typeof m === 'string' && m.startsWith('tip_rand_n
  * @returns {{randuri:object[], verificare:{blocaje, blocajeDeblocabile, avertismente}, fotografie:object|null, granite:object[], info:object|null}}
  *   fotografie = null dacă datele nu s-au putut citi sau lipsește o amprentă de pe server (exportul e blocat, L18)
  */
-export function evalueazaExportInventar({ pachet, tronson, date, alegeri = {} }) {
+export function evalueazaExportInventar({ pachet, tronson, date, alegeri = {}, totTronsonul = false }) {
   const verificare = { blocaje: [], blocajeDeblocabile: [], avertismente: [] }
   const gol = { randuri: [], verificare, fotografie: null, granite: [], info: null }
   if (date?.ok !== true) {
@@ -109,7 +111,7 @@ export function evalueazaExportInventar({ pachet, tronson, date, alegeri = {} })
   }
   const pachete = Array.isArray(date.pachete) ? date.pachete : []
   const idxCurent = pachete.findIndex(p => String(p?.id) === String(pachet?.id))
-  if (idxCurent < 0) {
+  if ((!totTronsonul && idxCurent < 0) || !pachete.length) {
     verificare.blocaje.push(el('pachet_necitit', null, 'Pachetul nu e printre pachetele citite ale tronsonului: redeschide fereastra.'))
     return gol
   }
@@ -134,16 +136,20 @@ export function evalueazaExportInventar({ pachet, tronson, date, alegeri = {} })
     coordonate, clase: intervale, prefixSudura: prefixSuduraTronson(tCod), eliminate: eliminateChei,
   })
   // pachetul nu mai e ultima revizie (sau e dublat la aceeași revizie): inventarul lui ar ieși gol / greșit
-  if ((inv.pacheteInactive || []).some(x => x.pachetIdx === idxCurent)) {
+  if (!totTronsonul && (inv.pacheteInactive || []).some(x => x.pachetIdx === idxCurent)) {
     verificare.blocaje.push(el('pachet_inactiv', null, 'Pachetul nu e ultima revizie pe tronson: inventarul se face pe revizia activă.'))
   }
-  const cheiPachet = new Set((inv.suduri || []).filter(s => s.pachetIdx === idxCurent).map(s => s.cheie))
+  const incluse = pachete.filter((_, i) => !(inv.pacheteInactive || []).some(x => x.pachetIdx === i))
+  if (totTronsonul) for (const p of incluse) {
+    if (!pachetPermiteInventar(p)) verificare.blocaje.push(el('pachet_nelansat', null, `Pachetul ${p.cod_document_full || p.id}: starea nu permite inventarul după lansare.`))
+  }
+  const cheiPachet = new Set((inv.suduri || []).filter(s => totTronsonul || s.pachetIdx === idxCurent).map(s => s.cheie))
 
   // alegerile omului la granița a două clase (doar dintre clasele intervalelor care conțin sudura)
   const granite = []
   const alese = new Map()
   for (const l of inv.lipsuri) {
-    if (l.motiv !== 'clasa_la_granita' || l.pachetIdx !== idxCurent) continue
+    if (l.motiv !== 'clasa_la_granita' || (!totTronsonul && l.pachetIdx !== idxCurent)) continue
     const optiuni = String(l.detaliu || '').split(' / ').map(txt).filter(Boolean)
     const ales = typeof alegeri?.[l.cheie] === 'string' && optiuni.includes(alegeri[l.cheie]) ? alegeri[l.cheie] : null
     if (ales) alese.set(l.cheie, ales)
@@ -153,8 +159,8 @@ export function evalueazaExportInventar({ pachet, tronson, date, alegeri = {} })
   const grupa = { [BLOCAJ_FARA_DEBLOCARE]: 'blocaje', [BLOCAJ_DEBLOCARE_MP]: 'blocajeDeblocabile', [BLOCAJ_AVERTISMENT]: 'avertismente' }
   const altePachete = new Map()   // pachet → câte probleme proprii are (se văd la exportul lui)
   for (const l of inv.lipsuri) {
-    const alPachetului = l.pachetIdx === idxCurent || (l.pachetIdx === undefined && l.cheie && cheiPachet.has(l.cheie))
-    const rand = l.pachetIdx === idxCurent ? nrPoz(l.poz) : null
+    const alPachetului = totTronsonul || l.pachetIdx === idxCurent || (l.pachetIdx === undefined && l.cheie && cheiPachet.has(l.cheie))
+    const rand = !totTronsonul && l.pachetIdx === idxCurent ? nrPoz(l.poz) : null
     let unde = grupa[l.blocheaza] || 'blocaje'   // gravitate necunoscută = blocaj (L18)
     const dinAltPachet = !alPachetului && Number.isInteger(l.pachetIdx)
     if (dinAltPachet) {
@@ -174,7 +180,7 @@ export function evalueazaExportInventar({ pachet, tronson, date, alegeri = {} })
     verificare.avertismente.push(el('alte_pachete', null, `Probleme pe alte pachete ale tronsonului, fără efect asupra acestui inventar: ${lista}. Se văd la exportul acelor pachete.`))
   }
 
-  const randuri = inv.randuri.filter(r => r.pachetIdx === idxCurent)
+  const randuri = inv.randuri.filter(r => totTronsonul || r.pachetIdx === idxCurent)
     .map(r => (alese.has(r.cheie) && r.clasaLocatie == null ? { ...r, clasaLocatie: alese.get(r.cheie) } : r))
   if (!randuri.length && !verificare.blocajeDeblocabile.length && !verificare.blocaje.length) {
     verificare.avertismente.push(el('inventar_gol', null, 'Inventarul pachetului n-are nicio sudură.'))
@@ -187,13 +193,14 @@ export function evalueazaExportInventar({ pachet, tronson, date, alegeri = {} })
   if (faraAmprenta.length) {
     verificare.blocaje.push(el('amprenta_lipsa', null, `Amprenta de pe server lipsește pentru ${faraAmprenta.length} din ${pachetePoze.length} pachete ale tronsonului${date.eroareAmprente ? ` (${date.eroareAmprente})` : ''}: exportul nu pornește.`))
   }
-  const pachetCurent = pachete[idxCurent]
+  const pachetCurent = pachete[idxCurent] || pachete[0]
   const baza = construiesteFotografie({
     arhiva: { buletine: date.buletine || [], eliminate: date.eliminate || [], metode: Array.isArray(date.metode) ? date.metode : [], amprentaServer: amprente[String(pachetCurent.id)] },
     verificare: { blocajeDeblocabile: [], avertismente: [] }, pachet: pachetCurent, tevi: pachetCurent.tevi || [],
   })
   const fotografie = faraAmprenta.length ? null : {
     ...baza,
+    ...(totTronsonul ? { tip: TIP_EXPORT_INVENTAR_TRONSON, tronson: { id: Number(tronson.id), proiect_id: Number(tronson.proiect_id), cod: tronson.cod }, pachet: null, randuri: null, amprenta_pachet: null } : {}),
     lipsuri_blocante: verificare.blocajeDeblocabile.map(x => ({ cod: x.cod, rand: x.rand, mesaj: x.mesaj, ...(x.alegere ? { alegere: x.alegere } : {}) })),
     avertismente: verificare.avertismente.map(x => ({ cod: x.cod, rand: x.rand, mesaj: x.mesaj })),
     coordonate: (date.coordonate || []).map(c => Number(c.id)).sort((a, b) => a - b),
@@ -201,7 +208,7 @@ export function evalueazaExportInventar({ pachet, tronson, date, alegeri = {} })
     pachete: pachetePoze.sort((a, b) => a.id - b.id),
   }
   return {
-    randuri, verificare, fotografie, granite,
+    randuri, verificare, fotografie, granite, pacheteIncluse: incluse,
     info: { suduriPachet: cheiPachet.size, inInventar: randuri.length, pacheteTronson: pachete.length, coordonate: coordonate.length, intervale: intervale.length },
   }
 }
@@ -232,7 +239,9 @@ const afisAlegeri = l => l.map(x => x ?? 'fără alegere').join(', ')
  */
 export function diferenteFotografieInventar(veche, curenta, coduri = {}) {
   if (!curenta) return ['Starea curentă nu s-a putut citi: nu se poate spune dacă exportul e la zi.']
-  const dif = diferenteFotografie(veche, curenta)
+  const cumulativ = curenta.tip === TIP_EXPORT_INVENTAR_TRONSON
+  const dif = diferenteFotografie(veche, curenta, { comparaPachet: !cumulativ })
+  if (cumulativ && (veche?.tip !== curenta.tip || veche?.tronson?.id !== curenta.tronson?.id || veche?.tronson?.cod !== curenta.tronson?.cod)) dif.push('Tronsonul exportului s-a schimbat.')
   if (!veche || !Array.isArray(veche.coordonate) || !Array.isArray(veche.pachete) || !('clase' in veche)) {
     dif.push('Fotografia exportului anterior nu are sursele inventarului (coordonate, clase, pachete).')
     return dif

@@ -49,6 +49,7 @@ export default function IzoExportInventarModal({ pachet, tronson, onClose, onSuc
   // R6: verificarea și generarea folosesc ACEEAȘI citire, făcută la deschidere (și la „Redeschide verificarea”)
   const copie = () => ({ pachet: { ...pachet }, tronson: tronson ? { ...tronson } : tronson })
   const [inghetat, setInghetat] = useState(copie)
+  const [totTronsonul, setTotTronsonul] = useState(false)
   const [date, setDate] = useState(null)          // null = se citește
   const [citire, setCitire] = useState(0)
   const [alegeri, setAlegeri] = useState({})      // cheie sudură → clasa aleasă la graniță
@@ -63,28 +64,34 @@ export default function IzoExportInventarModal({ pachet, tronson, onClose, onSuc
   const viu = useRef(true)
   // L24: rezultatele async se aplică doar cât fereastra e montată (repus la montare: StrictMode montează de două ori)
   useEffect(() => { viu.current = true; return () => { viu.current = false } }, [])
+  useEffect(() => {
+    if (pachet.id !== inghetat.pachet.id || tronson?.id !== inghetat.tronson?.id) {
+      cerere.current++; cerereIst.current++
+      setInghetat(copie()); setDate(null); setAlegeri({}); setBifa(false); setMotiv(''); setEroare(null)
+    }
+  }, [pachet.id, tronson?.id, inghetat]) // eslint-disable-line
 
   useEffect(() => {
     const cheie = ++cerere.current
     setDate(null)
     const p = inghetat.pachet
-    citesteFotografieInventar(supabase, { proiectId: p.proiect_id ?? inghetat.tronson?.proiect_id, tronsonId: p.tronson_id, pachetId: p.id })
+    citesteFotografieInventar(supabase, { proiectId: p.proiect_id ?? inghetat.tronson?.proiect_id, tronsonId: p.tronson_id, pachetId: p.id, totTronsonul })
       .then(d => { if (viu.current && cheie === cerere.current) setDate(d) },
         e => { if (viu.current && cheie === cerere.current) setDate({ ok: false, eroare: e?.message || String(e), drept: {} }) })
     incarcaIstoric()
-  }, [citire]) // eslint-disable-line
+  }, [citire, totTronsonul, inghetat]) // eslint-disable-line
   function reincarca() { setEroare(null); setBifa(false); setAlegeri({}); setInghetat(copie()); setCitire(x => x + 1) }
   // istoricul (documente + exporturi înregistrate fără document): reîncărcat și după un export eșuat / necunoscut și după o recuperare
   function incarcaIstoric() {
     const cheie = ++cerereIst.current
     const id = inghetat.pachet.id
     setIstoric(null)
-    citesteIstoricInventar(supabase, id)
+    citesteIstoricInventar(supabase, id, inghetat.tronson?.id)
       .then(r => { if (viu.current && cheie === cerereIst.current) setIstoric(r) },
         e => { if (viu.current && cheie === cerereIst.current) setIstoric({ eroare: e?.message || String(e) }) })
   }
 
-  const evaluare = useMemo(() => (date ? evalueazaExportInventar({ pachet: inghetat.pachet, tronson: inghetat.tronson, date, alegeri }) : null), [date, inghetat, alegeri])
+  const evaluare = useMemo(() => (date ? evalueazaExportInventar({ pachet: inghetat.pachet, tronson: inghetat.tronson, date, alegeri, totTronsonul }) : null), [date, inghetat, alegeri, totTronsonul])
   const grupe = useMemo(() => grupeazaLipsuri(evaluare?.verificare), [evaluare])
   const buton = stareButonExport({ evaluare, drept: date?.drept || {}, bifa, motiv })
   const v = evaluare?.verificare
@@ -92,7 +99,7 @@ export default function IzoExportInventarModal({ pachet, tronson, onClose, onSuc
   const motivButon = !evaluare?.fotografie && v?.blocaje?.length ? `${v.blocaje.length} blocaje: ${v.blocaje[0].mesaj}` : buton.motiv
   const deblocabile = v && !v.blocaje.length && v.blocajeDeblocabile.length > 0
   const nerezolvate = v ? lipsuriNerezolvate(v).length : 0
-  const filename = numeExportInventar(inghetat.pachet, { incomplet: nerezolvate > 0 })
+  const filename = numeExportInventar(inghetat.pachet, { incomplet: nerezolvate > 0, tronson: totTronsonul ? inghetat.tronson : null })
   // R6: ultimul export inventar față de starea citită acum
   const depasit = useMemo(() => {
     if (!date?.ok || !date.ultimExport || !evaluare?.fotografie) return null
@@ -105,9 +112,10 @@ export default function IzoExportInventarModal({ pachet, tronson, onClose, onSuc
     setEroare(null)
     setExporting(true)
     const idLaStart = inghetat.pachet.id
+    const generatie = cerere.current
     try {
       const r = await executaExportInventar(supabase, { pachet: inghetat.pachet, evaluare, incomplet: buton.incomplet, motiv })
-      if (!viu.current) return
+      if (!viu.current || generatie !== cerere.current) return
       if (!r.ok) {
         setEroare({ text: r.eroare, surseSchimbate: !!r.surseSchimbate })
         if (r.surseSchimbate && onSurseSchimbate) onSurseSchimbate(idLaStart)
@@ -127,14 +135,16 @@ export default function IzoExportInventarModal({ pachet, tronson, onClose, onSuc
       onSuccess && onSuccess(`✓ ${r.nume} (${evaluare.randuri.length} suduri)`)
       onClose()
     } catch (e) {
-      if (viu.current) setEroare({ text: 'Eroare export: ' + (e?.message || String(e)), surseSchimbate: false })
+      if (viu.current && generatie === cerere.current) setEroare({ text: 'Eroare export: ' + (e?.message || String(e)), surseSchimbate: false })
     } finally {
       if (viu.current) setExporting(false)
     }
   }
 
   async function descarca(doc) {
+    const generatie = cerere.current
     const r = await descarcaExportIstoric(supabase, doc)
+    if (!viu.current || generatie !== cerere.current) return
     if (!r.ok) { onError && onError(r.eroare); return }
     if (r.url) window.open(r.url, '_blank')
   }
@@ -142,15 +152,16 @@ export default function IzoExportInventarModal({ pachet, tronson, onClose, onSuc
   // export înregistrat fără rând în istoric: re-scrie rândul pentru fișierul deja urcat (nimic generat din nou)
   async function recupereaza(exp) {
     if (recuperez != null) return
+    const generatie = cerere.current
     setRecuperez(exp.exportId)
     try {
       const r = await recupereazaDocumentInventar(supabase, exp)
-      if (!viu.current) return
+      if (!viu.current || generatie !== cerere.current) return
       if (!r.ok) onError && onError(r.eroare)
       else onSuccess && onSuccess(r.deja ? 'Exportul avea deja rândul în istoric.' : `✓ Exportul #${exp.exportId} e din nou în istoric.`)
       incarcaIstoric()
     } catch (e) {
-      if (viu.current) { onError && onError('Recuperare: ' + (e?.message || String(e))); incarcaIstoric() }
+      if (viu.current && generatie === cerere.current) { onError && onError('Recuperare: ' + (e?.message || String(e))); incarcaIstoric() }
     } finally {
       if (viu.current) setRecuperez(null)
     }
@@ -172,10 +183,18 @@ export default function IzoExportInventarModal({ pachet, tronson, onClose, onSuc
         </div>
 
         <div style={{ padding:'18px 24px' }}>
+          <div role="group" aria-label="Întinderea inventarului" style={{ display:'flex', gap:8, marginBottom:14 }}>
+            {[['Pachet', false], ['Tot tronsonul', true]].map(([label, tot]) => <button key={label} aria-pressed={totTronsonul === tot}
+              disabled={exporting || recuperez != null} style={{ ...S.btnS, borderColor: totTronsonul === tot ? G.blue : G.border }}
+              onClick={() => { if (totTronsonul === tot) return; cerere.current++; cerereIst.current++; setDate(null); setTotTronsonul(tot); setAlegeri({}); setBifa(false); setMotiv(''); setEroare(null) }}>{label}</button>)}
+          </div>
+          {totTronsonul && evaluare?.pacheteIncluse && <div style={{ fontSize:12, color:G.muted, marginBottom:12 }}>
+            Pachete incluse (revizii active): {evaluare.pacheteIncluse.map(p => codDocumentAfisat(p)).join(', ')}
+          </div>}
           {/* CONȚINUT */}
           <div style={{ background:G.bg, border:`1px solid ${G.border}`, borderRadius:8, padding:14, marginBottom:14 }}>
             <div style={{ display:'grid', gridTemplateColumns:'repeat(4, 1fr)', gap:10, fontSize:12 }}>
-              <div><div style={{ color:G.muted }}>Suduri în pachet</div><div style={{ fontWeight:700, fontSize:16 }}>{evaluare?.info ? evaluare.info.suduriPachet : '—'}</div></div>
+              <div><div style={{ color:G.muted }}>{totTronsonul ? 'Suduri pe tronson' : 'Suduri în pachet'}</div><div style={{ fontWeight:700, fontSize:16 }}>{evaluare?.info ? evaluare.info.suduriPachet : '—'}</div></div>
               <div><div style={{ color:G.muted }}>Rânduri în inventar</div><div style={{ fontWeight:700, fontSize:16 }}>{evaluare?.info ? evaluare.info.inInventar : '—'}</div></div>
               <div><div style={{ color:G.muted }}>Poziții confirmate (tronson)</div><div style={{ fontWeight:700, fontSize:16 }}>{evaluare?.info ? evaluare.info.coordonate : '—'}</div></div>
               <div><div style={{ color:G.muted }}>Pachete pe tronson</div><div style={{ fontWeight:700, fontSize:16 }}>{nrPachete ?? '—'}</div></div>

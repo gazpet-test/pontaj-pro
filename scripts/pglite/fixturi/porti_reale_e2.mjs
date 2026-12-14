@@ -8,7 +8,10 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 // inainteDeStampile = SQL rulat înaintea ștampilelor (obiectele pe care producția le are deja, sub ștampilele ei)
-export async function construiestePortiReale(PGlite, ROOT, inainteDeStampile = '') {
+// { productie: true } (PR6 r8): poarta E2 cu corpul de AZI din producție — 20261230a (r5g: toate public.fn_izo_* sunt ȚINTE ale închiderii
+// citirilor, deci un DEFINER din afara lor care numește una e refuzat) + corpul handle_new_user din 20261119a (amprenta din lista revizuită a
+// lui 20261230a). Implicit rămâne starea 20261120a (corpul din 20261109b), pentru probele existente.
+export async function construiestePortiReale(PGlite, ROOT, inainteDeStampile = '', { productie = false } = {}) {
   const citeste = rel => readFileSync(join(ROOT, rel), 'utf8').replace(/\r/g, '')
   const instructiune = (rel, marcaj) => {
     const t = citeste(rel)
@@ -21,14 +24,18 @@ export async function construiestePortiReale(PGlite, ROOT, inainteDeStampile = '
     return t.slice(i, b + m[1].length + 1)
   }
   const FN = {
-    lipsa: instructiune('supabase/migrations/20261109b_izometrie_e4b_teren.sql', 'CREATE OR REPLACE FUNCTION public.fn_izo_porti_lipsa() RETURNS text[]'),
+    lipsa: productie
+      ? instructiune('supabase/migrations/20261230a_izometrie_porti_reconciliere.sql', 'CREATE OR REPLACE FUNCTION public.fn_izo_porti_lipsa() RETURNS text[]')
+      : instructiune('supabase/migrations/20261109b_izometrie_e4b_teren.sql', 'CREATE OR REPLACE FUNCTION public.fn_izo_porti_lipsa() RETURNS text[]'),
     def: instructiune('supabase/migrations/20261102a_izometrie_e2a_registru.sql', 'CREATE FUNCTION public.fn_izo_porti_definitii() RETURNS text'),
     e3: instructiune('supabase/migrations/20261103b_izometrie_e3_documente.sql', 'CREATE FUNCTION public.fn_izo_porti_e3_definitii() RETURNS text'),
     e3b: instructiune('supabase/migrations/20261106a_izometrie_e3b_corectii.sql', 'CREATE FUNCTION public.fn_izo_porti_e3b_definitii() RETURNS text'),
     e4: instructiune('supabase/migrations/20261109a_izometrie_e4a_flux.sql', 'CREATE FUNCTION public.fn_izo_porti_e4_definitii() RETURNS text'),
     e4b: instructiune('supabase/migrations/20261120a_izometrie_aviz_iesire.sql', 'CREATE OR REPLACE FUNCTION public.fn_izo_porti_e4b_definitii() RETURNS text'),
     e4b_lipsa: instructiune('supabase/migrations/20261109b_izometrie_e4b_teren.sql', 'CREATE FUNCTION public.fn_izo_porti_e4b_lipsa() RETURNS text[]'),
-    hnu_vechi: instructiune('supabase/migrations/20260929c_conturi_legare_automata.sql', 'CREATE OR REPLACE FUNCTION public.handle_new_user()'),
+    hnu_vechi: productie
+      ? instructiune('supabase/migrations/20261119a_portal_teren_provisioning.sql', 'CREATE OR REPLACE FUNCTION public.handle_new_user()')
+      : instructiune('supabase/migrations/20260929c_conturi_legare_automata.sql', 'CREATE OR REPLACE FUNCTION public.handle_new_user()'),
   }
   const stub = (n, pref) => `CREATE FUNCTION public.fn_izo_porti_${n}_lipsa() RETURNS text[]
   LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$

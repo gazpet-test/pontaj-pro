@@ -48,3 +48,41 @@ export function caleStorage({ prefix, dataMail, messageId, numeFisier }) {
   const yyyy = d.getFullYear(), mm = String(d.getMonth() + 1).padStart(2, '0')
   return `${prefix}/${yyyy}/${mm}/${String(messageId).slice(-8)}_${storageKeySafe(numeFisier)}`
 }
+
+/**
+ * Eroarea Storage „obiectul există deja” la o încărcare fără suprascriere (upsert: false), în forma documentată de
+ * Supabase pentru încărcarea standard: `statusCode: "409"` cu `error: "Duplicate"` (răspuns HTTP 400 sau 409) și mesajul
+ * „The resource already exists”. Se cer AMBELE semne (codul și felul erorii): un alt 409 sau un alt mesaj cu „duplicate”
+ * rămâne eroare de încărcare. O formă nerecunoscută dă `storage_upload` (500) — apelantul reîncearcă, nimic nu se pierde.
+ */
+export function eObiectExistent(err) {
+  if (!err || typeof err !== 'object') return false
+  const cod = String(err.statusCode ?? err.status ?? '')
+  const fel = String(err.error ?? '')
+  const mesaj = String(err.message ?? '')
+  return cod === '409' && (fel === 'Duplicate' || /^The resource already exists$/i.test(mesaj.trim()))
+}
+
+export async function sha256Hex(bytes) {
+  const d = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
+  return Array.from(d, (x) => x.toString(16).padStart(2, '0')).join('')
+}
+
+/**
+ * Încarcă un obiect fără suprascriere. `bucket` = sb.storage.from(...). Întoarce { ok: true, hash } sau
+ * { ok: false, eroare, status, detaliu }. Dacă obiectul există deja, se descarcă și se compară: doar conținutul identic
+ * e acceptat (același document, reîncercat); conținut diferit = `continut_diferit` (409), fără nicio scriere.
+ */
+export async function incarcaFaraSuprascriere(bucket, cale, bytes, mime) {
+  const hash = await sha256Hex(bytes)
+  const { error: upErr } = await bucket.upload(cale, bytes, { contentType: mime, upsert: false })
+  if (!upErr) return { ok: true, hash }
+  if (!eObiectExistent(upErr)) return { ok: false, eroare: 'storage_upload', status: 500, detaliu: upErr.message }
+  const { data: blob, error: dlErr } = await bucket.download(cale)
+  if (dlErr || !blob) return { ok: false, eroare: 'storage_verificare', status: 500, detaliu: (dlErr && dlErr.message) || 'obiectul existent nu a putut fi citit' }
+  const existent = new Uint8Array(await blob.arrayBuffer())
+  if (existent.length !== bytes.length || (await sha256Hex(existent)) !== hash) {
+    return { ok: false, eroare: 'continut_diferit', status: 409, detaliu: 'la aceasta cale exista deja alt continut; nimic scris' }
+  }
+  return { ok: true, hash }
+}

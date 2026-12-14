@@ -1452,12 +1452,12 @@ dom(numeDom('UscareConducta — ecranul pe pași (jsdom + react-dom)'), () => {
     expect(T.executie_uscari.get(1), et).toMatchObject({ ora_final: '2026-11-17T09:00:00.000Z', piston_final_rezultat: 'uscat', concluzie: 'conform', timp_deplasare_min: 60 })
     await detaliiSiGenereaza(u, T, 1, et)
   }
-  it('17.11.2026 (defectul 1): TOATE drumurile etapei 1 cu „Salvează pe parcurs” apăsat după oricare din ora / greutăți, cu pozele înainte sau după: pasul nu sare, raportul se generează din pași', async () => {
+  it('17.11.2026 (defectul 1): TOATE drumurile etapei 1 cu „Salvează pe parcurs” apăsat după oricare din ora / greutăți, cu pozele înainte sau după: pasul nu sare, raportul se generează din pași', { timeout: 30_000 }, async () => {   // exhaustiv: >5 s sub încărcarea suitei complete (CI, 14.12.2026)
     for (const pozeIntai of [false, true]) for (let m = 0; m < 1 << PASI_E1.length; m++) {
       await drumEtapa1({ salvariDupa: new Set(PASI_E1.filter((_, i) => (m >> i) & 1)), pozeIntai })
     }
   })
-  it('17.11.2026 (defectul 1): TOATE drumurile etapei 2 cu „Salvează pe parcurs” apăsat după oricare din ora / greutăți / verdict, cu pozele înainte sau după (scenariul probei: salvare cu tot, apoi ultima poză): nu sare la rezumat, concluzia o pune „Termină etapa 2”', async () => {
+  it('17.11.2026 (defectul 1): TOATE drumurile etapei 2 cu „Salvează pe parcurs” apăsat după oricare din ora / greutăți / verdict, cu pozele înainte sau după (scenariul probei: salvare cu tot, apoi ultima poză): nu sare la rezumat, concluzia o pune „Termină etapa 2”', { timeout: 30_000 }, async () => {   // exhaustiv: >5 s sub încărcarea suitei complete (CI, 14.12.2026)
     for (const pozeIntai of [false, true]) for (let m = 0; m < 1 << PASI_E2.length; m++) {
       await drumEtapa2({ salvariDupa: new Set(PASI_E2.filter((_, i) => (m >> i) & 1)), pozeIntai })
     }

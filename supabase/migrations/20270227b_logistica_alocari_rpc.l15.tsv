@@ -1,0 +1,9 @@
+# L15 v2 - manifestul diferentelor pentru 20270227b_logistica_alocari_rpc (AMPRENTA_GLOBALA v2); familie TAB eticheta TAB operatie TAB amprenta
+# generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 8e40f35ad07d7b9a0990df3a74675f7270c249f57cdd6bec35faff0b94e61148
+# clona: server_version_num 170006, rol postgres
+# clona: GLOBAL inainte c43ed5415f513a979e632e6015035334 (31182 randuri), dupa dd3d341feff6a30d2323fe0ffa8e0e1e (31187 randuri); 5 obiecte
+functie	functie public.fn_logistica_alocari_aloca(integer,integer,date,date,integer)	creat	1a8a4f89a1946dac072a4678a760af1a
+functie	functie public.fn_logistica_alocari_anuleaza(integer,text)	creat	d92d47178bcd19206e4038ce9348252c
+functie	functie public.fn_logistica_alocari_inchide(integer,date)	creat	640143d9371aa025b8bf12c2763f71a6
+functie	functie public.fn_logistica_alocari_poate_scrie()	creat	7bb5369d06a5cc21aa3c946a7eb0cd7d
+functie	functie public.fn_logistica_alocari_prelungeste(integer[],date)	creat	37f31a531fa64931a893284104f89458

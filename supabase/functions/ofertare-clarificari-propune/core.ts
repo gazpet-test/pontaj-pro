@@ -9,6 +9,7 @@ import { CATEGORII_RESTANTE, infoRestanta, NOTA_LUNGIMI, restantePeTip } from '.
 import { termenRO } from '../_shared/oraRO.ts'
 import { caleBlocata, eligibilitateLicitatie, esteEligibil, filtreazaDerivate, filtreazaDocumente, mesajLot } from '../_shared/eligibilLot.ts'   // loturi (20261024b)
 import { COLOANE_SURSE, filtreazaClarificari } from '../_shared/provenientaClar.ts'   // proveniența derivatelor (20261025a)
+import { verdictRaspunsAi } from '../_shared/raspunsAi.ts'   // F08 (09.12.2026): răspuns AI complet înaintea scrierii
 const ANTHROPIC_KEY = Deno.env.get('ANTHROPIC_API_KEY') || ''
 // 17.10.2026: Sonnet 5.5 (implicit) la 2 / 10 $ pe 1M — pretul vechi 3 / 15 era gresit (cost raportat ~50% peste cel real).
 export const MODELE: Record<string, { in: number; out: number }> = { 'claude-sonnet-5-5': { in: 2 / 1e6, out: 10 / 1e6 }, 'claude-opus-5': { in: 5 / 1e6, out: 25 / 1e6 } }
@@ -245,11 +246,14 @@ export async function propuneClarificari(supabase: any, body: any): Promise<any>
     const u = data.usage || {}
     const cost = (u.input_tokens || 0) * MODELE[MODEL].in + (u.output_tokens || 0) * MODELE[MODEL].out
     try { await supabase.from('ai_usage_log').insert({ function_name: 'ofertare-clarificari-propune', model: MODEL, tokens_in: u.input_tokens || 0, tokens_out: u.output_tokens || 0, cost_usd: cost, ref_table: 'ofertare_licitatii', ref_id: licId }) } catch (_) {}
-    const txt = (data.content || []).filter((c: any) => c.type === 'text').map((c: any) => c.text).join('')
-    const m = txt.replace(/```json?|```/g, '').match(/\{[\s\S]*\}/)
+    // F08 (audit edge 09.12.2026, L21): răspuns trunchiat / refuzat / incomplet / fără text = eroare ÎNAINTEA upsert-ului
+    // (înainte, un JSON parseabil tăiat la max_tokens ajungea la scriere ca listă „completă” de propuneri)
+    const verdict = verdictRaspunsAi(data)
+    if (!verdict.ok) return fail(verdict.mesaj)
+    const m = verdict.text.replace(/```json?|```/g, '').match(/\{[\s\S]*\}/)
     let parsed: any = null
     try { parsed = m ? JSON.parse(m[0]) : null } catch (_) { parsed = null }
-    if (!parsed || !Array.isArray(parsed.clarificari)) return fail('Răspunsul AI nu e JSON valid' + (data.stop_reason === 'max_tokens' ? ' (tăiat la max_tokens)' : ''))
+    if (!parsed || !Array.isArray(parsed.clarificari)) return fail('Răspunsul AI nu e JSON valid — nu s-a scris nimic.')
 
     // dedup (#116, v2): (a) cheie stabilă (licitație + cerințe + subiect) → identic = sărit; (b) Jaccard pe
     // subiect+întrebare doar ca SEMNAL, prag 0.75 — nu mai comparăm și motivul intern din `sursa`
@@ -297,7 +301,7 @@ export async function propuneClarificari(supabase: any, body: any): Promise<any>
       if (eIns) return { error: 'scriere clarificări: ' + eIns.message, salvare_esuata: true, clarificari: acceptate, sarite, cost_usd: Number(cost.toFixed(4)), ...lotRap }
       scrise = (ins || []).length
     }
-    return { ok: true, propuse: parsed.clarificari.length, scrise, sarite, clarificari: acceptate, model: MODEL, ms: Date.now() - t0, tokens_in: u.input_tokens, tokens_out: u.output_tokens, cost_usd: Number(cost.toFixed(4)), trunchiat: data.stop_reason === 'max_tokens', ...lotRap }
+    return { ok: true, propuse: parsed.clarificari.length, scrise, sarite, clarificari: acceptate, model: MODEL, ms: Date.now() - t0, tokens_in: u.input_tokens, tokens_out: u.output_tokens, cost_usd: Number(cost.toFixed(4)), trunchiat: false, ...lotRap }
   } catch (e: any) {
     return fail('Eroare neasteptata: ' + String(e?.message || e))
   }

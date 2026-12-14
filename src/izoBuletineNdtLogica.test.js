@@ -3,7 +3,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   tronsonNrDinCod, cheieDinServer, codDinCheie, aziBucuresti, valideazaFisier, sha256Hex, caleFisier, valideazaIncarcare,
-  mapeazaEroareRpc, normalizeazaCitire, mapeazaRaspunsEdge, randuriDinCitire, parseazaLipire, pregatesteRanduriConfirmare,
+  mapeazaEroareRpc, normalizeazaCitire, mapeazaRaspunsEdge, randuriDinCitire, parseazaLipire, pregatesteRanduriConfirmare, completeazaDataLipsa,
   combinaCitiri, randArhivaPentruStare, calculeazaVerificari, filtreazaBuletine, coduriDinPachete, valideazaEliminare,
   MAX_PDF_OCTETI, combinaSemnaleCitiri, semnaturaRanduri, alegeCitiriSalvate,
   PREFIX_CERERE_NDT, stocareLocala, scrieCerereNdt, stergeCerereNdt, cereriNdtPastrate, decizieCheieNdt, raspunsDeSalvat,
@@ -11,6 +11,21 @@ import {
 } from './izoBuletineNdtLogica.js'
 import { comparaCitiri } from './lib/izoNdt.js'
 import { createHash, webcrypto } from 'node:crypto'
+
+describe('completeazaDataLipsa', () => {
+  it('completează doar celulele goale, fără să modifice intrarea sau datele existente', () => {
+    const randuri = [{ data_inspectie: '' }, { data_inspectie: null }, { data_inspectie: '  ' }, { data_inspectie: '01.02.2026' }, { data_inspectie: 'greșită' }]
+    expect(completeazaDataLipsa(randuri, '09.12.2026')).toEqual({ randuri: [{ data_inspectie: '09.12.2026' }, { data_inspectie: '09.12.2026' }, { data_inspectie: '09.12.2026' }, { data_inspectie: '01.02.2026' }, { data_inspectie: 'greșită' }], completate: 3, eroare: null })
+    expect(randuri[0].data_inspectie).toBe('')
+  })
+  it.each(['31.02.2026', '', 'text'])('refuză data invalidă sau absentă %s', data => {
+    const randuri = [{ data_inspectie: '' }]
+    expect(completeazaDataLipsa(randuri, data)).toEqual({ randuri, completate: 0, eroare: 'Introdu o dată validă (ZZ.LL.AAAA).' })
+  })
+  it('acceptă lista goală și data ISO, fără completări', () => {
+    expect(completeazaDataLipsa([], '2026-12-09')).toEqual({ randuri: [], completate: 0, eroare: null })
+  })
+})
 
 const coduri = l => l.map(p => p.cod)
 

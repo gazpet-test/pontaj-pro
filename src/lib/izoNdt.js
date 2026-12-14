@@ -639,6 +639,13 @@ export function verificaExport({ pachet, randuri, stare, metodeObligatorii, pach
 
     // ── elementul (țeavă / curbă): serie, șarjă, lungime, dimensiune
     if (r.tip_rand === 'teava' || r.tip_rand === 'curba') {
+      // TKT-2026-0411 (10.12.2026, Răzvan: varianta A): rândul COMPLET gol (fără serie, șarjă, lungime, dimensiune și fără sudură) e un
+      // „spațiu liber” lăsat intenționat pentru o țeavă care vine mai târziu → avertisment, nu blocaj; în IZO rămâne rând gol.
+      // Un rând completat pe jumătate rămâne blocant (element_incomplet); la fel lungimea 0 (în Excel ar ieși „0”, nu gol — jak #1370 r1).
+      if (!areText(r.serie_unica) && !areText(r.sarja) && (r.lungime_m === null || r.lungime_m === undefined || String(r.lungime_m).trim() === '') && !areText(r.dimensiune) && !areText(r.sudura_cod)) {
+        avertismente.push(el('spatiu_liber', poz, `${r.tip_rand === 'teava' ? 'Țeavă' : 'Curbă'} fără date: poziție lăsată liberă pentru un element care vine mai târziu (în IZO rămâne goală).`))
+        continue
+      }
       const lipsa = []
       if (!areText(r.serie_unica)) lipsa.push('serie')
       if (!areText(r.sarja)) lipsa.push('șarjă')

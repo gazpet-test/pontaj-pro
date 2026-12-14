@@ -1,16 +1,25 @@
+import { inPerioada, construiesteRanduri, numeFisierCesiuni, dataRomana, STATUS_CESIUNI } from './lib/cesiuniExport.js'
 import { employeeFieldRead, withEmployeePersonal } from './employeesPersonal.js'
+import { stareSectiunePin, scriePin, mesajScriere, PIN_NOU } from './lib/pinQrDrept.js'
 // ════════════════════════════════════════════════════════════════════════════
 // MODULUL LOGISTICĂ — v2.0 (Pasul B: Edit + Create)
 // ════════════════════════════════════════════════════════════════════════════
 
 import { removeLogisticaFiles } from './utils/logisticaStorage.js'
 import { recalculeazaPret, sursaBonComunValida } from './lib/logisticaPrB.js'
+import { filtreazaAlerteActiveStationare, activStationar } from './lib/logisticaActivStationar.js'
 import { confirmaCitiriAlimentari, confirmaAjustareManuala, incarcaSurseMaxime, textSursaValoriiActiv } from './lib/citiriBord.js'
 import { alocaFaraQr } from './alimentariAlocare.js'
+import { separaDejaPrinQr, perimetruCitireQr, citesteQrRezervor, citesteRezervoare, mesajImportFisa } from './lib/importFisaQr.js'  // 07.12.2026: fișa sare peste ce a venit deja prin QR din rezervor
+import { citesteTronsoane, cheieTronson, aplicaTronsonFisa, textRespinseTronson, textTronson, potrivesteFiltruTronson, optiuniFiltruTronson, FILTRU_TOATE, FILTRU_NU_STIU, FILTRU_NECOMPLETAT } from './lib/tronsoaneAlimentari.js'  // 08.12.2026: tronsonul la alimentare
+import LitriTronsonLuna from './LitriTronsonLuna.jsx'
+import LogisticaAlocari from './logisticaAlocari/LogisticaAlocari.jsx'  // 13.12: alocări utilaje pe șantier (prelungire în masă, alocare, închidere, anulare)
+import { paginareKeyset } from './hrDeciziiUtil.js'
 import { STATUS_DESCHIS, FILTRU_BLOCATE, esteTransportBlocat, incarcaTransporturi, filtreazaTransporturi } from './lib/logisticaTransporturi.js'
 import { ziBucuresti } from './adminAlerte.js'
+import { ziUtc, adunaZile, dataRo, litri as fmtLitri, litriCuSemn, lipsesteFactura, avizDinObservatii, dataFacturiiDinObservatii, observatiiLibere, observatiiCuAviz, filtruDubluriServer, cautaDubluri, textAvertizareDubluri, valideazaFactura, construiesteCompletare, aplicaCas, ordoneazaIntrari, MESAJ_RAND_SCHIMBAT } from './lib/intrariVrac.js'  // 10.12.2026: intrările vrac + factura pe același rând
 import { creeazaActiunePv, mesajRezultatPv } from './pvPredareAvizActiune.js'  // TKT-2026-0379 r2 (L24), mic și fără dependențe
-import { citesteArhivaCompleta, ARHIVA_INSTABILA, incarcaNumeAngajati, proprietariDisponibili, numeAngajat, esteComodatNeatribuit, proprietarComodatId, COMODAT_NEATRIBUIT, SURSA_ROMPETROL_TOATE, surseRompetrol, potrivesteSursa } from './lib/arhivaAlimentari.js'
+import { citesteArhivaCompleta, ARHIVA_INSTABILA, intervalPerioada, incarcaNumeAngajati, proprietariDisponibili, numeAngajat, esteComodatNeatribuit, proprietarComodatId, COMODAT_NEATRIBUIT, SURSA_ROMPETROL_TOATE, surseRompetrol, potrivesteSursa } from './lib/arhivaAlimentari.js'
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
 import { supabase } from './lib/supabase.js'
@@ -739,6 +748,7 @@ function AchizitieVracModal({ rezervor, onClose, onSaved, showToast }) {
     data_achizitie: new Date().toISOString().split('T')[0],
     cantitate_litri: '',
     furnizor: '',
+    numar_aviz: '',
     numar_factura: '',
     cost_total: '',
     pret_per_litru: '',
@@ -746,7 +756,10 @@ function AchizitieVracModal({ rezervor, onClose, onSaved, showToast }) {
   })
   const [saving, setSaving] = useState(false)
   const setField = (k, v) => setForm(p => ({ ...p, [k]: v }))
-  
+  // 10.12.2026: generația salvării (L24) — după închiderea ferestrei, răspunsul verificării de dubluri nu mai deschide confirmări
+  const salvareRef = useRef(0)
+  useEffect(() => () => { salvareRef.current++ }, [])
+
   const stocCurent = rezervor?.stoc_curent_litri ? Number(rezervor.stoc_curent_litri) : 0
   const capacitate = rezervor?.capacitate_litri ? Number(rezervor.capacitate_litri) : 0
   const stocAfter = form.cantitate_litri ? stocCurent + Number(form.cantitate_litri) : null
@@ -762,14 +775,35 @@ function AchizitieVracModal({ rezervor, onClose, onSaved, showToast }) {
   const handleSave = async () => {
     if (!form.data_achizitie) { showToast('Selectează data', 'error'); return }
     if (!form.cantitate_litri || Number(form.cantitate_litri) <= 0) { showToast('Cantitatea trebuie > 0', 'error'); return }
+
+    // 10.12.2026 (Răzvan): avizul și factura aceleiași livrări se treceau de două ori → stocul creștea dublu.
+    // Caut pe server intrările rezervorului din ±3 zile cu cantitatea la ±1%, paginat complet (L23);
+    // eroarea de citire NU e „nicio dublură” (L18).
+    const nou = { rezervor_id: rezervor.id, data_achizitie: form.data_achizitie, cantitate_litri: form.cantitate_litri }
+    if (!filtruDubluriServer(nou)) { showToast('Data sau cantitatea nu sunt valide (cantitatea: cel mult 2 zecimale)', 'error'); return }
+    const gen = ++salvareRef.current
+    setSaving(true)
+    let dubluri
+    try {
+      dubluri = await cautaDubluri(supabase, nou)
+    } catch (e) {
+      if (gen !== salvareRef.current) return
+      setSaving(false)
+      showToast(`Nu am putut verifica dacă livrarea e deja trecută (${e?.message || String(e)}). Încearcă din nou.`, 'error')
+      return
+    }
+    if (gen !== salvareRef.current) return
+    if (dubluri.length) {
+      const ok = window.confirm(`⚠️ ${textAvertizareDubluri(dubluri)}\n\nE totuși o livrare NOUĂ și vrei s-o adaugi?`)
+      if (!ok) { setSaving(false); return }
+    }
     if (overflow) {
       const ok = window.confirm(`⚠️ Cantitatea introdusă va depăși capacitatea rezervorului!\nStoc final: ${stocAfter.toFixed(1)} L · Capacitate: ${capacitate} L\n\nContinui oricum?`)
-      if (!ok) return
+      if (!ok) { setSaving(false); return }
     }
-    
-    setSaving(true)
+
     const { data: { user } } = await supabase.auth.getUser()
-    
+
     const { error } = await supabase.from('logistica_achizitii_vrac').insert({
       rezervor_id: rezervor.id,
       data_achizitie: form.data_achizitie,
@@ -778,7 +812,8 @@ function AchizitieVracModal({ rezervor, onClose, onSaved, showToast }) {
       numar_factura: form.numar_factura.trim() || null,
       cost_total: form.cost_total ? Number(form.cost_total) : null,
       pret_per_litru: form.pret_per_litru ? Number(form.pret_per_litru) : null,
-      observatii: form.observatii.trim() || null,
+      // Tabela nu are coloană pentru aviz: îl ținem ca prim rând „Aviz nr. …” în observații (src/lib/intrariVrac.js)
+      observatii: observatiiCuAviz(form.numar_aviz, form.observatii),
       created_by: user?.id,
     })
     
@@ -808,7 +843,8 @@ function AchizitieVracModal({ rezervor, onClose, onSaved, showToast }) {
           <FieldText label="Data achiziției" value={form.data_achizitie} onChange={v => setField('data_achizitie', v)} type="date" required />
           <FieldText label="Cantitate (litri)" value={form.cantitate_litri} onChange={v => setField('cantitate_litri', v)} type="number" placeholder="ex: 8000" required />
           <FieldText label="Furnizor" value={form.furnizor} onChange={v => setField('furnizor', v)} placeholder="ex: Petrom Distribution" />
-          <FieldText label="Număr factură" value={form.numar_factura} onChange={v => setField('numar_factura', v)} placeholder="ex: F-2026-0123" />
+          <FieldText label="Număr aviz" value={form.numar_aviz} onChange={v => setField('numar_aviz', v)} placeholder="ex: AV-0456" />
+          <FieldText label="Număr factură (gol dacă n-a venit)" value={form.numar_factura} onChange={v => setField('numar_factura', v)} placeholder="ex: F-2026-0123" />
           <FieldText label="Cost total (RON)" value={form.cost_total} onChange={v => setField('cost_total', v)} type="number" placeholder="ex: 60000" />
           <FieldText label="Preț/litru (auto)" value={form.pret_per_litru} onChange={v => setField('pret_per_litru', v)} type="number" placeholder="auto-calculat" />
         </div>
@@ -816,7 +852,11 @@ function AchizitieVracModal({ rezervor, onClose, onSaved, showToast }) {
         <div style={{marginBottom: 14}}>
           <FieldTextarea label="Observații" value={form.observatii} onChange={v => setField('observatii', v)} rows={2} />
         </div>
-        
+
+        <div style={{padding: '8px 10px', marginBottom: 12, background: G.blue + '12', border: `1px solid ${G.blue}33`, borderRadius: 8, fontSize: 11, color: G.muted, lineHeight: 1.5}}>
+          ℹ️ Factura unei livrări deja trecute din aviz NU se înregistrează ca achiziție nouă: deschide „📋 Intrări” la rezervor și folosește „Completează factura” pe rândul livrării.
+        </div>
+
         {form.cantitate_litri && stocAfter !== null && (
           <div style={{padding: 10, background: overflow ? G.redDim : G.greenDim, border: `1px solid ${overflow ? G.red : G.green}33`, borderRadius: 8, marginBottom: 14, fontSize: 12, color: G.text}}>
             <strong style={{color: overflow ? G.red : G.green}}>
@@ -833,6 +873,288 @@ function AchizitieVracModal({ rezervor, onClose, onSaved, showToast }) {
           <button onClick={onClose} style={{...S.btnS, fontSize: 13, color: G.muted}} disabled={saving}>Anulează</button>
           <button onClick={handleSave} disabled={saving} style={{...S.btnP, background: G.purple, opacity: saving ? .6 : 1, cursor: saving ? 'wait' : 'pointer'}}>
             {saving ? '⏳ Se salvează...' : '✓ Înregistrează achiziția'}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ─── Intrările de motorină vrac pe un rezervor (10.12.2026, cererea lui Răzvan) ───
+// Lista intrărilor din logistica_achizitii_vrac + „Completează factura” pe același rând (UPDATE, nu rând nou).
+// Stocul rezervorului îl corectează trigger-ul trg_achizitii_stoc (NEW − OLD la UPDATE); ecranul nu-l scrie.
+const COLOANE_INTRARI_VRAC = 'id, rezervor_id, data_achizitie, cantitate_litri, furnizor, numar_factura, cost_total, pret_per_litru, observatii, created_at, created_by'
+
+function IntrariVracModal({ rezervor, canEdit, onClose, onChanged, showToast }) {
+  const azi = ziBucuresti()
+  const [de, setDe] = useState(() => adunaZile(azi, -90))
+  const [pana, setPana] = useState(azi)
+  const [doarFaraFactura, setDoarFaraFactura] = useState(false)
+  const [stare, setStare] = useState({ incarcare: true, eroare: null, randuri: [], nume: {}, eroareNume: null })
+  const [reincarca, setReincarca] = useState(0)
+  const [completare, setCompletare] = useState(null)   // rândul la care se completează factura
+  const genRef = useRef(0)                             // L24: aplic doar răspunsul cererii curente
+
+  useEffect(() => {
+    const gen = ++genRef.current
+    if (ziUtc(de) == null || ziUtc(pana) == null || de > pana) {
+      setStare({ incarcare: false, eroare: 'Alege o perioadă validă („de la” înainte de „până la”).', randuri: [], nume: {}, eroareNume: null })
+      return
+    }
+    setStare(s => ({ ...s, incarcare: true, eroare: null }))
+    ;(async () => {
+      try {
+        // Keyset pe id (plafonul PostgREST de 1000 de rânduri, L23); filtrele de rezervor și perioadă pe server.
+        const randuri = await paginareKeyset((ultim, pas) => {
+          let q = supabase.from('logistica_achizitii_vrac').select(COLOANE_INTRARI_VRAC)
+            .eq('rezervor_id', rezervor.id).gte('data_achizitie', de).lte('data_achizitie', pana)
+          if (ultim != null) q = q.gt('id', ultim)
+          return q.order('id').limit(pas)
+        })
+        if (gen !== genRef.current) return
+        const ids = [...new Set(randuri.map(r => r.created_by).filter(Boolean))]
+        const nume = {}
+        let eroareNume = null
+        for (let i = 0; i < ids.length && !eroareNume; i += 100) {
+          const { data, error } = await supabase.from('profiles').select('id, name').in('id', ids.slice(i, i + 100))
+          if (error) eroareNume = error.message
+          else for (const p of data || []) nume[p.id] = p.name
+        }
+        if (gen !== genRef.current) return
+        setStare({ incarcare: false, eroare: null, randuri: ordoneazaIntrari(randuri), nume, eroareNume })
+      } catch (e) {
+        if (gen !== genRef.current) return
+        setStare({ incarcare: false, eroare: `Nu am putut citi intrările: ${e?.message || String(e)}`, randuri: [], nume: {}, eroareNume: null })
+      }
+    })()
+  }, [rezervor.id, de, pana, reincarca])
+  useEffect(() => () => { genRef.current++ }, [])
+
+  const vizibile = doarFaraFactura ? stare.randuri.filter(lipsesteFactura) : stare.randuri
+  const faraFactura = stare.randuri.filter(lipsesteFactura).length
+  const totalLitri = stare.randuri.reduce((s, r) => s + Number(r.cantitate_litri || 0), 0)
+  const shortName = (rezervor.nume || '').replace(/^Gazpet\s*-\s*/i, '')
+  const th = { textAlign: 'left', padding: '6px 8px', fontSize: 10, color: G.muted, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.4px', borderBottom: `1px solid ${G.border}`, whiteSpace: 'nowrap' }
+  const td = { padding: '7px 8px', fontSize: 12, color: G.text, borderBottom: `1px solid ${G.border}`, verticalAlign: 'top' }
+
+  return (
+    <div onClick={onClose} style={{position:'fixed', inset:0, background:'#000000cc', zIndex:300, display:'flex', alignItems:'flex-start', justifyContent:'center', padding:'40px 16px', overflowY:'auto'}}>
+      <div onClick={e => e.stopPropagation()} style={{...S.card, padding: 22, width: '100%', maxWidth: 1000, boxShadow: '0 20px 80px rgba(0,0,0,.6)', borderTop: `3px solid ${G.purple}`}} className="fi">
+        <div style={{display:'flex', justifyContent:'space-between', alignItems:'flex-start', marginBottom: 14, paddingBottom: 12, borderBottom: `1px solid ${G.border}`}}>
+          <div>
+            <div style={{fontSize: 18, fontWeight: 800, color: G.text, marginBottom: 4}}>📋 Intrări motorină · {shortName}</div>
+            <div style={{fontSize: 12, color: G.muted}}>Livrările vrac în rezervor, cele mai noi primele. Factura venită după aviz se completează pe rândul livrării, nu ca intrare nouă.</div>
+          </div>
+          <button onClick={onClose} style={{background:'transparent', border:'none', color:G.muted, fontSize: 22, cursor:'pointer', padding: 4}}>×</button>
+        </div>
+
+        <div style={{display: 'flex', gap: 12, alignItems: 'flex-end', flexWrap: 'wrap', marginBottom: 12}}>
+          <div style={{width: 160}}><FieldText label="De la" value={de} onChange={setDe} type="date" /></div>
+          <div style={{width: 160}}><FieldText label="Până la" value={pana} onChange={setPana} type="date" /></div>
+          <label style={{display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: G.text, cursor: 'pointer', paddingBottom: 9}}>
+            <input type="checkbox" checked={doarFaraFactura} onChange={e => setDoarFaraFactura(e.target.checked)} />
+            Doar cele fără factură
+          </label>
+          <div style={{flex: 1}} />
+          {!stare.incarcare && !stare.eroare && (
+            <div style={{fontSize: 12, color: G.muted, paddingBottom: 9}}>
+              {stare.randuri.length} intrări · {fmtLitri(totalLitri)} L
+              {faraFactura > 0 && <> · <strong style={{color: G.orange}}>{faraFactura} fără factură</strong></>}
+            </div>
+          )}
+        </div>
+
+        {stare.eroare ? (
+          <div style={{padding: 12, background: G.redDim, border: `1px solid ${G.red}55`, borderRadius: 8, color: G.red, fontSize: 13}}>
+            ⚠️ {stare.eroare}
+            <button onClick={() => setReincarca(k => k + 1)} style={{...S.btnS, marginLeft: 10, fontSize: 12, padding: '4px 10px'}}>Reîncearcă</button>
+          </div>
+        ) : stare.incarcare ? (
+          <div style={{padding: 20, textAlign: 'center', color: G.muted, fontSize: 13}}>⏳ Se încarcă intrările...</div>
+        ) : vizibile.length === 0 ? (
+          <div style={{padding: 20, textAlign: 'center', color: G.muted, fontSize: 13}}>
+            {doarFaraFactura && stare.randuri.length ? 'Toate intrările din perioadă au factura completată.' : 'Nicio intrare în perioada aleasă.'}
+          </div>
+        ) : (
+          <div style={{overflowX: 'auto'}}>
+            {stare.eroareNume && (
+              <div style={{fontSize: 11, color: G.orange, marginBottom: 6}}>⚠️ Numele celor care au introdus nu s-au putut citi ({stare.eroareNume}); apar ca „?”.</div>
+            )}
+            <table style={{width: '100%', borderCollapse: 'collapse'}}>
+              <thead>
+                <tr>
+                  <th style={th}>Data</th>
+                  <th style={{...th, textAlign: 'right'}}>Cantitate</th>
+                  <th style={th}>Furnizor</th>
+                  <th style={th}>Aviz</th>
+                  <th style={th}>Factură</th>
+                  <th style={th}>Introdus de</th>
+                  <th style={th}></th>
+                </tr>
+              </thead>
+              <tbody>
+                {vizibile.map(r => {
+                  const aviz = avizDinObservatii(r.observatii)
+                  const dataFact = dataFacturiiDinObservatii(r.observatii)
+                  const obsLibere = observatiiLibere(r.observatii)
+                  const lipsa = lipsesteFactura(r)
+                  return (
+                    <tr key={r.id} title={obsLibere || undefined}>
+                      <td style={{...td, whiteSpace: 'nowrap'}}>{dataRo(r.data_achizitie)}</td>
+                      <td style={{...td, textAlign: 'right', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap', fontWeight: 700}}>{fmtLitri(r.cantitate_litri)} L</td>
+                      <td style={td}>{r.furnizor || <span style={{color: G.dim}}>—</span>}</td>
+                      <td style={td}>{aviz || <span style={{color: G.dim}}>—</span>}</td>
+                      <td style={td}>
+                        {lipsa ? (
+                          <span style={{fontSize: 11, fontWeight: 700, color: G.orange, background: G.yellowDim, padding: '2px 7px', borderRadius: 10, whiteSpace: 'nowrap'}}>lipsește factura</span>
+                        ) : (
+                          <>{r.numar_factura}{dataFact && <div style={{fontSize: 10, color: G.muted}}>din {dataRo(dataFact)}</div>}</>
+                        )}
+                      </td>
+                      <td style={{...td, fontSize: 11}}>
+                        {r.created_by ? (stare.nume[r.created_by] || '?') : <span style={{color: G.dim}}>—</span>}
+                        {r.created_at && <div style={{fontSize: 10, color: G.muted}}>{dataRo(ziBucuresti(new Date(r.created_at)))}</div>}
+                      </td>
+                      <td style={{...td, textAlign: 'right', whiteSpace: 'nowrap'}}>
+                        {lipsa && canEdit && (
+                          <button onClick={() => setCompletare(r)} style={{background: 'transparent', border: `1px solid ${G.purple}77`, color: G.purple, fontSize: 11, cursor: 'pointer', padding: '4px 8px', borderRadius: 6, fontWeight: 700}}>
+                            🧾 Completează factura
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {completare && (
+        <CompleteazaFacturaVracModal
+          intrare={completare}
+          rezervor={rezervor}
+          onClose={() => setCompletare(null)}
+          onSaved={({ inchide = true } = {}) => {
+            if (inchide) setCompletare(null)
+            setReincarca(k => k + 1)
+            onChanged()
+          }}
+          showToast={showToast}
+        />
+      )}
+    </div>
+  )
+}
+
+function CompleteazaFacturaVracModal({ intrare, rezervor, onClose, onSaved, showToast }) {
+  const azi = ziBucuresti()
+  const [form, setForm] = useState({
+    numar: '',
+    data: azi,
+    cantitate: intrare.cantitate_litri == null ? '' : String(intrare.cantitate_litri),
+    cost: intrare.cost_total == null ? '' : String(intrare.cost_total),
+  })
+  const [diferentaConfirmata, setDiferentaConfirmata] = useState(null)  // diferența (sutimi) pe care omul a confirmat-o
+  const [saving, setSaving] = useState(false)
+  const montatRef = useRef(true)
+  useEffect(() => { montatRef.current = true; return () => { montatRef.current = false } }, [])
+  const setField = (k, v) => setForm(p => ({ ...p, [k]: v }))
+
+  const v = valideazaFactura(form, intrare, azi)
+  const dif = v.diferentaSutimi
+  const areDiferenta = dif != null && dif !== 0
+  const diferentaOk = !areDiferenta || diferentaConfirmata === dif
+  const aviz = avizDinObservatii(intrare.observatii)
+
+  const salveaza = async () => {
+    if (v.erori.length) { showToast(v.erori[0], 'error'); return }
+    if (!diferentaOk) { showToast('Confirmă diferența de cantitate față de aviz', 'error'); return }
+    if (v.avertizari.length && !window.confirm(`⚠️ ${v.avertizari.join('\n')}\n\nSalvezi totuși?`)) return
+    let patch, cas
+    try {
+      // Rezervorul nu se schimbă niciodată aici (trigger-ul de stoc corectează doar NEW.rezervor_id)
+      ;({ patch, cas } = construiesteCompletare(intrare, v.valori, rezervor.id))
+    } catch (e) {
+      showToast(e?.message || String(e), 'error'); return
+    }
+    setSaving(true)
+    let res
+    try {
+      // CAS (L01): rândul se schimbă doar dacă are încă exact tot ce am citit și folosit (rezervor, dată, cantitate, factură, cost, preț, observații)
+      res = await aplicaCas(supabase.from('logistica_achizitii_vrac').update(patch), cas).select('id')
+    } catch (e) {
+      res = { data: null, error: e, status: 0 }
+    }
+    if (!montatRef.current) return
+    setSaving(false)
+    if (res.error) {
+      // L05: doar 4xx e eșec sigur; rețea / 5xx = nu știm dacă s-a salvat → reîncarc lista, fără reîncercare oarbă
+      const sigur = typeof res.status === 'number' && res.status >= 400 && res.status < 500
+      if (sigur) { showToast(`Eroare: ${res.error.message}`, 'error'); return }
+      showToast('Nu știm dacă factura s-a salvat (problemă de conexiune). Am reîncărcat lista: verifică rândul înainte să încerci din nou.', 'error')
+      onSaved({ inchide: true })
+      return
+    }
+    if (!res.data?.length) {
+      showToast(MESAJ_RAND_SCHIMBAT, 'error')
+      onSaved({ inchide: true })
+      return
+    }
+    showToast(`✓ Factura ${v.valori.numar} completată${areDiferenta ? ` · stoc corectat cu ${litriCuSemn(dif)} L` : ''}`, 'success')
+    onSaved({ inchide: true })
+  }
+
+  return (
+    <div onClick={e => { e.stopPropagation(); if (!saving) onClose() }} style={{position:'fixed', inset:0, background:'#000000cc', zIndex:310, display:'flex', alignItems:'flex-start', justifyContent:'center', padding:'60px 16px', overflowY:'auto'}}>
+      <div onClick={e => e.stopPropagation()} style={{...S.card, padding: 22, width: '100%', maxWidth: 540, boxShadow: '0 20px 80px rgba(0,0,0,.6)', borderTop: `3px solid ${G.purple}`}} className="fi">
+        <div style={{display:'flex', justifyContent:'space-between', alignItems:'flex-start', marginBottom: 14, paddingBottom: 12, borderBottom: `1px solid ${G.border}`}}>
+          <div>
+            <div style={{fontSize: 17, fontWeight: 800, color: G.text, marginBottom: 4}}>🧾 Completează factura</div>
+            <div style={{fontSize: 12, color: G.muted, lineHeight: 1.5}}>
+              {rezervor.nume} · intrarea din <strong style={{color: G.text}}>{dataRo(intrare.data_achizitie)}</strong> · <strong style={{color: G.text}}>{fmtLitri(intrare.cantitate_litri)} L</strong>
+              {intrare.furnizor && <> · {intrare.furnizor}</>}
+              {aviz && <> · aviz {aviz}</>}
+            </div>
+          </div>
+          <button onClick={onClose} disabled={saving} style={{background:'transparent', border:'none', color:G.muted, fontSize: 22, cursor:'pointer', padding: 4}}>×</button>
+        </div>
+
+        <div style={{display:'grid', gridTemplateColumns:'1fr 1fr', gap: 12, marginBottom: 12}}>
+          <FieldText label="Număr factură" value={form.numar} onChange={v2 => setField('numar', v2)} placeholder="ex: OSC 12345" required />
+          <FieldText label="Data facturii" value={form.data} onChange={v2 => setField('data', v2)} type="date" required />
+          <FieldText label="Cantitate facturată (litri)" value={form.cantitate} onChange={v2 => setField('cantitate', v2)} type="number" required />
+          <FieldText label="Cost total factură (RON)" value={form.cost} onChange={v2 => setField('cost', v2)} type="number" placeholder="gol = rămâne cel existent" />
+        </div>
+
+        {areDiferenta && (
+          <div style={{padding: 12, marginBottom: 12, background: G.yellowDim, border: `2px solid ${G.orange}`, borderRadius: 8, fontSize: 12, color: G.text, lineHeight: 1.6}}>
+            <div style={{fontWeight: 700, color: G.orange, marginBottom: 4}}>⚠️ Cantitatea din factură diferă de cea din aviz</div>
+            Aviz: <strong>{fmtLitri(intrare.cantitate_litri)} L</strong> · Factură: <strong>{fmtLitri(v.valori.cantitate)} L</strong> · Diferență: <strong style={{color: G.orange}}>{litriCuSemn(dif)} L</strong>
+            <div style={{color: G.muted, fontSize: 11, marginTop: 4}}>
+              La salvare, cantitatea intrării devine cea din factură, iar stocul rezervorului se corectează automat cu {litriCuSemn(dif)} L (o singură dată). Cantitatea din aviz rămâne notată la observații.
+            </div>
+            <label style={{display: 'flex', alignItems: 'flex-start', gap: 8, marginTop: 8, cursor: 'pointer'}}>
+              <input type="checkbox" checked={diferentaConfirmata === dif} onChange={e => setDiferentaConfirmata(e.target.checked ? dif : null)} style={{marginTop: 2}} />
+              <span style={{fontWeight: 600}}>Confirm că factura are {fmtLitri(v.valori.cantitate)} L și diferența de {litriCuSemn(dif)} L e corectă.</span>
+            </label>
+          </div>
+        )}
+
+        {v.avertizari.length > 0 && (
+          <div style={{fontSize: 11, color: G.orange, marginBottom: 10}}>{v.avertizari.map((a, i) => <div key={i}>⚠️ {a}</div>)}</div>
+        )}
+        {v.erori.length > 0 && (form.numar || form.cantitate !== String(intrare.cantitate_litri ?? '')) && (
+          <div style={{fontSize: 11, color: G.red, marginBottom: 10}}>{v.erori.map((a, i) => <div key={i}>{a}</div>)}</div>
+        )}
+
+        <div style={{display:'flex', justifyContent:'flex-end', gap: 8, paddingTop: 14, borderTop: `1px solid ${G.border}`}}>
+          <button onClick={onClose} style={{...S.btnS, fontSize: 13, color: G.muted}} disabled={saving}>Anulează</button>
+          <button onClick={salveaza} disabled={saving || v.erori.length > 0 || !diferentaOk}
+            title={v.erori[0] || (!diferentaOk ? 'Confirmă diferența de cantitate' : '')}
+            style={{...S.btnP, background: G.purple, opacity: (saving || v.erori.length > 0 || !diferentaOk) ? .5 : 1, cursor: saving ? 'wait' : (v.erori.length > 0 || !diferentaOk) ? 'not-allowed' : 'pointer'}}>
+            {saving ? '⏳ Se salvează...' : '✓ Salvează factura pe acest rând'}
           </button>
         </div>
       </div>
@@ -1507,7 +1829,11 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
     if (!form.model.trim()) { showToast('Modelul este obligatoriu', 'error'); return }
     // 28.10.2026 (Răzvan): activ NOU doar cu nr. din registrul imobilizărilor; cele vechi se completează treptat
     // (trigger-ul trg_active_nr_inventar din BD refuză la fel inserarea fără număr și golirea unui număr existent).
-    if (mode === 'create' && !form.nr_inventar.trim()) { showToast('Nr. inventar (registrul imobilizărilor) este obligatoriu la activ nou', 'error'); return }
+    // 10.12.2026 (Răzvan, migrarea 20270217a): închiriat / comodat nu sunt în registrul imobilizărilor → fără nr. inventar obligatoriu;
+    // trecerea lor pe firma / leasing cere însă număr (aceeași regulă ca trg_active_nr_inventar).
+    const faraInventar = tp => tp === 'inchiriat' || tp === 'comodat'
+    if (mode === 'create' && !faraInventar(form.tip_proprietate) && !form.nr_inventar.trim()) { showToast('Nr. inventar (registrul imobilizărilor) este obligatoriu la activ nou', 'error'); return }
+    if (mode !== 'create' && faraInventar(activ?.tip_proprietate) && !faraInventar(form.tip_proprietate) && !form.nr_inventar.trim()) { showToast('La trecerea pe proprietatea firmei / leasing, nr. de inventar e obligatoriu', 'error'); return }
     if (mode !== 'create' && activ?.nr_inventar?.trim() && !form.nr_inventar.trim()) { showToast('Nr. inventar nu se poate șterge, doar corecta', 'error'); return }
     if (!form.cod_intern.trim() && !form.nr_inmatriculare.trim()) {
       showToast('Trebuie cod intern SAU plăcuță înmatriculare', 'error'); return
@@ -1745,7 +2071,9 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
           <div style={{fontSize: 11, color: G.logistica, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.6px', marginBottom: 8}}>🆔 Identificare</div>
           <div style={{display:'grid', gridTemplateColumns:'1fr 1fr', gap: 12}}>
             <FieldText label="Cod intern (TST...)" value={form.cod_intern} onChange={v => setField('cod_intern', v)} placeholder="ex: TST094" readonly={isReadOnly} />
-            <FieldText label="Nr inventar (registrul imobilizărilor)" value={form.nr_inventar} onChange={v => setField('nr_inventar', v)} placeholder="ex: MF-00123" required={mode === 'create' || (!isReadOnly && !!activ?.nr_inventar?.trim())} readonly={isReadOnly} />
+            <FieldText label={(form.tip_proprietate === 'inchiriat' || form.tip_proprietate === 'comodat') ? 'Nr inventar (nu e necesar la închiriat / comodat)' : 'Nr inventar (registrul imobilizărilor)'} value={form.nr_inventar} onChange={v => setField('nr_inventar', v)} placeholder="ex: MF-00123"
+              required={!isReadOnly && ((mode === 'create' && form.tip_proprietate !== 'inchiriat' && form.tip_proprietate !== 'comodat') || !!activ?.nr_inventar?.trim()
+                || (mode !== 'create' && (activ?.tip_proprietate === 'inchiriat' || activ?.tip_proprietate === 'comodat') && form.tip_proprietate !== 'inchiriat' && form.tip_proprietate !== 'comodat'))} readonly={isReadOnly} />
             <FieldText label="Plăcuță înmatriculare" value={form.nr_inmatriculare} onChange={v => setField('nr_inmatriculare', v)} placeholder="ex: PH 99 GAZ" readonly={isReadOnly} />
             <FieldSelect label="Tip" value={form.tip} onChange={v => setField('tip', v)} options={tipuri} required={!isReadOnly} placeholder="— alege tipul —" readonly={isReadOnly} />
             <FieldSelect label="Subcategorie" value={form.subcategorie} onChange={v => setField('subcategorie', v)} options={subcategoriiDisponibile} placeholder={subcategoriiDisponibile.length > 1 ? '— alege subcategorie —' : '— niciuna —'} readonly={isReadOnly} />
@@ -2280,6 +2608,7 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
           {activ?.id ? (
             <DocumenteUtilajList canDelete={canDelete}
               activId={activ.id}
+              activ={activ}
               canEdit={accessLevel === 'admin' || accessLevel === 'editor'}
               showToast={showToast}
             />
@@ -2649,6 +2978,7 @@ function TabsBar({ tab, setTab, canSeeBotSugestii = false, sugestiiCount = 0, co
     { key: 'service',   icon: '🔧', label: 'Service' },
     { key: 'imprumuturi', icon: '🤝', label: 'Împrumutat / Închiriat' },  // TKT-2026-0127
     { key: 'probleme',  icon: '🚨', label: 'Probleme Parc' },
+    { key: 'alocari',   icon: '🚜', label: 'Alocări utilaje' },
     { key: 'tichete',   icon: '🎫', label: 'Tichete' },
     { key: 'transporturi', icon: '🚚', label: 'Transporturi' },
     { key: 'arhiva',    icon: '📂', label: 'Arhivă Avize' },
@@ -3406,16 +3736,14 @@ function AlimentariBulkPage({ canDelete, active, ultimeAlim, sites, rezervoare, 
   }, [active, filterTip])
   
   // Calc dată pentru filtru perioadă
+  // #16 (09.12.2026, L17): zilele în Europe/Bucharest, pe calendar (intervalPerioada), ca în arhivă
   const calcPerioada = () => {
-    const today = new Date().toISOString().split('T')[0]
-    const yesterday = new Date(Date.now() - 86400000).toISOString().split('T')[0]
-    const week = new Date(Date.now() - 7*86400000).toISOString().split('T')[0]
-    const monthStart = new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString().split('T')[0]
-    
-    if (perioadaF === 'azi') return { start: today, end: today, label: 'Azi' }
-    if (perioadaF === 'ieri') return { start: yesterday, end: yesterday, label: 'Ieri' }
-    if (perioadaF === 'saptamana') return { start: week, end: today, label: 'Ultimele 7 zile' }
-    if (perioadaF === 'luna') return { start: monthStart, end: today, label: 'Luna curentă' }
+    const azi = ziBucuresti()
+    const din = p => { const r = intervalPerioada(p, azi); return { start: r.startDate, end: r.endDate } }
+    if (perioadaF === 'azi') return { ...din('azi'), label: 'Azi' }
+    if (perioadaF === 'ieri') return { ...din('ieri'), label: 'Ieri' }
+    if (perioadaF === 'saptamana') return { ...din('sapt'), label: 'Ultimele 7 zile' }
+    if (perioadaF === 'luna') return { ...din('luna'), label: 'Luna curentă' }
     if (perioadaF === 'custom' && customStart && customEnd) return { start: customStart, end: customEnd, label: `${fmtDate(customStart)} → ${fmtDate(customEnd)}` }
     return null
   }
@@ -7945,7 +8273,19 @@ function ArhivaAlimentariPage({ canDelete, profile, sites, rezervoare, pretMotor
   const [exportingExcel, setExportingExcel] = useState(false)
   const [viewMode, setViewMode] = useState('toate')  // 'toate' | 'santier' | 'utilaj'
   const [editNormaModal, setEditNormaModal] = useState(null)  // { activId, norma, unitateNorma, pragAlerta, marca, model }
-  
+  // 08.12.2026: tronsoanele (fn_tronsoane_santier): { stare: 'incarcare' | 'ok' | 'lipsa' | 'eroare', harta, santiere, eroare }
+  const [tronsoaneInfo, setTronsoaneInfo] = useState({ stare: 'incarcare' })
+  const [tronsonFilter, setTronsonFilter] = useState(FILTRU_TOATE)
+  useEffect(() => {
+    let activ = true
+    citesteTronsoane(supabase)
+      .then(r => { if (activ) setTronsoaneInfo(r) })
+      .catch(e => { if (activ) setTronsoaneInfo({ stare: 'eroare', eroare: e?.message || String(e) }) })
+    return () => { activ = false }
+  }, [])
+  // coloana și filtrul: doar cu tronsoanele citite (lipsă = migrarea neaplicată → ascunse; eroare = mesaj vizibil, nu „fără tronsoane”)
+  const arataTronson = tronsoaneInfo.stare === 'ok'
+
   const isAdmin = ['superadmin', 'admin_logistica'].includes(profile?.role)
   
   // Load alimentări din DB conform filtru perioadă
@@ -7954,37 +8294,13 @@ function ArhivaAlimentariPage({ canDelete, profile, sites, rezervoare, pretMotor
     setLoading(true)
     setArhiva([])
     setLoadWarning('')
-    const today = new Date()
-    let startDate = null, endDate = null
-    
-    if (perioadaFilter === 'azi') {
-      startDate = today.toISOString().split('T')[0]
-      endDate = today.toISOString().split('T')[0]
-    } else if (perioadaFilter === 'ieri') {
-      const ieri = new Date(today); ieri.setDate(ieri.getDate() - 1)
-      startDate = ieri.toISOString().split('T')[0]
-      endDate = ieri.toISOString().split('T')[0]
-    } else if (perioadaFilter === 'sapt') {
-      const start = new Date(today); start.setDate(start.getDate() - 7)
-      startDate = start.toISOString().split('T')[0]
-      endDate = today.toISOString().split('T')[0]
-    } else if (perioadaFilter === 'luna') {
-      const start = new Date(today.getFullYear(), today.getMonth(), 1)
-      startDate = start.toISOString().split('T')[0]
-      endDate = today.toISOString().split('T')[0]
-    } else if (perioadaFilter === '3luni') {
-      const start = new Date(today); start.setMonth(start.getMonth() - 3)
-      startDate = start.toISOString().split('T')[0]
-      endDate = today.toISOString().split('T')[0]
-    } else if (perioadaFilter === 'an') {
-      const start = new Date(today.getFullYear(), 0, 1)
-      startDate = start.toISOString().split('T')[0]
-      endDate = today.toISOString().split('T')[0]
-    } else if (perioadaFilter === 'custom' && customStart && customEnd) {
+    // #16 (09.12.2026, L17): zilele perioadei în Europe/Bucharest, pe calendar (intervalPerioada), nu miezul nopții local trecut prin UTC
+    let { startDate, endDate } = intervalPerioada(perioadaFilter, ziBucuresti())
+    if (perioadaFilter === 'custom' && customStart && customEnd) {
       startDate = customStart
       endDate = customEnd
     }
-    
+
     try {
       // Citire keyset (data_alimentare desc, id desc) cu verificare de număr; ordinea și paginarea le pune helperul.
       // optiuni = { count: 'exact' } pe prima pagină, {} pe următoarele, { count: 'exact', head: true } la numărarea finală.
@@ -8065,14 +8381,17 @@ function ArhivaAlimentariPage({ canDelete, profile, sites, rezervoare, pretMotor
       if (tipFilter !== 'Toate' && av?.logistica_categorii?.tip !== tipFilter) return false
       if (!potrivesteSursa(a.statie_combustibil, sursaFilter)) return false
       if (siteFilter !== 'Toate' && a.sites?.name !== siteFilter) return false
+      if (arataTronson && !potrivesteFiltruTronson(a, tronsonFilter, tronsoaneInfo)) return false
       if (q) {
         const hay = `${av?.marca || ''} ${av?.model || ''} ${av?.cod_intern || ''} ${av?.nr_inmatriculare || ''} ${a.sites?.name || ''} ${a.statie_combustibil || ''} ${a.profile_creator?.name || ''}`.toLowerCase()
         if (!hay.includes(q)) return false
       }
       return true
     })
-  }, [arhiva, search, tipFilter, sursaFilter, siteFilter, employeeFilter])
-  
+  }, [arhiva, search, tipFilter, sursaFilter, siteFilter, employeeFilter, arataTronson, tronsonFilter, tronsoaneInfo])
+  // opțiunile filtrului de tronson: tronsoanele șantierelor cu tronsoane, pe șantier și în ordinea lor
+  const optiuniTronson = useMemo(() => (arataTronson ? optiuniFiltruTronson(tronsoaneInfo, sites) : []), [arataTronson, tronsoaneInfo, sites])
+
   // KPI
   const kpi = useMemo(() => ({
     total: filtered.length,
@@ -8272,6 +8591,7 @@ function ArhivaAlimentariPage({ canDelete, profile, sites, rezervoare, pretMotor
       'Cantitate (L)': Number(a.cantitate_litri || 0),
       'Sursă': a.statie_combustibil || '',
       'Șantier': a.sites?.name || '',
+      ...(arataTronson ? { 'Tronson': textTronson(a, tronsoaneInfo) } : {}),   // 08.12.2026
       'Ore bord': a.ore_la_alimentare || '',
       'Ore lucrate efectiv': a.ore_lucrate_efectiv || '',
       'Km bord': a.km_la_alimentare || '',
@@ -8440,6 +8760,7 @@ function ArhivaAlimentariPage({ canDelete, profile, sites, rezervoare, pretMotor
           {key: 'toate', icon: '📋', label: 'Toate alimentările'},
           {key: 'santier', icon: '🏗️', label: 'Pe șantier'},
           {key: 'utilaj', icon: '🚜', label: 'Pe utilaj (consum real)'},
+          ...(arataTronson ? [{key: 'tronson', icon: '🧭', label: 'Litri pe tronson / lună'}] : []),   // 08.12.2026
         ].map(v => (
           <button key={v.key} onClick={() => setViewMode(v.key)} style={{
             ...S.btnS, padding: '8px 14px', fontSize: 12, fontWeight: 700,
@@ -8503,6 +8824,14 @@ function ArhivaAlimentariPage({ canDelete, profile, sites, rezervoare, pretMotor
             <option value="Toate">Toate șantierele</option>
             {siteuriDisponibile.map(s => <option key={s} value={s}>{s}</option>)}
           </select>
+          {arataTronson && (
+            <select aria-label="Tronson" title="Tronson" value={tronsonFilter} onChange={e => setTronsonFilter(e.target.value)} style={{...S.input, padding: '7px 10px', fontSize: 12}}>
+              <option value={FILTRU_TOATE}>Toate tronsoanele</option>
+              <option value={FILTRU_NU_STIU}>Tronson: nu știu</option>
+              <option value={FILTRU_NECOMPLETAT}>Tronson: necompletat</option>
+              {optiuniTronson.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+          )}
           <select aria-label="Proprietar comodat (contract curent)" title="Proprietar comodat (contract curent)" value={employeeFilter} onChange={e => setEmployeeFilter(e.target.value)} style={{...S.input, padding: '7px 10px', fontSize: 12}}>
             <option value="Toate">Proprietar comodat (contract curent): toți</option>
             {employeeFilter !== 'Toate' && employeeFilter !== COMODAT_NEATRIBUIT && !employeesDisponibili.some(e => e.id === employeeFilter) && (
@@ -8525,6 +8854,9 @@ function ArhivaAlimentariPage({ canDelete, profile, sites, rezervoare, pretMotor
         {numeWarning && (
           <div style={{marginTop: 8, fontSize: 11, color: G.yellow, lineHeight: 1.4}}>⚠️ {numeWarning}</div>
         )}
+        {tronsoaneInfo.stare === 'eroare' && (
+          <div style={{marginTop: 8, fontSize: 11, color: G.yellow, lineHeight: 1.4}}>⚠️ Tronsoanele nu s-au putut încărca ({tronsoaneInfo.eroare}): coloana și filtrul de tronson nu sunt disponibile. Reîncarcă pagina.</div>
+        )}
         {sursaFilter === SURSA_ROMPETROL_TOATE && (
           <div style={{marginTop: 8, fontSize: 11, color: G.muted, lineHeight: 1.4}}>
             ⛽ „Rompetrol — toate” cuprinde: {surseRompetrolDisponibile.length > 0
@@ -8541,7 +8873,9 @@ function ArhivaAlimentariPage({ canDelete, profile, sites, rezervoare, pretMotor
       </div>
       
       {/* Tabel — render condițional bazat pe viewMode */}
-      {loading ? (
+      {viewMode === 'tronson' && arataTronson ? (
+        <LitriTronsonLuna supabase={supabase} sites={sites} harta={tronsoaneInfo.harta} santiereCuTronsoane={tronsoaneInfo.santiere} G={G} S={S} />
+      ) : loading ? (
         <div style={{...S.card, padding: 30, textAlign: 'center', color: G.muted, fontSize: 13}}>⏳ Se încarcă...</div>
       ) : filtered.length === 0 ? (
         <div style={{...S.card, padding: 30, textAlign: 'center', color: G.muted, fontSize: 13}}>
@@ -8682,6 +9016,7 @@ function ArhivaAlimentariPage({ canDelete, profile, sites, rezervoare, pretMotor
                   <th style={{...thStyleAlim, textAlign: 'right'}}>Cantitate</th>
                   <th style={thStyleAlim}>Sursa</th>
                   <th style={thStyleAlim}>Șantier</th>
+                  {arataTronson && <th style={thStyleAlim}>Tronson</th>}
                   <th style={{...thStyleAlim, textAlign: 'right'}}>Ore bord</th>
                   <th style={{...thStyleAlim, textAlign: 'right'}}>Cost</th>
                   <th style={thStyleAlim}>Cine</th>
@@ -8716,6 +9051,11 @@ function ArhivaAlimentariPage({ canDelete, profile, sites, rezervoare, pretMotor
                           </span>
                         ) : '—'}
                       </td>
+                      {arataTronson && (() => {
+                        const t = textTronson(a, tronsoaneInfo)
+                        const slab = t === 'nu știu' || t === 'necompletat'
+                        return <td style={{padding: '8px 12px', fontSize: 11, color: slab ? G.yellow : G.text, fontStyle: slab ? 'italic' : 'normal'}}>{t}</td>
+                      })()}
                       <td style={{padding: '8px 12px', textAlign: 'right', fontFamily: 'monospace', color: G.muted, fontVariantNumeric: 'tabular-nums'}}>
                         {a.ore_la_alimentare ?? '—'}
                       </td>
@@ -9104,6 +9444,19 @@ function QrReconciliereTab({ profile, showToast }) {
   const [loading, setLoading] = useState(true)
   const [pinsSoferi, setPinsSoferi] = useState([])
   const [pinsLoading, setPinsLoading] = useState(false)
+  // PIN-uri QR (20270210a): dreptul separat „PIN-uri QR șoferi” (cheia pin_qr_soferi) sau owner / date personale; regula e în BD (fn_pin_qr_drept),
+  // ecranul doar ascunde ce BD-ul ar refuza. pinsStare: incarc / ok / fara_drept / indisponibil / eroare; pinsCale: rpc (nou) sau vechi (migrarea
+  // neaplicată → calea de azi, doar owner / date personale). L24: doar ultima încărcare se aplică (pinsGenRef); după orice acțiune, reîncărcare.
+  // Dreptul efectiv vine din stareSectiunePin (care citește nivelul pin_qr_soferi al contului): profilul acestui ecran nu are nivelurile pe module.
+  const [pinDrept, setPinDrept] = useState({ citire: false, scriere: false })
+  const pinDreptCheie = `${profile?.id || ''}|${profile?.is_owner === true}|${profile?.can_access_personal_data === true}`
+  const [pinsStare, setPinsStare] = useState('incarc')
+  const [pinsCale, setPinsCale] = useState('rpc')
+  const [pinsMesaj, setPinsMesaj] = useState('')
+  const [pinsReload, setPinsReload] = useState(0)
+  const [pinBusy, setPinBusy] = useState(null)
+  const pinBusyRef = useRef(false)   // o singură acțiune PIN odată (dublu-click înaintea re-randării)
+  const pinsGenRef = useRef(0)
   // Alimentări QR de verificat (review_birou + pending_match) + modal poze
   const [deVerificat, setDeVerificat] = useState([])
   const [dvLoading, setDvLoading] = useState(true)
@@ -9141,24 +9494,23 @@ function QrReconciliereTab({ profile, showToast }) {
     return () => { cancelled = true }
   }, [])
   
-  // Load PIN-uri șoferi
+  // Load PIN-uri șoferi: RPC-ul fn_pin_qr_lista (DOAR coloanele PIN); migrarea neaplicată (PGRST202 / 42883) → calea de azi, doar owner / date personale
   useEffect(() => {
-    let cancelled = false
-    async function loadPins() {
-      setPinsLoading(true)
-      try {
-        const { data } = await withEmployeePersonal(supabase.from('employees')
-          .select('id, name, functie').eq('active', true).order('name'),
-          'qr_pin,qr_pin_active,qr_pin_creat_la', showToast)
-        if (cancelled) return
-        setPinsSoferi(data || [])
-      } finally {
-        if (!cancelled) setPinsLoading(false)
-      }
+    const gen = ++pinsGenRef.current
+    const curent = () => gen === pinsGenRef.current
+    const fixeaza = (stare, randuri = [], cale = 'rpc', mesaj = '', drept = { citire: false, scriere: false }) => {
+      if (!curent()) return
+      setPinsSoferi(randuri); setPinsCale(cale); setPinsStare(stare); setPinsMesaj(mesaj); setPinDrept(drept); setPinsLoading(false)
     }
-    loadPins().catch(() => {})
-    return () => { cancelled = true }
-  }, [])
+    setPinsLoading(true)
+    if (!profile?.id) return () => { pinsGenRef.current++ }   // profilul ecranului încă se încarcă: rămâne „Se încarcă...”
+    stareSectiunePin(supabase, profile, async () => (await withEmployeePersonal(supabase.from('employees')
+      .select('id, name, functie').eq('active', true).order('name'),
+      'qr_pin,qr_pin_active,qr_pin_creat_la', showToast, true)).data || [])
+      .then(s => fixeaza(s.stare, s.randuri, s.cale, s.mesaj, s.drept))
+      .catch(e => fixeaza('eroare', [], 'rpc', 'PIN-urile nu s-au putut încărca: ' + (e?.message || 'eroare') + '. Reîncarcă lista.'))
+    return () => { pinsGenRef.current++ }
+  }, [pinsReload, pinDreptCheie])  // eslint-disable-line react-hooks/exhaustive-deps
   
   // Load alimentări QR de verificat
   async function loadDeVerificat() {
@@ -9329,47 +9681,31 @@ function QrReconciliereTab({ profile, showToast }) {
   
   const fmtL = (v) => Math.round(Number(v) || 0).toLocaleString('ro-RO')
   
-  async function setPin(employeeId, newPin) {
-    if (!employeeFieldRead(pinsSoferi.find(p => p.id === employeeId), "qr_pin")) return
-    if (!newPin || newPin.length < 4) {
-      showToast?.('PIN minim 4 cifre', 'error')
-      return
+  // O acțiune pe PIN-ul unui angajat: DOAR prin RPC-ul fn_pin_qr_scrie (CAS pe valorile din listă, în BD); după orice rezultat, lista se reîncarcă
+  // (L05 / L24). Calea veche (migrarea neaplicată) e DOAR citire: un UPDATE direct nu poate face CAS (coloanele PIN nu sunt citibile pentru
+  // authenticated, 20261117a), deci nu se scrie nimic pe ea.
+  async function actiunePin(s, actiune) {
+    if (pinBusyRef.current || !pinDrept.scriere || pinsCale !== 'rpc') return
+    let pin = null
+    if (actiune === 'seteaza') {
+      const introdus = prompt(`PIN nou pentru ${s.name} (exact 6 cifre):`, '')
+      if (introdus === null) return
+      pin = introdus.trim()
+      if (!PIN_NOU.test(pin)) { showToast?.('PIN-ul are exact 6 cifre', 'error'); return }
     }
-    if (!/^\d+$/.test(newPin)) {
-      showToast?.('PIN doar cifre', 'error')
-      return
-    }
-    // Verifică unicitate
-    const exists = pinsSoferi.find(p => p.id !== employeeId && p.qr_pin === newPin && p.qr_pin_active)
-    if (exists) {
-      showToast?.(`PIN deja folosit de ${exists.name}`, 'error')
-      return
-    }
-    const { error } = await supabase
-      .from('employees')
-      .update({ qr_pin: newPin, qr_pin_active: true, qr_pin_creat_la: new Date().toISOString() })
-      .eq('id', employeeId)
-    if (error) {
-      showToast?.('Eroare: ' + error.message, 'error')
-    } else {
-      showToast?.('PIN setat ✓', 'success')
-      // Reload pins
-      const { data } = await withEmployeePersonal(supabase.from('employees').select('id, name, functie').eq('active', true).order('name'), 'qr_pin,qr_pin_active,qr_pin_creat_la', showToast)
-      setPinsSoferi(data || [])
-    }
-  }
-  
-  async function togglePin(employeeId, newActive) {
-    if (!employeeFieldRead(pinsSoferi.find(p => p.id === employeeId), "qr_pin")) return
-    const { error } = await supabase
-      .from('employees').update({ qr_pin_active: newActive })
-      .eq('id', employeeId)
-    if (error) {
-      showToast?.('Eroare: ' + error.message, 'error')
-    } else {
-      showToast?.(newActive ? 'PIN activat ✓' : 'PIN dezactivat', 'success')
-      const { data } = await withEmployeePersonal(supabase.from('employees').select('id, name, functie').eq('active', true).order('name'), 'qr_pin,qr_pin_active,qr_pin_creat_la', showToast)
-      setPinsSoferi(data || [])
+    if (pinBusyRef.current) return
+    pinBusyRef.current = true
+    setPinBusy(s.id)
+    try {
+      const r = await scriePin(supabase, { id: s.id, actiune, pin, pinCitit: s.qr_pin ?? null, activCitit: s.qr_pin_active === true })
+      const m = mesajScriere(r, actiune)
+      showToast?.(m.text, m.ok ? 'success' : (r.tip === 'necunoscut' || r.tip === 'conflict') ? 'warning' : 'error')
+    } catch (e) {
+      showToast?.('Nu se știe dacă PIN-ul s-a salvat (' + (e?.message || 'eroare') + ') — lista se reîncarcă; verifică înainte să încerci din nou.', 'warning')
+    } finally {
+      pinBusyRef.current = false
+      setPinBusy(null)
+      setPinsReload(k => k + 1)
     }
   }
   
@@ -9557,10 +9893,20 @@ function QrReconciliereTab({ profile, showToast }) {
       {/* Section: PIN-uri șoferi */}
       <div style={{...S.card, marginBottom: 14}}>
         <div style={{padding: '14px 18px', borderBottom: `1px solid ${G.border}`, display: 'flex', justifyContent: 'space-between', alignItems: 'center'}}>
-          <div style={{fontWeight: 700, color: G.text, fontSize: 14}}>🔑 PIN-uri șoferi ({pinsSoferi.length && pinsSoferi.every(p => employeeFieldRead(p, "qr_pin")) ? `${pinsSoferi.filter(p => p.qr_pin_active).length} active` : "PIN - doar owner/HR"})</div>
+          <div style={{fontWeight: 700, color: G.text, fontSize: 14}}>🔑 PIN-uri șoferi{pinsStare === 'ok' && !pinsLoading ? ` (${pinsSoferi.filter(p => p.qr_pin_active).length} active)` : ''}</div>
+          {pinsStare === 'ok' && !pinDrept.scriere && <span style={{fontSize: 11, color: G.muted}}>doar vizualizare</span>}
+          {pinsStare === 'ok' && pinDrept.scriere && pinsCale !== 'rpc' && <span style={{fontSize: 11, color: G.muted}}>doar vizualizare — setarea PIN-urilor revine după actualizarea bazei de date</span>}
         </div>
         <div style={{maxHeight: 300, overflowY: 'auto'}}>
           {pinsLoading ? <div style={{padding: 20, textAlign: 'center', color: G.muted}}>Se încarcă...</div> :
+          pinsStare === 'fara_drept' ? <div style={{padding: 20, textAlign: 'center', color: G.muted, fontSize: 13}}>Nu ai dreptul să vezi PIN-urile QR ale șoferilor. Dreptul „PIN-uri QR șoferi” îl acordă owner-ul.</div> :
+          pinsStare === 'indisponibil' ? <div style={{padding: 20, textAlign: 'center', color: G.muted, fontSize: 13}}>Gestionarea PIN-urilor QR nu e încă activă pentru contul tău. Până atunci, PIN-urile le setează owner-ul.</div> :
+          pinsStare === 'eroare' ? (
+            <div style={{padding: 20, textAlign: 'center', color: G.red, fontSize: 13}}>
+              {pinsMesaj || 'PIN-urile nu s-au putut încărca.'}{' '}
+              <button onClick={() => setPinsReload(k => k + 1)} style={{marginLeft: 8, padding: '4px 10px', background: 'transparent', color: '#8B5CF6', border: '1px solid #8B5CF655', borderRadius: 5, fontSize: 11, cursor: 'pointer'}}>↻ Reîncarcă</button>
+            </div>
+          ) :
           pinsSoferi.length === 0 ? <div style={{padding: 20, textAlign: 'center', color: G.muted}}>Niciun angajat activ.</div> :
           (
             <table style={{width: '100%', borderCollapse: 'collapse', fontSize: 13}}>
@@ -9574,9 +9920,12 @@ function QrReconciliereTab({ profile, showToast }) {
                 </tr>
               </thead>
               <tbody>
-                {pinsSoferi.map(s => (
+                {[...pinsSoferi].sort((a, b) => (a.activ === false) - (b.activ === false) || String(a.name || '').localeCompare(String(b.name || ''), 'ro')).map(s => (
                   <tr key={s.id} style={{borderTop: `1px solid ${G.border}`}}>
-                    <td style={{padding: '8px 12px', color: G.text, fontWeight: 600}}>{s.name}</td>
+                    <td style={{padding: '8px 12px', color: G.text, fontWeight: 600}}>
+                      {s.name}
+                      {s.activ === false && <span style={{marginLeft: 6, padding: '1px 6px', borderRadius: 4, fontSize: 10, fontWeight: 700, background: '#EF444422', color: '#EF4444'}} title="Fișa angajatului e inactivă, dar PIN-ul încă merge la pompă: dezactivează-l">fișă inactivă</span>}
+                    </td>
                     <td style={{padding: '8px 12px', color: G.muted, fontSize: 12}}>{s.functie || '—'}</td>
                     <td style={{padding: '8px 12px', textAlign: 'center'}}>
                       <code style={{
@@ -9585,7 +9934,7 @@ function QrReconciliereTab({ profile, showToast }) {
                         borderRadius: 4,
                         color: s.qr_pin ? '#8B5CF6' : G.muted,
                         fontWeight: 700, letterSpacing: '0.1em',
-                      }}>{employeeFieldRead(s, 'qr_pin') ? (s.qr_pin || '\u2014') : 'PIN - doar owner/HR'}</code>
+                      }}>{employeeFieldRead(s, 'qr_pin') ? (s.qr_pin || '\u2014') : '\u2014'}</code>
                     </td>
                     <td style={{padding: '8px 12px', textAlign: 'center'}}>
                       {s.qr_pin && (
@@ -9597,22 +9946,22 @@ function QrReconciliereTab({ profile, showToast }) {
                       )}
                     </td>
                     <td style={{padding: '8px 12px', textAlign: 'right'}}>
-                      <button onClick={() => {
-                        if (!employeeFieldRead(s, "qr_pin")) return
-                        const newPin = prompt(`PIN nou pentru ${s.name} (4-6 cifre):`, s.qr_pin || '')
-                        if (newPin !== null && newPin.length >= 4) setPin(s.id, newPin)
-                      }} disabled={!employeeFieldRead(s, 'qr_pin')} style={{
-                        padding: '4px 10px', background: 'transparent', color: '#8B5CF6',
-                        border: '1px solid #8B5CF655', borderRadius: 5, fontSize: 11, cursor: 'pointer', marginRight: 4,
-                      }}>{!employeeFieldRead(s, 'qr_pin') ? 'PIN - doar owner/HR' : s.qr_pin ? 'Schimba PIN' : 'Set PIN'}</button>
-                      {s.qr_pin && (
-                        <button onClick={() => togglePin(s.id, !s.qr_pin_active)} style={{
-                          padding: '4px 10px', background: 'transparent',
-                          color: s.qr_pin_active ? G.muted : '#10B981',
-                          border: `1px solid ${s.qr_pin_active ? G.border : '#10B98155'}`,
-                          borderRadius: 5, fontSize: 11, cursor: 'pointer',
-                        }}>{s.qr_pin_active ? '⏸️ Dezactivează' : '✅ Activează'}</button>
-                      )}
+                      {!pinDrept.scriere || pinsCale !== 'rpc' ? <span style={{color: G.muted, fontSize: 11}}>—</span> : (<>
+                        {s.activ !== false && (
+                          <button onClick={() => actiunePin(s, 'seteaza')} disabled={pinBusy !== null} style={{
+                            padding: '4px 10px', background: 'transparent', color: '#8B5CF6',
+                            border: '1px solid #8B5CF655', borderRadius: 5, fontSize: 11, cursor: pinBusy !== null ? 'wait' : 'pointer', marginRight: 4,
+                          }}>{pinBusy === s.id ? '…' : s.qr_pin ? 'Schimbă PIN' : 'Setează PIN'}</button>
+                        )}
+                        {s.qr_pin && (s.activ !== false || s.qr_pin_active) && (
+                          <button onClick={() => actiunePin(s, s.qr_pin_active ? 'dezactiveaza' : 'activeaza')} disabled={pinBusy !== null} style={{
+                            padding: '4px 10px', background: 'transparent',
+                            color: s.qr_pin_active ? G.muted : '#10B981',
+                            border: `1px solid ${s.qr_pin_active ? G.border : '#10B98155'}`,
+                            borderRadius: 5, fontSize: 11, cursor: pinBusy !== null ? 'wait' : 'pointer',
+                          }}>{s.qr_pin_active ? '⏸️ Dezactivează' : '✅ Activează'}</button>
+                        )}
+                      </>)}
                     </td>
                   </tr>
                 ))}
@@ -10654,17 +11003,33 @@ function SubcontractoriSection({ canDelete, sites, rezervoare, pretMotorina, can
   const [searchCes, setSearchCes] = useState('')
   const [statusF, setStatusF] = useState('Toate')
   const [subcF, setSubcF] = useState('Toate')
+  const [de, setDe] = useState('')
+  const [pana, setPana] = useState('')
   
   const loadData = useCallback(async () => {
     setLoad(true)
+    // toate cesiunile, keyset pe (data_cesiune, id) descrescător, până la pagina goală — fără trunchiere / dubluri (L23)
+    const incarcaCesiuni = async () => {
+      const PAG = 1000, toate = []
+      let ultim = null
+      for (;;) {
+        let q = supabase.from('logistica_cesiuni_subcontractor').select(`
+          *,
+          logistica_subcontractori (id, nume_scurt, denumire_legala),
+          logistica_rezervoare (id, nume),
+          sites (id, name)
+        `)
+        if (ultim) q = q.or(`data_cesiune.lt.${ultim.data_cesiune},and(data_cesiune.eq.${ultim.data_cesiune},id.lt.${ultim.id})`)
+        const r = await q.order('data_cesiune', { ascending: false }).order('id', { ascending: false }).limit(PAG)
+        if (r.error) return { data: [], error: r.error }  // fără listă parțială: eroarea apare în toast
+        if (!r.data || r.data.length === 0) return { data: toate, error: null }
+        toate.push(...r.data)
+        ultim = r.data[r.data.length - 1]
+      }
+    }
     const [subcRes, cesRes] = await Promise.all([
       supabase.from('logistica_subcontractori').select('*').order('nume_scurt'),
-      supabase.from('logistica_cesiuni_subcontractor').select(`
-        *,
-        logistica_subcontractori (id, nume_scurt, denumire_legala),
-        logistica_rezervoare (id, nume),
-        sites (id, name)
-      `).order('data_cesiune', { ascending: false }).limit(500),
+      incarcaCesiuni(),
     ])
     if (subcRes.error) { showToast?.('Eroare subcontractori: ' + subcRes.error.message, 'error') }
     if (cesRes.error) { showToast?.('Eroare cesiuni: ' + cesRes.error.message, 'error') }
@@ -10676,7 +11041,7 @@ function SubcontractoriSection({ canDelete, sites, rezervoare, pretMotorina, can
   useEffect(() => { loadData() }, [loadData])
   
   const cesiuniFiltered = useMemo(() => {
-    let r = [...cesiuni]
+    let r = cesiuni.filter(c => inPerioada(c.data_cesiune, de, pana))
     if (subcF !== 'Toate') r = r.filter(c => c.subcontractor_id === Number(subcF))
     if (statusF !== 'Toate') r = r.filter(c => c.status_compensare === statusF)
     if (searchCes) {
@@ -10689,7 +11054,26 @@ function SubcontractoriSection({ canDelete, sites, rezervoare, pretMotorina, can
       )
     }
     return r
-  }, [cesiuni, subcF, statusF, searchCes])
+  }, [cesiuni, subcF, statusF, searchCes, de, pana])
+
+  const exportaCesiuni = async () => {
+    if (!cesiuniFiltered.length) { showToast?.('Nu sunt cesiuni pentru filtrele alese.', 'warn'); return }
+    // tot conținutul se fixează LA CLIC, înainte de importul asincron: exportul = tabelul văzut în momentul clicului (L24)
+    const subc = subcF === 'Toate' ? 'Toți' : (subcontractori.find(s => String(s.id) === subcF)?.nume_scurt || subcF)
+    const { randuri, litri, valoare } = construiesteRanduri(cesiuniFiltered)
+    const antet = ['Data', 'Subcontractor', 'Denumire legală', 'Șantier', 'Litri', 'Preț/L', 'Valoare RON', 'Rezervor', 'Factură compensare', 'Status', 'Observații']
+    const date = [['Cesiuni motorină subcontractori'], [`Subcontractor: ${subc}`], [`Perioada: ${dataRomana(de) || 'oricând'} – ${dataRomana(pana) || 'oricând'}`], [`Status: ${statusF === 'Toate' ? 'Toate' : (STATUS_CESIUNI[statusF] || statusF)}`], [`Căutare: ${searchCes || 'Fără'}`], [`Data exportului: ${new Intl.DateTimeFormat('ro-RO', { timeZone: 'Europe/Bucharest' }).format(new Date())}`], [], antet, ...randuri, ['TOTAL', '', '', '', litri, '', valoare]]
+    const numeFisier = numeFisierCesiuni(subcF === 'Toate' ? 'Toti' : subc, de, pana)
+    try {
+      const XLSX = await import('xlsx-js-style')
+      const ws = XLSX.utils.aoa_to_sheet(date)
+      antet.forEach((_, i) => { ws[XLSX.utils.encode_cell({ r: 7, c: i })].s = { font: { bold: true } } })
+      ws['!cols'] = [14, 20, 32, 24, 14, 14, 18, 22, 22, 28, 40].map(wch => ({ wch }))
+      const wb = XLSX.utils.book_new()
+      XLSX.utils.book_append_sheet(wb, ws, 'Cesiuni')
+      XLSX.writeFile(wb, numeFisier)
+    } catch (error) { showToast?.('Eroare la exportul Excel: ' + error.message, 'error') }
+  }
   
   const stats = useMemo(() => {
     const totalL = cesiuni.reduce((sum, c) => sum + Number(c.cantitate_litri || 0), 0)
@@ -10789,14 +11173,17 @@ function SubcontractoriSection({ canDelete, sites, rezervoare, pretMotorina, can
                 <option key={s.id} value={s.id}>{s.nume_scurt} - {s.denumire_legala}</option>
               ))}
             </select>
+            <label style={{fontSize: 12, color: G.muted}}>De la <input type="date" value={de} onChange={e => setDe(e.target.value)} style={S.input} /></label>
+            <label style={{fontSize: 12, color: G.muted}}>Până la <input type="date" value={pana} onChange={e => setPana(e.target.value)} style={S.input} /></label>
+            <button onClick={exportaCesiuni} disabled={load} style={{...S.btnS, fontSize: 12}}>Export Excel</button>
             <select value={statusF} onChange={e => setStatusF(e.target.value)} style={{...S.input, padding: '8px 12px'}}>
               <option value="Toate">Toate statusurile</option>
               <option value="pending">⏳ Pending</option>
               <option value="compensat">✓ Compensate</option>
               <option value="partial">◐ Parțiale</option>
             </select>
-            {(searchCes || subcF !== 'Toate' || statusF !== 'Toate') && (
-              <button onClick={() => { setSearchCes(''); setSubcF('Toate'); setStatusF('Toate') }} style={{...S.btnS, fontSize: 12, color: G.muted}}>
+            {(searchCes || subcF !== 'Toate' || statusF !== 'Toate' || de || pana) && (
+              <button onClick={() => { setSearchCes(''); setSubcF('Toate'); setStatusF('Toate'); setDe(''); setPana('') }} style={{...S.btnS, fontSize: 12, color: G.muted}}>
                 ✕ Șterge filtre
               </button>
             )}
@@ -11299,6 +11686,7 @@ export default function LogisticaPage() {
   const [pretMotorinaActualizat, setPretMotorinaActualizat] = useState(null)
   const [showAchizitie, setShowAchizitie] = useState(null) // null | obiect rezervor (Oscar 1/2)
   const [showEditStoc, setShowEditStoc] = useState(null)   // null | obiect rezervor
+  const [showIntrariVrac, setShowIntrariVrac] = useState(null)   // 10.12.2026: lista intrărilor vrac (null | rezervor)
   const [showSetariPret, setShowSetariPret] = useState(false)
   const [alerteTransp, setAlerteTransp] = useState([])     // transporturi cu status='cerut'
   const [transpBlocate, setTranspBlocate] = useState([])   // aprobate sau in_tranzit cu data depășită
@@ -11365,6 +11753,8 @@ export default function LogisticaPage() {
     }
   }, [])
   const [alerteGlobale, setAlerteGlobale] = useState([])
+  // activele nefuncționale / în service nu mai apar în butonul și panoul „Alerte” (filtrul e în ecran, view-ul rămâne neschimbat)
+  const alerteVizibile = useMemo(() => filtreazaAlerteActiveStationare(alerteGlobale, active), [alerteGlobale, active])
   const [showAlerte, setShowAlerte] = useState(false)
   const [citesteOpen, setCitesteOpen] = useState(false)  // 02.07.2026: panel „Citește Orice" (AI Document Router)
   
@@ -11411,7 +11801,7 @@ export default function LogisticaPage() {
   useEffect(() => {
     const params = new URLSearchParams(loc.search)
     const t = params.get('tab')
-    const valid = ['lista','alimentari','documente','service','probleme','tichete','transporturi','arhiva','arhiva_alimentari','bot-sugestii','confirmare_ai','audit_anaf','qr_recon']
+    const valid = ['lista','alimentari','documente','service','probleme','alocari','tichete','transporturi','arhiva','arhiva_alimentari','bot-sugestii','confirmare_ai','audit_anaf','qr_recon']
     if (t && valid.includes(t) && t !== tab) setTab(t)
   }, [loc.search])
   
@@ -11446,18 +11836,9 @@ export default function LogisticaPage() {
   
   const loadAll = async () => {
     setLoad(true)
-    // Calcul start luna curentă pentru KPI transporturi
-    const ymStart = new Date()
-    ymStart.setDate(1); ymStart.setHours(0, 0, 0, 0)
-    const ymStartISO = ymStart.toISOString().split('T')[0]
-    // Calcul azi + ieri pentru detectare transporturi blocate
-    const today = new Date()
-    today.setHours(0, 0, 0, 0)
-    const todayISO = today.toISOString().split('T')[0]
-    const yesterday = new Date(today)
-    yesterday.setDate(yesterday.getDate() - 1)
-    const yesterdayISO = yesterday.toISOString().split('T')[0]
-    
+    // Start luna curentă pentru KPI transporturi — #16 (09.12.2026, L17): ziua 1 în Europe/Bucharest, nu miezul nopții local trecut prin UTC
+    const ymStartISO = intervalPerioada('luna', ziBucuresti()).startDate
+
     const [activeRes, catRes, kpiRes, rezRes, sitesRes, setariRes, kpiAlimRes, ultimeRes, transpRes, transpKpiRes, transpBlocRes] = await Promise.all([
       supabase.from('logistica_active')
         .select('*, logistica_categorii(tip, subcategorie), logistica_mentenanta_plan(urmatoarea_data, urmatoarea_ore)')
@@ -11703,9 +12084,10 @@ export default function LogisticaPage() {
       ['Completați coloanele de mai jos. Coloana A trebuie să fie codul intern (TST...) sau plăcuța din ERP.'],
       [`Datele se importă apoi prin butonul "📤 Import Excel" din modul Logistică. ${santierNames.length} șantiere active actualizate ${dataAzi}.`],
       [],
-      ['Cod intern SAU Plăcuță', 'Data alimentării (DD-MM-YYYY)', 'Cantitate (litri)', 'Ore bord la alim.', 'Km la alim.', 'Ore lucrate efectiv', 'Stație', 'Card combustibil', 'Cost total (RON)', 'Număr factură', 'Șantier'],
-      ['TST094', '01-05-2026', 50.5, 1250, '', 8, 'Petrom', '7059-XXXX-1234', 380.50, 'F-2026-0123', santierNames[0] || 'Sediu - Gazpet Instal'],
-      ['PH 99 GAZ', '03-05-2026', 40, '', 145000, 6, 'OMV', '7059-XXXX-5678', 305.00, '', santierNames[1] || ''],
+      // 08.12.2026: coloana L „Tronson (opțional)” — codul sau denumirea tronsonului din proiect, „nu știu”, sau goală
+      ['Cod intern SAU Plăcuță', 'Data alimentării (DD-MM-YYYY)', 'Cantitate (litri)', 'Ore bord la alim.', 'Km la alim.', 'Ore lucrate efectiv', 'Stație', 'Card combustibil', 'Cost total (RON)', 'Număr factură', 'Șantier', 'Tronson (opțional)'],
+      ['TST094', '01-05-2026', 50.5, 1250, '', 8, 'Petrom', '7059-XXXX-1234', 380.50, 'F-2026-0123', santierNames[0] || 'Sediu - Gazpet Instal', ''],
+      ['PH 99 GAZ', '03-05-2026', 40, '', 145000, 6, 'OMV', '7059-XXXX-5678', 305.00, '', santierNames[1] || '', 'nu știu'],
     ]
     const ws = XLSX.utils.aoa_to_sheet(aoa)
     
@@ -11763,10 +12145,11 @@ export default function LogisticaPage() {
     headerCells.forEach(a => { if (ws[a]) ws[a].s = headerStyle })
     if (ws['G5']) ws['G5'].s = headerStatieStyle   // Stație = albastru
     if (ws['K5']) ws['K5'].s = headerSantierStyle  // Șantier = verde
-    
+    if (ws['L5']) ws['L5'].s = headerSantierStyle  // Tronson (opțional) = verde, lângă șantier
+
     // Style exemple (rândurile 6-7, indecșii 5-6)
     for (let r = 5; r <= 6; r++) {
-      for (let c = 0; c < 11; c++) {
+      for (let c = 0; c < 12; c++) {
         const a = XLSX.utils.encode_cell({ r, c })
         if (ws[a]) ws[a].s = exampleStyle
       }
@@ -11786,7 +12169,7 @@ export default function LogisticaPage() {
     // Column widths
     ws['!cols'] = [
       { wch: 22 }, { wch: 20 }, { wch: 14 }, { wch: 16 }, { wch: 14 },
-      { wch: 16 }, { wch: 18 }, { wch: 20 }, { wch: 15 }, { wch: 16 }, { wch: 42 }
+      { wch: 16 }, { wch: 18 }, { wch: 20 }, { wch: 15 }, { wch: 16 }, { wch: 42 }, { wch: 20 }
     ]
     
     ws['!merges'] = [
@@ -11979,6 +12362,8 @@ export default function LogisticaPage() {
       const headerCells = (aoa[headerRow] || []).map(x => String(x || '').toLowerCase())
       const santierColIdx = headerCells.findIndex(c => c.includes('șantier') || c.includes('santier'))
       const observatiiColIdx = headerCells.findIndex(c => c.includes('observa'))
+      // 08.12.2026: coloana OPȚIONALĂ „Tronson” (potrivită la confirmare pe tronsoanele șantierului rândului — src/lib/tronsoaneAlimentari.js)
+      const tronsonColIdx = headerCells.findIndex(c => c.includes('tronson'))
       
       const dataRows = aoa.slice(headerRow + 1).filter(r => r && r.length > 0 && (r[0] || r[1] || r[2]))
       
@@ -12071,6 +12456,7 @@ export default function LogisticaPage() {
           observatii: observatiiFinal,
           site_id: siteId,
           site_label: siteId ? (sitesMap.find(s => s.id === siteId)?.name || '—') : null,
+          tronson_text: tronsonColIdx >= 0 && r[tronsonColIdx] != null ? String(r[tronsonColIdx]) : '',
         })
       })
       
@@ -12086,25 +12472,56 @@ export default function LogisticaPage() {
   const handleImportConfirm = async () => {
     if (!importPreview?.rows?.length) return
     const { data: { user } } = await supabase.auth.getUser()
-    
+
+    // 07.12.2026 (decizia owner-ului, „Rezervor șantier” — b): utilajele alimentate deja PRIN QR din rezervor în aceeași zi, din același
+    // rezervor, nu se mai importă din fișă (stocul rezervorului ar scădea de două ori); se raportează ca „deja prin QR”. Rezervorul unui rând
+    // = cel pe care l-ar pune trigger-ul după numele stației (src/lib/importFisaQr.js). O citire picată oprește importul (nu „orbește”).
+    let randuriFisa = importPreview.rows, dejaQr = [], ambigue = []
+    try {
+      const rez = await citesteRezervoare(supabase, paginareKeyset)   // toate paginile (L23)
+      const qr = await citesteQrRezervor(supabase, perimetruCitireQr(randuriFisa, rez), paginareKeyset)
+      const sep = separaDejaPrinQr(randuriFisa, rez, qr)
+      randuriFisa = sep.deImportat; dejaQr = sep.dejaQr; ambigue = sep.ambigue
+    } catch (e) { showToast(`Eroare verificare alimentări QR din rezervor: ${e?.message || e}. Nimic importat.`, 'error'); return }
+
+    // 08.12.2026: coloana „Tronson” — potrivită exact (cod sau denumire) pe tronsoanele șantierului rândului; nepotrivit / ambiguu / șantier
+    // fără tronsoane = rândul NU se importă și apare în mesaj (L12). Citirea picată oprește importul (L18); funcția lipsă (migrarea
+    // neaplicată) = rândurile cu tronson respinse, restul se importă fără câmpurile noi.
+    let respinseTronson = []
+    {
+      let info = null
+      if (randuriFisa.some(r => cheieTronson(r.tronson_text))) {
+        try { const t = await citesteTronsoane(supabase); info = t.stare === 'ok' ? t : null }
+        catch (e) { showToast(`Eroare citire tronsoane: ${e?.message || e}. Nimic importat.`, 'error'); return }
+      }
+      const ap = aplicaTronsonFisa(randuriFisa, info)
+      randuriFisa = ap.randuri; respinseTronson = ap.respinse
+    }
+
     // Anti re-import: dacă există deja un rând cu același activ + dată + litri, îl sar (același fișier
     // importat de 2 ori = dubluri în BD). Exclud doar QR-urile șoferilor (qr_status NOT NULL — flux Rompetrol/benzinărie).
     // NU filtrez pe rezervor_id (rândurile din template pentru Oscar îl au setat) și nici pe whatsapp_autor
     // (WhatsApp face UPDATE pe rânduri existente, inclusiv cele importate din template — ar scăpa dublurile).
+    // 07.12.2026: citirea pe toate paginile (keyset pe id), nu doar primele 1000 de rânduri ale intervalului (L23).
     const keyAlim = (a) => `${a.active_id}|${a.data_alimentare}|${Number(a.cantitate_litri).toFixed(2)}`
-    const datele = importPreview.rows.map(r => r.data_alimentare).filter(Boolean).sort()
+    const datele = randuriFisa.map(r => r.data_alimentare).filter(Boolean).sort()
     let existSet = new Set()
     if (datele.length) {
-      const { data: ex, error: exErr } = await supabase.from('logistica_alimentari')
-        .select('active_id, data_alimentare, cantitate_litri')
-        .is('qr_status', null)
-        .gte('data_alimentare', datele[0]).lte('data_alimentare', datele[datele.length - 1])
-      if (exErr) { showToast(`Eroare verificare duplicate: ${exErr.message}`, 'error'); return }
-      existSet = new Set((ex || []).map(keyAlim))
+      try {
+        const ex = await paginareKeyset((ultim, pas) => {
+          let q = supabase.from('logistica_alimentari')
+            .select('id, active_id, data_alimentare, cantitate_litri')
+            .is('qr_status', null)
+            .gte('data_alimentare', datele[0]).lte('data_alimentare', datele[datele.length - 1])
+          if (ultim != null) q = q.gt('id', ultim)
+          return q.order('id', { ascending: true }).limit(pas)
+        })
+        existSet = new Set(ex.map(keyAlim))
+      } catch (exErr) { showToast(`Eroare verificare duplicate: ${exErr?.message || exErr}`, 'error'); return }
     }
     const vazute = new Set()  // dubluri și în interiorul aceluiași fișier
     const sarite = []
-    const deInserat = importPreview.rows.filter(r => {
+    const deInserat = randuriFisa.filter(r => {
       const k = keyAlim(r)
       if (existSet.has(k) || vazute.has(k)) { sarite.push(r); return false }
       vazute.add(k); return true
@@ -12129,18 +12546,9 @@ export default function LogisticaPage() {
       if (error) { showToast(`Eroare import: ${error.message}`, 'error'); return }
     }
     
-    const cuSantier = payload.filter(p => p.site_id).length
-    const faraSantier = payload.length - cuSantier
-    let msg = payload.length === 0
-      ? `Nimic de importat: toate cele ${sarite.length} rânduri există deja`
-      : faraSantier > 0 
-        ? `✓ Import reușit: ${payload.length} alimentări (${cuSantier} cu șantier, ${faraSantier} fără)`
-        : `✓ Import reușit: ${payload.length} alimentări cu șantier asociat`
-    if (sarite.length && payload.length) {
-      const lista = sarite.slice(0, 5).map(r => `${r.data_alimentare} · ${r.activ_label} · ${r.cantitate_litri} L`).join('; ')
-      msg += ` · ${sarite.length} rânduri sărite ca duplicate (${lista}${sarite.length > 5 ? ` … +${sarite.length - 5}` : ''})`
-    }
-    showToast(msg, payload.length === 0 ? 'info' : 'success')
+    const msg = mesajImportFisa({ inserate: payload.length, cuSantier: payload.filter(p => p.site_id).length, sarite, dejaQr, ambigue })
+    const txtTronson = textRespinseTronson(respinseTronson)
+    showToast(txtTronson ? `${msg.text} · ${txtTronson}` : msg.text, txtTronson ? 'warn' : msg.tip)
     setImportPreview(null)
     loadAll()
   }
@@ -12205,6 +12613,7 @@ export default function LogisticaPage() {
     const urgente = []  // <= 7 zile
     const apropiate = []  // 8-30 zile
     active.forEach(a => {
+      if (activStationar(a)) return   // nefuncțional / în service: revizia nu e alertă cât stă (aceeași regulă ca panoul „Alerte”)
       const ment = a.logistica_mentenanta_plan?.[0]
       if (!ment?.urmatoarea_data) return
       const days = daysUntil(ment.urmatoarea_data)
@@ -12263,7 +12672,7 @@ export default function LogisticaPage() {
             📥 Citește Orice
           </button>
         )}
-        <AlerteGlobalButton alerte={alerteGlobale} onClick={() => setShowAlerte(true)} />
+        <AlerteGlobalButton alerte={alerteVizibile} onClick={() => setShowAlerte(true)} />
       </div>
       {/* Etapa 14: Widget Tichete Logistica */}
       {profile && <TicheteWidget departament="logistica" profile={profile} accent={G.orange} />}
@@ -12322,6 +12731,8 @@ export default function LogisticaPage() {
       
       {/* TAB: Service (placeholder) */}
       {tab === 'service' && <ServiceTab canDelete={canDelete} active={active} canEdit={accessLevel === 'admin' || accessLevel === 'editor'} showToast={showToast} />}
+
+      {tab === 'alocari' && <LogisticaAlocari canEdit={accessLevel === 'admin' || accessLevel === 'editor'} />}
 
       {tab === 'imprumuturi' && <ImprumuturiEchipamente active={active} canEdit={accessLevel === 'admin' || accessLevel === 'editor'} showToast={showToast} />}
 
@@ -12519,12 +12930,13 @@ export default function LogisticaPage() {
                     <span style={{fontSize: 10, color: G.muted, fontWeight: 600, marginLeft: 5}}>/ {cap.toFixed(0)}</span>
                   </div>
                 </div>
-                {canEdit && (
-                  <div style={{display: 'flex', gap: 4}}>
+                <div style={{display: 'flex', gap: 4}}>
+                  <button onClick={() => setShowIntrariVrac(rez)} style={{background:'transparent', border:`1px solid ${G.border2}`, color:G.text, fontSize: 10, cursor:'pointer', padding: '3px 6px', borderRadius: 4, fontWeight: 600}} title="Intrările de motorină în rezervor (aviz / factură)">📋 Intrări</button>
+                  {canEdit && (<>
                     <button onClick={() => setShowEditStoc(rez)} style={{background:'transparent', border:'none', color:G.yellow, fontSize: 11, cursor:'pointer', padding: '2px 4px', lineHeight: 1}} title="Ajustare manuală stoc">✏️</button>
                     <button onClick={() => setShowAchizitie(rez)} style={{background:'transparent', border:`1px solid ${G.purple}55`, color:G.purple, fontSize: 10, cursor:'pointer', padding: '3px 6px', borderRadius: 4, fontWeight: 600}} title="Achiziție vrac">+ Vrac</button>
-                  </div>
-                )}
+                  </>)}
+                </div>
               </div>
               <div style={{height: 6, background: G.bg, borderRadius: 3, overflow: 'hidden', marginBottom: 4}}>
                 <div style={{
@@ -13073,6 +13485,17 @@ export default function LogisticaPage() {
         />
       )}
       
+      {/* 10.12.2026: lista intrărilor vrac + „Completează factura” pe rândul existent */}
+      {showIntrariVrac && (
+        <IntrariVracModal
+          rezervor={showIntrariVrac}
+          canEdit={canEdit}
+          onClose={() => setShowIntrariVrac(null)}
+          onChanged={loadAll}
+          showToast={showToast}
+        />
+      )}
+
       {/* Modal edit stoc rezervor — pe rezervorul selectat (corecții manuale) */}
       {showEditStoc && (
         <EditStocModal 
@@ -13148,6 +13571,7 @@ export default function LogisticaPage() {
                             ? <span style={{color: G.green, fontWeight: 600}}>📍 {r.site_label}</span> 
                             : <span style={{color: G.dim, fontStyle: 'italic'}}>— fără șantier —</span>
                           }
+                          {cheieTronson(r.tronson_text) && <div style={{color: G.muted, fontSize: 10, marginTop: 2}}>🧭 {String(r.tronson_text).trim()}</div>}
                         </td>
                       </tr>
                     ))}
@@ -13178,7 +13602,7 @@ export default function LogisticaPage() {
       <AlerteGlobaleSidebar 
         open={showAlerte}
         onClose={() => setShowAlerte(false)}
-        alerte={alerteGlobale}
+        alerte={alerteVizibile}
         onNavigate={(targetTab, assetId) => {
           setShowAlerte(false)
           setTab(targetTab)

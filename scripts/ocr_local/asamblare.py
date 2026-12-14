@@ -99,12 +99,14 @@ def avertismente_aliniere(bid, d, cititor_text, pagina, st):
     return out
 
 
-def asambleaza_pagina(benzi_dirs, st, pagina=None):
+def asambleaza_pagina(benzi_dirs, st, pagina=None, texte_benzi=None):
     """Benzile unei pagini OCR (în ordine) -> text. Tabelele sunt deja rânduri „| … |” când ajung la join_bands.
     Bandă cu ieșire goală la un cititor: numărată în benzi_goale_de_verificat; dacă niciun cititor n-are citire validă, în text intră
     marcajul „BANDĂ GOALĂ DE VERIFICAT” (nu se sare tăcut), altfel textul celuilalt cititor, ca fallback-ul de până acum.
     Tabelele cu etichete / valori decalate (orice citire validă): avertismentul + propunerea se pun la ÎNCEPUTUL paginii, DUPĂ
-    cusătură — join_bands vede textele benzilor exact ca înainte (Jakarinos r1 P2: un marcaj în bandă strica suprapunerea)."""
+    cusătură — join_bands vede textele benzilor exact ca înainte (Jakarinos r1 P2: un marcaj în bandă strica suprapunerea).
+    texte_benzi = {banda: text} (arbitraj.reconciliaza, 09.12.2026): textul benzii refăcut din citirea LightOn + deciziile Claude;
+    se folosește DOAR când textul benzii ar veni din LightOn (baza reconcilierii). Fără el: exact ca înainte."""
     tx = []; avert = []
     for bid, d in benzi_dirs:
         c, raw = citire_valida(d)
@@ -113,8 +115,13 @@ def asambleaza_pagina(benzi_dirs, st, pagina=None):
             if goale_de_verificat(d): tx.append(MARCAJ_GOL % bid); continue
             st['benzi_necitite'] += 1; st['lista_necitite'].append(bid); tx.append(MARCAJ_NECITITA % bid); continue
         if c == 'mineru': st['benzi_din_mineru'] += 1; st['lista_din_mineru'].append(bid)
+        if texte_benzi is not None: st.setdefault('cititor_benzi', {})[bid] = c  # proveniența fiecărei benzi în textul final
         avert += avertismente_aliniere(bid, d, c, pagina, st)
-        tx.append(text_banda(raw))
+        if texte_benzi and c == 'lighton' and bid in texte_benzi:
+            tx.append(texte_benzi[bid])
+            st.setdefault('benzi_inlocuite', []).append(bid)  # dovada folosirii (arbitraj.reconciliaza)
+        else:
+            tx.append(text_banda(raw))
     if not tx: return ''
     t = join_bands(tx, [], nu_numara=frozenset({'|'}))
     if t is None: st['cusaturi_nesigure'] += 1; t = '\n'.join(tx)
@@ -128,9 +135,9 @@ def stare_noua():
             'aliniere_de_verificat': 0, 'lista_aliniere': []}
 
 
-def asambleaza_document(rulare_dir, doc, pagini_native=None):
+def asambleaza_document(rulare_dir, doc, pagini_native=None, texte_benzi=None):
     """rulare_dir/<doc>/plan.json + rulare_dir/pdf/<doc>.pdf -> (text, statistici). pagini_native = {n: text} doar pentru teste
-    (altfel textul nativ se citește cu PyMuPDF)."""
+    (altfel textul nativ se citește cu PyMuPDF). texte_benzi: vezi asambleaza_pagina (textul final după arbitraj)."""
     rd = pathlib.Path(rulare_dir); plan = json.loads((rd / doc / 'plan.json').read_text(encoding='utf-8')); benzi = {}
     for b in plan['bands']: benzi.setdefault(b['page'], []).append(b)
     if pagini_native is None:
@@ -139,9 +146,11 @@ def asambleaza_document(rulare_dir, doc, pagini_native=None):
     st = stare_noua(); parti = []
     for n in sorted(pagini_native):
         nativ = (pagini_native[n] or '').strip()
-        if len(nativ) > PRAG_NATIV: t = nativ; st['native'] += 1
+        if len(nativ) > PRAG_NATIV:
+            t = nativ; st['native'] += 1
+            if texte_benzi is not None: st.setdefault('lista_pagini_native', []).append(n)  # doar pentru textul final (arbitraj)
         else:
-            t = asambleaza_pagina([(b['id'], rd / doc / ('page%04d' % n) / b['id']) for b in sorted(benzi.get(n, []), key=lambda b: b['index'])], st, n)
+            t = asambleaza_pagina([(b['id'], rd / doc / ('page%04d' % n) / b['id']) for b in sorted(benzi.get(n, []), key=lambda b: b['index'])], st, n, texte_benzi)
             st['ocr'] += 1
         parti.append('⟦PAGINA %d⟧\n%s' % (n, t.strip('\n')))
     text = '\n\n'.join(parti)

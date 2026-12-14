@@ -245,6 +245,295 @@ class AdaugareTests(unittest.TestCase):
             self.assertEqual(q.adauga([str(fa_plan(root, 'B'))], 'chat')['id'], 'c000001')
 
 
+@unittest.skipUnless(os.name == 'nt', 'proiecte_citire e pe serverul Windows: verificarea drepturilor (T-A) refuză în afara Windows')
+class RadacinaProiecteTests(unittest.TestCase):
+    """Decizia Răzvan 08.12.2026 (ISALNITA_LOT1, varianta C): planurile pot sta și în proiecte_citire\\<COD>\\ocr\\,
+    ca textele cu date personale să nu treacă prin paw-data. Lista albă se lărgește DOAR cu acea structură, doar pentru
+    planuri; rădăcina cozii și tot ce e sub paw-data rămân neschimbate."""
+
+    @contextlib.contextmanager
+    def mediu(self):
+        with temporar() as root:
+            pc = root / 'proiecte_citire'
+            with patch.object(Q, 'RADACINI', (root / 'paw',)), patch.object(Q, 'RADACINI_PROIECTE', (pc,)):
+                yield root, pc, Q.Coada(root / 'paw' / 'coada', radacini=None)
+
+    def test_plan_sub_cod_ocr_acceptat(self):
+        with self.mediu() as (root, pc, q):
+            a = fa_plan(pc / 'ISALNITA_LOT1' / 'ocr', 'A')
+            c = q.adauga([str(a)], 'citire')
+            self.assertEqual((c['id'], c['stare']), ('c000001', 'asteapta'))
+            self.assertEqual(Q.cale_sigura(str(a)), a)  # aceeași verificare o face lucrătorul înaintea fiecărei citiri
+            b = fa_plan(root / 'paw' / 'lucrare', 'B')  # paw-data: neschimbat
+            self.assertEqual(q.adauga([str(b)], 'chat')['id'], 'c000002')
+
+    def test_refuzuri_in_proiecte_citire(self):
+        with self.mediu() as (root, pc, q):
+            ocr_insusi = pc / 'ISALNITA_LOT1' / 'ocr'
+            ocr_insusi.mkdir(parents=True)
+            (ocr_insusi / 'plan.json').write_text('{}', encoding='utf-8')
+            cazuri = {
+                'text\\': fa_plan(pc / 'ISALNITA_LOT1' / 'text', 'A'),          # textele extrase: nu
+                'propuneri\\': fa_plan(pc / 'ISALNITA_LOT1' / 'propuneri', 'A'),
+                'fara COD': fa_plan(pc, 'A'),                                    # proiecte_citire\planuri\A
+                '_confirmari (R2)': fa_plan(pc / '_confirmari' / 'ocr', 'A'),
+                '_coordonare (R2)': fa_plan(pc / '_coordonare' / 'ocr', 'A'),
+                'COD cu litere mici': fa_plan(pc / 'isalnita_lot1' / 'ocr', 'A'),
+                'COD cu spatiu': fa_plan(pc / 'ISALNITA LOT1' / 'ocr', 'A'),
+                'folderul ocr insusi': ocr_insusi,
+                'frate cu prefix comun': fa_plan(root / 'proiecte_citire2' / 'ISALNITA_LOT1' / 'ocr', 'A'),
+                'in afara ambelor': fa_plan(root / 'altundeva' / 'ISALNITA_LOT1' / 'ocr', 'A'),
+            }
+            for motiv, cale in cazuri.items():
+                with self.subTest(motiv=motiv):
+                    with self.assertRaisesRegex(ValueError, 'in afara radacinilor permise'):
+                        q.adauga([str(cale)], 'citire')
+            urcare = str(pc / 'ISALNITA_LOT1' / 'ocr' / '..' / 'text' / 'planuri' / 'A')  # '..' normalizat înainte
+            with self.assertRaisesRegex(ValueError, 'in afara radacinilor permise'):
+                q.adauga([urcare], 'citire')
+            self.assertEqual(q.ids(), [])  # niciun refuz nu scrie o cerere
+
+    def test_radacina_cozii_nu_poate_sta_in_proiecte_citire(self):
+        with self.mediu() as (root, pc, q):
+            r = pc / 'ISALNITA_LOT1' / 'ocr' / 'coada'
+            with self.assertRaisesRegex(ValueError, 'in afara paw-data'):
+                Q.cale_radacina(str(r))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                cod = Q.main(['stare', '--root', str(r)])
+            self.assertEqual(cod, 2)
+            self.assertIn('paw-data', json.loads(out.getvalue())['eroare'])
+            self.assertFalse(r.exists())
+
+    def test_implicit_doar_proiecte_citire_de_pe_server(self):
+        # lista albă de producție: exact o rădăcină în plus, fixată în cod (nu din argumente / config)
+        self.assertEqual(Q.RADACINI_PROIECTE, (pathlib.Path('C:/Users/Gazpet-Ai/proiecte_citire'),))
+        self.assertEqual(Q.RADACINI, (pathlib.Path('C:/Users/Public/paw-data'),))
+
+    @unittest.skipUnless(os.name == 'nt', 'nume fara majuscule doar pe Windows')
+    def test_cod_cu_litere_mici_pe_disc_refuzat_chiar_scris_cu_majuscule(self):
+        # Jakarinos #1321 r1 P1: regula se aplică numelui efectiv al folderului, nu celui scris de apelant
+        with self.mediu() as (root, pc, q):
+            a = fa_plan(pc / 'isalnita_lot1' / 'ocr', 'A')
+            scris = str(a).replace('isalnita_lot1', 'ISALNITA_LOT1')
+            self.assertTrue(os.path.isdir(scris))  # aceeași cale pe disc
+            with self.assertRaisesRegex(ValueError, 'in afara radacinilor permise'):
+                q.adauga([scris], 'citire')
+            self.assertEqual(q.ids(), [])
+
+    def test_legatura_fizica_refuzata_inainte_de_orice_citire(self):
+        # Jakarinos #1321 r1 P2: arborele se verifică înainte ca load_plan / sha să citească vreun conținut
+        from ocr_local import plan as PL
+        with self.mediu() as (root, pc, q), afara() as ext:
+            a = fa_plan(pc / 'ISALNITA_LOT1' / 'ocr', 'A', n=1)
+            img = a / 'page0001' / 'p0001_b0.png'
+            secret = ext / 'secret.png'; secret.write_bytes(img.read_bytes())  # același conținut: sha-ul imaginii trece
+            img.unlink(); os.link(secret, img)
+            citite = []
+            orig = PL.load_plan
+            with patch.object(PL, 'load_plan', side_effect=lambda d: citite.append(d) or orig(d)):
+                with self.assertRaisesRegex(ValueError, 'legatura fizica'):
+                    q.adauga([str(a)], 'citire')
+            self.assertEqual(citite, [])
+            self.assertEqual(q.ids(), [])
+
+    def test_lucratorul_verifica_arborele_inainte_de_citire(self):
+        from ocr_local import plan as PL
+        with temporar() as root, afara() as ext:
+            s = Sistem(root)
+            a = fa_plan(root, 'A', n=1)
+            c = s.coada.adauga([str(a)], 'citire')
+            p = s.coada.citeste(c['id'])['planuri'][0]
+            img = a / 'page0001' / 'p0001_b0.png'
+            secret = ext / 'secret.png'; secret.write_bytes(img.read_bytes())
+            img.unlink(); os.link(secret, img)
+            citite = []
+            orig = PL.load_plan
+            with patch.object(PL, 'load_plan', side_effect=lambda d: citite.append(d) or orig(d)):
+                with self.assertRaisesRegex(ValueError, 'legatura fizica'):
+                    s.w._plan_dir(p)
+            self.assertEqual(citite, [])
+
+    def pdf(self, cale, text='Text nativ al paginii unu '):
+        import fitz
+        cale.parent.mkdir(parents=True, exist_ok=True)
+        doc = fitz.open(); pg = doc.new_page(); pg.insert_text((72, 72), text * 8); doc.save(cale); doc.close()
+        return hashlib.sha256(cale.read_bytes()).hexdigest()
+
+    def test_pdf_sursa_doar_din_cod_ocr_sau_nas(self):
+        # Jakarinos #1321 r1 P1: pentru planurile din proiecte_citire, PDF-ul nu se citește din alte rădăcini
+        with self.mediu() as (root, pc, q), afara() as ext:
+            a = fa_plan(pc / 'ISALNITA_LOT1' / 'ocr', 'A', n=1)
+            plan = json.loads((a / 'plan.json').read_text())
+            plan['input_sha256'] = self.pdf(ext / 'A.pdf')
+            plan['source'] = str(ext / 'A.pdf')
+            with patch.object(Q, 'SURSE_TEXT', Q.SURSE_TEXT + (str(ext).replace('\\', '/') + '/',)):
+                self.assertIn('sarit', Q.text_plan(a, plan))  # rădăcină de citire a paw-data, dar nu a proiectelor
+            self.assertFalse((a / 'text_conv.txt').exists())
+            # legitim: copia din <COD>\ocr\...\pdf\, cu același sha
+            interior = a.parent / 'pdf' / 'A.pdf'
+            interior.parent.mkdir(parents=True, exist_ok=True)
+            interior.write_bytes((ext / 'A.pdf').read_bytes())
+            self.assertEqual(Q.text_plan(a, plan)['pagini_native'], 1)
+            # o legătură fizică în <COD>\ocr\...\pdf\ spre un fișier din afară: refuzată
+            (a / 'text_conv.txt').unlink(); interior.unlink(); os.link(ext / 'A.pdf', interior)
+            self.assertIn('sarit', Q.text_plan(a, plan))
+            self.assertFalse((a / 'text_conv.txt').exists())
+
+    @unittest.skipUnless(os.name == 'nt', 'junction doar pe Windows')
+    def test_pdf_prin_junction_din_cod_ocr_refuzat(self):
+        with self.mediu() as (root, pc, q), afara() as ext:
+            a = fa_plan(pc / 'ISALNITA_LOT1' / 'ocr', 'A', n=1)
+            plan = json.loads((a / 'plan.json').read_text())
+            plan['input_sha256'] = self.pdf(ext / 'pdf' / 'A.pdf')
+            junction(ext / 'pdf', a.parent / 'pdf')
+            try:
+                self.assertIn('sarit', Q.text_plan(a, plan))
+                self.assertFalse((a / 'text_conv.txt').exists())
+            finally:
+                os.rmdir(a.parent / 'pdf')
+
+    # --- T-A (Răzvan 08.12.2026): drepturile pe lanț și arbore; alt principal cu drept de scriere = refuz ---
+    def icacls(self, cale, *arg):
+        import subprocess
+        subprocess.run(['icacls', str(cale), *arg], check=True, capture_output=True)
+
+    def test_drepturi_largite_pe_lant_refuzate(self):
+        USERS = '*S-1-5-32-545'
+        cazuri = [  # (unde, argumente icacls, refuzat?)
+            ('ocr', ('/grant', USERS + ':(OI)(CI)M'), True),
+            ('cod', ('/grant', USERS + ':(W)'), True),
+            ('radacina', ('/grant', USERS + ':(OI)(CI)(IO)M'), True),   # doar moștenire (propagată copiilor existenți)
+            ('banda_goala', ('/grant', USERS + ':(OI)(CI)(IO)M'), True),  # doar moștenire, fără copii încă: fișierele
+                                                                           # pe care le va scrie cititorul ar fi ale altuia
+            ('plan', ('/grant', USERS + ':(D)'), True),                 # DELETE pe plan = poate fi înlocuit
+            ('banda', ('/grant', USERS + ':(WDAC)'), True),             # schimbarea drepturilor, în arborele planului
+            ('imagine', ('/grant', USERS + ':(M)'), True),
+            ('parinte', ('/grant', USERS + ':(DC)'), True),             # ștergerea / redenumirea rădăcinii
+            ('parinte', ('/grant', USERS + ':(AD)'), False),            # frați noi lângă rădăcină: inofensiv
+            ('ocr', ('/grant', USERS + ':(OI)(CI)RX'), False),          # citire pentru alții: permis
+            ('ocr', ('/deny', '*S-1-5-32-546:(OI)(CI)W'), False),      # o interdicție (Guests) doar restrânge
+        ]
+        for unde, arg, refuzat in cazuri:
+            with self.subTest(unde=unde, arg=arg), self.mediu() as (root, pc, q):
+                a = fa_plan(pc / 'ISALNITA_LOT1' / 'ocr', 'A', n=1)
+                (a / 'page0001' / 'p0001_b0').mkdir()  # folderul benzii, destinația cititorului, încă gol
+                tinta = {'ocr': pc / 'ISALNITA_LOT1' / 'ocr', 'cod': pc / 'ISALNITA_LOT1', 'radacina': pc, 'plan': a,
+                         'banda_goala': a / 'page0001' / 'p0001_b0',
+                         'banda': a / 'page0001', 'imagine': a / 'page0001' / 'p0001_b0.png', 'parinte': pc.parent}[unde]
+                self.icacls(tinta, *arg)
+                if refuzat:
+                    with self.assertRaisesRegex(ValueError, 'alt principal'):
+                        q.adauga([str(a)], 'citire')
+                    self.assertEqual(q.ids(), [])
+                else:
+                    self.assertEqual(q.adauga([str(a)], 'citire')['id'], 'c000001')
+
+    def test_stramosii_radacinii_verificati_pana_la_disc(self):
+        # Jakarinos #1321 r2 P1: un strămoș mai sus decât părintele rădăcinii, cu DELETE / FILE_DELETE_CHILD pentru alt
+        # principal, permite înlocuirea întregului arbore după verificare
+        USERS = '*S-1-5-32-545'
+        for arg, refuzat in ((('/grant', USERS + ':(DC)'), True), (('/grant', USERS + ':(DE)'), True),
+                             (('/grant', USERS + ':(WDAC)'), True), (('/grant', USERS + ':(AD)'), False),
+                             (('/grant', USERS + ':(RX)'), False)):
+            with self.subTest(arg=arg), temporar() as root:
+                pc = root / 's1' / 's2' / 'proiecte_citire'
+                with patch.object(Q, 'RADACINI', (root / 'paw',)), patch.object(Q, 'RADACINI_PROIECTE', (pc,)):
+                    q = Q.Coada(root / 'paw' / 'coada')
+                    a = fa_plan(pc / 'ISALNITA_LOT1' / 'ocr', 'A', n=1)
+                    self.icacls(root / 's1', *arg)  # bunicul părintelui rădăcinii: nu era verificat
+                    if refuzat:
+                        with self.assertRaisesRegex(ValueError, 'alt principal'):
+                            q.adauga([str(a)], 'citire')
+                    else:
+                        self.assertEqual(q.adauga([str(a)], 'citire')['id'], 'c000001')
+
+    def test_pdf_local_cu_drepturi_largite_nu_se_deschide(self):
+        # Jakarinos #1321 r2 P1: PDF-ul din dosarul frate al planului intră în perimetrul DACL
+        with self.mediu() as (root, pc, q):
+            a = fa_plan(pc / 'ISALNITA_LOT1' / 'ocr', 'A', n=1)
+            plan = json.loads((a / 'plan.json').read_text())
+            interior = a.parent / 'pdf' / 'A.pdf'
+            plan['input_sha256'] = self.pdf(interior)
+            self.icacls(interior, '/grant', '*S-1-5-32-545:(M)')
+            self.assertIn('sarit', Q.text_plan(a, plan))
+            self.assertFalse((a / 'text_conv.txt').exists())
+
+    def test_pdf_inlocuit_intre_sha_si_deschidere_nu_schimba_textul(self):
+        # Jakarinos #1321 r2 P1: sha-ul și fitz folosesc aceiași bytes; o înlocuire a fișierului înainte de deschidere
+        # nu ajunge în text
+        import fitz
+        with self.mediu() as (root, pc, q), afara() as ext:
+            a = fa_plan(pc / 'ISALNITA_LOT1' / 'ocr', 'A', n=1)
+            plan = json.loads((a / 'plan.json').read_text())
+            interior = a.parent / 'pdf' / 'A.pdf'
+            plan['input_sha256'] = self.pdf(interior, 'Continut verificat ')
+            self.pdf(ext / 'B.pdf', 'Continut strecurat ')
+            deschide = fitz.open
+
+            def schimba_apoi_deschide(*a_, **k):
+                interior.write_bytes((ext / 'B.pdf').read_bytes())  # înlocuirea, după verificarea sha
+                return deschide(*a_, **k)
+            with patch.object(fitz, 'open', schimba_apoi_deschide):
+                Q.text_plan(a, plan)
+            text = (a / 'text_conv.txt').read_text(encoding='utf-8')
+            self.assertIn('Continut verificat', text)
+            self.assertNotIn('Continut strecurat', text)
+
+    def test_sursa_din_plan_nu_se_deschide_pentru_proiecte_nici_pe_nas(self):
+        # Jakarinos #1321 r2 P1: litera Z: nu dovedește NAS-ul; excepția e scoasă, PDF-ul se copiază în <COD>\ocr\
+        with self.mediu() as (root, pc, q), afara() as ext:
+            a = fa_plan(pc / 'ISALNITA_LOT1' / 'ocr', 'A', n=1)
+            plan = json.loads((a / 'plan.json').read_text())
+            plan['input_sha256'] = self.pdf(ext / 'A.pdf')
+            plan['source'] = str(ext / 'A.pdf')
+            pref = str(ext).replace('\\', '/') + '/'  # „Z:” simulat: orice prefix declarat ca NAS
+            with patch.object(Q, 'SURSE_TEXT', Q.SURSE_TEXT + (pref,)), \
+                    patch.object(Q, 'SURSE_TEXT_PROIECTE', (pref,), create=True):
+                self.assertIn('sarit', Q.text_plan(a, plan))
+            self.assertFalse((a / 'text_conv.txt').exists())
+
+    def test_pdf_local_peste_limita_sarit(self):
+        with self.mediu() as (root, pc, q):
+            a = fa_plan(pc / 'ISALNITA_LOT1' / 'ocr', 'A', n=1)
+            plan = json.loads((a / 'plan.json').read_text())
+            interior = a.parent / 'pdf' / 'A.pdf'
+            plan['input_sha256'] = self.pdf(interior)
+            with patch.object(Q, 'MAX_PDF_TEXT_OCTETI', interior.stat().st_size - 1):
+                self.assertIn('PDF prea mare', Q.text_plan(a, plan)['sarit'])
+            self.assertFalse((a / 'text_conv.txt').exists())
+
+    def test_drepturi_largite_dupa_adaugare_refuzate_inaintea_fazei(self):
+        with temporar() as root, patch.object(Q, 'RADACINI_PROIECTE', (root / 'proiecte_citire',)):
+            s = Sistem(root)
+            a = fa_plan(root / 'proiecte_citire' / 'ISALNITA_LOT1' / 'ocr', 'A', n=1)
+            c = s.coada.adauga([str(a)], 'citire')
+            p = s.coada.citeste(c['id'])['planuri'][0]
+            self.assertEqual(s.w._plan_dir(p)[0], a)  # în regulă înainte
+            self.icacls(a / 'page0001', '/grant', '*S-1-5-32-545:(OI)(CI)M')
+            with self.assertRaisesRegex(ValueError, 'alt principal'):
+                s.w._plan_dir(p)
+
+    def test_planurile_din_paw_data_nu_trec_prin_verificarea_drepturilor(self):
+        with self.mediu() as (root, pc, q):
+            b = fa_plan(root / 'paw' / 'lucrare', 'B', n=1)
+            self.icacls(b, '/grant', '*S-1-5-32-545:(OI)(CI)M')  # paw-data are oricum drepturi largi: neschimbat
+            self.assertEqual(q.adauga([str(b)], 'chat')['id'], 'c000001')
+
+    @unittest.skipUnless(os.name == 'nt', 'junction doar pe Windows')
+    def test_junction_pe_folderul_proiectului_refuzat(self):
+        with self.mediu() as (root, pc, q), afara() as ext:
+            fa_plan(ext / 'ocr', 'A')
+            pc.mkdir(parents=True)
+            junction(ext, pc / 'ISALNITA_LOT1')
+            try:
+                with self.assertRaisesRegex(ValueError, 'reparse'):
+                    q.adauga([str(pc / 'ISALNITA_LOT1' / 'ocr' / 'planuri' / 'A')], 'citire')
+                self.assertEqual(q.ids(), [])
+            finally:
+                os.rmdir(pc / 'ISALNITA_LOT1')
+
+
 class LucratorTests(unittest.TestCase):
     def test_ordinea_un_model_odata_lacat_doar_cat_e_pornit(self):
         with temporar() as root:
@@ -1144,6 +1433,33 @@ class TextConvTests(unittest.TestCase):
             os.replace(pdf_dir / 'A.pdf', root / 'A.pdf')
             plan['source'] = str(root / 'A.pdf')
             self.assertIn('sarit', Q.text_plan(a, plan))
+
+    def test_pdf_peste_limita_sarit_explicit_la_limita_citit(self):
+        # Jakarinos #1321 r3: memoria plafonată (o citire de cel mult MAX_PDF_TEXT_OCTETI); paw-data, sub limită: neschimbat
+        import fitz
+        with temporar() as root:
+            a = fa_plan(root, 'A', n=1)
+            pdf_dir = root / 'planuri' / 'pdf'; pdf_dir.mkdir()
+            doc = fitz.open(); pg = doc.new_page(); pg.insert_text((72, 72), 'Text nativ ' * 8); doc.save(pdf_dir / 'A.pdf'); doc.close()
+            plan = json.loads((a / 'plan.json').read_text())
+            plan['input_sha256'] = hashlib.sha256((pdf_dir / 'A.pdf').read_bytes()).hexdigest()
+            n = (pdf_dir / 'A.pdf').stat().st_size
+            with patch.object(Q, 'MAX_PDF_TEXT_OCTETI', n - 1):
+                r = Q.text_plan(a, plan)
+            self.assertIn('PDF prea mare', r['sarit'])
+            self.assertFalse((a / 'text_conv.txt').exists())
+            with patch.object(Q, 'MAX_PDF_TEXT_OCTETI', n):  # exact la limită: se citește
+                self.assertEqual(Q.text_plan(a, plan)['pagini_native'], 1)
+
+    def test_pdf_care_creste_dupa_verificarea_marimii_e_prins(self):
+        import types
+        with temporar() as root:
+            p = root / 'mare.pdf'; p.write_bytes(b'%PDF' + b'x' * 96)
+            stat_real = os.stat
+            with patch.object(Q, 'MAX_PDF_TEXT_OCTETI', 10), \
+                    patch.object(Q.os, 'stat', lambda c, *a, **k: types.SimpleNamespace(st_size=1)
+                                 if str(c) == str(p) else stat_real(c, *a, **k)):
+                self.assertIsNone(Q._citeste_pdf_limitat(p))  # mărimea „mică” la verificare, mare la citire
 
 
 if __name__ == '__main__':

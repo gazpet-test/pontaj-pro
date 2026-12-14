@@ -56,6 +56,10 @@ import { planXweather, procesZi, clasificaRaspuns, valoriDinConditii, cerereCond
 import { contorNou, inregistreaza, depasire, motivDepasire, endpointDin, blocCota, totalPrudent, costZiSantier, gardaCota, incapeInCota,
   aerPeZi, cereAer, zilnicActiv, ORE_COMPLETE_UTC, MAX_UNITATI_XW_RULARE, type Contor,
 } from './xweather_cota_logica.ts';
+import { decideModul } from '../_shared/poartaModul.ts';
+
+// F02 (audit edge 09.12.2026): cine pornește vremea din interfață, în afara owner-ului = acces explicit pe modulul Clădire
+const MODULE_METEO = ['cladire'];
 
 const API = 'https://data.api.xweather.com';
 const ORA_ISTORIC_UTC = 4;            // cron 5 */2 * * * → o singură rulare pe zi la 04:05 UTC
@@ -584,9 +588,18 @@ async function proceseaza(req: Request, t0: number, termen: number, json: Json):
     const { data } = await utilizator(jwt);
     if (!data?.user) return json({ error: 'token invalid' }, 401);
     // rolul se verifică în cod (verify_jwt nu ajunge: cheia anon e și ea un JWT valid)
-    const { data: pr } = await cuTermen<RezBd<{ is_owner: boolean | null }>>(db.from('profiles').select('is_owner').eq('id', data.user.id).maybeSingle(),
-      termen, 'profilul utilizatorului');
+    // F02 (audit edge 09.12.2026): owner sau acces explicit la modulul Clădire (unde e afișată vremea), ÎNAINTEA oricărei ramuri
+    // (vremea curentă consumă cota Xweather); eroare la citirea dreptului = refuz (fail closed). Regula = decideModul din _shared.
+    const [{ data: pr, error: ePr }, { data: acc, error: eAcc }] = await Promise.all([
+      cuTermen<RezBd<{ is_owner: boolean | null }>>(db.from('profiles').select('is_owner').eq('id', data.user.id).maybeSingle(),
+        termen, 'profilul utilizatorului'),
+      cuTermen<RezBd<{ module: string }[]>>(db.from('user_module_access').select('module').eq('profile_id', data.user.id).in('module', MODULE_METEO),
+        termen, 'dreptul pe modul'),
+    ]);
+    if (ePr || eAcc) return json({ error: 'Accesul nu a putut fi verificat' }, 403);
     esteOwner = pr?.is_owner === true;
+    const d = decideModul({ userId: data.user.id, isOwner: esteOwner, moduleAvute: (acc || []).map((r) => r.module) }, MODULE_METEO);
+    if (!d.ok) return json({ error: d.error }, d.status);
   }
 
   // r5: configurarea (variabile de mediu, fără secrete): întrerupătorul pasului zilnic și frecvența calității aerului

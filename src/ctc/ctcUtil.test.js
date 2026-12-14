@@ -230,6 +230,14 @@ describe('paginiDinBytes', () => {
   it('null când nu se poate determina', () => {
     expect(paginiDinBytes(enc('nimic util aici'))).toBeNull()
   })
+  it('PDF mare (3 MB, ca o scanare): numără paginile, fără depășire de stivă', () => {
+    const umplutura = 'x'.repeat(1 << 20)
+    const pdf = `%PDF-1.4
+${umplutura}3 0 obj<</Type/Page>>endobj
+${umplutura}4 0 obj<</Type/Page>>endobj
+${umplutura}5 0 obj<</Type /Page>>endobj`
+    expect(paginiDinBytes(enc(pdf))).toBe(3)
+  })
 })
 
 describe('calculeazaMutare', () => {

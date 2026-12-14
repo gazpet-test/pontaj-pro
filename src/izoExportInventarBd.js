@@ -10,7 +10,7 @@
 import { paginareKeyset } from './hrDeciziiUtil.js'
 import { drept, amprentaPachetServer, definitiva, LIMITA_FISIER_STORAGE } from './izoExportIzoBd.js'
 import { generateInventarXlsx } from './exportInventarXlsx.js'
-import { TIP_EXPORT_INVENTAR, TIP_DOCUMENT_INVENTAR, OBSERVATII_INVENTAR, numeExportInventar, lipsuriNerezolvate } from './lib/izoExportInventar.js'
+import { TIP_EXPORT_INVENTAR, TIP_EXPORT_INVENTAR_TRONSON, TIP_DOCUMENT_INVENTAR, OBSERVATII_INVENTAR, numeExportInventar, lipsuriNerezolvate } from './lib/izoExportInventar.js'
 
 const BUCKET_PACHETE = 'executie-pachete-pdf'
 // fișierul urcă drept application/octet-stream (tipul permis în bucket pentru exporturi), cu numele .xlsx
@@ -26,9 +26,9 @@ const COLOANE_ANTET = 'id, proiect_id, tronson_id, cod_document_full, revizie, k
 const cheieAntet = p => JSON.stringify(COLOANE_ANTET.split(', ').map(c => (p?.[c] === undefined ? null : p[c])))
 
 /** Ultimul export INVENTAR înregistrat pe pachet (sud_exporturi), sau null. */
-export async function citesteUltimExportInventar(sb, pachetId) {
+export async function citesteUltimExportInventar(sb, pachetId, tronsonId = null) {
   const { data, error } = await sb.from('sud_exporturi').select('id, fotografie, incomplet, creat_la')
-    .eq('pachet_id', pachetId).eq('tip', TIP_EXPORT_INVENTAR)
+    .eq(tronsonId == null ? 'pachet_id' : 'tronson_id', tronsonId ?? pachetId).eq('tip', tronsonId == null ? TIP_EXPORT_INVENTAR : TIP_EXPORT_INVENTAR_TRONSON)
     .order('creat_la', { ascending: false }).order('id', { ascending: false }).limit(1)
   if (error) return { eroare: mesaj(error) }
   return { data: data?.[0] || null }
@@ -43,7 +43,7 @@ export async function citesteUltimExportInventar(sb, pachetId) {
  * @returns {Promise<{ok:boolean, eroare?:string, drept, pachete, amprente, eroareAmprente?, buletine, eliminate, metode, coordonate,
  *   clase:{sursa, intervale}, ultimExport, eroareUltimExport?}>}
  */
-export async function citesteFotografieInventar(sb, { proiectId, tronsonId, pachetId }) {
+export async function citesteFotografieInventar(sb, { proiectId, tronsonId, pachetId, totTronsonul = false }) {
   const dr = { citire: await drept(sb, proiectId, 'citire'), scriere: await drept(sb, proiectId, 'scriere'), export: await drept(sb, proiectId, 'export') }
   const baza = { drept: dr, pachete: [], amprente: {}, buletine: [], eliminate: [], metode: null, coordonate: [], clase: { sursa: null, intervale: [] }, ultimExport: null }
   if (dr.citire === false) return { ...baza, ok: false, eroare: 'nu ai drept de citire pe pachetele proiectului' }
@@ -144,7 +144,7 @@ export async function citesteFotografieInventar(sb, { proiectId, tronsonId, pach
     const out = { ...baza, ok: true, pachete: [...peId.values()], amprente, buletine, eliminate, metode, coordonate, clase: { sursa, intervale } }
     if (eroareAmprente) out.eroareAmprente = eroareAmprente
     // 7. ultimul export inventar al pachetului („export depășit”, R6); necitit = eroare separată, nu „niciun export”
-    const u = await citesteUltimExportInventar(sb, pachetId)
+    const u = await citesteUltimExportInventar(sb, pachetId, totTronsonul ? tronsonId : null)
     if (u.eroare) out.eroareUltimExport = u.eroare
     else out.ultimExport = u.data
     return out
@@ -169,7 +169,7 @@ const dataDesc = (a, b) => String(b.la || '').localeCompare(String(a.la || '')) 
  * apar o singură dată (cel mai nou). Exporturile necitite = eroareExporturi separată (necunoscut ≠ „toate au document”, L18).
  * @returns {Promise<{data:object[], faraDocument:object[], eroareExporturi?:string} | {eroare:string}>}
  */
-export async function citesteIstoricInventar(sb, pachetId) {
+export async function citesteIstoricInventar(sb, pachetId, tronsonId = null) {
   let docs
   try {
     docs = await paginareKeyset((ultim, pas) => {
@@ -197,6 +197,20 @@ export async function citesteIstoricInventar(sb, pachetId) {
     .map(x => ({ exportId: x.id, id: x.id, pachet_id: x.pachet_id, fisier_path: x.fisier_path || null, fisier_nume: x.fisier_path ? numeDinCale(x.fisier_path) : null,
       incomplet: x.incomplet === true, creat_la: x.creat_la, recuperabil: caleExportValida(x.fisier_path, pachetId) }))
     .sort((a, b) => dataDesc({ la: a.creat_la, id: a.id }, { la: b.creat_la, id: b.id }))
+  if (tronsonId != null) {
+    try {
+      const cumulative = await paginareKeyset((ultim, pas) => {
+        let q = sb.from('sud_exporturi').select('id, tronson_id, tip, incomplet, fisier_path, creat_la')
+          .eq('tronson_id', tronsonId).eq('tip', TIP_EXPORT_INVENTAR_TRONSON)
+        if (ultim != null) q = q.gt('id', ultim)
+        return q.order('id').limit(pas)
+      })
+      for (const x of cumulative) data.push({ id: `tronson-${x.id}`, tip: x.tip, fisier_path: x.fisier_path,
+        fisier_nume: numeDinCale(x.fisier_path), uploadat_la: x.creat_la,
+        observatii: `Tot tronsonul${x.incomplet ? ' — cu deblocare MP' : ''}` })
+      data.sort((a, b) => dataDesc({ la: a.uploadat_la, id: a.id }, { la: b.uploadat_la, id: b.id }))
+    } catch (e) { return { data, faraDocument, eroareExporturi: mesaj(e) } }
+  }
   return { data, faraDocument }
 }
 
@@ -264,15 +278,17 @@ export async function recupereazaDocumentInventar(sb, exp) {
  */
 export async function executaExportInventar(sb, { pachet, evaluare, incomplet, motiv, genereazaXlsx = generateInventarXlsx, acum = new Date(), uniq, limita = LIMITA_FISIER_STORAGE }) {
   const fotografie = evaluare?.fotografie
+  const cumulativ = fotografie?.tip === TIP_EXPORT_INVENTAR_TRONSON
+  const tinta = cumulativ ? { p_tronson: fotografie.tronson.id } : { p_pachet: pachet?.id, p_tip: TIP_EXPORT_INVENTAR }
   if (!fotografie) return { ok: false, eroare: 'Fotografia surselor lipsește: redeschide fereastra.' }
-  if (!pachet || !acelasi(pachet.id, fotografie.pachet?.id)) return { ok: false, surseSchimbate: true, eroare: 'Fereastra e a altui pachet: redeschide-o.' }
+  if (!pachet || (cumulativ ? !acelasi(pachet.tronson_id, fotografie.tronson?.id) || !fotografie.pachete.some(p => acelasi(p.id, pachet.id)) : !acelasi(pachet.id, fotografie.pachet?.id))) return { ok: false, surseSchimbate: true, eroare: 'Fereastra e a altui pachet: redeschide-o.' }
   if (evaluare.verificare.blocaje.length) return { ok: false, eroare: 'Exportul are blocaje fără deblocare.' }
   if (!incomplet && fotografie.lipsuri_blocante.length) return { ok: false, eroare: 'Exportul are lipsuri: e nevoie de deblocarea managerului de proiect.' }
   if (incomplet && !fotografie.lipsuri_blocante.length) return { ok: false, eroare: 'Nu există lipsuri de deblocat.' }
   const motivCurat = String(motiv || '').trim()
 
   // 1. Excel-ul (înainte de orice scriere: o generare eșuată nu lasă nimic în urmă)
-  const nume = numeExportInventar(pachet, { incomplet: lipsuriNerezolvate(evaluare.verificare).length > 0 })
+  const nume = numeExportInventar(pachet, { incomplet: lipsuriNerezolvate(evaluare.verificare).length > 0, tronson: cumulativ ? fotografie.tronson : null })
   let bytes
   try {
     bytes = await genereazaXlsx({ lot: null, randuri: evaluare.randuri })
@@ -283,7 +299,7 @@ export async function executaExportInventar(sb, { pachet, evaluare, incomplet, m
   // 2. deblocarea MP-ului (doar la incomplet), pentru EXACT lipsurile din fotografie
   let deblocareId = null
   if (incomplet) {
-    const d = await sb.rpc('fn_sud_export_deblocheaza', { p_pachet: pachet.id, p_tip: TIP_EXPORT_INVENTAR, p_motiv: motivCurat, p_lipsuri: fotografie.lipsuri_blocante })
+    const d = await sb.rpc(cumulativ ? 'fn_sud_export_tronson_deblocheaza' : 'fn_sud_export_deblocheaza', { ...tinta, p_motiv: motivCurat, p_lipsuri: fotografie.lipsuri_blocante })
     if (d.error) return { ok: false, eroare: 'Deblocarea a fost refuzată: ' + mesaj(d.error) }
     if (d.data === null || d.data === undefined) return { ok: false, eroare: 'Deblocarea nu a întors un număr: nu s-a scris nimic, reîncearcă.' }
     deblocareId = d.data
@@ -299,7 +315,7 @@ export async function executaExportInventar(sb, { pachet, evaluare, incomplet, m
   const scoate = async () => { try { await st.remove([storagePath]) } catch { /* fișier orfan: îl curăță politica bucket-ului */ } }
 
   // 4. înregistrarea cu fotografia folosită: serverul o compară cu starea curentă sub lock (40001 = sursele s-au schimbat)
-  const reg = await sb.rpc('fn_sud_export_inregistreaza', { p_pachet: pachet.id, p_tip: TIP_EXPORT_INVENTAR, p_fotografie: fotografie, p_deblocare_id: deblocareId, p_fisier_path: storagePath })
+  const reg = await sb.rpc(cumulativ ? 'fn_sud_export_tronson_inregistreaza' : 'fn_sud_export_inregistreaza', { ...tinta, p_fotografie: fotografie, p_deblocare_id: deblocareId, p_fisier_path: storagePath })
   let exportId = reg.data
   if (reg.error) {
     if (definitiva(reg.error)) {
@@ -309,12 +325,16 @@ export async function executaExportInventar(sb, { pachet, evaluare, incomplet, m
       return { ok: false, eroare: 'Exportul a fost refuzat: ' + mesaj(reg.error) }
     }
     // rețea / 5xx = necunoscut (L05): fișierul rămâne; recitesc dacă exportul a ajuns totuși în BD (calea e unică)
-    const u = await sb.from('sud_exporturi').select('id').eq('pachet_id', pachet.id).eq('fisier_path', storagePath).limit(1)
+    const u = await sb.from('sud_exporturi').select('id').eq(cumulativ ? 'tronson_id' : 'pachet_id', cumulativ ? fotografie.tronson.id : pachet.id).eq('tip', cumulativ ? TIP_EXPORT_INVENTAR_TRONSON : TIP_EXPORT_INVENTAR).eq('fisier_path', storagePath).limit(1)
     if (!u.error && u.data?.length) exportId = u.data[0].id
     else return { ok: false, eroare: 'Înregistrarea exportului nu s-a putut confirma (' + mesaj(reg.error) + '). Verifică istoricul înainte de a reîncerca: un export înregistrat apare acolo, și fără document.' }
   }
 
+  if (exportId == null) return { ok: false, eroare: 'Înregistrarea exportului nu a întors un număr. Verifică istoricul înainte de a reîncerca.' }
+
   // 5. istoricul documentelor pachetului
+  // Cumulativul apare direct din sud_exporturi: nu aparține documentelor unui singur pachet.
+  if (cumulativ) return { ok: true, bytes, nume, storagePath, exportId }
   let avertisment
   const { data: auth } = await sb.auth.getUser()
   const nr = evaluare.randuri.length

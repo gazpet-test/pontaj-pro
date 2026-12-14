@@ -1,0 +1,59 @@
+# Dashboard TV în containerul de șantier — temă de proiectare
+
+Stare: temă, cerută de Răzvan pe 10.12.2026 (televizoare mari comandate pentru containerele site managerilor). Start: luni 14.12.2026. Deschis pentru dezbatere cu echipa (Jakarinos, Gemini, Copilot), propunerile se adaugă mai jos.
+
+MVP: PR #1379 (draft, Rocky, 11.12.2026) — ecranul `/tv/<proiect>`, slide-uri cu date pentru oameni, alimentări, vreme, raportul de ieri, utilaje, progres; dezbaterea formei luni 14.12.
+
+## Ideea
+Un ecran pe proiect, pornit tot timpul în containerul site managerului, cu mai multe file care se rotesc singure: ce se întâmplă azi pe șantier, ce lipsește, ce urmează și ce s-ar putea uita.
+
+## File cerute de Răzvan
+1. **Oameni prezenți azi** pe șantier: număr și echipe, din pontaj / prezență.
+2. **Alimentări azi**: utilajele alimentate și cu cât; consumul de motorină zilnic, față de normă.
+3. **Vremea**: azi și următoarele 3 zile, cu avertizări.
+4. **Comenzi achiziții**: comenzile date de departamentul de achiziții pentru proiect și stadiul lor.
+5. **Comenzi MP**: comenzile / cererile trimise de managerul de proiect și stadiul lor.
+6. **Termenul de execuție**: data finalizării și zilele rămase, mereu vizibile.
+7. **Raportul de lucru** pe ziua precedentă.
+8. **Utilaje**: defecte vs funcționale (inclusiv deep sleep / în service).
+9. **Alerte**: când se fac jurnalele de șantier, când se face situația de lucrări etc.
+10. **Magazia șantierului** (cerere Răzvan, 10.12 seara): echipamentele din magazie (scule / EIP / echipamente, cu ce e împrumutat și cui) și materialele primite recent (recepții: ce a intrat, când, de la cine, ce mai e de primit din comenzi).
+
+## Propuneri în plus (din ce se discută pe grupuri și în ERP)
+- **Avertizări**: ITP / RCA / revizii expirate la utilajele de pe șantier; autorizații de sudură care expiră (ex. PHH, 11.12.2026); fișe medicale expirate.
+- **Carte tehnică / calitate**: suduri executate vs cu buletin NDT confirmat; buletine neconfirmate; probe de presiune programate.
+- **Pază**: ultimul raport, evenimente.
+- **Documente noi de la beneficiar**: anunțurile din corespondență (ordine de începere, sistări, convocări, adrese cu termen).
+- **Materiale**: stoc critic în magazia șantierului / transporturi în drum (stare „în tranzit”).
+- **Rezervoare de motorină**: nivel, ultima livrare, diferențe.
+- **SSM**: zile fără accident, instructaje / permise de lucru la termen.
+- **Tichete deschise** pentru proiect (ERP, parc auto).
+- **Grafic**: progres realizat vs planificat (după ce graficul de execuție e în ERP).
+
+## Forma: „slide-uri” care sar în ochi (cerere Răzvan)
+Propunerea coordonatoarei, de discutat în dezbatere:
+- **Bară fixă sus**, mereu vizibilă: zile rămase până la termen (mare, colorată: verde > 30, galben 10–30, roșu < 10), oameni pe șantier azi, vremea acum, numărul de alerte deschise, ceasul.
+- **Slide-uri care se rotesc** dedesubt (20–30 s fiecare): câte unul pe filă (oameni, alimentări, comenzi, magazie, utilaje, raport de ieri, calitate...).
+- **Alertele întrerup rotația**: o alertă roșie (ex. „azi e ultima zi pentru situația de lucrări”, „ITP expirat la utilajul X de pe șantier”, „termen de notificare a revendicării în 3 zile”) apare pe tot ecranul, între slide-uri, până se rezolvă în ERP sau până o confirmă MP-ul din ERP / telefon.
+- **Text mare și puțin**: maximum 5–7 rânduri pe slide, cifre mari, culori de stare (verde / galben / roșu), citibil de la 4–5 m.
+
+## Cerințe tehnice (propunere)
+- Rută ERP dedicată, doar citire (ex. `/tv/<proiect>`), mod chioșc: ecran complet, fonturi mari, temă întunecată, file rotite la 20–30 s, reîmprospătare automată, ceas, „ultima actualizare la …”, iar la cădere de rețea arată datele vechi marcate clar.
+- Cont de dispozitiv per container, cu acces DOAR la proiectul lui, doar citire. Drepturile se dau doar cu „da”-ul owner-ului.
+- Ce se vede pe ecran poate fi citit de oricine intră în container: fără salarii, prețuri, date personale (CNP, telefoane), fără sume din contracte. Oamenii apar ca număr / echipă, nu cu date personale.
+- Hardware: TV + mini-PC sau stick cu browser; internet pe șantier (router 4G); pornire automată pe ruta TV.
+- Performanță: o singură interogare agregată per filă (vederi dedicate), fără realtime permanent; actualizare la 1–5 minute.
+
+## Întrebări pentru dezbatere
+- Ce filă e principală (stă cel mai mult pe ecran)?
+- Rotire automată sau file fixe pe zone ale ecranului?
+- Cât din „ce s-ar putea uita” (alerte) devine notificare și pe telefonul MP, nu doar pe TV?
+- Același ecran pentru birou (toate proiectele), ca hartă / tablou general?
+
+## Etape
+1. Specificație + dezbatere (Jakarinos, Gemini, Copilot) — luni.
+2. MVP: filele 1, 2, 3, 6, 7, 8 (date existente în ERP).
+3. Filele 4, 5, 9 + propunerile în plus.
+4. Pilot pe un container (Lot 1 Prunișor–Jupa), apoi toate.
+
+Implementare: cod cdx, review, migrări (vederi) cu „da”.

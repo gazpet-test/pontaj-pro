@@ -7,6 +7,7 @@
 // ===========================================================================
 import { identitateBonComun } from './lib/logisticaPrB.js'
 import { confirmaCitiriAlimentari } from './lib/citiriBord.js'
+import { candidat, clasificaLinii, planScriere, intentieImport, citesteAlimentariInterval, citesteToate, ziPlus } from './lib/rompetrolDedup.js'
 import { useEffect, useRef, useState } from 'react'
 import { supabase } from './lib/supabase.js'
 import * as XLSX from 'xlsx-js-style'
@@ -18,6 +19,7 @@ const G = {
 }
 
 const ROMPETROL_ICON = '🟢' // Rompetrol logo green-ish
+const REZULTATE_GOALE = { matched: [], carduri: [], nematched: [], duplicate: [], qrMatched: [], carduriFaraQR: [], incerte: [] }
 
 // Normalizare nr înmatriculare: ELIMIN spații, upper case
 function normalizeNrInmat(s) {
@@ -227,7 +229,14 @@ export default function ImportRompetrolModal({ active, profile, showToast, onClo
   const [file, setFile] = useState(null)
   const [parsing, setParsing] = useState(false)
   const [sections, setSections] = useState([])
-  const [matchResults, setMatchResults] = useState({ matched: [], carduri: [], nematched: [], duplicate: [], qrMatched: [], carduriFaraQR: [] })
+  const [matchResults, setMatchResults] = useState(REZULTATE_GOALE)
+  // #11 r2: liniile „de verificat” (posibil deja importate prin QR) se scriu doar dacă omul le bifează aici (Set de rânduri Excel)
+  const [incerteAprobate, setIncerteAprobate] = useState(() => new Set())
+  const parseGen = useRef(0)  // L24: rezultatul unei analize vechi (fișier înlocuit între timp) nu se mai afișează
+  // #11 r4: intenția (bifele) se îngheață înaintea primei scrieri; după o încercare parțială / necunoscută bifele rămân
+  // blocate și reîncercarea folosește EXACT aceeași intenție (altfel planScriere ar atribui scrierile altor linii)
+  const intentieFixata = useRef(null)
+  const [bifeBlocate, setBifeBlocate] = useState(false)
   const [importing, setImporting] = useState(false)
   const [dragOver, setDragOver] = useState(false)
   const fileInputRef = useRef(null)
@@ -235,6 +244,7 @@ export default function ImportRompetrolModal({ active, profile, showToast, onClo
   // ─── Drag & drop ────────────────────────────────────────────────────────
   const onFileSelect = (f) => {
     if (!f) return
+    if (importing) return   // r5: fără fișier nou cât rulează un import (intenția lui e legată de analiza curentă)
     if (!/\.(xls|xlsx)$/i.test(f.name)) {
       showToast?.('Format invalid. Acceptă doar .xls sau .xlsx', 'error')
       return
@@ -252,11 +262,17 @@ export default function ImportRompetrolModal({ active, profile, showToast, onClo
   
   // ─── Parse + match ──────────────────────────────────────────────────────
   const parseFile = async (f) => {
+    const gen = ++parseGen.current
     setParsing(true)
+    // #11: un plan vechi (alt fișier / citire eșuată) nu rămâne importabil
+    setMatchResults(REZULTATE_GOALE)
+    setIncerteAprobate(new Set())
+    intentieFixata.current = null; setBifeBlocate(false)
     try {
       const buf = await f.arrayBuffer()
       const wb = XLSX.read(buf, { type: 'array', cellDates: true })
       const secs = parseRompetrolExcel(wb)
+      if (gen !== parseGen.current) return
       setSections(secs)
       
       if (secs.length === 0) {
@@ -273,41 +289,33 @@ export default function ImportRompetrolModal({ active, profile, showToast, onClo
       const allDates = secs.flatMap(s => s.alimentari.map(a => a.data_alimentare)).filter(Boolean)
       const minDate = allDates.length ? allDates.sort()[0] : null
       const maxDate = allDates.length ? allDates.sort()[allDates.length - 1] : null
+      // Fereastra ±2 zile pe calendar (#11, L17: înainte, miezul nopții local trecut prin UTC tăia o zi din capătul de sus)
+      const fereastraDeLa = minDate ? ziPlus(minDate, -2) : null
+      const fereastraPanaLa = maxDate ? ziPlus(maxDate, 2) : null
+      // #11 (09.12.2026): lista COMPLETĂ (keyset, peste plafonul de 1000) pe toată fereastra; eroarea oprește analiza
+      // (fără ea nu știm ce e duplicat). Clasificarea nou / duplicat / de verificat: clasificaLinii (src/lib/rompetrolDedup.js).
       let existingAlim = []
-      if (minDate && maxDate) {
-        const { data: ex } = await supabase.from('logistica_alimentari')
-          .select('id, active_id, data_alimentare, cantitate_litri')
-          .gte('data_alimentare', minDate)
-          .lte('data_alimentare', maxDate)
-        existingAlim = ex || []
-      }
-      
-      const existSet = new Set(existingAlim.map(e => 
-        `${e.active_id}|${e.data_alimentare}|${Number(e.cantitate_litri).toFixed(2)}`
-      ))
-      
+      if (minDate && maxDate) existingAlim = await citesteAlimentariInterval(supabase, fereastraDeLa, fereastraPanaLa)
+
       // Pre-fetch QR pending_match (rompetrol) în interval extins ±2 zile — pentru match
       let qrPending = []
       let bonuriComune = []  // bon comun rompetrol cu total litri — pentru match agregat
       if (minDate && maxDate) {
-        const dMin = new Date(minDate + 'T00:00:00'); dMin.setDate(dMin.getDate() - 2)
-        const dMax = new Date(maxDate + 'T00:00:00'); dMax.setDate(dMax.getDate() + 2)
-        const { data: qr } = await supabase.from('logistica_alimentari')
+        // #11: citire completă (keyset) — eroarea oprește: „niciun QR în așteptare” ar face ca totul să intre ca alimentare nouă
+        qrPending = await citesteToate(() => supabase.from('logistica_alimentari')
           .select('id, active_id, data_alimentare, cantitate_litri, qr_submit_la, logistica_active(nr_inmatriculare, marca, model)')
           .eq('qr_status', 'pending_match')
           .eq('qr_sursa', 'rompetrol')
-          .gte('data_alimentare', dMin.toISOString().slice(0, 10))
-          .lte('data_alimentare', dMax.toISOString().slice(0, 10))
-        qrPending = qr || []
+          .gte('data_alimentare', fereastraDeLa)
+          .lte('data_alimentare', fereastraPanaLa))
 
         // Bonuri comune rompetrol: grupez alimentarile cu bon_comun_id pe total
-        const { data: bcRows, error: bcError } = await supabase.from('logistica_alimentari')
-          .select('bon_comun_id, active_id, data_alimentare, cantitate_litri, logistica_bonuri_comune!inner(id, cod_bon, total_litri_bon, qr_sursa, card_combustibil)')
+        const bcRows = await citesteToate(() => supabase.from('logistica_alimentari')
+          .select('id, bon_comun_id, active_id, data_alimentare, cantitate_litri, logistica_bonuri_comune!inner(id, cod_bon, total_litri_bon, qr_sursa, card_combustibil)')
           .eq('logistica_bonuri_comune.qr_sursa', 'rompetrol')
           .not('bon_comun_id', 'is', null)
-          .gte('data_alimentare', dMin.toISOString().slice(0, 10))
-          .lte('data_alimentare', dMax.toISOString().slice(0, 10))
-        if (bcError) throw bcError
+          .gte('data_alimentare', fereastraDeLa)
+          .lte('data_alimentare', fereastraPanaLa))
         // Grupez pe bon_comun_id → total litri + data minima
         const bcMap = {}
         for (const r of (bcRows || [])) {
@@ -327,7 +335,9 @@ export default function ImportRompetrolModal({ active, profile, showToast, onClo
       }
       const reserved = new Set()       // QR-uri individuale deja rezervate
       const bonComunReserved = new Set() // bon_comun_id-uri deja rezervate
-      
+      const candidati = []  // #11: { rand, cheie } pentru fiecare linie fără QR / bon, în ordinea din fișier
+      const sectiuni = []
+
       for (const sec of secs) {
         const vehKey = normalizeNrInmat(sec.vehicul)
         const esteCard = isCardBrand(sec.vehicul)
@@ -348,10 +358,9 @@ export default function ImportRompetrolModal({ active, profile, showToast, onClo
         }
         
         // ── Procesez fiecare alimentare: QR match → duplicat → insert nou
-        const newAlim = []      // de inserat ca alimentare nouă (plăcuță, fără QR)
-        const dupAlim = []      // duplicate (deja în BD)
-        const cardFaraQrAlim = [] // card GAZPETx fără QR → real_fara_qr
-        
+        // #11: liniile fără QR / bon comun; nouă / deja în BD / de verificat se decide DUPĂ buclă, cu toate legăturile cunoscute
+        const faraQr = []
+
         for (const a of sec.alimentari) {
           const pretL = a.pret_total && a.cantitate_litri
             ? Number((a.pret_total / a.cantitate_litri).toFixed(4)) : null
@@ -396,17 +405,25 @@ export default function ImportRompetrolModal({ active, profile, showToast, onClo
             continue
           }
           
-          // 2) Fără QR: dacă-i plăcuță, verific duplicat apoi insert; dacă-i card, real_fara_qr
-          if (activ) {
-            const key = `${activ.id}|${a.data_alimentare}|${Number(a.cantitate_litri).toFixed(2)}`
-            if (existSet.has(key)) dupAlim.push(a)
-            else newAlim.push(a)
-          } else {
-            // Card GAZPETx fără QR → alimentare „fără QR" (real_fara_qr)
-            cardFaraQrAlim.push({ ...a, pret_per_litru: pretL, card: sec.vehicul })
-          }
+          // 2) Fără QR: plăcuța → alimentare nouă pe vehicul; cardul GAZPETx → alimentare „fără QR” (real_fara_qr).
+          //    Ambele trec prin aceeași verificare de duplicat (#11: înainte, cardurile nu se verificau deloc).
+          faraQr.push(activ ? a : { ...a, pret_per_litru: pretL, card: sec.vehicul })
+          candidati.push(candidat(a.raw_row, a, activ ? { activeId: activ.id } : { card: sec.vehicul }))
         }
-        
+        sectiuni.push({ sec, activ, esteCard, faraQr })
+      }
+
+      // #11: nou / duplicat (potrivire exactă, unu-la-unu) / de verificat (vecin al unui QR legat la un import anterior);
+      // QR-urile și bonurile comune legate acum sunt scoase din numărătoare
+      const excluse = { ids: [...reserved], bonuri: [...bonComunReserved] }
+      const clasa = clasificaLinii(candidati, existingAlim, excluse)
+      const incerte = []
+      for (const { sec, activ, esteCard, faraQr } of sectiuni) {
+        const newAlim = faraQr.filter(a => clasa.noi.has(a.raw_row))
+        const dupAlim = faraQr.filter(a => clasa.duplicate.has(a.raw_row))
+        for (const a of faraQr.filter(x => clasa.incerte.has(x.raw_row))) {
+          incerte.push({ rand: a.raw_row, tip: activ ? 'placuta' : 'card', vehicul: sec.vehicul, activ: activ || null, linie: a, vecini: clasa.incerte.get(a.raw_row) })
+        }
         // Agregare rezultate per secțiune
         if (activ) {
           if (newAlim.length > 0) {
@@ -422,41 +439,60 @@ export default function ImportRompetrolModal({ active, profile, showToast, onClo
             duplicate.push({ ...sec, activ, alimentari_duplicate: dupAlim })
           }
         } else if (esteCard) {
-          // Secțiune card: ce-a rămas fără QR
-          if (cardFaraQrAlim.length > 0) {
+          // Secțiune card: ce-a rămas fără QR și NU e deja în BD (#11)
+          if (newAlim.length > 0) {
             carduriFaraQR.push({
               vehicul: sec.vehicul,
-              alimentari: cardFaraQrAlim,
-              total_litri: cardFaraQrAlim.reduce((a, b) => a + (b.cantitate_litri || 0), 0),
-              total_valoare: cardFaraQrAlim.reduce((a, b) => a + (b.pret_total || 0), 0),
+              alimentari: newAlim,
+              total_litri: newAlim.reduce((a, b) => a + (b.cantitate_litri || 0), 0),
+              total_valoare: newAlim.reduce((a, b) => a + (b.pret_total || 0), 0),
             })
           }
-          // info card (pentru afișaj — câte au mers pe QR)
-          const nrQr = sec.alimentari.length - cardFaraQrAlim.length
+          // info card (pentru afișaj — câte au mers pe QR, câte sunt deja în BD, câte sunt de verificat)
+          const nrQr = sec.alimentari.length - faraQr.length
+          const nrIncerte = faraQr.length - newAlim.length - dupAlim.length
           carduri.push({
             ...sec,
-            motiv: nrQr > 0
-              ? `${nrQr} legate la QR · ${cardFaraQrAlim.length} fără QR`
-              : 'Card brand — fără QR (atribuire ulterioară)',
+            motiv: [
+              nrQr > 0 ? `${nrQr} legate la QR` : null,
+              `${newAlim.length} fără QR`,
+              dupAlim.length > 0 ? `${dupAlim.length} deja în BD (sărite)` : null,
+              nrIncerte > 0 ? `${nrIncerte} de verificat` : null,
+            ].filter(Boolean).join(' · ') + (nrQr === 0 && newAlim.length > 0 ? ' — atribuire ulterioară' : ''),
             total_litri: sec.alimentari.reduce((a, b) => a + (b.cantitate_litri || 0), 0),
             total_valoare: sec.alimentari.reduce((a, b) => a + (b.pret_total || 0), 0),
             nr_qr: nrQr,
-            nr_fara_qr: cardFaraQrAlim.length,
+            nr_fara_qr: newAlim.length,
+            nr_duplicate: dupAlim.length,
           })
         }
       }
-      
-      setMatchResults({ matched, carduri, nematched, duplicate, qrMatched, carduriFaraQR })
+
+      // plan = ce trebuie reverificat pe BD recitit la „Importă” (#11, L05)
+      // analiza = fotografia cu care „Importă” compară BD recitit (dovezi exacte pe cheie + rândurile legate de QR)
+      const plan = { deLa: fereastraDeLa, panaLa: fereastraPanaLa, candidati, excluse, analiza: { baza: clasa.baza, legateIds: clasa.legateIds } }
+      if (gen !== parseGen.current) return
+      setMatchResults({ matched, carduri, nematched, duplicate, qrMatched, carduriFaraQR, incerte, plan })
     } catch (e) {
-      showToast?.('Eroare parsare Excel: ' + (e.message || e), 'error')
+      if (gen === parseGen.current) showToast?.('Eroare la analiza fișierului: ' + (e.message || e) + '. Nimic nu a fost scris.', 'error')
+    } finally {
+      if (gen === parseGen.current) setParsing(false)
     }
-    setParsing(false)
   }
   
   // ─── Import în BD ──────────────────────────────────────────────────────
   const handleImport = async () => {
-    const { matched, qrMatched, carduriFaraQR } = matchResults
-    if (!matched.length && !qrMatched.length && !carduriFaraQR.length) {
+    const { qrMatched, plan } = matchResults
+    if (!plan) { showToast?.('Analiza fișierului lipsește. Încarcă din nou fișierul.', 'error'); return }
+    // #11 r2: liniile „de verificat” intră doar cu bifa explicită a omului. r4: la reîncercarea după o scriere parțială se
+    // folosește intenția înghețată la prima încercare (intentieFixata), nu bifele curente — intentieImport (rompetrolDedup.js).
+    const { aprobate, placute: placuteDeScris, carduri: carduriDeScris, intentie } =
+      intentieImport(matchResults, plan.candidati, incerteAprobate, intentieFixata.current, parseGen.current)
+    // r5 (L24): generația analizei pe care se bazează acest import; dacă se schimbă (fișier înlocuit) înaintea primei scrieri,
+    // importul se oprește fără să scrie și fără să înghețe nimic
+    const genImport = parseGen.current
+    const aceeasiAnaliza = () => genImport === parseGen.current
+    if (!qrMatched.length && !intentie.length) {
       showToast?.('Nimic de importat', 'warning')
       return
     }
@@ -468,11 +504,11 @@ export default function ImportRompetrolModal({ active, profile, showToast, onClo
     // TKT-2026-0380: km / ore citite la pompă pe alimentările legate de vehicul (plăcuță) trec prin
     // aceeași verificare anti-typo ca fișele de service; o singură confirmare cu lista, înaintea oricărei scrieri.
     // (Cardurile fără QR merg pe activul tehnic NEALOCAT: acolo nu există istoric cu care să compar.)
-    const deVerificat = matched.flatMap(m => m.alimentari_noi.map(a => ({
-      active_id: m.activ.id, data_alimentare: a.data_alimentare,
+    const deVerificat = placuteDeScris.map(({ a, activ }) => ({
+      active_id: activ.id, data_alimentare: a.data_alimentare,
       km_la_alimentare: a.km_la_alimentare, ore_la_alimentare: a.ore_la_alimentare,
-      eticheta: `${a.data_alimentare} · ${m.activ.nr_inmatriculare || m.activ.cod_intern || ''}`,
-    })))
+      eticheta: `${a.data_alimentare} · ${activ.nr_inmatriculare || activ.cod_intern || ''}`,
+    }))
     const date = deVerificat.map(r => r.data_alimentare).filter(Boolean).sort()
     const deLa = date.length ? new Date(Date.UTC(Number(date[0].slice(0, 4)) - 1, Number(date[0].slice(5, 7)) - 1, Number(date[0].slice(8, 10)))).toISOString().slice(0, 10) : null
     if (!(await confirmaCitiriAlimentari(supabase, deVerificat, { deLa }))) {
@@ -480,16 +516,50 @@ export default function ImportRompetrolModal({ active, profile, showToast, onClo
       showToast?.('Import anulat: nimic scris. Verifică citirile semnalate în raportul Rompetrol.', 'info')
       return
     }
+    let incepute = false  // după prima scriere, o eroare poate lăsa importul parțial
     try {
       const azi = new Date().toLocaleDateString('ro-RO')
       let totalInsert = 0, totalQr = 0, totalFaraQr = 0
 
+      // #11 (09.12.2026, L05): înaintea oricărei scrieri, BD se recitește complet și se compară cu fotografia analizei
+      // (planScriere): pe fiecare cheie se sare exact cât a ajuns deja în BD din această intenție (import parțial,
+      // răspuns pierdut, reîncercare); orice altă schimbare oprește importul fără scriere și cere reanaliza fișierului.
+      const MESAJ_GEN = 'Fișierul s-a schimbat în timpul importului'
+      if (!aceeasiAnaliza()) throw new Error(MESAJ_GEN)
+      const ps = planScriere(intentie, plan.analiza,
+        plan.deLa && plan.panaLa ? await citesteAlimentariInterval(supabase, plan.deLa, plan.panaLa) : [], plan.excluse)
+      if (!aceeasiAnaliza()) throw new Error(MESAJ_GEN)
+      if (!ps.ok) {
+        ++parseGen.current
+        intentieFixata.current = null; setBifeBlocate(false)
+        setFile(null); setSections([]); setMatchResults(REZULTATE_GOALE); setIncerteAprobate(new Set())
+        throw new Error(ps.motiv + ' Încarcă din nou fișierul pentru o analiză nouă')
+      }
+      const sarite = ps.dejaScrise
+      const filtreaza = rand => ps.deScris.has(rand)
+
+      // Activul tehnic NEALOCAT (pentru cardurile fără QR) se caută tot înaintea scrierilor: lipsa lui oprește importul.
+      let nealocatId = null
+      if (carduriDeScris.length > 0) {
+        const { data: na, error: naErr } = await supabase.from('logistica_active')
+          .select('id').eq('cod_intern', 'NEALOCAT').maybeSingle()
+        if (naErr) throw naErr
+        if (!na?.id) throw new Error('Activul tehnic NEALOCAT lipsește; alimentările pe card fără QR nu au unde să intre. Nimic nu a fost scris.')
+        nealocatId = na.id
+      }
+
       // 1) Alimentări noi pe PLĂCUȚĂ (fără QR) — insert normal
+      // r4: intenția se îngheață ÎNAINTEA primei scrieri (bifele de acum); orice reîncercare o refolosește.
+      // r5: doar dacă analiza e tot cea de la începutul importului; intenția poartă generația ei.
+      if (!aceeasiAnaliza()) throw new Error(MESAJ_GEN)
+      intentieFixata.current = { generatie: genImport, aprobate: [...aprobate] }
+      setBifeBlocate(true)
+      incepute = true
       const inserts = []
-      for (const m of matched) {
-        for (const a of m.alimentari_noi) {
+      for (const { a, activ } of placuteDeScris) {
+          if (!filtreaza(a.raw_row)) continue
           inserts.push({
-            active_id: m.activ.id,
+            active_id: activ.id,
             data_alimentare: a.data_alimentare,
             cantitate_litri: a.cantitate_litri,
             km_la_alimentare: a.km_la_alimentare,
@@ -502,7 +572,6 @@ export default function ImportRompetrolModal({ active, profile, showToast, onClo
             observatii: `[Import Rompetrol Excel ${azi}]`,
             created_by: profile?.id || null,
           })
-        }
       }
       const CHUNK = 500
       for (let i = 0; i < inserts.length; i += CHUNK) {
@@ -550,14 +619,9 @@ export default function ImportRompetrolModal({ active, profile, showToast, onClo
 
       // 3) Carduri GAZPETx fără QR → alimentări „fără QR" (real_fara_qr)
       const insFaraQr = []
-      let nealocatId = null
-      if (carduriFaraQR.length > 0) {
-        const { data: na } = await supabase.from('logistica_active')
-          .select('id').eq('cod_intern', 'NEALOCAT').maybeSingle()
-        nealocatId = na?.id || null
-      }
-      for (const c of carduriFaraQR) {
-        for (const a of c.alimentari) {
+      for (const { a, card } of carduriDeScris) {
+          const c = { vehicul: card }
+          if (!filtreaza(a.raw_row)) continue
           insFaraQr.push({
             active_id: nealocatId,
             data_alimentare: a.data_alimentare,
@@ -573,7 +637,6 @@ export default function ImportRompetrolModal({ active, profile, showToast, onClo
             observatii: `[Import Rompetrol ${azi}] card ${c.vehicul} — fără QR (atribuie vehicul/șantier)`,
             created_by: profile?.id || null,
           })
-        }
       }
       for (let i = 0; i < insFaraQr.length; i += CHUNK) {
         const chunk = insFaraQr.slice(i, i + CHUNK)
@@ -585,25 +648,38 @@ export default function ImportRompetrolModal({ active, profile, showToast, onClo
       // 4) Re-match server-side (prinde QR-uri apărute între timp ↔ real_fara_qr)
       let rematchMsg = ''
       try {
-        const { data: rm } = await supabase.rpc('fn_match_qr_rompetrol')
-        if (rm && rm.matched > 0) rematchMsg = ` · ${rm.matched} re-match automat`
-      } catch (_) { /* nu blocăm importul */ }
+        const { data: rm, error: rmErr } = await supabase.rpc('fn_match_qr_rompetrol')
+        if (rmErr) rematchMsg = ' · re-match automat eșuat (' + (rmErr.message || 'eroare') + '), se reia la următorul import'
+        else if (rm && rm.matched > 0) rematchMsg = ` · ${rm.matched} re-match automat`
+      } catch (_) { rematchMsg = ' · re-match automat: rezultat necunoscut' /* nu blocăm importul */ }
 
       showToast?.(
-        `✓ Import Rompetrol: ${totalInsert} pe plăcuță · ${totalQr} legate la QR · ${totalFaraQr} fără QR${rematchMsg}`,
+        `✓ Import Rompetrol: ${totalInsert} pe plăcuță · ${totalQr} legate la QR · ${totalFaraQr} fără QR`
+          + (sarite ? ` · ${sarite} sărite (scrise deja la încercarea anterioară)` : '') + rematchMsg,
         'success'
       )
       if (onSaved) onSaved()
       onClose()
     } catch (e) {
-      showToast?.('Eroare import: ' + (e.message || e), 'error')
+      // #11: o reîncercare cu „Importă” recitește BD și sare ce a ajuns deja (fără dubluri)
+      showToast?.('Eroare import: ' + (e.message || e) + (incepute
+        ? '. O parte poate fi deja scrisă; „Procesează” din nou scrie doar ce lipsește (sau cere reanaliza, dacă datele s-au schimbat).'
+        : '. Nimic nu a fost scris.'), 'error')
     }
     setImporting(false)
   }
   const totalLitriDeImportat = matchResults.matched.reduce((s, m) => s + m.total_litri, 0)
   const totalValoareDeImportat = matchResults.matched.reduce((s, m) => s + (m.total_valoare || 0), 0)
   const totalAlimDeImportat = matchResults.matched.reduce((s, m) => s + m.alimentari_noi.length, 0)
-  
+  const incerte = matchResults.incerte || []
+  const nrIncerteBifate = incerte.filter(i => incerteAprobate.has(i.rand)).length
+  const nimicDeImportat = matchResults.matched.length === 0 && matchResults.qrMatched.length === 0
+    && matchResults.carduriFaraQR.length === 0 && nrIncerteBifate === 0
+  const comutaIncerta = rand => {
+    if (bifeBlocate || importing || intentieFixata.current?.generatie === parseGen.current) return   // r4: după prima scriere bifele nu se mai schimbă
+    setIncerteAprobate(s => { const n = new Set(s); if (n.has(rand)) n.delete(rand); else n.add(rand); return n })
+  }
+
   // ─────────────────────────────────────────────────────────────────────────
   // RENDER
   // ─────────────────────────────────────────────────────────────────────────
@@ -678,7 +754,8 @@ export default function ImportRompetrolModal({ active, profile, showToast, onClo
               <strong>📄 {file.name}</strong> · {(file.size / 1024).toFixed(1)} KB
             </div>
             <button
-              onClick={() => { setFile(null); setSections([]); setMatchResults({ matched: [], carduri: [], nematched: [], duplicate: [], qrMatched: [], carduriFaraQR: [] }) }}
+              disabled={importing}
+              onClick={() => { if (importing) return; ++parseGen.current; intentieFixata.current = null; setBifeBlocate(false); setParsing(false); setFile(null); setSections([]); setMatchResults(REZULTATE_GOALE); setIncerteAprobate(new Set()) }}
               style={{
                 padding: '4px 10px', background: 'transparent',
                 color: G.muted, border: `1px solid ${G.border}`,
@@ -727,6 +804,43 @@ export default function ImportRompetrolModal({ active, profile, showToast, onClo
               </div>
             )}
             
+            {/* #11 r2: de verificat — posibil deja importate (legate de un QR la un import anterior); intră doar bifate */}
+            {incerte.length > 0 && (
+              <div style={{
+                background: G.yellow + '11', border: `1px solid ${G.yellow}55`, borderLeft: `3px solid ${G.yellow}`,
+                borderRadius: 8, padding: 12, marginBottom: 14,
+              }}>
+                <div style={{ fontSize: 12, fontWeight: 700, color: G.yellow, marginBottom: 4 }}>
+                  ⚠ De verificat — {incerte.length} alimentări posibil deja importate
+                </div>
+                <div style={{ fontSize: 11, color: G.muted, marginBottom: 8 }}>
+                  Fiecare are în BD o alimentare legată de QR la un import anterior, pe același vehicul / card, cu litri ±0,5 L și dată ±2 zile.
+                  Nu se importă decât dacă bifezi „E alimentare nouă” (după ce ai verificat că nu e aceeași).
+                  {bifeBlocate && <><br /><strong style={{ color: G.orange }}>Bifele sunt blocate: importul a început cu ele. Reîncercarea folosește aceleași bife; pentru altă alegere încarcă din nou fișierul.</strong></>}
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {incerte.map(i => (
+                    <label key={i.rand} style={{
+                      display: 'flex', alignItems: 'flex-start', gap: 8, padding: '6px 10px',
+                      background: G.surface, borderRadius: 4, fontSize: 11, color: G.text, cursor: 'pointer',
+                    }}>
+                      <input type="checkbox" checked={incerteAprobate.has(i.rand)} onChange={() => comutaIncerta(i.rand)} disabled={importing || bifeBlocate} />
+                      <span style={{ flex: 1 }}>
+                        <strong>{i.vehicul}</strong> · {i.linie.data_alimentare} · {Number(i.linie.cantitate_litri).toFixed(2)} L
+                        {i.linie.pret_total != null ? ` · ${Number(i.linie.pret_total).toFixed(2)} RON` : ''}
+                        <span style={{ color: G.muted }}>
+                          {' '}— în BD: {i.vecini.map(v => `${v.data_alimentare} · ${Number(v.cantitate_litri).toFixed(2)} L${v.pret_total != null ? ` · ${Number(v.pret_total).toFixed(2)} RON` : ''}`).join('; ')}
+                        </span>
+                      </span>
+                      <span style={{ color: incerteAprobate.has(i.rand) ? G.green : G.muted, fontWeight: 700 }}>
+                        {incerteAprobate.has(i.rand) ? 'E alimentare nouă' : 'nu se importă'}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* Lista QR legate */}
             {matchResults.qrMatched.length > 0 && (
               <SectionList
@@ -829,16 +943,16 @@ export default function ImportRompetrolModal({ active, profile, showToast, onClo
               </button>
               <button
                 onClick={handleImport}
-                disabled={importing || (matchResults.matched.length === 0 && matchResults.qrMatched.length === 0 && matchResults.carduriFaraQR.length === 0)}
+                disabled={importing || nimicDeImportat}
                 style={{
                   padding: '10px 22px',
                   background: importing ? G.muted : G.green,
                   color: '#fff', border: 'none',
                   borderRadius: 8, fontSize: 13, fontWeight: 700,
-                  cursor: (importing || (matchResults.matched.length === 0 && matchResults.qrMatched.length === 0 && matchResults.carduriFaraQR.length === 0)) ? 'not-allowed' : 'pointer',
-                  opacity: (matchResults.matched.length === 0 && matchResults.qrMatched.length === 0 && matchResults.carduriFaraQR.length === 0) ? 0.5 : 1,
+                  cursor: (importing || nimicDeImportat) ? 'not-allowed' : 'pointer',
+                  opacity: nimicDeImportat ? 0.5 : 1,
                 }}>
-                {importing ? '⏳ Import...' : `✓ Procesează (${totalAlimDeImportat + matchResults.qrMatched.length + matchResults.carduriFaraQR.reduce((s, c) => s + c.alimentari.length, 0)} alim)`}
+                {importing ? '⏳ Import...' : `✓ Procesează (${totalAlimDeImportat + matchResults.qrMatched.length + matchResults.carduriFaraQR.reduce((s, c) => s + c.alimentari.length, 0) + nrIncerteBifate} alim)`}
               </button>
             </div>
           </>

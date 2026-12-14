@@ -27,7 +27,7 @@ Pentru revenire se folosește `_stub_410/index.ts`.
 Două funcții acceptau antetul `X-Internal-MCP-Bypass` comparat cu un literal de 40 de caractere scris în cod (`verify_jwt=false`), care ocolea orice verificare.
 | slug | versiune copiată | ce s-a făcut | copie de revenire |
 |---|---|---|---|
-| detect_plate_orphan_msgs | v24 | antetul scos; poarta în `supabase/functions/detect_plate_orphan_msgs/acces.ts` | `revenire_grupa/detect_plate_orphan_msgs.v24.ts` |
+| detect_plate_orphan_msgs | v24 | antetul scos; poarta în `acces.ts`. **06.12.2026**: logica (v6, DOAR propunere pe mesaj, fără scrieri pe alimentări) s-a mutat sub slug-ul **`wa-ocr-propuneri`** (`supabase/functions/wa-ocr-propuneri/`), ca ecranul nou să nu poată porni niciodată v5 (care atașa automat); slug-ul vechi = stub 410 în `supabase/functions/detect_plate_orphan_msgs/index.ts`, publicat cu verify_jwt=true, afară din NO_JWT | `revenire_grupa/detect_plate_orphan_msgs.v24.ts` (v24/v5, atașare automată — NU se republică fără decizia owner-ului) |
 | extract_external_bon | v24 | retrasă (niciun consumator): stub 410 în `supabase/functions/extract_external_bon/` | `revenire_grupa/extract_external_bon.v24.ts` |
 
 Literalul NU e în repo: în ambele copii constanta e `crypto.randomUUID()` cu marcajul `<REDACTAT len 40>`, deci o copie republicată nu mai are o ocolire care să se potrivească. Restul codului e textual cel deployat (fără spațiile de la capăt de rând).

@@ -4,7 +4,8 @@
 // ════════════════════════════════════════════════════════════════
 import { supabase } from '../lib/supabase.js'
 import { imageToPdf } from '../CitesteOricePanel.jsx'
-import { pozitiiLipsa, pozitiiPentruUnitate, randuriPentruRpc, rezultatCompletare, imparteInLoturi, clasificaEroareCompletare, literalTextArray, paginiDinBytes, slugFisier, MAX_BYTES, esteProba } from './ctcUtil.js'
+import { pozitiiLipsa, pozitiiPentruUnitate, randuriPentruRpc, rezultatCompletare, imparteInLoturi, clasificaEroareCompletare, literalTextArray, paginiDinBytes, esteProba } from './ctcUtil.js'
+import { incarcaPePozitie, verificaSelectie, esteImagine, numeDocumentLipit, registruLocal } from './ctcIncarcare.js'
 
 export const BUCKET_CTC = 'ctc-documente'
 export const BUCKET_COMENZI = 'comenzi-furnizor'
@@ -134,32 +135,28 @@ async function stergeObiectProprie(d) {
   try { await supabase.storage.from(BUCKET_CTC).remove([d.fisier_path]) } catch (_) { /* best-effort */ }
 }
 
-// Încarcă un fișier pe o poziție. Imaginile se convertesc în PDF în browser (decizia „TOTUL PDF").
-export async function incarcaFisier({ carte, doc, file, profile }) {
-  let f = file
-  if (/^image\//.test(f.type)) {
-    f = await imageToPdf(f)
+// Fișierul final al unei poziții din fișierele alese de om: unul singur = el însuși (imaginea → PDF, decizia „TOTUL PDF"), paginile numărate din octeți
+// (euristică; null = se completează manual); mai multe = lipite în ordine într-un singur PDF (ctcLipirePdf.js), cu numărul EXACT de pagini.
+// → { fisier: File (PDF), nrPagini: number|null }
+export async function pregatesteFisier(fisiere, { lipeste, onProgres, esteValid } = {}) {
+  const eroare = verificaSelectie(fisiere)
+  if (eroare) throw new Error(eroare)
+  if (fisiere.length === 1) {
+    const f = esteImagine(fisiere[0]) ? await imageToPdf(fisiere[0]) : fisiere[0]
+    let nrPagini = null
+    try { nrPagini = paginiDinBytes(new Uint8Array(await f.arrayBuffer())) } catch (_) { nrPagini = null }
+    return { fisier: f, nrPagini }
   }
-  if (f.type !== 'application/pdf' && !/\.pdf$/i.test(f.name)) throw new Error('Doar PDF sau imagine (se convertește automat).')
-  if (f.size > MAX_BYTES) throw new Error(`Fișierul are ${(f.size / 1048576).toFixed(1)} MB; limita e 50 MB. Împarte-l în două poziții.`)
-  let pagini = null
-  try { pagini = paginiDinBytes(new Uint8Array(await f.arrayBuffer())) } catch (_) { pagini = null }
-  const path = `carte-${carte.id}/${doc.id}_${Date.now()}_${slugFisier(f.name)}`
-  const up = await supabase.storage.from(BUCKET_CTC).upload(path, f, { contentType: 'application/pdf', upsert: false })
-  if (up.error) throw new Error('Upload: ' + up.error.message)
-  try {
-    const row = await actualizeazaDoc(doc.id, {
-      sursa: 'upload', fisier_bucket: BUCKET_CTC, fisier_path: path, fisier_nume: f.name, fisier_size_bytes: f.size,
-      cfd_id: null, nr_pagini: pagini ?? doc.nr_pagini ?? null,
-      status: 'incarcat', verificat_de: null, verificat_la: null,
-      uploadat_de: profile?.id || null, uploadat_la: new Date().toISOString(),
-    })
-    await stergeObiectProprie(doc)   // fișierul vechi propriu, dacă exista
-    return { row, paginiDetectate: pagini }
-  } catch (e) {
-    await supabase.storage.from(BUCKET_CTC).remove([path]).catch(() => {})
-    throw e
-  }
+  const r = await lipeste(fisiere, { onProgres, esteValid })
+  return { fisier: new File([r.blob], numeDocumentLipit(fisiere), { type: 'application/pdf' }), nrPagini: r.pagini }
+}
+
+// Încarcă un fișier pe o poziție (folosit și de „✂ Pagini”). Imaginile se convertesc în PDF în browser (decizia „TOTUL PDF").
+// Încărcarea în Storage are o reîncercare automată la rețea, iar rândul poziției se scrie cu CAS (ctcIncarcare.incarcaPePozitie).
+export async function incarcaFisier({ carte, doc, file, profile, esteValid }) {
+  const { fisier, nrPagini } = await pregatesteFisier([file])
+  const { row, avertisment } = await incarcaPePozitie(supabase, { carteId: carte.id, doc, fisier, nrPagini, profileId: profile?.id, registru: registruLocal(), esteValid })
+  return { row, paginiDetectate: nrPagini, avertisment }
 }
 
 // Atașează un document din arhiva comenzilor furnizor, prin referință (fără copiere de fișier).

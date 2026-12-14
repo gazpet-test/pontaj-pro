@@ -1,0 +1,6 @@
+# 20270210a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18+ scoase)
+functie	functie public.fn_employees_pii_write_guard()	schimbat
+functie	functie public.fn_pin_qr_drept(boolean)	creat
+functie	functie public.fn_pin_qr_lista()	creat
+functie	functie public.fn_pin_qr_scrie(bigint,text,text,text,boolean)	creat
+relatie	relatie public.employees_qr_pin_activ_uq	creat

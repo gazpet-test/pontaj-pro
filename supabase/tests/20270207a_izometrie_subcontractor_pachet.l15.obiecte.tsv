@@ -1,0 +1,17 @@
+# 20270207a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18 scoase); nicio schimbare pe executie_* / storage
+coloana	coloana public.sud_subcontr_intentii.cheie	creat
+coloana	coloana public.sud_subcontr_intentii.creat_de	creat
+coloana	coloana public.sud_subcontr_intentii.creat_la	creat
+coloana	coloana public.sud_subcontr_intentii.payload_sha256	creat
+coloana	coloana public.sud_subcontr_intentii.proiect_id	creat
+coloana	coloana public.sud_subcontr_intentii.rezultat	creat
+coloana	coloana public.sud_subcontr_intentii.tronson_id	creat
+constrangere	constrangere tabel public.sud_subcontr_intentii.sud_subcontr_intentii_payload_sha256_check	creat
+constrangere	constrangere tabel public.sud_subcontr_intentii.sud_subcontr_intentii_pkey	creat
+constrangere	constrangere tabel public.sud_subcontr_intentii.sud_subcontr_intentii_rezultat_check	creat
+functie	functie public.fn_sud_subcontr_pachet_creeaza(bigint,text,integer,text,text,text,text,text,text,text,jsonb,uuid)	creat
+politica	politica public.sud_subcontr_intentii.sud_subcontr_intentii_citire	creat
+relatie	relatie public.sud_subcontr_intentii	creat
+relatie	relatie public.sud_subcontr_intentii_pkey	creat
+tip	tip public.sud_subcontr_intentii	creat
+tip	tip public.sud_subcontr_intentii[]	creat

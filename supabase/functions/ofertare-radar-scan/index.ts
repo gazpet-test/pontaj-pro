@@ -14,6 +14,7 @@
 // SECRETUL RAMANE DE ROTIT — scoaterea literalului nu e revocare (task #51).
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { esteRelevant, detectSeg } from './relevanta.js';
+import { poartaOfertare } from '../_shared/poartaOfertare.ts';
 
 const SEAP = 'https://e-licitatie.ro/api-pub';
 const CORS: Record<string, string> = {
@@ -62,12 +63,11 @@ Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS });
   const supa = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
 
+  // F02 (audit edge 09.12.2026): fără secretul cron, utilizatorul trebuie să aibă acces la modulul Ofertare
+  // (fn_are_acces_ofertare pe clientul LUI, _shared/poartaOfertare.ts) — un cont oarecare nu mai pornește scan + scorare AI.
   if (!(await secretOk(req, supa))) {
-    const jwt = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
-    if (!jwt) return new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401, headers: { ...CORS, 'Content-Type': 'application/json' } });
-    const anon = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_ANON_KEY')!);
-    const { data: u } = await anon.auth.getUser(jwt);
-    if (!u?.user) return new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401, headers: { ...CORS, 'Content-Type': 'application/json' } });
+    const refuz = await poartaOfertare(req);
+    if (refuz) return new Response(await refuz.text(), { status: refuz.status, headers: { ...CORS, 'Content-Type': 'application/json' } });
   }
 
   let zile = 2, maxDetalii = 8, cuScor = true;

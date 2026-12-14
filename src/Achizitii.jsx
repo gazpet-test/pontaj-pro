@@ -17,6 +17,7 @@ import * as XLSX from 'xlsx-js-style'
 import ReceptieBucatiModal from './ReceptieBucatiModal.jsx'
 import CereriInterneProiect from './CereriInterneProiect.jsx'
 import { buildListaRepereHtml } from './achizitiiListaRepere.js'
+import { valideazaRepere, REPERE_COMANDA } from './achizitiiValidareRepere.js'
 import { NOTE_INTERNE_MAX, stareNoteDinSonda, normalizeazaNota, validareNota, notaSchimbata, lipsaColoanaNote } from './achizitiiNoteInterne.js'
 // TKT-2026-0347: retur la furnizor + recepția / predarea prin RPC-urile 20270110a
 import {
@@ -617,15 +618,20 @@ function ComandaFormModal({ comanda, proiecte, furnizoriList, onFurnizorNou, sit
   const totalLei = form.moneda === 'EUR' ? total * CURS_EUR_APROX : total
   const vaSariAprobarea = total > 0 && totalLei < PRAG_APROBARE_LEI
 
+  // #14 (bug hunt 09.12.2026, L12): un reper început și invalid oprește salvarea cu numărul lui — nu mai e scos tacit
+  // (la editare, liniile vechi se șterg și se scriu doar cele trimise, deci reperul scos s-ar fi pierdut).
+  // Întoarce lista reperelor de salvat sau null.
   const valid = () => {
-    if (!form.furnizor_id) { showToast('Alege furnizorul (sau adaugă-l cu „＋ Nou").', 'error'); return false }
-    if (!liniiValide.length) { showToast('Adaugă cel puțin o linie cu denumire + cantitate.', 'error'); return false }
-    if (form.livrare_tip === 'santier' && !form.livrare_site_id) { showToast('Alege șantierul de livrare.', 'error'); return false }
-    return true
+    if (!form.furnizor_id) { showToast('Alege furnizorul (sau adaugă-l cu „＋ Nou").', 'error'); return null }
+    const rep = valideazaRepere(linii, REPERE_COMANDA)
+    if (!rep.ok) { showToast(rep.eroare, 'error'); return null }
+    if (form.livrare_tip === 'santier' && !form.livrare_site_id) { showToast('Alege șantierul de livrare.', 'error'); return null }
+    return rep.valide.map(v => v.linie)
   }
 
   const save = async (apoiTrimite) => {
-    if (!valid()) return
+    const deSalvat = valid()
+    if (!deSalvat) return
     setSaving(true)
     try {
       let comandaId = comanda?.id
@@ -663,7 +669,7 @@ function ComandaFormModal({ comanda, proiecte, furnizoriList, onFurnizorNou, sit
         const { error: eDel } = await supabase.from('comenzi_furnizor_linii').delete().eq('comanda_furnizor_id', comandaId)
         if (eDel) throw eDel
       }
-      const rows = liniiValide.map((l, i) => ({
+      const rows = deSalvat.map((l, i) => ({
         comanda_furnizor_id: comandaId,
         denumire: l.denumire.trim(),
         um: l.um.trim() || null,

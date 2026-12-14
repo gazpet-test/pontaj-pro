@@ -765,7 +765,9 @@ class Comparare(unittest.TestCase):
         pol = json.loads((pathlib.Path(__file__).with_name('protocol.json')).read_text(encoding='utf-8'))['arbitru']
         # versiunea curenta = ultima admisa; cele vechi raman admise doar ca istoric (deciziile deja platite raman valabile):
         # arb-v1 -> arb-v2 (15.10.2026) -> arb-v3 (16.10.2026, regula 10 diacritice)
-        self.assertEqual(pol['prompt_versiuni_admise'], ['arb-v1', 'arb-v2', _re.search(r"PROMPT_VERSIUNE = '([^']+)'", ts).group(1)])
+        # + varianta cozii OCR locale (10.12.2026): versiunea din prompt.ts + instructiunea de format (arbitraj.SUFIX_LOCAL), ultima
+        v = _re.search(r"PROMPT_VERSIUNE = '([^']+)'", ts).group(1)
+        self.assertEqual(pol['prompt_versiuni_admise'], ['arb-v1', 'arb-v2', v, v + '-local1'])
         # cascada (15.10.2026): modelele admise = cele doua din edge (arbitrul Sonnet + filtrul Haiku), in aceasta ordine, precedate de
         # istoric: claude-sonnet-5 (arbitrul pana la 17.10.2026; deciziile deja platite pe el raman valabile, ca arb-v1)
         self.assertEqual(pol['modele_admise'], ['claude-sonnet-5', _re.search(r"MODEL_ARBITRU = '([^']+)'", ts).group(1), _re.search(r"MODEL_FILTRU = '([^']+)'", ts).group(1)])

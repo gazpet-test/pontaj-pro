@@ -200,7 +200,7 @@ export function grupeazaDocumente(documente) {
 // numără obiectele /Type /Page; dacă lipsesc (PDF cu object streams) → null și se introduce manual.
 export function paginiDinBytes(bytes) {
   let s = ''
-  const CH = 1 << 20
+  const CH = 8192   // apply() cu 1 MB de argumente depășea stiva în Chrome (peste ~120k): orice PDF > ~120 KB ieșea „fără pagini” (TKT-2026-0399)
   for (let i = 0; i < bytes.length; i += CH) s += String.fromCharCode.apply(null, bytes.subarray(i, i + CH))
   const pagini = (s.match(/\/Type\s*\/Page(?![A-Za-z])/g) || []).length
   if (pagini > 0) return pagini

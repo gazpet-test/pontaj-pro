@@ -1,0 +1,7 @@
+# Allow-list revizuita: trei corpuri, dreptul claselor si cele doua politici.
+functie	functie public.fn_sud_clase_anuleaza(bigint,integer,text)	schimbat
+functie	functie public.fn_sud_clase_confirma(bigint,integer,jsonb)	schimbat
+functie	functie public.fn_sud_clase_incarca(bigint,text,text,text,jsonb)	schimbat
+functie	functie public.fn_sud_drept_clase(bigint)	creat
+politica	politica storage.objects.sud_doc_incarcare	schimbat
+politica	politica storage.objects.sud_doc_r_ins	schimbat
