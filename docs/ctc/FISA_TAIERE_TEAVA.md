@@ -32,7 +32,7 @@ Un singur model în Excel (Lot 1, T11), plus fișe scanate (Lot 1, mai multe tro
 - **Lungimea inițială** a țevii există doar dacă seria e în magazie (`magazie_bucati`, recepție / sold inițial). Din seriile izometriei Lot 1 se găsesc acolo 245.
 - **Capătul (AD / DB)** nu există nicăieri în ERP.
 - **Data tăierii** nu există nicăieri în ERP.
-- **Neconcordanțe**: 3 serii din Lot 1 au suma bucăților montate peste 12,6 m, adică ori seria e scrisă greșit, ori sunt două țevi cu aceeași serie. Generatorul le arată ca problemă și nu le tratează ca țevi valide.
+- **Neconcordanțe**: 3 serii din Lot 1 au suma bucăților montate peste 12,6 m. Asta e un SEMNAL de anomalie (serie scrisă greșit, două țevi cu aceeași serie sau altceva), nu o dovadă. Celelalte serii nu devin „valide” doar pentru că nu depășesc pragul.
 
 Concluzie: „datele vin din tăierile deja înregistrate” = din izometrie (bucățile montate, cu seria și sudurile lor), plus lungimea inițială din magazie, unde există. Restul se completează de om în fereastră sau rămâne gol vizibil.
 
@@ -41,14 +41,62 @@ Concluzie: „datele vin din tăierile deja înregistrate” = din izometrie (bu
 - **Rândurile din I) ȚEAVA INIȚIALĂ**: seria și L inițial (din magazie, dacă există; altfel scris de om, altfel gol).
 - **Rândurile din II) TĂIETURI**:
   - **câte un rând pe bucată montată**, cu seria și L montat, „TRONSON n” (din pachet) și sudurile (vezi „Sudurile unei bucăți”);
-  - **„DEPOZIT”** cu restul = L inițial − suma bucăților montate, DOAR dacă L inițial e cunoscut și restul e > 0;
-  - **rest < 0** (bucățile depășesc L inițial) = problemă afișată, iar fișa nu se generează pentru acea serie;
+  - **restul nemontat** = L inițial − suma bucăților montate, DOAR dacă L inițial e cunoscut. Diferența nu dovedește unde e bucata (depozit, pierdere la tăiere, date incomplete), deci rândul apare cu destinația PROPUSĂ „DEPOZIT”, iar CTC / omul o confirmă sau o schimbă în fereastră (DEPOZIT / altă destinație scrisă / fără rând). Neconfirmată = fișa rămâne „cu lipsuri” și generarea ei e oprită;
+  - **rest negativ** (bucățile depășesc L inițial cu mai mult de toleranță) = problemă, iar fișa nu se generează pentru acea serie;
   - **capătul AD / DB**: scris de om pe fiecare rând, altfel gol. Ordinea bucăților pe țeavă nu se poate deduce din ERP.
-- **TOTAL**: suma lungimilor rândurilor; trebuie să fie egală cu L inițial (cu toleranță de 1 cm), altfel avertisment.
+- **TOTAL**: suma lungimilor rândurilor tipărite (reguli numerice mai jos).
 - **Antetul**:
   - proiectul din cartea CTC (denumirea obiectivului) și numărul lucrării, câmp comun în fereastră (ERP nu îl are, ca la PVLA);
   - data, scrisă de om (implicit goală).
 - **Câmp lipsă**: celulă goală în PDF, nu „DE COMPLETAT”. Lista lipsurilor apare în rezumatul ferestrei înainte de generare, ca la generatoarele de PVLA.
+
+## Reguli precise (runda 2, după review-ul Jakarinos)
+**Lungimi.**
+- Toate lungimile se calculează în milimetri întregi: metrii din izometrie × 1000, rotunjiți la mm; în magazie, `lungime_mm`, dacă există, altfel `lungime_m` × 1000.
+- O lungime lipsă, zero, negativă sau nenumerică nu se adună. Rândul ei e „lungime necunoscută”, iar fișa e „cu lipsuri”.
+- Tipărirea e în metri, cu două zecimale.
+- **Toleranța**: 10 mm, o singură definiție. Restul nemontat calculat între −10 mm și 0 = rest zero, fără rând de rest. Sub −10 mm = problemă.
+- **TOTAL** se tipărește doar când toate lungimile fișei sunt cunoscute. Altfel celula rămâne goală, iar lipsa apare în rezumat.
+
+**Identitatea țevii (seria).**
+- **Normalizarea**: majuscule, fără spații sau cratime de capăt. Aceeași regulă ca `serie_canon` din registrul magaziei (migrarea izometriei E2A).
+- **Domeniul**: proiectul cărții.
+- **Bucățile**: rândurile `executie_tevi` de tip „teava” cu seria normalizată egală, din pachetele proiectului, în orice stare a pachetului. Starea fiecărui pachet se afișează, iar pachetele „draft” sunt marcate.
+- **Potrivirea în magazie**: o rădăcină a registrului (fără `parinte_id`) din proiect, cu `serie_canon` egal.
+  - Exact o potrivire = lungimea inițială propusă, cu sursa „magazie (id)”.
+  - Zero potriviri = necunoscută.
+  - Mai multe potriviri (`dezambiguare` diferit) = ambiguă: nu se alege nimic, omul alege sau scrie.
+- **Semnalul „serie dublă”** = suma bucăților > 12,6 m fără lungime inițială cunoscută, sau o potrivire ambiguă. E anomalie afișată: fișa nu se generează până nu decide omul.
+
+**Sudurile** (ipoteză, de confirmat).
+- „Anterior” = rândul cu `poz_in_pachet` imediat mai mic din ACELAȘI pachet, dintre TOATE rândurile pachetului (nu doar cele ale seriei), orice tip. Egalitatea de poziție se departajează după `id`.
+- Lipsa rândului anterior, a codului lui de sudură sau o poziție dublă = celălalt capăt gol, cu lipsa în rezumat.
+- Ordinea din pachet nu dovedește vecinătatea fizică: regula rămâne PROPUNERE corectabilă în fereastră, până la confirmarea CTC.
+
+**Ce poate scrie omul** în fereastră, doar pentru sesiunea ferestrei; nimic nu se salvează în afara ciornei PDF:
+- lungimea inițială (când lipsește sau e ambiguă);
+- capetele AD / DB, pe fiecare rând (altă valoare = eroare de validare);
+- destinația restului;
+- sudurile;
+- data.
+
+Fiecare valoare arată sursa ei: ERP / scrisă / propusă. Generarea e oprită cât există o problemă sau o propunere neconfirmată pe o fișă bifată.
+
+**Citirea.**
+- **Ce se citește**: toate pachetele proiectului și TOATE rândurile lor (pentru serii și pentru rândul anterior). Keyset pe `(pachet_id, poz_in_pachet, id)` pentru rânduri și pe `id` pentru pachete, până la pagina goală.
+- **Erori de citire**:
+  - o pagină care nu avansează sau atinge plafonul = eroare;
+  - o citire parțială nu produce nicio fișă.
+- **Magazia** se citește pe bucăți `.in()` din seriile normalizate (cu plafon = eroare).
+  - Un rezultat gol NU înseamnă „nu există”: când RLS poate ascunde rânduri (`fn_izo_citire` pe proiect), lungimea rămâne „necunoscută (fără acces la registru sau lipsă)”.
+  - O eroare de interogare = eroare vizibilă.
+  - Fără granturi, politici sau RPC-uri noi; proba se face cu un cont CTC non-owner.
+- **Revalidarea**: înaintea atașării se recitesc sursele fișelor bifate și se compară amprenta lor (rândurile, lungimile, pachetele, potrivirea din magazie). La diferență nu se atașează nimic, ca la arhiva autorizațiilor F0.
+- **Token de generație (L24)** pe orice încărcare și acțiune: schimbarea proiectului, a cărții, a tronsonului sau a seriei, închiderea ferestrei, generarea.
+
+**PDF-ul.**
+- O pagină A4 pe fișă.
+- O fișă care nu încape (multe bucăți) = măsurată înainte, ca la PVLA, și refuzată cu motivul. Nu se taie.
 
 ## Sudurile unei bucăți (de confirmat cu CTC)
 - **Convenția propusă**: o bucată are două capete sudate. Ele se scriu „sudura rândului ANTERIOR din pachet – sudura rândului bucății”.
@@ -73,7 +121,11 @@ Același tipar ca generatoarele PVLA (#1418–#1420):
   Omul bifează ce generează.
 - **Câmpuri comune**: numărul lucrării și data.
 - **Rezumatul**: câte fișe, câte cu lipsuri (L inițial, capete, sudura celuilalt capăt), câte cu probleme (rest < 0, serie dublă).
-- **Generarea**: un PDF cu câte o pagină pe fișă, atașat ca ciornă nesemnată pe poziția din carte (vezi mai jos), pe aceeași cale (`ataseazaCiorna`), sau doar descărcat dacă nu există poziție.
+- **Generarea**: un PDF cu câte o pagină pe fișă.
+  - **Cu poziție**: atașat ca ciornă nesemnată pe poziția din carte, pe aceeași cale (`ataseazaCiorna`). Asta e o SCRIERE: urcare în Storage + actualizarea poziției, cu CAS, refuz pe documentul pus de om și rezultat necunoscut tratat distinct.
+  - **Fără poziție**: doar descărcare (nicio scriere).
+  - Tipul nou se adaugă explicit în recunoașterea pozițiilor (`tipGenerare`) și în `TIPURI_GENERARE`.
+  - Căutarea directă pe serie produce doar descărcare. Pe o poziție de tronson se atașează fișele țevilor cu cel puțin o bucată pe acel tronson; pe o poziție generală, fișele alese.
 - **Citirea**:
   - toată, keyset până la pagina goală (L23);
   - o citire eșuată = eroare vizibilă, nu listă goală (L18);
