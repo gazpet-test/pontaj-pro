@@ -16,6 +16,7 @@ import { estePozitieIzolatie, TIP_IZOLATIE } from './ctcGenerareIzolatie.js'
 import { estePozitieProtectie, TIP_PROTECTIE } from './ctcGenerareProtectie.js'
 import { tipMaterial, TIP_PVRC } from './ctcGenerarePvrc.js'
 import { esteTabelSudori, TIP_SUDORI } from './ctcTabelSudori.js'
+import { estePozitiePat, TIP_PAT } from './ctcGenerarePat.js'
 
 export const TIPURI_GENERARE = {
   tabel_sudura: { titlu: 'Tabel de execuție a sudurilor', fisier: 'Tabel_executie_suduri' },
@@ -25,6 +26,7 @@ export const TIPURI_GENERARE = {
   [TIP_PROTECTIE]: { titlu: 'PV verificare protecție mecanică', fisier: 'PV_verificare_protectie_mecanica' },
   [TIP_PVRC]: { titlu: 'PVRC materiale', fisier: 'PVRC_materiale' },
   [TIP_SUDORI]: { titlu: 'Tabel sudori autorizați', fisier: 'Tabel_sudori_autorizati' },
+  [TIP_PAT]: { titlu: 'PVLA pat de pământ mărunțit', fisier: 'PVLA_pat_pamant' },
 }
 export const PREFIX_CIORNA = 'CIORNA_'
 export const DIR_GENERAT = 'generat'
@@ -52,6 +54,7 @@ export function tipGenerare(doc) {
   // după cele două de mai sus (o denumire care le potrivea păstrează tipul de dinainte)
   if (estePozitieIzolatie(doc.denumire_document)) return TIP_IZOLATIE
   if (estePozitieProtectie(doc.denumire_document)) return TIP_PROTECTIE
+  if (estePozitiePat(doc.denumire_document)) return TIP_PAT
   return null
 }
 
