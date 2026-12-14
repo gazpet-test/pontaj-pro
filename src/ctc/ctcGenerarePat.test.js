@@ -102,6 +102,15 @@ describe('PDF', () => {
     for (const p of pagini) expect(p.match(/<div data-nume="1"[^>]*><\/div>/g)).toHaveLength(2)
     expect(pagini[0]).toContain('OBIECTIVUL:</b> „Obiectiv test”')
   })
+  it('texte lungi (300 de caractere) ajung întregi în pagină; o pagină care nu încape = eroarea randării, propagată (nu tăiată)', async () => {
+    const lung = 'x'.repeat(300)
+    const rs = valideazaRanduri([{ data: 'D', identificare: lung, fel: 'subtraversare', obiect: lung }]).ok
+    let pag = null
+    await genereazaPdfPat({ randuri: rs, tronsonNr: 1, randeaza: async (p) => { pag = p; return { blob: {}, pagini: 1 } } })
+    expect(pag[0].split(lung).length - 1).toBe(2)
+    await expect(genereazaPdfPat({ randuri: rs, randeaza: async () => { throw new Error('PV-ul 1 nu încape pe o pagină A4.') } })).rejects.toThrow(/nu încape/)
+    expect(valideazaRanduri([{ data: '', identificare: '', fel: 'subtraversare', obiect: '', numar: '' }]).erori[0].mesaj).toBe('lipsește data')
+  })
   it('fără rânduri = eroare, nu PDF gol', async () => {
     await expect(genereazaPdfPat({ randuri: [] })).rejects.toThrow(/niciun PV/)
     expect(paginaPvPatHtml({ data: 'd', identificare: 'i', fel: 'fir' }, {})).toContain('PROCES - VERBAL PENTRU VERIFICAREA CALITĂȚII LUCRĂRILOR CE DEVIN ASCUNSE')

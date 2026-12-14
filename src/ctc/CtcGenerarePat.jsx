@@ -23,6 +23,7 @@ export default function CtcGenerarePat({ carte, doc, profile, onClose, onAtasat,
   const [lipire, setLipire] = useState({ text: '', erori: [], adaugate: null })
   const [baza, setBaza] = useState({ stare: 'incarc' })
   const [tronsonId, setTronsonId] = useState(null)
+  // numărul proiectului și planșa: ERP nu le are azi (cartea CTC nu are câmpul, tronsonul din Execuție nu are planșa) → se scriu aici; lipsă = puncte + avertisment
   const [comune, setComune] = useState({ proiect: '', plansa: '', grosime: String(cfg.grosimeImplicita) })
   const [semnatari, setSemnatari] = useState({ sefSantier: '', controlor: '' })   // doar numele, tipărite sub rubrici; fără valori implicite
   const [lucru, setLucru] = useState(null)
@@ -62,14 +63,18 @@ export default function CtcGenerarePat({ carte, doc, profile, onClose, onAtasat,
 
   const oprit = baza.stare !== 'gata' ? 'se încarcă' : baza.drept === null ? 'Dreptul de scriere în cartea CTC / accesul la proiect nu s-a putut verifica: reîncearcă.'
     : baza.drept !== true ? 'Nu ai drept de editare în cartea CTC sau acces la proiectul ei în Execuție.' : !dec.permis ? dec.motiv : !tronson ? 'Alege tronsonul din Execuție.'
-      : validare.erori.length ? `Rândul ${validare.erori[0].index + 1}: ${validare.erori[0].mesaj}.`
+      : lipire.erori.length ? 'Lipirea are linii respinse: corectează-le în câmp și apasă din nou „Adaugă din text” (sau golește câmpul).'
+        : validare.erori.length ? `Rândul ${validare.erori[0].index + 1}: ${validare.erori[0].mesaj}.`
         : !grosime.ok ? grosime.mesaj
           : rezumat.gol ? 'Adaugă rândurile (din PV-urile de săpătură).' : null
 
+  // lipirea e ATOMICĂ (review #1418): cu o singură linie respinsă nu se adaugă nimic și textul rămâne în câmp, ca după corectare să se relipească tot
+  // o dată (fără rânduri dublate și fără un set incomplet generat între timp); fără erori, toate liniile intră și câmpul se golește
   const lipeste = () => {
     const p = parseazaLipire(lipire.text)
+    if (p.erori.length) { setLipire(x => ({ ...x, erori: p.erori, adaugate: 0 })); return }
     if (p.randuri.length) setRanduri(x => (tabelGol(x) ? p.randuri : [...x, ...p.randuri]))
-    setLipire({ text: p.erori.length ? lipire.text : '', erori: p.erori, adaugate: p.randuri.length })
+    setLipire({ text: '', erori: [], adaugate: p.randuri.length })
   }
 
   const genereaza = async () => {
@@ -147,10 +152,10 @@ export default function CtcGenerarePat({ carte, doc, profile, onClose, onAtasat,
           <div data-lipire="1" style={{ border: `1px solid ${G.border}`, borderRadius: 10, padding: '8px 10px', marginBottom: 10, fontSize: 12.5 }}>
             <div style={{ fontWeight: 700, marginBottom: 4 }}>Lipește rânduri</div>
             <div style={{ fontSize: 11.5, color: G.dim, marginBottom: 4 }}>O linie pe PV, câmpurile separate prin TAB (din tabel) sau „;”: data ; identificare ; fel (fir / subtraversare, gol = fir) ; obiect ; număr</div>
-            <textarea data-lipire-text="1" value={lipire.text} disabled={!!lucru} rows={4} onChange={e => setLipire(x => ({ ...x, text: e.target.value }))} style={{ ...inputSt, width: '100%', boxSizing: 'border-box', fontFamily: 'monospace', fontSize: 12 }} />
+            <textarea data-lipire-text="1" value={lipire.text} disabled={!!lucru} rows={4} onChange={e => setLipire(x => ({ ...x, text: e.target.value, erori: e.target.value.trim() ? x.erori : [] }))} style={{ ...inputSt, width: '100%', boxSizing: 'border-box', fontFamily: 'monospace', fontSize: 12 }} />
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
               <button data-lipeste="1" onClick={lipeste} disabled={!!lucru || !lipire.text.trim()} style={btn(G.ctc)}>Adaugă din text</button>
-              {lipire.adaugate != null && <span style={{ fontSize: 11.5, color: G.dim }}>{lipire.adaugate} rânduri adăugate{lipire.erori.length ? `, ${lipire.erori.length} linii respinse (textul a rămas în câmp)` : ''}</span>}
+              {lipire.adaugate != null && <span style={{ fontSize: 11.5, color: lipire.erori.length ? G.yellow : G.dim }}>{lipire.erori.length ? `nimic adăugat: ${lipire.erori.length} linii respinse (textul a rămas în câmp, corectează și apasă din nou)` : `${lipire.adaugate} rânduri adăugate`}</span>}
             </div>
             {lipire.erori.map((e, i) => <div key={i} data-eroare-lipire={e.linie} style={{ fontSize: 11.5, color: G.yellow }}>• linia {e.linie}: {e.mesaj}</div>)}
           </div>

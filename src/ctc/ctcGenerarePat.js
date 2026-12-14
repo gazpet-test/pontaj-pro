@@ -56,13 +56,13 @@ export function parseazaLipire(text) {
 }
 
 // ── 4. validarea rândurilor din fereastră ──
-// → { ok:[{ data, identificare, fel, obiect, numar, index }], erori:[{ index, mesaj }] }; ordinea = ordinea din tabel; un rând complet gol se sare
+// → { ok:[{ data, identificare, fel, obiect, numar, index }], erori:[{ index, mesaj }] }; ordinea = ordinea din tabel; un rând neatins (gol, „fir”) se sare
 export function valideazaRanduri(randuri) {
   const ok = [], erori = []
   ;(randuri || []).forEach((r, i) => {
     const data = txt(r?.data), identificare = txt(r?.identificare), obiect = txt(r?.obiect), numar = txt(r?.numar)
     const fel = FELURI[r?.fel] ? r.fel : null
-    if (!data && !identificare && !obiect && !numar) return            // rând gol (încă necompletat): nu e PV și nu e eroare
+    if (!data && !identificare && !obiect && !numar && (r?.fel ?? 'fir') === 'fir') return   // rând neatins (gol, felul implicit): nu e PV și nu e eroare
     if (!data) return erori.push({ index: i, mesaj: 'lipsește data' })
     if (!identificare) return erori.push({ index: i, mesaj: 'lipsește identificarea (km / porțiune)' })
     if (!fel) return erori.push({ index: i, mesaj: 'alege felul (fir / subtraversare)' })
