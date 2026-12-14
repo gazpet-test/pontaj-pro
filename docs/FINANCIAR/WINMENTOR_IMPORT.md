@@ -176,5 +176,7 @@ SHA-uri finale in sectiunea 10 (1a 6e63c068..., 1c 975f541a...; 1b si reveniri n
    persistat) = schimbare de migratie -> SHA nou 1a, ciclu clona + runda Jak. F1 nu atinge acest SQL.
 2. **Tranzitie cron (hash diferit dupa schimbarea caii)** - un import creat cu calea de baza si ramas in `procesare` ar primi CONFLICT_CERERE la reluare cu codul F1. In realitate NU exista astfel de importuri: migrarile 1a/1b/1c nu sunt
    aplicate, edge-urile contab-expert-* nu sunt deployate, jobul cron nu exista. CONDITIE DE LIVRARE: F1 se deployaza IMPREUNA cu edge-urile #1293 (acelasi release); niciodata edge-urile #1293 fara F1 urmate de F1 mai tarziu pe o baza cu importuri
-   in procesare. Daca s-ar intampla totusi, importurile ramase in `procesare` > 1 h sunt invalidate de jobul de timeout (spec 3) si cronul le recreeaza cu calea noua; nu e nevoie de curatare manuala.
+   in procesare. Daca premisa ar fi incalcata: importurile ramase in `procesare` > 1 h sunt invalidate de jobul de timeout (spec 3), dar cronul NU le recreeaza singur (sare peste importurile `invalid`, iar acelasi `cerere_id` ramane legat de hash-ul vechi) - recuperarea e UMANA: se reia incarcarea cu un `cerere_id` nou (butonul de preluare din mail / incarcare manuala). La livrare se verifica explicit ca nu exista importuri vechi si ca nu se proceseaza cu edge-urile vechi intre etapele release-ului.
 Obiectul orfan al unei reluari refuzate cu alt tip (cale determinista) = risc operational acceptat; curatarea doar dupa reconciliere cu referintele din contab_expert_importuri.storage_path.
+
+**Verdict Jak F1 (runda 3, 15.12.2026): GO cu conditii** pe codul 791c9d38 + documentatie, separat de decizia privind suma de storno din SQL-ul 1a (a owner-ului).
