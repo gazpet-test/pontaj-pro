@@ -42,8 +42,8 @@ pe (societate, luna) (I2) - NU se schimba cheia lock-ului.
 ## 3. Retrimitere si variante (regulile v5.1 raman; B corectat)
 Decizia o ia omul la activare; eticheta de pozitie se calculeaza de **o singura functie server-side** (fata de activul lunii) si intra in `context_aprobare`
 (deci in `review_hash`), impreuna cu identitatea activului comparat; activarea revalideaza sub lock (`CONFLICT_STALE` daca activul s-a schimbat).
-- Acelasi sha: DUPLICAT (refuz, exista). Intermediar cu perioada mai mare: EXTINDERE. Intermediar cu perioada <= activul: **nu se refuza la creare**; la activare
-  cere `confirm_regresie_fata_de` (v5.1 par. 7.3). Final peste intermediar: FINALIZARE. Final peste final, alt sha: REVIZIE cu motiv (exista).
+- Acelasi sha: DUPLICAT (refuz, exista). Intermediar cu perioada mai mare: EXTINDERE. Intermediar cu perioada STRICT MAI MICA decat activul: **nu se refuza la creare**; la activare
+  cere `confirm_regresie_fata_de` (v5.1 par. 7.3; SQL-ul 1a cere confirmarea doar la perioada strict mai mica). Perioada EGALA cu alt sha = corectie informativa ("aceeasi perioada"); regula "cere motiv" ramane D-E. Final peste intermediar: FINALIZARE. Final peste final, alt sha: REVIZIE cu motiv (exista).
 - **IERARHIE (intermediar dupa final activ): refuz LA ACTIVARE**, conform v5.1; poate fi afisat mai devreme ca avertisment, nu ca refuz la creare.
 - Mail cu subiect ambiguu: nu se preia automat, apare in "de clarificat". Subiectul e continut extern: orientativ; perioada din fisier are prioritate.
 - Reguli NOI propuse de Rocky (motiv la corectie cu aceeasi perioada, "final trimis prea devreme", blocant pe documente dupa luna) sunt decizii
