@@ -65,7 +65,7 @@ export default function CtcGenerarePvlaLiber({ tip, carte, doc, profile, onClose
     const t = ++tokMas.current
     if (!tronson || !validare.ok.length) { setMasurare({ stare: 'gata', lungi: [] }); return }
     const ctx = { tronsonNr: tronsonDinCod(tronson.cod), proiect: comune.proiect, plansa: comune.plansa, obiectiv: antetDocument(carte, tronson).obiectiv, semnatari }
-    setMasurare(m => ({ ...m, stare: 'masoara' }))
+    setMasurare({ stare: 'masoara', lungi: [] })   // rezultatul vechi nu rămâne afișat cât se măsoară din nou (review #1420 r3)
     Promise.resolve().then(() => masoara(validare.ok.map(r => paginaPvLiberHtml(r, ctx, cfg))))
       .then(nr => { if (t === tokMas.current && viu.current) setMasurare({ stare: 'gata', lungi: (nr || []).map(k => validare.ok[k - 1]?.index + 1).filter(Boolean) }) })
       .catch(() => { if (t === tokMas.current && viu.current) setMasurare({ stare: 'eroare', lungi: [] }) })
