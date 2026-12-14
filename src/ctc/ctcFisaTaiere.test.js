@@ -109,7 +109,8 @@ describe('lipirea lungimilor (atomică)', () => {
 })
 
 // client fals: tabele cu filtre eq / is / in / gt / or, order + limit; `peste` = câte rânduri în plus întoarce o pagină (simulează trunchierea / abaterea)
-const fals = (tabele, { peste = 0, faraAvans = false, eroare = null } = {}) => ({
+const fals = (tabele, { peste = 0, faraAvans = false, eroare = null, drept = true } = {}) => ({
+  rpc: async (nume) => (nume !== 'fn_izo_citire' ? { data: null, error: { message: 'neașteptat' } } : drept === 'eroare' ? { data: null, error: { code: '42501', message: 'x' } } : { data: drept, error: null }),
   from: (t) => {
     const f = []; let lim = 1e9
     const q = {
@@ -152,6 +153,9 @@ describe('citirea paginată', () => {
     expect(r.fise.find(f => f.serie === 'SA').L.sursa).toBe('ambigua')
     expect(r.fise.find(f => f.serie === 'SB').L.sursa).toBe('necunoscuta')
     await expect(citesteDateTaiere(fals(t, { eroare: 'magazie_bucati' }), 5)).rejects.toThrow(/refuzat/)
+    // dreptul de citire în Izometrie se întreabă explicit: fals = fără drept (nu „nicio bucată”), eroare = eroare
+    await expect(citesteDateTaiere(fals(t, { drept: false }), 5)).rejects.toThrow(/Fără drept de citire/)
+    await expect(citesteDateTaiere(fals(t, { drept: 'eroare' }), 5)).rejects.toThrow(/Fără drept de citire/)
   })
 })
 

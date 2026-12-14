@@ -68,7 +68,9 @@ export default function CtcFisaTaiere({ carte, onClose, citeste = citesteDateTai
   }, [date, alegere])
   const rez = useMemo(() => (date.stare === 'gata' && serii ? construiesteFise({ ...date, lScrise: lMap, serii }) : { fise: [], faraSerie: 0 }), [date, serii, lMap])
   const rezumat = useMemo(() => rezumatFise(rez), [rez])
-  const bifate = useMemo(() => rez.fise.filter(f => f.stare !== 'blocata' && !debifate.has(f.serie)), [rez, debifate])
+  // „bifată” = nedebifată de om (inclusiv o fișă blocată: blocarea NU o scoate tăcut din PDF, ci oprește generarea până o corectează sau o debifează omul)
+  const bifateToate = useMemo(() => rez.fise.filter(f => !debifate.has(f.serie)), [rez, debifate])
+  const bifate = useMemo(() => bifateToate.filter(f => f.stare !== 'blocata'), [bifateToate])
   const obiectiv = carte?.denumire_obiectiv || ''
 
   // măsurarea paginilor bifate (aceeași machetă ca PDF-ul), cu token
@@ -86,7 +88,8 @@ export default function CtcFisaTaiere({ carte, onClose, citeste = citesteDateTai
     if (p.erori.length) { setLipire(x => ({ ...x, erori: p.erori, adaugate: 0 })); return }
     const prezente = new Set(rez.fise.map(f => f.serie))
     const straine = [...p.valori.keys()].filter(s => !prezente.has(s)).length
-    setLScrise(x => { const y = { ...x }; for (const [s, mm] of p.valori) y[s] = metriText(mm); return y })
+    // mm întregi → metri EXACȚI (până la 3 zecimale), fără rotunjire la cm (review #1422 cod P1: 12,401 nu devine 12,40)
+    setLScrise(x => { const y = { ...x }; for (const [s, mm] of p.valori) y[s] = String(mm / 1000).replace('.', ','); return y })
     setLipire({ text: '', erori: [], adaugate: p.valori.size, straine })
   }
 
@@ -94,11 +97,12 @@ export default function CtcFisaTaiere({ carte, onClose, citeste = citesteDateTai
   const refFoto = useRef('')
   refFoto.current = JSON.stringify({ s: bifate.map(f => f.serie), l: lScrise, n: numarLucrare, a: alegere })
 
-  const blocateBifate = rez.fise.filter(f => f.stare === 'blocata' && !debifate.has(f.serie))
+  const blocateBifate = bifateToate.filter(f => f.stare === 'blocata')
   const oprit = date.stare !== 'gata' ? (date.stare === 'eroare' ? 'Citirea a eșuat: nicio fișă.' : 'se încarcă')
     : lipire.erori.length ? 'Lipirea lungimilor are linii respinse: corectează-le sau golește câmpul.'
       : lInvalide.length ? `Lungime scrisă invalidă la seria ${lInvalide[0]} (metri > 0).`
-        : !bifate.length ? 'Alege un tronson sau o serie și bifează cel puțin o fișă.'
+        : blocateBifate.length ? `Fișa ${blocateBifate[0].serieAfisata} e blocată (bucățile depășesc lungimea inițială): corectează L sau debifeaz-o.`
+          : !bifate.length ? 'Alege un tronson sau o serie și bifează cel puțin o fișă.'
           : masurare.stare === 'masoara' ? 'se măsoară paginile'
             : masurare.lungi.length ? `Fișa ${masurare.lungi[0]} nu încape pe o pagină A4.` : null
 
@@ -154,10 +158,10 @@ export default function CtcFisaTaiere({ carte, onClose, citeste = citesteDateTai
                 <thead><tr style={{ color: G.dim, textAlign: 'left' }}><th style={{ padding: 4 }} /><th>Serie</th><th>Bucăți / tronsoane</th><th>L inițial</th><th>Sursa</th><th>Depozit</th><th>Stare</th></tr></thead>
                 <tbody>{rez.fise.map(f => (
                   <tr key={f.serie} data-fisa={f.serie} style={{ borderTop: `1px solid ${G.border}` }}>
-                    <td style={{ padding: 4 }}><input type="checkbox" data-bifa={f.serie} disabled={!!lucru || f.stare === 'blocata'} checked={f.stare !== 'blocata' && !debifate.has(f.serie)}
+                    <td style={{ padding: 4 }}><input type="checkbox" data-bifa={f.serie} disabled={!!lucru} checked={!debifate.has(f.serie)}
                       onChange={e => setDebifate(x => { const y = new Set(x); e.target.checked ? y.delete(f.serie) : y.add(f.serie); return y })} /></td>
                     <td>{f.serieAfisata}</td>
-                    <td>{f.bucati.length} · {f.tronsoane.join(', ')}{f.bucati.some(b => b.stare_pachet === 'draft') ? ' · pachet draft' : ''}</td>
+                    <td>{f.bucati.length} · {f.tronsoane.join(', ')}<span data-stari-pachete={f.serie} style={{ color: G.dim }}> · pachete: {[...new Set(f.bucati.map(b => b.stare_pachet || 'fără stare'))].join(', ')}</span></td>
                     <td><input data-l={f.serie} value={lScrise[f.serie] ?? ''} placeholder={f.L.sursa === 'magazie' ? metriText(f.L.mm) : 'm'} disabled={!!lucru} maxLength={12}
                       onChange={e => setLScrise(x => ({ ...x, [f.serie]: e.target.value }))} style={{ ...inputSt, width: 70, padding: '3px 6px' }} /></td>
                     <td style={{ color: G.dim }}>{SURSE[f.L.sursa] || f.L.sursa}</td>
