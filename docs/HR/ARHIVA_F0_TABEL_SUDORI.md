@@ -21,11 +21,12 @@ Regula nouă stă într-un modul pur nou, `src/ctc/ctcSudoriPerioada.js` (L19). 
   - persoanele, inclusiv inactive și externe;
   - autorizațiile de sudor vii, cu `data_emitere`, `data_expirare`, `fara_expirare` și `inlocuita` (boolean);
   - toate poansoanele cu `de_la`, `pana_la`, `stare`.
-- **`employees`**: `hire_date` și `termination_date`, citite doar pentru `employee_id`-urile din lista de mai sus.
+- **`employees`**: `id`, `active`, `hire_date` și `termination_date`, citite doar pentru `employee_id`-urile din lista de mai sus.
   - Se citesc pe bucăți `.in()`; o listă care atinge plafonul serverului = eroare (L23).
-  - Coloanele sunt citibile de `authenticated` (verificat în BD live pe 14.12.2026). F0 citește NUMAI aceste două coloane și `id`.
+  - Coloanele sunt citibile de `authenticated` (politică SELECT + GRANT pe coloane, verificat în BD live pe 14.12.2026). F0 citește NUMAI aceste patru coloane.
+  - Un `employee_id` care lipsește din răspuns = „perioada în firmă necunoscută” pentru el.
   - O citire refuzată sau eșuată = „perioada în firmă necunoscută”, afișată, nu ascunsă (L18).
-- **`executie_proiecte`**: `data_start` și `data_termen` ale proiectului cărții (`carte.proiect_id`).
+- **`executie_proiecte`**: `data_start` și `data_termen` ale proiectului cărții (`carte.proiect_id`). Dacă citirea eșuează sau proiectul lipsește, nu există valoare implicită: câmpurile rămân goale, se cer manual, iar motivul se afișează.
 
 ## Perioada lucrării (decizia 2)
 - **Implicit**: începutul = `data_start` al proiectului; sfârșitul = ziua de azi în `Europe/Bucharest` (L17), dacă `data_termen` e în viitor sau lipsește, altfel `data_termen`.
@@ -33,6 +34,7 @@ Regula nouă stă într-un modul pur nou, `src/ctc/ctcSudoriPerioada.js` (L19). 
 - **Modificabilă**: două câmpuri de dată în fereastră, cu motivul valorii implicite afișat lângă ele („din proiect: început …; sfârșit = azi”).
 - **Validare**:
   - început lipsă (proiect fără `data_start` și câmp gol) = blocaj „alege începutul lucrării”;
+  - sfârșit golit de om = blocaj „alege sfârșitul lucrării” (nu revine tacit la valoarea implicită);
   - sfârșit < început = blocaj;
   - sfârșitul în viitor = blocaj („nu se pot lista sudori pentru zile viitoare”).
 - **La schimbarea perioadei** sau a cărții, lista se recalculează din aceeași citire. Rezultatele unei citiri vechi se ignoră (token de generație, L24).
@@ -45,20 +47,27 @@ Regula nouă stă într-un modul pur nou, `src/ctc/ctcSudoriPerioada.js` (L19). 
 ## Perioada efectivă a unui poanson
 **Formula**: perioada efectivă = intersecția dintre `de_la`–`pana_la` și perioada în firmă a titularului:
 - **angajat cu ambele date**: intersecția cu `hire_date`–`termination_date`;
-- **angajat cu `hire_date` lipsă sau `termination_date` lipsă, dar inactiv**: capătul lipsă e **necunoscut**. Intersecția folosește doar capetele cunoscute, iar rândul primește marcajul „perioada în firmă incompletă”;
+- **angajat activ, fără `termination_date`**: sfârșitul în firmă e deschis, deci cunoscut;
+- **angajat cu `hire_date` lipsă, sau inactiv fără `termination_date`**: capătul lipsă e **necunoscut**. Intersecția folosește doar capetele cunoscute, iar rândul primește marcajul „perioada în firmă incompletă”;
+- **angajat lipsă din răspunsul `employees` sau citire eșuată**: perioada în firmă e **necunoscută**, cu marcajul „perioada în firmă necunoscută”;
 - **extern** (perioadele de lucru apar abia în F3): perioada în firmă e **necunoscută**. Se folosește doar perioada poansonului, iar rândul primește marcajul „extern: perioada la noi necunoscută”.
 
-**Cazuri speciale**:
-- poanson început după plecarea titularului = **conflict**, afișat; nu intră ca implicit;
-- poanson „retrasa” = nu intră deloc (retragerea = greșeală de registru).
+**Cazuri speciale** — NU sunt candidați și nu se pot bifa:
+- **poansonul început după plecarea titularului**: intersecția e vidă; apare în lista separată **„Registru de corectat”**, cu motivul „început după plecare”;
+- **intervalul inversat** (`pana_la` < `de_la` în registru): apare în aceeași listă, cu motivul „interval inversat”;
+- **poansonul „retrasa”**: nu apare (retragerea = greșeală de registru).
+
+„Registru de corectat” e doar o listă de informare sub tabel, nu în PDF.
 
 ## Candidați și sudori confirmați
 - **Candidat** = un poanson care nu e „retrasa”, a cărui perioadă efectivă intersectează perioada lucrării. Intersecția: `de_la ≤ sfârșit_lucrare` și (`pana_la` gol sau `pana_la ≥ început_lucrare`).
   - Un om cu mai multe poansoane candidate apare cu fiecare poanson, ca azi (un rând = un poanson).
 - **Fereastra** arată toți candidații, bifați implicit, cu perioada efectivă pe lucrare. CTC debifează ce nu intră.
   - Doar rândurile bifate intră în PDF: confirmarea că omul a sudat e umană.
-  - Rândurile cu marcaje („incompletă”, „extern: necunoscută”, „conflict”) apar NEbifate implicit, cu motivul afișat.
-- **Lista „de completat”** (sub tabel, nu în PDF): persoanele cu autorizație de sudor vie, dar fără poanson candidat. Arată ultimul lor poanson, cu perioada, sau „niciun poanson în registru”, ca CTC să completeze registrul.
+  - **Rândurile incerte** apar NEbifate implicit, cu motivul afișat. Un rând e incert dacă are unul dintre marcajele „perioada în firmă incompletă”, „perioada în firmă necunoscută” sau „extern: perioada la noi necunoscută”.
+- **Lista „de completat”** (sub tabel, nu în PDF): persoanele cu autorizație de sudor vie, dar fără poanson candidat, ca CTC să completeze registrul.
+  - Fiecare arată „ultimul poanson”: cel cu `de_la` maxim; la egalitate, `id` maxim. Retrasele se iau în calcul, marcate „retras”.
+  - Fără niciun poanson în registru apare „niciun poanson în registru”.
 
 ## Autorizația implicită a unui rând (valabilitate istorică)
 **Perioada de acoperit** = perioada efectivă a rândului pe lucrare, adică intersecția cu perioada lucrării; capetele necunoscute se înlocuiesc cu capetele lucrării.
@@ -73,7 +82,11 @@ Regula nouă stă într-un modul pur nou, `src/ctc/ctcSudoriPerioada.js` (L19). 
 - o autorizație înlocuită NU se alege implicit, chiar dacă datele ei o arată „acoperă”;
 - apare în listă cu marcajul „înlocuită (data înlocuirii necunoscută)” și se poate alege manual.
 
-**Implicit se aleg** toate autorizațiile neînlocuite cu starea „acoperă”, ca azi (un sudor poate avea mai multe procedee). Dacă nu există niciuna, rândul nu are autorizație implicită. Motivul se afișează pe rând: „acoperă doar …”, „necunoscută”, „înlocuită”, „nicio autorizație”.
+**Rând incert**: stările de mai sus se calculează pe intervalul PRESUPUS (capetele necunoscute înlocuite cu cele ale lucrării) și se afișează cu sufixul „(pe perioadă presupusă)”.
+- Pe un rând incert NU se alege nicio autorizație implicit, nici după ce omul îl bifează.
+- Alegerea rămâne manuală, iar marcajul rămâne vizibil.
+
+**Implicit se aleg**, doar pe rândurile sigure, toate autorizațiile neînlocuite cu starea „acoperă”, ca azi (un sudor poate avea mai multe procedee). Dacă nu există niciuna, rândul nu are autorizație implicită. Motivul se afișează pe rând: „acoperă doar …”, „necunoscută”, „înlocuită”, „nicio autorizație”.
 
 **Alegerea manuală** a unei autorizații care nu „acoperă” se păstrează. Marcajul ei rămâne vizibil în fereastră, dar nu se tipărește pe PDF; PDF-ul nu poartă comentarii.
 
@@ -81,11 +94,26 @@ Regula nouă stă într-un modul pur nou, `src/ctc/ctcSudoriPerioada.js` (L19). 
 
 ## Ce rămâne neschimbat
 - Calea de scriere pe poziție (`decizieCiorna` / `ataseazaCiorna`, CAS, refuz pe documentul pus de om).
-- Verificarea „lista sudorilor = registrul de poansoane”, citit separat.
-  - Se extinde de la „mulțimea poansoanelor active” la „mulțimea poansoanelor nu retrase”, ca un poanson închis sau unul nou între citiri să dea eroare, nu un tabel nepotrivit.
+- **Revalidarea înainte de atașare** (înlocuiește verificarea de azi pe mulțimea id-urilor poansoanelor active).
+  - **Recitire**: imediat înaintea generării, programul recitește toate sursele (funcția, `employees` pentru aceleași id-uri, proiectul).
+  - **Amprenta** se calculează pe toate câmpurile folosite:
+    - poansoanele cu `id`, `cod`, titular, `de_la`, `pana_la`, `stare`;
+    - autorizațiile cu `id`, numărul, `data_emitere`, `data_expirare`, `fara_expirare`, `inlocuita`, procedeul;
+    - `employees` cu `id`, `active`, `hire_date`, `termination_date`;
+    - proiectul cu `data_start` și `data_termen` (dacă valorile implicite au fost folosite);
+    - perioada lucrării aleasă.
+  - **Comparația**: amprenta trebuie să fie egală cu cea a citirii afișate.
+  - **La diferență sau eroare** nu se generează nimic: fereastra spune „datele s-au schimbat de la afișare; verifică din nou”. Ea arată noua citire și păstrează alegerile după regula de mai jos.
+  - **Ce prinde**: închiderea unui poanson (același id, alt `pana_la`), o autorizație nouă sau modificată și o plecare înregistrată între timp.
+- **Bifele și alegerile manuale la recalculare** (schimbarea perioadei sau o citire nouă):
+  - se păstrează pe cheie (id-ul poansonului; id-ul autorizației în rând) cât rândul sau autorizația există în continuare;
+  - un rând sau o autorizație dispărută își pierde alegerea, iar fereastra arată „N alegeri nu mai sunt valabile”;
+  - un rând nou apare cu regula implicită (sigur = bifat, incert = nebifat).
+  - Schimbarea cărții resetează tot (fereastra e pe carte).
 - Fără migrare, fără RPC, fără drepturi noi.
 
 ## Teste (tabel comun de cazuri, `ctcSudoriPerioada.test.js`, plus fereastra în jsdom)
+Fiecare caz are rezultatul așteptat scris independent (date sintetice).
 1. **Perioada lucrării**:
    - implicit cu termen în trecut (= termen);
    - termen în viitor sau lipsă (= azi);
@@ -95,8 +123,12 @@ Regula nouă stă într-un modul pur nou, `src/ctc/ctcSudoriPerioada.js` (L19). 
    - azi calculat în `Europe/Bucharest` la 23:30 UTC (ziua următoare în România).
 2. **Perioada efectivă**:
    - poanson deschis după plecare se oprește la plecare;
-   - poanson început după plecare = conflict;
+   - poanson început după plecare = „Registru de corectat”, nu candidat;
+   - interval inversat = „Registru de corectat”;
+   - angajat activ fără sfârșit = sigur, cu sfârșit deschis;
+   - inactiv fără sfârșit = „incompletă”;
    - angajat fără `hire_date` = „incompletă”;
+   - angajat lipsă din `employees` sau citire eșuată = „necunoscută”;
    - extern = „necunoscută”;
    - retras = exclus.
 3. **Candidați**:
@@ -113,10 +145,22 @@ Regula nouă stă într-un modul pur nou, `src/ctc/ctcSudoriPerioada.js` (L19). 
    - lipsă emitere / expirare = „necunoscută”;
    - expirare înaintea emiterii = „necunoscută”;
    - înlocuită care acoperă = nu implicită, marcată;
+   - pe un rând incert, o autorizație care „acoperă” pe perioada presupusă = afișată cu sufix, nealeasă implicit (nici după bifare);
+   - emisă după început vs emisă după sfârșit: „acoperă doar” vs „nu acoperă”, cazuri distincte;
    - alegerea manuală se păstrează.
 6. **Sudorul plecat** (cazul care a declanșat cererea): angajat inactiv cu poanson închis în perioada lucrării și autorizația valabilă atunci, dar expirată azi. Rezultat: intră bifat, cu autorizația aleasă.
 7. **Citirea**:
    - `employees` refuzat sau eșuat = marcaj „necunoscută”, nu excludere și nici „valabil”;
-   - registrul schimbat între citiri = eroare;
-   - schimbarea perioadei în timpul unei citiri ignoră rezultatul vechi.
+   - **revalidarea** oprește generarea și reafișează:
+     - același id de poanson cu alt `pana_la`;
+     - `data_emitere` schimbată;
+     - `termination_date` setată după afișare;
+   - **bifele și alegerile** după recalculare:
+     - păstrate pe cheie;
+     - rând dispărut = alegere pierdută, cu notă;
+     - alegerea manuală marcată rămâne vizibilă până la generare;
+   - **schimbarea perioadei sau a cărții** în timpul unei citiri ignoră rezultatul vechi;
+   - **proiectul necitit**: perioada se cere manual;
+   - **sfârșitul golit**: blocaj;
+   - **lista „de completat”**: egalitatea pe `de_la` e rezolvată pe `id`.
 8. **Paritate**: tabelul de cazuri de la 2–5 rulează pe funcția pură și pe rândurile ferestrei.
