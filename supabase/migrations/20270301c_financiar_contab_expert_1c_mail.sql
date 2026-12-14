@@ -149,6 +149,7 @@ BEGIN
     JOIN pg_proc p2 ON lower(p2.proname) = lower(w[1]) AND p2.oid <> p.oid
    WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('contab_expert_intern_mail_context', 'contab_expert_intern_mail_stari')
      AND p2.pronamespace NOT IN ('pg_catalog'::regnamespace, 'information_schema'::regnamespace)
+     AND NOT EXISTS (SELECT 1 FROM pg_proc c0 WHERE c0.pronamespace = 'pg_catalog'::regnamespace AND lower(c0.proname) = lower(p2.proname))  -- apelul fara schema se rezolva intai in pg_catalog (sum / avg etc. din extensii, ex. pgvector, nu sunt apelate)
      AND p2.oid IS DISTINCT FROM to_regprocedure('auth.uid()') AND p2.oid IS DISTINCT FROM to_regprocedure('public.contab_expert_drept(uuid, text)');
   IF v_alt IS NOT NULL
      OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('contab_expert_intern_mail_context', 'contab_expert_intern_mail_stari')

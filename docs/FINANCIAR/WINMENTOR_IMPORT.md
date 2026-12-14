@@ -94,3 +94,18 @@ Reveniri (ROLLBACK): 791cb960... -> f43ea9b4..., 4475cc83... -> 1c6d22af..., 5e2
 Verificat: dupa inlocuirea inversa 20270301 -> 20270208 fiecare artefact are exact SHA-ul vechi (SQL identic, doar numarul difera); suita PGlite 252/252 verde
 pe numele noi; testele vitest 77/77. GO-urile Jak r4 (BD) / r6 (mail) raman dovada istorica pentru continutul revizuit; livrarea reia aprobarea pe artefactele noi
 (SHA-uri noi, baseline si manifest L15 pe clona la zi), cu o runda scurta Jak pe diff. Versiunea finala se alege peste maximul live la momentul livrarii.
+
+## 9. Proba pe clona PG 17.6 cu pgvector real (14.12.2026, prin runner; nimic pe productie)
+Clona: 127.0.0.1:5434 (max migrare 20270220120000, cu 8 migrari in urma productiei; fara date -> import sintetic pus temporar, scos la final; GLOBAL initial = final = f87c6e6b...).
+Rezultate: manifest 1a pe clona = lista revizuita + 1 rand specific clonei (membru contab_owner <- postgres acordat de supabase_admin); apply 1a/1b/1c prin runner OK;
+dry-run de comportament 1b (poarta, staging, activare, RLS, scriere) TOT OK cu ROLLBACK; reveniri 1c/1b/1a prin runner cu amprenta GLOBALA identica cu cea initiala;
+reaplicare 1a/1b/1c OK. Jurnale: paw-data\out\winmentor_clona\.
+Defecte gasite DOAR pe PG real (PGlite nu are pgvector si nu ruleaza gate-ul 0e):
+1. **P1 corectat in acest commit (1a si 1c)**: postconditia "functiile contab_ cheama doar auth.uid() si contab_*" potrivea lexical `sum(` cu agregatele pgvector
+   extensions.sum(vector/halfvec); pe productie (pgvector instalat) migrarea s-ar fi refuzat. Corectie: se ignora numele care exista si in pg_catalog (apelul fara
+   schema se rezolva intai acolo). SHA nou 1a fb270208..., 1c bac55e39....
+2. **P1 NECORECTAT (de reparat de Rocky, apoi review Jak)**: gate-ul permanent 0e (scripts/control_0e.sql) marcheaza cele 7 functii expuse ale lui 1a
+   (contab_expert_activeaza / respinge / derogare, contab_mapare_seteaza, contab_clasif_seteaza / confirma, contab_perimetru_confirma) pentru ca textul lor contine
+   `set_config` (marcajul contab.op). Runnerul iese cu cod 30 (migrare comisa, livrare neconsiderata incheiata). Directie: marcajul trece printr-o functie interna
+   contab_op_marcaj(text) (DEFINER, doar contab_owner), iar functiile expuse n-o mai contin in text; actualizeaza inventarul (44 -> 45), manifestele L15, testele.
+3. Nota: rollback-ul lui 1a a durat 1780 ms din plafonul de 2000 ms pe clona; pe productie probabil mai mult -> decizie de plafon (cum la L15 v2 anterior).
