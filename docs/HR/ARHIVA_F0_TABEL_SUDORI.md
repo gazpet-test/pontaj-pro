@@ -17,7 +17,7 @@ Regula „sudori pe perioada lucrării” e folosită azi doar de generatorul �
 Regula nouă stă într-un modul pur nou, `src/ctc/ctcSudoriPerioada.js` (L19). Orice document de calitate viitor care listează sudori îl folosește pe acesta, iar tabelul comun de cazuri din teste se rulează pe fiecare consumator.
 
 ## Surse (toate deja accesibile rolului CTC)
-- **`fn_ctc_sudori_persoane()`**, neschimbată:
+- **`fn_ctc_sudori_persoane()`**, neschimbată (rezultat nepaginat; dacă numărul de rânduri atinge plafonul serverului = eroare vizibilă, chiar dacă verificarea separată a poansoanelor coincide; altfel s-ar putea pierde persoanele care au doar autorizații, din lista „de completat”, L23):
   - persoanele, inclusiv inactive și externe;
   - autorizațiile de sudor vii, cu `data_emitere`, `data_expirare`, `fara_expirare` și `inlocuita` (boolean);
   - toate poansoanele cu `de_la`, `pana_la`, `stare`.
@@ -30,7 +30,8 @@ Regula nouă stă într-un modul pur nou, `src/ctc/ctcSudoriPerioada.js` (L19). 
 
 ## Perioada lucrării (decizia 2)
 - **Implicit**: începutul = `data_start` al proiectului; sfârșitul = ziua de azi în `Europe/Bucharest` (L17), dacă `data_termen` e în viitor sau lipsește, altfel `data_termen`.
-  - Motivul: o lucrare în curs are sudori până azi; una terminată, până la termen.
+  - `data_termen` e termenul PLANIFICAT, nu dovada că lucrarea s-a terminat: e o presupunere, afișată ca atare („sfârșit = termen planificat”), și se poate modifica.
+  - Motivul: o lucrare în curs are sudori până azi; una cu termenul trecut, până la termen, dacă omul nu alege altfel.
 - **Modificabilă**: două câmpuri de dată în fereastră, cu motivul valorii implicite afișat lângă ele („din proiect: început …; sfârșit = azi”).
 - **Validare**:
   - început lipsă (proiect fără `data_start` și câmp gol) = blocaj „alege începutul lucrării”;
@@ -76,7 +77,11 @@ Necunoscutul nu se transformă niciodată în „fals” sau într-o dată sigur
 „Registru de corectat” e doar o listă de informare sub tabel, nu în PDF.
 
 ## Candidați și sudori confirmați
-- **Candidat** = un poanson care nu e „retrasa”, a cărui perioadă efectivă intersectează perioada lucrării. Intersecția: `de_la ≤ sfârșit_lucrare` și (`pana_la` gol sau `pana_la ≥ început_lucrare`).
+- **Candidat** = un poanson care nu e „retrasa”, nu e în „Registru de corectat” și a cărui perioadă EFECTIVĂ E intersectează perioada lucrării. Formula (o singură definiție, L19) folosește capetele efective:
+  - `început_E` cunoscut: `început_E ≤ sfârșit_lucrare`;
+  - `început_E` necunoscut: se folosește limita inferioară cunoscută `de_la` (`de_la ≤ sfârșit_lucrare`). Ea poate doar exclude sigur; dacă nu exclude, rândul e incert.
+  - `sfârșit_E` deschis sau `sfârșit_E ≥ început_lucrare`.
+  - Exemplu: `de_la` înaintea lucrării, dar `hire_date` după sfârșitul lucrării → `început_E` = `hire_date` > sfârșit_lucrare → NU e candidat.
   - Un om cu mai multe poansoane candidate apare cu fiecare poanson, ca azi (un rând = un poanson).
 - **Fereastra** arată toți candidații, bifați implicit, cu perioada efectivă pe lucrare. CTC debifează ce nu intră.
   - Doar rândurile bifate intră în PDF: confirmarea că omul a sudat e umană.
@@ -198,11 +203,15 @@ Fiecare caz are rezultatul așteptat scris independent (date sintetice).
    - **reconfirmare**:
      - rând sigur bifat explicit, devenit incert → „de reconfirmat”, generare oprită;
      - autorizație aleasă implicit, devenită parțială → implicitul se recalculează (nu mai e aleasă);
+     - autorizație aleasă implicit, devenită înlocuită → nu mai e aleasă, marcată „înlocuită”;
+     - `de_la` înaintea lucrării, cu `hire_date` după sfârșitul lucrării → nu e candidat (formula pe capete efective);
+     - funcția sursă atinge plafonul serverului → eroare, nu listă tăiată;
      - aceeași, aleasă explicit → „de reconfirmat”;
    - **revalidare**:
      - redenumirea persoanei între afișare și atașare → abandon;
      - modificare în timpul generării PDF-ului → abandon, prins de recitirea de după generare;
      - eroare la recitire → previzualizare „neverificată”, atașare blocată;
      - registrul de poansoane trunchiat sau cu paginare blocată → eroare;
+   - **paritate și acces** (executate înaintea livrării, nu doar prescrise): matricea comună rulează pe modulul pur și pe fereastră, în CI-ul local (vitest + jsdom), iar rezultatul se trece în PR.
    - **acces**: înaintea livrării, proba manuală cu un cont CTC non-owner (rol `authenticated`) arată că `employees` (cele 4 coloane) și sursele se citesc. Rezultatul se trece în PR.
 8. **Paritate**: tabelul de cazuri de la 2–5 rulează pe funcția pură și pe rândurile ferestrei.
