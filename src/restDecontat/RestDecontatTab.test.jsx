@@ -81,14 +81,14 @@ domObligatoriu('RestDecontatTab (jsdom + react-dom)', () => {
     expect(reincearca).toHaveBeenCalledTimes(1)
   })
 
-  it('obiectele și lipsurile peste plafonul serverului (max-rows 300 < pas 1000): toate, offset-ul avansează cu rândurile primite, numărul total verificat (L23)', async () => {
+  it('obiectele și lipsurile peste plafonul serverului (max-rows 300 < pas 1000): toate, offset-ul avansează cu rândurile primite, numărul total verificat (L23)', { timeout: 20_000 }, async () => {   // 1.250 de obiecte, pana până la 10 s
     const ob = Array.from({ length: 1250 }, (_, i) => ({ ...OBIECTE[0], obiect_cod: `O${String(i).padStart(4, '0')}` }))
     const obiecte = [...ob, { ...OBIECTE[2], baza_valoare: ob.length * 2000, decontat_valoare: ob.length * 1700, rest_valoare: ob.length * 300 }]
     const lipsuri = Array.from({ length: 1100 }, (_, i) => ({ proiect_id: 1, tip: 'sl_fara_detaliu', referinta: `SL ${String(i).padStart(4, '0')}` }))
     const { client, st } = clientFals({ tabele: { v_executie_rest_decontat: ARTICOLE, v_executie_rest_decontat_obiect: obiecte, v_executie_rest_decontat_lipsuri: lipsuri,
       executie_situatii_plata: SLP, executie_proiecte: PROIECTE }, plafon: 300 })
     const u = await monteaza(<RestDecontatTab proiectId={1} codProiect="T1" client={client} drept={DREPT_TOT} />)
-    await u.pana(() => u.d.querySelector('[data-totaluri-proiect]'), 120)
+    await u.pana(() => u.d.querySelector('[data-totaluri-proiect]'), 10_000)   // ms (pana e pe timp din 14.12; înainte: 120 de ture)
     expect(u.camp('obiectul').querySelectorAll('option').length).toBe(1250 + 1)
     expect(u.d.querySelector('[data-lipsuri]').textContent).toContain('Lipsuri (1100)')
     expect(u.d.querySelector('[data-incoerent]')).toBe(null)                 // proiect = suma TUTUROR obiectelor (niciunul pierdut)

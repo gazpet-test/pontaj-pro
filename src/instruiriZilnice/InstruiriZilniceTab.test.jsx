@@ -354,12 +354,16 @@ dom('InstruiriZilniceTab (jsdom + react-dom)', () => {
     const u = await monteaza(clientFals({ zi: ZI_CONF(), semnaturi: SEM_GOL }), { canEdit: false }); expect(u.q('trimite-acum')).toBeNull()
   })
   it('„Trimite acum” pe un dosar din altă zi: cere confirmare explicită (dialog); refuzul = nimic trimis; acceptul = apel cu confirma_tarziu = true', async () => {
+    // ceasul fixat: „altă zi” față de dosarul din 14.12 (fără asta testul pica pe 14.12 înainte de 09:00, în fereastra automată)
+    vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-12-15T10:00:00Z'))
+    try {
     const c = clientFals({ zi: ZI_CONF(), semnaturi: SEM_GOL }); const u = await monteaza(c)
     u.d.defaultView.confirm = () => false
     await u.apasa(u.q('trimite-acum')); expect(c.apeluri.filter(a => a[0] === 'functions:instruiri-trimite')).toHaveLength(0)
     u.d.defaultView.confirm = () => true
     await u.apasa(u.q('trimite-acum'))
     expect(c.apeluri.find(a => a[0] === 'functions:instruiri-trimite')[1]).toEqual({ zi_id: 99, confirma_tarziu: true }); expect(u.q('mesaj').textContent).toMatch(/trimise pe mail/)
+    } finally { vi.useRealTimers() }
   })
   it('„Trimite acum”: serverul cere confirmare (409) → se întreabă o dată și se reia cu confirma_tarziu = true; eroarea serverului rămâne vizibilă', async () => {
     let n = 0
