@@ -52,6 +52,22 @@ Regula nouă stă într-un modul pur nou, `src/ctc/ctcSudoriPerioada.js` (L19). 
 - **angajat lipsă din răspunsul `employees` sau citire eșuată**: perioada în firmă e **necunoscută**, cu marcajul „perioada în firmă necunoscută”;
 - **extern** (perioadele de lucru apar abia în F3): perioada în firmă e **necunoscută**. Se folosește doar perioada poansonului, iar rândul primește marcajul „extern: perioada la noi necunoscută”.
 
+**Regula generală a perioadei efective** E = [început_E, sfârșit_E]:
+- `început_E` = max(`de_la`, `hire_date`), dacă `hire_date` e cunoscut; altfel e necunoscut, cu limita inferioară cunoscută `de_la`;
+- `sfârșit_E` = min(`pana_la`, `termination_date`), luând în calcul doar capetele cunoscute și existente; gol = deschis.
+
+**E vidă sigur** (pe capete cunoscute, `început_E` > `sfârșit_E`) = nu e candidat. Apare în „Registru de corectat”, cu motivul concret:
+- „început după plecare”;
+- „încheiat înainte de angajare”.
+
+**Perioada de angajare inversată** (`termination_date` < `hire_date`): toate poansoanele persoanei merg în „Registru de corectat”, cu motivul „perioadă de angajare inversată”. Nu se calculează nimic pe ea.
+
+**Candidatura cu un capăt necunoscut** se decide doar pe capetele cunoscute:
+- `de_la` ≤ sfârșit_lucrare;
+- sfârșitul cunoscut (`pana_la` / `termination_date`, dacă există) ≥ început_lucrare.
+
+Necunoscutul nu se transformă niciodată în „fals” sau într-o dată sigură: rândul devine **incert**.
+
 **Cazuri speciale** — NU sunt candidați și nu se pot bifa:
 - **poansonul început după plecarea titularului**: intersecția e vidă; apare în lista separată **„Registru de corectat”**, cu motivul „început după plecare”;
 - **intervalul inversat** (`pana_la` < `de_la` în registru): apare în aceeași listă, cu motivul „interval inversat”;
@@ -95,8 +111,9 @@ Regula nouă stă într-un modul pur nou, `src/ctc/ctcSudoriPerioada.js` (L19). 
 ## Ce rămâne neschimbat
 - Calea de scriere pe poziție (`decizieCiorna` / `ataseazaCiorna`, CAS, refuz pe documentul pus de om).
 - **Revalidarea înainte de atașare** (înlocuiește verificarea de azi pe mulțimea id-urilor poansoanelor active).
-  - **Recitire**: imediat înaintea generării, programul recitește toate sursele (funcția, `employees` pentru aceleași id-uri, proiectul).
+  - **Recitire**: DUPĂ generarea PDF-ului și ÎNAINTE de atașare (ca azi), programul recitește toate sursele (funcția, `employees` pentru aceleași id-uri, proiectul și registrul de poansoane, de mai jos). O modificare făcută în timpul generării e astfel prinsă.
   - **Amprenta** se calculează pe toate câmpurile folosite:
+    - persoana: `nume`, `firma` (ca amprenta de azi) și orice alt câmp tipărit sau folosit la ordonare;
     - poansoanele cu `id`, `cod`, titular, `de_la`, `pana_la`, `stare`;
     - autorizațiile cu `id`, numărul, `data_emitere`, `data_expirare`, `fara_expirare`, `inlocuita`, procedeul;
     - `employees` cu `id`, `active`, `hire_date`, `termination_date`;
@@ -104,12 +121,22 @@ Regula nouă stă într-un modul pur nou, `src/ctc/ctcSudoriPerioada.js` (L19). 
     - perioada lucrării aleasă.
   - **Comparația**: amprenta trebuie să fie egală cu cea a citirii afișate.
   - **La diferență sau eroare** nu se generează nimic: fereastra spune „datele s-au schimbat de la afișare; verifică din nou”. Ea arată noua citire și păstrează alegerile după regula de mai jos.
-  - **Ce prinde**: închiderea unui poanson (același id, alt `pana_la`), o autorizație nouă sau modificată și o plecare înregistrată între timp.
-- **Bifele și alegerile manuale la recalculare** (schimbarea perioadei sau o citire nouă):
-  - se păstrează pe cheie (id-ul poansonului; id-ul autorizației în rând) cât rândul sau autorizația există în continuare;
-  - un rând sau o autorizație dispărută își pierde alegerea, iar fereastra arată „N alegeri nu mai sunt valabile”;
-  - un rând nou apare cu regula implicită (sigur = bifat, incert = nebifat).
-  - Schimbarea cărții resetează tot (fereastra e pe carte).
+  - **Ce prinde**: închiderea unui poanson (același id, alt `pana_la`), o autorizație nouă sau modificată, o plecare înregistrată între timp și o redenumire.
+  - **Eroare la recitire**: previzualizarea rămâne afișată, marcată „neverificată”, cu eroarea; atașarea e blocată până la o recitire reușită. Nu se pretinde o „citire nouă” care nu există.
+  - **Limita declarată**: comparația din client urmată de scrierea separată a ciornei lasă o fereastră mică între verificare și atașare. F0 o acceptă: ciorna e nesemnată și se verifică de om înainte de semnare. O garanție atomică ar cere un RPC sau o migrare nouă, cu „da”-ul owner-ului, și nu e în F0.
+- **Completitudinea registrului de poansoane** (înlocuiește verificarea de azi pe id-urile active):
+  - o citire separată din `ctc_poansoane`, filtrată `stare <> 'retrasa'`, keyset pe `id`, pagină cu pagină până la pagina goală;
+  - mulțimea (`id`, `pana_la`, `stare`) trebuie să fie egală cu cea din funcție;
+  - plafon sau paginare care nu avansează = eroare, nu listă tăiată (L23).
+- **Alegerile explicite vs valorile implicite**:
+  - fereastra ține DOAR ce a schimbat omul (bifă / debifare pe rând, autorizații alese / scoase), pe cheie (id-ul poansonului; id-ul autorizației);
+  - valorile implicite se recalculează la fiecare schimbare a datelor sau a perioadei (sigur = bifat, cu autorizațiile care acoperă; incert = nebifat, fără autorizație).
+- **Alegeri afectate**: o alegere explicită pe un rând sau o autorizație a cărei stare s-a schimbat de la alegere rămâne, dar e marcată **„de reconfirmat”**. Generarea e oprită până când omul o confirmă sau o anulează. Starea se poate schimba astfel:
+  - rândul sigur a devenit incert;
+  - autorizația nu mai „acoperă” sau a devenit „înlocuită”;
+  - perioada efectivă s-a schimbat.
+- **Alegeri dispărute**: o alegere pe un rând sau o autorizație care nu mai există se pierde, iar fereastra arată „N alegeri nu mai sunt valabile”.
+- **Schimbarea cărții** resetează tot (fereastra e pe carte).
 - Fără migrare, fără RPC, fără drepturi noi.
 
 ## Teste (tabel comun de cazuri, `ctcSudoriPerioada.test.js`, plus fereastra în jsdom)
@@ -162,5 +189,20 @@ Fiecare caz are rezultatul așteptat scris independent (date sintetice).
    - **schimbarea perioadei sau a cărții** în timpul unei citiri ignoră rezultatul vechi;
    - **proiectul necitit**: perioada se cere manual;
    - **sfârșitul golit**: blocaj;
-   - **lista „de completat”**: egalitatea pe `de_la` e rezolvată pe `id`.
+   - **lista „de completat”**: egalitatea pe `de_la` e rezolvată pe `id`;
+   - **intervale**:
+     - angajare inversată → „Registru de corectat”, cu motivul;
+     - poanson încheiat înainte de angajare → „Registru de corectat”;
+     - `hire_date` necunoscut cu `pana_la` înaintea lucrării → nu e candidat;
+     - `hire_date` necunoscut cu `pana_la` în lucrare → incert;
+   - **reconfirmare**:
+     - rând sigur bifat explicit, devenit incert → „de reconfirmat”, generare oprită;
+     - autorizație aleasă implicit, devenită parțială → implicitul se recalculează (nu mai e aleasă);
+     - aceeași, aleasă explicit → „de reconfirmat”;
+   - **revalidare**:
+     - redenumirea persoanei între afișare și atașare → abandon;
+     - modificare în timpul generării PDF-ului → abandon, prins de recitirea de după generare;
+     - eroare la recitire → previzualizare „neverificată”, atașare blocată;
+     - registrul de poansoane trunchiat sau cu paginare blocată → eroare;
+   - **acces**: înaintea livrării, proba manuală cu un cont CTC non-owner (rol `authenticated`) arată că `employees` (cele 4 coloane) și sursele se citesc. Rezultatul se trece în PR.
 8. **Paritate**: tabelul de cazuri de la 2–5 rulează pe funcția pură și pe rândurile ferestrei.
