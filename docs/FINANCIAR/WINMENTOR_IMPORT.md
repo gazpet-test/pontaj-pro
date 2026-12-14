@@ -121,9 +121,9 @@ Manifest 1a pe clona = 414 obiecte (lista revizuita + rand specific clonei: memb
 SHA-256 artefacte (head 344d3252):
 | Artefact | SHA-256 |
 |---|---|
-| 20270301a (1a) | ed3bd72bfee151fc1219dd1f063ef144e0a86b3fa1a9070cecbd08059f6d39dd |
+| 20270301a (1a) | 50837dc8220067bcb0686e53fbe9406a1c6391e8be70ae6e44b0e1c7e57e66ac |
 | 20270301b (1b) | 3cc7084d7d2c5cff3073172d551026b67f5386109b908c7d94880e8762f92de0 |
-| 20270301c (1c) | 5177dfc95cb62faa05bd9e0a0c1a33b9087bc66f44e5145805be2ebbaf23b241 |
+| 20270301c (1c) | fb730b9427bfdcc9290649d6f27e76f277d1edd569fd60c72640d39d59b5e3bc |
 | 1a ROLLBACK | 0f4b38e6251664e327e070a6b63cc3fb11ced5e04986c23d7f327d93e1fb19ff |
 | 1b ROLLBACK | 1c6d22afe281a09b60641ff355d1a817e73d55098c8cdc8ef954c92b8e281336 |
 | 1c ROLLBACK | 565ee80b9ffd2625f3a06d542116352e77147de8e769ac0ea27196c7bcd3af3f |
@@ -136,4 +136,12 @@ Corectie (head dupa acest commit): regexul extrage si calificatorul de schema; a
 apel CALIFICAT -> conteaza functiile din schema numita (ex. extensions.sum). Probe pe clona PG 17.6 cu pgvector real (ROLLBACK, prin manifest): pozitiv (pgvector, apel necalificat sum( ) trece;
 negativ `extensions.sum(1)` in corpul unui RPC = REFUZAT cu postconditie. Ciclul complet (apply / dry-run / reveniri GLOBAL identic / reaplicare / reveniri) cod 0 pe SHA-urile din tabel; PGlite 265/265.
 P2 Jak (contab.op e GUC personalizat: protectia vine din lipsa DML / SET ROLE pentru rolurile API, nu din ACL-ul helperului) - de reconfirmat pe baseline-ul live la livrare.
-SHA-urile 1a si 1c din sectiunea 10 sunt actualizate (1a ed3bd72b..., 1c 5177dfc9...).
+SHA-urile 1a si 1c din sectiunea 10 sunt actualizate (1a 50837dc8..., 1c fb730b94...).
+
+## 12. Runda 2 Jak (NO-GO pe 5a3b517c) si abordarea schimbata
+Jak a gasit ca filtrul schema-aware rata apeluri cu schema citata cu majuscule (lower(w[1])) si pierdea acoperire fata de 0f79a998. Dupa a doua runda NO-GO pe acelasi subiect, abordarea s-a schimbat:
+**regula STRICTA originala** (potrivire dupa nume in toate schemele; orice apel calificat ramane semnalat) cu O SINGURA exceptie ingusta: functie MEMBRA A UNEI EXTENSII (pg_depend deptype 'e') al carei
+nume exista si in pg_catalog (agregatele pgvector sum / avg), apelata FARA schema. Nicio logica de rezolvare a schemei, nicio dependenta de ghilimele / majuscule.
+Probe pe clona PG 17.6 (pgvector real; ROLLBACK prin manifest; obiecte temporare create si sterse): baza curata trece; cu un public.sum(text) real postconditia il semnaleaza (suprasarcina omonima in public prinsa);
+`-- extensions.sum(1)` refuzat; `-- "Ext".f()` (schema citata cu majuscule) refuzat. Ciclul complet apply / dry-run / reveniri (GLOBAL identic) / reaplicare / reveniri = cod 0, PGlite 265/265.
+Limita declarata (P2 Jak, ca la v5.1): garantia e un INVENTAR LEXICAL (forma nume( ) / schema.nume( )); nu rezolva operatori, casturi sau text din comentarii; completeaza revizuirea manuala a corpurilor.
