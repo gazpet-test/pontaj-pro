@@ -1,0 +1,109 @@
+// Teste — generatorul „PVLA pat de pământ mărunțit” (logica pură + macheta HTML). Date sintetice, fără nume / cifre de proiect reale.
+import { describe, it, expect } from 'vitest'
+import { estePozitiePat, felDin, parseazaLipire, valideazaRanduri, grosimeCm, textePvPat, rezumatPat, CONFIG_PAT, TIP_PAT } from './ctcGenerarePat.js'
+import { paginaPvPatHtml, genereazaPdfPat } from './ctcGenerarePatPdf.js'
+import { tipGenerare, TIPURI_GENERARE, decizieCiorna } from './ctcGenerareSudura.js'
+
+describe('poziția', () => {
+  it('denumirea cu / fără diacritice, pe tronson = tipul nou; săpătura și pozițiile generale nu', () => {
+    expect(estePozitiePat('PVLA pat de pământ mărunțit')).toBe(true)
+    expect(estePozitiePat('pvla PAT DE PAMANT maruntit')).toBe(true)
+    expect(estePozitiePat('PVLA săpătură șanț')).toBe(false)
+    expect(tipGenerare({ denumire_document: 'PVLA pat de pământ mărunțit', tronson: 'T4' })).toBe(TIP_PAT)
+    expect(tipGenerare({ denumire_document: 'PVLA pat de pământ mărunțit', tronson: null })).toBe(null)
+    expect(tipGenerare({ denumire_document: 'PVLA săpătură șanț', tronson: 'T4' })).toBe(null)
+    expect(TIPURI_GENERARE[TIP_PAT].fisier).toBe('PVLA_pat_pamant')
+  })
+  it('nu se scrie peste un fișier pus de om; poziția goală („lipsa”) se poate genera', () => {
+    expect(decizieCiorna({ id: 9, status: 'incarcat', sursa: 'upload', fisier_path: 'carte-1/scan_om.pdf', fisier_bucket: 'ctc-documente' }, 1).permis).toBe(false)
+    expect(decizieCiorna({ id: 9, status: 'lipsa', sursa: 'upload', fisier_path: null }, 1)).toEqual({ permis: true, inlocuieste: false })
+  })
+})
+
+describe('lipirea în masă', () => {
+  it('TAB și „;”, spații în plus, linie goală sărită, fel gol = fir, fel necunoscut = eroare pe linie', () => {
+    const t = '27-29.04.2026\tîntre km 10+000 - km 10+850\tfir\n\n 02.07.2026 ; km 11+100 - 11+140 ; Subtraversare ; tubul de protecție și conducta ; 7 \n03.07.2026;km 12+000;\n04.07.2026;km 13+000;canal'
+    const r = parseazaLipire(t)
+    expect(r.randuri).toHaveLength(3)
+    expect(r.randuri[0]).toEqual({ data: '27-29.04.2026', identificare: 'între km 10+000 - km 10+850', fel: 'fir', obiect: '', numar: '' })
+    expect(r.randuri[1]).toEqual({ data: '02.07.2026', identificare: 'km 11+100 - 11+140', fel: 'subtraversare', obiect: 'tubul de protecție și conducta', numar: '7' })
+    expect(r.randuri[2].fel).toBe('fir')
+    expect(r.erori).toEqual([{ linie: 5, mesaj: expect.stringContaining('canal') }])
+  })
+  it('prea multe câmpuri = eroare, nu tăiere', () => {
+    expect(parseazaLipire('a;b;fir;c;d;e').erori[0].mesaj).toMatch(/6 câmpuri/)
+    expect(felDin('SUBTRAVERSARE')).toBe('subtraversare')
+    expect(felDin('')).toBe('fir')
+  })
+})
+
+describe('validarea rândurilor', () => {
+  it('rând fără dată / fără identificare / subtraversare fără obiect = blocaj cu mesaj pe rând; ordinea se păstrează', () => {
+    const v = valideazaRanduri([
+      { data: 'd1', identificare: 'i1', fel: 'fir', obiect: 'ignorat', numar: '' },
+      { data: '', identificare: 'i2', fel: 'fir' },
+      { data: 'd3', identificare: ' ', fel: 'fir' },
+      { data: 'd4', identificare: 'i4', fel: 'subtraversare', obiect: '' },
+      { data: 'd5', identificare: 'i5', fel: 'subtraversare', obiect: 'tub' },
+    ])
+    expect(v.ok.map(r => r.index)).toEqual([0, 4])
+    expect(v.ok[0].obiect).toBe('')
+    expect(valideazaRanduri([{ data: '', identificare: '', fel: 'fir', obiect: '', numar: '' }])).toEqual({ ok: [], erori: [] })   // rândul gol al tabelului
+    expect(v.erori.map(e => [e.index, e.mesaj])).toEqual([[1, 'lipsește data'], [2, expect.stringMatching(/identificarea/)], [3, expect.stringMatching(/obiectul/)]])
+  })
+  it('grosimea: implicit 10; virgulă acceptată; ne-numerică sau <= 0 = eroare', () => {
+    expect(grosimeCm('')).toEqual({ ok: true, valoare: 10 })
+    expect(grosimeCm('12,5')).toEqual({ ok: true, valoare: 12.5 })
+    expect(grosimeCm('abc').ok).toBe(false)
+    expect(grosimeCm('0').ok).toBe(false)
+    expect(grosimeCm('-3').ok).toBe(false)
+  })
+})
+
+describe('textele și rezumatul', () => {
+  const ctx = { tronsonNr: 4, proiect: 'P-TEST', plansa: 'PL-1', grosime: 10 }
+  it('faza la subtraversare conține obiectul, la fir nu; numărul gol = puncte; concluzia cu grosimea', () => {
+    const fir = textePvPat({ data: 'd', identificare: 'i', fel: 'fir', obiect: '', numar: '' }, ctx)
+    const sub = textePvPat({ data: 'd', identificare: 'i', fel: 'subtraversare', obiect: 'tubul X', numar: '12' }, ctx)
+    expect(fir.faza).toBe('execuție pat din pământ mărunțit la șanț conductă - TRONSON 4')
+    expect(sub.faza).toBe('execuție pat din pământ mărunțit la șanț conductă pentru montarea tubul X - TRONSON 4')
+    expect(fir.numar).toBe(CONFIG_PAT.puncte); expect(sub.numar).toBe('12')
+    expect(fir.concluzie).toContain('în grosime de 10 cm')
+    expect(textePvPat({ data: 'd', identificare: 'i', fel: 'fir' }, { ...ctx, grosime: 12.5 }).concluzie).toContain('12,5 cm')
+  })
+  it('proiect / planșă lipsă = puncte + avertisment, nu blocaj', () => {
+    const t = textePvPat({ data: 'd', identificare: 'i', fel: 'fir' }, { tronsonNr: 4 })
+    expect(t.proiect).toBe(CONFIG_PAT.puncte); expect(t.plansa).toBe(CONFIG_PAT.puncte)
+    const v = valideazaRanduri([{ data: 'd', identificare: 'i', fel: 'fir' }, { data: 'd', identificare: 'i', fel: 'subtraversare', obiect: 'o', numar: '3' }])
+    const r = rezumatPat({ validare: v, proiect: '', plansa: ' ', grosime: grosimeCm('') })
+    expect(r).toMatchObject({ nrPv: 2, peFir: 1, peSubtraversari: 1, grosime: 10, gol: false })
+    expect(r.avertismente.join(' ')).toMatch(/proiectului/)
+    expect(r.avertismente.join(' ')).toMatch(/Planșa/)
+    expect(r.avertismente.join(' ')).toMatch(/1 PV-uri fără număr/)
+    expect(rezumatPat({ validare: valideazaRanduri([]), proiect: 'x', plansa: 'y', grosime: grosimeCm('') }).gol).toBe(true)
+  })
+})
+
+describe('PDF', () => {
+  it('o pagină pe rând, în ordinea din tabel; tronsonul pe fază; fără nume implicite; textul escapat', async () => {
+    const randuri = valideazaRanduri([
+      { data: 'D1', identificare: 'km A', fel: 'fir' },
+      { data: 'D2', identificare: 'km B', fel: 'fir' },
+      { data: 'D3', identificare: 'km <C>', fel: 'subtraversare', obiect: 'tub' },
+    ]).ok
+    let pagini = null
+    const r = await genereazaPdfPat({ randuri, tronsonNr: 7, proiect: 'P', plansa: 'PL', grosime: 10, obiectiv: 'Obiectiv test', semnatari: {}, randeaza: async (p) => { pagini = p; return { blob: {}, pagini: p.length } } })
+    expect(r.pagini).toBe(3)
+    expect(pagini.map(p => p.match(/data-data="1">([^<]*)</)[1])).toEqual(['D1', 'D2', 'D3'])
+    expect(pagini[0]).toContain('TRONSON 7')
+    expect(pagini[0]).not.toContain('pentru montarea')
+    expect(pagini[2]).toContain('pentru montarea tub')
+    expect(pagini[2]).toContain('km &lt;C&gt;')
+    for (const p of pagini) expect(p.match(/<div data-nume="1"[^>]*><\/div>/g)).toHaveLength(2)
+    expect(pagini[0]).toContain('OBIECTIVUL:</b> „Obiectiv test”')
+  })
+  it('fără rânduri = eroare, nu PDF gol', async () => {
+    await expect(genereazaPdfPat({ randuri: [] })).rejects.toThrow(/niciun PV/)
+    expect(paginaPvPatHtml({ data: 'd', identificare: 'i', fel: 'fir' }, {})).toContain('PROCES - VERBAL PENTRU VERIFICAREA CALITĂȚII LUCRĂRILOR CE DEVIN ASCUNSE')
+  })
+})
