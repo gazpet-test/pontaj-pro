@@ -175,6 +175,22 @@ describe('reia: tentativa + fișierul din storage', () => {
     expect((await reia({ jwt: 'j', cerere: { sursa_id: 3, cerere_id: CER } }, deps({ rpc: { contab_expert_intern_tentativa: { data: { ok: false, cod: 'STARE_INVALIDA' } } } }))).status).toBe(409)
     expect((await reia({ jwt: 'j', cerere: { sursa_id: 3, cerere_id: CER } }, deps({ acces: [] }))).status).toBe(403)
   })
+  it('P2 (Jakarinos #1425 r1): invalidarea refuzată de BD ({ok:false}) nu e prezentată ca invalid durabil — sha diferit → 500 invalidare_neconfirmata; fișier necitibil → 503 invalidat:false', async () => {
+    const REFUZ = { data: { ok: false, cod: 'STARE_INVALIDA', mesaj: 'doar un import in procesare se poate invalida' } }
+    const d = deps({ fisierStorage: BUN, rpc: { ...RPC_OK, contab_expert_intern_tentativa: { data: { ...TENT.data, sha256_fisier: 'b'.repeat(64) } }, contab_expert_intern_invalideaza: REFUZ } })
+    const r = await reia({ jwt: 'j', cerere: { sursa_id: 3, cerere_id: CER } }, d)
+    expect([r.status, r.body.cod, r.body.cod_bd]).toEqual([500, 'invalidare_neconfirmata', 'STARE_INVALIDA'])
+    const d2 = deps({ rpc: { ...RPC_OK, contab_expert_intern_tentativa: { data: { ...TENT.data, sha256_fisier: 'b'.repeat(64) } }, contab_expert_intern_invalideaza: REFUZ } })
+    const r2 = await reia({ jwt: 'j', cerere: { sursa_id: 3, cerere_id: CER } }, d2)
+    expect([r2.status, r2.body.cod, r2.body.invalidat]).toEqual([503, 'fisier_necitibil', false])
+    const d3 = deps({ rpc: { ...RPC_OK, contab_expert_intern_tentativa: { data: { ...TENT.data, sha256_fisier: 'b'.repeat(64) } }, contab_expert_intern_invalideaza: { data: { ok: true } } } })
+    expect((await reia({ jwt: 'j', cerere: { sursa_id: 3, cerere_id: CER } }, d3)).body).toMatchObject({ cod: 'fisier_necitibil', invalidat: true })
+  })
+  it('P2: parserul refuză și invalidarea întoarce {ok:false} → 500 invalidare_neconfirmata (nu 422 INVALID)', async () => {
+    const d = deps({ rpc: { ...RPC_OK, contab_expert_intern_invalideaza: { data: { ok: false, cod: 'CERERE_INVALIDA', mesaj: 'motiv lipsa' } } } })
+    const r = await propune({ jwt: 'j', cerere: cerere({ bytes: RAU }) }, d)
+    expect([r.status, r.body.cod, r.body.cod_bd]).toEqual([500, 'invalidare_neconfirmata', 'CERERE_INVALIDA'])
+  })
 })
 
 describe('fisier: URL semnat doar după dreptul din BD', () => {

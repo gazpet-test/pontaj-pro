@@ -24,6 +24,23 @@ pe (societate, luna) (I2) - NU se schimba cheia lock-ului.
 - Rapoarte candidate (PRESUPUNERE, de confirmat cu contabilitatea, cu exemple reale puse in paw-data, nu in repo): balanta de verificare, jurnale
   cumparari/vanzari, fisa de cont, stocuri pe gestiuni, imobilizari. Salarii/state de plata: NU se importa in marja (decizie owner D-F).
 - Fiecare parser valideaza intregul contract al celulelor si respinge forme necunoscute; `UNIQUE` pe semnatura se defineste fata de profiluri active/retrase.
+- **F1 (implementat, fara migrare)**: `supabase/functions/_shared/rapoarte/registru.mjs`. Semnatura = sha256 peste JSON-ul canonic `{algoritm: 'antet_v1',
+  foi_vizibile, coloane, antet}`: nr. foilor vizibile; primele 2 randuri ale primei foi vizibile, normalizate cu `norm` din parser (§5.1); coloane = 1 + ultima
+  coloana cu o celula nevida ORIUNDE in foaie. Un singur profil (`wme_analiza_descriptiva_v1`, familia `miscari_dimensiuni`) cu doua semnaturi exacte: antetul din
+  §5.1 (B1 gol) si forma deja acceptata de parser (B1 = "Document"). Forma vine din parser (`SEMNATURA_ANTET`), semnaturile scrise in registru se recalculeaza
+  la validare; coliziune (inclusiv cu un profil retras), cod duplicat sau semnatura neconcordanta = registru invalid, nu se proceseaza nimic. Rezultat:
+  profil | `FORMAT_NECUNOSCUT` | `AMBIGUU` | `REGISTRU_INVALID`; importul se invalideaza cu `raport_validare = {cod, semnatura, nr_foi, nr_foi_vizibile,
+  nr_coloane}` si motiv fix (fara text din fisier). Tipul din subiectul mailului (`analiza_descriptiva`) se compara cu cel detectat: diferit = `NEPOTRIVIT`.
+- **F1 - reparatii dupa Jak r1 (NO-GO pe 4a36cfcd), doar cod, fara SQL:**
+  - *Text din randuri in raportul de invalid (P1)*: refuzurile parserului ajungeau cu `detalii.inceput` (primele celule ale randului) si cu motive care citau
+    celule (sume, date, erori Excel), plus mesajul exceptiei XLSX / al erorii BD. Acum fiecare refuz al parserului are un cod fix (`TIPURI_INVALID`), iar in
+    `intern_invalideaza` si in raspuns intra DOAR `raportInvalidSigur`: cod, tip, rand / celula / coloana, numaratori; la loturi doar codul BD / SQLSTATE si nr.
+    randului; la arhiva respinsa textul fix al tipului (`motivArhivaSigur`), fara numele intrarilor. Motivul complet ramane doar in rezultatul parserului (teste).
+  - *Tipul din subiect legat de cerere (P1)*: `tip_subiect` nu intra in identitatea cererii, deci o reluare cu acelasi `cerere_id` fara tip / cu alt tip putea
+    continua un import ramas in `procesare`. Fara SQL nou: calea obiectului din storage (care intra deja in `cerere_payload_hash` din `intern_creeaza`) e
+    derivata din (baza, tip) - `uuidObiect`; fara tip calea ramane cea de pana acum. Acelasi `cerere_id` cu alt tip = alta cale = `CONFLICT_CERERE`.
+  - *Invalidarea confirmata (P2)*: `intern_invalideaza` conteaza ca facuta doar la `data.ok === true`; `{ok:false}` (refuz de business) = 500
+    `invalidare_neconfirmata` cu codul BD, nu `INVALID` durabil (si in `contab-expert-reia`, la sha diferit / fisier necitibil).
 
 ## 2. Departamente si centre de cost - axa ortogonala, inghetata in snapshot
 - Exportul nu are coloana de departament. Departamentul = axa separata (ca destinatia si clasa), `departament_cod` + `departament_sursa` pe linia snapshot;
@@ -151,3 +168,15 @@ Jak: un membru de extensie aflat in `public` (in search_path) ar fi scapat excep
 Proba pe clona PG 17.6, contraexemplul lui Jak reprodus: `public.sum(text)` creat si facut MEMBRU AL EXTENSIEI vector (ALTER EXTENSION vector ADD FUNCTION) -> postconditia il SEMNALEAZA (cod 1);
 baza curata inainte si dupa trece (cod 0); obiectele temporare sterse, GLOBAL clona = initial. Ciclul complet apply / dry-run / reveniri (GLOBAL identic) / reaplicare / reveniri = cod 0; PGlite 265/265.
 SHA-uri finale in sectiunea 10 (1a 6e63c068..., 1c 975f541a...; 1b si reveniri neschimbate).
+
+## 14. F1 - runda 2 Jak (NO-GO pe 791c9d38): doua P1 tratate ca decizii / conditii de livrare
+1. **Suma de storno in `avertismente` (SQL 1a, linia ~806; persistata in raport_validare la invalidare)** - NU provine din F1: e comportamentul din #1293 (1a, revizuit GO de Jak r4). Un fisier VALID structural cu cheltuiala negativa
+   si fara versiune de configurare produce un avertisment cu suma storno, copiat in raportul de invalid. Natura datelor: o valoare financiara agregata, nu date personale; raportul de invalid e vizibil doar rolurilor cu modulul
+   Financiar / Contabilitate, care vad oricum aceleasi sume in importul propus. DECIZIE necesara (coordonator / Razvan): (a) acceptat ca atare, documentat; sau (b) corectie SQL in 1a (scoaterea valorii din avertismentul
+   persistat) = schimbare de migratie -> SHA nou 1a, ciclu clona + runda Jak. F1 nu atinge acest SQL.
+2. **Tranzitie cron (hash diferit dupa schimbarea caii)** - un import creat cu calea de baza si ramas in `procesare` ar primi CONFLICT_CERERE la reluare cu codul F1. In realitate NU exista astfel de importuri: migrarile 1a/1b/1c nu sunt
+   aplicate, edge-urile contab-expert-* nu sunt deployate, jobul cron nu exista. CONDITIE DE LIVRARE: F1 se deployaza IMPREUNA cu edge-urile #1293 (acelasi release); niciodata edge-urile #1293 fara F1 urmate de F1 mai tarziu pe o baza cu importuri
+   in procesare. Daca premisa ar fi incalcata: importurile ramase in `procesare` > 1 h sunt invalidate de jobul de timeout (spec 3), dar cronul NU le recreeaza singur (sare peste importurile `invalid`, iar acelasi `cerere_id` ramane legat de hash-ul vechi) - recuperarea e UMANA: se reia incarcarea cu un `cerere_id` nou (butonul de preluare din mail / incarcare manuala). La livrare se verifica explicit ca nu exista importuri vechi si ca nu se proceseaza cu edge-urile vechi intre etapele release-ului.
+Obiectul orfan al unei reluari refuzate cu alt tip (cale determinista) = risc operational acceptat; curatarea doar dupa reconciliere cu referintele din contab_expert_importuri.storage_path.
+
+**Verdict Jak F1 (runda 3, 15.12.2026): GO cu conditii** pe codul 791c9d38 + documentatie, separat de decizia privind suma de storno din SQL-ul 1a (a owner-ului).

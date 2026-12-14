@@ -44,6 +44,7 @@ Decizia owner-ului (06.12.2026), feliile 2 și 3 ale brief-ului: exporturile „
    tăiată la luna exportului — **presupunere etichetată** (`perioada_dedusa: true`, afișată în ecran la import și la preluare); `gmail_message_id` pe import.
    Actorul: omul (JWT) sau contul de automatizare (`contab_config_flux.automat_profile_id`, citit din BD, L08). Cheile cronului sunt DERIVATE din id-ul mesajului
    (`cerere_id` și calea obiectului): o rulare întreruptă se reia identic (L04 / L05), un obiect deja urcat la aceeași cale e acceptat, nimic nu se șterge la refuz.
+   Calea finală poartă și tipul din subiect (`uuidObiect(bază, tip)`, F1 după Jak r1): aceeași cerere cu alt tip / fără tip = altă cale = `CONFLICT_CERERE`.
    La om, `cerere_id` vine din ecran și stă în `localStorage` ca registru al intenției, PE UTILIZATOR (cheia conține id-ul contului) și cu citire–modificare–scriere
    serializată între file (Web Locks): o intrare pe mesaj, cu istoric — „în zbor” înaintea apelului, „creat” + `import_id` când un răspuns dovedește că importul
    există, „necunoscut” la rezultat nesigur; o cerere rămasă în zbor la remontare devine necunoscută. Un răspuns modifică intrarea DOAR dacă intrarea curentă e tot
