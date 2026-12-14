@@ -148,9 +148,10 @@ BEGIN
     FROM pg_proc p CROSS JOIN LATERAL regexp_matches(p.prosrc, '(?:([[:alpha:]_][[:alnum:]_$]*)"?[[:space:]]*[.][[:space:]]*"?)?([[:alpha:]_][[:alnum:]_$]*)"?[[:space:]]*[(]', 'g') w
     JOIN pg_proc p2 ON lower(p2.proname) = lower(w[2]) AND p2.oid <> p.oid
      -- regula STRICTA ca la 0f79a998 (potrivire dupa nume, in TOATE schemele) cu O singura exceptie ingusta: o functie MEMBRA A UNEI EXTENSII al carei nume exista si in pg_catalog (ex. agregatele pgvector
-     -- sum / avg) cand apelul e FARA schema (search_path = public, pg_temp nu ajunge in schema extensiei). Orice apel calificat ramane semnalat, indiferent de schema / ghilimele.
+     -- sum / avg) cand apelul e FARA schema (extensia sta in alta schema decat cele din search_path = public, pg_temp; un membru de extensie din public / pg_temp NU e exceptat). Orice apel calificat ramane semnalat, indiferent de schema / ghilimele.
      AND NOT (w[1] IS NULL
               AND EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p2.oid AND d.deptype = 'e')
+              AND p2.pronamespace <> 'public'::regnamespace AND NOT EXISTS (SELECT 1 FROM pg_namespace n0 WHERE n0.oid = p2.pronamespace AND n0.nspname LIKE 'pg_temp%')  -- doar functii din afara cai efective de cautare (public, pg_temp)
               AND EXISTS (SELECT 1 FROM pg_proc c0 WHERE c0.pronamespace = 'pg_catalog'::regnamespace AND lower(c0.proname) = lower(p2.proname)))
    WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('contab_expert_intern_mail_context', 'contab_expert_intern_mail_stari')
      AND p2.pronamespace NOT IN ('pg_catalog'::regnamespace, 'information_schema'::regnamespace)
