@@ -360,6 +360,7 @@ export function controaleIntegritate(rez, manifest) {
   const mOk = manifest && typeof manifest === 'object' && !Array.isArray(manifest)
   if (!mOk) out.push(C('linii_manifest', E.linii_manifest, 'indisponibil', 'manifestul nu e disponibil'))
   else if (!intreg(manifest.nr_linii) || !intreg(rez.nr_linii)) out.push(C('linii_manifest', E.linii_manifest, 'indisponibil', 'nr. linii lipsește din manifest sau din rezumat'))
+  else if (rez.nr_linii === 0 && manifest.nr_linii === 0) out.push(C('linii_manifest', E.linii_manifest, 'indisponibil', 'zero linii în import și în manifest: nimic de verificat'))   // Jak F2 P2 (L12): două zerouri nu sunt „bate”
   else out.push(C('linii_manifest', E.linii_manifest, manifest.nr_linii === rez.nr_linii ? 'bate' : 'nu_bate', `${rez.nr_linii} în import, ${manifest.nr_linii} în manifest`))
   // categorii: cheltuială și venit separat
   out.push(controlSumaPeAxa(tot, 'cheltuiala', rez.total_cheltuiala, { cod: 'cat_chelt', eticheta: E.cat_chelt }))

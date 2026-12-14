@@ -67,7 +67,7 @@ export default function ContabilitateWMTab() {
       supabase.from('profiles').select('is_owner, can_access_salarii').eq('id', user.id).maybeSingle(),
       supabase.from('user_module_access').select('module, access_level').eq('profile_id', user.id).in('module', Object.values(CAP)),
       // L23: toate importurile prin keyset pe id (plafonul PostgREST = 1000 rânduri), apoi ordinea ecranului (luna desc, id desc); eroarea = mesaj vizibil, nu listă trunchiată
-      paginareKeyset((ultim, pas) => { let q = supabase.from('contab_expert_importuri').select(COL_IMPORTURI).order('id', { ascending: true }).limit(pas); if (ultim != null) q = q.gt('id', ultim); return q })
+      paginareKeyset((ultim, pas) => { if (g !== gen.current) return Promise.resolve({ data: [], error: null }); let q = supabase.from('contab_expert_importuri').select(COL_IMPORTURI).order('id', { ascending: true }).limit(pas); if (ultim != null) q = q.gt('id', ultim); return q })
         .then(data => ({ data: [...data].sort((a, b) => (a.luna < b.luna ? 1 : a.luna > b.luna ? -1 : 0) || Number(b.id) - Number(a.id)), error: null }), e => ({ data: null, error: { message: e?.message || String(e) } })),
       supabase.from('executie_proiecte').select('id, nume, cod_intern').order('nume').limit(1000),
     ])
@@ -76,7 +76,7 @@ export default function ContabilitateWMTab() {
     if (i.error) { setEroareLista(i.error.message); setImporturi([]) } else { setEroareLista(null); setImporturi(i.data || []) }
     setProiecte(pr.data || [])
   }, [])
-  useEffect(() => { incarca() }, [incarca])
+  useEffect(() => { incarca(); return () => { gen.current++ } }, [incarca])   // Jak F2 P2 (L24): la demontare răspunsurile întârziate nu se mai aplică, iar paginarea se oprește
 
   if (importuri === null) return <div style={{ padding: 40, color: G.muted }}>Se încarcă...</div>
   const taburi = [['luna', '📅 Luna'], ['importuri', '📥 Importuri'], ['mapare', '🗂 Mapare și confirmări']]
@@ -187,7 +187,7 @@ function LegacyView({ imp, dr, numeProiect }) {
       const a = agg.get(cheie); a.venit += numar(l.venit); a.chelt += numar(l.cheltuiala); a.doc++
     }
     setSumar([...agg.values()].sort((a, b) => (b.venit - b.chelt) - (a.venit - a.chelt)))
-  })() }, [imp.id, numeProiect])
+  })(); return () => { g.current++ } }, [imp.id, numeProiect])   // Jak F2 P2 (L24): invalidare la demontare
   const deschide = async row => {
     let q = supabase.from('contab_expert_linii').select('id, document_nr, document_data, partener, articol, gestiune, venit, cheltuiala, cont').eq('import_id', imp.id).order('cheltuiala', { ascending: false }).limit(300)
     q = row.cheie.startsWith('p') ? q.eq('proiect_id', Number(row.cheie.slice(1))) : q.eq('santier_text', row.cheie.slice(2))
@@ -453,7 +453,7 @@ function ImportPropus({ imp, proiecte, dr, reincarca }) {
   const [der, setDer] = useState({ familie: 'cont_64', tratament: 'confirma_exclus', clasa_noua: 'cost', motiv: '' })
   const numeProiect = id => { const p = proiecte.find(x => x.id === id); return p ? (p.cod_intern || p.nume) : `Proiect #${id}` }
   const citeste = useCallback(async () => { const k = ++g.current; const r = await rpc('contab_expert_rezumat', { p_import_id: imp.id }); if (k === g.current) setRez(r) }, [imp.id])
-  useEffect(() => { citeste() }, [citeste, imp.stare])
+  useEffect(() => { citeste(); return () => { g.current++ } }, [citeste, imp.stare])   // Jak F2 P2 (L24): la demontare / reciteste răspunsul vechi nu se mai aplică
   if (!rez) return <div style={S.nota}>Se citește rezumatul...</div>
   if (!rez.ok) return <div style={S.eroare}>{explicaCod(rez.cod, rez.mesaj)}</div>
   const cat = categorii(rez), bl = blocante(rez), av = avertismente(rez), cer = cereriActivare(rez)

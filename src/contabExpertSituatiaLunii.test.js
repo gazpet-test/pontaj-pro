@@ -104,6 +104,8 @@ describe('controalele de integritate (§4): bate / nu bate / indisponibil', () =
   it('fiecare control „nu bate” pe propria abatere', () => {
     expect(st(controaleIntegritate({ ...REZ, nr_linii: 6 }, { ...MAN, nr_linii: 6 }), 'linii_categorii')).toBe('nu_bate')
     expect(st(controaleIntegritate(REZ, { ...MAN, nr_linii: 4 }), 'linii_manifest')).toBe('nu_bate')
+    // Jak F2 P2 (L12): două zerouri nu sunt „bate” (un import sigilat real are ≥ 1 linie; aici cazul degenerat e „indisponibil”)
+    expect(st(controaleIntegritate({ ...REZ, nr_linii: 0, totaluri: [] }, { ...MAN, nr_linii: 0 }), 'linii_manifest')).toBe('indisponibil')
     const ch = controaleIntegritate({ ...REZ, total_cheltuiala: '1500.2600' }, MAN)
     expect(st(ch, 'cat_chelt')).toBe('nu_bate'); expect(ch.find(x => x.cod === 'cat_chelt').detaliu).toMatch(/diferență -0\.0100/)
     expect(st(controaleIntegritate({ ...REZ, total_venit: '100.0001' }, MAN), 'cat_venit')).toBe('nu_bate')
