@@ -31,6 +31,16 @@ pe (societate, luna) (I2) - NU se schimba cheia lock-ului.
   la validare; coliziune (inclusiv cu un profil retras), cod duplicat sau semnatura neconcordanta = registru invalid, nu se proceseaza nimic. Rezultat:
   profil | `FORMAT_NECUNOSCUT` | `AMBIGUU` | `REGISTRU_INVALID`; importul se invalideaza cu `raport_validare = {cod, semnatura, nr_foi, nr_foi_vizibile,
   nr_coloane}` si motiv fix (fara text din fisier). Tipul din subiectul mailului (`analiza_descriptiva`) se compara cu cel detectat: diferit = `NEPOTRIVIT`.
+- **F1 - reparatii dupa Jak r1 (NO-GO pe 4a36cfcd), doar cod, fara SQL:**
+  - *Text din randuri in raportul de invalid (P1)*: refuzurile parserului ajungeau cu `detalii.inceput` (primele celule ale randului) si cu motive care citau
+    celule (sume, date, erori Excel), plus mesajul exceptiei XLSX / al erorii BD. Acum fiecare refuz al parserului are un cod fix (`TIPURI_INVALID`), iar in
+    `intern_invalideaza` si in raspuns intra DOAR `raportInvalidSigur`: cod, tip, rand / celula / coloana, numaratori; la loturi doar codul BD / SQLSTATE si nr.
+    randului; la arhiva respinsa textul fix al tipului (`motivArhivaSigur`), fara numele intrarilor. Motivul complet ramane doar in rezultatul parserului (teste).
+  - *Tipul din subiect legat de cerere (P1)*: `tip_subiect` nu intra in identitatea cererii, deci o reluare cu acelasi `cerere_id` fara tip / cu alt tip putea
+    continua un import ramas in `procesare`. Fara SQL nou: calea obiectului din storage (care intra deja in `cerere_payload_hash` din `intern_creeaza`) e
+    derivata din (baza, tip) - `uuidObiect`; fara tip calea ramane cea de pana acum. Acelasi `cerere_id` cu alt tip = alta cale = `CONFLICT_CERERE`.
+  - *Invalidarea confirmata (P2)*: `intern_invalideaza` conteaza ca facuta doar la `data.ok === true`; `{ok:false}` (refuz de business) = 500
+    `invalidare_neconfirmata` cu codul BD, nu `INVALID` durabil (si in `contab-expert-reia`, la sha diferit / fisier necitibil).
 
 ## 2. Departamente si centre de cost - axa ortogonala, inghetata in snapshot
 - Exportul nu are coloana de departament. Departamentul = axa separata (ca destinatia si clasa), `departament_cod` + `departament_sursa` pe linia snapshot;

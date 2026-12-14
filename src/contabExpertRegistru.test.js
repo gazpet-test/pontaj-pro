@@ -5,8 +5,9 @@ import { describe, it, expect } from 'vitest'
 import { createHash } from 'node:crypto'
 import * as XLSX_mod from 'xlsx-js-style'
 import { detecteaza, valideazaRegistru, formaWorkbook, verificaTipSubiect, raportDetectie, PROFILURI, MOTIVE, ALGORITM_SEMNATURA } from '../supabase/functions/_shared/rapoarte/registru.mjs'
-import { parseazaWorkbook, loturi, ANTET_1, ANTET_2, PARSER_VERSIUNE, TIP_SUBIECT, SEMNATURA_ANTET } from '../supabase/functions/_shared/wmeAnalizaDescriptiva.mjs'
-import { propune, CAPABILITATE_PROPUNE } from '../supabase/functions/_shared/contabExpertHandler.mjs'
+import JSZip from 'jszip'
+import { parseazaWorkbook, loturi, ANTET_1, ANTET_2, PARSER_VERSIUNE, TIP_SUBIECT, SEMNATURA_ANTET, raportInvalidSigur, TIPURI_INVALID, motivArhivaSigur, inspecteazaZip } from '../supabase/functions/_shared/wmeAnalizaDescriptiva.mjs'
+import { propune, uuidObiect, CAPABILITATE_PROPUNE } from '../supabase/functions/_shared/contabExpertHandler.mjs'
 
 const XLSX = XLSX_mod.default ?? XLSX_mod
 const NBSP = String.fromCharCode(160)
@@ -214,5 +215,161 @@ describe('handler-ul alege parserul prin registru', () => {
     const d = deps({ ...RPC_OK, contab_expert_intern_invalideaza: { error: { status: 503 } } })
     const r = await propune({ jwt: 'j', cerere: cerere(octeti([SPEC_1.slice(0, 11), SPEC_2.slice(0, 11), R(1).slice(0, 11)])) }, d)
     expect(r).toMatchObject({ status: 503, body: { cod: 'invalidare_neconfirmata', import_id: 7 } })
+  })
+})
+
+// Jakarinos #1425 r1: P1 (text din rânduri în raportul de invalidare), P1 (tipul din subiect legat de cerere), P2 (invalidarea confirmată doar la data.ok === true)
+const SECRET = 'PERSOANA SINTETICA TEST'
+const fara = (obiect, texte) => { const s = JSON.stringify(obiect); for (const t of texte) expect(s).not.toContain(t) }
+describe('P1: raportul de invalidare nu conține text din celule', () => {
+  it('antet valid + rând neclasificabil cu un nume sintetic → INVALID; nici p_motiv, nici p_raport, nici răspunsul nu conțin textul', async () => {
+    const bytes = octeti([[...SPEC_1], [...SPEC_2], R(1), [SECRET, 'ALT TEXT SINTETIC', 'AL TREILEA SINTETIC'], R(2)])
+    const d = deps(RPC_OK)
+    const r = await propune({ jwt: 'j', cerere: cerere(bytes) }, d)
+    expect(r).toMatchObject({ status: 422, body: { ok: false, cod: 'INVALID', import_id: 7, motiv: 'rand necunoscut la 4' } })
+    expect(d.apeluri.map(a => a.nume)).toEqual(['contab_expert_intern_creeaza', 'contab_expert_intern_invalideaza'])
+    const inv = d.apeluri[1].args
+    expect(inv.p_motiv).toBe('rand necunoscut la 4')
+    expect(inv.p_raport).toEqual({ cod: 'PARSER_REFUZ', tip: 'RAND_NECUNOSCUT', rand: 4, probleme: ['rand necunoscut la 4'] })
+    fara([inv, r.body], [SECRET, 'SINTETIC', 'FURNIZOR', 'ORSOVA', 'inceput'])
+    // parserul direct păstrează motivul lui (diagnostic local), dar fără începutul rândului
+    const p = parseazaWorkbook(citeste(bytes), { sha256: 'a'.repeat(64) })
+    expect(p).toMatchObject({ ok: false, tip: 'RAND_NECUNOSCUT', detalii: { rand: 4 } }); fara(p, [SECRET])
+  })
+  it('sumă / dată / cont cu text sintetic în celulă → doar tipul + celula (H, C), fără valoarea din celulă', async () => {
+    for (const [rand, tip, celula] of [[R(1, { 7: SECRET }), 'VENIT_INVALID', 'H3'], [R(1, { 8: '1.234 ' + SECRET }), 'CHELTUIALA_INVALIDA', 'I3'], [R(1, { 2: SECRET }), 'DATA_INVALIDA', 'C3'], [R(1, { 8: '1.234' }), 'CHELTUIALA_INVALIDA', 'I3']]) {
+      const d = deps(RPC_OK)
+      const r = await propune({ jwt: 'j', cerere: cerere(octeti([[...SPEC_1], [...SPEC_2], rand])) }, d)
+      expect(r.status).toBe(422)
+      const inv = d.apeluri.find(a => a.nume === 'contab_expert_intern_invalideaza').args
+      expect(inv.p_raport).toMatchObject({ cod: 'PARSER_REFUZ', tip, rand: 3, celula })
+      expect(Object.keys(inv.p_raport).sort()).toEqual(['celula', 'cod', 'probleme', 'rand', 'tip'])
+      fara([inv, r.body], [SECRET, 'SINTETIC', '1.234'])
+    }
+  })
+  it('excepția cititorului XLSX și mesajele BD la loturi (care pot repeta valori) nu intră în raport; doar codul / SQLSTATE / rândul', async () => {
+    const d = deps(RPC_OK); d.citesteWorkbook = () => { throw new Error('foaia ' + SECRET + ' corupta') }
+    const r = await propune({ jwt: 'j', cerere: cerere(octeti(BUN)) }, d)
+    expect(r.body).toMatchObject({ cod: 'INVALID', motiv: 'fisier corupt sau necitibil' }); fara([d.apeluri, r.body], [SECRET])
+    const d2 = deps({ ...RPC_OK, contab_expert_intern_adauga_sursa: { error: { status: 400, code: '22P02', message: `invalid input syntax for type numeric: "${SECRET}"` } } })
+    const r2 = await propune({ jwt: 'j', cerere: cerere(octeti(BUN)) }, d2)
+    expect(r2.body).toMatchObject({ cod: 'INVALID', motiv: 'lot refuzat de BD (22P02)' })
+    expect(d2.apeluri.at(-1).args.p_raport).toEqual({ cod: 'LOT_REFUZAT', cod_bd: '22P02', probleme: ['lot refuzat de BD (22P02)'] }); fara([d2.apeluri.at(-1), r2.body], [SECRET])
+    const d3 = deps({ ...RPC_OK, contab_expert_intern_adauga_sursa: { data: { ok: false, cod: 'RAND_INVALID', mesaj: `cont ${SECRET} lipsa la randul 5` } } })
+    const r3 = await propune({ jwt: 'j', cerere: cerere(octeti(BUN)) }, d3)
+    expect(r3.body).toMatchObject({ cod: 'INVALID', motiv: 'lot refuzat (RAND_INVALID) la 5' })
+    expect(d3.apeluri.at(-1).args.p_raport).toEqual({ cod: 'LOT_REFUZAT', cod_bd: 'RAND_INVALID', rand: 5, probleme: ['lot refuzat (RAND_INVALID) la 5'] }); fara([d3.apeluri.at(-1), r3.body], [SECRET])
+    const d4 = deps({ ...RPC_OK, contab_expert_intern_adauga_sursa: { data: { ok: false, cod: SECRET, mesaj: SECRET } } })
+    const r4 = await propune({ jwt: 'j', cerere: cerere(octeti(BUN)) }, d4)
+    expect(r4.body.motiv).toBe('lot refuzat'); fara([d4.apeluri.at(-1), r4.body], [SECRET])
+  })
+  it('totalul general diferit de suma detaliilor → raportul NU poartă sumele din fișier (parserul le are în detalii, pentru diagnostic local)', async () => {
+    const bytes = octeti([[...SPEC_1], [...SPEC_2], R(1, { 8: 123.45 }), ['TOTAL GENERAL', null, null, null, null, null, null, null, 98765.43, null, null, null]])
+    const p = parseazaWorkbook(citeste(bytes), { sha256: 'a'.repeat(64) })
+    expect(p).toMatchObject({ ok: false, tip: 'TOTAL_DIFERA_DE_SUMA', detalii: { total_general: { chelt: '98765.4300' }, suma_chelt: '123.4500' } })   // premisa: detaliile brute au sumele
+    const d = deps(RPC_OK)
+    const r = await propune({ jwt: 'j', cerere: cerere(bytes) }, d)
+    const inv = d.apeluri.find(a => a.nume === 'contab_expert_intern_invalideaza').args
+    expect(inv.p_raport).toEqual({ cod: 'PARSER_REFUZ', tip: 'TOTAL_DIFERA_DE_SUMA', probleme: [TIPURI_INVALID.TOTAL_DIFERA_DE_SUMA] })
+    fara([inv, r.body], ['98765', '123.45', 'total_general', 'suma_'])
+  })
+  it('arhivă cu o intrare criptată al cărei NUME e text sintetic → 422 fisier_respins cu textul fix, fără numele intrării; nimic urcat', async () => {
+    const z = new JSZip(); z.file('xl/workbook.xml', '<workbook/>'); z.file(SECRET + '.xml', 'x')
+    const b = new Uint8Array(await z.generateAsync({ type: 'uint8array', compression: 'STORE' }))
+    const nume = new TextEncoder().encode(SECRET + '.xml')
+    let poz = -1
+    for (let i = 30; i < b.length - nume.length && poz < 0; i++) if (b[i - 30] === 0x50 && b[i - 29] === 0x4b && b[i - 28] === 3 && b[i - 27] === 4 && nume.every((x, k) => b[i + k] === x)) poz = i - 30
+    expect(poz).toBeGreaterThanOrEqual(0)
+    b[poz + 6] |= 1                                                                                   // antetul local: bitul „criptat”
+    const zr = await inspecteazaZip(b); expect(zr).toMatchObject({ ok: false, tip: 'INTRARI_NESUPORTATE' }); expect(zr.motiv).toContain(SECRET)   // premisa: motivul brut are numele
+    const d = deps(RPC_OK)
+    const r = await propune({ jwt: 'j', cerere: cerere(b) }, d)
+    expect(r).toMatchObject({ status: 422, body: { cod: 'fisier_respins', motiv: 'intrari nesuportate in arhiva' } }); fara(r.body, [SECRET])
+    expect(d.urcate).toEqual([]); expect(d.apeluri).toEqual([])
+  })
+  it('raportInvalidSigur: listă albă (tip cunoscut, rând / celulă / coloană / numărători validate); orice alt câmp ignorat', () => {
+    expect(raportInvalidSigur({ tip: 'ANTET_DIFERIT', motiv: SECRET, detalii: { antet_1: [SECRET], antet_2: [] } })).toEqual({ tip: 'ANTET_DIFERIT', motiv: TIPURI_INVALID.ANTET_DIFERIT, detalii: {} })
+    expect(raportInvalidSigur({ tip: 'TOTAL_DIFERA_DE_SUMA', detalii: { total_general: { venit: '12.0000' }, suma_venit: '1.0000' } })).toEqual({ tip: 'TOTAL_DIFERA_DE_SUMA', motiv: TIPURI_INVALID.TOTAL_DIFERA_DE_SUMA, detalii: {} })
+    expect(raportInvalidSigur({ tip: 'CELULA_EROARE', detalii: { celula: 'B7' } }).motiv).toBe('celula cu eroare Excel (celula B7)')
+    expect(raportInvalidSigur({ tip: 'RANDURI_ASCUNSE', detalii: { randuri: [4, 'x', -1, 9] } }).detalii).toEqual({ randuri: [4, 9] })
+    expect(raportInvalidSigur({ tip: 'X', motiv: SECRET, detalii: { rand: 2.5, celula: 'A1; ' + SECRET, coloana: 'Z', foi: 2 } })).toEqual({ tip: 'PARSER_REFUZ', motiv: TIPURI_INVALID.PARSER_REFUZ, detalii: { foi: 2 } })
+    expect(raportInvalidSigur(null).tip).toBe('PARSER_REFUZ')
+  })
+  it('arhiva respinsă: răspunsul are textul FIX al tipului, fără numele intrărilor din arhivă', () => {
+    expect(motivArhivaSigur({ tip: 'INTRARI_NESUPORTATE', motiv: `intrari nesuportate in arhiva: ${SECRET}.xml: criptata` })).toBe('intrari nesuportate in arhiva')
+    expect(motivArhivaSigur({ tip: 'NEPARCURSA', motiv: `arhiva nu se poate parcurge: ${SECRET}` })).toBe('arhiva nu se poate parcurge')
+    expect(motivArhivaSigur({ motiv: SECRET })).toBe('arhiva respinsa')
+  })
+})
+
+/** intern_creeaza simulat ca în migrarea 20270301a: aceeași cerere_id = existent DOAR cu același hash al cererii (luna, varianta, perioada, CALEA, sha, nume, gmail) și același actor. */
+function creeazaCaBd(bd) {
+  return args => {
+    const h = JSON.stringify([args.p_luna, args.p_varianta, args.p_perioada_pana, args.p_storage_path, args.p_sha256_fisier, args.p_fisier_nume, args.p_gmail_message_id])
+    const e = bd.importuri.find(i => i.cerere_id === args.p_cerere_id)
+    if (e) return e.hash === h && e.propus_de === args.p_actor ? { data: { ok: true, import_id: e.import_id, stare: e.stare, existent: true } } : { data: { ok: false, cod: 'CONFLICT_CERERE', mesaj: 'cerere_id folosit pentru alta cerere sau alt cont' } }
+    const n = { import_id: bd.nextId++, stare: 'procesare', cerere_id: args.p_cerere_id, propus_de: args.p_actor, hash: h }
+    bd.importuri.push(n); return { data: { ok: true, import_id: n.import_id, stare: 'procesare', existent: false } }
+  }
+}
+describe('P1: tipul din subiect e legat de cerere (calea obiectului intră în hash-ul cererii) — calea manuală (propune)', () => {
+  const pornire = async (tip, rpcPrima) => {
+    const bd = { importuri: [], nextId: 7 }
+    const d1 = deps({ ...RPC_OK, contab_expert_intern_creeaza: creeazaCaBd(bd), ...rpcPrima })
+    const r1 = await propune({ jwt: 'j', cerere: cerere(octeti(BUN), tip ? { tip_subiect: tip } : {}) }, d1)
+    expect(bd.importuri).toHaveLength(1); expect(bd.importuri[0].stare).toBe('procesare')
+    return { bd, r1, d1 }
+  }
+  const reluare = async (bd, tip) => {
+    const d = deps({ ...RPC_OK, contab_expert_intern_creeaza: creeazaCaBd(bd) })
+    return { d, r: await propune({ jwt: 'j', cerere: cerere(octeti(BUN), tip === undefined ? {} : { tip_subiect: tip }) }, d) }
+  }
+  it('import rămas în procesare (lot necunoscut) cu tip: reluare FĂRĂ tip sau cu ALT tip → 409 CONFLICT_CERERE, parserul / loturile nu mai rulează', async () => {
+    for (const alt of [undefined, 'balanta_verificare']) {
+      const { bd, r1 } = await pornire(TIP_SUBIECT, { contab_expert_intern_adauga_sursa: { error: { status: 503 } } })
+      expect([r1.status, r1.body.cod]).toEqual([503, 'necunoscut'])
+      const { d, r } = await reluare(bd, alt)
+      expect([r.status, r.body.cod]).toEqual([409, 'CONFLICT_CERERE'])
+      expect(d.apeluri.map(a => a.nume)).toEqual(['contab_expert_intern_creeaza'])
+      expect(d.urcate[0].cale).not.toBe(JSON.parse(bd.importuri[0].hash)[3])   // altă cale decât cea din cererea creată
+    }
+  })
+  it('cazul din review: NEPOTRIVIT cu invalidarea neconfirmată (import încă în procesare) → reluarea fără tip NU ajunge la parser (CONFLICT_CERERE)', async () => {
+    const { bd, r1, d1 } = await pornire('balanta_verificare', { contab_expert_intern_invalideaza: { error: { status: 503 } } })
+    expect([r1.status, r1.body.cod]).toEqual([503, 'invalidare_neconfirmata']); expect(d1.apeluri.map(a => a.nume)).not.toContain('contab_expert_intern_adauga_sursa')
+    const { d, r } = await reluare(bd, undefined)
+    expect([r.status, r.body.cod]).toEqual([409, 'CONFLICT_CERERE']); expect(d.apeluri.map(a => a.nume)).toEqual(['contab_expert_intern_creeaza'])
+  })
+  it('reluare cu ACELAȘI tip (sau fără tip, ambele dăți) → idempotent ca înainte: existent în procesare → loturi + sigilare, același import', async () => {
+    for (const tip of [TIP_SUBIECT, null]) {
+      const { bd } = await pornire(tip, { contab_expert_intern_adauga_sursa: { error: { status: 503 } } })
+      const { d, r } = await reluare(bd, tip ?? undefined)
+      expect(r.body).toMatchObject({ cod: 'propus', import_id: 7 }); expect(bd.importuri).toHaveLength(1)
+      expect(d.apeluri.map(a => a.nume)).toEqual(['contab_expert_intern_creeaza', 'contab_expert_intern_adauga_sursa', 'contab_expert_intern_sigileaza'])
+    }
+  })
+  it('calea: fără tip = baza (neschimbată față de încărcarea manuală de până acum); cu tip = uuid derivat din (bază, tip), prefix scris aici', async () => {
+    const baza = '11111111-1111-4111-8111-111111111111'
+    const dF = deps(RPC_OK); await propune({ jwt: 'j', cerere: cerere(octeti(BUN)) }, dF)
+    expect(dF.apeluri[0].args.p_storage_path).toBe(`GAZPET/2026-10/${baza}.xlsx`)
+    const dT = deps(RPC_OK); await propune({ jwt: 'j', cerere: cerere(octeti(BUN), { tip_subiect: TIP_SUBIECT }) }, dT)
+    const h = createHash('sha256').update(`contab-expert:obiect-tip:v1:${baza}:${TIP_SUBIECT}`, 'utf8').digest('hex')
+    const asteptat = `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${((parseInt(h[16], 16) & 3) | 8).toString(16)}${h.slice(17, 20)}-${h.slice(20, 32)}`
+    expect(dT.apeluri[0].args.p_storage_path).toBe(`GAZPET/2026-10/${asteptat}.xlsx`); expect(dT.urcate[0].cale).toBe(dT.apeluri[0].args.p_storage_path)
+    expect(await uuidObiect(baza, null, dT.sha256)).toBe(baza)
+    expect(await uuidObiect(baza, 'balanta_verificare', dT.sha256)).not.toBe(asteptat)
+  })
+})
+
+describe('P2: intern_invalideaza confirmat DOAR la data.ok === true', () => {
+  it('refuz de business {ok:false} (și data lipsă) → 500 invalidare_neconfirmata cu codul BD, NU „INVALID”', async () => {
+    for (const raspuns of [{ data: { ok: false, cod: 'STARE_INVALIDA', mesaj: 'doar un import in procesare se poate invalida' } }, { data: null }, { data: { ok: 'true' } }]) {
+      const d = deps({ ...RPC_OK, contab_expert_intern_invalideaza: raspuns })
+      const r = await propune({ jwt: 'j', cerere: cerere(octeti([[...SPEC_1], [...SPEC_2], R(1), [SECRET]])) }, d)
+      expect(r.status).toBe(500); expect(r.body).toMatchObject({ ok: false, cod: 'invalidare_neconfirmata', import_id: 7 }); expect(r.body.cod).not.toBe('INVALID')
+      expect(r.body.cod_bd).toBe(raspuns.data?.cod === 'STARE_INVALIDA' ? 'STARE_INVALIDA' : null)
+    }
+    const ok = deps({ ...RPC_OK, contab_expert_intern_invalideaza: { data: { ok: true, stare: 'invalid', deja: false } } })
+    expect((await propune({ jwt: 'j', cerere: cerere(octeti([[...SPEC_1], [...SPEC_2], R(1), [SECRET]])) }, ok)).body.cod).toBe('INVALID')
   })
 })

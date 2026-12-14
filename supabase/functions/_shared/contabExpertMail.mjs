@@ -15,7 +15,7 @@
 //            al altei cereri (om) se lasă în pace; invalid / respins / propus / activ se sar (reluarea unui invalid e decizia unui om, din ecran). NU activează.
 // Poarta fluxului (contab_config_flux.flux_nou_activ) se verifică ÎNAINTEA oricărei citiri din Gmail / scrieri în storage, pe toate cele trei căi (L18 / L20).
 // Fișa a–e: în antetul funcției edge (contab-expert-mail/index.ts) și în docs/FINANCIAR/IMPORT_EXPERT_MAIL.md.
-import { propuneCaActor, poartaPropune, felEroareRpc } from './contabExpertHandler.mjs'
+import { propuneCaActor, poartaPropune, felEroareRpc, uuidDinSha } from './contabExpertHandler.mjs'
 import { subiectExport, LIMITE, SUBIECT_MAX, TIP_SUBIECT } from './wmeAnalizaDescriptiva.mjs'
 
 export const IDENTITATE_MAIL = 'edge:contab-expert-mail'
@@ -27,7 +27,6 @@ export const MAX_PAGINI_ZI = 20                     // cronul parcurge fereastra
 export const GMAIL_Q_BAZA = 'subject:("export winmentor") has:attachment filename:xlsx'
 const MSGID = /^[A-Za-z0-9_-]{1,64}$/, UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, ZI = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/, CURSOR = /^[A-Za-z0-9_-]{1,200}$/
 const out = (status, cod, extra = {}) => ({ status, body: { ok: status < 400, cod, ...extra } })
-const hex = b => Array.from(new Uint8Array(b), x => x.toString(16).padStart(2, '0')).join('')
 
 /**
  * Începutul unei zile calendaristice (YYYY-MM-DD) într-un fus, în secunde Unix — corect și la trecerea orei de vară / iarnă (Gmail interpretează
@@ -59,13 +58,12 @@ export function zileFereastra(acumMs = Date.now(), zile = ZILE_CRON) {
   return Array.from({ length: zile + 1 }, (_, i) => new Date(Date.UTC(a, l - 1, z - zile + i)).toISOString().slice(0, 10))
 }
 
-/** UUID (forma v4) DERIVAT determinist dintr-un sha256 (Uint8Array / ArrayBuffer): aceeași intrare → același id (cheia cererii / obiectului pentru un mesaj). */
-export function uuidDinSha(sha) {
-  const h = hex(sha)
-  if (h.length < 32) throw new Error('sha prea scurt')
-  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${((parseInt(h[16], 16) & 0x3) | 0x8).toString(16)}${h.slice(17, 20)}-${h.slice(20, 32)}`
-}
-/** Cheile deterministe ale unui mesaj: cerere_id și uuid-ul obiectului din storage (L04: retry = aceeași cerere; L05: rularea întreruptă se reia identic). */
+// uuidDinSha: o singură definiție, în contabExpertHandler.mjs (o folosește și calea obiectului legată de tip, uuidObiect); reexportată aici pentru apelanții vechi.
+export { uuidDinSha }
+/**
+ * Cheile deterministe ale unui mesaj: cerere_id și BAZA uuid-ului obiectului din storage (L04: retry = aceeași cerere; L05: rularea întreruptă se reia identic).
+ * Calea finală o derivă propuneCaActor din bază + tipul din subiect (uuidObiect, Jakarinos #1425 r1 P1): același mesaj cu alt tip = altă cale = CONFLICT_CERERE.
+ */
 export async function cheiMesaj(gmailMessageId, sha256) {
   const enc = s => new TextEncoder().encode(s)
   return { cerere_id: uuidDinSha(await sha256(enc(`contab-expert-mail:cerere:${gmailMessageId}`))), obiect_uuid: uuidDinSha(await sha256(enc(`contab-expert-mail:obiect:${gmailMessageId}`))) }

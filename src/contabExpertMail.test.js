@@ -18,6 +18,8 @@ const MSG = (id, subiect, { data = T_OCT, atas = [{ filename: 'export.xlsx', att
   id, internalDate: String(data), payload: { mimeType: 'multipart/mixed', headers: [{ name: 'Subject', value: subiect }, { name: 'From', value: from }],
     parts: [{ mimeType: 'text/plain', body: { data: 'YWJj' } }, ...atas.map(a => ({ filename: a.filename, mimeType: 'application/octet-stream', body: { attachmentId: a.attachmentId, size: a.size } }))] } })
 const S_OCT = 'export WinMentor (Analiza Descriptivă) – OCTOMBRIE 2026 VARIANTA INTERMEDIARA', S_SEP = 'export WinMentor (Analiza Descriptiva) - SEPTEMBRIE 2026 VARIANTA FINALA'
+// calea obiectului legată de tipul din subiect (Jakarinos #1425 r1 P1): uuid din sha256('contab-expert:obiect-tip:v1:<bază>:<tip>'), prefixul scris AICI de mână
+const uuidCuTip = async (baza, tip) => uuidDinSha(await sha(new TextEncoder().encode(`contab-expert:obiect-tip:v1:${baza}:${tip}`)))
 
 const AZI = '2026-10-22'   // „acum” al probelor = T_OCT (12:00 București): fereastra cronului = 2026-10-12 … 2026-10-22
 /**
@@ -199,7 +201,7 @@ describe('preia (om): atașamentul → același flux ca încărcarea manuală, i
     expect(r.status).toBe(200); expect(r.body).toMatchObject({ cod: 'propus', import_id: 7, gmail_message_id: 'm1', luna: '2026-10-01', varianta: 'intermediar', perioada_pana: '2026-10-22', perioada_dedusa: true })
     const c = d.apeluri.find(a => a.nume === 'contab_expert_intern_creeaza').args
     expect(c).toMatchObject({ p_actor: UID, p_cerere_id: CER, p_luna: '2026-10-01', p_varianta: 'intermediar', p_perioada_pana: '2026-10-22', p_fisier_nume: 'export.xlsx', p_gmail_message_id: 'm1' })
-    expect(c.p_storage_path).toBe('GAZPET/2026-10/11111111-1111-4111-8111-111111111111.xlsx'); expect(d.apeluri.map(a => a.nume)).not.toContain('contab_expert_activeaza')
+    expect(c.p_storage_path).toBe(`GAZPET/2026-10/${await uuidCuTip('11111111-1111-4111-8111-111111111111', 'analiza_descriptiva')}.xlsx`); expect(d.apeluri.map(a => a.nume)).not.toContain('contab_expert_activeaza')
     expect(d.apeluri[0].nume).toBe('contab_expert_intern_mail_context')   // poarta fluxului înaintea Gmail
   })
   it('retrimiterea aceleiași cereri după un răspuns pierdut DUPĂ creare = aceeași tentativă, continuată (existent în procesare → loturi + sigilare), nu un import nou', async () => {
@@ -249,7 +251,7 @@ describe('cron (jobul, cu secretul verificat de index.ts): actorul din BD, chei 
       { id: 'm3', cod: 'nepotrivit', motiv: expect.stringMatching(/subiectul/) }, { id: 'm4', cod: 'in_lucru', import_id: 4, stare: 'procesare' }])
     const chei = await cheiMesaj('m1', sha)
     const c = d.apeluri.find(a => a.nume === 'contab_expert_intern_creeaza').args
-    expect(c).toMatchObject({ p_actor: AUTO, p_cerere_id: chei.cerere_id, p_gmail_message_id: 'm1', p_perioada_pana: '2026-10-22', p_storage_path: `GAZPET/2026-10/${chei.obiect_uuid}.xlsx` })
+    expect(c).toMatchObject({ p_actor: AUTO, p_cerere_id: chei.cerere_id, p_gmail_message_id: 'm1', p_perioada_pana: '2026-10-22', p_storage_path: `GAZPET/2026-10/${await uuidCuTip(chei.obiect_uuid, 'analiza_descriptiva')}.xlsx` })
     expect(d.apeluri.filter(a => a.nume === 'contab_expert_intern_creeaza').length).toBe(1); expect(JSON.stringify(r.body)).not.toMatch(/OCTOMBRIE|contab@/)
     // a doua rulare REALĂ (BD-ul simulat a reținut importul propus): mesajul e sărit ca `exista`, nimic creat
     const r2 = await cron(d)
@@ -285,6 +287,45 @@ describe('cron (jobul, cu secretul verificat de index.ts): actorul din BD, chei 
     // o zi peste plafon (MAX_PAGINI_ZI pagini) → partial + ziua raportată; celelalte zile se citesc oricum
     const multe = deps({ mesaje: {}, peZi: { [AZI]: Array.from({ length: MAX_PAGINI_ZI + 2 }, () => []) } })
     const rm = await cron(multe); expect(rm.body.partial).toBe(true); expect(rm.body.zile_partiale).toEqual([AZI]); expect(multe.gmailApeluri.filter(x => x === 'lista').length).toBe(MAX_PAGINI_ZI + ZILE_CRON)
+  })
+  it('P1 (Jakarinos #1425 r1): tipul din subiect e legat de cerere — import al cronului rămas în procesare; aceeași cerere_id + obiect fără tip / cu alt tip → CONFLICT_CERERE (fără parser); cronul cu același tip → reluat', async () => {
+    // intern_creeaza ca în 20270301a: existent DOAR cu același hash al cererii (luna, varianta, perioada, CALEA, sha, nume, gmail) și același actor
+    const bd = { importuri: [], nextId: 7 }
+    const creeaza = args => {
+      const h = JSON.stringify([args.p_luna, args.p_varianta, args.p_perioada_pana, args.p_storage_path, args.p_sha256_fisier, args.p_fisier_nume, args.p_gmail_message_id])
+      const e = bd.importuri.find(i => i.cerere_id === args.p_cerere_id)
+      if (e) return e.hash === h && e.propus_de === args.p_actor ? { data: { ok: true, import_id: e.import_id, stare: e.stare, existent: true } } : { data: { ok: false, cod: 'CONFLICT_CERERE', mesaj: 'm' } }
+      const n = { import_id: bd.nextId++, stare: 'procesare', gmail_message_id: args.p_gmail_message_id, cerere_id: args.p_cerere_id, propus_de: args.p_actor, luna: args.p_luna, varianta: args.p_varianta, sha: args.p_sha256_fisier, hash: h }
+      bd.importuri.push(n); return { data: { ok: true, import_id: n.import_id, stare: 'procesare', existent: false } }
+    }
+    const d1 = deps({ mesaje: { m1: MSG('m1', S_OCT) }, bd, rpc: { contab_expert_intern_creeaza: creeaza, contab_expert_intern_sigileaza: { error: { message: 'fetch failed' } } } })
+    expect((await cron(d1)).body.raport[0]).toMatchObject({ cod: 'necunoscut', import_id: 7 }); expect(bd.importuri[0].stare).toBe('procesare')
+    const chei = await cheiMesaj('m1', sha)
+    const cer = { luna: '2026-10-01', varianta: 'intermediar', perioada_pana: '2026-10-22', fisier_nume: 'export.xlsx', bytes: BUN, gmail_message_id: 'm1', ...chei }
+    for (const tip of [null, 'balanta_verificare']) {
+      const d = deps({ bd, rpc: { contab_expert_intern_creeaza: creeaza } })
+      const r = await propuneCaActor({ actor: AUTO, cerere: { ...cer, tip_subiect: tip }, identitate: IDENTITATE_MAIL }, d)
+      expect([r.status, r.body.cod]).toEqual([409, 'CONFLICT_CERERE']); expect(d.apeluri.map(a => a.nume)).toEqual(['contab_expert_intern_creeaza']); expect(d.sterse).toEqual([])
+    }
+    const d2 = deps({ mesaje: { m1: MSG('m1', S_OCT) }, bd, rpc: { contab_expert_intern_creeaza: creeaza } })
+    expect((await cron(d2)).body.raport[0]).toMatchObject({ cod: 'reluat', status: 200, import_id: 7 }); expect(bd.importuri).toHaveLength(1); expect(bd.importuri[0].stare).toBe('propus')
+  })
+  it('P1: preia (om) creează cu tipul din subiect; aceeași cerere_id trimisă apoi fără tip (încărcare manuală) → CONFLICT_CERERE, nu continuă importul', async () => {
+    const bd = { importuri: [], nextId: 7 }
+    const creeaza = args => {
+      const h = JSON.stringify([args.p_luna, args.p_varianta, args.p_perioada_pana, args.p_storage_path, args.p_sha256_fisier, args.p_fisier_nume, args.p_gmail_message_id])
+      const e = bd.importuri.find(i => i.cerere_id === args.p_cerere_id)
+      if (e) return e.hash === h && e.propus_de === args.p_actor ? { data: { ok: true, import_id: e.import_id, stare: e.stare, existent: true } } : { data: { ok: false, cod: 'CONFLICT_CERERE', mesaj: 'm' } }
+      bd.importuri.push({ import_id: bd.nextId++, stare: 'procesare', gmail_message_id: args.p_gmail_message_id, cerere_id: args.p_cerere_id, propus_de: args.p_actor, hash: h }); return { data: { ok: true, import_id: bd.nextId - 1, stare: 'procesare', existent: false } }
+    }
+    const d1 = deps({ mesaje: { m1: MSG('m1', S_OCT) }, bd, rpc: { contab_expert_intern_creeaza: creeaza, contab_expert_intern_adauga_sursa: { error: { status: 503 } } } })
+    expect((await preia({ jwt: 'j', cerere: { gmail_message_id: 'm1', cerere_id: CER } }, d1)).body.cod).toBe('necunoscut')
+    const cer = { luna: '2026-10-01', varianta: 'intermediar', perioada_pana: '2026-10-22', cerere_id: CER, fisier_nume: 'export.xlsx', bytes: BUN, gmail_message_id: 'm1' }
+    const d2 = deps({ bd, rpc: { contab_expert_intern_creeaza: creeaza } })
+    const r2 = await propuneCaActor({ actor: UID, cerere: cer }, d2)
+    expect([r2.status, r2.body.cod]).toEqual([409, 'CONFLICT_CERERE']); expect(d2.apeluri.map(a => a.nume)).toEqual(['contab_expert_intern_creeaza'])
+    const d3 = deps({ mesaje: { m1: MSG('m1', S_OCT) }, bd, rpc: { contab_expert_intern_creeaza: creeaza } })
+    expect((await preia({ jwt: 'j', cerere: { gmail_message_id: 'm1', cerere_id: CER } }, d3)).body).toMatchObject({ cod: 'propus', import_id: 7 })   // același tip → continuă
   })
   it('obiectul există deja la calea deterministă → acceptat, nu se șterge nimic; refuz determinist la cale deterministă → obiectul rămâne', async () => {
     const d = deps({ mesaje: { m1: MSG('m1', S_OCT) }, upload: { error: { statusCode: '409', message: 'The resource already exists' } } })

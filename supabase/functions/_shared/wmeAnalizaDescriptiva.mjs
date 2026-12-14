@@ -43,7 +43,46 @@ export function norm(v) {
   const s = String(v).replace(/ /g, ' ').replace(/[ \t\r\n\f\v]+/g, ' ').trim()
   return s === '' ? null : s
 }
-const invalid = (motiv, detalii = {}) => ({ ok: false, cod: 'INVALID', motiv, detalii })
+// Refuzul parserului: `tip` = cod FIX (din TIPURI_INVALID), `motiv` / `detalii` = textul complet pentru teste și diagnostic local — pot conține text din
+// celule, deci NU ajung în BD / răspuns: acolo merge DOAR raportInvalidSigur(p) (Jakarinos #1425 r1 P1).
+const invalid = (tip, motiv, detalii = {}) => ({ ok: false, cod: 'INVALID', tip, motiv, detalii })
+/** Textul FIX al fiecărui tip de refuz (fără nimic din fișier); tipurile necunoscute → PARSER_REFUZ. */
+export const TIPURI_INVALID = Object.freeze({
+  WORKBOOK_NECITIBIL: 'workbook necitibil', SHA_LIPSA: 'sha256 lipsa (calculat de server)', FARA_FOI: 'fara foi', PREA_MULTE_FOI: 'prea multe foi',
+  FOI_ASCUNSE: 'format necunoscut — parser v1 nu se aplica: foi ascunse', NU_O_FOAIE: 'format necunoscut — parser v1 nu se aplica: nu e exact o foaie',
+  FOAIE_GOALA: 'foaia e goala', INTERVAL_NECITIBIL: 'intervalul foii necitibil', PREA_MULTE_RANDURI: 'prea multe randuri', PREA_MULTE_COLOANE: 'prea multe coloane',
+  COLOANE_ASCUNSE: 'format necunoscut — parser v1 nu se aplica: coloane ascunse', RANDURI_ASCUNSE: 'format necunoscut — parser v1 nu se aplica: randuri ascunse',
+  FORMULE: 'format necunoscut — parser v1 nu se aplica: formule in foaie', CELULA_EROARE: 'celula cu eroare Excel', CELULA_LOGICA: 'celula logica',
+  PREA_MULTE_CELULE: 'prea multe celule nevide', CELULE_IN_AFARA: 'format necunoscut — parser v1 nu se aplica: celule nevide in afara coloanelor A-L',
+  TEXT_PREA_LUNG: `text peste ${LIMITE.text} caractere`, FARA_ANTET: 'format necunoscut — parser v1 nu se aplica: fisierul nu are antet pe 2 randuri + detalii',
+  ANTET_DIFERIT: 'format necunoscut — parser v1 nu se aplica: antetul difera', NR_CRT_REPETAT: 'nr_crt repetat', DATA_LIPSA: 'document fara data',
+  DATA_INVALIDA: 'data documentului invalida', VENIT_INVALID: 'venit invalid', CHELTUIALA_INVALIDA: 'cheltuiala invalida',
+  VENIT_SI_CHELTUIALA: 'venit si cheltuiala nenule pe aceeasi linie', CONT_LIPSA: 'cont lipsa', TOTAL_GENERAL_INVALID: 'totalul general are sume neconvertibile',
+  TOTAL_GENERAL_DIFERIT: 'total general repetat cu valori diferite', RAND_NECUNOSCUT: 'rand necunoscut', ZERO_DETALII: 'zero randuri de detaliu',
+  TOTAL_GENERAL_REPETAT: 'total general repetat', TOTAL_DIFERA_DE_SUMA: 'totalul general din fisier difera de suma detaliilor',
+  PARSER_REFUZ: 'fisierul nu a trecut verificarea parserului',
+})
+const INTREG_POZ = v => Number.isSafeInteger(v) && v >= 0
+const REF_CELULA = /^[A-Z]{1,3}[1-9][0-9]{0,6}$/, LITERA_COL = /^[A-L]$/
+/**
+ * Raportul de invalidare SIGUR pentru BD / răspuns (Jakarinos #1425 r1 P1): DOAR tipul (cod fix), textul fix al tipului și poziția (rând, celulă, coloană) +
+ * numărători, fiecare validat pe formă; niciun text de celulă (antet, început de rând, sume, erori Excel). Orice alt câmp din `detalii` se ignoră (listă albă).
+ * Întoarce { tip, motiv, detalii }.
+ */
+export function raportInvalidSigur(p) {
+  const tip = typeof p?.tip === 'string' && Object.hasOwn(TIPURI_INVALID, p.tip) ? p.tip : 'PARSER_REFUZ'
+  const d = p?.detalii && typeof p.detalii === 'object' ? p.detalii : {}
+  const sig = {}
+  for (const k of ['rand', 'foi', 'vizibile', 'de_cate_ori']) if (INTREG_POZ(d[k])) sig[k] = d[k]
+  if (typeof d.celula === 'string' && REF_CELULA.test(d.celula)) sig.celula = d.celula
+  if (typeof d.coloana === 'string' && LITERA_COL.test(d.coloana)) sig.coloana = d.coloana
+  if (Array.isArray(d.randuri)) { const r = d.randuri.filter(INTREG_POZ).slice(0, 10); if (r.length) sig.randuri = r }
+  let motiv = TIPURI_INVALID[tip]
+  if (sig.rand !== undefined) motiv += ` la ${sig.rand}`
+  if (sig.celula !== undefined) motiv += ` (celula ${sig.celula})`
+  else if (sig.coloana !== undefined) motiv += ` (coloana ${sig.coloana})`
+  return { tip, motiv, detalii: sig }
+}
 
 /** Text zecimal canonic (≤ 12 cifre întregi, ≤ 4 zecimale) → BigInt scalat cu 10^4; null la formă greșită. */
 export function laScalat(text) {
@@ -131,20 +170,28 @@ export function persoana(cel) {
  * Inspecția arhivei ZIP (§5.4 P18), pe antetele locale, FĂRĂ decomprimare: mărime comprimată, mărime declarată decomprimată, intrări criptate / nesuportate,
  * prezența workbook-ului. `bytes` = Uint8Array. Întoarce { ok, motiv, intrari, comprimat, decomprimat }.
  */
+// Textul FIX al fiecărui refuz al arhivei (fără nume de intrări din fișier): îl primește răspunsul HTTP; `motiv` complet rămâne pentru teste / diagnostic local.
+export const TIPURI_ARHIVA = Object.freeze({
+  NU_SUNT_OCTETI: 'fisierul nu e un sir de octeti', GOL: 'fisier gol', PREA_MARE: `fisier peste ${LIMITE.fisier_comprimat} octeti comprimat`,
+  NU_E_ZIP: 'fisierul nu e o arhiva ZIP (xlsx)', NEPARCURSA: 'arhiva nu se poate parcurge', INTRARI_NESUPORTATE: 'intrari nesuportate in arhiva',
+  BOMBA_ZIP: 'arhiva declara prea multi octeti decomprimati — posibila bomba ZIP', FARA_WORKBOOK: 'arhiva nu contine xl/workbook.xml (nu e un xlsx)',
+  METODA_NESUPORTATA: 'metoda de compresie nesuportata in arhiva', ARHIVA_RESPINSA: 'arhiva respinsa',
+})
+export const motivArhivaSigur = z => TIPURI_ARHIVA[typeof z?.tip === 'string' && Object.hasOwn(TIPURI_ARHIVA, z.tip) ? z.tip : 'ARHIVA_RESPINSA']
 export async function inspecteazaZip(bytes, limite = LIMITE) {
-  if (!(bytes instanceof Uint8Array)) return { ok: false, motiv: 'fisierul nu e un sir de octeti' }
-  if (bytes.length === 0) return { ok: false, motiv: 'fisier gol' }
-  if (bytes.length > limite.fisier_comprimat) return { ok: false, motiv: `fisier peste ${limite.fisier_comprimat} octeti comprimat` }
-  if (bytes.length < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) return { ok: false, motiv: 'fisierul nu e o arhiva ZIP (xlsx)' }
+  if (!(bytes instanceof Uint8Array)) return { ok: false, tip: 'NU_SUNT_OCTETI', motiv: 'fisierul nu e un sir de octeti' }
+  if (bytes.length === 0) return { ok: false, tip: 'GOL', motiv: 'fisier gol' }
+  if (bytes.length > limite.fisier_comprimat) return { ok: false, tip: 'PREA_MARE', motiv: `fisier peste ${limite.fisier_comprimat} octeti comprimat` }
+  if (bytes.length < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) return { ok: false, tip: 'NU_E_ZIP', motiv: 'fisierul nu e o arhiva ZIP (xlsx)' }
   const intrari = []; const erori = []
   let decomprimat = 0
   const rz = await parcurgeZip(fluxDinBuf(bytes), h => { intrari.push({ nume: h.nume, csize: h.csize, usize: h.usize, metoda: h.metoda }); decomprimat += h.usize; return false },
     async () => 'continua', (nume, motiv) => erori.push(`${nume}: ${motiv}`), { maxIesire: limite.fisier_decomprimat })
-  if (!rz.complet) return { ok: false, motiv: `arhiva nu se poate parcurge: ${rz.motiv}` }
-  if (erori.length) return { ok: false, motiv: `intrari nesuportate in arhiva: ${erori.slice(0, 3).join('; ')}` }
-  if (decomprimat > limite.fisier_decomprimat) return { ok: false, motiv: `arhiva declara ${decomprimat} octeti decomprimati (peste ${limite.fisier_decomprimat}) — posibila bomba ZIP` }
-  if (!intrari.some(i => i.nume === 'xl/workbook.xml')) return { ok: false, motiv: 'arhiva nu contine xl/workbook.xml (nu e un xlsx)' }
-  if (intrari.some(i => i.metoda !== 0 && i.metoda !== 8)) return { ok: false, motiv: 'metoda de compresie nesuportata in arhiva' }
+  if (!rz.complet) return { ok: false, tip: 'NEPARCURSA', motiv: `arhiva nu se poate parcurge: ${rz.motiv}` }
+  if (erori.length) return { ok: false, tip: 'INTRARI_NESUPORTATE', motiv: `intrari nesuportate in arhiva: ${erori.slice(0, 3).join('; ')}` }
+  if (decomprimat > limite.fisier_decomprimat) return { ok: false, tip: 'BOMBA_ZIP', motiv: `arhiva declara ${decomprimat} octeti decomprimati (peste ${limite.fisier_decomprimat}) — posibila bomba ZIP` }
+  if (!intrari.some(i => i.nume === 'xl/workbook.xml')) return { ok: false, tip: 'FARA_WORKBOOK', motiv: 'arhiva nu contine xl/workbook.xml (nu e un xlsx)' }
+  if (intrari.some(i => i.metoda !== 0 && i.metoda !== 8)) return { ok: false, tip: 'METODA_NESUPORTATA', motiv: 'metoda de compresie nesuportata in arhiva' }
   return { ok: true, motiv: null, intrari: intrari.length, comprimat: bytes.length, decomprimat }
 }
 
@@ -157,24 +204,24 @@ const decodeazaRef = ref => { const m = /^([A-Z]+)([0-9]+)$/.exec(ref); if (!m) 
  * `sha256` = hash-ul calculat de server pe octeții primiți (intră în manifest).
  */
 export function parseazaWorkbook(wb, { sha256, limite = LIMITE } = {}) {
-  if (!wb || !Array.isArray(wb.SheetNames) || !wb.Sheets) return invalid('workbook necitibil')
-  if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256)) return invalid('sha256 lipsa (calculat de server)')
+  if (!wb || !Array.isArray(wb.SheetNames) || !wb.Sheets) return invalid('WORKBOOK_NECITIBIL', 'workbook necitibil')
+  if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256)) return invalid('SHA_LIPSA', 'sha256 lipsa (calculat de server)')
   const nrFoi = wb.SheetNames.length
-  if (nrFoi === 0) return invalid('fara foi')
-  if (nrFoi > limite.foi) return invalid(`${nrFoi} foi (cel mult ${limite.foi})`)
+  if (nrFoi === 0) return invalid('FARA_FOI', 'fara foi')
+  if (nrFoi > limite.foi) return invalid('PREA_MULTE_FOI', `${nrFoi} foi (cel mult ${limite.foi})`)
   const meta = wb.Workbook?.Sheets || []
   const vizibile = wb.SheetNames.filter((_, i) => !(meta[i] && Number(meta[i].Hidden) > 0))
-  if (vizibile.length !== nrFoi) return invalid('format necunoscut — parser v1 nu se aplica: foi ascunse', { foi: nrFoi, vizibile: vizibile.length })
-  if (vizibile.length !== 1) return invalid('format necunoscut — parser v1 nu se aplica: nu e exact o foaie', { foi: nrFoi, vizibile: vizibile.length })
+  if (vizibile.length !== nrFoi) return invalid('FOI_ASCUNSE', 'format necunoscut — parser v1 nu se aplica: foi ascunse', { foi: nrFoi, vizibile: vizibile.length })
+  if (vizibile.length !== 1) return invalid('NU_O_FOAIE', 'format necunoscut — parser v1 nu se aplica: nu e exact o foaie', { foi: nrFoi, vizibile: vizibile.length })
   const ws = wb.Sheets[vizibile[0]]
-  if (!ws || !ws['!ref']) return invalid('foaia e goala')
+  if (!ws || !ws['!ref']) return invalid('FOAIE_GOALA', 'foaia e goala')
   const ref = ws['!ref'].split(':'); const a = decodeazaRef(ref[0]), b = decodeazaRef(ref[1] || ref[0])
-  if (!a || !b) return invalid('intervalul foii necitibil')
-  if (b.r + 1 > limite.randuri) return invalid(`${b.r + 1} randuri (cel mult ${limite.randuri})`)
-  if (b.c + 1 > limite.coloane) return invalid(`${b.c + 1} coloane (cel mult ${limite.coloane})`)
-  if ((ws['!cols'] || []).some(c => c && c.hidden)) return invalid('format necunoscut — parser v1 nu se aplica: coloane ascunse')
+  if (!a || !b) return invalid('INTERVAL_NECITIBIL', 'intervalul foii necitibil')
+  if (b.r + 1 > limite.randuri) return invalid('PREA_MULTE_RANDURI', `${b.r + 1} randuri (cel mult ${limite.randuri})`)
+  if (b.c + 1 > limite.coloane) return invalid('PREA_MULTE_COLOANE', `${b.c + 1} coloane (cel mult ${limite.coloane})`)
+  if ((ws['!cols'] || []).some(c => c && c.hidden)) return invalid('COLOANE_ASCUNSE', 'format necunoscut — parser v1 nu se aplica: coloane ascunse')
   const randuriAscunse = (ws['!rows'] || []).map((r, i) => (r && r.hidden ? i + 1 : 0)).filter(Boolean)
-  if (randuriAscunse.length) return invalid('format necunoscut — parser v1 nu se aplica: randuri ascunse', { randuri: randuriAscunse.slice(0, 10) })
+  if (randuriAscunse.length) return invalid('RANDURI_ASCUNSE', 'format necunoscut — parser v1 nu se aplica: randuri ascunse', { randuri: randuriAscunse.slice(0, 10) })
   // celulele: matrice [rand][12], numărând celulele nevide și refuzând formule / celule în afara A–L
   const grila = []; let nevide = 0
   for (const cheie of Object.keys(ws)) {
@@ -183,25 +230,25 @@ export function parseazaWorkbook(wb, { sha256, limite = LIMITE } = {}) {
     if (!p) continue
     const cel = ws[cheie]
     if (!cel || cel.t === 'z') continue
-    if (cel.f !== undefined || cel.F !== undefined) return invalid('format necunoscut — parser v1 nu se aplica: formule in foaie', { celula: cheie })
-    if (cel.t === 'e') return invalid(`celula cu eroare Excel (${cel.w || cel.v}) la ${cheie}`, { celula: cheie })
+    if (cel.f !== undefined || cel.F !== undefined) return invalid('FORMULE', 'format necunoscut — parser v1 nu se aplica: formule in foaie', { celula: cheie })
+    if (cel.t === 'e') return invalid('CELULA_EROARE', `celula cu eroare Excel (${cel.w || cel.v}) la ${cheie}`, { celula: cheie })
     let v = cel.v
-    if (cel.t === 'b') return invalid(`celula logica la ${cheie}`, { celula: cheie })
+    if (cel.t === 'b') return invalid('CELULA_LOGICA', `celula logica la ${cheie}`, { celula: cheie })
     if (cel.t === 'd') { const d = cel.v instanceof Date ? cel.v : new Date(cel.v); v = iso(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate()).split('-').reverse().join('.') }
     if (cel.t === 'n' && typeof cel.z === 'string' && /[dy]/i.test(cel.z.replace(/\[[^\]]*\]/g, '').replace(/"[^"]*"/g, ''))) { const dd = data(cel.v); if (dd && !dd.eroare) v = dd.iso.split('-').reverse().join('.') }
     if (v === null || v === undefined || (typeof v === 'string' && norm(v) === null)) continue
     nevide++
-    if (nevide > limite.celule_nevide) return invalid(`peste ${limite.celule_nevide} celule nevide`)
-    if (p.c > 11) return invalid('format necunoscut — parser v1 nu se aplica: celule nevide in afara coloanelor A-L', { celula: cheie })
-    if (typeof v === 'string' && v.length > limite.text) return invalid(`text peste ${limite.text} caractere la ${cheie}`, { celula: cheie })
+    if (nevide > limite.celule_nevide) return invalid('PREA_MULTE_CELULE', `peste ${limite.celule_nevide} celule nevide`)
+    if (p.c > 11) return invalid('CELULE_IN_AFARA', 'format necunoscut — parser v1 nu se aplica: celule nevide in afara coloanelor A-L', { celula: cheie })
+    if (typeof v === 'string' && v.length > limite.text) return invalid('TEXT_PREA_LUNG', `text peste ${limite.text} caractere la ${cheie}`, { celula: cheie })
     ;(grila[p.r] ||= [])[p.c] = v
   }
   const nrRanduri = b.r + 1
-  if (nrRanduri < 3) return invalid('format necunoscut — parser v1 nu se aplica: fisierul nu are antet pe 2 randuri + detalii')
+  if (nrRanduri < 3) return invalid('FARA_ANTET', 'format necunoscut — parser v1 nu se aplica: fisierul nu are antet pe 2 randuri + detalii')
   const antet = i => Array.from({ length: 12 }, (_, c) => norm(grila[i]?.[c]) ?? '')
   const a1 = antet(0), a2 = antet(1)
   const a1ok = a1.every((v, i) => v === ANTET_1[i] || (i === 1 && v === 'Document'))
-  if (!a1ok || !a2.every((v, i) => v === ANTET_2[i])) return invalid('format necunoscut — parser v1 nu se aplica: antetul difera', { antet_1: a1, antet_2: a2 })
+  if (!a1ok || !a2.every((v, i) => v === ANTET_2[i])) return invalid('ANTET_DIFERIT', 'format necunoscut — parser v1 nu se aplica: antetul difera', { antet_1: a1, antet_2: a2 })
   const clase = { antet: 2, detaliu: 0, subtotal: 0, total_general: 0, gol: 0, necunoscut: 0 }
   const linii = []; const nrCrtVazute = new Set(); let sv = 0n, sc = 0n; let totalGeneral = null; let totaluriGasite = 0
   for (let r = 2; r < nrRanduri; r++) {
@@ -212,17 +259,17 @@ export function parseazaWorkbook(wb, { sha256, limite = LIMITE } = {}) {
     const nc = nrCrt(celule[0])
     if (nc !== null) {
       clase.detaliu++
-      if (nrCrtVazute.has(nc)) return invalid(`nr_crt repetat (${nc}) la randul ${r + 1}`, { rand: r + 1 })
+      if (nrCrtVazute.has(nc)) return invalid('NR_CRT_REPETAT', `nr_crt repetat (${nc}) la randul ${r + 1}`, { rand: r + 1 })
       nrCrtVazute.add(nc)
       const d = data(celule[2])
-      if (d === null) return invalid(`document fara data la randul ${r + 1}`, { rand: r + 1 })
-      if (d.eroare) return invalid(`${d.eroare} (randul ${r + 1})`, { rand: r + 1 })
+      if (d === null) return invalid('DATA_LIPSA', `document fara data la randul ${r + 1}`, { rand: r + 1, celula: `C${r + 1}` })
+      if (d.eroare) return invalid('DATA_INVALIDA', `${d.eroare} (randul ${r + 1})`, { rand: r + 1, celula: `C${r + 1}` })
       const v = suma(celule[7]), ch = suma(celule[8])
-      if (v && v.eroare) return invalid(`venit: ${v.eroare} (randul ${r + 1})`, { rand: r + 1 })
-      if (ch && ch.eroare) return invalid(`cheltuiala: ${ch.eroare} (randul ${r + 1})`, { rand: r + 1 })
-      if (v && ch && v.scalat !== 0n && ch.scalat !== 0n) return invalid(`venit si cheltuiala nenule pe aceeasi linie (randul ${r + 1})`, { rand: r + 1 })
+      if (v && v.eroare) return invalid('VENIT_INVALID', `venit: ${v.eroare} (randul ${r + 1})`, { rand: r + 1, celula: `H${r + 1}` })
+      if (ch && ch.eroare) return invalid('CHELTUIALA_INVALIDA', `cheltuiala: ${ch.eroare} (randul ${r + 1})`, { rand: r + 1, celula: `I${r + 1}` })
+      if (v && ch && v.scalat !== 0n && ch.scalat !== 0n) return invalid('VENIT_SI_CHELTUIALA', `venit si cheltuiala nenule pe aceeasi linie (randul ${r + 1})`, { rand: r + 1 })
       const cont = norm(celule[10])
-      if (cont === null) return invalid(`cont lipsa la randul ${r + 1}`, { rand: r + 1 })
+      if (cont === null) return invalid('CONT_LIPSA', `cont lipsa la randul ${r + 1}`, { rand: r + 1, celula: `K${r + 1}` })
       linii.push({
         rand_fizic: r + 1, nr_crt: nc, document_nr: norm(celule[1]), document_data: d.iso, partener: norm(celule[3]), articol: norm(celule[4]), gestiune: norm(celule[5]),
         contract_brut: norm(celule[6]), venit: v ? v.text : null, cheltuiala: ch ? ch.text : null, tronson: norm(celule[9]), cont, persoana_nume: persoana(celule[11]),
@@ -234,20 +281,20 @@ export function parseazaWorkbook(wb, { sha256, limite = LIMITE } = {}) {
     if (aText !== null && aText.replace(/ /g, '').toUpperCase() === 'TOTALGENERAL') {
       clase.total_general++; totaluriGasite++
       const v = suma(celule[7]), ch = suma(celule[8])
-      if ((v && v.eroare) || (ch && ch.eroare)) return invalid(`totalul general are sume neconvertibile (randul ${r + 1})`, { rand: r + 1 })
+      if ((v && v.eroare) || (ch && ch.eroare)) return invalid('TOTAL_GENERAL_INVALID', `totalul general are sume neconvertibile (randul ${r + 1})`, { rand: r + 1 })
       const tg = { venit: v ? v.text : dinScalat(0n), chelt: ch ? ch.text : dinScalat(0n) }
-      if (totalGeneral && (totalGeneral.venit !== tg.venit || totalGeneral.chelt !== tg.chelt)) return invalid('total general repetat cu valori diferite', { rand: r + 1 })
+      if (totalGeneral && (totalGeneral.venit !== tg.venit || totalGeneral.chelt !== tg.chelt)) return invalid('TOTAL_GENERAL_DIFERIT', 'total general repetat cu valori diferite', { rand: r + 1 })
       totalGeneral = tg
       continue
     }
     if (aText !== null && /^Total /.test(aText) && celule.slice(1, 7).every(v => v === null)) { clase.subtotal++; continue }
     clase.necunoscut++
-    return invalid(`rand necunoscut la ${r + 1}`, { rand: r + 1, inceput: celule.slice(0, 3).map(x => (x === null ? null : String(x).slice(0, 30))) })
+    return invalid('RAND_NECUNOSCUT', `rand necunoscut la ${r + 1}`, { rand: r + 1 })   // fără textul celulelor (Jakarinos #1425 r1 P1)
   }
-  if (clase.detaliu === 0) return invalid('zero randuri de detaliu')
-  if (totaluriGasite > 1) return invalid('total general repetat', { de_cate_ori: totaluriGasite })
+  if (clase.detaliu === 0) return invalid('ZERO_DETALII', 'zero randuri de detaliu')
+  if (totaluriGasite > 1) return invalid('TOTAL_GENERAL_REPETAT', 'total general repetat', { de_cate_ori: totaluriGasite })
   if (totalGeneral && (laScalat(totalGeneral.venit) !== sv || laScalat(totalGeneral.chelt) !== sc)) {
-    return invalid('totalul general din fisier difera de suma detaliilor', { total_general: totalGeneral, suma_venit: dinScalat(sv), suma_chelt: dinScalat(sc) })
+    return invalid('TOTAL_DIFERA_DE_SUMA', 'totalul general din fisier difera de suma detaliilor', { total_general: totalGeneral, suma_venit: dinScalat(sv), suma_chelt: dinScalat(sc) })
   }
   const avertismente = []
   const maxNc = Math.max(...nrCrtVazute)
