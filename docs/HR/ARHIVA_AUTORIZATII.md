@@ -146,11 +146,11 @@ Datele vin de la CTC / sesiunea cărții. Se face cu preview → „da”-ul own
 
 Fiecare migrare urmează același drum: specificație proprie, probă pe clonă cu roluri non-owner și două sesiuni concurente (apply + rollback + reapply), review Jakarinos, apoi aplicarea de către coordonatoare cu „da”-ul owner-ului. Ce e vizibil în ERP se anunță utilizatorilor HR / CTC (pct. 13).
 
-## Întrebări pentru owner
-1. **Poansonul la plecare**: îl închide CTC din listă, la data plecării (propus), sau rămâne doar calculul automat?
-2. **Perioada lucrării** pentru tabelul sudorilor: din proiect (început – recepție / azi), sau aleasă de CTC? (propus: implicit din proiect, modificabilă)
-3. **Alertele pentru externi**: propus HR și responsabilul CTC al proiectului, fără mesaje către firmele externe.
-4. **WPQR-ul sudorului**: tip de autorizație în HR (propus), sau document separat în CTC?
+## Decizii owner (14.12.2026: „da la toate propunerile”)
+1. **Poansonul la plecare** îl închide CTC din lista „titular plecat, poanson deschis”, la data plecării. Calculul perioadei efective rămâne oricum.
+2. **Perioada lucrării** pentru tabelul sudorilor vine implicit din proiect și se poate modifica de CTC în fereastră.
+3. **Alertele pentru externi** merg la HR și la responsabilul CTC al proiectului, fără mesaje către firmele externe.
+4. **WPQR-ul sudorului** e un tip de autorizație în HR (categoria „sudura”).
 
 ## Teste (L25)
 - **Perioada efectivă**: poanson deschis după plecare → se oprește la plecare; poanson început după plecare → „conflict”; intervale lipsă / inversate → „necunoscut”.
