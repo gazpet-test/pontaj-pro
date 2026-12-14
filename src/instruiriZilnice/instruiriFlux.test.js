@@ -196,6 +196,13 @@ describe('incarcaContext', () => {
     expect(c.tronsoane).toEqual(['T1', 'T2'])
     expect(c.angajati[1]).toEqual({ nume: 'A', functie: 'SUDOR' })
   })
+  it('doar PREZENȚII la lucru: rândurile de pontaj cu cod de absență (CO, LL, CFP, IP, BO…) nu intră în listă; absenții zilei se întorc separat', async () => {
+    const pont = [{ employee_id: 1, norma: null }, { employee_id: 2, norma: 'CO' }, { employee_id: 3, norma: 'LL' }, { employee_id: 10, norma: 'CFP' }, { employee_id: 11, norma: 'IP' }, { employee_id: 12, norma: '' }, { employee_id: 5, norma: 'BO' }]
+    const c = await incarcaContext(tabeleFalse({ ...T, pontaj_records: pont }), { id: 7, site_id: 4 }, '2026-12-14')
+    expect(c.pontatiAzi.map(r => r.employee_id).sort((a, b) => a - b)).toEqual([1, 12])   // norma NULL sau goală = prezent la lucru
+    expect(c.absentiAzi.sort((a, b) => a - b)).toEqual([2, 3, 5, 10, 11])
+    expect(c.pontatiAnterior.map(r => r.employee_id).sort((a, b) => a - b)).toEqual([1, 12])   // aceeași sursă fake și pentru ziua anterioară: absenții nu intră nici acolo
+  })
   it('roluri externe: supraveghetorul / „ajutat de” pot fi persoane din hr_personal_extern (aceeași persoană, două roluri); numele vine din externi', async () => {
     const f = tabeleFalse({ ...T, instruiri_proiect_setari: { maybe: { proiect_id: 7, instruiri_active: true, supraveghetor_employee_id: null, ajutor_permis_employee_id: null, supraveghetor_extern_id: 31, ajutor_permis_extern_id: 31 } }, hr_personal_extern: [{ id: 31, nume: 'DUMITRESCU MARIUS' }] })
     const c = await incarcaContext(f, { id: 7, site_id: 4 }, '2026-12-14')

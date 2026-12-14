@@ -26,10 +26,12 @@ export const compareTronson = (a, b) => { const x = cheieTronson(a), y = cheieTr
 // moștenite din ultima prezență cunoscută a fiecăruia; prezența deja salvată în ciornă are prioritate.
 // intrări: pontatiAzi [{employee_id}], pontatiAnterior [{employee_id}], prezentaSalvata [{employee_id, tronson_cod, echipa, prezent, confirmat_la}],
 //          ultimaPrezenta { [employee_id]: {tronson_cod, echipa} }, angajati { [employee_id]: {nume, functie} }, meserii { [employee_id]: meserie }
-export function listaDeLucru({ pontatiAzi = [], pontatiAnterior = [], prezentaSalvata = [], ultimaPrezenta = {}, angajati = {}, meserii = {} }) {
+// `absentiAzi` = angajații cu cod de absență în pontajul zilei (CO, LL, CFP, IP, BO…): nu intră în listă (nici din „ultima zi lucrătoare”); un rând deja SALVAT în ciornă rămâne (alegerea explicită a MP-ului, amprenta prezenței)
+export function listaDeLucru({ pontatiAzi = [], pontatiAnterior = [], prezentaSalvata = [], ultimaPrezenta = {}, angajati = {}, meserii = {}, absentiAzi = [] }) {
   const salvata = new Map(prezentaSalvata.map(r => [Number(r.employee_id), r]))
+  const absenti = new Set(absentiAzi.map(Number))
   const sursa = pontatiAzi.length ? 'pontaj_azi' : (pontatiAnterior.length ? 'ultima_zi' : 'nimeni')
-  const ids = new Set([...(pontatiAzi.length ? pontatiAzi : pontatiAnterior).map(r => Number(r.employee_id)), ...salvata.keys()])
+  const ids = new Set([...(pontatiAzi.length ? pontatiAzi : pontatiAnterior).map(r => Number(r.employee_id)).filter(id => !absenti.has(id)), ...salvata.keys()])
   const randuri = [...ids].map(id => {
     const s = salvata.get(id), u = ultimaPrezenta[id] || {}, a = angajati[id] || {}
     return {
