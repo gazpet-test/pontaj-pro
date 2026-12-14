@@ -147,11 +147,29 @@ Adăugarea unei poziții în carte e o operație pe date (rânduri în `ctc_docu
 - Fără migrare, fără RPC nou: citirea folosește tabelele existente, cu drepturile de azi (CTC + acces pe proiect). Dacă la implementare drepturile de citire pe `magazie_bucati` lipsesc pentru rolul CTC, lungimea inițială rămâne „necunoscută” și se scrie de om. Nu se lărgesc drepturi.
 - Nu tipărește nume, funcții sau semnături.
 
-## Întrebări (pentru CTC / owner)
-1. **Sudurile bucății**: „sudura rândului anterior – sudura rândului propriu” (verificată pe modelul Excel) e regula corectă? Se confirmă pe încă 2–3 fișe semnate.
-2. **Poziția în carte**: A (pe tronson) sau B (generală)? Sau doar descărcare?
-3. **Data fișei**: o dată pe fișă scrisă de om, sau data lansării pachetului (`data_lansare`) ca valoare propusă?
-4. **Bucățile scurte fără pereche** (o singură bucată montată, restul necunoscut): fișă cu „DEPOZIT” calculat din L inițial, sau doar fișe pentru țevile cu cel puțin două bucăți montate?
+## Decizii (șeful de șantier, 14.12.2026 21:53, transmise de coordonatoare; owner-ul vrea fișa acum)
+1. **Sudurile**: regula „sudura rândului anterior – sudura rândului propriu” e corectă. Nu mai e propunere: se tipărește ca atare. Lipsa rândului anterior sau a codului lui = celulă goală.
+2. **Fără poziție în carte**: generatorul DOAR descarcă PDF-ul. Nu există atașare, nu există scriere în BD sau Storage.
+3. **Data**: câmp gol pe fișă (o scrie șeful de șantier pe hârtie). Fereastra nu cere dată.
+4. **Țevile cu o singură bucată montată** primesc și ele fișă. Restul nemontat se trece DEPOZIT, direct, fără confirmare (decizia 4 înlocuiește „destinație propusă de confirmat”). Capătul AD / DB rămâne gol pe toate rândurile.
+
+Ce rămâne din fereastră: tronsonul (sau seria căutată), tabelul fișelor cu starea lor, numărul lucrării (câmp comun), lungimea inițială scrisă de om unde lipsește sau e ambiguă, bifa „generează” pe fișă.
+
+## Precizări finale (runda 3)
+- **Normalizarea seriei**: aceeași funcție ca în registrul magaziei, `serieCanon` din `src/izoDocumenteLogica.js` (L19). Ea face majuscule și elimină spațiile, punctele, `_`, `/`, `-`, exact ca expresia generată `serie_canon`. O serie goală după normalizare = rând „fără serie”: nu intră în nicio fișă și se numără în rezumat.
+- **Potrivirea în magazie**: rădăcini (`parinte_id` gol) din proiectul cărții, cu `serie_canon` egal și `stare` diferită de „anulata”.
+  - Cu drepturile de azi nu se poate dovedi că registrul vizibil e complet. De aceea fereastra nu afirmă unicitatea.
+  - O singură potrivire VIZIBILĂ = lungimea inițială preluată, cu sursa „magazie: 1 potrivire vizibilă”, și se tipărește. Șeful de șantier o vede în fereastră și o poate înlocui.
+  - Mai multe potriviri vizibile = ambiguă: nu se preia nimic, omul scrie.
+  - Zero potriviri = „necunoscută (lipsă sau fără acces la registru)”: omul scrie, altfel celula e goală și nu există rând DEPOZIT.
+  - Eroare de interogare = eroare vizibilă, fișa nu se generează.
+- **Lungimile necunoscute**:
+  - o bucată montată fără lungime validă = fișa „cu lipsuri”;
+  - TOTAL și DEPOZIT nu se calculează (celule goale), iar fișa se poate genera cu golurile vizibile.
+- **Pragul de anomalie**: 12,6 m e doar un SEMNAL de afișare („suma bucăților depășește lungimea obișnuită a unei țevi”), aplicat doar când lungimea inițială lipsește. Nu blochează și nu validează nimic. Restul negativ sub −10 mm blochează fișa.
+- **Citirea**: keyset până la pagina goală. O pagină care nu avansează, depășirea plafonului sau o eroare = nicio fișă.
+- **Fără scriere**: nu există revalidare înainte de atașare. Ce s-a citit și s-a afișat se descarcă. Tokenul de generație acoperă orice încărcare și generarea (L24).
+- **Domeniul PDF-ului**: fișele bifate în fereastră, câte una pe pagină, în ordinea seriei.
 
 ## Teste (L25, date sintetice)
 - **O serie cu 2 bucăți pe tronsoane diferite + L inițial cunoscut**: 2 rânduri „TRONSON”, plus „DEPOZIT” cu restul; TOTAL = L inițial.
@@ -162,3 +180,10 @@ Adăugarea unei poziții în carte e o operație pe date (rânduri în `ctc_docu
 - **Capetele**: gol, sau scrise de om (AD / DB; altceva = eroare de validare).
 - **PDF**: o pagină pe fișă; fără nume și funcții; celulele lipsă goale (nu „DE COMPLETAT”); textul escapat; o pagină care nu încape = eroare.
 - **Citirea**: paginare până la pagina goală; eroare de citire vizibilă; schimbarea tronsonului ignoră rezultatul vechi.
+- Normalizare: „ab-12.3 4”, „AB1234”, „ab 12/34” → aceeași serie; serie goală = „fără serie”, numărată.
+- Magazie: 0 / 1 / 2 potriviri vizibile; rădăcină anulată ignorată; eroare = fără fișe.
+- Rest: la −11 mm = blocaj; la −10 mm și 0 = fără rând DEPOZIT; la +1 mm = DEPOZIT 0,00 m (tipărit cu două zecimale).
+- Lungime necunoscută: TOTAL și DEPOZIT goale, fișa se generează.
+- Țeavă cu o singură bucată montată: fișă cu bucata + DEPOZIT.
+- Suduri: rând anterior lipsă / fără cod / poziție dublă = gol.
+- Paginare peste plafon = eroare; schimbarea tronsonului în timpul citirii ignoră rezultatul vechi.
