@@ -1,6 +1,6 @@
 -- Version 20270228120001. NEAPLICAT. Runner: scripts/livrare_migrare.sh --plafon-tranzactie-ms 5000 (fara amprenta globala, ca revenirile 20270227a).
 -- Revenirea 20270228a: repune corpul VECHI al fn_executie_update_pachet_totaluri() (identic, octet cu octet, cu cel citit live pe 14.12.2026:
--- md5(pg_get_functiondef) = b49f7c1c41f8850904457663b0ad9376). Refuza daca functia nu e cea pusa de 20270228a. Nu atinge datele.
+-- md5(pg_get_functiondef) = b49f7c1c41f8850904457663b0ad9376). Refuza daca functia nu e EXACT cea pusa de 20270228a (md5 a1669df1d27245e4a9643ab9943c054d) sau daca owner / ACL au derivat. Nu atinge datele.
 DO $pre$
 DECLARE v_plafon text;
 BEGIN
@@ -25,10 +25,23 @@ END $pre$;
 LOCK TABLE public.executie_tevi IN SHARE ROW EXCLUSIVE MODE NOWAIT;
 
 DO $stare$
+DECLARE v_def text;
 BEGIN
-  IF to_regprocedure('public.fn_executie_update_pachet_totaluri()') IS NULL
-     OR position('unnest(ARRAY[' IN pg_get_functiondef('public.fn_executie_update_pachet_totaluri()'::regprocedure)) = 0 THEN
-    RAISE EXCEPTION '20270228a ROLLBACK: functia nu e cea pusa de 20270228a (nimic de revenit)';
+  IF to_regprocedure('public.fn_executie_update_pachet_totaluri()') IS NULL THEN
+    RAISE EXCEPTION '20270228a ROLLBACK: lipseste public.fn_executie_update_pachet_totaluri()';
+  END IF;
+  -- EXACT corpul pus de 20270228a (md5 pg_get_functiondef); orice versiune ulterioara = refuz, nu se suprascrie
+  SELECT md5(pg_get_functiondef('public.fn_executie_update_pachet_totaluri()'::regprocedure)) INTO v_def;
+  IF v_def IS DISTINCT FROM 'a1669df1d27245e4a9643ab9943c054d' THEN
+    RAISE EXCEPTION '20270228a ROLLBACK: functia nu e cea pusa de 20270228a (md5 %, asteptat a1669df1d27245e4a9643ab9943c054d)', v_def;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = 'public.fn_executie_update_pachet_totaluri()'::regprocedure
+                   AND pg_get_userbyid(p.proowner) = 'postgres' AND p.proacl::text = '{postgres=X/postgres,service_role=X/postgres}') THEN
+    RAISE EXCEPTION '20270228a ROLLBACK: owner / ACL au derivat fata de cele lasate de 20270228a';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger g WHERE g.tgrelid = 'public.executie_tevi'::regclass AND g.tgname = 'tg_tevi_update_totaluri'
+                   AND g.tgfoid = 'public.fn_executie_update_pachet_totaluri()'::regprocedure AND NOT g.tgisinternal) THEN
+    RAISE EXCEPTION '20270228a ROLLBACK: triggerul tg_tevi_update_totaluri lipseste sau cheama alta functie';
   END IF;
 END $stare$;
 
@@ -54,8 +67,13 @@ END;
 $function$;
 
 DO $post$
+DECLARE v_p regprocedure := 'public.fn_executie_update_pachet_totaluri()'::regprocedure;
 BEGIN
-  IF md5(pg_get_functiondef('public.fn_executie_update_pachet_totaluri()'::regprocedure)) IS DISTINCT FROM 'b49f7c1c41f8850904457663b0ad9376' THEN
+  IF md5(pg_get_functiondef(v_p)) IS DISTINCT FROM 'b49f7c1c41f8850904457663b0ad9376' THEN
     RAISE EXCEPTION '20270228a ROLLBACK: corpul repus nu e identic cu cel vechi';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = v_p AND pg_get_userbyid(p.proowner) = 'postgres' AND p.prosecdef
+                   AND p.proconfig = ARRAY['search_path=public, pg_temp'] AND p.proacl::text = '{postgres=X/postgres,service_role=X/postgres}') THEN
+    RAISE EXCEPTION '20270228a ROLLBACK: postconditie owner / DEFINER / cale / ACL';
   END IF;
 END $post$;

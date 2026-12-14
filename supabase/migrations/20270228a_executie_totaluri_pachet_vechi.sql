@@ -5,7 +5,7 @@
 --   fn_executie_update_pachet_totaluri) recalcula nr_tevi / total_lungime_m / nr_pending_sant DOAR pentru COALESCE(NEW.pachet_id, OLD.pachet_id), adică la un
 --   UPDATE care schimbă pachet_id doar pentru pachetul nou; antetul pachetului vechi rămânea cu totalurile dinainte (cache greșit, rândurile corecte).
 -- Ce face (o tranzacție): înlocuiește corpul funcției cu aceeași formulă, aplicată pe AMBELE pachete când diferă (OLD.pachet_id și NEW.pachet_id), în ordinea
---   id-urilor (L06: doi mutători opuși blochează antetele în aceeași ordine). Semnătura, owner-ul, SECURITY DEFINER, search_path, ACL-ul și triggerul rămân.
+--   id-urilor (L06), cu antetele blocate ÎNTÂI (FOR UPDATE, ordonat) și totalurile citite după lock (snapshot nou → fără totaluri stale la scrieri concurente). Semnătura, owner-ul, SECURITY DEFINER, search_path, ACL-ul și triggerul rămân.
 --   NU corectează datele: antetul pachetului 64 se recalculează separat, cu „da”-ul owner-ului (operație pe date reale, pct. 3).
 --   Fișa a–e: trigger, nu automatizare — (a) nu citește conținut extern; (b) scrie doar coloanele de total din executie_pachete_lansare; (c) DEFINER, ca înainte;
 --   (d) declanșat doar de scrierile pe executie_tevi (care trec prin gărzile existente); (e) n/a.
@@ -63,14 +63,19 @@ CREATE OR REPLACE FUNCTION public.fn_executie_update_pachet_totaluri()
  SET search_path TO 'public', 'pg_temp'
 AS $function$
 DECLARE
+  v_ids BIGINT[];
   v_pachet_id BIGINT;
 BEGIN
   -- pachetele atinse: NEW și OLD (la mutare între pachete sunt două), fiecare o dată, în ordinea id-urilor (L06)
-  FOR v_pachet_id IN
-    SELECT DISTINCT x FROM unnest(ARRAY[
+  SELECT array_agg(DISTINCT x ORDER BY x) INTO v_ids FROM unnest(ARRAY[
       CASE WHEN TG_OP <> 'DELETE' THEN NEW.pachet_id END,
       CASE WHEN TG_OP <> 'INSERT' THEN OLD.pachet_id END]) AS x
-    WHERE x IS NOT NULL ORDER BY x
+    WHERE x IS NOT NULL;
+  IF v_ids IS NULL THEN RETURN COALESCE(NEW, OLD); END IF;
+  -- (1) antetele se blocheaza INTAI, toate odata, in ordinea id-urilor; (2) totalurile se citesc DUPA lock, cu snapshot nou
+  --     (READ COMMITTED: fiecare instructiune plpgsql are snapshot propriu) => includ tevile unei tranzactii concurente care a tinut antetul
+  PERFORM 1 FROM public.executie_pachete_lansare p WHERE p.id = ANY (v_ids) ORDER BY p.id FOR UPDATE;
+  FOREACH v_pachet_id IN ARRAY v_ids
   LOOP
     UPDATE public.executie_pachete_lansare p
     SET nr_tevi = (SELECT COUNT(*) FROM public.executie_tevi WHERE pachet_id = v_pachet_id AND tip_rand != 'separator'),
@@ -92,7 +97,8 @@ BEGIN
      OR (SELECT proacl::text FROM pg_proc WHERE oid = v_p) IS DISTINCT FROM '{postgres=X/postgres,service_role=X/postgres}' THEN
     RAISE EXCEPTION '20270228a: postconditie functie (owner / DEFINER / cale / ACL neschimbat)';
   END IF;
-  IF md5(pg_get_functiondef(v_p)) = 'b49f7c1c41f8850904457663b0ad9376' THEN
-    RAISE EXCEPTION '20270228a: corpul nu s-a inlocuit';
+  -- corpul pus e EXACT cel din acest fisier (md5 masurat pe clona); revenirea verifica acelasi md5 inainte sa-l inlocuiasca
+  IF md5(pg_get_functiondef(v_p)) IS DISTINCT FROM 'a1669df1d27245e4a9643ab9943c054d' THEN
+    RAISE EXCEPTION '20270228a: corpul pus nu e cel asteptat (md5 %)', md5(pg_get_functiondef(v_p));
   END IF;
 END $post$;
