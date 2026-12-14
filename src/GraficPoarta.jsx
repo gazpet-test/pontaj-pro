@@ -357,7 +357,7 @@ export default function PoartaGrafic({ licitatieId, profile, rows, dataStart, on
     setExportMsp({ id: v.id, fel })
     try {
       const { data, error } = await supabase.from('grafic_versiuni')
-        .select('id, licitatie_id, activitati, data_start:snapshot->>data_start, parametri:snapshot->parametri')
+        .select('id, licitatie_id, activitati, data_start:snapshot->>data_start, parametri:snapshot->parametri, legaturi:snapshot->legaturi')
         .eq('id', v.id).eq('licitatie_id', lic).maybeSingle()
       if (!curent()) return
       if (error) throw new Error(error.message || String(error))
@@ -366,7 +366,8 @@ export default function PoartaGrafic({ licitatieId, profile, rows, dataStart, on
       // r2 Jak P1: workerul scrie în snapshot data de start și parametrii EFECTIVI dați motorului. parametri prezent = context demonstrat
       // (cheile lipsă = implicitele motorului); parametri lipsă = necunoscut. Verificarea (contextCalcul + câmpuri + consistența datelor cu
       // calculul refăcut) e în graficMotor/excelMSProject.js: .xml-ul se refuză dacă nu e confirmat, Excel-ul iese cu avertisment.
-      const snapshot = { data_start: data.data_start, parametri: data.parametri }
+      // r3 Jak P1: și legăturile date motorului (snapshot.legaturi) — predecesorii pozițiilor trebuie să fie exact ele; lipsă = necunoscut.
+      const snapshot = { data_start: data.data_start, parametri: data.parametri, legaturi: data.legaturi }
       const nume = `grafic_lic${lic}_v${v.versiune}_msproject`
       if (fel === 'xml') {
         const xml = genereazaMSPDI(rezultatPentruMSPDI(data.activitati, snapshot), { titlu: `Grafic de execuție v${v.versiune}`, fisier: nume })

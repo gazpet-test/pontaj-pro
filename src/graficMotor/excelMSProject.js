@@ -11,6 +11,9 @@
 //   campuriInvalide: fiecare câmp de care depinde exportul, validat strict (lipsă ≠ valoare implicită);
 //   nepotriviriCalcul: CPM-ul refăcut din rețeaua pozițiilor + datele pe axa reconstruită (aceeași regulă ca motorul, momente.js)
 //   trebuie să dea EXACT valorile salvate. Orice abatere: .xml refuzat, Excel cu avertisment vizibil (sus în „Instrucțiuni” + toast).
+// Runda 4 (r3 Jak, 2 × P1): legaturiDiferite = predecesorii pozițiilor sunt multisetul legăturilor date motorului (snapshot.legaturi;
+//   o legătură redundantă pentru CPM nu se vede la recalculare); campuriInvalide cere și câmpurile pe care motorul le salvează mereu
+//   (executant, denumire, categorie, tip_echipa, sursa_durata, articole_deviz, utilaje): proprietate lipsă ≠ null.
 // ════════════════════════════════════════════════════════════════
 
 import { creeazaCalendar, creeazaAxa, dinIso } from './calendar.js'
@@ -68,6 +71,12 @@ export function contextCalcul(snapshot) {
   const par = probleme.length ? null : snapshot.parametri
   const dataStart = obiect(snapshot) ? snapshot.data_start : undefined
   if (!ziValida(dataStart)) probleme.push(dataStart == null || dataStart === '' ? 'data de start a calculului lipsește din versiune' : `data de start a calculului („${dataStart}”) e invalidă`)
+  // (r3 Jak P1 nr. 1) legăturile date motorului: workerul le scrie mereu în snapshot.legaturi (`iesire.legaturi || []`); lipsă = necunoscut
+  let legaturi = null
+  if (obiect(snapshot)) {
+    if (Array.isArray(snapshot.legaturi)) legaturi = snapshot.legaturi
+    else probleme.push('legăturile calculului lipsesc din snapshot-ul versiunii')
+  }
   let calendar = null, cal = null
   if (par) {
     const c = par.calendar || {}
@@ -77,7 +86,7 @@ export function contextCalcul(snapshot) {
     }
   }
   return {
-    cunoscut: probleme.length === 0, probleme, dataStart: ziValida(dataStart) ? dataStart : null, calendar, cal,
+    cunoscut: probleme.length === 0, probleme, dataStart: ziValida(dataStart) ? dataStart : null, calendar, cal, legaturi,
     propriu: String(par?.executant_propriu || 'Gazpet').trim(),
     subcontractanti: Array.isArray(par?.subcontractanti) ? par.subcontractanti.map(s => String(s).trim()) : [],
   }
@@ -89,6 +98,12 @@ const INTREGI = ['nivel', 'durata', 'es', 'ef', 'ls', 'lf', 'marja']
 const BOOLEENE = ['rezumat', 'jalon', 'critic', 'limitat_la_start']
 const ZILE = ['start', 'final', 'ls_data', 'lf_data']
 const MOMENTE = ['start_moment', 'final_moment']
+// (r3 Jak P1 nr. 2) câmpurile pe care calculeazaGrafic le scrie MEREU pe fiecare poziție (index.js), cu null / [] / '' când n-are valoare:
+// proprietatea trebuie să EXISTE (lipsa ≠ null: un executant șters ar scoate resursa din export fără urmă). Tipurile = schema generatorului
+// (worker/grafic-automat/schema.mjs): denumire text; categorie, executant, tip_echipa, sursa_durata text sau null; articole_deviz, utilaje liste.
+const TEXT_SAU_NULL = ['executant', 'categorie', 'tip_echipa', 'sursa_durata']
+const LISTE = ['articole_deviz', 'utilaje']
+const are = (p, k) => Object.prototype.hasOwnProperty.call(p, k)
 export function campuriInvalide(pozitii) {
   if (!Array.isArray(pozitii) || !pozitii.length) return ['pozițiile lipsesc']
   const probleme = [], coduri = new Set()
@@ -105,6 +120,13 @@ export function campuriInvalide(pozitii) {
     for (const k of BOOLEENE) if (typeof p[k] !== 'boolean') rau(k, `lipsește sau nu e adevărat / fals (${JSON.stringify(p[k]) ?? 'lipsă'})`)
     for (const k of ZILE) if (!ziValida(p[k])) rau(k, 'lipsește sau nu e o dată AAAA-LL-ZZ')
     for (const k of MOMENTE) if (!dataLocala(p[k])) rau(k, 'lipsește sau nu e un moment AAAA-LL-ZZTHH:MM:SS')
+    if (!are(p, 'denumire')) rau('denumire', 'lipsește (motorul o salvează mereu)')
+    else if (typeof p.denumire !== 'string') rau('denumire', `nu e text (${JSON.stringify(p.denumire)})`)
+    for (const k of TEXT_SAU_NULL) {
+      if (!are(p, k)) rau(k, 'lipsește (motorul îl salvează mereu, cu null când n-are valoare)')
+      else if (!(p[k] === null || typeof p[k] === 'string')) rau(k, `nu e text sau null (${JSON.stringify(p[k])})`)
+    }
+    for (const k of LISTE) if (!Array.isArray(p[k])) rau(k, `lipsește sau nu e listă (${JSON.stringify(p[k]) ?? 'lipsă'})`)
   })
   // legăturile, după ce toate codurile sunt cunoscute
   pozitii.forEach((p, i) => {
@@ -154,12 +176,36 @@ export function nepotriviriCalcul(pozitii, ctx) {
   return out
 }
 
-// Verificarea completă a unei versiuni salvate: context + câmpuri + consistență. `confirmat` = exportul reproduce exact calculul.
+// (r3 Jak P1 nr. 1) Legăturile din poziții sunt EXACT cele date motorului? Recalcularea nu le dovedește: o legătură redundantă pentru CPM
+// (A și B independente, ambele la 0, plus A→B SS+0) poate lipsi fără nicio dată schimbată. Se compară MULTISETUL (independent de ordine,
+// cu multiplicitate: motorul păstrează și legăturile dublate) dintre predecesorii pozițiilor (la = codul poziției) și snapshot.legaturi,
+// ambele normalizate ca în valideazaStructura (cpm.js): capete fără spații, tip implicit FS cu litere mari, decalaj = lag_zile ?? 0.
+// Întoarce câte un text pe fiecare legătură cu număr diferit de apariții.
+const strCpm = (x) => (x == null ? '' : String(x).trim())
+const cheieLegatura = (de, la, tip, lag) => JSON.stringify([strCpm(de), strCpm(la), strCpm(tip || 'FS').toUpperCase(), lag])
+export function legaturiDiferite(pozitii, legaturiCalcul) {
+  if (!Array.isArray(legaturiCalcul)) throw new Error('legăturile calculului lipsesc')
+  const numara = (chei) => { const m = new Map(); for (const k of chei) m.set(k, (m.get(k) || 0) + 1); return m }
+  const calcul = numara(legaturiCalcul.map(l => cheieLegatura(l?.de, l?.la, l?.tip, l?.lag_zile ?? 0)))
+  const salvate = numara(pozitii.flatMap(p => p.predecesori.map(q => cheieLegatura(q.de, p.cod, q.tip, q.lag))))
+  const out = []
+  for (const k of new Set([...calcul.keys(), ...salvate.keys()])) {
+    const a = calcul.get(k) || 0, b = salvate.get(k) || 0
+    if (a === b) continue
+    const [de, la, tip, lag] = JSON.parse(k)
+    out.push(`${de} → ${la} ${tip}${typeof lag === 'number' && lag >= 0 ? '+' : ''}${typeof lag === 'number' ? lag : JSON.stringify(lag)}: în calcul ${a}, în poziții ${b}`)
+  }
+  return out
+}
+
+// Verificarea completă a unei versiuni salvate: context + câmpuri + legături + consistență. `confirmat` = exportul reproduce exact calculul.
 export function verificaVersiune(pozitii, snapshot) {
   const ctx = contextCalcul(snapshot)
   const campuri = campuriInvalide(pozitii)
-  const nepotriviri = ctx.cunoscut && !campuri.length ? nepotriviriCalcul(pozitii, ctx) : []
-  return { ctx, campuri, nepotriviri, confirmat: ctx.cunoscut && !campuri.length && !nepotriviri.length }
+  const verificabil = ctx.cunoscut && !campuri.length
+  const legaturi = verificabil ? legaturiDiferite(pozitii, ctx.legaturi) : []
+  const nepotriviri = verificabil ? nepotriviriCalcul(pozitii, ctx) : []
+  return { ctx, campuri, legaturi, nepotriviri, confirmat: verificabil && !legaturi.length && !nepotriviri.length }
 }
 
 const primele = (lista, n = 5) => (lista.length > n ? `${lista.slice(0, n).join('; ')} (și încă ${lista.length - n})` : lista.join('; '))
@@ -180,6 +226,7 @@ export function foaieMSProject(pozitii, { separator = ';', snapshot } = {}) {
   const numeProprii = txt(ctx.propriu).toLowerCase()
   if (!ctx.cunoscut) neconfirmat.push(`Calendarul și datele versiunii nu se pot confirma (${ctx.probleme.join('; ')}) — foaia presupune ${ctx.cal ? 'calendarul din versiune' : 'calendarul implicit (luni–vineri, cu sărbătorile legale)'}; verifică excepțiile de calendar în MS Project față de coloanele Start / Finish.`)
   if (ver.campuri.length) neconfirmat.push(`Poziții cu câmpuri lipsă sau greșite (fișierul .xml se refuză): ${primele(ver.campuri)}.`)
+  if (ver.legaturi.length) neconfirmat.push(`Legăturile salvate NU sunt cele ale calculului (versiunea a fost modificată după calcul?) — verifică predecesorii în MS Project: ${primele(ver.legaturi)}.`)
   if (ver.nepotriviri.length) neconfirmat.push(`Datele salvate NU corespund calculului pe calendarul versiunii (versiunea a fost modificată după calcul?) — verifică în MS Project: ${primele(ver.nepotriviri)}.`)
   avertismente.push(...neconfirmat)
   if (cal.faraSarbatori) avertismente.push('Versiunea e calculată FĂRĂ sărbătorile legale (setare doar pentru diagnoză) — graficul nu e de depus, iar excepțiile de calendar de mai sus nu conțin sărbătorile.')
@@ -279,6 +326,7 @@ export function rezultatPentruMSPDI(pozitii, snapshot) {
   const ver = verificaVersiune(pozitii, snapshot)
   if (!ver.ctx.cunoscut) throw new Error(`calendarul / datele versiunii nu se pot confirma: ${ver.ctx.probleme.join('; ')}`)
   if (ver.campuri.length) throw new Error(`câmpuri lipsă sau greșite: ${primele(ver.campuri, 3)}`)
+  if (ver.legaturi.length) throw new Error(`legăturile salvate nu sunt cele ale calculului: ${primele(ver.legaturi, 3)}`)
   if (ver.nepotriviri.length) throw new Error(`pozițiile salvate nu corespund calculului pe calendarul versiunii: ${primele(ver.nepotriviri, 3)}`)
   const { ctx } = ver
   const axa = creeazaAxa(ctx.cal, ctx.dataStart)
