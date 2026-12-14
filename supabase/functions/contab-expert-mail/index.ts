@@ -1,6 +1,6 @@
 // contab-expert-mail — Financiar: preluarea exporturilor WinMentor Expert („Analiza descriptivă”) DIN MAIL + recuperarea lunilor lipsă (brief-ul owner-ului,
 // 06.12.2026, feliile 2–3). Creează importuri ÎN AȘTEPTARE (staging → 'propus'); NU activează nimic (activarea = un om cu financiar.contab_activeaza, în ecran).
-// NEDEPLOYATĂ: o publică coordonatorul DUPĂ migrările 20270208a / 1b / 1c, cu verify_jwt = true; jobul cron îl pune coordonatorul (docs/FINANCIAR/IMPORT_EXPERT_MAIL.md).
+// NEDEPLOYATĂ: o publică coordonatorul DUPĂ migrările 20270301a / 1b / 1c, cu verify_jwt = true; jobul cron îl pune coordonatorul (docs/FINANCIAR/IMPORT_EXPERT_MAIL.md).
 // Logica, testabilă în Node: ../_shared/contabExpertMail.mjs (cauta / preia / cron) peste ../_shared/contabExpertHandler.mjs (propuneCaActor) + parserul v1.
 //
 // Cerere (POST, JSON):

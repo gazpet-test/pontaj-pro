@@ -1,5 +1,5 @@
 // Handlerele edge-urilor contab-expert-propune / -reia / -fisier (supabase/functions/_shared/contabExpertHandler.mjs) cu dependențele SIMULATE: auth, drepturi,
-// storage, RPC-urile de staging. Așteptările vin din spec (§3 ordinea creare → parser, §8 fișa a–e) și din contractul RPC-urilor (migrarea 20270208a), scrise de mână.
+// storage, RPC-urile de staging. Așteptările vin din spec (§3 ordinea creare → parser, §8 fișa a–e) și din contractul RPC-urilor (migrarea 20270301a), scrise de mână.
 // Fără date reale.
 import { describe, it, expect } from 'vitest'
 import * as XLSX_mod from 'xlsx-js-style'

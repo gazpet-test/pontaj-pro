@@ -1,6 +1,6 @@
 // Logica edge-ului contab-expert-mail (supabase/functions/_shared/contabExpertMail.mjs) cu Gmail, auth, storage și RPC-urile SIMULATE (BD-ul simulat ține STAREA:
 // creeaza / sigileaza schimbă stările întoarse de intern_mail_stari, ca a doua rulare să fie reală). Așteptările vin din brief-ul owner-ului (06.12.2026: mailul →
-// import ÎN AȘTEPTARE, fără activare automată), din contractul RPC-urilor (20270208a / 1c) și din review-ul Jakarinos mail r1. Fără date reale.
+// import ÎN AȘTEPTARE, fără activare automată), din contractul RPC-urilor (20270301a / 1c) și din review-ul Jakarinos mail r1. Fără date reale.
 import { describe, it, expect } from 'vitest'
 import * as XLSX_mod from 'xlsx-js-style'
 import { cauta, preia, cron, trateazaCerere, descrieMesaj, interogareGmail, zileFereastra, epocaInceputZi, proiecteazaCampuri, uuidDinSha, cheiMesaj, perioadaPanaDinMail, IDENTITATE_MAIL, DE_LA_IMPLICIT, PAGINA, MAX_PAGINI_ZI, ZILE_CRON, ADANCIME_MIME, CAMPURI_MESAJ } from '../supabase/functions/_shared/contabExpertMail.mjs'

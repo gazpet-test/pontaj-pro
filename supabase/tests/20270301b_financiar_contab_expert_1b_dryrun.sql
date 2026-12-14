@@ -1,4 +1,4 @@
--- DRY 20270208b_financiar_contab_expert_1b: se ruleaza DUPA 20270208a + 20270208b, intr-o singura tranzactie cu ROLLBACK la final, pe clona PG17
+-- DRY 20270301b_financiar_contab_expert_1b: se ruleaza DUPA 20270301a + 20270301b, intr-o singura tranzactie cu ROLLBACK la final, pe clona PG17
 -- (psql -X -v ON_ERROR_STOP=1 -f) sau pe PGlite (scripts/pglite/test_contab_expert_local.mjs, sectiunea „dry”). Nimic nu ramane scris.
 -- Conturi, proiecte si mapari SINTETICE (create aici, in tranzactie). Fara nume reale: numele de persoana din lot e un text de proba.
 -- Conturile: ow = owner; pr = financiar.contab_propune (editor); ac = contab_activeaza + contab_mapare (editor); fi = doar modulul financiar (citire); ni = nimic.
@@ -18,12 +18,12 @@ SET LOCAL search_path = public, pg_temp;
 DO $fix$
 DECLARE u uuid; m text; n text; v_x bigint;
 BEGIN
-  IF current_user <> 'postgres' THEN RAISE EXCEPTION 'DRY 20270208b PRECONDITIE: se ruleaza ca postgres (acum %)', current_user; END IF;
+  IF current_user <> 'postgres' THEN RAISE EXCEPTION 'DRY 20270301b PRECONDITIE: se ruleaza ca postgres (acum %)', current_user; END IF;
   IF nullif(current_setting('request.jwt.claim.sub', true), '') IS NOT NULL OR nullif(current_setting('request.jwt.claims', true), '') IS NOT NULL THEN
-    RAISE EXCEPTION 'DRY 20270208b PRECONDITIE: sesiune proaspata (fara JWT setat inainte)';
+    RAISE EXCEPTION 'DRY 20270301b PRECONDITIE: sesiune proaspata (fara JWT setat inainte)';
   END IF;
   IF to_regprocedure('public.contab_expert_activeaza(bigint, text, bigint, bigint, text)') IS NULL OR NOT public.contab_expert_flux_activ() THEN
-    RAISE EXCEPTION 't_poarta FAIL: migrarile 20270208a / 20270208b nu sunt aplicate (RPC-ul lipseste sau poarta e inchisa)';
+    RAISE EXCEPTION 't_poarta FAIL: migrarile 20270301a / 20270301b nu sunt aplicate (RPC-ul lipseste sau poarta e inchisa)';
   END IF;
   FOR u, m, n IN SELECT * FROM (VALUES ('f0000000-0000-4000-8000-0000000208b1'::uuid, NULL::text, NULL::text),      -- ow
                                        ('f0000000-0000-4000-8000-0000000208b2'::uuid, 'financiar.contab_propune', 'editor'),   -- pr
@@ -37,7 +37,7 @@ BEGIN
   INSERT INTO public.user_module_access (profile_id, module, access_level) VALUES ('f0000000-0000-4000-8000-0000000208b3', 'financiar.contab_mapare', 'editor');
   INSERT INTO public.executie_proiecte (cod_intern, nume) VALUES ('DRY-CTB-P1', 'DRY CONTAB PROIECT UNU') RETURNING id INTO v_x; PERFORM set_config('dry.p1', v_x::text, true);
   INSERT INTO public.executie_proiecte (cod_intern, nume) VALUES ('DRY-CTB-P2', 'DRY CONTAB PROIECT DOI') RETURNING id INTO v_x; PERFORM set_config('dry.p2', v_x::text, true);
-  RAISE NOTICE 'DRY 20270208b fixturi ok: P1 %, P2 %', current_setting('dry.p1'), current_setting('dry.p2');
+  RAISE NOTICE 'DRY 20270301b fixturi ok: P1 %, P2 %', current_setting('dry.p1'), current_setting('dry.p2');
 END $fix$;
 
 CREATE FUNCTION pg_temp.pv_u(k text) RETURNS uuid LANGUAGE sql IMMUTABLE AS $f$
@@ -115,7 +115,7 @@ BEGIN
   IF pg_temp.pv_cod(pg_temp.pv_rpc('pr', 'SELECT public.contab_expert_activeaza(1, NULL, NULL, NULL, NULL)')) <> 'DREPT_LIPSA' THEN RAISE EXCEPTION 't_poarta FAIL: pr activeaza'; END IF;
   IF NOT pg_temp.pv_refuza('pr', format('SELECT public.contab_expert_intern_creeaza(%L, %L, %L, %L, %L, %L, %L, %L, NULL)', pg_temp.pv_u('pr'), 'd0000000-0000-4000-8000-000000000001', '2026-10-01', 'intermediar', '2026-10-22',
        'GAZPET/2026-10/d0000000-0000-4000-8000-00000000d001.xlsx', repeat('a', 64), 'dry.xlsx'), '42501') THEN RAISE EXCEPTION 't_poarta FAIL: internele se apeleaza ca authenticated'; END IF;
-  RAISE NOTICE 'DRY 20270208b t_poarta OK';
+  RAISE NOTICE 'DRY 20270301b t_poarta OK';
 END $t$;
 
 DO $t$
@@ -156,7 +156,7 @@ BEGIN
   IF (SELECT count(*) FROM public.contab_expert_linii WHERE import_id = v_id) <> 5 OR (SELECT count(*) FROM public.contab_expert_linii_persoane p JOIN public.contab_expert_linii l ON l.id = p.linie_id WHERE l.import_id = v_id) <> 1
      OR (SELECT count(*) FROM public.contab_expert_linii l JOIN public.contab_expert_linii_abateri a ON a.linie_id = l.id WHERE l.import_id = v_id) <> 2 THEN
     RAISE EXCEPTION 't_staging FAIL: snapshotul (5 linii, 1 persoana, 2 abateri: 625_fara_partener + cont_de_clarificat)'; END IF;
-  RAISE NOTICE 'DRY 20270208b t_staging OK';
+  RAISE NOTICE 'DRY 20270301b t_staging OK';
 END $t$;
 
 DO $t$
@@ -188,7 +188,7 @@ BEGIN
   IF (SELECT count(*) FROM public.contab_expert_obligatii o WHERE o.luna = DATE '2026-10-01' AND o.tip = 'intermediar' AND o.satisfacuta_de = v_id2) <> 1 THEN RAISE EXCEPTION 't_activare FAIL: obligatia intermediara'; END IF;
   IF (pg_temp.pv_rpc('ac', format('SELECT public.contab_expert_activeaza(%s, %L, NULL, NULL, NULL)', v_id2, rz ->> 'review_hash')) ->> 'deja_activ')::boolean IS NOT TRUE THEN RAISE EXCEPTION 't_activare FAIL: activarea repetata nu e deja_activ'; END IF;
   PERFORM set_config('dry.id2', v_id2::text, true);
-  RAISE NOTICE 'DRY 20270208b t_activare OK';
+  RAISE NOTICE 'DRY 20270301b t_activare OK';
 END $t$;
 
 DO $t$
@@ -206,7 +206,7 @@ BEGIN
   IF n <> 1 THEN RAISE EXCEPTION 't_rls FAIL: fi nu vede importul activ'; END IF;
   IF pg_temp.pv_cod(pg_temp.pv_rpc('ac', format('SELECT public.contab_expert_fisier_drept(%s)', v_id2))) <> 'DREPT_LIPSA' OR (pg_temp.pv_rpc('ow', format('SELECT public.contab_expert_fisier_drept(%s)', v_id2)) ->> 'ok')::boolean IS NOT TRUE THEN
     RAISE EXCEPTION 't_rls FAIL: fisierul brut'; END IF;
-  RAISE NOTICE 'DRY 20270208b t_rls OK';
+  RAISE NOTICE 'DRY 20270301b t_rls OK';
 END $t$;
 
 DO $t$
@@ -229,8 +229,8 @@ BEGIN
     EXCEPTION WHEN insufficient_privilege THEN NULL;
     END;
   END LOOP;
-  RAISE NOTICE 'DRY 20270208b t_scriere OK';
+  RAISE NOTICE 'DRY 20270301b t_scriere OK';
 END $t$;
 
-DO $t$ BEGIN RAISE NOTICE 'DRY 20270208b TOTUL OK'; END $t$;
+DO $t$ BEGIN RAISE NOTICE 'DRY 20270301b TOTUL OK'; END $t$;
 ROLLBACK;

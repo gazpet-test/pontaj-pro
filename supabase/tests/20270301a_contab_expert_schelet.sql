@@ -1,4 +1,4 @@
--- Schelet LOCAL (PGlite / PG de unică folosință) pentru 20270208a (Financiar: importul WinMentor Expert, v5.1 etapa 1a) și 20270208b (etapa 1b).
+-- Schelet LOCAL (PGlite / PG de unică folosință) pentru 20270301a (Financiar: importul WinMentor Expert, v5.1 etapa 1a) și 20270301b (etapa 1b).
 -- NU se rulează pe producție. Reproduce DOAR ce citesc / scriu cele două migrări, cu formele din dump-ul schemei clonei 176 (13.11.2026):
 --   * rolurile Supabase (anon / authenticated INHERIT, service_role BYPASSRLS, authenticator), schema auth (uid / jwt / role) cu USAGE DOAR pentru
 --     rolurile API (ca pe live: un rol nou NU are USAGE pe auth — de aceea migrarea citește apelantul printr-o funcție deținută de postgres);

@@ -1,6 +1,6 @@
 // contab-expert-reia — Financiar: tentativă nouă din FIȘIERUL unui import propus / activ (configurarea s-a schimbat sau revizie din fișierul activ), spec §3 /
 // §7.1 (intern_tentativa): import nou în procesare cu precedent_id, același obiect din storage, parserul rerulat, sigilat din nou → 'propus'. NU activează.
-// NEDEPLOYATĂ (publicată de coordonator după 20270208a / 1b, verify_jwt = true). Logica: ../_shared/contabExpertHandler.mjs (reia).
+// NEDEPLOYATĂ (publicată de coordonator după 20270301a / 1b, verify_jwt = true). Logica: ../_shared/contabExpertHandler.mjs (reia).
 // Cerere: POST JSON { sursa_id, cerere_id } cu Authorization: Bearer <JWT-ul utilizatorului>. Răspunsuri ca la contab-expert-propune.
 // FIȘA DE SECURITATE: ca la contab-expert-propune — (a) extern = obiectul xlsx deja urcat (reparsat strict); (b) staging prin internele intern_tentativa /
 //   adauga_sursa / sigileaza / invalideaza, fără upload nou; (c) JWT-ul omului + capabilitatea din BD; service_role doar pentru citirea obiectului și internele

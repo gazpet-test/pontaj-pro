@@ -1,4 +1,4 @@
-# 20270208b_financiar_contab_expert_1b: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18+ scoase)
+# 20270301b_financiar_contab_expert_1b: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18+ scoase)
 coloana	coloana public.contab_expert_importuri.moneda	schimbat
 coloana	coloana public.contab_expert_importuri.regim_venit	schimbat
 coloana	coloana public.contab_expert_importuri.societate	schimbat

@@ -1,5 +1,5 @@
-// Proba LOCALĂ a migrărilor 20270208a (Financiar: importul WinMentor Expert v5.1, etapa 1a aditivă) și 20270208b (etapa 1b restrictivă) pe PGlite —
-// NU atinge nicio bază reală. Baza = scheletul supabase/tests/20270208a_contab_expert_schelet.sql (formele din dump-ul clonei 176: contab_expert_* v12, profiles,
+// Proba LOCALĂ a migrărilor 20270301a (Financiar: importul WinMentor Expert v5.1, etapa 1a aditivă) și 20270301b (etapa 1b restrictivă) pe PGlite —
+// NU atinge nicio bază reală. Baza = scheletul supabase/tests/20270301a_contab_expert_schelet.sql (formele din dump-ul clonei 176: contab_expert_* v12, profiles,
 // user_module_access, app_modules, executie_proiecte, porțile Izometrie) + date sintetice (fără nume / parteneri reali). Migrările rulează ca runnerul: plafonul
 // standard 5000 + marcajele prologului + pașii REALI L15 v2 (scripts/livrare_amprenta_gen.sh) + garda finală reală (lm_fin); revenirile cu 2000.
 // 0. Validatorul runnerului (5000 / 2000), fișierele LF fără BOM, detectorul porților Izometrie (ritualul în 1a / revenirea 1a, „neatins” în 1b / revenirea 1b),
@@ -14,7 +14,10 @@
 //    configurare nouă), nimic schimbat la refuz.
 // 4. L15 v2: manifestele generate (ROLLBACK) = listele revizuite (--scrie-obiecte le rescrie); livrarea aprobată cu garda finală reală.
 // 5. MUTANȚI pe textul migrării (o înlocuire unică fiecare): verificările comportamentale îi prind.
-// 6. Poarta E2 REALĂ a Izometriei: cele 42 de funcții contab_* nu intră în închiderea citirilor (fixturi/porti_reale_e2.mjs).
+// 6. Poarta E2 REALĂ a Izometriei: cele 43 de funcții contab_* nu intră în închiderea citirilor (fixturi/porti_reale_e2.mjs).
+// 7. Etapa 1c (funcțiile interne de citire pentru mail): aplicare / refuzuri / comportament / revenire exactă / L15 / mutanți.
+// 8. Gate-ul PERMANENT 0e (scripts/control_0e.sql, SEC F2) rulat pe PGlite: 0 rânduri după 1a și după 1a + 1b + 1c; marcajul contab.op al funcțiilor expuse
+//    trece DOAR prin interna contab_op_marcaj (DEFINER contab_owner, EXECUTE doar contab_owner); mutant cu set_config într-o funcție expusă = prins de gate.
 // Rulare (din rădăcina repo-ului; cere bash + python3 în PATH): node scripts/pglite/test_contab_expert_local.mjs [--scrie-obiecte]
 //   (PGLITE_DIR=<folder cu node_modules/@electric-sql/pglite>, implicit .tmp/pglite)
 import { readFileSync, writeFileSync, mkdtempSync, existsSync } from 'node:fs'
@@ -30,9 +33,9 @@ const { PGlite } = await import(pathToFileURL(join(PGLITE_DIR, 'node_modules/@el
 const TMP = mkdtempSync(join(tmpdir(), 'contab_'))
 const citeste = rel => readFileSync(join(ROOT, rel), 'utf8').replace(/\r/g, '')
 const md5 = s => createHash('md5').update(s, 'utf8').digest('hex')
-const NA = '20270208a_financiar_contab_expert_1a', NB = '20270208b_financiar_contab_expert_1b'
+const NA = '20270301a_financiar_contab_expert_1a', NB = '20270301b_financiar_contab_expert_1b'
 const F_MA = `supabase/migrations/${NA}.sql`, F_MB = `supabase/migrations/${NB}.sql`, F_RA = `supabase/revenire/${NA}_ROLLBACK.sql`, F_RB = `supabase/revenire/${NB}_ROLLBACK.sql`
-const F_SCHELET = 'supabase/tests/20270208a_contab_expert_schelet.sql', F_OB_A = `supabase/tests/${NA}.l15.obiecte.tsv`, F_OB_B = `supabase/tests/${NB}.l15.obiecte.tsv`
+const F_SCHELET = 'supabase/tests/20270301a_contab_expert_schelet.sql', F_OB_A = `supabase/tests/${NA}.l15.obiecte.tsv`, F_OB_B = `supabase/tests/${NB}.l15.obiecte.tsv`
 const F_DRY_B = `supabase/tests/${NB}_dryrun.sql`, F_PREV_A = `supabase/tests/${NA}_preview.sql`, F_TEST = 'scripts/pglite/test_contab_expert_local.mjs'
 const SCHELET = citeste(F_SCHELET), MA = citeste(F_MA), MB = citeste(F_MB), RA = citeste(F_RA), RB = citeste(F_RB)
 const PLAFON = 5000, PLAFON_REV = 2000
@@ -189,7 +192,7 @@ let S_INITIAL, S_1A, S_1B
   await db.exec(SCHELET); await db.exec(DATE)
   S_INITIAL = await stare(db)
   const rb0 = await livreaza(db, MB, { nume: NB })
-  ok(!rb0.ok && /etapa 1a \(20270208a\) nu e aplicata/.test(rb0.eroare) && await stare(db) === S_INITIAL, '1b înaintea 1a = refuz, nimic schimbat')
+  ok(!rb0.ok && /etapa 1a \(20270301a\) nu e aplicata/.test(rb0.eroare) && await stare(db) === S_INITIAL, '1b înaintea 1a = refuz, nimic schimbat')
   const ra = await livreaza(db, MA, { nume: NA })
   ok(ra.ok && ra.note.some(m => /seed: 6 contracte mapate, 11 randuri in matrice, versiunea de configurare 1/.test(m)), '1a aplicată prin pașii runnerului: seed = 6 contracte (4 din mapare + SEDIU / ACHIZITII / INVESTITII; HABAU fără proiect nu intră), 11 rânduri în matrice, v1' + (ra.ok ? '' : ': ' + ra.eroare))
   S_1A = await stare(db)
@@ -596,7 +599,7 @@ console.log('2a. corecturile din review-ul r1 (#1293): marcaj lipsă / gol, ște
   ok(creTxt.includes('ON CONFLICT (cerere_id) DO NOTHING') && tenTxt.includes('ON CONFLICT (cerere_id) DO NOTHING') && tenTxt.includes('EXCEPTION WHEN unique_violation THEN'), 'P2: cheia cererii prin INSERT … ON CONFLICT DO NOTHING + recitire (creeaza, tentativa)')
 }
 
-console.log('2b. dry-run-ul de pe clonă (supabase/tests/20270208b_…_dryrun.sql): toate blocurile OK, ROLLBACK, nimic rămas')
+console.log('2b. dry-run-ul de pe clonă (supabase/tests/20270301b_…_dryrun.sql): toate blocurile OK, ROLLBACK, nimic rămas')
 {
   const db = await bazaNoua({ drepturi: false })
   const s = await stare(db)
@@ -606,14 +609,14 @@ console.log('2b. dry-run-ul de pe clonă (supabase/tests/20270208b_…_dryrun.sq
   try { await db.exec(citeste(F_DRY_B), { onNotice: n => note.push(n.message) }) } catch (e) { eroare = e.message; try { await db.exec('ROLLBACK') } catch { /* închisă */ } }
   const dupa = (await db.query('SELECT (SELECT count(*) FROM public.contab_expert_importuri) i, (SELECT count(*) FROM public.profiles) p, (SELECT count(*) FROM public.contab_config_versiuni) v, (SELECT count(*) FROM public.contab_perimetru_confirmari) c')).rows[0]
   const blocuri = ['fixturi ok', 't_poarta OK', 't_staging OK', 't_activare OK', 't_rls OK', 't_scriere OK', 'TOTUL OK']
-  const lipsa = blocuri.filter(b => !note.some(n => n.startsWith('DRY 20270208b ' + b)))
+  const lipsa = blocuri.filter(b => !note.some(n => n.startsWith('DRY 20270301b ' + b)))
   ok(!eroare && !lipsa.length && JSON.stringify(inainte) === JSON.stringify(dupa) && await stare(db) === s,
     `dry-run 1b: toate blocurile (${blocuri.length - lipsa.length}/${blocuri.length}), ROLLBACK, numărătorile și structura neschimbate` + (eroare ? ': ' + eroare.slice(0, 300) : '') + (lipsa.length ? ' lipsă: ' + lipsa.join(', ') : '')
     + (note.filter(n => /pv_refuza|FAIL/.test(n)).length ? ' | ' + note.filter(n => /pv_refuza|FAIL/.test(n)).slice(0, 3).join(' | ').slice(0, 400) : ''))
   const d0 = await PGlite.create(); await d0.exec(SCHELET); await d0.exec(DATE); await livreaza(d0, MA, { nume: NA })
   let e0 = null
   try { await d0.exec(citeste(F_DRY_B)) } catch (e) { e0 = e.message; try { await d0.exec('ROLLBACK') } catch { /* închisă */ } }
-  ok(e0 && /migrarile 20270208a \/ 20270208b nu sunt aplicate/.test(e0), 'dry-run-ul pe baza fără 1b = eșec explicit (poarta închisă)')
+  ok(e0 && /migrarile 20270301a \/ 20270301b nu sunt aplicate/.test(e0), 'dry-run-ul pe baza fără 1b = eșec explicit (poarta închisă)')
   await d0.close()
   await db.close()
 }
@@ -624,7 +627,7 @@ console.log('3. reveniri: 1b → după 1a EXACT → 1b din nou; 1b → 1a → in
   await db.exec(SCHELET); await db.exec(DATE)
   await livreaza(db, MA, { nume: NA }); await livreaza(db, MB, { nume: NB })
   const rA0 = await revino(db, RA, { nume: NA + '_ROLLBACK' })
-  ok(!rA0.ok && /etapa 1b \(20270208b\) e aplicata/.test(rA0.eroare) && await stare(db) === S_1B, 'revenirea 1a cu 1b aplicată = refuz, nimic schimbat')
+  ok(!rA0.ok && /etapa 1b \(20270301b\) e aplicata/.test(rA0.eroare) && await stare(db) === S_1B, 'revenirea 1a cu 1b aplicată = refuz, nimic schimbat')
   const rB = await revino(db, RB, { nume: NB + '_ROLLBACK' })
   ok(rB.ok && await stare(db) === S_1A, 'revenirea 1b = starea de după 1a EXACT' + (rB.ok ? ` (${difera(await stare(db), S_1A).join(',') || 'identic'})` : ': ' + rB.eroare))
   const rB2 = await revino(db, RB, { nume: NB + '_ROLLBACK' })
@@ -739,11 +742,11 @@ for (const [et, orig, din, in_, asteptat] of MUTANTI) {
   await db.close()
 }
 
-console.log('6. poarta E2 REALĂ a Izometriei cu cele 42 de funcții contab_*')
+console.log('6. poarta E2 REALĂ a Izometriei cu cele 43 de funcții contab_*')
 {
   const { construiestePortiReale } = await import(pathToFileURL(join(ROOT, 'scripts/pglite/fixturi/porti_reale_e2.mjs')).href)
   const fn = [...MA.matchAll(/^CREATE FUNCTION public\.contab_[\s\S]*?\$f\$;$/gm)].map(m => m[0])
-  ok(fn.length === 42, `cele 42 de funcții contab_* extrase din 1a (${fn.length})`)
+  ok(fn.length === 43, `cele 43 de funcții contab_* extrase din 1a (${fn.length})`)
   const TABELE = `CREATE TABLE public.contab_config_flux (id smallint, flux_nou_activ boolean, automat_profile_id uuid); CREATE TABLE public.contab_contract_map (id bigint, contract_norm text, tip text, proiect_id bigint, motiv text, actualizat_de uuid, actualizat_la timestamptz);
     CREATE TABLE public.contab_cont_clasificare (id bigint, prefix text, conditie text, clasa text, motiv text, actualizat_de uuid, actualizat_la timestamptz);
     CREATE TABLE public.contab_config_versiuni (id bigint, map jsonb, clasif jsonb, aliasuri_flota jsonb, map_hash text, clasif_hash text, creat_de uuid, creat_la timestamptz, motiv text);
@@ -761,7 +764,7 @@ console.log('6. poarta E2 REALĂ a Izometriei cu cele 42 de funcții contab_*')
   for (const f of fn) { try { await db.exec(f) } catch (e) { err = e.message + ' @ ' + f.slice(0, 60); break } }
   await db.exec(STAMPEAZA)
   const dupa = await lipsa()
-  ok(!err && dupa.length === 0, 'poarta E2 REALĂ rămâne verde cu cele 42 de funcții contab_* + ștampilele recalculate (DEFINER-ele contab_ nu intră în închiderea citirilor): ' + (err || JSON.stringify(dupa).slice(0, 200)))
+  ok(!err && dupa.length === 0, 'poarta E2 REALĂ rămâne verde cu cele 43 de funcții contab_* + ștampilele recalculate (DEFINER-ele contab_ nu intră în închiderea citirilor): ' + (err || JSON.stringify(dupa).slice(0, 200)))
   await db.exec(`CREATE FUNCTION public.contab_zz_mutant() RETURNS bigint LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ SELECT count(*) FROM public.izo_importuri $f$`)
   await db.exec(STAMPEAZA)
   ok((await lipsa()).some(x => /DEFINER din afara registrului/.test(x)), 'martor: un DEFINER contab_ care ar citi registrul Izometriei face poarta roșie (poarta e vie)')
@@ -770,8 +773,8 @@ console.log('6. poarta E2 REALĂ a Izometriei cu cele 42 de funcții contab_*')
 
 
 // ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-console.log('7. etapa 1c (20270208c): funcțiile interne de citire pentru contab-expert-mail — aplicare / refuzuri / comportament / revenire exactă / L15 / mutanți')
-const NC = '20270208c_financiar_contab_expert_1c_mail'
+console.log('7. etapa 1c (20270301c): funcțiile interne de citire pentru contab-expert-mail — aplicare / refuzuri / comportament / revenire exactă / L15 / mutanți')
+const NC = '20270301c_financiar_contab_expert_1c_mail'
 const F_MC = `supabase/migrations/${NC}.sql`, F_RC = `supabase/revenire/${NC}_ROLLBACK.sql`, F_OB_C = `supabase/tests/${NC}.l15.obiecte.tsv`
 const MC = citeste(F_MC), RC = citeste(F_RC)
 {
@@ -783,22 +786,22 @@ const MC = citeste(F_MC), RC = citeste(F_RC)
   }
   ok(/^-- IZO_PORTI: neatins — .{10,}$/m.test(MC) && /^-- IZO_PORTI: neatins — .{10,}$/m.test(RC) && !/^\s*LOCK /m.test(MC) && !/^\s*LOCK /m.test(RC) && !/EXECUTE\s+format/i.test(MC) && !/EXECUTE\s+format/i.test(RC),
     '1c și revenirea 1c: „neatins” declarat, fără LOCK (nu ating date), fără SQL dinamic')
-  // aplicare: înaintea 1b = refuz; după 1b = ok (44 funcții); reaplicare = refuz; revenirea 1b cu 1c aplicată = refuz
+  // aplicare: înaintea 1b = refuz; după 1b = ok (45 funcții); reaplicare = refuz; revenirea 1b cu 1c aplicată = refuz
   const db = await PGlite.create(); await db.exec(SCHELET); await db.exec(DATE)
   await livreaza(db, MA, { nume: NA })
   const s1a = await stare(db)
   const rc0 = await livreaza(db, MC, { nume: NC })
-  ok(!rc0.ok && /etapa 1b \(20270208b\) nu e aplicata/.test(rc0.eroare) && await stare(db) === s1a, '1c înaintea 1b = refuz, nimic schimbat')
+  ok(!rc0.ok && /etapa 1b \(20270301b\) nu e aplicata/.test(rc0.eroare) && await stare(db) === s1a, '1c înaintea 1b = refuz, nimic schimbat')
   await livreaza(db, MB, { nume: NB })
   const S_1B_c = await stare(db)
   const rc = await livreaza(db, MC, { nume: NC })
-  ok(rc.ok && rc.note.some(m => /2 functii interne de citire adaugate \(44 contab_\)/.test(m)), '1c aplicată prin pașii runnerului: 44 de funcții contab_' + (rc.ok ? '' : ': ' + rc.eroare))
+  ok(rc.ok && rc.note.some(m => /2 functii interne de citire adaugate \(45 contab_\)/.test(m)), '1c aplicată prin pașii runnerului: 45 de funcții contab_' + (rc.ok ? '' : ': ' + rc.eroare))
   const S_1C = await stare(db)
   ok(S_1C !== S_1B_c && difera(S_1B_c, S_1C).every(d => d.startsWith('fn:')), 'după 1c diferă DOAR inventarul funcțiilor față de 1b: ' + difera(S_1B_c, S_1C).join(' ; ').slice(0, 160))
   const rc2 = await livreaza(db, MC, { nume: NC })
   ok(!rc2.ok && /exista deja \(reaplicare\)/.test(rc2.eroare) && await stare(db) === S_1C, 'reaplicarea 1c = refuz, nimic schimbat')
   const rbc = await revino(db, RB, { nume: NB + '_ROLLBACK' })
-  ok(!rbc.ok && /etapa 1c \(20270208c\) e aplicata/.test(rbc.eroare) && await stare(db) === S_1C, 'revenirea 1b cu 1c aplicată = refuz, nimic schimbat')
+  ok(!rbc.ok && /etapa 1c \(20270301c\) e aplicata/.test(rbc.eroare) && await stare(db) === S_1C, 'revenirea 1b cu 1c aplicată = refuz, nimic schimbat')
   // comportament, ca rolurile reale
   await db.exec(DREPTURI)
   const ctx = await rpcSrv(db, 'SELECT public.contab_expert_intern_mail_context() c')
@@ -833,7 +836,7 @@ const MC = citeste(F_MC), RC = citeste(F_RC)
   const rrc2 = await revino(d2, RC, { nume: NC + '_ROLLBACK' })
   ok(!rrc2.ok && /etapa 1c nu e aplicata/.test(rrc2.eroare), 'revenirea 1c repetată = refuz')
   const rc3 = await livreaza(d2, MC, { nume: NC })
-  ok(rc3.ok && (await pg(d2, "SELECT count(*)::int n FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'contab\\_%'")).c === 44, 'reaplicarea 1c după revenire = 44 de funcții')
+  ok(rc3.ok && (await pg(d2, "SELECT count(*)::int n FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'contab\\_%'")).c === 45, 'reaplicarea 1c după revenire = 45 de funcții')
   const rbOk = await (async () => { await revino(d2, RC, { nume: NC + '_ROLLBACK' }); return revino(d2, RB, { nume: NB + '_ROLLBACK' }) })()
   ok(rbOk.ok, 'după revenirea 1c, revenirea 1b trece din nou' + (rbOk.ok ? '' : ': ' + rbOk.eroare))
   await d2.close()
@@ -863,7 +866,7 @@ const MC = citeste(F_MC), RC = citeste(F_RC)
   for (const [et, din, in_, re] of [
     ['EXECUTE și pentru authenticated', 'GRANT EXECUTE ON FUNCTION public.contab_expert_intern_mail_context(), public.contab_expert_intern_mail_stari(text[]) TO service_role;', 'GRANT EXECUTE ON FUNCTION public.contab_expert_intern_mail_context(), public.contab_expert_intern_mail_stari(text[]) TO service_role, authenticated;', /drepturi exacte/],
     ['fără garda auth.uid() în stari', "  IF auth.uid() IS NOT NULL THEN RETURN jsonb_build_object('ok', false, 'cod', 'DREPT_LIPSA', 'mesaj', 'doar calea serverului (fara JWT de om)'); END IF;\n  IF p_ids IS NULL", '  IF p_ids IS NULL', null],
-    ['o funcție în plus (contab_zz)', '-- ─── 2. Drepturile', 'CREATE FUNCTION public.contab_zz_mutant() RETURNS int LANGUAGE sql AS $f$ SELECT 1 $f$;\n-- ─── 2. Drepturile', /inventarul functiilor contab_ nu e 44/],
+    ['o funcție în plus (contab_zz)', '-- ─── 2. Drepturile', 'CREATE FUNCTION public.contab_zz_mutant() RETURNS int LANGUAGE sql AS $f$ SELECT 1 $f$;\n-- ─── 2. Drepturile', /inventarul functiilor contab_ nu e 45/],
     ['poarta închisă pe furiș', '-- ─── 2. Drepturile', 'UPDATE public.contab_config_flux SET flux_nou_activ = false WHERE id = 1;\n-- ─── 2. Drepturile', /perimetrul amprentat|proba de fum/],
     ['FORCE RLS pe furiș pe un tabel contab', '-- ─── 2. Drepturile', 'ALTER TABLE public.contab_expert_audit FORCE ROW LEVEL SECURITY;\n-- ─── 2. Drepturile', /perimetrul amprentat/],
     ['trigger dezactivat pe furiș', '-- ─── 2. Drepturile', 'ALTER TABLE public.contab_expert_audit DISABLE TRIGGER trg_contab_audit_imuabil;\n-- ─── 2. Drepturile', /perimetrul amprentat/]]) {
@@ -882,6 +885,81 @@ const MC = citeste(F_MC), RC = citeste(F_RC)
     await d.close()
   }
   await db.close()
+}
+
+// ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+console.log('8. gate-ul PERMANENT 0e (scripts/control_0e.sql, SEC F2) pe PGlite: 0 rânduri după 1a și după 1a + 1b + 1c; marcajul contab.op doar prin contab_op_marcaj; mutanți')
+const F_0E = 'scripts/control_0e.sql'
+{
+  const CTRL_0E = citeste(F_0E)
+  ok(/set_config/.test(CTRL_0E) && /has_function_privilege\('authenticated'/.test(CTRL_0E), `${F_0E} citit: marchează set_config în funcțiile expuse (EXECUTE anon / authenticated)`)
+  const ruleaza0e = async db => (await db.query(CTRL_0E)).rows.map(r => `${r.functie} | ${r.prosecdef} | ${r.motive}`)
+  const db = await PGlite.create(); await db.exec(SCHELET); await db.exec(DATE)
+  const inainte = await ruleaza0e(db)
+  ok(inainte.length === 0, `gate-ul 0e rulează pe PGlite și dă 0 rânduri pe schelet, înainte de 1a: ${inainte.join(' ; ').slice(0, 200)}`)
+  const ra = await livreaza(db, MA, { nume: NA })
+  const dupaA = ra.ok ? await ruleaza0e(db) : ['1a nu s-a aplicat: ' + ra.eroare]
+  ok(ra.ok && dupaA.length === 0, `gate-ul 0e după 1a: 0 rânduri (cele 7 funcții expuse care pun marcajul nu mai conțin set_config): ${dupaA.join(' ; ').slice(0, 300)}`)
+  // textul 1a: funcțiile EXPUSE (EXECUTE authenticated) fără set_config; marcajul DOAR prin contab_op_marcaj, cu pornire + resetare pe toate căile (și cele de excepție)
+  const EXPUSE = ['contab_expert_activeaza', 'contab_expert_respinge', 'contab_expert_derogare', 'contab_mapare_seteaza', 'contab_clasif_seteaza', 'contab_clasif_confirma', 'contab_perimetru_confirma',
+    'contab_expert_rezumat', 'contab_expert_fisier_drept', 'contab_expert_config_curenta']
+  const apeluri = f => (corpFn(MA, f).match(/PERFORM public\.contab_op_marcaj\('([a-z_]*)'\);/g) || []).map(x => x.match(/'([a-z_]*)'/)[1])
+  ok(EXPUSE.every(f => !/set_config/i.test(corpFn(MA, f))) && (MA.match(/PERFORM public\.contab_op_marcaj\('/g) || []).length === 15
+    && JSON.stringify(apeluri('contab_expert_activeaza')) === '["activeaza",""]' && JSON.stringify(apeluri('contab_expert_respinge')) === '["respinge",""]'
+    && JSON.stringify(apeluri('contab_expert_derogare')) === '["derogare",""]' && JSON.stringify(apeluri('contab_mapare_seteaza')) === '["config","",""]'
+    && JSON.stringify(apeluri('contab_clasif_seteaza')) === '["config",""]' && JSON.stringify(apeluri('contab_clasif_confirma')) === '["confirma",""]'
+    && JSON.stringify(apeluri('contab_perimetru_confirma')) === '["confirma",""]' && !/contab_op_marcaj/.test(MA.slice(MA.indexOf('-- ─── 15. Internele'), MA.indexOf('-- ─── 16. RPC-urile publice'))),
+    'textul 1a: cele 10 funcții expuse fără set_config; cele 7 care scriu pun marcajul prin contab_op_marcaj (15 apeluri: aceleași valori, în aceleași puncte, resetarea la \'\' și pe calea de excepție a mapării); internele rămân pe set_config')
+  // helperul: DEFINER al lui contab_owner, EXECUTE DOAR contab_owner; niciun rol API și nici postgres nu îl pot apela
+  const acl = (await pg(db, "SELECT pg_get_userbyid(p.proowner) o, p.prosecdef d, l.lanname lang, p.provolatile::text v, (SELECT string_agg(CASE e.grantee WHEN 0 THEN 'PUBLIC' ELSE pg_get_userbyid(e.grantee) END || ':' || e.privilege_type, ',' ORDER BY 1) FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) e) a FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang WHERE p.oid = to_regprocedure('public.contab_op_marcaj(text)')")).rows[0]
+  ok(acl && acl.o === 'contab_owner' && acl.d === true && acl.lang === 'sql' && acl.v === 'v' && acl.a === 'contab_owner:EXECUTE', `contab_op_marcaj: proprietar contab_owner, DEFINER, sql volatil, EXECUTE doar contab_owner (${acl?.a})`)
+  await db.exec(DREPTURI)
+  for (const [rol, cont] of [['authenticated', 'OWNER'], ['service_role', null], ['anon', null]]) {
+    const r = await ca(db, rol, cont, "SELECT public.contab_op_marcaj('activeaza')")
+    ok(r.code === '42501', `${rol} nu poate apela contab_op_marcaj direct: ${r.code || 'A TRECUT'}`)
+  }
+  // postgres de pe live = NOSUPERUSER, membru al lui contab_owner cu SET dar fără INHERIT (postcondiția 1a); pe PGlite postgres e superuser (ar trece orice ACL),
+  // deci proba se face pe un rol cu EXACT calitatea de membru a lui postgres de pe live: fără INHERIT nu moștenește EXECUTE → 42501
+  await db.exec('CREATE ROLE proba_membru_set NOLOGIN NOINHERIT; GRANT contab_owner TO proba_membru_set WITH INHERIT FALSE, SET TRUE; GRANT USAGE ON SCHEMA public TO proba_membru_set')
+  const caMembru = await ca(db, 'proba_membru_set', null, "SELECT public.contab_op_marcaj('activeaza')")
+  const esteSuper = (await pg(db, 'SELECT rolsuper s FROM pg_roles WHERE rolname = current_user')).c
+  ok(caMembru.code === '42501', `un membru al lui contab_owner cu SET, fără INHERIT (calitatea lui postgres de pe live; aici postgres e superuser: ${esteSuper}) nu poate apela contab_op_marcaj direct: ${caMembru.code || 'A TRECUT'}`)
+  await db.exec('REVOKE contab_owner FROM proba_membru_set; REVOKE USAGE ON SCHEMA public FROM proba_membru_set; DROP ROLE proba_membru_set')
+  // efectul: valoarea pusă prin helper (DEFINER cu SET search_path) PERSISTĂ după ieșirea din funcție, în tranzacție (o citesc trigger-ele), se resetează cu '' și dispare după ROLLBACK
+  await db.exec('BEGIN'); await db.exec('SET LOCAL ROLE contab_owner')
+  await db.query("SELECT public.contab_op_marcaj('activeaza')")
+  const v1 = (await db.query("SELECT current_setting('contab.op', true) v")).rows[0].v
+  await db.query("SELECT public.contab_op_marcaj('')")
+  const v2 = (await db.query("SELECT current_setting('contab.op', true) v")).rows[0].v
+  await db.exec('ROLLBACK')
+  const v3 = (await db.query("SELECT current_setting('contab.op', true) v")).rows[0].v
+  ok(v1 === 'activeaza' && v2 === '' && (v3 === null || v3 === ''), `marcajul pus prin contab_op_marcaj persistă în tranzacție după apel ('${v1}'), se resetează ('${v2}') și dispare după ROLLBACK ('${v3}')`)
+  await db.close()
+  // mutant 1: set_config direct într-o funcție expusă → 1a se aplică (postcondițiile ei nu verifică asta), dar gate-ul 0e o marchează cu motivul exact
+  {
+    const mutant = aplica(MA, [["  PERFORM public.contab_op_marcaj('confirma');\n  INSERT INTO public.contab_perimetru_confirmari", "  PERFORM set_config('contab.op', 'confirma', true);\n  INSERT INTO public.contab_perimetru_confirmari"]])
+    const d = await PGlite.create(); await d.exec(SCHELET); await d.exec(DATE)
+    const r = await livreaza(d, mutant, { nume: NA })
+    const rows = r.ok ? await ruleaza0e(d) : []
+    ok(r.ok && rows.length === 1 && rows[0] === 'contab_perimetru_confirma(text) | true | set_config', `mutant „set_config direct într-o funcție expusă”: 1a trece, gate-ul 0e o prinde (1 rând, motivul set_config): ${r.ok ? rows.join(' ; ') : r.eroare.slice(0, 120)}`)
+    await d.close()
+  }
+  // mutant 2: helperul expus pe furiș (EXECUTE authenticated, dat de contab_owner) → postcondiția drepturilor EXACTE refuză migrarea, nimic schimbat
+  {
+    const mutant = aplica(MA, [["    EXECUTE format('GRANT EXECUTE ON FUNCTION public.%s TO postgres', t);\n  END LOOP;\n  RESET ROLE;", "    EXECUTE format('GRANT EXECUTE ON FUNCTION public.%s TO postgres', t);\n  END LOOP;\n  GRANT EXECUTE ON FUNCTION public.contab_op_marcaj(text) TO authenticated;\n  RESET ROLE;"]])
+    const d = await PGlite.create(); await d.exec(SCHELET); await d.exec(DATE)
+    const s = await stare(d)
+    const r = await livreaza(d, mutant, { nume: NA })
+    ok(!r.ok && /postconditie: functia public\.contab_op_marcaj\(text\)/.test(r.eroare || '') && await stare(d) === s, `mutant „contab_op_marcaj expus authenticated”: refuzat de postcondiția drepturilor exacte, nimic schimbat: ${(r.eroare || 'A TRECUT').slice(0, 120)}`)
+    await d.close()
+  }
+  // după tot lanțul 1a + 1b + 1c (funcțiile 1c sunt doar service_role): gate-ul rămâne la 0 rânduri
+  {
+    const d = await bazaNoua(); const rc = await livreaza(d, MC, { nume: NC })
+    const rows = rc.ok ? await ruleaza0e(d) : ['1c nu s-a aplicat: ' + rc.eroare]
+    ok(rc.ok && rows.length === 0, `gate-ul 0e după 1a + 1b + 1c: 0 rânduri: ${rows.join(' ; ').slice(0, 200)}`)
+    await d.close()
+  }
 }
 
 console.log(esec ? `\nEȘEC: ${esec} verificări picate (${nrOk} trecute)` : `\nTOATE VERIFICĂRILE AU TRECUT (${nrOk})`)
