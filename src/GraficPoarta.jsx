@@ -16,6 +16,8 @@ import { fronturiDinCantitati, marcheazaInvalidate, mesajPropuneFronturi, sterse
 import { citestePaginat } from './ofertareCantitatiInvalidare.js'
 // R5 runda 4: checklist-ul porții = funcție pură, recalculată ÎNTREAGĂ pe cantitățile recitite înainte de îngheț
 import { BRANS_PE_KM, totalFronturi, durataMaxDinCerinte, calculeazaPoartaGrafic } from './graficPoartaCalcul.js'
+// Export Excel pentru importul în MS Project, din versiunile calculate de motor (mod 'ai'); funcțiile pure în graficMotor/excelMSProject.js
+import { foaieMSProject, carteMSProject, areCalculMotor } from './graficMotor/excelMSProject.js'
 
 const G = {
   bg:'#0D1117', surface:'#161B22', card:'#1C2128', border:'#30363D', border2:'#21262D',
@@ -212,6 +214,7 @@ export default function PoartaGrafic({ licitatieId, profile, rows, dataStart, on
   const [deschis, setDeschis] = useState(true)
   const [busy, setBusy] = useState(false)
   const [dirty, setDirty] = useState(false)
+  const [exportXls, setExportXls] = useState(null) // id-ul versiunii exportate acum în Excel (un singur export odată)
 
   // R5 runda 5 (verificator, MAJOR 1): rândurile invalidate se recunosc după ISTORICUL aprobărilor, nu doar după textul notei (pe care
   // o recitire de planșă îl rescrie). Istoric indisponibil (migrarea neaplicată) => doar prefixul notei, pe care transferul îl păstrează.
@@ -335,8 +338,27 @@ export default function PoartaGrafic({ licitatieId, profile, rows, dataStart, on
     setBusy(false)
   }
 
+  // Excel pentru MS Project: citește la clic DOAR pozițiile versiunii alese (lista nu le încarcă); fără calculul motorului = nu se exportă
+  const exportaExcelMSProject = async (v) => {
+    if (exportXls) return
+    setExportXls(v.id)
+    try {
+      const { data, error } = await supabase.from('grafic_versiuni').select('activitati').eq('id', v.id).maybeSingle()
+      if (error) throw new Error(error.message || String(error))
+      if (!data) throw new Error('versiunea nu mai există')
+      if (!areCalculMotor(data.activitati)) { showToast(`v${v.versiune}: versiunea nu are calculul motorului, nu se poate exporta.`, 'err'); return }
+      const XLSX = await import('xlsx-js-style')
+      const foaie = foaieMSProject(data.activitati)
+      XLSX.writeFile(carteMSProject(XLSX, foaie), `grafic_lic${licitatieId}_v${v.versiune}_msproject.xlsx`)
+      showToast(foaie.avertismente.length
+        ? `Excel MS Project v${v.versiune} descărcat, cu ${foaie.avertismente.length} atenționări (vezi foaia „Instrucțiuni”).`
+        : `Excel MS Project v${v.versiune} descărcat (${foaie.randuri.length - 1} rânduri).`)
+    } catch (e) { showToast('Export Excel nereușit: ' + (e?.message || e), 'err') }
+    finally { setExportXls(null) }
+  }
+
   if (!p) return null
-  const culoare = { ok: G.green, warn: G.yellow, block: G.red }
+  const culoare ={ ok: G.green, warn: G.yellow, block: G.red }
   const icon = { ok: '●', warn: '●', block: '●' }
   const lbl = { fontSize: 11, color: G.muted, display: 'block', marginBottom: 2 }
 
@@ -381,7 +403,10 @@ export default function PoartaGrafic({ licitatieId, profile, rows, dataStart, on
             {versiuni.length > 0 && (
               <details style={{ marginTop: 8, fontSize: 11.5, color: G.muted }}>
                 <summary style={{ cursor: 'pointer' }}>Versiuni generate ({versiuni.length})</summary>
-                {versiuni.map(v => <div key={v.id} style={{ padding: '3px 0' }}>v{v.versiune} · {new Date(v.generat_la).toLocaleString('ro-RO')} · {v.durata_zile} zile · {v.nota}</div>)}
+                {versiuni.map(v => <div key={v.id} style={{ padding: '3px 0' }}>v{v.versiune} · {new Date(v.generat_la).toLocaleString('ro-RO')} · {v.durata_zile} zile · {v.nota}
+                  {v.mod === 'ai' && <button style={{ ...S.btnS, padding: '1px 7px', fontSize: 10.5, marginLeft: 6, opacity: exportXls ? .5 : 1 }} disabled={!!exportXls}
+                    title="Foaie Excel pentru importul în MS Project (Import Wizard); pașii sunt în foaia „Instrucțiuni”" onClick={() => exportaExcelMSProject(v)}>
+                    {exportXls === v.id ? '…' : '📊 Excel MS Project'}</button>}</div>)}
               </details>
             )}
           </div>

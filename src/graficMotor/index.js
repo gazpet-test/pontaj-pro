@@ -23,6 +23,7 @@ export { pasteOrtodox, sarbatoriLegaleRO, creeazaCalendar, creeazaAxa, adaugaLun
 export { valideazaStructura, calculeazaCPM, TIPURI_LEGATURA } from './cpm.js'
 export { verificaStructura, dataLimita, MODURI, CATEGORII } from './verificari.js'
 export { genereazaMSPDI } from './mspdi.js'
+export { foaieMSProject, instructiuniMSProject, areCalculMotor, serialExcel, carteMSProject, ANTET_MS_PROJECT } from './excelMSProject.js'
 
 export const VERSIUNE_MOTOR = 'graficMotor/1'
 
