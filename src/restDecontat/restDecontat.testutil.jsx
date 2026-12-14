@@ -152,7 +152,8 @@ export async function monteaza(element) {
     await asteapta(12)
   }
   /** așteaptă până când condiția e adevărată (operațiile asincrone reale: JSZip, Web Crypto); altfel eroare cu textul paginii */
-  const pana = async (cond, ture = 60) => { for (let t = 0; t < ture; t++) { if (cond()) return; await asteapta(1) } throw new Error('condiția nu s-a îndeplinit; pagina: ' + d.body.textContent.slice(0, 600)) }
+  // pe TIMP (ms), nu pe număr de ture: sub încărcarea suitei complete (CI) operațiile asincrone reale cer mai multe ture (14.12.2026)
+  const pana = async (cond, ms = 8000) => { const t0 = Date.now(); for (;;) { if (cond()) return; if (Date.now() - t0 > ms) break; await asteapta(1) } throw new Error('condiția nu s-a îndeplinit; pagina: ' + d.body.textContent.slice(0, 600)) }
   /** aceeași rădăcină, alt element (ex. alt proiectId): React păstrează starea componentei, ca la navigarea reală */
   const rerandeaza = async el => { await act(async () => { root.render(el) }); await asteapta() }
   /** demontarea de dinaintea curățeniei (testele L24: răspuns sosit după închidere) */
