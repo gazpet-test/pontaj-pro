@@ -37,6 +37,8 @@ export function felDin(s) {
 }
 
 export const randGol = () => ({ data: '', identificare: '', fel: 'fir', obiect: '', numar: '' })
+// rând NEATINS = toate textele goale și felul implicit; o singură definiție (L19) pentru validare și pentru înlocuirea tabelului gol la lipire
+export const randNeatins = (r) => !['data', 'identificare', 'obiect', 'numar'].some(k => txt(r?.[k])) && (r?.fel ?? 'fir') === 'fir'
 
 // ── 3. lipirea în masă: linii separate prin TAB sau „;” — data ; identificare ; fel ; obiect ; număr ──
 // → { randuri:[…], erori:[{ linie (1-based), mesaj }] }; liniile goale se sar, cele invalide se raportează (nimic tăcut).
@@ -62,7 +64,7 @@ export function valideazaRanduri(randuri) {
   ;(randuri || []).forEach((r, i) => {
     const data = txt(r?.data), identificare = txt(r?.identificare), obiect = txt(r?.obiect), numar = txt(r?.numar)
     const fel = FELURI[r?.fel] ? r.fel : null
-    if (!data && !identificare && !obiect && !numar && (r?.fel ?? 'fir') === 'fir') return   // rând neatins (gol, felul implicit): nu e PV și nu e eroare
+    if (randNeatins(r)) return   // rând neatins (gol, felul implicit): nu e PV și nu e eroare
     if (!data) return erori.push({ index: i, mesaj: 'lipsește data' })
     if (!identificare) return erori.push({ index: i, mesaj: 'lipsește identificarea (km / porțiune)' })
     if (!fel) return erori.push({ index: i, mesaj: 'alege felul (fir / subtraversare)' })

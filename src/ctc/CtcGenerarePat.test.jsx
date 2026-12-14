@@ -120,12 +120,16 @@ dom('CtcGenerarePat — rânduri, rezumat și ciornă', () => {
     expect(m.text()).toContain('Numărul proiectului nu e completat')
     expect(m.buton('Generează ciorna').disabled).toBe(false)
   })
-  it(numeDom('un rând cu „subtraversare” aleasă dar necompletat nu e sărit: blocaj cu mesaj'), async () => {
+  it(numeDom('un rând cu „subtraversare” aleasă dar necompletat nu e sărit: blocaj cu mesaj; o lipire ulterioară NU îl înlocuiește'), async () => {
     pregateste()
     const m = await monteaza(<CtcGenerarePat carte={CARTE} doc={DOC} onClose={() => {}} genereazaPdf={vi.fn()} />)
     await scrie(m, '[data-rand="0"] [data-camp="fel"]', 'subtraversare')
     expect(m.d.querySelector('[data-oprit]').textContent).toContain('lipsește data')
     expect(m.buton('Generează ciorna').disabled).toBe(true)
+    await lipeste(m, 'D1;km A;fir')
+    expect(m.d.querySelectorAll('[data-rand]')).toHaveLength(2)
+    expect(m.d.querySelector('[data-rand="0"] [data-camp="fel"]').value).toBe('subtraversare')
+    expect(m.d.querySelector('[data-oprit]').textContent).toContain('Rândul 1: lipsește data')
   })
   it(numeDom('rând incomplet (fără identificare) = blocaj cu mesaj pe rând; grosime greșită = blocaj'), async () => {
     pregateste()

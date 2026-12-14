@@ -11,11 +11,11 @@ import { G, inputSt, btn, Modal } from './ctcUi.jsx'
 import { TIPURI_GENERARE, propuneTronson, decizieCiorna, antetDocument } from './ctcGenerareSudura.js'
 import { dreptGenerare, tronsoaneProiect, ataseazaCiorna } from './ctcGenerareSuduraDb.js'
 import { tronsonDinCod } from './ctcGenerareIzolatie.js'
-import { CONFIG_PAT, TIP_PAT, FELURI, randGol, parseazaLipire, valideazaRanduri, grosimeCm, rezumatPat } from './ctcGenerarePat.js'
+import { CONFIG_PAT, TIP_PAT, FELURI, randGol, randNeatins, parseazaLipire, valideazaRanduri, grosimeCm, rezumatPat } from './ctcGenerarePat.js'
 import { genereazaPdfPat } from './ctcGenerarePatPdf.js'
 
 const unicNou = () => `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
-const tabelGol = (r) => r.length === 1 && !['data', 'identificare', 'obiect', 'numar'].some(k => String(r[0][k] ?? '').trim())
+const tabelGol = (r) => r.length === 1 && randNeatins(r[0])
 
 export default function CtcGenerarePat({ carte, doc, profile, onClose, onAtasat, genereazaPdf = genereazaPdfPat, cfg = CONFIG_PAT }) {
   const tip = TIP_PAT

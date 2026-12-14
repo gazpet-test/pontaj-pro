@@ -12,7 +12,7 @@ const rand = (eticheta, valoare) => `<div style="margin:0 0 16px"><b>${esc(etich
 // ctx = { tronsonNr, proiect, plansa, grosime, obiectiv, semnatari }
 export function paginaPvPatHtml(r, ctx, cfg = CONFIG_PAT) {
   const t = textePvPat(r, ctx, cfg)
-  return `<div data-pagina="1" style="width:${FMT.latime}px;height:${FMT.inaltime}px;padding:70px 72px 60px;box-sizing:border-box;background:#fff;color:#000;font-family:'Times New Roman',Times,serif;font-size:15px;line-height:1.4;position:relative;overflow:hidden">
+  return `<div data-pagina="1" style="width:${FMT.latime}px;height:${FMT.inaltime}px;padding:70px 72px 60px;box-sizing:border-box;background:#fff;color:#000;font-family:'Times New Roman',Times,serif;font-size:15px;line-height:1.4;position:relative;overflow:hidden;overflow-wrap:anywhere;word-break:break-word">
     <div style="font-size:12px;border-bottom:1px solid #000;padding-bottom:6px;margin-bottom:40px">
       <div style="display:flex;justify-content:space-between;font-weight:700"><span>S.C GAZPET INSTAL SRL PLOIEȘTI</span><span>${esc(cfg.codFormular)}</span></div>
       <div style="margin-top:4px"><b>OBIECTIVUL:</b> ${ctx?.obiectiv ? `„${esc(ctx.obiectiv)}”` : ''}</div>
