@@ -10,7 +10,9 @@
 import { useEffect, useState, useRef, useCallback, useMemo } from 'react'
 import { supabase } from './lib/supabase.js'
 import { CAP, STARI, VARIANTE, FAMILII, TRATAMENTE, CLASE, TIPURI_DESTINATIE, CONDITII, lei, lunaEticheta, lunaOptiuni, ultimaZi, validaUpload, cheieCerere, construiesteFormData, explicaCod,
-  textNuInclude, venitErp, categorii, marjaPeProiect, blocante, avertismente, cereriActivare, stareAfisare, drepturi, numar, registruLaTrimitere, registruAplicaRaspuns, registruLaMontare } from './contabExpertLogica.js'
+  textNuInclude, venitErp, categorii, marjaPeProiect, blocante, avertismente, cereriActivare, stareAfisare, drepturi, numar, registruLaTrimitere, registruAplicaRaspuns, registruLaMontare,
+  situatiaLunii, POZITII, STARE_CONTROL, controaleIntegritate } from './contabExpertLogica.js'
+import { paginareKeyset } from './hrDeciziiUtil.js'
 
 const G = { bg: '#0D1117', surface: '#161B22', card: '#1C2128', text: '#E6EDF3', muted: '#8B949E', dim: '#6E7681', border: '#30363D', blue: '#58A6FF', green: '#2EA043', yellow: '#D29922', orange: '#F0883E', red: '#F85149', purple: '#A371F7' }
 const S = {
@@ -25,6 +27,8 @@ const S = {
   badge: c => ({ display: 'inline-block', padding: '2px 8px', borderRadius: 10, fontSize: 11, fontWeight: 700, background: (G[c] || G.dim) + '22', color: G[c] || G.dim }),
 }
 const EDGE = n => `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/${n}`
+// coloanele listei (tabelul e citibil prin RLS de cei cu drept de citire); sha256_fisier + manifest = pentru eticheta de poziție și controalele „Situația lunii” (F2)
+const COL_IMPORTURI = 'id, luna, varianta, perioada_de, perioada_pana, stare, sursa, revizie, fisier_nume, nr_linii, total_venit, total_cheltuiala, importat_la, sigilat_la, activat_la, propus_de, activat_de, precedent_id, invalid_motiv, respins_motiv, gmail_message_id, sha256_fisier, manifest'
 
 /** Apel edge cu JWT-ul sesiunii; răspunsul e { status, body } sau { status: 0, body: { cod: 'necunoscut' } } la rețea (L05: nu e eșec cert). */
 async function apelEdge(nume, { json, formData } = {}) {
@@ -62,7 +66,9 @@ export default function ContabilitateWMTab() {
     const [p, m, i, pr] = await Promise.all([
       supabase.from('profiles').select('is_owner, can_access_salarii').eq('id', user.id).maybeSingle(),
       supabase.from('user_module_access').select('module, access_level').eq('profile_id', user.id).in('module', Object.values(CAP)),
-      supabase.from('contab_expert_importuri').select('id, luna, varianta, perioada_de, perioada_pana, stare, sursa, revizie, fisier_nume, nr_linii, total_venit, total_cheltuiala, importat_la, sigilat_la, activat_la, propus_de, activat_de, precedent_id, invalid_motiv, respins_motiv, gmail_message_id').order('luna', { ascending: false }).order('id', { ascending: false }).limit(1000),
+      // L23: toate importurile prin keyset pe id (plafonul PostgREST = 1000 rânduri), apoi ordinea ecranului (luna desc, id desc); eroarea = mesaj vizibil, nu listă trunchiată
+      paginareKeyset((ultim, pas) => { if (g !== gen.current) return Promise.resolve({ data: [], error: null }); let q = supabase.from('contab_expert_importuri').select(COL_IMPORTURI).order('id', { ascending: true }).limit(pas); if (ultim != null) q = q.gt('id', ultim); return q })
+        .then(data => ({ data: [...data].sort((a, b) => (a.luna < b.luna ? 1 : a.luna > b.luna ? -1 : 0) || Number(b.id) - Number(a.id)), error: null }), e => ({ data: null, error: { message: e?.message || String(e) } })),
       supabase.from('executie_proiecte').select('id, nume, cod_intern').order('nume').limit(1000),
     ])
     if (g !== gen.current) return
@@ -70,7 +76,7 @@ export default function ContabilitateWMTab() {
     if (i.error) { setEroareLista(i.error.message); setImporturi([]) } else { setEroareLista(null); setImporturi(i.data || []) }
     setProiecte(pr.data || [])
   }, [])
-  useEffect(() => { incarca() }, [incarca])
+  useEffect(() => { incarca(); return () => { gen.current++ } }, [incarca])   // Jak F2 P2 (L24): la demontare răspunsurile întârziate nu se mai aplică, iar paginarea se oprește
 
   if (importuri === null) return <div style={{ padding: 40, color: G.muted }}>Se încarcă...</div>
   const taburi = [['luna', '📅 Luna'], ['importuri', '📥 Importuri'], ['mapare', '🗂 Mapare și confirmări']]
@@ -88,23 +94,81 @@ export default function ContabilitateWMTab() {
   )
 }
 
-// ─── Luna: activul lunii + caseta de control ───────────────────────────────────────────────────────────────────
+// ─── Luna: situația lunii + activul lunii + caseta de control ──────────────────────────────────────────────────
 function LunaView({ importuri, proiecte, dr }) {
-  const active = importuri.filter(i => i.stare === 'activ')
-  const [luna, setLuna] = useState(active[0]?.luna || null)
-  const imp = active.find(i => i.luna === luna) || null
+  const sit = useMemo(() => situatiaLunii(importuri), [importuri])
+  const [lunaAleasa, setLuna] = useState(null)
+  // luna aleasă dacă mai există în listă (după o reîncărcare), altfel prima lună cu activ, altfel cea mai recentă
+  const luna = sit.some(x => x.luna === lunaAleasa) ? lunaAleasa : (sit.find(x => x.activ)?.luna || sit[0]?.luna || null)
+  const s = sit.find(x => x.luna === luna) || null
+  const imp = s?.activ || null
   const numeProiect = id => { const p = proiecte.find(x => x.id === id); return p ? (p.cod_intern || p.nume) : `Proiect #${id}` }
-  if (!active.length) return <div style={{ ...S.card, color: G.muted }}>Niciun import activ. Exporturile lunare ale contabilității se încarcă din fila „Importuri” și se activează după verificare.</div>
+  if (!sit.length) return <div style={{ ...S.card, color: G.muted }}>Niciun import. Exporturile lunare ale contabilității se încarcă din fila „Importuri” și se activează după verificare.</div>
   return (
     <div>
+      <SituatiaLunii sit={sit} luna={luna} onLuna={setLuna} />
       <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginBottom: 10 }}>
         <select value={luna || ''} onChange={e => setLuna(e.target.value)} style={S.input}>
-          {active.map(i => <option key={i.id} value={i.luna}>{lunaEticheta(i.luna)}</option>)}
+          {sit.map(x => <option key={x.luna} value={x.luna}>{x.luna === 'necunoscuta' ? 'lună necunoscută' : lunaEticheta(x.luna)}{x.activ ? '' : ' (fără activ)'}</option>)}
         </select>
         {imp && <span style={S.nota}>{VARIANTE[imp.varianta] || imp.varianta}{imp.revizie ? ` · revizia ${imp.revizie}` : ''} · {imp.perioada_de} → {imp.perioada_pana} · {imp.nr_linii} linii · activat {imp.activat_la ? new Date(imp.activat_la).toLocaleDateString('ro-RO') : '—'}</span>}
       </div>
-      {imp && imp.sursa === 'legacy' && <LegacyView imp={imp} dr={dr} numeProiect={numeProiect} />}
-      {imp && imp.sursa !== 'legacy' && <ActivView imp={imp} numeProiect={numeProiect} />}
+      {s && !imp && <div style={{ ...S.card, color: G.muted }}>{s.alerta ? 'Activul lunii nu e unic — vezi alerta de mai sus.' : 'Luna aleasă nu are import activ: cifrele lunii apar după activarea unei variante (fila „Importuri”).'}</div>}
+      {/* key = id-ul activului: la schimbarea lunii vederea se remontează (stare nouă, răspunsurile vechi ignorate prin tokenul de generație, L24) */}
+      {imp && imp.sursa === 'legacy' && <LegacyView key={imp.id} imp={imp} dr={dr} numeProiect={numeProiect} />}
+      {imp && imp.sursa !== 'legacy' && <ActivView key={imp.id} imp={imp} numeProiect={numeProiect} />}
+    </div>
+  )
+}
+// „Situația lunii” (F2): toate lunile din importuri — variantele cu stările lor, activul — și, pentru luna aleasă, fiecare import cu eticheta de POZIȚIE
+// față de activ (calculată de pozitieImport; aici doar afișată). Informativ: activarea și refuzurile le decide BD-ul (§7.3), nu acest card.
+function SituatiaLunii({ sit, luna, onLuna }) {
+  const s = sit.find(x => x.luna === luna) || null
+  const variante = v => Object.entries(v).map(([k, x]) => `${VARIANTE[k] || k}: ${x.nr} (${Object.entries(x.stari).map(([st, n]) => `${n} ${stareAfisare(st).eticheta}`).join(', ')})`).join(' · ')
+  return (
+    <div style={S.card}>
+      <b>Situația lunii</b> <span style={S.nota}>ce variante există pe fiecare lună, starea lor și poziția față de activ — informativ, nu blochează nimic</span>
+      <table style={{ width: '100%', borderCollapse: 'collapse', marginTop: 6 }}>
+        <thead><tr><th style={S.th}>Luna</th><th style={S.th}>Variante (stări)</th><th style={S.th}>Activ</th><th style={S.th}></th></tr></thead>
+        <tbody>{sit.map(x => (
+          <tr key={x.luna} onClick={() => onLuna(x.luna)} style={{ cursor: 'pointer', background: x.luna === luna ? G.card : 'transparent' }}>
+            <td style={S.td}>{x.luna === 'necunoscuta' ? 'lună necunoscută' : lunaEticheta(x.luna)}</td>
+            <td style={S.td}>{variante(x.variante)}</td>
+            <td style={S.td}>{x.activ ? `#${x.activ.id} ${VARIANTE[x.activ.varianta] || x.activ.varianta || '—'}${x.activ.perioada_pana ? `, ${x.activ.perioada_de || '?'} → ${x.activ.perioada_pana}` : ''}` : x.nrActive > 1 ? <span style={{ color: G.red }}>{x.nrActive} active!</span> : <span style={S.nota}>niciunul</span>}</td>
+            <td style={S.td}>{x.alerta && <span style={S.badge('red')}>de verificat</span>}</td>
+          </tr>))}</tbody>
+      </table>
+      {s && <div style={{ marginTop: 10 }}>
+        {s.alerta && <div style={S.eroare}>{s.alerta}</div>}
+        <div style={S.lbl}>{s.luna === 'necunoscuta' ? 'lună necunoscută' : lunaEticheta(s.luna)} — importurile</div>
+        <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+          <thead><tr><th style={S.th}>Import</th><th style={S.th}>Varianta</th><th style={S.th}>Stare</th><th style={S.th}>Perioada acoperită</th><th style={S.th}>Poziție față de activ</th><th style={S.th}>Fișier</th></tr></thead>
+          <tbody>{s.randuri.map(i => { const st = stareAfisare(i.stare); const p = i.pozitie; const pa = p ? (POZITII[p.cod] || { eticheta: p.cod, culoare: 'dim' }) : null; return (
+            <tr key={i.id}>
+              <td style={S.td}>#{i.id}{i.stare === 'activ' ? ' ★' : ''}</td>
+              <td style={S.td}>{VARIANTE[i.varianta] || i.varianta || '—'}{i.revizie ? ` r${i.revizie}` : ''}</td>
+              <td style={S.td}><span style={S.badge(st.culoare)}>{st.eticheta}</span></td>
+              <td style={S.td}>{i.perioada_de || i.perioada_pana ? `${i.perioada_de || '?'} → ${i.perioada_pana || '?'}` : '—'}</td>
+              <td style={S.td}>{p ? <><span style={S.badge(pa.culoare)}>{pa.eticheta}</span> <span style={S.nota}>{p.text}</span></> : <span style={S.nota}>—</span>}</td>
+              <td style={{ ...S.td, maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={i.fisier_nume}>{i.fisier_nume}</td>
+            </tr>) })}</tbody>
+        </table>
+        <div style={{ ...S.nota, marginTop: 6 }}>Eticheta descrie poziția față de activul lunii; regulile (ierarhie, regresie, motivul reviziei) le aplică doar activarea.</div>
+      </div>}
+    </div>
+  )
+}
+// Controalele de integritate (§4) pe axele existente, din rezumat + manifestul importului: „bate” / „nu bate” / „indisponibil” (lipsa datelor nu e „bate”).
+function ControaleIntegritate({ rez, manifest }) {
+  const lista = controaleIntegritate(rez, manifest)
+  return (
+    <div style={S.card}>
+      <b>Controale de integritate</b> <span style={S.nota}>exacte, pe venit și cheltuieli separat; egalitățile pe axe verifică împărțirea aceluiași set, nu completitudinea fișierului</span>
+      <table style={{ width: '100%', borderCollapse: 'collapse', marginTop: 6 }}>
+        <tbody>{lista.map(c => { const sc = STARE_CONTROL[c.stare] || STARE_CONTROL.indisponibil; return (
+          <tr key={c.cod}><td style={S.td}>{c.eticheta}</td><td style={S.td}><span style={S.badge(sc.culoare)}>{sc.eticheta}</span></td><td style={{ ...S.td, color: G.muted }}>{c.detaliu}</td></tr>) })}</tbody>
+      </table>
+      {/* F4: departamente (D-A), pragul „nealocat” (D-B), balanța (D-C / D-D) — vezi controaleAmanateF4; nimic afișat până la decizii */}
     </div>
   )
 }
@@ -123,7 +187,7 @@ function LegacyView({ imp, dr, numeProiect }) {
       const a = agg.get(cheie); a.venit += numar(l.venit); a.chelt += numar(l.cheltuiala); a.doc++
     }
     setSumar([...agg.values()].sort((a, b) => (b.venit - b.chelt) - (a.venit - a.chelt)))
-  })() }, [imp.id, numeProiect])
+  })(); return () => { g.current++ } }, [imp.id, numeProiect])   // Jak F2 P2 (L24): invalidare la demontare
   const deschide = async row => {
     let q = supabase.from('contab_expert_linii').select('id, document_nr, document_data, partener, articol, gestiune, venit, cheltuiala, cont').eq('import_id', imp.id).order('cheltuiala', { ascending: false }).limit(300)
     q = row.cheie.startsWith('p') ? q.eq('proiect_id', Number(row.cheie.slice(1))) : q.eq('santier_text', row.cheie.slice(2))
@@ -174,7 +238,7 @@ function ActivView({ imp, numeProiect }) {
       supabase.from('facturi_emise').select('id, data, status, valoare_neta, proiect_id').gte('data', imp.perioada_de).lte('data', ultimaZi(imp.luna)).limit(5000)])
     if (k !== g.current) return
     setRez(r); setVenit(f.error ? { eroare: f.error.message } : f.data || []); setCalculatLa(new Date())
-  })() }, [imp.id, imp.perioada_de, imp.luna])
+  })(); return () => { g.current++ } }, [imp.id, imp.perioada_de, imp.luna])   // L24: la demontare / schimbarea lunii răspunsul întârziat nu se mai aplică
   if (!rez) return <div style={S.nota}>Se calculează...</div>
   if (!rez.ok) return <div style={S.eroare}>{explicaCod(rez.cod, rez.mesaj)}</div>
   const cat = categorii(rez)
@@ -196,13 +260,14 @@ function ActivView({ imp, numeProiect }) {
           </div>
           <div>
             <div style={S.lbl}>Cheltuieli Expert = Σ categorii efective (exact)</div>
-            <div>Total: <b>{lei(cat.totalChelt)} lei</b>{cat.identitateExacta === false && <span style={{ color: G.red }}> — identitatea de control NU se verifică!</span>}</div>
+            <div>Total: <b>{cat.totalChelt === null ? 'indisponibil (sumă nevalidă în rezumat)' : `${lei(cat.totalChelt)} lei`}</b>{cat.identitateExacta === false && <span style={{ color: G.red }}> — identitatea de control NU se verifică!</span>}</div>
             {cat.storno < 0 && <div style={S.nota}>storno (sume negative) incluse: {lei(cat.storno)} lei</div>}
             {cat.rotunjireAfisare !== 0 && <div style={S.nota}>rotunjire afișare: {lei(cat.rotunjireAfisare)} lei</div>}
             <div style={S.nota}>matricea conturilor: {rez.clasif_confirmata ? 'confirmată (D1)' : <span style={{ color: G.yellow }}>provizorie (D1 neconfirmată)</span>} · {rez.derogari?.length || 0} derogări</div>
           </div>
         </div>
       </div>
+      <ControaleIntegritate rez={rez} manifest={imp.manifest} />
       <div style={S.card}>
         <b>Marjă din export, pe proiect</b>
         <table style={{ width: '100%', borderCollapse: 'collapse', marginTop: 6 }}>
@@ -246,7 +311,7 @@ function ImporturiView({ importuri, proiecte, dr, reincarca }) {
         </table>
         {!importuri.length && <div style={{ ...S.nota, marginTop: 8 }}>Niciun import încă.</div>}
       </div>
-      {selectat && <ImportPropus imp={selectat} proiecte={proiecte} dr={dr} reincarca={reincarca} />}
+      {selectat && <ImportPropus key={selectat.id} imp={selectat} proiecte={proiecte} dr={dr} reincarca={reincarca} />}
     </div>
   )
 }
@@ -388,7 +453,7 @@ function ImportPropus({ imp, proiecte, dr, reincarca }) {
   const [der, setDer] = useState({ familie: 'cont_64', tratament: 'confirma_exclus', clasa_noua: 'cost', motiv: '' })
   const numeProiect = id => { const p = proiecte.find(x => x.id === id); return p ? (p.cod_intern || p.nume) : `Proiect #${id}` }
   const citeste = useCallback(async () => { const k = ++g.current; const r = await rpc('contab_expert_rezumat', { p_import_id: imp.id }); if (k === g.current) setRez(r) }, [imp.id])
-  useEffect(() => { citeste() }, [citeste, imp.stare])
+  useEffect(() => { citeste(); return () => { g.current++ } }, [citeste, imp.stare])   // Jak F2 P2 (L24): la demontare / reciteste răspunsul vechi nu se mai aplică
   if (!rez) return <div style={S.nota}>Se citește rezumatul...</div>
   if (!rez.ok) return <div style={S.eroare}>{explicaCod(rez.cod, rez.mesaj)}</div>
   const cat = categorii(rez), bl = blocante(rez), av = avertismente(rez), cer = cereriActivare(rez)
@@ -407,7 +472,7 @@ function ImportPropus({ imp, proiecte, dr, reincarca }) {
     <div style={{ ...S.card, borderColor: G.blue + '66' }}>
       <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
         <b>Import #{imp.id} — {lunaEticheta(imp.luna)}, {VARIANTE[imp.varianta]}</b><span style={S.badge(stareAfisare(imp.stare).culoare)}>{stareAfisare(imp.stare).eticheta}</span>
-        <span style={S.nota}>{rez.nr_linii} linii · Σ cheltuieli {lei(cat.totalChelt)} lei · venit {lei(cat.totalVenit)} lei · configurarea v{rez.config_versiune_id} · review_hash <code style={{ fontSize: 11 }}>{String(rez.review_hash || '').slice(0, 12)}…</code></span>
+        <span style={S.nota}>{rez.nr_linii} linii · Σ cheltuieli {cat.totalChelt === null ? 'indisponibil' : `${lei(cat.totalChelt)} lei`} · venit {cat.totalVenit === null ? 'indisponibil' : `${lei(cat.totalVenit)} lei`} · configurarea v{rez.config_versiune_id} · review_hash <code style={{ fontSize: 11 }}>{String(rez.review_hash || '').slice(0, 12)}…</code></span>
         {imp.gmail_message_id && imp.varianta === 'intermediar' && <span style={{ ...S.nota, color: G.yellow }}>📧 „date până la” {imp.perioada_pana} = DEDUS din data mailului (subiectul nu o spune); dacă nu e ziua reală, respinge și încarcă manual</span>}
         <button onClick={citeste} style={{ ...S.btn(G.dim), marginLeft: 'auto' }}>reîncarcă</button>
       </div>
@@ -427,6 +492,7 @@ function ImportPropus({ imp, proiecte, dr, reincarca }) {
         </div>
         {bl.length > 0 && <div style={{ ...S.eroare, marginTop: 10 }}>Blocante: {bl.join(' · ')}</div>}
         {av.length > 0 && <div style={{ ...S.nota, marginTop: 6 }}>Avertismente: {av.join(' · ')}</div>}
+        <div style={{ marginTop: 10 }}><ControaleIntegritate rez={rez} manifest={imp.manifest} /></div>
         {rez.diff && <div style={{ ...S.nota, marginTop: 6 }}>Față de activul #{rez.diff.activ_id} ({VARIANTE[rez.diff.activ_varianta]}, până la {rez.diff.activ_perioada_pana}, {lei(rez.diff.activ_total_cheltuiala)} lei): {rez.diff.adaugate} linii adăugate, {rez.diff.eliminate} eliminate, {rez.diff.mutari?.length || 0} mutate între categorii.</div>}
         {rez.stare === 'propus' && <div style={{ marginTop: 12, display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end' }}>
           {dr.activeaza && <>
