@@ -1,4 +1,4 @@
-# 20270208a_financiar_contab_expert_1a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18+ scoase)
+# 20270301a_financiar_contab_expert_1a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17 (constrangerile NOT NULL ale PG18+ scoase)
 coloana	coloana public.contab_clasif_confirmari.clasif_hash	creat
 coloana	coloana public.contab_clasif_confirmari.confirmat_de	creat
 coloana	coloana public.contab_clasif_confirmari.confirmat_la	creat

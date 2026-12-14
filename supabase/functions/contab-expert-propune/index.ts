@@ -1,6 +1,6 @@
 // contab-expert-propune — Financiar: încarcă exportul WinMentor Expert („Analiza descriptivă”, XLSX) și creează un import ÎN AȘTEPTARE (staging → 'propus').
 // NU activează nimic: activarea o face un om cu financiar.contab_activeaza, din ecran, prin RPC-ul public contab_expert_activeaza. NEDEPLOYATĂ: o publică
-// coordonatorul DUPĂ migrarea 20270208a (și 1b pentru poarta deschisă; până atunci RPC-urile răspund FLUX_INACTIV → 409), cu verify_jwt = true.
+// coordonatorul DUPĂ migrarea 20270301a (și 1b pentru poarta deschisă; până atunci RPC-urile răspund FLUX_INACTIV → 409), cu verify_jwt = true.
 // Logica, testabilă în Node: ../_shared/contabExpertHandler.mjs (propune) + ../_shared/wmeAnalizaDescriptiva.mjs (parserul v1). Spec: docs/FINANCIAR/IMPORT_EXPERT_SPEC.md §3, §5, §8.
 //
 // Cerere: POST multipart/form-data cu Authorization: Bearer <JWT-ul utilizatorului>, câmpurile: luna (YYYY-MM-01), varianta (intermediar | final),

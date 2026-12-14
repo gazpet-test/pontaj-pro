@@ -3,13 +3,13 @@
 Decizia owner-ului (06.12.2026), feliile 2 și 3 ale brief-ului: exporturile „Analiza descriptivă” pe care contabilitatea le trimite pe mail
 (subiect „export WinMentor (Analiza Descriptivă) – <LUNA> <AN> VARIANTA <INTERMEDIARA|FINALA>”, atașament `.xlsx`) ajung singure în ERP ca importuri
 **în așteptare**; un om cu `financiar.contab_activeaza` le verifică în ecran și le activează. **Nimic nu se activează automat.** Specificația fluxului:
-`docs/FINANCIAR/IMPORT_EXPERT_SPEC.md` v5.1; migrările 20270208a / 1b / 1c; funcția edge `contab-expert-mail`; ecranul Financiar → Contabilitate → Importuri → „Din mail”.
+`docs/FINANCIAR/IMPORT_EXPERT_SPEC.md` v5.1; migrările 20270301a / 1b / 1c; funcția edge `contab-expert-mail`; ecranul Financiar → Contabilitate → Importuri → „Din mail”.
 
 ## 1. Ce livrează
 
 | Piesă | Unde | Ce face |
 |---|---|---|
-| Migrarea **20270208c** (1c) | `supabase/migrations/20270208c_financiar_contab_expert_1c_mail.sql` + revenirea | două funcții interne de CITIRE pentru edge (EXECUTE doar `service_role`, ale lui `postgres`): `contab_expert_intern_mail_context()` (poarta + contul de automatizare + dacă el poate propune) și `contab_expert_intern_mail_stari(text[])` (stările importurilor după id-ul mesajului). Nimic scris. |
+| Migrarea **20270301c** (1c) | `supabase/migrations/20270301c_financiar_contab_expert_1c_mail.sql` + revenirea | două funcții interne de CITIRE pentru edge (EXECUTE doar `service_role`, ale lui `postgres`): `contab_expert_intern_mail_context()` (poarta + contul de automatizare + dacă el poate propune) și `contab_expert_intern_mail_stari(text[])` (stările importurilor după id-ul mesajului). Nimic scris. |
 | Edge **contab-expert-mail** | `supabase/functions/contab-expert-mail/index.ts` + `_shared/contabExpertMail.mjs` | `cauta` / `preia` (om cu `contab_propune`) și `cron` (jobul, cu `x-intern-secret`). Atașamentul trece prin ACELAȘI flux ca încărcarea manuală (`propuneCaActor` → `intern_creeaza` → parser → `intern_sigileaza` → import `propus`). |
 | Ecranul „Din mail” | `src/ContabilitateWMTab.jsx` (`DinMail`) | lista mailurilor cu exportul de la o dată încolo (implicit august 2026) cu starea din ERP pe fiecare; butonul „Preia în așteptare”. Recuperarea istoricului = aceeași listă, lună cu lună, activarea de om. |
 | Jobul cron | SQL pus de coordonator (§4) | o dată pe zi: mesajele din ultimele 10 zile fără import în ERP → preluate în numele contului de automatizare. |
@@ -101,7 +101,7 @@ SELECT cron.schedule('contab_expert_mail_zilnic', '20 5 * * *', $cmd$SELECT net.
    fișa a–e de la §3) + secțiunea din `claude_docs.registru_automatizari`.
 
 **Oprirea**: `SELECT cron.alter_job((SELECT jobid FROM cron.job WHERE jobname = 'contab_expert_mail_zilnic'), active := false);` (sau `cron.unschedule`).
-**Revenirea**: întâi jobul oprit și edge-ul oprit, apoi revenirea 1c (`supabase/revenire/20270208c_…_ROLLBACK.sql`), apoi 1b, apoi 1a (fiecare refuză dacă
+**Revenirea**: întâi jobul oprit și edge-ul oprit, apoi revenirea 1c (`supabase/revenire/20270301c_…_ROLLBACK.sql`), apoi 1b, apoi 1a (fiecare refuză dacă
 următoarea e încă aplicată).
 
 ## 5. Ce rămâne declarat

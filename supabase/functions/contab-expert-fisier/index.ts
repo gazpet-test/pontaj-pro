@@ -1,6 +1,6 @@
 // contab-expert-fisier — Financiar: URL semnat de 60 s către fișierul BRUT al unui import WinMentor Expert (spec §4.4: conține nume de persoane → doar owner
 // sau contab_activeaza + can_access_salarii). Dreptul și calea vin din BD, CA UTILIZATORUL (RPC contab_expert_fisier_drept pe auth.uid()); service_role DOAR
-// pentru createSignedUrl pe EXACT calea întoarsă, în bucket-ul fix `contabilitate` (fără politici de citire pentru authenticated). NEDEPLOYATĂ (după 20270208a).
+// pentru createSignedUrl pe EXACT calea întoarsă, în bucket-ul fix `contabilitate` (fără politici de citire pentru authenticated). NEDEPLOYATĂ (după 20270301a).
 // Cerere: POST JSON { import_id } cu Authorization: Bearer <JWT>. Răspuns: 200 { url, expira_in_sec, fisier_nume } · 400 · 401 · 403 · 404 · 409 FLUX_INACTIV · 502.
 // FIȘA DE SECURITATE: (a) extern: niciunul (fișierul nu e citit aici); (b) nu scrie nimic; (c) JWT-ul omului pentru drept + cale, service_role doar pentru semnare;
 //   (d) orice cont logat poate cere, dreptul îl decide BD-ul; (e) n/a (citire).

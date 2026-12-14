@@ -58,7 +58,7 @@ Decizia o ia omul la activare; eticheta de pozitie se calculeaza de **o singura 
 
 ## 5. #1293 si feliile
 - #1293 ramane baza functionala; logica lui NU se editeaza pentru extindere. Extinderile vin in migrari NOI. Singura atingere: **renumerotarea** celor 3
-  migrari neaplicate (20270208a/b/c sunt mai vechi decat 19 migrari aplicate; ultima live 20270227130000). Runnerul NU refuza automat versiuni mai vechi,
+  migrari neaplicate (vechile 20270208a/b/c erau mai vechi decat 19 migrari aplicate; ultima live 20270227130000; RENUMEROTATE 14.12 in 20270301a/b/c, versiuni 20270301120000 / 130000 / 140000, reveniri +1 - de reconfirmat peste maximul live la momentul livrarii). Runnerul NU refuza automat versiuni mai vechi,
   dar livrarea retroactiva ar crea istoric necronologic: se aleg 3 versiuni de 14 cifre mai mari decat maximul live confirmat la momentul livrarii, in ordinea
   1a -> 1b -> 1c; se redenumesc migrarea, rollback-ul, testele, manifestele L15 si referintele; diff arata ca SQL-ul e identic; baseline-ul/manifestul se obtin
   pe clona pentru fiecare etapa. GO-urile Jak r4/r6 raman dovada istorica pentru continutul revizuit (tabel vechi -> nou, SHA-uri); aprobarea livrarii se
@@ -83,3 +83,14 @@ marja ca fiind completa.
 - D-E: reguli noi (documente dupa luna = blocant? motiv la corectie cu aceeasi perioada? final trimis prea devreme?).
 - D-F: salariile si venitul din WinMentor raman in afara marjei (sursa e Salarii / facturi ERP) sau intra doar ca reconciliere.
 - D9 (existent, Marilena): matricea conturilor - familii cont_64, 625 fara partener, 213, investitii, cont de clarificat: tratament implicit si derogari.
+
+## 8. Renumerotarea (facuta 14.12.2026, doar numar)
+| Vechi | Nou | SHA-256 (16) vechi -> nou |
+|---|---|---|
+| 20270208a (versiune 20270208120000) | 20270301a (20270301120000) | 350d68f2... -> b99266c9... |
+| 20270208b (20270208130000) | 20270301b (20270301130000) | f193db15... -> 2b7edc90... |
+| 20270208c (20270208140000) | 20270301c (20270301140000) | 70facd34... -> 915a8286... |
+Reveniri (ROLLBACK): 791cb960... -> f43ea9b4..., 4475cc83... -> 1c6d22af..., 5e27327a... -> 84b5581c....
+Verificat: dupa inlocuirea inversa 20270301 -> 20270208 fiecare artefact are exact SHA-ul vechi (SQL identic, doar numarul difera); suita PGlite 252/252 verde
+pe numele noi; testele vitest 77/77. GO-urile Jak r4 (BD) / r6 (mail) raman dovada istorica pentru continutul revizuit; livrarea reia aprobarea pe artefactele noi
+(SHA-uri noi, baseline si manifest L15 pe clona la zi), cu o runda scurta Jak pe diff. Versiunea finala se alege peste maximul live la momentul livrarii.

@@ -1,5 +1,5 @@
-// Proba LOCALĂ a migrărilor 20270208a (Financiar: importul WinMentor Expert v5.1, etapa 1a aditivă) și 20270208b (etapa 1b restrictivă) pe PGlite —
-// NU atinge nicio bază reală. Baza = scheletul supabase/tests/20270208a_contab_expert_schelet.sql (formele din dump-ul clonei 176: contab_expert_* v12, profiles,
+// Proba LOCALĂ a migrărilor 20270301a (Financiar: importul WinMentor Expert v5.1, etapa 1a aditivă) și 20270301b (etapa 1b restrictivă) pe PGlite —
+// NU atinge nicio bază reală. Baza = scheletul supabase/tests/20270301a_contab_expert_schelet.sql (formele din dump-ul clonei 176: contab_expert_* v12, profiles,
 // user_module_access, app_modules, executie_proiecte, porțile Izometrie) + date sintetice (fără nume / parteneri reali). Migrările rulează ca runnerul: plafonul
 // standard 5000 + marcajele prologului + pașii REALI L15 v2 (scripts/livrare_amprenta_gen.sh) + garda finală reală (lm_fin); revenirile cu 2000.
 // 0. Validatorul runnerului (5000 / 2000), fișierele LF fără BOM, detectorul porților Izometrie (ritualul în 1a / revenirea 1a, „neatins” în 1b / revenirea 1b),
@@ -30,9 +30,9 @@ const { PGlite } = await import(pathToFileURL(join(PGLITE_DIR, 'node_modules/@el
 const TMP = mkdtempSync(join(tmpdir(), 'contab_'))
 const citeste = rel => readFileSync(join(ROOT, rel), 'utf8').replace(/\r/g, '')
 const md5 = s => createHash('md5').update(s, 'utf8').digest('hex')
-const NA = '20270208a_financiar_contab_expert_1a', NB = '20270208b_financiar_contab_expert_1b'
+const NA = '20270301a_financiar_contab_expert_1a', NB = '20270301b_financiar_contab_expert_1b'
 const F_MA = `supabase/migrations/${NA}.sql`, F_MB = `supabase/migrations/${NB}.sql`, F_RA = `supabase/revenire/${NA}_ROLLBACK.sql`, F_RB = `supabase/revenire/${NB}_ROLLBACK.sql`
-const F_SCHELET = 'supabase/tests/20270208a_contab_expert_schelet.sql', F_OB_A = `supabase/tests/${NA}.l15.obiecte.tsv`, F_OB_B = `supabase/tests/${NB}.l15.obiecte.tsv`
+const F_SCHELET = 'supabase/tests/20270301a_contab_expert_schelet.sql', F_OB_A = `supabase/tests/${NA}.l15.obiecte.tsv`, F_OB_B = `supabase/tests/${NB}.l15.obiecte.tsv`
 const F_DRY_B = `supabase/tests/${NB}_dryrun.sql`, F_PREV_A = `supabase/tests/${NA}_preview.sql`, F_TEST = 'scripts/pglite/test_contab_expert_local.mjs'
 const SCHELET = citeste(F_SCHELET), MA = citeste(F_MA), MB = citeste(F_MB), RA = citeste(F_RA), RB = citeste(F_RB)
 const PLAFON = 5000, PLAFON_REV = 2000
@@ -189,7 +189,7 @@ let S_INITIAL, S_1A, S_1B
   await db.exec(SCHELET); await db.exec(DATE)
   S_INITIAL = await stare(db)
   const rb0 = await livreaza(db, MB, { nume: NB })
-  ok(!rb0.ok && /etapa 1a \(20270208a\) nu e aplicata/.test(rb0.eroare) && await stare(db) === S_INITIAL, '1b înaintea 1a = refuz, nimic schimbat')
+  ok(!rb0.ok && /etapa 1a \(20270301a\) nu e aplicata/.test(rb0.eroare) && await stare(db) === S_INITIAL, '1b înaintea 1a = refuz, nimic schimbat')
   const ra = await livreaza(db, MA, { nume: NA })
   ok(ra.ok && ra.note.some(m => /seed: 6 contracte mapate, 11 randuri in matrice, versiunea de configurare 1/.test(m)), '1a aplicată prin pașii runnerului: seed = 6 contracte (4 din mapare + SEDIU / ACHIZITII / INVESTITII; HABAU fără proiect nu intră), 11 rânduri în matrice, v1' + (ra.ok ? '' : ': ' + ra.eroare))
   S_1A = await stare(db)
@@ -596,7 +596,7 @@ console.log('2a. corecturile din review-ul r1 (#1293): marcaj lipsă / gol, ște
   ok(creTxt.includes('ON CONFLICT (cerere_id) DO NOTHING') && tenTxt.includes('ON CONFLICT (cerere_id) DO NOTHING') && tenTxt.includes('EXCEPTION WHEN unique_violation THEN'), 'P2: cheia cererii prin INSERT … ON CONFLICT DO NOTHING + recitire (creeaza, tentativa)')
 }
 
-console.log('2b. dry-run-ul de pe clonă (supabase/tests/20270208b_…_dryrun.sql): toate blocurile OK, ROLLBACK, nimic rămas')
+console.log('2b. dry-run-ul de pe clonă (supabase/tests/20270301b_…_dryrun.sql): toate blocurile OK, ROLLBACK, nimic rămas')
 {
   const db = await bazaNoua({ drepturi: false })
   const s = await stare(db)
@@ -606,14 +606,14 @@ console.log('2b. dry-run-ul de pe clonă (supabase/tests/20270208b_…_dryrun.sq
   try { await db.exec(citeste(F_DRY_B), { onNotice: n => note.push(n.message) }) } catch (e) { eroare = e.message; try { await db.exec('ROLLBACK') } catch { /* închisă */ } }
   const dupa = (await db.query('SELECT (SELECT count(*) FROM public.contab_expert_importuri) i, (SELECT count(*) FROM public.profiles) p, (SELECT count(*) FROM public.contab_config_versiuni) v, (SELECT count(*) FROM public.contab_perimetru_confirmari) c')).rows[0]
   const blocuri = ['fixturi ok', 't_poarta OK', 't_staging OK', 't_activare OK', 't_rls OK', 't_scriere OK', 'TOTUL OK']
-  const lipsa = blocuri.filter(b => !note.some(n => n.startsWith('DRY 20270208b ' + b)))
+  const lipsa = blocuri.filter(b => !note.some(n => n.startsWith('DRY 20270301b ' + b)))
   ok(!eroare && !lipsa.length && JSON.stringify(inainte) === JSON.stringify(dupa) && await stare(db) === s,
     `dry-run 1b: toate blocurile (${blocuri.length - lipsa.length}/${blocuri.length}), ROLLBACK, numărătorile și structura neschimbate` + (eroare ? ': ' + eroare.slice(0, 300) : '') + (lipsa.length ? ' lipsă: ' + lipsa.join(', ') : '')
     + (note.filter(n => /pv_refuza|FAIL/.test(n)).length ? ' | ' + note.filter(n => /pv_refuza|FAIL/.test(n)).slice(0, 3).join(' | ').slice(0, 400) : ''))
   const d0 = await PGlite.create(); await d0.exec(SCHELET); await d0.exec(DATE); await livreaza(d0, MA, { nume: NA })
   let e0 = null
   try { await d0.exec(citeste(F_DRY_B)) } catch (e) { e0 = e.message; try { await d0.exec('ROLLBACK') } catch { /* închisă */ } }
-  ok(e0 && /migrarile 20270208a \/ 20270208b nu sunt aplicate/.test(e0), 'dry-run-ul pe baza fără 1b = eșec explicit (poarta închisă)')
+  ok(e0 && /migrarile 20270301a \/ 20270301b nu sunt aplicate/.test(e0), 'dry-run-ul pe baza fără 1b = eșec explicit (poarta închisă)')
   await d0.close()
   await db.close()
 }
@@ -624,7 +624,7 @@ console.log('3. reveniri: 1b → după 1a EXACT → 1b din nou; 1b → 1a → in
   await db.exec(SCHELET); await db.exec(DATE)
   await livreaza(db, MA, { nume: NA }); await livreaza(db, MB, { nume: NB })
   const rA0 = await revino(db, RA, { nume: NA + '_ROLLBACK' })
-  ok(!rA0.ok && /etapa 1b \(20270208b\) e aplicata/.test(rA0.eroare) && await stare(db) === S_1B, 'revenirea 1a cu 1b aplicată = refuz, nimic schimbat')
+  ok(!rA0.ok && /etapa 1b \(20270301b\) e aplicata/.test(rA0.eroare) && await stare(db) === S_1B, 'revenirea 1a cu 1b aplicată = refuz, nimic schimbat')
   const rB = await revino(db, RB, { nume: NB + '_ROLLBACK' })
   ok(rB.ok && await stare(db) === S_1A, 'revenirea 1b = starea de după 1a EXACT' + (rB.ok ? ` (${difera(await stare(db), S_1A).join(',') || 'identic'})` : ': ' + rB.eroare))
   const rB2 = await revino(db, RB, { nume: NB + '_ROLLBACK' })
@@ -770,8 +770,8 @@ console.log('6. poarta E2 REALĂ a Izometriei cu cele 42 de funcții contab_*')
 
 
 // ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-console.log('7. etapa 1c (20270208c): funcțiile interne de citire pentru contab-expert-mail — aplicare / refuzuri / comportament / revenire exactă / L15 / mutanți')
-const NC = '20270208c_financiar_contab_expert_1c_mail'
+console.log('7. etapa 1c (20270301c): funcțiile interne de citire pentru contab-expert-mail — aplicare / refuzuri / comportament / revenire exactă / L15 / mutanți')
+const NC = '20270301c_financiar_contab_expert_1c_mail'
 const F_MC = `supabase/migrations/${NC}.sql`, F_RC = `supabase/revenire/${NC}_ROLLBACK.sql`, F_OB_C = `supabase/tests/${NC}.l15.obiecte.tsv`
 const MC = citeste(F_MC), RC = citeste(F_RC)
 {
@@ -788,7 +788,7 @@ const MC = citeste(F_MC), RC = citeste(F_RC)
   await livreaza(db, MA, { nume: NA })
   const s1a = await stare(db)
   const rc0 = await livreaza(db, MC, { nume: NC })
-  ok(!rc0.ok && /etapa 1b \(20270208b\) nu e aplicata/.test(rc0.eroare) && await stare(db) === s1a, '1c înaintea 1b = refuz, nimic schimbat')
+  ok(!rc0.ok && /etapa 1b \(20270301b\) nu e aplicata/.test(rc0.eroare) && await stare(db) === s1a, '1c înaintea 1b = refuz, nimic schimbat')
   await livreaza(db, MB, { nume: NB })
   const S_1B_c = await stare(db)
   const rc = await livreaza(db, MC, { nume: NC })
@@ -798,7 +798,7 @@ const MC = citeste(F_MC), RC = citeste(F_RC)
   const rc2 = await livreaza(db, MC, { nume: NC })
   ok(!rc2.ok && /exista deja \(reaplicare\)/.test(rc2.eroare) && await stare(db) === S_1C, 'reaplicarea 1c = refuz, nimic schimbat')
   const rbc = await revino(db, RB, { nume: NB + '_ROLLBACK' })
-  ok(!rbc.ok && /etapa 1c \(20270208c\) e aplicata/.test(rbc.eroare) && await stare(db) === S_1C, 'revenirea 1b cu 1c aplicată = refuz, nimic schimbat')
+  ok(!rbc.ok && /etapa 1c \(20270301c\) e aplicata/.test(rbc.eroare) && await stare(db) === S_1C, 'revenirea 1b cu 1c aplicată = refuz, nimic schimbat')
   // comportament, ca rolurile reale
   await db.exec(DREPTURI)
   const ctx = await rpcSrv(db, 'SELECT public.contab_expert_intern_mail_context() c')

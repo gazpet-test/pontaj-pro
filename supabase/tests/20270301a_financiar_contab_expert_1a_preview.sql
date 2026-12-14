@@ -1,7 +1,7 @@
--- PREVIEW READ-ONLY pentru PRODUCTIE inaintea migrarilor 20270208a (etapa 1a) si 20270208b (etapa 1b) — Financiar: importul WinMentor Expert v5.1.
+-- PREVIEW READ-ONLY pentru PRODUCTIE inaintea migrarilor 20270301a (etapa 1a) si 20270301b (etapa 1b) — Financiar: importul WinMentor Expert v5.1.
 -- NIMIC scris: o tranzactie REPEATABLE READ READ ONLY cu ROLLBACK. Il ruleaza chat-ul inaintea aplicarii (psql -X -v ON_ERROR_STOP=1 -f <fisier> > ...);
 -- iesirea merge in raport. DOAR NUMARATORI si nume de obiecte: niciun nume de persoana, partener, email sau id de cont.
--- Ce arata: (0) istoricul, versiunile 20270208120000 / 20270208130000 libere, obiectele noi (astepta 0), rolul contab_owner (astepta f);
+-- Ce arata: (0) istoricul, versiunile 20270301120000 / 20270301130000 libere, obiectele noi (astepta 0), rolul contab_owner (astepta f);
 -- (1) forma v12 a tabelelor vechi (10 / 15 coloane, tipurile numeric(14,2), UNIQUE(luna), politicile si trigger-ele de azi, drepturile API);
 -- (2) ETALONUL iulie (anti-drift 1b): numarul de importuri (astepta 1, luna 2026-07-01), linii, sume, cate linii au nume (astepta 357), sume cu > 2 zecimale (astepta 0);
 -- (3) seed-ul dictionarului: maparile din contab_santier_map (cate, cate cu proiect, cate normalizeaza la fel cu proiecte diferite — astepta 0), categoriile fixe
@@ -11,9 +11,9 @@
 BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SET LOCAL search_path = public, pg_temp;
 
-\echo === 0. istoricul din 20270201 incoace; versiunile 20270208120000 / 20270208130000 libere (astepta f); obiecte noi (astepta 0); rolul contab_owner (astepta f)
+\echo === 0. istoricul din 20270201 incoace; versiunile 20270301120000 / 20270301130000 libere (astepta f); obiecte noi (astepta 0); rolul contab_owner (astepta f)
 SELECT (SELECT string_agg(version || ' ' || name, ', ' ORDER BY version) FROM supabase_migrations.schema_migrations WHERE version >= '20270201000000') AS istoric_din_20270201,
-       EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE version IN ('20270208120000', '20270208130000') OR name LIKE '20270208%') AS versiuni_20270208_folosite,
+       EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE version IN ('20270301120000', '20270301130000') OR name LIKE '20270301%') AS versiuni_20270301_folosite,
        (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'contab\_%') AS functii_contab_astepta_0,
        (SELECT count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname LIKE 'contab\_%'
           AND c.relname NOT IN ('contab_expert_importuri', 'contab_expert_linii', 'contab_santier_map')) AS tabele_contab_noi_astepta_0,
