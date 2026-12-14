@@ -17,6 +17,7 @@ import { estePozitieProtectie, TIP_PROTECTIE } from './ctcGenerareProtectie.js'
 import { tipMaterial, TIP_PVRC } from './ctcGenerarePvrc.js'
 import { esteTabelSudori, TIP_SUDORI } from './ctcTabelSudori.js'
 import { estePozitiePat, TIP_PAT } from './ctcGenerarePat.js'
+import { tipPvlaLiber, TIPURI_PVLA_LIBER } from './ctcGenerarePvlaLiber.js'
 
 export const TIPURI_GENERARE = {
   tabel_sudura: { titlu: 'Tabel de execuție a sudurilor', fisier: 'Tabel_executie_suduri' },
@@ -27,6 +28,8 @@ export const TIPURI_GENERARE = {
   [TIP_PVRC]: { titlu: 'PVRC materiale', fisier: 'PVRC_materiale' },
   [TIP_SUDORI]: { titlu: 'Tabel sudori autorizați', fisier: 'Tabel_sudori_autorizati' },
   [TIP_PAT]: { titlu: 'PVLA pat de pământ mărunțit', fisier: 'PVLA_pat_pamant' },
+  // PVLA cu texte pe rând (montaj fir conductă, tragere în gaura forată): titlul și fișierul din configurarea tipurilor (ctcGenerarePvlaLiber.js)
+  ...Object.fromEntries(Object.entries(TIPURI_PVLA_LIBER).map(([k, c]) => [k, { titlu: c.titlu, fisier: c.fisier }])),
 }
 export const PREFIX_CIORNA = 'CIORNA_'
 export const DIR_GENERAT = 'generat'
@@ -55,6 +58,8 @@ export function tipGenerare(doc) {
   if (estePozitieIzolatie(doc.denumire_document)) return TIP_IZOLATIE
   if (estePozitieProtectie(doc.denumire_document)) return TIP_PROTECTIE
   if (estePozitiePat(doc.denumire_document)) return TIP_PAT
+  const liber = tipPvlaLiber(doc.denumire_document)
+  if (liber) return liber
   return null
 }
 
