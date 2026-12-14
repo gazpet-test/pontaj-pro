@@ -155,7 +155,7 @@ describe('citirea paginată', () => {
     await expect(citesteDateTaiere(fals(t, { eroare: 'magazie_bucati' }), 5)).rejects.toThrow(/refuzat/)
     // dreptul de citire în Izometrie se întreabă explicit: fals = fără drept (nu „nicio bucată”), eroare = eroare
     await expect(citesteDateTaiere(fals(t, { drept: false }), 5)).rejects.toThrow(/Fără drept de citire/)
-    await expect(citesteDateTaiere(fals(t, { drept: 'eroare' }), 5)).rejects.toThrow(/Fără drept de citire/)
+    await expect(citesteDateTaiere(fals(t, { drept: 'eroare' }), 5)).rejects.toThrow(/nu s-a putut verifica/)
   })
 })
 

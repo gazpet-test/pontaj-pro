@@ -117,37 +117,29 @@ dom('CtcFisaTaiere — citire, fișe, descărcare', () => {
     expect(m.d.querySelector('[data-stari-pachete="SA"]').textContent).toContain('aprobat')
     expect(m.d.querySelector('[data-stari-pachete="SC"]').textContent).toContain('draft')
   })
-  it('L24: schimbarea L în timpul generării → nicio descărcare, mesaj; închiderea în timpul generării → nicio descărcare', async () => {
+  it('L24: în timpul generării toate intrările sunt blocate (alegerea, L, bifele, numărul, lipirea, „Recitește”)', async () => {
+    let gata
+    const p = props({ genereazaPdf: vi.fn(() => new Promise(r => { gata = r })) })
+    const m = await monteaza(<CtcFisaTaiere {...p} />)
+    await m.scrie('[data-tronson]', '1')
+    await m.apasa(m.d.querySelector('[data-genereaza]'))
+    for (const sel of ['[data-tronson]', '[data-serie]', '[data-numar]', '[data-l="SA"]', '[data-bifa="SA"]', '[data-lipire-text]']) expect(m.d.querySelector(sel).disabled).toBe(true)
+    const link = [...m.d.querySelectorAll('a')].find(x => x.textContent === 'Recitește')
+    await m.apasa(link)
+    expect(p.citeste).toHaveBeenCalledTimes(1)
+    await m.act(async () => { gata({ blob: { size: 1 }, pagini: 1 }) }); await m.asteapta()
+    expect(p.descarca).toHaveBeenCalledTimes(1)
+  })
+  it('L24: închiderea ferestrei în timpul generării → nicio descărcare', async () => {
     let gata
     const p = props({ genereazaPdf: vi.fn(() => new Promise(r => { gata = r })) })
     const m = await monteaza(<CtcFisaTaiere {...p} />)
     await m.scrie('[data-serie]', 'SA')
     await m.apasa(m.d.querySelector('[data-genereaza]'))
-    await m.scrie('[data-l="SA"]', '13')
-    await m.act(async () => { gata({ blob: { size: 1 }, pagini: 1 }) }); await m.asteapta()
-    expect(p.descarca).not.toHaveBeenCalled()
-    expect(m.d.querySelector('[data-eroare]').textContent).toContain('s-au schimbat')
-    let gata2
-    const p2 = props({ genereazaPdf: vi.fn(() => new Promise(r => { gata2 = r })) })
-    const m2 = await monteaza(<CtcFisaTaiere {...p2} />)
-    await m2.scrie('[data-serie]', 'SA')
-    await m2.apasa(m2.d.querySelector('[data-genereaza]'))
-    m2.demonteaza()
-    await gata2({ blob: { size: 1 }, pagini: 1 })
+    m.demonteaza()
+    await gata({ blob: { size: 1 }, pagini: 1 })
     await new Promise(r => setTimeout(r, 0))
-    expect(p2.descarca).not.toHaveBeenCalled()
-  })
-  it('L24: schimbarea bifei sau a numărului lucrării în timpul generării → nicio descărcare', async () => {
-    for (const schimba of [async (m) => m.apasa(m.d.querySelector('[data-bifa="SC"]')), async (m) => m.scrie('[data-numar]', 'X')]) {
-      let gata
-      const p = props({ genereazaPdf: vi.fn(() => new Promise(r => { gata = r })) })
-      const m = await monteaza(<CtcFisaTaiere {...p} />)
-      await m.scrie('[data-tronson]', '1')
-      await m.apasa(m.d.querySelector('[data-genereaza]'))
-      await schimba(m)
-      await m.act(async () => { gata({ blob: { size: 1 }, pagini: 1 }) }); await m.asteapta()
-      expect(p.descarca).not.toHaveBeenCalled()
-    }
+    expect(p.descarca).not.toHaveBeenCalled()
   })
   it('L24: închiderea ferestrei în timpul citirii → rezultatul întârziat nu se aplică (fără eroare)', async () => {
     let gata

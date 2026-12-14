@@ -38,7 +38,7 @@ export async function citesteDateTaiere(sb, proiectId, opt = {}) {
   // dreptul se întreabă EXPLICIT întâi (review #1422 cod P1): RLS-ul Izometriei / registrului (fn_izo_citire pe proiect) FILTREAZĂ rândurile fără eroare,
   // deci un SELECT gol nu dovedește „nicio bucată”. Fals = fără drept (nicio fișă), eroare = eroare, adevărat = abia atunci se citește (ca CtcSubtraversari.jsx).
   const d = await sb.rpc('fn_izo_citire', { p_proiect: proiectId })
-  if (d.error) throw new Error(d.error.code === '42501' ? 'Fără drept de citire în Izometrie pe acest proiect.' : `Dreptul de citire în Izometrie nu s-a putut verifica: ${d.error.message || 'eroare'}`)
+  if (d.error) throw new Error(`Dreptul de citire în Izometrie nu s-a putut verifica: ${d.error.message || d.error.code || 'eroare'}`)   // orice eroare = eroare de verificare
   if (d.data !== true) throw new Error('Fără drept de citire în Izometrie pe acest proiect: fișele nu se pot face din ERP.')
   const tronsoane = await toatePaginile(() => sb.from('executie_tronsoane').select('id, cod, ordine').eq('proiect_id', proiectId), opt)
   const pachete = await toatePaginile(() => sb.from('executie_pachete_lansare').select('id, cod_document_full, status, tronson_id').eq('proiect_id', proiectId), opt)
