@@ -151,3 +151,12 @@ Jak: un membru de extensie aflat in `public` (in search_path) ar fi scapat excep
 Proba pe clona PG 17.6, contraexemplul lui Jak reprodus: `public.sum(text)` creat si facut MEMBRU AL EXTENSIEI vector (ALTER EXTENSION vector ADD FUNCTION) -> postconditia il SEMNALEAZA (cod 1);
 baza curata inainte si dupa trece (cod 0); obiectele temporare sterse, GLOBAL clona = initial. Ciclul complet apply / dry-run / reveniri (GLOBAL identic) / reaplicare / reveniri = cod 0; PGlite 265/265.
 SHA-uri finale in sectiunea 10 (1a 6e63c068..., 1c 975f541a...; 1b si reveniri neschimbate).
+
+## 15. Decizie owner: suma de storno din avertismentul 1a (15.12.2026) = varianta (a), acceptat si documentat
+Context: la un fisier valid structural, cu cheltuiala negativa (storno) si fara versiune de configurare, SQL-ul 1a (linia ~806) pune in `avertismente` suma storno, iar la invalidare avertismentele se persista in `raport_validare`
+(constatat de Jak in review-ul F1, r2). Nu e date personale: e o valoare financiara agregata, vizibila doar rolurilor cu modulul Financiar / `financiar.contab_*` (cele care vad aceleasi sume in importul propus).
+**Decizia lui Razvan (15.12.2026, transmisa prin sesiunea coordonatoare): varianta (a) - acceptat ca atare, documentat; NU se modifica SQL-ul 1a** (SHA-urile artefactelor raman cele din sectiunea 10).
+Consecinte pastrate la livrare: (1) citirea raportului ramane limitata la rolurile de mai sus; (2) o eventuala schimbare viitoare (scoaterea valorii din avertismentul persistat) = migratie noua cu review, nu o corectie in 1a; (3) F1 / F2 nu introduc nicio scurgere noua (verdictele Jak r3 / F2).
+## 16. Livrare (calendar, 15.12.2026)
+Joi (dupa carte, cu Razvan de fata): #1293 -> #1425 -> #1426, apply pe productie + deploy edge; atunci se decid plafonul de timp si, dupa raspunsul Marilenei, D9. D-A...D-F raman deschise si NU blocheaza livrarea. Pana atunci: nimic aplicat; pachetul de livrare se tine la zi
+(paw-datainanciar\PREGATIRE_LIVRARE_winmentor_2026-12-15.md); baseline-ul GLOBAL, versiunile (peste maximul live) si manifestele se reiau din productie (doar citire) in dimineata livrarii.
