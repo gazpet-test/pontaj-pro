@@ -69,6 +69,14 @@ q "INSERT INTO executie_tevi(id,pachet_id,poz_in_pachet,tip_rand,lungime_m) VALU
 q "DELETE FROM executie_tevi WHERE id IN (900104,900203,900302)"; verifica
 echo "T1_OK"; fi
 
+echo "== I: UPDATE care schimba id-ul tevii (imagini OLD/NEW fara pereche)"
+pregateste
+q "UPDATE executie_tevi SET id=900199, pachet_id=900003, poz_in_pachet=60, lungime_m=20 WHERE id=900102"
+if [ "$MOD" = nou ]; then verifica
+  q "UPDATE executie_tevi SET id=id+50, lungime_m=lungime_m+1 WHERE pachet_id=900002"; verifica
+  q "UPDATE executie_tevi SET id=900198, lungime_m=4 WHERE id=900301"; verifica; echo "I_OK"
+else ( verifica ) >/dev/null 2>&1 && esec "I: functia veche nu a reprodus bug-ul" || echo "I_BUG_REPRODUS (asteptat cu functia veche)"; fi
+
 echo "== S: doua sesiuni insereaza in pachetul A; S1 tine antetul (poarta), S2 asteapta un lock, apoi S1 comite"
 pregateste
 sesiune s1 "BEGIN; INSERT INTO executie_tevi(id,pachet_id,poz_in_pachet,tip_rand,lungime_m) VALUES (900104,900001,4,'teava',5); $(poarta_sql s); COMMIT;"
@@ -98,6 +106,15 @@ asteapta_lock s2
 q "INSERT INTO proba_1421.poarta VALUES ('b')"
 wait; [ "$(cat $LOG/s1.rc)$(cat $LOG/s2.rc)" = "00" ] || esec "B: rc $(cat $LOG/s1.rc)/$(cat $LOG/s2.rc) $(cat $LOG/s2.out)"
 if [ "$MOD" = nou ]; then verifica; echo "B_OK"; else ( verifica ) >/dev/null 2>&1 && esec "B: functia veche nu a reprodus bug-ul" || echo "B_BUG_REPRODUS (asteptat cu functia veche)"; fi
+
+echo "== K: doua sesiuni tin KEY SHARE pe antetul A (lock-ul verificarii FK), apoi insereaza simultan in A"
+pregateste
+sesiune s1 "BEGIN; SELECT 1 FROM executie_pachete_lansare WHERE id=900001 FOR KEY SHARE; $(poarta_sql k); INSERT INTO executie_tevi(id,pachet_id,poz_in_pachet,tip_rand,lungime_m) VALUES (900104,900001,4,'teava',5); COMMIT;"
+sesiune s2 "BEGIN; SELECT 1 FROM executie_pachete_lansare WHERE id=900001 FOR KEY SHARE; $(poarta_sql k); INSERT INTO executie_tevi(id,pachet_id,poz_in_pachet,tip_rand,lungime_m) VALUES (900105,900001,5,'teava',7); COMMIT;"
+asteapta_poarta s1; asteapta_poarta s2
+q "INSERT INTO proba_1421.poarta VALUES ('k')"
+wait; [ "$(cat $LOG/s1.rc)$(cat $LOG/s2.rc)" = "00" ] || esec "K: rc $(cat $LOG/s1.rc)/$(cat $LOG/s2.rc) $(cat $LOG/s1.out $LOG/s2.out)"
+if [ "$MOD" = nou ]; then verifica; echo "K_OK"; else ( verifica ) >/dev/null 2>&1 && echo "K_OK (fara deadlock si cu functia veche)" || echo "K_BUG_REPRODUS (antet gresit cu functia veche, fara deadlock)"; fi
 
 echo "== X: limita declarata - doua tranzactii cu DOUA instructiuni pe tevi DISTINCTE, in ordine opusa (A apoi B / B apoi A)"
 pregateste

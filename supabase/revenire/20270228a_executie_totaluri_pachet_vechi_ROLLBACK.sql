@@ -1,7 +1,7 @@
 -- Version 20270228120001. NEAPLICAT. Runner: scripts/livrare_migrare.sh --plafon-tranzactie-ms 5000 (fara amprenta globala, ca revenirile 20270227a).
 -- Revenirea 20270228a (varianta B): sterge cele trei triggere pe instructiune + functia fn_executie_pachet_totaluri_instr() si repune triggerul pe RAND
 -- tg_tevi_update_totaluri -> fn_executie_update_pachet_totaluri() (functia veche n-a fost atinsa de 20270228a: md5 b49f7c1c41f8850904457663b0ad9376).
--- Refuza daca functia noua nu e EXACT cea pusa de 20270228a (md5 b92dccc475f818eef22a8e661fe25235) sau daca owner / ACL / triggerele au derivat. Nu atinge datele.
+-- Refuza daca functia noua nu e EXACT cea pusa de 20270228a (md5 46242a7bfce01e27dc75b390e454be91) sau daca owner / ACL / triggerele au derivat. Nu atinge datele.
 DO $pre$
 DECLARE v_plafon text;
 BEGIN
@@ -33,8 +33,8 @@ BEGIN
   END IF;
   -- EXACT functia pusa de 20270228a; orice versiune ulterioara = refuz, nu se sterge
   SELECT md5(pg_get_functiondef(v_p)) INTO v_def;
-  IF v_def IS DISTINCT FROM 'b92dccc475f818eef22a8e661fe25235' THEN
-    RAISE EXCEPTION '20270228a ROLLBACK: functia noua nu e cea pusa de 20270228a (md5 %, asteptat b92dccc475f818eef22a8e661fe25235)', v_def;
+  IF v_def IS DISTINCT FROM '46242a7bfce01e27dc75b390e454be91' THEN
+    RAISE EXCEPTION '20270228a ROLLBACK: functia noua nu e cea pusa de 20270228a (md5 %, asteptat 46242a7bfce01e27dc75b390e454be91)', v_def;
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = v_p AND pg_get_userbyid(p.proowner) = 'postgres'
                    AND p.proacl::text = '{postgres=X/postgres,service_role=X/postgres}') THEN

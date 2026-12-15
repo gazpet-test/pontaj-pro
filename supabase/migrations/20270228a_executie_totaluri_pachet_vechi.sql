@@ -85,17 +85,25 @@ BEGIN
   ELSIF TG_OP = 'DELETE' THEN
     SELECT array_agg(DISTINCT o.pachet_id ORDER BY o.pachet_id) INTO v_ids FROM tr_vechi o WHERE o.pachet_id IS NOT NULL;
   ELSE
-    SELECT array_agg(DISTINCT x ORDER BY x) INTO v_ids
-    FROM tr_nou n JOIN tr_vechi o ON o.id = n.id
-    CROSS JOIN LATERAL unnest(ARRAY[n.pachet_id, o.pachet_id]) AS x
-    WHERE x IS NOT NULL
-      AND (n.pachet_id IS DISTINCT FROM o.pachet_id OR n.tip_rand IS DISTINCT FROM o.tip_rand
-           OR n.lungime_m IS DISTINCT FROM o.lungime_m OR n.sudura_sant_pending IS DISTINCT FROM o.sudura_sant_pending);
+    -- perechile OLD/NEW după id: doar cele cu o coloană relevantă schimbată; imaginile FĂRĂ pereche (UPDATE care schimbă id-ul) intră toate.
+    -- Corect și la permutări de id: dacă fiecare pereche după id are aceleași coloane relevante, multisetul (pachet, tip, lungime, pending) e neschimbat.
+    SELECT array_agg(DISTINCT x ORDER BY x) INTO v_ids FROM (
+      SELECT unnest(ARRAY[n.pachet_id, o.pachet_id]) AS x
+      FROM tr_nou n JOIN tr_vechi o ON o.id = n.id
+      WHERE n.pachet_id IS DISTINCT FROM o.pachet_id OR n.tip_rand IS DISTINCT FROM o.tip_rand
+         OR n.lungime_m IS DISTINCT FROM o.lungime_m OR n.sudura_sant_pending IS DISTINCT FROM o.sudura_sant_pending
+      UNION ALL
+      SELECT n.pachet_id FROM tr_nou n WHERE NOT EXISTS (SELECT 1 FROM tr_vechi o WHERE o.id = n.id)
+      UNION ALL
+      SELECT o.pachet_id FROM tr_vechi o WHERE NOT EXISTS (SELECT 1 FROM tr_nou n WHERE n.id = o.id)
+    ) s WHERE x IS NOT NULL;
   END IF;
   IF v_ids IS NULL THEN RETURN NULL; END IF;
 
-  -- (1) antetele: toate odată, ordonat; (2) totalurile: instrucțiune nouă, după lock (snapshot nou în READ COMMITTED)
-  PERFORM 1 FROM public.executie_pachete_lansare p WHERE p.id = ANY (v_ids) ORDER BY p.id FOR UPDATE;
+  -- (1) antetele: toate odată, ordonat, FOR NO KEY UPDATE = același lock pe care îl ia UPDATE-ul antetului (și triggerul de azi); NU intră în
+  --     conflict cu KEY SHARE-ul pus de verificarea FK executie_tevi.pachet_id la inserări / mutări concurente (FOR UPDATE ar face deadlock acolo);
+  -- (2) totalurile: instrucțiune nouă, după lock (snapshot nou în READ COMMITTED)
+  PERFORM 1 FROM public.executie_pachete_lansare p WHERE p.id = ANY (v_ids) ORDER BY p.id FOR NO KEY UPDATE;
   UPDATE public.executie_pachete_lansare p
   SET nr_tevi = t.nr_tevi, total_lungime_m = t.total_lungime_m, nr_pending_sant = t.nr_pending_sant
   FROM (
@@ -130,7 +138,7 @@ BEGIN
      OR (SELECT proacl::text FROM pg_proc WHERE oid = v_p) IS DISTINCT FROM '{postgres=X/postgres,service_role=X/postgres}' THEN
     RAISE EXCEPTION '20270228a: postconditie functie noua (owner / DEFINER / cale / ACL)';
   END IF;
-  IF md5(pg_get_functiondef(v_p)) IS DISTINCT FROM 'b92dccc475f818eef22a8e661fe25235' THEN
+  IF md5(pg_get_functiondef(v_p)) IS DISTINCT FROM '46242a7bfce01e27dc75b390e454be91' THEN
     RAISE EXCEPTION '20270228a: functia noua nu e cea din acest fisier (md5 %)', md5(pg_get_functiondef(v_p));
   END IF;
   IF md5(pg_get_functiondef('public.fn_executie_update_pachet_totaluri()'::regprocedure)) IS DISTINCT FROM 'b49f7c1c41f8850904457663b0ad9376' THEN
