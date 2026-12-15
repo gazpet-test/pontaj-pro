@@ -115,3 +115,11 @@ describe('PDF', () => {
     expect(paginaPvLiberHtml({ data: 'd', faza: 'f', identificare: 'i', concluzii: 'c', seTrece: '' }, {})).not.toContain('Se poate trece la')
   })
 })
+
+describe('planșa fără tăiere tăcută (cerere 14.12)', () => {
+  it('planșa pe rând peste 300 de caractere = eroare pe rând; 120 trece întreagă', () => {
+    const lunga = 'p'.repeat(120)
+    expect(valideazaRanduriLiber([{ data: 'd', faza: 'f', identificare: 'i', concluzii: 'c', plansa: lunga }]).ok[0].plansa).toBe(lunga)
+    expect(valideazaRanduriLiber([{ data: 'd', faza: 'f', identificare: 'i', concluzii: 'c', plansa: 'p'.repeat(301) }]).erori[0].mesaj).toMatch(/cel mult 300/)
+  })
+})
