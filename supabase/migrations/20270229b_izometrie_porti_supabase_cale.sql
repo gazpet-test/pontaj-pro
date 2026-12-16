@@ -67,10 +67,10 @@ BEGIN
        AND o.identity IN ('issue_graphql_placeholder', 'issue_pg_graphql_access', 'issue_pg_net_access')) x) IS DISTINCT FROM ARRAY['event trigger issue_graphql_placeholder=8c3d085f9dd4a191f609c7fdd939e85a', 'event trigger issue_pg_graphql_access=83605762718e7caac3a5e5b859565481', 'event trigger issue_pg_net_access=fac311efdadb01949e4d0bde667dd461'] THEN
     RAISE EXCEPTION '20270229b: functiile / event trigger-ele platformei difera de cele revizuite (corp / cale / owner / amprenta)';
   END IF;
-  -- r3 (16.12.2026, proba pe producție): lipsurile pot fi o SUBMULȚIME a celor 3 analizate (platforma poate scoate un event trigger din aria porții,
-  -- ca issue_pg_net_access la 19:57), dar NEVIDĂ și FĂRĂ nicio altă lipsă; orice altceva = refuz (derivă neanalizată)
-  IF coalesce(array_length(public.fn_izo_porti_lipsa(), 1), 0) = 0 OR NOT (public.fn_izo_porti_lipsa() <@ ARRAY['invocare implicită neanalizată: event trigger issue_graphql_placeholder → extensions.set_graphql_placeholder() (obiect din catalog care cheamă un mutator de cale) (citire nerevizuită)', 'invocare implicită neanalizată: event trigger issue_pg_graphql_access → extensions.grant_pg_graphql_access() (obiect din catalog care cheamă o funcție din închiderea citirilor) (citire nerevizuită)', 'invocare implicită neanalizată: event trigger issue_pg_net_access → extensions.grant_pg_net_access() (obiect din catalog care cheamă o funcție din închiderea citirilor) (citire nerevizuită)']::text[]) THEN
-    RAISE EXCEPTION '20270229b: portile nu sunt rosii DOAR cu (o parte din) cele 3 lipsuri ale platformei: %', public.fn_izo_porti_lipsa();
+  -- r4 (Jakarinos r3): EXACT cele 3 lipsuri analizate — o stare cu mai puține / altele (ex. 2 lipsuri, văzută tranzitoriu pe producție la 19:57,
+  -- 3 din nou la 20:05) NU se acceptă fără analiză: refuz, nimic comis, se reia când starea e cea analizată
+  IF public.fn_izo_porti_lipsa() IS DISTINCT FROM ARRAY['invocare implicită neanalizată: event trigger issue_graphql_placeholder → extensions.set_graphql_placeholder() (obiect din catalog care cheamă un mutator de cale) (citire nerevizuită)', 'invocare implicită neanalizată: event trigger issue_pg_graphql_access → extensions.grant_pg_graphql_access() (obiect din catalog care cheamă o funcție din închiderea citirilor) (citire nerevizuită)', 'invocare implicită neanalizată: event trigger issue_pg_net_access → extensions.grant_pg_net_access() (obiect din catalog care cheamă o funcție din închiderea citirilor) (citire nerevizuită)']::text[] THEN
+    RAISE EXCEPTION '20270229b: portile nu sunt rosii EXACT cu cele 3 lipsuri ale platformei: %', public.fn_izo_porti_lipsa();
   END IF;
 END $pre$;
 CREATE OR REPLACE FUNCTION public.fn_izo_porti_lipsa()
