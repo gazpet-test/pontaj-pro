@@ -120,9 +120,13 @@ BEGIN
   -- L01 / L06: lock-ul ÎNAINTEA verificării pe date, ținut până la COMMIT; ocupat = 55P03, nimic schimbat
   LOCK TABLE public.sud_buletin_randuri IN ACCESS EXCLUSIVE MODE NOWAIT;
   -- r6 (Jakarinos r5): sursele tronsonului folosit de verificarea completă (sud_buletine.tronson_id, executie_tronsoane.cod) se fixează până la COMMIT:
-  -- SHARE (oprește orice INSERT / UPDATE / DELETE concurent, lasă citirile), NOWAIT (ocupat = 55P03, nimic schimbat); ordinea: randuri → buletine → tronsoane
-  LOCK TABLE public.sud_buletine IN SHARE MODE NOWAIT;
-  LOCK TABLE public.executie_tronsoane IN SHARE MODE NOWAIT;
+  -- r7 (Jakarinos r6): EXCLUSIVE, nu SHARE — EXCLUSIVE oprește și SELECT … FOR UPDATE, primul pas al TUTUROR funcțiilor care normalizează și scriu
+  -- (fn_sud_buletin_confirma: buletinul FOR UPDATE; fn_sud_coord_incarca / fn_sud_coord_confirma / fn_sud_sudura_elimina: tronsonul FOR UPDATE).
+  -- Cu SHARE, confirmarea trecea de FOR UPDATE, normaliza cu v3.2 și abia apoi aștepta la INSERT (rând v3.2 scris după COMMIT); cu EXCLUSIVE
+  -- așteaptă ÎNAINTE de normalizare și, după COMMIT, citește normalizatorul nou. Citirile simple (SELECT) merg mai departe.
+  -- NOWAIT (ocupat = 55P03, nimic schimbat; un apel deja în curs care ține FOR UPDATE = refuz, nu deadlock); ordinea: randuri → buletine → tronsoane
+  LOCK TABLE public.sud_buletine IN EXCLUSIVE MODE NOWAIT;
+  LOCK TABLE public.executie_tronsoane IN EXCLUSIVE MODE NOWAIT;
   PERFORM set_config('gazpet.lock_puternic_la', round(extract(epoch FROM clock_timestamp()) * 1000000)::bigint::text, true);
   RAISE NOTICE '20270229a: lock la % ms de la BEGIN (1 incercari, NOWAIT)', round(extract(epoch FROM clock_timestamp() - now()) * 1000);
   -- preflight pe datele live (L14), sub lock-ul de mai sus: (1) niciun rând 'ok' nu are textul (curățat ca normalizatorul) în forma v3.3 — v3.2 le
@@ -438,9 +442,9 @@ BEGIN
                    AND l.mode = 'AccessExclusiveLock' AND l.granted) THEN
     RAISE EXCEPTION '20270229a post: lock-ul ACCESS EXCLUSIVE pe sud_buletin_randuri nu mai e tinut de tranzactia livrarii';
   END IF;
-  IF (SELECT count(*) FROM pg_locks l WHERE l.pid = pg_backend_pid() AND l.granted AND l.mode = 'ShareLock'
+  IF (SELECT count(*) FROM pg_locks l WHERE l.pid = pg_backend_pid() AND l.granted AND l.mode = 'ExclusiveLock'
         AND l.relation IN ('public.sud_buletine'::regclass, 'public.executie_tronsoane'::regclass)) <> 2 THEN
-    RAISE EXCEPTION '20270229a post: lock-urile SHARE pe sud_buletine / executie_tronsoane (sursele tronsonului) nu mai sunt tinute';
+    RAISE EXCEPTION '20270229a post: lock-urile EXCLUSIVE pe sud_buletine / executie_tronsoane (sursele tronsonului) nu mai sunt tinute';
   END IF;
   -- normalizatorul: cazurile de bază ale v3 / v3.1 (neschimbate) + sudurile suplimentare (setul complet e în proba PGlite, dry-run și cazuri_cod_sql.json)
   IF public.fn_sud_cod_normalizeaza('GAZPET TR9 S438R2', 9) IS DISTINCT FROM
