@@ -3566,6 +3566,189 @@
     "motiv": "suplimentara_format",
     "stare": "nepotrivit"
    }
+  },
+  {
+   "in": "T10S82/ANOU",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 82,
+    "cheie": "T10S82/ANOU",
+    "motiv": null,
+    "serie": "S",
+    "stare": "ok",
+    "sufix": "/ANOU",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": "T10S82/A"
+   }
+  },
+  {
+   "in": "T10SX1NOU",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1#SXNOU",
+    "motiv": null,
+    "serie": "SX",
+    "stare": "ok",
+    "sufix": "#SXNOU",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": "T10S1#SX"
+   }
+  },
+  {
+   "in": "T10SX2NOU",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 2,
+    "cheie": "T10S2#SXNOU",
+    "motiv": null,
+    "serie": "SX",
+    "stare": "ok",
+    "sufix": "#SXNOU",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": "T10S2#SX"
+   }
+  },
+  {
+   "in": "T10SX3NOU",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 3,
+    "cheie": "T10S3#SXNOU",
+    "motiv": null,
+    "serie": "SX",
+    "stare": "ok",
+    "sufix": "#SXNOU",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": "T10S3#SX"
+   }
+  },
+  {
+   "in": "T10S1#SXNOU",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1#SXNOU",
+    "motiv": null,
+    "serie": "SX",
+    "stare": "ok",
+    "sufix": "#SXNOU",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": "T10S1#SX"
+   }
+  },
+  {
+   "in": "GAZPET TR10 SX 3 NOU",
+   "tronson": 10,
+   "asteptat": {
+    "nr": 3,
+    "cheie": "T10S3#SXNOU",
+    "motiv": null,
+    "serie": "SX",
+    "stare": "ok",
+    "sufix": "#SXNOU",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": "T10S3#SX"
+   }
+  },
+  {
+   "in": "T10SX1NOU",
+   "tronson": 9,
+   "asteptat": {
+    "nr": 1,
+    "motiv": "alt_tronson",
+    "serie": "SX",
+    "stare": "nepotrivit",
+    "sufix": "#SXNOU",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": "T10S1#SX"
+   }
+  },
+  {
+   "in": "T10SX1NOU",
+   "tronson": null,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T10S1#SXNOU",
+    "motiv": null,
+    "serie": "SX",
+    "stare": "ok",
+    "sufix": "#SXNOU",
+    "tronson": 10,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": "T10S1#SX"
+   }
+  },
+  {
+   "in": "T10SX1BIS",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T10SX1NOUR",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "SX1NOU",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T10S82/RNOU",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T10S82/A1NOU",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T10S82/ANOUR",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T10SX0NOU",
+   "tronson": 10,
+   "asteptat": {
+    "motiv": "numar",
+    "stare": "nepotrivit"
+   }
   }
  ],
  "tronsoane": [
