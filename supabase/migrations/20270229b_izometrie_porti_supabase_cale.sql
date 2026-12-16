@@ -6,8 +6,10 @@
 --   extensions.grant_pg_graphql_access(), issue_pg_net_access → extensions.grant_pg_net_access(). Cu porțile roșii, fn_izo_birou_intrare /
 --   fn_izo_teren_entra / fn_izo_flux_pachet_lock refuză (Izometrie blocată pentru utilizatori) și orice migrare Izometrie (ex. 20270229a) refuză la start.
 -- Review (doar-citire, producție, 16.12.2026): cele 3 funcții sunt INVOKER, plpgsql, owner supabase_admin, corpurile = cele revizuite în 20261230a /
---   20270220a (md5 neschimbate); se schimbă DOAR calea, dintr-una goală într-una fixă cu schemele sistemului (pg_catalog, pg_temp) — nicio schemă a
---   aplicației, nicio schemă scriibilă de alții. Comportamentul față de registrul Izometrie: neschimbat. → aceleași excepții revizuite, cu amprenta nouă.
+--   20270220a (md5 neschimbate); se schimbă DOAR calea, dintr-una goală într-una fixă cu schemele sistemului: pg_catalog, apoi pg_temp ULTIMA
+--   (schema temporară a sesiunii, în care sesiunea însăși poate crea obiecte — de aceea ultima; forma cerută de regula de cale sigură); nicio schemă
+--   a aplicației. Acceptarea e DOAR pentru starea revizuită aici (corp, cale, owner, INVOKER, limbaj, volatilitate), fixată în PRE, nu una generală.
+--   Comportamentul față de registrul Izometrie: neschimbat. → aceleași excepții revizuite, cu amprenta nouă.
 -- Ce face (o tranzacție): (1) PRE: protocolul runnerului; poarta = corpul de pe producție (20270220a, md5 0088ce5c…) cu proprietățile + ACL-ul ei;
 --   funcțiile platformei = exact cele revizuite (corp, cale nouă, owner, INVOKER); amprentele celor 3 event trigger-e = cele noi; porțile roșii EXACT
 --   cu cele 3 lipsuri; (2) CREATE OR REPLACE fn_izo_porti_lipsa(): corpul de pe producție cu EXACT 3 amprente înlocuite (nicio intrare nouă, nicio
@@ -16,6 +18,8 @@
 --   urmărite de poartă (nu cheamă funcții din închiderea citirilor / mutatori) — neatinse.
 -- O nouă schimbare a platformei pe aceste funcții înroșește din nou poarta (fail-closed, cum e proiectată): review + migrare nouă.
 -- Ordinea: ÎNAINTEA lui 20270229a (care cere porțile verzi la start).
+-- Excepția regulii porților: reconciliere (PRE fixează starea ROȘIE analizată), pe lista supabase/tests/izo_porti_regula_vechi.tsv + testul din
+--   src/izoPortiRegula.test.js, ca 20261230a / 20270220a (docs/izometrie/PORTI_REGULA.md).
 -- Revenire: supabase/revenire/20270229b_izometrie_porti_supabase_cale_ROLLBACK.sql (corpul de dinainte exact; ștampilele recalculate; porțile redevin roșii cu cele 3 lipsuri).
 DO $pre$
 DECLARE v_plafon text;
