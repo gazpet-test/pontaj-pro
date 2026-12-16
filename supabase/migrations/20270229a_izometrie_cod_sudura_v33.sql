@@ -1,6 +1,8 @@
--- Version 20270229120000. NEAPLICAT. Runner: scripts/livrare_migrare.sh --plafon-tranzactie-ms 5000 --amprenta-globala <md5> --diferente-globale
+-- Version 20270229120000. NEAPLICAT. Runner: scripts/livrare_migrare.sh --plafon-tranzactie-ms 15000 --plafon-extins --amprenta-globala <md5> --diferente-globale
 --   supabase/migrations/20270229a_izometrie_cod_sudura_v33.l15.tsv (manifestul îl generează pregătitorul pe clonă, docs/LIVRARE_L15_V2.md §5).
---   Dacă proba cu ROLLBACK pe producție depășește plafonul standard (ca la 20270132a), coordonatorul alege plafonul extins (fereastra de noapte) — atunci
+--   PLAFONUL EXTINS (15000 ms, fereastra 16:00–06:00 Europe/Bucharest sau ziua cu --zi-cu-acord-owner, docs/LIVRARE_L15_V2.md §9), ca 20270132a: proba
+--   cu ROLLBACK pe producție (16.12.2026) a depășit plafonul standard: amprenta globală înainte 1,55 s (34.232 rânduri) + două treceri complete ale
+--   normalizatorului pe sud_buletin_randuri (10.064 rânduri, ~2,25 s fiecare, măsurat doar-citire) + amprenta după ≈ 8 s; lock-ul pe sud_buletin_randuri ~6–7 s.
 --   Numărul: 20270228a e ocupat pe executie/totaluri-pachet-vechi (#1421), 20270301a…c pe branch-urile Financiar → 20270229a (liber pe origin, 16.12.2026).
 -- 20270229a_izometrie_cod_sudura_v33 — Izometrie / CTC: normalizatorul codului de sudură v3.3 = sudurile NOI de pe T10 (fișierul ROMINSTA, cartea tehnică
 --   Lot 1, 16.12.2026; varianta A a coordonatoarei, cheile confirmate 16.12): „T10S82/ANOU”, „T10SX1NOU”, „T10SX2NOU”, „T10SX3NOU” — scrise EXACT așa și
@@ -67,9 +69,9 @@ BEGIN
   END IF;
   IF current_setting('server_version_num')::int < 170000 THEN RAISE EXCEPTION '20270229a: cere PostgreSQL 17 (plafonul tranzactiei)'; END IF;
   SELECT setting || '/' || source INTO v_plafon FROM pg_catalog.pg_settings WHERE name = 'transaction_timeout';
-  IF v_plafon IS DISTINCT FROM '5000/session'
-     OR current_setting('gazpet.plafon_tranzactie', true) IS DISTINCT FROM '5000:' || txid_current() THEN
-    RAISE EXCEPTION '20270229a: PLAFON_TRANZACTIE lipsa: % marcaj % (cerut 5000/session pus de runner inainte de BEGIN: livrare_migrare.sh --plafon-tranzactie-ms 5000)',
+  IF v_plafon IS DISTINCT FROM '15000/session'
+     OR current_setting('gazpet.plafon_tranzactie', true) IS DISTINCT FROM '15000:' || txid_current() THEN
+    RAISE EXCEPTION '20270229a: PLAFON_TRANZACTIE lipsa: % marcaj % (cerut 15000/session pus de runner inainte de BEGIN: livrare_migrare.sh --plafon-tranzactie-ms 15000 --plafon-extins)',
       coalesce(v_plafon, 'lipsa'), coalesce(nullif(current_setting('gazpet.plafon_tranzactie', true), ''), 'lipsa');
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = pg_my_temp_schema() AND c.relkind = 'r' AND c.relname ~ '^ag_ina_[0-9a-f]{16}$'

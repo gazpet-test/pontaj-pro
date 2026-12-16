@@ -1,5 +1,5 @@
--- REVENIRE 20270229a_izometrie_cod_sudura_v33. Versiunea 20270229120001. NEAPLICAT. Runner: scripts/livrare_migrare.sh --plafon-tranzactie-ms 2000 (fără amprenta
---   globală, ca revenirea 20270132a).
+-- REVENIRE 20270229a_izometrie_cod_sudura_v33. Versiunea 20270229120001. NEAPLICAT. Runner: scripts/livrare_migrare.sh --plafon-tranzactie-ms 5000 (fără amprenta
+--   globală). Plafonul: postcondiția trece o dată prin toate rândurile sud_buletin_randuri (pe producție ~2,25 s la 10.064 rânduri, 16.12.2026).
 -- Repune fn_sud_cod_normalizeaza cu corpul v3.2 (20270132a, VERBATIM; aceeași semnătură, ACL păstrat de CREATE OR REPLACE) și re-normalizează cu el
 --   rândurile 'nepotrivit' din sud_buletin_randuri pe care v3.3 le citea altfel (alt_tronson cu sufixul v3.3): după revenire TOATE rândurile = v3.2.
 -- Refuză (nimic schimbat) cât timp există CHEI v3.3 („/<L>NOU”, „#SX…”), pe care v3.2 nu le poate reprezenta: rânduri 'ok' în sud_buletin_randuri,
@@ -52,8 +52,8 @@ BEGIN
     RAISE EXCEPTION '20270229a revenire: necesita PG17 si READ COMMITTED';
   END IF;
   SELECT setting || '/' || source INTO v_plafon FROM pg_catalog.pg_settings WHERE name = 'transaction_timeout';
-  IF v_plafon IS DISTINCT FROM '2000/session' OR current_setting('gazpet.plafon_tranzactie', true) IS DISTINCT FROM '2000:' || txid_current() THEN
-    RAISE EXCEPTION '20270229a revenire: PLAFON_TRANZACTIE lipsa (cerut 2000/session: livrare_migrare.sh --plafon-tranzactie-ms 2000)';
+  IF v_plafon IS DISTINCT FROM '5000/session' OR current_setting('gazpet.plafon_tranzactie', true) IS DISTINCT FROM '5000:' || txid_current() THEN
+    RAISE EXCEPTION '20270229a revenire: PLAFON_TRANZACTIE lipsa (cerut 5000/session: livrare_migrare.sh --plafon-tranzactie-ms 5000)';
   END IF;
   PERFORM set_config('lock_timeout', '100ms', true);
   PERFORM set_config('search_path', 'public, pg_temp', true);
