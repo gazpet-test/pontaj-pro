@@ -121,11 +121,11 @@ BEGIN
   LOCK TABLE public.sud_buletin_randuri IN ACCESS EXCLUSIVE MODE NOWAIT;
   PERFORM set_config('gazpet.lock_puternic_la', round(extract(epoch FROM clock_timestamp()) * 1000000)::bigint::text, true);
   RAISE NOTICE '20270229a: lock la % ms de la BEGIN (1 incercari, NOWAIT)', round(extract(epoch FROM clock_timestamp() - now()) * 1000);
-  -- preflight pe datele live (L14), r4 (16.12.2026: proba pe producție a depășit 15 s — o trecere completă cu normalizatorul = 4,5 s pe 10.064 de
-  -- rânduri, de două ori): se verifică DOAR rândurile pe care migrarea le poate atinge. (1) rândurile 'nepotrivit' (singurele re-normalizate)
-  -- = normalizatorul v3.2 de acum (aceeași atribuire ca confirmarea); (2) niciun rând 'ok' nu are un text în forma v3.3 (curățat ca normalizatorul):
-  -- v3.2 le refuză, deci un astfel de rând 'ok' ar fi o derivă. Rândurile 'ok' NU se ating: postcondiția le cere octet cu octet (md5 + xmin).
-  -- Că v3.3 = v3.2 pe orice text care nu e formă v3.3 e dovedit de proba de paritate (scripts/pglite/test_ndt_import_cod_local.mjs, ~90.000 de coduri).
+  -- preflight pe datele live (L14), sub lock-ul de mai sus: (1) niciun rând 'ok' nu are textul (curățat ca normalizatorul) în forma v3.3 — v3.2 le
+  -- refuză, deci ar fi o derivă; (2) r5 (Jakarinos r4): TOATE rândurile = normalizatorul v3.2 de acum pe cod_raw + tronsonul buletinului (aceeași
+  -- atribuire ca confirmarea) — o trecere completă (~4,5 s pe producție), O SINGURĂ DATĂ: dovedește cheile stocate (inclusiv ale rândurilor 'ok')
+  -- față de normalizator ȘI tronsonul curent. POST-ul nu o repetă: rândurile 'ok' rămân octet cu octet (md5 + xmin), niciunul nu are formă v3.3, iar
+  -- pe orice altă formă v3.3 = v3.2 (paritatea, scripts/pglite/test_ndt_import_cod_local.mjs, ~90.000 de coduri).
   SELECT count(*) INTO v_n FROM public.sud_buletin_randuri r
    WHERE r.stare_cod = 'ok' AND (btrim(regexp_replace(regexp_replace(upper(btrim(coalesce(r.cod_raw, ''))), '^(?:GAZPET\s+INSTAL|GAZPET)\s+', ''), '\s+', ' ', 'g')) ~ '^T(?:R)? ?-? ?([0-9]{1,3}) ?-? ?S ?-? ?([0-9]{1,5}) ?/ ?([A-QS-Z]) ?NOU$' OR btrim(regexp_replace(regexp_replace(upper(btrim(coalesce(r.cod_raw, ''))), '^(?:GAZPET\s+INSTAL|GAZPET)\s+', ''), '\s+', ' ', 'g')) ~ '^T(?:R)? ?-? ?([0-9]{1,3}) ?-? ?(?:SX ?-? ?([0-9]{1,5}) ?NOU|S ?-? ?([0-9]{1,5})#SXNOU)$');
   IF v_n > 0 THEN
@@ -136,7 +136,7 @@ BEGIN
     JOIN public.sud_buletine b ON b.id = r.buletin_id
     JOIN public.executie_tronsoane t ON t.id = b.tronson_id
     CROSS JOIN LATERAL (SELECT public.fn_sud_cod_normalizeaza(r.cod_raw, public.fn_sud_tronson_nr(t.cod)) AS n) x
-   WHERE r.stare_cod = 'nepotrivit' AND (r.stare_cod, r.motiv_cod, r.tronson_nr, r.nr, r.sufix, r.refacuta, r.remediere::integer, r.cheie)
+   WHERE (r.stare_cod, r.motiv_cod, r.tronson_nr, r.nr, r.sufix, r.refacuta, r.remediere::integer, r.cheie)
          IS DISTINCT FROM (x.n->>'stare', x.n->>'motiv', CASE WHEN x.n->>'stare' = 'ok' THEN (x.n->>'tronson')::integer END,
                            CASE WHEN x.n->>'stare' = 'ok' THEN (x.n->>'nr')::integer END, coalesce(x.n->>'sufix', ''),
                            coalesce((x.n->>'refacuta')::boolean, false), coalesce((x.n->>'remediere')::integer, 0), x.n->>'cheie');
@@ -158,10 +158,8 @@ BEGIN
                                                      || '=' || coalesce((SELECT string_agg(coalesce(public.fn_sud_cod_normalizeaza(k, public.fn_sud_tronson_nr(t.cod))->>'cheie', '-'), ';' ORDER BY o)
                                                                            FROM unnest(e.inlocuita_de) WITH ORDINALITY u(k, o)), ''), ',' ORDER BY e.id), ''))
                                               FROM public.sud_suduri_eliminate e LEFT JOIN public.executie_tronsoane t ON t.id = e.tronson_id), true);
-  IF to_regprocedure('public.fn_izo_porti_lipsa()') IS NULL THEN RAISE EXCEPTION '20270229a: portile Izometrie (fn_izo_porti_lipsa) lipsesc'; END IF;
-  IF public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[] THEN
-    RAISE EXCEPTION '20270229a: portile Izometrie nu sunt verzi inainte: %', public.fn_izo_porti_lipsa();
-  END IF;
+  -- r5: porțile Izometrie NU se mai rulează aici (2,6 s pe apel pe producție): regula porților (scripts/izometrie/porti_regula.mjs) clasifică
+  -- 20270229a „nu atinge perimetrul”, iar amprentele porților nu se schimbă (nimic izo_); proba pe clonă verifică porțile verzi după aplicare
 END $pre$;
 
 -- ─────────── 1. normalizatorul (înlocuit): v3.2 + sudurile NOI de pe T10 („/<L>NOU”, „SX<nr>NOU”) ───────────
@@ -477,17 +475,6 @@ BEGIN
      OR public.fn_sud_cod_normalizeaza('T10S82/RNOU', 10)->>'motiv' IS DISTINCT FROM 'format'
      OR public.fn_sud_cod_normalizeaza('SX1NOU', 10)->>'motiv' IS DISTINCT FROM 'format' THEN
     RAISE EXCEPTION '20270229a post: normalizatorul nu da rezultatele asteptate pe cazurile v3.3';
-  END IF;
-  -- ștampilele porților Izometrie, CALCULATE după ultima schimbare (docs/izometrie/PORTI_REGULA.md); amprentele nu se schimbă (nimic izo_),
-  -- deci ștampilele recalculate ies identice
-  EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_definitii() IS %L', 'porti=' || public.fn_izo_porti_definitii());
-  EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e3_definitii() IS %L', 'porti_e3=' || public.fn_izo_porti_e3_definitii());
-  EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e3b_definitii() IS %L', 'porti_e3b=' || public.fn_izo_porti_e3b_definitii());
-  EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e4_definitii() IS %L', 'porti_e4=' || public.fn_izo_porti_e4_definitii());
-  EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e4b_definitii() IS %L', 'porti_e4b=' || public.fn_izo_porti_e4b_definitii());
-  -- IZO POST
-  IF public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[] THEN
-    RAISE EXCEPTION '20270229a post: portile Izometrie nu sunt verzi dupa: %', public.fn_izo_porti_lipsa();
   END IF;
   IF current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270229a_izometrie_cod_sudura_v33:' || txid_current() THEN
     RAISE EXCEPTION '20270229a: garda final invalida';

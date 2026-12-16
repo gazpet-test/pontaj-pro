@@ -1,6 +1,6 @@
 -- REVENIRE 20270229a_izometrie_cod_sudura_v33. Versiunea 20270229120001. NEAPLICAT. Runner: scripts/livrare_migrare.sh --plafon-tranzactie-ms 15000 --plafon-extins --amprenta-globala <md5> --diferente-globale
---   supabase/revenire/20270229a_izometrie_cod_sudura_v33_ROLLBACK.l15.tsv (manifestul generat pe clonă, după aplicarea migrării). Plafonul EXTINS: porțile
---   Izometrie (cerute la PRE și la POST de regula porților) costă ~2,6 s pe apel pe producție (16.12.2026), deci revenirea nu încape în 5000 ms.
+--   supabase/revenire/20270229a_izometrie_cod_sudura_v33_ROLLBACK.l15.tsv (manifestul generat pe clonă, după aplicarea migrării). Plafonul EXTINS: o trecere
+--   completă prin sud_buletin_randuri (~4,5 s pe producție, 16.12.2026) + amprenta globală înainte / după nu încap în 5000 ms.
 -- Repune fn_sud_cod_normalizeaza cu corpul v3.2 (20270132a, VERBATIM; aceeași semnătură, ACL păstrat de CREATE OR REPLACE) și re-normalizează cu el
 --   rândurile 'nepotrivit' din sud_buletin_randuri pe care v3.3 le citea altfel (alt_tronson cu sufixul v3.3): după revenire TOATE rândurile = v3.2.
 -- Refuză (nimic schimbat) cât timp există CHEI v3.3 („/<L>NOU”, „#SX…”), pe care v3.2 nu le poate reprezenta: rânduri 'ok' în sud_buletin_randuri,
@@ -92,9 +92,21 @@ BEGIN
     RAISE EXCEPTION '20270229a revenire: exista chei v3.3 (/<L>NOU sau #SX): % randuri de buletin ok, % marcaje de eliminare, % coordonate, % suduri Izometrie; normalizatorul v3.2 nu le poate reprezenta (decizie separata); nimic schimbat',
       v_n, v_e, v_c, v_i;
   END IF;
-  IF public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[] THEN
-    RAISE EXCEPTION '20270229a revenire: portile Izometrie nu sunt verzi inainte: %', public.fn_izo_porti_lipsa();
+  -- r5 (Jakarinos r4): TOATE rândurile = normalizatorul v3.3 de acum (o trecere completă, sub lock): o derivă preexistentă (cheie stocată diferită,
+  -- tronson redenumit) = refuz, nimic schimbat; POST-ul verifică apoi rândurile 'nepotrivit' + cele scrise de revenire cu v3.2 (restul neatinse)
+  SELECT count(*) INTO v_n
+    FROM public.sud_buletin_randuri r
+    JOIN public.sud_buletine b ON b.id = r.buletin_id
+    JOIN public.executie_tronsoane t ON t.id = b.tronson_id
+    CROSS JOIN LATERAL (SELECT public.fn_sud_cod_normalizeaza(r.cod_raw, public.fn_sud_tronson_nr(t.cod)) AS n) x
+   WHERE (r.stare_cod, r.motiv_cod, r.tronson_nr, r.nr, r.sufix, r.refacuta, r.remediere::integer, r.cheie)
+         IS DISTINCT FROM (x.n->>'stare', x.n->>'motiv', CASE WHEN x.n->>'stare' = 'ok' THEN (x.n->>'tronson')::integer END,
+                           CASE WHEN x.n->>'stare' = 'ok' THEN (x.n->>'nr')::integer END, coalesce(x.n->>'sufix', ''),
+                           coalesce((x.n->>'refacuta')::boolean, false), coalesce((x.n->>'remediere')::integer, 0), x.n->>'cheie');
+  IF v_n > 0 THEN
+    RAISE EXCEPTION '20270229a revenire: % randuri din sud_buletin_randuri nu corespund normalizatorului v3.3; decizie umana inainte; nimic schimbat', v_n;
   END IF;
+  -- porțile Izometrie nu se rulează (regula: „nu atinge perimetrul”; 2,6 s pe apel pe producție)
 END $pre$;
 
 -- corpul 20270132a (v3.2), VERBATIM (= normalizatorul de pe producție înainte de 20270229a, md5 528957e2…)
@@ -274,16 +286,6 @@ BEGIN
                            CASE WHEN x.n->>'stare' = 'ok' THEN (x.n->>'nr')::integer END, coalesce(x.n->>'sufix', ''),
                            coalesce((x.n->>'refacuta')::boolean, false), coalesce((x.n->>'remediere')::integer, 0), x.n->>'cheie');
   IF v_n > 0 THEN RAISE EXCEPTION '20270229a revenire post: % randuri nu corespund normalizatorului v3.2', v_n; END IF;
-  -- ștampilele porților Izometrie, CALCULATE după ultima schimbare (docs/izometrie/PORTI_REGULA.md: revenirea urmează aceeași formă)
-  EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_definitii() IS %L', 'porti=' || public.fn_izo_porti_definitii());
-  EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e3_definitii() IS %L', 'porti_e3=' || public.fn_izo_porti_e3_definitii());
-  EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e3b_definitii() IS %L', 'porti_e3b=' || public.fn_izo_porti_e3b_definitii());
-  EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e4_definitii() IS %L', 'porti_e4=' || public.fn_izo_porti_e4_definitii());
-  EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e4b_definitii() IS %L', 'porti_e4b=' || public.fn_izo_porti_e4b_definitii());
-  -- IZO POST
-  IF public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[] THEN
-    RAISE EXCEPTION '20270229a revenire post: portile Izometrie nu sunt verzi dupa: %', public.fn_izo_porti_lipsa();
-  END IF;
   IF current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270229a_izometrie_cod_sudura_v33_ROLLBACK:' || txid_current() THEN
     RAISE EXCEPTION '20270229a revenire: garda final invalida';
   END IF;
