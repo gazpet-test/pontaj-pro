@@ -1,5 +1,5 @@
 # L15 v2 - manifestul diferentelor pentru 20270229b_izometrie_porti_supabase_cale (AMPRENTA_GLOBALA v2); familie TAB eticheta TAB operatie TAB amprenta
-# generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 22ffebf091b5f3163760ff8b049bb461bcf33a7baffe4e759c81c59f22e3ad1b
+# generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 fa141448ed26502d49b962d6eae49147d5d15181b4b7996de88ba4e3fb781c16
 # clona: server_version_num 170006, rol postgres
 # clona: GLOBAL inainte b0ca984941a8ab926d368f9205e3efdd (31148 randuri), dupa d8c53c8fae3032f6299b75906b0a3832 (31148 randuri); 1 obiecte
 functie	functie public.fn_izo_porti_lipsa()	schimbat	716720898db7b4b4279fd896aaa80fd0

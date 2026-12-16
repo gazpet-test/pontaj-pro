@@ -57,17 +57,20 @@ BEGIN
          AND pg_get_userbyid(p.proowner) = 'supabase_admin' AND p.proconfig = ARRAY['search_path=pg_catalog, pg_temp']
          AND (p.proname, md5(p.prosrc)) IN (('set_graphql_placeholder', 'a2bc2d00b2cc2f5e8d2d6b8d73e2c360'), ('grant_pg_graphql_access', 'dd3f3e2bb94cff45ef24b9cecb6af1c8'),
                                             ('grant_pg_net_access', '2ee4e6920eeba3068bcfa838105352e2'))) <> 3
-     OR (SELECT array_agg(format('%s %s=%s', o.type, o.identity, md5(concat_ws('|', o.type, o.identity, f.identity, pg_get_userbyid(q.proowner), q.prosecdef::text,
-           coalesce(q.proconfig::text, ''), l.lanname, md5(q.prosrc || '|' || coalesce(q.prosqlbody::text, ''))))) ORDER BY 1)
+     -- r3: ordinea EXPLICITĂ a amprentelor (un ORDER BY 1 într-un agregat ordonează după constanta 1, deci arbitrar)
+     OR (SELECT array_agg(x.a ORDER BY x.a) FROM (SELECT format('%s %s=%s', o.type, o.identity, md5(concat_ws('|', o.type, o.identity, f.identity, pg_get_userbyid(q.proowner), q.prosecdef::text,
+           coalesce(q.proconfig::text, ''), l.lanname, md5(q.prosrc || '|' || coalesce(q.prosqlbody::text, ''))))) AS a
       FROM pg_depend d JOIN pg_proc q ON q.oid = d.refobjid JOIN pg_language l ON l.oid = q.prolang
            CROSS JOIN LATERAL pg_identify_object(d.classid, d.objid, d.objsubid) o
            CROSS JOIN LATERAL pg_identify_object('pg_proc'::regclass, q.oid, 0) f
      WHERE d.refclassid = 'pg_proc'::regclass AND d.classid = 'pg_event_trigger'::regclass
-       AND o.identity IN ('issue_graphql_placeholder', 'issue_pg_graphql_access', 'issue_pg_net_access')) IS DISTINCT FROM ARRAY['event trigger issue_graphql_placeholder=8c3d085f9dd4a191f609c7fdd939e85a', 'event trigger issue_pg_graphql_access=83605762718e7caac3a5e5b859565481', 'event trigger issue_pg_net_access=fac311efdadb01949e4d0bde667dd461'] THEN
+       AND o.identity IN ('issue_graphql_placeholder', 'issue_pg_graphql_access', 'issue_pg_net_access')) x) IS DISTINCT FROM ARRAY['event trigger issue_graphql_placeholder=8c3d085f9dd4a191f609c7fdd939e85a', 'event trigger issue_pg_graphql_access=83605762718e7caac3a5e5b859565481', 'event trigger issue_pg_net_access=fac311efdadb01949e4d0bde667dd461'] THEN
     RAISE EXCEPTION '20270229b: functiile / event trigger-ele platformei difera de cele revizuite (corp / cale / owner / amprenta)';
   END IF;
-  IF public.fn_izo_porti_lipsa() IS DISTINCT FROM ARRAY['invocare implicită neanalizată: event trigger issue_graphql_placeholder → extensions.set_graphql_placeholder() (obiect din catalog care cheamă un mutator de cale) (citire nerevizuită)', 'invocare implicită neanalizată: event trigger issue_pg_graphql_access → extensions.grant_pg_graphql_access() (obiect din catalog care cheamă o funcție din închiderea citirilor) (citire nerevizuită)', 'invocare implicită neanalizată: event trigger issue_pg_net_access → extensions.grant_pg_net_access() (obiect din catalog care cheamă o funcție din închiderea citirilor) (citire nerevizuită)']::text[] THEN
-    RAISE EXCEPTION '20270229b: portile nu sunt rosii EXACT cu cele 3 lipsuri ale platformei: %', public.fn_izo_porti_lipsa();
+  -- r3 (16.12.2026, proba pe producție): lipsurile pot fi o SUBMULȚIME a celor 3 analizate (platforma poate scoate un event trigger din aria porții,
+  -- ca issue_pg_net_access la 19:57), dar NEVIDĂ și FĂRĂ nicio altă lipsă; orice altceva = refuz (derivă neanalizată)
+  IF coalesce(array_length(public.fn_izo_porti_lipsa(), 1), 0) = 0 OR NOT (public.fn_izo_porti_lipsa() <@ ARRAY['invocare implicită neanalizată: event trigger issue_graphql_placeholder → extensions.set_graphql_placeholder() (obiect din catalog care cheamă un mutator de cale) (citire nerevizuită)', 'invocare implicită neanalizată: event trigger issue_pg_graphql_access → extensions.grant_pg_graphql_access() (obiect din catalog care cheamă o funcție din închiderea citirilor) (citire nerevizuită)', 'invocare implicită neanalizată: event trigger issue_pg_net_access → extensions.grant_pg_net_access() (obiect din catalog care cheamă o funcție din închiderea citirilor) (citire nerevizuită)']::text[]) THEN
+    RAISE EXCEPTION '20270229b: portile nu sunt rosii DOAR cu (o parte din) cele 3 lipsuri ale platformei: %', public.fn_izo_porti_lipsa();
   END IF;
 END $pre$;
 CREATE OR REPLACE FUNCTION public.fn_izo_porti_lipsa()
