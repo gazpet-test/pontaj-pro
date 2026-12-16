@@ -3,7 +3,7 @@
 -- Repune fn_sud_cod_normalizeaza cu corpul v3.2 (20270132a, VERBATIM; aceeași semnătură, ACL păstrat de CREATE OR REPLACE) și re-normalizează cu el
 --   rândurile 'nepotrivit' din sud_buletin_randuri pe care v3.3 le citea altfel (alt_tronson cu sufixul v3.3): după revenire TOATE rândurile = v3.2.
 -- Refuză (nimic schimbat) cât timp există CHEI v3.3 („/<L>NOU”, „#SX…”), pe care v3.2 nu le poate reprezenta: rânduri 'ok' în sud_buletin_randuri,
---   marcaje în sud_suduri_eliminate (cheia sau înlocuitoarele), coordonate în sud_coordonate, suduri neanulate în izo_suduri. Golirea / rescrierea lor
+--   marcaje în sud_suduri_eliminate (cheia sau înlocuitoarele), coordonate în sud_coordonate, suduri în izo_suduri (inclusiv cele anulate — istoricul). Golirea / rescrierea lor
 --   e o decizie separată a proprietarului.
 -- Refuză și dacă normalizatorul nu e EXACT cel pus de 20270229a (md5 79fc65aa…, atribute, drepturi) sau porțile Izometrie nu sunt verzi. Celelalte
 --   obiecte sud_ / fn_sud_ nu sunt atinse (amprentă înainte = după).
@@ -64,7 +64,7 @@ BEGIN
                        AND NOT p.prosecdef AND p.provolatile = 'i' AND l.lanname = 'plpgsql' AND p.proconfig = ARRAY['search_path=public, pg_temp']
                        AND pg_get_userbyid(p.proowner) = 'postgres' AND has_function_privilege('authenticated', p.oid, 'EXECUTE')
                        AND NOT has_function_privilege('anon', p.oid, 'EXECUTE') AND NOT has_function_privilege('service_role', p.oid, 'EXECUTE')
-                       AND NOT EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) e WHERE e.grantee = 0))
+                       AND p.proacl::text = '{postgres=X/postgres,authenticated=X/postgres}')  -- r2: ACL-ul EXACT (nicio altă acordare)
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_sud_tronson_nr(text)')) IS DISTINCT FROM '98b53b0b9a5285bf189e7f4dec9c0d5e' THEN
     RAISE EXCEPTION '20270229a revenire: starea nu e cea pusa de migrare (normalizatorul v3.3 lipseste / s-a schimbat / alte atribute sau drepturi, fn_sud_tronson_nr schimbata); nimic schimbat';
   END IF;
@@ -80,7 +80,7 @@ BEGIN
    WHERE e.cheie ~ '^T[0-9]+S[0-9]+(/[A-QS-Z]NOU|#SX)' OR EXISTS (SELECT 1 FROM unnest(e.inlocuita_de) k WHERE k ~ '^T[0-9]+S[0-9]+(/[A-QS-Z]NOU|#SX)');
   SELECT count(*) INTO v_c FROM public.sud_coordonate c WHERE c.cheie ~ '^T[0-9]+S[0-9]+(/[A-QS-Z]NOU|#SX)';
   IF to_regclass('public.izo_suduri') IS NOT NULL THEN
-    SELECT count(*) INTO v_i FROM public.izo_suduri s WHERE s.stare <> 'anulata' AND s.sufix ~ '^(/[A-QS-Z]NOU|#SX)';
+    SELECT count(*) INTO v_i FROM public.izo_suduri s WHERE s.sufix ~ '^(/[A-QS-Z]NOU|#SX)';  -- r2: și cele anulate (istoricul)
   END IF;
   IF v_n + v_e + v_c + v_i > 0 THEN
     RAISE EXCEPTION '20270229a revenire: exista chei v3.3 (/<L>NOU sau #SX): % randuri de buletin ok, % marcaje de eliminare, % coordonate, % suduri Izometrie; normalizatorul v3.2 nu le poate reprezenta (decizie separata); nimic schimbat',
@@ -249,7 +249,8 @@ BEGIN
                   WHERE p.oid = to_regprocedure('public.fn_sud_cod_normalizeaza(text, integer)') AND md5(replace(p.prosrc, chr(13), '')) = '528957e2e34eab5aa80dc5fe3a716a74'
                     AND NOT p.prosecdef AND p.provolatile = 'i' AND l.lanname = 'plpgsql' AND p.proconfig = ARRAY['search_path=public, pg_temp']
                     AND pg_get_userbyid(p.proowner) = 'postgres' AND has_function_privilege('authenticated', p.oid, 'EXECUTE')
-                    AND NOT has_function_privilege('anon', p.oid, 'EXECUTE') AND NOT has_function_privilege('service_role', p.oid, 'EXECUTE')) THEN
+                    AND NOT has_function_privilege('anon', p.oid, 'EXECUTE') AND NOT has_function_privilege('service_role', p.oid, 'EXECUTE')
+                    AND p.proacl::text = '{postgres=X/postgres,authenticated=X/postgres}') THEN
     RAISE EXCEPTION '20270229a revenire post: normalizatorul v3.2 nu e refacut exact (corp / atribute / drepturi)';
   END IF;
   IF pg_temp.v33_tmp_amprenta() IS DISTINCT FROM current_setting('gazpet.v33_amprenta', true)

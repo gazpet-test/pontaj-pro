@@ -98,7 +98,8 @@ BEGIN
            OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']
            OR pg_get_userbyid(p.proowner) IS DISTINCT FROM 'postgres'
            OR has_function_privilege('anon', p.oid, 'EXECUTE') OR has_function_privilege('service_role', p.oid, 'EXECUTE')
-           OR NOT has_function_privilege('authenticated', p.oid, 'EXECUTE')) THEN
+           OR NOT has_function_privilege('authenticated', p.oid, 'EXECUTE')
+           OR (a.semnatura LIKE 'public.fn_sud_cod_normalizeaza%' AND p.proacl::text IS DISTINCT FROM '{postgres=X/postgres,authenticated=X/postgres}')) THEN  -- r2: ACL-ul EXACT al normalizatorului
     RAISE EXCEPTION '20270229a: normalizatorul nu e v3.2 (20270132a) sau fn_sud_tronson_nr nu e cea din 20270114a (corp / INVOKER / IMMUTABLE / plpgsql / cale / proprietar / EXECUTE)';
   END IF;
   -- coloanele citite / scrise de re-normalizare, cu tipurile lor (stratul 20270120a: remediere smallint) și CHECK-urile tabelului neschimbate (6)
@@ -378,7 +379,7 @@ BEGIN
                     AND NOT p.prosecdef AND p.provolatile = 'i' AND l.lanname = 'plpgsql' AND p.proconfig = ARRAY['search_path=public, pg_temp']
                     AND pg_get_userbyid(p.proowner) = 'postgres' AND has_function_privilege('authenticated', p.oid, 'EXECUTE')
                     AND NOT has_function_privilege('anon', p.oid, 'EXECUTE') AND NOT has_function_privilege('service_role', p.oid, 'EXECUTE')
-                    AND NOT EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) e WHERE e.grantee = 0)) THEN
+                    AND p.proacl::text = '{postgres=X/postgres,authenticated=X/postgres}') THEN  -- r2: ACL-ul EXACT (păstrat de CREATE OR REPLACE)
     RAISE EXCEPTION '20270229a post: normalizatorul nu e corpul din aceasta migrare (sau atributele / drepturile s-au schimbat)';
   END IF;
   -- DATELE: TOATE rândurile = v3.3 pe cod_raw + tronsonul buletinului (rândurile 'ok' erau = v3.2 în preflight și n-au fost atinse → v3.2 = v3.3 pe ele)
