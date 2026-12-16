@@ -1,5 +1,6 @@
--- REVENIRE 20270229a_izometrie_cod_sudura_v33. Versiunea 20270229120001. NEAPLICAT. Runner: scripts/livrare_migrare.sh --plafon-tranzactie-ms 5000 (fără amprenta
---   globală). Plafonul: postcondiția trece o dată prin toate rândurile sud_buletin_randuri (pe producție ~2,25 s la 10.064 rânduri, 16.12.2026).
+-- REVENIRE 20270229a_izometrie_cod_sudura_v33. Versiunea 20270229120001. NEAPLICAT. Runner: scripts/livrare_migrare.sh --plafon-tranzactie-ms 15000 --plafon-extins --amprenta-globala <md5> --diferente-globale
+--   supabase/revenire/20270229a_izometrie_cod_sudura_v33_ROLLBACK.l15.tsv (manifestul generat pe clonă, după aplicarea migrării). Plafonul EXTINS: porțile
+--   Izometrie (cerute la PRE și la POST de regula porților) costă ~2,6 s pe apel pe producție (16.12.2026), deci revenirea nu încape în 5000 ms.
 -- Repune fn_sud_cod_normalizeaza cu corpul v3.2 (20270132a, VERBATIM; aceeași semnătură, ACL păstrat de CREATE OR REPLACE) și re-normalizează cu el
 --   rândurile 'nepotrivit' din sud_buletin_randuri pe care v3.3 le citea altfel (alt_tronson cu sufixul v3.3): după revenire TOATE rândurile = v3.2.
 -- Refuză (nimic schimbat) cât timp există CHEI v3.3 („/<L>NOU”, „#SX…”), pe care v3.2 nu le poate reprezenta: rânduri 'ok' în sud_buletin_randuri,
@@ -52,11 +53,16 @@ BEGIN
     RAISE EXCEPTION '20270229a revenire: necesita PG17 si READ COMMITTED';
   END IF;
   SELECT setting || '/' || source INTO v_plafon FROM pg_catalog.pg_settings WHERE name = 'transaction_timeout';
-  IF v_plafon IS DISTINCT FROM '5000/session' OR current_setting('gazpet.plafon_tranzactie', true) IS DISTINCT FROM '5000:' || txid_current() THEN
-    RAISE EXCEPTION '20270229a revenire: PLAFON_TRANZACTIE lipsa (cerut 5000/session: livrare_migrare.sh --plafon-tranzactie-ms 5000)';
+  IF v_plafon IS DISTINCT FROM '15000/session' OR current_setting('gazpet.plafon_tranzactie', true) IS DISTINCT FROM '15000:' || txid_current() THEN
+    RAISE EXCEPTION '20270229a revenire: PLAFON_TRANZACTIE lipsa (cerut 15000/session: livrare_migrare.sh --plafon-tranzactie-ms 15000 --plafon-extins)';
   END IF;
   PERFORM set_config('lock_timeout', '100ms', true);
   PERFORM set_config('search_path', 'public, pg_temp', true);
+  IF NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = pg_my_temp_schema() AND c.relkind = 'r' AND c.relname ~ '^ag_ina_[0-9a-f]{16}$'
+                    AND c.xmin::text = (txid_current() % 4294967296)::text
+                    AND (SELECT count(*) FROM pg_locks l WHERE l.relation = c.oid AND l.pid = pg_backend_pid() AND l.granted) > 0) THEN
+    RAISE EXCEPTION '20270229a revenire: AMPRENTA_GLOBALA_LIPSA: revenirea cere amprenta globala L15 v2 a runnerului (--amprenta-globala + --diferente-globale); nimic schimbat';
+  END IF;
   IF to_regclass('public.sud_buletin_randuri') IS NULL OR to_regclass('public.sud_coordonate') IS NULL OR to_regclass('public.sud_suduri_eliminate') IS NULL
      -- normalizatorul = EXACT corpul v3.3 al migrării, cu atributele lui (INVOKER, IMMUTABLE, plpgsql, cale, proprietar, EXECUTE doar authenticated)
      OR NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang
@@ -257,13 +263,13 @@ BEGIN
      OR coalesce(current_setting('gazpet.v33_amprenta', true), '') !~ '^[0-9a-f]{32}$' THEN
     RAISE EXCEPTION '20270229a revenire post: obiectele sud_ / fn_sud_ (in afara normalizatorului) s-au schimbat';
   END IF;
-  -- datele: TOATE rândurile = v3.2 (ca înainte de migrare)
+  -- datele (r4): rândurile 'nepotrivit' și cele scrise de revenire = v3.2; rândurile 'ok' nu se ating (revenirea refuză cât există chei v3.3 în ele)
   SELECT count(*) INTO v_n
     FROM public.sud_buletin_randuri r
     JOIN public.sud_buletine b ON b.id = r.buletin_id
     JOIN public.executie_tronsoane t ON t.id = b.tronson_id
     CROSS JOIN LATERAL (SELECT public.fn_sud_cod_normalizeaza(r.cod_raw, public.fn_sud_tronson_nr(t.cod)) AS n) x
-   WHERE (r.stare_cod, r.motiv_cod, r.tronson_nr, r.nr, r.sufix, r.refacuta, r.remediere::integer, r.cheie)
+   WHERE (r.stare_cod = 'nepotrivit' OR r.xmin::text = (txid_current() % 4294967296)::text) AND (r.stare_cod, r.motiv_cod, r.tronson_nr, r.nr, r.sufix, r.refacuta, r.remediere::integer, r.cheie)
          IS DISTINCT FROM (x.n->>'stare', x.n->>'motiv', CASE WHEN x.n->>'stare' = 'ok' THEN (x.n->>'tronson')::integer END,
                            CASE WHEN x.n->>'stare' = 'ok' THEN (x.n->>'nr')::integer END, coalesce(x.n->>'sufix', ''),
                            coalesce((x.n->>'refacuta')::boolean, false), coalesce((x.n->>'remediere')::integer, 0), x.n->>'cheie');

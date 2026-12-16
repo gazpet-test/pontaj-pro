@@ -121,14 +121,22 @@ BEGIN
   LOCK TABLE public.sud_buletin_randuri IN ACCESS EXCLUSIVE MODE NOWAIT;
   PERFORM set_config('gazpet.lock_puternic_la', round(extract(epoch FROM clock_timestamp()) * 1000000)::bigint::text, true);
   RAISE NOTICE '20270229a: lock la % ms de la BEGIN (1 incercari, NOWAIT)', round(extract(epoch FROM clock_timestamp() - now()) * 1000);
-  -- preflight pe datele live (L14): TOATE rândurile = normalizatorul v3.2 de acum pe cod_raw + tronsonul buletinului (aceeași atribuire ca confirmarea).
-  -- Altfel datele s-au decalat față de normalizator (ex. tronson redenumit după confirmare) și „cheile nu se schimbă” n-ar mai fi dovedit: refuz.
+  -- preflight pe datele live (L14), r4 (16.12.2026: proba pe producție a depășit 15 s — o trecere completă cu normalizatorul = 4,5 s pe 10.064 de
+  -- rânduri, de două ori): se verifică DOAR rândurile pe care migrarea le poate atinge. (1) rândurile 'nepotrivit' (singurele re-normalizate)
+  -- = normalizatorul v3.2 de acum (aceeași atribuire ca confirmarea); (2) niciun rând 'ok' nu are un text în forma v3.3 (curățat ca normalizatorul):
+  -- v3.2 le refuză, deci un astfel de rând 'ok' ar fi o derivă. Rândurile 'ok' NU se ating: postcondiția le cere octet cu octet (md5 + xmin).
+  -- Că v3.3 = v3.2 pe orice text care nu e formă v3.3 e dovedit de proba de paritate (scripts/pglite/test_ndt_import_cod_local.mjs, ~90.000 de coduri).
+  SELECT count(*) INTO v_n FROM public.sud_buletin_randuri r
+   WHERE r.stare_cod = 'ok' AND (btrim(regexp_replace(regexp_replace(upper(btrim(coalesce(r.cod_raw, ''))), '^(?:GAZPET\s+INSTAL|GAZPET)\s+', ''), '\s+', ' ', 'g')) ~ '^T(?:R)? ?-? ?([0-9]{1,3}) ?-? ?S ?-? ?([0-9]{1,5}) ?/ ?([A-QS-Z]) ?NOU$' OR btrim(regexp_replace(regexp_replace(upper(btrim(coalesce(r.cod_raw, ''))), '^(?:GAZPET\s+INSTAL|GAZPET)\s+', ''), '\s+', ' ', 'g')) ~ '^T(?:R)? ?-? ?([0-9]{1,3}) ?-? ?(?:SX ?-? ?([0-9]{1,5}) ?NOU|S ?-? ?([0-9]{1,5})#SXNOU)$');
+  IF v_n > 0 THEN
+    RAISE EXCEPTION '20270229a: % randuri ok au deja un text in forma v3.3 (deriva fata de v3.2); decizie umana inainte; nimic schimbat', v_n;
+  END IF;
   SELECT count(*) INTO v_n
     FROM public.sud_buletin_randuri r
     JOIN public.sud_buletine b ON b.id = r.buletin_id
     JOIN public.executie_tronsoane t ON t.id = b.tronson_id
     CROSS JOIN LATERAL (SELECT public.fn_sud_cod_normalizeaza(r.cod_raw, public.fn_sud_tronson_nr(t.cod)) AS n) x
-   WHERE (r.stare_cod, r.motiv_cod, r.tronson_nr, r.nr, r.sufix, r.refacuta, r.remediere::integer, r.cheie)
+   WHERE r.stare_cod = 'nepotrivit' AND (r.stare_cod, r.motiv_cod, r.tronson_nr, r.nr, r.sufix, r.refacuta, r.remediere::integer, r.cheie)
          IS DISTINCT FROM (x.n->>'stare', x.n->>'motiv', CASE WHEN x.n->>'stare' = 'ok' THEN (x.n->>'tronson')::integer END,
                            CASE WHEN x.n->>'stare' = 'ok' THEN (x.n->>'nr')::integer END, coalesce(x.n->>'sufix', ''),
                            coalesce((x.n->>'refacuta')::boolean, false), coalesce((x.n->>'remediere')::integer, 0), x.n->>'cheie');
@@ -384,13 +392,14 @@ BEGIN
                     AND p.proacl::text = '{postgres=X/postgres,authenticated=X/postgres}') THEN  -- r2: ACL-ul EXACT (păstrat de CREATE OR REPLACE)
     RAISE EXCEPTION '20270229a post: normalizatorul nu e corpul din aceasta migrare (sau atributele / drepturile s-au schimbat)';
   END IF;
-  -- DATELE: TOATE rândurile = v3.3 pe cod_raw + tronsonul buletinului (rândurile 'ok' erau = v3.2 în preflight și n-au fost atinse → v3.2 = v3.3 pe ele)
+  -- DATELE (r4): rândurile 'nepotrivit' și cele scrise de această tranzacție (re-normalizate) = v3.3; rândurile 'ok' de dinainte: octet cu octet,
+  -- neatinse (mai jos, md5 + xmin) — pe ele v3.3 = v3.2 (paritatea dovedită; niciunul nu are formă v3.3, verificat în preflight)
   SELECT count(*) INTO v_n
     FROM public.sud_buletin_randuri r
     JOIN public.sud_buletine b ON b.id = r.buletin_id
     JOIN public.executie_tronsoane t ON t.id = b.tronson_id
     CROSS JOIN LATERAL (SELECT public.fn_sud_cod_normalizeaza(r.cod_raw, public.fn_sud_tronson_nr(t.cod)) AS n) x
-   WHERE (r.stare_cod, r.motiv_cod, r.tronson_nr, r.nr, r.sufix, r.refacuta, r.remediere::integer, r.cheie)
+   WHERE (r.stare_cod = 'nepotrivit' OR r.xmin::text = (txid_current() % 4294967296)::text) AND (r.stare_cod, r.motiv_cod, r.tronson_nr, r.nr, r.sufix, r.refacuta, r.remediere::integer, r.cheie)
          IS DISTINCT FROM (x.n->>'stare', x.n->>'motiv', CASE WHEN x.n->>'stare' = 'ok' THEN (x.n->>'tronson')::integer END,
                            CASE WHEN x.n->>'stare' = 'ok' THEN (x.n->>'nr')::integer END, coalesce(x.n->>'sufix', ''),
                            coalesce((x.n->>'refacuta')::boolean, false), coalesce((x.n->>'remediere')::integer, 0), x.n->>'cheie');
