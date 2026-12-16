@@ -1,4 +1,6 @@
--- REVENIRE 20270229b_izometrie_porti_supabase_cale. Versiunea 20270229130001. NEAPLICAT. Runner: scripts/livrare_migrare.sh --plafon-tranzactie-ms 5000 (fără amprenta globală, ca 20270220a).
+-- REVENIRE 20270229b_izometrie_porti_supabase_cale. Versiunea 20270229130001. NEAPLICAT. Runner: scripts/livrare_migrare.sh --plafon-tranzactie-ms 15000 --plafon-extins --amprenta-globala <md5> --diferente-globale
+--   supabase/revenire/20270229b_izometrie_porti_supabase_cale_ROLLBACK.l15.tsv (manifest generat pe clonă cu 20270229b aplicată). Plafonul EXTINS
+--   (16.12.2026): revenirea cheamă poarta de 2 ori (înainte verzi, după roșii exact) — ~2,6 s pe apel pe producție, ~5,3 s > 5000 ms.
 -- Repune corpul porții de dinainte (20270220a, md5 0088ce5c…, VERBATIM, citit de pe producție 16.12.2026) și recalculează ștampilele: porțile redevin
 --   ROȘII cu cele 3 lipsuri ale platformei (cât timp calea platformei e cea nouă). Refuză dacă poarta nu e EXACT cea pusă de 20270229b sau dacă porțile
 --   nu sunt verzi înainte (derivă neanalizată).
@@ -16,8 +18,8 @@ BEGIN
     RAISE EXCEPTION '20270229b: necesita PG17 si READ COMMITTED';
   END IF;
   SELECT setting || '/' || source INTO v_plafon FROM pg_catalog.pg_settings WHERE name = 'transaction_timeout';
-  IF v_plafon IS DISTINCT FROM '5000/session' OR current_setting('gazpet.plafon_tranzactie', true) IS DISTINCT FROM '5000:' || txid_current() THEN
-    RAISE EXCEPTION '20270229b: PLAFON_TRANZACTIE lipsa: % (cerut 5000/session pus de runner)', coalesce(v_plafon, 'lipsa');
+  IF v_plafon IS DISTINCT FROM '15000/session' OR current_setting('gazpet.plafon_tranzactie', true) IS DISTINCT FROM '15000:' || txid_current() THEN
+    RAISE EXCEPTION '20270229b: PLAFON_TRANZACTIE lipsa: % (cerut 15000/session: livrare_migrare.sh --plafon-tranzactie-ms 15000 --plafon-extins)', coalesce(v_plafon, 'lipsa');
   END IF;
   PERFORM set_config('lock_timeout', '100ms', true);
   PERFORM set_config('search_path', 'public, pg_temp', true);
