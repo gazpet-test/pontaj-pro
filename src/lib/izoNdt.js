@@ -100,6 +100,19 @@ const RE_SPATII_SQL = new RegExp(`${SP_SQL}+`, 'g')
 const btrimSql = s => s.replace(/^ +| +$/g, '')
 const curataCaSql = brut => btrimSql(btrimSql(brut).toUpperCase().replace(RE_PREFIX_SQL, '').replace(RE_SPATII_SQL, ' '))
 
+// v3.3 (20270229a): sudurile NOI de pe T10 — A) T<t>S<nr>/<L>NOU (L fără R), B) T<t>SX<nr>NOU și C) cheia canonică citită înapoi T<t>S<nr>#SXNOU;
+// pe textul curățat EXACT ca SQL-ul (curataCaSql: spațiul simplu), încercate primele, disjuncte de tot ce citea v3.2
+const RE_V33_A = /^T(?:R)? ?-? ?([0-9]{1,3}) ?-? ?S ?-? ?([0-9]{1,5}) ?\/ ?([A-QS-Z]) ?NOU$/
+const RE_V33_B = /^T(?:R)? ?-? ?([0-9]{1,3}) ?-? ?(?:SX ?-? ?([0-9]{1,5}) ?NOU|S ?-? ?([0-9]{1,5})#SXNOU)$/
+function citesteV33(codRaw) {
+  const s = curataCaSql(String(codRaw ?? ''))
+  let m = s.match(RE_V33_A)
+  if (m) return { tronson: Number(m[1]), nr: Number(m[2]), serie: 'S', sufix: `/${m[3]}NOU`, inlocuieste: `T${Number(m[1])}S${Number(m[2])}/${m[3]}` }
+  m = s.match(RE_V33_B)
+  if (m) { const nr = Number(m[2] ?? m[3]); return { tronson: Number(m[1]), nr, serie: 'SX', sufix: '#SXNOU', inlocuieste: `T${Number(m[1])}S${nr}#SX` } }
+  return null
+}
+
 /** Motivul refuzului unui cod pe care nici v3, nici v3.1, nici v3.2 nu-l citesc (aceeași ordine ca SQL-ul): TD → „@” → „#” → format;
  *  v3.2: pe 'format' / 'td_format', un cod cu „/” primește motivul „/k” (fără număr → număr → literă → altă formă) — r3: DOAR pe textul care
  *  trece garda (g; atunci `s` = curățarea SQL), altfel rămâne motivul v3.1. */
@@ -168,6 +181,18 @@ export function normalizeazaRandBuletin(codRaw, tronsonCtx) {
   const rez = { stare: 'nepotrivit', cheie: null, cod: null, tronson: null, nr: null, sufix: '', serie: null, inlocuieste: null, refacuta: false, remediere: 0, motiv: null, original }
   const tCtx = tronsonNr(tronsonCtx)
   if (tCtx === null) { rez.motiv = 'fara_tronson_context'; return rez }
+  // v3.3: formele noi de pe T10 se încearcă primele (ca SQL-ul; disjuncte de tot ce citea v3.2)
+  const v33 = citesteV33(codRaw)
+  if (v33) {
+    if (v33.tronson <= 0) { rez.motiv = 'tronson'; return rez }
+    if (v33.nr <= 0) { rez.motiv = 'numar'; return rez }
+    Object.assign(rez, { tronson: v33.tronson, nr: v33.nr, sufix: v33.sufix, serie: v33.serie, inlocuieste: v33.inlocuieste })
+    if (v33.tronson !== tCtx) { rez.motiv = 'alt_tronson'; return rez }
+    rez.stare = 'ok'
+    rez.cheie = cheieSudura({ tronson: v33.tronson, nr: v33.nr, sufix: v33.sufix })
+    rez.cod = formatSudura({ tronson: v33.tronson, nr: v33.nr, sufix: v33.sufix }, { prefix: 'T' })
+    return rez
+  }
   const n = normalizeazaSudura(codRaw, { tronson: tCtx, mod: 'legacy' })
   let tronson, nr, sufix, serie = 'S', refacuta, remediere, localizare = null, k = null
   if (n.stare === 'ok') {
@@ -215,9 +240,9 @@ export function normalizeazaRandBuletin(codRaw, tronsonCtx) {
 }
 
 // cheia internă cu serie și / sau traversare: „T10S1#SA…”, „T10S1#SW@TD14…”, „T10S5@TD14” (serverul) sau „10|1|#SA…” (ecranul)
-const RE_COD_MARCAT = /^T(\d{1,3})S(\d{1,5})(?:#(S[AWR]))?(?:@(TD[1-9]\d{0,2}))?(.*)$/
-const RE_CHEIE_MARCATA = /^(\d{1,3})\|(\d{1,5})\|(?:#(S[AWR]))?(?:@(TD[1-9]\d{0,2}))?(.*)$/
-const RE_CHEIE_JS = /^(\d{1,3})\|(\d{1,5})\|((?:#S[AWR])?(?:@TD[1-9]\d{0,2})?[A-Z0-9/]*)$/
+const RE_COD_MARCAT = /^T(\d{1,3})S(\d{1,5})(?:#(S[AWRX]))?(?:@(TD[1-9]\d{0,2}))?(.*)$/
+const RE_CHEIE_MARCATA = /^(\d{1,3})\|(\d{1,5})\|(?:#(S[AWRX]))?(?:@(TD[1-9]\d{0,2}))?(.*)$/
+const RE_CHEIE_JS = /^(\d{1,3})\|(\d{1,5})\|((?:#S[AWRX])?(?:@TD[1-9]\d{0,2})?[A-Z0-9/]*)$/
 /**
  * Forma pentru OM a codului unei suduri (doar afișare, niciodată cheie): traversarea și seria din sufixul intern se pun înaintea numărului —
  * „T10S1#SA” / „10|1|#SA” → „T10 SA1”, „T10S1#SAA” → „T10 SA1A”, „T7S20#SR” → „T7 SR20”; v3.1: „T10S1#SW@TD14” → „T10 TD14 SW1”,
