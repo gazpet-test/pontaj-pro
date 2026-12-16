@@ -76,6 +76,10 @@ BEGIN
   END IF;
   PERFORM set_config('gazpet.v33_amprenta', pg_temp.v33_tmp_amprenta(), true);
   LOCK TABLE public.sud_buletin_randuri IN ACCESS EXCLUSIVE MODE NOWAIT;
+  -- r6 (Jakarinos r5): sursele tronsonului folosit de verificarea completă (sud_buletine.tronson_id, executie_tronsoane.cod) se fixează până la COMMIT:
+  -- SHARE (oprește orice INSERT / UPDATE / DELETE concurent, lasă citirile), NOWAIT (ocupat = 55P03, nimic schimbat); ordinea: randuri → buletine → tronsoane
+  LOCK TABLE public.sud_buletine IN SHARE MODE NOWAIT;
+  LOCK TABLE public.executie_tronsoane IN SHARE MODE NOWAIT;
   LOCK TABLE public.sud_suduri_eliminate, public.sud_coordonate IN SHARE MODE NOWAIT;
   IF to_regclass('public.izo_suduri') IS NOT NULL THEN
     LOCK TABLE public.izo_suduri IN SHARE MODE NOWAIT;
@@ -286,6 +290,14 @@ BEGIN
                            CASE WHEN x.n->>'stare' = 'ok' THEN (x.n->>'nr')::integer END, coalesce(x.n->>'sufix', ''),
                            coalesce((x.n->>'refacuta')::boolean, false), coalesce((x.n->>'remediere')::integer, 0), x.n->>'cheie');
   IF v_n > 0 THEN RAISE EXCEPTION '20270229a revenire post: % randuri nu corespund normalizatorului v3.2', v_n; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_locks l WHERE l.relation = 'public.sud_buletin_randuri'::regclass AND l.pid = pg_backend_pid()
+                   AND l.mode = 'AccessExclusiveLock' AND l.granted) THEN
+    RAISE EXCEPTION '20270229a revenire post: lock-ul ACCESS EXCLUSIVE pe sud_buletin_randuri nu mai e tinut';
+  END IF;
+  IF (SELECT count(*) FROM pg_locks l WHERE l.pid = pg_backend_pid() AND l.granted AND l.mode = 'ShareLock'
+        AND l.relation IN ('public.sud_buletine'::regclass, 'public.executie_tronsoane'::regclass)) <> 2 THEN
+    RAISE EXCEPTION '20270229a revenire post: lock-urile SHARE pe sud_buletine / executie_tronsoane (sursele tronsonului) nu mai sunt tinute';
+  END IF;
   IF current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270229a_izometrie_cod_sudura_v33_ROLLBACK:' || txid_current() THEN
     RAISE EXCEPTION '20270229a revenire: garda final invalida';
   END IF;
