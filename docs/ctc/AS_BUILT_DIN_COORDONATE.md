@@ -1,6 +1,6 @@
 # Generator „AS-BUILT din coordonate” (plan de situație + profil longitudinal) din ERP — specificație
 
-Cererea owner-ului, 16.12.2026: pozițiile „Plan as-built / traseu executat” și „Profil longitudinal” din cartea tehnică să poată fi generate din ERP. Document de pornire: descrie modelul, sursele și regulile; **nu conține decizii închise** — cele de la „De lămurit” se hotărăsc înainte de cod.
+Cererea owner-ului, 16.12.2026: pozițiile „Plan as-built / traseu executat” și „Profil longitudinal” din cartea tehnică să poată fi generate din ERP. Document de pornire: descrie modelul, sursele și regulile. Răspunsurile CTC din 17.12.2026 sunt incluse; rămân deschise trei puncte care depind de beneficiar (formatul foilor, confirmarea semnatarilor, acceptarea planșei din ERP) și alegerea pentru fundal.
 Repo public: fără nume, coordonate, serii sau coduri reale; cifrele de mai jos sunt numere de control de pe tronsonul-etalon, nu date.
 
 ## Modelul (planșa de șantier, tronsonul-etalon)
@@ -27,13 +27,14 @@ Un tabel pe tronson: număr curent, sudură, X, Y, Z (metri; Stereo 70; cote MN7
 | Punctele (sudură, X, Y, Z) | coordonatele active ale tronsonului, după încărcare și confirmare | fișierul de coordonate pe fiecare tronson, de la CTC |
 | Ordinea pe traseu | lanțul de suduri din pachete | — |
 | Etichetele punctelor | codul sudurii, afișat cu `etichetaSudura()` | — |
-| Distanțe parțiale / cumulate | calculate din coordonate (vezi „De lămurit” nr. 2) | — |
-| Cote | Z din coordonate | ce reprezintă Z (nr. 1) |
+| Distanțe parțiale / cumulate | calculate din coordonate, în plan (răspuns CTC) | — |
+| Cote | Z din coordonate = cota conductei (răspuns CTC) | reperul: generatoare superioară sau ax |
 | Km | km-ul din pachet, ca rând suplimentar opțional | — |
 | Denumirea obiectivului, lot, tronson | cartea | — |
 | Numărul proiectului tehnic, beneficiarul, constructorul | — (nu sunt în ERP) | câmpuri scrise în fereastră, ținute minte pe carte |
 | Numele din cartuș și semnăturile | — | rubrici goale (ca la celelalte generatoare: se semnează pe hârtie) |
-| Fundal topografic | — | nu există; vezi nr. 3 |
+| Fundal topografic | — | cerut de CTC; fișier georeferențiat din ridicarea topo (nr. 3) |
+| Subtraversări (denumire, tip, km) | CTC → Subtraversări | — |
 
 ## Reguli de verificare față de pachet (înainte de generare)
 Fereastra arată rezumatul; orice abatere se vede, nimic nu se corectează tăcut.
@@ -47,26 +48,30 @@ Fereastra arată rezumatul; orice abatere se vede, nimic nu se corectează tăcu
 
 ## Ieșirea
 - **PDF vectorial**, generat în browser (jsPDF, deja în proiect; fără html2canvas pentru desen — liniile și textele se scriu direct, ca să rămână lizibile la mărire și la tipărire).
-- **Foi**: aceeași împărțire ca modelul — înălțime 297 mm, lungime după traseu la 1:1000, cu limită pe foaie (propus 1,6 m, ca modelul) și numerotare „planșa i / n”; alternativ A3 standard (420 × 297), cu mai multe foi — vezi nr. 4.
+- **Foi**: aceeași împărțire ca modelul — înălțime 297 mm, lungime după traseu la 1:1000, cu limită pe foaie (propus 1,6 m, ca modelul) și numerotare „planșa i / n”; alternativ A3 standard (420 × 297), cu mai multe foi — vezi nr. 4 (deschis); dimensiunile sunt parametri.
 - **Pe foaie**: plan sus (traseul rotit astfel încât să curgă de la stânga la dreapta, cu nordul desenat), profil jos, tabelul cu 4 rânduri aliniat pe verticalele punctelor, bara de scară, sistemele, schema de dispunere, cartușul.
 - **Tabel-anexă** (pagini A4, la final sau fișier separat): nr., sudură, X, Y, Z, distanță parțială, distanță cumulată, km din pachet, elementul (serie, tip, lungime). Acesta e „echivalentul minim”, util și dacă planșa rămâne cea din AutoCAD.
 - **Unde**: „⚙ Din ERP” pe pozițiile generale „Plan as-built / traseu executat” și „Profil longitudinal”. Planul și profilul fiind pe aceeași planșă, propunerea e un singur document pus pe prima poziție și aceeași generare disponibilă pe a doua (sau a doua marcată „vezi poziția …”) — vezi nr. 6. Tronsoanele: un PDF cu toate tronsoanele care au coordonate confirmate, în ordine; cele fără coordonate apar în rezumat ca lipsă.
 - Ciornă nesemnată, ca la celelalte generatoare; nicio scriere în afara atașării pe poziție.
 
-## De lămurit (cu beneficiarul / CTC) înainte de cod
-1. **Cotele**: rândul „cote existente” și Z din fișier sunt cota terenului sau a conductei (generatoarea superioară / ax)? Modelul are un singur rând de cote. Dacă beneficiarul cere și cota terenului și adâncimea de pozare, ele nu există în ERP și trebuie primite.
-2. **Distanțele din tabel**: în plan (orizontale) sau în spațiu? Parțiala din model pare lungimea elementului; de confirmat pe 2–3 valori.
-3. **Fundalul**: planșa fără fundal topografic (doar traseu, caroiaj, nord) e acceptată în cartea tehnică? Dacă se cere fundal (drumuri, ape, limite), ERP nu îl poate genera; rămâne planșa din AutoCAD.
-4. **Formatul foilor**: A3 extins ca modelul sau A3 standard pe mai multe foi; scările 1:1000 / 1:500 obligatorii sau orientative.
-5. **Semnăturile și numele din cartuș**: cine semnează (proiectant, RTE, diriginte) și dacă numele se tipăresc sau rămân rubrici goale. Poziția propusă: rubrici goale.
-6. **Două poziții, o planșă**: același fișier pe ambele poziții, sau a doua poziție „nu se aplică — inclus în planul as-built”.
-7. **Subtraversări, robinete, clase de locație**: se marchează pe plan / profil? (există în ERP)
-8. **Acceptarea**: beneficiarul acceptă planșa generată din ERP în locul celei din AutoCAD, sau ERP dă doar tabelul-anexă și verificarea, iar planșa rămâne a CTC?
+## Răspunsurile CTC (17.12.2026) și ce rămâne de lămurit
+Răspunsuri primite de la CTC-ul lucrării (prin coordonare); cele marcate „deschis” așteaptă beneficiarul.
+1. **Cotele** — răspuns: cota din profil este **a conductei**. Rândul din tabel se numește deci „cota conductei”; cota terenului și adâncimea de pozare nu se desenează (nu există în ERP). De confirmat doar reperul (generatoarea superioară sau axul) — se scrie în legendă.
+2. **Distanțele din tabel** — răspuns: **în plan** (orizontale). Parțiala = distanța în plan dintre două suduri vecine; cumulata = suma lor. Verificarea față de lungimea elementului (regula 4) rămâne pe distanța în spațiu, care e cea comparabilă cu lungimea țevii.
+3. **Fundalul topografic** — răspuns: **DA, se cere**. Consecință: planșa generată doar din coordonate (traseu, caroiaj, nord) NU e suficientă singură. ERP nu are și nu poate produce fundalul. Variante, de ales la decizie:
+   - a) fundalul vine ca fișier georeferențiat din ridicarea topografică (imagine cu colțuri în Stereo 70, sau desen vectorial exportat din AutoCAD ca PDF / DXF la scară cunoscută) și generatorul desenează traseul, punctele, profilul și tabelul peste el;
+   - b) planșa rămâne cea din AutoCAD, iar ERP livrează tabelul-anexă și verificările (regulile 1–7), eventual și stratul „traseu + puncte + profil” ca PDF de suprapus.
+   Fără un fundal primit ca fișier, varianta a) nu se poate face.
+4. **Formatul foilor** — deschis: beneficiarul nu a comunicat formatul. Până atunci se păstrează cel al modelului (297 mm înălțime, lungime după traseu, 1:1000 / 1:500), cu dimensiunile ca parametri, nu fixe în cod.
+5. **Semnăturile** — răspuns: semnează proiectantul, dirigintele de șantier și RTE; de confirmat de beneficiar. Cartușul păstrează cele trei rubrici; numele rămân rubrici goale până la confirmare.
+6. **Două poziții, o planșă** — deschis (CTC a cerut lămuriri despre cele două poziții): propunerea rămâne același fișier pe „Plan as-built / traseu executat” și pe „Profil longitudinal”, pentru că modelul le are pe aceeași foaie.
+7. **Subtraversările** — răspuns: se marchează, **cu culori diferite**. Sursa: subtraversările din CTC (denumire, tip, km de început și de sfârșit) — porțiunea de traseu și de profil dintre cele două km se desenează în culoarea tipului (de ex. foraj / șanț deschis), cu denumirea alături și legendă de culori. Culorile trebuie să rămână distincte și la tipărire alb-negru (tip de linie diferit pe lângă culoare). Robinetele și clasele de locație: neconfirmate, rămân opționale.
+8. **Acceptarea de către beneficiar** — deschis: nu se știe încă dacă beneficiarul acceptă planșa generată din ERP. De aceea prima livrare utilă, independentă de răspuns, este tabelul-anexă + verificările.
 
 ## Pași propuși
 1. CTC: fișierul de coordonate pe fiecare tronson, în forma etalonului.
 2. Încărcarea lor din „Coordonate & clase”, cu previzualizare și acord (date de Izometrie), începând cu tronsonul-etalon — fără cod nou; arată imediat abaterile de la regulile 1–7.
-3. Răspunsurile la „De lămurit”.
+3. Răspunsurile rămase deschise (beneficiar) și alegerea a) / b) pentru fundal.
 4. Cod (sesiunea de programare, PR separat): logica pură (împărțirea pe foi, transformarea plan / profil, tabelul, verificările) cu teste; desenul PDF; fereastra „Din ERP”. Etalon de acceptare: planșa generată pe tronsonul-etalon, suprapusă peste cea din AutoCAD (aceleași puncte, aceleași distanțe cumulate în limita rotunjirii).
 5. Fără migrare în prima etapă: se citesc tabelele existente. Câmpurile de cartuș ținute minte pe carte pot cere o coloană sau o cheie de configurare — de hotărât la cod.
 
