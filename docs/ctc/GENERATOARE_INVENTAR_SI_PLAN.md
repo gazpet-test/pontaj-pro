@@ -82,6 +82,15 @@ Fiecare felie: specificație în PR draft → cod la sesiunea de programare (luc
 
 În paralel, fără cod: introducerea subtraversărilor în registru; importul execuțiilor de sudură; încărcarea coordonatelor; configurarea registrului PVLA pe carte.
 
+## 6a. Cerința CTC (17.12.2026): ieșirea în Word, pilot pe un tronson
+CTC-ul lucrării a confirmat direcția: toate procesele-verbale ale unui tronson ca **ciorne generate, în Word (DOCX)**, nu scanurile lui; documentul generat se tipărește și se ștampilează. Tronsonul-pilot: T2, pentru toate PV-urile.
+- **Formatul**: PV-urile de lucrări ascunse ies ca DOCX pe formularul real (calea din `S4_PVLA.md` §3.1; funcția `genereazaPvlaDocx` există și e deterministă). PDF-ul rămâne pentru documentele-tabel (tabel suduri, VT, PV izolație / protecție, PVRC) și pentru scanul semnat pus pe poziție. Consecință pentru felia 5: poziția cărții ține scanul semnat; DOCX-ul e artefactul de tipărit, păstrat în registru. Generatoarele PDF „cu texte pe rând” (pat, montaj fir, foraj) nu se extind.
+- **Pilotul T2**, în doi pași:
+  1. **Probă cu uneltele existente, în afara ecranului** (fără cod nou, fără scrieri în ERP): PV-urile T2 din dosarul „la SL” → parserul de import (`scripts/ctc/pvla_import`, `pvlaIstoric.js`) → date → `scripts/ctc/pvla_docx` → DOCX-uri ciornă pe faze (culoar, șanț, pat, montaj fir, sablare, izolare suduri, astupare; pe T2 pozițiile lor au azi 48 de pagini). Arată CTC-ului exact cum vor ieși documentele și scoate la iveală ce nu citește parserul. Cere șablonul pregătit din formularul real (unealta `sablon.mjs`) și aprobat de CTC.
+  2. **Din ERP**: aceleași PV-uri importate în registru (felia 4) și emise din fila „📝 PVLA” (felia 3), cu seria, semnatarii și textele aprobate.
+- **Estimare** (orientativă): pasul 1 — 1–2 zile de lucru pe date; pasul 2 — depinde de feliile 3 și 4 (fiecare „L”: specificație, cod, review, migrare / aplicare cu acord), realist 1–2 săptămâni până la primul PV emis din ecran, dacă deciziile de configurare (seria, textele, semnatarii) vin repede.
+- Pilotul nu înlocuiește nimic pe pozițiile T2 până la acordul CTC pe previzualizare (regula de înlocuire).
+
 ## 7. Tipar pentru alte cărți (Lot 2 și următoarele)
 Inventarul se reface din șablonul cărții: aceleași 16 tipuri pe tronson și aceleași grupe generale. Pentru o carte nouă ordinea e inversă față de Lot 1: registrul PVLA configurat de la început (seria, textele, semnatarii), PV-urile emise în ziua fazei, coordonatele încărcate pe măsură ce vin — importul istoricului nu mai e necesar decât pentru ce s-a făcut înainte de pornire.
 
