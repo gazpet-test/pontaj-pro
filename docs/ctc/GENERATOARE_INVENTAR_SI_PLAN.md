@@ -94,8 +94,8 @@ CTC-ul lucrării a confirmat direcția: toate procesele-verbale ale unui tronson
 ## 7. Tipar pentru alte cărți (Lot 2 și următoarele)
 Inventarul se reface din șablonul cărții: aceleași 16 tipuri pe tronson și aceleași grupe generale. Pentru o carte nouă ordinea e inversă față de Lot 1: registrul PVLA configurat de la început (seria, textele, semnatarii), PV-urile emise în ziua fazei, coordonatele încărcate pe măsură ce vin — importul istoricului nu mai e necesar decât pentru ce s-a făcut înainte de pornire.
 
-## 8. Decizii cerute owner-ului
-1. **Fundalul as-built** (CTC a răspuns că fundalul topografic se cere): **A)** CTC dă fundalul ca fișier georeferențiat (export din programul de desen, la scară, în Stereo 70) și ERP desenează traseul, punctele, profilul și tabelul peste el — planșa iese din ERP; **B)** planșa rămâne cea desenată de CTC, iar ERP dă tabelul-anexă și verificările. Recomandare: **A ca țintă, cu B ca primă livrare** (tabelul și verificările sunt utile în ambele cazuri și nu depind de acceptul beneficiarului).
-2. **Drumul PVLA**: registrul (feliile 3–5) ca drum unic — recomandat — sau, ca scurtătură, tipuri noi la generatorul cu texte pe rând (rapid, dar omul retastează și rămân două surse).
-3. **Schema izometrică**: centralizatorul PDF acum, planșa desenată ulterior — sau ambele din prima.
-4. **Ordinea**: cea din tabel, sau pistonarea / as-built-ul înaintea NDT și a schemei.
+## 8. Deciziile owner-ului (17.12.2026)
+1. **Fundalul as-built: varianta A** — CTC dă fundalul topografic ca fișier georeferențiat și planșa iese din ERP (formatul: `AS_BUILT_DIN_COORDONATE.md`, punctul 3). Tabelul-anexă și verificările rămân prima livrare.
+2. **Pilotul T2 în Word: pornit.** Pasul 1 făcut în aceeași zi cu uneltele existente, fără cod nou și fără scrieri în ERP: 59 de PV-uri citite din documentul-sursă al tronsonului (44 cu tronsonul scris, 15 de subtraversare fără tronson în text), 8 fișiere DOCX pe faze, pe formularul real, câte un PV pe pagină; recitite cu același cititor, toate câmpurile sunt identice cu sursa (la 10 PV-uri rubrica „se poate trece la” era goală și a rămas cu punctele formularului). Constatări pentru feliile 3–4: numerele PV-urilor lipsesc din sursă la toate; subtraversările nu au tronsonul în text (cititorul le lasă „de verificat”); numărul de PV-uri din sursă diferă de numărul de pagini de pe pozițiile cărții (59 față de 48), deci la trecerea pe registru se reconciliază.
+3. **Ordinea feliilor**: cea din tabelul de la §6.
+4. Rămân deschise: drumul unic prin registru (recomandat, neinfirmat) și schema izometrică (centralizator PDF întâi).
