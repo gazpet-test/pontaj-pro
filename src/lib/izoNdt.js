@@ -113,6 +113,15 @@ function citesteV33(codRaw) {
   return null
 }
 
+// v3.4 (20270229c): seria „SCP” — A) T<t>SCP<nr> cu remedierea opțională R / R<k> și B) cheia canonică citită înapoi T<t>S<nr>#SCP; pe textul
+// curățat EXACT ca SQL-ul, încercată după v3.3, disjunctă de tot ce citea v3.3 (forma minimă: litera, „/k”, BIS / NOU, forma scurtă = refuz, ca azi)
+const RE_V34 = /^T(?:R)? ?-? ?([0-9]{1,3}) ?-? ?(?:SCP ?-? ?([0-9]{1,5})( ?R([0-9])?)?|S ?-? ?([0-9]{1,5})#SCP)$/
+function citesteV34(codRaw) {
+  const m = curataCaSql(String(codRaw ?? '')).match(RE_V34)
+  if (!m) return null
+  return { tronson: Number(m[1]), nr: Number(m[2] ?? m[5]), r: m[3] !== undefined, rCifra: m[4] ?? null }
+}
+
 /** Motivul refuzului unui cod pe care nici v3, nici v3.1, nici v3.2 nu-l citesc (aceeași ordine ca SQL-ul): TD → „@” → „#” → format;
  *  v3.2: pe 'format' / 'td_format', un cod cu „/” primește motivul „/k” (fără număr → număr → literă → altă formă) — r3: DOAR pe textul care
  *  trece garda (g; atunci `s` = curățarea SQL), altfel rămâne motivul v3.1. */
@@ -193,6 +202,20 @@ export function normalizeazaRandBuletin(codRaw, tronsonCtx) {
     rez.cod = formatSudura({ tronson: v33.tronson, nr: v33.nr, sufix: v33.sufix }, { prefix: 'T' })
     return rez
   }
+  // v3.4: seria „SCP” (după v3.3, ca SQL-ul; disjunctă de tot ce citea v3.3); remedierea ca la toate seriile (R = 1, R2…R9, R0 / R1 = ambiguu)
+  const v34 = citesteV34(codRaw)
+  if (v34) {
+    if (v34.tronson <= 0) { rez.motiv = 'tronson'; return rez }
+    if (v34.nr <= 0) { rez.motiv = 'numar'; return rez }
+    if (v34.r && (v34.rCifra === '0' || v34.rCifra === '1')) { rez.motiv = 'remediere_ambigua'; return rez }
+    const remediere = v34.r ? (v34.rCifra === null ? 1 : Number(v34.rCifra)) : 0
+    Object.assign(rez, { tronson: v34.tronson, nr: v34.nr, sufix: '#SCP', serie: 'SCP', inlocuieste: null, refacuta: remediere > 0, remediere })
+    if (v34.tronson !== tCtx) { rez.motiv = 'alt_tronson'; return rez }
+    rez.stare = 'ok'
+    rez.cheie = cheieSudura({ tronson: v34.tronson, nr: v34.nr, sufix: '#SCP' })
+    rez.cod = formatSudura({ tronson: v34.tronson, nr: v34.nr, sufix: '#SCP' }, { prefix: 'T' })
+    return rez
+  }
   const n = normalizeazaSudura(codRaw, { tronson: tCtx, mod: 'legacy' })
   let tronson, nr, sufix, serie = 'S', refacuta, remediere, localizare = null, k = null
   if (n.stare === 'ok') {
@@ -240,9 +263,9 @@ export function normalizeazaRandBuletin(codRaw, tronsonCtx) {
 }
 
 // cheia internă cu serie și / sau traversare: „T10S1#SA…”, „T10S1#SW@TD14…”, „T10S5@TD14” (serverul) sau „10|1|#SA…” (ecranul)
-const RE_COD_MARCAT = /^T(\d{1,3})S(\d{1,5})(?:#(S[AWRX]))?(?:@(TD[1-9]\d{0,2}))?(.*)$/
-const RE_CHEIE_MARCATA = /^(\d{1,3})\|(\d{1,5})\|(?:#(S[AWRX]))?(?:@(TD[1-9]\d{0,2}))?(.*)$/
-const RE_CHEIE_JS = /^(\d{1,3})\|(\d{1,5})\|((?:#S[AWRX])?(?:@TD[1-9]\d{0,2})?[A-Z0-9/]*)$/
+const RE_COD_MARCAT = /^T(\d{1,3})S(\d{1,5})(?:#(S(?:[AWRX]|CP)))?(?:@(TD[1-9]\d{0,2}))?(.*)$/
+const RE_CHEIE_MARCATA = /^(\d{1,3})\|(\d{1,5})\|(?:#(S(?:[AWRX]|CP)))?(?:@(TD[1-9]\d{0,2}))?(.*)$/
+const RE_CHEIE_JS = /^(\d{1,3})\|(\d{1,5})\|((?:#S(?:[AWRX]|CP))?(?:@TD[1-9]\d{0,2})?[A-Z0-9/]*)$/
 /**
  * Forma pentru OM a codului unei suduri (doar afișare, niciodată cheie): traversarea și seria din sufixul intern se pun înaintea numărului —
  * „T10S1#SA” / „10|1|#SA” → „T10 SA1”, „T10S1#SAA” → „T10 SA1A”, „T7S20#SR” → „T7 SR20”; v3.1: „T10S1#SW@TD14” → „T10 TD14 SW1”,
@@ -760,7 +783,7 @@ function cheiEliminate(eliminate, tCtx) {
       // și forma canonică (fără zerouri în față), altfel n-ar potrivi nicio sudură
       const canon = cheieSudura({ tronson: Number(m[1]), nr: Number(m[2]), sufix: m[3] }) === x
       // (seria „#SR” nu e refacere: „R”-ul se caută doar în restul sufixului, după marcajul seriei și al traversării „@TD<n>”, v3.1)
-      if (!canon || /R$/.test(m[3].replace(/^(?:#S[AWR])?(?:@TD\d+)?/, '')) || (tNr !== null && Number(m[1]) !== tNr)) out.invalide.push(x)
+      if (!canon || /R$/.test(m[3].replace(/^(?:#S(?:[AWRX]|CP))?(?:@TD\d+)?/, '')) || (tNr !== null && Number(m[1]) !== tNr)) out.invalide.push(x)
       else out.chei.add(x)
       continue
     }
