@@ -59,14 +59,14 @@ asteapta_lock(){ $Q -c "SELECT count(*) FROM pg_stat_activity WHERE wait_event_t
 [ "$(corp)" = "$V32" ] || pica "start: corpul nu e v3.3"
 fixture
 log "== MIGRARE I1: S2 ține deschisă o confirmare (rând scris, buletin FOR UPDATE) -> livrarea refuză 55P03"
-G=$(glob $M 20270229140000 $T); ( $Q -c "BEGIN; $(confirma 900021 T4SCP1) SELECT pg_sleep(8); ROLLBACK;" >/dev/null 2>&1 & ); sleep 2
+G=$(glob $M 20270229140000 $T); n55=$(grep -c "could not obtain lock" "$LOG"); $Q -c "BEGIN; $(confirma 900021 T4SCP1) SELECT pg_sleep(6); ROLLBACK;" >/dev/null 2>&1 & HP=$!; sleep 2
 run $M 20270229140000 $T $G; rc=$?; [ $rc -eq 10 ] || pica "I1 migrare: cod $rc (asteptat 10)"
-grep -q "could not obtain lock" "$LOG" || pica "I1 migrare: fara 55P03 in jurnal"; [ "$(corp)" = "$V32" ] || pica "I1: corp schimbat"; sleep 7
+[ "$(grep -c "could not obtain lock" "$LOG")" -gt "$n55" ] || pica "I1 migrare: fara 55P03 nou in jurnal"; [ "$(corp)" = "$V32" ] || pica "I1: corp schimbat"; wait $HP
 log "   ok: refuz 55P03, corp v3.3"
 
 log "== MIGRARE I1b: S2 ține deschisă o eliminare (tronson FOR UPDATE) -> livrarea refuză 55P03"
-G=$(glob $M 20270229140000 $T); ( $Q -c "BEGIN; $(elimina T4S82) SELECT pg_sleep(8); ROLLBACK;" >/dev/null 2>&1 & ); sleep 2
-run $M 20270229140000 $T $G; rc=$?; [ $rc -eq 10 ] || pica "I1b migrare: cod $rc"; [ "$(corp)" = "$V32" ] || pica "I1b: corp schimbat"; sleep 7
+G=$(glob $M 20270229140000 $T); n55=$(grep -c "could not obtain lock" "$LOG"); $Q -c "BEGIN; $(elimina T4S82) SELECT pg_sleep(6); ROLLBACK;" >/dev/null 2>&1 & HP=$!; sleep 2
+run $M 20270229140000 $T $G; rc=$?; [ $rc -eq 10 ] || pica "I1b migrare: cod $rc"; [ "$(corp)" = "$V32" ] || pica "I1b: corp schimbat"; [ "$(grep -c "could not obtain lock" "$LOG")" -gt "$n55" ] || pica "fara 55P03 nou in jurnal"; wait $HP
 log "   ok: refuz, corp v3.3"
 
 # I2 — bariera: runnerul pune lock_timeout = 1 s pe înregistrare, deci livrarea nu poate fi ținută deschisă din afară. Sesiunea E rulează
@@ -83,20 +83,23 @@ lockuri_E(){ $Q -c "SELECT string_agg(l.relation::regclass || ':' || l.mode, ','
   AND l.relation::regclass::text IN ('sud_buletin_randuri', 'sud_buletine', 'executie_tronsoane')"; }
 ASTEPTAT="executie_tronsoane:ExclusiveLock,sud_buletin_randuri:AccessExclusiveLock,sud_buletine:ExclusiveLock"
 bariera(){ # $1 fișier, $2 cod confirmat (buletin $3), $4 cod eliminat, $5 prefix ieșiri
-  extrage "$1" > "$J/$5_E.sql"; ( $Q -f "$J/$5_E.sql" > "$J/$5_E.out" 2>&1; echo "rc=$?" >> "$J/$5_E.out" ) & sleep 1.5
+  extrage "$1" > "$J/$5_E.sql"; ( $Q -f "$J/$5_E.sql" > "$J/$5_E.out" 2>&1; echo "rc=$?" >> "$J/$5_E.out" ) & PE=$!; sleep 1.5
   L=$(lockuri_E); log "   lock-uri ținute de E: $L"; [ "$L" = "$ASTEPTAT" ] || pica "$5: lock-urile E nu sunt cele asteptate"
-  ( $Q -c "$(confirma $3 $2)" > "$J/$5_conf.out" 2>&1 & ); ( $Q -c "$(elimina $4)" > "$J/$5_elim.out" 2>&1 & ); sleep 1
+  ( $Q -c "$(confirma $3 $2)" > "$J/$5_conf.out" 2>&1; echo "rc=$?" >> "$J/$5_conf.out" ) & P1=$!
+  ( $Q -c "$(elimina $4)" > "$J/$5_elim.out" 2>&1; echo "rc=$?" >> "$J/$5_elim.out" ) & P2=$!; sleep 1
   [ "$(asteapta_lock fn_sud_buletin_confirma)" = "1" ] || pica "$5: confirmarea nu asteapta lock"
   [ "$(asteapta_lock fn_sud_sudura_elimina)" = "1" ] || pica "$5: eliminarea nu asteapta lock"
   [ "$($Q -c "SELECT count(*) FROM sud_buletin_randuri WHERE buletin_id = $3")" = "0" ] || pica "$5: randul a aparut inainte de COMMIT"
   log "   confirmarea și eliminarea așteaptă la lock (înaintea normalizării)"
-  wait; sleep 1.5
+  wait $PE $P1 $P2
   grep -q "rc=0" "$J/$5_E.out" || pica "$5: sesiunea E a picat: $(tail -3 "$J/$5_E.out")"
   grep -qi "deadlock" "$J/$5_conf.out" "$J/$5_elim.out" && pica "$5: deadlock"; return 0
 }
 
 log "== MIGRARE I2: E ține lock-urile + normalizatorul v3.4 (din fișier); confirmarea + eliminarea așteaptă, apoi scriu cu v3.4"
 bariera $M T4SCP1 900022 T4SCP2 i2m
+grep -q "rc=0" "$J/i2m_conf.out" && ! grep -q ERROR "$J/i2m_conf.out" || pica "I2: confirmarea a picat: $(cat "$J/i2m_conf.out")"
+grep -q "rc=0" "$J/i2m_elim.out" && ! grep -q ERROR "$J/i2m_elim.out" || pica "I2: eliminarea a picat: $(cat "$J/i2m_elim.out")"
 [ "$(corp)" = "$V33" ] || pica "I2: corp nu e v3.4"
 [ "$(rand 900022)" = "ok|T4S1#SCP" ] || pica "I2: randul confirmat dupa COMMIT nu e v3.4: $(rand 900022) / $(cat "$J/i2m_conf.out")"
 [ "$($Q -c "SELECT cheie FROM sud_suduri_eliminate WHERE tronson_id = 900020")" = "T4S2#SCP" ] || pica "I2: eliminarea nu e v3.4: $(cat "$J/i2m_elim.out")"
@@ -108,7 +111,8 @@ bariera $R T4SCP2 900023 T4SCP1 i2r
 [ "$(corp)" = "$V32" ] || pica "I2 revenire: corp nu e v3.3"
 [ "$(rand 900023 | cut -d'|' -f1)" = "nepotrivit" ] || pica "I2 revenire: randul dupa revenire nu e v3.3: $(rand 900023)"
 [ "$($Q -c "SELECT count(*) FROM sud_suduri_eliminate WHERE tronson_id = 900020")" = "0" ] || pica "I2 revenire: eliminarea v3.4 a trecut"
-grep -q "ERROR" "$J/i2r_elim.out" || pica "I2 revenire: eliminarea fara eroare: $(cat "$J/i2r_elim.out")"
+grep -q "rc=0" "$J/i2r_conf.out" && ! grep -q ERROR "$J/i2r_conf.out" || pica "I2 revenire: confirmarea a picat: $(cat "$J/i2r_conf.out")"
+grep -q "ERROR:  sud: codul sudurii nu e valid pe acest tronson" "$J/i2r_elim.out" || pica "I2 revenire: eliminarea nu e refuzata cu motivul asteptat: $(cat "$J/i2r_elim.out")"
 [ "$($Q -c "SELECT count(*) FROM sud_buletin_randuri WHERE buletin_id BETWEEN 900020 AND 900029 AND sufix = '#SCP'")" = "0" ] || pica "I2 revenire: chei v3.4"
 log "   ok: confirmarea a scris nepotrivit (v3.3), eliminarea refuzată ($(grep -o 'ERROR:.*' "$J/i2r_elim.out" | cut -c1-90)), fără deadlock"
 
@@ -121,12 +125,12 @@ if [ "${REGENEREAZA_MANIFEST_REVENIRE:-0}" = "1" ]; then rm -f "$TR"
     --user postgres --plafon-tranzactie-ms 15000 --plafon-extins --iesire "$TR" >>"$LOG" 2>&1 || pica "manifest revenire"; fi
 fixture
 log "== REVENIRE I1: S2 ține deschisă o confirmare -> revenirea refuză 55P03"
-G=$(glob $R 20270229140001 $TR); ( $Q -c "BEGIN; $(confirma 900021 T4S82) SELECT pg_sleep(8); ROLLBACK;" >/dev/null 2>&1 & ); sleep 2
-run $R 20270229140001 $TR $G; rc=$?; [ $rc -eq 10 ] || pica "I1 revenire: cod $rc"; [ "$(corp)" = "$V33" ] || pica "I1 revenire: corp schimbat"; sleep 7
+G=$(glob $R 20270229140001 $TR); n55=$(grep -c "could not obtain lock" "$LOG"); $Q -c "BEGIN; $(confirma 900021 T4S82) SELECT pg_sleep(6); ROLLBACK;" >/dev/null 2>&1 & HP=$!; sleep 2
+run $R 20270229140001 $TR $G; rc=$?; [ $rc -eq 10 ] || pica "I1 revenire: cod $rc"; [ "$(corp)" = "$V33" ] || pica "I1 revenire: corp schimbat"; [ "$(grep -c "could not obtain lock" "$LOG")" -gt "$n55" ] || pica "fara 55P03 nou in jurnal"; wait $HP
 log "   ok: refuz, corp v3.4"
 log "== REVENIRE I1b: S2 ține deschisă o eliminare -> revenirea refuză 55P03"
-G=$(glob $R 20270229140001 $TR); ( $Q -c "BEGIN; $(elimina T4S82) SELECT pg_sleep(8); ROLLBACK;" >/dev/null 2>&1 & ); sleep 2
-run $R 20270229140001 $TR $G; rc=$?; [ $rc -eq 10 ] || pica "I1b revenire: cod $rc"; [ "$(corp)" = "$V33" ] || pica "I1b revenire: corp schimbat"; sleep 7
+G=$(glob $R 20270229140001 $TR); n55=$(grep -c "could not obtain lock" "$LOG"); $Q -c "BEGIN; $(elimina T4S82) SELECT pg_sleep(6); ROLLBACK;" >/dev/null 2>&1 & HP=$!; sleep 2
+run $R 20270229140001 $TR $G; rc=$?; [ $rc -eq 10 ] || pica "I1b revenire: cod $rc"; [ "$(corp)" = "$V33" ] || pica "I1b revenire: corp schimbat"; [ "$(grep -c "could not obtain lock" "$LOG")" -gt "$n55" ] || pica "fara 55P03 nou in jurnal"; wait $HP
 log "   ok: refuz, corp v3.4"
 curata
 log "== revenirea reală (runner), fără concurență"

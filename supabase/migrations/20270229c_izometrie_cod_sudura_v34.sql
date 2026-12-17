@@ -1,26 +1,26 @@
 -- Version 20270229140000. NEAPLICAT. Runner: scripts/livrare_migrare.sh --plafon-tranzactie-ms 15000 --plafon-extins --amprenta-globala <md5> --diferente-globale
 --   supabase/migrations/20270229c_izometrie_cod_sudura_v34.l15.tsv (manifestul îl generează pregătitorul pe clonă, docs/LIVRARE_L15_V2.md §5).
---   PLAFONUL EXTINS (15000 ms, fereastra 16:00–06:00 Europe/Bucharest sau ziua cu --zi-cu-acord-owner, docs/LIVRARE_L15_V2.md §9), ca 20270229c: aceeași
---   formă (amprenta globală înainte / după + o trecere completă a normalizatorului pe sud_buletin_randuri sub lock), măsurată la ~7,5 s pe producție la v3.4.
---   Numărul: 20270229a (v3.4) și 20270229b (porțile) sunt aplicate, 20270228a e ocupat (#1421) → 20270229c, versiunea 20270229140000.
+--   PLAFONUL EXTINS (15000 ms, fereastra 16:00–06:00 Europe/Bucharest sau ziua cu --zi-cu-acord-owner, docs/LIVRARE_L15_V2.md §9), ca 20270229a: aceeași
+--   formă (amprenta globală înainte / după + o trecere completă a normalizatorului pe sud_buletin_randuri sub lock), măsurată la ~7,5 s pe producție la v3.3.
+--   Numărul: 20270229a (v3.3) și 20270229b (porțile) sunt aplicate, 20270228a e ocupat (#1421) → 20270229c, versiunea 20270229140000.
 -- 20270229c_izometrie_cod_sudura_v34 — Izometrie / CTC: normalizatorul codului de sudură v3.4 = seria „SCP” (cartea tehnică Lot 1, 17.12.2026; cererea
 --   docs/izometrie/COD_SUDURA_V34_CERERE.md): pachetul final al unui tronson conține „T4SCP1” / „T4SCP2”, iar buletinele lor NDT le scriu
 --   „GAZPET TR4 SCP1” / „GAZPET TR4 SCP2”. Azi toate ies 'nepotrivit' / 'format' (import din dosar „indicativ necitit” = blocant, buletine nepotrivite).
 --   * FORMELE (doar cu tronsonul scris; forma minimă, motivul în docs/izometrie/COD_SUDURA_V34.md):
 --       A) T<t>SCP<nr>, opțional cu remedierea R / R2…R9 → seria SCP în sufix (ca SA / SW / SR / SX), sufix '#SCP', cheie 'T4S1#SCP' ≠ 'T4S1';
 --       B) T<t>S<nr>#SCP = cheia lui A citită înapoi (idempotența). Litera, „/k”, BIS / NOU, forma scurtă, „SC<nr>”, „SP<nr>” = refuz, ca azi.
---   * PARITATE: ramura nouă se încearcă după v3.4, DISJUNCTĂ de tot ce citeau v1…v3.4 (orice text care se potrivește aici era refuzat de toate ramurile)
---     → pe orice alt cod ieșirea jsonb e EXACT v3.4; niciun câmp nou. Probat SQL / Python / JS (scripts/pglite/test_ndt_import_cod_local.mjs: „v3.4 = v3.4
---     EXACT, în afară de citirile noi cu sufixul '#SCP'”, pe tabel, pe setul generat, pe granițe, pe setul v3.4 și pe un set v3.4).
+--   * PARITATE: ramura nouă se încearcă după v3.3, DISJUNCTĂ de tot ce citeau v1…v3.3 (orice text care se potrivește aici era refuzat de toate ramurile)
+--     → pe orice alt cod ieșirea jsonb e EXACT v3.3; niciun câmp nou. Probat SQL / Python / JS (scripts/pglite/test_ndt_import_cod_local.mjs: „v3.4 = v3.3
+--     EXACT, în afară de citirile noi cu sufixul '#SCP'”, pe tabel, pe setul generat, pe granițe, pe setul v3.3 și pe un set v3.4).
 -- Ce scrie: fn_sud_cod_normalizeaza CREATE OR REPLACE (aceeași semnătură, IMMUTABLE, INVOKER, ACL păstrat) + RE-NORMALIZAREA rândurilor din
---   sud_buletin_randuri care azi sunt 'nepotrivit' și la care v3.4 dă alte coloane derivate (aceeași logică și aceleași gărzi ca 20270229c: rândurile 'ok'
+--   sud_buletin_randuri care azi sunt 'nepotrivit' și la care v3.4 dă alte coloane derivate (aceeași logică și aceleași gărzi ca 20270229a: rândurile 'ok'
 --   neatinse octet cu octet, cheile din sud_coordonate / sud_suduri_eliminate recitite identic).
 -- Neschimbate: tabelele, celelalte funcții fn_sud_ (amprenta lor completă se ține minte în preflight și postcondiția o cere identică), drepturile, politicile.
 --   sud_coordonate.cheie CHECK '^T[0-9]+S[0-9]+' acceptă cheile noi; izo_suduri.sufix e text fără CHECK de formă.
 -- Fișa: funcția nu citește conținut extern în afara argumentului; nu trimite nimic; scrie doar re-normalizarea de aici.
 -- Concurență (L01 / L06, ca 20270229a r7): $pre$ ia ÎNTÂI sud_buletin_randuri ACCESS EXCLUSIVE NOWAIT, apoi sud_buletine și executie_tronsoane EXCLUSIVE NOWAIT
 --   (ocupat = 55P03, nimic schimbat), ținute până la COMMIT: funcțiile care normalizează și scriu așteaptă ÎNAINTE de normalizare.
--- Revenire: supabase/revenire/20270229c_izometrie_cod_sudura_v34_ROLLBACK.sql (repune corpul v3.4 VERBATIM; refuză cât timp există chei v3.4).
+-- Revenire: supabase/revenire/20270229c_izometrie_cod_sudura_v34_ROLLBACK.sql (repune corpul v3.3 VERBATIM; refuză cât timp există chei v3.4).
 -- amprenta obiectelor sud_ / fn_sud_ (fără normalizator), aceeași expresie în preflight și în postcondiție; funcție TEMPORARĂ (pg_temp, dispare la sfârșitul
 -- sesiunii; o șterge și postcondiția). Nu intră în catalogul permanent.
 CREATE FUNCTION pg_temp.v34_tmp_amprenta() RETURNS text LANGUAGE sql STABLE AS $a$
