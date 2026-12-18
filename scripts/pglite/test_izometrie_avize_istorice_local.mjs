@@ -34,8 +34,8 @@ CREATE SEQUENCE public.izo_server_ver_seq AS bigint;
 CREATE TABLE public.executie_proiecte (id bigint PRIMARY KEY, site_id integer);
 CREATE TABLE public.executie_tronsoane (id bigint PRIMARY KEY, proiect_id bigint REFERENCES public.executie_proiecte(id));
 CREATE TABLE public.logistica_depozite (id integer PRIMARY KEY, site_id integer, activ boolean NOT NULL DEFAULT true);
-CREATE TABLE public.executie_pachete_lansare (id bigint PRIMARY KEY, proiect_id bigint, tronson_id bigint NOT NULL, status text NOT NULL DEFAULT 'draft');
-CREATE TABLE public.executie_tevi (id bigint PRIMARY KEY, pachet_id bigint NOT NULL, tip_rand text NOT NULL, serie_unica text);
+CREATE TABLE public.executie_pachete_lansare (id bigint PRIMARY KEY, proiect_id bigint, tronson_id bigint NOT NULL, status text NOT NULL DEFAULT 'draft', observatii text);
+CREATE TABLE public.executie_tevi (id bigint PRIMARY KEY, pachet_id bigint NOT NULL, tip_rand text NOT NULL, serie_unica text, lungime_m numeric);
 CREATE TABLE public.izo_proiect_config (proiect_id bigint PRIMARY KEY, nivel_izo text NOT NULL);
 CREATE TABLE public.izo_tronson_config (tronson_id bigint PRIMARY KEY, proiect_id bigint, flux_montaj boolean NOT NULL DEFAULT false);
 CREATE TABLE public.izo_documente_intrare (id bigint PRIMARY KEY, eveniment_pv_id bigint);
@@ -417,6 +417,9 @@ const lotB = genereazaLotB(F.loturi[1].csv, F.loturi[1].cfg).lot, shaB = sha(can
     ['sudură nouă', 'INSERT INTO izo_suduri_capete (bucata_id) VALUES (900013)'],
     ['pachet nou', "INSERT INTO executie_tevi VALUES (6003, 600, 'teava', 'Y0003')"],
     ['pachet schimbat', "UPDATE executie_pachete_lansare SET status = 'aprobat' WHERE id = 600"],
+    // Jakarinos r2 P1: același pachet / status / serie, doar conținutul rândului din fișă sau antetul pachetului schimbat
+    ['rândul din fișă modificat', 'UPDATE executie_tevi SET lungime_m = 12.5 WHERE id = 6001'],
+    ['antetul pachetului modificat', "UPDATE executie_pachete_lansare SET observatii = 'modificat dupa import' WHERE id = 600"],
   ]) {
     const e = await pica(db, MUT(s) + ` SELECT public.fn_izo_avize_istorice_revino('${lotB.id}', '${shaB}', 'proba revenire B')`)
     ok(e && /legaturi_schimbate_dupa_import/.test(e.message), `revenirea B refuză după „${nume}”` + (e && !/legaturi/.test(e.message) ? ': ' + e.message : ''))

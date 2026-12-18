@@ -44,7 +44,8 @@ Revenirea **codului** (`supabase/revenire/20270229f_…_ROLLBACK.sql`) refuză c
   `izo.avize_istorice_ctx` ȘI lock-ul exclusiv (73010, proiect) ținut de sesiune. O sesiune postgres care le falsifică pe amândouă
   ocolește oricum orice gardă (e membru SET al scriitorului) — riscul e al căii administrative, nu al API-ului.
 * **Legăturile** (`fn_izo_avize_istorice_legaturi`): la aplicare se ține minte, pe fiecare bucată, amprenta rezervărilor, declarațiilor,
-  bucăților declarate, capetelor de sudură, descendenților, avizelor ERP, pachetelor și fișei; revenirea refuză dacă s-a schimbat ceva
+  bucăților declarate, capetelor de sudură, descendenților, avizelor ERP, pachetelor, rândurilor întregi din fișă (`executie_tevi`) și
+  antetelor întregi ale pachetelor lor; revenirea refuză dacă s-a schimbat ceva (conservator: și o recalculare automată a pachetului)
   (o declarație / rezervare făcută după import nu lasă urmă în rândul bucății).
 * **O singură definiție** (`fn_izo_avize_istorice_abateri`): previzualizarea și aplicarea folosesc aceeași funcție. Abaterile:
   la nivel de lot `lot_lipsa`, `lot_gol`, `proiect_nivel`, `proiect_site`, `rand_alt_tip`, `contoare_in_lot_b`, `contoare_serii`, `serie:<S>`,

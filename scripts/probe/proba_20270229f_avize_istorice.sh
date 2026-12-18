@@ -156,7 +156,10 @@ BEGIN;
 INSERT INTO izo_avize_istorice_loturi (id, tip, proiect_id, sha256, motiv) VALUES ('$LG', 'A', 900299, repeat('0', 64), 'lot gol de proba');
 UPDATE izo_avize_istorice_loturi l SET sha256 = encode(sha256(convert_to(public.fn_izo_avize_istorice_canonic(l.id), 'UTF8')), 'hex') WHERE l.id = '$LG';
 DO \$bariera_s1\$ DECLARE t0 timestamptz := clock_timestamp(); BEGIN
-  WHILE NOT EXISTS (SELECT 1 FROM pg_stat_activity a JOIN pg_locks l ON l.pid = a.pid WHERE a.application_name = 'proba_a155_s2' AND l.granted AND ($3)) LOOP
+  -- Jakarinos r2 P2: pg_stat_activity e o imagine ținută pe toată tranzacția → se invalidează la fiecare citire (pg_locks se citește mereu din nou)
+  LOOP
+    PERFORM pg_stat_clear_snapshot();
+    EXIT WHEN EXISTS (SELECT 1 FROM pg_stat_activity a JOIN pg_locks l ON l.pid = a.pid WHERE a.application_name = 'proba_a155_s2' AND l.granted AND ($3));
     IF clock_timestamp() - t0 > interval '20 seconds' THEN RAISE EXCEPTION 'BARIERA: S2 nu a luat lock-ul'; END IF;
     PERFORM pg_sleep(0.1);
   END LOOP;

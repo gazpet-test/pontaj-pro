@@ -194,6 +194,15 @@ LANGUAGE sql STABLE SET search_path = public, pg_temp SET "TimeZone" TO 'UTC' AS
     'avize:' || coalesce((SELECT string_agg(a.id::text || '/' || a.serie || '/' || a.numar, ',' ORDER BY a.id) FROM public.izo_avize_iesire a
                           WHERE a.continut @> jsonb_build_array(jsonb_build_object('bucata_id', p_bucata))), ''),
     'pachete:' || public.fn_izo_avize_istorice_pachete(p_bucata),
+    -- Jakarinos r2 P1: rândurile ÎNTREGI din fișă cu seria / tipul bucății, rândul legat (executie_teava_id) și antetele ÎNTREGI ale pachetelor
+    -- lor — o schimbare de lungime / poziție / antet după import oprește revenirea (conservator: și recalculările automate ale pachetului)
+    'tevi:' || coalesce((SELECT string_agg(to_jsonb(t)::text, ',' ORDER BY t.id) FROM public.executie_tevi t JOIN public.magazie_bucati b ON b.id = p_bucata
+                          WHERE t.id = b.executie_teava_id
+                             OR (t.tip_rand = b.tip_cod AND upper(regexp_replace(t.serie_unica, '[[:space:]._/-]', '', 'g')) = b.serie_canon)), ''),
+    'antete:' || coalesce((SELECT string_agg(to_jsonb(p)::text, ',' ORDER BY p.id) FROM public.executie_pachete_lansare p
+                            WHERE p.id IN (SELECT t.pachet_id FROM public.executie_tevi t JOIN public.magazie_bucati b ON b.id = p_bucata
+                                            WHERE t.id = b.executie_teava_id
+                                               OR (t.tip_rand = b.tip_cod AND upper(regexp_replace(t.serie_unica, '[[:space:]._/-]', '', 'g')) = b.serie_canon))), ''),
     'fisa:' || coalesce((SELECT b.executie_teava_id::text FROM public.magazie_bucati b WHERE b.id = p_bucata), '-')))
 $f$;
 
