@@ -259,7 +259,17 @@ a studiului (paw-data), nu în repo.
 
 ## 6b. Răspunsuri primite
 
-**18.12.2026, contabilitatea (întrebările 12, 15, 16, parțial).** Textul primit începe tăiat; partea lizibilă:
+**18.12.2026, contabilitatea (întrebările 12, 15, 16).**
+
+- **Corecturile (întrebarea 12).** Beneficiarul de obicei nu modifică situațiile trimise.
+  - Cantitățile vin din jurnalele de șantier zilnice / săptămânale, verificate și semnate de diriginte. Din ele se fac situațiile (F3,
+    centralizatoarele).
+  - Actualizarea o verifică financiar beneficiarul, apoi emite certificatul de plată. Factura se face la 15 zile de la certificat, pe valorile
+    din el.
+  - Dacă beneficiarul are modificări financiare, respinge situațiile, iar ele se redepun ca **„rev.1”**, până la emiterea certificatului.
+  - Pentru ERP: jurnalul semnat de diriginte e sursa cantităților. O corectură apare doar ca **revizie a situației** („rev.N”), înainte de
+    certificat, nu ca modificare a jurnalului. P6 trebuie să păstreze reviziile unei situații ca versiuni (rev.0, rev.1 …). Factura pleacă din
+    valorile certificatului, ca azi în `TabSituatiiPlata.jsx`.
 
 - **Ajustarea nu se calculează la noi.** Formularul borderoului de ajustare vine de la beneficiar ca model Excel, cu formula de calcul în el. În
   luna decontării, firma completează doar două lucruri:
@@ -279,14 +289,11 @@ a studiului (paw-data), nu în repo.
   ajustează. Legătura e firească în `executie_note_modificare`, la nota NCS, și se decide la specificația P7.
 - Ce înseamnă **F4** și cum se decontează **organizarea de șantier** (procent sau listă proprie) nu e încă lămurit. Vezi întrebările de mai jos.
 
-**Rămase deschise (de pus din nou):**
-- a. Începutul mesajului lipsește. Care e răspunsul la întrebarea 12: corectura de cantitate la facturare, cine o aprobă, în ce lună intră,
-  unde rămâne urma?
-- b. Ce conține **F4** și cum se calculează **organizarea de șantier** în situație?
-- c. Coloana „rectificare” din centralizatorul de cheltuieli (întrebarea 15): când se folosește?
-- d. Indicii **provizorii → definitivi** (întrebarea 16): când se schimbă coeficientul după decontare, se face o regularizare? În ce lună?
-- e. Formularul de ajustare al beneficiarului e același la toate loturile și în toate lunile, sau se schimbă? Ținem în ERP un singur model sau
-  câte unul pe contract?
+**Rămase deschise:**
+- a. Ce conține **F4** și cum se calculează **organizarea de șantier** în situație (procent sau listă proprie)?
+- b. Al doilea punct al răspunsului e tăiat („…zul în Certificatul de plată”). Ce spunea despre coloana „rectificare” din centralizatorul de
+  cheltuieli și despre trecerea indicilor provizorii la definitivi: se face o regularizare a ajustării deja decontate, în ce lună?
+- c. Formularul de ajustare al beneficiarului e același la toate loturile și în toate lunile, sau se schimbă?
 
 ---
 
