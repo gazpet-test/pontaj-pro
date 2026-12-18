@@ -51,7 +51,7 @@ import CitesteOricePanel from './CitesteOricePanel.jsx'
 import { compressFileBeforeUpload } from './utils/compressFile'
 import ImprumuturiEchipamente from './ImprumuturiEchipamente.jsx'  // TKT-2026-0127
 import QRCode from 'qrcode'
-import { esteContainer, normNrContainer, nrContainerValid, urmatorulNrContainer, nrContainerOcupat, urlFisaActiv, activIdDinUrl } from './lib/logisticaContainere.js'  // registrul containerelor (18.12.2026)
+import { esteContainer, normNrContainer, nrContainerValid, urmatorulNrContainer, nrContainerOcupat, urlFisaActiv, activIdDinUrl, citesteToateKeyset, cereriUltimaCastiga } from './lib/logisticaContainere.js'  // registrul containerelor (18.12.2026)
 
 // ─── Theme ───────────────────────────────────────────────────────────────────
 const G = {
@@ -1842,17 +1842,12 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
       // Jakarinos r1: verificarea se face pe containerele citite ACUM din server (toate, inclusiv vândute), nu pe lista încărcată în pagină
       // (poate fi veche sau filtrată). Garanția fermă la salvări simultane = indexul unic pe server (migrare separată, cu „da”).
       const idsCat = categorii.filter(c => esteContainer(c.tip)).map(c => c.id)
-      // L23: citire paginată (ordonată după id) până la pagina incompletă — toate containerele, oricâte ar fi
-      const lista = []
-      let eCit = null
-      for (let de = 0; idsCat.length; de += 1000) {
-        const { data, error } = await supabase.from('logistica_active').select('id, cod_intern, logistica_categorii(tip)')
-          .in('categorie_id', idsCat).order('id').range(de, de + 999)
-        if (error) { eCit = error; break }
-        lista.push(...(data || []))
-        if (!data || data.length < 1000) break
-      }
-      if (eCit) { showToast(`Nu pot verifica numerele containerelor: ${eCit.message}`, 'error'); return }
+      // L23: toate containerele, keyset pe id până la pagina goală (citesteToateKeyset); orice abatere oprește salvarea
+      let lista = []
+      try {
+        if (idsCat.length) lista = await citesteToateKeyset((dupa, pas) => supabase.from('logistica_active').select('id, cod_intern, logistica_categorii(tip)')
+          .in('categorie_id', idsCat).gt('id', dupa).order('id').limit(pas))
+      } catch (e) { showToast(`Nu pot verifica numerele containerelor: ${e.message}`, 'error'); return }
       if (!nrContainerValid(form.cod_intern)) { showToast(`Containerul are nevoie de nr. scurt de forma C1, C2 … (următorul liber: ${urmatorulNrContainer(lista)})`, 'error'); return }
       if (nrContainerOcupat(form.cod_intern, lista, activ?.id)) { showToast(`Nr. ${normNrContainer(form.cod_intern)} e deja folosit de alt container (următorul liber: ${urmatorulNrContainer(lista)})`, 'error'); return }
     }
@@ -11762,14 +11757,15 @@ export default function LogisticaPage() {
   // 18.12.2026 (registrul containerelor): /logistica?…&activ_id=ID deschide fișa activului (linkul din QR-ul containerului și din alerte).
   // Activul se citește direct (cu drepturile utilizatorului, RLS), nu din lista încărcată (poate fi goală, filtrată sau încă în citire).
   // Parametrul se scoate din adresă după deschidere, ca închiderea fișei să nu o redeschidă; un link nou către același activ îl redeschide.
-  const activLinkCerere = useRef(0)
+  const activLinkCerere = useRef(null)
+  if (!activLinkCerere.current) activLinkCerere.current = cereriUltimaCastiga()
   useEffect(() => {
     const id = activIdDinUrl(loc.search)
     if (!id) return
-    const cerere = ++activLinkCerere.current   // L24: doar răspunsul ultimei cereri contează
+    const cerere = activLinkCerere.current.noua()   // L24: doar răspunsul ultimei cereri contează
     supabase.from('logistica_active').select('*, logistica_categorii(tip, subcategorie), logistica_mentenanta_plan(urmatoarea_data, urmatoarea_ore)').eq('id', id).maybeSingle()
       .then(({ data, error }) => {
-        if (cerere !== activLinkCerere.current) return
+        if (!activLinkCerere.current.valida(cerere)) return
         if (error || !data) showToast(`Nu pot deschide activul #${id}: ${error?.message || 'inexistent sau fără drept de citire'}`, 'error')
         else { setTab('lista'); setModal({ mode: 'view', activ: data }) }
         // scot parametrul DOAR dacă adresa arată încă același activ (altfel a venit între timp alt link)
@@ -11777,7 +11773,7 @@ export default function LogisticaPage() {
         if (activIdDinUrl(window.location.search) === id) { p.delete('activ_id'); nav(window.location.pathname + (p.toString() ? '?' + p.toString() : ''), { replace: true }) }
       })
     // L24: adresa s-a schimbat (parametrul a dispărut / alt link) sau pagina s-a închis → cererea în curs nu mai deschide nimic
-    return () => { if (activLinkCerere.current === cerere) activLinkCerere.current++ }
+    return () => activLinkCerere.current.invalideaza(cerere)
   }, [loc.search])  // eslint-disable-line react-hooks/exhaustive-deps
   const [rezervoare, setRezervoare] = useState([])         // [Gazpet - Oscar 1, Gazpet - Oscar 2]
   const [sites, setSites] = useState([])                  // pentru alocare alimentare pe șantier

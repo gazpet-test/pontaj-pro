@@ -35,3 +35,29 @@ export function activIdDinUrl(search) {
   const v = new URLSearchParams(search || '').get('activ_id')
   return v && /^[1-9][0-9]{0,9}$/.test(v) ? Number(v) : null
 }
+
+// L23 (Jakarinos r3): toate containerele, keyset pe id (id > ultimul citit) până la PAGINA GOALĂ — nu offset, nu „pagină incompletă”
+// (o limită de server sub pas ar opri citirea prea devreme). citestePagina(dupaId, pas) → { data, error } (cererea Supabase).
+// Orice abatere oprește (aruncă): eroare, răspuns fără listă (L18: null ≠ listă goală), id-uri necrescătoare, prea multe pagini.
+export async function citesteToateKeyset(citestePagina, { pas = 1000, maxPagini = 1000 } = {}) {
+  const tot = []
+  let dupa = 0
+  for (let i = 0; i < maxPagini; i++) {
+    const { data, error } = await citestePagina(dupa, pas)
+    if (error) throw new Error(error.message || String(error))
+    if (!Array.isArray(data)) throw new Error('răspuns fără listă — citirea nu e sigură')
+    if (data.length === 0) return tot
+    for (const r of data) {
+      const id = Number(r?.id)
+      if (!(id > dupa)) throw new Error('ordine incoerentă a id-urilor — citirea nu e sigură')
+      dupa = id; tot.push(r)
+    }
+  }
+  throw new Error('prea multe pagini — citirea s-a oprit')
+}
+
+// L24: doar ultima cerere contează; o cerere poate fi invalidată (adresa s-a schimbat / pagina s-a închis)
+export function cereriUltimaCastiga() {
+  let n = 0
+  return { noua: () => ++n, valida: k => k === n, invalideaza: k => { if (k === n) n++ } }
+}

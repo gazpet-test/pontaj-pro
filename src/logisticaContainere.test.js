@@ -36,3 +36,31 @@ describe('linkul fișei (QR) și citirea lui', () => {
     expect(['?activ_id=0', '?activ_id=-3', '?activ_id=4a', '?activ_id=', '?tab=lista', '', null].map(activIdDinUrl)).toEqual([null, null, null, null, null, null, null])
   })
 })
+
+import { citesteToateKeyset, cereriUltimaCastiga } from './lib/logisticaContainere.js'
+describe('citirea completă a containerelor (keyset, L23 / L18)', () => {
+  const sursa = (ids, limitaServer = Infinity) => async (dupa, pas) => ({ data: ids.filter(i => i > dupa).slice(0, Math.min(pas, limitaServer)).map(id => ({ id })), error: null })
+  it('citește TOT, și când serverul taie paginile sub pas (limita 3 < pas 1000)', async () => {
+    const ids = Array.from({ length: 10 }, (_, k) => k + 1)
+    expect((await citesteToateKeyset(sursa(ids, 3))).map(r => r.id)).toEqual(ids)
+  })
+  it('se oprește doar la pagina goală; lista goală e listă goală', async () => {
+    expect(await citesteToateKeyset(sursa([]))).toEqual([])
+  })
+  it('eroare, răspuns null (≠ listă goală) și ordine incoerentă = aruncă', async () => {
+    await expect(citesteToateKeyset(async () => ({ data: null, error: { message: 'x' } }))).rejects.toThrow('x')
+    await expect(citesteToateKeyset(async () => ({ data: null, error: null }))).rejects.toThrow(/fără listă/)
+    await expect(citesteToateKeyset(async () => ({ data: [{ id: 5 }, { id: 3 }], error: null }))).rejects.toThrow(/ordine/)
+  })
+})
+describe('cererea linkului (L24)', () => {
+  it('doar ultima cerere e validă; invalidarea (adresa schimbată / pagina închisă) o anulează', () => {
+    const c = cereriUltimaCastiga()
+    const a = c.noua(), b = c.noua()
+    expect([c.valida(a), c.valida(b)]).toEqual([false, true])
+    c.invalideaza(b)
+    expect(c.valida(b)).toBe(false)
+    const d = c.noua(); c.invalideaza(a)   // invalidarea unei cereri vechi nu o atinge pe cea curentă
+    expect(c.valida(d)).toBe(true)
+  })
+})
