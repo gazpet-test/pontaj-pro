@@ -171,3 +171,6 @@ supabase/migrations/20270219a_izometrie_km_manual.sql text eol=lf
 supabase/revenire/20270219a_izometrie_km_manual_ROLLBACK.sql text eol=lf
 supabase/tests/20270219a_* text eol=lf
 scripts/pglite/test_izometrie_km_manual_local.mjs text eol=lf
+supabase/migrations/20270230a_logistica_transfer_rezervor.sql text eol=lf
+supabase/revenire/20270230a_logistica_transfer_rezervor_ROLLBACK.sql text eol=lf
+supabase/tests/20270230a_* text eol=lf

@@ -52,6 +52,7 @@ import { compressFileBeforeUpload } from './utils/compressFile'
 import ImprumuturiEchipamente from './ImprumuturiEchipamente.jsx'  // TKT-2026-0127
 import QRCode from 'qrcode'
 import { esteContainer, normNrContainer, nrContainerValid, urmatorulNrContainer, nrContainerOcupat, urlFisaActiv, activIdDinUrl, citesteToateKeyset, cereriUltimaCastiga } from './lib/logisticaContainere.js'  // registrul containerelor (18.12.2026)
+import TransferRezervoareModal from './logisticaTransfer/TransferRezervoareModal.jsx'  // A156 (18.12.2026): transfer de motorină între rezervoare + lista, cu anulare
 
 // ─── Theme ───────────────────────────────────────────────────────────────────
 const G = {
@@ -11804,6 +11805,7 @@ export default function LogisticaPage() {
   const [showAchizitie, setShowAchizitie] = useState(null) // null | obiect rezervor (Oscar 1/2)
   const [showEditStoc, setShowEditStoc] = useState(null)   // null | obiect rezervor
   const [showIntrariVrac, setShowIntrariVrac] = useState(null)   // 10.12.2026: lista intrărilor vrac (null | rezervor)
+  const [showTransfer, setShowTransfer] = useState(false)        // A156: transfer între rezervoare (formular + listă)
   const [showSetariPret, setShowSetariPret] = useState(false)
   const [alerteTransp, setAlerteTransp] = useState([])     // transporturi cu status='cerut'
   const [transpBlocate, setTranspBlocate] = useState([])   // aprobate sau in_tranzit cu data depășită
@@ -13070,7 +13072,13 @@ export default function LogisticaPage() {
             </div>
           )
         })}
-        
+
+        {/* A156: transferul de motorină între rezervoarele proprii (ex. Oscar 1 → Oscar 2) + lista transferurilor, cu anulare */}
+        <button onClick={() => setShowTransfer(true)} style={{...S.card, padding: '10px 14px', minWidth: 140, borderLeft: `3px solid ${G.blue}`, color: G.text, cursor: 'pointer', textAlign: 'left', fontFamily: 'inherit'}} title="Motorină mutată dintr-un rezervor în altul (cu aviz intern de transfer) și lista transferurilor" data-test="transfer-deschide">
+          <div style={{fontSize: 10, color: G.muted, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '.5px'}}>⇄ Transfer</div>
+          <div style={{fontSize: 12, fontWeight: 700, marginTop: 3}}>între rezervoare</div>
+        </button>
+
         {/* Card preț motorină — compact */}
         <div style={{...S.card, padding: '10px 14px', minWidth: 140, borderLeft: `3px solid ${G.green}`}}>
           <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 2}}>
@@ -13612,6 +13620,11 @@ export default function LogisticaPage() {
           onChanged={loadAll}
           showToast={showToast}
         />
+      )}
+
+      {/* A156: transfer între rezervoare (scrierile prin RPC-urile 20270230a; dreptul și stocul verificate în BD) */}
+      {showTransfer && (
+        <TransferRezervoareModal G={G} S={S} canEdit={canEdit} onClose={() => setShowTransfer(false)} onChanged={loadAll} showToast={showToast} />
       )}
 
       {/* Modal edit stoc rezervor — pe rezervorul selectat (corecții manuale) */}
