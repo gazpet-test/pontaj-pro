@@ -541,8 +541,23 @@ describe('runnerul — runda 18 (22.11.2026): plafonul EXTINS, doar cu --plafon-
       expect(r, m + ' revenire').not.toContain('--plafon-extins')
     }
     // nicio alta migrare / revenire nu declara optiunea
-    const toate = readdirSync(new URL('../supabase/migrations', import.meta.url)).filter(f => f.endsWith('.sql') && !/^(2027010(5a|5b|6a|8a)|20261224a|20270114a|20270115b|20270116a|20270117a|20270120a|20270121a|20270124a|20270125a|20270126a|20270128a|20270129a|20270130a|20270130b|20270131a|20270132a|20270133a|20270201a|20270202a|20270205a|20270209a|20270203a|20270204a|20270207a|20270220a|20270219a)_/.test(f))
+    const toate = readdirSync(new URL('../supabase/migrations', import.meta.url)).filter(f => f.endsWith('.sql') && !/^(2027010(5a|5b|6a|8a)|20261224a|20270114a|20270115b|20270116a|20270117a|20270120a|20270121a|20270124a|20270125a|20270126a|20270128a|20270129a|20270130a|20270130b|20270131a|20270132a|20270133a|20270201a|20270202a|20270205a|20270209a|20270203a|20270204a|20270207a|20270220a|20270219a)_/.test(f) && !['20270229a_izometrie_cod_sudura_v33.sql', '20270229b_izometrie_porti_supabase_cale.sql', '20270229c_izometrie_cod_sudura_v34.sql'].includes(f))
     for (const f of toate) expect(citeste('supabase/migrations/' + f), f).not.toContain('--plafon-extins')
+  })
+  it('migrarile Izometrie 20270229a / b / c (aplicate 16–18.12.2026): plafonul extins si la migrare, SI la revenire (trecerea completa / portile nu incap in 5000)', () => {
+    // 20270229a (cod sudura v3.3), 20270229b (portile, calea platformei), 20270229c (cod sudura v3.4): revenirile ruleaza si ele o trecere completa
+    // prin sud_buletin_randuri sau poarta de doua ori (~2,6 s / apel pe productie), deci au plafonul extins declarat pe prima linie (exceptie de la
+    // „revenirile raman la 2000” de mai sus, documentata in antetul fiecarei reveniri). Fisierele sunt aplicate: testul le descrie, nu le schimba.
+    for (const m of ['20270229a_izometrie_cod_sudura_v33', '20270229b_izometrie_porti_supabase_cale', '20270229c_izometrie_cod_sudura_v34']) {
+      for (const [cale, eticheta] of [[`supabase/migrations/${m}.sql`, m], [`supabase/revenire/${m}_ROLLBACK.sql`, m + ' revenire']]) {
+        const t = citeste(cale)
+        expect(t.split('\n')[0], eticheta).toContain('--plafon-tranzactie-ms 15000 --plafon-extins --amprenta-globala')
+        expect((t.match(/'15000\/session'/g) || []).length, eticheta).toBe(1)
+        expect((t.match(/'15000:' \|\| txid_current\(\)/g) || []).length, eticheta).toBe(1)
+        expect(t, eticheta).not.toContain("'5000/session'")
+        expect(t, eticheta).not.toContain("'2000/session'")
+      }
+    }
   })
   it('testele: forma (runda 18), biblioteca cu mutanti, PGlite pe textul serverului, in lista locala; documentul descrie decizia si limitele', () => {
     expect(TF).toContain('L15_FORMA_PLX_ARG')
@@ -659,7 +674,22 @@ describe('runnerul — runda 20 (01.12.2026, varianta C): plafonul extins ZIUA, 
     const VAL = citeste('scripts/livrare_validator.py')
     expect(VAL).not.toContain('zi-cu-acord')
     for (const d of ['supabase/migrations', 'supabase/revenire'])
-      for (const f of readdirSync(new URL('../' + d, import.meta.url)).filter(f => f.endsWith('.sql'))) expect(citeste(d + '/' + f), f).not.toContain('--zi-cu-acord-owner')
+      for (const f of readdirSync(new URL('../' + d, import.meta.url)).filter(f => f.endsWith('.sql'))) {
+        // 20270229a / 20270229c (aplicate): antetul descrie fereastra („… sau ziua cu --zi-cu-acord-owner”) într-un comentariu „--”; prima linie
+        // (declarația runnerului) și codul NU o conțin — opțiunea rămâne operațională, nu se declară în artefact
+        const t = citeste(d + '/' + f)
+        // excepția e pe NUMELE EXACTE și pe TEXTUL EXACT al liniei de comentariu (o linie din antet, nu prima, nu într-un șir): orice altă formă = roșu
+        const LINIE_ZI = {
+          '20270229a_izometrie_cod_sudura_v33.sql': '--   PLAFONUL EXTINS (15000 ms, fereastra 16:00–06:00 Europe/Bucharest sau ziua cu --zi-cu-acord-owner, docs/LIVRARE_L15_V2.md §9), ca 20270132a: proba',
+          '20270229c_izometrie_cod_sudura_v34.sql': '--   PLAFONUL EXTINS (15000 ms, fereastra 16:00–06:00 Europe/Bucharest sau ziua cu --zi-cu-acord-owner, docs/LIVRARE_L15_V2.md §9), ca 20270229a: aceeași',
+        }
+        if (d === 'supabase/migrations' && Object.hasOwn(LINIE_ZI, f)) {
+          const linii = t.split('\n'), cu = linii.map((l, k) => [k, l]).filter(([, l]) => l.includes('--zi-cu-acord-owner'))
+          expect(cu.map(([k, l]) => [k, l.replace(/\r$/, '')]), f).toEqual([[2, LINIE_ZI[f]]])
+          // înaintea ei: doar linii de comentariu (antetul), deci nu poate fi în interiorul unui șir sau al unui corp $…$
+          expect(linii.slice(0, 3).every(l => l.startsWith('--')), f).toBe(true)
+        } else expect(t, f).not.toContain('--zi-cu-acord-owner')
+      }
   })
   it('testele: biblioteca cu mutanti, PGlite pe pasul de zi (pg_locks / pg_stat_activity false), caile (runner / generator), forma, proba pe clona cu doua sesiuni; documentul', () => {
     for (const x of ['M_ZI_FARA_EXTINS', 'M_ZI_LOCK_FORMA', 'M_ZI_GOL', 'ag_zi_relatii', 'ag_zi_sql']) expect(TPX).toContain(x)
