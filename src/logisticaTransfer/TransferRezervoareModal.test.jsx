@@ -25,7 +25,10 @@ const TR = (o = {}) => ({ id: 1, cheie: 'c-1', numar_aviz: 'TR-2026-0001', an: 2
   observatii: null, motiv_stoc: null, creat_de: UID, creat_de_nume: 'EDITOR UNU', anulat_la: null, anulat_de_nume: null, motiv_anulare: null, ...o })
 
 // tabele în memorie cu filtrele folosite (eq / in / gt pe id / limit / maybeSingle)
-function clientFals({ transferuri = [TR()], rpc = async () => ({ data: { ok: true, deja: false, id: 9, numar_aviz: 'TR-2026-0009' }, error: null, status: 200 }), drept = true, eroareLista = null } = {}) {
+// amanaPrimaCitireCheie: prima citire pe cheie răspunde abia la ctl.elibereaza() (rândurile se calculează atunci)
+function clientFals({ transferuri = [TR()], rpc = async () => ({ data: { ok: true, deja: false, id: 9, numar_aviz: 'TR-2026-0009' }, error: null, status: 200 }), drept = true, eroareLista = null, amanaPrimaCitireCheie = false } = {}) {
+  let elibereaza = null, amanata = false
+  const poarta = new Promise(r => { elibereaza = r })
   const T = {
     logistica_rezervoare: REZ, logistica_transferuri_rezervor: transferuri,
     profiles: [{ id: UID, is_owner: false }], user_module_access: drept ? [{ profile_id: UID, module: 'logistica', access_level: 'editor' }] : [{ profile_id: UID, module: 'logistica', access_level: 'viewer' }],
@@ -43,10 +46,13 @@ function clientFals({ transferuri = [TR()], rpc = async () => ({ data: { ok: tru
     const q = { select: () => q, order: () => q, eq: (c, v) => { f.eq.push([c, v]); return q }, in: (c, v) => { f.in.push([c, v]); return q },
       gt: (c, v) => { if (c === 'id') f.gt = v; return q }, limit: n => { f.lim = n; return q },
       maybeSingle: () => Promise.resolve(rezultat()).then(r => ({ ...r, data: r.data?.[0] || null })),
-      then: (a, b) => Promise.resolve(rezultat()).then(a, b) }
+      then: (a, b) => {
+        if (amanaPrimaCitireCheie && !amanata && t === 'logistica_transferuri_rezervor' && f.eq.some(([c]) => c === 'cheie')) { amanata = true; return poarta.then(() => rezultat()).then(a, b) }
+        return Promise.resolve(rezultat()).then(a, b)
+      } }
     return q
   }
-  return { apeluri, citiriCheie, T, from, auth: { getUser: async () => ({ data: { user: { id: UID } }, error: null }) }, rpc: async (n, a) => { apeluri.push([n, a]); return rpc(n, a) } }
+  return { apeluri, citiriCheie, T, from, elibereaza: () => elibereaza(), auth: { getUser: async () => ({ data: { user: { id: UID } }, error: null }) }, rpc: async (n, a) => { apeluri.push([n, a]); return rpc(n, a) } }
 }
 function stocare() { const m = new Map(); return { get length() { return m.size }, key: i => [...m.keys()][i] ?? null, getItem: k => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: k => m.delete(k), m } }
 
@@ -114,23 +120,87 @@ dom('TransferRezervoareModal', () => {
     await u.apasa(u.q('transfer-trimite'))
     expect(c.apeluri[0][1].p_motiv_stoc).toBe('stoc greșit în aplicație')
   })
-  it('rezultat NECUNOSCUT (rețea): cererea rămâne, formularul se blochează; „Retrimite” = aceeași cheie și același conținut', async () => {
+  it('rezultat NECUNOSCUT (rețea): cererea rămâne marcată nelămurită, cu aceeași cheie în formular; „Retrimite” = aceeași cheie și același conținut', async () => {
     let n = 0
     const c = clientFals({ rpc: async () => (++n === 1 ? { data: null, error: { message: 'TypeError: Failed to fetch' }, status: 0 } : { data: { ok: true, deja: true, id: 9, numar_aviz: 'TR-2026-0009' }, error: null, status: 200 }) })
     const u = await monteaza(c)
     await u.completeaza(); await u.apasa(u.q('transfer-trimite'))
     const k = c.apeluri[0][1].p_cheie
     expect(c.citiriCheie).toEqual([k])                         // s-a căutat pe server
-    expect(intrari(u.st)).toEqual([PREFIX_REGISTRU + k])        // rămâne în registru
-    expect(u.q('transfer-nelamurit')).not.toBeNull()
-    expect(u.q('transfer-sursa').disabled).toBe(true)
-    expect(u.q('transfer-trimite').disabled).toBe(true)
+    expect(intrari(u.st)).toEqual([PREFIX_REGISTRU + k])        // rămâne în registru, marcată nelămurită
+    expect(JSON.parse(u.st.getItem(PREFIX_REGISTRU + k)).ambiguu).toBe(true)
+    expect(u.q('transfer-nelamurit').textContent).toMatch(/cererea din formular/)
+    expect(u.q('transfer-continua')).toBeNull()
+    expect(u.q('transfer-sursa').disabled).toBe(false)          // aceeași cheie: modificarea nu poate dubla
     expect(u.q('transfer-eroare').textContent).toMatch(/Nu se știe dacă transferul s-a salvat/)
     await u.apasa(u.q('transfer-retrimite'))
     expect(c.apeluri[1][1]).toEqual(c.apeluri[0][1])
     expect(intrari(u.st)).toEqual([])
     expect(u.q('transfer-nelamurit')).toBeNull()
     expect(u.q('transfer-mesaj').textContent).toMatch(/era deja salvat/)
+  })
+  it('necunoscut, apoi formularul modificat: tot ACEEAȘI cheie (serverul refuză dublura: CHEIE_ALTA dacă originalul a trecut)', async () => {
+    let n = 0
+    const c = clientFals({ rpc: async () => (++n === 1 ? { data: null, error: { message: 'Failed to fetch' }, status: 0 } : { data: { ok: true, deja: false, id: 9, numar_aviz: 'TR-2026-0009' }, error: null, status: 200 }) })
+    const u = await monteaza(c)
+    await u.completeaza(); await u.apasa(u.q('transfer-trimite'))
+    await u.scrie(u.q('transfer-litri'), '250'); await u.apasa(u.q('transfer-trimite'))
+    expect(c.apeluri[1][1]).toMatchObject({ p_cheie: c.apeluri[0][1].p_cheie, p_cantitate: 250 })
+    expect(intrari(u.st)).toEqual([])
+  })
+  it('scenariul r2 (Jakarinos P1): cererea rămasă de la o deschidere anterioară, retrimisă și refuzată (429) înainte de server → NU iese din registru', async () => {
+    const st = stocare(), k = '11111111-2222-4333-8444-555555555557'
+    st.setItem(PREFIX_REGISTRU + k, JSON.stringify({ v: 1, uid: UID, payload: { p_cheie: k, p_sursa: 1, p_destinatie: 2, p_cantitate: 50, p_data: AZI, p_observatii: null, p_motiv_stoc: null }, la: 'x', ambiguu: false }))
+    const c = clientFals({ rpc: async () => ({ data: null, error: { code: 'PGRST000', message: 'Too Many Requests' }, status: 429 }) })
+    const u = await monteaza(c, { storage: st })
+    expect(JSON.parse(st.getItem(PREFIX_REGISTRU + k)).ambiguu).toBe(true)   // supraviețuitoarele unei reîncărcări = nelămurite
+    expect(u.q('transfer-trimite').disabled).toBe(true)
+    await u.apasa(u.q('transfer-retrimite'))
+    expect(c.apeluri[0][1].p_cheie).toBe(k)
+    expect(intrari(st)).toEqual([PREFIX_REGISTRU + k])
+    expect(u.q('transfer-trimite').disabled).toBe(true)
+    expect(u.q('transfer-eroare').textContent).toMatch(/rămâne în evidență/)
+  })
+  it('refuz cert al unei retrimiteri după un rezultat necunoscut (409) → cererea rămâne nelămurită', async () => {
+    let n = 0
+    const c = clientFals({ rpc: async () => (++n === 1 ? { data: null, error: { message: 'Failed to fetch' }, status: 0 }
+      : { data: null, error: { code: 'PT409', message: 'REZERVOR_OCUPAT', details: null, hint: null }, status: 409 }) })
+    const u = await monteaza(c)
+    await u.completeaza(); await u.apasa(u.q('transfer-trimite')); await u.apasa(u.q('transfer-retrimite'))
+    expect(intrari(u.st)).toHaveLength(1)
+    expect(u.q('transfer-eroare').textContent).toMatch(/folosit chiar acum[\s\S]*rămâne în evidență/)
+  })
+  it('răspuns 200 incomplet ({ ok: true } fără id / aviz / deja) = necunoscut: cererea și cheia rămân', async () => {
+    const c = clientFals({ rpc: async () => ({ data: { ok: true }, error: null, status: 200 }) })
+    const u = await monteaza(c)
+    await u.completeaza(); await u.apasa(u.q('transfer-trimite'))
+    expect(intrari(u.st)).toHaveLength(1)
+    expect(u.q('transfer-mesaj')).toBeNull()
+    await u.apasa(u.q('transfer-trimite'))
+    expect(c.apeluri[1][1].p_cheie).toBe(c.apeluri[0][1].p_cheie)
+  })
+  it('„Continuă în formular”: cererea nelămurită intră în formular cu cheia ei; formularul se deblochează', async () => {
+    const st = stocare(), k = '11111111-2222-4333-8444-555555555558'
+    st.setItem(PREFIX_REGISTRU + k, JSON.stringify({ v: 1, uid: UID, payload: { p_cheie: k, p_sursa: 2, p_destinatie: 1, p_cantitate: 12.5, p_data: '2026-12-15', p_observatii: 'obs', p_motiv_stoc: 'motiv bun' }, la: 'x' }))
+    const c = clientFals(); const u = await monteaza(c, { storage: st })
+    await u.apasa(u.q('transfer-continua'))
+    expect(u.q('transfer-trimite').disabled).toBe(false)
+    expect(u.q('transfer-litri').value).toBe('12.5'); expect(u.q('transfer-motiv').value).toBe('motiv bun')
+    await u.apasa(u.q('transfer-trimite'))
+    expect(c.apeluri[0][1]).toEqual({ p_cheie: k, p_sursa: 2, p_destinatie: 1, p_cantitate: 12.5, p_data: '2026-12-15', p_observatii: 'obs', p_motiv_stoc: 'motiv bun' })
+    expect(intrari(st)).toEqual([])
+  })
+  it('verificarea întârziată (r2, Jakarinos P2): rezultatul vechi al unei chei nu golește formularul nou', async () => {
+    const st = stocare(), k = '11111111-2222-4333-8444-555555555559'
+    st.setItem(PREFIX_REGISTRU + k, JSON.stringify({ v: 1, uid: UID, payload: { p_cheie: k, p_sursa: 1, p_destinatie: 2, p_cantitate: 50, p_data: AZI, p_observatii: null, p_motiv_stoc: null }, la: 'x' }))
+    const c = clientFals({ amanaPrimaCitireCheie: true, transferuri: [TR({ id: 7, cheie: k, numar_aviz: 'TR-2026-0007', cantitate_litri: 50, data_transfer: AZI })] })
+    const u = await monteaza(c, { storage: st })            // verificarea de la deschidere stă
+    await u.apasa(u.q('transfer-verifica'))                 // a doua o găsește
+    expect(intrari(st)).toEqual([]); expect(u.q('transfer-trimite').disabled).toBe(false)
+    await u.completeaza({ litri: '77' })
+    c.elibereaza(); await u.scrie(u.q('transfer-observatii'), 'x')
+    expect(u.q('transfer-litri').value).toBe('77')
+    expect(u.q('transfer-sursa').value).toBe('1')
   })
   it('5xx: tot necunoscut (nu refuz)', async () => {
     const c = clientFals({ rpc: async () => ({ data: null, error: { code: 'PGRST003', message: 'timeout' }, status: 504 }) })

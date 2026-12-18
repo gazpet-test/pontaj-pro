@@ -119,12 +119,15 @@ export function potrivesteRand(rand, payload, uid) {
  *   drept     — 401 / 403 / 42501: refuz cert al acestui apel; un apel anterior cu aceeași cheie poate totuși să fi trecut → se reconciliază
  *   necunoscut — rețea (status 0), 5xx, 408, răspuns fără forma așteptată: NU se știe dacă s-a scris → se reconciliază pe cheie, nu se regenerează cheia
  */
-export function clasificaRaspuns(res) {
+// r2 (Jakarinos P2): succesul = status 2xx ȘI forma completă a contractului RPC-ului (id, numărul avizului, „deja”); altfel necunoscut (cheia rămâne)
+export const rezultatValid = d => !!d && typeof d === 'object' && d.ok === true && Number.isSafeInteger(d.id) && d.id > 0
+  && typeof d.numar_aviz === 'string' && /^TR-\d{4}-\d{4,}$/.test(d.numar_aviz) && typeof d.deja === 'boolean'
+export function clasificaRaspuns(res, valid = rezultatValid) {
   const status = res?.status
   const err = res?.error
   if (!err) {
-    if (res?.data && typeof res.data === 'object' && res.data.ok === true) return { tip: 'ok', rezultat: res.data }
-    return { tip: 'necunoscut', motiv: 'răspuns fără rezultat' }
+    if (Number.isInteger(status) && status >= 200 && status < 300 && valid(res?.data)) return { tip: 'ok', rezultat: res.data }
+    return { tip: 'necunoscut', motiv: Number.isInteger(status) && (status < 200 || status >= 300) ? `HTTP ${status}` : 'răspuns incomplet' }
   }
   const e4xx = Number.isInteger(status) && status >= 400 && status < 500 && status !== 408
   if (!e4xx) return { tip: 'necunoscut', motiv: err.message || `HTTP ${status}` }
@@ -137,14 +140,39 @@ export function clasificaRaspuns(res) {
 
 // ── registrul local al cererilor de transfer cu rezultat NECUNOSCUT (L05: supraviețuiește reîncărcării; o intrare pe cheie) ──
 export const PREFIX_REGISTRU = 'gazpet.transferRezervor.inZbor.'
-/** Scrie intrarea ÎNAINTE de RPC și o recitește; orice eșec = excepție (cererea NU se trimite). */
-export function scrieInZbor(storage, payload, uid) {
+// „ambiguu” = cererea cu această cheie a avut deja un rezultat necunoscut (sau a supraviețuit unei reîncărcări): poate fi încă în drum spre server.
+// O asemenea intrare iese din registru DOAR la reconcilierea pozitivă (rândul găsit pe server) sau la „Renunță” (decizia omului) — NICIODATĂ la
+// refuzul unei retrimiteri (r2, Jakarinos P1: refuzul dovedește doar că acel apel n-a scris, nu că apelul original nu va mai ajunge).
+/** Scrie intrarea ÎNAINTE de RPC și o recitește; orice eșec = excepție (cererea NU se trimite). Marcajul „ambiguu” existent nu se pierde. */
+export function scrieInZbor(storage, payload, uid, { ambiguu = false } = {}) {
   if (!storage || !payload?.p_cheie) throw new Error('stocarea locală nu e disponibilă')
   const k = PREFIX_REGISTRU + payload.p_cheie
-  const v = JSON.stringify({ v: 1, uid: uid || null, payload, la: new Date().toISOString() })
+  const vechi = intrare(storage, payload.p_cheie)
+  const v = JSON.stringify({ v: 1, uid: uid || null, payload, la: new Date().toISOString(), ambiguu: !!(ambiguu || vechi?.ambiguu) })
   storage.setItem(k, v)
   if (storage.getItem(k) !== v) throw new Error('stocarea locală nu a păstrat cererea')
 }
+/** Intrarea registrului pentru o cheie (null = lipsă / stricată). */
+export function intrare(storage, cheie) {
+  try {
+    const o = JSON.parse(storage?.getItem(PREFIX_REGISTRU + cheie) ?? 'null')
+    return o?.v === 1 && o.payload?.p_cheie === cheie ? o : null
+  } catch { return null }
+}
+/** Marchează cererea ca nelămurită (după un rezultat necunoscut); întoarce false dacă marcajul nu s-a putut păstra. */
+export function marcheazaAmbiguu(storage, cheie) {
+  const o = intrare(storage, cheie)
+  if (!o) return false
+  if (o.ambiguu) return true
+  try {
+    const v = JSON.stringify({ ...o, ambiguu: true })
+    storage.setItem(PREFIX_REGISTRU + cheie, v)
+    return storage.getItem(PREFIX_REGISTRU + cheie) === v
+  } catch { return false }
+}
+/** Câmpurile formularului refăcute dintr-o cerere din registru (continuarea ei cu aceeași cheie). */
+export const formDinPayload = p => ({ sursa: String(p.p_sursa), destinatie: String(p.p_destinatie), litri: p.p_cantitate == null ? '' : String(p.p_cantitate),
+  data: p.p_data, observatii: p.p_observatii ?? '', motiv: p.p_motiv_stoc ?? '' })
 export function stergeInZbor(storage, cheie) { try { storage?.removeItem(PREFIX_REGISTRU + cheie) } catch { /* rămâne: se reconciliază la deschiderea următoare */ } }
 /** Intrările contului curent (cele ale altui cont rămân neatinse); intrările stricate se ignoră. */
 export function citesteInZbor(storage, uid) {
@@ -153,10 +181,8 @@ export function citesteInZbor(storage, uid) {
   for (let i = 0; i < storage.length; i++) {
     const k = storage.key(i)
     if (!k || !k.startsWith(PREFIX_REGISTRU)) continue
-    try {
-      const o = JSON.parse(storage.getItem(k))
-      if (o?.v === 1 && o.payload?.p_cheie === k.slice(PREFIX_REGISTRU.length) && (o.uid || null) === (uid || null)) out.push(o)
-    } catch { /* intrare stricată: ignorată */ }
+    const o = intrare(storage, k.slice(PREFIX_REGISTRU.length))   // stricată / cheie diferită de nume = ignorată
+    if (o && (o.uid || null) === (uid || null)) out.push(o)
   }
   return out.sort((a, b) => String(a.la).localeCompare(String(b.la)))
 }

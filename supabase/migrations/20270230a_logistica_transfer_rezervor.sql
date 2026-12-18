@@ -9,7 +9,8 @@
 --     EXECUTE doar pentru authenticated; dreptul = public.fn_logistica_alocari_poate_scrie() (owner sau logistica / logistica.active admin|editor)
 --   * v_rezervor_consistenta: delta_calc / delta_neexplicat_baseline includ transferurile neanulate (+ intrări, − ieșiri); aceleași 11 coloane
 --     (revenirea pune definiția veche cu CREATE OR REPLACE, fără DROP). Celelalte 6 view-uri de motorină NU se schimbă (motivele: specificația).
--- Ordinea lock-urilor (L06), aceeași în transfer și în anulare: (1) advisory pe cheia intenției / pe transfer (așteaptă, fără alt lock ținut);
+-- Ordinea lock-urilor (L06), aceeași în transfer și în anulare: (1) advisory pe cheia intenției / pe transfer, apoi (anularea) pe cheia
+--   anulării (așteaptă, fără niciun rezervor ținut);
 --   (2) doar transferul: rândul contorului anului FOR UPDATE (așteaptă, fără niciun rezervor ținut); (3) cele DOUĂ rezervoare în ordinea id-ului,
 --   FOR UPDATE NOWAIT — ocupat = refuz imediat „încearcă din nou”, deci un transfer nu așteaptă NICIODATĂ ținând un rezervor; (4) scrierile pe
 --   rândurile deja blocate (FK-ul ia KEY SHARE pe rezervoarele deja ale noastre). Trigger-ele existente de stoc NU se schimbă (rezidual: specificația §6).
@@ -265,8 +266,10 @@ END $fn$;
 -- ─── 3. Anularea ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 CREATE FUNCTION public.fn_logistica_transfer_rezervor_anuleaza(p_transfer bigint, p_cheie uuid, p_motiv text) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
--- Ordinea lock-urilor: (1) advisory pe transfer → (3) rezervoarele în ordinea id-ului FOR UPDATE NOWAIT → rândul transferului FOR UPDATE → scrieri.
--- Rândul transferului îl blochează doar anularea, serializată de pasul (1): nu se așteaptă ținând un rezervor.
+-- Ordinea lock-urilor: (1) advisory pe transfer → (1b) advisory pe cheia anulării → (3) rezervoarele în ordinea id-ului FOR UPDATE NOWAIT →
+-- rândul transferului FOR UPDATE → scrieri. Rândul transferului îl blochează doar anularea, serializată de pasul (1); indexul unic al cheii de
+-- anulare îl scrie doar anularea, serializată de pasul (1b): nimic nu se așteaptă ținând un rezervor (r2, Jakarinos: fără (1b), două anulări pe
+-- transferuri diferite cu aceeași cheie așteptau pe indexul unic ținând rezervoarele).
 DECLARE
   v_uid uuid := auth.uid();
   v_motiv text := nullif(btrim(coalesce(p_motiv, ''), ' ' || chr(9) || chr(10) || chr(13)), '');
@@ -286,6 +289,9 @@ BEGIN
 
   -- (1) anulările aceluiași transfer se serializează aici
   PERFORM pg_advisory_xact_lock(hashtextextended('logistica_transfer_rezervor_anulare:' || p_transfer::text, 0));
+  -- (1b) cheia anulării: anulările cu aceeași cheie (chiar pe transferuri diferite) se serializează aici, ÎNAINTEA rezervoarelor; după el,
+  --      verificarea „cheie folosită” vede tot ce s-a comis, iar INSERT-ul în indexul unic nu mai poate aștepta altă tranzacție
+  PERFORM pg_advisory_xact_lock(hashtextextended('logistica_transfer_rezervor_cheie_anulare:' || p_cheie::text, 0));
   SELECT * INTO v_t FROM public.logistica_transferuri_rezervor t WHERE t.id = p_transfer;
   IF NOT FOUND THEN RAISE EXCEPTION 'TRANSFER_INEXISTENT' USING ERRCODE = 'PT404', HINT = 'Transferul nu există.'; END IF;
   IF v_t.anulat_la IS NOT NULL THEN

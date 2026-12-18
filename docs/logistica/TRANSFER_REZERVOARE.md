@@ -41,7 +41,9 @@ singur pas, cu posibilitate de anulare. Corectura istorică se va face **prin ac
 
 Aceeași în transfer și în anulare (L06):
 
-1. **advisory** pe cheia intenției (transfer) / pe id-ul transferului (anulare) — așteaptă, dar fără niciun alt lock ținut;
+1. **advisory** pe cheia intenției (transfer) / pe id-ul transferului, apoi pe **cheia anulării** (anulare) — așteaptă, dar fără niciun
+   rezervor ținut. Fără advisory-ul cheii de anulare, două anulări pe transferuri diferite cu aceeași cheie ar fi așteptat pe indexul unic
+   ținând rezervoarele (review r1);
 2. doar transferul: rândul **contorului** anului, `FOR UPDATE` — așteaptă, dar fără niciun rezervor ținut;
 3. **cele două rezervoare, în ordinea id-ului, `FOR UPDATE NOWAIT`** — un rezervor ocupat = refuz imediat `REZERVOR_OCUPAT` („încearcă din nou”);
 4. scrierile, doar pe rândurile deja blocate (cheia străină a registrului ia `KEY SHARE` pe rezervoarele deja ale noastre); la anulare, rândul
@@ -85,11 +87,15 @@ Butonul **„⇄ Transfer între rezervoare”** deschide fereastra (`src/logist
   stocurilor după transfer și avertismentul de capacitate; confirmare înainte de trimitere;
 - lista transferurilor (toate, citire completă pe keyset, cele mai noi întâi), cu „Anulează” (motiv obligatoriu, confirmare dacă destinația coboară
   sub zero); rândurile anulate rămân, tăiate, cu cine / de ce.
-- **Rezultat necunoscut (L05):** cheia cererii se păstrează până la un rezultat dovedit. Înainte de trimitere cererea intră într-un registru local al
-  browserului (o intrare pe cheie, verificată la scriere; dacă nu se poate scrie, cererea **nu** pleacă). La rețea căzută / 5xx / 408 formularul se
-  blochează și se caută cheia pe server: găsită și identică = salvat; negăsită = „Verifică din nou” / „Retrimite aceeași cerere” (aceeași cheie:
-  nu se poate dubla) / „Renunță” (cu avertisment). Registrul se reconciliază și după reîncărcarea paginii. 401 / 403 / 42501 și refuzurile 4xx
-  sunt certe pentru apelul curent, dar se caută oricum cheia (un apel anterior cu aceeași cheie poate fi trecut).
+- **Rezultat necunoscut (L05):** cheia formularului se schimbă DOAR după un rezultat dovedit (răspuns valid sau rândul găsit pe server) sau la
+  „Renunță”. Înainte de trimitere cererea intră într-un registru local al browserului (o intrare pe cheie, verificată la scriere; dacă nu se poate
+  scrie, cererea **nu** pleacă). Succes = status 2xx + forma completă a răspunsului (id, număr aviz, „deja”); orice altceva (rețea, 5xx, 408,
+  răspuns incomplet) = necunoscut: cererea e marcată **nelămurită** și se caută cheia pe server — găsită și identică = salvat; negăsită = rămâne,
+  cu „Verifică din nou” / „Retrimite aceeași cerere” / „Continuă în formular” (modificare cu aceeași cheie: serverul refuză dublura) /
+  „Renunță” (cu avertisment). O cerere nelămurită iese din registru **doar** când e găsită pe server sau la „Renunță”: refuzul unei retrimiteri
+  dovedește doar că acel apel n-a scris, nu că originalul nu mai ajunge (review r1). Cât există o cerere nelămurită cu altă cheie decât formularul,
+  formularul e blocat. Tot ce rămâne în registru după o reîncărcare e tratat ca nelămurit și se verifică pe server. Verificările aceleiași chei au
+  număr de ordine: doar cea mai nouă își aplică rezultatul (un răspuns întârziat nu golește un formular nou).
 
 ## În afara acestei livrări (de decis separat de owner)
 
@@ -111,9 +117,12 @@ Butonul **„⇄ Transfer între rezervoare”** deschide fereastra (`src/logist
 - `src/transferRezervorMigrare.test.js` — verificări statice (gărzi, ordinea lock-urilor, drepturi, paritatea codurilor și limitelor JS ↔ SQL).
 - `src/lib/transferRezervoare.test.js`, `src/logisticaTransfer/TransferRezervoareModal.test.jsx` — logica și ecranul (client fals).
 - `scripts/probe/proba_20270230a_transfer_rezervor.sh` — **pe clonă** (o rulează sesiunea de coordonare): aplicare prin runner, cazuri ca utilizator
-  real, concurență cu două sesiuni (bariere, `wait` pe PID): NOWAIT, aceeași cheie, chei diferite, trigger-ul vechi în ambele sensuri; revenire
-  refuzată cu date → revenire → reaplicare → revenire; clona curată la final.
+  real, concurență cu sesiuni ținute deschise de o „poartă” a orchestratorului până după observații (PID-ul care blochează verificat, `wait` pe PID):
+  NOWAIT, aceeași cheie, chei diferite, trigger-ul vechi în ambele sensuri, două anulări cu aceeași cheie; revenire refuzată cu date → revenire →
+  reaplicare → revenire; clona curată la final.
 
 ## Istoric
 
 - 18.12.2026 — A156 varianta B: registru + contor + 2 RPC-uri + `v_rezervor_consistenta` + ecran (migrarea neaplicată).
+- 18.12.2026 — r2 după review-ul r1: anularea serializează cheia anulării înaintea rezervoarelor; ecranul nu mai scoate din registru o cerere
+  nelămurită la refuzul unei retrimiteri, validează forma completă a răspunsului, ignoră verificările întârziate; proba pe clonă cu porți.

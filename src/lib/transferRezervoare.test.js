@@ -116,12 +116,15 @@ describe('payloadTransfer + potrivesteRand (o singură construcție, L19)', () =
 })
 
 describe('clasificaRaspuns (L05: doar 4xx fără 408 = refuz cert)', () => {
-  it('succes', () => {
-    expect(T.clasificaRaspuns({ data: { ok: true, numar_aviz: 'TR-2026-0001' }, error: null, status: 200 })).toEqual({ tip: 'ok', rezultat: { ok: true, numar_aviz: 'TR-2026-0001' } })
+  const BUN = { ok: true, deja: false, id: 7, numar_aviz: 'TR-2026-0007' }
+  it('succes = status 2xx + forma completă a contractului', () => {
+    expect(T.clasificaRaspuns({ data: BUN, error: null, status: 200 })).toEqual({ tip: 'ok', rezultat: BUN })
+    expect(T.clasificaRaspuns({ data: { ...BUN, numar_aviz: 'TR-2026-10000', deja: true }, error: null, status: 200 }).tip).toBe('ok')
   })
-  it('răspuns 200 fără forma așteptată = necunoscut', () => {
-    expect(T.clasificaRaspuns({ data: null, error: null, status: 200 }).tip).toBe('necunoscut')
-    expect(T.clasificaRaspuns({ data: { ok: false }, error: null, status: 200 }).tip).toBe('necunoscut')
+  it('răspuns incomplet sau cu status ne-2xx = necunoscut (r2: nu se șterge nimic, cheia rămâne)', () => {
+    for (const data of [null, { ok: false }, { ok: true }, { ...BUN, id: undefined }, { ...BUN, id: '7' }, { ...BUN, deja: undefined }, { ...BUN, numar_aviz: 'TR-26-1' }, { ...BUN, numar_aviz: null }])
+      expect(T.clasificaRaspuns({ data, error: null, status: 200 }).tip, JSON.stringify(data)).toBe('necunoscut')
+    for (const status of [503, 0, 302, undefined]) expect(T.clasificaRaspuns({ data: BUN, error: null, status }).tip, String(status)).toBe('necunoscut')
   })
   it('refuzurile RPC-ului (PTxxx): codul = mesajul, textul = indiciul serverului, detaliul JSON', () => {
     const c = T.clasificaRaspuns({ data: null, status: 409, error: { code: 'PT409', message: 'STOC_INSUFICIENT', details: '{"rezervor": "Gazpet - Oscar 2", "stoc": -46225}', hint: 'Stocul e mai mic.' } })
@@ -156,6 +159,23 @@ describe('registrul local al cererilor nelămurite', () => {
     T.stergeInZbor(s, 'k1')
     expect(T.citesteInZbor(s, 'u1')).toEqual([])
     expect(s.getItem('alt.prefix')).toBe('x')
+  })
+  it('marcajul „nelămurită”: pus, păstrat la rescriere (cererea modificată cu aceeași cheie), citit', () => {
+    const s = stocare()
+    T.scrieInZbor(s, p('k1'), 'u1')
+    expect(T.intrare(s, 'k1').ambiguu).toBe(false)
+    expect(T.marcheazaAmbiguu(s, 'k1')).toBe(true)
+    expect(T.intrare(s, 'k1').ambiguu).toBe(true)
+    T.scrieInZbor(s, p('k1', { p_cantitate: 2 }), 'u1')
+    expect(T.intrare(s, 'k1')).toMatchObject({ ambiguu: true, payload: { p_cantitate: 2 } })
+    expect(T.marcheazaAmbiguu(s, 'lipsa')).toBe(false)
+    expect(T.intrare(s, 'lipsa')).toBe(null)
+    const ro = stocare(); T.scrieInZbor(ro, p('k2'), 'u1'); ro.setItem = () => {}
+    expect(T.marcheazaAmbiguu(ro, 'k2')).toBe(false)
+  })
+  it('formularul refăcut dintr-o cerere din registru', () => {
+    expect(T.formDinPayload(p('k1', { p_cantitate: 300.5, p_observatii: 'pompa', p_motiv_stoc: null }))).toEqual({ sursa: '1', destinatie: '2', litri: '300.5', data: AZI, observatii: 'pompa', motiv: '' })
+    expect(T.payloadTransfer('k1', T.formDinPayload(p('k1', { p_cantitate: 300.5, p_motiv_stoc: 'x y z' })))).toEqual(p('k1', { p_cantitate: 300.5, p_motiv_stoc: 'x y z' }))
   })
   it('stocarea care nu păstrează / lipsește = excepție (cererea nu se trimite)', () => {
     const s = stocare(); s.setItem = () => {}

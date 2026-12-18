@@ -1,7 +1,8 @@
 // TransferRezervoareModal.jsx — „Transfer între rezervoare” (A156): formularul (sursă, destinație, litri, dată, observații, motivul de stoc) + lista
 // transferurilor cu anulare. Scrierile DOAR prin RPC-urile migrării 20270230a (dreptul și stocul verificate în BD, sub lock); aici doar ecranul.
-// L05: cheia cererii se păstrează până la un rezultat dovedit; înainte de trimitere cererea intră în registrul local (localStorage), iar un
-// rezultat necunoscut (rețea / 5xx) blochează formularul până se lămurește pe server (citire pe cheie) — și după reîncărcarea paginii.
+// L05: cheia cererii se păstrează până la un rezultat dovedit; înainte de trimitere cererea intră în registrul local (localStorage). Un rezultat
+// necunoscut (rețea / 5xx / răspuns incomplet) o marchează „nelămurită”: iese din registru doar când e găsită pe server (citire pe cheie) sau la
+// „Renunță”; cât există o cerere nelămurită cu ALTĂ cheie decât formularul, formularul e blocat — și după reîncărcarea paginii.
 // L24: încărcările au token „ultimul câștigă”; acțiunile au gardă și nu-și aplică rezultatul după închiderea ferestrei.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from '../lib/supabase.js'
@@ -34,7 +35,12 @@ export default function TransferRezervoareModal({ G, S, canEdit = false, onClose
   const [lucru, setLucru] = useState(false)
   const [mesaj, setMesaj] = useState('')
   const [eroare, setEroare] = useState('')
+  // cheia intenției din formular: se schimbă DOAR după un rezultat dovedit (salvat / găsit pe server) sau la „Renunță”; o cerere nelămurită cu
+  // aceeași cheie poate fi verificată, retrimisă sau modificată fără risc de dublare (serverul compară cheia + conținutul)
   const cheie = useRef(null); if (!cheie.current) cheie.current = uuid()
+  const [cheieForm, setCheieForm] = useState(() => cheie.current)   // copia pentru randare (blocarea formularului)
+  const seteazaCheie = k => { cheie.current = k; setCheieForm(k) }
+  const verificari = useRef(new Map())   // L24 (r2): numărul de ordine al verificării pe fiecare cheie; doar cea mai nouă își aplică rezultatul
   const gen = useRef(null); if (!gen.current) gen.current = ultimulCastiga()
   const viu = useRef(true)
   const ocupat = useRef(false)
@@ -75,61 +81,76 @@ export default function TransferRezervoareModal({ G, S, canEdit = false, onClose
     return { rand: r.data[0] || null }
   }, [client])
   const dupaSucces = useCallback((rezultat, text) => {
-    cheie.current = uuid()
+    seteazaCheie(uuid())
     setForm(f => formGol(f.data || azi)); setArataMotiv(false)
     setMesaj(text + (rezultat?.depaseste_capacitate ? ' Atenție: destinația a trecut peste capacitate.' : ''))
     incarca(); onChanged?.()
   }, [azi, incarca, onChanged])
-  // rezultatul unei trimiteri (sau al unei verificări): găsit pe server și identic = salvat; negăsit + refuz cert = scos din registru; altfel rămâne nelămurit
-  const lamureste = useCallback(async (intrare, clasa) => {
-    const p = intrare.payload
-    const r = await citestePeCheie(p.p_cheie)
-    if (!viu.current) return
+  // rezultatul unei trimiteri (sau al unei verificări), lămurit pe server prin citirea pe cheie:
+  //   găsit + identic = salvat; găsit + alt conținut = cheia e a altui transfer; negăsit + refuz cert = scos din registru DOAR dacă cererea n-a fost
+  //   niciodată nelămurită (r2, Jakarinos P1: refuzul unei RETRIMITERI nu dovedește că originalul nu mai ajunge); altfel rămâne nelămurită
+  const lamureste = useCallback(async (intr, clasa) => {
+    const p = intr.payload, k = p.p_cheie
+    const nr = (verificari.current.get(k) || 0) + 1
+    verificari.current.set(k, nr)
+    if (clasa?.tip === 'necunoscut') T.marcheazaAmbiguu(storage, k)
+    const r = await citestePeCheie(k)
+    if (!viu.current || verificari.current.get(k) !== nr) return   // a pornit între timp o verificare / trimitere mai nouă pe aceeași cheie: ea decide
+    const actualizeaza = () => setPendinte(T.citesteInZbor(storage, uid))
     if (r.eroare) {
-      setPendinte(T.citesteInZbor(storage, uid))
-      setEroare(`Nu se știe dacă transferul s-a salvat (${clasa?.motiv || r.eroare}). Verifică din nou sau retrimite exact aceeași cerere — nu se poate dubla.`)
+      actualizeaza()
+      setEroare(`Nu se știe dacă transferul s-a salvat (${clasa?.motiv || r.eroare}). Cererea rămâne cu aceeași cheie: verifică din nou, retrimite sau modific-o — nu se poate dubla.`)
       return
     }
     if (r.rand) {
-      T.stergeInZbor(storage, p.p_cheie)
-      setPendinte(T.citesteInZbor(storage, uid))
-      if (T.potrivesteRand(r.rand, p, uid)) { if (p.p_cheie === cheie.current || !clasa) dupaSucces(null, `Transferul ${r.rand.numar_aviz} e înregistrat.`); else { setMesaj(`Transferul ${r.rand.numar_aviz} e înregistrat.`); incarca(); onChanged?.() } }
-      else { cheie.current = uuid(); setEroare(`Cheia cererii aparține altui transfer (${r.rand.numar_aviz}): verifică lista; formularul a primit o cheie nouă.`); incarca() }
+      T.stergeInZbor(storage, k); actualizeaza()
+      if (T.potrivesteRand(r.rand, p, uid)) {
+        if (k === cheie.current) dupaSucces(null, `Transferul ${r.rand.numar_aviz} e înregistrat.`)
+        else { setMesaj(`Transferul ${r.rand.numar_aviz} e înregistrat.`); incarca(); onChanged?.() }
+      } else {
+        if (k === cheie.current) seteazaCheie(uuid())
+        setEroare(`Cheia cererii aparține transferului ${r.rand.numar_aviz}, salvat cu alt conținut: verifică lista înainte de orice reintroducere.`); incarca()
+      }
       return
     }
+    const ramane = T.intrare(storage, k)?.ambiguu === true
     if (clasa && (clasa.tip === 'refuz' || clasa.tip === 'drept')) {
-      T.stergeInZbor(storage, p.p_cheie)
-      setPendinte(T.citesteInZbor(storage, uid))
-      if (clasa.cod === 'CHEIE_ALTA') cheie.current = uuid()
+      if (!ramane) T.stergeInZbor(storage, k)
+      actualizeaza()
       if (T.CODURI_CER_MOTIV.has(clasa.cod)) setArataMotiv(true)
-      setEroare(clasa.mesaj)
+      setEroare(clasa.mesaj + (ramane ? ' O cerere anterioară cu aceeași cheie e încă nelămurită: rămâne în evidență (verifică, modific-o sau retrimite — cu aceeași cheie nu se poate dubla).' : ''))
       if (clasa.cod === 'STOC_INSUFICIENT' || clasa.cod === 'STOC_NECUNOSCUT' || clasa.cod === 'REZERVOR_INACTIV') incarca()
       return
     }
-    setPendinte(T.citesteInZbor(storage, uid))
-    setEroare(`Nu se știe dacă transferul s-a salvat${clasa?.motiv ? ` (${clasa.motiv})` : ''}: pe server nu apare încă. Verifică din nou sau retrimite exact aceeași cerere — nu se poate dubla.`)
+    actualizeaza()
+    setEroare(`Nu se știe dacă transferul s-a salvat${clasa?.motiv ? ` (${clasa.motiv})` : ''}: pe server nu apare încă. Cererea rămâne cu aceeași cheie: verifică din nou, retrimite sau modific-o — nu se poate dubla.`)
   }, [citestePeCheie, storage, uid, dupaSucces, incarca, onChanged])
 
   useEffect(() => {
     if (uid === undefined) return
+    // ce a rămas în registru de la o deschidere anterioară e, prin definiție, nelămurit (poate fi încă în drum spre server)
     const p = T.citesteInZbor(storage, uid)
-    setPendinte(p)
+    for (const x of p) T.marcheazaAmbiguu(storage, x.payload.p_cheie)
+    setPendinte(T.citesteInZbor(storage, uid))
     if (p.length) (async () => { for (const x of p) { if (!viu.current) return; await lamureste(x, null) } })()
   }, [uid])   // eslint-disable-line react-hooks/exhaustive-deps
 
-  const trimite = async intrare => {
+  const trimite = async intr => {
+    const k = intr.payload.p_cheie
+    verificari.current.set(k, (verificari.current.get(k) || 0) + 1)   // o verificare mai veche a acestei chei nu mai decide nimic
     let res
-    try { res = await client.rpc('fn_logistica_transfer_rezervor', intrare.payload) } catch (e) { res = { data: null, error: { message: e?.message || String(e) }, status: 0 } }
+    try { res = await client.rpc('fn_logistica_transfer_rezervor', intr.payload) } catch (e) { res = { data: null, error: { message: e?.message || String(e) }, status: 0 } }
     if (!viu.current) return   // fereastra s-a închis: cererea rămâne în registrul local și se lămurește la următoarea deschidere
     const c = T.clasificaRaspuns(res)
     if (c.tip === 'ok') {
-      T.stergeInZbor(storage, intrare.payload.p_cheie)
+      verificari.current.set(k, (verificari.current.get(k) || 0) + 1)
+      T.stergeInZbor(storage, k)
       setPendinte(T.citesteInZbor(storage, uid))
-      if (intrare.payload.p_cheie === cheie.current) dupaSucces(c.rezultat, `Transferul ${c.rezultat.numar_aviz} s-a înregistrat${c.rezultat.deja ? ' (era deja salvat)' : ''}.`)
+      if (k === cheie.current) dupaSucces(c.rezultat, `Transferul ${c.rezultat.numar_aviz} s-a înregistrat${c.rezultat.deja ? ' (era deja salvat)' : ''}.`)
       else { setMesaj(`Transferul ${c.rezultat.numar_aviz} e înregistrat.`); incarca(); onChanged?.() }
       return
     }
-    await lamureste(intrare, c)
+    await lamureste(intr, c)
   }
   const ruleaza = async f => {
     if (ocupat.current) return
@@ -139,7 +160,8 @@ export default function TransferRezervoareModal({ G, S, canEdit = false, onClose
 
   const eligibile = useMemo(() => T.rezervoareEligibile(rez), [rez])
   const v = useMemo(() => T.valideazaTransfer(form, eligibile, azi), [form, eligibile, azi])
-  const blocat = pendinte.length > 0
+  // formularul se blochează doar cât există o cerere nelămurită CU ALTĂ CHEIE (cea cu cheia formularului se poate verifica / retrimite / modifica)
+  const blocat = pendinte.some(x => x.payload.p_cheie !== cheieForm)
   const set = (k, val) => setForm(f => ({ ...f, [k]: val }))
   const numeRez = id => (rez || []).find(r => r.id === id)?.nume || `rezervor #${id}`
 
@@ -162,11 +184,13 @@ export default function TransferRezervoareModal({ G, S, canEdit = false, onClose
   })
   const verifica = x => ruleaza(() => lamureste(x, null))
   const retrimite = x => ruleaza(() => trimite(x))
+  // continuarea în formular: aceeași cheie (cererea originală și cea modificată nu pot exista amândouă: serverul refuză CHEIE_ALTA)
+  const continua = x => { seteazaCheie(x.payload.p_cheie); setForm(T.formDinPayload(x.payload)); setArataMotiv(!!x.payload.p_motiv_stoc); setEroare(''); setMesaj('') }
   const renunta = x => {
     if (!window.confirm('Scoți cererea nelămurită din evidența acestui browser?\n\nDacă ea ajunge totuși la server, transferul va apărea în listă: verifică lista înainte să-l reintroduci.')) return
     T.stergeInZbor(storage, x.payload.p_cheie)
     setPendinte(T.citesteInZbor(storage, uid))
-    if (x.payload.p_cheie === cheie.current) cheie.current = uuid()
+    if (x.payload.p_cheie === cheie.current) seteazaCheie(uuid())
   }
   const anuleaza = t => ruleaza(async () => {
     const m = window.prompt(`Anulezi transferul ${t.numar_aviz} (${fmtL(t.cantitate_litri)} L din ${numeRez(t.rezervor_sursa_id)} în ${numeRez(t.rezervor_destinatie_id)})?\nStocurile se întorc; rândul rămâne în listă, marcat anulat.\n\nMotivul (obligatoriu):`)
@@ -210,10 +234,11 @@ export default function TransferRezervoareModal({ G, S, canEdit = false, onClose
 
         {pendinte.length > 0 && (
           <div style={{ padding: '10px 12px', marginBottom: 12, background: G.yellowDim, border: `1px solid ${G.yellow}66`, borderRadius: 8, fontSize: 12, color: G.text }} data-test="transfer-nelamurit">
-            <div style={{ fontWeight: 700, marginBottom: 6 }}>⚠️ Cereri de transfer al căror rezultat nu se știe încă (formularul e blocat până se lămuresc)</div>
+            <div style={{ fontWeight: 700, marginBottom: 6 }}>⚠️ Cereri de transfer al căror rezultat nu se știe încă{blocat ? ' (formularul e blocat până se lămuresc sau continui una dintre ele)' : ''}</div>
             {pendinte.map(x => (
-              <div key={x.payload.p_cheie} style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 4 }}>
-                <span>{fmtL(x.payload.p_cantitate)} L din {numeRez(x.payload.p_sursa)} în {numeRez(x.payload.p_destinatie)}, {dataRo(x.payload.p_data)}</span>
+              <div key={x.payload.p_cheie} style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 4 }} data-test="transfer-nelamurit-rand">
+                <span>{fmtL(x.payload.p_cantitate)} L din {numeRez(x.payload.p_sursa)} în {numeRez(x.payload.p_destinatie)}, {dataRo(x.payload.p_data)}{x.payload.p_cheie === cheieForm ? ' (cererea din formular)' : ''}</span>
+                {x.payload.p_cheie !== cheieForm && <button style={{ ...S.btnS, padding: '3px 8px', fontSize: 11 }} disabled={lucru} onClick={() => continua(x)} data-test="transfer-continua">Continuă în formular</button>}
                 <button style={{ ...S.btnS, padding: '3px 8px', fontSize: 11 }} disabled={lucru} onClick={() => verifica(x)} data-test="transfer-verifica">Verifică din nou</button>
                 <button style={{ ...S.btnS, padding: '3px 8px', fontSize: 11 }} disabled={lucru} onClick={() => retrimite(x)} data-test="transfer-retrimite">Retrimite aceeași cerere</button>
                 <button style={{ ...S.btnS, padding: '3px 8px', fontSize: 11, color: G.muted }} disabled={lucru} onClick={() => renunta(x)} data-test="transfer-renunta">Renunță</button>

@@ -74,11 +74,16 @@ describe('20270230a — RPC-urile: ordinea lock-urilor (L06), identitatea (L08),
     expect(fnT.match(/logistica_rezervoare r WHERE[^;]*FOR (UPDATE|SHARE|NO KEY UPDATE|KEY SHARE)/g)).toHaveLength(1)
     expect(fnT).toContain("EXCEPTION WHEN lock_not_available THEN\n    RAISE EXCEPTION 'REZERVOR_OCUPAT' USING ERRCODE = 'PT409'")
   })
-  it('anularea: advisory pe transfer → rezervoarele în ordinea id-ului NOWAIT → rândul transferului', () => {
+  it('anularea: advisory pe transfer → advisory pe cheia anulării → verificarea cheii → rezervoarele NOWAIT → rândul transferului (r2: fără așteptare pe indexul unic ținând rezervoare)', () => {
     const a = poz(fnA, "pg_advisory_xact_lock(hashtextextended('logistica_transfer_rezervor_anulare:' || p_transfer::text, 0))")
+    const k = poz(fnA, "pg_advisory_xact_lock(hashtextextended('logistica_transfer_rezervor_cheie_anulare:' || p_cheie::text, 0))")
+    const e = poz(fnA, 'IF EXISTS (SELECT 1 FROM public.logistica_transferuri_rezervor t WHERE t.cheie_anulare = p_cheie) THEN')
     const r = poz(fnA, 'WHERE r.id IN (v_t.rezervor_sursa_id, v_t.rezervor_destinatie_id) ORDER BY r.id FOR UPDATE NOWAIT')
     const t = poz(fnA, 'FROM public.logistica_transferuri_rezervor t WHERE t.id = p_transfer FOR UPDATE;')
-    expect(a).toBeLessThan(r); expect(r).toBeLessThan(t)
+    expect(a).toBeLessThan(k); expect(k).toBeLessThan(e); expect(e).toBeLessThan(r); expect(r).toBeLessThan(t)
+    expect(poz(fnA, 'SELECT * INTO v_t FROM public.logistica_transferuri_rezervor t WHERE t.id = p_transfer;')).toBeGreaterThan(k)
+    // singurele scrieri în indexul unic al cheii de anulare sunt în acest RPC (după advisory-ul cheii)
+    expect(fnT).not.toContain('cheie_anulare')
     expect(fnA).not.toContain('logistica_transferuri_rezervor_contor')
   })
   it('identitatea doar din auth.uid(); dreptul = fn_logistica_alocari_poate_scrie(); refuzul de drept înaintea oricărei citiri', () => {
