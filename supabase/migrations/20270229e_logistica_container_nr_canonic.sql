@@ -5,6 +5,10 @@
 --   Unicitatea o dă indexul unic EXISTENT ux_logistica_active_cod_intern (pe cod_intern, toate activele): după normalizare, „c 7” și
 --   „C7” sunt aceeași cheie, iar o a doua salvare (simultană sau nu) primește duplicate key. Fără lock-uri noi, fără date modificate.
 -- Trigger BEFORE INSERT / UPDATE OF cod_intern, categorie_id pe logistica_active; activele din alte categorii: neschimbate (iese imediat).
+-- r7 (Jakarinos): un activ devine container și când CATEGORIA lui își schimbă tipul în „Container” → al doilea trigger, BEFORE UPDATE OF tip
+--   pe logistica_categorii, refuză schimbarea dacă vreun activ din categorie are număr necanonic / invalid. Concurența dintre cele două căi:
+--   trigger-ul activului citește categoria FOR SHARE (conflictează cu UPDATE-ul categoriei), deci una o așteaptă pe cealaltă și o vede comisă.
+-- Limită declarată (în scopul A157): un activ NON-container scris direct cu „c9” poate coexista cu containerul „C9” (indexul e pe textul exact).
 -- Preflight (sub lock): niciun container existent cu număr necanonic / invalid și nicio coliziune după normalizare (producție: 0 containere).
 -- Revenire: supabase/revenire/20270229e_logistica_container_nr_canonic_ROLLBACK.sql (scoate trigger-ul și funcția).
 -- Tranzacția o deschide runner-ul; fișierul nu are BEGIN / COMMIT.
@@ -17,7 +21,9 @@ DO $garda$ BEGIN
     RAISE EXCEPTION '20270229e: armare persistenta refuzata';
   END IF;
   IF to_regprocedure('public.fn_logistica_container_nr_canonic()') IS NOT NULL
-     OR EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.logistica_active'::regclass AND tgname = 'trg_logistica_container_nr_canonic') THEN
+     OR to_regprocedure('public.fn_logistica_categorie_container_canonic()') IS NOT NULL
+     OR EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.logistica_active'::regclass AND tgname = 'trg_logistica_container_nr_canonic')
+     OR EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.logistica_categorii'::regclass AND tgname = 'trg_logistica_categorie_container_canonic') THEN
     RAISE EXCEPTION '20270229e: trigger-ul / functia exista deja';
   END IF;
   -- unicitatea se sprijină pe indexul existent: trebuie să fie exact cel citit pe producție (18.12.2026)
@@ -28,8 +34,8 @@ DO $garda$ BEGIN
   END IF;
 END $garda$;
 
--- lock înaintea verificării datelor existente (L01): nicio scriere concurentă între preflight și CREATE TRIGGER
-LOCK TABLE public.logistica_active IN SHARE ROW EXCLUSIVE MODE;
+-- lock înaintea verificării datelor existente (L01): nicio scriere concurentă (active SAU tipul categoriilor) între preflight și CREATE TRIGGER
+LOCK TABLE public.logistica_categorii, public.logistica_active IN SHARE ROW EXCLUSIVE MODE;
 
 DO $pre$ DECLARE v_inv bigint; v_col bigint; BEGIN
   SELECT count(*) INTO v_inv FROM public.logistica_active a JOIN public.logistica_categorii c ON c.id = a.categorie_id
@@ -45,9 +51,12 @@ END $pre$;
 
 CREATE FUNCTION public.fn_logistica_container_nr_canonic() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
-DECLARE v_nr text;
+DECLARE v_nr text; v_tip text;
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM public.logistica_categorii c WHERE c.id = NEW.categorie_id AND c.tip = 'Container') THEN RETURN NEW; END IF;
+  -- FOR SHARE pe rândul categoriei, ORICARE ar fi tipul ei: o schimbare concurentă a tipului (ex. Camion → Container) așteaptă sfârșitul
+  -- acestei tranzacții și îi verifică activul comis; invers, scrierea activului așteaptă schimbarea categoriei și vede tipul nou
+  SELECT c.tip INTO v_tip FROM public.logistica_categorii c WHERE c.id = NEW.categorie_id FOR SHARE;
+  IF v_tip IS DISTINCT FROM 'Container' THEN RETURN NEW; END IF;
   v_nr := upper(regexp_replace(coalesce(NEW.cod_intern, ''), '\s', '', 'g'));
   IF v_nr !~ '^C[1-9][0-9]{0,3}$' THEN
     RAISE EXCEPTION 'Containerul are nevoie de nr. scurt de forma C1, C2 … (primit: %)', coalesce(NEW.cod_intern, 'gol') USING ERRCODE = 'check_violation';
@@ -60,9 +69,30 @@ REVOKE ALL ON FUNCTION public.fn_logistica_container_nr_canonic() FROM PUBLIC, a
 CREATE TRIGGER trg_logistica_container_nr_canonic BEFORE INSERT OR UPDATE OF cod_intern, categorie_id ON public.logistica_active
   FOR EACH ROW EXECUTE FUNCTION public.fn_logistica_container_nr_canonic();
 
+-- categoria care DEVINE „Container”: toate activele ei trebuie să aibă deja număr canonic C<n> (altfel refuz; nu se rescrie nimic pe ascuns)
+CREATE FUNCTION public.fn_logistica_categorie_container_canonic() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+DECLARE v_n bigint;
+BEGIN
+  IF NEW.tip IS DISTINCT FROM 'Container' OR OLD.tip IS NOT DISTINCT FROM 'Container' THEN RETURN NEW; END IF;
+  SELECT count(*) INTO v_n FROM public.logistica_active a
+   WHERE a.categorie_id = NEW.id AND coalesce(a.cod_intern, '') !~ '^C[1-9][0-9]{0,3}$';
+  IF v_n > 0 THEN
+    RAISE EXCEPTION 'Categoria nu poate deveni Container: % active fără nr. scurt de forma C1, C2 …', v_n USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END $f$;
+REVOKE ALL ON FUNCTION public.fn_logistica_categorie_container_canonic() FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE TRIGGER trg_logistica_categorie_container_canonic BEFORE UPDATE OF tip ON public.logistica_categorii
+  FOR EACH ROW EXECUTE FUNCTION public.fn_logistica_categorie_container_canonic();
+
 DO $post$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.logistica_active'::regclass AND tgname = 'trg_logistica_container_nr_canonic' AND tgenabled = 'O')
      OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = 'public.fn_logistica_container_nr_canonic()'::regprocedure AND p.prosecdef
+                    AND p.proconfig = ARRAY['search_path=public, pg_temp'] AND NOT has_function_privilege('authenticated', p.oid, 'EXECUTE'))
+     OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.logistica_categorii'::regclass AND tgname = 'trg_logistica_categorie_container_canonic' AND tgenabled = 'O')
+     OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = 'public.fn_logistica_categorie_container_canonic()'::regprocedure AND p.prosecdef
                     AND p.proconfig = ARRAY['search_path=public, pg_temp'] AND NOT has_function_privilege('authenticated', p.oid, 'EXECUTE')) THEN
     RAISE EXCEPTION '20270229e post: trigger-ul / functia nu sunt cum trebuie';
   END IF;

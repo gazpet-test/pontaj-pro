@@ -5,7 +5,8 @@
 # 3. aplicarea reală prin runner (0); 4. cazuri: normalizare, dubluri canonice refuzate (inclusiv față de un container vândut și față de
 #    alt activ cu același cod), forme invalide, non-container neatins, schimbarea categoriei în Container verificată;
 # 5. concurență: două salvări „c7” / „C 7” — a doua AȘTEAPTĂ (pg_stat_activity) și e refuzată 23505 după COMMIT-ul primei;
-# 6. revenire → reaplicare → revenire; la final obiectele scoase, istoricul curățat, fixture-ul șters.
+# 4b. calea prin categorie (tip → Container) + rolul authenticated (RLS, JWT); 5b. concurența categorie ↔ activ în ambele sensuri;
+# 6. revenirea REFUZATĂ cât există containere (L14), apoi revenire → reaplicare → revenire; la final obiectele scoase, istoricul curățat, fixture-ul șters.
 # Utilizare: scripts/probe/proba_20270229e_container_nr.sh <dir_jurnal>  (din rădăcina repo-ului; clona = 127.0.0.1:5434; psql în PATH)
 set -u
 J=${1:?dir jurnal}; mkdir -p "$J"; LOG="$J/proba_20270229e.log"; : > "$LOG"
@@ -19,15 +20,15 @@ curata(){ $Q >>"$LOG" 2>&1 <<'SQL'
 BEGIN;
 DELETE FROM supabase_migrations.schema_migrations WHERE version IN ('20270229160000','20270229160001');
 DELETE FROM logistica_active WHERE id BETWEEN 900941 AND 900969;
-DELETE FROM logistica_categorii WHERE id BETWEEN 900931 AND 900933;
+DELETE FROM logistica_categorii WHERE id BETWEEN 900931 AND 900939;
 COMMIT;
 SQL
 }
 run(){ bash scripts/livrare_migrare.sh --migrare "$1" --sha256 "$(sha256sum "$1" | cut -d' ' -f1)" --versiune "$2" --tinta-db postgres --tinta-sistem $SIST \
     --tinta-host $H --tinta-port $P --user postgres >>"$LOG" 2>&1; echo $?; }
-are(){ $Q -c "SELECT (to_regprocedure('public.fn_logistica_container_nr_canonic()') IS NOT NULL)::int + (SELECT count(*) FROM pg_trigger WHERE tgname = 'trg_logistica_container_nr_canonic')"; }
+are(){ $Q -c "SELECT (to_regprocedure('public.fn_logistica_container_nr_canonic()') IS NOT NULL)::int + (to_regprocedure('public.fn_logistica_categorie_container_canonic()') IS NOT NULL)::int + (SELECT count(*) FROM pg_trigger WHERE tgname IN ('trg_logistica_container_nr_canonic', 'trg_logistica_categorie_container_canonic'))"; }
 # la orice pică: revenire (dacă e aplicată) + curățenie, ca clona să rămână ca înainte
-pica(){ log "PICAT: $*"; [ "$(are)" = 2 ] && run $R 20270229160001 >/dev/null; curata; log "clona curatata dupa esec (obiecte=$(are))"; exit 1; }
+pica(){ log "PICAT: $*"; $Q -c "DELETE FROM logistica_active WHERE id BETWEEN 900941 AND 900969" >>"$LOG" 2>&1; [ "$(are)" = 4 ] && run $R 20270229160001 >/dev/null; curata; log "clona curatata dupa esec (obiecte=$(are))"; exit 1; }
 inc(){ $Q -c "DO \$x\$ BEGIN $1; RAISE NOTICE 'OK'; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLSTATE; END \$x\$" 2>&1 | sed -n 's/.*NOTICE: *//p'; }
 asteapta(){ $Q -c "SELECT count(*) FROM pg_stat_activity WHERE application_name = '$1' AND wait_event_type = 'Lock'"; }
 cod(){ $Q -c "SELECT coalesce(cod_intern, '-') FROM logistica_active WHERE id = $1"; }
@@ -37,7 +38,7 @@ chk(){ local a; a=$(inc "$2"); [ "$a" = "$3" ] || pica "$1: asteptat $3, primit 
 [ "$(are)" = 0 ] && [ "$($Q -c "SELECT count(*) FROM logistica_active WHERE id BETWEEN 900941 AND 900969")" = 0 ] || { log "PICAT: clona nu e curata"; exit 1; }
 $Q >>"$LOG" 2>&1 <<'SQL'
 BEGIN;
-INSERT INTO logistica_categorii (id, tip) VALUES (900931, 'Container'), (900932, 'Container'), (900933, 'Camion');
+INSERT INTO logistica_categorii (id, tip) VALUES (900931, 'Container'), (900932, 'Container'), (900933, 'Camion'), (900934, 'Camion'), (900935, 'Camion');
 INSERT INTO logistica_active (id, categorie_id, cod_intern, vandut, nr_inventar) VALUES (900941, 900931, 'C1', false, 'PROBA-941'), (900942, 900932, 'C3', true, 'PROBA-942'), (900943, 900931, 'X9', false, 'PROBA-943');
 COMMIT;
 SQL
@@ -46,7 +47,7 @@ grep -q 'containere cu numar necanonic' "$LOG" || pica "mesajul preflight lipses
 $Q -c "UPDATE logistica_active SET cod_intern = 'c 4' WHERE id = 900943"
 log "2. preflight: container necanonic (c 4)"; rc=$(run $M 20270229160000); [ "$rc" = 10 ] && [ "$(are)" = 0 ] || pica "preflight c 4: rc=$rc"
 $Q -c "DELETE FROM logistica_active WHERE id = 900943"
-log "3. aplicarea"; rc=$(run $M 20270229160000); [ "$rc" = 0 ] && [ "$(are)" = 2 ] || pica "aplicare rc=$rc"
+log "3. aplicarea"; rc=$(run $M 20270229160000); [ "$rc" = 0 ] && [ "$(are)" = 4 ] || pica "aplicare rc=$rc"
 log "4. cazuri"
 chk "c 2 normalizat" "$(ins 900951 900932 "'c 2'")" OK; [ "$(cod 900951)" = C2 ] || pica "normalizare: $(cod 900951)"
 chk "C2 dublura (alta categorie Container)" "$(ins 900952 900931 "' c2'")" 23505
@@ -59,6 +60,20 @@ chk "camion cu C1 = codul unui container (index)" "$(ins 900958 900933 "'C1'")" 
 chk "camion c9 → Container (devine C9)" "UPDATE logistica_active SET categorie_id = 900931 WHERE id = 900957" OK; [ "$(cod 900957)" = C9 ] || pica "C9: $(cod 900957)"
 chk "C1 isi pastreaza numarul" "UPDATE logistica_active SET cod_intern = ' c1 ' WHERE id = 900941" OK; [ "$(cod 900941)" = C1 ] || pica "C1: $(cod 900941)"
 chk "alt camp fara verificare" "UPDATE logistica_active SET vandut = vandut WHERE id = 900941" OK
+# r7: calea prin CATEGORIE (tipul schimbat în Container)
+chk "activ c8 in categoria camion 900934" "$(ins 900963 900934 "'c8'")" OK
+chk "categoria 900934 → Container cu activ c8 (refuz)" "UPDATE logistica_categorii SET tip = 'Container' WHERE id = 900934" 23514
+[ "$($Q -c "SELECT tip FROM logistica_categorii WHERE id = 900934")" = Camion ] || pica "categoria s-a schimbat"
+chk "activ C8 corectat (camion)" "UPDATE logistica_active SET cod_intern = 'C8' WHERE id = 900963" OK
+chk "categoria 900934 → Container cu activ C8 (ok)" "UPDATE logistica_categorii SET tip = 'Container' WHERE id = 900934" OK
+chk "categoria 900934 → Camion la loc (ok)" "UPDATE logistica_categorii SET tip = 'Camion' WHERE id = 900934" OK
+# L25: ca utilizatorul real (rolul authenticated, RLS activ, JWT cu sub)
+A=$($Q -c "BEGIN; SET LOCAL ROLE authenticated; SELECT set_config('request.jwt.claims', '{\"sub\":\"00000000-0000-0000-0000-0000000009a1\",\"role\":\"authenticated\"}', true), set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000009a1', true); $(ins 900964 900931 "'c 5'"); COMMIT;" 2>&1 | tail -1)
+[ "$(cod 900964)" = C5 ] || pica "authenticated c 5: $(cod 900964) ($A)"; log "   authenticated: c 5 → C5"
+A=$($Q -c "BEGIN; SET LOCAL ROLE authenticated; SELECT set_config('request.jwt.claims', '{\"sub\":\"00000000-0000-0000-0000-0000000009a1\",\"role\":\"authenticated\"}', true), set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000009a1', true); $(ins 900965 900932 "'C5'"); COMMIT;" 2>&1 | grep -o 'duplicate key value violates unique constraint "ux_logistica_active_cod_intern"' | head -1)
+[ -n "$A" ] && [ -z "$($Q -c "SELECT 1 FROM logistica_active WHERE id = 900965")" ] || pica "authenticated C5 dublura nerefuzata"; log "   authenticated: C5 dublura → $A"
+A=$($Q -c "BEGIN; SET LOCAL ROLE authenticated; SELECT set_config('request.jwt.claims', '{\"sub\":\"00000000-0000-0000-0000-0000000009a1\",\"role\":\"authenticated\"}', true); SELECT public.fn_logistica_container_nr_canonic(); COMMIT;" 2>&1 | grep -o 'permission denied[^.]*' | head -1)
+[ -n "$A" ] || pica "authenticated poate executa functia"; log "   authenticated: executia directa a functiei → $A"
 log "5. concurenta"
 ( PGAPPNAME=pr_s1 $Q -c "BEGIN; $(ins 900961 900931 "'c7'"); SELECT pg_sleep(3); COMMIT;" >>"$LOG" 2>&1; echo $? > "$J/s1.rc" ) &
 sleep 0.8
@@ -67,10 +82,27 @@ sleep 1.2; W=$(asteapta pr_s2); log "   s2 asteapta lock: $W"; [ "$W" = 1 ] || {
 wait; [ "$(cat "$J/s1.rc")" = 0 ] || pica "s1 a picat"; [ "$(cat "$J/s2.out")" = 23505 ] || pica "s2: $(cat "$J/s2.out")"
 [ "$($Q -c "SELECT count(*) FROM logistica_active WHERE cod_intern = 'C7'")" = 1 ] || pica "C7 nu e unic"
 log "   s1 COMMIT (C7), s2 refuzat 23505, 1 rand"
-log "6. revenire / reaplicare / revenire"
+log "5b. concurenta categorie ↔ activ"
+$Q -c "INSERT INTO logistica_active (id, categorie_id, cod_intern, vandut, nr_inventar) VALUES (900966, 900935, 'C11', false, 'PROBA-966')" >>"$LOG" 2>&1
+( PGAPPNAME=pr_c1 $Q -c "BEGIN; UPDATE logistica_categorii SET tip = 'Container' WHERE id = 900935; SELECT pg_sleep(3); COMMIT;" >>"$LOG" 2>&1; echo $? > "$J/c1.rc" ) &
+sleep 0.8
+( PGAPPNAME=pr_c2 inc "$(ins 900967 900935 "'c 12'")" > "$J/c2.out" ) &
+sleep 1.2; W=$(asteapta pr_c2); log "   activul asteapta categoria: $W"; [ "$W" = 1 ] || { wait; pica "activul nu asteapta categoria"; }
+wait; [ "$(cat "$J/c1.rc")" = 0 ] || pica "c1 a picat"; [ "$(cat "$J/c2.out")" = OK ] || pica "c2: $(cat "$J/c2.out")"
+[ "$(cod 900967)" = C12 ] || pica "activul nu a vazut categoria noua: $(cod 900967)"; log "   dupa COMMIT-ul categoriei, activul 'c 12' → C12"
+( PGAPPNAME=pr_c3 $Q -c "BEGIN; $(ins 900968 900934 "'c13'"); SELECT pg_sleep(3); COMMIT;" >>"$LOG" 2>&1; echo $? > "$J/c3.rc" ) &
+sleep 0.8
+( PGAPPNAME=pr_c4 inc "UPDATE logistica_categorii SET tip = 'Container' WHERE id = 900934" > "$J/c4.out" ) &
+sleep 1.2; W=$(asteapta pr_c4); log "   categoria asteapta activul: $W"; [ "$W" = 1 ] || { wait; pica "categoria nu asteapta"; }
+wait; [ "$(cat "$J/c3.rc")" = 0 ] || pica "c3 a picat"; [ "$(cat "$J/c4.out")" = 23514 ] || pica "c4: $(cat "$J/c4.out")"
+log "   dupa COMMIT-ul activului 'c13', categoria → Container refuzata 23514"
+log "6. revenire (refuzata cu containere) / revenire / reaplicare / revenire"
+rc=$(run $R 20270229160001); [ "$rc" = 10 ] && [ "$(are)" = 4 ] || pica "revenirea cu containere trebuia refuzata: rc=$rc"
+grep -q 'containere scrise sub protectia migrarii' "$LOG" || pica "mesajul garzii de revenire lipseste"
+$Q -c "DELETE FROM logistica_active WHERE id BETWEEN 900941 AND 900969" >>"$LOG" 2>&1
 rc=$(run $R 20270229160001); [ "$rc" = 0 ] && [ "$(are)" = 0 ] || pica "revenire rc=$rc"
 $Q -c "DELETE FROM supabase_migrations.schema_migrations WHERE version IN ('20270229160000','20270229160001')"
-rc=$(run $M 20270229160000); [ "$rc" = 0 ] && [ "$(are)" = 2 ] || pica "reaplicare rc=$rc"
+rc=$(run $M 20270229160000); [ "$rc" = 0 ] && [ "$(are)" = 4 ] || pica "reaplicare rc=$rc"
 rc=$(run $R 20270229160001); [ "$rc" = 0 ] && [ "$(are)" = 0 ] || pica "revenire 2 rc=$rc"
 curata
 log "PROBA VERDE (clona curata: obiecte=$(are), fixture=$($Q -c "SELECT count(*) FROM logistica_active WHERE id BETWEEN 900941 AND 900969"), istoric=$($Q -c "SELECT count(*) FROM supabase_migrations.schema_migrations WHERE version LIKE '2027022916000%'"))"
