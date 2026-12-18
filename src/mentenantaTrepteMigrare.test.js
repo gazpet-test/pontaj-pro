@@ -241,6 +241,20 @@ describe('paritatea JS ↔ SQL (L19)', () => {
   })
 })
 
+describe('ecranul (r3): ferestrele copil nu închid panoul; nimic nu pleacă dintr-o fereastră închisă', () => {
+  const J = citeste('src/MentenantaTrepte.jsx')
+  it('fundalul fișei și al planului oprește propagarea și nu închide cât se salvează', () => {
+    expect(J.split("onClick={e => { e.stopPropagation(); if (!trimite) onClose() }} style={{...S.overlay, zIndex:330}}").length - 1).toBe(2)
+    expect(J).not.toContain('<div onClick={onClose} style={{...S.overlay, zIndex:330}}>')
+  })
+  it('retrimiterea și trimiterea verifică întâi că fereastra e montată; rezultatele trec prin gardă', () => {
+    expect(J).toContain("if (l === 'absent' && montat.current) await ruleaza(p)")
+    expect(J).toContain('  const ruleaza = async (payload) => {\n    if (!montat.current) return')
+    expect(J).toContain('const gata = r => { if (montat.current) onGata(r) }')
+    expect(J).not.toMatch(/[^.]onGata\(c\.rezultat\)|[^.]onGata\(res\.data/)
+  })
+})
+
 const py = ['python3', 'python'].find(p => { try { return spawnSync(p, ['--version'], { encoding: 'utf8' }).status === 0 } catch { return false } })
 describe.skipIf(!py || !existsSync(cale('scripts/livrare_validator.py')))('validatorul runnerului', () => {
   it('migrarea și revenirea trec validatorul (fără plafon)', () => {

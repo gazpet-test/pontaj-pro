@@ -233,6 +233,7 @@ function ServiceTreaptaModal({ rand, activ, showToast, onClose, onGata }) {
   }
 
   const ruleaza = async (payload) => {
+    if (!montat.current) return
     setTrimite(true)
     try {
       try { T.scrieInZbor(stocare(), payload, uid) } catch (e) { showToast('Nu pot ține evidența cererii în browser (' + e.message + '): nu trimit.', 'error'); return }
@@ -260,7 +261,7 @@ function ServiceTreaptaModal({ rand, activ, showToast, onClose, onGata }) {
     setTrimite(true)
     let l
     try { l = await lamureste(p) } finally { if (montat.current) setTrimite(false) }
-    if (l === 'absent') await ruleaza(p)            // nu s-a scris: retrimitere IDENTICĂ, aceeași cheie
+    if (l === 'absent' && montat.current) await ruleaza(p)   // nu s-a scris: retrimitere IDENTICĂ, aceeași cheie (doar cu fereastra deschisă)
     else if (l === 'necunoscut') toast('Verificarea pe server a eșuat: cererea rămâne nelămurită, încearcă din nou.', 'warn')
     else if (l === 'conflict') toast('Pe cheia acestei cereri e salvat alt service: verifică fișele utilajului, apoi decide.', 'error')
   }
@@ -277,7 +278,7 @@ function ServiceTreaptaModal({ rand, activ, showToast, onClose, onGata }) {
   }
 
   return (
-    <div onClick={() => { if (!trimite) onClose() }} style={{...S.overlay, zIndex:330}}>
+    <div onClick={e => { e.stopPropagation(); if (!trimite) onClose() }} style={{...S.overlay, zIndex:330}}>
       <div onClick={e => e.stopPropagation()} style={{...S.card, padding:22, width:'100%', maxWidth:760, borderTop:`3px solid ${G.logistica}`}}>
         <div style={{display:'flex', justifyContent:'space-between', marginBottom:12}}>
           <div>
@@ -384,7 +385,7 @@ function PlanModal({ activId: activInitial, rand, sabloane, faraPlan, activePeId
   }
 
   return (
-    <div onClick={onClose} style={{...S.overlay, zIndex:330}}>
+    <div onClick={e => { e.stopPropagation(); if (!trimite) onClose() }} style={{...S.overlay, zIndex:330}}>
       <div onClick={e => e.stopPropagation()} style={{...S.card, padding:22, width:'100%', maxWidth:620, borderTop:`3px solid ${G.logistica}`}}>
         <div style={{fontSize:17, fontWeight:800, color:G.text, marginBottom:4}}>Plan pe trepte</div>
         <div style={{fontSize:12, color:G.muted, marginBottom:14}}>Baza = ultima treaptă făcută sigur (din fișe, facturi sau inventar). Dacă nu se știe, utilajul stă în lista „fără bază”, fără alertă.</div>
