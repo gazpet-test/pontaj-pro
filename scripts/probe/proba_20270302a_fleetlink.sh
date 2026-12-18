@@ -41,7 +41,7 @@ DROP FUNCTION IF EXISTS public.t_proba_fl();
 COMMIT;
 SQL
 }
-pica(){ log "PICAT: $*"; [ -n "${PP:-}" ] && poarta_deschide; wait; curata; if [ "$(are)" = 7 ]; then run $R 20270302100001 >/dev/null; fi
+pica(){ log "PICAT: $*"; [ -n "${PP:-}" ] && poarta_deschide; wait; curata; if [ "$(are)" = 8 ]; then run $R 20270302100001 >/dev/null; fi
   $Q -c "DELETE FROM supabase_migrations.schema_migrations WHERE version IN ('20270302100000','20270302100001')" >>"$LOG" 2>&1; log "clona curatata dupa esec (obiecte=$(are), view=$(md5v))"; exit 1; }
 # un apel ca rolul aplicației; tipărește „R <rezultat>” sau „E <sqlstate> <mesaj>”
 ca(){ local rol=$1 uid=$2
@@ -67,9 +67,10 @@ OWNER=$($Q -c "SELECT id FROM profiles WHERE is_owner ORDER BY id LIMIT 1")
 FARA=$($Q -c "SELECT p.id FROM profiles p WHERE p.is_owner IS NOT TRUE AND NOT EXISTS (SELECT 1 FROM user_module_access u WHERE u.profile_id = p.id AND u.module IN ('logistica', 'logistica.active') AND u.access_level = 'admin') ORDER BY p.id LIMIT 1")
 [ -n "$OWNER" ] && [ -n "$FARA" ] || { log "PICAT: lipsesc identitatile"; exit 1; }
 $Q >>"$LOG" 2>&1 <<'SQL' || pica "fixture"
-INSERT INTO logistica_active (id, cod_intern, marca, model, serie_sasiu) VALUES
-  (900961, 'PROBA-FL-C1', 'Atlas Copco', 'Y35', ' tstfl 0001'), (900962, 'PROBA-FL-C2', 'Atlas Copco', 'Y35', 'TSTFL0002'),
-  (900963, 'PROBA-FL-U1', 'Atlas Copco', 'CDR+ 980', 'tstfl-cdr'), (900964, 'PROBA-FL-X', 'Atlas Copco', 'Y35', NULL);
+-- nr_inventar: obligatoriu la un activ nou al firmei (trigger-ul fn_active_nr_inventar_obligatoriu)
+INSERT INTO logistica_active (id, cod_intern, marca, model, serie_sasiu, nr_inventar) VALUES
+  (900961, 'PROBA-FL-C1', 'Atlas Copco', 'Y35', ' tstfl 0001', 'PROBA-900961'), (900962, 'PROBA-FL-C2', 'Atlas Copco', 'Y35', 'TSTFL0002', 'PROBA-900962'),
+  (900963, 'PROBA-FL-U1', 'Atlas Copco', 'CDR+ 980', 'tstfl-cdr', 'PROBA-900963'), (900964, 'PROBA-FL-X', 'Atlas Copco', 'Y35', NULL, 'PROBA-900964');
 SQL
 
 log "1. preflight: trigger in plus pe telemetrie"
@@ -78,7 +79,7 @@ rc=$(run $M 20270302100000); [ "$rc" = 10 ] && [ "$(are)" = 0 ] && [ "$(md5v)" =
 grep -q 'trigger-ele de pe logistica_telemetrie_zilnica nu sunt cele revizuite' "$LOG" || pica "mesajul preflight lipseste"
 $Q -c "DROP TRIGGER t_proba_fl ON logistica_telemetrie_zilnica; DROP FUNCTION public.t_proba_fl();" >>"$LOG" 2>&1
 
-log "2. aplicarea"; rc=$(run $M 20270302100000); [ "$rc" = 0 ] && [ "$(are)" = 7 ] || pica "aplicare rc=$rc"
+log "2. aplicarea"; rc=$(run $M 20270302100000); [ "$rc" = 0 ] && [ "$(are)" = 8 ] || pica "aplicare rc=$rc"
 [ "$(md5v)" = "$MD5_NOU" ] || pica "md5 al definitiei noi: $(md5v) (asteptat $MD5_NOU; daca difera, se corecteaza constanta din migrare + revenire)"
 
 log "3. cazuri (owner = $OWNER, fara drept = $FARA)"
@@ -158,6 +159,56 @@ poarta_deschide; wait $PA; wait $PB
 [ "$(cat "$J/d1.rc")" = 0 ] && [ "$(cat "$J/d2.rc")" = 0 ] && grep -q '"noi_valide": 2' "$J/d1.out" && ! grep -q deadlock "$J/d1.out" "$J/d2.out" || pica "4d: $(cat "$J/d1.out" "$J/d2.out")"
 log "   ambele comise, fara deadlock"
 
+# r3 (Jakarinos r2 P3): ORDINEA blocarii activelor, dovedita direct. O sesiune tine DOAR un activ; inchiderea FleetLink (ambele serii) se
+# blocheaza pe el; o a treia sesiune incearca NOWAIT celalalt activ: daca e deja tinut de FleetLink, FleetLink l-a luat INAINTE (ordinea id-ului).
+# Mutantul (ORDER BY la.id DESC, redefinit doar in tranzactia inchiderii, care se anuleaza) trebuie sa PICE: aceeasi verificare da alt rezultat.
+nowait(){ $Q -c "DO \$x\$ BEGIN PERFORM 1 FROM logistica_active WHERE id = $1 FOR UPDATE NOWAIT; RAISE NOTICE 'LIBER'; EXCEPTION WHEN lock_not_available THEN RAISE NOTICE 'TINUT'; END \$x\$" 2>&1 | sed -n 's/.*NOTICE: *//p'; }
+RU7=$(noua_rulare); [ -n "$RU7" ] || pica "4f: rulare"
+C7="[{\"serie\":\"TSTFL0001\",\"citit_la\":\"$(ts '35 minutes')\",\"ore\":1507},{\"serie\":\"TSTFL0002\",\"citit_la\":\"$(ts '35 minutes')\",\"ore\":823}]"
+$Q -c "SELECT pg_get_functiondef('public.fn_fleetlink_rulare_inchide(bigint, jsonb)'::regprocedure) || ';'" > "$J/inchide_orig.sql"
+grep -c 'ORDER BY la.id FOR NO KEY UPDATE' "$J/inchide_orig.sql" | grep -qx 1 || pica "4f: textul de mutat nu e unic"
+sed 's/ORDER BY la.id FOR NO KEY UPDATE/ORDER BY la.id DESC FOR NO KEY UPDATE/' "$J/inchide_orig.sql" > "$J/inchide_mutant.sql"
+# f_scenariu <activ tinut> <activ verificat NOWAIT> <fisier functie sau ''> <eticheta>; tipareste rezultatul NOWAIT (TINUT / LIBER)
+f_scenariu(){ local tin=$1 ver=$2 mut=$3 et=$4
+  poarta_inchide
+  ( PGAPPNAME=pr_f1 $Q -c "BEGIN" -c "SELECT 1 FROM logistica_active WHERE id = $tin FOR UPDATE" -c "SELECT pg_advisory_xact_lock($POARTA)" -c "COMMIT" > "$J/f1_$et.out" 2>&1 ) & PA=$!
+  tinut pr_f1 || pica "4f $et: f1 nu a ajuns la poarta"
+  if [ -n "$mut" ]; then
+    ( PGAPPNAME=pr_f2 $Q -c "BEGIN" -f "$mut" -c "SET LOCAL ROLE service_role" -c "SELECT public.fn_fleetlink_rulare_inchide($RU7, $(rez 2 "$C7"))" -c "ROLLBACK" > "$J/f2_$et.out" 2>&1 ) & PB=$!
+  else
+    ( PGAPPNAME=pr_f2 $Q -c "BEGIN" -c "SET LOCAL ROLE service_role" -c "SELECT public.fn_fleetlink_rulare_inchide($RU7, $(rez 2 "$C7"))" -c "ROLLBACK" > "$J/f2_$et.out" 2>&1 ) & PB=$!
+  fi
+  blocat_de pr_f2 pr_f1 "wait_event_type = 'Lock'" || pica "4f $et: inchiderea nu asteapta activul $tin"
+  local r; r=$(nowait $ver)
+  poarta_deschide; wait $PA; wait $PB
+  grep -qi deadlock "$J/f1_$et.out" "$J/f2_$et.out" && pica "4f $et: deadlock"
+  echo "$r"; }
+R1=$(f_scenariu 900962 900961 '' sus); [ "$R1" = TINUT ] || pica "4f: tinut 900962, FleetLink NU tinea deja 900961 ($R1) — ordinea nu e crescatoare"
+log "   4f-1: activul mare (900962) tinut → FleetLink tine deja 900961 (NOWAIT: TINUT): l-a blocat primul"
+R2=$(f_scenariu 900961 900962 '' jos); [ "$R2" = LIBER ] || pica "4f: tinut 900961, FleetLink tinea deja 900962 ($R2) — ordinea nu e crescatoare"
+log "   4f-2: activul mic (900961) tinut → 900962 inca LIBER: FleetLink asteapta la primul, fara sa-l fi luat pe al doilea"
+M1=$(f_scenariu 900962 900961 "$J/inchide_mutant.sql" mut); [ "$M1" = LIBER ] || pica "4f: mutantul (ordine inversa) NU a fost prins ($M1)"
+log "   4f-mutant (ORDER BY id DESC): aceeasi verificare da LIBER → mutantul e prins (pica)"
+$Q -c "SELECT pg_get_functiondef('public.fn_fleetlink_rulare_inchide(bigint, jsonb)'::regprocedure) || ';'" > "$J/inchide_dupa.sql"
+cmp -s "$J/inchide_orig.sql" "$J/inchide_dupa.sql" || pica "4f: functia reala s-a schimbat dupa mutant (redefinirea trebuia anulata)"
+log "   functia reala neschimbata dupa mutant (redefinirea a fost doar in tranzactia anulata)"
+# r3 (P3, calea EvoGPS): acelasi test pentru importul EvoGPS (UN upsert, randurile sortate crescator dupa activ, ca ImportEvoGPSModal);
+# mutantul = aceleasi randuri in ordine inversa (cum era inainte de r2) trebuie sa dea alt rezultat
+evo_inv(){ echo "INSERT INTO logistica_telemetrie_zilnica (asset_id, data, km_sfarsit_zi, ore_motor_secunde, sursa) VALUES (900962, CURRENT_DATE, $1, 3600, 'evogps'), (900961, CURRENT_DATE, $1, 3600, 'evogps') ON CONFLICT (asset_id, data, sursa) DO UPDATE SET km_sfarsit_zi = EXCLUDED.km_sfarsit_zi"; }
+g_scenariu(){ local tin=$1 ver=$2 sql=$3 et=$4
+  poarta_inchide
+  ( PGAPPNAME=pr_g1 $Q -c "BEGIN" -c "SELECT 1 FROM logistica_active WHERE id = $tin FOR UPDATE" -c "SELECT pg_advisory_xact_lock($POARTA)" -c "COMMIT" > "$J/g1_$et.out" 2>&1 ) & PA=$!
+  tinut pr_g1 || pica "4g $et: g1 nu a ajuns la poarta"
+  ( PGAPPNAME=pr_g2 $Q -c "BEGIN" -c "$sql" -c "ROLLBACK" > "$J/g2_$et.out" 2>&1 ) & PB=$!
+  blocat_de pr_g2 pr_g1 "wait_event_type = 'Lock'" || pica "4g $et: importul nu asteapta activul $tin"
+  local r; r=$(nowait $ver)
+  poarta_deschide; wait $PA; wait $PB
+  grep -qi deadlock "$J/g1_$et.out" "$J/g2_$et.out" && pica "4g $et: deadlock"
+  echo "$r"; }
+G1=$(g_scenariu 900962 900961 "$(evo 30)" sus); [ "$G1" = TINUT ] || pica "4g: EvoGPS nu tinea deja 900961 ($G1)"
+log "   4g-1: EvoGPS, activul mare tinut → 900961 deja TINUT de import (ordine crescatoare)"
+G2=$(g_scenariu 900962 900961 "$(evo_inv 31)" mut); [ "$G2" = LIBER ] || pica "4g: mutantul EvoGPS (ordine inversa) NU a fost prins ($G2)"
+log "   4g-mutant (randuri in ordine inversa): LIBER → mutantul e prins (pica)"
 # r2 (Jakarinos r1 P2-2): seria corectata in timpul sincronizarii → FleetLink asteapta editarea, apoi vede seria noua: citirea = nelegata
 log "4e. seria activului 900962 schimbata intr-o tranzactie deschisa → inchiderea asteapta, apoi citirea e NELEGATA (nu urca orele vechiului activ)"
 RU6=$(noua_rulare); [ -n "$RU6" ] || pica "4e: rulare"
@@ -175,12 +226,12 @@ $Q -c "UPDATE logistica_active SET serie_sasiu = 'TSTFL0002' WHERE id = 900962" 
 log "   citirea a iesit nelegata; orele activului neatinse"
 
 log "5. revenire (refuzata cu date) / curatenie / revenire / reaplicare / revenire"
-rc=$(run $R 20270302100001); [ "$rc" = 10 ] && [ "$(are)" = 7 ] || pica "revenirea cu date trebuia refuzata: rc=$rc"
+rc=$(run $R 20270302100001); [ "$rc" = 10 ] && [ "$(are)" = 8 ] || pica "revenirea cu date trebuia refuzata: rc=$rc"
 grep -q 'revenirea cere decizie separata' "$LOG" || pica "mesajul garzii de revenire lipseste"
 $Q -c "DELETE FROM logistica_telemetrie_zilnica WHERE sursa = 'fleetlink'; DELETE FROM public.logistica_fleetlink_citiri; DELETE FROM public.logistica_fleetlink_rulari;" >>"$LOG" 2>&1
 rc=$(run $R 20270302100001); [ "$rc" = 0 ] && [ "$(are)" = 0 ] && [ "$(md5v)" = "$MD5_VECHI" ] || pica "revenire rc=$rc view=$(md5v)"
 $Q -c "DELETE FROM supabase_migrations.schema_migrations WHERE version IN ('20270302100000','20270302100001')"
-rc=$(run $M 20270302100000); [ "$rc" = 0 ] && [ "$(are)" = 7 ] && [ "$(md5v)" = "$MD5_NOU" ] || pica "reaplicare rc=$rc"
+rc=$(run $M 20270302100000); [ "$rc" = 0 ] && [ "$(are)" = 8 ] && [ "$(md5v)" = "$MD5_NOU" ] || pica "reaplicare rc=$rc"
 rc=$(run $R 20270302100001); [ "$rc" = 0 ] && [ "$(are)" = 0 ] && [ "$(md5v)" = "$MD5_VECHI" ] || pica "revenire 2 rc=$rc"
 curata
 log "PROBA VERDE (clona curata: obiecte=$(are), view=$(md5v), fixture=$($Q -c "SELECT count(*) FROM logistica_active WHERE id BETWEEN 900961 AND 900964"), istoric=$($Q -c "SELECT count(*) FROM supabase_migrations.schema_migrations WHERE version LIKE '2027030210000%'"))"
