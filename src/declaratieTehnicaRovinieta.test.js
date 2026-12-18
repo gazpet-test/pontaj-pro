@@ -20,3 +20,20 @@ describe('rovinieta la declarația tehnică', () => {
     expect([faraRovinieta('Camion'), faraRovinieta('Cap tractor'), faraRovinieta('camion'), faraRovinieta('Autoutilitară'), faraRovinieta(null)]).toEqual([true, true, false, false, false])
   })
 })
+
+// L19: aceeași listă în SQL (migrarea 20270229d, condiția din poate_emite_declaratie) și în JS (TIPURI_FARA_ROVINIETA)
+import { readFileSync } from 'node:fs'
+import { TIPURI_FARA_ROVINIETA } from './lib/declaratieTehnicaCerinte.js'
+describe('paritatea SQL ↔ JS a regulii', () => {
+  const sql = readFileSync(new URL('../supabase/migrations/20270229d_logistica_rovinieta_peste_3_5t.sql', import.meta.url), 'utf8')
+  it('condiția din view folosește exact lista din ecran', () => {
+    const m = sql.match(/AND \(dv\.exp IS NOT NULL OR \(cat\.cat_tip = ANY \(ARRAY\[([^\]]+)\]\)\)\)/)
+    expect(m).not.toBeNull()
+    expect(m[1].split(',').map(x => x.trim().replace(/^'|'::text$/g, ''))).toEqual([...TIPURI_FARA_ROVINIETA])
+  })
+  it('tipurile fără rovinietă sunt în clasa „auto” a view-ului (altfel regula n-ar avea efect)', () => {
+    const auto = sql.match(/WHEN c\.tip = ANY \(ARRAY\[([^\]]+)\]\) THEN 'auto'::text/)
+    const lista = auto[1].split(',').map(x => x.trim().replace(/^'|'::text$/g, ''))
+    for (const t of TIPURI_FARA_ROVINIETA) expect(lista).toContain(t)
+  })
+})
