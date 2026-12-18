@@ -41,6 +41,10 @@ export default function TransferRezervoareModal({ G, S, canEdit = false, onClose
   const [cheieForm, setCheieForm] = useState(() => cheie.current)   // copia pentru randare (blocarea formularului)
   const seteazaCheie = k => { cheie.current = k; setCheieForm(k) }
   const verificari = useRef(new Map())   // L24 (r2): numărul de ordine al verificării pe fiecare cheie; doar cea mai nouă își aplică rezultatul
+  // r3 (Jakarinos r2 P1): cheile nelămurite ținute ȘI în memorie — dacă marcajul din browser nu se poate scrie, refuzul unei retrimiteri tot nu
+  // scoate cererea (marcajul persistent servește reîncărcarea; la deschidere orice intrare găsită intră aici, oricum ar fi marcată)
+  const nelamurite = useRef(new Set())
+  const eNelamurita = k => nelamurite.current.has(k) || T.intrare(storage, k)?.ambiguu === true
   const gen = useRef(null); if (!gen.current) gen.current = ultimulCastiga()
   const viu = useRef(true)
   const ocupat = useRef(false)
@@ -93,7 +97,7 @@ export default function TransferRezervoareModal({ G, S, canEdit = false, onClose
     const p = intr.payload, k = p.p_cheie
     const nr = (verificari.current.get(k) || 0) + 1
     verificari.current.set(k, nr)
-    if (clasa?.tip === 'necunoscut') T.marcheazaAmbiguu(storage, k)
+    if (clasa?.tip === 'necunoscut') { nelamurite.current.add(k); T.marcheazaAmbiguu(storage, k) }   // marcajul persistent poate eșua: memoria rămâne
     const r = await citestePeCheie(k)
     if (!viu.current || verificari.current.get(k) !== nr) return   // a pornit între timp o verificare / trimitere mai nouă pe aceeași cheie: ea decide
     const actualizeaza = () => setPendinte(T.citesteInZbor(storage, uid))
@@ -103,7 +107,7 @@ export default function TransferRezervoareModal({ G, S, canEdit = false, onClose
       return
     }
     if (r.rand) {
-      T.stergeInZbor(storage, k); actualizeaza()
+      T.stergeInZbor(storage, k); nelamurite.current.delete(k); actualizeaza()
       if (T.potrivesteRand(r.rand, p, uid)) {
         if (k === cheie.current) dupaSucces(null, `Transferul ${r.rand.numar_aviz} e înregistrat.`)
         else { setMesaj(`Transferul ${r.rand.numar_aviz} e înregistrat.`); incarca(); onChanged?.() }
@@ -113,7 +117,7 @@ export default function TransferRezervoareModal({ G, S, canEdit = false, onClose
       }
       return
     }
-    const ramane = T.intrare(storage, k)?.ambiguu === true
+    const ramane = eNelamurita(k)
     if (clasa && (clasa.tip === 'refuz' || clasa.tip === 'drept')) {
       if (!ramane) T.stergeInZbor(storage, k)
       actualizeaza()
@@ -130,7 +134,7 @@ export default function TransferRezervoareModal({ G, S, canEdit = false, onClose
     if (uid === undefined) return
     // ce a rămas în registru de la o deschidere anterioară e, prin definiție, nelămurit (poate fi încă în drum spre server)
     const p = T.citesteInZbor(storage, uid)
-    for (const x of p) T.marcheazaAmbiguu(storage, x.payload.p_cheie)
+    for (const x of p) { nelamurite.current.add(x.payload.p_cheie); T.marcheazaAmbiguu(storage, x.payload.p_cheie) }
     setPendinte(T.citesteInZbor(storage, uid))
     if (p.length) (async () => { for (const x of p) { if (!viu.current) return; await lamureste(x, null) } })()
   }, [uid])   // eslint-disable-line react-hooks/exhaustive-deps
@@ -144,7 +148,7 @@ export default function TransferRezervoareModal({ G, S, canEdit = false, onClose
     const c = T.clasificaRaspuns(res)
     if (c.tip === 'ok') {
       verificari.current.set(k, (verificari.current.get(k) || 0) + 1)
-      T.stergeInZbor(storage, k)
+      T.stergeInZbor(storage, k); nelamurite.current.delete(k)
       setPendinte(T.citesteInZbor(storage, uid))
       if (k === cheie.current) dupaSucces(c.rezultat, `Transferul ${c.rezultat.numar_aviz} s-a înregistrat${c.rezultat.deja ? ' (era deja salvat)' : ''}.`)
       else { setMesaj(`Transferul ${c.rezultat.numar_aviz} e înregistrat.`); incarca(); onChanged?.() }
@@ -188,7 +192,7 @@ export default function TransferRezervoareModal({ G, S, canEdit = false, onClose
   const continua = x => { seteazaCheie(x.payload.p_cheie); setForm(T.formDinPayload(x.payload)); setArataMotiv(!!x.payload.p_motiv_stoc); setEroare(''); setMesaj('') }
   const renunta = x => {
     if (!window.confirm('Scoți cererea nelămurită din evidența acestui browser?\n\nDacă ea ajunge totuși la server, transferul va apărea în listă: verifică lista înainte să-l reintroduci.')) return
-    T.stergeInZbor(storage, x.payload.p_cheie)
+    T.stergeInZbor(storage, x.payload.p_cheie); nelamurite.current.delete(x.payload.p_cheie)
     setPendinte(T.citesteInZbor(storage, uid))
     if (x.payload.p_cheie === cheie.current) seteazaCheie(uuid())
   }

@@ -161,6 +161,32 @@ dom('TransferRezervoareModal', () => {
     expect(u.q('transfer-trimite').disabled).toBe(true)
     expect(u.q('transfer-eroare').textContent).toMatch(/rămâne în evidență/)
   })
+  it('r3 (Jakarinos r2 P1): marcajul „nelămurită” nu se poate scrie în browser după timeout → retrimitere 429 + SELECT gol → cererea tot rămâne', async () => {
+    const st = stocare(); const set0 = st.setItem; let cade = false
+    st.setItem = (k, v) => { if (cade) throw new Error('QuotaExceededError'); return set0(k, v) }
+    let n = 0
+    const c = clientFals({ rpc: async () => (++n === 1 ? (cade = true, { data: null, error: { message: 'Failed to fetch' }, status: 0 })
+      : { data: null, error: { code: 'PGRST000', message: 'Too Many Requests' }, status: 429 }) })
+    const u = await monteaza(c, { storage: st })
+    await u.completeaza(); await u.apasa(u.q('transfer-trimite'))
+    const k = c.apeluri[0][1].p_cheie
+    expect(JSON.parse(st.getItem(PREFIX_REGISTRU + k)).ambiguu).toBe(false)   // marcajul persistent a eșuat
+    await u.apasa(u.q('transfer-retrimite'))
+    expect(c.apeluri[1][1].p_cheie).toBe(k)
+    expect(intrari(st)).toEqual([PREFIX_REGISTRU + k])
+    expect(u.q('transfer-eroare').textContent).toMatch(/rămâne în evidență/)
+  })
+  it('r3: cererea recuperată la deschidere, cu marcajul imposibil de scris → retrimitere 429 → rămâne, formularul blocat', async () => {
+    const st = stocare(), k = '11111111-2222-4333-8444-55555555555a'
+    st.setItem(PREFIX_REGISTRU + k, JSON.stringify({ v: 1, uid: UID, payload: { p_cheie: k, p_sursa: 1, p_destinatie: 2, p_cantitate: 50, p_data: AZI, p_observatii: null, p_motiv_stoc: null }, la: 'x', ambiguu: false }))
+    st.setItem = () => { throw new Error('QuotaExceededError') }
+    const c = clientFals({ rpc: async () => ({ data: null, error: { code: 'PT409', message: 'REZERVOR_OCUPAT', details: null, hint: null }, status: 409 }) })
+    const u = await monteaza(c, { storage: st })
+    expect(JSON.parse(st.getItem(PREFIX_REGISTRU + k)).ambiguu).toBe(false)
+    await u.apasa(u.q('transfer-retrimite'))
+    expect(intrari(st)).toEqual([PREFIX_REGISTRU + k])
+    expect(u.q('transfer-trimite').disabled).toBe(true)
+  })
   it('refuz cert al unei retrimiteri după un rezultat necunoscut (409) → cererea rămâne nelămurită', async () => {
     let n = 0
     const c = clientFals({ rpc: async () => (++n === 1 ? { data: null, error: { message: 'Failed to fetch' }, status: 0 }
