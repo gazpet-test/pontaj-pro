@@ -257,6 +257,39 @@ a studiului (paw-data), nu în repo.
 
 ---
 
+## 6b. Răspunsuri primite
+
+**18.12.2026, contabilitatea (întrebările 12, 15, 16, parțial).** Textul primit începe tăiat; partea lizibilă:
+
+- **Ajustarea nu se calculează la noi.** Formularul borderoului de ajustare vine de la beneficiar ca model Excel, cu formula de calcul în el. În
+  luna decontării, firma completează doar două lucruri:
+  - coeficientul lunii, din tabelul 15 al buletinului statistic de prețuri;
+  - valoarea lucrărilor decontate în luna curentă, la valorile din contract.
+- **Ce intră la ajustare:** F3, F4, organizarea de șantier și NCS-urile **cu corespondent în ofertă**. NCS-urile **fără corespondent în ofertă nu
+  se actualizează**. Împărțirea se vede în centralizatorul de cheltuieli.
+- Ca exemple de referință, contabilitatea indică un certificat de plată recent al altui lot și o situație cu borderoul ei de ajustare, aflate pe
+  server (nume interne; nu se trec aici).
+
+**Ce schimbă în propunere (P7):**
+- ERP-ul **nu reimplementează formula de ajustare** și nu ține un model propriu de indici. Pentru fiecare lună dă intrările formularului
+  beneficiarului:
+  - valoarea decontată, împărțită pe categorii (F3 / F4 / organizare de șantier / NCS cu corespondent / NCS fără corespondent);
+  - coeficientul lunii, scris de birou din buletinul statistic.
+- Apare o cerință de date nouă: **fiecare NCS se marchează „cu / fără corespondent în ofertă”**. Marcajul hotărăște dacă valoarea ei se
+  ajustează. Legătura e firească în `executie_note_modificare`, la nota NCS, și se decide la specificația P7.
+- Ce înseamnă **F4** și cum se decontează **organizarea de șantier** (procent sau listă proprie) nu e încă lămurit. Vezi întrebările de mai jos.
+
+**Rămase deschise (de pus din nou):**
+- a. Începutul mesajului lipsește. Care e răspunsul la întrebarea 12: corectura de cantitate la facturare, cine o aprobă, în ce lună intră,
+  unde rămâne urma?
+- b. Ce conține **F4** și cum se calculează **organizarea de șantier** în situație?
+- c. Coloana „rectificare” din centralizatorul de cheltuieli (întrebarea 15): când se folosește?
+- d. Indicii **provizorii → definitivi** (întrebarea 16): când se schimbă coeficientul după decontare, se face o regularizare? În ce lună?
+- e. Formularul de ajustare al beneficiarului e același la toate loturile și în toate lunile, sau se schimbă? Ținem în ERP un singur model sau
+  câte unul pe contract?
+
+---
+
 ## 7. Ce nu face acest studiu
 
 - Nu schimbă cod, baza de date sau date reale. Nu importă nimic.
