@@ -236,6 +236,12 @@ async function verifica(db, { doar } = {}) {
       ['ore text', rez([{ serie: 'TST900001', citit_la: ISO(t2 + ZI), ore: '1531' }])],
       ['serie necanonica', rez([{ serie: 'tst900001', citit_la: ISO(t2 + ZI), ore: 1531 }])],
       ['moment cu fus', rez([{ serie: 'TST900001', citit_la: '2026-12-17T07:00:00+02:00', ore: 1531 }])],
+      // r2 (Jakarinos r1 P2-3): trec regex-ul, dar conversia aruncă → rularea se ÎNCHIDE cu rezultat_invalid (nu rămâne „în curs”)
+      ['30 februarie', rez([{ serie: 'TST900001', citit_la: '2026-02-30T00:00:00Z', ore: 1531 }])],
+      ['ora 25', rez([{ serie: 'TST900001', citit_la: '2026-12-17T25:00:00Z', ore: 1531 }])],
+      ['ore text nenumeric', rez([{ serie: 'TST900001', citit_la: ISO(t2 + ZI), ore: 'abc' }])],
+      ['contor text', rez([], { pagini: 'x' })],
+      ['campuri nu e lista', rez([], { campuri: 'x' })],
       ['camp in plus pe citire', rez([{ serie: 'TST900001', citit_la: ISO(t2 + ZI), ore: 1531, x: 1 }])],
       ['contor lipsa', (({ pagini, ...x }) => x)(rez([]))],
       ['contor negativ', rez([], { invalide: -1 })],
@@ -366,10 +372,15 @@ if (ruleaza('t4')) {
     ['fără regula „scade”', s => s.replace("WHEN v_ref_la IS NOT NULL AND c.ore < v_ref_ore THEN 'scade'", "WHEN false THEN 'scade'")],
     ['ritm fără +1 zi', s => s.replace("(v_ref_la AT TIME ZONE 'Europe/Bucharest')::date) + 1) * 24", "(v_ref_la AT TIME ZONE 'Europe/Bucharest')::date) + 0) * 24")],
     ['referința = orice citire (și suspecte)', s => s.replace("WHERE f.activ_id = c.activ_id AND f.stare = 'valida' ORDER BY", "WHERE f.activ_id = c.activ_id ORDER BY")],
-    ['vândutul se leagă', s => s.replace("WHERE la.vandut IS NOT TRUE AND la.serie_sasiu IS NOT NULL", "WHERE la.serie_sasiu IS NOT NULL")],
+    ['vândutul se leagă', s => s.replace("WHERE la.id = ANY (v_blocate) AND la.vandut IS NOT TRUE),", "WHERE la.id = ANY (v_blocate)),")],
     ['dreptul include editor', s => s.replace("AND u.access_level = 'admin'))", "AND u.access_level IN ('admin', 'editor')))")],
     ['fără prea_des', s => s.replace("IF p_apelant = 'buton' AND EXISTS (SELECT 1 FROM public.logistica_fleetlink_rulari r WHERE r.pornit_la > now() - interval '2 minutes') THEN", "IF false THEN")],
     ['alerta nefiltrată', s => s.replace("'          WHERE logistica_telemetrie_zilnica.sursa = ''evogps''::text' || chr(10)\n", "''\n")],
+    ['validarea fără subtranzacție (r1 P2-3)', s => {
+      const a = s.replace("  BEGIN\n  IF p_rezultat IS NULL OR jsonb_typeof(p_rezultat) <> 'object'", "  IF p_rezultat IS NULL OR jsonb_typeof(p_rezultat) <> 'object'")
+      const b = a.replace("  EXCEPTION WHEN OTHERS THEN\n    v_err := 'rezultat_invalid'; v_eroare_edge := NULL;\n    v_http := NULL; v_pagini := NULL; v_citite := NULL; v_fara_ore := NULL; v_invalide := NULL; v_campuri := NULL;\n  END;\n", '')
+      return a === s || b === a ? s : b
+    }],
     ['zecimale în plus acceptate', s => s.replace("OR (e ->> 'ore')::numeric <> round((e ->> 'ore')::numeric, 2)) THEN", ") THEN")],
     ['conflictul suprascrie', s => s.replace("IF v_ex_ore = c.ore THEN n_rep := n_rep + 1; ELSE n_conf := n_conf + 1; END IF;\n          CONTINUE;", "IF v_ex_ore = c.ore THEN n_rep := n_rep + 1; CONTINUE; END IF;\n          DELETE FROM public.logistica_fleetlink_citiri f WHERE f.serie = c.serie AND f.citit_la = c.citit_la;")],
   ]

@@ -53,6 +53,10 @@ Idempotență: aceeași serie + același moment FleetLink = o singură citire (i
 * Alerta globală „Ultima telemetrie EvoGPS: acum N zile” (`v_logistica_alerte_globale`) și bannerul „Ultimul import” din Alimentări
   numără acum **doar** rândurile EvoGPS: altfel sincronizarea zilnică FleetLink le-ar ține mereu „la zi” și ar ascunde un import EvoGPS
   întârziat.
+* Importul EvoGPS își sortează rândurile după utilaj (apoi zi) înaintea salvării: sincronizarea FleetLink blochează utilajele în aceeași
+  ordine (toate odată, înaintea scrierilor), deci cele două nu se pot bloca reciproc. Tot sub acest blocaj se reverifică asocierea
+  serie → utilaj: o serie corectată sau un utilaj vândut chiar în timpul sincronizării e văzut; o asociere schimbată între timp oprește
+  rularea fără să scrie nimic (o reia rularea următoare).
 * `ore_actuale_evogps` primește și orele FleetLink (același trigger, doar în sus). Pentru un utilaj care ar avea și tracker EvoGPS, și
   FleetLink, valoarea = maximul celor două.
 

@@ -129,6 +129,51 @@ poarta_deschide; wait $PA; wait $PB
 [ "$(cat "$J/b2.rc")" = 0 ] && grep -q '"noi_valide": 1' "$J/b2.out" && ! grep -q deadlock "$J/b1.out" "$J/b2.out" || pica "4b: $(cat "$J/b1.out" "$J/b2.out")"
 log "   inchiderea a trecut dupa eliberarea activului; fara deadlock"
 
+# r2 (Jakarinos r1 P2-1): doua active, doua sesiuni, ambele ordini. Importul EvoGPS = UN upsert cu randurile sortate crescator dupa activ
+# (ca ImportEvoGPSModal dupa r2); FleetLink blocheaza toate activele candidate crescator, inaintea scrierilor.
+noua_rulare(){ $Q -c "UPDATE logistica_fleetlink_rulari SET pornit_la = pornit_la - interval '1 hour', terminat_la = terminat_la - interval '1 hour' WHERE stare <> 'in_curs'" >>"$LOG" 2>&1
+  ca service_role '' "public.fn_fleetlink_rulare_porneste('cron', NULL)" | sed -n 's/.*"rulare": \([0-9]*\).*/\1/p'; }
+# km diferit la fiecare apel: trigger-ul de km chiar actualizeaza activul (altfel WHERE-ul lui e fals si nu se asteapta nimic)
+evo(){ echo "INSERT INTO logistica_telemetrie_zilnica (asset_id, data, km_sfarsit_zi, ore_motor_secunde, sursa) VALUES (900961, CURRENT_DATE, $1, 3600, 'evogps'), (900962, CURRENT_DATE, $1, 3600, 'evogps') ON CONFLICT (asset_id, data, sursa) DO UPDATE SET km_sfarsit_zi = EXCLUDED.km_sfarsit_zi"; }
+log "4c. EvoGPS intai (tine 900961 + 900962), FleetLink pe aceleasi doua active → FleetLink asteapta, apoi trece; fara deadlock"
+RU4=$(noua_rulare); [ -n "$RU4" ] || pica "4c: rulare"
+C4="[{\"serie\":\"TSTFL0001\",\"citit_la\":\"$(ts '50 minutes')\",\"ore\":1505},{\"serie\":\"TSTFL0002\",\"citit_la\":\"$(ts '50 minutes')\",\"ore\":821}]"
+poarta_inchide
+( PGAPPNAME=pr_c1 $Q -c "BEGIN" -c "$(evo 10)" -c "SELECT pg_advisory_xact_lock($POARTA)" -c "COMMIT" > "$J/c1.out" 2>&1; echo $? > "$J/c1.rc" ) & PA=$!
+tinut pr_c1 || pica "c1 nu a ajuns la poarta"
+( PGAPPNAME=pr_c2 $Q -c "BEGIN" -c "SET LOCAL ROLE service_role" -c "SELECT public.fn_fleetlink_rulare_inchide($RU4, $(rez 2 "$C4"))" -c "COMMIT" > "$J/c2.out" 2>&1; echo $? > "$J/c2.rc" ) & PB=$!
+blocat_de pr_c2 pr_c1 "wait_event_type = 'Lock'" || pica "4c: FleetLink nu asteapta EvoGPS"
+poarta_deschide; wait $PA; wait $PB
+[ "$(cat "$J/c1.rc")" = 0 ] && [ "$(cat "$J/c2.rc")" = 0 ] && grep -q '"noi_valide": 2' "$J/c2.out" && ! grep -q deadlock "$J/c1.out" "$J/c2.out" || pica "4c: $(cat "$J/c1.out" "$J/c2.out")"
+log "   ambele comise, fara deadlock"
+log "4d. FleetLink intai (tine ambele active pana la poarta), EvoGPS pe aceleasi doua → EvoGPS asteapta, apoi trece; fara deadlock"
+RU5=$(noua_rulare); [ -n "$RU5" ] || pica "4d: rulare"
+C5="[{\"serie\":\"TSTFL0001\",\"citit_la\":\"$(ts '40 minutes')\",\"ore\":1506},{\"serie\":\"TSTFL0002\",\"citit_la\":\"$(ts '40 minutes')\",\"ore\":822}]"
+poarta_inchide
+( PGAPPNAME=pr_d1 $Q -c "BEGIN" -c "SET LOCAL ROLE service_role" -c "SELECT public.fn_fleetlink_rulare_inchide($RU5, $(rez 2 "$C5"))" -c "RESET ROLE" -c "SELECT pg_advisory_xact_lock($POARTA)" -c "COMMIT" > "$J/d1.out" 2>&1; echo $? > "$J/d1.rc" ) & PA=$!
+tinut pr_d1 || pica "d1 nu a ajuns la poarta"
+( PGAPPNAME=pr_d2 $Q -c "BEGIN" -c "$(evo 20)" -c "COMMIT" > "$J/d2.out" 2>&1; echo $? > "$J/d2.rc" ) & PB=$!
+blocat_de pr_d2 pr_d1 "wait_event_type = 'Lock'" || pica "4d: EvoGPS nu asteapta FleetLink"
+poarta_deschide; wait $PA; wait $PB
+[ "$(cat "$J/d1.rc")" = 0 ] && [ "$(cat "$J/d2.rc")" = 0 ] && grep -q '"noi_valide": 2' "$J/d1.out" && ! grep -q deadlock "$J/d1.out" "$J/d2.out" || pica "4d: $(cat "$J/d1.out" "$J/d2.out")"
+log "   ambele comise, fara deadlock"
+
+# r2 (Jakarinos r1 P2-2): seria corectata in timpul sincronizarii → FleetLink asteapta editarea, apoi vede seria noua: citirea = nelegata
+log "4e. seria activului 900962 schimbata intr-o tranzactie deschisa → inchiderea asteapta, apoi citirea e NELEGATA (nu urca orele vechiului activ)"
+RU6=$(noua_rulare); [ -n "$RU6" ] || pica "4e: rulare"
+C6="[{\"serie\":\"TSTFL0002\",\"citit_la\":\"$(ts '30 minutes')\",\"ore\":823}]"
+OREV=$($Q -c "SELECT ore_actuale_evogps FROM logistica_active WHERE id = 900962")
+poarta_inchide
+( PGAPPNAME=pr_e1 $Q -c "BEGIN" -c "UPDATE logistica_active SET serie_sasiu = 'TSTFL0002-NOU' WHERE id = 900962" -c "SELECT pg_advisory_xact_lock($POARTA)" -c "COMMIT" > "$J/e1.out" 2>&1; echo $? > "$J/e1.rc" ) & PA=$!
+tinut pr_e1 || pica "e1 nu a ajuns la poarta"
+( PGAPPNAME=pr_e2 $Q -c "BEGIN" -c "SET LOCAL ROLE service_role" -c "SELECT public.fn_fleetlink_rulare_inchide($RU6, $(rez 1 "$C6"))" -c "COMMIT" > "$J/e2.out" 2>&1; echo $? > "$J/e2.rc" ) & PB=$!
+blocat_de pr_e2 pr_e1 "wait_event_type = 'Lock'" || pica "4e: inchiderea nu asteapta editarea seriei"
+poarta_deschide; wait $PA; wait $PB
+[ "$(cat "$J/e2.rc")" = 0 ] && grep -q '"nelegate": 1' "$J/e2.out" && grep -q '"noi_valide": 0' "$J/e2.out" || pica "4e: $(cat "$J/e1.out" "$J/e2.out")"
+[ "$($Q -c "SELECT ore_actuale_evogps FROM logistica_active WHERE id = 900962")" = "$OREV" ] || pica "4e: orele activului s-au schimbat"
+$Q -c "UPDATE logistica_active SET serie_sasiu = 'TSTFL0002' WHERE id = 900962" >>"$LOG" 2>&1
+log "   citirea a iesit nelegata; orele activului neatinse"
+
 log "5. revenire (refuzata cu date) / curatenie / revenire / reaplicare / revenire"
 rc=$(run $R 20270302100001); [ "$rc" = 10 ] && [ "$(are)" = 7 ] || pica "revenirea cu date trebuia refuzata: rc=$rc"
 grep -q 'revenirea cere decizie separata' "$LOG" || pica "mesajul garzii de revenire lipseste"

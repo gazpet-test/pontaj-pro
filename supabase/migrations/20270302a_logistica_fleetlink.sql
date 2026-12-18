@@ -21,9 +21,9 @@
 -- Ordinea lock-urilor în migrare (L06): v_logistica_alerte_globale (ACCESS EXCLUSIVE doar pe view, prin ALTER VIEW … OWNER) → telemetria
 --   (ACCESS EXCLUSIVE, pentru CHECK + trigger) → logistica_active (SHARE ROW EXCLUSIVE, de la FK-ul citirilor). Aplicația ia telemetria înaintea
 --   activului (upsert EvoGPS → trigger-ul de ore), deci aceeași ordine.
--- Ordinea lock-urilor în RPC-uri: advisory global „logistica_fleetlink” → rândul rulării FOR UPDATE → pe fiecare citire, în ordinea
---   (activ_id, serie, citit_la): rândul de telemetrie (INSERT … ON CONFLICT) → rândul activului (trigger-ul existent). Nimic nu ține activul și
---   apoi cere telemetria.
+-- Ordinea lock-urilor în RPC-uri: advisory global „logistica_fleetlink” → rândul rulării FOR UPDATE → activele candidate, TOATE odată, în ordinea
+--   id-ului, FOR NO KEY UPDATE → pe fiecare citire: rândul de telemetrie 'fleetlink' (INSERT … ON CONFLICT; nicio altă cale nu-l ia) → activul
+--   (trigger-ul existent, deja blocat). Importul EvoGPS își sortează rândurile după activ (crescător), deci ia activele în aceeași ordine.
 -- Refuzurile sunt RAISE cu SQLSTATE PT400 / PT404 / 42501 (PostgREST: 400 / 404 / 403); erorile de business ale rulării (rezultat invalid,
 --   scriere eșuată) se scriu pe rândul rulării și se întorc, nu se aruncă.
 -- Fișa de securitate a–e: docs/logistica/FLEETLINK.md (secțiunea „Fișa de securitate”).
@@ -285,14 +285,15 @@ END $fn$;
 -- src/lib/service.js: plafon 50.000 h, creștere de cel mult 24 h pe zi calendaristică, zile + 1):
 --   viitor (moment > acum + 10 min) → plafon (> 50.000 h) → veche (moment ≤ momentul referinței) → scade (ore < referință) → ritm
 --   (ore − referință > (zile + 1) × 24) → altfel VALIDĂ (scrisă în telemetrie). Suspectele NU se scriu și nu devin referință.
--- Ordinea lock-urilor: advisory global → rularea FOR UPDATE → (activ_id, serie, citit_la): telemetria (upsert) → activul (trigger-ul existent).
+-- Ordinea lock-urilor: advisory global → rularea FOR UPDATE → activele candidate în ordinea id-ului FOR NO KEY UPDATE → (activ_id, serie,
+-- citit_la): telemetria 'fleetlink' (upsert) → activul (trigger-ul existent, deja blocat de noi).
 CREATE FUNCTION public.fn_fleetlink_rulare_inchide(p_rulare bigint, p_rezultat jsonb) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
 DECLARE
   v_r public.logistica_fleetlink_rulari%ROWTYPE;
   v_err text; v_sqlstate text; v_k text; v_v jsonb; v_n integer;
   v_http integer; v_pagini integer; v_citite integer; v_fara_ore integer; v_invalide integer;
-  v_campuri text[];
+  v_campuri text[]; v_eroare_edge text; v_blocate integer[]; v_acum integer[];
   c record; v_ex_ore numeric; v_ref_ore numeric; v_ref_la timestamptz;
   v_motiv text; v_stare text; v_zi date; v_cid bigint;
   n_leg integer := 0; n_nel integer := 0; n_amb integer := 0; n_noi integer := 0; n_susp integer := 0; n_rep integer := 0; n_conf integer := 0;
@@ -306,6 +307,10 @@ BEGIN
   IF v_r.stare <> 'in_curs' THEN RETURN jsonb_build_object('ok', false, 'deja', true, 'rulare', v_r.id, 'stare', v_r.stare); END IF;
 
   -- ── forma rezultatului (orice abatere = 'rezultat_invalid', nimic din citiri înregistrat) ──
+  -- r2 (Jakarinos r1 P2-3): TOATĂ validarea e într-o subtranzacție: o conversie care aruncă (ex. citit_la '2026-02-30T00:00:00Z' trece
+  -- regex-ul dar nu e o dată; ordinea de evaluare a unui OR din SQL nu e garantată, deci un cast poate rula înaintea verificării tipului) =
+  -- 'rezultat_invalid' și rularea se ÎNCHIDE, nu rămâne „în curs” cu o excepție aruncată spre apelant.
+  BEGIN
   IF p_rezultat IS NULL OR jsonb_typeof(p_rezultat) <> 'object' THEN v_err := 'rezultat_invalid'; END IF;
   IF v_err IS NULL AND EXISTS (SELECT 1 FROM jsonb_object_keys(p_rezultat) k
                                 WHERE k NOT IN ('eroare', 'http_status', 'pagini', 'utilaje_citite', 'fara_ore', 'invalide', 'campuri', 'citiri')) THEN
@@ -335,20 +340,15 @@ BEGIN
        OR (p_rezultat ? 'citiri' AND p_rezultat -> 'citiri' <> '[]'::jsonb) THEN
       v_err := 'rezultat_invalid';
     ELSE
-      UPDATE public.logistica_fleetlink_rulari r SET stare = 'eroare', terminat_la = now(), eroare = p_rezultat ->> 'eroare', http_status = v_http,
-             pagini = v_pagini, utilaje_citite = v_citite, fara_ore = v_fara_ore, invalide = v_invalide
-       WHERE r.id = p_rulare AND r.stare = 'in_curs';
-      GET DIAGNOSTICS v_n = ROW_COUNT;
-      IF v_n <> 1 THEN RAISE EXCEPTION 'rularea nu s-a putut inchide'; END IF;
-      RETURN jsonb_build_object('ok', false, 'rulare', p_rulare, 'stare', 'eroare', 'eroare', p_rezultat ->> 'eroare');
+      v_eroare_edge := p_rezultat ->> 'eroare';
     END IF;
   END IF;
   -- fără eroare: toate contoarele + campuri + citiri obligatorii
-  IF v_err IS NULL AND (v_pagini IS NULL OR v_citite IS NULL OR v_fara_ore IS NULL OR v_invalide IS NULL
+  IF v_err IS NULL AND v_eroare_edge IS NULL AND (v_pagini IS NULL OR v_citite IS NULL OR v_fara_ore IS NULL OR v_invalide IS NULL
                         OR jsonb_typeof(p_rezultat -> 'campuri') IS DISTINCT FROM 'array' OR jsonb_typeof(p_rezultat -> 'citiri') IS DISTINCT FROM 'array') THEN
     v_err := 'rezultat_invalid';
   END IF;
-  IF v_err IS NULL THEN
+  IF v_err IS NULL AND v_eroare_edge IS NULL THEN
     IF jsonb_array_length(p_rezultat -> 'campuri') > 200
        OR EXISTS (SELECT 1 FROM jsonb_array_elements(p_rezultat -> 'campuri') e
                    WHERE jsonb_typeof(e) <> 'string' OR NOT ((e #>> '{}') ~ '^[A-Za-z][A-Za-z0-9_]{0,63}$'))
@@ -356,7 +356,7 @@ BEGIN
       v_err := 'rezultat_invalid';
     END IF;
   END IF;
-  IF v_err IS NULL THEN
+  IF v_err IS NULL AND v_eroare_edge IS NULL THEN
     IF jsonb_array_length(p_rezultat -> 'citiri') > 2000
        OR EXISTS (SELECT 1 FROM jsonb_array_elements(p_rezultat -> 'citiri') e
                    WHERE jsonb_typeof(e) <> 'object'
@@ -369,23 +369,52 @@ BEGIN
       v_err := 'rezultat_invalid';
     END IF;
   END IF;
-  IF v_err IS NULL AND EXISTS (SELECT 1 FROM jsonb_array_elements(p_rezultat -> 'citiri') e
+  IF v_err IS NULL AND v_eroare_edge IS NULL AND EXISTS (SELECT 1 FROM jsonb_array_elements(p_rezultat -> 'citiri') e
                                 WHERE (e ->> 'citit_la')::timestamptz < TIMESTAMPTZ '2000-01-01 00:00:00+00') THEN
     v_err := 'rezultat_invalid';
   END IF;
-  IF v_err IS NULL THEN
+  IF v_err IS NULL AND v_eroare_edge IS NULL THEN
     SELECT coalesce(array_agg(e #>> '{}' ORDER BY e #>> '{}'), ARRAY[]::text[]) INTO v_campuri FROM jsonb_array_elements(p_rezultat -> 'campuri') e;
+  END IF;
+  EXCEPTION WHEN OTHERS THEN
+    v_err := 'rezultat_invalid'; v_eroare_edge := NULL;
+    v_http := NULL; v_pagini := NULL; v_citite := NULL; v_fara_ore := NULL; v_invalide := NULL; v_campuri := NULL;
+  END;
+  -- eroarea raportată de funcția edge (validă): rularea se închide cu ea, fără citiri
+  IF v_err IS NULL AND v_eroare_edge IS NOT NULL THEN
+    UPDATE public.logistica_fleetlink_rulari r SET stare = 'eroare', terminat_la = now(), eroare = v_eroare_edge, http_status = v_http,
+           pagini = v_pagini, utilaje_citite = v_citite, fara_ore = v_fara_ore, invalide = v_invalide
+     WHERE r.id = p_rulare AND r.stare = 'in_curs';
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    IF v_n <> 1 THEN RAISE EXCEPTION 'rularea nu s-a putut inchide'; END IF;
+    RETURN jsonb_build_object('ok', false, 'rulare', p_rulare, 'stare', 'eroare', 'eroare', v_eroare_edge);
   END IF;
 
   -- ── citirile (subtranzacție: orice eroare de scriere anulează DOAR citirile, rularea se închide cu 'scriere_bd') ──
   IF v_err IS NULL THEN
     BEGIN
-      -- legarea: forma canonică a seriei de pe fiecare activ nevândut se calculează O dată (nu pe fiecare citire)
+      -- r2 (Jakarinos r1 P2-1 / P2-2): activele CANDIDATE (seria canonică printre seriile primite, vândute sau nu) se blochează O dată,
+      -- în ordinea id-ului, FOR NO KEY UPDATE (blocarea pe care o iau și editarea activului și trigger-ul de ore), ÎNAINTEA oricărei scrieri:
+      --  * deadlock: toate căile care ating mai multe active le iau crescător (aici; importul EvoGPS își sortează rândurile după activ și zi;
+      --    RPC-urile de alocare: ordinea id-ului), iar rândurile de telemetrie 'fleetlink' nu le ia nimeni altcineva;
+      --  * asociere depășită: o editare concurentă a seriei / a stării „vândut” pe un candidat e așteptată și apoi văzută (rândul se reevaluează
+      --    după lock); un activ care a primit ÎNTRE TIMP una din serii (necandidat la blocare) = asociere schimbată → toată rularea 'scriere_bd'
+      --    (40001), nimic scris; rularea următoare o reia. Legarea de mai jos citește DOAR activele blocate.
+      SELECT coalesce(array_agg(x.id ORDER BY x.id), ARRAY[]::integer[]) INTO v_blocate FROM (
+        SELECT la.id FROM public.logistica_active la
+         WHERE public.fn_fleetlink_serie_canonica(la.serie_sasiu) IN (SELECT DISTINCT e ->> 'serie' FROM jsonb_array_elements(p_rezultat -> 'citiri') e)
+         ORDER BY la.id FOR NO KEY UPDATE) x;
+      SELECT coalesce(array_agg(la.id ORDER BY la.id), ARRAY[]::integer[]) INTO v_acum FROM public.logistica_active la
+       WHERE public.fn_fleetlink_serie_canonica(la.serie_sasiu) IN (SELECT DISTINCT e ->> 'serie' FROM jsonb_array_elements(p_rezultat -> 'citiri') e);
+      IF v_acum IS DISTINCT FROM v_blocate THEN
+        RAISE EXCEPTION 'asocierea serie - activ s-a schimbat in timpul sincronizarii' USING ERRCODE = '40001';
+      END IF;
+      -- legarea: forma canonică a seriei se calculează O dată pe activ (nu pe fiecare citire), doar pe activele blocate
       FOR c IN
         WITH x AS (SELECT DISTINCT e ->> 'serie' AS serie, (e ->> 'citit_la')::timestamptz AS citit_la, (e ->> 'ore')::numeric AS ore
                      FROM jsonb_array_elements(p_rezultat -> 'citiri') e),
              a AS (SELECT public.fn_fleetlink_serie_canonica(la.serie_sasiu) AS serie, la.id FROM public.logistica_active la
-                    WHERE la.vandut IS NOT TRUE AND la.serie_sasiu IS NOT NULL),
+                    WHERE la.id = ANY (v_blocate) AND la.vandut IS NOT TRUE),
              g AS (SELECT a.serie, count(*) AS n, min(a.id) AS id FROM a WHERE a.serie IN (SELECT x.serie FROM x) GROUP BY a.serie)
         SELECT x.serie, x.citit_la, x.ore, coalesce(g.n, 0) AS n_cand, CASE WHEN g.n = 1 THEN g.id END AS activ_id
           FROM x LEFT JOIN g ON g.serie = x.serie

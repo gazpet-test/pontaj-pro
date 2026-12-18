@@ -16,7 +16,8 @@ export default function FleetlinkButon({ G, showToast }) {
   const [deschis, setDeschis] = useState(false)
   const gen = useRef(0)
   const montat = useRef(true)
-  useEffect(() => () => { montat.current = false }, [])
+  // r2 (Jakarinos r1 P2-4): StrictMode rulează efectul de două ori (montare → demontare → montare) → montat se repune la fiecare montare
+  useEffect(() => { montat.current = true; return () => { montat.current = false } }, [])
 
   const incarcaUltima = useCallback(async () => {
     const g = ++gen.current
