@@ -28,7 +28,7 @@ run(){ bash scripts/livrare_migrare.sh --migrare "$1" --sha256 "$(sha256sum "$1"
     --tinta-host $H --tinta-port $P --user postgres >>"$LOG" 2>&1; echo $?; }
 are(){ $Q -c "SELECT (to_regprocedure('public.fn_logistica_container_nr_canonic()') IS NOT NULL)::int + (to_regprocedure('public.fn_logistica_categorie_container_canonic()') IS NOT NULL)::int + (SELECT count(*) FROM pg_trigger WHERE tgname IN ('trg_logistica_container_nr_canonic', 'trg_logistica_categorie_container_canonic'))"; }
 # la orice pică: revenire (dacă e aplicată) + curățenie, ca clona să rămână ca înainte
-pica(){ log "PICAT: $*"; $Q -c "DELETE FROM logistica_active WHERE id BETWEEN 900941 AND 900969" >>"$LOG" 2>&1; [ "$(are)" = 4 ] && run $R 20270229160001 >/dev/null; curata; log "clona curatata dupa esec (obiecte=$(are))"; exit 1; }
+pica(){ log "PICAT: $*"; wait; $Q -c "DELETE FROM logistica_active WHERE id BETWEEN 900941 AND 900969" >>"$LOG" 2>&1; [ "$(are)" = 4 ] && run $R 20270229160001 >/dev/null; curata; log "clona curatata dupa esec (obiecte=$(are))"; exit 1; }
 inc(){ $Q -c "DO \$x\$ BEGIN $1; RAISE NOTICE 'OK'; EXCEPTION WHEN OTHERS THEN RAISE NOTICE '%', SQLSTATE; END \$x\$" 2>&1 | sed -n 's/.*NOTICE: *//p'; }
 asteapta(){ $Q -c "SELECT count(*) FROM pg_stat_activity WHERE application_name = '$1' AND wait_event_type = 'Lock'"; }
 cod(){ $Q -c "SELECT coalesce(cod_intern, '-') FROM logistica_active WHERE id = $1"; }
@@ -74,28 +74,44 @@ A=$($Q -c "BEGIN; SET LOCAL ROLE authenticated; SELECT set_config('request.jwt.c
 [ -n "$A" ] && [ -z "$($Q -c "SELECT 1 FROM logistica_active WHERE id = 900965")" ] || pica "authenticated C5 dublura nerefuzata"; log "   authenticated: C5 dublura → $A"
 A=$($Q -c "BEGIN; SET LOCAL ROLE authenticated; SELECT set_config('request.jwt.claims', '{\"sub\":\"00000000-0000-0000-0000-0000000009a1\",\"role\":\"authenticated\"}', true); SELECT public.fn_logistica_container_nr_canonic(); COMMIT;" 2>&1 | grep -o 'permission denied[^.]*' | head -1)
 [ -n "$A" ] || pica "authenticated poate executa functia"; log "   authenticated: executia directa a functiei → $A"
-log "5. concurenta"
-( PGAPPNAME=pr_s1 $Q -c "BEGIN; $(ins 900961 900931 "'c7'"); SELECT pg_sleep(3); COMMIT;" >>"$LOG" 2>&1; echo $? > "$J/s1.rc" ) &
-sleep 0.8
-( PGAPPNAME=pr_s2 inc "$(ins 900962 900932 "'C 7'")" > "$J/s2.out" ) &
-sleep 1.2; W=$(asteapta pr_s2); log "   s2 asteapta lock: $W"; [ "$W" = 1 ] || { wait; pica "s2 nu asteapta"; }
-wait; [ "$(cat "$J/s1.rc")" = 0 ] || pica "s1 a picat"; [ "$(cat "$J/s2.out")" = 23505 ] || pica "s2: $(cat "$J/s2.out")"
+# bariera: așteaptă (max 10 s) până când sesiunea $1 apare în pg_stat_activity în starea $2 („Lock” = blocată pe lock, „idle in transaction” etc.)
+bariera(){ local t=0; until [ "$($Q -c "SELECT count(*) FROM pg_stat_activity WHERE application_name = '$1' AND ($2)")" = 1 ]; do sleep 0.1; t=$((t+1)); [ $t -gt 100 ] && return 1; done; return 0; }
+log "5. concurenta activ ↔ activ (c7 / C 7)"
+( PGAPPNAME=pr_s1 $Q -c "BEGIN; $(ins 900961 900931 "'c7'"); SELECT pg_sleep(3); COMMIT;" >>"$LOG" 2>&1; echo $? > "$J/s1.rc" ) & P1=$!
+bariera pr_s1 "state = 'active' AND query LIKE '%pg_sleep%'" || pica "s1 nu a pornit"
+( PGAPPNAME=pr_s2 inc "$(ins 900962 900932 "'C 7'")" > "$J/s2.out" ) & P2=$!
+bariera pr_s2 "wait_event_type = 'Lock'" || pica "s2 nu asteapta"; log "   s2 asteapta lock-ul lui s1"
+wait $P1; wait $P2; [ "$(cat "$J/s1.rc")" = 0 ] || pica "s1 a picat"; [ "$(cat "$J/s2.out")" = 23505 ] || pica "s2: $(cat "$J/s2.out")"
 [ "$($Q -c "SELECT count(*) FROM logistica_active WHERE cod_intern = 'C7'")" = 1 ] || pica "C7 nu e unic"
 log "   s1 COMMIT (C7), s2 refuzat 23505, 1 rand"
-log "5b. concurenta categorie ↔ activ"
+log "5b. concurenta categorie ↔ activ (ordinea lock-urilor, L06)"
 $Q -c "INSERT INTO logistica_active (id, categorie_id, cod_intern, vandut, nr_inventar) VALUES (900966, 900935, 'C11', false, 'PROBA-966')" >>"$LOG" 2>&1
-( PGAPPNAME=pr_c1 $Q -c "BEGIN; UPDATE logistica_categorii SET tip = 'Container' WHERE id = 900935; SELECT pg_sleep(3); COMMIT;" >>"$LOG" 2>&1; echo $? > "$J/c1.rc" ) &
-sleep 0.8
-( PGAPPNAME=pr_c2 inc "$(ins 900967 900935 "'c 12'")" > "$J/c2.out" ) &
-sleep 1.2; W=$(asteapta pr_c2); log "   activul asteapta categoria: $W"; [ "$W" = 1 ] || { wait; pica "activul nu asteapta categoria"; }
-wait; [ "$(cat "$J/c1.rc")" = 0 ] || pica "c1 a picat"; [ "$(cat "$J/c2.out")" = OK ] || pica "c2: $(cat "$J/c2.out")"
-[ "$(cod 900967)" = C12 ] || pica "activul nu a vazut categoria noua: $(cod 900967)"; log "   dupa COMMIT-ul categoriei, activul 'c 12' → C12"
-( PGAPPNAME=pr_c3 $Q -c "BEGIN; $(ins 900968 900934 "'c13'"); SELECT pg_sleep(3); COMMIT;" >>"$LOG" 2>&1; echo $? > "$J/c3.rc" ) &
-sleep 0.8
-( PGAPPNAME=pr_c4 inc "UPDATE logistica_categorii SET tip = 'Container' WHERE id = 900934" > "$J/c4.out" ) &
-sleep 1.2; W=$(asteapta pr_c4); log "   categoria asteapta activul: $W"; [ "$W" = 1 ] || { wait; pica "categoria nu asteapta"; }
-wait; [ "$(cat "$J/c3.rc")" = 0 ] || pica "c3 a picat"; [ "$(cat "$J/c4.out")" = 23514 ] || pica "c4: $(cat "$J/c4.out")"
-log "   dupa COMMIT-ul activului 'c13', categoria → Container refuzata 23514"
+# (i) categoria întâi: schimbarea tipului ține lock-ul; activul nou AȘTEAPTĂ, apoi vede tipul nou și se normalizează
+( PGAPPNAME=pr_c1 $Q -c "BEGIN; UPDATE logistica_categorii SET tip = 'Container' WHERE id = 900935; SELECT pg_sleep(3); COMMIT;" >>"$LOG" 2>&1; echo $? > "$J/c1.rc" ) & P1=$!
+bariera pr_c1 "state = 'active' AND query LIKE '%pg_sleep%'" || pica "c1 nu a pornit"
+( PGAPPNAME=pr_c2 inc "$(ins 900967 900935 "'c 12'")" > "$J/c2.out" ) & P2=$!
+bariera pr_c2 "wait_event_type = 'Lock'" || pica "activul nu asteapta categoria"; log "   (i) activul asteapta schimbarea categoriei"
+wait $P1; wait $P2; [ "$(cat "$J/c1.rc")" = 0 ] || pica "c1 a picat"; [ "$(cat "$J/c2.out")" = OK ] || pica "c2: $(cat "$J/c2.out")"
+[ "$(cod 900967)" = C12 ] || pica "activul nu a vazut categoria noua: $(cod 900967)"; log "   (i) dupa COMMIT-ul categoriei, 'c 12' → C12"
+# (ii) activul NOU întâi (tranzacție deschisă cu „c13” în categoria camion): tipul face parte din cheia unică (tip, subcategorie), deci
+#      UPDATE-ul tipului cere FOR UPDATE pe rândul categoriei și AȘTEAPTĂ FOR KEY SHARE-ul luat de cheia străină a activului nou (fără să
+#      țină alt lock — fără ciclu); după COMMIT-ul activului îl vede și refuză 23514
+( PGAPPNAME=pr_c3 $Q -c "BEGIN; $(ins 900968 900934 "'c13'"); SELECT pg_sleep(3); COMMIT;" >>"$LOG" 2>&1; echo $? > "$J/c3.rc" ) & P1=$!
+bariera pr_c3 "state = 'active' AND query LIKE '%pg_sleep%'" || pica "c3 nu a pornit"
+( PGAPPNAME=pr_c4 inc "UPDATE logistica_categorii SET tip = 'Container' WHERE id = 900934" > "$J/c4.out" ) & P2=$!
+bariera pr_c4 "wait_event_type = 'Lock'" || pica "categoria nu asteapta activul nou"; log "   (ii) schimbarea categoriei asteapta activul nou (cheia straina)"
+wait $P1; wait $P2; [ "$(cat "$J/c3.rc")" = 0 ] || pica "c3 a picat"; [ "$(cat "$J/c4.out")" = 23514 ] || pica "c4: $(cat "$J/c4.out")"
+log "   (ii) dupa COMMIT-ul lui 'c13', categoria → Container refuzata 23514"
+# (iii) scenariul de deadlock din r8: T1 modifică un activ al categoriei și rămâne deschisă; T2 schimbă tipul categoriei și apoi ar modifica
+#       același activ. Cu NOWAIT, T2 e refuzată la primul pas (55P03); T1 termină normal. Fără ciclu de așteptare.
+$Q -c "UPDATE logistica_active SET cod_intern = 'C14' WHERE id = 900968" >>"$LOG" 2>&1
+( PGAPPNAME=pr_d1 $Q -c "BEGIN; UPDATE logistica_active SET cod_intern = 'C15' WHERE id = 900968; SELECT pg_sleep(3); COMMIT;" >>"$LOG" 2>&1; echo $? > "$J/d1.rc" ) & P1=$!
+bariera pr_d1 "state = 'active' AND query LIKE '%pg_sleep%'" || pica "d1 nu a pornit"
+A=$($Q -c "BEGIN; UPDATE logistica_categorii SET tip = 'Container' WHERE id = 900934; UPDATE logistica_active SET cod_intern = 'C16' WHERE id = 900968; COMMIT;" 2>&1 | grep -oE 'ERROR: +[^:]*Categoria nu poate deveni Container acum|deadlock detected' | head -1)
+wait $P1; [ "$(cat "$J/d1.rc")" = 0 ] || pica "d1 a picat (deadlock?)"
+case "$A" in *"Categoria nu poate deveni Container acum"*) ;; *) pica "T2: '$A'";; esac
+[ "$(cod 900968)" = C15 ] && [ "$($Q -c "SELECT tip FROM logistica_categorii WHERE id = 900934")" = Camion ] || pica "starea dupa scenariul de deadlock"
+log "   (iii) T1 activ → C15 comis; T2 (categorie apoi activ) refuzata imediat; fara deadlock"
 log "6. revenire (refuzata cu containere) / revenire / reaplicare / revenire"
 rc=$(run $R 20270229160001); [ "$rc" = 10 ] && [ "$(are)" = 4 ] || pica "revenirea cu containere trebuia refuzata: rc=$rc"
 grep -q 'containere scrise sub protectia migrarii' "$LOG" || pica "mesajul garzii de revenire lipseste"

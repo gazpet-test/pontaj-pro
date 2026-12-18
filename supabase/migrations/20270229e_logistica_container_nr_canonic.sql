@@ -6,8 +6,10 @@
 --   „C7” sunt aceeași cheie, iar o a doua salvare (simultană sau nu) primește duplicate key. Fără lock-uri noi, fără date modificate.
 -- Trigger BEFORE INSERT / UPDATE OF cod_intern, categorie_id pe logistica_active; activele din alte categorii: neschimbate (iese imediat).
 -- r7 (Jakarinos): un activ devine container și când CATEGORIA lui își schimbă tipul în „Container” → al doilea trigger, BEFORE UPDATE OF tip
---   pe logistica_categorii, refuză schimbarea dacă vreun activ din categorie are număr necanonic / invalid. Concurența dintre cele două căi:
---   trigger-ul activului citește categoria FOR SHARE (conflictează cu UPDATE-ul categoriei), deci una o așteaptă pe cealaltă și o vede comisă.
+--   pe logistica_categorii, refuză schimbarea dacă vreun activ din categorie are număr necanonic / invalid. Concurența dintre cele două căi
+--   (r8, L06 — o singură ordine, fără deadlock): trigger-ul activului NU blochează categoria; schimbarea tipului ia LOCK pe logistica_active
+--   (SHARE ROW EXCLUSIVE, NOWAIT) înainte de verificare: cu salvări de active în curs refuză imediat („încercați din nou”), altfel salvările
+--   de active care vin după ea așteaptă COMMIT-ul ei și citesc tipul nou.
 -- Limită declarată (în scopul A157): un activ NON-container scris direct cu „c9” poate coexista cu containerul „C9” (indexul e pe textul exact).
 -- Preflight (sub lock): niciun container existent cu număr necanonic / invalid și nicio coliziune după normalizare (producție: 0 containere).
 -- Revenire: supabase/revenire/20270229e_logistica_container_nr_canonic_ROLLBACK.sql (scoate trigger-ul și funcția).
@@ -53,9 +55,9 @@ CREATE FUNCTION public.fn_logistica_container_nr_canonic() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
 DECLARE v_nr text; v_tip text;
 BEGIN
-  -- FOR SHARE pe rândul categoriei, ORICARE ar fi tipul ei: o schimbare concurentă a tipului (ex. Camion → Container) așteaptă sfârșitul
-  -- acestei tranzacții și îi verifică activul comis; invers, scrierea activului așteaptă schimbarea categoriei și vede tipul nou
-  SELECT c.tip INTO v_tip FROM public.logistica_categorii c WHERE c.id = NEW.categorie_id FOR SHARE;
+  -- fără lock pe categorie (L06): o schimbare de tip în curs ține lock-ul de tabelă pe logistica_active, deci această scriere a așteptat-o
+  -- deja (la deschiderea tabelei, înaintea trigger-ului) și citește aici tipul comis
+  SELECT c.tip INTO v_tip FROM public.logistica_categorii c WHERE c.id = NEW.categorie_id;
   IF v_tip IS DISTINCT FROM 'Container' THEN RETURN NEW; END IF;
   v_nr := upper(regexp_replace(coalesce(NEW.cod_intern, ''), '\s', '', 'g'));
   IF v_nr !~ '^C[1-9][0-9]{0,3}$' THEN
@@ -75,6 +77,12 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
 DECLARE v_n bigint;
 BEGIN
   IF NEW.tip IS DISTINCT FROM 'Container' OR OLD.tip IS NOT DISTINCT FROM 'Container' THEN RETURN NEW; END IF;
+  -- operație rară (administrare): nu așteaptă salvările de active în curs (fără deadlock), refuză imediat; după lock, citirea vede tot ce e comis
+  BEGIN
+    LOCK TABLE public.logistica_active IN SHARE ROW EXCLUSIVE MODE NOWAIT;
+  EXCEPTION WHEN lock_not_available THEN
+    RAISE EXCEPTION 'Categoria nu poate deveni Container acum: se salvează active în acest moment — încercați din nou' USING ERRCODE = 'lock_not_available';
+  END;
   SELECT count(*) INTO v_n FROM public.logistica_active a
    WHERE a.categorie_id = NEW.id AND coalesce(a.cod_intern, '') !~ '^C[1-9][0-9]{0,3}$';
   IF v_n > 0 THEN
