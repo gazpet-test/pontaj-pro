@@ -1843,6 +1843,9 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
       // (poate fi veche sau filtrată). Garanția fermă la salvări simultane = indexul unic pe server (migrare separată, cu „da”).
       // L23 / L18 (Jakarinos r4): și categoriile Container se citesc ACUM din server (nu din lista încărcată de pagină, care poate fi goală
       // după o eroare); apoi toate containerele, keyset pe id până la pagina goală. Orice abatere sau zero categorii = salvarea se oprește.
+      // L24 (Jakarinos r5): formularul se blochează pe durata citirilor (butonul de salvare e dezactivat de „saving”); salvarea folosește
+      // valorile formularului din momentul apăsării (închise în această funcție), nu cele de după citiri
+      setSaving(true)
       let lista = []
       try {
         const cats = await citesteToateKeyset((dupa, pas) => supabase.from('logistica_categorii').select('id, tip').eq('tip', 'Container').gt('id', dupa).order('id').limit(pas))
@@ -1850,9 +1853,10 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
         if (!idsCat.length) throw new Error('categoria Container nu se găsește')
         lista = await citesteToateKeyset((dupa, pas) => supabase.from('logistica_active').select('id, cod_intern, logistica_categorii(tip)')
           .in('categorie_id', idsCat).gt('id', dupa).order('id').limit(pas))
-      } catch (e) { showToast(`Nu pot verifica numerele containerelor: ${e.message}`, 'error'); return }
-      if (!nrContainerValid(form.cod_intern)) { showToast(`Containerul are nevoie de nr. scurt de forma C1, C2 … (următorul liber: ${urmatorulNrContainer(lista)})`, 'error'); return }
-      if (nrContainerOcupat(form.cod_intern, lista, activ?.id)) { showToast(`Nr. ${normNrContainer(form.cod_intern)} e deja folosit de alt container (următorul liber: ${urmatorulNrContainer(lista)})`, 'error'); return }
+      } catch (e) { setSaving(false); showToast(`Nu pot verifica numerele containerelor: ${e.message}`, 'error'); return }
+      if (!nrContainerValid(form.cod_intern)) { setSaving(false); showToast(`Containerul are nevoie de nr. scurt de forma C1, C2 … (următorul liber: ${urmatorulNrContainer(lista)})`, 'error'); return }
+      if (nrContainerOcupat(form.cod_intern, lista, activ?.id)) { setSaving(false); showToast(`Nr. ${normNrContainer(form.cod_intern)} e deja folosit de alt container (următorul liber: ${urmatorulNrContainer(lista)})`, 'error'); return }
+      setSaving(false)
     }
     if (!form.cod_intern.trim() && !form.nr_inmatriculare.trim()) {
       showToast('Trebuie cod intern SAU plăcuță înmatriculare', 'error'); return
