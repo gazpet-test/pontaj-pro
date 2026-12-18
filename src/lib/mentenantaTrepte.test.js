@@ -80,6 +80,41 @@ describe('clasificaRaspuns (L05)', () => {
   })
 })
 
+describe('r1 (Jakarinos): bife păstrate, lămurire în trei stări, citire completă, migrare lipsă ≠ acces', () => {
+  it('bifeDupaPropunere: o operație debifată rămâne debifată și cantitatea editată rămâne; operația nouă pornește bifată; cea ieșită dispare', () => {
+    const prev = { 1: { bifat: true, cantitate: '19 L' }, 2: { bifat: false, cantitate: '' }, 5: { bifat: true, cantitate: 'x' } }
+    const prop = { linii: [{ preset_id: 1, cantitate: '20 L' }, { preset_id: 2, cantitate: null }, { preset_id: 3, cantitate: '1 buc' }] }
+    expect(T.bifeDupaPropunere(prev, prop)).toEqual({ 1: { bifat: true, cantitate: '19 L' }, 2: { bifat: false, cantitate: '' }, 3: { bifat: true, cantitate: '1 buc' } })
+    expect(T.bifeDupaPropunere(null, prop)).toEqual(T.bifeInitiale(prop))
+  })
+  it('rezultatLamurire: eroare de citire = necunoscut (cheia rămâne), listă goală = absent, rândul cererii = găsit, rând străin pe cheie = necunoscut', () => {
+    const P = { p_cheie: 'c', p_activ: 1, p_treapta_ore: 500, p_ore_contor: 520, p_data: '2026-12-18', p_observatii: null }
+    const rand = { cheie: 'c', activ_id: 1, treapta_ore: 500, ore_contor: 520, data_service: '2026-12-18', observatii: null, creat_de: 'u' }
+    expect(T.rezultatLamurire({ data: null, error: { message: '401' } }, P, 'u')).toBe('necunoscut')
+    expect(T.rezultatLamurire(undefined, P, 'u')).toBe('necunoscut')
+    expect(T.rezultatLamurire({ data: [], error: null }, P, 'u')).toBe('absent')
+    expect(T.rezultatLamurire({ data: [rand], error: null }, P, 'u')).toBe('gasit')
+    expect(T.rezultatLamurire({ data: [{ ...rand, ore_contor: 600 }], error: null }, P, 'u')).toBe('necunoscut')
+  })
+  it('citesteToate: keyset până la pagina goală (nu „mai puțin decât pagina”); eroarea oricărei pagini = eroare, nu listă parțială', async () => {
+    const tot = Array.from({ length: 1234 }, (_, i) => ({ id: i + 1 }))
+    const pag = plafon => async dupa => ({ data: tot.filter(r => dupa == null || r.id > dupa).slice(0, plafon), error: null })
+    for (const plafon of [500, 300, 1000]) expect((await T.citesteToate(pag(plafon))).rows.map(r => r.id)).toEqual(tot.map(r => r.id))
+    let n = 0
+    const cuEroare = async dupa => (++n === 2 ? { data: null, error: { message: 'timeout' } } : { data: tot.filter(r => dupa == null || r.id > dupa).slice(0, 500), error: null })
+    expect(await T.citesteToate(cuEroare)).toEqual({ rows: null, error: { message: 'timeout' } })
+    expect((await T.citesteToate(async () => ({ data: [{ id: 1 }], error: null }))).error.message).toMatch(/fără progres/)
+    expect((await T.citesteToate(async d => ({ data: [{ asignare_id: (d ?? 0) + 1 }], error: null }), { cheie: 'asignare_id', maxPagini: 3 })).error.message).toMatch(/3 pagini/)
+  })
+  it('migrareLipsa: doar obiect inexistent; 42501 pe tabelul nou e eroare de acces', () => {
+    expect(T.migrareLipsa({ code: '42P01', message: 'relation "logistica_ment_sabloane" does not exist' })).toBe(true)
+    expect(T.migrareLipsa({ code: 'PGRST205', message: "Could not find the table 'public.v_ment_trepte_stare'" })).toBe(true)
+    expect(T.migrareLipsa({ code: '42501', message: 'permission denied for table logistica_ment_sabloane' })).toBe(false)
+    expect(T.migrareLipsa({ code: '57014', message: 'canceling statement due to statement timeout on v_ment_trepte_stare' })).toBe(false)
+    expect(T.migrareLipsa(null)).toBe(false)
+  })
+})
+
 describe('registrul local (L05)', () => {
   const P = { p_cheie: 'c-1', p_activ: 108, p_treapta_ore: 500, p_ore_contor: 520, p_data: '2026-12-18', p_observatii: null, p_linii: [] }
   it('scris și recitit înainte de RPC; pe cont și utilaj; stricat = ignorat', () => {

@@ -62,19 +62,19 @@ export default function MentenantaTreptePanel({ active, canEdit, onClose, showTo
     const g = ++gen.current
     setEroare(null)
     ;(async () => {
+      // L23: citire COMPLETĂ cu keyset (până la pagina goală), pe cheia unică a fiecărei liste
+      const pag = (tabel, sel, cheie) => dupa => { let q = supabase.from(tabel).select(sel).order(cheie).limit(500); if (dupa != null) q = q.gt(cheie, dupa); return q }
       const [st, sb] = await Promise.all([
-        supabase.from('v_ment_trepte_stare').select('*').order('activ_id').range(0, 999),
-        supabase.from('logistica_ment_sabloane').select('id, clasa, nume, versiune, stare, pas_ore').order('clasa').order('versiune', { ascending: false }),
+        T.citesteToate(pag('v_ment_trepte_stare', '*', 'asignare_id'), { cheie: 'asignare_id' }),
+        T.citesteToate(pag('logistica_ment_sabloane', 'id, clasa, nume, versiune, stare, pas_ore', 'id')),
       ])
       if (g !== gen.current) return
       const err = st.error || sb.error
       if (err) {
-        if (T.MIGRARE_TREPTE_LIPSA.test(`${err.code || ''} ${err.message || ''}`)) { setLipsaMigrare(true); setRanduri([]); return }
+        if (T.migrareLipsa(err)) { setLipsaMigrare(true); setRanduri([]); return }
         setEroare(err.message || String(err)); setRanduri(null); return
       }
-      // L23: plafonul serverului e 1000 de rânduri; o listă plină = trunchiată → eroare vizibilă, nu listă parțială tăcută
-      if ((st.data || []).length >= 1000) { setEroare('Lista utilajelor pe trepte depășește 1000 de rânduri: nu se afișează parțial.'); setRanduri(null); return }
-      setRanduri(st.data || []); setSabloane(sb.data || [])
+      setRanduri(st.rows); setSabloane(sb.rows.sort((a, b) => String(a.clasa).localeCompare(String(b.clasa), 'ro') || b.versiune - a.versiune))
     })().catch(e => { if (g === gen.current) setEroare(e.message || String(e)) })
   }, [reload])
 
@@ -189,7 +189,7 @@ function ServiceTreaptaModal({ rand, activ, showToast, onClose, onGata }) {
       const { data: d, error } = await supabase.rpc('fn_ment_propunere', { p_activ: activId, p_ore_contor: doarRestante ? null : o })
       if (g !== gen.current) return
       if (error) { setProp(null); setEroareProp(error.hint || T.MESAJ_COD[error.message] || error.message); return }
-      setProp(d); setBife(T.bifeInitiale(d))
+      setProp(d); setBife(prev => T.bifeDupaPropunere(prev, d))   // alegerile omului rămân (r1 P1)
     }, 350)
     return () => clearTimeout(t)
   }, [ore, doarRestante, activId])
@@ -197,17 +197,20 @@ function ServiceTreaptaModal({ rand, activ, showToast, onClose, onGata }) {
   const v = useMemo(() => T.valideazaService({ ore, data, observatii, bife }, prop, aziBucuresti()), [ore, data, observatii, bife, prop])
   const areRestante = (Array.isArray(rand.restante) && rand.restante.length > 0) || (Array.isArray(rand.rodaj) && rand.rodaj.length > 0)
 
-  // lămurirea unei cereri cu rezultat necunoscut: rândul de pe server (pe cheie) = trecută; altfel retrimitere identică (aceeași cheie)
-  const lamureste = useCallback(async (inZbor) => {
-    const p = inZbor.payload
-    const { data: rows, error } = await supabase.from('logistica_ment_servicii').select('id, cheie, activ_id, treapta_ore, ore_contor, data_service, observatii, creat_de, fisa_id').eq('cheie', p.p_cheie)
-    if (error) { showToast('Nu s-a putut verifica cererea anterioară: ' + error.message, 'error'); return false }
-    if ((rows || []).some(r => T.potrivesteServiciu(r, p, uid))) {
-      T.stergeInZbor(stocare(), p.p_cheie); setNelamurit(null)
-      showToast('✓ Service-ul anterior fusese salvat.', 'success'); onGata(rows[0]); return true
+  // lămurirea unei cereri pe cheie: 'gasit' (a trecut → iese din registru) / 'absent' (nu s-a scris) / 'necunoscut' (cheia RĂMÂNE, r1 P1)
+  const lamureste = useCallback(async (payload) => {
+    const res = await supabase.from('logistica_ment_servicii').select('id, cheie, activ_id, treapta_ore, ore_contor, data_service, observatii, creat_de, fisa_id').eq('cheie', payload.p_cheie)
+    const r = T.rezultatLamurire(res, payload, uid)
+    if (r === 'gasit') {
+      T.stergeInZbor(stocare(), payload.p_cheie); setNelamurit(null); cheie.current = null
+      showToast('✓ Service-ul fusese salvat.', 'success'); onGata(res.data[0])
     }
-    return false
+    return r
   }, [uid, showToast, onGata])
+  const pastreazaNelamurit = (payload, motiv) => {
+    setNelamurit(T.intrare(stocare(), payload.p_cheie) || { payload })
+    showToast(`Nu se știe dacă s-a salvat (${motiv}). Apasă „Verifică / retrimite” — aceeași cerere, fără dublură.`, 'warn')
+  }
 
   const ruleaza = async (payload) => {
     setTrimite(true)
@@ -216,20 +219,26 @@ function ServiceTreaptaModal({ rand, activ, showToast, onClose, onGata }) {
       const res = await supabase.rpc('fn_ment_service_finalizeaza', payload)
       const c = T.clasificaRaspuns(res, T.serviciuValid)
       if (c.tip === 'ok') {
-        T.stergeInZbor(stocare(), payload.p_cheie); setNelamurit(null)
+        T.stergeInZbor(stocare(), payload.p_cheie); setNelamurit(null); cheie.current = null
         showToast(`✓ ${T.textTreapta(c.rezultat.eticheta_ore, c.rezultat.treapta_ore)} salvat: ${c.rezultat.facute} făcute${c.rezultat.nefacute ? `, ${c.rezultat.nefacute} rămase restanțe` : ''}.`, 'success')
         onGata(c.rezultat); return
       }
-      if (c.tip === 'necunoscut') {
-        setNelamurit(T.intrare(stocare(), payload.p_cheie))
-        showToast('Nu se știe dacă s-a salvat (' + c.motiv + '). Apasă „Verifică / retrimite” — aceeași cerere, fără dublură.', 'warn'); return
-      }
-      // refuz cert al ACESTUI apel: dacă cererea a fost deja ambiguă, se lămurește pe server; altfel iese din registru
-      if (!(await lamureste({ payload }))) {
-        T.stergeInZbor(stocare(), payload.p_cheie); setNelamurit(null); cheie.current = null
-        showToast(c.mesaj, 'error')
-      }
+      if (c.tip === 'necunoscut') { pastreazaNelamurit(payload, c.motiv); return }
+      // refuz cert al ACESTUI apel: un apel anterior cu aceeași cheie poate totuși să fi trecut → se lămurește pe server înainte de a uita cheia
+      const l = await lamureste(payload)
+      if (l === 'gasit') return
+      if (l === 'necunoscut') { pastreazaNelamurit(payload, 'verificarea pe server a eșuat'); return }
+      T.stergeInZbor(stocare(), payload.p_cheie); setNelamurit(null); cheie.current = null
+      showToast(c.mesaj, 'error')
     } finally { setTrimite(false) }
+  }
+  const verificaSauRetrimite = async () => {
+    const p = nelamurit.payload
+    setTrimite(true)
+    let l
+    try { l = await lamureste(p) } finally { setTrimite(false) }
+    if (l === 'absent') await ruleaza(p)            // nu s-a scris: retrimitere IDENTICĂ, aceeași cheie
+    else if (l === 'necunoscut') showToast('Verificarea pe server a eșuat: cererea rămâne nelămurită, încearcă din nou.', 'warn')
   }
 
   const salveaza = async () => {
@@ -257,7 +266,7 @@ function ServiceTreaptaModal({ rand, activ, showToast, onClose, onGata }) {
         {nelamurit && <div style={{padding:12, marginBottom:12, border:`1px solid ${G.yellow}`, borderRadius:8, color:G.yellow, fontSize:12}}>
           O cerere anterioară pe acest utilaj ({nelamurit.payload.p_ore_contor} h, {nelamurit.payload.p_data}) are rezultat necunoscut.
           <div style={{display:'flex', gap:8, marginTop:8}}>
-            <button disabled={trimite} onClick={async () => { if (!(await lamureste(nelamurit))) await ruleaza(nelamurit.payload) }} style={{...S.btnP, padding:'6px 12px', fontSize:12}}>Verifică / retrimite</button>
+            <button disabled={trimite} onClick={verificaSauRetrimite} style={{...S.btnP, padding:'6px 12px', fontSize:12}}>Verifică / retrimite</button>
           </div>
         </div>}
 

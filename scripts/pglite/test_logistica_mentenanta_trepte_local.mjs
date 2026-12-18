@@ -371,6 +371,21 @@ async function verifica(db, { doar } = {}) {
     cere(refuz(r, 'PT409', 'FARA_BAZA'), `service: utilaj fără bază → ${r.err} ${r.msg}`)
     r = await finalizeaza(db, { activ: 103, versiune: 1, treapta: 500, ore: 900, linii: linii([1]) })
     cere(refuz(r, 'PT404', 'FARA_PLAN'), `service: utilaj fără plan → ${r.err} ${r.msg}`)
+    // dovada (r1 P1): fișa / intrarea legate nu se mai redeschid / redenumesc; factura, observațiile, codul piesei da; o fișă obișnuită — neatinsă
+    const iF = Number(await val(db, 'SELECT intrare_id FROM public.logistica_ment_efectuari WHERE serviciu_id = $1 AND stare = \'facut\' LIMIT 1', [r2.serviciu_id ?? -1]))
+    for (const [et, sql, cod] of [['redeschiderea fișei', `UPDATE public.logistica_service_fise SET status = 'in_lucru' WHERE id = ${r2.fisa_id}`, 'PT409'],
+      ['orele fișei', `UPDATE public.logistica_service_fise SET ore_iesire = 9999 WHERE id = ${r2.fisa_id}`, 'PT409'],
+      ['utilajul fișei', `UPDATE public.logistica_service_fise SET activ_id = 103 WHERE id = ${r2.fisa_id}`, 'PT409'],
+      ['denumirea intrării', `UPDATE public.logistica_service_intrari SET denumire = 'altceva' WHERE id = ${iF}`, 'PT409'],
+      ['starea intrării', `UPDATE public.logistica_service_intrari SET status = 'programat' WHERE id = ${iF}`, 'PT409'],
+      ['mutarea intrării în altă fișă', `UPDATE public.logistica_service_intrari SET fisa_id = (SELECT min(id) FROM public.logistica_service_fise) WHERE id = ${iF}`, 'PT409'],
+      ['factura fișei', `UPDATE public.logistica_service_fise SET numar_factura = 'F-1', observatii = 'ok' WHERE id = ${r2.fisa_id}`, null],
+      ['codul piesei', `UPDATE public.logistica_service_intrari SET cod_piesa = 'X1', cantitate = '23 L' WHERE id = ${iF}`, null],
+      ['o fișă obișnuită (fără trepte)', "UPDATE public.logistica_service_fise SET status = 'in_lucru' WHERE activ_id = 103", null]]) {
+      const rr = await caRol(db, 'authenticated', U.editor, sql)
+      cere(cod ? rr.err === cod && rr.msg === 'DOVADA_TREPTE' : !rr.err, `dovada: ${et} → ${rr.err || 'ok'} ${rr.msg || ''}`)
+    }
+    cere(await val(db, 'SELECT status FROM public.logistica_service_fise WHERE id = $1', [r2.fisa_id ?? -1]) === 'finalizat', 'dovada: fișa a rămas finalizată')
     // fișa cu service pe trepte nu se mai șterge (istoricul rămâne): 23503
     const del = await caRol(db, 'authenticated', U.editor, 'DELETE FROM public.logistica_service_fise WHERE id = $1', [r2.fisa_id ?? -1])
     cere(del.err === '23503', `service: ștergerea fișei cu service pe trepte → ${del.err || 'TRECE'}`)
@@ -381,10 +396,13 @@ async function verifica(db, { doar } = {}) {
     let r = await asigneaza(db, { activ: 107, sablon: S, baza: 0, sursa: 'utilaj nou', rodaj: 0 })
     let st = await stare(db, 107)
     cere(r.ok === true && st.rodaj.length === 2 && st.rodaj_ramase_ore === 40 && st.nivel === 'aproape', `rodaj: la 210 h (scadent 250) → ${JSON.stringify(st)}`)
+    const al0 = await alerte(db, 107)
+    cere(al0.length === 1 && al0[0].nivel === 'urgent' && Number(al0[0].km_ramase) === 40 && /; rodaj în 40 h$/.test(al0[0].mesaj),
+      `rodaj: alerta aproape arată scadența rodajului (40 h), nu a treptei (290 h) → ${JSON.stringify(al0)}`)
     await pg(db, 'UPDATE public.logistica_active SET ore_functionare_actuale = 260 WHERE id = 107')
     st = await stare(db, 107)
     const al = await alerte(db, 107)
-    cere(st.nivel === 'depasit' && al.length === 1 && al[0].nivel === 'critic' && /rodaj depășit/.test(al[0].mesaj), `rodaj: la 260 h → ${st.nivel} / ${JSON.stringify(al)}`)
+    cere(st.nivel === 'depasit' && al.length === 1 && al[0].nivel === 'critic' && Number(al[0].km_ramase) === -10 && /rodaj depășit cu 10 h/.test(al[0].mesaj), `rodaj: la 260 h → ${st.nivel} / ${JSON.stringify(al)}`)
     const pr = await propunere(db, 107, null)
     cere(JSON.stringify(pr.linii.map(x => [x.preset_id, x.motiv, x.treapta_ore])) === '[[5,"rodaj",250],[8,"rodaj",250]]', `rodaj: propunerea → ${JSON.stringify(pr.linii)}`)
     // doar presetul 5 făcut: 8 rămâne în rodaj, nefăcutul de rodaj NU devine restanță de treaptă
@@ -427,9 +445,14 @@ async function verifica(db, { doar } = {}) {
     r = await asigneaza(db, { activ: 104, sablon: null, versiune: await versiune(db, 104) })
     const a104 = await alerte(db, 104)
     cere(r.ok === true && r.scos === true && !(await stare(db, 104)) && a104.length >= 1 && a104.every(x => x.mesaj.startsWith('Revizie')), `asignare: scos din plan → ${JSON.stringify(a104.map(x => x.mesaj.slice(0, 20)))}`)
-    // pune la loc (plan nou, versiune continuă)
+    // pune la loc: versiunea CONTINUĂ peste rândul închis (r1 P1), deci o cerere deschisă pe planul vechi nu se potrivește cu cel nou
+    const vVechi = Number(await val(db, 'SELECT max(versiune) FROM public.logistica_ment_asignari WHERE activ_id = 104'))
     r = await asigneaza(db, { activ: 104, sablon: S, baza: 1000, sursa: 'fisa de proba' })
-    cere(r.ok === true, `asignare: plan pus la loc → ${JSON.stringify(r)}`)
+    cere(r.ok === true && r.versiune === vVechi + 1, `asignare: plan pus la loc → versiunea ${r.versiune} (închisă: ${vVechi})`)
+    const fv = await finalizeaza(db, { activ: 104, versiune: vVechi, treapta: 1500, ore: 1480, linii: linii([1]) })
+    cere(refuz(fv, 'PT409', 'VERSIUNE_SCHIMBATA'), `asignare: cererea de pe planul scos → ${fv.err} ${fv.msg}`)
+    const av = await asigneaza(db, { activ: 104, sablon: S, baza: 1500, sursa: 'fisa de proba', versiune: vVechi })
+    cere(refuz(av, 'PT409', 'VERSIUNE_SCHIMBATA'), `asignare: planul salvat cu versiunea planului scos → ${av.err} ${av.msg}`)
     await pg(db, 'UPDATE public.logistica_active SET ore_functionare_actuale = 1200 WHERE id = 101')
   }
   return ab
@@ -576,6 +599,11 @@ if (ruleaza('t5')) {
     ['mecanicul poate pune baza', [['  IF public.fn_logistica_alocari_poate_scrie() IS NOT TRUE THEN RAISE EXCEPTION \'fara drept de scriere in Logistica\' USING ERRCODE = \'insufficient_privilege\'; END IF;\n  IF p_activ IS NULL THEN RAISE EXCEPTION \'UTILAJ_LIPSA\' USING ERRCODE = \'PT400\', HINT = \'Alege utilajul.\'; END IF;\n  IF p_baza IS NOT NULL AND (p_baza < 0',
       '  IF public.fn_ment_poate_service() IS NOT TRUE THEN RAISE EXCEPTION \'fara drept de scriere in Logistica\' USING ERRCODE = \'insufficient_privilege\'; END IF;\n  IF p_activ IS NULL THEN RAISE EXCEPTION \'UTILAJ_LIPSA\' USING ERRCODE = \'PT400\', HINT = \'Alege utilajul.\'; END IF;\n  IF p_baza IS NOT NULL AND (p_baza < 0']], ['drepturi']],
     ['RPC-urile lăsate la anon', [['  public.fn_ment_service_finalizeaza(uuid, integer, integer, integer, integer, date, jsonb, text) FROM PUBLIC, anon, authenticated, service_role;', '  public.fn_ment_service_finalizeaza(uuid, integer, integer, integer, integer, date, jsonb, text) FROM PUBLIC, authenticated, service_role;']], ['drepturi']],
+    ['versiunea pornește de la planul activ (nu de la utilaj)', [['            (SELECT coalesce(max(a.versiune), 0) + 1 FROM public.logistica_ment_asignari a WHERE a.activ_id = p_activ), v_uid, v_nume)', '            coalesce(v_x.versiune, 0) + 1, v_uid, v_nume)'],
+      ['CREATE UNIQUE INDEX ux_lma_activ_versiune ON public.logistica_ment_asignari (activ_id, versiune);\n', ''], ['<> 13 THEN', '<> 12 THEN']], ['asignare']],
+    ['fișa redeschisă fără gardă', [['  IF (NEW.id IS DISTINCT FROM OLD.id OR NEW.activ_id IS DISTINCT FROM OLD.activ_id OR NEW.tip IS DISTINCT FROM OLD.tip OR NEW.status IS DISTINCT FROM OLD.status\n', '  IF (NEW.id IS DISTINCT FROM OLD.id OR NEW.activ_id IS DISTINCT FROM OLD.activ_id OR NEW.tip IS DISTINCT FROM OLD.tip\n']], ['service']],
+    ['intrarea redenumită fără gardă', [['      OR NEW.status IS DISTINCT FROM OLD.status OR NEW.data IS DISTINCT FROM OLD.data OR NEW.denumire IS DISTINCT FROM OLD.denumire\n', '      OR NEW.status IS DISTINCT FROM OLD.status OR NEW.data IS DISTINCT FROM OLD.data\n']], ['service']],
+    ['alerta cu orele treptei, nu ale rodajului', [['              (LEAST(t.ore_ramase, t.rodaj_ramase_ore))::numeric AS km_ramase,', '              (t.ore_ramase)::numeric AS km_ramase,']], ['rodaj']],
     ['interval ciclic ne-multiplu acceptat', [['  IF NEW.tip = \'ciclic\' AND NEW.interval_ore % v_s.pas_ore <> 0 THEN', '  IF false THEN']], ['sablon']],
     ['liniile șablonului confirmat se pot schimba', [["    IF FOUND AND v_s.stare IS DISTINCT FROM 'orientativ' THEN", '    IF false THEN']], ['sablon']],
   ]

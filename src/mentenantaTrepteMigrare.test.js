@@ -76,6 +76,22 @@ describe('20270302a — RPC-urile: lock-uri (L06), identitate (L08), idempotenț
     expect(poz(fnF, 'FROM public.fn_ment_asteptate(v_x.id, p_treapta_ore) e;')).toBeLessThan(w)
     expect(fnF).not.toMatch(/TEMP\s+TABLE|pg_temp\./i)
   })
+  it('r1 P1: versiunea e monotonă pe UTILAJ (și după „scoate din plan”), unică pe (utilaj, versiune)', () => {
+    expect(fnA).toContain('(SELECT coalesce(max(a.versiune), 0) + 1 FROM public.logistica_ment_asignari a WHERE a.activ_id = p_activ), v_uid, v_nume)')
+    expect(fnA).not.toContain('coalesce(v_x.versiune, 0) + 1')
+    expect(MIG).toContain('CREATE UNIQUE INDEX ux_lma_activ_versiune ON public.logistica_ment_asignari (activ_id, versiune);')
+  })
+  it('r1 P1: dovada — gărzi BEFORE UPDATE pe fișe și intrări (redeschidere, utilaj, denumire, stare, date, ore), revenirea le scoate', () => {
+    expect(MIG).toContain('CREATE TRIGGER lmsv_dovada_fisa BEFORE UPDATE ON public.logistica_service_fise FOR EACH ROW EXECUTE FUNCTION public.fn_ment_tg_dovada_fisa();')
+    expect(MIG).toContain('CREATE TRIGGER lme_dovada_intrare BEFORE UPDATE ON public.logistica_service_intrari FOR EACH ROW EXECUTE FUNCTION public.fn_ment_tg_dovada_intrare();')
+    const f = corp(MIG, 'CREATE FUNCTION public.fn_ment_tg_dovada_fisa(')
+    for (const c of ['activ_id', 'tip', 'status', 'data_fisei', 'ore_iesire', 'ore_intrare']) expect(f, c).toContain(`NEW.${c} IS DISTINCT FROM OLD.${c}`)
+    const i = corp(MIG, 'CREATE FUNCTION public.fn_ment_tg_dovada_intrare(')
+    for (const c of ['activ_id', 'fisa_id', 'tip', 'status', 'data', 'denumire', 'ore_iesire', 'ore_intrare']) expect(i, c).toContain(`NEW.${c} IS DISTINCT FROM OLD.${c}`)
+    expect(REV).toContain('DROP TRIGGER lmsv_dovada_fisa ON public.logistica_service_fise;')
+    expect(REV).toContain('DROP TRIGGER lme_dovada_intrare ON public.logistica_service_intrari;')
+    expect(T.MESAJ_COD).toHaveProperty('DOVADA_TREPTE')
+  })
   it('asignarea: advisory pe utilaj → asignarea FOR UPDATE → CAS pe versiune', () => {
     const u = poz(fnA, "pg_advisory_xact_lock(hashtextextended('logistica_ment_activ:' || p_activ::text, 0))")
     const x = poz(fnA, 'FROM public.logistica_ment_asignari a WHERE a.activ_id = p_activ AND a.activa FOR UPDATE;')
@@ -111,7 +127,9 @@ describe('20270302a — RPC-urile: lock-uri (L06), identitate (L08), idempotenț
 
 describe('20270302a — drepturile', () => {
   it('RPC-urile: DEFINER, search_path fix, REVOKE de la toți, apoi EXECUTE doar pentru authenticated; funcțiile de calcul INVOKER', () => {
-    expect(MIG.match(/LANGUAGE plpgsql (STABLE )?SECURITY DEFINER SET search_path = public, pg_temp AS \$fn\$/g)).toHaveLength(3)
+    // 3 RPC-uri + 2 gărzi ale dovezii (trigger-e, fără EXECUTE pentru nimeni)
+    expect(MIG.match(/LANGUAGE plpgsql (STABLE )?SECURITY DEFINER SET search_path = public, pg_temp AS \$fn\$/g)).toHaveLength(5)
+    expect(MIG).toContain('REVOKE ALL ON FUNCTION public.fn_ment_tg_dovada_fisa(), public.fn_ment_tg_dovada_intrare() FROM PUBLIC, anon, authenticated, service_role;')
     expect(MIG).toContain('public.fn_ment_service_finalizeaza(uuid, integer, integer, integer, integer, date, jsonb, text) FROM PUBLIC, anon, authenticated, service_role;')
     expect(MIG).toContain('public.fn_ment_service_finalizeaza(uuid, integer, integer, integer, integer, date, jsonb, text) TO authenticated;')
     for (const f of ['fn_ment_prag_ore', 'fn_ment_treapta_tinta', 'fn_ment_eticheta', 'fn_ment_asteptate']) {
@@ -194,6 +212,7 @@ describe('paritatea JS ↔ SQL (L19)', () => {
   it('fiecare cod de refuz din RPC-uri are text în ecran', () => {
     const coduri = [...MIG.matchAll(/RAISE EXCEPTION '([A-Z_]+)' USING ERRCODE = 'PT\d{3}'/g)].map(x => x[1])
     expect(new Set(coduri).size).toBeGreaterThanOrEqual(25)
+    // gărzile șablonului le vede doar scriptul de date (coordonatorul); DOVADA_TREPTE apare în fișa de service (ecranul vechi) → are text
     const ale_rpc = coduri.filter(c => !['SABLON_NU_SE_STERGE', 'SABLON_IMUABIL', 'SABLON_STARE', 'SABLON_INGHETAT', 'INTERVAL_NU_E_TREAPTA'].includes(c))
     for (const c of ale_rpc) expect(T.MESAJ_COD, c).toHaveProperty(c)
   })

@@ -209,7 +209,8 @@ CREATE TABLE public.logistica_ment_asignari (
   rodaj_de_la_ore integer,                    -- punctul zero al rodajului (utilaj nou / după reparația reductoarelor); NULL = fără rodaj în curs
   rodaj_setat_la timestamptz,
   activa boolean NOT NULL DEFAULT true,
-  versiune integer NOT NULL,                  -- crește la fiecare schimbare (CAS din ecran); continuă de la rândul înlocuit
+  versiune integer NOT NULL,                  -- crește la fiecare schimbare (CAS din ecran); MONOTONĂ pe utilaj (un rând nou = max pe utilaj + 1,
+                                              -- și după „scoate din plan”: o cerere veche nu se poate potrivi cu alt plan — r1 P1)
   creat_de uuid NOT NULL,
   creat_de_nume text,
   creat_la timestamptz NOT NULL DEFAULT now(),
@@ -226,6 +227,7 @@ CREATE TABLE public.logistica_ment_asignari (
   CONSTRAINT ck_lma_inchidere CHECK ((activa AND inchisa_la IS NULL AND inchisa_de IS NULL) OR (NOT activa AND inchisa_la IS NOT NULL AND inchisa_de IS NOT NULL))
 );
 CREATE UNIQUE INDEX ux_lma_activ_activa ON public.logistica_ment_asignari (activ_id) WHERE activa;
+CREATE UNIQUE INDEX ux_lma_activ_versiune ON public.logistica_ment_asignari (activ_id, versiune);
 CREATE INDEX ix_lma_activ ON public.logistica_ment_asignari (activ_id);
 CREATE INDEX ix_lma_sablon ON public.logistica_ment_asignari (sablon_id);
 
@@ -309,6 +311,37 @@ REVOKE ALL ON SEQUENCE public.logistica_ment_sabloane_id_seq, public.logistica_m
 GRANT SELECT ON TABLE public.logistica_ment_sabloane, public.logistica_ment_sablon_linii, public.logistica_ment_asignari, public.logistica_ment_servicii,
   public.logistica_ment_efectuari TO authenticated, service_role;
 REVOKE ALL ON FUNCTION public.fn_ment_tg_sablon(), public.fn_ment_tg_sablon_linie() FROM PUBLIC, anon, authenticated, service_role;
+
+-- Dovada (r1 P1, Jakarinos): fișa și intrările legate de un service pe trepte sunt dovada evidenței; pe TOATE căile (ecranul vechi face UPDATE direct)
+-- nu li se mai schimbă ce o definește: fișa — utilajul, tipul, starea (redeschiderea), data, orele; intrarea — utilajul, fișa, tipul, starea, data,
+-- denumirea, orele. Restul (factura, sume, observații, cod piesă, cantitate) rămâne editabil. Ștergerea e deja oprită de FK-urile fără CASCADE.
+-- DEFINER (doar citire în tabelele noi), ca verificarea să nu depindă de drepturile de citire ale apelantului. Lock: niciunul în plus.
+CREATE FUNCTION public.fn_ment_tg_dovada_fisa() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
+BEGIN
+  IF (NEW.id IS DISTINCT FROM OLD.id OR NEW.activ_id IS DISTINCT FROM OLD.activ_id OR NEW.tip IS DISTINCT FROM OLD.tip OR NEW.status IS DISTINCT FROM OLD.status
+      OR NEW.data_fisei IS DISTINCT FROM OLD.data_fisei OR NEW.ore_iesire IS DISTINCT FROM OLD.ore_iesire OR NEW.ore_intrare IS DISTINCT FROM OLD.ore_intrare)
+     AND EXISTS (SELECT 1 FROM public.logistica_ment_servicii s WHERE s.fisa_id = OLD.id) THEN
+    RAISE EXCEPTION 'DOVADA_TREPTE' USING ERRCODE = 'PT409',
+      HINT = 'Fișa e dovada unui service pe trepte: utilajul, tipul, starea, data și orele nu se mai schimbă (factura, sumele și observațiile da).';
+  END IF;
+  RETURN NEW;
+END $fn$;
+CREATE FUNCTION public.fn_ment_tg_dovada_intrare() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
+BEGIN
+  IF (NEW.id IS DISTINCT FROM OLD.id OR NEW.activ_id IS DISTINCT FROM OLD.activ_id OR NEW.fisa_id IS DISTINCT FROM OLD.fisa_id OR NEW.tip IS DISTINCT FROM OLD.tip
+      OR NEW.status IS DISTINCT FROM OLD.status OR NEW.data IS DISTINCT FROM OLD.data OR NEW.denumire IS DISTINCT FROM OLD.denumire
+      OR NEW.ore_iesire IS DISTINCT FROM OLD.ore_iesire OR NEW.ore_intrare IS DISTINCT FROM OLD.ore_intrare)
+     AND EXISTS (SELECT 1 FROM public.logistica_ment_efectuari e WHERE e.intrare_id = OLD.id) THEN
+    RAISE EXCEPTION 'DOVADA_TREPTE' USING ERRCODE = 'PT409',
+      HINT = 'Intrarea e dovada unei operații din service-ul pe trepte: utilajul, fișa, denumirea, starea, data și orele nu se mai schimbă.';
+  END IF;
+  RETURN NEW;
+END $fn$;
+CREATE TRIGGER lmsv_dovada_fisa BEFORE UPDATE ON public.logistica_service_fise FOR EACH ROW EXECUTE FUNCTION public.fn_ment_tg_dovada_fisa();
+CREATE TRIGGER lme_dovada_intrare BEFORE UPDATE ON public.logistica_service_intrari FOR EACH ROW EXECUTE FUNCTION public.fn_ment_tg_dovada_intrare();
+REVOKE ALL ON FUNCTION public.fn_ment_tg_dovada_fisa(), public.fn_ment_tg_dovada_intrare() FROM PUBLIC, anon, authenticated, service_role;
 
 -- ─── 3. Calculul (o singură definiție: view-ul, propunerea și finalizarea cheamă aceleași funcții) ─────────────────────────
 -- pragul „aproape” și toleranța treptei: 50 h (decizia owner-ului)
@@ -545,7 +578,8 @@ BEGIN
   END IF;
   INSERT INTO public.logistica_ment_asignari (activ_id, sablon_id, baza_treapta_ore, baza_sursa, rodaj_de_la_ore, rodaj_setat_la, versiune, creat_de, creat_de_nume)
     VALUES (p_activ, p_sablon, p_baza, v_sursa, p_rodaj_de_la_ore, CASE WHEN p_rodaj_de_la_ore IS NULL THEN NULL ELSE clock_timestamp() END,
-            coalesce(v_x.versiune, 0) + 1, v_uid, v_nume)
+            -- versiunea: peste TOATE rândurile utilajului (și cele închise), sub advisory-ul utilajului (pasul 1)
+            (SELECT coalesce(max(a.versiune), 0) + 1 FROM public.logistica_ment_asignari a WHERE a.activ_id = p_activ), v_uid, v_nume)
     RETURNING id, versiune INTO v_id, v_v;
   RETURN jsonb_build_object('ok', true, 'deja', false, 'asignare_id', v_id, 'versiune', v_v, 'inlocuit', v_x.id);
 END $fn$;
@@ -802,7 +836,8 @@ BEGIN
               a.nr_inmatriculare,
               a.marca,
               a.model,
-              (t.ore_ramase)::numeric AS km_ramase,
+              -- orele rămase până la scadența CEA MAI APROPIATĂ (treapta sau rodajul; r1 P2): aceeași valoare care decide nivelul
+              (LEAST(t.ore_ramase, t.rodaj_ramase_ore))::numeric AS km_ramase,
                   CASE
                       WHEN (t.nivel = 'depasit'::text) THEN 'critic'::text
                       ELSE 'urgent'::text
@@ -818,7 +853,8 @@ BEGIN
                       ELSE ''::text
                    END)
                 || CASE
-                      WHEN (t.rodaj_ramase_ore < 0) THEN '; rodaj depășit'::text
+                      WHEN (t.rodaj_ramase_ore < 0) THEN (('; rodaj depășit cu '::text || abs(t.rodaj_ramase_ore)) || ' h'::text)
+                      WHEN (t.rodaj_ramase_ore IS NOT NULL) THEN (('; rodaj în '::text || t.rodaj_ramase_ore) || ' h'::text)
                       ELSE ''::text
                    END) AS mesaj
              FROM (public.logistica_active a
@@ -875,7 +911,8 @@ DECLARE
                                 'public.fn_ment_service_finalizeaza(uuid,integer,integer,integer,integer,date,jsonb,text)'::regprocedure];
   v_calc regprocedure[] := ARRAY['public.fn_ment_prag_ore()'::regprocedure, 'public.fn_ment_treapta_tinta(integer,integer,integer)'::regprocedure,
                                  'public.fn_ment_eticheta(bigint,integer)'::regprocedure, 'public.fn_ment_asteptate(bigint,integer)'::regprocedure];
-  v_int regprocedure[] := ARRAY['public.fn_ment_poate_service()'::regprocedure, 'public.fn_ment_tg_sablon()'::regprocedure, 'public.fn_ment_tg_sablon_linie()'::regprocedure];
+  v_int regprocedure[] := ARRAY['public.fn_ment_poate_service()'::regprocedure, 'public.fn_ment_tg_sablon()'::regprocedure, 'public.fn_ment_tg_sablon_linie()'::regprocedure,
+                                'public.fn_ment_tg_dovada_fisa()'::regprocedure, 'public.fn_ment_tg_dovada_intrare()'::regprocedure];
   v_v regclass := 'public.v_ment_trepte_stare'::regclass;
   v_a regclass := 'public.v_logistica_alerte_globale'::regclass;
   v_t regclass;
@@ -911,8 +948,8 @@ BEGIN
     END LOOP;
   END LOOP;
   -- unicitățile (L16) și FK-urile spre tabelele existente (fără CASCADE: istoricul nu dispare odată cu fișa / utilajul)
-  IF (SELECT count(*) FROM pg_index i WHERE i.indrelid = ANY (v_tab) AND i.indisunique AND i.indisvalid) <> 12 THEN
-    RAISE EXCEPTION '20270302a post: indexurile unice (5 pk + clasa/versiune, sablon/preset/tip, activ activ, cheie, fisa, serviciu/preset, intrare)';
+  IF (SELECT count(*) FROM pg_index i WHERE i.indrelid = ANY (v_tab) AND i.indisunique AND i.indisvalid) <> 13 THEN
+    RAISE EXCEPTION '20270302a post: indexurile unice (5 pk + clasa/versiune, sablon/preset/tip, activ activ, activ/versiune, cheie, fisa, serviciu/preset, intrare)';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = ANY (v_tab) AND k.contype = 'f' AND (k.confdeltype <> 'a' OR k.confupdtype <> 'a'))
      OR (SELECT count(*) FROM pg_constraint k WHERE k.conrelid = ANY (v_tab) AND k.contype = 'f') <> 12 THEN
@@ -943,12 +980,17 @@ BEGIN
       RAISE EXCEPTION '20270302a post: functia interna % (owner / search_path / fara EXECUTE)', v_p;
     END IF;
   END LOOP;
-  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND left(p.proname, 8) = 'fn_ment_') <> 10 THEN
-    RAISE EXCEPTION '20270302a post: exact 10 functii fn_ment_*';
+  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND left(p.proname, 8) = 'fn_ment_') <> 12 THEN
+    RAISE EXCEPTION '20270302a post: exact 12 functii fn_ment_*';
   END IF;
-  -- trigger-ele șablonului: exact cele două
+  -- trigger-ele șablonului: exact cele două; pe fișe / intrări: cel vechi + gărzile dovezii (BEFORE UPDATE, pe rând)
   IF (SELECT string_agg(t.tgname, ',' ORDER BY t.tgname) FROM pg_trigger t WHERE t.tgrelid = ANY (v_tab) AND NOT t.tgisinternal) IS DISTINCT FROM 'lms_garda,lmsl_garda' THEN
     RAISE EXCEPTION '20270302a post: trigger-ele tabelelor noi';
+  END IF;
+  IF (SELECT string_agg(c.relname || '.' || t.tgname || ':' || t.tgtype || ':' || t.tgfoid::regproc::text, ',' ORDER BY c.relname, t.tgname) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+       WHERE t.tgrelid IN ('public.logistica_service_fise'::regclass, 'public.logistica_service_intrari'::regclass) AND NOT t.tgisinternal)
+     IS DISTINCT FROM 'logistica_service_fise.lmsv_dovada_fisa:19:fn_ment_tg_dovada_fisa,logistica_service_fise.lsf_touch_updated:19:tg_lsf_touch_updated,logistica_service_intrari.lme_dovada_intrare:19:fn_ment_tg_dovada_intrare' THEN
+    RAISE EXCEPTION '20270302a post: trigger-ele de pe fise / intrari';
   END IF;
   -- view-ul de stare: security_invoker, proprietarul, citire authenticated + service_role
   IF NOT EXISTS (SELECT 1 FROM pg_class c, pg_options_to_table(c.reloptions) o WHERE c.oid = v_v AND o.option_name = 'security_invoker' AND lower(o.option_value) IN ('on', 'true'))

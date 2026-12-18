@@ -11,7 +11,29 @@ export const OBS_MAX = 500
 export const CANTITATE_MAX = 60
 export const SURSA_MIN = 3
 export const SURSA_MAX = 200
-export const MIGRARE_TREPTE_LIPSA = /v_ment_trepte_stare|fn_ment_|logistica_ment_|42883|42P01|PGRST20[0-9]|Could not find the (table|function)/i
+// „migrarea nu e aplicată” = DOAR obiect inexistent (r1 P2: un 42501 pe tabelul nou e o eroare de acces, nu migrare lipsă)
+const CODURI_OBIECT_LIPSA = new Set(['42P01', '42883', 'PGRST202', 'PGRST205'])
+export const migrareLipsa = err => !!err && (CODURI_OBIECT_LIPSA.has(String(err.code || '')) || /Could not find the (table|function)/i.test(String(err.message || '')))
+
+/**
+ * Citire COMPLETĂ cu keyset (L23): pagina(dupa) întoarce { data, error } cu rândurile ordonate după `cheie` și strict după `dupa`;
+ * se citește până la pagina goală (nu „mai puțin decât pagina”). Eroarea oricărei pagini = eroare (nu listă parțială). maxPagini = plasă.
+ */
+export async function citesteToate(pagina, { cheie = 'id', maxPagini = 200 } = {}) {
+  const rows = []
+  let dupa = null
+  for (let i = 0; i < maxPagini; i++) {
+    const { data, error } = await pagina(dupa)
+    if (error) return { rows: null, error }
+    if (!Array.isArray(data)) return { rows: null, error: { message: 'răspuns fără listă' } }
+    if (data.length === 0) return { rows, error: null }
+    const ultim = data[data.length - 1]?.[cheie]
+    if (ultim == null || (dupa != null && !(ultim > dupa))) return { rows: null, error: { message: 'paginare fără progres' } }
+    rows.push(...data)
+    dupa = ultim
+  }
+  return { rows: null, error: { message: `lista depășește ${maxPagini} pagini` } }
+}
 
 // textele refuzurilor certe (codul = mesajul erorii din RPC); indiciul serverului (hint) are prioritate
 export const MESAJ_COD = {
@@ -40,6 +62,7 @@ export const MESAJ_COD = {
   ORE_REGRES: 'Orele sunt mai mici decât la service-ul anterior: verifică contorul.',
   ORE_SUB_BAZA: 'Orele sunt mult sub ultima treaptă făcută: contor înlocuit? Corectează baza la plan.',
   OPERATIE_NEASTEPTATA: 'O operație bifată nu e cerută acum de plan: reîncarcă propunerea.',
+  DOVADA_TREPTE: 'Fișa / intrarea e dovada unui service pe trepte: utilajul, starea, data, denumirea și orele nu se mai schimbă.',
 }
 
 export const NIVEL = {
@@ -90,6 +113,17 @@ export function grupeazaStare(randuri) {
 export function bifeInitiale(propunere) {
   const out = {}
   for (const l of propunere?.linii || []) out[String(l.preset_id)] = { bifat: true, cantitate: l.cantitate ?? '' }
+  return out
+}
+
+/**
+ * Bifele după o propunere NOUĂ (ore corectate, „doar restanțe” comutat): alegerile omului pe operațiile care rămân în listă se păstrează
+ * (r1 P1: o operație debifată nu redevine „făcută” la recalcul); operațiile noi pornesc bifate; cele care au ieșit din propunere dispar.
+ */
+export function bifeDupaPropunere(prev, propunere) {
+  const init = bifeInitiale(propunere)
+  const out = {}
+  for (const k of Object.keys(init)) out[k] = prev && Object.hasOwn(prev, k) ? prev[k] : init[k]
   return out
 }
 
@@ -151,6 +185,18 @@ export function potrivesteServiciu(rand, payload, uid) {
   return rand.cheie === payload.p_cheie && Number(rand.activ_id) === payload.p_activ && (rand.treapta_ore ?? null) === payload.p_treapta_ore
     && Number(rand.ore_contor) === payload.p_ore_contor && rand.data_service === payload.p_data && (rand.observatii ?? null) === payload.p_observatii
     && (!uid || rand.creat_de === uid)
+}
+
+/**
+ * Lămurirea unei cereri pe cheie (r1 P1, L05 / L18): citirea pe server are TREI rezultate, nu două.
+ *   'gasit'      — rândul cererii există (cererea a trecut): iese din registru;
+ *   'absent'     — citirea a reușit și nu există niciun rând pe cheie: cererea NU s-a scris;
+ *   'necunoscut' — citirea a eșuat / răspuns fără formă / rând pe cheie care nu e al acestei cereri: cheia RĂMÂNE în registru.
+ */
+export function rezultatLamurire(res, payload, uid) {
+  if (!res || res.error || !Array.isArray(res.data)) return 'necunoscut'
+  if (res.data.length === 0) return 'absent'
+  return res.data.some(r => potrivesteServiciu(r, payload, uid)) ? 'gasit' : 'necunoscut'
 }
 
 /**

@@ -18,7 +18,8 @@ DO $garda$ BEGIN
   IF to_regclass('public.logistica_ment_sabloane') IS NULL OR to_regclass('public.logistica_ment_sablon_linii') IS NULL
      OR to_regclass('public.logistica_ment_asignari') IS NULL OR to_regclass('public.logistica_ment_servicii') IS NULL
      OR to_regclass('public.logistica_ment_efectuari') IS NULL OR to_regclass('public.v_ment_trepte_stare') IS NULL
-     OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND left(p.proname, 8) = 'fn_ment_') <> 10
+     OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND left(p.proname, 8) = 'fn_ment_') <> 12
+     OR (SELECT count(*) FROM pg_trigger t WHERE t.tgname IN ('lmsv_dovada_fisa', 'lme_dovada_intrare') AND NOT t.tgisinternal) <> 2
      OR NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('public.v_logistica_alerte_globale') AND c.relkind = 'v' AND pg_get_userbyid(c.relowner) = 'postgres') THEN
     RAISE EXCEPTION '20270302a revenire: starea nu e cea pusa de migrare; nimic schimbat';
   END IF;
@@ -31,7 +32,7 @@ LOCK TABLE public.logistica_ment_efectuari, public.logistica_ment_servicii, publ
 DO $date$ DECLARE v_n text; BEGIN
   -- definiția pusă de migrare, cu security_invoker. md5 calculat pe PostgreSQL 17.5 (PGlite), unde textul extras al definițiilor vechi dă
   -- exact md5-urile din producție (v_declaratie_tehnica_status: 8f6ccc09…); se reverifică în proba pe clonă
-  IF md5(pg_get_viewdef('public.v_logistica_alerte_globale'::regclass, true)) IS DISTINCT FROM 'b23a361b73876c0f218ec9fa499f2ea6'
+  IF md5(pg_get_viewdef('public.v_logistica_alerte_globale'::regclass, true)) IS DISTINCT FROM '8ef9d9d098bb39f330d900b568fd43f4'
      OR NOT EXISTS (SELECT 1 FROM pg_class c, pg_options_to_table(c.reloptions) o WHERE c.oid = 'public.v_logistica_alerte_globale'::regclass
                       AND o.option_name = 'security_invoker' AND lower(o.option_value) IN ('on', 'true')) THEN
     RAISE EXCEPTION '20270302a revenire: v_logistica_alerte_globale nu e definitia pusa de migrare (md5 %); nimic schimbat', md5(pg_get_viewdef('public.v_logistica_alerte_globale'::regclass, true));
@@ -181,6 +182,11 @@ UNION ALL
 END $view$;
 
 DROP VIEW public.v_ment_trepte_stare;
+-- gărzile dovezii (pe tabelele existente): după verificarea „fără date” nu mai există nicio fișă / intrare legată
+DROP TRIGGER lmsv_dovada_fisa ON public.logistica_service_fise;
+DROP TRIGGER lme_dovada_intrare ON public.logistica_service_intrari;
+DROP FUNCTION public.fn_ment_tg_dovada_fisa();
+DROP FUNCTION public.fn_ment_tg_dovada_intrare();
 DROP FUNCTION public.fn_ment_service_finalizeaza(uuid, integer, integer, integer, integer, date, jsonb, text);
 DROP FUNCTION public.fn_ment_asignare_salveaza(integer, bigint, integer, text, integer, integer);
 DROP FUNCTION public.fn_ment_propunere(integer, integer);
@@ -202,7 +208,8 @@ DO $post$ BEGIN
      OR to_regclass('public.logistica_ment_asignari') IS NOT NULL OR to_regclass('public.logistica_ment_servicii') IS NOT NULL
      OR to_regclass('public.logistica_ment_efectuari') IS NOT NULL OR to_regclass('public.v_ment_trepte_stare') IS NOT NULL
      OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND left(p.proname, 8) = 'fn_ment_')
-     OR EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conname IN ('fk_lme_intrare', 'fk_lmsv_fisa', 'fk_lma_activ', 'fk_lmsl_preset', 'fk_lme_preset')) THEN
+     OR EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conname IN ('fk_lme_intrare', 'fk_lmsv_fisa', 'fk_lma_activ', 'fk_lmsl_preset', 'fk_lme_preset'))
+     OR EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgname IN ('lmsv_dovada_fisa', 'lme_dovada_intrare')) THEN
     RAISE EXCEPTION '20270302a revenire post: obiectele migrarii inca exista';
   END IF;
   IF md5(pg_get_viewdef('public.v_logistica_alerte_globale'::regclass, true)) IS DISTINCT FROM 'f4abd58fbf7db4c9da09eb17300e5a78'

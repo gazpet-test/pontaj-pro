@@ -3,7 +3,7 @@
 # verificat). Date inventate: utilajul 900961 („PROBA-TREPTE”), preseturile 900961–900963, șablonul „PROBA-TREPTE”; identitățile = un cont owner
 # și un cont fără drept de Logistică, citite din clonă (nu se creează conturi). NICIODATĂ pe producție.
 # 1. preflight: un trigger nou pe logistica_service_intrari → livrarea refuză (10), nimic schimbat;
-# 2. aplicarea reală prin runner (0); md5 al definiției noi a view-ului de alerte = b23a361b73876c0f218ec9fa499f2ea6 (calculat pe PG 17.5 local);
+# 2. aplicarea reală prin runner (0); md5 al definiției noi a view-ului de alerte = 8ef9d9d098bb39f330d900b568fd43f4 (calculat pe PG 17.5 local);
 #    md5 al definiției vechi pe clonă = f4abd58fbf7db4c9da09eb17300e5a78 (dacă diferă, migrarea refuză: se actualizează constanta după review);
 # 3. cazuri ca utilizator real (rolul authenticated + JWT): plan (bază 0), propunere, service parțial (restanță), retrimitere (aceeași cheie),
 #    CHEIE_ALTA, VERSIUNE_SCHIMBATA, cont fără drept, anon, scriere directă, alerta (un rând, critic, cu restanța), fișa cu service nu se șterge;
@@ -20,7 +20,7 @@ SIST=7707778163907470425; H=127.0.0.1; P=5434
 Q="psql -X -q -At -v ON_ERROR_STOP=1 -h $H -p $P -U postgres -d postgres"
 N=20270302a_logistica_mentenanta_trepte
 M=supabase/migrations/$N.sql; R=supabase/revenire/${N}_ROLLBACK.sql
-MD5_VECHI=f4abd58fbf7db4c9da09eb17300e5a78; MD5_NOU=b23a361b73876c0f218ec9fa499f2ea6
+MD5_VECHI=f4abd58fbf7db4c9da09eb17300e5a78; MD5_NOU=8ef9d9d098bb39f330d900b568fd43f4
 AZI="(now() AT TIME ZONE 'Europe/Bucharest')::date"
 A=900961
 log(){ echo "[$(date +%H:%M:%S.%N | cut -c1-12)] $*" | tee -a "$LOG"; }
@@ -49,7 +49,7 @@ DROP FUNCTION IF EXISTS public.t_proba_trepte();
 COMMIT;
 SQL
 }
-pica(){ log "PICAT: $*"; [ -n "${PP:-}" ] && poarta_deschide; wait; curata; if [ "$(are)" = 12 ]; then run $R 20270302100001 >/dev/null; fi
+pica(){ log "PICAT: $*"; [ -n "${PP:-}" ] && poarta_deschide; wait; curata; if [ "$(are)" = 14 ]; then run $R 20270302100001 >/dev/null; fi
   $Q -c "DELETE FROM supabase_migrations.schema_migrations WHERE version IN ('20270302100000','20270302100001')" >>"$LOG" 2>&1; log "clona curatata dupa esec (obiecte=$(are), view=$(md5v))"; exit 1; }
 ca(){ local rol=authenticated; [ "$1" = anon ] && rol=anon
   $Q -c "DO \$x\$ DECLARE r jsonb; BEGIN SET LOCAL ROLE $rol; PERFORM set_config('request.jwt.claim.sub', '${1#anon}', true);
@@ -91,7 +91,7 @@ rc=$(run $M 20270302100000); [ "$rc" = 10 ] && [ "$(are)" = 0 ] && [ "$(md5v)" =
 grep -q 'trigger-e nerevizuite' "$LOG" || pica "mesajul preflight lipseste"
 $Q -c "DROP TRIGGER t_proba_trepte ON logistica_service_intrari; DROP FUNCTION public.t_proba_trepte();" >>"$LOG" 2>&1
 
-log "2. aplicarea"; rc=$(run $M 20270302100000); [ "$rc" = 0 ] && [ "$(are)" = 12 ] || pica "aplicare rc=$rc"
+log "2. aplicarea"; rc=$(run $M 20270302100000); [ "$rc" = 0 ] && [ "$(are)" = 14 ] || pica "aplicare rc=$rc"
 [ "$(md5v)" = "$MD5_NOU" ] || pica "md5 al definitiei noi: $(md5v) (asteptat $MD5_NOU; daca difera, se corecteaza constanta din revenire)"
 $Q >>"$LOG" 2>&1 <<SQL
 INSERT INTO public.logistica_ment_sabloane (clasa, nume, versiune, stare, pas_ore) VALUES ('PROBA-TREPTE', 'PROBA-TREPTE', 1, 'orientativ', 500);
@@ -157,12 +157,12 @@ grep -q 'VERSIUNE_SCHIMBATA' "$J/pr_c2.out" || pica "c2 (asteptat VERSIUNE_SCHIM
 log "   service-ul comis, asignarea refuzata VERSIUNE_SCHIMBATA"
 
 log "5. revenire (refuzata cu date) / revenire / reaplicare / revenire"
-rc=$(run $R 20270302100001); [ "$rc" = 10 ] && [ "$(are)" = 12 ] || pica "revenirea cu date trebuia refuzata: rc=$rc"
+rc=$(run $R 20270302100001); [ "$rc" = 10 ] && [ "$(are)" = 14 ] || pica "revenirea cu date trebuia refuzata: rc=$rc"
 grep -q 'exista date in tabelele noi' "$LOG" || pica "mesajul garzii de revenire lipseste"
 curata_date
 rc=$(run $R 20270302100001); [ "$rc" = 0 ] && [ "$(are)" = 0 ] && [ "$(md5v)" = "$MD5_VECHI" ] || pica "revenire rc=$rc view=$(md5v)"
 $Q -c "DELETE FROM supabase_migrations.schema_migrations WHERE version IN ('20270302100000','20270302100001')"
-rc=$(run $M 20270302100000); [ "$rc" = 0 ] && [ "$(are)" = 12 ] && [ "$(md5v)" = "$MD5_NOU" ] || pica "reaplicare rc=$rc"
+rc=$(run $M 20270302100000); [ "$rc" = 0 ] && [ "$(are)" = 14 ] && [ "$(md5v)" = "$MD5_NOU" ] || pica "reaplicare rc=$rc"
 rc=$(run $R 20270302100001); [ "$rc" = 0 ] && [ "$(are)" = 0 ] && [ "$(md5v)" = "$MD5_VECHI" ] || pica "revenire 2 rc=$rc"
 curata
 log "PROBA VERDE (clona curata: obiecte=$(are), view=$(md5v), fixture=$($Q -c "SELECT count(*) FROM logistica_active WHERE id = $A"), istoric=$($Q -c "SELECT count(*) FROM supabase_migrations.schema_migrations WHERE version LIKE '2027030210000%'"))"

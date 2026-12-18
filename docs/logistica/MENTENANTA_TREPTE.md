@@ -33,7 +33,7 @@ Treapta unui service = nivelul cel mai mare care o divide: 500, 1000, 1500 (= 50
   `urgent` = cel mult 50 h); utilajele cu plan și bază ies din alertele vechi pe fișe (filtrul e în **toate** cele 3 CTE-uri vechi).
   Declarația tehnică, pagina QR și TV-ul citesc rândul fără schimbări.
 - md5 al definiției view-ului de alerte: vechi `f4abd58fbf7db4c9da09eb17300e5a78` (dump-ul clonei 177 — de confirmat pe producție),
-  nou `b23a361b73876c0f218ec9fa499f2ea6` (PG 17.5).
+  nou `8ef9d9d098bb39f330d900b568fd43f4` (PG 17.5).
 
 ## Drepturi
 - Service pe trepte (propunere, finalizare): owner sau `logistica` / `logistica.service` cu admin / editor.
