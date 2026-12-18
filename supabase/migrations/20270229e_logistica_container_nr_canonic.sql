@@ -10,7 +10,8 @@
 --   (r8, L06 — o singură ordine, fără deadlock): trigger-ul activului NU blochează categoria; schimbarea tipului ia LOCK pe logistica_active
 --   (SHARE ROW EXCLUSIVE, NOWAIT) înainte de verificare: cu salvări de active în curs refuză imediat („încercați din nou”), altfel salvările
 --   de active care vin după ea așteaptă COMMIT-ul ei și citesc tipul nou. r9: schimbarea tipului doar în READ COMMITTED; scrierea unui
---   activ în REPEATABLE READ / SERIALIZABLE citește categoria FOR SHARE (o schimbare comisă după snapshot = eroare de serializare 40001).
+--   activ în REPEATABLE READ / SERIALIZABLE citește categoria FOR SHARE NOWAIT (schimbare comisă după snapshot = 40001; categorie ținută
+--   de altă tranzacție = 55P03 imediat) — nicio cale nu așteaptă categoria după ce a blocat un activ (r10).
 -- Limită declarată (în scopul A157): un activ NON-container scris direct cu „c9” poate coexista cu containerul „C9” (indexul e pe textul exact).
 -- Preflight (sub lock): niciun container existent cu număr necanonic / invalid și nicio coliziune după normalizare (producție: 0 containere).
 -- Revenire: supabase/revenire/20270229e_logistica_container_nr_canonic_ROLLBACK.sql (scoate trigger-ul și funcția).
@@ -59,11 +60,16 @@ BEGIN
   -- fără lock pe categorie (L06): o schimbare de tip în curs ține lock-ul de tabelă pe logistica_active, deci această scriere a așteptat-o
   -- deja (la deschiderea tabelei, înaintea trigger-ului) și citește aici tipul comis
   -- r9: în REPEATABLE READ / SERIALIZABLE snapshot-ul poate fi mai vechi decât o schimbare de tip comisă: acolo citirea e FOR SHARE, iar
-  -- Postgres refuză (40001, eroare de serializare — se reia tranzacția) dacă rândul categoriei s-a schimbat după snapshot
+  -- Postgres refuză (40001, eroare de serializare — se reia tranzacția) dacă rândul categoriei s-a schimbat după snapshot; r10: NOWAIT —
+  -- scrierea nu AȘTEAPTĂ niciodată categoria (fără ciclu activ ↔ categorie, L06): rând ocupat de altă tranzacție = refuz imediat (55P03)
   IF current_setting('transaction_isolation') = 'read committed' THEN
     SELECT c.tip INTO v_tip FROM public.logistica_categorii c WHERE c.id = NEW.categorie_id;
   ELSE
-    SELECT c.tip INTO v_tip FROM public.logistica_categorii c WHERE c.id = NEW.categorie_id FOR SHARE;
+    BEGIN
+      SELECT c.tip INTO v_tip FROM public.logistica_categorii c WHERE c.id = NEW.categorie_id FOR SHARE NOWAIT;
+    EXCEPTION WHEN lock_not_available THEN
+      RAISE EXCEPTION 'Categoria activului se modifică în acest moment — încercați din nou' USING ERRCODE = 'lock_not_available';
+    END;
   END IF;
   IF v_tip IS DISTINCT FROM 'Container' THEN RETURN NEW; END IF;
   v_nr := upper(regexp_replace(coalesce(NEW.cod_intern, ''), '\s', '', 'g'));

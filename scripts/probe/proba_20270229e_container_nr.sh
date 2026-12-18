@@ -123,6 +123,15 @@ bariera pr_rr "state = 'active' AND query LIKE '%pg_sleep%'" || pica "rr nu a po
 $Q -c "UPDATE logistica_categorii SET tip = 'Container' WHERE id = 900936" >>"$LOG" 2>&1 || pica "schimbarea tipului 900936"
 wait $P1; grep -q 'could not serialize access' "$J/rr.out" && [ "$(cat "$J/rr.rc")" != 0 ] && [ -z "$($Q -c "SELECT 1 FROM logistica_active WHERE id = 900969")" ] || pica "RR: activul cu snapshot vechi nu a fost refuzat: $(cat "$J/rr.out")"
 log "   (iv-b) activ 'c17' cu snapshot vechi in categoria devenita Container → 40001, nimic scris"
+# (v) r10 — scenariul mixt: T2 (READ COMMITTED) schimbă categoria 900936 Container → Camion și rămâne deschisă; T1 (REPEATABLE READ) modifică
+#     activul 900967 din această categorie → refuz IMEDIAT 55P03 (nu așteaptă categoria); T2 modifică apoi activul și comite. Fără 40P01.
+$Q -c "UPDATE logistica_active SET categorie_id = 900936, cod_intern = 'C18' WHERE id = 900967" >>"$LOG" 2>&1 || pica "mutarea activului 900967"
+( PGAPPNAME=pr_m2 $Q -c "BEGIN; UPDATE logistica_categorii SET tip = 'Camion' WHERE id = 900936; SELECT pg_sleep(2); UPDATE logistica_active SET cod_intern = 'C19' WHERE id = 900967; COMMIT;" > "$J/m2.out" 2>&1; echo $? > "$J/m2.rc" ) & P1=$!
+bariera pr_m2 "state = 'active' AND query LIKE '%pg_sleep%'" || pica "m2 nu a pornit"
+A=$($Q -c "BEGIN ISOLATION LEVEL REPEATABLE READ; UPDATE logistica_active SET cod_intern = 'c20' WHERE id = 900967; COMMIT;" 2>&1 | grep -o 'Categoria activului se modifică în acest moment' | head -1)
+wait $P1; [ "$(cat "$J/m2.rc")" = 0 ] || pica "m2 a picat: $(cat "$J/m2.out")"; [ -n "$A" ] || pica "T1 RR nu a fost refuzata imediat"
+[ "$(cod 900967)" = C19 ] && ! grep -q deadlock "$J/m2.out" || pica "starea dupa scenariul mixt: $(cod 900967)"
+log "   (v) T1 (RR) pe activ refuzata imediat 55P03; T2 (categorie apoi activ) comisa, C19; fara deadlock"
 log "6. revenire (refuzata cu containere) / revenire / reaplicare / revenire"
 rc=$(run $R 20270229160001); [ "$rc" = 10 ] && [ "$(are)" = 4 ] || pica "revenirea cu containere trebuia refuzata: rc=$rc"
 grep -q 'containere scrise sub protectia migrarii' "$LOG" || pica "mesajul garzii de revenire lipseste"
