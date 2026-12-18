@@ -1,0 +1,83 @@
+-- PROPUNERE DE DATE pentru 20270302a (service pe trepte): șablonul ORIENTATIV „Utilaj pe senile” + preseturile care lipsesc din catalog.
+-- NEAPLICATĂ. Se rulează DOAR după migrare și DOAR după ce șeful de parc confirmă lista operațiilor pe treaptă, de coordonator, cu „da”-ul
+-- owner-ului (CLAUDE.md pct. 3: previzualizare → confirmare → aplicare cu RETURNING → verificare). Repo-ul e public: aici nu stau nume de oameni,
+-- utilaje sau prețuri. Valorile de mai jos = decizia owner-ului din 18.12.2026 (trepte fixe, cumulative), ORIENTATIVE până la confirmare.
+--
+-- Treptele (pasul 500 h; o operație ciclică intră în fiecare treaptă multiplu al intervalului ei):
+--   500 h  : ulei motor + filtru ulei motor, filtre motorină + separator apă, gresare generală, gresare coroană rotire
+--   1000 h : + filtru hidraulic retur, filtru pilot, ulei reductor rotire, ulei reductor marș stânga + dreapta, aerisitor rezervor hidraulic
+--   2000 h : + filtre aer (exterior / interior), sită rezervor hidraulic, antigel
+--   5000 h : + ulei hidraulic complet (owner: 4000–5000 h, configurabil pe linie cât șablonul e orientativ; propus 5000, ca 4000 h să rămână
+--            „= 2000”, cum a scris owner-ul — DE CONFIRMAT)
+--   250 h, o singură dată (rodaj: utilaj nou / după reparația reductoarelor): primul schimb ulei reductoare marș stânga + dreapta și rotire
+-- Exemplu: 1500 h = treapta 500; 3000 h = treapta 1000; 4000 h = treapta 2000; 5000 h = treapta 5000 (1000 + ulei hidraulic).
+--
+-- PASUL 1 — PREVIZUALIZARE (doar citire): preseturile candidate pentru fiecare operație (potrivire pe cuvinte), ca omul să aleagă denumirea EXACTĂ.
+--   Rezultatul se trece în coloana „denumire_preset” din pasul 3 (o denumire = exact un preset activ; altfel pasul 3 refuză).
+SELECT o.cod, o.cauta, p.id, p.denumire, p.grupa, p.aplicabil_pt, p.activ
+  FROM (VALUES ('ulei_motor', '%ulei%motor%'), ('filtru_ulei', '%filtru%ulei%'), ('filtru_motorina', '%filtru%motorin%'), ('separator', '%separator%'),
+               ('gresare', '%gresa%'), ('coroana', '%coroan%'), ('filtru_retur', '%retur%'), ('filtru_pilot', '%pilot%'),
+               ('reductor_rotire', '%reductor%rotir%'), ('reductor_mars', '%reductor%mar%'), ('aerisitor', '%aerisi%'), ('filtru_aer', '%filtru%aer%'),
+               ('sita', '%sit%rezervor%'), ('antigel', '%antigel%'), ('ulei_hidraulic', '%ulei%hidraulic%')) o(cod, cauta)
+  LEFT JOIN public.logistica_service_itemi_preset p ON lower(p.denumire) LIKE o.cauta
+ ORDER BY o.cod, p.activ DESC, p.id;
+
+-- PASUL 2 + 3 — APLICARE (după „da”, cu lista EXACTĂ aprobată), într-o singură tranzacție. Ieșirea (RETURNING) = copia de siguranță.
+--   Pasul 2: preseturile care lipsesc (reductor marș stânga / dreapta, verificare nivel reductor marș) — create DOAR dacă nu există deja un preset
+--            activ cu aceeași denumire (fără diacritice, fără majuscule); grupa „1. Mentenanță Periodică”, aplicabil „Utilaj”.
+--   Pasul 3: șablonul (versiunea 1, stare 'orientativ') + liniile; fiecare denumire trebuie să găsească EXACT un preset activ.
+--   Confirmarea șefului de parc (separat, după verificare): UPDATE public.logistica_ment_sabloane SET stare = 'confirmat', confirmat_la = now(),
+--     confirmat_de_nume = '<rolul, nu numele>' WHERE id = <id> AND stare = 'orientativ' RETURNING *;  (liniile se blochează automat după confirmare)
+-- Revenirea datelor (cât nu există asignări): DELETE FROM public.logistica_ment_sablon_linii WHERE sablon_id = <id>; UPDATE … SET stare = 'retras'
+--   (șablonul nu se șterge — trigger-ul refuză); preseturile create aici: UPDATE public.logistica_service_itemi_preset SET activ = false WHERE id IN (<id-urile întoarse>).
+-- BEGIN;
+-- INSERT INTO public.logistica_service_itemi_preset (grupa, denumire, aplicabil_pt, ordine, activ, note)
+-- SELECT '1. Mentenanță Periodică', v.denumire, 'Utilaj', v.ordine, true, 'adăugat pentru service pe trepte (20270302a)'
+--   FROM (VALUES ('Ulei reductor marș stânga', 60), ('Ulei reductor marș dreapta', 61), ('Verificare nivel ulei reductor marș', 62)) v(denumire, ordine)
+--  WHERE NOT EXISTS (SELECT 1 FROM public.logistica_service_itemi_preset p WHERE p.activ
+--                      AND translate(lower(p.denumire), 'ăâîșşțţ', 'aaisstt') = translate(lower(v.denumire), 'ăâîșşțţ', 'aaisstt'))
+-- RETURNING id, denumire;
+--
+-- CREATE TEMP TABLE operatii (denumire_preset text NOT NULL, tip text NOT NULL, interval_ore integer NOT NULL, cantitate text, ordine integer NOT NULL) ON COMMIT DROP;
+-- INSERT INTO operatii VALUES
+--   -- 500 h (denumirile = cele EXACTE alese la pasul 1)
+--   ('<ulei motor>', 'ciclic', 500, NULL, 10), ('<filtru ulei motor>', 'ciclic', 500, NULL, 11), ('<filtru motorină>', 'ciclic', 500, NULL, 12),
+--   ('<separator apă motorină>', 'ciclic', 500, NULL, 13), ('<gresare generală>', 'ciclic', 500, NULL, 14), ('<gresare coroană rotire>', 'ciclic', 500, NULL, 15),
+--   -- 1000 h
+--   ('<filtru hidraulic retur>', 'ciclic', 1000, NULL, 20), ('<filtru pilot>', 'ciclic', 1000, NULL, 21), ('<ulei reductor rotire>', 'ciclic', 1000, NULL, 22),
+--   ('Ulei reductor marș stânga', 'ciclic', 1000, NULL, 23), ('Ulei reductor marș dreapta', 'ciclic', 1000, NULL, 24), ('<aerisitor rezervor hidraulic>', 'ciclic', 1000, NULL, 25),
+--   -- 2000 h
+--   ('<filtru aer exterior>', 'ciclic', 2000, NULL, 30), ('<filtru aer interior>', 'ciclic', 2000, NULL, 31), ('<sită rezervor hidraulic>', 'ciclic', 2000, NULL, 32),
+--   ('<antigel>', 'ciclic', 2000, NULL, 33),
+--   -- 5000 h (sau 4000, după confirmare)
+--   ('<ulei hidraulic>', 'ciclic', 5000, NULL, 40),
+--   -- rodaj 250 h, o singură dată
+--   ('Ulei reductor marș stânga', 'o_singura_data', 250, NULL, 50), ('Ulei reductor marș dreapta', 'o_singura_data', 250, NULL, 51),
+--   ('<ulei reductor rotire>', 'o_singura_data', 250, NULL, 52);
+-- DO $g$
+-- DECLARE v_rau text;
+-- BEGIN
+--   IF (SELECT count(*) FROM operatii) = 0 THEN RAISE EXCEPTION 'lista aprobata e goala; nimic schimbat'; END IF;
+--   IF EXISTS (SELECT 1 FROM public.logistica_ment_sabloane s WHERE s.clasa = 'Utilaj pe senile') THEN
+--     RAISE EXCEPTION 'exista deja un sablon pentru clasa: versiunea noua se face separat; nimic schimbat';
+--   END IF;
+--   SELECT string_agg(o.denumire_preset || ' (' || coalesce(x.n, 0) || ')', ', ') INTO v_rau FROM operatii o
+--     LEFT JOIN (SELECT p.denumire, count(*) AS n FROM public.logistica_service_itemi_preset p WHERE p.activ GROUP BY p.denumire) x ON x.denumire = o.denumire_preset
+--    WHERE coalesce(x.n, 0) <> 1;
+--   IF v_rau IS NOT NULL THEN RAISE EXCEPTION 'denumiri care nu gasesc exact un preset activ: %; nimic schimbat', v_rau; END IF;
+-- END $g$;
+-- WITH s AS (
+--   INSERT INTO public.logistica_ment_sabloane (clasa, nume, versiune, stare, pas_ore, sursa)
+--   VALUES ('Utilaj pe senile', 'Excavator 20–30 t, buldozer, PVT, lansator', 1, 'orientativ', 500,
+--           'Decizia owner-ului 18.12.2026 (trepte fixe); ORIENTATIV până la confirmarea șefului de parc; intervalele de verificat în manualul fiecărui model')
+--   RETURNING id
+-- )
+-- INSERT INTO public.logistica_ment_sablon_linii (sablon_id, preset_id, tip, interval_ore, cantitate, ordine)
+-- SELECT s.id, p.id, o.tip, o.interval_ore, o.cantitate, o.ordine
+--   FROM s, operatii o JOIN public.logistica_service_itemi_preset p ON p.denumire = o.denumire_preset AND p.activ
+-- RETURNING id, sablon_id, preset_id, tip, interval_ore;
+-- -- verificarea: rândurile întoarse = numărul din lista aprobată (20), altfel ROLLBACK;
+-- COMMIT;
+-- PASUL 4 — CONTROL: SELECT s.*, l.* FROM public.logistica_ment_sabloane s JOIN public.logistica_ment_sablon_linii l ON l.sablon_id = s.id ORDER BY l.ordine;
+--   + treptele calculate: SELECT h, public.fn_ment_eticheta(<id>, h) FROM generate_series(500, 6000, 500) h;  (500→500, 1000→1000, 1500→500, 2000→2000,
+--     2500→500, 3000→1000, 4000→2000, 5000→5000)

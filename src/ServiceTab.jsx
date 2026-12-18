@@ -25,6 +25,7 @@ import { PRAG_CITIRI, MAX_ORE, MAX_KM, verificaCitire, incarcaSurseMaxime, stabi
 import PieseCatalogSection from './PieseCatalogSection.jsx'
 import ImportFiseServiceModal from './ImportFiseServiceModal.jsx'
 import PiesePozeSection from './PiesePozeSection.jsx'  // 08.09.2026: piese schimbate — serie + poze per activ
+import MentenantaTreptePanel from './MentenantaTrepte.jsx'  // 18.12.2026: service pe trepte (utilaje pe senile), migrarea 20270302a
 
 // ─── Validare citiri bord (anti-typo) ───────────────────────────────────────
 // O singură cifră greșită într-o fișă otrăvește permanent v_active_km_ore, care
@@ -2101,6 +2102,7 @@ export default function ServiceTab({ canDelete, active: activeProp, canEdit, sho
   const [acoperireModal, setAcoperireModal] = useState(false)
   const [importModal, setImportModal] = useState(false)
   const [istoricModal, setIstoricModal] = useState(null)  // ETAPA 8.7: { activ }
+  const [trepteModal, setTrepteModal] = useState(false)    // 18.12.2026: service pe trepte
 
   // Etapa 12+ (19.05.2026): toggle între lista fișelor service și catalog piese
   const [view, setView] = useState('fise')  // 'fise' | 'piese'
@@ -2524,6 +2526,7 @@ export default function ServiceTab({ canDelete, active: activeProp, canEdit, sho
             style={faraFise ? {...S.btnS, opacity:.4} : {...S.btnS, color: kpi.fara > 0 ? G.red : G.green, borderColor: (kpi.fara > 0 ? G.red : G.green) + '55'}}>
             📊 Acoperire flotă {!faraFise && kpi.fara > 0 && `(${kpi.fara})`}
           </button>
+          <button onClick={() => setTrepteModal(true)} style={{...S.btnS, color: G.logistica, borderColor: G.logistica + '55'}} title="Service pe trepte (500 / 1000 / 2000 h) pentru utilajele pe senile">🪜 Trepte</button>
           <button onClick={exportExcel} disabled={faraFise || filtered.length === 0} style={{...S.btnS, opacity: faraFise || filtered.length === 0 ? .4 : 1}}>📥 Excel</button>
           {canEdit && (
             <button onClick={() => setImportModal(true)} style={{...S.btnS, color: G.purple, borderColor: G.purple + '55'}} title="Import fișe vechi din XLSX (istoric)">
@@ -2678,6 +2681,17 @@ export default function ServiceTab({ canDelete, active: activeProp, canEdit, sho
         />
       )}
       
+      {/* 18.12.2026: service pe trepte — lista utilajelor, „Service <treaptă>”, planul utilajului */}
+      {trepteModal && (
+        <MentenantaTreptePanel
+          active={activeFull}
+          canEdit={canEdit}
+          showToast={showToast}
+          onClose={() => setTrepteModal(false)}
+          onFisaCreata={() => loadAll()}
+        />
+      )}
+
       {/* Import fișe service istorice din XLSX (22.05.2026) */}
       {importModal && (
         <ImportFiseServiceModal
