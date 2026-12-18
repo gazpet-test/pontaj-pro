@@ -8,7 +8,7 @@
 //     finalizarea = UN RPC atomic (fișa + intrările + evidența + baza nouă), cu cheie de idempotență și registru local (L04 / L05);
 //   * „Plan”: șablonul pus pe utilaj de om, cu baza (ultima treaptă făcută) și rodajul (o singură dată, 250 h).
 // Pozele sunt opționale: se atașează din fișa creată (fila Service → fișa → documente).
-import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
+import { useState, useEffect, useMemo, useRef } from 'react'
 import { supabase } from './lib/supabase.js'
 import { aziBucuresti } from './lib/service.js'
 import { PRAG_CITIRI, verificaCitire } from './lib/citiriBord.js'
@@ -145,7 +145,7 @@ export default function MentenantaTreptePanel({ active, canEdit, onClose, showTo
           </>}
       </div>
       {service && <ServiceTreaptaModal rand={service} activ={activePeId.get(String(service.activ_id))} showToast={showToast}
-        onClose={() => setService(null)} onGata={r => { setService(null); setReload(x => x + 1); onFisaCreata?.(r) }} />}
+        onClose={() => setService(null)} onGata={r => { const rnd = service; setService(s => (s === rnd ? null : s)); setReload(x => x + 1); onFisaCreata?.(r) }} />}
       {plan && <PlanModal activId={plan.activ_id} rand={plan.rand} sabloane={sabloane} faraPlan={faraPlan} activePeId={activePeId} showToast={showToast}
         onClose={() => setPlan(null)} onGata={() => { setPlan(null); setReload(x => x + 1) }} />}
     </div>
@@ -171,11 +171,23 @@ function ServiceTreaptaModal({ rand, activ, showToast, onClose, onGata }) {
   const [nelamurit, setNelamurit] = useState(null)   // intrarea din registru cu rezultat necunoscut (L05)
   const gen = useRef(0)
   const cheie = useRef(null)
+  // r2 P2: un răspuns care sosește după închiderea ferestrei NU mai acționează (nu închide fișa deschisă între timp pentru alt utilaj)
+  const montat = useRef(true)
+  useEffect(() => { montat.current = true; return () => { montat.current = false } }, [])
+  const gata = r => { if (montat.current) onGata(r) }
+  const toast = (m, tip) => { if (montat.current) showToast(m, tip) }
 
-  useEffect(() => { supabase.auth.getUser().then(({ data: d }) => setUid(d?.user?.id || null)).catch(() => setUid(null)) }, [])
+  // r2 P1: fără identitate confirmată nu se trimite nimic (registrul local e pe cont; o cerere fără cont n-ar mai putea fi regăsită)
+  const [reUid, setReUid] = useState(0)
+  useEffect(() => {
+    let viu = true
+    setUid(undefined)
+    supabase.auth.getUser().then(({ data: d, error }) => { if (viu) setUid(!error && d?.user?.id ? d.user.id : null) }).catch(() => { if (viu) setUid(null) })
+    return () => { viu = false }
+  }, [reUid])
   // o cerere rămasă cu rezultat necunoscut pe acest utilaj (alt tab / reîncărcare): se lămurește ÎNAINTE de orice cerere nouă
   useEffect(() => {
-    if (uid === undefined) return
+    if (!uid) return
     const r = T.citesteInZbor(stocare(), uid, activId)
     if (r.length) setNelamurit(r[0])
   }, [uid, activId])
@@ -197,19 +209,27 @@ function ServiceTreaptaModal({ rand, activ, showToast, onClose, onGata }) {
   const v = useMemo(() => T.valideazaService({ ore, data, observatii, bife }, prop, aziBucuresti()), [ore, data, observatii, bife, prop])
   const areRestante = (Array.isArray(rand.restante) && rand.restante.length > 0) || (Array.isArray(rand.rodaj) && rand.rodaj.length > 0)
 
-  // lămurirea unei cereri pe cheie: 'gasit' (a trecut → iese din registru) / 'absent' (nu s-a scris) / 'necunoscut' (cheia RĂMÂNE, r1 P1)
-  const lamureste = useCallback(async (payload) => {
-    const res = await supabase.from('logistica_ment_servicii').select('id, cheie, activ_id, treapta_ore, ore_contor, data_service, observatii, creat_de, fisa_id').eq('cheie', payload.p_cheie)
+  // lămurirea pe cheie, pe intenția COMPLETĂ (r2): 'gasit' (a trecut → iese din registru) / 'absent' (nu s-a scris) /
+  // 'necunoscut' (citirea a eșuat: cheia RĂMÂNE) / 'conflict' (pe cheie e alt service: NU e succes; rămâne până decide omul)
+  const lamureste = async (payload) => {
+    const res = await supabase.from('logistica_ment_servicii').select(T.COLOANE_LAMURIRE).eq('cheie', payload.p_cheie)
     const r = T.rezultatLamurire(res, payload, uid)
     if (r === 'gasit') {
-      T.stergeInZbor(stocare(), payload.p_cheie); setNelamurit(null); cheie.current = null
-      showToast('✓ Service-ul fusese salvat.', 'success'); onGata(res.data[0])
+      T.stergeInZbor(stocare(), payload.p_cheie); cheie.current = null
+      if (montat.current) setNelamurit(null)
+      toast('✓ Service-ul fusese salvat.', 'success'); gata(res.data[0])
     }
+    if (r === 'conflict' && montat.current) setNelamurit({ ...(T.intrare(stocare(), payload.p_cheie) || { payload }), conflict: true })
     return r
-  }, [uid, showToast, onGata])
+  }
   const pastreazaNelamurit = (payload, motiv) => {
-    setNelamurit(T.intrare(stocare(), payload.p_cheie) || { payload })
-    showToast(`Nu se știe dacă s-a salvat (${motiv}). Apasă „Verifică / retrimite” — aceeași cerere, fără dublură.`, 'warn')
+    if (montat.current) setNelamurit(T.intrare(stocare(), payload.p_cheie) || { payload })
+    toast(`Nu se știe dacă s-a salvat (${motiv}). Apasă „Verifică / retrimite” — aceeași cerere, fără dublură.`, 'warn')
+  }
+  // decizia omului pe un conflict: cererea veche iese din registru (service-ul găsit pe cheie rămâne în BD, vizibil în listă)
+  const renuntaLaCererea = () => {
+    if (!nelamurit?.conflict || !window.confirm('Pe cheia acestei cereri e salvat alt service (vezi fișele utilajului). Renunți la cererea veche din acest browser?')) return
+    T.stergeInZbor(stocare(), nelamurit.payload.p_cheie); cheie.current = null; setNelamurit(null)
   }
 
   const ruleaza = async (payload) => {
@@ -219,30 +239,34 @@ function ServiceTreaptaModal({ rand, activ, showToast, onClose, onGata }) {
       const res = await supabase.rpc('fn_ment_service_finalizeaza', payload)
       const c = T.clasificaRaspuns(res, T.serviciuValid)
       if (c.tip === 'ok') {
-        T.stergeInZbor(stocare(), payload.p_cheie); setNelamurit(null); cheie.current = null
-        showToast(`✓ ${T.textTreapta(c.rezultat.eticheta_ore, c.rezultat.treapta_ore)} salvat: ${c.rezultat.facute} făcute${c.rezultat.nefacute ? `, ${c.rezultat.nefacute} rămase restanțe` : ''}.`, 'success')
-        onGata(c.rezultat); return
+        T.stergeInZbor(stocare(), payload.p_cheie); cheie.current = null
+        if (montat.current) setNelamurit(null)
+        toast(`✓ ${T.textTreapta(c.rezultat.eticheta_ore, c.rezultat.treapta_ore)} salvat: ${c.rezultat.facute} făcute${c.rezultat.nefacute ? `, ${c.rezultat.nefacute} rămase restanțe` : ''}.`, 'success')
+        gata(c.rezultat); return
       }
       if (c.tip === 'necunoscut') { pastreazaNelamurit(payload, c.motiv); return }
       // refuz cert al ACESTUI apel: un apel anterior cu aceeași cheie poate totuși să fi trecut → se lămurește pe server înainte de a uita cheia
       const l = await lamureste(payload)
       if (l === 'gasit') return
       if (l === 'necunoscut') { pastreazaNelamurit(payload, 'verificarea pe server a eșuat'); return }
-      T.stergeInZbor(stocare(), payload.p_cheie); setNelamurit(null); cheie.current = null
-      showToast(c.mesaj, 'error')
-    } finally { setTrimite(false) }
+      if (l === 'conflict') { toast(c.mesaj + ' Pe cheie e salvat alt service: verifică fișele utilajului.', 'error'); return }
+      T.stergeInZbor(stocare(), payload.p_cheie); cheie.current = null
+      if (montat.current) setNelamurit(null)
+      toast(c.mesaj, 'error')
+    } finally { if (montat.current) setTrimite(false) }
   }
   const verificaSauRetrimite = async () => {
     const p = nelamurit.payload
     setTrimite(true)
     let l
-    try { l = await lamureste(p) } finally { setTrimite(false) }
+    try { l = await lamureste(p) } finally { if (montat.current) setTrimite(false) }
     if (l === 'absent') await ruleaza(p)            // nu s-a scris: retrimitere IDENTICĂ, aceeași cheie
-    else if (l === 'necunoscut') showToast('Verificarea pe server a eșuat: cererea rămâne nelămurită, încearcă din nou.', 'warn')
+    else if (l === 'necunoscut') toast('Verificarea pe server a eșuat: cererea rămâne nelămurită, încearcă din nou.', 'warn')
+    else if (l === 'conflict') toast('Pe cheia acestei cereri e salvat alt service: verifică fișele utilajului, apoi decide.', 'error')
   }
 
   const salveaza = async () => {
-    if (!v.ok || !prop || uid === undefined) return
+    if (!v.ok || !prop || !uid) return
     const o = T.intreg(ore)
     const av = verificaCitire('Ore contor', o, rand.ore_live, PRAG_CITIRI.ore)
     if (av && !window.confirm(`⚠️ ${av}\n\nO cifră greșită aici strică alertele utilajului. Salvez oricum?`)) return
@@ -253,20 +277,27 @@ function ServiceTreaptaModal({ rand, activ, showToast, onClose, onGata }) {
   }
 
   return (
-    <div onClick={onClose} style={{...S.overlay, zIndex:330}}>
+    <div onClick={() => { if (!trimite) onClose() }} style={{...S.overlay, zIndex:330}}>
       <div onClick={e => e.stopPropagation()} style={{...S.card, padding:22, width:'100%', maxWidth:760, borderTop:`3px solid ${G.logistica}`}}>
         <div style={{display:'flex', justifyContent:'space-between', marginBottom:12}}>
           <div>
             <div style={{fontSize:17, fontWeight:800, color:G.text}}>{prop && !doarRestante ? T.textTreapta(prop.eticheta_ore, prop.treapta_ore) : 'Service pe trepte'}</div>
             <div style={{fontSize:12, color:G.muted}}>{numeActiv(activ || { id: activId })} · {rand.sablon_nume} <Orientativ stare={rand.sablon_stare} /></div>
           </div>
-          <button onClick={onClose} style={{background:'transparent', border:'none', color:G.muted, fontSize:22, cursor:'pointer'}}>×</button>
+          <button onClick={onClose} disabled={trimite} title={trimite ? 'Se salvează…' : 'Închide'} style={{background:'transparent', border:'none', color:G.muted, fontSize:22, cursor: trimite ? 'wait' : 'pointer'}}>×</button>
         </div>
 
-        {nelamurit && <div style={{padding:12, marginBottom:12, border:`1px solid ${G.yellow}`, borderRadius:8, color:G.yellow, fontSize:12}}>
-          O cerere anterioară pe acest utilaj ({nelamurit.payload.p_ore_contor} h, {nelamurit.payload.p_data}) are rezultat necunoscut.
+        {uid === null && <div style={{padding:12, marginBottom:12, border:`1px solid ${G.red}`, borderRadius:8, color:G.red, fontSize:12}}>
+          Contul nu a putut fi confirmat: nu se poate salva acum.
+          <button onClick={() => setReUid(x => x + 1)} style={{...S.btnS, marginLeft:8, padding:'4px 10px', fontSize:12}}>Reîncearcă</button>
+        </div>}
+        {nelamurit && <div style={{padding:12, marginBottom:12, border:`1px solid ${nelamurit.conflict ? G.red : G.yellow}`, borderRadius:8, color: nelamurit.conflict ? G.red : G.yellow, fontSize:12}}>
+          {nelamurit.conflict
+            ? <>Pe cheia cererii anterioare ({nelamurit.payload.p_ore_contor} h, {nelamurit.payload.p_data}) e salvat ALT service: verifică fișele utilajului.</>
+            : <>O cerere anterioară pe acest utilaj ({nelamurit.payload.p_ore_contor} h, {nelamurit.payload.p_data}) are rezultat necunoscut.</>}
           <div style={{display:'flex', gap:8, marginTop:8}}>
-            <button disabled={trimite} onClick={verificaSauRetrimite} style={{...S.btnP, padding:'6px 12px', fontSize:12}}>Verifică / retrimite</button>
+            {!nelamurit.conflict && <button disabled={trimite || !uid} onClick={verificaSauRetrimite} style={{...S.btnP, padding:'6px 12px', fontSize:12}}>Verifică / retrimite</button>}
+            {nelamurit.conflict && <button disabled={trimite} onClick={renuntaLaCererea} style={{...S.btnS, padding:'6px 12px', fontSize:12, color:G.red}}>Renunță la cererea veche</button>}
           </div>
         </div>}
 
@@ -305,7 +336,7 @@ function ServiceTreaptaModal({ rand, activ, showToast, onClose, onGata }) {
         <div style={{fontSize:11, color:G.dim, marginBottom:12}}>Pozele (opționale) se atașează după salvare, din fișa de service creată.</div>
         <div style={{display:'flex', justifyContent:'flex-end', gap:8}}>
           <button onClick={onClose} style={S.btnS} disabled={trimite}>Anulează</button>
-          <button onClick={salveaza} disabled={trimite || !v.ok || !prop || !!nelamurit || uid === undefined} style={{...S.btnP, opacity: (trimite || !v.ok || !prop || nelamurit) ? .5 : 1}}>
+          <button onClick={salveaza} disabled={trimite || !v.ok || !prop || !!nelamurit || !uid} style={{...S.btnP, opacity: (trimite || !v.ok || !prop || nelamurit || !uid) ? .5 : 1}}>
             {trimite ? '⏳ Se salvează…' : '✓ Finalizează service-ul'}</button>
         </div>
       </div>

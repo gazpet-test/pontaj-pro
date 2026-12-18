@@ -113,6 +113,9 @@ describe('20270302a — RPC-urile: lock-uri (L06), identitate (L08), idempotenț
   it('idempotența: amprenta intenției cuprinde utilajul, versiunea, treapta, orele, data, observațiile, bifele (cu cantitatea) și contul', () => {
     expect(fnF).toContain("v_canon := jsonb_build_object('activ', p_activ, 'versiune', p_asignare_versiune, 'treapta', p_treapta_ore, 'ore', p_ore_contor, 'data', p_data,\n    'obs', v_obs, 'linii', v_bif, 'uid', v_uid);")
     expect(MIG).toContain('CREATE UNIQUE INDEX ux_lmsv_cheie ON public.logistica_ment_servicii (cheie);')
+    // r2: intenția (versiunea + bifele) salvată pe rând, ca ecranul s-o compare COMPLET la lămurire; SELECT-ul ecranului le cere
+    expect(fnF).toContain('p_asignare_versiune, v_bif, p_ore_contor, p_data, v_obs, v_uid, v_nume)')
+    for (const c of ['versiune_asignare', 'linii', 'treapta_ore', 'ore_contor', 'data_service', 'observatii', 'creat_de', 'activ_id']) expect(T.COLOANE_LAMURIRE, c).toContain(c)
     expect(MIG).toContain('CREATE UNIQUE INDEX ux_lme_serviciu_preset ON public.logistica_ment_efectuari (serviciu_id, preset_id);')
   })
   it('evidența: legată de intrarea din fișă prin ID (FK), nu prin text; nefăcut doar pentru operațiile de treaptă', () => {

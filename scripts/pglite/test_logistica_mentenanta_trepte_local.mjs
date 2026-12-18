@@ -298,6 +298,8 @@ async function verifica(db, { doar } = {}) {
       LEFT JOIN public.logistica_service_intrari i ON i.id = e.intrare_id WHERE e.serviciu_id = $1 ORDER BY e.preset_id`, [r.serviciu_id ?? -1])
     cere(ef.length === 2 && ef[0].p === 1 && ef[0].stare === 'facut' && ef[0].denumire === 'Ulei motor' && ef[0].cantitate === '24 L' && ef[0].fi === r.fisa_id
       && ef[1].p === 2 && ef[1].stare === 'nefacut' && ef[1].intrare_id === null && ef[1].t === 500, `service: evidența (legată prin ID de intrare) → ${JSON.stringify(ef)}`)
+    const sv = await q1(db, 'SELECT versiune_asignare AS v, linii FROM public.logistica_ment_servicii WHERE id = $1', [r.serviciu_id ?? -1])
+    cere(sv && sv.v === pr.asignare_versiune && JSON.stringify(sv.linii) === '{"1":"24 L"}', `service: intenția păstrată pe rând (versiune + bife) → ${JSON.stringify(sv)}`)
     cere(Number(await val(db, 'SELECT count(*)::int FROM public.logistica_service_fise')) === f0 + 1 && Number(await val(db, 'SELECT count(*)::int FROM public.logistica_service_intrari')) === i0 + 1,
       'service: o fișă și o intrare (doar operația făcută)')
     let st = await stare(db, 108)

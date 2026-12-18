@@ -179,24 +179,38 @@ export function payloadAsignare(activId, f, versiune) {
   }
 }
 
-/** Rândul din logistica_ment_servicii (citit pe cheie) e cererea trimisă de acest cont? (aceleași câmpuri care intră în amprenta RPC-ului) */
+/** Bifele unei cereri în forma salvată de RPC (logistica_ment_servicii.linii): { "<preset_id>": cantitate | null }. */
+export function liniiCanonice(pLinii) {
+  const out = {}
+  for (const l of pLinii || []) out[String(l.preset_id)] = l.cantitate ?? null
+  return out
+}
+const acelasiObiect = (a, b) => {
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) || Array.isArray(b)) return false
+  const ka = Object.keys(a).sort(), kb = Object.keys(b).sort()
+  return ka.length === kb.length && ka.every((k, i) => k === kb[i] && (a[k] ?? null) === (b[k] ?? null))
+}
+// SELECT-ul folosit la lămurire: TOATE câmpurile intenției (aceleași care intră în amprenta RPC-ului)
+export const COLOANE_LAMURIRE = 'id, cheie, activ_id, versiune_asignare, treapta_ore, ore_contor, data_service, observatii, linii, creat_de, fisa_id'
+/** Rândul din logistica_ment_servicii (citit pe cheie) e EXACT cererea trimisă de acest cont? (intenția completă, r2: inclusiv bifele + cantitățile și versiunea) */
 export function potrivesteServiciu(rand, payload, uid) {
-  if (!rand || !payload) return false
-  return rand.cheie === payload.p_cheie && Number(rand.activ_id) === payload.p_activ && (rand.treapta_ore ?? null) === payload.p_treapta_ore
-    && Number(rand.ore_contor) === payload.p_ore_contor && rand.data_service === payload.p_data && (rand.observatii ?? null) === payload.p_observatii
-    && (!uid || rand.creat_de === uid)
+  if (!rand || !payload || !uid) return false
+  return rand.cheie === payload.p_cheie && Number(rand.activ_id) === payload.p_activ && Number(rand.versiune_asignare) === payload.p_asignare_versiune
+    && (rand.treapta_ore ?? null) === payload.p_treapta_ore && Number(rand.ore_contor) === payload.p_ore_contor && rand.data_service === payload.p_data
+    && (rand.observatii ?? null) === payload.p_observatii && acelasiObiect(rand.linii, liniiCanonice(payload.p_linii)) && rand.creat_de === uid
 }
 
 /**
  * Lămurirea unei cereri pe cheie (r1 P1, L05 / L18): citirea pe server are TREI rezultate, nu două.
  *   'gasit'      — rândul cererii există (cererea a trecut): iese din registru;
  *   'absent'     — citirea a reușit și nu există niciun rând pe cheie: cererea NU s-a scris;
- *   'necunoscut' — citirea a eșuat / răspuns fără formă / rând pe cheie care nu e al acestei cereri: cheia RĂMÂNE în registru.
+ *   'necunoscut' — citirea a eșuat / răspuns fără formă: cheia RĂMÂNE în registru;
+ *   'conflict'   — pe cheie există un service cu ALTĂ intenție (r2): nu e succesul acestei cereri; rămâne în registru până decide omul.
  */
 export function rezultatLamurire(res, payload, uid) {
-  if (!res || res.error || !Array.isArray(res.data)) return 'necunoscut'
+  if (!uid || !res || res.error || !Array.isArray(res.data)) return 'necunoscut'
   if (res.data.length === 0) return 'absent'
-  return res.data.some(r => potrivesteServiciu(r, payload, uid)) ? 'gasit' : 'necunoscut'
+  return res.data.some(r => potrivesteServiciu(r, payload, uid)) ? 'gasit' : 'conflict'
 }
 
 /**
@@ -225,6 +239,7 @@ export function clasificaRaspuns(res, valid) {
 export const PREFIX_REGISTRU = 'gazpet.mentTrepte.inZbor.'
 /** Scrie intrarea ÎNAINTE de RPC și o recitește; orice eșec = excepție (cererea NU se trimite). */
 export function scrieInZbor(storage, payload, uid) {
+  if (!uid) throw new Error('identitatea contului nu e confirmată')   // r2 P1: o intrare fără cont nu mai poate fi regăsită
   if (!storage || !payload?.p_cheie) throw new Error('stocarea locală nu e disponibilă')
   const k = PREFIX_REGISTRU + payload.p_cheie
   const v = JSON.stringify({ v: 1, uid: uid || null, payload, la: new Date().toISOString() })
@@ -241,12 +256,12 @@ export function stergeInZbor(storage, cheie) { try { storage?.removeItem(PREFIX_
 /** Intrările contului curent pentru un utilaj (cele ale altui cont rămân neatinse); intrările stricate se ignoră. */
 export function citesteInZbor(storage, uid, activId) {
   const out = []
-  if (!storage) return out
+  if (!storage || !uid) return out
   for (let i = 0; i < storage.length; i++) {
     const k = storage.key(i)
     if (!k || !k.startsWith(PREFIX_REGISTRU)) continue
     const o = intrare(storage, k.slice(PREFIX_REGISTRU.length))
-    if (o && (o.uid || null) === (uid || null) && (activId == null || o.payload.p_activ === Number(activId))) out.push(o)
+    if (o && o.uid === uid && (activId == null || o.payload.p_activ === Number(activId))) out.push(o)
   }
   return out.sort((a, b) => String(a.la).localeCompare(String(b.la)))
 }

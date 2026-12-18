@@ -88,13 +88,19 @@ describe('r1 (Jakarinos): bife păstrate, lămurire în trei stări, citire comp
     expect(T.bifeDupaPropunere(null, prop)).toEqual(T.bifeInitiale(prop))
   })
   it('rezultatLamurire: eroare de citire = necunoscut (cheia rămâne), listă goală = absent, rândul cererii = găsit, rând străin pe cheie = necunoscut', () => {
-    const P = { p_cheie: 'c', p_activ: 1, p_treapta_ore: 500, p_ore_contor: 520, p_data: '2026-12-18', p_observatii: null }
-    const rand = { cheie: 'c', activ_id: 1, treapta_ore: 500, ore_contor: 520, data_service: '2026-12-18', observatii: null, creat_de: 'u' }
+    const P = { p_cheie: 'c', p_activ: 1, p_asignare_versiune: 3, p_treapta_ore: 500, p_ore_contor: 520, p_data: '2026-12-18', p_observatii: null,
+      p_linii: [{ preset_id: 1, cantitate: '20 L' }, { preset_id: 2, cantitate: null }] }
+    const rand = { cheie: 'c', activ_id: 1, versiune_asignare: 3, treapta_ore: 500, ore_contor: 520, data_service: '2026-12-18', observatii: null,
+      linii: { 2: null, 1: '20 L' }, creat_de: 'u' }
     expect(T.rezultatLamurire({ data: null, error: { message: '401' } }, P, 'u')).toBe('necunoscut')
     expect(T.rezultatLamurire(undefined, P, 'u')).toBe('necunoscut')
+    expect(T.rezultatLamurire({ data: [], error: null }, P, null)).toBe('necunoscut')   // fără cont confirmat nu se decide nimic (r2)
     expect(T.rezultatLamurire({ data: [], error: null }, P, 'u')).toBe('absent')
     expect(T.rezultatLamurire({ data: [rand], error: null }, P, 'u')).toBe('gasit')
-    expect(T.rezultatLamurire({ data: [{ ...rand, ore_contor: 600 }], error: null }, P, 'u')).toBe('necunoscut')
+    // r2 P2: intenția COMPLETĂ — altă cantitate / altă bifă / altă versiune / alt cont pe aceeași cheie = conflict, niciodată succes
+    for (const alt of [{ linii: { 1: '21 L', 2: null } }, { linii: { 1: '20 L' } }, { linii: { 1: '20 L', 2: null, 3: null } }, { versiune_asignare: 4 },
+      { ore_contor: 600 }, { creat_de: 'v' }, { linii: null }])
+      expect(T.rezultatLamurire({ data: [{ ...rand, ...alt }], error: null }, P, 'u'), JSON.stringify(alt)).toBe('conflict')
   })
   it('citesteToate: keyset până la pagina goală (nu „mai puțin decât pagina”); eroarea oricărei pagini = eroare, nu listă parțială', async () => {
     const tot = Array.from({ length: 1234 }, (_, i) => ({ id: i + 1 }))
@@ -116,7 +122,15 @@ describe('r1 (Jakarinos): bife păstrate, lămurire în trei stări, citire comp
 })
 
 describe('registrul local (L05)', () => {
-  const P = { p_cheie: 'c-1', p_activ: 108, p_treapta_ore: 500, p_ore_contor: 520, p_data: '2026-12-18', p_observatii: null, p_linii: [] }
+  const P = { p_cheie: 'c-1', p_activ: 108, p_asignare_versiune: 2, p_treapta_ore: 500, p_ore_contor: 520, p_data: '2026-12-18', p_observatii: null, p_linii: [] }
+  it('r2 P1: fără cont confirmat nu se scrie și nu se citește nimic', () => {
+    const s = memorie()
+    expect(() => T.scrieInZbor(s, P, null)).toThrow(/identitatea/)
+    expect(() => T.scrieInZbor(s, P, undefined)).toThrow(/identitatea/)
+    s.setItem(T.PREFIX_REGISTRU + 'c-1', JSON.stringify({ v: 1, uid: null, payload: P, la: 'x' }))
+    expect(T.citesteInZbor(s, null, 108)).toHaveLength(0)
+    expect(T.citesteInZbor(s, 'u1', 108)).toHaveLength(0)
+  })
   it('scris și recitit înainte de RPC; pe cont și utilaj; stricat = ignorat', () => {
     const s = memorie()
     T.scrieInZbor(s, P, 'u1')
@@ -134,7 +148,7 @@ describe('registrul local (L05)', () => {
     expect(() => T.scrieInZbor(null, P, 'u1')).toThrow()
   })
   it('potrivirea rândului de pe server cu cererea (aceleași câmpuri ca amprenta) și contul', () => {
-    const rand = { cheie: 'c-1', activ_id: 108, treapta_ore: 500, ore_contor: 520, data_service: '2026-12-18', observatii: null, creat_de: 'u1' }
+    const rand = { cheie: 'c-1', activ_id: 108, versiune_asignare: 2, treapta_ore: 500, ore_contor: 520, data_service: '2026-12-18', observatii: null, linii: {}, creat_de: 'u1' }
     expect(T.potrivesteServiciu(rand, P, 'u1')).toBe(true)
     expect(T.potrivesteServiciu({ ...rand, ore_contor: 521 }, P, 'u1')).toBe(false)
     expect(T.potrivesteServiciu({ ...rand, creat_de: 'u2' }, P, 'u1')).toBe(false)

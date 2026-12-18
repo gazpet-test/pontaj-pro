@@ -241,6 +241,8 @@ CREATE TABLE public.logistica_ment_servicii (
   treapta_ore integer,                        -- treapta făcută (multiplu al pasului); NULL = doar restanțe / rodaj
   eticheta_ore integer,                       -- nivelul treptei (500 / 1000 / 2000 …), cel mai mare dintre treptele acoperite
   baza_inainte integer NOT NULL,
+  versiune_asignare integer NOT NULL,         -- versiunea planului pe care s-a făcut (CAS) — parte din intenție, citită de ecran la lămurire (r2)
+  linii jsonb NOT NULL,                       -- bifele intenției: {"<preset_id>": <cantitate|null>} — ecranul compară intenția COMPLETĂ (r2)
   ore_contor integer NOT NULL,
   data_service date NOT NULL,
   observatii text,
@@ -254,6 +256,7 @@ CREATE TABLE public.logistica_ment_servicii (
   CONSTRAINT ck_lmsv_amprenta CHECK (amprenta ~ '^[0-9a-f]{32}$'),
   CONSTRAINT ck_lmsv_treapta CHECK ((treapta_ore IS NULL AND eticheta_ore IS NULL) OR (treapta_ore BETWEEN 1 AND 99999 AND eticheta_ore BETWEEN 1 AND 99999)),
   CONSTRAINT ck_lmsv_ore CHECK (ore_contor BETWEEN 0 AND 99999 AND baza_inainte BETWEEN 0 AND 99999),
+  CONSTRAINT ck_lmsv_intentie CHECK (versiune_asignare >= 1 AND jsonb_typeof(linii) = 'object'),
   CONSTRAINT ck_lmsv_data CHECK (data_service >= DATE '2020-01-01'),
   CONSTRAINT ck_lmsv_observatii CHECK (observatii IS NULL OR (length(observatii) <= 500 AND observatii ~ '[^[:space:]]'))
 );
@@ -711,10 +714,10 @@ BEGIN
             CASE WHEN p_treapta_ore IS NULL THEN 'Service trepte: restanțe' ELSE 'Service ' || v_et || ' h (treapta ' || p_treapta_ore || ' h)' END,
             'mentenanta', 'finalizat', p_ore_contor, v_obs, v_uid, v_uid, now())
     RETURNING id INTO v_fisa;
-  INSERT INTO public.logistica_ment_servicii (cheie, amprenta, activ_id, asignare_id, fisa_id, treapta_ore, eticheta_ore, baza_inainte, ore_contor, data_service,
-      observatii, creat_de, creat_de_nume)
+  INSERT INTO public.logistica_ment_servicii (cheie, amprenta, activ_id, asignare_id, fisa_id, treapta_ore, eticheta_ore, baza_inainte, versiune_asignare, linii,
+      ore_contor, data_service, observatii, creat_de, creat_de_nume)
     VALUES (p_cheie, v_amp, p_activ, v_x.id, v_fisa, p_treapta_ore, CASE WHEN p_treapta_ore IS NULL THEN NULL ELSE v_et END, v_x.baza_treapta_ore,
-            p_ore_contor, p_data, v_obs, v_uid, v_nume)
+            p_asignare_versiune, v_bif, p_ore_contor, p_data, v_obs, v_uid, v_nume)
     RETURNING id INTO v_srv;
   FOR v_r IN SELECT e.preset_id, e.motiv, e.treapta_ore, p.denumire
                FROM jsonb_to_recordset(v_ast) e(preset_id bigint, motiv text, treapta_ore integer, ordine integer)
