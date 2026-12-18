@@ -171,3 +171,12 @@ supabase/migrations/20270219a_izometrie_km_manual.sql text eol=lf
 supabase/revenire/20270219a_izometrie_km_manual_ROLLBACK.sql text eol=lf
 supabase/tests/20270219a_* text eol=lf
 scripts/pglite/test_izometrie_km_manual_local.mjs text eol=lf
+
+supabase/migrations/20270229f_izometrie_avize_istorice.sql text eol=lf
+supabase/revenire/20270229f_izometrie_avize_istorice_ROLLBACK.sql text eol=lf
+supabase/tests/20270229f_* text eol=lf
+scripts/pglite/test_izometrie_avize_istorice_local.mjs text eol=lf
+scripts/probe/proba_20270229f_paritate.mjs text eol=lf
+src/lib/izoAvizeIstorice*.js text eol=lf
+src/izoAvizeIstoriceMigrare.test.js text eol=lf
+docs/izometrie/AVIZE_ISTORICE.md text eol=lf
