@@ -58,8 +58,12 @@ export function pacheteCanonice(text) {
   return lista.map((p) => `${p.id}:${p.tronson}:${p.status}`).join(';')
 }
 
-// CSV simplu (RFC 4180: ghilimele, virgulă), antetul pe primul rând; rândurile goale ignorate
-export function citesteCsv(text) {
+export const COLOANE_A = ['aviz', 'data', 'tronson', 'tip', 'serie', 'id', 'stare', 'depozit', 'pachete', 'risc']
+export const COLOANE_B = ['serie', 'tip', 'id', 'aviz_hartie', 'data_hartie', 'tronson_hartie', 'aviz_erp', 'tronson_erp', 'schimba', 'pachete']
+
+// CSV simplu (RFC 4180: ghilimele, virgulă), antetul pe primul rând; rândurile goale ignorate. Cu `coloane`: antetul trebuie să conțină EXACT
+// aceste nume, fiecare o singură dată (Jakarinos r1 P2: o coloană dublată / lipsă ar pierde tacit o valoare, ex. un „risc”)
+export function citesteCsv(text, coloane) {
   const randuri = []
   let rand = [], camp = '', gh = false
   const t0 = String(text), s = t0.charCodeAt(0) === 0xfeff ? t0.slice(1) : t0   // BOM-ul UTF-8 al Excel-ului
@@ -81,6 +85,11 @@ export function citesteCsv(text) {
   if (rand.some((x) => x !== '')) randuri.push(rand)
   if (!randuri.length) throw new EroareLot('CSV gol')
   const antet = randuri[0]
+  if (new Set(antet).size !== antet.length) throw new EroareLot(`CSV: antet cu coloane dublate (${antet.join(',')})`)
+  if (coloane) {
+    const lipsa = coloane.filter((c) => !antet.includes(c)), straine = antet.filter((c) => !coloane.includes(c))
+    if (lipsa.length || straine.length) throw new EroareLot(`CSV: antetul nu e cel așteptat (lipsă: ${lipsa.join(',') || '-'}; necunoscute: ${straine.join(',') || '-'})`)
+  }
   return randuri.slice(1).map((r, k) => {
     if (r.length !== antet.length) throw new EroareLot(`CSV: rândul ${k + 2} are ${r.length} câmpuri, antetul ${antet.length}`)
     return Object.fromEntries(antet.map((a, j) => [a, r[j]]))
@@ -118,7 +127,7 @@ function verificaCfg(cfg, tip) {
 // Fail-closed pe tot lotul: un rând cu risc, depozitul altul decât al seriei, numerele cu goluri după contor, un aviz pe două date / tronsoane.
 export function genereazaLotA(csvText, cfg) {
   verificaCfg(cfg, 'A')
-  const intrare = citesteCsv(csvText)
+  const intrare = citesteCsv(csvText, COLOANE_A)
   const randuri = [], vazute = new Set(), perAviz = new Map(), perSerie = new Map()
   intrare.forEach((x, k) => {
     const unde = `rândul ${k + 2}`
@@ -162,7 +171,7 @@ export function genereazaLotA(csvText, cfg) {
 // decât ținta, schimbare de număr neconfirmată de CTC (fără cuAviz se aplică doar tronsonul), nimic de schimbat.
 export function genereazaLotB(csvText, cfg) {
   verificaCfg(cfg, 'B')
-  const intrare = citesteCsv(csvText)
+  const intrare = citesteCsv(csvText, COLOANE_B)
   const randuri = [], respinse = [], vazute = new Set()
   intrare.forEach((x, k) => {
     const unde = `rândul ${k + 2}`

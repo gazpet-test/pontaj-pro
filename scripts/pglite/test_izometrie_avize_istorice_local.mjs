@@ -200,10 +200,11 @@ const lotB = genereazaLotB(F.loturi[1].csv, F.loturi[1].cfg).lot, shaB = sha(can
   ok(await unu(db, "SELECT to_regclass('public.izo_avize_istorice_loturi') IS NULL"), '… și staging-ul nu există')
   const e1 = await livreaza(db, MIG, '20270229f_izometrie_avize_istorice')
   ok(e1 === null, 'migrarea se aplică în forma runnerului' + (e1 ? ': ' + e1.message : ''))
-  ok(await unu(db, "SELECT count(*)::int FROM pg_proc WHERE proname LIKE 'fn\\_izo\\_avize\\_istorice\\_%'") === 8, '8 funcții')
+  ok(await unu(db, "SELECT count(*)::int FROM pg_proc WHERE proname LIKE 'fn\\_izo\\_avize\\_istorice\\_%'") === 10, '10 funcții')
   ok(await unu(db, "SELECT pg_get_userbyid(proowner) FROM pg_proc WHERE proname = 'fn_izo_avize_istorice_scrie'") === 'izo_registru_writer', 'scrie: owner izo_registru_writer')
   ok(await unu(db, "SELECT proacl::text FROM pg_proc WHERE proname = 'fn_izo_avize_istorice_scrie'") === '{izo_registru_writer=X/izo_registru_writer,postgres=X/izo_registru_writer}', 'scrie: EXECUTE doar owner + postgres')
-  ok(await unu(db, "SELECT bool_and(proacl::text = '{postgres=X/postgres}') FROM pg_proc WHERE proname LIKE 'fn\\_izo\\_avize\\_istorice\\_%' AND proname <> 'fn_izo_avize_istorice_scrie'"), 'celelalte 7: EXECUTE doar postgres (drepturile implicite Supabase retrase)')
+  ok(await unu(db, "SELECT bool_and(proacl::text = '{postgres=X/postgres}') FROM pg_proc WHERE proname LIKE 'fn\\_izo\\_avize\\_istorice\\_%' AND proname NOT IN ('fn_izo_avize_istorice_scrie', 'fn_izo_avize_istorice_tinta')"), 'celelalte 8: EXECUTE doar postgres (drepturile implicite Supabase retrase)')
+  ok(await unu(db, "SELECT proacl::text FROM pg_proc WHERE proname = 'fn_izo_avize_istorice_tinta'") === '{postgres=X/postgres,izo_registru_writer=X/postgres}', 'tinta: EXECUTE postgres + scriitorul')
   ok(await unu(db, "SELECT bool_and(relacl::text ~ '^\\{postgres=[a-zA-Z]+/postgres\\}$' AND relrowsecurity) FROM pg_class WHERE relname LIKE 'izo\\_avize\\_istorice\\_%' AND relkind = 'r'"), 'staging: RLS activ, drepturi doar postgres')
   ok(!(await unu(db, "SELECT has_schema_privilege('izo_registru_writer', 'public', 'CREATE')")), 'CREATE pe schemă retras scriitorului')
   ok(await unu(db, "SELECT obj_description('public.fn_izo_porti_definitii()'::regprocedure, 'pg_proc') = 'porti=' || public.fn_izo_porti_definitii()"), 'ștampila E2a recalculată după schimbări')
@@ -348,18 +349,35 @@ const lotB = genereazaLotB(F.loturi[1].csv, F.loturi[1].cfg).lot, shaB = sha(can
   ok(e === null, '(lock-ul proiectului ținut de ACEEAȘI tranzacție nu blochează)')
   e = await pica(db, `SET LOCAL TRANSACTION ISOLATION LEVEL REPEATABLE READ; SELECT public.fn_izo_avize_istorice_aplica('${lotA.id}', '${shaA}')`)
   ok(e && /READ COMMITTED/.test(e.message), 'REPEATABLE READ: refuz')
-  // scrie direct: tranziții și imaginea rândului
-  e = await pica(db, `SELECT public.fn_izo_avize_istorice_scrie(900011, (SELECT to_jsonb(b) FROM magazie_bucati b WHERE b.id = 900011),
-       '{"stare":"pe_tronson","locatie_tip":"tronson","depozit_id":null,"tronson_id":901,"atribute":{}}',
-       '{"tip":"livrare","document_id":"${lotA.id}","motiv":"abc","ora_tableta":null,"storno_de":null}')`)
-  ok(e && /tranzitie_invalida/.test(e.message), 'scrie: livrare de pe tronson = tranzitie_invalida')
-  e = await pica(db, `SELECT public.fn_izo_avize_istorice_scrie(900011, '{}', '{"stare":"pe_tronson","locatie_tip":"tronson","depozit_id":null,"tronson_id":901,"atribute":{}}',
-       '{"tip":"corectie","document_id":"${lotA.id}","motiv":"abc","ora_tableta":null,"storno_de":null}')`)
-  ok(e && /bucata_schimbata/.test(e.message), 'scrie: imaginea „inainte” diferită = bucata_schimbata')
-  e = await pica(db, `SELECT public.fn_izo_avize_istorice_scrie(900011, (SELECT to_jsonb(b) FROM magazie_bucati b WHERE b.id = 900011),
-       (SELECT jsonb_build_object('stare','pe_tronson','locatie_tip','tronson','depozit_id',NULL,'tronson_id',901,'atribute', b.atribute - 'depozit_origine_id') FROM magazie_bucati b WHERE b.id = 900011),
-       '{"tip":"corectie","document_id":"${lotA.id}","motiv":"abc","ora_tableta":null,"storno_de":null}')`)
-  ok(e && /tranzitie_invalida/.test(e.message), 'scrie: corecție care atinge alte atribute = tranzitie_invalida')
+  // scrie direct (Jakarinos r1 P1-2): fără JSON liber; ținta doar din lotul verificat, doar în contextul aplicării (marcaj + lock-ul proiectului)
+  const ctx = (lot, op) => `SELECT set_config('izo.avize_istorice_ctx', txid_current()::text || '|${lot}|${op}', true);`
+  e = await pica(db, `SELECT public.fn_izo_avize_istorice_scrie('${lotB.id}', 900011, 'aplica')`)
+  ok(e && /context_lipsa/.test(e.message) && e.code === '42501', 'scrie direct, fără contextul aplicării: refuz')
+  e = await pica(db, `${ctx(lotB.id, 'aplica')} SELECT public.fn_izo_avize_istorice_scrie('${lotB.id}', 900011, 'aplica')`)
+  ok(e && /lock-ul proiectului/.test(e.message), 'scrie cu marcajul falsificat, fără lock-ul proiectului: refuz')
+  e = await pica(db, `${ctx(lotB.id, 'aplica')} SELECT pg_advisory_xact_lock(73010, 9001); SELECT public.fn_izo_avize_istorice_scrie('${lotB.id}', 900001, 'aplica')`)
+  ok(e && /bucata_in_afara_lotului/.test(e.message), 'scrie: bucată din afara lotului = refuz')
+  e = await pica(db, `${ctx(lotB.id, 'aplica')} SELECT pg_advisory_xact_lock(73010, 9001); ${MUT("UPDATE executie_pachete_lansare SET status = 'aprobat' WHERE id = 600")}
+       SELECT public.fn_izo_avize_istorice_scrie('${lotB.id}', 900011, 'aplica')`)
+  ok(e && /abateri: pachet_aprobat, pachete/.test(e.message), 'scrie: bucata din pachet aprobat = refuzată și pe calea directă (abaterile ei)')
+  e = await pica(db, `${ctx(lotB.id, 'revino')} SELECT pg_advisory_xact_lock(73010, 9001); SELECT public.fn_izo_avize_istorice_scrie('${lotB.id}', 900011, 'revino')`)
+  ok(e && /lot_incarcat/.test(e.message), 'scrie revino pe un lot neaplicat = refuz')
+  e = await pica(db, `${ctx(lotB.id, 'sterge')} SELECT public.fn_izo_avize_istorice_scrie('${lotB.id}', 900011, 'sterge')`)
+  ok(e && /parametri_invalizi/.test(e.message), 'scrie: operație necunoscută = refuz')
+  // lock-urile ținute de aplicare (Jakarinos r1 P1-1): fiecare tabel direct în modul final, fără upgrade ulterior
+  await db.exec('BEGIN')
+  await db.exec(`SELECT public.fn_izo_avize_istorice_aplica('${lotA.id}', '${shaA}')`)
+  const lk = (await val(db, `SELECT c.relname || ':' || string_agg(l.mode, '+' ORDER BY l.mode) AS m FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+      WHERE l.pid = pg_backend_pid() AND l.locktype = 'relation' AND c.relkind = 'r' AND c.relnamespace = 'public'::regnamespace GROUP BY c.relname ORDER BY c.relname`)).map((x) => x.m)
+  await db.exec('ROLLBACK')
+  const are = (rel, mod) => lk.some((m) => m.startsWith(rel + ':') && m.split(':')[1].split('+').includes(mod))
+  ok(are('magazie_bucati', 'ShareRowExclusiveLock') && are('izo_avize_serii', 'ShareRowExclusiveLock'), 'aplica: magazie_bucati / izo_avize_serii în SHARE ROW EXCLUSIVE')
+  ok(are('magazie_bucati_evenimente', 'RowExclusiveLock') && are('magazie_bucati_miscari', 'RowExclusiveLock'), 'aplica: evenimente / mișcări în ROW EXCLUSIVE')
+  ok(['izo_rezervari', 'izo_declaratii', 'izo_bucati_declarate', 'izo_suduri_capete', 'izo_avize_iesire', 'executie_pachete_lansare', 'executie_tevi'].every((r) => are(r, 'ShareLock')),
+     'aplica: mulțimile citite în SHARE')
+  ok(['executie_proiecte', 'executie_tronsoane', 'logistica_depozite', 'izo_proiect_config', 'izo_documente_intrare'].every((r) => are(r, 'RowShareLock')),
+     'aplica: tabelele referite în ROW SHARE: ' + lk.join(' '))
+  ok(!lk.some((m) => m.startsWith('izo_tronson_config:')), 'aplica: izo_tronson_config nici atins (niciun lock)')
   e = await pica(db, `UPDATE magazie_bucati SET stare = 'sosit' WHERE id = 900011`)
   ok(e && e.code === '42501', 'garda registrului: UPDATE direct refuzat (schelet)')
 
@@ -391,6 +409,18 @@ const lotB = genereazaLotB(F.loturi[1].csv, F.loturi[1].cfg).lot, shaB = sha(can
   ok(b.map((x) => `${x.tronson_id}|${x.atribute.aviz_iesire.nr}`).join(',') === '901|TSA 0003,901|TSA 0004,901|TSA 0005', 'B: tronsonul și / sau eticheta, rând cu rând')
   ok(b[0].atribute.aviz_iesire.data === '2025-12-01' && b[1].atribute.aviz_iesire.data === '2026-01-03' && b[1].atribute.aviz_iesire.serie === 'Y0002', 'B: data schimbată doar unde se schimbă numărul; celelalte chei păstrate')
   ok(await unu(db, "SELECT string_agg(serie || '=' || ultim_nr, ',' ORDER BY serie) FROM izo_avize_serii") === 'TSA=8,TSB=1', 'B: contoarele neschimbate')
+  ok(Object.keys(rB.legaturi).length === 3, 'B: legăturile fiecărei bucăți ținute minte la import')
+  // Jakarinos r1 P1-3: o legătură făcută DUPĂ import (fără urmă în rândul bucății) oprește revenirea
+  for (const [nume, s] of [
+    ['rezervare nouă', 'INSERT INTO izo_rezervari (proiect_id, tronson_id, bucata_id) VALUES (9001, 901, 900011)'],
+    ['declarație nouă', "INSERT INTO izo_declaratii (bucata_id, stare) VALUES (900012, 'ciorna')"],
+    ['sudură nouă', 'INSERT INTO izo_suduri_capete (bucata_id) VALUES (900013)'],
+    ['pachet nou', "INSERT INTO executie_tevi VALUES (6003, 600, 'teava', 'Y0003')"],
+    ['pachet schimbat', "UPDATE executie_pachete_lansare SET status = 'aprobat' WHERE id = 600"],
+  ]) {
+    const e = await pica(db, MUT(s) + ` SELECT public.fn_izo_avize_istorice_revino('${lotB.id}', '${shaB}', 'proba revenire B')`)
+    ok(e && /legaturi_schimbate_dupa_import/.test(e.message), `revenirea B refuză după „${nume}”` + (e && !/legaturi/.test(e.message) ? ': ' + e.message : ''))
+  }
 
   // ─── 7. revenirea datelor A ───
   e = await pica(db, `SELECT public.fn_izo_avize_istorice_revino('${lotA.id}', '${shaA}', 'ab')`)
@@ -414,7 +444,7 @@ const lotB = genereazaLotB(F.loturi[1].csv, F.loturi[1].cfg).lot, shaB = sha(can
   // ─── 8. revenirea codului: refuzată cât există loturi / evenimente ───
   e = await livreaza(db, REV, '20270229f_izometrie_avize_istorice_ROLLBACK')
   ok(e && /revenire refuzata/.test(e.message), 'revenirea codului refuză cu date (loturi + evenimente)')
-  ok(await unu(db, "SELECT count(*)::int FROM pg_proc WHERE proname LIKE 'fn\\_izo\\_avize\\_istorice\\_%'") === 8, '… funcțiile rămân')
+  ok(await unu(db, "SELECT count(*)::int FROM pg_proc WHERE proname LIKE 'fn\\_izo\\_avize\\_istorice\\_%'") === 10, '… funcțiile rămân')
 }
 
 // ─── 9. aplicare → revenire → reaplicare (fără date) ───
@@ -437,10 +467,10 @@ const lotB = genereazaLotB(F.loturi[1].csv, F.loturi[1].cfg).lot, shaB = sha(can
   ok(await livreaza(db, MIG, '20270229f_izometrie_avize_istorice') === null, 'baza curată: migrarea')
   await db.exec(sqlIncarcare(lotA, shaA))
   await db.exec(`GRANT EXECUTE ON FUNCTION public.fn_izo_avize_istorice_aplica(uuid, text), public.fn_izo_avize_istorice_revino(uuid, text, text),
-    public.fn_izo_avize_istorice_scrie(bigint, jsonb, jsonb, jsonb) TO service_role`)
+    public.fn_izo_avize_istorice_scrie(uuid, bigint, text), public.fn_izo_avize_istorice_tinta(uuid, bigint, text) TO service_role`)
   await db.exec('SET SESSION AUTHORIZATION service_role')
   for (const [fn, apel] of [['aplica', `fn_izo_avize_istorice_aplica('${lotA.id}', '${shaA}')`], ['revino', `fn_izo_avize_istorice_revino('${lotA.id}', '${shaA}', 'proba')`],
-                            ['scrie', `fn_izo_avize_istorice_scrie(900001, '{}', '{}', '{}')`]]) {
+                            ['scrie', `fn_izo_avize_istorice_scrie('${lotA.id}', 900001, 'aplica')`], ['tinta', `fn_izo_avize_istorice_tinta('${lotA.id}', 900001, 'aplica')`]]) {
     const e = await pica(db, `SELECT public.${apel}`)
     ok(e && e.code === '42501' && /fara_drept/.test(e.message), `${fn}: sesiunea service_role cu EXECUTE acordat = fara_drept`)
   }

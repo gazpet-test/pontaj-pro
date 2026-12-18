@@ -43,8 +43,8 @@ in_somn(){ $Q -c "SELECT count(*) FROM pg_stat_activity WHERE application_name =
 
 log "== 1. livrarea migrării (runner)"
 manifest $M $VM $T
-G=$(glob $M $VM $T); run $M $VM $T $G; rc=$?; [ $rc -eq 0 ] || pica "aplicare: cod $rc"; [ "$(are)" = 11 ] || pica "aplicare: obiecte $(are)"
-log "   ok: 8 funcții + 3 tabele; porți: $($Q -c "SELECT public.fn_izo_porti_lipsa()")"
+G=$(glob $M $VM $T); run $M $VM $T $G; rc=$?; [ $rc -eq 0 ] || pica "aplicare: cod $rc"; [ "$(are)" = 13 ] || pica "aplicare: obiecte $(are)"
+log "   ok: 10 funcții + 3 tabele; porți: $($Q -c "SELECT public.fn_izo_porti_lipsa()")"
 
 # ── fixtura: lumea sintetică + bucățile prin calea reală a registrului (în tranzacția apelantului) ──
 cat > "$J/fixtura.sql" <<'SQL'
@@ -145,29 +145,45 @@ $Q -f "$J/date.sql" > "$J/date.out" 2>&1; rc=$?
 log "   ok: paritatea SQL / JS, A și B aplicate + revenite pe registrul real, mutanții prinși, garda reală, porțile verzi; ROLLBACK"
 
 log "== 3. concurență (două sesiuni)"
-# I1: S2 ține lock-ul → S1 (fixtura + aplicarea) refuză 55P03 imediat, fără să aștepte
-i1(){ # $1 eticheta, $2 SQL-ul S2 (ținut 12 s), $3 textul erorii așteptate
-  ( $Q -c "SET application_name = 'proba_a155_s2'; BEGIN; $2; SELECT pg_sleep(12); ROLLBACK;" > "$J/i1_$1_s2.out" 2>&1 ) & PS2=$!; sleep 1
+# I1 (Jakarinos r1 P2-6): S1 pregătește un lot GOL pe un proiect separat (900299, fără fixtură: pregătirea nu ține niciun lock pe registru),
+# se oprește la o barieră; S2 ia lock-ul și îl ține; S1 vede lock-ul lui S2 (pg_locks), apoi cheamă aplicarea: refuzul 55P03 trebuie să vină
+# IMEDIAT, la pasul lui (înaintea oricărei verificări de date). S2 trebuie să se termine curat (rc=0).
+LG=a1550000-0000-4000-8000-0000000000ee
+i1(){ # $1 eticheta, $2 SQL-ul S2 (ținut până la 15 s), $3 predicatul pe pg_locks (alias l) care arată lock-ul S2, $4 textul erorii așteptate
   cat > "$J/i1_$1.sql" <<SQL
 SET application_name = 'proba_a155_s1';
 BEGIN;
-\i $J/fixtura.sql
+INSERT INTO izo_avize_istorice_loturi (id, tip, proiect_id, sha256, motiv) VALUES ('$LG', 'A', 900299, repeat('0', 64), 'lot gol de proba');
+UPDATE izo_avize_istorice_loturi l SET sha256 = encode(sha256(convert_to(public.fn_izo_avize_istorice_canonic(l.id), 'UTF8')), 'hex') WHERE l.id = '$LG';
+DO \$bariera_s1\$ DECLARE t0 timestamptz := clock_timestamp(); BEGIN
+  WHILE NOT EXISTS (SELECT 1 FROM pg_stat_activity a JOIN pg_locks l ON l.pid = a.pid WHERE a.application_name = 'proba_a155_s2' AND l.granted AND ($3)) LOOP
+    IF clock_timestamp() - t0 > interval '20 seconds' THEN RAISE EXCEPTION 'BARIERA: S2 nu a luat lock-ul'; END IF;
+    PERFORM pg_sleep(0.1);
+  END LOOP;
+END \$bariera_s1\$;
 DO \$t\$ DECLARE t0 timestamptz := clock_timestamp(); BEGIN
-  BEGIN PERFORM public.fn_izo_avize_istorice_aplica('$LA', $(sha_lot $LA)); RAISE EXCEPTION 'NEREFUZAT';
+  BEGIN PERFORM public.fn_izo_avize_istorice_aplica('$LG', $(sha_lot $LG)); RAISE EXCEPTION 'NEREFUZAT';
   EXCEPTION WHEN OTHERS THEN
-    IF SQLSTATE <> '55P03' OR SQLERRM NOT LIKE '%$3%' THEN RAISE EXCEPTION 'I1: % %', SQLSTATE, SQLERRM; END IF;
-    IF clock_timestamp() - t0 > interval '8 seconds' THEN RAISE EXCEPTION 'I1: refuzul a asteptat %', clock_timestamp() - t0; END IF;
+    IF SQLSTATE <> '55P03' OR SQLERRM NOT LIKE '%$4%' THEN RAISE EXCEPTION 'I1: % %', SQLSTATE, SQLERRM; END IF;
+    IF clock_timestamp() - t0 > interval '2 seconds' THEN RAISE EXCEPTION 'I1: refuzul a asteptat %', clock_timestamp() - t0; END IF;
   END;
 END \$t\$;
 SELECT 'I1_OK';
 ROLLBACK;
 SQL
-  $Q -f "$J/i1_$1.sql" > "$J/i1_$1.out" 2>&1; rc=$?; wait $PS2
-  [ $rc -eq 0 ] && grep -q I1_OK "$J/i1_$1.out" || pica "I1 $1: $(tail -3 "$J/i1_$1.out")"; log "   I1 $1: refuz 55P03 imediat"
+  ( $Q -f "$J/i1_$1.sql" > "$J/i1_$1.out" 2>&1; echo "rc=$?" >> "$J/i1_$1.out" ) & PS1=$!
+  for _ in $(seq 1 60); do [ "$($Q -c "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'proba_a155_s1' AND query LIKE '%bariera_s1%'")" = 1 ] && break; sleep 0.25; done
+  ( $Q -c "SET application_name = 'proba_a155_s2'; BEGIN; $2; SELECT pg_sleep(15); ROLLBACK;" > "$J/i1_$1_s2.out" 2>&1; echo "rc=$?" >> "$J/i1_$1_s2.out" ) & PS2=$!
+  wait $PS1; grep -q "rc=0" "$J/i1_$1.out" && grep -q I1_OK "$J/i1_$1.out" || pica "I1 $1: $(tail -3 "$J/i1_$1.out")"
+  wait $PS2; grep -q "rc=0" "$J/i1_$1_s2.out" || pica "I1 $1: S2 a picat: $(cat "$J/i1_$1_s2.out")"
+  log "   I1 $1: S2 a ținut lock-ul, aplicarea a refuzat 55P03 imediat"
 }
-i1 rezervari "LOCK TABLE public.izo_rezervari IN ROW EXCLUSIVE MODE" "could not obtain lock"
-i1 proiect "SELECT pg_advisory_xact_lock_shared(73010, 900290)" "proiect_ocupat"
-i1 livrare "SELECT pg_advisory_xact_lock(hashtext('gazpet.livrare_migrare'))" "livrare_in_curs"
+i1 rezervari "LOCK TABLE public.izo_rezervari IN ROW EXCLUSIVE MODE" "l.locktype = 'relation' AND l.relation = 'public.izo_rezervari'::regclass AND l.mode = 'RowExclusiveLock'" "could not obtain lock"
+i1 bucati_share "LOCK TABLE public.magazie_bucati IN SHARE MODE" "l.locktype = 'relation' AND l.relation = 'public.magazie_bucati'::regclass AND l.mode = 'ShareLock'" "could not obtain lock"
+i1 evenimente_share "LOCK TABLE public.magazie_bucati_evenimente IN SHARE MODE" "l.locktype = 'relation' AND l.relation = 'public.magazie_bucati_evenimente'::regclass AND l.mode = 'ShareLock'" "could not obtain lock"
+i1 serii_share "LOCK TABLE public.izo_avize_serii IN SHARE MODE" "l.locktype = 'relation' AND l.relation = 'public.izo_avize_serii'::regclass AND l.mode = 'ShareLock'" "could not obtain lock"
+i1 proiect "SELECT pg_advisory_xact_lock_shared(73010, 900299)" "l.locktype = 'advisory' AND l.classid = 73010 AND l.objid = 900299 AND l.objsubid = 2" "proiect_ocupat"
+i1 livrare "SELECT pg_advisory_xact_lock(hashtext('gazpet.livrare_migrare'))" "l.locktype = 'advisory' AND l.objsubid = 1 AND l.mode = 'ExclusiveLock'" "livrare_in_curs"
 # I2: S1 aplică și ține tranzacția (lock-urile) → S2 (o scriere pe rezervări, o scriere pe pachete) AȘTEAPTĂ; după ROLLBACK-ul lui S1 continuă; fără deadlock
 cat > "$J/i2_s1.sql" <<SQL
 SET application_name = 'proba_a155_s1';
@@ -192,14 +208,14 @@ log "== 4. revenirea codului refuzată cu un lot în staging"
 manifest $R $VR $TR
 $Q -c "INSERT INTO izo_avize_istorice_loturi (id, tip, proiect_id, sha256, motiv) VALUES ('a1550000-0000-4000-8000-0000000000ff', 'A', 1, repeat('0', 64), 'lot de proba')" >>"$LOG" 2>&1
 G=$(glob $R $VR $TR); run $R $VR $TR $G; rc=$?; [ $rc -ne 0 ] || pica "revenirea a trecut cu un lot în staging"
-grep -q "revenire refuzata: 1 loturi" "$LOG" || pica "revenirea: mesajul refuzului lipsește"; [ "$(are)" = 11 ] || pica "revenirea refuzată a schimbat ceva"
+grep -q "revenire refuzata: 1 loturi" "$LOG" || pica "revenirea: mesajul refuzului lipsește"; [ "$(are)" = 13 ] || pica "revenirea refuzată a schimbat ceva"
 $Q -c "DELETE FROM izo_avize_istorice_loturi WHERE id = 'a1550000-0000-4000-8000-0000000000ff'" >>"$LOG" 2>&1
 log "   ok: refuz, obiectele neatinse"
 
 log "== 5. revenire → reaplicare → revenire"
 G=$(glob $R $VR $TR); run $R $VR $TR $G; rc=$?; [ $rc -eq 0 ] && [ "$(are)" = 0 ] || pica "revenire: cod $rc, obiecte $(are)"
 ist
-G=$(glob $M $VM $T); run $M $VM $T $G; rc=$?; [ $rc -eq 0 ] && [ "$(are)" = 11 ] || pica "reaplicare: cod $rc, obiecte $(are)"
+G=$(glob $M $VM $T); run $M $VM $T $G; rc=$?; [ $rc -eq 0 ] && [ "$(are)" = 13 ] || pica "reaplicare: cod $rc, obiecte $(are)"
 G=$(glob $R $VR $TR); run $R $VR $TR $G; rc=$?; [ $rc -eq 0 ] && [ "$(are)" = 0 ] || pica "revenirea finală: cod $rc, obiecte $(are)"
 ist
 [ "$($Q -c "SELECT public.fn_izo_porti_lipsa() = '{}'::text[]")" = t ] || pica "porțile la final"

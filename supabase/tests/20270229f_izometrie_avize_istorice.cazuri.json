@@ -53,6 +53,8 @@
     { "nume": "A_aviz_necanonic", "tip": "A", "baza": "A_trei_bucati", "inlocuieste": ["TSB 0001", "TSB 00001"], "contine": "necanonic" },
     { "nume": "A_pachet_alt_tronson", "tip": "A", "baza": "A_trei_bucati", "inlocuieste": ["500/tr901/aprobat", "500/tr902/aprobat"], "contine": "alt tronson" },
     { "nume": "A_separator_in_serie", "tip": "A", "baza": "A_trei_bucati", "inlocuieste": ["C0001,", "C|0001,"], "contine": "rezervate" },
+    { "nume": "A_antet_risc_dublat", "tip": "A", "baza": "A_trei_bucati", "inlocuieste": ["pachete,risc\n", "pachete,risc,risc\n"], "contine": "coloane dublate" },
+    { "nume": "A_antet_fara_risc", "tip": "A", "baza": "A_trei_bucati", "inlocuieste": ["depozit,pachete,risc\n", "depozit,pachete,extra\n"], "contine": "antetul nu e cel așteptat" },
     { "nume": "B_schimba_minte", "tip": "B", "baza": "B_cu_aviz_confirmat", "inlocuieste": ["TSA 0006,T1,aviz", "TSA 0006,T1,tronson"], "contine": "nu bate" },
     { "nume": "B_tronson_necunoscut", "tip": "B", "baza": "B_cu_aviz_confirmat", "inlocuieste": ["T1,TSA 0003,T2,tronson,600", "T9,TSA 0003,T2,tronson,600"], "contine": "tronson necunoscut" },
     { "nume": "B_pachet_necitibil", "tip": "B", "baza": "B_cu_aviz_confirmat", "inlocuieste": ["600/tr901/draft", "600-tr901-draft"], "contine": "pachet necitibil" }

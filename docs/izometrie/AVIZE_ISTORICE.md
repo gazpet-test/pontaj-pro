@@ -14,7 +14,7 @@ producție o face coordonatoarea, cu acordul owner-ului.
 | Evenimentul | `livrare` + mișcarea `mutat` (imaginile înainte / după) | `corectie` + mișcarea `corectat` |
 | Contorul seriei | trece la numărul cel mai mare importat (numerele trebuie să fie exact contor+1 … max) | neatins (noul număr trebuie să fie deja emis: ≤ contor) |
 
-Nu se folosește `izo_tronson_config` / `flux_montaj` (nici citit, nici scris; postcondiția cere amprenta lui neschimbată) și nu se creează
+Nu se folosește `izo_tronson_config` / `flux_montaj` (nici citit, nici scris, nici blocat; proba PGlite verifică lipsa oricărui lock pe el) și nu se creează
 antete `izo_avize_iesire` (avizul de hârtie rămâne scanul de pe NAS; eticheta pe bucată are aceeași formă ca la importul soldului inițial).
 
 ## Fluxul
@@ -37,8 +37,15 @@ Revenirea **codului** (`supabase/revenire/20270229f_…_ROLLBACK.sql`) refuză c
 ## Garanțiile
 
 * **Identitatea**: aplicarea / revenirea / scrierea cer `session_user = postgres` (sesiune directă); EXECUTE e retras tuturor rolurilor API.
-  Scrierea bucății o face `fn_izo_avize_istorice_scrie`, deținută de scriitorul registrului (`izo_registru_writer`, marcajul
-  `izo.registru_tx` pus și golit în funcție), cu CAS pe imaginea completă a rândului.
+  Scrierea bucății o face `fn_izo_avize_istorice_scrie(lot, bucată, operație)`, deținută de scriitorul registrului (`izo_registru_writer`,
+  marcajul `izo.registru_tx` pus și golit în funcție), cu CAS pe imaginea completă a rândului. Scriitorul **nu primește JSON liber**: ținta o
+  calculează `fn_izo_avize_istorice_tinta` din lotul verificat (sha256, starea lotului, bucata în lot, abaterile ei; la revenire efectul
+  nestornat, rândul neschimbat, legăturile neschimbate), doar în contextul aplicării / revenirii: marcajul tranzacției
+  `izo.avize_istorice_ctx` ȘI lock-ul exclusiv (73010, proiect) ținut de sesiune. O sesiune postgres care le falsifică pe amândouă
+  ocolește oricum orice gardă (e membru SET al scriitorului) — riscul e al căii administrative, nu al API-ului.
+* **Legăturile** (`fn_izo_avize_istorice_legaturi`): la aplicare se ține minte, pe fiecare bucată, amprenta rezervărilor, declarațiilor,
+  bucăților declarate, capetelor de sudură, descendenților, avizelor ERP, pachetelor și fișei; revenirea refuză dacă s-a schimbat ceva
+  (o declarație / rezervare făcută după import nu lasă urmă în rândul bucății).
 * **O singură definiție** (`fn_izo_avize_istorice_abateri`): previzualizarea și aplicarea folosesc aceeași funcție. Abaterile:
   la nivel de lot `lot_lipsa`, `lot_gol`, `proiect_nivel`, `proiect_site`, `rand_alt_tip`, `contoare_in_lot_b`, `contoare_serii`, `serie:<S>`,
   `contor_schimbat:<S>`, `numar_emis_erp:<S>`, `numere_neconsecutive:<S>`, `aviz_incoerent`; pe bucată `bucata_lipsa`, `proiect`, `tip`, `serie`,
@@ -46,8 +53,11 @@ Revenirea **codului** (`supabase/revenire/20270229f_…_ROLLBACK.sql`) refuză c
   `tronson_nou`, `pachete`, `pachet_alt_tronson`, `pachet_aprobat` (B: orice pachet care nu e ciornă), `data_viitoare`, `serie_aviz`,
   `serie_depozit`, `aviz_folosit`, `depozit_invalid`, `fara_pv`, `instantaneu_incomplet`, `aviz_peste_contor`, `serie_schimbata`.
 * **Lock-urile** (aceeași ordine în aplicare și revenire, toate NOWAIT / try: lotul nu așteaptă niciodată, ocupat = 55P03, nimic schimbat):
-  livrarea (partajat) → porțile verzi → staging → lotul → mulțimile care decid (registrul, seriile, avizele ERP, rezervările, declarațiile,
-  capetele de sudură, pachetele și rândurile lor) în mod SHARE → proiectul (73010, exclusiv) → tronsoanele / depozitele → seriile → bucățile.
+  livrarea (partajat) → porțile verzi → staging → lotul → tabelele, fiecare direct în modul final (fără upgrade ulterior care ar putea
+  aștepta): registrul și seriile SHARE ROW EXCLUSIVE, evenimentele / mișcările ROW EXCLUSIVE, mulțimile citite (avizele ERP, rezervările,
+  declarațiile, capetele de sudură, pachetele și rândurile lor) SHARE, tabelele referite ROW SHARE → proiectul (73010, exclusiv) →
+  tronsoanele / depozitele → seriile → bucățile (la revenire și evenimentele lotului). Plasa: `lock_timeout = 1 s` pe funcții.
+  `izo_tronson_config` nu e citit deloc.
 * **sha256**: forma canonică e definită o singură dată (`fn_izo_avize_istorice_canonic`), reprodusă identic de generator; paritatea JS / Python /
   SQL se probează pe `supabase/tests/20270229f_izometrie_avize_istorice.cazuri.json` (date inventate, valori scrise de mână).
 

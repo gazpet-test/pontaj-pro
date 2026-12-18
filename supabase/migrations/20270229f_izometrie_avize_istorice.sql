@@ -6,13 +6,17 @@
 --   * staging-ul (izo_avize_istorice_loturi / _contoare / _randuri): RLS activ, fără politici, fără niciun drept pentru rolurile API;
 --     îl încarcă o sesiune postgres directă din fișierul generatorului (în afara depozitului), cu sha256-ul lotului;
 --   * funcțiile (toate fn_izo_*, deci sub ștampila E2a; niciuna executabilă din API):
---       fn_izo_avize_istorice_canonic / _eticheta / _pachete  — forma canonică a lotului (sha256), eticheta „SERIE 0007”, pachetele unei bucăți;
---       fn_izo_avize_istorice_abateri       — SINGURA definiție a „rândul e exact în starea așteptată” (L19), folosită de previzualizare ȘI de aplicare;
+--       fn_izo_avize_istorice_canonic / _eticheta / _pachete / _legaturi — forma canonică a lotului (sha256), eticheta „SERIE 0007”, pachetele
+--         și amprenta legăturilor unei bucăți;
+--       fn_izo_avize_istorice_abateri       — SINGURA definiție a „rândul e exact în starea așteptată” (L19), folosită de previzualizare, aplicare și țintă;
 --       fn_izo_avize_istorice_previzualizare — doar citire: abaterile, contoarele, starea live a fiecărei bucăți;
 --       fn_izo_avize_istorice_aplica(lot, sha) / fn_izo_avize_istorice_revino(lot, sha, motiv) — SECURITY DEFINER, owner postgres, doar sesiune
 --         postgres directă (session_user); tot sau nimic; lock-uri NOWAIT înaintea verificărilor (L01 / L06);
---       fn_izo_avize_istorice_scrie — SECURITY DEFINER, owner izo_registru_writer (scriitorul registrului, cu marcajul izo.registru_tx, ca
---         importul soldului inițial); EXECUTE doar pentru postgres; o bucată = un UPDATE + un eveniment + o mișcare cu imaginile înainte / după.
+--       fn_izo_avize_istorice_tinta(lot, bucată, op) — SECURITY DEFINER, owner postgres: ținta unei scrieri, derivată doar din lotul verificat,
+--         în contextul aplicării / revenirii (marcajul tranzacției + lock-ul proiectului); o cheamă doar scriitorul;
+--       fn_izo_avize_istorice_scrie(lot, bucată, op) — SECURITY DEFINER, owner izo_registru_writer (scriitorul registrului, cu marcajul
+--         izo.registru_tx, ca importul soldului inițial); EXECUTE doar pentru postgres; fără JSON liber: o bucată = un UPDATE + un eveniment +
+--         o mișcare cu imaginile înainte / după.
 --   Lucrarea A (ieșiri lipsă): bucata din depozit → pe tronson, eticheta avizului de hârtie (atribute.aviz_iesire = {nr, data}, forma importului
 --     soldului inițial), FĂRĂ izo_tronson_config / flux_montaj (nu se citește, nu se scrie), FĂRĂ antet izo_avize_iesire; contorul seriei avansează la
 --     numărul cel mai mare importat (numerele consecutive, după contorul așteptat = îngheț).
@@ -89,6 +93,8 @@ CREATE TABLE public.izo_avize_istorice_loturi (
   aplicat_la  timestamptz,
   revenit_la  timestamptz,
   revenire_motiv text CHECK (revenire_motiv IS NULL OR char_length(revenire_motiv) BETWEEN 3 AND 500),
+  -- motivul unei reveniri în curs (pus și golit de fn_izo_avize_istorice_revino în aceeași tranzacție; ținta storno-ului îl citește de aici)
+  revenire_motiv_cerut text CHECK (revenire_motiv_cerut IS NULL OR char_length(revenire_motiv_cerut) BETWEEN 3 AND 500),
   creat_la    timestamptz NOT NULL DEFAULT now(),
   CHECK ((stare = 'incarcat') = (aplicat_la IS NULL)),
   CHECK ((stare = 'revenit') = (revenit_la IS NOT NULL AND revenire_motiv IS NOT NULL)),
@@ -175,9 +181,26 @@ LANGUAGE sql STABLE SET search_path = public, pg_temp AS $f$
        FROM public.izo_avize_istorice_randuri r WHERE r.lot_id = p_lot))
 $f$;
 
+-- legăturile unei bucăți cu restul registrului, ca amprentă (rândurile ÎNTREGI): rezervări, declarații, bucăți declarate, capete de sudură,
+-- descendenți, avize ERP, pachete, fișa. Aplicarea o ține minte pe fiecare bucată; revenirea refuză dacă s-a schimbat (Jakarinos r1 P1-3).
+CREATE FUNCTION public.fn_izo_avize_istorice_legaturi(p_bucata bigint) RETURNS text
+LANGUAGE sql STABLE SET search_path = public, pg_temp SET "TimeZone" TO 'UTC' AS $f$
+  SELECT md5(concat_ws(chr(10),
+    'rez:' || coalesce((SELECT string_agg(to_jsonb(z)::text, ',' ORDER BY z.id) FROM public.izo_rezervari z WHERE z.bucata_id = p_bucata), ''),
+    'dec:' || coalesce((SELECT string_agg(to_jsonb(d)::text, ',' ORDER BY d.id) FROM public.izo_declaratii d WHERE d.bucata_id = p_bucata OR d.sursa_bucata_id = p_bucata), ''),
+    'bd:' || coalesce((SELECT string_agg(to_jsonb(x)::text, ',' ORDER BY x.uid) FROM public.izo_bucati_declarate x WHERE x.bucata_id = p_bucata OR x.parinte_bucata_id = p_bucata), ''),
+    'sud:' || coalesce((SELECT string_agg(to_jsonb(k)::text, ',' ORDER BY k.id) FROM public.izo_suduri_capete k WHERE k.bucata_id = p_bucata), ''),
+    'copii:' || coalesce((SELECT string_agg(c.id::text || '/' || c.stare, ',' ORDER BY c.id) FROM public.magazie_bucati c WHERE c.parinte_id = p_bucata), ''),
+    'avize:' || coalesce((SELECT string_agg(a.id::text || '/' || a.serie || '/' || a.numar, ',' ORDER BY a.id) FROM public.izo_avize_iesire a
+                          WHERE a.continut @> jsonb_build_array(jsonb_build_object('bucata_id', p_bucata))), ''),
+    'pachete:' || public.fn_izo_avize_istorice_pachete(p_bucata),
+    'fisa:' || coalesce((SELECT b.executie_teava_id::text FROM public.magazie_bucati b WHERE b.id = p_bucata), '-')))
+$f$;
+
 -- L19: SINGURA definiție a „lotul se poate aplica”: o linie pe fiecare abatere (ordine 0 = la nivel de lot). Zero linii = exact starea
--- așteptată. Previzualizarea o cheamă fără lock-uri (informativ); aplicarea o cheamă DUPĂ lock-uri (decizia).
-CREATE FUNCTION public.fn_izo_avize_istorice_abateri(p_lot uuid) RETURNS TABLE (o_ordine integer, o_bucata_id bigint, o_abatere text)
+-- așteptată. Previzualizarea o cheamă fără lock-uri (informativ); aplicarea o cheamă DUPĂ lock-uri (decizia); ținta unei scrieri o cheamă pe
+-- o singură bucată (p_bucata: verificările de lot + doar rândul ei).
+CREATE FUNCTION public.fn_izo_avize_istorice_abateri(p_lot uuid, p_bucata bigint DEFAULT NULL) RETURNS TABLE (o_ordine integer, o_bucata_id bigint, o_abatere text)
 LANGUAGE plpgsql STABLE SET search_path = public, pg_temp AS $f$
 DECLARE
   v_l public.izo_avize_istorice_loturi; v_r public.izo_avize_istorice_randuri; v_c public.izo_avize_istorice_contoare;
@@ -226,7 +249,10 @@ BEGIN
   o_ordine := 0; o_bucata_id := NULL;
   FOREACH v_x IN ARRAY v_ab LOOP o_abatere := v_x; RETURN NEXT; END LOOP;
 
-  FOR v_r IN SELECT r.* FROM public.izo_avize_istorice_randuri r WHERE r.lot_id = p_lot ORDER BY r.ordine LOOP
+  IF p_bucata IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.izo_avize_istorice_randuri r WHERE r.lot_id = p_lot AND r.bucata_id = p_bucata) THEN
+    o_bucata_id := p_bucata; o_abatere := 'bucata_in_afara_lotului'; RETURN NEXT;
+  END IF;
+  FOR v_r IN SELECT r.* FROM public.izo_avize_istorice_randuri r WHERE r.lot_id = p_lot AND (p_bucata IS NULL OR r.bucata_id = p_bucata) ORDER BY r.ordine LOOP
     v_ab := '{}'::text[]; o_ordine := v_r.ordine; o_bucata_id := v_r.bucata_id;
     SELECT b.* INTO v_b FROM public.magazie_bucati b WHERE b.id = v_r.bucata_id;
     IF NOT FOUND THEN o_abatere := 'bucata_lipsa'; RETURN NEXT; CONTINUE; END IF;
@@ -280,7 +306,9 @@ BEGIN
       v_ab := v_ab || 'serie_aviz'::text;
     ELSIF v_l.tip = 'A' THEN
       IF v_s.depozit_id IS DISTINCT FROM v_r.depozit_asteptat THEN v_ab := v_ab || 'serie_depozit'::text; END IF;
-      IF EXISTS (SELECT 1 FROM public.magazie_bucati x WHERE x.atribute -> 'aviz_iesire' ->> 'nr' = v_et)
+      -- eticheta folosită de o bucată din AFARA lotului (bucățile lotului scrise deja în aceeași aplicare o poartă legitim)
+      IF EXISTS (SELECT 1 FROM public.magazie_bucati x WHERE x.atribute -> 'aviz_iesire' ->> 'nr' = v_et
+                  AND NOT EXISTS (SELECT 1 FROM public.izo_avize_istorice_randuri r2 WHERE r2.lot_id = p_lot AND r2.bucata_id = x.id))
          OR EXISTS (SELECT 1 FROM public.izo_avize_iesire a WHERE a.serie = v_r.aviz_serie AND a.numar = v_r.aviz_numar) THEN
         v_ab := v_ab || 'aviz_folosit'::text;
       END IF;
@@ -323,82 +351,131 @@ LANGUAGE sql STABLE SET search_path = public, pg_temp SET "TimeZone" TO 'UTC' AS
                  FROM public.izo_avize_istorice_randuri r LEFT JOIN public.magazie_bucati b ON b.id = r.bucata_id WHERE r.lot_id = p_lot))
 $f$;
 
--- ─────────── 3. scrierea unei bucăți: scriitorul registrului (owner izo_registru_writer) ───────────
--- A doua plasă după abaterile verificate de apelant: imaginea completă a rândului (CAS pe to_jsonb), tranzițiile permise, cheile exacte ale cererii.
--- Fiecare apel: un UPDATE pe bucată + un eveniment (document_tip 'izo_aviz_istoric', document_id = lotul) + o mișcare cu imaginile înainte / după.
-CREATE FUNCTION public.fn_izo_avize_istorice_scrie(p_bucata bigint, p_inainte jsonb, p_dupa jsonb, p_ev jsonb) RETURNS jsonb
-LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp SET "TimeZone" TO 'UTC' AS $f$
+-- ─────────── 3. ținta unei scrieri, derivată DOAR din lotul verificat (owner postgres) ───────────
+-- Jakarinos r1 P1-2: scriitorul nu primește JSON liber. Pentru (lot, bucată, operație) ținta se calculează aici, din staging și din registru,
+-- după aceleași verificări ca aplicarea / revenirea: sha256 lotului recalculat, starea lotului, bucata în lot, abaterile ei (aceeași funcție,
+-- L19) sau, la revenire, efectul lotului nestornat, rândul neschimbat și legăturile neschimbate de la import. În plus, contextul: marcajul
+-- tranzacției pus de aplica / revino ȘI lock-ul exclusiv (73010, proiect) ținut de această sesiune (dovada că lock-urile protocolului s-au luat).
+CREATE FUNCTION public.fn_izo_avize_istorice_tinta(p_lot uuid, p_bucata bigint, p_op text) RETURNS jsonb
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp SET "TimeZone" TO 'UTC' AS $f$
 DECLARE
-  v_b public.magazie_bucati; v_dupa jsonb; v_ev bigint; v_mis bigint; v_n integer; v_tip text := p_ev ->> 'tip';
-  v_e public.magazie_bucati_evenimente; v_m public.magazie_bucati_miscari; v_atr jsonb; v_atr_nou jsonb;
+  v_l public.izo_avize_istorice_loturi; v_r public.izo_avize_istorice_randuri; v_b public.magazie_bucati; v_m public.magazie_bucati_miscari;
+  v_ab text; v_n integer; v_et text; v_atr jsonb;
+BEGIN
+  IF session_user IS DISTINCT FROM 'postgres' THEN RAISE EXCEPTION 'fara_drept' USING ERRCODE = '42501'; END IF;
+  IF p_lot IS NULL OR p_bucata IS NULL OR p_op IS NULL OR p_op NOT IN ('aplica','revino') THEN RAISE EXCEPTION 'parametri_invalizi'; END IF;
+  IF current_setting('izo.avize_istorice_ctx', true) IS DISTINCT FROM txid_current()::text || '|' || p_lot::text || '|' || p_op THEN
+    RAISE EXCEPTION 'context_lipsa (scrierea se face doar din fn_izo_avize_istorice_%)', p_op USING ERRCODE = '42501';
+  END IF;
+  SELECT l.* INTO v_l FROM public.izo_avize_istorice_loturi l WHERE l.id = p_lot;
+  IF NOT FOUND THEN RAISE EXCEPTION 'lot_lipsa'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_locks k WHERE k.locktype = 'advisory' AND k.pid = pg_backend_pid() AND k.granted AND k.mode = 'ExclusiveLock'
+                  AND k.classid = 73010 AND k.objid = v_l.proiect_id::integer::oid AND k.objsubid = 2) THEN
+    RAISE EXCEPTION 'context_lipsa (lock-ul proiectului)' USING ERRCODE = '42501';
+  END IF;
+  IF encode(sha256(convert_to(public.fn_izo_avize_istorice_canonic(p_lot), 'UTF8')), 'hex') IS DISTINCT FROM v_l.sha256 THEN RAISE EXCEPTION 'sha_diferit'; END IF;
+  SELECT r.* INTO v_r FROM public.izo_avize_istorice_randuri r WHERE r.lot_id = p_lot AND r.bucata_id = p_bucata;
+  IF NOT FOUND THEN RAISE EXCEPTION 'bucata_in_afara_lotului'; END IF;
+  SELECT b.* INTO v_b FROM public.magazie_bucati b WHERE b.id = p_bucata;
+  IF NOT FOUND THEN RAISE EXCEPTION 'bucata_lipsa'; END IF;
+  IF p_op = 'aplica' THEN
+    IF v_l.stare IS DISTINCT FROM 'incarcat' THEN RAISE EXCEPTION 'lot_%', v_l.stare; END IF;
+    SELECT count(*), string_agg(a.o_abatere, ', ' ORDER BY a.o_abatere) INTO v_n, v_ab FROM public.fn_izo_avize_istorice_abateri(p_lot, p_bucata) a;
+    IF v_n > 0 THEN RAISE EXCEPTION 'abateri: %', v_ab; END IF;
+    v_et := public.fn_izo_avize_istorice_eticheta(v_r.aviz_serie, v_r.aviz_numar);
+    IF v_l.tip = 'A' THEN
+      v_atr := coalesce(v_b.atribute, '{}'::jsonb) || jsonb_build_object('depozit_origine_id', v_b.depozit_id,
+                                                                         'aviz_iesire', jsonb_build_object('nr', v_et, 'data', to_char(v_r.aviz_data, 'YYYY-MM-DD')));
+    ELSIF v_r.schimba IN ('aviz','tronson_aviz') THEN
+      v_atr := jsonb_set(v_b.atribute, '{aviz_iesire}', (v_b.atribute -> 'aviz_iesire') || jsonb_build_object('nr', v_et, 'data', to_char(v_r.aviz_data, 'YYYY-MM-DD')));
+    ELSE
+      v_atr := v_b.atribute;
+    END IF;
+    RETURN jsonb_build_object('inainte', to_jsonb(v_b),
+      'dupa', jsonb_build_object('stare', 'pe_tronson', 'locatie_tip', 'tronson', 'depozit_id', NULL, 'tronson_id', v_r.tronson_nou, 'atribute', v_atr),
+      'ev', jsonb_build_object('tip', CASE WHEN v_l.tip = 'A' THEN 'livrare' ELSE 'corectie' END, 'document_id', p_lot::text, 'motiv', v_r.motiv,
+                               'ora_tableta', (v_r.aviz_data::timestamp AT TIME ZONE 'Europe/Bucharest'), 'storno_de', NULL));
+  END IF;
+  -- revino: efectul lotului pe bucată, exact unul, nestornat; rândul = imaginea „dupa”; nicio mișcare ulterioară; legăturile neschimbate de la import
+  IF v_l.stare IS DISTINCT FROM 'aplicat' THEN RAISE EXCEPTION 'lot_%', v_l.stare; END IF;
+  SELECT count(*) INTO v_n FROM public.magazie_bucati_miscari m JOIN public.magazie_bucati_evenimente e ON e.id = m.eveniment_id
+   WHERE m.bucata_id = p_bucata AND e.document_tip = 'izo_aviz_istoric' AND e.document_id = p_lot::text AND e.tip IN ('livrare','corectie');
+  IF v_n <> 1 THEN RAISE EXCEPTION 'efect_lipsa'; END IF;
+  SELECT m.* INTO v_m FROM public.magazie_bucati_miscari m JOIN public.magazie_bucati_evenimente e ON e.id = m.eveniment_id
+   WHERE m.bucata_id = p_bucata AND e.document_tip = 'izo_aviz_istoric' AND e.document_id = p_lot::text AND e.tip IN ('livrare','corectie');
+  IF EXISTS (SELECT 1 FROM public.magazie_bucati_evenimente s WHERE s.storno_de_eveniment_id = v_m.eveniment_id) THEN RAISE EXCEPTION 'deja_stornat'; END IF;
+  IF to_jsonb(v_b) IS DISTINCT FROM v_m.dupa OR EXISTS (SELECT 1 FROM public.magazie_bucati_miscari m2 WHERE m2.bucata_id = p_bucata AND m2.id > v_m.id) THEN
+    RAISE EXCEPTION 'schimbata_dupa_import';
+  END IF;
+  IF public.fn_izo_avize_istorice_legaturi(p_bucata) IS DISTINCT FROM (v_l.rezultat -> 'legaturi' ->> p_bucata::text) THEN
+    RAISE EXCEPTION 'legaturi_schimbate_dupa_import';
+  END IF;
+  RETURN jsonb_build_object('inainte', to_jsonb(v_b),
+    'dupa', jsonb_build_object('stare', v_m.inainte -> 'stare', 'locatie_tip', v_m.inainte -> 'locatie_tip', 'depozit_id', v_m.inainte -> 'depozit_id',
+                               'tronson_id', v_m.inainte -> 'tronson_id', 'atribute', v_m.inainte -> 'atribute'),
+    'ev', jsonb_build_object('tip', 'storno', 'document_id', p_lot::text, 'motiv', v_l.revenire_motiv_cerut, 'ora_tableta', NULL, 'storno_de', v_m.eveniment_id));
+END $f$;
+
+-- ─────────── 4. scrierea unei bucăți: scriitorul registrului (owner izo_registru_writer) ───────────
+-- Primește DOAR (lot, bucată, operație); ținta o calculează fn_izo_avize_istorice_tinta (mai sus). A doua plasă: CAS pe imaginea completă a
+-- rândului, tranzițiile permise. Fiecare apel: un UPDATE pe bucată + un eveniment (document_tip 'izo_aviz_istoric', document_id = lotul) + o
+-- mișcare cu imaginile înainte / după. Marcajul scriitorului (izo.registru_tx) e pus și golit aici.
+CREATE FUNCTION public.fn_izo_avize_istorice_scrie(p_lot uuid, p_bucata bigint, p_op text) RETURNS jsonb
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp SET "TimeZone" TO 'UTC' SET lock_timeout TO '1s' AS $f$
+DECLARE
+  v_t jsonb; v_dupa_in jsonb; v_ev_in jsonb; v_b public.magazie_bucati; v_dupa jsonb; v_ev bigint; v_mis bigint; v_n integer; v_tip text;
+  v_atr jsonb; v_atr_nou jsonb;
 BEGIN
   -- cale administrativă: doar o sesiune postgres directă (session_user; current_user e aici scriitorul, owner-ul funcției)
   IF session_user IS DISTINCT FROM 'postgres' OR current_user IS DISTINCT FROM 'izo_registru_writer' THEN
     RAISE EXCEPTION 'fara_drept' USING ERRCODE = '42501';
   END IF;
   IF current_setting('transaction_isolation') <> 'read committed' THEN RAISE EXCEPTION 'READ COMMITTED' USING ERRCODE = '25001'; END IF;
-  IF p_bucata IS NULL OR jsonb_typeof(p_inainte) IS DISTINCT FROM 'object' OR jsonb_typeof(p_dupa) IS DISTINCT FROM 'object' OR jsonb_typeof(p_ev) IS DISTINCT FROM 'object'
-     OR (SELECT array_agg(k ORDER BY k COLLATE "C") FROM jsonb_object_keys(p_dupa) k) IS DISTINCT FROM ARRAY['atribute','depozit_id','locatie_tip','stare','tronson_id']
-     OR (SELECT array_agg(k ORDER BY k COLLATE "C") FROM jsonb_object_keys(p_ev) k) IS DISTINCT FROM ARRAY['document_id','motiv','ora_tableta','storno_de','tip']
-     OR v_tip IS NULL OR v_tip NOT IN ('livrare','corectie','storno')
-     OR coalesce(p_ev ->> 'document_id', '') !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-     OR jsonb_typeof(p_ev -> 'motiv') IS DISTINCT FROM 'string' OR char_length(p_ev ->> 'motiv') NOT BETWEEN 3 AND 1000
-     OR (v_tip = 'storno') <> (jsonb_typeof(p_ev -> 'storno_de') = 'number') THEN
-    RAISE EXCEPTION 'parametri_invalizi';
-  END IF;
+  v_t := public.fn_izo_avize_istorice_tinta(p_lot, p_bucata, p_op);
+  v_dupa_in := v_t -> 'dupa'; v_ev_in := v_t -> 'ev'; v_tip := v_ev_in ->> 'tip';
   -- marcajul scriitorului (fn_izo_garda_scriitor), legat de tranzacție; se golește la final
   PERFORM set_config('izo.registru_tx', txid_current()::text, true);
   SELECT b.* INTO v_b FROM public.magazie_bucati b WHERE b.id = p_bucata FOR UPDATE NOWAIT;
-  IF NOT FOUND OR to_jsonb(v_b) IS DISTINCT FROM p_inainte THEN RAISE EXCEPTION 'bucata_schimbata'; END IF;
+  IF NOT FOUND OR to_jsonb(v_b) IS DISTINCT FROM v_t -> 'inainte' THEN RAISE EXCEPTION 'bucata_schimbata'; END IF;
   v_atr := coalesce(v_b.atribute, '{}'::jsonb);
-  v_atr_nou := CASE WHEN jsonb_typeof(p_dupa -> 'atribute') = 'object' THEN p_dupa -> 'atribute' END;
+  v_atr_nou := CASE WHEN jsonb_typeof(v_dupa_in -> 'atribute') = 'object' THEN v_dupa_in -> 'atribute' END;
+  -- tranzițiile permise (a doua plasă, independentă de calculul țintei)
   IF v_tip = 'livrare' THEN
-    -- A: din depozit pe tronson; atributele primesc DOAR depozitul de origine (= depozitul de acum) și eticheta {nr, data}
     IF v_b.stare NOT IN ('sosit','receptionat','retur') OR v_b.locatie_tip IS DISTINCT FROM 'depozit' OR v_b.depozit_id IS NULL OR v_b.tronson_id IS NOT NULL
-       OR p_dupa ->> 'stare' IS DISTINCT FROM 'pe_tronson' OR p_dupa ->> 'locatie_tip' IS DISTINCT FROM 'tronson'
-       OR p_dupa -> 'depozit_id' IS DISTINCT FROM 'null'::jsonb OR jsonb_typeof(p_dupa -> 'tronson_id') IS DISTINCT FROM 'number'
+       OR v_dupa_in ->> 'stare' IS DISTINCT FROM 'pe_tronson' OR v_dupa_in ->> 'locatie_tip' IS DISTINCT FROM 'tronson'
+       OR v_dupa_in -> 'depozit_id' IS DISTINCT FROM 'null'::jsonb OR jsonb_typeof(v_dupa_in -> 'tronson_id') IS DISTINCT FROM 'number'
        OR v_atr_nou IS NULL OR v_atr ? 'aviz_iesire'
        OR (v_atr_nou - ARRAY['aviz_iesire','depozit_origine_id']) IS DISTINCT FROM (v_atr - ARRAY['aviz_iesire','depozit_origine_id'])
        OR v_atr_nou -> 'depozit_origine_id' IS DISTINCT FROM to_jsonb(v_b.depozit_id)
-       OR (SELECT array_agg(k ORDER BY k COLLATE "C") FROM jsonb_object_keys(CASE WHEN jsonb_typeof(v_atr_nou -> 'aviz_iesire') = 'object' THEN v_atr_nou -> 'aviz_iesire' ELSE '{}'::jsonb END) k)
-          IS DISTINCT FROM ARRAY['data','nr'] THEN
+       OR jsonb_typeof(v_atr_nou -> 'aviz_iesire' -> 'nr') IS DISTINCT FROM 'string' OR jsonb_typeof(v_atr_nou -> 'aviz_iesire' -> 'data') IS DISTINCT FROM 'string'
+       OR (v_atr_nou -> 'aviz_iesire') - ARRAY['nr','data'] IS DISTINCT FROM '{}'::jsonb THEN
       RAISE EXCEPTION 'tranzitie_invalida';
     END IF;
   ELSIF v_tip = 'corectie' THEN
-    -- B: rămâne pe tronson; se schimbă doar tronsonul și / sau nr / data etichetei (restul atributelor și al etichetei identice); ceva trebuie să se schimbe
     IF v_b.stare IS DISTINCT FROM 'pe_tronson' OR v_b.locatie_tip IS DISTINCT FROM 'tronson' OR v_b.depozit_id IS NOT NULL
-       OR p_dupa ->> 'stare' IS DISTINCT FROM 'pe_tronson' OR p_dupa ->> 'locatie_tip' IS DISTINCT FROM 'tronson'
-       OR p_dupa -> 'depozit_id' IS DISTINCT FROM 'null'::jsonb OR jsonb_typeof(p_dupa -> 'tronson_id') IS DISTINCT FROM 'number'
+       OR v_dupa_in ->> 'stare' IS DISTINCT FROM 'pe_tronson' OR v_dupa_in ->> 'locatie_tip' IS DISTINCT FROM 'tronson'
+       OR v_dupa_in -> 'depozit_id' IS DISTINCT FROM 'null'::jsonb OR jsonb_typeof(v_dupa_in -> 'tronson_id') IS DISTINCT FROM 'number'
        OR v_atr_nou IS NULL OR jsonb_typeof(v_atr -> 'aviz_iesire') IS DISTINCT FROM 'object' OR jsonb_typeof(v_atr_nou -> 'aviz_iesire') IS DISTINCT FROM 'object'
+       OR jsonb_typeof(v_atr_nou -> 'aviz_iesire' -> 'nr') IS DISTINCT FROM 'string'
        OR (v_atr_nou - 'aviz_iesire') IS DISTINCT FROM (v_atr - 'aviz_iesire')
        OR ((v_atr_nou -> 'aviz_iesire') - ARRAY['nr','data']) IS DISTINCT FROM ((v_atr -> 'aviz_iesire') - ARRAY['nr','data'])
-       OR (p_dupa -> 'tronson_id' = to_jsonb(v_b.tronson_id) AND v_atr_nou = v_atr) THEN
+       OR (v_dupa_in -> 'tronson_id' = to_jsonb(v_b.tronson_id) AND v_atr_nou = v_atr) THEN
       RAISE EXCEPTION 'tranzitie_invalida';
     END IF;
-  ELSE
-    -- storno: inversul EXACT al unui eveniment al aceluiași lot, pe aceeași bucată, cu rândul neschimbat de atunci (imaginea „dupa” a mișcării)
-    SELECT e.* INTO v_e FROM public.magazie_bucati_evenimente e WHERE e.id = (p_ev ->> 'storno_de')::bigint;
-    SELECT m.* INTO v_m FROM public.magazie_bucati_miscari m WHERE m.eveniment_id = v_e.id AND m.bucata_id = p_bucata;
-    IF v_e.id IS NULL OR v_e.tip NOT IN ('livrare','corectie') OR v_e.document_tip IS DISTINCT FROM 'izo_aviz_istoric'
-       OR v_e.document_id IS DISTINCT FROM p_ev ->> 'document_id' OR v_m.id IS NULL OR v_m.dupa IS DISTINCT FROM to_jsonb(v_b)
-       OR EXISTS (SELECT 1 FROM public.magazie_bucati_miscari m2 WHERE m2.bucata_id = p_bucata AND m2.id > v_m.id)
-       OR p_dupa IS DISTINCT FROM jsonb_build_object('stare', v_m.inainte -> 'stare', 'locatie_tip', v_m.inainte -> 'locatie_tip',
-                                                     'depozit_id', v_m.inainte -> 'depozit_id', 'tronson_id', v_m.inainte -> 'tronson_id',
-                                                     'atribute', v_m.inainte -> 'atribute') THEN
-      RAISE EXCEPTION 'storno_invalid';
-    END IF;
+  ELSIF v_tip IS DISTINCT FROM 'storno' THEN
+    RAISE EXCEPTION 'tranzitie_invalida';
   END IF;
   UPDATE public.magazie_bucati b
-     SET stare = p_dupa ->> 'stare', locatie_tip = p_dupa ->> 'locatie_tip', depozit_id = (p_dupa ->> 'depozit_id')::integer,
-         tronson_id = (p_dupa ->> 'tronson_id')::bigint, atribute = CASE WHEN jsonb_typeof(p_dupa -> 'atribute') = 'null' THEN NULL ELSE p_dupa -> 'atribute' END,
+     SET stare = v_dupa_in ->> 'stare', locatie_tip = v_dupa_in ->> 'locatie_tip', depozit_id = (v_dupa_in ->> 'depozit_id')::integer,
+         tronson_id = (v_dupa_in ->> 'tronson_id')::bigint, atribute = CASE WHEN jsonb_typeof(v_dupa_in -> 'atribute') = 'null' THEN NULL ELSE v_dupa_in -> 'atribute' END,
          server_ver = nextval('public.izo_server_ver_seq'), updated_at = clock_timestamp()
    WHERE b.id = p_bucata AND b.server_ver = v_b.server_ver;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   IF v_n <> 1 THEN RAISE EXCEPTION 'bucata_schimbata'; END IF;
   SELECT to_jsonb(b) INTO v_dupa FROM public.magazie_bucati b WHERE b.id = p_bucata;
   INSERT INTO public.magazie_bucati_evenimente (tip, proiect_id, document_tip, document_id, storno_de_eveniment_id, motiv, aplicat_rol, ora_server, ora_tableta, server_ver)
-  VALUES (v_tip, v_b.proiect_id, 'izo_aviz_istoric', p_ev ->> 'document_id', (p_ev ->> 'storno_de')::bigint, btrim(p_ev ->> 'motiv'), 'izo_registru_writer',
-          clock_timestamp(), (p_ev ->> 'ora_tableta')::timestamptz, nextval('public.izo_server_ver_seq'))
+  VALUES (v_tip, v_b.proiect_id, 'izo_aviz_istoric', p_lot::text, (v_ev_in ->> 'storno_de')::bigint, btrim(v_ev_in ->> 'motiv'), 'izo_registru_writer',
+          clock_timestamp(), (v_ev_in ->> 'ora_tableta')::timestamptz, nextval('public.izo_server_ver_seq'))
   RETURNING id INTO v_ev;
   INSERT INTO public.magazie_bucati_miscari (eveniment_id, proiect_id, bucata_id, rol, stare_inainte, stare_dupa, din_loc, in_loc, lungime_mm, inainte, dupa, server_ver)
   VALUES (v_ev, v_b.proiect_id, p_bucata, CASE WHEN v_tip = 'livrare' THEN 'mutat' ELSE 'corectat' END, v_b.stare, v_dupa ->> 'stare',
@@ -410,29 +487,34 @@ BEGIN
   RETURN jsonb_build_object('eveniment_id', v_ev, 'miscare_id', v_mis, 'dupa', v_dupa);
 END $f$;
 
--- ─────────── 4. aplicarea și revenirea unui lot (owner postgres, doar sesiune postgres directă) ───────────
+-- ─────────── 5. aplicarea și revenirea unui lot (owner postgres, doar sesiune postgres directă) ───────────
 -- Ordinea lock-urilor (L01 / L06), aceeași în aplicare și în revenire, TOATE fără așteptare (NOWAIT / try): lotul nu așteaptă niciodată, deci nu
---   poate intra într-un ciclu cu căile existente; ocupat = 55P03, nimic schimbat (se reîncearcă mai târziu):
+--   poate intra într-un ciclu cu căile existente; ocupat = 55P03, nimic schimbat (se reîncearcă mai târziu). Jakarinos r1 P1-1: fiecare tabel se
+--   blochează DIN PRIMA în modul cel mai puternic de care are nevoie tranzacția (fără upgrade ulterior care ar putea aștepta):
 --   (1) livrarea migrărilor, partajat (try) → porțile verzi (nu se pot schimba fără o livrare, exclusă de lock-ul de la 1);
---   (2) staging SHARE ROW EXCLUSIVE (două aplicări nu se suprapun; rândurile nu se schimbă) → rândul lotului FOR UPDATE;
---   (3) mulțimile care decid rezultatul, SHARE (oprește orice INSERT / UPDATE / DELETE concurent, inclusiv rânduri noi): registrul (magazie_bucati),
---       seriile și avizele ERP, rezervările, declarațiile, bucățile declarate, capetele de sudură, pachetele și rândurile lor;
+--   (2) staging SHARE ROW EXCLUSIVE (două loturi nu se suprapun; rândurile nu se schimbă; UPDATE-ul lotului nu mai așteaptă) → rândul lotului FOR UPDATE;
+--   (3) tabelele scrise: magazie_bucati și izo_avize_serii SHARE ROW EXCLUSIVE (îngheață scrierile altora ȘI acoperă propriul UPDATE: niciun SHARE
+--       străin nu poate coexista), magazie_bucati_evenimente / _miscari ROW EXCLUSIVE (INSERT-urile); mulțimile care decid, doar citite, SHARE:
+--       avizele ERP, rezervările, declarațiile, bucățile declarate, capetele de sudură, pachetele și rândurile lor; tabelele citite prin FK /
+--       FOR SHARE (proiecte, tronsoane, depozite, configurația proiectului, documentele de intrare) ROW SHARE (lock-ul de tabel al SELECT … FOR SHARE);
 --   (4) proiectul: lock-ul consultativ EXCLUSIV (73010, proiect) al funcțiilor registrului (try) → rândul proiectului FOR SHARE;
---   (5) tronsoanele (așteptate + țintă) și depozitele FOR SHARE, ORDER BY id (FK-urile scrierii nu mai așteaptă) → seriile FOR UPDATE → bucățile FOR UPDATE, ORDER BY id.
---   Lock-urile implicite ale scrierii (FK spre proiect / tronson / bucată / eveniment, garda pe bucăți cu lock-ul 73010 partajat) cad pe obiecte deja
---   ținute de această tranzacție.
+--   (5) tronsoanele (așteptate + țintă) și depozitele FOR SHARE, ORDER BY id → seriile FOR UPDATE → bucățile FOR UPDATE, ORDER BY id;
+--       la revenire și evenimentele lotului FOR SHARE (FK-ul storno-ului).
+--   Lock-urile implicite ale scrierii (FK spre proiect / tronson / bucată / eveniment, garda pe bucăți cu lock-ul 73010 partajat) cad pe obiecte
+--   deja ținute; plasa: lock_timeout = 1 s pe funcții (o așteptare neprevăzută devine 55P03, nu blocaj).
 CREATE FUNCTION public.fn_izo_avize_istorice_aplica(p_lot uuid, p_sha text) RETURNS jsonb
-LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp SET "TimeZone" TO 'UTC' AS $f$
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp SET "TimeZone" TO 'UTC' SET lock_timeout TO '1s' AS $f$
 DECLARE
-  v_l public.izo_avize_istorice_loturi; v_r public.izo_avize_istorice_randuri; v_c public.izo_avize_istorice_contoare; v_b public.magazie_bucati;
-  v_sha text; v_ab text; v_nab integer; v_lipsa text[]; v_dupa jsonb; v_atr jsonb; v_et text; v_res jsonb; v_evs jsonb := '[]'::jsonb;
-  v_cont jsonb := '[]'::jsonb; v_max integer; v_s public.izo_avize_serii; v_n integer; v_cfg text;
+  v_l public.izo_avize_istorice_loturi; v_r public.izo_avize_istorice_randuri; v_c public.izo_avize_istorice_contoare;
+  v_sha text; v_ab text; v_nab integer; v_lipsa text[]; v_res jsonb; v_evs jsonb := '[]'::jsonb; v_leg jsonb := '{}'::jsonb;
+  v_cont jsonb := '[]'::jsonb; v_max integer; v_s public.izo_avize_serii; v_n integer;
 BEGIN
   IF session_user IS DISTINCT FROM 'postgres' THEN RAISE EXCEPTION 'fara_drept' USING ERRCODE = '42501'; END IF;
   IF current_setting('transaction_isolation') <> 'read committed' THEN RAISE EXCEPTION 'READ COMMITTED' USING ERRCODE = '25001'; END IF;
   IF p_lot IS NULL OR p_sha IS NULL OR p_sha !~ '^[0-9a-f]{64}$' THEN RAISE EXCEPTION 'parametri_invalizi'; END IF;
   IF coalesce(current_setting('izo.montaj_ctx', true), '') <> '' OR coalesce(current_setting('izo.receptie_ctx', true), '') <> ''
-     OR coalesce(current_setting('izo.registru_tx', true), '') <> '' OR coalesce(current_setting('izo.corectie_ctx', true), '') <> '' THEN
+     OR coalesce(current_setting('izo.registru_tx', true), '') <> '' OR coalesce(current_setting('izo.corectie_ctx', true), '') <> ''
+     OR coalesce(current_setting('izo.avize_istorice_ctx', true), '') <> '' THEN
     RAISE EXCEPTION 'context_ocupat' USING ERRCODE = '42501';
   END IF;
   -- (1)
@@ -449,8 +531,12 @@ BEGIN
   IF v_l.stare = 'aplicat' THEN RETURN v_l.rezultat || jsonb_build_object('duplicat', true); END IF;
   IF v_l.stare <> 'incarcat' THEN RAISE EXCEPTION 'lot_%', v_l.stare; END IF;
   -- (3)
-  LOCK TABLE public.magazie_bucati, public.izo_avize_serii, public.izo_avize_iesire, public.izo_rezervari, public.izo_declaratii,
-             public.izo_bucati_declarate, public.izo_suduri_capete, public.executie_pachete_lansare, public.executie_tevi IN SHARE MODE NOWAIT;
+  LOCK TABLE public.magazie_bucati, public.izo_avize_serii IN SHARE ROW EXCLUSIVE MODE NOWAIT;
+  LOCK TABLE public.magazie_bucati_evenimente, public.magazie_bucati_miscari IN ROW EXCLUSIVE MODE NOWAIT;
+  LOCK TABLE public.izo_avize_iesire, public.izo_rezervari, public.izo_declaratii, public.izo_bucati_declarate, public.izo_suduri_capete,
+             public.executie_pachete_lansare, public.executie_tevi IN SHARE MODE NOWAIT;
+  LOCK TABLE public.executie_proiecte, public.executie_tronsoane, public.logistica_depozite, public.izo_proiect_config, public.izo_documente_intrare
+    IN ROW SHARE MODE NOWAIT;
   -- (4)
   IF NOT pg_try_advisory_xact_lock(73010, v_l.proiect_id::integer) THEN RAISE EXCEPTION 'proiect_ocupat' USING ERRCODE = '55P03'; END IF;
   PERFORM 1 FROM public.executie_proiecte p WHERE p.id = v_l.proiect_id FOR SHARE NOWAIT;
@@ -468,27 +554,13 @@ BEGIN
   SELECT count(*), string_agg(a.o_ordine || ':' || coalesce(a.o_bucata_id::text, '-') || ':' || a.o_abatere, ', ' ORDER BY a.o_ordine, a.o_abatere)
     INTO v_nab, v_ab FROM (SELECT * FROM public.fn_izo_avize_istorice_abateri(p_lot) LIMIT 200) a;
   IF v_nab > 0 THEN RAISE EXCEPTION 'abateri (% , primele 200): %', v_nab, v_ab; END IF;
-  -- izo_tronson_config nu se citește și nu se scrie: amprenta lui înainte = după (postcondiție)
-  SELECT md5(coalesce(string_agg(to_jsonb(c)::text, chr(10) ORDER BY c.tronson_id), '')) INTO v_cfg FROM public.izo_tronson_config c;
-  -- scrierile, în ordinea rândurilor; o bucată = un eveniment
+  -- scrierile, în ordinea rândurilor; o bucată = un eveniment; ținta o calculează scriitorul din lot (contextul de mai jos + lock-ul proiectului)
+  PERFORM set_config('izo.avize_istorice_ctx', txid_current()::text || '|' || p_lot::text || '|aplica', true);
   FOR v_r IN SELECT r.* FROM public.izo_avize_istorice_randuri r WHERE r.lot_id = p_lot ORDER BY r.ordine LOOP
-    SELECT b.* INTO v_b FROM public.magazie_bucati b WHERE b.id = v_r.bucata_id;
-    v_et := public.fn_izo_avize_istorice_eticheta(v_r.aviz_serie, v_r.aviz_numar);
-    IF v_l.tip = 'A' THEN
-      v_atr := coalesce(v_b.atribute, '{}'::jsonb) || jsonb_build_object('depozit_origine_id', v_b.depozit_id,
-                                                                         'aviz_iesire', jsonb_build_object('nr', v_et, 'data', to_char(v_r.aviz_data, 'YYYY-MM-DD')));
-      v_dupa := jsonb_build_object('stare', 'pe_tronson', 'locatie_tip', 'tronson', 'depozit_id', NULL, 'tronson_id', v_r.tronson_nou, 'atribute', v_atr);
-    ELSE
-      v_atr := CASE WHEN v_r.schimba IN ('aviz','tronson_aviz')
-                    THEN jsonb_set(v_b.atribute, '{aviz_iesire}', (v_b.atribute -> 'aviz_iesire') || jsonb_build_object('nr', v_et, 'data', to_char(v_r.aviz_data, 'YYYY-MM-DD')))
-                    ELSE v_b.atribute END;
-      v_dupa := jsonb_build_object('stare', 'pe_tronson', 'locatie_tip', 'tronson', 'depozit_id', NULL, 'tronson_id', v_r.tronson_nou, 'atribute', v_atr);
-    END IF;
-    v_res := public.fn_izo_avize_istorice_scrie(v_b.id, to_jsonb(v_b), v_dupa,
-               jsonb_build_object('tip', CASE WHEN v_l.tip = 'A' THEN 'livrare' ELSE 'corectie' END, 'document_id', p_lot::text,
-                                  'motiv', v_r.motiv, 'ora_tableta', (v_r.aviz_data::timestamp AT TIME ZONE 'Europe/Bucharest'), 'storno_de', NULL));
-    v_evs := v_evs || jsonb_build_array(jsonb_build_object('ordine', v_r.ordine, 'bucata_id', v_b.id, 'eveniment_id', v_res -> 'eveniment_id'));
+    v_res := public.fn_izo_avize_istorice_scrie(p_lot, v_r.bucata_id, 'aplica');
+    v_evs := v_evs || jsonb_build_array(jsonb_build_object('ordine', v_r.ordine, 'bucata_id', v_r.bucata_id, 'eveniment_id', v_res -> 'eveniment_id'));
   END LOOP;
+  PERFORM set_config('izo.avize_istorice_ctx', '', true);
   -- contoarele (doar A): exact asteptat → max importat (CAS pe valoarea așteptată; niciodată în jos)
   FOR v_c IN SELECT c.* FROM public.izo_avize_istorice_contoare c WHERE c.lot_id = p_lot ORDER BY c.serie COLLATE "C" LOOP
     SELECT max(r.aviz_numar) INTO v_max FROM public.izo_avize_istorice_randuri r WHERE r.lot_id = p_lot AND r.aviz_serie = v_c.serie;
@@ -499,7 +571,7 @@ BEGIN
     IF v_n <> 1 THEN RAISE EXCEPTION 'contor_schimbat:%', v_c.serie; END IF;
     v_cont := v_cont || jsonb_build_array(jsonb_build_object('serie', v_c.serie, 'inainte', v_c.ultim_nr_asteptat, 'dupa', v_s.ultim_nr, 'actualizat_la', v_s.actualizat_la));
   END LOOP;
-  -- postcondiții: fiecare bucată exact la țintă, un eveniment + o mișcare pe bucată, contoarele la max, configurația fluxului neatinsă
+  -- postcondiții: fiecare bucată exact la țintă, un eveniment + o mișcare pe bucată
   IF EXISTS (SELECT 1 FROM public.izo_avize_istorice_randuri r JOIN public.magazie_bucati b ON b.id = r.bucata_id WHERE r.lot_id = p_lot
               -- eticheta țintă = cea de pe hârtie (la „tronson” e chiar eticheta de azi: CHECK-ul rândului)
               AND (b.stare IS DISTINCT FROM 'pe_tronson' OR b.locatie_tip IS DISTINCT FROM 'tronson' OR b.depozit_id IS NOT NULL OR b.tronson_id IS DISTINCT FROM r.tronson_nou
@@ -508,12 +580,15 @@ BEGIN
         IS DISTINCT FROM (SELECT count(*) FROM public.izo_avize_istorice_randuri r WHERE r.lot_id = p_lot)
      OR EXISTS (SELECT 1 FROM public.izo_avize_istorice_randuri r WHERE r.lot_id = p_lot AND (SELECT count(*) FROM public.magazie_bucati_miscari m
                  JOIN public.magazie_bucati_evenimente e ON e.id = m.eveniment_id WHERE m.bucata_id = r.bucata_id AND e.document_tip = 'izo_aviz_istoric'
-                 AND e.document_id = p_lot::text) <> 1)
-     OR v_cfg IS DISTINCT FROM (SELECT md5(coalesce(string_agg(to_jsonb(c)::text, chr(10) ORDER BY c.tronson_id), '')) FROM public.izo_tronson_config c) THEN
+                 AND e.document_id = p_lot::text) <> 1) THEN
     RAISE EXCEPTION 'postconditie';
   END IF;
+  -- Jakarinos r1 P1-3: legăturile fiecărei bucăți la import (rezervări, declarații, suduri, descendenți, pachete, avize ERP, fișa); revenirea
+  -- refuză dacă s-au schimbat (o declarație / rezervare făcută după import n-ar lăsa urmă în imaginea rândului)
+  SELECT coalesce(jsonb_object_agg(r.bucata_id::text, public.fn_izo_avize_istorice_legaturi(r.bucata_id)), '{}'::jsonb) INTO v_leg
+    FROM public.izo_avize_istorice_randuri r WHERE r.lot_id = p_lot;
   v_res := jsonb_build_object('lot', p_lot, 'tip', v_l.tip, 'sha256', v_sha, 'bucati', jsonb_array_length(v_evs), 'evenimente', v_evs,
-                              'contoare', v_cont, 'aplicat_la', clock_timestamp());
+                              'contoare', v_cont, 'legaturi', v_leg, 'aplicat_la', clock_timestamp());
   UPDATE public.izo_avize_istorice_loturi l SET stare = 'aplicat', aplicat_la = clock_timestamp(), rezultat = v_res WHERE l.id = p_lot AND l.stare = 'incarcat';
   GET DIAGNOSTICS v_n = ROW_COUNT;
   IF v_n <> 1 THEN RAISE EXCEPTION 'lot_schimbat'; END IF;
@@ -521,13 +596,13 @@ BEGIN
 END $f$;
 
 -- revenirea DATELOR unui lot aplicat: evenimente „storno” inverse, cu valorile EXACTE de dinainte (imaginea „inainte” a mișcării); refuză dacă
--- vreo bucată s-a schimbat după import (rândul ≠ imaginea „dupa” sau o mișcare ulterioară). Contoarele NU coboară: numerele de pe hârtie rămân
--- consumate (un aviz ERP nou nu le poate reemite).
+-- vreo bucată s-a schimbat după import (rândul ≠ imaginea „dupa”, o mișcare ulterioară sau legăturile ei schimbate). Contoarele NU coboară:
+-- numerele de pe hârtie rămân consumate (un aviz ERP nou nu le poate reemite).
 CREATE FUNCTION public.fn_izo_avize_istorice_revino(p_lot uuid, p_sha text, p_motiv text) RETURNS jsonb
-LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp SET "TimeZone" TO 'UTC' AS $f$
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp SET "TimeZone" TO 'UTC' SET lock_timeout TO '1s' AS $f$
 DECLARE
-  v_l public.izo_avize_istorice_loturi; v_r public.izo_avize_istorice_randuri; v_b public.magazie_bucati; v_e public.magazie_bucati_evenimente;
-  v_m public.magazie_bucati_miscari; v_sha text; v_lipsa text[]; v_ab text[] := '{}'::text[]; v_res jsonb; v_evs jsonb := '[]'::jsonb; v_n integer;
+  v_l public.izo_avize_istorice_loturi; v_r public.izo_avize_istorice_randuri; v_b public.magazie_bucati; v_m public.magazie_bucati_miscari;
+  v_sha text; v_lipsa text[]; v_ab text[] := '{}'::text[]; v_res jsonb; v_evs jsonb := '[]'::jsonb; v_n integer;
   v_motiv text := btrim(p_motiv);
 BEGIN
   IF session_user IS DISTINCT FROM 'postgres' THEN RAISE EXCEPTION 'fara_drept' USING ERRCODE = '42501'; END IF;
@@ -536,7 +611,8 @@ BEGIN
     RAISE EXCEPTION 'parametri_invalizi';
   END IF;
   IF coalesce(current_setting('izo.montaj_ctx', true), '') <> '' OR coalesce(current_setting('izo.receptie_ctx', true), '') <> ''
-     OR coalesce(current_setting('izo.registru_tx', true), '') <> '' OR coalesce(current_setting('izo.corectie_ctx', true), '') <> '' THEN
+     OR coalesce(current_setting('izo.registru_tx', true), '') <> '' OR coalesce(current_setting('izo.corectie_ctx', true), '') <> ''
+     OR coalesce(current_setting('izo.avize_istorice_ctx', true), '') <> '' THEN
     RAISE EXCEPTION 'context_ocupat' USING ERRCODE = '42501';
   END IF;
   -- aceeași ordine de lock-uri ca aplicarea (vezi comentariul de deasupra lui fn_izo_avize_istorice_aplica), toate NOWAIT / try
@@ -553,8 +629,12 @@ BEGIN
     RETURN (v_l.rezultat -> 'revenire') || jsonb_build_object('duplicat', true);
   END IF;
   IF v_l.stare <> 'aplicat' THEN RAISE EXCEPTION 'lot_neaplicat'; END IF;
-  LOCK TABLE public.magazie_bucati, public.izo_avize_serii, public.izo_avize_iesire, public.izo_rezervari, public.izo_declaratii,
-             public.izo_bucati_declarate, public.izo_suduri_capete, public.executie_pachete_lansare, public.executie_tevi IN SHARE MODE NOWAIT;
+  LOCK TABLE public.magazie_bucati, public.izo_avize_serii IN SHARE ROW EXCLUSIVE MODE NOWAIT;
+  LOCK TABLE public.magazie_bucati_evenimente, public.magazie_bucati_miscari IN ROW EXCLUSIVE MODE NOWAIT;
+  LOCK TABLE public.izo_avize_iesire, public.izo_rezervari, public.izo_declaratii, public.izo_bucati_declarate, public.izo_suduri_capete,
+             public.executie_pachete_lansare, public.executie_tevi IN SHARE MODE NOWAIT;
+  LOCK TABLE public.executie_proiecte, public.executie_tronsoane, public.logistica_depozite, public.izo_proiect_config, public.izo_documente_intrare
+    IN ROW SHARE MODE NOWAIT;
   IF NOT pg_try_advisory_xact_lock(73010, v_l.proiect_id::integer) THEN RAISE EXCEPTION 'proiect_ocupat' USING ERRCODE = '55P03'; END IF;
   PERFORM 1 FROM public.executie_proiecte p WHERE p.id = v_l.proiect_id FOR SHARE NOWAIT;
   PERFORM 1 FROM public.executie_tronsoane t WHERE t.id IN (SELECT r.tronson_nou FROM public.izo_avize_istorice_randuri r WHERE r.lot_id = p_lot
@@ -564,7 +644,9 @@ BEGIN
     ORDER BY d.id FOR SHARE NOWAIT;
   PERFORM 1 FROM public.magazie_bucati b WHERE b.id IN (SELECT r.bucata_id FROM public.izo_avize_istorice_randuri r WHERE r.lot_id = p_lot)
     ORDER BY b.id FOR UPDATE NOWAIT;
-  -- verificarea completă ÎNAINTEA primei scrieri (tot sau nimic): fiecare bucată are exact un efect al lotului, nestornat, și e neschimbată de atunci
+  PERFORM 1 FROM public.magazie_bucati_evenimente e WHERE e.document_tip = 'izo_aviz_istoric' AND e.document_id = p_lot::text ORDER BY e.id FOR SHARE NOWAIT;
+  -- verificarea completă ÎNAINTEA primei scrieri (tot sau nimic): fiecare bucată are exact un efect al lotului, nestornat, e neschimbată de atunci
+  -- și are aceleași legături ca la import (Jakarinos r1 P1-3)
   FOR v_r IN SELECT r.* FROM public.izo_avize_istorice_randuri r WHERE r.lot_id = p_lot ORDER BY r.ordine LOOP
     SELECT count(*) INTO v_n FROM public.magazie_bucati_miscari m JOIN public.magazie_bucati_evenimente e ON e.id = m.eveniment_id
      WHERE m.bucata_id = v_r.bucata_id AND e.document_tip = 'izo_aviz_istoric' AND e.document_id = p_lot::text AND e.tip IN ('livrare','corectie');
@@ -576,18 +658,19 @@ BEGIN
     IF to_jsonb(v_b) IS DISTINCT FROM v_m.dupa OR EXISTS (SELECT 1 FROM public.magazie_bucati_miscari m2 WHERE m2.bucata_id = v_r.bucata_id AND m2.id > v_m.id) THEN
       v_ab := v_ab || (v_r.ordine || ':schimbata_dupa_import');
     END IF;
+    IF public.fn_izo_avize_istorice_legaturi(v_r.bucata_id) IS DISTINCT FROM (v_l.rezultat -> 'legaturi' ->> v_r.bucata_id::text) THEN
+      v_ab := v_ab || (v_r.ordine || ':legaturi_schimbate_dupa_import');
+    END IF;
   END LOOP;
   IF cardinality(v_ab) > 0 THEN RAISE EXCEPTION 'revenire refuzata (%): %', cardinality(v_ab), array_to_string(v_ab[1:200], ', '); END IF;
+  -- motivul revenirii e scris pe lot ÎNAINTEA scrierilor (ținta storno-ului îl citește de acolo), în aceeași tranzacție
+  UPDATE public.izo_avize_istorice_loturi l SET revenire_motiv_cerut = v_motiv WHERE l.id = p_lot AND l.stare = 'aplicat';
+  PERFORM set_config('izo.avize_istorice_ctx', txid_current()::text || '|' || p_lot::text || '|revino', true);
   FOR v_r IN SELECT r.* FROM public.izo_avize_istorice_randuri r WHERE r.lot_id = p_lot ORDER BY r.ordine LOOP
-    SELECT m.* INTO v_m FROM public.magazie_bucati_miscari m JOIN public.magazie_bucati_evenimente e ON e.id = m.eveniment_id
-     WHERE m.bucata_id = v_r.bucata_id AND e.document_tip = 'izo_aviz_istoric' AND e.document_id = p_lot::text AND e.tip IN ('livrare','corectie');
-    SELECT b.* INTO v_b FROM public.magazie_bucati b WHERE b.id = v_r.bucata_id;
-    v_res := public.fn_izo_avize_istorice_scrie(v_b.id, to_jsonb(v_b),
-               jsonb_build_object('stare', v_m.inainte -> 'stare', 'locatie_tip', v_m.inainte -> 'locatie_tip', 'depozit_id', v_m.inainte -> 'depozit_id',
-                                  'tronson_id', v_m.inainte -> 'tronson_id', 'atribute', v_m.inainte -> 'atribute'),
-               jsonb_build_object('tip', 'storno', 'document_id', p_lot::text, 'motiv', v_motiv, 'ora_tableta', NULL, 'storno_de', v_m.eveniment_id));
-    v_evs := v_evs || jsonb_build_array(jsonb_build_object('ordine', v_r.ordine, 'bucata_id', v_b.id, 'eveniment_id', v_res -> 'eveniment_id'));
+    v_res := public.fn_izo_avize_istorice_scrie(p_lot, v_r.bucata_id, 'revino');
+    v_evs := v_evs || jsonb_build_array(jsonb_build_object('ordine', v_r.ordine, 'bucata_id', v_r.bucata_id, 'eveniment_id', v_res -> 'eveniment_id'));
   END LOOP;
+  PERFORM set_config('izo.avize_istorice_ctx', '', true);
   -- postcondiții: fiecare bucată are exact câmpurile de dinainte de import (stare, loc, tronson, depozit, atribute)
   IF EXISTS (SELECT 1 FROM public.izo_avize_istorice_randuri r JOIN public.magazie_bucati b ON b.id = r.bucata_id
                JOIN public.magazie_bucati_miscari m ON m.bucata_id = r.bucata_id JOIN public.magazie_bucati_evenimente e ON e.id = m.eveniment_id
@@ -600,7 +683,7 @@ BEGIN
   END IF;
   v_res := jsonb_build_object('lot', p_lot, 'bucati', jsonb_array_length(v_evs), 'evenimente', v_evs, 'revenit_la', clock_timestamp(),
                               'contoare', 'neschimbate (numerele de pe hartie raman consumate)');
-  UPDATE public.izo_avize_istorice_loturi l SET stare = 'revenit', revenit_la = clock_timestamp(), revenire_motiv = v_motiv,
+  UPDATE public.izo_avize_istorice_loturi l SET stare = 'revenit', revenit_la = clock_timestamp(), revenire_motiv = v_motiv, revenire_motiv_cerut = NULL,
          rezultat = l.rezultat || jsonb_build_object('revenire', v_res)
    WHERE l.id = p_lot AND l.stare = 'aplicat';
   GET DIAGNOSTICS v_n = ROW_COUNT;
@@ -608,26 +691,29 @@ BEGIN
   RETURN v_res || jsonb_build_object('duplicat', false);
 END $f$;
 
--- ─────────── 5. drepturi: nimic pentru PUBLIC / API; scrierea bucății = scriitorul registrului, executată doar de postgres ───────────
+-- ─────────── 6. drepturi: nimic pentru PUBLIC / API; scrierea bucății = scriitorul registrului, executată doar de postgres ───────────
 REVOKE ALL ON FUNCTION public.fn_izo_avize_istorice_eticheta(text, integer), public.fn_izo_avize_istorice_pachete(bigint),
-  public.fn_izo_avize_istorice_canonic(uuid), public.fn_izo_avize_istorice_abateri(uuid), public.fn_izo_avize_istorice_previzualizare(uuid),
-  public.fn_izo_avize_istorice_scrie(bigint, jsonb, jsonb, jsonb), public.fn_izo_avize_istorice_aplica(uuid, text),
+  public.fn_izo_avize_istorice_legaturi(bigint), public.fn_izo_avize_istorice_canonic(uuid), public.fn_izo_avize_istorice_abateri(uuid, bigint),
+  public.fn_izo_avize_istorice_previzualizare(uuid), public.fn_izo_avize_istorice_tinta(uuid, bigint, text),
+  public.fn_izo_avize_istorice_scrie(uuid, bigint, text), public.fn_izo_avize_istorice_aplica(uuid, text),
   public.fn_izo_avize_istorice_revino(uuid, text, text) FROM PUBLIC, anon, authenticated, service_role;
+-- ținta (owner postgres) o cheamă scriitorul: singurul drept nou al scriitorului
+GRANT EXECUTE ON FUNCTION public.fn_izo_avize_istorice_tinta(uuid, bigint, text) TO izo_registru_writer;
 DO $proprietar$
 BEGIN
   -- ca 20261120a (puntea privată a avizului): CREATE pe schemă doar cât durează schimbarea owner-ului; EXECUTE îl dă owner-ul nou, doar lui postgres
   GRANT CREATE ON SCHEMA public TO izo_registru_writer;
-  ALTER FUNCTION public.fn_izo_avize_istorice_scrie(bigint, jsonb, jsonb, jsonb) OWNER TO izo_registru_writer;
+  ALTER FUNCTION public.fn_izo_avize_istorice_scrie(uuid, bigint, text) OWNER TO izo_registru_writer;
   REVOKE CREATE ON SCHEMA public FROM izo_registru_writer;
   SET LOCAL ROLE izo_registru_writer;
-  GRANT EXECUTE ON FUNCTION public.fn_izo_avize_istorice_scrie(bigint, jsonb, jsonb, jsonb) TO postgres;
+  GRANT EXECUTE ON FUNCTION public.fn_izo_avize_istorice_scrie(uuid, bigint, text) TO postgres;
   RESET ROLE;
   IF has_schema_privilege('izo_registru_writer', 'public', 'CREATE') OR current_user IS DISTINCT FROM 'postgres' THEN
     RAISE EXCEPTION '20270229f: CREATE ramas la writer sau rolul nerestabilit';
   END IF;
 END $proprietar$;
 
--- ─────────── 6. ștampilele porților, calculate după ultima schimbare ───────────
+-- ─────────── 7. ștampilele porților, calculate după ultima schimbare ───────────
 DO $stampile$
 BEGIN
   EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_definitii() IS %L', 'porti=' || public.fn_izo_porti_definitii());
@@ -647,14 +733,16 @@ BEGIN
                    OR EXISTS (SELECT 1 FROM aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) a WHERE a.grantee = 0 OR pg_get_userbyid(a.grantee) <> 'postgres'))) THEN
     RAISE EXCEPTION '20270229f post: staging cu RLS / drepturi / politici neasteptate';
   END IF;
-  -- funcțiile: 8, cale fixă, owner-ul și DEFINER-ul cerute, EXECUTE doar postgres (+ owner-ul scriitor la scrie)
-  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_izo\_avize\_istorice\_%') <> 8
+  -- funcțiile: 10, cale fixă, owner-ul și DEFINER-ul cerute, EXECUTE doar postgres (+ scriitorul: owner la scrie, apelant la tinta)
+  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_izo\_avize\_istorice\_%') <> 10
      OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_izo\_avize\_istorice\_%'
                  AND (NOT ('search_path=public, pg_temp' = ANY (p.proconfig))
                       OR pg_get_userbyid(p.proowner) IS DISTINCT FROM CASE WHEN p.proname = 'fn_izo_avize_istorice_scrie' THEN 'izo_registru_writer' ELSE 'postgres' END
-                      OR p.prosecdef IS DISTINCT FROM (p.proname IN ('fn_izo_avize_istorice_scrie','fn_izo_avize_istorice_aplica','fn_izo_avize_istorice_revino'))
+                      OR p.prosecdef IS DISTINCT FROM (p.proname IN ('fn_izo_avize_istorice_tinta','fn_izo_avize_istorice_scrie','fn_izo_avize_istorice_aplica','fn_izo_avize_istorice_revino'))
                       OR EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
-                                  WHERE a.grantee = 0 OR pg_get_userbyid(a.grantee) NOT IN ('postgres', pg_get_userbyid(p.proowner)))
+                                  WHERE a.grantee = 0 OR (pg_get_userbyid(a.grantee) NOT IN ('postgres', pg_get_userbyid(p.proowner))
+                                                          AND NOT (p.proname = 'fn_izo_avize_istorice_tinta' AND pg_get_userbyid(a.grantee) = 'izo_registru_writer')))
+                      OR (p.proname = 'fn_izo_avize_istorice_tinta' AND NOT has_function_privilege('izo_registru_writer', p.oid, 'EXECUTE'))
                       OR NOT has_function_privilege('postgres', p.oid, 'EXECUTE')
                       OR has_function_privilege('anon', p.oid, 'EXECUTE') OR has_function_privilege('authenticated', p.oid, 'EXECUTE')
                       OR has_function_privilege('service_role', p.oid, 'EXECUTE'))) THEN

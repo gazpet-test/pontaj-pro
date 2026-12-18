@@ -18,8 +18,11 @@ const corp = (nume) => {
   expect(i, nume).toBeGreaterThan(-1)
   return MIG.slice(i, MIG.indexOf('$f$;', MIG.indexOf('$f$', i) + 3))
 }
-const FUNCTII = ['fn_izo_avize_istorice_eticheta', 'fn_izo_avize_istorice_pachete', 'fn_izo_avize_istorice_canonic', 'fn_izo_avize_istorice_abateri',
-  'fn_izo_avize_istorice_previzualizare', 'fn_izo_avize_istorice_scrie', 'fn_izo_avize_istorice_aplica', 'fn_izo_avize_istorice_revino']
+const FUNCTII = ['fn_izo_avize_istorice_eticheta', 'fn_izo_avize_istorice_pachete', 'fn_izo_avize_istorice_legaturi', 'fn_izo_avize_istorice_canonic',
+  'fn_izo_avize_istorice_abateri', 'fn_izo_avize_istorice_previzualizare', 'fn_izo_avize_istorice_tinta', 'fn_izo_avize_istorice_scrie',
+  'fn_izo_avize_istorice_aplica', 'fn_izo_avize_istorice_revino']
+const DEFINER = ['fn_izo_avize_istorice_tinta', 'fn_izo_avize_istorice_scrie', 'fn_izo_avize_istorice_aplica', 'fn_izo_avize_istorice_revino']
+const spatiu = (s) => s.replace(/\s+/g, ' ')
 
 describe('20270229f: forma livrării (runner, plafon, amprentă globală)', () => {
   it('antetul: plafonul extins + amprenta globală + manifestul; fără BEGIN / COMMIT la nivel de sus', () => {
@@ -59,7 +62,7 @@ describe('20270229f: doar mașinărie generică, fără date reale', () => {
       expect(sus).not.toMatch(/\b(INSERT\s+INTO|UPDATE\s+public\.|DELETE\s+FROM)\b/i)
     }
     // izo_tronson_config / flux_montaj: nici citit pentru decizie, nici scris (doar amprenta „neschimbat”)
-    expect(cod(MIG)).not.toMatch(/flux_montaj/)
+    expect(cod(MIG)).not.toMatch(/flux_montaj|izo_tronson_config/)
     expect(cod(MIG)).not.toMatch(/fn_izo_seteaza_flux|fn_izo_iesire_intern|fn_izo_iesire_cu_aviz/)
     expect(cod(MIG)).not.toMatch(/UPDATE\s+public\.izo_tronson_config/)
     expect(cod(MIG)).not.toMatch(/INSERT\s+INTO\s+public\.izo_avize_iesire/)
@@ -79,11 +82,11 @@ describe('20270229f: staging și drepturi', () => {
     expect(cod(MIG)).not.toMatch(/CREATE\s+POLICY/i)
     expect(cod(MIG)).not.toMatch(/GRANT[^;]*\bTO\b[^;]*\b(anon|authenticated|service_role|PUBLIC)\b/i)
   })
-  it('8 funcții, toate cu calea fixă; DEFINER doar scrie / aplica / revino; EXECUTE retras tuturor; scrie = owner scriitorul, EXECUTE doar postgres', () => {
+  it('10 funcții, toate cu calea fixă; DEFINER doar tinta / scrie / aplica / revino; EXECUTE retras tuturor; scrie = owner scriitorul; tinta doar pentru scriitor', () => {
     for (const f of FUNCTII) {
       const c = corp(f)
       expect(c, f).toMatch(/SET search_path = public, pg_temp/)
-      expect(/SECURITY DEFINER/.test(c.split('$f$')[0]), f).toBe(['fn_izo_avize_istorice_scrie', 'fn_izo_avize_istorice_aplica', 'fn_izo_avize_istorice_revino'].includes(f))
+      expect(/SECURITY DEFINER/.test(c.split('$f$')[0]), f).toBe(DEFINER.includes(f))
       expect(c, f).not.toMatch(/\bEXECUTE\b(?!\s+format\('COMMENT)/)   // fără SQL dinamic (închiderea porții E2)
     }
     const rev = MIG.slice(MIG.indexOf('REVOKE ALL ON FUNCTION public.fn_izo_avize_istorice_eticheta'), MIG.indexOf('DO $proprietar$'))
@@ -92,7 +95,9 @@ describe('20270229f: staging și drepturi', () => {
     const pr = MIG.slice(MIG.indexOf('DO $proprietar$'), MIG.indexOf('END $proprietar$'))
     expect(pr.indexOf('GRANT CREATE ON SCHEMA public TO izo_registru_writer')).toBeLessThan(pr.indexOf('OWNER TO izo_registru_writer'))
     expect(pr.indexOf('OWNER TO izo_registru_writer')).toBeLessThan(pr.indexOf('REVOKE CREATE ON SCHEMA public FROM izo_registru_writer'))
-    expect(pr).toContain('SET LOCAL ROLE izo_registru_writer;\n  GRANT EXECUTE ON FUNCTION public.fn_izo_avize_istorice_scrie(bigint, jsonb, jsonb, jsonb) TO postgres;\n  RESET ROLE;')
+    expect(pr).toContain('SET LOCAL ROLE izo_registru_writer;\n  GRANT EXECUTE ON FUNCTION public.fn_izo_avize_istorice_scrie(uuid, bigint, text) TO postgres;\n  RESET ROLE;')
+    expect(MIG).toContain('GRANT EXECUTE ON FUNCTION public.fn_izo_avize_istorice_tinta(uuid, bigint, text) TO izo_registru_writer;')
+    expect((cod(MIG).match(/GRANT EXECUTE/g) || []).length).toBe(2)
     // postcondiția: allowlist pe ACL (aclexplode), nu doar has_function_privilege
     expect(MIG).toContain("pg_get_userbyid(a.grantee) NOT IN ('postgres', pg_get_userbyid(p.proowner))")
   })
@@ -134,12 +139,16 @@ describe('20270229f: identitate, idempotență, tot sau nimic', () => {
 })
 
 describe('20270229f: ordinea lock-urilor (L01 / L06) — aceeași în aplica și revino, totul fără așteptare', () => {
+  // Jakarinos r1 P1-1: fiecare tabel direct în modul final (scrise: SHARE ROW EXCLUSIVE / ROW EXCLUSIVE; citite: SHARE; referite: ROW SHARE)
   const PASI = [
     'pg_try_advisory_xact_lock_shared(hashtext(\'gazpet.livrare_migrare\'))',
     'public.fn_izo_porti_lipsa()',
     'LOCK TABLE public.izo_avize_istorice_loturi, public.izo_avize_istorice_contoare, public.izo_avize_istorice_randuri IN SHARE ROW EXCLUSIVE MODE NOWAIT',
     'FROM public.izo_avize_istorice_loturi l WHERE l.id = p_lot FOR UPDATE NOWAIT',
-    'public.izo_bucati_declarate, public.izo_suduri_capete, public.executie_pachete_lansare, public.executie_tevi IN SHARE MODE NOWAIT',
+    'LOCK TABLE public.magazie_bucati, public.izo_avize_serii IN SHARE ROW EXCLUSIVE MODE NOWAIT',
+    'LOCK TABLE public.magazie_bucati_evenimente, public.magazie_bucati_miscari IN ROW EXCLUSIVE MODE NOWAIT',
+    'LOCK TABLE public.izo_avize_iesire, public.izo_rezervari, public.izo_declaratii, public.izo_bucati_declarate, public.izo_suduri_capete, public.executie_pachete_lansare, public.executie_tevi IN SHARE MODE NOWAIT',
+    'LOCK TABLE public.executie_proiecte, public.executie_tronsoane, public.logistica_depozite, public.izo_proiect_config, public.izo_documente_intrare IN ROW SHARE MODE NOWAIT',
     'pg_try_advisory_xact_lock(73010, v_l.proiect_id::integer)',
     'FROM public.executie_proiecte p WHERE p.id = v_l.proiect_id FOR SHARE NOWAIT',
     'ORDER BY t.id FOR SHARE NOWAIT',
@@ -147,7 +156,8 @@ describe('20270229f: ordinea lock-urilor (L01 / L06) — aceeași în aplica și
   ]
   for (const f of ['fn_izo_avize_istorice_aplica', 'fn_izo_avize_istorice_revino']) {
     it(f, () => {
-      const c = cod(corp(f))
+      const c = spatiu(cod(corp(f)))
+      expect(corp(f)).toContain("SET lock_timeout TO '1s'")
       let p = -1
       for (const s of PASI) { const i = c.indexOf(s); expect(i, s).toBeGreaterThan(p); p = i }
       if (f.endsWith('aplica')) {
@@ -162,17 +172,36 @@ describe('20270229f: ordinea lock-urilor (L01 / L06) — aceeași în aplica și
   it('comentariul cu ordinea lock-urilor stă deasupra funcțiilor care blochează mai multe tabele', () => {
     expect(MIG).toContain('-- Ordinea lock-urilor (L01 / L06), aceeași în aplicare și în revenire, TOATE fără așteptare (NOWAIT / try)')
   })
-  it('scrie: CAS pe imaginea completă a rândului, marcajul scriitorului pus și golit, un eveniment + o mișcare cu imaginile', () => {
+  it('scrie: fără JSON liber (lot, bucată, operație); ținta din fn_izo_avize_istorice_tinta; CAS pe rândul întreg; marcajul pus și golit', () => {
     const c = cod(corp('fn_izo_avize_istorice_scrie'))
+    expect(MIG).toContain('CREATE FUNCTION public.fn_izo_avize_istorice_scrie(p_lot uuid, p_bucata bigint, p_op text) RETURNS jsonb')
+    expect(c).toContain('v_t := public.fn_izo_avize_istorice_tinta(p_lot, p_bucata, p_op);')
+    expect(c.indexOf('fn_izo_avize_istorice_tinta(')).toBeLessThan(c.indexOf("set_config('izo.registru_tx', txid_current()::text, true)"))
     expect(c).toContain("PERFORM set_config('izo.registru_tx', txid_current()::text, true);")
     expect(c).toContain("PERFORM set_config('izo.registru_tx', '', true);")
-    expect(c).toContain('IF NOT FOUND OR to_jsonb(v_b) IS DISTINCT FROM p_inainte THEN RAISE EXCEPTION \'bucata_schimbata\'; END IF;')
+    expect(c).toContain("IF NOT FOUND OR to_jsonb(v_b) IS DISTINCT FROM v_t -> 'inainte' THEN RAISE EXCEPTION 'bucata_schimbata'; END IF;")
     expect(c).toContain('WHERE b.id = p_bucata AND b.server_ver = v_b.server_ver;')
     expect((c.match(/INSERT INTO public\.magazie_bucati_evenimente/g) || []).length).toBe(1)
     expect((c.match(/INSERT INTO public\.magazie_bucati_miscari/g) || []).length).toBe(1)
     expect(c).toContain("'izo_aviz_istoric'")
     expect(c).toContain('v_b.lungime_mm, to_jsonb(v_b), v_dupa')
-    for (const t of ["'tranzitie_invalida'", "'storno_invalid'", "'parametri_invalizi'"]) expect(c).toContain(t)
+    expect(c).toContain("'tranzitie_invalida'")
+  })
+  it('tinta: contextul aplicării (marcajul tranzacției + lock-ul exclusiv al proiectului ținut de sesiune), sha256, abaterile bucății, legăturile la revenire', () => {
+    const c = spatiu(cod(corp('fn_izo_avize_istorice_tinta')))
+    expect(c).toContain("IF current_setting('izo.avize_istorice_ctx', true) IS DISTINCT FROM txid_current()::text || '|' || p_lot::text || '|' || p_op THEN")
+    expect(c).toContain("k.locktype = 'advisory' AND k.pid = pg_backend_pid() AND k.granted AND k.mode = 'ExclusiveLock' AND k.classid = 73010")
+    expect(c).toContain("IS DISTINCT FROM v_l.sha256 THEN RAISE EXCEPTION 'sha_diferit'")
+    expect(c).toContain('FROM public.fn_izo_avize_istorice_abateri(p_lot, p_bucata) a')
+    expect(c).toContain("RAISE EXCEPTION 'legaturi_schimbate_dupa_import'")
+    expect(c).toContain("p_op NOT IN ('aplica','revino')")
+    for (const f of ['fn_izo_avize_istorice_aplica', 'fn_izo_avize_istorice_revino']) {
+      const a = spatiu(cod(corp(f)))
+      expect(a, f).toContain("PERFORM set_config('izo.avize_istorice_ctx', txid_current()::text || '|' || p_lot::text || '|")
+      expect(a, f).toContain("PERFORM set_config('izo.avize_istorice_ctx', '', true);")
+    }
+    expect(spatiu(cod(corp('fn_izo_avize_istorice_revino')))).toContain("IS DISTINCT FROM (v_l.rezultat -> 'legaturi' ->> v_r.bucata_id::text)")
+    expect(spatiu(cod(corp('fn_izo_avize_istorice_aplica')))).toContain("'legaturi', v_leg")
   })
 })
 
@@ -200,9 +229,9 @@ describe('20270229f revenirea codului', () => {
     expect(c).toContain("e.document_tip = 'izo_aviz_istoric'")
     expect(c).toContain('IF v_l + v_r + v_c + v_e > 0 THEN')
   })
-  it('scoate tot ce a creat migrarea: 8 funcții (scrie ca owner-ul ei) și 3 tabele; postcondiția: nimic rămas', () => {
+  it('scoate tot ce a creat migrarea: 10 funcții (scrie ca owner-ul ei) și 3 tabele; postcondiția: nimic rămas', () => {
     for (const f of FUNCTII.filter((x) => x !== 'fn_izo_avize_istorice_scrie')) expect(c).toMatch(new RegExp(`DROP FUNCTION public\\.${f}\\(`))
-    expect(c).toContain('SET LOCAL ROLE izo_registru_writer;\n  DROP FUNCTION public.fn_izo_avize_istorice_scrie(bigint, jsonb, jsonb, jsonb);\n  RESET ROLE;')
+    expect(c).toContain('SET LOCAL ROLE izo_registru_writer;\n  DROP FUNCTION public.fn_izo_avize_istorice_scrie(uuid, bigint, text);\n  RESET ROLE;')
     for (const t of ['loturi', 'contoare', 'randuri']) expect(c).toContain(`DROP TABLE public.izo_avize_istorice_${t};`)
     expect(c).toContain("RAISE EXCEPTION '20270229f revenire post: obiecte ramase'")
   })
