@@ -3,6 +3,7 @@
 // Declarație de conformitate tehnică generală (separată de cea de supape).
 // Gating diferențiat pe clasa utilajului:
 //   - auto (Autoturism/Autoutilitară/Camion/Cap tractor): service la zi + ITP + RCA + Rovinietă
+//     (18.12.2026, decizia owner-ului: Camion / Cap tractor — peste 3,5 t, taxa pe km TollRo — NU mai cer rovinietă; la fel în view, 20270229d)
 //   - tractat (Remorcă/Semiremorcă/Trailer/Rulotă): ITP + RCA
 //   - utilaj: service la zi (+ autorizație ISCIR dacă e marcat necesita_iscir)
 //   - container: nu primește declarație
@@ -16,6 +17,7 @@ import { supabase } from './lib/supabase.js'
 import jsPDF from 'jspdf'
 import html2canvas from 'html2canvas'
 import LOGO_B64 from './logo.js'
+import { cerinteAplicabile } from './lib/declaratieTehnicaCerinte.js'
 
 const G = {
   bg:'#0D1117', surface:'#161B22', border:'#21262D', border2:'#30363D',
@@ -47,24 +49,6 @@ const CLASA_LABEL = {
 }
 
 // Cerințele aplicabile clasei + statusul lor
-function cerinteAplicabile(st) {
-  if (!st) return []
-  const arr = []
-  const add = (key, label, ok, exp) => arr.push({ key, label, ok: !!ok, exp: exp || null })
-  if (st.clasa === 'auto') {
-    add('service', 'Service la zi', st.service_ok)
-    add('itp', 'ITP', st.itp_ok, st.itp_exp)
-    add('rca', 'Asigurare RCA', st.rca_ok, st.rca_exp)
-    add('rovinieta', 'Rovinietă', st.rovinieta_ok, st.rovinieta_exp)
-  } else if (st.clasa === 'tractat') {
-    add('itp', 'ITP', st.itp_ok, st.itp_exp)
-    add('rca', 'Asigurare RCA', st.rca_ok, st.rca_exp)
-  } else if (st.clasa === 'utilaj') {
-    add('service', 'Service la zi', st.service_ok)
-    if (st.necesita_iscir) add('iscir', 'Autorizație ISCIR', st.iscir_ok, st.iscir_exp)
-  }
-  return arr
-}
 
 async function fetchSignatureDataURL(employeeId) {
   try {
@@ -271,7 +255,9 @@ async function construiestePDF({ numar, dataEmitere, dataValab, clasa, utilajSna
     </tr>`).join('');
 
   const introCerinte = clasa === 'auto'
-    ? 'starea de service, inspecția tehnică periodică (ITP), asigurarea de răspundere civilă (RCA) și rovinieta'
+    ? (cerinte.some(c => c.key === 'rovinieta')
+      ? 'starea de service, inspecția tehnică periodică (ITP), asigurarea de răspundere civilă (RCA) și rovinieta'
+      : 'starea de service, inspecția tehnică periodică (ITP) și asigurarea de răspundere civilă (RCA)')
     : clasa === 'tractat'
       ? 'inspecția tehnică periodică (ITP) și asigurarea de răspundere civilă (RCA)'
       : cerinte.some(c => c.key === 'iscir')
