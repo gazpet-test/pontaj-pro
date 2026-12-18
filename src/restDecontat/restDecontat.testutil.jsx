@@ -131,10 +131,15 @@ export async function monteaza(element) {
   const root = createRoot(j.window.document.getElementById('r'))
   const d = j.window.document
   // parsarea .docx (JSZip) și SHA-256 (Web Crypto) sunt asincrone reale: așteptarea face mai multe ture de microtask-uri + macrotask-uri
-  const asteapta = async (ture = 6) => { for (let t = 0; t < ture; t++) await act(async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); await new Promise(r => setTimeout(r, 0)) }) }
+  // 18.12.2026: un test depășit (timeout) NU e oprit de vitest: bucla lui pana() continua să apeleze act() peste testele următoare
+  // („overlapping act() calls”) și acelea picau cu pagina goală (CI „Modul Administrator”, 4 eșecuri în cascadă). După curățenie, montarea
+  // e moartă: orice așteptare a ei se oprește imediat, fără act().
+  let viu = true
+  const asteapta = async (ture = 6) => { for (let t = 0; t < ture; t++) { if (!viu) throw new Error('montarea a fost curățată (testul s-a încheiat)'); await act(async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); await new Promise(r => setTimeout(r, 0)) }) } }
+  // curățenia se înregistrează ÎNAINTE de randare: un test depășit chiar în timpul montării e curățat de afterEach-ul lui, nu de al următorului
+  curata.push(() => { viu = false; act(() => root.unmount()); Object.assign(globalThis, vechi) })
   await act(async () => { root.render(element) })
   await asteapta()
-  curata.push(() => { act(() => root.unmount()); Object.assign(globalThis, vechi) })
   const butoane = () => [...d.querySelectorAll('button')]
   const buton = text => { const b = butoane().filter(x => x.textContent.includes(text)).at(-1); if (!b) throw new Error('nu găsesc butonul ' + text); return b }
   const apasa = async el => { await act(async () => { el.dispatchEvent(new j.window.MouseEvent('click', { bubbles: true })) }); await asteapta() }
