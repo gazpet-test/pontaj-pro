@@ -1841,11 +1841,14 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
     if (esteContainer(form.tip)) {
       // Jakarinos r1: verificarea se face pe containerele citite ACUM din server (toate, inclusiv vândute), nu pe lista încărcată în pagină
       // (poate fi veche sau filtrată). Garanția fermă la salvări simultane = indexul unic pe server (migrare separată, cu „da”).
-      const idsCat = categorii.filter(c => esteContainer(c.tip)).map(c => c.id)
-      // L23: toate containerele, keyset pe id până la pagina goală (citesteToateKeyset); orice abatere oprește salvarea
+      // L23 / L18 (Jakarinos r4): și categoriile Container se citesc ACUM din server (nu din lista încărcată de pagină, care poate fi goală
+      // după o eroare); apoi toate containerele, keyset pe id până la pagina goală. Orice abatere sau zero categorii = salvarea se oprește.
       let lista = []
       try {
-        if (idsCat.length) lista = await citesteToateKeyset((dupa, pas) => supabase.from('logistica_active').select('id, cod_intern, logistica_categorii(tip)')
+        const cats = await citesteToateKeyset((dupa, pas) => supabase.from('logistica_categorii').select('id, tip').eq('tip', 'Container').gt('id', dupa).order('id').limit(pas))
+        const idsCat = cats.map(c => c.id)
+        if (!idsCat.length) throw new Error('categoria Container nu se găsește')
+        lista = await citesteToateKeyset((dupa, pas) => supabase.from('logistica_active').select('id, cod_intern, logistica_categorii(tip)')
           .in('categorie_id', idsCat).gt('id', dupa).order('id').limit(pas))
       } catch (e) { showToast(`Nu pot verifica numerele containerelor: ${e.message}`, 'error'); return }
       if (!nrContainerValid(form.cod_intern)) { showToast(`Containerul are nevoie de nr. scurt de forma C1, C2 … (următorul liber: ${urmatorulNrContainer(lista)})`, 'error'); return }
