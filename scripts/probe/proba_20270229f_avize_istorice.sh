@@ -53,8 +53,6 @@ INSERT INTO executie_proiecte (id, nume, cod_intern, site_id) VALUES (900290, 'p
 INSERT INTO executie_tronsoane (id, proiect_id, cod) VALUES (900291, 900290, 'T1'), (900292, 900290, 'T2');
 INSERT INTO logistica_depozite (id, name, cod_3litere, site_id) VALUES (900291, 'Proba A155 A', 'PRA', 900291), (900292, 'Proba A155 B', 'PRB', 900291);
 INSERT INTO izo_avize_serii (depozit_id, serie, ultim_nr) VALUES (900291, 'PRA', 7), (900292, 'PRB', 0);
-INSERT INTO executie_pachete_lansare (id, proiect_id, tronson_id, status) VALUES (900291, 900290, 900291, 'draft');
-INSERT INTO executie_tevi (id, pachet_id, poz_in_pachet, tip_rand, serie_unica) VALUES (900291, 900291, 1, 'teava', 'PRA-155-X2'), (900292, 900291, 2, 'teava', 'PRA155Y1');
 SELECT public.fn_izo_activeaza_si_importa(900290, 'proba-a155', $j${
   "surse": [{"fisier": "proba_a155.xlsx", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"}],
   "bucati": [
@@ -67,13 +65,16 @@ SELECT public.fn_izo_activeaza_si_importa(900290, 'proba-a155', $j${
   ]}$j$::jsonb, 'proba A155 pe clona');
 -- importul lasă marcajul scriitorului în tranzacție; aplicarea refuză un context ocupat
 SELECT set_config('izo.registru_tx', '', true);
+-- pachetul ia advisory-ul proiectului: se creeaza DUPA import (fn_izo_activeaza_si_importa cere o tranzactie fara lock pe proiect)
+INSERT INTO executie_pachete_lansare (id, proiect_id, tronson_id, status) VALUES (900291, 900290, 900291, 'draft');
+INSERT INTO executie_tevi (id, pachet_id, poz_in_pachet, tip_rand, serie_unica) VALUES (900291, 900291, 1, 'teava', 'PRA-155-X2'), (900292, 900291, 2, 'teava', 'PRA155Y1');
 -- lotul A (3 bucăți din depozit) și lotul B (3 bucăți pe tronson), construite din id-urile reale; sha256 = cel calculat de bază
 INSERT INTO izo_avize_istorice_loturi (id, tip, proiect_id, sha256, motiv) VALUES ('a1550000-0000-4000-8000-00000000000a', 'A', 900290, repeat('0', 64), 'proba A pe clona'),
   ('a1550000-0000-4000-8000-00000000000b', 'B', 900290, repeat('0', 64), 'proba B pe clona');
 INSERT INTO izo_avize_istorice_contoare VALUES ('a1550000-0000-4000-8000-00000000000a', 'PRA', 900291, 7), ('a1550000-0000-4000-8000-00000000000a', 'PRB', 900292, 0);
 INSERT INTO izo_avize_istorice_randuri (lot_id, ordine, bucata_id, tip_cod, serie, stare_asteptata, depozit_asteptat, tronson_asteptat, aviz_asteptat, pachete_asteptate,
   tronson_nou, aviz_serie, aviz_numar, aviz_data, schimba, motiv)
-SELECT 'a1550000-0000-4000-8000-00000000000a', x.o, b.id, b.tip_cod, b.serie, b.stare, b.depozit_id, NULL, NULL, x.p, x.tr, x.s, x.n, DATE '2026-01-05', 'iesire', 'proba A rand ' || x.o
+SELECT 'a1550000-0000-4000-8000-00000000000a'::uuid, x.o, b.id, b.tip_cod, b.serie, b.stare, b.depozit_id, NULL, NULL, x.p, x.tr, x.s, x.n, DATE '2026-01-05', 'iesire', 'proba A rand ' || x.o
   FROM (VALUES (1, 'PRA155X1', '-', 900291, 'PRA', 8), (2, 'PRA155X2', '900291:900291:draft', 900291, 'PRA', 8), (3, 'PRA155C1', '-', 900292, 'PRB', 1)) x(o, serie, p, tr, s, n)
   JOIN magazie_bucati b ON b.proiect_id = 900290 AND b.serie = x.serie
 UNION ALL
@@ -209,8 +210,10 @@ log "   I2: S2 a așteptat aplicarea și a continuat după ROLLBACK, fără dead
 
 log "== 4. revenirea codului refuzată cu un lot în staging"
 manifest $R $VR $TR
+# amprenta globala se ia INAINTE de lotul din staging (lotul nu schimba catalogul; cu el in staging comparatia nu se poate calcula, revenirea refuza)
+G=$(glob $R $VR $TR)
 $Q -c "INSERT INTO izo_avize_istorice_loturi (id, tip, proiect_id, sha256, motiv) VALUES ('a1550000-0000-4000-8000-0000000000ff', 'A', 1, repeat('0', 64), 'lot de proba')" >>"$LOG" 2>&1
-G=$(glob $R $VR $TR); run $R $VR $TR $G; rc=$?; [ $rc -ne 0 ] || pica "revenirea a trecut cu un lot în staging"
+run $R $VR $TR $G; rc=$?; [ $rc -ne 0 ] || pica "revenirea a trecut cu un lot în staging"
 grep -q "revenire refuzata: 1 loturi" "$LOG" || pica "revenirea: mesajul refuzului lipsește"; [ "$(are)" = 13 ] || pica "revenirea refuzată a schimbat ceva"
 $Q -c "DELETE FROM izo_avize_istorice_loturi WHERE id = 'a1550000-0000-4000-8000-0000000000ff'" >>"$LOG" 2>&1
 log "   ok: refuz, obiectele neatinse"
