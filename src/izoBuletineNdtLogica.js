@@ -44,7 +44,7 @@ export function tronsonNrDinCod(cod) {
  *  suplimentară — 20270132a, „/k” e în restul sufixului; coloana `cheie` din sud_*) → cheia din izoNdt („12|126|”, „10|1|#SA”, „10|1|#SW@TD14”,
  *  „10|65|#SW/2”); altceva → null. */
 export function cheieDinServer(c) {
-  const m = typeof c === 'string' ? c.match(/^T([1-9][0-9]{0,2})S([1-9][0-9]{0,4})((?:#S[AWR])?(?:@TD[1-9][0-9]{0,2})?[A-Z0-9/]*)$/) : null
+  const m = typeof c === 'string' ? c.match(/^T([1-9][0-9]{0,2})S([1-9][0-9]{0,4})((?:#S(?:[AWRX]|CP))?(?:@TD[1-9][0-9]{0,2})?[A-Z0-9/]*)$/) : null
   return m ? cheieSudura({ tronson: Number(m[1]), nr: Number(m[2]), sufix: m[3] }) : null
 }
 /** „12|126|A” → „T12S126A” (forma afișată pe LOT 1); cu serie „10|1|#SA” → „T10 SA1”, cu traversare „10|1|#SW@TD14” → „T10 TD14 SW1”

@@ -3749,6 +3749,197 @@
     "motiv": "numar",
     "stare": "nepotrivit"
    }
+  },
+  {
+   "in": "T4SCP1",
+   "tronson": 4,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T4S1#SCP",
+    "motiv": null,
+    "serie": "SCP",
+    "stare": "ok",
+    "sufix": "#SCP",
+    "tronson": 4,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "T4SCP2",
+   "tronson": 4,
+   "asteptat": {
+    "nr": 2,
+    "cheie": "T4S2#SCP",
+    "motiv": null,
+    "serie": "SCP",
+    "stare": "ok",
+    "sufix": "#SCP",
+    "tronson": 4,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "GAZPET TR4 SCP1",
+   "tronson": 4,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T4S1#SCP",
+    "motiv": null,
+    "serie": "SCP",
+    "stare": "ok",
+    "sufix": "#SCP",
+    "tronson": 4,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "TR4 SCP2",
+   "tronson": 4,
+   "asteptat": {
+    "nr": 2,
+    "cheie": "T4S2#SCP",
+    "motiv": null,
+    "serie": "SCP",
+    "stare": "ok",
+    "sufix": "#SCP",
+    "tronson": 4,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "T4S1#SCP",
+   "tronson": 4,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T4S1#SCP",
+    "motiv": null,
+    "serie": "SCP",
+    "stare": "ok",
+    "sufix": "#SCP",
+    "tronson": 4,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "T4 SCP1R2",
+   "tronson": 4,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T4S1#SCP",
+    "motiv": null,
+    "serie": "SCP",
+    "stare": "ok",
+    "sufix": "#SCP",
+    "tronson": 4,
+    "refacuta": true,
+    "remediere": 2,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "T4SCP1R",
+   "tronson": 4,
+   "asteptat": {
+    "nr": 1,
+    "cheie": "T4S1#SCP",
+    "motiv": null,
+    "serie": "SCP",
+    "stare": "ok",
+    "sufix": "#SCP",
+    "tronson": 4,
+    "refacuta": true,
+    "remediere": 1,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "T4SCP1",
+   "tronson": 5,
+   "asteptat": {
+    "nr": 1,
+    "motiv": "alt_tronson",
+    "serie": "SCP",
+    "stare": "nepotrivit",
+    "sufix": "#SCP",
+    "tronson": 4,
+    "refacuta": false,
+    "remediere": 0,
+    "inlocuieste": null
+   }
+  },
+  {
+   "in": "T4SCP1R1",
+   "tronson": 4,
+   "asteptat": {
+    "motiv": "remediere_ambigua",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T4SCP0",
+   "tronson": 4,
+   "asteptat": {
+    "motiv": "numar",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "SCP1",
+   "tronson": 4,
+   "asteptat": {
+    "motiv": "format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T4SCP1A",
+   "tronson": 4,
+   "asteptat": {
+    "motiv": "format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T4SCP1NOU",
+   "tronson": 4,
+   "asteptat": {
+    "motiv": "format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T4SC1",
+   "tronson": 4,
+   "asteptat": {
+    "motiv": "format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T4SP1",
+   "tronson": 4,
+   "asteptat": {
+    "motiv": "format",
+    "stare": "nepotrivit"
+   }
+  },
+  {
+   "in": "T4S1#SC",
+   "tronson": 4,
+   "asteptat": {
+    "motiv": "serie_ambigua",
+    "stare": "nepotrivit"
+   }
   }
  ],
  "tronsoane": [

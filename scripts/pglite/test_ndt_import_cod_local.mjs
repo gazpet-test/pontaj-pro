@@ -1,3 +1,7 @@
+// v3.4 (20270229c, 17.12.2026): funcția SQL testată ca fn_sud_cod_normalizeaza = v3.4 (seria „SCP”: „T4SCP1”, „GAZPET TR4 SCP1R2”, cheia „T4S1#SCP”);
+//   corpul v3.3 (20270229a) rulează alături ca v33_cod_normalizeaza, iar TOATE verificările v3.3 de mai jos rulează pe ieșirea lui, neschimbate. Nou:
+//   „v3.4 = v3.3 EXACT (jsonb), în afară de textele în forma v3.4 (refuzate de v3.3), citite cu sufixul '#SCP'”, pe tabel, setul generat, granițe,
+//   setul v3.3 și un set v3.4; replicile Python / JS = SQL v3.4.
 // v3.3 (20270229a, 16.12.2026): funcția SQL testată ca fn_sud_cod_normalizeaza = v3.3 (sudurile NOI de pe T10: „T10S82/ANOU”, „T10SX1NOU”, cheia
 //   „T10S1#SXNOU”); corpul v3.2 (20270132a) rulează alături ca v32_cod_normalizeaza și TOATE verificările v3.2 de mai jos (v3.1 / v3 / v2, compatibilitate,
 //   granițe) rulează pe ieșirea v3.2, neschimbate. Nou: „v3.3 = v3.2 EXACT (jsonb), în afară de textele care se potrivesc formelor v3.3 (refuzate de
@@ -34,6 +38,7 @@ const MIG24 = join(ROOT, 'supabase/migrations/20270124a_izometrie_cod_sudura_v3.
 const MIG25 = join(ROOT, 'supabase/migrations/20270125a_izometrie_cod_sudura_v31.sql')
 const MIG32 = join(ROOT, 'supabase/migrations/20270132a_izometrie_cod_sudura_v32.sql')
 const MIG33 = join(ROOT, 'supabase/migrations/20270229a_izometrie_cod_sudura_v33.sql')
+const MIG34 = join(ROOT, 'supabase/migrations/20270229c_izometrie_cod_sudura_v34.sql')
 const CAZURI = join(ROOT, 'scripts/ctc/ndt_import/cazuri_cod_sql.json')
 const { PGlite } = process.env.PGLITE_DIR
   ? await import(pathToFileURL(join(process.env.PGLITE_DIR, 'node_modules/@electric-sql/pglite/dist/index.js')).href)
@@ -51,7 +56,8 @@ function bloc(fisier, nume, sfarsit) {
   if (j < 0) throw new Error(`${nume}: terminatorul lipsește`)
   return sql.slice(i, j + sfarsit.length)
 }
-const fnCod = bloc(MIG33, 'fn_sud_cod_normalizeaza', 'END $f$;')
+const fnCod = bloc(MIG34, 'fn_sud_cod_normalizeaza', 'END $f$;')
+const fnCodV33 = bloc(MIG33, 'fn_sud_cod_normalizeaza', 'END $f$;').replace('FUNCTION public.fn_sud_cod_normalizeaza(', 'FUNCTION public.v33_cod_normalizeaza(')
 const fnCodV32 = bloc(MIG32, 'fn_sud_cod_normalizeaza', 'END $f$;').replace('FUNCTION public.fn_sud_cod_normalizeaza(', 'FUNCTION public.v32_cod_normalizeaza(')
 const fnCodV31 = bloc(MIG25, 'fn_sud_cod_normalizeaza', 'END $f$;').replace('FUNCTION public.fn_sud_cod_normalizeaza(', 'FUNCTION public.v31_cod_normalizeaza(')
 const fnCodV3 =bloc(MIG24, 'fn_sud_cod_normalizeaza', 'END $f$;').replace('FUNCTION public.fn_sud_cod_normalizeaza(', 'FUNCTION public.v3_cod_normalizeaza(')
@@ -60,12 +66,13 @@ const fnTr = bloc(MIG14, 'fn_sud_tronson_nr', '$f$;\n')
 
 const db = new PGlite()
 await db.exec(fnCod)
+await db.exec(fnCodV33)
 await db.exec(fnCodV32)
 await db.exec(fnCodV31)
 await db.exec(fnCodV3)
 await db.exec(fnCodV2)
 await db.exec(fnTr)
-const sql = async (raw, t) => (await db.query('SELECT public.fn_sud_cod_normalizeaza($1, $2::int) AS n, public.v32_cod_normalizeaza($1, $2::int) AS v32, public.v31_cod_normalizeaza($1, $2::int) AS v31, public.v2_cod_normalizeaza($1, $2::int) AS v2', [raw, t])).rows[0]
+const sql = async (raw, t) => (await db.query('SELECT public.fn_sud_cod_normalizeaza($1, $2::int) AS n, public.v33_cod_normalizeaza($1, $2::int) AS v33, public.v32_cod_normalizeaza($1, $2::int) AS v32, public.v31_cod_normalizeaza($1, $2::int) AS v31, public.v2_cod_normalizeaza($1, $2::int) AS v2', [raw, t])).rows[0]
 // ── v3.3: formele noi pe textul curățat EXACT ca SQL-ul (btrim pe spații → upper → prefixul firmei → spațiile ASCII → un spațiu → btrim), scrise aici
 // independent de replici; pe orice text care NU se potrivește, v3.3 = v3.2 EXACT; pe cele care se potrivesc, v3.2 trebuie să refuze (disjuncția)
 const SP33 = '[ \\t\\n\\r\\f\\v]'
@@ -91,6 +98,29 @@ const verificaV33 = (s, t, n33, n32) => {
   if (n32.stare === 'ok' || n32.motiv === 'alt_tronson') return `formă v3.3 citită deja de v3.2 (disjuncția încălcată): ${JSON.stringify(s)} / ${t}: ${JSON.stringify(n32)}`
   if (!egal(n33, e)) return `formă v3.3 cu altă ieșire: ${JSON.stringify(s)} / ${t}: SQL ${JSON.stringify(n33)} ≠ așteptat ${JSON.stringify(e)}`
   if (e.stare === 'ok') nV33.formaOk++; else if (e.motiv === 'alt_tronson') nV33.formaAlt++; else nV33.formaRefuz++
+  return null
+}
+// ── v3.4: forma nouă pe același text curățat, scrisă aici independent de replici; pe orice text care NU se potrivește, v3.4 = v3.3 EXACT; pe cele
+// care se potrivesc, v3.3 trebuie să refuze (disjuncția)
+const V34 = /^T(?:R)? ?-? ?([0-9]{1,3}) ?-? ?(?:SCP ?-? ?([0-9]{1,5})( ?R([0-9])?)?|S ?-? ?([0-9]{1,5})#SCP)$/
+const asteptatV34 = (s, t) => {
+  const m = curata33(s).match(V34)
+  if (!m) return null
+  const tr = Number(m[1]), nr = Number(m[2] ?? m[5])
+  if (tr <= 0) return { stare: 'nepotrivit', motiv: 'tronson' }
+  if (nr <= 0) return { stare: 'nepotrivit', motiv: 'numar' }
+  if (m[3] !== undefined && (m[4] === '0' || m[4] === '1')) return { stare: 'nepotrivit', motiv: 'remediere_ambigua' }
+  const rem = m[3] === undefined ? 0 : m[4] === undefined ? 1 : Number(m[4])
+  const baza = { tronson: tr, nr, sufix: '#SCP', refacuta: rem > 0, remediere: rem, serie: 'SCP', inlocuieste: null }
+  return t !== null && t !== undefined && tr !== t ? { stare: 'nepotrivit', motiv: 'alt_tronson', ...baza } : { stare: 'ok', motiv: null, ...baza, cheie: `T${tr}S${nr}#SCP` }
+}
+const nV34 = { formaOk: 0, formaAlt: 0, formaRefuz: 0, formaRem: 0, egalV33: 0 }
+const verificaV34 = (s, t, n34, n33) => {
+  const e = asteptatV34(s, t)
+  if (e === null) { if (egal(n34, n33)) { nV34.egalV33++; return null } return `v3.4 ≠ v3.3 pe un text care NU e formă v3.4: ${JSON.stringify(s)} / ${t}: v3.4 ${JSON.stringify(n34)} ≠ v3.3 ${JSON.stringify(n33)}` }
+  if (n33.stare === 'ok' || n33.motiv === 'alt_tronson') return `formă v3.4 citită deja de v3.3 (disjuncția încălcată): ${JSON.stringify(s)} / ${t}: ${JSON.stringify(n33)}`
+  if (!egal(n34, e)) return `formă v3.4 cu altă ieșire: ${JSON.stringify(s)} / ${t}: SQL ${JSON.stringify(n34)} ≠ așteptat ${JSON.stringify(e)}`
+  if (e.stare === 'ok') { nV34.formaOk++; if (e.remediere > 0) nV34.formaRem++ } else if (e.motiv === 'alt_tronson') nV34.formaAlt++; else nV34.formaRefuz++
   return null
 }
 const date = JSON.parse(readFileSync(CAZURI, 'utf8'))
@@ -161,7 +191,7 @@ for (const c of date.cazuri) {
   const x = await sql(c.in, c.tronson), r = x.n
   if (genereaza) c.asteptat = r
   else if (JSON.stringify(sorteaza(r)) !== JSON.stringify(sorteaza(c.asteptat))) ab.push(`${JSON.stringify(c.in)} / ${c.tronson}: SQL ${JSON.stringify(r)} ≠ fișier ${JSON.stringify(c.asteptat)}`)
-  { const v33 = verificaV33(c.in ?? '', c.tronson, r, x.v32); if (v33) ab.push('tabel ' + v33) }
+  { const v34 = verificaV34(c.in ?? '', c.tronson, r, x.v33) || verificaV33(c.in ?? '', c.tronson, x.v33, x.v32); if (v34) ab.push('tabel ' + v34) }
   if (SLASH_CIFRA.test(c.in ?? '')) { nTabK++; continue }
   const v = compatV31(c.in ?? '', x.v32, x.v31)
   if (v === null) nTabCompat++
@@ -306,7 +336,7 @@ const stabila = (n, inapoi) => !!inapoi && inapoi.stare === 'ok' && inapoi.cheie
   && inapoi.sufix === n.sufix && (inapoi.inlocuieste ?? null) === (n.inlocuieste ?? null) && (inapoi.localizare ?? null) === (n.localizare ?? null)
   && inapoi.remediere === 0 && inapoi.refacuta === false
 // tot setul într-o singură interogare (ieșirea v3.1 + v3 + v2 + cheia v3.1 citită înapoi), în ordinea listei
-const lot = (await db.query(`SELECT x.i, public.fn_sud_cod_normalizeaza(x.s, x.t) AS n33, public.v32_cod_normalizeaza(x.s, x.t) AS n, public.v31_cod_normalizeaza(x.s, x.t) AS v31, public.v3_cod_normalizeaza(x.s, x.t) AS v3,
+const lot = (await db.query(`SELECT x.i, public.fn_sud_cod_normalizeaza(x.s, x.t) AS n33, public.v33_cod_normalizeaza(x.s, x.t) AS v33, public.v32_cod_normalizeaza(x.s, x.t) AS n, public.v31_cod_normalizeaza(x.s, x.t) AS v31, public.v3_cod_normalizeaza(x.s, x.t) AS v3,
     public.v2_cod_normalizeaza(x.s, x.t) AS v2, public.fn_sud_cod_normalizeaza(public.fn_sud_cod_normalizeaza(x.s, x.t)->>'cheie', x.t) AS inapoi
   FROM unnest($1::text[], $2::int[]) WITH ORDINALITY x(s, t, i) ORDER BY x.i`, [lista.map(x => x[0]), lista.map(x => x[1])])).rows
 pas('SQL gata')
@@ -315,10 +345,11 @@ let nFaraSlash = 0, nSlashFaraCifra = 0, nSlashExceptie = 0
 for (let i = 0; i < lista.length; i++) {
   const [s, t] = lista[i]
   // v3.3: n33 = funcția nouă (replicile se compară cu ea); n = v3.2 (toate verificările v3.2 de mai jos, neschimbate)
-  const { n33, n, v31, v3, v2 } = lot[i]
+  // v3.4: n33 = funcția testată (v3.4), v33 = corpul v3.3 (verificarea v3.4 ↔ v3.3, apoi cea v3.3 ↔ v3.2 pe ieșirea v3.3)
+  const { n33, v33: o33, n, v31, v3, v2 } = lot[i]
   const [py0, pyInapoi] = rezPy[i]
   if (!egal(n33, py0)) abG.push(`Python ${JSON.stringify(s)} / ${t}: SQL ${JSON.stringify(n33)} ≠ ${JSON.stringify(py0)}`)
-  { const v33 = verificaV33(s, t, n33, n); if (v33) abG.push(v33) }
+  { const v33 = verificaV34(s, t, n33, o33) || verificaV33(s, t, o33, n); if (v33) abG.push(v33) }
   // v3.2 = v3.1 EXACT (jsonb) pe tot ce v3.1 citește (ok / alt_tronson) — pe toate clasele; pe codurile fără „/<cifră>” regula de compatibilitate r4
   // (fără „/” = EXACT; cu „/” fără cifră după = EXACT în afara listei închise); doar codurile cu „/<cifră>” se pot schimba: citite cu „/k” la capătul
   // sufixului (după serie / traversare) sau refuzate cu motivul nou
@@ -449,7 +480,7 @@ const toateSp = [...lk.map(([, x, t]) => [x, t]), ...lf, ...lc]
 const pySp = spawnSync(PY, ['-X', 'utf8', '-c', PY_TABEL, join(ROOT, 'scripts/ctc/ndt_import')], { input: JSON.stringify(toateSp), encoding: 'utf8', maxBuffer: 1 << 26 })
 if (pySp.status !== 0) { console.log('  ✗ Python (spații): ' + (pySp.stderr || pySp.error?.message)); process.exit(1) }
 const rezPySp = JSON.parse(pySp.stdout)
-const lotSp = (await db.query(`SELECT x.i, public.fn_sud_cod_normalizeaza(x.s, x.t) AS n33, public.v32_cod_normalizeaza(x.s, x.t) AS n, public.v31_cod_normalizeaza(x.s, x.t) AS v31, public.v32_cod_normalizeaza(x.c, x.t) AS curat
+const lotSp = (await db.query(`SELECT x.i, public.fn_sud_cod_normalizeaza(x.s, x.t) AS n33, public.v33_cod_normalizeaza(x.s, x.t) AS v33, public.v32_cod_normalizeaza(x.s, x.t) AS n, public.v31_cod_normalizeaza(x.s, x.t) AS v31, public.v32_cod_normalizeaza(x.c, x.t) AS curat
   FROM unnest($1::text[], $2::int[], $3::text[]) WITH ORDINALITY x(s, t, c, i) ORDER BY x.i`,
   [toateSp.map(x => x[0]), toateSp.map(x => x[1]), [...lk.map(([s]) => s), ...lf.map(() => null), ...lc.map(() => null)]])).rows
 const abSp = []
@@ -460,12 +491,12 @@ const REFUZ_K = { stare: 'nepotrivit', motiv: 'suplimentara_format' }
 // de caracter, Python poate refuza ce SQL citește (sau alt motiv): se numără separat, NU se acceptă pe setul (a) și nici pe tabel.
 const SPATIU_UNICODE_PG = new RegExp('[' + [0x85, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x205f, 0x3000].map(k => String.fromCharCode(k)).join('') + ']')
 for (let i = 0; i < toateSp.length; i++) {
-  const [s, t] = toateSp[i], { n33, n, v31, curat } = lotSp[i]
+  const [s, t] = toateSp[i], { n33, v33: o33, n, v31, curat } = lotSp[i]
   if (!egal(n33, rezPySp[i])) {
     if (i >= lk.length && SPATIU_UNICODE_PG.test(s)) nPyVechi++
     else abSp.push(`spații Python ${JSON.stringify(s)} / ${t}: ${JSON.stringify(rezPySp[i])} ≠ SQL ${JSON.stringify(n33)}`)
   }
-  { const v33 = verificaV33(s, t, n33, n); if (v33) abSp.push('granițe ' + v33) }
+  { const v33 = verificaV34(s, t, n33, o33) || verificaV33(s, t, o33, n); if (v33) abSp.push('granițe ' + v33) }
   if (i < lk.length) {
     // (forma curată poate fi și refuzată — ex. „7/10” = suplimentara_ambigua —; cu caracterul ciudat refuzul e oricum suplimentara_format)
     if (curat.stare === 'ok' || curat.motiv === 'alt_tronson') nKCurat++
@@ -507,15 +538,15 @@ const l33 = [...set33.values()]
 const py33 = spawnSync(PY, ['-X', 'utf8', '-c', PY_TABEL, join(ROOT, 'scripts/ctc/ndt_import')], { input: JSON.stringify(l33), encoding: 'utf8', maxBuffer: 1 << 26 })
 if (py33.status !== 0) { console.log('  ✗ Python (v3.3): ' + (py33.stderr || py33.error?.message)); process.exit(1) }
 const rezPy33 = JSON.parse(py33.stdout)
-const lot33 = (await db.query(`SELECT x.i, public.fn_sud_cod_normalizeaza(x.s, x.t) AS n33, public.v32_cod_normalizeaza(x.s, x.t) AS n,
+const lot33 = (await db.query(`SELECT x.i, public.fn_sud_cod_normalizeaza(x.s, x.t) AS n33, public.v33_cod_normalizeaza(x.s, x.t) AS v33, public.v32_cod_normalizeaza(x.s, x.t) AS n,
     public.fn_sud_cod_normalizeaza(public.fn_sud_cod_normalizeaza(x.s, x.t)->>'cheie', x.t) AS inapoi
   FROM unnest($1::text[], $2::int[]) WITH ORDINALITY x(s, t, i) ORDER BY x.i`, [l33.map(x => x[0]), l33.map(x => x[1])])).rows
 const ab33 = []
 let n33Js = 0
 for (let i = 0; i < l33.length; i++) {
-  const [s, t] = l33[i], { n33, n, inapoi } = lot33[i]
+  const [s, t] = l33[i], { n33, v33: o33, n, inapoi } = lot33[i]
   if (!egal(n33, rezPy33[i])) ab33.push(`v3.3 Python ${JSON.stringify(s)} / ${t}: ${JSON.stringify(rezPy33[i])} ≠ SQL ${JSON.stringify(n33)}`)
-  const v = verificaV33(s, t, n33, n); if (v) ab33.push('v3.3 ' + v)
+  const v = verificaV34(s, t, n33, o33) || verificaV33(s, t, o33, n); if (v) ab33.push('v3.3 ' + v)
   if (n33.stare === 'ok' && !stabila(n33, inapoi)) ab33.push(`v3.3 SQL: cheia nu se recitește identic: ${JSON.stringify(s)} → ${n33.cheie} → ${JSON.stringify(inapoi)}`)
   if (t !== null) {
     const j = normalizeazaRandBuletin(s, t)
@@ -535,6 +566,52 @@ abG.push(...ab33)
 console.log(`v3.3: ${l33.length} coduri dedicate (Python = SQL, JS = SQL pe ${n33Js}); pe tot (tabel + set generat + granițe + set v3.3): ${nV33.egalV32} = v3.2 EXACT, `
   + `forme v3.3: ${nV33.formaOk} ok, ${nV33.formaAlt} alt tronson, ${nV33.formaRefuz} refuzate tronson / număr; ${ab33.length} diferențe în setul v3.3`)
 if (nV33.formaOk < 500 || nV33.formaAlt < 100 || nV33.formaRefuz < 50) abG.push(`v3.3: acoperire insuficientă ${JSON.stringify(nV33)}`)
+// ── v3.4: set dedicat (sămânța 20270230): seria „SCP” (scrisă / cheia „#SCP”) cu variații de prefix / tronson / separatori / remediere / tronson de
+// context, plus vecinii care TREBUIE să rămână v3.3 (SC / SP / SCPX, literă, „/k”, BIS / NOU, „#SC”, „#SCPX”, formele scurte fără tronson)
+seed = 20270230
+const T34 = ['T4', 'TR4', 'T 4', 'T-4', 'TR 4', 'T5', 'T0', 'T004', 'T12', '']
+const NR34 = ['1', '2', '1', '0', '01', '12345', '123456', '7']
+const REST34 = ['', '', '', 'R', 'R2', ' R3', 'R1', 'R0', 'R10', 'A', 'NOU', 'BIS', '/2', 'RR', ' R']
+const set34 = new Map()
+while (set34.size < 9000) {
+  const f = rnd(5), sep = () => alege(['', '', ' ', '-', ' - '])
+  const s = alege(['', '', 'GAZPET ', 'GAZPET INSTAL ', 'gazpet ']) + alege(T34) + sep()
+    + (f <= 2 ? alege(['SCP', 'SCP', 'SCP', 'scp', 'SC', 'SP', 'SCPX', 'S CP', 'SSCP']) + sep() + alege(NR34) + alege(REST34)
+      : f === 3 ? 'S' + sep() + alege(NR34) + alege(['#SCP', '#SCP', '#SC', '#SCPX', '#SCP ', '#SCPR']) + alege(['', '', 'R2', 'A'])
+      : alege(['SCP', 'S#SCP']) + alege(NR34))
+  set34.set(JSON.stringify([s, alege(CTX)]), [s, set34.size % 7 === 0 ? null : alege([4, 4, 4, 5, 12, null])])
+}
+const l34 = [...set34.values()]
+const py34 = spawnSync(PY, ['-X', 'utf8', '-c', PY_TABEL, join(ROOT, 'scripts/ctc/ndt_import')], { input: JSON.stringify(l34), encoding: 'utf8', maxBuffer: 1 << 26 })
+if (py34.status !== 0) { console.log('  ✗ Python (v3.4): ' + (py34.stderr || py34.error?.message)); process.exit(1) }
+const rezPy34 = JSON.parse(py34.stdout)
+const lot34 = (await db.query(`SELECT x.i, public.fn_sud_cod_normalizeaza(x.s, x.t) AS n34, public.v33_cod_normalizeaza(x.s, x.t) AS v33, public.v32_cod_normalizeaza(x.s, x.t) AS n,
+    public.fn_sud_cod_normalizeaza(public.fn_sud_cod_normalizeaza(x.s, x.t)->>'cheie', x.t) AS inapoi
+  FROM unnest($1::text[], $2::int[]) WITH ORDINALITY x(s, t, i) ORDER BY x.i`, [l34.map(x => x[0]), l34.map(x => x[1])])).rows
+const ab34 = []
+let n34Js = 0
+for (let i = 0; i < l34.length; i++) {
+  const [s, t] = l34[i], { n34, v33: o33, n, inapoi } = lot34[i]
+  if (!egal(n34, rezPy34[i])) ab34.push(`v3.4 Python ${JSON.stringify(s)} / ${t}: ${JSON.stringify(rezPy34[i])} ≠ SQL ${JSON.stringify(n34)}`)
+  const v = verificaV34(s, t, n34, o33) || verificaV33(s, t, o33, n); if (v) ab34.push('v3.4 ' + v)
+  if (n34.stare === 'ok' && !stabila(n34, inapoi)) ab34.push(`v3.4 SQL: cheia nu se recitește identic: ${JSON.stringify(s)} → ${n34.cheie} → ${JSON.stringify(inapoi)}`)
+  if (t !== null) {
+    const j = normalizeazaRandBuletin(s, t)
+    const a = proiectieJs(n34), dinJs = dinJsPe(j, a)
+    if (JSON.stringify(dinJs) !== JSON.stringify(a)) ab34.push(`v3.4 JS ${JSON.stringify(s)} / ${t}: ${JSON.stringify(dinJs)} ≠ SQL ${JSON.stringify(a)}`)
+    else n34Js++
+    if (n34.stare === 'ok') {
+      const ji = normalizeazaRandBuletin(n34.cheie, n34.tronson)
+      if (ji.stare !== 'ok' || ji.cod !== n34.cheie || ji.serie !== n34.serie || ji.remediere !== 0) ab34.push(`v3.4 JS: cheia nu se recitește: ${n34.cheie} → ${JSON.stringify(ji)}`)
+      const ex = codSuduraExport(s, t), je = normalizeazaRandBuletin(ex, t)
+      if (je.stare !== 'ok' || je.cod !== n34.cheie || je.remediere !== n34.remediere) ab34.push(`v3.4 export: ${JSON.stringify(s)} → ${ex} → ${JSON.stringify(je)}`)
+    }
+  }
+}
+abG.push(...ab34)
+console.log(`v3.4: ${l34.length} coduri dedicate (Python = SQL, JS = SQL pe ${n34Js}); pe tot (tabel + set generat + granițe + set v3.3 + set v3.4): ${nV34.egalV33} = v3.3 EXACT, `
+  + `forme v3.4: ${nV34.formaOk} ok (${nV34.formaRem} cu remediere), ${nV34.formaAlt} alt tronson, ${nV34.formaRefuz} refuzate tronson / număr / remediere; ${ab34.length} diferențe în setul v3.4`)
+if (nV34.formaOk < 500 || nV34.formaRem < 100 || nV34.formaAlt < 100 || nV34.formaRefuz < 50) abG.push(`v3.4: acoperire insuficientă ${JSON.stringify(nV34)}`)
 await db.close()
 console.log(`setul generat: ${lista.length} coduri (${nV3} citite de v3 = v3.1 EXACT, ${nRefuzV3} refuzate de v3; ${nV2} citite de v2 = v3.1, din care ${nRR} „RR” `
   + `refuzate explicit; ${nOkV3} ok doar pe v3 / v3.1: ${nSerie} cu serie, ${nBis} BIS / NOU; traversări: ${nTdOk} ok, ${nTdAlt} alt tronson, ${nTdMotiv} refuzate „td_*”, `

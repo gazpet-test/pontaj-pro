@@ -1,0 +1,5 @@
+# L15 v2 - manifestul diferentelor pentru 20270229c_izometrie_cod_sudura_v34 (AMPRENTA_GLOBALA v2); familie TAB eticheta TAB operatie TAB amprenta
+# generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 87a96596a9b701aa91724e6225185f000210a435d2387a6962d563ea493793c5
+# clona: server_version_num 170006, rol postgres
+# clona: GLOBAL inainte 3ecb165e9472dbfd4a157d40e88a4922 (31148 randuri), dupa 90f83a7b10dd12e2bbe6ea8b58c77852 (31148 randuri); 1 obiecte
+functie	functie public.fn_sud_cod_normalizeaza(text,integer)	schimbat	918416c91531ccce1f13ce388ca27a22
