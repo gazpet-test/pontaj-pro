@@ -1846,6 +1846,7 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
       // Jakarinos r1: verificarea se face pe containerele citite ACUM din server (toate, inclusiv vândute), nu pe lista încărcată în pagină
       // (poate fi veche sau filtrată). Garanția fermă la salvări simultane = indexul unic EXISTENT ux_logistica_active_cod_intern (cod_intern
       // exact, pe TOATE activele; salvăm numărul normalizat, deci „c 2” și „C2” sunt aceeași cheie): a doua salvare primește „duplicate key”.
+      // Pe orice altă cale de scriere, forma canonică o impune baza: trigger-ul din migrarea 20270229e (A157).
       // L23 / L18 (Jakarinos r4): și categoriile Container se citesc ACUM din server (nu din lista încărcată de pagină, care poate fi goală
       // după o eroare); apoi toate containerele, keyset pe id până la pagina goală. Orice abatere sau zero categorii = salvarea se oprește.
       // L24 (Jakarinos r5): formularul se blochează pe durata citirilor (butonul de salvare e dezactivat de „saving”); salvarea folosește
