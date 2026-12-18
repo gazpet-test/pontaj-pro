@@ -165,10 +165,10 @@ domObligatoriu('RestDecontatTab (jsdom + react-dom)', () => {
     expect(st.cereri.length).toBeGreaterThan(n)
   })
 
-  it('peste plafonul de 1000 de rânduri: toate articolele se citesc (keyset pe rand_id până la pagina goală, L23)', async () => {
+  it('peste plafonul de 1000 de rânduri: toate articolele se citesc (keyset pe rand_id până la pagina goală, L23)', { timeout: 20_000 }, async () => {   // 1.500 de articole: ~1,4 s local, peste 5 s în CI
     const multe = Array.from({ length: 1500 }, (_, i) => A(`0001|D1|K${String(i).padStart(4, '0')}`))
     const { u, st } = await deschide({ tabele: { v_executie_rest_decontat: multe } })
-    await u.pana(() => u.text().includes('1500 din 1500 articole'))
+    await u.pana(() => u.text().includes('1500 din 1500 articole'), 15_000)
     const pag = st.cereri.filter(c => c.tabel === 'v_executie_rest_decontat')
     expect(pag.length).toBe(3)                                    // 1000 + 500 + pagina goală
     expect(pag.every(c => c.lim === 1000 && c.ord[0] === 'rand_id')).toBe(true)
