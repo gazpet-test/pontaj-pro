@@ -80,7 +80,7 @@ OWNER=$($Q -c "SELECT id FROM profiles WHERE is_owner ORDER BY id LIMIT 1")
 FARA=$($Q -c "SELECT p.id FROM profiles p WHERE p.is_owner IS NOT TRUE AND NOT EXISTS (SELECT 1 FROM user_module_access u WHERE u.profile_id = p.id AND u.module IN ('logistica', 'logistica.active', 'logistica.service') AND u.access_level IN ('admin', 'editor')) ORDER BY p.id LIMIT 1")
 [ -n "$OWNER" ] && [ -n "$FARA" ] || { log "PICAT: lipsesc identitățile"; exit 1; }
 $Q >>"$LOG" 2>&1 <<SQL
-INSERT INTO logistica_active (id, cod_intern, marca, model, ore_functionare_actuale) VALUES ($A, 'PROBA-TREPTE', 'PROBA', 'TREPTE', 520);
+INSERT INTO logistica_active (id, cod_intern, marca, model, ore_functionare_actuale, nr_inventar) VALUES ($A, 'PROBA-TREPTE', 'PROBA', 'TREPTE', 520, 'PROBA-TREPTE');  -- nr_inventar: obligatoriu la activ nou al firmei
 INSERT INTO logistica_service_itemi_preset (id, grupa, denumire, aplicabil_pt) VALUES (900961, 'PROBA', 'PROBA ulei motor', 'Utilaj'),
   (900962, 'PROBA', 'PROBA filtru', 'Utilaj'), (900963, 'PROBA', 'PROBA reductor', 'Utilaj');
 SQL
@@ -114,7 +114,8 @@ chk "insert direct (authenticated)" "$(dir $OWNER "INSERT INTO public.logistica_
 chk "update direct (authenticated)" "$(dir $OWNER "UPDATE public.logistica_ment_asignari SET baza_treapta_ore = 0")" 42501
 NV=$($Q -c "SELECT nivel || '/' || nr_restante FROM public.v_ment_trepte_stare WHERE activ_id = $A")
 [ "$NV" = "depasit/1" ] || pica "starea dupa restanta: $NV"
-AL=$($Q -c "SELECT count(*) || '/' || min(nivel) || '/' || (min(mesaj) LIKE '%restanțe: PROBA filtru%')::text FROM public.v_logistica_alerte_globale WHERE asset_id = $A")
+# '_' in loc de 'ț' in LIKE: psql -c pe Windows nu transmite diacriticele din linia de comanda
+AL=$($Q -c "SELECT count(*) || '/' || min(nivel) || '/' || (min(mesaj) LIKE '%restan_e: PROBA filtru%')::text FROM public.v_logistica_alerte_globale WHERE asset_id = $A")
 [ "$AL" = "1/critic/true" ] || pica "alerta: $AL"
 FI=$($Q -c "SELECT fisa_id FROM public.logistica_ment_servicii WHERE cheie = '$K1'")
 chk "stergerea fisei cu service pe trepte" "$(dir $OWNER "DELETE FROM public.logistica_service_fise WHERE id = $FI")" 23503
