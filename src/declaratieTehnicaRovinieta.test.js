@@ -37,3 +37,29 @@ describe('paritatea SQL ↔ JS a regulii', () => {
     for (const t of TIPURI_FARA_ROVINIETA) expect(lista).toContain(t)
   })
 })
+
+// A152: rovinieta veche la Camion / Cap tractor nu mai e alertă (documente flotă, Administrator → Alerte, TV)
+import { rovinietaNeaplicabila } from './lib/declaratieTehnicaCerinte.js'
+import { alerteFlota } from './adminAlerte.js'
+describe('A152 — rovinieta veche la vehiculele peste 3,5 t', () => {
+  it('doar documentul „Rovinietă” al unui Camion / Cap tractor; categoria necunoscută lasă alerta', () => {
+    expect(rovinietaNeaplicabila('Rovinietă', { logistica_categorii: { tip: 'Camion' } })).toBe(true)
+    expect(rovinietaNeaplicabila('Rovinieta', { cat_tip: 'Cap tractor' })).toBe(true)
+    expect(rovinietaNeaplicabila('ITP', { logistica_categorii: { tip: 'Camion' } })).toBe(false)
+    expect(rovinietaNeaplicabila('Rovinietă', { logistica_categorii: { tip: 'Autoutilitară' } })).toBe(false)
+    expect(rovinietaNeaplicabila('Rovinietă', { id: 1 })).toBe(false)
+    expect(rovinietaNeaplicabila('Rovinietă', null)).toBe(false)
+  })
+  it('Administrator → Alerte (flotă): rovinieta expirată a camionului dispare, ITP-ul lui și rovinieta autoutilitarei rămân', () => {
+    const assets = [{ id: 1, nr_inmatriculare: 'CAMION', stare: 'Functional', logistica_categorii: { tip: 'Camion' } },
+      { id: 2, nr_inmatriculare: 'DUBA', stare: 'Functional', logistica_categorii: { tip: 'Autoutilitară' } }]
+    const types = [{ id: 10, nume: 'Rovinietă' }, { id: 11, nume: 'ITP' }]
+    const docs = [{ id: 100, active_id: 1, entitate_tip: 'activ', tip_id: 10, data_expirare: '2026-05-18' },
+      { id: 101, active_id: 1, entitate_tip: 'activ', tip_id: 11, data_expirare: '2026-05-18' },
+      { id: 102, active_id: 2, entitate_tip: 'activ', tip_id: 10, data_expirare: '2026-05-18' }]
+    const ids = alerteFlota(docs, assets, types, '2026-12-18').map(a => String(a.id))
+    expect(ids.some(x => x.includes('100'))).toBe(false)
+    expect(ids.some(x => x.includes('101'))).toBe(true)
+    expect(ids.some(x => x.includes('102'))).toBe(true)
+  })
+})
