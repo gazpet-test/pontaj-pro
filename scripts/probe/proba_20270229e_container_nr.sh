@@ -112,6 +112,17 @@ wait $P1; [ "$(cat "$J/d1.rc")" = 0 ] || pica "d1 a picat (deadlock?)"
 case "$A" in *"Categoria nu poate deveni Container acum"*) ;; *) pica "T2: '$A'";; esac
 [ "$(cod 900968)" = C15 ] && [ "$($Q -c "SELECT tip FROM logistica_categorii WHERE id = 900934")" = Camion ] || pica "starea dupa scenariul de deadlock"
 log "   (iii) T1 activ → C15 comis; T2 (categorie apoi activ) refuzata imediat; fara deadlock"
+# (iv) r9 — snapshot vechi (REPEATABLE READ): (a) schimbarea tipului într-o tranzacție RR e refuzată (25000);
+#      (b) T_rr își fixează snapshot-ul, categoria 900936 devine Container (comis), apoi T_rr inserează „c17” în ea → 40001, nimic scris
+$Q -c "INSERT INTO logistica_categorii (id, tip) VALUES (900936, 'Camion')" >>"$LOG" 2>&1
+A=$($Q -c "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1; UPDATE logistica_categorii SET tip = 'Container' WHERE id = 900936; COMMIT;" 2>&1 | grep -o 'doar în READ COMMITTED' | head -1)
+[ -n "$A" ] && [ "$($Q -c "SELECT tip FROM logistica_categorii WHERE id = 900936")" = Camion ] || pica "RR: schimbarea tipului nerefuzata"
+log "   (iv-a) schimbarea tipului in REPEATABLE READ → refuzata"
+( PGAPPNAME=pr_rr $Q -c "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT count(*) FROM logistica_categorii; SELECT pg_sleep(2); $(ins 900969 900936 "'c17'"); COMMIT;" > "$J/rr.out" 2>&1; echo $? > "$J/rr.rc" ) & P1=$!
+bariera pr_rr "state = 'active' AND query LIKE '%pg_sleep%'" || pica "rr nu a pornit"
+$Q -c "UPDATE logistica_categorii SET tip = 'Container' WHERE id = 900936" >>"$LOG" 2>&1 || pica "schimbarea tipului 900936"
+wait $P1; grep -q 'could not serialize access' "$J/rr.out" && [ "$(cat "$J/rr.rc")" != 0 ] && [ -z "$($Q -c "SELECT 1 FROM logistica_active WHERE id = 900969")" ] || pica "RR: activul cu snapshot vechi nu a fost refuzat: $(cat "$J/rr.out")"
+log "   (iv-b) activ 'c17' cu snapshot vechi in categoria devenita Container → 40001, nimic scris"
 log "6. revenire (refuzata cu containere) / revenire / reaplicare / revenire"
 rc=$(run $R 20270229160001); [ "$rc" = 10 ] && [ "$(are)" = 4 ] || pica "revenirea cu containere trebuia refuzata: rc=$rc"
 grep -q 'containere scrise sub protectia migrarii' "$LOG" || pica "mesajul garzii de revenire lipseste"
