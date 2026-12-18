@@ -1839,8 +1839,16 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
     if (mode !== 'create' && activ?.nr_inventar?.trim() && !form.nr_inventar.trim()) { showToast('Nr. inventar nu se poate șterge, doar corecta', 'error'); return }
     // registrul containerelor (18.12.2026): nr. scurt C1, C2 … obligatoriu și unic între containere; seria de pe plăcuță în „Serie plăcuță”
     if (esteContainer(form.tip)) {
-      if (!nrContainerValid(form.cod_intern)) { showToast(`Containerul are nevoie de nr. scurt de forma C1, C2 … (următorul liber: ${urmatorulNrContainer(activeToate)})`, 'error'); return }
-      if (nrContainerOcupat(form.cod_intern, activeToate, activ?.id)) { showToast(`Nr. ${normNrContainer(form.cod_intern)} e deja folosit de alt container (următorul liber: ${urmatorulNrContainer(activeToate)})`, 'error'); return }
+      // Jakarinos r1: verificarea se face pe containerele citite ACUM din server (toate, inclusiv vândute), nu pe lista încărcată în pagină
+      // (poate fi veche sau filtrată). Garanția fermă la salvări simultane = indexul unic pe server (migrare separată, cu „da”).
+      const idsCat = categorii.filter(c => esteContainer(c.tip)).map(c => c.id)
+      const { data: proaspete, error: eCit } = idsCat.length
+        ? await supabase.from('logistica_active').select('id, cod_intern, logistica_categorii(tip)').in('categorie_id', idsCat)
+        : { data: [], error: null }
+      if (eCit) { showToast(`Nu pot verifica numerele containerelor: ${eCit.message}`, 'error'); return }
+      const lista = proaspete || []
+      if (!nrContainerValid(form.cod_intern)) { showToast(`Containerul are nevoie de nr. scurt de forma C1, C2 … (următorul liber: ${urmatorulNrContainer(lista)})`, 'error'); return }
+      if (nrContainerOcupat(form.cod_intern, lista, activ?.id)) { showToast(`Nr. ${normNrContainer(form.cod_intern)} e deja folosit de alt container (următorul liber: ${urmatorulNrContainer(lista)})`, 'error'); return }
     }
     if (!form.cod_intern.trim() && !form.nr_inmatriculare.trim()) {
       showToast('Trebuie cod intern SAU plăcuță înmatriculare', 'error'); return
@@ -2356,8 +2364,8 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
             <input
               type="checkbox"
               id="non_motor_checkbox"
-              checked={!!form.non_motor}
-              disabled={isReadOnly}
+              checked={esteContainer(form.tip) || !!form.non_motor}
+              disabled={isReadOnly || esteContainer(form.tip)}
               onChange={e => setField('non_motor', e.target.checked)}
               style={{width:18, height:18, cursor: isReadOnly ? 'default' : 'pointer', accentColor: '#EF4444'}}
             />
@@ -2366,7 +2374,9 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
                 ⚡ Fără motor termic (nu se alimentează cu combustibil)
               </div>
               <div style={{fontSize: 11, color: G.muted, marginTop: 2}}>
-                Echipament electric sau remorcă fără motor. <strong>Exclus din QR alimentare.</strong> Debifează pentru echipamente cu motor diesel montate pe remorci (ex: motocompresoare).
+                {esteContainer(form.tip)
+                  ? <>Containerele nu se alimentează: bifa e fixă și se salvează automat. <strong>Exclus din QR alimentare.</strong></>
+                  : <>Echipament electric sau remorcă fără motor. <strong>Exclus din QR alimentare.</strong> Debifează pentru echipamente cu motor diesel montate pe remorci (ex: motocompresoare).</>}
               </div>
             </label>
           </div>
@@ -11744,23 +11754,23 @@ export default function LogisticaPage() {
   const [sortBy, setSortBy] = useState({ col: 'marca', dir: 'asc' })  // sortare tabel
   const [modal, setModal] = useState(null)
   // 18.12.2026 (registrul containerelor): /logistica?…&activ_id=ID deschide fișa activului (linkul din QR-ul containerului și din alerte).
-  // Activul se ia din lista încărcată; dacă nu e în ea (filtrat / vândut), se citește direct, cu drepturile utilizatorului (RLS).
-  // Parametrul se scoate din adresă după deschidere, ca închiderea fișei să nu o redeschidă.
-  const activLinkTratat = useRef(null)
+  // Activul se citește direct (cu drepturile utilizatorului, RLS), nu din lista încărcată (poate fi goală, filtrată sau încă în citire).
+  // Parametrul se scoate din adresă după deschidere, ca închiderea fișei să nu o redeschidă; un link nou către același activ îl redeschide.
+  const activLinkCerere = useRef(0)
   useEffect(() => {
     const id = activIdDinUrl(loc.search)
-    if (!id || activLinkTratat.current === id || !active.length) return
-    activLinkTratat.current = id
-    const curata = () => { const p = new URLSearchParams(loc.search); p.delete('activ_id'); nav(loc.pathname + (p.toString() ? '?' + p.toString() : ''), { replace: true }) }
-    const gasit = active.find(x => x.id === id)
-    if (gasit) { setTab('lista'); setModal({ mode: 'view', activ: gasit }); curata(); return }
+    if (!id) return
+    const cerere = ++activLinkCerere.current   // L24: doar răspunsul ultimei cereri contează
     supabase.from('logistica_active').select('*, logistica_categorii(tip, subcategorie), logistica_mentenanta_plan(urmatoarea_data, urmatoarea_ore)').eq('id', id).maybeSingle()
       .then(({ data, error }) => {
+        if (cerere !== activLinkCerere.current) return
         if (error || !data) showToast(`Nu pot deschide activul #${id}: ${error?.message || 'inexistent sau fără drept de citire'}`, 'error')
         else { setTab('lista'); setModal({ mode: 'view', activ: data }) }
-        curata()
+        // scot parametrul DOAR dacă adresa arată încă același activ (altfel a venit între timp alt link)
+        const p = new URLSearchParams(window.location.search)
+        if (activIdDinUrl(window.location.search) === id) { p.delete('activ_id'); nav(window.location.pathname + (p.toString() ? '?' + p.toString() : ''), { replace: true }) }
       })
-  }, [loc.search, active])  // eslint-disable-line react-hooks/exhaustive-deps
+  }, [loc.search])  // eslint-disable-line react-hooks/exhaustive-deps
   const [rezervoare, setRezervoare] = useState([])         // [Gazpet - Oscar 1, Gazpet - Oscar 2]
   const [sites, setSites] = useState([])                  // pentru alocare alimentare pe șantier
   const [pretMotorina, setPretMotorina] = useState(null) // preț curent
