@@ -1842,11 +1842,17 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
       // Jakarinos r1: verificarea se face pe containerele citite ACUM din server (toate, inclusiv vândute), nu pe lista încărcată în pagină
       // (poate fi veche sau filtrată). Garanția fermă la salvări simultane = indexul unic pe server (migrare separată, cu „da”).
       const idsCat = categorii.filter(c => esteContainer(c.tip)).map(c => c.id)
-      const { data: proaspete, error: eCit } = idsCat.length
-        ? await supabase.from('logistica_active').select('id, cod_intern, logistica_categorii(tip)').in('categorie_id', idsCat)
-        : { data: [], error: null }
+      // L23: citire paginată (ordonată după id) până la pagina incompletă — toate containerele, oricâte ar fi
+      const lista = []
+      let eCit = null
+      for (let de = 0; idsCat.length; de += 1000) {
+        const { data, error } = await supabase.from('logistica_active').select('id, cod_intern, logistica_categorii(tip)')
+          .in('categorie_id', idsCat).order('id').range(de, de + 999)
+        if (error) { eCit = error; break }
+        lista.push(...(data || []))
+        if (!data || data.length < 1000) break
+      }
       if (eCit) { showToast(`Nu pot verifica numerele containerelor: ${eCit.message}`, 'error'); return }
-      const lista = proaspete || []
       if (!nrContainerValid(form.cod_intern)) { showToast(`Containerul are nevoie de nr. scurt de forma C1, C2 … (următorul liber: ${urmatorulNrContainer(lista)})`, 'error'); return }
       if (nrContainerOcupat(form.cod_intern, lista, activ?.id)) { showToast(`Nr. ${normNrContainer(form.cod_intern)} e deja folosit de alt container (următorul liber: ${urmatorulNrContainer(lista)})`, 'error'); return }
     }
@@ -11770,6 +11776,8 @@ export default function LogisticaPage() {
         const p = new URLSearchParams(window.location.search)
         if (activIdDinUrl(window.location.search) === id) { p.delete('activ_id'); nav(window.location.pathname + (p.toString() ? '?' + p.toString() : ''), { replace: true }) }
       })
+    // L24: adresa s-a schimbat (parametrul a dispărut / alt link) sau pagina s-a închis → cererea în curs nu mai deschide nimic
+    return () => { if (activLinkCerere.current === cerere) activLinkCerere.current++ }
   }, [loc.search])  // eslint-disable-line react-hooks/exhaustive-deps
   const [rezervoare, setRezervoare] = useState([])         // [Gazpet - Oscar 1, Gazpet - Oscar 2]
   const [sites, setSites] = useState([])                  // pentru alocare alimentare pe șantier
