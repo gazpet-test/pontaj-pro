@@ -50,6 +50,8 @@ import DeclaratieTehnicaSection from './DeclaratieTehnicaSection.jsx'
 import CitesteOricePanel from './CitesteOricePanel.jsx'
 import { compressFileBeforeUpload } from './utils/compressFile'
 import ImprumuturiEchipamente from './ImprumuturiEchipamente.jsx'  // TKT-2026-0127
+import QRCode from 'qrcode'
+import { esteContainer, normNrContainer, nrContainerValid, urmatorulNrContainer, nrContainerOcupat, urlFisaActiv, activIdDinUrl } from './lib/logisticaContainere.js'  // registrul containerelor (18.12.2026)
 
 // ─── Theme ───────────────────────────────────────────────────────────────────
 const G = {
@@ -1547,7 +1549,7 @@ function MentenantaFacutaModal({ activ, plan, onClose, onSaved, showToast }) {
 }
 
 // ─── Modal Form (View / Edit / Create) ───────────────────────────────────────
-function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onSaved, accessLevel, showToast, rezervoare, sites, pretMotorina, prefilComodat }) {
+function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onSaved, accessLevel, showToast, rezervoare, sites, pretMotorina, prefilComodat, activeToate = [] }) {
   const [mode, setMode] = useState(initialMode)
   const [saving, setSaving] = useState(false)
   
@@ -1835,6 +1837,11 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
     if (mode === 'create' && !faraInventar(form.tip_proprietate) && !form.nr_inventar.trim()) { showToast('Nr. inventar (registrul imobilizărilor) este obligatoriu la activ nou', 'error'); return }
     if (mode !== 'create' && faraInventar(activ?.tip_proprietate) && !faraInventar(form.tip_proprietate) && !form.nr_inventar.trim()) { showToast('La trecerea pe proprietatea firmei / leasing, nr. de inventar e obligatoriu', 'error'); return }
     if (mode !== 'create' && activ?.nr_inventar?.trim() && !form.nr_inventar.trim()) { showToast('Nr. inventar nu se poate șterge, doar corecta', 'error'); return }
+    // registrul containerelor (18.12.2026): nr. scurt C1, C2 … obligatoriu și unic între containere; seria de pe plăcuță în „Serie plăcuță”
+    if (esteContainer(form.tip)) {
+      if (!nrContainerValid(form.cod_intern)) { showToast(`Containerul are nevoie de nr. scurt de forma C1, C2 … (următorul liber: ${urmatorulNrContainer(activeToate)})`, 'error'); return }
+      if (nrContainerOcupat(form.cod_intern, activeToate, activ?.id)) { showToast(`Nr. ${normNrContainer(form.cod_intern)} e deja folosit de alt container (următorul liber: ${urmatorulNrContainer(activeToate)})`, 'error'); return }
+    }
     if (!form.cod_intern.trim() && !form.nr_inmatriculare.trim()) {
       showToast('Trebuie cod intern SAU plăcuță înmatriculare', 'error'); return
     }
@@ -1853,7 +1860,7 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
     setSaving(true)
     
     const payload = {
-      cod_intern: form.cod_intern.trim() || null,
+      cod_intern: esteContainer(form.tip) ? normNrContainer(form.cod_intern) : (form.cod_intern.trim() || null),
       nr_inventar: form.nr_inventar.trim() || null,
       nr_inmatriculare: form.nr_inmatriculare.trim() || null,
       categorie_id: cat.id,
@@ -1902,7 +1909,7 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
       deep_sleep_data: form.deep_sleep ? (form.deep_sleep_data || new Date().toISOString().split('T')[0]) : null,
       // Fără service Gazpet — exclus din acoperire flotă & scadențe service
       fara_service_gazpet: !!form.fara_service_gazpet,
-      non_motor: !!form.non_motor,
+      non_motor: esteContainer(form.tip) ? true : !!form.non_motor,   // containerul nu se alimentează (exclus din QR alimentare)
       // 27.05.2026: Contract de comodat / Închiriere
       tip_proprietate: form.tip_proprietate || 'firma',
       comodat_employee_id: form.tip_proprietate === 'comodat' ? (form.comodat_employee_id || null) : null,
@@ -2070,7 +2077,9 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
         <div style={{marginBottom: 14}}>
           <div style={{fontSize: 11, color: G.logistica, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.6px', marginBottom: 8}}>🆔 Identificare</div>
           <div style={{display:'grid', gridTemplateColumns:'1fr 1fr', gap: 12}}>
-            <FieldText label="Cod intern (TST...)" value={form.cod_intern} onChange={v => setField('cod_intern', v)} placeholder="ex: TST094" readonly={isReadOnly} />
+            {esteContainer(form.tip)
+              ? <FieldText label={`Nr. container (scurt, vopsit pe el) — următorul liber: ${urmatorulNrContainer(activeToate)}`} value={form.cod_intern} onChange={v => setField('cod_intern', v)} placeholder={urmatorulNrContainer(activeToate)} readonly={isReadOnly} />
+              : <FieldText label="Cod intern (TST...)" value={form.cod_intern} onChange={v => setField('cod_intern', v)} placeholder="ex: TST094" readonly={isReadOnly} />}
             <FieldText label={(form.tip_proprietate === 'inchiriat' || form.tip_proprietate === 'comodat') ? 'Nr inventar (nu e necesar la închiriat / comodat)' : 'Nr inventar (registrul imobilizărilor)'} value={form.nr_inventar} onChange={v => setField('nr_inventar', v)} placeholder="ex: MF-00123"
               required={!isReadOnly && ((mode === 'create' && form.tip_proprietate !== 'inchiriat' && form.tip_proprietate !== 'comodat') || !!activ?.nr_inventar?.trim()
                 || (mode !== 'create' && (activ?.tip_proprietate === 'inchiriat' || activ?.tip_proprietate === 'comodat') && form.tip_proprietate !== 'inchiriat' && form.tip_proprietate !== 'comodat'))} readonly={isReadOnly} />
@@ -2505,7 +2514,7 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
             <FieldText label="Normă consum" value={form.norma_consum} onChange={v => setField('norma_consum', v)} type="number" placeholder="ex: 12.5" readonly={isReadOnly} />
             <FieldSelect label="Unitate" value={form.unitate_norma} onChange={v => setField('unitate_norma', v)} options={UNITATI_NORMA} readonly={isReadOnly} />
             <FieldText label="Prag alertă consum (%)" value={form.prag_alerta_consum} onChange={v => setField('prag_alerta_consum', v)} type="number" placeholder="10" readonly={isReadOnly} />
-            <FieldText label="Serie șasiu (VIN)" value={form.serie_sasiu} onChange={v => setField('serie_sasiu', v)} placeholder="ex: WDB9061..." readonly={isReadOnly} />
+            <FieldText label={esteContainer(form.tip) ? 'Serie plăcuță (de pe container)' : 'Serie șasiu (VIN)'} value={form.serie_sasiu} onChange={v => setField('serie_sasiu', v)} placeholder={esteContainer(form.tip) ? 'ex: SN23463' : 'ex: WDB9061...'} readonly={isReadOnly} />
             <FieldSelect label="Firmă proprietară" value={form.firma_proprietara} onChange={v => setField('firma_proprietara', v)} options={FIRME} readonly={isReadOnly} />
             {/* date din talon / CIV (completate automat de extract-talon-ai) */}
             <FieldText label="Serie motor" value={form.serie_motor} onChange={v => setField('serie_motor', v)} readonly={isReadOnly} />
@@ -9187,7 +9196,61 @@ const tdStyleAlim = { padding: '10px 12px', textAlign: 'left', color: '#E6EDF3',
 // QR PRINT MODAL - generator QR pentru utilaj (27.05.2026)
 // Folosește api.qrserver.com (zero deps, gratis, reliable)
 // ============================================================
+// 18.12.2026 — eticheta containerului (registrul containerelor): nr. scurt mare (același care se vopsește pe container), seria de pe plăcuță,
+// tipul, și un QR care deschide FIȘA activului în ERP (cere cont). QR-ul se generează local (biblioteca qrcode din proiect), fără serviciu extern.
+// Fără „alimentare”: containerul nu se alimentează (non_motor).
+const escHtml = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+function QrContainerModal({ activ, onClose }) {
+  const url = urlFisaActiv(window.location.origin, activ.id)
+  const [qr, setQr] = useState(null), [eroare, setEroare] = useState('')
+  useEffect(() => { let viu = true
+    QRCode.toDataURL(url, { margin: 1, width: 480, errorCorrectionLevel: 'M' }).then(d => { if (viu) setQr(d) }).catch(e => { if (viu) setEroare(e?.message || 'QR negenerat') })
+    return () => { viu = false } }, [url])
+  const nr = activ.cod_intern || `#${activ.id}`
+  const tip = activ.logistica_categorii?.subcategorie || 'Container'
+  function doPrint() {
+    if (!qr) return
+    const w = window.open('', '_blank', 'width=600,height=800')
+    if (!w) { alert('Permite popup-urile ca să tipărești eticheta.'); return }
+    w.document.write(`<html><head><title>Container ${escHtml(nr)}</title><style>
+      @page { size: A6 portrait; margin: 8mm; } body { font-family: Arial, sans-serif; text-align: center; margin: 0; }
+      .c { border: 3px solid #000; border-radius: 12px; padding: 14px; } .t { font-size: 14px; font-weight: 700; letter-spacing: 2px; }
+      .nr { font-size: 72px; font-weight: 900; line-height: 1; margin: 6px 0; } .s { font-size: 13px; margin: 2px 0; }
+      .qr img { width: 210px; height: 210px; margin-top: 8px; } .f { font-size: 9px; color: #555; margin-top: 6px; }
+    </style></head><body><div class="c">
+      <div class="t">CONTAINER GAZPET</div><div class="nr">${escHtml(nr)}</div>
+      <div class="s">${escHtml(tip)}${activ.serie_sasiu ? ` · Serie: ${escHtml(activ.serie_sasiu)}` : ''}</div>
+      <div class="qr"><img src="${qr}" alt="QR" /></div>
+      <div class="f">Scanează: fișa containerului în ERP (cont Gazpet) · ID ${escHtml(activ.id)}</div>
+    </div><script>setTimeout(() => window.print(), 400);<\/script></body></html>`)
+    w.document.close()
+  }
+  return (
+    <div onClick={onClose} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.85)', zIndex: 99999, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
+      <div onClick={e => e.stopPropagation()} style={{ background: G.surface, borderRadius: 12, padding: 24, maxWidth: 440, width: '100%', border: `1px solid ${G.border}` }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+          <div style={{ fontSize: 18, fontWeight: 800, color: G.text }}>🏷️ Etichetă container {nr}</div>
+          <button onClick={onClose} style={{ background: 'transparent', border: 'none', color: G.muted, fontSize: 22, cursor: 'pointer' }}>×</button>
+        </div>
+        <div style={{ textAlign: 'center', padding: 14, background: '#fff', borderRadius: 10, marginBottom: 12, color: '#000' }}>
+          <div style={{ fontSize: 13, fontWeight: 700, letterSpacing: 2 }}>CONTAINER GAZPET</div>
+          <div style={{ fontSize: 56, fontWeight: 900, lineHeight: 1.05 }}>{nr}</div>
+          <div style={{ fontSize: 12 }}>{tip}{activ.serie_sasiu ? ` · Serie: ${activ.serie_sasiu}` : ''}</div>
+          {qr ? <img src={qr} alt="QR" style={{ width: 220, height: 220, marginTop: 8 }} /> : <div style={{ padding: 40, fontSize: 12 }}>{eroare || 'Se generează codul QR…'}</div>}
+        </div>
+        {!nrContainerValid(activ.cod_intern) && <div style={{ fontSize: 12, color: G.orange, marginBottom: 10 }}>Containerul nu are încă nr. scurt (C1, C2 …): completează-l în fișă înainte de tipărire.</div>}
+        <div style={{ fontSize: 12, color: G.muted, marginBottom: 12, lineHeight: 1.5 }}>Nr. scurt se vopsește și pe container, vizibil. Codul QR deschide fișa lui în ERP (cu cont).</div>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button disabled={!qr} onClick={doPrint} style={{ flex: 1, padding: 12, background: '#2563EB', color: '#fff', border: 'none', borderRadius: 8, fontWeight: 700, cursor: qr ? 'pointer' : 'default', opacity: qr ? 1 : .6 }}>🖨️ Print A6</button>
+          <button onClick={onClose} style={{ padding: 12, background: 'transparent', color: G.muted, border: `1px solid ${G.border}`, borderRadius: 8, cursor: 'pointer' }}>Închide</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function QrPrintModal({ activ, onClose }) {
+  if (esteContainer(activ?.logistica_categorii?.tip)) return <QrContainerModal activ={activ} onClose={onClose} />
   const qrUrl = `${window.location.origin}/q/${activ.id}`
   const qrImg = `https://api.qrserver.com/v1/create-qr-code/?size=400x400&data=${encodeURIComponent(qrUrl)}&margin=10`
   
@@ -11680,6 +11743,24 @@ export default function LogisticaPage() {
   const [comodatAlerte, setComodatAlerte] = useState({ expirate: 0, expira_30z: 0, incomplete: 0 })
   const [sortBy, setSortBy] = useState({ col: 'marca', dir: 'asc' })  // sortare tabel
   const [modal, setModal] = useState(null)
+  // 18.12.2026 (registrul containerelor): /logistica?…&activ_id=ID deschide fișa activului (linkul din QR-ul containerului și din alerte).
+  // Activul se ia din lista încărcată; dacă nu e în ea (filtrat / vândut), se citește direct, cu drepturile utilizatorului (RLS).
+  // Parametrul se scoate din adresă după deschidere, ca închiderea fișei să nu o redeschidă.
+  const activLinkTratat = useRef(null)
+  useEffect(() => {
+    const id = activIdDinUrl(loc.search)
+    if (!id || activLinkTratat.current === id || !active.length) return
+    activLinkTratat.current = id
+    const curata = () => { const p = new URLSearchParams(loc.search); p.delete('activ_id'); nav(loc.pathname + (p.toString() ? '?' + p.toString() : ''), { replace: true }) }
+    const gasit = active.find(x => x.id === id)
+    if (gasit) { setTab('lista'); setModal({ mode: 'view', activ: gasit }); curata(); return }
+    supabase.from('logistica_active').select('*, logistica_categorii(tip, subcategorie), logistica_mentenanta_plan(urmatoarea_data, urmatoarea_ore)').eq('id', id).maybeSingle()
+      .then(({ data, error }) => {
+        if (error || !data) showToast(`Nu pot deschide activul #${id}: ${error?.message || 'inexistent sau fără drept de citire'}`, 'error')
+        else { setTab('lista'); setModal({ mode: 'view', activ: data }) }
+        curata()
+      })
+  }, [loc.search, active])  // eslint-disable-line react-hooks/exhaustive-deps
   const [rezervoare, setRezervoare] = useState([])         // [Gazpet - Oscar 1, Gazpet - Oscar 2]
   const [sites, setSites] = useState([])                  // pentru alocare alimentare pe șantier
   const [pretMotorina, setPretMotorina] = useState(null) // preț curent
@@ -13462,6 +13543,7 @@ export default function LogisticaPage() {
       {modal && (
         <ActivFormModal canDelete={canDelete} 
           activ={modal.activ}
+          activeToate={active}
           initialMode={modal.mode}
           categorii={categorii}
           accessLevel={accessLevel}
