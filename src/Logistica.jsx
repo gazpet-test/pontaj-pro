@@ -1840,7 +1840,8 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
     // registrul containerelor (18.12.2026): nr. scurt C1, C2 … obligatoriu și unic între containere; seria de pe plăcuță în „Serie plăcuță”
     if (esteContainer(form.tip)) {
       // Jakarinos r1: verificarea se face pe containerele citite ACUM din server (toate, inclusiv vândute), nu pe lista încărcată în pagină
-      // (poate fi veche sau filtrată). Garanția fermă la salvări simultane = indexul unic pe server (migrare separată, cu „da”).
+      // (poate fi veche sau filtrată). Garanția fermă la salvări simultane = indexul unic EXISTENT ux_logistica_active_cod_intern (cod_intern
+      // exact, pe TOATE activele; salvăm numărul normalizat, deci „c 2” și „C2” sunt aceeași cheie): a doua salvare primește „duplicate key”.
       // L23 / L18 (Jakarinos r4): și categoriile Container se citesc ACUM din server (nu din lista încărcată de pagină, care poate fi goală
       // după o eroare); apoi toate containerele, keyset pe id până la pagina goală. Orice abatere sau zero categorii = salvarea se oprește.
       // L24 (Jakarinos r5): formularul se blochează pe durata citirilor (butonul de salvare e dezactivat de „saving”); salvarea folosește
@@ -1856,6 +1857,10 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
       } catch (e) { setSaving(false); showToast(`Nu pot verifica numerele containerelor: ${e.message}`, 'error'); return }
       if (!nrContainerValid(form.cod_intern)) { setSaving(false); showToast(`Containerul are nevoie de nr. scurt de forma C1, C2 … (următorul liber: ${urmatorulNrContainer(lista)})`, 'error'); return }
       if (nrContainerOcupat(form.cod_intern, lista, activ?.id)) { setSaving(false); showToast(`Nr. ${normNrContainer(form.cod_intern)} e deja folosit de alt container (următorul liber: ${urmatorulNrContainer(lista)})`, 'error'); return }
+      // indexul unic e pe toate activele: numărul nu poate fi nici codul intern al unui activ din altă categorie (L18: răspuns fără listă = oprire)
+      const alt = await supabase.from('logistica_active').select('id').eq('cod_intern', normNrContainer(form.cod_intern)).limit(2)
+      if (alt.error || !Array.isArray(alt.data)) { setSaving(false); showToast(`Nu pot verifica numărul containerului: ${alt.error?.message || 'răspuns fără listă'}`, 'error'); return }
+      if (alt.data.some(x => String(x.id) !== String(activ?.id ?? ''))) { setSaving(false); showToast(`Nr. ${normNrContainer(form.cod_intern)} e deja codul intern al altui activ (următorul liber: ${urmatorulNrContainer(lista)})`, 'error'); return }
       setSaving(false)
     }
     if (!form.cod_intern.trim() && !form.nr_inmatriculare.trim()) {
@@ -1969,7 +1974,7 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
     if (result.error) {
       let msg = result.error.message
       if (msg.includes('duplicate key')) {
-        if (msg.includes('cod_intern')) msg = `Codul intern "${form.cod_intern}" există deja!`
+        if (msg.includes('cod_intern')) msg = esteContainer(form.tip) ? `Nr. ${normNrContainer(form.cod_intern)} tocmai a fost folosit de alt activ (salvare simultană). Alegeți alt număr.` : `Codul intern "${form.cod_intern}" există deja!`
         else if (msg.includes('nr_inmatriculare')) msg = `Plăcuța "${form.nr_inmatriculare}" există deja!`
       }
       // TKT-2026-0384 / 0386: refuzul de drept vine din baza de date, la verificarea nr. de inventar (corectura e la administrator)

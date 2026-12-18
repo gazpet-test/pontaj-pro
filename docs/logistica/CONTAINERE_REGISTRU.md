@@ -9,7 +9,7 @@ Transport, Pază. Câmpurile:
 
 | Ce | Câmpul existent | Regula |
 |---|---|---|
-| Nr. scurt (vopsit pe container) | `cod_intern` | `C<n>` (C1, C2 …), fără zero în față; **unic între containere**; numerele nu se refolosesc (următorul = maximul + 1, inclusiv cele vândute) |
+| Nr. scurt (vopsit pe container) | `cod_intern` | `C<n>` (C1, C2 …), fără zero în față; **unic** — garantat de indexul unic existent `ux_logistica_active_cod_intern` (pe toate activele; ecranul salvează numărul normalizat, deci o salvare simultană cu același număr e refuzată de bază); numerele nu se refolosesc (următorul = maximul + 1, inclusiv cele vândute) |
 | Seria de pe plăcuță | `serie_sasiu` (afișat „Serie plăcuță”) | text liber, ca pe plăcuță |
 | Tipul | subcategoria | Birou / Vestiar / WC-Sanitar / Depozit / Transport / Pază |
 | Locația | șantierul activului (`site_id`) + observații (punctul) | ca la celelalte active |
