@@ -1822,6 +1822,10 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
   }, [form.tip])
   
   const isReadOnly = mode === 'view'
+  // L24 (Jakarinos r6): după citirile de verificare a containerului, salvarea continuă doar dacă formularul e încă deschis și NEMODIFICAT
+  const formRef = useRef(form); formRef.current = form
+  const deschisRef = useRef(true)
+  useEffect(() => () => { deschisRef.current = false }, [])
   const canEdit = accessLevel === 'admin' || accessLevel === 'editor'
   const mentenanta = activ?.logistica_mentenanta_plan?.[0]
   const days = mentenanta?.urmatoarea_data ? daysUntil(mentenanta.urmatoarea_data) : null
@@ -1847,6 +1851,7 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
       // L24 (Jakarinos r5): formularul se blochează pe durata citirilor (butonul de salvare e dezactivat de „saving”); salvarea folosește
       // valorile formularului din momentul apăsării (închise în această funcție), nu cele de după citiri
       setSaving(true)
+      const instantaneu = JSON.stringify(form)
       let lista = []
       try {
         const cats = await citesteToateKeyset((dupa, pas) => supabase.from('logistica_categorii').select('id, tip').eq('tip', 'Container').gt('id', dupa).order('id').limit(pas))
@@ -1858,9 +1863,13 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
       if (!nrContainerValid(form.cod_intern)) { setSaving(false); showToast(`Containerul are nevoie de nr. scurt de forma C1, C2 … (următorul liber: ${urmatorulNrContainer(lista)})`, 'error'); return }
       if (nrContainerOcupat(form.cod_intern, lista, activ?.id)) { setSaving(false); showToast(`Nr. ${normNrContainer(form.cod_intern)} e deja folosit de alt container (următorul liber: ${urmatorulNrContainer(lista)})`, 'error'); return }
       // indexul unic e pe toate activele: numărul nu poate fi nici codul intern al unui activ din altă categorie (L18: răspuns fără listă = oprire)
-      const alt = await supabase.from('logistica_active').select('id').eq('cod_intern', normNrContainer(form.cod_intern)).limit(2)
+      let alt
+      try { alt = await supabase.from('logistica_active').select('id').eq('cod_intern', normNrContainer(form.cod_intern)).limit(2) }
+      catch (e) { alt = { error: e } }
       if (alt.error || !Array.isArray(alt.data)) { setSaving(false); showToast(`Nu pot verifica numărul containerului: ${alt.error?.message || 'răspuns fără listă'}`, 'error'); return }
       if (alt.data.some(x => String(x.id) !== String(activ?.id ?? ''))) { setSaving(false); showToast(`Nr. ${normNrContainer(form.cod_intern)} e deja codul intern al altui activ (următorul liber: ${urmatorulNrContainer(lista)})`, 'error'); return }
+      if (!deschisRef.current) return                                             // formularul s-a închis între timp: nu se mai salvează
+      if (JSON.stringify(formRef.current) !== instantaneu) { setSaving(false); showToast('Formularul s-a schimbat în timpul verificării — apăsați din nou „Salvează”', 'error'); return }
       setSaving(false)
     }
     if (!form.cod_intern.trim() && !form.nr_inmatriculare.trim()) {
@@ -2072,7 +2081,7 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
                 )}
               </>
             )}
-            <button onClick={onClose} style={{background:'transparent', border:'none', color:G.muted, fontSize: 22, cursor:'pointer', padding: 4, lineHeight: 1}}>×</button>
+            <button onClick={onClose} disabled={saving} style={{background:'transparent', border:'none', color:G.muted, fontSize: 22, cursor: saving ? 'wait' : 'pointer', padding: 4, lineHeight: 1}}>×</button>
           </div>
         </div>
         
