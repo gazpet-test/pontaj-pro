@@ -21,3 +21,12 @@ export function cerinteAplicabile(st) {
   }
   return arr
 }
+
+// A152 (decizia owner-ului 18.12.2026, varianta B): rovinieta veche (expirată / pe cale să expire) a unui Camion / Cap tractor nu mai e alertă —
+// vehiculul plătește taxa de drum pe km. Documentul rămâne în istoric, cu o etichetă neutră. Doar când AMBELE sunt cunoscute: tipul documentului
+// e „Rovinietă” și categoria vehiculului e Camion / Cap tractor; o categorie necunoscută lasă alerta (nu ascundem ce nu putem verifica, L18).
+const normTipDoc = s => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase()
+export function rovinietaNeaplicabila(tipDocNume, activ) {
+  if (normTipDoc(tipDocNume) !== 'rovinieta') return false
+  return faraRovinieta(activ?.logistica_categorii?.tip ?? activ?.cat_tip ?? null)
+}
