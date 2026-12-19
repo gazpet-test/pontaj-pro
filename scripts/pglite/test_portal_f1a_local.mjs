@@ -20,7 +20,7 @@ import { writeFileSync } from 'node:fs'
 import { ROOT, MIG, REV, F_MIG, F_REV, NUME, bazaNoua, caRunner, aplicaMig, revino, SECURIZARE_REALA, fixturaPG, citeste } from './portal_f1a_baza.mjs'
 
 const arg = n => { const i = process.argv.indexOf(n); return i >= 0 ? process.argv[i + 1] : null }
-const SECTIUNI = (arg('--sectiune') || 't0,t1,t2,t3,t4,t5,t6').split(',')
+const SECTIUNI = (arg('--sectiune') || 't0,t1,t2,t3,t4,t5,t6,t7').split(',')
 const ruleaza = s => SECTIUNI.includes(s)
 let esec = 0, nrOk = 0
 const ok = (cond, msg) => { if (cond) { nrOk++; console.log('  OK  ' + msg) } else { esec++; console.log('  NU  ' + msg) } }
@@ -631,6 +631,7 @@ async function main() {
       (SELECT string_agg(a.attname || ':' || format_type(a.atttypid, a.atttypmod), ',' ORDER BY a.attnum) FROM pg_attribute a
         WHERE a.attrelid = 'public.hr_cereri_concediu'::regclass AND a.attnum > 0 AND NOT a.attisdropped) AS col,
       (SELECT string_agg(conname || pg_get_constraintdef(oid), ',' ORDER BY conname) FROM pg_constraint WHERE conrelid = 'public.hr_cereri_concediu'::regclass) AS con,
+      (SELECT string_agg(conname || pg_get_constraintdef(oid), ',' ORDER BY conname) FROM pg_constraint WHERE conrelid = 'public.hr_cereri_concediu_jurnal'::regclass) AS conj,
       (SELECT string_agg(tgname, ',' ORDER BY tgname) FROM pg_trigger WHERE tgrelid = 'public.hr_cereri_concediu'::regclass AND NOT tgisinternal) AS trg,
       (SELECT string_agg(indexrelid::regclass::text, ',' ORDER BY indexrelid::regclass::text) FROM pg_index WHERE indrelid = 'public.hr_cereri_concediu'::regclass) AS idx,
       (SELECT string_agg(p.oid::regprocedure::text || coalesce(p.proacl::text, ''), ',' ORDER BY p.oid::regprocedure::text) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace) AS fn,
@@ -676,6 +677,38 @@ async function main() {
     ok(await err(caRunner(b1, NB + '_ROLLBACK', RB)) === null, 'revenirea 305b')
     ok(!(await erp(b1, P.HR1, 'SELECT public.fn_concediu_hr_semneaza($1, $2)', [cb, 'hr'])).err, 'dupa revenirea 305b: semnarea veche merge din nou')
     ok(/a doua|starea nu e cea pusa/.test(await err(caRunner(b1, NB + '_ROLLBACK', RB)) || ''), 'a doua revenire 305b = refuz')
+  }
+  if (ruleaza('t7')) {
+    console.log('t7. constrangerea jurnalului securizarii (ck_hccj_actiune) dupa F1: valori vechi, valori f1_, limite, revenire, reaplicare')
+    const err = async p => { try { await p; return null } catch (e) { return e.message } }
+    const VECHI = ['creeaza', 'semneaza_mp', 'semneaza_hr', 'respinge', 'actualizeaza_perioada', 'seteaza_pdf_path', 'seteaza_scan_path', 'sterge', 'sterge_import_esuat']
+    const F1_BUNE = ['f1_portal_depune', 'f1_portal_anuleaza', 'f1_mp_aproba', 'f1_hr_perioada', 'f1_x', 'f1_' + 'a'.repeat(40), 'f1_a_b_c']
+    const F1_REA = ['f1_', 'F1_x', 'f1_X', 'x_f1_a', 'f1-a', 'f1_ a', 'f1_' + 'a'.repeat(41), '', 'creeaza ', 'Creeaza', 'f2_a', 'sterge2', 'f1_a1', ' f1_a', 'f1_a\n']
+    const ins = (db, act) => err(q(db, `INSERT INTO public.hr_cereri_concediu_jurnal (cerere_id, actiune, facut_de, date_noi) VALUES (1, $1, '00000000-0000-4000-8000-0000000000aa', '{}'::jsonb)`, [act]))
+    const f = await bazaAplicata()
+    for (const v of VECHI) ok(await ins(f, v) === null, `dupa F1: actiunea veche "${v}" ramane acceptata`)
+    for (const v of F1_BUNE) ok(await ins(f, v) === null, `dupa F1: "${v.slice(0, 24)}" (${v.length}) acceptata`)
+    for (const v of F1_REA) ok(/ck_hccj_actiune/.test(await ins(f, v) || ''), `dupa F1: ${JSON.stringify(v.slice(0, 24))} (${v.length}) refuzata de ck_hccj_actiune`)
+    ok(await val(f, "SELECT count(*) FROM pg_constraint WHERE conrelid = 'public.hr_cereri_concediu_jurnal'::regclass AND conname = 'ck_hccj_actiune' AND convalidated") == 1, 'constrangerea e validata (nu NOT VALID)')
+    // revenirea (baza fara randuri f1_ in jurnalul cererilor: sterg randurile de proba ca trigger-ul append-only le blocheaza -> baza noua)
+    const g = await bazaAplicata()
+    for (const v of VECHI) await ins(g, v)
+    ok(await err(revino(g)) === null, 'revenirea cu doar actiunile vechi in jurnal')
+    ok(await ins(g, 'f1_portal_depune') !== null && /ck_hccj_actiune/.test(await ins(g, 'f1_portal_depune') || ''), 'dupa revenire: f1_* e refuzat din nou')
+    for (const v of VECHI) ok(await ins(g, v) === null, `dupa revenire: "${v}" acceptata`)
+    ok(await val(g, "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'public.hr_cereri_concediu_jurnal'::regclass AND conname = 'ck_hccj_actiune'") === "CHECK ((actiune = ANY (ARRAY['creeaza'::text, 'semneaza_mp'::text, 'semneaza_hr'::text, 'respinge'::text, 'actualizeaza_perioada'::text, 'seteaza_pdf_path'::text, 'seteaza_scan_path'::text, 'sterge'::text, 'sterge_import_esuat'::text])))", 'dupa revenire: constrangerea = exact cea a 20270304a')
+    ok(await err(aplicaMig(g)) === null, 'reaplicarea dupa revenire (jurnalul are randuri vechi)')
+    ok(await ins(g, 'f1_portal_depune') === null, 'dupa reaplicare: f1_* acceptat')
+    // randurile f1_ ale jurnalului cererilor opresc revenirea (inainte de orice DROP)
+    const h = await bazaAplicata()
+    await ins(h, 'f1_portal_depune')
+    const m = await err(revino(h)) || ''
+    ok(/jurnal_cereri_f1=1/.test(m), 'revenirea cu un rand f1_ in jurnal = refuz: ' + m.slice(0, 100))
+    ok(await val(h, "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'public.hr_cereri_concediu_jurnal'::regclass AND conname = 'ck_hccj_actiune'") .then(x => /f1_/.test(x)), 'dupa refuz: constrangerea F1 e neatinsa (nimic schimbat)')
+    // preflight: constrangere alta decat cea revizuita = refuz
+    const r = await bazaNoua()
+    await r.exec('RESET ROLE'); await r.exec("ALTER TABLE public.hr_cereri_concediu_jurnal DROP CONSTRAINT ck_hccj_actiune; ALTER TABLE public.hr_cereri_concediu_jurnal ADD CONSTRAINT ck_hccj_actiune CHECK (actiune IS NOT NULL)")
+    ok(/ck_hccj_actiune/.test(await err(aplicaMig(r)) || ''), 'preflight: ck_hccj_actiune diferit de cel al securizarii = refuz (nimic schimbat)')
   }
   if (ruleaza('t6')) {
     console.log('t6. MUTANTI (fiecare trebuie prins de o verificare de comportament)')
