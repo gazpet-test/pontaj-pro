@@ -10,7 +10,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import {
   rolJwt, esteContTeren, ziBucuresti, adaugaZile, grilaLuna, lunaVecina, alegeZi, inPerioada, valideazaPerioada, zileCalendaristice,
   esteIsoValid, ziSaptamana, fmtZi, curataText, valideazaObservatie, fereastraObservatie, lungimeText, clasificaRezultat, decizieIntentie,
-  citesteRegistru, scrieRegistru, finalizeazaIntentie, intentieDeschisa, MAX_FINALIZATE, renuntareReusita, mesajRenuntare, trimiteIntentie, renuntaIntentie, continutIntentie, uuidNou,
+  citesteRegistru, scrieRegistru, finalizeazaIntentie, intentieDeschisa, MAX_FINALIZATE, MAX_RECUPERATE, cuRecuperata, renuntareReusita, mesajRenuntare, trimiteIntentie, renuntaIntentie, continutIntentie, uuidNou,
   cheieRegistru, toatePaginile, cuiAjunge, mesajPortal, mesajTrimitere, RPC_ANGAJAT, MAX_PAGINI,
 } from './portal/portalLogica.js'
 import { rezultatActiune, descrieSchimbare, motivPasMpCerut, optiuniReasignare, mesajConcedii, ceruReincarcare, MOTIV_HR_APROBATOR } from './concediiHr.js'
@@ -179,7 +179,7 @@ describe('registrul intenției (L04 / L05)', () => {
   const C1 = { start: '2027-03-08', sfarsit: '2027-03-12' }, C2 = { start: '2027-04-01', sfarsit: '2027-04-02' }
   it('in_zbor și finalizate separate; o intrare pe cont și formular; finalizarea golește in_zbor DOAR pe cheia ei', () => {
     const st = mem()
-    expect(citesteRegistru(st, 'u1', 'concediu')).toEqual({ in_zbor: null, finalizate: [], seq: 0, gen: null })
+    expect(citesteRegistru(st, 'u1', 'concediu')).toEqual({ in_zbor: null, finalizate: [], recuperate: [], seq: 0, gen: null })
     expect(scrieRegistru(st, 'u1', 'concediu', { gen: G, in_zbor: { cheie: K1, continut: C1, nr: 1, gen: G }, finalizate: [], seq: 1 })).toBe(true)
     expect(intentieDeschisa(st, 'u1', 'concediu')).toMatchObject({ cheie: K1, continut: C1 })
     expect(intentieDeschisa(st, 'u2', 'concediu')).toBe(null)
@@ -218,7 +218,9 @@ describe('registrul intenției (L04 / L05)', () => {
       JSON.stringify({ in_zbor: null, finalizate: [], seq: -1 }),
       JSON.stringify({ in_zbor: null, finalizate: [], seq: 0 }),                                               // fără gen
       JSON.stringify({ gen: G, in_zbor: null, finalizate: [{ cheie: K1, continut: {}, nr: 1, gen: G2 }], seq: 1 }),   // finalizată din altă generație
-      JSON.stringify({ gen: G, in_zbor: { cheie: K1, continut: {}, nr: 3, gen: G }, finalizate: [], seq: 2 })]) {
+      JSON.stringify({ gen: G, in_zbor: { cheie: K1, continut: {}, nr: 3, gen: G }, finalizate: [], recuperate: [], seq: 2 }),
+      JSON.stringify({ gen: G, in_zbor: null, finalizate: [], seq: 0 }),                                      // fără recuperate
+      JSON.stringify({ gen: G, in_zbor: null, finalizate: [], recuperate: [{ cheie: K1, continut: {} }], seq: 0 })]) {
       pune(v)
       expect(citesteRegistru(st, 'u1', 'concediu'), v).toEqual({ corupt: true })
       expect(intentieDeschisa(st, 'u1', 'concediu')).toEqual({ corupt: true })
@@ -350,7 +352,9 @@ describe('trimiteIntentie: mai multe taburi, același registru', () => {
     const a2 = await trimiteIntentie({ storage: st, uid: 'u', formular: 'observatie', peEcran: a.intentie, apel: apel(res(null, 200, { id: 1, deja: true })), locks, cheieNoua: chei, genNoua: () => G2 })
     expect(a2.stare).toBe('gata'); expect(a2.intentie.cheie).toBe(U(MAX_FINALIZATE))
     expect(trimise.at(-1)).toBe(U(MAX_FINALIZATE))
-    expect(citesteRegistru(st, 'u', 'observatie')).toEqual(inainte)
+    const dupa = citesteRegistru(st, 'u', 'observatie')
+    expect({ ...dupa, recuperate: [] }).toEqual({ ...inainte, recuperate: [] })
+    expect(dupa.recuperate.map(x => x.cheie)).toEqual([U(MAX_FINALIZATE)])
     // C cu Y: tot confirmare, nimic trimis
     const n = trimise.length
     expect((await trimiteIntentie({ storage: st, uid: 'u', formular: 'observatie', continut: Y, apel: apel(OK(999)), locks, cheieNoua: chei, genNoua: () => G2 })).stare).toBe('identica_recenta')
@@ -358,6 +362,48 @@ describe('trimiteIntentie: mai multe taburi, același registru', () => {
     // intenția de pe ecran fără nr / gen valide = invalidă
     expect((await trimiteIntentie({ storage: st, uid: 'u', formular: 'observatie', peEcran: { cheie: K1, continut: X, nr: 1 }, apel: apel(OK(1)), locks, cheieNoua: chei })).stare).toBe('blocat')
     expect((await trimiteIntentie({ storage: st, uid: 'u', formular: 'observatie', peEcran: { cheie: K1, continut: X, gen: G }, apel: apel(OK(1)), locks, cheieNoua: chei })).stare).toBe('blocat')
+  })
+  it('r5 P1: X recuperat dintr-un registru pierdut și lămurit cere confirmare la retrimiterea ca intenție nouă; Y rămâne protejată', async () => {
+    const st = mem(), locks = lacate(), trimise = []
+    const chei = cheiNoi()
+    const apel = r => async i => { trimise.push(i.cheie); return r }
+    // A: X cu K1 în generația G1, răspuns pierdut; A ține intenția în memorie
+    const a = await trimiteIntentie({ storage: st, uid: 'u', formular: 'observatie', continut: X, apel: apel(RETEA), locks, cheieNoua: chei, genNoua: () => G })
+    st.m.clear()                                                                     // registrul se pierde
+    // B: Y în generația G2
+    const b = await trimiteIntentie({ storage: st, uid: 'u', formular: 'observatie', continut: Y, apel: apel(OK(2)), locks, cheieNoua: chei, genNoua: () => G2 })
+    expect(b.intentie.gen).toBe(G2)
+    // A retrimite K1: „deja”, gata; X intră în recuperate, nu în finalizatele G2
+    const a2 = await trimiteIntentie({ storage: st, uid: 'u', formular: 'observatie', peEcran: a.intentie, apel: apel(res(null, 200, { id: 1, deja: true })), locks, cheieNoua: chei, genNoua: () => G2 })
+    expect(a2.stare).toBe('gata')
+    const reg = citesteRegistru(st, 'u', 'observatie')
+    expect(reg.finalizate.map(x => x.cheie)).toEqual([K2]); expect(reg.recuperate.map(x => x.cheie)).toEqual([K1]); expect(reg.seq).toBe(1)
+    // C: X fără confirmare -> identica_recenta, ZERO apeluri; Y la fel
+    const n = trimise.length
+    expect((await trimiteIntentie({ storage: st, uid: 'u', formular: 'observatie', continut: X, apel: apel(OK(9)), locks, cheieNoua: chei, genNoua: () => G2 })).stare).toBe('identica_recenta')
+    expect((await trimiteIntentie({ storage: st, uid: 'u', formular: 'observatie', continut: Y, apel: apel(OK(9)), locks, cheieNoua: chei, genNoua: () => G2 })).stare).toBe('identica_recenta')
+    expect(trimise.length).toBe(n)
+    // a doua lămurire a lui K1 nu o dublează în recuperate
+    await trimiteIntentie({ storage: st, uid: 'u', formular: 'observatie', peEcran: a.intentie, apel: apel(res(null, 200, { id: 1, deja: true })), locks, cheieNoua: chei, genNoua: () => G2 })
+    expect(citesteRegistru(st, 'u', 'observatie').recuperate.length).toBe(1)
+    // o intenție nouă Z (scrie in_zbor, apoi se finalizează) nu șterge recuperatele: X cere în continuare confirmare
+    expect((await trimiteIntentie({ storage: st, uid: 'u', formular: 'observatie', continut: { data: '2026-12-15', tip: 'alta', text: 'z' }, apel: apel(OK(10)), locks, cheieNoua: chei, genNoua: () => G2 })).stare).toBe('gata')
+    expect(citesteRegistru(st, 'u', 'observatie').recuperate.map(x => x.cheie)).toEqual([K1])
+    const m = trimise.length
+    expect((await trimiteIntentie({ storage: st, uid: 'u', formular: 'observatie', continut: X, apel: apel(OK(11)), locks, cheieNoua: chei, genNoua: () => G2 })).stare).toBe('identica_recenta')
+    expect(trimise.length).toBe(m)
+  })
+  it('r5 P1: renunțarea la o intenție din altă generație o trece în recuperate; recuperate ține ultimele MAX_RECUPERATE', async () => {
+    const st = mem(), locks = lacate()
+    const a = await trimiteIntentie({ storage: st, uid: 'u', formular: 'concediu', continut: C, apel: async () => RETEA, locks, cheieNoua: cheiNoi(), genNoua: () => G })
+    st.m.clear()
+    scrieRegistru(st, 'u', 'concediu', { gen: G2, in_zbor: a.intentie, finalizate: [], recuperate: [], seq: 0 })   // in_zbor din G1 într-un registru G2
+    expect((await renuntaIntentie({ storage: st, uid: 'u', formular: 'concediu', cheie: K1, locks })).stare).toBe('renuntata')
+    expect(citesteRegistru(st, 'u', 'concediu')).toMatchObject({ in_zbor: null, finalizate: [], recuperate: [{ cheie: K1, gen: G }] })
+    let r = []
+    for (let i = 0; i < MAX_RECUPERATE + 3; i++) r = cuRecuperata(r, { cheie: `00000000-0000-4000-8000-${String(900 + i).padStart(12, '0')}`, continut: { i }, nr: 1, gen: G }, G2)
+    expect(r.length).toBe(MAX_RECUPERATE); expect(r[0].continut).toEqual({ i: 3 })
+    expect(cuRecuperata([], { cheie: K1, continut: {}, nr: 1, gen: G2 }, G2)).toEqual([])                   // aceeași generație nu intră aici
   })
   it('r4 P2: registrul deteriorat care nu se poate șterge = fara_registru (nu e prezentat ca reușit)', async () => {
     const st = mem()
@@ -374,7 +420,7 @@ describe('trimiteIntentie: mai multe taburi, același registru', () => {
     st3.setItem(cheieRegistru('u', 'concediu'), '{x')
     const r3 = await renuntaIntentie({ storage: st3, uid: 'u', formular: 'concediu', cheie: K1, locks: lacate() })
     expect(r3.stare).toBe('sters_corupt'); expect(renuntareReusita(r3)).toBe(true)
-    expect(citesteRegistru(st3, 'u', 'concediu')).toEqual({ in_zbor: null, finalizate: [], seq: 0, gen: null })
+    expect(citesteRegistru(st3, 'u', 'concediu')).toEqual({ in_zbor: null, finalizate: [], recuperate: [], seq: 0, gen: null })
   })
   it('r3 P2: renunțarea care nu se poate salva păstrează intenția (fara_registru) și nu e prezentată ca reușită', async () => {
     let blocat = false
