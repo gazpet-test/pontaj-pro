@@ -14,11 +14,14 @@ END $garda$;
 -- r1 (Jakarinos): starea se verifică ÎNAINTEA lock-ului (un ALTER OWNER pus întâi ar ascunde un proprietar schimbat), apoi lock-ul pe
 -- obiect (ALTER … OWNER TO proprietarul actual = postgres, deja verificat → nu schimbă nimic) și reverificarea: același rând din pg_proc
 -- (xmin neschimbat — nicio scriere concurentă între verificare și lock, iar ALTER-ul nostru n-a modificat nimic) și aceleași atribute.
+-- r2 (Jakarinos): și amprenta TUTUROR atributelor pe care CREATE OR REPLACE le poate rescrie (limbaj, volatilitate, STRICT, PARALLEL, cost,
+-- rânduri, leakproof, tip, retset, rezultat, argumente / nume / moduri / implicite, support) = 439327cd… (citită pe producție), înainte și după.
 DO $pre$ DECLARE v_xmin xid; v_xmin2 xid;
 BEGIN
   SELECT p.xmin INTO v_xmin FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_fleetlink_rulare_inchide(bigint,jsonb)')
      AND md5(p.prosrc) = 'de6b6cb3b15fc28ea8ddc60b2a69ce59' AND pg_get_userbyid(p.proowner) = 'postgres' AND p.prosecdef
-     AND p.proconfig = ARRAY['search_path=public, pg_temp'] AND coalesce(p.proacl::text, '-') = '{postgres=X/postgres,service_role=X/postgres}';
+     AND p.proconfig = ARRAY['search_path=public, pg_temp'] AND coalesce(p.proacl::text, '-') = '{postgres=X/postgres,service_role=X/postgres}'
+     AND md5((SELECT concat_ws('|', l.lanname, p.provolatile::text, p.proisstrict::text, p.proparallel::text, p.procost::text, p.prorows::text, p.proleakproof::text, p.prokind::text, p.proretset::text, p.prorettype::regtype::text, p.proargtypes::regtype[]::text, coalesce(p.proargnames::text, ''), coalesce(p.proargmodes::text, ''), coalesce(pg_get_expr(p.proargdefaults, 0), ''), p.prosupport::text) FROM pg_language l WHERE l.oid = p.prolang)) = '439327cd855c8e1817580d53d5415721';
   IF v_xmin IS NULL THEN
     RAISE EXCEPTION '20270302d: fn_fleetlink_rulare_inchide nu e cea asteptata (md5 % / proprietar % ) — nimic schimbat',
       (SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('public.fn_fleetlink_rulare_inchide(bigint,jsonb)')),
@@ -27,7 +30,8 @@ BEGIN
   ALTER FUNCTION public.fn_fleetlink_rulare_inchide(bigint, jsonb) OWNER TO postgres;
   SELECT p.xmin INTO v_xmin2 FROM pg_proc p WHERE p.oid = 'public.fn_fleetlink_rulare_inchide(bigint,jsonb)'::regprocedure
      AND md5(p.prosrc) = 'de6b6cb3b15fc28ea8ddc60b2a69ce59' AND pg_get_userbyid(p.proowner) = 'postgres' AND p.prosecdef
-     AND p.proconfig = ARRAY['search_path=public, pg_temp'] AND coalesce(p.proacl::text, '-') = '{postgres=X/postgres,service_role=X/postgres}';
+     AND p.proconfig = ARRAY['search_path=public, pg_temp'] AND coalesce(p.proacl::text, '-') = '{postgres=X/postgres,service_role=X/postgres}'
+     AND md5((SELECT concat_ws('|', l.lanname, p.provolatile::text, p.proisstrict::text, p.proparallel::text, p.procost::text, p.prorows::text, p.proleakproof::text, p.prokind::text, p.proretset::text, p.prorettype::regtype::text, p.proargtypes::regtype[]::text, coalesce(p.proargnames::text, ''), coalesce(p.proargmodes::text, ''), coalesce(pg_get_expr(p.proargdefaults, 0), ''), p.prosupport::text) FROM pg_language l WHERE l.oid = p.prolang)) = '439327cd855c8e1817580d53d5415721';
   IF v_xmin2 IS DISTINCT FROM v_xmin THEN
     RAISE EXCEPTION '20270302d: fn_fleetlink_rulare_inchide s-a schimbat intre verificare si lock (xmin % -> %) — nimic schimbat', v_xmin, v_xmin2;
   END IF;
@@ -236,7 +240,8 @@ END $fn$;
 DO $post$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = 'public.fn_fleetlink_rulare_inchide(bigint,jsonb)'::regprocedure
                    AND md5(p.prosrc) = 'aa20963502cb6b8cc590d435d7d35d63' AND pg_get_userbyid(p.proowner) = 'postgres' AND p.prosecdef
-                   AND p.proconfig = ARRAY['search_path=public, pg_temp'] AND coalesce(p.proacl::text, '-') = '{postgres=X/postgres,service_role=X/postgres}') THEN
+                   AND p.proconfig = ARRAY['search_path=public, pg_temp'] AND coalesce(p.proacl::text, '-') = '{postgres=X/postgres,service_role=X/postgres}'
+     AND md5((SELECT concat_ws('|', l.lanname, p.provolatile::text, p.proisstrict::text, p.proparallel::text, p.procost::text, p.prorows::text, p.proleakproof::text, p.prokind::text, p.proretset::text, p.prorettype::regtype::text, p.proargtypes::regtype[]::text, coalesce(p.proargnames::text, ''), coalesce(p.proargmodes::text, ''), coalesce(pg_get_expr(p.proargdefaults, 0), ''), p.prosupport::text) FROM pg_language l WHERE l.oid = p.prolang)) = '439327cd855c8e1817580d53d5415721') THEN
     RAISE EXCEPTION '20270302d post: fn_fleetlink_rulare_inchide (corp / proprietar / cale / drepturi)';
   END IF;
   IF current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270302d_logistica_fleetlink_poarta_izo_ROLLBACK:' || txid_current() THEN

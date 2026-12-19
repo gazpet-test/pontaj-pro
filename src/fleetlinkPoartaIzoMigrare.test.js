@@ -39,5 +39,7 @@ describe('20270302d — fn_fleetlink_rulare_inchide pentru poarta Izometrie', ()
       expect(s).toContain("coalesce(p.proacl::text, '-') = '{postgres=X/postgres,service_role=X/postgres}'")
     }
     expect(MIG).toContain("public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[]")
+    // r2: amprenta atributelor rescrise de CREATE OR REPLACE — în cele două citiri din $pre$ și în postcondiție, în ambele fișiere
+    for (const s of [MIG, REV]) expect(s.split('439327cd855c8e1817580d53d5415721').length - 1).toBe(3)
   })
 })

@@ -2,6 +2,7 @@
 # Proba pentru 20270302d (fn_fleetlink_rulare_inchide fără set_config / „cast”), DOAR pe clona locală (system_id verificat), cu 20270302a aplicat.
 # 1. aplicare → a doua aplicare refuzată (11) → revenire → reaplicare → revenire; corpul (md5), proprietarul și drepturile la fiecare pas;
 # 2. proprietar schimbat înainte (rol de probă) → refuz 10, proprietarul NEATINS (r1 Jakarinos: verificarea înaintea lock-ului);
+# 2b. alt atribut (COST) schimbat înainte → refuz 10, neatins (r2: amprenta atributelor pe care CREATE OR REPLACE le rescrie);
 # 3. concurență cu poartă controlată: S schimbă proprietarul și ține tranzacția; migrarea verifică (vede postgres, comis), apoi AȘTEAPTĂ lock-ul
 #    (ALTER OWNER); S comite → reverificarea vede xmin schimbat → refuz 10 („s-a schimbat intre verificare si lock”), nimic mascat.
 # Rolul de probă și dreptul lui pe public se șterg la final. Utilizare: scripts/probe/proba_20270302d_poarta_izo.sh <dir_jurnal>
@@ -18,7 +19,7 @@ st(){ $Q -c "SELECT md5(prosrc)||'|'||pg_get_userbyid(proowner)||'|'||coalesce(p
 run(){ bash scripts/livrare_migrare.sh --migrare "$1" --sha256 "$(sha256sum "$1" | cut -d' ' -f1)" --versiune "$2" --tinta-db postgres --tinta-sistem $SIST \
     --tinta-host $H --tinta-port $P --user postgres >>"$LOG" 2>&1; echo $?; }
 ist(){ $Q -c "DELETE FROM supabase_migrations.schema_migrations WHERE version IN ('20270302300000','20270302300001')"; }
-final(){ $Q -c "ALTER FUNCTION $F OWNER TO postgres" >/dev/null 2>&1; [ "$(st | cut -d'|' -f1)" = $V1 ] && run $R 20270302300001 >/dev/null; ist
+final(){ $Q -c "ALTER FUNCTION $F OWNER TO postgres; ALTER FUNCTION $F COST 100" >/dev/null 2>&1; [ "$(st | cut -d'|' -f1)" = $V1 ] && run $R 20270302300001 >/dev/null; ist
   $Q -c "REVOKE CREATE ON SCHEMA public FROM proba_owner_fl; DROP ROLE IF EXISTS proba_owner_fl" >/dev/null 2>&1; }
 pica(){ log "PICAT: $*"; wait; final; exit 1; }
 ACL='{postgres=X/postgres,service_role=X/postgres}'
@@ -37,6 +38,10 @@ $Q -c "ALTER FUNCTION $F OWNER TO proba_owner_fl" || pica "ALTER OWNER de proba"
 [ "$(run $M 20270302300000)" = 10 ] && [ "$(st | cut -d'|' -f2)" = proba_owner_fl ] && [ "$(st | cut -d'|' -f1)" = $V0 ] || pica "proprietar schimbat: $(st)"
 grep -q "nu e cea asteptata" "$LOG" || pica "mesajul preflight"
 $Q -c "ALTER FUNCTION $F OWNER TO postgres"; ist; log "   ok: refuz 10, proprietarul neatins"
+log "2b. alt atribut schimbat inainte (COST 200) — r2 Jakarinos: CREATE OR REPLACE l-ar fi readus la 100 fara refuz"
+$Q -c "ALTER FUNCTION $F COST 200" || pica "ALTER COST de proba"
+[ "$(run $M 20270302300000)" = 10 ] && [ "$($Q -c "SELECT procost FROM pg_proc WHERE oid='$F'::regprocedure")" = 200 ] && [ "$(st | cut -d'|' -f1)" = $V0 ] || pica "cost schimbat: $(st)"
+$Q -c "ALTER FUNCTION $F COST 100"; ist; log "   ok: refuz 10, costul neatins (200), apoi readus la 100"
 log "3. concurenta (poarta controlata)"
 ( PGAPPNAME=pr_poarta $Q -c "BEGIN; SELECT pg_advisory_xact_lock(777001); SELECT pg_sleep(60); COMMIT;" >/dev/null 2>&1 ) &
 t=0; until [ "$($Q -c "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid WHERE a.application_name='pr_poarta' AND l.locktype='advisory' AND l.granted")" = 1 ] || [ $t -gt 200 ]; do sleep 0.05; t=$((t+1)); done
