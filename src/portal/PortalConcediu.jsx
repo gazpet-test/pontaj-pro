@@ -170,8 +170,9 @@ function CerereNoua({ client, uid, storage, locks, sold, onInchide }) {
       else if (ramaneIntentia(r)) { setIntentie(r.intentie); setEroare(mesajTrimitere(r, 'cererea')) }
       else if (r.stare === 'identica_recenta') reconfirma = window.confirm('Ai trimis deja o cerere pentru exact aceste zile. Trimiți încă una?')
       else {
-        // blocat de o intenție nelămurită (a paginii sau a altui tab): ea vine pe ecran, cu Retrimite / Renunț (Jakarinos r10 P2)
-        if (r.stare === 'blocat' && r.intentie && !r.intentie.corupt) { setIntentie(r.intentie); setSel({ start: r.intentie.continut.start, sfarsit: r.intentie.continut.sfarsit }) }
+        // blocat de o intenție nelămurită (a paginii sau a altui tab): ea vine pe ecran, cu Retrimite / Renunț (Jakarinos r10 P2) - DOAR dacă
+        // ecranul nu ține deja o intenție (aceea rămâne, r12 P1)
+        if (r.stare === 'blocat' && !peEcran && r.intentie && !r.intentie.corupt) { setIntentie(r.intentie); setSel({ start: r.intentie.continut.start, sfarsit: r.intentie.continut.sfarsit }) }
         setEroare(mesajTrimitere(r, 'cererea'))
       }
     } finally { trimitRef.current = false; if (viuRef.current) setBusy(false) }

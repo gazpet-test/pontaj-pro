@@ -5,7 +5,7 @@ import { afterEach, it, expect, vi } from 'vitest'
 import PortalObservatii from './PortalObservatii.jsx'
 import PortalConcediu from './PortalConcediu.jsx'
 import { domObligatoriu, monteaza, curataTot } from '../restDecontat/restDecontat.testutil.jsx'
-import { citesteRegistru, trimiteIntentie } from './portalLogica.js'
+import { citesteRegistru, trimiteIntentie, intentiePastrata } from './portalLogica.js'
 
 afterEach(() => { curataTot() })
 
@@ -276,6 +276,40 @@ domObligatoriu('Portal angajat - formularele (jsdom + react-dom)', () => {
       async u => { await u.apasa(u.buton('Cerere nouă de concediu')) },
       async u => { const zi = n => u.butoane().find(b => b.textContent === String(n) && !b.disabled); await u.apasa(zi(10)); await u.apasa(zi(12)); await u.apasa(u.buton('Trimite cererea')) },
       'Retrimite aceeași cerere', 'fn_portal_concediu_depune')
+  })
+
+  // r12 P1: ecranul ține K1 (necunoscut); registrul se pierde; alt tab pornește K2; „Retrimite” K1 -> blocat de K2: K1 RĂMÂNE (ecran + depozit)
+  async function blocatCuIntentiePeEcran(formular, Componenta, raspunsuri, pornesteK1, butonRetrimite, textK1) {
+    const baza = mem(), locks = lacate()
+    const pagina = altTab(baza)
+    const f = clientFals(raspunsuri)
+    const u = await monteaza(<Componenta client={f.client} uid="u-test" storage={pagina} locks={locks} onBack={() => {}} />)
+    await pornesteK1(u)
+    await u.pana(() => u.text().includes(butonRetrimite))
+    const k1 = f.apeluri.filter(x => /_depune$/.test(x[0]))[0][1].p_cheie
+    baza.m.clear()
+    await trimiteIntentie({ storage: altTab(baza), uid: 'u-test', formular, locks, apel: async () => RETEA,
+      continut: formular === 'observatie' ? { data: '2026-12-18', tip: 'alta', text: 'k2' } : { start: '2027-05-03', sfarsit: '2027-05-04' } })
+    await u.apasa(u.buton(butonRetrimite))
+    await u.pana(() => u.text().includes('altă fereastră'))
+    expect(u.text()).toContain(textK1)
+    expect(u.text()).not.toMatch(/k2|03.05.2027/)
+    expect(intentiePastrata(pagina, 'u-test', formular).intentie.cheie).toBe(k1)
+    curataTot()                                                                       // „Înapoi”
+    const u2 = await monteaza(<Componenta client={f.client} uid="u-test" storage={pagina} locks={locks} onBack={() => {}} />)
+    await u2.pana(() => u2.text().includes(butonRetrimite))
+    expect(u2.text()).toContain(textK1)
+  }
+  it('Observații (r12 P1): blocarea de K2 nu înlocuiește K1 de pe ecran', async () => {
+    await blocatCuIntentiePeEcran('observatie', PortalObservatii, { fn_portal_observatie_lista: ok([]), fn_portal_observatie_depune: RETEA },
+      async u => { await u.scrie(u.d.querySelector('select'), 'alta'); await u.scrie(u.d.querySelector('textarea'), 'mesaj K1'); await u.apasa(u.buton('Trimite la HR')) },
+      'Retrimite aceeași observație', 'mesaj K1')
+  })
+  it('Concediu (r12 P1): blocarea de K2 nu înlocuiește K1 de pe ecran', async () => {
+    await blocatCuIntentiePeEcran('concediu', PortalConcediu,
+      { fn_portal_concediu_sold: ok([{ an: 2026, drept_zile: 21, zile_luate: 3, zile_in_curs: 0, zile_ramase: 18 }]), fn_portal_concediu_lista: ok([]), fn_portal_concediu_depune: RETEA },
+      async u => { await u.apasa(u.buton('Cerere nouă de concediu')); const zi = n => u.butoane().find(b => b.textContent === String(n) && !b.disabled); await u.apasa(zi(10)); await u.apasa(zi(12)); await u.apasa(u.buton('Trimite cererea')) },
+      'Retrimite aceeași cerere', `${String(10).padStart(2, '0')}.`)
   })
 
   // r4 P2: registrul deteriorat care nu se poate șterge -> formularul rămâne blocat cu mesaj, în ambele formulare

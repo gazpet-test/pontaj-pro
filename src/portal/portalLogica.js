@@ -359,13 +359,14 @@ export function retinePeEcran(storage, uid, formular, intentie) {
   if (v?.intentie?.cheie === intentie.cheie) return
   m.set(k, { intentie, dovedit: null })
 }
-function tinePeEcran(storage, uid, formular, r) {
+function tinePeEcran(storage, uid, formular, r, arePeEcran = false) {
   if (!storage || !uid) return
   const m = depozit(storage), k = cheieDepozit(uid, formular)
   if (ramaneIntentia(r)) m.set(k, { intentie: r.intentie, dovedit: r.stare.endsWith('_nesalvat') ? { stare: r.stare.replace('_nesalvat', ''), res: r.res } : null })
   else if (['gata', 'refuz', 'renuntata'].includes(r?.stare) && m.get(k)?.intentie?.cheie === r.intentie?.cheie) m.delete(k)
-  // 'blocat' de o intenție nelămurită (a altui tab): formularul o adoptă pe ecran, deci și pagina o reține (Jakarinos r11 P1)
-  else if (r?.stare === 'blocat' && intrareValida(r.intentie)) retinePeEcran(storage, uid, formular, r.intentie)
+  // 'blocat' de o intenție nelămurită (a altui tab): un formular FĂRĂ intenție pe ecran o adoptă, deci și pagina o reține (Jakarinos r11 P1);
+  // dacă ecranul ține deja altă intenție (retrimitere), aceea rămâne - nu se înlocuiește ultima ei copie (r12 P1)
+  else if (r?.stare === 'blocat' && !arePeEcran && intrareValida(r.intentie)) retinePeEcran(storage, uid, formular, r.intentie)
 }
 
 export async function trimiteIntentie({ storage, uid, formular, continut, peEcran = null, confirmIdentica = false, apel,
@@ -373,7 +374,7 @@ export async function trimiteIntentie({ storage, uid, formular, continut, peEcra
   return subLacat(locks, uid, formular, async () => {
     if (peEcran) retinePeEcran(storage, uid, formular, peEcran)
     const r = await trimiteSubLacat({ storage, uid, formular, continut, peEcran, confirmIdentica, apel, cheieNoua, genNoua })
-    tinePeEcran(storage, uid, formular, r)
+    tinePeEcran(storage, uid, formular, r, !!peEcran)
     return r
   }, asteptareMs)
 }

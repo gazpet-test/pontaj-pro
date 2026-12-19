@@ -75,8 +75,9 @@ export default function PortalObservatii({ client, uid, storage = globalThis.loc
       else if (ramaneIntentia(r)) { setIntentie(r.intentie); setMesaj({ tip: 'eroare', text: mesajTrimitere(r, 'observația') }) }
       else if (r.stare === 'identica_recenta') reconfirma = window.confirm('Ai trimis deja exact această observație. Trimiți încă una la fel?')
       else {
-        // blocat de o intenție nelămurită (a paginii sau a altui tab): ea vine pe ecran, cu Retrimite / Renunț (Jakarinos r10 P2)
-        if (r.stare === 'blocat' && r.intentie && !r.intentie.corupt) { setIntentie(r.intentie); setForm({ ...r.intentie.continut }) }
+        // blocat de o intenție nelămurită (a paginii sau a altui tab): ea vine pe ecran, cu Retrimite / Renunț (Jakarinos r10 P2) - DOAR dacă
+        // ecranul nu ține deja o intenție (aceea rămâne, r12 P1)
+        if (r.stare === 'blocat' && !peEcran && r.intentie && !r.intentie.corupt) { setIntentie(r.intentie); setForm({ ...r.intentie.continut }) }
         setMesaj({ tip: 'eroare', text: mesajTrimitere(r, 'observația') })
       }
     } finally { trimitRef.current = false; if (viuRef.current) setBusy(false) }
