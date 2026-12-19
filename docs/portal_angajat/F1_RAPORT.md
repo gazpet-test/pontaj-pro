@@ -33,6 +33,7 @@ date_noi, creat_la)` si RPC-urile HR (`fn_concediu_hr_semneaza / _respinge / _ac
 | r3 (Jakarinos r2) | Toate RPC-urile HR reverifica dreptul HR DUPA lock-ul randului; garda observatiei impune autorizarea la scriere (HR, nu pe propria fisa, semnatura = actorul). Un om HR nu decide pe calea MP (`fn_concediu_mp_decide` -> 42501); pe cererile din portal pasul MP facut de HR cere MEREU motiv. Poarta F1: amprenta = corp + DEFINER / proprietar / search_path / volatilitate (generator `scripts/portal/f1a_amprente.mjs`). INSERT cu JWT porneste din `depusa`, fara semnaturi. |
 | r4 (Jakarinos r3) | Regula generala: **autorizarea se evalueaza DUPA ultima asteptare**. Triggerul de stare ia lock-ul persoanei (cand schimbarea perioadei / INSERT-ul il cer) INAINTEA calculului actorului / dreptului HR / MP; RPC-urile portalului reverifica contul teren + fisa dupa lock-ul persoanei si imediat inaintea INSERT-ului (dupa lock-urile rutarii); anularea, dupa lock-ul cererii. |
 | r5 (Jakarinos r4) | Triggerele iau FOR KEY SHARE pe randurile referite de cheile straine (fisa; profilurile aprobator / semnatari / preluat_de / rezolvat_de), in ordinea employees -> profiles, INAINTEA autorizarii: verificarile FK de la final nu mai pot astepta dupa ea. INSERT-ul cu JWT e autorizat in trigger dupa asteptari: sursa portal = contul teren activ si eligibil al fisei; altfel = HR. |
+| r6 (Jakarinos r5) | Anularea proprie e autorizata in trigger DUPA lock-uri: doar contul teren ACTIV si eligibil al fisei (v_self ramane doar detectarea identitatii proprii pentru interdictia auto-aprobarii). PG17 S18. |
 | 20270305b | Migrare mica, pasul 2: retrage EXECUTE pentru authenticated pe `fn_concediu_hr_semneaza / _respinge / _actualizeaza_perioada` (securizarea, fara versiune). **Se aplica DOAR dupa ce ecranul HR (TabConcedii, F1b) foloseste `fn_concediu_hr_decide` / `fn_concediu_hr_perioada`.** Revenirea 305a refuza cat timp 305b e aplicata. |
 
 ## 3. Deviatii / interpretari fata de spec (de confirmat)
@@ -67,20 +68,20 @@ date_noi, creat_la)` si RPC-urile HR (`fn_concediu_hr_semneaza / _respinge / _ac
 
 ## 4. Ce s-a rulat
 
-- **Proba PGlite** (`node scripts/pglite/test_portal_f1a_local.mjs`, PostgreSQL 17.5): **82 OK, 0 NU** - validatorul runnerului pe cele
+- **Proba PGlite** (`node scripts/pglite/test_portal_f1a_local.mjs`, PostgreSQL 17.5): **83 OK, 0 NU** - validatorul runnerului pe cele
   4 fisiere, refuzurile migrarii (fara marcaj / fara securizare / poarta E1 schimbata / trigger nou / predicat HR altul / UPDATE direct), aplicarea,
   drepturile (teren: zero drepturi pe tabele, EXECUTE exact pe 6 + 2 functii), rutarea (31 de cazuri, toate exemplele din spec), fluxul complet cu
   versiune, A -> B -> A, doi operatori, auto-aprobarea si auto-crearea pe toate caile (si RPC-urile securizarii), masina de stari prin UPDATE direct,
   consolidarea HR, suprapunerea pe caile HR, idempotenta, sold, fail-closed (cont revocat / fisa inactiva / cont blocat / fara JWT / rol gresit /
   anon printr-o functie DEFINER veche), observatiile (notificari, limita, poza, izolare, HR, retry dupa fereastra), paginarea, amprenta corpurilor
   in poarta F1, revenirea (refuz cu date / istoric, aplicare -> revenire -> stare identica -> reaplicare), 20270305b (aplicare, efect, ordinea
-  reveniilor) si **37 de mutanti, toti prinsi de comportament** (si de amprenta portii, unde mutantul schimba un corp).
+  reveniilor) si **38 de mutanti, toti prinsi de comportament** (si de amprenta portii, unde mutantul schimba un corp).
   Generatorul amprentelor: `node scripts/portal/f1a_amprente.mjs --verifica` -> OK 24.
 - **Fixture-ul PG17** (`--scrie-fixture`) incarcat pe PGlite ca superuser + migrarea + o depunere ca teren: OK.
 - Detectorul portilor Izometrie: migrarea si revenirea "nu ating perimetrul"; `vitest src/izoPortiRegula src/izoPortiReconciliere`: 66/66.
 - `npx vite build`: vezi sectiunea 6.
 
-**NU s-a putut rula (fara acces):** scriptul de concurenta pe PG17 real (`scripts/portal/test_f1a_concurenta_pg17.sh`, 22 de scenarii cu doua sesiuni (S1-S17 + S13b, R1-R4; cele cu asteptare urmaresc ACELASI apel
+**NU s-a putut rula (fara acces):** scriptul de concurenta pe PG17 real (`scripts/portal/test_f1a_concurenta_pg17.sh`, 23 de scenarii cu doua sesiuni (S1-S18 + S13b, R1-R4; cele cu asteptare urmaresc ACELASI apel
 in fundal pana la rezultat):
 reasignari simultane, depunere vs schimbare MP / santier / profil / pontaj in AMBELE ordini (R1-R3: modificarea deschisa intai, depunerea
 asteapta si reciteste), stergerea pontajului, cheie dubla, limita observatiilor, decizie MP vs reasignare, HR-creare / HR-perioada vs

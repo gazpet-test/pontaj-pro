@@ -479,6 +479,12 @@ BEGIN
       IF NOT (OLD.status = 'depusa' AND NEW.status = 'anulata') THEN
         RAISE EXCEPTION 'CONCEDIU_CERERE_PROPRIE' USING ERRCODE = '42501';
       END IF;
+      -- anularea proprie = DOAR contul teren ACTIV si eligibil al fisei, verificat dupa toate asteptarile (v_self ramane detectarea
+      -- identitatii proprii, folosita si la interdictia auto-aprobarii)
+      IF NOT EXISTS (SELECT 1 FROM public.conturi_teren ct WHERE ct.auth_user_id = v_uid AND ct.employee_id = OLD.employee_id AND ct.stare = 'activ')
+         OR public.fn_teren_eligibil(v_uid) IS NOT TRUE THEN
+        RAISE EXCEPTION 'CONCEDIU_ANULARE_REFUZATA' USING ERRCODE = '42501';
+      END IF;
       v_lib := c_ang;
     ELSIF v_hr AND ((OLD.status = 'depusa' AND NEW.status IN ('aprobata_mp', 'respinsa'))
                  OR (OLD.status = 'aprobata_mp' AND NEW.status IN ('aprobata', 'respinsa'))) THEN
@@ -1224,7 +1230,7 @@ DECLARE
     "public.fn_concediu_mp_este_aprobator()":"a0b07346610d3b08795963e6fd6f36f3",
     "public.fn_concediu_mp_lista(bigint, integer)":"3b060126991c9847e22cd85938ff28ff",
     "public.fn_concediu_suprapunere(integer, date, date, bigint)":"8d220668a7c8afa12c6e18b6cf60f5a3",
-    "public.fn_hr_cereri_stare()":"71ea1576b65fe8129534008891597ba8",
+    "public.fn_hr_cereri_stare()":"052936843e808e9fe0f2a35b573cf3eb",
     "public.fn_portal_angajat_curent()":"19d24e719305e94ee5b7fe2e1c65dcef",
     "public.fn_portal_concediu_anuleaza(bigint, integer)":"3b1f352a57dae9099c6ed3fbf1823bab",
     "public.fn_portal_concediu_depune(uuid, date, date)":"e6aad17cf9e4f7b0bb9e6f826c293b68",
