@@ -31,6 +31,7 @@ date_noi, creat_la)` si RPC-urile HR (`fn_concediu_hr_semneaza / _respinge / _ac
 | Poarta E1 | `fn_portal_porti_lipsa` (amprentata si in portile Izometrie) **neatinsa**; poarta noua `fn_portal_porti_lipsa_f1` = E1 + cele 6 RPC-uri teren in forma revizuita + **amprenta md5 a corpului fiecarei functii F1** (24). Postconditia: poarta F1 dupa = poarta E1 inainte (nicio abatere noua). |
 | r2 (Jakarinos r1) | Triggerul impune pe TOATE caile cu JWT: suprapunerea (sub lock-ul persoanei, predicat unic `fn_concediu_suprapunere`) si interdictia de a-ti crea singur o cerere (in afara portalului); calea fara JWT doar pentru rolurile de sistem (fara SET ROLE / service_role); HR are prioritate fata de ramura MP. RPC nou `fn_concediu_hr_perioada` (cu versiune). Listele: paginare keyset (1..200). Retry-ul observatiei intoarce observatia existenta inaintea verificarilor dependente de zi. |
 | r3 (Jakarinos r2) | Toate RPC-urile HR reverifica dreptul HR DUPA lock-ul randului; garda observatiei impune autorizarea la scriere (HR, nu pe propria fisa, semnatura = actorul). Un om HR nu decide pe calea MP (`fn_concediu_mp_decide` -> 42501); pe cererile din portal pasul MP facut de HR cere MEREU motiv. Poarta F1: amprenta = corp + DEFINER / proprietar / search_path / volatilitate (generator `scripts/portal/f1a_amprente.mjs`). INSERT cu JWT porneste din `depusa`, fara semnaturi. |
+| r4 (Jakarinos r3) | Regula generala: **autorizarea se evalueaza DUPA ultima asteptare**. Triggerul de stare ia lock-ul persoanei (cand schimbarea perioadei / INSERT-ul il cer) INAINTEA calculului actorului / dreptului HR / MP; RPC-urile portalului reverifica contul teren + fisa dupa lock-ul persoanei si imediat inaintea INSERT-ului (dupa lock-urile rutarii); anularea, dupa lock-ul cererii. |
 | 20270305b | Migrare mica, pasul 2: retrage EXECUTE pentru authenticated pe `fn_concediu_hr_semneaza / _respinge / _actualizeaza_perioada` (securizarea, fara versiune). **Se aplica DOAR dupa ce ecranul HR (TabConcedii, F1b) foloseste `fn_concediu_hr_decide` / `fn_concediu_hr_perioada`.** Revenirea 305a refuza cat timp 305b e aplicata. |
 
 ## 3. Deviatii / interpretari fata de spec (de confirmat)
@@ -78,10 +79,12 @@ date_noi, creat_la)` si RPC-urile HR (`fn_concediu_hr_semneaza / _respinge / _ac
 - Detectorul portilor Izometrie: migrarea si revenirea "nu ating perimetrul"; `vitest src/izoPortiRegula src/izoPortiReconciliere`: 66/66.
 - `npx vite build`: vezi sectiunea 6.
 
-**NU s-a putut rula (fara acces):** scriptul de concurenta pe PG17 real (`scripts/portal/test_f1a_concurenta_pg17.sh`, 16 scenarii cu doua sesiuni (S1-S12, R1-R4):
+**NU s-a putut rula (fara acces):** scriptul de concurenta pe PG17 real (`scripts/portal/test_f1a_concurenta_pg17.sh`, 19 scenarii cu doua sesiuni (S1-S14 + S13b, R1-R4; cele cu asteptare urmaresc ACELASI apel
+in fundal pana la rezultat):
 reasignari simultane, depunere vs schimbare MP / santier / profil / pontaj in AMBELE ordini (R1-R3: modificarea deschisa intai, depunerea
 asteapta si reciteste), stergerea pontajului, cheie dubla, limita observatiilor, decizie MP vs reasignare, HR-creare / HR-perioada vs
-portal pe aceeasi persoana, dreptul HR revocat in timpul asteptarii pe observatie si pe decizie) si
+portal pe aceeasi persoana, dreptul HR revocat in timpul asteptarii pe observatie / decizie / lock-ul persoanei din trigger, contul teren
+revocat in timpul asteptarii la depunere si la observatie) si
 proba pe clona de productie prin runner (apply -> rollback -> reapply). Le ruleaza coordonatoarea:
 `F1A_CLUSTER_DISPENSABIL=da PGHOST=... PGUSER=postgres bash scripts/portal/test_f1a_concurenta_pg17.sh f1a_proba` (cluster DISPENSABIL).
 

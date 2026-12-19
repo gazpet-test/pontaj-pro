@@ -40,6 +40,11 @@
 #   S10 depunerea din portal tine lock-ul persoanei; HR muta perioada altei cereri a aceleiasi persoane peste ea -> asteapta -> PT409.
 #   S11 A tine observatia; preluarea HR2 asteapta IN FUNDAL; A retrage dreptul HR al lui HR2 si COMMIT -> 42501, observatia si jurnalul neschimbate.
 #   S12 la fel pentru decizia HR pe o cerere de concediu (fn_concediu_hr_decide) -> 42501, cererea neschimbata.
+#   S13 A depune pentru 100 si tine lock-ul persoanei; a doua depunere a lui 100 asteapta IN FUNDAL; A revoca contul teren si COMMIT ->
+#       depunerea care astepta -> 42501 (contul reverificat dupa lock), nicio cerere scrisa. S13b: la fel pentru observatie (nici notificari).
+#   S14 A tine lock-ul persoanei (depunere); HR2 muta perioada altei cereri a aceleiasi persoane FARA suprapunere, in fundal: triggerul
+#       asteapta lock-ul persoanei; A retrage dreptul HR al lui HR2 si COMMIT -> 42501 (autorizarea evaluata dupa lock-ul persoanei).
+#   S9 / S10 folosesc acelasi apel B in fundal (nu un apel nou dupa 55P03): dupa deblocare, apelul reciteste si refuza suprapunerea.
 set -u
 set -o pipefail
 
@@ -363,20 +368,30 @@ stareFundal() { sed -n "s/^$1 //p" "$FUNDAL_LOG" | tail -n 1; }
 SET_PONTAJ 101 1
 ca_A_inceput S9A authenticated "$HR1" "SELECT public.fn_concediu_hr_creeaza(101, '2027-08-02', '2027-08-03', 1, 'erp', NULL, NULL)"
 egal 00000 "$A_STARE" "S9: A (HR1) creeaza o cerere pentru 101 (triggerul tine lock-ul persoanei)"
-ca_B S9B teren "$ANG_B" "SELECT public.fn_portal_concediu_depune('$(u 9209)'::uuid, '2027-08-02', '2027-08-02')" 1s
-egal 55P03 "$B_STARE" "S9: depunerea din portal pentru aceeasi persoana asteapta"
+# Jakarinos r3 P2: ACELASI apel B (in fundal) continua dupa deblocare si reciteste - nu un apel nou
+fundal S9B teren "$ANG_B" "SELECT public.fn_portal_concediu_depune('$(u 9209)'::uuid, '2027-08-02', '2027-08-02')"; asteaptaBlocatQ S9 fn_portal_concediu_depune
 pasA S9C 'COMMIT;'; egal 00000 "$A_STARE" "S9: A COMMIT"
-ca_B S9D teren "$ANG_B" "SELECT public.fn_portal_concediu_depune('$(u 9209)'::uuid, '2027-08-02', '2027-08-02')"
-egal PT409 "$B_STARE" "S9: depunerea peste cererea HR -> suprapunere"
+wait "$FUNDAL_PID"; egal PT409 "$(stareFundal S9B)" "S9: aceeasi depunere, dupa deblocare, vede cererea HR -> suprapunere"
+egal 0 "$(q "SELECT count(*) FROM public.hr_cereri_concediu WHERE portal_cheie = '$(u 9209)'")" "S9: nimic scris"
 
 ca_A_inceput S10A teren "$ANG_B" "SELECT public.fn_portal_concediu_depune('$(u 9210)'::uuid, '2027-08-09', '2027-08-10')"
 egal 00000 "$A_STARE" "S10: A depune pentru 101 (tine lock-ul persoanei)"
 V1="$(cerere "$C1" versiune)"; S1S="$(cerere "$C1" status)"
-ca_B S10B authenticated "$HR1" "SELECT public.fn_concediu_hr_perioada($C1, '2027-08-09', '2027-08-10', '$S1S', $V1)" 1s
-egal 55P03 "$B_STARE" "S10: HR muta perioada altei cereri a lui 101 -> asteapta"
+fundal S10B authenticated "$HR1" "SELECT public.fn_concediu_hr_perioada($C1, '2027-08-09', '2027-08-10', '$S1S', $V1)"; asteaptaBlocatQ S10 fn_concediu_hr_perioada
 pasA S10C 'COMMIT;'; egal 00000 "$A_STARE" "S10: A COMMIT"
-ca_B S10D authenticated "$HR1" "SELECT public.fn_concediu_hr_perioada($C1, '2027-08-09', '2027-08-10', '$S1S', $V1)"
-egal PT409 "$B_STARE" "S10: perioada peste depunerea portalului -> suprapunere"
+wait "$FUNDAL_PID"; egal PT409 "$(stareFundal S10B)" "S10: aceeasi schimbare de perioada, dupa deblocare, vede depunerea -> suprapunere"
+egal "$V1" "$(cerere "$C1" versiune)" "S10: cererea HR neschimbata"
+
+# S14 (Jakarinos r3 P1-2): dreptul HR retras cat triggerul asteapta lock-ul PERSOANEI (perioada fara suprapunere, ca sa izoleze autorizarea)
+ca_A_inceput S14A teren "$ANG_B" "SELECT public.fn_portal_concediu_depune('$(u 9215)'::uuid, '2027-10-04', '2027-10-05')"
+egal 00000 "$A_STARE" "S14: A depune pentru 101 (tine lock-ul persoanei, nu si cererea C1)"
+V1="$(cerere "$C1" versiune)"; S1S="$(cerere "$C1" status)"
+fundal S14B authenticated "$HR2" "SELECT public.fn_concediu_hr_perioada($C1, '2027-11-08', '2027-11-09', '$S1S', $V1)"; asteaptaBlocatQ S14 fn_concediu_hr_perioada
+pasA S14C 'RESET ROLE;' "DELETE FROM public.user_module_access WHERE profile_id = '$HR2';" 'COMMIT;'
+egal 00000 "$A_STARE" "S14: A retrage dreptul HR al lui HR2 si COMMIT"
+wait "$FUNDAL_PID"; egal 42501 "$(stareFundal S14B)" "S14: perioada care astepta in trigger -> refuz (autorizarea dupa lock-ul persoanei)"
+egal "$V1" "$(cerere "$C1" versiune)" "S14: cererea neschimbata"
+q "INSERT INTO public.user_module_access (profile_id, module, access_level) VALUES ('$HR2', 'hr', 'admin')" > /dev/null
 
 O11="$(q "SELECT min(id) FROM public.portal_observatii WHERE employee_id = 100 AND stare = 'trimisa'")"
 pasA S11A 'BEGIN;' "SELECT 1 FROM public.portal_observatii WHERE id = $O11 FOR UPDATE;"; egal 00000 "$A_STARE" "S11: A tine observatia"
@@ -394,6 +409,27 @@ pasA S12C "DELETE FROM public.user_module_access WHERE profile_id = '$HR2';" 'CO
 wait "$FUNDAL_PID"; egal 42501 "$(stareFundal S12B)" "S12: decizia HR care astepta -> refuz"
 egal "aprobata_mp|$V8" "$(cerere "$C8" "status || '|' || versiune")" "S12: cererea neschimbata"
 q "INSERT INTO public.user_module_access (profile_id, module, access_level) VALUES ('$HR2', 'hr', 'admin')" > /dev/null
+
+SET_PONTAJ 100 1
+ca_A_inceput S13A teren "$ANG_A" "SELECT public.fn_portal_concediu_depune('$(u 9213)'::uuid, '2027-09-06', '2027-09-07')"
+egal 00000 "$A_STARE" "S13: A depune pentru 100 (tine lock-ul persoanei)"
+fundal S13B teren "$ANG_A" "SELECT public.fn_portal_concediu_depune('$(u 9214)'::uuid, '2027-09-13', '2027-09-14')"; asteaptaBlocatQ S13 fn_portal_concediu_depune
+pasA S13C 'RESET ROLE;' "UPDATE public.conturi_teren SET stare = 'revocat' WHERE auth_user_id = '$ANG_A';" 'COMMIT;'
+egal 00000 "$A_STARE" "S13: A revoca contul teren al lui 100 si COMMIT"
+wait "$FUNDAL_PID"; egal 42501 "$(stareFundal S13B)" "S13: depunerea care astepta -> refuz (contul reverificat dupa lock)"
+egal 0 "$(q "SELECT count(*) FROM public.hr_cereri_concediu WHERE portal_cheie = '$(u 9214)'")" "S13: nicio cerere scrisa"
+q "UPDATE public.conturi_teren SET stare = 'activ' WHERE auth_user_id = '$ANG_A'" > /dev/null
+
+# S13b: la fel pentru observatie (fara rand, fara jurnal, fara notificari)
+N0="$(q "SELECT count(*) FROM public.notifications")"
+ca_A_inceput S13D teren "$ANG_A" "SELECT public.fn_portal_concediu_depune('$(u 9216)'::uuid, '2027-09-20', '2027-09-21')"
+egal 00000 "$A_STARE" "S13b: A tine lock-ul persoanei 100"
+fundal S13E teren "$ANG_A" "SELECT public.fn_portal_observatie_depune('$(u 9217)'::uuid, '$AZI', 'alta', 'dupa revocare', NULL)"; asteaptaBlocatQ S13b fn_portal_observatie_depune
+pasA S13F 'RESET ROLE;' "UPDATE public.conturi_teren SET stare = 'revocat' WHERE auth_user_id = '$ANG_A';" 'COMMIT;'
+egal 00000 "$A_STARE" "S13b: A revoca contul si COMMIT"
+wait "$FUNDAL_PID"; egal 42501 "$(stareFundal S13E)" "S13b: observatia care astepta -> refuz"
+egal "0|$N0" "$(q "SELECT (SELECT count(*) FROM public.portal_observatii WHERE cheie_client = '$(u 9217)') || '|' || (SELECT count(*) FROM public.notifications)")" "S13b: nicio observatie, nicio notificare"
+q "UPDATE public.conturi_teren SET stare = 'activ' WHERE auth_user_id = '$ANG_A'" > /dev/null
 
 inchideA; ok $? "sesiunea A inchisa curat"
 echo "gata: $esec abateri"
