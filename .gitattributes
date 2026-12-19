@@ -186,3 +186,7 @@ supabase/tests/20270302c_* text eol=lf
 scripts/pglite/test_logistica_mentenanta_trepte_local.mjs text eol=lf
 scripts/probe/proba_20270302c_mentenanta_trepte.sh text eol=lf
 scripts/logistica/20270302c_sablon_senile_orientativ.sql text eol=lf
+supabase/migrations/20270302d_logistica_fleetlink_poarta_izo.sql text eol=lf
+supabase/revenire/20270302d_logistica_fleetlink_poarta_izo_ROLLBACK.sql text eol=lf
+scripts/probe/proba_20270302d_poarta_izo.sh text eol=lf
+scripts/probe/proba_20270302d_regresie_fleetlink.sh text eol=lf
