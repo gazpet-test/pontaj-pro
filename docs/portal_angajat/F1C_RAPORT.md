@@ -1,0 +1,115 @@
+# Portal angajat - FAZA 1c: raport (login B + conturi propuse)
+
+Autor: Rocky (redari@), 20.12.2026. Specificatia: `docs/HR/PORTAL_ANGAJAT_SPEC.md` v7 (sectiunile 2.5, 5, 6, 7, 7b). Brief: `rocky_portal_f1bc.md`
+(sectiunea F1c) + `rocky_portal_f1c.md`. Stare: **PR draft, NIMIC aplicat, nimic deployat, niciun mesaj trimis, nicio schimbare de drepturi.**
+
+## 1. Dependente si ordine
+
+- Branch `portal/f1c-login`, pornit din `portal/f1b-ui` (#1454, care sta peste `portal/f1a-bd-rebased` #1453): ecranul HR "Conturi portal"
+  se monteaza langa fila F1b "Observatii portal" in `HR.jsx`. De rebazat dupa merge-ul #1453 / #1454.
+- **Numarul migrarii: `20270306b`, nu `20270306a`** (cum cerea brief-ul): `20270306a` exista deja pe `origin/logistica/km-ore-bord`
+  (`20270306a_logistica_km_ore_bord.sql`); runnerul deriva versiunea din nume, deci doua `20270306a` s-ar ciocni.
+- Ordinea de aplicare: 20270304a (aplicata) -> 20270305a (F1a) -> [deploy #1454] -> 20270305b -> **20270306b (F1c)**. Preflight-ul F1c cere
+  F1a aplicata EXACT (amprenta `fn_portal_angajat_curent` = cea din poarta F1 + md5 pe corpul portii F1).
+- Revenirea: **20270306b se revine INAINTEA lui 20270305a** (F1c redefineste `fn_portal_angajat_curent` din F1a). Revenirea F1c pune corpul
+  F1a VERBATIM si verifica amprenta F1a la final.
+
+## 2. Ce face migrarea 20270306b (NEAPLICATA)
+
+| Punct brief | Ce s-a facut |
+|---|---|
+| Dispozitive | `portal_dispozitive`: cheia (32 octeti aleatori generati in browser) se pastreaza DOAR ca sha256; max 2 active / cont, numarate sub lock-ul contului. Revocare de HR (`fn_portal_dispozitiv_revoca`) sau automata (10 PIN gresite / 24 h). |
+| Coduri de activare | `portal_coduri_activare`: doar sha256(cont:cod); SMS = 6 cifre, 10 min; QR = 24 de caractere, 10 min; hartie = 10 caractere (XXXXX-XXXXX), 7 zile; alfabet fara confuzii, generat prin respingere (fara bias). Un cod activ pe cont SI pe canal (SMS / fata in fata). Consum atomic (CAS pe `stare = 'activ'`, sub lock-ul contului); legat de contul fisei alese de HR; jurnal. |
+| PIN | bcrypt cost 10 (`extensions.crypt` + `gen_salt('bf', 10)`); refuz: aceeasi cifra, secvente +1 / -1 (si cu trecere 9 -> 0), ababab, abcabc, aabbcc, data nasterii (ZZLLAA / AALLZZ / LLZZAA din `data_nasterii` SI din CNP), ultimele 6 cifre ale telefonului din fisa. |
+| Limite (persistente, atomice) | sursa (HMAC pe IP, calculat de edge cu `PORTAL_IP_HMAC_CHEIE`, doar numele) 30 / ora, sub lock consultativ, refuzurile pe sursa NU se jurnalizeaza (jurnalul nu creste nelimitat); PIN: 5 gresite consecutive -> blocare 30 min (si PIN-ul corect e refuzat), 10 gresite / 24 h pe dispozitiv -> dispozitiv revocat (reactivare prin HR); cheia sau numele gresit consuma la fel o incercare; coduri: 5 gresite -> codul blocat + activarea contului blocata 24 h (inclusiv cererile SMS); HR emite un cod nou -> deblocat; SMS: 3 / 24 h / cont. Toate scrise prin `RETURN`, nu prin `RAISE` (altfel contoarele s-ar anula). |
+| Raspunsuri uniforme | `fn_portal_login` / `fn_portal_activare_confirma` intorc EXACT `{"ok": false}` la orice refuz, dupa un calcul bcrypt (si pe calea de refuz); `fn_portal_sms_cere` intoarce mereu `ok = true` (doar edge-ul vede daca trimite). Raspunsuri distincte (`pin_slab`, `dispozitive_maxim`) DOAR dupa un cod valid (nu se pot folosi la enumerare); codul nu se consuma. Edge-ul: aceeasi durata minima (900 ms), lista alba de campuri. |
+| Sesiunea de 15 minute | `fn_portal_angajat_curent` (punctul unic de identitate F1a) cere in plus `fn_portal_sesiune_valida`: `auth.uid()` + `session_id` din JWT (`auth.jwt()`, corp verificat = ancora de productie din 19a) + sesiune pornita, nerevocata, `expira_la > clock_timestamp()` (TTL ABSOLUT, CHECK <= 15 min de la verificarea PIN-ului), pe versiunea curenta a contului, de pe un dispozitiv activ. Login nou = versiunea creste (CAS sub lock) si sesiunile vechi se revoca. Tichet unic (2 min) emis la login, legat o singura data de sesiunea GoTrue prin `fn_portal_sesiune_porneste`. Restul corpului F1a neschimbat. |
+| Rezolvarea fisei | nume (cuvinte sortate, fara diacritice, cel putin doua) + telefon normalizat `+407xxxxxxxx`. B (SMS) DOAR daca numarul e confirmat fata in fata pe fisa (`portal_telefon_confirmat`, HR tasteaza numarul vazut; se confirma doar daca e cel din fisa) SI e unic intre fisele active; orice schimbare a numarului din fisa invalideaza confirmarea (comparatia se face la folosire). Altfel C. |
+| Calea B | `fn_portal_sms_cere` -> rand `portal_sms_trimiteri` "de_trimis" INAINTEA predarii (L04) -> edge -> furnizor (DOAR NO-OP) -> `fn_portal_sms_rezultat` (CAS, o singura data). Comutator `portal_setari.sms_activare` OPRIT la instalare, fara RPC de pornire. |
+| Calea C | `fn_portal_activare_emite(fisa, 'qr'|'hartie')` (HR / owner, nu pe propria fisa): codul afisat O SINGURA DATA operatorului. |
+| Conturi propuse | `portal_cont_coada` + trigger `trg_portal_cont_propune` (AFTER INSERT activ / UPDATE OF active fals -> adevarat pe `employees`): DOAR inscrie (o propunere deschisa pe fisa, UNIQUE partial), sare fisele cu cont ERP sau cu cont teren (orice stare); EXCEPTION + `lock_timeout = 1s` pe functie: o eroare sau o coada blocata NU blocheaza scrierea HR, owner-ii primesc o notificare. |
+| Reconciliere | `fn_portal_cont_reconciliere()`: doar citeste si alerteaza owner-ii (o alerta identica cel mult o data / 24 h): propuneri lipsa (fise noi / reactivate dupa instalare, fara cont / propunere / rezervare; `portal_cont_baseline` = fisele de la instalare, fara backfill), conturi active pe fise neeligibile, rezervari blocate > 1 h, conturi "in_creare" > 1 h. Job pg_cron `portal_cont_reconciliere` la 15 min, **creat DEZACTIVAT**. |
+| Ecranul HR | `src/HrConturiPortal.jsx` (fila "Conturi portal"): propuneri, starea contului, telefonul (doar starea + ultimele 3 cifre), dispozitive; confirmare telefon, cod pe hartie / QR (biblioteca `qrcode`, deja in dependinte), revocare dispozitiv, resetare acces, "Nu crea (motiv)". "Creeaza cont" = fluxul EXISTENT `fn_portal_cont_pregateste` cu JWT-ul HR + edge-ul de creare; **dezactivat** (`CREARE_ACTIVA = false`) pana la publicarea edge-ului (o rezervare fara edge ar ramane blocata). |
+| Edge (NEDEPLOYAT) | `supabase/functions/portal-acces` (activare B / C + login; logica in `_shared/portalAcces.mjs`) si `supabase/functions/portal-cont-creeaza` (logica in `_shared/portalContCreare.mjs`). Hook-ul Auth ramane NEACTIVAT. |
+| Poarta F1c | `fn_portal_porti_lipsa_f1c()` = poarta F1 (neatinsa) + exceptiile F1c declarate exact (functiile teren de sesiune, identitatea redefinita, ACL pe clase, amprentele a 30 de functii, tabele fara drepturi client, trigger-ele exacte). Postconditia: poarta F1c dupa = poarta F1 dinainte. Generator: `node scripts/portal/f1c_amprente.mjs [--verifica]`. |
+
+Rolul `teren` primeste EXECUTE DOAR pe 3 functii noi (`fn_portal_sesiune_porneste / _inchide / _stare`) si nimic pe tabele. Login-ul, activarea
+si SMS-ul: EXECUTE DOAR `service_role` (verificat si in corp: rolul SQL real, nu un claim). HR: `authenticated` + `fn_concediu_este_hr` in corp,
+inainte si DUPA lock-uri, niciodata pe propria fisa.
+
+## 3. Fise de securitate (a-e) - de copiat in `registru_automatizari` + `public.automatizari` la punerea in productie
+
+| | edge `portal-acces` | edge `portal-cont-creeaza` | trigger `trg_portal_cont_propune` | job `portal_cont_reconciliere` |
+|---|---|---|---|---|
+| (a) continut extern | nume / telefon / cod / PIN / cheie tastate pe telefon (DATE) | nimic (fisa din BD) | fisa scrisa de HR | doar BD |
+| (b) scrie / face | prin RPC-uri: jurnal, contoare, dispozitive, coduri, sesiuni; SMS DOAR prin furnizor (NO-OP in F1c) | cont Auth (fara parola cunoscuta) + finalizarea prin RPC-ul existent | un rand in coada; la eroare notificare owner | notificari interne owner |
+| (c) identitate | `service_role` DOAR pentru RPC-urile portalului (fara drepturi pe tabele) + API admin Auth (link de autentificare fara mail) | JWT-ul HR pentru citirea rezervarii; `service_role` DOAR pentru API admin Auth + `fn_portal_cont_finalizeaza` (rolul cerut de 19a) | DEFINER postgres | postgres (pg_cron) |
+| (d) cine porneste | oricine (anonim): poarta = limitele din BD; comutator `PORTAL_ACCES_ACTIV` | HR / owner: poarta de rol in cod (`fn_portal_cont_creare_drept`, acelasi utilizator care a rezervat); comutator `PORTAL_CONT_CREARE_ACTIV` | orice scriere pe employees | pg_cron (DEZACTIVAT) |
+| (e) confirmare umana | publicarea, secretele, comutatorul SMS si furnizorul real = "da" separat | fiecare cont = clic HR | nu creeaza nimic | nu creeaza nimic |
+
+Secrete (doar nume): `PORTAL_IP_HMAC_CHEIE`, `PORTAL_ACCES_ACTIV`, `PORTAL_ORIGINE`, `PORTAL_CONT_CREARE_ACTIV` (+ cele puse de platforma).
+
+## 4. Deviatii / interpretari (de confirmat)
+
+1. **Numarul migrarii 20270306b** (coliziune, sectiunea 1).
+2. **Emiterea codurilor C**: doar HR / owner (`fn_concediu_este_hr`), nu si "seful de santier cu drept" (ar cere un drept nou).
+3. **Confirmarea telefonului "pe fisa"**: tabel separat `portal_telefon_confirmat` (fara coloana noua pe `employees`); valabila doar cat numarul
+   din fisa e acelasi (fara trigger de invalidare).
+4. **Cheia de intentie a propunerii**: "o propunere deschisa pe fisa" (UNIQUE partial), nu "employee_id + versiunea fisei" (`employees` nu are
+   versiune). Starea "rezolvat" o pune HR (doar daca exista cont teren).
+5. **Reconcilierea nu re-inscrie** propunerile pierdute (brief: "doar citeste si alerteaza"); spec 6.1 spunea "se re-inscriu".
+6. **Eligibilitatea pe calea server** (`fn_portal_cont_eligibil_server`) dubleaza predicatul `fn_teren_eligibil` fara garda de identitate (care
+   cere `auth.uid() = cont`); paritate testata pe 8 cazuri. Dreptul de creare (`fn_portal_cont_creare_drept`) dubleaza predicatul
+   `fn_portal_cont_pregateste` (owner sau orice rand `hr`); paritate testata pe 5 profiluri.
+7. **Un singur PIN pe cont**: activarea unui al doilea dispozitiv (cu cod) seteaza PIN-ul ales atunci si revoca sesiunile.
+8. **Dezactivarea `/co` la activare** (spec 4.1 / D8): NU e in F1c (atinge `employees` / edge-ul `concediu-mobil`); de facut cu "da", separat.
+9. **Revocarea dispozitivelor la incetarea contractului**: nu se face automat; `fn_teren_eligibil` (la login si la fiecare apel) blocheaza oricum.
+10. **Retentia de 12 luni** a jurnalului: nu e implementata (job nou, cu fisa a-e).
+11. **Ecranul angajatului pentru activare / login** (in `/m`): NU e in F1c (brief-ul cere migrarea, edge-ul si ecranul HR); propun F1d dupa "da"
+    pe edge + hook.
+
+## 5. Ce s-a rulat
+
+- **PGlite 0.4 (PostgreSQL 17.5)**, `node scripts/pglite/test_portal_f1c_local.mjs`: validatorul runnerului pe ambele fisiere, refuzurile
+  migrarii (fara F1a / fara marcaj / `auth.jwt()` schimbat / identitatea F1a schimbata / a doua aplicare), drepturile si poarta, utilitarele,
+  paritatea predicatelor dublate, comportamentul (sesiune, limite, uniformitate, activare, SMS, HR, coada + reconciliere), revenirea (refuz cu
+  date / cu jobul pornit / fara marcaj; aplicare -> revenire -> stare F1a identica -> reaplicare) si **36 de mutanti, toti prinsi DE
+  COMPORTAMENT (aplicati fara postconditii) SI de poarta / postconditie (aplicati intregi)**.
+- **PostgreSQL 17.6 REAL** (cluster efemer local, `scripts/portal/test_f1c_concurenta_pg17.sh`): 9 scenarii cu doua sesiuni (C1-C9), asteptarea
+  dovedita in `pg_stat_activity`, rezultatul ACELUIASI apel B dupa deblocare.
+- vitest: `src/portal/hrConturiLogica.test.js` + `src/portal/portalAcces.test.js` (logica ecranului, statice fata de migrare, edge-urile cu
+  clienti falsi); `src/izoPortiRegula` + `src/izoPortiReconciliere`; detectorul `scripts/izometrie/porti_regula.mjs`: F1c "nu atinge perimetrul".
+- `npx vite build`: OK.
+
+**NU s-a putut rula**: proba pe clona de productie prin runner (apply -> rollback -> reapply), cu securizarea + F1a aplicate (coordonatoarea);
+edge-urile pe Deno (nedeployate; logica testata pe Node).
+
+## 6. Regulile L01-L25
+
+- L01: fiecare RPC care scrie ia intai lock-ul (sursa -> contul FOR UPDATE -> dispozitive / coduri ORDER BY id), apoi verifica drept / stare /
+  contor (C1-C8 pe PG real).
+- L02: login (contoare + sesiune + jurnal), activarea (cod + dispozitiv + PIN + sesiuni + jurnal), SMS (cod + trimitere + jurnal) = cate un RPC.
+- L03: CAS pe `stare = 'activ'` (cod), `session_id IS NULL` + versiune (tichet), `de_trimis` (SMS), versiunea propunerii.
+- L04: trimiterea SMS "de_trimis" inaintea predarii, rezultatul o singura data; crearea contului: cheie per fisa in browser + provisioning_id.
+- L05: edge: eroare RPC / Auth = 503 "temporar" (necunoscut), nu refuz; creare: necunoscut -> recitire pe acelasi provisioning_id, fara creare oarba.
+- L06: ordinea scrisa in antetul migrarii, aceeasi pe toate caile (si revenirea).
+- L07: tabelele fara niciun drept client (nici service_role); scrierile doar prin DEFINER; jurnal append-only.
+- L08: teren = `auth.uid()` + `session_id` din JWT; HR = `auth.uid()`; server = rolul SQL `service_role` (exceptie declarata); niciun employee_id ca identitate.
+- L09: tintele HR verificate (cont activ / eligibil, nu propria fisa); dispozitivul revocat verificat fata de contul lui.
+- L10: PIN bcrypt, refuz data nasterii / CNP / telefon; telefonul NU e parola (B = cod SMS + PIN + cheia dispozitivului); secrete doar ca nume.
+- L11-L13: n/a (regex-urile din SQL ancorate, fara backslash).
+- L14: o tranzactie (runner), preflight + postconditii; revenirea: LOCK, refuz cu date / configurare, DROP la tot, aplicare -> revenire -> reaplicare.
+- L15: amprentele functiilor de care depinde F1c (F1a, eligibilitatea, HR, `auth.jwt()` = ancora de productie); poarta F1c = F1 + exceptii exacte.
+- L16: UNIQUE pe cheie (sha256) / cod / tichet / session_id; un cod activ pe cont + canal; o propunere deschisa pe fisa.
+- L17: expirarile pe `clock_timestamp()`; ziua nu intervine.
+- L18: refuz != eroare (edge 503); lista HR: eroare afisata, lista goala = "nimic de afisat".
+- L19: o singura cheie de nume / telefon / PIN slab; predicatele dublate au teste de paritate.
+- L20: caile legitime testate (activare, login, a doua sesiune, iesire, reset, reactivare); operatiile de siguranta (revocare, reset) fara cote.
+- L21, L22: n/a (fara AI).
+- L23: lista HR pe pagini keyset (1..200) pana la pagina goala; ordine neasteptata = eroare.
+- L24: ecranul HR: token de generatie + montat; o singura actiune in zbor; reincarcare dupa fiecare actiune.
+- L25: asteptarile scrise din spec; roluri reale (teren / authenticated / service_role / anon), postgres NOSUPERUSER; concurenta pe PG real cu doua sesiuni.
+
+## 7. Review Jakarinos
+
+(completat la final)
