@@ -36,12 +36,22 @@ Stare: felia 1 = PR draft, migrarea `20270306a` NEAPLICATĂ. Corecturile de date
 Trigger-ul de telemetrie nu mai scrie `km_actuali` (orele EvoGPS / FleetLink în `ore_actuale_evogps` rămân ca înainte). Istoricul
 EvoGPS nu se șterge și nu se modifică.
 
+## Ajustarea manuală
+
+- Jurnalul `logistica_active_km_ore_ajustari` devine sursă de calcul. Trigger-ul `trg_km_ore_ajustare_aplica` (SECURITY INVOKER, cu
+  drepturile celui care salvează) scrie km / ore pe utilaj în aceeași instrucțiune cu rândul din jurnal: dacă utilajul refuză valoarea,
+  nici jurnalul nu se salvează. Zecimalele se refuză; ajustarea la 0 (contor înlocuit) e o citire. Ajustările din aceeași zi se
+  ordonează după ora salvării.
+- Ecranul (Logistică și fișa de service) află întâi ce regulă e activă pe server: după migrare salvează DOAR rândul din jurnal (fără al
+  doilea UPDATE), iar orice valoare introdusă e o citire de bord, chiar egală cu cea de pe utilaj; înainte de migrare rămâne totul ca acum.
+  O singură salvare odată (butonul blocat înaintea primei cereri).
+
 ## Ecran
 
 - Fișa de service arată sub titlu sursa: „KM: bord 225.815 km (alimentarea #… din 16.12.2026) + 318 km EvoGPS de după”, câte zile
   EvoGPS au fost lăsate deoparte și câte citiri de bord sunt respinse (de verificat).
-- Ajustarea manuală (Logistică și fișa de service): după migrare devine noua citire de bord de referință; dacă schimbă valoarea afișată cu
-  mai mult de 2.000 km / 200 h, omul confirmă un mesaj care spune exact asta. Înainte de migrare (view-ul lipsește) totul rămâne ca acum.
+- Dacă ajustarea schimbă valoarea AFIȘATĂ (din bord sau, fără ancoră, maximul surselor) cu mai mult de 2.000 km / 200 h, omul confirmă un
+  mesaj care spune că ajustarea devine noua bază.
 
 ## Limite cunoscute
 
@@ -64,5 +74,5 @@ EvoGPS nu se șterge și nu se modifică.
 ## Probă
 
 `npm install --prefix .tmp/pglite @electric-sql/pglite@0.4 && node scripts/pglite/test_logistica_km_ore_bord_local.mjs`
-(t0 aplicare / refuzuri, t1 drepturi, t2 calcul pe 30 de cazuri, t3 revenire, t4 mutanți prinși de comportament). Pe clona bazei: același
+(t0 aplicare / refuzuri, t1 drepturi, t2 calcul pe 32 de active de probă + trigger-ul jurnalului ca utilizator obișnuit, t3 revenire, t4 mutanți prinși de comportament). Pe clona bazei: același
 fișier prin runner, apoi revenirea și reaplicarea (o face sesiunea coordonatoare).
