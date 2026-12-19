@@ -132,11 +132,11 @@ function Cifra({ eticheta, valoare, culoareValoare }) {
 // ── Cerere nouă ──
 function CerereNoua({ client, uid, storage, locks, sold, onInchide }) {
   const azi = ziBucuresti()
-  const existenta = intentieDeschisa(storage, uid, FORMULAR)
+  // recuperarea (care reține intenția în depozitul paginii) rulează O SINGURĂ DATĂ, la inițializarea formularului, nu la fiecare randare
+  const [{ existenta, dovedit }] = useState(() => ({ existenta: intentieDeschisa(storage, uid, FORMULAR), dovedit: intentiePastrata(storage, uid, FORMULAR)?.dovedit || null }))
   const [sel, setSel] = useState(existenta?.continut?.start ? { start: existenta.continut.start, sfarsit: existenta.continut.sfarsit } : { start: null, sfarsit: null })
   const [intentie, setIntentie] = useState(existenta)        // intenția pornită (rezultat necunoscut): blochează perioada, se retrimite CU EA
   const [busy, setBusy] = useState(false)
-  const dovedit = intentiePastrata(storage, uid, FORMULAR)?.dovedit
   const [eroare, setEroare] = useState(existenta?.corupt ? 'Registrul local al cererii e deteriorat. Verifică istoricul, apoi apasă „Renunț”.'
     : dovedit ? mesajTrimitere({ stare: dovedit.stare + '_nesalvat', res: dovedit.res }, 'cererea') : null)
   const [rezultat, setRezultat] = useState(null)
@@ -169,7 +169,11 @@ function CerereNoua({ client, uid, storage, locks, sold, onInchide }) {
       // necunoscut / rezultat dovedit dar evidența locală nesalvată: intenția rămâne pe ecran, blocată pe aceeași cheie
       else if (ramaneIntentia(r)) { setIntentie(r.intentie); setEroare(mesajTrimitere(r, 'cererea')) }
       else if (r.stare === 'identica_recenta') reconfirma = window.confirm('Ai trimis deja o cerere pentru exact aceste zile. Trimiți încă una?')
-      else setEroare(mesajTrimitere(r, 'cererea'))
+      else {
+        // blocat de o intenție nelămurită (a paginii sau a altui tab): ea vine pe ecran, cu Retrimite / Renunț (Jakarinos r10 P2)
+        if (r.stare === 'blocat' && r.intentie && !r.intentie.corupt) { setIntentie(r.intentie); setSel({ start: r.intentie.continut.start, sfarsit: r.intentie.continut.sfarsit }) }
+        setEroare(mesajTrimitere(r, 'cererea'))
+      }
     } finally { trimitRef.current = false; if (viuRef.current) setBusy(false) }
     if (reconfirma && viuRef.current) trimite(true)
   }

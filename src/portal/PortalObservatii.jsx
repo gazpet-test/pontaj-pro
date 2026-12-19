@@ -20,12 +20,12 @@ const apel = async (p) => { try { return await p } catch (e) { return { data: nu
 export default function PortalObservatii({ client, uid, storage = globalThis.localStorage, locks = globalThis.navigator?.locks, onBack }) {
   const azi = ziBucuresti()
   const fer = fereastraObservatie(azi)
-  const existenta = intentieDeschisa(storage, uid, FORMULAR)
+  // recuperarea (care reține intenția în depozitul paginii) rulează O SINGURĂ DATĂ, la inițializarea formularului, nu la fiecare randare
+  const [{ existenta, dovedit }] = useState(() => ({ existenta: intentieDeschisa(storage, uid, FORMULAR), dovedit: intentiePastrata(storage, uid, FORMULAR)?.dovedit || null }))
   const [form, setForm] = useState(existenta?.continut ? { ...existenta.continut } : { data: azi, tip: '', text: '' })
   const [intentie, setIntentie] = useState(existenta)
   const [lista, setLista] = useState({ stare: 'incarcare', randuri: [] })
   const [busy, setBusy] = useState(false)
-  const dovedit = intentiePastrata(storage, uid, FORMULAR)?.dovedit
   const [mesaj, setMesaj] = useState(existenta?.corupt ? { tip: 'eroare', text: 'Registrul local al observației e deteriorat. Verifică lista, apoi apasă „Renunț”.' }
     : dovedit ? { tip: 'eroare', text: mesajTrimitere({ stare: dovedit.stare + '_nesalvat', res: dovedit.res }, 'observația') } : null)
   const gen = useRef(0)
@@ -74,7 +74,11 @@ export default function PortalObservatii({ client, uid, storage = globalThis.loc
       // necunoscut / rezultat dovedit dar evidența locală nesalvată: intenția rămâne pe ecran, blocată pe aceeași cheie
       else if (ramaneIntentia(r)) { setIntentie(r.intentie); setMesaj({ tip: 'eroare', text: mesajTrimitere(r, 'observația') }) }
       else if (r.stare === 'identica_recenta') reconfirma = window.confirm('Ai trimis deja exact această observație. Trimiți încă una la fel?')
-      else setMesaj({ tip: 'eroare', text: mesajTrimitere(r, 'observația') })
+      else {
+        // blocat de o intenție nelămurită (a paginii sau a altui tab): ea vine pe ecran, cu Retrimite / Renunț (Jakarinos r10 P2)
+        if (r.stare === 'blocat' && r.intentie && !r.intentie.corupt) { setIntentie(r.intentie); setForm({ ...r.intentie.continut }) }
+        setMesaj({ tip: 'eroare', text: mesajTrimitere(r, 'observația') })
+      }
     } finally { trimitRef.current = false; if (viuRef.current) setBusy(false) }
     if (reconfirma && viuRef.current) trimite(true)
   }

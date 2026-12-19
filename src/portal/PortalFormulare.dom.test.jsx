@@ -194,6 +194,53 @@ domObligatoriu('Portal angajat - formularele (jsdom + react-dom)', () => {
       async u => { await u.pana(() => u.text().includes('Retrimite aceeași cerere')) }, 'Renunț la această cerere', 'Retrimite aceeași cerere')
   })
 
+  // r10 P2: recuperarea doar la inițializare; o rerandare nu bagă în depozitul paginii intenția altui tab; „blocat” aduce intenția pe ecran
+  const altTab = baza => ({ getItem: k => baza.getItem(k), setItem: (k, v) => baza.setItem(k, v), removeItem: k => baza.removeItem(k) })
+  it('Observații (r10 P2): intenția pornită în alt tab DUPĂ deschidere nu blochează formularul după ce acel tab o lămurește', async () => {
+    const baza = mem(), locks = lacate()
+    let id = 0
+    const f = clientFals({ fn_portal_observatie_lista: ok([]), fn_portal_observatie_depune: () => ok({ id: ++id, stare: 'trimisa', deja: false }) })
+    const paginaB = altTab(baza)
+    const u = await monteaza(<PortalObservatii client={f.client} uid="u-test" storage={paginaB} locks={locks} onBack={() => {}} />)
+    // tabul A pornește K1 (rezultat necunoscut) după ce B s-a deschis
+    const tabA = altTab(baza)
+    const a = await trimiteIntentie({ storage: tabA, uid: 'u-test', formular: 'observatie', locks, apel: async () => RETEA, continut: { data: '2026-12-19', tip: 'alta', text: 'k1' } })
+    // B rerandează (editări): nimic nu intră în depozitul lui B
+    await u.scrie(u.d.querySelector('select'), 'alta'); await u.scrie(u.d.querySelector('textarea'), 'y')
+    // A lămurește K1
+    expect((await trimiteIntentie({ storage: tabA, uid: 'u-test', formular: 'observatie', locks, peEcran: a.intentie, apel: async () => ok({ id: 99, deja: true }) })).stare).toBe('gata')
+    // B trimite Y: pleacă (nu e blocat de o intenție deja lămurită)
+    await u.apasa(u.buton('Trimite la HR'))
+    await u.pana(() => u.text().includes('Observația a fost trimisă la HR.'))
+    expect(f.apeluri.filter(x => x[0] === 'fn_portal_observatie_depune').map(x => x[1].p_text)).toEqual(['y'])
+  })
+  it('Observații (r10 P2): blocat de intenția în zbor a altui tab -> intenția vine pe ecran cu Retrimite / Renunț', async () => {
+    const baza = mem(), locks = lacate()
+    const f = clientFals({ fn_portal_observatie_lista: ok([]), fn_portal_observatie_depune: () => ok({ id: 7, stare: 'trimisa', deja: true }) })
+    const u = await monteaza(<PortalObservatii client={f.client} uid="u-test" storage={altTab(baza)} locks={locks} onBack={() => {}} />)
+    await trimiteIntentie({ storage: altTab(baza), uid: 'u-test', formular: 'observatie', locks, apel: async () => RETEA, continut: { data: '2026-12-19', tip: 'alta', text: 'k1' } })
+    await u.scrie(u.d.querySelector('select'), 'alta'); await u.scrie(u.d.querySelector('textarea'), 'y')
+    await u.apasa(u.buton('Trimite la HR'))
+    await u.pana(() => u.text().includes('Retrimite aceeași observație'))
+    expect(u.text()).toContain('Renunț la această observație')
+    expect(u.d.querySelector('textarea').value).toBe('k1')
+    expect(f.apeluri.filter(x => x[0] === 'fn_portal_observatie_depune').length).toBe(0)
+  })
+  it('Concediu (r10 P2): blocat de intenția în zbor a altui tab -> intenția vine pe ecran cu Retrimite / Renunț', async () => {
+    const baza = mem(), locks = lacate()
+    const f = clientFals({ fn_portal_concediu_sold: ok([{ an: 2026, drept_zile: 21, zile_luate: 3, zile_in_curs: 0, zile_ramase: 18 }]), fn_portal_concediu_lista: ok([]) })
+    const u = await monteaza(<PortalConcediu client={f.client} uid="u-test" storage={altTab(baza)} locks={locks} onBack={() => {}} />)
+    await u.apasa(u.buton('Cerere nouă de concediu'))
+    await trimiteIntentie({ storage: altTab(baza), uid: 'u-test', formular: 'concediu', locks, apel: async () => RETEA, continut: { start: '2027-03-08', sfarsit: '2027-03-12' } })
+    const zi = n => u.butoane().find(b => b.textContent === String(n) && !b.disabled)
+    await u.apasa(zi(10)); await u.apasa(zi(12))
+    await u.apasa(u.buton('Trimite cererea'))
+    await u.pana(() => u.text().includes('Retrimite aceeași cerere'))
+    expect(u.text()).toContain('Renunț la această cerere')
+    expect(u.text()).toContain('08.03.2027')
+    expect(f.apeluri.filter(x => x[0] === 'fn_portal_concediu_depune').length).toBe(0)
+  })
+
   // r4 P2: registrul deteriorat care nu se poate șterge -> formularul rămâne blocat cu mesaj, în ambele formulare
   const memCorupt = () => { const st = mem(); st.setItem('gazpet.portal.intentie.u-test.observatie', '{x'); st.setItem('gazpet.portal.intentie.u-test.concediu', '{x'); st.removeItem = () => { throw new Error('SecurityError') }; return st }
   it('Observații: registrul deteriorat care nu se poate șterge NU e prezentat ca rezolvat', async () => {

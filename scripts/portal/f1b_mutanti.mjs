@@ -29,6 +29,10 @@ const M = [
   ['src/portal/portalLogica.js', 'if (!scrieRegistru(storage, uid, formular, { gen, in_zbor: intentie, finalizate: reg.finalizate, recuperate: reg.recuperate, seq })) return { stare: \'fara_registru\', intentie }', 'scrieRegistru(storage, uid, formular, { gen, in_zbor: intentie, finalizate: reg.finalizate, recuperate: reg.recuperate, seq })', 'trimitere fără registrul verificat'],
   // depozitul paginii și salvarea locală a rezultatului dovedit (Jakarinos r8)
   ['src/portal/portalLogica.js', 'if (peEcran && p?.dovedit && p.intentie.cheie === peEcran.cheie) {', 'if (false) {', 'rezultatul dovedit retrimis la server (r8 P2)'],
+  // recuperarea doar la inițializare; „blocat” aduce intenția pe ecran (Jakarinos r10 P2)
+  ['src/portal/PortalObservatii.jsx', 'useState(() => ({ existenta: intentieDeschisa(storage, uid, FORMULAR), dovedit: intentiePastrata(storage, uid, FORMULAR)?.dovedit || null }))', '[{ existenta: intentieDeschisa(storage, uid, FORMULAR), dovedit: intentiePastrata(storage, uid, FORMULAR)?.dovedit || null }]', 'recuperarea la fiecare randare (r10 P2)'],
+  ['src/portal/PortalObservatii.jsx', "if (r.stare === 'blocat' && r.intentie && !r.intentie.corupt) { setIntentie(r.intentie); setForm({ ...r.intentie.continut }) }", '', 'observații: blocat fără intenția pe ecran (r10 P2)'],
+  ['src/portal/PortalConcediu.jsx', "if (r.stare === 'blocat' && r.intentie && !r.intentie.corupt) { setIntentie(r.intentie); setSel({ start: r.intentie.continut.start, sfarsit: r.intentie.continut.sfarsit }) }", '', 'concediu: blocat fără intenția pe ecran (r10 P2)'],
   // intenția recuperată / afișată reținută în depozit (Jakarinos r9 P1)
   ['src/portal/portalLogica.js', '  if (reg.in_zbor) retinePeEcran(storage, uid, formular, reg.in_zbor)\n', '', 'intenția recuperată la deschidere nu e reținută (r9 P1)'],
   ['src/portal/portalLogica.js', '  retinePeEcran(storage, uid, formular, intentie)\n  return subLacat', '  return subLacat', 'renunțarea nu reține intenția înainte de operație (r9 P1)'],
