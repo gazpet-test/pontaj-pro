@@ -20,7 +20,7 @@ Treapta unui service = nivelul cel mai mare care o divide: 500, 1000, 1500 (= 50
   rămâne **restanță** pe utilaj (alertă) până la un service care îl bifează. Pozele sunt opționale (din fișa creată).
 - **Plan**: șablonul pus pe utilaj de un om cu drept de Logistică, cu **baza** = ultima treaptă făcută sigur și sursa ei (fișă, factură, inventar).
 
-## Model de date (migrarea `20270302a`, neaplicată)
+## Model de date (migrarea `20270302c`, neaplicată)
 - `logistica_ment_sabloane` (clasă, versiune, stare orientativ → confirmat → retras, pasul 500 h) și `logistica_ment_sablon_linii`
   (operația = `logistica_service_itemi_preset.id`; `ciclic` la N ore sau `o_singura_data` = rodaj). Liniile se schimbă doar cât șablonul e orientativ.
 - `logistica_ment_asignari`: un plan activ pe utilaj (bază, rodaj, versiune pentru CAS); schimbarea bazei / șablonului = rând nou (restanțele vechi
@@ -33,7 +33,7 @@ Treapta unui service = nivelul cel mai mare care o divide: 500, 1000, 1500 (= 50
   `urgent` = cel mult 50 h); utilajele cu plan și bază ies din alertele vechi pe fișe (filtrul e în **toate** cele 3 CTE-uri vechi).
   Declarația tehnică, pagina QR și TV-ul citesc rândul fără schimbări.
 - md5 al definiției view-ului de alerte: vechi `f4abd58fbf7db4c9da09eb17300e5a78` (dump-ul clonei 177 — de confirmat pe producție),
-  nou `8ef9d9d098bb39f330d900b568fd43f4` (PG 17.5).
+  nou `db2838940bd1921b49d3eee75cd9a1f4` (PG 17.5).
 
 ## Drepturi
 - Service pe trepte (propunere, finalizare): owner sau `logistica` / `logistica.service` cu admin / editor.
@@ -41,8 +41,8 @@ Treapta unui service = nivelul cel mai mare care o divide: 500, 1000, 1500 (= 50
 - Citire: orice cont logat; `service_role` (pagina QR). `anon`: nimic.
 
 ## Livrare
-1. Migrarea + revenirea (`supabase/revenire/…_ROLLBACK.sql`, refuză cu date) — proba pe clonă: `scripts/probe/proba_20270302a_mentenanta_trepte.sh`.
-2. Șablonul orientativ: `scripts/logistica/20270302a_sablon_senile_orientativ.sql` (previzualizare → „da” → aplicare), **după** confirmarea șefului de parc.
+1. Migrarea + revenirea (`supabase/revenire/…_ROLLBACK.sql`, refuză cu date) — proba pe clonă: `scripts/probe/proba_20270302c_mentenanta_trepte.sh`.
+2. Șablonul orientativ: `scripts/logistica/20270302c_sablon_senile_orientativ.sql` (previzualizare → „da” → aplicare), **după** confirmarea șefului de parc.
 3. Planurile pe utilaje: din ecran, de oameni (nu automat).
 
 Proba locală: `node scripts/pglite/test_logistica_mentenanta_trepte_local.mjs` (aplicare, drepturi, calcul, service, rodaj, revenire, 26 de mutanți).

@@ -1,9 +1,9 @@
--- Version 20270302100000. NEAPLICAT. Runner: scripts/livrare_migrare.sh (plafonul standard; marcajul gazpet.livrare_migrare legat de txid).
--- 20270302a — Logistică: mentenanța pe TREPTE de service pentru utilajele pe senile, faza 1 (decizia owner-ului 18.12.2026).
+-- Version 20270302200000. NEAPLICAT. Runner: scripts/livrare_migrare.sh (plafonul standard; marcajul gazpet.livrare_migrare legat de txid).
+-- 20270302c — Logistică: mentenanța pe TREPTE de service pentru utilajele pe senile, faza 1 (decizia owner-ului 18.12.2026).
 --   Trepte fixe, cumulative, calculate din orele utilajului (pasul de bază 500 h): 500, 1000, 1500 (= 500), 2000, 2500 (= 500), 3000 (= 1000), 4000 (= 2000)…
 --   Bifat = operație făcută; nebifat = rămâne RESTANT pe utilaj și dă alertă. Lista operațiilor pe treaptă e DATĂ (șablon), nu cod.
 --   Specificația: docs/logistica/MENTENANTA_TREPTE.md. Șablonul orientativ (valori de confirmat de șeful de parc) NU e aici:
---   scripts/logistica/20270302a_sablon_senile_orientativ.sql, aplicat separat, după confirmare.
+--   scripts/logistica/20270302c_sablon_senile_orientativ.sql, aplicat separat, după confirmare.
 -- Ce creează (o tranzacție; tranzacția o deschide runner-ul, fișierul nu are BEGIN / COMMIT):
 --   * logistica_ment_sabloane / logistica_ment_sablon_linii: șablonul pe clasă (versiune, stare orientativ / confirmat / retras, pasul) și operațiile
 --     lui (operația = un rând din logistica_service_itemi_preset, prin id; ciclic la N ore sau o singură dată = rodaj). Fără scriere pentru clienți.
@@ -25,20 +25,20 @@
 --   asignarea; nu trimit mesaje, nu ating bani / drepturi; (c) DEFINER cu search_path fix, identitatea = auth.uid(); (d) doar authenticated, cu
 --   dreptul verificat în corp; (e) fiecare scriere = gestul explicit al unui om în ecran; istoricul rămâne (fișa cu service pe trepte nu se mai
 --   poate șterge: FK RESTRICT pe fișă / intrări).
--- Preflight (sub lock): v_logistica_alerte_globale = md5 f4abd58fbf7db4c9da09eb17300e5a78 (dump-ul clonei 177; DE CONFIRMAT pe producție de
+-- Preflight (sub lock): v_logistica_alerte_globale = md5 23e99915a1f99c1356e70260d041d10a (definiția FleetLink 20270302a, citită pe producție 19.12.2026; confirmată de
 --   coordonator), security_invoker, drepturile exacte; v_active_km_ore = md5 2ed497be75fd2d1f74200f0d693bfbdc; funcția de drept de Logistică =
 --   corpul revizuit; coloanele citite au forma așteptată; obiectele noi lipsesc.
--- Revenire: supabase/revenire/20270302a_logistica_mentenanta_trepte_ROLLBACK.sql (refuză dacă există vreun rând în tabelele noi).
+-- Revenire: supabase/revenire/20270302c_logistica_mentenanta_trepte_ROLLBACK.sql (refuză dacă există vreun rând în tabelele noi).
 DO $garda$ BEGIN
   IF current_user IS DISTINCT FROM 'postgres'
-     OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270302a_logistica_mentenanta_trepte:' || txid_current() THEN
-    RAISE EXCEPTION '20270302a: garda start invalida';
+     OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270302c_logistica_mentenanta_trepte:' || txid_current() THEN
+    RAISE EXCEPTION '20270302c: garda start invalida';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_db_role_setting s, unnest(s.setconfig) c WHERE lower(c) LIKE 'gazpet.livrare_migrare=%') THEN
-    RAISE EXCEPTION '20270302a: armare persistenta refuzata';
+    RAISE EXCEPTION '20270302c: armare persistenta refuzata';
   END IF;
   IF current_setting('transaction_isolation') IS DISTINCT FROM 'read committed' THEN
-    RAISE EXCEPTION '20270302a: necesita READ COMMITTED';
+    RAISE EXCEPTION '20270302c: necesita READ COMMITTED';
   END IF;
   -- FK-urile noi iau SHARE ROW EXCLUSIVE pe utilaje / fișe / intrări / preseturi: nu stau la coadă în spatele unor tranzacții lungi
   PERFORM set_config('lock_timeout', '2000ms', true);
@@ -49,12 +49,12 @@ DO $stare$ BEGIN
      OR to_regclass('public.logistica_ment_asignari') IS NOT NULL OR to_regclass('public.logistica_ment_servicii') IS NOT NULL
      OR to_regclass('public.logistica_ment_efectuari') IS NOT NULL OR to_regclass('public.v_ment_trepte_stare') IS NOT NULL
      OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND left(p.proname, 8) = 'fn_ment_') THEN
-    RAISE EXCEPTION '20270302a: obiectele exista deja (aplicata?)';
+    RAISE EXCEPTION '20270302c: obiectele exista deja (aplicata?)';
   END IF;
   IF to_regclass('public.logistica_active') IS NULL OR to_regclass('public.logistica_service_fise') IS NULL OR to_regclass('public.logistica_service_intrari') IS NULL
      OR to_regclass('public.logistica_service_itemi_preset') IS NULL OR to_regclass('public.profiles') IS NULL OR to_regclass('public.user_module_access') IS NULL
      OR to_regclass('public.v_active_km_ore') IS NULL OR to_regclass('public.v_logistica_alerte_globale') IS NULL OR to_regprocedure('auth.uid()') IS NULL THEN
-    RAISE EXCEPTION '20270302a: lipsesc obiectele de baza';
+    RAISE EXCEPTION '20270302c: lipsesc obiectele de baza';
   END IF;
   -- coloanele citite / scrise: forma așteptată (dump-ul clonei 177)
   IF (SELECT string_agg(a.attname || ':' || format_type(a.atttypid, a.atttypmod), ',' ORDER BY a.attname) FROM pg_attribute a
@@ -74,27 +74,27 @@ DO $stare$ BEGIN
      IS DISTINCT FROM 'deep_sleep:boolean,id:integer,marca:text,model:text,nr_inmatriculare:text,service_la_cerere:boolean,vandut:boolean'
      OR (SELECT format_type(a.atttypid, a.atttypmod) FROM pg_attribute a WHERE a.attrelid = 'public.v_active_km_ore'::regclass AND a.attname = 'ore_live' AND NOT a.attisdropped) IS DISTINCT FROM 'integer'
      OR (SELECT format_type(a.atttypid, a.atttypmod) FROM pg_attribute a WHERE a.attrelid = 'public.profiles'::regclass AND a.attname = 'name' AND NOT a.attisdropped) IS DISTINCT FROM 'text' THEN
-    RAISE EXCEPTION '20270302a: coloanele tabelelor de service / utilaje nu au forma asteptata';
+    RAISE EXCEPTION '20270302c: coloanele tabelelor de service / utilaje nu au forma asteptata';
   END IF;
   -- CHECK-urile fișei pe care RPC-ul se bazează (status 'finalizat', tip 'mentenanta', ore < 100000): exact cele din dump
   IF (SELECT string_agg(k.conname, ',' ORDER BY k.conname) FROM pg_constraint k WHERE k.conrelid = 'public.logistica_service_fise'::regclass AND k.contype = 'c')
      IS DISTINCT FROM 'check_fise_ore_km_sanity,logistica_service_fise_status_check,logistica_service_fise_tip_check' THEN
-    RAISE EXCEPTION '20270302a: CHECK-urile logistica_service_fise nu sunt cele revizuite';
+    RAISE EXCEPTION '20270302c: CHECK-urile logistica_service_fise nu sunt cele revizuite';
   END IF;
   -- trigger-ele de pe fișe / intrări (fiecare scriere a RPC-ului le pornește): exact cele revizuite (doar atingerea updated_at pe fișe)
   IF (SELECT string_agg(c.relname || '.' || t.tgname || ':' || t.tgtype || ':' || t.tgfoid::regproc::text, ',' ORDER BY c.relname, t.tgname) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
        WHERE t.tgrelid IN ('public.logistica_service_fise'::regclass, 'public.logistica_service_intrari'::regclass) AND NOT t.tgisinternal)
      IS DISTINCT FROM 'logistica_service_fise.lsf_touch_updated:19:tg_lsf_touch_updated' THEN
-    RAISE EXCEPTION '20270302a: logistica_service_fise / _intrari au trigger-e nerevizuite — nimic schimbat';
+    RAISE EXCEPTION '20270302c: logistica_service_fise / _intrari au trigger-e nerevizuite — nimic schimbat';
   END IF;
   -- dreptul de Logistică (asignarea șablonului): funcția revizuită (20270227b), neschimbată
   IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_logistica_alocari_poate_scrie()') AND p.prosecdef
                    AND pg_get_userbyid(p.proowner) = 'postgres' AND p.proconfig = ARRAY['search_path=public, pg_temp'] AND p.prorettype = 'boolean'::regtype
                    AND md5(replace(p.prosrc, chr(13), '')) = '4372f65347dd0c73abe769ea148afc09') THEN
-    RAISE EXCEPTION '20270302a: public.fn_logistica_alocari_poate_scrie() lipseste sau nu e cea revizuita — nimic schimbat';
+    RAISE EXCEPTION '20270302c: public.fn_logistica_alocari_poate_scrie() lipseste sau nu e cea revizuita — nimic schimbat';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = 'public.v_logistica_alerte_globale'::regclass AND c.relkind = 'v' AND pg_get_userbyid(c.relowner) = 'postgres') THEN
-    RAISE EXCEPTION '20270302a: v_logistica_alerte_globale nu e un view al lui postgres';
+    RAISE EXCEPTION '20270302c: v_logistica_alerte_globale nu e un view al lui postgres';
   END IF;
 END $stare$;
 
@@ -103,16 +103,16 @@ END $stare$;
 ALTER VIEW public.v_logistica_alerte_globale OWNER TO postgres;
 
 DO $pre$ BEGIN
-  IF md5(pg_get_viewdef('public.v_logistica_alerte_globale'::regclass, true)) IS DISTINCT FROM 'f4abd58fbf7db4c9da09eb17300e5a78' THEN
-    RAISE EXCEPTION '20270302a: definitia v_logistica_alerte_globale nu e cea revizuita (md5 %) — nimic schimbat', md5(pg_get_viewdef('public.v_logistica_alerte_globale'::regclass, true));
+  IF md5(pg_get_viewdef('public.v_logistica_alerte_globale'::regclass, true)) IS DISTINCT FROM '23e99915a1f99c1356e70260d041d10a' THEN
+    RAISE EXCEPTION '20270302c: definitia v_logistica_alerte_globale nu e cea revizuita (md5 %) — nimic schimbat', md5(pg_get_viewdef('public.v_logistica_alerte_globale'::regclass, true));
   END IF;
   IF md5(pg_get_viewdef('public.v_active_km_ore'::regclass, true)) IS DISTINCT FROM '2ed497be75fd2d1f74200f0d693bfbdc' THEN
-    RAISE EXCEPTION '20270302a: definitia v_active_km_ore nu e cea revizuita (md5 %) — nimic schimbat', md5(pg_get_viewdef('public.v_active_km_ore'::regclass, true));
+    RAISE EXCEPTION '20270302c: definitia v_active_km_ore nu e cea revizuita (md5 %) — nimic schimbat', md5(pg_get_viewdef('public.v_active_km_ore'::regclass, true));
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_class c, pg_options_to_table(c.reloptions) o WHERE c.oid = 'public.v_logistica_alerte_globale'::regclass
                    AND o.option_name = 'security_invoker' AND lower(o.option_value) IN ('on', 'true', '1', 'yes'))
      OR (SELECT count(*) FROM pg_class c, pg_options_to_table(c.reloptions) o WHERE c.oid = 'public.v_logistica_alerte_globale'::regclass) <> 1 THEN
-    RAISE EXCEPTION '20270302a: v_logistica_alerte_globale nu are exact optiunea security_invoker = on — nimic schimbat';
+    RAISE EXCEPTION '20270302c: v_logistica_alerte_globale nu are exact optiunea security_invoker = on — nimic schimbat';
   END IF;
 END $pre$;
 
@@ -877,6 +877,7 @@ BEGIN
                   END AS nivel,
               (((('Ultima telemetrie EvoGPS: acum '::text || (CURRENT_DATE - max(logistica_telemetrie_zilnica.data))) || ' zile ('::text) || to_char((max(logistica_telemetrie_zilnica.data))::timestamp with time zone, 'DD.MM.YYYY'::text)) || ')'::text) AS mesaj
              FROM public.logistica_telemetrie_zilnica
+            WHERE (logistica_telemetrie_zilnica.sursa = 'evogps'::text)
            HAVING ((CURRENT_DATE - max(logistica_telemetrie_zilnica.data)) > 7)
           )
    SELECT revizii_km.tip, revizii_km.asset_id, revizii_km.nr_inmatriculare, revizii_km.marca, revizii_km.model, revizii_km.km_ramase, revizii_km.nivel, revizii_km.mesaj
@@ -894,11 +895,11 @@ BEGIN
    SELECT telemetrie_veche.tip, telemetrie_veche.asset_id, telemetrie_veche.nr_inmatriculare, telemetrie_veche.marca, telemetrie_veche.model, telemetrie_veche.km_ramase, telemetrie_veche.nivel, telemetrie_veche.mesaj
      FROM telemetrie_veche;
   SELECT coalesce(c.relacl::text, '-') INTO v_acl2 FROM pg_class c WHERE c.oid = 'public.v_logistica_alerte_globale'::regclass;
-  IF v_acl2 IS DISTINCT FROM v_acl THEN RAISE EXCEPTION '20270302a: drepturile view-ului s-au schimbat (% -> %)', v_acl, v_acl2; END IF;
+  IF v_acl2 IS DISTINCT FROM v_acl THEN RAISE EXCEPTION '20270302c: drepturile view-ului s-au schimbat (% -> %)', v_acl, v_acl2; END IF;
   SELECT string_agg(a.attname || ':' || format_type(a.atttypid, a.atttypmod), ',' ORDER BY a.attnum) INTO v_col2
     FROM pg_attribute a WHERE a.attrelid = 'public.v_logistica_alerte_globale'::regclass AND a.attnum > 0 AND NOT a.attisdropped;
   IF v_col2 IS DISTINCT FROM v_col OR v_col IS DISTINCT FROM 'tip:text,asset_id:integer,nr_inmatriculare:text,marca:text,model:text,km_ramase:numeric,nivel:text,mesaj:text' THEN
-    RAISE EXCEPTION '20270302a: coloanele view-ului (% -> %)', v_col, v_col2;
+    RAISE EXCEPTION '20270302c: coloanele view-ului (% -> %)', v_col, v_col2;
   END IF;
 END $view$;
 
@@ -929,34 +930,34 @@ BEGIN
     IF NOT (SELECT c.relrowsecurity FROM pg_class c WHERE c.oid = v_t) OR (SELECT count(*) FROM pg_policy p WHERE p.polrelid = v_t) <> 1
        OR NOT EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = v_t AND p.polcmd = 'r' AND p.polpermissive
                         AND p.polroles = ARRAY['authenticated'::regrole::oid] AND pg_get_expr(p.polqual, p.polrelid) = '(auth.uid() IS NOT NULL)') THEN
-      RAISE EXCEPTION '20270302a post: RLS / politica tabelului %', v_t;
+      RAISE EXCEPTION '20270302c post: RLS / politica tabelului %', v_t;
     END IF;
     FOREACH v_rol IN ARRAY ARRAY['anon', 'authenticated', 'service_role'] LOOP
       -- has_table_privilege(rol, t, 'A,B') = adevărat dacă e ORICARE: fiecare drept se verifică separat
       FOREACH v_dr IN ARRAY ARRAY['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'] LOOP
-        IF has_table_privilege(v_rol, v_t, v_dr) THEN RAISE EXCEPTION '20270302a post: % are % pe %', v_rol, v_dr, v_t; END IF;
+        IF has_table_privilege(v_rol, v_t, v_dr) THEN RAISE EXCEPTION '20270302c post: % are % pe %', v_rol, v_dr, v_t; END IF;
       END LOOP;
     END LOOP;
     IF has_table_privilege('anon', v_t, 'SELECT') OR NOT has_table_privilege('authenticated', v_t, 'SELECT') OR NOT has_table_privilege('service_role', v_t, 'SELECT')
        OR EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = v_t AND a.attnum > 0 AND a.attacl IS NOT NULL)
        OR EXISTS (SELECT 1 FROM pg_class c, aclexplode(c.relacl) x WHERE c.oid = v_t AND x.grantee = 0) THEN
-      RAISE EXCEPTION '20270302a post: drepturile de citire pe % (authenticated + service_role, nu anon, nu PUBLIC, nimic pe coloane)', v_t;
+      RAISE EXCEPTION '20270302c post: drepturile de citire pe % (authenticated + service_role, nu anon, nu PUBLIC, nimic pe coloane)', v_t;
     END IF;
   END LOOP;
   FOREACH v_t IN ARRAY v_seq LOOP
     FOREACH v_rol IN ARRAY ARRAY['anon', 'authenticated', 'service_role'] LOOP
       FOREACH v_dr IN ARRAY ARRAY['USAGE', 'SELECT', 'UPDATE'] LOOP
-        IF has_sequence_privilege(v_rol, v_t, v_dr) THEN RAISE EXCEPTION '20270302a post: % are % pe %', v_rol, v_dr, v_t; END IF;
+        IF has_sequence_privilege(v_rol, v_t, v_dr) THEN RAISE EXCEPTION '20270302c post: % are % pe %', v_rol, v_dr, v_t; END IF;
       END LOOP;
     END LOOP;
   END LOOP;
   -- unicitățile (L16) și FK-urile spre tabelele existente (fără CASCADE: istoricul nu dispare odată cu fișa / utilajul)
   IF (SELECT count(*) FROM pg_index i WHERE i.indrelid = ANY (v_tab) AND i.indisunique AND i.indisvalid) <> 13 THEN
-    RAISE EXCEPTION '20270302a post: indexurile unice (5 pk + clasa/versiune, sablon/preset/tip, activ activ, activ/versiune, cheie, fisa, serviciu/preset, intrare)';
+    RAISE EXCEPTION '20270302c post: indexurile unice (5 pk + clasa/versiune, sablon/preset/tip, activ activ, activ/versiune, cheie, fisa, serviciu/preset, intrare)';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = ANY (v_tab) AND k.contype = 'f' AND (k.confdeltype <> 'a' OR k.confupdtype <> 'a'))
      OR (SELECT count(*) FROM pg_constraint k WHERE k.conrelid = ANY (v_tab) AND k.contype = 'f') <> 12 THEN
-    RAISE EXCEPTION '20270302a post: FK-urile tabelelor noi (12, toate NO ACTION)';
+    RAISE EXCEPTION '20270302c post: FK-urile tabelelor noi (12, toate NO ACTION)';
   END IF;
   -- RPC-urile: DEFINER, proprietar postgres, search_path fix, EXECUTE doar authenticated
   FOREACH v_p IN ARRAY v_rpc LOOP
@@ -964,7 +965,7 @@ BEGIN
        OR has_function_privilege('anon', v_p, 'EXECUTE') OR has_function_privilege('service_role', v_p, 'EXECUTE')
        OR NOT has_function_privilege('authenticated', v_p, 'EXECUTE')
        OR EXISTS (SELECT 1 FROM pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a WHERE p.oid = v_p AND a.grantee = 0) THEN
-      RAISE EXCEPTION '20270302a post: RPC % (DEFINER / owner / search_path / EXECUTE)', v_p;
+      RAISE EXCEPTION '20270302c post: RPC % (DEFINER / owner / search_path / EXECUTE)', v_p;
     END IF;
   END LOOP;
   -- funcțiile de calcul: INVOKER (fără drepturi în plus), search_path fix, EXECUTE pentru authenticated + service_role (view-ul le cheamă), nu anon
@@ -973,34 +974,34 @@ BEGIN
        OR has_function_privilege('anon', v_p, 'EXECUTE') OR NOT has_function_privilege('service_role', v_p, 'EXECUTE')
        OR NOT has_function_privilege('authenticated', v_p, 'EXECUTE')
        OR EXISTS (SELECT 1 FROM pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a WHERE p.oid = v_p AND a.grantee = 0) THEN
-      RAISE EXCEPTION '20270302a post: functia de calcul % (INVOKER / search_path / EXECUTE)', v_p;
+      RAISE EXCEPTION '20270302c post: functia de calcul % (INVOKER / search_path / EXECUTE)', v_p;
     END IF;
   END LOOP;
   -- funcțiile interne (dreptul, trigger-ele): fără EXECUTE pentru nimeni din API
   FOREACH v_p IN ARRAY v_int LOOP
     IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = v_p AND pg_get_userbyid(p.proowner) = 'postgres' AND p.proconfig = ARRAY['search_path=public, pg_temp'])
        OR has_function_privilege('anon', v_p, 'EXECUTE') OR has_function_privilege('authenticated', v_p, 'EXECUTE') OR has_function_privilege('service_role', v_p, 'EXECUTE') THEN
-      RAISE EXCEPTION '20270302a post: functia interna % (owner / search_path / fara EXECUTE)', v_p;
+      RAISE EXCEPTION '20270302c post: functia interna % (owner / search_path / fara EXECUTE)', v_p;
     END IF;
   END LOOP;
   IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND left(p.proname, 8) = 'fn_ment_') <> 12 THEN
-    RAISE EXCEPTION '20270302a post: exact 12 functii fn_ment_*';
+    RAISE EXCEPTION '20270302c post: exact 12 functii fn_ment_*';
   END IF;
   -- trigger-ele șablonului: exact cele două; pe fișe / intrări: cel vechi + gărzile dovezii (BEFORE UPDATE, pe rând)
   IF (SELECT string_agg(t.tgname, ',' ORDER BY t.tgname) FROM pg_trigger t WHERE t.tgrelid = ANY (v_tab) AND NOT t.tgisinternal) IS DISTINCT FROM 'lms_garda,lmsl_garda' THEN
-    RAISE EXCEPTION '20270302a post: trigger-ele tabelelor noi';
+    RAISE EXCEPTION '20270302c post: trigger-ele tabelelor noi';
   END IF;
   IF (SELECT string_agg(c.relname || '.' || t.tgname || ':' || t.tgtype || ':' || t.tgfoid::regproc::text, ',' ORDER BY c.relname, t.tgname) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
        WHERE t.tgrelid IN ('public.logistica_service_fise'::regclass, 'public.logistica_service_intrari'::regclass) AND NOT t.tgisinternal)
      IS DISTINCT FROM 'logistica_service_fise.lmsv_dovada_fisa:19:fn_ment_tg_dovada_fisa,logistica_service_fise.lsf_touch_updated:19:tg_lsf_touch_updated,logistica_service_intrari.lme_dovada_intrare:19:fn_ment_tg_dovada_intrare' THEN
-    RAISE EXCEPTION '20270302a post: trigger-ele de pe fise / intrari';
+    RAISE EXCEPTION '20270302c post: trigger-ele de pe fise / intrari';
   END IF;
   -- view-ul de stare: security_invoker, proprietarul, citire authenticated + service_role
   IF NOT EXISTS (SELECT 1 FROM pg_class c, pg_options_to_table(c.reloptions) o WHERE c.oid = v_v AND o.option_name = 'security_invoker' AND lower(o.option_value) IN ('on', 'true'))
      OR (SELECT pg_get_userbyid(c.relowner) FROM pg_class c WHERE c.oid = v_v) IS DISTINCT FROM 'postgres'
      OR has_table_privilege('anon', v_v, 'SELECT') OR NOT has_table_privilege('authenticated', v_v, 'SELECT') OR NOT has_table_privilege('service_role', v_v, 'SELECT')
      OR has_table_privilege('authenticated', v_v, 'INSERT') OR has_table_privilege('authenticated', v_v, 'UPDATE') OR has_table_privilege('authenticated', v_v, 'DELETE') THEN
-    RAISE EXCEPTION '20270302a post: v_ment_trepte_stare (security_invoker / proprietar / drepturi)';
+    RAISE EXCEPTION '20270302c post: v_ment_trepte_stare (security_invoker / proprietar / drepturi)';
   END IF;
   -- view-ul de alerte: security_invoker, proprietarul, filtrul în TOATE cele 3 CTE-uri vechi, CTE-ul nou în UNION
   v_def := pg_get_viewdef(v_a, true);
@@ -1010,15 +1011,15 @@ BEGIN
      OR (length(v_def) - length(replace(v_def, 'FROM pe_trepte pt', ''))) / length('FROM pe_trepte pt') <> 3
      OR (length(v_def) - length(replace(v_def, 'WHERE pt.activ_id = a.id', ''))) / length('WHERE pt.activ_id = a.id') <> 3
      OR v_def NOT LIKE '%FROM trepte_service%' OR v_def NOT LIKE '%JOIN v_ment_trepte_stare t ON t.activ_id = a.id%'
-     OR md5(v_def) = 'f4abd58fbf7db4c9da09eb17300e5a78' THEN
-    RAISE EXCEPTION '20270302a post: v_logistica_alerte_globale (security_invoker / proprietar / filtrul in cele 3 CTE / CTE-ul nou)';
+     OR md5(v_def) = '23e99915a1f99c1356e70260d041d10a' THEN
+    RAISE EXCEPTION '20270302c post: v_logistica_alerte_globale (security_invoker / proprietar / filtrul in cele 3 CTE / CTE-ul nou)';
   END IF;
   -- dependentul v_declaratie_tehnica_status: neatins (md5-ul de după 20270229d)
   IF to_regclass('public.v_declaratie_tehnica_status') IS NOT NULL
      AND md5(pg_get_viewdef('public.v_declaratie_tehnica_status'::regclass, true)) IS DISTINCT FROM '8f6ccc095813657bf4345b5474b94ed4' THEN
-    RAISE EXCEPTION '20270302a post: v_declaratie_tehnica_status s-a schimbat';
+    RAISE EXCEPTION '20270302c post: v_declaratie_tehnica_status s-a schimbat';
   END IF;
-  IF current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270302a_logistica_mentenanta_trepte:' || txid_current() THEN
-    RAISE EXCEPTION '20270302a: garda finala invalida';
+  IF current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270302c_logistica_mentenanta_trepte:' || txid_current() THEN
+    RAISE EXCEPTION '20270302c: garda finala invalida';
   END IF;
 END $post$;

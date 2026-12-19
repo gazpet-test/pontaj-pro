@@ -1,7 +1,7 @@
-// Verificări STATICE ale migrării 20270302a (service pe trepte) și ale revenirii ei: gărzile runnerului, preflight-ul md5 sub lock, ordinea
+// Verificări STATICE ale migrării 20270302c (service pe trepte) și ale revenirii ei: gărzile runnerului, preflight-ul md5 sub lock, ordinea
 // lock-urilor (L06), identitatea (L08), drepturile, filtrul nou în TOATE cele 3 CTE vechi ale v_logistica_alerte_globale, revenirea (L14),
 // paritatea JS ↔ SQL (codurile de refuz, pragul, limitele, parametrii RPC-urilor). Comportamentul (aplicare, cazuri, revenire, mutanți):
-// scripts/pglite/test_logistica_mentenanta_trepte_local.mjs; concurența reală: scripts/probe/proba_20270302a_mentenanta_trepte.sh (pe clonă).
+// scripts/pglite/test_logistica_mentenanta_trepte_local.mjs; concurența reală: scripts/probe/proba_20270302c_mentenanta_trepte.sh (pe clonă).
 import { describe, it, expect } from 'vitest'
 import { readFileSync, existsSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
@@ -10,11 +10,11 @@ import * as T from './lib/mentenantaTrepte.js'
 
 const cale = p => fileURLToPath(new URL('../' + p, import.meta.url))
 const citeste = p => readFileSync(cale(p), 'utf8').replace(/\r/g, '')
-const NUME = '20270302a_logistica_mentenanta_trepte'
+const NUME = '20270302c_logistica_mentenanta_trepte'
 const F_MIG = `supabase/migrations/${NUME}.sql`, F_REV = `supabase/revenire/${NUME}_ROLLBACK.sql`
-const F_PROBA = 'scripts/probe/proba_20270302a_mentenanta_trepte.sh', F_DOC = 'docs/logistica/MENTENANTA_TREPTE.md', F_SEED = 'scripts/logistica/20270302a_sablon_senile_orientativ.sql'
+const F_PROBA = 'scripts/probe/proba_20270302c_mentenanta_trepte.sh', F_DOC = 'docs/logistica/MENTENANTA_TREPTE.md', F_SEED = 'scripts/logistica/20270302c_sablon_senile_orientativ.sql'
 const MIG = citeste(F_MIG), REV = citeste(F_REV)
-const MD5_VECHI = 'f4abd58fbf7db4c9da09eb17300e5a78'
+const MD5_VECHI = '23e99915a1f99c1356e70260d041d10a'
 const nivelSuperior = t => {
   let s = '', i = 0
   while (i < t.length) {
@@ -34,7 +34,7 @@ const poz = (t, s) => { const i = t.indexOf(s); if (i < 0) throw new Error('lips
 const VIEW_NOU = MIG.slice(poz(MIG, 'CREATE OR REPLACE VIEW public.v_logistica_alerte_globale'), poz(MIG, 'FROM telemetrie_veche;'))
 const cte = nume => { const a = poz(VIEW_NOU, `), ${nume} AS (`); const b = VIEW_NOU.indexOf('\n          ), ', a + 5); return VIEW_NOU.slice(a, b < 0 ? undefined : b) }
 
-describe('20270302a — gărzile runnerului, tranzacția, preflight-ul sub lock', () => {
+describe('20270302c — gărzile runnerului, tranzacția, preflight-ul sub lock', () => {
   it('fără BEGIN / COMMIT / ROLLBACK la nivel superior; antet NEAPLICAT; marcajul legat de txid la început și la final', () => {
     for (const t of [MIG, REV]) {
       expect(nivelSuperior(t)).not.toMatch(/\b(BEGIN|COMMIT|ROLLBACK|START\s+TRANSACTION|SAVEPOINT)\b\s*;/i)
@@ -61,7 +61,7 @@ describe('20270302a — gărzile runnerului, tranzacția, preflight-ul sub lock'
   })
 })
 
-describe('20270302a — RPC-urile: lock-uri (L06), identitate (L08), idempotență (L04), atomicitate (L02)', () => {
+describe('20270302c — RPC-urile: lock-uri (L06), identitate (L08), idempotență (L04), atomicitate (L02)', () => {
   it('finalizarea: advisory pe cheie → advisory pe utilaj → asignarea FOR UPDATE → CAS → scrieri', () => {
     const k = poz(fnF, "pg_advisory_xact_lock(hashtextextended('logistica_ment_service:' || p_cheie::text, 0))")
     const u = poz(fnF, "pg_advisory_xact_lock(hashtextextended('logistica_ment_activ:' || p_activ::text, 0))")
@@ -128,7 +128,7 @@ describe('20270302a — RPC-urile: lock-uri (L06), identitate (L08), idempotenț
   })
 })
 
-describe('20270302a — drepturile', () => {
+describe('20270302c — drepturile', () => {
   it('RPC-urile: DEFINER, search_path fix, REVOKE de la toți, apoi EXECUTE doar pentru authenticated; funcțiile de calcul INVOKER', () => {
     // 3 RPC-uri + 2 gărzi ale dovezii (trigger-e, fără EXECUTE pentru nimeni)
     expect(MIG.match(/LANGUAGE plpgsql (STABLE )?SECURITY DEFINER SET search_path = public, pg_temp AS \$fn\$/g)).toHaveLength(5)
@@ -158,7 +158,7 @@ describe('20270302a — drepturile', () => {
   })
 })
 
-describe('20270302a — v_logistica_alerte_globale (CLAUDE.md: filtrul nou în TOATE cele 3 CTE-uri)', () => {
+describe('20270302c — v_logistica_alerte_globale (CLAUDE.md: filtrul nou în TOATE cele 3 CTE-uri)', () => {
   it('filtrul „plan pe trepte cu bază” e în revizii_km, revizii_ore ȘI revizii_data', () => {
     for (const c of ['revizii_km', 'revizii_ore', 'revizii_data']) expect(cte(c), c).toContain('AND NOT (EXISTS (SELECT 1 FROM pe_trepte pt WHERE pt.activ_id = a.id))')
     expect(VIEW_NOU.split('FROM pe_trepte pt').length - 1).toBe(3)
@@ -170,10 +170,11 @@ describe('20270302a — v_logistica_alerte_globale (CLAUDE.md: filtrul nou în T
     expect(t).toContain("WHERE ((t.nivel = ANY (ARRAY['depasit'::text, 'aproape'::text])) AND (a.vandut = false) AND (a.deep_sleep = false) AND (COALESCE(a.service_la_cerere, false) = false))")
     expect(t).toContain("WHEN (t.nivel = 'depasit'::text) THEN 'critic'::text")
     expect(VIEW_NOU).toContain('FROM trepte_service')
-    // restul CTE-urilor vechi: textul din dump, neschimbat (comparat fără indentare)
+    // restul CTE-urilor vechi: neschimbate (comparat fără indentare și fără paranteze: scheletul are acum textul pg_get_viewdef al definiției
+    // FleetLink 20270302a de pe producție, migrarea are forma cu paranteze — același SQL)
     const SCH = citeste(`supabase/tests/${NUME}_schelet.sql`)
     const vechi = SCH.slice(poz(SCH, 'CREATE VIEW public.v_logistica_alerte_globale'), poz(SCH, '-- VIEW_ALERTE_SFARSIT'))
-    const norm = s => s.replace(/\s+/g, ' ')
+    const norm = s => s.replace(/[()]/g, '').replace(/\s+/g, ' ')
     for (const bucata of ["'Revizie km: '::text || a.marca", "WHEN (((uf.urm_ore)::numeric - (km.ore_live)::numeric) < (50)::numeric) THEN 'critic'::text",
       "HAVING ((CURRENT_DATE - max(logistica_telemetrie_zilnica.data)) > 7)"]) {
       expect(norm(vechi)).toContain(norm(bucata)); expect(norm(VIEW_NOU)).toContain(norm(bucata))
@@ -181,7 +182,7 @@ describe('20270302a — v_logistica_alerte_globale (CLAUDE.md: filtrul nou în T
   })
 })
 
-describe('20270302a — revenirea (L14)', () => {
+describe('20270302c — revenirea (L14)', () => {
   it('lock (view → tabele) ÎNAINTEA verificării „fără date”; refuz cu orice rând; definiția veche exactă; DROP după view', () => {
     const v = poz(REV, 'ALTER VIEW public.v_logistica_alerte_globale OWNER TO postgres;')
     const l = poz(REV, 'LOCK TABLE public.logistica_ment_efectuari, public.logistica_ment_servicii, public.logistica_ment_asignari, public.logistica_ment_sablon_linii,')

@@ -1,4 +1,4 @@
--- Schelet LOCAL (PGlite / PG de unică folosință) pentru 20270302a (Logistică: mentenanța pe TREPTE de service). NU se rulează pe producție.
+-- Schelet LOCAL (PGlite / PG de unică folosință) pentru 20270302c (Logistică: mentenanța pe TREPTE de service). NU se rulează pe producție.
 -- Reproduce DOAR ce citește / atinge migrarea; se rulează ca postgres NOSUPERUSER (proprietarul obiectelor, ca pe Supabase), după rolurile
 -- anon / authenticated / service_role și după schema auth (puse de harness).
 -- Sursa formelor: dump-ul schemei clonei 177 (15.12.2026) + 20270229d (aplicată 18.12.2026):
@@ -53,7 +53,8 @@ CREATE TABLE public.logistica_telemetrie_zilnica (
     asset_id integer NOT NULL,
     data date NOT NULL,
     km_sfarsit_zi numeric(12,2),
-    ore_motor_secunde integer
+    ore_motor_secunde integer,
+    sursa text NOT NULL DEFAULT 'evogps'   -- FleetLink 20270302a: vederea de alerte filtrează sursa 'evogps'
 );
 CREATE TABLE public.logistica_tipuri_documente (id integer PRIMARY KEY, nume text NOT NULL);
 CREATE TABLE public.logistica_documente (
@@ -274,8 +275,8 @@ CREATE VIEW public.v_logistica_alerte_globale WITH (security_invoker='on') AS
             f.urmatoarea_ore AS urm_ore,
             f.urmatoarea_data AS urm_data,
             f.data_fisei AS ultima_fisa_data
-           FROM public.logistica_service_fise f
-          WHERE ((f.urmatoarea_km IS NOT NULL) OR (f.urmatoarea_data IS NOT NULL) OR (f.urmatoarea_ore IS NOT NULL))
+           FROM logistica_service_fise f
+          WHERE f.urmatoarea_km IS NOT NULL OR f.urmatoarea_data IS NOT NULL OR f.urmatoarea_ore IS NOT NULL
           ORDER BY f.activ_id, f.data_fisei DESC, f.id DESC
         ), revizii_km AS (
          SELECT 'revizie_km'::text AS tip,
@@ -283,68 +284,69 @@ CREATE VIEW public.v_logistica_alerte_globale WITH (security_invoker='on') AS
             a.nr_inmatriculare,
             a.marca,
             a.model,
-            ((uf.urm_km)::numeric - km.km_live) AS km_ramase,
+            uf.urm_km::numeric - km.km_live AS km_ramase,
                 CASE
-                    WHEN (((uf.urm_km)::numeric - km.km_live) < (500)::numeric) THEN 'critic'::text
-                    WHEN (((uf.urm_km)::numeric - km.km_live) < (1000)::numeric) THEN 'urgent'::text
+                    WHEN (uf.urm_km::numeric - km.km_live) < 500::numeric THEN 'critic'::text
+                    WHEN (uf.urm_km::numeric - km.km_live) < 1000::numeric THEN 'urgent'::text
                     ELSE 'aproape'::text
                 END AS nivel,
-            (((((((('Revizie km: '::text || a.marca) || ' '::text) || COALESCE(a.nr_inmatriculare, ''::text)) || ' ('::text) || ((uf.urm_km)::numeric - km.km_live)) || ' km până la '::text) || uf.urm_km) || ')'::text) AS mesaj
-           FROM ((public.logistica_active a
-             JOIN ultima_fisa_per_activ uf ON ((uf.activ_id = a.id)))
-             JOIN public.v_active_km_ore km ON ((km.activ_id = a.id)))
-          WHERE ((uf.urm_km IS NOT NULL) AND (km.km_live IS NOT NULL) AND (a.vandut = false) AND (a.deep_sleep = false) AND (COALESCE(a.service_la_cerere, false) = false) AND (((uf.urm_km)::numeric - km.km_live) < (1500)::numeric) AND (((uf.urm_km)::numeric - km.km_live) > (- (50000)::numeric)))
+            ((((((('Revizie km: '::text || a.marca) || ' '::text) || COALESCE(a.nr_inmatriculare, ''::text)) || ' ('::text) || (uf.urm_km::numeric - km.km_live)) || ' km până la '::text) || uf.urm_km) || ')'::text AS mesaj
+           FROM logistica_active a
+             JOIN ultima_fisa_per_activ uf ON uf.activ_id = a.id
+             JOIN v_active_km_ore km ON km.activ_id = a.id
+          WHERE uf.urm_km IS NOT NULL AND km.km_live IS NOT NULL AND a.vandut = false AND a.deep_sleep = false AND COALESCE(a.service_la_cerere, false) = false AND (uf.urm_km::numeric - km.km_live) < 1500::numeric AND (uf.urm_km::numeric - km.km_live) > (- 50000::numeric)
         ), revizii_ore AS (
          SELECT 'revizie_ore'::text AS tip,
             a.id AS asset_id,
             a.nr_inmatriculare,
             a.marca,
             a.model,
-            ((uf.urm_ore)::numeric - (km.ore_live)::numeric) AS km_ramase,
+            uf.urm_ore::numeric - km.ore_live::numeric AS km_ramase,
                 CASE
-                    WHEN (((uf.urm_ore)::numeric - (km.ore_live)::numeric) < (50)::numeric) THEN 'critic'::text
-                    WHEN (((uf.urm_ore)::numeric - (km.ore_live)::numeric) < (100)::numeric) THEN 'urgent'::text
+                    WHEN (uf.urm_ore::numeric - km.ore_live::numeric) < 50::numeric THEN 'critic'::text
+                    WHEN (uf.urm_ore::numeric - km.ore_live::numeric) < 100::numeric THEN 'urgent'::text
                     ELSE 'aproape'::text
                 END AS nivel,
-            (((((((('Revizie ore: '::text || a.marca) || ' '::text) || COALESCE(a.nr_inmatriculare, ''::text)) || ' ('::text) || ((uf.urm_ore)::numeric - (km.ore_live)::numeric)) || ' ore până la '::text) || uf.urm_ore) || ')'::text) AS mesaj
-           FROM ((public.logistica_active a
-             JOIN ultima_fisa_per_activ uf ON ((uf.activ_id = a.id)))
-             JOIN public.v_active_km_ore km ON ((km.activ_id = a.id)))
-          WHERE ((uf.urm_ore IS NOT NULL) AND (km.ore_live IS NOT NULL) AND (a.vandut = false) AND (a.deep_sleep = false) AND (COALESCE(a.service_la_cerere, false) = false) AND (((uf.urm_ore)::numeric - (km.ore_live)::numeric) < (200)::numeric) AND (((uf.urm_ore)::numeric - (km.ore_live)::numeric) > (- (5000)::numeric)))
+            ((((((('Revizie ore: '::text || a.marca) || ' '::text) || COALESCE(a.nr_inmatriculare, ''::text)) || ' ('::text) || (uf.urm_ore::numeric - km.ore_live::numeric)) || ' ore până la '::text) || uf.urm_ore) || ')'::text AS mesaj
+           FROM logistica_active a
+             JOIN ultima_fisa_per_activ uf ON uf.activ_id = a.id
+             JOIN v_active_km_ore km ON km.activ_id = a.id
+          WHERE uf.urm_ore IS NOT NULL AND km.ore_live IS NOT NULL AND a.vandut = false AND a.deep_sleep = false AND COALESCE(a.service_la_cerere, false) = false AND (uf.urm_ore::numeric - km.ore_live::numeric) < 200::numeric AND (uf.urm_ore::numeric - km.ore_live::numeric) > (- 5000::numeric)
         ), revizii_data AS (
          SELECT 'revizie_data'::text AS tip,
             a.id AS asset_id,
             a.nr_inmatriculare,
             a.marca,
             a.model,
-            ((uf.urm_data - CURRENT_DATE))::numeric AS km_ramase,
+            (uf.urm_data - CURRENT_DATE)::numeric AS km_ramase,
                 CASE
-                    WHEN ((uf.urm_data - CURRENT_DATE) < 7) THEN 'critic'::text
-                    WHEN ((uf.urm_data - CURRENT_DATE) < 14) THEN 'urgent'::text
+                    WHEN (uf.urm_data - CURRENT_DATE) < 7 THEN 'critic'::text
+                    WHEN (uf.urm_data - CURRENT_DATE) < 14 THEN 'urgent'::text
                     ELSE 'aproape'::text
                 END AS nivel,
                 CASE
-                    WHEN ((uf.urm_data - CURRENT_DATE) < 0) THEN (((((((('Revizie DEPĂȘITĂ: '::text || a.marca) || ' '::text) || COALESCE(a.nr_inmatriculare, ''::text)) || ' din '::text) || to_char((uf.urm_data)::timestamp with time zone, 'DD.MM.YYYY'::text)) || ' (acum '::text) || abs((uf.urm_data - CURRENT_DATE))) || ' zile)'::text)
-                    ELSE (((((((('Revizie programată: '::text || a.marca) || ' '::text) || COALESCE(a.nr_inmatriculare, ''::text)) || ' pe '::text) || to_char((uf.urm_data)::timestamp with time zone, 'DD.MM.YYYY'::text)) || ' ('::text) || (uf.urm_data - CURRENT_DATE)) || ' zile)'::text)
+                    WHEN (uf.urm_data - CURRENT_DATE) < 0 THEN ((((((('Revizie DEPĂȘITĂ: '::text || a.marca) || ' '::text) || COALESCE(a.nr_inmatriculare, ''::text)) || ' din '::text) || to_char(uf.urm_data::timestamp with time zone, 'DD.MM.YYYY'::text)) || ' (acum '::text) || abs(uf.urm_data - CURRENT_DATE)) || ' zile)'::text
+                    ELSE ((((((('Revizie programată: '::text || a.marca) || ' '::text) || COALESCE(a.nr_inmatriculare, ''::text)) || ' pe '::text) || to_char(uf.urm_data::timestamp with time zone, 'DD.MM.YYYY'::text)) || ' ('::text) || (uf.urm_data - CURRENT_DATE)) || ' zile)'::text
                 END AS mesaj
-           FROM (public.logistica_active a
-             JOIN ultima_fisa_per_activ uf ON ((uf.activ_id = a.id)))
-          WHERE ((uf.urm_data IS NOT NULL) AND (a.vandut = false) AND (a.deep_sleep = false) AND (COALESCE(a.service_la_cerere, false) = false) AND ((uf.urm_data - CURRENT_DATE) < 30) AND ((uf.urm_data - CURRENT_DATE) > '-365'::integer))
+           FROM logistica_active a
+             JOIN ultima_fisa_per_activ uf ON uf.activ_id = a.id
+          WHERE uf.urm_data IS NOT NULL AND a.vandut = false AND a.deep_sleep = false AND COALESCE(a.service_la_cerere, false) = false AND (uf.urm_data - CURRENT_DATE) < 30 AND (uf.urm_data - CURRENT_DATE) > '-365'::integer
         ), telemetrie_veche AS (
          SELECT 'telemetrie_veche'::text AS tip,
             NULL::integer AS asset_id,
             NULL::text AS nr_inmatriculare,
             NULL::text AS marca,
             NULL::text AS model,
-            ((CURRENT_DATE - max(logistica_telemetrie_zilnica.data)))::numeric AS km_ramase,
+            (CURRENT_DATE - max(logistica_telemetrie_zilnica.data))::numeric AS km_ramase,
                 CASE
-                    WHEN ((CURRENT_DATE - max(logistica_telemetrie_zilnica.data)) > 14) THEN 'critic'::text
-                    WHEN ((CURRENT_DATE - max(logistica_telemetrie_zilnica.data)) > 7) THEN 'urgent'::text
+                    WHEN (CURRENT_DATE - max(logistica_telemetrie_zilnica.data)) > 14 THEN 'critic'::text
+                    WHEN (CURRENT_DATE - max(logistica_telemetrie_zilnica.data)) > 7 THEN 'urgent'::text
                     ELSE 'aproape'::text
                 END AS nivel,
-            (((('Ultima telemetrie EvoGPS: acum '::text || (CURRENT_DATE - max(logistica_telemetrie_zilnica.data))) || ' zile ('::text) || to_char((max(logistica_telemetrie_zilnica.data))::timestamp with time zone, 'DD.MM.YYYY'::text)) || ')'::text) AS mesaj
-           FROM public.logistica_telemetrie_zilnica
-         HAVING ((CURRENT_DATE - max(logistica_telemetrie_zilnica.data)) > 7)
+            ((('Ultima telemetrie EvoGPS: acum '::text || (CURRENT_DATE - max(logistica_telemetrie_zilnica.data))) || ' zile ('::text) || to_char(max(logistica_telemetrie_zilnica.data)::timestamp with time zone, 'DD.MM.YYYY'::text)) || ')'::text AS mesaj
+           FROM logistica_telemetrie_zilnica
+          WHERE logistica_telemetrie_zilnica.sursa = 'evogps'::text
+         HAVING (CURRENT_DATE - max(logistica_telemetrie_zilnica.data)) > 7
         )
  SELECT revizii_km.tip,
     revizii_km.asset_id,

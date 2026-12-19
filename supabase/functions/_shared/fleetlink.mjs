@@ -1,0 +1,289 @@
+// FleetLink (Atlas Copco, API AEMP 2.0 / ISO 15143-3) — logica funcției edge fleetlink-sync, FAZA 1 = orele de funcționare.
+// Fără dependențe: rulează în Deno (edge) și în Node (vitest: src/fleetlinkSync.test.js). Totul se injectează (fetch, BD, ceas, poarta cronului).
+// Fluxul: poarta → fn_fleetlink_rulare_porneste (BD: o singură rulare în curs) → token OAuth2 client_credentials (HTTP Basic) → TOATE paginile
+//   din endpoint-ul extins (Links rel=next, doar pe aceeași origine https) → extragerea orelor pe serie → fn_fleetlink_rulare_inchide (BD, atomic:
+//   legarea seriei de activ, judecata citirii, scrierea în telemetrie, jurnalul). Funcția edge NU decide nimic despre utilaje: le decide BD-ul (L19).
+// Conținut EXTERN = date: din răspunsul FleetLink se păstrează DOAR seria (forma canonică), momentul orelor (ISO UTC), orele (număr) și NUMELE
+//   câmpurilor (pentru faza 2). Nimic din răspuns nu ajunge în jurnal ca text, nu se loghează, nu se trimite mai departe.
+// NICIO scriere spre FleetLink: doar POST la token (cerut de OAuth2) și GET pe flotă. Nicio comandă către utilaje.
+
+export const SECRETE = ['FLEETLINK_TOKEN_URL', 'FLEETLINK_USERNAME', 'FLEETLINK_PASSWORD', 'FLEETLINK_ENDPOINT_EXT']
+export const LIMITE = Object.freeze({ pagini: 50, utilaje: 2000, octetiRaspuns: 5000000, timeoutCerereMs: 20000, termenTotalMs: 90000, campuri: 200 })
+
+// ── forma canonică a seriei (ACEEAȘI regulă ca public.fn_fleetlink_serie_canonica din 20270302a; paritate în testul PGlite) ──
+// spațiile ASCII (spațiu, tab, LF, VT, FF, CR) se scot; rămâne doar ASCII [A-Za-z0-9._/-], 1–64, începe cu literă / cifră; abia apoi majuscule
+// (verificarea înaintea majusculelor: toUpperCase / upper() diferă pe litere non-ASCII, ex. „ß”).
+const SPATII = /[\t\n\v\f\r ]+/g
+const SERIE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/
+export function serieCanonica(s) {
+  if (typeof s !== 'string') return null
+  const x = s.replace(SPATII, '')
+  return SERIE.test(x) ? x.toUpperCase() : null
+}
+
+const esteObiect = v => v !== null && typeof v === 'object' && !Array.isArray(v)
+const CAMP = /^[A-Za-z][A-Za-z0-9_]{0,63}$/
+
+// Orele: număr finit 0 ≤ h < 1.000.000 (sau text zecimal cu punct), rotunjit EXPLICIT la 2 zecimale (BD-ul refuză mai multe zecimale în loc
+// să le rotunjească în tăcere). Altceva = null.
+export function oreValide(v) {
+  let n = null
+  if (typeof v === 'number') n = v
+  else if (typeof v === 'string' && /^[0-9]{1,7}([.][0-9]{1,6})?$/.test(v)) n = Number(v)
+  if (n === null || !Number.isFinite(n) || n < 0) return null
+  const r = Math.round(n * 100) / 100
+  return r < 1000000 ? r : null
+}
+
+// Momentul orelor: ISO 8601 CU fus (Z sau ±HH:MM / ±HHMM); fără fus = ambiguu = null. Componentele se verifică (fără „30 februarie” rostogolit),
+// anul 2000–2100. Întoarce 'AAAA-LL-ZZTHH:MM:SS.sssZ' (UTC) sau null.
+const MOMENT = /^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2})(?::([0-9]{2})(?:[.]([0-9]{1,9}))?)?(Z|[+-][0-9]{2}:?[0-9]{2})$/
+export function momentValid(v) {
+  if (typeof v !== 'string') return null
+  const m = MOMENT.exec(v)
+  if (!m) return null
+  const [an, luna, zi, ora, min] = [1, 2, 3, 4, 5].map(i => Number(m[i]))
+  const sec = m[6] === undefined ? 0 : Number(m[6])
+  const ms = m[7] === undefined ? 0 : Number((m[7] + '00').slice(0, 3))
+  if (an < 2000 || an > 2100 || luna < 1 || luna > 12 || ora > 23 || min > 59 || sec > 59) return null
+  const zileLuna = new Date(Date.UTC(an, luna, 0)).getUTCDate()
+  if (zi < 1 || zi > zileLuna) return null
+  let offsetMin = 0
+  if (m[8] !== 'Z') {
+    const f = m[8].replace(':', '')
+    const oh = Number(f.slice(1, 3)), om = Number(f.slice(3, 5))
+    if (oh > 14 || om > 59) return null
+    offsetMin = (f[0] === '-' ? -1 : 1) * (oh * 60 + om)
+  }
+  const t = Date.UTC(an, luna - 1, zi, ora, min, sec, ms) - offsetMin * 60000
+  return Number.isFinite(t) ? new Date(t).toISOString() : null
+}
+
+// ── configurarea (Edge Secrets; doar numele lor apar în cod) ──
+export function citesteConfig(env) {
+  const v = {}
+  for (const k of SECRETE) v[k] = typeof env(k) === 'string' ? env(k).trim() : ''
+  if (SECRETE.some(k => !v[k])) return { ok: false, eroare: 'configurare_lipsa' }
+  let tok, end
+  try { tok = new URL(v.FLEETLINK_TOKEN_URL); end = new URL(v.FLEETLINK_ENDPOINT_EXT) } catch (_) { return { ok: false, eroare: 'configurare_invalida' } }
+  if (tok.protocol !== 'https:' || end.protocol !== 'https:' || tok.username || tok.password || end.username || end.password
+      || end.search || end.hash || tok.hash) {
+    return { ok: false, eroare: 'configurare_invalida' }
+  }
+  return { ok: true, cfg: { tokenUrl: tok.href, endpoint: end.href.replace(/\/+$/, ''), origine: end.origin, username: v.FLEETLINK_USERNAME, password: v.FLEETLINK_PASSWORD } }
+}
+
+const base64Utf8 = s => { let b = ''; for (const o of new TextEncoder().encode(s)) b += String.fromCharCode(o); return btoa(b) }
+
+// O cerere HTTP cu termen (cel mai mic dintre timeout-ul cererii și ce a rămas din termenul total), FĂRĂ redirecționări urmate (antetul de
+// autorizare nu pleacă spre altă adresă) și cu corpul citit până la plafon. Nu aruncă: { status, text } | { timp } | { retea } | { preaMare }.
+async function cerere(d, url, init) {
+  const ramas = d.termen - d.acum()
+  if (ramas <= 0) return { timp: true }
+  const ctl = new AbortController()
+  const t = setTimeout(() => ctl.abort(), Math.min(LIMITE.timeoutCerereMs, ramas))
+  try {
+    const r = await d.fetch(url, { ...init, redirect: 'manual', signal: ctl.signal })
+    const status = r.status
+    let text = ''
+    if (r.body && typeof r.body.getReader === 'function') {
+      const rd = r.body.getReader(), dec = new TextDecoder(), parti = []
+      let n = 0
+      for (;;) {
+        const { done, value } = await rd.read()
+        if (done) break
+        n += value.byteLength
+        if (n > LIMITE.octetiRaspuns) { try { await rd.cancel() } catch (_) { /* nimic */ } return { preaMare: true, status } }
+        parti.push(dec.decode(value, { stream: true }))
+      }
+      parti.push(dec.decode())
+      text = parti.join('')
+    } else {
+      text = await r.text()
+      if (new TextEncoder().encode(text).byteLength > LIMITE.octetiRaspuns) return { preaMare: true, status }
+    }
+    return { status, text }
+  } catch (_) {
+    return ctl.signal.aborted ? { timp: true } : { retea: true }
+  } finally {
+    clearTimeout(t)
+  }
+}
+
+// ── token OAuth2 client_credentials, autentificare HTTP Basic ──
+export async function obtineToken(cfg, d) {
+  const r = await cerere(d, cfg.tokenUrl, {
+    method: 'POST',
+    headers: { Authorization: 'Basic ' + base64Utf8(`${cfg.username}:${cfg.password}`), 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+    body: 'grant_type=client_credentials',
+  })
+  if (r.timp) return { ok: false, eroare: 'timp_depasit' }
+  if (r.retea) return { ok: false, eroare: 'token_indisponibil' }
+  if (r.preaMare) return { ok: false, eroare: 'token_invalid', http: r.status }
+  // 400 / 401 / 403 = credențiale / cerere refuzate (determinist); 3xx / 5xx / altceva = indisponibil
+  if ([400, 401, 403].includes(r.status)) return { ok: false, eroare: 'token_refuzat', http: r.status }
+  if (r.status < 200 || r.status > 299) return { ok: false, eroare: 'token_indisponibil', http: r.status }
+  let j
+  try { j = JSON.parse(r.text) } catch (_) { return { ok: false, eroare: 'token_invalid', http: r.status } }
+  const tok = esteObiect(j) ? j.access_token : null
+  const tip = esteObiect(j) ? j.token_type : null
+  if (typeof tok !== 'string' || !/^[!-~]{1,8192}$/.test(tok) || (tip != null && !(typeof tip === 'string' && /^bearer$/i.test(tip)))) {
+    return { ok: false, eroare: 'token_invalid', http: r.status }
+  }
+  return { ok: true, token: tok }
+}
+
+// Următoarea pagină din Fleet.Links (rel = next, cel mult unul). Href relativ sau absolut, DOAR https pe originea endpoint-ului.
+// Întoarce { ok: true, url: string | null } sau { ok: false }.
+export function paginaUrmatoare(links, curent, origine) {
+  if (links === undefined || links === null) return { ok: true, url: null }
+  if (!Array.isArray(links)) return { ok: false }
+  const next = []
+  for (const l of links) {
+    if (!esteObiect(l)) return { ok: false }
+    if (typeof l.rel === 'string' && l.rel.toLowerCase() === 'next') next.push(l)
+  }
+  if (next.length === 0) return { ok: true, url: null }
+  if (next.length > 1 || typeof next[0].href !== 'string' || !next[0].href) return { ok: false }
+  let u
+  try { u = new URL(next[0].href, curent) } catch (_) { return { ok: false } }
+  if (u.protocol !== 'https:' || u.origin !== origine || u.username || u.password) return { ok: false }
+  u.hash = ''
+  return { ok: true, url: u.href }
+}
+
+// ── flota: TOATE paginile, prima = <endpoint>/1 ──
+export async function citesteFlota(cfg, token, d) {
+  let url = cfg.endpoint + '/1'
+  const vazute = new Set(), echipamente = []
+  let pagini = 0
+  while (url) {
+    if (vazute.has(url)) return { ok: false, eroare: 'paginare_invalida', pagini }
+    if (pagini >= LIMITE.pagini) return { ok: false, eroare: 'paginare_prea_lunga', pagini }
+    vazute.add(url)
+    const r = await cerere(d, url, { method: 'GET', headers: { Authorization: 'Bearer ' + token, Accept: 'application/json' } })
+    if (r.timp) return { ok: false, eroare: 'timp_depasit', pagini }
+    if (r.retea) return { ok: false, eroare: 'flota_indisponibila', pagini }
+    if (r.preaMare) return { ok: false, eroare: 'raspuns_invalid', http: r.status, pagini }
+    if (r.status === 401 || r.status === 403) return { ok: false, eroare: 'flota_refuzata', http: r.status, pagini }
+    if (r.status < 200 || r.status > 299) return { ok: false, eroare: 'flota_indisponibila', http: r.status, pagini }
+    let j
+    try { j = JSON.parse(r.text) } catch (_) { return { ok: false, eroare: 'raspuns_invalid', http: r.status, pagini } }
+    const fleet = esteObiect(j) ? j.Fleet : null
+    if (!esteObiect(fleet)) return { ok: false, eroare: 'raspuns_invalid', http: r.status, pagini }
+    const eq = fleet.Equipment
+    if (eq !== undefined && eq !== null && !Array.isArray(eq)) return { ok: false, eroare: 'raspuns_invalid', http: r.status, pagini }
+    pagini++
+    for (const el of eq || []) echipamente.push(el)
+    if (echipamente.length > LIMITE.utilaje) return { ok: false, eroare: 'prea_multe_utilaje', pagini }
+    const urm = paginaUrmatoare(fleet.Links, url, cfg.origine)
+    if (!urm.ok) return { ok: false, eroare: 'paginare_invalida', pagini }
+    url = urm.url
+  }
+  return { ok: true, pagini, echipamente }
+}
+
+// ── extragerea: fiecare element din Equipment = un obiect cu O SINGURĂ cheie (seria) ──
+// Nimic nu dispare tacit (L12): elementele necitibile = `invalide`, utilajele fără CumulativeOperatingHours = `fara_ore`, ambele în jurnal.
+// `campuri` = numele câmpurilor văzute (doar nume, cel mult LIMITE.campuri; pentru faza 2 — alarme / mentenanță — fără valori).
+export function extrageCitiri(echipamente) {
+  const citiri = [], campuri = new Set()
+  let invalide = 0, faraOre = 0
+  for (const el of echipamente || []) {
+    if (!esteObiect(el)) { invalide++; continue }
+    const chei = Object.keys(el)
+    if (chei.length !== 1) { invalide++; continue }
+    const serie = serieCanonica(chei[0]), v = el[chei[0]]
+    if (!serie || !esteObiect(v)) { invalide++; continue }
+    for (const k of Object.keys(v)) if (CAMP.test(k) && campuri.size < LIMITE.campuri) campuri.add(k)
+    const coh = v.CumulativeOperatingHours
+    if (coh === undefined || coh === null) { faraOre++; continue }
+    const ore = esteObiect(coh) ? oreValide(coh.Hour) : null
+    const la = esteObiect(coh) ? momentValid(coh.datetime) : null
+    if (ore === null || la === null) { invalide++; continue }
+    citiri.push({ serie, citit_la: la, ore })
+  }
+  return { citiri, invalide, fara_ore: faraOre, campuri: [...campuri].sort() }
+}
+
+// Rezultatul trimis la fn_fleetlink_rulare_inchide. Nu aruncă: orice excepție neprevăzută = 'eroare_interna'.
+export async function citesteFleetLink(env, d) {
+  try {
+    const c = citesteConfig(env)
+    if (!c.ok) return { eroare: c.eroare }
+    const t = await obtineToken(c.cfg, d)
+    if (!t.ok) return { eroare: t.eroare, http_status: t.http ?? null }
+    const f = await citesteFlota(c.cfg, t.token, d)
+    if (!f.ok) return { eroare: f.eroare, http_status: f.http ?? null, pagini: f.pagini ?? 0 }
+    const x = extrageCitiri(f.echipamente)
+    return { eroare: null, pagini: f.pagini, utilaje_citite: f.echipamente.length, fara_ore: x.fara_ore, invalide: x.invalide, campuri: x.campuri, citiri: x.citiri }
+  } catch (_) {
+    return { eroare: 'eroare_interna' }
+  }
+}
+
+const CONTOARE = ['pagini', 'utilaje_citite', 'fara_ore', 'invalide', 'legate', 'nelegate', 'ambigue', 'noi_valide', 'suspecte', 'repetate', 'conflicte']
+
+// O rulare completă. apelant = 'cron' | 'buton'; userId doar la buton (verificat de poartă). Întoarce { status, body } (body fără serii / date FleetLink).
+export async function ruleazaSync({ sb, env, fetch, apelant, userId = null, acum = () => Date.now() }) {
+  const p = await sb.rpc('fn_fleetlink_rulare_porneste', { p_apelant: apelant, p_user: apelant === 'buton' ? userId : null })
+  if (p.error) return { status: p.error.code === '42501' ? 403 : 500, body: { ok: false, error: p.error.code === '42501' ? 'fara_drept' : 'scriere_bd' } }
+  if (!p.data || p.data.ok !== true || !Number.isSafeInteger(p.data.rulare)) {
+    const motiv = p.data?.motiv === 'prea_des' ? 'prea_des' : p.data?.motiv === 'ocupat' ? 'ocupat' : 'scriere_bd'
+    return { status: motiv === 'scriere_bd' ? 500 : 409, body: { ok: false, error: motiv } }
+  }
+  const rulare = p.data.rulare
+  const rez = await citesteFleetLink(env, { fetch, acum, termen: acum() + LIMITE.termenTotalMs })
+  const i = await sb.rpc('fn_fleetlink_rulare_inchide', { p_rulare: rulare, p_rezultat: rez })
+  // L05: eroare la închidere = rezultat NECUNOSCUT (poate s-a scris): nu se reîncearcă de aici; rularea rămasă „în curs” devine „abandonată”
+  // după 15 minute, la următoarea pornire. Citirile sunt idempotente (serie + moment), deci rularea următoare reconciliază.
+  if (i.error || !esteObiect(i.data)) return { status: 500, body: { ok: false, rulare, error: 'rezultat_necunoscut' } }
+  const contoare = {}
+  for (const k of CONTOARE) contoare[k] = Number.isSafeInteger(i.data[k]) ? i.data[k] : (Number.isSafeInteger(rez[k]) ? rez[k] : null)
+  return { status: 200, body: { ok: i.data.ok === true, rulare, stare: i.data.stare ?? null, eroare: i.data.eroare ?? null, deja: i.data.deja === true, contoare } }
+}
+
+const CORS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+}
+const json = (status, b) => new Response(JSON.stringify(b), { status, headers: { ...CORS, 'Content-Type': 'application/json' } })
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+// Poarta (verify_jwt NU ajunge: cheia anon e și ea un JWT valid — PR #318):
+//   'cron'  = antetul x-intern-secret verificat în BD (esteApelIntern din _shared/poartaIntern.ts, injectat);
+//   'buton' = JWT de utilizator real (auth.getUser) + fn_fleetlink_poate_porni() = true cerut CU JWT-ul lui (owner / admin logistică; L08);
+//   altfel 401 (fără utilizator) / 403 (fără drept sau verificare eșuată). Orice eroare → refuz (fail closed).
+export async function poarta(req, deps) {
+  try { if (await deps.esteApelIntern(req, deps.sb)) return { ok: true, apelant: 'cron', userId: null } } catch (_) { /* continuă cu JWT-ul */ }
+  const jwt = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim()
+  if (!jwt) return { ok: false, status: 401 }
+  try {
+    const { data: u, error } = await deps.sb.auth.getUser(jwt)
+    const uid = !error && typeof u?.user?.id === 'string' && UUID.test(u.user.id) ? u.user.id : null
+    if (!uid) return { ok: false, status: 401 }
+    const { data: drept, error: e2 } = await deps.sbUtilizator(jwt).rpc('fn_fleetlink_poate_porni')
+    if (e2 || drept !== true) return { ok: false, status: 403 }
+    return { ok: true, apelant: 'buton', userId: uid }
+  } catch (_) {
+    return { ok: false, status: 403 }
+  }
+}
+
+// deps = { sb (service_role: DOAR cele două RPC-uri ale rulării + poarta), sbUtilizator(jwt), esteApelIntern, env, fetch, acum? }
+export async function handler(req, deps) {
+  if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS })
+  if (req.method !== 'POST') return json(405, { ok: false, error: 'doar POST' })
+  const g = await poarta(req, deps)
+  if (!g.ok) return json(g.status, { ok: false, error: g.status === 401 ? 'neautorizat' : 'fara_drept' })
+  let r
+  try {
+    r = await ruleazaSync({ sb: deps.sb, env: deps.env, fetch: deps.fetch, apelant: g.apelant, userId: g.userId, acum: deps.acum })
+  } catch (_) {
+    r = { status: 500, body: { ok: false, error: 'eroare_interna' } }
+  }
+  // jurnalul funcției: doar apelantul și codurile / contoarele (fără serii, fără token, fără răspunsul FleetLink)
+  console.log('fleetlink-sync', JSON.stringify({ apelant: g.apelant, status: r.status, ok: r.body.ok, stare: r.body.stare ?? null, eroare: r.body.eroare ?? r.body.error ?? null, contoare: r.body.contoare ?? null }))
+  return json(r.status, { ...r.body, apelant: g.apelant })
+}

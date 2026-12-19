@@ -1,4 +1,4 @@
--- PROPUNERE DE DATE pentru 20270302a (service pe trepte): șablonul ORIENTATIV „Utilaj pe senile” + preseturile care lipsesc din catalog.
+-- PROPUNERE DE DATE pentru 20270302c (service pe trepte): șablonul ORIENTATIV „Utilaj pe senile” + preseturile care lipsesc din catalog.
 -- NEAPLICATĂ. Se rulează DOAR după migrare și DOAR după ce șeful de parc confirmă lista operațiilor pe treaptă, de coordonator, cu „da”-ul
 -- owner-ului (CLAUDE.md pct. 3: previzualizare → confirmare → aplicare cu RETURNING → verificare). Repo-ul e public: aici nu stau nume de oameni,
 -- utilaje sau prețuri. Valorile de mai jos = decizia owner-ului din 18.12.2026 (trepte fixe, cumulative), ORIENTATIVE până la confirmare.
@@ -32,7 +32,7 @@ SELECT o.cod, o.cauta, p.id, p.denumire, p.grupa, p.aplicabil_pt, p.activ
 --   (șablonul nu se șterge — trigger-ul refuză); preseturile create aici: UPDATE public.logistica_service_itemi_preset SET activ = false WHERE id IN (<id-urile întoarse>).
 -- BEGIN;
 -- INSERT INTO public.logistica_service_itemi_preset (grupa, denumire, aplicabil_pt, ordine, activ, note)
--- SELECT '1. Mentenanță Periodică', v.denumire, 'Utilaj', v.ordine, true, 'adăugat pentru service pe trepte (20270302a)'
+-- SELECT '1. Mentenanță Periodică', v.denumire, 'Utilaj', v.ordine, true, 'adăugat pentru service pe trepte (20270302c)'
 --   FROM (VALUES ('Ulei reductor marș stânga', 60), ('Ulei reductor marș dreapta', 61), ('Verificare nivel ulei reductor marș', 62)) v(denumire, ordine)
 --  WHERE NOT EXISTS (SELECT 1 FROM public.logistica_service_itemi_preset p WHERE p.activ
 --                      AND translate(lower(p.denumire), 'ăâîșşțţ', 'aaisstt') = translate(lower(v.denumire), 'ăâîșşțţ', 'aaisstt'))

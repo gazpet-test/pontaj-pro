@@ -1,6 +1,6 @@
-// Proba LOCALĂ a migrării 20270302a (Logistică: service pe TREPTE) pe PGlite 0.4.x (PostgreSQL 17.5) — NU atinge nicio bază reală.
+// Proba LOCALĂ a migrării 20270302c (Logistică: service pe TREPTE) pe PGlite 0.4.x (PostgreSQL 17.5) — NU atinge nicio bază reală.
 // Baza: rolurile Supabase + auth.uid() (claim-ul sub), postgres NOSUPERUSER ca proprietar (ca pe Supabase), apoi scheletul
-// supabase/tests/20270302a_logistica_mentenanta_trepte_schelet.sql (view-urile și funcția de drept cu textul EXACT din dump / extrase).
+// supabase/tests/20270302c_logistica_mentenanta_trepte_schelet.sql (view-urile și funcția de drept cu textul EXACT din dump / extrase).
 // Secțiuni (--sectiune t0,t1,…; implicit toate):
 //   t0  validatorul runnerului; md5 al view-urilor vechi = constantele din migrare; refuzurile migrării; lock-ul de preflight doar pe view; aplicarea;
 //       a doua aplicare refuzată; md5 al view-ului nou = constanta din revenire
@@ -11,7 +11,7 @@
 //       asignarea (CAS, înlocuire, doar rodaj, scoatere)
 //   t4  revenirea: refuz cu date / view schimbat / fără migrare; aplicare → revenire → stare identică → reaplicare
 //   t5  MUTANȚI ai migrării (fiecare TREBUIE prins: de comportament sau de postcondiții)
-// Concurența reală (două sesiuni pe același utilaj) nu se poate în PGlite (o conexiune): scripts/probe/proba_20270302a_mentenanta_trepte.sh (pe clonă).
+// Concurența reală (două sesiuni pe același utilaj) nu se poate în PGlite (o conexiune): scripts/probe/proba_20270302c_mentenanta_trepte.sh (pe clonă).
 // Rulare (din rădăcina repo-ului; python3 în PATH pentru validator): npm install --prefix .tmp/pglite @electric-sql/pglite@0.4 && node scripts/pglite/test_logistica_mentenanta_trepte_local.mjs
 import { readFileSync, existsSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
@@ -23,10 +23,10 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const PGLITE_DIR = process.env.PGLITE_DIR ? resolve(process.env.PGLITE_DIR) : (existsSync(join(ROOT, '.tmp/pglite/node_modules/@electric-sql/pglite')) ? join(ROOT, '.tmp/pglite') : ROOT)
 const { PGlite } = await import(pathToFileURL(join(PGLITE_DIR, 'node_modules/@electric-sql/pglite/dist/index.js')).href)
 const citeste = rel => readFileSync(join(ROOT, rel), 'utf8').replace(/\r/g, '')
-const NUME = '20270302a_logistica_mentenanta_trepte', NUME_REV = NUME + '_ROLLBACK'
+const NUME = '20270302c_logistica_mentenanta_trepte', NUME_REV = NUME + '_ROLLBACK'
 const F_MIG = `supabase/migrations/${NUME}.sql`, F_REV = `supabase/revenire/${NUME_REV}.sql`
 const MIG = citeste(F_MIG), REV = citeste(F_REV), SCHELET = citeste(`supabase/tests/${NUME}_schelet.sql`)
-const MD5_VECHI = 'f4abd58fbf7db4c9da09eb17300e5a78', MD5_KM_ORE = '2ed497be75fd2d1f74200f0d693bfbdc', MD5_DECLARATIE = '8f6ccc095813657bf4345b5474b94ed4'
+const MD5_VECHI = '23e99915a1f99c1356e70260d041d10a', MD5_KM_ORE = '2ed497be75fd2d1f74200f0d693bfbdc', MD5_DECLARATIE = '8f6ccc095813657bf4345b5474b94ed4'
 const arg = n => { const i = process.argv.indexOf(n); return i >= 0 ? process.argv[i + 1] : null }
 const SECTIUNI = (arg('--sectiune') || 't0,t1,t2,t3,t4,t5').split(',')
 const ruleaza = s => SECTIUNI.includes(s)
@@ -474,7 +474,10 @@ if (ruleaza('t0')) {
   const s0 = await STARE(db)
   ok(/garda start invalida/.test(await eroare(aplicaMig(db, MIG, { marcaj: false })) || ''), 'fără marcajul runnerului = refuz')
   const VIEW = SCHELET.slice(SCHELET.indexOf('CREATE VIEW public.v_logistica_alerte_globale'), SCHELET.indexOf('-- VIEW_ALERTE_SFARSIT'))
-  await db.exec(VIEW.replace('CREATE VIEW', 'CREATE OR REPLACE VIEW').replace('> 7)\n        )', '> 8)\n        )'))
+  // schelet = textul pg_get_viewdef al definiției FleetLink (20270302a): HAVING-ul telemetriei fără paranteze; mutația TREBUIE să schimbe textul
+  const VIEW_MUTAT = VIEW.replace('CREATE VIEW', 'CREATE OR REPLACE VIEW').replace('> 7\n        )', '> 8\n        )')
+  if (VIEW_MUTAT === VIEW.replace('CREATE VIEW', 'CREATE OR REPLACE VIEW')) throw new Error('mutatia view-ului nu a schimbat nimic (textul scheletului s-a schimbat)')
+  await db.exec(VIEW_MUTAT)
   ok(/definitia v_logistica_alerte_globale nu e cea revizuita/.test(await eroare(aplicaMig(db)) || ''), 'definiția view-ului de alerte schimbată = refuz')
   await db.exec(VIEW.replace('CREATE VIEW', 'CREATE OR REPLACE VIEW'))
   await db.exec('ALTER VIEW public.v_logistica_alerte_globale SET (security_invoker = off)')
