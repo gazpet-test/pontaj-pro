@@ -241,6 +241,43 @@ domObligatoriu('Portal angajat - formularele (jsdom + react-dom)', () => {
     expect(f.apeluri.filter(x => x[0] === 'fn_portal_concediu_depune').length).toBe(0)
   })
 
+  // r11 P1: intenția adoptată după „blocat” e reținută de pagină: registrul pierdut + „Înapoi” + redeschidere -> aceeași cheie
+  async function blocatApoiPierdut(formular, Componenta, raspunsuri, pregateste, trimiteNou, butonRetrimite, fnDepune) {
+    const baza = mem(), locks = lacate()
+    const pagina = altTab(baza)
+    const f = clientFals(raspunsuri)
+    const u = await monteaza(<Componenta client={f.client} uid="u-test" storage={pagina} locks={locks} onBack={() => {}} />)
+    await pregateste(u)
+    const a = await trimiteIntentie({ storage: altTab(baza), uid: 'u-test', formular, locks, apel: async () => RETEA,
+      continut: formular === 'observatie' ? { data: '2026-12-19', tip: 'alta', text: 'k1' } : { start: '2027-03-08', sfarsit: '2027-03-12' } })
+    await trimiteNou(u)
+    await u.pana(() => u.text().includes(butonRetrimite))
+    baza.m.clear()                                                                    // registrul se pierde cât B afișează K1
+    curataTot()                                                                       // „Înapoi”
+    const u2 = await monteaza(<Componenta client={f.client} uid="u-test" storage={pagina} locks={locks} onBack={() => {}} />)
+    await u2.pana(() => u2.text().includes(butonRetrimite))
+    await u2.apasa(u2.buton(butonRetrimite))
+    await u2.pana(() => f.apeluri.some(x => x[0] === fnDepune))
+    const d = f.apeluri.filter(x => x[0] === fnDepune)
+    expect(d.length).toBe(1); expect(d[0][1].p_cheie).toBe(a.intentie.cheie)
+  }
+  it('Observații (r11 P1): blocat -> registru pierdut -> Înapoi -> redeschidere -> aceeași cheie', async () => {
+    await blocatApoiPierdut('observatie', PortalObservatii,
+      { fn_portal_observatie_lista: ok([]), fn_portal_observatie_depune: () => ok({ id: 7, stare: 'trimisa', deja: true }) },
+      async () => {},
+      async u => { await u.scrie(u.d.querySelector('select'), 'alta'); await u.scrie(u.d.querySelector('textarea'), 'y'); await u.apasa(u.buton('Trimite la HR')) },
+      'Retrimite aceeași observație', 'fn_portal_observatie_depune')
+  })
+  it('Concediu (r11 P1): blocat -> registru pierdut -> Înapoi -> redeschidere -> aceeași cheie', async () => {
+    await blocatApoiPierdut('concediu', PortalConcediu,
+      { fn_portal_concediu_sold: ok([{ an: 2026, drept_zile: 21, zile_luate: 3, zile_in_curs: 0, zile_ramase: 18 }]), fn_portal_concediu_lista: ok([]),
+        fn_portal_concediu_depune: a => ok({ id: 3, stare: 'depusa', versiune: 1, data_start: a.p_data_start, data_sfarsit: a.p_data_sfarsit, nr_zile_lucratoare: 5,
+          destinatar_rol: 'hr', destinatar_nume: null, zile_ramase: 13, depasire: false, deja: true }) },
+      async u => { await u.apasa(u.buton('Cerere nouă de concediu')) },
+      async u => { const zi = n => u.butoane().find(b => b.textContent === String(n) && !b.disabled); await u.apasa(zi(10)); await u.apasa(zi(12)); await u.apasa(u.buton('Trimite cererea')) },
+      'Retrimite aceeași cerere', 'fn_portal_concediu_depune')
+  })
+
   // r4 P2: registrul deteriorat care nu se poate șterge -> formularul rămâne blocat cu mesaj, în ambele formulare
   const memCorupt = () => { const st = mem(); st.setItem('gazpet.portal.intentie.u-test.observatie', '{x'); st.setItem('gazpet.portal.intentie.u-test.concediu', '{x'); st.removeItem = () => { throw new Error('SecurityError') }; return st }
   it('Observații: registrul deteriorat care nu se poate șterge NU e prezentat ca rezolvat', async () => {

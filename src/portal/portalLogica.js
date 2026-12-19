@@ -364,6 +364,8 @@ function tinePeEcran(storage, uid, formular, r) {
   const m = depozit(storage), k = cheieDepozit(uid, formular)
   if (ramaneIntentia(r)) m.set(k, { intentie: r.intentie, dovedit: r.stare.endsWith('_nesalvat') ? { stare: r.stare.replace('_nesalvat', ''), res: r.res } : null })
   else if (['gata', 'refuz', 'renuntata'].includes(r?.stare) && m.get(k)?.intentie?.cheie === r.intentie?.cheie) m.delete(k)
+  // 'blocat' de o intenție nelămurită (a altui tab): formularul o adoptă pe ecran, deci și pagina o reține (Jakarinos r11 P1)
+  else if (r?.stare === 'blocat' && intrareValida(r.intentie)) retinePeEcran(storage, uid, formular, r.intentie)
 }
 
 export async function trimiteIntentie({ storage, uid, formular, continut, peEcran = null, confirmIdentica = false, apel,

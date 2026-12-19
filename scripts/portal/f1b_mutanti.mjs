@@ -29,6 +29,7 @@ const M = [
   ['src/portal/portalLogica.js', 'if (!scrieRegistru(storage, uid, formular, { gen, in_zbor: intentie, finalizate: reg.finalizate, recuperate: reg.recuperate, seq })) return { stare: \'fara_registru\', intentie }', 'scrieRegistru(storage, uid, formular, { gen, in_zbor: intentie, finalizate: reg.finalizate, recuperate: reg.recuperate, seq })', 'trimitere fără registrul verificat'],
   // depozitul paginii și salvarea locală a rezultatului dovedit (Jakarinos r8)
   ['src/portal/portalLogica.js', 'if (peEcran && p?.dovedit && p.intentie.cheie === peEcran.cheie) {', 'if (false) {', 'rezultatul dovedit retrimis la server (r8 P2)'],
+  ['src/portal/portalLogica.js', "  else if (r?.stare === 'blocat' && intrareValida(r.intentie)) retinePeEcran(storage, uid, formular, r.intentie)\n", '', 'intenția adoptată după blocat nu e reținută de pagină (r11 P1)'],
   // recuperarea doar la inițializare; „blocat” aduce intenția pe ecran (Jakarinos r10 P2)
   ['src/portal/PortalObservatii.jsx', 'useState(() => ({ existenta: intentieDeschisa(storage, uid, FORMULAR), dovedit: intentiePastrata(storage, uid, FORMULAR)?.dovedit || null }))', '[{ existenta: intentieDeschisa(storage, uid, FORMULAR), dovedit: intentiePastrata(storage, uid, FORMULAR)?.dovedit || null }]', 'recuperarea la fiecare randare (r10 P2)'],
   ['src/portal/PortalObservatii.jsx', "if (r.stare === 'blocat' && r.intentie && !r.intentie.corupt) { setIntentie(r.intentie); setForm({ ...r.intentie.continut }) }", '', 'observații: blocat fără intenția pe ecran (r10 P2)'],
