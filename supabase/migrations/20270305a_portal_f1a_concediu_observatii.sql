@@ -365,6 +365,7 @@ $fn$;
 -- UPDATE: versiune := OLD.versiune + 1 la ORICE UPDATE, indiferent de ce trimite clientul. Imuabile pentru toti: employee_id, sursa,
 --   created_at, portal_cheie, portal_hash. Caile de SISTEM (fara JWT: cron-urile DEFINER, edge-ul cu service_role) pastreaza
 --   comportamentul de azi. Cu JWT, actorul se deduce din auth.uid():
+--   * HR, consolidarea automata (fn_concediu_autogen din ecranul HR): o cerere 'reconciliere' depusa -> anulata, doar status + observatii;
 --   * solicitantul (profilul sau contul teren al fisei cererii): doar depusa -> anulata, doar status;
 --   * MP = auth.uid() = aprobator_id inghetat + fn_concediu_aprobator_valid: depusa -> aprobata_mp (semnat_mp_de = el) / respinsa (cu motiv);
 --     modifica doar status, semnat_mp_de / _la, motiv_respingere;
@@ -379,6 +380,7 @@ DECLARE
   v_uid uuid := auth.uid(); v_self boolean; v_hr boolean; v_mp boolean; v_lib text[];
   c_mp CONSTANT text[] := ARRAY['status', 'semnat_mp_de', 'semnat_mp_la', 'motiv_respingere', 'versiune', 'updated_at'];
   c_ang CONSTANT text[] := ARRAY['status', 'versiune', 'updated_at'];
+  c_consolidare CONSTANT text[] := ARRAY['status', 'observatii', 'versiune', 'updated_at'];
 BEGIN
   IF TG_OP = 'INSERT' THEN
     NEW.versiune := 1;
@@ -400,7 +402,12 @@ BEGIN
   v_hr := public.fn_concediu_este_hr(v_uid) IS TRUE;
   v_mp := v_uid = OLD.aprobator_id AND public.fn_concediu_aprobator_valid(v_uid, OLD.employee_id) IS TRUE;
   IF NEW.status IS DISTINCT FROM OLD.status THEN
-    IF v_self THEN
+    -- consolidarea automata pornita de HR din ecran (TabConcedii -> fn_concediu_autogen -> fn_concediu_consolidare, cu JWT-ul omului):
+    -- anuleaza cererile generate de sistem (sursa 'reconciliere'), schimband doar starea si observatiile; si pe cererea proprie a omului HR
+    -- (nu e o aprobare).
+    IF v_hr AND OLD.sursa = 'reconciliere' AND OLD.status = 'depusa' AND NEW.status = 'anulata' THEN
+      v_lib := c_consolidare;
+    ELSIF v_self THEN
       IF NOT (OLD.status = 'depusa' AND NEW.status = 'anulata') THEN
         RAISE EXCEPTION 'CONCEDIU_CERERE_PROPRIE' USING ERRCODE = '42501';
       END IF;

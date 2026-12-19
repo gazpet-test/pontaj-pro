@@ -269,6 +269,24 @@ const VERIF = {
     if (await direct(P.HR1, `employee_id = 101`) === 'trecut') ab.push('employee_id modificat')
     if (await direct(P.E, `status = 'aprobata_mp', semnat_mp_de = '${P.E}', semnat_mp_la = now()`) === 'trecut') ab.push('angajatul si-a aprobat cererea')
     if (await direct(P.E, `status = 'anulata', observatii = 'x'`) === 'trecut') ab.push('angajatul a schimbat si alte coloane')
+    // consolidarea automata pornita de HR din ecran (fn_concediu_autogen -> fn_concediu_consolidare ruleaza cu JWT-ul omului): UPDATE-ul ei
+    // (status 'anulata' + observatii) pe cererile 'reconciliere' trebuie sa treaca, si pe cererea proprie a omului HR; altfel = refuz
+    const consolidare = async (uid, id) => {
+      await db.exec('RESET ROLE; BEGIN'); await db.query(`SELECT set_config('request.jwt.claim.sub', $1, true)`, [uid])
+      try {
+        await db.query(`UPDATE public.hr_cereri_concediu cc SET status = 'anulata', observatii = coalesce(cc.observatii, '') || ' [auto] consolidata',
+          updated_at = now() WHERE cc.id = $1 AND cc.status = 'depusa'`, [id])
+        await db.exec('COMMIT'); return 'trecut'
+      } catch (e) { await db.exec('ROLLBACK'); return e.message }
+    }
+    const rc1 = await cerereSistem(db, 104, '2030-10-07', '2030-10-07', null, { sursa: 'reconciliere' })
+    const rc2 = await cerereSistem(db, 305, '2030-10-08', '2030-10-08', null, { sursa: 'reconciliere' })
+    const rc3 = await cerereSistem(db, 104, '2030-10-09', '2030-10-09', null, { sursa: 'reconciliere' })
+    const re1 = await cerereSistem(db, 104, '2030-10-10', '2030-10-10', null, { sursa: 'erp' })
+    if (await consolidare(P.HR1, rc1) !== 'trecut') ab.push('consolidarea HR pe o cerere reconciliere')
+    if (await consolidare(P.HRANG, rc2) !== 'trecut') ab.push('consolidarea HR pe propria cerere reconciliere')
+    if (await consolidare(P.X, rc3) === 'trecut') ab.push('consolidarea de catre un cont oarecare')
+    if (await consolidare(P.HR1, re1) === 'trecut') ab.push('HR a anulat o cerere ERP pe calea consolidarii')
     // versiunea: orice UPDATE o creste, si pe calea de sistem; clientul nu o poate alege
     await q(db, `UPDATE public.hr_cereri_concediu SET observatii = 'sistem', versiune = 77 WHERE id = $1`, [cd])
     if (Number(await val(db, 'SELECT versiune FROM public.hr_cereri_concediu WHERE id = $1', [cd])) !== 2) ab.push('versiunea nu e OLD + 1 pe calea de sistem')
@@ -503,7 +521,9 @@ async function main() {
     console.log('t6. MUTANTI (fiecare trebuie prins de o verificare de comportament)')
     const MUT = [
       ['versiunea nu creste', 'NEW.versiune := OLD.versiune + 1;\n  IF NEW.employee_id', 'NEW.versiune := OLD.versiune;\n  IF NEW.employee_id', ['stari', 'flux']],
-      ['solicitantul nu e oprit (auto-aprobare)', "    IF v_self THEN\n      IF NOT (OLD.status = 'depusa' AND NEW.status = 'anulata') THEN", "    IF v_self AND false THEN\n      IF NOT (OLD.status = 'depusa' AND NEW.status = 'anulata') THEN", ['stari']],
+      ['solicitantul nu e oprit (auto-aprobare)', "    ELSIF v_self THEN\n      IF NOT (OLD.status = 'depusa' AND NEW.status = 'anulata') THEN", "    ELSIF v_self AND false THEN\n      IF NOT (OLD.status = 'depusa' AND NEW.status = 'anulata') THEN", ['stari']],
+      ['consolidarea HR refuzata', "IF v_hr AND OLD.sursa = 'reconciliere' AND OLD.status = 'depusa' AND NEW.status = 'anulata' THEN", "IF false THEN", ['stari']],
+      ['consolidarea pe orice sursa', "IF v_hr AND OLD.sursa = 'reconciliere' AND OLD.status = 'depusa' AND NEW.status = 'anulata' THEN", "IF v_hr AND OLD.status = 'depusa' AND NEW.status = 'anulata' THEN", ['stari']],
       ['HR pasul MP fara motiv pe portal', "AND NEW.motiv_pas_mp IS NULL THEN", "AND NEW.motiv_pas_mp IS NULL AND false THEN", ['stari']],
       ['MP decide fara verificarea aprobatorului', 'IF NOT FOUND OR v_c.aprobator_id IS DISTINCT FROM v_uid OR', 'IF NOT FOUND OR', ['flux']],
       ['CAS fara versiune la MP', 'AND c.versiune = p_versiune_asteptata AND c.aprobator_id = v_uid', 'AND c.aprobator_id = v_uid', ['flux']],
