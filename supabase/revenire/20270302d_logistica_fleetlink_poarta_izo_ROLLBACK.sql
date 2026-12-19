@@ -11,15 +11,25 @@ DO $garda$ BEGIN
   END IF;
 END $garda$;
 
--- lock pe funcție (prin rândul ei din pg_proc nu se poate; ALTER … OWNER TO proprietarul actual ia lock-ul obiectului) ÎNAINTEA verificării
-ALTER FUNCTION public.fn_fleetlink_rulare_inchide(bigint, jsonb) OWNER TO postgres;
-
-DO $pre$ BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_fleetlink_rulare_inchide(bigint,jsonb)')
-                   AND md5(p.prosrc) = 'de6b6cb3b15fc28ea8ddc60b2a69ce59' AND pg_get_userbyid(p.proowner) = 'postgres' AND p.prosecdef
-                   AND p.proconfig = ARRAY['search_path=public, pg_temp'] AND coalesce(p.proacl::text, '-') = '{postgres=X/postgres,service_role=X/postgres}') THEN
-    RAISE EXCEPTION '20270302d: fn_fleetlink_rulare_inchide nu e cea asteptata (md5 %) — nimic schimbat',
-      (SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('public.fn_fleetlink_rulare_inchide(bigint,jsonb)'));
+-- r1 (Jakarinos): starea se verifică ÎNAINTEA lock-ului (un ALTER OWNER pus întâi ar ascunde un proprietar schimbat), apoi lock-ul pe
+-- obiect (ALTER … OWNER TO proprietarul actual = postgres, deja verificat → nu schimbă nimic) și reverificarea: același rând din pg_proc
+-- (xmin neschimbat — nicio scriere concurentă între verificare și lock, iar ALTER-ul nostru n-a modificat nimic) și aceleași atribute.
+DO $pre$ DECLARE v_xmin xid; v_xmin2 xid;
+BEGIN
+  SELECT p.xmin INTO v_xmin FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_fleetlink_rulare_inchide(bigint,jsonb)')
+     AND md5(p.prosrc) = 'de6b6cb3b15fc28ea8ddc60b2a69ce59' AND pg_get_userbyid(p.proowner) = 'postgres' AND p.prosecdef
+     AND p.proconfig = ARRAY['search_path=public, pg_temp'] AND coalesce(p.proacl::text, '-') = '{postgres=X/postgres,service_role=X/postgres}';
+  IF v_xmin IS NULL THEN
+    RAISE EXCEPTION '20270302d: fn_fleetlink_rulare_inchide nu e cea asteptata (md5 % / proprietar % ) — nimic schimbat',
+      (SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('public.fn_fleetlink_rulare_inchide(bigint,jsonb)')),
+      (SELECT pg_get_userbyid(proowner) FROM pg_proc WHERE oid = to_regprocedure('public.fn_fleetlink_rulare_inchide(bigint,jsonb)'));
+  END IF;
+  ALTER FUNCTION public.fn_fleetlink_rulare_inchide(bigint, jsonb) OWNER TO postgres;
+  SELECT p.xmin INTO v_xmin2 FROM pg_proc p WHERE p.oid = 'public.fn_fleetlink_rulare_inchide(bigint,jsonb)'::regprocedure
+     AND md5(p.prosrc) = 'de6b6cb3b15fc28ea8ddc60b2a69ce59' AND pg_get_userbyid(p.proowner) = 'postgres' AND p.prosecdef
+     AND p.proconfig = ARRAY['search_path=public, pg_temp'] AND coalesce(p.proacl::text, '-') = '{postgres=X/postgres,service_role=X/postgres}';
+  IF v_xmin2 IS DISTINCT FROM v_xmin THEN
+    RAISE EXCEPTION '20270302d: fn_fleetlink_rulare_inchide s-a schimbat intre verificare si lock (xmin % -> %) — nimic schimbat', v_xmin, v_xmin2;
   END IF;
 END $pre$;
 

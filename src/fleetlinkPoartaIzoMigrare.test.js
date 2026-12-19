@@ -30,7 +30,11 @@ describe('20270302d — fn_fleetlink_rulare_inchide pentru poarta Izometrie', ()
   it('gărzile runner-ului, preflight sub lock (ALTER OWNER), postcondiția porții verzi, fără BEGIN / COMMIT', () => {
     for (const s of [MIG, REV]) {
       expect(s).toMatch(/current_setting\('gazpet\.livrare_migrare', true\) IS DISTINCT FROM '20270302d_logistica_fleetlink_poarta_izo(_ROLLBACK)?:' \|\| txid_current\(\)/)
-      expect(s.indexOf('ALTER FUNCTION public.fn_fleetlink_rulare_inchide(bigint, jsonb) OWNER TO postgres')).toBeLessThan(s.indexOf('DO $pre$'))
+      // r1: verificarea proprietarului ÎNAINTEA lock-ului (ALTER OWNER), apoi reverificarea cu același xmin
+      const pre = s.slice(s.indexOf('DO $pre$'), s.indexOf('END $pre$'))
+      expect(pre.indexOf("pg_get_userbyid(p.proowner) = 'postgres'")).toBeLessThan(pre.indexOf('ALTER FUNCTION public.fn_fleetlink_rulare_inchide(bigint, jsonb) OWNER TO postgres'))
+      expect(pre).toContain('IF v_xmin2 IS DISTINCT FROM v_xmin THEN')
+      expect(s.slice(0, s.indexOf('DO $pre$')).split('\n').filter(l => !l.trim().startsWith('--')).join('\n')).not.toContain('OWNER TO')
       expect(s).not.toMatch(/^\s*(BEGIN|COMMIT)\s*;/m)
       expect(s).toContain("coalesce(p.proacl::text, '-') = '{postgres=X/postgres,service_role=X/postgres}'")
     }
