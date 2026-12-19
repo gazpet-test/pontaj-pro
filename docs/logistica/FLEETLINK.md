@@ -74,8 +74,10 @@ Idempotență: aceeași serie + același moment FleetLink = o singură citire (i
   răspuns de neînțeles (`raspuns_invalid` / `token_invalid`), jurnalul funcției edge și răspunsul către apelant primesc un diagnostic
   **structural, fără niciun text din corp** (review #1445 r1: niciun filtru nu garantează că un text arbitrar nu conține secrete): statusul,
   tipul MIME de bază (doar din listă, altfel `altul`), mărimea, primul caracter (din listă), forma (json / html / text / gol), la JSON
-  **numele** cheilor de pe primul nivel și din `Fleet` (identificatori, ≤ 20, fără valori) și ce cuvinte dintr-o **listă fixă** (`SEMNALE`:
-  cloudflare, captcha, login …) apar în corp. La token: doar status / tip / mărime. Diagnosticul NU intră în BD. Totul e tratat ca date.
+  care chei dintr-o **listă fixă** (`CHEI_CUNOSCUTE`) apar pe primul nivel și în `Fleet` + **câte** sunt altele (r2: un nume de cheie poate
+  fi el însuși un secret) și ce cuvinte dintr-o **listă fixă** (`SEMNALE`: cloudflare, captcha, login …) apar în corp. La token: doar status
+  / tip / mărime. Diagnosticul NU intră în BD: nu e în rezultatul închiderii și NU e în răspunsul către cron (pg_net păstrează corpul
+  răspunsului în `net._http_response`); îl primesc doar jurnalul funcției și butonul (owner / admin logistică). Totul e tratat ca date.
 * **(b) Ce poate scrie / face:** doar prin două RPC-uri: jurnalul rulării, citirile, rândurile de telemetrie `fleetlink` (→ trigger-ul
   existent urcă `ore_actuale_evogps`). Nu trimite mailuri / mesaje, nu atinge bani sau drepturi. Nicio scriere spre FleetLink.
 * **(c) Identitate:** funcția edge folosește `service_role` pentru cele două RPC-uri, pentru că rularea zilnică nu are utilizator și

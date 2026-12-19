@@ -79,22 +79,25 @@ const base64Utf8 = s => { let b = ''; for (const o of new TextEncoder().encode(s
 // node-ul de pe server același cod merge). Review #1445 r1: niciun filtru pe text nu garantează că un corp arbitrar nu conține secrete →
 // diagnosticul NU conține text din corp. Doar trăsături structurale: statusul, tipul MIME de bază (din listă: altfel „altul”), mărimea,
 // primul caracter ne-spațiu (doar dintr-o listă fixă), forma (json / html / text / gol), la JSON NUMELE cheilor de pe primul nivel și din
-// Fleet (nume ca identificatori, fără valori; cel mult 20) și, la orice formă, care cuvinte dintr-o LISTĂ FIXĂ apar în corp (semnalele unei
+// Fleet DOAR dintr-o listă fixă (CHEI_CUNOSCUTE) + câte chei sunt altele (r2: un nume de cheie poate fi secret) și, la orice formă, care cuvinte dintr-o LISTĂ FIXĂ apar în corp (semnalele unei
 // pagini de protecție / autentificare). La răspunsul token: doar status, tip, mărime. Nu intră în BD (închiderea refuză chei necunoscute):
-// doar în jurnalul funcției edge și în răspunsul către apelantul verificat de poartă.
-export const DIAG_MAX_CHEI = 20
+// doar în jurnalul funcției edge și în răspunsul către BUTON (utilizator verificat de poartă). Nu și către cron (r2: pg_net păstrează
+// corpul răspunsului în net._http_response, deci ar ajunge în BD).
 const TIPURI_MIME = ['application/json', 'application/problem+json', 'text/html', 'text/plain', 'application/xml', 'text/xml', 'application/octet-stream']
 const PRIM_CARACTER = ['{', '[', '<', '"']
 export const SEMNALE = ['cloudflare', 'captcha', 'challenge', 'access denied', 'forbidden', 'blocked', 'firewall', 'waf', 'incapsula', 'akamai',
   'login', 'sign in', 'unauthorized', 'maintenance', 'error', 'rate limit', 'too many requests', 'not found', 'fleet', 'equipment']
-const IDENT = /^[A-Za-z_][A-Za-z0-9_]{0,40}$/
+// r2: numele cheilor NU se copiază (un nume de cheie poate fi el însuși un secret): doar care nume dintr-o LISTĂ FIXĂ apar + câte sunt altele
+export const CHEI_CUNOSCUTE = ['Fleet', 'Equipment', 'Links', 'version', 'snapshotTime', 'fleet', 'equipment', 'links', 'error', 'errors', 'message',
+  'status', 'title', 'detail', 'type', 'code', 'data', 'items', 'value', 'results', 'error_description']
 const tipContinut = h => {
   let v = ''
   try { v = String(h?.get?.('content-type') ?? '').split(';')[0].trim().toLowerCase() } catch (_) { return null }
   if (!v) return null
   return TIPURI_MIME.includes(v) ? v : 'altul'
 }
-const numeChei = o => (o && typeof o === 'object' && !Array.isArray(o) ? Object.keys(o).filter(k => IDENT.test(k)).sort().slice(0, DIAG_MAX_CHEI) : null)
+const numeChei = o => (o && typeof o === 'object' && !Array.isArray(o) ? CHEI_CUNOSCUTE.filter(k => Object.prototype.hasOwnProperty.call(o, k)) : null)
+const alteChei = o => (o && typeof o === 'object' && !Array.isArray(o) ? Object.keys(o).filter(k => !CHEI_CUNOSCUTE.includes(k)).length : null)
 export function diagnosticRaspuns(r, { faraCorp = false } = {}) {
   const d = { http: Number.isSafeInteger(r?.status) ? r.status : null, content_type: r?.ct ?? null }
   if (r?.preaMare) return { ...d, octeti: 'peste_plafon' }
@@ -109,9 +112,9 @@ export function diagnosticRaspuns(r, { faraCorp = false } = {}) {
   const mic = t.toLowerCase()
   d.forma = !t ? 'gol' : json ? 'json' : /<html|<!doctype html/i.test(t.slice(0, 2000)) ? 'html' : 'text'
   if (json) {
-    d.chei = numeChei(j)
+    d.chei = numeChei(j); d.alte_chei = alteChei(j)
     d.tip_json = Array.isArray(j) ? 'lista' : j === null ? 'null' : typeof j
-    if (esteObiect(j) && 'Fleet' in j) { d.tip_fleet = Array.isArray(j.Fleet) ? 'lista' : j.Fleet === null ? 'null' : typeof j.Fleet; d.chei_fleet = numeChei(j.Fleet) }
+    if (esteObiect(j) && 'Fleet' in j) { d.tip_fleet = Array.isArray(j.Fleet) ? 'lista' : j.Fleet === null ? 'null' : typeof j.Fleet; d.chei_fleet = numeChei(j.Fleet); d.alte_chei_fleet = alteChei(j.Fleet) }
   }
   d.semnale = SEMNALE.filter(w => mic.includes(w))
   return d
@@ -329,5 +332,7 @@ export async function handler(req, deps) {
   }
   // jurnalul funcției: apelantul, codurile / contoarele și, DOAR la un răspuns de neînțeles, diagnosticul curățat (fără serii, fără token)
   console.log('fleetlink-sync', JSON.stringify({ apelant: g.apelant, status: r.status, ok: r.body.ok, stare: r.body.stare ?? null, eroare: r.body.eroare ?? r.body.error ?? null, contoare: r.body.contoare ?? null, diagnostic: r.body.diagnostic ?? null }))
-  return json(r.status, { ...r.body, apelant: g.apelant })
+  // r2: cronul (pg_net) păstrează corpul răspunsului în BD (net._http_response) → către cron fără diagnostic; acesta rămâne în jurnal
+  const { diagnostic: _d, ...faraDiag } = r.body
+  return json(r.status, { ...(g.apelant === 'cron' ? faraDiag : r.body), apelant: g.apelant })
 }

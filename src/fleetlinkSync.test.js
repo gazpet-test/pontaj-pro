@@ -5,7 +5,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
   serieCanonica, oreValide, momentValid, citesteConfig, paginaUrmatoare, extrageCitiri, citesteFleetLink, ruleazaSync, poarta, handler, LIMITE, SECRETE,
-  diagnosticRaspuns, DIAG_MAX_CHEI, SEMNALE,
+  diagnosticRaspuns, CHEI_CUNOSCUTE, SEMNALE,
 } from '../supabase/functions/_shared/fleetlink.mjs'
 
 const TOKEN_URL = 'https://auth.flota.test/oauth/token'
@@ -339,13 +339,12 @@ describe('diagnosticul la un răspuns de neînțeles (structural, fără text di
     expect(d.semnale.every(w => SEMNALE.includes(w))).toBe(true)
     faraSecrete(d)
   })
-  it('JSON cu altă formă: doar NUMELE cheilor (identificatori, ≤ 20), tipul lui Fleet și cheile lui; valorile nu', () => {
-    const corp = JSON.stringify({ fleet: 1, Fleet: { equipment: [], 'x y': 1, Links: [] }, mesaj: 'p@ss-sec', 'eyJhbGciOi.eyJzdWIi.c2ln': 1,
-      ...Object.fromEntries(Array.from({ length: 30 }, (_, i) => ['k' + String(i).padStart(2, '0'), i])) })
+  it('JSON cu altă formă: doar cheile dintr-o LISTĂ FIXĂ + câte sunt altele; un SECRET ca nume de cheie (ambele niveluri) nu apare (r2)', () => {
+    const corp = JSON.stringify({ fleet: 1, Fleet: { equipment: [], abc123tok: 1, Links: [] }, message: 'p@ss-sec', abc123tok: 2, 'eyJhbGciOi.eyJzdWIi.c2ln': 1, sid_xyz789: 3 })
     const d = diagnosticRaspuns({ status: 200, ct: 'application/json', text: corp })
-    expect(d).toMatchObject({ forma: 'json', tip_json: 'object', primul_caracter: '{', tip_fleet: 'object', chei_fleet: ['Links', 'equipment'] })
-    expect(d.chei.length).toBe(DIAG_MAX_CHEI)
-    expect(d.chei).not.toContain('eyJhbGciOi.eyJzdWIi.c2ln')
+    expect(d).toEqual({ http: 200, content_type: 'application/json', octeti: new TextEncoder().encode(corp).byteLength, primul_caracter: '{', forma: 'json',
+      chei: ['Fleet', 'fleet', 'message'], alte_chei: 3, tip_json: 'object', tip_fleet: 'object', chei_fleet: ['Links', 'equipment'], alte_chei_fleet: 1, semnale: ['fleet', 'equipment'] })
+    expect([...d.chei, ...d.chei_fleet].every(k => CHEI_CUNOSCUTE.includes(k))).toBe(true)
     faraSecrete(d)
   })
   it('tipul conținutului: doar tipul MIME de bază din listă; parametrii și tipurile necunoscute nu trec (antet extern)', async () => {
@@ -378,17 +377,30 @@ describe('diagnosticul la un răspuns de neînțeles (structural, fără text di
   it('corp peste plafon: doar status / tip / „peste_plafon”', () => {
     expect(diagnosticRaspuns({ status: 200, ct: 'text/html', preaMare: true })).toEqual({ http: 200, content_type: 'text/html', octeti: 'peste_plafon' })
   })
-  it('handler: jurnalul are diagnosticul structural, fără secretele din corp / token / parolă', async () => {
+  it('handler: CRON (pg_net păstrează corpul în BD) → răspunsul FĂRĂ diagnostic; jurnalul îl are, fără secrete (r2)', async () => {
     const f = fetchFals({ [TOKEN_URL]: tokenOk, [ENDPOINT + '/1']: () => raspuns(200, html, { 'Content-Type': 'text/html' }) })
     const b = bdFals({ secretOk: true })
     const log = vi.spyOn(console, 'log').mockImplementation(() => {})
     try {
       const res = await handler(new Request('https://x.test', { method: 'POST', headers: { 'x-intern-secret': 'a'.repeat(64) } }), { ...b, env: env(), fetch: f })
       const corp = await res.json()
-      expect(corp.diagnostic.semnale).toEqual(['cloudflare'])
+      expect(corp.apelant).toBe('cron'); expect(corp.eroare).toBe(null)
+      expect(corp).not.toHaveProperty('diagnostic')
       const scris = log.mock.calls.map(c => c.join(' ')).join('\n')
       expect(scris).toContain('"semnale":["cloudflare"]')
       for (const x of SECRETE_IN_CORP) expect(scris).not.toContain(x)
+      faraSecrete(corp)
+    } finally { log.mockRestore() }
+  })
+  it('handler: BUTON (utilizator cu drept) → răspunsul ARE diagnosticul structural, fără secrete', async () => {
+    const f = fetchFals({ [TOKEN_URL]: tokenOk, [ENDPOINT + '/1']: () => raspuns(200, html, { 'Content-Type': 'text/html' }) })
+    const b = bdFals({ user: '11111111-2222-4333-8444-555555555555', drept: true })
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      const res = await handler(new Request('https://x.test', { method: 'POST', headers: { Authorization: 'Bearer jwt-bun' } }), { ...b, env: env(), fetch: f })
+      const corp = await res.json()
+      expect(corp.apelant).toBe('buton')
+      expect(corp.diagnostic).toMatchObject({ forma: 'html', semnale: ['cloudflare'] })
       faraSecrete(corp)
     } finally { log.mockRestore() }
   })
