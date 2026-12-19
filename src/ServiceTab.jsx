@@ -22,6 +22,7 @@ import jsPDF from 'jspdf'
 import html2canvas from 'html2canvas'
 import { calcUrmService, urmServiceLevel, urmServiceColor, acopeririScadente, scadenteDinDate, incarcaDateService, aziBucuresti, PRAG_ZILE, PRAG_KM, PRAG_ORE } from './lib/service.js'
 import { PRAG_CITIRI, MAX_ORE, MAX_KM, verificaCitire, incarcaSurseMaxime, stabilesteSursa, textSursa, descrieSursa, confirmaAjustareManuala } from './lib/citiriBord.js'
+import { incarcaKmOreBord, textSursaKmOre } from './lib/kmOreBord.js'
 import PieseCatalogSection from './PieseCatalogSection.jsx'
 import ImportFiseServiceModal from './ImportFiseServiceModal.jsx'
 import PiesePozeSection from './PiesePozeSection.jsx'  // 08.09.2026: piese schimbate — serie + poze per activ
@@ -855,6 +856,18 @@ function DetailFisaModal({ canDelete, fisaId, canEdit, onClose, onSaved, showToa
       .catch(e => { if (curent) setSurseMari({ km: [], ore: [], erori: [e?.message || String(e)] }) })
     return () => { curent = false }
   }, [fisa?.activ_id, kmOre])
+  // 20270306a: de unde vin km / ore curente (bord + parcurs EvoGPS), din v_active_km_ore_bord; aceeași gardă de activ curent (L24)
+  const [sursaKmOre, setSursaKmOre] = useState(null)
+  useEffect(() => {
+    const id = fisa?.activ_id
+    setSursaKmOre(null)
+    if (!id) return
+    let curent = true
+    incarcaKmOreBord(supabase, id)
+      .then(r => { if (curent) setSursaKmOre(r) })
+      .catch(e => { if (curent) setSursaKmOre({ km: null, ore: null, lipsa: false, eroare: e?.message || String(e) }) })
+    return () => { curent = false }
+  }, [fisa?.activ_id, kmOre])
 
   const loadAll = useCallback(async () => {
     setLoad(true)
@@ -1225,6 +1238,16 @@ function DetailFisaModal({ canDelete, fisaId, canEdit, onClose, onSaved, showToa
               {oreAfisat != null && <span> · Ore curente: <strong style={{color:G.muted}}>{Number(oreAfisat).toLocaleString('ro-RO')}</strong></span>}
               {fisa.finalizat_at && ` · finalizat ${fmtDate(fisa.finalizat_at)}`}
             </div>
+            {sursaKmOre && (sursaKmOre.eroare || textSursaKmOre(sursaKmOre.km, 'km') || textSursaKmOre(sursaKmOre.ore, 'ore')) && (
+              <div style={{fontSize:11, color:G.dim, marginTop:2}}>
+                {sursaKmOre.eroare
+                  ? <span style={{color:G.orange}}>Sursa km / ore nu a putut fi citită: {sursaKmOre.eroare}</span>
+                  : <>
+                      {textSursaKmOre(sursaKmOre.km, 'km') && <div>KM: {textSursaKmOre(sursaKmOre.km, 'km')}</div>}
+                      {textSursaKmOre(sursaKmOre.ore, 'ore') && <div>Ore: {textSursaKmOre(sursaKmOre.ore, 'ore')}</div>}
+                    </>}
+              </div>
+            )}
           </div>
           <div style={{display:'flex', gap:6}}>
             {canEdit && fisa.activ_id && (
@@ -1253,6 +1276,8 @@ function DetailFisaModal({ canDelete, fisaId, canEdit, onClose, onSaved, showToa
           // Detectare polluare: diferență mare între live și manual înseamnă o fișă/alimentare istorică are valori greșite
           // TKT-2026-0380: pragul = saltul imposibil comun (80.000 km / 1.500 h), nu 100.000 la ambele
           // (100.000 de ore nu se atingea niciodată, deci la ore avertismentul nu apărea deloc).
+          // 20270306a: regula nouă activă = view-ul v_active_km_ore_bord a răspuns (migrarea aplicată)
+          const regulaBord = !!sursaKmOre && !sursaKmOre.lipsa && !sursaKmOre.eroare
           const orePollutat = oreLive != null && oreManual != null && (oreLive - oreManual) > PRAG_CITIRI.ore.salt
           const kmPollutat = kmLive != null && kmManual != null && (kmLive - kmManual) > PRAG_CITIRI.km.salt
           // Rândul care ține valoarea live sus (fără valoarea manuală, care e chiar ce se ajustează aici)
@@ -1275,11 +1300,15 @@ function DetailFisaModal({ canDelete, fisaId, canEdit, onClose, onSaved, showToa
               {/* Discrepancy warning */}
               {(orePollutat || kmPollutat) && (
                 <div style={{marginBottom: 10, padding: 10, background: G.yellow + '22', border: `1px solid ${G.yellow}55`, borderRadius: 8, fontSize: 11, color: G.text}}>
-                  ⚠️ <strong>Valori inconsecvente detectate.</strong> View-ul `v_active_km_ore` calculează GREATEST din mai multe surse (manual, alimentări, fișe service, telemetrie).
+                  ⚠️ <strong>Valori inconsecvente detectate.</strong> {regulaBord
+                    ? 'Valoarea live = ultima citire de bord sigură + parcursul EvoGPS de după (sursa e scrisă sus, sub titlul fișei).'
+                    : 'View-ul `v_active_km_ore` calculează GREATEST din mai multe surse (manual, alimentări, fișe service, telemetrie).'}
                   {orePollutat && <div style={{marginTop: 4}}>🕒 Ore: <strong style={{color: G.muted}}>{oreManual?.toLocaleString('ro-RO')}</strong> (manual) vs <strong style={{color: G.red}}>{oreLive?.toLocaleString('ro-RO')}</strong> (live).{sursaLive(oreLive, 'ore')}</div>}
                   {kmPollutat && <div style={{marginTop: 4}}>🛣️ Km: <strong style={{color: G.muted}}>{kmManual?.toLocaleString('ro-RO')}</strong> (manual) vs <strong style={{color: G.red}}>{kmLive?.toLocaleString('ro-RO')}</strong> (live).{sursaLive(kmLive, 'km')}</div>}
                   <div style={{marginTop: 6, fontSize: 10, color: G.muted}}>
-                    💡 Ajustarea aici corectează doar valoarea de pe activ. Valoarea „live” e cea mai mare citire din toate sursele, deci scade doar după ce corectezi rândul de mai sus (alimentarea în Logistică → Alimentări, fișa în Service → Edit).
+                    {regulaBord
+                      ? '💡 Ajustarea de aici devine noua citire de bord de referință: valoarea live = ce scrii + parcursul EvoGPS de după. Verifică cifra la bord.'
+                      : '💡 Ajustarea aici corectează doar valoarea de pe activ. Valoarea „live” e cea mai mare citire din toate sursele, deci scade doar după ce corectezi rândul de mai sus (alimentarea în Logistică → Alimentări, fișa în Service → Edit).'}
                   </div>
                 </div>
               )}
