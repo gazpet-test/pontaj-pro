@@ -413,6 +413,10 @@ BEGIN
     IF v_uid IS NULL THEN
       RETURN NEW;
     END IF;
+    -- L01: lock-ul persoanei inaintea verificarilor (suprapunerea si legatura actorului se citesc dupa asteptare)
+    IF NEW.sursa <> 'reconciliere' AND NEW.status NOT IN ('respinsa', 'anulata') THEN
+      PERFORM pg_advisory_xact_lock(hashtextextended('portal.persoana:' || NEW.employee_id::text, 0));
+    END IF;
     -- cu JWT, o cerere noua porneste din 'depusa', fara semnaturi (deciziile trec doar prin tranzitiile de mai jos)
     IF NEW.status IS DISTINCT FROM 'depusa' OR NEW.semnat_mp_de IS NOT NULL OR NEW.semnat_mp_la IS NOT NULL
        OR NEW.semnat_hr_de IS NOT NULL OR NEW.semnat_hr_la IS NOT NULL THEN
@@ -424,7 +428,6 @@ BEGIN
       RAISE EXCEPTION 'CONCEDIU_CERERE_PROPRIE' USING ERRCODE = '42501';
     END IF;
     IF NEW.sursa <> 'reconciliere' AND NEW.status NOT IN ('respinsa', 'anulata') THEN
-      PERFORM pg_advisory_xact_lock(hashtextextended('portal.persoana:' || NEW.employee_id::text, 0));
       IF public.fn_concediu_suprapunere(NEW.employee_id, NEW.data_start, NEW.data_sfarsit, NEW.id) THEN
         RAISE EXCEPTION 'CONCEDIU_SUPRAPUNERE' USING ERRCODE = 'PT409';
       END IF;
@@ -438,6 +441,12 @@ BEGIN
   END IF;
   IF v_uid IS NULL THEN
     RETURN NEW;
+  END IF;
+  -- L01: lock-ul persoanei (cerut de schimbarea perioadei unei cereri active) se ia INAINTEA oricarei evaluari a autorizarii: actorul,
+  -- dreptul HR / MP si suprapunerea se citesc DUPA ultima asteptare (o revocare comisa intre timp = refuz). Ordinea ramane cerere -> persoana.
+  IF (NEW.data_start IS DISTINCT FROM OLD.data_start OR NEW.data_sfarsit IS DISTINCT FROM OLD.data_sfarsit)
+     AND NEW.sursa <> 'reconciliere' AND NEW.status NOT IN ('respinsa', 'anulata') THEN
+    PERFORM pg_advisory_xact_lock(hashtextextended('portal.persoana:' || NEW.employee_id::text, 0));
   END IF;
   v_self := EXISTS (SELECT 1 FROM public.profiles pf WHERE pf.id = v_uid AND pf.employee_id = OLD.employee_id)
          OR EXISTS (SELECT 1 FROM public.conturi_teren ct WHERE ct.auth_user_id = v_uid AND ct.employee_id = OLD.employee_id);
@@ -503,7 +512,7 @@ BEGIN
     END IF;
     IF (NEW.data_start IS DISTINCT FROM OLD.data_start OR NEW.data_sfarsit IS DISTINCT FROM OLD.data_sfarsit)
        AND NEW.sursa <> 'reconciliere' AND NEW.status NOT IN ('respinsa', 'anulata') THEN
-      PERFORM pg_advisory_xact_lock(hashtextextended('portal.persoana:' || NEW.employee_id::text, 0));
+      -- lock-ul persoanei e deja tinut (luat mai sus, inaintea autorizarii)
       IF public.fn_concediu_suprapunere(NEW.employee_id, NEW.data_start, NEW.data_sfarsit, NEW.id) THEN
         RAISE EXCEPTION 'CONCEDIU_SUPRAPUNERE' USING ERRCODE = 'PT409';
       END IF;
@@ -683,7 +692,8 @@ BEGIN
   v_hash := encode(sha256(convert_to(concat_ws('|', 'concediu', v_emp::text, p_data_start::text, p_data_sfarsit::text), 'UTF8')), 'hex');
   PERFORM pg_advisory_xact_lock(hashtextextended('portal.persoana:' || v_emp::text, 0));
   PERFORM 1 FROM public.employees e WHERE e.id = v_emp FOR SHARE;
-  IF public.fn_portal_angajat_eligibil(v_emp) IS NOT TRUE THEN
+  -- L01: contul teren si fisa reverificate DUPA lock-uri (o revocare / incetare comisa in timpul asteptarii = refuz)
+  IF public.fn_portal_angajat_eligibil(v_emp) IS NOT TRUE OR public.fn_portal_angajat_curent() IS DISTINCT FROM v_emp THEN
     RAISE EXCEPTION 'PORTAL_ACCESS_DENIED' USING ERRCODE = '42501';
   END IF;
   SELECT * INTO v_c FROM public.hr_cereri_concediu c WHERE c.portal_cheie = p_cheie;
@@ -713,6 +723,10 @@ BEGIN
                  WHEN 'indisponibil' THEN 'hr_mp_indisponibil' END;
     IF v_motiv IS NULL OR (v_ruta.profil IS NULL) <> (v_motiv LIKE 'hr_%') THEN
       RAISE EXCEPTION 'PORTAL_RUTA_INVALIDA' USING ERRCODE = 'P0001';
+    END IF;
+    -- L01: identitatea si fisa reverificate DUPA ultima asteptare (lock-urile rutarii), imediat inaintea scrierii
+    IF public.fn_portal_angajat_eligibil(v_emp) IS NOT TRUE OR public.fn_portal_angajat_curent() IS DISTINCT FROM v_emp THEN
+      RAISE EXCEPTION 'PORTAL_ACCESS_DENIED' USING ERRCODE = '42501';
     END IF;
     INSERT INTO public.hr_cereri_concediu (employee_id, an, data_start, data_sfarsit, nr_zile_lucratoare, aprobator_id, status, sursa,
                                            motiv_rutare, portal_cheie, portal_hash)
@@ -749,6 +763,9 @@ BEGIN
   SELECT * INTO v_c FROM public.hr_cereri_concediu c WHERE c.id = p_cerere AND c.employee_id = v_emp FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'PORTAL_CERERE_NEGASITA' USING ERRCODE = 'PT404';
+  END IF;
+  IF public.fn_portal_angajat_curent() IS DISTINCT FROM v_emp THEN
+    RAISE EXCEPTION 'PORTAL_ACCESS_DENIED' USING ERRCODE = '42501';
   END IF;
   UPDATE public.hr_cereri_concediu c SET status = 'anulata'
    WHERE c.id = p_cerere AND c.employee_id = v_emp AND c.status = 'depusa' AND c.versiune = p_versiune_asteptata
@@ -790,7 +807,8 @@ BEGIN
   v_hash := encode(sha256(convert_to(concat_ws('|', 'observatie', v_emp::text, p_data::text, p_tip, v_text, coalesce(v_path, '')), 'UTF8')), 'hex');
   PERFORM pg_advisory_xact_lock(hashtextextended('portal.persoana:' || v_emp::text, 0));
   PERFORM 1 FROM public.employees e WHERE e.id = v_emp FOR SHARE;
-  IF public.fn_portal_angajat_eligibil(v_emp) IS NOT TRUE THEN
+  -- L01: contul teren si fisa reverificate DUPA lock-uri (o revocare / incetare comisa in timpul asteptarii = refuz)
+  IF public.fn_portal_angajat_eligibil(v_emp) IS NOT TRUE OR public.fn_portal_angajat_curent() IS DISTINCT FROM v_emp THEN
     RAISE EXCEPTION 'PORTAL_ACCESS_DENIED' USING ERRCODE = '42501';
   END IF;
   SELECT * INTO v_o FROM public.portal_observatii o WHERE o.cheie_client = p_cheie;
@@ -812,6 +830,10 @@ BEGIN
     RAISE EXCEPTION 'PORTAL_OBS_POZA_LIPSA' USING ERRCODE = 'PT400';
   END IF;
   SELECT * INTO v_ruta FROM public.fn_portal_ruta(v_emp, p_data, 'sef');
+  -- L01: identitatea si fisa reverificate DUPA ultima asteptare (lock-urile rutarii), imediat inaintea scrierii
+  IF public.fn_portal_angajat_eligibil(v_emp) IS NOT TRUE OR public.fn_portal_angajat_curent() IS DISTINCT FROM v_emp THEN
+    RAISE EXCEPTION 'PORTAL_ACCESS_DENIED' USING ERRCODE = '42501';
+  END IF;
   INSERT INTO public.portal_observatii (employee_id, data, tip, mesaj, poza_path, sef_santier_employee_id, sef_santier_profile_id,
                                         motiv_copie, ruta_detaliu, cheie_client, continut_sha256, zi_depunere)
   VALUES (v_emp, p_data, p_tip, v_text, v_path, v_ruta.rol_employee_id, v_ruta.profil,
@@ -1182,10 +1204,10 @@ DECLARE
     "public.fn_concediu_mp_este_aprobator()":"a0b07346610d3b08795963e6fd6f36f3",
     "public.fn_concediu_mp_lista(bigint, integer)":"3b060126991c9847e22cd85938ff28ff",
     "public.fn_concediu_suprapunere(integer, date, date, bigint)":"8d220668a7c8afa12c6e18b6cf60f5a3",
-    "public.fn_hr_cereri_stare()":"0de919557b25f70cf473dac394709c93",
+    "public.fn_hr_cereri_stare()":"f454150e6a3d62afaa152ae094309bd9",
     "public.fn_portal_angajat_curent()":"19d24e719305e94ee5b7fe2e1c65dcef",
-    "public.fn_portal_concediu_anuleaza(bigint, integer)":"09eef31bac19fcf755c17099b4585c7f",
-    "public.fn_portal_concediu_depune(uuid, date, date)":"ac2edc82b41a203f9ad9b022be575fae",
+    "public.fn_portal_concediu_anuleaza(bigint, integer)":"3b1f352a57dae9099c6ed3fbf1823bab",
+    "public.fn_portal_concediu_depune(uuid, date, date)":"e6aad17cf9e4f7b0bb9e6f826c293b68",
     "public.fn_portal_concediu_destinatar(text, text, uuid)":"4606bb0324700ec5a3de1c39c0b560bd",
     "public.fn_portal_concediu_lista(bigint, integer)":"0a0f32584eb516b40cb83ef9a3033596",
     "public.fn_portal_concediu_sold()":"ef7d10436888e96c7b040a87a1b5faf5",
@@ -1193,7 +1215,7 @@ DECLARE
     "public.fn_portal_obs_hr_preia(bigint, integer)":"994bb6ea071748340acff6d02751f7c4",
     "public.fn_portal_obs_hr_raspunde(bigint, text, text, integer)":"62ad8377c2e62c0723c599b9ceea42d8",
     "public.fn_portal_obs_jurnal_imuabil()":"9a88c8686aceaa9c665afb49b337fa12",
-    "public.fn_portal_observatie_depune(uuid, date, text, text, uuid)":"0ec9ac32b0754c5a9dc6a890f70ebf44",
+    "public.fn_portal_observatie_depune(uuid, date, text, text, uuid)":"0b084bd2e15e566f9ad3fde9a0d2b687",
     "public.fn_portal_observatie_lista(bigint, integer)":"d3ff04f3f3419aa7f93a17b68a187212",
     "public.fn_portal_observatii_garda()":"c76df361147baccbfd5e24640c17b5f6",
     "public.fn_portal_ore_pontaj(timestamp with time zone, timestamp with time zone, boolean)":"3c3cff55bc4c40ee62efde2389a15032",
