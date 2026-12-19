@@ -1,10 +1,10 @@
 -- REVENIRE 20270306b_portal_f1c_login_conturi. Versiunea 20270306200001. NEAPLICAT. Runner: scripts/livrare_migrare.sh (plafonul standard).
 -- Scoate tot ce a pus F1c: trigger-ul de propunere de pe employees, jobul pg_cron de reconciliere, RPC-urile / functiile F1c, poarta F1c,
--- tabelele portalului (setari, baseline, telefoane confirmate, login, dispozitive, coduri, trimiteri SMS, sesiuni, jurnal, coada) si repune
+-- tabelele portalului (setari, intentii, telefoane confirmate, login, dispozitive, coduri, trimiteri SMS, sesiuni, jurnal, coada) si repune
 -- fn_portal_angajat_curent EXACT in forma F1a (fara poarta de sesiune; amprenta F1a verificata la final). F1a si securizarea raman neatinse.
 -- ORDINEA REVENIRILOR: 20270306b se revine INAINTEA lui 20270305a (aceasta redefineste o functie F1a).
 -- L14: dupa LOCK, refuza daca exista date / istoric F1c: propuneri, conturi de login, dispozitive, coduri, trimiteri, sesiuni, jurnal,
---   telefoane confirmate, comutatorul SMS pornit sau jobul pornit. portal_cont_baseline (fotografia de la instalare) nu e istoric.
+--   telefoane confirmate, intentii de cont (activari de fise dupa instalare), comutatorul SMS pornit sau jobul pornit.
 -- Ordinea lock-urilor (L06), aceeasi ca a RPC-urilor F1c: employees (DROP TRIGGER) -> portal_conturi_login -> portal_dispozitive ->
 --   portal_coduri_activare -> portal_sesiuni -> portal_sms_trimiteri -> portal_acces_jurnal -> portal_cont_coada -> restul (lock_timeout 2 s:
 --   la asteptare prea lunga revenirea se anuleaza integral).
@@ -18,17 +18,19 @@ DO $garda$ BEGIN
   END IF;
   PERFORM set_config('lock_timeout', '2000ms', true);
   IF (SELECT count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND c.relname IN ('portal_setari',
-          'portal_cont_baseline', 'portal_telefon_confirmat', 'portal_conturi_login', 'portal_dispozitive', 'portal_coduri_activare',
+          'portal_cont_intentii', 'portal_telefon_confirmat', 'portal_conturi_login', 'portal_dispozitive', 'portal_coduri_activare',
           'portal_sms_trimiteri', 'portal_sesiuni', 'portal_acces_jurnal', 'portal_cont_coada')) <> 10
      OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('fn_portal_nume_cheie', 'fn_portal_telefon_e164',
           'fn_portal_pin_slab', 'fn_portal_cont_eligibil_server', 'fn_portal_rol_server', 'fn_portal_sursa_admite', 'fn_portal_cont_login_blocheaza',
-          'fn_portal_cod_nou', 'fn_portal_bcrypt_fals', 'fn_portal_jurnal', 'fn_portal_jwt_sesiune', 'fn_portal_sesiune_valida', 'fn_portal_hr_poate',
+          'fn_portal_cod_nou', 'fn_portal_bcrypt_fals', 'fn_portal_jurnal', 'fn_portal_jwt_sesiune', 'fn_portal_sesiune_valida', 'fn_portal_hr_poate', 'fn_portal_telefon_valabil', 'fn_portal_candidati', 'fn_portal_telefon_schimbat',
           'fn_portal_login', 'fn_portal_activare_confirma', 'fn_portal_sms_cere', 'fn_portal_sms_rezultat', 'fn_portal_sesiune_porneste',
           'fn_portal_sesiune_inchide', 'fn_portal_sesiune_stare', 'fn_portal_conturi_lista', 'fn_portal_activare_emite', 'fn_portal_telefon_confirma',
           'fn_portal_dispozitiv_revoca', 'fn_portal_acces_reseteaza', 'fn_portal_propunere_inchide', 'fn_portal_cont_creare_drept',
-          'fn_portal_cont_propune', 'fn_portal_cont_reconciliere', 'fn_portal_porti_lipsa_f1c')) <> 30
+          'fn_portal_cont_propune', 'fn_portal_cont_reconciliere', 'fn_portal_porti_lipsa_f1c')) <> 33
      OR NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.employees'::regclass AND t.tgname = 'trg_portal_cont_propune'
                       AND NOT t.tgisinternal AND t.tgtype = 21 AND t.tgfoid = to_regprocedure('public.fn_portal_cont_propune()'))
+     OR NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.employees'::regclass AND t.tgname = 'trg_portal_telefon_schimbat'
+                      AND NOT t.tgisinternal AND t.tgtype = 17 AND t.tgfoid = to_regprocedure('public.fn_portal_telefon_schimbat()'))
      OR to_regprocedure('public.fn_portal_angajat_curent()') IS NULL OR to_regprocedure('public.fn_portal_porti_lipsa_f1()') IS NULL
      OR (SELECT count(*) FROM cron.job j WHERE j.jobname = 'portal_cont_reconciliere') <> 1 THEN
     RAISE EXCEPTION '20270306b revenire: starea nu e cea pusa de migrare (sau 20270305a a fost revenita intai); nimic schimbat';
@@ -38,7 +40,7 @@ SET LOCAL search_path = public, pg_temp;
 
 LOCK TABLE public.employees IN SHARE ROW EXCLUSIVE MODE;
 LOCK TABLE public.portal_conturi_login, public.portal_dispozitive, public.portal_coduri_activare, public.portal_sesiuni, public.portal_sms_trimiteri,
-  public.portal_acces_jurnal, public.portal_cont_coada, public.portal_telefon_confirmat, public.portal_setari, public.portal_cont_baseline
+  public.portal_acces_jurnal, public.portal_cont_coada, public.portal_telefon_confirmat, public.portal_setari, public.portal_cont_intentii
   IN ACCESS EXCLUSIVE MODE;
 
 DO $date$ DECLARE v_n text; BEGIN
@@ -51,6 +53,7 @@ DO $date$ DECLARE v_n text; BEGIN
     UNION ALL SELECT 'jurnal_acces', count(*) FROM public.portal_acces_jurnal
     UNION ALL SELECT 'propuneri', count(*) FROM public.portal_cont_coada
     UNION ALL SELECT 'telefoane_confirmate', count(*) FROM public.portal_telefon_confirmat
+    UNION ALL SELECT 'intentii', count(*) FROM public.portal_cont_intentii
     UNION ALL SELECT 'comutator_sms_pornit', count(*) FROM public.portal_setari s WHERE s.sms_activare IS NOT FALSE
     UNION ALL SELECT 'job_pornit', count(*) FROM cron.job j WHERE j.jobname = 'portal_cont_reconciliere' AND j.active IS NOT FALSE) x WHERE x.n > 0;
   IF v_n IS NOT NULL THEN
@@ -59,6 +62,7 @@ DO $date$ DECLARE v_n text; BEGIN
 END $date$;
 
 DROP TRIGGER trg_portal_cont_propune ON public.employees;
+DROP TRIGGER trg_portal_telefon_schimbat ON public.employees;
 DO $cron$ BEGIN
   IF cron.unschedule('portal_cont_reconciliere') IS NOT TRUE THEN RAISE EXCEPTION '20270306b revenire: cron.unschedule a esuat'; END IF;
 END $cron$;
@@ -92,6 +96,9 @@ DROP FUNCTION public.fn_portal_acces_reseteaza(integer, text);
 DROP FUNCTION public.fn_portal_propunere_inchide(bigint, text, text, integer);
 DROP FUNCTION public.fn_portal_cont_creare_drept(uuid);
 DROP FUNCTION public.fn_portal_cont_propune();
+DROP FUNCTION public.fn_portal_telefon_schimbat();
+DROP FUNCTION public.fn_portal_candidati(text, text, uuid[]);
+DROP FUNCTION public.fn_portal_telefon_valabil(integer, text);
 DROP FUNCTION public.fn_portal_cont_reconciliere();
 DROP FUNCTION public.fn_portal_sesiune_valida(uuid);
 DROP FUNCTION public.fn_portal_jwt_sesiune();
@@ -114,21 +121,21 @@ DROP TABLE public.portal_conturi_login;
 DROP TABLE public.portal_acces_jurnal;
 DROP TABLE public.portal_cont_coada;
 DROP TABLE public.portal_telefon_confirmat;
-DROP TABLE public.portal_cont_baseline;
+DROP TABLE public.portal_cont_intentii;
 DROP TABLE public.portal_setari;
 
 DO $post$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relname IN ('portal_setari', 'portal_cont_baseline',
+  IF EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relname IN ('portal_setari', 'portal_cont_intentii',
           'portal_telefon_confirmat', 'portal_conturi_login', 'portal_dispozitive', 'portal_coduri_activare', 'portal_sms_trimiteri',
           'portal_sesiuni', 'portal_acces_jurnal', 'portal_cont_coada'))
      OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('fn_portal_nume_cheie', 'fn_portal_telefon_e164',
           'fn_portal_pin_slab', 'fn_portal_cont_eligibil_server', 'fn_portal_rol_server', 'fn_portal_sursa_admite', 'fn_portal_cont_login_blocheaza',
-          'fn_portal_cod_nou', 'fn_portal_bcrypt_fals', 'fn_portal_jurnal', 'fn_portal_jwt_sesiune', 'fn_portal_sesiune_valida', 'fn_portal_hr_poate',
+          'fn_portal_cod_nou', 'fn_portal_bcrypt_fals', 'fn_portal_jurnal', 'fn_portal_jwt_sesiune', 'fn_portal_sesiune_valida', 'fn_portal_hr_poate', 'fn_portal_telefon_valabil', 'fn_portal_candidati', 'fn_portal_telefon_schimbat',
           'fn_portal_login', 'fn_portal_activare_confirma', 'fn_portal_sms_cere', 'fn_portal_sms_rezultat', 'fn_portal_sesiune_porneste',
           'fn_portal_sesiune_inchide', 'fn_portal_sesiune_stare', 'fn_portal_conturi_lista', 'fn_portal_activare_emite', 'fn_portal_telefon_confirma',
           'fn_portal_dispozitiv_revoca', 'fn_portal_acces_reseteaza', 'fn_portal_propunere_inchide', 'fn_portal_cont_creare_drept',
           'fn_portal_cont_propune', 'fn_portal_cont_reconciliere', 'fn_portal_porti_lipsa_f1c'))
-     OR EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.employees'::regclass AND t.tgname = 'trg_portal_cont_propune')
+     OR EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.employees'::regclass AND t.tgname IN ('trg_portal_cont_propune', 'trg_portal_telefon_schimbat'))
      OR EXISTS (SELECT 1 FROM cron.job j WHERE j.jobname = 'portal_cont_reconciliere')
      -- amprenta F1a a punctului de identitate (aceeasi formula ca poarta F1 si preflight-ul 20270306b)
      OR (SELECT md5(replace(p.prosrc, chr(13), '') || '|' || p.prosecdef::text || '|' || pg_get_userbyid(p.proowner) || '|'

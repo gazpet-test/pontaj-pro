@@ -11,10 +11,13 @@
 //      niciodată creare oarbă); dacă tot nu e clar -> 503 'necunoscut' (ecranul reîncearcă același provisioning_id).
 // service_role: DOAR API-ul admin Auth + fn_portal_cont_finalizeaza (singurul rol permis de migrare). Comutator: PORTAL_CONT_CREARE_ACTIV = 'da'.
 
+import { antetCors } from './portalAcces.mjs'
+
 const RE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-function json(status, corp) {
-  return new Response(JSON.stringify(corp), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } })
+// Apelat din browserul HR (supabase.functions.invoke): preflight OPTIONS + antetele CORS pe TOATE raspunsurile, doar pentru originea aplicatiei.
+function json(status, corp, cors = {}) {
+  return new Response(JSON.stringify(corp), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...cors } })
 }
 export function parolaAruncata(rnd = globalThis.crypto) {
   const b = new Uint8Array(32); rnd.getRandomValues(b)
@@ -24,15 +27,18 @@ export function parolaAruncata(rnd = globalThis.crypto) {
 /** deps = { sbUtilizator(jwt) -> client cu cheia anon + JWT-ul HR, sb (service_role), env } */
 export async function trateazaCreare(req, deps) {
   const { sb, sbUtilizator, env } = deps
-  if (req.method !== 'POST') return json(405, { ok: false })
-  if (env('PORTAL_CONT_CREARE_ACTIV') !== 'da') return json(503, { ok: false, eroare: 'inactiv' })
+  const cors = antetCors(req, env)
+  const r = (status, c) => json(status, c, cors)
+  if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors })
+  if (req.method !== 'POST') return r(405, { ok: false })
+  if (env('PORTAL_CONT_CREARE_ACTIV') !== 'da') return r(503, { ok: false, eroare: 'inactiv' })
   const auth = req.headers.get('authorization') || ''
   const jwt = auth.startsWith('Bearer ') ? auth.slice(7).trim() : ''
-  if (!jwt) return json(401, { ok: false, eroare: 'neautentificat' })
+  if (!jwt) return r(401, { ok: false, eroare: 'neautentificat' })
   let corp
-  try { corp = await req.json() } catch { return json(400, { ok: false, eroare: 'cerere' }) }
+  try { corp = await req.json() } catch { return r(400, { ok: false, eroare: 'cerere' }) }
   const pid = typeof corp?.provisioning_id === 'string' ? corp.provisioning_id : ''
-  if (!RE_UUID.test(pid)) return json(400, { ok: false, eroare: 'cerere' })
+  if (!RE_UUID.test(pid)) return r(400, { ok: false, eroare: 'cerere' })
   const u = sbUtilizator(jwt)
   const citeste = async () => {
     const r = await u.rpc('fn_portal_cont_creare_drept', { p_provisioning_id: pid })
@@ -43,9 +49,9 @@ export async function trateazaCreare(req, deps) {
     return { rez: r.data }
   }
   let c = await citeste()
-  if (c.eroare === 'interzis') return json(403, { ok: false, eroare: 'interzis' })
-  if (c.eroare) return json(503, { ok: false, eroare: 'necunoscut' })
-  if (c.rez.stare === 'anulat') return json(409, { ok: false, eroare: 'anulat' })
+  if (c.eroare === 'interzis') return r(403, { ok: false, eroare: 'interzis' })
+  if (c.eroare) return r(503, { ok: false, eroare: 'necunoscut' })
+  if (c.rez.stare === 'anulat') return r(409, { ok: false, eroare: 'anulat' })
   if (c.rez.stare === 'rezervat') {
     let creat
     try {
@@ -56,10 +62,10 @@ export async function trateazaCreare(req, deps) {
     } catch { creat = { error: { status: 0 } } }
     // orice rezultat (si eroarea) se reconciliaza pe ACELASI provisioning_id: handle_new_user trece rezervarea in 'creat' in aceeasi tranzactie
     c = await citeste()
-    if (c.eroare) return json(503, { ok: false, eroare: 'necunoscut' })
+    if (c.eroare) return r(503, { ok: false, eroare: 'necunoscut' })
     if (c.rez.stare === 'rezervat') {
       const st = creat?.error?.status
-      return Number.isInteger(st) && st >= 400 && st < 500 ? json(409, { ok: false, eroare: 'creare_refuzata' }) : json(503, { ok: false, eroare: 'necunoscut' })
+      return Number.isInteger(st) && st >= 400 && st < 500 ? r(409, { ok: false, eroare: 'creare_refuzata' }) : r(503, { ok: false, eroare: 'necunoscut' })
     }
   }
   if (c.rez.stare === 'creat') {
@@ -67,9 +73,9 @@ export async function trateazaCreare(req, deps) {
     try { f = await sb.rpc('fn_portal_cont_finalizeaza', { p_provisioning_id: pid }) } catch { f = { error: {} } }
     if (f.error || f.data?.stare !== 'finalizat') {
       c = await citeste()
-      if (c.eroare || c.rez.stare !== 'finalizat') return json(503, { ok: false, eroare: 'necunoscut' })
+      if (c.eroare || c.rez.stare !== 'finalizat') return r(503, { ok: false, eroare: 'necunoscut' })
     } else c = { rez: { ...c.rez, stare: 'finalizat', auth_user_id: f.data.auth_user_id } }
   }
-  if (c.rez.stare === 'finalizat') return json(200, { ok: true, stare: 'finalizat', auth_user_id: c.rez.auth_user_id })
-  return json(503, { ok: false, eroare: 'necunoscut' })
+  if (c.rez.stare === 'finalizat') return r(200, { ok: true, stare: 'finalizat', auth_user_id: c.rez.auth_user_id })
+  return r(503, { ok: false, eroare: 'necunoscut' })
 }

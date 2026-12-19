@@ -33,11 +33,11 @@ const validator = fisier => {
 // ---- identitati sintetice (fara date personale reale) ----
 const u = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 const P = {
-  S1: u(110), L1: u(120), L2: u(121), U1: u(130), A1: u(140), A2: u(141), A3: u(142), M1: u(150), M2: u(151), M3: u(153), H1: u(160),
+  S1: u(110), L1: u(120), L2: u(121), U1: u(130), A1: u(140), A2: u(141), A3: u(142), M1: u(150), M2: u(151), M3: u(153), M4: u(154), M5: u(156), H1: u(160),
   G0: u(170), G1: u(171), G2: u(172), G3: u(173), G4: u(174), G5: u(175),
   HR1: u(300), OWN: u(301), X: u(302), HR2: u(303), VIEW: u(304)
 }
-const TEREN = { S1: 110, L1: 120, L2: 121, U1: 130, A1: 140, A2: 141, A3: 142, M1: 150, M2: 151, M3: 153, H1: 160, G0: 170, G1: 171, G2: 172, G3: 173, G4: 174, G5: 175 }
+const TEREN = { S1: 110, L1: 120, L2: 121, U1: 130, A1: 140, A2: 141, A3: 142, M1: 150, M2: 151, M3: 153, M4: 154, M5: 156, H1: 160, G0: 170, G1: 171, G2: 172, G3: 173, G4: 174, G5: 175 }
 const DATE_BAZA = `
 INSERT INTO public.employees (id, name, active, termination_date, telefon, data_nasterii, cnp) VALUES
   (110, 'SES UNU', true, NULL, '0722000110', NULL, NULL), (120, 'LIM UNU', true, NULL, '0722000120', NULL, NULL),
@@ -46,6 +46,7 @@ INSERT INTO public.employees (id, name, active, termination_date, telefon, data_
   (142, 'MAX DISP', true, NULL, '0722000142', NULL, NULL),
   (150, 'SMS UNU', true, NULL, '+40 722 000 150', DATE '1985-04-12', '1850412000000'), (151, 'SMS DUP', true, NULL, '0722000151', NULL, NULL),
   (152, 'ALT DUP', true, NULL, '0040722000151', NULL, NULL), (153, 'SMS TEL', true, NULL, '0722000153', NULL, NULL),
+  (154, 'SMS LEG', true, NULL, '0722000154', NULL, NULL), (155, 'SMS ALT', true, NULL, '0722000155', NULL, NULL), (156, 'SMS ABA', true, NULL, '0722000156', NULL, NULL),
   (160, 'HR TINTA', true, NULL, '0722000160', NULL, NULL),
   (170, 'ELIG ZERO', true, NULL, NULL, NULL, NULL), (171, 'ELIG UNU', true, NULL, NULL, NULL, NULL), (172, 'ELIG DOI', true, NULL, NULL, NULL, NULL),
   (173, 'ELIG TREI', true, NULL, NULL, NULL, NULL), (174, 'ELIG PATRU', true, NULL, NULL, NULL, NULL), (175, 'ELIG CINCI', true, NULL, NULL, NULL, NULL),
@@ -98,6 +99,7 @@ const teren = (db, uid, sid, sql, p) => caRol(db, 'teren', uid, sid, sql, p)
 
 const emite = async (db, emp, tip = 'hartie', hr = P.HR1) => rez(await erp(db, hr, 'SELECT public.fn_portal_activare_emite($1, $2) AS r', [emp, tip]))
 const confirma = async (db, nume, tel, cod, cheie, pin, sursa = S()) =>
+  // (sursa explicita doar in testul plafonului; implicit una noua)
   rez(await srv(db, 'SELECT public.fn_portal_activare_confirma($1, $2, $3, $4, $5, $6) AS r', [nume, tel, cod, cheie, pin, sursa]))
 const login = async (db, disp, cheie, nume, pin, sursa = S()) =>
   rez(await srv(db, 'SELECT public.fn_portal_login($1, $2, $3, $4, $5) AS r', [disp, cheie, nume, pin, sursa]))
@@ -237,18 +239,31 @@ const VERIF = {
   async uniform(db) {
     const ab = [], t = (c, m) => { if (!c) ab.push(m) }
     const i = await intra(db, 130, 'UNI UNU')
-    const refuzuri = {
-      dispozitiv_necunoscut: await login(db, randomUUID(), i.cheie, 'UNI UNU', '583920'),
-      cheie_gresita: await login(db, i.disp, hex(32), 'UNI UNU', '583920'),
-      nume_gresit: await login(db, i.disp, i.cheie, 'UNI DOI', '583920'),
-      pin_gresit: await login(db, i.disp, i.cheie, 'UNI UNU', '111112'),
-      format_invalid: await login(db, i.disp, 'x', 'UNI UNU', '583920'),
-      cod_inexistent: await confirma(db, 'UNI UNU', null, 'ABCDE-FGHJK', hex(32), '583920'),
-      nume_inexistent: await confirma(db, 'NIMENI NICIODATA', null, 'ABCDE-FGHJK', hex(32), '583920'),
-      cont_neeligibil: await confirma(db, 'ELIG DOI', null, 'ABCDE-FGHJK', hex(32), '583920'),
-      sms_fara_telefon: await confirma(db, 'UNI UNU', null, '123456', hex(32), '583920')
+    // fiecare refuz: EXACT {"ok": false} SI trecut printr-un calcul bcrypt (cost 10, ~40 ms aici; o cale fara bcrypt raspunde in cateva ms)
+    const cazuri = {
+      dispozitiv_necunoscut: () => login(db, randomUUID(), i.cheie, 'UNI UNU', '583920'),
+      cheie_gresita: () => login(db, i.disp, hex(32), 'UNI UNU', '583920'),
+      nume_gresit: () => login(db, i.disp, i.cheie, 'UNI DOI', '583920'),
+      pin_gresit: () => login(db, i.disp, i.cheie, 'UNI UNU', '111112'),
+      format_invalid_login: () => login(db, i.disp, 'x', 'UNI UNU', '583920'),
+      format_invalid_activare: () => confirma(db, 'UNI UNU', null, 'scurt', hex(32), '583920'),
+      cod_inexistent: () => confirma(db, 'UNI UNU', null, 'ABCDE-FGHJK', hex(32), '583920'),
+      pin_trivial_cod_gresit: () => confirma(db, 'UNI UNU', null, 'ABCDE-FGHJK', hex(32), '123456'),
+      nume_inexistent: () => confirma(db, 'NIMENI NICIODATA', null, 'ABCDE-FGHJK', hex(32), '583920'),
+      cont_neeligibil: () => confirma(db, 'ELIG DOI', null, 'ABCDE-FGHJK', hex(32), '583920'),
+      sms_fara_telefon: () => confirma(db, 'UNI UNU', null, '123456', hex(32), '583920')
     }
-    for (const [k, v] of Object.entries(refuzuri)) t(egal(v, REFUZ), `refuz identic (${k}): ${JSON.stringify(v)}`)
+    for (const [k, f] of Object.entries(cazuri)) {
+      const t0 = performance.now(); const v = await f(); const ms = performance.now() - t0
+      t(egal(v, REFUZ), `refuz identic (${k}): ${JSON.stringify(v)}`)
+      t(ms >= 20, `refuzul ${k} trece prin bcrypt (${Math.round(ms)} ms)`)
+    }
+    // plafonul pe sursa: O intrare pe cerere, oricati candidati (omonimi) are numele (Jakarinos r1 P1-3)
+    const so = S()
+    await confirma(db, 'ION OMONIM', null, 'ABCDE-FGHJK', hex(32), '583920', so)
+    t((await val(db, 'SELECT count(*)::int FROM public.portal_acces_jurnal WHERE sursa_hmac = $1', [so])) === 1, 'o cerere cu 2 candidati = o intrare pe sursa')
+    t((await val(db, `SELECT count(*)::int FROM public.portal_acces_jurnal WHERE rezultat = 'gresit_cont' AND auth_user_id IN ($1, $2) AND sursa_hmac IS NULL`, [P.A1, P.A2])) >= 2,
+      'auditul pe fiecare candidat ramane (fara sursa)')
     await q(db, `UPDATE public.employees SET active = false WHERE id = 130`)
     t(egal(await login(db, i.disp, i.cheie, 'UNI UNU', '583920'), REFUZ), 'fisa inactiva -> acelasi refuz')
     t((await sold(db, P.U1, i.sid))?.err === '42501', 'fisa inactiva -> sesiunea deja pornita cade')
@@ -327,7 +342,36 @@ const VERIF = {
     t(egal(await smsCere(db, 'SMS TEL', '0722000999'), { ok: true, trimite: false }), 'numarul schimbat in fisa -> confirmarea nu mai e valabila')
     t(egal(await smsCere(db, 'SMS TEL', '0722000153'), { ok: true, trimite: false }), 'numarul vechi nu mai identifica fisa')
     await q(db, `UPDATE public.employees SET telefon = '0722000153' WHERE id = 153`)
-    t((await smsCere(db, 'SMS TEL', '0722000153'))?.trimite === true, 'numarul refacut -> confirmarea redevine valabila')
+    t(egal(await smsCere(db, 'SMS TEL', '0722000153'), { ok: true, trimite: false }), 'A -> B -> A: confirmarea NU revine (spec: orice schimbare o anuleaza)')
+    t((await val(db, 'SELECT count(*)::int FROM public.portal_telefon_confirmat WHERE employee_id = 153')) === 0
+      && (await val(db, `SELECT count(*)::int FROM public.portal_acces_jurnal WHERE actiune = 'telefon_schimbat' AND employee_id = 153`)) >= 1,
+      'confirmarea stearsa la schimbarea numarului, cu jurnal')
+    await q(db, `UPDATE public.employees SET telefon = '+40 722 000 153' WHERE id = 153`)
+    await telConfirma(db, 153, '0722000153')
+    await q(db, `UPDATE public.employees SET telefon = '0722-000-153' WHERE id = 153`)
+    t((await smsCere(db, 'SMS TEL', '0722000153'))?.trimite === true, 'reconfirmat; o schimbare doar de forma (acelasi +40...) nu anuleaza confirmarea')
+    // codul SMS legat de numar, verificat la CONSUM (spec 5; Jakarinos r1 P1-1)
+    await telConfirma(db, 154, '0722000154')
+    const c1 = await smsCere(db, 'SMS LEG', '0722000154')
+    await telConfirma(db, 154, null)
+    t(egal(await confirma(db, 'SMS LEG', '0722000154', c1.cod, hex(32), '583920'), REFUZ), 'confirmarea anulata dupa emitere -> codul nu mai activeaza')
+    await telConfirma(db, 154, '0722000154')
+    const c2 = await smsCere(db, 'SMS LEG', '0722000154')
+    await q(db, `UPDATE public.employees SET telefon = '0722000154' WHERE id = 155`)
+    t(egal(await confirma(db, 'SMS LEG', '0722000154', c2.cod, hex(32), '583920'), REFUZ), 'numarul a devenit comun cu alta fisa activa dupa emitere -> refuz')
+    await q(db, `UPDATE public.employees SET telefon = '0722000155' WHERE id = 155`)
+    const c3 = await smsCere(db, 'SMS LEG', '0722000154')
+    t(c3?.trimite === true, 'al treilea cod (numarul din nou unic)')
+    await q(db, `UPDATE public.employees SET telefon = '0722000194' WHERE id = 154`)
+    await telConfirma(db, 154, '0722000194')
+    t(egal(await confirma(db, 'SMS LEG', '0722000194', c3.cod, hex(32), '583920'), REFUZ),
+      'codul trimis catre numarul vechi nu activeaza cu numarul nou (chiar confirmat)')
+    t((await val(db, `SELECT count(*)::int FROM public.portal_dispozitive WHERE auth_user_id = $1`, [P.M4])) === 0, 'niciun dispozitiv pe contul SMS LEG')
+    // A -> B -> A pe o fisa curata (156): nimic nu se trimite fara o noua confirmare fata in fata
+    await telConfirma(db, 156, '0722000156')
+    await q(db, `UPDATE public.employees SET telefon = '0722000196' WHERE id = 156`)
+    await q(db, `UPDATE public.employees SET telefon = '0722000156' WHERE id = 156`)
+    t(egal(await smsCere(db, 'SMS ABA', '0722000156'), { ok: true, trimite: false }), 'A -> B -> A (fisa 156) -> neconfirmat')
     // 5 coduri gresite -> activarea contului blocata 24 h: si cererile SMS se opresc (nu doar codul curent)
     for (let k = 0; k < 5; k++) await confirma(db, 'SMS TEL', '0722000153', '000001', hex(32), '583920')
     t(egal(await smsCere(db, 'SMS TEL', '0722000153'), { ok: true, trimite: false }), 'dupa 5 coduri gresite -> nici un SMS nou (blocare 24 h)')
@@ -385,6 +429,13 @@ const VERIF = {
     t((await val(db, 'SELECT count(*)::int FROM public.portal_cont_coada WHERE employee_id = 110')) === 0, 'fisa cu cont teren (orice stare) -> fara propunere')
     await q(db, 'UPDATE public.employees SET active = false WHERE id = 300'); await q(db, 'UPDATE public.employees SET active = true WHERE id = 300')
     t((await val(db, 'SELECT count(*)::int FROM public.portal_cont_coada WHERE employee_id = 300')) === 0, 'fisa cu cont ERP -> fara propunere')
+    // stergerea unei fise cu propunere / telefon confirmat nu e blocata de portal (date derivate, ON DELETE CASCADE)
+    await q(db, `INSERT INTO public.employees (id, name, active, telefon) VALUES (903, 'GRESIT CREAT', true, '0722000903')`)
+    await telConfirma(db, 903, '0722000903')
+    let sters = true
+    try { await q(db, 'DELETE FROM public.employees WHERE id = 903') } catch { sters = false }
+    t(sters && (await val(db, `SELECT (SELECT count(*) FROM public.portal_cont_coada WHERE employee_id = 903) + (SELECT count(*) FROM public.portal_telefon_confirmat WHERE employee_id = 903) AS n`)) === 0,
+      'stergerea fisei (propunere + telefon confirmat) nu e blocata')
     // esecul inscrierii nu blocheaza scrierea HR: alerta owner + reconcilierea il vede
     await q(db, 'ALTER TABLE public.portal_cont_coada ADD CONSTRAINT proba_esec CHECK (employee_id < 0) NOT VALID')
     let scris = true
@@ -396,6 +447,12 @@ const VERIF = {
     t(rc?.propuneri_lipsa === 1 && rc?.alerte === 1, 'reconcilierea vede propunerea pierduta si alerteaza: ' + JSON.stringify(rc))
     t((await val(db, 'SELECT public.fn_portal_cont_reconciliere() AS r'))?.alerte === 0, 'alerta identica nu se repeta in 24 h')
     t((await val(db, 'SELECT count(*)::int FROM public.portal_cont_coada WHERE employee_id = 902')) === 0, 'reconcilierea NU inscrie (doar alerteaza)')
+    // reactivarea unei fise existente la instalare (fara intentie initiala), cu propunerea esuata: reconcilierea o vede (Jakarinos r1 P2-6)
+    await q(db, 'UPDATE public.employees SET active = false WHERE id = 200')
+    await q(db, 'ALTER TABLE public.portal_cont_coada ADD CONSTRAINT proba_esec CHECK (employee_id < 0) NOT VALID')
+    await q(db, 'UPDATE public.employees SET active = true WHERE id = 200')
+    await q(db, 'ALTER TABLE public.portal_cont_coada DROP CONSTRAINT proba_esec')
+    t((await val(db, 'SELECT public.fn_portal_cont_reconciliere() AS r'))?.propuneri_lipsa === 2, 'reactivare cu propunere pierduta -> numarata')
     // inchiderea propunerii: CAS, rezolvat doar cu cont, respins cu motiv
     const pid = await val(db, 'SELECT id FROM public.portal_cont_coada WHERE employee_id = 900')
     t((await erp(db, P.HR1, 'SELECT public.fn_portal_propunere_inchide($1, $2, NULL, 1) AS r', [pid, 'rezolvat']))?.err === 'PT409', 'rezolvat fara cont -> PT409')
@@ -403,6 +460,12 @@ const VERIF = {
     t((await erp(db, P.X, 'SELECT public.fn_portal_propunere_inchide($1, $2, $3, 1) AS r', [pid, 'respins', 'colaborator']))?.err === '42501', 'fara drept HR -> 42501')
     t((rez(await erp(db, P.HR1, 'SELECT public.fn_portal_propunere_inchide($1, $2, $3, 1) AS r', [pid, 'respins', 'colaborator extern'])))?.versiune === 2, 'respins cu motiv')
     t((await erp(db, P.HR1, 'SELECT public.fn_portal_propunere_inchide($1, $2, $3, 1) AS r', [pid, 'respins', 'din nou']))?.err === 'PT409', 'versiunea veche -> PT409')
+    // o propunere istorica (respinsa) nu ascunde o intentie noua pierduta
+    await q(db, 'UPDATE public.employees SET active = false WHERE id = 900')
+    await q(db, 'ALTER TABLE public.portal_cont_coada ADD CONSTRAINT proba_esec CHECK (employee_id < 0) NOT VALID')
+    await q(db, 'UPDATE public.employees SET active = true WHERE id = 900')
+    await q(db, 'ALTER TABLE public.portal_cont_coada DROP CONSTRAINT proba_esec')
+    t((await val(db, 'SELECT public.fn_portal_cont_reconciliere() AS r'))?.propuneri_lipsa === 3, 'propunerea veche respinsa nu ascunde reactivarea noua')
     // creare: rezervarea prin fluxul existent (JWT HR), citita de edge doar de acelasi utilizator
     const pr = rez(await erp(db, P.HR1, 'SELECT public.fn_portal_cont_pregateste(901, $1) AS r', [randomUUID()]))
     t(pr?.stare === 'rezervat' && /@teren[.]gazpet[.]ro$/.test(pr.email || ''), 'fn_portal_cont_pregateste (neschimbata) rezerva: ' + JSON.stringify(pr))
@@ -483,7 +546,7 @@ if (ruleaza('t1')) {
         'fn_portal_sesiune_stare')`)) === 0, 'teren executa in public doar E1 + F1a + cele 3 functii de sesiune')
   ok((await val(db, 'SELECT sms_activare FROM public.portal_setari')) === false, 'comutatorul SMS oprit la instalare')
   ok((await val(db, `SELECT count(*)::int FROM cron.job WHERE jobname = 'portal_cont_reconciliere' AND active IS FALSE`)) === 1, 'jobul creat dezactivat')
-  ok((await val(db, 'SELECT count(*)::int FROM public.portal_cont_baseline')) === (await val(db, 'SELECT count(*)::int FROM public.employees')), 'baseline = toate fisele la instalare')
+  ok((await val(db, 'SELECT count(*)::int FROM public.portal_cont_intentii')) === 0, 'fara backfill: nicio intentie la instalare')
   let e = null; try { await q(db, `DELETE FROM public.portal_acces_jurnal`) } catch (x) { e = x }
   ok(/PORTAL_AUDIT_APPEND_ONLY/.test(e?.message || ''), 'jurnalul de acces e append-only')
   // amprentele constantelor = corpurile (generatorul)
@@ -591,22 +654,31 @@ if (ruleaza('t5')) {
     ['login: dispozitiv revocat acceptat', "  ELSIF v_d.stare IS DISTINCT FROM 'activ' OR v_d.auth_user_id IS DISTINCT FROM v_uid THEN v_motiv := 'dispozitiv_revocat';\n", ''],
     ['sursa: plafonul ignorat', 'AND j.la > clock_timestamp() - interval \'1 hour\') < 30;', 'AND j.la > clock_timestamp() - interval \'1 hour\') < 3000;'],
     ['login: neeligibil acceptat', "  ELSIF public.fn_portal_cont_eligibil_server(v_uid) IS NOT TRUE THEN v_motiv := 'cont_neeligibil';\n", ''],
-    ['activare: codul expirat acceptat', '    IF r.expira_la > v_now\n       AND r.cod_sha256', '    IF true\n       AND r.cod_sha256'],
+    ['activare: codul expirat acceptat', '    IF r.expira_la > clock_timestamp()\n       AND r.cod_sha256', '    IF true\n       AND r.cod_sha256'],
     ['activare: dispozitive peste 2', 'IF v_n >= 2 THEN', 'IF v_n >= 3 THEN'],
     ['activare: blocarea contului (24 h) lipsa', "cod_blocat_pana_la = CASE WHEN c.cod_esecuri + 1 >= 5 THEN v_now + interval '24 hours' ELSE c.cod_blocat_pana_la END",
       'cod_blocat_pana_la = c.cod_blocat_pana_la'],
-    ['activare: codul SMS fara telefon', "  IF v_cod ~ '^[0-9]{6}$' AND v_tel IS NULL THEN RETURN c_refuz; END IF;\n", ''],
+    ['activare: codul SMS fara telefon / nelegat de numar', "AND (r.tip <> 'sms' OR (r.telefon_e164 = v_tel\n", "AND (true OR (r.telefon_e164 = v_tel\n"],
+    ['sms: codul nelegat de numarul catre care a plecat', "AND (r.tip <> 'sms' OR (r.telefon_e164 = v_tel\n", "AND (r.tip <> 'sms' OR (true\n"],
     ['activare: PIN slab acceptat dupa cod', '  IF public.fn_portal_pin_slab(p_pin, v_emp) THEN', '  IF false THEN'],
     ['activare: refuz neuniform', "    PERFORM public.fn_portal_jurnal('activare', 'necunoscut', NULL, NULL, NULL, NULL, p_sursa, NULL, NULL);\n    RETURN c_refuz;",
       "    PERFORM public.fn_portal_jurnal('activare', 'necunoscut', NULL, NULL, NULL, NULL, p_sursa, NULL, NULL);\n    RETURN '{\"ok\": false, \"necunoscut\": true}'::jsonb;"],
     ['sms: comutatorul ignorat', 'IF (SELECT s.sms_activare FROM public.portal_setari s WHERE s.id) IS NOT TRUE THEN', 'IF false THEN'],
-    ['sms: confirmarea ignorata', 'IF NOT EXISTS (SELECT 1 FROM public.portal_telefon_confirmat t WHERE', 'IF false AND NOT EXISTS (SELECT 1 FROM public.portal_telefon_confirmat t WHERE'],
-    ['sms: numarul schimbat acceptat', 'WHERE t.employee_id = v_emp AND t.telefon_e164 = v_tel)', 'WHERE t.employee_id = v_emp)'],
+    ['sms: confirmarea ignorata (emitere + consum)', 'RETURN EXISTS (SELECT 1 FROM public.portal_telefon_confirmat t WHERE t.employee_id = p_employee_id AND t.telefon_e164 = p_tel)\n     AND', 'RETURN true\n     AND'],
+    ['telefon: confirmarea nu se anuleaza la schimbare', '    DELETE FROM public.portal_telefon_confirmat WHERE employee_id = NEW.id;\n', ''],
+    ['sms: unicitatea numarului ignorata', '     AND NOT EXISTS (SELECT 1 FROM public.employees e2 WHERE e2.id <> p_employee_id AND e2.active IS TRUE\n                       AND public.fn_portal_telefon_e164(e2.telefon) = p_tel);', ';'],
     ['sms: limita 3 -> 4', 'IF v_n >= 3 THEN', 'IF v_n >= 4 THEN'],
     ['hr: propria fisa permisa', '  RETURN NOT EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = p_uid AND p.employee_id = p_employee_id);', '  RETURN true;'],
     ['hr: telefonul diferit confirmat', 'IF v_tel IS NULL OR v_tel IS DISTINCT FROM public.fn_portal_telefon_e164(v_fisa) THEN', 'IF v_tel IS NULL THEN'],
-    ['coada: trigger fara EXCEPTION', '    EXCEPTION WHEN OTHERS THEN\n      BEGIN\n        INSERT INTO public.notifications', '    EXCEPTION WHEN division_by_zero THEN\n      BEGIN\n        INSERT INTO public.notifications'],
+    ['coada: trigger fara EXCEPTION', '    EXCEPTION WHEN OTHERS THEN\n      v_err := coalesce(v_err, SQLSTATE);', '    EXCEPTION WHEN division_by_zero THEN\n      v_err := coalesce(v_err, SQLSTATE);'],
+    ['coada: intentia nu se scrie', "      INSERT INTO public.portal_cont_intentii (employee_id, activat_la) VALUES (NEW.id, clock_timestamp())\n      ON CONFLICT (employee_id) DO UPDATE SET activat_la = EXCLUDED.activat_la;\n", '      NULL;\n'],
+    ['coada: trigger cu WHEN (false)', 'ON public.employees\n  FOR EACH ROW EXECUTE FUNCTION public.fn_portal_cont_propune();', 'ON public.employees\n  FOR EACH ROW WHEN (false) EXECUTE FUNCTION public.fn_portal_cont_propune();'],
+    ['reconciliere: propunerea istorica ascunde intentia', "AND (q.stare = 'propus' OR q.creat_la >= i.activat_la))", ')'],
+    ['sursa: o intrare pe fiecare candidat', "      PERFORM public.fn_portal_jurnal('activare', 'gresit_cont', v_uid, NULL, NULL, NULL, NULL, NULL, NULL);", "      PERFORM public.fn_portal_jurnal('activare', 'gresit_cont', v_uid, NULL, NULL, NULL, p_sursa, NULL, NULL);"],
+    ['login: refuz de format fara bcrypt', "     OR public.fn_portal_nume_cheie(p_nume) IS NULL OR p_pin IS NULL OR p_pin !~ '^[0-9]{6}$' THEN\n    PERFORM public.fn_portal_bcrypt_fals(p_pin);\n", "     OR public.fn_portal_nume_cheie(p_nume) IS NULL OR p_pin IS NULL OR p_pin !~ '^[0-9]{6}$' THEN\n"],
     ['coada: propune si cu cont teren', '         AND NOT EXISTS (SELECT 1 FROM public.conturi_teren ct WHERE ct.employee_id = NEW.id) THEN', '         THEN'],
+    ['coada: stergerea fisei blocata', 'employee_id integer NOT NULL REFERENCES public.employees(id) ON DELETE CASCADE,',
+      'employee_id integer NOT NULL REFERENCES public.employees(id),'],
     ['reconciliere: inscrie propuneri', "    GET DIAGNOSTICS v_n = ROW_COUNT;\n  END IF;", "    GET DIAGNOSTICS v_n = ROW_COUNT;\n    INSERT INTO public.portal_cont_coada (employee_id, sursa) SELECT 902, 'angajat_nou' WHERE EXISTS (SELECT 1 FROM public.employees WHERE id = 902);\n  END IF;"],
     ['propunere: rezolvat fara cont', "  IF p_stare = 'rezolvat' AND NOT EXISTS (SELECT 1 FROM public.conturi_teren ct WHERE ct.employee_id = v_emp) THEN", "  IF false THEN"],
     ['creare_drept: alt utilizator', 'IF NOT FOUND OR r.cerut_de IS DISTINCT FROM v_uid THEN', 'IF NOT FOUND THEN'],
@@ -628,7 +700,7 @@ if (ruleaza('t5')) {
   let prinse = 0
   for (const [nume, de, cu] of M) {
     if (MIG.split(de).length !== 2) { ok(false, `mutant "${nume}": textul cautat nu apare exact o data`); continue }
-    const mut = MIG.replace(de, cu)
+    const mut = MIG.split(de).join(cu)   // split / join: textul de inlocuire poate contine $ (replace l-ar interpreta)
     let compAb = []
     try {
       const db = await bazaF1a(); await aplicaF1a(db); await db.exec(DATE_BAZA); await aplicaMig(db, fara(mut))
@@ -643,9 +715,23 @@ if (ruleaza('t5')) {
   console.log(`  mutanti prinsi: ${prinse}/${M.length}`)
 }
 
+// Mutantii de CONCURENTA (se vad doar cu doua sesiuni): fixture-ul PG17 se poate scrie cu unul dintre ei (--mutant <nume>), fara postconditii;
+// scripts/portal/test_f1c_concurenta_pg17.sh (F1C_MUTANT=<nume>) TREBUIE atunci sa pice pe scenariul lui.
+const MC = {
+  'sms: fara recitire dupa lock-uri': [["  IF NOT EXISTS (SELECT 1 FROM public.fn_portal_candidati(v_nume, v_tel, ARRAY[v_uid]) c) THEN", '  IF false THEN']],
+  'activare: ceasul de dinaintea lock-urilor': [['    IF r.expira_la > clock_timestamp()\n       AND r.cod_sha256', '    IF r.expira_la > now()\n       AND r.cod_sha256'],
+    ["   WHERE id = v_match.id AND stare = 'activ' AND expira_la > clock_timestamp();", "   WHERE id = v_match.id AND stare = 'activ' AND expira_la > now();"]]
+}
 if (process.argv.includes('--scrie-fixture')) {
   const f = arg('--scrie-fixture')
-  writeFileSync(f, fixturaPG(DATE_BAZA))
+  let mig = MIG
+  const nm = arg('--mutant')
+  if (nm) {
+    if (!MC[nm]) { console.log('mutant de concurenta necunoscut:', nm); process.exit(2) }
+    for (const [de, cu] of MC[nm]) { if (mig.split(de).length !== 2) { console.log('mutant: text negasit', de); process.exit(2) } mig = mig.split(de).join(cu) }
+    mig = mig.slice(0, mig.indexOf('-- --- 11. Postconditii'))
+  }
+  writeFileSync(f, fixturaPG(DATE_BAZA, mig))
   console.log('fixture PG17 scris in', f)
 }
 console.log(`\n${nrOk} OK, ${esec} NU`)

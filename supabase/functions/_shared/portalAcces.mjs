@@ -32,10 +32,16 @@ export function textSms(cod) {
   return `Cod activare portal Gazpet: ${cod}. Valabil 10 minute. Nu il spune nimanui.`
 }
 
+// IP-ul pentru plafonul pe sursa: DOAR din antete puse de infrastructura, nu de client. Prima valoare din x-forwarded-for o poate trimite
+// clientul (rotind-o ar ocoli plafonul) => se ia cf-connecting-ip (suprascris de proxy), altfel x-real-ip, altfel ULTIMA intrare din
+// x-forwarded-for (adaugata de proxy-ul cel mai apropiat). Antetul real al platformei se confirma la publicare (sonda), inainte de "da".
 export function ipDinCerere(req) {
-  const xff = req.headers.get('x-forwarded-for') || ''
-  const primul = xff.split(',')[0].trim()
-  return primul || req.headers.get('cf-connecting-ip') || 'necunoscut'
+  const cf = (req.headers.get('cf-connecting-ip') || '').trim()
+  if (cf) return cf
+  const xr = (req.headers.get('x-real-ip') || '').trim()
+  if (xr) return xr
+  const xff = (req.headers.get('x-forwarded-for') || '').split(',').map(s => s.trim()).filter(Boolean)
+  return xff.length ? xff[xff.length - 1] : 'necunoscut'
 }
 
 // HMAC-SHA256(ip) cu cheia din PORTAL_IP_HMAC_CHEIE, hex: IP-ul nu se păstrează nicăieri în clar (spec 7.9).
@@ -57,11 +63,14 @@ export function raspunsActivare(d) {
 function json(status, corp, cors) {
   return new Response(JSON.stringify(corp), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...cors } })
 }
+// CORS doar pentru originea aplicatiei (PORTAL_ORIGINE, lista separata prin virgula), cu antetele trimise de supabase-js
+// (functions.invoke: authorization, x-client-info, apikey, content-type). Alta origine = fara antete (browserul blocheaza).
+export const ANTETE_PERMISE = 'authorization, x-client-info, apikey, content-type'
 export function antetCors(req, env) {
   const permis = (env('PORTAL_ORIGINE') || '').split(',').map(s => s.trim()).filter(Boolean)
   const o = req.headers.get('origin') || ''
-  return permis.includes(o) ? { 'access-control-allow-origin': o, vary: 'origin', 'access-control-allow-headers': 'content-type',
-    'access-control-allow-methods': 'POST, OPTIONS' } : {}
+  return permis.includes(o) ? { 'access-control-allow-origin': o, vary: 'origin', 'access-control-allow-headers': ANTETE_PERMISE,
+    'access-control-allow-methods': 'POST, OPTIONS', 'access-control-max-age': '600' } : {}
 }
 
 // Sesiunea GoTrue a contului teren, fără parolă și fără mail: link magic generat cu API-ul admin, verificat imediat pe server.

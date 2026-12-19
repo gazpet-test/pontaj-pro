@@ -1,0 +1,86 @@
+// Test de ecran (jsdom + react-dom) pentru HR > „Conturi portal” (F1c): componenta REALĂ, clientul Supabase FALS (doar rpc), traseul clic -> RPC.
+// Fără jsdom suita PICĂ explicit (domObligatoriu), ca restul testelor de ecran.
+import { afterEach, it, expect, vi } from 'vitest'
+import HrConturiPortal from './HrConturiPortal.jsx'
+
+// clientul aplicatiei nu se foloseste (se injecteaza cel fals); orice apel pe el ar arunca
+vi.mock('./lib/supabase.js', () => ({ supabase: null }))
+import { domObligatoriu, monteaza, curataTot } from './restDecontat/restDecontat.testutil.jsx'
+
+afterEach(() => { curataTot() })
+const ok = data => ({ data, error: null, status: 200 })
+const rand = o => ({ employee_id: 1, nume: 'POPESCU ION', activ: true, eligibil: true, cont_erp: false, cont_stare: null, provisioning_stare: null,
+  propunere_id: null, propunere_sursa: null, propunere_versiune: null, propunere_la: null, telefon_stare: 'neconfirmat', telefon_final: '123',
+  pin_setat: false, pin_blocat_pana_la: null, cod_blocat_pana_la: null, cod_activ_tip: null, cod_activ_expira_la: null, dispozitive: [], ...o })
+function client(randuri, rpc = {}) {
+  const apeluri = []
+  return { apeluri, c: {
+    rpc: async (f, a) => {
+      apeluri.push([f, a])
+      if (f === 'fn_portal_conturi_lista') return a.p_dupa_id == null ? ok(randuri) : ok([])
+      const r = rpc[f]; return typeof r === 'function' ? r(a) : (r || { data: null, error: { message: 'x' }, status: 500 })
+    },
+    functions: { invoke: async () => { apeluri.push(['EDGE']); return { data: null, error: { context: { status: 503 } } } } }
+  } }
+}
+const toasturi = () => { const t = []; return { t, f: (m, k) => t.push([k, m]) } }
+
+domObligatoriu('HR > Conturi portal (jsdom + react-dom)', () => {
+  it('lista pe pagini; codul pe hartie apare O SINGURA DATA si dispare la inchidere; telefonul nu apare intreg', async () => {
+    const f = client([rand({ employee_id: 5, nume: 'ACTIV CONT', cont_stare: 'activ', telefon_stare: 'confirmat', telefon_final: '150' })],
+      { fn_portal_activare_emite: a => ok({ ok: true, tip: a.p_tip, cod: 'AB2CD-EF3GH', expira_la: new Date(Date.now() + 7 * 864e5).toISOString() }) })
+    const u = await monteaza(<HrConturiPortal client={f.c} showToast={() => {}} />)
+    await u.apasa(u.buton('Toate'))
+    await u.pana(() => u.text().includes('ACTIV CONT'))
+    expect(f.apeluri.filter(a => a[0] === 'fn_portal_conturi_lista').map(a => a[1].p_dupa_id)).toEqual([null, 5])
+    expect(u.text()).toContain('…150')
+    await u.apasa(u.buton('Cod pe hârtie'))
+    await u.pana(() => u.text().includes('AB2CD-EF3GH'))
+    expect(f.apeluri.find(a => a[0] === 'fn_portal_activare_emite')[1]).toEqual({ p_employee_id: 5, p_tip: 'hartie' })
+    await u.apasa(u.buton('Am dat codul, închide'))
+    expect(u.text()).not.toContain('AB2CD-EF3GH')
+  })
+
+  it('confirmarea telefonului: gol = nimic trimis; numarul tastat ajunge la RPC; numar diferit = mesajul serverului', async () => {
+    const tt = toasturi()
+    const f = client([rand({ employee_id: 7, nume: 'TEL NOU' })],
+      { fn_portal_telefon_confirma: a => (a.p_telefon === '0722 000 007' ? ok({ ok: true, confirmat: true }) : { data: null, error: { message: 'PORTAL_TELEFON_DIFERIT' }, status: 409 }) })
+    const u = await monteaza(<HrConturiPortal client={f.c} showToast={tt.f} />)
+    await u.apasa(u.buton('Toate'))
+    await u.pana(() => u.text().includes('TEL NOU'))
+    await u.apasa(u.buton('Confirmă telefonul'))
+    await u.apasa(u.buton('Confirmă'))
+    expect(f.apeluri.filter(a => a[0] === 'fn_portal_telefon_confirma').length).toBe(0)
+    await u.scrie(u.d.querySelector('input'), '0722 999 999')
+    await u.apasa(u.buton('Confirmă'))
+    expect(tt.t.at(-1)[1]).toMatch(/nu e cel din fișă/)
+    await u.scrie(u.d.querySelector('input'), '0722 000 007')
+    await u.apasa(u.buton('Confirmă'))
+    expect(f.apeluri.filter(a => a[0] === 'fn_portal_telefon_confirma').at(-1)[1]).toEqual({ p_employee_id: 7, p_telefon: '0722 000 007' })
+    await u.pana(() => !u.d.querySelector('input'))
+  })
+
+  it('resetarea cere motiv; „Creează” e dezactivat si nu cheama nimic; eroarea listei se vede (nu lista goala)', async () => {
+    const f = client([rand({ employee_id: 9, nume: 'RES ET', cont_stare: 'activ', pin_setat: true, dispozitive: [{ id: 'd1', creat_prin: 'qr', creat_la: null }] }),
+      rand({ employee_id: 10, nume: 'PROP NOU', propunere_id: 3, propunere_sursa: 'angajat_nou', propunere_versiune: 1 })],
+    { fn_portal_acces_reseteaza: ok({ ok: true }) })
+    const u = await monteaza(<HrConturiPortal client={f.c} showToast={() => {}} />)
+    await u.apasa(u.buton('Toate'))
+    await u.pana(() => u.text().includes('RES ET'))
+    await u.apasa(u.buton('Resetează accesul'))
+    await u.apasa(u.buton('Confirmă'))
+    expect(f.apeluri.filter(a => a[0] === 'fn_portal_acces_reseteaza').length).toBe(0)
+    await u.scrie(u.d.querySelector('textarea'), 'PIN uitat')
+    await u.apasa(u.buton('Confirmă'))
+    expect(f.apeluri.find(a => a[0] === 'fn_portal_acces_reseteaza')[1]).toEqual({ p_employee_id: 9, p_motiv: 'PIN uitat' })
+    const creeaza = u.buton('Creează cont')
+    expect(creeaza.disabled).toBe(true)
+    await u.apasa(creeaza)
+    expect(f.apeluri.some(a => a[0] === 'fn_portal_cont_pregateste' || a[0] === 'EDGE')).toBe(false)
+    curataTot()
+    const e = { rpc: async () => ({ data: null, error: { message: 'PORTAL_ACCESS_DENIED' }, status: 403 }) }
+    const u2 = await monteaza(<HrConturiPortal client={e} showToast={() => {}} />)
+    await u2.pana(() => u2.text().includes('Lista nu s-a putut încărca'))
+    expect(u2.text()).not.toContain('Nimic de afișat')
+  })
+})

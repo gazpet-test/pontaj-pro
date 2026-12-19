@@ -70,12 +70,14 @@ export const FILTRE = {
 }
 export const filtreaza = (randuri, f) => (FILTRE[f]?.stari ? randuri.filter(r => FILTRE[f].stari.includes(stareCont(r))) : randuri)
 
-// Ce acțiuni are o fișă (aceleași condiții ca serverul; serverul decide oricum).
-export function actiuni(r) {
+// Ce acțiuni are o fișă (aceleași condiții ca serverul; serverul decide oricum). areCheie = browserul acesta are cheia unei creări
+// începute pentru fișă (rezervarea proprie): „În creare” se poate CONTINUA cu aceeași cheie (aceeași rezervare), nu doar începe.
+export function actiuni(r, areCheie = false) {
   const s = stareCont(r)
   const contActiv = r?.cont_stare === 'activ' && r?.eligibil
   return {
-    creeaza: CREARE_ACTIVA && (s === 'propus' || s === 'fara_cont') && !!r?.eligibil,
+    creeaza: CREARE_ACTIVA && !!r?.eligibil && (s === 'propus' || s === 'fara_cont' || (s === 'in_creare' && areCheie)),
+    continua: s === 'in_creare' && areCheie,
     respinge: r?.propunere_id != null && s === 'propus',
     confirmaTelefon: !!r && r.telefon_stare !== 'lipsa' && r.telefon_stare !== 'invalid' && !r.cont_erp,
     codHartie: contActiv,
@@ -133,6 +135,9 @@ export function cheieCreare(stocare, employeeId, uuid = () => globalThis.crypto.
     const inapoi = JSON.parse(stocare.getItem(CHEIE_CREARE) || '{}')
     return inapoi[k] === nou ? nou : null
   } catch { return null }
+}
+export function areCheieCreare(stocare, employeeId) {
+  try { return typeof (JSON.parse(stocare.getItem(CHEIE_CREARE) || '{}') || {})[String(employeeId)] === 'string' } catch { return false }
 }
 export function stergeCheieCreare(stocare, employeeId) {
   try {

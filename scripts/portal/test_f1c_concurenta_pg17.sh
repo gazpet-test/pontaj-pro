@@ -107,7 +107,13 @@ asteaptaB() {
 rezultatB() { wait "$B_PID"; B_REZ="$(tr -d '\r' < "$D/B.out" | grep -v '^$' | grep -v '^set_config' | tail -n 1)"; B_STARE="$(tr -d '\r' < "$D/B.err" | sed -n 's/^B_STARE //p' | tail -n 1)"; }
 
 echo "0. cluster efemer + fixture-ul probei PGlite (F1a + date) + 20270306b ca runnerul"
-node "$ROOT/scripts/pglite/test_portal_f1c_local.mjs" --sectiune niciuna --scrie-fixture "$D/fixture.sql" > "$D/fixture.log" 2>&1
+if [ -n "${F1C_MUTANT:-}" ]; then
+  # proba mutantilor de CONCURENTA: migrarea cu mutantul (fara postconditii); scriptul TREBUIE sa pice pe scenariul mutantului
+  echo "     MUTANT DE CONCURENTA: $F1C_MUTANT (asteptat: cel putin un NU)"
+  node "$ROOT/scripts/pglite/test_portal_f1c_local.mjs" --sectiune niciuna --scrie-fixture "$D/fixture.sql" --mutant "$F1C_MUTANT" > "$D/fixture.log" 2>&1
+else
+  node "$ROOT/scripts/pglite/test_portal_f1c_local.mjs" --sectiune niciuna --scrie-fixture "$D/fixture.sql" > "$D/fixture.log" 2>&1
+fi
 ok $? "fixture-ul scris de proba PGlite (--scrie-fixture)"
 "$PG_BIN/initdb$EXE" -D "$DATA" -U postgres --auth=trust --encoding=UTF8 --locale="$LOCALE" >"$D/init.log" 2>&1 || { tail -5 "$D/init.log"; mediu 'initdb'; }
 OPT="-p $PORT -c listen_addresses=127.0.0.1"
@@ -253,6 +259,49 @@ pasA C9B 'ROLLBACK;'; egal 00000 "$A_STARE" "A ROLLBACK"
 egal "1|0" "$(q "SELECT (SELECT count(*) FROM public.employees WHERE id = 990) || '|' || (SELECT count(*) FROM public.portal_cont_coada WHERE employee_id = 990)")" "fisa scrisa, propunerea nu (coada era ocupata)"
 egal 1 "$(q "SELECT count(*) FROM public.notifications WHERE type = 'portal_cont_propunere_esuata' AND profile_id = '$OWN' AND message LIKE 'Fisa #990:%'")" "owner-ul alertat"
 egal 1 "$(q "SELECT (public.fn_portal_cont_reconciliere() ->> 'propuneri_lipsa')")" "reconcilierea vede propunerea pierduta"
+inchideA
+
+echo "C10. codul expira in timp ce activarea asteapta contul (ceasul se citeste DUPA lock-uri)"
+COD10="$(apel authenticated "$HR1" '' "SELECT public.fn_portal_activare_emite(121, 'qr')->>'cod'")"
+q "UPDATE public.portal_coduri_activare k SET expira_la = clock_timestamp() + interval '1500 milliseconds' FROM public.conturi_teren ct WHERE ct.auth_user_id = k.auth_user_id AND ct.employee_id = 121 AND k.stare = 'activ'" > /dev/null
+L2U="$(q "SELECT auth_user_id FROM public.conturi_teren WHERE employee_id = 121")"
+deschideA
+pasA C10A 'BEGIN;' "SELECT public.fn_portal_cont_login_blocheaza('$L2U');"
+egal 00000 "$A_STARE" "A tine contul (codul inca valabil)"
+pornesteB service_role '' '' "SELECT public.fn_portal_activare_confirma('LIM DOI', NULL, '$COD10', '$(hex 32)', '583920', '$(hex 32)')"
+asteaptaB; ok $? "activarea (cod inca valabil la pornire) ASTEAPTA contul"
+pasA C10B 'SELECT pg_sleep(2);' 'COMMIT;'; egal 00000 "$A_STARE" "A tine lock-ul peste expirare, apoi COMMIT"
+rezultatB; egal '{"ok": false}' "$B_REZ" "codul expirat in asteptare -> refuz"
+egal 0 "$(q "SELECT count(*) FROM public.portal_dispozitive WHERE auth_user_id = '$L2U'")" "niciun dispozitiv"
+inchideA
+
+echo "C11. cererea SMS vs schimbarea numarului din fisa (HR)"
+q "UPDATE public.portal_setari SET sms_activare = true" > /dev/null
+apel authenticated "$HR1" '' "SELECT public.fn_portal_telefon_confirma(153, '0722000153')" > /dev/null
+M3="$(q "SELECT auth_user_id FROM public.conturi_teren WHERE employee_id = 153")"
+deschideA
+pasA C11A 'BEGIN;' "UPDATE public.employees SET telefon = '0722000193' WHERE id = 153;"
+egal 00000 "$A_STARE" "A (HR) schimba numarul fisei si tine randul"
+pornesteB service_role '' '' "SELECT public.fn_portal_sms_cere('SMS TEL', '0722000153', '$(hex 32)')->>'trimite'"
+asteaptaB; ok $? "cererea SMS pe numarul vechi ASTEAPTA fisa"
+pasA C11B 'COMMIT;'; egal 00000 "$A_STARE" "A COMMIT"
+rezultatB; egal false "$B_REZ" "dupa lock: numarul nu mai e al fisei -> nimic trimis"
+egal 0 "$(q "SELECT count(*) FROM public.portal_coduri_activare WHERE auth_user_id = '$M3' AND tip = 'sms'")" "niciun cod SMS emis"
+egal 0 "$(q "SELECT count(*) FROM public.portal_telefon_confirmat WHERE employee_id = 153")" "confirmarea anulata de schimbarea numarului"
+inchideA
+
+echo "C12. cererea SMS vs redenumirea fisei (numarul si confirmarea raman; doar recitirea dupa lock prinde schimbarea)"
+apel authenticated "$HR1" '' "SELECT public.fn_portal_telefon_confirma(156, '0722000156')" > /dev/null
+M5="$(q "SELECT auth_user_id FROM public.conturi_teren WHERE employee_id = 156")"
+deschideA
+pasA C12A 'BEGIN;' "UPDATE public.employees SET name = 'SMS ALTUL' WHERE id = 156;"
+egal 00000 "$A_STARE" "A (HR) redenumeste fisa si tine randul"
+pornesteB service_role '' '' "SELECT public.fn_portal_sms_cere('SMS ABA', '0722000156', '$(hex 32)')->>'trimite'"
+asteaptaB; ok $? "cererea SMS pe numele vechi ASTEAPTA fisa"
+pasA C12B 'COMMIT;'; egal 00000 "$A_STARE" "A COMMIT"
+rezultatB; egal false "$B_REZ" "dupa lock: numele nu mai e al fisei -> nimic trimis"
+egal "0|1" "$(q "SELECT (SELECT count(*) FROM public.portal_coduri_activare WHERE auth_user_id = '$M5' AND tip = 'sms') || '|' || (SELECT count(*) FROM public.portal_telefon_confirmat WHERE employee_id = 156)")" "niciun cod SMS; confirmarea numarului ramasa (nu ea a oprit SMS-ul)"
+q "UPDATE public.portal_setari SET sms_activare = false" > /dev/null
 inchideA
 
 echo

@@ -12,7 +12,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import QRCode from 'qrcode'
 import { supabase } from './lib/supabase.js'
 import { toateConturile, stareCont, STARI_CONT, FILTRE, filtreaza, actiuni, TELEFON, etichetaTelefon, valideazaMotiv, mesaj, rezultat,
-  adresaActivare, expiraText, CREARE_ACTIVA, cheieCreare, stergeCheieCreare, rezultatEdge } from './portal/hrConturiLogica.js'
+  adresaActivare, expiraText, CREARE_ACTIVA, cheieCreare, stergeCheieCreare, rezultatEdge, areCheieCreare } from './portal/hrConturiLogica.js'
 
 const G = {
   surface:'#161B22', card:'#1C2128', card2:'#21262D', text:'#E6EDF3', muted:'#8B949E', dim:'#6E7681', border:'#30363D',
@@ -27,7 +27,10 @@ const CULORI = { green: G.green, yellow: G.yellow, orange: G.orange, red: G.red,
 const apel = async (p) => { try { return await p } catch (e) { return { data: null, error: e || new Error('RETEA'), status: 0 } } }
 const fmt = iso => (iso ? new Date(iso).toLocaleString('ro-RO', { timeZone: 'Europe/Bucharest', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—')
 
-export default function HrConturiPortal({ showToast }) {
+// client / stocare: injectabile pentru testul de ecran (src/HrConturiPortal.dom.test.jsx); implicit clientul aplicației și localStorage.
+export default function HrConturiPortal({ showToast, client = supabase, stocare = null }) {
+  // localStorage poate arunca (mod privat / origine opaca): fara depozit = fara cheie = crearea nu porneste (nimic trimis)
+  const depozit = () => { if (stocare) return stocare; try { return window.localStorage } catch { return null } }
   const [filtru, setFiltru] = useState('de_lucru')
   const [lista, setLista] = useState({ stare: 'incarcare', randuri: [] })
   const [busy, setBusy] = useState(null)
@@ -42,7 +45,7 @@ export default function HrConturiPortal({ showToast }) {
     const viu = () => viuRef.current && g === gen.current
     setLista(l => ({ stare: 'incarcare', randuri: l.randuri }))
     try {
-      const r = await toateConturile((dupa, lim) => apel(supabase.rpc('fn_portal_conturi_lista', { p_dupa_id: dupa, p_limita: lim })), viu)
+      const r = await toateConturile((dupa, lim) => apel(client.rpc('fn_portal_conturi_lista', { p_dupa_id: dupa, p_limita: lim })), viu)
       if (r === null || !viu()) return
       setLista({ stare: 'ok', randuri: r })
     } catch (e) { if (viu()) setLista({ stare: 'eroare', randuri: [], eroare: mesaj(e) }) }
@@ -64,33 +67,41 @@ export default function HrConturiPortal({ showToast }) {
     return rz === 'ok' ? res.data : null
   }
 
-  // Crearea (CREARE_ACTIVA): cheia per fișă păstrată ÎNAINTE de apel; fluxul existent rezervă (JWT HR), edge-ul creează și finalizează.
-  // Necunoscut = cheia rămâne (reîncercarea folosește aceeași rezervare); refuz cert = cheia se șterge.
+  // Crearea (CREARE_ACTIVA): cheia per fișă păstrată ÎNAINTE de apel; fluxul existent rezervă (JWT HR; aceeași cheie = aceeași rezervare),
+  // edge-ul creează și finalizează pe provisioning_id. Cheia se șterge DOAR la cont finalizat sau când rezervarea a fost refuzată cert
+  // (nimic rezervat); orice rezultat al edge-ului în afară de „finalizat” păstrează cheia: „Continuă crearea” reia aceeași rezervare.
   const creeaza = async (r) => {
     if (!CREARE_ACTIVA || busy) return
-    const cheie = cheieCreare(window.localStorage, r.employee_id)
+    const cheie = cheieCreare(depozit(), r.employee_id)
     if (!cheie) { showToast?.('Browserul nu poate păstra cheia cererii; nu s-a trimis nimic.', 'error'); return }
-    const rez = await actioneaza(`cre-${r.employee_id}`, supabase.rpc('fn_portal_cont_pregateste', { p_employee_id: r.employee_id, p_cheie: cheie }))
-    if (!rez?.provisioning_id) return
     setBusy(`cre-${r.employee_id}`)
-    const e = await apel(supabase.functions.invoke('portal-cont-creeaza', { body: { provisioning_id: rez.provisioning_id } }))
+    const p = await apel(client.rpc('fn_portal_cont_pregateste', { p_employee_id: r.employee_id, p_cheie: cheie }))
+    if (!viuRef.current) return
+    const rp = rezultat(p)
+    if (rp !== 'ok' || !p.data?.provisioning_id) {
+      setBusy(null)
+      if (rp === 'refuz') { stergeCheieCreare(depozit(), r.employee_id); showToast?.(mesaj(p.error), 'error') }
+      else showToast?.('Rezultat necunoscut la rezervare. Apasă din nou: se folosește aceeași cerere.', 'warning')
+      incarca()
+      return
+    }
+    const e = await apel(client.functions.invoke('portal-cont-creeaza', { body: { provisioning_id: p.data.provisioning_id } }))
     if (!viuRef.current) return
     setBusy(null)
     const rz = rezultatEdge(e)
     if (rz === 'ok') {
-      stergeCheieCreare(window.localStorage, r.employee_id)
-      if (r.propunere_id != null) await apel(supabase.rpc('fn_portal_propunere_inchide', { p_id: r.propunere_id, p_stare: 'rezolvat', p_motiv: null,
+      stergeCheieCreare(depozit(), r.employee_id)
+      if (r.propunere_id != null) await apel(client.rpc('fn_portal_propunere_inchide', { p_id: r.propunere_id, p_stare: 'rezolvat', p_motiv: null,
         p_versiune_asteptata: r.propunere_versiune }))
       showToast?.('Contul a fost creat. Urmează activarea pe telefon (cod).', 'success')
     } else if (rz === 'refuz') {
-      stergeCheieCreare(window.localStorage, r.employee_id)
-      showToast?.('Crearea a fost refuzată. Verifică fișa și reîncearcă.', 'error')
-    } else showToast?.('Rezultat necunoscut. Apasă din nou „Creează”: se continuă aceeași cerere, fără dublură.', 'warning')
+      showToast?.('Crearea a fost refuzată (rezervarea rămâne). Verifică fișa; „Continuă crearea” reia aceeași cerere.', 'error')
+    } else showToast?.('Rezultat necunoscut. Apasă „Continuă crearea”: se reia aceeași cerere, fără dublură.', 'warning')
     incarca()
   }
 
   const emiteCod = async (r, tip) => {
-    const d = await actioneaza(`cod-${r.employee_id}`, supabase.rpc('fn_portal_activare_emite', { p_employee_id: r.employee_id, p_tip: tip }))
+    const d = await actioneaza(`cod-${r.employee_id}`, client.rpc('fn_portal_activare_emite', { p_employee_id: r.employee_id, p_tip: tip }))
     if (!d?.cod) return
     let qr = null
     if (tip === 'qr') { try { qr = await QRCode.toDataURL(adresaActivare(window.location.origin, d.cod), { margin: 1, width: 240 }) } catch { qr = null } }
@@ -101,7 +112,7 @@ export default function HrConturiPortal({ showToast }) {
     if (!d) return
     if (d.tip === 'telefon') {
       if (!String(d.valoare || '').trim()) { showToast?.('Scrie numărul văzut pe telefon.', 'warning'); return }
-      const ok = await actioneaza(`tel-${d.rand.employee_id}`, supabase.rpc('fn_portal_telefon_confirma', { p_employee_id: d.rand.employee_id, p_telefon: d.valoare || '' }),
+      const ok = await actioneaza(`tel-${d.rand.employee_id}`, client.rpc('fn_portal_telefon_confirma', { p_employee_id: d.rand.employee_id, p_telefon: d.valoare || '' }),
         'Numărul a fost confirmat.')
       if (ok) setDialog(null)
       return
@@ -110,11 +121,11 @@ export default function HrConturiPortal({ showToast }) {
     if (err) { showToast?.(err, 'warning'); return }
     let ok = null
     if (d.actiune === 'reseteaza') ok = await actioneaza(`res-${d.rand.employee_id}`,
-      supabase.rpc('fn_portal_acces_reseteaza', { p_employee_id: d.rand.employee_id, p_motiv: d.valoare.trim() }), 'Accesul a fost resetat.')
+      client.rpc('fn_portal_acces_reseteaza', { p_employee_id: d.rand.employee_id, p_motiv: d.valoare.trim() }), 'Accesul a fost resetat.')
     else if (d.actiune === 'revoca') ok = await actioneaza(`rev-${d.dispozitiv}`,
-      supabase.rpc('fn_portal_dispozitiv_revoca', { p_dispozitiv: d.dispozitiv, p_motiv: d.valoare.trim() }), 'Dispozitivul a fost revocat.')
+      client.rpc('fn_portal_dispozitiv_revoca', { p_dispozitiv: d.dispozitiv, p_motiv: d.valoare.trim() }), 'Dispozitivul a fost revocat.')
     else if (d.actiune === 'respinge') ok = await actioneaza(`resp-${d.rand.employee_id}`,
-      supabase.rpc('fn_portal_propunere_inchide', { p_id: d.rand.propunere_id, p_stare: 'respins', p_motiv: d.valoare.trim(),
+      client.rpc('fn_portal_propunere_inchide', { p_id: d.rand.propunere_id, p_stare: 'respins', p_motiv: d.valoare.trim(),
         p_versiune_asteptata: d.rand.propunere_versiune }), 'Propunerea a fost închisă.')
     if (ok) setDialog(null)
   }
@@ -137,7 +148,7 @@ export default function HrConturiPortal({ showToast }) {
       {lista.stare === 'incarcare' && lista.randuri.length === 0 && <div style={{ color:G.muted, fontSize:13 }}>Se încarcă…</div>}
       {lista.stare === 'ok' && randuri.length === 0 && <div style={{ color:G.muted, fontSize:13 }}>Nimic de afișat pentru filtrul ales.</div>}
       {randuri.map(r => {
-        const s = stareCont(r), a = actiuni(r), st = STARI_CONT[s], tel = TELEFON[r.telefon_stare]
+        const s = stareCont(r), a = actiuni(r, areCheieCreare(depozit(), r.employee_id)), st = STARI_CONT[s], tel = TELEFON[r.telefon_stare]
         return (
           <div key={r.employee_id} style={{ background:G.card, border:`1px solid ${G.border}`, borderRadius:10, padding:12, display:'flex', flexDirection:'column', gap:6 }}>
             <div style={{ display:'flex', gap:8, alignItems:'center', flexWrap:'wrap' }}>
@@ -159,8 +170,8 @@ export default function HrConturiPortal({ showToast }) {
               </div>
             ))}
             <div style={{ display:'flex', gap:6, flexWrap:'wrap' }}>
-              {(s === 'propus' || s === 'fara_cont') && <button disabled={!a.creeaza || !!busy} onClick={() => creeaza(r)} title={CREARE_ACTIVA ? '' : 'Se activează după aprobare'}
-                style={{ ...S.btnP, opacity: a.creeaza ? 1 : 0.45, cursor: a.creeaza ? 'pointer' : 'not-allowed' }}>Creează cont</button>}
+              {(s === 'propus' || s === 'fara_cont' || a.continua) && <button disabled={!a.creeaza || !!busy} onClick={() => creeaza(r)} title={CREARE_ACTIVA ? '' : 'Se activează după aprobare'}
+                style={{ ...S.btnP, opacity: a.creeaza ? 1 : 0.45, cursor: a.creeaza ? 'pointer' : 'not-allowed' }}>{a.continua ? 'Continuă crearea' : 'Creează cont'}</button>}
               {a.respinge && <button disabled={!!busy} onClick={() => setDialog({ tip: 'motiv', actiune: 'respinge', rand: r, valoare: '' })} style={S.btnS}>Nu crea (motiv)</button>}
               {a.confirmaTelefon && r.telefon_stare !== 'confirmat' && <button disabled={!!busy} onClick={() => setDialog({ tip: 'telefon', rand: r, valoare: '' })} style={S.btnS}>Confirmă telefonul</button>}
               {a.codHartie && <button disabled={!!busy} onClick={() => emiteCod(r, 'hartie')} style={S.btnS}>Cod pe hârtie</button>}

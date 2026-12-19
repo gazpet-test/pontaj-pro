@@ -30,13 +30,17 @@ describe('portal-acces: porti si raspunsuri uniforme', () => {
     expect((await corp(await trateaza(cerere({ actiune: 'login' }), { ...deps(sbFals({})), env: env({ PORTAL_ACCES_ACTIV: undefined }) }))).status).toBe(503)
     expect((await corp(await trateaza(cerere({ actiune: 'login' }), { ...deps(sbFals({})), env: env({ PORTAL_IP_HMAC_CHEIE: 'scurt' }) }))).json.eroare).toBe('configurare')
   })
-  it('sursa = HMAC pe primul IP din x-forwarded-for, trimisa la RPC (IP-ul nu pleaca in clar)', async () => {
+  it('sursa = HMAC pe IP-ul pus de infrastructura (nu prima valoare din x-forwarded-for, pe care o alege clientul)', async () => {
     const sb = sbFals({ fn_portal_login: { data: { ok: false }, error: null } })
-    await trateaza(cerere({ actiune: 'login', dispozitiv_id: 'x', cheie: 'y', nume: 'A B', pin: '123456' }), deps(sb))
-    const p = sb.apeluri[0][1]
-    expect(p.p_sursa).toBe(await hmacSursa('10.1.2.3', CHEIE))
-    expect(p.p_sursa).toMatch(/^[0-9a-f]{64}$/)
-    expect(JSON.stringify(sb.apeluri)).not.toContain('10.1.2.3')
+    const c = { actiune: 'login', dispozitiv_id: 'x', cheie: 'y', nume: 'A B', pin: '123456' }
+    await trateaza(cerere(c), deps(sb))
+    expect(sb.apeluri[0][1].p_sursa).toBe(await hmacSursa('10.0.0.1', CHEIE))
+    await trateaza(cerere(c, { 'x-forwarded-for': '1.1.1.1, 10.0.0.1' }), deps(sb))
+    expect(sb.apeluri[1][1].p_sursa).toBe(sb.apeluri[0][1].p_sursa)
+    await trateaza(cerere(c, { 'cf-connecting-ip': '203.0.113.9' }), deps(sb))
+    expect(sb.apeluri[2][1].p_sursa).toBe(await hmacSursa('203.0.113.9', CHEIE))
+    expect(sb.apeluri[0][1].p_sursa).toMatch(/^[0-9a-f]{64}$/)
+    expect(JSON.stringify(sb.apeluri)).not.toMatch(/10\.0\.0\.1|203\.0\.113\.9/)
   })
   it('refuzul de login: exact {ok:false}, durata minima atinsa', async () => {
     const d = deps(sbFals({ fn_portal_login: { data: { ok: false }, error: null } }))
@@ -111,6 +115,20 @@ describe('portal-cont-creeaza: poarta de rol in cod si reconcilierea pe provisio
         rpc: async (f, p) => { ap.push(['s', f, p]); return finalizeaza } }
     } }
   }
+  it('CORS (apel din browserul HR prin functions.invoke): preflight + antete pe toate raspunsurile, doar pentru originea aplicatiei', async () => {
+    const f = fals({ drept: stari('finalizat') })
+    const env = k => ({ PORTAL_CONT_CREARE_ACTIV: 'da', PORTAL_ORIGINE: 'https://app.test' })[k]
+    const pre = await trateazaCreare(new Request('https://edge.test/x', { method: 'OPTIONS', headers: { origin: 'https://app.test' } }), { ...f.deps, env })
+    expect(pre.status).toBe(204)
+    expect(pre.headers.get('access-control-allow-origin')).toBe('https://app.test')
+    expect(pre.headers.get('access-control-allow-headers')).toMatch(/authorization.*x-client-info.*apikey.*content-type/)
+    const post = await trateazaCreare(new Request('https://edge.test/x', { method: 'POST', headers: { origin: 'https://app.test', authorization: 'Bearer J',
+      'content-type': 'application/json' }, body: JSON.stringify({ provisioning_id: PID }) }), { ...f.deps, env })
+    expect(post.status).toBe(200)
+    expect(post.headers.get('access-control-allow-origin')).toBe('https://app.test')
+    const strain = await trateazaCreare(new Request('https://edge.test/x', { method: 'OPTIONS', headers: { origin: 'https://rau.test' } }), { ...f.deps, env })
+    expect(strain.headers.get('access-control-allow-origin')).toBe(null)
+  })
   it('inert fara comutator; fara JWT = 401; provisioning_id invalid = 400', async () => {
     const f = fals({ drept: stari('rezervat') })
     expect((await trateazaCreare(req({ provisioning_id: PID }), { ...f.deps, env: () => undefined })).status).toBe(503)

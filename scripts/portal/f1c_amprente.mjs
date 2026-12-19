@@ -25,10 +25,20 @@ for (const s of lista) {
   out[s] = r.m
 }
 const json = '{' + Object.keys(out).sort().map(k => `"${k}":"${out[k]}"`).join(',\n    ') + '}'
+// structura tabelelor F1c (aceeasi expresie ca in poarta, cu search_path-ul portii)
+const tabele = bloc.slice(bloc.indexOf('c_tabele')).match(/'portal_[a-z_]+'/g).map(s => s.slice(1, -1))
+await db.exec('SET search_path = public, pg_temp')
+const struct = (await db.query(`SELECT md5(coalesce(string_agg(x.d, '|' ORDER BY x.d COLLATE "C"), '')) AS m
+  FROM (SELECT 'c:' || co.conrelid::regclass::text || '.' || co.conname || '=' || pg_get_constraintdef(co.oid) AS d FROM pg_constraint co
+         WHERE co.conrelid IN (SELECT c.oid FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relname = ANY ($1::text[]))
+        UNION ALL
+        SELECT 'i:' || pg_get_indexdef(ix.indexrelid) FROM pg_index ix
+         WHERE ix.indrelid IN (SELECT c.oid FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relname = ANY ($1::text[]))) x`, [tabele])).rows[0].m
 const a = mig.indexOf('  -- C_AMPRENTE_F1C inceput\n'), b = mig.indexOf('  -- C_AMPRENTE_F1C sfarsit')
-const nou = mig.slice(0, a) + `  -- C_AMPRENTE_F1C inceput\n  c_amprente CONSTANT jsonb := '${json}'::jsonb;\n` + mig.slice(b)
+let nou = mig.slice(0, a) + `  -- C_AMPRENTE_F1C inceput\n  c_amprente CONSTANT jsonb := '${json}'::jsonb;\n` + mig.slice(b)
+nou = nou.replace(/  c_structura CONSTANT text := '[^']*';/, `  c_structura CONSTANT text := '${struct}';`)
 if (process.argv.includes('--verifica')) {
-  console.log(nou === mig ? `OK ${Object.keys(out).length} amprente = constantele din migrare` : 'DIFERENTA: constantele C_AMPRENTE_F1C nu corespund corpurilor')
+  console.log(nou === mig ? `OK ${Object.keys(out).length} amprente + structura (${tabele.length} tabele) = constantele din migrare` : 'DIFERENTA: constantele C_AMPRENTE_F1C / C_STRUCTURA_F1C nu corespund')
   process.exit(nou === mig ? 0 : 1)
 }
 writeFileSync(F, nou)

@@ -13,7 +13,7 @@
 --     QR 10 min, hartie 7 zile; consum atomic; un cod activ pe canal), portal_sms_trimiteri (de_trimis -> trimis / esuat / necunoscut),
 --     portal_sesiuni (tichet unic 2 min -> sesiunea GoTrue legata prin session_id din JWT; TTL ABSOLUT 15 min de la verificarea PIN-ului),
 --     portal_acces_jurnal (append-only: fiecare incercare, limitele se numara din el), portal_cont_coada (propuneri de cont) +
---     portal_cont_baseline (fisele existente la instalare: fara backfill, reconcilierea nu le raporteaza).
+--     portal_cont_intentii (ultima activare a fisei DUPA instalare; fara backfill: fisele de la instalare nu sunt raportate).
 --   * fn_portal_angajat_curent (F1a, punctul unic de identitate) primeste poarta de sesiune: auth.uid() + session_id din JWT + sesiune
 --     nerevocata, pornita, neexpirata, pe versiunea curenta a contului, dispozitiv activ. Restul corpului NESCHIMBAT.
 --   * RPC-uri: server (EXECUTE doar service_role, rolul verificat si in corp - exceptia L08 pentru edge): fn_portal_login,
@@ -37,10 +37,11 @@
 --   dispozitiv -> dispozitiv revocat (reactivare prin HR); coduri: 5 gresite -> codul blocat + contul blocat la activare 24 h (HR emite
 --   din nou); SMS: 3 / 24 h / cont, doar numar confirmat si unic intre fisele active (altfel calea C).
 -- Ordinea lock-urilor (L06), aceeasi pe toate caile care scriu:
---   advisory 'portal.sursa:<hmac>' -> [employees FOR SHARE, doar la confirmarea telefonului] -> conturi_teren (KEY SHARE, prin FK la
+--   advisory 'portal.sursa:<hmac>' -> employees FOR SHARE (fisele candidatilor ORDER BY id; la confirmarea telefonului fisa) -> conturi_teren (KEY SHARE, prin FK la
 --   crearea randului de login) -> portal_conturi_login FOR UPDATE (conturile in ordinea auth_user_id) -> portal_dispozitive FOR UPDATE
 --   (ORDER BY id) -> portal_coduri_activare FOR UPDATE (ORDER BY id) -> portal_sesiuni (UPDATE) -> portal_sms_trimiteri -> portal_acces_jurnal
---   (INSERT). Coada: employees (randul scris de HR) -> portal_cont_coada. Nicio cale nu ia un lock in ordine inversa.
+--   (INSERT). Trigger-ele pe employees: randul scris de HR -> portal_cont_intentii / portal_cont_coada / portal_telefon_confirmat. Nicio cale nu
+--   ia un lock in ordine inversa (nimic nu blocheaza un rand de cont si apoi o fisa).
 -- Fisa de securitate a-e (automatizari noi: trigger-ul de propunere, jobul de reconciliere; edge-urile au fisa lor in
 --   docs/portal_angajat/F1C_RAPORT.md): (a) citesc numele / telefonul / codul / PIN-ul tastate de angajat (continut extern = DATE),
 --   fisa din BD; (b) scriu doar tabelele portalului, jurnalul, notificari INTERNE catre owner (fara mail / SMS din BD; SMS-ul il trimite
@@ -71,15 +72,16 @@ DECLARE v text;
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relname IN ('portal_setari', 'portal_telefon_confirmat',
           'portal_conturi_login', 'portal_dispozitive', 'portal_coduri_activare', 'portal_sms_trimiteri', 'portal_sesiuni', 'portal_acces_jurnal',
-          'portal_cont_coada', 'portal_cont_baseline'))
+          'portal_cont_coada', 'portal_cont_intentii'))
      OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('fn_portal_nume_cheie', 'fn_portal_telefon_e164',
           'fn_portal_pin_slab', 'fn_portal_cont_eligibil_server', 'fn_portal_rol_server', 'fn_portal_sursa_admite', 'fn_portal_cont_login_blocheaza',
-          'fn_portal_cod_nou', 'fn_portal_bcrypt_fals', 'fn_portal_jurnal', 'fn_portal_jwt_sesiune', 'fn_portal_sesiune_valida', 'fn_portal_hr_poate',
+          'fn_portal_cod_nou', 'fn_portal_bcrypt_fals', 'fn_portal_jurnal', 'fn_portal_jwt_sesiune', 'fn_portal_sesiune_valida', 'fn_portal_hr_poate', 'fn_portal_telefon_valabil', 'fn_portal_candidati', 'fn_portal_telefon_schimbat',
           'fn_portal_login', 'fn_portal_activare_confirma', 'fn_portal_sms_cere', 'fn_portal_sms_rezultat', 'fn_portal_sesiune_porneste',
           'fn_portal_sesiune_inchide', 'fn_portal_sesiune_stare', 'fn_portal_conturi_lista', 'fn_portal_activare_emite', 'fn_portal_telefon_confirma',
           'fn_portal_dispozitiv_revoca', 'fn_portal_acces_reseteaza', 'fn_portal_propunere_inchide', 'fn_portal_cont_creare_drept',
           'fn_portal_cont_propune', 'fn_portal_cont_reconciliere', 'fn_portal_porti_lipsa_f1c'))
-     OR EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = to_regclass('public.employees') AND t.tgname = 'trg_portal_cont_propune') THEN
+     OR EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = to_regclass('public.employees')
+                  AND t.tgname IN ('trg_portal_cont_propune', 'trg_portal_telefon_schimbat')) THEN
     RAISE EXCEPTION '20270306b: obiectele F1c exista deja (aplicata?)';
   END IF;
   IF to_regclass('public.employees') IS NULL OR to_regclass('public.profiles') IS NULL OR to_regclass('public.conturi_teren') IS NULL
@@ -165,14 +167,16 @@ CREATE TABLE public.portal_setari (
   instalat_la timestamptz NOT NULL DEFAULT now()
 );
 INSERT INTO public.portal_setari (id) VALUES (true);
--- fisele existente la instalare (fara backfill: reconcilierea nu le raporteaza ca propuneri lipsa; activ = starea la instalare)
-CREATE TABLE public.portal_cont_baseline (
-  employee_id integer PRIMARY KEY,
-  activ boolean NOT NULL
+-- intentiile de cont (spec 6.1): ultima activare a fisei (INSERT activ / activ fals -> adevarat) DUPA instalare, scrisa de trigger separat de
+-- propunere; reconcilierea cauta intentiile fara propunere ulterioara. Fara backfill: fisele de la instalare nu au intentie (nu sunt raportate).
+CREATE TABLE public.portal_cont_intentii (
+  employee_id integer PRIMARY KEY REFERENCES public.employees(id) ON DELETE CASCADE,
+  activat_la timestamptz NOT NULL
 );
-INSERT INTO public.portal_cont_baseline (employee_id, activ) SELECT e.id, e.active IS TRUE FROM public.employees e;
+-- ON DELETE CASCADE (si la coada): date derivate din fisa; stergerea unei fise (ex. creata gresit) nu trebuie blocata de portal.
+-- Ordinea: randul fisei (DELETE) -> randurile derivate, aceeasi ca la confirmare (employees FOR SHARE -> confirmarea).
 CREATE TABLE public.portal_telefon_confirmat (
-  employee_id integer PRIMARY KEY REFERENCES public.employees(id),
+  employee_id integer PRIMARY KEY REFERENCES public.employees(id) ON DELETE CASCADE,
   telefon_e164 text NOT NULL CONSTRAINT portal_telefon_confirmat_e164_ck CHECK (telefon_e164 ~ '^[+]407[0-9]{8}$'),
   confirmat_de uuid NOT NULL,
   confirmat_la timestamptz NOT NULL DEFAULT clock_timestamp()
@@ -217,7 +221,9 @@ CREATE TABLE public.portal_coduri_activare (
   incercari_gresite integer NOT NULL DEFAULT 0 CONSTRAINT portal_coduri_activare_incercari_ck CHECK (incercari_gresite BETWEEN 0 AND 5),
   consumat_la timestamptz,
   dispozitiv_id uuid REFERENCES public.portal_dispozitive(id),
-  CONSTRAINT portal_coduri_activare_emis_ck CHECK ((tip = 'sms') = (emis_de IS NULL)),
+  -- codul SMS e legat de numarul catre care a plecat: la consum numarul tastat = acesta = numarul (confirmat, unic) de ACUM al fisei
+  telefon_e164 text CONSTRAINT portal_coduri_activare_e164_ck CHECK (telefon_e164 IS NULL OR telefon_e164 ~ '^[+]407[0-9]{8}$'),
+  CONSTRAINT portal_coduri_activare_emis_ck CHECK ((tip = 'sms') = (emis_de IS NULL) AND (tip = 'sms') = (telefon_e164 IS NOT NULL)),
   CONSTRAINT portal_coduri_activare_consum_ck CHECK ((stare = 'consumat') = (consumat_la IS NOT NULL) AND (consumat_la IS NULL) = (dispozitiv_id IS NULL)),
   CONSTRAINT portal_coduri_activare_expira_ck CHECK (expira_la > emis_la AND expira_la <= emis_la + interval '7 days')
 );
@@ -274,7 +280,7 @@ CREATE TRIGGER portal_acces_jurnal_imuabil BEFORE UPDATE OR DELETE OR TRUNCATE O
   FOR EACH STATEMENT EXECUTE FUNCTION public.fn_conturi_jurnal_imuabil();
 CREATE TABLE public.portal_cont_coada (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  employee_id integer NOT NULL REFERENCES public.employees(id),
+  employee_id integer NOT NULL REFERENCES public.employees(id) ON DELETE CASCADE,
   sursa text NOT NULL CONSTRAINT portal_cont_coada_sursa_ck CHECK (sursa IN ('angajat_nou', 'reactivare')),
   stare text NOT NULL DEFAULT 'propus' CONSTRAINT portal_cont_coada_stare_ck CHECK (stare IN ('propus', 'rezolvat', 'respins')),
   versiune integer NOT NULL DEFAULT 1 CONSTRAINT portal_cont_coada_versiune_ck CHECK (versiune >= 1),
@@ -289,7 +295,7 @@ CREATE TABLE public.portal_cont_coada (
 CREATE UNIQUE INDEX portal_cont_coada_propus_unic ON public.portal_cont_coada (employee_id) WHERE stare = 'propus';
 
 ALTER TABLE public.portal_setari ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.portal_cont_baseline ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.portal_cont_intentii ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.portal_telefon_confirmat ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.portal_conturi_login ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.portal_dispozitive ENABLE ROW LEVEL SECURITY;
@@ -298,7 +304,7 @@ ALTER TABLE public.portal_sms_trimiteri ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.portal_sesiuni ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.portal_acces_jurnal ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.portal_cont_coada ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON public.portal_setari, public.portal_cont_baseline, public.portal_telefon_confirmat, public.portal_conturi_login,
+REVOKE ALL ON public.portal_setari, public.portal_cont_intentii, public.portal_telefon_confirmat, public.portal_conturi_login,
   public.portal_dispozitive, public.portal_coduri_activare, public.portal_sms_trimiteri, public.portal_sesiuni, public.portal_acces_jurnal,
   public.portal_cont_coada FROM PUBLIC, anon, authenticated, service_role, teren;
 REVOKE ALL ON SEQUENCE public.portal_coduri_activare_id_seq, public.portal_sms_trimiteri_id_seq, public.portal_sesiuni_id_seq,
@@ -511,6 +517,7 @@ BEGIN
   IF public.fn_portal_rol_server() IS NOT TRUE THEN RAISE EXCEPTION 'PORTAL_ACCESS_DENIED' USING ERRCODE = '42501'; END IF;
   IF p_sursa IS NULL OR p_sursa !~ '^[0-9a-f]{64}$' OR p_dispozitiv IS NULL OR p_cheie IS NULL OR p_cheie !~ '^[0-9a-f]{64}$'
      OR public.fn_portal_nume_cheie(p_nume) IS NULL OR p_pin IS NULL OR p_pin !~ '^[0-9]{6}$' THEN
+    PERFORM public.fn_portal_bcrypt_fals(p_pin);
     RETURN c_refuz;
   END IF;
   -- ordinea (L06): sursa -> contul -> dispozitivul
@@ -556,7 +563,8 @@ BEGIN
        WHERE id = p_dispozitiv AND stare = 'activ';
       UPDATE public.portal_sesiuni SET revocata_la = v_now, revocata_motiv = 'dispozitiv_revocat'
        WHERE dispozitiv_id = p_dispozitiv AND revocata_la IS NULL;
-      PERFORM public.fn_portal_jurnal('login', 'dispozitiv_revocat_10_24h', v_uid, NULL, p_dispozitiv, NULL, p_sursa, NULL, NULL);
+      -- fara sursa: plafonul pe sursa numara exact O intrare pe cerere
+      PERFORM public.fn_portal_jurnal('login', 'dispozitiv_revocat_10_24h', v_uid, NULL, p_dispozitiv, NULL, NULL, NULL, NULL);
     END IF;
     RETURN c_refuz;
   END IF;
@@ -574,54 +582,80 @@ BEGIN
   RETURN jsonb_build_object('ok', true, 'auth_user_id', v_uid, 'email', v_email, 'tichet', v_tichet, 'expira_la', v_now + interval '15 minutes');
 END $fn$;
 
+-- Valabilitatea numarului pentru calea B (o singura definitie, L19; la emiterea SMS si la consumul codului SMS): numarul e confirmat fata
+-- in fata pe fisa (confirmarea dispare la orice schimbare a numarului din fisa: trg_portal_telefon_schimbat) si e unic intre fisele active.
+-- Faptul ca numarul tastat e numarul de ACUM al fisei il impune selectia candidatilor (refacuta dupa lock-uri).
+CREATE FUNCTION public.fn_portal_telefon_valabil(p_employee_id integer, p_tel text) RETURNS boolean
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
+BEGIN
+  IF p_employee_id IS NULL OR p_tel IS NULL THEN RETURN false; END IF;
+  RETURN EXISTS (SELECT 1 FROM public.portal_telefon_confirmat t WHERE t.employee_id = p_employee_id AND t.telefon_e164 = p_tel)
+     AND NOT EXISTS (SELECT 1 FROM public.employees e2 WHERE e2.id <> p_employee_id AND e2.active IS TRUE
+                       AND public.fn_portal_telefon_e164(e2.telefon) = p_tel);
+END $fn$;
+
+-- Candidatii unei cereri anonime (activare / SMS): conturile teren active si eligibile ale fiselor cu acelasi nume (si acelasi numar de ACUM,
+-- daca e dat). p_dintre: restrange la un set deja ales (recitirea dupa lock-uri). Rezultat ordonat dupa auth_user_id (ordinea lock-urilor).
+CREATE FUNCTION public.fn_portal_candidati(p_nume text, p_tel text, p_dintre uuid[]) RETURNS TABLE(auth_user_id uuid, employee_id integer)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
+BEGIN
+  RETURN QUERY
+  SELECT ct.auth_user_id, ct.employee_id FROM public.conturi_teren ct JOIN public.employees e ON e.id = ct.employee_id
+   WHERE ct.stare = 'activ' AND public.fn_portal_nume_cheie(e.name) = p_nume
+     AND (p_tel IS NULL OR public.fn_portal_telefon_e164(e.telefon) = p_tel)
+     AND (p_dintre IS NULL OR ct.auth_user_id = ANY (p_dintre))
+     AND public.fn_portal_cont_eligibil_server(ct.auth_user_id) IS TRUE
+   ORDER BY ct.auth_user_id;
+END $fn$;
+
 -- Activarea unui dispozitiv (B: nume + telefon + cod SMS; C: nume + cod de pe hartie / QR) + alegerea PIN-ului.
--- Candidatii = conturile teren eligibile ale fiselor cu acelasi nume (si acelasi telefon, la B); codul se cauta DOAR printre codurile lor
--- active (hash pe cont + cod). Exact o potrivire => consum atomic + dispozitiv nou (max 2) + PIN bcrypt + sesiunile vechi revocate.
--- Orice alta situatie = o incercare gresita pe fiecare candidat (5 => codul blocat, activarea contului blocata 24 h) si {"ok": false}.
--- Raspunsurile distincte (pin_slab, dispozitive_maxim) apar DOAR dupa un cod valid (nu se pot folosi la enumerare); codul nu se consuma.
+-- Candidatii = fn_portal_candidati; codul se cauta DOAR printre codurile lor active (hash pe cont + cod). Lock-uri: fisele candidatilor
+-- (FOR SHARE, ORDER BY id) -> conturile (ORDER BY auth_user_id) -> codurile (ORDER BY id); DUPA lock-uri: ceasul, candidatii recititi, expirarea,
+-- la codul SMS legatura cu numarul (codul a plecat catre numarul tastat, care e acum confirmat si unic). Exact o potrivire => consum atomic
+-- (CAS pe stare + expirare) + dispozitiv nou (max 2) + PIN bcrypt + sesiunile vechi revocate. Altfel = o incercare gresita pe fiecare
+-- candidat (5 => codul blocat, activarea contului blocata 24 h) si {"ok": false}. Raspunsurile distincte (pin_slab, dispozitive_maxim) apar
+-- DOAR dupa un cod valid; codul nu se consuma. Fiecare refuz trece printr-un calcul bcrypt. Plafonul pe sursa: O intrare pe cerere.
 CREATE FUNCTION public.fn_portal_activare_confirma(p_nume text, p_telefon text, p_cod text, p_cheie text, p_pin text, p_sursa text) RETURNS jsonb
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
 DECLARE
   c_refuz CONSTANT jsonb := '{"ok": false}';
   v_cod text := upper(regexp_replace(coalesce(p_cod, ''), '[^0-9A-Za-z]', '', 'g'));
-  v_nume text := public.fn_portal_nume_cheie(p_nume); v_tel text; v_now timestamptz; v_cand uuid[]; v_uid uuid; r record;
+  v_nume text := public.fn_portal_nume_cheie(p_nume); v_tel text; v_now timestamptz; v_cand uuid[]; v_emps integer[]; v_uid uuid; r record;
   v_match public.portal_coduri_activare%ROWTYPE; v_nmatch integer := 0; v_emp integer; v_n integer; v_dev uuid;
 BEGIN
   IF public.fn_portal_rol_server() IS NOT TRUE THEN RAISE EXCEPTION 'PORTAL_ACCESS_DENIED' USING ERRCODE = '42501'; END IF;
+  IF p_telefon IS NOT NULL THEN v_tel := public.fn_portal_telefon_e164(p_telefon); END IF;
   IF p_sursa IS NULL OR p_sursa !~ '^[0-9a-f]{64}$' OR p_cheie IS NULL OR p_cheie !~ '^[0-9a-f]{64}$' OR v_nume IS NULL
-     OR p_pin IS NULL OR p_pin !~ '^[0-9]{6}$' OR v_cod !~ '^([0-9]{6}|[2-9A-HJKMNP-Z]{10}|[2-9A-HJKMNP-Z]{24})$' THEN
+     OR p_pin IS NULL OR p_pin !~ '^[0-9]{6}$' OR v_cod !~ '^([0-9]{6}|[2-9A-HJKMNP-Z]{10}|[2-9A-HJKMNP-Z]{24})$'
+     OR (p_telefon IS NOT NULL AND v_tel IS NULL) THEN
+    PERFORM public.fn_portal_bcrypt_fals(p_pin);
     RETURN c_refuz;
   END IF;
-  IF p_telefon IS NOT NULL THEN
-    v_tel := public.fn_portal_telefon_e164(p_telefon);
-    IF v_tel IS NULL THEN RETURN c_refuz; END IF;
-  END IF;
-  -- codul SMS (6 cifre, singurul de 6 cifre) cere si telefonul (calea B = nume + telefon + cod)
-  IF v_cod ~ '^[0-9]{6}$' AND v_tel IS NULL THEN RETURN c_refuz; END IF;
-  -- PIN slab fara legatura cu identitatea (forma): raspuns explicit, nu dezvaluie nimic despre fise
-  IF public.fn_portal_pin_slab(p_pin, NULL) THEN RETURN '{"ok": false, "pin_slab": true}'::jsonb; END IF;
   IF public.fn_portal_sursa_admite(p_sursa) IS NOT TRUE THEN
     PERFORM public.fn_portal_bcrypt_fals(p_pin);
     RETURN c_refuz;
   END IF;
+  SELECT array_agg(c.auth_user_id ORDER BY c.auth_user_id), array_agg(c.employee_id ORDER BY c.employee_id) INTO v_cand, v_emps
+    FROM public.fn_portal_candidati(v_nume, v_tel, NULL) c;
+  IF v_cand IS NOT NULL THEN
+    PERFORM 1 FROM public.employees e WHERE e.id = ANY (v_emps) ORDER BY e.id FOR SHARE;
+    FOREACH v_uid IN ARRAY v_cand LOOP PERFORM public.fn_portal_cont_login_blocheaza(v_uid); END LOOP;
+    -- recitirea dupa lock-uri (numele / numarul / eligibilitatea pot fi schimbate in asteptare)
+    SELECT array_agg(c.auth_user_id ORDER BY c.auth_user_id) INTO v_cand FROM public.fn_portal_candidati(v_nume, v_tel, v_cand) c;
+  END IF;
   v_now := clock_timestamp();
-  SELECT array_agg(ct.auth_user_id ORDER BY ct.auth_user_id) INTO v_cand
-    FROM public.conturi_teren ct JOIN public.employees e ON e.id = ct.employee_id
-   WHERE ct.stare = 'activ' AND public.fn_portal_nume_cheie(e.name) = v_nume
-     AND (v_tel IS NULL OR public.fn_portal_telefon_e164(e.telefon) = v_tel)
-     AND public.fn_portal_cont_eligibil_server(ct.auth_user_id) IS TRUE;
   IF v_cand IS NULL THEN
     PERFORM public.fn_portal_bcrypt_fals(p_pin);
     PERFORM public.fn_portal_jurnal('activare', 'necunoscut', NULL, NULL, NULL, NULL, p_sursa, NULL, NULL);
     RETURN c_refuz;
   END IF;
-  -- conturile in ordinea auth_user_id (L06), apoi codurile lor active ORDER BY id; autorizarea se reevalueaza DUPA lock-uri
-  FOREACH v_uid IN ARRAY v_cand LOOP PERFORM public.fn_portal_cont_login_blocheaza(v_uid); END LOOP;
   FOR r IN SELECT k.* FROM public.portal_coduri_activare k WHERE k.auth_user_id = ANY (v_cand) AND k.stare = 'activ' ORDER BY k.id FOR UPDATE LOOP
-    IF r.expira_la > v_now
+    IF r.expira_la > clock_timestamp()
        AND r.cod_sha256 = sha256(convert_to(r.auth_user_id::text || ':' || v_cod, 'UTF8'))
        AND NOT EXISTS (SELECT 1 FROM public.portal_conturi_login c WHERE c.auth_user_id = r.auth_user_id AND c.cod_blocat_pana_la > v_now)
-       AND public.fn_portal_cont_eligibil_server(r.auth_user_id) IS TRUE THEN
+       AND (r.tip <> 'sms' OR (r.telefon_e164 = v_tel
+            AND public.fn_portal_telefon_valabil((SELECT ct.employee_id FROM public.conturi_teren ct WHERE ct.auth_user_id = r.auth_user_id), v_tel)))
+    THEN
       v_nmatch := v_nmatch + 1;
       v_match := r;
     END IF;
@@ -638,32 +672,38 @@ BEGIN
     UPDATE public.portal_coduri_activare k SET stare = 'blocat'
      WHERE k.auth_user_id = ANY (v_cand) AND k.stare = 'activ'
        AND EXISTS (SELECT 1 FROM public.portal_conturi_login c WHERE c.auth_user_id = k.auth_user_id AND c.cod_blocat_pana_la > v_now);
+    -- auditul pe fiecare cont FARA sursa; cererea = o singura intrare CU sursa
     FOREACH v_uid IN ARRAY v_cand LOOP
-      PERFORM public.fn_portal_jurnal('activare', 'gresit', v_uid, NULL, NULL, NULL, p_sursa, NULL, NULL);
+      PERFORM public.fn_portal_jurnal('activare', 'gresit_cont', v_uid, NULL, NULL, NULL, NULL, NULL, NULL);
     END LOOP;
+    PERFORM public.fn_portal_jurnal('activare', 'gresit', NULL, NULL, NULL, NULL, p_sursa, NULL, NULL);
     PERFORM public.fn_portal_bcrypt_fals(p_pin);
     RETURN c_refuz;
   END IF;
   v_uid := v_match.auth_user_id;
   SELECT ct.employee_id INTO v_emp FROM public.conturi_teren ct WHERE ct.auth_user_id = v_uid;
   IF public.fn_portal_pin_slab(p_pin, v_emp) THEN
+    PERFORM public.fn_portal_bcrypt_fals(p_pin);
     PERFORM public.fn_portal_jurnal('activare', 'pin_slab', v_uid, v_emp, NULL, v_match.id, p_sursa, NULL, NULL);
     RETURN '{"ok": false, "pin_slab": true}'::jsonb;
   END IF;
   PERFORM 1 FROM public.portal_dispozitive d WHERE d.auth_user_id = v_uid ORDER BY d.id FOR UPDATE;
   SELECT count(*) INTO v_n FROM public.portal_dispozitive d WHERE d.auth_user_id = v_uid AND d.stare = 'activ';
   IF v_n >= 2 THEN
+    PERFORM public.fn_portal_bcrypt_fals(p_pin);
     PERFORM public.fn_portal_jurnal('activare', 'dispozitive_maxim', v_uid, v_emp, NULL, v_match.id, p_sursa, NULL, NULL);
     RETURN '{"ok": false, "dispozitive_maxim": true}'::jsonb;
   END IF;
   IF EXISTS (SELECT 1 FROM public.portal_dispozitive d WHERE d.cheie_sha256 = sha256(convert_to(p_cheie, 'UTF8'))) THEN
+    PERFORM public.fn_portal_bcrypt_fals(p_pin);
     PERFORM public.fn_portal_jurnal('activare', 'cheie_folosita', v_uid, v_emp, NULL, v_match.id, p_sursa, NULL, NULL);
     RETURN c_refuz;
   END IF;
   INSERT INTO public.portal_dispozitive (auth_user_id, cheie_sha256, creat_prin)
   VALUES (v_uid, sha256(convert_to(p_cheie, 'UTF8')), v_match.tip) RETURNING id INTO v_dev;
-  UPDATE public.portal_coduri_activare SET stare = 'consumat', consumat_la = v_now, dispozitiv_id = v_dev
-   WHERE id = v_match.id AND stare = 'activ';
+  -- consumul atomic: CAS pe stare SI pe expirare (ceasul real); 0 randuri = anulare integrala (dispozitivul nu ramane)
+  UPDATE public.portal_coduri_activare SET stare = 'consumat', consumat_la = clock_timestamp(), dispozitiv_id = v_dev
+   WHERE id = v_match.id AND stare = 'activ' AND expira_la > clock_timestamp();
   IF NOT FOUND THEN RAISE EXCEPTION 'PORTAL_CONFLICT' USING ERRCODE = 'PT409'; END IF;
   UPDATE public.portal_conturi_login c
      SET pin_hash = extensions.crypt(p_pin, extensions.gen_salt('bf', 10)), pin_setat_la = v_now, pin_esecuri = 0, pin_blocat_pana_la = NULL,
@@ -675,42 +715,40 @@ BEGIN
 END $fn$;
 
 -- Cererea unui cod SMS (calea B). Raspunsul catre angajat e MEREU acelasi (edge-ul nu transmite campul trimite); codul pleaca doar daca:
--- comutatorul e pornit, numele + telefonul identifica exact o fisa cu cont eligibil, numarul e confirmat fata in fata pe fisa si e unic
--- intre fisele active, contul nu e blocat la activare si nu a primit deja 3 coduri SMS in 24 h. "Pending inainte" (L04): randul de
--- trimitere se scrie inainte ca edge-ul sa predea mesajul furnizorului; rezultatul vine prin fn_portal_sms_rezultat.
+-- comutatorul e pornit, numele + telefonul identifica exact o fisa cu cont eligibil (recitit DUPA lock-uri: fisa FOR SHARE -> contul),
+-- numarul e valabil pentru B (fn_portal_telefon_valabil), contul nu e blocat la activare si nu a primit deja 3 coduri SMS in 24 h. Codul e
+-- legat de numar (telefon_e164). "Pending inainte" (L04): randul de trimitere se scrie inainte ca edge-ul sa predea mesajul furnizorului.
 CREATE FUNCTION public.fn_portal_sms_cere(p_nume text, p_telefon text, p_sursa text) RETURNS jsonb
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
 DECLARE
   c_gol CONSTANT jsonb := '{"ok": true, "trimite": false}';
   v_tel text := public.fn_portal_telefon_e164(p_telefon); v_nume text := public.fn_portal_nume_cheie(p_nume);
-  v_cand uuid[]; v_uid uuid; v_emp integer; v_now timestamptz; v_n integer; v_cod text; v_cod_id bigint; v_trim bigint;
+  v_cand uuid[]; v_emps integer[]; v_uid uuid; v_emp integer; v_now timestamptz; v_n integer; v_cod text; v_cod_id bigint; v_trim bigint;
 BEGIN
   IF public.fn_portal_rol_server() IS NOT TRUE THEN RAISE EXCEPTION 'PORTAL_ACCESS_DENIED' USING ERRCODE = '42501'; END IF;
   IF p_sursa IS NULL OR p_sursa !~ '^[0-9a-f]{64}$' OR v_tel IS NULL OR v_nume IS NULL THEN RETURN c_gol; END IF;
   IF public.fn_portal_sursa_admite(p_sursa) IS NOT TRUE THEN RETURN c_gol; END IF;
-  v_now := clock_timestamp();
   IF (SELECT s.sms_activare FROM public.portal_setari s WHERE s.id) IS NOT TRUE THEN
     PERFORM public.fn_portal_jurnal('sms_cerere', 'comutator_oprit', NULL, NULL, NULL, NULL, p_sursa, NULL, NULL);
     RETURN c_gol;
   END IF;
-  SELECT array_agg(ct.auth_user_id ORDER BY ct.auth_user_id) INTO v_cand
-    FROM public.conturi_teren ct JOIN public.employees e ON e.id = ct.employee_id
-   WHERE ct.stare = 'activ' AND public.fn_portal_nume_cheie(e.name) = v_nume AND public.fn_portal_telefon_e164(e.telefon) = v_tel
-     AND public.fn_portal_cont_eligibil_server(ct.auth_user_id) IS TRUE;
+  SELECT array_agg(c.auth_user_id ORDER BY c.auth_user_id), array_agg(c.employee_id ORDER BY c.employee_id) INTO v_cand, v_emps
+    FROM public.fn_portal_candidati(v_nume, v_tel, NULL) c;
   IF v_cand IS NULL OR cardinality(v_cand) <> 1 THEN
     PERFORM public.fn_portal_jurnal('sms_cerere', CASE WHEN v_cand IS NULL THEN 'necunoscut' ELSE 'ambiguu' END, NULL, NULL, NULL, NULL, p_sursa, NULL, NULL);
     RETURN c_gol;
   END IF;
   v_uid := v_cand[1];
+  v_emp := v_emps[1];
+  PERFORM 1 FROM public.employees e WHERE e.id = v_emp FOR SHARE;
   PERFORM public.fn_portal_cont_login_blocheaza(v_uid);
-  SELECT ct.employee_id INTO v_emp FROM public.conturi_teren ct WHERE ct.auth_user_id = v_uid;
-  IF public.fn_portal_cont_eligibil_server(v_uid) IS NOT TRUE THEN
-    PERFORM public.fn_portal_jurnal('sms_cerere', 'cont_neeligibil', v_uid, v_emp, NULL, NULL, p_sursa, NULL, NULL);
+  v_now := clock_timestamp();
+  -- recitirea dupa lock-uri: aceeasi fisa, acelasi nume, acelasi numar de acum, cont eligibil
+  IF NOT EXISTS (SELECT 1 FROM public.fn_portal_candidati(v_nume, v_tel, ARRAY[v_uid]) c) THEN
+    PERFORM public.fn_portal_jurnal('sms_cerere', 'necunoscut', v_uid, v_emp, NULL, NULL, p_sursa, NULL, NULL);
     RETURN c_gol;
   END IF;
-  -- confirmarea e valabila doar pe numarul de acum al fisei (candidatul are deja telefonul fisei = v_tel)
-  IF NOT EXISTS (SELECT 1 FROM public.portal_telefon_confirmat t WHERE t.employee_id = v_emp AND t.telefon_e164 = v_tel)
-     OR EXISTS (SELECT 1 FROM public.employees e2 WHERE e2.id <> v_emp AND e2.active IS TRUE AND public.fn_portal_telefon_e164(e2.telefon) = v_tel) THEN
+  IF public.fn_portal_telefon_valabil(v_emp, v_tel) IS NOT TRUE THEN
     PERFORM public.fn_portal_jurnal('sms_cerere', 'telefon_neconfirmat', v_uid, v_emp, NULL, NULL, p_sursa, NULL, NULL);
     RETURN c_gol;
   END IF;
@@ -726,8 +764,8 @@ BEGIN
   END IF;
   v_cod := public.fn_portal_cod_nou('sms');
   UPDATE public.portal_coduri_activare SET stare = 'inlocuit' WHERE auth_user_id = v_uid AND stare = 'activ' AND tip = 'sms';
-  INSERT INTO public.portal_coduri_activare (auth_user_id, tip, cod_sha256, emis_de, emis_la, expira_la)
-  VALUES (v_uid, 'sms', sha256(convert_to(v_uid::text || ':' || v_cod, 'UTF8')), NULL, v_now, v_now + interval '10 minutes')
+  INSERT INTO public.portal_coduri_activare (auth_user_id, tip, cod_sha256, emis_de, emis_la, expira_la, telefon_e164)
+  VALUES (v_uid, 'sms', sha256(convert_to(v_uid::text || ':' || v_cod, 'UTF8')), NULL, v_now, v_now + interval '10 minutes', v_tel)
   RETURNING id INTO v_cod_id;
   INSERT INTO public.portal_sms_trimiteri (cod_id, telefon_e164) VALUES (v_cod_id, v_tel) RETURNING id INTO v_trim;
   PERFORM public.fn_portal_jurnal('sms_cerere', 'emis', v_uid, v_emp, NULL, v_cod_id, p_sursa, NULL, NULL);
@@ -993,12 +1031,21 @@ BEGIN
 END $fn$;
 
 -- --- 7. Propunerile de cont (trigger pe employees) si reconcilierea --------------------------------------------------------------
--- DOAR inscrie (spec 6.1 A, 7.7): fisa activa noua sau reactivata, fara profil ERP si fara cont teren (orice stare: reactivarea nu reda
--- automat accesul). Orice eroare (si un lock mai lung de 1 s pe coada) e prinsa: scrierea HR continua, owner-ii primesc o notificare.
+-- DOAR inscrie (spec 6.1 A, 7.7): la fiecare activare (fisa activa noua sau reactivata) (1) intentia (ultima activare, folosita de
+-- reconciliere) si (2) propunerea, daca fisa nu are profil ERP si nici cont teren (orice stare: reactivarea nu reda automat accesul).
+-- Doua sub-blocuri separate: o propunere esuata lasa totusi intentia (reconcilierea o vede). Orice eroare (si un lock mai lung de 1 s) e
+-- prinsa: scrierea HR continua, owner-ii primesc o notificare.
 CREATE FUNCTION public.fn_portal_cont_propune() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp SET lock_timeout = '1s' AS $fn$
+DECLARE v_err text;
 BEGIN
   IF NEW.active IS TRUE AND (TG_OP = 'INSERT' OR OLD.active IS NOT TRUE) THEN
+    BEGIN
+      INSERT INTO public.portal_cont_intentii (employee_id, activat_la) VALUES (NEW.id, clock_timestamp())
+      ON CONFLICT (employee_id) DO UPDATE SET activat_la = EXCLUDED.activat_la;
+    EXCEPTION WHEN OTHERS THEN
+      v_err := SQLSTATE;
+    END;
     BEGIN
       IF NOT EXISTS (SELECT 1 FROM public.profiles p WHERE p.employee_id = NEW.id AND p.role IS DISTINCT FROM 'teren')
          AND NOT EXISTS (SELECT 1 FROM public.conturi_teren ct WHERE ct.employee_id = NEW.id) THEN
@@ -1007,37 +1054,57 @@ BEGIN
         ON CONFLICT (employee_id) WHERE stare = 'propus' DO NOTHING;
       END IF;
     EXCEPTION WHEN OTHERS THEN
+      v_err := coalesce(v_err, SQLSTATE);
+    END;
+    IF v_err IS NOT NULL THEN
       BEGIN
         INSERT INTO public.notifications (profile_id, type, modul, title, message, link_to)
         SELECT p.id, 'portal_cont_propunere_esuata', 'HR', 'Portal angajat: propunere de cont neinregistrata',
-               'Fisa #' || NEW.id || ': propunerea de cont portal nu s-a putut inregistra (' || SQLSTATE || '). Reconcilierea o va semnala.',
+               'Fisa #' || NEW.id || ': propunerea de cont portal nu s-a putut inregistra (' || v_err || '). Reconcilierea o va semnala.',
                '/hr?tab=conturi_portal'
           FROM public.profiles p WHERE p.is_owner IS TRUE;
       EXCEPTION WHEN OTHERS THEN
         RAISE WARNING 'portal_cont_propune: fisa % [%]', NEW.id, SQLSTATE;
       END;
-    END;
+    END IF;
   END IF;
   RETURN NULL;
 END $fn$;
 CREATE TRIGGER trg_portal_cont_propune AFTER INSERT OR UPDATE OF active ON public.employees
   FOR EACH ROW EXECUTE FUNCTION public.fn_portal_cont_propune();
 
+-- Confirmarea numarului se invalideaza la ORICE schimbare a numarului din fisa (spec 5; A -> B -> A ramane neconfirmat). Fail-closed, voit:
+-- o eroare aici anuleaza scrierea HR (o confirmare veche nu are voie sa supravietuiasca). O schimbare doar de forma (acelasi +40...) nu
+-- invalideaza. Ordinea: randul fisei (UPDATE, deja blocat) -> confirmarea (aceeasi ca fn_portal_telefon_confirma: employees FOR SHARE -> confirmare).
+CREATE FUNCTION public.fn_portal_telefon_schimbat() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
+BEGIN
+  IF public.fn_portal_telefon_e164(OLD.telefon) IS DISTINCT FROM public.fn_portal_telefon_e164(NEW.telefon) THEN
+    DELETE FROM public.portal_telefon_confirmat WHERE employee_id = NEW.id;
+    IF FOUND THEN
+      PERFORM public.fn_portal_jurnal('telefon_schimbat', 'confirmare_anulata', NULL, NEW.id, NULL, NULL, NULL, auth.uid(), NULL);
+    END IF;
+  END IF;
+  RETURN NULL;
+END $fn$;
+CREATE TRIGGER trg_portal_telefon_schimbat AFTER UPDATE OF telefon ON public.employees
+  FOR EACH ROW EXECUTE FUNCTION public.fn_portal_telefon_schimbat();
+
 -- Reconcilierea (spec 6.1): DOAR citeste si alerteaza owner-ii (notificare interna, cel mult una identica / 24 h). Nu creeaza conturi,
--- nu re-inscrie propuneri. Ruleaza ca postgres (pg_cron), fara EXECUTE pentru clienti. Fisele de la instalare (portal_cont_baseline,
--- active atunci) nu sunt "propuneri lipsa" (fara backfill).
+-- nu re-inscrie propuneri. Ruleaza ca postgres (pg_cron), fara EXECUTE pentru clienti. "Propunere lipsa" = intentie (activare dupa
+-- instalare) fara propunere creata DUPA ea, pe o fisa eligibila fara profil, cont teren sau rezervare deschisa (fara backfill).
 CREATE FUNCTION public.fn_portal_cont_reconciliere() RETURNS jsonb
 LANGUAGE plpgsql VOLATILE SET search_path = public, pg_temp AS $fn$
 DECLARE v jsonb; v_text text; v_n integer := 0;
 BEGIN
   SELECT jsonb_build_object(
-    'propuneri_lipsa', (SELECT count(*) FROM public.employees e
-       WHERE public.fn_portal_angajat_eligibil(e.id) IS TRUE
-         AND NOT EXISTS (SELECT 1 FROM public.portal_cont_baseline b WHERE b.employee_id = e.id AND b.activ)
-         AND NOT EXISTS (SELECT 1 FROM public.profiles p WHERE p.employee_id = e.id)
-         AND NOT EXISTS (SELECT 1 FROM public.conturi_teren ct WHERE ct.employee_id = e.id)
-         AND NOT EXISTS (SELECT 1 FROM public.portal_cont_coada q WHERE q.employee_id = e.id)
-         AND NOT EXISTS (SELECT 1 FROM public.portal_provisioning pp WHERE pp.employee_id = e.id AND pp.stare IN ('rezervat', 'creat'))),
+    'propuneri_lipsa', (SELECT count(*) FROM public.portal_cont_intentii i
+       WHERE public.fn_portal_angajat_eligibil(i.employee_id) IS TRUE
+         AND NOT EXISTS (SELECT 1 FROM public.profiles p WHERE p.employee_id = i.employee_id)
+         AND NOT EXISTS (SELECT 1 FROM public.conturi_teren ct WHERE ct.employee_id = i.employee_id)
+         AND NOT EXISTS (SELECT 1 FROM public.portal_cont_coada q WHERE q.employee_id = i.employee_id
+                           AND (q.stare = 'propus' OR q.creat_la >= i.activat_la))
+         AND NOT EXISTS (SELECT 1 FROM public.portal_provisioning pp WHERE pp.employee_id = i.employee_id AND pp.stare IN ('rezervat', 'creat'))),
     'conturi_active_neeligibile', (SELECT count(*) FROM public.conturi_teren ct
        WHERE ct.stare = 'activ' AND public.fn_portal_angajat_eligibil(ct.employee_id) IS NOT TRUE),
     'rezervari_blocate', (SELECT count(*) FROM public.portal_provisioning pp
@@ -1085,27 +1152,35 @@ DECLARE
     'public.fn_portal_sursa_admite(text)', 'public.fn_portal_cont_login_blocheaza(uuid)', 'public.fn_portal_cod_nou(text)',
     'public.fn_portal_bcrypt_fals(text)', 'public.fn_portal_jurnal(text, text, uuid, integer, uuid, bigint, text, uuid, text)',
     'public.fn_portal_jwt_sesiune()', 'public.fn_portal_sesiune_valida(uuid)', 'public.fn_portal_hr_poate(uuid, integer)',
+    'public.fn_portal_telefon_valabil(integer, text)', 'public.fn_portal_candidati(text, text, uuid[])', 'public.fn_portal_telefon_schimbat()',
     'public.fn_portal_cont_propune()', 'public.fn_portal_cont_reconciliere()', 'public.fn_portal_porti_lipsa_f1c()'];
-  c_tabele CONSTANT text[] := ARRAY['portal_setari', 'portal_cont_baseline', 'portal_telefon_confirmat', 'portal_conturi_login',
+  c_tabele CONSTANT text[] := ARRAY['portal_setari', 'portal_cont_intentii', 'portal_telefon_confirmat', 'portal_conturi_login',
     'portal_dispozitive', 'portal_coduri_activare', 'portal_sms_trimiteri', 'portal_sesiuni', 'portal_acces_jurnal', 'portal_cont_coada'];
+  c_triggere CONSTANT text := 'CREATE TRIGGER portal_acces_jurnal_imuabil BEFORE DELETE OR UPDATE OR TRUNCATE ON public.portal_acces_jurnal '
+    || 'FOR EACH STATEMENT EXECUTE FUNCTION fn_conturi_jurnal_imuabil() [O] | CREATE TRIGGER trg_portal_cont_propune AFTER INSERT OR UPDATE OF active '
+    || 'ON public.employees FOR EACH ROW EXECUTE FUNCTION fn_portal_cont_propune() [O] | CREATE TRIGGER trg_portal_telefon_schimbat AFTER UPDATE OF '
+    || 'telefon ON public.employees FOR EACH ROW EXECUTE FUNCTION fn_portal_telefon_schimbat() [O]';
+  -- C_STRUCTURA_F1C (generata de scripts/portal/f1c_amprente.mjs)
+  c_structura CONSTANT text := '22896d420c97472d7f9ea55e04d33b33';
   -- C_AMPRENTE_F1C inceput
   c_amprente CONSTANT jsonb := '{"public.fn_portal_acces_reseteaza(integer, text)":"af9860f9e0ba51e4e0870de76d52de86",
-    "public.fn_portal_activare_confirma(text, text, text, text, text, text)":"03d7332416082f2757bdbdd51868164f",
+    "public.fn_portal_activare_confirma(text, text, text, text, text, text)":"180d9ff42963265603b1f69f6de2b280",
     "public.fn_portal_activare_emite(integer, text)":"d3c2579fb28154ddad57e38008ea0ff3",
     "public.fn_portal_angajat_curent()":"0a0a1deaed02e32ef6d513ca8fb834d1",
     "public.fn_portal_bcrypt_fals(text)":"c45b2236f7f931fa89d1ddc2f9f38eba",
+    "public.fn_portal_candidati(text, text, uuid[])":"56a909e31048b64aca21356359689d0f",
     "public.fn_portal_cod_nou(text)":"c3632690f4c1b05e9137a508da8a8f64",
     "public.fn_portal_cont_creare_drept(uuid)":"eb86b71630968fa48ed208adff9b9ea8",
     "public.fn_portal_cont_eligibil_server(uuid)":"4bae235513c1e9ac0092a6edaa79c076",
     "public.fn_portal_cont_login_blocheaza(uuid)":"7130cc22e928607c450b91b865d388ca",
-    "public.fn_portal_cont_propune()":"9f014a4b697ec89d5bb6271fa6a214dd",
-    "public.fn_portal_cont_reconciliere()":"a710456244593315b21a7ad578731221",
+    "public.fn_portal_cont_propune()":"d2ba3058757322026d0bbdee506d8c5d",
+    "public.fn_portal_cont_reconciliere()":"4730f6b03249605092ce522dcd191c9a",
     "public.fn_portal_conturi_lista(integer, integer)":"ae8b4df6b711488100c5e9436f8c32ff",
     "public.fn_portal_dispozitiv_revoca(uuid, text)":"c3a94db51d9415387b5b50ff58341387",
     "public.fn_portal_hr_poate(uuid, integer)":"a0ddca85c50a53bb520dcd4c35ae4c71",
     "public.fn_portal_jurnal(text, text, uuid, integer, uuid, bigint, text, uuid, text)":"ed46a7c714395d325f74049f48c018da",
     "public.fn_portal_jwt_sesiune()":"39ee5e857ee5f64c4305fb0ca0c30d8a",
-    "public.fn_portal_login(uuid, text, text, text, text)":"a8328ce198e8e54fa6a994e4d9be4fab",
+    "public.fn_portal_login(uuid, text, text, text, text)":"7a5244a39583cab362040cafe790ce21",
     "public.fn_portal_nume_cheie(text)":"04847c5aa5923691e75288cf19b29071",
     "public.fn_portal_pin_slab(text, integer)":"d99b590021fe6e9125a7787638cbbca6",
     "public.fn_portal_propunere_inchide(bigint, text, text, integer)":"9134d0596e8e16e7ee3ee4fd184742f1",
@@ -1114,11 +1189,13 @@ DECLARE
     "public.fn_portal_sesiune_porneste(text)":"bad694d35d74315aaa1712d8823022f7",
     "public.fn_portal_sesiune_stare()":"dfed27c797a5c6fe24a1b73d6daf63c4",
     "public.fn_portal_sesiune_valida(uuid)":"2bb09ecb0669272a631d16e2ad339103",
-    "public.fn_portal_sms_cere(text, text, text)":"d16cf712b53c1f2bfddad75a21a8bebb",
+    "public.fn_portal_sms_cere(text, text, text)":"5e4982f7e2d1777b5798d197fe49b4ea",
     "public.fn_portal_sms_rezultat(bigint, text)":"f55b4fc5a8f2f17bfd1a0d65c24ccbe2",
     "public.fn_portal_sursa_admite(text)":"71724d87c552bd5f0a8a876dd24656b7",
     "public.fn_portal_telefon_confirma(integer, text)":"6a3ca5e49065d497bf1ec3807a1d89c9",
-    "public.fn_portal_telefon_e164(text)":"17caf1d392c1aa005ff5f650e924a516"}'::jsonb;
+    "public.fn_portal_telefon_e164(text)":"17caf1d392c1aa005ff5f650e924a516",
+    "public.fn_portal_telefon_schimbat()":"219323dc40de872923bad7a8cca287ff",
+    "public.fn_portal_telefon_valabil(integer, text)":"436d5d82e08e3098a301325ad463e4b4"}'::jsonb;
   -- C_AMPRENTE_F1C sfarsit
 BEGIN
   v := public.fn_portal_porti_lipsa_f1();
@@ -1175,12 +1252,22 @@ BEGIN
       v := array_append(v, 'f1c tabel:' || s);
     END IF;
   END LOOP;
-  IF (SELECT string_agg(t.tgname || ':' || t.tgtype || ':' || t.tgenabled::text || ':' || t.tgfoid::regproc::text, ',' ORDER BY t.tgname) FROM pg_trigger t
-       WHERE t.tgrelid = 'public.employees'::regclass AND t.tgname = 'trg_portal_cont_propune')
-     IS DISTINCT FROM 'trg_portal_cont_propune:21:O:fn_portal_cont_propune'
-     OR (SELECT string_agg(t.tgname || ':' || t.tgtype || ':' || t.tgenabled::text || ':' || t.tgfoid::regproc::text, ',' ORDER BY t.tgname) FROM pg_trigger t
-       WHERE t.tgrelid = to_regclass('public.portal_acces_jurnal') AND NOT t.tgisinternal)
-     IS DISTINCT FROM 'portal_acces_jurnal_imuabil:58:O:fn_conturi_jurnal_imuabil' THEN
+  -- structura tabelelor F1c: constrangerile (CHECK / FK cu ON DELETE / UNIQUE / PK) si indecsii (inclusiv cei unici partiali), amprenta revizuita
+  IF (SELECT md5(coalesce(string_agg(x.d, '|' ORDER BY x.d COLLATE "C"), ''))
+        FROM (SELECT 'c:' || co.conrelid::regclass::text || '.' || co.conname || '=' || pg_get_constraintdef(co.oid) AS d FROM pg_constraint co
+               WHERE co.conrelid IN (SELECT c.oid FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relname = ANY (c_tabele))
+              UNION ALL
+              SELECT 'i:' || pg_get_indexdef(ix.indexrelid) FROM pg_index ix
+               WHERE ix.indrelid IN (SELECT c.oid FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relname = ANY (c_tabele))) x)
+     IS DISTINCT FROM c_structura THEN
+    v := array_append(v, 'f1c structura');
+  END IF;
+  -- trigger-ele F1c: definitia COMPLETA (evenimente, coloane UPDATE OF, WHEN, argumente, functia) + starea, si niciun alt trigger pe tabelele F1c
+  IF (SELECT string_agg(pg_get_triggerdef(t.oid) || ' [' || t.tgenabled::text || ']', ' | ' ORDER BY t.tgname) FROM pg_trigger t
+       WHERE NOT t.tgisinternal
+         AND ((t.tgrelid = 'public.employees'::regclass AND t.tgname IN ('trg_portal_cont_propune', 'trg_portal_telefon_schimbat'))
+           OR t.tgrelid IN (SELECT c.oid FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relname = ANY (c_tabele))))
+     IS DISTINCT FROM c_triggere THEN
     v := array_append(v, 'f1c trigger');
   END IF;
   RETURN v;
@@ -1192,6 +1279,7 @@ REVOKE ALL ON FUNCTION public.fn_portal_nume_cheie(text), public.fn_portal_telef
   public.fn_portal_cont_login_blocheaza(uuid), public.fn_portal_cod_nou(text), public.fn_portal_bcrypt_fals(text),
   public.fn_portal_jurnal(text, text, uuid, integer, uuid, bigint, text, uuid, text), public.fn_portal_jwt_sesiune(),
   public.fn_portal_sesiune_valida(uuid), public.fn_portal_hr_poate(uuid, integer), public.fn_portal_cont_propune(),
+  public.fn_portal_telefon_valabil(integer, text), public.fn_portal_candidati(text, text, uuid[]), public.fn_portal_telefon_schimbat(),
   public.fn_portal_cont_reconciliere(), public.fn_portal_porti_lipsa_f1c()
   FROM PUBLIC, anon, authenticated, service_role, teren;
 REVOKE ALL ON FUNCTION public.fn_portal_login(uuid, text, text, text, text), public.fn_portal_activare_confirma(text, text, text, text, text, text),
@@ -1234,7 +1322,7 @@ BEGIN
   END IF;
   IF (SELECT count(*) FROM public.portal_setari s WHERE s.id AND s.sms_activare IS FALSE) <> 1
      OR EXISTS (SELECT 1 FROM public.portal_cont_coada) OR EXISTS (SELECT 1 FROM public.portal_conturi_login)
-     OR (SELECT count(*) FROM public.portal_cont_baseline) <> (SELECT count(*) FROM public.employees) THEN
+     OR EXISTS (SELECT 1 FROM public.portal_cont_intentii) THEN
     RAISE EXCEPTION '20270306b: starea initiala a tabelelor F1c nu e cea asteptata';
   END IF;
   PERFORM set_config('gazpet.f1c_porti_inainte', '', true);

@@ -114,7 +114,7 @@ export const revino = (db, text = REV, o) => caRunner(db, NUME_REV, text, o)
 
 // Fixture pentru un cluster PostgreSQL 17 REAL si DISPENSABIL (scripts/portal/test_f1c_concurenta_pg17.sh), rulat ca superuser: aceleasi
 // obiecte ca proba PGlite (rolurile de cluster se creeaza DOAR daca lipsesc; scriptul le sterge pe cele create de el).
-export function fixturaPG(dateBaza) {
+export function fixturaPG(dateBaza, mig = MIG) {
   const roluri = `DO $r$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN CREATE ROLE anon NOLOGIN NOINHERIT; END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN CREATE ROLE authenticated NOLOGIN NOINHERIT; END IF;
@@ -144,5 +144,5 @@ ${BOOT.slice(BOOT.indexOf('CREATE SCHEMA extensions')).join(';\n')};
     text, 'COMMIT;'].join('\n')
   return [roluri, schelet, 'SET search_path = public, pg_temp;', POARTA_E1, 'RESET search_path;', IMPLICITE, SCHELET_F1C,
     'SET search_path = public, pg_temp;', PREGATESTE, 'RESET search_path;',
-    runner('20270304a_hr_cereri_concediu_securizare', citeste(F_SEC)), runner(NUME_F1A, MIG_F1A), dateBaza, runner(NUME, MIG)].join('\n')
+    runner('20270304a_hr_cereri_concediu_securizare', citeste(F_SEC)), runner(NUME_F1A, MIG_F1A), dateBaza, runner(NUME, mig)].join('\n')
 }
