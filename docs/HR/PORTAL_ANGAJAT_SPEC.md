@@ -1,6 +1,6 @@
 # Portal angajat — specificație (etapa 1 de analiză, fără cod)
 
-Data: 19.12.2026 · Autor: sesiunea „Portal angajat — 18.12.2026” · Stare: **PROIECT v5** — Jakarinos: r1 NO-GO (0 P0 / 8 P1), r2 NO-GO (4 P1), r3 NO-GO (2 P1 + 1 P2), r4 NO-GO cu un singur P1 rămas (identitatea de finalizare), corectat în v5; toate cele 8 P1 din r1 marcate „închis”. Canalul Gemini a fost indisponibil, Copilot neînceput. Recomandare: r5 Jakarinos doar pe v5 la cererea coordonatoarei, apoi decizia lui Răzvan.
+Data: 19.12.2026 · Autor: sesiunea „Portal angajat — 18.12.2026” · Stare: **PROIECT v6** (19.12, după deciziile lui Răzvan: **Pontajul meu SCOS** · **șeful la concediu = managerul de proiect** · **login = B**). Jakarinos r1–r4 pe v1–v4 (8 P1 închise, 1 P1 de formulare corectat în v5); delta v6 urmează la o rundă scurtă. Gemini indisponibil, Copilot neînceput. Marcaj **neconfirmat** = recomandare implicită, Răzvan n-a răspuns încă.
 Nimic din document nu se aplică fără „da”. Fără date personale în repo (public): doar cifre agregate.
 
 ## 0. Nu pornim de la zero
@@ -12,12 +12,12 @@ Cererea lui Răzvan (18.12) se suprapune cu un proiect deja început: **Portal a
 | Rol Postgres `teren` fără drepturi pe tabele + hook de token; conturi „teren” (3 azi) și tabelele `conturi_tip`, `conturi_teren`, `portal_provisioning` (0 rânduri) | migrările `20261118a`, `20261119a` (aplicate) |
 | Ciclul de viață al conturilor ERP: legare automată cont↔fișă, închidere la încetarea contractului (coadă + cron), fost angajat ca extern | `docs/CONTURI_CICLU_VIATA.md`, `20260929c/d/e` |
 | Concediu mobil public `/co?t=TOKEN` (token fix, fără expirare; 2 cereri de pe mobil din 1103) | `ConcediuMobilPage.jsx`, edge `concediu-mobil` |
-| Stări cerere: `depusa → aprobata_mp → aprobata` (+ `respinsa`, `anulata`), rute șef în `hr_concediu_rute` (12 rânduri), sold `v_hr_sold_co` (drept − zile CO din pontaj) | `hr_cereri_concediu` |
+| Stări cerere: `depusa → aprobata_mp → aprobata` (+ `respinsa`, `anulata`), rute șef în `hr_concediu_rute` (12 rânduri), sold `v_hr_sold_co` (drept − zile CO din pontaj), manager de proiect pe `executie_proiecte.mp_employee_id` | `hr_cereri_concediu` |
 | Pontaj pe zi: `pontaj_records` (`date`, `site_id`, `diurna`, `norma`, `check_in/out`) | — |
 | Corecturi de pontaj: tichet HR cu `metadata.corectura_pontaj`, decizie owner (regula Marilena: lună închisă → tichet aprobat până pe 12) | `TichetCorecturaPontaj.jsx`, `lib/tichetCorectura.js` |
 | Aplicație mobilă `/m` (Probe teren) deschisă pe rolul `teren` | `AppMobilManageri.jsx` |
 
-**Concluzie:** nu construim un al doilea sistem. Portalul = o vedere restrânsă a contului „teren” (decizia r4, 27.10, validată de Copilot), cu trei ecrane noi (Concediu, Pontajul meu, Observații) și o nouă metodă de login/activare. Ce e nou față de plan: **pontajul propriu, observațiile pe pontaj, crearea automată a conturilor**.
+**Concluzie:** nu construim un al doilea sistem. Portalul = o vedere restrânsă a contului „teren” (decizia r4, 27.10, validată de Copilot), cu **două ecrane noi: Concediu și Observații (mesaj liber)**, și o nouă metodă de login. **„Pontajul meu” a fost scos (Răzvan, 19.12)**: angajatul nu-și vede pontajul în portal (nici zile, nici șantier, nici diurnă). Nou față de plan: observațiile, aprobarea de către managerul de proiect, conturile automate.
 
 Cifre (19.12): 127 angajați activi, 29 cu profil ERP, **98 fără cont**; telefon completat la toți cei 127 (calitatea numerelor, nevalidată); email gol la 125.
 
@@ -29,49 +29,67 @@ Cifre (19.12): 127 angajați activi, 29 cu profil ERP, **98 fără cont**; telef
 | Utilizator = numele | Identificator afișat = nume normalizat (§5); emailul Auth e cel calculat de fluxul existent (`prenume.nume@teren.gazpet.ro`, sufix numeric la coliziuni), rezervat în `portal_provisioning` [Jak r2 P1-3] |
 | Parola = telefon | **Nu ca parolă permanentă** — vezi §5 (variante A/B/C) |
 | Zile concediu rămase / efectuate | Ecran „Concediu” (§3.1) |
-| Cerere de concediu proprie | Flux existent angajat → șef (rută) → HR, mutat în portal (§4.1) |
-| Zilele pontate + șantierul | Ecran „Pontajul meu” (§3.2) |
-| Observații: pontaj greșit, zi nepontată, diurnă lipsă | Ecran „Observații” (§3.3), flux §4.2 |
+| Cerere de concediu proprie | Angajat → **managerul de proiect** al proiectului pe care e pontat în ziua depunerii → HR (§4.1) |
+| ~~Zilele pontate + șantierul~~ | **SCOS** (decizia lui Răzvan, 19.12): angajatul nu vede pontajul în portal |
+| Observații: pontaj greșit, zi nepontată, diurnă lipsă | Ecran „Observații” = **doar mesaj liber** (§3.3, flux §4.2); **neconfirmat** dacă mai vrea Observații deloc (D11) |
 | Cont creat singur la angajat nou | §6.1: propunere automată + un clic HR (v1); creare complet automată doar cu schimbarea RPC-ului (D10) |
 | Cont suspendat la contract închis | §6.2 (reutilizează `fn_teren_eligibil` + coada de închidere) |
 
 ## 2. Principii de drepturi
 
 1. Angajatul vede **doar datele lui**: funcții `fn_portal_*` `SECURITY DEFINER` (`search_path = public, pg_temp`), `EXECUTE` doar rolului `teren`; identitatea vine din `auth.uid()` → `conturi_teren.employee_id`, niciodată dintr-un parametru. Fără politici noi `TO teren` pe tabele: rolul `teren` continuă să aibă **zero granturi pe tabele** (în prod, 290 de tabele au SELECT larg pentru `authenticated`, deci un cont `authenticated` simplu ar vedea CNP/IBAN).
-2. **Date excluse din portal:** salariu, sume de diurnă, CNP, IBAN, adresă, observații HR private, semnături, date despre alți angajați. Diurna apare doar ca **zi cu / fără diurnă** (bifa din pontaj), fără valoare — decizie D5.
+2. **Date excluse din portal:** pontajul propriu (decizia 19.12: zile, șantier, diurnă — nimic din pontaj nu se afișează), salariu, sume de diurnă, CNP, IBAN, adresă, observații HR private, semnături, date despre alți angajați. Serverul **folosește** pontajul intern (doar la rutarea cererii de concediu, §4.1), fără să-l întoarcă angajatului.
 3. Conturile noi **nu primesc** `user_module_access` și niciun modul ERP. Drepturi suplimentare (ex. Probe teren) doar cu „da” explicit al lui Răzvan, per modul.
 4. Cont inactiv sau fișă încheiată → `fn_teren_eligibil()` fals → hook-ul refuză tokenul și funcțiile refuză la fiecare apel (verificare la apel, nu doar la login).
 5. Poarta de 15 minute (r4/r5): `fn_portal_sesiune_valida()` verifică `auth.uid()` + `session_id` din JWT + rând nerevocat în `portal_sesiuni` cu TTL **absolut** (fără prelungire la refresh) + versiunea de sesiune (login nou o incrementează prin CAS și invalidează atomic cele vechi) + eligibilitatea; e apelată de **fiecare** funcție a portalului. Testul decisiv: după minutul 15, un refresh Auth reușit nu deschide nimic. [Jak r1 P2]
-6. **Fiecare țintă referită e verificată față de angajatul derivat** [Jak r1 P1-3]: niciun RPC nu primește `employee_id`; un id de pontaj / observație / poză trimis de client se verifică să aparțină angajatului din sesiune; zi nepontată = doar o dată validată (nu un rând). Funcțiile întorc **liste explicite de coloane** (fără `SELECT *`, fără jsonb liber); răspunsul HR la o observație e text, iar „înainte / după” se calculează pe server din lista permisă (zi, cod, ore, șantier, bifă diurnă). Poza: bucket privat, cale `observatii/<employee_id>/<uuid>`, JPEG ≤ 1600 px / 2 MB, citire doar prin funcție care verifică proprietarul; ștergere odată cu observația (12 luni).
+6. **Fiecare țintă referită e verificată față de angajatul derivat** [Jak r1 P1-3]: niciun RPC nu primește `employee_id`; un id de observație / poză trimis de client se verifică să aparțină angajatului din sesiune. Funcțiile întorc **liste explicite de coloane** (fără `SELECT *`, fără jsonb liber); răspunsul HR la o observație e **text**, fără „înainte / după” și fără câmpuri de pontaj. Poza: bucket privat, cale `observatii/<employee_id>/<uuid>`, JPEG ≤ 1600 px / 2 MB, citire doar prin funcție care verifică proprietarul; ștergere odată cu observația (12 luni).
 7. **Calea conturilor ERP (29)** [Jak r1 P1-4]: nu se presupune că limitarea ecranului repară accesul API larg al unui cont `authenticated`. Dacă D6 = „da”, se definește o cale separată (funcții `fn_portal_*_erp` pentru `authenticated`, cu legătura `profiles.employee_id` ↔ fișă verificată server-side, doar legături neambigue și eligibile; teste: legat / nelegat / ambiguu / revocat). Nu se transformă conturile ERP în `teren`.
 
 ## 3. Ecrane (mobile-first, RO implicit)
 
 ### 3.1 Concediu
-- Sold: **drept anual**, **efectuate** (zile CO din pontaj), **în curs** (cereri `depusa/aprobata_mp` încă nepontate), **rămas**. Sursa: `v_hr_sold_co` + cererile proprii, printr-o funcție nouă `fn_portal_concediu_sold()`.
+- Cererea afișează și **cui ajunge** (rolul „manager de proiect” + numele, sau „HR”). Sold: **drept anual**, **efectuate** (zile CO din pontaj), **în curs** (cereri `depusa/aprobata_mp` încă nepontate), **rămas**. Sursa: `v_hr_sold_co` + cererile proprii, printr-o funcție nouă `fn_portal_concediu_sold()`.
 - Istoric propriu (perioadă, zile lucrătoare, stare, aprobatorul curent). Anulare cât e `depusa`.
 - Cerere nouă: calendar, zilele lucrătoare le calculează serverul (`fn_zile_lucratoare`), avertisment la depășire, refuz la suprapunere și la interval peste ani (2 cereri).
 
-### 3.2 Pontajul meu
-- Luna curentă + anterioară (listă pe zile): data, cod (lucrat / CO / BO / LL / …), ore, **șantier** (`sites.name`), bifă diurnă, bifă supliment hrană. Fără ore suplimentare ca sumă, fără valori bănești.
-- Zilele **nepontate** (zi lucrătoare fără rând) apar marcate — de aici pornește „Observație”.
-- Luna închisă: citire; observația merge pe fluxul §4.2 (nu modifică pontajul).
+### 3.2 ~~Pontajul meu~~ — SCOS
+Decizia lui Răzvan (19.12): angajatul nu își vede pontajul în portal. Nu există ecran, funcție `fn_portal_pontaj_meu` sau coloană de pontaj în vreun răspuns. Dacă ulterior se reia, se reface review-ul de drepturi (pontajul include șantier și diurnă).
 
-### 3.3 Observații
-- Listă proprie cu stare: `trimisa → preluata → rezolvata / respinsa`, cu răspunsul HR.
-- Formular: zi (din pontajul meu) + tip (`pontaj_gresit`, `zi_nepontata`, `diurna_lipsa`, `santier_gresit`, `alta`) + text liber (max 500 caractere) + opțional o poză. Un angajat nu poate trimite observații pe zilele altcuiva.
+### 3.3 Observații (mesaj liber)
+- Fără afișarea pontajului: angajatul alege singur **data** (calendar, doar zile din ultimele 62), **tipul** (`pontaj_gresit`, `zi_nepontata`, `diurna_lipsa`, `santier_gresit`, `alta`) și scrie **textul** (max 500 caractere), opțional o poză. Nimic nu e preumplut din pontaj.
+- Listă proprie cu stare `trimisa → preluata → rezolvata / respinsa` și răspunsul HR (text).
+- **Întrebare deschisă (D11):** fără să vadă pontajul, angajatul raportează „din memorie”, iar HR verifică totul în ERP. Mai vrea Răzvan Observații deloc? Dacă nu, etapa 1 = doar Concediu.
 
 ## 4. Fluxuri
 
-### 4.1 Cerere de concediu (preluat din planul r3, nemodificat)
-Angajat → `fn_portal_concediu_depune` (lock pe angajat, idempotență, `an = an(data_start)`) → **șeful din `hr_concediu_rute`** (fără rută = refuz `ruta_lipsa`, nu fallback) → HR (`aprobata`). Mașina de stări rămâne în BD (trigger), nimeni nu își aprobă propria cerere. `/co` are **două momente distincte** [Jak r1 P2]: (1) la activarea portalului unui angajat, tokenul lui `/co` se dezactivează atomic, în aceeași tranzacție (planul r3); (2) închiderea globală a rutei `/co` după pilot (D8).
-**Blocaj:** doar 12 rute pentru 127 angajați; completarea lor e date reale, cu „da” (decizia Q2 din plan).
+### 4.1 Cerere de concediu — șeful = managerul de proiect (decizia 19.12)
+Angajat → `fn_portal_concediu_depune` (lock pe angajat, idempotență, `an = an(data_start)`) → **managerul de proiect (MP)** → HR (`aprobata`). Mașina de stări rămâne în BD (trigger): `depusa → aprobata_mp` doar de aprobatorul cererii, `aprobata_mp → aprobata` doar de HR, nimeni nu își aprobă propria cerere. `hr_concediu_rute` **nu mai e folosit** pentru aceste cereri.
 
-### 4.2 Observație pe pontaj (nou)
+**Cum se determină MP din date** (server, în aceeași tranzacție cu depunerea, cu `employees` / pontaj citite sub lock):
+1. Ziua de referință D = **ziua depunerii** (Europe/Bucharest).
+2. `pontaj_records` (angajat, D) → `site_id` → `sites.proiect_id` → `executie_proiecte.mp_employee_id` (proiect activ) → profilul MP (`profiles.employee_id`) = `aprobator_id` al cererii. Aprobatorul se **îngheață la depunere** (nu se schimbă dacă omul e mutat ulterior); reasignarea o face doar HR, cu motiv, în jurnal.
+3. Fapte din date (19.12): 32 proiecte active, **21 cu MP**, 5 MP distincți, **toți 5 au profil ERP**; 28 șantiere active, 25 legate de proiect; în ultimele 30 de zile **109 din 129** angajați pontați au fost pe un șantier cu proiect cu MP (84%), 0 rânduri fără `site_id`.
+
+**Cazuri fără MP determinabil** (decizie D4, cu A/B):
+| Caz | **A (recomandat)** | B |
+|---|---|---|
+| Nepontat în ziua D (weekend, zi liberă, pontajul încă nefăcut) | **ultimul pontaj al angajatului din ultimele 14 zile** (cu `site_id`) | merge direct la HR |
+| Mai mulți MP în aceeași zi (șantiere diferite) | pontajul cu cele mai multe ore; la egalitate → HR | HR |
+| Șantier fără proiect sau proiect fără MP (11 din 32 active) | cererea merge la **HR cu motivul „fără MP”**; HR alege MP sau o aprobă direct, cu motiv jurnalizat | refuz cu mesaj „cere-i lui HR”, fără depunere |
+| MP inactiv / încetat / chiar angajatul (el însuși MP) | HR | HR |
+| Niciun pontaj în 14 zile | HR | HR |
+
+Motivul rutării (`mp_din_pontaj`, `mp_ultimul_pontaj`, `hr_fara_mp`, `hr_fara_pontaj`) se salvează pe cerere. În A niciun caz nu blochează depunerea.
+
+**Unde aprobă MP:** cei 5 MP au deja cont ERP (nu cont teren), deci aprobarea nu poate trece prin portalul „teren” (calea ERP e D6). Propunere: un tab „Concedii de aprobat” în ERP, vizibil doar profilului care e `aprobator_id`, **fără acces la tot modulul HR**; orice cheie nouă de modul / drept = **„da” explicit** al lui Răzvan, doar cheia cerută. Alternativ (B): HR apasă pentru MP — nerecomandat.
+
+`/co` are **două momente distincte** [Jak r1 P2]: (1) la activarea portalului unui angajat, tokenul lui `/co` se dezactivează atomic, în aceeași tranzacție (planul r3); (2) închiderea globală a rutei `/co` după pilot (D8).
+
+### 4.2 Observație (mesaj liber, nou)
 1. Angajatul trimite → rând în `portal_observatii` (tabel nou, scris doar prin `fn_portal_observatie_depune`; jurnal append-only).
 2. Primitor: **HR (Natalia Udrea) preia**; owner / Marilena în copie, ca la corecturile de pontaj. Notificare în ERP (nu mesaj către angajat).
 3. **Observația nu modifică niciodată pontajul.** O corecție reală merge pe fluxul existent: HR o transformă în tichet HR cu `metadata.corectura_pontaj`, aprobat de Marilena/owner; pe luna închisă — termenul de 12 ale lunii următoare.
-4. Răspunsul (text scurt) se întoarce în portal; la „rezolvata” angajatul vede ce s-a schimbat (zi, câmp, înainte/după), **fără** valori bănești.
+4. Răspunsul HR (text scurt) se întoarce în portal; **fără** câmpuri de pontaj, fără „înainte / după”, fără valori bănești.
 5. Limite: max 10 observații/zi/angajat, text curățat (fără HTML), rată pe cont.
 
 ## 5. Login și activare — varianta „parola = telefonul”
@@ -147,8 +165,8 @@ Retenție: observații și jurnale 12 luni, IP doar HMAC, poze șterse odată cu
 | Etapă | Conținut | Cine | Aprobări |
 |---|---|---|---|
 | 0 (acum) | Această specificație + review Jakarinos / Copilot / Gemini + decizii A/B/C | sesiunea Portal angajat | „da” Răzvan pe decizii |
-| 1 | Migrare BD: `portal_observatii` (+ jurnal), funcții `fn_portal_concediu_*`, `fn_portal_pontaj_meu`, `fn_portal_observatie_*`; `portal_cont_coada` + trigger de propunere (nu scrie în `portal_provisioning`) | Rocky / cdx | probă pe clonă (apply + rollback + reapply), review Jak, „da” pe migrare |
-| 2 | UI `/m` — secțiunile Concediu, Pontajul meu, Observații; ecran HR „Observații pontaj” + administrare portal | Rocky / cdx | build + teste, GO Jak, merge după regula de la pct. 1 |
+| 1 | Migrare BD: `portal_observatii` (+ jurnal), funcții `fn_portal_concediu_*` (inclusiv rutarea la MP), `fn_portal_observatie_*`; `portal_cont_coada` + trigger de propunere (nu scrie în `portal_provisioning`) | Rocky / cdx | probă pe clonă (apply + rollback + reapply), review Jak, „da” pe migrare |
+| 2 | UI `/m` — secțiunile Concediu și Observații; tab ERP „Concedii de aprobat” (MP); ecran HR „Observații” + administrare portal | Rocky / cdx | build + teste, GO Jak, merge după regula de la pct. 1 |
 | 3 | Activarea B (SMS) / C (QR) + edge provisioning | Rocky / cdx | „da” pentru edge, secrete, SMS |
 | 4 | Pilot 5 persoane alese de Răzvan → backfill pe loturi → închiderea `/co` | coordonatoare + Răzvan | „da” pe fiecare lot |
 
@@ -156,16 +174,17 @@ Retenție: observații și jurnale 12 luni, IP doar HMAC, poze șterse odată cu
 
 | # | Întrebare | Recomandare |
 |---|---|---|
-| D1 | Login: **A** parola inițială = telefonul · **B** nume + telefon → cod SMS → PIN · **C** QR / cod față în față | **B**, cu C ca rezervă; A nu |
-| D2 | Primitor observații pontaj: HR (Natalia) preia, Marilena/owner în copie · sau direct la Marilena | HR preia; corecția rămâne la Marilena/owner |
-| D3 | Observația poate duce direct la corecție? | **Nu**: doar prin tichetul HR existent |
-| D4 | Rutele șef → angajat (12 din 127) | completate de HR înainte de pilot; fără rută cererea se refuză |
-| D5 | Diurna în portal: doar bifa pe zi, fără sume | Da, fără sume |
+| D1 | Login: **B** nume + telefon → cod SMS pe numărul din fișă → PIN + cheie de dispozitiv, rezervă **C** (față în față / QR); riscul SIM swap acceptat | **DECIS de Răzvan, 19.12** |
+| D2 | Primitor observații: HR (Natalia) preia, Marilena/owner în copie · sau direct la Marilena | HR preia — **neconfirmat** |
+| D3 | Observația poate duce direct la corecție? | **Nu**, doar prin tichetul HR existent — **neconfirmat** |
+| D4 | Cererea de concediu când nu se poate determina MP (nepontat în ziua D, șantier / proiect fără MP, MP indisponibil): **A** ultimul pontaj din 14 zile, apoi HR cu motiv · **B** direct la HR / refuz | **A** (§4.1) — șeful = MP e **decis** (19.12), cazurile limită **neconfirmate** |
+| D5 | ~~Diurna în portal~~ | **Moot**: pontajul e scos din portal (19.12) |
 | D6 | Cei 29 cu cont ERP | **În etapa 1 nu intră**; se adaugă într-o etapă separată, cu cale `authenticated` proprie (§2 pct. 7) |
 | D7 | Pilot cu 5 oameni înainte de toți cei 98 | Da |
 | D8 | `/co` vechi | Dezactivat per angajat la activarea portalului; închis global după pilot (planul r3, Q4) |
 | D9 | Încetarea contractului: accesul se oprește **din** ziua încetării (migrarea existentă) sau după ea? La persoană cu două contracte: contul se mută pe fișa activă? | Din ziua încetării (aliniat cu 19a). La două contracte: v1 = revocare + cont nou pe fișa activă prin HR (A); mutare automată = etapă ulterioară (B), cu aprobare |
-| D10 | Crearea contului: **A** propunere automată + un clic HR (nu schimbă RPC-urile existente) · **B** complet automat (RPC nou de sistem, aprobare + probă pe clonă) | **A** în v1, B după pilot |
+| D10 | Crearea contului: **A** trigger propune, HR apasă „Creează” (nu schimbă RPC-urile existente) · **B** complet automat (RPC nou de sistem, aprobare + probă pe clonă) | **A** în v1 — **neconfirmat** |
+| D11 | Mai vrea Răzvan ecranul „Observații” (mesaj liber, fără pontaj vizibil)? Dacă nu, etapa 1 = doar Concediu | **neconfirmat**; recomand păstrarea, ca canal către HR |
 
 ## 10. Întrebări deschise
 
@@ -173,6 +192,6 @@ Retenție: observații și jurnale 12 luni, IP doar HMAC, poze șterse odată cu
 - Calitatea telefoanelor din fișe (SELECT agregat, 19.12): 126 din 127 de fișe active au număr în format de mobil RO, **0 numere duplicate**. Rămâne de aflat dacă numerele sunt ale angajaților sau ale firmei (nu se vede din BD) — o confirmă HR.
 - Politica de retenție pentru observații (12 luni propus).
 - Limba: RO implicit; EN din planul r3 rămâne opțional.
-- **Domeniul față de planul existent** [Jak r1 P2]: inventarul („Inventarul meu”) și ecranul „De aprobat” al șefilor din planul r3 sunt **în afara etapei 1** a acestui spec (se sechențiază după Concediu / Pontaj / Observații); concediul cere totuși șeful din `hr_concediu_rute`, deci aprobarea de către șef trebuie să existe înaintea pilotului — la D4.
+- **Domeniul față de planul existent** [Jak r1 P2]: inventarul („Inventarul meu”) și ecranul „De aprobat” din planul r3 sunt **în afara etapei 1**. Aprobarea de către șef trece acum la managerul de proiect, într-un tab ERP (§4.1), nu în portalul teren; rutele din `hr_concediu_rute` nu se mai completează pentru concediu.
 - Idempotență observații [Jak r1 P2]: cheie per intenție (uuid generat de client + hash de conținut), limita de 10 / zi numărată atomic în fusul Europe/Bucharest; retry-ul nu duplică observația sau notificarea.
 - Cifra „risc mic” pentru B înseamnă „mai mic decât A”, nu „zero”; riscul rezidual se acceptă explicit în D1.
