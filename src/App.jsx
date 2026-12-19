@@ -78,6 +78,9 @@ const RedariInformarePublic = lazy(() => import('./RedariInformarePublic.jsx')) 
 const SmsPagina = lazy(() => import('./sms/SmsPagina.jsx'))
 import { areModulExact } from './tv/tvAcces.js'   // garda strictă a rutei /tv/ (owner sau cheia exactă)
 const TvSantier = lazy(() => import('./tv/TvSantier.jsx'))   // 📺 dashboard TV în containerul de șantier, /tv/:proiect (doar citire)
+// 🌴 Concedii de aprobat (portal angajat F1b, 20270305a): managerul de proiect aprobă cererile atribuite lui. FĂRĂ cheie de modul: ruta cere
+// doar login, cartea apare dacă fn_concediu_mp_este_aprobator() = true, iar lista / decizia le filtrează serverul pe auth.uid()
+const ConcediiDeAprobat = lazy(() => import('./ConcediiDeAprobat.jsx'))
 const AuthContext = createContext(null)
 const useAuth = () => useContext(AuthContext)
 
@@ -1071,6 +1074,13 @@ function HomeDashboard() {
   const isSuperAdmin = profile?.is_owner === true
   const isContabilitate = profile?.role==='contabilitate'
   const hasSalaryAccess = profile?.can_access_salarii === true || profile?.is_owner === true
+  // 🌴 cartea „Concedii de aprobat”: doar întrebarea către server (fără drept nou); eroare = cartea nu apare, accesul îl decide serverul
+  const [aprobatorMp, setAprobatorMp] = useState(false)
+  useEffect(() => {
+    let viu = true
+    Promise.resolve(supabase.rpc('fn_concediu_mp_este_aprobator')).then(({ data, error }) => { if (viu) setAprobatorMp(!error && data === true) }).catch(() => { if (viu) setAprobatorMp(false) })
+    return () => { viu = false }
+  }, [profile?.id])
 
   const allModules = [
     { path:'/administrator', icon:'🔔', label:'Administrator', color:'#58A6FF', desc:'Alerte importante · Termene · Aprobări', active:true, requireModule:ADMIN_ALERTE_KEY },
@@ -1086,6 +1096,7 @@ function HomeDashboard() {
     { path:'/administrativ', icon:'🏢', label:'Administrativ',color:'#F0883E',desc:'Documente · Furnizori · Active', active:true, requireModule:'administrativ' },
     { path:'/hr',       icon:'👥', label:'HR',           color:'#EC6CB9', desc:'Personal · Autorizații · Training',  active:true, requireModule:'hr' },
     { path:'/tichete',  icon:'🎫', label:'Tichete',      color:'#BC8CFF', desc:'Avarii · Defecțiuni · Reclamații',   active:true },
+    ...(aprobatorMp ? [{ path:'/concedii-aprobare', icon:'🌴', label:'Concedii de aprobat', color:'#3FB950', desc:'Cererile de concediu ale oamenilor de pe șantierele tale', active:true }] : []),
     { path:'/consumabile', icon:'🛒', label:'Consumabile', color:'#F0883E', desc:'Papetărie · Protocol · Curățenie · IT', active:true },
     { path:'/executie', icon:'🏗️', label:'Execuție',    color:'#58A6FF', desc:'Izometrie · Șantiere · Devize · Vreme live', active:true, requireModule:'executie' },
     { path:'/rapoarte-santier', icon:'📋', label:'Rapoarte Șantier', color:'#E3B341', desc:'Rapoarte zilnice · Istoric · Poze', active:true, rolesAllow:['manager_santier','sef_echipa','contabilitate'], moduleKey:'rapoarte_santier' },
@@ -9054,6 +9065,7 @@ export default function App() {
         <Route path="/administrator" element={<ProtectedRoute requireModule={ADMIN_ALERTE_KEY}><Layout><AdministratorAlerteRoute/></Layout></ProtectedRoute>}/>
         <Route path="/admin" element={<ProtectedRoute adminOnly><AdminPage/></ProtectedRoute>}/>
         <Route path="/m" element={<ProtectedRoute><AppMobilManageri/></ProtectedRoute>}/>
+        <Route path="/concedii-aprobare" element={<ProtectedRoute><Layout><Suspense fallback={<LoadingScreen />}><ConcediiDeAprobat client={supabase}/></Suspense></Layout></ProtectedRoute>}/>
         <Route path="/rapoarte-santier" element={<ProtectedRoute><RapoarteSantierPage/></ProtectedRoute>}/>
         <Route path="/sedinte" element={<ProtectedRoute><SedintePage/></ProtectedRoute>}/>
         <Route path="/marketing" element={<ProtectedRoute requireModule="marketing"><Marketing/></ProtectedRoute>}/>

@@ -1,0 +1,107 @@
+# Portal angajat - FAZA 1b: raport (ecranele)
+
+Autor: Rocky (redari@), 19.12.2026. Specificatia: `docs/HR/PORTAL_ANGAJAT_SPEC.md` v7 (PR #1448). Brief: `rocky_portal_f1bc.md` (+ `rocky_portal_f1.md`).
+Branch `portal/f1b-ui`, pornit din `origin/portal/f1a-bd-rebased` (PR #1453). **Depinde de #1453 (migrarile 20270305a / 20270305b), de rebazat dupa merge.**
+Nimic aplicat, nicio schimbare de drepturi, niciun deploy, niciun mesaj. F1c (login B + conturi) NU e in acest PR (vezi sectiunea 8).
+
+## 1. Ordinea de punere in productie (obligatorie)
+
+1. 20270304a (APLICATA) -> 2. **20270305a** (F1a, #1453) -> 3. **merge + deploy F1b** (acest PR) -> 4. **20270305b** (retrage cele 3 RPC-uri vechi).
+- F1b NU se imbina inaintea aplicarii 20270305a: ecranul HR cheama deja `fn_concediu_hr_decide / _perioada / _reasigneaza` (fara 305a, butoanele
+  de semnare / respingere / perioada ar primi "functia nu exista").
+- 20270305b se aplica DOAR dupa ce F1b e in productie (cerinta din antetul ei). Proba de contract (sectiunea 4) ruleaza cu 305a + 305b aplicate.
+- Pana la F1c nu exista conturi cu rolul `teren` activ (hook-ul de token e neactivat): sectiunile angajatului din /m raman inerte.
+
+## 2. Ce face F1b
+
+| Punct brief | Fisier | Ce face |
+|---|---|---|
+| 1 | `src/TabConcedii.jsx`, `src/concediiHr.js` | Semnare MP / HR si respingere -> `fn_concediu_hr_decide(cerere, pas, motiv, stare vazuta, versiune vazuta)`; perioada -> `fn_concediu_hr_perioada` (zilele le calculeaza serverul); buton nou "Reasigneaza" (alt MP sau HR) -> `fn_concediu_hr_reasigneaza` (CAS pe stare + aprobatorul vazut + versiune). Motivul pasului MP: cerut de la om pe cererile din portal si pe cele atribuite altui aprobator; pe cererile ERP la care HR e aprobatorul desemnat (aprobator unic) motivul e fix si adevarat (`MOTIV_HR_APROBATOR`), fiindca RPC-ul il cere mereu. Respingerea cere motiv. La conflict lista se reincarca si mesajul spune CE s-a schimbat (starea, aprobatorul, perioada sau "nu mai apare"). Rezultat necunoscut (retea / 5xx) = reincarcare + "verifica starea", fara repetare automata. Dupa aprobarea HR, PDF-ul se face din randul RECITIT (RPC-ul nou intoarce doar id / stare / versiune). Cele 3 RPC-uri retrase de 305b nu mai sunt chemate (test static). Badge "PORTAL" + motivul rutarii, motivul pasului 1. |
+| 1 (L23) | `src/TabConcedii.jsx` | Lista cererilor era `select('*')` fara paginare: cu peste 1000 de cereri (azi ~1100) plafonul PostgREST o taia in tacere. Acum: pagini keyset pe id pana la pagina goala; eroarea de citire se arata (nu lista goala). |
+| 2 | `src/ConcediiDeAprobat.jsx`, `src/App.jsx`, `src/AppMobilManageri.jsx` | Tab "Concedii de aprobat" pentru MP: ruta `/concedii-aprobare` (doar login, FARA cheie de modul), carte pe pagina principala si buton in /m, vizibile doar daca `fn_concediu_mp_este_aprobator()` = true (eroare = nu apar; accesul il decide serverul la fiecare apel). Lista din `fn_concediu_mp_lista` (toate paginile), Aprob / Resping cu motiv prin `fn_concediu_mp_decide` (stare + versiune vazute). |
+| 3 | `src/HrObservatiiPortal.jsx`, `src/hrObservatiiLogica.js`, `src/HR.jsx` (+3 randuri: import, fila, afisare) | HR -> "Observatii portal" (deep-link-ul notificarii `/hr?tab=observatii`): citire directa cu coloane explicite si filtrul de stare pe server, pe pagini; "Preiau" (`fn_portal_obs_hr_preia`) si "Raspunde" (`fn_portal_obs_hr_raspunde`, rezolvata / respinsa) cu versiunea vazuta; avertismentul "nu include ore, santier sau sume" + semnalare (fara blocare) cand textul pare sa contina ore / sume / santier. Textul angajatului = text simplu (escapat de React). |
+| 4 | `src/portal/*`, `src/AppMobilManageri.jsx` | /m: contul `teren` e recunoscut din rolul JWT INAINTEA oricarei citiri si primeste doar `PortalAngajat` (Concediu + Observatii). **Concediu**: sold (drept, zile CO luate, in curs, ramase), cerere noua cu calendar (zilele lucratoare le calculeaza serverul la trimitere; se afiseaza din raspuns + depasirea soldului), istoric cu "cui ajunge" si motivul respingerii, anulare cu versiunea vazuta. **Observatii**: ziua (ultimele 62, fusul Europe/Bucharest), tipul, textul <= 500 (contor pe caractere), lista cu raspunsul HR. Poza NU (p_poza = NULL). Nicio coloana de pontaj. |
+| 4 (L04 / L05) | `src/portal/portalLogica.js` | Cheia de idempotenta (uuid din browser) intra intr-un registru local (o intrare pe cont + formular) SCRIS si RECITIT inaintea apelului (esec = nu se trimite); iese doar la rezultat dovedit (ok cu randul intors, sau un refuz din lista alba verificata dupa cautarea cheii / pe continut). Rezultat necunoscut (retea, 5xx, 401 / 403, 429 strain) = formularul ramane blocat pe aceeasi cerere: "Retrimite aceeasi cerere" (serverul intoarce cererea existenta, `deja = true`) sau "Renunt" (cu avertisment). Alt continut peste o intentie deschisa = blocat. Dublu-clic: garda inaintea primului await. |
+| 5 | `src/concediiF1b.test.js`, `src/tabConcediiSecurizare.test.js` | vezi sectiunea 4. |
+
+## 3. Deviatii / interpretari (de confirmat)
+
+1. **Locul tabului MP**: brief-ul cere "ecranul de HR / zona potrivita"; ruta `/hr` cere modulul `hr`, pe care MP-ii nu il au. Am pus o ruta proprie
+   (`/concedii-aprobare`, doar login) + cartea de pe pagina principala + butonul din /m, toate conditionate de `fn_concediu_mp_este_aprobator()`.
+   `App.jsx` atins (lazy import, o ruta, o carte conditionata).
+2. **Motivul fix la pasul MP** pe cererile ERP cu HR aprobator desemnat (vezi tabel). Alternativa: prompt la fiecare semnare (mai multa munca pentru HR).
+3. **Butonul MP din TabConcedii** ramane doar pentru HR: un MP non-HR care avea acces la TabConcedii nu mai semneaza de acolo (calea lui e tabul MP).
+4. **Cererea rutata la HR** apare ca "catre: HR" (aprobator NULL), cele ERP vechi fara aprobator raman "Natalia Udrea" ca azi.
+5. **Recunoasterea contului teren** = claim-ul `role` din JWT (pus de hook in F1c), nu `app_metadata`: doar rolul efectiv decide ce poate citi contul.
+6. **Avertismentul raspunsului HR** semnaleaza, nu blocheaza (serverul nu poate ghici sensul textului; D12 = avertisment).
+
+## 4. Ce s-a rulat (19.12.2026, head-ul din PR)
+
+- `npx vite build`: OK.
+- vitest `src/concediiF1b.test.js` + `src/tabConcediiSecurizare.test.js`: **2 fisiere, 68 teste, toate trec**.
+  Logica pura (JWT, ziua in Europe/Bucharest inclusiv schimbarea orei, grila lunii, alegerea perioadei, validarile = regulile serverului, clasificarea
+  rezultatelor, registrul intentiei, paginarea keyset) + static: ecranele angajatului fara `.from(` / stocare / fetch / HTML brut / identificatori de
+  pontaj, doar cele 6 RPC-uri cu EXECUTE pentru teren (lista comparata cu GRANT-ul din migrare); fiecare RPC chemat de fisierele F1b exista in migrari
+  si primeste exact parametrii semnaturii (obligatoriii inclusi); fiecare decizie / editare trimite starea + versiunea randului de pe ecran;
+  TabConcedii nu cheama RPC-urile retrase; fiecare cod de refuz al RPC-urilor si al triggerului are text in ecran.
+- Suita vitest completa: 439 fisiere trec, 58 sarite; 10 picate DE MEDIU (jsdom lipsa, Python fara UTF-8 pe Windows, un timeout sub incarcare,
+  shebang + CRLF in `scripts/noduri_cuplare_import_sql.test.js`). Reluate cu jsdom + `PYTHONIOENCODING=utf-8`: **9/9 fisiere, 178/178 teste trec**
+  (al zecelea = problema cunoscuta CRLF, trece pe CI).
+- **Proba de contract pe PostgreSQL** (`scripts/portal/test_f1b_contract.mjs`; `scripts/portal/test_f1b_contract_pg17.sh` pe cluster efemer):
+  fixture-ul F1a + 20270304a + **20270305a + 20270305b aplicate ca runnerul**; fiecare apel REAL din ecrane (functie + exact cheile obiectului
+  trimis + rolul ecranului: teren / authenticated) e executat cu notatia pe nume, ca PostgREST, in fluxul complet: depunere -> retrimitere
+  (deja) -> MP aproba -> conflict pe versiunea veche -> HR pasul HR -> recitire; perioada / reasignare / A->B->A / pas MP cu si fara motiv /
+  respingere; anulare cu versiune gresita si buna; observatie -> HR citeste cu coloanele ecranului -> preia -> raspuns pe versiune veche
+  (conflict) si buna -> angajatul vede raspunsul fara coloane de pontaj; izolare intre angajati si intre roluri; dupa 305b cele 3 RPC-uri vechi
+  = 42501. Acoperire: fiecare apel al ecranelor are un pas reusit.
+  - PGlite (PostgreSQL 17.5): **42 OK, 0 NU**.
+  - PostgreSQL **17.6 real** (Windows, `C:\Users\Public\pgsql\bin`, cluster efemer 127.0.0.1): **42 OK, 0 NU, acoperire completa**.
+- Mutanti (`scripts/portal/f1b_mutanti.mjs`, restaurare verificata pe SHA-256 dupa fiecare): **30 prinsi din 30** (clasificarea L05, registrul,
+  paginarea, ziua RO, validarile, detectarea contului teren, CAS-ul fiecarui ecran, RPC-urile retrase, select *, avertismentul, motivul pasului MP,
+  reasignarea, o cheie gresita prinsa de proba de contract). Prima rulare: 2 supravietuitori (429 strain, teren din app_metadata) -> cazuri adaugate.
+
+NU s-a putut rula: testele de ecran in browser (Playwright pe ERP-ul live) - ecranele noi depind de 20270305a, neaplicata; proba vizuala se face
+dupa aplicare, pe proiectele de test.
+
+## 5. Regulile L01-L25
+
+- L01: clientul nu face UPDATE direct; fiecare decizie / editare trimite starea + versiunea vazute (CAS in RPC); 0 randuri = PT409 = reincarcare
+  (test static pe FIECARE apel, contract P12 / P20 / P25 / P33).
+- L02: fiecare actiune = un singur RPC (decizie + jurnal in BD); PDF-ul / copia in dosar doar dupa aprobarea confirmata, din randul recitit.
+- L03: rezultatul vechi nu suprascrie: CAS pe versiune; PDF-ul se face doar daca randul recitit e inca `aprobata`.
+- L04: cheie uuid per intentie, refolosita la retrimitere (registrul local), continut canonic (acelasi ca hash-ul serverului: perioada / data + tip + text curatat).
+- L05: necunoscut (status 0 / 5xx / 408 / 401 / 403 / 429 strain) != esec: intentia ramane, retrimitere identica; doar refuzurile dovedite o inchid
+  (lista alba verificata in test fata de ordinea din migrare: dupa cautarea cheii sau pe continut). Deciziile ERP: necunoscut = reincarcare + verificare.
+- L06: n/a (fara lock-uri in client). L07: toate regulile raman in BD (F1a); ecranele nu au cai directe de scriere (test static).
+- L08: niciun employee_id / user trimis; identitatea din JWT (auth.uid() in RPC). Rolul teren detectat din JWT doar pentru alegerea ecranului.
+- L09: tintele (cerere, observatie, aprobator nou) le verifica serverul; contract P27 / P36 (alt angajat), P10 / P19 (alt MP).
+- L10: fara secrete. L11-L13: n/a (fara extragere); regex-urile avertismentului folosesc limite pe litere romanesti, nu `\b` (testat pozitiv + negativ).
+- L14 / L15 / L16: n/a (fara migrare in F1b).
+- L17: ziua de azi in Europe/Bucharest (`Intl`, testat la trecerea anului si vara / iarna); zile ISO fara `new Date('AAAA-LL-ZZ')` local.
+- L18: eroare != gol in toate listele (mesaj + Reincearca); vizibilitatea tabului MP la eroare = ascuns, dar accesul il decide serverul.
+- L19: o singura definitie pentru clasificare (`clasificaRezultat`, `rezultatActiune`), registru, paginare, validari (aceleasi reguli ca serverul, testate pe valorile din migrare).
+- L20: caile legitime testate (aprobare, pas MP de HR cu motiv, respingere, reasignare, anulare, retrimitere).
+- L21 / L22: n/a (fara AI).
+- L23: toate listele noi + lista HR veche: keyset pe id pana la pagina GOALA; ordine neasteptata / plafon = eroare vizibila (teste + mutanti).
+- L24: generatia incarcarii (useRef) in fiecare ecran; nimic aplicat dupa demontare; dupa actiune, reincarcare explicita.
+- L25: asteptari scrise de mana (spec / migrare); apelurile reale executate pe PostgreSQL 17.6 real cu rolurile reale (teren / authenticated,
+  postgres NOSUPERUSER in PGlite); mutanti.
+
+## 6. Fisiere
+
+Noi: `src/portal/portalLogica.js`, `src/portal/portalStil.js`, `src/portal/CalendarPerioada.jsx`, `src/portal/PortalConcediu.jsx`,
+`src/portal/PortalObservatii.jsx`, `src/portal/PortalAngajat.jsx`, `src/ConcediiDeAprobat.jsx`, `src/HrObservatiiPortal.jsx`,
+`src/hrObservatiiLogica.js`, `src/concediiF1b.test.js`, `scripts/portal/test_f1b_contract.mjs`, `scripts/portal/test_f1b_contract_pg17.sh`,
+`scripts/portal/f1b_mutanti.mjs`, acest raport.
+Modificate: `src/TabConcedii.jsx`, `src/concediiHr.js`, `src/tabConcediiSecurizare.test.js`, `src/AppMobilManageri.jsx`, `src/App.jsx`, `src/HR.jsx`.
+Neatinse: SalariiPage, migrarile, drepturile, functiile edge.
+
+## 7. Review Jakarinos
+
+REZ_JAK
+
+## 8. F1c (login B + conturi)
+
+NEINCEPUTA in aceasta rulare: brief-ul cere F1b intai si permite oprirea dupa F1b daca marimea o cere. F1c = o migrare noua cu limite atomice,
+PIN bcrypt, coduri de activare, sesiunea de 15 minute in `fn_portal_angajat_curent`, coada de conturi + trigger, edge nedeployat, concurenta pe
+2 sesiuni si mutanti - o rulare separata, cu propriul review Jakarinos.
