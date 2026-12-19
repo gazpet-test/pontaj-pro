@@ -19,7 +19,8 @@ antete `izo_avize_iesire` (avizul de hârtie rămâne scanul de pe NAS; eticheta
 
 ## Fluxul
 
-1. **Generatorul** (Python, în afara depozitului; port exact al `src/lib/izoAvizeIstorice.js`) citește CSV-urile previzualizării și scrie:
+1. **Generatorul** (Python, în afara depozitului; port exact al `src/lib/izoAvizeIstorice.js`; paritatea lui pe cazurile comune din
+   `supabase/tests/20270229f_izometrie_avize_istorice.cazuri.json` o verifică proba `scripts/probe/proba_20270303a_regula_b.sh`, pasul 0a) citește CSV-urile previzualizării și scrie:
    fișierul de încărcare `.sql` (o tranzacție: lotul, contoarele, rândurile, apoi baza recalculează sha256 și anulează încărcarea la orice
    diferență), sha256 lotului, forma canonică, rândurile respinse (B) și un raport.
 2. **Încărcarea** (`psql -f`, sesiune postgres directă): staging-ul `izo_avize_istorice_*` (RLS fără politici, niciun drept API).
