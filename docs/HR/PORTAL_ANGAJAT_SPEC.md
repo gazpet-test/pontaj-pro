@@ -1,6 +1,6 @@
 # Portal angajat — specificație (etapa 1 de analiză, fără cod)
 
-Data: 19.12.2026 · Autor: sesiunea „Portal angajat — 18.12.2026” · Stare: **PROIECT v6** (19.12, după deciziile lui Răzvan: **Pontajul meu SCOS** · **șeful la concediu = managerul de proiect** · **login = B**). Jakarinos r1–r4 pe v1–v4 (8 P1 închise, 1 P1 de formulare corectat în v5); delta v6 urmează la o rundă scurtă. Gemini indisponibil, Copilot neînceput. Marcaj **neconfirmat** = recomandare implicită, Răzvan n-a răspuns încă.
+Data: 19.12.2026 · Autor: sesiunea „Portal angajat — 18.12.2026” · Stare: **PROIECT v6** (19.12, după deciziile lui Răzvan: **Pontajul meu SCOS** · **șeful la concediu = managerul de proiect** · **login = B**). Jakarinos r1–r4 pe v1–v4 (8 P1 închise, 1 P1 de formulare corectat în v5); runda pe delta v6: NO-GO cu 3 P1 + 2 P2, integrate în v6.1 (contractul rutării, §4.1). Gemini indisponibil, Copilot neînceput. Marcaj **neconfirmat** = recomandare implicită, Răzvan n-a răspuns încă.
 Nimic din document nu se aplică fără „da”. Fără date personale în repo (public): doar cifre agregate.
 
 ## 0. Nu pornim de la zero
@@ -48,7 +48,7 @@ Cifre (19.12): 127 angajați activi, 29 cu profil ERP, **98 fără cont**; telef
 ## 3. Ecrane (mobile-first, RO implicit)
 
 ### 3.1 Concediu
-- Cererea afișează și **cui ajunge** (rolul „manager de proiect” + numele, sau „HR”). Sold: **drept anual**, **efectuate** (zile CO din pontaj), **în curs** (cereri `depusa/aprobata_mp` încă nepontate), **rămas**. Sursa: `v_hr_sold_co` + cererile proprii, printr-o funcție nouă `fn_portal_concediu_sold()`.
+- Cererea afișează și **cui ajunge** (rolul „manager de proiect” + numele, sau „HR”). Sold: **drept anual**, **efectuate** (doar **numărul de zile CO** din `v_hr_sold_co`, agregat — singura derivată din pontaj permisă în portal, nu se afișează zile, șantier sau diurnă), **în curs** (cereri `depusa/aprobata_mp` încă nepontate), **rămas**. Sursa: `v_hr_sold_co` + cererile proprii, printr-o funcție nouă `fn_portal_concediu_sold()`.
 - Istoric propriu (perioadă, zile lucrătoare, stare, aprobatorul curent). Anulare cât e `depusa`.
 - Cerere nouă: calendar, zilele lucrătoare le calculează serverul (`fn_zile_lucratoare`), avertisment la depășire, refuz la suprapunere și la interval peste ani (2 cereri).
 
@@ -79,9 +79,17 @@ Angajat → `fn_portal_concediu_depune` (lock pe angajat, idempotență, `an = a
 | MP inactiv / încetat / chiar angajatul (el însuși MP) | HR | HR |
 | Niciun pontaj în 14 zile | HR | HR |
 
-Motivul rutării (`mp_din_pontaj`, `mp_ultimul_pontaj`, `hr_fara_mp`, `hr_fara_pontaj`) se salvează pe cerere. În A niciun caz nu blochează depunerea.
+Motivul rutării (`mp_din_pontaj`, `mp_ultimul_pontaj`, `hr_fara_mp`, `hr_fara_pontaj`, `hr_ambiguu`, `hr_mp_indisponibil`) se salvează pe cerere. În A niciun caz nu blochează depunerea.
 
 **Unde aprobă MP:** cei 5 MP au deja cont ERP (nu cont teren), deci aprobarea nu poate trece prin portalul „teren” (calea ERP e D6). Propunere: un tab „Concedii de aprobat” în ERP, vizibil doar profilului care e `aprobator_id`, **fără acces la tot modulul HR**; orice cheie nouă de modul / drept = **„da” explicit** al lui Răzvan, doar cheia cerută. Alternativ (B): HR apasă pentru MP — nerecomandat.
+
+**Contractul rutării (v6.1, Jak v6 P1/P2)**
+- **Rutarea e un indiciu, nu o frontieră de securitate.** Autorizarea se re-verifică la fiecare aprobare (mai jos). La depunere: ordine de lock persoană → `employees` → proiect → `profiles` MP; pontajul se citește cu `FOR SHARE` pe rândurile existente, iar `sites` / `executie_proiecte` / profilul MP se **revalidează imediat înainte de INSERT** (în aceeași tranzacție). Un rând de pontaj inserat concurent poate schimba doar cine primește cererea, nu cine poate aproba; reasignarea de către HR rămâne cale de corecție. Teste pe două sesiuni: pontaj inserat / modificat, proiect schimbat, MP schimbat, profil dezactivat în timpul depunerii.
+- **Reguli deterministe** pentru D4-A: fereastra = ultimele 14 zile calendaristice incluzând D, citită descrescător; un rând valid = are `site_id` și ore ≥ 0 (ore `NULL` sau invalide → 0); se ia ziua cea mai recentă cu un rând valid, iar în zi cel cu cele mai multe ore; **egalitate între proiecte distincte → HR** (`hr_ambiguu`). Proiect inactiv sau fără MP → `hr_fara_mp`; profil MP lipsă, multiplu, dezactivat sau neeligibil → `hr_mp_indisponibil`; niciun rând valid în 14 zile → `hr_fara_pontaj`. O **eroare tehnică** (excepție, timeout) NU e „fără date”: depunerea eșuează cu mesaj, **fără rutare de rezervă** spre HR.
+- **Calea HR** (dacă `aprobator_id` e un profil HR explicit): HR execută **separat** cele două tranziții — `depusa → aprobata_mp` (semnează `semnat_mp_de`, **motiv obligatoriu**, jurnalizat, planul r3 Q9) și apoi `aprobata_mp → aprobata` (`semnat_hr_de`). **Nimeni nu aprobă propria cerere la niciun pas**, inclusiv HR și la reasignare; cererea unui angajat HR merge la owner. Reasignarea validează aceleași condiții, e atomică și jurnalizată (cine, motiv, vechi → nou).
+- **Mașina de stări:** planul r3 o cere în BD, dar în migrările din repo **nu există** încă un trigger de stare pentru `hr_cereri_concediu`; definiția efectivă din producție se verifică înainte de orice schimbare (nu se presupune). Orice trigger / RPC nou = aprobare Răzvan.
+- **Contractul aprobatorului MP:** profil ERP **unic** (`profiles.employee_id` → exact un profil), eligibil (fișa activă, cont neînchis, `fn_identitate_revocata` fals) la depunere **și** la acțiune; la „Aprobă / Respinge” server-side: `auth.uid()` = `aprobator_id` înghețat, ≠ solicitantul, starea prin CAS (`status = 'depusa'`). Citirea și scrierea doar pe cererile atribuite lui, inclusiv pe căile directe PostgREST (RLS pe `aprobator_id`, nu doar ascundere în UI); dreptul e **separat** de modulul HR, cu cheie nouă aprobată explicit de Răzvan.
+- **Informații indirecte:** afișarea numelui MP către angajat poate sugera proiectul; acceptată ca informare minimă (D11 se poate extinde: doar „managerul de proiect”, fără nume). Răspunsul HR la o observație e text liber și poate conține orice scrie HR; UI-ul HR avertizează „nu include ore, șantier sau sume”, iar riscul rezidual (angajatul își primește propriile date) e acceptat.
 
 `/co` are **două momente distincte** [Jak r1 P2]: (1) la activarea portalului unui angajat, tokenul lui `/co` se dezactivează atomic, în aceeași tranzacție (planul r3); (2) închiderea globală a rutei `/co` după pilot (D8).
 
@@ -94,7 +102,7 @@ Motivul rutării (`mp_din_pontaj`, `mp_ultimul_pontaj`, `hr_fara_mp`, `hr_fara_p
 
 ## 5. Login și activare — varianta „parola = telefonul”
 
-**Problema.** Telefonul fiecărui angajat îl știu colegii, șeful și HR. Dacă telefonul e parolă, oricine cu numele + numărul poate prelua contul unui coleg **înainte ca acesta să-l activeze**, apoi vede concediul, pontajul și șantierele lui, iar prin observații poate scrie în numele lui. Datele sunt mai puțin sensibile decât salariul (care e exclus), dar rămân personale. Mai mult, 98 din 127 angajați nu au niciun cont astăzi: fereastra „contul există, nimeni nu l-a activat” ar fi mare.
+**Problema.** Telefonul fiecărui angajat îl știu colegii, șeful și HR. Dacă telefonul e parolă, oricine cu numele + numărul poate prelua contul unui coleg **înainte ca acesta să-l activeze**, apoi vede concediul lui (zile, cereri, la cine ajung), iar prin cereri și observații poate scrie în numele lui. Datele sunt mai puțin sensibile decât salariul (care e exclus), dar rămân personale. Mai mult, 98 din 127 angajați nu au niciun cont astăzi: fereastra „contul există, nimeni nu l-a activat” ar fi mare.
 
 **Variante** (toate păstrează identificatorul „nume” ca nume de utilizator afișat, rezolvat pe server; răspunsuri generice, fără enumerarea numelor):
 
