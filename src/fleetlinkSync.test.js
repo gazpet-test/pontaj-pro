@@ -5,7 +5,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
   serieCanonica, oreValide, momentValid, citesteConfig, paginaUrmatoare, extrageCitiri, citesteFleetLink, ruleazaSync, poarta, handler, LIMITE, SECRETE,
-  diagnosticRaspuns, CHEI_CUNOSCUTE, SEMNALE, parseazaXml, fleetDinXml, citesteCorpFleet, LIMITE_XML,
+  diagnosticRaspuns, CHEI_CUNOSCUTE, SEMNALE, parseazaXml, fleetDinXml, citesteCorpFleet, LIMITE_XML, NS_ISO,
 } from '../supabase/functions/_shared/fleetlink.mjs'
 
 const TOKEN_URL = 'https://auth.flota.test/oauth/token'
@@ -468,5 +468,46 @@ describe('răspunsul XML (ISO 15143-3) — JSON rămâne calea principală', () 
   })
   it('JSON rămâne principal: un corp JSON valid nu trece prin parserul XML', () => {
     expect(citesteCorpFleet(JSON.stringify(FLOTA_3), 'text/xml').format).toBe('json')
+  })
+})
+
+describe('XML — review r1: ambiguitatea nu dă o citire ghicită; namespace-uri, atribute, comentarii', () => {
+  const NS = 'xmlns="http://standards.iso.org/iso/15143/-3"'
+  const fl = ech => `<Fleet ${NS}>${ech}</Fleet>`
+  const cit = x => extrageCitiri(fleetDinXml(parseazaXml(x)).Fleet.Equipment)
+  const coh = (ore, m = '2026-12-17T05:00:00Z') => `<CumulativeOperatingHours datetime="${m}"><Hour>${ore}</Hour></CumulativeOperatingHours>`
+  it('două SerialNumber / două EquipmentHeader / două CumulativeOperatingHours / două Hour → utilajul INVALID, nicio citire', () => {
+    for (const eq of [
+      `<Equipment><EquipmentHeader><SerialNumber>A1</SerialNumber><SerialNumber>B1</SerialNumber></EquipmentHeader>${coh(10)}</Equipment>`,
+      `<Equipment><EquipmentHeader><SerialNumber>A1</SerialNumber></EquipmentHeader><EquipmentHeader><SerialNumber>B1</SerialNumber></EquipmentHeader>${coh(10)}</Equipment>`,
+      `<Equipment><EquipmentHeader><SerialNumber>A1</SerialNumber></EquipmentHeader>${coh(10)}${coh(99, '2026-12-18T05:00:00Z')}</Equipment>`,
+      `<Equipment><EquipmentHeader><SerialNumber>A1</SerialNumber></EquipmentHeader><CumulativeOperatingHours datetime="2026-12-17T05:00:00Z"><Hour>10</Hour><Hour>99</Hour></CumulativeOperatingHours></Equipment>`]) {
+      const x = cit(fl(eq)); expect(x.citiri).toEqual([]); expect(x.invalide).toBe(1)
+    }
+  })
+  it('atribut duplicat (ex. două datetime) = refuz; după namespace tot duplicat = refuz', () => {
+    expect(() => parseazaXml(`<Fleet ${NS}><x datetime="1" datetime="2"/></Fleet>`)).toThrow()
+    expect(() => parseazaXml(`<Fleet ${NS} xmlns:i="${NS_ISO}"><x datetime="1" i:datetime="2"/></Fleet>`)).toThrow()
+  })
+  it('închiderea pe numele CALIFICAT: <a:x></b:x> = refuz; prefix nedeclarat = refuz', () => {
+    expect(() => parseazaXml('<r xmlns:a="u" xmlns:b="u"><a:x></b:x></r>')).toThrow()
+    expect(() => parseazaXml('<p:Fleet></p:Fleet>')).toThrow()
+  })
+  it('element din alt namespace nu e confundat cu un câmp FleetLink (seria / orele lui ignorate)', () => {
+    const x = fl(`<Equipment><EquipmentHeader><SerialNumber>A1</SerialNumber><o:SerialNumber xmlns:o="urn:altul">Z9</o:SerialNumber></EquipmentHeader>${coh(10)}` +
+      `<o:CumulativeOperatingHours xmlns:o="urn:altul" datetime="2026-12-18T05:00:00Z"><o:Hour>99</o:Hour></o:CumulativeOperatingHours></Equipment>`)
+    const c = cit(x); expect(c.citiri).toHaveLength(1); expect(c.citiri[0]).toMatchObject({ serie: 'A1', ore: 10 })
+    expect(fleetDinXml(parseazaXml('<Fleet xmlns="urn:altul"><Equipment/></Fleet>'))).toBe(null)
+  })
+  it('„>” în valoarea unui atribut nu închide tagul; comentariu cu „--” = refuz; text / CDATA în afara rădăcinii = refuz; &constructor; = refuz', () => {
+    expect(parseazaXml('<Fleet a="x>y"/>').atr).toEqual({ a: 'x>y' })
+    expect(() => parseazaXml('<Fleet><!-- a -- b --></Fleet>')).toThrow()
+    expect(() => parseazaXml('x<Fleet/>')).toThrow()
+    expect(() => parseazaXml('<![CDATA[x]]><Fleet/>')).toThrow()
+    expect(() => parseazaXml('<Fleet>&constructor;</Fleet>')).toThrow()
+    expect(() => parseazaXml('<Fleet>&toString;</Fleet>')).toThrow()
+  })
+  it('fixture-ul real ca structură (namespace implicit ISO) rămâne citit', () => {
+    expect(cit(XML_3).citiri).toHaveLength(3)
   })
 })
