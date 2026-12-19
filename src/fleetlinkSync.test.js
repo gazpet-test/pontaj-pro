@@ -522,7 +522,8 @@ describe('XML — review r2: câmpuri frunză, legături ambigue, atribute (cost
     }
   })
   it('legătură ambiguă (două rel / rel cu copil / href lipsă) = răspuns de neînțeles (raspuns_invalid), NU sfârșitul paginării', async () => {
-    for (const l of ['<Links><rel>next</rel><rel>self</rel><href>' + ENDPOINT + '/2</href></Links>', '<Links><rel>ne<z/>xt</rel><href>' + ENDPOINT + '/2</href></Links>', '<Links><rel>next</rel></Links>']) {
+    for (const l of ['<Links><rel>next</rel><rel>self</rel><href>' + ENDPOINT + '/2</href></Links>', '<Links><rel>ne<z/>xt</rel><href>' + ENDPOINT + '/2</href></Links>', '<Links><rel>next</rel></Links>',
+      '<Links><rel> </rel><href>' + ENDPOINT + '/2</href></Links>', '<Links rel="next"><rel>next</rel><href>' + ENDPOINT + '/2</href></Links>', '<Links rel=" " href="' + ENDPOINT + '/2"/>']) {
       const x = `<Fleet ${NS}>${l}<Equipment><EquipmentHeader><SerialNumber>A1</SerialNumber></EquipmentHeader></Equipment></Fleet>`
       expect(citesteCorpFleet(x, 'text/xml')).toBe(null)
       const f = fetchFals({ [TOKEN_URL]: tokenOk, [ENDPOINT + '/1']: () => raspuns(200, x, { 'Content-Type': 'text/xml' }) })
@@ -539,5 +540,17 @@ describe('XML — review r2: câmpuri frunză, legături ambigue, atribute (cost
     expect(parseazaXml('<Fleet xml:lang="en"/>').nume).toBe('Fleet')
     expect(() => parseazaXml('<Fleet xmlns:xml="u"/>')).toThrow()
     expect(() => parseazaXml('<Fleet xmlns:a="urn:x" xmlns:b="urn:x" a:t="1" b:t="2"/>')).toThrow()
+  })
+})
+
+describe('XML — review r3: legăturile ca atribute pe Links (o singură sursă) merg la fel', () => {
+  it('Links rel / href ca atribute → paginarea urmează next', async () => {
+    const NS = 'xmlns="http://standards.iso.org/iso/15143/-3"'
+    const eq = s => `<Equipment><EquipmentHeader><SerialNumber>${s}</SerialNumber></EquipmentHeader><CumulativeOperatingHours datetime="2026-12-17T05:00:00Z"><Hour>5</Hour></CumulativeOperatingHours></Equipment>`
+    const p1 = `<Fleet ${NS}><Links rel="self" href="${ENDPOINT}/1"/><Links rel="next" href="${ENDPOINT}/2"/>${eq('TST000101')}</Fleet>`
+    const p2 = `<Fleet ${NS}><Links rel="self" href="${ENDPOINT}/2"/>${eq('TST000102')}</Fleet>`
+    const f = fetchFals({ [TOKEN_URL]: tokenOk, [ENDPOINT + '/1']: () => raspuns(200, p1, { 'Content-Type': 'text/xml' }), [ENDPOINT + '/2']: () => raspuns(200, p2, { 'Content-Type': 'text/xml' }) })
+    const r = await citesteFleetLink(env(), { fetch: f, acum: () => Date.now(), termen: Date.now() + 60000 })
+    expect(r).toMatchObject({ eroare: null, pagini: 2 }); expect(r.citiri.map(c => c.serie)).toEqual(['TST000101', 'TST000102'])
   })
 })

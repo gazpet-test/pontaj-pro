@@ -324,11 +324,16 @@ const frunza = el => el && el !== 'ambiguu' && el.copii.length === 0
 export function fleetDinXml(rad) {
   if (rad.nume !== 'Fleet' || !alNostru(rad)) return null
   // r2: o legătură ambiguă (rel / href duplicate sau cu copii, ori lipsă) NU devine „fără next” (ar opri paginarea cu succes): eroare
-  const links = toti(rad, 'Links').map(l => {
-    const rel = unic(l, 'rel'), href = unic(l, 'href')
-    if (!frunza(rel) || !frunza(href)) throw new Error('xml: legatura ambigua')
-    return { rel: textEl(rel), href: textEl(href) }
-  })
+  // r3: valoarea vine dintr-o SINGURĂ sursă — element copil frunză SAU atribut pe Links (ambele / niciuna = ambiguu); goală = ambiguu
+  const valLink = (l, n) => {
+    const el = unic(l, n), are = Object.prototype.hasOwnProperty.call(l.atr, n)
+    if (el === 'ambiguu' || (el && are) || (!el && !are)) throw new Error('xml: legatura ambigua')
+    if (el && !frunza(el)) throw new Error('xml: legatura ambigua')
+    const v = el ? textEl(el) : String(l.atr[n]).trim()
+    if (!v) throw new Error('xml: legatura goala')
+    return v
+  }
+  const links = toti(rad, 'Links').map(l => ({ rel: valLink(l, 'rel'), href: valLink(l, 'href') }))
   const echip = toti(rad, 'Equipment').map(eq => {
     const hdr = unic(eq, 'EquipmentHeader')
     if (!hdr || hdr === 'ambiguu') return {}
