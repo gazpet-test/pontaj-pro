@@ -363,6 +363,16 @@ const VERIF = {
       VALUES (104, 2031, '2031-09-01', '2031-09-01', 1, 'aprobata', $1, now(), 'erp')`, [P.HR1]) } catch (e) { ins = e.message }
     await db.exec('ROLLBACK')
     if (!/CONCEDIU_STARE_INITIALA/.test(ins)) ab.push('cerere creata direct aprobata: ' + ins)
+    // Jakarinos r4 P1-1: autorizarea crearii in trigger (dupa toate asteptarile): non-HR cu JWT / HR pe sursa portal = refuz
+    for (const [nume, uid, sursa, cheie] of [['non-HR erp', P.X, 'erp', null], ['HR pe sursa portal', P.HR1, 'portal', randomUUID()], ['non-HR reconciliere', P.X, 'reconciliere', null]]) {
+      await db.exec('RESET ROLE; BEGIN'); await db.query(`SELECT set_config('request.jwt.claim.sub', $1, true)`, [uid])
+      let m = 'trecut'
+      try { await db.query(`INSERT INTO public.hr_cereri_concediu (employee_id, an, data_start, data_sfarsit, nr_zile_lucratoare, sursa, motiv_rutare, portal_cheie, portal_hash)
+        VALUES (104, 2031, '2031-10-01', '2031-10-01', 1, $1, $2, $3, $4)`, [sursa, sursa === 'portal' ? 'hr_fara_pontaj' : null, cheie, cheie ? 'c'.repeat(64) : null]) }
+      catch (e) { m = e.message }
+      await db.exec('ROLLBACK')
+      if (!/CONCEDIU_CREARE_REFUZATA/.test(m)) ab.push('creare cu JWT ' + nume + ': ' + m)
+    }
     // P1-2: suprapunerea pe toate caile cu JWT (creare HR, perioada noua, perioada veche a securizarii)
     if ((await hrCreeaza(P.HR1, 104, '2031-03-05', '2031-03-06'))?.err !== 'PT409') ab.push('HR a creat o cerere suprapusa')
     const c2 = await hrCreeaza(P.HR1, 104, '2031-03-10', '2031-03-11')
@@ -678,6 +688,9 @@ async function main() {
       ['garda observatiei fara autorizare', "    IF public.fn_concediu_este_hr(v_uid) IS NOT TRUE\n       OR EXISTS (SELECT 1 FROM public.profiles pf WHERE pf.id = v_uid AND pf.employee_id = OLD.employee_id) THEN\n      RAISE EXCEPTION 'PORTAL_OBS_ACCES_REFUZAT'", "    IF false THEN\n      RAISE EXCEPTION 'PORTAL_OBS_ACCES_REFUZAT'", ['r2']],
       ['garda observatiei fara semnatura actorului', "    IF (NEW.preluat_de IS DISTINCT FROM OLD.preluat_de AND NEW.preluat_de IS DISTINCT FROM v_uid)", "    IF false AND (NEW.preluat_de IS DISTINCT FROM OLD.preluat_de AND NEW.preluat_de IS DISTINCT FROM v_uid)", ['r2']],
       ['poarta fara metadate', "    IF (SELECT md5(replace(p.prosrc, chr(13), '') || '|' || p.prosecdef::text || '|' || pg_get_userbyid(p.proowner) || '|'\n                   || coalesce(p.proconfig::text, '') || '|' || p.provolatile::text)", "    IF (SELECT md5(replace(p.prosrc, chr(13), ''))", ['r2']],
+      // runda 5 (Jakarinos r4)
+      ['crearea cu JWT fara HR', "    ELSIF public.fn_concediu_este_hr(v_uid) IS NOT TRUE THEN\n      RAISE EXCEPTION 'CONCEDIU_CREARE_REFUZATA'", "    ELSIF false THEN\n      RAISE EXCEPTION 'CONCEDIU_CREARE_REFUZATA'", ['r2']],
+      ['crearea din portal fara contul fisei', "      IF NOT EXISTS (SELECT 1 FROM public.conturi_teren ct WHERE ct.auth_user_id = v_uid AND ct.employee_id = NEW.employee_id AND ct.stare = 'activ')\n         OR public.fn_teren_eligibil(v_uid) IS NOT TRUE THEN", "      IF false THEN", ['r2']],
       ['INSERT cu JWT in orice stare', "    IF NEW.status IS DISTINCT FROM 'depusa' OR NEW.semnat_mp_de IS NOT NULL OR NEW.semnat_mp_la IS NOT NULL\n       OR NEW.semnat_hr_de IS NOT NULL OR NEW.semnat_hr_la IS NOT NULL THEN", "    IF false THEN", ['r2']],
       ['auto-crearea HR permisa', "    IF NEW.sursa NOT IN ('portal', 'reconciliere')\n       AND (EXISTS", "    IF false\n       AND (EXISTS", ['r2']],
       ['suprapunerea la INSERT neverificata', "      IF public.fn_concediu_suprapunere(NEW.employee_id, NEW.data_start, NEW.data_sfarsit, NEW.id) THEN\n        RAISE EXCEPTION 'CONCEDIU_SUPRAPUNERE' USING ERRCODE = 'PT409';\n      END IF;\n    END IF;\n    RETURN NEW;", "    END IF;\n    RETURN NEW;", ['r2']],
