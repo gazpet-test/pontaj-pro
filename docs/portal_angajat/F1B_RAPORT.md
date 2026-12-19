@@ -39,7 +39,7 @@ Nimic aplicat, nicio schimbare de drepturi, niciun deploy, niciun mesaj. F1c (lo
 
 - `npx vite build`: OK.
 - vitest `src/concediiF1b.test.js` + `src/tabConcediiSecurizare.test.js` + `src/portal/PortalFormulare.dom.test.jsx` (jsdom, componentele
-  reale, traseul clic -> componenta -> registru -> RPC): **3 fisiere, 95 teste, toate trec** (doua / trei taburi pe acelasi registru, lacat FIFO
+  reale, traseul clic -> componenta -> registru -> RPC): **3 fisiere, 98 teste, toate trec** (doua / trei taburi pe acelasi registru, lacat FIFO
   cu anulare, raspunsuri amanate, ordinea inversa, limita de asteptare fara AbortSignal.timeout).
   Logica pura (JWT, ziua in Europe/Bucharest inclusiv schimbarea orei, grila lunii, alegerea perioadei, validarile = regulile serverului, clasificarea
   rezultatelor, registrul intentiei, paginarea keyset) + static: ecranele angajatului fara `.from(` / stocare / fetch / HTML brut / identificatori de
@@ -59,7 +59,7 @@ Nimic aplicat, nicio schimbare de drepturi, niciun deploy, niciun mesaj. F1c (lo
   - PGlite (PostgreSQL 17.5): **42 OK, 0 NU**.
   - PostgreSQL **17.6 real** (Windows, `C:\Users\Public\pgsql\bin`, cluster efemer 127.0.0.1): **42 OK, 0 NU, acoperire completa**.
 - Mutanti (`scripts/portal/f1b_mutanti.mjs`; martorii - teste + proba de contract - trebuie sa treaca, altfel oprire; doar codul de iesire > 0
-  al testelor = prins, procesele nepornite / semnalele = invalide; restaurare verificata pe SHA-256): **64 prinsi din 64** (clasificarea L05,
+  al testelor = prins, procesele nepornite / semnalele = invalide; restaurare verificata pe SHA-256): **66 prinsi din 66** (clasificarea L05,
   registrul si trimiteIntentie, paginarea, ziua RO, validarile, detectarea contului teren, CAS-ul fiecarui ecran, RPC-urile retrase, select *,
   filtrul HR, avertismentul, motivul pasului MP, reasignarea, o cheie gresita prinsa de proba de contract).
 
@@ -148,7 +148,15 @@ finalizate, alta generatie -> recuperate; registru gol -> generatie noua), goles
 `sters_corupt` (salvare / stergere verificate) deblocheaza ecranul; `neschimbat` a disparut, `invalida` = intentia de pe ecran fara forma ceruta.
 Teste: scenariul r6 exact (logica + jsdom), registru gol, salvare neverificabila, intentie invalida.
 
-Rest declarat (DECIZIE, acceptat de Jakarinos r2 / r3 / r4 / r5 / r6): retentia de 20 de intentii pe formular (o observatie identica cu una iesita normal din
+| r7 | 3bd5a1f6 | NO-GO (0 / 2 / 0) | P1: "Renunt" pe registrul deteriorat stergea registrul fara sa salveze intentia valida de pe ecran; P1: finalizarea esuata (registru pierdut in timpul apelului) era ignorata si ecranul elimina ultima copie a intentiei. Scenariul r6: confirmat reparat. |
+
+Corectiile r8: `finalizeazaIntentie` = SINGURA salvare a evidentei (rezultat dovedit si renuntare), reface registrul lipsa cu o generatie noua
+(intentia ajunge atunci in `recuperate`), iar rezultatul ei e verificat peste tot: la trimitere, un rezultat dovedit cu evidenta nesalvata
+= `gata_nesalvat` / `refuz_nesalvat` (intentia ramane pe ecran, mesaj distinct, retrimiterea cu aceeasi cheie reincearca salvarea); la
+renuntare pe registru deteriorat, dupa stergerea verificata se salveaza evidenta intentiei de pe ecran (esec = `fara_registru`).
+Teste: ambele scenarii r7 exacte (logica + jsdom pentru `gata_nesalvat`).
+
+Rest declarat (DECIZIE, acceptat de Jakarinos r2 - r7): retentia de 20 de intentii pe formular (o observatie identica cu una iesita normal din
 lista nu mai cere confirmare); daca browserul sterge registrul local si nu mai exista nicio copie in memorie (repornire
 dupa un rezultat necunoscut), o cerere poate fi trimisa din nou cu cheie noua (la concediu serverul o refuza oricum prin suprapunere).
 Fara Web Locks (browser foarte vechi: Chrome < 69, Safari < 15.4) portalul nu trimite; un tab care ramane blocat in

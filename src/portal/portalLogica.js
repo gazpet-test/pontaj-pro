@@ -301,13 +301,17 @@ export function cuRecuperata(recuperate, intentie, gen, acum = new Date()) {
 }
 // Închide intenția: o trece în finalizate (cuFinalizata; generația curentă) sau în recuperate (cuRecuperata; altă generație) și golește in_zbor DOAR dacă e chiar ea (un
 // răspuns întârziat pentru K1 nu atinge K2 aflată în zbor). Întoarce true dacă scrierea s-a verificat.
-export function finalizeazaIntentie(storage, uid, formular, intentie, acum = new Date()) {
+// Jakarinos r7: e SINGURA salvare a evidenței (folosită la rezultat dovedit și la renunțare); registrul lipsă (pierdut între timp) se reface
+// cu o generație nouă - intenția ajunge atunci în recuperate; registrul deteriorat sau o intenție fără formă = false. Apelantul VERIFICĂ
+// rezultatul: false = intenția rămâne pe ecran (nu se elimină ultima ei copie).
+export function finalizeazaIntentie(storage, uid, formular, intentie, acum = new Date(), genNoua = uuidNou) {
   const reg = citesteRegistru(storage, uid, formular)
-  if (reg.corupt || !reg.gen || !nrValid(intentie?.nr)) return false
+  if (reg.corupt || !intrareValida(intentie)) return false
+  const gen = reg.gen || genNoua()
   const inZbor = reg.in_zbor && reg.in_zbor.cheie === intentie.cheie ? null : reg.in_zbor
-  const seq = intentie.gen === reg.gen ? Math.max(reg.seq, intentie.nr) : reg.seq
-  return scrieRegistru(storage, uid, formular, { gen: reg.gen, in_zbor: inZbor, finalizate: cuFinalizata(reg.finalizate, intentie, reg.gen, acum),
-    recuperate: cuRecuperata(reg.recuperate, intentie, reg.gen, acum), seq })
+  const seq = intentie.gen === gen ? Math.max(reg.seq, intentie.nr) : reg.seq
+  return scrieRegistru(storage, uid, formular, { gen, in_zbor: inZbor, finalizate: cuFinalizata(reg.finalizate, intentie, gen, acum),
+    recuperate: cuRecuperata(reg.recuperate, intentie, gen, acum), seq })
 }
 
 const NUME_LACAT = (uid, formular) => `gazpet.portal.intentie.${uid}.${formular}`
@@ -331,6 +335,7 @@ async function subLacat(locks, uid, formular, fn, asteptareMs = ASTEPTARE_LACAT_
 // apelul, decizia și închiderea condiționată. Rezultat { stare, intentie, res }:
 //   'gata' / 'refuz'  = rezultat dovedit; intenția trece la finalizate (in_zbor golit doar dacă e chiar ea);
 //   'necunoscut'      = intenția rămâne in_zbor: formularul se blochează pe ea și o retrimite IDENTIC (aceeași cheie, același conținut);
+//   'gata_nesalvat' / 'refuz_nesalvat' = rezultat dovedit, dar evidența locală nu s-a putut salva: intenția rămâne pe ecran (ca la necunoscut);
 //   'blocat'          = registrul ține ALTĂ intenție in_zbor (sau e deteriorat): nu se trimite nimic;
 //   'identica_recenta'= intenție NOUĂ cu conținut identic cu una finalizată, fără confirmIdentica === true: nu se trimite nimic;
 //   'fara_registru'   = registrul nu a putut fi scris / verificat: nu se trimite nimic; 'fara_lacat' / 'ocupat' = la fel.
@@ -362,7 +367,11 @@ export async function trimiteIntentie({ storage, uid, formular, continut, peEcra
     let res
     try { res = await apel(intentie) } catch (e) { res = { data: null, error: e || new Error('RETEA'), status: 0 } }
     const d = decizieIntentie(formular, res)
-    if (d === 'gata' || d === 'refuz') finalizeazaIntentie(storage, uid, formular, intentie)
+    // rezultat dovedit, dar evidența locală nesalvată (registru pierdut / plin / deteriorat între timp): intenția rămâne pe ecran, blocată pe
+    // aceeași cheie ('gata_nesalvat' / 'refuz_nesalvat'); retrimiterea primește același răspuns de la server și reîncearcă salvarea
+    if ((d === 'gata' || d === 'refuz') && !finalizeazaIntentie(storage, uid, formular, intentie, new Date(), genNoua)) {
+      return { stare: d + '_nesalvat', intentie, res }
+    }
     return { stare: d === 'pastreaza' ? 'necunoscut' : d, intentie, res }
   }, asteptareMs)
 }
@@ -381,19 +390,13 @@ export async function renuntaIntentie({ storage, uid, formular, intentie, locks 
     if (reg.corupt) {
       try { storage.removeItem(cheieRegistru(uid, formular)); if (storage.getItem(cheieRegistru(uid, formular)) !== null) return { stare: 'fara_registru' } }
       catch { return { stare: 'fara_registru' } }
-      return { stare: 'sters_corupt' }
+      // registrul deteriorat a fost șters: dacă ecranul ține o intenție validă, evidența ei se salvează ACUM în registrul refăcut (r7 P1)
+      if (!intrareValida(intentie)) return { stare: 'sters_corupt' }
+    } else {
+      if (intentie?.corupt) return { stare: 'sters_corupt' }
+      if (!intrareValida(intentie)) return { stare: 'invalida' }
     }
-    if (intentie?.corupt) return { stare: 'sters_corupt' }
-    if (!intrareValida(intentie)) return { stare: 'invalida' }
-    const gen = reg.gen || genNoua()
-    const ramasInZbor = reg.in_zbor && reg.in_zbor.cheie === intentie.cheie ? null : reg.in_zbor
-    const ok = scrieRegistru(storage, uid, formular, {
-      gen, in_zbor: ramasInZbor,
-      finalizate: cuFinalizata(reg.finalizate, intentie, gen, acum),
-      recuperate: cuRecuperata(reg.recuperate, intentie, gen, acum),
-      seq: intentie.gen === gen ? Math.max(reg.seq, intentie.nr) : reg.seq,
-    })
-    return { stare: ok ? 'renuntata' : 'fara_registru' }
+    return { stare: finalizeazaIntentie(storage, uid, formular, intentie, acum, genNoua) ? 'renuntata' : 'fara_registru' }
   }, asteptareMs)
 }
 // Renunțarea: ce face ecranul. Doar 'renuntata' / 'sters_corupt' (evidența salvată și verificată) deblochează formularul; orice altceva
@@ -406,6 +409,8 @@ export function mesajRenuntare(r, ce) {
   if (r?.stare === 'invalida') return 'Datele locale ale acestei trimiteri nu mai sunt complete. Închide formularul, verifică lista, apoi încearcă din nou.'
   return 'Renunțarea nu a reușit. Încearcă din nou.'
 }
+// Rezultatele după care formularul PĂSTREAZĂ intenția pe ecran (blocat pe aceeași cheie, butoanele Retrimite / Renunț)
+export const ramaneIntentia = r => ['necunoscut', 'gata_nesalvat', 'refuz_nesalvat'].includes(r?.stare) && !!r?.intentie
 // Textul pentru omul de pe teren după o trimitere fără rezultat dovedit (ce = „cererea” / „observația”)
 export function mesajTrimitere(r, ce) {
   switch (r?.stare) {
@@ -415,6 +420,8 @@ export function mesajTrimitere(r, ce) {
         ? `${mesajPortal(r.res.error)} Nu s-a lămurit: poți apăsa din nou „Retrimite” (aceeași ${ce}, nu se dublează).`
         : `Nu știm dacă ${ce} a ajuns (problemă de legătură sau de server). Apasă „Retrimite”: nu se dublează.`
     }
+    case 'gata_nesalvat': return `${ce[0].toUpperCase() + ce.slice(1)} a ajuns, dar telefonul nu a putut salva evidența locală. Apasă „Retrimite” (nu se dublează) ca să se salveze, sau verifică lista.`
+    case 'refuz_nesalvat': return `${mesajPortal(r.res?.error)} Telefonul nu a putut salva evidența locală: apasă „Retrimite” (același răspuns) sau „Renunț”.`
     case 'blocat': return `Ai deja o trimitere cu rezultat necunoscut (poate din altă fereastră). Retrimite-o sau renunță la ea întâi.`
     case 'fara_registru': return `Telefonul nu a putut salva ${ce} înainte de trimitere. Nu s-a trimis nimic.`
     case 'fara_lacat': return 'Browserul e prea vechi pentru trimiterea sigură (fără „Web Locks”). Actualizează Chrome / Safari. Nu s-a trimis nimic.'

@@ -11,7 +11,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { G, S, culoare } from './portalStil.js'
 import {
   TIPURI_OBS, etichetaTip, STARI_OBS, OBS_MAX, fmtZi, ziBucuresti, fereastraObservatie, valideazaObservatie, lungimeText, mesajPortal,
-  mesajTrimitere, intentieDeschisa, trimiteIntentie, renuntaIntentie, renuntareReusita, mesajRenuntare, continutIntentie, toatePaginile,
+  mesajTrimitere, intentieDeschisa, trimiteIntentie, renuntaIntentie, ramaneIntentia, renuntareReusita, mesajRenuntare, continutIntentie, toatePaginile,
 } from './portalLogica.js'
 
 const FORMULAR = 'observatie'
@@ -69,7 +69,8 @@ export default function PortalObservatii({ client, uid, storage = globalThis.loc
         setMesaj({ tip: 'ok', text: r.res.data.deja === true ? 'Observația ajunsese deja; nu s-a dublat.' : 'Observația a fost trimisă la HR.' })
         incarca()
       } else if (r.stare === 'refuz') { setIntentie(null); setMesaj({ tip: 'eroare', text: mesajPortal(r.res.error) }) }
-      else if (r.stare === 'necunoscut') { setIntentie(r.intentie); setMesaj({ tip: 'eroare', text: mesajTrimitere(r, 'observația') }) }
+      // necunoscut / rezultat dovedit dar evidența locală nesalvată: intenția rămâne pe ecran, blocată pe aceeași cheie
+      else if (ramaneIntentia(r)) { setIntentie(r.intentie); setMesaj({ tip: 'eroare', text: mesajTrimitere(r, 'observația') }) }
       else if (r.stare === 'identica_recenta') reconfirma = window.confirm('Ai trimis deja exact această observație. Trimiți încă una la fel?')
       else setMesaj({ tip: 'eroare', text: mesajTrimitere(r, 'observația') })
     } finally { trimitRef.current = false; if (viuRef.current) setBusy(false) }

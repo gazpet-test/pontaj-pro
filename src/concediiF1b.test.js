@@ -10,7 +10,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import {
   rolJwt, esteContTeren, ziBucuresti, adaugaZile, grilaLuna, lunaVecina, alegeZi, inPerioada, valideazaPerioada, zileCalendaristice,
   esteIsoValid, ziSaptamana, fmtZi, curataText, valideazaObservatie, fereastraObservatie, lungimeText, clasificaRezultat, decizieIntentie,
-  citesteRegistru, scrieRegistru, finalizeazaIntentie, intentieDeschisa, MAX_FINALIZATE, MAX_RECUPERATE, cuRecuperata, renuntareReusita, mesajRenuntare, trimiteIntentie, renuntaIntentie, continutIntentie, uuidNou,
+  citesteRegistru, scrieRegistru, finalizeazaIntentie, intentieDeschisa, ramaneIntentia, MAX_FINALIZATE, MAX_RECUPERATE, cuRecuperata, renuntareReusita, mesajRenuntare, trimiteIntentie, renuntaIntentie, continutIntentie, uuidNou,
   cheieRegistru, toatePaginile, cuiAjunge, mesajPortal, mesajTrimitere, RPC_ANGAJAT, MAX_PAGINI,
 } from './portal/portalLogica.js'
 import { rezultatActiune, descrieSchimbare, motivPasMpCerut, optiuniReasignare, mesajConcedii, ceruReincarcare, MOTIV_HR_APROBATOR } from './concediiHr.js'
@@ -430,6 +430,58 @@ describe('trimiteIntentie: mai multe taburi, același registru', () => {
     // intenția de pe ecran fără formă validă = invalida (nu deblochează)
     expect((await renuntaIntentie({ storage: mem(), uid: 'u', formular: 'observatie', intentie: { cheie: K1 }, locks })).stare).toBe('invalida')
   })
+  it('r7 P1-1: „Renunț” cu registrul DETERIORAT și o intenție validă pe ecran: registrul se reface cu evidența ei; X cere confirmare', async () => {
+    const st = mem(), locks = lacate(), trimise = []
+    const apel = r => async i => { trimise.push(i.cheie); return r }
+    const chei = cheiNoi()
+    const a = await trimiteIntentie({ storage: st, uid: 'u', formular: 'observatie', continut: X, apel: apel(RETEA), locks, cheieNoua: chei, genNoua: () => G })
+    st.setItem(cheieRegistru('u', 'observatie'), '{deteriorat')
+    const ren = await renuntaIntentie({ storage: st, uid: 'u', formular: 'observatie', intentie: a.intentie, locks, genNoua: () => G2 })
+    expect(ren.stare).toBe('renuntata'); expect(renuntareReusita(ren)).toBe(true)
+    expect(citesteRegistru(st, 'u', 'observatie')).toMatchObject({ gen: G2, in_zbor: null, recuperate: [{ cheie: K1 }] })
+    const n = trimise.length
+    expect((await trimiteIntentie({ storage: st, uid: 'u', formular: 'observatie', continut: X, apel: apel(OK(9)), locks, cheieNoua: chei, genNoua: () => G2 })).stare).toBe('identica_recenta')
+    expect(trimise.length).toBe(n)
+    // ștergerea reușește, dar salvarea evidenței nu: fara_registru, intenția rămâne pe ecran
+    const st2 = mem(); const set2 = st2.setItem
+    st2.setItem(cheieRegistru('u', 'observatie'), '{deteriorat')
+    st2.setItem = () => { throw new Error('QuotaExceededError') }
+    const r2 = await renuntaIntentie({ storage: st2, uid: 'u', formular: 'observatie', intentie: a.intentie, locks, genNoua: () => G2 })
+    expect(r2.stare).toBe('fara_registru'); expect(renuntareReusita(r2)).toBe(false)
+    st2.setItem = set2
+    // ecranul ținea doar indicatorul de registru deteriorat: ștergerea verificată ajunge
+    const st3 = mem(); st3.setItem(cheieRegistru('u', 'observatie'), '{x')
+    expect((await renuntaIntentie({ storage: st3, uid: 'u', formular: 'observatie', intentie: { corupt: true }, locks })).stare).toBe('sters_corupt')
+  })
+  it('r7 P1-2: registrul pierdut ÎN TIMPUL apelului reușit se reface cu evidența; salvarea imposibilă = gata_nesalvat (intenția rămâne)', async () => {
+    const st = mem(), locks = lacate(), trimise = []
+    const chei = cheiNoi()
+    // registrul dispare cât apelul e în curs; serverul răspunde cu succes
+    const r = await trimiteIntentie({ storage: st, uid: 'u', formular: 'observatie', continut: X, locks, cheieNoua: chei, genNoua: (() => { const g = [G, G2]; return () => g.shift() })(),
+      apel: async i => { trimise.push(i.cheie); st.m.clear(); return OK(1) } })
+    expect(r.stare).toBe('gata')
+    expect(citesteRegistru(st, 'u', 'observatie')).toMatchObject({ gen: G2, in_zbor: null, recuperate: [{ cheie: K1 }] })
+    expect((await trimiteIntentie({ storage: st, uid: 'u', formular: 'observatie', continut: X, apel: async i => { trimise.push(i.cheie); return OK(2) }, locks, cheieNoua: chei })).stare).toBe('identica_recenta')
+    expect(trimise).toEqual([K1])
+    // registrul nu mai poate fi scris după apel: gata_nesalvat, intenția rămâne pe ecran; retrimiterea cu aceeași cheie o salvează
+    const st2 = mem(); let blocat = false; const set = st2.setItem
+    st2.setItem = (k, v) => { if (blocat) throw new Error('QuotaExceededError'); set(k, v) }
+    const g = await trimiteIntentie({ storage: st2, uid: 'u', formular: 'observatie', continut: Y, locks, cheieNoua: cheiNoi(), genNoua: () => G,
+      apel: async () => { blocat = true; return OK(3) } })
+    expect(g.stare).toBe('gata_nesalvat'); expect(ramaneIntentia(g)).toBe(true)
+    expect(mesajTrimitere(g, 'observația')).toMatch(/a ajuns, dar telefonul nu a putut salva/)
+    blocat = false
+    const g2 = await trimiteIntentie({ storage: st2, uid: 'u', formular: 'observatie', peEcran: g.intentie, locks, apel: async i => { expect(i.cheie).toBe(g.intentie.cheie); return res(null, 200, { id: 3, deja: true }) } })
+    expect(g2.stare).toBe('gata')
+    expect(citesteRegistru(st2, 'u', 'observatie').finalizate.map(x => x.cheie)).toEqual([g.intentie.cheie])
+    // refuz dovedit + salvare imposibilă = refuz_nesalvat (intenția rămâne)
+    const st3 = mem(); let b3 = false; const set3 = st3.setItem
+    st3.setItem = (k, v) => { if (b3) throw new Error('QuotaExceededError'); set3(k, v) }
+    const rf = await trimiteIntentie({ storage: st3, uid: 'u', formular: 'concediu', continut: C, locks, cheieNoua: cheiNoi(), genNoua: () => G,
+      apel: async () => { b3 = true; return res(e('PORTAL_CONCEDIU_SUPRAPUNERE', 'PT409'), 409) } })
+    expect(rf.stare).toBe('refuz_nesalvat'); expect(ramaneIntentia(rf)).toBe(true)
+    expect(ramaneIntentia({ stare: 'gata', intentie: rf.intentie })).toBe(false)
+  })
   it('r4 P2: registrul deteriorat care nu se poate șterge = fara_registru (nu e prezentat ca reușit)', async () => {
     const st = mem()
     st.setItem(cheieRegistru('u', 'concediu'), '{x')
@@ -553,6 +605,7 @@ describe('trimiteIntentie: mai multe taburi, același registru', () => {
       expect(c).toMatch(/onClick=\{\(\) => trimite\(false\)\}/)
       expect(c).toMatch(/if \(reconfirma && viuRef\.current\) trimite\(true\)/)
       expect(c).toMatch(/if \(!renuntareReusita\(r\)\) \{ set(Eroare|Mesaj)\(/)
+      expect(c).toMatch(/else if \(ramaneIntentia\(r\)\) \{ setIntentie\(r\.intentie\);/)
     }
   })
   it('uuid v4 (cu și fără randomUUID)', () => {

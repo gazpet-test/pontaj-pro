@@ -14,7 +14,7 @@ import { G, S, culoare } from './portalStil.js'
 import CalendarPerioada from './CalendarPerioada.jsx'
 import {
   STARI_CONCEDIU, cuiAjunge, fmtZi, ziBucuresti, anDin, valideazaPerioada, zileCalendaristice, mesajPortal, mesajTrimitere,
-  intentieDeschisa, trimiteIntentie, renuntaIntentie, renuntareReusita, mesajRenuntare, continutIntentie, toatePaginile, clasificaRezultat,
+  intentieDeschisa, trimiteIntentie, renuntaIntentie, ramaneIntentia, renuntareReusita, mesajRenuntare, continutIntentie, toatePaginile, clasificaRezultat,
 } from './portalLogica.js'
 
 const FORMULAR = 'concediu'
@@ -164,7 +164,8 @@ function CerereNoua({ client, uid, storage, locks, sold, onInchide }) {
       if (!viuRef.current) return
       if (r.stare === 'gata') { setIntentie(null); setRezultat(r.res.data) }
       else if (r.stare === 'refuz') { setIntentie(null); setEroare(mesajPortal(r.res.error)) }
-      else if (r.stare === 'necunoscut') { setIntentie(r.intentie); setEroare(mesajTrimitere(r, 'cererea')) }
+      // necunoscut / rezultat dovedit dar evidența locală nesalvată: intenția rămâne pe ecran, blocată pe aceeași cheie
+      else if (ramaneIntentia(r)) { setIntentie(r.intentie); setEroare(mesajTrimitere(r, 'cererea')) }
       else if (r.stare === 'identica_recenta') reconfirma = window.confirm('Ai trimis deja o cerere pentru exact aceste zile. Trimiți încă una?')
       else setEroare(mesajTrimitere(r, 'cererea'))
     } finally { trimitRef.current = false; if (viuRef.current) setBusy(false) }

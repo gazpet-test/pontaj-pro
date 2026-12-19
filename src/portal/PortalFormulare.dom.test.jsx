@@ -134,6 +134,24 @@ domObligatoriu('Portal angajat - formularele (jsdom + react-dom)', () => {
     expect(f.apeluri.filter(a => a[0] === 'fn_portal_observatie_depune').length).toBe(1)
   })
 
+  it('Observații (r7 P1-2): serverul primește, dar evidența locală nu se poate salva -> intenția rămâne, mesaj distinct, Retrimite cu aceeași cheie', async () => {
+    const storage = memBlocabil(), locks = lacate()
+    let pas = 0
+    const f = clientFals({ fn_portal_observatie_lista: ok([]),
+      fn_portal_observatie_depune: () => { if (++pas === 1) storage.blocat = true; return ok({ id: 4, stare: 'trimisa', deja: pas > 1 }) } })
+    const u = await monteaza(<PortalObservatii client={f.client} uid="u-test" storage={storage} locks={locks} onBack={() => {}} />)
+    await u.scrie(u.d.querySelector('select'), 'alta'); await u.scrie(u.d.querySelector('textarea'), 'x')
+    await u.apasa(u.buton('Trimite la HR'))
+    await u.pana(() => u.text().includes('a ajuns, dar telefonul nu a putut salva'))
+    expect(u.text()).toContain('Retrimite aceeași observație')
+    storage.blocat = false
+    await u.apasa(u.buton('Retrimite aceeași observație'))
+    await u.pana(() => u.text().includes('ajunsese deja; nu s-a dublat'))
+    const d = f.apeluri.filter(a => a[0] === 'fn_portal_observatie_depune')
+    expect(d.length).toBe(2); expect(d[1][1].p_cheie).toBe(d[0][1].p_cheie)
+    expect(citesteRegistru(storage, 'u-test', 'observatie').finalizate.map(x => x.cheie)).toEqual([d[0][1].p_cheie])
+  })
+
   // r4 P2: registrul deteriorat care nu se poate șterge -> formularul rămâne blocat cu mesaj, în ambele formulare
   const memCorupt = () => { const st = mem(); st.setItem('gazpet.portal.intentie.u-test.observatie', '{x'); st.setItem('gazpet.portal.intentie.u-test.concediu', '{x'); st.removeItem = () => { throw new Error('SecurityError') }; return st }
   it('Observații: registrul deteriorat care nu se poate șterge NU e prezentat ca rezolvat', async () => {
