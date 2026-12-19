@@ -1,6 +1,6 @@
 # Portal angajat — specificație (etapa 1 de analiză, fără cod)
 
-Data: 19.12.2026 · Autor: sesiunea „Portal angajat — 18.12.2026” · Stare: **PROIECT v2** — Jakarinos r1: NO-GO, 0 P0 / 8 P1 (integrate mai jos, marcate [Jak r1]); urmează Copilot / Gemini, apoi decizia lui Răzvan.
+Data: 19.12.2026 · Autor: sesiunea „Portal angajat — 18.12.2026” · Stare: **PROIECT v3** — Jakarinos r1: NO-GO (0 P0 / 8 P1, marcate [Jak r1]); r2: NO-GO (4 P1 rămase, marcate [Jak r2], integrate aici). Canalul Gemini a fost indisponibil, Copilot neînceput. Urmează r3 Jakarinos, apoi decizia lui Răzvan.
 Nimic din document nu se aplică fără „da”. Fără date personale în repo (public): doar cifre agregate.
 
 ## 0. Nu pornim de la zero
@@ -26,13 +26,13 @@ Cifre (19.12): 127 angajați activi, 29 cu profil ERP, **98 fără cont**; telef
 | Cerința lui Răzvan | Acoperire |
 |---|---|
 | Fiecare angajat are cont | Cont „teren” (rol `teren`), creat automat (§6). Cei 29 cu cont ERP: **în etapa 1 nu sunt acoperiți** (un om = un singur cont, r4; calea `authenticated` cere o autorizare separată — D6) |
-| Utilizator = numele | Identificator afișat = nume normalizat (§5); identificatorul Auth rămâne `t<employee_id>@teren…` (fără nume în Auth, fără coliziuni la omonimi) |
+| Utilizator = numele | Identificator afișat = nume normalizat (§5); emailul Auth e cel calculat de fluxul existent (`prenume.nume@teren.gazpet.ro`, sufix numeric la coliziuni), rezervat în `portal_provisioning` [Jak r2 P1-3] |
 | Parola = telefon | **Nu ca parolă permanentă** — vezi §5 (variante A/B/C) |
 | Zile concediu rămase / efectuate | Ecran „Concediu” (§3.1) |
 | Cerere de concediu proprie | Flux existent angajat → șef (rută) → HR, mutat în portal (§4.1) |
 | Zilele pontate + șantierul | Ecran „Pontajul meu” (§3.2) |
 | Observații: pontaj greșit, zi nepontată, diurnă lipsă | Ecran „Observații” (§3.3), flux §4.2 |
-| Cont creat singur la angajat nou | §6.1 |
+| Cont creat singur la angajat nou | §6.1: propunere automată + un clic HR (v1); creare complet automată doar cu schimbarea RPC-ului (D10) |
 | Cont suspendat la contract închis | §6.2 (reutilizează `fn_teren_eligibil` + coada de închidere) |
 
 ## 2. Principii de drepturi
@@ -84,10 +84,11 @@ Angajat → `fn_portal_concediu_depune` (lock pe angajat, idempotență, `an = a
 |---|---|---|---|---|
 | **A — literal** | utilizator = nume, parolă inițială = telefon, **schimbare obligatorie** la prima logare (PIN 6 cifre) | nume + PIN | **Ridicat**: preluare de cont de către un coleg în fereastra de neactivare; parola inițială previzibilă | mic |
 | **B — recomandat** | utilizator = nume, introduce telefonul (perechea nume + telefon identifică fișa, deci omonimii se rezolvă fără listă de nume); primește **cod SMS de unică folosință** pe numărul din fișă (dovada că deține telefonul acum), alege PIN-ul | **cheie de dispozitiv obligatorie** (max. 2 dispozitive) + nume + PIN, la fiecare deschidere (decizia r3) | Mic, **nu zero**: rămân SIM swap, redirecționare, telefon al firmei / comun, număr reciclat sau greșit în fișă. Dependență de SMS-ul existent (Sender GAZPET, kill-switch) | mediu |
-| **C — față în față** | HR / șeful de șantier afișează QR de activare 10 min (planul r3, pct. 10 A′) sau cod pe hârtie | nume + PIN | Foarte mic | mic; cere prezența |
+| **C — față în față** | HR / șeful de șantier afișează QR de activare 10 min (planul r3, pct. 10 A′) sau cod pe hârtie; activarea **înregistrează atomic primul dispozitiv** | cheie de dispozitiv + nume + PIN (ca B) [Jak r2 P1-2] | Foarte mic | mic; cere prezența |
 
 Recomandare: **B ca regulă, C pentru cei fără telefon propriu / cu număr neconfirmat**, A respins.
-- **Confirmarea numerelor** [Jak r1 P1-1]: înainte de a activa B pentru un angajat, HR confirmă pe alt canal (față în față sau apel) că numărul din fișă e al lui; numerele neconfirmate merg la C. Riscul rezidual SIM swap se acceptă explicit (D1).
+- **Confirmarea numerelor** [Jak r1 P1-1, Jak r2 P1-1]: un apel la numărul din fișă dovedește doar controlul numărului, nu titularul. De aceea numărul se confirmă **la angajare, față în față**, odată cu actele (HR consemnează în fișă: cine a confirmat, data) și se **invalidează la orice schimbare de număr** (revine la „neconfirmat”). B se activează doar pentru numere confirmate; restul → C. Riscul rezidual SIM swap se acceptă explicit (D1).
+- **Al doilea dispozitiv și resetarea** [Jak r2 P1-2]: al doilea dispozitiv se înregistrează tot prin cod de activare (B sau C), la cererea angajatului, cu limita de 2; pierderea telefonului → HR revocă dispozitivele și reactivează prin C. Nicio autentificare fără dispozitiv înregistrat.
 - **C**: cod aleator, unic, cu expirare (10 min la QR, 7 zile la cod pe hârtie), consum atomic, afișat doar operatorului autorizat (HR / șef de șantier cu drept), legat de angajatul selectat, cu jurnal.
 - **Cheia de dispozitiv rămâne obligatorie** [Jak r1 P1-2]: fără ea, numele (public) + PIN (10⁶ variante) ar fi atacabile de pe orice telefon. Limitele sunt persistente și atomice în BD, pe cont, dispozitiv și sursă (HMAC pe IP), **inclusiv pentru pasul de activare și pentru codurile SMS** (max. 3 SMS / 24 h / angajat, 5 coduri greșite → blocare). Răspuns și timp de răspuns **uniforme** pentru „nu există / blocat / cod greșit / dezactivat”, ca să nu se poată enumera angajați sau declanșa SMS-uri către alții. În B, telefonul rămâne „parolă” în sensul cerut de Răzvan (e ce știe omul), dar nu poate fi folosit singur.
 
@@ -103,16 +104,18 @@ Reguli comune (indiferent de variantă):
 
 ### 6.1 Angajat nou → cont creat singur
 - **Contract compatibil cu fluxul existent** [Jak r1 P1-5]: `portal_provisioning` cere `provisioning_id` uuid, `email_calculat` unic, `cerut_de` nenul, hash de payload, stări `rezervat/creat/finalizat/anulat`, unicitate pe angajat doar în `rezervat/creat`; există `fn_portal_cont_pregateste` și finalizarea cu ordinea de lock. De aceea declanșatorul **nu scrie direct** în `portal_provisioning`, ci într-o **coadă proprie** (`portal_cont_coada`: `employee_id`, cheie stabilă per intenție = `employee_id` + `fisa_versiune`, `stare`, încercări), iar un job (identitate de sistem verificată, nu `auth.uid()` fals) o consumă prin `fn_portal_cont_pregateste`, cu aceeași ordine de lock (persoană → profil → coadă / jurnal) și revalidarea fișei sub lock (activă, telefon valid, fără alt cont, tip). Intenția: nașterea contului nu poate fi pierdută și nu poate fi dublată.
-- Declanșator: `INSERT` pe `employees` cu `active = true` (inclusiv wizardul „Angajat nou”) sau trecerea `active` fals → adevărat. Triggerul **nu creează contul în Auth**: doar înscrie în coadă.
-- Crearea efectivă: funcția edge existentă din planul E1-1b (sau `cont-nou`), cu `service_role` **doar** pentru API-ul admin Auth (justificare: singurul mod de a crea un utilizator fără parolă și cu `app_metadata`). Poartă de rol în cod (nu doar `verify_jwt`): apelabilă doar de owner/HR sau de cron cu secret; verifică în BD că fișa e activă, fără alt cont, cu telefon valid.
-- Contul: email calculat `t<employee_id>@teren…`, parolă aleatoare aruncată, `app_metadata = {tip_cont:'teren', employee_id}`, `conturi_tip = 'teren'`. **Nu primește module ERP.**
+- **Fluxul existent e pornit de un om** [Jak r2 P1-3]: `fn_portal_cont_pregateste(employee_id, cheie)` acceptă doar `auth.uid()` al unui owner sau al unui profil cu modulul `hr`, leagă cheia și hash-ul de acel UID, rezervă emailul `prenume.nume@teren.gazpet.ro` (cu sufix la coliziuni) și ia lock-ul global pe emailuri; `fn_portal_cont_finalizeaza` cere rolul SQL `service_role` (edge-ul de creare). Un job de sistem **nu poate** apela funcția azi (`auth.uid()` nul → `PORTAL_ACCESS_DENIED`).
+- **Varianta A (v1, recomandată): propunere automată + un clic.** Declanșatorul (`INSERT` pe `employees` cu `active = true`, inclusiv wizardul „Angajat nou”, sau `active` fals → adevărat) doar înscrie o **propunere** în `portal_cont_coada` (`employee_id`, cheie stabilă = `employee_id` + versiunea fișei, stare, încercări) și alertează HR. Ecranul HR „Conturi portal” listează propunerile; HR apasă „Creează”, iar cheia, `cerut_de` și lock-urile vin din **JWT-ul lui HR**, exact ca în contractul existent. Nu se schimbă niciun RPC existent; „singur” înseamnă: nu uită nimeni (propunerea apare singură, fără pas manual de identificare). Creat doar cu intenție umană = și fără risc de conturi pe fișe greșite.
+- **Varianta B (completă automată, doar cu „da” separat):** o cale de sistem nouă (RPC nou `fn_portal_cont_pregateste_sistem`, identitate verificată explicit prin rol SQL, `cerut_de` = UUID de sistem rezervat, proveniență auditabilă, același hash și aceeași ordine de lock: persoană → emailuri → employees → portal_provisioning → conturi_tip → conturi_teren → profiles). Cere modificare de RPC / schemă → aprobare Răzvan, probă pe clonă, review. Reconcilierea după timeout folosește **`provisioning_id` și emailul rezervat**, nu o căutare după alt email.
+- Crearea în Auth: edge cu `service_role` **doar** pentru API-ul admin Auth (singurul mod de a crea un utilizator fără parolă și cu `app_metadata`); poartă de rol în cod: apelabilă doar cu JWT de owner / HR; scrie `app_metadata = {tip_cont:'teren', employee_id, provisioning_id}` și parolă aleatoare aruncată, apoi cheamă `fn_portal_cont_finalizeaza`.
+- Contul nou: `conturi_tip = 'teren'`, rol `teren`, **fără module ERP** (finalizarea refuză dacă există `user_module_access`).
 - Backfill pentru cei 98 existenți: DML pe date reale, **în loturi, cu preview → „da”**; nu pornește singur.
-- Fișele fără telefon valid sau cu telefon dublu: apar într-o listă „de rezolvat” pentru HR, fără cont.
+- Fișele fără telefon valid apar într-o listă „de rezolvat” pentru HR, fără cont. Telefonul **dublu** [Jak r2 P2]: contul se poate crea (eligibilitatea de cont nu depinde de telefon), dar SMS-ul de activare e dezactivat pentru acel număr → doar varianta C.
 - **Reconciliere durabilă** [Jak r1 P1-6]: Auth și baza nu sunt o tranzacție. Un job periodic (cron, la 15 min) compară fișele eligibile ↔ coadă ↔ `portal_provisioning` ↔ Auth: cereri pierdute (trigger cu `EXCEPTION` care a înghițit o eroare) se re-înscriu, conturi fără fișă eligibilă se marchează pentru suspendare, orice divergență → alertă owner (observabilă, nu doar mesaj). Un **timeout la Auth = rezultat necunoscut**: se caută contul după email calculat și se reconciliază, nu se creează orb. Contul rămâne neutilizabil (`in_creare`) până la finalizarea verificată. Concurența creare / închidere / reactivare se testează cu două conexiuni (dblink), ca în ciclul de viață al conturilor.
 
 ### 6.2 Contract închis → cont suspendat
 - Reutilizează `fn_teren_eligibil` (zi RO; **atenție** [Jak r1 P1-7]: migrarea `20261119a` folosește `termination_date > ziua RO`, adică accesul se oprește **din ziua încetării**, nu după ea — spec-ul NU promite „ultima zi inclusiv”; D9 cere alinierea explicită) + coada `conturi_inchideri_coada` / sweep-ul din ciclul de viață: la `termination_date ≤ azi` sau `active = false`: ban Auth, ștergere sesiuni, dispozitive revocate. Reactivarea nu redă automat accesul (regula existentă: restaurare manuală de owner).
-- **Mai multe contracte** [Jak r1 P1-7]: contul teren e legat de **fișa lui**. Garda „aceeași persoană” din R2 compară CNP-ul din **ambele** surse (`hr_employees_private` și `employees.cnp`) + nume / email pentru fișele fără CNP (D7/D11 din ciclul de viață); fără CNP cunoscut → **alertă, nu suspendare automată**. Regula propusă: la încetarea fișei A, dacă persoana are o altă fișă activă B, contul teren se **mută** pe B (nu se suspendă) — decizie D9; până atunci: alertă owner. Predicatul, triggerul, coada R2 și reactivarea folosesc aceeași funcție.
+- **Mai multe contracte** [Jak r1 P1-7]: contul teren e legat de **fișa lui**. Garda „aceeași persoană” din R2 compară CNP-ul din **ambele** surse (`hr_employees_private` și `employees.cnp`) + nume / email pentru fișele fără CNP (D7/D11 din ciclul de viață); fără CNP cunoscut → **alertă, nu suspendare automată**. Starea intermediară [Jak r2 P1-4]: triggerul existent al migrării `20261119a` **revocă** legătura teren când fișa A devine neeligibilă, deci la încetarea lui A contul teren e **revocat imediat** (fail-closed), indiferent de B; **nu există mutare automată în v1**. Dacă există fișă activă B (sau CNP lipsă / ambiguu), owner-ul primește alertă și HR creează un cont nou pe B prin fluxul de la 6.1 (A). Mutarea automată pe B ar cere o modificare a triggerului și a `conturi_teren` (D9-B, cu aprobare). Predicatul, triggerul, coada R2 și reactivarea folosesc aceeași funcție; testele de concurență acoperă încetare A ∥ creare B.
 
 ## 7. Securitate (listă de verificat la review)
 
@@ -144,7 +147,7 @@ Retenție: observații și jurnale 12 luni, IP doar HMAC, poze șterse odată cu
 | Etapă | Conținut | Cine | Aprobări |
 |---|---|---|---|
 | 0 (acum) | Această specificație + review Jakarinos / Copilot / Gemini + decizii A/B/C | sesiunea Portal angajat | „da” Răzvan pe decizii |
-| 1 | Migrare BD: `portal_observatii` (+ jurnal), funcții `fn_portal_concediu_*`, `fn_portal_pontaj_meu`, `fn_portal_observatie_*`; triggerul de înscriere în `portal_provisioning` | Rocky / cdx | probă pe clonă (apply + rollback + reapply), review Jak, „da” pe migrare |
+| 1 | Migrare BD: `portal_observatii` (+ jurnal), funcții `fn_portal_concediu_*`, `fn_portal_pontaj_meu`, `fn_portal_observatie_*`; `portal_cont_coada` + trigger de propunere (nu scrie în `portal_provisioning`) | Rocky / cdx | probă pe clonă (apply + rollback + reapply), review Jak, „da” pe migrare |
 | 2 | UI `/m` — secțiunile Concediu, Pontajul meu, Observații; ecran HR „Observații pontaj” + administrare portal | Rocky / cdx | build + teste, GO Jak, merge după regula de la pct. 1 |
 | 3 | Activarea B (SMS) / C (QR) + edge provisioning | Rocky / cdx | „da” pentru edge, secrete, SMS |
 | 4 | Pilot 5 persoane alese de Răzvan → backfill pe loturi → închiderea `/co` | coordonatoare + Răzvan | „da” pe fiecare lot |
@@ -161,7 +164,8 @@ Retenție: observații și jurnale 12 luni, IP doar HMAC, poze șterse odată cu
 | D6 | Cei 29 cu cont ERP | **În etapa 1 nu intră**; se adaugă într-o etapă separată, cu cale `authenticated` proprie (§2 pct. 7) |
 | D7 | Pilot cu 5 oameni înainte de toți cei 98 | Da |
 | D8 | `/co` vechi | Dezactivat per angajat la activarea portalului; închis global după pilot (planul r3, Q4) |
-| D9 | Încetarea contractului: accesul se oprește **din** ziua încetării (migrarea existentă) sau după ea? La persoană cu două contracte: contul se mută pe fișa activă? | Din ziua încetării (aliniat cu 19a); mutare pe fișa activă, cu alertă dacă CNP lipsește |
+| D9 | Încetarea contractului: accesul se oprește **din** ziua încetării (migrarea existentă) sau după ea? La persoană cu două contracte: contul se mută pe fișa activă? | Din ziua încetării (aliniat cu 19a). La două contracte: v1 = revocare + cont nou pe fișa activă prin HR (A); mutare automată = etapă ulterioară (B), cu aprobare |
+| D10 | Crearea contului: **A** propunere automată + un clic HR (nu schimbă RPC-urile existente) · **B** complet automat (RPC nou de sistem, aprobare + probă pe clonă) | **A** în v1, B după pilot |
 
 ## 10. Întrebări deschise
 
