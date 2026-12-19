@@ -1,0 +1,5 @@
+# L15 v2 - manifestul diferentelor pentru 20270303a_izometrie_avize_b_pachet_aprobat (AMPRENTA_GLOBALA v2); familie TAB eticheta TAB operatie TAB amprenta
+# generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 947fc9f0026942c832cb5e4bb5c86691267e115cd3c149879ded6538decbf09c
+# clona: server_version_num 170006, rol postgres
+# clona: GLOBAL inainte 6af4a5783e376f4de2941a571de74416 (31639 randuri), dupa 3d9bfc738121bb4e09917e8c030bc921 (31639 randuri); 1 obiecte
+functie	functie public.fn_izo_avize_istorice_abateri(uuid,bigint)	schimbat	06c9b4df4a348658745d912690da25ee

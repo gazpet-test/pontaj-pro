@@ -208,3 +208,6 @@ scripts/pglite/test_hr_cereri_concediu_securizare_local.mjs text eol=lf
 src/concediiHr.js text eol=lf
 src/tabConcediiSecurizare.test.js text eol=lf
 docs/HR/SECURIZARE_CONCEDII_RAPORT.md text eol=lf
+supabase/migrations/20270303a_izometrie_avize_b_pachet_aprobat.sql text eol=lf
+supabase/revenire/20270303a_izometrie_avize_b_pachet_aprobat_ROLLBACK.sql text eol=lf
+scripts/probe/proba_20270303a_regula_b.sh text eol=lf
