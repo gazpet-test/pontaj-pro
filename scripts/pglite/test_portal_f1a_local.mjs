@@ -363,6 +363,15 @@ const VERIF = {
       VALUES (104, 2031, '2031-09-01', '2031-09-01', 1, 'aprobata', $1, now(), 'erp')`, [P.HR1]) } catch (e) { ins = e.message }
     await db.exec('ROLLBACK')
     if (!/CONCEDIU_STARE_INITIALA/.test(ins)) ab.push('cerere creata direct aprobata: ' + ins)
+    // Jakarinos r6 P2: MP inlocuit pe toate proiectele, cu o cerere depusa inghetata pe el -> tabul ramane vizibil pana la reasignare
+    {
+      const cm = await cerereSistem(db, 104, '2031-12-01', '2031-12-02', P.MP2)
+      await q(db, 'UPDATE public.executie_proiecte SET mp_employee_id = NULL WHERE mp_employee_id = 201')
+      if ((await erp(db, P.MP2, 'SELECT public.fn_concediu_mp_este_aprobator() AS r')).rows?.[0]?.r !== true) ab.push('MP inlocuit cu cerere inghetata: tab ascuns')
+      await q(db, `UPDATE public.hr_cereri_concediu SET status = 'anulata' WHERE id = $1`, [cm])
+      if ((await erp(db, P.MP2, 'SELECT public.fn_concediu_mp_este_aprobator() AS r')).rows?.[0]?.r !== false) ab.push('MP inlocuit fara cereri depuse: tab vizibil')
+      await q(db, 'UPDATE public.executie_proiecte SET mp_employee_id = 201 WHERE id = 11')
+    }
     // Jakarinos r5 P1: anularea proprie cere contul teren ACTIV al fisei (contul revocat al lui 102 / profilul ERP al lui 305 = refuz)
     {
       const c102 = await cerereSistem(db, 102, '2031-11-03', '2031-11-04', P.MP1)
@@ -700,6 +709,8 @@ async function main() {
       ['garda observatiei fara autorizare', "    IF public.fn_concediu_este_hr(v_uid) IS NOT TRUE\n       OR EXISTS (SELECT 1 FROM public.profiles pf WHERE pf.id = v_uid AND pf.employee_id = OLD.employee_id) THEN\n      RAISE EXCEPTION 'PORTAL_OBS_ACCES_REFUZAT'", "    IF false THEN\n      RAISE EXCEPTION 'PORTAL_OBS_ACCES_REFUZAT'", ['r2']],
       ['garda observatiei fara semnatura actorului', "    IF (NEW.preluat_de IS DISTINCT FROM OLD.preluat_de AND NEW.preluat_de IS DISTINCT FROM v_uid)", "    IF false AND (NEW.preluat_de IS DISTINCT FROM OLD.preluat_de AND NEW.preluat_de IS DISTINCT FROM v_uid)", ['r2']],
       ['poarta fara metadate', "    IF (SELECT md5(replace(p.prosrc, chr(13), '') || '|' || p.prosecdef::text || '|' || pg_get_userbyid(p.proowner) || '|'\n                   || coalesce(p.proconfig::text, '') || '|' || p.provolatile::text)", "    IF (SELECT md5(replace(p.prosrc, chr(13), ''))", ['r2']],
+      // runda 7 (Jakarinos r6)
+      ['tabul MP doar pe proiecte', "          OR EXISTS (SELECT 1 FROM public.hr_cereri_concediu c\n                      WHERE c.aprobator_id = auth.uid() AND c.status = 'depusa'", "          OR EXISTS (SELECT 1 FROM public.hr_cereri_concediu c\n                      WHERE false AND c.status = 'depusa'", ['r2']],
       // runda 6 (Jakarinos r5)
       ['anularea proprie fara contul activ', "      IF NOT EXISTS (SELECT 1 FROM public.conturi_teren ct WHERE ct.auth_user_id = v_uid AND ct.employee_id = OLD.employee_id AND ct.stare = 'activ')\n         OR public.fn_teren_eligibil(v_uid) IS NOT TRUE THEN\n        RAISE EXCEPTION 'CONCEDIU_ANULARE_REFUZATA'", "      IF false THEN\n        RAISE EXCEPTION 'CONCEDIU_ANULARE_REFUZATA'", ['r2']],
       // runda 5 (Jakarinos r4)

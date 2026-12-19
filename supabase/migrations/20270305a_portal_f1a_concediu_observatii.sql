@@ -929,12 +929,16 @@ BEGIN
      LIMIT p_limita;
 END $fn$;
 
--- Aprobator desemnat (vizibilitatea tabului): profil valid si MP pe cel putin un proiect activ.
+-- Aprobator desemnat (vizibilitatea tabului): profil valid si (MP pe cel putin un proiect activ SAU are cereri depuse inghetate pe el pe care
+-- le poate decide - un MP inlocuit pe proiect pastreaza cererile primite pana la reasignare, D13).
 CREATE FUNCTION public.fn_concediu_mp_este_aprobator() RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
   SELECT auth.uid() IS NOT NULL AND public.fn_concediu_aprobator_valid(auth.uid(), NULL) IS TRUE
-     AND EXISTS (SELECT 1 FROM public.profiles pf JOIN public.executie_proiecte ep ON ep.mp_employee_id = pf.employee_id AND ep.activ IS TRUE
-                  WHERE pf.id = auth.uid());
+     AND (EXISTS (SELECT 1 FROM public.profiles pf JOIN public.executie_proiecte ep ON ep.mp_employee_id = pf.employee_id AND ep.activ IS TRUE
+                   WHERE pf.id = auth.uid())
+          OR EXISTS (SELECT 1 FROM public.hr_cereri_concediu c
+                      WHERE c.aprobator_id = auth.uid() AND c.status = 'depusa'
+                        AND public.fn_concediu_aprobator_valid(auth.uid(), c.employee_id) IS TRUE));
 $fn$;
 
 -- Decizia MP (spec 4.1): CAS atomic pe stare (depusa) + versiune + aprobator_id = el, in aceeasi instructiune; autoritatea curenta
@@ -1227,7 +1231,7 @@ DECLARE
     "public.fn_concediu_hr_perioada(bigint, date, date, text, integer)":"0267dded00ecdcb5ea113f4f945791a8",
     "public.fn_concediu_hr_reasigneaza(bigint, uuid, text, text, uuid, integer)":"6b1d99d07f4d3fa72c68e463b1f5c8f4",
     "public.fn_concediu_mp_decide(bigint, text, text, text, integer)":"8c7a42817fe9824d8056a81c4ef0ff6a",
-    "public.fn_concediu_mp_este_aprobator()":"a0b07346610d3b08795963e6fd6f36f3",
+    "public.fn_concediu_mp_este_aprobator()":"0c69b2cdf02c752d29e6aacf75039b69",
     "public.fn_concediu_mp_lista(bigint, integer)":"3b060126991c9847e22cd85938ff28ff",
     "public.fn_concediu_suprapunere(integer, date, date, bigint)":"8d220668a7c8afa12c6e18b6cf60f5a3",
     "public.fn_hr_cereri_stare()":"052936843e808e9fe0f2a35b573cf3eb",
