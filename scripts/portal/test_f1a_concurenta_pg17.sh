@@ -36,6 +36,10 @@
 #       depunerea porneste IN FUNDAL si ASTEAPTA lock-ul (verificat in pg_stat_activity, fara sleep); A COMMIT; depunerea trebuie sa fi
 #       citit valoarea NOUA (MP2 / MP2 / HR fara MP vechi). Dovedeste citirea dupa lock, nu doar pastrarea lock-urilor.
 #   R4  stergerea pontajului in timpul depunerii: nu asteapta; rutarea ramane instantaneul depunerii (spec 4.1, risc acceptat).
+#   S9  HR creeaza o cerere pentru 101 (triggerul tine lock-ul persoanei); depunerea din portal pentru acelasi interval asteapta -> PT409.
+#   S10 depunerea din portal tine lock-ul persoanei; HR muta perioada altei cereri a aceleiasi persoane peste ea -> asteapta -> PT409.
+#   S11 A tine observatia; preluarea HR2 asteapta IN FUNDAL; A retrage dreptul HR al lui HR2 si COMMIT -> 42501, observatia si jurnalul neschimbate.
+#   S12 la fel pentru decizia HR pe o cerere de concediu (fn_concediu_hr_decide) -> 42501, cererea neschimbata.
 set -u
 set -o pipefail
 
@@ -333,6 +337,63 @@ EOF
 egal 00000 "$B_STARE" "R4: stergerea pontajului NU asteapta (neserializat, spec 4.1)"
 pasA R4C 'COMMIT;'; egal 00000 "$A_STARE" "R4: A COMMIT"
 egal "$MP1|mp_din_pontaj" "$(q "SELECT coalesce(aprobator_id::text, '') || '|' || motiv_rutare FROM public.hr_cereri_concediu WHERE portal_cheie = '$(u 9204)'")" "R4: rutarea lui A = instantaneul ei"
+
+echo "S9-S12. Jakarinos r2: HR vs portal pe acelasi angajat; dreptul HR revocat in timpul asteptarii"
+# fundal <eticheta> <rol> <uid> <sql>: un apel cu JWT intr-un psql separat, IN FUNDAL; SQLSTATE-ul apelului = linia "<eticheta> <cod>"
+fundal() {
+  FUNDAL_LOG="$D/fundal_$1.log"
+  psql -X -q -w -v ON_ERROR_STOP=0 -d "$BAZA" -f - > "$FUNDAL_LOG" 2>&1 <<EOF &
+BEGIN;
+$(jwt "$2" "$3")
+$4;
+\echo $1 :SQLSTATE
+COMMIT;
+EOF
+  FUNDAL_PID=$!
+}
+asteaptaBlocatQ() {
+  local t0=$SECONDS
+  while [ "$(q "SELECT count(*) FROM pg_stat_activity WHERE datname = '$BAZA' AND wait_event_type = 'Lock' AND query LIKE '%$2%'")" != 1 ]; do
+    if [ $((SECONDS - t0)) -ge 30 ]; then echo "  NU  apelul din fundal nu a ajuns sa astepte lock-ul ($1)"; esec=$((esec + 1)); return 1; fi
+  done
+  echo "  OK  apelul din fundal asteapta lock-ul lui A ($1)"
+}
+stareFundal() { sed -n "s/^$1 //p" "$FUNDAL_LOG" | tail -n 1; }
+
+SET_PONTAJ 101 1
+ca_A_inceput S9A authenticated "$HR1" "SELECT public.fn_concediu_hr_creeaza(101, '2027-08-02', '2027-08-03', 1, 'erp', NULL, NULL)"
+egal 00000 "$A_STARE" "S9: A (HR1) creeaza o cerere pentru 101 (triggerul tine lock-ul persoanei)"
+ca_B S9B teren "$ANG_B" "SELECT public.fn_portal_concediu_depune('$(u 9209)'::uuid, '2027-08-02', '2027-08-02')" 1s
+egal 55P03 "$B_STARE" "S9: depunerea din portal pentru aceeasi persoana asteapta"
+pasA S9C 'COMMIT;'; egal 00000 "$A_STARE" "S9: A COMMIT"
+ca_B S9D teren "$ANG_B" "SELECT public.fn_portal_concediu_depune('$(u 9209)'::uuid, '2027-08-02', '2027-08-02')"
+egal PT409 "$B_STARE" "S9: depunerea peste cererea HR -> suprapunere"
+
+ca_A_inceput S10A teren "$ANG_B" "SELECT public.fn_portal_concediu_depune('$(u 9210)'::uuid, '2027-08-09', '2027-08-10')"
+egal 00000 "$A_STARE" "S10: A depune pentru 101 (tine lock-ul persoanei)"
+V1="$(cerere "$C1" versiune)"; S1S="$(cerere "$C1" status)"
+ca_B S10B authenticated "$HR1" "SELECT public.fn_concediu_hr_perioada($C1, '2027-08-09', '2027-08-10', '$S1S', $V1)" 1s
+egal 55P03 "$B_STARE" "S10: HR muta perioada altei cereri a lui 101 -> asteapta"
+pasA S10C 'COMMIT;'; egal 00000 "$A_STARE" "S10: A COMMIT"
+ca_B S10D authenticated "$HR1" "SELECT public.fn_concediu_hr_perioada($C1, '2027-08-09', '2027-08-10', '$S1S', $V1)"
+egal PT409 "$B_STARE" "S10: perioada peste depunerea portalului -> suprapunere"
+
+O11="$(q "SELECT min(id) FROM public.portal_observatii WHERE employee_id = 100 AND stare = 'trimisa'")"
+pasA S11A 'BEGIN;' "SELECT 1 FROM public.portal_observatii WHERE id = $O11 FOR UPDATE;"; egal 00000 "$A_STARE" "S11: A tine observatia"
+fundal S11B authenticated "$HR2" "SELECT public.fn_portal_obs_hr_preia($O11, 1)"; asteaptaBlocatQ S11 fn_portal_obs_hr_preia
+pasA S11C "DELETE FROM public.user_module_access WHERE profile_id = '$HR2';" 'COMMIT;'; egal 00000 "$A_STARE" "S11: A retrage dreptul HR al lui HR2 si COMMIT"
+wait "$FUNDAL_PID"; egal 42501 "$(stareFundal S11B)" "S11: preluarea care astepta -> refuz (dreptul reverificat dupa lock)"
+egal "trimisa|1" "$(q "SELECT stare || '|' || versiune FROM public.portal_observatii WHERE id = $O11")" "S11: observatia neschimbata"
+egal 0 "$(q "SELECT count(*) FROM public.portal_observatii_jurnal WHERE observatie_id = $O11 AND actiune = 'preia'")" "S11: nimic in jurnal"
+q "INSERT INTO public.user_module_access (profile_id, module, access_level) VALUES ('$HR2', 'hr', 'admin')" > /dev/null
+
+V8="$(cerere "$C8" versiune)"
+pasA S12A 'BEGIN;' "SELECT 1 FROM public.hr_cereri_concediu WHERE id = $C8 FOR UPDATE;"; egal 00000 "$A_STARE" "S12: A tine cererea"
+fundal S12B authenticated "$HR2" "SELECT public.fn_concediu_hr_decide($C8, 'hr', NULL, 'aprobata_mp', $V8)"; asteaptaBlocatQ S12 fn_concediu_hr_decide
+pasA S12C "DELETE FROM public.user_module_access WHERE profile_id = '$HR2';" 'COMMIT;'; egal 00000 "$A_STARE" "S12: A retrage dreptul HR al lui HR2 si COMMIT"
+wait "$FUNDAL_PID"; egal 42501 "$(stareFundal S12B)" "S12: decizia HR care astepta -> refuz"
+egal "aprobata_mp|$V8" "$(cerere "$C8" "status || '|' || versiune")" "S12: cererea neschimbata"
+q "INSERT INTO public.user_module_access (profile_id, module, access_level) VALUES ('$HR2', 'hr', 'admin')" > /dev/null
 
 inchideA; ok $? "sesiunea A inchisa curat"
 echo "gata: $esec abateri"

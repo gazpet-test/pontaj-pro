@@ -30,6 +30,7 @@ date_noi, creat_la)` si RPC-urile HR (`fn_concediu_hr_semneaza / _respinge / _ac
 | 7 | Proba PGlite (PG 17.5) + scriptul de concurenta PG17 (sectiunea 4). |
 | Poarta E1 | `fn_portal_porti_lipsa` (amprentata si in portile Izometrie) **neatinsa**; poarta noua `fn_portal_porti_lipsa_f1` = E1 + cele 6 RPC-uri teren in forma revizuita + **amprenta md5 a corpului fiecarei functii F1** (24). Postconditia: poarta F1 dupa = poarta E1 inainte (nicio abatere noua). |
 | r2 (Jakarinos r1) | Triggerul impune pe TOATE caile cu JWT: suprapunerea (sub lock-ul persoanei, predicat unic `fn_concediu_suprapunere`) si interdictia de a-ti crea singur o cerere (in afara portalului); calea fara JWT doar pentru rolurile de sistem (fara SET ROLE / service_role); HR are prioritate fata de ramura MP. RPC nou `fn_concediu_hr_perioada` (cu versiune). Listele: paginare keyset (1..200). Retry-ul observatiei intoarce observatia existenta inaintea verificarilor dependente de zi. |
+| r3 (Jakarinos r2) | Toate RPC-urile HR reverifica dreptul HR DUPA lock-ul randului; garda observatiei impune autorizarea la scriere (HR, nu pe propria fisa, semnatura = actorul). Un om HR nu decide pe calea MP (`fn_concediu_mp_decide` -> 42501); pe cererile din portal pasul MP facut de HR cere MEREU motiv. Poarta F1: amprenta = corp + DEFINER / proprietar / search_path / volatilitate (generator `scripts/portal/f1a_amprente.mjs`). INSERT cu JWT porneste din `depusa`, fara semnaturi. |
 | 20270305b | Migrare mica, pasul 2: retrage EXECUTE pentru authenticated pe `fn_concediu_hr_semneaza / _respinge / _actualizeaza_perioada` (securizarea, fara versiune). **Se aplica DOAR dupa ce ecranul HR (TabConcedii, F1b) foloseste `fn_concediu_hr_decide` / `fn_concediu_hr_perioada`.** Revenirea 305a refuza cat timp 305b e aplicata. |
 
 ## 3. Deviatii / interpretari fata de spec (de confirmat)
@@ -64,21 +65,23 @@ date_noi, creat_la)` si RPC-urile HR (`fn_concediu_hr_semneaza / _respinge / _ac
 
 ## 4. Ce s-a rulat
 
-- **Proba PGlite** (`node scripts/pglite/test_portal_f1a_local.mjs`, PostgreSQL 17.5): **74 OK, 0 NU** - validatorul runnerului pe cele
+- **Proba PGlite** (`node scripts/pglite/test_portal_f1a_local.mjs`, PostgreSQL 17.5): **80 OK, 0 NU** - validatorul runnerului pe cele
   4 fisiere, refuzurile migrarii (fara marcaj / fara securizare / poarta E1 schimbata / trigger nou / predicat HR altul / UPDATE direct), aplicarea,
   drepturile (teren: zero drepturi pe tabele, EXECUTE exact pe 6 + 2 functii), rutarea (31 de cazuri, toate exemplele din spec), fluxul complet cu
   versiune, A -> B -> A, doi operatori, auto-aprobarea si auto-crearea pe toate caile (si RPC-urile securizarii), masina de stari prin UPDATE direct,
   consolidarea HR, suprapunerea pe caile HR, idempotenta, sold, fail-closed (cont revocat / fisa inactiva / cont blocat / fara JWT / rol gresit /
   anon printr-o functie DEFINER veche), observatiile (notificari, limita, poza, izolare, HR, retry dupa fereastra), paginarea, amprenta corpurilor
   in poarta F1, revenirea (refuz cu date / istoric, aplicare -> revenire -> stare identica -> reaplicare), 20270305b (aplicare, efect, ordinea
-  reveniilor) si **29 de mutanti, toti prinsi de comportament** (si de amprenta portii, unde mutantul schimba un corp).
+  reveniilor) si **35 de mutanti, toti prinsi de comportament** (si de amprenta portii, unde mutantul schimba un corp).
+  Generatorul amprentelor: `node scripts/portal/f1a_amprente.mjs --verifica` -> OK 24.
 - **Fixture-ul PG17** (`--scrie-fixture`) incarcat pe PGlite ca superuser + migrarea + o depunere ca teren: OK.
 - Detectorul portilor Izometrie: migrarea si revenirea "nu ating perimetrul"; `vitest src/izoPortiRegula src/izoPortiReconciliere`: 66/66.
 - `npx vite build`: vezi sectiunea 6.
 
-**NU s-a putut rula (fara acces):** scriptul de concurenta pe PG17 real (`scripts/portal/test_f1a_concurenta_pg17.sh`, 12 scenarii cu doua sesiuni:
+**NU s-a putut rula (fara acces):** scriptul de concurenta pe PG17 real (`scripts/portal/test_f1a_concurenta_pg17.sh`, 16 scenarii cu doua sesiuni (S1-S12, R1-R4):
 reasignari simultane, depunere vs schimbare MP / santier / profil / pontaj in AMBELE ordini (R1-R3: modificarea deschisa intai, depunerea
-asteapta si reciteste), stergerea pontajului, cheie dubla, limita observatiilor, decizie MP vs reasignare) si
+asteapta si reciteste), stergerea pontajului, cheie dubla, limita observatiilor, decizie MP vs reasignare, HR-creare / HR-perioada vs
+portal pe aceeasi persoana, dreptul HR revocat in timpul asteptarii pe observatie si pe decizie) si
 proba pe clona de productie prin runner (apply -> rollback -> reapply). Le ruleaza coordonatoarea:
 `F1A_CLUSTER_DISPENSABIL=da PGHOST=... PGUSER=postgres bash scripts/portal/test_f1a_concurenta_pg17.sh f1a_proba` (cluster DISPENSABIL).
 
