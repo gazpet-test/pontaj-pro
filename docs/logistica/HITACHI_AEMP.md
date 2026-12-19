@@ -66,7 +66,9 @@ pentru wrapper-e.
   postcondiție `fn_izo_porti_lipsa() = '{}'` după aplicare, după revenire și după retragerea wrapper-elor.
 * **Revenirea** (L14): sub lock, refuză dacă există ORICE rulare / citire / telemetrie `hitachi`; nu șterge niciodată istoricul FleetLink
   (scoate coloana `furnizor` doar când toate rândurile sunt `fleetlink`), reface indexul vechi și corpurile 20270302d exacte, verifică
-  postcondițiile, inclusiv poarta Izometrie.
+  postcondițiile, inclusiv poarta Izometrie. Ordinea revenirii aplicației, înaintea schemei: (1) oprirea pornirilor (cronul `hitachi_sync`
+  scos, butonul Hitachi retras); (2) încheierea rulărilor în curs (sau „abandonate” după 15 minute); (3) repunerea wrapper-elor, dacă
+  fuseseră retrase; (4) republicarea funcției edge FleetLink compatibile cu RPC-urile vechi; (5) abia apoi revenirea schemei.
 * **Retragerea wrapper-elor**: migrare SEPARATĂ, abia după ce funcția edge FleetLink nouă e publicată și nu mai există apeluri vechi
   (nicio rulare „în curs” pornită pe calea veche).
 
@@ -74,8 +76,10 @@ pentru wrapper-e.
 
 * `_shared/aemp.mjs` = logica mutată din `fleetlink.mjs`, cu un obiect de configurare pe furnizor: numele secretelor, autentificarea,
   adresa de start / paginarea, extractorul identității, furnizorul trimis la BD.
-* `_shared/fleetlink.mjs` = configurarea FleetLink + reexport; **testele FleetLink existente rămân neschimbate și verzi**. Mutarea poate fi
-  pregătită separat, ca refactorizare mecanică (aceleași RPC-uri, fără publicare), dar testele verzi reduc riscul, nu îl anulează.
+* `_shared/fleetlink.mjs` = configurarea FleetLink + reexport. Pasul 1, refactorizarea mecanică (aceleași RPC-uri vechi, fără publicare):
+  **testele FleetLink existente rămân neschimbate și verzi** — testele verzi reduc riscul, nu îl anulează. Pasul 2, trecerea la `fn_aemp_*`:
+  testele fixează azi numele RPC-urilor vechi, deci verificările de transport (nume RPC, parametri) se adaptează, iar cazurile și
+  rezultatele funcționale rămân aceleași.
 * Intrare nouă `hitachi-sync` (în lista NO_JWT a publicării, ca `fleetlink-sync`): cron, jurnal și eșecuri separate de FleetLink.
 * Secrete proprii (L10, fără rezervă pe FLEETLINK_*), nume propuse — finale după documentație: `HITACHI_TOKEN_URL` (doar la OAuth2),
   `HITACHI_USERNAME`, `HITACHI_PASSWORD`, `HITACHI_ENDPOINT`.
@@ -90,7 +94,8 @@ pentru wrapper-e.
 
 ## De ce nu celelalte variante
 
-* **Tabele și funcții separate pentru Hitachi** (copie): zero atingere pe FleetLink, dar dublează ~400 de rânduri de SQL de judecată
+* **Tabele și funcții separate pentru Hitachi** (copie): fără modificarea RPC-urilor FleetLink (dar tot atinge telemetria și mecanismele
+  comune — CHECK-ul sursei, garda), și dublează ~400 de rânduri de SQL de judecată
   (L19: o singură definiție) și dublează review-ul; orice corectură ulterioară trebuie făcută de două ori.
 * **Hitachi prin funcțiile FleetLink, fără coloana `furnizor`**: orele Hitachi ar apărea în jurnal și în telemetrie ca „FleetLink”
   (proveniență falsă), iar idempotența (serie + moment) n-ar mai deosebi furnizorii. (Secretele și cronul ar putea rămâne separate și așa;
