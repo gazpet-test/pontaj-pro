@@ -31,6 +31,7 @@ const TEXTE = {
   OBSERVATII_PREA_LUNGI: 'Observațiile sunt prea lungi (cel mult 2000 de caractere).',
   MOTIV_PREA_LUNG: 'Motivul respingerii e prea lung (cel mult 1000 de caractere).',
   CALE_INVALIDA: 'Calea fișierului nu corespunde acestei cereri.',
+  IMPORT_MODIFICAT: 'cererea a fost modificată între timp de altcineva, deci nu se mai șterge automat',
 }
 export function mesajConcedii(e) {
   if (!e) return 'Eroare necunoscută'

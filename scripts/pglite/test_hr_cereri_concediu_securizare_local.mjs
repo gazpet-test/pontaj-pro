@@ -185,6 +185,13 @@ if (ruleaza('t2')) {
     ['INSERT redat lui authenticated', 'GRANT INSERT ON public.hr_cereri_concediu TO authenticated', /drepturile pe hr_cereri_concediu nu sunt cele puse de migrare/],
     ['RPC inlocuit cu unul INVOKER', 'ALTER FUNCTION public.fn_concediu_hr_sterge(bigint) SECURITY INVOKER', /fn_concediu_hr_sterge\(bigint\) lipseste sau nu mai e cea pusa/],
     ['predicatul HR folosit de o politica straina', 'CREATE POLICY strain ON public.employees FOR SELECT TO authenticated USING (public.fn_concediu_este_hr())', /folosit de obiecte din afara migrarii/],
+    // r1 Jakarinos P1: arhiva pastrata trebuie sa ramana append-only si inchisa clientilor
+    ['trigger-ul append-only al jurnalului scos', 'DROP TRIGGER hr_cereri_jurnal_doar_adaugare ON public.hr_cereri_concediu_jurnal', /jurnalul nu mai e cel pus de migrare/],
+    ['trigger-ul append-only dezactivat', 'ALTER TABLE public.hr_cereri_concediu_jurnal DISABLE TRIGGER hr_cereri_jurnal_fara_golire', /jurnalul nu mai e cel pus de migrare/],
+    ['functia trigger-ului inlocuita', "CREATE OR REPLACE FUNCTION public.fn_concediu_jurnal_doar_adaugare() RETURNS trigger LANGUAGE plpgsql SET search_path = public, pg_temp AS $x$ BEGIN RETURN OLD; END $x$", /jurnalul nu mai e cel pus de migrare/],
+    ['DELETE pe jurnal dat lui authenticated', 'GRANT DELETE ON public.hr_cereri_concediu_jurnal TO authenticated', /jurnalul nu mai e cel pus de migrare/],
+    ['INSERT pe jurnal dat lui service_role', 'GRANT INSERT ON public.hr_cereri_concediu_jurnal TO service_role', /jurnalul nu mai e cel pus de migrare/],
+    ['politica de citire a jurnalului relaxata', 'ALTER POLICY hr_cereri_jurnal_sel_hr ON public.hr_cereri_concediu_jurnal USING (true)', /jurnalul nu mai e cel pus de migrare/],
   ]
   for (const [et, prep, re] of DRIFT) {
     const e = await eroare(revino(db, REV, { prep }))
@@ -261,10 +268,12 @@ if (ruleaza('t3')) {
     ['calea fara prefixul angajatului', [["OR left(p_cale, length('concedii/' || v_vechi.employee_id || '/')) IS DISTINCT FROM 'concedii/' || v_vechi.employee_id || '/'\n", ''],
       ["OR (p_camp = 'pdf_path' AND p_cale !~ ('^concedii/' || v_vechi.employee_id || '/[0-9]{4}_cerere_' || v_vechi.id || '[.]pdf$'))", "OR (p_camp = 'pdf_path' AND p_cale !~ ('/[0-9]{4}_cerere_' || v_vechi.id || '[.]pdf$'))"]]],
     ['stergere fara jurnal', [["  INSERT INTO public.hr_cereri_concediu_jurnal (cerere_id, actiune, facut_de, date_vechi, date_noi) VALUES (p_id, 'sterge', v_uid, to_jsonb(v_vechi), NULL);", '  PERFORM 1;']]],
+    ['compensarea importului fara verificarea autorului', [["j.actiune = 'creeaza' AND j.facut_de = v_uid", "j.actiune = 'creeaza'"]]],
+    ['compensarea importului fara verificarea randului neatins', [["\n                      AND (j.date_noi - 'updated_at') = (to_jsonb(v_vechi) - 'updated_at')", '']]],
     ['jurnal fara trigger append-only', [['CREATE TRIGGER hr_cereri_jurnal_doar_adaugare BEFORE UPDATE OR DELETE ON public.hr_cereri_concediu_jurnal\n  FOR EACH ROW EXECUTE FUNCTION public.fn_concediu_jurnal_doar_adaugare();\n', '']]],
     ['jurnal lasat la privilegiile implicite', [['REVOKE ALL ON TABLE public.hr_cereri_concediu_jurnal FROM PUBLIC, anon, authenticated, service_role;\n', '']]],
-    ['RPC-uri lasate la anon', [['  public.fn_concediu_hr_seteaza_fisier(bigint, text, text), public.fn_concediu_hr_sterge(bigint) FROM PUBLIC, anon, authenticated, service_role;',
-      '  public.fn_concediu_hr_seteaza_fisier(bigint, text, text), public.fn_concediu_hr_sterge(bigint) FROM PUBLIC, authenticated, service_role;']]],
+    ['RPC-uri lasate la anon', [['public.fn_concediu_hr_sterge_import_esuat(bigint)\n  FROM PUBLIC, anon, authenticated, service_role;',
+      'public.fn_concediu_hr_sterge_import_esuat(bigint)\n  FROM PUBLIC, authenticated, service_role;']]],
   ]
   for (const [nume, lista] of MUT) {
     let text

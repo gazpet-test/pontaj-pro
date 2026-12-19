@@ -29,7 +29,7 @@ SELECT teste.e('C6 RPC-uri: EXECUTE doar authenticated (nu anon, nu service_role
   SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND (left(p.proname, 15) = 'fn_concediu_hr_' OR p.proname = 'fn_concediu_este_hr')
     AND p.proname <> 'fn_concediu_hr_valideaza_perioada'
     AND (NOT has_function_privilege('authenticated', p.oid, 'EXECUTE') OR has_function_privilege('anon', p.oid, 'EXECUTE') OR has_function_privilege('service_role', p.oid, 'EXECUTE')))
-  AND (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND left(p.proname, 15) = 'fn_concediu_hr_' AND p.prosecdef) = 6);
+  AND (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND left(p.proname, 15) = 'fn_concediu_hr_' AND p.prosecdef) = 7);
 SELECT teste.e('C7 functiile interne: fara EXECUTE pentru clienti', NOT has_function_privilege('authenticated', 'public.fn_concediu_hr_valideaza_perioada(date,date,integer)', 'EXECUTE')
   AND NOT has_function_privilege('authenticated', 'public.fn_concediu_jurnal_doar_adaugare()', 'EXECUTE')
   AND NOT has_function_privilege('anon', 'public.fn_concediu_hr_valideaza_perioada(date,date,integer)', 'EXECUTE'));
@@ -62,6 +62,7 @@ BEGIN
     PERFORM teste.eroare('N9 ' || v_cont || ' actualizeaza_perioada', $s$SELECT public.fn_concediu_hr_actualizeaza_perioada(1, '2026-07-06', '2026-07-07', 2)$s$, '42501', 'CONCEDII_FARA_DREPT');
     PERFORM teste.eroare('N10 ' || v_cont || ' seteaza_fisier', $s$SELECT public.fn_concediu_hr_seteaza_fisier(1, 'pdf_path', 'concedii/201/2026_cerere_1.pdf')$s$, '42501', 'CONCEDII_FARA_DREPT');
     PERFORM teste.eroare('N11 ' || v_cont || ' sterge', $s$SELECT public.fn_concediu_hr_sterge(1)$s$, '42501', 'CONCEDII_FARA_DREPT');
+    PERFORM teste.eroare('N11b ' || v_cont || ' sterge_import_esuat', $s$SELECT public.fn_concediu_hr_sterge_import_esuat(1)$s$, '42501', 'CONCEDII_FARA_DREPT');
     IF public.fn_concediu_este_hr() IS NOT FALSE THEN RAISE EXCEPTION 'TEST N12 % : fn_concediu_este_hr() nu e false', v_cont; END IF;
     RESET ROLE;
   END LOOP;
@@ -188,6 +189,29 @@ SELECT teste.tine('sters', public.fn_concediu_hr_sterge(teste.ia('id_scan')::big
 SELECT teste.e('H20 sterge: intoarce randul (cu caile fisierelor), randul nu mai exista', (teste.ia('sters')::jsonb ->> 'scan_path') = 'concedii/202/scan_' || teste.ia('id_scan') || '.pdf'
   AND NOT EXISTS (SELECT 1 FROM public.hr_cereri_concediu WHERE id = teste.ia('id_scan')::bigint));
 SELECT teste.eroare('H21 a doua stergere = inexistenta', 'SELECT public.fn_concediu_hr_sterge(' || teste.ia('id_scan') || ')', 'PT404', 'CERERE_INEXISTENTA');
+-- compensarea importului scanat (refuz clar la urcare): sterge DOAR cererea proprie, neatinsa de altcineva (r1 Jakarinos P1)
+SELECT teste.tine('id_imp1', public.fn_concediu_hr_creeaza(203, '2027-02-08', '2027-02-09', 2, 'import_scanat', '00000000-0000-4000-8000-0000000000a2', NULL)::text);
+SELECT teste.eroare('H21b compensarea pe o cerere erp = refuz', 'SELECT public.fn_concediu_hr_sterge_import_esuat(' || teste.ia('id_erp') || ')', 'PT409', 'IMPORT_MODIFICAT');
+SELECT teste.eroare('H21c compensarea pe o cerere inexistenta', $s$SELECT public.fn_concediu_hr_sterge_import_esuat(987654)$s$, 'PT404', 'CERERE_INEXISTENTA');
+RESET ROLE;
+SELECT teste.ca('00000000-0000-4000-8000-0000000000a3');
+SELECT teste.eroare('H21d compensarea cererii create de alt cont = refuz', 'SELECT public.fn_concediu_hr_sterge_import_esuat(' || teste.ia('id_imp1') || ')', 'PT409', 'IMPORT_MODIFICAT');
+SELECT teste.e('H21e intre timp alt HR semneaza importul', (public.fn_concediu_hr_semneaza(teste.ia('id_imp1')::bigint, 'mp') ->> 'status') = 'aprobata_mp');
+RESET ROLE;
+SELECT teste.ca('00000000-0000-4000-8000-0000000000a2');
+SELECT teste.eroare('H21f compensarea dupa semnatura altuia = refuz', 'SELECT public.fn_concediu_hr_sterge_import_esuat(' || teste.ia('id_imp1') || ')', 'PT409', 'IMPORT_MODIFICAT');
+SELECT teste.e('H21g cererea semnata a ramas', EXISTS (SELECT 1 FROM public.hr_cereri_concediu WHERE id = teste.ia('id_imp1')::bigint AND status = 'aprobata_mp'));
+SELECT teste.tine('id_imp2', public.fn_concediu_hr_creeaza(203, '2027-02-15', '2027-02-16', 2, 'import_scanat', '00000000-0000-4000-8000-0000000000a2', NULL)::text);
+SELECT teste.e('H21h compensarea propriei cereri neatinse: stearsa', (public.fn_concediu_hr_sterge_import_esuat(teste.ia('id_imp2')::bigint) ->> 'id') = teste.ia('id_imp2'));
+SELECT teste.e('H21i cererea compensata nu mai exista', NOT EXISTS (SELECT 1 FROM public.hr_cereri_concediu WHERE id = teste.ia('id_imp2')::bigint));
+-- o scriere fara jurnal (edge-ul / cron-ul, service_role) intre creare si compensare: randul difera de cel creat -> refuz
+SELECT teste.tine('id_imp3', public.fn_concediu_hr_creeaza(203, '2027-02-22', '2027-02-23', 2, 'import_scanat', '00000000-0000-4000-8000-0000000000a2', NULL)::text);
+RESET ROLE;
+SELECT teste.ca(NULL, 'service_role');
+UPDATE public.hr_cereri_concediu SET observatii = 'modificat in afara RPC-urilor' WHERE id = teste.ia('id_imp3')::bigint;
+RESET ROLE;
+SELECT teste.ca('00000000-0000-4000-8000-0000000000a2');
+SELECT teste.eroare('H21j compensarea dupa o scriere fara jurnal = refuz', 'SELECT public.fn_concediu_hr_sterge_import_esuat(' || teste.ia('id_imp3') || ')', 'PT409', 'IMPORT_MODIFICAT');
 -- HR nu scrie direct (doar prin RPC-uri) si nu atinge jurnalul
 SELECT teste.eroare('H22a HR: UPDATE direct refuzat', $s$UPDATE public.hr_cereri_concediu SET status = 'aprobata' WHERE id = 5$s$, '42501');
 SELECT teste.eroare('H22b HR: DELETE direct refuzat', $s$DELETE FROM public.hr_cereri_concediu WHERE id = 5$s$, '42501');
@@ -202,10 +226,12 @@ SELECT teste.e('J1 jurnalul = exact operatiile reusite (asteptat independent)',
   (SELECT string_agg(actiune || '@' || CASE facut_de WHEN '00000000-0000-4000-8000-0000000000a1' THEN 'owner' WHEN '00000000-0000-4000-8000-0000000000a2' THEN 'hred'
                                                      WHEN '00000000-0000-4000-8000-0000000000a3' THEN 'hrad' ELSE facut_de::text END, ',' ORDER BY id) FROM public.hr_cereri_concediu_jurnal)
   = 'creeaza@hred,semneaza_mp@hred,semneaza_hr@hrad,actualizeaza_perioada@hrad,respinge@owner,respinge@owner,semneaza_mp@owner,seteaza_pdf_path@hred,'
-    || 'creeaza@hred,seteaza_scan_path@hred,seteaza_scan_path@hred,sterge@hred');
+    || 'creeaza@hred,seteaza_scan_path@hred,seteaza_scan_path@hred,sterge@hred,'
+    || 'creeaza@hred,semneaza_mp@hrad,creeaza@hred,sterge_import_esuat@hred,creeaza@hred');
 SELECT teste.e('J2 date_vechi / date_noi: creare fara vechi, stergere fara nou, restul ambele', NOT EXISTS (SELECT 1 FROM public.hr_cereri_concediu_jurnal j
-  WHERE (j.actiune = 'creeaza' AND (j.date_vechi IS NOT NULL OR j.date_noi IS NULL)) OR (j.actiune = 'sterge' AND (j.date_vechi IS NULL OR j.date_noi IS NOT NULL))
-     OR (j.actiune NOT IN ('creeaza', 'sterge') AND (j.date_vechi IS NULL OR j.date_noi IS NULL))));
+  WHERE (j.actiune = 'creeaza' AND (j.date_vechi IS NOT NULL OR j.date_noi IS NULL))
+     OR (j.actiune IN ('sterge', 'sterge_import_esuat') AND (j.date_vechi IS NULL OR j.date_noi IS NOT NULL))
+     OR (j.actiune NOT IN ('creeaza', 'sterge', 'sterge_import_esuat') AND (j.date_vechi IS NULL OR j.date_noi IS NULL))));
 SELECT teste.e('J3 jurnalul stergerii pastreaza randul sters', (SELECT date_vechi ->> 'sursa' FROM public.hr_cereri_concediu_jurnal WHERE actiune = 'sterge') = 'import_scanat');
 SELECT teste.eroare('J4 proprietarul nu modifica jurnalul', $s$UPDATE public.hr_cereri_concediu_jurnal SET actiune = 'sterge'$s$, 'PT409', 'JURNAL_DOAR_ADAUGARE');
 SELECT teste.eroare('J5 proprietarul nu sterge din jurnal', $s$DELETE FROM public.hr_cereri_concediu_jurnal$s$, 'PT409', 'JURNAL_DOAR_ADAUGARE');

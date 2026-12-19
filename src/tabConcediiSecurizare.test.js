@@ -28,7 +28,7 @@ function corpModal(nume) {
   return COD.slice(i, j < 0 ? undefined : j)
 }
 const RPC = ['fn_concediu_hr_creeaza', 'fn_concediu_hr_semneaza', 'fn_concediu_hr_respinge', 'fn_concediu_hr_actualizeaza_perioada',
-  'fn_concediu_hr_seteaza_fisier', 'fn_concediu_hr_sterge']
+  'fn_concediu_hr_seteaza_fisier', 'fn_concediu_hr_sterge', 'fn_concediu_hr_sterge_import_esuat']
 
 describe('TabConcedii.jsx — scrierile doar prin RPC', () => {
   it('nicio scriere directa pe hr_cereri_concediu (insert / update / delete / upsert), oricum ar fi inlantuita', () => {
@@ -40,7 +40,7 @@ describe('TabConcedii.jsx — scrierile doar prin RPC', () => {
   it('citirea ramane select(*) directa', () => {
     expect(COD).toMatch(/\.from\('hr_cereri_concediu'\)\.select\('\*'\)\.order\('created_at', \{ ascending:false \}\)/)
   })
-  it('apeleaza toate cele 6 RPC-uri, fiecare existent in migrare cu aceiasi parametri', () => {
+  it('apeleaza toate cele 7 RPC-uri, fiecare existent in migrare cu aceiasi parametri', () => {
     for (const f of RPC) {
       expect(COD).toContain(`supabase.rpc('${f}'`)
       expect(MIG).toContain(`CREATE FUNCTION public.${f}(`)
@@ -49,7 +49,7 @@ describe('TabConcedii.jsx — scrierile doar prin RPC', () => {
     const params = { fn_concediu_hr_creeaza: ['p_employee_id', 'p_data_start', 'p_data_sfarsit', 'p_nr_zile', 'p_sursa', 'p_aprobator', 'p_observatii'],
       fn_concediu_hr_semneaza: ['p_id', 'p_rol'], fn_concediu_hr_respinge: ['p_id', 'p_motiv'],
       fn_concediu_hr_actualizeaza_perioada: ['p_id', 'p_data_start', 'p_data_sfarsit', 'p_nr_zile'],
-      fn_concediu_hr_seteaza_fisier: ['p_id', 'p_camp', 'p_cale'], fn_concediu_hr_sterge: ['p_id'] }
+      fn_concediu_hr_seteaza_fisier: ['p_id', 'p_camp', 'p_cale'], fn_concediu_hr_sterge: ['p_id'], fn_concediu_hr_sterge_import_esuat: ['p_id'] }
     for (const [f, lista] of Object.entries(params)) {
       const sem = MIG.slice(MIG.indexOf(`CREATE FUNCTION public.${f}(`)).split(')')[0]
       for (const p of lista) expect(sem).toContain(p + ' ')
@@ -82,11 +82,20 @@ describe('TabConcedii.jsx — scrierile doar prin RPC', () => {
     expect(iCreeaza).toBeGreaterThan(0)
     expect(iUp).toBeGreaterThan(iCreeaza)
     expect(iSet).toBeGreaterThan(iUp)
-    // stergerea e conditionata de clasificarea 'definitiv' si e SINGURA stergere din modal
-    const iSterge = s.indexOf("supabase.rpc('fn_concediu_hr_sterge'")
+    // stergerea e conditionata de clasificarea 'definitiv', e SINGURA stergere din modal si foloseste RPC-ul de compensare
+    // (sterge doar cererea neatinsa a apelantului; r1 Jakarinos P1), nu stergerea obisnuita
+    const iSterge = s.indexOf("supabase.rpc('fn_concediu_hr_sterge_import_esuat'")
+    expect(iSterge).toBeGreaterThan(iUp)
     expect(s.lastIndexOf("clasificaEroareUpload(eUp) === 'definitiv'", iSterge)).toBeGreaterThan(iUp)
-    expect(s.split("supabase.rpc('fn_concediu_hr_sterge'").length).toBe(2)
+    expect(s.split("supabase.rpc('fn_concediu_hr_sterge_import_esuat'").length).toBe(2)
+    expect(s).not.toContain("supabase.rpc('fn_concediu_hr_sterge'")
+    expect(s).not.toMatch(/\.remove\(/)
     expect(s).toMatch(/Cererea a fost creată, încărcarea PDF-ului nu e confirmată — reîncearcă din cerere/)
+  })
+  it('editarea perioadei: la conflict / cerere disparuta modalul se inchide si lista se reincarca', () => {
+    const s = corpModal('EditCerereModal')
+    expect(s).toMatch(/if \(ceruReincarcare\(e\)\) onConflict\(/)
+    expect(COD).toMatch(/onConflict=\{msg => \{ setEditC\(null\); loadAll\(\); showToast\(msg, 'error'\) \}\}/)
   })
   it('reincercarea din cerere urca pe aceeasi cale si leaga fisierul prin RPC (fara stergere)', () => {
     const s = corp('ataseazaScan')

@@ -13,7 +13,8 @@
 --     refuza UPDATE / DELETE / TRUNCATE pe orice cale, inclusiv proprietarul). Il scriu DOAR RPC-urile de mai jos.
 --   * RPC-uri DEFINER (identitatea = auth.uid(), niciodata un parametru; dreptul verificat primul; lock pe cerere; jurnal):
 --     fn_concediu_hr_creeaza, fn_concediu_hr_semneaza, fn_concediu_hr_respinge, fn_concediu_hr_actualizeaza_perioada,
---     fn_concediu_hr_seteaza_fisier, fn_concediu_hr_sterge (+ fn_concediu_hr_valideaza_perioada, interna, o singura definitie a validarii).
+--     fn_concediu_hr_seteaza_fisier, fn_concediu_hr_sterge, fn_concediu_hr_sterge_import_esuat (compensarea importului scanat: sterge doar
+--     cererea neatinsa a apelantului) (+ fn_concediu_hr_valideaza_perioada, interna, o singura definitie a validarii).
 -- Ce NU face: nimic din portal (versiune, rutarea la manager, observatii), nu schimba datele existente, nu atinge edge-ul / tokenurile,
 --   nu schimba fn_concediu_consolidare / _reconciliere / _autogen (doar le verifica existenta, DEFINER, proprietarul).
 -- Ordinea lock-urilor (L06), aceeasi in toate RPC-urile care scriu: (1) randul cererii FOR UPDATE (sau randul nou la creare) ->
@@ -149,7 +150,8 @@ CREATE TABLE public.hr_cereri_concediu_jurnal (
   date_noi jsonb,                             -- randul cererii dupa (NULL la stergere)
   creat_la timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT hr_cereri_concediu_jurnal_pkey PRIMARY KEY (id),
-  CONSTRAINT ck_hccj_actiune CHECK (actiune IN ('creeaza', 'semneaza_mp', 'semneaza_hr', 'respinge', 'actualizeaza_perioada', 'seteaza_pdf_path', 'seteaza_scan_path', 'sterge')),
+  CONSTRAINT ck_hccj_actiune CHECK (actiune IN ('creeaza', 'semneaza_mp', 'semneaza_hr', 'respinge', 'actualizeaza_perioada', 'seteaza_pdf_path', 'seteaza_scan_path', 'sterge',
+                                              'sterge_import_esuat')),
   CONSTRAINT ck_hccj_date CHECK (date_vechi IS NOT NULL OR date_noi IS NOT NULL)
 );
 CREATE INDEX ix_hccj_cerere ON public.hr_cereri_concediu_jurnal (cerere_id, id);
@@ -370,12 +372,44 @@ BEGIN
   RETURN to_jsonb(v_vechi);
 END $fn$;
 
+-- Compensarea unui import scanat al carui PDF a fost refuzat clar de Storage (L05; r1 Jakarinos P1): sterge cererea DOAR daca e inca exact
+-- cea creata de apelant si nimeni nu a atins-o: depusa, import_scanat, fara scan / PDF, in jurnal un singur rand ('creeaza', al apelantului)
+-- si randul identic cu cel creat (in afara de updated_at; prinde si scrierile service_role / cron, care nu trec prin jurnal).
+-- Verificarea si stergerea sub acelasi lock pe rand (orice RPC care o modifica ia intai acelasi lock). Altfel refuz, nimic sters.
+CREATE FUNCTION public.fn_concediu_hr_sterge_import_esuat(p_id bigint) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
+DECLARE
+  v_uid uuid := auth.uid();
+  v_vechi public.hr_cereri_concediu%ROWTYPE;
+BEGIN
+  IF v_uid IS NULL OR public.fn_concediu_este_hr(v_uid) IS NOT TRUE THEN
+    RAISE EXCEPTION 'CONCEDII_FARA_DREPT' USING ERRCODE = '42501', HINT = 'Doar HR (modulul hr, editor / admin) sau owner-ul.';
+  END IF;
+  SELECT * INTO v_vechi FROM public.hr_cereri_concediu c WHERE c.id = p_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'CERERE_INEXISTENTA' USING ERRCODE = 'PT404', HINT = 'Cererea nu mai exista.';
+  END IF;
+  IF v_vechi.status IS DISTINCT FROM 'depusa' OR v_vechi.sursa IS DISTINCT FROM 'import_scanat'
+     OR v_vechi.scan_path IS NOT NULL OR v_vechi.pdf_path IS NOT NULL
+     OR (SELECT count(*) FROM public.hr_cereri_concediu_jurnal j WHERE j.cerere_id = p_id) <> 1
+     OR NOT EXISTS (SELECT 1 FROM public.hr_cereri_concediu_jurnal j WHERE j.cerere_id = p_id AND j.actiune = 'creeaza' AND j.facut_de = v_uid
+                      AND (j.date_noi - 'updated_at') = (to_jsonb(v_vechi) - 'updated_at')) THEN
+    RAISE EXCEPTION 'IMPORT_MODIFICAT' USING ERRCODE = 'PT409',
+      HINT = 'Cererea importata a fost modificata intre timp (sau nu e a ta); nu se mai sterge automat.';
+  END IF;
+  DELETE FROM public.hr_cereri_concediu c WHERE c.id = p_id;
+  INSERT INTO public.hr_cereri_concediu_jurnal (cerere_id, actiune, facut_de, date_vechi, date_noi)
+  VALUES (p_id, 'sterge_import_esuat', v_uid, to_jsonb(v_vechi), NULL);
+  RETURN to_jsonb(v_vechi);
+END $fn$;
+
 REVOKE ALL ON FUNCTION public.fn_concediu_hr_creeaza(integer, date, date, integer, text, uuid, text), public.fn_concediu_hr_semneaza(bigint, text),
   public.fn_concediu_hr_respinge(bigint, text), public.fn_concediu_hr_actualizeaza_perioada(bigint, date, date, integer),
-  public.fn_concediu_hr_seteaza_fisier(bigint, text, text), public.fn_concediu_hr_sterge(bigint) FROM PUBLIC, anon, authenticated, service_role;
+  public.fn_concediu_hr_seteaza_fisier(bigint, text, text), public.fn_concediu_hr_sterge(bigint), public.fn_concediu_hr_sterge_import_esuat(bigint)
+  FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_concediu_hr_creeaza(integer, date, date, integer, text, uuid, text), public.fn_concediu_hr_semneaza(bigint, text),
   public.fn_concediu_hr_respinge(bigint, text), public.fn_concediu_hr_actualizeaza_perioada(bigint, date, date, integer),
-  public.fn_concediu_hr_seteaza_fisier(bigint, text, text), public.fn_concediu_hr_sterge(bigint) TO authenticated;
+  public.fn_concediu_hr_seteaza_fisier(bigint, text, text), public.fn_concediu_hr_sterge(bigint), public.fn_concediu_hr_sterge_import_esuat(bigint) TO authenticated;
 
 -- --- 6. Postconditii ----------------------------------------------------------------------------------------------------------
 DO $post$
@@ -384,7 +418,7 @@ DECLARE
   v_j regclass := 'public.hr_cereri_concediu_jurnal'::regclass;
   v_rpc text[] := ARRAY['public.fn_concediu_hr_creeaza(integer,date,date,integer,text,uuid,text)', 'public.fn_concediu_hr_semneaza(bigint,text)',
     'public.fn_concediu_hr_respinge(bigint,text)', 'public.fn_concediu_hr_actualizeaza_perioada(bigint,date,date,integer)',
-    'public.fn_concediu_hr_seteaza_fisier(bigint,text,text)', 'public.fn_concediu_hr_sterge(bigint)'];
+    'public.fn_concediu_hr_seteaza_fisier(bigint,text,text)', 'public.fn_concediu_hr_sterge(bigint)', 'public.fn_concediu_hr_sterge_import_esuat(bigint)'];
   v_f text;
   v_p text;
 BEGIN
@@ -444,8 +478,8 @@ BEGIN
       RAISE EXCEPTION '20270304a post: functia interna % (drepturi)', v_f;
     END IF;
   END LOOP;
-  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND left(p.proname, 15) = 'fn_concediu_hr_') <> 7 THEN
-    RAISE EXCEPTION '20270304a post: exact 7 functii fn_concediu_hr_*';
+  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND left(p.proname, 15) = 'fn_concediu_hr_') <> 8 THEN
+    RAISE EXCEPTION '20270304a post: exact 8 functii fn_concediu_hr_*';
   END IF;
   -- functiile cron-ului: neatinse (DEFINER, postgres)
   IF (SELECT count(*) FROM pg_proc p WHERE p.oid IN (to_regprocedure('public.fn_concediu_consolidare(integer,date)'), to_regprocedure('public.fn_concediu_reconciliere()'),

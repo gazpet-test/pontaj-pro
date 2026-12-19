@@ -21,7 +21,7 @@ DO $garda$ BEGIN
   PERFORM set_config('lock_timeout', '2000ms', true);
   IF to_regclass('public.hr_cereri_concediu') IS NULL OR to_regclass('public.hr_cereri_concediu_jurnal') IS NULL
      OR to_regprocedure('public.fn_concediu_este_hr(uuid)') IS NULL OR to_regprocedure('public.fn_concediu_jurnal_doar_adaugare()') IS NULL
-     OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND left(p.proname, 15) = 'fn_concediu_hr_') <> 7 THEN
+     OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND left(p.proname, 15) = 'fn_concediu_hr_') <> 8 THEN
     RAISE EXCEPTION '20270304a revenire: starea nu e cea pusa de migrare; nimic schimbat';
   END IF;
 END $garda$;
@@ -55,13 +55,36 @@ BEGIN
   -- functiile puse de migrare: inca DEFINER ale lui postgres (o functie inlocuita ulterior = refuz, nu se sterge orbeste)
   FOREACH v_f IN ARRAY ARRAY['public.fn_concediu_este_hr(uuid)', 'public.fn_concediu_hr_creeaza(integer,date,date,integer,text,uuid,text)',
       'public.fn_concediu_hr_semneaza(bigint,text)', 'public.fn_concediu_hr_respinge(bigint,text)', 'public.fn_concediu_hr_actualizeaza_perioada(bigint,date,date,integer)',
-      'public.fn_concediu_hr_seteaza_fisier(bigint,text,text)', 'public.fn_concediu_hr_sterge(bigint)'] LOOP
+      'public.fn_concediu_hr_seteaza_fisier(bigint,text,text)', 'public.fn_concediu_hr_sterge(bigint)', 'public.fn_concediu_hr_sterge_import_esuat(bigint)'] LOOP
     IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure(v_f) AND p.prosecdef AND pg_get_userbyid(p.proowner) = 'postgres') THEN
       RAISE EXCEPTION '20270304a revenire: % lipseste sau nu mai e cea pusa de migrare; nimic schimbat', v_f;
     END IF;
   END LOOP;
   IF to_regprocedure('public.fn_concediu_hr_valideaza_perioada(date,date,integer)') IS NULL THEN
     RAISE EXCEPTION '20270304a revenire: fn_concediu_hr_valideaza_perioada lipseste; nimic schimbat';
+  END IF;
+  -- jurnalul (r1 Jakarinos): o arhiva pastrata trebuie sa ramana append-only si inchisa clientilor -> starea pusa de migrare, exact:
+  -- RLS + politica unica, cele doua trigger-e active, functia lor neschimbata (corp, INVOKER, proprietar), drepturile clientilor
+  IF NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = 'public.hr_cereri_concediu_jurnal'::regclass AND c.relkind = 'r' AND c.relrowsecurity
+                   AND pg_get_userbyid(c.relowner) = 'postgres')
+     OR (SELECT string_agg(p.polname || ':' || p.polcmd::text || ':' || coalesce(pg_get_expr(p.polqual, p.polrelid), '-') || ':' || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '-'), ',')
+           FROM pg_policy p WHERE p.polrelid = 'public.hr_cereri_concediu_jurnal'::regclass)
+        IS DISTINCT FROM 'hr_cereri_jurnal_sel_hr:r:( SELECT fn_concediu_este_hr() AS fn_concediu_este_hr):-'
+     OR (SELECT string_agg(s.k, ',' ORDER BY s.k COLLATE "C") FROM (
+           SELECT t.tgname || ':' || t.tgtype || ':' || t.tgenabled::text || ':' || t.tgfoid::regproc::text AS k
+             FROM pg_trigger t WHERE t.tgrelid = 'public.hr_cereri_concediu_jurnal'::regclass AND NOT t.tgisinternal) s)
+        IS DISTINCT FROM 'hr_cereri_jurnal_doar_adaugare:27:O:fn_concediu_jurnal_doar_adaugare,hr_cereri_jurnal_fara_golire:34:O:fn_concediu_jurnal_doar_adaugare'
+     OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_concediu_jurnal_doar_adaugare()') AND NOT p.prosecdef
+                      AND pg_get_userbyid(p.proowner) = 'postgres' AND md5(replace(p.prosrc, chr(13), '')) = '8b2a94e69c73aaefede935fe4b344fd5')
+     OR (SELECT string_agg(s.k, ',' ORDER BY s.k COLLATE "C") FROM (
+           SELECT CASE WHEN x.grantee = 0 THEN 'PUBLIC' ELSE x.grantee::regrole::text END || '=' || x.privilege_type || ':' || x.is_grantable::text AS k
+             FROM pg_class c, aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) x
+            WHERE c.oid = 'public.hr_cereri_concediu_jurnal'::regclass
+              AND (x.grantee = 0 OR x.grantee IN ('anon'::regrole, 'authenticated'::regrole, 'service_role'::regrole))) s)
+        IS DISTINCT FROM 'authenticated=SELECT:false'
+     OR EXISTS (SELECT 1 FROM pg_attribute a, aclexplode(a.attacl) x WHERE a.attrelid = 'public.hr_cereri_concediu_jurnal'::regclass AND a.attacl IS NOT NULL
+                  AND (x.grantee = 0 OR x.grantee IN ('anon'::regrole, 'authenticated'::regrole, 'service_role'::regrole))) THEN
+    RAISE EXCEPTION '20270304a revenire: jurnalul nu mai e cel pus de migrare (politica / trigger-e append-only / drepturi); nimic schimbat';
   END IF;
   -- predicatul HR nu e folosit de altceva decat de cele doua politici ale migrarii (altfel scoaterea lui ar rupe un obiect strain)
   IF EXISTS (SELECT 1 FROM pg_policy p WHERE p.polname NOT IN ('hr_cereri_sel_hr', 'hr_cereri_jurnal_sel_hr')
@@ -90,6 +113,7 @@ DROP FUNCTION public.fn_concediu_hr_respinge(bigint, text);
 DROP FUNCTION public.fn_concediu_hr_actualizeaza_perioada(bigint, date, date, integer);
 DROP FUNCTION public.fn_concediu_hr_seteaza_fisier(bigint, text, text);
 DROP FUNCTION public.fn_concediu_hr_sterge(bigint);
+DROP FUNCTION public.fn_concediu_hr_sterge_import_esuat(bigint);
 DROP FUNCTION public.fn_concediu_hr_valideaza_perioada(date, date, integer);
 
 -- --- jurnalul: sters daca e gol, altfel pastrat ca arhiva (doar proprietarul il citeste) --------------------------------------------

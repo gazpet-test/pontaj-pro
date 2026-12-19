@@ -480,7 +480,8 @@ export default function TabConcedii({ profile, employees = [], showToast }) {
         onClose={() => setShowImport(false)} onSaved={() => { setShowImport(false); loadAll(); showToast('📥 Cerere scanată importată!') }}
         onPartial={msg => { setShowImport(false); loadAll(); showToast(msg, 'error') }} showToast={showToast} />}
       {editC && <EditCerereModal cerere={editC}
-        onClose={() => setEditC(null)} onSaved={() => { setEditC(null); loadAll(); showToast('✏️ Cerere actualizată') }} showToast={showToast} />}
+        onClose={() => setEditC(null)} onSaved={() => { setEditC(null); loadAll(); showToast('✏️ Cerere actualizată') }}
+        onConflict={msg => { setEditC(null); loadAll(); showToast(msg, 'error') }} showToast={showToast} />}
     </div>
   )
 }
@@ -609,7 +610,8 @@ function ImportScanModal({ employees, soldMap, onClose, onSaved, onPartial, show
       })
       if (error) throw error
       if (!Number.isInteger(id) || id <= 0) throw new Error('Cererea nu a întors un număr valid')
-      // 2) urcarea scanului. L05: DOAR un refuz clar (4xx) al stocării = fișier nescris → cererea goală se șterge (RPC, cu jurnal);
+      // 2) urcarea scanului. L05: DOAR un refuz clar (4xx) al stocării = fișier nescris → cererea goală se șterge (RPC-ul de compensare
+      //    o șterge doar dacă e încă exact cea creată aici, neatinsă de altcineva — altfel o lasă, cu mesaj);
       //    rezultat AMBIGUU (rețea, timeout, 5xx) = fișierul poate exista → cererea rămâne „depusă” fără scan, HR reîncearcă din cerere
       //    (butonul „📎 Atașează PDF-ul scanat”, aceeași cale) sau o șterge manual.
       const path = caleScan({ employee_id: parseInt(empId), id })
@@ -618,8 +620,8 @@ function ImportScanModal({ employees, soldMap, onClose, onSaved, onPartial, show
       catch (x) { eUp = x || new Error('upload întrerupt') }
       if (eUp) {
         if (clasificaEroareUpload(eUp) === 'definitiv') {
-          const { error: eDel } = await supabase.rpc('fn_concediu_hr_sterge', { p_id: id })
-          if (eDel) { onPartial('Încărcarea PDF-ului a eșuat, iar cererea creată nu s-a putut șterge automat — șterge-o din listă sau atașează PDF-ul din cerere.'); return }
+          const { error: eDel } = await supabase.rpc('fn_concediu_hr_sterge_import_esuat', { p_id: id })
+          if (eDel) { onPartial('Încărcarea PDF-ului a eșuat, iar cererea creată nu s-a putut șterge automat (' + mesajConcedii(eDel) + ') — verifică-o în listă: atașează PDF-ul din cerere sau șterge-o.'); return }
           throw eUp
         }
         onPartial('Cererea a fost creată, încărcarea PDF-ului nu e confirmată — reîncearcă din cerere („📎 Atașează PDF-ul scanat”).')
@@ -674,7 +676,7 @@ function ImportScanModal({ employees, soldMap, onClose, onSaved, onPartial, show
 }
 
 // ─────────── Modal: Editează cerere (perioadă / zile) ───────────
-function EditCerereModal({ cerere, onClose, onSaved, showToast }) {
+function EditCerereModal({ cerere, onClose, onSaved, onConflict, showToast }) {
   const [dataStart, setDataStart] = useState(cerere.data_start)
   const [dataSfarsit, setDataSfarsit] = useState(cerere.data_sfarsit)
   const [nrZile, setNrZile] = useState(cerere.nr_zile_lucratoare)
@@ -699,7 +701,11 @@ function EditCerereModal({ cerere, onClose, onSaved, showToast }) {
       })
       if (error) throw error
       onSaved()
-    } catch (e) { showToast('Eroare: ' + mesajConcedii(e), 'error') }
+    } catch (e) {
+      // cererea a fost aprobată / ștearsă între timp: modalul se închide și lista se reîncarcă (L01), mesajul o spune
+      if (ceruReincarcare(e)) onConflict('Eroare: ' + mesajConcedii(e))
+      else showToast('Eroare: ' + mesajConcedii(e), 'error')
+    }
     finally { setSaving(false) }
   }
 
