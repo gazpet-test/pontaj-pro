@@ -1,7 +1,6 @@
 -- Version 20270304100000. NEAPLICAT. Runner: scripts/livrare_migrare.sh (plafonul standard; marcajul gazpet.livrare_migrare legat de txid).
 -- 20270304a - HR: securizarea public.hr_cereri_concediu (PR separat, INAINTEA portalului; planul: docs/HR/SECURIZARE_CONCEDII_PLAN.md, PR #1449).
---   Azi orice cont logat poate citi si modifica direct (PostgREST) toate cererile de concediu: politicile hr_cereri_sel / _upd / _ins sunt
---   TO authenticated cu auth.uid() IS NOT NULL, iar authenticated are INSERT, SELECT, UPDATE, DELETE, REFERENCES, TRIGGER pe tabel.
+--   Restrange citirea cererilor de concediu la HR / owner si muta toate scrierile din ecran pe RPC-uri cu dreptul verificat in BD.
 -- Ce face (o tranzactie; tranzactia o deschide runner-ul, fisierul nu are BEGIN / COMMIT):
 --   * public.fn_concediu_este_hr(p_uid DEFAULT auth.uid()): predicatul UNIC "HR" (L19) = profiles.is_owner SAU user_module_access cu
 --     module = 'hr' si access_level IN ('editor', 'admin') (NU hr.*, NU viewer; decizia owner-ului). Raspunde DOAR pentru apelantul insusi

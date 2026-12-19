@@ -72,11 +72,11 @@ Refuzurile: `42501` = fără drept; `PT400` / `PT404` / `PT409` = date invalide 
 4. **Poarta Izometrie de pe producție** (`fn_izo_porti_lipsa()`), după aplicare pe clonă. Detectorul textual din CI (`scripts/izometrie/porti_regula.mjs`) dă OK: migrarea nu atinge perimetrul. Corpurile RPC-urilor nu conțin `set_config`, `search_path`, `execute` sau `cast`.
 
 ## Riscuri rămase / de decis (în afara acestui PR)
-- **Butonul „Generează cereri lipsă”** cheamă `fn_concediu_autogen` (DEFINER, neschimbat), pe care **orice cont logat** o poate apela. Funcția nu întoarce date, dar generează cereri sintetice. Repararea cere corpul real al funcției (o gardă HR în corp), deci un PR separat.
+- **Funcțiile cron-ului** (inclusiv cea din butonul „Generează cereri lipsă”) rămân neschimbate în acest PR. Observațiile despre ele sunt în raportul intern al coordonatoarei; o eventuală gardă în corpul lor cere definiția reală, deci un PR separat.
 - **Lista din ecran e plafonată la 1000 de rânduri** (limita serverului), iar în producție sunt 1103 cereri. Cele mai vechi ~100 nu apar în listă. Problema există deja; corecția (citire pe pagini) merită un PR separat.
 - **`loadAll` ignoră erorile de citire** (o eroare arată lista goală). Problema e veche, în afara acestui PR.
 - **Crearea nu are cheie de idempotență** (paritate cu azi). Un „reîncearcă” după o eroare de rețea poate crea o a doua cerere. Se vede în listă și se poate șterge.
-- **Fișierele din bucket-ul `documente-personal`**: politicile de stocare nu fac parte din acest PR. De verificat separat cine poate citi `concedii/…`.
+- **Fișierele din Storage**: politicile de stocare nu fac parte din acest PR (vezi raportul intern).
 - **Ordinea la livrare.** Între aplicarea migrării și deploy-ul ecranului (~3 min), ecranul vechi primește refuz la scrieri (eroare explicită, nimic stricat). Recomandat: merge imediat după aplicare. La revenire, ordinea e inversă: întâi ecranul vechi, apoi revenirea BD.
 - **Ecranul decide „HR” după departament / owner** (ca înainte). Un cont din departamentul HR fără modulul `hr` editor / admin vede lista goală, iar acțiunile sunt refuzate cu text clar. Așa a decis Răzvan (decizia 1).
 
