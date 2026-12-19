@@ -1,0 +1,102 @@
+// Test de ecran (jsdom + react-dom) pentru formularele portalului angajatului, pe traseul REAL clic -> componentă -> registru -> RPC
+// (Jakarinos r2 P1-1: un clic nu e o confirmare). Clientul e fals (doar rpc), registrul = un localStorage în memorie, lacătul = o coadă
+// FIFO cu semantica Web Locks. Fără jsdom suita PICĂ explicit (domObligatoriu), ca restul testelor de ecran.
+import { afterEach, it, expect, vi } from 'vitest'
+import PortalObservatii from './PortalObservatii.jsx'
+import PortalConcediu from './PortalConcediu.jsx'
+import { domObligatoriu, monteaza, curataTot } from '../restDecontat/restDecontat.testutil.jsx'
+import { citesteRegistru } from './portalLogica.js'
+
+afterEach(() => { curataTot() })
+
+const mem = () => { const m = new Map(); return { getItem: k => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: k => m.delete(k), m } }
+const lacate = () => { let coada = Promise.resolve(); return { request: (_n, _o, fn) => { const p = coada.then(() => fn()); coada = p.catch(() => {}); return p } } }
+// clientul fals: răspunsurile RPC pe nume de funcție; apelurile se rețin
+function clientFals(raspunsuri) {
+  const apeluri = []
+  return { apeluri, client: { rpc: async (f, args) => { apeluri.push([f, args]); const r = raspunsuri[f]; return typeof r === 'function' ? r(args) : (r || { data: null, error: { message: 'necunoscut' }, status: 404 }) } } }
+}
+const ok = data => ({ data, error: null, status: 200 })
+
+domObligatoriu('Portal angajat - formularele (jsdom + react-dom)', () => {
+  it('Observații: clicul trimite o dată; o a doua observație IDENTICĂ (alt tab) pleacă doar după confirmarea explicită', async () => {
+    const storage = mem(), locks = lacate()
+    let id = 0
+    const f = clientFals({ fn_portal_observatie_lista: ok([]), fn_portal_observatie_depune: () => ok({ id: ++id, stare: 'trimisa', deja: false }) })
+    const deschide = async () => {
+      const u = await monteaza(<PortalObservatii client={f.client} uid="u-test" storage={storage} locks={locks} onBack={() => {}} />)
+      const sel = u.d.querySelector('select'), txt = u.d.querySelector('textarea')
+      await u.scrie(sel, 'zi_nepontata'); await u.scrie(txt, 'Ieri am lucrat pana seara')
+      return u
+    }
+    const depuneri = () => f.apeluri.filter(a => a[0] === 'fn_portal_observatie_depune')
+    let u = await deschide()
+    await u.apasa(u.buton('Trimite la HR'))
+    await u.pana(() => u.text().includes('Observația a fost trimisă la HR.'))
+    expect(depuneri().length).toBe(1)
+    expect(depuneri()[0][1]).toMatchObject({ p_tip: 'zi_nepontata', p_text: 'Ieri am lucrat pana seara', p_poza: null })
+    // „tabul B”: aceeași observație completată din nou; clicul NU e confirmare
+    curataTot()
+    u = await deschide()
+    const confirma = vi.fn(() => false)
+    u.j.window.confirm = confirma
+    await u.apasa(u.buton('Trimite la HR'))
+    expect(confirma).toHaveBeenCalledTimes(1)
+    expect(confirma.mock.calls[0][0]).toMatch(/exact această observație/)
+    expect(depuneri().length).toBe(1)
+    // omul confirmă explicit: abia acum a doua observație, cu cheie nouă
+    confirma.mockImplementation(() => true)
+    await u.apasa(u.buton('Trimite la HR'))
+    await u.pana(() => depuneri().length === 2)
+    expect(depuneri()[1][1].p_cheie).not.toBe(depuneri()[0][1].p_cheie)
+    expect(citesteRegistru(storage, 'u-test', 'observatie').finalizate.length).toBe(2)
+  })
+
+  it('Observații: rezultat necunoscut -> „Retrimite” trimite ACEEAȘI cheie, fără confirmare', async () => {
+    const storage = mem(), locks = lacate()
+    let pas = 0
+    const f = clientFals({ fn_portal_observatie_lista: ok([]),
+      fn_portal_observatie_depune: () => (++pas === 1 ? { data: null, error: { message: 'TypeError: Failed to fetch', code: '' }, status: 0 } : ok({ id: 7, stare: 'trimisa', deja: true })) })
+    const u = await monteaza(<PortalObservatii client={f.client} uid="u-test" storage={storage} locks={locks} onBack={() => {}} />)
+    await u.scrie(u.d.querySelector('select'), 'alta'); await u.scrie(u.d.querySelector('textarea'), 'x')
+    await u.apasa(u.buton('Trimite la HR'))
+    await u.pana(() => u.text().includes('Nu știm dacă observația a ajuns'))
+    const confirma = vi.fn(() => true); u.j.window.confirm = confirma
+    await u.apasa(u.buton('Retrimite aceeași observație'))
+    await u.pana(() => u.text().includes('ajunsese deja; nu s-a dublat'))
+    const d = f.apeluri.filter(a => a[0] === 'fn_portal_observatie_depune')
+    expect(d.length).toBe(2)
+    expect(d[1][1].p_cheie).toBe(d[0][1].p_cheie)
+    expect(confirma).not.toHaveBeenCalled()
+  })
+
+  it('Concediu: clicul trimite o dată; aceeași perioadă din nou (alt tab) cere confirmarea, refuzul ei nu trimite nimic', async () => {
+    const storage = mem(), locks = lacate()
+    let id = 0
+    const f = clientFals({
+      fn_portal_concediu_sold: ok([{ an: 2026, drept_zile: 21, zile_luate: 3, zile_in_curs: 0, zile_ramase: 18 }]),
+      fn_portal_concediu_lista: ok([]),
+      fn_portal_concediu_depune: a => ok({ id: ++id, stare: 'depusa', versiune: 1, data_start: a.p_data_start, data_sfarsit: a.p_data_sfarsit, nr_zile_lucratoare: 3,
+        destinatar_rol: 'manager_proiect', destinatar_nume: 'MP TEST', zile_ramase: 15, depasire: false, deja: false }),
+    })
+    const depuneri = () => f.apeluri.filter(a => a[0] === 'fn_portal_concediu_depune')
+    const alegePerioada = async u => {
+      await u.apasa(u.buton('Cerere nouă de concediu'))
+      const zi = n => u.butoane().find(b => b.textContent === String(n) && !b.disabled)
+      await u.apasa(zi(10)); await u.apasa(zi(12))
+    }
+    let u = await monteaza(<PortalConcediu client={f.client} uid="u-test" storage={storage} locks={locks} onBack={() => {}} />)
+    await alegePerioada(u)
+    await u.apasa(u.buton('Trimite cererea'))
+    await u.pana(() => u.text().includes('Cerere trimisă'))
+    expect(depuneri().length).toBe(1)
+    curataTot()
+    u = await monteaza(<PortalConcediu client={f.client} uid="u-test" storage={storage} locks={locks} onBack={() => {}} />)
+    await alegePerioada(u)
+    const confirma = vi.fn(() => false); u.j.window.confirm = confirma
+    await u.apasa(u.buton('Trimite cererea'))
+    expect(confirma).toHaveBeenCalledTimes(1)
+    expect(confirma.mock.calls[0][0]).toMatch(/exact aceste zile/)
+    expect(depuneri().length).toBe(1)
+  })
+})

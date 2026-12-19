@@ -20,7 +20,7 @@ import {
 const FORMULAR = 'concediu'
 const apel = async (p) => { try { return await p } catch (e) { return { data: null, error: e || new Error('RETEA'), status: 0 } } }
 
-export default function PortalConcediu({ client, uid, storage = globalThis.localStorage, onBack }) {
+export default function PortalConcediu({ client, uid, storage = globalThis.localStorage, locks = globalThis.navigator?.locks, onBack }) {
   const [sold, setSold] = useState({ stare: 'incarcare' })
   const [lista, setLista] = useState({ stare: 'incarcare', randuri: [] })
   const [vedere, setVedere] = useState('principal')       // principal | cerere
@@ -66,7 +66,7 @@ export default function PortalConcediu({ client, uid, storage = globalThis.local
   }
 
   if (vedere === 'cerere') {
-    return <CerereNoua client={client} uid={uid} storage={storage} sold={sold.stare === 'ok' ? sold.date : null}
+    return <CerereNoua client={client} uid={uid} storage={storage} locks={locks} sold={sold.stare === 'ok' ? sold.date : null}
       onInchide={(m) => { setVedere('principal'); if (m) setMesaj(m); incarca() }} />
   }
 
@@ -130,7 +130,7 @@ function Cifra({ eticheta, valoare, culoareValoare }) {
 }
 
 // ── Cerere nouă ──
-function CerereNoua({ client, uid, storage, sold, onInchide }) {
+function CerereNoua({ client, uid, storage, locks, sold, onInchide }) {
   const azi = ziBucuresti()
   const existenta = intentieDeschisa(storage, uid, FORMULAR)
   const [sel, setSel] = useState(existenta?.continut?.start ? { start: existenta.continut.start, sfarsit: existenta.continut.sfarsit } : { start: null, sfarsit: null })
@@ -159,7 +159,7 @@ function CerereNoua({ client, uid, storage, sold, onInchide }) {
         continut = continutIntentie(FORMULAR, sel)
       }
       setBusy(true)
-      const r = await trimiteIntentie({ storage, uid, formular: FORMULAR, continut, peEcran, confirmIdentica,
+      const r = await trimiteIntentie({ storage, locks, uid, formular: FORMULAR, continut, peEcran, confirmIdentica: confirmIdentica === true,
         apel: i => client.rpc('fn_portal_concediu_depune', { p_cheie: i.cheie, p_data_start: i.continut.start, p_data_sfarsit: i.continut.sfarsit }) })
       if (!viuRef.current) return
       if (r.stare === 'gata') { setIntentie(null); setRezultat(r.res.data) }
@@ -173,7 +173,7 @@ function CerereNoua({ client, uid, storage, sold, onInchide }) {
 
   const renunta = async () => {
     if (!window.confirm('Renunți la cererea cu rezultat necunoscut?\n\nE posibil ca ea să fi ajuns totuși: verifică lista „Cererile mele” și anuleaz-o de acolo dacă apare.')) return
-    const r = await renuntaIntentie({ storage, uid, formular: FORMULAR, cheie: intentie?.cheie })
+    const r = await renuntaIntentie({ storage, locks, uid, formular: FORMULAR, cheie: intentie?.cheie })
     if (!viuRef.current) return
     if (r.stare === 'fara_lacat' || r.stare === 'ocupat') { setEroare(mesajTrimitere(r, 'cererea')); return }
     setIntentie(null); setEroare(null)
@@ -214,7 +214,7 @@ function CerereNoua({ client, uid, storage, sold, onInchide }) {
         <div style={{ color: G.muted, fontSize: 13, marginTop: 4 }}>Cererea ajunge la managerul de proiect al șantierului pe care lucrezi, apoi la HR.</div>
       </div>
       {eroare && <div style={S.eroare}>{eroare}</div>}
-      <button onClick={trimite} disabled={busy} style={{ ...S.btnP, opacity: busy ? 0.6 : 1 }}>
+      <button onClick={() => trimite(false)} disabled={busy} style={{ ...S.btnP, opacity: busy ? 0.6 : 1 }}>
         {busy ? 'Se trimite…' : blocat ? 'Retrimite aceeași cerere' : 'Trimite cererea'}
       </button>
       {blocat && <button onClick={renunta} disabled={busy} style={{ ...S.btnS, width: '100%', marginTop: 10 }}>Renunț la această cerere</button>}

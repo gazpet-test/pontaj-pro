@@ -1,5 +1,6 @@
 // Mutanți pe gărzile ecranelor F1b (portal angajat): fiecare mutant schimbă EXACT un loc (textul trebuie să apară o singură dată),
-// rulează testele (src/concediiF1b.test.js + src/tabConcediiSecurizare.test.js) și TREBUIE să le facă să pice; după fiecare mutant
+// rulează testele (src/concediiF1b.test.js + src/tabConcediiSecurizare.test.js + src/portal/PortalFormulare.dom.test.jsx, acesta cu
+// REDARI_JSDOM_DIR) și TREBUIE să le facă să pice; după fiecare mutant
 // fișierul se restaurează octet cu octet (verificat). Mutanții marcați „contract” rulează proba scripts/portal/test_f1b_contract.mjs (PGlite).
 //   node scripts/portal/f1b_mutanti.mjs            Ieșire: 0 = toți prinși; 1 = cel puțin unul supraviețuiește / restaurare eșuată
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -9,23 +10,30 @@ import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
-const TESTE = ['src/concediiF1b.test.js', 'src/tabConcediiSecurizare.test.js']
+// testele de ecran (jsdom) cer REDARI_JSDOM_DIR; fără jsdom suita lor pică explicit, deci martorul oprește rularea
+const TESTE = ['src/concediiF1b.test.js', 'src/tabConcediiSecurizare.test.js', 'src/portal/PortalFormulare.dom.test.jsx']
 const M = [
   // registrul intenției / clasificarea (L04 / L05)
   ['src/portal/portalLogica.js', "if (st === 401 || st === 403) return 'necunoscut'", "if (st === 401) return 'necunoscut'", '403 tratat ca refuz cert'],
   ['src/portal/portalLogica.js', "if (c === 'ok') return res.data && typeof res.data === 'object' && Number.isInteger(res.data.id) ? 'gata' : 'pastreaza'", "if (c === 'ok') return 'gata'", 'ok fără rândul întors = gata'],
   ['src/portal/portalLogica.js', "'PORTAL_CONCEDIU_SUPRAPUNERE', 'PORTAL_CONCEDIU_DATE_LIPSA', 'PORTAL_CHEIE_FOLOSITA']", "'PORTAL_CONCEDIU_SUPRAPUNERE', 'PORTAL_CONCEDIU_DATE_LIPSA', 'PORTAL_CHEIE_FOLOSITA', 'PORTAL_RUTA_INVALIDA']", 'ruta invalidă închide intenția'],
   ['src/portal/portalLogica.js', 'return storage.getItem(cheieRegistru(uid, formular)) === val', 'return true', 'scrierea registrului fără recitire'],
-  ['src/portal/portalLogica.js', "if (!acelasiContinut(reg.continut, continut)) return { stare: 'blocat', intentie: reg }", '', 'alt conținut peste o intenție în zbor = trimis'],
-  // trimiteIntentie (Jakarinos r1 P1-1 / P1-2)
+  ['src/portal/portalLogica.js', "if (!acelasiContinut(reg.in_zbor.continut, continut)) return { stare: 'blocat', intentie: reg.in_zbor }", '', 'alt conținut peste o intenție în zbor = trimis'],
+  // trimiteIntentie (Jakarinos r1 P1-1 / P1-2, r2 P1-1 / P1-2 / P2)
   ['src/portal/portalLogica.js', 'intentie = { cheie: peEcran.cheie, continut: peEcran.continut, creat_la: peEcran.creat_la || null }', 'intentie = { cheie: cheieNoua(), continut: peEcran.continut, creat_la: null }', 'retrimiterea de pe ecran cu cheie nouă (r1 P1-1)'],
-  ['src/portal/portalLogica.js', "if (reg && reg.stare === 'in_zbor' && reg.cheie !== peEcran.cheie) return { stare: 'blocat', intentie: reg }", '', 'retrimiterea peste altă intenție în zbor'],
-  ['src/portal/portalLogica.js', 'if (!reg || reg.corupt || reg.cheie !== cheie) return false', 'if (!reg || reg.corupt) return false', 'finalizare fără verificarea cheii (r1 P1-2)'],
-  ['src/portal/portalLogica.js', "if (reg && acelasiContinut(reg.continut, continut) && !confirmIdentica) return { stare: 'identica_recenta', intentie: reg }", '', 'a doua trimitere identică fără confirmare'],
-  ['src/portal/portalLogica.js', "if (!locks || typeof locks.request !== 'function') return { stare: 'fara_lacat' }", "if (!locks || typeof locks.request !== 'function') return fn()", 'trimitere fără lacăt'],
-  ['src/portal/portalLogica.js', "if (!scrieIntentie(storage, uid, formular, intentie, 'in_zbor')) return { stare: 'fara_registru', intentie }", "scrieIntentie(storage, uid, formular, intentie, 'in_zbor')", 'trimitere fără registrul verificat'],
-  ['src/portal/portalLogica.js', "if (d === 'gata' || d === 'refuz') finalizeazaIntentie(storage, uid, formular, intentie.cheie)", 'finalizeazaIntentie(storage, uid, formular, intentie.cheie)', 'intenția închisă la orice rezultat'],
+  ['src/portal/portalLogica.js', "if (reg.in_zbor && reg.in_zbor.cheie !== peEcran.cheie) return { stare: 'blocat', intentie: reg.in_zbor }", '', 'retrimiterea peste altă intenție în zbor'],
+  ['src/portal/portalLogica.js', 'const inZbor = reg.in_zbor && reg.in_zbor.cheie === intentie.cheie ? null : reg.in_zbor', 'const inZbor = null', 'finalizare fără verificarea cheii (r1 P1-2)'],
+  ['src/portal/portalLogica.js', "if (identica && confirmIdentica !== true) return { stare: 'identica_recenta', intentie: identica }", '', 'a doua trimitere identică fără confirmare'],
+  ['src/portal/portalLogica.js', 'if (identica && confirmIdentica !== true)', 'if (identica && !confirmIdentica)', 'confirmarea = orice valoare adevărată (r2 P1-1)'],
+  ['src/portal/portalLogica.js', 'if (!scrieRegistru(storage, uid, formular, { in_zbor: intentie, finalizate: reg.finalizate })) return { stare: \'fara_registru\', intentie }', 'if (!scrieRegistru(storage, uid, formular, { in_zbor: intentie, finalizate: [] })) return { stare: \'fara_registru\', intentie }', 'scrierea intenției șterge finalizatele (r2 P1-2)'],
+  ['src/portal/portalLogica.js', 'if (!scrieRegistru(storage, uid, formular, { in_zbor: intentie, finalizate: reg.finalizate })) return { stare: \'fara_registru\', intentie }', 'scrieRegistru(storage, uid, formular, { in_zbor: intentie, finalizate: reg.finalizate })', 'trimitere fără registrul verificat'],
+  ['src/portal/portalLogica.js', "if (!locks || typeof locks.request !== 'function' || typeof AbortController !== 'function') return { stare: 'fara_lacat' }", "if (!locks || typeof locks.request !== 'function' || typeof AbortController !== 'function') return fn()", 'trimitere fără lacăt'],
+  ['src/portal/portalLogica.js', 'const t = setTimeout(() => ac.abort(), asteptareMs)', 'const t = setTimeout(() => {}, asteptareMs)', 'așteptare nelimitată a lacătului (r2 P2)'],
+  ['src/portal/portalLogica.js', "if (d === 'gata' || d === 'refuz') finalizeazaIntentie(storage, uid, formular, intentie)", 'finalizeazaIntentie(storage, uid, formular, intentie)', 'intenția închisă la orice rezultat'],
+  ['src/portal/portalLogica.js', 'const fin = reg.finalizate.some(x => x.cheie === intentie.cheie) ? reg.finalizate', 'const fin = true ? reg.finalizate', 'finalizarea nu mai ține evidența'],
   ['src/portal/PortalConcediu.jsx', 'const peEcran = intentie || null', 'const peEcran = null', 'formularul ignoră intenția pornită'],
+  ['src/portal/PortalObservatii.jsx', 'onClick={() => trimite(false)} disabled={busy}', 'onClick={trimite} disabled={busy}', 'clicul trimite evenimentul (r2 P1-1)'],
+  ['src/portal/PortalObservatii.jsx', 'if (reconfirma && viuRef.current) trimite(true)', '', 'confirmarea omului nu mai trimite'],
   ['src/HrObservatiiPortal.jsx', 'const viu = () => viuRef.current && g === gen.current && f === filtruRef.current', 'const viu = () => viuRef.current && g === gen.current', 'HR: rezultatul unui filtru vechi aplicat (r1 P2-4)'],
   ['src/HrObservatiiPortal.jsx', 'const x = noua ? (noua.find(y => y.id === o.id) ?? null) : undefined', 'const x = noua ? noua.find(y => y.id === o.id) : undefined', 'HR: rând dispărut = reîncărcare eșuată (r1 P2-5)'],
   ['src/ConcediiDeAprobat.jsx', "} else if (r === 'refuz' && res.error?.message === 'CONCEDIU_MOTIV') {", "} else if (r === 'refuz') {", 'MP: refuzul 42501 fără reîncărcare (r1 P2-3)'],

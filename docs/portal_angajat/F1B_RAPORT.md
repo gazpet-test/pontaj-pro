@@ -38,8 +38,9 @@ Nimic aplicat, nicio schimbare de drepturi, niciun deploy, niciun mesaj. F1c (lo
 ## 4. Ce s-a rulat (19.12.2026, head-ul din PR)
 
 - `npx vite build`: OK.
-- vitest `src/concediiF1b.test.js` + `src/tabConcediiSecurizare.test.js`: **2 fisiere, 76 teste, toate trec** (r2: + doua taburi pe acelasi
-  registru, cu lacat FIFO real si raspunsuri controlate, inclusiv ordinea inversa).
+- vitest `src/concediiF1b.test.js` + `src/tabConcediiSecurizare.test.js` + `src/portal/PortalFormulare.dom.test.jsx` (jsdom, componentele
+  reale, traseul clic -> componenta -> registru -> RPC): **3 fisiere, 83 teste, toate trec** (doua / trei taburi pe acelasi registru, lacat FIFO
+  cu anulare, raspunsuri amanate, ordinea inversa, limita de asteptare fara AbortSignal.timeout).
   Logica pura (JWT, ziua in Europe/Bucharest inclusiv schimbarea orei, grila lunii, alegerea perioadei, validarile = regulile serverului, clasificarea
   rezultatelor, registrul intentiei, paginarea keyset) + static: ecranele angajatului fara `.from(` / stocare / fetch / HTML brut / identificatori de
   pontaj, doar cele 6 RPC-uri cu EXECUTE pentru teren (lista comparata cu GRANT-ul din migrare); fiecare RPC chemat de fisierele F1b exista in migrari
@@ -58,7 +59,7 @@ Nimic aplicat, nicio schimbare de drepturi, niciun deploy, niciun mesaj. F1c (lo
   - PGlite (PostgreSQL 17.5): **42 OK, 0 NU**.
   - PostgreSQL **17.6 real** (Windows, `C:\Users\Public\pgsql\bin`, cluster efemer 127.0.0.1): **42 OK, 0 NU, acoperire completa**.
 - Mutanti (`scripts/portal/f1b_mutanti.mjs`; martorii - teste + proba de contract - trebuie sa treaca, altfel oprire; doar codul de iesire > 0
-  al testelor = prins, procesele nepornite / semnalele = invalide; restaurare verificata pe SHA-256): **39 prinsi din 39** (clasificarea L05,
+  al testelor = prins, procesele nepornite / semnalele = invalide; restaurare verificata pe SHA-256): **45 prinsi din 45** (clasificarea L05,
   registrul si trimiteIntentie, paginarea, ziua RO, validarile, detectarea contului teren, CAS-ul fiecarui ecran, RPC-urile retrase, select *,
   filtrul HR, avertismentul, motivul pasului MP, reasignarea, o cheie gresita prinsa de proba de contract).
 
@@ -112,7 +113,16 @@ si la renuntare; registrul pastreaza ultima intentie finalizata, iar o trimitere
 curent printr-un ref si aplica rezultatul doar pe acelasi filtru; `?? null` deosebeste "nu mai apare" de "reincarcarea a esuat";
 mutantii se opresc daca martorul nu trece si nu numara procesele invalide.
 
-Rest declarat (DECIZIE): fara Web Locks (browser foarte vechi: Chrome < 69, Safari < 15.4) portalul nu trimite; un tab care ramane blocat in
+| r2 | 1b499f38 | NO-GO (0 / 2 / 1) | P1: `onClick={trimite}` dadea evenimentul de clic drept "confirmare" a duplicarii; o retrimitere veche suprascria evidenta ultimei intentii finalizate (al treilea tab trimitea fara confirmare). P2: limita de 30 s lipsea fara `AbortSignal.timeout`. r1 P1-1 si toate P2-urile r1: reparate. |
+
+Corectiile r3: butoanele cheama `trimite(false)`, iar confirmarea e acceptata doar ca `=== true` (in componenta si in `trimiteIntentie`);
+registrul are doua parti separate - `in_zbor` (intentia fara rezultat) si `finalizate` (ultimele 20 cu rezultat dovedit / renuntate); o
+retrimitere veche scrie doar `in_zbor`, finalizarea adauga in lista o singura data pe cheie si goleste `in_zbor` doar pe cheia ei; asteptarea
+lacatului = AbortController + temporizator (cererea neacordata e anulata, fn nu mai ruleaza). Test de ecran jsdom pe componentele reale.
+
+Rest declarat (DECIZIE, acceptat de Jakarinos r2): daca browserul sterge registrul local si nu mai exista nicio copie in memorie (repornire
+dupa un rezultat necunoscut), o cerere poate fi trimisa din nou cu cheie noua (la concediu serverul o refuza oricum prin suprapunere).
+Fara Web Locks (browser foarte vechi: Chrome < 69, Safari < 15.4) portalul nu trimite; un tab care ramane blocat in
 retea tine lacatul, celalalt asteapta cel mult 30 s si raspunde "ocupat".
 
 ## 8. F1c (login B + conturi)

@@ -17,7 +17,7 @@ import {
 const FORMULAR = 'observatie'
 const apel = async (p) => { try { return await p } catch (e) { return { data: null, error: e || new Error('RETEA'), status: 0 } } }
 
-export default function PortalObservatii({ client, uid, storage = globalThis.localStorage, onBack }) {
+export default function PortalObservatii({ client, uid, storage = globalThis.localStorage, locks = globalThis.navigator?.locks, onBack }) {
   const azi = ziBucuresti()
   const fer = fereastraObservatie(azi)
   const existenta = intentieDeschisa(storage, uid, FORMULAR)
@@ -61,7 +61,7 @@ export default function PortalObservatii({ client, uid, storage = globalThis.loc
         continut = continutIntentie(FORMULAR, form)
       }
       setBusy(true)
-      const r = await trimiteIntentie({ storage, uid, formular: FORMULAR, continut, peEcran, confirmIdentica,
+      const r = await trimiteIntentie({ storage, locks, uid, formular: FORMULAR, continut, peEcran, confirmIdentica: confirmIdentica === true,
         apel: i => client.rpc('fn_portal_observatie_depune', { p_cheie: i.cheie, p_data: i.continut.data, p_tip: i.continut.tip, p_text: i.continut.text, p_poza: null }) })
       if (!viuRef.current) return
       if (r.stare === 'gata') {
@@ -78,7 +78,7 @@ export default function PortalObservatii({ client, uid, storage = globalThis.loc
 
   const renunta = async () => {
     if (!window.confirm('Renunți la observația cu rezultat necunoscut?\n\nE posibil ca ea să fi ajuns totuși: verifică lista de mai jos.')) return
-    const r = await renuntaIntentie({ storage, uid, formular: FORMULAR, cheie: intentie?.cheie })
+    const r = await renuntaIntentie({ storage, locks, uid, formular: FORMULAR, cheie: intentie?.cheie })
     if (!viuRef.current) return
     if (r.stare === 'fara_lacat' || r.stare === 'ocupat') { setMesaj({ tip: 'eroare', text: mesajTrimitere(r, 'observația') }); return }
     setIntentie(null); setMesaj(null)
@@ -108,7 +108,7 @@ export default function PortalObservatii({ client, uid, storage = globalThis.loc
         <textarea value={form.text} disabled={blocat || busy} rows={5} onChange={e => setForm(f => ({ ...f, text: e.target.value }))}
           style={{ ...S.input, resize: 'vertical' }} placeholder="Ce s-a întâmplat în ziua aceea?" />
         <div style={{ textAlign: 'right', fontSize: 12, color: n > OBS_MAX ? G.red : G.dim, marginTop: 4 }}>{n} / {OBS_MAX}</div>
-        <button onClick={trimite} disabled={busy} style={{ ...S.btnP, marginTop: 10, opacity: busy ? 0.6 : 1 }}>
+        <button onClick={() => trimite(false)} disabled={busy} style={{ ...S.btnP, marginTop: 10, opacity: busy ? 0.6 : 1 }}>
           {busy ? 'Se trimite…' : blocat ? 'Retrimite aceeași observație' : 'Trimite la HR'}
         </button>
         {blocat && <button onClick={renunta} disabled={busy} style={{ ...S.btnS, width: '100%', marginTop: 10 }}>Renunț la această observație</button>}
