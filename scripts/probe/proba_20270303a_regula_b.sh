@@ -27,10 +27,11 @@ run(){ local g; g=$(glob "$1" "$2" "$3"); [ -n "$g" ] || { echo 98; return; }
     --tinta-host $H --tinta-port $P --user postgres --plafon-tranzactie-ms 15000 --plafon-extins --amprenta-globala "$g" --diferente-globale "$3" >>"$LOG" 2>&1; echo $?; }
 manifest(){ [ -f "$3" ] && return 0; log "   manifestul $3 lipseste: il generez pe clona (de revizuit cu --detalii si de versionat)"
   bash scripts/livrare_l15_manifest.sh --migrare "$1" --versiune "$2" --tinta-host $H --tinta-port $P --tinta-db postgres --tinta-sistem $SIST \
-    --user postgres --plafon-tranzactie-ms 15000 --plafon-extins --iesire "$3" --detalii "$J/$(basename "$3" .tsv).detalii.txt" >>"$LOG" 2>&1 || pica "manifest $3"; }
+    --user postgres --plafon-tranzactie-ms 15000 --plafon-extins --iesire "$3" --detalii "$J/$(basename "$3" .tsv).detalii.txt" >>"$LOG" 2>&1; }
+# manifest() întoarce doar codul (nu cheamă pica): apelanții decid; pica nu se poate reapela pe sine
 # la eșec: revenire, și istoricul se șterge DOAR dacă s-a verificat corpul vechi + porțile verzi; altfel rămâne și se raportează starea
 pica(){ log "PICAT: $*"; local rr=-
-  if [ "$(corp)" = $V1 ]; then { [ -f "$TR" ] || manifest $R $VR $TR; } && rr=$(run $R $VR $TR); fi
+  if [ "$(corp)" = $V1 ]; then if [ -f "$TR" ] || manifest $R $VR $TR; then rr=$(run $R $VR $TR); else rr=manifest_revenire_esuat; fi; fi
   if [ "$(corp)" = $V0 ] && [ "$(porti)" = t ]; then ist; log "   clona readusa (revenire rc=$rr, corp vechi, porti verzi, istoric curatat)"
   else log "   ATENTIE: clona NU e la loc (revenire rc=$rr, corp $(corp), porti $(porti)); istoricul pastrat: $($Q -c "SELECT string_agg(version, ',') FROM supabase_migrations.schema_migrations WHERE version IN ('$VM','$VR')")"; fi
   exit 1; }
@@ -97,7 +98,7 @@ SQL
 }
 rez(){ sed -n 's/.*ERROR: *REZ \([A-Z]*\(:[^ ]*\)\?\).*/\1/p' | tail -1; }
 # 55P03 (lock NOWAIT ocupat, de ex. autovacuum imediat după livrare) = reîncercare, de cel mult 5 ori; orice alt rezultat e final
-aplica1(){ local r i; for i in 1 2 3 4 5; do r=$(aplicare "$1" | rez); [ "$r" = REFUZ:sqlstate_55P03 ] || break; log "   ($1: lock ocupat, reincerc $i)"; sleep 2; done; echo "$r"; }
+aplica1(){ local r i; for i in 1 2 3 4 5; do r=$(aplicare "$1" | rez); [ "$r" = REFUZ:sqlstate_55P03 ] || break; echo "[$(date +%H:%M:%S)]    ($1: lock ocupat, reincerc $i)" | tee -a "$LOG" >&2; sleep 2; done; echo "$r"; }
 aplicari(){ echo "aprobat=$(aplica1 aprobat) trimis_aprobare=$(aplica1 trimis_aprobare)"; }
 log "0a. paritatea JS / Python pe cazurile comune (GEN_AVIZE = generatorul din paw-data)"
 GEN_AVIZE=${GEN_AVIZE:-C:/Users/Public/paw-data/lot2/avize_1812/cod/gen_avize_istorice.py}
@@ -105,7 +106,7 @@ GEN_AVIZE=${GEN_AVIZE:-C:/Users/Public/paw-data/lot2/avize_1812/cod/gen_avize_is
 PY=$(python3 -X utf8 -I "$GEN_AVIZE" test supabase/tests/20270229f_izometrie_avize_istorice.cazuri.json 2>&1 | tail -1); log "   python: $PY (sha256 generator $(sha256sum "$GEN_AVIZE" | cut -c1-16))"
 case "$PY" in GENERATOR_PARITATE_OK*) ;; *) pica "paritate Python: $PY";; esac
 npx vitest run src/lib/izoAvizeIstorice.test.js >>"$LOG" 2>&1 || pica "paritate JS (vitest)"; log "   js: vitest verde"
-log "0. manifestul migrarii"; manifest $M $VM $T
+log "0. manifestul migrarii"; manifest $M $VM $T || pica "manifest $T"
 log "1. aplicare"
 A=$(run $M $VM $T); [ "$A" = 0 ] && [ "$(corp)" = $V1 ] && [ "$(porti)" = t ] || pica "aplicare rc=$A (corp $(corp))"
 NOU=$(cazuri); log "   regula noua:$NOU"
@@ -113,7 +114,7 @@ NOU=$(cazuri); log "   regula noua:$NOU"
 AP=$(aplicari); log "   aplicare reala, regula noua: $AP"
 [ "$AP" = "aprobat=OK trimis_aprobare=REFUZ:pachet_aprobat" ] || pica "aplicare regula noua: $AP"
 A2=$(run $M $VM $T); [ "$A2" = 11 ] || [ "$A2" = 98 ] || pica "a doua aplicare: $A2"; log "   a doua aplicare refuzata ($A2)"
-log "2. revenire + aceleasi cazuri cu regula veche"; manifest $R $VR $TR
+log "2. revenire + aceleasi cazuri cu regula veche"; manifest $R $VR $TR || pica "manifest $TR"
 A=$(run $R $VR $TR); [ "$A" = 0 ] && [ "$(corp)" = $V0 ] && [ "$(porti)" = t ] || pica "revenire rc=$A"; ist
 VECHE=$(cazuri); log "   regula veche:$VECHE"
 [ "$VECHE" = " draft=- aprobat=pachet_aprobat trimis_aprobare=pachet_aprobat altul=pachet_alt_tronson,pachet_aprobat ambele=pachet_aprobat" ] || pica "regula veche: $VECHE"
