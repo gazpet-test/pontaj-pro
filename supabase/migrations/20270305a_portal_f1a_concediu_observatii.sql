@@ -26,10 +26,12 @@
 --   nu ating pontajul, bani sau drepturi; (c) DEFINER cu search_path fix, proprietar postgres, identitatea = auth.uid(), fara service_role;
 --   (d) angajatul eligibil (teren), MP-ul inghetat pe cerere, HR / owner; (e) corectura pontajului ramane DOAR pe tichetul HR existent.
 -- Ordinea lock-urilor (L06), aceeasi pe toate caile care scriu:
---   depunere / anulare / observatie: advisory 'portal.persoana:<angajat>' -> employees (solicitant) FOR SHARE -> [fn_portal_ruta:
+--   depunere / observatie: advisory 'portal.persoana:<angajat>' -> employees (solicitant) FOR SHARE -> [fn_portal_ruta:
 --   sites FOR SHARE -> executie_proiecte FOR SHARE -> employees (MP / sef) FOR SHARE -> profiles FOR SHARE, fiecare ORDER BY id]
---   -> INSERT / UPDATE pe hr_cereri_concediu / portal_observatii (FK = KEY SHARE pe randuri deja tinute) -> jurnal -> notificari.
---   decizii MP / HR, reasignare, raspuns HR: randul cererii / observatiei FOR UPDATE -> UPDATE CAS -> jurnal. Fara alt lock pe randuri.
+--   -> INSERT pe hr_cereri_concediu / portal_observatii (FK = KEY SHARE pe randuri deja tinute; triggerul reia advisory-ul, reintrant)
+--   -> jurnal -> notificari. Niciun rand EXISTENT de cerere nu e blocat pe aceasta cale.
+--   anulare, decizii MP / HR, reasignare, perioada, raspuns HR: randul cererii / observatiei FOR UPDATE -> UPDATE CAS (triggerul ia
+--   advisory-ul persoanei DOAR la schimbarea perioadei / la INSERT) -> jurnal. Deci: rand existent -> persoana, niciodata invers.
 -- Pontajul NU se blocheaza la rutare (spec 4.1, risc acceptat D13): un pontaj inserat / sters intre citire si INSERT poate muta rutarea pe
 --   ziua anterioara; legaturile santier -> proiect -> MP -> profil sunt tinute FOR SHARE pana la COMMIT.
 -- Refuzurile: RAISE cu SQLSTATE 42501 (acces), PT400 / PT404 / PT409 / PT429 (PostgREST: HTTP 400 / 404 / 409 / 429 = refuz cert, nimic
@@ -66,7 +68,7 @@ BEGIN
           'fn_concediu_mp_decide', 'fn_concediu_hr_decide', 'fn_concediu_hr_reasigneaza', 'fn_portal_obs_hr_preia', 'fn_portal_obs_hr_raspunde',
           'fn_portal_ruta', 'fn_portal_ore_pontaj', 'fn_portal_angajat_curent', 'fn_concediu_aprobator_valid', 'fn_hr_cereri_stare',
           'fn_portal_concediu_destinatar', 'fn_portal_concediu_sold_calc', 'fn_portal_observatii_garda', 'fn_portal_obs_jurnal_imuabil',
-          'fn_portal_porti_lipsa_f1')) THEN
+          'fn_portal_porti_lipsa_f1', 'fn_concediu_hr_perioada', 'fn_concediu_suprapunere')) THEN
     RAISE EXCEPTION '20270305a: obiectele F1 exista deja (aplicata?)';
   END IF;
   IF to_regclass('public.hr_cereri_concediu') IS NULL OR to_regclass('public.hr_cereri_concediu_jurnal') IS NULL
@@ -360,32 +362,67 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
               THEN (SELECT pf.name FROM public.profiles pf WHERE pf.id = p_aprobator) END;
 $fn$;
 
+-- Suprapunerea (o definitie: triggerul de stare si depunerea din portal): alta cerere activa a aceluiasi angajat care se intersecteaza cu
+-- [p_start, p_sfarsit]. Cererile generate de sistem (sursa 'reconciliere') nu blocheaza: consolidarea le anuleaza cand o cerere reala
+-- acopera perioada. Apelantul tine lock-ul persoanei.
+CREATE FUNCTION public.fn_concediu_suprapunere(p_employee_id integer, p_start date, p_sfarsit date, p_exclus bigint) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
+  SELECT EXISTS (SELECT 1 FROM public.hr_cereri_concediu c
+                  WHERE c.employee_id = p_employee_id AND c.id IS DISTINCT FROM p_exclus
+                    AND c.status NOT IN ('respinsa', 'anulata') AND c.sursa <> 'reconciliere'
+                    AND c.data_start <= p_sfarsit AND c.data_sfarsit >= p_start);
+$fn$;
+
 -- --- 3. Masina de stari pe hr_cereri_concediu (L07: in BD, pe toate caile) ---------------------------------------------------------
--- INSERT: versiunea porneste de la 1; motiv_pas_mp nu se pune la creare.
+-- Cai de SISTEM = fara JWT (auth.uid() NULL) SI rolul sesiunii de sistem (fara SET ROLE: cron-urile / migrarile ca postgres; sau
+--   service_role: edge-ul concediu-mobil). Pastreaza comportamentul de azi (doar versiunea si imuabilele). Fara JWT cu alt rol (anon /
+--   authenticated / teren printr-o functie DEFINER veche) = refuz.
+-- INSERT: versiunea porneste de la 1; motiv_pas_mp nu se pune la creare. Cu JWT: nimeni nu creeaza o cerere pentru sine in afara
+--   portalului (sursa 'portal') si a consolidarii automate (sursa 'reconciliere'); suprapunerea verificata (mai jos).
 -- UPDATE: versiune := OLD.versiune + 1 la ORICE UPDATE, indiferent de ce trimite clientul. Imuabile pentru toti: employee_id, sursa,
---   created_at, portal_cheie, portal_hash. Caile de SISTEM (fara JWT: cron-urile DEFINER, edge-ul cu service_role) pastreaza
---   comportamentul de azi. Cu JWT, actorul se deduce din auth.uid():
+--   created_at, portal_cheie, portal_hash. Cu JWT, actorul se deduce din auth.uid():
 --   * HR, consolidarea automata (fn_concediu_autogen din ecranul HR): o cerere 'reconciliere' depusa -> anulata, doar status + observatii;
 --   * solicitantul (profilul sau contul teren al fisei cererii): doar depusa -> anulata, doar status;
---   * MP = auth.uid() = aprobator_id inghetat + fn_concediu_aprobator_valid: depusa -> aprobata_mp (semnat_mp_de = el) / respinsa (cu motiv);
---     modifica doar status, semnat_mp_de / _la, motiv_respingere;
 --   * HR (fn_concediu_este_hr), nu pe propria cerere: depusa -> aprobata_mp (semnat_mp_de = el; pe o cerere din portal pe care nu e
 --     aprobatorul: motiv_pas_mp obligatoriu) / respinsa; aprobata_mp -> aprobata (semnat_hr_de = el) / respinsa; fara schimbare de stare:
 --     fisiere / observatii; perioada doar in depusa / aprobata_mp (paritate cu securizarea); aprobator_id doar ca reasignare
---     (depusa / aprobata_mp, motiv_rutare = 'hr_reasignat', aprobator nou NULL = HR sau valid);
+--     (depusa / aprobata_mp, motiv_rutare = 'hr_reasignat', aprobator nou NULL = HR sau valid). HR are prioritate fata de ramura MP
+--     (un om HR care e si aprobatorul cererii foloseste calea HR, cu motivul ei);
+--   * MP = auth.uid() = aprobator_id inghetat + fn_concediu_aprobator_valid: depusa -> aprobata_mp (semnat_mp_de = el) / respinsa (cu motiv);
+--     modifica doar status, semnat_mp_de / _la, motiv_respingere;
 --   * oricine altcineva / orice alta tranzitie = refuz.
+-- Suprapunerea (spec 4.1, creare HR si portal): cu JWT, la INSERT sau la schimbarea perioadei unei cereri active (sursa <> 'reconciliere'):
+--   lock-ul persoanei (advisory 'portal.persoana:<angajat>', acelasi ca al portalului; reintrant), apoi fn_concediu_suprapunere = refuz PT409.
 CREATE FUNCTION public.fn_hr_cereri_stare() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
 DECLARE
   v_uid uuid := auth.uid(); v_self boolean; v_hr boolean; v_mp boolean; v_lib text[];
+  v_rol text := coalesce(nullif(current_setting('role', true), ''), 'none');
   c_mp CONSTANT text[] := ARRAY['status', 'semnat_mp_de', 'semnat_mp_la', 'motiv_respingere', 'versiune', 'updated_at'];
   c_ang CONSTANT text[] := ARRAY['status', 'versiune', 'updated_at'];
   c_consolidare CONSTANT text[] := ARRAY['status', 'observatii', 'versiune', 'updated_at'];
 BEGIN
+  IF v_uid IS NULL AND v_rol NOT IN ('none', 'service_role') THEN
+    RAISE EXCEPTION 'CONCEDIU_CALE_NEAUTORIZATA' USING ERRCODE = '42501';
+  END IF;
   IF TG_OP = 'INSERT' THEN
     NEW.versiune := 1;
     IF NEW.motiv_pas_mp IS NOT NULL THEN
       RAISE EXCEPTION 'CONCEDIU_PROVENIENTA' USING ERRCODE = 'PT400';
+    END IF;
+    IF v_uid IS NULL THEN
+      RETURN NEW;
+    END IF;
+    IF NEW.sursa NOT IN ('portal', 'reconciliere')
+       AND (EXISTS (SELECT 1 FROM public.profiles pf WHERE pf.id = v_uid AND pf.employee_id = NEW.employee_id)
+            OR EXISTS (SELECT 1 FROM public.conturi_teren ct WHERE ct.auth_user_id = v_uid AND ct.employee_id = NEW.employee_id)) THEN
+      RAISE EXCEPTION 'CONCEDIU_CERERE_PROPRIE' USING ERRCODE = '42501';
+    END IF;
+    IF NEW.sursa <> 'reconciliere' AND NEW.status NOT IN ('respinsa', 'anulata') THEN
+      PERFORM pg_advisory_xact_lock(hashtextextended('portal.persoana:' || NEW.employee_id::text, 0));
+      IF public.fn_concediu_suprapunere(NEW.employee_id, NEW.data_start, NEW.data_sfarsit, NEW.id) THEN
+        RAISE EXCEPTION 'CONCEDIU_SUPRAPUNERE' USING ERRCODE = 'PT409';
+      END IF;
     END IF;
     RETURN NEW;
   END IF;
@@ -412,8 +449,6 @@ BEGIN
         RAISE EXCEPTION 'CONCEDIU_CERERE_PROPRIE' USING ERRCODE = '42501';
       END IF;
       v_lib := c_ang;
-    ELSIF v_mp AND OLD.status = 'depusa' AND NEW.status IN ('aprobata_mp', 'respinsa') THEN
-      v_lib := c_mp;
     ELSIF v_hr AND ((OLD.status = 'depusa' AND NEW.status IN ('aprobata_mp', 'respinsa'))
                  OR (OLD.status = 'aprobata_mp' AND NEW.status IN ('aprobata', 'respinsa'))) THEN
       v_lib := NULL;
@@ -421,6 +456,8 @@ BEGIN
          AND NEW.motiv_pas_mp IS NULL THEN
         RAISE EXCEPTION 'CONCEDIU_MOTIV_PAS_MP' USING ERRCODE = 'PT400';
       END IF;
+    ELSIF v_mp AND OLD.status = 'depusa' AND NEW.status IN ('aprobata_mp', 'respinsa') THEN
+      v_lib := c_mp;
     ELSE
       RAISE EXCEPTION 'CONCEDIU_TRANZITIE_REFUZATA' USING ERRCODE = '42501';
     END IF;
@@ -458,6 +495,13 @@ BEGIN
         OR NEW.nr_zile_lucratoare IS DISTINCT FROM OLD.nr_zile_lucratoare)
        AND NOT (NEW.status = OLD.status AND OLD.status IN ('depusa', 'aprobata_mp')) THEN
       RAISE EXCEPTION 'CONCEDIU_PERIOADA_INGHETATA' USING ERRCODE = 'PT409';
+    END IF;
+    IF (NEW.data_start IS DISTINCT FROM OLD.data_start OR NEW.data_sfarsit IS DISTINCT FROM OLD.data_sfarsit)
+       AND NEW.sursa <> 'reconciliere' AND NEW.status NOT IN ('respinsa', 'anulata') THEN
+      PERFORM pg_advisory_xact_lock(hashtextextended('portal.persoana:' || NEW.employee_id::text, 0));
+      IF public.fn_concediu_suprapunere(NEW.employee_id, NEW.data_start, NEW.data_sfarsit, NEW.id) THEN
+        RAISE EXCEPTION 'CONCEDIU_SUPRAPUNERE' USING ERRCODE = 'PT409';
+      END IF;
     END IF;
     IF NEW.aprobator_id IS DISTINCT FROM OLD.aprobator_id OR NEW.motiv_rutare IS DISTINCT FROM OLD.motiv_rutare THEN
       IF NOT (NEW.status = OLD.status AND OLD.status IN ('depusa', 'aprobata_mp') AND NEW.motiv_rutare = 'hr_reasignat'
@@ -581,19 +625,25 @@ BEGIN
   RETURN QUERY SELECT s.an, s.drept_zile, s.zile_luate, s.zile_in_curs, s.zile_ramase FROM public.fn_portal_concediu_sold_calc(v_emp) s;
 END $fn$;
 
-CREATE FUNCTION public.fn_portal_concediu_lista()
+-- Listele (L23): pagini keyset pe id descrescator (p_dupa_id = ultimul id primit; NULL = prima pagina), 1..200 randuri pe pagina;
+-- clientul cere pana la pagina incompleta. Limita in afara intervalului = refuz (nu se taie tacit).
+CREATE FUNCTION public.fn_portal_concediu_lista(p_dupa_id bigint DEFAULT NULL, p_limita integer DEFAULT 100)
 RETURNS TABLE(id bigint, an integer, data_start date, data_sfarsit date, nr_zile_lucratoare integer, stare text, versiune integer,
               depusa_la timestamptz, destinatar_rol text, destinatar_nume text, motiv_respingere text, se_poate_anula boolean)
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
 DECLARE v_emp integer := public.fn_portal_angajat_curent();
 BEGIN
+  IF p_limita IS NULL OR p_limita NOT BETWEEN 1 AND 200 THEN
+    RAISE EXCEPTION 'PORTAL_LIMITA' USING ERRCODE = 'PT400';
+  END IF;
   RETURN QUERY
     SELECT c.id, c.an, c.data_start, c.data_sfarsit, c.nr_zile_lucratoare, c.status, c.versiune, c.created_at,
            d.rol, d.nume, c.motiv_respingere, c.status = 'depusa'
       FROM public.hr_cereri_concediu c
       CROSS JOIN LATERAL public.fn_portal_concediu_destinatar(c.status, c.sursa, c.aprobator_id) d
-     WHERE c.employee_id = v_emp AND c.an >= extract(year FROM CURRENT_DATE)::integer - 2
-     ORDER BY c.data_start DESC, c.id DESC;
+     WHERE c.employee_id = v_emp AND (p_dupa_id IS NULL OR c.id < p_dupa_id)
+     ORDER BY c.id DESC
+     LIMIT p_limita;
 END $fn$;
 
 -- Depunerea. Idempotenta (L04): cheia de client (uuid per intentie) + hash-ul continutului; aceeasi cheie + acelasi continut = cererea
@@ -632,8 +682,7 @@ BEGIN
     IF v_zile IS NULL OR v_zile < 1 THEN
       RAISE EXCEPTION 'PORTAL_CONCEDIU_FARA_ZILE_LUCRATOARE' USING ERRCODE = 'PT400';
     END IF;
-    IF EXISTS (SELECT 1 FROM public.hr_cereri_concediu c WHERE c.employee_id = v_emp AND c.status NOT IN ('respinsa', 'anulata')
-                 AND c.data_start <= p_data_sfarsit AND c.data_sfarsit >= p_data_start) THEN
+    IF public.fn_concediu_suprapunere(v_emp, p_data_start, p_data_sfarsit, NULL) THEN
       RAISE EXCEPTION 'PORTAL_CONCEDIU_SUPRAPUNERE' USING ERRCODE = 'PT409';
     END IF;
     v_azi := (now() AT TIME ZONE 'Europe/Bucharest')::date;
@@ -674,7 +723,8 @@ BEGIN
   IF p_cerere IS NULL OR p_versiune_asteptata IS NULL THEN
     RAISE EXCEPTION 'PORTAL_CONCEDIU_DATE_LIPSA' USING ERRCODE = 'PT400';
   END IF;
-  PERFORM pg_advisory_xact_lock(hashtextextended('portal.persoana:' || v_emp::text, 0));
+  -- doar randul (fara lock-ul persoanei): aceeasi ordine ca deciziile / perioada (randul -> persoana, aceasta luata de trigger doar la
+  -- schimbarea perioadei); anularea nu schimba perioada
   SELECT * INTO v_c FROM public.hr_cereri_concediu c WHERE c.id = p_cerere AND c.employee_id = v_emp FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'PORTAL_CERERE_NEGASITA' USING ERRCODE = 'PT404';
@@ -715,9 +765,6 @@ BEGIN
   IF translate(v_text, chr(10) || chr(9), '') ~ '[[:cntrl:]]' THEN
     RAISE EXCEPTION 'PORTAL_OBS_TEXT' USING ERRCODE = 'PT400';
   END IF;
-  IF p_data > v_azi OR p_data < v_azi - 61 THEN
-    RAISE EXCEPTION 'PORTAL_OBS_DATA' USING ERRCODE = 'PT400';
-  END IF;
   v_path := CASE WHEN p_poza IS NOT NULL THEN 'observatii/' || v_emp::text || '/' || p_poza::text || '.jpg' END;
   v_hash := encode(sha256(convert_to(concat_ws('|', 'observatie', v_emp::text, p_data::text, p_tip, v_text, coalesce(v_path, '')), 'UTF8')), 'hex');
   PERFORM pg_advisory_xact_lock(hashtextextended('portal.persoana:' || v_emp::text, 0));
@@ -731,6 +778,11 @@ BEGIN
       RAISE EXCEPTION 'PORTAL_CHEIE_FOLOSITA' USING ERRCODE = 'PT409';
     END IF;
     RETURN jsonb_build_object('id', v_o.id, 'stare', v_o.stare, 'deja', true);
+  END IF;
+  -- verificarile care depind de ziua de azi vin DUPA cautarea cheii: un retry al unei observatii deja salvate (raspuns pierdut, reluat
+  -- dupa miezul noptii) primeste observatia existenta, nu o eroare (L04 / L05)
+  IF p_data > v_azi OR p_data < v_azi - 61 THEN
+    RAISE EXCEPTION 'PORTAL_OBS_DATA' USING ERRCODE = 'PT400';
   END IF;
   IF (SELECT count(*) FROM public.portal_observatii o WHERE o.employee_id = v_emp AND o.zi_depunere = v_azi) >= 10 THEN
     RAISE EXCEPTION 'PORTAL_OBS_LIMITA_ZI' USING ERRCODE = 'PT429';
@@ -767,21 +819,26 @@ BEGIN
   RETURN jsonb_build_object('id', v_id, 'stare', 'trimisa', 'deja', false);
 END $fn$;
 
-CREATE FUNCTION public.fn_portal_observatie_lista()
+CREATE FUNCTION public.fn_portal_observatie_lista(p_dupa_id bigint DEFAULT NULL, p_limita integer DEFAULT 100)
 RETURNS TABLE(id bigint, data date, tip text, mesaj text, stare text, raspuns_hr text, depusa_la timestamptz, are_poza boolean)
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
 DECLARE v_emp integer := public.fn_portal_angajat_curent();
 BEGIN
+  IF p_limita IS NULL OR p_limita NOT BETWEEN 1 AND 200 THEN
+    RAISE EXCEPTION 'PORTAL_LIMITA' USING ERRCODE = 'PT400';
+  END IF;
   RETURN QUERY
     SELECT o.id, o.data, o.tip, o.mesaj, o.stare, o.raspuns_hr, o.created_at, o.poza_path IS NOT NULL
       FROM public.portal_observatii o
-     WHERE o.employee_id = v_emp AND o.created_at >= now() - interval '400 days'
-     ORDER BY o.created_at DESC, o.id DESC;
+     WHERE o.employee_id = v_emp AND (p_dupa_id IS NULL OR o.id < p_dupa_id)
+     ORDER BY o.id DESC
+     LIMIT p_limita;
 END $fn$;
 
 -- --- 6. RPC-uri ERP: managerul de proiect ------------------------------------------------------------------------------------
 -- Lista MP: DOAR cererile cu aprobator_id = auth.uid(), pentru care el e inca aprobator valid (profil unic, eligibil, nu solicitantul).
-CREATE FUNCTION public.fn_concediu_mp_lista()
+-- Toate starile (cele active nu dispar dupa vechime), pagini keyset pe id descrescator (ca listele portalului).
+CREATE FUNCTION public.fn_concediu_mp_lista(p_dupa_id bigint DEFAULT NULL, p_limita integer DEFAULT 100)
 RETURNS TABLE(id bigint, angajat_nume text, an integer, data_start date, data_sfarsit date, nr_zile_lucratoare integer, stare text,
               aprobator_id uuid, versiune integer, depusa_la timestamptz, motiv_rutare text, motiv_respingere text)
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
@@ -790,13 +847,17 @@ BEGIN
   IF v_uid IS NULL THEN
     RAISE EXCEPTION 'CONCEDIU_ACCES_REFUZAT' USING ERRCODE = '42501';
   END IF;
+  IF p_limita IS NULL OR p_limita NOT BETWEEN 1 AND 200 THEN
+    RAISE EXCEPTION 'CONCEDIU_LIMITA' USING ERRCODE = 'PT400';
+  END IF;
   RETURN QUERY
     SELECT c.id, e.name, c.an, c.data_start, c.data_sfarsit, c.nr_zile_lucratoare, c.status, c.aprobator_id, c.versiune,
            c.created_at, c.motiv_rutare, c.motiv_respingere
       FROM public.hr_cereri_concediu c JOIN public.employees e ON e.id = c.employee_id
-     WHERE c.aprobator_id = v_uid AND c.created_at >= now() - interval '400 days'
+     WHERE c.aprobator_id = v_uid AND (p_dupa_id IS NULL OR c.id < p_dupa_id)
        AND public.fn_concediu_aprobator_valid(v_uid, c.employee_id) IS TRUE
-     ORDER BY (c.status = 'depusa') DESC, c.data_start, c.id;
+     ORDER BY c.id DESC
+     LIMIT p_limita;
 END $fn$;
 
 -- Aprobator desemnat (vizibilitatea tabului): profil valid si MP pe cel putin un proiect activ.
@@ -856,9 +917,10 @@ BEGIN
   IF v_uid IS NULL OR public.fn_concediu_este_hr(v_uid) IS NOT TRUE THEN
     RAISE EXCEPTION 'CONCEDIU_ACCES_REFUZAT' USING ERRCODE = '42501';
   END IF;
-  IF p_cerere IS NULL OR p_versiune_asteptata IS NULL
-     OR NOT ((p_pas = 'mp' AND p_stare_asteptata = 'depusa') OR (p_pas = 'hr' AND p_stare_asteptata = 'aprobata_mp')
-             OR (p_pas = 'respinge' AND p_stare_asteptata IN ('depusa', 'aprobata_mp'))) THEN
+  -- fail-closed: orice argument NULL = refuz inainte de combinatie (NOT (NULL) nu ar refuza)
+  IF p_cerere IS NULL OR p_versiune_asteptata IS NULL OR p_pas IS NULL OR p_stare_asteptata IS NULL
+     OR ((p_pas = 'mp' AND p_stare_asteptata = 'depusa') OR (p_pas = 'hr' AND p_stare_asteptata = 'aprobata_mp')
+         OR (p_pas = 'respinge' AND p_stare_asteptata IN ('depusa', 'aprobata_mp'))) IS NOT TRUE THEN
     RAISE EXCEPTION 'CONCEDIU_ARGUMENTE' USING ERRCODE = 'PT400';
   END IF;
   IF p_pas IN ('mp', 'respinge') AND (v_motiv IS NULL OR char_length(v_motiv) NOT BETWEEN 1 AND 500) THEN
@@ -889,6 +951,49 @@ BEGIN
   VALUES (p_cerere, 'f1_hr_' || p_pas, v_uid, jsonb_build_object('status', v_c.status, 'versiune', v_c.versiune),
           jsonb_build_object('status', v_stare, 'versiune', v_v, 'motiv', v_motiv));
   RETURN jsonb_build_object('id', p_cerere, 'stare', v_stare, 'versiune', v_v);
+END $fn$;
+
+-- Perioada (HR, cu versiune): inlocuieste fn_concediu_hr_actualizeaza_perioada a securizarii (fara versiune; retrasa de 20270305b dupa ce
+-- ecranul HR trece pe RPC-urile cu versiune). Doar in depusa / aprobata_mp, acelasi an, zilele lucratoare calculate de server, CAS pe
+-- stare + versiune; suprapunerea o refuza triggerul (sub lock-ul persoanei). Ordinea: randul FOR UPDATE -> persoana (in trigger).
+CREATE FUNCTION public.fn_concediu_hr_perioada(p_cerere bigint, p_data_start date, p_data_sfarsit date, p_stare_asteptata text,
+  p_versiune_asteptata integer) RETURNS jsonb
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
+DECLARE v_uid uuid := auth.uid(); v_c public.hr_cereri_concediu%ROWTYPE; v_zile integer; v_v integer;
+BEGIN
+  IF v_uid IS NULL OR public.fn_concediu_este_hr(v_uid) IS NOT TRUE THEN
+    RAISE EXCEPTION 'CONCEDIU_ACCES_REFUZAT' USING ERRCODE = '42501';
+  END IF;
+  IF p_cerere IS NULL OR p_data_start IS NULL OR p_data_sfarsit IS NULL OR p_versiune_asteptata IS NULL OR p_stare_asteptata IS NULL
+     OR p_stare_asteptata NOT IN ('depusa', 'aprobata_mp') THEN
+    RAISE EXCEPTION 'CONCEDIU_ARGUMENTE' USING ERRCODE = 'PT400';
+  END IF;
+  IF p_data_sfarsit < p_data_start OR extract(year FROM p_data_start) <> extract(year FROM p_data_sfarsit) THEN
+    RAISE EXCEPTION 'CONCEDIU_INTERVAL' USING ERRCODE = 'PT400';
+  END IF;
+  v_zile := public.fn_zile_lucratoare(p_data_start, p_data_sfarsit);
+  IF v_zile IS NULL OR v_zile < 1 THEN
+    RAISE EXCEPTION 'CONCEDIU_FARA_ZILE_LUCRATOARE' USING ERRCODE = 'PT400';
+  END IF;
+  SELECT * INTO v_c FROM public.hr_cereri_concediu c WHERE c.id = p_cerere FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'CONCEDIU_NEGASITA' USING ERRCODE = 'PT404';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.profiles pf WHERE pf.id = v_uid AND pf.employee_id = v_c.employee_id) THEN
+    RAISE EXCEPTION 'CONCEDIU_CERERE_PROPRIE' USING ERRCODE = '42501';
+  END IF;
+  UPDATE public.hr_cereri_concediu c SET data_start = p_data_start, data_sfarsit = p_data_sfarsit, nr_zile_lucratoare = v_zile,
+         an = extract(year FROM p_data_start)::integer
+   WHERE c.id = p_cerere AND c.status = p_stare_asteptata AND c.versiune = p_versiune_asteptata
+  RETURNING c.versiune INTO v_v;
+  IF v_v IS NULL THEN
+    RAISE EXCEPTION 'CONCEDIU_CONFLICT' USING ERRCODE = 'PT409';
+  END IF;
+  INSERT INTO public.hr_cereri_concediu_jurnal (cerere_id, actiune, facut_de, date_vechi, date_noi)
+  VALUES (p_cerere, 'f1_hr_perioada', v_uid,
+          jsonb_build_object('data_start', v_c.data_start, 'data_sfarsit', v_c.data_sfarsit, 'nr_zile_lucratoare', v_c.nr_zile_lucratoare, 'versiune', v_c.versiune),
+          jsonb_build_object('data_start', p_data_start, 'data_sfarsit', p_data_sfarsit, 'nr_zile_lucratoare', v_zile, 'versiune', v_v));
+  RETURN jsonb_build_object('id', p_cerere, 'stare', v_c.status, 'nr_zile_lucratoare', v_zile, 'versiune', v_v);
 END $fn$;
 
 -- Reasignarea (HR / owner): CAS pe stare + aprobatorul anterior asteptat + versiune; aprobator nou NULL = HR, altfel profil valid,
@@ -997,27 +1102,58 @@ BEGIN
   RETURN jsonb_build_object('id', p_id, 'stare', p_stare, 'versiune', v_v);
 END $fn$;
 
--- --- 8. Poarta F1 (spec 7.4): poarta E1 neatinsa + functiile teren ale F1 in forma revizuita ------------------------------------
+-- --- 8. Poarta F1 (spec 7.4): poarta E1 neatinsa + functiile F1 in forma revizuita --------------------------------------------------
 -- Scoate din lista E1 exact intrarile 'functie:<semnatura>' ale celor 6 RPC-uri teren DOAR daca fiecare e DEFINER, proprietar postgres,
 -- search_path fix si EXECUTE exact {postgres, teren}; altfel adauga 'f1 functie:'. Functiile ERP / interne ale F1: fara EXECUTE pentru
 -- teren / anon; interne: fara EXECUTE pentru authenticated / service_role. Tabelele noi: RLS activ, fara niciun drept pentru teren / anon.
+-- L15: CORPUL fiecarei functii F1 (in afara portii insesi) = md5-ul revizuit (C_AMPRENTE, calculat din acest fisier: o schimbare de corp
+-- care pastreaza proprietarul / DEFINER / ACL face poarta rosie 'f1 amprenta:'). Postconditia migrarii cere poarta F1 = poarta E1 dinainte,
+-- deci constantele sunt verificate la fiecare aplicare.
 -- INVOKER (o ruleaza doar postgres: migrarea, revenirea, coordonatorul): rezolva semnaturi din text, deci nu e DEFINER (poarta E2 Izometrie).
 CREATE FUNCTION public.fn_portal_porti_lipsa_f1() RETURNS text[]
 LANGUAGE plpgsql STABLE SET search_path = public, pg_temp AS $fn$
 DECLARE
   v text[]; s text; r record;
-  c_teren CONSTANT text[] := ARRAY['public.fn_portal_concediu_sold()', 'public.fn_portal_concediu_lista()',
+  c_teren CONSTANT text[] := ARRAY['public.fn_portal_concediu_sold()', 'public.fn_portal_concediu_lista(bigint, integer)',
     'public.fn_portal_concediu_depune(uuid, date, date)', 'public.fn_portal_concediu_anuleaza(bigint, integer)',
-    'public.fn_portal_observatie_depune(uuid, date, text, text, uuid)', 'public.fn_portal_observatie_lista()'];
-  c_erp CONSTANT text[] := ARRAY['public.fn_concediu_mp_lista()', 'public.fn_concediu_mp_este_aprobator()',
+    'public.fn_portal_observatie_depune(uuid, date, text, text, uuid)', 'public.fn_portal_observatie_lista(bigint, integer)'];
+  c_erp CONSTANT text[] := ARRAY['public.fn_concediu_mp_lista(bigint, integer)', 'public.fn_concediu_mp_este_aprobator()',
     'public.fn_concediu_mp_decide(bigint, text, text, text, integer)', 'public.fn_concediu_hr_decide(bigint, text, text, text, integer)',
+    'public.fn_concediu_hr_perioada(bigint, date, date, text, integer)',
     'public.fn_concediu_hr_reasigneaza(bigint, uuid, text, text, uuid, integer)', 'public.fn_portal_obs_hr_preia(bigint, integer)',
     'public.fn_portal_obs_hr_raspunde(bigint, text, text, integer)'];
   c_interne CONSTANT text[] := ARRAY['public.fn_concediu_aprobator_valid(uuid, integer)',
+    'public.fn_concediu_suprapunere(integer, date, date, bigint)',
     'public.fn_portal_ore_pontaj(timestamp with time zone, timestamp with time zone, boolean)', 'public.fn_portal_ruta(integer, date, text)',
     'public.fn_portal_angajat_curent()', 'public.fn_portal_concediu_sold_calc(integer)', 'public.fn_portal_concediu_destinatar(text, text, uuid)',
     'public.fn_hr_cereri_stare()', 'public.fn_portal_observatii_garda()', 'public.fn_portal_obs_jurnal_imuabil()',
     'public.fn_portal_porti_lipsa_f1()'];
+  -- C_AMPRENTE inceput
+  c_amprente CONSTANT jsonb := '{"public.fn_concediu_aprobator_valid(uuid, integer)":"b08824871bb4f3ed3f4e2d82974bc3e8",
+    "public.fn_concediu_hr_decide(bigint, text, text, text, integer)":"85fdec35a02a1de840cd6de364ee060c",
+    "public.fn_concediu_hr_perioada(bigint, date, date, text, integer)":"0d613852f125fa2afc87a207b46945c2",
+    "public.fn_concediu_hr_reasigneaza(bigint, uuid, text, text, uuid, integer)":"467995f83a814d64148951e9582206ec",
+    "public.fn_concediu_mp_decide(bigint, text, text, text, integer)":"9ecc6b74cf0b0913ee6d78875cf1bf44",
+    "public.fn_concediu_mp_este_aprobator()":"1a398b7660e0d73515a5d0ca46ad6ae9",
+    "public.fn_concediu_mp_lista(bigint, integer)":"ed4159ed18e9835821e7df65f3094aea",
+    "public.fn_concediu_suprapunere(integer, date, date, bigint)":"0e2f94e5949524877aaf842974bd67f7",
+    "public.fn_hr_cereri_stare()":"0362b4fa41f3060447a4c56e8a086307",
+    "public.fn_portal_angajat_curent()":"62c101afa859022edb974d14361a019f",
+    "public.fn_portal_concediu_anuleaza(bigint, integer)":"88437a08d02f6e3389459a3bc8fc0904",
+    "public.fn_portal_concediu_depune(uuid, date, date)":"a75de30fb69ddc10abc9458e82b17466",
+    "public.fn_portal_concediu_destinatar(text, text, uuid)":"8495db17cefbf11f43609147286aadee",
+    "public.fn_portal_concediu_lista(bigint, integer)":"d032fc0a04a25b5ceae7595bfdb5b997",
+    "public.fn_portal_concediu_sold()":"ec02b917185d7ed21676d434ff009ee8",
+    "public.fn_portal_concediu_sold_calc(integer)":"d7fe3d67acfbf059946d74453c34d9f9",
+    "public.fn_portal_obs_hr_preia(bigint, integer)":"65b903e324c9f27bd727b513af2f2d09",
+    "public.fn_portal_obs_hr_raspunde(bigint, text, text, integer)":"6f250d7a867dc8516c354d4ee2bc71b1",
+    "public.fn_portal_obs_jurnal_imuabil()":"b20b9342c9d021fa0977d059a85a4621",
+    "public.fn_portal_observatie_depune(uuid, date, text, text, uuid)":"ed80ecde7276069b25a912c0a10dfc2b",
+    "public.fn_portal_observatie_lista(bigint, integer)":"723a35527df5a8c409423c4bc17c726c",
+    "public.fn_portal_observatii_garda()":"2ccee869e519505a9579025fd05337a8",
+    "public.fn_portal_ore_pontaj(timestamp with time zone, timestamp with time zone, boolean)":"8243b791e7ce6e002bc49dde5eda4a2d",
+    "public.fn_portal_ruta(integer, date, text)":"2db10f1451dda5ed38e30a84beaff0dc"}'::jsonb;
+  -- C_AMPRENTE sfarsit
 BEGIN
   v := public.fn_portal_porti_lipsa();
   FOREACH s IN ARRAY c_teren LOOP
@@ -1040,6 +1176,12 @@ BEGIN
       v := array_append(v, 'f1 functie:' || s);
     END IF;
   END LOOP;
+  FOREACH s IN ARRAY c_teren || c_erp || c_interne LOOP
+    CONTINUE WHEN s = 'public.fn_portal_porti_lipsa_f1()';
+    IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = to_regprocedure(s)) IS DISTINCT FROM (c_amprente ->> s) THEN
+      v := array_append(v, 'f1 amprenta:' || s);
+    END IF;
+  END LOOP;
   FOR r IN SELECT c.oid, c.relname::text AS n, c.relrowsecurity AS rls FROM pg_class c
             WHERE c.relnamespace = 'public'::regnamespace AND c.relname IN ('portal_observatii', 'portal_observatii_jurnal', 'portal_destinatari') LOOP
     IF NOT r.rls OR public.fn_portal_teren_rel_drept(r.oid) IS NOT FALSE
@@ -1055,26 +1197,29 @@ BEGIN
 END $fn$;
 
 -- --- 9. Drepturile (Supabase da implicit EXECUTE la anon / authenticated / service_role: se retrag explicit) ------------------------
-REVOKE ALL ON FUNCTION public.fn_concediu_aprobator_valid(uuid, integer), public.fn_portal_ore_pontaj(timestamptz, timestamptz, boolean),
+REVOKE ALL ON FUNCTION public.fn_concediu_aprobator_valid(uuid, integer), public.fn_concediu_suprapunere(integer, date, date, bigint),
+  public.fn_portal_ore_pontaj(timestamptz, timestamptz, boolean),
   public.fn_portal_ruta(integer, date, text), public.fn_portal_angajat_curent(), public.fn_portal_concediu_sold_calc(integer),
   public.fn_portal_concediu_destinatar(text, text, uuid), public.fn_hr_cereri_stare(), public.fn_portal_observatii_garda(),
   public.fn_portal_obs_jurnal_imuabil(), public.fn_portal_porti_lipsa_f1()
   FROM PUBLIC, anon, authenticated, service_role, teren;
-REVOKE ALL ON FUNCTION public.fn_portal_concediu_sold(), public.fn_portal_concediu_lista(), public.fn_portal_concediu_depune(uuid, date, date),
-  public.fn_portal_concediu_anuleaza(bigint, integer), public.fn_portal_observatie_depune(uuid, date, text, text, uuid),
-  public.fn_portal_observatie_lista()
+REVOKE ALL ON FUNCTION public.fn_portal_concediu_sold(), public.fn_portal_concediu_lista(bigint, integer),
+  public.fn_portal_concediu_depune(uuid, date, date), public.fn_portal_concediu_anuleaza(bigint, integer),
+  public.fn_portal_observatie_depune(uuid, date, text, text, uuid), public.fn_portal_observatie_lista(bigint, integer)
   FROM PUBLIC, anon, authenticated, service_role, teren;
-GRANT EXECUTE ON FUNCTION public.fn_portal_concediu_sold(), public.fn_portal_concediu_lista(), public.fn_portal_concediu_depune(uuid, date, date),
-  public.fn_portal_concediu_anuleaza(bigint, integer), public.fn_portal_observatie_depune(uuid, date, text, text, uuid),
-  public.fn_portal_observatie_lista()
+GRANT EXECUTE ON FUNCTION public.fn_portal_concediu_sold(), public.fn_portal_concediu_lista(bigint, integer),
+  public.fn_portal_concediu_depune(uuid, date, date), public.fn_portal_concediu_anuleaza(bigint, integer),
+  public.fn_portal_observatie_depune(uuid, date, text, text, uuid), public.fn_portal_observatie_lista(bigint, integer)
   TO teren;
-REVOKE ALL ON FUNCTION public.fn_concediu_mp_lista(), public.fn_concediu_mp_este_aprobator(),
+REVOKE ALL ON FUNCTION public.fn_concediu_mp_lista(bigint, integer), public.fn_concediu_mp_este_aprobator(),
   public.fn_concediu_mp_decide(bigint, text, text, text, integer), public.fn_concediu_hr_decide(bigint, text, text, text, integer),
+  public.fn_concediu_hr_perioada(bigint, date, date, text, integer),
   public.fn_concediu_hr_reasigneaza(bigint, uuid, text, text, uuid, integer), public.fn_portal_obs_hr_preia(bigint, integer),
   public.fn_portal_obs_hr_raspunde(bigint, text, text, integer)
   FROM PUBLIC, anon, authenticated, service_role, teren;
-GRANT EXECUTE ON FUNCTION public.fn_concediu_mp_lista(), public.fn_concediu_mp_este_aprobator(),
+GRANT EXECUTE ON FUNCTION public.fn_concediu_mp_lista(bigint, integer), public.fn_concediu_mp_este_aprobator(),
   public.fn_concediu_mp_decide(bigint, text, text, text, integer), public.fn_concediu_hr_decide(bigint, text, text, text, integer),
+  public.fn_concediu_hr_perioada(bigint, date, date, text, integer),
   public.fn_concediu_hr_reasigneaza(bigint, uuid, text, text, uuid, integer), public.fn_portal_obs_hr_preia(bigint, integer),
   public.fn_portal_obs_hr_raspunde(bigint, text, text, integer)
   TO authenticated;

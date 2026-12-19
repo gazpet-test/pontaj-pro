@@ -24,10 +24,15 @@ DO $garda$ BEGIN
           'fn_concediu_mp_decide', 'fn_concediu_hr_decide', 'fn_concediu_hr_reasigneaza', 'fn_portal_obs_hr_preia', 'fn_portal_obs_hr_raspunde',
           'fn_portal_ruta', 'fn_portal_ore_pontaj', 'fn_portal_angajat_curent', 'fn_concediu_aprobator_valid', 'fn_hr_cereri_stare',
           'fn_portal_concediu_destinatar', 'fn_portal_concediu_sold_calc', 'fn_portal_observatii_garda', 'fn_portal_obs_jurnal_imuabil',
-          'fn_portal_porti_lipsa_f1')) <> 23
+          'fn_portal_porti_lipsa_f1', 'fn_concediu_hr_perioada', 'fn_concediu_suprapunere')) <> 25
      OR NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.hr_cereri_concediu'::regclass AND t.tgname = 'trg_hr_cereri_stare'
                       AND NOT t.tgisinternal AND t.tgtype = 23 AND t.tgfoid = to_regprocedure('public.fn_hr_cereri_stare()')) THEN
     RAISE EXCEPTION '20270305a revenire: starea nu e cea pusa de migrare; nimic schimbat';
+  END IF;
+  -- 20270305b (retragerea RPC-urilor vechi ale securizarii) se revine INTAI: altfel ecranul HR ramane fara nicio cale de scriere
+  IF to_regprocedure('public.fn_concediu_hr_semneaza(bigint, text)') IS NOT NULL
+     AND NOT has_function_privilege('authenticated', 'public.fn_concediu_hr_semneaza(bigint, text)', 'EXECUTE') THEN
+    RAISE EXCEPTION '20270305a revenire: 20270305b e aplicata (RPC-urile vechi retrase); se revine intai 20270305b; nimic schimbat';
   END IF;
 END $garda$;
 SET LOCAL search_path = public, pg_temp;
@@ -50,15 +55,16 @@ END $date$;
 DROP TRIGGER trg_hr_cereri_stare ON public.hr_cereri_concediu;
 DROP FUNCTION public.fn_portal_porti_lipsa_f1();
 DROP FUNCTION public.fn_portal_concediu_sold();
-DROP FUNCTION public.fn_portal_concediu_lista();
+DROP FUNCTION public.fn_portal_concediu_lista(bigint, integer);
 DROP FUNCTION public.fn_portal_concediu_depune(uuid, date, date);
 DROP FUNCTION public.fn_portal_concediu_anuleaza(bigint, integer);
 DROP FUNCTION public.fn_portal_observatie_depune(uuid, date, text, text, uuid);
-DROP FUNCTION public.fn_portal_observatie_lista();
-DROP FUNCTION public.fn_concediu_mp_lista();
+DROP FUNCTION public.fn_portal_observatie_lista(bigint, integer);
+DROP FUNCTION public.fn_concediu_mp_lista(bigint, integer);
 DROP FUNCTION public.fn_concediu_mp_este_aprobator();
 DROP FUNCTION public.fn_concediu_mp_decide(bigint, text, text, text, integer);
 DROP FUNCTION public.fn_concediu_hr_decide(bigint, text, text, text, integer);
+DROP FUNCTION public.fn_concediu_hr_perioada(bigint, date, date, text, integer);
 DROP FUNCTION public.fn_concediu_hr_reasigneaza(bigint, uuid, text, text, uuid, integer);
 DROP FUNCTION public.fn_portal_obs_hr_preia(bigint, integer);
 DROP FUNCTION public.fn_portal_obs_hr_raspunde(bigint, text, text, integer);
@@ -73,6 +79,7 @@ DROP TABLE public.portal_destinatari;
 DROP FUNCTION public.fn_portal_observatii_garda();
 DROP FUNCTION public.fn_portal_obs_jurnal_imuabil();
 DROP FUNCTION public.fn_concediu_aprobator_valid(uuid, integer);
+DROP FUNCTION public.fn_concediu_suprapunere(integer, date, date, bigint);
 DROP FUNCTION public.fn_portal_ore_pontaj(timestamptz, timestamptz, boolean);
 DROP INDEX public.hr_cereri_concediu_aprobator_idx;
 ALTER TABLE public.hr_cereri_concediu
@@ -113,7 +120,7 @@ DO $post$ BEGIN
           'fn_concediu_mp_decide', 'fn_concediu_hr_decide', 'fn_concediu_hr_reasigneaza', 'fn_portal_obs_hr_preia', 'fn_portal_obs_hr_raspunde',
           'fn_portal_ruta', 'fn_portal_ore_pontaj', 'fn_portal_angajat_curent', 'fn_concediu_aprobator_valid', 'fn_hr_cereri_stare',
           'fn_portal_concediu_destinatar', 'fn_portal_concediu_sold_calc', 'fn_portal_observatii_garda', 'fn_portal_obs_jurnal_imuabil',
-          'fn_portal_porti_lipsa_f1'))
+          'fn_portal_porti_lipsa_f1', 'fn_concediu_hr_perioada', 'fn_concediu_suprapunere'))
      OR to_regclass('public.portal_observatii') IS NOT NULL OR to_regclass('public.portal_observatii_jurnal') IS NOT NULL
      OR to_regclass('public.portal_destinatari') IS NOT NULL
      OR to_regclass('public.hr_cereri_concediu_aprobator_idx') IS NOT NULL THEN

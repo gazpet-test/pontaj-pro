@@ -28,17 +28,25 @@ date_noi, creat_la)` si RPC-urile HR (`fn_concediu_hr_semneaza / _respinge / _ac
 | 5 | RPC-uri teren (EXECUTE doar teren): `fn_portal_concediu_sold`, `_lista`, `_depune(cheie, start, sfarsit)`, `_anuleaza(cerere, versiune)`, `fn_portal_observatie_depune(cheie, data, tip, text, poza)`, `_lista`. Identitatea: `auth.uid()` -> `conturi_teren` activ + `fn_teren_eligibil` la fiecare apel (`fn_portal_angajat_curent`). |
 | 6 | `fn_concediu_mp_lista`, `fn_concediu_mp_este_aprobator`, `fn_concediu_mp_decide(cerere, decizie, motiv, stare, versiune)`, `fn_concediu_hr_decide(cerere, pas, motiv, stare, versiune)`, `fn_concediu_hr_reasigneaza(cerere, nou, motiv, stare, anterior, versiune)`, `fn_portal_obs_hr_preia / _raspunde` (HR, CAS pe versiune). Predicat MP unic: `fn_concediu_aprobator_valid`. Fara cheie de modul noua, fara `user_module_access`. |
 | 7 | Proba PGlite (PG 17.5) + scriptul de concurenta PG17 (sectiunea 4). |
-| Poarta E1 | `fn_portal_porti_lipsa` (amprentata si in portile Izometrie) **neatinsa**; poarta noua `fn_portal_porti_lipsa_f1` = E1 + cele 6 RPC-uri teren in forma revizuita. Postconditia: poarta F1 dupa = poarta E1 inainte (nicio abatere noua). |
+| Poarta E1 | `fn_portal_porti_lipsa` (amprentata si in portile Izometrie) **neatinsa**; poarta noua `fn_portal_porti_lipsa_f1` = E1 + cele 6 RPC-uri teren in forma revizuita + **amprenta md5 a corpului fiecarei functii F1** (24). Postconditia: poarta F1 dupa = poarta E1 inainte (nicio abatere noua). |
+| r2 (Jakarinos r1) | Triggerul impune pe TOATE caile cu JWT: suprapunerea (sub lock-ul persoanei, predicat unic `fn_concediu_suprapunere`) si interdictia de a-ti crea singur o cerere (in afara portalului); calea fara JWT doar pentru rolurile de sistem (fara SET ROLE / service_role); HR are prioritate fata de ramura MP. RPC nou `fn_concediu_hr_perioada` (cu versiune). Listele: paginare keyset (1..200). Retry-ul observatiei intoarce observatia existenta inaintea verificarilor dependente de zi. |
+| 20270305b | Migrare mica, pasul 2: retrage EXECUTE pentru authenticated pe `fn_concediu_hr_semneaza / _respinge / _actualizeaza_perioada` (securizarea, fara versiune). **Se aplica DOAR dupa ce ecranul HR (TabConcedii, F1b) foloseste `fn_concediu_hr_decide` / `fn_concediu_hr_perioada`.** Revenirea 305a refuza cat timp 305b e aplicata. |
 
 ## 3. Deviatii / interpretari fata de spec (de confirmat)
 
 1. **Perioada editabila de HR** (spec: data_start / data_sfarsit / nr_zile imuabile): imuabile pentru MP si angajat; HR le poate schimba DOAR in
    `depusa` / `aprobata_mp` (paritate cu `fn_concediu_hr_actualizeaza_perioada` din securizare). Altfel securizarea s-ar rupe.
 2. **Motivul HR la pasul MP** e obligatoriu in `fn_concediu_hr_decide` mereu, iar triggerul il cere doar pe cererile **din portal**
-   (pe cererile ERP vechi, `fn_concediu_hr_semneaza('mp')` merge ca azi, fara motiv - altfel TabConcedii se rupe).
-3. **Caile de sistem** (fara JWT: cron-urile `fn_concediu_consolidare` / `_reconciliere`, edge-ul `concediu-mobil` cu service_role) pastreaza
-   comportamentul de azi; triggerul le aplica doar versiunea si imuabilele de proveninta. Un cont logat care ar apela direct
-   `fn_concediu_consolidare` (azi executabila de authenticated, conform raportului de securitate din 30.09) ar fi oprit de trigger.
+   (pe cererile ERP vechi, `fn_concediu_hr_semneaza('mp')` merge ca azi, fara motiv - altfel TabConcedii se rupe). Tranzitoriu: dupa
+   20270305b toate deciziile HR trec prin `fn_concediu_hr_decide` (motiv obligatoriu la pasul MP).
+3. **Caile de sistem** = fara JWT SI rolul de sistem (fara SET ROLE: cron-urile / migrarile ca postgres; sau service_role: edge-ul
+   `concediu-mobil`): pastreaza comportamentul de azi (versiunea + imuabilele). Fara JWT cu alt rol (ex. anon printr-o functie DEFINER veche)
+   = refuz. Consolidarea pornita de HR din ecran (`fn_concediu_autogen`, cu JWT-ul omului) are o ramura explicita: anuleaza doar cereri
+   `reconciliere` depuse, schimband doar starea si observatiile.
+3b. **Suprapunerea** se verifica acum pe toate caile cu JWT (creare HR, perioada HR, portal); cererile `reconciliere` (generate de sistem) nu
+   blocheaza si nu sunt blocate (consolidarea le anuleaza cand o cerere reala acopera perioada). Caile de sistem: ca azi.
+3c. **Fereastra de tranzitie**: intre aplicarea 305a si 305b, RPC-urile vechi ale securizarii (fara versiune) raman pentru ecranul HR de azi;
+   ele trec prin trigger (stari, semnaturi, auto-aprobare, suprapunere), dar nu au CAS pe versiune. 305b inchide fereastra.
 4. **Cerere rutata la HR** = `aprobator_id` NULL (nu un profil HR anume); HR o aproba cu pasul MP (cu motiv) sau o reasigneaza.
 5. **Ore "invalide"** = iesire <= intrare sau peste 24 h (0 ore).
 6. **Soldul**: anul = anul folosit de `v_hr_sold_co` (CURRENT_DATE al serverului), ca "luate" si "in curs" sa fie din acelasi an; in curs = doar
@@ -48,24 +56,29 @@ date_noi, creat_la)` si RPC-urile HR (`fn_concediu_hr_semneaza / _respinge / _ac
 8. **Poza**: RPC-ul accepta doar un obiect EXISTENT in bucket-ul privat `portal-observatii` la `observatii/<angajat>/<uuid>.jpg`. Bucket-ul si
    calea de incarcare NU sunt create (vezi 5.A).
 9. **Sesiunea de 15 minute** (spec 2.5) nu e in F1a: punctul unic de identitate `fn_portal_angajat_curent` e locul unde o adauga F1c.
+   Drepturile date rolului `teren` sunt INERTE pana la activarea hook-ului de token (F1c): fara hook, conturile teren primesc rolul implicit,
+   nu `teren`. Activarea portalului (hook + login + sesiune) = F1c, cu propria proba si "da".
 10. **HR citeste cererile direct** (politica securizarii) - nu s-a creat `fn_concediu_hr_lista`; coloana `versiune` e in `select('*')`.
 11. **Notificare pentru MP la o cerere noua**: nu exista (spec nu o cere); tabul "Concedii de aprobat" o arata.
 12. **Retentia de 12 luni** (observatii + jurnale): nu e implementata (cere un job programat = automatizare noua, cu fisa a-e).
 
 ## 4. Ce s-a rulat
 
-- **Proba PGlite** (`node scripts/pglite/test_portal_f1a_local.mjs`, PostgreSQL 17.5): **53 OK, 0 NU** - validatorul runnerului pe ambele
-  fisiere, refuzurile migrarii (fara marcaj / fara securizare / poarta E1 schimbata / trigger nou / predicat HR altul / UPDATE direct), aplicarea,
+- **Proba PGlite** (`node scripts/pglite/test_portal_f1a_local.mjs`, PostgreSQL 17.5): **74 OK, 0 NU** - validatorul runnerului pe cele
+  4 fisiere, refuzurile migrarii (fara marcaj / fara securizare / poarta E1 schimbata / trigger nou / predicat HR altul / UPDATE direct), aplicarea,
   drepturile (teren: zero drepturi pe tabele, EXECUTE exact pe 6 + 2 functii), rutarea (31 de cazuri, toate exemplele din spec), fluxul complet cu
-  versiune, A -> B -> A, doi operatori, auto-aprobarea pe toate caile (si RPC-urile securizarii), masina de stari prin UPDATE direct, idempotenta,
-  sold, fail-closed (cont revocat / fisa inactiva / cont blocat / fara JWT / rol gresit), observatiile (notificari, limita, poza, izolare, HR),
-  revenirea (refuz cu date / istoric, aplicare -> revenire -> stare identica -> reaplicare) si **21 de mutanti, toti prinsi**.
+  versiune, A -> B -> A, doi operatori, auto-aprobarea si auto-crearea pe toate caile (si RPC-urile securizarii), masina de stari prin UPDATE direct,
+  consolidarea HR, suprapunerea pe caile HR, idempotenta, sold, fail-closed (cont revocat / fisa inactiva / cont blocat / fara JWT / rol gresit /
+  anon printr-o functie DEFINER veche), observatiile (notificari, limita, poza, izolare, HR, retry dupa fereastra), paginarea, amprenta corpurilor
+  in poarta F1, revenirea (refuz cu date / istoric, aplicare -> revenire -> stare identica -> reaplicare), 20270305b (aplicare, efect, ordinea
+  reveniilor) si **29 de mutanti, toti prinsi de comportament** (si de amprenta portii, unde mutantul schimba un corp).
 - **Fixture-ul PG17** (`--scrie-fixture`) incarcat pe PGlite ca superuser + migrarea + o depunere ca teren: OK.
 - Detectorul portilor Izometrie: migrarea si revenirea "nu ating perimetrul"; `vitest src/izoPortiRegula src/izoPortiReconciliere`: 66/66.
 - `npx vite build`: vezi sectiunea 6.
 
-**NU s-a putut rula (fara acces):** scriptul de concurenta pe PG17 real (`scripts/portal/test_f1a_concurenta_pg17.sh`, 8 scenarii cu doua sesiuni:
-reasignari simultane, depunere vs schimbare MP / santier / profil / pontaj, cheie dubla, limita observatiilor, decizie MP vs reasignare) si
+**NU s-a putut rula (fara acces):** scriptul de concurenta pe PG17 real (`scripts/portal/test_f1a_concurenta_pg17.sh`, 12 scenarii cu doua sesiuni:
+reasignari simultane, depunere vs schimbare MP / santier / profil / pontaj in AMBELE ordini (R1-R3: modificarea deschisa intai, depunerea
+asteapta si reciteste), stergerea pontajului, cheie dubla, limita observatiilor, decizie MP vs reasignare) si
 proba pe clona de productie prin runner (apply -> rollback -> reapply). Le ruleaza coordonatoarea:
 `F1A_CLUSTER_DISPENSABIL=da PGHOST=... PGUSER=postgres bash scripts/portal/test_f1a_concurenta_pg17.sh f1a_proba` (cluster DISPENSABIL).
 
@@ -101,7 +114,8 @@ Vezi descrierea PR-ului (SHA-256 pe fisierele SQL, la head-ul final).
 - L18: eroare != gol: rutarea nu prinde exceptii; lista MP goala doar cand nu exista cereri; `IS NOT TRUE` peste tot.
 - L19: un singur predicat MP (`fn_concediu_aprobator_valid`), o singura rutare (`fn_portal_ruta`), un singur sold, o singura identitate teren.
 - L20: caile legitime testate (aprobare MP, pas HR, anulare, reasignare, calea veche a securizarii pe cereri ERP, caile de sistem).
-- L21, L22: n/a (fara AI). L23: listele portalului sunt pe un singur angajat / aprobator (sub plafonul de 1000). L24: n/a (F1b).
+- L21, L22: n/a (fara AI). L23: listele (portal concediu / observatii, MP) au paginare keyset pe id (1..200 pe pagina, limita in afara intervalului = refuz);
+  cererile active nu se mai filtreaza dupa vechime. L24: n/a (F1b).
 - L25: asteptarile scrise de mana din spec; roluri reale (teren / authenticated / anon), postgres NOSUPERUSER; concurenta = scriptul PG17 (nerulat aici).
 
 ## 8. Review Jakarinos

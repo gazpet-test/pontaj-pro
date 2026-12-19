@@ -31,7 +31,11 @@
 #   S7  limita de 10 observatii / zi: angajatul are 9; A depune a 10-a si tine lock-ul persoanei; B (a 11-a, alta cheie) -> 55P03; A COMMIT;
 #       B din nou -> PT429; exact 10 randuri azi.
 #   S8  decizia MP vs reasignarea HR: A (HR1) reasigneaza MP1 -> MP2 si tine randul; B (MP1) decide pe versiunea vazuta -> 55P03; A COMMIT;
-#       B din nou -> PT409 (MP1 nu mai e aprobatorul); MP2 pe versiunea noua -> aprobata_mp.
+#       B din nou -> 42501 (MP1 nu mai e aprobatorul, refuz generic); MP2 pe versiunea noua -> aprobata_mp.
+#   R1-R3 (INVERSE, Jakarinos r1 P2): modificarea e deschisa INTAI in A (MP-ul proiectului / legatura santier -> proiect / profilul MP);
+#       depunerea porneste IN FUNDAL si ASTEAPTA lock-ul (verificat in pg_stat_activity, fara sleep); A COMMIT; depunerea trebuie sa fi
+#       citit valoarea NOUA (MP2 / MP2 / HR fara MP vechi). Dovedeste citirea dupa lock, nu doar pastrarea lock-urilor.
+#   R4  stergerea pontajului in timpul depunerii: nu asteapta; rutarea ramane instantaneul depunerii (spec 4.1, risc acceptat).
 set -u
 set -o pipefail
 
@@ -274,6 +278,61 @@ egal 42501 "$B_STARE" "B din nou: MP1 nu mai e aprobatorul (refuz generic)"
 ca_B S8E authenticated "$MP2" "SELECT public.fn_concediu_mp_decide($C8, 'aproba', NULL, 'depusa', 2)"
 egal 00000 "$B_STARE" "MP2 pe versiunea noua aproba"
 egal "aprobata_mp|3" "$(cerere "$C8" "status || '|' || versiune")" "starea finala"
+
+echo "R1-R4. scenariile INVERSE (Jakarinos r1 P2): modificarea deschisa INTAI, depunerea asteapta lock-ul si RECITESTE valoarea noua"
+# depunereB_fundal <cheie> <start> <sfarsit>: depunerea angajatului 101 intr-un psql separat, IN FUNDAL (se blocheaza pe lock-ul lui A)
+depunereB_fundal() {
+  B_FUNDAL_LOG="$D/B_fundal_$1.log"
+  psql -X -q -w -v ON_ERROR_STOP=0 -d "$BAZA" -tA -f - > "$B_FUNDAL_LOG" 2>&1 <<EOF &
+BEGIN;
+$(jwt teren "$ANG_B")
+SELECT public.fn_portal_concediu_depune('$(u "$1")'::uuid, '$2', '$3')->>'id';
+COMMIT;
+EOF
+  B_FUNDAL_PID=$!
+}
+# asteaptaBlocat: pana cand depunerea din fundal ASTEAPTA un lock (pg_stat_activity), fara sleep: interogari repetate, maxim 30 s
+asteaptaBlocat() {
+  local t0=$SECONDS
+  while [ "$(q "SELECT count(*) FROM pg_stat_activity WHERE datname = '$BAZA' AND wait_event_type = 'Lock' AND query LIKE '%fn_portal_concediu_depune%'")" != 1 ]; do
+    if [ $((SECONDS - t0)) -ge 30 ]; then echo "  NU  depunerea din fundal nu a ajuns sa astepte lock-ul ($1)"; esec=$((esec + 1)); return 1; fi
+  done
+  echo "  OK  depunerea din fundal asteapta lock-ul lui A ($1)"
+}
+cheieRand() { q "SELECT coalesce(aprobator_id::text, '') || '|' || motiv_rutare FROM public.hr_cereri_concediu WHERE portal_cheie = '$(u "$1")'"; }
+SET_PONTAJ 101 1
+pasA R1A 'BEGIN;' "UPDATE public.executie_proiecte SET mp_employee_id = 201 WHERE id = 10;"; egal 00000 "$A_STARE" "R1: A schimba MP-ul proiectului (tine randul)"
+depunereB_fundal 9201 2027-07-05 2027-07-06; asteaptaBlocat R1
+pasA R1C 'COMMIT;'; egal 00000 "$A_STARE" "R1: A COMMIT"
+wait "$B_FUNDAL_PID"; ok $? "R1: depunerea s-a terminat"
+egal "$MP2|mp_din_pontaj" "$(cheieRand 9201)" "R1: depunerea a citit MP-ul NOU dupa lock"
+q "UPDATE public.executie_proiecte SET mp_employee_id = 200 WHERE id = 10" > /dev/null
+
+pasA R2A 'BEGIN;' "UPDATE public.sites SET proiect_id = 11 WHERE id = 1;"; egal 00000 "$A_STARE" "R2: A muta santierul pe alt proiect (tine randul)"
+depunereB_fundal 9202 2027-07-12 2027-07-13; asteaptaBlocat R2
+pasA R2C 'COMMIT;'; egal 00000 "$A_STARE" "R2: A COMMIT"
+wait "$B_FUNDAL_PID"; ok $? "R2: depunerea s-a terminat"
+egal "$MP2|mp_din_pontaj" "$(cheieRand 9202)" "R2: depunerea a citit legatura NOUA santier -> proiect"
+q "UPDATE public.sites SET proiect_id = 10 WHERE id = 1" > /dev/null
+
+pasA R3A 'BEGIN;' "UPDATE public.profiles SET employee_id = NULL WHERE id = '$MP1';"; egal 00000 "$A_STARE" "R3: A dezleaga profilul MP (tine randul)"
+depunereB_fundal 9203 2027-07-19 2027-07-20; asteaptaBlocat R3
+pasA R3C 'COMMIT;'; egal 00000 "$A_STARE" "R3: A COMMIT"
+wait "$B_FUNDAL_PID"; ok $? "R3: depunerea s-a terminat"
+egal "|hr_mp_indisponibil" "$(cheieRand 9203)" "R3: depunerea vede profilul dezlegat -> HR (indisponibil), fara MP vechi"
+q "UPDATE public.profiles SET employee_id = 200 WHERE id = '$MP1'" > /dev/null
+
+SET_PONTAJ 100 1
+ca_A_inceput R4A teren "$ANG_A" "SELECT public.fn_portal_concediu_depune('$(u 9204)'::uuid, '2027-07-26', '2027-07-27')"
+egal 00000 "$A_STARE" "R4: A depune (tine lock-urile)"
+ruleazaB R4B <<EOF
+SET lock_timeout = '1s';
+DELETE FROM public.pontaj_records WHERE employee_id = 100 AND date = '$AZI';
+\echo R4B :SQLSTATE
+EOF
+egal 00000 "$B_STARE" "R4: stergerea pontajului NU asteapta (neserializat, spec 4.1)"
+pasA R4C 'COMMIT;'; egal 00000 "$A_STARE" "R4: A COMMIT"
+egal "$MP1|mp_din_pontaj" "$(q "SELECT coalesce(aprobator_id::text, '') || '|' || motiv_rutare FROM public.hr_cereri_concediu WHERE portal_cheie = '$(u 9204)'")" "R4: rutarea lui A = instantaneul ei"
 
 inchideA; ok $? "sesiunea A inchisa curat"
 echo "gata: $esec abateri"
