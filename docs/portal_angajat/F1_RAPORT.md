@@ -100,7 +100,16 @@ proba pe clona de productie prin runner (apply -> rollback -> reapply). Le rulea
 
 ## 6. Fisiere si amprente
 
-Vezi descrierea PR-ului (SHA-256 pe fisierele SQL, la head-ul final).
+SHA-256 (LF), la head-ul revizuit de Jakarinos (runda 7):
+- `supabase/migrations/20270305a_portal_f1a_concediu_observatii.sql` 0e011766d4a706321fc2bd2057077afc7cd38b19a7b45f0c6cc3e4d9aa5b3f5f
+- `supabase/revenire/20270305a_portal_f1a_concediu_observatii_ROLLBACK.sql` 2d19b8a76d1c57845b1d529a61337c9511063d7fade4e60188a76c2984b2607b
+- `supabase/migrations/20270305b_portal_f1a_retrage_rpc_vechi.sql` 9fcc696b3c3320a0466d8c27031df624f1fdaaa68cde22960296b13a217c6bc7
+- `supabase/revenire/20270305b_portal_f1a_retrage_rpc_vechi_ROLLBACK.sql` f3d1fa64c2d86e95eda1721cb461f7eba2fa14218ae313c43891e8214a6b6333
+
+Fisiere: migrarile + revenirile de mai sus; `supabase/tests/20270305a_portal_f1a_schelet.sql` (dump clona 177),
+`supabase/tests/20270305a_portal_f1a_securizare_standin.sql` (de scos la rebazare); `scripts/pglite/portal_f1a_baza.mjs`,
+`scripts/pglite/test_portal_f1a_local.mjs` (proba + `--scrie-fixture`), `scripts/portal/f1a_amprente.mjs` (constantele portii F1),
+`scripts/portal/test_f1a_concurenta_pg17.sh` (concurenta PG17, cluster dispensabil).
 
 ## 7. Regulile L01-L25
 
@@ -129,4 +138,16 @@ Vezi descrierea PR-ului (SHA-256 pe fisierele SQL, la head-ul final).
 
 ## 8. Review Jakarinos
 
-Vezi descrierea PR-ului (rundele si verdictul).
+| Runda | Verdict | Esential |
+|---|---|---|
+| r1 | NO-GO (0 P0, 4 P1, 5 P2) | CAS ocolit prin RPC-urile vechi, suprapunere / auto-creare pe caile HR, p_pas NULL, HR = aprobator, retry observatie, amprenta corpurilor, paginare, scenarii inverse |
+| r2 | NO-GO (0 / 2 / 1) | drept HR revocat in asteptare (observatii), HR aprobator pe calea MP, metadatele in poarta |
+| r3 | NO-GO (0 / 2 / 1) | cont teren revocat in asteptare, autorizarea dupa lock-ul persoanei din trigger, S9 / S10 pe acelasi apel |
+| r4 | NO-GO (0 / 2 / 0) | autorizarea crearii in trigger, asteptarile FK dupa autorizare |
+| r5 | NO-GO (0 / 1 / 0) | anularea proprie dupa revocarea contului |
+| r6 | **GO** (0 / 0 / 1) | P2: tabul MP pentru cererile inghetate pe un MP inlocuit |
+| r7 | **GO** (0 / 0 / 0) | confirmare pe head-ul final `c2fb872f` |
+
+Ce mentioneaza Jakarinos in toate rundele ca ramas (nu defecte): derogarile din sectiunea 3 (de confirmat ca decizii de produs), rebazarea peste
+securizarea reala 20270304a, rularea scriptului PG17 (23 de scenarii) si proba pe clona prin runner (cu consolidarea reala).
+Brief-urile si raspunsurile: `paw-data/brief/rocky_f1a_jak_r1..r7.md`, `paw-data/out/rocky_f1a_jak_r1..r7.log`.
