@@ -44,6 +44,9 @@
 #       depunerea care astepta -> 42501 (contul reverificat dupa lock), nicio cerere scrisa. S13b: la fel pentru observatie (nici notificari).
 #   S14 A tine lock-ul persoanei (depunere); HR2 muta perioada altei cereri a aceleiasi persoane FARA suprapunere, in fundal: triggerul
 #       asteapta lock-ul persoanei; A retrage dreptul HR al lui HR2 si COMMIT -> 42501 (autorizarea evaluata dupa lock-ul persoanei).
+#   S15 crearea HR asteapta lock-ul persoanei in trigger; dreptul HR retras -> 42501, nimic scris.
+#   S16 / S17 profilul referit de scriere (preluat_de / semnat_mp_de = HR2) blocat FOR UPDATE de A; apelul HR2 asteapta in trigger (FOR KEY
+#       SHARE luat inaintea autorizarii); A retrage dreptul si COMMIT -> 42501, observatia / cererea si jurnalul neschimbate.
 #   S9 / S10 folosesc acelasi apel B in fundal (nu un apel nou dupa 55P03): dupa deblocare, apelul reciteste si refuza suprapunerea.
 set -u
 set -o pipefail
@@ -419,6 +422,37 @@ egal 00000 "$A_STARE" "S13: A revoca contul teren al lui 100 si COMMIT"
 wait "$FUNDAL_PID"; egal 42501 "$(stareFundal S13B)" "S13: depunerea care astepta -> refuz (contul reverificat dupa lock)"
 egal 0 "$(q "SELECT count(*) FROM public.hr_cereri_concediu WHERE portal_cheie = '$(u 9214)'")" "S13: nicio cerere scrisa"
 q "UPDATE public.conturi_teren SET stare = 'activ' WHERE auth_user_id = '$ANG_A'" > /dev/null
+
+# S15 (Jakarinos r4 P1-1): crearea HR (fara suprapunere) asteapta lock-ul persoanei in trigger; dreptul HR retras + COMMIT -> 42501
+SET_PONTAJ 101 1
+ca_A_inceput S15A teren "$ANG_B" "SELECT public.fn_portal_concediu_depune('$(u 9218)'::uuid, '2027-11-22', '2027-11-23')"
+egal 00000 "$A_STARE" "S15: A tine lock-ul persoanei 101"
+J0="$(q "SELECT count(*) FROM public.hr_cereri_concediu_jurnal")"
+fundal S15B authenticated "$HR2" "SELECT public.fn_concediu_hr_creeaza(101, '2027-12-06', '2027-12-07', 2, 'erp', NULL, NULL)"; asteaptaBlocatQ S15 fn_concediu_hr_creeaza
+pasA S15C 'RESET ROLE;' "DELETE FROM public.user_module_access WHERE profile_id = '$HR2';" 'COMMIT;'
+egal 00000 "$A_STARE" "S15: A retrage dreptul HR al lui HR2 si COMMIT"
+wait "$FUNDAL_PID"; egal 42501 "$(stareFundal S15B)" "S15: crearea care astepta -> refuz (autorizarea crearii in trigger, dupa lock)"
+egal "0|$((J0 + 1))" "$(q "SELECT (SELECT count(*) FROM public.hr_cereri_concediu WHERE employee_id = 101 AND data_start = '2027-12-06') || '|' || (SELECT count(*) FROM public.hr_cereri_concediu_jurnal)")" "S15: nicio cerere HR, doar jurnalul depunerii lui A"
+q "INSERT INTO public.user_module_access (profile_id, module, access_level) VALUES ('$HR2', 'hr', 'admin')" > /dev/null
+
+# S16 (Jakarinos r4 P1-2): profilul referit (preluat_de = HR2) blocat FOR UPDATE; preluarea asteapta in trigger; dreptul retras -> 42501
+O16="$(q "SELECT min(id) FROM public.portal_observatii WHERE employee_id = 100 AND stare = 'trimisa'")"
+pasA S16A 'BEGIN;' "SELECT 1 FROM public.profiles WHERE id = '$HR2' FOR UPDATE;"; egal 00000 "$A_STARE" "S16: A blocheaza profilul HR2"
+fundal S16B authenticated "$HR2" "SELECT public.fn_portal_obs_hr_preia($O16, 1)"; asteaptaBlocatQ S16 fn_portal_obs_hr_preia
+pasA S16C "DELETE FROM public.user_module_access WHERE profile_id = '$HR2';" 'COMMIT;'; egal 00000 "$A_STARE" "S16: A retrage dreptul si COMMIT"
+wait "$FUNDAL_PID"; egal 42501 "$(stareFundal S16B)" "S16: preluarea -> refuz (autorizarea dupa lock-ul profilului referit)"
+egal "trimisa|1|0" "$(q "SELECT stare || '|' || versiune || '|' || (SELECT count(*) FROM public.portal_observatii_jurnal j WHERE j.observatie_id = $O16 AND j.actiune = 'preia') FROM public.portal_observatii WHERE id = $O16")" "S16: observatia si jurnalul neschimbate"
+q "INSERT INTO public.user_module_access (profile_id, module, access_level) VALUES ('$HR2', 'hr', 'admin')" > /dev/null
+
+# S17: la fel pe concediu (pasul MP al HR scrie semnat_mp_de = HR2)
+C17="$(valB teren "$ANG_B" "SELECT public.fn_portal_concediu_depune('$(u 9219)'::uuid, '2027-12-13', '2027-12-14')->>'id'")"
+V17="$(cerere "$C17" versiune)"
+pasA S17A 'BEGIN;' "SELECT 1 FROM public.profiles WHERE id = '$HR2' FOR UPDATE;"; egal 00000 "$A_STARE" "S17: A blocheaza profilul HR2"
+fundal S17B authenticated "$HR2" "SELECT public.fn_concediu_hr_decide($C17, 'mp', 'motiv', 'depusa', $V17)"; asteaptaBlocatQ S17 fn_concediu_hr_decide
+pasA S17C "DELETE FROM public.user_module_access WHERE profile_id = '$HR2';" 'COMMIT;'; egal 00000 "$A_STARE" "S17: A retrage dreptul si COMMIT"
+wait "$FUNDAL_PID"; egal 42501 "$(stareFundal S17B)" "S17: decizia HR -> refuz (autorizarea dupa lock-ul profilului referit)"
+egal "depusa|$V17" "$(cerere "$C17" "status || '|' || versiune")" "S17: cererea neschimbata"
+q "INSERT INTO public.user_module_access (profile_id, module, access_level) VALUES ('$HR2', 'hr', 'admin')" > /dev/null
 
 # S13b: la fel pentru observatie (fara rand, fara jurnal, fara notificari)
 N0="$(q "SELECT count(*) FROM public.notifications")"

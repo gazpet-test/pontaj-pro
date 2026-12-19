@@ -417,6 +417,20 @@ BEGIN
     IF NEW.sursa <> 'reconciliere' AND NEW.status NOT IN ('respinsa', 'anulata') THEN
       PERFORM pg_advisory_xact_lock(hashtextextended('portal.persoana:' || NEW.employee_id::text, 0));
     END IF;
+    -- L01: randurile referite de cheile straine ale cererii (fisa; profilurile aprobatorului / semnatarilor) luate FOR KEY SHARE ACUM, in
+    -- ordinea employees -> profiles (ORDER BY id): verificarile FK de la finalul instructiunii nu mai pot astepta dupa autorizare
+    PERFORM 1 FROM public.employees e WHERE e.id = NEW.employee_id FOR KEY SHARE;
+    PERFORM 1 FROM public.profiles pf WHERE pf.id IN (NEW.aprobator_id, NEW.semnat_mp_de, NEW.semnat_hr_de) ORDER BY pf.id FOR KEY SHARE;
+    -- autorizarea crearii, DUPA toate asteptarile: portal = contul teren activ si eligibil al fisei; altfel (creare HR, consolidarea pornita
+    -- din ecranul HR) = HR
+    IF NEW.sursa = 'portal' THEN
+      IF NOT EXISTS (SELECT 1 FROM public.conturi_teren ct WHERE ct.auth_user_id = v_uid AND ct.employee_id = NEW.employee_id AND ct.stare = 'activ')
+         OR public.fn_teren_eligibil(v_uid) IS NOT TRUE THEN
+        RAISE EXCEPTION 'CONCEDIU_CREARE_REFUZATA' USING ERRCODE = '42501';
+      END IF;
+    ELSIF public.fn_concediu_este_hr(v_uid) IS NOT TRUE THEN
+      RAISE EXCEPTION 'CONCEDIU_CREARE_REFUZATA' USING ERRCODE = '42501';
+    END IF;
     -- cu JWT, o cerere noua porneste din 'depusa', fara semnaturi (deciziile trec doar prin tranzitiile de mai jos)
     IF NEW.status IS DISTINCT FROM 'depusa' OR NEW.semnat_mp_de IS NOT NULL OR NEW.semnat_mp_la IS NOT NULL
        OR NEW.semnat_hr_de IS NOT NULL OR NEW.semnat_hr_la IS NOT NULL THEN
@@ -448,6 +462,9 @@ BEGIN
      AND NEW.sursa <> 'reconciliere' AND NEW.status NOT IN ('respinsa', 'anulata') THEN
     PERFORM pg_advisory_xact_lock(hashtextextended('portal.persoana:' || NEW.employee_id::text, 0));
   END IF;
+  -- L01: randurile referite de cheile straine ale cererii (fisa; profilurile aprobatorului / semnatarilor) luate FOR KEY SHARE ACUM, in
+  -- ordinea employees -> profiles (ORDER BY id): verificarile FK de la finalul instructiunii nu mai pot astepta dupa autorizare
+  PERFORM 1 FROM public.profiles pf WHERE pf.id IN (NEW.aprobator_id, NEW.semnat_mp_de, NEW.semnat_hr_de) ORDER BY pf.id FOR KEY SHARE;
   v_self := EXISTS (SELECT 1 FROM public.profiles pf WHERE pf.id = v_uid AND pf.employee_id = OLD.employee_id)
          OR EXISTS (SELECT 1 FROM public.conturi_teren ct WHERE ct.auth_user_id = v_uid AND ct.employee_id = OLD.employee_id);
   v_hr := public.fn_concediu_este_hr(v_uid) IS TRUE;
@@ -624,6 +641,9 @@ BEGIN
     RETURN NEW;
   END IF;
   IF v_uid IS NOT NULL THEN
+    -- L01: profilurile referite (preluat_de / rezolvat_de) luate FOR KEY SHARE INAINTEA autorizarii: verificarea FK de la finalul
+    -- instructiunii nu mai poate astepta dupa ea
+    PERFORM 1 FROM public.profiles pf WHERE pf.id IN (NEW.preluat_de, NEW.rezolvat_de) ORDER BY pf.id FOR KEY SHARE;
     IF public.fn_concediu_este_hr(v_uid) IS NOT TRUE
        OR EXISTS (SELECT 1 FROM public.profiles pf WHERE pf.id = v_uid AND pf.employee_id = OLD.employee_id) THEN
       RAISE EXCEPTION 'PORTAL_OBS_ACCES_REFUZAT' USING ERRCODE = '42501';
@@ -1204,7 +1224,7 @@ DECLARE
     "public.fn_concediu_mp_este_aprobator()":"a0b07346610d3b08795963e6fd6f36f3",
     "public.fn_concediu_mp_lista(bigint, integer)":"3b060126991c9847e22cd85938ff28ff",
     "public.fn_concediu_suprapunere(integer, date, date, bigint)":"8d220668a7c8afa12c6e18b6cf60f5a3",
-    "public.fn_hr_cereri_stare()":"f454150e6a3d62afaa152ae094309bd9",
+    "public.fn_hr_cereri_stare()":"71ea1576b65fe8129534008891597ba8",
     "public.fn_portal_angajat_curent()":"19d24e719305e94ee5b7fe2e1c65dcef",
     "public.fn_portal_concediu_anuleaza(bigint, integer)":"3b1f352a57dae9099c6ed3fbf1823bab",
     "public.fn_portal_concediu_depune(uuid, date, date)":"e6aad17cf9e4f7b0bb9e6f826c293b68",
@@ -1217,7 +1237,7 @@ DECLARE
     "public.fn_portal_obs_jurnal_imuabil()":"9a88c8686aceaa9c665afb49b337fa12",
     "public.fn_portal_observatie_depune(uuid, date, text, text, uuid)":"0b084bd2e15e566f9ad3fde9a0d2b687",
     "public.fn_portal_observatie_lista(bigint, integer)":"d3ff04f3f3419aa7f93a17b68a187212",
-    "public.fn_portal_observatii_garda()":"c76df361147baccbfd5e24640c17b5f6",
+    "public.fn_portal_observatii_garda()":"8e709fe2d52371433039ff9eb98a834b",
     "public.fn_portal_ore_pontaj(timestamp with time zone, timestamp with time zone, boolean)":"3c3cff55bc4c40ee62efde2389a15032",
     "public.fn_portal_ruta(integer, date, text)":"981c6fb527f86e363b60f05e7ea80d33"}'::jsonb;
   -- C_AMPRENTE sfarsit
