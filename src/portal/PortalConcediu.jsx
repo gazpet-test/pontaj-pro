@@ -14,7 +14,7 @@ import { G, S, culoare } from './portalStil.js'
 import CalendarPerioada from './CalendarPerioada.jsx'
 import {
   STARI_CONCEDIU, cuiAjunge, fmtZi, ziBucuresti, anDin, valideazaPerioada, zileCalendaristice, mesajPortal, mesajTrimitere,
-  intentieDeschisa, trimiteIntentie, renuntaIntentie, continutIntentie, toatePaginile, clasificaRezultat,
+  intentieDeschisa, trimiteIntentie, renuntaIntentie, renuntareReusita, mesajRenuntare, continutIntentie, toatePaginile, clasificaRezultat,
 } from './portalLogica.js'
 
 const FORMULAR = 'concediu'
@@ -175,7 +175,8 @@ function CerereNoua({ client, uid, storage, locks, sold, onInchide }) {
     if (!window.confirm('Renunți la cererea cu rezultat necunoscut?\n\nE posibil ca ea să fi ajuns totuși: verifică lista „Cererile mele” și anuleaz-o de acolo dacă apare.')) return
     const r = await renuntaIntentie({ storage, locks, uid, formular: FORMULAR, cheie: intentie?.cheie })
     if (!viuRef.current) return
-    if (r.stare === 'fara_lacat' || r.stare === 'ocupat') { setEroare(mesajTrimitere(r, 'cererea')); return }
+    // renunțare nereușită (registru nescris, fără lacăt, ocupat) = intenția rămâne pornită, cu mesaj; doar un rezultat clar deblochează
+    if (!renuntareReusita(r)) { setEroare(mesajRenuntare(r, 'cererea')); return }
     setIntentie(null); setEroare(null)
   }
 

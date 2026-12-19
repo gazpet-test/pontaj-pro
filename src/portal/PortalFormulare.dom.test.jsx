@@ -70,6 +70,47 @@ domObligatoriu('Portal angajat - formularele (jsdom + react-dom)', () => {
     expect(confirma).not.toHaveBeenCalled()
   })
 
+  // r3 P2: un localStorage care poate refuza scrierile la comandă (ex. QuotaExceededError)
+  const memBlocabil = () => { const st = mem(), set = st.setItem; st.blocat = false; st.setItem = (k, v) => { if (st.blocat) throw new Error('QuotaExceededError'); set(k, v) }; return st }
+  const RETEA = { data: null, error: { message: 'TypeError: Failed to fetch', code: '' }, status: 0 }
+
+  it('Observații: renunțarea care nu se poate salva NU deblochează formularul (intenția rămâne, mesaj clar)', async () => {
+    const storage = memBlocabil(), locks = lacate()
+    const f = clientFals({ fn_portal_observatie_lista: ok([]), fn_portal_observatie_depune: RETEA })
+    const u = await monteaza(<PortalObservatii client={f.client} uid="u-test" storage={storage} locks={locks} onBack={() => {}} />)
+    await u.scrie(u.d.querySelector('select'), 'alta'); await u.scrie(u.d.querySelector('textarea'), 'x')
+    await u.apasa(u.buton('Trimite la HR'))
+    await u.pana(() => u.text().includes('Nu știm dacă observația a ajuns'))
+    storage.blocat = true
+    u.j.window.confirm = vi.fn(() => true)
+    await u.apasa(u.buton('Renunț la această observație'))
+    await u.pana(() => u.text().includes('Renunțarea nu s-a putut salva'))
+    expect(u.text()).toContain('Retrimite aceeași observație')
+    expect(u.text()).toContain('Renunț la această observație')
+    expect(u.d.querySelector('textarea').disabled).toBe(true)
+    expect(citesteRegistru(storage, 'u-test', 'observatie').in_zbor).not.toBe(null)
+  })
+
+  it('Concediu: renunțarea care nu se poate salva NU deblochează formularul (intenția rămâne, mesaj clar)', async () => {
+    const storage = memBlocabil(), locks = lacate()
+    const f = clientFals({
+      fn_portal_concediu_sold: ok([{ an: 2026, drept_zile: 21, zile_luate: 3, zile_in_curs: 0, zile_ramase: 18 }]),
+      fn_portal_concediu_lista: ok([]), fn_portal_concediu_depune: RETEA,
+    })
+    const u = await monteaza(<PortalConcediu client={f.client} uid="u-test" storage={storage} locks={locks} onBack={() => {}} />)
+    await u.apasa(u.buton('Cerere nouă de concediu'))
+    const zi = n => u.butoane().find(b => b.textContent === String(n) && !b.disabled)
+    await u.apasa(zi(10)); await u.apasa(zi(12))
+    await u.apasa(u.buton('Trimite cererea'))
+    await u.pana(() => u.text().includes('Nu știm dacă cererea a ajuns'))
+    storage.blocat = true
+    u.j.window.confirm = vi.fn(() => true)
+    await u.apasa(u.buton('Renunț la această cerere'))
+    await u.pana(() => u.text().includes('Renunțarea nu s-a putut salva'))
+    expect(u.text()).toContain('Retrimite aceeași cerere')
+    expect(citesteRegistru(storage, 'u-test', 'concediu').in_zbor).not.toBe(null)
+  })
+
   it('Concediu: clicul trimite o dată; aceeași perioadă din nou (alt tab) cere confirmarea, refuzul ei nu trimite nimic', async () => {
     const storage = mem(), locks = lacate()
     let id = 0

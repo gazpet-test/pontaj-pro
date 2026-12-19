@@ -11,7 +11,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { G, S, culoare } from './portalStil.js'
 import {
   TIPURI_OBS, etichetaTip, STARI_OBS, OBS_MAX, fmtZi, ziBucuresti, fereastraObservatie, valideazaObservatie, lungimeText, mesajPortal,
-  mesajTrimitere, intentieDeschisa, trimiteIntentie, renuntaIntentie, continutIntentie, toatePaginile,
+  mesajTrimitere, intentieDeschisa, trimiteIntentie, renuntaIntentie, renuntareReusita, mesajRenuntare, continutIntentie, toatePaginile,
 } from './portalLogica.js'
 
 const FORMULAR = 'observatie'
@@ -80,7 +80,8 @@ export default function PortalObservatii({ client, uid, storage = globalThis.loc
     if (!window.confirm('Renunți la observația cu rezultat necunoscut?\n\nE posibil ca ea să fi ajuns totuși: verifică lista de mai jos.')) return
     const r = await renuntaIntentie({ storage, locks, uid, formular: FORMULAR, cheie: intentie?.cheie })
     if (!viuRef.current) return
-    if (r.stare === 'fara_lacat' || r.stare === 'ocupat') { setMesaj({ tip: 'eroare', text: mesajTrimitere(r, 'observația') }); return }
+    // renunțare nereușită (registru nescris, fără lacăt, ocupat) = intenția rămâne pornită, cu mesaj; doar un rezultat clar deblochează
+    if (!renuntareReusita(r)) { setMesaj({ tip: 'eroare', text: mesajRenuntare(r, 'observația') }); return }
     setIntentie(null); setMesaj(null)
     incarca()
   }

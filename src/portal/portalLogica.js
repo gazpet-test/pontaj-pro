@@ -251,34 +251,44 @@ export const acelasiContinut = (a, b) => !!a && !!b && JSON.stringify(a) === JSO
 //                 in_zbor: o retrimitere veche (alt tab) nu le poate șterge; o trimitere NOUĂ cu conținut identic cu una dintre ele cere
 //                 confirmarea explicită a omului (altfel două taburi / două atingeri ar dubla o observație).
 // Toate scrierile au loc sub lacătul formularului (trimiteIntentie / renuntaIntentie) și se recitesc (eșec = nu se trimite).
+// Ordinea (Jakarinos r3 P1): fiecare intenție primește la CREARE, sub lacăt, un număr de ordine `nr` = ++seq (contor persistent în registru),
+// pe care îl poartă cu ea (și în peEcran). Lista finalizate păstrează cele MAX_FINALIZATE cu nr cel mai MARE (cele mai noi după creare, nu
+// după momentul lămuririi): retrimiterea unei intenții vechi, ieșite din listă, nu mai poate scoate o intenție mai nouă - se scoate singură.
 export const MAX_FINALIZATE = 20
-const intrareValida = x => !!x && typeof x === 'object' && RE_UUID.test(x.cheie) && !!x.continut && typeof x.continut === 'object'
+const nrValid = n => Number.isInteger(n) && n >= 1
+const intrareValida = x => !!x && typeof x === 'object' && RE_UUID.test(x.cheie) && !!x.continut && typeof x.continut === 'object' && nrValid(x.nr)
 export function citesteRegistru(storage, uid, formular) {
   try {
     const raw = storage.getItem(cheieRegistru(uid, formular))
-    if (!raw) return { in_zbor: null, finalizate: [] }
+    if (!raw) return { in_zbor: null, finalizate: [], seq: 0 }
     const o = JSON.parse(raw)
     if (!o || typeof o !== 'object' || !Array.isArray(o.finalizate) || (o.in_zbor !== null && !intrareValida(o.in_zbor))
-        || !o.finalizate.every(intrareValida)) return { corupt: true }
-    return { in_zbor: o.in_zbor, finalizate: o.finalizate }
+        || !o.finalizate.every(intrareValida) || !Number.isInteger(o.seq) || o.seq < 0
+        || [o.in_zbor, ...o.finalizate].some(x => x && x.nr > o.seq)) return { corupt: true }
+    return { in_zbor: o.in_zbor, finalizate: o.finalizate, seq: o.seq }
   } catch { return { corupt: true } }
 }
 export function scrieRegistru(storage, uid, formular, reg) {
   try {
-    const val = JSON.stringify({ in_zbor: reg.in_zbor || null, finalizate: reg.finalizate || [] })
+    const val = JSON.stringify({ in_zbor: reg.in_zbor || null, finalizate: reg.finalizate || [], seq: reg.seq ?? 0 })
     storage.setItem(cheieRegistru(uid, formular), val)
     return storage.getItem(cheieRegistru(uid, formular)) === val
   } catch { return false }
 }
-// Închide intenția: o adaugă la finalizate (o singură dată pe cheie, cele mai noi MAX_FINALIZATE) și golește in_zbor DOAR dacă e chiar ea
-// (un răspuns întârziat pentru K1 nu atinge K2 aflată în zbor). Întoarce true dacă scrierea s-a verificat.
+// Lista finalizate după adăugarea unei intenții: o singură dată pe cheie, ordonată după nr, cele mai noi MAX_FINALIZATE (o intenție mai veche
+// decât toate cele 20 iese chiar ea, fără să scoată una mai nouă)
+export function cuFinalizata(finalizate, intentie, acum = new Date()) {
+  if (finalizate.some(x => x.cheie === intentie.cheie)) return finalizate
+  return [...finalizate, { cheie: intentie.cheie, continut: intentie.continut, nr: intentie.nr, la: acum.toISOString() }]
+    .sort((a, b) => a.nr - b.nr).slice(-MAX_FINALIZATE)
+}
+// Închide intenția: o trece în finalizate (cuFinalizata) și golește in_zbor DOAR dacă e chiar ea (un răspuns întârziat pentru K1 nu atinge
+// K2 aflată în zbor). Întoarce true dacă scrierea s-a verificat.
 export function finalizeazaIntentie(storage, uid, formular, intentie, acum = new Date()) {
   const reg = citesteRegistru(storage, uid, formular)
-  if (reg.corupt) return false
-  const fin = reg.finalizate.some(x => x.cheie === intentie.cheie) ? reg.finalizate
-    : [...reg.finalizate, { cheie: intentie.cheie, continut: intentie.continut, la: acum.toISOString() }].slice(-MAX_FINALIZATE)
+  if (reg.corupt || !nrValid(intentie?.nr)) return false
   const inZbor = reg.in_zbor && reg.in_zbor.cheie === intentie.cheie ? null : reg.in_zbor
-  return scrieRegistru(storage, uid, formular, { in_zbor: inZbor, finalizate: fin })
+  return scrieRegistru(storage, uid, formular, { in_zbor: inZbor, finalizate: cuFinalizata(reg.finalizate, intentie, acum), seq: Math.max(reg.seq, intentie.nr) })
 }
 
 const NUME_LACAT = (uid, formular) => `gazpet.portal.intentie.${uid}.${formular}`
@@ -315,17 +325,20 @@ export async function trimiteIntentie({ storage, uid, formular, continut, peEcra
     if (reg.corupt) return { stare: 'blocat' }
     let intentie
     if (peEcran) {
+      if (!nrValid(peEcran.nr) || !RE_UUID.test(peEcran.cheie)) return { stare: 'blocat' }
       if (reg.in_zbor && reg.in_zbor.cheie !== peEcran.cheie) return { stare: 'blocat', intentie: reg.in_zbor }
-      intentie = { cheie: peEcran.cheie, continut: peEcran.continut, creat_la: peEcran.creat_la || null }
+      intentie = { cheie: peEcran.cheie, continut: peEcran.continut, nr: peEcran.nr, creat_la: peEcran.creat_la || null }
     } else if (reg.in_zbor) {
       if (!acelasiContinut(reg.in_zbor.continut, continut)) return { stare: 'blocat', intentie: reg.in_zbor }
       intentie = reg.in_zbor
     } else {
       const identica = reg.finalizate.find(x => acelasiContinut(x.continut, continut))
       if (identica && confirmIdentica !== true) return { stare: 'identica_recenta', intentie: identica }
-      intentie = { cheie: cheieNoua(), continut, creat_la: new Date().toISOString() }
+      intentie = { cheie: cheieNoua(), continut, nr: reg.seq + 1, creat_la: new Date().toISOString() }
     }
-    if (!scrieRegistru(storage, uid, formular, { in_zbor: intentie, finalizate: reg.finalizate })) return { stare: 'fara_registru', intentie }
+    // contorul nu coboară niciodată (o retrimitere după golirea registrului îl readuce cel puțin la nr-ul ei)
+    const seq = Math.max(reg.seq, intentie.nr)
+    if (!scrieRegistru(storage, uid, formular, { in_zbor: intentie, finalizate: reg.finalizate, seq })) return { stare: 'fara_registru', intentie }
     let res
     try { res = await apel(intentie) } catch (e) { res = { data: null, error: e || new Error('RETEA'), status: 0 } }
     const d = decizieIntentie(formular, res)
@@ -342,6 +355,15 @@ export async function renuntaIntentie({ storage, uid, formular, cheie, locks = g
     if (!reg.in_zbor || reg.in_zbor.cheie !== cheie) return { stare: 'neschimbat' }
     return { stare: finalizeazaIntentie(storage, uid, formular, reg.in_zbor) ? 'renuntata' : 'fara_registru' }
   }, asteptareMs)
+}
+// Renunțarea: ce face ecranul. 'renuntata' / 'neschimbat' (intenția nu mai e în zbor aici: lămurită sau alta) / 'sters_corupt' = formularul
+// se deblochează; orice altceva (fara_registru, fara_lacat, ocupat) = intenția RĂMÂNE pornită, cu mesaj (Jakarinos r3 P2)
+export const renuntareReusita = r => ['renuntata', 'neschimbat', 'sters_corupt'].includes(r?.stare)
+export function mesajRenuntare(r, ce) {
+  if (r?.stare === 'fara_registru') return `Renunțarea nu s-a putut salva pe telefon. ${ce[0].toUpperCase() + ce.slice(1)} rămâne pornită (poate a ajuns deja): verifică lista sau încearcă din nou.`
+  if (r?.stare === 'fara_lacat') return 'Browserul e prea vechi pentru această operație (fără „Web Locks”). Actualizează Chrome / Safari.'
+  if (r?.stare === 'ocupat') return 'Altă fereastră a aplicației trimite chiar acum. Așteaptă, apoi încearcă din nou.'
+  return 'Renunțarea nu a reușit. Încearcă din nou.'
 }
 // Textul pentru omul de pe teren după o trimitere fără rezultat dovedit (ce = „cererea” / „observația”)
 export function mesajTrimitere(r, ce) {

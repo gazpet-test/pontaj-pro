@@ -39,7 +39,7 @@ Nimic aplicat, nicio schimbare de drepturi, niciun deploy, niciun mesaj. F1c (lo
 
 - `npx vite build`: OK.
 - vitest `src/concediiF1b.test.js` + `src/tabConcediiSecurizare.test.js` + `src/portal/PortalFormulare.dom.test.jsx` (jsdom, componentele
-  reale, traseul clic -> componenta -> registru -> RPC): **3 fisiere, 83 teste, toate trec** (doua / trei taburi pe acelasi registru, lacat FIFO
+  reale, traseul clic -> componenta -> registru -> RPC): **3 fisiere, 88 teste, toate trec** (doua / trei taburi pe acelasi registru, lacat FIFO
   cu anulare, raspunsuri amanate, ordinea inversa, limita de asteptare fara AbortSignal.timeout).
   Logica pura (JWT, ziua in Europe/Bucharest inclusiv schimbarea orei, grila lunii, alegerea perioadei, validarile = regulile serverului, clasificarea
   rezultatelor, registrul intentiei, paginarea keyset) + static: ecranele angajatului fara `.from(` / stocare / fetch / HTML brut / identificatori de
@@ -59,7 +59,7 @@ Nimic aplicat, nicio schimbare de drepturi, niciun deploy, niciun mesaj. F1c (lo
   - PGlite (PostgreSQL 17.5): **42 OK, 0 NU**.
   - PostgreSQL **17.6 real** (Windows, `C:\Users\Public\pgsql\bin`, cluster efemer 127.0.0.1): **42 OK, 0 NU, acoperire completa**.
 - Mutanti (`scripts/portal/f1b_mutanti.mjs`; martorii - teste + proba de contract - trebuie sa treaca, altfel oprire; doar codul de iesire > 0
-  al testelor = prins, procesele nepornite / semnalele = invalide; restaurare verificata pe SHA-256): **45 prinsi din 45** (clasificarea L05,
+  al testelor = prins, procesele nepornite / semnalele = invalide; restaurare verificata pe SHA-256): **52 prinsi din 52** (clasificarea L05,
   registrul si trimiteIntentie, paginarea, ziua RO, validarile, detectarea contului teren, CAS-ul fiecarui ecran, RPC-urile retrase, select *,
   filtrul HR, avertismentul, motivul pasului MP, reasignarea, o cheie gresita prinsa de proba de contract).
 
@@ -120,7 +120,15 @@ registrul are doua parti separate - `in_zbor` (intentia fara rezultat) si `final
 retrimitere veche scrie doar `in_zbor`, finalizarea adauga in lista o singura data pe cheie si goleste `in_zbor` doar pe cheia ei; asteptarea
 lacatului = AbortController + temporizator (cererea neacordata e anulata, fn nu mai ruleaza). Test de ecran jsdom pe componentele reale.
 
-Rest declarat (DECIZIE, acceptat de Jakarinos r2): daca browserul sterge registrul local si nu mai exista nicio copie in memorie (repornire
+| r3 | 81b003bf | NO-GO (0 / 1 / 1) | P1: retrimiterea unei intentii vechi, iesite din lista de 20, o readucea si scotea o intentie mai noua (Y fara confirmare). P2: renuntarea nesalvata (registru plin) era prezentata ca reusita. Restul r2: reparat. |
+
+Corectiile r4: fiecare intentie primeste la creare, sub lacat, un numar de ordine `nr` (contor `seq` persistent in registru, care nu coboara);
+lista `finalizate` pastreaza cele 20 cu `nr` cel mai mare (o intentie veche reconciliata iese chiar ea, nu scoate una mai noua); renuntarea
+deblocheaza formularul doar la un rezultat clar (`renuntareReusita`), altfel intentia ramane pornita si mesajul spune ca renuntarea nu s-a salvat.
+Teste: scenariul exact (K0 evacuata, 20 noi, retry K0, Y cere confirmare), contorul dupa golirea registrului, renuntarea nesalvata (logica + ecran).
+
+Rest declarat (DECIZIE, acceptat de Jakarinos r2 / r3): retentia de 20 de intentii pe formular (o observatie identica cu una iesita normal din
+lista nu mai cere confirmare); daca browserul sterge registrul local si nu mai exista nicio copie in memorie (repornire
 dupa un rezultat necunoscut), o cerere poate fi trimisa din nou cu cheie noua (la concediu serverul o refuza oricum prin suprapunere).
 Fara Web Locks (browser foarte vechi: Chrome < 69, Safari < 15.4) portalul nu trimite; un tab care ramane blocat in
 retea tine lacatul, celalalt asteapta cel mult 30 s si raspunde "ocupat".
