@@ -5,7 +5,7 @@ import { afterEach, it, expect, vi } from 'vitest'
 import PortalObservatii from './PortalObservatii.jsx'
 import PortalConcediu from './PortalConcediu.jsx'
 import { domObligatoriu, monteaza, curataTot } from '../restDecontat/restDecontat.testutil.jsx'
-import { citesteRegistru } from './portalLogica.js'
+import { citesteRegistru, trimiteIntentie } from './portalLogica.js'
 
 afterEach(() => { curataTot() })
 
@@ -160,6 +160,38 @@ domObligatoriu('Portal angajat - formularele (jsdom + react-dom)', () => {
     curataTot()
     const u3 = await monteaza(<PortalObservatii client={f.client} uid="u-test" storage={storage} locks={locks} onBack={() => {}} />)
     expect(u3.text()).not.toContain('Retrimite aceeași observație')
+  })
+
+  // r9 P1: pagina redeschisă recuperează intenția din registru; registrul se deteriorează, renunțarea nu se poate salva, „Înapoi” + redeschidere
+  // -> intenția e tot pe ecran (ambele formulare)
+  async function recuperataDupaRenuntareNesalvata(formular, Componenta, raspunsuri, deschide, butonRenunt, butonRetrimite) {
+    const baza = mem()
+    await trimiteIntentie({ storage: baza, uid: 'u-test', formular, locks: lacate(), apel: async () => RETEA,
+      continut: formular === 'observatie' ? { data: '2026-12-19', tip: 'alta', text: 'x' } : { start: '2027-03-08', sfarsit: '2027-03-12' } })
+    const pagina = { blocat: false, getItem: k => baza.getItem(k), removeItem: k => baza.removeItem(k), setItem(k, v) { if (this.blocat) throw new Error('QuotaExceededError'); baza.setItem(k, v) } }
+    const f = clientFals(raspunsuri)
+    const u = await monteaza(<Componenta client={f.client} uid="u-test" storage={pagina} locks={lacate()} onBack={() => {}} />)
+    await deschide(u)
+    expect(u.text()).toContain(butonRetrimite)
+    baza.setItem('gazpet.portal.intentie.u-test.' + formular, '{deteriorat')
+    pagina.blocat = true
+    u.j.window.confirm = vi.fn(() => true)
+    await u.apasa(u.buton(butonRenunt))
+    await u.pana(() => u.text().includes('Renunțarea nu s-a putut salva'))
+    curataTot()                                                                     // „Înapoi”
+    const u2 = await monteaza(<Componenta client={f.client} uid="u-test" storage={pagina} locks={lacate()} onBack={() => {}} />)
+    await deschide(u2)
+    expect(u2.text()).toContain(butonRetrimite)
+    expect(f.apeluri.filter(a => /_depune$/.test(a[0])).length).toBe(0)
+  }
+  it('Observații (r9 P1): intenția recuperată rămâne pe ecran după renunțarea nesalvată și „Înapoi”', async () => {
+    await recuperataDupaRenuntareNesalvata('observatie', PortalObservatii, { fn_portal_observatie_lista: ok([]) }, async () => {},
+      'Renunț la această observație', 'Retrimite aceeași observație')
+  })
+  it('Concediu (r9 P1): intenția recuperată rămâne pe ecran după renunțarea nesalvată și „Înapoi”', async () => {
+    await recuperataDupaRenuntareNesalvata('concediu', PortalConcediu,
+      { fn_portal_concediu_sold: ok([{ an: 2026, drept_zile: 21, zile_luate: 3, zile_in_curs: 0, zile_ramase: 18 }]), fn_portal_concediu_lista: ok([]) },
+      async u => { await u.pana(() => u.text().includes('Retrimite aceeași cerere')) }, 'Renunț la această cerere', 'Retrimite aceeași cerere')
   })
 
   // r4 P2: registrul deteriorat care nu se poate șterge -> formularul rămâne blocat cu mesaj, în ambele formulare

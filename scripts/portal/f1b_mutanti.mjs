@@ -28,7 +28,12 @@ const M = [
   ['src/portal/portalLogica.js', 'if (!scrieRegistru(storage, uid, formular, { gen, in_zbor: intentie, finalizate: reg.finalizate, recuperate: reg.recuperate, seq })) return { stare: \'fara_registru\', intentie }', 'if (!scrieRegistru(storage, uid, formular, { gen, in_zbor: intentie, finalizate: [], recuperate: reg.recuperate, seq })) return { stare: \'fara_registru\', intentie }', 'scrierea intenției șterge finalizatele (r2 P1-2)'],
   ['src/portal/portalLogica.js', 'if (!scrieRegistru(storage, uid, formular, { gen, in_zbor: intentie, finalizate: reg.finalizate, recuperate: reg.recuperate, seq })) return { stare: \'fara_registru\', intentie }', 'scrieRegistru(storage, uid, formular, { gen, in_zbor: intentie, finalizate: reg.finalizate, recuperate: reg.recuperate, seq })', 'trimitere fără registrul verificat'],
   // depozitul paginii și salvarea locală a rezultatului dovedit (Jakarinos r8)
-  ['src/portal/portalLogica.js', 'if (p?.dovedit && p.intentie.cheie === peEcran.cheie) {', 'if (false) {', 'rezultatul dovedit retrimis la server (r8 P2)'],
+  ['src/portal/portalLogica.js', 'if (peEcran && p?.dovedit && p.intentie.cheie === peEcran.cheie) {', 'if (false) {', 'rezultatul dovedit retrimis la server (r8 P2)'],
+  // intenția recuperată / afișată reținută în depozit (Jakarinos r9 P1)
+  ['src/portal/portalLogica.js', '  if (reg.in_zbor) retinePeEcran(storage, uid, formular, reg.in_zbor)\n', '', 'intenția recuperată la deschidere nu e reținută (r9 P1)'],
+  ['src/portal/portalLogica.js', '  retinePeEcran(storage, uid, formular, intentie)\n  return subLacat', '  return subLacat', 'renunțarea nu reține intenția înainte de operație (r9 P1)'],
+  ['src/portal/portalLogica.js', "    if (!peEcran && p) return { stare: 'blocat', intentie: p.intentie }\n", '', 'cerere nouă peste intenția păstrată de pagină'],
+  ['src/portal/portalLogica.js', '    if (peEcran) retinePeEcran(storage, uid, formular, peEcran)\n', '', 'retrimiterea nu reține intenția înainte de operație'],
   ['src/portal/portalLogica.js', '  if (p) return p.intentie\n', '', 'redeschiderea ignoră intenția păstrată de pagină (r8 P1)'],
   ['src/portal/portalLogica.js', '  if (ramaneIntentia(r)) m.set(', '  if (false) m.set(', 'intenția de pe ecran nu e păstrată la navigare (r8 P1)'],
   ['src/portal/portalLogica.js', "  else if (['gata', 'refuz', 'renuntata'].includes(r?.stare) && m.get(k)?.intentie?.cheie === r.intentie?.cheie) m.delete(k)\n", '', 'intenția salvată rămâne în depozit'],

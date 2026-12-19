@@ -351,6 +351,14 @@ const DEPOZIT = new WeakMap()
 const cheieDepozit = (uid, formular) => `${uid}|${formular}`
 const depozit = storage => { let m = DEPOZIT.get(storage); if (!m) { m = new Map(); DEPOZIT.set(storage, m) } return m }
 export function intentiePastrata(storage, uid, formular) { return (storage && uid && depozit(storage).get(cheieDepozit(uid, formular))) || null }
+// Reține în depozit intenția pe care ecranul o arată (recuperată la deschidere, retrimisă, la renunțare), înainte de operație: dacă
+// operația eșuează și formularul e demontat, intenția nu se pierde (Jakarinos r9 P1). Rezultatul dovedit se păstrează pe aceeași cheie.
+export function retinePeEcran(storage, uid, formular, intentie) {
+  if (!storage || !uid || !intrareValida(intentie)) return
+  const m = depozit(storage), k = cheieDepozit(uid, formular), v = m.get(k)
+  if (v?.intentie?.cheie === intentie.cheie) return
+  m.set(k, { intentie, dovedit: null })
+}
 function tinePeEcran(storage, uid, formular, r) {
   if (!storage || !uid) return
   const m = depozit(storage), k = cheieDepozit(uid, formular)
@@ -361,6 +369,7 @@ function tinePeEcran(storage, uid, formular, r) {
 export async function trimiteIntentie({ storage, uid, formular, continut, peEcran = null, confirmIdentica = false, apel,
   locks = globalThis.navigator?.locks, cheieNoua = uuidNou, genNoua = uuidNou, asteptareMs = ASTEPTARE_LACAT_MS }) {
   return subLacat(locks, uid, formular, async () => {
+    if (peEcran) retinePeEcran(storage, uid, formular, peEcran)
     const r = await trimiteSubLacat({ storage, uid, formular, continut, peEcran, confirmIdentica, apel, cheieNoua, genNoua })
     tinePeEcran(storage, uid, formular, r)
     return r
@@ -369,8 +378,10 @@ export async function trimiteIntentie({ storage, uid, formular, continut, peEcra
 async function trimiteSubLacat({ storage, uid, formular, continut, peEcran, confirmIdentica, apel, cheieNoua, genNoua }) {
   {
     // rezultat deja dovedit de server, nesalvat local: se reîncearcă DOAR salvarea (niciun apel la server)
-    const p = peEcran ? intentiePastrata(storage, uid, formular) : null
-    if (p?.dovedit && p.intentie.cheie === peEcran.cheie) {
+    const p = intentiePastrata(storage, uid, formular)
+    // fără intenția de pe ecran, o cerere NOUĂ nu pornește cât pagina ține încă o intenție nelămurită a formularului
+    if (!peEcran && p) return { stare: 'blocat', intentie: p.intentie }
+    if (peEcran && p?.dovedit && p.intentie.cheie === peEcran.cheie) {
       const salvat = finalizeazaIntentie(storage, uid, formular, p.intentie, new Date(), genNoua)
       return { stare: salvat ? p.dovedit.stare : p.dovedit.stare + '_nesalvat', intentie: p.intentie, res: p.dovedit.res, doarSalvare: true }
     }
@@ -413,6 +424,7 @@ async function trimiteSubLacat({ storage, uid, formular, continut, peEcran, conf
 // pe ecran nu are forma cerută), 'fara_lacat' / 'ocupat'. Doar 'renuntata' / 'sters_corupt' deblochează formularul.
 export async function renuntaIntentie({ storage, uid, formular, intentie, locks = globalThis.navigator?.locks, genNoua = uuidNou,
   asteptareMs = ASTEPTARE_LACAT_MS, acum = new Date() }) {
+  retinePeEcran(storage, uid, formular, intentie)
   return subLacat(locks, uid, formular, async () => {
     const reg = citesteRegistru(storage, uid, formular)
     // registrul deteriorat: se șterge și se VERIFICĂ lipsa lui (Jakarinos r4 P2); altfel = fara_registru (formularul rămâne blocat, cu mesaj)
@@ -467,7 +479,10 @@ export function intentieDeschisa(storage, uid, formular) {
   const p = intentiePastrata(storage, uid, formular)
   if (p) return p.intentie
   const reg = citesteRegistru(storage, uid, formular)
-  return reg.corupt ? { corupt: true } : (reg.in_zbor || null)
+  if (reg.corupt) return { corupt: true }
+  // intenția recuperată din registru intră în depozit chiar acum (o pierdere ulterioară a registrului nu o mai poate șterge, r9 P1)
+  if (reg.in_zbor) retinePeEcran(storage, uid, formular, reg.in_zbor)
+  return reg.in_zbor || null
 }
 
 // ── Paginare keyset (L23) ─────────────────────────────────────────────────────────────────────────────────────────────────────────
