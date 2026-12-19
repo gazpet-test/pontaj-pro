@@ -198,6 +198,168 @@ export function paginaUrmatoare(links, curent, origine) {
   return { ok: true, url: u.href }
 }
 
+// ── răspunsul XML (ISO 15143-3 / AEMP 2.0) — 19.12.2026: din edge-ul Supabase FleetLink răspunde text/xml deși cererea are
+// „Accept: application/json” (de pe server, același antet dă JSON). JSON rămâne calea principală; XML-ul se citește doar dacă JSON-ul nu se
+// poate citi. Parser propriu, fără dependențe: elemente, atribute, text, CDATA, entitățile XML de bază și numerice; prefixele de namespace se
+// ignoră. DOCTYPE / ENTITY / instrucțiuni de procesare (în afara declarației) = refuz (fără entități externe). Limite: adâncime, noduri.
+export const LIMITE_XML = Object.freeze({ adancime: 32, noduri: 200000, atributePeElement: 64, nsPeElement: 16 })
+const NS_XML = 'http://www.w3.org/XML/1998/namespace'
+export const NS_ISO = 'http://standards.iso.org/iso/15143/-3'
+const ENT = Object.freeze({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" })
+const areEnt = k => Object.prototype.hasOwnProperty.call(ENT, k)
+function decodeazaEnt(t) {
+  // strict: orice „&” care nu începe o referință cunoscută (cele 5 de bază sau numerică validă) = refuz (nu se lasă ca text)
+  return t.replace(/&(#x[0-9a-fA-F]{1,6};|#[0-9]{1,7};|[A-Za-z][A-Za-z0-9]{0,15};)?/g, (m, e) => {
+    if (!e) throw new Error('xml: & fara referinta')
+    const r = e.slice(0, -1)
+    if (r[0] === '#') {
+      const n = r[1] === 'x' ? parseInt(r.slice(2), 16) : parseInt(r.slice(1), 10)
+      if (!(n > 0 && n <= 0x10ffff) || (n >= 0xd800 && n <= 0xdfff)) throw new Error('xml: referinta numerica invalida')
+      return String.fromCodePoint(n)
+    }
+    if (!areEnt(r)) throw new Error('xml: entitate necunoscuta')
+    return ENT[r]
+  })
+}
+// sfârșitul tagului: primul „>” în afara ghilimelelor (r1: „>” în valoarea unui atribut nu închide tagul)
+function sfarsitTag(s, de) {
+  let q = null
+  for (let k = de; k < s.length; k++) {
+    const c = s[k]
+    if (q) { if (c === q) q = null } else if (c === '"' || c === "'") q = c; else if (c === '>') return k
+  }
+  return -1
+}
+// text → arbore { nume (local), ns (URI sau ''), atr: {local: valoare} (doar atributele fără prefix sau din NS_ISO), copii, text } sau aruncă.
+// r1: namespace-uri rezolvate (xmlns / xmlns:p pe fiecare element, moștenite); închiderea se compară pe numele CALIFICAT; atribute duplicate =
+// refuz; prefix nedeclarat = refuz.
+export function parseazaXml(text) {
+  const s = String(text)
+  let i = 0, noduri = 0
+  const stiva = [], rad = { nume: null, ns: '', atr: {}, copii: [], text: '', q: null, nsMap: Object.assign(Object.create(null), { '': '', xml: NS_XML }) }
+  let crt = rad
+  if (s.charCodeAt(0) === 0xfeff) i = 1
+  while (i < s.length) {
+    const lt = s.indexOf('<', i)
+    if (lt < 0) { crt.text += decodeazaEnt(s.slice(i)); break }
+    if (lt > i) crt.text += decodeazaEnt(s.slice(i, lt))
+    if (s.startsWith('<?', lt)) {
+      const e = s.indexOf('?>', lt); if (e < 0) throw new Error('xml: ?> lipsa')
+      if (!/^<\?xml[\s?]/.test(s.slice(lt, lt + 6)) || lt !== (s.charCodeAt(0) === 0xfeff ? 1 : 0)) throw new Error('xml: instructiune de procesare')
+      i = e + 2; continue
+    }
+    if (s.startsWith('<!--', lt)) {
+      const e = s.indexOf('-->', lt + 4); if (e < 0) throw new Error('xml: comentariu neinchis')
+      if (s.slice(lt + 4, e).includes('--') || s[e - 1] === '-') throw new Error('xml: -- in comentariu')
+      i = e + 3; continue
+    }
+    if (s.startsWith('<![CDATA[', lt)) {
+      if (crt === rad) throw new Error('xml: CDATA in afara radacinii')
+      const e = s.indexOf(']]>', lt + 9); if (e < 0) throw new Error('xml: CDATA neinchis'); crt.text += s.slice(lt + 9, e); i = e + 3; continue
+    }
+    if (s.startsWith('<!', lt)) throw new Error('xml: DOCTYPE / declaratie refuzata')
+    const gt = sfarsitTag(s, lt + 1); if (gt < 0) throw new Error('xml: > lipsa')
+    let tag = s.slice(lt + 1, gt)
+    if (tag[0] === '/') {
+      const q = tag.slice(1).trim()
+      if (!stiva.length || crt.q !== q) throw new Error('xml: inchidere nepotrivita')
+      crt = stiva.pop(); i = gt + 1; continue
+    }
+    const gol = tag.endsWith('/'); if (gol) tag = tag.slice(0, -1)
+    const m = /^([A-Za-z_][\w.-]*(?::[A-Za-z_][\w.-]*)?)([\s\S]*)$/.exec(tag); if (!m) throw new Error('xml: element invalid')
+    const reA = /\s+([A-Za-z_][\w.-]*(?::[A-Za-z_][\w.-]*)?)\s*=\s*("([^"<]*)"|'([^'<]*)')/y
+    const rest = m[2], brute = [], vazuteBrute = new Set()
+    let pos = 0, nrNs = 0
+    for (;;) {
+      if (/^\s*$/.test(rest.slice(pos))) break
+      reA.lastIndex = pos; const a = reA.exec(rest); if (!a) throw new Error('xml: atribut invalid')
+      // r2: Set (fără cost pătratic) + limite pe element
+      if (vazuteBrute.has(a[1])) throw new Error('xml: atribut duplicat')
+      vazuteBrute.add(a[1])
+      if (brute.length >= LIMITE_XML.atributePeElement) throw new Error('xml: prea multe atribute')
+      if ((a[1] === 'xmlns' || a[1].startsWith('xmlns:')) && ++nrNs > LIMITE_XML.nsPeElement) throw new Error('xml: prea multe declaratii xmlns')
+      brute.push([a[1], decodeazaEnt(a[3] ?? a[4])]); pos = reA.lastIndex
+    }
+    const nsMap = Object.assign(Object.create(null), crt.nsMap)
+    for (const [n, v] of brute) {
+      if (n === 'xmlns') nsMap[''] = v
+      else if (n.startsWith('xmlns:')) { const pr = n.slice(6); if (pr === 'xml' || pr === 'xmlns') throw new Error('xml: prefix rezervat redeclarat'); nsMap[pr] = v }
+    }
+    const rez = q => { const k = q.indexOf(':'); const pr = k < 0 ? '' : q.slice(0, k); if (!(pr in nsMap)) throw new Error('xml: prefix nedeclarat'); return { ns: nsMap[pr], local: k < 0 ? q : q.slice(k + 1) } }
+    const en = rez(m[1])
+    // r2: unicitatea pe numele EXTINS pentru TOATE atributele, înaintea filtrării; apoi doar cele fără namespace sau din NS_ISO
+    const atr = {}, extinse = new Set()
+    for (const [n, v] of brute) {
+      if (n === 'xmlns' || n.startsWith('xmlns:')) continue
+      const k = n.indexOf(':'), local = k < 0 ? n : n.slice(k + 1), ns = k < 0 ? '' : rez(n).ns
+      const cheie = ns + '\u0000' + local
+      if (extinse.has(cheie)) throw new Error('xml: atribut duplicat dupa namespace')
+      extinse.add(cheie)
+      if (ns && ns !== NS_ISO) continue
+      if (Object.prototype.hasOwnProperty.call(atr, local)) throw new Error('xml: atribut duplicat dupa namespace')
+      atr[local] = v
+    }
+    if (++noduri > LIMITE_XML.noduri) throw new Error('xml: prea multe noduri')
+    const el = { nume: en.local, ns: en.ns, atr, copii: [], text: '', q: m[1], nsMap }
+    if (crt === rad && rad.copii.length) throw new Error('xml: radacina')
+    crt.copii.push(el)
+    if (!gol) { if (stiva.length >= LIMITE_XML.adancime) throw new Error('xml: prea adanc'); stiva.push(crt); crt = el }
+    i = gt + 1
+  }
+  if (stiva.length) throw new Error('xml: elemente neinchise')
+  if (rad.copii.length !== 1 || rad.text.trim()) throw new Error('xml: radacina')
+  return rad.copii[0]
+}
+// doar elementele FleetLink: namespace-ul ISO 15143-3 sau fără namespace (r1: un element din alt namespace nu e confundat cu un câmp)
+const alNostru = el => el.ns === NS_ISO || el.ns === ''
+const toti = (el, n) => el.copii.filter(c => c.nume === n && alNostru(c))
+// exact UN element cu numele dat; 0 → null; mai multe → 'ambiguu'
+const unic = (el, n) => { const t = toti(el, n); return t.length === 0 ? null : t.length === 1 ? t[0] : 'ambiguu' }
+// r2: un câmp scalar (serie / Hour / rel / href) trebuie să fie FRUNZĂ: cu elemente copil = 'ambiguu' (textul din jurul lor nu se lipește)
+const textEl = el => (el && el !== 'ambiguu' && el.copii.length === 0 ? el.text.trim() : null)
+const frunza = el => el && el !== 'ambiguu' && el.copii.length === 0
+// arbore Fleet (ISO 15143-3) → aceeași formă ca JSON-ul extins ({ Fleet: { Links: [{rel, href}], Equipment: [{ <serie>: { … } }] } }).
+// r1: orice ambiguitate în utilaj (mai multe EquipmentHeader / SerialNumber / CumulativeOperatingHours / Hour) = utilajul INVALID (element gol,
+// numărat de extrageCitiri), nu o citire aleasă; la fel lipsa seriei. Celelalte câmpuri = obiecte goale (doar numele contează, ca la JSON).
+export function fleetDinXml(rad) {
+  if (rad.nume !== 'Fleet' || !alNostru(rad)) return null
+  // r2: o legătură ambiguă (rel / href duplicate sau cu copii, ori lipsă) NU devine „fără next” (ar opri paginarea cu succes): eroare
+  // r3: valoarea vine dintr-o SINGURĂ sursă — element copil frunză SAU atribut pe Links (ambele / niciuna = ambiguu); goală = ambiguu
+  const valLink = (l, n) => {
+    const el = unic(l, n), are = Object.prototype.hasOwnProperty.call(l.atr, n)
+    if (el === 'ambiguu' || (el && are) || (!el && !are)) throw new Error('xml: legatura ambigua')
+    if (el && !frunza(el)) throw new Error('xml: legatura ambigua')
+    const v = el ? textEl(el) : String(l.atr[n]).trim()
+    if (!v) throw new Error('xml: legatura goala')
+    return v
+  }
+  const links = toti(rad, 'Links').map(l => ({ rel: valLink(l, 'rel'), href: valLink(l, 'href') }))
+  const echip = toti(rad, 'Equipment').map(eq => {
+    const hdr = unic(eq, 'EquipmentHeader')
+    if (!hdr || hdr === 'ambiguu') return {}
+    const sn = unic(hdr, 'SerialNumber')
+    if (!frunza(sn)) return {}
+    const serie = textEl(sn); if (!serie) return {}
+    const coh = unic(eq, 'CumulativeOperatingHours')
+    if (coh === 'ambiguu') return {}
+    const v = {}
+    if (coh) {
+      const h = unic(coh, 'Hour'); if (h && !frunza(h)) return {}
+      v.CumulativeOperatingHours = { datetime: coh.atr.datetime ?? null, Hour: textEl(h) }
+    }
+    for (const c of eq.copii) if (alNostru(c) && c.nume !== 'EquipmentHeader' && c.nume !== 'CumulativeOperatingHours') v[c.nume] = {}
+    return { [serie]: v }
+  })
+  return { Fleet: { version: rad.atr.version ?? null, snapshotTime: rad.atr.snapshotTime ?? null, Links: links, Equipment: echip } }
+}
+// JSON întâi; dacă nu e JSON și arată a XML (tip xml sau începe cu „<”), XML-ul ISO 15143-3. null = de neînțeles.
+export function citesteCorpFleet(text, ct) {
+  try { return { j: JSON.parse(text), format: 'json' } } catch (_) { /* nu e JSON */ }
+  const t = String(text).replace(/^\uFEFF/, '').trimStart()
+  if (!(t.startsWith('<') || /xml/i.test(ct || ''))) return null
+  try { const j = fleetDinXml(parseazaXml(t)); return j ? { j, format: 'xml' } : null } catch (_) { return null }
+}
+
 // ── flota: TOATE paginile, prima = <endpoint>/1 ──
 export async function citesteFlota(cfg, token, d) {
   let url = cfg.endpoint + '/1'
@@ -213,8 +375,9 @@ export async function citesteFlota(cfg, token, d) {
     if (r.preaMare) return { ok: false, eroare: 'raspuns_invalid', http: r.status, pagini, diagnostic: diagnosticRaspuns(r) }
     if (r.status === 401 || r.status === 403) return { ok: false, eroare: 'flota_refuzata', http: r.status, pagini }
     if (r.status < 200 || r.status > 299) return { ok: false, eroare: 'flota_indisponibila', http: r.status, pagini }
-    let j
-    try { j = JSON.parse(r.text) } catch (_) { return { ok: false, eroare: 'raspuns_invalid', http: r.status, pagini, diagnostic: diagnosticRaspuns(r) } }
+    const cit = citesteCorpFleet(r.text, r.ct)
+    if (!cit) return { ok: false, eroare: 'raspuns_invalid', http: r.status, pagini, diagnostic: diagnosticRaspuns(r) }
+    const j = cit.j
     const fleet = esteObiect(j) ? j.Fleet : null
     if (!esteObiect(fleet)) return { ok: false, eroare: 'raspuns_invalid', http: r.status, pagini, diagnostic: diagnosticRaspuns(r) }
     const eq = fleet.Equipment
