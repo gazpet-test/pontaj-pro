@@ -1,5 +1,45 @@
 import { describe, it, expect } from 'vitest'
-import { textSursaKmOre, incarcaKmOreBord, descrieCitireBord } from './kmOreBord.js'
+import { textSursaKmOre, incarcaKmOreBord, descrieCitireBord, regulaBordActiva, campuriAjustare, salveazaAjustareKmOre } from './kmOreBord.js'
+
+// client fals pentru scrieri: înregistrează operațiile, poate da eroare pe un tabel
+const clientScrieri = ({ eroareLa = null, sonda = { error: null } } = {}) => {
+  const ops = []
+  return {
+    ops,
+    from: (t) => ({
+      select: () => ({ limit: async () => { ops.push(['sonda', t]); return sonda } }),
+      insert: async (row) => { ops.push(['insert', t, row]); return { error: eroareLa === t ? { message: 'refuz' } : null } },
+      update: (row) => ({ eq: async (c, v) => { ops.push(['update', t, row, v]); return { error: eroareLa === t ? { message: 'refuz' } : null } } }),
+    }),
+  }
+}
+
+describe('ajustarea manuală (Jakarinos r2)', () => {
+  it('regulaBordActiva: view prezent = true, PGRST205 = false, altă eroare = aruncă', async () => {
+    expect(await regulaBordActiva(clientScrieri())).toBe(true)
+    expect(await regulaBordActiva(clientScrieri({ sonda: { error: { code: 'PGRST205' } } }))).toBe(false)
+    await expect(regulaBordActiva(clientScrieri({ sonda: { error: { code: '57014', message: 'timeout' } } }))).rejects.toThrow('timeout')
+  })
+  it('campuriAjustare: în regula nouă valoarea egală cu km_actuali e tot o citire; în cea veche nu', () => {
+    expect(campuriAjustare({ kmNou: '250000', oreNou: '', kmCurent: 250000, oreCurent: 10 }, true)).toEqual({ kmModificat: true, oreModificat: false })
+    expect(campuriAjustare({ kmNou: '250000', oreNou: '', kmCurent: 250000, oreCurent: 10 }, false)).toEqual({ kmModificat: false, oreModificat: false })
+    expect(campuriAjustare({ kmNou: 0, oreNou: null, kmCurent: 5, oreCurent: null }, false)).toEqual({ kmModificat: true, oreModificat: false })
+  })
+  it('regula nouă: DOAR insert în jurnal (trigger-ul scrie activul), niciun UPDATE', async () => {
+    const c = clientScrieri()
+    await salveazaAjustareKmOre(c, { activId: 7, km: 250000, kmVechi: 250000, motiv: 'm' }, true)
+    expect(c.ops).toEqual([['insert', 'logistica_active_km_ore_ajustari', { activ_id: 7, km_vechi: 250000, km_nou: 250000, ore_vechi: null, ore_nou: null, motiv: 'm', created_by: null }]])
+  })
+  it('regula veche: insert + update ca înainte; eroarea la jurnal oprește tot', async () => {
+    const c = clientScrieri()
+    await salveazaAjustareKmOre(c, { activId: 7, ore: 100, oreVechi: 90 }, false)
+    expect(c.ops.map(o => o[0])).toEqual(['insert', 'update'])
+    expect(c.ops[1][2]).toEqual({ ore_functionare_actuale: 100 })
+    const c2 = clientScrieri({ eroareLa: 'logistica_active_km_ore_ajustari' })
+    await expect(salveazaAjustareKmOre(c2, { activId: 7, km: 1 }, false)).rejects.toMatchObject({ message: 'refuz' })
+    expect(c2.ops.map(o => o[0])).toEqual(['insert'])
+  })
+})
 
 // client fals ca supabase-js: from().select().eq() → { data, error }
 const client = (rasp) => {

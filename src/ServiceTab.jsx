@@ -22,7 +22,7 @@ import jsPDF from 'jspdf'
 import html2canvas from 'html2canvas'
 import { calcUrmService, urmServiceLevel, urmServiceColor, acopeririScadente, scadenteDinDate, incarcaDateService, aziBucuresti, PRAG_ZILE, PRAG_KM, PRAG_ORE } from './lib/service.js'
 import { PRAG_CITIRI, MAX_ORE, MAX_KM, verificaCitire, incarcaSurseMaxime, stabilesteSursa, textSursa, descrieSursa, confirmaAjustareManuala } from './lib/citiriBord.js'
-import { incarcaKmOreBord, textSursaKmOre } from './lib/kmOreBord.js'
+import { incarcaKmOreBord, textSursaKmOre, regulaBordActiva, campuriAjustare, salveazaAjustareKmOre } from './lib/kmOreBord.js'
 import PieseCatalogSection from './PieseCatalogSection.jsx'
 import ImportFiseServiceModal from './ImportFiseServiceModal.jsx'
 import PiesePozeSection from './PiesePozeSection.jsx'  // 08.09.2026: piese schimbate — serie + poze per activ
@@ -1029,9 +1029,15 @@ function DetailFisaModal({ canDelete, fisaId, canEdit, onClose, onSaved, showToa
     const oreCurent = a.ore_functionare_actuale != null ? Number(a.ore_functionare_actuale) : null
     const kmNouNum = kmActivNou !== '' ? Number(kmActivNou) : null
     const oreNouNum = oreActivNou !== '' ? Number(oreActivNou) : null
-    
-    const kmModificat = kmNouNum !== null && kmNouNum !== kmCurent
-    const oreModificat = oreNouNum !== null && oreNouNum !== oreCurent
+
+    // 20270306a: ce regulă e activă pe server (view-ul nou există?); fără răspuns sigur nu salvăm (L18)
+    let regulaBord
+    try {
+      regulaBord = await regulaBordActiva(supabase)
+    } catch (e) {
+      showToast(`Nu am putut verifica regula km / ore: ${e.message || e}`, 'error'); return
+    }
+    const { kmModificat, oreModificat } = campuriAjustare({ kmNou: kmNouNum, oreNou: oreNouNum, kmCurent, oreCurent }, regulaBord)
     if (!kmModificat && !oreModificat) {
       showToast('Introdu cel puțin o valoare nouă diferită de cea curentă', 'warn'); return
     }
@@ -1059,24 +1065,15 @@ function DetailFisaModal({ canDelete, fisaId, canEdit, onClose, onSaved, showToa
     try {
       const { data: { user } } = await supabase.auth.getUser()
       
-      const auditPayload = {
-        activ_id: fisa.activ_id,
-        km_vechi: kmModificat ? kmCurent : null,
-        km_nou: kmModificat ? kmNouNum : null,
-        ore_vechi: oreModificat ? oreCurent : null,
-        ore_nou: oreModificat ? oreNouNum : null,
+      // regula nouă: doar jurnalul (trigger-ul scrie activul atomic); regula veche: jurnal + activ, ca înainte
+      await salveazaAjustareKmOre(supabase, {
+        activId: fisa.activ_id,
+        km: kmModificat ? kmNouNum : null, kmVechi: kmCurent,
+        ore: oreModificat ? oreNouNum : null, oreVechi: oreCurent,
         motiv: motivAjustActiv.trim() ? `[Din fișă #${fisa.id}] ${motivAjustActiv.trim()}` : `[Din fișă #${fisa.id}]`,
-        created_by: user?.id || null,
-      }
-      const { error: auditErr } = await supabase.from('logistica_active_km_ore_ajustari').insert(auditPayload)
-      if (auditErr) throw auditErr
-      
-      const updatePayload = {}
-      if (kmModificat) updatePayload.km_actuali = kmNouNum
-      if (oreModificat) updatePayload.ore_functionare_actuale = oreNouNum
-      const { error: updErr } = await supabase.from('logistica_active').update(updatePayload).eq('id', fisa.activ_id)
-      if (updErr) throw updErr
-      
+        createdBy: user?.id || null,
+      }, regulaBord)
+
       showToast('✓ Km/ore activ ajustate (audit salvat)', 'success')
       setKmActivNou(''); setOreActivNou(''); setMotivAjustActiv('')
       setShowAjustAct(false)
@@ -1085,7 +1082,9 @@ function DetailFisaModal({ canDelete, fisaId, canEdit, onClose, onSaved, showToa
       onSaved?.()
     } catch (e) {
       console.error('Eroare ajustare km/ore activ:', e)
-      showToast(`Eroare: ${e.message || 'unknown'}`, 'error')
+      showToast(`Eroare: ${e.message || 'unknown'}. Verifică istoricul ajustărilor înainte să reîncerci.`, 'error')
+      // starea reală se recitește oricum (o eroare de rețea nu dovedește că nu s-a salvat, L05)
+      try { await loadAll() } catch { /* se vede la următoarea deschidere */ }
     }
     setSavingAjustActiv(false)
   }

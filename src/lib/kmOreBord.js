@@ -44,6 +44,40 @@ export function textSursaKmOre(rand, tip) {
   return t + deVerificat
 }
 
+// ─── Ajustarea manuală (Logistică și fișa de service) ───────────────────────────────────────────────────────────────
+// Regula activă pe server: true = 20270306a aplicată (view-ul există), false = nu; altă eroare = aruncă (apelantul NU salvează).
+export async function regulaBordActiva(client) {
+  const { error } = await client.from('v_active_km_ore_bord').select('activ_id').limit(1)
+  if (!error) return true
+  if (LIPSA.has(error.code)) return false
+  throw new Error(error.message || String(error))
+}
+
+// Ce câmpuri se ajustează. Regula veche: doar valorile diferite de cele de pe activ. Regula nouă: orice valoare introdusă e o
+// citire de bord (poate fi egală cu km_actuali și totuși să schimbe valoarea afișată, ex. când aceasta vine din maximul surselor).
+export function campuriAjustare({ kmNou, oreNou, kmCurent, oreCurent }, regulaBord) {
+  const km = nr(kmNou), ore = nr(oreNou)
+  return {
+    kmModificat: km != null && (regulaBord || km !== nr(kmCurent)),
+    oreModificat: ore != null && (regulaBord || ore !== nr(oreCurent)),
+  }
+}
+
+// Salvarea. Regula nouă: DOAR rândul din jurnal — trigger-ul din BD scrie activul în aceeași instrucțiune (atomic); un al doilea
+// UPDATE ar putea rescrie ajustarea mai nouă a altcuiva. Regula veche: jurnal + UPDATE, ca înainte. Erorile se aruncă.
+export async function salveazaAjustareKmOre(client, { activId, km = null, ore = null, kmVechi = null, oreVechi = null, motiv = null, createdBy = null }, regulaBord) {
+  const { error: e1 } = await client.from('logistica_active_km_ore_ajustari').insert({
+    activ_id: activId, km_vechi: km != null ? kmVechi : null, km_nou: km, ore_vechi: ore != null ? oreVechi : null, ore_nou: ore, motiv, created_by: createdBy,
+  })
+  if (e1) throw e1
+  if (regulaBord) return
+  const upd = {}
+  if (km != null) upd.km_actuali = km
+  if (ore != null) upd.ore_functionare_actuale = ore
+  const { error: e2 } = await client.from('logistica_active').update(upd).eq('id', activId)
+  if (e2) throw e2
+}
+
 // Citește rândurile unui activ. Întoarce { km, ore, lipsa: bool, eroare: string|null }.
 export async function incarcaKmOreBord(client, activId) {
   const id = Number(activId)
