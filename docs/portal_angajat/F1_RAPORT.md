@@ -151,3 +151,12 @@ Fisiere: migrarile + revenirile de mai sus; `supabase/tests/20270305a_portal_f1a
 Ce mentioneaza Jakarinos in toate rundele ca ramas (nu defecte): derogarile din sectiunea 3 (de confirmat ca decizii de produs), rebazarea peste
 securizarea reala 20270304a, rularea scriptului PG17 (23 de scenarii) si proba pe clona prin runner (cu consolidarea reala).
 Brief-urile si raspunsurile: `paw-data/brief/rocky_f1a_jak_r1..r7.md`, `paw-data/out/rocky_f1a_jak_r1..r7.log`.
+
+## Rebazare peste 20270304a (APLICATA pe productie la 19.12.2026) - sesiunea Portal angajat, 19.12
+
+Rocky a scris F1a pe un inlocuitor al securizarii (`supabase/tests/20270305a_portal_f1a_securizare_standin.sql`). Securizarea reala (PR #1451, migrarea `20270304a`) e acum pe `main` si in productie. Schimbari la rebazare (SQL ASCII, aceeasi forma a migrarii):
+- **Preflight `C_MD5_ESTE_HR`**: `a5353227ea48174a643ef0ec9ab356fc` (corpul real, citit pe productie; celelalte 4 md5-uri, poarta E1 si `v_hr_sold_co` au fost recitite pe productie si coincid).
+- **Forma politicii** `hr_cereri_sel_hr` asteptata de preflight = cea reala: `hr_cereri_sel_hr:r:( SELECT fn_concediu_este_hr() AS fn_concediu_este_hr):`.
+- **Jurnalul securizarii**: constrangerea reala `ck_hccj_actiune` accepta doar cele 9 actiuni ale securizarii; RPC-urile F1 scriu `f1_*` (`f1_portal_depune`, `f1_mp_<decizie>`, `f1_hr_<pas>`, ...) si ar fi esuat cu 23514 pe productie. Migrarea o inlocuieste (cele 9 vechi + `^f1_[a-z_]{1,40}$`), cu preflight pe forma exacta veche si `LOCK` pe jurnal; revenirea o repune exact (revenirea refuza oricum cand exista randuri `f1_`).
+- **Teste**: fixture-ul PG17 aplica acum securizarea REALA (`fixturaPG`); schelet cu fixture-urile functiilor cron (`fn_concediu_consolidare` / `_reconciliere` / `_autogen`); apelurile `fn_concediu_hr_creeaza` din teste primesc un aprobator valid (RPC-ul real il cere); scriptul de concurenta taie CR-ul `psql` de pe Windows.
+- **Rezultate (19.12, PostgreSQL 17.6 / PGlite 0.4)**: proba PGlite `test_portal_f1a_local.mjs` cu securizarea reala: **84 OK, 0 NU**; `scripts/portal/test_f1a_concurenta_pg17.sh` pe un cluster PG17 dispensabil: **123 OK, 0 NU, cod 0** (S1-S18, R1-R4).
