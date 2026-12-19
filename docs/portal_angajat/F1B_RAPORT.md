@@ -46,9 +46,9 @@ Nimic aplicat, nicio schimbare de drepturi, niciun deploy, niciun mesaj. F1c (lo
   pontaj, doar cele 6 RPC-uri cu EXECUTE pentru teren (lista comparata cu GRANT-ul din migrare); fiecare RPC chemat de fisierele F1b exista in migrari
   si primeste exact parametrii semnaturii (obligatoriii inclusi); fiecare decizie / editare trimite starea + versiunea randului de pe ecran;
   TabConcedii nu cheama RPC-urile retrase; fiecare cod de refuz al RPC-urilor si al triggerului are text in ecran.
-- Suita vitest completa: 439 fisiere trec, 58 sarite; 10 picate DE MEDIU (jsdom lipsa, Python fara UTF-8 pe Windows, un timeout sub incarcare,
-  shebang + CRLF in `scripts/noduri_cuplare_import_sql.test.js`). Reluate cu jsdom + `PYTHONIOENCODING=utf-8`: **9/9 fisiere, 178/178 teste trec**
-  (al zecelea = problema cunoscuta CRLF, trece pe CI).
+- Suita vitest completa (head final, cu jsdom + `PYTHONIOENCODING=utf-8`): **504 fisiere trec, 12.472 teste**; 2 picate fara legatura cu F1b:
+  `scripts/noduri_cuplare_import_sql.test.js` (shebang + CRLF pe checkout-ul Windows, problema cunoscuta, trece pe CI) si un test de timp din
+  `src/tv/TvSantier.test.jsx` sub incarcarea suitei (rulat singur: 5/5; F1b nu atinge `src/tv`).
 - **Proba de contract pe PostgreSQL** (`scripts/portal/test_f1b_contract.mjs`; `scripts/portal/test_f1b_contract_pg17.sh` pe cluster efemer):
   fixture-ul F1a + 20270304a + **20270305a + 20270305b aplicate ca runnerul**; fiecare apel REAL din ecrane (functie + exact cheile obiectului
   trimis + rolul ecranului: teren / authenticated) e executat cu notatia pe nume, ca PostgREST, in fluxul complet: depunere -> retrimitere
@@ -188,7 +188,9 @@ Corectia r13: adoptia intentiei dupa `blocat` (pe ecran si in depozit) doar cand
 ecran ramane (si in depozit). Teste jsdom pe ambele formulare: K1 pe ecran, registru pierdut, alt tab porneste K2, Retrimite K1 -> blocat:
 K1 ramane pe ecran si in depozit, si dupa "Inapoi" + redeschidere.
 
-Rest declarat (DECIZIE, acceptat de Jakarinos r2 - r12): retentia de 20 de intentii pe formular (o observatie identica cu una iesita normal din
+| r13 | a4b7f97b | **GO (0 / 0 / 0)** | P1 r12 confirmat reparat; verificare independenta in memorie 24/24. Deciziile de mai jos raman DECIZII, fara impact asupra verdictului. |
+
+Rest declarat (DECIZIE, acceptat de Jakarinos r2 - r13): retentia de 20 de intentii pe formular (o observatie identica cu una iesita normal din
 lista nu mai cere confirmare); daca browserul sterge registrul local si nu mai exista nicio copie in memorie (repornire
 dupa un rezultat necunoscut), o cerere poate fi trimisa din nou cu cheie noua (la concediu serverul o refuza oricum prin suprapunere).
 Fara Web Locks (browser foarte vechi: Chrome < 69, Safari < 15.4) portalul nu trimite; un tab care ramane blocat in
