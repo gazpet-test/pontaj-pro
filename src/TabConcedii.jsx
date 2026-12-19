@@ -12,6 +12,9 @@ import { supabase } from './lib/supabase.js'
 import { jsPDF } from 'jspdf'
 import html2canvas from 'html2canvas'
 import JSZip from 'jszip'
+// Scrierile pe hr_cereri_concediu merg DOAR prin RPC-urile fn_concediu_hr_* (migrarea 20270304a): tabelul nu mai primește scrieri
+// directe de la conturile logate; citirea select('*') rămâne directă (o văd doar HR / owner).
+import { clasificaEroareUpload, mesajConcedii, ceruReincarcare, caleScan, calePdf } from './concediiHr.js'
 
 const G = {
   bg:'#0D1117', surface:'#161B22', card:'#1C2128', card2:'#21262D', text:'#E6EDF3',
@@ -173,10 +176,11 @@ export default function TabConcedii({ profile, employees = [], showToast }) {
       hrNume: profNames[c.semnat_hr_de] || 'Natalia Udrea',
     }
     const blob = await generatePdfBlob(buildCerereHTML(c, emp, aprobNume, semn))
-    const path = `concedii/${c.employee_id}/${c.an}_cerere_${c.id}.pdf`
+    const path = calePdf(c)
     const { error: eUp } = await supabase.storage.from('documente-personal').upload(path, blob, { upsert:true, contentType:'application/pdf' })
     if (eUp) throw eUp
-    await supabase.from('hr_cereri_concediu').update({ pdf_path: path }).eq('id', c.id)
+    const { error: eSet } = await supabase.rpc('fn_concediu_hr_seteaza_fisier', { p_id: c.id, p_camp: 'pdf_path', p_cale: path })
+    if (eSet) throw eSet
     return path
   }
 
@@ -207,21 +211,32 @@ export default function TabConcedii({ profile, employees = [], showToast }) {
     } catch (e) { showToast('Eroare PDF: ' + e.message, 'error') }
   }
 
+  // Refuz al unui RPC: textul pe înțeles; la conflict de stare / cerere dispărută lista de pe ecran e veche → se reîncarcă (L01)
+  const arataEroare = (prefix, e) => {
+    showToast(prefix + mesajConcedii(e), 'error')
+    if (ceruReincarcare(e)) loadAll()
+  }
+
   const semneaza = async (c, rol) => {
     setBusyId(c.id)
     try {
-      const patch = rol === 'mp'
-        ? { status:'aprobata_mp', semnat_mp_de: profile.id, semnat_mp_la: new Date().toISOString() }
-        : { status:'aprobata', semnat_hr_de: profile.id, semnat_hr_la: new Date().toISOString() }
-      const { data, error } = await supabase.from('hr_cereri_concediu').update(patch).eq('id', c.id).select().single()
+      // semnătura = contul logat (auth.uid() în BD); tranziția și CAS-ul pe stare sunt în RPC
+      const { data, error } = await supabase.rpc('fn_concediu_hr_semneaza', { p_id: c.id, p_rol: rol })
       if (error) throw error
       if (rol === 'hr') {
-        const path = await regeneratePdf(data)  // PDF final cu toate semnăturile
-        await copiazaInDosar(data, path)        // 3B → dosarul angajatului
+        // aprobarea e deja salvată; dacă PDF-ul sau copia în dosar nu reușesc, o spunem separat (nu „Eroare” pe aprobare)
+        try {
+          const path = await regeneratePdf(data)  // PDF final cu toate semnăturile (rândul întors de RPC)
+          await copiazaInDosar(data, path)        // 3B → dosarul angajatului
+        } catch (ePdf) {
+          showToast('✅ Aprobată, dar PDF-ul nu s-a generat: ' + mesajConcedii(ePdf) + ' — deschide „📄 PDF” din cerere ca să-l refaci', 'error')
+          loadAll()
+          return
+        }
       }
       showToast(rol === 'mp' ? '🖊️ Semnat — mai trebuie semnătura HR' : '✅ Aprobată + PDF în arhivă și în dosarul angajatului')
       loadAll()
-    } catch (e) { showToast('Eroare: ' + e.message, 'error') }
+    } catch (e) { arataEroare('Eroare: ', e) }
     finally { setBusyId(null) }
   }
 
@@ -230,11 +245,10 @@ export default function TabConcedii({ profile, employees = [], showToast }) {
     if (motiv === null) return
     setBusyId(c.id)
     try {
-      const { error } = await supabase.from('hr_cereri_concediu')
-        .update({ status:'respinsa', motiv_respingere: motiv || null }).eq('id', c.id)
+      const { error } = await supabase.rpc('fn_concediu_hr_respinge', { p_id: c.id, p_motiv: motiv || null })
       if (error) throw error
       showToast('Cerere respinsă'); loadAll()
-    } catch (e) { showToast('Eroare: ' + e.message, 'error') }
+    } catch (e) { arataEroare('Eroare: ', e) }
     finally { setBusyId(null) }
   }
 
@@ -243,13 +257,43 @@ export default function TabConcedii({ profile, employees = [], showToast }) {
     if (!window.confirm(`Ștergi cererea ${emp?.name || '#' + c.employee_id} (${fmtD(c.data_start)}–${fmtD(c.data_sfarsit)})?\n\nAcțiune ireversibilă. PDF-ul din arhivă și copia din dosar se șterg.`)) return
     setBusyId(c.id)
     try {
-      const paths = [c.pdf_path, c.scan_path].filter(Boolean)
-      if (paths.length) await supabase.storage.from('documente-personal').remove(paths)
-      if (c.pdf_path) await supabase.from('hr_documente_personale').update({ deleted_at: new Date().toISOString() }).eq('fisier_path', c.pdf_path)
-      const { error } = await supabase.from('hr_cereri_concediu').delete().eq('id', c.id)
+      // L02: întâi ștergerea în BD (RPC, cu jurnal); fișierele și copia din dosar DOAR după ștergerea confirmată,
+      // pe căile rândului șters întors de server (nu pe copia din ecran)
+      const { data: sters, error } = await supabase.rpc('fn_concediu_hr_sterge', { p_id: c.id })
       if (error) throw error
-      showToast('🗑 Cerere ștearsă'); loadAll()
-    } catch (e) { showToast('Eroare ștergere: ' + e.message, 'error') }
+      const paths = [sters?.pdf_path, sters?.scan_path].filter(Boolean)
+      let restFisiere = null
+      try {
+        if (paths.length) {
+          const { error: eRm } = await supabase.storage.from('documente-personal').remove(paths)
+          if (eRm) throw eRm
+        }
+        if (sters?.pdf_path) {
+          const { error: eDos } = await supabase.from('hr_documente_personale').update({ deleted_at: new Date().toISOString() }).eq('fisier_path', sters.pdf_path)
+          if (eDos) throw eDos
+        }
+      } catch (eF) { restFisiere = eF }
+      if (restFisiere) showToast('🗑 Cerere ștearsă, dar PDF-ul / copia din dosar nu s-au putut șterge: ' + mesajConcedii(restFisiere), 'error')
+      else showToast('🗑 Cerere ștearsă')
+      loadAll()
+    } catch (e) { arataEroare('Eroare ștergere: ', e) }
+    finally { setBusyId(null) }
+  }
+
+  // Reîncercarea urcării scanului unei cereri importate (când urcarea inițială nu a fost confirmată): aceeași cale, apoi legătura în BD
+  const ataseazaScan = async (c, file) => {
+    if (!file) return
+    if (file.type !== 'application/pdf') { showToast('Doar PDF', 'error'); return }
+    if (file.size > 10485760) { showToast('PDF prea mare (max 10MB)', 'error'); return }
+    setBusyId(c.id)
+    try {
+      const path = caleScan(c)
+      const { error: eUp } = await supabase.storage.from('documente-personal').upload(path, file, { upsert:true, contentType:'application/pdf' })
+      if (eUp) throw eUp
+      const { error } = await supabase.rpc('fn_concediu_hr_seteaza_fisier', { p_id: c.id, p_camp: 'scan_path', p_cale: path })
+      if (error) throw error
+      showToast('📎 PDF-ul scanat a fost atașat cererii'); loadAll()
+    } catch (e) { arataEroare('PDF-ul nu a fost atașat (reîncearcă): ', e) }
     finally { setBusyId(null) }
   }
 
@@ -409,6 +453,13 @@ export default function TabConcedii({ profile, employees = [], showToast }) {
                 {potSemnaMp && <button disabled={busyId === c.id} onClick={() => semneaza(c, 'mp')} style={{ ...S.btnS, color:G.orange, borderColor:G.orange + '66' }}>🖊️ Semnează (1/2)</button>}
                 {potSemnaHr && <button disabled={busyId === c.id} onClick={() => semneaza(c, 'hr')} style={{ ...S.btnS, color:G.green, borderColor:G.green + '66' }}>✅ Aprobă (HR)</button>}
                 {(potSemnaMp || potSemnaHr) && <button disabled={busyId === c.id} onClick={() => respinge(c)} style={{ ...S.btnS, color:G.red, borderColor:G.red + '44' }}>❌</button>}
+                {isHR && eScan && !c.scan_path && (
+                  <label title="Încărcarea PDF-ului scanat nu a fost confirmată — reîncearcă" style={{ ...S.btnS, color:G.yellow, borderColor:G.yellow + '66', opacity: busyId === c.id ? 0.5 : 1 }}>
+                    📎 Atașează PDF-ul scanat
+                    <input type="file" accept="application/pdf" disabled={busyId === c.id} style={{ display:'none' }}
+                      onChange={e => { const f = e.target.files?.[0] || null; e.target.value = ''; ataseazaScan(c, f) }} />
+                  </label>
+                )}
                 {potEdita && <button disabled={busyId === c.id} onClick={() => setEditC(c)} style={S.btnS} title="Editează perioada/zilele">✏️</button>}
                 {isHR && <button disabled={busyId === c.id} onClick={() => stergeCerere(c)} style={{ ...S.btnS, color:G.red, borderColor:G.red + '44' }} title="Șterge cererea">🗑</button>}
                 <button onClick={() => openPdf(c)} style={S.btnS}>📄 PDF</button>
@@ -426,9 +477,11 @@ export default function TabConcedii({ profile, employees = [], showToast }) {
       {showNew && <CerereNouaModal employees={employees} rute={rute} soldMap={soldMap} profNames={profNames}
         onClose={() => setShowNew(false)} onSaved={() => { setShowNew(false); loadAll(); showToast('🌴 Cerere depusă!') }} showToast={showToast} />}
       {showImport && <ImportScanModal employees={employees} soldMap={soldMap}
-        onClose={() => setShowImport(false)} onSaved={() => { setShowImport(false); loadAll(); showToast('📥 Cerere scanată importată!') }} showToast={showToast} />}
+        onClose={() => setShowImport(false)} onSaved={() => { setShowImport(false); loadAll(); showToast('📥 Cerere scanată importată!') }}
+        onPartial={msg => { setShowImport(false); loadAll(); showToast(msg, 'error') }} showToast={showToast} />}
       {editC && <EditCerereModal cerere={editC}
-        onClose={() => setEditC(null)} onSaved={() => { setEditC(null); loadAll(); showToast('✏️ Cerere actualizată') }} showToast={showToast} />}
+        onClose={() => setEditC(null)} onSaved={() => { setEditC(null); loadAll(); showToast('✏️ Cerere actualizată') }}
+        onConflict={msg => { setEditC(null); loadAll(); showToast(msg, 'error') }} showToast={showToast} />}
     </div>
   )
 }
@@ -459,13 +512,14 @@ function CerereNouaModal({ employees, rute, soldMap, profNames, onClose, onSaved
     if (!nrZile || nrZile < 1) { showToast('Perioada nu conține zile lucrătoare', 'error'); return }
     setSaving(true)
     try {
-      const { error } = await supabase.from('hr_cereri_concediu').insert({
-        employee_id: parseInt(empId), an, data_start: dataStart, data_sfarsit: dataSfarsit,
-        nr_zile_lucratoare: nrZile, aprobator_id: HR_PROFILE_ID, status:'depusa', sursa:'erp',
+      // anul cererii îl pune BD-ul din data de început; starea „depusă” și sursa „erp” la fel
+      const { error } = await supabase.rpc('fn_concediu_hr_creeaza', {
+        p_employee_id: parseInt(empId), p_data_start: dataStart, p_data_sfarsit: dataSfarsit, p_nr_zile: nrZile,
+        p_sursa: 'erp', p_aprobator: HR_PROFILE_ID, p_observatii: null,
       })
       if (error) throw error
       onSaved()
-    } catch (e) { showToast('Eroare: ' + e.message, 'error') }
+    } catch (e) { showToast('Eroare: ' + mesajConcedii(e), 'error') }
     finally { setSaving(false) }
   }
 
@@ -519,7 +573,7 @@ function CerereNouaModal({ employees, rute, soldMap, profNames, onClose, onSaved
 }
 
 // ─────────── Modal: Import cerere scanată de mână (PDF) ───────────
-function ImportScanModal({ employees, soldMap, onClose, onSaved, showToast }) {
+function ImportScanModal({ employees, soldMap, onClose, onSaved, onPartial, showToast }) {
   const [empId, setEmpId] = useState('')
   const [dataStart, setDataStart] = useState('')
   const [dataSfarsit, setDataSfarsit] = useState('')
@@ -527,7 +581,6 @@ function ImportScanModal({ employees, soldMap, onClose, onSaved, showToast }) {
   const [nrManual, setNrManual] = useState('')   // Natalia poate suprascrie manual
   const [file, setFile] = useState(null)
   const [saving, setSaving] = useState(false)
-  const an = dataStart ? Number(dataStart.slice(0, 4)) : new Date().getFullYear()
   const emp = employees.find(e => String(e.id) === empId)
   const sold = empId ? soldMap[parseInt(empId)] : null
 
@@ -550,20 +603,35 @@ function ImportScanModal({ employees, soldMap, onClose, onSaved, showToast }) {
     if (file.size > 10485760) { showToast('PDF prea mare (max 10MB)', 'error'); return }
     setSaving(true)
     try {
-      // 1) insert cerere (pt. a avea id-ul în path)
-      const { data: c, error } = await supabase.from('hr_cereri_concediu').insert({
-        employee_id: parseInt(empId), an, data_start: dataStart, data_sfarsit: dataSfarsit,
-        nr_zile_lucratoare: zileFinal, aprobator_id: HR_PROFILE_ID, status:'depusa', sursa:'import_scanat',
-        observatii:'Cerere depusă pe hârtie (scanată), completată manual de HR.',
-      }).select().single()
+      // 1) cererea (pentru id-ul din cale), prin RPC
+      const { data: id, error } = await supabase.rpc('fn_concediu_hr_creeaza', {
+        p_employee_id: parseInt(empId), p_data_start: dataStart, p_data_sfarsit: dataSfarsit, p_nr_zile: zileFinal,
+        p_sursa: 'import_scanat', p_aprobator: HR_PROFILE_ID, p_observatii: 'Cerere depusă pe hârtie (scanată), completată manual de HR.',
+      })
       if (error) throw error
-      // 2) upload scan
-      const path = `concedii/${empId}/scan_${c.id}.pdf`
-      const { error: eUp } = await supabase.storage.from('documente-personal').upload(path, file, { upsert:true, contentType:'application/pdf' })
-      if (eUp) { await supabase.from('hr_cereri_concediu').delete().eq('id', c.id); throw eUp }
-      await supabase.from('hr_cereri_concediu').update({ scan_path: path }).eq('id', c.id)
+      if (!Number.isInteger(id) || id <= 0) throw new Error('Cererea nu a întors un număr valid')
+      // 2) urcarea scanului. L05: DOAR un refuz clar (4xx) al stocării = fișier nescris → cererea goală se șterge (RPC-ul de compensare
+      //    o șterge doar dacă e încă exact cea creată aici, neatinsă de altcineva — altfel o lasă, cu mesaj);
+      //    rezultat AMBIGUU (rețea, timeout, 5xx) = fișierul poate exista → cererea rămâne „depusă” fără scan, HR reîncearcă din cerere
+      //    (butonul „📎 Atașează PDF-ul scanat”, aceeași cale) sau o șterge manual.
+      const path = caleScan({ employee_id: parseInt(empId), id })
+      let eUp = null
+      try { eUp = (await supabase.storage.from('documente-personal').upload(path, file, { upsert:true, contentType:'application/pdf' })).error }
+      catch (x) { eUp = x || new Error('upload întrerupt') }
+      if (eUp) {
+        if (clasificaEroareUpload(eUp) === 'definitiv') {
+          const { error: eDel } = await supabase.rpc('fn_concediu_hr_sterge_import_esuat', { p_id: id })
+          if (eDel) { onPartial('Încărcarea PDF-ului a eșuat, iar cererea creată nu s-a putut șterge automat (' + mesajConcedii(eDel) + ') — verifică-o în listă: atașează PDF-ul din cerere sau șterge-o.'); return }
+          throw eUp
+        }
+        onPartial('Cererea a fost creată, încărcarea PDF-ului nu e confirmată — reîncearcă din cerere („📎 Atașează PDF-ul scanat”).')
+        return
+      }
+      // 3) legătura cerere → fișier
+      const { error: eSet } = await supabase.rpc('fn_concediu_hr_seteaza_fisier', { p_id: id, p_camp: 'scan_path', p_cale: path })
+      if (eSet) { onPartial('Cererea a fost creată și PDF-ul încărcat, dar legătura nu s-a salvat — reîncearcă din cerere („📎 Atașează PDF-ul scanat”).'); return }
       onSaved()
-    } catch (e) { showToast('Eroare: ' + e.message, 'error') }
+    } catch (e) { showToast('Eroare: ' + mesajConcedii(e), 'error') }
     finally { setSaving(false) }
   }
 
@@ -608,7 +676,7 @@ function ImportScanModal({ employees, soldMap, onClose, onSaved, showToast }) {
 }
 
 // ─────────── Modal: Editează cerere (perioadă / zile) ───────────
-function EditCerereModal({ cerere, onClose, onSaved, showToast }) {
+function EditCerereModal({ cerere, onClose, onSaved, onConflict, showToast }) {
   const [dataStart, setDataStart] = useState(cerere.data_start)
   const [dataSfarsit, setDataSfarsit] = useState(cerere.data_sfarsit)
   const [nrZile, setNrZile] = useState(cerere.nr_zile_lucratoare)
@@ -627,13 +695,17 @@ function EditCerereModal({ cerere, onClose, onSaved, showToast }) {
     if (!nrZile || nrZile < 1) { showToast('Perioada nu conține zile lucrătoare', 'error'); return }
     setSaving(true)
     try {
-      const { error } = await supabase.from('hr_cereri_concediu').update({
-        data_start: dataStart, data_sfarsit: dataSfarsit, nr_zile_lucratoare: nrZile,
-        an: Number(dataStart.slice(0, 4)),
-      }).eq('id', cerere.id)
+      // anul = anul noului început (îl pune BD-ul); doar cererile depuse / semnate 1/2 se pot edita (verificat și în RPC)
+      const { error } = await supabase.rpc('fn_concediu_hr_actualizeaza_perioada', {
+        p_id: cerere.id, p_data_start: dataStart, p_data_sfarsit: dataSfarsit, p_nr_zile: nrZile,
+      })
       if (error) throw error
       onSaved()
-    } catch (e) { showToast('Eroare: ' + e.message, 'error') }
+    } catch (e) {
+      // cererea a fost aprobată / ștearsă între timp: modalul se închide și lista se reîncarcă (L01), mesajul o spune
+      if (ceruReincarcare(e)) onConflict('Eroare: ' + mesajConcedii(e))
+      else showToast('Eroare: ' + mesajConcedii(e), 'error')
+    }
     finally { setSaving(false) }
   }
 
