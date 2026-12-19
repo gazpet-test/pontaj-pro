@@ -1022,7 +1022,15 @@ function DetailFisaModal({ canDelete, fisaId, canEdit, onClose, onSaved, showToa
   }
 
   // ETAPA 12.5: Handler ajustare rapidă km/ore ACTIV din fișa service (cu audit)
+  // Jakarinos r3: o singură salvare odată — garda se pune ÎNAINTEA primului await (sonda regulii), se eliberează în finally
+  const handleAjustareKmOreActivInCurs = useRef(false)
   const handleAjustareKmOreActiv = async () => {
+    if (handleAjustareKmOreActivInCurs.current) return
+    handleAjustareKmOreActivInCurs.current = true
+    setSavingAjustActiv(true)
+    try { await ajustareKmOreActivFaraGarda() } finally { handleAjustareKmOreActivInCurs.current = false; setSavingAjustActiv(false) }
+  }
+  const ajustareKmOreActivFaraGarda = async () => {
     if (!fisa?.activ_id) return
     const a = fisa.logistica_active || {}
     const kmCurent = a.km_actuali != null ? Number(a.km_actuali) : null
@@ -1056,12 +1064,9 @@ function DetailFisaModal({ canDelete, fisaId, canEdit, onClose, onSaved, showToa
       if (!confirm(`⚠️ Reduci ore de la ${oreCurent.toLocaleString('ro-RO')} la ${oreNouNum.toLocaleString('ro-RO')} (peste 50% reducere). Sigur?`)) return
     }
     // TKT-2026-0380: valoarea „live” = maximul tuturor surselor; spunem înainte ce rând o ține sus.
-    setSavingAjustActiv(true)
     const okSurse = await confirmaAjustareManuala(supabase, fisa.activ_id, { km: kmModificat ? kmNouNum : null, ore: oreModificat ? oreNouNum : null })
-    setSavingAjustActiv(false)
     if (!okSurse) return
 
-    setSavingAjustActiv(true)
     try {
       const { data: { user } } = await supabase.auth.getUser()
       
@@ -1086,7 +1091,6 @@ function DetailFisaModal({ canDelete, fisaId, canEdit, onClose, onSaved, showToa
       // starea reală se recitește oricum (o eroare de rețea nu dovedește că nu s-a salvat, L05)
       try { await loadAll() } catch { /* se vede la următoarea deschidere */ }
     }
-    setSavingAjustActiv(false)
   }
 
   const saveEdits = async () => {

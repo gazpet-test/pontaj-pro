@@ -1733,7 +1733,15 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
   }, [activ?.id, mode])
   
   // ETAPA 12.5: Handler ajustare km/ore cu audit
+  // Jakarinos r3: o singură salvare odată — garda se pune ÎNAINTEA primului await (sonda regulii), se eliberează în finally
+  const handleAjustareKmOreInCurs = useRef(false)
   const handleAjustareKmOre = async () => {
+    if (handleAjustareKmOreInCurs.current) return
+    handleAjustareKmOreInCurs.current = true
+    setSavingAjust(true)
+    try { await ajustareKmOreFaraGarda() } finally { handleAjustareKmOreInCurs.current = false; setSavingAjust(false) }
+  }
+  const ajustareKmOreFaraGarda = async () => {
     const kmCurent = activ?.km_actuali != null ? Number(activ.km_actuali) : null
     const oreCurent = activ?.ore_functionare_actuale != null ? Number(activ.ore_functionare_actuale) : null
     const kmNouNum = kmNou !== '' ? Number(kmNou) : null
@@ -1770,12 +1778,9 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
     }
     // TKT-2026-0380: valoarea afișată = maximul tuturor surselor; dacă o alimentare / fișă / telemetrie
     // e mai mare, ajustarea nu o coboară → spunem înainte ce rând o ține sus (cu numărul și data lui).
-    setSavingAjust(true)
     const okSurse = await confirmaAjustareManuala(supabase, activ.id, { km: kmModificat ? kmNouNum : null, ore: oreModificat ? oreNouNum : null })
-    setSavingAjust(false)
     if (!okSurse) return
 
-    setSavingAjust(true)
     try {
       const { data: { user } } = await supabase.auth.getUser()
       
@@ -1805,7 +1810,6 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
       // starea reală se recitește oricum (o eroare de rețea nu dovedește că nu s-a salvat, L05)
       onSaved?.()
     }
-    setSavingAjust(false)
   }
   
   const tipuri = useMemo(() => ['', ...Array.from(new Set(categorii.map(c => c.tip))).sort()], [categorii])
