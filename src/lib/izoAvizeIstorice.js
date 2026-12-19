@@ -195,7 +195,8 @@ export function genereazaLotB(csvText, cfg) {
     if (!schimba) { respinse.push({ ...baza, motiv: 'aviz_neconfirmat_ctc' }); return }
     if (pachete !== '-') {
       const p = pachete.split(';').map((s) => s.split(':'))
-      if (p.some(([, , st]) => st !== 'draft')) { respinse.push({ ...baza, motiv: 'pachet_aprobat' }); return }
+      // 20270303a (decizia owner-ului 19.12.2026): un pachet APROBAT e acceptat doar pe tronsonul-țintă al corecturii; orice alt status = respins
+      if (p.some(([, tr, st]) => st !== 'draft' && !(st === 'aprobat' && tr === trNou))) { respinse.push({ ...baza, motiv: 'pachet_aprobat' }); return }
       if (p.some(([, tr]) => tr !== trNou)) { respinse.push({ ...baza, motiv: 'pachet_alt_tronson' }); return }
     }
     const ce = schimba === 'tronson' ? 'tronsonul' : schimba === 'aviz' ? 'numărul avizului' : 'tronsonul și numărul avizului'
