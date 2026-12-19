@@ -356,6 +356,13 @@ const VERIF = {
     if ((await hrCreeaza(P.HRANG, 305, '2031-03-03', '2031-03-04'))?.err !== '42501') ab.push('HR si-a creat cerere')
     const c1 = await hrCreeaza(P.HR1, 104, '2031-03-03', '2031-03-05')
     if (c1?.err) ab.push('HR creeaza pentru altul: ' + JSON.stringify(c1))
+    // cu JWT, o cerere noua porneste din 'depusa', fara semnaturi (INSERT direct ca postgres cu JWT de HR = forma unei functii DEFINER)
+    await db.exec('RESET ROLE; BEGIN'); await db.query(`SELECT set_config('request.jwt.claim.sub', $1, true)`, [P.HR1])
+    let ins = 'trecut'
+    try { await db.query(`INSERT INTO public.hr_cereri_concediu (employee_id, an, data_start, data_sfarsit, nr_zile_lucratoare, status, semnat_hr_de, semnat_hr_la, sursa)
+      VALUES (104, 2031, '2031-09-01', '2031-09-01', 1, 'aprobata', $1, now(), 'erp')`, [P.HR1]) } catch (e) { ins = e.message }
+    await db.exec('ROLLBACK')
+    if (!/CONCEDIU_STARE_INITIALA/.test(ins)) ab.push('cerere creata direct aprobata: ' + ins)
     // P1-2: suprapunerea pe toate caile cu JWT (creare HR, perioada noua, perioada veche a securizarii)
     if ((await hrCreeaza(P.HR1, 104, '2031-03-05', '2031-03-06'))?.err !== 'PT409') ab.push('HR a creat o cerere suprapusa')
     const c2 = await hrCreeaza(P.HR1, 104, '2031-03-10', '2031-03-11')
@@ -380,6 +387,18 @@ const VERIF = {
     await pontaj(db, 101, [[AZI, 1, '07:00', '16:00']])
     const d = await depune(db, P.B, '2031-04-07', '2031-04-08')
     if ((await reasigneaza(db, P.HR1, d.id, P.HRANG, 'HR aproba', 'depusa', P.MP1, 1))?.err) ab.push('reasignare spre HR')
+    // Jakarinos r2 P1-2: HR desemnat aprobator NU poate folosi calea MP (fara motiv) si nici calea HR fara motiv
+    if ((await mpDecide(db, P.HRANG, d.id, 'aproba', null, 'depusa', 2))?.err !== '42501') ab.push('HR aprobator pe calea MP')
+    if ((await hrDecide(db, P.HRANG, d.id, 'mp', ' ', 'depusa', 2))?.err !== 'PT400') ab.push('HR aprobator pe calea HR fara motiv')
+    {
+      // si direct (forma unei functii DEFINER cu JWT-ul lui): pasul MP pe o cerere din portal fara motiv = refuz in trigger
+      await db.exec('RESET ROLE; BEGIN'); await db.query(`SELECT set_config('request.jwt.claim.sub', $1, true)`, [P.HRANG])
+      let m = 'trecut'
+      try { await db.query(`UPDATE public.hr_cereri_concediu SET status = 'aprobata_mp', semnat_mp_de = $1, semnat_mp_la = now() WHERE id = $2`, [P.HRANG, d.id]) }
+      catch (e) { m = e.message }
+      await db.exec('ROLLBACK')
+      if (!/CONCEDIU_MOTIV_PAS_MP/.test(m)) ab.push('trigger: HR aprobator fara motiv pe portal: ' + m)
+    }
     const hm = await hrDecide(db, P.HRANG, d.id, 'mp', 'aprob ca HR', 'depusa', 2)
     if (hm?.err || (await cerere(db, d.id)).motiv_pas_mp !== 'aprob ca HR') ab.push('HR = aprobator pe calea HR: ' + JSON.stringify(hm))
     await pontaj(db, 101, [])
@@ -405,12 +424,35 @@ const VERIF = {
     if ((await caRol(db, 'anon', null, 'SELECT public.t_veche($1)', [c1])).err !== '42501') ab.push('anon prin functie DEFINER veche')
     if ((await caRol(db, 'service_role', null, 'SELECT public.t_veche($1)', [c1])).err) ab.push('service_role (calea de sistem) refuzat')
     await ex(db, 'DROP FUNCTION public.t_veche(bigint)')
+    // Jakarinos r2 P1-1: autorizarea UPDATE-ului pe observatie e in trigger (la momentul scrierii): non-HR / HR cu semnatura altuia = refuz
+    const obs1 = Number(idv)
+    const directObs = async (uid, set) => {
+      await db.exec('RESET ROLE; BEGIN'); await db.query(`SELECT set_config('request.jwt.claim.sub', $1, true)`, [uid])
+      try { await db.query(`UPDATE public.portal_observatii SET ${set} WHERE id = ${obs1}`); await db.exec('ROLLBACK'); return 'trecut' }
+      catch (e) { await db.exec('ROLLBACK'); return e.message }
+    }
+    if (await directObs(P.X, `stare = 'preluata', preluat_de = '${P.X}', preluat_la = now()`) === 'trecut') ab.push('non-HR a preluat direct')
+    if (await directObs(P.HR1, `stare = 'preluata', preluat_de = '${P.HR2}', preluat_la = now()`) === 'trecut') ab.push('HR a preluat in numele altuia')
+    if (await directObs(P.HR1, `stare = 'preluata', preluat_de = '${P.HR1}', preluat_la = now()`) !== 'trecut') ab.push('HR nu poate prelua direct (calea legitima)')
+    // P2-7 + r2 P2-3: o schimbare de metadate (INVOKER / search_path) sau de corp = poarta F1 rosie
+    for (const [nume, alt, inapoi] of [
+      ['INVOKER', 'ALTER FUNCTION public.fn_concediu_hr_perioada(bigint, date, date, text, integer) SECURITY INVOKER',
+        'ALTER FUNCTION public.fn_concediu_hr_perioada(bigint, date, date, text, integer) SECURITY DEFINER'],
+      ['search_path', 'ALTER FUNCTION public.fn_concediu_aprobator_valid(uuid, integer) SET search_path = public',
+        'ALTER FUNCTION public.fn_concediu_aprobator_valid(uuid, integer) SET search_path = public, pg_temp']]) {
+      await ex(db, alt)
+      const g = await val(db, 'SELECT public.fn_portal_porti_lipsa_f1() AS g')
+      if (!g.some(x => /^f1 amprenta:/.test(x))) ab.push('poarta nu vede schimbarea de metadate: ' + nume)
+      await ex(db, inapoi)
+    }
     // P2-7: o schimbare de corp care pastreaza proprietarul / DEFINER / ACL = poarta F1 rosie
     const g0 = await val(db, 'SELECT public.fn_portal_porti_lipsa_f1() AS g')
     await ex(db, `CREATE OR REPLACE FUNCTION public.fn_portal_concediu_destinatar(p_status text, p_sursa text, p_aprobator uuid)
       RETURNS TABLE(rol text, nume text) LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ SELECT 'hr'::text, NULL::text $f$`)
     const g1 = await val(db, 'SELECT public.fn_portal_porti_lipsa_f1() AS g')
-    if (!g1.includes('f1 amprenta:public.fn_portal_concediu_destinatar(text, text, uuid)') || g0.some(x => /^f1 /.test(x))) ab.push('amprenta corpului: ' + JSON.stringify(g1.filter(x => /^f1 /.test(x))))
+    // doar detectarea schimbarii facute aici (abaterile de dinainte, daca exista, le verifica t1 si postconditia migrarii)
+    const tinta = 'f1 amprenta:public.fn_portal_concediu_destinatar(text, text, uuid)'
+    if (g0.includes(tinta) || !g1.includes(tinta)) ab.push('amprenta corpului: ' + JSON.stringify(g1.filter(x => /^f1 /.test(x))))
     return ab
   },
   async observatii(db) {
@@ -630,12 +672,19 @@ async function main() {
       ['poza fara verificarea obiectului', "IF v_path IS NOT NULL AND NOT EXISTS", "IF false AND NOT EXISTS", ['observatii']],
       ['lista teren a altuia', 'WHERE o.employee_id = v_emp AND (p_dupa_id IS NULL OR o.id < p_dupa_id)', 'WHERE (p_dupa_id IS NULL OR o.id < p_dupa_id)', ['observatii']],
       // runda 2 (Jakarinos r1)
+      // runda 3 (Jakarinos r2)
+      ['HR pe calea MP', "  IF public.fn_concediu_este_hr(v_uid) IS TRUE THEN\n    RAISE EXCEPTION 'CONCEDIU_CALEA_HR' USING ERRCODE = '42501';", "  IF false THEN\n    RAISE EXCEPTION 'CONCEDIU_CALEA_HR' USING ERRCODE = '42501';", ['r2']],
+      ['motivul HR doar cand nu e aprobator', "      IF NEW.status = 'aprobata_mp' AND OLD.sursa = 'portal' AND NEW.motiv_pas_mp IS NULL THEN", "      IF NEW.status = 'aprobata_mp' AND OLD.sursa = 'portal' AND OLD.aprobator_id IS DISTINCT FROM v_uid AND NEW.motiv_pas_mp IS NULL THEN", ['r2']],
+      ['garda observatiei fara autorizare', "    IF public.fn_concediu_este_hr(v_uid) IS NOT TRUE\n       OR EXISTS (SELECT 1 FROM public.profiles pf WHERE pf.id = v_uid AND pf.employee_id = OLD.employee_id) THEN\n      RAISE EXCEPTION 'PORTAL_OBS_ACCES_REFUZAT'", "    IF false THEN\n      RAISE EXCEPTION 'PORTAL_OBS_ACCES_REFUZAT'", ['r2']],
+      ['garda observatiei fara semnatura actorului', "    IF (NEW.preluat_de IS DISTINCT FROM OLD.preluat_de AND NEW.preluat_de IS DISTINCT FROM v_uid)", "    IF false AND (NEW.preluat_de IS DISTINCT FROM OLD.preluat_de AND NEW.preluat_de IS DISTINCT FROM v_uid)", ['r2']],
+      ['poarta fara metadate', "    IF (SELECT md5(replace(p.prosrc, chr(13), '') || '|' || p.prosecdef::text || '|' || pg_get_userbyid(p.proowner) || '|'\n                   || coalesce(p.proconfig::text, '') || '|' || p.provolatile::text)", "    IF (SELECT md5(replace(p.prosrc, chr(13), ''))", ['r2']],
+      ['INSERT cu JWT in orice stare', "    IF NEW.status IS DISTINCT FROM 'depusa' OR NEW.semnat_mp_de IS NOT NULL OR NEW.semnat_mp_la IS NOT NULL\n       OR NEW.semnat_hr_de IS NOT NULL OR NEW.semnat_hr_la IS NOT NULL THEN", "    IF false THEN", ['r2']],
       ['auto-crearea HR permisa', "    IF NEW.sursa NOT IN ('portal', 'reconciliere')\n       AND (EXISTS", "    IF false\n       AND (EXISTS", ['r2']],
       ['suprapunerea la INSERT neverificata', "      IF public.fn_concediu_suprapunere(NEW.employee_id, NEW.data_start, NEW.data_sfarsit, NEW.id) THEN\n        RAISE EXCEPTION 'CONCEDIU_SUPRAPUNERE' USING ERRCODE = 'PT409';\n      END IF;\n    END IF;\n    RETURN NEW;", "    END IF;\n    RETURN NEW;", ['r2']],
       ['p_pas NULL trece (forma din runda 1)', "OR p_pas IS NULL OR p_stare_asteptata IS NULL\n     OR ((p_pas = 'mp' AND p_stare_asteptata = 'depusa') OR (p_pas = 'hr' AND p_stare_asteptata = 'aprobata_mp')\n         OR (p_pas = 'respinge' AND p_stare_asteptata IN ('depusa', 'aprobata_mp'))) IS NOT TRUE THEN",
         "OR NOT ((p_pas = 'mp' AND p_stare_asteptata = 'depusa') OR (p_pas = 'hr' AND p_stare_asteptata = 'aprobata_mp')\n         OR (p_pas = 'respinge' AND p_stare_asteptata IN ('depusa', 'aprobata_mp'))) THEN", ['r2']],
       ['ramura MP inaintea celei HR', "    ELSIF v_hr AND ((OLD.status = 'depusa' AND NEW.status IN ('aprobata_mp', 'respinsa'))", "    ELSIF v_mp AND NOT v_hr AND false THEN NULL;\n    ELSIF v_mp AND OLD.status = 'depusa' AND NEW.status IN ('aprobata_mp', 'respinsa') THEN v_lib := c_mp;\n    ELSIF v_hr AND ((OLD.status = 'depusa' AND NEW.status IN ('aprobata_mp', 'respinsa'))", ['r2']],
-      ['calea fara JWT pentru orice rol', "  IF v_uid IS NULL AND v_rol NOT IN ('none', 'service_role') THEN", "  IF false THEN", ['r2']],
+      ['calea fara JWT pentru orice rol', "  IF v_uid IS NULL AND v_rol NOT IN ('none', 'service_role') THEN\n    RAISE EXCEPTION 'CONCEDIU_CALE_NEAUTORIZATA'", "  IF false THEN\n    RAISE EXCEPTION 'CONCEDIU_CALE_NEAUTORIZATA'", ['r2']],
       ['poarta fara amprenta corpurilor', 'IS DISTINCT FROM (c_amprente ->> s) THEN', 'IS DISTINCT FROM (c_amprente ->> s) AND false THEN', ['r2']],
       ['perioada noua fara versiune', "   WHERE c.id = p_cerere AND c.status = p_stare_asteptata AND c.versiune = p_versiune_asteptata\n  RETURNING c.versiune INTO v_v;\n  IF v_v IS NULL THEN\n    RAISE EXCEPTION 'CONCEDIU_CONFLICT' USING ERRCODE = 'PT409';\n  END IF;\n  INSERT INTO public.hr_cereri_concediu_jurnal (cerere_id, actiune, facut_de, date_vechi, date_noi)\n  VALUES (p_cerere, 'f1_hr_perioada'", "   WHERE c.id = p_cerere AND c.status = p_stare_asteptata\n  RETURNING c.versiune INTO v_v;\n  IF v_v IS NULL THEN\n    RAISE EXCEPTION 'CONCEDIU_CONFLICT' USING ERRCODE = 'PT409';\n  END IF;\n  INSERT INTO public.hr_cereri_concediu_jurnal (cerere_id, actiune, facut_de, date_vechi, date_noi)\n  VALUES (p_cerere, 'f1_hr_perioada'", ['r2']]
     ]
