@@ -4,7 +4,7 @@
 //   cere x-intern-secret (Vault INTERN_EDGE_SECRET, prin _shared/poartaIntern.ts) SAU un JWT de utilizator real cu fn_fleetlink_poate_porni() = true
 //   (owner / admin logistică), cerut CU JWT-ul lui. verify_jwt nu ajunge (cheia anon e un JWT valid, PR #318).
 // FIȘA DE SECURITATE (CLAUDE.md pct. 7):
-// (a) Conținut EXTERN citit: răspunsurile JSON ale FleetLink (token + flotă). Se păstrează DOAR seria canonică, momentul și valoarea orelor și
+// (a) Conținut EXTERN citit: răspunsurile FleetLink (token + flotă; flota JSON sau XML ISO 15143-3 — parser propriu, fără DOCTYPE / ENTITY). Se păstrează DOAR seria canonică, momentul și valoarea orelor și
 //     numele câmpurilor; răspunsul brut nu se salvează în BD. DOAR la un răspuns de neînțeles (raspuns_invalid / token_invalid), jurnalul
 //     funcției și răspunsul către BUTON (nu și către cron: pg_net păstrează corpul în BD) au un diagnostic STRUCTURAL, fără text din corp:
 //     statusul, tipul MIME de bază (din listă), mărimea, forma, cheile JSON DOAR dintr-o listă fixă + câte sunt altele, cuvintele dintr-o

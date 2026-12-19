@@ -69,7 +69,9 @@ Idempotență: aceeași serie + același moment FleetLink = o singură citire (i
 
 ## Fișa de securitate (CLAUDE.md pct. 7)
 
-* **(a) Conținut extern citit:** răspunsurile JSON ale FleetLink (token + flotă). Se păstrează doar seria canonică, momentul și valoarea
+* **(a) Conținut extern citit:** răspunsurile FleetLink (token + flotă). Flota: JSON (calea principală) sau, dacă JSON-ul nu se poate citi,
+  XML ISO 15143-3 (19.12.2026: din edge-ul Supabase FleetLink răspunde `text/xml`), citit cu un parser propriu fără dependențe care
+  refuză DOCTYPE / ENTITY / entități necunoscute și are limite de adâncime și noduri; XML-ul se transformă în aceeași formă ca JSON-ul. Se păstrează doar seria canonică, momentul și valoarea
   orelor și **numele** câmpurilor (pentru faza 2). Răspunsul brut nu se salvează în BD. **Excepție de diagnostic (19.12.2026):** la un
   răspuns de neînțeles (`raspuns_invalid` / `token_invalid`), jurnalul funcției edge și răspunsul către apelant primesc un diagnostic
   **structural, fără niciun text din corp** (review #1445 r1: niciun filtru nu garantează că un text arbitrar nu conține secrete): statusul,

@@ -5,7 +5,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
   serieCanonica, oreValide, momentValid, citesteConfig, paginaUrmatoare, extrageCitiri, citesteFleetLink, ruleazaSync, poarta, handler, LIMITE, SECRETE,
-  diagnosticRaspuns, CHEI_CUNOSCUTE, SEMNALE,
+  diagnosticRaspuns, CHEI_CUNOSCUTE, SEMNALE, parseazaXml, fleetDinXml, citesteCorpFleet, LIMITE_XML,
 } from '../supabase/functions/_shared/fleetlink.mjs'
 
 const TOKEN_URL = 'https://auth.flota.test/oauth/token'
@@ -403,5 +403,70 @@ describe('diagnosticul la un răspuns de neînțeles (structural, fără text di
       expect(corp.diagnostic).toMatchObject({ forma: 'html', semnale: ['cloudflare'] })
       faraSecrete(corp)
     } finally { log.mockRestore() }
+  })
+})
+
+// 19.12.2026: din edge FleetLink răspunde text/xml (ISO 15143-3) → parserul XML (fixture SINTETIC, aceeași structură ca răspunsul real;
+// serii inventate). Pe răspunsul real (local, nevenit în repo) citirile din XML = cele din JSON (serie, moment, ore).
+const echXml = (serie, ore, moment, extra = '') => `<Equipment><EquipmentHeader><OEMName>Atlas Copco</OEMName><Model>Y35</Model>${serie === null ? '' : `<SerialNumber>${serie}</SerialNumber>`}<TelematicsSerialNumber>1</TelematicsSerialNumber></EquipmentHeader>` +
+  `<Location datetime="${moment}"><Latitude>44.1</Latitude><Longitude>26.1</Longitude></Location>` +
+  (ore === null ? '' : `<CumulativeOperatingHours datetime="${moment}"><Hour>${ore}</Hour></CumulativeOperatingHours>`) +
+  `<Maintenance><DaysUntilService>10</DaysUntilService></Maintenance><VesselPressure datetime="${moment}" unit="bar"><Value>7.1</Value></VesselPressure>${extra}</Equipment>`
+const flotaXml = (ech, links = [['self', ENDPOINT + '/1'], ['last', ENDPOINT + '/1']]) => `<?xml version="1.0" encoding="UTF-8"?>\n<Fleet xmlns="http://standards.iso.org/iso/15143/-3" version="2" snapshotTime="2026-12-19T13:00:00Z">` +
+  links.map(([r, h]) => `<Links><rel>${r}</rel><href>${h}</href></Links>`).join('') + ech.join('') + '</Fleet>'
+const XML_3 = flotaXml([echXml('TST900001', '1523.4', '2026-12-17T05:12:00Z'), echXml('TST 900002', '987.25', '2026-12-17T07:10:00+02:00'), echXml('tst-cdr-980', '412', '2026-12-16T22:00:00.123456Z')])
+describe('răspunsul XML (ISO 15143-3) — JSON rămâne calea principală', () => {
+  it('XML cu 3 utilaje → exact aceleași citiri ca JSON-ul echivalent (FLOTA_3)', async () => {
+    const fx = fetchFals({ [TOKEN_URL]: tokenOk, [ENDPOINT + '/1']: () => raspuns(200, XML_3, { 'Content-Type': 'text/xml;charset=UTF-8' }) })
+    const fj = fetchFals({ [TOKEN_URL]: tokenOk, [ENDPOINT + '/1']: () => raspuns(200, FLOTA_3) })
+    const rx = await citesteFleetLink(env(), { fetch: fx, acum: () => Date.now(), termen: Date.now() + 60000 })
+    const rj = await citesteFleetLink(env(), { fetch: fj, acum: () => Date.now(), termen: Date.now() + 60000 })
+    expect(rx.eroare).toBe(null); expect(rj.eroare).toBe(null)
+    expect(rx.citiri).toEqual(rj.citiri)
+    expect(rx.citiri.map(c => c.serie)).toEqual(['TST900001', 'TST900002', 'TST-CDR-980'])
+    expect(rx.campuri).toEqual(expect.arrayContaining(['CumulativeOperatingHours', 'Location', 'Maintenance', 'VesselPressure']))
+  })
+  it('rularea cu XML: BD-ul primește citirile, fără „diagnostic”', async () => {
+    const f = fetchFals({ [TOKEN_URL]: tokenOk, [ENDPOINT + '/1']: () => raspuns(200, XML_3, { 'Content-Type': 'text/xml' }) })
+    const b = bdFals()
+    const r = await ruleazaSync({ sb: b.sb, env: env(), fetch: f, apelant: 'cron' })
+    const rez = inchis(b.apeluri)
+    expect(rez.eroare).toBe(null); expect(rez.citiri).toHaveLength(3)
+    expect(Object.keys(rez)).not.toContain('diagnostic')
+    expect(r.body).not.toHaveProperty('diagnostic')
+  })
+  it('paginare în XML (Links rel=next) + utilaj fără serie (= invalid) + fără ore (= fara_ore)', async () => {
+    const p1 = flotaXml([echXml('TST000001', '10', '2026-12-17T05:00:00Z'), echXml(null, '5', '2026-12-17T05:00:00Z')], [['self', ENDPOINT + '/1'], ['next', ENDPOINT + '/2']])
+    const p2 = flotaXml([echXml('TST000002', null, '2026-12-17T05:00:00Z')], [['self', ENDPOINT + '/2']])
+    const f = fetchFals({ [TOKEN_URL]: tokenOk, [ENDPOINT + '/1']: () => raspuns(200, p1, { 'Content-Type': 'text/xml' }), [ENDPOINT + '/2']: () => raspuns(200, p2, { 'Content-Type': 'text/xml' }) })
+    const r = await citesteFleetLink(env(), { fetch: f, acum: () => Date.now(), termen: Date.now() + 60000 })
+    expect(r).toMatchObject({ eroare: null, pagini: 2, utilaje_citite: 3, invalide: 1, fara_ore: 1 })
+    expect(r.citiri.map(c => c.serie)).toEqual(['TST000001'])
+  })
+  it('next spre altă origine în XML = paginare_invalida (aceeași regulă ca la JSON)', async () => {
+    const p1 = flotaXml([echXml('TST000001', '10', '2026-12-17T05:00:00Z')], [['next', 'https://rau.test/x']])
+    const f = fetchFals({ [TOKEN_URL]: tokenOk, [ENDPOINT + '/1']: () => raspuns(200, p1, { 'Content-Type': 'text/xml' }) })
+    expect((await citesteFleetLink(env(), { fetch: f, acum: () => Date.now(), termen: Date.now() + 60000 })).eroare).toBe('paginare_invalida')
+  })
+  it('parserul: entități de bază / numerice / CDATA / prefix de namespace; text și atribute decodate', () => {
+    const rad = parseazaXml('<?xml version="1.0"?><!-- c --><a:Fleet xmlns:a="u" v="x&amp;y"><a:SerialNumber>A&lt;B&#65;&#x42;<![CDATA[<z>]]></a:SerialNumber></a:Fleet>')
+    expect(rad.nume).toBe('Fleet'); expect(rad.atr).toEqual({ v: 'x&y' }); expect(rad.copii[0].text).toBe('A<BAB<z>')
+  })
+  it('refuză (→ raspuns_invalid): DOCTYPE / ENTITY, entitate necunoscută, închidere nepotrivită, două rădăcini, prea adânc, prea multe noduri', () => {
+    const rau = ['<!DOCTYPE Fleet [<!ENTITY x SYSTEM "file:///etc/passwd">]><Fleet>&x;</Fleet>', '<Fleet>&x;</Fleet>', '<Fleet><a></b></Fleet>', '<Fleet/><Fleet/>',
+      '<a>'.repeat(LIMITE_XML.adancime + 2) + '</a>'.repeat(LIMITE_XML.adancime + 2), '<Fleet>' + '<x/>'.repeat(LIMITE_XML.noduri + 1) + '</Fleet>', '<Fleet><?php x ?></Fleet>', '<Fleet>']
+    for (const x of rau) { expect(() => parseazaXml(x)).toThrow(); expect(citesteCorpFleet(x, 'text/xml')).toBe(null) }
+  })
+  it('XML cu altă rădăcină decât Fleet sau text oarecare = de neînțeles (raspuns_invalid, cu diagnostic)', async () => {
+    expect(citesteCorpFleet('<Error><Message>x</Message></Error>', 'text/xml')).toBe(null)
+    expect(citesteCorpFleet('nu e nici json nici xml', 'text/plain')).toBe(null)
+    const f = fetchFals({ [TOKEN_URL]: tokenOk, [ENDPOINT + '/1']: () => raspuns(200, '<html><body>x</body></html>', { 'Content-Type': 'text/html' }) })
+    const b = bdFals()
+    const r = await ruleazaSync({ sb: b.sb, env: env(), fetch: f, apelant: 'cron' })
+    expect(inchis(b.apeluri)).toEqual({ eroare: 'raspuns_invalid', http_status: 200, pagini: 0 })
+    expect(r.body.diagnostic).toMatchObject({ forma: 'html', content_type: 'text/html' })
+  })
+  it('JSON rămâne principal: un corp JSON valid nu trece prin parserul XML', () => {
+    expect(citesteCorpFleet(JSON.stringify(FLOTA_3), 'text/xml').format).toBe('json')
   })
 })

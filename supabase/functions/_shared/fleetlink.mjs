@@ -198,6 +198,102 @@ export function paginaUrmatoare(links, curent, origine) {
   return { ok: true, url: u.href }
 }
 
+// ── răspunsul XML (ISO 15143-3 / AEMP 2.0) — 19.12.2026: din edge-ul Supabase FleetLink răspunde text/xml deși cererea are
+// „Accept: application/json” (de pe server, același antet dă JSON). JSON rămâne calea principală; XML-ul se citește doar dacă JSON-ul nu se
+// poate citi. Parser propriu, fără dependențe: elemente, atribute, text, CDATA, entitățile XML de bază și numerice; prefixele de namespace se
+// ignoră. DOCTYPE / ENTITY / instrucțiuni de procesare (în afara declarației) = refuz (fără entități externe). Limite: adâncime, noduri.
+export const LIMITE_XML = Object.freeze({ adancime: 32, noduri: 200000 })
+const ENT = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }
+function decodeazaEnt(t) {
+  // strict: orice „&” care nu începe o referință cunoscută (de bază sau numerică validă) = refuz (nu se lasă ca text)
+  return t.replace(/&(#x[0-9a-fA-F]{1,6};|#[0-9]{1,7};|[A-Za-z][A-Za-z0-9]{0,15};)?/g, (m, e) => {
+    if (!e) throw new Error('xml: & fara referinta')
+    const r = e.slice(0, -1)
+    if (r[0] === '#') {
+      const n = r[1] === 'x' ? parseInt(r.slice(2), 16) : parseInt(r.slice(1), 10)
+      if (!(n > 0 && n <= 0x10ffff) || (n >= 0xd800 && n <= 0xdfff)) throw new Error('xml: referinta numerica invalida')
+      return String.fromCodePoint(n)
+    }
+    if (!(r in ENT)) throw new Error('xml: entitate necunoscuta')
+    return ENT[r]
+  })
+}
+const fara = n => { const i = n.indexOf(':'); return i < 0 ? n : n.slice(i + 1) }
+// text → arbore { nume, atr: {}, copii: [], text } (rădăcina) sau aruncă
+export function parseazaXml(text) {
+  const s = String(text)
+  let i = 0, noduri = 0
+  const stiva = [], rad = { nume: null, atr: {}, copii: [], text: '' }
+  let crt = rad
+  const nou = () => { if (++noduri > LIMITE_XML.noduri) throw new Error('xml: prea multe noduri') }
+  if (s.charCodeAt(0) === 0xfeff) i = 1
+  while (i < s.length) {
+    const lt = s.indexOf('<', i)
+    if (lt < 0) { crt.text += decodeazaEnt(s.slice(i)); break }
+    if (lt > i) crt.text += decodeazaEnt(s.slice(i, lt))
+    if (s.startsWith('<?', lt)) {
+      const e = s.indexOf('?>', lt); if (e < 0) throw new Error('xml: ?> lipsa')
+      if (!/^<\?xml[\s?]/i.test(s.slice(lt, lt + 6)) || stiva.length || rad.copii.length) throw new Error('xml: instructiune de procesare')
+      i = e + 2; continue
+    }
+    if (s.startsWith('<!--', lt)) { const e = s.indexOf('-->', lt + 4); if (e < 0) throw new Error('xml: comentariu neinchis'); i = e + 3; continue }
+    if (s.startsWith('<![CDATA[', lt)) { const e = s.indexOf(']]>', lt + 9); if (e < 0) throw new Error('xml: CDATA neinchis'); crt.text += s.slice(lt + 9, e); i = e + 3; continue }
+    if (s.startsWith('<!', lt)) throw new Error('xml: DOCTYPE / declaratie refuzata')
+    const gt = s.indexOf('>', lt); if (gt < 0) throw new Error('xml: > lipsa')
+    let tag = s.slice(lt + 1, gt)
+    if (tag[0] === '/') {
+      const nume = fara(tag.slice(1).trim())
+      if (!stiva.length || crt.nume !== nume) throw new Error('xml: inchidere nepotrivita')
+      crt = stiva.pop(); i = gt + 1; continue
+    }
+    const gol = tag.endsWith('/'); if (gol) tag = tag.slice(0, -1)
+    const m = /^([A-Za-z_][\w.:-]*)([\s\S]*)$/.exec(tag); if (!m) throw new Error('xml: element invalid')
+    const el = { nume: fara(m[1]), atr: {}, copii: [], text: '' }
+    const reA = /\s*([A-Za-z_][\w.:-]*)\s*=\s*("([^"]*)"|'([^']*)')/y
+    let rest = m[2], pos = 0
+    for (;;) {
+      if (/^\s*$/.test(rest.slice(pos))) break
+      reA.lastIndex = pos; const a = reA.exec(rest); if (!a) throw new Error('xml: atribut invalid')
+      const an = a[1]; if (!/^xmlns(:|$)/.test(an)) el.atr[fara(an)] = decodeazaEnt(a[3] ?? a[4]); pos = reA.lastIndex
+    }
+    nou(); crt.copii.push(el)
+    if (!gol) { if (stiva.length >= LIMITE_XML.adancime) throw new Error('xml: prea adanc'); stiva.push(crt); crt = el }
+    i = gt + 1
+  }
+  if (stiva.length) throw new Error('xml: elemente neinchise')
+  const radacini = rad.copii; if (radacini.length !== 1 || rad.text.trim()) throw new Error('xml: radacina')
+  return radacini[0]
+}
+const copil = (el, n) => el.copii.find(c => c.nume === n)
+const toti = (el, n) => el.copii.filter(c => c.nume === n)
+const textEl = el => (el ? el.text.trim() : null)
+// arbore Fleet (ISO 15143-3) → aceeași formă ca JSON-ul extins ({ Fleet: { Links: [{rel, href}], Equipment: [{ <serie>: { … } }] } }):
+// seria din EquipmentHeader/SerialNumber; CumulativeOperatingHours = { datetime (atribut), Hour (text) }; celelalte câmpuri = obiecte goale
+// (doar numele contează, ca la JSON). Utilaj fără serie → element gol (numărat „invalid” de extrageCitiri, nu ghicit).
+export function fleetDinXml(rad) {
+  if (rad.nume !== 'Fleet') return null
+  const links = toti(rad, 'Links').map(l => ({ rel: textEl(copil(l, 'rel')) ?? l.atr.rel ?? null, href: textEl(copil(l, 'href')) ?? l.atr.href ?? null }))
+  const echip = toti(rad, 'Equipment').map(eq => {
+    const serie = textEl(copil(copil(eq, 'EquipmentHeader') || { copii: [] }, 'SerialNumber'))
+    if (!serie) return {}
+    const v = {}
+    for (const c of eq.copii) {
+      if (c.nume === 'EquipmentHeader') continue
+      if (c.nume === 'CumulativeOperatingHours') v.CumulativeOperatingHours = { datetime: c.atr.datetime ?? null, Hour: textEl(copil(c, 'Hour')) }
+      else v[c.nume] = {}
+    }
+    return { [serie]: v }
+  })
+  return { Fleet: { version: rad.atr.version ?? null, snapshotTime: rad.atr.snapshotTime ?? null, Links: links, Equipment: echip } }
+}
+// JSON întâi; dacă nu e JSON și arată a XML (tip xml sau începe cu „<”), XML-ul ISO 15143-3. null = de neînțeles.
+export function citesteCorpFleet(text, ct) {
+  try { return { j: JSON.parse(text), format: 'json' } } catch (_) { /* nu e JSON */ }
+  const t = String(text).replace(/^\uFEFF/, '').trimStart()
+  if (!(t.startsWith('<') || /xml/i.test(ct || ''))) return null
+  try { const j = fleetDinXml(parseazaXml(t)); return j ? { j, format: 'xml' } : null } catch (_) { return null }
+}
+
 // ── flota: TOATE paginile, prima = <endpoint>/1 ──
 export async function citesteFlota(cfg, token, d) {
   let url = cfg.endpoint + '/1'
@@ -213,8 +309,9 @@ export async function citesteFlota(cfg, token, d) {
     if (r.preaMare) return { ok: false, eroare: 'raspuns_invalid', http: r.status, pagini, diagnostic: diagnosticRaspuns(r) }
     if (r.status === 401 || r.status === 403) return { ok: false, eroare: 'flota_refuzata', http: r.status, pagini }
     if (r.status < 200 || r.status > 299) return { ok: false, eroare: 'flota_indisponibila', http: r.status, pagini }
-    let j
-    try { j = JSON.parse(r.text) } catch (_) { return { ok: false, eroare: 'raspuns_invalid', http: r.status, pagini, diagnostic: diagnosticRaspuns(r) } }
+    const cit = citesteCorpFleet(r.text, r.ct)
+    if (!cit) return { ok: false, eroare: 'raspuns_invalid', http: r.status, pagini, diagnostic: diagnosticRaspuns(r) }
+    const j = cit.j
     const fleet = esteObiect(j) ? j.Fleet : null
     if (!esteObiect(fleet)) return { ok: false, eroare: 'raspuns_invalid', http: r.status, pagini, diagnostic: diagnosticRaspuns(r) }
     const eq = fleet.Equipment
