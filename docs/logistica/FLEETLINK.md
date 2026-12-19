@@ -70,7 +70,11 @@ Idempotență: aceeași serie + același moment FleetLink = o singură citire (i
 ## Fișa de securitate (CLAUDE.md pct. 7)
 
 * **(a) Conținut extern citit:** răspunsurile JSON ale FleetLink (token + flotă). Se păstrează doar seria canonică, momentul și valoarea
-  orelor și **numele** câmpurilor (pentru faza 2). Răspunsul brut nu se salvează și nu se loghează. Totul e tratat ca date.
+  orelor și **numele** câmpurilor (pentru faza 2). Răspunsul brut nu se salvează în BD. **Excepție de diagnostic (19.12.2026):** la un
+  răspuns de neînțeles (`raspuns_invalid` / `token_invalid`), jurnalul funcției edge și răspunsul către apelant primesc statusul, tipul
+  conținutului, mărimea și — doar la flotă, niciodată la token — cel mult 300 de caractere din începutul corpului, curățate (`curataCorp`:
+  fără caractere de control, `Bearer` / `Basic` ascunse, valorile cheilor de tip token / parolă / secret / cheie / cookie ascunse, șirurile
+  opace ≥ 32 de caractere tăiate). Diagnosticul NU intră în BD (închiderea rulării refuză chei necunoscute). Totul e tratat ca date.
 * **(b) Ce poate scrie / face:** doar prin două RPC-uri: jurnalul rulării, citirile, rândurile de telemetrie `fleetlink` (→ trigger-ul
   existent urcă `ore_actuale_evogps`). Nu trimite mailuri / mesaje, nu atinge bani sau drepturi. Nicio scriere spre FleetLink.
 * **(c) Identitate:** funcția edge folosește `service_role` pentru cele două RPC-uri, pentru că rularea zilnică nu are utilizator și

@@ -5,6 +5,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
   serieCanonica, oreValide, momentValid, citesteConfig, paginaUrmatoare, extrageCitiri, citesteFleetLink, ruleazaSync, poarta, handler, LIMITE, SECRETE,
+  curataCorp, diagnosticRaspuns, DIAG_MAX,
 } from '../supabase/functions/_shared/fleetlink.mjs'
 
 const TOKEN_URL = 'https://auth.flota.test/oauth/token'
@@ -319,6 +320,63 @@ describe('poarta + handler', () => {
       expect(corp.ok).toBe(true)
       const tot = JSON.stringify(log.mock.calls) + JSON.stringify(corp)
       for (const s of ['TST900001', 'TST900002', TOK, 'parola-test', 'utilizator-test', 'flota.test']) expect(tot).not.toContain(s)
+    } finally { log.mockRestore() }
+  })
+})
+
+// 19.12.2026: rularea din edge-ul Supabase a dat raspuns_invalid (HTTP 200) unde node-ul de pe server merge → diagnosticul curățat
+describe('diagnosticul la un răspuns de neînțeles (fără token / secrete, nu intră în BD)', () => {
+  const html = '<!DOCTYPE html><html><head><title>Attention Required</title></head><body>Bearer ' + TOK + ' cookie=sess-xyz ' + 'Q'.repeat(50) + '</body></html>'
+  it('curataCorp: Bearer / chei de tip token-parolă-secret / șiruri opace lungi ascunse; fără caractere de control; ≤ 300', () => {
+    const c = curataCorp('{"access_token": "' + TOK + '", "Password":"p@ss", "Fleet": 1}\u0000\u0007 Authorization: Basic dXNlcjpwYXNz ' + 'Z'.repeat(400))
+    expect(c).not.toContain(TOK); expect(c).not.toContain('p@ss'); expect(c).not.toContain('dXNlcjpwYXNz')
+    expect(c).toContain('"access_token": "[ascuns]"'); expect(c).toContain('"Fleet": 1'); expect(c).toContain('[…]')
+    expect(c).not.toMatch(/[\u0000-\u001f]/)
+    expect(curataCorp('x '.repeat(1000)).length).toBeLessThanOrEqual(DIAG_MAX)
+    expect(curataCorp(html)).not.toContain('sess-xyz')
+  })
+  it('flota 200 cu HTML (ex. pagină de protecție): raspuns_invalid + diagnostic (tip, mărime, început curățat); BD-ul NU primește diagnosticul', async () => {
+    const f = fetchFals({ [TOKEN_URL]: tokenOk, [ENDPOINT + '/1']: () => raspuns(200, html, { 'Content-Type': 'text/html; charset=utf-8' }) })
+    const b = bdFals()
+    const r = await ruleazaSync({ sb: b.sb, env: env(), fetch: f, apelant: 'cron' })
+    const rez = inchis(b.apeluri)
+    expect(rez).toMatchObject({ eroare: 'raspuns_invalid', http_status: 200, pagini: 0 })
+    expect(Object.keys(rez)).not.toContain('diagnostic')
+    expect(r.body.diagnostic).toMatchObject({ http: 200, content_type: 'text/html; charset=utf-8', octeti: new TextEncoder().encode(html).byteLength })
+    expect(r.body.diagnostic.inceput).toContain('Attention Required')
+    expect(r.body.diagnostic.inceput).not.toContain(TOK)
+    expect(JSON.stringify(r.body)).not.toContain(TOK)
+  })
+  it('JSON fără Fleet / Equipment ne-listă: diagnostic cu începutul JSON-ului; răspunsul corect NU are diagnostic', async () => {
+    const f1 = fetchFals({ [TOKEN_URL]: tokenOk, [ENDPOINT + '/1']: () => raspuns(200, { fleet: { equipment: [] }, mesaj: 'altă formă' }) })
+    const r1 = await ruleazaSync({ sb: bdFals().sb, env: env(), fetch: f1, apelant: 'cron' })
+    expect(r1.body.diagnostic).toMatchObject({ http: 200, content_type: 'application/json' })
+    expect(r1.body.diagnostic.inceput).toContain('"fleet"')
+    const f2 = fetchFals({ [TOKEN_URL]: tokenOk, [ENDPOINT + '/1']: () => raspuns(200, FLOTA_3) })
+    const r2 = await ruleazaSync({ sb: bdFals().sb, env: env(), fetch: f2, apelant: 'cron' })
+    expect(r2.body).not.toHaveProperty('diagnostic')
+  })
+  it('token de neînțeles: diagnostic FĂRĂ corp (răspunsul de token poate conține tokenul)', async () => {
+    const f = fetchFals({ [TOKEN_URL]: () => raspuns(200, '{"acces":"' + TOK + '"', { 'Content-Type': 'application/json' }) })
+    const b = bdFals()
+    const r = await ruleazaSync({ sb: b.sb, env: env(), fetch: f, apelant: 'cron' })
+    expect(inchis(b.apeluri)).toEqual({ eroare: 'token_invalid', http_status: 200 })
+    expect(r.body.diagnostic).toMatchObject({ http: 200, content_type: 'application/json', inceput: null })
+    expect(JSON.stringify(r.body)).not.toContain(TOK)
+  })
+  it('corp peste plafon: diagnostic fără corp („peste_plafon”)', () => {
+    expect(diagnosticRaspuns({ status: 200, ct: 'text/html', preaMare: true })).toEqual({ http: 200, content_type: 'text/html', octeti: 'peste_plafon', inceput: null })
+  })
+  it('handler: jurnalul are diagnosticul curățat, nu tokenul / parola', async () => {
+    const f = fetchFals({ [TOKEN_URL]: tokenOk, [ENDPOINT + '/1']: () => raspuns(200, html, { 'Content-Type': 'text/html' }) })
+    const b = bdFals({ secretOk: true })
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      const res = await handler(new Request('https://x.test', { method: 'POST', headers: { 'x-intern-secret': 'a'.repeat(64) } }), { ...b, env: env(), fetch: f })
+      const corp = await res.json()
+      expect(corp.diagnostic.inceput).toContain('Attention Required')
+      const scris = log.mock.calls.map(c => c.join(' ')).join('\n')
+      expect(scris).toContain('Attention Required'); expect(scris).not.toContain(TOK); expect(scris).not.toContain('parola-test')
     } finally { log.mockRestore() }
   })
 })
