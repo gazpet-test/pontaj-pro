@@ -173,7 +173,7 @@ function CerereNoua({ client, uid, storage, locks, sold, onInchide }) {
 
   const renunta = async () => {
     if (!window.confirm('Renunți la cererea cu rezultat necunoscut?\n\nE posibil ca ea să fi ajuns totuși: verifică lista „Cererile mele” și anuleaz-o de acolo dacă apare.')) return
-    const r = await renuntaIntentie({ storage, locks, uid, formular: FORMULAR, cheie: intentie?.cheie })
+    const r = await renuntaIntentie({ storage, locks, uid, formular: FORMULAR, intentie })
     if (!viuRef.current) return
     // renunțare nereușită (registru nescris, fără lacăt, ocupat) = intenția rămâne pornită, cu mesaj; doar un rezultat clar deblochează
     if (!renuntareReusita(r)) { setEroare(mesajRenuntare(r, 'cererea')); return }

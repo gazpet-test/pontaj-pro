@@ -111,6 +111,29 @@ domObligatoriu('Portal angajat - formularele (jsdom + react-dom)', () => {
     expect(citesteRegistru(storage, 'u-test', 'concediu').in_zbor).not.toBe(null)
   })
 
+  it('Observații (r6 P1): „Renunț” după pierderea registrului păstrează evidența; aceeași observație cere apoi confirmare', async () => {
+    const storage = mem(), locks = lacate()
+    let pas = 0
+    const f = clientFals({ fn_portal_observatie_lista: ok([]),
+      fn_portal_observatie_depune: () => (++pas === 1 ? RETEA : ok({ id: 5, stare: 'trimisa', deja: false })) })
+    const u = await monteaza(<PortalObservatii client={f.client} uid="u-test" storage={storage} locks={locks} onBack={() => {}} />)
+    await u.scrie(u.d.querySelector('select'), 'alta'); await u.scrie(u.d.querySelector('textarea'), 'x')
+    await u.apasa(u.buton('Trimite la HR'))
+    await u.pana(() => u.text().includes('Nu știm dacă observația a ajuns'))
+    const k1 = f.apeluri.find(a => a[0] === 'fn_portal_observatie_depune')[1].p_cheie
+    storage.m.clear()                                                    // registrul se pierde; ecranul ține intenția în memorie
+    const confirma = vi.fn(() => true); u.j.window.confirm = confirma
+    await u.apasa(u.buton('Renunț la această observație'))
+    await u.pana(() => !u.text().includes('Renunț la această observație'))
+    expect(citesteRegistru(storage, 'u-test', 'observatie').recuperate.map(x => x.cheie)).toEqual([k1])
+    // aceeași observație din nou: confirmarea e cerută; refuzul nu trimite nimic
+    confirma.mockReset(); confirma.mockImplementation(() => false)
+    await u.scrie(u.d.querySelector('select'), 'alta'); await u.scrie(u.d.querySelector('textarea'), 'x')
+    await u.apasa(u.buton('Trimite la HR'))
+    expect(confirma).toHaveBeenCalledTimes(1)
+    expect(f.apeluri.filter(a => a[0] === 'fn_portal_observatie_depune').length).toBe(1)
+  })
+
   // r4 P2: registrul deteriorat care nu se poate șterge -> formularul rămâne blocat cu mesaj, în ambele formulare
   const memCorupt = () => { const st = mem(); st.setItem('gazpet.portal.intentie.u-test.observatie', '{x'); st.setItem('gazpet.portal.intentie.u-test.concediu', '{x'); st.removeItem = () => { throw new Error('SecurityError') }; return st }
   it('Observații: registrul deteriorat care nu se poate șterge NU e prezentat ca rezolvat', async () => {

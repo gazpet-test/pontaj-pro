@@ -78,7 +78,7 @@ export default function PortalObservatii({ client, uid, storage = globalThis.loc
 
   const renunta = async () => {
     if (!window.confirm('Renunți la observația cu rezultat necunoscut?\n\nE posibil ca ea să fi ajuns totuși: verifică lista de mai jos.')) return
-    const r = await renuntaIntentie({ storage, locks, uid, formular: FORMULAR, cheie: intentie?.cheie })
+    const r = await renuntaIntentie({ storage, locks, uid, formular: FORMULAR, intentie })
     if (!viuRef.current) return
     // renunțare nereușită (registru nescris, fără lacăt, ocupat) = intenția rămâne pornită, cu mesaj; doar un rezultat clar deblochează
     if (!renuntareReusita(r)) { setMesaj({ tip: 'eroare', text: mesajRenuntare(r, 'observația') }); return }

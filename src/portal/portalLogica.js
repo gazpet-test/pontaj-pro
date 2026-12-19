@@ -366,9 +366,15 @@ export async function trimiteIntentie({ storage, uid, formular, continut, peEcra
     return { stare: d === 'pastreaza' ? 'necunoscut' : d, intentie, res }
   }, asteptareMs)
 }
-// Renunțarea omului la o intenție cu rezultat necunoscut: sub lacăt, DOAR dacă in_zbor e chiar ea (o intenție mai nouă rămâne neatinsă);
-// trece la finalizate, deci o trimitere ulterioară cu exact același conținut cere din nou confirmarea (poate a ajuns totuși).
-export async function renuntaIntentie({ storage, uid, formular, cheie, locks = globalThis.navigator?.locks, asteptareMs = ASTEPTARE_LACAT_MS }) {
+// Renunțarea omului la o intenție cu rezultat necunoscut (Jakarinos r3 P2, r6 P1): sub lacăt, cu intenția COMPLETĂ de pe ecran (cheie,
+// conținut, nr, gen). Evidența ei se salvează ÎNTOTDEAUNA (poate a ajuns totuși): generația curentă -> finalizate, altă generație (registru
+// pierdut între timp) -> recuperate; in_zbor se golește DOAR dacă e chiar ea (o intenție mai nouă rămâne neatinsă); ordinea / contorul
+// generației curente nu se ating de o intenție veche. O trimitere ulterioară cu exact același conținut cere din nou confirmarea.
+// Rezultat: 'renuntata' (evidența scrisă și verificată), 'sters_corupt' (registrul deteriorat șters și verificat; sau ecranul arăta doar un
+// registru deteriorat, iar registrul e acum sănătos), 'fara_registru' (scrierea / ștergerea nu s-a putut verifica), 'invalida' (intenția de
+// pe ecran nu are forma cerută), 'fara_lacat' / 'ocupat'. Doar 'renuntata' / 'sters_corupt' deblochează formularul.
+export async function renuntaIntentie({ storage, uid, formular, intentie, locks = globalThis.navigator?.locks, genNoua = uuidNou,
+  asteptareMs = ASTEPTARE_LACAT_MS, acum = new Date() }) {
   return subLacat(locks, uid, formular, async () => {
     const reg = citesteRegistru(storage, uid, formular)
     // registrul deteriorat: se șterge și se VERIFICĂ lipsa lui (Jakarinos r4 P2); altfel = fara_registru (formularul rămâne blocat, cu mesaj)
@@ -377,17 +383,27 @@ export async function renuntaIntentie({ storage, uid, formular, cheie, locks = g
       catch { return { stare: 'fara_registru' } }
       return { stare: 'sters_corupt' }
     }
-    if (!reg.in_zbor || reg.in_zbor.cheie !== cheie) return { stare: 'neschimbat' }
-    return { stare: finalizeazaIntentie(storage, uid, formular, reg.in_zbor) ? 'renuntata' : 'fara_registru' }
+    if (intentie?.corupt) return { stare: 'sters_corupt' }
+    if (!intrareValida(intentie)) return { stare: 'invalida' }
+    const gen = reg.gen || genNoua()
+    const ramasInZbor = reg.in_zbor && reg.in_zbor.cheie === intentie.cheie ? null : reg.in_zbor
+    const ok = scrieRegistru(storage, uid, formular, {
+      gen, in_zbor: ramasInZbor,
+      finalizate: cuFinalizata(reg.finalizate, intentie, gen, acum),
+      recuperate: cuRecuperata(reg.recuperate, intentie, gen, acum),
+      seq: intentie.gen === gen ? Math.max(reg.seq, intentie.nr) : reg.seq,
+    })
+    return { stare: ok ? 'renuntata' : 'fara_registru' }
   }, asteptareMs)
 }
-// Renunțarea: ce face ecranul. 'renuntata' / 'neschimbat' (intenția nu mai e în zbor aici: lămurită sau alta) / 'sters_corupt' = formularul
-// se deblochează; orice altceva (fara_registru, fara_lacat, ocupat) = intenția RĂMÂNE pornită, cu mesaj (Jakarinos r3 P2)
-export const renuntareReusita = r => ['renuntata', 'neschimbat', 'sters_corupt'].includes(r?.stare)
+// Renunțarea: ce face ecranul. Doar 'renuntata' / 'sters_corupt' (evidența salvată și verificată) deblochează formularul; orice altceva
+// (fara_registru, invalida, fara_lacat, ocupat) = intenția RĂMÂNE pe ecran, cu mesaj (Jakarinos r3 P2, r6 P1)
+export const renuntareReusita = r => ['renuntata', 'sters_corupt'].includes(r?.stare)
 export function mesajRenuntare(r, ce) {
   if (r?.stare === 'fara_registru') return `Renunțarea nu s-a putut salva pe telefon. ${ce[0].toUpperCase() + ce.slice(1)} rămâne pornită (poate a ajuns deja): verifică lista sau încearcă din nou.`
   if (r?.stare === 'fara_lacat') return 'Browserul e prea vechi pentru această operație (fără „Web Locks”). Actualizează Chrome / Safari.'
   if (r?.stare === 'ocupat') return 'Altă fereastră a aplicației trimite chiar acum. Așteaptă, apoi încearcă din nou.'
+  if (r?.stare === 'invalida') return 'Datele locale ale acestei trimiteri nu mai sunt complete. Închide formularul, verifică lista, apoi încearcă din nou.'
   return 'Renunțarea nu a reușit. Încearcă din nou.'
 }
 // Textul pentru omul de pe teren după o trimitere fără rezultat dovedit (ce = „cererea” / „observația”)
