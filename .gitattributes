@@ -189,3 +189,4 @@ scripts/logistica/20270302c_sablon_senile_orientativ.sql text eol=lf
 supabase/migrations/20270302d_logistica_fleetlink_poarta_izo.sql text eol=lf
 supabase/revenire/20270302d_logistica_fleetlink_poarta_izo_ROLLBACK.sql text eol=lf
 scripts/probe/proba_20270302d_poarta_izo.sh text eol=lf
+scripts/probe/proba_20270302d_regresie_fleetlink.sh text eol=lf
