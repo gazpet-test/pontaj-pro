@@ -1,6 +1,6 @@
 # Portal angajat — specificație (etapa 1 de analiză, fără cod)
 
-Data: 19.12.2026 · Autor: sesiunea „Portal angajat — 18.12.2026” · Stare: **PROIECT, de revizuit** (Jakarinos / Copilot / Gemini, apoi decizia lui Răzvan).
+Data: 19.12.2026 · Autor: sesiunea „Portal angajat — 18.12.2026” · Stare: **PROIECT v2** — Jakarinos r1: NO-GO, 0 P0 / 8 P1 (integrate mai jos, marcate [Jak r1]); urmează Copilot / Gemini, apoi decizia lui Răzvan.
 Nimic din document nu se aplică fără „da”. Fără date personale în repo (public): doar cifre agregate.
 
 ## 0. Nu pornim de la zero
@@ -25,7 +25,7 @@ Cifre (19.12): 127 angajați activi, 29 cu profil ERP, **98 fără cont**; telef
 
 | Cerința lui Răzvan | Acoperire |
 |---|---|
-| Fiecare angajat are cont | Cont „teren” (rol `teren`), creat automat (§6). Cei 29 cu cont ERP rămân pe contul lor, cu același ecran „Portalul meu” |
+| Fiecare angajat are cont | Cont „teren” (rol `teren`), creat automat (§6). Cei 29 cu cont ERP: **în etapa 1 nu sunt acoperiți** (un om = un singur cont, r4; calea `authenticated` cere o autorizare separată — D6) |
 | Utilizator = numele | Identificator afișat = nume normalizat (§5); identificatorul Auth rămâne `t<employee_id>@teren…` (fără nume în Auth, fără coliziuni la omonimi) |
 | Parola = telefon | **Nu ca parolă permanentă** — vezi §5 (variante A/B/C) |
 | Zile concediu rămase / efectuate | Ecran „Concediu” (§3.1) |
@@ -41,7 +41,9 @@ Cifre (19.12): 127 angajați activi, 29 cu profil ERP, **98 fără cont**; telef
 2. **Date excluse din portal:** salariu, sume de diurnă, CNP, IBAN, adresă, observații HR private, semnături, date despre alți angajați. Diurna apare doar ca **zi cu / fără diurnă** (bifa din pontaj), fără valoare — decizie D5.
 3. Conturile noi **nu primesc** `user_module_access` și niciun modul ERP. Drepturi suplimentare (ex. Probe teren) doar cu „da” explicit al lui Răzvan, per modul.
 4. Cont inactiv sau fișă încheiată → `fn_teren_eligibil()` fals → hook-ul refuză tokenul și funcțiile refuză la fiecare apel (verificare la apel, nu doar la login).
-5. Poarta de 15 minute (r4/r5): datele se deschid doar în fereastra de la ultimul login cu PIN; JWT-ul reînnoit nu deschide date după expirare.
+5. Poarta de 15 minute (r4/r5): `fn_portal_sesiune_valida()` verifică `auth.uid()` + `session_id` din JWT + rând nerevocat în `portal_sesiuni` cu TTL **absolut** (fără prelungire la refresh) + versiunea de sesiune (login nou o incrementează prin CAS și invalidează atomic cele vechi) + eligibilitatea; e apelată de **fiecare** funcție a portalului. Testul decisiv: după minutul 15, un refresh Auth reușit nu deschide nimic. [Jak r1 P2]
+6. **Fiecare țintă referită e verificată față de angajatul derivat** [Jak r1 P1-3]: niciun RPC nu primește `employee_id`; un id de pontaj / observație / poză trimis de client se verifică să aparțină angajatului din sesiune; zi nepontată = doar o dată validată (nu un rând). Funcțiile întorc **liste explicite de coloane** (fără `SELECT *`, fără jsonb liber); răspunsul HR la o observație e text, iar „înainte / după” se calculează pe server din lista permisă (zi, cod, ore, șantier, bifă diurnă). Poza: bucket privat, cale `observatii/<employee_id>/<uuid>`, JPEG ≤ 1600 px / 2 MB, citire doar prin funcție care verifică proprietarul; ștergere odată cu observația (12 luni).
+7. **Calea conturilor ERP (29)** [Jak r1 P1-4]: nu se presupune că limitarea ecranului repară accesul API larg al unui cont `authenticated`. Dacă D6 = „da”, se definește o cale separată (funcții `fn_portal_*_erp` pentru `authenticated`, cu legătura `profiles.employee_id` ↔ fișă verificată server-side, doar legături neambigue și eligibile; teste: legat / nelegat / ambiguu / revocat). Nu se transformă conturile ERP în `teren`.
 
 ## 3. Ecrane (mobile-first, RO implicit)
 
@@ -62,7 +64,7 @@ Cifre (19.12): 127 angajați activi, 29 cu profil ERP, **98 fără cont**; telef
 ## 4. Fluxuri
 
 ### 4.1 Cerere de concediu (preluat din planul r3, nemodificat)
-Angajat → `fn_portal_concediu_depune` (lock pe angajat, idempotență, `an = an(data_start)`) → **șeful din `hr_concediu_rute`** (fără rută = refuz `ruta_lipsa`, nu fallback) → HR (`aprobata`). Mașina de stări rămâne în BD (trigger), nimeni nu își aprobă propria cerere. `/co` vechi se dezactivează per angajat la activarea portalului.
+Angajat → `fn_portal_concediu_depune` (lock pe angajat, idempotență, `an = an(data_start)`) → **șeful din `hr_concediu_rute`** (fără rută = refuz `ruta_lipsa`, nu fallback) → HR (`aprobata`). Mașina de stări rămâne în BD (trigger), nimeni nu își aprobă propria cerere. `/co` are **două momente distincte** [Jak r1 P2]: (1) la activarea portalului unui angajat, tokenul lui `/co` se dezactivează atomic, în aceeași tranzacție (planul r3); (2) închiderea globală a rutei `/co` după pilot (D8).
 **Blocaj:** doar 12 rute pentru 127 angajați; completarea lor e date reale, cu „da” (decizia Q2 din plan).
 
 ### 4.2 Observație pe pontaj (nou)
@@ -81,10 +83,13 @@ Angajat → `fn_portal_concediu_depune` (lock pe angajat, idempotență, `an = a
 | | Cum intră angajatul prima dată | După aceea | Risc | Efort |
 |---|---|---|---|---|
 | **A — literal** | utilizator = nume, parolă inițială = telefon, **schimbare obligatorie** la prima logare (PIN 6 cifre) | nume + PIN | **Ridicat**: preluare de cont de către un coleg în fereastra de neactivare; parola inițială previzibilă | mic |
-| **B — recomandat** | utilizator = nume, introduce telefonul; primește **cod SMS de unică folosință** pe numărul din fișă (dovada că deține telefonul), alege PIN-ul | nume + PIN (+ cheie de dispozitiv, ca în r3) | Mic: un coleg care știe telefonul nu primește SMS-ul. Dependență de SMS-ul existent (Sender GAZPET, kill-switch) și de corectitudinea numerelor din fișă | mediu |
+| **B — recomandat** | utilizator = nume, introduce telefonul (perechea nume + telefon identifică fișa, deci omonimii se rezolvă fără listă de nume); primește **cod SMS de unică folosință** pe numărul din fișă (dovada că deține telefonul acum), alege PIN-ul | **cheie de dispozitiv obligatorie** (max. 2 dispozitive) + nume + PIN, la fiecare deschidere (decizia r3) | Mic, **nu zero**: rămân SIM swap, redirecționare, telefon al firmei / comun, număr reciclat sau greșit în fișă. Dependență de SMS-ul existent (Sender GAZPET, kill-switch) | mediu |
 | **C — față în față** | HR / șeful de șantier afișează QR de activare 10 min (planul r3, pct. 10 A′) sau cod pe hârtie | nume + PIN | Foarte mic | mic; cere prezența |
 
-Recomandare: **B ca regulă, C pentru cei fără telefon propriu / numere greșite**, A respins. În B, telefonul rămâne „parolă” în sensul cerut de Răzvan (e ce știe omul), dar nu poate fi folosit singur.
+Recomandare: **B ca regulă, C pentru cei fără telefon propriu / cu număr neconfirmat**, A respins.
+- **Confirmarea numerelor** [Jak r1 P1-1]: înainte de a activa B pentru un angajat, HR confirmă pe alt canal (față în față sau apel) că numărul din fișă e al lui; numerele neconfirmate merg la C. Riscul rezidual SIM swap se acceptă explicit (D1).
+- **C**: cod aleator, unic, cu expirare (10 min la QR, 7 zile la cod pe hârtie), consum atomic, afișat doar operatorului autorizat (HR / șef de șantier cu drept), legat de angajatul selectat, cu jurnal.
+- **Cheia de dispozitiv rămâne obligatorie** [Jak r1 P1-2]: fără ea, numele (public) + PIN (10⁶ variante) ar fi atacabile de pe orice telefon. Limitele sunt persistente și atomice în BD, pe cont, dispozitiv și sursă (HMAC pe IP), **inclusiv pentru pasul de activare și pentru codurile SMS** (max. 3 SMS / 24 h / angajat, 5 coduri greșite → blocare). Răspuns și timp de răspuns **uniforme** pentru „nu există / blocat / cod greșit / dezactivat”, ca să nu se poată enumera angajați sau declanșa SMS-uri către alții. În B, telefonul rămâne „parolă” în sensul cerut de Răzvan (e ce știe omul), dar nu poate fi folosit singur.
 
 Reguli comune (indiferent de variantă):
 - PIN 6 cifre, hash `bcrypt` în BD; se refuză PIN-urile triviale și data nașterii. (În plan, după r3, un PIN singur nu identifică pe nimeni: de aceea cheia de dispozitiv sau numele rezolvat server-side.)
@@ -97,15 +102,17 @@ Reguli comune (indiferent de variantă):
 ## 6. Ciclul de viață al conturilor
 
 ### 6.1 Angajat nou → cont creat singur
-- Declanșator: `INSERT` pe `employees` cu `active = true` (inclusiv wizardul „Angajat nou”) sau trecerea `active` fals → adevărat. Triggerul **nu creează contul în Auth**: doar înscrie cererea în `portal_provisioning` (tabel existent, goală azi), idempotent pe `employee_id`.
+- **Contract compatibil cu fluxul existent** [Jak r1 P1-5]: `portal_provisioning` cere `provisioning_id` uuid, `email_calculat` unic, `cerut_de` nenul, hash de payload, stări `rezervat/creat/finalizat/anulat`, unicitate pe angajat doar în `rezervat/creat`; există `fn_portal_cont_pregateste` și finalizarea cu ordinea de lock. De aceea declanșatorul **nu scrie direct** în `portal_provisioning`, ci într-o **coadă proprie** (`portal_cont_coada`: `employee_id`, cheie stabilă per intenție = `employee_id` + `fisa_versiune`, `stare`, încercări), iar un job (identitate de sistem verificată, nu `auth.uid()` fals) o consumă prin `fn_portal_cont_pregateste`, cu aceeași ordine de lock (persoană → profil → coadă / jurnal) și revalidarea fișei sub lock (activă, telefon valid, fără alt cont, tip). Intenția: nașterea contului nu poate fi pierdută și nu poate fi dublată.
+- Declanșator: `INSERT` pe `employees` cu `active = true` (inclusiv wizardul „Angajat nou”) sau trecerea `active` fals → adevărat. Triggerul **nu creează contul în Auth**: doar înscrie în coadă.
 - Crearea efectivă: funcția edge existentă din planul E1-1b (sau `cont-nou`), cu `service_role` **doar** pentru API-ul admin Auth (justificare: singurul mod de a crea un utilizator fără parolă și cu `app_metadata`). Poartă de rol în cod (nu doar `verify_jwt`): apelabilă doar de owner/HR sau de cron cu secret; verifică în BD că fișa e activă, fără alt cont, cu telefon valid.
 - Contul: email calculat `t<employee_id>@teren…`, parolă aleatoare aruncată, `app_metadata = {tip_cont:'teren', employee_id}`, `conturi_tip = 'teren'`. **Nu primește module ERP.**
 - Backfill pentru cei 98 existenți: DML pe date reale, **în loturi, cu preview → „da”**; nu pornește singur.
 - Fișele fără telefon valid sau cu telefon dublu: apar într-o listă „de rezolvat” pentru HR, fără cont.
+- **Reconciliere durabilă** [Jak r1 P1-6]: Auth și baza nu sunt o tranzacție. Un job periodic (cron, la 15 min) compară fișele eligibile ↔ coadă ↔ `portal_provisioning` ↔ Auth: cereri pierdute (trigger cu `EXCEPTION` care a înghițit o eroare) se re-înscriu, conturi fără fișă eligibilă se marchează pentru suspendare, orice divergență → alertă owner (observabilă, nu doar mesaj). Un **timeout la Auth = rezultat necunoscut**: se caută contul după email calculat și se reconciliază, nu se creează orb. Contul rămâne neutilizabil (`in_creare`) până la finalizarea verificată. Concurența creare / închidere / reactivare se testează cu două conexiuni (dblink), ca în ciclul de viață al conturilor.
 
 ### 6.2 Contract închis → cont suspendat
-- Reutilizează `fn_teren_eligibil` (zi RO, ultima zi inclusiv) + coada `conturi_inchideri_coada` / sweep-ul din ciclul de viață: la `termination_date ≤ azi` sau `active = false`: ban Auth, ștergere sesiuni, dispozitive revocate. Reactivarea nu redă automat accesul (regula existentă: restaurare manuală de owner).
-- Garda „aceeași persoană” (alt contract activ pe același CNP) rămâne: nu se suspendă contul dacă persoana are alt contract activ. Notă: din 127 de fișe active, doar cele cu CNP în `hr_employees_private` pot fi verificate; restul → alertă, nu suspendare automată (decizia D7 din ciclul de viață).
+- Reutilizează `fn_teren_eligibil` (zi RO; **atenție** [Jak r1 P1-7]: migrarea `20261119a` folosește `termination_date > ziua RO`, adică accesul se oprește **din ziua încetării**, nu după ea — spec-ul NU promite „ultima zi inclusiv”; D9 cere alinierea explicită) + coada `conturi_inchideri_coada` / sweep-ul din ciclul de viață: la `termination_date ≤ azi` sau `active = false`: ban Auth, ștergere sesiuni, dispozitive revocate. Reactivarea nu redă automat accesul (regula existentă: restaurare manuală de owner).
+- **Mai multe contracte** [Jak r1 P1-7]: contul teren e legat de **fișa lui**. Garda „aceeași persoană” din R2 compară CNP-ul din **ambele** surse (`hr_employees_private` și `employees.cnp`) + nume / email pentru fișele fără CNP (D7/D11 din ciclul de viață); fără CNP cunoscut → **alertă, nu suspendare automată**. Regula propusă: la încetarea fișei A, dacă persoana are o altă fișă activă B, contul teren se **mută** pe B (nu se suspendă) — decizie D9; până atunci: alertă owner. Predicatul, triggerul, coada R2 și reactivarea folosesc aceeași funcție.
 
 ## 7. Securitate (listă de verificat la review)
 
@@ -113,12 +120,24 @@ Reguli comune (indiferent de variantă):
 2. **Enumerarea angajaților** prin ecranul de login: fără listă de nume, rezolvare pe server, răspunsuri identice pentru „nu există / PIN greșit / blocat”.
 3. **Preluare de cont de coleg** — doar B/C; limite și revocare.
 4. **Rolul `teren` rămâne fără granturi pe tabele**; orice funcție nouă trece prin inventarul porții E1 (poarta de drepturi + amprentă) — nu se adaugă `GRANT` pe tabele.
-5. **`service_role`**: doar în funcția edge de provisioning / suspendare, justificat; nicio altă funcție nouă nu îl folosește. Fișa de securitate (a–e) la `registru_automatizari` + rând în `public.automatizari`, la implementare.
-6. **Conținut extern**: textul observațiilor e scris de angajat → date, nu instrucțiuni; nu declanșează nicio acțiune automată (nici mesaje, nici corecții); sanitizat la afișare.
+5. **`service_role`**: doar în funcția edge de provisioning / suspendare, justificat; nicio altă funcție nouă nu îl folosește. Fișele a–e sunt în §7b și se copiază în `registru_automatizari` + `public.automatizari` la implementare.
+6. **Conținut extern**: textul și poza observațiilor sunt scrise de angajat → date, nu instrucțiuni. Depunerea creează **doar** rândul și notificarea internă către HR; textul / poza **nu autorizează** corecții, mesaje, drepturi sau plăți. Afișare ca text (escapat), nu HTML.
 7. **Triggerul de pe `employees`** nu crează conturi direct și nu poate bloca scrierea HR (înscrie cu `EXCEPTION`-handler, alerta merge la owner dacă eșuează).
 8. **Hook-ul de token** rămâne trivial / fail-closed (o excepție acolo blochează login-ul tuturor).
 9. **Retenție**: observațiile și jurnalele 12 luni; IP doar ca HMAC.
 10. Un angajat plecat nu citește nimic după `termination_date`, dar HR păstrează observațiile (istoric).
+
+## 7b. Fișe de securitate pentru automatizările noi [Jak r1 P1-8]
+
+| | Provisioning / suspendare conturi | SMS de activare | Notificare observații |
+|---|---|---|---|
+| (a) conținut extern citit | nu (doar fișa din BD, scrisă de HR) | telefonul din fișă (introdus de HR); numele + telefonul tastate de angajat la activare | textul și poza angajatului |
+| (b) ce scrie / face | rânduri în coadă, `portal_provisioning`, `conturi_*`; creare / ban cont Auth, sesiuni | trimite 1 SMS cu cod către numărul din fișă | rând în `portal_observatii`, jurnal, notificare internă HR |
+| (c) identitate | edge cu `service_role` doar pentru API-ul admin Auth (altfel nu se poate crea un utilizator fără parolă); în BD, funcții DEFINER cu identitate de sistem | funcție edge cu secretul SMS (nume în registru), fără `service_role` pe date | funcție DEFINER pe `teren`, fără `service_role` |
+| (d) cine o pornește | cron + trigger; edge cu poartă de **rol** în cod (owner / HR / cron cu secret) | angajatul, limitat (3 SMS / 24 h / angajat, rată pe sursă); kill-switch SMS | angajatul eligibil, 10 / zi |
+| (e) confirmare umană | backfill pe loturi cu preview → „da” Răzvan; creare pentru angajat nou fără confirmare (acțiune pe date proprii HR, fără mesaj) | activarea de către un angajat nou necesită „da” Răzvan la prima punere în producție; ulterior automat în limitele de mai sus | corecția pontajului **numai** prin tichet HR aprobat (Marilena / owner) |
+
+Retenție: observații și jurnale 12 luni, IP doar HMAC, poze șterse odată cu observația.
 
 ## 8. Etape și cine face ce
 
@@ -139,9 +158,10 @@ Reguli comune (indiferent de variantă):
 | D3 | Observația poate duce direct la corecție? | **Nu**: doar prin tichetul HR existent |
 | D4 | Rutele șef → angajat (12 din 127) | completate de HR înainte de pilot; fără rută cererea se refuză |
 | D5 | Diurna în portal: doar bifa pe zi, fără sume | Da, fără sume |
-| D6 | Cei 29 cu cont ERP | Văd „Portalul meu” în meniul actual, fără cont teren nou |
+| D6 | Cei 29 cu cont ERP | **În etapa 1 nu intră**; se adaugă într-o etapă separată, cu cale `authenticated` proprie (§2 pct. 7) |
 | D7 | Pilot cu 5 oameni înainte de toți cei 98 | Da |
-| D8 | `/co` vechi | Se închide după pilot (planul r3, Q4) |
+| D8 | `/co` vechi | Dezactivat per angajat la activarea portalului; închis global după pilot (planul r3, Q4) |
+| D9 | Încetarea contractului: accesul se oprește **din** ziua încetării (migrarea existentă) sau după ea? La persoană cu două contracte: contul se mută pe fișa activă? | Din ziua încetării (aliniat cu 19a); mutare pe fișa activă, cu alertă dacă CNP lipsește |
 
 ## 10. Întrebări deschise
 
@@ -149,3 +169,6 @@ Reguli comune (indiferent de variantă):
 - Calitatea telefoanelor din fișe (SELECT agregat, 19.12): 126 din 127 de fișe active au număr în format de mobil RO, **0 numere duplicate**. Rămâne de aflat dacă numerele sunt ale angajaților sau ale firmei (nu se vede din BD) — o confirmă HR.
 - Politica de retenție pentru observații (12 luni propus).
 - Limba: RO implicit; EN din planul r3 rămâne opțional.
+- **Domeniul față de planul existent** [Jak r1 P2]: inventarul („Inventarul meu”) și ecranul „De aprobat” al șefilor din planul r3 sunt **în afara etapei 1** a acestui spec (se sechențiază după Concediu / Pontaj / Observații); concediul cere totuși șeful din `hr_concediu_rute`, deci aprobarea de către șef trebuie să existe înaintea pilotului — la D4.
+- Idempotență observații [Jak r1 P2]: cheie per intenție (uuid generat de client + hash de conținut), limita de 10 / zi numărată atomic în fusul Europe/Bucharest; retry-ul nu duplică observația sau notificarea.
+- Cifra „risc mic” pentru B înseamnă „mai mic decât A”, nu „zero”; riscul rezidual se acceptă explicit în D1.
