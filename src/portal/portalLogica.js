@@ -254,41 +254,49 @@ export const acelasiContinut = (a, b) => !!a && !!b && JSON.stringify(a) === JSO
 // Ordinea (Jakarinos r3 P1): fiecare intenție primește la CREARE, sub lacăt, un număr de ordine `nr` = ++seq (contor persistent în registru),
 // pe care îl poartă cu ea (și în peEcran). Lista finalizate păstrează cele MAX_FINALIZATE cu nr cel mai MARE (cele mai noi după creare, nu
 // după momentul lămuririi): retrimiterea unei intenții vechi, ieșite din listă, nu mai poate scoate o intenție mai nouă - se scoate singură.
+// Generația (Jakarinos r4 P1): registrul are un id aleator `gen`, creat odată cu el (la prima scriere după ce lipsea); fiecare intenție
+// poartă gen-ul registrului în care a fost creată. Numerele se compară DOAR în aceeași generație: o intenție recuperată din memorie dintr-o
+// generație anterioară (registrul s-a pierdut între timp) se retrimite tot cu cheia ei, dar nu intră în lista generației curente și nu mută
+// contorul - deci nu poate evacua finalizatele refăcute după pierdere.
 export const MAX_FINALIZATE = 20
 const nrValid = n => Number.isInteger(n) && n >= 1
-const intrareValida = x => !!x && typeof x === 'object' && RE_UUID.test(x.cheie) && !!x.continut && typeof x.continut === 'object' && nrValid(x.nr)
+const intrareValida = x => !!x && typeof x === 'object' && RE_UUID.test(x.cheie) && !!x.continut && typeof x.continut === 'object'
+  && nrValid(x.nr) && RE_UUID.test(x.gen)
 export function citesteRegistru(storage, uid, formular) {
   try {
     const raw = storage.getItem(cheieRegistru(uid, formular))
-    if (!raw) return { in_zbor: null, finalizate: [], seq: 0 }
+    if (!raw) return { in_zbor: null, finalizate: [], seq: 0, gen: null }
     const o = JSON.parse(raw)
-    if (!o || typeof o !== 'object' || !Array.isArray(o.finalizate) || (o.in_zbor !== null && !intrareValida(o.in_zbor))
+    if (!o || typeof o !== 'object' || !RE_UUID.test(o.gen) || !Array.isArray(o.finalizate) || (o.in_zbor !== null && !intrareValida(o.in_zbor))
         || !o.finalizate.every(intrareValida) || !Number.isInteger(o.seq) || o.seq < 0
-        || [o.in_zbor, ...o.finalizate].some(x => x && x.nr > o.seq)) return { corupt: true }
-    return { in_zbor: o.in_zbor, finalizate: o.finalizate, seq: o.seq }
+        || o.finalizate.some(x => x.gen !== o.gen || x.nr > o.seq)
+        || (o.in_zbor && o.in_zbor.gen === o.gen && o.in_zbor.nr > o.seq)) return { corupt: true }
+    return { in_zbor: o.in_zbor, finalizate: o.finalizate, seq: o.seq, gen: o.gen }
   } catch { return { corupt: true } }
 }
 export function scrieRegistru(storage, uid, formular, reg) {
   try {
-    const val = JSON.stringify({ in_zbor: reg.in_zbor || null, finalizate: reg.finalizate || [], seq: reg.seq ?? 0 })
+    if (!RE_UUID.test(reg.gen)) return false
+    const val = JSON.stringify({ gen: reg.gen, in_zbor: reg.in_zbor || null, finalizate: reg.finalizate || [], seq: reg.seq ?? 0 })
     storage.setItem(cheieRegistru(uid, formular), val)
     return storage.getItem(cheieRegistru(uid, formular)) === val
   } catch { return false }
 }
-// Lista finalizate după adăugarea unei intenții: o singură dată pe cheie, ordonată după nr, cele mai noi MAX_FINALIZATE (o intenție mai veche
-// decât toate cele 20 iese chiar ea, fără să scoată una mai nouă)
-export function cuFinalizata(finalizate, intentie, acum = new Date()) {
-  if (finalizate.some(x => x.cheie === intentie.cheie)) return finalizate
-  return [...finalizate, { cheie: intentie.cheie, continut: intentie.continut, nr: intentie.nr, la: acum.toISOString() }]
+// Lista finalizate după adăugarea unei intenții: doar intențiile generației curente, o singură dată pe cheie, ordonată după nr, cele mai noi
+// MAX_FINALIZATE (o intenție mai veche decât toate cele 20 iese chiar ea, fără să scoată una mai nouă)
+export function cuFinalizata(finalizate, intentie, gen, acum = new Date()) {
+  if (intentie.gen !== gen || finalizate.some(x => x.cheie === intentie.cheie)) return finalizate
+  return [...finalizate, { cheie: intentie.cheie, continut: intentie.continut, nr: intentie.nr, gen, la: acum.toISOString() }]
     .sort((a, b) => a.nr - b.nr).slice(-MAX_FINALIZATE)
 }
-// Închide intenția: o trece în finalizate (cuFinalizata) și golește in_zbor DOAR dacă e chiar ea (un răspuns întârziat pentru K1 nu atinge
-// K2 aflată în zbor). Întoarce true dacă scrierea s-a verificat.
+// Închide intenția: o trece în finalizate (cuFinalizata; doar dacă e din generația curentă) și golește in_zbor DOAR dacă e chiar ea (un
+// răspuns întârziat pentru K1 nu atinge K2 aflată în zbor). Întoarce true dacă scrierea s-a verificat.
 export function finalizeazaIntentie(storage, uid, formular, intentie, acum = new Date()) {
   const reg = citesteRegistru(storage, uid, formular)
-  if (reg.corupt || !nrValid(intentie?.nr)) return false
+  if (reg.corupt || !reg.gen || !nrValid(intentie?.nr)) return false
   const inZbor = reg.in_zbor && reg.in_zbor.cheie === intentie.cheie ? null : reg.in_zbor
-  return scrieRegistru(storage, uid, formular, { in_zbor: inZbor, finalizate: cuFinalizata(reg.finalizate, intentie, acum), seq: Math.max(reg.seq, intentie.nr) })
+  const seq = intentie.gen === reg.gen ? Math.max(reg.seq, intentie.nr) : reg.seq
+  return scrieRegistru(storage, uid, formular, { gen: reg.gen, in_zbor: inZbor, finalizate: cuFinalizata(reg.finalizate, intentie, reg.gen, acum), seq })
 }
 
 const NUME_LACAT = (uid, formular) => `gazpet.portal.intentie.${uid}.${formular}`
@@ -319,26 +327,27 @@ async function subLacat(locks, uid, formular, fn, asteptareMs = ASTEPTARE_LACAT_
 // (lămurită în alt tab = serverul întoarce rândul existent, „deja”); finalizatele nu se ating. Altă intenție in_zbor = 'blocat'.
 // confirmIdentica trebuie să fie EXACT true (un eveniment de clic sau alt obiect nu e o confirmare).
 export async function trimiteIntentie({ storage, uid, formular, continut, peEcran = null, confirmIdentica = false, apel,
-  locks = globalThis.navigator?.locks, cheieNoua = uuidNou, asteptareMs = ASTEPTARE_LACAT_MS }) {
+  locks = globalThis.navigator?.locks, cheieNoua = uuidNou, genNoua = uuidNou, asteptareMs = ASTEPTARE_LACAT_MS }) {
   return subLacat(locks, uid, formular, async () => {
     const reg = citesteRegistru(storage, uid, formular)
     if (reg.corupt) return { stare: 'blocat' }
+    const gen = reg.gen || genNoua()                 // registrul lipsă = generație nouă
     let intentie
     if (peEcran) {
-      if (!nrValid(peEcran.nr) || !RE_UUID.test(peEcran.cheie)) return { stare: 'blocat' }
+      if (!nrValid(peEcran.nr) || !RE_UUID.test(peEcran.cheie) || !RE_UUID.test(peEcran.gen)) return { stare: 'blocat' }
       if (reg.in_zbor && reg.in_zbor.cheie !== peEcran.cheie) return { stare: 'blocat', intentie: reg.in_zbor }
-      intentie = { cheie: peEcran.cheie, continut: peEcran.continut, nr: peEcran.nr, creat_la: peEcran.creat_la || null }
+      intentie = { cheie: peEcran.cheie, continut: peEcran.continut, nr: peEcran.nr, gen: peEcran.gen, creat_la: peEcran.creat_la || null }
     } else if (reg.in_zbor) {
       if (!acelasiContinut(reg.in_zbor.continut, continut)) return { stare: 'blocat', intentie: reg.in_zbor }
       intentie = reg.in_zbor
     } else {
       const identica = reg.finalizate.find(x => acelasiContinut(x.continut, continut))
       if (identica && confirmIdentica !== true) return { stare: 'identica_recenta', intentie: identica }
-      intentie = { cheie: cheieNoua(), continut, nr: reg.seq + 1, creat_la: new Date().toISOString() }
+      intentie = { cheie: cheieNoua(), continut, nr: reg.seq + 1, gen, creat_la: new Date().toISOString() }
     }
-    // contorul nu coboară niciodată (o retrimitere după golirea registrului îl readuce cel puțin la nr-ul ei)
-    const seq = Math.max(reg.seq, intentie.nr)
-    if (!scrieRegistru(storage, uid, formular, { in_zbor: intentie, finalizate: reg.finalizate, seq })) return { stare: 'fara_registru', intentie }
+    // contorul generației curente nu coboară; o intenție din altă generație (registru pierdut între timp) nu îl atinge
+    const seq = intentie.gen === gen ? Math.max(reg.seq, intentie.nr) : reg.seq
+    if (!scrieRegistru(storage, uid, formular, { gen, in_zbor: intentie, finalizate: reg.finalizate, seq })) return { stare: 'fara_registru', intentie }
     let res
     try { res = await apel(intentie) } catch (e) { res = { data: null, error: e || new Error('RETEA'), status: 0 } }
     const d = decizieIntentie(formular, res)
@@ -351,7 +360,12 @@ export async function trimiteIntentie({ storage, uid, formular, continut, peEcra
 export async function renuntaIntentie({ storage, uid, formular, cheie, locks = globalThis.navigator?.locks, asteptareMs = ASTEPTARE_LACAT_MS }) {
   return subLacat(locks, uid, formular, async () => {
     const reg = citesteRegistru(storage, uid, formular)
-    if (reg.corupt) { try { storage.removeItem(cheieRegistru(uid, formular)) } catch { /* rămâne deteriorat */ } return { stare: 'sters_corupt' } }
+    // registrul deteriorat: se șterge și se VERIFICĂ lipsa lui (Jakarinos r4 P2); altfel = fara_registru (formularul rămâne blocat, cu mesaj)
+    if (reg.corupt) {
+      try { storage.removeItem(cheieRegistru(uid, formular)); if (storage.getItem(cheieRegistru(uid, formular)) !== null) return { stare: 'fara_registru' } }
+      catch { return { stare: 'fara_registru' } }
+      return { stare: 'sters_corupt' }
+    }
     if (!reg.in_zbor || reg.in_zbor.cheie !== cheie) return { stare: 'neschimbat' }
     return { stare: finalizeazaIntentie(storage, uid, formular, reg.in_zbor) ? 'renuntata' : 'fara_registru' }
   }, asteptareMs)

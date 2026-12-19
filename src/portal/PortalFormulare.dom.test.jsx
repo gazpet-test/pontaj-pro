@@ -111,6 +111,31 @@ domObligatoriu('Portal angajat - formularele (jsdom + react-dom)', () => {
     expect(citesteRegistru(storage, 'u-test', 'concediu').in_zbor).not.toBe(null)
   })
 
+  // r4 P2: registrul deteriorat care nu se poate șterge -> formularul rămâne blocat cu mesaj, în ambele formulare
+  const memCorupt = () => { const st = mem(); st.setItem('gazpet.portal.intentie.u-test.observatie', '{x'); st.setItem('gazpet.portal.intentie.u-test.concediu', '{x'); st.removeItem = () => { throw new Error('SecurityError') }; return st }
+  it('Observații: registrul deteriorat care nu se poate șterge NU e prezentat ca rezolvat', async () => {
+    const storage = memCorupt()
+    const f = clientFals({ fn_portal_observatie_lista: ok([]) })
+    const u = await monteaza(<PortalObservatii client={f.client} uid="u-test" storage={storage} locks={lacate()} onBack={() => {}} />)
+    expect(u.text()).toContain('Registrul local al observației e deteriorat')
+    u.j.window.confirm = vi.fn(() => true)
+    await u.apasa(u.buton('Renunț la această observație'))
+    await u.pana(() => u.text().includes('Renunțarea nu s-a putut salva'))
+    expect(u.text()).toContain('Renunț la această observație')
+    expect(f.apeluri.some(a => a[0] === 'fn_portal_observatie_depune')).toBe(false)
+  })
+  it('Concediu: registrul deteriorat care nu se poate șterge NU e prezentat ca rezolvat', async () => {
+    const storage = memCorupt()
+    const f = clientFals({ fn_portal_concediu_sold: ok([{ an: 2026, drept_zile: 21, zile_luate: 3, zile_in_curs: 0, zile_ramase: 18 }]), fn_portal_concediu_lista: ok([]) })
+    const u = await monteaza(<PortalConcediu client={f.client} uid="u-test" storage={storage} locks={lacate()} onBack={() => {}} />)
+    await u.pana(() => u.text().includes('Registrul local al cererii e deteriorat'))
+    u.j.window.confirm = vi.fn(() => true)
+    await u.apasa(u.buton('Renunț la această cerere'))
+    await u.pana(() => u.text().includes('Renunțarea nu s-a putut salva'))
+    expect(u.text()).toContain('Renunț la această cerere')
+    expect(f.apeluri.some(a => a[0] === 'fn_portal_concediu_depune')).toBe(false)
+  })
+
   it('Concediu: clicul trimite o dată; aceeași perioadă din nou (alt tab) cere confirmarea, refuzul ei nu trimite nimic', async () => {
     const storage = mem(), locks = lacate()
     let id = 0
