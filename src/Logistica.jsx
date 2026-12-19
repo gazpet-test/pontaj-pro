@@ -40,6 +40,7 @@ import BmwCardataCard from './BmwCardataCard.jsx'
 import { construiesteF23, numeFisier, descarcaDocx } from './OfertareExport.js'
 import { pregatesteF23Categorie, NOTA_F23_CATEGORIE } from './logisticaF23Dovezi.js'
 import ImportEvoGPSModal from './ImportEvoGPSModal.jsx'
+import FleetlinkButon from './logisticaFleetlink/FleetlinkButon.jsx'
 import ImportRompetrolModal from './ImportRompetrolModal.jsx'
 import Tichete from './Tichete.jsx'
 import TicheteWidget from './TicheteWidget.jsx'
@@ -52,6 +53,7 @@ import { compressFileBeforeUpload } from './utils/compressFile'
 import ImprumuturiEchipamente from './ImprumuturiEchipamente.jsx'  // TKT-2026-0127
 import QRCode from 'qrcode'
 import { esteContainer, normNrContainer, nrContainerValid, urmatorulNrContainer, nrContainerOcupat, urlFisaActiv, activIdDinUrl, citesteToateKeyset, cereriUltimaCastiga } from './lib/logisticaContainere.js'  // registrul containerelor (18.12.2026)
+import TransferRezervoareModal from './logisticaTransfer/TransferRezervoareModal.jsx'  // A156 (18.12.2026): transfer de motorină între rezervoare + lista, cu anulare
 
 // ─── Theme ───────────────────────────────────────────────────────────────────
 const G = {
@@ -3980,6 +3982,8 @@ function AlimentariBulkPage({ canDelete, active, ultimeAlim, sites, rezervoare, 
                 }}>
                 🏗️ Import ore utilaje (EvoGPS)
               </button>
+              {/* FleetLink (Atlas Copco): orele compresoarelor / uscătoarelor; apare doar pentru owner / admin logistică */}
+              <FleetlinkButon G={G} showToast={showToast} />
               <button 
                 onClick={() => onImportRompetrol && onImportRompetrol()}
                 title='Rompetrol: import alimentări din raport „Refilling" (Excel .xls/.xlsx). Match pe nr înmatriculare. Cardurile GAZPET1-21 vor fi atribuite ulterior prin QR.'
@@ -10737,7 +10741,7 @@ function AlerteGlobaleSidebar({ open, onClose, alerte, onNavigate }) {
                 <div 
                   key={`${a.tip}-${a.asset_id}-${idx}`}
                   onClick={() => {
-                    if ((a.tip === 'revizie_km' || a.tip === 'revizie_data') && a.asset_id) onNavigate('service', a.asset_id)
+                    if ((a.tip === 'revizie_km' || a.tip === 'revizie_data' || a.tip === 'revizie_ore') && a.asset_id) onNavigate('service', a.asset_id)
                     else if (a.tip === 'telemetrie_veche') onNavigate('alimentari', null)
                   }}
                   style={{
@@ -10775,6 +10779,17 @@ function AlerteGlobaleSidebar({ open, onClose, alerte, onNavigate }) {
                           </div>
                         </>
                       )}
+                      {/* 18.12.2026: revizia pe ore (fișe sau service pe trepte, cu lista restanțelor în mesaj) */}
+                      {a.tip === 'revizie_ore' && (
+                        <>
+                          <div style={{fontSize: 13, fontWeight: 700, color: G.text, marginBottom: 2}}>
+                            ⏱️ {a.marca} {a.model || ''}
+                          </div>
+                          <div style={{fontSize: 11, color: G.muted}}>
+                            {a.mesaj}
+                          </div>
+                        </>
+                      )}
                       {a.tip === 'telemetrie_veche' && (
                         <>
                           <div style={{fontSize: 13, fontWeight: 700, color: G.text, marginBottom: 2}}>
@@ -10801,6 +10816,14 @@ function AlerteGlobaleSidebar({ open, onClose, alerte, onNavigate }) {
                             {a.km_ramase} {a.km_ramase === 1 ? 'zi' : 'zile'}
                           </div>
                           <div style={{fontSize: 10, color: G.muted}}>până la revizie</div>
+                        </>
+                      )}
+                      {a.tip === 'revizie_ore' && a.km_ramase != null && (
+                        <>
+                          <div style={{fontSize: 14, fontWeight: 800, color: colorByNivel[nivel]}}>
+                            {Number(a.km_ramase).toLocaleString('ro-RO')} h
+                          </div>
+                          <div style={{fontSize: 10, color: G.muted}}>{Number(a.km_ramase) < 0 ? 'depășit' : 'până la revizie'}</div>
                         </>
                       )}
                       {a.tip === 'telemetrie_veche' && (
@@ -11804,6 +11827,7 @@ export default function LogisticaPage() {
   const [showAchizitie, setShowAchizitie] = useState(null) // null | obiect rezervor (Oscar 1/2)
   const [showEditStoc, setShowEditStoc] = useState(null)   // null | obiect rezervor
   const [showIntrariVrac, setShowIntrariVrac] = useState(null)   // 10.12.2026: lista intrărilor vrac (null | rezervor)
+  const [showTransfer, setShowTransfer] = useState(false)        // A156: transfer între rezervoare (formular + listă)
   const [showSetariPret, setShowSetariPret] = useState(false)
   const [alerteTransp, setAlerteTransp] = useState([])     // transporturi cu status='cerut'
   const [transpBlocate, setTranspBlocate] = useState([])   // aprobate sau in_tranzit cu data depășită
@@ -11897,9 +11921,10 @@ export default function LogisticaPage() {
   // Etapa 8.5: Auto-load ultima telemetrie + alerte globale
   useEffect(() => {
     if (!accessLevel) return
-    // Ultima dată telemetrie
+    // Ultima dată telemetrie EvoGPS (bannerul „ultimul import”: rândurile FleetLink zilnice nu sunt un import EvoGPS)
     supabase.from('logistica_telemetrie_zilnica')
       .select('data')
+      .eq('sursa', 'evogps')
       .order('data', { ascending: false })
       .limit(1)
       .maybeSingle()
@@ -13070,7 +13095,13 @@ export default function LogisticaPage() {
             </div>
           )
         })}
-        
+
+        {/* A156: transferul de motorină între rezervoarele proprii (ex. Oscar 1 → Oscar 2) + lista transferurilor, cu anulare */}
+        <button onClick={() => setShowTransfer(true)} style={{...S.card, padding: '10px 14px', minWidth: 140, borderLeft: `3px solid ${G.blue}`, color: G.text, cursor: 'pointer', textAlign: 'left', fontFamily: 'inherit'}} title="Motorină mutată dintr-un rezervor în altul (cu aviz intern de transfer) și lista transferurilor" data-test="transfer-deschide">
+          <div style={{fontSize: 10, color: G.muted, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '.5px'}}>⇄ Transfer</div>
+          <div style={{fontSize: 12, fontWeight: 700, marginTop: 3}}>între rezervoare</div>
+        </button>
+
         {/* Card preț motorină — compact */}
         <div style={{...S.card, padding: '10px 14px', minWidth: 140, borderLeft: `3px solid ${G.green}`}}>
           <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 2}}>
@@ -13614,6 +13645,11 @@ export default function LogisticaPage() {
         />
       )}
 
+      {/* A156: transfer între rezervoare (scrierile prin RPC-urile 20270230a; dreptul și stocul verificate în BD) */}
+      {showTransfer && (
+        <TransferRezervoareModal G={G} S={S} canEdit={canEdit} onClose={() => setShowTransfer(false)} onChanged={loadAll} showToast={showToast} />
+      )}
+
       {/* Modal edit stoc rezervor — pe rezervorul selectat (corecții manuale) */}
       {showEditStoc && (
         <EditStocModal 
@@ -13742,6 +13778,7 @@ export default function LogisticaPage() {
           // ETAPA 8.5 FIX: refresh banner ultima telemetrie + alerte globale (km_live nou poate trigger alerte revizie)
           supabase.from('logistica_telemetrie_zilnica')
             .select('data')
+            .eq('sursa', 'evogps')
             .order('data', { ascending: false })
             .limit(1)
             .maybeSingle()

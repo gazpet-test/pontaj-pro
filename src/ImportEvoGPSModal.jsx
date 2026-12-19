@@ -494,7 +494,10 @@ export default function ImportEvoGPSModal({ open, onClose, supabase, profile, on
         const key = `${r.asset_id}|${r.data}|${r.sursa || 'evogps'}`
         dedupMap.set(key, r)  // ultima ocurență câștigă
       }
+      // 18.12.2026 (FleetLink #1443): ordinea crescătoare după activ (apoi zi) = ordinea în care trigger-ul de ore blochează activele;
+      // sincronizarea FleetLink le blochează la fel (id crescător), deci cele două nu se pot bloca reciproc (deadlock)
       const dedupedRows = Array.from(dedupMap.values())
+        .sort((a, b) => (Number(a.asset_id) - Number(b.asset_id)) || String(a.data).localeCompare(String(b.data)))
       const dupCount = rows.length - dedupedRows.length
       if (dupCount > 0) {
         console.warn(`[ImportEvoGPS] ${dupCount} duplicate eliminate din ${rows.length} rânduri`)
