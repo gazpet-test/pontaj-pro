@@ -47,6 +47,7 @@
 #   S15 crearea HR asteapta lock-ul persoanei in trigger; dreptul HR retras -> 42501, nimic scris.
 #   S16 / S17 profilul referit de scriere (preluat_de / semnat_mp_de = HR2) blocat FOR UPDATE de A; apelul HR2 asteapta in trigger (FOR KEY
 #       SHARE luat inaintea autorizarii); A retrage dreptul si COMMIT -> 42501, observatia / cererea si jurnalul neschimbate.
+#   S18 anularea proprie asteapta in trigger profilul aprobatorului (blocat de A); A revoca contul teren si COMMIT -> 42501, nimic schimbat.
 #   S9 / S10 folosesc acelasi apel B in fundal (nu un apel nou dupa 55P03): dupa deblocare, apelul reciteste si refuza suprapunerea.
 set -u
 set -o pipefail
@@ -453,6 +454,18 @@ pasA S17C "DELETE FROM public.user_module_access WHERE profile_id = '$HR2';" 'CO
 wait "$FUNDAL_PID"; egal 42501 "$(stareFundal S17B)" "S17: decizia HR -> refuz (autorizarea dupa lock-ul profilului referit)"
 egal "depusa|$V17" "$(cerere "$C17" "status || '|' || versiune")" "S17: cererea neschimbata"
 q "INSERT INTO public.user_module_access (profile_id, module, access_level) VALUES ('$HR2', 'hr', 'admin')" > /dev/null
+
+# S18 (Jakarinos r5): anularea proprie asteapta in trigger profilul aprobatorului (FOR KEY SHARE); contul teren revocat + COMMIT -> 42501
+SET_PONTAJ 101 1
+C18="$(valB teren "$ANG_B" "SELECT public.fn_portal_concediu_depune('$(u 9220)'::uuid, '2027-12-20', '2027-12-21')->>'id'")"
+V18="$(cerere "$C18" versiune)"; J18="$(q "SELECT count(*) FROM public.hr_cereri_concediu_jurnal WHERE cerere_id = $C18")"
+egal "$MP1" "$(cerere "$C18" aprobator_id)" "S18: cererea are aprobator MP1"
+pasA S18A 'BEGIN;' "SELECT 1 FROM public.profiles WHERE id = '$MP1' FOR UPDATE;"; egal 00000 "$A_STARE" "S18: A blocheaza profilul MP1"
+fundal S18B teren "$ANG_B" "SELECT public.fn_portal_concediu_anuleaza($C18, $V18)"; asteaptaBlocatQ S18 fn_portal_concediu_anuleaza
+pasA S18C "UPDATE public.conturi_teren SET stare = 'revocat' WHERE auth_user_id = '$ANG_B';" 'COMMIT;'; egal 00000 "$A_STARE" "S18: A revoca contul teren al lui 101 si COMMIT"
+wait "$FUNDAL_PID"; egal 42501 "$(stareFundal S18B)" "S18: anularea care astepta -> refuz (contul reverificat dupa lock-uri)"
+egal "depusa|$V18|$J18" "$(q "SELECT status || '|' || versiune || '|' || (SELECT count(*) FROM public.hr_cereri_concediu_jurnal j WHERE j.cerere_id = $C18) FROM public.hr_cereri_concediu WHERE id = $C18")" "S18: starea, versiunea si jurnalul neschimbate"
+q "UPDATE public.conturi_teren SET stare = 'activ' WHERE auth_user_id = '$ANG_B'" > /dev/null
 
 # S13b: la fel pentru observatie (fara rand, fara jurnal, fara notificari)
 N0="$(q "SELECT count(*) FROM public.notifications")"
