@@ -5,6 +5,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
   serieCanonica, oreValide, momentValid, citesteConfig, paginaUrmatoare, extrageCitiri, citesteFleetLink, ruleazaSync, poarta, handler, LIMITE, SECRETE,
+  diagnosticRaspuns, CHEI_CUNOSCUTE, SEMNALE,
 } from '../supabase/functions/_shared/fleetlink.mjs'
 
 const TOKEN_URL = 'https://auth.flota.test/oauth/token'
@@ -319,6 +320,88 @@ describe('poarta + handler', () => {
       expect(corp.ok).toBe(true)
       const tot = JSON.stringify(log.mock.calls) + JSON.stringify(corp)
       for (const s of ['TST900001', 'TST900002', TOK, 'parola-test', 'utilizator-test', 'flota.test']) expect(tot).not.toContain(s)
+    } finally { log.mockRestore() }
+  })
+})
+
+// 19.12.2026: rularea din edge-ul Supabase a dat raspuns_invalid (HTTP 200) unde node-ul de pe server merge → diagnosticul STRUCTURAL
+// (review #1445 r1: fără text din corp — niciun filtru nu garantează că un corp arbitrar nu conține secrete)
+describe('diagnosticul la un răspuns de neînțeles (structural, fără text din corp, nu intră în BD)', () => {
+  // exemplele de scurgere din review (r1) + altele: niciunul nu are voie să apară în diagnostic / jurnal / răspuns
+  const SECRETE_IN_CORP = ['p@ss-sec', 'abc123tok', 'sid-xyz789', 'dXNlcjpw', 'eyJhbGciOi.eyJzdWIi.c2ln', TOK, 'parola-test']
+  const html = '<!DOCTYPE html><html><head><title>Attention Required! | Cloudflare</title></head><body>{"credential":"p@ss-sec"} access%5Ftoken=abc123tok ' +
+    '<input name="password" value="p@ss-sec"> Set-Cookie: sid=sid-xyz789 dXNlcjpw eyJhbGciOi.eyJzdWIi.c2ln Bearer ' + TOK + '</body></html>'
+  const faraSecrete = o => { const j = JSON.stringify(o); for (const x of SECRETE_IN_CORP) expect(j).not.toContain(x) }
+  it('HTML 200: forma html, primul caracter „<”, tip MIME de bază, semnale DOAR din lista fixă; nimic din corp', () => {
+    const d = diagnosticRaspuns({ status: 200, ct: 'text/html', text: html })
+    expect(d).toEqual({ http: 200, content_type: 'text/html', octeti: new TextEncoder().encode(html).byteLength, primul_caracter: '<', forma: 'html',
+      semnale: ['cloudflare'] })
+    expect(d.semnale.every(w => SEMNALE.includes(w))).toBe(true)
+    faraSecrete(d)
+  })
+  it('JSON cu altă formă: doar cheile dintr-o LISTĂ FIXĂ + câte sunt altele; un SECRET ca nume de cheie (ambele niveluri) nu apare (r2)', () => {
+    const corp = JSON.stringify({ fleet: 1, Fleet: { equipment: [], abc123tok: 1, Links: [] }, message: 'p@ss-sec', abc123tok: 2, 'eyJhbGciOi.eyJzdWIi.c2ln': 1, sid_xyz789: 3 })
+    const d = diagnosticRaspuns({ status: 200, ct: 'application/json', text: corp })
+    expect(d).toEqual({ http: 200, content_type: 'application/json', octeti: new TextEncoder().encode(corp).byteLength, primul_caracter: '{', forma: 'json',
+      chei: ['Fleet', 'fleet', 'message'], alte_chei: 3, tip_json: 'object', tip_fleet: 'object', chei_fleet: ['Links', 'equipment'], alte_chei_fleet: 1, semnale: ['fleet', 'equipment'] })
+    expect([...d.chei, ...d.chei_fleet].every(k => CHEI_CUNOSCUTE.includes(k))).toBe(true)
+    faraSecrete(d)
+  })
+  it('tipul conținutului: doar tipul MIME de bază din listă; parametrii și tipurile necunoscute nu trec (antet extern)', async () => {
+    const f = fetchFals({ [TOKEN_URL]: tokenOk, [ENDPOINT + '/1']: () => raspuns(200, 'x', { 'Content-Type': 'text/html; charset=utf-8; token=abc123tok' }) })
+    const r1 = await ruleazaSync({ sb: bdFals().sb, env: env(), fetch: f, apelant: 'cron' })
+    expect(r1.body.diagnostic.content_type).toBe('text/html')
+    const g = fetchFals({ [TOKEN_URL]: tokenOk, [ENDPOINT + '/1']: () => raspuns(200, 'x', { 'Content-Type': 'x-secret/abc123tok' }) })
+    const r2 = await ruleazaSync({ sb: bdFals().sb, env: env(), fetch: g, apelant: 'cron' })
+    expect(r2.body.diagnostic).toMatchObject({ content_type: 'altul', forma: 'text', primul_caracter: 'altul' })
+    faraSecrete(r1.body); faraSecrete(r2.body)
+  })
+  it('rularea: raspuns_invalid în BD fără diagnostic; diagnosticul în răspuns; răspunsul corect NU are diagnostic', async () => {
+    const f = fetchFals({ [TOKEN_URL]: tokenOk, [ENDPOINT + '/1']: () => raspuns(200, html, { 'Content-Type': 'text/html' }) })
+    const b = bdFals()
+    const r = await ruleazaSync({ sb: b.sb, env: env(), fetch: f, apelant: 'cron' })
+    expect(inchis(b.apeluri)).toEqual({ eroare: 'raspuns_invalid', http_status: 200, pagini: 0 })
+    expect(r.body.diagnostic).toMatchObject({ forma: 'html', semnale: ['cloudflare'] })
+    faraSecrete(r.body)
+    const g = fetchFals({ [TOKEN_URL]: tokenOk, [ENDPOINT + '/1']: () => raspuns(200, FLOTA_3) })
+    expect((await ruleazaSync({ sb: bdFals().sb, env: env(), fetch: g, apelant: 'cron' })).body).not.toHaveProperty('diagnostic')
+  })
+  it('token de neînțeles: diagnostic doar cu status / tip / mărime (fără formă, chei, semnale)', async () => {
+    const f = fetchFals({ [TOKEN_URL]: () => raspuns(200, '{"acces":"' + TOK + '"', { 'Content-Type': 'application/json' }) })
+    const b = bdFals()
+    const r = await ruleazaSync({ sb: b.sb, env: env(), fetch: f, apelant: 'cron' })
+    expect(inchis(b.apeluri)).toEqual({ eroare: 'token_invalid', http_status: 200 })
+    expect(r.body.diagnostic).toEqual({ http: 200, content_type: 'application/json', octeti: new TextEncoder().encode('{"acces":"' + TOK + '"').byteLength })
+    faraSecrete(r.body)
+  })
+  it('corp peste plafon: doar status / tip / „peste_plafon”', () => {
+    expect(diagnosticRaspuns({ status: 200, ct: 'text/html', preaMare: true })).toEqual({ http: 200, content_type: 'text/html', octeti: 'peste_plafon' })
+  })
+  it('handler: CRON (pg_net păstrează corpul în BD) → răspunsul FĂRĂ diagnostic; jurnalul îl are, fără secrete (r2)', async () => {
+    const f = fetchFals({ [TOKEN_URL]: tokenOk, [ENDPOINT + '/1']: () => raspuns(200, html, { 'Content-Type': 'text/html' }) })
+    const b = bdFals({ secretOk: true })
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      const res = await handler(new Request('https://x.test', { method: 'POST', headers: { 'x-intern-secret': 'a'.repeat(64) } }), { ...b, env: env(), fetch: f })
+      const corp = await res.json()
+      expect(corp.apelant).toBe('cron'); expect(corp.eroare).toBe(null)
+      expect(corp).not.toHaveProperty('diagnostic')
+      const scris = log.mock.calls.map(c => c.join(' ')).join('\n')
+      expect(scris).toContain('"semnale":["cloudflare"]')
+      for (const x of SECRETE_IN_CORP) expect(scris).not.toContain(x)
+      faraSecrete(corp)
+    } finally { log.mockRestore() }
+  })
+  it('handler: BUTON (utilizator cu drept) → răspunsul ARE diagnosticul structural, fără secrete', async () => {
+    const f = fetchFals({ [TOKEN_URL]: tokenOk, [ENDPOINT + '/1']: () => raspuns(200, html, { 'Content-Type': 'text/html' }) })
+    const b = bdFals({ user: '11111111-2222-4333-8444-555555555555', drept: true })
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      const res = await handler(new Request('https://x.test', { method: 'POST', headers: { Authorization: 'Bearer jwt-bun' } }), { ...b, env: env(), fetch: f })
+      const corp = await res.json()
+      expect(corp.apelant).toBe('buton')
+      expect(corp.diagnostic).toMatchObject({ forma: 'html', semnale: ['cloudflare'] })
+      faraSecrete(corp)
     } finally { log.mockRestore() }
   })
 })

@@ -75,6 +75,51 @@ export function citesteConfig(env) {
 
 const base64Utf8 = s => { let b = ''; for (const o of new TextEncoder().encode(s)) b += String.fromCharCode(o); return btoa(b) }
 
+// ── diagnosticul la un răspuns de neînțeles (19.12.2026: din edge-ul Supabase FleetLink a răspuns 200, dar nu cu JSON-ul așteptat, iar din
+// node-ul de pe server același cod merge). Review #1445 r1: niciun filtru pe text nu garantează că un corp arbitrar nu conține secrete →
+// diagnosticul NU conține text din corp. Doar trăsături structurale: statusul, tipul MIME de bază (din listă: altfel „altul”), mărimea,
+// primul caracter ne-spațiu (doar dintr-o listă fixă), forma (json / html / text / gol), la JSON NUMELE cheilor de pe primul nivel și din
+// Fleet DOAR dintr-o listă fixă (CHEI_CUNOSCUTE) + câte chei sunt altele (r2: un nume de cheie poate fi secret) și, la orice formă, care cuvinte dintr-o LISTĂ FIXĂ apar în corp (semnalele unei
+// pagini de protecție / autentificare). La răspunsul token: doar status, tip, mărime. Nu intră în BD (închiderea refuză chei necunoscute):
+// doar în jurnalul funcției edge și în răspunsul către BUTON (utilizator verificat de poartă). Nu și către cron (r2: pg_net păstrează
+// corpul răspunsului în net._http_response, deci ar ajunge în BD).
+const TIPURI_MIME = ['application/json', 'application/problem+json', 'text/html', 'text/plain', 'application/xml', 'text/xml', 'application/octet-stream']
+const PRIM_CARACTER = ['{', '[', '<', '"']
+export const SEMNALE = ['cloudflare', 'captcha', 'challenge', 'access denied', 'forbidden', 'blocked', 'firewall', 'waf', 'incapsula', 'akamai',
+  'login', 'sign in', 'unauthorized', 'maintenance', 'error', 'rate limit', 'too many requests', 'not found', 'fleet', 'equipment']
+// r2: numele cheilor NU se copiază (un nume de cheie poate fi el însuși un secret): doar care nume dintr-o LISTĂ FIXĂ apar + câte sunt altele
+export const CHEI_CUNOSCUTE = ['Fleet', 'Equipment', 'Links', 'version', 'snapshotTime', 'fleet', 'equipment', 'links', 'error', 'errors', 'message',
+  'status', 'title', 'detail', 'type', 'code', 'data', 'items', 'value', 'results', 'error_description']
+const tipContinut = h => {
+  let v = ''
+  try { v = String(h?.get?.('content-type') ?? '').split(';')[0].trim().toLowerCase() } catch (_) { return null }
+  if (!v) return null
+  return TIPURI_MIME.includes(v) ? v : 'altul'
+}
+const numeChei = o => (o && typeof o === 'object' && !Array.isArray(o) ? CHEI_CUNOSCUTE.filter(k => Object.prototype.hasOwnProperty.call(o, k)) : null)
+const alteChei = o => (o && typeof o === 'object' && !Array.isArray(o) ? Object.keys(o).filter(k => !CHEI_CUNOSCUTE.includes(k)).length : null)
+export function diagnosticRaspuns(r, { faraCorp = false } = {}) {
+  const d = { http: Number.isSafeInteger(r?.status) ? r.status : null, content_type: r?.ct ?? null }
+  if (r?.preaMare) return { ...d, octeti: 'peste_plafon' }
+  const text = typeof r?.text === 'string' ? r.text : ''
+  d.octeti = new TextEncoder().encode(text).byteLength
+  if (faraCorp) return d
+  const t = text.trim()
+  const prim = t ? t[0] : ''
+  d.primul_caracter = !prim ? null : PRIM_CARACTER.includes(prim) ? prim : 'altul'
+  let j, json = false
+  try { j = JSON.parse(t); json = true } catch (_) { /* nu e JSON */ }
+  const mic = t.toLowerCase()
+  d.forma = !t ? 'gol' : json ? 'json' : /<html|<!doctype html/i.test(t.slice(0, 2000)) ? 'html' : 'text'
+  if (json) {
+    d.chei = numeChei(j); d.alte_chei = alteChei(j)
+    d.tip_json = Array.isArray(j) ? 'lista' : j === null ? 'null' : typeof j
+    if (esteObiect(j) && 'Fleet' in j) { d.tip_fleet = Array.isArray(j.Fleet) ? 'lista' : j.Fleet === null ? 'null' : typeof j.Fleet; d.chei_fleet = numeChei(j.Fleet); d.alte_chei_fleet = alteChei(j.Fleet) }
+  }
+  d.semnale = SEMNALE.filter(w => mic.includes(w))
+  return d
+}
+
 // O cerere HTTP cu termen (cel mai mic dintre timeout-ul cererii și ce a rămas din termenul total), FĂRĂ redirecționări urmate (antetul de
 // autorizare nu pleacă spre altă adresă) și cu corpul citit până la plafon. Nu aruncă: { status, text } | { timp } | { retea } | { preaMare }.
 async function cerere(d, url, init) {
@@ -85,6 +130,7 @@ async function cerere(d, url, init) {
   try {
     const r = await d.fetch(url, { ...init, redirect: 'manual', signal: ctl.signal })
     const status = r.status
+    const ct = tipContinut(r.headers)
     let text = ''
     if (r.body && typeof r.body.getReader === 'function') {
       const rd = r.body.getReader(), dec = new TextDecoder(), parti = []
@@ -93,16 +139,16 @@ async function cerere(d, url, init) {
         const { done, value } = await rd.read()
         if (done) break
         n += value.byteLength
-        if (n > LIMITE.octetiRaspuns) { try { await rd.cancel() } catch (_) { /* nimic */ } return { preaMare: true, status } }
+        if (n > LIMITE.octetiRaspuns) { try { await rd.cancel() } catch (_) { /* nimic */ } return { preaMare: true, status, ct } }
         parti.push(dec.decode(value, { stream: true }))
       }
       parti.push(dec.decode())
       text = parti.join('')
     } else {
       text = await r.text()
-      if (new TextEncoder().encode(text).byteLength > LIMITE.octetiRaspuns) return { preaMare: true, status }
+      if (new TextEncoder().encode(text).byteLength > LIMITE.octetiRaspuns) return { preaMare: true, status, ct }
     }
-    return { status, text }
+    return { status, text, ct }
   } catch (_) {
     return ctl.signal.aborted ? { timp: true } : { retea: true }
   } finally {
@@ -119,16 +165,16 @@ export async function obtineToken(cfg, d) {
   })
   if (r.timp) return { ok: false, eroare: 'timp_depasit' }
   if (r.retea) return { ok: false, eroare: 'token_indisponibil' }
-  if (r.preaMare) return { ok: false, eroare: 'token_invalid', http: r.status }
+  if (r.preaMare) return { ok: false, eroare: 'token_invalid', http: r.status, diagnostic: diagnosticRaspuns(r, { faraCorp: true }) }
   // 400 / 401 / 403 = credențiale / cerere refuzate (determinist); 3xx / 5xx / altceva = indisponibil
   if ([400, 401, 403].includes(r.status)) return { ok: false, eroare: 'token_refuzat', http: r.status }
   if (r.status < 200 || r.status > 299) return { ok: false, eroare: 'token_indisponibil', http: r.status }
   let j
-  try { j = JSON.parse(r.text) } catch (_) { return { ok: false, eroare: 'token_invalid', http: r.status } }
+  try { j = JSON.parse(r.text) } catch (_) { return { ok: false, eroare: 'token_invalid', http: r.status, diagnostic: diagnosticRaspuns(r, { faraCorp: true }) } }
   const tok = esteObiect(j) ? j.access_token : null
   const tip = esteObiect(j) ? j.token_type : null
   if (typeof tok !== 'string' || !/^[!-~]{1,8192}$/.test(tok) || (tip != null && !(typeof tip === 'string' && /^bearer$/i.test(tip)))) {
-    return { ok: false, eroare: 'token_invalid', http: r.status }
+    return { ok: false, eroare: 'token_invalid', http: r.status, diagnostic: diagnosticRaspuns(r, { faraCorp: true }) }
   }
   return { ok: true, token: tok }
 }
@@ -164,15 +210,15 @@ export async function citesteFlota(cfg, token, d) {
     const r = await cerere(d, url, { method: 'GET', headers: { Authorization: 'Bearer ' + token, Accept: 'application/json' } })
     if (r.timp) return { ok: false, eroare: 'timp_depasit', pagini }
     if (r.retea) return { ok: false, eroare: 'flota_indisponibila', pagini }
-    if (r.preaMare) return { ok: false, eroare: 'raspuns_invalid', http: r.status, pagini }
+    if (r.preaMare) return { ok: false, eroare: 'raspuns_invalid', http: r.status, pagini, diagnostic: diagnosticRaspuns(r) }
     if (r.status === 401 || r.status === 403) return { ok: false, eroare: 'flota_refuzata', http: r.status, pagini }
     if (r.status < 200 || r.status > 299) return { ok: false, eroare: 'flota_indisponibila', http: r.status, pagini }
     let j
-    try { j = JSON.parse(r.text) } catch (_) { return { ok: false, eroare: 'raspuns_invalid', http: r.status, pagini } }
+    try { j = JSON.parse(r.text) } catch (_) { return { ok: false, eroare: 'raspuns_invalid', http: r.status, pagini, diagnostic: diagnosticRaspuns(r) } }
     const fleet = esteObiect(j) ? j.Fleet : null
-    if (!esteObiect(fleet)) return { ok: false, eroare: 'raspuns_invalid', http: r.status, pagini }
+    if (!esteObiect(fleet)) return { ok: false, eroare: 'raspuns_invalid', http: r.status, pagini, diagnostic: diagnosticRaspuns(r) }
     const eq = fleet.Equipment
-    if (eq !== undefined && eq !== null && !Array.isArray(eq)) return { ok: false, eroare: 'raspuns_invalid', http: r.status, pagini }
+    if (eq !== undefined && eq !== null && !Array.isArray(eq)) return { ok: false, eroare: 'raspuns_invalid', http: r.status, pagini, diagnostic: diagnosticRaspuns(r) }
     pagini++
     for (const el of eq || []) echipamente.push(el)
     if (echipamente.length > LIMITE.utilaje) return { ok: false, eroare: 'prea_multe_utilaje', pagini }
@@ -212,9 +258,9 @@ export async function citesteFleetLink(env, d) {
     const c = citesteConfig(env)
     if (!c.ok) return { eroare: c.eroare }
     const t = await obtineToken(c.cfg, d)
-    if (!t.ok) return { eroare: t.eroare, http_status: t.http ?? null }
+    if (!t.ok) return { eroare: t.eroare, http_status: t.http ?? null, ...(t.diagnostic ? { diagnostic: t.diagnostic } : {}) }
     const f = await citesteFlota(c.cfg, t.token, d)
-    if (!f.ok) return { eroare: f.eroare, http_status: f.http ?? null, pagini: f.pagini ?? 0 }
+    if (!f.ok) return { eroare: f.eroare, http_status: f.http ?? null, pagini: f.pagini ?? 0, ...(f.diagnostic ? { diagnostic: f.diagnostic } : {}) }
     const x = extrageCitiri(f.echipamente)
     return { eroare: null, pagini: f.pagini, utilaje_citite: f.echipamente.length, fara_ore: x.fara_ore, invalide: x.invalide, campuri: x.campuri, citiri: x.citiri }
   } catch (_) {
@@ -233,14 +279,15 @@ export async function ruleazaSync({ sb, env, fetch, apelant, userId = null, acum
     return { status: motiv === 'scriere_bd' ? 500 : 409, body: { ok: false, error: motiv } }
   }
   const rulare = p.data.rulare
-  const rez = await citesteFleetLink(env, { fetch, acum, termen: acum() + LIMITE.termenTotalMs })
+  const { diagnostic = null, ...rez } = await citesteFleetLink(env, { fetch, acum, termen: acum() + LIMITE.termenTotalMs })
+  // diagnosticul NU pleacă în BD (închiderea refuză chei necunoscute): doar în jurnal și în răspuns
   const i = await sb.rpc('fn_fleetlink_rulare_inchide', { p_rulare: rulare, p_rezultat: rez })
   // L05: eroare la închidere = rezultat NECUNOSCUT (poate s-a scris): nu se reîncearcă de aici; rularea rămasă „în curs” devine „abandonată”
   // după 15 minute, la următoarea pornire. Citirile sunt idempotente (serie + moment), deci rularea următoare reconciliază.
-  if (i.error || !esteObiect(i.data)) return { status: 500, body: { ok: false, rulare, error: 'rezultat_necunoscut' } }
+  if (i.error || !esteObiect(i.data)) return { status: 500, body: { ok: false, rulare, error: 'rezultat_necunoscut', ...(diagnostic ? { diagnostic } : {}) } }
   const contoare = {}
   for (const k of CONTOARE) contoare[k] = Number.isSafeInteger(i.data[k]) ? i.data[k] : (Number.isSafeInteger(rez[k]) ? rez[k] : null)
-  return { status: 200, body: { ok: i.data.ok === true, rulare, stare: i.data.stare ?? null, eroare: i.data.eroare ?? null, deja: i.data.deja === true, contoare } }
+  return { status: 200, body: { ok: i.data.ok === true, rulare, stare: i.data.stare ?? null, eroare: i.data.eroare ?? null, deja: i.data.deja === true, contoare, ...(diagnostic ? { diagnostic } : {}) } }
 }
 
 const CORS = {
@@ -283,7 +330,9 @@ export async function handler(req, deps) {
   } catch (_) {
     r = { status: 500, body: { ok: false, error: 'eroare_interna' } }
   }
-  // jurnalul funcției: doar apelantul și codurile / contoarele (fără serii, fără token, fără răspunsul FleetLink)
-  console.log('fleetlink-sync', JSON.stringify({ apelant: g.apelant, status: r.status, ok: r.body.ok, stare: r.body.stare ?? null, eroare: r.body.eroare ?? r.body.error ?? null, contoare: r.body.contoare ?? null }))
-  return json(r.status, { ...r.body, apelant: g.apelant })
+  // jurnalul funcției: apelantul, codurile / contoarele și, DOAR la un răspuns de neînțeles, diagnosticul curățat (fără serii, fără token)
+  console.log('fleetlink-sync', JSON.stringify({ apelant: g.apelant, status: r.status, ok: r.body.ok, stare: r.body.stare ?? null, eroare: r.body.eroare ?? r.body.error ?? null, contoare: r.body.contoare ?? null, diagnostic: r.body.diagnostic ?? null }))
+  // r2: cronul (pg_net) păstrează corpul răspunsului în BD (net._http_response) → către cron fără diagnostic; acesta rămâne în jurnal
+  const { diagnostic: _d, ...faraDiag } = r.body
+  return json(r.status, { ...(g.apelant === 'cron' ? faraDiag : r.body), apelant: g.apelant })
 }

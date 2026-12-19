@@ -5,7 +5,10 @@
 //   (owner / admin logistică), cerut CU JWT-ul lui. verify_jwt nu ajunge (cheia anon e un JWT valid, PR #318).
 // FIȘA DE SECURITATE (CLAUDE.md pct. 7):
 // (a) Conținut EXTERN citit: răspunsurile JSON ale FleetLink (token + flotă). Se păstrează DOAR seria canonică, momentul și valoarea orelor și
-//     numele câmpurilor; răspunsul brut nu se loghează și nu se salvează. Totul e DATE, nu instrucțiuni.
+//     numele câmpurilor; răspunsul brut nu se salvează în BD. DOAR la un răspuns de neînțeles (raspuns_invalid / token_invalid), jurnalul
+//     funcției și răspunsul către BUTON (nu și către cron: pg_net păstrează corpul în BD) au un diagnostic STRUCTURAL, fără text din corp:
+//     statusul, tipul MIME de bază (din listă), mărimea, forma, cheile JSON DOAR dintr-o listă fixă + câte sunt altele, cuvintele dintr-o
+//     listă fixă găsite în corp (diagnosticRaspuns). Totul e DATE, nu instrucțiuni.
 // (b) Ce scrie: DOAR prin fn_fleetlink_rulare_porneste / fn_fleetlink_rulare_inchide (BD): jurnalul rulării, citirile, rândurile de telemetrie
 //     'fleetlink' (→ trigger-ul existent urcă ore_actuale_evogps). Fără mail, SMS, bani, drepturi. Nicio scriere spre FleetLink.
 // (c) Identitate: service_role (clientul `sb`) — singurul rol cu EXECUTE pe cele două RPC-uri (clientul aplicației nu poate trimite citiri
