@@ -14,10 +14,10 @@
 // Rulare (din radacina repo-ului; python3 in PATH pentru validator):
 //   npm install --prefix .tmp/pglite @electric-sql/pglite@0.4 && node scripts/pglite/test_portal_f1a_local.mjs
 import { execFileSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { randomUUID, createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { writeFileSync } from 'node:fs'
-import { ROOT, MIG, REV, F_MIG, F_REV, NUME, bazaNoua, caRunner, aplicaMig, revino, SECURIZARE_REALA, fixturaPG } from './portal_f1a_baza.mjs'
+import { ROOT, MIG, REV, F_MIG, F_REV, NUME, bazaNoua, caRunner, aplicaMig, revino, SECURIZARE_REALA, fixturaPG, citeste } from './portal_f1a_baza.mjs'
 
 const arg = n => { const i = process.argv.indexOf(n); return i >= 0 ? process.argv[i + 1] : null }
 const SECTIUNI = (arg('--sectiune') || 't0,t1,t2,t3,t4,t5,t6').split(',')
@@ -344,6 +344,75 @@ const VERIF = {
     if ((await erp(db, P.MP4, 'SELECT public.fn_concediu_mp_este_aprobator() AS r')).rows?.[0]?.r !== false) ab.push('MP blocat apare aprobator')
     return ab
   },
+  // Jakarinos r1: suprapunerea si auto-crearea pe caile HR, p_pas NULL, HR = aprobator, retry dupa miezul noptii, amprentele portii,
+  // paginarea, calea fara JWT cu alt rol decat cel de sistem
+  async r2(db) {
+    const ab = []
+    const hrCreeaza = async (uid, emp, s, e) => rez(await erp(db, uid,
+      'SELECT public.fn_concediu_hr_creeaza($1, $2::date, $3::date, 1, $4, NULL, NULL) AS r', [emp, s, e, 'erp']))
+    const perioada = async (uid, id, s, e, stare, v) => rez(await erp(db, uid,
+      'SELECT public.fn_concediu_hr_perioada($1, $2::date, $3::date, $4, $5) AS r', [id, s, e, stare, v]))
+    // P1-3: HR nu creeaza cerere pentru sine; pentru altul da
+    if ((await hrCreeaza(P.HRANG, 305, '2031-03-03', '2031-03-04'))?.err !== '42501') ab.push('HR si-a creat cerere')
+    const c1 = await hrCreeaza(P.HR1, 104, '2031-03-03', '2031-03-05')
+    if (c1?.err) ab.push('HR creeaza pentru altul: ' + JSON.stringify(c1))
+    // P1-2: suprapunerea pe toate caile cu JWT (creare HR, perioada noua, perioada veche a securizarii)
+    if ((await hrCreeaza(P.HR1, 104, '2031-03-05', '2031-03-06'))?.err !== 'PT409') ab.push('HR a creat o cerere suprapusa')
+    const c2 = await hrCreeaza(P.HR1, 104, '2031-03-10', '2031-03-11')
+    const v2 = Number(await val(db, 'SELECT versiune FROM public.hr_cereri_concediu WHERE id = $1', [c2]))
+    if ((await perioada(P.HR1, c2, '2031-03-04', '2031-03-11', 'depusa', v2))?.err !== 'PT409') ab.push('perioada noua peste alta cerere')
+    if (!(rez(await erp(db, P.HR1, 'SELECT public.fn_concediu_hr_actualizeaza_perioada($1, $2::date, $3::date, 2) AS r', [c2, '2031-03-04', '2031-03-11'])))?.err)
+      ab.push('perioada veche (securizare) peste alta cerere')
+    // portal vs HR: angajatul nu poate depune peste o cerere creata de HR
+    if ((await depune(db, P.E, '2031-03-04', '2031-03-04'))?.err !== 'PT409') ab.push('portalul peste cererea HR')
+    // P1-1: CAS la perioada si la decizie dupa schimbarea perioadei
+    const p1 = await perioada(P.HR1, c2, '2031-03-12', '2031-03-13', 'depusa', v2)
+    if (p1?.err || p1.versiune !== v2 + 1 || p1.nr_zile_lucratoare !== 2) ab.push('perioada cu versiune: ' + JSON.stringify(p1))
+    if ((await perioada(P.HR2, c2, '2031-03-17', '2031-03-18', 'depusa', v2))?.err !== 'PT409') ab.push('perioada pe versiune veche')
+    if ((await hrDecide(db, P.HR2, c2, 'mp', 'ok', 'depusa', v2))?.err !== 'PT409') ab.push('decizia pe versiunea dinaintea schimbarii perioadei')
+    if ((await perioada(P.HRANG, c2, '2031-03-17', '2031-03-18', 'depusa', v2 + 1))?.err) ab.push('perioada de catre alt HR')
+    // P1-4: p_pas / stare NULL = refuz, nimic schimbat
+    const inainte = JSON.stringify(await cerere(db, c2))
+    if ((await hrDecide(db, P.HR1, c2, null, null, 'depusa', v2 + 2))?.err !== 'PT400') ab.push('p_pas NULL')
+    if ((await hrDecide(db, P.HR1, c2, 'mp', 'x', null, v2 + 2))?.err !== 'PT400') ab.push('stare NULL')
+    if (JSON.stringify(await cerere(db, c2)) !== inainte) ab.push('randul s-a schimbat dupa argumente NULL')
+    // P2-5: HR care e aprobatorul cererii foloseste calea HR (motivul pasului MP se salveaza)
+    await pontaj(db, 101, [[AZI, 1, '07:00', '16:00']])
+    const d = await depune(db, P.B, '2031-04-07', '2031-04-08')
+    if ((await reasigneaza(db, P.HR1, d.id, P.HRANG, 'HR aproba', 'depusa', P.MP1, 1))?.err) ab.push('reasignare spre HR')
+    const hm = await hrDecide(db, P.HRANG, d.id, 'mp', 'aprob ca HR', 'depusa', 2)
+    if (hm?.err || (await cerere(db, d.id)).motiv_pas_mp !== 'aprob ca HR') ab.push('HR = aprobator pe calea HR: ' + JSON.stringify(hm))
+    await pontaj(db, 101, [])
+    // P2-6: o observatie salvata ieri la marginea ferestrei; retry-ul azi cu aceeasi cheie si continut = observatia existenta
+    const k = randomUUID(), zi = plusZile(AZI, -70), text = 'margine'
+    const hash = createHash('sha256').update(['observatie', '100', zi, 'alta', text, ''].join('|')).digest('hex')
+    const idv = await val(db, `INSERT INTO public.portal_observatii (employee_id, data, tip, mesaj, motiv_copie, ruta_detaliu, cheie_client, continut_sha256,
+      zi_depunere) VALUES (100, $1, 'alta', $2, 'copie_fara_sef', 'fara_pontaj', $3, $4, $5) RETURNING id`, [zi, text, k, hash, plusZile(AZI, -9)])
+    await q(db, `INSERT INTO public.portal_observatii (employee_id, data, tip, mesaj, motiv_copie, ruta_detaliu, cheie_client, continut_sha256,
+      zi_depunere) VALUES (100, $1, 'alta', 'a doua', 'copie_fara_sef', 'fara_pontaj', $2, $3, $4)`, [zi, randomUUID(), 'b'.repeat(64), plusZile(AZI, -9)])
+    const rr = await obsDepune(db, P.A, zi, 'alta', text, null, k)
+    if (rr?.deja !== true || rr.id !== Number(idv)) ab.push('retry dupa fereastra: ' + JSON.stringify(rr))
+    // P2-8: paginare keyset, limita in interval
+    const p1l = (await teren(db, P.A, 'SELECT id FROM public.fn_portal_observatie_lista(NULL, 1)')).rows
+    const p2l = (await teren(db, P.A, 'SELECT id FROM public.fn_portal_observatie_lista($1, 1)', [p1l[0]?.id])).rows
+    if (p1l.length !== 1 || p2l.length !== 1 || !(p2l[0].id < p1l[0].id)) ab.push('paginare observatii: ' + JSON.stringify([p1l, p2l]))
+    if ((await teren(db, P.A, 'SELECT id FROM public.fn_portal_observatie_lista(NULL, 201)')).err !== 'PT400') ab.push('limita 201 acceptata')
+    if ((await teren(db, P.A, 'SELECT id FROM public.fn_portal_concediu_lista(NULL, 0)')).err !== 'PT400') ab.push('limita 0 acceptata')
+    if ((await erp(db, P.MP1, 'SELECT id FROM public.fn_concediu_mp_lista(NULL, 500)')).err !== 'PT400') ab.push('limita MP 500 acceptata')
+    // calea fara JWT: doar rolurile de sistem (fara SET ROLE / service_role); anon printr-o functie DEFINER veche = refuz
+    await ex(db, `CREATE FUNCTION public.t_veche(p bigint) RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS
+      $f$ UPDATE public.hr_cereri_concediu SET observatii = 'veche' WHERE id = p $f$; GRANT EXECUTE ON FUNCTION public.t_veche(bigint) TO anon, service_role`)
+    if ((await caRol(db, 'anon', null, 'SELECT public.t_veche($1)', [c1])).err !== '42501') ab.push('anon prin functie DEFINER veche')
+    if ((await caRol(db, 'service_role', null, 'SELECT public.t_veche($1)', [c1])).err) ab.push('service_role (calea de sistem) refuzat')
+    await ex(db, 'DROP FUNCTION public.t_veche(bigint)')
+    // P2-7: o schimbare de corp care pastreaza proprietarul / DEFINER / ACL = poarta F1 rosie
+    const g0 = await val(db, 'SELECT public.fn_portal_porti_lipsa_f1() AS g')
+    await ex(db, `CREATE OR REPLACE FUNCTION public.fn_portal_concediu_destinatar(p_status text, p_sursa text, p_aprobator uuid)
+      RETURNS TABLE(rol text, nume text) LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ SELECT 'hr'::text, NULL::text $f$`)
+    const g1 = await val(db, 'SELECT public.fn_portal_porti_lipsa_f1() AS g')
+    if (!g1.includes('f1 amprenta:public.fn_portal_concediu_destinatar(text, text, uuid)') || g0.some(x => /^f1 /.test(x))) ab.push('amprenta corpului: ' + JSON.stringify(g1.filter(x => /^f1 /.test(x))))
+    return ab
+  },
   async observatii(db) {
     const ab = []
     await pontaj(db, 100, [[AZI, 1, '07:00', '16:00']])
@@ -460,7 +529,7 @@ async function main() {
     const fTeren = await q(db, `SELECT p.oid::regprocedure::text AS f FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
       AND has_function_privilege('teren', p.oid, 'EXECUTE') ORDER BY 1`)
     ok(JSON.stringify(fTeren.map(x => x.f)) === JSON.stringify(['fn_portal_concediu_anuleaza(bigint,integer)', 'fn_portal_concediu_depune(uuid,date,date)',
-      'fn_portal_concediu_lista()', 'fn_portal_concediu_sold()', 'fn_portal_observatie_depune(uuid,date,text,text,uuid)', 'fn_portal_observatie_lista()',
+      'fn_portal_concediu_lista(bigint,integer)', 'fn_portal_concediu_sold()', 'fn_portal_observatie_depune(uuid,date,text,text,uuid)', 'fn_portal_observatie_lista(bigint,integer)',
       'fn_portal_uid()', 'fn_teren_eligibil(uuid)']), 'teren executa exact cele 6 RPC-uri + cele 2 din E1: ' + fTeren.map(x => x.f).join(' '))
     const fAnon = await q(db, `SELECT p.proname::text AS f FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND has_function_privilege('anon', p.oid, 'EXECUTE')
       AND (p.proname LIKE 'fn_portal_%' OR p.proname LIKE 'fn_concediu_%' OR p.proname = 'fn_hr_cereri_stare')`)
@@ -479,7 +548,10 @@ async function main() {
     console.log('t3. concediul')
     for (const k of ['flux', 'stari', 'portal']) { const a = await VERIF[k](db); ok(a.length === 0, `${k}: ` + (a.join(' | ') || 'ok')) }
   }
-  if (ruleaza('t4')) { console.log('t4. observatiile'); const a = await VERIF.observatii(db); ok(a.length === 0, 'observatii: ' + (a.join(' | ') || 'ok')) }
+  if (ruleaza('t4')) {
+    console.log('t4. observatiile + verificarile rundei 2 (Jakarinos r1)')
+    for (const k of ['observatii', 'r2']) { const a = await VERIF[k](db); ok(a.length === 0, `${k}: ` + (a.join(' | ') || 'ok')) }
+  }
   if (ruleaza('t5')) {
     console.log('t5. revenirea')
     const amprenta = async d => JSON.stringify(await q(d, `SELECT
@@ -516,6 +588,21 @@ async function main() {
     const ce = await cerereSistem(d3, 104, '2027-02-15', '2027-02-16', P.MP1, { sursa: 'erp' })
     await mpDecide(d3, P.MP1, ce, 'aproba', null, 'depusa', 1)
     ok(/jurnal_cereri_f1=1/.test(await err(revino(d3)) || ''), 'revenirea dupa o decizie MP pe o cerere ERP = refuz (istoric F1)')
+    // 20270305b: retragerea RPC-urilor vechi ale securizarii (dupa F1b), ordinea reveniilor
+    const NB = '20270305b_portal_f1a_retrage_rpc_vechi', MB = citeste(`supabase/migrations/${NB}.sql`), RB = citeste(`supabase/revenire/${NB}_ROLLBACK.sql`)
+    for (const f of [`supabase/migrations/${NB}.sql`, `supabase/revenire/${NB}_ROLLBACK.sql`]) { const v = validator(join(ROOT, f)); ok(v.ok, `${f} trece validatorul`) }
+    const b0 = await bazaNoua(); await b0.exec(DATE_BAZA)
+    ok(/20270305a nu e aplicata/.test(await err(caRunner(b0, NB, MB)) || ''), '20270305b fara 20270305a = refuz')
+    const b1 = await bazaAplicata()
+    const cb = await cerereSistem(b1, 104, '2027-02-22', '2027-02-23', P.MP1, { sursa: 'erp' })
+    ok(await err(caRunner(b1, NB, MB)) === null, '20270305b aplicata')
+    ok((await erp(b1, P.HR1, 'SELECT public.fn_concediu_hr_semneaza($1, $2)', [cb, 'mp'])).err === '42501', 'dupa 305b: semnarea veche (fara versiune) refuzata')
+    ok((await erp(b1, P.HR1, 'SELECT public.fn_concediu_hr_actualizeaza_perioada($1, $2::date, $3::date, 1)', [cb, '2027-02-24', '2027-02-24'])).err === '42501', 'dupa 305b: perioada veche refuzata')
+    ok(!(await hrDecide(b1, P.HR1, cb, 'mp', 'pas MP', 'depusa', 1))?.err, 'dupa 305b: decizia cu versiune merge')
+    ok(/20270305b e aplicata/.test(await err(revino(b1)) || ''), 'revenirea 305a cu 305b aplicata = refuz (ordinea)')
+    ok(await err(caRunner(b1, NB + '_ROLLBACK', RB)) === null, 'revenirea 305b')
+    ok(!(await erp(b1, P.HR1, 'SELECT public.fn_concediu_hr_semneaza($1, $2)', [cb, 'hr'])).err, 'dupa revenirea 305b: semnarea veche merge din nou')
+    ok(/a doua|starea nu e cea pusa/.test(await err(caRunner(b1, NB + '_ROLLBACK', RB)) || ''), 'a doua revenire 305b = refuz')
   }
   if (ruleaza('t6')) {
     console.log('t6. MUTANTI (fiecare trebuie prins de o verificare de comportament)')
@@ -536,24 +623,38 @@ async function main() {
       ['aprobator cont teren acceptat', "AND p.role IS DISTINCT FROM 'teren'\n       AND NOT EXISTS (SELECT 1 FROM public.conturi_teren ct WHERE ct.auth_user_id = p.id)", 'AND true', ['stari', 'ruta']],
       ['MP revocat acceptat', 'AND public.fn_identitate_revocata(p.id) IS NOT TRUE', 'AND true', ['ruta', 'portal']],
       ['idempotenta fara hash', 'IF v_c.employee_id IS DISTINCT FROM v_emp OR v_c.portal_hash IS DISTINCT FROM v_hash THEN', 'IF v_c.employee_id IS DISTINCT FROM v_emp THEN', ['portal']],
-      ['suprapunerea nu e verificata', "AND c.data_start <= p_data_sfarsit AND c.data_sfarsit >= p_data_start) THEN", "AND false) THEN", ['portal']],
+      ['suprapunerea nu e verificata (predicatul comun)', "AND c.data_start <= p_sfarsit AND c.data_sfarsit >= p_start);", "AND false);", ['portal', 'r2']],
       ['identitatea fara fn_teren_eligibil', 'IF v_uid IS NULL OR public.fn_teren_eligibil(v_uid) IS NOT TRUE THEN', 'IF v_uid IS NULL THEN', ['portal']],
       ['limita observatiilor 11', ') >= 10 THEN', ') >= 11 THEN', ['observatii']],
       ['seful de santier nu intra in notificare', 'UNION SELECT v_ruta.profil WHERE v_ruta.profil IS NOT NULL) d', ') d', ['observatii']],
       ['poza fara verificarea obiectului', "IF v_path IS NOT NULL AND NOT EXISTS", "IF false AND NOT EXISTS", ['observatii']],
-      ['lista teren a altuia', 'WHERE o.employee_id = v_emp AND o.created_at', 'WHERE o.created_at', ['observatii']]
+      ['lista teren a altuia', 'WHERE o.employee_id = v_emp AND (p_dupa_id IS NULL OR o.id < p_dupa_id)', 'WHERE (p_dupa_id IS NULL OR o.id < p_dupa_id)', ['observatii']],
+      // runda 2 (Jakarinos r1)
+      ['auto-crearea HR permisa', "    IF NEW.sursa NOT IN ('portal', 'reconciliere')\n       AND (EXISTS", "    IF false\n       AND (EXISTS", ['r2']],
+      ['suprapunerea la INSERT neverificata', "      IF public.fn_concediu_suprapunere(NEW.employee_id, NEW.data_start, NEW.data_sfarsit, NEW.id) THEN\n        RAISE EXCEPTION 'CONCEDIU_SUPRAPUNERE' USING ERRCODE = 'PT409';\n      END IF;\n    END IF;\n    RETURN NEW;", "    END IF;\n    RETURN NEW;", ['r2']],
+      ['p_pas NULL trece (forma din runda 1)', "OR p_pas IS NULL OR p_stare_asteptata IS NULL\n     OR ((p_pas = 'mp' AND p_stare_asteptata = 'depusa') OR (p_pas = 'hr' AND p_stare_asteptata = 'aprobata_mp')\n         OR (p_pas = 'respinge' AND p_stare_asteptata IN ('depusa', 'aprobata_mp'))) IS NOT TRUE THEN",
+        "OR NOT ((p_pas = 'mp' AND p_stare_asteptata = 'depusa') OR (p_pas = 'hr' AND p_stare_asteptata = 'aprobata_mp')\n         OR (p_pas = 'respinge' AND p_stare_asteptata IN ('depusa', 'aprobata_mp'))) THEN", ['r2']],
+      ['ramura MP inaintea celei HR', "    ELSIF v_hr AND ((OLD.status = 'depusa' AND NEW.status IN ('aprobata_mp', 'respinsa'))", "    ELSIF v_mp AND NOT v_hr AND false THEN NULL;\n    ELSIF v_mp AND OLD.status = 'depusa' AND NEW.status IN ('aprobata_mp', 'respinsa') THEN v_lib := c_mp;\n    ELSIF v_hr AND ((OLD.status = 'depusa' AND NEW.status IN ('aprobata_mp', 'respinsa'))", ['r2']],
+      ['calea fara JWT pentru orice rol', "  IF v_uid IS NULL AND v_rol NOT IN ('none', 'service_role') THEN", "  IF false THEN", ['r2']],
+      ['poarta fara amprenta corpurilor', 'IS DISTINCT FROM (c_amprente ->> s) THEN', 'IS DISTINCT FROM (c_amprente ->> s) AND false THEN', ['r2']],
+      ['perioada noua fara versiune', "   WHERE c.id = p_cerere AND c.status = p_stare_asteptata AND c.versiune = p_versiune_asteptata\n  RETURNING c.versiune INTO v_v;\n  IF v_v IS NULL THEN\n    RAISE EXCEPTION 'CONCEDIU_CONFLICT' USING ERRCODE = 'PT409';\n  END IF;\n  INSERT INTO public.hr_cereri_concediu_jurnal (cerere_id, actiune, facut_de, date_vechi, date_noi)\n  VALUES (p_cerere, 'f1_hr_perioada'", "   WHERE c.id = p_cerere AND c.status = p_stare_asteptata\n  RETURNING c.versiune INTO v_v;\n  IF v_v IS NULL THEN\n    RAISE EXCEPTION 'CONCEDIU_CONFLICT' USING ERRCODE = 'PT409';\n  END IF;\n  INSERT INTO public.hr_cereri_concediu_jurnal (cerere_id, actiune, facut_de, date_vechi, date_noi)\n  VALUES (p_cerere, 'f1_hr_perioada'", ['r2']]
     ]
     for (const [nume, din, in_, verif] of MUT) {
       const n = MIG.split(din).length - 1
       if (n !== 1) { ok(false, `mutantul "${nume}": textul apare de ${n} ori`); continue }
-      const mut = MIG.replace(din, in_)
-      let prins = null
+      // fara blocul de postconditii: altfel poarta F1 (amprentele corpurilor) refuza mutantul la aplicare si comportamentul nu s-ar mai vedea
+      const mutComplet = MIG.replace(din, in_)
+      const mut = mutComplet.slice(0, mutComplet.indexOf('-- --- 10. Postconditii'))
+      let prins = null, poarta = ''
       try {
         const d = await bazaNoua(); await d.exec(DATE_BAZA)
         try { await aplicaMig(d, mut) } catch (e) { prins = 'refuzat la aplicare: ' + e.message }
-        if (!prins) for (const v of verif) { const a = await VERIF[v](d); if (a.length) { prins = `${v}: ${a[0]}`; break } }
+        if (!prins) {
+          poarta = (await val(d, 'SELECT public.fn_portal_porti_lipsa_f1() AS g')).filter(x => /^f1 amprenta:/.test(x)).length ? ' [+ poarta F1: amprenta]' : ''
+          for (const v of verif) { const a = await VERIF[v](d); if (a.length) { prins = `${v}: ${a[0]}`; break } }
+        }
       } catch (e) { prins = 'INVALID: ' + e.message }
-      ok(prins && !prins.startsWith('INVALID') && !prins.startsWith('refuzat'), `mutantul "${nume}" e prins: ${(prins || 'NEPRINS').slice(0, 160)}`)
+      ok(prins && !prins.startsWith('INVALID') && !prins.startsWith('refuzat'), `mutantul "${nume}" e prins${poarta}: ${(prins || 'NEPRINS').slice(0, 150)}`)
     }
   }
   console.log(`\n${nrOk} OK, ${esec} NU`)
