@@ -511,3 +511,33 @@ describe('XML — review r1: ambiguitatea nu dă o citire ghicită; namespace-ur
     expect(cit(XML_3).citiri).toHaveLength(3)
   })
 })
+
+describe('XML — review r2: câmpuri frunză, legături ambigue, atribute (cost / limite), namespace-uri', () => {
+  const NS = 'xmlns="http://standards.iso.org/iso/15143/-3"'
+  const cit = x => extrageCitiri(fleetDinXml(parseazaXml(x)).Fleet.Equipment)
+  it('SerialNumber / Hour cu element copil (text lipit în jurul lui) = utilaj INVALID, nu „A1” / 10 ore', () => {
+    for (const eq of ['<Equipment><EquipmentHeader><SerialNumber>A<z/>1</SerialNumber></EquipmentHeader><CumulativeOperatingHours datetime="2026-12-17T05:00:00Z"><Hour>10</Hour></CumulativeOperatingHours></Equipment>',
+      '<Equipment><EquipmentHeader><SerialNumber>A1</SerialNumber></EquipmentHeader><CumulativeOperatingHours datetime="2026-12-17T05:00:00Z"><Hour>1<z/>0</Hour></CumulativeOperatingHours></Equipment>']) {
+      const x = cit(`<Fleet ${NS}>${eq}</Fleet>`); expect(x.citiri).toEqual([]); expect(x.invalide).toBe(1)
+    }
+  })
+  it('legătură ambiguă (două rel / rel cu copil / href lipsă) = răspuns de neînțeles (raspuns_invalid), NU sfârșitul paginării', async () => {
+    for (const l of ['<Links><rel>next</rel><rel>self</rel><href>' + ENDPOINT + '/2</href></Links>', '<Links><rel>ne<z/>xt</rel><href>' + ENDPOINT + '/2</href></Links>', '<Links><rel>next</rel></Links>']) {
+      const x = `<Fleet ${NS}>${l}<Equipment><EquipmentHeader><SerialNumber>A1</SerialNumber></EquipmentHeader></Equipment></Fleet>`
+      expect(citesteCorpFleet(x, 'text/xml')).toBe(null)
+      const f = fetchFals({ [TOKEN_URL]: tokenOk, [ENDPOINT + '/1']: () => raspuns(200, x, { 'Content-Type': 'text/xml' }) })
+      expect((await citesteFleetLink(env(), { fetch: f, acum: () => Date.now(), termen: Date.now() + 60000 })).eroare).toBe('raspuns_invalid')
+    }
+  })
+  it('atribute: peste limita pe element = refuz RAPID (fără cost pătratic); peste limita de xmlns = refuz', () => {
+    const multe = n => '<Fleet ' + Array.from({ length: n }, (_, i) => `a${i}="1"`).join(' ') + '/>'
+    expect(() => parseazaXml(multe(LIMITE_XML.atributePeElement))).not.toThrow()
+    const t0 = Date.now(); expect(() => parseazaXml(multe(20000))).toThrow(); expect(Date.now() - t0).toBeLessThan(500)
+    expect(() => parseazaXml('<Fleet ' + Array.from({ length: LIMITE_XML.nsPeElement + 1 }, (_, i) => `xmlns:p${i}="u${i}"`).join(' ') + '/>')).toThrow()
+  })
+  it('prefixul xml e predefinit (xml:lang acceptat); xml / xmlns nu se redeclară; duplicat prin două prefixe spre ACELAȘI namespace străin = refuz', () => {
+    expect(parseazaXml('<Fleet xml:lang="en"/>').nume).toBe('Fleet')
+    expect(() => parseazaXml('<Fleet xmlns:xml="u"/>')).toThrow()
+    expect(() => parseazaXml('<Fleet xmlns:a="urn:x" xmlns:b="urn:x" a:t="1" b:t="2"/>')).toThrow()
+  })
+})

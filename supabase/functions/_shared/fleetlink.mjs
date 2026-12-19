@@ -202,7 +202,8 @@ export function paginaUrmatoare(links, curent, origine) {
 // „Accept: application/json” (de pe server, același antet dă JSON). JSON rămâne calea principală; XML-ul se citește doar dacă JSON-ul nu se
 // poate citi. Parser propriu, fără dependențe: elemente, atribute, text, CDATA, entitățile XML de bază și numerice; prefixele de namespace se
 // ignoră. DOCTYPE / ENTITY / instrucțiuni de procesare (în afara declarației) = refuz (fără entități externe). Limite: adâncime, noduri.
-export const LIMITE_XML = Object.freeze({ adancime: 32, noduri: 200000 })
+export const LIMITE_XML = Object.freeze({ adancime: 32, noduri: 200000, atributePeElement: 64, nsPeElement: 16 })
+const NS_XML = 'http://www.w3.org/XML/1998/namespace'
 export const NS_ISO = 'http://standards.iso.org/iso/15143/-3'
 const ENT = Object.freeze({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" })
 const areEnt = k => Object.prototype.hasOwnProperty.call(ENT, k)
@@ -235,7 +236,7 @@ function sfarsitTag(s, de) {
 export function parseazaXml(text) {
   const s = String(text)
   let i = 0, noduri = 0
-  const stiva = [], rad = { nume: null, ns: '', atr: {}, copii: [], text: '', q: null, nsMap: { '': '' } }
+  const stiva = [], rad = { nume: null, ns: '', atr: {}, copii: [], text: '', q: null, nsMap: Object.assign(Object.create(null), { '': '', xml: NS_XML }) }
   let crt = rad
   if (s.charCodeAt(0) === 0xfeff) i = 1
   while (i < s.length) {
@@ -267,22 +268,33 @@ export function parseazaXml(text) {
     const gol = tag.endsWith('/'); if (gol) tag = tag.slice(0, -1)
     const m = /^([A-Za-z_][\w.-]*(?::[A-Za-z_][\w.-]*)?)([\s\S]*)$/.exec(tag); if (!m) throw new Error('xml: element invalid')
     const reA = /\s+([A-Za-z_][\w.-]*(?::[A-Za-z_][\w.-]*)?)\s*=\s*("([^"<]*)"|'([^'<]*)')/y
-    const rest = m[2], brute = []
-    let pos = 0
+    const rest = m[2], brute = [], vazuteBrute = new Set()
+    let pos = 0, nrNs = 0
     for (;;) {
       if (/^\s*$/.test(rest.slice(pos))) break
       reA.lastIndex = pos; const a = reA.exec(rest); if (!a) throw new Error('xml: atribut invalid')
-      if (brute.some(b => b[0] === a[1])) throw new Error('xml: atribut duplicat')
+      // r2: Set (fără cost pătratic) + limite pe element
+      if (vazuteBrute.has(a[1])) throw new Error('xml: atribut duplicat')
+      vazuteBrute.add(a[1])
+      if (brute.length >= LIMITE_XML.atributePeElement) throw new Error('xml: prea multe atribute')
+      if ((a[1] === 'xmlns' || a[1].startsWith('xmlns:')) && ++nrNs > LIMITE_XML.nsPeElement) throw new Error('xml: prea multe declaratii xmlns')
       brute.push([a[1], decodeazaEnt(a[3] ?? a[4])]); pos = reA.lastIndex
     }
     const nsMap = Object.assign(Object.create(null), crt.nsMap)
-    for (const [n, v] of brute) { if (n === 'xmlns') nsMap[''] = v; else if (n.startsWith('xmlns:')) nsMap[n.slice(6)] = v }
+    for (const [n, v] of brute) {
+      if (n === 'xmlns') nsMap[''] = v
+      else if (n.startsWith('xmlns:')) { const pr = n.slice(6); if (pr === 'xml' || pr === 'xmlns') throw new Error('xml: prefix rezervat redeclarat'); nsMap[pr] = v }
+    }
     const rez = q => { const k = q.indexOf(':'); const pr = k < 0 ? '' : q.slice(0, k); if (!(pr in nsMap)) throw new Error('xml: prefix nedeclarat'); return { ns: nsMap[pr], local: k < 0 ? q : q.slice(k + 1) } }
     const en = rez(m[1])
-    const atr = {}
+    // r2: unicitatea pe numele EXTINS pentru TOATE atributele, înaintea filtrării; apoi doar cele fără namespace sau din NS_ISO
+    const atr = {}, extinse = new Set()
     for (const [n, v] of brute) {
       if (n === 'xmlns' || n.startsWith('xmlns:')) continue
       const k = n.indexOf(':'), local = k < 0 ? n : n.slice(k + 1), ns = k < 0 ? '' : rez(n).ns
+      const cheie = ns + '\u0000' + local
+      if (extinse.has(cheie)) throw new Error('xml: atribut duplicat dupa namespace')
+      extinse.add(cheie)
       if (ns && ns !== NS_ISO) continue
       if (Object.prototype.hasOwnProperty.call(atr, local)) throw new Error('xml: atribut duplicat dupa namespace')
       atr[local] = v
@@ -303,27 +315,31 @@ const alNostru = el => el.ns === NS_ISO || el.ns === ''
 const toti = (el, n) => el.copii.filter(c => c.nume === n && alNostru(c))
 // exact UN element cu numele dat; 0 → null; mai multe → 'ambiguu'
 const unic = (el, n) => { const t = toti(el, n); return t.length === 0 ? null : t.length === 1 ? t[0] : 'ambiguu' }
-const textEl = el => (el && el !== 'ambiguu' ? el.text.trim() : null)
+// r2: un câmp scalar (serie / Hour / rel / href) trebuie să fie FRUNZĂ: cu elemente copil = 'ambiguu' (textul din jurul lor nu se lipește)
+const textEl = el => (el && el !== 'ambiguu' && el.copii.length === 0 ? el.text.trim() : null)
+const frunza = el => el && el !== 'ambiguu' && el.copii.length === 0
 // arbore Fleet (ISO 15143-3) → aceeași formă ca JSON-ul extins ({ Fleet: { Links: [{rel, href}], Equipment: [{ <serie>: { … } }] } }).
 // r1: orice ambiguitate în utilaj (mai multe EquipmentHeader / SerialNumber / CumulativeOperatingHours / Hour) = utilajul INVALID (element gol,
 // numărat de extrageCitiri), nu o citire aleasă; la fel lipsa seriei. Celelalte câmpuri = obiecte goale (doar numele contează, ca la JSON).
 export function fleetDinXml(rad) {
   if (rad.nume !== 'Fleet' || !alNostru(rad)) return null
+  // r2: o legătură ambiguă (rel / href duplicate sau cu copii, ori lipsă) NU devine „fără next” (ar opri paginarea cu succes): eroare
   const links = toti(rad, 'Links').map(l => {
     const rel = unic(l, 'rel'), href = unic(l, 'href')
-    return { rel: rel === 'ambiguu' ? null : textEl(rel) ?? l.atr.rel ?? null, href: href === 'ambiguu' ? null : textEl(href) ?? l.atr.href ?? null }
+    if (!frunza(rel) || !frunza(href)) throw new Error('xml: legatura ambigua')
+    return { rel: textEl(rel), href: textEl(href) }
   })
   const echip = toti(rad, 'Equipment').map(eq => {
     const hdr = unic(eq, 'EquipmentHeader')
     if (!hdr || hdr === 'ambiguu') return {}
     const sn = unic(hdr, 'SerialNumber')
-    if (!sn || sn === 'ambiguu') return {}
+    if (!frunza(sn)) return {}
     const serie = textEl(sn); if (!serie) return {}
     const coh = unic(eq, 'CumulativeOperatingHours')
     if (coh === 'ambiguu') return {}
     const v = {}
     if (coh) {
-      const h = unic(coh, 'Hour'); if (h === 'ambiguu') return {}
+      const h = unic(coh, 'Hour'); if (h && !frunza(h)) return {}
       v.CumulativeOperatingHours = { datetime: coh.atr.datetime ?? null, Hour: textEl(h) }
     }
     for (const c of eq.copii) if (alNostru(c) && c.nume !== 'EquipmentHeader' && c.nume !== 'CumulativeOperatingHours') v[c.nume] = {}
