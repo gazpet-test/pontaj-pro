@@ -10741,7 +10741,7 @@ function AlerteGlobaleSidebar({ open, onClose, alerte, onNavigate }) {
                 <div 
                   key={`${a.tip}-${a.asset_id}-${idx}`}
                   onClick={() => {
-                    if ((a.tip === 'revizie_km' || a.tip === 'revizie_data') && a.asset_id) onNavigate('service', a.asset_id)
+                    if ((a.tip === 'revizie_km' || a.tip === 'revizie_data' || a.tip === 'revizie_ore') && a.asset_id) onNavigate('service', a.asset_id)
                     else if (a.tip === 'telemetrie_veche') onNavigate('alimentari', null)
                   }}
                   style={{
@@ -10779,6 +10779,17 @@ function AlerteGlobaleSidebar({ open, onClose, alerte, onNavigate }) {
                           </div>
                         </>
                       )}
+                      {/* 18.12.2026: revizia pe ore (fișe sau service pe trepte, cu lista restanțelor în mesaj) */}
+                      {a.tip === 'revizie_ore' && (
+                        <>
+                          <div style={{fontSize: 13, fontWeight: 700, color: G.text, marginBottom: 2}}>
+                            ⏱️ {a.marca} {a.model || ''}
+                          </div>
+                          <div style={{fontSize: 11, color: G.muted}}>
+                            {a.mesaj}
+                          </div>
+                        </>
+                      )}
                       {a.tip === 'telemetrie_veche' && (
                         <>
                           <div style={{fontSize: 13, fontWeight: 700, color: G.text, marginBottom: 2}}>
@@ -10805,6 +10816,14 @@ function AlerteGlobaleSidebar({ open, onClose, alerte, onNavigate }) {
                             {a.km_ramase} {a.km_ramase === 1 ? 'zi' : 'zile'}
                           </div>
                           <div style={{fontSize: 10, color: G.muted}}>până la revizie</div>
+                        </>
+                      )}
+                      {a.tip === 'revizie_ore' && a.km_ramase != null && (
+                        <>
+                          <div style={{fontSize: 14, fontWeight: 800, color: colorByNivel[nivel]}}>
+                            {Number(a.km_ramase).toLocaleString('ro-RO')} h
+                          </div>
+                          <div style={{fontSize: 10, color: G.muted}}>{Number(a.km_ramase) < 0 ? 'depășit' : 'până la revizie'}</div>
                         </>
                       )}
                       {a.tip === 'telemetrie_veche' && (
