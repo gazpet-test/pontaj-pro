@@ -144,12 +144,22 @@ domObligatoriu('Portal angajat - formularele (jsdom + react-dom)', () => {
     await u.apasa(u.buton('Trimite la HR'))
     await u.pana(() => u.text().includes('a ajuns, dar telefonul nu a putut salva'))
     expect(u.text()).toContain('Retrimite aceeași observație')
+    // r8 P1: „Înapoi” (formularul demontat) și redeschidere: intenția nesalvată revine din depozitul paginii
+    curataTot()
+    const u2 = await monteaza(<PortalObservatii client={f.client} uid="u-test" storage={storage} locks={locks} onBack={() => {}} />)
+    expect(u2.text()).toContain('Retrimite aceeași observație')
+    expect(u2.text()).toContain('a ajuns, dar telefonul nu a putut salva')
+    // r8 P2: rezultatul era deja dovedit -> „Retrimite” doar salvează local, fără al doilea apel la server
     storage.blocat = false
-    await u.apasa(u.buton('Retrimite aceeași observație'))
-    await u.pana(() => u.text().includes('ajunsese deja; nu s-a dublat'))
+    await u2.apasa(u2.buton('Retrimite aceeași observație'))
+    await u2.pana(() => u2.text().includes('Observația a fost trimisă la HR.'))
     const d = f.apeluri.filter(a => a[0] === 'fn_portal_observatie_depune')
-    expect(d.length).toBe(2); expect(d[1][1].p_cheie).toBe(d[0][1].p_cheie)
+    expect(d.length).toBe(1)
     expect(citesteRegistru(storage, 'u-test', 'observatie').finalizate.map(x => x.cheie)).toEqual([d[0][1].p_cheie])
+    // după salvare, o nouă deschidere nu mai arată intenția
+    curataTot()
+    const u3 = await monteaza(<PortalObservatii client={f.client} uid="u-test" storage={storage} locks={locks} onBack={() => {}} />)
+    expect(u3.text()).not.toContain('Retrimite aceeași observație')
   })
 
   // r4 P2: registrul deteriorat care nu se poate șterge -> formularul rămâne blocat cu mesaj, în ambele formulare

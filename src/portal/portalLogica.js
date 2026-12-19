@@ -342,9 +342,38 @@ async function subLacat(locks, uid, formular, fn, asteptareMs = ASTEPTARE_LACAT_
 // peEcran = intenția pe care formularul o arată deja ca pornită: se retrimite CU EA (cheia + conținutul ei), oricum ar arăta registrul
 // (lămurită în alt tab = serverul întoarce rândul existent, „deja”); finalizatele nu se ating. Altă intenție in_zbor = 'blocat'.
 // confirmIdentica trebuie să fie EXACT true (un eveniment de clic sau alt obiect nu e o confirmare).
+// Depozitul paginii (Jakarinos r8 P1): intenția pe care un formular o păstrează pe ecran (necunoscut / gata_nesalvat / refuz_nesalvat) e ținută
+// și aici, pe (localStorage, cont, formular), cât trăiește pagina: „Înapoi” demontează formularul, dar la redeschidere intenția revine
+// (intentieDeschisa o preferă registrului). Iese doar la un rezultat dovedit și SALVAT (gata / refuz / renuntata), pe cheia ei.
+// Pentru un rezultat dovedit dar nesalvat se reține și rezultatul: „Retrimite” reîncearcă DOAR salvarea locală, fără al doilea apel la server
+// (un refuz de azi - limita zilei, suprapunerea - poate deveni acceptare mâine, Jakarinos r8 P2).
+const DEPOZIT = new WeakMap()
+const cheieDepozit = (uid, formular) => `${uid}|${formular}`
+const depozit = storage => { let m = DEPOZIT.get(storage); if (!m) { m = new Map(); DEPOZIT.set(storage, m) } return m }
+export function intentiePastrata(storage, uid, formular) { return (storage && uid && depozit(storage).get(cheieDepozit(uid, formular))) || null }
+function tinePeEcran(storage, uid, formular, r) {
+  if (!storage || !uid) return
+  const m = depozit(storage), k = cheieDepozit(uid, formular)
+  if (ramaneIntentia(r)) m.set(k, { intentie: r.intentie, dovedit: r.stare.endsWith('_nesalvat') ? { stare: r.stare.replace('_nesalvat', ''), res: r.res } : null })
+  else if (['gata', 'refuz', 'renuntata'].includes(r?.stare) && m.get(k)?.intentie?.cheie === r.intentie?.cheie) m.delete(k)
+}
+
 export async function trimiteIntentie({ storage, uid, formular, continut, peEcran = null, confirmIdentica = false, apel,
   locks = globalThis.navigator?.locks, cheieNoua = uuidNou, genNoua = uuidNou, asteptareMs = ASTEPTARE_LACAT_MS }) {
   return subLacat(locks, uid, formular, async () => {
+    const r = await trimiteSubLacat({ storage, uid, formular, continut, peEcran, confirmIdentica, apel, cheieNoua, genNoua })
+    tinePeEcran(storage, uid, formular, r)
+    return r
+  }, asteptareMs)
+}
+async function trimiteSubLacat({ storage, uid, formular, continut, peEcran, confirmIdentica, apel, cheieNoua, genNoua }) {
+  {
+    // rezultat deja dovedit de server, nesalvat local: se reîncearcă DOAR salvarea (niciun apel la server)
+    const p = peEcran ? intentiePastrata(storage, uid, formular) : null
+    if (p?.dovedit && p.intentie.cheie === peEcran.cheie) {
+      const salvat = finalizeazaIntentie(storage, uid, formular, p.intentie, new Date(), genNoua)
+      return { stare: salvat ? p.dovedit.stare : p.dovedit.stare + '_nesalvat', intentie: p.intentie, res: p.dovedit.res, doarSalvare: true }
+    }
     const reg = citesteRegistru(storage, uid, formular)
     if (reg.corupt) return { stare: 'blocat' }
     const gen = reg.gen || genNoua()                 // registrul lipsă = generație nouă
@@ -373,7 +402,7 @@ export async function trimiteIntentie({ storage, uid, formular, continut, peEcra
       return { stare: d + '_nesalvat', intentie, res }
     }
     return { stare: d === 'pastreaza' ? 'necunoscut' : d, intentie, res }
-  }, asteptareMs)
+  }
 }
 // Renunțarea omului la o intenție cu rezultat necunoscut (Jakarinos r3 P2, r6 P1): sub lacăt, cu intenția COMPLETĂ de pe ecran (cheie,
 // conținut, nr, gen). Evidența ei se salvează ÎNTOTDEAUNA (poate a ajuns totuși): generația curentă -> finalizate, altă generație (registru
@@ -396,7 +425,9 @@ export async function renuntaIntentie({ storage, uid, formular, intentie, locks 
       if (intentie?.corupt) return { stare: 'sters_corupt' }
       if (!intrareValida(intentie)) return { stare: 'invalida' }
     }
-    return { stare: finalizeazaIntentie(storage, uid, formular, intentie, acum, genNoua) ? 'renuntata' : 'fara_registru' }
+    const r = { stare: finalizeazaIntentie(storage, uid, formular, intentie, acum, genNoua) ? 'renuntata' : 'fara_registru', intentie }
+    tinePeEcran(storage, uid, formular, r)
+    return r
   }, asteptareMs)
 }
 // Renunțarea: ce face ecranul. Doar 'renuntata' / 'sters_corupt' (evidența salvată și verificată) deblochează formularul; orice altceva
@@ -420,8 +451,8 @@ export function mesajTrimitere(r, ce) {
         ? `${mesajPortal(r.res.error)} Nu s-a lămurit: poți apăsa din nou „Retrimite” (aceeași ${ce}, nu se dublează).`
         : `Nu știm dacă ${ce} a ajuns (problemă de legătură sau de server). Apasă „Retrimite”: nu se dublează.`
     }
-    case 'gata_nesalvat': return `${ce[0].toUpperCase() + ce.slice(1)} a ajuns, dar telefonul nu a putut salva evidența locală. Apasă „Retrimite” (nu se dublează) ca să se salveze, sau verifică lista.`
-    case 'refuz_nesalvat': return `${mesajPortal(r.res?.error)} Telefonul nu a putut salva evidența locală: apasă „Retrimite” (același răspuns) sau „Renunț”.`
+    case 'gata_nesalvat': return `${ce[0].toUpperCase() + ce.slice(1)} a ajuns, dar telefonul nu a putut salva evidența locală. Apasă „Retrimite” ca să se salveze (nu se mai trimite nimic), sau verifică lista.`
+    case 'refuz_nesalvat': return `${mesajPortal(r.res?.error)} Telefonul nu a putut salva evidența locală: apasă „Retrimite” ca să se salveze (nu se mai trimite nimic) sau „Renunț”.`
     case 'blocat': return `Ai deja o trimitere cu rezultat necunoscut (poate din altă fereastră). Retrimite-o sau renunță la ea întâi.`
     case 'fara_registru': return `Telefonul nu a putut salva ${ce} înainte de trimitere. Nu s-a trimis nimic.`
     case 'fara_lacat': return 'Browserul e prea vechi pentru trimiterea sigură (fără „Web Locks”). Actualizează Chrome / Safari. Nu s-a trimis nimic.'
@@ -432,6 +463,9 @@ export function mesajTrimitere(r, ce) {
 // Intenția de arătat la deschiderea formularului: cea in_zbor ({ cheie, continut, creat_la }), { corupt: true } sau null
 export function intentieDeschisa(storage, uid, formular) {
   if (!uid) return null
+  // întâi intenția păstrată de pagină (formularul demontat prin „Înapoi”), apoi registrul
+  const p = intentiePastrata(storage, uid, formular)
+  if (p) return p.intentie
   const reg = citesteRegistru(storage, uid, formular)
   return reg.corupt ? { corupt: true } : (reg.in_zbor || null)
 }

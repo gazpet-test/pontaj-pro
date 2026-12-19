@@ -10,7 +10,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import {
   rolJwt, esteContTeren, ziBucuresti, adaugaZile, grilaLuna, lunaVecina, alegeZi, inPerioada, valideazaPerioada, zileCalendaristice,
   esteIsoValid, ziSaptamana, fmtZi, curataText, valideazaObservatie, fereastraObservatie, lungimeText, clasificaRezultat, decizieIntentie,
-  citesteRegistru, scrieRegistru, finalizeazaIntentie, intentieDeschisa, ramaneIntentia, MAX_FINALIZATE, MAX_RECUPERATE, cuRecuperata, renuntareReusita, mesajRenuntare, trimiteIntentie, renuntaIntentie, continutIntentie, uuidNou,
+  citesteRegistru, scrieRegistru, finalizeazaIntentie, intentieDeschisa, ramaneIntentia, intentiePastrata, MAX_FINALIZATE, MAX_RECUPERATE, cuRecuperata, renuntareReusita, mesajRenuntare, trimiteIntentie, renuntaIntentie, continutIntentie, uuidNou,
   cheieRegistru, toatePaginile, cuiAjunge, mesajPortal, mesajTrimitere, RPC_ANGAJAT, MAX_PAGINI,
 } from './portal/portalLogica.js'
 import { rezultatActiune, descrieSchimbare, motivPasMpCerut, optiuniReasignare, mesajConcedii, ceruReincarcare, MOTIV_HR_APROBATOR } from './concediiHr.js'
@@ -481,6 +481,53 @@ describe('trimiteIntentie: mai multe taburi, același registru', () => {
       apel: async () => { b3 = true; return res(e('PORTAL_CONCEDIU_SUPRAPUNERE', 'PT409'), 409) } })
     expect(rf.stare).toBe('refuz_nesalvat'); expect(ramaneIntentia(rf)).toBe(true)
     expect(ramaneIntentia({ stare: 'gata', intentie: rf.intentie })).toBe(false)
+  })
+  it('r8 P1 + P2: după „Înapoi” intenția nesalvată revine din depozitul paginii; „Retrimite” doar salvează local (zero apeluri noi)', async () => {
+    const st = mem(), locks = lacate(), trimise = []
+    let blocat = false; const set = st.setItem
+    st.setItem = (k, v) => { if (blocat) throw new Error('QuotaExceededError'); set(k, v) }
+    // succes la server, registrul pierdut și nescriibil în timpul apelului
+    const g = await trimiteIntentie({ storage: st, uid: 'u', formular: 'observatie', continut: X, locks, cheieNoua: cheiNoi(), genNoua: () => G,
+      apel: async i => { trimise.push(i.cheie); st.m.clear(); blocat = true; return OK(1) } })
+    expect(g.stare).toBe('gata_nesalvat')
+    // formularul a fost demontat („Înapoi”): la redeschidere, intenția revine din depozit (registrul e gol)
+    expect(citesteRegistru(st, 'u', 'observatie').gen).toBe(null)
+    const redeschis = intentieDeschisa(st, 'u', 'observatie')
+    expect(redeschis).toMatchObject({ cheie: K1 })
+    expect(intentiePastrata(st, 'u', 'observatie').dovedit.stare).toBe('gata')
+    // tot nesalvabil: rămâne gata_nesalvat, FĂRĂ apel la server
+    const g2 = await trimiteIntentie({ storage: st, uid: 'u', formular: 'observatie', peEcran: redeschis, locks, apel: async i => { trimise.push(i.cheie); return OK(1) } })
+    expect(g2.stare).toBe('gata_nesalvat'); expect(g2.doarSalvare).toBe(true)
+    blocat = false
+    const g3 = await trimiteIntentie({ storage: st, uid: 'u', formular: 'observatie', peEcran: redeschis, locks, apel: async i => { trimise.push(i.cheie); return OK(1) } })
+    expect(g3.stare).toBe('gata'); expect(g3.res.data.id).toBe(1)
+    expect(trimise).toEqual([K1])                                                       // un singur apel la server, în total
+    expect(intentieDeschisa(st, 'u', 'observatie')).toBe(null)
+    expect(intentiePastrata(st, 'u', 'observatie')).toBe(null)
+    expect((await trimiteIntentie({ storage: st, uid: 'u', formular: 'observatie', continut: X, locks, apel: async () => OK(9) })).stare).toBe('identica_recenta')
+    // refuz dovedit nesalvat (ex. limita zilei): „Retrimite” NU mai întreabă serverul (mâine ar putea accepta)
+    const st2 = mem(); let b2 = false; const set2 = st2.setItem
+    st2.setItem = (k, v) => { if (b2) throw new Error('QuotaExceededError'); set2(k, v) }
+    const apeluri2 = []
+    const rf = await trimiteIntentie({ storage: st2, uid: 'u', formular: 'observatie', continut: Y, locks, cheieNoua: cheiNoi(), genNoua: () => G,
+      apel: async i => { apeluri2.push(i.cheie); b2 = true; return res(e('PORTAL_OBS_LIMITA_ZI', 'PT429'), 429) } })
+    expect(rf.stare).toBe('refuz_nesalvat')
+    expect(mesajTrimitere(rf, 'observația')).toMatch(/nu se mai trimite nimic/)
+    expect(mesajTrimitere(rf, 'observația')).not.toMatch(/același răspuns/)
+    b2 = false
+    const rf2 = await trimiteIntentie({ storage: st2, uid: 'u', formular: 'observatie', peEcran: intentieDeschisa(st2, 'u', 'observatie'), locks, apel: async i => { apeluri2.push(i.cheie); return OK(5) } })
+    expect(rf2.stare).toBe('refuz'); expect(rf2.res.error.message).toBe('PORTAL_OBS_LIMITA_ZI')
+    expect(apeluri2.length).toBe(1)
+  })
+  it('depozitul paginii: o intenție necunoscută supraviețuiește pierderii registrului; renunțarea și rezultatul salvat o scot; separat pe localStorage', async () => {
+    const st = mem(), locks = lacate()
+    const a = await trimiteIntentie({ storage: st, uid: 'u', formular: 'concediu', continut: C, apel: async () => RETEA, locks, cheieNoua: cheiNoi(), genNoua: () => G })
+    st.m.clear()
+    expect(intentieDeschisa(st, 'u', 'concediu')).toMatchObject({ cheie: K1 })
+    expect(intentieDeschisa(mem(), 'u', 'concediu')).toBe(null)                        // alt localStorage = alt depozit
+    expect((await renuntaIntentie({ storage: st, uid: 'u', formular: 'concediu', intentie: a.intentie, locks, genNoua: () => G2 })).stare).toBe('renuntata')
+    expect(intentiePastrata(st, 'u', 'concediu')).toBe(null)
+    expect(intentieDeschisa(st, 'u', 'concediu')).toBe(null)
   })
   it('r4 P2: registrul deteriorat care nu se poate șterge = fara_registru (nu e prezentat ca reușit)', async () => {
     const st = mem()

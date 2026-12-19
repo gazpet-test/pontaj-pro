@@ -11,7 +11,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { G, S, culoare } from './portalStil.js'
 import {
   TIPURI_OBS, etichetaTip, STARI_OBS, OBS_MAX, fmtZi, ziBucuresti, fereastraObservatie, valideazaObservatie, lungimeText, mesajPortal,
-  mesajTrimitere, intentieDeschisa, trimiteIntentie, renuntaIntentie, ramaneIntentia, renuntareReusita, mesajRenuntare, continutIntentie, toatePaginile,
+  mesajTrimitere, intentieDeschisa, intentiePastrata, trimiteIntentie, renuntaIntentie, ramaneIntentia, renuntareReusita, mesajRenuntare, continutIntentie, toatePaginile,
 } from './portalLogica.js'
 
 const FORMULAR = 'observatie'
@@ -25,7 +25,9 @@ export default function PortalObservatii({ client, uid, storage = globalThis.loc
   const [intentie, setIntentie] = useState(existenta)
   const [lista, setLista] = useState({ stare: 'incarcare', randuri: [] })
   const [busy, setBusy] = useState(false)
-  const [mesaj, setMesaj] = useState(existenta?.corupt ? { tip: 'eroare', text: 'Registrul local al observației e deteriorat. Verifică lista, apoi apasă „Renunț”.' } : null)
+  const dovedit = intentiePastrata(storage, uid, FORMULAR)?.dovedit
+  const [mesaj, setMesaj] = useState(existenta?.corupt ? { tip: 'eroare', text: 'Registrul local al observației e deteriorat. Verifică lista, apoi apasă „Renunț”.' }
+    : dovedit ? { tip: 'eroare', text: mesajTrimitere({ stare: dovedit.stare + '_nesalvat', res: dovedit.res }, 'observația') } : null)
   const gen = useRef(0)
   const viuRef = useRef(true)
   const trimitRef = useRef(false)

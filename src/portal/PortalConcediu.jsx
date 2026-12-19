@@ -14,7 +14,7 @@ import { G, S, culoare } from './portalStil.js'
 import CalendarPerioada from './CalendarPerioada.jsx'
 import {
   STARI_CONCEDIU, cuiAjunge, fmtZi, ziBucuresti, anDin, valideazaPerioada, zileCalendaristice, mesajPortal, mesajTrimitere,
-  intentieDeschisa, trimiteIntentie, renuntaIntentie, ramaneIntentia, renuntareReusita, mesajRenuntare, continutIntentie, toatePaginile, clasificaRezultat,
+  intentieDeschisa, intentiePastrata, trimiteIntentie, renuntaIntentie, ramaneIntentia, renuntareReusita, mesajRenuntare, continutIntentie, toatePaginile, clasificaRezultat,
 } from './portalLogica.js'
 
 const FORMULAR = 'concediu'
@@ -136,7 +136,9 @@ function CerereNoua({ client, uid, storage, locks, sold, onInchide }) {
   const [sel, setSel] = useState(existenta?.continut?.start ? { start: existenta.continut.start, sfarsit: existenta.continut.sfarsit } : { start: null, sfarsit: null })
   const [intentie, setIntentie] = useState(existenta)        // intenția pornită (rezultat necunoscut): blochează perioada, se retrimite CU EA
   const [busy, setBusy] = useState(false)
-  const [eroare, setEroare] = useState(existenta?.corupt ? 'Registrul local al cererii e deteriorat. Verifică istoricul, apoi apasă „Renunț”.' : null)
+  const dovedit = intentiePastrata(storage, uid, FORMULAR)?.dovedit
+  const [eroare, setEroare] = useState(existenta?.corupt ? 'Registrul local al cererii e deteriorat. Verifică istoricul, apoi apasă „Renunț”.'
+    : dovedit ? mesajTrimitere({ stare: dovedit.stare + '_nesalvat', res: dovedit.res }, 'cererea') : null)
   const [rezultat, setRezultat] = useState(null)
   const trimitRef = useRef(false)
   const viuRef = useRef(true)

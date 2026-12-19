@@ -27,6 +27,11 @@ const M = [
   ['src/portal/portalLogica.js', 'if (identica && confirmIdentica !== true)', 'if (identica && !confirmIdentica)', 'confirmarea = orice valoare adevărată (r2 P1-1)'],
   ['src/portal/portalLogica.js', 'if (!scrieRegistru(storage, uid, formular, { gen, in_zbor: intentie, finalizate: reg.finalizate, recuperate: reg.recuperate, seq })) return { stare: \'fara_registru\', intentie }', 'if (!scrieRegistru(storage, uid, formular, { gen, in_zbor: intentie, finalizate: [], recuperate: reg.recuperate, seq })) return { stare: \'fara_registru\', intentie }', 'scrierea intenției șterge finalizatele (r2 P1-2)'],
   ['src/portal/portalLogica.js', 'if (!scrieRegistru(storage, uid, formular, { gen, in_zbor: intentie, finalizate: reg.finalizate, recuperate: reg.recuperate, seq })) return { stare: \'fara_registru\', intentie }', 'scrieRegistru(storage, uid, formular, { gen, in_zbor: intentie, finalizate: reg.finalizate, recuperate: reg.recuperate, seq })', 'trimitere fără registrul verificat'],
+  // depozitul paginii și salvarea locală a rezultatului dovedit (Jakarinos r8)
+  ['src/portal/portalLogica.js', 'if (p?.dovedit && p.intentie.cheie === peEcran.cheie) {', 'if (false) {', 'rezultatul dovedit retrimis la server (r8 P2)'],
+  ['src/portal/portalLogica.js', '  if (p) return p.intentie\n', '', 'redeschiderea ignoră intenția păstrată de pagină (r8 P1)'],
+  ['src/portal/portalLogica.js', '  if (ramaneIntentia(r)) m.set(', '  if (false) m.set(', 'intenția de pe ecran nu e păstrată la navigare (r8 P1)'],
+  ['src/portal/portalLogica.js', "  else if (['gata', 'refuz', 'renuntata'].includes(r?.stare) && m.get(k)?.intentie?.cheie === r.intentie?.cheie) m.delete(k)\n", '', 'intenția salvată rămâne în depozit'],
   // renunțarea cu intenția completă (Jakarinos r6 P1)
   ['src/portal/portalLogica.js', "      if (!intrareValida(intentie)) return { stare: 'sters_corupt' }\n", '', 'renunțarea pe registrul deteriorat pierde intenția de pe ecran (r7 P1-1)'],
   ['src/portal/portalLogica.js', 'const gen = reg.gen || genNoua()\n  const inZbor', 'const gen = reg.gen\n  const inZbor', 'evidența nu reface registrul pierdut (r7 P1-2)'],
