@@ -199,3 +199,12 @@ scripts/probe/proba_20270229f_paritate.mjs text eol=lf
 src/lib/izoAvizeIstorice*.js text eol=lf
 src/izoAvizeIstoriceMigrare.test.js text eol=lf
 docs/izometrie/AVIZE_ISTORICE.md text eol=lf
+
+supabase/migrations/20270304a_hr_cereri_concediu_securizare.sql text eol=lf
+supabase/revenire/20270304a_hr_cereri_concediu_securizare_ROLLBACK.sql text eol=lf
+supabase/tests/20270304a_* text eol=lf
+supabase/tests/hr_cereri_concediu_securizare.test.sql text eol=lf
+scripts/pglite/test_hr_cereri_concediu_securizare_local.mjs text eol=lf
+src/concediiHr.js text eol=lf
+src/tabConcediiSecurizare.test.js text eol=lf
+docs/HR/SECURIZARE_CONCEDII_RAPORT.md text eol=lf
