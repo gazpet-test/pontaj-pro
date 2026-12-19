@@ -51,7 +51,7 @@ Revenirea **codului** (`supabase/revenire/20270229f_…_ROLLBACK.sql`) refuză c
   la nivel de lot `lot_lipsa`, `lot_gol`, `proiect_nivel`, `proiect_site`, `rand_alt_tip`, `contoare_in_lot_b`, `contoare_serii`, `serie:<S>`,
   `contor_schimbat:<S>`, `numar_emis_erp:<S>`, `numere_neconsecutive:<S>`, `aviz_incoerent`; pe bucată `bucata_lipsa`, `proiect`, `tip`, `serie`,
   `stare`, `depozit`, `tronson`, `locatie`, `aviz`, `legata_in_fisa`, `descendenti`, `sudura`, `declaratie`, `rezervata`, `aviz_erp`,
-  `tronson_nou`, `pachete`, `pachet_alt_tronson`, `pachet_aprobat` (B: orice pachet care nu e ciornă), `data_viitoare`, `serie_aviz`,
+  `tronson_nou`, `pachete`, `pachet_alt_tronson`, `pachet_aprobat` (B: un pachet care nu e ciornă, în afară de unul APROBAT de pe tronsonul-țintă al corecturii — 20270303a, decizia owner-ului 19.12.2026), `data_viitoare`, `serie_aviz`,
   `serie_depozit`, `aviz_folosit`, `depozit_invalid`, `fara_pv`, `instantaneu_incomplet`, `aviz_peste_contor`, `serie_schimbata`.
 * **Lock-urile** (aceeași ordine în aplicare și revenire, toate NOWAIT / try: lotul nu așteaptă niciodată, ocupat = 55P03, nimic schimbat):
   livrarea (partajat) → porțile verzi → staging → lotul → tabelele, fiecare direct în modul final (fără upgrade ulterior care ar putea
