@@ -349,7 +349,7 @@ const VERIF = {
   async r2(db) {
     const ab = []
     const hrCreeaza = async (uid, emp, s, e) => rez(await erp(db, uid,
-      'SELECT public.fn_concediu_hr_creeaza($1, $2::date, $3::date, 1, $4, NULL, NULL) AS r', [emp, s, e, 'erp']))
+      'SELECT public.fn_concediu_hr_creeaza($1, $2::date, $3::date, 1, $4, (SELECT pr.id FROM public.profiles pr ORDER BY pr.id LIMIT 1), NULL) AS r', [emp, s, e, 'erp']))
     const perioada = async (uid, id, s, e, stare, v) => rez(await erp(db, uid,
       'SELECT public.fn_concediu_hr_perioada($1, $2::date, $3::date, $4, $5) AS r', [id, s, e, stare, v]))
     // P1-3: HR nu creeaza cerere pentru sine; pentru altul da

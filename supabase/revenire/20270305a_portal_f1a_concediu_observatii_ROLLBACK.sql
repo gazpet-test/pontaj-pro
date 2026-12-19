@@ -37,7 +37,7 @@ DO $garda$ BEGIN
 END $garda$;
 SET LOCAL search_path = public, pg_temp;
 
-LOCK TABLE public.hr_cereri_concediu, public.portal_observatii, public.portal_observatii_jurnal, public.portal_destinatari IN ACCESS EXCLUSIVE MODE;
+LOCK TABLE public.hr_cereri_concediu, public.hr_cereri_concediu_jurnal, public.portal_observatii, public.portal_observatii_jurnal, public.portal_destinatari IN ACCESS EXCLUSIVE MODE;
 
 DO $date$ DECLARE v_n text; BEGIN
   SELECT string_agg(x.t || '=' || x.n, ', ') INTO v_n FROM (
@@ -82,6 +82,9 @@ DROP FUNCTION public.fn_concediu_aprobator_valid(uuid, integer);
 DROP FUNCTION public.fn_concediu_suprapunere(integer, date, date, bigint);
 DROP FUNCTION public.fn_portal_ore_pontaj(timestamptz, timestamptz, boolean);
 DROP INDEX public.hr_cereri_concediu_aprobator_idx;
+-- constrangerea jurnalului securizarii, exact ca inainte de F1 (nu exista randuri f1_: refuzul de mai sus le-ar fi oprit)
+ALTER TABLE public.hr_cereri_concediu_jurnal DROP CONSTRAINT ck_hccj_actiune;
+ALTER TABLE public.hr_cereri_concediu_jurnal ADD CONSTRAINT ck_hccj_actiune CHECK ((actiune = ANY (ARRAY['creeaza'::text, 'semneaza_mp'::text, 'semneaza_hr'::text, 'respinge'::text, 'actualizeaza_perioada'::text, 'seteaza_pdf_path'::text, 'seteaza_scan_path'::text, 'sterge'::text, 'sterge_import_esuat'::text])));
 ALTER TABLE public.hr_cereri_concediu
   DROP CONSTRAINT hr_cereri_concediu_portal_cheie_key,
   DROP CONSTRAINT hr_cereri_concediu_portal_ck,

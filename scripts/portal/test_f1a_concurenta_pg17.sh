@@ -106,7 +106,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 ok() { if [ "$1" = 0 ]; then echo "  OK  $2"; else echo "  NU  $2"; esec=$((esec + 1)); fi; }
-egal() { if [ "$2" = "$1" ]; then echo "  OK  $3 -> $2"; else echo "  NU  $3 -> $2 (astepta $1)"; esec=$((esec + 1)); fi; }
+egal() { local v; v="$(printf '%s' "$2" | tr -d '\r')"; if [ "$v" = "$1" ]; then echo "  OK  $3 -> $v"; else echo "  NU  $3 -> $v (astepta $1)"; esec=$((esec + 1)); fi; }  # fara CR (psql pe Windows)
 PS="psql -X -q -w -v ON_ERROR_STOP=1 -d $BAZA"
 q() { $PS -tAc "$1"; }
 
@@ -125,7 +125,7 @@ asteaptaA() {
   A_STARE=''
   while IFS= read -r -t 60 -u "$A_FD_OUT" linie; do
     printf '%s\n' "$linie" >> "$A_ERR"
-    case "$linie" in "$marcaj "*) A_STARE="${linie#"$marcaj" }"; return 0;; esac
+    case "$linie" in "$marcaj "*) A_STARE="$(printf '%s' "${linie#"$marcaj" }" | tr -d '\r')"; return 0;; esac
   done
   echo "  NU  sesiunea A nu a confirmat pasul $marcaj"; esec=$((esec + 1)); A_STARE='FARA_RASPUNS'; return 1
 }
@@ -370,7 +370,7 @@ asteaptaBlocatQ() {
 stareFundal() { sed -n "s/^$1 //p" "$FUNDAL_LOG" | tail -n 1; }
 
 SET_PONTAJ 101 1
-ca_A_inceput S9A authenticated "$HR1" "SELECT public.fn_concediu_hr_creeaza(101, '2027-08-02', '2027-08-03', 1, 'erp', NULL, NULL)"
+ca_A_inceput S9A authenticated "$HR1" "SELECT public.fn_concediu_hr_creeaza(101, '2027-08-02', '2027-08-03', 1, 'erp', '$HR1', NULL)"
 egal 00000 "$A_STARE" "S9: A (HR1) creeaza o cerere pentru 101 (triggerul tine lock-ul persoanei)"
 # Jakarinos r3 P2: ACELASI apel B (in fundal) continua dupa deblocare si reciteste - nu un apel nou
 fundal S9B teren "$ANG_B" "SELECT public.fn_portal_concediu_depune('$(u 9209)'::uuid, '2027-08-02', '2027-08-02')"; asteaptaBlocatQ S9 fn_portal_concediu_depune
@@ -429,7 +429,7 @@ SET_PONTAJ 101 1
 ca_A_inceput S15A teren "$ANG_B" "SELECT public.fn_portal_concediu_depune('$(u 9218)'::uuid, '2027-11-22', '2027-11-23')"
 egal 00000 "$A_STARE" "S15: A tine lock-ul persoanei 101"
 J0="$(q "SELECT count(*) FROM public.hr_cereri_concediu_jurnal")"
-fundal S15B authenticated "$HR2" "SELECT public.fn_concediu_hr_creeaza(101, '2027-12-06', '2027-12-07', 2, 'erp', NULL, NULL)"; asteaptaBlocatQ S15 fn_concediu_hr_creeaza
+fundal S15B authenticated "$HR2" "SELECT public.fn_concediu_hr_creeaza(101, '2027-12-06', '2027-12-07', 2, 'erp', '$HR2', NULL)"; asteaptaBlocatQ S15 fn_concediu_hr_creeaza
 pasA S15C 'RESET ROLE;' "DELETE FROM public.user_module_access WHERE profile_id = '$HR2';" 'COMMIT;'
 egal 00000 "$A_STARE" "S15: A retrage dreptul HR al lui HR2 si COMMIT"
 wait "$FUNDAL_PID"; egal 42501 "$(stareFundal S15B)" "S15: crearea care astepta -> refuz (autorizarea crearii in trigger, dupa lock)"

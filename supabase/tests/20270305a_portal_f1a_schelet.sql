@@ -185,6 +185,37 @@ GRANT ALL ON TABLE public.hr_cereri_concediu TO service_role;
 GRANT ALL ON SEQUENCE public.hr_cereri_concediu_id_seq TO authenticated;
 GRANT ALL ON SEQUENCE public.hr_cereri_concediu_id_seq TO service_role;
 
+-- FIXTURE-urile cron-ului (NU definitiile reale; nu sunt in repo): DEFINER, proprietar postgres. Cerute de preflight-ul securizarii REALE
+-- (20270304a) aplicate de fixture inaintea migrarii F1a; definitiile reale se compara pe clona de productie (coordonatoarea).
+CREATE SCHEMA teste_fix;
+CREATE TABLE teste_fix.co_pontat (employee_id integer NOT NULL, zi date NOT NULL);
+CREATE FUNCTION public.fn_concediu_consolidare(p_employee_id integer, p_data date) RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
+DECLARE v_n integer;
+BEGIN
+  INSERT INTO public.hr_cereri_concediu (employee_id, an, data_start, data_sfarsit, nr_zile_lucratoare, aprobator_id, status, sursa, observatii)
+  SELECT p.employee_id, extract(year FROM p.zi)::integer, p.zi, p.zi, 1,
+         (SELECT pr.id FROM public.profiles pr WHERE pr.is_owner ORDER BY pr.id LIMIT 1), 'depusa', 'reconciliere', 'Cerere generata automat din pontaj (fixture).'
+    FROM teste_fix.co_pontat p
+   WHERE (p_employee_id IS NULL OR p.employee_id = p_employee_id) AND (p_data IS NULL OR p.zi = p_data)
+     AND NOT EXISTS (SELECT 1 FROM public.hr_cereri_concediu c WHERE c.employee_id = p.employee_id AND p.zi BETWEEN c.data_start AND c.data_sfarsit
+                       AND c.status NOT IN ('respinsa', 'anulata'));
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  RETURN v_n;
+END $fn$;
+CREATE FUNCTION public.fn_concediu_reconciliere() RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
+DECLARE v_n integer;
+BEGIN
+  SELECT count(*) INTO v_n FROM public.hr_cereri_concediu c WHERE c.status IN ('depusa', 'aprobata_mp');
+  RETURN v_n;
+END $fn$;
+CREATE FUNCTION public.fn_concediu_autogen(p_employee_id integer) RETURNS integer
+LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $fn$ SELECT public.fn_concediu_consolidare(p_employee_id, NULL) $fn$;
+REVOKE ALL ON FUNCTION public.fn_concediu_consolidare(integer, date), public.fn_concediu_reconciliere() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.fn_concediu_autogen(integer) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.fn_concediu_autogen(integer) TO authenticated;
+
 -- functiile existente, textul din dump
 CREATE FUNCTION public.fn_zile_lucratoare(p_start date, p_end date) RETURNS integer
     LANGUAGE sql STABLE SECURITY DEFINER

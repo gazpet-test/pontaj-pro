@@ -131,8 +131,8 @@ BEGIN
       ('public.fn_portal_angajat_eligibil(integer)=dd5f9719dbaafaa3db6341a816ddd632'),
       ('public.fn_identitate_revocata(uuid)=fceebb212fcd0aa729b5466d6e0262b9'),
       ('public.fn_zile_lucratoare(date, date)=5e269540359f24b4452618d8e34e13ac'),
-      -- C_MD5_ESTE_HR: inlocuitorul securizarii; DE ACTUALIZAT la rebazarea peste 20270304a (corpul real)
-      ('public.fn_concediu_este_hr(uuid)=4855d8b804458b5d5a29d896ff516201')) x(f) LOOP
+      -- C_MD5_ESTE_HR: corpul REAL din 20270304a, citit pe productie la 19.12.2026 (md5(prosrc) = a5353227...)
+      ('public.fn_concediu_este_hr(uuid)=a5353227ea48174a643ef0ec9ab356fc')) x(f) LOOP
     IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure(split_part(v, '=', 1)) AND p.prosecdef
                      AND pg_get_userbyid(p.proowner) = 'postgres' AND p.proconfig = ARRAY['search_path=public, pg_temp']
                      AND md5(replace(p.prosrc, chr(13), '')) = split_part(v, '=', 2)) THEN
@@ -152,7 +152,7 @@ BEGIN
 END $stare$;
 
 -- L14: lock-ul INAINTEA verificarilor pe politici / drepturi / trigger-e / date ale tabelului modificat
-LOCK TABLE public.hr_cereri_concediu IN ACCESS EXCLUSIVE MODE;
+LOCK TABLE public.hr_cereri_concediu, public.hr_cereri_concediu_jurnal IN ACCESS EXCLUSIVE MODE;
 
 DO $pre$
 DECLARE v_porti text[];
@@ -161,7 +161,7 @@ BEGIN
   IF (SELECT string_agg(po.polname || ':' || po.polcmd::text || ':' || coalesce(pg_get_expr(po.polqual, po.polrelid), '') || ':'
                         || coalesce(pg_get_expr(po.polwithcheck, po.polrelid), ''), ',' ORDER BY po.polname)
         FROM pg_policy po WHERE po.polrelid = 'public.hr_cereri_concediu'::regclass)
-     IS DISTINCT FROM 'hr_cereri_sel_hr:r:fn_concediu_este_hr():' THEN
+     IS DISTINCT FROM 'hr_cereri_sel_hr:r:( SELECT fn_concediu_este_hr() AS fn_concediu_este_hr):' THEN
     RAISE EXCEPTION '20270305a: politicile hr_cereri_concediu nu sunt cele ale securizarii (20270304a aplicata?) - nimic schimbat';
   END IF;
   IF has_table_privilege('authenticated', 'public.hr_cereri_concediu', 'INSERT') OR has_table_privilege('authenticated', 'public.hr_cereri_concediu', 'UPDATE')
@@ -193,6 +193,11 @@ BEGIN
   -- starea portii E1 INAINTE: dupa migrare poarta F1 trebuie sa fie identica (nicio abatere noua adusa de F1)
   v_porti := public.fn_portal_porti_lipsa();
   PERFORM set_config('gazpet.f1a_porti_inainte', coalesce(array_to_string(v_porti, chr(30)), 'NULL'), true);
+  -- jurnalul securizarii: constrangerea ck_hccj_actiune exact cea din 20270304a (citita pe productie 19.12.2026); F1 o extinde mai jos
+  IF (SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c WHERE c.conrelid = 'public.hr_cereri_concediu_jurnal'::regclass AND c.conname = 'ck_hccj_actiune')
+     IS DISTINCT FROM 'CHECK ((actiune = ANY (ARRAY[''creeaza''::text, ''semneaza_mp''::text, ''semneaza_hr''::text, ''respinge''::text, ''actualizeaza_perioada''::text, ''seteaza_pdf_path''::text, ''seteaza_scan_path''::text, ''sterge''::text, ''sterge_import_esuat''::text])))' THEN
+    RAISE EXCEPTION '20270305a: constrangerea ck_hccj_actiune a jurnalului nu e cea a securizarii - nimic schimbat';
+  END IF;
 END $pre$;
 
 -- --- 1. hr_cereri_concediu: versiune, rutare, provenienta portalului ------------------------------------------------------------
@@ -221,6 +226,12 @@ ALTER TABLE public.hr_cereri_concediu
     AND (sursa = 'portal' OR motiv_rutare IS NULL OR motiv_rutare = 'hr_reasignat')),
   ADD CONSTRAINT hr_cereri_concediu_portal_cheie_key UNIQUE (portal_cheie);
 CREATE INDEX hr_cereri_concediu_aprobator_idx ON public.hr_cereri_concediu (aprobator_id) WHERE aprobator_id IS NOT NULL;
+-- jurnalul cererilor (20270304a): RPC-urile F1 scriu actiuni cu prefixul f1_ (f1_portal_depune, f1_mp_<decizie>, f1_hr_<pas>, ...); cele 9 actiuni
+-- ale securizarii raman neschimbate, iar orice alta valoare ramane refuzata (prefix f1_ + litere mici / liniuta joasa, cel mult 40)
+ALTER TABLE public.hr_cereri_concediu_jurnal DROP CONSTRAINT ck_hccj_actiune;
+ALTER TABLE public.hr_cereri_concediu_jurnal ADD CONSTRAINT ck_hccj_actiune CHECK (
+  actiune = ANY (ARRAY['creeaza', 'semneaza_mp', 'semneaza_hr', 'respinge', 'actualizeaza_perioada', 'seteaza_pdf_path', 'seteaza_scan_path',
+                       'sterge', 'sterge_import_esuat']) OR actiune ~ '^f1_[a-z_]{1,40}$');
 
 -- --- 2. Predicatele comune (L19) --------------------------------------------------------------------------------------------------
 -- Profilul ERP care poate fi aprobator (MP) / destinatar (sef de santier): legat de o fisa, UNIC pe fisa, nu e cont teren,

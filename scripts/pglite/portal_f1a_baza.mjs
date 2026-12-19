@@ -88,8 +88,12 @@ GRANT EXECUTE ON FUNCTION auth.uid() TO anon, authenticated, service_role;
     .replace('CREATE ROLE teren NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;\n', '')
     .replace('GRANT teren TO postgres;\n', '')
   if (schelet.includes('CREATE ROLE')) throw new Error('fixturaPG: scheletul inca are CREATE ROLE')
-  if (SECURIZARE_REALA) throw new Error('fixturaPG: cu 20270304a reala, scriptul o aplica separat (de actualizat)')
-  return [roluri, schelet, 'SET search_path = public, pg_temp;', POARTA_E1, 'RESET search_path;', IMPLICITE, SECURIZARE, dateBaza].join('\n')
+  // securizarea REALA (20270304a, aplicata pe productie la 19.12.2026): aceeasi livrare ca runnerul (tranzactie READ COMMITTED, marcajul legat de txid)
+  const securizare = SECURIZARE_REALA
+    ? ['BEGIN ISOLATION LEVEL READ COMMITTED;', `SELECT set_config('gazpet.livrare_migrare', '20270304a_hr_cereri_concediu_securizare:' || txid_current(), true);`,
+       citeste(F_SEC_REAL), 'COMMIT;'].join('\n')
+    : SECURIZARE
+  return [roluri, schelet, 'SET search_path = public, pg_temp;', POARTA_E1, 'RESET search_path;', IMPLICITE, securizare, dateBaza].join('\n')
 }
 
 export async function bazaNoua({ cuSecurizare = true } = {}) {
