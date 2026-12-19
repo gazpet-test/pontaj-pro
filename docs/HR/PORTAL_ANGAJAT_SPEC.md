@@ -1,6 +1,6 @@
 # Portal angajat — specificație (etapa 1 de analiză, fără cod)
 
-Data: 19.12.2026 · Autor: sesiunea „Portal angajat — 18.12.2026” · Stare: **PROIECT v6** (19.12, după deciziile lui Răzvan: **Pontajul meu SCOS** · **șeful la concediu = managerul de proiect** · **login = B**). Jakarinos r1–r4 pe v1–v4 (8 P1 închise, 1 P1 de formulare corectat în v5); runda pe delta v6: NO-GO (3 P1 + 2 P2), integrate în v6.1; runda pe v6.1: NO-GO (2 P1 + 2 P2), integrate în v6.2; runda pe v6.2: NO-GO (2 P1 + 1 P2), integrate în v6.3; runda pe v6.3: NO-GO (1 P1 + 1 P2), integrate în v6.4; runda pe v6.4: NO-GO (1 P1 + 1 P2), integrate în v6.5; runda pe v6.5: 1 P1 de delimitare a operațiilor, integrat în v6.6; runda pe v6.6: 1 P1 (CAS la reasignare), integrat în v6.7; runda pe v6.7: 1 P1 (A→B→A), integrat în v6.8; runda pe v6.8: 2 P1 de contract (versiunea în citire / apel și în lista coloanelor MP), integrate în v6.9; runda pe v6.9: 2 P1 (CAS pe versiune la decizii, domeniul triggerului), integrate în v6.10. Gemini indisponibil, Copilot neînceput. Marcaj **neconfirmat** = recomandare implicită, Răzvan n-a răspuns încă.
+Data: 19.12.2026 · Autor: sesiunea „Portal angajat — 18.12.2026” · Stare: **v7 — DECIZII CONFIRMATE de Răzvan (19.12 ~18:20)**: D1 = B, D2 (cu șeful de șantier în copie), D3, D4 (cazuri limită, A), D6, D7, D10 = A, D11 = DA (Observații se păstrează), D12 = A, D13 (aprobarea MP după securizarea `hr_cereri_concediu`; riscul „MP vechi” acceptat); Pontajul meu = scos. Jakarinos: GO pe v6.10 (14 runde); delta v7 (șeful de șantier în copie) urmează la o rundă scurtă. Gemini indisponibil, Copilot neînceput. Ordinea de lucru: **întâi PR-ul de securizare `hr_cereri_concediu`, apoi portalul**.
 Nimic din document nu se aplică fără „da”. Fără date personale în repo (public): doar cifre agregate.
 
 ## 0. Nu pornim de la zero
@@ -101,7 +101,7 @@ Motivul rutării (`mp_din_pontaj`, `mp_ultimul_pontaj`, `hr_fara_mp`, `hr_fara_p
 
 ### 4.2 Observație (mesaj liber, nou)
 1. Angajatul trimite → rând în `portal_observatii` (tabel nou, scris doar prin `fn_portal_observatie_depune`; jurnal append-only).
-2. Primitor: **HR (Natalia Udrea) preia**; owner / Marilena în copie, ca la corecturile de pontaj. Notificare în ERP (nu mesaj către angajat).
+2. Primitor: **HR (Natalia Udrea) preia**; în **copie**: Marilena, Răzvan (owner) **și șeful de șantier** al zilei observației [decis 19.12]. Notificare în ERP (nu mesaj către angajat). **Șeful de șantier** = pontajul angajatului din ziua observației (data aleasă de el) → `sites.proiect_id` → `executie_proiecte.sef_santier_employee_id` → profilul lui (`profiles.employee_id`, unic și eligibil); dacă ziua nu are pontaj → ultimul pontaj din 14 zile înainte de acea zi; dacă proiectul nu are șef de șantier sau profilul e lipsă / multiplu / neeligibil → **doar HR + Marilena + Răzvan** (fără eroare, motiv salvat: `copie_fara_sef`). Date (19.12): doar **4 din 32** proiecte active au șef de șantier setat (toți 4 activi, cu profil), dar ele acoperă **101 din 129** angajați pontați în ultimele 30 de zile; pentru restul copia către șef nu există până se completează în Execuție. Șeful primește **doar notificarea** (zi, tip, text), nu are drept pe observație și nu schimbă nimic. Aceeași regulă de determinare ca la MP (§4.1), cu aceleași cazuri limită; eroarea tehnică oprește depunerea, nu rutează de rezervă.
 3. **Observația nu modifică niciodată pontajul.** O corecție reală merge pe fluxul existent: HR o transformă în tichet HR cu `metadata.corectura_pontaj`, aprobat de Marilena/owner; pe luna închisă — termenul de 12 ale lunii următoare.
 4. Răspunsul HR (text scurt) se întoarce în portal; **fără** câmpuri de pontaj, fără „înainte / după”, fără valori bănești.
 5. Limite: max 10 observații/zi/angajat, text curățat (fără HTML), rată pe cont.
@@ -188,19 +188,19 @@ Retenție: observații și jurnale 12 luni, IP doar HMAC, poze șterse odată cu
 
 | # | Întrebare | Recomandare |
 |---|---|---|
-| D1 | Login: **B** nume + telefon → cod SMS pe numărul din fișă → PIN + cheie de dispozitiv, rezervă **C** (față în față / QR); riscul SIM swap acceptat | **DECIS de Răzvan, 19.12** |
-| D2 | Primitor observații: HR (Natalia) preia, Marilena/owner în copie · sau direct la Marilena | HR preia — **neconfirmat** |
-| D3 | Observația poate duce direct la corecție? | **Nu**, doar prin tichetul HR existent — **neconfirmat** |
-| D4 | Cererea de concediu când nu se poate determina MP (nepontat în ziua D, șantier / proiect fără MP, MP indisponibil): **A** ultimul pontaj din 14 zile, apoi HR cu motiv · **B** direct la HR / refuz | **A** (§4.1) — șeful = MP e **decis** (19.12), cazurile limită **neconfirmate** |
+| D1 | Login: **B** nume + telefon → cod SMS pe numărul din fișă → PIN + cheie de dispozitiv, rezervă **C** (față în față / QR); riscul SIM swap acceptat | **DECIS (Răzvan, 19.12)** |
+| D2 | Primitor observații: HR (Natalia) preia; în copie Marilena, Răzvan și șeful de șantier (din pontajul zilei, fallback ultimul pontaj din 14 zile, apoi fără șef) | **DECIS (19.12)** |
+| D3 | Observația poate duce direct la corecție? | **DECIS (19.12): NU**; corectura doar prin tichetul HR existent, aprobat de Marilena |
+| D4 | Cererea de concediu când nu se poate determina MP: ultimul pontaj din 14 zile, apoi HR cu motiv jurnalizat (A) | **DECIS (19.12)**, varianta A |
 | D5 | ~~Diurna în portal~~ | **Moot**: pontajul e scos din portal (19.12) |
-| D6 | Cei 29 cu cont ERP | **În etapa 1 nu intră**; se adaugă într-o etapă separată, cu cale `authenticated` proprie (§2 pct. 7) |
-| D7 | Pilot cu 5 oameni înainte de toți cei 98 | Da |
+| D6 | Cei 29 cu cont ERP | **DECIS (19.12)**: nu intră în etapa 1 |
+| D7 | Pilot cu 5 oameni înainte de toți cei 98 | **DECIS (19.12)**: da |
 | D8 | `/co` vechi | Dezactivat per angajat la activarea portalului; închis global după pilot (planul r3, Q4) |
 | D9 | Încetarea contractului: accesul se oprește **din** ziua încetării (migrarea existentă) sau după ea? La persoană cu două contracte: contul se mută pe fișa activă? | Din ziua încetării (aliniat cu 19a). La două contracte: v1 = revocare + cont nou pe fișa activă prin HR (A); mutare automată = etapă ulterioară (B), cu aprobare |
-| D10 | Crearea contului: **A** trigger propune, HR apasă „Creează” (nu schimbă RPC-urile existente) · **B** complet automat (RPC nou de sistem, aprobare + probă pe clonă) | **A** în v1 — **neconfirmat** |
-| D12 | Excepții de la „fără pontaj în portal”: **A** (recomandat) se afișează numărul de zile CO efectuate (agregat) și răspunsul HR rămâne text liber, cu avertisment în UI · **B** zile CO efectuate fără afișare (doar „rămas”) și răspunsuri HR doar din șabloane scurte | **neconfirmat**; A |
-| D13 | **Precondiția de drepturi** (restrângerea politicilor `hr_cereri_*` + RPC-urile concediului) și riscul acceptat al instantaneului de rutare (MP „vechi” poate citi cererea până la reasignare) | **neconfirmat**; recomand ambele: fără restrângere, aprobarea de către MP nu intră în producție |
-| D11 | Mai vrea Răzvan ecranul „Observații” (mesaj liber, fără pontaj vizibil)? Dacă nu, etapa 1 = doar Concediu | **neconfirmat**; recomand păstrarea, ca canal către HR |
+| D10 | Crearea contului: ERP propune, HR apasă „Creează” (nu schimbă RPC-urile existente) | **DECIS (19.12)**, varianta A; B (complet automat) rămâne pentru după pilot, cu aprobare separată |
+| D12 | Excepții de la „fără pontaj în portal”: angajatul vede **numărul de zile CO luate** și **mesajul scris de HR** | **DECIS (19.12)**: A; avertisment în UI-ul HR „nu include ore, șantier sau sume” |
+| D13 | Precondiția de drepturi (restrângerea `hr_cereri_*` + RPC-urile concediului) și riscul instantaneului de rutare (MP „vechi” poate citi cererea până la reasignare) | **DECIS (19.12)**: aprobarea MP intră în producție doar după securizarea `hr_cereri_concediu` (PR separat, primul); riscul acceptat |
+| D11 | Ecranul „Observații” (mesaj liber, fără pontaj vizibil) | **DECIS (19.12)**: DA, se păstrează |
 
 ## 10. Întrebări deschise
 
