@@ -76,25 +76,45 @@ export function citesteConfig(env) {
 const base64Utf8 = s => { let b = ''; for (const o of new TextEncoder().encode(s)) b += String.fromCharCode(o); return btoa(b) }
 
 // ── diagnosticul la un răspuns de neînțeles (19.12.2026: din edge-ul Supabase FleetLink a răspuns 200, dar nu cu JSON-ul așteptat, iar din
-// node-ul de pe server același cod merge). Se păstrează DOAR: statusul, tipul conținutului, mărimea și începutul corpului CURĂȚAT (≤ 300 de
-// caractere): fără caractere de control, fără „Bearer …”, valorile cheilor de tip token / parolă / secret / cheie / autorizare ascunse,
-// șirurile opace lungi (≥ 32) tăiate. La răspunsul TOKEN nu se păstrează corpul deloc (ar putea conține tokenul). Nu intră în BD (funcția de
-// închidere refuză chei necunoscute): doar în jurnalul funcției edge și în răspunsul către cel care a apăsat butonul.
-export const DIAG_MAX = 300
-const tipContinut = h => { try { return String(h?.get?.('content-type') ?? '').replace(/[^\x20-\x7e]/g, '').slice(0, 100) || null } catch (_) { return null } }
-export function curataCorp(t) {
-  let s = String(t ?? '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ')
-  s = s.replace(/(bearer|basic)\s+[^\s"'<>,;]+/gi, '$1 [ascuns]')
-  s = s.replace(/("[^"]{0,64}(token|passw|parol|secret|authoriz|apikey|api_key|cookie|session|key)[^"]{0,64}"\s*:\s*)("(?:[^"\\]|\\.)*"|[^\s,}\]]+)/gi, '$1"[ascuns]"')
-  s = s.replace(/((?:token|passw|parol|secret|authoriz|apikey|api_key|cookie|session|key)[\w-]*\s*[=:]\s*)[^\s&"'<>,;]+/gi, '$1[ascuns]')
-  s = s.replace(/[A-Za-z0-9._~+/=-]{32,}/g, '[…]')
-  return s.replace(/\s+/g, ' ').trim().slice(0, DIAG_MAX)
+// node-ul de pe server același cod merge). Review #1445 r1: niciun filtru pe text nu garantează că un corp arbitrar nu conține secrete →
+// diagnosticul NU conține text din corp. Doar trăsături structurale: statusul, tipul MIME de bază (din listă: altfel „altul”), mărimea,
+// primul caracter ne-spațiu (doar dintr-o listă fixă), forma (json / html / text / gol), la JSON NUMELE cheilor de pe primul nivel și din
+// Fleet (nume ca identificatori, fără valori; cel mult 20) și, la orice formă, care cuvinte dintr-o LISTĂ FIXĂ apar în corp (semnalele unei
+// pagini de protecție / autentificare). La răspunsul token: doar status, tip, mărime. Nu intră în BD (închiderea refuză chei necunoscute):
+// doar în jurnalul funcției edge și în răspunsul către apelantul verificat de poartă.
+export const DIAG_MAX_CHEI = 20
+const TIPURI_MIME = ['application/json', 'application/problem+json', 'text/html', 'text/plain', 'application/xml', 'text/xml', 'application/octet-stream']
+const PRIM_CARACTER = ['{', '[', '<', '"']
+export const SEMNALE = ['cloudflare', 'captcha', 'challenge', 'access denied', 'forbidden', 'blocked', 'firewall', 'waf', 'incapsula', 'akamai',
+  'login', 'sign in', 'unauthorized', 'maintenance', 'error', 'rate limit', 'too many requests', 'not found', 'fleet', 'equipment']
+const IDENT = /^[A-Za-z_][A-Za-z0-9_]{0,40}$/
+const tipContinut = h => {
+  let v = ''
+  try { v = String(h?.get?.('content-type') ?? '').split(';')[0].trim().toLowerCase() } catch (_) { return null }
+  if (!v) return null
+  return TIPURI_MIME.includes(v) ? v : 'altul'
 }
+const numeChei = o => (o && typeof o === 'object' && !Array.isArray(o) ? Object.keys(o).filter(k => IDENT.test(k)).sort().slice(0, DIAG_MAX_CHEI) : null)
 export function diagnosticRaspuns(r, { faraCorp = false } = {}) {
   const d = { http: Number.isSafeInteger(r?.status) ? r.status : null, content_type: r?.ct ?? null }
-  if (r?.preaMare) return { ...d, octeti: 'peste_plafon', inceput: null }
+  if (r?.preaMare) return { ...d, octeti: 'peste_plafon' }
   const text = typeof r?.text === 'string' ? r.text : ''
-  return { ...d, octeti: new TextEncoder().encode(text).byteLength, inceput: faraCorp ? null : curataCorp(text) }
+  d.octeti = new TextEncoder().encode(text).byteLength
+  if (faraCorp) return d
+  const t = text.trim()
+  const prim = t ? t[0] : ''
+  d.primul_caracter = !prim ? null : PRIM_CARACTER.includes(prim) ? prim : 'altul'
+  let j, json = false
+  try { j = JSON.parse(t); json = true } catch (_) { /* nu e JSON */ }
+  const mic = t.toLowerCase()
+  d.forma = !t ? 'gol' : json ? 'json' : /<html|<!doctype html/i.test(t.slice(0, 2000)) ? 'html' : 'text'
+  if (json) {
+    d.chei = numeChei(j)
+    d.tip_json = Array.isArray(j) ? 'lista' : j === null ? 'null' : typeof j
+    if (esteObiect(j) && 'Fleet' in j) { d.tip_fleet = Array.isArray(j.Fleet) ? 'lista' : j.Fleet === null ? 'null' : typeof j.Fleet; d.chei_fleet = numeChei(j.Fleet) }
+  }
+  d.semnale = SEMNALE.filter(w => mic.includes(w))
+  return d
 }
 
 // O cerere HTTP cu termen (cel mai mic dintre timeout-ul cererii și ce a rămas din termenul total), FĂRĂ redirecționări urmate (antetul de

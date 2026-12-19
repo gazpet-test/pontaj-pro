@@ -71,10 +71,11 @@ Idempotență: aceeași serie + același moment FleetLink = o singură citire (i
 
 * **(a) Conținut extern citit:** răspunsurile JSON ale FleetLink (token + flotă). Se păstrează doar seria canonică, momentul și valoarea
   orelor și **numele** câmpurilor (pentru faza 2). Răspunsul brut nu se salvează în BD. **Excepție de diagnostic (19.12.2026):** la un
-  răspuns de neînțeles (`raspuns_invalid` / `token_invalid`), jurnalul funcției edge și răspunsul către apelant primesc statusul, tipul
-  conținutului, mărimea și — doar la flotă, niciodată la token — cel mult 300 de caractere din începutul corpului, curățate (`curataCorp`:
-  fără caractere de control, `Bearer` / `Basic` ascunse, valorile cheilor de tip token / parolă / secret / cheie / cookie ascunse, șirurile
-  opace ≥ 32 de caractere tăiate). Diagnosticul NU intră în BD (închiderea rulării refuză chei necunoscute). Totul e tratat ca date.
+  răspuns de neînțeles (`raspuns_invalid` / `token_invalid`), jurnalul funcției edge și răspunsul către apelant primesc un diagnostic
+  **structural, fără niciun text din corp** (review #1445 r1: niciun filtru nu garantează că un text arbitrar nu conține secrete): statusul,
+  tipul MIME de bază (doar din listă, altfel `altul`), mărimea, primul caracter (din listă), forma (json / html / text / gol), la JSON
+  **numele** cheilor de pe primul nivel și din `Fleet` (identificatori, ≤ 20, fără valori) și ce cuvinte dintr-o **listă fixă** (`SEMNALE`:
+  cloudflare, captcha, login …) apar în corp. La token: doar status / tip / mărime. Diagnosticul NU intră în BD. Totul e tratat ca date.
 * **(b) Ce poate scrie / face:** doar prin două RPC-uri: jurnalul rulării, citirile, rândurile de telemetrie `fleetlink` (→ trigger-ul
   existent urcă `ore_actuale_evogps`). Nu trimite mailuri / mesaje, nu atinge bani sau drepturi. Nicio scriere spre FleetLink.
 * **(c) Identitate:** funcția edge folosește `service_role` pentru cele două RPC-uri, pentru că rularea zilnică nu are utilizator și
