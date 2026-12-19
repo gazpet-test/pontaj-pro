@@ -31,11 +31,12 @@ manifest(){ [ -f "$3" ] && return 0; log "   manifestul $3 lipseste: il generez 
   bash scripts/livrare_l15_manifest.sh --migrare "$1" --versiune "$2" --tinta-host $H --tinta-port $P --tinta-db postgres --tinta-sistem $SIST \
     --user postgres --plafon-tranzactie-ms 15000 --plafon-extins --iesire "$3" --detalii "$J/$(basename "$3" .tsv).detalii.txt" >>"$LOG" 2>&1; }
 # manifest() întoarce doar codul (nu cheamă pica): apelanții decid; pica nu se poate reapela pe sine
-# la eșec: revenire, și istoricul se șterge DOAR dacă s-a verificat corpul vechi + porțile verzi; altfel rămâne și se raportează starea
+# la eșec: revenire; istoricul se șterge doar cu toate dovezile (vezi mai jos), altfel rămâne și se raportează starea
 pica(){ log "PICAT: $*"; local rr=-
   if [ "$(corp)" = $V1 ]; then if [ -f "$TR" ] || manifest $R $VR $TR; then rr=$(run $R $VR $TR); else rr=manifest_revenire_esuat; fi; fi
-  if [ "$(corp)" = $V0 ] && [ "$(porti)" = t ]; then if ist; then log "   clona readusa (revenire rc=$rr, corp vechi, porti verzi, istoric curatat)"; else log "   ATENTIE: clona readusa (corp vechi, porti verzi), dar istoricul NU s-a curatat: $(nist) randuri pe $VM/$VR"; fi
-  else log "   ATENTIE: clona NU e la loc (revenire rc=$rr, corp $(corp), porti $(porti)); istoricul pastrat: $($Q -c "SELECT string_agg(version, ',') FROM supabase_migrations.schema_migrations WHERE version IN ('$VM','$VR')")"; fi
+  # ștergerea istoricului DOAR cu toate dovezile: nicio revenire eșuată (a probei: REV_RC, a lui pica: rr), corp vechi, porți verzi, fixture absent
+  if [ "${REV_RC:-0}" = 0 ] && { [ "$rr" = - ] || [ "$rr" = 0 ]; } && [ "$(corp)" = $V0 ] && [ "$(porti)" = t ]      && [ "$($Q -c "SELECT count(*) FROM executie_proiecte WHERE id = 900290")" = 0 ]; then if ist; then log "   clona readusa (revenire rc=$rr, corp vechi, porti verzi, istoric curatat)"; else log "   ATENTIE: clona readusa (corp vechi, porti verzi), dar istoricul NU s-a curatat: $(nist) randuri pe $VM/$VR"; fi
+  else log "   ATENTIE: clona NU e la loc sau revenirea nu e dovedita (revenire proba rc=${REV_RC:-0}, pica rc=$rr, corp $(corp), porti $(porti)); istoricul pastrat: $($Q -c "SELECT string_agg(version, ',') FROM supabase_migrations.schema_migrations WHERE version IN ('$VM','$VR')")"; fi
   exit 1; }
 [ "$($Q -c "SELECT system_identifier FROM pg_control_system()")" = "$SIST" ] || { log "PICAT: nu e clona"; exit 1; }
 [ "$(corp)" = $V0 ] && [ "$(porti)" = t ] || { log "PICAT: starea de pornire (corp $(corp))"; exit 1; }
@@ -117,7 +118,7 @@ AP=$(aplicari); log "   aplicare reala, regula noua: $AP"
 [ "$AP" = "aprobat=OK trimis_aprobare=REFUZ:pachet_aprobat" ] || pica "aplicare regula noua: $AP"
 A2=$(run $M $VM $T); [ "$A2" = 11 ] || [ "$A2" = 98 ] || pica "a doua aplicare: $A2"; log "   a doua aplicare refuzata ($A2)"
 log "2. revenire + aceleasi cazuri cu regula veche"; manifest $R $VR $TR || pica "manifest $TR"
-A=$(run $R $VR $TR); [ "$A" = 0 ] && [ "$(corp)" = $V0 ] && [ "$(porti)" = t ] || pica "revenire rc=$A"; ist || pica "istoricul dupa revenire: $(nist) randuri"
+A=$(run $R $VR $TR); REV_RC=$A; [ "$A" = 0 ] && [ "$(corp)" = $V0 ] && [ "$(porti)" = t ] || pica "revenire rc=$A"; ist || pica "istoricul dupa revenire: $(nist) randuri"
 VECHE=$(cazuri); log "   regula veche:$VECHE"
 [ "$VECHE" = " draft=- aprobat=pachet_aprobat trimis_aprobare=pachet_aprobat altul=pachet_alt_tronson,pachet_aprobat ambele=pachet_aprobat" ] || pica "regula veche: $VECHE"
 AP=$(aplicari); log "   aplicare reala, regula veche: $AP"
@@ -125,7 +126,7 @@ AP=$(aplicari); log "   aplicare reala, regula veche: $AP"
 log "   singura diferenta: aprobat pe tronsonul-tinta (veche: pachet_aprobat; noua: acceptat)"
 log "3. reaplicare / revenire"
 A=$(run $M $VM $T); [ "$A" = 0 ] && [ "$(corp)" = $V1 ] || pica "reaplicare rc=$A"
-A=$(run $R $VR $TR); [ "$A" = 0 ] && [ "$(corp)" = $V0 ] && [ "$(porti)" = t ] || pica "revenire 2 rc=$A"
+A=$(run $R $VR $TR); REV_RC=$A; [ "$A" = 0 ] && [ "$(corp)" = $V0 ] && [ "$(porti)" = t ] || pica "revenire 2 rc=$A"
 [ "$($Q -c "SELECT count(*) FROM executie_proiecte WHERE id = 900290")" = 0 ] || pica "clona nu e la loc (fixture ramas)"
 ist || pica "istoricul dupa revenirea 2: $(nist) randuri"
 [ "$(nist)" = 0 ] || pica "istoric ramas: $(nist)"
