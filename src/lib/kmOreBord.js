@@ -12,9 +12,9 @@ const ZI = /^\d{4}-\d{2}-\d{2}$/
 const fmtZi = z => (typeof z === 'string' && ZI.test(z.slice(0, 10)) ? `${z.slice(8, 10)}.${z.slice(5, 7)}.${z.slice(0, 4)}` : '')
 const nr = v => (v == null || v === '' ? null : (Number.isFinite(Number(v)) ? Number(v) : null))
 
-// Coduri care înseamnă „view-ul nu există încă” (aplicația ajunge pe server înaintea migrării): PostgREST PGRST205 / PGRST200,
-// PostgreSQL 42P01. Doar acestea se tratează ca „fără informație”; restul sunt erori.
-const LIPSA = new Set(['PGRST205', 'PGRST200', '42P01'])
+// Coduri care înseamnă „view-ul nu există încă” (aplicația ajunge pe server înaintea migrării): PostgREST PGRST205 (tabel / view
+// necunoscut), PostgreSQL 42P01. Doar acestea se tratează ca „fără informație”; restul (inclusiv PGRST200, relație) sunt erori.
+const LIPSA = new Set(['PGRST205', '42P01'])
 
 export function descrieCitireBord(sursa, id) {
   const n = id != null ? ` #${id}` : ''

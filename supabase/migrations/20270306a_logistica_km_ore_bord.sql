@@ -17,6 +17,8 @@
 --   * v_active_km_ore: ACELEAȘI 12 coloane (nume, tipuri, ordine), aceleași drepturi și același proprietar; km_live / ore_live = valoarea
 --     curentă de mai sus când există o ancoră de bord, altfel maximul surselor ca înainte. Restul coloanelor (km_manual, km_din_*, ore_din_*)
 --     neschimbate. Dependenții (v_logistica_alerte_globale, v_ment_trepte_stare) rămân neatinși și citesc noua valoare.
+--   * trg_km_ore_ajustare_aplica (AFTER INSERT pe logistica_active_km_ore_ajustari, SECURITY INVOKER): jurnalul ajustării scrie km / ore pe
+--     activ în aceeași instrucțiune (atomic: un refuz al activului anulează și jurnalul); zecimalele se refuză.
 --   * fn_update_km_actuali_din_telemetrie: nu mai scrie km_actuali din telemetrie (EvoGPS ≠ bord); partea de ore (ore_actuale_evogps) e
 --     identică. Istoricul EvoGPS nu se șterge și nu se modifică.
 -- Pragurile (o singură definiție în BD, L19): public.fn_km_ore_praguri() — km scădere 2.000 / maxim 1.000 km pe zi; ore scădere 200 /
@@ -25,8 +27,8 @@
 -- Citire: toate tabelele-sursă au SELECT pentru orice cont logat (politicile din dump), deci valoarea e aceeași pentru toți cei care o văd.
 -- Ordinea lock-urilor (L06): v_active_km_ore (ACCESS EXCLUSIVE doar pe view, prin ALTER VIEW … OWNER) → funcția (ALTER FUNCTION … OWNER) →
 --   tabelele-sursă ACCESS SHARE (nu blochează scrierile). Cititorii view-ului iau aceeași ordine (view → tabele).
--- Fișa de securitate: nu citește conținut extern, nu scrie nimic (view-uri), nu trimite mesaje, nu atinge bani / drepturi; trigger-ul scrie
---   mai puțin decât înainte. Nicio corectură de date aici (lista propusă merge separat la owner).
+-- Fișa de securitate: nu citește conținut extern, nu trimite mesaje, nu atinge bani / drepturi; view-urile doar citesc; trigger-ul de telemetrie
+--   scrie mai puțin decât înainte; trigger-ul jurnalului de ajustări scrie pe activ exact ce scria deja ecranul, cu drepturile apelantului. Nicio corectură de date aici (lista propusă merge separat la owner).
 -- Preflight (sub lock): v_active_km_ore = md5 2ed497be75fd2d1f74200f0d693bfbdc (verificat pe producție de 20270302c), coloanele lui;
 --   fn_update_km_actuali_din_telemetrie = md5 4dd19f90f3117ab5898dd0f9acaa74b5 (verificat de 20270302a), DEFINER, proprietar postgres;
 --   coloanele citite din tabelele-sursă au forma din dump; obiectele noi lipsesc.
@@ -51,7 +53,7 @@ END $garda$;
 
 DO $stare$ BEGIN
   IF to_regclass('public.v_km_ore_citiri_bord') IS NOT NULL OR to_regclass('public.v_active_km_ore_bord') IS NOT NULL
-     OR to_regprocedure('public.fn_km_ore_praguri()') IS NOT NULL THEN
+     OR to_regprocedure('public.fn_km_ore_praguri()') IS NOT NULL OR to_regprocedure('public.fn_km_ore_ajustare_aplica()') IS NOT NULL THEN
     RAISE EXCEPTION '20270306a: obiectele exista deja (aplicata?)';
   END IF;
   IF to_regclass('public.v_active_km_ore') IS NULL OR to_regclass('public.logistica_active') IS NULL OR to_regclass('public.logistica_alimentari') IS NULL
@@ -70,8 +72,10 @@ END $stare$;
 -- ACCESS SHARE: forma coloanelor nu se mai poate schimba până la COMMIT, alimentările / importurile continuă.
 ALTER VIEW public.v_active_km_ore OWNER TO postgres;
 ALTER FUNCTION public.fn_update_km_actuali_din_telemetrie() OWNER TO postgres;
-LOCK TABLE public.logistica_active, public.logistica_alimentari, public.logistica_service_fise, public.logistica_active_km_ore_ajustari,
+LOCK TABLE public.logistica_active, public.logistica_alimentari, public.logistica_service_fise,
   public.logistica_telemetrie_zilnica, public.evogps_alias IN ACCESS SHARE MODE;
+-- jurnalul de ajustări primește un trigger: SHARE ROW EXCLUSIVE (ce cere CREATE TRIGGER), luat înainte de verificarea trigger-elor lui
+LOCK TABLE public.logistica_active_km_ore_ajustari IN SHARE ROW EXCLUSIVE MODE;
 
 DO $pre$ BEGIN
   IF md5(pg_get_viewdef('public.v_active_km_ore'::regclass, true)) IS DISTINCT FROM '2ed497be75fd2d1f74200f0d693bfbdc' THEN
@@ -112,6 +116,11 @@ DO $pre$ BEGIN
        IS DISTINCT FROM 'id:integer,km_actuali:integer,ore_functionare_actuale:integer' THEN
     RAISE EXCEPTION '20270306a: coloanele tabelelor-sursa nu au forma asteptata — nimic schimbat';
   END IF;
+  -- jurnalul de ajustări: fără trigger-e (trigger-ul nou e singurul care scrie din el); CHECK-ul activului (refuzul care anulează jurnalul)
+  IF EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.logistica_active_km_ore_ajustari'::regclass AND NOT t.tgisinternal)
+     OR NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = 'public.logistica_active'::regclass AND k.conname = 'check_active_ore_km_sanity' AND k.contype = 'c') THEN
+    RAISE EXCEPTION '20270306a: jurnalul de ajustari are trigger-e sau CHECK-ul activului lipseste — nimic schimbat';
+  END IF;
   -- unicitatea alias-urilor active pe nume (o singură legare explicită pe nume): indexul din dump
   IF NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = 'public.evogps_alias'::regclass AND i.indisunique AND i.indisvalid
                    AND pg_get_indexdef(i.indexrelid) = 'CREATE UNIQUE INDEX uq_evogps_alias_name ON public.evogps_alias USING btree (lower(evogps_name)) WHERE activ') THEN
@@ -132,7 +141,8 @@ GRANT EXECUTE ON FUNCTION public.fn_km_ore_praguri() TO authenticated, service_r
 
 -- ─── 1. Citirile de bord: cel mai lung șir de citiri care se potrivesc ─────────────────────────────────────────────────
 -- Două citiri a (mai veche) și b „se potrivesc” dacă b nu scade sub a cu mai mult de regres și nu crește peste a cu mai mult de
--- max_pe_zi × (zilele dintre ele + 1). Ordinea citirilor unui activ (pe tip): data; în aceeași zi valoarea crescător, ajustarea manuală la urmă.
+-- max_pe_zi × (zilele dintre ele + 1). Ordinea citirilor unui activ (pe tip): data; în aceeași zi valoarea crescător, ajustările manuale la
+-- urmă, între ele după ora salvării (created_at), apoi id.
 -- Segmentul judecat: de la ULTIMA ajustare manuală (inclusiv; corectura omului, ex. bord înlocuit) încolo, cel mult ultimele 60 de citiri.
 -- În segment se caută cel mai „greu” șir de citiri care se potrivesc două câte două, în ordine (greșelile de tastare sunt puține și nu
 -- se potrivesc cu restul). Greutatea: fiecare citire care crește față de cea dinainte din șir +1; o citire EGALĂ cu cea dinainte +0,1
@@ -148,29 +158,30 @@ WITH RECURSIVE azi AS (
   SELECT (now() AT TIME ZONE 'Europe/Bucharest')::date AS zi
 ), citiri AS (
   SELECT al.active_id::bigint AS activ_id, 'km'::text AS tip, al.km_la_alimentare::numeric AS val, al.data_alimentare AS data,
-         'alimentare'::text AS sursa, al.id::bigint AS sursa_id
+         'alimentare'::text AS sursa, al.id::bigint AS sursa_id, NULL::timestamptz AS moment
     FROM public.logistica_alimentari al WHERE al.km_la_alimentare > 0
   UNION ALL
-  SELECT al.active_id::bigint, 'ore'::text, al.ore_la_alimentare::numeric, al.data_alimentare, 'alimentare'::text, al.id::bigint
+  SELECT al.active_id::bigint, 'ore'::text, al.ore_la_alimentare::numeric, al.data_alimentare, 'alimentare'::text, al.id::bigint, NULL::timestamptz
     FROM public.logistica_alimentari al WHERE al.ore_la_alimentare > 0
   UNION ALL
-  SELECT f.activ_id, 'km'::text, GREATEST(f.km_intrare, f.km_iesire)::numeric, f.data_fisei, 'fisa'::text, f.id
+  SELECT f.activ_id, 'km'::text, GREATEST(f.km_intrare, f.km_iesire)::numeric, f.data_fisei, 'fisa'::text, f.id, NULL::timestamptz
     FROM public.logistica_service_fise f WHERE GREATEST(f.km_intrare, f.km_iesire) > 0
   UNION ALL
-  SELECT f.activ_id, 'ore'::text, GREATEST(f.ore_intrare, f.ore_iesire)::numeric, f.data_fisei, 'fisa'::text, f.id
+  SELECT f.activ_id, 'ore'::text, GREATEST(f.ore_intrare, f.ore_iesire)::numeric, f.data_fisei, 'fisa'::text, f.id, NULL::timestamptz
     FROM public.logistica_service_fise f WHERE GREATEST(f.ore_intrare, f.ore_iesire) > 0
   UNION ALL
-  SELECT j.activ_id, 'km'::text, j.km_nou, (j.created_at AT TIME ZONE 'Europe/Bucharest')::date, 'ajustare'::text, j.id
-    FROM public.logistica_active_km_ore_ajustari j WHERE j.km_nou > 0
+  -- ajustarea manuală: și zero e o citire (contor înlocuit); NULL = câmpul nu a fost ajustat
+  SELECT j.activ_id, 'km'::text, j.km_nou, (j.created_at AT TIME ZONE 'Europe/Bucharest')::date, 'ajustare'::text, j.id, j.created_at
+    FROM public.logistica_active_km_ore_ajustari j WHERE j.km_nou >= 0
   UNION ALL
-  SELECT j.activ_id, 'ore'::text, j.ore_nou, (j.created_at AT TIME ZONE 'Europe/Bucharest')::date, 'ajustare'::text, j.id
-    FROM public.logistica_active_km_ore_ajustari j WHERE j.ore_nou > 0
+  SELECT j.activ_id, 'ore'::text, j.ore_nou, (j.created_at AT TIME ZONE 'Europe/Bucharest')::date, 'ajustare'::text, j.id, j.created_at
+    FROM public.logistica_active_km_ore_ajustari j WHERE j.ore_nou >= 0
   UNION ALL
-  SELECT t.asset_id::bigint, 'ore'::text, round(t.ore_motor_secunde::numeric / 3600.0), t.data, 'fleetlink'::text, t.id
+  SELECT t.asset_id::bigint, 'ore'::text, round(t.ore_motor_secunde::numeric / 3600.0), t.data, 'fleetlink'::text, t.id, NULL::timestamptz
     FROM public.logistica_telemetrie_zilnica t WHERE t.sursa = 'fleetlink' AND t.ore_motor_secunde > 0
 ), toate AS (
   SELECT c.activ_id, c.tip, c.val, c.data, c.sursa, c.sursa_id, p.regres, p.max_pe_zi,
-         row_number() OVER (PARTITION BY c.activ_id, c.tip ORDER BY c.data, (c.sursa = 'ajustare'), c.val, c.sursa, c.sursa_id) AS ordine,
+         row_number() OVER (PARTITION BY c.activ_id, c.tip ORDER BY c.data, (c.sursa = 'ajustare'), c.moment, c.val, c.sursa, c.sursa_id) AS ordine,
          count(*) OVER (PARTITION BY c.activ_id, c.tip) AS n_total
     FROM citiri c
     JOIN public.fn_km_ore_praguri() p ON p.tip = c.tip
@@ -370,6 +381,35 @@ BEGIN
   END IF;
 END $view$;
 
+-- ─── 3b. Ajustarea manuală: jurnalul și activul în aceeași instrucțiune ─────────────────────────────────────────────────
+-- Jurnalul logistica_active_km_ore_ajustari devine sursă de calcul (ancora). Ecranul scria jurnalul și apoi activul în două cereri: o a doua
+-- cerere eșuată (CHECK-ul activului, rețea) lăsa în jurnal o valoare refuzată. Trigger-ul de mai jos scrie activul în aceeași instrucțiune
+-- cu jurnalul: dacă activul refuză (CHECK, rând invizibil), nici jurnalul nu se salvează (L02). SECURITY INVOKER: rulează cu drepturile
+-- apelantului (politicile existente îi permit deja UPDATE pe activ), deci nu dă niciun drept nou. Valorile cu zecimale se refuză (km / ore
+-- de bord sunt întregi; „245.097” era 245.097 km scris cu punct). Cererea a doua a ecranului (UPDATE cu aceleași valori) rămâne inofensivă.
+-- Ordinea lock-urilor: rândul nou din jurnal (FK = KEY SHARE pe activ) → rândul activului (UPDATE), aceeași ordine ca ecranul.
+CREATE FUNCTION public.fn_km_ore_ajustare_aplica() RETURNS trigger
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
+BEGIN
+  IF (NEW.km_nou IS NOT NULL AND NEW.km_nou <> trunc(NEW.km_nou)) OR (NEW.ore_nou IS NOT NULL AND NEW.ore_nou <> trunc(NEW.ore_nou)) THEN
+    RAISE EXCEPTION 'KM_ORE_AJUSTARE_ZECIMALE' USING ERRCODE = '22023', HINT = 'Km și orele de bord se scriu fără zecimale (fără punct de mii).';
+  END IF;
+  IF NEW.km_nou IS NULL AND NEW.ore_nou IS NULL THEN
+    RETURN NEW;
+  END IF;
+  UPDATE public.logistica_active
+     SET km_actuali = CASE WHEN NEW.km_nou IS NOT NULL THEN NEW.km_nou::integer ELSE km_actuali END,
+         ore_functionare_actuale = CASE WHEN NEW.ore_nou IS NOT NULL THEN NEW.ore_nou::integer ELSE ore_functionare_actuale END
+   WHERE id = NEW.activ_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'KM_ORE_AJUSTARE_ACTIV' USING ERRCODE = '42501', HINT = 'Utilajul nu poate fi actualizat; ajustarea nu s-a salvat.';
+  END IF;
+  RETURN NEW;
+END $fn$;
+REVOKE ALL ON FUNCTION public.fn_km_ore_ajustare_aplica() FROM PUBLIC, anon, authenticated, service_role;
+CREATE TRIGGER trg_km_ore_ajustare_aplica AFTER INSERT ON public.logistica_active_km_ore_ajustari
+  FOR EACH ROW EXECUTE FUNCTION public.fn_km_ore_ajustare_aplica();
+
 -- ─── 4. Telemetria nu mai scrie km_actuali ────────────────────────────────────────────────────────────────────────────
 CREATE OR REPLACE FUNCTION public.fn_update_km_actuali_din_telemetrie() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER
@@ -395,7 +435,7 @@ COMMENT ON FUNCTION public.fn_update_km_actuali_din_telemetrie() IS '20270306a: 
 -- ─── 5. Postcondiții ───────────────────────────────────────────────────────────────────────────────────────────────────
 DO $post$ BEGIN
   IF md5(pg_get_viewdef('public.v_active_km_ore'::regclass, true)) IS DISTINCT FROM '49e19aa085209b9ab37ec0dcbf2a0237'
-     OR md5(pg_get_viewdef('public.v_km_ore_citiri_bord'::regclass, true)) IS DISTINCT FROM '9a5950f1af48f23d841e7e6754c330e9'
+     OR md5(pg_get_viewdef('public.v_km_ore_citiri_bord'::regclass, true)) IS DISTINCT FROM 'b797e55c0a717c3fb7201bb6d031cd96'
      OR md5(pg_get_viewdef('public.v_active_km_ore_bord'::regclass, true)) IS DISTINCT FROM 'd001fdd1996455b4993bc4a6fe606438' THEN
     RAISE EXCEPTION '20270306a: definitiile noi nu sunt cele revizuite (% / % / %)', md5(pg_get_viewdef('public.v_active_km_ore'::regclass, true)),
       md5(pg_get_viewdef('public.v_km_ore_citiri_bord'::regclass, true)), md5(pg_get_viewdef('public.v_active_km_ore_bord'::regclass, true));
@@ -420,6 +460,14 @@ DO $post$ BEGIN
      OR has_function_privilege('authenticated', 'public.fn_update_km_actuali_din_telemetrie()', 'EXECUTE')
      OR has_function_privilege('anon', 'public.fn_update_km_actuali_din_telemetrie()', 'EXECUTE') THEN
     RAISE EXCEPTION '20270306a: fn_update_km_actuali_din_telemetrie nu e cea noua / drepturile s-au schimbat';
+  END IF;
+  IF (SELECT string_agg(pg_get_triggerdef(t.oid), ' | ') FROM pg_trigger t WHERE t.tgrelid = 'public.logistica_active_km_ore_ajustari'::regclass AND NOT t.tgisinternal)
+       IS DISTINCT FROM 'CREATE TRIGGER trg_km_ore_ajustare_aplica AFTER INSERT ON public.logistica_active_km_ore_ajustari FOR EACH ROW EXECUTE FUNCTION fn_km_ore_ajustare_aplica()'
+     OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = 'public.fn_km_ore_ajustare_aplica()'::regprocedure AND NOT p.prosecdef
+                      AND pg_get_userbyid(p.proowner) = 'postgres' AND p.proconfig = ARRAY['search_path=public, pg_temp']
+                      AND md5(replace(p.prosrc, chr(13), '')) = '6aea910efdcf03d8e8634ed860452fb8')
+     OR has_function_privilege('authenticated', 'public.fn_km_ore_ajustare_aplica()', 'EXECUTE') THEN
+    RAISE EXCEPTION '20270306a: trigger-ul jurnalului de ajustari nu e cel asteptat';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = 'public.fn_km_ore_praguri()'::regprocedure AND NOT p.prosecdef AND p.provolatile = 'i'
                    AND pg_get_userbyid(p.proowner) = 'postgres' AND p.proconfig = ARRAY['search_path=public, pg_temp']

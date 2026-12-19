@@ -83,7 +83,8 @@ async function caRol(db, rol, sql) {
 const md5Obiecte = db => pg(db, `SELECT md5(pg_get_viewdef('public.v_active_km_ore'::regclass, true)) AS km_ore,
   (SELECT md5(pg_get_viewdef(to_regclass('public.v_km_ore_citiri_bord'), true))) AS citiri, (SELECT md5(pg_get_viewdef(to_regclass('public.v_active_km_ore_bord'), true))) AS bord,
   (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = 'public.fn_update_km_actuali_din_telemetrie()'::regprocedure) AS fn,
-  (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_km_ore_praguri()')) AS praguri`).then(r => r[0])
+  (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_km_ore_praguri()')) AS praguri,
+  (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_km_ore_ajustare_aplica()')) AS ajustare`).then(r => r[0])
 const stareCatalog = db => pg(db, `SELECT
   (SELECT md5(pg_get_viewdef('public.v_active_km_ore'::regclass, true))) AS def, (SELECT relacl::text FROM pg_class WHERE oid = 'public.v_active_km_ore'::regclass) AS acl,
   (SELECT reloptions::text FROM pg_class WHERE oid = 'public.v_active_km_ore'::regclass) AS opt, (SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid = 'public.v_active_km_ore'::regclass) AS own,
@@ -91,7 +92,8 @@ const stareCatalog = db => pg(db, `SELECT
   (SELECT md5(replace(prosrc, chr(13), '')) || proacl::text || array_to_string(proconfig, ';') || prosecdef || obj_description(oid, 'pg_proc') FROM pg_proc WHERE oid = 'public.fn_update_km_actuali_din_telemetrie()'::regprocedure) AS fn,
   (SELECT string_agg(tgname || pg_get_triggerdef(oid), '|' ORDER BY tgname) FROM pg_trigger WHERE tgrelid = 'public.logistica_telemetrie_zilnica'::regclass AND NOT tgisinternal) AS trg,
   (SELECT md5(pg_get_viewdef('public.v_test_dependent_km_ore'::regclass, true))) AS dep,
-  to_regclass('public.v_km_ore_citiri_bord') IS NULL AND to_regclass('public.v_active_km_ore_bord') IS NULL AND to_regprocedure('public.fn_km_ore_praguri()') IS NULL AS fara_noi`).then(r => r[0])
+  to_regclass('public.v_km_ore_citiri_bord') IS NULL AND to_regclass('public.v_active_km_ore_bord') IS NULL AND to_regprocedure('public.fn_km_ore_praguri()') IS NULL AND to_regprocedure('public.fn_km_ore_ajustare_aplica()') IS NULL
+    AND NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.logistica_active_km_ore_ajustari'::regclass AND NOT tgisinternal) AS fara_noi`).then(r => r[0])
 
 // postcondițiile migrării / revenirii au md5-urile obiectelor noi ca nume simbolice până le calculează harness-ul (--md5)
 const FARA_POST = t => t.split('-- ─── 5. Postcondiții')[0]
@@ -138,11 +140,13 @@ const activ = (id, et) => `INSERT INTO public.logistica_active (id, marca, model
 // 28 umplutură scrisă de 6 ori (1234) după un șir real scurt (300.000, 301.000, 302.000) → umplutura respinsă; ancora 302.000
 // 29 ajustare greșită „245.097” (punct de mii = 245 km) urmată de un șir real → ajustarea respinsă; ancora 248.200
 // 30 utilaj oprit: 1222 h de 4 ori, apoi o greșeală (9.000) → șirul egal câștigă; ancora 1.222
+// 31 două ajustări în aceeași zi: 260.000 la 09:00, corectată la 200.000 la 10:00 → contează ultima (ora), nu valoarea mai mare
+// 32 contor de ore înlocuit: ajustare la 0 h după 7.590 h → ancora 0
 // 27 ajustare (200.000) urmată de două greșeli care se potrivesc între ele (20.000, 20.100) → șirul trece prin ajustare; ancora 200.000
 // 26 cel mai lung șir: 100.000, 110.000, 120.000; 105.000 (se potrivește doar cu prima) → respinsă; ancora 120.000
 // 25 ca 24, dar cu O SINGURĂ citire de după (51.000): două șiruri la egalitate → câștigă valoarea mai mare (58.000), 51.000 apare respinsă
 const DATE = [
-  ...Array.from({ length: 30 }, (_, i) => i + 1).map(i => activ(i, `A${i}`)),
+  ...Array.from({ length: 32 }, (_, i) => i + 1).map(i => activ(i, `A${i}`)),
   alim(1, 20, { km: 222000 }), alim(1, 10, { km: 224000 }), alim(1, 3, { km: 225815 }),
   tel(1, 3, { km: 227700, total: 300, nume: 'TRK 1' }), tel(1, 2, { km: 227820, total: 120, nume: 'TRK 1' }), tel(1, 1, { km: 227900, total: 80, nume: 'TRK 1' }),
   alim(2, 9, { km: 372000 }), alim(2, 5, { km: 372400 }), alim(2, 1, { km: 12345 }), tel(2, 3, { total: 300, km: 1, nume: 'TRK 2' }),
@@ -174,6 +178,9 @@ const DATE = [
   alim(29, 20, { km: 240000 }), ajust(29, `(${Z(15)}::timestamp AT TIME ZONE 'Europe/Bucharest') + interval '9 hours'`, { km: 245.097 }),
   alim(29, 12, { km: 246000 }), alim(29, 9, { km: 24797 }), alim(29, 6, { km: 247500 }), alim(29, 3, { km: 248200 }),
   ...[20, 16, 12, 8].map(z => alim(30, z, { ore: 1222 })), alim(30, 4, { ore: 9000 }),
+  alim(31, 9, { km: 259000 }), ajust(31, `(${Z(1)}::timestamp AT TIME ZONE 'Europe/Bucharest') + interval '9 hours'`, { km: 260000 }),
+  ajust(31, `(${Z(1)}::timestamp AT TIME ZONE 'Europe/Bucharest') + interval '10 hours'`, { km: 200000 }),
+  alim(32, 9, { ore: 7500 }), alim(32, 5, { ore: 7590 }), ajust(32, `(${Z(2)}::timestamp AT TIME ZONE 'Europe/Bucharest') + interval '9 hours'`, { ore: 0 }),
   alim(26, 30, { km: 100000 }), alim(26, 20, { km: 110000 }), alim(26, 10, { km: 120000 }), alim(26, 1, { km: 105000 }),
   alim(25, 30, { km: 50000 }), alim(25, 20, { km: 50400 }), alim(25, 10, { km: 58000 }), alim(25, 5, { km: 51000 }),
 ].join('\n')
@@ -222,6 +229,8 @@ async function verificaCalcul(db, { tacut = false } = {}) {
   e(await k(28) === 302000 && nr((await bord(db, 28, 'km')).citiri_respinse) === 6, '28 umplutura repetată (1234 × 6) nu întrece un șir real scurt')
   e(await k(29) === 248200 && (await bord(db, 29, 'km')).bord_sursa === 'alimentare', '29 ajustarea greșită (245 km) pierde în fața șirului real: ancora 248.200')
   e(await o(30) === 1222, '30 utilajul oprit (aceeași citire de 4 ori) câștigă în fața unei greșeli izolate')
+  e(await k(31) === 200000, '31 două ajustări în aceeași zi: contează cea salvată ultima (10:00, 200.000), nu valoarea mai mare')
+  e(await o(32) === 0 && (await bord(db, 32, 'ore')).bord_sursa === 'ajustare', '32 ajustarea la 0 (contor înlocuit) devine ancora')
   e(await k(26) === 120000, '26 citirea se compară cu ultima acceptată (120.000), nu cu prima: 105.000 respinsă')
   e(await k(25) === 58000 && nr((await bord(db, 25, 'km')).citiri_respinse) === 1, '25 o singură citire de după nu ajunge să respingă: rămâne 58.000, 51.000 respinsă (de verificat)')
   const dep = (await pg(db, 'SELECT km_live::numeric AS km FROM public.v_test_dependent_km_ore WHERE activ_id = 1'))[0]
@@ -236,7 +245,7 @@ await sectiune('t0', async () => {
   const v1 = validator(join(ROOT, F_MIG)), v2 = validator(join(ROOT, F_REV))
   ok(v1.ok, `validatorul runnerului acceptă migrarea ${v1.ok ? '' : v1.out}`)
   ok(v2.ok, `validatorul runnerului acceptă revenirea ${v2.ok ? '' : v2.out}`)
-  ok(!/MD5_(KM_ORE_NOU|CITIRI|BORD|FN_NOU|PRAGURI)/.test(MIG + REV), 'constantele md5 sunt completate în migrare și revenire')
+  ok(!/MD5_(KM_ORE_NOU|CITIRI|BORD|FN_NOU|PRAGURI|AJUSTARE)/.test(MIG + REV), 'constantele md5 sunt completate în migrare și revenire')
   const db = await bazaNoua(DATE)
   const m = await md5Obiecte(db)
   ok(m.km_ore === MD5_KM_ORE_VECHI, `scheletul reproduce md5-ul view-ului din producție (${m.km_ore})`)
@@ -275,7 +284,7 @@ await sectiune('t1', async () => {
   ok((await caRol(db, 'anon', 'SELECT 1 FROM public.v_active_km_ore_bord LIMIT 1')).err === '42501', 'anon nu citește v_active_km_ore_bord')
   ok((await caRol(db, 'anon', 'SELECT 1 FROM public.v_km_ore_citiri_bord LIMIT 1')).err === '42501', 'anon nu citește v_km_ore_citiri_bord')
   const r = await caRol(db, 'authenticated', 'SELECT count(*)::int AS n FROM public.v_active_km_ore_bord')
-  ok(!r.err && r.rows[0].n === 30 * 2, 'authenticated citește v_active_km_ore_bord (un rând pe activ și tip)')
+  ok(!r.err && r.rows[0].n === 32 * 2, 'authenticated citește v_active_km_ore_bord (un rând pe activ și tip)')
   const rk = await caRol(db, 'authenticated', 'SELECT km_live::numeric AS km FROM public.v_active_km_ore WHERE activ_id = 1')
   ok(!rk.err && Number(rk.rows[0].km) === 226015, 'authenticated (RLS, security_invoker) vede aceeași valoare ca proprietarul')
   const drepturi = await val(db, `SELECT string_agg(r || ':' || o || ':' || p, ',' ORDER BY r, o, p) FROM unnest(ARRAY['anon', 'authenticated', 'service_role']) r,
@@ -305,6 +314,20 @@ await sectiune('t2', async () => {
   await db.exec(`RESET ROLE; ${alim(20, 0, { km: 64500 })}`)
   ok(nr(await val(db, 'SELECT km_actuali FROM public.logistica_active WHERE id = 20')) === 64500, '20 alimentarea urcă în continuare km_actuali (citire de bord)')
   ok(nr((await live(db, 20)).km) === 64500, '20 noua alimentare de azi devine ancora (EvoGPS de ieri nu se mai adună)')
+  // jurnalul de ajustări: atomic cu activul (P1 r1), cu drepturile apelantului
+  const jurnal = async id => Number(await val(db, `SELECT count(*) FROM public.logistica_active_km_ore_ajustari WHERE activ_id = ${id}`))
+  const n17 = await jurnal(17), live17 = nr((await live(db, 17)).km)
+  const r1 = await caRol(db, 'authenticated', 'INSERT INTO public.logistica_active_km_ore_ajustari (activ_id, km_nou) VALUES (17, 2000000)')
+  ok(r1.err === '23514' && await jurnal(17) === n17 && nr((await live(db, 17)).km) === live17, `ajustare refuzată de CHECK-ul activului: nici jurnalul nu se salvează, km_live neschimbat (${r1.err})`)
+  const r2 = await caRol(db, 'authenticated', 'INSERT INTO public.logistica_active_km_ore_ajustari (activ_id, km_nou) VALUES (17, 245.097)')
+  ok(r2.err === '22023' && await jurnal(17) === n17, `ajustare cu zecimale refuzată (${r2.err})`)
+  const r3 = await caRol(db, 'authenticated', 'INSERT INTO public.logistica_active_km_ore_ajustari (activ_id, km_nou, ore_nou) VALUES (17, 1300, NULL)')
+  ok(!r3.err && nr(await val(db, 'SELECT km_actuali FROM public.logistica_active WHERE id = 17')) === 1300 && nr((await live(db, 17)).km) === 1300,
+    'ajustarea salvată de un utilizator obișnuit scrie km_actuali în aceeași instrucțiune și devine ancora')
+  const r4 = await caRol(db, 'anon', 'INSERT INTO public.logistica_active_km_ore_ajustari (activ_id, km_nou) VALUES (17, 1400)')
+  ok(!!r4.err && nr(await val(db, 'SELECT km_actuali FROM public.logistica_active WHERE id = 17')) === 1300, `anon nu poate ajusta (${r4.err})`)
+  const r5 = await caRol(db, 'authenticated', 'INSERT INTO public.logistica_active_km_ore_ajustari (activ_id, km_nou, ore_nou) VALUES (18, NULL, NULL)')
+  ok(!r5.err, 'un rând de jurnal fără valori nu atinge activul și nu dă eroare')
   // citirile respinse se văd cu motivul în view-ul de citiri
   const c2 = await pg(db, `SELECT val::numeric AS v, acceptata FROM public.v_km_ore_citiri_bord WHERE activ_id = 2 AND tip = 'km' ORDER BY data`)
   ok(JSON.stringify(c2.map(x => [Number(x.v), x.acceptata])) === JSON.stringify([[372000, true], [372400, true], [12345, false]]), '2 v_km_ore_citiri_bord arată citirea respinsă')
@@ -341,6 +364,8 @@ await sectiune('t4', async () => {
     ['la egalitate câștigă cel mai recent, nu valoarea mai mare', 'ORDER BY d.lens[g.k] DESC, d.vals[g.k] DESC, g.k DESC', 'ORDER BY d.lens[g.k] DESC, g.k DESC'],
     ['șir de o singură citire acceptat', '(d.lens[e.k] > 1 OR d.n_seg = 1)', 'true'],
     ['segmentul nu începe la ajustare', "GREATEST(COALESCE(max(t.ordine) FILTER (WHERE t.sursa = 'ajustare'), 1), max(t.n_total) - 59)", 'GREATEST(1, max(t.n_total) - 59)'],
+    ['ajustările din aceeași zi după valoare, nu după oră', "(c.sursa = 'ajustare'), c.moment, c.val", "(c.sursa = 'ajustare'), c.val, c.moment"],
+    ['ajustarea la zero ignorată', 'FROM public.logistica_active_km_ore_ajustari j WHERE j.ore_nou >= 0', 'FROM public.logistica_active_km_ore_ajustari j WHERE j.ore_nou > 0'],
     ['ajustarea fără greutate', "ARRAY[CASE WHEN s.sursa = 'ajustare' THEN 2 ELSE 1 END::numeric]", 'ARRAY[1::numeric]'],
     ['ajustarea obligatorie (greutate 1.000)', "ARRAY[CASE WHEN s.sursa = 'ajustare' THEN 2 ELSE 1 END::numeric]", "ARRAY[CASE WHEN s.sursa = 'ajustare' THEN 1000 ELSE 1 END::numeric]"],
     ['citirile egale cântăresc cât cele crescătoare', 'WHEN s.val = d.vals[g.k] THEN 0.1 ELSE 1 END AS len', 'WHEN s.val = d.vals[g.k] THEN 1 ELSE 1 END AS len'],
@@ -353,7 +378,7 @@ await sectiune('t4', async () => {
     ['ziua ancorei se adună', 'e.tip = a.tip AND e.data > a.data', 'e.tip = a.tip AND e.data >= a.data'],
     ['fără plafonul pe zi', 'v.val >= 0 AND v.val <= p.max_pe_zi', 'v.val >= 0'],
     ['citirile din viitor intră', 'WHERE c.data <= (SELECT azi.zi FROM azi)', 'WHERE true'],
-    ['ziua ajustării în UTC', "(j.created_at AT TIME ZONE 'Europe/Bucharest')::date, 'ajustare'::text, j.id\n    FROM public.logistica_active_km_ore_ajustari j WHERE j.km_nou", "(j.created_at AT TIME ZONE 'UTC')::date, 'ajustare'::text, j.id\n    FROM public.logistica_active_km_ore_ajustari j WHERE j.km_nou"],
+    ['ziua ajustării în UTC', "(j.created_at AT TIME ZONE 'Europe/Bucharest')::date, 'ajustare'::text, j.id, j.created_at\n    FROM public.logistica_active_km_ore_ajustari j WHERE j.km_nou", "(j.created_at AT TIME ZONE 'UTC')::date, 'ajustare'::text, j.id, j.created_at\n    FROM public.logistica_active_km_ore_ajustari j WHERE j.km_nou"],
     ['FleetLink nu e citire de bord', "FROM public.logistica_telemetrie_zilnica t WHERE t.sursa = 'fleetlink' AND", "FROM public.logistica_telemetrie_zilnica t WHERE false AND"],
     ['km_live fără parcurs', 'max(v_active_km_ore_bord.valoare_curenta) FILTER (WHERE (v_active_km_ore_bord.tip = \'km\'::text)) AS km_curent', 'max(v_active_km_ore_bord.bord_val) FILTER (WHERE (v_active_km_ore_bord.tip = \'km\'::text)) AS km_curent'],
     ['fallback scos (fără ancoră → NULL)', 'ELSE GREATEST((a.km_actuali)::numeric, (ka.km_max)::numeric, (kf.km_max)::numeric, kt.km_max) END AS km_live', 'END AS km_live'],
@@ -369,7 +394,7 @@ await sectiune('t4', async () => {
     const mm = await md5Obiecte(dbm)
     const m0 = await (async () => { const d = await bazaNoua(); await aplicaMig(d, FARA_POST(MIG)); return md5Obiecte(d) })()
     const cuPost = mutat.replace(m0.km_ore, mm.km_ore).replace(m0.citiri, mm.citiri).replace(m0.bord, mm.bord)
-      .replace(m0.praguri, mm.praguri).replace("IS DISTINCT FROM 'km=2000/1000,ore=200/24'", 'IS NULL')
+      .replace(m0.praguri, mm.praguri).replace(m0.ajustare, mm.ajustare).replace("IS DISTINCT FROM 'km=2000/1000,ore=200/24'", 'IS NULL')
     const db = await bazaNoua(DATE)
     const err = await eroare(aplicaMig(db, cuPost))
     if (err) { ok(false, `mutantul „${nume}” nu s-a putut aplica (invalid, nu prins): ${err}`); continue }

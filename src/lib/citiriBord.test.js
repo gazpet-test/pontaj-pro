@@ -336,7 +336,22 @@ describe('ajustarea manuală: de ce „nu se lasă” modificat km-ul (TKT-2026-
   // 20270306a aplicată: ajustarea devine noua bază; întrebăm doar la o schimbare mai mare decât pragul de scădere
   const cuBord = (valoare, extra = {}) => ({ ...tabele, v_active_km_ore_bord: [
     { activ_id: 7, tip: 'km', bord_val: 371200, bord_data: '2026-10-01', bord_sursa: 'alimentare', bord_sursa_id: 10, parcurs_evogps: valoare - 371200, valoare_curenta: valoare, ...extra },
-    { activ_id: 7, tip: 'ore', bord_val: null, valoare_curenta: null }] })
+    { activ_id: 7, tip: 'ore', bord_val: null, valoare_curenta: null }],
+    v_active_km_ore: [{ activ_id: 7, km_live: valoare, ore_live: null }] })
+  it('cu bord, fără ancoră (fallback pe maxim): compară cu valoarea AFIȘATĂ și spune de unde vine (Jakarinos r1 P2)', async () => {
+    const t = { ...tabele, v_active_km_ore_bord: [{ activ_id: 7, tip: 'km', bord_val: null, valoare_curenta: null, citiri_respinse: 2 }],
+      v_active_km_ore: [{ activ_id: 7, km_live: 290000, ore_live: null }] }
+    const mesaje = []
+    const ok = await confirmaAjustareManuala(clientFals(t), 7, { km: 250000 }, { confirma: m => { mesaje.push(m); return false } })
+    assert.equal(ok, false)
+    assert.match(mesaje[0], /scrii 250\.000 km; acum se afișează 290\.000 km \(cea mai mare valoare din toate sursele/)
+  })
+  it('cu bord: eroare la citirea valorii afișate → întreabă explicit', async () => {
+    const mesaje = []
+    const ok = await confirmaAjustareManuala(clientFals(cuBord(372000), { eroareLa: 'v_active_km_ore' }), 7, { km: 371000 }, { confirma: m => { mesaje.push(m); return false } })
+    assert.equal(ok, false)
+    assert.match(mesaje[0], /Nu am putut citi km \/ ore afișate acum \(eroare simulată\)/)
+  })
   it('cu bord: scădere mare → întrebare care spune că ajustarea devine baza nouă (nu „nu va scădea”)', async () => {
     const mesaje = []
     const ok = await confirmaAjustareManuala(clientFals(cuBord(372000)), 7, { km: 365000 }, { confirma: m => { mesaje.push(m); return false } })

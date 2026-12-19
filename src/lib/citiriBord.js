@@ -189,12 +189,15 @@ export function textAjustareTinutaSus(probleme) {
 
 // 20270306a: cu km / ore curente din BORD (v_active_km_ore_bord există), ajustarea manuală devine noua citire de bord de
 // referință: valoarea afișată = valoarea scrisă + parcursul EvoGPS de după. Întrebăm doar când ea schimbă valoarea afișată acum cu
-// mai mult decât pragul de scădere (o corectură mare, în orice sens). dif = [{ tip, nou, rand }] (rand = rândul din view).
+// mai mult decât pragul de scădere (o corectură mare, în orice sens), față de valoarea AFIȘATĂ efectiv (v_active_km_ore.km_live /
+// ore_live: din bord sau, fără ancoră, maximul surselor). dif = [{ tip, nou, afisat, rand }] (rand = rândul din v_active_km_ore_bord).
 export function textAjustareBazaNoua(dif) {
-  const linii = dif.map(({ tip, nou, rand }) => {
+  const linii = dif.map(({ tip, nou, afisat, rand }) => {
     const u = PRAG_CITIRI[tip]?.unit || ''
-    return `• ${tip === 'km' ? 'Km' : 'Ore'}: scrii ${fmtNr(nou)} ${u}; acum se afișează ${fmtNr(Math.round(Number(rand.valoare_curenta)))} ${u}` +
-      `${rand.bord_data ? ` (ultima citire de bord sigură din ${fmtZi(rand.bord_data)}, plus parcursul EvoGPS de după)` : ''}.`
+    const de = rand?.bord_val != null && rand?.bord_data
+      ? ` (ultima citire de bord sigură din ${fmtZi(rand.bord_data)}, plus parcursul EvoGPS de după)`
+      : ' (cea mai mare valoare din toate sursele: nu există o citire de bord sigură)'
+    return `• ${tip === 'km' ? 'Km' : 'Ore'}: scrii ${fmtNr(nou)} ${u}; acum se afișează ${fmtNr(Math.round(Number(afisat)))} ${u}${de}.`
   })
   return '⚠️ Ajustarea devine noua citire de bord de referință:\n\n' + linii.join('\n') +
     '\n\nDe acum, valoarea afișată (și reviziile) = ce scrii aici + parcursul EvoGPS de după; citirile de bord mai vechi nu mai contează.' +
@@ -215,8 +218,17 @@ export async function confirmaAjustareManuala(client, activId, valori, { confirm
   }
   if (!bord.lipsa) {
     if (bord.eroare) return confirma(`⚠️ Nu am putut citi km / ore afișate acum (${bord.eroare}).\n\nSalvez ajustarea oricum?`)
-    const dif = tipuri.map(t => ({ tip: t, nou: Number(valori[t]), rand: bord[t] }))
-      .filter(x => x.rand && numar(x.rand.valoare_curenta) != null && Math.abs(x.nou - Number(x.rand.valoare_curenta)) > PRAG_CITIRI[x.tip].regres)
+    // valoarea afișată efectiv (cu fallback pe maximul surselor când nu e ancoră de bord)
+    let afis
+    try {
+      const { data, error } = await client.from('v_active_km_ore').select('km_live, ore_live').eq('activ_id', Number(activId)).maybeSingle()
+      if (error) throw error
+      afis = { km: numar(data?.km_live), ore: numar(data?.ore_live) }
+    } catch (e) {
+      return confirma(`⚠️ Nu am putut citi km / ore afișate acum (${e?.message || e}).\n\nSalvez ajustarea oricum?`)
+    }
+    const dif = tipuri.map(t => ({ tip: t, nou: Number(valori[t]), afisat: afis[t], rand: bord[t] }))
+      .filter(x => x.afisat != null && Math.abs(x.nou - x.afisat) > PRAG_CITIRI[x.tip].regres)
     return dif.length ? confirma(textAjustareBazaNoua(dif)) : true
   }
   let surse

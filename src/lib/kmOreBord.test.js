@@ -49,6 +49,10 @@ describe('incarcaKmOreBord', () => {
       expect(r).toEqual({ km: null, ore: null, lipsa: true, eroare: null })
     }
   })
+  it('PGRST200 (eroare de relație) NU înseamnă view lipsă', async () => {
+    const r = await incarcaKmOreBord(client({ data: null, error: { code: 'PGRST200', message: 'relatie' } }), 1)
+    expect(r).toEqual({ km: null, ore: null, lipsa: false, eroare: 'relatie' })
+  })
   it('altă eroare se întoarce ca eroare (L18), nu ca listă goală', async () => {
     const r = await incarcaKmOreBord(client({ data: null, error: { code: '57014', message: 'timeout' } }), 1)
     expect(r.eroare).toBe('timeout')

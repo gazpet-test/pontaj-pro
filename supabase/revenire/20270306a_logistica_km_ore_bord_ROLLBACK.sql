@@ -6,7 +6,9 @@
 --   EvoGPS importat cât timp migrarea a fost activă (trigger-ul vechi urcă din nou doar la următorul rând de telemetrie).
 -- L14: după lock, refuză dacă view-urile noi au alți dependenți decât lanțul pus de migrare (v_active_km_ore → v_active_km_ore_bord →
 --   v_km_ore_citiri_bord) sau dacă definițiile nu sunt cele puse de migrare.
--- Ordinea lock-urilor (L06): v_active_km_ore → funcția → v_active_km_ore_bord → v_km_ore_citiri_bord (aceeași ordine ca cititorii).
+-- Ordinea lock-urilor (L06): v_active_km_ore → funcția → v_active_km_ore_bord → v_km_ore_citiri_bord → fn_km_ore_praguri → jurnalul de
+--   ajustări (SHARE ROW EXCLUSIVE, pentru DROP TRIGGER). Scoate și trigger-ul jurnalului (fn_km_ore_ajustare_aplica): ajustările salvate
+--   rămân în jurnal; ecranul vechi scrie din nou activul singur.
 DO $garda$ BEGIN
   IF current_user IS DISTINCT FROM 'postgres'
      OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270306a_logistica_km_ore_bord_ROLLBACK:' || txid_current() THEN
@@ -21,7 +23,8 @@ DO $garda$ BEGIN
   PERFORM set_config('lock_timeout', '2000ms', true);
   PERFORM set_config('search_path', 'public, pg_temp', true);
   IF to_regclass('public.v_km_ore_citiri_bord') IS NULL OR to_regclass('public.v_active_km_ore_bord') IS NULL OR to_regclass('public.v_active_km_ore') IS NULL
-     OR to_regprocedure('public.fn_update_km_actuali_din_telemetrie()') IS NULL OR to_regprocedure('public.fn_km_ore_praguri()') IS NULL THEN
+     OR to_regprocedure('public.fn_update_km_actuali_din_telemetrie()') IS NULL OR to_regprocedure('public.fn_km_ore_praguri()') IS NULL
+     OR to_regprocedure('public.fn_km_ore_ajustare_aplica()') IS NULL THEN
     RAISE EXCEPTION '20270306a revenire: starea nu e cea pusa de migrare; nimic schimbat';
   END IF;
   IF (SELECT count(*) FROM pg_class c WHERE c.oid IN (to_regclass('public.v_active_km_ore'), to_regclass('public.v_active_km_ore_bord'), to_regclass('public.v_km_ore_citiri_bord'))
@@ -36,10 +39,11 @@ ALTER FUNCTION public.fn_update_km_actuali_din_telemetrie() OWNER TO postgres;
 ALTER VIEW public.v_active_km_ore_bord OWNER TO postgres;
 ALTER VIEW public.v_km_ore_citiri_bord OWNER TO postgres;
 ALTER FUNCTION public.fn_km_ore_praguri() OWNER TO postgres;
+LOCK TABLE public.logistica_active_km_ore_ajustari IN SHARE ROW EXCLUSIVE MODE;   -- DROP TRIGGER: lock-ul înaintea verificării
 
 DO $pre$ BEGIN
   IF md5(pg_get_viewdef('public.v_active_km_ore'::regclass, true)) IS DISTINCT FROM '49e19aa085209b9ab37ec0dcbf2a0237'
-     OR md5(pg_get_viewdef('public.v_km_ore_citiri_bord'::regclass, true)) IS DISTINCT FROM '9a5950f1af48f23d841e7e6754c330e9'
+     OR md5(pg_get_viewdef('public.v_km_ore_citiri_bord'::regclass, true)) IS DISTINCT FROM 'b797e55c0a717c3fb7201bb6d031cd96'
      OR md5(pg_get_viewdef('public.v_active_km_ore_bord'::regclass, true)) IS DISTINCT FROM 'd001fdd1996455b4993bc4a6fe606438' THEN
     RAISE EXCEPTION '20270306a revenire: definitiile nu sunt cele puse de migrare; nimic schimbat';
   END IF;
@@ -66,6 +70,13 @@ DO $pre$ BEGIN
                   AND d.classid <> 'pg_rewrite'::regclass AND d.deptype = 'n')
      OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = 'public.fn_km_ore_praguri()'::regprocedure AND md5(replace(p.prosrc, chr(13), '')) = 'f37c2ba0f3d50eb8888db9861d36942c') THEN
     RAISE EXCEPTION '20270306a revenire: fn_km_ore_praguri are alti dependenti sau alt corp; nimic schimbat';
+  END IF;
+  -- trigger-ul jurnalului: exact cel pus de migrare, singurul pe tabel; funcția lui = corpul pus de migrare
+  IF (SELECT string_agg(pg_get_triggerdef(t.oid), ' | ') FROM pg_trigger t WHERE t.tgrelid = 'public.logistica_active_km_ore_ajustari'::regclass AND NOT t.tgisinternal)
+       IS DISTINCT FROM 'CREATE TRIGGER trg_km_ore_ajustare_aplica AFTER INSERT ON public.logistica_active_km_ore_ajustari FOR EACH ROW EXECUTE FUNCTION fn_km_ore_ajustare_aplica()'
+     OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = 'public.fn_km_ore_ajustare_aplica()'::regprocedure AND md5(replace(p.prosrc, chr(13), '')) = '6aea910efdcf03d8e8634ed860452fb8')
+     OR EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgfoid = 'public.fn_km_ore_ajustare_aplica()'::regprocedure AND t.tgname <> 'trg_km_ore_ajustare_aplica') THEN
+    RAISE EXCEPTION '20270306a revenire: trigger-ul jurnalului de ajustari nu e cel pus de migrare; nimic schimbat';
   END IF;
 END $pre$;
 
@@ -165,11 +176,14 @@ COMMENT ON FUNCTION public.fn_update_km_actuali_din_telemetrie() IS 'Refactor 22
 DROP VIEW public.v_active_km_ore_bord;
 DROP VIEW public.v_km_ore_citiri_bord;
 DROP FUNCTION public.fn_km_ore_praguri();
+DROP TRIGGER trg_km_ore_ajustare_aplica ON public.logistica_active_km_ore_ajustari;
+DROP FUNCTION public.fn_km_ore_ajustare_aplica();
 
 DO $post$ BEGIN
   IF md5(pg_get_viewdef('public.v_active_km_ore'::regclass, true)) IS DISTINCT FROM '2ed497be75fd2d1f74200f0d693bfbdc'
      OR to_regclass('public.v_active_km_ore_bord') IS NOT NULL OR to_regclass('public.v_km_ore_citiri_bord') IS NOT NULL
-     OR to_regprocedure('public.fn_km_ore_praguri()') IS NOT NULL
+     OR to_regprocedure('public.fn_km_ore_praguri()') IS NOT NULL OR to_regprocedure('public.fn_km_ore_ajustare_aplica()') IS NOT NULL
+     OR EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.logistica_active_km_ore_ajustari'::regclass AND NOT t.tgisinternal)
      OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = 'public.fn_update_km_actuali_din_telemetrie()'::regprocedure AND p.prosecdef
                       AND pg_get_userbyid(p.proowner) = 'postgres' AND p.proconfig = ARRAY['search_path=public, pg_temp']
                       AND md5(replace(p.prosrc, chr(13), '')) = '4dd19f90f3117ab5898dd0f9acaa74b5') THEN

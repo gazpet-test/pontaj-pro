@@ -95,7 +95,8 @@ CREATE TABLE public.logistica_active_km_ore_ajustari (
     ore_nou numeric,
     motiv text,
     created_by uuid,
-    created_at timestamp with time zone DEFAULT now() NOT NULL
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT logistica_active_km_ore_ajustari_activ_id_fkey FOREIGN KEY (activ_id) REFERENCES public.logistica_active(id) ON DELETE CASCADE
 );
 
 CREATE TABLE public.evogps_alias (
