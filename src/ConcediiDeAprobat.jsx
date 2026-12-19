@@ -54,14 +54,16 @@ export default function ConcediiDeAprobat({ client, mobil = false, onBack }) {
       setRespins(null)
       setMesaj({ tip: 'ok', text: decizie === 'aproba' ? 'Cererea a fost aprobată și a trecut la HR.' : 'Cererea a fost respinsă.' })
       incarca()
-    } else if (r === 'refuz') {
-      setMesaj({ tip: 'eroare', text: mesajConcedii(res.error) })
+    } else if (r === 'refuz' && res.error?.message === 'CONCEDIU_MOTIV') {
+      setMesaj({ tip: 'eroare', text: mesajConcedii(res.error) })          // motivul lipsă: formularul rămâne deschis
     } else {
+      // conflict, refuz (ex. 42501 după o reasignare: cererea nu mai e a lui; nimic scris) sau rezultat necunoscut: lista se reîncarcă și
+      // mesajul spune ce s-a schimbat la cererea respectivă (undefined = reîncărcarea a eșuat; null = cererea nu mai e în listă)
       setRespins(null)
       const noua = await incarca()
       if (!viuRef.current) return
-      const dupa = noua ? noua.find(x => x.id === c.id) || null : undefined
-      setMesaj({ tip: 'eroare', text: (r === 'conflict' ? mesajConcedii(res.error) : mesajConcedii({ message: 'RETEA' }))
+      const dupa = noua ? (noua.find(x => x.id === c.id) ?? null) : undefined
+      setMesaj({ tip: 'eroare', text: (r === 'necunoscut' ? mesajConcedii({ message: 'RETEA' }) : mesajConcedii(res.error))
         + (dupa === undefined ? '' : ' ' + descrieSchimbare(c, dupa)) })
     }
     setBusy(null)

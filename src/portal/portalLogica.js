@@ -206,6 +206,8 @@ export function clasificaRezultat(res) {
 
 // Refuzurile care DOVEDESC că intenția din registru nu există (și nu va mai exista) pe server: verificări făcute după căutarea
 // cheii (deci cheia nu era folosită) sau verificări pe conținutul trimis (același conținut ar fi fost refuzat și prima dată).
+// PORTAL_CHEIE_FOLOSITA dovedește doar că perechea (cheie, conținut) nu poate fi înregistrată (cheia e deja a altui conținut / angajat),
+// nu că nu există niciun rând sub cheie: intenția se închide (retrimiterea ar primi același refuz), iar ecranul trimite la istoric.
 // Orice alt rezultat lasă intenția în registru („rezultat necunoscut”): se retrimite IDENTIC (aceeași cheie) până la un răspuns clar.
 const INCHIDE_INTENTIA = {
   concediu: new Set(['PORTAL_CONCEDIU_INTERVAL', 'PORTAL_CONCEDIU_PESTE_ANI', 'PORTAL_CONCEDIU_FARA_ZILE_LUCRATOARE',
@@ -242,32 +244,108 @@ export function continutIntentie(formular, v) {
   throw new Error('formular necunoscut')
 }
 export const acelasiContinut = (a, b) => !!a && !!b && JSON.stringify(a) === JSON.stringify(b)
+// Intrarea din registru: { cheie, continut, stare, creat_la }. stare 'in_zbor' = trimisă, fără rezultat dovedit (blochează orice altă
+// intenție a formularului); 'finalizata' = ultima intenție cu rezultat dovedit (sau la care omul a renunțat): nu blochează, dar o
+// trimitere NOUĂ cu exact același conținut cere confirmarea omului (altfel două taburi / două atingeri ar dubla o observație).
 export function citesteIntentie(storage, uid, formular) {
   try {
     const raw = storage.getItem(cheieRegistru(uid, formular))
     if (!raw) return null
     const o = JSON.parse(raw)
-    if (!o || !RE_UUID.test(o.cheie) || typeof o.continut !== 'object' || !o.continut) return { corupt: true }
-    return { cheie: o.cheie, continut: o.continut, creat_la: o.creat_la || null }
+    if (!o || !RE_UUID.test(o.cheie) || typeof o.continut !== 'object' || !o.continut || !['in_zbor', 'finalizata'].includes(o.stare ?? 'in_zbor')) return { corupt: true }
+    return { cheie: o.cheie, continut: o.continut, stare: o.stare ?? 'in_zbor', creat_la: o.creat_la || null }
   } catch { return { corupt: true } }
 }
-// Scrie intenția și o recitește: true doar dacă registrul conține exact ce am scris (altfel apelul NU pornește)
-export function scrieIntentie(storage, uid, formular, intentie) {
+// Scrie intrarea și o recitește: true doar dacă registrul conține exact ce am scris (altfel apelul NU pornește)
+export function scrieIntentie(storage, uid, formular, intentie, stare = 'in_zbor') {
   try {
-    const val = JSON.stringify({ cheie: intentie.cheie, continut: intentie.continut, creat_la: intentie.creat_la || new Date().toISOString() })
+    const val = JSON.stringify({ cheie: intentie.cheie, continut: intentie.continut, stare, creat_la: intentie.creat_la || new Date().toISOString() })
     storage.setItem(cheieRegistru(uid, formular), val)
     return storage.getItem(cheieRegistru(uid, formular)) === val
   } catch { return false }
 }
-export function stergeIntentie(storage, uid, formular) {
-  try { storage.removeItem(cheieRegistru(uid, formular)); return true } catch { return false }
+// Închide intenția DOAR dacă registrul o ține încă pe ea (aceeași cheie): un răspuns întârziat nu poate atinge altă intenție
+export function finalizeazaIntentie(storage, uid, formular, cheie) {
+  const reg = citesteIntentie(storage, uid, formular)
+  if (!reg || reg.corupt || reg.cheie !== cheie) return false
+  return scrieIntentie(storage, uid, formular, reg, 'finalizata')
 }
-// Intenția de folosit pentru o trimitere: cea din registru, dacă are ACELAȘI conținut (retrimitere identică); altfel una nouă.
-// Dacă registrul ține ALT conținut (o trimitere anterioară cu rezultat necunoscut), nu se trimite nimic nou: 'blocat'.
-export function intentiePentru(existenta, continut, cheieNoua) {
-  if (existenta?.corupt) return { stare: 'blocat' }
-  if (existenta) return acelasiContinut(existenta.continut, continut) ? { stare: 'retrimite', intentie: existenta } : { stare: 'blocat', intentie: existenta }
-  return { stare: 'noua', intentie: { cheie: cheieNoua(), continut } }
+
+const NUME_LACAT = (uid, formular) => `gazpet.portal.intentie.${uid}.${formular}`
+const ASTEPTARE_LACAT_MS = 30000
+// Rulează fn sub lacătul exclusiv al formularului (Web Locks, comun tuturor taburilor aceluiași browser). Fără Web Locks = refuz
+// ('fara_lacat'): fără serializare, două taburi ar putea genera două chei pentru aceeași intenție. Așteptarea lacătului e limitată:
+// alt tab care trimite de mult = 'ocupat' (nu se trimite nimic).
+async function subLacat(locks, uid, formular, fn) {
+  if (!locks || typeof locks.request !== 'function') return { stare: 'fara_lacat' }
+  const opt = { mode: 'exclusive' }
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') opt.signal = AbortSignal.timeout(ASTEPTARE_LACAT_MS)
+  try { return await locks.request(NUME_LACAT(uid, formular), opt, fn) }
+  catch (e) { if (e?.name === 'AbortError' || e?.name === 'TimeoutError') return { stare: 'ocupat' }; throw e }
+}
+
+// Trimiterea unei intenții (concediu / observație), toată sub lacăt: citirea registrului, alegerea cheii, scrierea + recitirea registrului,
+// apelul, decizia și închiderea condiționată. Rezultat { stare, intentie, res }:
+//   'gata' / 'refuz'  = rezultat dovedit; intenția devine 'finalizata' (doar dacă registrul o mai ține);
+//   'necunoscut'      = intenția rămâne 'in_zbor': formularul se blochează pe ea și o retrimite IDENTIC (aceeași cheie, același conținut);
+//   'blocat'          = registrul ține altă intenție 'in_zbor' (sau e deteriorat): nu se trimite nimic;
+//   'identica_recenta'= conținut identic cu ultima intenție finalizată și fără confirmarea omului (confirmIdentica): nu se trimite nimic;
+//   'fara_registru'   = registrul nu a putut fi scris / verificat: nu se trimite nimic; 'fara_lacat' / 'ocupat' = la fel.
+// peEcran = intenția pe care formularul o arată deja ca pornită: se retrimite CU EA (cheia + conținutul ei), chiar dacă registrul a fost
+// lămurit între timp în alt tab (serverul întoarce rândul existent, „deja”); dacă registrul ține altă intenție în zbor = 'blocat'.
+export async function trimiteIntentie({ storage, uid, formular, continut, peEcran = null, confirmIdentica = false, apel,
+  locks = globalThis.navigator?.locks, cheieNoua = uuidNou }) {
+  return subLacat(locks, uid, formular, async () => {
+    const reg = citesteIntentie(storage, uid, formular)
+    if (reg?.corupt) return { stare: 'blocat' }
+    let intentie
+    if (peEcran) {
+      if (reg && reg.stare === 'in_zbor' && reg.cheie !== peEcran.cheie) return { stare: 'blocat', intentie: reg }
+      intentie = { cheie: peEcran.cheie, continut: peEcran.continut, creat_la: peEcran.creat_la || null }
+    } else if (reg && reg.stare === 'in_zbor') {
+      if (!acelasiContinut(reg.continut, continut)) return { stare: 'blocat', intentie: reg }
+      intentie = reg
+    } else {
+      if (reg && acelasiContinut(reg.continut, continut) && !confirmIdentica) return { stare: 'identica_recenta', intentie: reg }
+      intentie = { cheie: cheieNoua(), continut, creat_la: new Date().toISOString() }
+    }
+    if (!scrieIntentie(storage, uid, formular, intentie, 'in_zbor')) return { stare: 'fara_registru', intentie }
+    let res
+    try { res = await apel(intentie) } catch (e) { res = { data: null, error: e || new Error('RETEA'), status: 0 } }
+    const d = decizieIntentie(formular, res)
+    if (d === 'gata' || d === 'refuz') finalizeazaIntentie(storage, uid, formular, intentie.cheie)
+    return { stare: d === 'pastreaza' ? 'necunoscut' : d, intentie, res }
+  })
+}
+// Renunțarea omului la o intenție cu rezultat necunoscut: sub lacăt, DOAR pe cheia ei (o intenție mai nouă rămâne neatinsă).
+// O retrimitere ulterioară cu exact același conținut cere din nou confirmarea (intenția renunțată poate fi ajuns totuși).
+export async function renuntaIntentie({ storage, uid, formular, cheie, locks = globalThis.navigator?.locks }) {
+  return subLacat(locks, uid, formular, async () => {
+    const reg = citesteIntentie(storage, uid, formular)
+    if (reg?.corupt) { try { storage.removeItem(cheieRegistru(uid, formular)) } catch { /* rămâne deteriorat */ } return { stare: 'sters_corupt' } }
+    return { stare: finalizeazaIntentie(storage, uid, formular, cheie) ? 'renuntata' : 'neschimbat' }
+  })
+}
+// Textul pentru omul de pe teren după o trimitere fără rezultat dovedit (ce = „cererea” / „observația”)
+export function mesajTrimitere(r, ce) {
+  switch (r?.stare) {
+    case 'necunoscut': {
+      const cl = clasificaRezultat(r.res)
+      return cl === 'refuz' || cl === 'conflict'
+        ? `${mesajPortal(r.res.error)} Nu s-a lămurit: poți apăsa din nou „Retrimite” (aceeași ${ce}, nu se dublează).`
+        : `Nu știm dacă ${ce} a ajuns (problemă de legătură sau de server). Apasă „Retrimite”: nu se dublează.`
+    }
+    case 'blocat': return `Ai deja o trimitere cu rezultat necunoscut (poate din altă fereastră). Retrimite-o sau renunță la ea întâi.`
+    case 'fara_registru': return `Telefonul nu a putut salva ${ce} înainte de trimitere. Nu s-a trimis nimic.`
+    case 'fara_lacat': return 'Browserul e prea vechi pentru trimiterea sigură (fără „Web Locks”). Actualizează Chrome / Safari. Nu s-a trimis nimic.'
+    case 'ocupat': return `Se trimite deja ceva din altă fereastră a aplicației. Așteaptă, apoi verifică lista. Nu s-a trimis nimic.`
+    default: return 'Eroare necunoscută'
+  }
+}
+// Intenția de arătat la deschiderea formularului: doar una 'in_zbor' (sau un registru deteriorat)
+export function intentieDeschisa(storage, uid, formular) {
+  const reg = uid ? citesteIntentie(storage, uid, formular) : null
+  return reg && (reg.corupt || reg.stare === 'in_zbor') ? reg : null
 }
 
 // ── Paginare keyset (L23) ─────────────────────────────────────────────────────────────────────────────────────────────────────────

@@ -32,6 +32,8 @@ export default function HrObservatiiPortal({ employees = [], showToast }) {
   const [raspuns, setRaspuns] = useState(null)        // { obs, stare, text }
   const gen = useRef(0)
   const viuRef = useRef(true)
+  const filtruRef = useRef(filtru)                    // filtrul CURENT: o reîncărcare pornită după o acțiune îl citește pe acesta
+  filtruRef.current = filtru
   useEffect(() => { viuRef.current = true; return () => { viuRef.current = false; gen.current++ } }, [])
   const empMap = useMemo(() => Object.fromEntries(employees.map(e => [e.id, e.name])), [employees])
 
@@ -39,12 +41,14 @@ export default function HrObservatiiPortal({ employees = [], showToast }) {
     supabase.from('profiles').select('id, name').then(({ data }) => { if (viuRef.current) setNume(Object.fromEntries((data || []).map(p => [p.id, p.name]))) })
   }, [])
 
+  // L24: rezultatul se aplică doar dacă e ultima încărcare ȘI filtrul cu care a pornit e încă cel ales
   const incarca = useCallback(async () => {
     const g = ++gen.current
-    const viu = () => viuRef.current && g === gen.current
+    const f = filtruRef.current
+    const viu = () => viuRef.current && g === gen.current && f === filtruRef.current
     setLista(l => ({ stare: 'incarcare', randuri: l.randuri }))
     try {
-      const stari = FILTRE_OBS[filtru].stari
+      const stari = FILTRE_OBS[f].stari
       const r = await toatePaginile((dupa, lim) => {
         let q = supabase.from('portal_observatii').select(COLOANE_OBS).in('stare', stari).order('id', { ascending: false }).limit(lim)
         if (dupa != null) q = q.lt('id', dupa)
@@ -54,14 +58,15 @@ export default function HrObservatiiPortal({ employees = [], showToast }) {
       setLista({ stare: 'ok', randuri: r })
       return r
     } catch (e) { if (viu()) setLista({ stare: 'eroare', randuri: [], eroare: mesajConcedii(e) }); return null }
-  }, [filtru])
-  useEffect(() => { incarca() }, [incarca])
+  }, [])
+  useEffect(() => { incarca() }, [filtru, incarca])
 
   // după o acțiune pierdută: reîncarc și spun ce s-a schimbat la observația respectivă
+  // (x = undefined: reîncărcarea a eșuat / a fost depășită; x = null: reîncărcarea a reușit, dar rândul nu mai e pe filtrul curent)
   const dupaEsec = async (o, res, r) => {
     const noua = await incarca()
     if (!viuRef.current) return
-    const x = noua ? noua.find(y => y.id === o.id) : undefined
+    const x = noua ? (noua.find(y => y.id === o.id) ?? null) : undefined
     const ce = x === undefined ? '' : !x ? ' Observația nu mai apare pe filtrul curent.' :
       x.stare !== o.stare ? ` Starea e acum „${STARI_OBS[x.stare]?.label || x.stare}”${x.rezolvat_de || x.preluat_de ? ` (${nume[x.rezolvat_de || x.preluat_de] || 'alt utilizator'})` : ''}.` : ''
     showToast((r === 'conflict' ? mesajConcedii(res.error) : mesajConcedii({ message: 'RETEA' })) + ce, 'error')

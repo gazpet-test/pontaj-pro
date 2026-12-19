@@ -38,7 +38,8 @@ Nimic aplicat, nicio schimbare de drepturi, niciun deploy, niciun mesaj. F1c (lo
 ## 4. Ce s-a rulat (19.12.2026, head-ul din PR)
 
 - `npx vite build`: OK.
-- vitest `src/concediiF1b.test.js` + `src/tabConcediiSecurizare.test.js`: **2 fisiere, 68 teste, toate trec**.
+- vitest `src/concediiF1b.test.js` + `src/tabConcediiSecurizare.test.js`: **2 fisiere, 76 teste, toate trec** (r2: + doua taburi pe acelasi
+  registru, cu lacat FIFO real si raspunsuri controlate, inclusiv ordinea inversa).
   Logica pura (JWT, ziua in Europe/Bucharest inclusiv schimbarea orei, grila lunii, alegerea perioadei, validarile = regulile serverului, clasificarea
   rezultatelor, registrul intentiei, paginarea keyset) + static: ecranele angajatului fara `.from(` / stocare / fetch / HTML brut / identificatori de
   pontaj, doar cele 6 RPC-uri cu EXECUTE pentru teren (lista comparata cu GRANT-ul din migrare); fiecare RPC chemat de fisierele F1b exista in migrari
@@ -56,9 +57,10 @@ Nimic aplicat, nicio schimbare de drepturi, niciun deploy, niciun mesaj. F1c (lo
   = 42501. Acoperire: fiecare apel al ecranelor are un pas reusit.
   - PGlite (PostgreSQL 17.5): **42 OK, 0 NU**.
   - PostgreSQL **17.6 real** (Windows, `C:\Users\Public\pgsql\bin`, cluster efemer 127.0.0.1): **42 OK, 0 NU, acoperire completa**.
-- Mutanti (`scripts/portal/f1b_mutanti.mjs`, restaurare verificata pe SHA-256 dupa fiecare): **30 prinsi din 30** (clasificarea L05, registrul,
-  paginarea, ziua RO, validarile, detectarea contului teren, CAS-ul fiecarui ecran, RPC-urile retrase, select *, avertismentul, motivul pasului MP,
-  reasignarea, o cheie gresita prinsa de proba de contract). Prima rulare: 2 supravietuitori (429 strain, teren din app_metadata) -> cazuri adaugate.
+- Mutanti (`scripts/portal/f1b_mutanti.mjs`; martorii - teste + proba de contract - trebuie sa treaca, altfel oprire; doar codul de iesire > 0
+  al testelor = prins, procesele nepornite / semnalele = invalide; restaurare verificata pe SHA-256): **39 prinsi din 39** (clasificarea L05,
+  registrul si trimiteIntentie, paginarea, ziua RO, validarile, detectarea contului teren, CAS-ul fiecarui ecran, RPC-urile retrase, select *,
+  filtrul HR, avertismentul, motivul pasului MP, reasignarea, o cheie gresita prinsa de proba de contract).
 
 NU s-a putut rula: testele de ecran in browser (Playwright pe ERP-ul live) - ecranele noi depind de 20270305a, neaplicata; proba vizuala se face
 dupa aplicare, pe proiectele de test.
@@ -98,7 +100,20 @@ Neatinse: SalariiPage, migrarile, drepturile, functiile edge.
 
 ## 7. Review Jakarinos
 
-REZ_JAK
+| Runda | Head | Verdict | Esential |
+|---|---|---|---|
+| r1 | deeaee8e | NO-GO (0 P0, 2 P1, 4 P2) | P1: retrimiterea dintr-un tab vechi genera cheie noua dupa ce alt tab lamurise intentia; registrul nu serializa taburile, iar stergerea neconditionata putea inchide o intentie mai noua. P2: refuzul 42501 la MP fara reincarcare; filtrul vechi la reincarcarea HR; "nu mai apare" inaccesibil; martorul mutantilor. |
+
+Corectiile r2: toata trimiterea (registru -> cheie -> scriere + recitire -> apel -> decizie -> inchidere) intr-o singura functie pura
+`trimiteIntentie`, sub lacatul Web Locks al formularului (comun taburilor; fara Web Locks = nu se trimite, mesaj clar); intentia pornita se
+retrimite CU CHEIA si continutul ei, oricum ar arata registrul (alta intentie in zbor = blocat); inchiderea doar pe cheia ei (`finalizeazaIntentie`),
+si la renuntare; registrul pastreaza ultima intentie finalizata, iar o trimitere NOUA identica cere confirmarea omului; teste cu doua taburi
+(lacat FIFO real, raspunsuri amanate, ordine inversa). P2: MP reincarca si explica la orice refuz in afara de motivul lipsa; HR citeste filtrul
+curent printr-un ref si aplica rezultatul doar pe acelasi filtru; `?? null` deosebeste "nu mai apare" de "reincarcarea a esuat";
+mutantii se opresc daca martorul nu trece si nu numara procesele invalide.
+
+Rest declarat (DECIZIE): fara Web Locks (browser foarte vechi: Chrome < 69, Safari < 15.4) portalul nu trimite; un tab care ramane blocat in
+retea tine lacatul, celalalt asteapta cel mult 30 s si raspunde "ocupat".
 
 ## 8. F1c (login B + conturi)
 

@@ -3,14 +3,15 @@
 // Mesaj liber: ziua (din ultimele 62, în fusul României), tipul, textul (cel mult 500 de caractere). Nimic nu e preumplut din pontaj
 // și ecranul nu citește pontajul. Poza NU se încarcă în F1b (decizia despre poză e deschisă): p_poza se trimite mereu NULL.
 // Doar RPC-urile fn_portal_observatie_depune / _lista (20270305a). Răspunsul HR se afișează ca text simplu (React îl escapează).
-// L04 / L05: cheia (uuid) intră în registrul local înaintea trimiterii; la rezultat necunoscut formularul rămâne blocat pe aceeași
-//   observație și o retrimite identic (serverul întoarce observația existentă, fără dublură și fără a doua notificare).
+// L04 / L05: cheia (uuid) intră în registrul local înaintea trimiterii, sub lacătul formularului (Web Locks, comun taburilor); la
+//   rezultat necunoscut formularul rămâne blocat pe aceeași observație și o retrimite identic, cu aceeași cheie (serverul întoarce
+//   observația existentă, fără dublură și fără a doua notificare); o observație NOUĂ identică cu ultima trimisă cere confirmare.
 // ═══════════════════════════════════════════════════════════════════════════
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { G, S, culoare } from './portalStil.js'
 import {
   TIPURI_OBS, etichetaTip, STARI_OBS, OBS_MAX, fmtZi, ziBucuresti, fereastraObservatie, valideazaObservatie, lungimeText, mesajPortal,
-  clasificaRezultat, decizieIntentie, citesteIntentie, scrieIntentie, stergeIntentie, intentiePentru, continutIntentie, uuidNou, toatePaginile,
+  mesajTrimitere, intentieDeschisa, trimiteIntentie, renuntaIntentie, continutIntentie, toatePaginile,
 } from './portalLogica.js'
 
 const FORMULAR = 'observatie'
@@ -19,7 +20,7 @@ const apel = async (p) => { try { return await p } catch (e) { return { data: nu
 export default function PortalObservatii({ client, uid, storage = globalThis.localStorage, onBack }) {
   const azi = ziBucuresti()
   const fer = fereastraObservatie(azi)
-  const existenta = uid ? citesteIntentie(storage, uid, FORMULAR) : null
+  const existenta = intentieDeschisa(storage, uid, FORMULAR)
   const [form, setForm] = useState(existenta?.continut ? { ...existenta.continut } : { data: azi, tip: '', text: '' })
   const [intentie, setIntentie] = useState(existenta)
   const [lista, setLista] = useState({ stare: 'incarcare', randuri: [] })
@@ -42,44 +43,44 @@ export default function PortalObservatii({ client, uid, storage = globalThis.loc
   }, [client])
   useEffect(() => { incarca() }, [incarca])
 
-  const trimite = async () => {
+  // Toată trimiterea (registru, cheie, apel, decizie) e în trimiteIntentie, sub lacătul formularului (portalLogica.js); aici doar ecranul.
+  // O observație deja pornită se retrimite CU EA (cheia + conținutul ei), fără revalidarea zilei: serverul caută întâi cheia.
+  const trimite = async (confirmIdentica = false) => {
     if (trimitRef.current) return
     trimitRef.current = true
+    let reconfirma = false
     try {
       setMesaj(null)
       if (!uid) { setMesaj({ tip: 'eroare', text: 'Contul nu e încărcat. Închide și redeschide aplicația.' }); return }
-      const v = valideazaObservatie(form, azi)
-      // o observație deja pornită (rezultat necunoscut) se retrimite identic chiar dacă ziua ei a ieșit între timp din fereastră:
-      // serverul caută întâi cheia și o întoarce pe cea salvată
-      if (v && !(intentie && !intentie.corupt && v === 'PORTAL_OBS_DATA')) { setMesaj({ tip: 'eroare', text: mesajPortal(v) }); return }
-      const continut = continutIntentie(FORMULAR, form)
-      const alegere = intentiePentru(citesteIntentie(storage, uid, FORMULAR), continut, uuidNou)
-      if (alegere.stare === 'blocat') { setMesaj({ tip: 'eroare', text: 'Ai o observație trimisă cu rezultat necunoscut. Retrimite-o sau renunță la ea întâi.' }); return }
-      if (!scrieIntentie(storage, uid, FORMULAR, alegere.intentie)) { setMesaj({ tip: 'eroare', text: 'Telefonul nu a putut salva observația înainte de trimitere. Nu s-a trimis nimic.' }); return }
-      setIntentie(alegere.intentie); setBusy(true)
-      const res = await apel(client.rpc('fn_portal_observatie_depune', { p_cheie: alegere.intentie.cheie, p_data: continut.data, p_tip: continut.tip, p_text: continut.text, p_poza: null }))
-      const d = decizieIntentie(FORMULAR, res)
-      if (d === 'gata' || d === 'refuz') {
-        stergeIntentie(storage, uid, FORMULAR)
-        if (!viuRef.current) return
-        setIntentie(null)
-        if (d === 'gata') {
-          setForm({ data: azi, tip: '', text: '' })
-          setMesaj({ tip: 'ok', text: res.data.deja === true ? 'Observația ajunsese deja; nu s-a dublat.' : 'Observația a fost trimisă la HR.' })
-          incarca()
-        } else setMesaj({ tip: 'eroare', text: mesajPortal(res.error) })
-      } else if (viuRef.current) {
-        const cl = clasificaRezultat(res)
-        setMesaj({ tip: 'eroare', text: cl === 'refuz' || cl === 'conflict'
-          ? `${mesajPortal(res.error)} Observația rămâne pregătită: poți apăsa din nou „Retrimite”.`
-          : 'Nu știm dacă observația a ajuns (problemă de legătură sau de server). Apasă „Retrimite aceeași observație”: nu se dublează.' })
+      if (intentie?.corupt) { setMesaj({ tip: 'eroare', text: 'Registrul local al observației e deteriorat. Verifică lista, apoi apasă „Renunț”.' }); return }
+      const peEcran = intentie || null
+      let continut = null
+      if (!peEcran) {
+        const v = valideazaObservatie(form, azi)
+        if (v) { setMesaj({ tip: 'eroare', text: mesajPortal(v) }); return }
+        continut = continutIntentie(FORMULAR, form)
       }
+      setBusy(true)
+      const r = await trimiteIntentie({ storage, uid, formular: FORMULAR, continut, peEcran, confirmIdentica,
+        apel: i => client.rpc('fn_portal_observatie_depune', { p_cheie: i.cheie, p_data: i.continut.data, p_tip: i.continut.tip, p_text: i.continut.text, p_poza: null }) })
+      if (!viuRef.current) return
+      if (r.stare === 'gata') {
+        setIntentie(null); setForm({ data: azi, tip: '', text: '' })
+        setMesaj({ tip: 'ok', text: r.res.data.deja === true ? 'Observația ajunsese deja; nu s-a dublat.' : 'Observația a fost trimisă la HR.' })
+        incarca()
+      } else if (r.stare === 'refuz') { setIntentie(null); setMesaj({ tip: 'eroare', text: mesajPortal(r.res.error) }) }
+      else if (r.stare === 'necunoscut') { setIntentie(r.intentie); setMesaj({ tip: 'eroare', text: mesajTrimitere(r, 'observația') }) }
+      else if (r.stare === 'identica_recenta') reconfirma = window.confirm('Ai trimis deja exact această observație. Trimiți încă una la fel?')
+      else setMesaj({ tip: 'eroare', text: mesajTrimitere(r, 'observația') })
     } finally { trimitRef.current = false; if (viuRef.current) setBusy(false) }
+    if (reconfirma && viuRef.current) trimite(true)
   }
 
-  const renunta = () => {
+  const renunta = async () => {
     if (!window.confirm('Renunți la observația cu rezultat necunoscut?\n\nE posibil ca ea să fi ajuns totuși: verifică lista de mai jos.')) return
-    stergeIntentie(storage, uid, FORMULAR)
+    const r = await renuntaIntentie({ storage, uid, formular: FORMULAR, cheie: intentie?.cheie })
+    if (!viuRef.current) return
+    if (r.stare === 'fara_lacat' || r.stare === 'ocupat') { setMesaj({ tip: 'eroare', text: mesajTrimitere(r, 'observația') }); return }
     setIntentie(null); setMesaj(null)
     incarca()
   }

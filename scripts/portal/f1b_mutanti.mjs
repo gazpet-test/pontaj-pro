@@ -16,7 +16,19 @@ const M = [
   ['src/portal/portalLogica.js', "if (c === 'ok') return res.data && typeof res.data === 'object' && Number.isInteger(res.data.id) ? 'gata' : 'pastreaza'", "if (c === 'ok') return 'gata'", 'ok fără rândul întors = gata'],
   ['src/portal/portalLogica.js', "'PORTAL_CONCEDIU_SUPRAPUNERE', 'PORTAL_CONCEDIU_DATE_LIPSA', 'PORTAL_CHEIE_FOLOSITA']", "'PORTAL_CONCEDIU_SUPRAPUNERE', 'PORTAL_CONCEDIU_DATE_LIPSA', 'PORTAL_CHEIE_FOLOSITA', 'PORTAL_RUTA_INVALIDA']", 'ruta invalidă închide intenția'],
   ['src/portal/portalLogica.js', 'return storage.getItem(cheieRegistru(uid, formular)) === val', 'return true', 'scrierea registrului fără recitire'],
-  ['src/portal/portalLogica.js', "? { stare: 'retrimite', intentie: existenta } : { stare: 'blocat', intentie: existenta }", "? { stare: 'retrimite', intentie: existenta } : { stare: 'noua', intentie: { cheie: cheieNoua(), continut } }", 'alt conținut peste o intenție deschisă = cheie nouă'],
+  ['src/portal/portalLogica.js', "if (!acelasiContinut(reg.continut, continut)) return { stare: 'blocat', intentie: reg }", '', 'alt conținut peste o intenție în zbor = trimis'],
+  // trimiteIntentie (Jakarinos r1 P1-1 / P1-2)
+  ['src/portal/portalLogica.js', 'intentie = { cheie: peEcran.cheie, continut: peEcran.continut, creat_la: peEcran.creat_la || null }', 'intentie = { cheie: cheieNoua(), continut: peEcran.continut, creat_la: null }', 'retrimiterea de pe ecran cu cheie nouă (r1 P1-1)'],
+  ['src/portal/portalLogica.js', "if (reg && reg.stare === 'in_zbor' && reg.cheie !== peEcran.cheie) return { stare: 'blocat', intentie: reg }", '', 'retrimiterea peste altă intenție în zbor'],
+  ['src/portal/portalLogica.js', 'if (!reg || reg.corupt || reg.cheie !== cheie) return false', 'if (!reg || reg.corupt) return false', 'finalizare fără verificarea cheii (r1 P1-2)'],
+  ['src/portal/portalLogica.js', "if (reg && acelasiContinut(reg.continut, continut) && !confirmIdentica) return { stare: 'identica_recenta', intentie: reg }", '', 'a doua trimitere identică fără confirmare'],
+  ['src/portal/portalLogica.js', "if (!locks || typeof locks.request !== 'function') return { stare: 'fara_lacat' }", "if (!locks || typeof locks.request !== 'function') return fn()", 'trimitere fără lacăt'],
+  ['src/portal/portalLogica.js', "if (!scrieIntentie(storage, uid, formular, intentie, 'in_zbor')) return { stare: 'fara_registru', intentie }", "scrieIntentie(storage, uid, formular, intentie, 'in_zbor')", 'trimitere fără registrul verificat'],
+  ['src/portal/portalLogica.js', "if (d === 'gata' || d === 'refuz') finalizeazaIntentie(storage, uid, formular, intentie.cheie)", 'finalizeazaIntentie(storage, uid, formular, intentie.cheie)', 'intenția închisă la orice rezultat'],
+  ['src/portal/PortalConcediu.jsx', 'const peEcran = intentie || null', 'const peEcran = null', 'formularul ignoră intenția pornită'],
+  ['src/HrObservatiiPortal.jsx', 'const viu = () => viuRef.current && g === gen.current && f === filtruRef.current', 'const viu = () => viuRef.current && g === gen.current', 'HR: rezultatul unui filtru vechi aplicat (r1 P2-4)'],
+  ['src/HrObservatiiPortal.jsx', 'const x = noua ? (noua.find(y => y.id === o.id) ?? null) : undefined', 'const x = noua ? noua.find(y => y.id === o.id) : undefined', 'HR: rând dispărut = reîncărcare eșuată (r1 P2-5)'],
+  ['src/ConcediiDeAprobat.jsx', "} else if (r === 'refuz' && res.error?.message === 'CONCEDIU_MOTIV') {", "} else if (r === 'refuz') {", 'MP: refuzul 42501 fără reîncărcare (r1 P2-3)'],
   ['src/portal/portalLogica.js', "if (st === 429 && cod !== 'PORTAL_OBS_LIMITA_ZI') return 'necunoscut'", '', '429 fără codul nostru = refuz'],
   ['src/portal/portalLogica.js', 'if (!Number.isInteger(st) || st < 400 || st >= 500 || st === 408) return', 'if (!Number.isInteger(st) || st < 400 || st >= 500) return', '408 = refuz'],
   // paginarea (L23)
@@ -33,8 +45,6 @@ const M = [
   ['src/AppMobilManageri.jsx', "      if (esteContTeren(session)) { setTeren({ uid: session.user?.id || null }); setLoading(false); return }\n", '', 'fără ramura teren în /m'],
   // ecranele: CAS-ul pe versiune
   ['src/portal/PortalConcediu.jsx', 'p_cerere: c.id, p_versiune_asteptata: c.versiune', 'p_cerere: c.id, p_versiune_asteptata: c.versiune + 0 || 1', 'anularea fără versiunea văzută'],
-  ['src/portal/PortalConcediu.jsx', "if (!scrieIntentie(storage, uid, FORMULAR, alegere.intentie)) { setEroare('Telefonul nu a putut salva cererea înainte de trimitere. Nu s-a trimis nimic.'); return }", "scrieIntentie(storage, uid, FORMULAR, alegere.intentie)", 'trimitere fără registrul verificat'],
-  ['src/portal/PortalObservatii.jsx', "if (d === 'gata' || d === 'refuz') {", "if (d !== 'x') {", 'intenția ștearsă la orice rezultat'],
   ['src/ConcediiDeAprobat.jsx', 'p_stare_asteptata: c.stare, p_versiune_asteptata: c.versiune', "p_stare_asteptata: 'depusa', p_versiune_asteptata: c.versiune", 'MP: starea fixă, nu cea văzută'],
   ['src/TabConcedii.jsx', "p_pas: 'respinge', p_motiv: motiv.trim(), p_stare_asteptata: c.status, p_versiune_asteptata: c.versiune", "p_pas: 'respinge', p_motiv: motiv.trim(), p_stare_asteptata: c.status, p_versiune_asteptata: c.versiune + 1", 'HR respingere fără versiunea văzută'],
   ['src/TabConcedii.jsx', "p_cerere: cerere.id, p_data_start: dataStart, p_data_sfarsit: dataSfarsit, p_stare_asteptata: cerere.status, p_versiune_asteptata: cerere.versiune", "p_id: cerere.id, p_data_start: dataStart, p_data_sfarsit: dataSfarsit, p_nr_zile: nrZile", 'perioada pe RPC-ul vechi (forma)'],
@@ -51,11 +61,17 @@ const M = [
 ]
 
 const sha = b => createHash('sha256').update(b).digest('hex')
-const ruleazaTeste = () => spawnSync(process.execPath, [join(ROOT, 'node_modules/vitest/vitest.mjs'), 'run', ...TESTE], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' } }).status
-const ruleazaContract = () => spawnSync(process.execPath, [join(ROOT, 'scripts/portal/test_f1b_contract.mjs')], { cwd: ROOT, encoding: 'utf8' }).status
+// Rezultatul unei rulări: 'trece' (cod 0), 'pica' (cod > 0 dat de test), 'invalid' (procesul nu a pornit, semnal, fără cod) — un rezultat
+// invalid NU e un mutant prins
+const stare = r => (r.error || r.signal || !Number.isInteger(r.status)) ? 'invalid' : r.status === 0 ? 'trece' : 'pica'
+const ruleazaTeste = () => stare(spawnSync(process.execPath, [join(ROOT, 'node_modules/vitest/vitest.mjs'), 'run', ...TESTE], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' } }))
+const ruleazaContract = () => stare(spawnSync(process.execPath, [join(ROOT, 'scripts/portal/test_f1b_contract.mjs')], { cwd: ROOT, encoding: 'utf8' }))
 
 let prinsi = 0, esec = 0
-console.log(`martor: testele pe codul neschimbat -> ${ruleazaTeste() === 0 ? 'trec' : 'PICA (mutantii nu au sens)'}`)
+// martorii: pe codul neschimbat testele și proba de contract TREBUIE să treacă, altfel o cădere nu dovedește nimic -> oprire
+const martorT = ruleazaTeste(), martorC = ruleazaContract()
+console.log(`martor: teste -> ${martorT}, contract -> ${martorC}`)
+if (martorT !== 'trece' || martorC !== 'trece') { console.log('MUTANTI: OPRIT - martorul nu trece, rezultatele mutanților nu ar însemna nimic'); process.exit(1) }
 for (const [fis, din, in_, desc, tip] of M) {
   const cale = join(ROOT, fis)
   const orig = readFileSync(cale)
@@ -70,7 +86,9 @@ for (const [fis, din, in_, desc, tip] of M) {
   try { st = tip === 'contract' ? ruleazaContract() : ruleazaTeste() }
   finally { writeFileSync(cale, orig) }
   if (sha(readFileSync(cale)) !== sha(orig)) { console.log(`  NU  [${desc}] restaurarea ${fis} a eșuat`); esec++; break }
-  if (st !== 0) { prinsi++; console.log(`  OK  prins: ${desc} (${fis})`) } else { esec++; console.log(`  NU  SUPRAVIEȚUIEȘTE: ${desc} (${fis})`) }
+  if (st === 'pica') { prinsi++; console.log(`  OK  prins: ${desc} (${fis})`) }
+  else if (st === 'invalid') { esec++; console.log(`  NU  rulare INVALIDĂ (proces nepornit / semnal): ${desc} (${fis})`) }
+  else { esec++; console.log(`  NU  SUPRAVIEȚUIEȘTE: ${desc} (${fis})`) }
 }
 console.log(`MUTANTI: ${prinsi} prinși, ${esec} nu, din ${M.length}`)
 process.exit(esec ? 1 : 0)

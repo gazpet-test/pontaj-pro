@@ -2,9 +2,10 @@
 // PortalConcediu.jsx — secțiunea „Concediu” din portalul angajatului (/m, cont „teren”; spec 3.1, F1b).
 // Doar RPC-urile portalului (20270305a): fn_portal_concediu_sold / _lista / _depune / _anuleaza. Identitatea o ia serverul din
 // sesiune (auth.uid()); ecranul nu trimite niciun id de angajat și nu citește nimic din pontaj (doar numărul de zile CO luate, din sold).
-// L04 / L05: cererea nouă are o cheie (uuid) scrisă în registrul local ÎNAINTEA trimiterii și ștearsă doar la un rezultat dovedit;
-//   la un rezultat necunoscut (rețea, timeout) formularul rămâne pe aceeași cerere și o retrimite IDENTIC (serverul întoarce cererea
-//   existentă dacă a ajuns prima dată). Anularea trimite versiunea văzută (CAS): un conflict reîncarcă lista.
+// L04 / L05: cererea nouă are o cheie (uuid) scrisă în registrul local ÎNAINTEA trimiterii, sub lacătul formularului (Web Locks, comun
+//   taburilor), și închisă doar la un rezultat dovedit, doar pe cheia ei (trimiteIntentie în portalLogica.js); la un rezultat necunoscut
+//   formularul rămâne pe aceeași cerere și o retrimite IDENTIC, cu aceeași cheie, chiar dacă alt tab a lămurit-o între timp (serverul
+//   întoarce cererea existentă). Anularea trimite versiunea văzută (CAS): un conflict reîncarcă lista.
 // L18: o eroare de citire se arată cu „Reîncearcă”, nu devine listă goală. L23: istoricul pe pagini, până la pagina goală.
 // L24: fiecare încărcare are generația ei; un răspuns vechi nu se aplică, nimic după demontare.
 // ═══════════════════════════════════════════════════════════════════════════
@@ -12,8 +13,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { G, S, culoare } from './portalStil.js'
 import CalendarPerioada from './CalendarPerioada.jsx'
 import {
-  STARI_CONCEDIU, cuiAjunge, fmtZi, ziBucuresti, anDin, valideazaPerioada, zileCalendaristice, mesajPortal, clasificaRezultat,
-  decizieIntentie, citesteIntentie, scrieIntentie, stergeIntentie, intentiePentru, continutIntentie, uuidNou, toatePaginile,
+  STARI_CONCEDIU, cuiAjunge, fmtZi, ziBucuresti, anDin, valideazaPerioada, zileCalendaristice, mesajPortal, mesajTrimitere,
+  intentieDeschisa, trimiteIntentie, renuntaIntentie, continutIntentie, toatePaginile, clasificaRezultat,
 } from './portalLogica.js'
 
 const FORMULAR = 'concediu'
@@ -47,7 +48,7 @@ export default function PortalConcediu({ client, uid, storage = globalThis.local
   useEffect(() => { incarca() }, [incarca])
 
   // dacă a rămas o cerere cu rezultat necunoscut (aplicația închisă în timpul trimiterii), se deschide direct formularul pe ea
-  useEffect(() => { if (uid && citesteIntentie(storage, uid, FORMULAR)) setVedere('cerere') }, [uid, storage])
+  useEffect(() => { if (intentieDeschisa(storage, uid, FORMULAR)) setVedere('cerere') }, [uid, storage])
 
   const anuleaza = async (c) => {
     if (anulez) return
@@ -131,9 +132,9 @@ function Cifra({ eticheta, valoare, culoareValoare }) {
 // ── Cerere nouă ──
 function CerereNoua({ client, uid, storage, sold, onInchide }) {
   const azi = ziBucuresti()
-  const existenta = uid ? citesteIntentie(storage, uid, FORMULAR) : null
+  const existenta = intentieDeschisa(storage, uid, FORMULAR)
   const [sel, setSel] = useState(existenta?.continut?.start ? { start: existenta.continut.start, sfarsit: existenta.continut.sfarsit } : { start: null, sfarsit: null })
-  const [intentie, setIntentie] = useState(existenta)        // intenția din registru (rezultat necunoscut) — blochează schimbarea perioadei
+  const [intentie, setIntentie] = useState(existenta)        // intenția pornită (rezultat necunoscut): blochează perioada, se retrimite CU EA
   const [busy, setBusy] = useState(false)
   const [eroare, setEroare] = useState(existenta?.corupt ? 'Registrul local al cererii e deteriorat. Verifică istoricul, apoi apasă „Renunț”.' : null)
   const [rezultat, setRezultat] = useState(null)
@@ -141,38 +142,40 @@ function CerereNoua({ client, uid, storage, sold, onInchide }) {
   const viuRef = useRef(true)
   useEffect(() => { viuRef.current = true; return () => { viuRef.current = false } }, [])
 
-  const trimite = async () => {
+  // Toată trimiterea (registru, cheie, apel, decizie) e în trimiteIntentie, sub lacătul formularului (portalLogica.js); aici doar ecranul.
+  const trimite = async (confirmIdentica = false) => {
     if (trimitRef.current) return
     trimitRef.current = true                       // înaintea primului await: un dublu-clic nu trimite de două ori
+    let reconfirma = false
     try {
       setEroare(null)
       if (!uid) { setEroare('Contul nu e încărcat. Închide și redeschide aplicația.'); return }
-      const v = valideazaPerioada(sel.start, sel.sfarsit)
-      if (v) { setEroare(mesajPortal(v)); return }
-      const continut = continutIntentie(FORMULAR, sel)
-      const alegere = intentiePentru(citesteIntentie(storage, uid, FORMULAR), continut, uuidNou)
-      if (alegere.stare === 'blocat') { setEroare('Ai o cerere trimisă cu rezultat necunoscut pentru altă perioadă. Retrimite-o sau renunță la ea întâi.'); return }
-      if (!scrieIntentie(storage, uid, FORMULAR, alegere.intentie)) { setEroare('Telefonul nu a putut salva cererea înainte de trimitere. Nu s-a trimis nimic.'); return }
-      setIntentie(alegere.intentie); setBusy(true)
-      const res = await apel(client.rpc('fn_portal_concediu_depune', { p_cheie: alegere.intentie.cheie, p_data_start: continut.start, p_data_sfarsit: continut.sfarsit }))
-      const d = decizieIntentie(FORMULAR, res)
-      if (d === 'gata' || d === 'refuz') {
-        stergeIntentie(storage, uid, FORMULAR)
-        if (!viuRef.current) return
-        setIntentie(null)
-        if (d === 'gata') setRezultat(res.data)
-        else setEroare(mesajPortal(res.error))
-      } else if (viuRef.current) {
-        setEroare(clasificaRezultat(res) === 'refuz' || clasificaRezultat(res) === 'conflict'
-          ? `${mesajPortal(res.error)} Cererea rămâne pregătită: poți apăsa din nou „Retrimite”.`
-          : 'Nu știm dacă cererea a ajuns (problemă de legătură sau de server). Apasă „Retrimite aceeași cerere”: nu se dublează.')
+      if (intentie?.corupt) { setEroare('Registrul local al cererii e deteriorat. Verifică istoricul, apoi apasă „Renunț”.'); return }
+      const peEcran = intentie || null
+      let continut = null
+      if (!peEcran) {
+        const v = valideazaPerioada(sel.start, sel.sfarsit)
+        if (v) { setEroare(mesajPortal(v)); return }
+        continut = continutIntentie(FORMULAR, sel)
       }
+      setBusy(true)
+      const r = await trimiteIntentie({ storage, uid, formular: FORMULAR, continut, peEcran, confirmIdentica,
+        apel: i => client.rpc('fn_portal_concediu_depune', { p_cheie: i.cheie, p_data_start: i.continut.start, p_data_sfarsit: i.continut.sfarsit }) })
+      if (!viuRef.current) return
+      if (r.stare === 'gata') { setIntentie(null); setRezultat(r.res.data) }
+      else if (r.stare === 'refuz') { setIntentie(null); setEroare(mesajPortal(r.res.error)) }
+      else if (r.stare === 'necunoscut') { setIntentie(r.intentie); setEroare(mesajTrimitere(r, 'cererea')) }
+      else if (r.stare === 'identica_recenta') reconfirma = window.confirm('Ai trimis deja o cerere pentru exact aceste zile. Trimiți încă una?')
+      else setEroare(mesajTrimitere(r, 'cererea'))
     } finally { trimitRef.current = false; if (viuRef.current) setBusy(false) }
+    if (reconfirma && viuRef.current) trimite(true)
   }
 
-  const renunta = () => {
+  const renunta = async () => {
     if (!window.confirm('Renunți la cererea cu rezultat necunoscut?\n\nE posibil ca ea să fi ajuns totuși: verifică lista „Cererile mele” și anuleaz-o de acolo dacă apare.')) return
-    stergeIntentie(storage, uid, FORMULAR)
+    const r = await renuntaIntentie({ storage, uid, formular: FORMULAR, cheie: intentie?.cheie })
+    if (!viuRef.current) return
+    if (r.stare === 'fara_lacat' || r.stare === 'ocupat') { setEroare(mesajTrimitere(r, 'cererea')); return }
     setIntentie(null); setEroare(null)
   }
 
