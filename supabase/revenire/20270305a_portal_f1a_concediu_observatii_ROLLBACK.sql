@@ -4,7 +4,8 @@
 -- sursei la forma de dinainte (fara 'portal'). Securizarea (20270304a) si poarta E1 raman neatinse.
 -- L14: dupa LOCK, refuza daca exista date / istoric F1: observatii, jurnalul lor, destinatari configurati, cereri din portal, motive de
 --   rutare / de pas MP, randuri F1 ('f1_%') in hr_cereri_concediu_jurnal. Revenirea cu date cere o decizie separata (alt fisier, aprobat).
--- Ordinea lock-urilor (L06), aceeasi ca a RPC-urilor F1: hr_cereri_concediu -> portal_observatii -> portal_observatii_jurnal -> portal_destinatari.
+-- Ordinea lock-urilor (L06), aceeasi ca a RPC-urilor F1 si ale securizarii (cererea, apoi jurnalul cererilor): hr_cereri_concediu -> hr_cereri_concediu_jurnal ->
+--   portal_observatii -> portal_observatii_jurnal -> portal_destinatari (lock_timeout 2 s: la asteptare prea lunga revenirea se anuleaza integral).
 DO $garda$ BEGIN
   IF current_user IS DISTINCT FROM 'postgres'
      OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270305a_portal_f1a_concediu_observatii_ROLLBACK:' || txid_current() THEN
