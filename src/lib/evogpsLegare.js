@@ -31,7 +31,43 @@ export function legaturaPentru(legaturi, nume, zi) {
 // Conținutul zilei (ce compară BD prin amprentă: rândul fără activ / raw_data / id / created_*)
 export const CAMPURI_ZI = ['data', 'ora_inceput', 'ora_sfarsit', 'timp_miscare_secunde', 'timp_stationare_secunde', 'timp_total_secunde', 'total_km_zi',
   'km_sfarsit_zi', 'viteza_maxima_kmh', 'consum_total_normat_l', 'ore_motor_secunde']
-export const continutZi = d => JSON.stringify(CAMPURI_ZI.map(c => d[c] ?? null))
+// Scala coloanelor din BD (dump-ul clonei 177): numeric(…,2) pentru km / consum, integer pentru secunde / viteză. Valoarea se compară DUPĂ
+// rotunjirea pe care o face PostgreSQL la scriere (r5 P2): 1,231 și 1,232 devin amândouă 1,23 → același conținut (altfel ar merge ca „dubluri”
+// în aceeași cerere și upsert-ul ar atinge rândul de două ori).
+const SCALA = { total_km_zi: 2, km_sfarsit_zi: 2, consum_total_normat_l: 2, timp_miscare_secunde: 0, timp_stationare_secunde: 0,
+  timp_total_secunde: 0, viteza_maxima_kmh: 0, ore_motor_secunde: 0 }
+
+/**
+ * Rotunjirea zecimală a PostgreSQL la scala `s` (jumătatea se rotunjește departe de zero), pe textul numărului (cum îl trimite JSON-ul), nu pe
+ * float: 1.005 → „1.01” (Number.toFixed ar da „1.00”). Întoarce text canonic (fără zerouri inutile, „-0” → „0”) sau null.
+ */
+export function rotunjestePg(v, s) {
+  if (v == null || v === '') return null
+  const n = typeof v === 'number' ? v : Number(v)
+  if (!Number.isFinite(n)) return String(v)
+  let txt = String(n)
+  if (/e/i.test(txt)) txt = n.toFixed(Math.min(20, s + 10))
+  const neg = txt.startsWith('-'); if (neg) txt = txt.slice(1)
+  let [int, frac = ''] = txt.split('.')
+  const urm = frac.charAt(s)
+  frac = frac.slice(0, s).padEnd(s, '0')
+  let cifre = (int + frac).replace(/^0+(?=\d)/, '')
+  if (urm !== '' && urm >= '5') {
+    // +1 pe ultima cifră, cu transport
+    const a = cifre.split('').map(Number)
+    let i = a.length - 1
+    while (i >= 0) { if (a[i] === 9) { a[i] = 0; i-- } else { a[i]++; break } }
+    cifre = (i < 0 ? '1' : '') + a.join('')
+  }
+  cifre = cifre.padStart(s + 1, '0')
+  let rez = s > 0 ? `${cifre.slice(0, -s)}.${cifre.slice(-s)}` : cifre
+  rez = rez.replace(/^0+(?=\d)/, '')
+  if (rez.includes('.')) rez = rez.replace(/0+$/, '').replace(/\.$/, '')
+  if (/^0*(\.0*)?$/.test(rez)) return '0'
+  return (neg ? '-' : '') + rez
+}
+
+export const continutZi = d => JSON.stringify(CAMPURI_ZI.map(c => (c in SCALA ? rotunjestePg(d[c], SCALA[c]) : (d[c] ?? null))))
 
 /**
  * Pregătirea importului pe regula legării. `vehicule` = ieșirea parserului ([{ evogps_name, days: [...] }]).

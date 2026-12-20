@@ -438,31 +438,38 @@ export default function ImportEvoGPSModal({ open, onClose, supabase, profile, on
     })
   }, [legare, pregatit, legaturi, parsedVehicles, assignments, assetsBD, assetsByNr, existingTelem])
 
+  // „deja în BD”: același tracker, aceeași zi, același conținut (după rotunjirea coloanelor) pe utilajul legăturii
+  const dejaInBD = r => existingTelem.has(`${r.asset_id}_${r.data}_${r.raw_data.evogps_name}_${continutZi(r)}`)
+
   const stats = useMemo(() => {
     const s = { matched: 0, unmatched: 0, conflict: 0, duplicate_days: 0, total_days: 0, new_days: 0, de_legat_days: 0, dublu_days: 0 }
-    for (const v of matchedVehicles) {
-      if (legare) {
-        // un tracker cu zile cu nume comun apare și la „Nume comun”, și (dacă are zile legate) la „Legate”
+    if (legare && pregatit) {
+      // r5 P2: contoarele operației vin din rezultatul DEDUPLICAT al pregătirii (exact ce se trimite); aparițiile din fișier = total_days
+      for (const v of matchedVehicles) {
         if (v.conflict) s.conflict++
         if (v.asset) s.matched++
         else if (!v.conflict) s.unmatched++
-      } else if (v.conflict) s.conflict++
+        s.total_days += v.daysWithStatus.length
+      }
+      const noi = pregatit.legate.filter(r => !dejaInBD(r)).length
+      s.new_days = noi
+      s.duplicate_days = pregatit.legate.length - noi
+      s.de_legat_days = pregatit.deLegat.length
+      s.dublu_days = pregatit.zileDuble.size
+      return s
+    }
+    for (const v of matchedVehicles) {
+      if (v.conflict) s.conflict++
       else if (v.asset) s.matched++
       else s.unmatched++
       for (const d of v.daysWithStatus) {
         s.total_days++
-        if (legare) {
-          // fiecare zi: pe utilajul legăturii ei, „de legat” (jurnal) sau zi cu nume comun (jurnal)
-          if (d.nume_dublu) s.dublu_days++
-          else if (d.asset_id_legat == null) s.de_legat_days++
-          else if (d.is_duplicate) s.duplicate_days++
-          else s.new_days++
-        } else if (d.is_duplicate) s.duplicate_days++
+        if (d.is_duplicate) s.duplicate_days++
         else if (v.asset && !v.conflict) s.new_days++
       }
     }
     return s
-  }, [matchedVehicles, legare])
+  }, [matchedVehicles, legare, pregatit, existingTelem])
 
   const handleFileSelect = async (f) => {
     if (!f) return
@@ -556,7 +563,7 @@ export default function ImportEvoGPSModal({ open, onClose, supabase, profile, on
       // într-o singură cerere (BD le vede în aceeași tranzacție și marchează ziua „nume dublu”). Ordinea: activ crescător (lock-urile ca la FleetLink).
       const acum = new Date().toISOString()
       const fix = r => ({ ...r, raw_data: { evogps_name: r.raw_data.evogps_name, file: file?.name || null, imported_at: acum } })
-      const legate = pregatit.legate.filter(r => !existingTelem.has(`${r.asset_id}_${r.data}_${r.raw_data.evogps_name}_${continutZi(r)}`)).map(fix)
+      const legate = pregatit.legate.filter(r => !dejaInBD(r)).map(fix)
       const deLegat = pregatit.deLegat.map(fix)
       const dubluri = pregatit.dubluri.map(fix)
       if (legate.length + deLegat.length + dubluri.length === 0) {

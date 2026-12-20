@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { numeTracker, legaturaPentru, pregatesteImport, esteTabelLipsa, clasificaRaspunsLegare, continutZi } from './evogpsLegare.js'
+import { numeTracker, legaturaPentru, pregatesteImport, esteTabelLipsa, clasificaRaspunsLegare, continutZi, rotunjestePg } from './evogpsLegare.js'
 
 const L = [
   { id: 1, tracker_nume: 'Dacia Duster PH 03 GAZ', asset_id: 144, valabil_de_la: '2026-05-01', valabil_pana_la: '2026-06-30', anulata_la: null },
@@ -84,6 +84,33 @@ describe('pregatesteImport', () => {
   })
   it('conținutul zilei ignoră activul și raw_data', () => {
     expect(continutZi({ ...zi('2026-05-05', 1), asset_id: 1, raw_data: { a: 1 } })).toBe(continutZi({ ...zi('2026-05-05', 1), asset_id: 2 }))
+  })
+})
+
+describe('rotunjestePg / continutZi (r5 P2: ca rotunjirea coloanelor din BD)', () => {
+  it('numeric(…,2): jumătatea departe de zero, pe text (nu pe float)', () => {
+    expect(rotunjestePg(1.231, 2)).toBe('1.23')
+    expect(rotunjestePg(1.232, 2)).toBe('1.23')
+    expect(rotunjestePg(1.005, 2)).toBe('1.01')
+    expect(rotunjestePg(99.995, 2)).toBe('100')
+    expect(rotunjestePg(-2.345, 2)).toBe('-2.35')
+    expect(rotunjestePg(0.004, 2)).toBe('0')
+    expect(rotunjestePg(12, 2)).toBe('12')
+    expect(rotunjestePg('7.50', 2)).toBe('7.5')
+    expect(rotunjestePg(null, 2)).toBeNull()
+  })
+  it('integer: 2,5 → 3, -2,5 → -3', () => {
+    expect(rotunjestePg(2.5, 0)).toBe('3')
+    expect(rotunjestePg(-2.5, 0)).toBe('-3')
+    expect(rotunjestePg(2.4, 0)).toBe('2')
+  })
+  it('două variante care devin identice în BD = același conținut (nu „nume dublu”)', () => {
+    expect(continutZi(zi('2026-05-05', 1.231))).toBe(continutZi(zi('2026-05-05', 1.232)))
+    const r = pregatesteImport([
+      { evogps_name: 'PWT LIEBHERR LGP 714', days: [zi('2026-05-05', 1.231)] },
+      { evogps_name: 'PWT LIEBHERR LGP 714', days: [zi('2026-05-05', 1.232)] },
+    ], L)
+    expect(r.dubluri).toEqual([]); expect(r.legate.length).toBe(1); expect(r.zileDuble.size).toBe(0)
   })
 })
 

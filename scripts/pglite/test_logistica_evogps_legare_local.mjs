@@ -20,7 +20,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const PGLITE_DIR = process.env.PGLITE_DIR ? resolve(process.env.PGLITE_DIR) : (existsSync(join(ROOT, '.tmp/pglite/node_modules/@electric-sql/pglite')) ? join(ROOT, '.tmp/pglite') : ROOT)
 const { PGlite } = await import(pathToFileURL(join(PGLITE_DIR, 'node_modules/@electric-sql/pglite/dist/index.js')).href)
-const { legaturaPentru, numeTracker } = await import(pathToFileURL(join(ROOT, 'src/lib/evogpsLegare.js')).href)
+const { legaturaPentru, numeTracker, continutZi } = await import(pathToFileURL(join(ROOT, 'src/lib/evogpsLegare.js')).href)
 const citeste = rel => readFileSync(join(ROOT, rel), 'utf8').replace(/\r/g, '')
 const NUME_A = '20270306a_logistica_km_ore_bord'
 const NUME = '20270306c_logistica_evogps_legare', NUME_REV = NUME + '_ROLLBACK'
@@ -392,6 +392,24 @@ async function verificaComportament(db, { tacut = false, abateri = [] } = {}) {
   const dif = cazuri.filter(c => (legaturaPentru(leg, c.nume, c.zi)?.asset_id ?? null) !== (c.activ ?? null))
   e(cazuri.length > 100 && dif.length === 0, `14 paritate JS / BD pe ${cazuri.length} perechi (tracker, zi) (${dif.length} diferențe)`)
   e(numeTracker('   ') === null && numeTracker('A  B') === 'A  B', '14 cheia JS = numele exact (fără normalizare), golul POSIX = fără nume')
+  // 15 (r5 P2): „același conținut” în JS (continutZi, după rotunjirea coloanelor) = aceeași amprentă în BD după scrierea în tabel
+  const baza = { data: '2026-12-01', ora_inceput: '07:00:00', ora_sfarsit: '16:00:00', timp_miscare_secunde: 100, timp_stationare_secunde: 50,
+    timp_total_secunde: 150, total_km_zi: 10, km_sfarsit_zi: 1000, viteza_maxima_kmh: 60, consum_total_normat_l: 5, ore_motor_secunde: 3600 }
+  const PER = [[{ total_km_zi: 1.231 }, { total_km_zi: 1.232 }], [{ total_km_zi: 1.005 }, { total_km_zi: 1.01 }], [{ total_km_zi: 1.004 }, { total_km_zi: 1.01 }],
+    [{ km_sfarsit_zi: 99.995 }, { km_sfarsit_zi: 100 }], [{ consum_total_normat_l: 0.004 }, { consum_total_normat_l: 0 }], [{ viteza_maxima_kmh: 60 }, { viteza_maxima_kmh: 61 }],
+    [{ ore_motor_secunde: 3600 }, { ore_motor_secunde: 3601 }], [{ ora_inceput: '07:01:32' }, { ora_inceput: '07:01:33' }],
+    [{ total_km_zi: null }, { total_km_zi: 0 }], [{ total_km_zi: -2.345 }, { total_km_zi: -2.35 }], [{ km_sfarsit_zi: 1000.004 }, { km_sfarsit_zi: 1000 }]]
+  // (coloanele integer nu primesc zecimale: PostgreSQL refuză „2.5” la scriere, deci nu există două variante care să devină egale acolo)
+  await db.exec(`RESET ROLE; CREATE TEMP TABLE t_par (LIKE public.logistica_telemetrie_zilnica);`)
+  const ampr = async o => { await db.exec('RESET ROLE; TRUNCATE t_par')
+    await db.query(`INSERT INTO t_par SELECT * FROM jsonb_populate_record(NULL::t_par, $1::jsonb)`, [JSON.stringify({ ...baza, ...o, id: 1, asset_id: 1, sursa: 'evogps' })])
+    return val(db, `SELECT public.fn_evogps_amprenta(to_jsonb(x)) FROM t_par x`) }
+  const difPar = []
+  for (const [a, b] of PER) {
+    const js = continutZi({ ...baza, ...a }) === continutZi({ ...baza, ...b }), bd = (await ampr(a)) === (await ampr(b))
+    if (js !== bd) difPar.push(`${JSON.stringify(a)}/${JSON.stringify(b)}: JS ${js}, BD ${bd}`)
+  }
+  e(difPar.length === 0, `15 paritate JS / BD „același conținut” pe ${PER.length} perechi (rotunjirea coloanelor) ${difPar.join('; ')}`)
   return abateri
 }
 
