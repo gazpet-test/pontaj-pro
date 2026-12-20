@@ -194,6 +194,18 @@ export function sesiuneValida(d) {
     && RE_HEX64.test(String(d.tichet || '')) && typeof d.expira_la === 'string' && Number.isFinite(Date.parse(d.expira_la))
 }
 export const activareValida = d => !!d && RE_UUID.test(String(d.dispozitiv_id || ''))
+// Identificatorul contului din tokenul de acces (claim-ul „sub”, uuid) — doar pentru registrul local al formularelor F1b; identitatea
+// reală o stabilește serverul (auth.uid() + session_id în fn_portal_sesiune_valida). Token ilizibil = null (intrarea nu continuă).
+export function subJwt(token) {
+  if (typeof token !== 'string') return null
+  const p = token.split('.')
+  if (p.length !== 3 || !p[1]) return null
+  try {
+    const b64 = p[1].replace(/-/g, '+').replace(/_/g, '/')
+    const j = JSON.parse(atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4)))
+    return typeof j?.sub === 'string' && RE_UUID.test(j.sub) ? j.sub.toLowerCase() : null
+  } catch { return null }
+}
 
 // Apelul edge-ului: fetch simplu (fără sesiune: antetul apikey = cheia publică; niciun token de utilizator), cu timeout. Nu aruncă și NU
 // scrie nimic în consolă: întoarce clasificarea. Corpul cererii nu se păstrează nicăieri.

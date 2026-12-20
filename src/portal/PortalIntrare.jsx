@@ -4,9 +4,11 @@
 // (fn_portal_sesiune_porneste / _stare / _inchide); după intrare arată PortalAngajat (Concediu + Observații) cu clientul portalului.
 //   * cheia de dispozitiv (32 de octeți din crypto.getRandomValues) + dispozitiv_id stau în localStorage (portalIntrareLogica.js);
 //     PIN-ul, tichetul și sesiunea NU se păstrează nicăieri (sesiunea e doar în memoria clientului portalului, portalClient.js);
-//   * fiecare intrare folosește un client NOU (creeazaClient); la ieșire / expirare / refuz clientul autentificat e ABANDONAT imediat
-//     (nu se mai folosește), iar revocarea în BD + signOut rulează în fundal, cu durată limitată (Jakarinos r1 P1-1 / P1-2): ștergerea
-//     locală nu depinde de rețea;
+//   * fiecare intrare folosește o sesiune NOUĂ (creeazaSesiune: client supabase-js FĂRĂ modulul Auth, cu tokenul într-o singură variabilă,
+//     portalClient.js); la ieșire / expirare / refuz / demontare sesiunea e DEZAFECTATĂ sincron (tokenul golit, clientul nu mai poate trimite
+//     nimic ca utilizator) și abia apoi revocată în fundal, cu termen (Jakarinos r1 P1-1 / P1-2, r2 P1-1): ștergerea locală nu depinde de rețea;
+//   * pornirea sesiunii (fn_portal_sesiune_porneste + reconcilierea cu _stare) are termen: o cerere agățată = necunoscut, ecranul se
+//     reactivează (r2 P2-1);
 //   * refuzurile serverului sunt uniforme ({ ok:false }) și se afișează generic; pin_slab / dispozitive_maxim au mesajul lor;
 //     „temporar” / rețea = necunoscut („încearcă din nou”), nu refuz (L05);
 //   * sesiunea de date: 15 minute de la trimiterea PIN-ului, pe DOUĂ ceasuri (al telefonului și cel monoton: corectarea ceasului înapoi nu
@@ -20,7 +22,7 @@ import { fmtZi, ziBucuresti } from './portalLogica.js'
 import {
   MESAJE, SMS_ACTIV, PRAG_INCERCARI, VERIFICARE_SESIUNE_MS, citesteDispozitive, salveazaDispozitiv, scoateDispozitiv, stocareDisponibila, locLiber,
   numeValid, telefonE164, problemaCod, formateazaCod, problemaPin, cheieNoua, amprentaActivare, corpActivare, corpLogin, corpSms, activareValida,
-  sesiuneValida, eroareSesiune, termeneSesiune, sesiuneExpirata, minuteRamaseSesiune, ceasMonoton, uitaCodul,
+  sesiuneValida, eroareSesiune, termeneSesiune, sesiuneExpirata, minuteRamaseSesiune, ceasMonoton, uitaCodul, subJwt,
 } from './portalIntrareLogica.js'
 
 const T = {
@@ -39,28 +41,25 @@ const T = {
     width: '100%', textAlign: 'left', color: G.text, fontSize: 20, fontWeight: 700, fontFamily: 'inherit', cursor: 'pointer', marginBottom: 12 },
 }
 const doarCifre = v => String(v || '').replace(/[^0-9]/g, '').slice(0, 6)
-const rpcSigur = async (client, f, args) => { try { return await client.rpc(f, args) } catch { return { data: null, error: { message: 'retea', code: '' }, status: 0 } } }
-
-// Revocarea unei sesiuni ABANDONATE (best-effort, în fundal): fn_portal_sesiune_inchide (opțional) + signOut local, fiecare cu durată limitată.
-// Nimeni nu așteaptă rezultatul: ecranul a renunțat deja la client; o eroare / un 503 / o cerere agățată nu mai pot ține nimic deschis.
-const cuTermen = (p, ms) => Promise.race([Promise.resolve(p).catch(() => null), new Promise(r => setTimeout(r, ms))])
-async function revoca(c, cuInchide, ms) {
-  if (!c) return
-  if (cuInchide) await cuTermen(rpcSigur(c, 'fn_portal_sesiune_inchide'), ms)
-  await cuTermen((async () => { try { await c.auth.signOut({ scope: 'local' }) } catch { /* clientul e oricum abandonat */ } })(), ms)
-}
+const NECUNOSCUT = Object.freeze({ data: null, error: { message: 'retea', code: '' }, status: 0 })
+// un RPC al sesiunii: respingerea SAU depășirea termenului = necunoscut (status 0), niciodată „agățat” (r2 P2-1)
+const rpcSigur = (client, f, args, ms = 15000) => Promise.race([
+  (async () => { try { return await client.rpc(f, args) } catch { return NECUNOSCUT } })(),
+  new Promise(r => setTimeout(() => r(NECUNOSCUT), ms)),
+])
 
 /**
- * props: creeazaClient (() => client nou al portalului: auth.setSession / auth.signOut / rpc), trimite(corp) -> { tip, date } (edge-ul),
+ * props: creeazaSesiune (() => { client, instaleaza(token), dezafecteaza() -> token }; portalClient.creeazaSesiunePortal),
+ * revocaAcces (token => Promise; portalClient.revocaAccesPortal: inchide + logout, cu termen), trimite(corp) -> { tip, date } (edge-ul),
  * storage (localStorage), cripto (crypto), acum (() => ms, ceasul telefonului), monoton (() => ms, ceasul monoton), codInitial (din adresa QR),
- * laActivat (după o activare reușită, ex. -> /m), smsActiv (calea B; implicit SMS_ACTIV = false), termenRevocareMs (revocarea în fundal).
+ * laActivat (după o activare reușită, ex. -> /m), smsActiv (calea B; implicit SMS_ACTIV = false), termenPornireMs (fiecare RPC al pornirii).
  */
 // ecranul potrivit pentru numele păstrate pe telefon: niciunul -> activare; unul -> PIN-ul lui; mai multe -> lista (telefon comun)
 const ecranPentru = lista => (!lista.length ? { ecran: 'activare', disp: null }
   : lista.length === 1 ? { ecran: 'pin', disp: lista[0].dispozitiv_id } : { ecran: 'lista', disp: null })
 
-export default function PortalIntrare({ creeazaClient, trimite, storage, cripto = globalThis.crypto, acum = () => Date.now(), monoton = ceasMonoton,
-  codInitial = null, laActivat = null, smsActiv = SMS_ACTIV, infoInitial = null, termenRevocareMs = 5000 }) {
+export default function PortalIntrare({ creeazaSesiune, revocaAcces, trimite, storage, cripto = globalThis.crypto, acum = () => Date.now(), monoton = ceasMonoton,
+  codInitial = null, laActivat = null, smsActiv = SMS_ACTIV, infoInitial = null, termenPornireMs = 15000 }) {
   const [stare, setStare] = useState(() => (codInitial ? { ecran: 'activare', disp: null } : ecranPentru(citesteDispozitive(storage).lista)))
   const [dispozitive, setDispozitive] = useState(() => citesteDispozitive(storage))
   const [busy, setBusy] = useState(false)
@@ -76,7 +75,7 @@ export default function PortalIntrare({ creeazaClient, trimite, storage, cripto 
   const [smsCerut, setSmsCerut] = useState(false)
   // intrarea
   const [pin, setPin] = useState('')
-  // { uid, client, termen, termenMonoton, dispozitiv_id, nume } — doar în memorie; client = instanța autentificată a ACESTEI intrări
+  // { uid, portal, termen, termenMonoton, dispozitiv_id, nume } — doar în memorie; portal = sesiunea (client + token) a ACESTEI intrări
   const [sesiune, setSesiune] = useState(null)
   const [, setTic] = useState(0)
 
@@ -85,14 +84,20 @@ export default function PortalIntrare({ creeazaClient, trimite, storage, cripto 
   const cheieRef = useRef(null)       // { cheie, amprenta }: ACEEAȘI cheie la reîncercarea aceleiași activări (L05); intenție nouă = cheie nouă
   const incercariRef = useRef(new Map())   // refuzuri la rând pe dispozitiv (doar pentru mesaj; blocarea o face serverul)
   const sesiuneRef = useRef(null)     // oglinda sincronă a sesiunii (scrisă odată cu starea, nu la randare)
-  const incercareRef = useRef(null)   // clientul intrării în curs (încă neajuns în sesiune): abandonat la demontare
+  const incercareRef = useRef(null)   // sesiunea intrării în curs (încă neajunsă pe ecran): abandonată la demontare
 
   const reciteste = () => { const d = citesteDispozitive(storage); setDispozitive(d); return d }
   const dispCurent = dispozitive.lista.find(x => x.dispozitiv_id === stare.disp) || null
   const mergiLa = (ecran, disp = null) => { setStare({ ecran, disp }); setEroare(null); setPin('') }
   const puneSesiune = s => { sesiuneRef.current = s; setSesiune(s) }
-  // un client care nu (mai) e al ecranului: nu se mai folosește; revocarea rulează în fundal
-  const abandoneaza = (c, cuInchide) => { if (incercareRef.current === c) incercareRef.current = null; void revoca(c, cuInchide, termenRevocareMs) }
+  // o sesiune care nu (mai) e a ecranului: dezafectată SINCRON (tokenul golit), apoi revocată în fundal; nimic nu o mai poate reinstala
+  const abandoneaza = p => {
+    if (!p) return
+    if (incercareRef.current === p) incercareRef.current = null
+    let t = null
+    try { t = p.dezafecteaza() } catch { t = null }
+    if (t && revocaAcces) { try { Promise.resolve(revocaAcces(t)).catch(() => {}) } catch { /* best-effort */ } }
+  }
 
   // ── ieșirea / expirarea: portalul dispare IMEDIAT (înaintea oricărei cereri), clientul autentificat e abandonat; o singură închidere ──
   const inchide = (mesaj) => {
@@ -106,7 +111,7 @@ export default function PortalIntrare({ creeazaClient, trimite, storage, cripto 
     setPin('')
     setEroare(null)
     setInfo(mesaj)
-    abandoneaza(s.client, true)
+    abandoneaza(s.portal)
   }
   const inchideRef = useRef(inchide)
   inchideRef.current = inchide
@@ -118,7 +123,7 @@ export default function PortalIntrare({ creeazaClient, trimite, storage, cripto 
     const verificaLocal = () => { if (aceeasi() && sesiuneExpirata(sesiune, acum(), monoton())) inchideRef.current(MESAJE.EXPIRAT) }
     // doar un refuz cert închide sesiunea; rețeaua căzută = necunoscut (datele oricum nu se încarcă fără server)
     const verificaServer = async () => {
-      const r = await rpcSigur(sesiune.client, 'fn_portal_sesiune_stare')
+      const r = await rpcSigur(sesiune.portal.client, 'fn_portal_sesiune_stare', undefined, termenPornireMs)
       if (aceeasi() && eroareSesiune(r) === 'invalida') inchideRef.current(MESAJE.EXPIRAT)
     }
     // termenul pe ceasul monoton (timerul nu depinde de ora telefonului): la declanșare sesiunea se închide necondiționat
@@ -140,10 +145,10 @@ export default function PortalIntrare({ creeazaClient, trimite, storage, cripto 
     return () => {
       viuRef.current = false
       genRef.current++
-      const s = sesiuneRef.current, c = incercareRef.current
+      const s = sesiuneRef.current, p = incercareRef.current
       sesiuneRef.current = null; incercareRef.current = null
-      if (s) void revoca(s.client, true, termenRevocareMs)
-      if (c) void revoca(c, true, termenRevocareMs)
+      if (s) abandoneaza(s.portal)
+      if (p) abandoneaza(p)
     }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -225,23 +230,22 @@ export default function PortalIntrare({ creeazaClient, trimite, storage, cripto 
       return setEroare(n >= PRAG_INCERCARI ? MESAJE.LOGIN_BLOCAT : MESAJE.LOGIN_REFUZ)
     }
     if (r?.tip !== 'ok' || !sesiuneValida(r.date)) { setBusy(false); return setEroare(r?.tip === 'indisponibil' ? MESAJE.INDISPONIBIL : MESAJE.TEMPORAR) }
-    // sesiunea GoTrue a contului, DOAR în memoria unui client NOU (niciun client nu e refolosit între intrări)
-    const c = creeazaClient()
-    incercareRef.current = c
-    const esec = () => { abandoneaza(c, true); if (actual()) { setBusy(false); setEroare(MESAJE.TEMPORAR) } }
-    let s
-    try { s = await c.auth.setSession({ access_token: r.date.access_token, refresh_token: r.date.refresh_token }) } catch { s = { error: { message: 'retea' } } }
-    if (!actual()) { abandoneaza(c, true); return }
-    const uid = s?.data?.session?.user?.id || null
-    if (s?.error || !uid) return esec()
-    // tichetul leagă sesiunea de portal (o singură dată); rezultatul necunoscut se lămurește întrebând serverul (L05), nu se repetă orb
-    const p = await rpcSigur(c, 'fn_portal_sesiune_porneste', { p_tichet: r.date.tichet })
-    if (!actual()) { abandoneaza(c, true); return }
+    // tokenul de acces al contului, DOAR într-o sesiune NOUĂ (nicio sesiune nu e refolosită între intrări); refresh_token-ul nu se păstrează
+    const uid = subJwt(r.date.access_token)
+    if (!uid) { setBusy(false); return setEroare(MESAJE.TEMPORAR) }
+    const portal = creeazaSesiune()
+    portal.instaleaza(r.date.access_token)
+    incercareRef.current = portal
+    const esec = () => { abandoneaza(portal); if (actual()) { setBusy(false); setEroare(MESAJE.TEMPORAR) } }
+    // tichetul leagă sesiunea de portal (o singură dată); rezultatul necunoscut (inclusiv termen depășit) se lămurește întrebând serverul
+    // (L05), nu se repetă orb; ambele cereri au termen, deci ecranul nu rămâne blocat
+    const p = await rpcSigur(portal.client, 'fn_portal_sesiune_porneste', { p_tichet: r.date.tichet }, termenPornireMs)
+    if (!actual()) { abandoneaza(portal); return }
     let e = eroareSesiune(p)
     if (e === null && p?.data?.ok !== true) e = 'necunoscut'
     if (e === 'necunoscut') {
-      const st = await rpcSigur(c, 'fn_portal_sesiune_stare')
-      if (!actual()) { abandoneaza(c, true); return }
+      const st = await rpcSigur(portal.client, 'fn_portal_sesiune_stare', undefined, termenPornireMs)
+      if (!actual()) { abandoneaza(portal); return }
       const e2 = eroareSesiune(st)
       e = e2 === null && st?.data?.ok === true ? null : (e2 === 'invalida' ? 'invalida' : 'necunoscut')
     }
@@ -249,7 +253,7 @@ export default function PortalIntrare({ creeazaClient, trimite, storage, cripto 
     incercareRef.current = null
     incercariRef.current.delete(d.dispozitiv_id)
     setBusy(false)
-    puneSesiune({ uid, client: c, ...termeneSesiune(tPerete, tMonoton), dispozitiv_id: d.dispozitiv_id, nume: d.nume })
+    puneSesiune({ uid, portal, ...termeneSesiune(tPerete, tMonoton), dispozitiv_id: d.dispozitiv_id, nume: d.nume })
     setStare({ ecran: 'portal', disp: d.dispozitiv_id })
   }
 
@@ -281,7 +285,7 @@ export default function PortalIntrare({ creeazaClient, trimite, storage, cripto 
           <span>{sesiune.nume}</span>
           <span>{`Mai ai ${min} ${min === 1 ? 'minut' : 'minute'}`}</span>
         </div>
-        <PortalAngajat key={sesiune.uid + sesiune.termenMonoton} client={sesiune.client} uid={sesiune.uid} onIesire={() => inchide(MESAJE.IESIT)} />
+        <PortalAngajat key={sesiune.uid + sesiune.termenMonoton} client={sesiune.portal.client} uid={sesiune.uid} onIesire={() => inchide(MESAJE.IESIT)} />
       </div>
     )
   }

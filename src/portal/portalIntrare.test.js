@@ -8,7 +8,7 @@ import {
   STOCARE_DISPOZITIVE, MAX_NUME_PE_TELEFON, citesteDispozitive, salveazaDispozitiv, scoateDispozitiv, stocareDisponibila, areDispozitive, numeAfisate,
   corpActivare, corpLogin, corpSms, clasificaRaspuns, sesiuneValida, activareValida, apelPortalAcces, eroareSesiune, termenSesiune, minuteRamase,
   TTL_SESIUNE_MS, preiaCodDinAdresa, codDinAdresa, uitaCodul, SMS_ACTIV, RE_COD, amprentaActivare, locLiber, termeneSesiune, sesiuneExpirata,
-  minuteRamaseSesiune,
+  minuteRamaseSesiune, subJwt,
 } from './portalIntrareLogica.js'
 
 const citeste = rel => readFileSync(new URL(rel, import.meta.url), 'utf8').replace(/\r/g, '')
@@ -216,6 +216,9 @@ describe('contractul edge-ului portal-acces', () => {
     for (const k of ['access_token', 'refresh_token', 'tichet', 'expira_la']) expect(sesiuneValida({ ...d, [k]: undefined }), k).toBe(false)
     expect(sesiuneValida({ ...d, tichet: 'F'.repeat(64) })).toBe(false)
     expect(sesiuneValida({ ...d, expira_la: 'mâine' })).toBe(false)
+    const b64u = o => Buffer.from(JSON.stringify(o)).toString('base64url')
+    expect(subJwt(`${b64u({ alg: 'HS256' })}.${b64u({ sub: ID1.toUpperCase() })}.x`)).toBe(ID1)
+    for (const t of [null, '', 'a.b', `x.${b64u({ sub: 'nu-e-uuid' })}.y`, `x.${b64u({})}.y`, 'x.!!!.y']) expect(subJwt(t), String(t)).toBe(null)
     expect(activareValida({ dispozitiv_id: ID1 })).toBe(true)
     expect(activareValida({ dispozitiv_id: 'x' })).toBe(false)
   })
@@ -299,7 +302,7 @@ describe('codul din adresa QR', () => {
 // ── statice: sursele ecranului ───────────────────────────────────────────────────────────────────────────────────────────────────
 const NOI = ['./portalIntrareLogica.js', './PortalIntrare.jsx', './PortalPagina.jsx', './portalClient.js']
 const MIG = readFileSync(new URL('../../supabase/migrations/20270306b_portal_f1c_login_conturi.sql', import.meta.url), 'utf8').replace(/\r/g, '')
-const apeluriRpc = cod => [...cod.matchAll(/rpcSigur\([a-z.]+, '([a-z0-9_]+)'(?:, \{([^}]*)\})?\)|\.rpc\(\s*'([a-z0-9_]+)'/g)].map(m => ({ f: m[1] || m[3], chei: m[2] ? [...m[2].matchAll(/(p_[a-z0-9_]+)\s*:/g)].map(x => x[1]) : [] }))
+const apeluriRpc = cod => [...cod.matchAll(/rpcSigur\([a-zA-Z.]+, '([a-z0-9_]+)'(?:, \{([^}]*)\})?|\.rpc\(\s*'([a-z0-9_]+)'/g)].map(m => ({ f: m[1] || m[3], chei: m[2] ? [...m[2].matchAll(/(p_[a-z0-9_]+)\s*:/g)].map(x => x[1]) : [] }))
 
 describe('static: ecranul angajatului', () => {
   for (const f of NOI) {
@@ -322,14 +325,16 @@ describe('static: ecranul angajatului', () => {
     expect([...log.matchAll(/\.setItem\(/g)].length).toBe(2)   // lista + proba de disponibilitate
     expect(log).not.toMatch(/setItem\([^)]*(tichet|access_token|refresh_token|pin)/)
   })
-  it('clientul portalului: sesiunea doar în memorie, fără reîmprospătare automată, fără citire din adresă', () => {
+  it('sesiunea portalului (r2 P1-1): client FĂRĂ modulul Auth (opțiunea accessToken), tokenul într-o singură variabilă, garda comună', () => {
     const c = faraComentarii(citeste('./portalClient.js'))
-    expect(c).toMatch(/persistSession: false, autoRefreshToken: false, detectSessionInUrl: false/)
-    expect(c).toMatch(/storageKey: `sb-portal-angajat-\$\{\+\+nr\}`/)
-    expect(c).toMatch(/optiuniClient\(cheiePublica\)/)
+    expect(c).toMatch(/createClient\(url, cheiePublica, \{ \.\.\.optiuniClient\(cheiePublica\), accessToken: async \(\) => tok \}\)/)
+    expect(c).not.toMatch(/\.auth\.|setSession|persistSession|refresh_token/)
+    expect(c.slice(c.indexOf('dezafecteaza() {'), c.indexOf('dezafecteaza() {') + 120)).toMatch(/const vechi = tok\s+tok = null/)
+    const p = faraComentarii(citeste('./PortalIntrare.jsx'))
+    expect(p).not.toMatch(/\.auth\.|setSession|refresh_token/)
   })
   it('RPC-urile ecranului = funcțiile de sesiune ale rolului teren (EXECUTE în 20270306b), cu parametrii semnăturii', () => {
-    const cod = faraComentarii(citeste('./PortalIntrare.jsx'))
+    const cod = faraComentarii(citeste('./PortalIntrare.jsx')) + faraComentarii(citeste('./portalClient.js'))
     const a = apeluriRpc(cod)
     expect(new Set(a.map(x => x.f))).toEqual(new Set(['fn_portal_sesiune_porneste', 'fn_portal_sesiune_stare', 'fn_portal_sesiune_inchide']))
     expect(a.find(x => x.f === 'fn_portal_sesiune_porneste').chei).toEqual(['p_tichet'])
@@ -337,30 +342,34 @@ describe('static: ecranul angajatului', () => {
     expect(MIG).toMatch(/CREATE FUNCTION public\.fn_portal_sesiune_inchide\(\)/)
     expect(MIG).toMatch(/CREATE FUNCTION public\.fn_portal_sesiune_stare\(\)/)
     expect(MIG).toMatch(/GRANT EXECUTE ON FUNCTION public\.fn_portal_sesiune_porneste\(text\), public\.fn_portal_sesiune_inchide\(\), public\.fn_portal_sesiune_stare\(\) TO teren;/)
-    // orice .rpc( din fișier trece prin forma recunoscută (nimic ascuns)
-    expect([...cod.matchAll(/\.rpc\(/g)].length).toBe(1)   // doar în rpcSigur
-    expect([...cod.matchAll(/rpcSigur\([a-z.]+, '/g)].length).toBe(a.length)
+    // orice .rpc( din fișiere trece prin forma recunoscută (nimic ascuns): rpcSigur în ecran + apelul revocării din portalClient
+    expect([...cod.matchAll(/\.rpc\(/g)].length).toBe(2)
+    expect([...cod.matchAll(/rpcSigur\([a-zA-Z.]+, '/g)].length + [...cod.matchAll(/\.rpc\('/g)].length).toBe(a.length)
   })
-  it('ordinea la intrare: client NOU -> setSession -> fn_portal_sesiune_porneste -> abia apoi ecranul portalului', () => {
+  it('ordinea la intrare: sesiune NOUĂ -> token instalat -> fn_portal_sesiune_porneste (cu termen) -> abia apoi ecranul portalului', () => {
     const cod = faraComentarii(citeste('./PortalIntrare.jsx'))
-    const iNou = cod.indexOf('const c = creeazaClient()')
-    const iSet = cod.indexOf('c.auth.setSession(')
-    const iPorn = cod.indexOf("rpcSigur(c, 'fn_portal_sesiune_porneste'")
+    const iNou = cod.indexOf('const portal = creeazaSesiune()')
+    const iSet = cod.indexOf('portal.instaleaza(r.date.access_token)')
+    const iPorn = cod.indexOf("rpcSigur(portal.client, 'fn_portal_sesiune_porneste', { p_tichet: r.date.tichet }, termenPornireMs)")
     const iPortal = cod.indexOf("setStare({ ecran: 'portal'")
     expect(iNou).toBeGreaterThan(0)
     expect(iSet).toBeGreaterThan(iNou)
     expect(iPorn).toBeGreaterThan(iSet)
     expect(iPortal).toBeGreaterThan(iPorn)
-    // r1 P1-1: la ieșire / expirare portalul dispare ÎNAINTEA oricărei cereri; revocarea (inchide + signOut local) rulează în fundal, cu termen
+    // r1 P1-1 / r2 P1-1: la ieșire / expirare portalul dispare și sesiunea e dezafectată SINCRON (fără await), revocarea după, în fundal
     const inch = cod.slice(cod.indexOf('const inchide = (mesaj) => {'), cod.indexOf('const inchideRef'))
     expect(inch).not.toMatch(/await/)
-    expect(inch.indexOf('puneSesiune(null)')).toBeLessThan(inch.indexOf('abandoneaza(s.client, true)'))
-    const rev = cod.slice(cod.indexOf('async function revoca('), cod.indexOf('async function revoca(') + 400)
-    expect(rev.indexOf("rpcSigur(c, 'fn_portal_sesiune_inchide')")).toBeLessThan(rev.indexOf("c.auth.signOut({ scope: 'local' })"))
-    expect(rev).toMatch(/cuTermen\(/)
-    expect(cod).not.toMatch(/signOut\(\)/)
-    // r1 P1-2: niciun client păstrat între intrări (nici prop `client`)
-    expect(cod).not.toMatch(/\{ client,|client=\{client\}/)
+    expect(inch.indexOf('puneSesiune(null)')).toBeLessThan(inch.indexOf('abandoneaza(s.portal)'))
+    const ab = cod.slice(cod.indexOf('const abandoneaza = p => {'), cod.indexOf('const inchide = (mesaj) => {'))
+    expect(ab).not.toMatch(/await/)
+    expect(ab.indexOf('p.dezafecteaza()')).toBeLessThan(ab.indexOf('revocaAcces(t)'))
+    // r2 P2-1: fiecare RPC al sesiunii are termen (Promise.race cu NECUNOSCUT)
+    expect(cod).toMatch(/const rpcSigur = \(client, f, args, ms = 15000\) => Promise\.race\(\[/)
+    // revocarea (portalClient): inchide apoi logout, fiecare cu termen
+    const pc = faraComentarii(citeste('./portalClient.js'))
+    const rev = pc.slice(pc.indexOf('export async function revocaAccesPortal('))
+    expect(rev.indexOf("tmp.client.rpc('fn_portal_sesiune_inchide')")).toBeLessThan(rev.indexOf('/auth/v1/logout?scope=local'))
+    expect([...rev.matchAll(/cuTermen\(/g)].length).toBe(2)
   })
   it('SMS (calea B) oprit în ecran până la „da” separat', () => {
     expect(SMS_ACTIV).toBe(false)

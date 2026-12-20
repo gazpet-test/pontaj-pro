@@ -12,7 +12,7 @@ care nu are deja un angajat activat pe telefon (adică nimănui); `/m` cu sesiun
 | Fișier | Ce face |
 |---|---|
 | `src/portal/portalIntrareLogica.js` (nou) | Logica pură: numele / telefonul / forma codului / PIN slab fără fișă (aceleași reguli ca SQL), cheia de dispozitiv (CSPRNG), dispozitivele de pe telefon (localStorage), corpurile cererilor, clasificarea răspunsului edge, apelul edge (fetch), erorile de sesiune, termenul de 15 minute, codul din adresa QR, textele ecranului. |
-| `src/portal/portalClient.js` (nou) | Fabrica clientului Supabase AL PORTALULUI (un client NOU la fiecare intrare, abandonat la ieșire), separat de cel ERP: sesiunea doar în memorie (`persistSession: false`), fără reîmprospătare automată, fără citire din adresă, cheie de stocare proprie, aceeași gardă de cereri ca ERP-ul. |
+| `src/portal/portalClient.js` (nou) | Sesiunea AL PORTALULUI (una NOUĂ la fiecare intrare), separată de clientul ERP: supabase-js cu opțiunea `accessToken` (fără modulul Auth), tokenul de acces într-o singură variabilă golită sincron la dezafectare; revocarea (inchide + logout, cu termen); aceeași gardă de cereri ca ERP-ul. |
 | `src/portal/PortalIntrare.jsx` (nou) | Ecranele: activare (C; B ascunsă), „Cine intră?” (telefon comun), PIN, portalul (PortalAngajat din F1b) cu minutele rămase; monitorul sesiunii; ieșirea. |
 | `src/portal/PortalPagina.jsx` (nou) | Ambalajul cu dependențele reale (client, edge, localStorage, codul din QR). |
 | `src/App.jsx` | `RutaMobil` (`/m`) și `RutaPortal` (`/portal`, public). |
@@ -37,15 +37,17 @@ mesajul lor (serverul le dă doar după un cod valid); `temporar` / rețea: „N
 
 **Intrare (la fiecare deschidere)**: un singur nume pe telefon -> direct PIN; mai multe -> „Cine intră?” (doar numele; fără cheie / PIN / id).
 `POST {actiune:'login', dispozitiv_id, cheie, nume, pin}` -> la `ok` (formă verificată: tokenuri nevide, tichet hex64, `expira_la` validă):
-`setSession` în clientul portalului (memorie) -> `fn_portal_sesiune_porneste(p_tichet)` -> abia apoi PortalAngajat. Rezultat necunoscut la pornire
-= întrebare `fn_portal_sesiune_stare` (tichetul e de unică folosință: nu se retrimite orb); refuz cert sau necunoscut -> `signOut({scope:'local'})`.
+tokenul de acces instalat într-o sesiune NOUĂ a portalului (memorie; `refresh_token` aruncat) -> `fn_portal_sesiune_porneste(p_tichet)` (cu termen)
+-> abia apoi PortalAngajat. Rezultat necunoscut la pornire = întrebare `fn_portal_sesiune_stare` (tichetul e de unică folosință: nu se retrimite
+orb); refuz cert sau necunoscut -> sesiunea dezafectată sincron + revocată în fundal (inchide + logout GoTrue `scope=local`).
 Refuzul: „PIN greșit sau acces oprit…”; după 5 refuzuri la rând pe același dispozitiv: „Prea multe încercări…” (blocarea o face serverul).
 
 **Sesiunea de 15 minute**: termenul local = ora telefonului la trimiterea PIN-ului + 15 min (diferență, nu oră absolută: serverul pornește cele 15
 minute după primire, deci termenul local nu-l depășește pe al serverului; ceasul greșit al telefonului nu contează); verificare locală la 30 s, la
 expirarea exactă (setTimeout) și la revenirea în pagină (`visibilitychange`); verificarea serverului (`fn_portal_sesiune_stare`) la 60 s: doar un
-refuz cert (42501 / 401 / 403 / FARA_SESIUNE) închide, rețeaua căzută = necunoscut. Expirarea / „Ieșire” = `fn_portal_sesiune_inchide` +
-`signOut({scope:'local'})` -> PIN pe același nume. Reîncărcarea paginii = PIN din nou (sesiunea nu e nicăieri în afara memoriei).
+refuz cert (42501 / 401 / 403 / FARA_SESIUNE) închide, rețeaua căzută = necunoscut. Expirarea / „Ieșire” = portalul dispare și tokenul e golit
+imediat, apoi revocarea în fundal (`fn_portal_sesiune_inchide` + logout `scope=local`, cu termen) -> PIN pe același nume. Reîncărcarea paginii =
+PIN din nou (sesiunea nu e nicăieri în afara memoriei).
 
 **Rutare**: `/m` CU sesiune ERP = neschimbat (`ProtectedRoute` + `AppMobilManageri`); `/m` FĂRĂ sesiune ERP și cu un angajat activat pe telefon =
 ecranul portalului; fără sesiune și fără angajat = `/login` (ca azi); `/portal` = public, merge mereu (și pe un telefon pe care e logat un cont ERP).
@@ -56,9 +58,10 @@ Nicio cheie de modul nouă, niciun `user_module_access`, `ProtectedRoute` neatin
 | Ce | Rezultat |
 |---|---|
 | `src/portal/portalIntrare.test.js` (logică + statice) | 41 / 41 |
-| `src/portal/PortalIntrare.dom.test.jsx` (jsdom 24, ecranul real: activare corp exact, refuz uniform, aceeași cheie la reîncercare, cheie nouă la cod nou, pin_slab / maxim / edge oprit, validări fără trimitere, cod numeric valid, omonimi + plafon, cod din QR, intrare pe client nou setSession -> porneste -> portal, 5 refuzuri, temporar, tichet refuzat, pornire necunoscută lămurită, expirare cu ceas fals, ceas dat înapoi, verificarea serverului la revenire și la minut, ieșire, revocare agățată, logout 503, demontare în timpul pornirii, telefon comun + scoaterea unui nume, calea B; consola spionată: niciun PIN / cheie / tichet / token / id) | 22 / 22 |
-| Fișierele atinse (concediiF1b, hrConturiLogica, portalAcces edge, PortalFormulare, HrConturiPortal, UscareMobil, devizTinte + cele două de mai sus) | 241 / 241 |
-| Suita completă vitest (cu jsdom, pe r1) | 12.612 trec, 9 sărite; 1 fișier pică DOAR local: `scripts/noduri_cuplare_import_sql.test.js` (shebang + CRLF pe Windows, cunoscut, trece pe CI) |
+| `src/portal/portalClient.test.js` (SDK-ul real, transport fals: token golit, fără modul Auth, revocare 503 / agățată) | 6 / 6 |
+| `src/portal/PortalIntrare.dom.test.jsx` (jsdom 24, ecranul real: activare corp exact, refuz uniform, aceeași cheie la reîncercare, cheie nouă la cod nou, pin_slab / maxim / edge oprit, validări fără trimitere, cod numeric valid, omonimi + plafon, cod din QR, intrare pe client nou setSession -> porneste -> portal, 5 refuzuri, temporar, tichet refuzat, pornire necunoscută lămurită, expirare cu ceas fals, ceas dat înapoi, verificarea serverului la revenire și la minut, ieșire, revocare agățată, revocare 503, demontare în timpul pornirii, pornire agățată, telefon comun + scoaterea unui nume, calea B; consola spionată: niciun PIN / cheie / tichet / token / id) | 23 / 23 |
+| Fișierele atinse (concediiF1b, hrConturiLogica, portalAcces edge, PortalFormulare, HrConturiPortal, UscareMobil, devizTinte + cele trei de mai sus) | 248 / 248 |
+| Suita completă vitest (cu jsdom, pe r2) | 12.623 trec, 9 sărite; 1 fișier pică DOAR local: `scripts/noduri_cuplare_import_sql.test.js` (shebang + CRLF pe Windows, cunoscut, trece pe CI) |
 | Paritatea PGlite 17.5 (funcțiile luate VERBATIM din 20270306b) | 11 OK / 0 NU: toate 1.000.000 de PIN-uri (+ forme greșite), 20.028 de nume, 20.020 de telefoane, 30.018 coduri (forma + normalizarea), validatorul efectiv al ecranului pe 35.018 coduri, expresia codului identică, forma cheii (64 hex) acceptată de server |
 | Mutanții parității (`scripts/pglite/test_portal_f1d_mutanti.cjs`) | 7 / 7 prinși, fiecare pe linia lui (PIN aabbcc, trecerea 9 -> 0, 0040, sedila, un cuvânt, validatorul, litera I) |
 | `npx vite build` | OK |
@@ -114,6 +117,8 @@ PILOT_PLAN (contul de test teren), după publicarea edge-ului și activarea hook
 |---|---|---|
 | r1 | NO-GO (0 / 2 / 4) | P1: ieșirea / expirarea așteptau rețeaua înainte să ascundă portalul; `signOut` local eșuat (503) lăsa sesiunea în client, iar demontarea în timpul pornirii nu curăța. P2: ceasul dat înapoi prelungea afișarea + la revenire nu se întreba serverul; coduri HR numai din cifre refuzate local; omonimii de pe același telefon se suprascriau și plafonul elimina tacit; după „cere cod nou” se refolosea cheia deja înregistrată. Deciziile D1, D2, D3, D5, D6 acceptate; D4 = limitare acceptată |
 
+| r2 | NO-GO (0 / 1 / 1) | r1: P1-1, P2-3..P2-6 închise; P1-2 parțial. P1: clientul abandonat păstra în SDK (modulul Auth, ascultător visibilitychange) sesiunea după un logout 503. P2: pornirea (`setSession` / `_porneste` / `_stare`) fără termen putea bloca ecranul PIN |
+
 Brief-urile și răspunsurile: `paw-data/brief/rocky_f1d_jak_r1..rN.md`, `paw-data/out/rocky_f1d_jak_r1..rN.log`.
 
 ## 7. Corecțiile r1 (runda 2)
@@ -135,3 +140,23 @@ Brief-urile și răspunsurile: `paw-data/brief/rocky_f1d_jak_r1..rN.md`, `paw-da
   plafonul de 10 nume se verifică ÎNAINTEA trimiterii (nu se consumă codul), mesaj clar.
 - P2-6: cheia e legată de intenție (amprenta nume + cod + telefon, normalizate): aceeași activare reîncercată = aceeași cheie (L05); cod nou / alt
   nume = cheie nouă. Test: necunoscut -> același cod (aceeași cheie) -> cod nou (cheie nouă) -> alt nume (cheie nouă).
+
+## 8. Corecțiile r2 (runda 3)
+
+- P1-1 (sesiunea rămasă în SDK): **clientul portalului nu mai folosește modulul Auth al SDK-ului**. `creeazaSesiunePortal()` creează clientul cu
+  opțiunea `accessToken` a supabase-js (fără GoTrueClient: fără sesiune internă, ascultători, reîmprospătare sau stocare); tokenul de acces stă
+  într-o singură variabilă, citită la fiecare cerere. `dezafecteaza()` o golește SINCRON și întoarce tokenul doar pentru revocare; după asta,
+  cererile clientului pleacă fără token de utilizator, iar garda comună le oprește pe loc (401 FARA_SESIUNE, nimic trimis); realtime își
+  recitește tokenul (nul) din aceeași variabilă, iar clientul e creat cu tokenul nul (inițializarea SDK-ului nu primește o copie). Revocarea
+  (`revocaAccesPortal`): `fn_portal_sesiune_inchide` printr-o instanță temporară dezafectată imediat + logout GoTrue `scope=local`, fiecare cu termen.
+  `refresh_token` nu se mai păstrează nicăieri (nu e nevoie: sesiunea de date are 15 minute, tokenul de acces GoTrue trăiește mai mult).
+  Teste cu **SDK-ul real** (`src/portal/portalClient.test.js`, transport fals): cerere cu token -> dezafectare -> nimic nu mai pleacă,
+  `supabase.auth` nu există, realtime fără token, o sesiune nu vede tokenul alteia, revocarea se termină la 503 și la cereri agățate. Teste
+  de ecran: tokenul golit înaintea revocării, revocare 503 / agățată, demontare în timpul pornirii (golire sincronă, răspunsul întârziat nu
+  reinstalează nimic).
+- P2-1 (pornirea agățată): fiecare RPC al sesiunii (`_porneste`, `_stare` la reconciliere și în monitor) are termen (15 s): depășirea = necunoscut
+  -> reconcilierea, apoi „încearcă din nou”, ecranul reactivat, sesiunea abandonată; tichetul nu se retrimite. Test cu promisiuni care nu se
+  termină + răspunsul întârziat ignorat.
+- Deviație nouă (de confirmat): brief-ul cerea `supabase.auth.setSession` în memorie; din motivul P1-1, sesiunea folosește opțiunea `accessToken`
+  (același efect: doar în memorie, dar ștergerea e sincronă și sigură). Dacă expirarea JWT GoTrue din proiect e sub 15 minute, sesiunea se termină
+  mai devreme (serverul refuză, ecranul cere PIN-ul).

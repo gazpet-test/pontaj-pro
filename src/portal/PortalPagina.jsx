@@ -6,7 +6,7 @@ import { useState } from 'react'
 import { useLocation } from 'react-router-dom'
 import { G } from './portalStil.js'
 import PortalIntrare from './PortalIntrare.jsx'
-import { creeazaClientPortal, urlPortalAcces, cheiePublica } from './portalClient.js'
+import { creeazaSesiunePortal, revocaAccesPortal, urlPortalAcces, cheiePublica } from './portalClient.js'
 import { apelPortalAcces, codDinAdresa, MESAJE } from './portalIntrareLogica.js'
 
 const stocareTelefon = () => { try { return globalThis.localStorage || null } catch { return null } }
@@ -18,7 +18,7 @@ export default function PortalPagina({ dupaActivare = null }) {
   const trimite = corp => apelPortalAcces(corp, { url: urlPortalAcces(), cheiePublica: cheiePublica() })
   return (
     <div style={{ minHeight: '100vh', background: G.bg, padding: '20px 16px', maxWidth: 520, margin: '0 auto', fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif' }}>
-      <PortalIntrare creeazaClient={creeazaClientPortal} trimite={trimite} storage={storage} codInitial={cod} laActivat={dupaActivare}
+      <PortalIntrare creeazaSesiune={creeazaSesiunePortal} revocaAcces={revocaAccesPortal} trimite={trimite} storage={storage} codInitial={cod} laActivat={dupaActivare}
         infoInitial={loc.state?.portalActivat === true ? MESAJE.ACTIVAT : null} />
     </div>
   )
