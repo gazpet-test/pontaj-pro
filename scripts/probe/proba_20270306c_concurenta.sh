@@ -11,6 +11,8 @@
 #     → eroare 55P03 imediată (sub 3 s), nu deadlock; legarea iese 0.
 # (d) (r1 P1-3) două importuri (upsert) ale ACELEIAȘI zile pentru T1, cu conținut diferit: al doilea așteaptă advisory-ul (tracker, zi) → la
 #     final o singură primire curentă („legat”, conținutul celui de-al doilea), cealaltă „inlocuita”; telemetria = același conținut.
+# (e) (r3 P1-1) sesiunea U blochează rândul lui T1 (FOR UPDATE), apoi un upsert al aceleiași zile ia advisory-ul (tracker, zi) și așteaptă rândul;
+#     U face UPDATE-ul → poarta ia advisory-ul FĂRĂ așteptare → U pică imediat (55P03 / EVOGPS_ZI_OCUPATA), upsert-ul trece; fără deadlock.
 # La final: curățenie (legăturile, primirile, trackerele și telemetria probei, activele probei); jurnalul în <dir_jurnal>.
 # Utilizare: scripts/probe/proba_20270306c_concurenta.sh <dir_jurnal>  (din rădăcina repo-ului; clona = 127.0.0.1:5434; psql în PATH)
 set -u
@@ -119,6 +121,27 @@ verif "$d1/$d2" "0/0" "(d) ambele importuri au ieșit fără eroare"
 verif "$($Q -c "SELECT string_agg(p.stare || '=' || ((p.randul ->> 'total_km_zi')::numeric)::int, ',' ORDER BY p.stare) FROM public.logistica_evogps_primiri p JOIN public.logistica_evogps_trackere k ON k.id = p.tracker_id WHERE k.nume = 'PROBA-EVO-T1' AND p.data = (now() AT TIME ZONE 'Europe/Bucharest')::date - 2")" \
   "inlocuita=41,legat=42" "(d) o singură versiune curentă a zilei (a doua), prima înlocuită"
 verif "$($Q -c "SELECT total_km_zi::int FROM public.logistica_telemetrie_zilnica WHERE asset_id = 900971 AND sursa = 'evogps' AND data = (now() AT TIME ZONE 'Europe/Bucharest')::date - 2")" "42" "(d) telemetria = versiunea curentă din jurnal"
+
+# (e) UPDATE direct cu rândul blocat înainte ↔ upsert al aceleiași zile: advisory fără așteptare
+log "(e) rând T1 blocat + upsert concurent al aceleiași zile ↔ UPDATE direct"
+RID=$($Q -c "SELECT id FROM public.logistica_telemetrie_zilnica WHERE asset_id = 900971 AND sursa = 'evogps' AND data = (now() AT TIME ZONE 'Europe/Bucharest')::date - 2")
+PGAPPNAME=proba_evo_e1 $Q >"$J/e1.out" 2>&1 <<SQL &
+BEGIN; SET LOCAL ROLE service_role;
+SELECT id FROM public.logistica_telemetrie_zilnica WHERE id = $RID FOR UPDATE;
+SELECT pg_sleep(2);
+UPDATE public.logistica_telemetrie_zilnica SET total_km_zi = 43 WHERE id = $RID;
+COMMIT;
+SQL
+E1=$!
+asteapta_app proba_evo_e1 "query LIKE '%pg_sleep%'" || { log "NU  sesiunea U nu a ajuns la pg_sleep"; esec=1; }
+PGAPPNAME=proba_evo_e2 $Q >>"$LOG" 2>&1 <<SQL &
+BEGIN; SET LOCAL ROLE service_role; $(ups 44) COMMIT;
+SQL
+E2=$!
+if asteapta_app proba_evo_e2 "wait_event_type = 'Lock'"; then log "OK  upsert-ul așteaptă rândul blocat de U (are deja advisory-ul)"; else log "NU  upsert-ul NU a așteptat"; esec=1; fi
+wait $E1; e1=$?; cat "$J/e1.out" >> "$LOG"; wait $E2; e2=$?
+verif "$([ $e1 -ne 0 ] && grep -q -e 'EVOGPS_ZI_OCUPATA' -e '55P03' "$J/e1.out" && echo ocupat || echo altceva)/$e2" "ocupat/0" "(e) UPDATE-ul pică imediat (zi ocupată), upsert-ul trece; fără deadlock"
+verif "$($Q -c "SELECT total_km_zi::int FROM public.logistica_telemetrie_zilnica WHERE id = $RID")" "44" "(e) telemetria = upsert-ul"
 
 curata
 verif "$($Q -c "SELECT count(*) FROM public.logistica_evogps_trackere WHERE nume LIKE 'PROBA-EVO-%'")/$($Q -c 'SELECT count(*) FROM public.logistica_active WHERE id BETWEEN 900971 AND 900973')" "0/0" "curățenie"

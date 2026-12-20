@@ -26,10 +26,13 @@ aproximativ: număr de înmatriculare „prefix”, potrivire „fuzzy” pe mar
    (aceeași regulă ca politicile ei INSERT / UPDATE: owner / superadmin / admin_logistica; funcția de mail și RPC-urile migrării trec), ca un
    cont fără drept să nu poată lăsa nici măcar o primire „de legat”.
 4. **Jurnalul primirilor** (`logistica_evogps_primiri`): fiecare zi primită (tracker + zi + conținut). Același conținut retrimis = aceeași primire;
-   o versiune nouă a zilei o înlocuiește pe cea veche (ca la upsert). Stări: `legat`, `de_legat`, `inlocuita`, `nume_dublu`, `fara_nume`.
+   o versiune nouă a zilei o înlocuiește pe cea veche (ca la upsert). Stări: `legat`, `nescrisa`, `de_legat`, `inlocuita`, `nume_dublu`,
+   `fara_nume`. „Legat” îl pune doar un trigger AFTER, care rulează numai dacă rândul chiar s-a scris în telemetrie; o scriere oprită (ex.
+   `ON CONFLICT DO NOTHING`) rămâne „nescrisa”, iar versiunea curentă rămâne cea din telemetrie.
    Două importuri concurente ale aceleiași zile se serializează (lock pe tracker + zi), deci rămâne o singură versiune curentă. Un UPDATE direct
-   pe un rând legat devine versiunea curentă în jurnal (o relegare ulterioară reia corectura); UPDATE-ul ia jurnalul fără așteptare (dacă o
-   legare e în curs: eroare imediată, se reîncearcă — fără blocaj circular).
+   pe un rând legat devine versiunea curentă în jurnal (o relegare ulterioară reia corectura); ziua și trackerul unui rând nu se schimbă prin
+   UPDATE. UPDATE-ul ia jurnalul și lock-ul zilei fără așteptare (dacă o legare sau un import al aceleiași zile e în curs: eroare imediată, se
+   reîncearcă — fără blocaj circular).
 5. **Nume comun**: două conținute diferite ale aceleiași zile pentru același nume, în același import (sau, în istoricul de dinaintea porții, pe
    utilaje diferite) = mai multe trackere cu același nume. Rândurile scrise prin poartă (relegări, corecturi) nu sunt dovadă de nume comun. Ziua se marchează `nume_dublu` și nu contează; legarea pe o perioadă cu asemenea zile e refuzată. Soluția e în
    EvoGPS: nume unic pe tracker (ex. cu numărul de inventar).
