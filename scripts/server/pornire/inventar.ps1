@@ -3,7 +3,7 @@
 # nu citeste continutul secretelor (doar existenta / numele fisierelor).
 # Liniile de comanda si titlurile sunt mascate (tokenuri, chei, emailuri, siruri lungi).
 # Iesire: JSON pe stdout (sau -Iesire <fisier.json>).
-param([string]$Iesire = '')
+param([string]$Iesire = '', [switch]$CuTitluri)
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 
@@ -51,9 +51,14 @@ $procese = foreach ($p in $toate) {
 $r.procese = @($procese)
 
 # --- porturi in ascultare ---
-$r.porturi = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Sort-Object LocalPort -Unique | ForEach-Object {
-  $pp = $dupaPid[[int]$_.OwningProcess]
-  [ordered]@{ port = $_.LocalPort; doar_local = ($_.LocalAddress -in @('127.0.0.1', '::1')); proces = if ($pp) { $pp.Name } else { "pid $($_.OwningProcess)" }; pid = [int]$_.OwningProcess }
+# r2 (Jakarinos r1): "doar_local" calculat peste TOTI ascultatorii portului (un port poate asculta si pe loopback si pe alta interfata)
+$r.porturi = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Group-Object LocalPort | Sort-Object { [int]$_.Name } | ForEach-Object {
+  $g = @($_.Group)
+  [ordered]@{
+    port = [int]$_.Name
+    doar_local = (@($g | Where-Object { @('127.0.0.1', '::1') -notcontains [string]$_.LocalAddress }).Count -eq 0)
+    procese = @($g | ForEach-Object { $pp = $dupaPid[[int]$_.OwningProcess]; if ($pp) { "$($pp.Name) ($($_.OwningProcess))" } else { "pid $($_.OwningProcess)" } } | Select-Object -Unique)
+  }
 })
 
 # --- Edge CDP: taburi (doar origine + titlu mascat), fara navigare ---
@@ -69,9 +74,11 @@ $r.edge_cdp = @(foreach ($port in 9222, 9223, 9333, 9334, 9335, 9336) {
     port = $port; browser = $v.Browser; pid = [int]$ownerPid; profil = $profil
     pornit = if ($op -and $op.CreationDate) { $op.CreationDate.ToString('yyyy-MM-dd HH:mm') } else { '' }
     taburi = @($l | Where-Object { $_.type -eq 'page' } | ForEach-Object {
-      $u = $_.url; $baza = $u
-      try { $uu = [Uri]$u; if ($uu.Scheme -in 'http', 'https') { $baza = $uu.GetLeftPart('Authority') + ($uu.AbsolutePath -replace '^(/[^/]*).*', '$1') } else { $baza = ($u -split '\?')[0] } } catch {}
-      $tit = Mascheaza ([string]$_.title); if ($tit.Length -gt 70) { $tit = $tit.Substring(0, 70) + '...' }
+      # r2: http(s) -> origine + primul segment de cale; alte scheme -> doar schema; titlul doar cu -CuTitluri (implicit omis)
+      $u = [string]$_.url; $baza = '<url necitibil>'
+      try { $uu = [Uri]$u; if ($uu.Scheme -in 'http', 'https') { $baza = $uu.GetLeftPart('Authority') + ($uu.AbsolutePath -replace '^(/[^/]*).*', '$1') } else { $baza = $uu.Scheme + ':' } } catch {}
+      $tit = '<omis>'
+      if ($CuTitluri) { $tit = Mascheaza ([string]$_.title); if ($tit.Length -gt 70) { $tit = $tit.Substring(0, 70) + '...' } }
       [ordered]@{ url = $baza; titlu = $tit }
     })
   }
@@ -130,7 +137,13 @@ $r.unelte = @(foreach ($u in 'claude', 'node', 'npm', 'python', 'python3', 'py',
 })
 
 # --- autologon / actualizari / alimentare (fara parola: doar daca exista valoarea) ---
-$wl = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -ErrorAction SilentlyContinue
+# r2 (Jakarinos r1): din Winlogon se citesc DOAR valorile numite + LISTA numelor (existenta DefaultPassword), niciodata datele ei
+$wk = Get-Item -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -ErrorAction SilentlyContinue
+$wl = [pscustomobject]@{
+  AutoAdminLogon = if ($wk) { $wk.GetValue('AutoAdminLogon', '') } else { '' }
+  DefaultUserName = if ($wk) { $wk.GetValue('DefaultUserName', '') } else { '' }
+  PSObject_Nume = if ($wk) { @($wk.GetValueNames()) } else { @() }
+}
 $au = Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' -ErrorAction SilentlyContinue
 $wu = Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' -ErrorAction SilentlyContinue
 $ux = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings' -ErrorAction SilentlyContinue
@@ -138,7 +151,7 @@ $ra = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\Winlo
 $r.pornire_windows = [ordered]@{
   autologon = [string]$wl.AutoAdminLogon
   autologon_utilizator_setat = [bool]$wl.DefaultUserName
-  autologon_parola_in_registry = [bool]($wl.PSObject.Properties.Name -contains 'DefaultPassword')
+  autologon_parola_in_registry = [bool]($wl.PSObject_Nume -contains 'DefaultPassword')
   autologon_lsa = 'necitit (secret LSA)'
   repornire_aplicatii_la_logare = [string]$ra.RestartApps
   wu_politica_AUOptions = [string]$au.AUOptions

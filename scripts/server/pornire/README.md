@@ -8,30 +8,50 @@ Inventarul complet (ce rulează, ce pornește singur, ce nu) și fișele de secu
 
 | fișier | rol |
 |---|---|
-| `pornire_lib.ps1` | funcțiile comune: citirea și validarea configurației, evaluarea fiecărei componente (o singură definiție pentru „pornit”), decizii pure testate |
+| `pornire_lib.ps1` | funcțiile comune: citirea și validarea strictă a configurației, evaluarea fiecărei componente (`Get-StareSigura`: o singură definiție pentru „pornit”), decizii pure testate |
 | `porneste_tot.ps1` | pornirea **idempotentă**: pornește doar ce lipsește, în ordinea din configurație; `-Simulare` = doar spune ce ar face |
-| `verifica_pornire.ps1` | **doar citire**: OK / LIPSA / AVERTISMENT / INFO pe fiecare componentă; `-Json` pentru alte scripturi |
+| `verifica_pornire.ps1` | **doar citire**: OK / LIPSA / NECUNOSCUT pe fiecare componentă; `-Json` pentru alte scripturi |
+| `blocheaza_ecran.ps1` | blochează sesiunea imediat după logarea automată și **verifică** blocarea (sarcină separată de pornire) |
+| `inventar.ps1` | **doar citire**: inventarul complet (procese relevante, porturi, taburile Edge CDP ca origine, sarcini programate, servicii, pornire automată, programe instalate, unelte, dosare, existența secretelor fără conținut) în JSON. Se rulează la cerere sau lunar, iar diferențele față de registru se explică (program nou = rând nou în registru) |
 | `componente.exemplu.json` | șablonul configurației (fără id-uri reale); copia reală `componente.json` stă doar pe server |
-| `inventar.ps1` | **doar citire**: inventarul complet (procese relevante, porturi, taburile Edge CDP ca origine + titlu mascat, sarcini programate, servicii, pornire automată, programe instalate, unelte, dosare, existența secretelor fără conținut) în JSON. Se rulează la cerere sau lunar, iar diferențele față de registru se explică (program nou = rând nou în registru) |
-| `teste_pornire.ps1` + `test_fals_cdp.mjs` | testele (funcții pure, server CDP **fals**, componente inexistente); nu pornesc nimic real |
+| `teste_pornire.ps1` + `test_fals_cdp.mjs` | testele (funcții pure, sonde și acțiuni înlocuite, server CDP **fals**, procese separate pe componente inexistente); nu pornesc nimic real |
+
+## Stările
+
+- **OK**: verificat și utilizabil.
+- **LIPSA**: verificat că lipsește sau că e într-o stare care îl face neutilizabil (ex. două taburi Gemini, portul ocupat de alt proces).
+- **NECUNOSCUT**: nu s-a putut verifica (sondă eșuată, timeout, linie de comandă necitibilă). **Nu e OK.**
+
+Starea totală se calculează doar pe componentele obligatorii:
+- `LIPSA` (ieșire 1) dacă există o lipsă confirmată;
+- altfel `NECUNOSCUT` (ieșire 2) dacă ceva nu s-a putut verifica;
+- altfel `OK` (ieșire 0).
+
+Componentele opționale apar în raport, dar nu schimbă rezultatul. O eroare a scriptului sau o configurație invalidă dă tot ieșirea 2.
 
 ## Ce face `porneste_tot.ps1`
 
-Pentru fiecare componentă din `componente.json`, în ordine:
+Pentru fiecare componentă din `componente.json`, în ordine, pe o stare **recitită** imediat înaintea fiecărei acțiuni:
 
 1. **rețea**: așteaptă (cel mult `asteptare_max_s`) o conexiune spre țintele din listă;
 2. **servicii** (ex. VPN-ul): doar verifică; pornirea unui serviciu cere drepturi de administrator, așa că scriptul nu o face;
 3. **Edge cu CDP** (câte unul pe profil și port):
-   - portul nu ascultă și profilul nu e deschis → pornește Edge cu profilul lui, portul legat doar de `127.0.0.1` și primul tab obligatoriu;
-   - profilul e deschis fără CDP → **nu** pornește încă o dată (Edge ar deschide o fereastră nouă în instanța existentă); așteaptă cel mult 60 s, în caz că tocmai pornește, apoi raportează „de rezolvat de un om”;
-   - portul e ascultat de alt proces sau în afara loopback → refuz, nimic pornit;
-   - taburi lipsă → le deschide ca **taburi noi** (`PUT /json/new`). Taburile existente nu sunt atinse, reîncărcate sau închise. Deschide doar după ce lista de taburi s-a stabilizat (două citiri identice la 3 s și nicio pagină care se mai încarcă) și doar dacă lacătul WhatsApp al acelui Edge e liber (`wa_tab_<cont>.lock`, `wa_mentenanta.lock`, `.wa_manual` mai nou de 15 min). Altfel amână până la rularea următoare. Dacă răspunsul la deschidere e incert (timeout), nu reîncearcă: recitește lista și lasă restul pentru rularea următoare;
-4. **procese / porturi / punți** lipsă → pornește **sarcina programată existentă** care le ține (`Start-ScheduledTask`), nu o copie proprie. O sarcină dezactivată rămâne dezactivată (decizie umană);
+   - oprit, adică nici portul, nici profilul nu sunt în uz și toate procesele Edge din sesiune au linia de comandă citibilă:
+     - îl pornește cu profilul lui, CDP legat doar de `127.0.0.1` și **toate** taburile din configurație pe linia de comandă (browser nou = taburi noi, nimic existent nu e atins);
+     - dacă acel Edge ține un cont WhatsApp și garda WhatsApp e ocupată (`wa_tab_<cont>.lock`, `wa_mentenanta.lock`, `.wa_manual` mai nou de 15 min), **amână** și reîncearcă în aceeași rulare (`reluari` × `pauza_reluare_s`);
+     - lansarea stă sub un mutex pe profil, iar starea și garda se recitesc sub mutex chiar înaintea lansării;
+     - dacă CDP-ul nu răspunde în 60 s, **nu relansează**: profilul apare „deschis fără CDP” și îl vede un om;
+   - profilul e deschis fără CDP, portul e ascultat de alt proces sau în afara loopback → nu pornește nimic și raportează LIPSA;
+   - Edge **deja pornit**: scriptul **nu deschide, nu închide și nu reîncarcă taburi** într-un browser în uz. Lipsurile și surplusurile (un tab WhatsApp lipsă, două taburi Gemini) se raportează ca LIPSA, iar reparația o face un om sau unealta respectivă, cu lacătul ei. Motivul (review r1): orice deschidere într-un browser în uz poate intra în cursă cu o unealtă WhatsApp, cu o pagină de login sau cu un răspuns incert, iar un al doilea tab WhatsApp îl deconectează pe primul;
+4. **procese / porturi / punți** lipsă → pornește **sarcina programată existentă** care le ține (`Start-ScheduledTask`), cel mult o dată pe rulare. O sarcină dezactivată rămâne dezactivată, iar o sarcină care rulează deja e lăsată în grija ei (de ex. supervizorul punților repornește singur o punte căzută, la 5 min);
 5. **sarcini periodice** și **unități** (NAS, Drive) → doar verificate.
 
-La final reevaluează tot (cu aceeași funcție ca verificarea) și scrie în jurnal ce mai lipsește. Rulează o singură instanță odată (mutex). Nu oprește nimic, nu trimite mesaje, nu citește secrete și nu creează sarcini.
+La final reevaluează tot (cu aceeași funcție ca verificarea) și scrie în jurnal ce mai lipsește.
+- Rulează o singură instanță odată (mutex).
+- Nu oprește nimic, nu trimite mesaje, nu citește secrete și nu creează sarcini.
+- `-Simulare`: o singură trecere, fără așteptări și **fără nicio scriere pe disc** (nici jurnalul).
 
-Coduri de ieșire: `0` = toate componentele obligatorii sunt OK; `1` = ceva obligatoriu tot lipsește; `2` = eroare sau rulează deja altă instanță.
+**Premisa instalării:** `porneste_tot` e **singurul lansator automat** al profilurilor Edge din configurație. Sarcinile vechi care lansează Edge la logare se dezactivează în același pas cu instalarea, iar scurtăturile manuale se înlocuiesc. Mutexul nu poate opri un lansator care nu îl folosește.
 
 ## `verifica_pornire.ps1`: interfața pentru alte scripturi (ex. paznicul cozii WhatsApp)
 
@@ -39,34 +59,57 @@ Coduri de ieșire: `0` = toate componentele obligatorii sunt OK; `1` = ceva obli
 powershell -NoProfile -ExecutionPolicy Bypass -File verifica_pornire.ps1 -Json [-Componente edge9334,nas_z]
 ```
 
-- ieșire `0` = obligatoriile OK; `1` = cel puțin o obligatorie LIPSA; `2` = eroare / configurație invalidă / componentă necunoscută (starea e **necunoscută**, nu „OK”);
-- JSON (versiunea 1): `{ versiune, generat_la, stare: OK|AVERTISMENT|LIPSA, windows: {autologon, repornire_in_asteptare, pornit_la}, componente: [ { id, tip, obligatoriu, stare, detaliu, taburi?: [ { id, gasite, stare } ] } ] }`. La eroare: `{ versiune, stare: "NECUNOSCUT", eroare }`;
-- fără URL-uri și fără id-uri de conversații în ieșire; nu trimite nimic, nu navighează (CDP: doar `GET /json/list`), durează sub ~30 s;
+- ieșire `0` = obligatoriile OK; `1` = cel puțin o obligatorie LIPSA (are prioritate); `2` = NECUNOSCUT / configurație invalidă / componentă cerută necunoscută / eroare;
+- JSON (versiunea 2): `{ versiune, generat_la, stare: OK|LIPSA|NECUNOSCUT, windows: {autologon, repornire_in_asteptare, pornit_la} | null, componente: [ { id, tip, obligatoriu, stare: OK|LIPSA|NECUNOSCUT, detaliu, taburi?: [ { id, gasite, stare: OK|LIPSA|PREA_MULTE } ] } ] }`. La eroare: `{ versiune, stare: "NECUNOSCUT", eroare }`;
+- fără URL-uri și fără id-uri de conversații în ieșire; nu trimite nimic, nu scrie pe disc, nu navighează (CDP: doar `GET /json/list`), durează sub ~30 s;
 - „tab WhatsApp prezent” nu înseamnă „WhatsApp logat”: dacă pagina cere QR sau e blocată, verifică paznicul în tab, cu lacătul lui.
 
-## Configurația (`componente.json`)
+## Configurația (`componente.json`, versiunea 2)
 
-Tipuri: `retea` (`tinte` host:port), `serviciu`, `edge` (`port` 9222–9399, `profil`, `lacat_wa` owner/asistent, `argumente_extra`, `taburi` cu `gazda` + opțional `cale_prefix` / `cale_contine`, `url` https pe aceeași gazdă, `minim`, `maxim` (0 = nelimitat)), `proces` (`nume_proces`, `potrivire_comanda` regex, `sarcina`), `port` (`port`, `nume_proces`, `sarcina`), `punti` (`nume` din `--name`, `sarcina`), `sarcini` (`nume` cu calea completă), `cale` (unitate / dosar local). Fiecare componentă are `obligatoriu` (true/false). Configurația e validată strict: o abatere oprește scriptul (fail-closed).
+**Tipuri de componente:**
+- `retea`: `tinte` host:port;
+- `serviciu`;
+- `edge`: `port` 9222–9399, `profil`, `lacat_wa` owner/asistent, `argumente_extra` doar din lista permisă, `taburi` (cel puțin unul);
+  - fiecare tab are `gazda` + opțional `cale_prefix` / `cale_contine`, `url` https pe aceeași gazdă, fără query, care trebuie să se potrivească cu propria specificație, `minim` 0–3 și `maxim` (0 = nelimitat);
+  - pe o gazdă e permisă o singură specificație fără predicat de cale;
+- `proces`: `nume_proces`, `potrivire_comanda` regex, evaluat cu termen de 1 s, `sarcina`;
+- `port`: `port`, `nume_proces`, `sarcina`;
+- `punti`: `nume` din `--name`, `sarcina`;
+- `sarcini`: `nume` cu calea completă;
+- `cale`: unitate sau dosar local.
+
+**Câmpuri generale:** `obligatoriu` (true/false) pe fiecare componentă, plus `jurnal`, `reluari` și `pauza_reluare_s`.
+
+Configurația e validată strict: o abatere oprește scriptul (fail-closed). E **privilegiată**, pentru că alege executabilul, sarcinile pornite și jurnalul, așa că stă în dosarul protejat (doar adminii scriu).
 
 **Un tab nou folosit de o unealtă = un rând în `taburi`** (și invers: un tab scos din uz se scoate din listă).
 
 ## Instalare (o face coordonatoarea, cu acordul owner-ului; NU e făcută)
 
 1. Copiere în `C:\ProgramData\Gazpet\Pornire` cu ACL strict (SYSTEM + Administrators control total, contul serverului doar citire), ca la `Punti`; acolo stă și `componente.json`.
-2. Sarcina „la logare” (propusă, necreată):
+2. În același pas: dezactivarea sarcinilor vechi care lansează Edge la logare și înlocuirea scurtăturilor manuale cu `porneste_tot`.
+3. Două sarcini „la logare” (propuse, necreate):
 
 ```powershell
-$a = New-ScheduledTaskAction -Execute 'C:\Windows\System32\conhost.exe' -Argument '--headless "C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "C:\ProgramData\Gazpet\Pornire\porneste_tot.ps1"'
-$t = New-ScheduledTaskTrigger -AtLogOn -User "$env:COMPUTERNAME\<contul serverului>"; $t.Delay = 'PT3M'
 $p = New-ScheduledTaskPrincipal -UserId '<contul serverului>' -LogonType Interactive -RunLevel Limited
-$s = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 20) -StartWhenAvailable
-Register-ScheduledTask -TaskName 'Pornire server (Gazpet)' -Action $a -Trigger $t -Principal $p -Settings $s
+# (a) blocarea ecranului, imediat, independent de pornire
+$a1 = New-ScheduledTaskAction -Execute 'C:\Windows\System32\conhost.exe' -Argument '--headless "C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "C:\ProgramData\Gazpet\Pornire\blocheaza_ecran.ps1"'
+$t1 = New-ScheduledTaskTrigger -AtLogOn -User "$env:COMPUTERNAME\<contul serverului>"
+Register-ScheduledTask -TaskName 'Blocare ecran la logare (Gazpet)' -Action $a1 -Trigger $t1 -Principal $p -Settings (New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 2))
+# (b) pornirea, dupa 2 minute
+$a2 = New-ScheduledTaskAction -Execute 'C:\Windows\System32\conhost.exe' -Argument '--headless "C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "C:\ProgramData\Gazpet\Pornire\porneste_tot.ps1"'
+$t2 = New-ScheduledTaskTrigger -AtLogOn -User "$env:COMPUTERNAME\<contul serverului>"; $t2.Delay = 'PT2M'
+$s2 = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 45) -StartWhenAvailable
+Register-ScheduledTask -TaskName 'Pornire server (Gazpet)' -Action $a2 -Trigger $t2 -Principal $p -Settings $s2
 ```
 
-3. Proba: `porneste_tot.ps1 -Simulare` (trebuie să spună „nimic de făcut” cu serverul pornit), apoi `verifica_pornire.ps1`, apoi o repornire programată cu cineva de față.
-4. Abia după o repornire reușită: sarcinile vechi care pornesc Edge la logare se pot dezactiva, ca Edge să aibă un singur „stăpân” (până atunci, `porneste_tot` doar completează după ele).
+4. Proba:
+   1. `porneste_tot.ps1 -Simulare` (cu serverul pornit trebuie să spună „nimic de făcut”);
+   2. `verifica_pornire.ps1`;
+   3. `blocheaza_ecran.ps1 -DoarVerifica`;
+   4. o repornire programată, cu cineva de față, la care se verifică: logarea automată, ecranul blocat, Edge-urile cu taburile lor, WhatsApp funcțional în sesiunea blocată, puntile.
 
-Dezinstalare: `Unregister-ScheduledTask -TaskName 'Pornire server (Gazpet)' -Confirm:$false` și ștergerea dosarului. Nimic altceva nu e modificat de script.
+Dezinstalare: `Unregister-ScheduledTask` pe cele două sarcini, reactivarea sarcinilor vechi (dacă se revine) și ștergerea dosarului. Scriptul nu modifică nimic altceva.
 
 ## Teste
 
@@ -74,14 +117,28 @@ Dezinstalare: `Unregister-ScheduledTask -TaskName 'Pornire server (Gazpet)' -Con
 powershell -NoProfile -ExecutionPolicy Bypass -File teste_pornire.ps1
 ```
 
-A: funcții pure (validarea configurației, profilul din linia de comandă, decizia Edge, potrivirea taburilor, lacătul WhatsApp, punțile, agregarea). B: `porneste_tot` pe un **server CDP fals** (`127.0.0.1:9398`): deschide doar tabul lipsă, nu atinge altceva, amână la lacăt, nu deschide nimic până nu se stabilizează lista, simularea nu deschide nimic, iar la un răspuns incert nu reîncearcă. C: `verifica_pornire` și `porneste_tot -Simulare` ca procese separate, pe componente inexistente (coduri de ieșire, contractul JSON, configurație invalidă). Nu pornește niciun Edge real (în C, calea Edge e inexistentă intenționat).
+- **A: funcții pure** (validarea configurației, profilul din linia de comandă, decizia Edge, potrivirea taburilor, argumentele de lansare, lacătul WhatsApp, punțile, agregarea, codurile de ieșire).
+- **B: evaluarea și acțiunile, cu sondele și lansatorul înlocuite**:
+  - sonde eșuate → NECUNOSCUT;
+  - linii de comandă necitibile → NECUNOSCUT;
+  - regex patologic → NECUNOSCUT în 1 s;
+  - lansare doar cu garda liberă;
+  - lacătul apărut între verificare și lansare → amânare;
+  - profilul apărut înainte de lansare → nimic;
+  - CDP mut → fără relansare;
+  - sarcini pornite cel mult o dată, cele dezactivate / în curs / inexistente neatinse;
+  - simularea fără efecte;
+  - sonda CDP reală pe un server fals (HTTP 500 → excepție, nu listă goală).
+- **C: scripturile ca procese separate**: coduri de ieșire 0 / 1 / 2 (inclusiv NECUNOSCUT și prioritatea LIPSA), contractul JSON, simularea nu creează jurnalul, niciun Edge pornit. Calea Edge din test e inexistentă intenționat.
+
+`blocheaza_ecran.ps1` nu se rulează în teste (ar bloca sesiunea): se verifică doar sintaxa, iar proba reală se face la instalare.
 
 ## Fișa de securitate (CLAUDE.md pct. 7)
 
 | | |
 |---|---|
 | (a) conținut extern citit | niciunul: doar lista de procese, porturile, `GET /json/list` (URL-urile taburilor, nu conținutul), starea sarcinilor și a serviciilor, existența fișierelor-lacăt |
-| (b) ce scrie / face | pornește Edge pe profilurile din configurație, deschide taburi noi cu URL-uri https din configurație, pornește sarcini programate existente; scrie doar jurnalul. Nu scrie în ERP / BD, nu trimite mesaje, nu atinge bani sau drepturi |
+| (b) ce scrie / face | pornește Edge pe profilurile din configurație (cu URL-uri https din configurație), pornește sarcini programate existente, blochează ecranul; scrie doar jurnalul. Nu scrie în ERP / BD, nu trimite mesaje, nu atinge bani sau drepturi |
 | (c) identitate | contul Windows al serverului, fără drepturi ridicate; nicio cheie |
-| (d) cine îl pornește | sarcina „la logare” (după instalare) sau un om / o sesiune, manual |
-| (e) confirmare umană | instalarea, dezactivarea sarcinilor vechi și orice login (WhatsApp QR, conturi) rămân la om; scriptul nu închide și nu repornește nimic |
+| (d) cine îl pornește | sarcinile „la logare” (după instalare) sau un om / o sesiune, manual |
+| (e) confirmare umană | instalarea, dezactivarea sarcinilor vechi, orice login (WhatsApp QR, conturi) și repararea taburilor lipsă într-un browser pornit rămân la om; scriptul nu închide și nu repornește nimic |
