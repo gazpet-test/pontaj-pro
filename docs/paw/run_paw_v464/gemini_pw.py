@@ -258,6 +258,28 @@
 #   versiune numerica; orice alt model ("Carbon", "4 Carbon", "4 Hydrogen") sau sufix = model_gresit, blocant, ca inainte. Listele albe
 #   de decor ale butonului de model (eticheta, textul pe LOC_MODEL) = valorile cu "Automat" (doar zgomot mai putin in avertismente).
 #   Paza pe ce pleaca (ciorna, atasamente, editor) neatinsa.
+# v4.6.7 (20.12.2026, refuz fals pe pagina Gemini noua - "Nano Banana 3", selector de moduri cu Neon / Heliu): Gemini randeaza acum IN
+#   zona casetei, sub meniul "+" (simplified-input-menu > div.simplified-input-menu-container), INCARCATORUL ASCUNS al meniului:
+#   <div class="hidden-uploader" aria-hidden="true"> cu <uploader>, lista "Incarca fisiere" / "Adauga din Drive", butoane ascunse
+#   [xapfileselectortrigger] si 3 x <input type="file" class="hidden-file-input"> (fiecare cu shadow root-ul user-agent al browserului).
+#   v4.6.6 refuza: `user-agent in zona 3` (r20) si 19 semnale (cuvintele file / upload / incarca din clase, etichete si taguri) - pe o
+#   ciorna GOALA, fara niciun fisier (captura doar-citire paw-data\out\paw_v467_calibrare\captura_d20_gol.json; files.length = 0 pe toate).
+#   Regula noua, INCHISA (_e_incarcator_ascuns): DOAR un div cu clasa proprie EXACT `hidden-uploader`, aria-hidden="true", fara alte
+#   atribute in afara celor generate Angular GOALE, copil direct al lui div.simplified-input-menu-container, copil direct al lui
+#   simplified-input-menu, fara niciun element cu contenteditable si fara rich-textarea in el. Pentru el (si numai pentru el):
+#   (a) cuvintele de atasament din clase / etichete / taguri NU mai sunt semnale (sunt numele meniului de incarcare, nu un fisier); in
+#       locul analizei pe liste albe, subarborele trece prin _motive_incarcator - TOATE motivele BLOCANTE (prefix incarcator_): chip /
+#       semn de atasament (numarate oricum si de analizeaza_arbore), media, fundal url(, URL local (blob: / filesystem: / data:) in orice
+#       valoare, nume.extensie in orice text / clasa / id / nume sau valoare de atribut, textarea / select, orice <input>
+#       care nu e campul de fisier exact (_intrare_fisier_permisa: type="file", clasa proprie EXACT hidden-file-input, `accept` doar o lista
+#       de extensii / tipuri MIME fara punct in subtip - ACCEPT_FORMA -, multiple / style doar goale, nimic altceva);
+#   (b) shadow root-ul user-agent al unui astfel de camp de fisier nu mai e "user-agent in zona" (umbre["ua_incarcator"], afisat separat);
+#       orice alt user-agent in zona (si pe un input de fisier din afara incarcatorului) ramane refuz, ca in r20;
+#   (c) nou, citire care poate DOAR refuza (JS_UMBRE, acelasi evaluate): numarul campurilor <input type=file> din pagina (si din shadow
+#       root-urile deschise) care au fisiere SELECTATE (files.length > 0) -> `ciorna_cu_atasamente` inaintea oricarei alte verificari.
+#   Orice abatere de la forma exacta (alta clasa, alt parinte, alt atribut pe radacina) = incarcatorul nu e recunoscut = refuz ca in
+#   v4.6.6 (fail-closed). Modelul cerut ramane "Automat" (decizia din 24.11): pagina noua porneste pe "Neon" -> model_gresit pana cand
+#   operatorul alege Automat din selector (RUNBOOK, ca la v4.6.6).
 # Lansatorul (run_paw.ps1) tine lock-ul global gem, verifica CDP pe loopback si scrie markerul PAW_GATA / PAW_EROARE.
 # ASCII only.
 import sys, time, os, re, unicodedata, base64, json
@@ -314,6 +336,17 @@ MOTIVE_AVERTISMENT = ("element:", "text:", "text_in_control:", "atribut_necunosc
 # schema la inceput de cuvant) in VALOAREA oricarui atribut, si in etichete (pana la v4.6.4f: `atribut_necunoscut:` / `atribut_valoare:`).
 TAGURI_CU_CUVANT_PERMISE = ("file-drop-indicator",)
 RE_URL_LOCAL = re.compile(r"(?<![a-z0-9+.-])(?:blob|filesystem|data):")
+# v4.6.7: incarcatorul ascuns din meniul "+" (pagina din 20.12.2026; vezi antetul). Forma EXACTA a radacinii si a parintilor ei (clasele
+# PROPRII = fara cele generate `ng-*`), atributele permise pe campurile lui de fisier si forma lui `accept` (lista separata prin virgula de
+# `.extensie` - litere / cifre / + _ - , fara punct in interior - sau `tip/subtip` / `tip/*`, fara punct in subtip): o valoare de forma
+# `oferta.pdf` (fara punct la inceput) sau `x/oferta.pdf` nu se potriveste. Valorile reale (captura 20.12): `image/*,video/*` si lista de
+# 200 de extensii (.txt,.pdf,...,.c++,.clang-format,...,.zip).
+INCARCATOR_CLASE = ["hidden-uploader"]
+INCARCATOR_PARINTE = ("div", ["simplified-input-menu-container"])
+INCARCATOR_BUNIC = "simplified-input-menu"
+INTRARE_FISIER_CLASE = ["hidden-file-input"]
+_ACCEPT_TOKEN = r"(?:\.[a-z0-9][a-z0-9+_-]{0,31}|[a-z]{1,20}/(?:\*|[a-z0-9][a-z0-9+-]{0,79}))"
+ACCEPT_FORMA = re.compile(_ACCEPT_TOKEN + r"(?:," + _ACCEPT_TOKEN + r")*")
 # r18: in editor intra DOAR ce produce Quill pentru textul brief-ului: <p> pe linie, <br> singur intr-un <p> (linia goala), FARA niciun
 # atribut (_motiv_element) si in forma de mai jos (_text_editor); orice alta eticheta (span, div, b, code, a, style...) = element_in_editor:
 EDITOR_TAGURI = ("p", "br")
@@ -985,6 +1018,106 @@ def _sub(n, stramos):
     return False
 
 
+# --- v4.6.7: incarcatorul ascuns al meniului "+" (vezi antetul) ---
+
+def _clase_proprii(n):
+    # clasele fara cele generate de Angular (`ng-*`), sortate (comparate EXACT cu listele INCARCATOR_*)
+    return sorted(c for c in _clase(n) if not _generat(c))
+
+
+def _doar_generate_goale(n, nume_ok):
+    # in afara numelor din `nume_ok`, elementul are DOAR atribute generate Angular (`_ngcontent-ng-c<n>` / `_nghost-ng-c<n>`) cu valoare GOALA
+    return all(k in nume_ok or (ATR_GENERAT.fullmatch(k) and v == "") for k, v in n.attrs.items())
+
+
+def _e_incarcator_ascuns(n):
+    """v4.6.7: radacina incarcatorului ascuns, forma EXACTA din pagina reala (20.12.2026): <div class="hidden-uploader [generate]"
+    aria-hidden="true" [_ngcontent-* gol]>, copil DIRECT al lui <div class="simplified-input-menu-container">, copil DIRECT al lui
+    <simplified-input-menu>; in el nu sta niciun element cu atributul contenteditable (oricare valoare: editorul, clipboard-ul, alt camp)
+    si niciun rich-textarea - altfel nu e incarcator, iar subarborele se analizeaza normal. Orice abatere = False (regulile obisnuite ->
+    refuz pe cuvintele de atasament / editabil:)."""
+    if n.tag != "div" or _clase_proprii(n) != INCARCATOR_CLASE or n.attrs.get("aria-hidden") != "true":
+        return False
+    if not _doar_generate_goale(n, ("class", "aria-hidden")):
+        return False
+    p = n.parinte
+    if p is None or p.tag != INCARCATOR_PARINTE[0] or _clase_proprii(p) != INCARCATOR_PARINTE[1]:
+        return False
+    if p.parinte is None or p.parinte.tag != INCARCATOR_BUNIC:
+        return False
+    return not any("contenteditable" in d.attrs or d.tag == "rich-textarea" for d in _descendenti(n) if d.tag != "#text")
+
+
+def _in_incarcator(n):
+    # v4.6.7: n e in subarborele unui incarcator ascuns recunoscut (n insusi sau un stramos)
+    p = n
+    while p is not None:
+        if p.tag != "#text" and _e_incarcator_ascuns(p):
+            return True
+        p = p.parinte
+    return False
+
+
+def _intrare_fisier_permisa(n):
+    # v4.6.7: campul de fisier EXACT din incarcator: <input type="file" class="hidden-file-input [generate]" accept="<ACCEPT_FORMA>"
+    # [multiple=""] [style=""] [_ngcontent-* gol]> - niciun alt atribut (value, name, capture, webkitdirectory...), fara copii
+    a = n.attrs
+    if n.tag != "input" or a.get("type") != "file" or _clase_proprii(n) != INTRARE_FISIER_CLASE or n.copii:
+        return False
+    if not ACCEPT_FORMA.fullmatch(a.get("accept", "")):
+        return False
+    if any(a.get(k, "") != "" for k in ("multiple", "style")):
+        return False
+    return _doar_generate_goale(n, ("type", "class", "accept", "multiple", "style"))
+
+
+def _motiv_incarcator_element(d):
+    # v4.6.7: primul semn de fisier / de camp editabil pe un element din incarcator -> (fel, sursa) sau None. Cuvintele de atasament
+    # (file, upload, incarca...) NU sunt semne aici: ele numesc meniul de incarcare. Semne = ce ar arata un fisier pus sau o cale de scris.
+    a = d.attrs
+    if d.tag == CHIP or _e_semn(d):
+        return "atasament", "tag:" + _ascii(d.tag)[:SURSA_AFISATA]
+    if d.tag in MEDIA:
+        return "media", "tag:" + d.tag
+    if "url(" in _ascii(a.get("style")):
+        return "fundal", "style:" + _ascii(a.get("style"))[:SURSA_AFISATA]
+    for k, v in a.items():
+        av = _ascii(v)
+        if RE_URL_LOCAL.search(av):
+            return "url_local", "valoare_atribut:%s=%s" % (k, av[:SURSA_AFISATA])
+    if d.tag in EDITABILE_TAGURI and d.tag != "input":      # (contenteditable in incarcator = radacina nerecunoscuta, vezi mai sus)
+        return "editabil", "tag:" + d.tag
+    fisier = d.tag == "input" and _intrare_fisier_permisa(d)
+    if d.tag == "input" and not fisier:
+        return "intrare", "atribute:" + _ascii(" ".join("%s=%s" % (k, v) for k, v in a.items()))[:SURSA_AFISATA]
+    t = _nume_fisier(_ascii(" ".join(list(a) + _clase(d) + [a.get("id") or ""])))
+    if t is not None:
+        return "fisier", "nume_clasa_id:" + t
+    for k, v in a.items():
+        if k in ("class", "id") or (fisier and k == "accept"):
+            continue                                # clasele / id-ul mai sus; `accept` al campului exact = ACCEPT_FORMA (fara nume.extensie)
+        nf = _nume_fisier(_fara_gazda_permisa(k, v))
+        if nf is not None:
+            return "fisier", "valoare_atribut:%s=%s" % (k, _ascii(v)[:SURSA_AFISATA])
+    return None
+
+
+def _motive_incarcator(rad):
+    # v4.6.7: TOATE motivele din incarcatorul ascuns rad (radacina inclusa), ca perechi (motiv, sursa); toate BLOCANTE (prefixul
+    # `incarcator_` nu e in MOTIVE_AVERTISMENT). Textele: doar nume.extensie / URL local sunt semne (etichetele meniului sunt decor).
+    out = []
+    for d in _cu_descendenti(rad):
+        if d.tag == "#text":
+            a = _ascii(d.date)
+            if _nume_fisier(a) is not None or RE_URL_LOCAL.search(a):
+                out.append(("incarcator_text_fisier:" + a[:TEXT_AFISAT], ""))
+            continue
+        m = _motiv_incarcator_element(d)
+        if m:
+            out.append(("incarcator_%s:%s" % (m[0], _semnatura_token(d)), m[1]))
+    return out
+
+
 # --- r2: verificarea POZITIVA a structurii ciornei (tot ce nu e recunoscut = ciorna_necunoscuta) ---
 
 _LATIME_ZERO = "".join(map(chr, (0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF)))     # doar _ascii (cautare / afisare); r17: normalizeaza NU le mai scoate
@@ -1438,6 +1571,9 @@ def _necunoscute(zona, editoare, ids=None):
             continue
         if n.tag == CHIP or _e_semn(n):
             continue                        # numarate separat (atasamente / semne): refuz acolo
+        if not in_editor and _e_incarcator_ascuns(n):
+            out.extend(_motive_incarcator(n))   # v4.6.7: incarcatorul ascuns, cu regulile lui (toate blocante); copiii nu mai trec pe aici
+            continue
         if any(n is e for e in editoare):
             in_editor = True                # r7: editorul = acelasi traseu, cu context (nu o cale separata)
         m, ctrl_copii, sursa = _motiv_element(n, ctrl, in_editor)
@@ -1554,7 +1690,9 @@ def analizeaza_arbore(radacina, trunchiate=()):
     # doar pe `blocante` (motivele din afara MOTIVE_AVERTISMENT - si orice motiv nou); decorul (MOTIVE_AVERTISMENT) = `avertismente`
     blocante = [x for x in necunoscute if not _e_avertisment(x[0])]
     avertismente = [x for x in necunoscute if _e_avertisment(x[0])]
+    incarcatoare = sum(1 for z in zone for n in _cu_descendenti(z) if n.tag != "#text" and _e_incarcator_ascuns(n))   # v4.6.7: afisare
     return {"editoare": len(editoare), "zone": len(zone), "atasamente": atas, "semne": semne, "text_editor": text_editor,
+            "incarcatoare": incarcatoare,
             "detalii": ["%s x%d" % (k, v) for k, v in sorted(detalii.items())][:12], "editabile_pagina": editabile_pagina,
             "necunoscute": len(necunoscute), "necunoscute_detalii": [m[:DETALIU_AFISAT] for m, _ in necunoscute[:60]],
             "necunoscute_surse": [s[:DETALIU_AFISAT] for _, s in necunoscute[:60]],     # r8: paralel cu necunoscute_detalii
@@ -1683,7 +1821,9 @@ def _semn_locator(pg):
 #                   eticheta cu cratima / pe atributul is) in zona / pe stramosii editorului (CDP nu spune daca un element e inregistrat);
 #   custom_pagina = la fel, in toata pagina (doar afisat in `stare`, nu decide).
 # Decizia se ia din instantaneul CDP (_instantaneu), care vede si shadow root-urile inchise.
-CHEI_UMBRE = ("shadow_pagina", "shadow_zona", "custom_pagina", "custom_zona")
+# v4.6.7: + fisiere_selectate = campurile <input type=file> din toata pagina (si din shadow root-urile deschise) cu fisiere SELECTATE
+#   (files.length > 0, sau `files` necitibil = numarat, fail-closed): orice > 0 = ciorna_cu_atasamente (verifica_fara_umbre, primul pas).
+CHEI_UMBRE = ("shadow_pagina", "shadow_zona", "custom_pagina", "custom_zona", "fisiere_selectate")
 JS_UMBRE = (
     "() => {\n"
     "  const Z = " + json.dumps(ZONA) + ", E = " + json.dumps(EDITOR) + ";\n"
@@ -1694,16 +1834,17 @@ JS_UMBRE = (
     "  const custom = (el) => !!ce && ((typeof ce.getName === 'function' && !!ce.getName(el.constructor))\n"
     "                                  || (el.localName.indexOf('-') > 0 && !!ce.get(el.localName))\n"
     "                                  || (el.hasAttribute('is') && !!ce.get(el.getAttribute('is'))));\n"
-    "  let sp = 0, sz = 0, cp = 0, cz = 0;\n"
+    "  let sp = 0, sz = 0, cp = 0, cz = 0, fs = 0;\n"
     "  const parcurge = (rad, subZona) => {\n"
     "    for (const el of rad.querySelectorAll('*')) {\n"
     "      const z = subZona || inZona(el);\n"
     "      if (custom(el)) { cp++; if (z) cz++; }\n"
+    "      if (el.localName === 'input' && String(el.type).toLowerCase() === 'file' && !(el.files && el.files.length === 0)) fs++;\n"
     "      if (el.shadowRoot) { sp++; if (z) sz++; parcurge(el.shadowRoot, z); }\n"
     "    }\n"
     "  };\n"
     "  parcurge(document, false);\n"
-    "  return { shadow_pagina: sp, shadow_zona: sz, custom_pagina: cp, custom_zona: cz };\n"
+    "  return { shadow_pagina: sp, shadow_zona: sz, custom_pagina: cp, custom_zona: cz, fisiere_selectate: fs };\n"
     "}")
 
 
@@ -1717,6 +1858,10 @@ def _umbre_js(pg):
 
 def verifica_fara_umbre(umbre, moment):
     # r19: shadow DOM vazut din pagina -> refuz (pagina reala: 0); custom_pagina doar afisat
+    # v4.6.7: intai campurile de fisier cu fisiere selectate (pagina reala 20.12: 0 din 3) -> ciorna_cu_atasamente
+    if umbre["fisiere_selectate"]:
+        raise GemEroare("ciorna_cu_atasamente", "%s: %d camp(uri) de fisier cu fisiere selectate in pagina - nu trimit"
+                        % (moment, umbre["fisiere_selectate"]))
     if umbre["shadow_pagina"] or umbre["shadow_zona"] or umbre["custom_zona"]:
         raise GemEroare("ciorna_necunoscuta", "%s: shadow DOM nevazut de analiza (shadow root: pagina %d, zona %d; custom inregistrate in zona %d)"
                         " - nu trimit" % (moment, umbre["shadow_pagina"], umbre["shadow_zona"], umbre["custom_zona"]))
@@ -1749,7 +1894,7 @@ def _taiat_cdp(s):
     # r21: textul (nodeValue din CDP sau o linie a brief-ului) e / ar fi TAIAT de CDP (vezi LIMITA_TEXT_CDP)
     u = _u16(s)
     return u > LIMITA_TEXT_CDP or (u == LIMITA_TEXT_CDP and s.endswith(ELIPSA_CDP))
-CHEI_UMBRE_CDP = ("deschise", "inchise", "alt_tip", "ua_pagina", "ua_zona", "documente_iframe")
+CHEI_UMBRE_CDP = ("deschise", "inchise", "alt_tip", "ua_pagina", "ua_zona", "documente_iframe", "ua_incarcator")   # v4.6.7: + ua_incarcator
 TIPURI_UMBRE = {"open": "deschise", "closed": "inchise"}     # orice alt tip in afara de "user-agent" = "alt_tip" (refuz, ca open / closed)
 
 
@@ -1848,7 +1993,9 @@ def _arbore_cdp(doc):
         while q is not None and not z:
             z = _e_zona(q)
             q = q.parinte
-        if z:
+        if z and a is not None and _intrare_fisier_permisa(a) and _in_incarcator(a):
+            umbre["ua_incarcator"] += 1     # v4.6.7: shadow root-ul browserului pe campul de fisier EXACT din incarcatorul ascuns
+        elif z:
             umbre["ua_zona"] += 1
     return rad, umbre, trunchiate
 
@@ -1945,6 +2092,9 @@ def stare(pg):
     # r20: shadow root-urile din instantaneul CDP (pagina reala 23.11: 0 / 0 / 0, user-agent pagina 1 / zona 0)
     spune("shadow root CDP: deschise", umbre["deschise"], "/ inchise", umbre["inchise"], "/ alt tip", umbre["alt_tip"],
           "| user-agent: pagina", umbre["ua_pagina"], "/ zona", umbre["ua_zona"], "| documente iframe:", umbre["documente_iframe"])
+    # v4.6.7: incarcatorul ascuns din zona (pagina reala 20.12: 1, cu 3 campuri de fisier user-agent, 0 fisiere selectate)
+    spune("incarcator ascuns in zona:", info["incarcatoare"], "| user-agent pe campurile lui de fisier:", umbre["ua_incarcator"],
+          "| campuri de fisier cu fisiere selectate:", umbre_js["fisiere_selectate"])
     # r2: calibrarea listelor albe (RUNBOOK pasul 0) copiaza EXACT aceste semnaturi, cate una pe linie
     # r8: sub un necunoscut cu semnal (token_... / atribut_fisier: / eticheta: / fundal: / media:), locul exact al cuvantului / numelui
     # v4.6.5: liniile `necunoscut` = doar ce BLOCHEAZA (refuz); decorul necunoscut = `avertisment necunoscut` (nu blocheaza, risc acceptat B)

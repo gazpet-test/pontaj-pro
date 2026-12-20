@@ -3,6 +3,11 @@
 # uz:  python cgpt_pw.py stare | ultim | taburi | trimite <fisier.txt> [secunde_max=600]
 # iesire: si in C:\Users\Public\cgpt_pw_out.txt (utf-8); raspunsul in cgpt_ultim_raspuns.txt; jurnal in cgpt_conversatii.log
 # 09.10.2026: copiat pe serverul AI Gazpet-Claude (identic cu varianta de pe laptop).
+# v4.6.7 (20.12.2026): GPT-ul "AI CODER" (g-2DQzU5UZl) da 404, iar ChatGPT a pus TOATE conversatiile lui pe "This conversation is
+#   read-only." (formularul compozitorului are `inert`, editorul ProseMirror contenteditable="false", inaltime 0). Scriptul astepta 30 s
+#   un click pe un editor inexistent (TimeoutError). Acum `stare` si `trimite` citesc intai starea compozitorului (JS_BLOCAJ, doar citire)
+#   si, daca nu primeste mesaje, ies imediat cu "EROARE: COP_BLOCAT <motiv> ..." (fara linia "genereaza: False", deci lansatorul
+#   refuza cu PAW_EROARE si mesajul clar). Nimic altceva schimbat.
 import sys, time, datetime, pathlib
 from playwright.sync_api import sync_playwright
 
@@ -15,6 +20,20 @@ ASIST = '[data-markdown-text-style="assistant-message"]'
 EDITOR = '#prompt-textarea:visible, form .ProseMirror[contenteditable=true]:visible'  # 04.12.2026: doar compozitorul din form, nu documentul editabil din raspuns (ProseMirror „Start writing”)
 SEND = 'button[data-testid="send-button"]:visible, button[aria-label="Send"]:visible, button[aria-label="Send prompt"]:visible'
 STOP = 'button[data-testid="stop-button"]:visible, button[aria-label*="Stop"]:visible'
+# v4.6.7: starea compozitorului (doar citire). "" = primeste mesaje; altfel motivul: read_only (eticheta / placeholder "read-only",
+# vazut pe 20.12 pe toate conversatiile GPT-ului), formular_inert, editor_needitabil, fara_formular. Orice alta forma = forma_necunoscuta.
+JS_BLOCAJ = r"""() => {
+  const f = document.querySelector('form[data-chatgpt-composer]') || document.querySelector('form');
+  if (!f) return 'fara_formular';
+  const ed = f.querySelector('.ProseMirror[role=textbox]') || f.querySelector('.ProseMirror') || f.querySelector('#prompt-textarea');
+  const ph = ed ? ed.querySelector('[data-placeholder]') : null;
+  const et = ed ? (ed.getAttribute('aria-label') || '') + ' ' + (ph ? ph.getAttribute('data-placeholder') || '' : '') : '';
+  if (/read-only/i.test(et)) return 'read_only';
+  if (f.closest('[inert]')) return 'formular_inert';
+  if (!ed || ed.getAttribute('contenteditable') !== 'true') return 'editor_needitabil';
+  return '';
+}"""
+MOTIVE_BLOCAJ = ("read_only", "formular_inert", "editor_needitabil", "fara_formular")
 _buf = []
 
 def spune(*a):
@@ -55,6 +74,18 @@ def genereaza(pg):
 def mesaje(pg):
     return pg.locator(ASIST).all_inner_texts()
 
+def blocaj(pg):
+    # v4.6.7: motivul pentru care conversatia NU primeste mesaje ("" = primeste); fail-closed pe orice raspuns neasteptat
+    r = pg.evaluate(JS_BLOCAJ)
+    if r == "":
+        return ""
+    return r if r in MOTIVE_BLOCAJ else "forma_necunoscuta"
+
+def opreste_daca_blocat(pg):
+    b = blocaj(pg)
+    if b:
+        raise SystemExit("COP_BLOCAT " + b + ": conversatia nu primeste mesaje (ChatGPT: read-only / GPT indisponibil) - nu trimit")
+
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else "stare"
     with sync_playwright() as p:
@@ -64,6 +95,7 @@ def main():
         pg = pagina(p)
         if cmd == "stare":
             spune("URL:", pg.url)
+            opreste_daca_blocat(pg)       # v4.6.7: fara linia "genereaza: ..." -> lansatorul refuza
             spune("genereaza:", genereaza(pg), "| editor vizibil:", pg.locator(EDITOR).count(), "| mesaje asistent:", pg.locator(ASIST).count())
         elif cmd == "ultim":
             m = mesaje(pg)
@@ -73,6 +105,7 @@ def main():
             maxs = int(sys.argv[3]) if len(sys.argv) > 3 else 600
             if not text:
                 raise SystemExit("mesaj gol")
+            opreste_daca_blocat(pg)       # v4.6.7: inainte de orice citire / click / tastare
             if genereaza(pg):
                 raise SystemExit("Copilot inca scrie - nu trimit peste el")
             inainte = pg.locator(ASIST).count()
