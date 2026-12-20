@@ -206,11 +206,11 @@ describe('handler: confirma', () => {
     expect(d.jurnal.map(x => x[0] + ':' + (x[1] || ''))).toEqual(['user.rpc:fn_poze_upload_verifica', 'descarca:poze-incarcare', 'srv.rpc:fn_poze_upload_incheie', 'sterge:poze-incarcare'])
     expect(d.jurnal[2][2]).toEqual({ p_cheie: CHEIE, p_rezultat: 'respins', p_motiv: 'continut', p_sha256: null })
   })
-  it('mărimea reală ≠ cea cerută -> respins „marime”', async () => {
+  it('lungimea citită ≠ mărimea deja confirmată de BD = citire ambiguă -> necunoscut (NU respingere), nimic scris / șters', async () => {
     const d = dep({ user: { fn_poze_upload_verifica: deVerificat() }, srv: { fn_poze_upload_incheie: { data: {}, error: null } }, storage: { descarca: () => ({ data: jpeg(65), error: null }) } })
     const r = await ruleaza(corp, d)
-    expect(r.corp.motiv).toBe('marime')
-    expect(d.jurnal.some(x => x[0] === 'urca')).toBe(false)
+    expect(r.corp).toEqual({ ok: false, eroare: 'POZE_EROARE', necunoscut: true })
+    expect(d.jurnal.some(x => ['urca', 'srv.rpc', 'sterge'].includes(x[0]))).toBe(false)
   })
   it('BD spune de_respins (expirat / mărime / tip) -> încheiere + ștergere, fără citire de octeți', async () => {
     for (const motiv of ['expirat', 'marime', 'tip']) {

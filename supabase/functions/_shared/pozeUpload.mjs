@@ -155,7 +155,9 @@ async function confirma(cerere, utilizator, server) {
   try { o = await server.descarca(BUCKET_INCARCARE, c.cale_incarcare) } catch (e) { o = { data: null, error: e } }
   if (o?.error || !(o?.data instanceof Uint8Array)) return NECUNOSCUT()
   const octeti = o.data
-  if (octeti.length !== d.marime || octeti.length > MARIME_MAXIMA) return respinge(server, cerere, c, 'marime')
+  // BD-ul a confirmat deja mărimea obiectului (metadata = cea declarată): o lungime citită diferită e o citire incompletă / ambiguă (L05),
+  // NU o respingere definitivă -> necunoscut (se reia, aceeași cheie)
+  if (octeti.length !== d.marime || octeti.length > MARIME_MAXIMA) return NECUNOSCUT()
   if (!esteJpeg(octeti)) return respinge(server, cerere, c, 'continut')
   const sha = await sha256Hex(octeti)
   // copia pe calea FINALĂ, fără suprascriere; un obiect deja existent (reluare) e acceptat DOAR cu aceiași octeți
