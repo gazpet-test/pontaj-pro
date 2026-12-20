@@ -120,7 +120,13 @@ edge-urile pe Deno (nedeployate; logica testata pe Node).
 | r2 | NO-GO (0 / 1 / 2) | toate punctele r1 inchise; P1: un refuz la reluarea crearii stergea cheia unei rezervari existente; P2: pierderea simultana a ambelor scrieri ale trigger-ului; P2: DEFAULT-urile lipseau din amprenta structurii |
 | r3 | NO-GO (0 / 1 / 1) | P2-3 inchis; P1: cheia stearsa si la cont in_creare (finalizarea neconfirmata); P2: ramurile fara rand / cu rand "inactiv" nu verificau propunerea |
 | r4 | NO-GO (0 / 0 / 1) | ambele puncte r3 inchise; P2: propunerea putea ramane deschisa dupa crearea contului (raspuns pierdut / inchidere esuata), fara actiune in ecran |
-| r5 | (in curs) | corectia r4 (sectiunea 11) |
+| r5 | **GO (0 / 0 / 0)** | punctul r4 inchis, fara regresii pe corectiile r1-r3; DECIZIE: F1c acceptat ca schelet inert; productia cere proba pe clona, Deno si aprobarile de activare |
+
+Brief-urile si raspunsurile: `paw-data/brief/rocky_f1c_jak_r1..r5.md`, `paw-data/out/rocky_f1c_jak_r1..r5.log`.
+
+SHA-256 (LF) pe head-ul cu GO (commit eba778af; migrarea neschimbata de la r4):
+- `supabase/migrations/20270306b_portal_f1c_login_conturi.sql` 41acd22ddd6136009dc63af2696af9510e528824341c8af05a6b8e120a629c6c
+- `supabase/revenire/20270306b_portal_f1c_login_conturi_ROLLBACK.sql` 54cf49abec93224e37b915b72833d83b2c72be413865cd9a2b6e4b7e198bb352
 
 ## 8. Corectiile r1 (runda 2)
 
