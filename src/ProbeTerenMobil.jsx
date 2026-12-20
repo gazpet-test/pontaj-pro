@@ -110,7 +110,8 @@ function EcranProbe({ profile, onBack, sb }) {
   const createKey = useRef(null)
   // ecranul inchis (alt client / iesire): raspunsurile intarziate nu mai continua lantul de citiri si nu mai ating starea
   const viu = useRef(true)
-  useEffect(() => () => { viu.current = false }, [])
+  // (Jakarinos r2) StrictMode ruleaza setup -> cleanup -> setup: setup-ul il repune pe true
+  useEffect(() => { viu.current = true; return () => { viu.current = false } }, [])
   const [pending, setPending] = useState(false)
   const [salt, setSalt] = useState(false)
   const [saltReason, setSaltReason] = useState('')

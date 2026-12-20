@@ -44,7 +44,7 @@ function clientFals(nume, raspunsuri) {
 let curata = []
 afterEach(() => { [...curata].reverse().forEach(f => f()); curata = []; global.apeluri.length = 0 })
 
-async function monteaza(props) {
+async function monteaza(props, { strict = false } = {}) {
   const j = new JSDOM('<!doctype html><div id="r"></div>', { pretendToBeVisual: true })
   const vechi = { window: globalThis.window, document: globalThis.document, ss: Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage') }
   Object.assign(globalThis, { window: j.window, document: j.window.document })
@@ -55,7 +55,8 @@ async function monteaza(props) {
   const act = React.act || (await import('react-dom/test-utils')).act
   const root = createRoot(j.window.document.getElementById('r'))
   const asteapta = async () => { await act(async () => { for (let i = 0; i < 60; i++) await Promise.resolve() }) }
-  await act(async () => { root.render(<ProbeTerenMobil {...props} />) })
+  const el = p => (strict ? <React.StrictMode><ProbeTerenMobil {...p} /></React.StrictMode> : <ProbeTerenMobil {...p} />)
+  await act(async () => { root.render(el(props)) })
   await asteapta()
   curata.push(() => {
     act(() => root.unmount())
@@ -65,7 +66,7 @@ async function monteaza(props) {
   const d = j.window.document
   return {
     d, asteapta,
-    randeaza: async p => { await act(async () => { root.render(<ProbeTerenMobil {...p} />) }); await asteapta() },
+    randeaza: async p => { await act(async () => { root.render(el(p)) }); await asteapta() },
     optiuni: () => [...d.querySelectorAll('option')].map(o => o.textContent.trim()).filter(t => t !== 'Alege...'),
     text: () => d.body.textContent,
   }
@@ -109,6 +110,25 @@ dom('ecranul Probe citeste prin RPC-urile clientului primit (20270307b)', () => 
     expect(u.optiuni()).toEqual(['LB LUCRARE B'])                                                  // raspunsul vechi nu intra in ecranul nou
     expect(a.st.rpc.map(r => r.fn)).toEqual(['probe_teren_acces', 'fn_probe_teren_proiecte'])   // nimic nou pe A
     expect(b.st.rpc.map(r => r.fn)).toEqual(['probe_teren_acces', 'fn_probe_teren_proiecte', 'fn_probe_teren_active'])
+  })
+  it('Jakarinos r2: in React StrictMode (setup -> cleanup -> setup) ecranul se incarca normal (lista de lucrari, fara mesaj fals de drept)', async () => {
+    const a = clientFals('A', { ...DE_BAZA, fn_probe_teren_proiecte: [{ id: 50, nume: 'LUCRARE A', cod_intern: 'LA' }] })
+    const u = await monteaza({ profile: PROFIL, onBack: () => {}, clientSupabase: a.client }, { strict: true })
+    expect(u.optiuni()).toEqual(['LA LUCRARE A'])
+    expect(u.text()).not.toContain('Ai nevoie de drept explicit')
+    expect(a.st.rpc.map(r => r.fn)).toContain('fn_probe_teren_active')
+  })
+  it('Jakarinos r2: StrictMode + clientul schimbat cu raspuns intarziat -> doar clientul nou in ecran', async () => {
+    const intarziat = amana()
+    const a = clientFals('A', { ...DE_BAZA, fn_probe_teren_proiecte: () => intarziat.p })
+    const b = clientFals('B', { ...DE_BAZA, fn_probe_teren_proiecte: [{ id: 51, nume: 'LUCRARE B', cod_intern: 'LB' }] })
+    const u = await monteaza({ profile: PROFIL, onBack: () => {}, clientSupabase: a.client }, { strict: true })
+    await u.randeaza({ profile: PROFIL, onBack: () => {}, clientSupabase: b.client })
+    expect(u.optiuni()).toEqual(['LB LUCRARE B'])
+    intarziat.res({ data: [{ id: 50, nume: 'LUCRARE A', cod_intern: 'LA' }], error: null })
+    await u.asteapta()
+    expect(u.optiuni()).toEqual(['LB LUCRARE B'])
+    expect(a.st.rpc.some(r => r.fn === 'fn_probe_teren_active')).toBe(false)
   })
   it('control: acelasi client la re-randare -> acelasi ecran (fara citiri noi)', async () => {
     const a = clientFals('A', { ...DE_BAZA, fn_probe_teren_proiecte: [{ id: 50, nume: 'LUCRARE A', cod_intern: 'LA' }] })
