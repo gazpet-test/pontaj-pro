@@ -68,7 +68,10 @@ export const FILTRE = {
   toate: { label: 'Toate', stari: null },
   active: { label: 'Active', stari: ['activ'] }
 }
-export const filtreaza = (randuri, f) => (FILTRE[f]?.stari ? randuri.filter(r => FILTRE[f].stari.includes(stareCont(r))) : randuri)
+// De lucru = si propunerile ramase deschise pe o fisa care are deja cont (de inchis cu Marcheaza rezolvat, Jakarinos r4 P2)
+export const filtreaza = (randuri, f) => (FILTRE[f]?.stari
+  ? randuri.filter(r => FILTRE[f].stari.includes(stareCont(r)) || (f === 'de_lucru' && r?.propunere_id != null))
+  : randuri)
 
 // Ce acțiuni are o fișă (aceleași condiții ca serverul; serverul decide oricum). areCheie = browserul acesta are cheia unei creări
 // începute pentru fișă (rezervarea proprie): „În creare” se poate CONTINUA cu aceeași cheie (aceeași rezervare), nu doar începe.
@@ -79,6 +82,8 @@ export function actiuni(r, areCheie = false, creareActiva = CREARE_ACTIVA) {
     creeaza: creareActiva && !!r?.eligibil && (s === 'propus' || s === 'fara_cont' || (s === 'in_creare' && areCheie)),
     continua: s === 'in_creare' && areCheie,
     respinge: r?.propunere_id != null && s === 'propus',
+    // propunerea ramasa deschisa dupa crearea contului (raspuns pierdut / inchidere esuata): serverul o inchide doar daca fisa are cont
+    rezolva: r?.propunere_id != null && r?.cont_stare != null,
     confirmaTelefon: !!r && r.telefon_stare !== 'lipsa' && r.telefon_stare !== 'invalid' && !r.cont_erp,
     codHartie: contActiv,
     codQr: contActiv,

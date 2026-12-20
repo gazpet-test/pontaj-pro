@@ -132,6 +132,42 @@ domObligatoriu('HR > Conturi portal (jsdom + react-dom)', () => {
     expect(JSON.parse(m.get('portal_cont_creare_chei_v1'))['22']).toBeUndefined()
   })
 
+  for (const caz of ['raspunsul finalizarii pierdut', 'inchiderea propunerii esuata']) {
+    it(`propunerea ramasa deschisa dupa crearea contului (${caz}) -> „Marchează rezolvat” o inchide, cu rezultat verificat`, async () => {
+      const m = new Map(), stocare = { getItem: k => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)) }
+      let cont = null, propusa = true, inchideri = 0
+      const tt = toasturi()
+      const randuri = () => [rand({ employee_id: 23, nume: 'NOU RAMAS', propunere_id: propusa ? 6 : null, propunere_sursa: propusa ? 'angajat_nou' : null,
+        propunere_versiune: propusa ? 1 : null, cont_stare: cont })]
+      const c = {
+        rpc: async (f, a) => {
+          if (f === 'fn_portal_conturi_lista') return a.p_dupa_id == null ? ok(randuri()) : ok([])
+          if (f === 'fn_portal_cont_pregateste') return ok({ provisioning_id: '00000000-0000-4000-8000-0000000000cc', stare: 'rezervat' })
+          if (f === 'fn_portal_propunere_inchide') {
+            inchideri++
+            if (caz === 'inchiderea propunerii esuata' && inchideri === 1) return { data: null, error: { message: 'Failed to fetch' }, status: 0 }
+            expect(a).toEqual({ p_id: 6, p_stare: 'rezolvat', p_motiv: null, p_versiune_asteptata: 1 })
+            propusa = false; return ok({ ok: true, stare: 'rezolvat', versiune: 2 })
+          }
+          return { data: null, error: { message: 'x' }, status: 500 }
+        },
+        functions: { invoke: async () => {
+          cont = 'activ'
+          return caz === 'raspunsul finalizarii pierdut' ? { data: null, error: { context: { status: 504 } } } : { data: { ok: true, stare: 'finalizat' }, error: null }
+        } }
+      }
+      const u = await monteaza(<HrConturiPortal client={c} stocare={stocare} creareActiva showToast={tt.f} />)
+      await u.pana(() => u.text().includes('NOU RAMAS'))
+      await u.apasa(u.buton('Creează cont'))
+      await u.pana(() => u.text().includes('Marchează rezolvat'))
+      expect(JSON.parse(m.get('portal_cont_creare_chei_v1') || '{}')['23']).toBeUndefined()   // contul activ vazut de server: cheia nu mai trebuie
+      if (caz === 'inchiderea propunerii esuata') expect(tt.t.some(x => /propunerea nu s-a închis/.test(x[1]))).toBe(true)
+      await u.apasa(u.buton('Marchează rezolvat'))
+      await u.pana(() => !u.text().includes('Marchează rezolvat'))
+      expect(propusa).toBe(false)
+    })
+  }
+
   it('resetarea cere motiv; „Creează” e dezactivat si nu cheama nimic; eroarea listei se vede (nu lista goala)', async () => {
     const f = client([rand({ employee_id: 9, nume: 'RES ET', cont_stare: 'activ', pin_setat: true, dispozitive: [{ id: 'd1', creat_prin: 'qr', creat_la: null }] }),
       rand({ employee_id: 10, nume: 'PROP NOU', propunere_id: 3, propunere_sursa: 'angajat_nou', propunere_versiune: 1 })],

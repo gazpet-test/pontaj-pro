@@ -47,6 +47,13 @@ describe('starea contului si actiunile', () => {
     expect(actiuni(rand({ cont_erp: true })).confirmaTelefon).toBe(false)
     expect(actiuni(rand({ propunere_id: 2 })).respinge).toBe(true)
   })
+  it('propunerea deschisa pe o fisa care are deja cont: actiunea „rezolva” si ramane in „De lucru”', () => {
+    const r = rand({ employee_id: 9, propunere_id: 3, cont_stare: 'activ', dispozitive: [{ id: 'd' }] })
+    expect(stareCont(r)).toBe('activ')
+    expect(actiuni(r).rezolva).toBe(true)
+    expect(actiuni(rand({ propunere_id: 3 })).rezolva).toBe(false)
+    expect(filtreaza([r], 'de_lucru')).toHaveLength(1)
+  })
   it('filtrele', () => {
     const r = [rand({ employee_id: 1, propunere_id: 1 }), rand({ employee_id: 2, cont_stare: 'activ', dispozitive: [{ id: 'd' }] }), rand({ employee_id: 3 })]
     expect(filtreaza(r, 'de_lucru').map(x => x.employee_id)).toEqual([1])

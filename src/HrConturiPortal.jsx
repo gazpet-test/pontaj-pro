@@ -95,9 +95,11 @@ export default function HrConturiPortal({ showToast, client = supabase, stocare 
     const rz = rezultatEdge(e)
     if (rz === 'ok') {
       stergeCheieCreare(depozit(), r.employee_id)
-      if (r.propunere_id != null) await apel(client.rpc('fn_portal_propunere_inchide', { p_id: r.propunere_id, p_stare: 'rezolvat', p_motiv: null,
-        p_versiune_asteptata: r.propunere_versiune }))
-      showToast?.('Contul a fost creat. Urmează activarea pe telefon (cod).', 'success')
+      let inchisa = true
+      if (r.propunere_id != null) inchisa = rezultat(await apel(client.rpc('fn_portal_propunere_inchide', { p_id: r.propunere_id, p_stare: 'rezolvat', p_motiv: null,
+        p_versiune_asteptata: r.propunere_versiune }))) === 'ok'
+      showToast?.(inchisa ? 'Contul a fost creat. Urmează activarea pe telefon (cod).'
+        : 'Contul a fost creat, dar propunerea nu s-a închis: folosește „Marchează rezolvat”.', inchisa ? 'success' : 'warning')
     } else if (rz === 'refuz') {
       showToast?.('Crearea a fost refuzată (rezervarea rămâne). Verifică fișa; „Continuă crearea” reia aceeași cerere.', 'error')
     } else showToast?.('Rezultat necunoscut. Apasă „Continuă crearea”: se reia aceeași cerere, fără dublură.', 'warning')
@@ -176,6 +178,8 @@ export default function HrConturiPortal({ showToast, client = supabase, stocare 
             <div style={{ display:'flex', gap:6, flexWrap:'wrap' }}>
               {(s === 'propus' || s === 'fara_cont' || a.continua) && <button disabled={!a.creeaza || !!busy} onClick={() => creeaza(r)} title={creareActiva ? '' : 'Se activează după aprobare'}
                 style={{ ...S.btnP, opacity: a.creeaza ? 1 : 0.45, cursor: a.creeaza ? 'pointer' : 'not-allowed' }}>{a.continua ? 'Continuă crearea' : 'Creează cont'}</button>}
+              {a.rezolva && <button disabled={!!busy} onClick={() => actioneaza('rez-' + r.employee_id, client.rpc('fn_portal_propunere_inchide', { p_id: r.propunere_id,
+                p_stare: 'rezolvat', p_motiv: null, p_versiune_asteptata: r.propunere_versiune }), 'Propunerea a fost închisă (cont creat).')} style={S.btnS}>Marchează rezolvat</button>}
               {a.respinge && <button disabled={!!busy} onClick={() => setDialog({ tip: 'motiv', actiune: 'respinge', rand: r, valoare: '' })} style={S.btnS}>Nu crea (motiv)</button>}
               {a.confirmaTelefon && r.telefon_stare !== 'confirmat' && <button disabled={!!busy} onClick={() => setDialog({ tip: 'telefon', rand: r, valoare: '' })} style={S.btnS}>Confirmă telefonul</button>}
               {a.codHartie && <button disabled={!!busy} onClick={() => emiteCod(r, 'hartie')} style={S.btnS}>Cod pe hârtie</button>}

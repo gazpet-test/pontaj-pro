@@ -119,7 +119,8 @@ edge-urile pe Deno (nedeployate; logica testata pe Node).
 | r1 | NO-GO (0 / 5 / 3) | SMS: codul nelegat de numar + recitirea dupa lock; expirarea cu ceasul de dinaintea lock-ului; cota pe sursa numara candidatii (oracol de omonimi); CORS lipsa pe edge-ul de creare; "Creeaza" disparea dupa un rezultat necunoscut; reconcilierea la reactivare; definitia exacta a trigger-ului; bcrypt pe fiecare refuz. DECIZIE: A -> B -> A |
 | r2 | NO-GO (0 / 1 / 2) | toate punctele r1 inchise; P1: un refuz la reluarea crearii stergea cheia unei rezervari existente; P2: pierderea simultana a ambelor scrieri ale trigger-ului; P2: DEFAULT-urile lipseau din amprenta structurii |
 | r3 | NO-GO (0 / 1 / 1) | P2-3 inchis; P1: cheia stearsa si la cont in_creare (finalizarea neconfirmata); P2: ramurile fara rand / cu rand "inactiv" nu verificau propunerea |
-| r4 | (in curs) | corectiile r3 (sectiunea 10) |
+| r4 | NO-GO (0 / 0 / 1) | ambele puncte r3 inchise; P2: propunerea putea ramane deschisa dupa crearea contului (raspuns pierdut / inchidere esuata), fara actiune in ecran |
+| r5 | (in curs) | corectia r4 (sectiunea 11) |
 
 ## 8. Corectiile r1 (runda 2)
 
@@ -164,3 +165,10 @@ edge-urile pe Deno (nedeployate; logica testata pe Node).
   instalare cand randul lipseste); starile inconsistente (scrierea starii pierduta) se numara separat (`stari_inconsistente`), fara alerta.
   Probe: doar starea pierduta + propunerea reusita (fisa noua si reactivare), inainte si dupa respingere; mutantul "fara acoperire cand randul
   lipseste" prins.
+
+## 11. Corectia r4 (runda 5)
+
+- P2: actiunea HR "Marcheaza rezolvat" pe orice propunere deschisa a unei fise care are deja cont (serverul o inchide doar atunci), cu rezultatul
+  verificat (CAS pe versiune; necunoscut = reincarcare + verificare); fisa ramane in "De lucru" cat propunerea e deschisa; dupa crearea contului,
+  esecul inchiderii propunerii e spus explicit. Teste de ecran: raspunsul finalizarii pierdut -> cont activ + propunere deschisa -> "Marcheaza
+  rezolvat"; inchiderea esuata dupa finalizare -> mesaj -> "Marcheaza rezolvat".
