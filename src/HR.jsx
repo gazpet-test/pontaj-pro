@@ -12,6 +12,7 @@ import TabSemnaturi from './TabSemnaturi.jsx'
 import AdeverinteLegator from './AdeverinteLegator.jsx'
 import TabConcedii from './TabConcedii.jsx'
 import HrObservatiiPortal from './HrObservatiiPortal.jsx'   // F1b portal angajat: observațiile angajaților (citire HR / owner, RPC-uri cu versiune)
+import HrConturiPortal from './HrConturiPortal.jsx'         // F1c portal angajat: conturi, telefoane confirmate, coduri de activare (RPC-uri HR / owner)
 import TabScannerDocumenteHR from './TabScannerDocumenteHR.jsx'
 import TabCos from './TabCos.jsx'
 import TicheteWidget from './TicheteWidget.jsx'
@@ -242,6 +243,7 @@ export default function HRPage() {
     { key: 'decizii',     icon: '📜', label: 'Decizii', deciziiOnly: true },
     { key: 'concedii',    icon: '🌴', label: 'Concedii' },
     { key: 'observatii',  icon: '📝', label: 'Observații portal' },   // deep-link din notificare: /hr?tab=observatii
+    { key: 'conturi_portal', icon: '🔑', label: 'Conturi portal' },   // deep-link din alertele de reconciliere: /hr?tab=conturi_portal
     { key: 'recrutare',   icon: '🧲', label: 'Recrutare', personalOnly: true },
     { key: 'arhiva',      icon: '📦', label: 'Arhivă', badge: arhiva.length, personalOnly: true },
     { key: 'cos',         icon: '🗑', label: 'Coș', badge: cosCount, personalOnly: true },
@@ -339,6 +341,7 @@ export default function HRPage() {
       {tab === 'decizii' && poateDecizii && <HrDecizii profile={profile} showToast={showToast} />}
       {!load && tab === 'concedii' && <TabConcedii profile={profile} employees={employees} showToast={showToast} />}
       {!load && tab === 'observatii' && <HrObservatiiPortal employees={employees} showToast={showToast} />}
+      {!load && tab === 'conturi_portal' && <HrConturiPortal showToast={showToast} />}
       {!load && tab === 'recrutare' && canAccessPersonal && <HrRecrutare profile={profile} showToast={showToast} />}
       {!load && tab === 'arhiva' && canAccessPersonal && <TabArhivaAutorizatii arhiva={arhiva} showToast={showToast} />}
       {!load && tab === 'cos' && canAccessPersonal && <TabCos profile={profile} showToast={showToast} />}
