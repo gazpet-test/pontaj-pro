@@ -131,6 +131,11 @@ Ordinea: 20270307a -> 20270307b -> **20270307c** (proba pe clona: apply -> rollb
 | P2 respingerea stergea fara raspunsul complet al incheierii | stergerea doar cu `stare = respins`, acelasi motiv, aceeasi poza; altfel necunoscut, nimic sters (test cu 5 raspunsuri incomplete). |
 | P2 eroarea la verificarea accesului Probe ascunsa ca "fara drept" (L18) | `stareAccesProbe`: da / nu / eroare; eroarea = mesaj distinct + "Reincearca" (accesul ramane inchis); test DOM. |
 
+**Verdicte Jakarinos:** r1 NO-GO (2da0aa55) -> **r2 GO pe 77a2dddf** (fara P0 / P1; P1-1, P1-2, P2-4, P2-5 inchise). P2-3 ramane PARTIAL,
+acceptat ca DECIZIE: validarea JPEG e un filtru structural preliminar (se opreste la primul SOS; nu compara componentele SOS cu SOF si nu parcurge
+datele de scanare pana la EOI). Intarire posibila fara biblioteca noua: corespondenta SOF / SOS + parcurgerea markerilor pana la EOI (PR separat);
+garantia "imagine decodabila" cere un decodor (biblioteca noua in edge = decizia ownerului). Logurile: paw-data/out/rocky_poze_upload_jak_r1..r2.log.
+
 ## 8. Teste
 
 - PGlite (`node scripts/pglite/test_poze_upload_local.mjs`): **134 OK / 0 NU** (t0 refuzuri 13, t1 drepturi + poarta + 13 derive, t3 7 grupuri
