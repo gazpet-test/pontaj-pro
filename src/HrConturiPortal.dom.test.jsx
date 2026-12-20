@@ -99,6 +99,39 @@ domObligatoriu('HR > Conturi portal (jsdom + react-dom)', () => {
     expect(apeluri.find(a => a[0] === 'fn_portal_propunere_inchide')[1]).toEqual({ p_id: 4, p_stare: 'rezolvat', p_motiv: null, p_versiune_asteptata: 1 })
   })
 
+  it('Auth creat -> finalizarea indisponibila (503) -> reincarcare (cont in_creare) -> cheia RAMANE -> continuare -> stearsa doar la cont activ', async () => {
+    const m = new Map(), stocare = { getItem: k => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)) }
+    let stare = 'fara', edge = 0
+    const chei = []
+    const randuri = () => [rand({ employee_id: 22, nume: 'NOU INTERMEDIAR', propunere_id: 5, propunere_sursa: 'angajat_nou', propunere_versiune: 1,
+      provisioning_stare: stare === 'creat' ? 'creat' : null, cont_stare: stare === 'creat' ? 'in_creare' : stare === 'final' ? 'activ' : null })]
+    const c = {
+      rpc: async (f, a) => {
+        if (f === 'fn_portal_conturi_lista') return a.p_dupa_id == null ? ok(randuri()) : ok([])
+        if (f === 'fn_portal_cont_pregateste') { chei.push(a.p_cheie); return ok({ provisioning_id: '00000000-0000-4000-8000-0000000000bb', stare: stare === 'creat' ? 'creat' : 'rezervat' }) }
+        return { data: null, error: { message: 'x' }, status: 500 }
+      },
+      functions: { invoke: async () => {
+        edge++
+        if (edge === 1) { stare = 'creat'; return { data: null, error: { context: { status: 503 } } } }   // contul Auth creat, finalizarea nu
+        stare = 'final'; return { data: { ok: true, stare: 'finalizat', auth_user_id: 'U' }, error: null }
+      } }
+    }
+    const u = await monteaza(<HrConturiPortal client={c} stocare={stocare} creareActiva showToast={() => {}} />)
+    await u.pana(() => u.text().includes('NOU INTERMEDIAR'))
+    await u.apasa(u.buton('Creează cont'))
+    await u.pana(() => u.text().includes('Continuă crearea'))
+    const k1 = JSON.parse(m.get('portal_cont_creare_chei_v1'))['22']
+    expect(k1).toMatch(/^[0-9a-f-]{36}$/)
+    await u.apasa(u.buton('↻ Reîncarcă'))
+    await u.pana(() => u.text().includes('Continuă crearea'))
+    expect(JSON.parse(m.get('portal_cont_creare_chei_v1'))['22']).toBe(k1)
+    await u.apasa(u.buton('Continuă crearea'))
+    await u.pana(() => stare === 'final' && !u.text().includes('Continuă crearea'))
+    expect(chei).toEqual([k1, k1])
+    expect(JSON.parse(m.get('portal_cont_creare_chei_v1'))['22']).toBeUndefined()
+  })
+
   it('resetarea cere motiv; „Creează” e dezactivat si nu cheama nimic; eroarea listei se vede (nu lista goala)', async () => {
     const f = client([rand({ employee_id: 9, nume: 'RES ET', cont_stare: 'activ', pin_setat: true, dispozitive: [{ id: 'd1', creat_prin: 'qr', creat_la: null }] }),
       rand({ employee_id: 10, nume: 'PROP NOU', propunere_id: 3, propunere_sursa: 'angajat_nou', propunere_versiune: 1 })],

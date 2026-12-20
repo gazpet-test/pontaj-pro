@@ -485,6 +485,25 @@ const VERIF = {
     await q(db, 'ALTER TABLE public.portal_cont_intentii DROP CONSTRAINT proba_esec2')
     t(ambele && (await val(db, 'SELECT count(*)::int FROM public.portal_cont_intentii WHERE employee_id = 904')) === 0, 'ambele scrieri pierdute, scrierea HR reusita')
     t((await val(db, 'SELECT public.fn_portal_cont_reconciliere() AS r'))?.propuneri_lipsa === 5, 'reconcilierea vede si activarile cu AMBELE scrieri pierdute')
+    // DOAR starea pierduta, propunerea reusita (Jakarinos r3 P2): fisa noua (fara rand) si reactivare (rand "inactiv"); acoperite de propunere,
+    // inainte si dupa respingere; starea inconsistenta raportata separat, fara alerta
+    await q(db, `INSERT INTO public.employees (id, name, active) VALUES (908, 'NOU REACTIV', true)`)
+    await q(db, 'UPDATE public.employees SET active = false WHERE id = 908')
+    await q(db, `UPDATE public.portal_cont_coada SET stare = 'respins', inchis_la = clock_timestamp(), inchis_de = $1, motiv = 'proba' WHERE employee_id = 908`, [P.HR1])
+    await q(db, 'ALTER TABLE public.portal_cont_intentii ADD CONSTRAINT proba_esec2 CHECK (employee_id < 0) NOT VALID')
+    await q(db, `INSERT INTO public.employees (id, name, active) VALUES (907, 'NOU FARA STARE', true)`)
+    await q(db, 'UPDATE public.employees SET active = true WHERE id = 908')
+    await q(db, 'ALTER TABLE public.portal_cont_intentii DROP CONSTRAINT proba_esec2')
+    t((await val(db, `SELECT count(*)::int FROM public.portal_cont_coada WHERE employee_id IN (907, 908) AND stare = 'propus'`)) === 2
+      && (await val(db, 'SELECT count(*)::int FROM public.portal_cont_intentii WHERE employee_id = 907')) === 0, 'starea pierduta, propunerile scrise')
+    let rc2 = await val(db, 'SELECT public.fn_portal_cont_reconciliere() AS r')
+    t(rc2?.propuneri_lipsa === 5 && rc2?.stari_inconsistente === 4, 'propunerile reusite acopera ramurile fara stare / cu stare veche: ' + JSON.stringify(rc2))
+    for (const e of [907, 908]) {
+      const pid9 = await val(db, `SELECT id FROM public.portal_cont_coada WHERE employee_id = $1 AND stare = 'propus'`, [e])
+      await erp(db, P.HR1, 'SELECT public.fn_portal_propunere_inchide($1, $2, $3, 1) AS r', [pid9, 'respins', 'colaborator'])
+    }
+    rc2 = await val(db, 'SELECT public.fn_portal_cont_reconciliere() AS r')
+    t(rc2?.propuneri_lipsa === 5, 'si dupa respingerea lor (o respingere nu face activarea "lipsa"): ' + JSON.stringify(rc2))
     // creare: rezervarea prin fluxul existent (JWT HR), citita de edge doar de acelasi utilizator
     const pr = rez(await erp(db, P.HR1, 'SELECT public.fn_portal_cont_pregateste(901, $1) AS r', [randomUUID()]))
     t(pr?.stare === 'rezervat' && /@teren[.]gazpet[.]ro$/.test(pr.email || ''), 'fn_portal_cont_pregateste (neschimbata) rezerva: ' + JSON.stringify(pr))
@@ -695,7 +714,8 @@ if (ruleaza('t5')) {
     ['coada: dezactivarea nu se inregistreaza', "  IF TG_OP = 'INSERT' OR OLD.active IS DISTINCT FROM NEW.active THEN", "  IF TG_OP = 'INSERT' OR NEW.active IS TRUE THEN"],
     ['coada: starea fisei nu se scrie', "      INSERT INTO public.portal_cont_intentii (employee_id, activ, la) VALUES (NEW.id, NEW.active IS TRUE, clock_timestamp())\n      ON CONFLICT (employee_id) DO UPDATE SET activ = EXCLUDED.activ, la = EXCLUDED.la;\n", '      NULL;\n'],
     ['coada: trigger cu WHEN (false)', 'ON public.employees\n  FOR EACH ROW EXECUTE FUNCTION public.fn_portal_cont_propune();', 'ON public.employees\n  FOR EACH ROW WHEN (false) EXECUTE FUNCTION public.fn_portal_cont_propune();'],
-    ['reconciliere: propunerea istorica ascunde intentia', "AND (q.stare = 'propus' OR q.creat_la >= i.la)", 'AND true'],
+    ['reconciliere: propunerea istorica ascunde intentia', "AND (q.stare = 'propus' OR q.creat_la >= coalesce(i.la, (SELECT s.instalat_la FROM public.portal_setari s WHERE s.id)))))", 'AND true))'],
+    ['reconciliere: fara acoperire cand randul de stare lipseste', 'q.creat_la >= coalesce(i.la, (SELECT s.instalat_la FROM public.portal_setari s WHERE s.id))', 'q.creat_la >= i.la'],
     ['sursa: o intrare pe fiecare candidat', "      PERFORM public.fn_portal_jurnal('activare', 'gresit_cont', v_uid, NULL, NULL, NULL, NULL, NULL, NULL);", "      PERFORM public.fn_portal_jurnal('activare', 'gresit_cont', v_uid, NULL, NULL, NULL, p_sursa, NULL, NULL);"],
     ['login: refuz de format fara bcrypt', "     OR public.fn_portal_nume_cheie(p_nume) IS NULL OR p_pin IS NULL OR p_pin !~ '^[0-9]{6}$' THEN\n    PERFORM public.fn_portal_bcrypt_fals(p_pin);\n", "     OR public.fn_portal_nume_cheie(p_nume) IS NULL OR p_pin IS NULL OR p_pin !~ '^[0-9]{6}$' THEN\n"],
     ['coada: propune si cu cont teren', '         AND NOT EXISTS (SELECT 1 FROM public.conturi_teren ct WHERE ct.employee_id = NEW.id) THEN', '         THEN'],

@@ -1102,7 +1102,9 @@ CREATE TRIGGER trg_portal_telefon_schimbat AFTER UPDATE OF telefon ON public.emp
 -- nu re-inscrie propuneri. Ruleaza ca postgres (pg_cron), fara EXECUTE pentru clienti. "Propunere lipsa" = fisa eligibila fara profil, cont teren
 -- sau rezervare deschisa, a carei activare dupa instalare nu are propunere: (a) fisa fara rand de stare (fisa noua cu scrierile trigger-ului
 -- pierdute), (b) randul spune "inactiv" desi fisa e activa (reactivare cu scrierile pierdute), (c) activare inregistrata dupa instalare fara
--- propunere deschisa sau creata dupa ea. Fisele active la instalare, neschimbate de atunci, nu sunt raportate (fara backfill).
+-- propunere deschisa sau creata dupa ea; pe toate ramurile, o propunere deschisa sau creata dupa ultima stare inregistrata (dupa instalare,
+-- daca randul lipseste) acopera activarea. Fisele active la instalare, neschimbate de atunci, nu sunt raportate (fara backfill). Starile
+-- inconsistente (scrierea starii pierduta) se numara separat, fara alerta.
 CREATE FUNCTION public.fn_portal_cont_reconciliere() RETURNS jsonb
 LANGUAGE plpgsql VOLATILE SET search_path = public, pg_temp AS $fn$
 DECLARE v jsonb; v_text text; v_n integer := 0;
@@ -1113,10 +1115,14 @@ BEGIN
          AND NOT EXISTS (SELECT 1 FROM public.profiles p WHERE p.employee_id = e.id)
          AND NOT EXISTS (SELECT 1 FROM public.conturi_teren ct WHERE ct.employee_id = e.id)
          AND NOT EXISTS (SELECT 1 FROM public.portal_provisioning pp WHERE pp.employee_id = e.id AND pp.stare IN ('rezervat', 'creat'))
-         AND (i.employee_id IS NULL OR i.activ IS NOT TRUE
-              OR (i.la > (SELECT s.instalat_la FROM public.portal_setari s WHERE s.id)
-                  AND NOT EXISTS (SELECT 1 FROM public.portal_cont_coada q WHERE q.employee_id = e.id
-                                    AND (q.stare = 'propus' OR q.creat_la >= i.la))))),
+         -- o activare dupa instalare (fara rand de stare / rand "inactiv" / activare inregistrata dupa instalare) ...
+         AND (i.employee_id IS NULL OR i.activ IS NOT TRUE OR i.la > (SELECT s.instalat_la FROM public.portal_setari s WHERE s.id))
+         -- ... NEacoperita de o propunere (deschisa, sau creata dupa ultima stare inregistrata / dupa instalare), pe TOATE ramurile
+         AND NOT EXISTS (SELECT 1 FROM public.portal_cont_coada q WHERE q.employee_id = e.id
+                           AND (q.stare = 'propus' OR q.creat_la >= coalesce(i.la, (SELECT s.instalat_la FROM public.portal_setari s WHERE s.id))))),
+    -- starea fiselor nescrisa de trigger (fara rand / rand "inactiv" pe fisa activa), separat: diagnostic, fara alerta (nu se repara singura)
+    'stari_inconsistente', (SELECT count(*) FROM public.employees e LEFT JOIN public.portal_cont_intentii i ON i.employee_id = e.id
+       WHERE e.active IS TRUE AND (i.employee_id IS NULL OR i.activ IS NOT TRUE)),
     'conturi_active_neeligibile', (SELECT count(*) FROM public.conturi_teren ct
        WHERE ct.stare = 'activ' AND public.fn_portal_angajat_eligibil(ct.employee_id) IS NOT TRUE),
     'rezervari_blocate', (SELECT count(*) FROM public.portal_provisioning pp
@@ -1186,7 +1192,7 @@ DECLARE
     "public.fn_portal_cont_eligibil_server(uuid)":"4bae235513c1e9ac0092a6edaa79c076",
     "public.fn_portal_cont_login_blocheaza(uuid)":"7130cc22e928607c450b91b865d388ca",
     "public.fn_portal_cont_propune()":"e264f96a890b11814aff651d5ab19f0f",
-    "public.fn_portal_cont_reconciliere()":"d60f3651f8e25b53264f77bc0e96778b",
+    "public.fn_portal_cont_reconciliere()":"367e876a8cc2d15c9d929ec7c4ac53ec",
     "public.fn_portal_conturi_lista(integer, integer)":"ae8b4df6b711488100c5e9436f8c32ff",
     "public.fn_portal_dispozitiv_revoca(uuid, text)":"c3a94db51d9415387b5b50ff58341387",
     "public.fn_portal_hr_poate(uuid, integer)":"a0ddca85c50a53bb520dcd4c35ae4c71",

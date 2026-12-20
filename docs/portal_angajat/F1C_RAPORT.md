@@ -118,7 +118,8 @@ edge-urile pe Deno (nedeployate; logica testata pe Node).
 |---|---|---|
 | r1 | NO-GO (0 / 5 / 3) | SMS: codul nelegat de numar + recitirea dupa lock; expirarea cu ceasul de dinaintea lock-ului; cota pe sursa numara candidatii (oracol de omonimi); CORS lipsa pe edge-ul de creare; "Creeaza" disparea dupa un rezultat necunoscut; reconcilierea la reactivare; definitia exacta a trigger-ului; bcrypt pe fiecare refuz. DECIZIE: A -> B -> A |
 | r2 | NO-GO (0 / 1 / 2) | toate punctele r1 inchise; P1: un refuz la reluarea crearii stergea cheia unei rezervari existente; P2: pierderea simultana a ambelor scrieri ale trigger-ului; P2: DEFAULT-urile lipseau din amprenta structurii |
-| r3 | (in curs) | corectiile r2 (sectiunea 9) |
+| r3 | NO-GO (0 / 1 / 1) | P2-3 inchis; P1: cheia stearsa si la cont in_creare (finalizarea neconfirmata); P2: ramurile fara rand / cu rand "inactiv" nu verificau propunerea |
+| r4 | (in curs) | corectiile r3 (sectiunea 10) |
 
 ## 8. Corectiile r1 (runda 2)
 
@@ -153,3 +154,13 @@ edge-urile pe Deno (nedeployate; logica testata pe Node).
   ulterioara pierdute amandoua (doua esecuri la momente diferite) + notificarea owner esuata.
 - P2-3: amprenta structurii include coloanele (tip, NOT NULL, DEFAULT, IDENTITY, GENERATED); mutantul "DEFAULT creat_la = now()" prins de poarta si
   de comportament.
+
+## 10. Corectiile r3 (runda 4)
+
+- P1: cheia crearii se sterge la incarcare DOAR pentru `cont_stare = 'activ'` (cont finalizat); `in_creare` (Auth creat, finalizarea neconfirmata)
+  o pastreaza. Test de ecran: Auth creat -> finalizarea 503 -> reincarcare (cont in_creare) -> "Continua crearea" cu ACEEASI cheie -> stearsa abia
+  la cont activ.
+- P2: reconcilierea cere acoperirea prin propunere pe TOATE ramurile (propunere deschisa, sau creata dupa ultima stare inregistrata / dupa
+  instalare cand randul lipseste); starile inconsistente (scrierea starii pierduta) se numara separat (`stari_inconsistente`), fara alerta.
+  Probe: doar starea pierduta + propunerea reusita (fisa noua si reactivare), inainte si dupa respingere; mutantul "fara acoperire cand randul
+  lipseste" prins.

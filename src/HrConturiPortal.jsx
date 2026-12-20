@@ -47,9 +47,10 @@ export default function HrConturiPortal({ showToast, client = supabase, stocare 
     try {
       const r = await toateConturile((dupa, lim) => apel(client.rpc('fn_portal_conturi_lista', { p_dupa_id: dupa, p_limita: lim })), viu)
       if (r === null || !viu()) return
-      // starea terminala confirmata de server (fisa are deja cont) = cheia locala a crearii nu mai e necesara
+      // starea terminala confirmata de server = contul FINALIZAT (conturi_teren 'activ'); 'in_creare' (Auth creat, finalizarea neconfirmata)
+      // pastreaza cheia: "Continua crearea" reia finalizarea pe acelasi provisioning_id (Jakarinos r3 P1)
       const dep = depozit()
-      for (const x of r) if (x.cont_stare && dep) stergeCheieCreare(dep, x.employee_id)
+      for (const x of r) if (x.cont_stare === 'activ' && dep) stergeCheieCreare(dep, x.employee_id)
       setLista({ stare: 'ok', randuri: r })
     } catch (e) { if (viu()) setLista({ stare: 'eroare', randuri: [], eroare: mesaj(e) }) }
   }, [])
