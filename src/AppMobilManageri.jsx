@@ -30,8 +30,11 @@ import { arataButonUscare } from './uscareMobilLogica.js'
 // de tabele; un manager de proiect aprobator vede butonul „Concedii de aprobat” (fără drept nou: serverul spune dacă e aprobator)
 // F1d: datele portalului cer sesiunea de 15 minute pornită cu PIN-ul (F1c) => un cont teren ajuns aici cu o sesiune ERP primește ecranul
 // de intrare al portalului (nume + PIN, clientul portalului cu sesiunea doar în memorie), nu datele direct
+// Calea ERP (migrarea 20270307a): un cont ERP legat de o fișă eligibilă vede butonul „Portalul meu” (Concediu + Observații) DOAR dacă
+// serverul răspunde fn_portal_acces_disponibil() = true; ecranele sunt aceleași (PortalAngajat), cu clientul ERP, aceleași RPC-uri fn_portal_*
 import PortalPagina from './portal/PortalPagina.jsx'
-import { esteContTeren } from './portal/portalLogica.js'
+import PortalAngajat from './portal/PortalAngajat.jsx'
+import { esteContTeren, arataPortalErp } from './portal/portalLogica.js'
 import ConcediiDeAprobat from './ConcediiDeAprobat.jsx'
 
 const G = {
@@ -79,6 +82,7 @@ export default function AppMobilManageri() {
   const [areUscare, setAreUscare] = useState(false)
   const [teren, setTeren] = useState(null)        // { uid } = cont „teren” (portalul angajatului); null = cont ERP
   const [aprobatorMp, setAprobatorMp] = useState(false)
+  const [portalErp, setPortalErp] = useState(null)  // { uid } = contul ERP are acces la portalul propriu (serverul a spus „disponibil”)
 
   useEffect(() => {
     (async () => {
@@ -89,6 +93,8 @@ export default function AppMobilManageri() {
       if (!user) { setLoading(false); return }
       // tabul MP: doar o întrebare către server (fără drept nou); o eroare = butonul nu apare (accesul real îl decide serverul la fiecare apel)
       Promise.resolve(supabase.rpc('fn_concediu_mp_este_aprobator')).then(({ data, error }) => setAprobatorMp(!error && data === true)).catch(() => setAprobatorMp(false))
+      // portalul propriu (calea ERP): la fel, o singură întrebare; orice în afară de true = butonul nu apare
+      Promise.resolve(supabase.rpc('fn_portal_acces_disponibil')).then(r => setPortalErp(arataPortalErp(r) ? { uid: user.id } : null)).catch(() => setPortalErp(null))
       const { data: prof } = await supabase.from('profiles').select('id, name, role, is_owner').eq('id', user.id).maybeSingle()
       setProfile(prof || null)
       // o singură citire ușoară (rândul propriu din user_module_access, ca la Logistica / Marketing), în paralel cu dreptul probelor;
@@ -116,6 +122,7 @@ export default function AppMobilManageri() {
   if (loading) return <Shell><div style={{ color: G.dim, textAlign: 'center', padding: 60 }}>Se încarcă…</div></Shell>
 
   if (teren) return <PortalPagina />
+  if (view === 'portal_erp' && portalErp) return <Shell><PortalAngajat key={portalErp.uid} client={supabase} uid={portalErp.uid} onIesire={() => setView('launcher')} /></Shell>
   if (view === 'concedii_mp' && aprobatorMp) return <Shell><ConcediiDeAprobat client={supabase} mobil onBack={() => setView('launcher')} /></Shell>
   if (view === 'raport') return <RaportZilnic profile={profile} sites={sites} onBack={() => setView('launcher')} />
   if (view === 'probe' && probeWrite) return <ProbeTerenMobil profile={profile} onBack={() => setView('launcher')} />
@@ -129,6 +136,7 @@ export default function AppMobilManageri() {
     { icon: '🚛', label: 'Cerere\ntransport', color: G.green, onClick: () => nav('/logistica') },
     ...(areUscare ? [{ icon: '💨', label: 'Uscare\nconductă', color: G.purple, onClick: () => setView('uscare'), tot: true }] : []),
     ...(aprobatorMp ? [{ icon: '🌴', label: 'Concedii\nde aprobat', color: G.green, onClick: () => setView('concedii_mp'), tot: true }] : []),
+    ...(portalErp ? [{ icon: '🧾', label: 'Portalul meu\n(concediu, observații)', color: G.purple, onClick: () => setView('portal_erp'), tot: true }] : []),
   ]
   return (
     <Shell>

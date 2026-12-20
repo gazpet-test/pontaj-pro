@@ -29,6 +29,13 @@ export function rolJwt(token) {
 }
 export const esteContTeren = session => rolJwt(session?.access_token) === 'teren'
 
+// ── Calea ERP (migrarea 20270307a) ───────────────────────────────────────────────────────────────────────────────────────────────
+// Un cont ERP (rolul authenticated) folosește ACELEAȘI ecrane și ACEEAȘI listă de RPC-uri (RPC_ANGAJAT) ca un cont teren; serverul
+// decide identitatea (profilul legat de fișă) la fiecare apel. Butonul „Portalul meu” apare DOAR dacă serverul spune „disponibil”:
+// eroare / răspuns lipsă / orice altceva decât true = butonul NU apare (fail-closed, L18; accesul real îl decide oricum fiecare RPC).
+export const RPC_DISPONIBIL = 'fn_portal_acces_disponibil'
+export const arataPortalErp = res => !!res && !res.error && res.data === true
+
 // ── Zile (ISO) și calendar ────────────────────────────────────────────────────────────────────────────────────────────────────────
 const RE_ISO = /^(\d{4})-(\d{2})-(\d{2})$/
 export function esteIsoValid(iso) {
