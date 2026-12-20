@@ -109,6 +109,12 @@ Verifica 'argumente: CDP doar pe loopback' (($a -contains '--remote-debugging-ad
 Verifica 'argumente: profil intre ghilimele' ($a -contains '--user-data-dir="C:\P\edge cdp"')
 Verifica 'argumente: subprofilul verificat impus (--profile-directory=Default)' ($a -contains '--profile-directory=Default')
 Verifica 'argumente: linia de lansare se desparte inapoi in acelasi profil' ((Get-ProfilDinComanda ('msedge.exe ' + ($a -join ' '))) -eq 'C:\P\edge cdp')
+# regresia r4: profil cu spatii si \ final -> argumentele raman separate (subprofilul si URL-urile nu sunt inghitite)
+$ce2 = Ob @{ id = 'e2'; port = 9333; profil = 'C:\Test X\edge-prof\'; taburi = @($wa) }
+$a2 = @(Get-ArgumenteEdge $ce2)
+$sp = @(Get-ArgumenteComanda ('msedge.exe ' + ($a2 -join ' ')))
+Verifica 'argumente: profil cu \ final -> argumentele raman separate (regresie r4)' (($sp -contains '--user-data-dir=C:\Test X\edge-prof') -and ($sp -contains '--profile-directory=Default') -and ($sp -contains 'https://web.whatsapp.com/') -and $sp.Count -eq ($a2.Count + 1))
+Verifica 'config: profil cu \ final refuzat' ((CuMutatie { param($c) (Comp $c 'edge9333').profil = 'C:\Users\CONT\edge-cdp\' }) -gt 0)
 Verifica 'argumente: toate taburile obligatorii, de minim ori, fara cele cu minim 0' ((@($a | Where-Object { $_ -like 'https://*' }) -join ' ') -eq 'https://web.whatsapp.com/ https://gemini.google.com/app https://claude.ai/code https://claude.ai/code')
 
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('pornire_test_' + [guid]::NewGuid().ToString('N'))

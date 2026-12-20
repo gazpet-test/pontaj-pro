@@ -70,7 +70,8 @@ function Test-ConfigPornire($cfg) {
         if (-not ($p -is [int] -and $p -ge 9222 -and $p -le 9399)) { $e.Add("$id`: port CDP in afara 9222-9399") }
         elseif ($porturi.ContainsKey($p)) { $e.Add("$id`: port CDP dublat") } else { $porturi[$p] = 1 }
         $pc = Get-ProfilCanonic ([string](Get-Camp $c 'profil'))
-        if ([string](Get-Camp $c 'profil') -notmatch '^[A-Za-z]:\\[^"]+$' -or -not $pc) { $e.Add("$id`: profil invalid") }
+        # fara ghilimele si FARA \ final: "...\" pe linia de comanda Windows transforma ghilimeaua de inchidere in caracter literal (review r4)
+        if ([string](Get-Camp $c 'profil') -notmatch '^[A-Za-z]:\\[^"]*[^"\\]$' -or -not $pc) { $e.Add("$id`: profil invalid (fara ghilimele, fara \ final)") }
         elseif ($profiluri.ContainsKey($pc)) { $e.Add("$id`: profil dublat (aceeasi cale canonica)") } else { $profiluri[$pc] = 1 }
         $lw = Get-Camp $c 'lacat_wa'
         if ($lw -and @('owner', 'asistent') -notcontains [string]$lw) { $e.Add("$id`: lacat_wa owner/asistent") }
@@ -243,7 +244,10 @@ function Get-StareTaburi($Pagini, $Taburi) {
 # Argumentele de pornire Edge: CDP doar pe loopback, profilul, argumentele permise, apoi TOATE taburile obligatorii (de minim ori).
 function Get-ArgumenteEdge($c) {
   # --profile-directory=Default: se deschide EXACT subprofilul verificat de Test-ProfilFaraRestaurare (nu "ultimul folosit")
-  $a = @("--remote-debugging-port=$($c.port)", '--remote-debugging-address=127.0.0.1', "--user-data-dir=`"$($c.profil)`"", '--profile-directory=Default', '--no-first-run')
+  # profilul fara \ final (si config-ul il refuza): un \ inaintea ghilimelei de inchidere ar inghiti argumentele urmatoare
+  $prof = ([string]$c.profil).TrimEnd('\')
+  if ($prof.Contains('"')) { throw 'profil cu ghilimele' }
+  $a = @("--remote-debugging-port=$($c.port)", '--remote-debugging-address=127.0.0.1', "--user-data-dir=`"$prof`"", '--profile-directory=Default', '--no-first-run')
   foreach ($x in @(Get-Camp $c 'argumente_extra')) { if ($null -ne $x -and $script:ArgumenteEdgePermise -contains [string]$x) { $a += [string]$x } }
   foreach ($t in @(Get-Camp $c 'taburi' | Where-Object { $_ })) { for ($k = 0; $k -lt [int]$t.minim; $k++) { $a += ([Uri][string]$t.url).AbsoluteUri } }
   $a
