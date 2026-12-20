@@ -268,11 +268,8 @@
 #   atribute in afara celor generate Angular GOALE, copil direct al lui div.simplified-input-menu-container, copil direct al lui
 #   simplified-input-menu, fara niciun element cu contenteditable si fara rich-textarea in el. Pentru el (si numai pentru el):
 #   (a) cuvintele de atasament din clase / etichete / taguri NU mai sunt semnale (sunt numele meniului de incarcare, nu un fisier); in
-#       locul analizei pe liste albe, subarborele trece prin _motive_incarcator - TOATE motivele BLOCANTE (prefix incarcator_): chip /
-#       semn de atasament (numarate oricum si de analizeaza_arbore), media, fundal url(, URL local (blob: / filesystem: / data:) in orice
-#       valoare, nume.extensie in orice text / clasa / id / nume sau valoare de atribut, textarea / select, orice <input>
-#       care nu e campul de fisier exact (_intrare_fisier_permisa: type="file", clasa proprie EXACT hidden-file-input, `accept` doar o lista
-#       de extensii / tipuri MIME fara punct in subtip - ACCEPT_FORMA -, multiple / style doar goale, nimic altceva);
+#       locul analizei obisnuite, subarborele trece prin _motive_incarcator - TOATE motivele BLOCANTE (prefix incarcator_); r2: lista
+#       INCHISA a elementelor si textelor (vezi nota r2 mai jos);
 #   (b) shadow root-ul user-agent al unui astfel de camp de fisier nu mai e "user-agent in zona" (umbre["ua_incarcator"], afisat separat);
 #       orice alt user-agent in zona (si pe un input de fisier din afara incarcatorului) ramane refuz, ca in r20;
 #   (c) nou, citire care poate DOAR refuza (JS_UMBRE, acelasi evaluate): numarul campurilor <input type=file> din pagina (si din shadow
@@ -280,6 +277,16 @@
 #   Orice abatere de la forma exacta (alta clasa, alt parinte, alt atribut pe radacina) = incarcatorul nu e recunoscut = refuz ca in
 #   v4.6.6 (fail-closed). Modelul cerut ramane "Automat" (decizia din 24.11): pagina noua porneste pe "Neon" -> model_gresit pana cand
 #   operatorul alege Automat din selector (RUNBOOK, ca la v4.6.6).
+# v4.6.7 r2 (Jakarinos NO-GO r1, 2 x P1): (1) in incarcator referintele aria-describedby / aria-labelledby nu mai erau verificate (un tooltip
+#   "oferta.pdf" in afara zonei, legat de un buton din incarcator, ajungea la Enter); (2) regulile "semne de fisier" lasau sa treaca orice
+#   reprezentare NOUA fara semn cunoscut (<attachment-card>Document</attachment-card>, <span data-attachment-id="123">). Acum incarcatorul e
+#   o LISTA INCHISA: fiecare element din el (radacina inclusa) trebuie sa aiba EXACT o semnatura din INCARCATOR_ELEMENTE (generata din
+#   captura 20.12: tag, clasele proprii fara `ng-*`, TOATE atributele cu valoarea EXACTA - fara cele generate Angular goale si fara
+#   style="" -, `accept` pe campurile de fisier verificat cu ACCEPT_FORMA), iar orice text nevid trebuie sa fie EXACT unul din
+#   INCARCATOR_TEXTE (cele doua etichete ale meniului). Orice element / atribut / valoare / text in plus (si orice aria-describedby /
+#   aria-labelledby, care nu apar in captura) = `incarcator_element:` / `incarcator_text:` (blocant). Chip-urile si semnele raman
+#   `incarcator_atasament:` (si numarate de analizeaza_arbore -> ciorna_cu_atasamente). Regulile r1 pe semne (media, url(, blob:,
+#   nume.extensie, editabile, input) au disparut: lista inchisa le acopera pe toate.
 # Lansatorul (run_paw.ps1) tine lock-ul global gem, verifica CDP pe loopback si scrie markerul PAW_GATA / PAW_EROARE.
 # ASCII only.
 import sys, time, os, re, unicodedata, base64, json
@@ -347,6 +354,48 @@ INCARCATOR_BUNIC = "simplified-input-menu"
 INTRARE_FISIER_CLASE = ["hidden-file-input"]
 _ACCEPT_TOKEN = r"(?:\.[a-z0-9][a-z0-9+_-]{0,31}|[a-z]{1,20}/(?:\*|[a-z0-9][a-z0-9+-]{0,79}))"
 ACCEPT_FORMA = re.compile(_ACCEPT_TOKEN + r"(?:," + _ACCEPT_TOKEN + r")*")
+# r2: LISTA INCHISA a elementelor incarcatorului (semnaturi EXACTE, _semnatura_incarcator) si a textelor lui, GENERATA din captura
+# paw-data\out\paw_v467_calibrare\ = REUNIUNEA a 5 capturi doar-citire din 20.12 (captura_d20_gol: chat nou, prima vedere;
+# cap_existent: chatul de test dupa trimitere; cap_nou, cap_nou_f5a, cap_nou_f5b: chat nou si doua F5 - varianta cu "Alte optiuni de
+# incarcare"), toate cu ciorna goala si files.length = 0: 196 de elemente, 33 de semnaturi distincte, 3 texte. Generator
+# claude-tasks\paw_fix_2012\genereaza_incarcator.py. Nimic completat de mana, nimic dedus.
+VALOARE_ACCEPT = "<accept>"
+INCARCATOR_ELEMENTE = frozenset((
+    ('div', ('hidden-uploader',), (('aria-hidden', 'true'),)),
+    ('uploader', (), (('trace', ''),)),
+    ('div', ('simplified-file-uploader',), ()),
+    ('mat-action-list', ('mat-mdc-action-list', 'mat-mdc-list-base', 'mdc-list', 'simplified-input-menu', 'ui-improvements-phase-1'), (('aria-disabled', 'false'), ('aria-label', 'Op\u021biuni pentru \xeenc\u0103rcarea fi\u0219ierelor'), ('jslog', '303812;track:impression'), ('role', 'menu'),)),
+    ('images-files-uploader', (), (('data-test-id', 'uploader-images-files-button-advanced'),)),
+    ('button', ('lm-menu-item-theme', 'mat-mdc-list-item', 'mat-mdc-list-item-interactive', 'mat-mdc-list-item-single-line', 'mdc-list-item', 'mdc-list-item--with-leading-icon', 'mdc-list-item--with-one-line'), (('aria-disabled', 'false'), ('aria-haspopup', 'dialog'), ('aria-label', '\xcencarc\u0103 fi\u0219iere. Documente, date, fi\u0219iere cu cod'), ('data-test-id', 'local-images-files-uploader-button'), ('jslog', '255324;track:generic_click,impression;BardVeMetadataKey:W251bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLFtdXQ=='), ('lmmenuitemtheme', ''), ('mat-list-item', ''), ('role', 'menuitem'), ('type', 'button'),)),
+    ('gem-icon', ('gem-menu-item-icon', 'mat-mdc-list-item-icon', 'mdc-list-item__start', 'menu-icon'), (('data-test-id', 'local-images-files-uploader-icon'), ('matlistitemicon', ''), ('size', 'medium'),)),
+    ('mat-icon', ('lm-icon-m', 'lumi-symbols', 'mat-icon', 'mat-icon-no-color', 'mat-ligature-font', 'notranslate'), (('aria-hidden', 'true'), ('data-mat-icon-name', 'attach_file'), ('data-mat-icon-namespace', 'lumi-symbols'), ('data-mat-icon-type', 'font'), ('fonticon', 'attach_file'), ('role', 'img'),)),
+    ('span', ('mdc-list-item__content',), ()),
+    ('span', ('mat-mdc-list-item-unscoped-content', 'mdc-list-item__primary-text'), ()),
+    ('div', ('content', 'flex'), ()),
+    ('span', ('item', 'menu-entry-with-badge'), ()),
+    ('span', ('gem-menu-item-label', 'menu-text'), ()),
+    ('div', ('mat-focus-indicator',), ()),
+    ('input', ('hidden-file-input',), (('accept', '<accept>'), ('multiple', ''), ('type', 'file'),)),
+    ('div', (), ()),
+    ('button', ('hidden-local-file-image-selector-button',), (('aria-hidden', 'true'), ('tabindex', '-1'), ('xapfileselectortrigger', ''),)),
+    ('drive-uploader', (), ()),
+    ('button', ('lm-menu-item-theme', 'mat-mdc-list-item', 'mat-mdc-list-item-interactive', 'mat-mdc-list-item-single-line', 'mat-mdc-tooltip-disabled', 'mat-mdc-tooltip-trigger', 'mdc-list-item', 'mdc-list-item--with-leading-icon', 'mdc-list-item--with-one-line'), (('aria-disabled', 'false'), ('aria-haspopup', 'dialog'), ('aria-label', 'Adaug\u0103 din Drive. Foi de calcul, Documente, Prezent\u0103ri'), ('data-test-id', 'uploader-drive-button'), ('gemtooltipposition', 'right'), ('jslog', '214149;track:generic_click,impression;BardVeMetadataKey:W251bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLFtdXQ=='), ('lmmenuitemtheme', ''), ('mat-list-item', ''), ('role', 'menuitem'), ('type', 'button'),)),
+    ('mat-icon', ('gem-menu-item-icon', 'google-symbols', 'mat-icon', 'mat-icon-no-color', 'mat-ligature-font', 'mat-mdc-list-item-icon', 'mdc-list-item__start', 'menu-icon', 'notranslate'), (('aria-hidden', 'true'), ('data-mat-icon-name', 'drive'), ('data-mat-icon-type', 'font'), ('fonticon', 'drive'), ('matlistitemicon', ''), ('role', 'img'),)),
+    ('span', ('item',), ()),
+    ('div', ('gem-menu-item-label', 'menu-entry-with-badge', 'menu-text'), ()),
+    ('button', ('hidden-local-upload-button',), (('aria-hidden', 'true'), ('data-test-id', 'hidden-local-image-upload-button'), ('tabindex', '-1'), ('xapfileselectortrigger', ''),)),
+    ('button', ('hidden-local-file-upload-button',), (('aria-hidden', 'true'), ('data-test-id', 'hidden-local-file-upload-button'), ('tabindex', '-1'), ('xapfileselectortrigger', ''),)),
+    ('button', ('hidden-local-images-upload-button', 'hidden-local-upload-button'), (('aria-hidden', 'true'), ('tabindex', '-1'), ('xapfileselectortrigger', ''),)),
+    ('button', ('hidden-local-upload-button',), (('aria-hidden', 'true'), ('tabindex', '-1'), ('xapfileselectortrigger', ''),)),
+    ('button', ('lm-menu-item-theme', 'mat-mdc-list-item', 'mat-mdc-list-item-interactive', 'mat-mdc-list-item-single-line', 'mdc-list-item', 'mdc-list-item--with-leading-icon', 'mdc-list-item--with-one-line', 'more-upload-button'), (('aria-disabled', 'false'), ('aria-expanded', 'false'), ('aria-haspopup', 'menu'), ('cdkoverlayorigin', ''), ('jslog', '308515;track:generic_click,impression'), ('lmmenuitemtheme', ''), ('mat-list-item', ''), ('type', 'button'),)),
+    ('mat-icon', ('gds-icon-l', 'gem-menu-item-icon', 'google-symbols', 'mat-icon', 'mat-icon-no-color', 'mat-ligature-font', 'mat-mdc-list-item-icon', 'mdc-list-item__start', 'menu-icon', 'notranslate', 'three-dots-icon'), (('aria-hidden', 'true'), ('data-mat-icon-name', 'more_horiz'), ('data-mat-icon-type', 'font'), ('fonticon', 'more_horiz'), ('matlistitemicon', ''), ('role', 'img'),)),
+    ('div', ('mat-mdc-list-item-title', 'mdc-list-item__primary-text', 'more-upload-button-content'), (('matlistitemtitle', ''),)),
+    ('div', ('gds-label-l', 'gem-menu-item-label', 'label'), ()),
+    ('gem-icon', ('gem-menu-item-icon', 'more-icon'), (('size', 'medium'),)),
+    ('mat-icon', ('lm-icon-m', 'lumi-symbols', 'mat-icon', 'mat-icon-no-color', 'mat-ligature-font', 'notranslate'), (('aria-hidden', 'true'), ('data-mat-icon-name', 'chevron_right'), ('data-mat-icon-namespace', 'lumi-symbols'), ('data-mat-icon-type', 'font'), ('fonticon', 'chevron_right'), ('role', 'img'),)),
+    ('span', ('mat-mdc-list-item-unscoped-content',), ()),
+))
+INCARCATOR_TEXTE = ('\xcencarc\u0103 fi\u0219iere', 'Adaug\u0103 din Drive', 'Alte op\u021biuni de \xeenc\u0103rcare')
 # r18: in editor intra DOAR ce produce Quill pentru textul brief-ului: <p> pe linie, <br> singur intr-un <p> (linia goala), FARA niciun
 # atribut (_motiv_element) si in forma de mai jos (_text_editor); orice alta eticheta (span, div, b, code, a, style...) = element_in_editor:
 EDITOR_TAGURI = ("p", "br")
@@ -1071,46 +1120,39 @@ def _intrare_fisier_permisa(n):
     return _doar_generate_goale(n, ("type", "class", "accept", "multiple", "style"))
 
 
+def _semnatura_incarcator(d):
+    # r2: (tag, clasele proprii sortate, atributele sortate) - fara `class`, fara atributele generate Angular GOALE, fara style="";
+    # `accept` pe un <input> cu valoarea de forma ACCEPT_FORMA devine VALOARE_ACCEPT (lista de extensii variaza; orice alta forma ramane
+    # bruta, deci nu se potriveste). Comparata EXACT (egalitate de tuple) cu INCARCATOR_ELEMENTE.
+    atr = []
+    for k, v in d.attrs.items():
+        if k == "class" or (ATR_GENERAT.fullmatch(k) and v == "") or _style_gol(k, v):
+            continue
+        if k == "accept" and d.tag == "input" and ACCEPT_FORMA.fullmatch(v):
+            v = VALOARE_ACCEPT
+        atr.append((k, v))
+    return (d.tag, tuple(_clase_proprii(d)), tuple(sorted(atr)))
+
+
 def _motiv_incarcator_element(d):
-    # v4.6.7: primul semn de fisier / de camp editabil pe un element din incarcator -> (fel, sursa) sau None. Cuvintele de atasament
-    # (file, upload, incarca...) NU sunt semne aici: ele numesc meniul de incarcare. Semne = ce ar arata un fisier pus sau o cale de scris.
-    a = d.attrs
+    # r2: chip / semn de atasament -> "atasament"; altfel elementul trebuie sa fie EXACT unul din INCARCATOR_ELEMENTE -> altfel "element"
     if d.tag == CHIP or _e_semn(d):
         return "atasament", "tag:" + _ascii(d.tag)[:SURSA_AFISATA]
-    if d.tag in MEDIA:
-        return "media", "tag:" + d.tag
-    if "url(" in _ascii(a.get("style")):
-        return "fundal", "style:" + _ascii(a.get("style"))[:SURSA_AFISATA]
-    for k, v in a.items():
-        av = _ascii(v)
-        if RE_URL_LOCAL.search(av):
-            return "url_local", "valoare_atribut:%s=%s" % (k, av[:SURSA_AFISATA])
-    if d.tag in EDITABILE_TAGURI and d.tag != "input":      # (contenteditable in incarcator = radacina nerecunoscuta, vezi mai sus)
-        return "editabil", "tag:" + d.tag
-    fisier = d.tag == "input" and _intrare_fisier_permisa(d)
-    if d.tag == "input" and not fisier:
-        return "intrare", "atribute:" + _ascii(" ".join("%s=%s" % (k, v) for k, v in a.items()))[:SURSA_AFISATA]
-    t = _nume_fisier(_ascii(" ".join(list(a) + _clase(d) + [a.get("id") or ""])))
-    if t is not None:
-        return "fisier", "nume_clasa_id:" + t
-    for k, v in a.items():
-        if k in ("class", "id") or (fisier and k == "accept"):
-            continue                                # clasele / id-ul mai sus; `accept` al campului exact = ACCEPT_FORMA (fara nume.extensie)
-        nf = _nume_fisier(_fara_gazda_permisa(k, v))
-        if nf is not None:
-            return "fisier", "valoare_atribut:%s=%s" % (k, _ascii(v)[:SURSA_AFISATA])
+    sem = _semnatura_incarcator(d)
+    if sem not in INCARCATOR_ELEMENTE:
+        return "element", "semnatura:" + _ascii(repr(sem))[:SURSA_AFISATA]
     return None
 
 
 def _motive_incarcator(rad):
     # v4.6.7: TOATE motivele din incarcatorul ascuns rad (radacina inclusa), ca perechi (motiv, sursa); toate BLOCANTE (prefixul
-    # `incarcator_` nu e in MOTIVE_AVERTISMENT). Textele: doar nume.extensie / URL local sunt semne (etichetele meniului sunt decor).
+    # `incarcator_` nu e in MOTIVE_AVERTISMENT). r2: textele = gol pe textul BRUT (doar spatii albe HTML) sau EXACT INCARCATOR_TEXTE.
     out = []
     for d in _cu_descendenti(rad):
         if d.tag == "#text":
-            a = _ascii(d.date)
-            if _nume_fisier(a) is not None or RE_URL_LOCAL.search(a):
-                out.append(("incarcator_text_fisier:" + a[:TEXT_AFISAT], ""))
+            b = d.date.strip(" \t\n\r\f")
+            if b != "" and b not in INCARCATOR_TEXTE:
+                out.append(("incarcator_text:" + (_ascii(b) or _vizibil(b))[:TEXT_AFISAT], ""))
             continue
         m = _motiv_incarcator_element(d)
         if m:

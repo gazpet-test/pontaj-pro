@@ -21,7 +21,8 @@ EDITOR = '#prompt-textarea:visible, form .ProseMirror[contenteditable=true]:visi
 SEND = 'button[data-testid="send-button"]:visible, button[aria-label="Send"]:visible, button[aria-label="Send prompt"]:visible'
 STOP = 'button[data-testid="stop-button"]:visible, button[aria-label*="Stop"]:visible'
 # v4.6.7: starea compozitorului (doar citire). "" = primeste mesaje; altfel motivul: read_only (eticheta / placeholder "read-only",
-# vazut pe 20.12 pe toate conversatiile GPT-ului), formular_inert, editor_needitabil, fara_formular. Orice alta forma = forma_necunoscuta.
+# vazut pe 20.12 pe toate conversatiile GPT-ului), formular_inert, editor_needitabil, editor_ascuns, fara_formular. Orice alta forma =
+# forma_necunoscuta.
 JS_BLOCAJ = r"""() => {
   const f = document.querySelector('form[data-chatgpt-composer]') || document.querySelector('form');
   if (!f) return 'fara_formular';
@@ -29,11 +30,15 @@ JS_BLOCAJ = r"""() => {
   const ph = ed ? ed.querySelector('[data-placeholder]') : null;
   const et = ed ? (ed.getAttribute('aria-label') || '') + ' ' + (ph ? ph.getAttribute('data-placeholder') || '' : '') : '';
   if (/read-only/i.test(et)) return 'read_only';
-  if (f.closest('[inert]')) return 'formular_inert';
-  if (!ed || ed.getAttribute('contenteditable') !== 'true') return 'editor_needitabil';
+  if (f.closest('[inert]') || (ed && ed.closest('[inert]'))) return 'formular_inert';
+  if (!ed || ed.getAttribute('contenteditable') !== 'true' || !ed.isContentEditable) return 'editor_needitabil';
+  const b = ed.getBoundingClientRect();
+  if (!(b.width > 0 && b.height > 0)) return 'editor_ascuns';
   return '';
 }"""
-MOTIVE_BLOCAJ = ("read_only", "formular_inert", "editor_needitabil", "fara_formular")
+# r2 (Jakarinos r1 P2): inert verificat si pe stramosii EDITORULUI (nu doar ai formularului), starea efectiva isContentEditable,
+# editorul vizibil (latime si inaltime > 0; pe 20.12 formularul read-only avea inaltimea 0)
+MOTIVE_BLOCAJ = ("read_only", "formular_inert", "editor_needitabil", "editor_ascuns", "fara_formular")
 _buf = []
 
 def spune(*a):

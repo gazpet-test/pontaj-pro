@@ -160,8 +160,9 @@ refuza orice trimitere: `GEM_EROARE ciorna_necunoscuta inainte_de_chat_nou: shad
 shadow root-ul browserului) si 19 elemente cu cuvintele file / upload / incarca - pe o ciorna GOALA, fara niciun fisier. Ce se schimba:
 - `gemini_pw.py`: radacina incarcatorului e recunoscuta DOAR in forma exacta (div cu clasa proprie `hidden-uploader`, `aria-hidden="true"`,
   copil direct al lui `div.simplified-input-menu-container` din `simplified-input-menu`, fara contenteditable / rich-textarea in el). In
-  el cuvintele de atasament nu mai sunt semnale, dar ORICE semn de fisier e refuz (chip, semn, imagine / media, fundal `url(`, `blob:` /
-  `data:`, nume.extensie in text / clase / id / atribute, textarea / select, orice `input` care nu e campul de fisier exact). Shadow root-ul
+  el (r2, dupa NO-GO Jakarinos r1) fiecare element trebuie sa fie EXACT unul din cele 33 vazute in 5 capturi (tag, clase, toate
+  atributele cu valoarea exacta; `accept` pe forma inchisa) si fiecare text EXACT una din cele 3 etichete ale meniului; orice element /
+  atribut (si `aria-describedby` / `aria-labelledby`) / text nou = refuz; chip / semn = `ciorna_cu_atasamente`. Shadow root-ul
   browserului e acceptat DOAR pe campurile de fisier exacte din incarcator (`ua_incarcator`); oriunde altundeva in zona ramane refuz.
   Nou: campurile `input type=file` cu fisiere SELECTATE (files.length > 0) = `ciorna_cu_atasamente`. `stare` are o linie noua:
   `incarcator ascuns in zona: 1 | user-agent pe campurile lui de fisier: 3 | campuri de fisier cu fisiere selectate: 0`.
@@ -863,13 +864,13 @@ if ((Get-FileHash -LiteralPath "$Source\diag\captura_caseta.py").Hash -ine $Diag
 if ((Get-FileHash -LiteralPath "$Bin\gemini_pw.py").Hash -ine $GemHashVechi) { throw 'gemini_pw.py instalat nu e cel asteptat (vezi $GemHashVechi)' }
 $d = @(Compare-Object -CaseSensitive (Get-Content -LiteralPath "$Bin\gemini_pw.py") (Get-Content -LiteralPath "$Source\gemini_pw.py"))
 $d | Where-Object SideIndicator -eq '<=' | Format-List
-if ($d.Count -ne 160 -or @($d | Where-Object SideIndicator -eq '<=').Count -ne 5) { throw "Diff gemini_pw.py neasteptat: $($d.Count) linii (asteptat 160)" }
+if ($d.Count -ne 202 -or @($d | Where-Object SideIndicator -eq '<=').Count -ne 5) { throw "Diff gemini_pw.py neasteptat: $($d.Count) linii (asteptat 202)" }
 # v4.6.7: cgpt_pw.py (in afara manifestului): hash-ul instalat, cel revizuit, diff-ul doar cu linii NOI
 if ($CgptHashNou -notmatch '^[A-Fa-f0-9]{64}$') { throw 'Pune hash-ul lui cgpt_pw.py din raport' }
 if ((Get-FileHash -LiteralPath "$Bin\cgpt_pw.py").Hash -ine $CgptHashVechi) { throw 'cgpt_pw.py instalat nu e cel asteptat (vezi $CgptHashVechi)' }
 if ((Get-FileHash -LiteralPath "$Source\cgpt_pw.py").Hash -ine $CgptHashNou) { throw 'cgpt_pw.py din pachet nu e cel revizuit' }
 $dc = @(Compare-Object -CaseSensitive (Get-Content -LiteralPath "$Bin\cgpt_pw.py") (Get-Content -LiteralPath "$Source\cgpt_pw.py"))
-if ($dc.Count -ne 33 -or @($dc | Where-Object SideIndicator -eq '<=').Count -ne 0) { throw "Diff cgpt_pw.py neasteptat: $($dc.Count) linii (asteptat 33, toate noi)" }
+if ($dc.Count -ne 38 -or @($dc | Where-Object SideIndicator -eq '<=').Count -ne 0) { throw "Diff cgpt_pw.py neasteptat: $($dc.Count) linii (asteptat 38, toate noi)" }
 $ErrorActionPreference = 'Continue'    # unittest scrie pe stderr; in unele gazde PowerShell 5.1 asta ar opri blocul
 & $Python -I "$Source\teste\test_gemini_pw.py"
 $cod = $LASTEXITCODE
@@ -882,15 +883,17 @@ if ($codC -ne 0) { throw 'Testele cgpt_pw.py au picat' }
 if (Test-Path -LiteralPath $GemMarker) { Copy-Item -LiteralPath $GemMarker -Destination ($GemMarker + $SufVechi) -Force }
 ```
 
-Asteptat (pachetul v4.6.7): fata de v4.6.6 in `bin` (`AC8773B8...`) **160 linii diferite (5 vechi `<=`, 155 noi `=>`)**. Cele 5 linii
+Asteptat (pachetul v4.6.7): fata de v4.6.6 in `bin` (`AC8773B8...`) **202 linii diferite (5 vechi `<=`, 197 noi `=>`)**. Cele 5 linii
 vechi: `CHEI_UMBRE = (... "custom_zona")` (+ `fisiere_selectate`), cele doua linii din `JS_UMBRE` (`let sp = 0, ...` si `return { ... }`,
 + numararea `fs`), `CHEI_UMBRE_CDP = (... "documente_iframe")` (+ `ua_incarcator`) si `        if z:` din `_arbore_cdp` (devine `elif z:`,
-dupa ramura campurilor de fisier din incarcator). Cele 155 noi: nota v4.6.7 din antet, constantele `INCARCATOR_*` / `INTRARE_FISIER_CLASE`
-/ `ACCEPT_FORMA`, functiile `_clase_proprii`, `_doar_generate_goale`, `_e_incarcator_ascuns`, `_in_incarcator`,
-`_intrare_fisier_permisa`, `_motiv_incarcator_element`, `_motive_incarcator`, carligul din `_necunoscute`, `incarcatoare` din
+dupa ramura campurilor de fisier din incarcator). Cele 197 noi: notele v4.6.7 / r2 din antet, constantele `INCARCATOR_*` /
+`INTRARE_FISIER_CLASE` / `ACCEPT_FORMA` / `VALOARE_ACCEPT`, lista inchisa `INCARCATOR_ELEMENTE` (33 de semnaturi) + `INCARCATOR_TEXTE`
+(3), functiile `_clase_proprii`, `_doar_generate_goale`, `_e_incarcator_ascuns`, `_in_incarcator`, `_intrare_fisier_permisa`,
+`_semnatura_incarcator`, `_motiv_incarcator_element`, `_motive_incarcator`, carligul din `_necunoscute`, `incarcatoare` din
 `analizeaza_arbore`, ramura `ua_incarcator` din `_arbore_cdp`, verificarea `fisiere_selectate` din `verifica_fara_umbre`, linia noua din
-`stare`. `cgpt_pw.py`: fata de `bin` (`F451BBFD...`) **33 linii, toate noi** (nota din antet, `JS_BLOCAJ`, `MOTIVE_BLOCAJ`, `blocaj`,
-`opreste_daca_blocat` si cele doua apeluri). Testele: `Ran 296 tests ... OK` (gemini) si `Ran 5 tests ... OK` (cgpt).
+`stare`. `cgpt_pw.py`: fata de `bin` (`F451BBFD...`) **38 linii, toate noi** (nota din antet, `JS_BLOCAJ`, `MOTIVE_BLOCAJ`, `blocaj`,
+`opreste_daca_blocat` si cele doua apeluri). Testele: `Ran 298 tests ... OK` (gemini) si `Ran 6 tests ... OK` (cgpt; unul ruleaza
+`JS_BLOCAJ` intr-un Edge headless local - daca Edge nu porneste apare `skipped`, nu esec: atunci STOP, intreaba chat-ul).
 
 Istoric (pachetul v4.6.6): fata de v4.6.5 in `bin` (`87230004...`) 19 linii diferite (6 vechi `<=`, 13 noi `=>`). Cele 6 linii
 vechi: prima linie a antetului (`... v4.6.3: modelul Carbon;`), eticheta `"Deschide selectorul de moduri, momentan Carbon"` din

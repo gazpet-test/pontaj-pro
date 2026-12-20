@@ -102,14 +102,14 @@ class TestBlocajV467(unittest.TestCase):
     def test_motivele(self):
         # "" = primeste mesaje; motivele cunoscute trec asa; orice alt raspuns = forma_necunoscuta (fail-closed)
         self.assertEqual(cg.blocaj(FakePg("")), "")
-        for m in ("read_only", "formular_inert", "editor_needitabil", "fara_formular"):
+        for m in ("read_only", "formular_inert", "editor_needitabil", "editor_ascuns", "fara_formular"):
             self.assertEqual(cg.blocaj(FakePg(m)), m)
         for r in (None, 0, False, True, "altceva", " ", "READ_ONLY", ["read_only"], {"x": 1}):
             self.assertEqual(cg.blocaj(FakePg(r)), "forma_necunoscuta", msg=repr(r))
 
     def test_stare_blocata_fara_linia_genereaza(self):
         # conversatia read-only (20.12): EROARE COP_BLOCAT, fara "genereaza: False" (lansatorul cere linia ca sa continue)
-        for m in ("read_only", "formular_inert", "editor_needitabil", "fara_formular", "x"):
+        for m in ("read_only", "formular_inert", "editor_needitabil", "editor_ascuns", "fara_formular", "x"):
             pg = FakePg(m)
             e = self.ruleaza(pg, "stare")
             self.assertTrue(e.startswith("COP_BLOCAT " + (m if m != "x" else "forma_necunoscuta") + ": "), e)
@@ -139,13 +139,62 @@ class TestBlocajV467(unittest.TestCase):
         js = cg.JS_BLOCAJ
         for interzis in (".click(", ".focus(", "innerHTML =", "textContent =", "dispatchEvent", "setAttribute", "removeAttribute"):
             self.assertNotIn(interzis, js)
-        for parte in ("/read-only/i.test(et)", "f.closest('[inert]')", "ed.getAttribute('contenteditable') !== 'true'",
-                      "form[data-chatgpt-composer]"):
+        for parte in ("/read-only/i.test(et)", "f.closest('[inert]') || (ed && ed.closest('[inert]'))",
+                      "ed.getAttribute('contenteditable') !== 'true' || !ed.isContentEditable", "form[data-chatgpt-composer]"):
             self.assertIn(parte, js)
         # ordinea in main: refuzul inaintea oricarei alte citiri, in ambele comenzi
         src = open(os.path.join(AICI, "..", "cgpt_pw.py"), encoding="utf-8").read()     # originalul are un comentariu cu ghilimele romanesti
         self.assertEqual(src.count("opreste_daca_blocat(pg)"), 3)                 # definitia + stare + trimite
         self.assertLess(src.index("            opreste_daca_blocat(pg)       # v4.6.7: inainte de orice"), src.index("            if genereaza(pg):"))
+
+
+# r2 (Jakarinos r1 P2: "testele simuleaza rezultatul JS"): JS_BLOCAJ EXECUTAT intr-un browser real (Edge headless local, Playwright,
+# set_content - fara retea, fara CDP 9333) pe HTML-uri cu rezultatul asteptat scris de mana. Formularul read-only = forma reala din
+# 20.12 (atributele formularului si ale editorului copiate din pagina, continutul taiat).
+HTML_COMPOZITOR = {
+    "activ (ChatGPT simplu, 20.12)": ('<form data-chatgpt-composer=""><div contenteditable="true" role="textbox" class="ProseMirror" '
+                                      'aria-label="Ask ChatGPT"><p data-placeholder="Ask ChatGPT"><br></p></div></form>', ""),
+    "read-only real (20.12)": ('<form class="relative flex flex-col gap-2" data-composer-placement="thread" data-chatgpt-composer="" '
+                               'inert=""><div style="height:0;overflow:hidden"><div contenteditable="false" aria-multiline="true" '
+                               'role="textbox" class="ProseMirror" aria-label="This conversation is read-only."><p data-placeholder='
+                               '"This conversation is read-only."><br></p></div></div></form>', "read_only"),
+    "formular inert": ('<form data-chatgpt-composer="" inert=""><div contenteditable="true" role="textbox" class="ProseMirror">'
+                       '<p>x</p></div></form>', "formular_inert"),
+    "div inert intre formular si editor (Jakarinos r1)": ('<form data-chatgpt-composer=""><div inert=""><div contenteditable="true" '
+                                                          'role="textbox" class="ProseMirror"><p>x</p></div></div></form>',
+                                                          "formular_inert"),
+    "stramos inert al formularului": ('<div inert=""><form data-chatgpt-composer=""><div contenteditable="true" role="textbox" '
+                                      'class="ProseMirror"><p>x</p></div></form></div>', "formular_inert"),
+    "editor contenteditable=false": ('<form data-chatgpt-composer=""><div contenteditable="false" role="textbox" class="ProseMirror">'
+                                     '<p>x</p></div></form>', "editor_needitabil"),
+    "editor fara contenteditable": ('<form data-chatgpt-composer=""><div role="textbox" class="ProseMirror"><p>x</p></div></form>',
+                                    "editor_needitabil"),
+    "editor ascuns (display:none)": ('<form data-chatgpt-composer=""><div contenteditable="true" role="textbox" class="ProseMirror" '
+                                     'style="display:none"><p>x</p></div></form>', "editor_ascuns"),
+    "formular de inaltime 0": ('<form data-chatgpt-composer="" style="height:0;overflow:hidden"><div style="height:0">'
+                               '<div contenteditable="true" role="textbox" class="ProseMirror" style="height:0;overflow:hidden">'
+                               '</div></div></form>', "editor_ascuns"),
+    "fara formular": ('<div contenteditable="true" class="ProseMirror"><p>x</p></div>', "fara_formular"),
+    "formular fara editor": ('<form data-chatgpt-composer=""><textarea></textarea></form>', "editor_needitabil"),
+}
+
+
+class TestBlocajBrowserReal(unittest.TestCase):
+    def test_js_blocaj_in_browser(self):
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as p:
+            try:
+                b = p.chromium.launch(channel="msedge", headless=True)
+            except Exception as e:
+                self.skipTest("Edge headless indisponibil: %s" % type(e).__name__)
+            try:
+                pg = b.new_page()
+                for nume, (html, asteptat) in HTML_COMPOZITOR.items():
+                    pg.set_content("<!DOCTYPE html><html><body>" + html + "</body></html>")
+                    self.assertEqual(pg.evaluate(cg.JS_BLOCAJ), asteptat, msg=nume)
+                    self.assertEqual(cg.blocaj(pg), asteptat, msg=nume)
+            finally:
+                b.close()
 
 
 if __name__ == "__main__":
