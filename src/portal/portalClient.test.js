@@ -27,7 +27,7 @@ describe('sesiunea portalului (SDK real, transport fals)', () => {
     const r2 = await s.client.rpc('fn_portal_sesiune_stare')
     expect(fetchFals).toHaveBeenCalledTimes(1)                   // garda comună a oprit cererea fără token de utilizator
     expect(r2.error?.code).toBe('FARA_SESIUNE')
-    // realtime nu mai ține tokenul (își recitește tokenul din aceeași variabilă, acum nulă)
+    // realtime nu mai ține tokenul DUPĂ câteva microtask-uri (își recitește tokenul din aceeași variabilă, acum nulă) — nu sincron (Jakarinos r3)
     await new Promise(r => setTimeout(r, 10))
     expect(s.client.realtime.accessTokenValue ?? null).toBe(null)
   })

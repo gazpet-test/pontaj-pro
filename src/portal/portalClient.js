@@ -1,9 +1,11 @@
 // portalClient.js — sesiunea AL PORTALULUI (angajat, rol „teren”), separată de clientul ERP (src/lib/supabase.js).
 // Jakarinos r2 P1-1: clientul NU folosește modulul Auth al SDK-ului (supabase.auth): acela își ține sesiunea și ascultătorii (ex.
 // visibilitychange) în interior, iar un logout eșuat (503) o lasă acolo. În schimb, clientul e creat cu opțiunea `accessToken`
-// (supabase-js: fără GoTrueClient, fără ascultători, fără reîmprospătare, fără stocare): tokenul de acces stă într-O SINGURĂ variabilă,
-// citită la fiecare cerere. `dezafecteaza()` o golește SINCRON (fără rețea) și întoarce tokenul doar pentru revocare; după asta, cererile
-// clientului pleacă fără token de utilizator și garda comună (optiuniClient) le oprește pe loc (401 FARA_SESIUNE). refresh_token-ul nu se
+// (supabase-js: fără GoTrueClient, fără ascultători, fără reîmprospătare, fără stocare): tokenul de acces stă în variabila `tok`, citită la
+// fiecare cerere REST. `dezafecteaza()` o golește SINCRON (fără rețea) și întoarce tokenul doar pentru revocare; după asta, cererile REST ale
+// clientului pleacă fără token de utilizator și garda comună (optiuniClient) le oprește pe loc (401 FARA_SESIUNE). Excepție (Jakarinos r3):
+// componenta realtime a SDK-ului își ține o copie (`realtime.accessTokenValue`), golită abia după câteva microtask-uri (setAuth() își recitește
+// tokenul nul); portalul nu deschide canale realtime, deci copia nu pleacă nicăieri. refresh_token-ul nu se
 // păstrează nicăieri (sesiunea de date durează oricum cel mult 15 minute; tokenul de acces GoTrue trăiește mai mult).
 // Revocarea (best-effort, în fundal, cu termen): fn_portal_sesiune_inchide + logout GoTrue (scope=local), apoi tokenul e uitat.
 import { createClient } from '@supabase/supabase-js'
@@ -20,7 +22,7 @@ export function creeazaSesiunePortal({ url = ENV_URL(), cheiePublica = ENV_CHEIE
   return {
     client,
     instaleaza(t) { tok = typeof t === 'string' && t ? t : null },
-    // sincron: după întoarcere, clientul nu mai are niciun token; realtime își recitește tokenul (nul) din aceeași variabilă
+    // sincron: după întoarcere, cererile REST nu mai au token; copia din realtime se golește după microtask-uri (își recitește tokenul nul)
     dezafecteaza() {
       const vechi = tok
       tok = null

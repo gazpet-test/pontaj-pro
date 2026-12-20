@@ -116,10 +116,13 @@ PILOT_PLAN (contul de test teren), după publicarea edge-ului și activarea hook
 | Runda | Verdict | Esențial |
 |---|---|---|
 | r1 | NO-GO (0 / 2 / 4) | P1: ieșirea / expirarea așteptau rețeaua înainte să ascundă portalul; `signOut` local eșuat (503) lăsa sesiunea în client, iar demontarea în timpul pornirii nu curăța. P2: ceasul dat înapoi prelungea afișarea + la revenire nu se întreba serverul; coduri HR numai din cifre refuzate local; omonimii de pe același telefon se suprascriau și plafonul elimina tacit; după „cere cod nou” se refolosea cheia deja înregistrată. Deciziile D1, D2, D3, D5, D6 acceptate; D4 = limitare acceptată |
-
 | r2 | NO-GO (0 / 1 / 1) | r1: P1-1, P2-3..P2-6 închise; P1-2 parțial. P1: clientul abandonat păstra în SDK (modulul Auth, ascultător visibilitychange) sesiunea după un logout 503. P2: pornirea (`setSession` / `_porneste` / `_stare`) fără termen putea bloca ecranul PIN |
+| r3 | **GO (0 / 0 / 0)** | r2 P1-1 și P2-1 închise (verificat cu SDK 2.105.3 real: după dezafectare un RPC nou = FARA_SESIUNE, fără rețea; revocarea eșuată / agățată nu împiedică blocarea). Fără constatări noi. Doar o inexactitate de text: copia din realtime se golește după microtask-uri, nu sincron — corectată în comentarii și aici (commit după GO, DOAR comentarii / documentație). DECIZIE: `accessToken` fără refresh acceptat; JWT < 15 min poate scurta accesul = abatere de produs declarată |
 
-Brief-urile și răspunsurile: `paw-data/brief/rocky_f1d_jak_r1..rN.md`, `paw-data/out/rocky_f1d_jak_r1..rN.log`.
+Brief-urile și răspunsurile: `paw-data/brief/rocky_f1d_jak_r1..r3.md`, `paw-data/out/rocky_f1d_jak_r1..r3.log`.
+
+GO pe head-ul `0b1044a3`; după GO, un singur commit cu DOAR comentarii (portalClient.js, portalClient.test.js) și acest raport — verificat:
+`git diff 0b1044a3 -- src scripts` nu are nicio linie schimbată în afara comentariilor; testele atinse (248 / 248) și build-ul rerulate verzi.
 
 ## 7. Corecțiile r1 (runda 2)
 
@@ -145,9 +148,10 @@ Brief-urile și răspunsurile: `paw-data/brief/rocky_f1d_jak_r1..rN.md`, `paw-da
 
 - P1-1 (sesiunea rămasă în SDK): **clientul portalului nu mai folosește modulul Auth al SDK-ului**. `creeazaSesiunePortal()` creează clientul cu
   opțiunea `accessToken` a supabase-js (fără GoTrueClient: fără sesiune internă, ascultători, reîmprospătare sau stocare); tokenul de acces stă
-  într-o singură variabilă, citită la fiecare cerere. `dezafecteaza()` o golește SINCRON și întoarce tokenul doar pentru revocare; după asta,
-  cererile clientului pleacă fără token de utilizator, iar garda comună le oprește pe loc (401 FARA_SESIUNE, nimic trimis); realtime își
-  recitește tokenul (nul) din aceeași variabilă, iar clientul e creat cu tokenul nul (inițializarea SDK-ului nu primește o copie). Revocarea
+  într-o variabilă citită la fiecare cerere REST. `dezafecteaza()` o golește SINCRON și întoarce tokenul doar pentru revocare; după asta,
+  cererile REST ale clientului pleacă fără token de utilizator, iar garda comună le oprește pe loc (401 FARA_SESIUNE, nimic trimis). Precizare
+  (Jakarinos r3): componenta realtime a SDK-ului ține o copie (`accessTokenValue`) golită abia după câteva microtask-uri (nu sincron); portalul
+  nu deschide canale realtime, deci copia nu pleacă nicăieri. Revocarea
   (`revocaAccesPortal`): `fn_portal_sesiune_inchide` printr-o instanță temporară dezafectată imediat + logout GoTrue `scope=local`, fiecare cu termen.
   `refresh_token` nu se mai păstrează nicăieri (nu e nevoie: sesiunea de date are 15 minute, tokenul de acces GoTrue trăiește mai mult).
   Teste cu **SDK-ul real** (`src/portal/portalClient.test.js`, transport fals): cerere cu token -> dezafectare -> nimic nu mai pleacă,
