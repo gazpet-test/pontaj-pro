@@ -8,6 +8,12 @@ import App from './App.jsx'
 import { scrubSentryEvent, scrubSentrySpan, esteDinFormularulPublic } from './redari/sentryScrub.js'
 // Redări (03.11.2026): pe redari.gazpet.ro se deschid doar paginile publice; orice altă cale merge pe domeniul principal
 import { tintaRedirectHostPublic, HOST_PUBLIC_REDARI } from './redari/domeniuPublic.js'
+// Portal angajat F1d: preluarea codului de activare din adresa QR (vezi mai jos, înaintea Sentry.init)
+import { preiaCodDinAdresa } from './portal/portalIntrareLogica.js'
+
+// Portal angajat F1d: codul de activare din adresa QR (/portal#cod=…) se preia în memorie și se ȘTERGE din adresă ÎNAINTEA telemetriei
+// (Sentry.init de mai jos vede deja adresa curată: codul nu ajunge în tranzacții, breadcrumb-uri, istoric sau Referer)
+preiaCodDinAdresa(window.location, window.history)
 
 // Forțează tema întunecată pentru controalele native (dropdown-uri select,
 // scrollbars, input-uri) pe tot ERP-ul, indiferent de setarea OS light/dark.

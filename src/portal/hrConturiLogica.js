@@ -161,7 +161,9 @@ export function rezultatEdge(res) {
 }
 
 // Codul de pe hârtie / QR: afișat O SINGURĂ DATĂ operatorului. QR-ul conține doar adresa de activare + codul (fără nume / telefon).
-export const adresaActivare = (origine, cod) => `${origine}/portal?cod=${encodeURIComponent(cod)}`
+// F1d: codul stă în FRAGMENT (#cod=…), nu în query: fragmentul nu pleacă la server (jurnalele de acces) și nici în Referer; pagina îl preia
+// și îl șterge din adresă înaintea telemetriei (main.jsx -> preiaCodDinAdresa). /portal?cod=… rămâne acceptat (compatibilitate).
+export const adresaActivare = (origine, cod) => `${origine}/portal#cod=${encodeURIComponent(cod)}`
 export function expiraText(iso, acum = new Date()) {
   const t = Date.parse(iso)
   if (!Number.isFinite(t)) return ''

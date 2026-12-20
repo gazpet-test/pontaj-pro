@@ -18,6 +18,9 @@ import * as XLSX from 'xlsx-js-style'
 import LOGO_B64 from './logo.js'
 import LogisticaPage from './Logistica.jsx'
 import AppMobilManageri from './AppMobilManageri.jsx'
+// Portal angajat F1d: ecranul de activare / intrare al angajatului (edge portal-acces + sesiune doar în memorie); vezi RutaMobil / RutaPortal
+import PortalPagina from './portal/PortalPagina.jsx'
+import { areDispozitive } from './portal/portalIntrareLogica.js'
 import RapoarteSantierPage from './RapoarteSantierPage.jsx'
 import SedintePage from './SedintePage.jsx'
 import Marketing from './Marketing.jsx'
@@ -160,6 +163,26 @@ function ProtectedRoute({ children, adminOnly = false, salaryAccess = false, req
   if (requireModule && !hasModuleAccess(profile, requireModule)) return <Navigate to="/" replace />
   if (requireModuleExact && !areModulExact(profile, requireModuleExact)) return <Navigate to="/" replace />
   return children
+}
+
+// Portal angajat F1d (rutele /m și /portal):
+//  * /m CU sesiune ERP = exact ca înainte (ProtectedRoute + AppMobilManageri, nicio poartă schimbată);
+//  * /m FĂRĂ sesiune ERP, pe un telefon pe care un angajat și-a activat portalul (cheia de dispozitiv în localStorage) = intrarea în portal
+//    (nume + PIN); fără sesiune și fără angajat activat = /login, ca înainte;
+//  * /portal = pagina publică a activării (codul HR pe hârtie / QR); după activare, fără sesiune ERP, angajatul e dus la /m.
+// Contul ERP obișnuit nu vede niciodată ecranul portalului (are sesiune). Drepturile le decide serverul (rolul teren + sesiunea de 15 min).
+const stocareTelefon = () => { try { return window.localStorage } catch { return null } }
+function RutaMobil() {
+  const { session } = useAuth()
+  if (session === undefined) return <LoadingScreen />
+  if (!session && areDispozitive(stocareTelefon())) return <PortalPagina />
+  return <ProtectedRoute><AppMobilManageri/></ProtectedRoute>
+}
+function RutaPortal() {
+  const { session } = useAuth()
+  const nav = useNavigate()
+  if (session === undefined) return <LoadingScreen />
+  return <PortalPagina dupaActivare={session ? null : () => nav('/m', { replace: true, state: { portalActivat: true } })} />
 }
 
 // Consumabile are nevoie de profile (cine cere, ce locații are voie, dacă
@@ -9064,7 +9087,9 @@ export default function App() {
         <Route path="/salarii" element={<ProtectedRoute salaryAccess><SalariiPage/></ProtectedRoute>}/>
         <Route path="/administrator" element={<ProtectedRoute requireModule={ADMIN_ALERTE_KEY}><Layout><AdministratorAlerteRoute/></Layout></ProtectedRoute>}/>
         <Route path="/admin" element={<ProtectedRoute adminOnly><AdminPage/></ProtectedRoute>}/>
-        <Route path="/m" element={<ProtectedRoute><AppMobilManageri/></ProtectedRoute>}/>
+        <Route path="/m" element={<RutaMobil/>}/>
+        {/* Route PUBLIC portal angajat (F1d): activarea cu codul de la HR (hârtie / QR) — FĂRĂ cont ERP */}
+        <Route path="/portal" element={<RutaPortal/>}/>
         <Route path="/concedii-aprobare" element={<ProtectedRoute><Layout><Suspense fallback={<LoadingScreen />}><ConcediiDeAprobat client={supabase}/></Suspense></Layout></ProtectedRoute>}/>
         <Route path="/rapoarte-santier" element={<ProtectedRoute><RapoarteSantierPage/></ProtectedRoute>}/>
         <Route path="/sedinte" element={<ProtectedRoute><SedintePage/></ProtectedRoute>}/>

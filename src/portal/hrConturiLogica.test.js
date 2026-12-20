@@ -129,8 +129,8 @@ describe('cheia de idempotenta a crearii (L04 / L05)', () => {
 })
 
 describe('codul de activare', () => {
-  it('adresa din QR are doar codul', () => {
-    expect(adresaActivare('https://x.ro', 'AB2C-3')).toBe('https://x.ro/portal?cod=AB2C-3')
+  it('adresa din QR are doar codul, în fragment (nu pleacă la server / în Referer)', () => {
+    expect(adresaActivare('https://x.ro', 'AB2C-3')).toBe('https://x.ro/portal#cod=AB2C-3')
   })
   it('expirarea', () => {
     const acum = new Date('2027-01-01T10:00:00Z')
