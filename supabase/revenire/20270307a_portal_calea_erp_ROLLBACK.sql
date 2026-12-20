@@ -36,7 +36,7 @@ BEGIN
   IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_portal_porti_lipsa_erp()'))
        IS DISTINCT FROM
        -- C_MD5_POARTA_ERP inceput
-       '1314025c61c87bfec35762db61b18f27'
+       '578f49078d280b468014e47b024e2c82'
        -- C_MD5_POARTA_ERP sfarsit
   THEN
     RAISE EXCEPTION '20270307a revenire: poarta ERP nu e cea instalata de migrare (modificata dupa aplicare?); nimic schimbat';
@@ -336,12 +336,13 @@ BEGIN
       'public.fn_portal_concediu_depune(uuid, date, date)', 'public.fn_portal_concediu_anuleaza(bigint, integer)',
       'public.fn_portal_observatie_depune(uuid, date, text, text, uuid)', 'public.fn_portal_observatie_lista(bigint, integer)',
       'public.fn_portal_angajat_curent()', 'public.fn_hr_cereri_stare()'] LOOP
-    SELECT array_agg(CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END
-                     ORDER BY CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END)
-      INTO v_acl FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
-     WHERE p.oid = to_regprocedure(s) AND a.privilege_type = 'EXECUTE';
-    IF v_acl IS DISTINCT FROM (CASE WHEN s IN ('public.fn_portal_angajat_curent()', 'public.fn_hr_cereri_stare()') THEN ARRAY['postgres']
-                                    ELSE ARRAY['postgres', 'teren'] END)::text[] THEN
+    SELECT array_agg(q.x ORDER BY q.x COLLATE "C") INTO v_acl FROM (
+      SELECT (CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END) || '|' || pg_get_userbyid(a.grantor)
+             || '|' || a.privilege_type || '|' || a.is_grantable::text AS x
+        FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+     WHERE p.oid = to_regprocedure(s)) q;
+    IF v_acl IS DISTINCT FROM (CASE WHEN s IN ('public.fn_portal_angajat_curent()', 'public.fn_hr_cereri_stare()') THEN ARRAY['postgres|postgres|EXECUTE|false']
+                                    ELSE ARRAY['postgres|postgres|EXECUTE|false', 'teren|postgres|EXECUTE|false'] END)::text[] THEN
       RAISE EXCEPTION '20270307a revenire: ACL-ul % nu a revenit (%)', s, v_acl;
     END IF;
   END LOOP;

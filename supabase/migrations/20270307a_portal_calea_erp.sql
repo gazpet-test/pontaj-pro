@@ -125,15 +125,17 @@ BEGIN
            FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_portal_porti_lipsa()')) IS DISTINCT FROM '38488af5684b583108b6ca7fc00fcb36' THEN
     RAISE EXCEPTION '20270307a: portile E1 / F1 / F1c nu sunt cele revizuite - nimic schimbat';
   END IF;
-  -- ACL-ul celor 6 RPC-uri ale angajatului: exact {postgres, teren} (forma F1a)
+  -- ACL-ul celor 6 RPC-uri ale angajatului: exact {postgres, teren} (forma F1a), comparat pe intrari COMPLETE (beneficiar | grantor | drept |
+  -- optiune de delegare): un WITH GRANT OPTION sau alt grantor = alta forma
   FOREACH s IN ARRAY ARRAY['public.fn_portal_concediu_sold()', 'public.fn_portal_concediu_lista(bigint, integer)',
       'public.fn_portal_concediu_depune(uuid, date, date)', 'public.fn_portal_concediu_anuleaza(bigint, integer)',
       'public.fn_portal_observatie_depune(uuid, date, text, text, uuid)', 'public.fn_portal_observatie_lista(bigint, integer)'] LOOP
-    SELECT array_agg(CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END
-                     ORDER BY CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END)
-      INTO v_acl FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
-     WHERE p.oid = to_regprocedure(s) AND a.privilege_type = 'EXECUTE';
-    IF v_acl IS DISTINCT FROM ARRAY['postgres', 'teren']::text[] THEN
+    SELECT array_agg(q.x ORDER BY q.x COLLATE "C") INTO v_acl FROM (
+      SELECT (CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END) || '|' || pg_get_userbyid(a.grantor)
+             || '|' || a.privilege_type || '|' || a.is_grantable::text AS x
+        FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+     WHERE p.oid = to_regprocedure(s)) q;
+    IF v_acl IS DISTINCT FROM ARRAY['postgres|postgres|EXECUTE|false', 'teren|postgres|EXECUTE|false']::text[] THEN
       RAISE EXCEPTION '20270307a: ACL-ul % nu e cel F1a (%) - nimic schimbat', s, v_acl;
     END IF;
   END LOOP;
@@ -442,7 +444,7 @@ END $fn$;
 -- = poarta F1c (fn_portal_porti_lipsa_f1c, NEATINSA) cu exceptiile caii ERP declarate exact:
 --   * cele 6 RPC-uri ale angajatului + fn_portal_acces_disponibil: E1 le raporteaza 'functie:<sig>' (teren are EXECUTE), F1 pe cele 6
 --     'f1 functie:<sig>' (ACL-ul nu mai e {postgres, teren}); scoase DOAR daca sunt DEFINER, proprietar postgres, search_path fix si EXECUTE
---     exact {authenticated, postgres, teren}; altfel 'erp functie:';
+--     exact {authenticated, postgres, teren} (intrari complete: grantor postgres, fara optiune de delegare); altfel 'erp functie:';
 --   * functiile redefinite (identitatea, trigger-ul de stare, observatia): F1 / F1c raporteaza 'f1 amprenta:' / 'f1c amprenta:'; scoase DOAR
 --     daca amprenta = cea revizuita aici; altfel 'erp amprenta:';
 --   * amprenta dependentelor caii ERP (eligibilitatea fisei, revocarea contului, eligibilitatea teren) si a functiei de disponibilitate;
@@ -471,11 +473,12 @@ DECLARE
 BEGIN
   v := public.fn_portal_porti_lipsa_f1c();
   FOREACH s IN ARRAY c_rpc LOOP
-    SELECT array_agg(CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END
-                     ORDER BY CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END)
-      INTO v_acl FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
-     WHERE p.oid = to_regprocedure(s) AND a.privilege_type = 'EXECUTE';
-    IF to_regprocedure(s) IS NOT NULL AND v_acl IS NOT DISTINCT FROM ARRAY['authenticated', 'postgres', 'teren']::text[]
+    SELECT array_agg(q.x ORDER BY q.x COLLATE "C") INTO v_acl FROM (
+      SELECT (CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END) || '|' || pg_get_userbyid(a.grantor)
+             || '|' || a.privilege_type || '|' || a.is_grantable::text AS x
+        FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+     WHERE p.oid = to_regprocedure(s)) q;
+    IF to_regprocedure(s) IS NOT NULL AND v_acl IS NOT DISTINCT FROM ARRAY['authenticated|postgres|EXECUTE|false', 'postgres|postgres|EXECUTE|false', 'teren|postgres|EXECUTE|false']::text[]
        AND EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure(s) AND p.prosecdef AND pg_get_userbyid(p.proowner) = 'postgres'
                      AND p.proconfig = ARRAY['search_path=public, pg_temp']) THEN
       v := array_remove(array_remove(v, 'functie:' || s), 'f1 functie:' || s);
@@ -504,11 +507,12 @@ BEGIN
     v := array_append(v, 'erp index:uniq_profiles_employee_id');
   END IF;
   -- poarta insasi: INVOKER, proprietar postgres, search_path fix, EXECUTE doar postgres
-  SELECT array_agg(CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END
-                   ORDER BY CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END)
-    INTO v_acl FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
-   WHERE p.oid = to_regprocedure('public.fn_portal_porti_lipsa_erp()') AND a.privilege_type = 'EXECUTE';
-  IF v_acl IS DISTINCT FROM ARRAY['postgres']::text[]
+  SELECT array_agg(q.x ORDER BY q.x COLLATE "C") INTO v_acl FROM (
+    SELECT (CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END) || '|' || pg_get_userbyid(a.grantor)
+           || '|' || a.privilege_type || '|' || a.is_grantable::text AS x
+      FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+   WHERE p.oid = to_regprocedure('public.fn_portal_porti_lipsa_erp()')) q;
+  IF v_acl IS DISTINCT FROM ARRAY['postgres|postgres|EXECUTE|false']::text[]
      OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_portal_porti_lipsa_erp()') AND NOT p.prosecdef
                       AND pg_get_userbyid(p.proowner) = 'postgres' AND p.proconfig = ARRAY['search_path=public, pg_temp']) THEN
     v := array_append(v, 'erp functie:public.fn_portal_porti_lipsa_erp()');

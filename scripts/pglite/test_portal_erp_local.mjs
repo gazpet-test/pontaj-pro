@@ -468,6 +468,14 @@ if (ruleaza('t4')) {
   e = null; try { await revino(dba) } catch (x) { e = x }
   ok(/deriva/.test(e?.message || '') && (await val(dba, `SELECT has_function_privilege('authenticated', 'public.fn_portal_concediu_sold()', 'EXECUTE') AS r`)) === true,
     'ACL schimbat dupa aplicare -> revenirea refuza, nimic retras: ' + (e?.message || 'FARA REFUZ').slice(0, 120))
+  // Jakarinos r2 P2: aceeasi lista de beneficiari, dar authenticated primeste WITH GRANT OPTION dupa aplicare -> refuz, optiunea ramane
+  const dbg = await bazaAplicata()
+  await q(dbg, 'GRANT EXECUTE ON FUNCTION public.fn_portal_concediu_sold() TO authenticated WITH GRANT OPTION')
+  e = null; try { await revino(dbg) } catch (x) { e = x }
+  const optiune = await val(dbg, `SELECT bool_or(a.is_grantable) AS r FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) a
+    WHERE p.oid = to_regprocedure('public.fn_portal_concediu_sold()') AND pg_get_userbyid(a.grantee) = 'authenticated'`)
+  ok(/deriva/.test(e?.message || '') && optiune === true,
+    'WITH GRANT OPTION pe un beneficiar existent dupa aplicare -> revenirea refuza, ACL-ul ulterior pastrat: ' + (e?.message || 'FARA REFUZ').slice(0, 120))
 }
 
 // mutantii migrarii: [nume, text cautat (exact o data), inlocuire]

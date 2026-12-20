@@ -89,17 +89,27 @@ export default function AppMobilManageri() {
   const contRef = useRef(null)                     // contul sesiunii ERP pentru care s-a încărcat ecranul (null = încă nu / teren)
   const portalRef = useRef(null)                   // clientul portalului legat de cont (închis la demontare / schimbarea contului)
 
+  const ascultaRef = useRef(false)                 // ascultătorul de schimbare a contului e instalat (fără el portalul ERP NU se oferă)
+
   // contul sesiunii se schimbă (alt tab, deconectare + conectare): portalul contului vechi se închide DEFINITIV, înaintea oricărei alte acțiuni
   useEffect(() => {
-    const { data } = supabase.auth.onAuthStateChange((_ev, session) => {
-      const uid = session?.user?.id || null
-      if (contRef.current === null || uid === contRef.current) return
-      contRef.current = uid
+    let abonare = null
+    try {
+      abonare = supabase.auth.onAuthStateChange((_ev, session) => {
+        const uid = session?.user?.id || null
+        if (contRef.current === null || uid === contRef.current) return
+        contRef.current = uid
+        if (portalRef.current) { portalRef.current.inchide(); portalRef.current = null }
+        setPortalErp(null)
+        setView(v => (v === 'portal_erp' ? 'launcher' : v))
+      })?.data?.subscription || null
+    } catch { abonare = null }
+    ascultaRef.current = !!abonare
+    return () => {
+      ascultaRef.current = false
+      try { abonare?.unsubscribe() } catch { /* deja dezabonat */ }
       if (portalRef.current) { portalRef.current.inchide(); portalRef.current = null }
-      setPortalErp(null)
-      setView(v => (v === 'portal_erp' ? 'launcher' : v))
-    })
-    return () => { data?.subscription?.unsubscribe(); if (portalRef.current) { portalRef.current.inchide(); portalRef.current = null } }
+    }
   }, [])
 
   useEffect(() => {
@@ -113,12 +123,18 @@ export default function AppMobilManageri() {
       Promise.resolve(supabase.rpc('fn_concediu_mp_este_aprobator')).then(({ data, error }) => setAprobatorMp(!error && data === true)).catch(() => setAprobatorMp(false))
       // portalul propriu (calea ERP): o singură întrebare, pe clientul LEGAT de cont; orice în afară de true = butonul nu apare; un răspuns
       // sosit după schimbarea contului (sau după închiderea clientului) nu deschide nimic
+      // fără ascultătorul de schimbare a contului sau fără clientul legat (configurare lipsă) = fără portal (fail-closed), restul /m merge
       contRef.current = user.id
-      const pc = creeazaClientPortalErp(user.id, async () => (await supabase.auth.getSession()).data?.session?.access_token || null)
-      portalRef.current = pc
-      Promise.resolve(pc.client.rpc('fn_portal_acces_disponibil'))
-        .then(r => { if (pc.activ() && contRef.current === pc.uid && arataPortalErp(r)) setPortalErp({ uid: pc.uid, client: pc.client }) })
-        .catch(() => {})
+      let pc = null
+      if (ascultaRef.current) {
+        try { pc = creeazaClientPortalErp(user.id, async () => (await supabase.auth.getSession()).data?.session?.access_token || null) } catch { pc = null }
+      }
+      if (pc) {
+        portalRef.current = pc
+        Promise.resolve(pc.client.rpc('fn_portal_acces_disponibil'))
+          .then(r => { if (pc.activ() && contRef.current === pc.uid && arataPortalErp(r)) setPortalErp({ uid: pc.uid, client: pc.client }) })
+          .catch(() => {})
+      }
       const { data: prof } = await supabase.from('profiles').select('id, name, role, is_owner').eq('id', user.id).maybeSingle()
       setProfile(prof || null)
       // o singură citire ușoară (rândul propriu din user_module_access, ca la Logistica / Marketing), în paralel cu dreptul probelor;

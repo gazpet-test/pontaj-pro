@@ -148,17 +148,34 @@ describe('creeazaClientPortalErp: o cerere a contului A nu pleacă niciodată cu
     expect(r.error?.code).toBe('FARA_SESIUNE')
     expect(r.status).toBe(401)
   })
-  it('scenariul r1: trimiterea așteaptă (ex. lacătul formularului), contul se schimbă A -> B, apoi pornește -> nimic nu pleacă', async () => {
+  // bariera (Jakarinos r2): cererea e PORNITĂ efectiv (.then) și callback-ul de token e deja INTRAT înainte de schimbare / închidere
+  const cuBariera = () => {
+    let intrat, porneste
+    const intrare = new Promise(r => { intrat = r }), asteptare = new Promise(r => { porneste = r })
+    return { intrare, porneste, asteapta: async () => { intrat(); await asteptare } }
+  }
+  it('scenariul r1: trimiterea a început și așteaptă, contul se schimbă A -> B, apoi continuă -> nimic nu pleacă', async () => {
     const trimise = transport()
-    let sesiune = tok(UID_A), porneste
-    const asteptare = new Promise(r => { porneste = r })
-    const pc = nou(UID_A, async () => { await asteptare; return sesiune })   // tokenul e citit abia la expediere, după așteptare
-    const p = pc.client.rpc('fn_portal_concediu_depune', { p_cheie: 'k', p_data_start: '2027-01-04', p_data_sfarsit: '2027-01-05' })
-    sesiune = tok(UID_B)                                                     // schimbarea contului cât timp cererea așteaptă
-    porneste()
+    let sesiune = tok(UID_A)
+    const b = cuBariera()
+    const pc = nou(UID_A, async () => { await b.asteapta(); return sesiune })   // tokenul se citește la expediere, după așteptare
+    const p = pc.client.rpc('fn_portal_concediu_depune', { p_cheie: 'k', p_data_start: '2027-01-04', p_data_sfarsit: '2027-01-05' }).then(x => x)
+    await b.intrare                                                              // cererea a pornit și e în callback
+    sesiune = tok(UID_B)                                                         // schimbarea contului cât timp cererea așteaptă
+    b.porneste()
     const r = await p
     expect(trimise).toEqual([])
     expect(r.error?.code).toBe('FARA_SESIUNE')
+  })
+  it('control pentru barieră: fără schimbare, aceeași cerere pornită și așteptată PLEACĂ cu tokenul lui A', async () => {
+    const trimise = transport()
+    const b = cuBariera()
+    const pc = nou(UID_A, async () => { await b.asteapta(); return tok(UID_A) })
+    const p = pc.client.rpc('fn_portal_concediu_sold').then(x => x)
+    await b.intrare
+    b.porneste()
+    expect((await p).error).toBe(null)
+    expect(trimise).toEqual([{ fn: 'fn_portal_concediu_sold', sub: UID_A }])
   })
   it('închis (cont schimbat / demontare) -> nimic nu mai pleacă, chiar cu tokenul contului legat', async () => {
     const trimise = transport()
@@ -170,11 +187,11 @@ describe('creeazaClientPortalErp: o cerere a contului A nu pleacă niciodată cu
   })
   it('închis CÂT TIMP cererea își citea tokenul -> nimic nu pleacă', async () => {
     const trimise = transport()
-    let porneste
-    const asteptare = new Promise(r => { porneste = r })
-    const pc = nou(UID_A, async () => { await asteptare; return tok(UID_A) })
-    const p = pc.client.rpc('fn_portal_concediu_sold')
-    pc.inchide(); porneste()
+    const b = cuBariera()
+    const pc = nou(UID_A, async () => { await b.asteapta(); return tok(UID_A) })
+    const p = pc.client.rpc('fn_portal_concediu_sold').then(x => x)
+    await b.intrare                                                              // cererea a pornit și e în callback
+    pc.inchide(); b.porneste()
     expect((await p).error?.code).toBe('FARA_SESIUNE')
     expect(trimise).toEqual([])
   })

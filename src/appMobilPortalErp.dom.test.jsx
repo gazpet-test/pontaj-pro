@@ -35,7 +35,7 @@ const token = (uid, rol = 'authenticated') => `${b64u({ alg: 'HS256' })}.${b64u(
 const subDin = h => { const t = String(h || '').replace(/^Bearer\s+/i, ''); try { return JSON.parse(Buffer.from(t.split('.')[1], 'base64url').toString()).sub } catch { return null } }
 
 // clientul ERP fals: sesiunea curentă e schimbabilă (schimbaCont), cu ascultătorii onAuthStateChange
-function client({ rol = 'authenticated' } = {}) {
+function client({ rol = 'authenticated', faraAscultator = false } = {}) {
   let sesiune = { access_token: token(UID_A, rol), user: { id: UID_A } }
   const apeluri = [], tabele = [], ascultatori = new Set()
   const lant = tabel => {
@@ -52,7 +52,7 @@ function client({ rol = 'authenticated' } = {}) {
     auth: {
       getSession: async () => ({ data: { session: sesiune }, error: null }),
       getUser: async () => ({ data: { user: sesiune?.user || null }, error: null }),
-      onAuthStateChange: f => { ascultatori.add(f); return { data: { subscription: { unsubscribe: () => ascultatori.delete(f) } } } },
+      onAuthStateChange: f => { if (faraAscultator) throw new TypeError('onAuthStateChange lipsa'); ascultatori.add(f); return { data: { subscription: { unsubscribe: () => ascultatori.delete(f) } } } },
     },
     from: t => { tabele.push(t); return lant(t) },
     rpc: fn => { apeluri.push(fn); return Promise.resolve({ data: false, error: null }) },   // fn_concediu_mp_este_aprobator / probe_teren_drept
@@ -154,6 +154,14 @@ domObligatoriu('/m: butonul „Portalul meu” al contului ERP (calea ERP, 20270
     vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch') }))
     const m = await monteazaM()
     expect(areButon(m)).toBe(false)
+  })
+  it('fără ascultătorul de schimbare a contului -> portalul ERP NU se oferă (fail-closed), nicio cerere, lansatorul merge', async () => {
+    ref.client = client({ faraAscultator: true })
+    const trimise = transport(BAZA)
+    const m = await monteazaM()
+    expect(trimise).toEqual([])
+    expect(areButon(m)).toBe(false)
+    expect(m.d.body.textContent).toContain('Raport')
   })
   it('contul teren: ecranul de intrare al portalului, fără întrebarea de disponibilitate și fără nicio citire', async () => {
     ref.client = client({ rol: 'teren' })
