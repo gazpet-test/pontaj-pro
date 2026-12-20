@@ -27,6 +27,26 @@ export const ERORI = {
   pt_schema: 'Etapa 2a necesita verificare de catre administrator.',
   pt_preflight: 'Schema necesita verificare de catre administrator.',
   pt_garda: 'Operatie indisponibila.', pt_izolare: 'Operatie indisponibila.',
+  pt_limita: 'Lista este prea mare. Cere verificarea de catre administrator.',
+}
+// Citirile ecranului (migrarea 20270307b): functii DEFINER, aceleasi pentru contul ERP si pentru contul teren; niciun .from() pe tabele.
+// Fiecare intoarce jsonb; raspunsul trebuie sa aiba forma asteptata (eroare != lista goala, L18).
+export const RPC_CITIRI = ['probe_teren_acces', 'fn_probe_teren_proiecte', 'fn_probe_teren_active', 'fn_probe_teren_tronsoane',
+  'fn_probe_teren_calcule', 'fn_probe_teren_referinte', 'fn_probe_teren_stare']
+export function lista(d) {
+  if (!Array.isArray(d)) throw Object.assign(new Error('Raspuns neasteptat de la server.'), { code: 'PT_FORMA' })
+  return d
+}
+export function stareProba(d) {
+  if (!d || typeof d !== 'object' || !d.calcul || typeof d.calcul !== 'object' || !Array.isArray(d.utilaje) || !Array.isArray(d.citiri)
+    || !d.raport || typeof d.raport !== 'object') throw Object.assign(new Error('Raspuns neasteptat de la server.'), { code: 'PT_FORMA' })
+  return d
+}
+// Eticheta unui utilaj din coloanele reale ale logistica_active (cod intern + marca / model, altfel numarul de inmatriculare)
+export function etichetaUtilaj(a, id) {
+  if (!a) return `Utilaj #${id}`
+  const nume = [a.marca, a.model].filter(x => x && String(x).trim()).join(' ') || a.nr_inmatriculare || ''
+  return [a.cod_intern, nume].filter(x => x && String(x).trim()).join(' ') || `Utilaj #${a.id ?? id}`
 }
 export const codEroare = e => String(e?.message || e || '').match(/\bpt_[a-z_]+\b/)?.[0]
 export function mesajEroare(e) {

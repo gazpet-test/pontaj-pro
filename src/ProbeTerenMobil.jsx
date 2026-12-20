@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { supabase } from './lib/supabase.js'
-import { FAZE, cereManometru, ceLipseste, codEroare, confirmaSalt, fazaUrmatoare, formularActiune, mesajEroare, operatieValida, pregatesteCreare, pregatestePayload, programCitire } from './probeTerenLogica.js'
+import { FAZE, cereManometru, ceLipseste, codEroare, confirmaSalt, etichetaUtilaj, fazaUrmatoare, formularActiune, lista, mesajEroare, operatieValida, pregatesteCreare, pregatestePayload, programCitire, stareProba } from './probeTerenLogica.js'
 
 const G = { bg: '#0D1117', surface: '#1C2128', border: '#30363D', text: '#E6EDF3', muted: '#8B949E', blue: '#58A6FF', green: '#3FB950', red: '#F85149' }
 const S = {
@@ -32,7 +32,7 @@ async function comprima(file) {
     return await new Promise((resolve, reject) => canvas.toBlob(b => b ? resolve(b) : reject(new Error('Comprimarea a esuat.')), 'image/jpeg', .8))
   } finally { URL.revokeObjectURL(url) }
 }
-function Photo({ calcId, value, onChange, onBusy, disabled }) {
+function Photo({ sb, calcId, value, onChange, onBusy, disabled }) {
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const retained = useRef(null)
@@ -46,10 +46,10 @@ function Photo({ calcId, value, onChange, onBusy, disabled }) {
       if (file) retained.current = { file, path: `teren/${calcId}/${uuid()}.jpg` }
       const item = retained.current
       if (!item.blob) item.blob = await comprima(item.file)
-      const r = await supabase.storage.from('probe-citiri').upload(item.path, item.blob, { contentType: 'image/jpeg', upsert: false })
+      const r = await sb.storage.from('probe-citiri').upload(item.path, item.blob, { contentType: 'image/jpeg', upsert: false })
       // Un raspuns pierdut poate lasa obiectul deja incarcat. Verificam prin download autentificat.
       if (r.error) {
-        const existing = await supabase.storage.from('probe-citiri').download(item.path)
+        const existing = await sb.storage.from('probe-citiri').download(item.path)
         if (existing.error) throw r.error
       }
       latest.current.onChange(item.path)
@@ -65,7 +65,10 @@ function Photo({ calcId, value, onChange, onBusy, disabled }) {
   </div>
 }
 
-export default function ProbeTerenMobil({ profile, onBack }) {
+// 20270307b: citirile trec prin functiile fn_probe_teren_* (aceleasi pentru contul ERP si pentru contul teren, fara citiri directe din tabele);
+// `clientSupabase` = clientul sesiunii care deschide ecranul (implicit cel ERP); scrierile si pozele raman pe calea de azi
+export default function ProbeTerenMobil({ profile, onBack, clientSupabase }) {
+  const sb = clientSupabase || supabase
   const [projects, setProjects] = useState([])
   const [project, setProject] = useState('')
   const [sections, setSections] = useState([])
@@ -110,12 +113,11 @@ export default function ProbeTerenMobil({ profile, onBack }) {
   async function load() {
     setLoading(true); setError('')
     try {
-      const drept = check(await supabase.rpc('probe_teren_drept', { p_scriere: true })) === true
+      const drept = check(await sb.rpc('probe_teren_acces', { p_scriere: true })) === true
       setAllowed(drept)
       if (!drept) return
-      const rows = check(await supabase.from('executie_proiecte').select('id,nume,cod_intern').eq('activ', true).order('nume'))
-      setProjects(rows || [])
-      setAssets(check(await supabase.from('logistica_active').select('id,nume,cod').order('nume')) || [])
+      setProjects(lista(check(await sb.rpc('fn_probe_teren_proiecte'))))
+      setAssets(lista(check(await sb.rpc('fn_probe_teren_active'))))
       const saved = sessionStorage.getItem(storageKey)
       if (saved) {
         const op = JSON.parse(saved)
@@ -132,11 +134,11 @@ export default function ProbeTerenMobil({ profile, onBack }) {
     let live = true
     setSections([]); setSection(''); setList([]); setLoading(true)
     Promise.all([
-      supabase.from('executie_tronsoane').select('id,cod,denumire').eq('proiect_id', project).order('ordine'),
-      supabase.from('probe_calcule').select('id,proiect_id,tronson_id,tip_fluid,status,beneficiar_tip,tert_client,tert_ref_tip,tert_ref_id,tert_ref_text,faza_curenta,ora_start').eq('proiect_id', project).in('status', ['planificata', 'in_executie']).order('id', { ascending: false }),
+      sb.rpc('fn_probe_teren_tronsoane', { p_proiect_id: Number(project) }),
+      sb.rpc('fn_probe_teren_calcule', { p_proiect_id: Number(project) }),
     ]).then(results => {
-      const [s, l] = results.map(check)
-      if (live) { setSections(s || []); setSection(s?.length === 1 ? String(s[0].id) : ''); setList(l || []) }
+      const [s, l] = results.map(r => lista(check(r)))
+      if (live) { setSections(s); setSection(s.length === 1 ? String(s[0].id) : ''); setList(l) }
     }).catch(e => { if (live) setError(mesajEroare(e)) }).finally(() => { if (live) setLoading(false) })
     return () => { live = false }
   }, [project, revision])
@@ -144,21 +146,14 @@ export default function ProbeTerenMobil({ profile, onBack }) {
     setRefs([]); setRefId('')
     if (benef !== 'tert' || refType === 'comanda') return
     let live = true
-    const q = refType === 'oferta' ? supabase.from('probe_oferte').select('id,nr_oferta,client') : supabase.from('contracte_terti').select('id,numar_contract,denumire,partener_text')
-    q.order('id', { ascending: false }).then(r => { const d = check(r); if (live) setRefs(d || []) }).catch(e => { if (live) setError(mesajEroare(e)) })
+    Promise.resolve(sb.rpc('fn_probe_teren_referinte', { p_tip: refType })).then(r => { const d = lista(check(r)); if (live) setRefs(d) }).catch(e => { if (live) setError(mesajEroare(e)) })
     return () => { live = false }
   }, [benef, refType])
   async function open(id) {
     setLoading(true)
     try {
-      const results = await Promise.all([
-        supabase.from('probe_calcule').select('id,tip_fluid,status,faza_curenta,ora_start,beneficiar_tip,tert_client').eq('id', id).single(),
-        supabase.from('probe_exec_utilaje').select('active_id,rol').eq('calc_id', id).is('ora_stop', null),
-        supabase.from('probe_log_executie').select('id,faza,limita_faza,ora_citire,presiune_citita_bar').eq('calc_id', id).order('ora_citire'),
-        supabase.from('v_probe_raport').select('calc_id,status,durata_reala_h,faze,citiri_hidraulice').eq('calc_id', id).single(),
-      ])
-      const [p, a, l, r] = results.map(check)
-      setProba(p); setActive(a || []); setLogs(l || []); setReport(r); setError('')
+      const s = stareProba(check(await sb.rpc('fn_probe_teren_stare', { p_calc_id: Number(id) })))
+      setProba(s.calcul); setActive(s.utilaje); setLogs(s.citiri); setReport(s.raport); setError('')
     } catch (e) { setError(mesajEroare(e)) }
     finally { setLoading(false) }
   }
@@ -168,7 +163,7 @@ export default function ProbeTerenMobil({ profile, onBack }) {
     let successId = null
     try {
       storeOperation(op)
-      const data = check(await supabase.rpc(op.nom, op.args))
+      const data = check(await sb.rpc(op.nom, op.args))
       if (data?.ora_server) { offset.current = Date.parse(data.ora_server) - Date.now(); setNow(Date.now() + offset.current) }
       successId = op.nom === 'fn_probe_creeaza_teren' ? data : op.args.p_calc_id
       if (op.nom === 'fn_probe_creeaza_teren') createKey.current = null
@@ -202,7 +197,7 @@ export default function ProbeTerenMobil({ profile, onBack }) {
   }
   const patch = p => setForm(f => ({ ...f, ...p }))
   const uploadBusy = delta => setUploads(n => Math.max(0, n + delta))
-  const assetLabel = id => { const a = assets.find(x => String(x.id) === String(id)); return a ? `${a.cod || ''} ${a.nume}` : `Utilaj #${id}` }
+  const assetLabel = id => etichetaUtilaj(assets.find(x => String(x.id) === String(id)), id)
   const assetRows = assets.map(a => ({ id: a.id, label: assetLabel(a.id) }))
   const listRows = list.filter(p => !p.tronson_id || String(p.tronson_id) === String(section || ''))  // probele la nivel de proiect (fara tronson) raman vizibile
   const planned = listRows.filter(p => p.status === 'planificata' && p.tip_fluid === fluid && p.beneficiar_tip === benef &&
@@ -218,13 +213,13 @@ export default function ProbeTerenMobil({ profile, onBack }) {
       {choose ? <Select disabled={uploads > 0} label="Utilaj" value={u.active_id} rows={assetRows} onChange={v => update({ ...u, active_id: v, ore_bord: '', poza_path: '' })} /> : <h3>{assetLabel(u.active_id)}</h3>}
       {(choose || form.actiune === 'porneste') && proba.tip_fluid === 'aer' && <Select label="Rol" value={u.rol} rows={['compresor', 'booster', 'pompa'].map(id => ({ id, label: id }))} onChange={v => update({ ...u, rol: v })} />}
       {proba.tip_fluid === 'aer' && <><label>Ore de bord<input style={S.input} type="number" min="0" step="any" inputMode="decimal" value={u.ore_bord} onChange={e => update({ ...u, ore_bord: e.target.value })} /></label>
-        <Photo calcId={proba.id} value={u.poza_path} onBusy={uploadBusy} onChange={v => update({ ...u, poza_path: v })} /></>}
+        <Photo sb={sb} calcId={proba.id} value={u.poza_path} onBusy={uploadBusy} onChange={v => update({ ...u, poza_path: v })} /></>}
     </div>
   }
   function renderForm() {
     const gauge = cereManometru(proba, form.actiune, form.rezultat)
     const panels = []
-    if (gauge) panels.push(<div key="gauge"><h2>Manometru</h2><label>Presiune (bar)<input style={S.input} type="number" min="0" step="any" inputMode="decimal" value={form.presiune} onChange={e => patch({ presiune: e.target.value })} /></label><Photo calcId={proba.id} value={form.poza} onBusy={uploadBusy} onChange={v => patch({ poza: v })} /></div>)
+    if (gauge) panels.push(<div key="gauge"><h2>Manometru</h2><label>Presiune (bar)<input style={S.input} type="number" min="0" step="any" inputMode="decimal" value={form.presiune} onChange={e => patch({ presiune: e.target.value })} /></label><Photo sb={sb} calcId={proba.id} value={form.poza} onBusy={uploadBusy} onChange={v => patch({ poza: v })} /></div>)
     if (form.actiune === 'porneste') panels.push(<div key="assets"><h2>{proba.tip_fluid === 'apa' ? 'Pompe (optional)' : 'Utilaje la pornire'}</h2>
       {form.utilaje.map((u, i) => <div key={i} style={S.card}><Select label={`Utilaj ${i + 1}`} value={u.active_id} rows={assetRows} onChange={v => patch({ utilaje: form.utilaje.map((x, j) => i === j ? { ...x, active_id: v, ore_bord: '', poza_path: '' } : x) })} /><Button secondary disabled={uploads > 0} onClick={() => patch({ utilaje: form.utilaje.filter((_, j) => i !== j) })}>Scoate din lista</Button></div>)}
       <Button secondary disabled={uploads > 0} onClick={() => patch({ utilaje: [...form.utilaje, { active_id: '', rol: proba.tip_fluid === 'apa' ? 'pompa' : 'compresor', ore_bord: '', poza_path: '' }] })}>+ Alege utilaj</Button></div>)
