@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { supabase } from './lib/supabase.js'
-import { FAZE, cereManometru, ceLipseste, codEroare, confirmaSalt, fazaUrmatoare, formularActiune, mesajEroare, operatieValida, pregatesteCreare, pregatestePayload, programCitire } from './probeTerenLogica.js'
+import { COLOANE_UTILAJ, FAZE, cereManometru, ceLipseste, codEroare, confirmaSalt, etichetaUtilaj, fazaUrmatoare, formularActiune, mesajEroare, operatieValida, ordineUtilaje, pregatesteCreare, pregatestePayload, programCitire } from './probeTerenLogica.js'
+import { paginareKeyset } from './hrDeciziiUtil.js'
 
 const G = { bg: '#0D1117', surface: '#1C2128', border: '#30363D', text: '#E6EDF3', muted: '#8B949E', blue: '#58A6FF', green: '#3FB950', red: '#F85149' }
 const S = {
@@ -107,25 +108,39 @@ export default function ProbeTerenMobil({ profile, onBack }) {
     else sessionStorage.removeItem(storageKey)
     operation.current = op; setPending(!!op)
   }
+  const loadGen = useRef(0)
   async function load() {
+    // Doar ultima incarcare (si doar cat ecranul e montat) scrie in stare; una veche / abandonata nu mai cere pagini.
+    const g = ++loadGen.current
+    const curenta = () => g === loadGen.current
     setLoading(true); setError('')
     try {
       const drept = check(await supabase.rpc('probe_teren_drept', { p_scriere: true })) === true
+      if (!curenta()) return
       setAllowed(drept)
       if (!drept) return
       const rows = check(await supabase.from('executie_proiecte').select('id,nume,cod_intern').eq('activ', true).order('nume'))
+      if (!curenta()) return
       setProjects(rows || [])
-      setAssets(check(await supabase.from('logistica_active').select('id,nume,cod').order('nume')) || [])
+      // Toate utilajele, pe pagini (serverul taie la 1000 de randuri / cerere), cu coloanele reale ale tabelului.
+      const utilaje = await paginareKeyset((ultim, pas) => {
+        if (!curenta()) return Promise.resolve({ data: [], error: null })
+        let q = supabase.from('logistica_active').select(COLOANE_UTILAJ).order('id').limit(pas)
+        if (ultim != null) q = q.gt('id', ultim)
+        return q
+      })
+      if (!curenta()) return
+      setAssets(utilaje.sort(ordineUtilaje))
       const saved = sessionStorage.getItem(storageKey)
       if (saved) {
         const op = JSON.parse(saved)
         if (!operatieValida(op)) throw new Error('Operatie locala invalida. Cere verificare.')
         operation.current = op; setPending(true)
       }
-    } catch (e) { setError(mesajEroare(e)) }
-    finally { setLoading(false) }
+    } catch (e) { if (curenta()) setError(mesajEroare(e)) }
+    finally { if (curenta()) setLoading(false) }
   }
-  useEffect(() => { load() }, []) // Identitatea este cea a sesiunii /m.
+  useEffect(() => { load(); return () => { loadGen.current++ } }, []) // Identitatea este cea a sesiunii /m.
   useEffect(() => { const t = setInterval(() => setNow(Date.now() + offset.current), 1000); return () => clearInterval(t) }, [])
   useEffect(() => {
     if (!project) return
@@ -202,7 +217,7 @@ export default function ProbeTerenMobil({ profile, onBack }) {
   }
   const patch = p => setForm(f => ({ ...f, ...p }))
   const uploadBusy = delta => setUploads(n => Math.max(0, n + delta))
-  const assetLabel = id => { const a = assets.find(x => String(x.id) === String(id)); return a ? `${a.cod || ''} ${a.nume}` : `Utilaj #${id}` }
+  const assetLabel = id => etichetaUtilaj(assets.find(x => String(x.id) === String(id)), id)
   const assetRows = assets.map(a => ({ id: a.id, label: assetLabel(a.id) }))
   const listRows = list.filter(p => !p.tronson_id || String(p.tronson_id) === String(section || ''))  // probele la nivel de proiect (fara tronson) raman vizibile
   const planned = listRows.filter(p => p.status === 'planificata' && p.tip_fluid === fluid && p.beneficiar_tip === benef &&

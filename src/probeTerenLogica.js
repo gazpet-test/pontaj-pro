@@ -28,6 +28,20 @@ export const ERORI = {
   pt_preflight: 'Schema necesita verificare de catre administrator.',
   pt_garda: 'Operatie indisponibila.', pt_izolare: 'Operatie indisponibila.',
 }
+// Coloanele REALE ale logistica_active citite de ecran (tabelul nu are "nume" / "cod": cererea veche cadea cu 42703).
+export const COLOANE_UTILAJ = 'id,cod_intern,marca,model,nr_inmatriculare'
+// Eticheta unui utilaj din coloanele reale ale logistica_active (cod intern + marca / model, altfel numarul de inmatriculare)
+export function etichetaUtilaj(a, id) {
+  if (!a) return `Utilaj #${id}`
+  const nume = [a.marca, a.model].filter(x => x && String(x).trim()).join(' ') || a.nr_inmatriculare || ''
+  return [a.cod_intern, nume].filter(x => x && String(x).trim()).join(' ') || `Utilaj #${a.id ?? id}`
+}
+// Ordinea listei de utilaje: dupa codul intern (cele fara cod la final), apoi dupa id
+export function ordineUtilaje(a, b) {
+  const ca = a.cod_intern && String(a.cod_intern).trim(), cb = b.cod_intern && String(b.cod_intern).trim()
+  if (!ca !== !cb) return ca ? -1 : 1
+  return (ca ? String(ca).localeCompare(String(cb), 'ro', { numeric: true }) : 0) || (Number(a.id) - Number(b.id))
+}
 export const codEroare = e => String(e?.message || e || '').match(/\bpt_[a-z_]+\b/)?.[0]
 export function mesajEroare(e) {
   const cod = codEroare(e)
