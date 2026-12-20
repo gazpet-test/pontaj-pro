@@ -15,12 +15,15 @@ hook-ul Auth neatins.**
 | `scripts/pglite/portal_erp_baza.mjs`, `scripts/pglite/test_portal_erp_local.mjs` | proba PGlite (t0 / t1 / t3 / t4 / t5) + fixture-ul PG17 |
 | `scripts/portal/erp_amprente.mjs` | generatorul constantelor de amprenta ale portii ERP (`--verifica`) |
 | `scripts/portal/test_erp_concurenta_pg17.sh` | proba PostgreSQL 17 real, doua sesiuni (cazul l) |
-| `src/AppMobilManageri.jsx`, `src/portal/portalLogica.js` | butonul "Portalul meu" pentru conturile ERP |
+| `src/AppMobilManageri.jsx`, `src/portal/portalLogica.js`, `src/portal/portalClient.js` | butonul "Portalul meu" pentru conturile ERP + clientul portalului legat de cont |
 | `src/portal/portalCaleaErp.test.js`, `src/appMobilPortalErp.dom.test.jsx` | vitest: logica, statice fata de migrare, ecranul real /m in jsdom |
 
 Numarul migrarii: `20270307a` reverificat pe toate cele 697 de branch-uri `origin/*` (20.12): liber; ultimul existent `20270306c`.
 
-SHA-256 (LF): vezi sectiunea 8 (head-ul cu verdictul).
+SHA-256 (LF), pe head-ul cu GO (3beb367d):
+- `supabase/migrations/20270307a_portal_calea_erp.sql` 8cf19c4bd210913f4ae78d7e97bc137c4691bd5c733bbf42dec6de340262d0df
+- `supabase/revenire/20270307a_portal_calea_erp_ROLLBACK.sql` b3780860f37899c3bbcfedc874f074567410e71aaeaf103ea71df6509d7cb898
+- `supabase/tests/20270307a_portal_calea_erp_schelet.sql` 84b76eb9b12c02c7e47171ffc5e8cbf1f49e67d3e6e2c944df4f6f5fecc37613
 
 ## 2. Ce face migrarea 20270307a (NEAPLICATA)
 
@@ -31,7 +34,9 @@ SHA-256 (LF): vezi sectiunea 8 (head-ul cu verdictul).
 | A2 drepturi | `GRANT EXECUTE` pe cele 6 RPC-uri catre `authenticated` (teren pastrat; PUBLIC / anon / service_role tot fara). `fn_portal_acces_disponibil()` (NOUA): `true` doar daca identitatea ar reusi acum, altfel `false`; nu arunca (EXCEPTION WHEN OTHERS); EXECUTE authenticated + teren. Nicio drept nou pe tabele. Postconditia: drepturile EXECUTE ale lui authenticated / teren in public dupa = inainte + EXACT functiile declarate. |
 | A3 rutarea | `fn_portal_ruta` neatinsa (F1a). Cazurile pilotului testate (sectiunea 5). |
 | A4 poarta | `fn_portal_porti_lipsa_erp()` = poarta F1c NEATINSA + exceptiile exacte: ACL `{authenticated, postgres, teren}` (DEFINER, postgres, search_path) pe cele 6 RPC-uri + disponibilitate; amprentele celor 3 functii redefinite si ale dependentelor caii ERP (`fn_portal_acces_disponibil`, `fn_portal_angajat_eligibil`, `fn_identitate_revocata`, `fn_teren_eligibil`); indicele `uniq_profiles_employee_id` exact; poarta insasi INVOKER fara EXECUTE client. Portile E1 / F1 / F1c NU se modifica. Postconditia: poarta ERP dupa = poarta F1c inainte. Generator: `node scripts/portal/erp_amprente.mjs [--verifica]`. |
-| A5 revenirea | REVOKE de la authenticated, DROP la cele 2 functii noi, corpurile F1c / F1a VERBATIM, amprentele + ACL-urile verificate la final. **Datele raman** (cereri / observatii create pe calea ERP: sunt cereri reale, cu jurnal; HR le vede si le decide; angajatul ERP nu le mai vede din portal); revenirea le numara (NOTICE agregat) si NU refuza. |
+| A5 revenirea | **Inainte de orice schimbare** (Jakarinos r1 / r2 P2): corpul portii ERP = cel instalat (md5 generat) si poarta fara nicio abatere `erp ...` (amprentele functiilor, ACL-urile pe intrari complete, indicele); altfel refuz, nimic suprascris. Apoi REVOKE de la authenticated, DROP la cele 2 functii noi, corpurile F1c / F1a VERBATIM, amprentele + ACL-urile verificate la final. **Datele raman** (cereri / observatii create pe calea ERP: sunt cereri reale, cu jurnal; HR le vede si le decide; angajatul ERP nu le mai vede din portal); revenirea le numara (NOTICE agregat) si NU refuza. Coordonarea DDL pana la COMMIT: lacatul consultativ global al runner-ului. |
+| ACL | Toate comparatiile ACL (preflight, poarta, revenire) sunt pe intrari COMPLETE: beneficiar, grantor, drept, optiune de delegare (un `WITH GRANT OPTION` adaugat ulterior = deriva). |
+| B. UI | Portalul ERP are clientul LUI (`creeazaClientPortalErp`, `src/portal/portalClient.js`): la FIECARE cerere trimite tokenul sesiunii ERP DOAR daca e al contului cu care s-a deschis portalul (verificarea si folosirea = acelasi token); altfel nimic nu pleaca (401 local, intentia ramane in registrul contului). La schimbarea contului sesiunii clientul se inchide definitiv si portalul dispare; un raspuns de disponibilitate intarziat nu mai deschide nimic. Fara ascultatorul de schimbare a contului sau fara client = fara portal (fail-closed). |
 
 Preflight (fapte reverificate, nu presupuse): coloanele citite, indicele unic `uniq_profiles_employee_id` (definitia exacta), corpurile
 `fn_teren_eligibil` / `fn_portal_angajat_eligibil` / `fn_identitate_revocata` / `fn_concediu_este_hr`, amprentele F1c / F1a ale celor 3
@@ -54,6 +59,10 @@ functii redefinite si a sesiunii de 15 minute, corpurile portilor E1 / F1 / F1c,
 3. **Rolul `teren` cerut explicit pe calea teren**: pana acum il garanta ACL-ul (doar teren avea EXECUTE); dupa GRANT-ul catre authenticated
    un cont teren ar fi putut apela RPC-urile cu rolul authenticated (hook-ul e neactivat azi). Comportamentul ramane identic cu azi.
 4. **Revenirea nu refuza cand exista date create pe calea ERP** (brief: "NU: datele raman"): le numara si le lasa.
+5. **UI: client separat pentru portalul ERP** (brief: "ecranele existente se refolosesc neschimbat" - ecranele DA, neschimbate; dar primesc
+   un client legat de cont, nu clientul ERP comun - Jakarinos r1 P1). Fisier atins in plus: `src/portal/portalClient.js`.
+6. `fn_portal_acces_disponibil` "nu arunca": refuzurile / erorile identitatii devin `false`; anularea cererii si assert-urile NU sunt prinse,
+   intentionat (Jakarinos Q5).
 
 ## 4. Fisa de securitate a-e (schimbare de identitate, nu automatizare noua)
 
@@ -82,7 +91,8 @@ functii redefinite si a sesiunii de 15 minute, corpurile portilor E1 / F1 / F1c,
     sesiune reala F1c: merge cu rolul teren + sesiune; fara sesiune / cu rolul authenticated -> refuz); **trigger-ul** pe o alta cale DEFINER
     (cerere pentru alta fisa / cont banat / anulare de catre altul -> 42501); **unicitatea** (indicele lipsa + doua profiluri -> refuz).
   - t4: aplicare -> date pe calea ERP -> revenire -> stare F1c identica (corpurile + ACL-urile tuturor functiilor, relatiile, poarta F1c),
-    datele raman, reaplicare, refuz fara marcaj / a doua revenire.
+    datele raman, reaplicare, refuz fara marcaj / a doua revenire; DERIVA dupa aplicare (corp schimbat pe fiecare din cele 5 functii, GRANT nou,
+    WITH GRANT OPTION pe un beneficiar existent) -> revenirea refuza, modificarea ulterioara ramane. Total: 59 OK, 0 NU.
   - t5: **19 mutanti** ai migrarii (tip_cont, revocare, eligibilitate, cont teren revocat pe calea ERP, rolul authenticated, clasificarea erp,
     unicitatea, contul teren viu, rolul teren in profil, rolul teren pe calea teren, sesiunea de 15 minute, disponibil mereu adevarat,
     trigger fara identitate la depunere / anulare, autorul notificat, autorul ca preia, GRANT pe alta functie, disponibil pentru anon,
@@ -92,10 +102,14 @@ functii redefinite si a sesiunii de 15 minute, corpurile portilor E1 / F1 / F1c,
   scris; E6 control (A elibereaza fara schimbari) -> reuseste. Mutantul de concurenta (observatia fara reverificare dupa lock-uri,
   `ERP_MUTANT=1`) -> scriptul pica exact pe E3.
 - vitest: `src/portal/portalCaleaErp.test.js` (butonul doar la `true`; GRANT-ul ERP = GRANT-ul teren = `RPC_ANGAJAT`; revenirea retrage exact;
-  paritatea corpurilor VERBATIM), `src/appMobilPortalErp.dom.test.jsx` (ecranul REAL /m in jsdom: butonul apare la `true`, nu apare la
-  false / 42501 / null / "true" text / retea cazuta; deschis = Concediu + Observatii, doar RPC-urile angajatului, nicio citire de tabel;
-  contul teren nu intreaba nimic), plus suitele portalului (F1b / F1c / F1d) neschimbate.
-- `npx vite build`: OK.
+  paritatea corpurilor VERBATIM; clientul legat cu SDK-ul REAL si transport fals: token al altui cont / fara sesiune / token stricat -> nimic
+  trimis; cererea pornita care asteapta, contul schimbat A -> B, apoi continua -> nimic trimis (bariera + control pozitiv); inchis in timpul
+  citirii tokenului -> nimic), `src/appMobilPortalErp.dom.test.jsx` (ecranul REAL /m in jsdom cu clientul REAL legat: butonul apare la `true`,
+  nu apare la false / 403 / null / "true" text / retea cazuta; deschis = Concediu + Observatii, doar RPC-urile angajatului, toate cu tokenul
+  contului, nicio citire de tabel; A -> B cu portalul deschis -> portalul dispare, nicio cerere cu B; raspuns intarziat dupa A -> B -> fara
+  buton; fara ascultator -> fara portal; contul teren nu intreaba nimic). Suita completa: 516 fisiere verzi (singurul esec,
+  `scripts/noduri_cuplare_import_sql.test.js`, e cunoscut doar local: shebang + CRLF, fisier neatins).
+- `npx vite build`: OK. Detectorul portilor Izometrie (`scripts/izometrie/porti_regula.mjs`, CI): OK.
 
 **NU s-a putut rula**: proba pe clona de productie prin runner (apply -> rollback -> reapply) - o face coordonatoarea. Numarul real de conturi
 care trec pe calea ERP (NOTICE-ul migrarii il arata, agregat, la aplicare).
@@ -133,10 +147,19 @@ care trec pe calea ERP (NOTICE-ul migrarii il arata, agregat, la aplicare).
 - L20: caile legitime testate (ERP, teren, HR, MP, owner, alt HR), refuzurile si exceptiile.
 - L21, L22: n/a.
 - L23: listele (keyset F1a) neschimbate.
-- L24: /m: o singura intrebare la montare (ca la "Concedii de aprobat"); ecranul portalului primeste `key` = uid.
+- L05 / L08 / L24 (Jakarinos r1 P1): portalul ERP e legat de contul cu care s-a deschis: clientul lui trimite DOAR tokenul acelui cont,
+  verificat la expediere (si dupa orice asteptare); schimbarea contului inchide clientul si portalul; raspunsul intarziat al disponibilitatii
+  se aplica doar daca contul si clientul sunt inca aceleasi; ecranul portalului primeste `key` = uid.
 - L25: asteptarile din brief / spec; roluri reale (authenticated / teren / anon / service_role), postgres NOSUPERUSER; concurenta pe PG real
   cu doua sesiuni si control pozitiv.
 
 ## 8. Review Jakarinos
 
-(de completat dupa runde)
+| Runda | Head | Verdict | Esential |
+|---|---|---|---|
+| r1 | 69e3a5f8 | NO-GO (0 / 1 / 1) | SQL-ul identitatii fara obiectii (Q1-Q4). P1: portalul ERP folosea clientul Supabase comun; o trimitere care astepta lacatul formularului putea pleca dupa schimbarea sesiunii pe alt cont. P2: revenirea suprascria fara sa verifice deriva. Q5: formularea "nu arunca niciodata" |
+| r2 | 2927b0c8 | NO-GO (0 / 0 / 1) | P1 inchis (verificat si de el cu SDK-ul real). P2 partial: ACL-ul comparat doar pe beneficiari (WITH GRANT OPTION nedetectat). L25: bariera in testele cu asteptare |
+| r3 | 3beb367d | **GO (0 / 0 / 0)** | P2 si L25 inchise; corectia /m (fail-closed fara ascultator) coerenta; amprentele recalculate independent = constantele |
+
+Brief-urile si raspunsurile: `paw-data/brief/rocky_calea_erp_jak_r1..r3.md`, `paw-data/out/rocky_calea_erp_jak_r1..r3.log`.
+Commitul de dupa GO schimba doar acest raport.
