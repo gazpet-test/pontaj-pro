@@ -60,6 +60,45 @@ domObligatoriu('HR > Conturi portal (jsdom + react-dom)', () => {
     await u.pana(() => !u.d.querySelector('input'))
   })
 
+  it('crearea (activata doar in test): raspuns pierdut -> 401 la reluare -> cheia RAMANE -> continuare cu ACEEASI cheie -> stearsa doar la cont finalizat', async () => {
+    const m = new Map(), stocare = { getItem: k => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)) }
+    let pas = 0, stare = 'fara'
+    const chei = []
+    const randuri = () => [rand({ employee_id: 21, nume: 'NOU CREAT', propunere_id: 4, propunere_sursa: 'angajat_nou', propunere_versiune: 1,
+      provisioning_stare: stare === 'rezervat' ? 'rezervat' : null, cont_stare: stare === 'final' ? 'activ' : null })]
+    const apeluri = []
+    const c = {
+      rpc: async (f, a) => {
+        apeluri.push([f, a])
+        if (f === 'fn_portal_conturi_lista') return a.p_dupa_id == null ? ok(randuri()) : ok([])
+        if (f === 'fn_portal_cont_pregateste') {
+          chei.push(a.p_cheie); pas++
+          if (pas === 1) { stare = 'rezervat'; return { data: null, error: { message: 'TypeError: Failed to fetch' }, status: 0 } }   // rezervat in BD, raspuns pierdut
+          if (pas === 2) return { data: null, error: { message: 'JWT expired' }, status: 401 }                                          // sesiune expirata
+          return ok({ provisioning_id: '00000000-0000-4000-8000-0000000000aa', email: 'creat.nou@teren.gazpet.ro', stare: 'rezervat' })
+        }
+        if (f === 'fn_portal_propunere_inchide') return ok({ ok: true })
+        return { data: null, error: { message: 'x' }, status: 500 }
+      },
+      functions: { invoke: async () => { stare = 'final'; return { data: { ok: true, stare: 'finalizat', auth_user_id: 'U' }, error: null } } }
+    }
+    const u = await monteaza(<HrConturiPortal client={c} stocare={stocare} creareActiva showToast={() => {}} />)
+    await u.pana(() => u.text().includes('NOU CREAT'))
+    await u.apasa(u.buton('Creează cont'))
+    await u.pana(() => u.text().includes('Continuă crearea'))
+    const k1 = JSON.parse(m.get('portal_cont_creare_chei_v1'))['21']
+    expect(k1).toMatch(/^[0-9a-f-]{36}$/)
+    await u.apasa(u.buton('Continuă crearea'))
+    await u.pana(() => pas === 2)
+    expect(JSON.parse(m.get('portal_cont_creare_chei_v1'))['21']).toBe(k1)
+    await u.pana(() => u.text().includes('Continuă crearea'))
+    await u.apasa(u.buton('Continuă crearea'))
+    await u.pana(() => stare === 'final' && !u.text().includes('Continuă crearea'))
+    expect(chei).toEqual([k1, k1, k1])
+    expect(JSON.parse(m.get('portal_cont_creare_chei_v1'))['21']).toBeUndefined()
+    expect(apeluri.find(a => a[0] === 'fn_portal_propunere_inchide')[1]).toEqual({ p_id: 4, p_stare: 'rezolvat', p_motiv: null, p_versiune_asteptata: 1 })
+  })
+
   it('resetarea cere motiv; „Creează” e dezactivat si nu cheama nimic; eroarea listei se vede (nu lista goala)', async () => {
     const f = client([rand({ employee_id: 9, nume: 'RES ET', cont_stare: 'activ', pin_setat: true, dispozitive: [{ id: 'd1', creat_prin: 'qr', creat_la: null }] }),
       rand({ employee_id: 10, nume: 'PROP NOU', propunere_id: 3, propunere_sursa: 'angajat_nou', propunere_versiune: 1 })],

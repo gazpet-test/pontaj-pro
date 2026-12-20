@@ -117,7 +117,8 @@ edge-urile pe Deno (nedeployate; logica testata pe Node).
 | Runda | Verdict | Esential |
 |---|---|---|
 | r1 | NO-GO (0 / 5 / 3) | SMS: codul nelegat de numar + recitirea dupa lock; expirarea cu ceasul de dinaintea lock-ului; cota pe sursa numara candidatii (oracol de omonimi); CORS lipsa pe edge-ul de creare; "Creeaza" disparea dupa un rezultat necunoscut; reconcilierea la reactivare; definitia exacta a trigger-ului; bcrypt pe fiecare refuz. DECIZIE: A -> B -> A |
-| r2 | (in curs) | toate punctele r1 corectate (sectiunea 8) |
+| r2 | NO-GO (0 / 1 / 2) | toate punctele r1 inchise; P1: un refuz la reluarea crearii stergea cheia unei rezervari existente; P2: pierderea simultana a ambelor scrieri ale trigger-ului; P2: DEFAULT-urile lipseau din amprenta structurii |
+| r3 | (in curs) | corectiile r2 (sectiunea 9) |
 
 ## 8. Corectiile r1 (runda 2)
 
@@ -139,3 +140,16 @@ edge-urile pe Deno (nedeployate; logica testata pe Node).
   dupa un cod valid). Proba: fiecare refuz >= 20 ms (bcrypt ~40 ms; o cale fara bcrypt raspunde in cativa ms) + mutantul "format fara bcrypt" prins.
 - In plus (proactiv): IP-ul pentru plafon = antet pus de infrastructura (cf-connecting-ip / x-real-ip / ULTIMA intrare x-forwarded-for), nu prima valoare
   aleasa de client; antetul real al platformei se confirma la publicare.
+
+## 9. Corectiile r2 (runda 3)
+
+- P1: cheia crearii se sterge DOAR cand contul exista (finalizat de edge sau vazut de server la incarcarea listei); un refuz al unei reincercari
+  (sesiune expirata, drept retras) nu o mai sterge. Test de ecran (jsdom): rezervare comisa + raspuns pierdut -> 401 -> continuare cu ACEEASI cheie
+  -> cheia stearsa abia la cont finalizat, propunerea inchisa "rezolvat".
+- P2-2: `portal_cont_intentii` = STAREA fiselor (activ / inactiv): fotografia de la instalare + fiecare schimbare a lui `active` (si dezactivarea),
+  scrisa de trigger separat de propunere. Reconcilierea vede: fisa noua fara rand (ambele scrieri pierdute la INSERT), randul "inactiv" pe o fisa
+  activa (ambele scrieri pierdute la reactivare), activarea dupa instalare fara propunere deschisa / ulterioara. Probe: PGlite (ambele scrieri
+  blocate, la INSERT si la reactivare; propunerea normala respinsa nu e "lipsa"), PG real C13. Ramane (declarat): o dezactivare SI reactivarea
+  ulterioara pierdute amandoua (doua esecuri la momente diferite) + notificarea owner esuata.
+- P2-3: amprenta structurii include coloanele (tip, NOT NULL, DEFAULT, IDENTITY, GENERATED); mutantul "DEFAULT creat_la = now()" prins de poarta si
+  de comportament.

@@ -466,6 +466,25 @@ const VERIF = {
     await q(db, 'UPDATE public.employees SET active = true WHERE id = 900')
     await q(db, 'ALTER TABLE public.portal_cont_coada DROP CONSTRAINT proba_esec')
     t((await val(db, 'SELECT public.fn_portal_cont_reconciliere() AS r'))?.propuneri_lipsa === 3, 'propunerea veche respinsa nu ascunde reactivarea noua')
+    // o propunere creata normal si respinsa de HR nu e "lipsa" (creat_la = ceasul real, dupa starea fisei din acelasi trigger)
+    // tranzactia porneste INAINTEA trigger-ului (now() < ceasul din trigger): creat_la trebuie sa fie ceasul real, nu inceputul tranzactiei
+    await db.exec("RESET ROLE; BEGIN; SELECT pg_sleep(0.05); INSERT INTO public.employees (id, name, active) VALUES (906, 'NOU RESPINS', true); COMMIT;")
+    const p906 = await val(db, 'SELECT id FROM public.portal_cont_coada WHERE employee_id = 906')
+    await erp(db, P.HR1, 'SELECT public.fn_portal_propunere_inchide($1, $2, $3, 1) AS r', [p906, 'respins', 'colaborator'])
+    t((await val(db, 'SELECT public.fn_portal_cont_reconciliere() AS r'))?.propuneri_lipsa === 3, 'propunere normala respinsa -> nu e lipsa')
+    // AMBELE scrieri ale trigger-ului pierdute (starea fisei SI propunerea): fisa noua (fara rand) si reactivarea (randul spune "inactiv")
+    await q(db, 'UPDATE public.employees SET active = false WHERE id = 201')
+    await q(db, 'ALTER TABLE public.portal_cont_coada ADD CONSTRAINT proba_esec CHECK (employee_id < 0) NOT VALID')
+    await q(db, 'ALTER TABLE public.portal_cont_intentii ADD CONSTRAINT proba_esec2 CHECK (employee_id < 0) NOT VALID')
+    let ambele = true
+    try {
+      await q(db, `INSERT INTO public.employees (id, name, active) VALUES (904, 'NOU PIERDUT', true)`)
+      await q(db, 'UPDATE public.employees SET active = true WHERE id = 201')
+    } catch { ambele = false }
+    await q(db, 'ALTER TABLE public.portal_cont_coada DROP CONSTRAINT proba_esec')
+    await q(db, 'ALTER TABLE public.portal_cont_intentii DROP CONSTRAINT proba_esec2')
+    t(ambele && (await val(db, 'SELECT count(*)::int FROM public.portal_cont_intentii WHERE employee_id = 904')) === 0, 'ambele scrieri pierdute, scrierea HR reusita')
+    t((await val(db, 'SELECT public.fn_portal_cont_reconciliere() AS r'))?.propuneri_lipsa === 5, 'reconcilierea vede si activarile cu AMBELE scrieri pierdute')
     // creare: rezervarea prin fluxul existent (JWT HR), citita de edge doar de acelasi utilizator
     const pr = rez(await erp(db, P.HR1, 'SELECT public.fn_portal_cont_pregateste(901, $1) AS r', [randomUUID()]))
     t(pr?.stare === 'rezervat' && /@teren[.]gazpet[.]ro$/.test(pr.email || ''), 'fn_portal_cont_pregateste (neschimbata) rezerva: ' + JSON.stringify(pr))
@@ -546,7 +565,8 @@ if (ruleaza('t1')) {
         'fn_portal_sesiune_stare')`)) === 0, 'teren executa in public doar E1 + F1a + cele 3 functii de sesiune')
   ok((await val(db, 'SELECT sms_activare FROM public.portal_setari')) === false, 'comutatorul SMS oprit la instalare')
   ok((await val(db, `SELECT count(*)::int FROM cron.job WHERE jobname = 'portal_cont_reconciliere' AND active IS FALSE`)) === 1, 'jobul creat dezactivat')
-  ok((await val(db, 'SELECT count(*)::int FROM public.portal_cont_intentii')) === 0, 'fara backfill: nicio intentie la instalare')
+  ok((await val(db, 'SELECT count(*)::int FROM public.portal_cont_intentii')) === (await val(db, 'SELECT count(*)::int FROM public.employees'))
+    && (await val(db, 'SELECT count(*)::int FROM public.portal_cont_intentii i, public.portal_setari s WHERE i.la <> s.instalat_la')) === 0, 'fotografia fiselor la instalare (fara backfill de propuneri)')
   let e = null; try { await q(db, `DELETE FROM public.portal_acces_jurnal`) } catch (x) { e = x }
   ok(/PORTAL_AUDIT_APPEND_ONLY/.test(e?.message || ''), 'jurnalul de acces e append-only')
   // amprentele constantelor = corpurile (generatorul)
@@ -671,9 +691,11 @@ if (ruleaza('t5')) {
     ['hr: propria fisa permisa', '  RETURN NOT EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = p_uid AND p.employee_id = p_employee_id);', '  RETURN true;'],
     ['hr: telefonul diferit confirmat', 'IF v_tel IS NULL OR v_tel IS DISTINCT FROM public.fn_portal_telefon_e164(v_fisa) THEN', 'IF v_tel IS NULL THEN'],
     ['coada: trigger fara EXCEPTION', '    EXCEPTION WHEN OTHERS THEN\n      v_err := coalesce(v_err, SQLSTATE);', '    EXCEPTION WHEN division_by_zero THEN\n      v_err := coalesce(v_err, SQLSTATE);'],
-    ['coada: intentia nu se scrie', "      INSERT INTO public.portal_cont_intentii (employee_id, activat_la) VALUES (NEW.id, clock_timestamp())\n      ON CONFLICT (employee_id) DO UPDATE SET activat_la = EXCLUDED.activat_la;\n", '      NULL;\n'],
+    ['structura: DEFAULT creat_la = inceputul tranzactiei', '  creat_la timestamptz NOT NULL DEFAULT clock_timestamp(),\n  inchis_la timestamptz,', '  creat_la timestamptz NOT NULL DEFAULT now(),\n  inchis_la timestamptz,'],
+    ['coada: dezactivarea nu se inregistreaza', "  IF TG_OP = 'INSERT' OR OLD.active IS DISTINCT FROM NEW.active THEN", "  IF TG_OP = 'INSERT' OR NEW.active IS TRUE THEN"],
+    ['coada: starea fisei nu se scrie', "      INSERT INTO public.portal_cont_intentii (employee_id, activ, la) VALUES (NEW.id, NEW.active IS TRUE, clock_timestamp())\n      ON CONFLICT (employee_id) DO UPDATE SET activ = EXCLUDED.activ, la = EXCLUDED.la;\n", '      NULL;\n'],
     ['coada: trigger cu WHEN (false)', 'ON public.employees\n  FOR EACH ROW EXECUTE FUNCTION public.fn_portal_cont_propune();', 'ON public.employees\n  FOR EACH ROW WHEN (false) EXECUTE FUNCTION public.fn_portal_cont_propune();'],
-    ['reconciliere: propunerea istorica ascunde intentia', "AND (q.stare = 'propus' OR q.creat_la >= i.activat_la))", ')'],
+    ['reconciliere: propunerea istorica ascunde intentia', "AND (q.stare = 'propus' OR q.creat_la >= i.la)", 'AND true'],
     ['sursa: o intrare pe fiecare candidat', "      PERFORM public.fn_portal_jurnal('activare', 'gresit_cont', v_uid, NULL, NULL, NULL, NULL, NULL, NULL);", "      PERFORM public.fn_portal_jurnal('activare', 'gresit_cont', v_uid, NULL, NULL, NULL, p_sursa, NULL, NULL);"],
     ['login: refuz de format fara bcrypt', "     OR public.fn_portal_nume_cheie(p_nume) IS NULL OR p_pin IS NULL OR p_pin !~ '^[0-9]{6}$' THEN\n    PERFORM public.fn_portal_bcrypt_fals(p_pin);\n", "     OR public.fn_portal_nume_cheie(p_nume) IS NULL OR p_pin IS NULL OR p_pin !~ '^[0-9]{6}$' THEN\n"],
     ['coada: propune si cu cont teren', '         AND NOT EXISTS (SELECT 1 FROM public.conturi_teren ct WHERE ct.employee_id = NEW.id) THEN', '         THEN'],
@@ -699,6 +721,7 @@ if (ruleaza('t5')) {
   }
   let prinse = 0
   for (const [nume, de, cu] of M) {
+    if (arg('--mutanti') && !nume.includes(arg('--mutanti'))) continue   // subset la depanare; rularea completa = fara filtru
     if (MIG.split(de).length !== 2) { ok(false, `mutant "${nume}": textul cautat nu apare exact o data`); continue }
     const mut = MIG.split(de).join(cu)   // split / join: textul de inlocuire poate contine $ (replace l-ar interpreta)
     let compAb = []

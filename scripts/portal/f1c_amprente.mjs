@@ -33,7 +33,14 @@ const struct = (await db.query(`SELECT md5(coalesce(string_agg(x.d, '|' ORDER BY
          WHERE co.conrelid IN (SELECT c.oid FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relname = ANY ($1::text[]))
         UNION ALL
         SELECT 'i:' || pg_get_indexdef(ix.indexrelid) FROM pg_index ix
-         WHERE ix.indrelid IN (SELECT c.oid FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relname = ANY ($1::text[]))) x`, [tabele])).rows[0].m
+         WHERE ix.indrelid IN (SELECT c.oid FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relname = ANY ($1::text[]))
+        UNION ALL
+        SELECT 'a:' || a.attrelid::regclass::text || '.' || lpad(a.attnum::text, 3, '0') || '.' || a.attname || ':' || format_type(a.atttypid, a.atttypmod)
+               || ':' || a.attnotnull::text || ':' || a.attidentity::text || ':' || a.attgenerated::text || ':'
+               || coalesce((SELECT pg_get_expr(ad.adbin, ad.adrelid) FROM pg_attrdef ad WHERE ad.adrelid = a.attrelid AND ad.adnum = a.attnum), '')
+          FROM pg_attribute a
+         WHERE a.attrelid IN (SELECT c.oid FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relname = ANY ($1::text[]))
+           AND a.attnum > 0 AND NOT a.attisdropped) x`, [tabele])).rows[0].m
 const a = mig.indexOf('  -- C_AMPRENTE_F1C inceput\n'), b = mig.indexOf('  -- C_AMPRENTE_F1C sfarsit')
 let nou = mig.slice(0, a) + `  -- C_AMPRENTE_F1C inceput\n  c_amprente CONSTANT jsonb := '${json}'::jsonb;\n` + mig.slice(b)
 nou = nou.replace(/  c_structura CONSTANT text := '[^']*';/, `  c_structura CONSTANT text := '${struct}';`)

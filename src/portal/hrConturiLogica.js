@@ -72,11 +72,11 @@ export const filtreaza = (randuri, f) => (FILTRE[f]?.stari ? randuri.filter(r =>
 
 // Ce acțiuni are o fișă (aceleași condiții ca serverul; serverul decide oricum). areCheie = browserul acesta are cheia unei creări
 // începute pentru fișă (rezervarea proprie): „În creare” se poate CONTINUA cu aceeași cheie (aceeași rezervare), nu doar începe.
-export function actiuni(r, areCheie = false) {
+export function actiuni(r, areCheie = false, creareActiva = CREARE_ACTIVA) {
   const s = stareCont(r)
   const contActiv = r?.cont_stare === 'activ' && r?.eligibil
   return {
-    creeaza: CREARE_ACTIVA && !!r?.eligibil && (s === 'propus' || s === 'fara_cont' || (s === 'in_creare' && areCheie)),
+    creeaza: creareActiva && !!r?.eligibil && (s === 'propus' || s === 'fara_cont' || (s === 'in_creare' && areCheie)),
     continua: s === 'in_creare' && areCheie,
     respinge: r?.propunere_id != null && s === 'propus',
     confirmaTelefon: !!r && r.telefon_stare !== 'lipsa' && r.telefon_stare !== 'invalid' && !r.cont_erp,
@@ -121,7 +121,7 @@ export function rezultat(res) {
 }
 
 // Cheia de idempotență a creării (L04 / L05): o cheie per fișă, păstrată în browser ÎNAINTE de primul apel și refolosită la orice
-// reîncercare până la un rezultat cert (contul finalizat sau un refuz 4xx determinist). fn_portal_cont_pregateste e idempotentă pe cheie
+// reîncercare până când contul există (finalizat de edge sau văzut de server); un refuz al unei reîncercări NU o șterge. fn_portal_cont_pregateste e idempotentă pe cheie
 // (aceeași rezervare), iar edge-ul reconciliază pe provisioning_id. Scrierea care nu se poate verifica = nu se trimite nimic.
 export const CHEIE_CREARE = 'portal_cont_creare_chei_v1'
 export function cheieCreare(stocare, employeeId, uuid = () => globalThis.crypto.randomUUID()) {
@@ -142,6 +142,7 @@ export function areCheieCreare(stocare, employeeId) {
 export function stergeCheieCreare(stocare, employeeId) {
   try {
     const tot = JSON.parse(stocare.getItem(CHEIE_CREARE) || '{}') || {}
+    if (!(String(employeeId) in tot)) return
     delete tot[String(employeeId)]
     stocare.setItem(CHEIE_CREARE, JSON.stringify(tot))
   } catch { /* ramane cheia: o reincercare o refoloseste, ceea ce e sigur */ }

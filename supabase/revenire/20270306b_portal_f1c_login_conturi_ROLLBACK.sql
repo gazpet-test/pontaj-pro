@@ -4,7 +4,7 @@
 -- fn_portal_angajat_curent EXACT in forma F1a (fara poarta de sesiune; amprenta F1a verificata la final). F1a si securizarea raman neatinse.
 -- ORDINEA REVENIRILOR: 20270306b se revine INAINTEA lui 20270305a (aceasta redefineste o functie F1a).
 -- L14: dupa LOCK, refuza daca exista date / istoric F1c: propuneri, conturi de login, dispozitive, coduri, trimiteri, sesiuni, jurnal,
---   telefoane confirmate, intentii de cont (activari de fise dupa instalare), comutatorul SMS pornit sau jobul pornit.
+--   telefoane confirmate, schimbari ale starii fiselor dupa instalare (fotografia de la instalare nu e istoric), comutatorul SMS pornit sau jobul pornit.
 -- Ordinea lock-urilor (L06), aceeasi ca a RPC-urilor F1c: employees (DROP TRIGGER) -> portal_conturi_login -> portal_dispozitive ->
 --   portal_coduri_activare -> portal_sesiuni -> portal_sms_trimiteri -> portal_acces_jurnal -> portal_cont_coada -> restul (lock_timeout 2 s:
 --   la asteptare prea lunga revenirea se anuleaza integral).
@@ -53,7 +53,8 @@ DO $date$ DECLARE v_n text; BEGIN
     UNION ALL SELECT 'jurnal_acces', count(*) FROM public.portal_acces_jurnal
     UNION ALL SELECT 'propuneri', count(*) FROM public.portal_cont_coada
     UNION ALL SELECT 'telefoane_confirmate', count(*) FROM public.portal_telefon_confirmat
-    UNION ALL SELECT 'intentii', count(*) FROM public.portal_cont_intentii
+    UNION ALL SELECT 'stari_fise_schimbate', count(*) FROM public.portal_cont_intentii i
+               WHERE i.la IS DISTINCT FROM (SELECT s.instalat_la FROM public.portal_setari s WHERE s.id)
     UNION ALL SELECT 'comutator_sms_pornit', count(*) FROM public.portal_setari s WHERE s.sms_activare IS NOT FALSE
     UNION ALL SELECT 'job_pornit', count(*) FROM cron.job j WHERE j.jobname = 'portal_cont_reconciliere' AND j.active IS NOT FALSE) x WHERE x.n > 0;
   IF v_n IS NOT NULL THEN

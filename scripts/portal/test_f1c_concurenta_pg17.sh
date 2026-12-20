@@ -16,6 +16,9 @@
 #   C8  dreptul HR retras in timpul asteptarii: A tine randul contului; HR emite un cod in fundal; A retrage dreptul + COMMIT -> 42501, niciun cod.
 #   C9  trigger-ul de propunere NU blocheaza scrierea HR: A tine coada (ACCESS EXCLUSIVE); INSERT-ul pe employees termina in ~1 s
 #       (lock_timeout pe functie, prins), fara propunere, cu alerta owner; A ROLLBACK.
+#   C13 AMBELE scrieri ale trigger-ului blocate (starea fisei + coada): scrierea HR trece, nicio urma, reconcilierea vede fisa (fara rand de stare).
+#   C10 codul expira cat activarea asteapta contul -> refuz (ceasul dupa lock-uri). C11 / C12: cererea SMS vs schimbarea numarului / redenumirea
+#       fisei -> nimic trimis (recitirea dupa lock-uri). Mutantii de concurenta (F1C_MUTANT=<nume>): scriptul TREBUIE sa pice pe C10 / C12.
 # Utilizare (Git Bash pe Windows): PG_BIN=/c/Users/Public/pgsql/bin LOCALE=C bash scripts/portal/test_f1c_concurenta_pg17.sh
 # Variabile: PG_BIN, F1C_PORT (implicit 5996), LOCALE (implicit C.UTF-8), F1C_UNIX_SOCKET=da (doar pe Linux: fara socket unix).
 # Iesire: 0 = toate asteptarile se tin; 1 = cel putin una nu; 2 = mediu.
@@ -259,6 +262,20 @@ pasA C9B 'ROLLBACK;'; egal 00000 "$A_STARE" "A ROLLBACK"
 egal "1|0" "$(q "SELECT (SELECT count(*) FROM public.employees WHERE id = 990) || '|' || (SELECT count(*) FROM public.portal_cont_coada WHERE employee_id = 990)")" "fisa scrisa, propunerea nu (coada era ocupata)"
 egal 1 "$(q "SELECT count(*) FROM public.notifications WHERE type = 'portal_cont_propunere_esuata' AND profile_id = '$OWN' AND message LIKE 'Fisa #990:%'")" "owner-ul alertat"
 egal 1 "$(q "SELECT (public.fn_portal_cont_reconciliere() ->> 'propuneri_lipsa')")" "reconcilierea vede propunerea pierduta"
+inchideA
+
+echo "C13. AMBELE scrieri ale trigger-ului blocate (starea fisei si coada): scrierea HR trece, reconcilierea vede fisa"
+deschideA
+pasA C13A 'BEGIN;' 'LOCK TABLE public.portal_cont_intentii, public.portal_cont_coada IN ACCESS EXCLUSIVE MODE;'
+egal 00000 "$A_STARE" "A tine starea fiselor si coada (ACCESS EXCLUSIVE)"
+T0=$(date +%s)
+q "INSERT INTO public.employees (id, name, active) VALUES (991, 'NOU BLOCAT', true)" > "$D/C13.out" 2>&1; R13=$?
+T1=$(date +%s)
+ok "$R13" "INSERT-ul HR reuseste cat ambele tabele sunt tinute"
+ok "$( [ $((T1 - T0)) -le 6 ]; echo $?)" "si termina in cateva secunde ($((T1 - T0)) s; doua asteptari de cel mult 1 s)"
+pasA C13B 'ROLLBACK;'; egal 00000 "$A_STARE" "A ROLLBACK"
+egal "0|0" "$(q "SELECT (SELECT count(*) FROM public.portal_cont_intentii WHERE employee_id = 991) || '|' || (SELECT count(*) FROM public.portal_cont_coada WHERE employee_id = 991)")" "nicio scriere a trigger-ului"
+egal 2 "$(q "SELECT (public.fn_portal_cont_reconciliere() ->> 'propuneri_lipsa')")" "reconcilierea vede si fisa fara nicio urma (990 din C9 + 991)"
 inchideA
 
 echo "C10. codul expira in timp ce activarea asteapta contul (ceasul se citeste DUPA lock-uri)"

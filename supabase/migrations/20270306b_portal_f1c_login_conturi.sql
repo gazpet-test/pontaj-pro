@@ -13,7 +13,8 @@
 --     QR 10 min, hartie 7 zile; consum atomic; un cod activ pe canal), portal_sms_trimiteri (de_trimis -> trimis / esuat / necunoscut),
 --     portal_sesiuni (tichet unic 2 min -> sesiunea GoTrue legata prin session_id din JWT; TTL ABSOLUT 15 min de la verificarea PIN-ului),
 --     portal_acces_jurnal (append-only: fiecare incercare, limitele se numara din el), portal_cont_coada (propuneri de cont) +
---     portal_cont_intentii (ultima activare a fisei DUPA instalare; fara backfill: fisele de la instalare nu sunt raportate).
+--     portal_cont_intentii (starea activ / inactiv a fiecarei fise: fotografia de la instalare + fiecare schimbare, scrisa de trigger;
+--     reconcilierea o compara cu fisele, deci vede si activarile ale caror scrieri s-au pierdut; fara backfill).
 --   * fn_portal_angajat_curent (F1a, punctul unic de identitate) primeste poarta de sesiune: auth.uid() + session_id din JWT + sesiune
 --     nerevocata, pornita, neexpirata, pe versiunea curenta a contului, dispozitiv activ. Restul corpului NESCHIMBAT.
 --   * RPC-uri: server (EXECUTE doar service_role, rolul verificat si in corp - exceptia L08 pentru edge): fn_portal_login,
@@ -167,12 +168,15 @@ CREATE TABLE public.portal_setari (
   instalat_la timestamptz NOT NULL DEFAULT now()
 );
 INSERT INTO public.portal_setari (id) VALUES (true);
--- intentiile de cont (spec 6.1): ultima activare a fisei (INSERT activ / activ fals -> adevarat) DUPA instalare, scrisa de trigger separat de
--- propunere; reconcilierea cauta intentiile fara propunere ulterioara. Fara backfill: fisele de la instalare nu au intentie (nu sunt raportate).
+-- starea fiselor vazuta de portal (spec 6.1, sursa durabila a reconcilierii): la instalare FOTOGRAFIA tuturor fiselor (activ = starea de atunci,
+-- la = momentul instalarii: fara backfill), apoi trigger-ul o actualizeaza la FIECARE schimbare a lui active (si la fisele noi), separat de propunere.
+-- O activare ale carei scrieri s-au pierdut ramane vizibila: fisa noua fara rand, sau fisa activa al carei rand spune inca "inactiv".
 CREATE TABLE public.portal_cont_intentii (
   employee_id integer PRIMARY KEY REFERENCES public.employees(id) ON DELETE CASCADE,
-  activat_la timestamptz NOT NULL
+  activ boolean NOT NULL,
+  la timestamptz NOT NULL
 );
+INSERT INTO public.portal_cont_intentii (employee_id, activ, la) SELECT e.id, e.active IS TRUE, now() FROM public.employees e;
 -- ON DELETE CASCADE (si la coada): date derivate din fisa; stergerea unei fise (ex. creata gresit) nu trebuie blocata de portal.
 -- Ordinea: randul fisei (DELETE) -> randurile derivate, aceeasi ca la confirmare (employees FOR SHARE -> confirmarea).
 CREATE TABLE public.portal_telefon_confirmat (
@@ -1039,13 +1043,17 @@ CREATE FUNCTION public.fn_portal_cont_propune() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp SET lock_timeout = '1s' AS $fn$
 DECLARE v_err text;
 BEGIN
-  IF NEW.active IS TRUE AND (TG_OP = 'INSERT' OR OLD.active IS NOT TRUE) THEN
+  -- (1) starea fisei, la orice fisa noua si la orice schimbare a lui active (si dezactivarea: o reactivare pierduta ramane vizibila)
+  IF TG_OP = 'INSERT' OR OLD.active IS DISTINCT FROM NEW.active THEN
     BEGIN
-      INSERT INTO public.portal_cont_intentii (employee_id, activat_la) VALUES (NEW.id, clock_timestamp())
-      ON CONFLICT (employee_id) DO UPDATE SET activat_la = EXCLUDED.activat_la;
+      INSERT INTO public.portal_cont_intentii (employee_id, activ, la) VALUES (NEW.id, NEW.active IS TRUE, clock_timestamp())
+      ON CONFLICT (employee_id) DO UPDATE SET activ = EXCLUDED.activ, la = EXCLUDED.la;
     EXCEPTION WHEN OTHERS THEN
       v_err := SQLSTATE;
     END;
+  END IF;
+  -- (2) propunerea, doar la activare
+  IF NEW.active IS TRUE AND (TG_OP = 'INSERT' OR OLD.active IS NOT TRUE) THEN
     BEGIN
       IF NOT EXISTS (SELECT 1 FROM public.profiles p WHERE p.employee_id = NEW.id AND p.role IS DISTINCT FROM 'teren')
          AND NOT EXISTS (SELECT 1 FROM public.conturi_teren ct WHERE ct.employee_id = NEW.id) THEN
@@ -1056,7 +1064,8 @@ BEGIN
     EXCEPTION WHEN OTHERS THEN
       v_err := coalesce(v_err, SQLSTATE);
     END;
-    IF v_err IS NOT NULL THEN
+  END IF;
+  IF v_err IS NOT NULL THEN
       BEGIN
         INSERT INTO public.notifications (profile_id, type, modul, title, message, link_to)
         SELECT p.id, 'portal_cont_propunere_esuata', 'HR', 'Portal angajat: propunere de cont neinregistrata',
@@ -1066,7 +1075,6 @@ BEGIN
       EXCEPTION WHEN OTHERS THEN
         RAISE WARNING 'portal_cont_propune: fisa % [%]', NEW.id, SQLSTATE;
       END;
-    END IF;
   END IF;
   RETURN NULL;
 END $fn$;
@@ -1091,20 +1099,24 @@ CREATE TRIGGER trg_portal_telefon_schimbat AFTER UPDATE OF telefon ON public.emp
   FOR EACH ROW EXECUTE FUNCTION public.fn_portal_telefon_schimbat();
 
 -- Reconcilierea (spec 6.1): DOAR citeste si alerteaza owner-ii (notificare interna, cel mult una identica / 24 h). Nu creeaza conturi,
--- nu re-inscrie propuneri. Ruleaza ca postgres (pg_cron), fara EXECUTE pentru clienti. "Propunere lipsa" = intentie (activare dupa
--- instalare) fara propunere creata DUPA ea, pe o fisa eligibila fara profil, cont teren sau rezervare deschisa (fara backfill).
+-- nu re-inscrie propuneri. Ruleaza ca postgres (pg_cron), fara EXECUTE pentru clienti. "Propunere lipsa" = fisa eligibila fara profil, cont teren
+-- sau rezervare deschisa, a carei activare dupa instalare nu are propunere: (a) fisa fara rand de stare (fisa noua cu scrierile trigger-ului
+-- pierdute), (b) randul spune "inactiv" desi fisa e activa (reactivare cu scrierile pierdute), (c) activare inregistrata dupa instalare fara
+-- propunere deschisa sau creata dupa ea. Fisele active la instalare, neschimbate de atunci, nu sunt raportate (fara backfill).
 CREATE FUNCTION public.fn_portal_cont_reconciliere() RETURNS jsonb
 LANGUAGE plpgsql VOLATILE SET search_path = public, pg_temp AS $fn$
 DECLARE v jsonb; v_text text; v_n integer := 0;
 BEGIN
   SELECT jsonb_build_object(
-    'propuneri_lipsa', (SELECT count(*) FROM public.portal_cont_intentii i
-       WHERE public.fn_portal_angajat_eligibil(i.employee_id) IS TRUE
-         AND NOT EXISTS (SELECT 1 FROM public.profiles p WHERE p.employee_id = i.employee_id)
-         AND NOT EXISTS (SELECT 1 FROM public.conturi_teren ct WHERE ct.employee_id = i.employee_id)
-         AND NOT EXISTS (SELECT 1 FROM public.portal_cont_coada q WHERE q.employee_id = i.employee_id
-                           AND (q.stare = 'propus' OR q.creat_la >= i.activat_la))
-         AND NOT EXISTS (SELECT 1 FROM public.portal_provisioning pp WHERE pp.employee_id = i.employee_id AND pp.stare IN ('rezervat', 'creat'))),
+    'propuneri_lipsa', (SELECT count(*) FROM public.employees e LEFT JOIN public.portal_cont_intentii i ON i.employee_id = e.id
+       WHERE public.fn_portal_angajat_eligibil(e.id) IS TRUE
+         AND NOT EXISTS (SELECT 1 FROM public.profiles p WHERE p.employee_id = e.id)
+         AND NOT EXISTS (SELECT 1 FROM public.conturi_teren ct WHERE ct.employee_id = e.id)
+         AND NOT EXISTS (SELECT 1 FROM public.portal_provisioning pp WHERE pp.employee_id = e.id AND pp.stare IN ('rezervat', 'creat'))
+         AND (i.employee_id IS NULL OR i.activ IS NOT TRUE
+              OR (i.la > (SELECT s.instalat_la FROM public.portal_setari s WHERE s.id)
+                  AND NOT EXISTS (SELECT 1 FROM public.portal_cont_coada q WHERE q.employee_id = e.id
+                                    AND (q.stare = 'propus' OR q.creat_la >= i.la))))),
     'conturi_active_neeligibile', (SELECT count(*) FROM public.conturi_teren ct
        WHERE ct.stare = 'activ' AND public.fn_portal_angajat_eligibil(ct.employee_id) IS NOT TRUE),
     'rezervari_blocate', (SELECT count(*) FROM public.portal_provisioning pp
@@ -1161,7 +1173,7 @@ DECLARE
     || 'ON public.employees FOR EACH ROW EXECUTE FUNCTION fn_portal_cont_propune() [O] | CREATE TRIGGER trg_portal_telefon_schimbat AFTER UPDATE OF '
     || 'telefon ON public.employees FOR EACH ROW EXECUTE FUNCTION fn_portal_telefon_schimbat() [O]';
   -- C_STRUCTURA_F1C (generata de scripts/portal/f1c_amprente.mjs)
-  c_structura CONSTANT text := '22896d420c97472d7f9ea55e04d33b33';
+  c_structura CONSTANT text := 'c77e1d8f1a0f70b6256b4a4b252f82c5';
   -- C_AMPRENTE_F1C inceput
   c_amprente CONSTANT jsonb := '{"public.fn_portal_acces_reseteaza(integer, text)":"af9860f9e0ba51e4e0870de76d52de86",
     "public.fn_portal_activare_confirma(text, text, text, text, text, text)":"180d9ff42963265603b1f69f6de2b280",
@@ -1173,8 +1185,8 @@ DECLARE
     "public.fn_portal_cont_creare_drept(uuid)":"eb86b71630968fa48ed208adff9b9ea8",
     "public.fn_portal_cont_eligibil_server(uuid)":"4bae235513c1e9ac0092a6edaa79c076",
     "public.fn_portal_cont_login_blocheaza(uuid)":"7130cc22e928607c450b91b865d388ca",
-    "public.fn_portal_cont_propune()":"d2ba3058757322026d0bbdee506d8c5d",
-    "public.fn_portal_cont_reconciliere()":"4730f6b03249605092ce522dcd191c9a",
+    "public.fn_portal_cont_propune()":"e264f96a890b11814aff651d5ab19f0f",
+    "public.fn_portal_cont_reconciliere()":"d60f3651f8e25b53264f77bc0e96778b",
     "public.fn_portal_conturi_lista(integer, integer)":"ae8b4df6b711488100c5e9436f8c32ff",
     "public.fn_portal_dispozitiv_revoca(uuid, text)":"c3a94db51d9415387b5b50ff58341387",
     "public.fn_portal_hr_poate(uuid, integer)":"a0ddca85c50a53bb520dcd4c35ae4c71",
@@ -1252,13 +1264,21 @@ BEGIN
       v := array_append(v, 'f1c tabel:' || s);
     END IF;
   END LOOP;
-  -- structura tabelelor F1c: constrangerile (CHECK / FK cu ON DELETE / UNIQUE / PK) si indecsii (inclusiv cei unici partiali), amprenta revizuita
+  -- structura tabelelor F1c: coloanele (tip, NOT NULL, DEFAULT, IDENTITY), constrangerile (CHECK / FK cu ON DELETE / UNIQUE / PK) si indecsii
+  -- (inclusiv cei unici partiali), amprenta revizuita
   IF (SELECT md5(coalesce(string_agg(x.d, '|' ORDER BY x.d COLLATE "C"), ''))
         FROM (SELECT 'c:' || co.conrelid::regclass::text || '.' || co.conname || '=' || pg_get_constraintdef(co.oid) AS d FROM pg_constraint co
                WHERE co.conrelid IN (SELECT c.oid FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relname = ANY (c_tabele))
               UNION ALL
               SELECT 'i:' || pg_get_indexdef(ix.indexrelid) FROM pg_index ix
-               WHERE ix.indrelid IN (SELECT c.oid FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relname = ANY (c_tabele))) x)
+               WHERE ix.indrelid IN (SELECT c.oid FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relname = ANY (c_tabele))
+              UNION ALL
+              SELECT 'a:' || a.attrelid::regclass::text || '.' || lpad(a.attnum::text, 3, '0') || '.' || a.attname || ':' || format_type(a.atttypid, a.atttypmod)
+                     || ':' || a.attnotnull::text || ':' || a.attidentity::text || ':' || a.attgenerated::text || ':'
+                     || coalesce((SELECT pg_get_expr(ad.adbin, ad.adrelid) FROM pg_attrdef ad WHERE ad.adrelid = a.attrelid AND ad.adnum = a.attnum), '')
+                FROM pg_attribute a
+               WHERE a.attrelid IN (SELECT c.oid FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relname = ANY (c_tabele))
+                 AND a.attnum > 0 AND NOT a.attisdropped) x)
      IS DISTINCT FROM c_structura THEN
     v := array_append(v, 'f1c structura');
   END IF;
@@ -1322,7 +1342,8 @@ BEGIN
   END IF;
   IF (SELECT count(*) FROM public.portal_setari s WHERE s.id AND s.sms_activare IS FALSE) <> 1
      OR EXISTS (SELECT 1 FROM public.portal_cont_coada) OR EXISTS (SELECT 1 FROM public.portal_conturi_login)
-     OR EXISTS (SELECT 1 FROM public.portal_cont_intentii) THEN
+     OR (SELECT count(*) FROM public.portal_cont_intentii) <> (SELECT count(*) FROM public.employees)
+     OR EXISTS (SELECT 1 FROM public.portal_cont_intentii i WHERE i.la IS DISTINCT FROM (SELECT s.instalat_la FROM public.portal_setari s WHERE s.id)) THEN
     RAISE EXCEPTION '20270306b: starea initiala a tabelelor F1c nu e cea asteptata';
   END IF;
   PERFORM set_config('gazpet.f1c_porti_inainte', '', true);
