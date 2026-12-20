@@ -237,3 +237,4 @@ scripts/pglite/probe_teren_opt_in_date.mjs text eol=lf
 scripts/portal/probe_amprente.mjs text eol=lf
 src/probeTerenOptIn.test.js text eol=lf
 docs/portal_angajat/PROBE_TEREN_OPT_IN_RAPORT.md text eol=lf
+src/probeTerenClient.dom.test.jsx text eol=lf

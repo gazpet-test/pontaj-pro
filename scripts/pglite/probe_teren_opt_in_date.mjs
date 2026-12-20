@@ -43,5 +43,16 @@ INSERT INTO public.probe_calcule (id, proiect_id, tronson_id, tip_fluid, dn_id, 
 UPDATE public.probe_calcule SET beneficiar_tip = NULL WHERE id = 93;
 SELECT setval(pg_get_serial_sequence('public.probe_calcule', 'id'), 1000);
 INSERT INTO public.probe_oferte (id, calc_id, nr_oferta, client) VALUES (85, 93, 'PP-1', 'CLIENT A'), (86, NULL, 'PP-2', NULL);
-INSERT INTO public.probe_log_executie (calc_id, ora_citire, presiune_citita_bar) VALUES (92, now() - interval '3 hours', 6.1), (92, now() - interval '1 hours', 6.0);`
+INSERT INTO public.probe_log_executie (calc_id, ora_citire, presiune_citita_bar) VALUES (92, now() - interval '3 hours', 6.1), (92, now() - interval '1 hours', 6.0);
+-- (Jakarinos r1 P1) o proba pneumatica in executie cu citiri de utilaje la limitele fazelor: raportul pe faze citeste probe_log_utilaje
+INSERT INTO public.probe_calcule (id, proiect_id, tronson_id, tip_fluid, dn_id, lungime_m, presiune_bar, config_id, status, beneficiar_tip, created_by,
+  ora_start, faza_curenta) VALUES (94, 51, 62, 'aer', 1, 100, 6, 1, 'in_executie', 'gazpet', '${P.O1}', now() - interval '5 hours', 'uscare');
+INSERT INTO public.probe_exec_utilaje (calc_id, active_id, rol, ora_start, ore_bord_start, poza_start_path, ora_stop, ore_bord_stop, poza_stop_path,
+  motiv_oprire, creat_de, faza_start, faza_stop) VALUES
+  (94, 70, 'compresor', now() - interval '5 hours', 1000, 'teren/94/a.jpg', NULL, NULL, NULL, NULL, '${P.O1}', 'pistonare', NULL),
+  (94, 71, 'booster', now() - interval '5 hours', 500, 'teren/94/b.jpg', now() - interval '3 hours', 502, 'teren/94/c.jpg', 'terminat', '${P.O1}', 'pistonare', 'pistonare');
+INSERT INTO public.probe_log_executie (calc_id, ora_citire, presiune_citita_bar, faza, limita_faza) VALUES
+  (94, now() - interval '5 hours', 1.0, 'pistonare', true), (94, now() - interval '3 hours', 2.0, 'uscare', true);
+INSERT INTO public.probe_log_utilaje (log_id, active_id, ore_bord, poza_path)
+  SELECT l.id, 70, CASE WHEN l.faza = 'pistonare' THEN 1000 ELSE 1002.5 END, 'teren/94/l' || l.id || '.jpg' FROM public.probe_log_executie l WHERE l.calc_id = 94;`
 

@@ -2,7 +2,7 @@
 // PGlite (scripts/pglite/probe_teren_opt_in_baza.mjs: obiectele REALE ale E1 / E2a / caii ERP, aplicate prin runner):
 //   C_PREFLIGHT (migrarea): c_inainte = amprenta (corp | DEFINER | proprietar | configuratie | volatilitate, formula portilor F1 / F1c / ERP)
 //     a celor 7 RPC-uri redefinite si a dependentelor, INAINTE de migrare; c_politici = amprenta politicilor de citire ale lui authenticated
-//     pe cele 8 tabele citite + definitia vederii v_probe_raport (aceleasi expresii ca preflight-ul);
+//     pe cele 9 tabele citite (direct sau prin v_probe_raport) + definitia vederii v_probe_raport (aceleasi expresii ca preflight-ul);
 //   C_AMPRENTE_PROBE (poarta): amprenta functiilor noi / redefinite + dependentele, DUPA migrare; c_vedere;
 //   C_INAINTE_REV (revenirea) = c_inainte; C_MD5_POARTA_PROBE (revenirea) = md5 al corpului portii Probe cu constantele noi.
 // Se ruleaza dupa ORICE schimbare a unei functii din liste:
@@ -30,7 +30,7 @@ export const NOI = ['public.probe_teren_acces(boolean)', 'public.fn_probe_teren_
   'public.fn_probe_teren_tronsoane(bigint)', 'public.fn_probe_teren_calcule(bigint)', 'public.fn_probe_teren_referinte(text)',
   'public.fn_probe_teren_stare(bigint)']
 export const TABELE = ['contracte_terti', 'executie_proiecte', 'executie_tronsoane', 'logistica_active', 'probe_calcule', 'probe_exec_utilaje',
-  'probe_log_executie', 'probe_oferte']
+  'probe_log_executie', 'probe_log_utilaje', 'probe_oferte']
 
 const AMPRENTA = `SELECT md5(replace(p.prosrc, chr(13), '') || '|' || p.prosecdef::text || '|' || pg_get_userbyid(p.proowner) || '|'
   || coalesce(p.proconfig::text, '') || '|' || p.provolatile::text) AS m FROM pg_proc p WHERE p.oid = to_regprocedure($1)`

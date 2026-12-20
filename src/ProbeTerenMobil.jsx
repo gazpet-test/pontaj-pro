@@ -66,9 +66,17 @@ function Photo({ sb, calcId, value, onChange, onBusy, disabled }) {
 }
 
 // 20270307b: citirile trec prin functiile fn_probe_teren_* (aceleasi pentru contul ERP si pentru contul teren, fara citiri directe din tabele);
-// `clientSupabase` = clientul sesiunii care deschide ecranul (implicit cel ERP); scrierile si pozele raman pe calea de azi
-export default function ProbeTerenMobil({ profile, onBack, clientSupabase }) {
-  const sb = clientSupabase || supabase
+// `clientSupabase` = clientul sesiunii care deschide ecranul (implicit cel ERP); scrierile si pozele raman pe calea de azi.
+// Jakarinos r1 P2: ecranul e legat de clientul (si contul) cu care s-a deschis: alt client = ecran NOU (cheie), deci starea, listele,
+// proba deschisa si raspunsurile intarziate ale clientului vechi nu trec in sesiunea noua.
+const ID_CLIENT = new WeakMap()
+let urmatorClient = 0
+const idClient = c => { if (!ID_CLIENT.has(c)) ID_CLIENT.set(c, ++urmatorClient); return ID_CLIENT.get(c) }
+export default function ProbeTerenMobil(props) {
+  const sb = props.clientSupabase || supabase
+  return <EcranProbe key={`${idClient(sb)}:${props.profile?.id ?? ''}`} {...props} sb={sb} />
+}
+function EcranProbe({ profile, onBack, sb }) {
   const [projects, setProjects] = useState([])
   const [project, setProject] = useState('')
   const [sections, setSections] = useState([])
@@ -100,6 +108,9 @@ export default function ProbeTerenMobil({ profile, onBack, clientSupabase }) {
   const mutationLock = useRef(false)
   const operation = useRef(null)
   const createKey = useRef(null)
+  // ecranul inchis (alt client / iesire): raspunsurile intarziate nu mai continua lantul de citiri si nu mai ating starea
+  const viu = useRef(true)
+  useEffect(() => () => { viu.current = false }, [])
   const [pending, setPending] = useState(false)
   const [salt, setSalt] = useState(false)
   const [saltReason, setSaltReason] = useState('')
@@ -114,10 +125,15 @@ export default function ProbeTerenMobil({ profile, onBack, clientSupabase }) {
     setLoading(true); setError('')
     try {
       const drept = check(await sb.rpc('probe_teren_acces', { p_scriere: true })) === true
+      if (!viu.current) return
       setAllowed(drept)
       if (!drept) return
-      setProjects(lista(check(await sb.rpc('fn_probe_teren_proiecte'))))
-      setAssets(lista(check(await sb.rpc('fn_probe_teren_active'))))
+      const proiecte = lista(check(await sb.rpc('fn_probe_teren_proiecte')))
+      if (!viu.current) return
+      setProjects(proiecte)
+      const active = lista(check(await sb.rpc('fn_probe_teren_active')))
+      if (!viu.current) return
+      setAssets(active)
       const saved = sessionStorage.getItem(storageKey)
       if (saved) {
         const op = JSON.parse(saved)
@@ -153,6 +169,7 @@ export default function ProbeTerenMobil({ profile, onBack, clientSupabase }) {
     setLoading(true)
     try {
       const s = stareProba(check(await sb.rpc('fn_probe_teren_stare', { p_calc_id: Number(id) })))
+      if (!viu.current) return
       setProba(s.calcul); setActive(s.utilaje); setLogs(s.citiri); setReport(s.raport); setError('')
     } catch (e) { setError(mesajEroare(e)) }
     finally { setLoading(false) }
@@ -164,11 +181,14 @@ export default function ProbeTerenMobil({ profile, onBack, clientSupabase }) {
     try {
       storeOperation(op)
       const data = check(await sb.rpc(op.nom, op.args))
+      // ecran inchis intre timp: operatia ramane salvata; ecranul nou o reia cu ACEEASI cheie (idempotent, L05)
+      if (!viu.current) return
       if (data?.ora_server) { offset.current = Date.parse(data.ora_server) - Date.now(); setNow(Date.now() + offset.current) }
       successId = op.nom === 'fn_probe_creeaza_teren' ? data : op.args.p_calc_id
       if (op.nom === 'fn_probe_creeaza_teren') createKey.current = null
       storeOperation(null); setSalt(false); setForm(null); setPage(0)
     } catch (e) {
+      if (!viu.current) return
       setError(mesajEroare(e))
       if (codEroare(e) === 'pt_bord_salt') setSalt(true)
       else if (e.code && !['', 'PGRST000'].includes(e.code)) {

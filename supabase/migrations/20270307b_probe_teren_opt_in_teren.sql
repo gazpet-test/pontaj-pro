@@ -18,7 +18,8 @@
 --       executie_acces_citire; politicile permisive sunt USING true); probe_oferte: fn_are_acces_ofertare() (probe_oferte_rls_sel);
 --       logistica_active / contracte_terti: toate randurile (USING true / auth.uid() IS NOT NULL); probe_calcule / probe_exec_utilaje /
 --       probe_log_executie / v_probe_raport: toate randurile pentru cine are dreptul (probe_teren_drept(false) le deschide azi).
---     Preflight-ul fixeaza politicile de citire de azi ale celor 8 tabele (amprenta); o politica schimbata = refuz.
+--     Preflight-ul fixeaza politicile de citire de azi ale celor 9 tabele citite (direct sau prin v_probe_raport, inclusiv probe_log_utilaje)
+--     + definitia vederii (amprenta); o politica schimbata = refuz.
 --   * Scrierile: cele 6 RPC-uri ale ecranului (fn_probe_porneste / _citire / _schimba_faza / _opreste_utilaj / _inchide) + fn_probe_completeaza_
 --     executie raman invelisuri ale writer-ului probe_teren_scrie (NESCHIMBAT), acum plpgsql: probe_teren_acces(true) INAINTE si DUPA writer
 --     (dupa toate asteptarile lui: lacatul global, randul calculului, utilajele, obiectele pozelor); refuz = toata scrierea anulata. Payload-ul
@@ -99,6 +100,7 @@ DECLARE v text; s text; v_acl text[]; v_amp text;
     "probe_calcule":"e428e88d3c463538bff43730cf759c40",
     "probe_exec_utilaje":"265b3eaec0fdf23174c03eed4b5b17d3",
     "probe_log_executie":"5c8ab39f5ab317af6c9bb7b006d5e551",
+    "probe_log_utilaje":"598c719a3280b1b871130caf36b4a1ce",
     "probe_oferte":"0b194dc3d72e106afe7c8ccffde9f7f5",
     "v_probe_raport":"5e4668ceb09c66ab086aad865479a628"}'::jsonb;
   -- C_PREFLIGHT sfarsit
@@ -142,7 +144,8 @@ BEGIN
       RAISE EXCEPTION '20270307b: ACL-ul % nu e cel revizuit (%) - nimic schimbat', s, v_acl;
     END IF;
   END LOOP;
-  -- "aceleasi randuri ca azi": politicile de CITIRE (SELECT / ALL) pentru authenticated pe cele 8 tabele citite + definitia vederii; o politica
+  -- "aceleasi randuri ca azi": politicile de CITIRE (SELECT / ALL) pentru authenticated pe cele 9 tabele citite direct sau prin v_probe_raport
+  -- (Jakarinos r1 P1: si probe_log_utilaje, citit de vedere) + definitia vederii; o politica
   -- noua / schimbata = refuz (filtrul de rand al functiilor de citire trebuie revazut intai)
   FOR s IN SELECT jsonb_object_keys(c_politici) LOOP
     IF s = 'v_probe_raport' THEN

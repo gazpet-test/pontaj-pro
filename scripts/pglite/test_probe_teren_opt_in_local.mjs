@@ -123,7 +123,7 @@ async function paritate(db, k, rol, sid, ab) {
   }
   t(egal(await r(`SELECT public.fn_probe_teren_referinte('oferta') AS r`), await oracol(db, P[k], 'oferte')), 'ofertele = citirea de azi')
   t(egal(await r(`SELECT public.fn_probe_teren_referinte('contract') AS r`), await oracol(db, P[k], 'contracte')), 'contractele = citirea de azi')
-  for (const c of [90, 91, 92]) t(egal(await r('SELECT public.fn_probe_teren_stare($1) AS r', [c]), await oracol(db, P[k], 'stare', c)), `starea ${c} = citirea de azi`)
+  for (const c of [90, 91, 92, 94]) t(egal(await r('SELECT public.fn_probe_teren_stare($1) AS r', [c]), await oracol(db, P[k], 'stare', c)), `starea ${c} = citirea de azi`)
 }
 
 // =================================================================================================================================
@@ -314,6 +314,11 @@ if (ruleaza('t0')) {
   e = null; try { await aplicaMig(db) } catch (x) { e = x }
   ok(/politicile de citire \/ definitia logistica_active/.test(e?.message || ''), 'o politica de citire noua -> refuz: ' + e?.message)
   await q(db, 'DROP POLICY proba_noua ON public.logistica_active')
+  // (Jakarinos r1 P1) tabelul citit DOAR prin v_probe_raport: o politica restrictiva noua pe probe_log_utilaje -> refuz
+  await q(db, 'CREATE POLICY proba_restr ON public.probe_log_utilaje AS RESTRICTIVE FOR SELECT TO authenticated USING (active_id <> 70)')
+  e = null; try { await aplicaMig(db) } catch (x) { e = x }
+  ok(/politicile de citire \/ definitia probe_log_utilaje/.test(e?.message || ''), 'o politica restrictiva noua pe probe_log_utilaje (citit prin vedere) -> refuz: ' + e?.message)
+  await q(db, 'DROP POLICY proba_restr ON public.probe_log_utilaje')
   await q(db, `CREATE OR REPLACE FUNCTION public.fn_executie_acces_nerestrans() RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ SELECT true $f$`)
   e = null; try { await aplicaMig(db) } catch (x) { e = x }
   ok(/fn_executie_acces_nerestrans\(\) lipseste sau nu e in forma revizuita/.test(e?.message || ''), 'o dependenta schimbata -> refuz')
