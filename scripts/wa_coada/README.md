@@ -14,8 +14,8 @@ Nimic de aici nu modifică `wa_send.py`, `wa_citeste.py` sau `wa_lacat.py`: exec
 | `wa_coada_sonda.py` | sonda tab-ului WhatsApp pentru verificarea de la 07:30 (fără trimitere, fără navigare, fără clic); se instalează lângă `wa_send.py` |
 | `wa_coada_config.exemplu.json` | forma configurării; copia reală stă DOAR pe server (numărul owner-ului nu intră în repo) |
 | `dezinstaleaza.ps1` | oprirea și dezinstalarea (OPRIT, task dezactivat / șters, arhiva cozii) |
-| `test_wa_coada.py` | 60 de teste, fără WhatsApp / Edge / rețea: unelte false (ieșirea `wa_citeste` în forma reală) + conversație simulată + număr fals |
-| `mutanti_wa_coada.py` | 40 de mutanți (fiecare gardă scoasă pe rând trebuie să pice suita) |
+| `test_wa_coada.py` | 63 de teste, fără WhatsApp / Edge / rețea: unelte false (ieșirea `wa_citeste` în forma reală) + conversație simulată + număr fals |
+| `mutanti_wa_coada.py` | 43 de mutanți (fiecare gardă scoasă pe rând trebuie să pice suita) |
 
 Teste (doar Windows: procese, `msvcrt`): `python -X utf8 scripts/wa_coada/test_wa_coada.py` și `python -X utf8 scripts/wa_coada/mutanti_wa_coada.py`.
 
@@ -39,8 +39,8 @@ python -I -X utf8 wa_coada.py arhiveaza --dosar <dosar_coada> --tinta <arhiva>\c
 python -I -X utf8 wa_coada.py listeaza --dosar <dosar cu coada.sqlite>                         # citire fără configurare (ex. arhiva)
 ```
 - `ora_tinta` implicită = acum, dar nu înainte de ziua mesajului la 07:00 (un rezumat de mâine pus aseară NU pleacă aseară).
-- Coada oprită (`OPRIT`, verificat SUB lacătul de scriere al bazei) = `REFUZ_OPRIT`. `arhiveaza` cere `OPRIT` și ia același lacăt ca barieră: tot ce a
-  intrat vreodată în coadă e în arhivă. Rezumatul unei zile pentru care 08:15 a trimis deja rezerva = `REFUZ_REZERVA_TRIMISA`.
+- Coada oprită (`OPRIT`, verificat SUB lacătul de scriere al bazei) = `REFUZ_OPRIT`. `arhiveaza` cere `OPRIT`, ține lacătul executorului (nicio trecere
+  în timpul copiei; ocupat = `ARHIVA_EXECUTOR_OCUPAT`) și ia lacătul bazei ca barieră: tot ce a intrat vreodată în coadă e în arhivă. Rezumatul unei zile pentru care 08:15 a trimis deja rezerva = `REFUZ_REZERVA_TRIMISA`.
 - **Destinatarul = doar owner-ul**, din configurarea serverului. `--destinatar` cu alt număr (sau grup, sau gol) = `REFUZ_DESTINATAR`, nimic scris.
   Executorul reverifică la fiecare trimitere: un rând alterat în fișier (alt număr, alt text) = `esuat`, nu pleacă.
 - Aceeași cheie + același text = rândul existent (idempotent); aceeași cheie + alt text = `REFUZ_CHEIE_ALT_TEXT`.
@@ -54,7 +54,8 @@ python -I -X utf8 wa_coada.py listeaza --dosar <dosar cu coada.sqlite>          
      executat nimic → `de_trimis` (un proces suspendat orfan poate rămâne până la repornire; nu rulează niciodată);
    - cu pid: dovedit mort → decide codul din `.out` (fără cod → `incert`); viu → se așteaptă până la lansare + termenul intern + 5 min, apoi e OPRIT
      (TerminateProcess pe pid + ora creării; `wa_lacat` numără termenul de la CREAREA procesului, deci după el unealta nu mai trece de `pas("enter")`;
-     oprirea doar deblochează rândul, ex. un proces rămas suspendat) → `incert`.
+     oprirea doar deblochează rândul, ex. un proces rămas suspendat) → `incert`. O stare NECUNOSCUTĂ a procesului (nici vie, nici dovedit moartă) ține
+     rândul blocat (nicio verificare, nicio retrimitere); după o oră peste limită, un „mail” `blocat_<id>`.
 2. **Expirarea**: `de_trimis` cu `expira_la` trecut → `esuat` (`EXPIRAT`). Expiratele nu pleacă niciodată.
 3. **07:30**, **paznicul** (mai jos).
 4. **Incertele** (cel mult 2 pe trecere): `wa_citeste --phone <owner> --n 60 --media` pe contul asistentului (ieșirea `[ZZ.LL.AAAA HH:MM] Exp: text`
@@ -69,6 +70,9 @@ python -I -X utf8 wa_coada.py listeaza --dosar <dosar cu coada.sqlite>          
 5. **Trimiterea** scadentelor (cel mult 6 pe trecere): revendicare CAS (`de_trimis` → `in_curs`, id de execuție, termen); chiar înainte de lansare se
    reverifică `OPRIT` și **fereastra uneltei**: `wa_send` poate apăsa Enter oricând până la termenul lui intern, deci lansarea cere ca TOT intervalul
    [acum, acum + termen + 60 s] să fie zi (07–22) și înaintea expirării (ex. cu termenul de 300 s: nimic lansat după 21:54, rezumatul nu după 10:54).
+   Fereastra se verifică încă o dată DUPĂ crearea procesului (suspendat) și înainte de reluare: crearea e înaintea verificării, iar `wa_lacat`
+   numără termenul de la creare, deci o întârziere a executorului după verificare nu poate împinge Enter după limită; fereastra ratată = procesul
+   (care n-a rulat nimic) e oprit, rândul rămâne în coadă.
    Apoi `wa_send.py --phone <owner> --msg-file <text exact>` cu `WA_CONT=milmoi`, `WA_LACAT_ROL=automat`, `WA_TERMEN_INTERN=termen_trimitere_s`
    (lacătul tab-ului îl ia `wa_send`; `.wa_manual` = pauză). Rezultatul (ultima linie + codul de ieșire):
    `SENT_OK` → `trimis`; `ABORT_TAB_OCUPAT` / `PAUZA_MANUAL` / `REFUZ_NOAPTE` → `de_trimis`, nu contează, trecerea se oprește; codurile `ABORT_*` din lista

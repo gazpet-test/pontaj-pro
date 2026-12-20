@@ -79,6 +79,8 @@ if (Test-Path -LiteralPath $bazaArhiva) {
   & $Python -I -X utf8 $modul listeaza --dosar $arhiva --stare de_trimis
   Write-Output 'Mesaje cu stare necunoscuta (verifica pe telefon):'
   & $Python -I -X utf8 $modul listeaza --dosar $arhiva --stare incert
+  Write-Output 'Mesaje lansate fara rezultat inregistrat (in_curs; verifica pe telefon):'
+  & $Python -I -X utf8 $modul listeaza --dosar $arhiva --stare in_curs
 }
 Write-Output 'GATA: coada oprita. Fisierele din dosarul de instalare raman (sterge-le manual daca nu mai e nevoie de ele).'
 exit 0

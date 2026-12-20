@@ -531,6 +531,55 @@ class TestExecutor(Baza):
         row = self.rand(a["id"]); self.assertEqual((row["stare"], row["incert_vreodata"]), ("incert", 1))
         self.assertEqual(self.apeluri("send"), [])
 
+    def test_stare_necunoscuta_a_uneltei_ramane_blocanta(self):
+        """Jakarinos r3 P0: dupa limita, o stare NECUNOSCUTA a procesului (ex. OpenProcess esuat) nu dovedeste oprirea: randul nu se atinge
+        (nicio verificare / retrimitere); dupa o ora peste limita, un singur anunt."""
+        self.config(retrimitere_automata=True)
+        self.conv_adauga("2026-12-21 07:40", "Owner Test", "vechi")
+        a = self.adauga()
+        pid_fals = 999999
+        lansat = W.iso(T("2026-12-21 08:00"))
+        self.sql("UPDATE mesaje SET stare='in_curs', pas='lansat', executie_id='vechi', termen_revendicare=?, exec_pid=?, exec_creat=1, lansat_la=?, "
+                 "prima_lansare=?, copil_pid=?, copil_creat=5, copil_reluat=1 WHERE id=?",
+                 (lansat, os.getpid(), lansat, lansat, pid_fals, a["id"]))
+        original = W.proces_stare
+        W.proces_stare = lambda pid, creat: "necunoscut" if pid == pid_fals else original(pid, creat)
+        self.addCleanup(setattr, W, "proces_stare", original)
+        self.ruleaza("2026-12-21 08:30")
+        self.assertEqual(self.rand(a["id"])["stare"], "in_curs"); self.assertEqual(self.apeluri(), []); self.assertEqual(self.mailuri(), [])
+        self.ruleaza("2026-12-21 09:30"); self.ruleaza("2026-12-21 09:35")
+        self.assertEqual(self.rand(a["id"])["stare"], "in_curs"); self.assertEqual(self.apeluri(), [])
+        self.assertEqual(self.mailuri(), [f"2026-12-21_blocat_{a['id']}.json"])
+
+    def test_fereastra_reverificata_dupa_crearea_uneltei(self):
+        """Jakarinos r3 P0: executorul intarziat intre verificarea ferestrei si lansare. Fereastra se reverifica DUPA crearea procesului suspendat:
+        daca intre timp a trecut expirarea, procesul (care n-a rulat nimic) e oprit si nimic nu pleaca."""
+        a = self.adauga()                                                            # expira 11:00
+        sarit = {"da": False}
+        original = W.creare_proces
+        def creare(pid):
+            if pid != os.getpid(): sarit["da"] = True                                # procesul uneltei tocmai a fost creat: ceasul "sare"
+            return original(pid)
+        W.creare_proces = creare; self.addCleanup(setattr, W, "creare_proces", original)
+        t1, t2 = T("2026-12-21 10:57"), T("2026-12-21 10:59")
+        W.ruleaza(self.cfg, lambda: t2 if sarit["da"] else t1)
+        row = self.rand(a["id"]); self.assertEqual((row["stare"], row["rezultat"]), ("de_trimis", "RENUNTAT_DUPA_CREARE"))
+        time.sleep(1.0); self.assertEqual(self.apeluri("send"), [])                  # unealta n-a rulat nicio linie
+        self.assertEqual(os.listdir(os.path.join(self.cfg.dosar, "lucru")), [])
+
+    def test_arhiva_refuzata_cat_ruleaza_o_trecere(self):
+        import msvcrt
+        self.adauga(); open(os.path.join(self.cfg.dosar, "OPRIT"), "w").close()
+        f = open(os.path.join(self.cfg.dosar, "executor.lock"), "a+b"); f.seek(0); msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        arh = os.path.join(self.d, "a.sqlite")
+        cmd = [sys.executable, "-X", "utf8", os.path.join(AICI, "wa_coada.py"), "arhiveaza", "--dosar", self.cfg.dosar, "--tinta", arh]
+        try:
+            p = subprocess.run(cmd, capture_output=True, timeout=60)
+            self.assertEqual(json.loads(p.stdout)["cod"], "ARHIVA_EXECUTOR_OCUPAT"); self.assertFalse(os.path.exists(arh))
+        finally:
+            f.seek(0); msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1); f.close()
+        self.assertEqual(subprocess.run(cmd, capture_output=True, timeout=60).returncode, 0)
+
     def test_fereastra_uneltei_noapte_si_expirare(self):
         """Jakarinos r1 P0: unealta poate apasa Enter pana la termenul ei intern: lansarea cere ca TOATA fereastra sa fie zi si inaintea expirarii."""
         self.config(termen_trimitere_s=300)

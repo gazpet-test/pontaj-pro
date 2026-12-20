@@ -726,7 +726,15 @@ class Executor:
                 if st == "viu":
                     oprit = opreste_proces(r["copil_pid"], r["copil_creat"])
                     self.log("copil_oprit_dupa_termen", mesaj=r["id"], oprit=oprit)
-                    if not oprit: continue
+                    st = proces_stare(r["copil_pid"], r["copil_creat"])
+                if st != "mort":
+                    # Jakarinos r3 P0: o stare NECUNOSCUTA (ex. OpenProcess esuat) nu dovedeste oprirea -> randul ramane blocat (nicio verificare, nicio
+                    # retrimitere); dupa o ora peste limita, omul e anuntat o data
+                    self.log("copil_nedovedit_oprit", mesaj=r["id"], stare=st)
+                    if a >= limita + datetime.timedelta(hours=1):
+                        self._mail(zi_locala(a), f"blocat_{r['id']}", "Trimitere WhatsApp blocata",
+                                   f"Mesajul {r['cod']} are o trimitere a carei oprire nu se poate dovedi. Verificare umana (procesul uneltei); nu se retrimite.")
+                    continue
                 iesire = self._citeste_out(r["copil_iesire"]) if r["copil_iesire"] else None
                 if iesire is not None and ultima_linie(iesire):
                     # unealta s-a terminat dupa moartea executorului: codul ei final (din fisier) decide, ca la o trecere normala
@@ -823,6 +831,18 @@ class Executor:
                 self._upd(r["id"], {**neplecat, "rezultat": "NEPORNIT"}, cond, par, "unealta_nepornita", eroare="pid")
                 self._sterge(txt, out, err); return "NEPORNIT"
             self._opreste_aici("dupa_pid_inainte_de_reluare", p)
+            # Jakarinos r3 P0: fereastra se reverifica DUPA crearea procesului (inca suspendat) si inainte de reluare. wa_lacat numara termenul de la
+            # CREAREA procesului, iar crearea e INAINTEA acestei verificari: oricat ar intarzia executorul de aici incolo, unealta nu poate apasa Enter
+            # dupa creare + termen <= acum + termen < limita (22:00 / expira_la). lansat_la = momentul verificarii (>= crearea: reconcilierea asteapta
+            # mai mult, niciodata mai putin).
+            a2 = self.acum()
+            if self._oprit() or not self._fereastra_ok(a2, r["expira_la"]) or not self._upd(r["id"], {"lansat_la": iso(a2)}, cond, par):
+                try: p.kill(); p.wait(10)
+                except (OSError, subprocess.TimeoutExpired): pass
+                if proces_stare(p.pid, creat) == "mort":   # suspendat si oprit: nimic n-a rulat
+                    self._upd(r["id"], {**neplecat, "rezultat": "RENUNTAT_DUPA_CREARE"}, cond, par, "renuntat_dupa_creare")
+                    self._sterge(txt, out, err); return "RENUNTAT"
+                self.log("unealta_neoprita_dupa_renuntare", mesaj=r["id"]); return "RENUNTAT"   # ramane lansat cu pid: reconcilierea decide
             if not reia_proces(p):
                 try: p.kill(); p.wait(10)
                 except (OSError, subprocess.TimeoutExpired): pass
@@ -1181,13 +1201,17 @@ def main(argv=None):
         src = os.path.join(a.dosar, "coada.sqlite")
         if not os.path.isfile(src) or os.path.exists(a.tinta): return _iesire({"ok": False, "cod": "ARHIVA_REFUZ", "detalii": "sursa lipsa sau tinta exista"}, 1)
         if not os.path.exists(os.path.join(a.dosar, "OPRIT")): return _iesire({"ok": False, "cod": "ARHIVA_FARA_OPRIT", "detalii": "pune intai OPRIT"}, 1)
-        s = sqlite3.connect(src, timeout=60, isolation_level=None); d = sqlite3.connect(a.tinta)
-        try:
-            # bariera: lacatul de scriere luat si eliberat DUPA ce OPRIT exista -> orice scriere in curs s-a terminat inainte, iar orice scriere ulterioara
-            # vede OPRIT sub acelasi lacat (_insereaza) si e refuzata; deci copia de mai jos contine tot ce a intrat vreodata in coada
-            s.execute("BEGIN IMMEDIATE"); s.execute("COMMIT")
-            s.backup(d)
-        finally: d.close(); s.close()
+        # Jakarinos r3 P1: lacatul EXECUTORULUI tinut pe toata copia -> nicio trecere nu ruleaza (nici una inceputa inainte de OPRIT, care inca
+        # asteapta o unealta si ar mai scrie rezultatul); ocupat = refuz, se reia dupa terminarea trecerii
+        with lacat_executor(a.dosar) as liber:
+            if not liber: return _iesire({"ok": False, "cod": "ARHIVA_EXECUTOR_OCUPAT", "detalii": "o trecere a executorului inca ruleaza; reia mai tarziu"}, 1)
+            s = sqlite3.connect(src, timeout=60, isolation_level=None); d = sqlite3.connect(a.tinta)
+            try:
+                # bariera: lacatul de scriere luat si eliberat DUPA ce OPRIT exista -> orice scriere in curs s-a terminat inainte, iar orice adaugare
+                # ulterioara vede OPRIT sub acelasi lacat (_insereaza) si e refuzata; executorul nu ruleaza (lacatul lui e al nostru)
+                s.execute("BEGIN IMMEDIATE"); s.execute("COMMIT")
+                s.backup(d)
+            finally: d.close(); s.close()
         return _iesire({"ok": True, "tinta": a.tinta}, 0)
     if getattr(a, "dosar", None):
         if not os.path.isfile(os.path.join(a.dosar, "coada.sqlite")): return _iesire({"ok": False, "cod": "COADA_LIPSA"}, 1)
