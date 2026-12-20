@@ -3,6 +3,19 @@
 // Componentă standalone, integrabilă în Logistica.jsx sau Admin Settings.
 import { useState, useEffect, useRef, useMemo } from 'react'
 import * as XLSX from 'xlsx-js-style'
+import { pregatesteImport, legaturaPentru, esteTabelLipsa, continutZi, CAMPURI_ZI } from './lib/evogpsLegare.js'
+import { paginareKeyset } from './hrDeciziiUtil.js'
+
+// 20270306c (legarea EXACTĂ a trackerelor): după aplicarea migrării, utilajul unui rând EvoGPS = utilajul LEGĂTURII trackerului în ziua
+// rândului (logistica_evogps_legaturi), impus de BD; nimic nu se mai potrivește după nume. Trackerul nelegat = zilele lui rămân „de legat”
+// (Logistică → 🔗 Trackere EvoGPS). Până la aplicare (tabelul legăturilor lipsește), ecranul merge exact ca înainte (modul „vechi”).
+const citesteLegaturi = (supabase) => paginareKeyset((ultim, pas) => {
+  let q = supabase.from('logistica_evogps_legaturi')
+    .select('id, asset_id, valabil_de_la, valabil_pana_la, anulata_la, tracker:logistica_evogps_trackere(nume)')
+    .is('anulata_la', null).order('id').limit(pas)
+  if (ultim != null) q = q.gt('id', ultim)
+  return q
+})
 
 // Helper coloane fixe în raportul EvoGPS „Foaie de activitate zilnica" (0-indexed)
 const COL = {
@@ -114,7 +127,9 @@ const parseNumber = (val) => {
 }
 
 // PARSER PRINCIPAL: XLSX → array vehicule cu zile
-const parseEvoGPSWorkbook = (arrayBuffer) => {
+// 20270306c (r2 P1-2): evogps_name = textul EXACT al celulei (fără trim): e cheia trackerului în legături („TRK A ” ≠ „TRK A”); testele de
+// recunoaștere a celulei se fac pe textul curățat, dar numele păstrat e cel original. Exportat pentru testul pe un fișier Excel real.
+export const parseEvoGPSWorkbook = (arrayBuffer) => {
   const wb = XLSX.read(arrayBuffer, { type: 'array', cellDates: true })
   const sheetName = wb.SheetNames[0]
   const ws = wb.Sheets[sheetName]
@@ -153,7 +168,7 @@ const parseEvoGPSWorkbook = (arrayBuffer) => {
         const cell = ws[XLSX.utils.encode_cell({ r, c })]
         const v = cell?.v
         if (typeof v === 'string' && v.trim() && NR_REGEX_TEST.test(v)) {
-          vehicleName = String(v).trim()
+          vehicleName = String(v)
           hasPlate = true
           break
         }
@@ -173,7 +188,7 @@ const parseEvoGPSWorkbook = (arrayBuffer) => {
             if (HEADER_SKIP.some(h => vLow.includes(h))) continue
             if (/^\d+[\.,\d]*$/.test(v.trim())) continue  // doar număr
             if (/^\d{1,2}[\.\:]\d{2}/.test(v.trim())) continue  // oră / dată
-            vehicleName = String(v).trim()
+            vehicleName = String(v)
             hasPlate = false
             break
           }
@@ -249,11 +264,18 @@ export default function ImportEvoGPSModal({ open, onClose, supabase, profile, on
   const [tab, setTab] = useState('matched')
   const [step, setStep] = useState('upload') // 'upload' | 'preview' | 'done'
   const [diferenteOre, setDiferenteOre] = useState([]) // ETAPA 2: discrepanțe ore bord vs EvoGPS după import
+  // 20270306c: 'incarca' | 'legare' (legături exacte) | 'vechi' (migrarea neaplicată) | 'eroare' (legăturile nu s-au putut citi: nu se importă, L18)
+  const [modLegare, setModLegare] = useState('incarca')
+  const [legaturi, setLegaturi] = useState([])
+  const genIncarcare = useRef(0)
+  const legare = modLegare === 'legare'
 
   // Load assets BD la deschidere modal
   useEffect(() => {
     if (!open) return
+    const g = ++genIncarcare.current   // L24: doar ultima încărcare își aplică rezultatul
     setStep('upload'); setFile(null); setParsedVehicles([]); setAssignments({}); setToast(null); setDiferenteOre([])
+    setModLegare('incarca'); setLegaturi([]); setExistingTelem(new Set())
     ;(async () => {
       try {
         const { data, error } = await supabase
@@ -261,9 +283,22 @@ export default function ImportEvoGPSModal({ open, onClose, supabase, profile, on
           .select('id, nr_inmatriculare, marca, model, cod_intern, km_actuali, ore_functionare_actuale, ore_actuale_evogps, vandut, deep_sleep, stare')
           .order('nr_inmatriculare')
         if (error) throw error
+        if (g !== genIncarcare.current) return
         setAssetsBD(data || [])
       } catch (e) {
+        if (g !== genIncarcare.current) return
         setToast({ type: 'error', msg: 'Eroare load logistica_active: ' + e.message })
+      }
+      try {
+        const rows = await citesteLegaturi(supabase)
+        if (g !== genIncarcare.current) return
+        setLegaturi(rows.map(l => ({ ...l, tracker_nume: l.tracker?.nume ?? null })))
+        setModLegare('legare')
+      } catch (e) {
+        if (g !== genIncarcare.current) return
+        if (esteTabelLipsa(e)) { setModLegare('vechi'); return }
+        setModLegare('eroare')
+        setToast({ type: 'error', msg: 'Legăturile trackerelor EvoGPS nu s-au putut citi — importul e oprit (reîncearcă): ' + (e.message || e) })
       }
     })()
   }, [open, supabase])
@@ -338,7 +373,26 @@ export default function ImportEvoGPSModal({ open, onClose, supabase, profile, on
 
   // Auto-match: pentru fiecare vehicul EvoGPS, găsește asset_id (folosește helperii fuzzy din modul)
   
+  // 20270306c: pregătirea importului pe legături (aceleași reguli ca poarta din BD; src/lib/evogpsLegare.js)
+  const pregatit = useMemo(() => legare ? pregatesteImport(parsedVehicles, legaturi) : null, [legare, parsedVehicles, legaturi])
+
   const matchedVehicles = useMemo(() => {
+    if (legare && pregatit) {
+      const rez = new Map(pregatit.rezumat.map(r => [r.nume, r]))
+      return parsedVehicles.map(v => {
+        const r = rez.get(v.evogps_name)
+        // pe ZI, ca BD (r4 P2): o zi cu mai multe conținute = „nume dublu” (nu se pune pe niciun utilaj); celelalte zile ale numelui normal
+        const daysWithStatus = v.days.map(d => {
+          const dubla = pregatit.zileDuble.has(`${v.evogps_name}|${d.data}`)
+          const l = dubla ? null : legaturaPentru(legaturi, v.evogps_name, d.data)
+          return { ...d, nume_dublu: dubla, asset_id_legat: l ? l.asset_id : null,
+            is_duplicate: !!l && existingTelem.has(`${l.asset_id}_${d.data}_${v.evogps_name}_${continutZi(d)}`) }
+        })
+        const ultimLegat = [...daysWithStatus].reverse().find(d => d.asset_id_legat != null)
+        const asset = ultimLegat ? (assetsBD.find(a => a.id === ultimLegat.asset_id_legat) || { id: ultimLegat.asset_id_legat }) : null
+        return { ...v, asset, matchType: asset ? 'legat' : 'none', conflict: !!r?.numeComun, fuzzy_score: null, daysWithStatus }
+      })
+    }
     return parsedVehicles.map(v => {
       let asset = null
       let matchType = 'none' // 'exact' | 'prefix' | 'manual' | 'fuzzy' | 'none'
@@ -382,10 +436,28 @@ export default function ImportEvoGPSModal({ open, onClose, supabase, profile, on
       }))
       return { ...v, asset, matchType, conflict, fuzzy_score, daysWithStatus }
     })
-  }, [parsedVehicles, assignments, assetsBD, assetsByNr, existingTelem])
+  }, [legare, pregatit, legaturi, parsedVehicles, assignments, assetsBD, assetsByNr, existingTelem])
+
+  // „deja în BD”: același tracker, aceeași zi, același conținut (după rotunjirea coloanelor) pe utilajul legăturii
+  const dejaInBD = r => existingTelem.has(`${r.asset_id}_${r.data}_${r.raw_data.evogps_name}_${continutZi(r)}`)
 
   const stats = useMemo(() => {
-    const s = { matched: 0, unmatched: 0, conflict: 0, duplicate_days: 0, total_days: 0, new_days: 0 }
+    const s = { matched: 0, unmatched: 0, conflict: 0, duplicate_days: 0, total_days: 0, new_days: 0, de_legat_days: 0, dublu_days: 0 }
+    if (legare && pregatit) {
+      // r5 P2: contoarele operației vin din rezultatul DEDUPLICAT al pregătirii (exact ce se trimite); aparițiile din fișier = total_days
+      for (const v of matchedVehicles) {
+        if (v.conflict) s.conflict++
+        if (v.asset) s.matched++
+        else if (!v.conflict) s.unmatched++
+        s.total_days += v.daysWithStatus.length
+      }
+      const noi = pregatit.legate.filter(r => !dejaInBD(r)).length
+      s.new_days = noi
+      s.duplicate_days = pregatit.legate.length - noi
+      s.de_legat_days = pregatit.deLegat.length
+      s.dublu_days = pregatit.zileDuble.size
+      return s
+    }
     for (const v of matchedVehicles) {
       if (v.conflict) s.conflict++
       else if (v.asset) s.matched++
@@ -397,12 +469,17 @@ export default function ImportEvoGPSModal({ open, onClose, supabase, profile, on
       }
     }
     return s
-  }, [matchedVehicles])
+  }, [matchedVehicles, legare, pregatit, existingTelem])
 
   const handleFileSelect = async (f) => {
     if (!f) return
     if (!/\.xlsx?$/i.test(f.name)) {
       setToast({ type: 'error', msg: 'Numai fișiere .xlsx sau .xls acceptate' })
+      return
+    }
+    if (modLegare === 'incarca' || modLegare === 'eroare') {
+      setToast({ type: 'error', msg: modLegare === 'incarca' ? 'Se încarcă legăturile trackerelor EvoGPS — încearcă din nou peste câteva secunde.'
+        : 'Legăturile trackerelor EvoGPS nu s-au putut citi — închide și redeschide fereastra.' })
       return
     }
     setFile(f); setParsing(true); setToast(null)
@@ -411,6 +488,29 @@ export default function ImportEvoGPSModal({ open, onClose, supabase, profile, on
       const vehicles = parseEvoGPSWorkbook(buf)
       if (vehicles.length === 0) throw new Error('Niciun vehicul găsit în fișier. Verifică formatul.')
       setParsedVehicles(vehicles)
+      if (legare) {
+        // zilele deja în BD pentru ACELAȘI tracker pe utilajul legăturii (un rând vechi al altui tracker pe același utilaj nu oprește ziua: se
+        // suprascrie, ca la orice import). Paginat (L23): activ × zile poate depăși 1.000 de rânduri.
+        const ids = new Set(), zile = new Set()
+        for (const v of vehicles) for (const d of v.days) {
+          const l = legaturaPentru(legaturi, v.evogps_name, d.data)
+          if (l) { ids.add(l.asset_id); zile.add(d.data) }
+        }
+        const set = new Set()
+        if (ids.size > 0) {
+          const existente = await paginareKeyset((ultim, pas) => {
+            let q = supabase.from('logistica_telemetrie_zilnica').select('id, asset_id, data, nume:raw_data->>evogps_name, ' + CAMPURI_ZI.join(', '))
+              .in('asset_id', [...ids]).in('data', [...zile]).eq('sursa', 'evogps').order('id').limit(pas)
+            if (ultim != null) q = q.gt('id', ultim)
+            return q
+          })
+          // „deja în BD” = același tracker, aceeași zi, ACELAȘI conținut; o versiune corectată a zilei se trimite (r1 P2-7)
+          existente.forEach(e => set.add(`${e.asset_id}_${e.data}_${e.nume}_${continutZi(e)}`))
+        }
+        setExistingTelem(set)
+        setStep('preview'); setTab('matched')
+        return
+      }
       // Check existing telemetry pentru aceste asset+date (ETAPA 2: include și utilaje fuzzy matched)
       const assetIds = new Set()
       const dates = new Set()
@@ -455,6 +555,65 @@ export default function ImportEvoGPSModal({ open, onClose, supabase, profile, on
   const executeImport = async () => {
     if (!profile?.is_owner && !['superadmin', 'admin_logistica'].includes(profile?.role)) {
       setToast({ type: 'error', msg: 'Acces interzis - doar admin logistică sau owner pot importa.' })
+      return
+    }
+    if (importing) return   // o singură trimitere odată (dublu click)
+    if (legare && pregatit) {
+      // 20270306c: utilajul fiecărui rând = legătura zilei; zilele nelegate se trimit fără utilaj (BD le păstrează „de legat”); numele comune
+      // într-o singură cerere (BD le vede în aceeași tranzacție și marchează ziua „nume dublu”). Ordinea: activ crescător (lock-urile ca la FleetLink).
+      const acum = new Date().toISOString()
+      const fix = r => ({ ...r, raw_data: { evogps_name: r.raw_data.evogps_name, file: file?.name || null, imported_at: acum } })
+      const legate = pregatit.legate.filter(r => !dejaInBD(r)).map(fix)
+      const deLegat = pregatit.deLegat.map(fix)
+      const dubluri = pregatit.dubluri.map(fix)
+      if (legate.length + deLegat.length + dubluri.length === 0) {
+        setToast({ type: 'warn', msg: 'Nimic de importat - zilele trackerelor legate sunt deja în BD.' })
+        return
+      }
+      setImporting(true)
+      let trimise = 0, scrise = 0
+      const assetScrise = new Set()
+      try {
+        const ord = (a, b) => ((a.asset_id ?? Infinity) - (b.asset_id ?? Infinity)) || String(a.data).localeCompare(String(b.data))
+        const toate = [...legate, ...deLegat].sort(ord)
+        for (let i = 0; i < toate.length; i += 500) {
+          // BD întoarce DOAR rândurile scrise pe un utilaj (cele fără legătură în ziua lor rămân „de legat” și nu se întorc): rezultatul real,
+          // nu estimarea din previzualizare (o legătură se poate închide între timp) (r1 P2-7)
+          const { data: scr, error } = await supabase.from('logistica_telemetrie_zilnica')
+            .upsert(toate.slice(i, i + 500), { onConflict: 'asset_id,data,sursa', ignoreDuplicates: false }).select('id, asset_id')
+          if (error) throw error
+          trimise += Math.min(500, toate.length - i)
+          scrise += (scr || []).length; (scr || []).forEach(x => assetScrise.add(x.asset_id))
+        }
+        if (dubluri.length) {
+          const { data: scr, error } = await supabase.from('logistica_telemetrie_zilnica')
+            .upsert(dubluri, { onConflict: 'asset_id,data,sursa', ignoreDuplicates: false }).select('id, asset_id')
+          if (error) throw error
+          trimise += dubluri.length
+          scrise += (scr || []).length; (scr || []).forEach(x => assetScrise.add(x.asset_id))
+        }
+        setToast({ type: 'success', msg: `✓ ${trimise} zile trimise: ${scrise} scrise pe utilaje (după legăturile trackerelor), ${trimise - scrise} păstrate „de legat” / nume comun.`
+          + ' Trackerele nelegate: Logistică → 🔗 Trackere EvoGPS.' })
+        try {
+          const assetIds = [...assetScrise]
+          const dates = legate.map(r => r.data).sort()
+          if (assetIds.length > 0) {
+            const { data: diferente, error: difErr } = await supabase.rpc('fn_check_diferenta_ore_bord_evogps', {
+              p_asset_ids: assetIds, p_data_from: dates[0], p_data_to: dates[dates.length - 1], p_prag_ore: 20 })
+            if (!difErr && diferente && diferente.length > 0) setDiferenteOre(diferente)
+          }
+        } catch (difCheckErr) {
+          console.warn('[ImportEvoGPS] Verificare diferențe ore eșuată (non-critică):', difCheckErr)
+        }
+        setStep('done')
+        onSuccess && onSuccess(scrise)
+      } catch (e) {
+        console.error('Import err:', e)
+        // L05: o parte poate fi deja salvată; retrimiterea aceluiași fișier e sigură (aceeași zi = aceeași primire, upsert pe utilaj + zi)
+        setToast({ type: 'error', msg: `Eroare la import (${trimise} rânduri trimise înainte de eroare; retrimiterea aceluiași fișier e sigură): ` + e.message })
+      } finally {
+        setImporting(false)
+      }
       return
     }
     const rows = []
@@ -638,15 +797,27 @@ export default function ImportEvoGPSModal({ open, onClose, supabase, profile, on
             <div>
               {/* Stats - 5 carduri (am adăugat Conflict marcă) */}
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 10, marginBottom: 16 }}>
-                <StatBox title="✓ Match auto" value={stats.matched} sub="vehicule" color={colors.green} colors={colors} />
-                <StatBox title="🚨 Conflict marcă" value={stats.conflict} sub="dubios — nu se importă" color={colors.red} colors={colors} />
-                <StatBox title="⚠ Nematche" value={stats.unmatched} sub="vehicule" color={colors.orange} colors={colors} />
+                <StatBox title={legare ? '🔗 Legate' : '✓ Match auto'} value={stats.matched} sub={legare ? 'trackere cu legătură' : 'vehicule'} color={colors.green} colors={colors} />
+                <StatBox title={legare ? '🚨 Nume comun' : '🚨 Conflict marcă'} value={stats.conflict} sub={legare ? 'mai multe trackere, același nume' : 'dubios — nu se importă'} color={colors.red} colors={colors} />
+                <StatBox title={legare ? '⚠ De legat' : '⚠ Nematche'} value={stats.unmatched} sub={legare ? `trackere · ${stats.de_legat_days} zile păstrate` : 'vehicule'} color={colors.orange} colors={colors} />
                 <StatBox title="📅 Total zile" value={stats.total_days} sub={`${stats.new_days} noi · ${stats.duplicate_days} duplicate`} color={colors.blue} colors={colors} />
                 <StatBox title="📁 Fișier" value={file?.name?.slice(0, 14) || '-'} sub={`${(file?.size / 1024).toFixed(0)} KB`} color={colors.muted} colors={colors} />
               </div>
 
+              {legare && (
+                <div style={{ padding: '10px 14px', borderRadius: 6, marginBottom: 12, background: colors.blue + '15', border: `1px solid ${colors.blue}55`, color: colors.text, fontSize: 12, lineHeight: 1.5 }}>
+                  🔗 Utilajul fiecărei zile vine din <strong>legătura trackerului</strong> (Logistică → 🔗 Trackere EvoGPS), nu din numele din fișier.
+                  Zilele trackerelor nelegate <strong>nu se pun pe niciun utilaj</strong>: se păstrează „de legat” și intră pe utilaj când trackerul e legat (cu dovadă).
+                </div>
+              )}
               {/* Alertă vizibilă dacă există conflicte */}
-              {stats.conflict > 0 && (
+              {legare && stats.conflict > 0 && (
+                <div style={{ padding: '10px 14px', borderRadius: 6, marginBottom: 12, background: colors.red + '15', border: `1px solid ${colors.red}55`, color: colors.red, fontSize: 12, lineHeight: 1.5 }}>
+                  🚨 <strong>{stats.conflict} nume de tracker apar pe mai multe tabele cu date diferite în aceeași zi</strong> (mai multe trackere cu același nume).
+                  Zilele lor se marchează „nume dublu” și <strong>nu se pun pe niciun utilaj</strong>. Soluție: în EvoGPS dați fiecărui tracker un nume unic (ex. cu numărul de inventar).
+                </div>
+              )}
+              {!legare && stats.conflict > 0 && (
                 <div style={{
                   padding: '10px 14px', borderRadius: 6, marginBottom: 12,
                   background: colors.red + '15', border: `1px solid ${colors.red}55`,
@@ -682,7 +853,8 @@ export default function ImportEvoGPSModal({ open, onClose, supabase, profile, on
               {/* Tabs - 4 acum (am adăugat conflict) */}
               <div style={{ display: 'flex', gap: 0, borderBottom: `1px solid ${colors.border}`, marginBottom: 12, flexWrap: 'wrap' }}>
                 {['matched', 'conflict', 'unmatched', 'duplicate'].map(t => {
-                  const labels = { matched: '✓ Matched', conflict: '🚨 Conflict marcă', unmatched: '⚠ Nematche', duplicate: '🔁 Duplicate' }
+                  const labels = legare ? { matched: '🔗 Legate', conflict: '🚨 Nume comun', unmatched: '⚠ De legat', duplicate: '🔁 Duplicate' }
+                    : { matched: '✓ Matched', conflict: '🚨 Conflict marcă', unmatched: '⚠ Nematche', duplicate: '🔁 Duplicate' }
                   const counts = { matched: stats.matched, conflict: stats.conflict, unmatched: stats.unmatched, duplicate: stats.duplicate_days }
                   const tabColor = { matched: colors.green, conflict: colors.red, unmatched: colors.orange, duplicate: colors.muted }
                   return (
@@ -701,13 +873,15 @@ export default function ImportEvoGPSModal({ open, onClose, supabase, profile, on
               {/* Tab content */}
               {tab === 'matched' && (
                 <VehiclesTable
-                  vehicles={matchedVehicles.filter(v => v.asset && !v.conflict)}
+                  vehicles={matchedVehicles.filter(v => v.asset && (legare || !v.conflict))}
                   colors={colors}
                   showDays
                 />
               )}
-              {tab === 'conflict' && (
-                <ConflictTable
+              {tab === 'conflict' && (legare
+                ? <ListaFaraUtilaj vehicles={matchedVehicles.filter(v => v.conflict)} colors={colors}
+                    text="Aceste nume apar pe mai multe tabele din fișier cu date diferite în ACEEAȘI zi: sunt mai multe trackere cu același nume. Doar zilele cu date diferite se marchează „nume dublu” și nu se pun pe niciun utilaj; celelalte zile ale numelui se tratează normal (vezi fila Legate / De legat). În EvoGPS dați fiecărui tracker un nume unic." />
+                : <ConflictTable
                   vehicles={matchedVehicles.filter(v => v.conflict)}
                   assets={assetsBD}
                   assignments={assignments}
@@ -715,8 +889,10 @@ export default function ImportEvoGPSModal({ open, onClose, supabase, profile, on
                   colors={colors}
                 />
               )}
-              {tab === 'unmatched' && (
-                <UnmatchedTable
+              {tab === 'unmatched' && (legare
+                ? <ListaFaraUtilaj vehicles={matchedVehicles.filter(v => !v.asset && !v.conflict)} colors={colors}
+                    text="Aceste trackere nu sunt legate de niciun utilaj în zilele din fișier. Zilele lor se păstrează „de legat” (nu se pun pe niciun utilaj și nu se ghicește după nume) și intră pe utilaj când trackerul e legat, cu dovadă, din Logistică → 🔗 Trackere EvoGPS." />
+                : <UnmatchedTable
                   vehicles={matchedVehicles.filter(v => !v.asset)}
                   assets={assetsBD}
                   assignments={assignments}
@@ -741,6 +917,7 @@ export default function ImportEvoGPSModal({ open, onClose, supabase, profile, on
               colors={colors}
               fileSize={file?.size}
               diferenteOre={diferenteOre}
+              legare={legare}
             />
           )}
         </div>
@@ -748,16 +925,16 @@ export default function ImportEvoGPSModal({ open, onClose, supabase, profile, on
         {/* Footer */}
         <div style={{ padding: '12px 20px', borderTop: `1px solid ${colors.border}`, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <div style={{ fontSize: 11, color: colors.muted }}>
-            {step === 'preview' && `${stats.new_days} înregistrări noi vor fi adăugate`}
+            {step === 'preview' && `${stats.new_days} înregistrări noi vor fi adăugate` + (legare && stats.de_legat_days > 0 ? ` · ${stats.de_legat_days} zile se păstrează „de legat”` : '') + (legare && stats.dublu_days > 0 ? ` · ${stats.dublu_days} zile cu nume dublu (nu se pun pe utilaje)` : '')}
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
             {step === 'preview' && (
               <button onClick={() => { setStep('upload'); setFile(null); setParsedVehicles([]) }} style={btnS}>← Înapoi</button>
             )}
             <button onClick={onClose} style={btnS}>{step === 'done' ? 'Închide' : 'Anulează'}</button>
-            {step === 'preview' && stats.new_days > 0 && (
+            {step === 'preview' && (stats.new_days > 0 || (legare && stats.de_legat_days + stats.dublu_days > 0)) && (
               <button onClick={executeImport} disabled={importing} style={{ ...btnP, background: colors.green, opacity: importing ? .5 : 1 }}>
-                {importing ? '⏳ Import...' : `📥 Importă ${stats.new_days} înregistrări`}
+                {importing ? '⏳ Import...' : legare ? `📥 Importă ${stats.new_days} zile (+ ${stats.de_legat_days + stats.dublu_days} păstrate în jurnal)` : `📥 Importă ${stats.new_days} înregistrări`}
               </button>
             )}
           </div>
@@ -813,7 +990,7 @@ function VehiclesTable({ vehicles, colors, showDays }) {
                       background: v.matchType === 'exact' ? colors.green + '22' : v.matchType === 'prefix' ? colors.orange + '22' : colors.blue + '22',
                       color: v.matchType === 'exact' ? colors.green : v.matchType === 'prefix' ? colors.orange : colors.blue,
                     }}>
-                      {v.matchType === 'exact' ? 'EXACT' : v.matchType === 'prefix' ? 'PREFIX' : 'MANUAL'}
+                      {v.matchType === 'legat' ? 'LEGAT' : v.matchType === 'exact' ? 'EXACT' : v.matchType === 'prefix' ? 'PREFIX' : 'MANUAL'}
                     </span>
                   </td>
                   <td style={{ padding: 8, textAlign: 'center', color: colors.text, fontWeight: 700 }}>{newDays.length}</td>
@@ -857,7 +1034,7 @@ function VehiclesTable({ vehicles, colors, showDays }) {
                                 <td style={{ padding: 4, textAlign: 'right', color: colors.muted }}>{d.viteza_maxima_kmh || '-'}</td>
                                 <td style={{ padding: 4, textAlign: 'right', color: colors.muted }}>{d.consum_total_normat_l?.toFixed(2) || '-'}L</td>
                                 <td style={{ padding: 4, fontSize: 10, color: d.is_duplicate ? colors.muted : colors.green }}>
-                                  {d.is_duplicate ? '🔁 DUP' : '✓ NEW'}
+                                  {d.nume_dublu ? '🚨 NUME DUBLU' : d.is_duplicate ? '🔁 DUP' : d.asset_id_legat === null ? '⏸ DE LEGAT' : '✓ NEW'}
                                 </td>
                               </tr>
                             ))}
@@ -914,6 +1091,36 @@ function UnmatchedTable({ vehicles, assets, assignments, setAssignments, colors 
           ))}
         </tbody>
       </table>
+    </div>
+  )
+}
+
+// 20270306c: trackerele fără utilaj în import (de legat / nume comun) — doar listă, fără alegere de utilaj aici (legarea cere dovadă și se
+// face din Logistică → 🔗 Trackere EvoGPS)
+function ListaFaraUtilaj({ vehicles, colors, text }) {
+  return (
+    <div style={{ maxHeight: '50vh', overflowY: 'auto' }}>
+      <div style={{ fontSize: 12, color: colors.muted, marginBottom: 10, lineHeight: 1.5 }}>{text}</div>
+      {vehicles.length === 0
+        ? <div style={{ color: colors.green, fontSize: 13, padding: 20, textAlign: 'center' }}>✓ Niciunul.</div>
+        : (
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+            <thead style={{ position: 'sticky', top: 0, background: '#1C2128' }}>
+              <tr style={{ borderBottom: `1px solid ${colors.border}` }}>
+                <th style={{ padding: 8, textAlign: 'left', color: colors.muted }}>Nume tracker (exact, din fișier)</th>
+                <th style={{ padding: 8, textAlign: 'center', color: colors.muted }}>Zile</th>
+              </tr>
+            </thead>
+            <tbody>
+              {vehicles.map((v, i) => (
+                <tr key={i} style={{ borderBottom: `1px solid ${colors.border}33` }}>
+                  <td style={{ padding: 8, color: colors.text, fontFamily: 'monospace', whiteSpace: 'pre' }}>{v.evogps_name}</td>
+                  <td style={{ padding: 8, textAlign: 'center', color: colors.text, fontWeight: 700 }}>{v.total_days}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
     </div>
   )
 }
@@ -996,7 +1203,7 @@ function ConflictTable({ vehicles, assets, assignments, setAssignments, colors }
   )
 }
 
-function DoneReport({ matchedVehicles, assetsBD, colors, fileSize, diferenteOre = [] }) {
+function DoneReport({ matchedVehicles, assetsBD, colors, fileSize, diferenteOre = [], legare = false }) {
   // Calculez RAPOARTE după import:
   // 1. Vehicule fără GPS (în BD dar nu au fost importate niciodată via EvoGPS - inclusiv acest import)
   // 2. Vehicule cu match dubios care n-au fost importate (conflict marcă)
@@ -1096,10 +1303,12 @@ function DoneReport({ matchedVehicles, assetsBD, colors, fileSize, diferenteOre 
       {reports.nematched.length > 0 && (
         <div style={{ marginBottom: 20, background: colors.orange + '11', border: `1px solid ${colors.orange}55`, borderRadius: 8, padding: 14 }}>
           <div style={{ fontSize: 14, fontWeight: 700, color: colors.orange, marginBottom: 8 }}>
-            ⚠ {reports.nematched.length} vehicule din EvoGPS nematchete în BD
+            ⚠ {reports.nematched.length} {legare ? 'trackere EvoGPS fără legătură (zilele lor sunt „de legat”)' : 'vehicule din EvoGPS nematchete în BD'}
           </div>
           <div style={{ fontSize: 12, color: colors.muted, marginBottom: 10, lineHeight: 1.5 }}>
-            Plăcuțele de înmatriculare din EvoGPS <strong>nu au fost găsite în BD</strong>. Probabil sunt: (1) vehicule închiriate pe care nu le ai în flotă, (2) format de nume neașteptat, (3) plăcuțe cu typo.
+            {legare
+              ? <>Zilele acestor trackere <strong>nu s-au pus pe niciun utilaj</strong>. Legați-le, cu dovadă, din Logistică → 🔗 Trackere EvoGPS: zilele păstrate intră atunci pe utilaj.</>
+              : <>Plăcuțele de înmatriculare din EvoGPS <strong>nu au fost găsite în BD</strong>. Probabil sunt: (1) vehicule închiriate pe care nu le ai în flotă, (2) format de nume neașteptat, (3) plăcuțe cu typo.</>}
           </div>
           <div style={{ maxHeight: 160, overflowY: 'auto', fontSize: 11 }}>
             {reports.nematched.map((v, i) => (
