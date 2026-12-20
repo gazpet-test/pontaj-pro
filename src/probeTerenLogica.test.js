@@ -1,7 +1,7 @@
 import { describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { FAZE, ERORI, codEroare, mesajEroare, programCitire, fazaUrmatoare, formularActiune, ceLipseste, pregatestePayload, pregatesteCreare, confirmaSalt, operatieValida } from './probeTerenLogica.js'
+import { FAZE, ERORI, COLOANE_UTILAJ, codEroare, etichetaUtilaj, mesajEroare, ordineUtilaje, programCitire, fazaUrmatoare, formularActiune, ceLipseste, pregatestePayload, pregatesteCreare, confirmaSalt, operatieValida } from './probeTerenLogica.js'
 
 const aer = { id: 7, tip_fluid: 'aer', faza_curenta: 'proba' }
 const apa = { id: 8, tip_fluid: 'apa', faza_curenta: 'presurizare' }
@@ -11,6 +11,24 @@ const ora = '2026-10-26T00:00:00Z'
 const log = (faza, limita_faza = true, offset = 0) => ({ faza, limita_faza, ora_citire: new Date(Date.parse(ora) + offset * 3600000).toISOString(), presiune_citita_bar: 5 })
 const contine = (lista, element) => assert.ok(lista.includes(element), `${element} lipseste din ${lista.join(', ')}`)
 const sql = ['20261114a_probe_teren.sql', '20261115a_probe_teren_faze.sql'].map(path => readFileSync(new URL(`../supabase/migrations/${path}`, import.meta.url), 'utf8')).join('\n')
+
+describe('utilaje (logistica_active)', () => {
+  it('cere doar coloane reale ale tabelului (fara nume / cod)', () => {
+    assert.deepEqual(COLOANE_UTILAJ.split(','), ['id', 'cod_intern', 'marca', 'model', 'nr_inmatriculare'])
+  })
+  it('eticheta: cod intern + marca / model, altfel numarul de inmatriculare, altfel Utilaj #id', () => {
+    assert.equal(etichetaUtilaj({ id: 7, cod_intern: 'C-01', marca: 'Kaeser', model: 'M50' }, 7), 'C-01 Kaeser M50')
+    assert.equal(etichetaUtilaj({ id: 7, cod_intern: null, marca: null, model: null, nr_inmatriculare: 'PH-01-ABC' }, 7), 'PH-01-ABC')
+    assert.equal(etichetaUtilaj({ id: 7, cod_intern: 'C-02' }, 7), 'C-02')
+    assert.equal(etichetaUtilaj({ id: 7, cod_intern: ' ', marca: 'Atlas', model: '' }, 7), 'Atlas')
+    assert.equal(etichetaUtilaj({ id: 7 }, 7), 'Utilaj #7')
+    assert.equal(etichetaUtilaj(undefined, 9), 'Utilaj #9')
+  })
+  it('ordinea: dupa codul intern (numeric), cele fara cod la final, apoi dupa id', () => {
+    const r = [{ id: 5, cod_intern: null }, { id: 3, cod_intern: 'C-10' }, { id: 4, cod_intern: 'C-2' }, { id: 1, cod_intern: '' }, { id: 2, cod_intern: 'C-2' }]
+    assert.deepEqual([...r].sort(ordineUtilaje).map(x => x.id), [2, 4, 3, 1, 5])
+  })
+})
 
 describe('erori server', () => {
   it('traduce toate codurile din contractele SQL E1/E2a', () => {
