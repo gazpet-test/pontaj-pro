@@ -42,10 +42,15 @@ RE_ID_PROG = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 RE_PROBLEMA = re.compile(r"^[a-z0-9_]{1,40}$")
 RE_DATA = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 RE_LOCAL = re.compile(r"^([0-9]{4})-([0-9]{2})-([0-9]{2}) ([0-9]{2}):([0-9]{2})$")
-RE_CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x7f‎‏‪-‮⁦-⁩]")
+# caractere de control + marcajele de directie (U+200E, U+200F, U+202A..U+202E, U+2066..U+2069), construite cu chr() ca sursa sa ramana ASCII
+RE_CONTROL = re.compile("[" + "".join(re.escape(chr(c)) for c in list(range(0, 9)) + list(range(11, 32)) + [127, 0x200E, 0x200F]
+                                      + list(range(0x202A, 0x202F)) + list(range(0x2066, 0x206A))) + "]")
 RE_TOKEN_COD = re.compile(r"^[A-Z][A-Z0-9_]{2,60}")
 FORMAT_ISO = "%Y-%m-%dT%H:%M:%SZ"
 NO_WINDOW = 0x08000000
+VERSIUNE_SCHEMA = 1
+MARJA_COPIL_S = 300               # dupa lansare + termenul intern al uneltei + marja, wa_send s-a oprit sigur (gardianul wa_lacat, os._exit)
+ABSENTE_PENTRU_RETRIMITERE = 2    # absenta trebuie vazuta pe doua treceri diferite inainte de (optionala) retrimitere
 
 
 class Refuz(Exception):
@@ -147,7 +152,20 @@ def token_cod(linie):
 
 
 def _token(cod, nume):
-    return cod == nume or cod.startswith(nume + " ")
+    """cod == nume sau nume urmat de spatiu / ':' / '(' (REFUZ_NOAPTE: ...). ABORT_SEND_FAILED_UNKNOWN NU e ABORT_SEND_FAILED."""
+    return cod == nume or (cod.startswith(nume) and cod[len(nume)] in " :(")
+
+
+def transforma_ca_wa_send(t):
+    """Aceeasi rescriere ca wa_send.py (liniile 29-31): strip, liste '- ' / '* ' -> '• ', numerotari '1. ' -> '1) '. Coada pastreaza textul DEJA
+    rescris, deci textul din coada = textul pe care wa_send il tasteaza (rescrierea e idempotenta; paritatea e testata cu wa_send.py de pe server)."""
+    t = t.strip()
+    t = re.sub(r"(?m)^[ \t]*[-*][ \t]+", chr(0x2022) + " ", t)
+    return re.sub(r"(?m)^([ \t]*)([0-9]+)\.[ \t]+", r"\1\2) ", t)
+
+
+def norm_spatii(s):
+    return " ".join((s or "").split())
 
 
 def ultima_linie(text):
@@ -188,6 +206,11 @@ def incarca_config(cale):
     c.owner = norm_numar(str(d.get("owner_numar", "")))
     if c.owner is None: raise EroareConfig("owner_numar lipsa sau invalid")
     c.dosar = _cale_abs(d, "dosar_coada")
+    # proba uscata si productia nu pot folosi aceeasi coada (o proba ar marca "trimis" un mesaj real): dosarul probei contine "proba", al productiei nu
+    proba = "proba" in os.path.basename(os.path.normpath(c.dosar)).lower()
+    if c.mod == "uscat" and not proba: raise EroareConfig("mod uscat: dosar_coada trebuie sa fie un dosar de proba (numele contine 'proba')")
+    if c.mod == "productie" and proba: raise EroareConfig("mod productie: dosar_coada nu poate fi un dosar de proba")
+    c.retrimitere_automata = d.get("retrimitere_automata", False) is True
     c.python = _cale_abs(d, "python")
     c.wa_send = _cale_abs(d, "wa_send")
     c.wa_citeste = _cale_abs(d, "wa_citeste")
@@ -244,6 +267,7 @@ CREATE TABLE IF NOT EXISTS mesaje(
   pas TEXT CHECK (pas IS NULL OR pas IN ('revendicat','lansat','verificare')),
   incercari INTEGER NOT NULL DEFAULT 0,
   verificari INTEGER NOT NULL DEFAULT 0,
+  absente INTEGER NOT NULL DEFAULT 0,
   retrimis INTEGER NOT NULL DEFAULT 0 CHECK (retrimis IN (0,1)),
   simulat INTEGER NOT NULL DEFAULT 0 CHECK (simulat IN (0,1)),
   executie_id TEXT, termen_revendicare TEXT, exec_pid INTEGER, exec_creat INTEGER,
@@ -272,7 +296,10 @@ class Coada:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA synchronous=FULL")
         self.db.execute("PRAGMA foreign_keys=ON")
+        v = self.db.execute("PRAGMA user_version").fetchone()[0]
+        if v not in (0, VERSIUNE_SCHEMA): raise EroareConfig(f"coada are schema {v}, codul cere {VERSIUNE_SCHEMA} (verificare umana)")
         self.db.executescript(SCHEMA)
+        if v == 0: self.db.execute(f"PRAGMA user_version = {VERSIUNE_SCHEMA}")
 
     @contextlib.contextmanager
     def tx(self):
@@ -305,8 +332,16 @@ def _cheie(data, tip, destinatar, id_prog):
 
 def adauga(cfg, coada, tip, data, text, ora_tinta=None, expira=None, id_programare="", destinatar=None, sursa="", acum=None):
     """Pune un mesaj in coada. Destinatarul = DOAR owner-ul din configurare (altul = Refuz REFUZ_DESTINATAR, nimic scris). Idempotent pe cheie:
-    aceeasi cheie + acelasi text = randul existent (existent=True); aceeasi cheie + alt text = Refuz REFUZ_CHEIE_ALT_TEXT (L04)."""
-    acum = acum or acum_real()
+    aceeasi cheie + acelasi text = randul existent (existent=True); aceeasi cheie + alt text = Refuz REFUZ_CHEIE_ALT_TEXT (L04).
+    Coada oprita (OPRIT) = Refuz REFUZ_OPRIT. Rezumatul unei zile pentru care 08:15 a trimis deja rezerva = Refuz REFUZ_REZERVA_TRIMISA."""
+    v = _valideaza(cfg, tip, data, text, ora_tinta, expira, id_programare, destinatar, acum or acum_real())
+    if os.path.exists(os.path.join(cfg.dosar, "OPRIT")): raise Refuz("REFUZ_OPRIT", "coada e oprita (fisierul OPRIT)")
+    with coada.tx() as db:
+        return _insereaza(coada, db, v, sursa)
+
+
+def _valideaza(cfg, tip, data, text, ora_tinta, expira, id_programare, destinatar, acum):
+    """Validarile adaugarii (fara BD). Textul se pastreaza rescris exact ca wa_send (transforma_ca_wa_send): ce e in coada = ce se tasteaza."""
     dest = cfg.owner if destinatar is None else norm_numar(str(destinatar))
     if dest != cfg.owner: raise Refuz("REFUZ_DESTINATAR", "coada trimite automat doar catre owner (numarul din configurarea serverului)")
     if tip not in PREFIX_TIP: raise Refuz("REFUZ_TIP", f"tip: {sorted(PREFIX_TIP)}")
@@ -317,7 +352,7 @@ def adauga(cfg, coada, tip, data, text, ora_tinta=None, expira=None, id_programa
     if tip == "reamintire" and not RE_ID_PROG.match(id_programare): raise Refuz("REFUZ_ID_PROGRAMARE", "reamintirea cere --id-programare [A-Za-z0-9_.:-]{1,64}")
     if tip == "rezumat" and id_programare: raise Refuz("REFUZ_ID_PROGRAMARE", "rezumatul e unul pe zi (fara id de programare)")
     if id_programare and not RE_ID_PROG.match(id_programare): raise Refuz("REFUZ_ID_PROGRAMARE", "[A-Za-z0-9_.:-]{1,64}")
-    t = text_canonic(text if isinstance(text, str) else "")
+    t = transforma_ca_wa_send(text_canonic(text if isinstance(text, str) else ""))
     if not t.strip(): raise Refuz("REFUZ_TEXT_GOL")
     if RE_CONTROL.search(t): raise Refuz("REFUZ_TEXT_CONTROL", "caractere de control / de directie in text")
     if len(t) > MAX_TEXT: raise Refuz("REFUZ_TEXT_LUNG", f"maxim {MAX_TEXT} caractere")
@@ -332,25 +367,34 @@ def adauga(cfg, coada, tip, data, text, ora_tinta=None, expira=None, id_programa
     if exp is None: raise Refuz("REFUZ_ORA", "expira_la nu se poate calcula")
     if exp <= acum: raise Refuz("REFUZ_EXPIRAT", "expira_la e deja trecuta")
     if exp <= tinta: raise Refuz("REFUZ_ORA", "expira_la trebuie sa fie dupa ora_tinta")
-    cheie = _cheie(data, tip, dest, id_programare)
-    baza_sha = sha(t)
-    with coada.tx() as db:
-        ex = db.execute("SELECT * FROM mesaje WHERE cheie = ?", (cheie,)).fetchone()
-        if ex is not None:
-            if ex["text_baza_sha"] != baza_sha: raise Refuz("REFUZ_CHEIE_ALT_TEXT", "aceeasi cheie exista deja cu alt text")
-            return {"ok": True, "existent": True, "id": ex["id"], "cheie": cheie, "cod": ex["cod"], "stare": ex["stare"]}
-        baza_cod = f"#{PREFIX_TIP[tip]}{data[8:10]}{data[5:7]}"
-        cod = None
-        for suf in [""] + [chr(c) for c in range(ord("b"), ord("z") + 1)]:
-            if db.execute("SELECT 1 FROM mesaje WHERE cod = ?", (baza_cod + suf,)).fetchone() is None: cod = baza_cod + suf; break
-        if cod is None: raise Refuz("REFUZ_CODURI_EPUIZATE", "prea multe mesaje de acelasi tip in aceeasi zi")
-        final = f"{cod} {t}"
-        cur = db.execute("""INSERT INTO mesaje(cheie, data, tip, destinatar, id_programare, cod, text, text_sha, text_baza_sha, ora_tinta, expira_la,
-                            stare, sursa, creat_la, actualizat_la) VALUES (?,?,?,?,?,?,?,?,?,?,?,'de_trimis',?,?,?)""",
-                         (cheie, data, tip, dest, id_programare, cod, final, sha(final), baza_sha, iso(tinta), iso(exp), (sursa or "")[:60], iso(acum), iso(acum)))
-        coada.jurnal("adaugat", cur.lastrowid, acum=acum, tip=tip, cod=cod)
-        return {"ok": True, "existent": False, "id": cur.lastrowid, "cheie": cheie, "cod": cod, "stare": "de_trimis",
-                "ora_tinta": iso(tinta), "expira_la": iso(exp)}
+    return types.SimpleNamespace(tip=tip, data=data, dest=dest, id_programare=id_programare, text=t, tinta=tinta, exp=exp, acum=acum)
+
+
+def _insereaza(coada, db, v, sursa):
+    """Partea cu BD a adaugarii, IN tranzactia apelantului (BEGIN IMMEDIATE): idempotenta pe cheie, codul unic, regula rezervei de la 08:15."""
+    cheie = _cheie(v.data, v.tip, v.dest, v.id_programare)
+    baza_sha = sha(v.text)
+    ex = db.execute("SELECT * FROM mesaje WHERE cheie = ?", (cheie,)).fetchone()
+    if ex is not None:
+        if ex["text_baza_sha"] != baza_sha: raise Refuz("REFUZ_CHEIE_ALT_TEXT", "aceeasi cheie exista deja cu alt text")
+        return {"ok": True, "existent": True, "id": ex["id"], "cheie": cheie, "cod": ex["cod"], "stare": ex["stare"]}
+    if v.tip == "rezumat":
+        r = db.execute("SELECT stare FROM verificari WHERE data = ? AND tip = '0815'", (v.data,)).fetchone()
+        if r is not None and r["stare"] == "rezerva":
+            raise Refuz("REFUZ_REZERVA_TRIMISA", "la 08:15 rezumatul lipsea si owner-ul a primit deja mesajul de rezerva")
+    baza_cod = f"#{PREFIX_TIP[v.tip]}{v.data[8:10]}{v.data[5:7]}"
+    cod = None
+    for suf in [""] + [chr(c) for c in range(ord("b"), ord("z") + 1)]:
+        if db.execute("SELECT 1 FROM mesaje WHERE cod = ?", (baza_cod + suf,)).fetchone() is None: cod = baza_cod + suf; break
+    if cod is None: raise Refuz("REFUZ_CODURI_EPUIZATE", "prea multe mesaje de acelasi tip in aceeasi zi")
+    final = f"{cod} {v.text}"
+    cur = db.execute("""INSERT INTO mesaje(cheie, data, tip, destinatar, id_programare, cod, text, text_sha, text_baza_sha, ora_tinta, expira_la,
+                        stare, sursa, creat_la, actualizat_la) VALUES (?,?,?,?,?,?,?,?,?,?,?,'de_trimis',?,?,?)""",
+                     (cheie, v.data, v.tip, v.dest, v.id_programare, cod, final, sha(final), baza_sha, iso(v.tinta), iso(v.exp), (sursa or "")[:60],
+                      iso(v.acum), iso(v.acum)))
+    coada.jurnal("adaugat", cur.lastrowid, acum=v.acum, tip=v.tip, cod=cod)
+    return {"ok": True, "existent": False, "id": cur.lastrowid, "cheie": cheie, "cod": cod, "stare": "de_trimis",
+            "ora_tinta": iso(v.tinta), "expira_la": iso(v.exp)}
 
 
 # ----------------------------------------------------------------------------------------------------------------------- procese (Windows)
@@ -447,32 +491,72 @@ def clasifica_trimitere(cod, rc, uscat):
     return ("incert", False)
 
 
-RE_LINIE_CITITA = re.compile(r"^\[([0-9]{2})\.([0-9]{2})\.([0-9]{4}) ([0-9]{1,2}):([0-9]{2})\] (.*)$")
+# Formele reale ale lui wa_citeste.py pe contul asistentului (media implicita: wa_comun.rand_info -> "[ZZ.LL.AAAA HH:MM] Exp: text") si forma bruta
+# data-pre-plain-text ("[HH:MM, ZZ.LL.AAAA] Exp: text"); separatorul datei poate fi '.' sau '/'. Mesajele fara data ("[HH:MM] ...") = media / fara meta.
+RE_ANTET_ZI_ORA = re.compile(r"^\[([0-9]{1,2})[./]([0-9]{1,2})[./]([0-9]{4}) ([0-9]{1,2}):([0-9]{2})\] (.*)$")
+RE_ANTET_ORA_ZI = re.compile(r"^\[([0-9]{1,2}):([0-9]{2}), ([0-9]{1,2})[./]([0-9]{1,2})[./]([0-9]{4})\] (.*)$")
+RE_ANTET_FARA_DATA = re.compile(r"^\[[0-9]{1,2}:[0-9]{2}\] (.*)$")
+LINII_CONTROL = ("CITIT_OK", "CHAT:", "ANTET_OK:", "-- ")
+MARCAJE_TRUNCHIERE = ("Citește mai mult", "Citeşte mai mult", "Citeste mai mult", "Afișează mai mult", "Afişează mai mult", "Read more")
 
 
-def analizeaza_citire(iesire, rc, cod, prima_lansare, proprii):
+def mesaje_citite(iesire):
+    """Iesirea lui wa_citeste -> [{moment (UTC aware | None), rest ('Exp: text')}]. Un mesaj pe mai multe randuri (innerText cu LF) = randurile fara
+    antet lipite la mesajul precedent (ca poll_fire.sh). Liniile de control incheie mesajul curent."""
+    rez, cur = [], None
+    for l in (iesire or "").splitlines():
+        s = l.rstrip("\r")
+        m = RE_ANTET_ZI_ORA.match(s)
+        if m: z, lu, an, hh, mi, rest = m.groups()
+        else:
+            m = RE_ANTET_ORA_ZI.match(s)
+            if m: hh, mi, z, lu, an, rest = m.groups()
+        if m:
+            try: moment = local_spre_utc(datetime.datetime(int(an), int(lu), int(z), int(hh), int(mi)))
+            except ValueError: moment = None
+            cur = {"moment": moment, "rest": rest}; rez.append(cur); continue
+        m = RE_ANTET_FARA_DATA.match(s)
+        if m: cur = {"moment": None, "rest": m.group(1)}; rez.append(cur); continue
+        if s.strip().startswith(LINII_CONTROL): cur = None; continue
+        if cur is not None and s.strip(): cur["rest"] += "\n" + s
+    return rez
+
+
+def _corp_potrivit(corp, variante):
+    """Corpul unui mesaj propriu = textul trimis (spatii normalizate), cu sau fara "(retrimis)"; sau prefixul lui trunchiat de WhatsApp (>= 60 de
+    caractere, urmat de "…" / "Citește mai mult"). Un mesaj propriu care doar CITEAZA / discuta codul NU se potriveste."""
+    c = norm_spatii(corp)
+    if c in variante: return True
+    t = c
+    for mk in MARCAJE_TRUNCHIERE:
+        if t.endswith(mk): t = t[: -len(mk)].rstrip()
+    trunchiat = t != c or t.endswith(chr(0x2026)) or t.endswith("...")
+    t = t.rstrip(chr(0x2026)).rstrip(".").rstrip() if trunchiat else t
+    return trunchiat and len(t) >= 60 and any(v.startswith(t) for v in variante)
+
+
+def analizeaza_citire(iesire, rc, cod, text, prima_lansare, proprii):
     """Iesirea lui wa_citeste (contul asistentului, conversatia owner-ului) -> 'gasit' | 'absent' | 'neconcludent' | 'tab'.
-    gasit = un mesaj PROPRIU (expeditor din `proprii`), datat la/dupa minutul primei lansari (-1 min), care contine codul ca token intreg.
-    absent = citire reusita (CITIT_OK, cod 0) care ACOPERA momentul: exista un rand datat strict inaintea primei lansari (-1 min) si codul nu apare.
-    Randurile fara data (doar HH:MM) nu se folosesc. Citatul codului intr-un raspuns al owner-ului NU conteaza (expeditor strain)."""
-    linii = (iesire or "").splitlines()
+    gasit = un mesaj PROPRIU (expeditor din `proprii`), datat la / dupa minutul primei lansari (-1 min), cu textul EXACT trimis (_corp_potrivit).
+    absent = citire reusita (CITIT_OK, cod 0) care ACOPERA momentul (un rand datat strict inaintea primei lansari -1 min) si in care codul NU apare
+      deloc dupa prag (in niciun rand, al nimanui). Codul vazut altfel (mesaj al owner-ului care il citeaza, mesaj propriu cu alt text, rand fara data)
+      = neconcludent (decide omul). Absenta nu dovedeste ca WhatsApp Web a randat tot istoricul: de aceea retrimiterea e optionala (README)."""
     ultima = ultima_linie(iesire)
     if any(_token(ultima, t) for t in ("ABORT_TAB_OCUPAT", "PAUZA_MANUAL", "ABORT_LACAT_MENTENANTA")): return "tab"
     if rc != 0 or not _token(ultima, "CITIT_OK"): return "neconcludent"
     prag = din_iso(prima_lansare).replace(second=0) - datetime.timedelta(minutes=1)
     rx = re_cod(cod)
-    acoperit = gasit = False
-    for l in linii:
-        m = RE_LINIE_CITITA.match(l.strip())
-        if not m: continue
-        z, lu, an, hh, mi, rest = m.groups()
-        try: moment = local_spre_utc(datetime.datetime(int(an), int(lu), int(z), int(hh), int(mi)))
-        except ValueError: continue
-        if moment is None: continue
-        if moment < prag: acoperit = True; continue
-        exp = next((p for p in proprii if rest.startswith(p + ":")), None)
-        if exp is not None and rx.search(rest[len(exp) + 1:]): gasit = True
+    variante = {norm_spatii(text), norm_spatii(text + "\n" + MARCAJ_RETRIMIS)}
+    acoperit = gasit = ambiguu = False
+    for m in mesaje_citite(iesire):
+        if m["moment"] is not None and m["moment"] < prag: acoperit = True; continue
+        if not rx.search(m["rest"]): continue
+        exp = next((p for p in proprii if m["rest"].startswith(p + ":")), None)
+        if exp is None or m["moment"] is None: ambiguu = True; continue
+        if _corp_potrivit(m["rest"][len(exp) + 1:], variante): gasit = True
+        else: ambiguu = True
     if gasit: return "gasit"
+    if ambiguu: return "neconcludent"
     return "absent" if acoperit else "neconcludent"
 
 
@@ -573,12 +657,15 @@ class Executor:
             elif r["pas"] == "verificare":     # citirea e fara efect: incertul ramane incert
                 self._upd(r["id"], {"stare": "incert", "pas": None, "executie_id": None, "termen_revendicare": None}, cond, par, "verificare_abandonata")
             else:                              # lansat: unealta poate inca rula / poate fi apasat Enter
-                st = proces_stare(r["copil_pid"], r["copil_creat"]) if r["copil_pid"] else "mort"
-                foarte_vechi = r["lansat_la"] is None or din_iso(r["lansat_la"]) + datetime.timedelta(hours=1) <= a
-                if st == "viu" or (st == "necunoscut" and not foarte_vechi):
-                    self.log("copil_inca_viu", mesaj=r["id"]); continue
+                # Unealta e "terminata" DOAR daca: (a) procesul ei (pid + ora crearii) e dovedit mort, sau (b) a trecut termenul ei intern + marja de la
+                # lansare: gardianul wa_lacat (WA_TERMEN_INTERN, numarat de la pornirea procesului) a oprit-o sigur. Fara pid salvat (executorul mort
+                # intre Popen si salvare) se asteapta (b): pana atunci randul NU se atinge (nicio verificare, nicio retrimitere in paralel cu ea).
+                st = proces_stare(r["copil_pid"], r["copil_creat"]) if r["copil_pid"] else "necunoscut"
+                limita = (din_iso(r["lansat_la"]) if r["lansat_la"] else a) + datetime.timedelta(seconds=self.cfg.termen_trimitere_s + MARJA_COPIL_S)
+                if st == "viu" or (st != "mort" and a < limita):
+                    self.log("copil_nedovedit_terminat", mesaj=r["id"], stare=st); continue
                 iesire = self._citeste_out(r["copil_iesire"]) if r["copil_iesire"] else None
-                if iesire is not None and r["copil_pid"] and st == "mort":
+                if iesire is not None and ultima_linie(iesire):
                     # unealta s-a terminat dupa moartea executorului: codul ei final (din fisier) decide, ca la o trecere normala
                     self._aplica_trimitere(r, ultima_linie(iesire), None, cond, par, din_reconciliere=True)
                 else:
@@ -613,12 +700,24 @@ class Executor:
             if self._upd(r["id"], {**baza, "stare": "incert"}, cond, par, "incert", cod=tok, reconciliere=din_reconciliere): self.rezumat["incerte"] += 1
         return cat, opreste
 
+    def _oprit(self):
+        return os.path.exists(os.path.join(self.c.dosar, "OPRIT"))
+
+    def _fereastra_ok(self, a, expira_la):
+        """Unealta poate apasa Enter oricand pana la termenul ei intern (+60 s): TOATA fereastra trebuie sa fie zi (07-22) si inaintea expirarii."""
+        fin = a + datetime.timedelta(seconds=self.cfg.termen_trimitere_s + 60)
+        return not e_noapte(a) and not e_noapte(fin) and fin < din_iso(expira_la)
+
     def trimite_scadente(self, doar_alerte=False):
         for _ in range(MAX_TRIMITERI_TRECERE):
             a = self.acum()
             if e_noapte(a): return "NOAPTE"
+            if self._oprit(): return "OPRIT"
+            # doar mesajele a caror fereastra intreaga (lansare + termenul uneltei) se incheie inaintea expirarii
+            fin = a + datetime.timedelta(seconds=self.cfg.termen_trimitere_s + 60)
+            if e_noapte(fin): return "NOAPTE_APROAPE"
             q = "SELECT * FROM mesaje WHERE stare = 'de_trimis' AND ora_tinta <= ? AND expira_la > ?" + (" AND tip = 'alerta'" if doar_alerte else "")
-            r = self.c.db.execute(q + " ORDER BY ora_tinta, id LIMIT 1", (iso(a), iso(a))).fetchone()
+            r = self.c.db.execute(q + " ORDER BY ora_tinta, id LIMIT 1", (iso(a), iso(fin))).fetchone()
             if r is None: return "GATA"
             # garzi pe rand (aparare in adancime: coada sta intr-un dosar local; un rand alterat nu pleaca)
             if r["destinatar"] != self.cfg.owner:
@@ -635,9 +734,9 @@ class Executor:
             txt, out, err = self._fisiere_lucru(r["id"], "trimite")
             scrie_atomic(txt, r["text"] + ("\n" + MARCAJ_RETRIMIS if r["retrimis"] else ""))
             a = self.acum()
-            if e_noapte(a) or din_iso(r["expira_la"]) <= a:   # reverificat chiar inainte de lansare
+            if self._oprit() or not self._fereastra_ok(a, r["expira_la"]):   # reverificat chiar inainte de lansare (OPRIT pus in timpul trecerii)
                 self._upd(r["id"], {"stare": "de_trimis", "pas": None, "executie_id": None, "termen_revendicare": None}, cond, par, "renuntat_inainte_de_lansare")
-                self._sterge(txt); continue
+                self._sterge(txt); return "RENUNTAT"
             if not self._upd(r["id"], {"pas": "lansat", "lansat_la": iso(a), "prima_lansare": r["prima_lansare"] or iso(a), "copil_iesire": out},
                              cond + " AND pas = 'revendicat'", par, "lansat"):
                 self._sterge(txt); continue
@@ -649,6 +748,7 @@ class Executor:
                 self._upd(r["id"], {"stare": "de_trimis", "pas": None, "executie_id": None, "termen_revendicare": None, "rezultat": "NEPORNIT"},
                           cond, par, "unealta_nepornita", eroare=type(e).__name__)
                 self._sterge(txt, out, err); return "NEPORNIT"
+            self._opreste_aici("dupa_popen_inainte_de_pid")
             self._upd(r["id"], {"copil_pid": p.pid, "copil_creat": creare_proces(p.pid)}, cond, par)
             self._opreste_aici("dupa_pornire")
             try:
@@ -666,7 +766,7 @@ class Executor:
     def verifica_incerte(self, limita=2):
         facute = 0
         for r in self.c.db.execute("SELECT * FROM mesaje WHERE stare = 'incert' AND verificari < ? ORDER BY id", (MAX_VERIFICARI,)).fetchall():
-            if facute >= limita or e_noapte(self.acum()): return
+            if facute >= limita or e_noapte(self.acum()) or self._oprit(): return
             if r["destinatar"] != self.cfg.owner: continue
             if r["rezultat"] and _token(r["rezultat"], "ABORT_SEND_FAILED"):
                 # semnul rosu: mesajul e in conversatie, dar WhatsApp l-a refuzat; "gasit" n-ar dovedi nimic si o retrimitere poate dubla
@@ -686,10 +786,11 @@ class Executor:
             _, out, err = self._fisiere_lucru(r["id"], "citeste")
             rez, rc = "neconcludent", None
             try:
-                p = self._porneste([self.cfg.wa_citeste, "--phone", self.cfg.owner, "--n", str(CITIRE_N)], out, err, max(10, self.cfg.termen_citire_s - 30))
+                p = self._porneste([self.cfg.wa_citeste, "--phone", self.cfg.owner, "--n", str(CITIRE_N), "--media"], out, err,
+                                   max(10, self.cfg.termen_citire_s - 30))
                 try:
                     rc = p.wait(timeout=self.cfg.termen_citire_s)
-                    rez = analizeaza_citire(self._citeste_out(out) or "", rc, r["cod"], r["prima_lansare"], self.cfg.expeditor_propriu)
+                    rez = analizeaza_citire(self._citeste_out(out) or "", rc, r["cod"], r["text"], r["prima_lansare"], self.cfg.expeditor_propriu)
                 except subprocess.TimeoutExpired:
                     rez = "neconcludent"
             except OSError:
@@ -700,12 +801,23 @@ class Executor:
             if rez == "gasit":
                 if self._upd(r["id"], {**liber, "stare": "trimis", "rezultat": "VERIFICAT_IN_CONVERSATIE"}, cond, par, "verificat_gasit"): self.rezumat["trimise"] += 1
             elif rez == "absent":
-                expirat = din_iso(r["expira_la"]) <= a
-                if r["retrimis"] == 0 and not expirat and r["destinatar"] == self.cfg.owner:
-                    self._upd(r["id"], {**liber, "stare": "de_trimis", "retrimis": 1, "rezultat": "ABSENT_RETRIMITERE"}, cond, par, "verificat_absent_retrimitere")
+                # Absenta din fereastra randata NU dovedeste ca mesajul n-a plecat (WhatsApp Web poate randa incomplet). Implicit: nicio retrimitere,
+                # randul ramane incert si omul e anuntat. Cu retrimitere_automata (decizia owner-ului, risc acceptat): absenta vazuta pe DOUA treceri
+                # diferite, mesaj neexpirat (fereastra intreaga), niciodata a doua oara.
+                expirat = not self._fereastra_ok(a, r["expira_la"])
+                n_abs = r["absente"] + 1
+                if self.cfg.retrimitere_automata and r["retrimis"] == 0 and not expirat and r["destinatar"] == self.cfg.owner:
+                    if n_abs < ABSENTE_PENTRU_RETRIMITERE:
+                        self._upd(r["id"], {**liber, "stare": "incert", "absente": n_abs, "rezultat": "ABSENT_O_DATA"}, cond, par, "verificat_absent", absente=n_abs)
+                    else:
+                        self._upd(r["id"], {**liber, "stare": "de_trimis", "retrimis": 1, "absente": n_abs, "rezultat": "ABSENT_RETRIMITERE"}, cond, par,
+                                  "verificat_absent_retrimitere", absente=n_abs)
                 else:
-                    motiv = "ABSENT_EXPIRAT" if expirat else "ABSENT_DUPA_RETRIMITERE"
-                    if self._upd(r["id"], {**liber, "stare": "esuat", "rezultat": motiv}, cond, par, "verificat_absent", motiv=motiv): self.rezumat["esuate"] += 1
+                    motiv = ("ABSENT_EXPIRAT" if expirat else "ABSENT_DUPA_RETRIMITERE" if r["retrimis"] else "ABSENT_FARA_RETRIMITERE_AUTOMATA")
+                    self._upd(r["id"], {**liber, "stare": "incert", "absente": n_abs, "verificari": MAX_VERIFICARI, "rezultat": motiv}, cond, par,
+                              "verificat_absent", motiv=motiv)
+                    self._mail(r["data"], f"incert_{r['id']}", "Mesaj WhatsApp neconfirmat",
+                               f"Mesajul {r['cod']} nu apare in conversatia WhatsApp a asistentului. Verifica pe telefon; nu se retrimite automat.")
             elif rez == "tab":
                 self._upd(r["id"], {**liber, "stare": "incert"}, cond, par, "verificare_tab_ocupat"); return
             else:
@@ -757,6 +869,7 @@ class Executor:
         if not self.cfg.verificare_0730 or (loc.hour, loc.minute) < (7, 30): return None
         v = self._verificare(data, "0730")
         if v is not None and v["stare"] != "neconcludent": return v["stare"]
+        if self._oprit(): return None
         incercari = (v["incercari"] if v else 0) + 1
         problema_lacat = self._problema_lacat()
         _, out, err = self._fisiere_lucru(0, "sonda")
@@ -774,12 +887,19 @@ class Executor:
             self._noteaza_verificare(data, "0730", "neconcludent", incercari); return "neconcludent"
         if rez == "ok" and problema_lacat is None:
             self._noteaza_verificare(data, "0730", "ok", incercari); return "ok"
-        motiv = problema_lacat or token_cod(cod)
         self._noteaza_verificare(data, "0730", "problema", incercari)
         self.log("verificare_0730_problema", cod=token_cod(cod), lacat=problema_lacat is not None)
-        self._mail(data, "tab_0730", "WhatsApp-ul asistentului nu e gata",
-                   f"Verificarea de la 07:30 a gasit o problema la tab-ul WhatsApp al asistentului ({motiv}). Mesajele de azi pot intarzia.")
+        if rez == "ok":   # doar lacatul: acelasi anunt (aceeasi cheie) ca al paznicului, deci o singura data pe zi
+            self._mail_lacat(data, problema_lacat)
+        else:
+            self._mail(data, "tab_0730", "WhatsApp-ul asistentului nu e gata",
+                       f"Verificarea de la 07:30 a gasit o problema la tab-ul WhatsApp al asistentului ({token_cod(cod)}"
+                       f"{'; ' + problema_lacat if problema_lacat else ''}). Mesajele de azi pot intarzia.")
         return "problema"
+
+    def _mail_lacat(self, data, pl):
+        self._mail(data, "lacat_tab", "Lacatul WhatsApp e blocat",
+                   f"Lacatul tab-ului WhatsApp al asistentului pare blocat ({pl}). Nu se sparge automat: verificare umana (wa_lacat.py stare).")
 
     def _problema_lacat(self):
         """Lacatul tab-ului: lipsa = sanatos; tinut de un proces dovedit mort, ilizibil sau mai vechi de lacat_max_minute = problema (doar se anunta; NU se sparge)."""
@@ -822,9 +942,7 @@ class Executor:
                 cand = "niciodata" if ultim is None else ora_locala(ultim).strftime("%d.%m %H:%M")
                 self._alerta("supraveghere_" + s.nume[:28], f"Supravegherea '{s.nume}' nu mai ruleaza (ultimul semn: {cand}).")
         pl = self._problema_lacat()
-        if pl is not None:   # cu lacatul tinut, nici alerta pe WhatsApp n-ar pleca: doar "mail"
-            self._mail(data, "lacat_tab", "Lacatul WhatsApp e blocat",
-                       f"Lacatul tab-ului WhatsApp al asistentului pare blocat ({pl}). Nu se sparge automat: verificare umana (wa_lacat.py stare).")
+        if pl is not None: self._mail_lacat(data, pl)   # cu lacatul tinut, nici alerta pe WhatsApp n-ar pleca: doar "mail"
 
     def _heartbeat(self):
         try:
@@ -838,23 +956,45 @@ class Executor:
         a = self.acum(); loc = ora_locala(a); data = zi_locala(a)
         if not self.cfg.verificare_0815 or (loc.hour, loc.minute) < (8, 15): return None
         v = self._verificare(data, "0815")
-        if v is None:
-            r = self.c.db.execute("SELECT * FROM mesaje WHERE cheie = ?", (_cheie(data, "rezumat", self.cfg.owner, ""),)).fetchone()
+        if v is not None:
+            if v["stare"] == "rezerva": self._verifica_rezerva(data)
+            return v["stare"]
+        if self._oprit(): return None
+        # Decizia, rezerva si inlocuirea rezumatului intr-o SINGURA tranzactie (BEGIN IMMEDIATE), serializata cu `adauga`: dupa rezerva, rezumatul zilei
+        # nu mai poate pleca (cel netrimis devine esuat INLOCUIT_DE_REZERVA; unul adaugat ulterior e refuzat cu REFUZ_REZERVA_TRIMISA).
+        alerta = None
+        if not e_noapte(a):
+            try: alerta = _valideaza(self.cfg, "alerta", data, TEXT_REZUMAT_NEPLECAT, None, None, "rezumat_neplecat", None, a)
+            except Refuz as e: self.log("rezerva_invalida", cod=e.cod)
+        try:
+            decizie, st, r = self._decide_0815(data, a, alerta)
+        except Refuz as e:   # tranzactia s-a anulat complet (nici decizia, nici rezerva): se reia la trecerea urmatoare
+            self.log("verificare_0815_refuz", cod=e.cod); return "eroare"
+        if decizie == "concurent": return decizie
+        self.log("verificare_0815", decizie=decizie, stare=st)
+        if decizie == "necunoscut":
+            # NU mesaj de rezerva pe WhatsApp: rezumatul poate fi deja plecat (dublura); alt canal, cu starea spusa ca necunoscuta
+            self._mail(data, "rezumat_necunoscut", "Rezumatul de azi: stare necunoscuta",
+                       f"Rezumatul de azi ({r['cod']}) are stare necunoscuta: poate a plecat pe WhatsApp, poate nu. Verifica WhatsApp si mailul.")
+        if decizie == "rezerva": self.rezumat["alerte"] += 1
+        return decizie
+
+    def _decide_0815(self, data, a, alerta):
+        with self.c.tx() as db:
+            if db.execute("SELECT 1 FROM verificari WHERE data = ? AND tip = '0815'", (data,)).fetchone() is not None: return "concurent", None, None
+            r = db.execute("SELECT * FROM mesaje WHERE cheie = ?", (_cheie(data, "rezumat", self.cfg.owner, ""),)).fetchone()
             st = r["stare"] if r else "lipsa"
-            if st == "trimis":
-                self._noteaza_verificare(data, "0815", "ok", 1); return "ok"
-            if st in ("in_curs", "incert"):
-                # NU mesaj de rezerva pe WhatsApp: rezumatul poate fi deja plecat (dublura); alt canal, cu starea spusa ca necunoscuta
-                self._noteaza_verificare(data, "0815", "necunoscut", 1)
-                self._mail(data, "rezumat_necunoscut", "Rezumatul de azi: stare necunoscuta",
-                           f"Rezumatul de azi ({r['cod']}) are stare necunoscuta: poate a plecat pe WhatsApp, poate nu. Verifica WhatsApp si mailul.")
-                return "necunoscut"
-            self._noteaza_verificare(data, "0815", "rezerva", 1)
-            self.log("rezumat_neplecat", stare=st)
-            self._alerta("rezumat_neplecat", TEXT_REZUMAT_NEPLECAT)
-            return "rezerva"
-        if v["stare"] == "rezerva": self._verifica_rezerva(data)
-        return v["stare"]
+            if st == "trimis" and r["simulat"] == 0: decizie = "ok"
+            elif st in ("in_curs", "incert"): decizie = "necunoscut"
+            else: decizie = "rezerva"
+            db.execute("INSERT INTO verificari(data, tip, stare, incercari, la) VALUES (?, '0815', ?, 1, ?)", (data, decizie, iso(a)))
+            if decizie == "rezerva":
+                if r is not None and st == "de_trimis":
+                    db.execute("UPDATE mesaje SET stare = 'esuat', rezultat = 'INLOCUIT_DE_REZERVA', actualizat_la = ? WHERE id = ? AND stare = 'de_trimis'",
+                               (iso(a), r["id"]))
+                    self.c.jurnal("inlocuit_de_rezerva", r["id"], self.exec_id, a)
+                if alerta is not None: _insereaza(self.c, db, alerta, "verificare_0815")
+        return decizie, st, r
 
     def _verifica_rezerva(self, data):
         """Mesajul fix de rezerva: daca nici el nu pleaca (esuat / incert / inca netrimis dupa 08:30) -> "mail" (o data)."""
@@ -926,7 +1066,7 @@ def _iesire(obj, cod):
 
 def _rand_public(r, cu_text=False):
     d = {k: r[k] for k in ("id", "cheie", "data", "tip", "id_programare", "cod", "ora_tinta", "expira_la", "stare", "pas", "incercari", "verificari",
-                           "retrimis", "simulat", "rezultat", "sursa", "creat_la", "actualizat_la", "prima_lansare")}
+                           "absente", "retrimis", "simulat", "rezultat", "sursa", "creat_la", "actualizat_la", "prima_lansare")}
     d["destinatar"] = "owner" if r["destinatar"] else None
     d["text_lungime"] = len(r["text"])
     if cu_text: d["text"] = r["text"]
@@ -936,8 +1076,14 @@ def _rand_public(r, cu_text=False):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="wa_coada")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for n in ("adauga", "listeaza", "stare", "heartbeat", "ruleaza", "proba"):
-        p = sub.add_parser(n); p.add_argument("--config", required=True)
+    for n in ("adauga", "listeaza", "stare", "heartbeat", "ruleaza", "proba", "arhiveaza"):
+        p = sub.add_parser(n)
+        if n in ("listeaza", "stare"):   # doar citire: si direct pe un dosar (ex. arhiva facuta de dezinstaleaza.ps1), fara configurare
+            gc = p.add_mutually_exclusive_group(required=True); gc.add_argument("--config"); gc.add_argument("--dosar")
+        elif n == "arhiveaza":           # copie coerenta a cozii (API-ul de backup SQLite), fara configurare
+            p.add_argument("--dosar", required=True); p.add_argument("--tinta", required=True)
+        else:
+            p.add_argument("--config", required=True)
         if n == "adauga":
             p.add_argument("--tip", required=True); p.add_argument("--data", required=True); p.add_argument("--text-file", required=True)
             p.add_argument("--ora-tinta"); p.add_argument("--expira"); p.add_argument("--id-programare", default="")
@@ -949,10 +1095,21 @@ def main(argv=None):
         if n == "ruleaza":
             p.add_argument("--acum", help="ISO UTC AAAA-LL-ZZTHH:MM:SSZ; doar in modurile uscat / test")
     a = ap.parse_args(argv)
-    try:
-        cfg = incarca_config(a.config)
-    except EroareConfig as e:
-        return _iesire({"ok": False, "cod": "CONFIGURARE", "detalii": str(e)}, 2)
+    if a.cmd == "arhiveaza":
+        src = os.path.join(a.dosar, "coada.sqlite")
+        if not os.path.isfile(src) or os.path.exists(a.tinta): return _iesire({"ok": False, "cod": "ARHIVA_REFUZ", "detalii": "sursa lipsa sau tinta exista"}, 1)
+        s = sqlite3.connect(src, timeout=60); d = sqlite3.connect(a.tinta)
+        try: s.backup(d)
+        finally: d.close(); s.close()
+        return _iesire({"ok": True, "tinta": a.tinta}, 0)
+    if getattr(a, "dosar", None):
+        if not os.path.isfile(os.path.join(a.dosar, "coada.sqlite")): return _iesire({"ok": False, "cod": "COADA_LIPSA"}, 1)
+        cfg = types.SimpleNamespace(dosar=a.dosar)
+    else:
+        try:
+            cfg = incarca_config(a.config)
+        except EroareConfig as e:
+            return _iesire({"ok": False, "cod": "CONFIGURARE", "detalii": str(e)}, 2)
     if a.cmd == "ruleaza":
         acum_fn = acum_real
         if a.acum:

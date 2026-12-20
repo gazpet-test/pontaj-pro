@@ -1,8 +1,9 @@
 {
   "versiune": 1,
-  "mod": "uscat",
+  "mod": "productie",
   "owner_numar": "<numarul owner-ului, doar cifre; DOAR in copia de pe server, niciodata in repo>",
   "dosar_coada": "C:\\Users\\Public\\paw-data\\wa_coada",
+  "retrimitere_automata": false,
   "python": "<interpretorul cu Playwright folosit azi de wa_send.py (where python)>",
   "wa_send": "C:\\Users\\Gazpet-Ai\\claude-tasks\\wa\\wa_send.py",
   "wa_citeste": "C:\\Users\\Gazpet-Ai\\claude-tasks\\wa\\wa_citeste.py",

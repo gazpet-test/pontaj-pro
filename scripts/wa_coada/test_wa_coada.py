@@ -29,7 +29,8 @@ pas = sc.pop(0) if sc else {"cod": "SENT_OK", "rc": 0, "enter": True}
 json.dump(sc, open(p, "w", encoding="utf-8"))
 if pas.get("enter"):
     with open(os.path.join(D, "conv.jsonl"), "a", encoding="utf-8") as f:
-        f.write(json.dumps({"la": os.environ["WA_COADA_ACUM"], "exp": "Asistent Test", "text": " ".join(msg.split())}) + "\n")
+        f.write(json.dumps({"la": os.environ["WA_COADA_ACUM"], "exp": "Asistent Test", "text": msg.strip()}) + "\n")
+if pas.get("pune_oprit"): open(pas["pune_oprit"], "w").close()      # OPRIT pus de om in timpul trecerii
 if pas.get("dormi"): time.sleep(pas["dormi"])
 print("CHAT: Owner Test")
 if pas.get("fara_cod"): print("Traceback (most recent call last): RuntimeError: driver mort"); sys.exit(1)
@@ -50,10 +51,15 @@ json.dump(sc, open(p, "w", encoding="utf-8"))
 if pas.get("cod"): print(pas["cod"]); sys.exit(pas.get("rc", 1))
 n = int(a[a.index("--n") + 1])
 linii = [json.loads(l) for l in open(os.path.join(D, "conv.jsonl"), encoding="utf-8")] if os.path.exists(os.path.join(D, "conv.jsonl")) else []
+print("ANTET_OK: numar in antet")
 print("CHAT: Owner Test")
 for m in linii[-n:]:
     loc = W.ora_locala(W.din_iso(m["la"]))
-    print(f"[{loc.strftime('%d.%m.%Y %H:%M')}] {m['exp']}: {m['text']}")
+    if m.get("fara_data"): ora = loc.strftime("%H:%M")                     # media fara data-pre-plain-text: doar ora
+    else: ora = loc.strftime("%d.%m.%Y %H:%M")                             # wa_comun.rand_info: "<data> <ora>" din data-pre-plain-text
+    if pas.get("forma_bruta") and not m.get("fara_data"): ora = loc.strftime("%H:%M, %d.%m.%Y")
+    # exact expresia din wa_citeste.py (media implicita pe contul asistentului); textul cu LF iese pe mai multe randuri
+    print(f"[{ora}] {m['exp']}: {m.get('eticheta', '')} {m['text']}".replace("  ", " ").strip())
 if not pas.get("fara_citit_ok"): print(f"CITIT_OK ({min(n, len(linii))} randuri)")
 sys.exit(0)
 '''
@@ -127,9 +133,12 @@ class Baza(unittest.TestCase):
             time.sleep(0.1)
         self.fail("unealta falsa nu s-a terminat")
 
-    def conv_adauga(self, la_local, exp, text):
+    def conv_adauga(self, la_local, exp, text, **extra):
         with open(os.path.join(self.fals, "conv.jsonl"), "a", encoding="utf-8") as f:
-            f.write(json.dumps({"la": W.iso(T(la_local)), "exp": exp, "text": text}) + "\n")
+            f.write(json.dumps({"la": W.iso(T(la_local)), "exp": exp, "text": text, **extra}) + "\n")
+
+    def uscat(self, **extra):
+        return self.config(mod="uscat", dosar_coada=os.path.join(self.d, "coada_proba"), **extra)
 
     def adauga(self, tip="rezumat", data="2026-12-21", text="Rezumat test\n1. punct unu\n2. punct doi", acum="2026-12-21 06:00", **kw):
         c = W.Coada(self.cfg.dosar)
@@ -169,7 +178,7 @@ class TestAdauga(Baza):
         r = self.adauga()
         self.assertTrue(r["ok"]); self.assertEqual(r["cod"], "#D2112"); self.assertFalse(r["existent"])
         row = self.rand(r["id"])
-        self.assertTrue(row["text"].startswith("#D2112 Rezumat test\n1. punct unu"))
+        self.assertEqual(row["text"], "#D2112 Rezumat test\n1) punct unu\n2) punct doi")   # rescris exact ca wa_send (ce se tasteaza)
         self.assertEqual(row["destinatar"], OWNER); self.assertEqual(row["stare"], "de_trimis")
         self.assertEqual(row["expira_la"], W.iso(T("2026-12-21 11:00")))          # rezumatul expira la 11:00
 
@@ -237,7 +246,7 @@ class TestAdauga(Baza):
 # ------------------------------------------------------------------------------------------------------------------------------- executorul
 class TestExecutor(Baza):
     def test_dry_run_complet_mod_uscat(self):
-        self.config(mod="uscat", wa_send=os.path.join(self.fals, "fals_wa_send.py"))
+        self.uscat()
         a = self.adauga(); b = self.adauga(tip="reamintire", text="Reamintire test", id_programare="p1", ora_tinta="2026-12-21 08:00")
         self.scenariu("send", [{"cod": "DRY_RUN_OK (nu s-a trimis, ciorna stearsa)", "rc": 0}, {"cod": "DRY_RUN_OK (nu s-a trimis)", "rc": 0}])
         r = self.ruleaza("2026-12-21 08:10")
@@ -256,7 +265,7 @@ class TestExecutor(Baza):
 
     def test_dry_run_cli_cap_coada(self):
         """Calea pe care o folosesc sesiunile: adauga / ruleaza / listeaza / stare prin linia de comanda, mod uscat, destinatar fals."""
-        self.config(mod="uscat", wa_send=os.path.join(self.fals, "fals_wa_send.py"))
+        self.uscat()
         self.scenariu("send", [{"cod": "DRY_RUN_OK (nu s-a trimis, ciorna stearsa)", "rc": 0}])
         f = os.path.join(self.d, "r.txt"); scrie_b(f, "Rezumat CLI\r\n1. unu\r\n".encode("utf-8"))
         cli = lambda *a: subprocess.run([sys.executable, "-X", "utf8", os.path.join(AICI, "wa_coada.py")] + list(a) + ["--config", self.cale_cfg],
@@ -270,7 +279,14 @@ class TestExecutor(Baza):
         self.assertNotIn("text", m[0])                                               # fara --cu-text, textul nu iese
         p = cli("stare", "--cod", "#D2112")
         self.assertEqual([e["eveniment"] for e in json.loads(p.stdout)["jurnal"]], ["adaugat", "revendicat", "lansat", "trimis"])
-        self.assertEqual(self.apeluri("send")[0]["text"], "#D2112 Rezumat CLI\n1. unu")   # CRLF normalizat, albul final scos
+        self.assertEqual(self.apeluri("send")[0]["text"], "#D2112 Rezumat CLI\n1) unu")   # CRLF normalizat, albul final scos, rescris ca wa_send
+        arh = os.path.join(self.d, "arhiva.sqlite")                                  # arhiva coerenta + citirea ei fara configurare
+        p = subprocess.run([sys.executable, "-X", "utf8", os.path.join(AICI, "wa_coada.py"), "arhiveaza", "--dosar", self.cfg.dosar, "--tinta", arh],
+                           capture_output=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stdout)
+        d2 = os.path.join(self.d, "arhiva_dosar"); os.makedirs(d2); shutil.move(arh, os.path.join(d2, "coada.sqlite"))
+        p = subprocess.run([sys.executable, "-X", "utf8", os.path.join(AICI, "wa_coada.py"), "listeaza", "--dosar", d2], capture_output=True, timeout=60)
+        self.assertEqual([x["cod"] for x in json.loads(p.stdout)["mesaje"]], ["#D2112"])
 
     def test_sent_ok_real_si_ordine(self):
         a = self.adauga()
@@ -345,39 +361,65 @@ class TestExecutor(Baza):
         c = self.apeluri("citeste")[0]; self.assertEqual(c["argv"][c["argv"].index("--phone") + 1], OWNER)
         self.assertEqual((c["wa_cont"], c["rol"], c["termen"]), ("milmoi", "automat", "10"))   # termenul citirii sub asteptarea executorului
 
+    def test_incert_absent_implicit_fara_retrimitere(self):
+        """Implicit (retrimitere_automata lipsa): absenta din fereastra randata NU duce la retrimitere; incert + "mail" (Jakarinos r1 P0)."""
+        self.conv_adauga("2026-12-21 07:40", "Owner Test", "mesaj vechi")
+        a = self.adauga()
+        self.scenariu("send", [{"fara_cod": True, "rc": 1}])
+        self.ruleaza("2026-12-21 08:06"); self.ruleaza("2026-12-21 08:11"); self.ruleaza("2026-12-21 08:16")
+        row = self.rand(a["id"]); self.assertEqual((row["stare"], row["rezultat"], row["retrimis"]), ("incert", "ABSENT_FARA_RETRIMITERE_AUTOMATA", 0))
+        self.assertEqual(len(self.apeluri("send")), 1); self.assertEqual(len(self.apeluri("citeste")), 1)
+        self.assertIn(f"2026-12-21_incert_{a['id']}.json", self.mailuri())
+
     def test_incert_absent_o_singura_retrimitere(self):
+        self.config(retrimitere_automata=True)
         self.conv_adauga("2026-12-21 07:40", "Owner Test", "mesaj vechi")           # acopera momentul de dinaintea lansarii
         a = self.adauga()
         self.scenariu("send", [{"fara_cod": True, "rc": 1}, {"fara_cod": True, "rc": 1}])   # mort inainte de Enter, de doua ori
         self.ruleaza("2026-12-21 08:06")
         self.assertEqual(self.rand(a["id"])["stare"], "incert")
-        self.ruleaza("2026-12-21 08:11")                                             # verificare: absent -> retrimis -> moare iar -> incert
+        self.ruleaza("2026-12-21 08:11")                                             # prima absenta: inca nimic
+        row = self.rand(a["id"]); self.assertEqual((row["stare"], row["absente"], row["retrimis"]), ("incert", 1, 0))
+        self.assertEqual(len(self.apeluri("send")), 1)
+        self.ruleaza("2026-12-21 08:16")                                             # a doua absenta, alta trecere: retrimis -> moare iar -> incert
         row = self.rand(a["id"]); self.assertEqual((row["stare"], row["retrimis"]), ("incert", 1))
         ap = self.apeluri("send"); self.assertEqual(len(ap), 2)
         self.assertTrue(ap[1]["text"].endswith("\n(retrimis)")); self.assertFalse(ap[0]["text"].endswith("(retrimis)"))
-        self.ruleaza("2026-12-21 08:16")                                             # absent si dupa retrimitere: esuat, fara a treia
-        row = self.rand(a["id"]); self.assertEqual((row["stare"], row["rezultat"]), ("esuat", "ABSENT_DUPA_RETRIMITERE"))
-        self.ruleaza("2026-12-21 08:21")
+        self.ruleaza("2026-12-21 08:21")                                             # absent si dupa retrimitere: fara a treia, incert + "mail"
+        row = self.rand(a["id"]); self.assertEqual((row["stare"], row["rezultat"]), ("incert", "ABSENT_DUPA_RETRIMITERE"))
+        self.ruleaza("2026-12-21 08:26")
         self.assertEqual(len(self.apeluri("send")), 2)
+        self.assertIn(f"2026-12-21_incert_{a['id']}.json", self.mailuri())
 
     def test_incert_absent_dupa_expirare_fara_retrimitere(self):
+        self.config(retrimitere_automata=True)
         self.conv_adauga("2026-12-21 07:40", "Owner Test", "mesaj vechi")
         a = self.adauga()                                                            # rezumatul expira la 11:00
         self.scenariu("send", [{"fara_cod": True, "rc": 1}])
         self.ruleaza("2026-12-21 10:58")                                             # verificarea vine abia la trecerea urmatoare, dupa 11:00
         self.assertEqual(self.rand(a["id"])["stare"], "incert")
-        self.ruleaza("2026-12-21 11:05")
-        row = self.rand(a["id"]); self.assertEqual((row["stare"], row["rezultat"], row["retrimis"]), ("esuat", "ABSENT_EXPIRAT", 0))
-        self.ruleaza("2026-12-21 11:10")
+        self.ruleaza("2026-12-21 11:05"); self.ruleaza("2026-12-21 11:10")
+        row = self.rand(a["id"]); self.assertEqual((row["stare"], row["rezultat"], row["retrimis"]), ("incert", "ABSENT_EXPIRAT", 0))
         self.assertEqual(len(self.apeluri("send")), 1)
 
     def test_retrimis_gasit_dupa_absent(self):
+        self.config(retrimitere_automata=True)
         self.conv_adauga("2026-12-21 07:40", "Owner Test", "mesaj vechi")
         a = self.adauga()
         self.scenariu("send", [{"fara_cod": True, "rc": 1}, {"cod": "SENT_OK", "rc": 0, "enter": True}])
-        self.ruleaza("2026-12-21 08:06"); self.ruleaza("2026-12-21 08:11")
+        self.ruleaza("2026-12-21 08:06"); self.ruleaza("2026-12-21 08:11"); self.ruleaza("2026-12-21 08:16")
         self.assertEqual(self.rand(a["id"])["stare"], "trimis")
         self.assertEqual(len(self.apeluri("send")), 2)
+
+    def test_gasit_pe_forma_bruta_si_text_pe_mai_multe_randuri(self):
+        """Iesirea reala: rezumat pe mai multe randuri (LF in innerText), forma bruta [HH:MM, ZZ.LL.AAAA] (Jakarinos r1 P1)."""
+        self.conv_adauga("2026-12-21 07:40", "Owner Test", "vechi")
+        a = self.adauga()
+        self.scenariu("send", [{"cod": "SENT_PENDING (fara bifa)", "rc": 1, "enter": True}])
+        self.scenariu("citeste", [{"forma_bruta": True}])
+        self.ruleaza("2026-12-21 08:06"); self.ruleaza("2026-12-21 08:11")
+        self.assertEqual((self.rand(a["id"])["stare"], self.rand(a["id"])["rezultat"]), ("trimis", "VERIFICAT_IN_CONVERSATIE"))
+        self.assertIn("--media", self.apeluri("citeste")[0]["argv"])
 
     def test_absent_neconcludent_fara_acoperire_apoi_mail(self):
         a = self.adauga()                                                            # conversatia goala: absenta nu se poate dovedi
@@ -390,17 +432,31 @@ class TestExecutor(Baza):
         self.assertEqual(len(self.apeluri("citeste")), 3)
         self.assertIn(f"2026-12-21_incert_{a['id']}.json", self.mailuri())
 
-    def test_citatul_owner_nu_e_dovada_si_cod_vechi(self):
-        pl = W.iso(T("2026-12-21 08:06"))
-        out = ("CHAT: x\n[21.12.2026 07:00] Owner Test: alt mesaj\n[21.12.2026 08:07] Owner Test: #D2112 Rezumat test (citat)\n"
-               "[20.12.2025 08:06] Asistent Test: #D2112 de anul trecut\nCITIT_OK (3 randuri)")
-        self.assertEqual(W.analizeaza_citire(out, 0, "#D2112", pl, [PROPRIU, W.EXPEDITOR_EU]), "absent")
-        out2 = out.replace("CITIT_OK", "[21.12.2026 08:06] Asistent Test: #D2112 Rezumat test\nCITIT_OK")
-        self.assertEqual(W.analizeaza_citire(out2, 0, "#D2112", pl, [PROPRIU, W.EXPEDITOR_EU]), "gasit")
-        self.assertEqual(W.analizeaza_citire(out2.replace("#D2112 R", "#D2112b R"), 0, "#D2112", pl, [PROPRIU]), "absent")
-        self.assertEqual(W.analizeaza_citire(out2, 1, "#D2112", pl, [PROPRIU]), "neconcludent")
-        self.assertEqual(W.analizeaza_citire(out2.replace("CITIT_OK (3 randuri)", ""), 0, "#D2112", pl, [PROPRIU]), "neconcludent")
-        self.assertEqual(W.analizeaza_citire("ABORT_TAB_OCUPAT (x)", 4, "#D2112", pl, [PROPRIU]), "tab")
+    def test_analiza_citirii(self):
+        pl = W.iso(T("2026-12-21 08:06")); P = [PROPRIU, W.EXPEDITOR_EU]
+        txt = "#D2112 Rezumat test\n1) punct unu"
+        az = lambda corp: W.analizeaza_citire(corp, 0, "#D2112", txt, pl, P)
+        baza = "ANTET_OK: numar in antet\nCHAT: x\n[21.12.2026 07:00] Owner Test: alt mesaj\n[20.12.2025 08:06] Asistent Test: #D2112 de anul trecut\n"
+        self.assertEqual(az(baza + "CITIT_OK (2 randuri)"), "absent")                                   # cod de anul trecut: sub prag
+        gasit = baza + "[21.12.2026 08:06] Asistent Test: #D2112 Rezumat test\n1) punct unu\nCITIT_OK (3 randuri)"
+        self.assertEqual(az(gasit), "gasit")                                                            # text pe doua randuri, lipit
+        self.assertEqual(az(gasit.replace("[21.12.2026 08:06]", "[08:06, 21/12/2026]")), "gasit")       # forma bruta, separator /
+        self.assertEqual(az(gasit.replace("punct unu", "punct unu (retrimis)")), "gasit")
+        # citatul owner-ului: codul apare dupa prag, dar nu intr-un mesaj propriu -> NU absent, NU gasit
+        self.assertEqual(az(baza + "[21.12.2026 08:07] Owner Test: #D2112 Rezumat test (citat) ok\nCITIT_OK"), "neconcludent")
+        # mesaj PROPRIU care doar citeaza / discuta codul (alt text) -> neconcludent, nu gasit (Jakarinos r1 P1)
+        self.assertEqual(az(baza + "[21.12.2026 08:30] Asistent Test: #D2112 Rezumat test 1) punct unu - am corectat\nCITIT_OK"), "neconcludent")
+        self.assertEqual(az(baza + "[21.12.2026 08:30] Asistent Test: vezi #D2112\nCITIT_OK"), "neconcludent")
+        self.assertEqual(az(baza + "[08:30] Asistent Test: #D2112 Rezumat test\nCITIT_OK"), "neconcludent")   # fara data
+        self.assertEqual(az(gasit.replace("#D2112 R", "#D2112b R")), "absent")                          # alt cod (sufix)
+        self.assertEqual(W.analizeaza_citire(gasit, 1, "#D2112", txt, pl, P), "neconcludent")
+        self.assertEqual(az(gasit.replace("CITIT_OK (3 randuri)", "")), "neconcludent")
+        self.assertEqual(az("CHAT: x\n[21.12.2026 08:20] Owner Test: alt mesaj\nCITIT_OK"), "neconcludent")   # fara acoperire (nimic sub prag)
+        self.assertEqual(W.analizeaza_citire("ABORT_TAB_OCUPAT (x)", 4, "#D2112", txt, pl, P), "tab")
+        lung = "#D2112 " + "Rezumat foarte lung cu multe puncte de verificat. " * 5
+        trunchiat = baza + "[21.12.2026 08:06] Asistent Test: " + W.norm_spatii(lung)[:90] + "… Citește mai mult\nCITIT_OK"
+        self.assertEqual(W.analizeaza_citire(trunchiat, 0, "#D2112", lung, pl, P), "gasit")              # prefix trunchiat de WhatsApp
+        self.assertEqual(W.analizeaza_citire(trunchiat.replace("Rezumat foarte", "Alt rezumat"), 0, "#D2112", lung, pl, P), "neconcludent")
 
     def test_semn_rosu_fara_verificare_fara_retrimitere(self):
         self.conv_adauga("2026-12-21 07:40", "Owner Test", "vechi")
@@ -434,6 +490,57 @@ class TestExecutor(Baza):
         row = self.rand(a["id"]); self.assertEqual((row["stare"], row["rezultat"]), ("trimis", "SENT_OK"))
         self.assertEqual(len(self.apeluri("send")), 1); self.assertEqual(self.apeluri("citeste"), [])
 
+    def test_executor_mort_intre_pornire_si_pid(self):
+        """Jakarinos r1 P0: executorul moare DUPA Popen, INAINTE de salvarea pid-ului. Unealta orfana poate inca apasa Enter: randul NU se atinge
+        (nicio verificare, nicio retrimitere) pana la lansare + termenul intern al uneltei + marja; apoi decide codul ei din fisier."""
+        self.config(retrimitere_automata=True)
+        self.conv_adauga("2026-12-21 07:40", "Owner Test", "vechi")
+        a = self.adauga()
+        self.scenariu("send", [{"cod": "SENT_OK", "rc": 0, "enter": True, "dormi": 4}])
+        p = self.ruleaza_proces("2026-12-21 08:06", "dupa_popen_inainte_de_pid")
+        self.assertEqual(p.returncode, 9)
+        row = self.rand(a["id"]); self.assertEqual((row["stare"], row["pas"], row["copil_pid"]), ("in_curs", "lansat", None))
+        self.ruleaza("2026-12-21 08:07")                                             # unealta poate fi inca vie: nimic atins
+        self.assertEqual(self.rand(a["id"])["stare"], "in_curs")
+        self.asteapta_mort(self.asteapta_apel())
+        self.ruleaza("2026-12-21 08:11")                                             # 08:06 + 30 s + 300 s nu a trecut: tot nimic (pid necunoscut)
+        self.assertEqual(self.rand(a["id"])["stare"], "in_curs"); self.assertEqual(self.apeluri("citeste"), [])
+        self.ruleaza("2026-12-21 08:12")                                             # dupa limita: codul din fisier
+        self.assertEqual((self.rand(a["id"])["stare"], self.rand(a["id"])["rezultat"]), ("trimis", "SENT_OK"))
+        self.assertEqual(len(self.apeluri("send")), 1)
+
+    def test_fereastra_uneltei_noapte_si_expirare(self):
+        """Jakarinos r1 P0: unealta poate apasa Enter pana la termenul ei intern: lansarea cere ca TOATA fereastra sa fie zi si inaintea expirarii."""
+        self.config(termen_trimitere_s=300)
+        a = self.adauga(tip="mesaj", text="seara", ora_tinta="2026-12-21 21:00", expira="2026-12-22 21:00")
+        self.ruleaza("2026-12-21 21:56")                                             # 21:56 + 6 min = dupa 22:00
+        self.assertEqual(self.apeluri("send"), []); self.assertEqual(self.rand(a["id"])["stare"], "de_trimis")
+        self.ruleaza("2026-12-22 07:00")
+        self.assertEqual(self.rand(a["id"])["stare"], "trimis")
+        b = self.adauga()                                                            # rezumatul expira la 11:00
+        self.ruleaza("2026-12-21 10:56")                                             # 10:56 + 6 min > 11:00: nu se lanseaza
+        self.assertEqual(self.rand(b["id"])["stare"], "de_trimis"); self.assertEqual(len(self.apeluri("send")), 1)
+        self.ruleaza("2026-12-21 11:00")
+        self.assertEqual((self.rand(b["id"])["stare"], self.rand(b["id"])["rezultat"]), ("esuat", "EXPIRAT"))
+
+    def test_oprit_in_timpul_trecerii(self):
+        a = self.adauga(tip="mesaj", text="a"); b = self.adauga(tip="mesaj", text="b", id_programare="b")
+        self.scenariu("send", [{"cod": "SENT_OK", "rc": 0, "enter": True, "pune_oprit": os.path.join(self.cfg.dosar, "OPRIT")}])
+        self.ruleaza("2026-12-21 08:06")
+        self.assertEqual(len(self.apeluri("send")), 1)                               # al doilea nu mai pleaca dupa OPRIT
+        self.assertEqual((self.rand(a["id"])["stare"], self.rand(b["id"])["stare"]), ("trimis", "de_trimis"))
+        with self.assertRaises(W.Refuz) as e: self.adauga(tip="mesaj", text="c", id_programare="c")
+        self.assertEqual(e.exception.cod, "REFUZ_OPRIT")
+
+    def test_uscat_si_productie_cozi_separate(self):
+        with self.assertRaises(W.EroareConfig): self.config(mod="uscat")             # dosarul "coada" nu e de proba
+        with self.assertRaises(W.EroareConfig): self.config(mod="productie", dosar_coada=os.path.join(self.d, "coada_proba"))
+        self.uscat()
+
+    def test_token_refuz_noapte(self):
+        self.assertEqual(W.clasifica_trimitere("REFUZ_NOAPTE: intre 22:00 si 07:00 nu se trimit mesaje", 3, False), ("tab", True))
+        self.assertTrue(W._token("ABORT_TAB_OCUPAT (x)", "ABORT_TAB_OCUPAT")); self.assertFalse(W._token("ABORT_TAB_OCUPATX", "ABORT_TAB_OCUPAT"))
+
     def test_executor_si_unealta_moarte_dupa_enter(self):
         self.conv_adauga("2026-12-21 07:40", "Owner Test", "vechi")
         a = self.adauga()
@@ -459,8 +566,9 @@ class TestExecutor(Baza):
         self.conv_adauga("2026-12-21 08:00", PROPRIU, self.rand(c["id"])["text"])
         self.ruleaza("2026-12-21 08:20")
         self.assertEqual(self.rand(a["id"])["stare"], "trimis")                      # revendicat, nelansat: trimis acum
-        rb = self.rand(b["id"]); self.assertEqual((rb["stare"], rb["retrimis"]), ("trimis", 1))   # incert -> absent dovedit -> o retrimitere
-        self.assertTrue([x for x in self.apeluri("send") if x["text"].startswith(rb["cod"] + " ")][0]["text"].endswith("\n(retrimis)"))
+        rb = self.rand(b["id"])                                                      # lansat fara rezultat -> incert -> absent -> fara retrimitere
+        self.assertEqual((rb["stare"], rb["retrimis"], rb["rezultat"]), ("incert", 0, "ABSENT_FARA_RETRIMITERE_AUTOMATA"))
+        self.assertEqual([x for x in self.apeluri("send") if x["text"].startswith(rb["cod"] + " ")], [])
         self.assertEqual(self.rand(c["id"])["stare"], "trimis")                      # verificarea reluata: gasit
         db = sqlite3.connect(os.path.join(self.cfg.dosar, "coada.sqlite"))
         ev = [x[0] for x in db.execute("SELECT eveniment FROM jurnal WHERE mesaj_id = ?", (b["id"],))]; db.close()
@@ -472,8 +580,8 @@ class TestExecutor(Baza):
         f = open(os.path.join(self.cfg.dosar, "executor.lock"), "a+b"); f.seek(0); msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
         try: self.assertEqual(self.ruleaza("2026-12-21 08:06")["rezultat"], "OCUPAT")
         finally: f.seek(0); msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1); f.close()
-        open(os.path.join(self.cfg.dosar, "OPRIT"), "w").close()
         self.adauga()
+        open(os.path.join(self.cfg.dosar, "OPRIT"), "w").close()
         self.assertEqual(self.ruleaza("2026-12-21 08:06")["rezultat"], "OPRIT"); self.assertEqual(self.apeluri(), [])
 
     def test_acum_interzis_in_productie(self):
@@ -522,6 +630,36 @@ class TestVerificariPaznic(Baza):
         self.assertIn("2026-12-21_rezumat_neplecat.json", self.mailuri())
         m = json.loads(citeste_b(os.path.join(self.cfg.dosar, "mail_de_trimis", "2026-12-21_rezumat_neplecat.json")))
         self.assertEqual(m["catre"], "owner"); self.assertNotIn(OWNER, json.dumps(m))
+
+    def test_0815_rezumat_intarziat_inlocuit_si_adaugare_tarzie_refuzata(self):
+        """Jakarinos r1 P1: la 08:15 rezerva si rezumatul nu pot pleca amandoua: cel netrimis devine esuat (INLOCUIT_DE_REZERVA), iar un rezumat pus
+        DUPA decizie e refuzat (aceeasi tranzactie BEGIN IMMEDIATE serializeaza decizia cu `adauga`)."""
+        self.config(verificare_0815=True)
+        a = self.adauga(ora_tinta="2026-12-21 08:10")
+        self.scenariu("send", [{"cod": "ABORT_TAB_OCUPAT (x)", "rc": 4}] * 3)         # 08:10 si 08:15: tab-ul ocupat
+        self.ruleaza("2026-12-21 08:10")
+        self.assertEqual(self.rand(a["id"])["stare"], "de_trimis")
+        self.ruleaza("2026-12-21 08:15")
+        self.assertEqual((self.rand(a["id"])["stare"], self.rand(a["id"])["rezultat"]), ("esuat", "INLOCUIT_DE_REZERVA"))
+        self.ruleaza("2026-12-21 08:20"); self.ruleaza("2026-12-21 08:25")
+        texte = [x["text"] for x in self.apeluri("send")]
+        self.assertIn(W.TEXT_REZUMAT_NEPLECAT, texte[-1])                            # rezerva a plecat (08:20)
+        cod_rez = self.rand(a["id"])["cod"]
+        self.assertEqual(sum(t.startswith(cod_rez + " ") for t in texte), 2)          # rezumatul: doar cele 2 incercari cu tab ocupat, nimic dupa 08:15
+        self.assertEqual(len(texte), 4)
+        self.assertFalse(self.adauga(data="2026-12-22", acum="2026-12-22 06:00")["existent"])   # rezumatul altei zile: permis
+
+    def test_0815_rezumat_pus_dupa_rezerva_refuzat(self):
+        self.config(verificare_0815=True)
+        self.ruleaza("2026-12-21 08:15")                                             # rezumatul lipsea: rezerva
+        with self.assertRaises(W.Refuz) as e: self.adauga(acum="2026-12-21 08:16")
+        self.assertEqual(e.exception.cod, "REFUZ_REZERVA_TRIMISA")
+        self.assertEqual(len(self.apeluri("send")), 1)
+
+    def test_0815_rezumat_simulat_nu_conteaza(self):
+        self.config(verificare_0815=True)
+        a = self.adauga(); self.sql("UPDATE mesaje SET stare = 'trimis', simulat = 1 WHERE id = ?", (a["id"],))
+        self.assertEqual(self.ruleaza("2026-12-21 08:15")["verificare_0815"], "rezerva")
 
     def test_0730_sonda_ok_si_qr(self):
         self.config(verificare_0730=True)
@@ -605,6 +743,22 @@ class TestReguli(unittest.TestCase):
             self.assertEqual(W.norm_numar(n), J.norm_numar(n), n)
         for naiv in (datetime.datetime(2026, 3, 29, 3, 30), datetime.datetime(2026, 10, 25, 3, 30), datetime.datetime(2026, 12, 21, 8, 6)):
             self.assertEqual(W.local_spre_utc(naiv), J.moment_local_spre_aware(naiv))
+
+    def test_rescrierea_ca_wa_send(self):
+        """Textul din coada = textul tastat de wa_send (rescrierea listelor / numerotarilor, idempotenta). Paritatea cu wa_send.py de pe server
+        (liniile `msg = re.sub(...)` executate pe aceleasi exemple) ruleaza doar unde fisierul exista."""
+        ex = ["- a\n* b\n  - c", "1. unu\n2. doi\n 10. zece", "text 1. nu la inceput", "• deja\n3) deja", "-fara spatiu\n1.fara spatiu"]
+        for t in ex:
+            o = W.transforma_ca_wa_send(t); self.assertEqual(W.transforma_ca_wa_send(o), o)
+        self.assertEqual(W.transforma_ca_wa_send("- a\n1. b"), chr(0x2022) + " a\n1) b")
+        cale = r"C:\Users\Gazpet-Ai\claude-tasks\wa\wa_send.py"
+        if not os.path.exists(cale): self.skipTest("wa_send.py nu e pe aceasta masina")
+        with open(cale, encoding="utf-8") as f: linii = [l.split("#")[0].strip() for l in f if l.startswith('msg = re.sub(r"(?m)^')]
+        self.assertEqual(len(linii), 2)
+        for t in ex:
+            ns = {"re": __import__("re"), "msg": t.strip()}
+            for l in linii: exec(l, ns)
+            self.assertEqual(ns["msg"], W.transforma_ca_wa_send(t), t)
 
     def test_sonda_clasifica(self):
         self.assertEqual(S.clasifica(1, {"bara": True, "qr": False, "aplicatie": True}), ("SONDA_OK", 0))

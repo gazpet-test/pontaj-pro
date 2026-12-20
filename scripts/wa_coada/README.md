@@ -9,13 +9,13 @@ Nimic de aici nu modifică `wa_send.py`, `wa_citeste.py` sau `wa_lacat.py`: exec
 ## Fișiere
 | Fișier | Ce face |
 |---|---|
-| `wa_coada.py` | coada (SQLite), API-ul (`adauga`, `listeaza`, `stare`, `heartbeat`, `proba`) și executorul (`ruleaza`) |
+| `wa_coada.py` | coada (SQLite), API-ul (`adauga`, `listeaza`, `stare`, `heartbeat`, `proba`, `arhiveaza`) și executorul (`ruleaza`) |
 | `wa_coada_executor.py` | punctul de intrare pentru Task Scheduler (fără argumente; citește `wa_coada_config.json` de lângă el) |
 | `wa_coada_sonda.py` | sonda tab-ului WhatsApp pentru verificarea de la 07:30 (fără trimitere, fără navigare, fără clic); se instalează lângă `wa_send.py` |
 | `wa_coada_config.exemplu.json` | forma configurării; copia reală stă DOAR pe server (numărul owner-ului nu intră în repo) |
 | `dezinstaleaza.ps1` | oprirea și dezinstalarea (OPRIT, task dezactivat / șters, arhiva cozii) |
-| `test_wa_coada.py` | 44 de teste, fără WhatsApp / Edge / rețea: unelte false + conversație simulată + număr fals |
-| `mutanti_wa_coada.py` | 20 de mutanți (fiecare gardă scoasă pe rând trebuie să pice suita) |
+| `test_wa_coada.py` | 55 de teste, fără WhatsApp / Edge / rețea: unelte false (ieșirea `wa_citeste` în forma reală) + conversație simulată + număr fals |
+| `mutanti_wa_coada.py` | 33 de mutanți (fiecare gardă scoasă pe rând trebuie să pice suita) |
 
 Teste (doar Windows: procese, `msvcrt`): `python -X utf8 scripts/wa_coada/test_wa_coada.py` și `python -X utf8 scripts/wa_coada/mutanti_wa_coada.py`.
 
@@ -23,7 +23,8 @@ Teste (doar Windows: procese, `msvcrt`): `python -X utf8 scripts/wa_coada/test_w
 `dosar_coada\coada.sqlite`, tabelul `mesaje`:
 - **cheie unică** `data|tip|destinatar|id_programare` (rezumatul: unul pe zi, fără id; reamintirile cer `--id-programare`);
 - **textul exact** care pleacă, cu un **cod scurt** pus la început (`#D2112` = rezumatul din 21.12; `R` reamintire, `A` alertă, `M` mesaj;
-  sufix `b`, `c`… la mai multe pe zi). Codul lămurește fără AI o trimitere incertă: se caută în conversație;
+  sufix `b`, `c`… la mai multe pe zi). Textul se păstrează DEJA rescris ca în `wa_send.py` (`- x` → `• x`, `1. x` → `1) x`), deci ce e în coadă = ce
+  se tastează (paritatea e testată cu `wa_send.py` de pe server). Codul lămurește fără AI o trimitere incertă: se caută în conversație;
 - `ora_tinta`, `expira_la` (rezumatul: 11:00; altfel 22:00 în ziua orei țintă), `stare` = `de_trimis` / `in_curs` / `trimis` / `esuat` / `incert`,
   `incercari`, `verificari`, `retrimis`, `executie_id`, termenul revendicării, procesul uneltei, jurnalul (`jurnal`, fără text).
 
@@ -34,7 +35,11 @@ python -I -X utf8 wa_coada.py adauga --config <cfg> --tip reamintire --data 2026
 python -I -X utf8 wa_coada.py listeaza --config <cfg> [--data 2026-12-21] [--stare incert] [--cu-text]
 python -I -X utf8 wa_coada.py stare --config <cfg> --cod "#D2112"
 python -I -X utf8 wa_coada.py heartbeat --config <cfg>
+python -I -X utf8 wa_coada.py arhiveaza --dosar <dosar_coada> --tinta <arhiva>\coada.sqlite     # copie coerentă (backup SQLite)
+python -I -X utf8 wa_coada.py listeaza --dosar <dosar cu coada.sqlite>                         # citire fără configurare (ex. arhiva)
 ```
+- `ora_tinta` implicită = acum, dar nu înainte de ziua mesajului la 07:00 (un rezumat de mâine pus aseară NU pleacă aseară).
+- Coada oprită (`OPRIT`) = `REFUZ_OPRIT`. Rezumatul unei zile pentru care 08:15 a trimis deja rezerva = `REFUZ_REZERVA_TRIMISA`.
 - **Destinatarul = doar owner-ul**, din configurarea serverului. `--destinatar` cu alt număr (sau grup, sau gol) = `REFUZ_DESTINATAR`, nimic scris.
   Executorul reverifică la fiecare trimitere: un rând alterat în fișier (alt număr, alt text) = `esuat`, nu pleacă.
 - Aceeași cheie + același text = rândul existent (idempotent); aceeași cheie + alt text = `REFUZ_CHEIE_ALT_TEXT`.
@@ -43,17 +48,25 @@ python -I -X utf8 wa_coada.py heartbeat --config <cfg>
 ## Executorul (o trecere la 5 minute)
 În ordine: `OPRIT` în dosarul cozii → iese; altă trecere în lucru → iese; **22:00–07:00 ora României → iese** (nimic trimis, nimic anunțat); apoi:
 1. **Reconcilierea** rândurilor `in_curs` ale unei treceri moarte (proces dovedit mort sau termen expirat):
-   revendicat, nelansat → `de_trimis` (nimic n-a putut pleca); lansat → dacă unealta trăiește, nu se atinge; dacă a terminat, codul ei din fișierul de
-   ieșire decide; fără rezultat → `incert`; verificare întreruptă → `incert`.
+   revendicat, nelansat → `de_trimis` (nimic n-a putut pleca); verificare întreruptă → `incert`; **lansat** → unealta e socotită terminată DOAR dacă
+   procesul ei (pid + ora creării) e dovedit mort SAU au trecut lansarea + termenul ei intern (`WA_TERMEN_INTERN`, gardianul `wa_lacat` o oprește) + 5
+   minute. Până atunci rândul nu se atinge (nici verificare, nici retrimitere) — și când executorul a murit între pornirea uneltei și salvarea pid-ului.
+   Apoi decide codul ei din fișierul `.out`; fără cod → `incert`.
 2. **Expirarea**: `de_trimis` cu `expira_la` trecut → `esuat` (`EXPIRAT`). Expiratele nu pleacă niciodată.
 3. **07:30**, **paznicul** (mai jos).
-4. **Incertele** (cel mult 2 pe trecere): `wa_citeste --phone <owner> --n 60` pe contul asistentului. Codul găsit într-un mesaj PROPRIU, datat după prima
-   lansare → `trimis`. Absent DOVEDIT (citirea acoperă un mesaj de dinaintea primei lansări) → **o singură retrimitere**, cu `(retrimis)` pe ultimul rând,
-   doar dacă nu e expirat; absent și după retrimitere sau expirat → `esuat`. Neconcludent (citire eșuată, fără acoperire) → rămâne `incert`; după 3
-   încercări → „mail”. Semnul roșu (`ABORT_SEND_FAILED`) → fără verificare și fără retrimitere (mesajul e în conversație), direct „mail”.
-   Un citat al codului într-un răspuns al owner-ului NU e dovadă (expeditor străin).
-5. **Trimiterea** scadentelor (cel mult 6 pe trecere): revendicare CAS (`de_trimis` → `in_curs`, id de execuție, termen), reverificarea nopții și a
-   expirării chiar înainte de lansare, apoi `wa_send.py --phone <owner> --msg-file <text exact>` cu `WA_CONT=milmoi`, `WA_LACAT_ROL=automat`
+4. **Incertele** (cel mult 2 pe trecere): `wa_citeste --phone <owner> --n 60 --media` pe contul asistentului (ieșirea `[ZZ.LL.AAAA HH:MM] Exp: text`
+   sau forma brută `[HH:MM, ZZ.LL.AAAA] Exp: text`; rândurile fără antet se lipesc la mesajul precedent). **Găsit** = un mesaj PROPRIU, datat după prima
+   lansare (−1 min), cu textul EXACT trimis (sau prefixul lui trunchiat de WhatsApp, ≥ 60 de caractere) → `trimis`. Codul văzut altfel (citat de
+   owner, mesaj propriu cu alt text, rând fără dată) → neconcludent. **Absent** = citire reușită care acoperă un mesaj de dinaintea lansării și în care
+   codul nu apare deloc — dar WhatsApp Web poate randa incomplet, deci absența NU dovedește că mesajul n-a plecat:
+   - implicit (`retrimitere_automata` lipsă / `false`): **nicio retrimitere**; rândul rămâne `incert`, „mail” către owner;
+   - cu `retrimitere_automata: true` (decizia owner-ului, risc acceptat): absența trebuie văzută pe DOUĂ treceri diferite, mesajul neexpirat (toată
+     fereastra), apoi **o singură** retrimitere cu `(retrimis)` pe ultimul rând; absent și după ea → `incert` + „mail”.
+   Neconcludent → rămâne `incert`; după 3 citiri → „mail”. Semnul roșu (`ABORT_SEND_FAILED`) → fără verificare, fără retrimitere, direct „mail”.
+5. **Trimiterea** scadentelor (cel mult 6 pe trecere): revendicare CAS (`de_trimis` → `in_curs`, id de execuție, termen); chiar înainte de lansare se
+   reverifică `OPRIT` și **fereastra uneltei**: `wa_send` poate apăsa Enter oricând până la termenul lui intern, deci lansarea cere ca TOT intervalul
+   [acum, acum + termen + 60 s] să fie zi (07–22) și înaintea expirării (ex. cu termenul de 300 s: nimic lansat după 21:54, rezumatul nu după 10:54).
+   Apoi `wa_send.py --phone <owner> --msg-file <text exact>` cu `WA_CONT=milmoi`, `WA_LACAT_ROL=automat`, `WA_TERMEN_INTERN=termen_trimitere_s`
    (lacătul tab-ului îl ia `wa_send`; `.wa_manual` = pauză). Rezultatul (ultima linie + codul de ieșire):
    `SENT_OK` → `trimis`; `ABORT_TAB_OCUPAT` / `PAUZA_MANUAL` / `REFUZ_NOAPTE` → `de_trimis`, nu contează, trecerea se oprește; codurile `ABORT_*` din lista
    albă (tipărite de `wa_send` DOAR înainte de Enter) → `de_trimis`, încercarea contează (4 → `esuat`); **orice altceva** (`SENT_PENDING`,
@@ -61,7 +74,8 @@ python -I -X utf8 wa_coada.py heartbeat --config <cfg>
 6. **08:15** (mai jos) și trimiterea mesajului de rezervă.
 
 Unealta pornită NU e legată de executor (nu e într-un job „kill on close”): dacă executorul moare, `wa_send` își termină treaba și își eliberează
-singură lacătul; rezultatul ei rămâne în fișierul `.out` și e citit la reconciliere.
+singură lacătul; rezultatul ei rămâne în fișierul `.out` și e citit la reconciliere. `OPRIT` oprește lansările următoare (și în trecerea în curs), NU o
+unealtă deja pornită: `dezinstaleaza.ps1` așteaptă și uneltele.
 
 ## 07:30 — verificarea fără trimitere
 `wa_coada_sonda.py` (lângă `wa_send.py`): ia lacătul tab-ului (rol automat), se conectează la Edge-ul asistentului, citește doar prezența barei laterale
@@ -69,10 +83,12 @@ singură lacătul; rezultatul ei rămâne în fișierul `.out` și e citit la re
 (**doar se anunță, nu se sparge**; decizia B rămâne). Tab ocupat → se reîncearcă (până la 4 treceri). Problemă → „mail” (WhatsApp-ul poate fi chiar el problema).
 
 ## 08:15 — rezumatul zilei (`verificare_0815`, pornit DOAR după ce coordonatoarea pune rezumatul în coadă)
-- rezumatul `trimis` → nimic;
+Decizia, mesajul de rezervă și înlocuirea rezumatului se scriu într-o SINGURĂ tranzacție (`BEGIN IMMEDIATE`), serializată cu `adauga`:
+- rezumatul `trimis` (și nesimulat) → nimic;
 - `in_curs` / `incert` → **fără** mesaj de rezervă pe WhatsApp (ar putea dubla); „mail”: stare necunoscută;
-- lipsă / `de_trimis` / `esuat` → mesajul fix pe WhatsApp: `#A2112 Rezumatul de azi nu a plecat; verifica mailul.` (o dată pe zi);
-  dacă nici el nu pleacă (esuat, incert sau încă netrimis la 08:30) → „mail”.
+- lipsă / `de_trimis` / `esuat` / simulat → mesajul fix pe WhatsApp: `#A2112 Rezumatul de azi nu a plecat; verifica mailul.` (o dată pe zi);
+  un rezumat încă `de_trimis` devine `esuat` (`INLOCUIT_DE_REZERVA`) și nu mai pleacă; un rezumat pus după decizie e refuzat (`REFUZ_REZERVA_TRIMISA`):
+  owner-ul nu primește și „n-a plecat”, și rezumatul. Dacă nici rezerva nu pleacă (esuat, incert sau încă netrimisă la 08:30) → „mail”.
 Rezumatul trebuie pus cu `ora_tinta` ≤ 08:10, altfel 08:15 îl vede „netrimis” încă.
 
 ## Paznicul (fiecare trecere, 07:00–22:00; cel mult un anunț pe problemă pe zi)
@@ -99,14 +115,18 @@ Recomandare: **A** (independentă de server), cu B ca rezervă dacă owner-ul ac
 ## Instalarea (după review + merge; o face coordonatoarea, nu o sesiune de cod)
 1. **Dosarul de instalare** `C:\ProgramData\Gazpet\wa-coada\`, creat ca administrator, cu ACL fără moștenire (doar contul serverului, SYSTEM,
    Administrators), ca la `wa-colector`. În el: `wa_coada.py` și `wa_coada_executor.py` copiate byte cu byte dintr-o clonă cu `core.autocrlf=false`
-   pe commit-ul din `main`, plus `wa_coada_config.json` (din exemplu, cu numărul owner-ului și `expeditor_propriu` reale, `mod` = `uscat` la început).
+   pe commit-ul din `main`, plus `wa_coada_config.json` (din exemplu, cu numărul owner-ului și `expeditor_propriu` reale).
    Configurarea NU stă în `paw-data` (dosar public pe server): cine o poate scrie poate schimba destinatarul.
+   **Proba și producția au cozi separate**: `mod` = `uscat` cere un `dosar_coada` al cărui nume conține `proba` (ex. `...\wa_coada_proba`), iar
+   `productie` îl refuză — o probă nu poate marca „trimis” un mesaj real.
 2. `wa_coada_sonda.py` lângă `wa_send.py` (`C:\Users\Gazpet-Ai\claude-tasks\wa\`), byte cu byte din aceeași clonă. Nimic altceva nu se schimbă acolo.
-3. **Proba**: `"C:\Program Files\Python313\python.exe" -I -X utf8 C:\ProgramData\Gazpet\wa-coada\wa_coada.py proba --config C:\ProgramData\Gazpet\wa-coada\wa_coada_config.json`
-   → `ok: true`. Apoi `expeditor_propriu`: o citire manuală `WA_CONT=milmoi python -I -X utf8 wa_citeste.py --phone <owner> --n 5` arată numele cu care
-   apar mesajele proprii (`[ZZ.LL.AAAA HH:MM] <nume>: …`).
-4. **Proba uscată pe tab-ul real** (`mod` = `uscat`): `adauga` un mesaj de test către owner, apoi `ruleaza` → `wa_send --dry-run` pune textul în casetă
-   și îl șterge, rândul devine `trimis` cu `simulat = 1`. Nimic nu pleacă. Sonda: `WA_CONT=milmoi python -I -X utf8 wa_coada_sonda.py` → `SONDA_OK`.
+3. **Proba** (PowerShell): `& 'C:\Program Files\Python313\python.exe' -I -X utf8 C:\ProgramData\Gazpet\wa-coada\wa_coada.py proba --config C:\ProgramData\Gazpet\wa-coada\wa_coada_config.json`
+   → `ok: true`. Apoi `expeditor_propriu`: o citire manuală arată numele cu care apar mesajele proprii (`[ZZ.LL.AAAA HH:MM] <nume>: …`):
+   PowerShell: `$env:WA_CONT='milmoi'; python -I -X utf8 wa_citeste.py --phone <owner> --n 5; Remove-Item Env:WA_CONT`
+   (Git Bash: `WA_CONT=milmoi python -I -X utf8 wa_citeste.py --phone <owner> --n 5`).
+4. **Proba uscată pe tab-ul real** (o configurare separată, `mod` = `uscat`, `dosar_coada` de probă): `adauga` un mesaj de test către owner, apoi
+   `ruleaza` → `wa_send --dry-run` pune textul în casetă și îl șterge, rândul devine `trimis` cu `simulat = 1`. Nimic nu pleacă. Sonda, PowerShell:
+   `$env:WA_CONT='milmoi'; python -I -X utf8 wa_coada_sonda.py; Remove-Item Env:WA_CONT` → `SONDA_OK`.
 5. **Task Scheduler**: `bash scripts/server/task_nou.sh "WA coada (Gazpet)" C:/ProgramData/Gazpet/wa-coada/wa_coada_executor.py 5`
    (task la 5 minute, toată ziua; executorul iese singur 22:00–07:00; `schtasks` creează task-ul pe contul curent, „doar când utilizatorul e logat”,
    cu instanța nouă ignorată cât rulează cea veche). **Contul Windows** = cel care ține Edge-ul cu WhatsApp (`Gazpet-Ai`): executorul trebuie să ruleze
@@ -114,14 +134,19 @@ Recomandare: **A** (independentă de server), cu B ca rezervă dacă owner-ul ac
 6. **Edge la logare**: o scurtătură către `C:\Users\Gazpet-Ai\claude-tasks\wa\milmoi\edge_milmoi.cmd` în
    `shell:startup` al contului `Gazpet-Ai` (sau un task „La logare” care o rulează). După o repornire (Windows Update) nimeni nu e logat → nimic nu
    rulează până la logare: fie autologon pe contul serverului (decizia owner-ului; risc de securitate fizică), fie verificarea din cloud (felia 2).
-7. Trecerea pe `mod` = `productie` + `verificare_0815` = `true` **în aceeași zi** în care coordonatoarea pune rezumatul în coadă și își scoate cron-ul
-   de 08:06 (un singur expeditor; altfel vin două rezumate).
+7. Configurarea de producție (`mod` = `productie`, alt `dosar_coada`) + `verificare_0815` = `true` **în aceeași zi** în care coordonatoarea pune
+   rezumatul în coadă și își scoate cron-ul de 08:06 (un singur expeditor; altfel vin două rezumate). `retrimitere_automata` rămâne `false` până la
+   decizia owner-ului (mai jos).
 Oprire de urgență: fișierul `OPRIT` în `dosar_coada`. Dezinstalarea: `dezinstaleaza.ps1 -DosarInstalare … -DosarCoada … [-StergeTask]`.
 
 ## Riscuri rămase (de știut înainte de „da”)
 - „trimis” = confirmarea văzută de `wa_send` (bifa) sau codul găsit în conversația asistentului; nu dovedește că owner-ul l-a citit. Un mesaj găsit
   în conversație dar rămas cu ceas (fără rețea) e considerat trimis.
-- Retrimiterea după „absent dovedit” poate dubla mesajul doar dacă WhatsApp Web arată conversația incomplet; de aceea e cel mult una, marcată `(retrimis)`.
+- **Decizie a owner-ului: retrimiterea automată a unui incert** (`retrimitere_automata`). Implicit OPRITĂ: un incert absent din conversație rămâne
+  incert și owner-ul e anunțat (Jakarinos r1: absența din fereastra randată de WhatsApp Web nu e o dovadă). Pornită: două citiri absente, pe treceri
+  diferite, apoi cel mult o retrimitere marcată `(retrimis)` — poate dubla mesajul dacă WhatsApp Web a arătat conversația incomplet.
+- La reconcilierea după moartea executorului, codul de ieșire al uneltei nu se mai știe: decide doar ultima linie din `.out` (lista albă de coduri).
+- `OPRIT` nu oprește o unealtă deja pornită (o trimitere în curs se termină); oprește tot ce ar urma.
 - Coada stă pe disc local: dacă serverul e oprit / nimeni nu e logat, nu pleacă nimic și nu se anunță nimic (pentru asta: felia 2, din cloud).
 - Perimetrul dosarului de instalare nu e verificat la fiecare pornire (spre deosebire de lansatorul colectorului): protecția e ACL-ul dosarului.
 - `dezinstaleaza.ps1` și sonda pe tab-ul real NU au fost rulate de sesiunea de cod (fără acces la producție); le probează coordonatoarea la instalare.

@@ -1,33 +1,55 @@
 # Mutantii cozii WhatsApp: fiecare garda scoasa pe rand (pe o COPIE temporara a dosarului) trebuie sa faca suita sa pice.
 #   python -X utf8 scripts/wa_coada/mutanti_wa_coada.py        -> cod 0 = martorul trece si toti mutantii sunt prinsi
-# Fiecare mutant = o inlocuire de text care trebuie sa apara EXACT o data (altfel mutantul e invalid si runner-ul pica).
+# Un mutant = una sau mai multe inlocuiri de text (o garda dublata se scoate de peste tot); fiecare text trebuie sa apara EXACT o data, altfel mutantul
+# e invalid si runner-ul pica.
 import os, sys, shutil, tempfile, subprocess
 
 AICI = os.path.dirname(os.path.abspath(__file__))
 FISIER = "wa_coada.py"
 MUTANTI = [
-    ("adauga fara garda de destinatar", 'if dest != cfg.owner: raise Refuz("REFUZ_DESTINATAR"', 'if False: raise Refuz("REFUZ_DESTINATAR"'),
-    ("executor fara garda de destinatar pe rand", 'if r["destinatar"] != self.cfg.owner:\n                self._upd(r["id"], {"stare": "esuat", "rezultat": "REFUZ_DESTINATAR"}',
-     'if False:\n                self._upd(r["id"], {"stare": "esuat", "rezultat": "REFUZ_DESTINATAR"}'),
-    ("executor fara garda de text alterat", 'if sha(r["text"]) != r["text_sha"] or', 'if False and sha(r["text"]) != r["text_sha"] or'),
-    ("absent fara acoperire", 'return "absent" if acoperit else "neconcludent"', 'return "absent"'),
-    ("gasit si din mesajele owner-ului (citat)", 'if exp is not None and rx.search(rest[len(exp) + 1:]): gasit = True', 'if rx.search(rest): gasit = True'),
-    ("gasit fara prag de timp (cod vechi)", 'if moment < prag: acoperit = True; continue', 'if moment < prag: acoperit = True'),
-    ("retrimitere nelimitata", 'if r["retrimis"] == 0 and not expirat', 'if not expirat'),
-    ("retrimitere si dupa expirare", 'if r["retrimis"] == 0 and not expirat and', 'if r["retrimis"] == 0 and'),
-    ("semn rosu verificat ca oricare incert", 'if r["rezultat"] and _token(r["rezultat"], "ABORT_SEND_FAILED"):', 'if False:'),
-    ("revendicat abandonat devine incert", '"revendicare_abandonata", exec_mort=exec_mort)', '"revendicare_abandonata", exec_mort=exec_mort) if False else self._upd(r["id"], {"stare": "incert", "pas": None, "executie_id": None, "termen_revendicare": None}, cond, par)'),
-    ("unealta vie tratata ca moarta", 'if st == "viu" or (st == "necunoscut" and not foarte_vechi):', 'if False:'),
-    ("SENT_OK fara codul de iesire", 'return ("trimis", False) if (rc == 0 and not uscat) else ("incert", False)', 'return ("trimis", False)'),
-    ("cod necunoscut tratat ca esec inainte de Enter", '    return ("incert", False)\n\n\nRE_LINIE_CITITA', '    return ("inainte", False)\n\n\nRE_LINIE_CITITA'),
-    ("tab ocupat numarat ca incercare", 'self._upd(r["id"], {**baza, "stare": "de_trimis"}, cond, par, "tab_ocupat", cod=tok)',
-     'self._upd(r["id"], {**baza, "stare": "de_trimis", "incercari": r["incercari"] + 1}, cond, par, "tab_ocupat", cod=tok)'),
-    ("expirate nemarcate", "WHERE stare = 'de_trimis' AND expira_la <= ?", "WHERE stare = 'de_trimis' AND 0 AND expira_la <= ?"),
-    ("regula noptii stricata", "    h = ora_locala(dt).hour\n    return h >= 22 or h < 7", "    h = ora_locala(dt).hour\n    return False"),
-    ("08:15 incert trimite rezerva pe WhatsApp", 'if st in ("in_curs", "incert"):', 'if False:'),
-    ("anunt de doua ori pe zi", 'if ex is not None:\n            if ex["text_baza_sha"]', 'if False:\n            if ex["text_baza_sha"]'),
-    ("lacat vechi neanuntat", 'if self.acum() - la > datetime.timedelta(minutes=self.cfg.lacat_max_minute): return "LACAT_VECHI"', 'pass'),
-    ("mod uscat fara --dry-run", '(["--dry-run"] if self.cfg.mod == "uscat" else [])', '[]'),
+    ("adauga fara garda de destinatar", [('if dest != cfg.owner: raise Refuz("REFUZ_DESTINATAR"', 'if False: raise Refuz("REFUZ_DESTINATAR"')]),
+    ("executor fara garda de destinatar pe rand", [('if r["destinatar"] != self.cfg.owner:\n                self._upd(r["id"], {"stare": "esuat", "rezultat": "REFUZ_DESTINATAR"}',
+                                                   'if False:\n                self._upd(r["id"], {"stare": "esuat", "rezultat": "REFUZ_DESTINATAR"}')]),
+    ("executor fara garda de text alterat", [('if sha(r["text"]) != r["text_sha"] or', 'if False and sha(r["text"]) != r["text_sha"] or')]),
+    ("absent fara acoperire", [('return "absent" if acoperit else "neconcludent"', 'return "absent"')]),
+    ("gasit fara textul exact (mesaj propriu care doar citeaza codul)", [('if _corp_potrivit(m["rest"][len(exp) + 1:], variante): gasit = True',
+                                                                          'if True: gasit = True')]),
+    ("codul vazut la owner / fara data ignorat (absent fals)", [('if exp is None or m["moment"] is None: ambiguu = True; continue',
+                                                                 'if exp is None or m["moment"] is None: continue')]),
+    ("gasit fara prag de timp (cod vechi)", [('if m["moment"] is not None and m["moment"] < prag: acoperit = True; continue',
+                                              'if m["moment"] is not None and m["moment"] < prag: acoperit = True')]),
+    ("retrimitere fara optiunea owner-ului", [('if self.cfg.retrimitere_automata and r["retrimis"] == 0', 'if True and r["retrimis"] == 0')]),
+    ("retrimitere dupa o singura absenta", [('if n_abs < ABSENTE_PENTRU_RETRIMITERE:', 'if False:')]),
+    ("retrimitere nelimitata", [('if self.cfg.retrimitere_automata and r["retrimis"] == 0 and not expirat', 'if self.cfg.retrimitere_automata and not expirat')]),
+    ("retrimitere si dupa expirare", [('r["retrimis"] == 0 and not expirat and r["destinatar"]', 'r["retrimis"] == 0 and r["destinatar"]')]),
+    ("semn rosu verificat ca oricare incert", [('if r["rezultat"] and _token(r["rezultat"], "ABORT_SEND_FAILED"):', 'if False:')]),
+    ("revendicat abandonat devine incert", [('"revendicare_abandonata", exec_mort=exec_mort)',
+                                             '"revendicare_abandonata", exec_mort=exec_mort) if False else self._upd(r["id"], {"stare": "incert", "pas": None, "executie_id": None, "termen_revendicare": None}, cond, par)')]),
+    ("unealta vie tratata ca terminata", [('if st == "viu" or (st != "mort" and a < limita):', 'if False:')]),
+    ("unealta fara pid tratata ca moarta", [('if st == "viu" or (st != "mort" and a < limita):', 'if st == "viu":')]),
+    ("SENT_OK fara codul de iesire", [('return ("trimis", False) if (rc == 0 and not uscat) else ("incert", False)', 'return ("trimis", False)')]),
+    ("cod necunoscut tratat ca esec inainte de Enter", [('    return ("incert", False)\n\n\n# Formele reale', '    return ("inainte", False)\n\n\n# Formele reale')]),
+    ("tab ocupat numarat ca incercare", [('self._upd(r["id"], {**baza, "stare": "de_trimis"}, cond, par, "tab_ocupat", cod=tok)',
+                                          'self._upd(r["id"], {**baza, "stare": "de_trimis", "incercari": r["incercari"] + 1}, cond, par, "tab_ocupat", cod=tok)')]),
+    ("REFUZ_NOAPTE: (doua puncte) necunoscut", [('cod[len(nume)] in " :("', 'cod[len(nume)] in " ("')]),
+    ("expirate nemarcate", [("WHERE stare = 'de_trimis' AND expira_la <= ?", "WHERE stare = 'de_trimis' AND 0 AND expira_la <= ?")]),
+    ("regula noptii stricata", [("    h = ora_locala(dt).hour\n    return h >= 22 or h < 7", "    h = ora_locala(dt).hour\n    return False")]),
+    ("fereastra uneltei ignorata (noapte / expirare dupa lansare)", [
+        ('if e_noapte(fin): return "NOAPTE_APROAPE"', 'pass'),
+        ('(iso(a), iso(fin))).fetchone()', '(iso(a), iso(a))).fetchone()'),
+        ('return not e_noapte(a) and not e_noapte(fin) and fin < din_iso(expira_la)', 'return True')]),
+    ("OPRIT ignorat in timpul trecerii", [('if self._oprit(): return "OPRIT"', 'pass'),
+                                          ('if self._oprit() or not self._fereastra_ok(a, r["expira_la"]):', 'if not self._fereastra_ok(a, r["expira_la"]):')]),
+    ("adauga ignora OPRIT", [('if os.path.exists(os.path.join(cfg.dosar, "OPRIT")): raise Refuz("REFUZ_OPRIT"', 'if False: raise Refuz("REFUZ_OPRIT"')]),
+    ("08:15 incert trimite rezerva pe WhatsApp", [('elif st in ("in_curs", "incert"): decizie = "necunoscut"', 'elif False: decizie = "necunoscut"')]),
+    ("08:15 rezumatul intarziat nu e inlocuit", [('if r is not None and st == "de_trimis":', 'if False:')]),
+    ("rezumat acceptat dupa rezerva", [('if r is not None and r["stare"] == "rezerva":', 'if False:')]),
+    ("08:15 rezumat simulat socotit trimis", [('if st == "trimis" and r["simulat"] == 0: decizie = "ok"', 'if st == "trimis": decizie = "ok"')]),
+    ("anunt de doua ori pe zi", [('if ex is not None:\n        if ex["text_baza_sha"]', 'if False:\n        if ex["text_baza_sha"]')]),
+    ("lacat vechi neanuntat", [('if self.acum() - la > datetime.timedelta(minutes=self.cfg.lacat_max_minute): return "LACAT_VECHI"', 'pass')]),
+    ("mod uscat fara --dry-run", [('(["--dry-run"] if self.cfg.mod == "uscat" else [])', '[]')]),
+    ("uscat pe coada de productie", [('if c.mod == "uscat" and not proba: raise', 'if False: raise')]),
+    ("textul nerescris ca wa_send", [('t = re.sub(r"(?m)^[ \\t]*[-*][ \\t]+", chr(0x2022) + " ", t)', 't = t')]),
 ]
 
 
@@ -52,12 +74,14 @@ def main():
         if ruleaza_suita(m) != 0: print("MARTOR_PICA: suita nu trece pe codul nemodificat"); return 2
         print("martor: OK")
         scapati = 0
-        for i, (nume, vechi, nou) in enumerate(MUTANTI):
+        for i, (nume, inlocuiri) in enumerate(MUTANTI):
             d = os.path.join(rad, f"m{i:02d}", "wa_coada"); copie(d)
             cale = os.path.join(d, FISIER)
             with open(cale, "rb") as f: src = f.read().decode("utf-8")
-            if src.count(vechi) != 1: print(f"MUTANT_INVALID {i:02d} {nume}: textul apare de {src.count(vechi)} ori"); return 2
-            with open(cale, "wb") as f: f.write(src.replace(vechi, nou).encode("utf-8"))
+            for vechi, nou in inlocuiri:
+                if src.count(vechi) != 1: print(f"MUTANT_INVALID {i:02d} {nume}: textul apare de {src.count(vechi)} ori: {vechi[:60]!r}"); return 2
+                src = src.replace(vechi, nou)
+            with open(cale, "wb") as f: f.write(src.encode("utf-8"))
             rc = ruleaza_suita(d)
             print(f"{'PRINS ' if rc != 0 else 'SCAPAT'} {i:02d} {nume}")
             scapati += rc == 0
