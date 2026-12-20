@@ -13,8 +13,12 @@ function Ob($h) { [pscustomobject]$h }
 # Inlocuieste temporar functii (sonde / actiuni) in scope-ul scriptului; le pune la loc dupa corp.
 function CuInlocuiri([hashtable]$Inloc, [scriptblock]$Corp) {
   $vechi = @{}
-  foreach ($k in $Inloc.Keys) { $vechi[$k] = (Get-Item "function:$k").ScriptBlock; Set-Item "function:script:$k" $Inloc[$k] }
-  try { & $Corp } finally { foreach ($k in $vechi.Keys) { Set-Item "function:script:$k" $vechi[$k] } }
+  foreach ($k in $Inloc.Keys) {
+    $f = Get-Item "function:$k" -ErrorAction SilentlyContinue
+    $vechi[$k] = if ($f) { $f.ScriptBlock } else { $null }   # $null = functia nu exista (ex. umbra peste un cmdlet): se sterge la final
+    Set-Item "function:script:$k" $Inloc[$k]
+  }
+  try { & $Corp } finally { foreach ($k in $vechi.Keys) { if ($vechi[$k]) { Set-Item "function:script:$k" $vechi[$k] } else { Remove-Item "function:script:$k" -ErrorAction SilentlyContinue } } }
 }
 
 # ===================================================== A. functii pure =====================================================
@@ -45,6 +49,20 @@ Verifica 'config: profil cu ghilimele refuzat' ((CuMutatie { param($c) (Comp $c 
 Verifica 'config: cale UNC refuzata' ((CuMutatie { param($c) (Comp $c 'nas_z').cale = '\\nas\share' }) -gt 0)
 Verifica 'config: sarcina fara cale completa refuzata' ((CuMutatie { param($c) (Comp $c 'ollama').sarcina = 'Ollama serve' }) -gt 0)
 Verifica 'config: jurnal in afara unei cai .log refuzat' ((CuMutatie { param($c) $c.jurnal = 'C:\Windows\system.ini' }) -gt 0)
+Verifica 'config: WhatsApp cu minim 2 refuzat' ((CuMutatie { param($c) $t = (Comp $c 'edge9334').taburi[0]; $t.minim = 2; $t.maxim = 2 }) -gt 0)
+Verifica 'config: a doua specificatie WhatsApp cu predicat refuzata' ((CuMutatie { param($c) $e = Comp $c 'edge9334'; $e.taburi = @($e.taburi) + (Ob @{ id = 'wa2'; gazda = 'web.whatsapp.com'; cale_prefix = '/x'; url = 'https://web.whatsapp.com/x'; minim = 1; maxim = 1 }) }) -gt 0)
+Verifica 'config: doua specificatii cu cale_prefix "/" refuzate' ((CuMutatie { param($c) $e = Comp $c 'edge9335'; $e.taburi = @((Ob @{ id = 'a1'; gazda = 'claude.ai'; cale_prefix = '/'; url = 'https://claude.ai/code'; minim = 1; maxim = 0 }), (Ob @{ id = 'a2'; gazda = 'claude.ai'; cale_prefix = '/'; url = 'https://claude.ai/code'; minim = 1; maxim = 0 })) }) -gt 0)
+Verifica 'config: cale_contine incluse una in alta refuzate' ((CuMutatie { param($c) $e = Comp $c 'edge9335'; $e.taburi = @((Ob @{ id = 'a1'; gazda = 'claude.ai'; cale_contine = '/code/sesiune1'; url = 'https://claude.ai/code/sesiune1'; minim = 1; maxim = 1 }), (Ob @{ id = 'a2'; gazda = 'claude.ai'; cale_contine = '/code/sesiune12'; url = 'https://claude.ai/code/sesiune12'; minim = 1; maxim = 1 })) }) -gt 0)
+Verifica 'config: doua conversatii distincte acceptate' ((CuMutatie { param($c) $e = Comp $c 'edge9335'; $e.taburi = @((Ob @{ id = 'a1'; gazda = 'claude.ai'; cale_contine = '/code/sesiuneA'; url = 'https://claude.ai/code/sesiuneA'; minim = 1; maxim = 1 }), (Ob @{ id = 'a2'; gazda = 'claude.ai'; cale_contine = '/code/sesiuneB'; url = 'https://claude.ai/code/sesiuneB'; minim = 1; maxim = 1 })) }) -eq 0)
+Verifica 'config: Edge cu WhatsApp fara lacat_wa refuzat' ((CuMutatie { param($c) (Comp $c 'edge9334').PSObject.Properties.Remove('lacat_wa') }) -gt 0)
+Verifica 'config: acelasi profil sub alta forma refuzat' ((CuMutatie { param($c) (Comp $c 'edge9335').profil = 'C:\Users\CONT\.\edge-cdp' }) -gt 0)
+Verifica 'config: prospetime_min invalid refuzat' ((CuMutatie { param($c) (Comp $c 'sarcini_workeri').prospetime_min = 0 }) -gt 0)
+Verifica 'profil canonic: .\ si ..\ si majuscule' ((Test-AcelasiProfil 'C:\Test\.\edge-prof' 'c:\test\x\..\EDGE-PROF\') -and -not (Test-AcelasiProfil 'C:\Test\edge-prof2' 'C:\Test\edge-prof'))
+Verifica 'mutex: aceeasi cheie pentru cai echivalente, Global' (((Get-NumeMutexProfil 'C:\Test\.\edge-prof') -eq (Get-NumeMutexProfil 'c:\test\EDGE-PROF\')) -and (Get-NumeMutexProfil 'C:\a').StartsWith('Global\'))
+Verifica 'cod sarcina: 0x41303 (nerulata) nu e bun' ((-not (Test-CodSarcinaBun 267011)) -and (Test-CodSarcinaNerulata 267011))
+Verifica 'blocare: 0 = BLOCAT, 1 = DEBLOCAT, rest = NECUNOSCUT' ((ConvertTo-StareBlocare 0) -eq 'BLOCAT' -and (ConvertTo-StareBlocare 1) -eq 'DEBLOCAT' -and (ConvertTo-StareBlocare -1) -eq 'NECUNOSCUT' -and (ConvertTo-StareBlocare -2) -eq 'NECUNOSCUT' -and (ConvertTo-StareBlocare 4294967295) -eq 'NECUNOSCUT')
+$sb = Get-StareBlocareSesiune
+Verifica 'blocare: starea sesiunii citita (doar citire)' (@('BLOCAT', 'DEBLOCAT', 'NECUNOSCUT') -contains $sb)
 
 Verifica 'profil fara ghilimele' ((Get-ProfilDinComanda 'msedge.exe --remote-debugging-port=9333 --user-data-dir=C:\Users\X\edge-cdp --no-first-run') -eq 'C:\Users\X\edge-cdp')
 Verifica 'profil cu ghilimele si spatii' ((Get-ProfilDinComanda 'msedge.exe --user-data-dir="C:\Users\X Y\edge cdp\" --x') -eq 'C:\Users\X Y\edge cdp')
@@ -166,18 +184,66 @@ try {
     $r = Get-StareSigura $cO $cfgT @((Ob @{ pid = 9; nume = 'altceva.exe'; comanda = 'x'; sesiune = 1; sesiune_noastra = $true })) (Get-Date)
     Verifica 'B7: port ocupat de alt proces -> LIPSA' ($r.stare -eq 'LIPSA')
   }
-  $cS = Ob @{ id = 'sarct'; tip = 'sarcini'; obligatoriu = $true; nume = @('\A (Test)', '\B (Test)') }
-  CuInlocuiri @{ 'Get-SarciniToate' = { @((Ob @{ TaskPath = '\'; TaskName = 'A (Test)'; State = 'Ready' })) } } {
+  $decl = @((Ob @{ Enabled = $true; EndBoundary = '' }))
+  $script:sarcA = Ob @{ TaskPath = '\'; TaskName = 'A (Test)'; State = 'Ready'; Triggers = $decl }
+  $cS = Ob @{ id = 'sarct'; tip = 'sarcini'; obligatoriu = $true; nume = @('\A (Test)', '\B (Test)'); prospetime_min = 30 }
+  $script:info = Ob @{ LastTaskResult = 0; LastRunTime = (Get-Date).AddMinutes(-5) }
+  $infoFals = { param($t) $script:info }
+  CuInlocuiri @{ 'Get-SarciniToate' = { @($script:sarcA) }; 'Get-InfoSarcina' = $infoFals } {
     $r = Get-StareSigura $cS $cfgT @() (Get-Date)
     Verifica 'B8: sarcina lipsa -> LIPSA' ($r.stare -eq 'LIPSA' -and $r.detaliu -match 'B \(Test\): lipseste')
+    $cS.nume = @('\A (Test)')
+    Verifica 'B8: sarcina buna, rulata acum 5 min -> OK' ((Get-StareSigura $cS $cfgT @() (Get-Date)).stare -eq 'OK')
+    $script:info = Ob @{ LastTaskResult = 0; LastRunTime = (Get-Date).AddMinutes(-90) }
+    Verifica 'B8: ultima rulare mai veche decat prospetimea -> LIPSA' ((Get-StareSigura $cS $cfgT @() (Get-Date)).stare -eq 'LIPSA')
+    $script:info = Ob @{ LastTaskResult = 1; LastRunTime = (Get-Date).AddMinutes(-5) }
+    Verifica 'B8: ultima rulare esuata -> LIPSA' ((Get-StareSigura $cS $cfgT @() (Get-Date)).stare -eq 'LIPSA')
+    $script:info = Ob @{ LastTaskResult = 267011; LastRunTime = $null }
+    Verifica 'B8: nerulata niciodata -> NECUNOSCUT, nu OK' ((Get-StareSigura $cS $cfgT @() (Get-Date)).stare -eq 'NECUNOSCUT')
+    $script:info = Ob @{ LastTaskResult = 0; LastRunTime = (Get-Date).AddMinutes(-5) }
+    $script:sarcA = Ob @{ TaskPath = '\'; TaskName = 'A (Test)'; State = 'Ready'; Triggers = @((Ob @{ Enabled = $false; EndBoundary = '' })) }
+    Verifica 'B8: niciun declansator activ -> LIPSA' ((Get-StareSigura $cS $cfgT @() (Get-Date)).stare -eq 'LIPSA')
+    $script:sarcA = Ob @{ TaskPath = '\'; TaskName = 'A (Test)'; State = 'Ready'; Triggers = @((Ob @{ Enabled = $true; EndBoundary = (Get-Date).AddDays(-1).ToString('s') })) }
+    Verifica 'B8: declansator expirat -> LIPSA' ((Get-StareSigura $cS $cfgT @() (Get-Date)).stare -eq 'LIPSA')
+    $script:sarcA = Ob @{ TaskPath = '\'; TaskName = 'A (Test)'; State = 'Ready'; Triggers = $decl }
   }
-  $cS.nume = @('\A (Test)')
-  CuInlocuiri @{ 'Get-SarciniToate' = { @((Ob @{ TaskPath = '\'; TaskName = 'A (Test)'; State = 'Ready' })) } } {
+  CuInlocuiri @{ 'Get-SarciniToate' = { @($script:sarcA) } } {
     $r = Get-StareSigura $cS $cfgT @() (Get-Date)   # obiectul fals nu e o sarcina reala -> Get-ScheduledTaskInfo esueaza
     Verifica 'B8: starea sarcinii necitibila -> NECUNOSCUT, nu OK' ($r.stare -eq 'NECUNOSCUT')
   }
   CuInlocuiri @{ 'Get-SarciniToate' = { throw 'enumerare esuata' } } {
     Verifica 'B8: enumerarea sarcinilor esuata -> NECUNOSCUT' ((Get-StareSigura $cS $cfgT @() (Get-Date)).stare -eq 'NECUNOSCUT')
+  }
+  CuInlocuiri @{ 'Get-SarciniToate' = { @() } } {
+    $r = Get-StareSigura $cS $cfgT @() (Get-Date)
+    Verifica 'B8: enumerare goala -> LIPSA confirmata (nu NECUNOSCUT)' ($r.stare -eq 'LIPSA' -and $r.detaliu -match 'lipseste')
+  }
+  # Get-NetTCPConnection care raporteaza o eroare: enumerarea trebuie sa arunce (nu "niciun port" -> PORNESTE)
+  # (umbra peste cmdlet definita in scope-ul scriptului si stearsa explicit; avansata, ca sa respecte -ErrorAction al apelantului)
+  function Get-NetTCPConnection { [CmdletBinding()] param([string]$State) Write-Error 'enumerare TCP esuata' }
+  try {
+    $arunca = $false; try { $null = Get-AscultatoriToate } catch { $arunca = $true }
+    Verifica 'B8b: eroarea enumerarii TCP se propaga' $arunca
+    Verifica 'B8b: Edge cu porturile necitibile -> NECUNOSCUT, fara lansare' ((Get-StareSigura $cE $cfgT @() (Get-Date)).stare -eq 'NECUNOSCUT')
+  } finally { Remove-Item -Path function:Get-NetTCPConnection }
+  Verifica 'B8b: umbra stearsa (enumerarea reala merge din nou)' (@(Get-AscultatoriToate).Count -gt 0)
+  # profilul oprit, dar setat sa restaureze / cu taburi fixate: nu se porneste (ar dubla WhatsApp / Gemini)
+  $profR = Join-Path $tmp 'profil_restaurare'; New-Item -ItemType Directory -Path (Join-Path $profR 'Default') -Force | Out-Null
+  $pref = Join-Path $profR 'Default\Preferences'
+  Verifica 'R1: profil nefolosit -> sigur' ((Test-ProfilFaraRestaurare $profR) -eq '')
+  [IO.File]::WriteAllText($pref, '{"session":{"restore_on_startup":1}}'); Verifica 'R2: restaurarea sesiunii -> refuz' ((Test-ProfilFaraRestaurare $profR) -ne '')
+  [IO.File]::WriteAllText($pref, '{"session":{"restore_on_startup":5}}'); Verifica 'R3: pagina noua (5) -> sigur' ((Test-ProfilFaraRestaurare $profR) -eq '')
+  [IO.File]::WriteAllText($pref, '{"pinned_tabs":[{"url":"https://web.whatsapp.com/"}]}'); Verifica 'R4: taburi fixate -> refuz' ((Test-ProfilFaraRestaurare $profR) -ne '')
+  [IO.File]::WriteAllText($pref, '{ stricat'); Verifica 'R5: Preferences necitibil -> refuz (fail-closed)' ((Test-ProfilFaraRestaurare $profR) -ne '')
+  [IO.File]::WriteAllText($pref, '{"session":{"restore_on_startup":1}}')
+  $cER = Ob @{ id = 'edger'; tip = 'edge'; obligatoriu = $true; port = 9393; profil = $profR; taburi = @($gm) }
+  CuInlocuiri @{ 'Get-AscultatoriToate' = { @() } } {
+    $r = Get-StareSigura $cER $cfgT @() (Get-Date)
+    Verifica 'R6: Edge oprit cu restaurare -> LIPSA, fara lansare' ($r.stare -eq 'LIPSA' -and $r.actiune -eq 'nimic')
+    $r = Get-StareSigura $cE $cfgT @((Ob @{ pid = 8; nume = 'msedge.exe'; comanda = 'msedge.exe --user-data-dir C:\Test\edge-prof'; sesiune = 1; sesiune_noastra = $true })) (Get-Date)
+    Verifica 'R7: user-data-dir intr-o forma nerecunoscuta -> NECUNOSCUT, fara lansare' ($r.stare -eq 'NECUNOSCUT' -and $r.actiune -eq 'nimic')
+    $r = Get-StareSigura $cE $cfgT @((Ob @{ pid = 8; nume = 'msedge.exe'; comanda = 'msedge.exe --user-data-dir=C:\Test\.\edge-prof'; sesiune = 1; sesiune_noastra = $true })) (Get-Date)
+    Verifica 'R8: acelasi profil sub alta forma -> profil deschis, fara lansare' ($r.actiune -eq 'nimic' -and $r.date.decizie -eq 'PROFIL_FARA_CDP')
   }
 
   # --- lansarea Edge (Invoke-ComponentaEdge): lansatorul si CDP sunt inlocuite ---
@@ -237,6 +303,14 @@ try {
     Verifica 'B14: dezactivata / ruleaza deja / inexistenta -> nimic pornit' ($script:sarciniPornite.Count -eq 1)
     $Simulare = $true; $null = Invoke-ComponentaSarcina (Ob @{ id = 's5'; sarcina = '\Gata (Test)' }) $cfgT @{}; $Simulare = $false
     Verifica 'B14: -Simulare -> nimic pornit' ($script:sarciniPornite.Count -eq 1)
+    # reluarile: o componenta pornita in aceasta rulare si inca lipsa = "in asteptare" (bucla continua), fara a doua pornire
+    $cfgR = Ob @{ dosar_lacat_wa = $lac; fisier_wa_manual = $man; componente = @((Ob @{ id = 'pr'; tip = 'proces'; obligatoriu = $true; nume_proces = 'nu_exista.exe'; potrivire_comanda = 'x'; sarcina = '\Gata (Test)' })) }
+    $script:sarciniPornite = @(); $pornR = @{}
+    CuInlocuiri @{ 'Get-InstantaneuProcese' = { @() } } {
+      $script:t1 = Invoke-Trecere $cfgR 1 $pornR
+      $script:t2 = Invoke-Trecere $cfgR 2 $pornR
+    }
+    Verifica 'B16: trecerea 1 porneste sarcina, trecerea 2 asteapta (in_asteptare=1) fara a doua pornire' ($script:t1.actiuni -eq 1 -and $script:t2.actiuni -eq 0 -and $script:t2.in_asteptare -eq 1 -and $script:sarciniPornite.Count -eq 1)
   }
 
   # --- sonda CDP reala pe un server FALS (GET-uri doar) ---

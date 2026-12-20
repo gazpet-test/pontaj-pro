@@ -11,7 +11,7 @@ Inventarul complet (ce rulează, ce pornește singur, ce nu) și fișele de secu
 | `pornire_lib.ps1` | funcțiile comune: citirea și validarea strictă a configurației, evaluarea fiecărei componente (`Get-StareSigura`: o singură definiție pentru „pornit”), decizii pure testate |
 | `porneste_tot.ps1` | pornirea **idempotentă**: pornește doar ce lipsește, în ordinea din configurație; `-Simulare` = doar spune ce ar face |
 | `verifica_pornire.ps1` | **doar citire**: OK / LIPSA / NECUNOSCUT pe fiecare componentă; `-Json` pentru alte scripturi |
-| `blocheaza_ecran.ps1` | blochează sesiunea imediat după logarea automată și **verifică** blocarea (sarcină separată de pornire) |
+| `blocheaza_ecran.ps1` | blochează sesiunea imediat după logarea automată și **verifică** blocarea prin starea sesiunii din Windows (WTS: BLOCAT / DEBLOCAT / NECUNOSCUT), ca sarcină separată de pornire |
 | `inventar.ps1` | **doar citire**: inventarul complet (procese relevante, porturi, taburile Edge CDP ca origine, sarcini programate, servicii, pornire automată, programe instalate, unelte, dosare, existența secretelor fără conținut) în JSON. Se rulează la cerere sau lunar, iar diferențele față de registru se explică (program nou = rând nou în registru) |
 | `componente.exemplu.json` | șablonul configurației (fără id-uri reale); copia reală `componente.json` stă doar pe server |
 | `teste_pornire.ps1` + `test_fals_cdp.mjs` | testele (funcții pure, sonde și acțiuni înlocuite, server CDP **fals**, procese separate pe componente inexistente); nu pornesc nimic real |
@@ -39,17 +39,32 @@ Pentru fiecare componentă din `componente.json`, în ordine, pe o stare **recit
    - oprit, adică nici portul, nici profilul nu sunt în uz și toate procesele Edge din sesiune au linia de comandă citibilă:
      - îl pornește cu profilul lui, CDP legat doar de `127.0.0.1` și **toate** taburile din configurație pe linia de comandă (browser nou = taburi noi, nimic existent nu e atins);
      - dacă acel Edge ține un cont WhatsApp și garda WhatsApp e ocupată (`wa_tab_<cont>.lock`, `wa_mentenanta.lock`, `.wa_manual` mai nou de 15 min), **amână** și reîncearcă în aceeași rulare (`reluari` × `pauza_reluare_s`);
-     - lansarea stă sub un mutex pe profil, iar starea și garda se recitesc sub mutex chiar înaintea lansării;
+     - lansarea stă sub un mutex **global** cu cheia = profilul canonic (aceeași excludere din orice sesiune Windows), iar starea și garda se recitesc sub mutex chiar înaintea lansării;
+     - profilul trebuie să nu redeschidă singur taburi: dacă e setat să restaureze sesiunea, are taburi fixate, are o politică Edge de restaurare sau are `Preferences` necitibil, **nu** îl pornește și raportează LIPSA, ca să nu dubleze WhatsApp / Gemini;
+     - identitatea profilului = calea canonică (`.\`, `..\` și majusculele nu păcălesc comparația); un proces Edge din sesiune cu linia de comandă necitibilă sau cu `user-data-dir` într-o formă nerecunoscută → NECUNOSCUT, fără lansare;
      - dacă CDP-ul nu răspunde în 60 s, **nu relansează**: profilul apare „deschis fără CDP” și îl vede un om;
    - profilul e deschis fără CDP, portul e ascultat de alt proces sau în afara loopback → nu pornește nimic și raportează LIPSA;
    - Edge **deja pornit**: scriptul **nu deschide, nu închide și nu reîncarcă taburi** într-un browser în uz. Lipsurile și surplusurile (un tab WhatsApp lipsă, două taburi Gemini) se raportează ca LIPSA, iar reparația o face un om sau unealta respectivă, cu lacătul ei. Motivul (review r1): orice deschidere într-un browser în uz poate intra în cursă cu o unealtă WhatsApp, cu o pagină de login sau cu un răspuns incert, iar un al doilea tab WhatsApp îl deconectează pe primul;
 4. **procese / porturi / punți** lipsă → pornește **sarcina programată existentă** care le ține (`Start-ScheduledTask`), cel mult o dată pe rulare. O sarcină dezactivată rămâne dezactivată, iar o sarcină care rulează deja e lăsată în grija ei (de ex. supervizorul punților repornește singur o punte căzută, la 5 min);
-5. **sarcini periodice** și **unități** (NAS, Drive) → doar verificate.
+5. **sarcini periodice** și **unități** (NAS, Drive) → doar verificate. O sarcină obligatorie e OK numai dacă:
+   - există și nu e dezactivată;
+   - are cel puțin un declanșator activ și neexpirat;
+   - ultima rulare are un cod bun („nerulată niciodată” = NECUNOSCUT);
+   - unde e setat `prospetime_min`, ultima rulare e mai nouă de atâtea minute.
+
+Reluările: după o pornire, scriptul nu repornește aceeași componentă. Așteaptă disponibilitatea ei („în așteptare”) până la epuizarea reluărilor.
 
 La final reevaluează tot (cu aceeași funcție ca verificarea) și scrie în jurnal ce mai lipsește.
 - Rulează o singură instanță odată (mutex).
 - Nu oprește nimic, nu trimite mesaje, nu citește secrete și nu creează sarcini.
 - `-Simulare`: o singură trecere, fără așteptări și **fără nicio scriere pe disc** (nici jurnalul).
+
+**Garanția față de lacătul WhatsApp (îngustă, declarată):**
+- `porneste_tot` nu lansează un Edge cât lacătul / mentenanța / lucrul manual sunt vizibile; garda se verifică înainte și se recitește sub mutex.
+- Nu **dobândește** lacătul: protocolul uneltelor cere o barieră confirmată în tab, imposibilă pe un browser oprit, iar fișierele WhatsApp nu se modifică aici.
+- Rămâne o fereastră de milisecunde între recitire și lansare. În ea, o unealtă poate lua lacătul, dar găsește atunci un browser **nou**, pe care scriptul nu-l mai atinge.
+- Uneltele WhatsApp nu lansează profilurile (singura lansare de Edge din ele folosește un profil temporar separat), deci nu există un al doilea lansator.
+- Garanția completă (admitere închisă pentru uneltele WhatsApp pe durata pornirii) ar cere o poartă respectată și de unelte. E un pas separat, dacă owner-ul îl vrea.
 
 **Premisa instalării:** `porneste_tot` e **singurul lansator automat** al profilurilor Edge din configurație. Sarcinile vechi care lansează Edge la logare se dezactivează în același pas cu instalarea, iar scurtăturile manuale se înlocuiesc. Mutexul nu poate opri un lansator care nu îl folosește.
 

@@ -38,7 +38,8 @@ function Invoke-ComponentaEdge($c, $cfg) {
   $lac = [string](Get-Camp $c 'lacat_wa')
   $ocupat = Get-OcupatWa ([string]$cfg.dosar_lacat_wa) $lac ([string]$cfg.fisier_wa_manual) (Get-Date)
   if ($ocupat) { Scrie "$($c.id): AMANAT - $ocupat"; return 'AMANAT' }
-  $mx = New-Object Threading.Mutex($false, "Local\GazpetPornireEdge$($c.port)")
+  # mutex pe PROFILUL canonic, in spatiul Global (aceeasi excludere din orice sesiune Windows)
+  $mx = New-Object Threading.Mutex($false, (Get-NumeMutexProfil ([string]$c.profil)))
   $am = $false
   try {
     try { $am = $mx.WaitOne(30000) } catch [Threading.AbandonedMutexException] { $am = $true }
@@ -75,9 +76,10 @@ function Invoke-ComponentaSarcina($c, $cfg, $Pornite) {
   'LANSAT'
 }
 
-# O trecere peste toate componentele; intoarce @{ actiuni; amanate }.
+# O trecere peste toate componentele; intoarce @{ actiuni; amanate; in_asteptare } (in_asteptare = componente pornite in aceasta
+# rulare care inca nu sunt OK: se mai asteapta disponibilitatea lor, fara a le porni din nou).
 function Invoke-Trecere($cfg, [int]$Nr, $Pornite) {
-  $act = 0; $am = 0
+  $act = 0; $am = 0; $ast = 0
   foreach ($c in @($cfg.componente)) {
     try {
       $r = Get-StareSigura $c $cfg (Get-InstantaneuProcese) (Get-Date)
@@ -87,15 +89,17 @@ function Invoke-Trecere($cfg, [int]$Nr, $Pornite) {
         while ($r.stare -ne 'OK' -and (Get-Date) -lt $pana) { Start-Sleep -Seconds 15; $r = Get-StareSigura $c $cfg @() (Get-Date) }
       }
       Scrie ("{0}: {1} - {2}" -f $c.id, $r.stare, $r.detaliu)
+      $cheie = "componenta:$($c.id)"
+      if ($r.stare -ne 'OK' -and $Pornite.ContainsKey($cheie)) { $ast++; continue }   # pornita deja in aceasta rulare: doar asteptam
       $rez = switch ($r.actiune) {
         'porneste_edge' { Invoke-ComponentaEdge $c $cfg }
         'porneste_sarcina' { Invoke-ComponentaSarcina $c $cfg $Pornite }
         default { 'NIMIC' }
       }
-      if ($rez -eq 'LANSAT') { $act++ } elseif ($rez -eq 'AMANAT') { $am++ }
+      if ($rez -eq 'LANSAT') { $act++; $Pornite[$cheie] = 1 } elseif ($rez -eq 'AMANAT') { $am++ }
     } catch { Scrie ("{0}: EROARE {1}" -f $c.id, $_.Exception.GetType().Name) }
   }
-  @{ actiuni = $act; amanate = $am }
+  @{ actiuni = $act; amanate = $am; in_asteptare = $ast }
 }
 
 # incarcat cu ". porneste_tot.ps1" (teste_pornire.ps1): doar functiile, fara rularea de mai jos
@@ -119,13 +123,13 @@ try {
   $pornite = @{}
   for ($nr = 1; $nr -le $reluari + 1; $nr++) {
     $t = Invoke-Trecere $cfg $nr $pornite
-    if ($t.actiuni -eq 0 -and $t.amanate -eq 0) { break }
+    if ($t.actiuni -eq 0 -and $t.amanate -eq 0 -and $t.in_asteptare -eq 0) { break }
     if ($nr -le $reluari) {
-      # dupa o pornire: pauza scurta, ca sarcina / browserul sa apuce sa porneasca; dupa o amanare: pauza lunga
+      # dupa o pornire / cat se asteapta o componenta pornita: pauza scurta; dupa o amanare: pauza lunga
       $s = if ($t.amanate -gt 0) { $pauza } else { [Math]::Min(60, $pauza) }
-      Scrie "trecerea $nr`: $($t.actiuni) porniri, $($t.amanate) amanari - reiau peste $s s"
+      Scrie "trecerea $nr`: $($t.actiuni) porniri, $($t.amanate) amanari, $($t.in_asteptare) in asteptare - reiau peste $s s"
       Start-Sleep -Seconds $s
-    } elseif ($t.amanate -gt 0) { Scrie "amanari ramase dupa $nr treceri - raman pentru verificare / rularea urmatoare" }
+    } else { Scrie "dupa $nr treceri: $($t.amanate) amanari, $($t.in_asteptare) in asteptare - raman pentru verificare / rularea urmatoare" }
   }
   $procese = Get-InstantaneuProcese
   $fin = @(foreach ($c in @($cfg.componente)) { Get-StareSigura $c $cfg $procese (Get-Date) })

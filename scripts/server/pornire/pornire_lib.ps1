@@ -14,6 +14,7 @@ Set-StrictMode -Version 2.0
 $script:TipuriComponente = @('retea', 'serviciu', 'edge', 'proces', 'port', 'punti', 'sarcini', 'cale')
 $script:ArgumenteEdgePermise = @('--disable-sync', '--no-default-browser-check')   # orice alt argument = config refuzat
 $script:TimeoutRegex = [TimeSpan]::FromSeconds(1)
+$script:GazdeTabUnic = @('web.whatsapp.com', 'gemini.google.com')   # aplicatii care suporta un singur tab
 
 # ---------------------------------------------------------------------------------------------------------------
 # Configuratia (componente.json): citire + validare stricta. Configuratia e PRIVILEGIATA (alege executabilul, sarcinile, jurnalul):
@@ -40,7 +41,7 @@ function Test-ConfigPornire($cfg) {
   if (-not ([string](Get-Camp $cfg 'fisier_wa_manual') -match '^[A-Za-z]:\\')) { $e.Add('fisier_wa_manual invalid') }
   if ((Test-Proprietate $cfg 'jurnal') -and $cfg.jurnal -and -not ([string]$cfg.jurnal -match '^[A-Za-z]:\\[^"]+\.log$')) { $e.Add('jurnal: cale X:\...\*.log') }
   foreach ($k in 'reluari', 'pauza_reluare_s') { if ((Test-Proprietate $cfg $k) -and -not ($cfg.$k -is [int] -and $cfg.$k -ge 0 -and $cfg.$k -le 3600)) { $e.Add("$k intreg 0-3600") } }
-  $ids = @{}; $porturi = @{}
+  $ids = @{}; $porturi = @{}; $profiluri = @{}
   foreach ($c in @($cfg.componente)) {
     $id = [string](Get-Camp $c 'id')
     if ($id -notmatch '^[a-z0-9_]{2,40}$') { $e.Add("id invalid: '$id'"); continue }
@@ -59,20 +60,45 @@ function Test-ConfigPornire($cfg) {
         else { try { [void][regex]::new([string]$c.potrivire_comanda, 'IgnoreCase', $script:TimeoutRegex) } catch { $e.Add("$id`: regex invalid") } }
       }
       'punti' { if (@(Get-Camp $c 'nume').Count -eq 0) { $e.Add("$id`: lista de punti goala") } }
-      'sarcini' { if (@(Get-Camp $c 'nume').Count -eq 0 -or @(@($c.nume) | Where-Object { [string]$_ -notmatch '^\\([^\\]+\\)*[^\\]+$' }).Count -gt 0) { $e.Add("$id`: sarcini = cai complete \...\nume") } }
+      'sarcini' {
+        if (@(Get-Camp $c 'nume').Count -eq 0 -or @(@($c.nume) | Where-Object { [string]$_ -notmatch '^\\([^\\]+\\)*[^\\]+$' }).Count -gt 0) { $e.Add("$id`: sarcini = cai complete \...\nume") }
+        $pm = Get-Camp $c 'prospetime_min'; if ($null -ne $pm -and -not ($pm -is [int] -and $pm -ge 1 -and $pm -le 100000)) { $e.Add("$id`: prospetime_min intreg 1-100000") }
+      }
       'cale' { if ([string](Get-Camp $c 'cale') -notmatch '^[A-Za-z]:\\') { $e.Add("$id`: cale locala / unitate (X:\...)") } }
       'edge' {
         $p = Get-Camp $c 'port'
         if (-not ($p -is [int] -and $p -ge 9222 -and $p -le 9399)) { $e.Add("$id`: port CDP in afara 9222-9399") }
         elseif ($porturi.ContainsKey($p)) { $e.Add("$id`: port CDP dublat") } else { $porturi[$p] = 1 }
-        if ([string](Get-Camp $c 'profil') -notmatch '^[A-Za-z]:\\[^"]+$') { $e.Add("$id`: profil invalid") }
+        $pc = Get-ProfilCanonic ([string](Get-Camp $c 'profil'))
+        if ([string](Get-Camp $c 'profil') -notmatch '^[A-Za-z]:\\[^"]+$' -or -not $pc) { $e.Add("$id`: profil invalid") }
+        elseif ($profiluri.ContainsKey($pc)) { $e.Add("$id`: profil dublat (aceeasi cale canonica)") } else { $profiluri[$pc] = 1 }
         $lw = Get-Camp $c 'lacat_wa'
         if ($lw -and @('owner', 'asistent') -notcontains [string]$lw) { $e.Add("$id`: lacat_wa owner/asistent") }
         foreach ($a in @(Get-Camp $c 'argumente_extra')) { if ($null -ne $a -and $script:ArgumenteEdgePermise -notcontains [string]$a) { $e.Add("$id`: argument Edge nepermis '$a'") } }
-        $tids = @{}; $gazdeSimple = @{}
+        $tids = @{}; $gazdeSimple = @{}; $peGazda = @{}
         $tab = @(Get-Camp $c 'taburi' | Where-Object { $null -ne $_ })
         if ($tab.Count -eq 0) { $e.Add("$id`: cel putin un tab (primul URL al pornirii)") }
+        # un Edge care deschide WhatsApp trebuie sa aiba garda contului lui
+        if (@($tab | Where-Object { [string](Get-Camp $_ 'gazda') -eq 'web.whatsapp.com' }).Count -gt 0 -and -not $lw) { $e.Add("$id`: WhatsApp fara lacat_wa") }
         foreach ($t in $tab) {
+          $g0 = [string](Get-Camp $t 'gazda'); if (-not $peGazda.ContainsKey($g0)) { $peGazda[$g0] = New-Object System.Collections.Generic.List[object] }; $peGazda[$g0].Add($t)
+        }
+        foreach ($g0 in $peGazda.Keys) {
+          $lst = $peGazda[$g0].ToArray()   # @(List[object]) arunca "Argument types do not match" in PS 5.1
+          # aplicatii cu un singur tab (al doilea tab WhatsApp il deconecteaza pe primul; gem refuza 2 taburi Gemini)
+          if ($script:GazdeTabUnic -contains $g0) {
+            if ($lst.Count -gt 1) { $e.Add("$id`: $g0 admite o singura specificatie") }
+            foreach ($t in $lst) { if ((Get-Camp $t 'maxim') -ne 1 -or (Get-Camp $t 'minim') -gt 1) { $e.Add("$id`: $g0 cere maxim 1 si minim <= 1") } }
+          }
+          # mai multe specificatii pe aceeasi gazda doar daca fiecare are cale_contine distincta (>= 8 caractere), niciuna inclusa in alta
+          if ($lst.Count -gt 1) {
+            $cc = @($lst | ForEach-Object { [string](Get-Camp $_ 'cale_contine') })
+            if (@($cc | Where-Object { $_.Length -lt 8 }).Count -gt 0) { $e.Add("$id`: specificatii suprapuse pe $g0 (fiecare cere cale_contine >= 8 caractere)") }
+            else { for ($i = 0; $i -lt $cc.Count; $i++) { for ($k = 0; $k -lt $cc.Count; $k++) { if ($i -ne $k -and $cc[$i].Contains($cc[$k])) { $e.Add("$id`: cale_contine incluse una in alta pe $g0") } } } }
+          }
+        }
+        foreach ($t in $tab) {
+          $cp0 = [string](Get-Camp $t 'cale_prefix'); if ($cp0 -and ($cp0.Length -lt 2 -or -not $cp0.StartsWith('/'))) { $e.Add("$id/$([string](Get-Camp $t 'id'))`: cale_prefix = /ceva") }
           $tid = [string](Get-Camp $t 'id')
           if ($tid -notmatch '^[a-z0-9_]{2,40}$' -or $tids.ContainsKey($tid)) { $e.Add("$id`: tab id invalid/dublat '$tid'"); continue }; $tids[$tid] = 1
           $u = $null; try { $u = [Uri][string](Get-Camp $t 'url') } catch {}
@@ -105,9 +131,41 @@ function Get-ProfilDinComanda([string]$Comanda) {
   $p.TrimEnd('\')
 }
 
+# Identitatea canonica a unui director de profil: cale completa (rezolva .\ si ..\), fara \ final, litere mici. '' = cale invalida.
+function Get-ProfilCanonic([string]$p) {
+  if (-not $p) { return '' }
+  try { [IO.Path]::GetFullPath($p.Trim('"')).TrimEnd('\').ToLowerInvariant() } catch { '' }
+}
+
 function Test-AcelasiProfil([string]$a, [string]$b) {
-  if (-not $a -or -not $b) { return $false }
-  [string]::Equals($a.TrimEnd('\'), $b.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)
+  $ca = Get-ProfilCanonic $a; $cb = Get-ProfilCanonic $b
+  $ca -and $cb -and $ca -eq $cb
+}
+
+# Cheia mutexului de lansare = profilul canonic (nu portul), in spatiul Global (aceeasi excludere in toate sesiunile Windows).
+function Get-NumeMutexProfil([string]$Profil) {
+  $sha = [Security.Cryptography.SHA256]::Create()
+  try { $h = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes((Get-ProfilCanonic $Profil))) } finally { $sha.Dispose() }
+  'Global\GazpetPornireEdge_' + (($h[0..11] | ForEach-Object { $_.ToString('x2') }) -join '')
+}
+
+# Profilul nu trebuie sa redeschida singur taburi la pornire (restaurarea sesiunii sau taburi fixate ar dubla WhatsApp / Gemini
+# pe langa URL-urile de pe linia de comanda). Citeste DOAR cheile session.restore_on_startup si pinned_tabs din Preferences si
+# politicile Edge RestoreOnStartup (valoare numita). '' = sigur; altfel motivul. Fail-closed: Preferences necitibil = motiv.
+function Test-ProfilFaraRestaurare([string]$Profil) {
+  foreach ($cheie in 'HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'HKCU:\SOFTWARE\Policies\Microsoft\Edge') {
+    $k = Get-Item -LiteralPath $cheie -ErrorAction SilentlyContinue
+    if ($k) { $v = $k.GetValue('RestoreOnStartup', $null); if ($null -ne $v -and [int]$v -ne 5) { return "politica Edge RestoreOnStartup=$v" } }
+  }
+  $f = Join-Path $Profil 'Default\Preferences'
+  if (-not (Test-Path -LiteralPath $f)) { return '' }   # profil nefolosit inca: nu are ce restaura
+  try { $j = [IO.File]::ReadAllText($f, [Text.Encoding]::UTF8) | ConvertFrom-Json } catch { return 'Preferences necitibil' }
+  $s = Get-Camp $j 'session'
+  $r = if ($s) { Get-Camp $s 'restore_on_startup' } else { $null }
+  if ($null -ne $r -and [int]$r -ne 5) { return "profilul restaureaza la pornire (restore_on_startup=$r)" }
+  $pt = Get-Camp $j 'pinned_tabs'
+  if (@($pt | Where-Object { $null -ne $_ }).Count -gt 0) { return 'profilul are taburi fixate' }
+  ''
 }
 
 function Test-EdgePrincipal([string]$Comanda) { $Comanda -and ($Comanda -notmatch '\s--type=') }
@@ -203,10 +261,37 @@ function Get-CodIesire([string]$Agregat) { switch ($Agregat) { 'OK' { 0 } 'LIPSA
 
 # Codul ultimei rulari a unei sarcini: 0 ok, 0x41301 ruleaza, 0x41303 nerulata inca, 0x800710E0 instanta noua refuzata cat ruleaza cea veche.
 # In PS 5.1 literalul 0x800710E0 e Int32 negativ -> comparatie pe int64 fara semn.
-function Test-CodSarcinaBun($Cod) {
-  $v = [int64]$Cod; if ($v -lt 0) { $v += 4294967296 }
-  @([int64]0, [int64]267009, [int64]267011, [int64]2147946720) -contains $v
+function ConvertTo-CodFaraSemn($Cod) { $v = [int64]$Cod; if ($v -lt 0) { $v += 4294967296 }; $v }
+function Test-CodSarcinaBun($Cod) { @([int64]0, [int64]267009, [int64]2147946720) -contains (ConvertTo-CodFaraSemn $Cod) }
+function Test-CodSarcinaNerulata($Cod) { (ConvertTo-CodFaraSemn $Cod) -eq [int64]267011 }   # 0x41303 = nerulata niciodata: nu e "buna"
+
+# Starea blocarii sesiunii curente prin WTSQuerySessionInformation(WTSSessionInfoEx) -> SessionFlags: BLOCAT | DEBLOCAT | NECUNOSCUT.
+function Get-StareBlocareSesiune {
+  if (-not ('GazpetWts' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+public static class GazpetWts {
+  [DllImport("wtsapi32.dll", SetLastError = true)] static extern bool WTSQuerySessionInformationW(IntPtr h, int sid, int cls, out IntPtr buf, out int bytes);
+  [DllImport("wtsapi32.dll")] static extern void WTSFreeMemory(IntPtr p);
+  // WTSINFOEXW { DWORD Level; WTSINFOEX_LEVEL1_W Data { ULONG SessionId; int SessionState; LONG SessionFlags; ... } }
+  // Data poate incepe la 8 (aliniere LARGE_INTEGER) sau 4: se alege offsetul la care SessionId = sid; altfel -3 (necunoscut).
+  public static int Flags(int sid) {
+    IntPtr b; int n;
+    if (!WTSQuerySessionInformationW(IntPtr.Zero, sid, 25, out b, out n)) return -2;
+    try {
+      if (Marshal.ReadInt32(b, 0) != 1) return -3;
+      if (Marshal.ReadInt32(b, 8) == sid) return Marshal.ReadInt32(b, 16);
+      if (Marshal.ReadInt32(b, 4) == sid) return Marshal.ReadInt32(b, 12);
+      return -3;
+    } finally { WTSFreeMemory(b); }
+  }
 }
+'@
+  }
+  ConvertTo-StareBlocare ([GazpetWts]::Flags((Get-Process -Id $PID).SessionId))
+}
+# WTS_SESSIONSTATE_LOCK = 0, UNLOCK = 1 (Windows 10/11); orice altceva (UNKNOWN = -1, erori -2 / -3) = NECUNOSCUT.
+function ConvertTo-StareBlocare([int64]$Flags) { switch ($Flags) { 0 { 'BLOCAT' } 1 { 'DEBLOCAT' } default { 'NECUNOSCUT' } } }
 
 # ---------------------------------------------------------------------------------------------------------------
 # Sonde (doar citire). Orice esec AL SONDEI arunca (-> NECUNOSCUT), nu devine "lista goala".
@@ -248,7 +333,14 @@ function Split-NumeSarcina([string]$Nume) {
 function Get-SarciniToate { @(Get-ScheduledTask -ErrorAction Stop) }
 function Find-Sarcina($Toate, [string]$Nume) {
   $s = Split-NumeSarcina $Nume
-  @($Toate | Where-Object { $_.TaskPath -eq $s.cale -and $_.TaskName -eq $s.nume }) | Select-Object -First 1
+  # enumerarea goala vine ca $null: filtrul de $null inaintea accesului la proprietati (StrictMode)
+  @(@($Toate) | Where-Object { $null -ne $_ } | Where-Object { $_.TaskPath -eq $s.cale -and $_.TaskName -eq $s.nume }) | Select-Object -First 1
+}
+# Punctul unic de citire a starii unei sarcini (testele il inlocuiesc). Esec = exceptie.
+function Get-InfoSarcina($t) { $t | Get-ScheduledTaskInfo -ErrorAction Stop }
+# Declansatoare active: activate si neexpirate.
+function Get-DeclansatoareActive($t, [datetime]$Acum) {
+  @(@($t.Triggers) | Where-Object { $null -ne $_ -and $_.Enabled -and (-not $_.EndBoundary -or [datetime]$_.EndBoundary -gt $Acum) })
 }
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -328,9 +420,17 @@ function Get-StareComponenta($c, $cfg, $Procese, [datetime]$Acum) {
         $nm = (Split-NumeSarcina ([string]$n)).nume
         if (-not $t) { $lip.Add("$nm`: lipseste"); continue }
         if ([string]$t.State -eq 'Disabled') { $lip.Add("$nm`: dezactivata"); continue }
-        $i = $null; try { $i = $t | Get-ScheduledTaskInfo -ErrorAction Stop } catch {}
+        if (@(Get-DeclansatoareActive $t $Acum).Count -eq 0) { $lip.Add("$nm`: niciun declansator activ / valabil"); continue }
+        $i = $null; try { $i = Get-InfoSarcina $t } catch {}
         if (-not $i) { $nec.Add("$nm`: starea nu s-a putut citi"); continue }
-        if (-not (Test-CodSarcinaBun $i.LastTaskResult)) { $lip.Add(("{0}: ultima rulare a esuat (0x{1:X})" -f $nm, $i.LastTaskResult)) }
+        if (Test-CodSarcinaNerulata $i.LastTaskResult) { $nec.Add("$nm`: nerulata inca"); continue }
+        if (-not (Test-CodSarcinaBun $i.LastTaskResult)) { $lip.Add(("{0}: ultima rulare a esuat (0x{1:X})" -f $nm, (ConvertTo-CodFaraSemn $i.LastTaskResult))); continue }
+        $pm = Get-Camp $c 'prospetime_min'
+        if ($pm -is [int] -and $pm -gt 0) {
+          $ult = $i.LastRunTime
+          if (-not $ult -or $ult.Year -lt 2000) { $nec.Add("$nm`: ora ultimei rulari lipseste") }
+          elseif (($Acum - $ult).TotalMinutes -gt $pm) { $lip.Add(("{0}: ultima rulare acum {1:N0} min (> {2})" -f $nm, ($Acum - $ult).TotalMinutes, $pm)) }
+        }
       }
       if ($lip.Count -gt 0) { return New-Rezultat $c 'LIPSA' ((@($lip) + @($nec)) -join '; ') }
       if ($nec.Count -gt 0) { return New-Rezultat $c 'NECUNOSCUT' (@($nec) -join '; ') }
@@ -338,10 +438,15 @@ function Get-StareComponenta($c, $cfg, $Procese, [datetime]$Acum) {
     }
     'edge' {
       $profPids = @($Procese | Where-Object { $_.nume -eq 'msedge.exe' -and (Test-EdgePrincipal ([string]$_.comanda)) -and (Test-AcelasiProfil (Get-ProfilDinComanda ([string]$_.comanda)) ([string]$c.profil)) } | ForEach-Object { $_.pid })
-      $necit = @($Procese | Where-Object { $_.nume -eq 'msedge.exe' -and $_.sesiune_noastra -and -not $_.comanda }).Count
+      # necitibile: linie de comanda lipsa SAU care mentioneaza user-data-dir intr-o forma pe care parserul nu o recunoaste
+      $necit = @($Procese | Where-Object { $_.nume -eq 'msedge.exe' -and $_.sesiune_noastra -and (-not $_.comanda -or ([string]$_.comanda -match '(?i)user-data-dir' -and -not (Get-ProfilDinComanda ([string]$_.comanda)))) }).Count
       $asc = @(Get-Ascultatori ([int]$c.port))
       $d = Get-DecizieEdge $profPids $asc $necit
       $dd = @{ decizie = $d }
+      if ($d -eq 'PORNESTE') {
+        $rest = Test-ProfilFaraRestaurare ([string]$c.profil)
+        if ($rest) { return New-Rezultat $c 'LIPSA' "Edge $($c.port) oprit, dar $rest - nu il pornesc (ar dubla taburi); de corectat de un om" 'nimic' @{ decizie = 'RESTAURARE' } }
+      }
       switch ($d) {
         'PORNESTE' { return New-Rezultat $c 'LIPSA' "Edge $($c.port) oprit" 'porneste_edge' $dd }
         'NECUNOSCUT' { return New-Rezultat $c 'NECUNOSCUT' "Edge $($c.port) nu asculta, dar $necit proces(e) Edge au linia de comanda necitibila (nu pot dovedi ca profilul e liber)" 'nimic' $dd }
