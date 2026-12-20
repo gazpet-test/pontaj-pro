@@ -14,9 +14,19 @@ import wa_coada_sonda as S
 OWNER = "40700000001"           # numar FALS (nu exista); nimic din teste nu atinge WhatsApp
 PROPRIU = "Asistent Test"
 
+FALS_LACAT = r'''
+# wa_lacat FALS (doar teste): pas() / final() inregistrate in apeluri.jsonl; lansatorul wa_coada_trimite.py il inlocuieste pe pas, ca pe cel real
+import os, json
+def _scrie(d):
+    with open(os.path.join(os.environ["FALS_DIR"], "apeluri.jsonl"), "a", encoding="utf-8") as f: f.write(json.dumps(d) + "\n")
+def pas(stadiu=None): _scrie({"unealta": "lacat", "pas": stadiu})
+def final(rc=0): _scrie({"unealta": "lacat", "final": rc})
+'''
+
 FALS_SEND = r'''
 import os, sys, json, time
 D = os.environ["FALS_DIR"]; sys.path.insert(0, os.environ["FALS_MOD_DIR"]); import wa_coada as W
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import wa_lacat   # ca wa_send.py: modulul de langa el
 a = sys.argv[1:]
 arg = lambda n: a[a.index(n) + 1] if n in a else None
 msg = open(arg("--msg-file"), encoding="utf-8").read()
@@ -27,7 +37,10 @@ p = os.path.join(D, "scenariu_send.json")
 sc = json.load(open(p, encoding="utf-8")) if os.path.exists(p) else []
 pas = sc.pop(0) if sc else {"cod": "SENT_OK", "rc": 0, "enter": True}
 json.dump(sc, open(p, "w", encoding="utf-8"))
+if pas.get("pune_oprit_inainte_enter"): open(pas["pune_oprit_inainte_enter"], "w").close()
 if pas.get("enter"):
+    if pas.get("dormi_inainte_enter"): time.sleep(pas["dormi_inainte_enter"])
+    wa_lacat.pas("enter")                                                  # ca wa_send.py: chiar inainte de page.keyboard.press("Enter")
     with open(os.path.join(D, "conv.jsonl"), "a", encoding="utf-8") as f:
         f.write(json.dumps({"la": os.environ["WA_COADA_ACUM"], "exp": "Asistent Test", "text": msg.strip()}) + "\n")
 if pas.get("pune_oprit"): open(pas["pune_oprit"], "w").close()      # OPRIT pus de om in timpul trecerii
@@ -93,7 +106,7 @@ class Baza(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp(prefix="wa_coada_test_")
         self.fals = os.path.join(self.d, "unelte"); os.makedirs(self.fals)
-        for nume, cod in (("fals_wa_send.py", FALS_SEND), ("fals_wa_citeste.py", FALS_CITESTE), ("fals_sonda.py", FALS_SONDA)):
+        for nume, cod in (("fals_wa_send.py", FALS_SEND), ("fals_wa_citeste.py", FALS_CITESTE), ("fals_sonda.py", FALS_SONDA), ("wa_lacat.py", FALS_LACAT)):
             with open(os.path.join(self.fals, nume), "w", encoding="utf-8") as f: f.write(cod)
         os.environ["FALS_DIR"] = self.fals; os.environ["FALS_MOD_DIR"] = AICI
         self.cfg = self.config()
@@ -103,7 +116,7 @@ class Baza(unittest.TestCase):
 
     def config(self, **extra):
         d = {"versiune": 1, "mod": "test", "owner_numar": OWNER, "dosar_coada": os.path.join(self.d, "coada"), "python": sys.executable,
-             "wa_send": os.path.join(self.fals, "fals_wa_send.py"), "wa_citeste": os.path.join(self.fals, "fals_wa_citeste.py"),
+             "wa_send": os.path.join(self.fals, "fals_wa_send.py"), "wa_coada_trimite": os.path.join(AICI, "wa_coada_trimite.py"), "wa_citeste": os.path.join(self.fals, "fals_wa_citeste.py"),
              "sonda": os.path.join(self.fals, "fals_sonda.py"), "wa_cont": "milmoi", "expeditor_propriu": [PROPRIU], "termen_trimitere_s": 30,
              "termen_citire_s": 30, "termen_sonda_s": 30}
         d.update(extra)
@@ -530,6 +543,45 @@ class TestExecutor(Baza):
         self.assertEqual(W.proces_stare(pid, creat), "mort")                         # oprit dupa termen
         row = self.rand(a["id"]); self.assertEqual((row["stare"], row["incert_vreodata"]), ("incert", 1))
         self.assertEqual(self.apeluri("send"), [])
+
+    def trimite_direct(self, buget, oprit_exista=False):
+        oprit = os.path.join(self.d, "OPRIT_test")
+        if oprit_exista: open(oprit, "w").close()
+        f = os.path.join(self.d, "m.txt"); scrie_b(f, b"#M2112 text")
+        env = dict(os.environ); env["WA_COADA_ACUM"] = W.iso(T("2026-12-21 08:06"))
+        return subprocess.run([sys.executable, "-I", "-X", "utf8", os.path.join(AICI, "wa_coada_trimite.py"), "--wa-send",
+                               os.path.join(self.fals, "fals_wa_send.py"), "--buget-s", str(buget), "--oprit", oprit, "--", "--phone", OWNER, "--msg-file", f],
+                              capture_output=True, timeout=60, env=env)
+
+    def test_lansator_verificare_sincrona_la_enter(self):
+        """Jakarinos r4: verificarea SINCRONA chiar inainte de Enter (wa_lacat.pas("enter") inlocuit in memorie, wa_send.py neschimbat):
+        bugetul de la crearea procesului depasit sau OPRIT -> cod inainte de Enter, nimic in conversatie, final(1) ca done()."""
+        conv = os.path.join(self.fals, "conv.jsonl")
+        self.scenariu("send", [{"cod": "SENT_OK", "rc": 0, "enter": True}])
+        p = self.trimite_direct(30)
+        self.assertEqual((p.returncode, W.ultima_linie(p.stdout.decode())), (0, "SENT_OK")); self.assertTrue(os.path.exists(conv))
+        self.assertIn({"unealta": "lacat", "pas": "enter"}, self.apeluri("lacat"))  # pas() original chemat dupa verificare
+        os.unlink(conv)
+        self.scenariu("send", [{"cod": "SENT_OK", "rc": 0, "enter": True, "dormi_inainte_enter": 2.5}])
+        p = self.trimite_direct(1)
+        self.assertEqual(p.returncode, 1); self.assertTrue(W.ultima_linie(p.stdout.decode()).startswith("ABORT_TERMEN_ABSOLUT"))
+        self.assertFalse(os.path.exists(conv)); self.assertEqual(self.apeluri("lacat")[-1], {"unealta": "lacat", "final": 1})
+        self.scenariu("send", [{"cod": "SENT_OK", "rc": 0, "enter": True}])
+        p = self.trimite_direct(30, oprit_exista=True)
+        self.assertTrue(W.ultima_linie(p.stdout.decode()).startswith("ABORT_COADA_OPRITA")); self.assertFalse(os.path.exists(conv))
+        self.assertEqual(W.clasifica_trimitere(W.ultima_linie(p.stdout.decode()), p.returncode, False), ("tab", True))
+        self.assertEqual(W.clasifica_trimitere("ABORT_TERMEN_ABSOLUT (x)", 1, False), ("inainte", False))
+        p = subprocess.run([sys.executable, "-I", "-X", "utf8", os.path.join(AICI, "wa_coada_trimite.py"), "--buget-s", "5"], capture_output=True, timeout=60)
+        self.assertEqual((p.returncode, W.ultima_linie(p.stdout.decode())), (2, "ABORT_TRIMITE_ARGUMENTE"))
+
+    def test_oprit_pus_dupa_reluare_inainte_de_enter(self):
+        """Jakarinos r4 P1: OPRIT pus cand unealta rula deja (dupa ultima verificare a executorului): lansatorul il vede la Enter -> nimic trimis,
+        randul ramane in coada, incercarea nu conteaza."""
+        a = self.adauga()
+        self.scenariu("send", [{"cod": "SENT_OK", "rc": 0, "enter": True, "pune_oprit_inainte_enter": os.path.join(self.cfg.dosar, "OPRIT")}])
+        self.ruleaza("2026-12-21 08:06")
+        row = self.rand(a["id"]); self.assertEqual((row["stare"], row["incercari"], row["rezultat"]), ("de_trimis", 0, "ABORT_COADA_OPRITA"))
+        self.assertFalse(os.path.exists(os.path.join(self.fals, "conv.jsonl")))
 
     def test_stare_necunoscuta_a_uneltei_ramane_blocanta(self):
         """Jakarinos r3 P0: dupa limita, o stare NECUNOSCUTA a procesului (ex. OpenProcess esuat) nu dovedeste oprirea: randul nu se atinge

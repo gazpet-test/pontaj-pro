@@ -213,6 +213,7 @@ def incarca_config(cale):
     c.retrimitere_automata = d.get("retrimitere_automata", False) is True
     c.python = _cale_abs(d, "python")
     c.wa_send = _cale_abs(d, "wa_send")
+    c.trimite = _cale_abs(d, "wa_coada_trimite")     # lansatorul cu verificarea sincrona la Enter (wa_coada_trimite.py)
     c.wa_citeste = _cale_abs(d, "wa_citeste")
     c.sonda = _cale_abs(d, "sonda", obligatorie=False)
     c.wa_cont = d.get("wa_cont")
@@ -508,14 +509,16 @@ def scrie_atomic(cale, continut):
 
 
 # ----------------------------------------------------------------------------------------------------------------------- rezultatele uneltelor
-COD_TAB = ("ABORT_TAB_OCUPAT", "PAUZA_MANUAL", "REFUZ_NOAPTE", "ABORT_LACAT_MENTENANTA")
+COD_TAB = ("ABORT_TAB_OCUPAT", "PAUZA_MANUAL", "REFUZ_NOAPTE", "ABORT_LACAT_MENTENANTA", "ABORT_COADA_OPRITA")
 # coduri din wa_send.py tiparite DOAR inainte de Enter (nimic trimis); lista ALBA: orice alt cod = incert
 COD_INAINTE = ("ABORT_CONT_LIPSA", "ABORT_CONT_NECUNOSCUT", "ABORT_EMPTY_MESSAGE", "ABORT_BROWSER_NOT_RUNNING", "ABORT_MAI_MULTE_TABURI_WHATSAPP",
                "ABORT_PHONE_NOT_OPENED", "ABORT_CAUTARE_NESIGURA", "ABORT_NOT_FOUND", "ABORT_AMBIGUOUS", "ABORT_ANTET_FARA_TITLU", "ABORT_WRONG_CHAT",
                "ABORT_DRAFT_NOT_CLEARED", "ABORT_FOCUS_IN_AFARA_CASETEI", "ABORT_TEXT_MISMATCH", "ABORT_DRYRUN_DRAFT_LEFT",
-               "ABORT_CONVERSATIA_S_A_SCHIMBAT", "ABORT_TERMEN_INTERN", "ABORT_LACAT_CONFIGURARE", "ABORT_LACAT_DOSAR")
+               "ABORT_CONVERSATIA_S_A_SCHIMBAT", "ABORT_TERMEN_INTERN", "ABORT_LACAT_CONFIGURARE", "ABORT_LACAT_DOSAR",
+               # lansatorul wa_coada_trimite.py (toate inainte de Enter)
+               "ABORT_TERMEN_ABSOLUT", "ABORT_TRIMITE_ARGUMENTE", "ABORT_TRIMITE_FARA_LACAT", "ABORT_TRIMITE_FARA_CREARE")
 COD_INAINTE_OPRESTE = ("ABORT_CONT_LIPSA", "ABORT_CONT_NECUNOSCUT", "ABORT_BROWSER_NOT_RUNNING", "ABORT_MAI_MULTE_TABURI_WHATSAPP",
-                       "ABORT_LACAT_CONFIGURARE", "ABORT_LACAT_DOSAR")
+                       "ABORT_LACAT_CONFIGURARE", "ABORT_LACAT_DOSAR", "ABORT_TRIMITE_ARGUMENTE", "ABORT_TRIMITE_FARA_LACAT", "ABORT_TRIMITE_FARA_CREARE")
 
 
 def clasifica_trimitere(cod, rc, uscat):
@@ -815,7 +818,10 @@ class Executor:
                              cond + " AND pas = 'revendicat'", par, "lansat"):
                 self._sterge(txt); continue
             self._opreste_aici("dupa_lansat")
-            argv = [self.cfg.wa_send, "--phone", self.cfg.owner, "--msg-file", txt] + (["--dry-run"] if self.cfg.mod == "uscat" else [])
+            # wa_send.py ruleaza prin lansator: la pas("enter") se verifica SINCRON OPRIT si bugetul (termenul) de la crearea procesului (Jakarinos r4)
+            argv = ([self.cfg.trimite, "--wa-send", self.cfg.wa_send, "--buget-s", str(self.cfg.termen_trimitere_s),
+                     "--oprit", os.path.join(self.c.dosar, "OPRIT"), "--", "--phone", self.cfg.owner, "--msg-file", txt]
+                    + (["--dry-run"] if self.cfg.mod == "uscat" else []))
             neplecat = {"stare": "de_trimis", "pas": None, "executie_id": None, "termen_revendicare": None, "copil_pid": None, "copil_creat": None}
             try:
                 p = self._porneste(argv, out, err, self.cfg.termen_trimitere_s, suspendat=True)
@@ -1232,7 +1238,7 @@ def main(argv=None):
         try: return _iesire({"ok": True, **ruleaza(cfg, acum_fn, opriri)}, 0)
         except EroareConfig as e: return _iesire({"ok": False, "cod": "CONFIGURARE", "detalii": str(e)}, 2)
     if a.cmd == "proba":
-        lipsa = [k for k in ("python", "wa_send", "wa_citeste", "sonda") if getattr(cfg, k) and not os.path.isfile(getattr(cfg, k))]
+        lipsa = [k for k in ("python", "wa_send", "trimite", "wa_citeste", "sonda") if getattr(cfg, k) and not os.path.isfile(getattr(cfg, k))]
         try: c = Coada(cfg.dosar, FEL_COADA[cfg.mod]); c.inchide()
         except EroareConfig as e: return _iesire({"ok": False, "cod": "CONFIGURARE", "detalii": str(e)}, 2)
         return _iesire({"ok": not lipsa, "mod": cfg.mod, "lipsa": lipsa, "noapte_acum": e_noapte(acum_real()), "dosar": cfg.dosar}, 0 if not lipsa else 1)

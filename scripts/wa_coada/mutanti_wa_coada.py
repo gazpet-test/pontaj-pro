@@ -62,6 +62,12 @@ MUTANTI = [
     ("mod uscat fara --dry-run", [('(["--dry-run"] if self.cfg.mod == "uscat" else [])', '[]')]),
     ("uscat pe coada de productie", [('if c.mod == "uscat" and not proba: raise', 'if False: raise')]),
     ("textul nerescris ca wa_send", [('t = re.sub(r"(?m)^[ \\t]*[-*][ \\t]+", chr(0x2022) + " ", t)', 't = t')]),
+    ("executorul ocoleste lansatorul (wa_send direct)", [('argv = ([self.cfg.trimite, "--wa-send", self.cfg.wa_send, "--buget-s", str(self.cfg.termen_trimitere_s),\n'
+                                                          '                     "--oprit", os.path.join(self.c.dosar, "OPRIT"), "--", "--phone"',
+                                                          'argv = ([self.cfg.wa_send, "--phone"')]),
+    ("lansator: OPRIT neverificat la Enter", [('if os.path.exists(oprit): motiv =', 'if False: motiv =')], "wa_coada_trimite.py"),
+    ("lansator: bugetul neverificat la Enter", [('elif time.time() - t0 > buget: motiv =', 'elif False: motiv =')], "wa_coada_trimite.py"),
+    ("lansator: pas() original necheamat", [('        return original(stadiu)\n', '        return None\n')], "wa_coada_trimite.py"),
 ]
 
 
@@ -73,7 +79,7 @@ def ruleaza_suita(dosar):
 
 def copie(tinta):
     os.makedirs(tinta)
-    for n in ("wa_coada.py", "wa_coada_sonda.py", "test_wa_coada.py"):
+    for n in ("wa_coada.py", "wa_coada_sonda.py", "wa_coada_trimite.py", "test_wa_coada.py"):
         shutil.copyfile(os.path.join(AICI, n), os.path.join(tinta, n))
     os.makedirs(os.path.join(os.path.dirname(tinta), "wa"), exist_ok=True)   # paritatea citeste ../wa/wa_jurnal.py
     shutil.copyfile(os.path.join(os.path.dirname(AICI), "wa", "wa_jurnal.py"), os.path.join(os.path.dirname(tinta), "wa", "wa_jurnal.py"))
@@ -86,9 +92,9 @@ def main():
         if ruleaza_suita(m) != 0: print("MARTOR_PICA: suita nu trece pe codul nemodificat"); return 2
         print("martor: OK")
         scapati = 0
-        for i, (nume, inlocuiri) in enumerate(MUTANTI):
+        for i, (nume, inlocuiri, *fis) in enumerate(MUTANTI):
             d = os.path.join(rad, f"m{i:02d}", "wa_coada"); copie(d)
-            cale = os.path.join(d, FISIER)
+            cale = os.path.join(d, fis[0] if fis else FISIER)
             with open(cale, "rb") as f: src = f.read().decode("utf-8")
             for vechi, nou in inlocuiri:
                 if src.count(vechi) != 1: print(f"MUTANT_INVALID {i:02d} {nume}: textul apare de {src.count(vechi)} ori: {vechi[:60]!r}"); return 2

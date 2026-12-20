@@ -11,11 +11,12 @@ Nimic de aici nu modifică `wa_send.py`, `wa_citeste.py` sau `wa_lacat.py`: exec
 |---|---|
 | `wa_coada.py` | coada (SQLite), API-ul (`adauga`, `listeaza`, `stare`, `heartbeat`, `proba`, `arhiveaza`) și executorul (`ruleaza`) |
 | `wa_coada_executor.py` | punctul de intrare pentru Task Scheduler (fără argumente; citește `wa_coada_config.json` de lângă el) |
+| `wa_coada_trimite.py` | lansatorul trimiterii: rulează `wa_send.py` NESCHIMBAT și verifică SINCRON, chiar înainte de Enter, `OPRIT` și bugetul de timp |
 | `wa_coada_sonda.py` | sonda tab-ului WhatsApp pentru verificarea de la 07:30 (fără trimitere, fără navigare, fără clic); se instalează lângă `wa_send.py` |
 | `wa_coada_config.exemplu.json` | forma configurării; copia reală stă DOAR pe server (numărul owner-ului nu intră în repo) |
 | `dezinstaleaza.ps1` | oprirea și dezinstalarea (OPRIT, task dezactivat / șters, arhiva cozii) |
-| `test_wa_coada.py` | 63 de teste, fără WhatsApp / Edge / rețea: unelte false (ieșirea `wa_citeste` în forma reală) + conversație simulată + număr fals |
-| `mutanti_wa_coada.py` | 43 de mutanți (fiecare gardă scoasă pe rând trebuie să pice suita) |
+| `test_wa_coada.py` | 65 de teste, fără WhatsApp / Edge / rețea: unelte false (ieșirea `wa_citeste` în forma reală) + conversație simulată + număr fals |
+| `mutanti_wa_coada.py` | 47 de mutanți (fiecare gardă scoasă pe rând trebuie să pice suita) |
 
 Teste (doar Windows: procese, `msvcrt`): `python -X utf8 scripts/wa_coada/test_wa_coada.py` și `python -X utf8 scripts/wa_coada/mutanti_wa_coada.py`.
 
@@ -74,7 +75,10 @@ python -I -X utf8 wa_coada.py listeaza --dosar <dosar cu coada.sqlite>          
    numără termenul de la creare, deci o întârziere a executorului după verificare nu poate împinge Enter după limită; fereastra ratată = procesul
    (care n-a rulat nimic) e oprit, rândul rămâne în coadă.
    Apoi `wa_send.py --phone <owner> --msg-file <text exact>` cu `WA_CONT=milmoi`, `WA_LACAT_ROL=automat`, `WA_TERMEN_INTERN=termen_trimitere_s`
-   (lacătul tab-ului îl ia `wa_send`; `.wa_manual` = pauză). Rezultatul (ultima linie + codul de ieșire):
+   (lacătul tab-ului îl ia `wa_send`; `.wa_manual` = pauză), pornit prin `wa_coada_trimite.py`: acesta înlocuiește în memorie `wa_lacat.pas`, pe care
+   `wa_send` îl cheamă imediat înainte de `page.keyboard.press("Enter")`; la etapa `enter` verifică SINCRON `OPRIT` (→ `ABORT_COADA_OPRITA`) și
+   timpul scurs de la crearea procesului față de buget = termenul (→ `ABORT_TERMEN_ABSOLUT`), apoi cheamă `pas` original. Fișierele `wa_send.py` /
+   `wa_lacat.py` rămân neschimbate. Rezultatul (ultima linie + codul de ieșire):
    `SENT_OK` → `trimis`; `ABORT_TAB_OCUPAT` / `PAUZA_MANUAL` / `REFUZ_NOAPTE` → `de_trimis`, nu contează, trecerea se oprește; codurile `ABORT_*` din lista
    albă (tipărite de `wa_send` DOAR înainte de Enter) → `de_trimis`, încercarea contează (4 → `esuat`); **orice altceva** (`SENT_PENDING`,
    `SENT_INCERT_TERMEN`, `ABORT_SEND_FAILED`, ieșire fără cod, cod necunoscut, cod contrazis de codul de ieșire) → `incert`.
@@ -122,7 +126,7 @@ Recomandare: **A** (independentă de server), cu B ca rezervă dacă owner-ul ac
 
 ## Instalarea (după review + merge; o face coordonatoarea, nu o sesiune de cod)
 1. **Dosarul de instalare** `C:\ProgramData\Gazpet\wa-coada\`, creat ca administrator, cu ACL fără moștenire (doar contul serverului, SYSTEM,
-   Administrators), ca la `wa-colector`. În el: `wa_coada.py` și `wa_coada_executor.py` copiate byte cu byte dintr-o clonă cu `core.autocrlf=false`
+   Administrators), ca la `wa-colector`. În el: `wa_coada.py`, `wa_coada_executor.py` și `wa_coada_trimite.py` copiate byte cu byte dintr-o clonă cu `core.autocrlf=false`
    pe commit-ul din `main`, plus `wa_coada_config.json` (din exemplu, cu numărul owner-ului și `expeditor_propriu` reale).
    Configurarea NU stă în `paw-data` (dosar public pe server): cine o poate scrie poate schimba destinatarul.
    **Proba și producția au cozi separate**: `mod` = `uscat` cere un `dosar_coada` al cărui nume conține `proba` (ex. `...\wa_coada_proba`), iar

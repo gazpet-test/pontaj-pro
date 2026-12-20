@@ -6,6 +6,7 @@
   "retrimitere_automata": false,
   "python": "<interpretorul cu Playwright folosit azi de wa_send.py (where python)>",
   "wa_send": "C:\\Users\\Gazpet-Ai\\claude-tasks\\wa\\wa_send.py",
+  "wa_coada_trimite": "C:\\ProgramData\\Gazpet\\wa-coada\\wa_coada_trimite.py",
   "wa_citeste": "C:\\Users\\Gazpet-Ai\\claude-tasks\\wa\\wa_citeste.py",
   "sonda": "C:\\Users\\Gazpet-Ai\\claude-tasks\\wa\\wa_coada_sonda.py",
   "wa_cont": "milmoi",
