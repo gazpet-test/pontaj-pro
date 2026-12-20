@@ -33,7 +33,7 @@ export default function EvogpsLegareButon({ G, showToast }) {
 
   const numara = useCallback(async () => {
     const g = ++gen.current
-    const { count, error } = await supabase.from('v_evogps_trackere').select('tracker_id', { count: 'exact', head: true }).gt('zile_de_legat', 0)
+    const { count, error } = await supabase.from('v_evogps_trackere').select('tracker_id', { count: 'exact', head: true }).or('zile_de_legat.gt.0,zile_nume_comun.gt.0')
     if (!montat.current || g !== gen.current) return
     if (error) {
       if (esteTabelLipsa(error)) { setInstalat(false); return }
@@ -54,7 +54,7 @@ export default function EvogpsLegareButon({ G, showToast }) {
         🔗 Trackere EvoGPS
       </button>
       <span style={{ fontSize: 10, color: eroare || deLegat > 0 ? c.orange : c.muted }}>
-        {eroare || (deLegat == null ? '…' : deLegat > 0 ? `${deLegat} trackere cu zile de legat` : 'Nimic de legat.')}
+        {eroare || (deLegat == null ? '…' : deLegat > 0 ? `${deLegat} trackere de verificat (zile de legat / nume comun)` : 'Nimic de legat.')}
       </span>
       {deschis && <PanouTrackere G={G} showToast={showToast} onClose={() => { setDeschis(false); numara() }} />}
     </div>
@@ -138,7 +138,8 @@ function PanouTrackere({ G, showToast, onClose }) {
   const td = { padding: 6, fontSize: 12, color: c.text, borderTop: `1px solid ${c.border}55`, verticalAlign: 'top' }
   const inp = { background: '#0D1117', color: c.text, border: `1px solid ${c.border}`, borderRadius: 4, padding: '5px 8px', fontSize: 12 }
   const btn = (bg, fg = '#fff') => ({ background: bg, color: fg, border: 'none', borderRadius: 6, padding: '5px 10px', fontSize: 11, fontWeight: 700, cursor: 'pointer' })
-  const deLegat = (trackere || []).filter(t => Number(t.zile_de_legat) > 0 || t.legatura_azi_id == null)
+  // r2 P2: și trackerele legate azi, dar cu zile cu nume comun (ziua e scoasă din calcul; omul trebuie s-o vadă)
+  const deLegat = (trackere || []).filter(t => Number(t.zile_de_legat) > 0 || Number(t.zile_nume_comun) > 0 || t.legatura_azi_id == null)
     .sort((a, b) => Number(b.zile_de_legat) - Number(a.zile_de_legat) || a.nume.localeCompare(b.nume))
   const stareLeg = l => l.anulata_la ? 'anulată' : l.valabil_pana_la ? `până la ${fmtZi(l.valabil_pana_la)}` : 'deschisă'
   const deschideLegare = t => {
@@ -218,7 +219,7 @@ function PanouTrackere({ G, showToast, onClose }) {
 
         {trackere && (
           <>
-            <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 6 }}>Trackere fără legătură azi sau cu zile de legat ({deLegat.length})</div>
+            <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 6 }}>Trackere fără legătură azi, cu zile de legat sau cu nume comun ({deLegat.length})</div>
             <table style={{ width: '100%', borderCollapse: 'collapse', marginBottom: 18 }}>
               <thead><tr><th style={th}>Tracker (numele exact)</th><th style={th}>Zile de legat</th><th style={th}>Nume comun</th><th style={th}>Importul ghicise</th><th style={th}></th></tr></thead>
               <tbody>

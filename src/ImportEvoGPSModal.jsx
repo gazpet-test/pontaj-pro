@@ -127,7 +127,9 @@ const parseNumber = (val) => {
 }
 
 // PARSER PRINCIPAL: XLSX → array vehicule cu zile
-const parseEvoGPSWorkbook = (arrayBuffer) => {
+// 20270306c (r2 P1-2): evogps_name = textul EXACT al celulei (fără trim): e cheia trackerului în legături („TRK A ” ≠ „TRK A”); testele de
+// recunoaștere a celulei se fac pe textul curățat, dar numele păstrat e cel original. Exportat pentru testul pe un fișier Excel real.
+export const parseEvoGPSWorkbook = (arrayBuffer) => {
   const wb = XLSX.read(arrayBuffer, { type: 'array', cellDates: true })
   const sheetName = wb.SheetNames[0]
   const ws = wb.Sheets[sheetName]
@@ -166,7 +168,7 @@ const parseEvoGPSWorkbook = (arrayBuffer) => {
         const cell = ws[XLSX.utils.encode_cell({ r, c })]
         const v = cell?.v
         if (typeof v === 'string' && v.trim() && NR_REGEX_TEST.test(v)) {
-          vehicleName = String(v).trim()
+          vehicleName = String(v)
           hasPlate = true
           break
         }
@@ -186,7 +188,7 @@ const parseEvoGPSWorkbook = (arrayBuffer) => {
             if (HEADER_SKIP.some(h => vLow.includes(h))) continue
             if (/^\d+[\.,\d]*$/.test(v.trim())) continue  // doar număr
             if (/^\d{1,2}[\.\:]\d{2}/.test(v.trim())) continue  // oră / dată
-            vehicleName = String(v).trim()
+            vehicleName = String(v)
             hasPlate = false
             break
           }

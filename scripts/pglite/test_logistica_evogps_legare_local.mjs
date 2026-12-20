@@ -339,6 +339,18 @@ async function verificaComportament(db, { tacut = false } = {}) {
   e(!r.err && (await tel(db, `asset_id = 11 AND data = ${Z(4)}`)).length === 1, `10f nume dublu pe tracker legat: primul rând e pe activ (${r.msg || ''})`)
   r = await caImport(`UPDATE public.logistica_telemetrie_zilnica SET total_km_zi = 2 WHERE asset_id = 11 AND sursa = 'evogps' AND data = ${Z(4)}`)
   e(r.err === '23514' && /EVOGPS_ZI_NUME_DUBLU/.test(r.msg), `10f UPDATE pe ziua cu nume dublu = refuz (${r.err})`)
+  // 10g (r2 P1-1): ziua / trackerul unui rând nu se schimbă prin UPDATE direct (jurnalul ar relua-o de două ori)
+  const n9 = nr(await val(db, `SELECT count(*) FROM public.logistica_telemetrie_zilnica WHERE asset_id = 9 AND sursa = 'evogps'`))
+  r = await caImport(`UPDATE public.logistica_telemetrie_zilnica SET data = ${Z(3)} WHERE asset_id = 9 AND sursa = 'evogps' AND data = ${Z(1)}`)
+  e(r.err === '42501' && /EVOGPS_CHEIE_SCHIMBATA/.test(r.msg), `10g UPDATE care mută ziua = refuz (${r.err})`)
+  r = await caImport(`UPDATE public.logistica_telemetrie_zilnica SET raw_data = raw_data || '{"evogps_name": "TRK G"}' WHERE asset_id = 9 AND sursa = 'evogps' AND data = ${Z(1)}`)
+  e(r.err === '42501' && /EVOGPS_CHEIE_SCHIMBATA/.test(r.msg) && nr(await val(db, `SELECT count(*) FROM public.logistica_telemetrie_zilnica WHERE asset_id = 9 AND sursa = 'evogps'`)) === n9,
+    `10g UPDATE care schimbă trackerul = refuz (${r.err})`)
+  // 10h: calea legitimă — importul (upsert) peste un rând vechi al ALTUI nume pe utilajul legăturii, aceeași zi, trece
+  r = await caAdmin(leaga(U(42), 'TRK G', 5, Z(9), Z(9)))
+  r = await caImport(upsertEvo(randEvo(null, 9, { total: 6, nume: 'TRK G' })))
+  const g9 = (await tel(db, `asset_id = 5 AND data = ${Z(9)}`))[0]
+  e(!r.err && g9?.raw_data?.evogps_name === 'TRK G' && g9?.km === 6, `10h importul suprascrie rândul vechi al altui nume pe utilajul legăturii (${r.msg || JSON.stringify(g9)})`)
 
   // 11. UPDATE direct pe rânduri EvoGPS: fără legătură = refuz; cu legătură = rămâne pe activul legăturii; schimbarea sursei = refuz
   r = await caImport(`UPDATE public.logistica_telemetrie_zilnica SET total_km_zi = 1 WHERE asset_id = 3 AND sursa = 'evogps'`)
@@ -510,6 +522,9 @@ await sectiune('t4', async () => {
     ['citirea „sigur” ignoră ziua dublă', "WHERE q.stare = 'nume_dublu' AND q.data = t.data AND k2.nume", "WHERE false AND q.data = t.data AND k2.nume"],
     ['citirea „sigur” ignoră perioada', 'AND l.valabil_de_la <= t.data AND (l.valabil_pana_la IS NULL OR t.data <= l.valabil_pana_la))', ')'],
     ['citirea „sigur” acceptă legături anulate', 'WHERE l.anulata_la IS NULL AND l.asset_id = t.asset_id', 'WHERE l.asset_id = t.asset_id'],
+    ['UPDATE-ul poate muta ziua (r2 P1-1)', 'IF NEW.data IS DISTINCT FROM OLD.data\n       OR ((CASE', 'IF false\n       OR ((CASE'],
+    ['UPDATE-ul poate schimba trackerul (r2 P1-1)', 'IS DISTINCT FROM v_nume\n           AND NOT EXISTS', 'IS DISTINCT FROM v_nume\n           AND false AND NOT EXISTS'],
+    ['upsert-ul peste rândul altui nume refuzat (calea legitimă)', "AND q.ultim_import_tx = v_tx AND q.stare = 'legat' AND q.legatura_id IS NOT DISTINCT FROM v_leg)) THEN", "AND false)) THEN"],
     ['dreptul de import ignorat (r1 P1-1)', "AND current_user NOT IN ('postgres', 'service_role')", 'AND false'],
     ['UPDATE-ul direct lasă versiunea veche curentă (r1 P1-2)', "    UPDATE public.logistica_evogps_primiri q SET stare = 'inlocuita'\n     WHERE", "    UPDATE public.logistica_evogps_primiri q SET stare = stare\n     WHERE"],
     ['istoricul scris prin poartă tratat ca dovadă de nume comun (r1 P1-5)', "AND (t1.raw_data ->> 'legatura_id') IS NULL AND (t2.raw_data ->> 'legatura_id') IS NULL", 'AND true'],

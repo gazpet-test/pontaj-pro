@@ -346,6 +346,16 @@ BEGIN
 
   IF TG_OP = 'UPDATE' THEN
     -- un rând EvoGPS rămâne doar pe utilajul legăturii trackerului lui; fără legătură nu se modifică (nimic nu se mută pe ghicite)
+    -- identitatea zilei (trackerul + ziua) nu se schimbă prin UPDATE direct: altfel jurnalul ar păstra și ziua veche ca versiune curentă și o
+    -- relegare ar relua-o de două ori (r2 P1-1). O zi greșită se corectează prin import, nu prin mutarea rândului. Singura excepție: faza UPDATE
+    -- a unui upsert de import care suprascrie, pe utilajul legăturii, un rând vechi al ALTUI nume (aceeași zi): faza INSERT a aceleiași
+    -- tranzacții tocmai a jurnalizat ziua noului tracker ca „legat” pe această legătură (ziua nu se poate schimba într-un upsert: e în cheie).
+    IF NEW.data IS DISTINCT FROM OLD.data
+       OR ((CASE WHEN jsonb_typeof(OLD.raw_data) = 'object' THEN OLD.raw_data ->> 'evogps_name' END) IS DISTINCT FROM v_nume
+           AND NOT EXISTS (SELECT 1 FROM public.logistica_evogps_primiri q WHERE q.tracker_id = v_tid AND q.data = NEW.data
+                             AND q.ultim_import_tx = v_tx AND q.stare = 'legat' AND q.legatura_id IS NOT DISTINCT FROM v_leg)) THEN
+      RAISE EXCEPTION 'EVOGPS_CHEIE_SCHIMBATA' USING ERRCODE = '42501', HINT = 'Ziua și trackerul unui rând EvoGPS nu se schimbă; se reimportă ziua corectă.';
+    END IF;
     IF v_leg IS NULL THEN
       RAISE EXCEPTION 'EVOGPS_TRACKER_NELEGAT' USING ERRCODE = '23514', HINT = 'Trackerul EvoGPS al rândului nu e legat de niciun utilaj în ziua rândului.';
     END IF;
@@ -650,7 +660,7 @@ DO $post$ BEGIN
   IF (SELECT string_agg(p.proname || ':' || md5(replace(p.prosrc, chr(13), '')) || ':' || p.prosecdef::text || ':' || p.provolatile::text || ':' || pg_get_userbyid(p.proowner)
                         || ':' || array_to_string(p.proconfig, ';'), ',' ORDER BY p.proname)
         FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND (p.proname LIKE 'fn_evogps%' OR p.proname IN ('fn_telemetrie_evogps_legare', 'fn_telemetrie_evogps_drept')))
-     IS DISTINCT FROM 'fn_evogps_amprenta:1bd7100618017cfd479c656fbc854041:false:i:postgres:search_path=public, pg_temp,fn_evogps_legatura_adauga:fac1276c8312edf0d5b65a7b2e913a57:true:v:postgres:search_path=public, pg_temp,fn_evogps_legatura_inchide:be0908f71c2f6b10fdec6463a94591ee:true:v:postgres:search_path=public, pg_temp,fn_evogps_zile_ambigue:2694d8422a82a39a900aac82b7b3f022:false:s:postgres:search_path=public, pg_temp,fn_telemetrie_evogps_drept:fe51535d76cfe18815f8512ebbe16c8e:false:v:postgres:search_path=public, pg_temp,fn_telemetrie_evogps_legare:981242cbf420ab15909de4072b0c9fee:true:v:postgres:search_path=public, pg_temp' THEN
+     IS DISTINCT FROM 'fn_evogps_amprenta:1bd7100618017cfd479c656fbc854041:false:i:postgres:search_path=public, pg_temp,fn_evogps_legatura_adauga:fac1276c8312edf0d5b65a7b2e913a57:true:v:postgres:search_path=public, pg_temp,fn_evogps_legatura_inchide:be0908f71c2f6b10fdec6463a94591ee:true:v:postgres:search_path=public, pg_temp,fn_evogps_zile_ambigue:2694d8422a82a39a900aac82b7b3f022:false:s:postgres:search_path=public, pg_temp,fn_telemetrie_evogps_drept:fe51535d76cfe18815f8512ebbe16c8e:false:v:postgres:search_path=public, pg_temp,fn_telemetrie_evogps_legare:aca0b6264a87167bc3ec04a1eb9cf348:true:v:postgres:search_path=public, pg_temp' THEN
     RAISE EXCEPTION '20270306c: functiile noi nu sunt cele revizuite';
   END IF;
   IF (SELECT string_agg(pg_get_triggerdef(t.oid), ' | ' ORDER BY t.tgname) FROM pg_trigger t WHERE t.tgrelid = 'public.logistica_telemetrie_zilnica'::regclass AND NOT t.tgisinternal)
