@@ -9,6 +9,7 @@ import { removeLogisticaFiles } from './utils/logisticaStorage.js'
 import { recalculeazaPret, sursaBonComunValida } from './lib/logisticaPrB.js'
 import { filtreazaAlerteActiveStationare, activStationar } from './lib/logisticaActivStationar.js'
 import { confirmaCitiriAlimentari, confirmaAjustareManuala, incarcaSurseMaxime, textSursaValoriiActiv } from './lib/citiriBord.js'
+import { regulaBordActiva, campuriAjustare, salveazaAjustareKmOre } from './lib/kmOreBord.js'
 import { alocaFaraQr } from './alimentariAlocare.js'
 import { separaDejaPrinQr, perimetruCitireQr, citesteQrRezervor, citesteRezervoare, mesajImportFisa } from './lib/importFisaQr.js'  // 07.12.2026: fișa sare peste ce a venit deja prin QR din rezervor
 import { citesteTronsoane, cheieTronson, aplicaTronsonFisa, textRespinseTronson, textTronson, potrivesteFiltruTronson, optiuniFiltruTronson, FILTRU_TOATE, FILTRU_NU_STIU, FILTRU_NECOMPLETAT } from './lib/tronsoaneAlimentari.js'  // 08.12.2026: tronsonul la alimentare
@@ -1732,15 +1733,29 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
   }, [activ?.id, mode])
   
   // ETAPA 12.5: Handler ajustare km/ore cu audit
+  // Jakarinos r3: o singură salvare odată — garda se pune ÎNAINTEA primului await (sonda regulii), se eliberează în finally
+  const handleAjustareKmOreInCurs = useRef(false)
   const handleAjustareKmOre = async () => {
+    if (handleAjustareKmOreInCurs.current) return
+    handleAjustareKmOreInCurs.current = true
+    setSavingAjust(true)
+    try { await ajustareKmOreFaraGarda() } finally { handleAjustareKmOreInCurs.current = false; setSavingAjust(false) }
+  }
+  const ajustareKmOreFaraGarda = async () => {
     const kmCurent = activ?.km_actuali != null ? Number(activ.km_actuali) : null
     const oreCurent = activ?.ore_functionare_actuale != null ? Number(activ.ore_functionare_actuale) : null
     const kmNouNum = kmNou !== '' ? Number(kmNou) : null
     const oreNouNum = oreNou !== '' ? Number(oreNou) : null
-    
+
+    // 20270306a: ce regulă e activă pe server; în regula nouă orice valoare introdusă e o citire de bord (chiar egală cu cea de pe activ)
+    let regulaBord
+    try {
+      regulaBord = await regulaBordActiva(supabase)
+    } catch (e) {
+      showToast(`Nu am putut verifica regula km / ore: ${e.message || e}`, 'error'); return
+    }
     // Validare: cel puțin una din valori e modificată
-    const kmModificat = kmNouNum !== null && kmNouNum !== kmCurent
-    const oreModificat = oreNouNum !== null && oreNouNum !== oreCurent
+    const { kmModificat, oreModificat } = campuriAjustare({ kmNou: kmNouNum, oreNou: oreNouNum, kmCurent, oreCurent }, regulaBord)
     if (!kmModificat && !oreModificat) {
       showToast('Introdu cel puțin o valoare nouă diferită de cea curentă', 'warn')
       return
@@ -1763,35 +1778,21 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
     }
     // TKT-2026-0380: valoarea afișată = maximul tuturor surselor; dacă o alimentare / fișă / telemetrie
     // e mai mare, ajustarea nu o coboară → spunem înainte ce rând o ține sus (cu numărul și data lui).
-    setSavingAjust(true)
     const okSurse = await confirmaAjustareManuala(supabase, activ.id, { km: kmModificat ? kmNouNum : null, ore: oreModificat ? oreNouNum : null })
-    setSavingAjust(false)
     if (!okSurse) return
 
-    setSavingAjust(true)
     try {
       const { data: { user } } = await supabase.auth.getUser()
       
-      // 1. INSERT audit
-      const auditPayload = {
-        activ_id: activ.id,
-        km_vechi: kmModificat ? kmCurent : null,
-        km_nou: kmModificat ? kmNouNum : null,
-        ore_vechi: oreModificat ? oreCurent : null,
-        ore_nou: oreModificat ? oreNouNum : null,
+      // regula nouă: doar jurnalul (trigger-ul din BD scrie activul atomic); regula veche: jurnal + activ, ca înainte
+      await salveazaAjustareKmOre(supabase, {
+        activId: activ.id,
+        km: kmModificat ? kmNouNum : null, kmVechi: kmCurent,
+        ore: oreModificat ? oreNouNum : null, oreVechi: oreCurent,
         motiv: motivAjust.trim() || null,
-        created_by: user?.id || null,
-      }
-      const { error: auditErr } = await supabase.from('logistica_active_km_ore_ajustari').insert(auditPayload)
-      if (auditErr) throw auditErr
-      
-      // 2. UPDATE active
-      const updatePayload = {}
-      if (kmModificat) updatePayload.km_actuali = kmNouNum
-      if (oreModificat) updatePayload.ore_functionare_actuale = oreNouNum
-      const { error: updErr } = await supabase.from('logistica_active').update(updatePayload).eq('id', activ.id)
-      if (updErr) throw updErr
-      
+        createdBy: user?.id || null,
+      }, regulaBord)
+
       showToast('✓ Km/ore ajustate (audit salvat)', 'success')
       setKmNou(''); setOreNou(''); setMotivAjust('')
       // Re-fetch istoric ajustări
@@ -1805,9 +1806,10 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
       onSaved?.()
     } catch (e) {
       console.error('Eroare ajustare km/ore:', e)
-      showToast(`Eroare: ${e.message || 'unknown'}`, 'error')
+      showToast(`Eroare: ${e.message || 'unknown'}. Verifică istoricul ajustărilor înainte să reîncerci.`, 'error')
+      // starea reală se recitește oricum (o eroare de rețea nu dovedește că nu s-a salvat, L05)
+      onSaved?.()
     }
-    setSavingAjust(false)
   }
   
   const tipuri = useMemo(() => ['', ...Array.from(new Set(categorii.map(c => c.tip))).sort()], [categorii])

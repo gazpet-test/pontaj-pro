@@ -276,6 +276,8 @@ function clientFals(tabele, { eroareLa = null, plafonServer = Infinity } = {}) {
       then: (ok, ko) => {
         cereri.push(tabel)
         if (eroareLa === tabel) return Promise.resolve({ data: null, error: { message: 'eroare simulată' } }).then(ok, ko)
+        // view-ul migrării 20270306a: dacă testul nu-l definește, serverul răspunde „nu există” (înainte de migrare)
+        if (tabel === 'v_active_km_ore_bord' && !(tabel in tabele)) return Promise.resolve({ data: null, error: { code: 'PGRST205', message: 'nu exista' } }).then(ok, ko)
         const ord = f.ordine.length ? f.ordine : [['id', 1]]
         const cmp = (a, b) => { for (const [c, d] of ord) { if (a[c] < b[c]) return -d; if (a[c] > b[c]) return d } return 0 }
         const rows = (tabele[tabel] || []).filter(r => f.filtre.every(p => p(r))).sort(cmp).slice(0, Math.min(f.limit ?? Infinity, plafonServer))
@@ -330,6 +332,46 @@ describe('ajustarea manuală: de ce „nu se lasă” modificat km-ul (TKT-2026-
     const ok = await confirmaAjustareManuala(clientFals({ ...tabele, logistica_alimentari: [] }, { eroareLa: 'logistica_telemetrie_zilnica' }), 7, { km: 575000 }, { confirma: m => { mesaje.push(m); return false } })
     assert.equal(ok, false)
     assert.match(mesaje[0], /Nu am putut verifica.*telemetrie: eroare simulată/)
+  })
+  // 20270306a aplicată: ajustarea devine noua bază; întrebăm doar la o schimbare mai mare decât pragul de scădere
+  const cuBord = (valoare, extra = {}) => ({ ...tabele, v_active_km_ore_bord: [
+    { activ_id: 7, tip: 'km', bord_val: 371200, bord_data: '2026-10-01', bord_sursa: 'alimentare', bord_sursa_id: 10, parcurs_evogps: valoare - 371200, valoare_curenta: valoare, ...extra },
+    { activ_id: 7, tip: 'ore', bord_val: null, valoare_curenta: null }],
+    v_active_km_ore: [{ activ_id: 7, km_live: valoare, ore_live: null }] })
+  it('cu bord, fără ancoră (fallback pe maxim): compară cu valoarea AFIȘATĂ și spune de unde vine (Jakarinos r1 P2)', async () => {
+    const t = { ...tabele, v_active_km_ore_bord: [{ activ_id: 7, tip: 'km', bord_val: null, valoare_curenta: null, citiri_respinse: 2 }],
+      v_active_km_ore: [{ activ_id: 7, km_live: 290000, ore_live: null }] }
+    const mesaje = []
+    const ok = await confirmaAjustareManuala(clientFals(t), 7, { km: 250000 }, { confirma: m => { mesaje.push(m); return false } })
+    assert.equal(ok, false)
+    assert.match(mesaje[0], /scrii 250\.000 km; acum se afișează 290\.000 km \(cea mai mare valoare din toate sursele/)
+  })
+  it('cu bord: eroare la citirea valorii afișate → întreabă explicit', async () => {
+    const mesaje = []
+    const ok = await confirmaAjustareManuala(clientFals(cuBord(372000), { eroareLa: 'v_active_km_ore' }), 7, { km: 371000 }, { confirma: m => { mesaje.push(m); return false } })
+    assert.equal(ok, false)
+    assert.match(mesaje[0], /Nu am putut citi km \/ ore afișate acum \(eroare simulată\)/)
+  })
+  it('cu bord: scădere mare → întrebare care spune că ajustarea devine baza nouă (nu „nu va scădea”)', async () => {
+    const mesaje = []
+    const ok = await confirmaAjustareManuala(clientFals(cuBord(372000)), 7, { km: 365000 }, { confirma: m => { mesaje.push(m); return false } })
+    assert.equal(ok, false)
+    assert.equal(mesaje.length, 1)
+    assert.match(mesaje[0], /devine noua citire de bord de referință/)
+    assert.match(mesaje[0], /scrii 365\.000 km; acum se afișează 372\.000 km \(ultima citire de bord sigură din 01\.10\.2026/)
+    assert.doesNotMatch(mesaje[0], /NU va scădea/)
+  })
+  it('cu bord: schimbare mică (sub pragul de 2.000 km) sau fără valoare curentă → fără întrebare', async () => {
+    let intrebat = false
+    assert.equal(await confirmaAjustareManuala(clientFals(cuBord(372000)), 7, { km: 371000 }, { confirma: () => { intrebat = true; return false } }), true)
+    assert.equal(await confirmaAjustareManuala(clientFals(cuBord(372000)), 7, { ore: 5000 }, { confirma: () => { intrebat = true; return false } }), true)
+    assert.equal(intrebat, false)
+  })
+  it('cu bord: eroare la citirea view-ului → întreabă explicit (L18), nu cade pe regula veche', async () => {
+    const mesaje = []
+    const ok = await confirmaAjustareManuala(clientFals(cuBord(372000), { eroareLa: 'v_active_km_ore_bord' }), 7, { km: 371000 }, { confirma: m => { mesaje.push(m); return false } })
+    assert.equal(ok, false)
+    assert.match(mesaje[0], /Nu am putut citi km \/ ore afișate acum \(eroare simulată\)/)
   })
   it('incarcaSurseMaxime: maximul fiecărei surse, cu rândul și data', async () => {
     const s = await incarcaSurseMaxime(clientFals(tabele), 7)
