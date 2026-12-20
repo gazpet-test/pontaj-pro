@@ -9,10 +9,13 @@
 #     legătura: T2 scris direct pe 900972 („legat”), T3 „de legat”; nimic din T2 „de legat”; fără deadlock (ambele ies 0).
 # (c) (r1 P1-4) legarea T5 ține jurnalul; un UPDATE direct pe rândul legat al lui T1 (rândul blocat ÎNAINTEA trigger-ului) ia jurnalul NOWAIT
 #     → eroare 55P03 imediată (sub 3 s), nu deadlock; legarea iese 0.
-# (d) (r1 P1-3) două importuri (upsert) ale ACELEIAȘI zile pentru T1, cu conținut diferit: al doilea așteaptă advisory-ul (tracker, zi) → la
+# (d) (r1 P1-3) două importuri (upsert) ale ACELEIAȘI zile pentru T1, cu conținut diferit: al doilea așteaptă lock-ul pe jurnal (importurile
+#     EvoGPS se execută una câte una) → la
 #     final o singură primire curentă („legat”, conținutul celui de-al doilea), cealaltă „inlocuita”; telemetria = același conținut.
-# (e) (r3 P1-1) sesiunea U blochează rândul lui T1 (FOR UPDATE), apoi un upsert al aceleiași zile ia advisory-ul (tracker, zi) și așteaptă rândul;
-#     U face UPDATE-ul → poarta ia advisory-ul FĂRĂ așteptare → U pică imediat (55P03 / EVOGPS_ZI_OCUPATA), upsert-ul trece; fără deadlock.
+# (e) (r3 P1-1) sesiunea U blochează rândul lui T1 (FOR UPDATE), apoi un upsert al aceleiași zile ia lock-ul pe jurnal și așteaptă rândul;
+#     U face UPDATE-ul → poarta ia jurnalul FĂRĂ așteptare (NOWAIT) → U pică imediat (55P03), upsert-ul trece; fără deadlock.
+# (f) (r4 P1) două importuri cu DOUĂ trackere nelegate, aceeași zi, în ordine inversă (A,B și B,A): al doilea așteaptă primul în întregime
+#     (lock pe jurnal la primul rând), ambele ies 0, fără deadlock; fiecare zi are o singură primire curentă.
 # La final: curățenie (legăturile, primirile, trackerele și telemetria probei, activele probei); jurnalul în <dir_jurnal>.
 # Utilizare: scripts/probe/proba_20270306c_concurenta.sh <dir_jurnal>  (din rădăcina repo-ului; clona = 127.0.0.1:5434; psql în PATH)
 set -u
@@ -115,7 +118,7 @@ PGAPPNAME=proba_evo_d2 $Q >>"$LOG" 2>&1 <<SQL &
 BEGIN; SET LOCAL ROLE service_role; $(ups 42) COMMIT;
 SQL
 D2=$!
-if asteapta_app proba_evo_d2 "wait_event_type = 'Lock'"; then log "OK  al doilea import a așteptat (advisory pe tracker + zi)"; else log "NU  al doilea import NU a așteptat"; esec=1; fi
+if asteapta_app proba_evo_d2 "wait_event_type = 'Lock'"; then log "OK  al doilea import a așteptat (lock pe jurnal)"; else log "NU  al doilea import NU a așteptat"; esec=1; fi
 wait $D1; d1=$?; wait $D2; d2=$?
 verif "$d1/$d2" "0/0" "(d) ambele importuri au ieșit fără eroare"
 verif "$($Q -c "SELECT string_agg(p.stare || '=' || ((p.randul ->> 'total_km_zi')::numeric)::int, ',' ORDER BY p.stare) FROM public.logistica_evogps_primiri p JOIN public.logistica_evogps_trackere k ON k.id = p.tracker_id WHERE k.nume = 'PROBA-EVO-T1' AND p.data = (now() AT TIME ZONE 'Europe/Bucharest')::date - 2")" \
@@ -138,10 +141,28 @@ PGAPPNAME=proba_evo_e2 $Q >>"$LOG" 2>&1 <<SQL &
 BEGIN; SET LOCAL ROLE service_role; $(ups 44) COMMIT;
 SQL
 E2=$!
-if asteapta_app proba_evo_e2 "wait_event_type = 'Lock'"; then log "OK  upsert-ul așteaptă rândul blocat de U (are deja advisory-ul)"; else log "NU  upsert-ul NU a așteptat"; esec=1; fi
+if asteapta_app proba_evo_e2 "wait_event_type = 'Lock'"; then log "OK  upsert-ul așteaptă rândul blocat de U (are deja lock-ul pe jurnal)"; else log "NU  upsert-ul NU a așteptat"; esec=1; fi
 wait $E1; e1=$?; cat "$J/e1.out" >> "$LOG"; wait $E2; e2=$?
-verif "$([ $e1 -ne 0 ] && grep -q -e 'EVOGPS_ZI_OCUPATA' -e '55P03' "$J/e1.out" && echo ocupat || echo altceva)/$e2" "ocupat/0" "(e) UPDATE-ul pică imediat (zi ocupată), upsert-ul trece; fără deadlock"
+verif "$([ $e1 -ne 0 ] && grep -q -e '55P03' -e 'could not obtain lock' "$J/e1.out" && echo ocupat || echo altceva)/$e2" "ocupat/0" "(e) UPDATE-ul pică imediat (55P03), upsert-ul trece; fără deadlock"
 verif "$($Q -c "SELECT total_km_zi::int FROM public.logistica_telemetrie_zilnica WHERE id = $RID")" "44" "(e) telemetria = upsert-ul"
+
+# (f) două loturi cu aceleași zile în ordine inversă
+log "(f) import A,B ↔ import B,A (trackere nelegate, aceeași zi)"
+lot(){ echo "INSERT INTO public.logistica_telemetrie_zilnica (asset_id, data, total_km_zi, sursa, raw_data) VALUES (NULL, (now() AT TIME ZONE 'Europe/Bucharest')::date - 3, $2, 'evogps', jsonb_build_object('evogps_name', '$1'));"; }
+PGAPPNAME=proba_evo_f1 $Q >>"$LOG" 2>&1 <<SQL &
+BEGIN; SET LOCAL ROLE service_role; $(lot PROBA-EVO-FA 1) SELECT pg_sleep(2); $(lot PROBA-EVO-FB 2) COMMIT;
+SQL
+F1=$!
+asteapta_app proba_evo_f1 "query LIKE '%pg_sleep%'" || { log "NU  primul lot nu a ajuns la pg_sleep"; esec=1; }
+PGAPPNAME=proba_evo_f2 $Q >>"$LOG" 2>&1 <<SQL &
+BEGIN; SET LOCAL ROLE service_role; $(lot PROBA-EVO-FB 3) $(lot PROBA-EVO-FA 4) COMMIT;
+SQL
+F2=$!
+if asteapta_app proba_evo_f2 "wait_event_type = 'Lock'"; then log "OK  al doilea lot așteaptă primul (lock pe jurnal)"; else log "NU  al doilea lot NU a așteptat"; esec=1; fi
+wait $F1; f1=$?; wait $F2; f2=$?
+verif "$f1/$f2" "0/0" "(f) ambele loturi au ieșit fără eroare (fără deadlock)"
+verif "$($Q -c "SELECT string_agg(k.nume || '=' || p.stare || ':' || ((p.randul ->> 'total_km_zi')::numeric)::int, ',' ORDER BY k.nume, p.stare) FROM public.logistica_evogps_primiri p JOIN public.logistica_evogps_trackere k ON k.id = p.tracker_id WHERE k.nume IN ('PROBA-EVO-FA', 'PROBA-EVO-FB')")" \
+  "PROBA-EVO-FA=de_legat:4,PROBA-EVO-FA=inlocuita:1,PROBA-EVO-FB=de_legat:3,PROBA-EVO-FB=inlocuita:2" "(f) câte o singură versiune curentă pe zi (a lotului al doilea)"
 
 curata
 verif "$($Q -c "SELECT count(*) FROM public.logistica_evogps_trackere WHERE nume LIKE 'PROBA-EVO-%'")/$($Q -c 'SELECT count(*) FROM public.logistica_active WHERE id BETWEEN 900971 AND 900973')" "0/0" "curățenie"

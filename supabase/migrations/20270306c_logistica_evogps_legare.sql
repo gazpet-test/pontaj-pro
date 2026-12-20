@@ -21,8 +21,8 @@
 --     trimis importul (L07: aceeași regulă pentru funcția de mail, ecran și PATCH direct). Tracker nelegat → rândul NU se scrie în telemetrie,
 --     rămâne „de legat” în jurnal. UPDATE pe un rând EvoGPS fără legătură = refuz; un UPDATE legat devine versiunea curentă a zilei în jurnal;
 --     schimbarea sursei spre / dinspre 'evogps' = refuz. Înaintea ei, trg_telemetrie_evogps_drept (INVOKER) cere dreptul de import al
---     telemetriei (aceeași regulă ca politicile INSERT / UPDATE), ca nimeni fără drept să nu lase primiri; un advisory pe (tracker, zi)
---     serializează importurile concurente ale aceleiași zile (r2, review Jakarinos);
+--     telemetriei (aceeași regulă ca politicile INSERT / UPDATE), ca nimeni fără drept să nu lase primiri; poarta
+--     serializează importurile EvoGPS (lock exclusiv pe jurnal, ca legările; review Jakarinos r2–r4);
 --   * public.fn_evogps_legatura_adauga / fn_evogps_legatura_inchide (DEFINER, doar authenticated, dreptul = public.fn_fleetlink_drept:
 --     owner sau admin pe logistica / logistica.active, identitatea din auth.uid(), L08): legarea scrie și zilele „de legat” ale perioadei în
 --     telemetrie (aceeași cale ca importul, prin trigger), atomic (L02); închiderea / anularea pune zilele scoase din perioadă înapoi „de legat”;
@@ -297,14 +297,15 @@ END $fn$;
 -- clienții nu le pot scrie. Nu folosește identitatea apelantului (L08; dreptul l-a verificat trigger-ul de mai sus): decide doar după numele
 -- trackerului, ziua rândului și legături.
 -- Ordinea lock-urilor (L06):
---   INSERT (importul; și faza INSERT a unui upsert): jurnal ROW EXCLUSIVE → tracker (citire / rând nou) → advisory (tracker, zi) → legătura
---     (citire) → primirile zilei → rândul de telemetrie (după trigger) → utilajul (trigger-ul AFTER existent) → primirile zilei (confirmarea AFTER).
---   UPDATE: rândul de telemetrie e DEJA blocat de PostgreSQL înaintea trigger-ului, deci tot ce urmează se ia FĂRĂ AȘTEPTARE: jurnalul NOWAIT
---     (o legare în curs ține SHARE ROW EXCLUSIVE și ar putea aștepta exact acest rând) și advisory-ul (tracker, zi) cu pg_try_advisory_xact_lock
---     (un upsert concurent al aceleiași zile îl ține și așteaptă exact acest rând). Ocupat = eroare 55P03 imediată, nimic scris, se reîncearcă;
---     nu există așteptare circulară (r3 P1-1). În faza UPDATE a unui upsert ambele sunt deja ale tranzacției (faza INSERT), deci nu pică.
--- Advisory-ul (tracker, zi) serializează două importuri concurente ale aceleiași zile: al doilea vede primirea primului (după COMMIT) și o
--- înlocuiește, deci rămâne o singură versiune curentă pe zi.
+--   INSERT (importul; și faza INSERT a unui upsert): jurnal SHARE ROW EXCLUSIVE la PRIMUL rând EvoGPS al tranzacției (înaintea oricărui rând
+--     EvoGPS scris sau blocat de ea) → tracker (citire / rând nou) → legătura (citire) → primirile zilei → rândul de telemetrie (după trigger) →
+--     utilajul (trigger-ul AFTER existent) → primirile zilei (confirmarea AFTER). SHARE ROW EXCLUSIVE e în conflict cu el însuși: importurile
+--     EvoGPS (și legările, care îl iau la fel) se execută UNA CÂTE UNA, pe tranzacții întregi. Așa două importuri concurente ale aceleiași zile
+--     nu pot lăsa două versiuni curente (al doilea vede primirea primului) și nu există lock-uri pe (tracker, zi) luate în ordinea rândurilor,
+--     deci nici deadlock între loturi cu ordine diferită (r4 P1). Cost acceptat: importurile EvoGPS concurente așteaptă unul după altul.
+--   UPDATE: rândul de telemetrie e DEJA blocat de PostgreSQL înaintea trigger-ului, deci jurnalul se ia FĂRĂ AȘTEPTARE (ROW EXCLUSIVE NOWAIT):
+--     un import sau o legare în curs (SHARE ROW EXCLUSIVE) poate aștepta exact acest rând; ocupat = eroare 55P03 imediată, nimic scris, se
+--     reîncearcă; nu există așteptare circulară (r1 P1-4, r3 P1-1). În faza UPDATE a unui upsert lock-ul e deja al tranzacției (faza INSERT).
 -- Stări (r3 P1-2): poarta (BEFORE) NU marchează „legat”: pentru un tracker legat lasă primirea „nescrisa” (cu legătura), ștampilează rândul cu
 -- primire_id și îl trimite spre scriere. Doar trigger-ul AFTER (fn_telemetrie_evogps_confirma), care rulează NUMAI dacă rândul chiar s-a scris,
 -- o trece în „legat” și înlocuiește celelalte versiuni ale zilei. Un INSERT … ON CONFLICT DO NOTHING / DO UPDATE … WHERE false care nu scrie
@@ -320,9 +321,10 @@ BEGIN
   IF NEW.sursa IS DISTINCT FROM 'evogps' THEN
     RETURN NEW;
   END IF;
-  -- serializare cu legările (RPC-urile iau SHARE ROW EXCLUSIVE): legătura citită mai jos e cea de după orice legare terminată
+  -- serializare cu legările și cu celelalte importuri (SHARE ROW EXCLUSIVE): legătura și primirile citite mai jos sunt cele de după orice
+  -- legare / import terminat
   IF TG_OP = 'INSERT' THEN
-    LOCK TABLE public.logistica_evogps_primiri IN ROW EXCLUSIVE MODE;
+    LOCK TABLE public.logistica_evogps_primiri IN SHARE ROW EXCLUSIVE MODE;
   ELSE
     LOCK TABLE public.logistica_evogps_primiri IN ROW EXCLUSIVE MODE NOWAIT;
   END IF;
@@ -338,11 +340,6 @@ BEGIN
       IF v_tid IS NULL THEN
         SELECT k.id INTO v_tid FROM public.logistica_evogps_trackere k WHERE k.nume = v_nume;
       END IF;
-    END IF;
-    IF TG_OP = 'INSERT' THEN
-      PERFORM pg_advisory_xact_lock(hashtextextended('logistica_evogps_primiri:' || v_tid::text || ':' || NEW.data::text, 0));
-    ELSIF NOT pg_try_advisory_xact_lock(hashtextextended('logistica_evogps_primiri:' || v_tid::text || ':' || NEW.data::text, 0)) THEN
-      RAISE EXCEPTION 'EVOGPS_ZI_OCUPATA' USING ERRCODE = '55P03', HINT = 'Ziua e scrisă chiar acum de un import; reîncearcă.';
     END IF;
     SELECT l.id, l.asset_id INTO v_leg, v_activ
       FROM public.logistica_evogps_legaturi l
@@ -423,7 +420,7 @@ END $fn$;
 -- Confirmarea (AFTER INSERT / UPDATE, rulează DOAR pentru rândurile scrise efectiv): primirea ștampilată de poartă devine versiunea curentă a
 -- zilei („legat”), celelalte versiuni curente / nescrise ale zilei → „inlocuita”. primire_id / legatura_id din rând le-a pus poarta (cele venite
 -- de la client sunt scoase acolo); primirea trebuie să fie a aceluiași tracker, aceleiași zile și aceleiași legături, altfel eroare.
--- Ordinea lock-urilor: rândul de telemetrie (deja scris) → primirile zilei (advisory-ul (tracker, zi) e deja al tranzacției).
+-- Ordinea lock-urilor: rândul de telemetrie (deja scris) → primirile zilei (jurnalul e deja al tranzacției, exclusiv față de alte importuri).
 CREATE FUNCTION public.fn_telemetrie_evogps_confirma() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
 DECLARE
@@ -712,7 +709,7 @@ DO $post$ BEGIN
   IF (SELECT string_agg(p.proname || ':' || md5(replace(p.prosrc, chr(13), '')) || ':' || p.prosecdef::text || ':' || p.provolatile::text || ':' || pg_get_userbyid(p.proowner)
                         || ':' || array_to_string(p.proconfig, ';'), ',' ORDER BY p.proname)
         FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND (p.proname LIKE 'fn_evogps%' OR p.proname IN ('fn_telemetrie_evogps_legare', 'fn_telemetrie_evogps_drept', 'fn_telemetrie_evogps_confirma')))
-     IS DISTINCT FROM 'fn_evogps_amprenta:1bd7100618017cfd479c656fbc854041:false:i:postgres:search_path=public, pg_temp,fn_evogps_legatura_adauga:fac1276c8312edf0d5b65a7b2e913a57:true:v:postgres:search_path=public, pg_temp,fn_evogps_legatura_inchide:be0908f71c2f6b10fdec6463a94591ee:true:v:postgres:search_path=public, pg_temp,fn_evogps_zile_ambigue:2694d8422a82a39a900aac82b7b3f022:false:s:postgres:search_path=public, pg_temp,fn_telemetrie_evogps_confirma:44f0a3554537fd94d33bd6890b0bc476:true:v:postgres:search_path=public, pg_temp,fn_telemetrie_evogps_drept:fe51535d76cfe18815f8512ebbe16c8e:false:v:postgres:search_path=public, pg_temp,fn_telemetrie_evogps_legare:a36b82bfd5f24df95c1327b1d546b817:true:v:postgres:search_path=public, pg_temp' THEN
+     IS DISTINCT FROM 'fn_evogps_amprenta:1bd7100618017cfd479c656fbc854041:false:i:postgres:search_path=public, pg_temp,fn_evogps_legatura_adauga:fac1276c8312edf0d5b65a7b2e913a57:true:v:postgres:search_path=public, pg_temp,fn_evogps_legatura_inchide:be0908f71c2f6b10fdec6463a94591ee:true:v:postgres:search_path=public, pg_temp,fn_evogps_zile_ambigue:2694d8422a82a39a900aac82b7b3f022:false:s:postgres:search_path=public, pg_temp,fn_telemetrie_evogps_confirma:44f0a3554537fd94d33bd6890b0bc476:true:v:postgres:search_path=public, pg_temp,fn_telemetrie_evogps_drept:fe51535d76cfe18815f8512ebbe16c8e:false:v:postgres:search_path=public, pg_temp,fn_telemetrie_evogps_legare:bdd73488149406cc4851523f3613db31:true:v:postgres:search_path=public, pg_temp' THEN
     RAISE EXCEPTION '20270306c: functiile noi nu sunt cele revizuite';
   END IF;
   IF (SELECT string_agg(pg_get_triggerdef(t.oid), ' | ' ORDER BY t.tgname) FROM pg_trigger t WHERE t.tgrelid = 'public.logistica_telemetrie_zilnica'::regclass AND NOT t.tgisinternal)

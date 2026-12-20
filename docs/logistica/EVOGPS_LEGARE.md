@@ -29,7 +29,8 @@ aproximativ: număr de înmatriculare „prefix”, potrivire „fuzzy” pe mar
    o versiune nouă a zilei o înlocuiește pe cea veche (ca la upsert). Stări: `legat`, `nescrisa`, `de_legat`, `inlocuita`, `nume_dublu`,
    `fara_nume`. „Legat” îl pune doar un trigger AFTER, care rulează numai dacă rândul chiar s-a scris în telemetrie; o scriere oprită (ex.
    `ON CONFLICT DO NOTHING`) rămâne „nescrisa”, iar versiunea curentă rămâne cea din telemetrie.
-   Două importuri concurente ale aceleiași zile se serializează (lock pe tracker + zi), deci rămâne o singură versiune curentă. Un UPDATE direct
+   Importurile EvoGPS (și legările) se execută una câte una, pe tranzacții întregi (lock exclusiv pe jurnal la primul rând EvoGPS), deci
+   două importuri ale aceleiași zile lasă o singură versiune curentă și loturile cu ordine diferită nu se pot bloca reciproc. Un UPDATE direct
    pe un rând legat devine versiunea curentă în jurnal (o relegare ulterioară reia corectura); ziua și trackerul unui rând nu se schimbă prin
    UPDATE. UPDATE-ul ia jurnalul și lock-ul zilei fără așteptare (dacă o legare sau un import al aceleiași zile e în curs: eroare imediată, se
    reîncearcă — fără blocaj circular).

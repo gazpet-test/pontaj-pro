@@ -55,14 +55,15 @@ describe('pregatesteImport', () => {
     expect(r.legate[0].raw_data).toEqual({ evogps_name: 'Dacia Duster PH 03 GAZ', file: 'f.xlsx', imported_at: 'T' })
     expect(r.legate[0].sursa).toBe('evogps')
   })
-  it('același nume în două tabele cu conținut diferit în aceeași zi = nume comun: TOATE rândurile lui merg în cererea separată', () => {
+  it('același nume în două tabele cu conținut diferit în aceeași zi = nume comun DOAR pe acea zi (ca în BD); celelalte zile normal', () => {
     const r = pregatesteImport([
       { evogps_name: 'PWT LIEBHERR LGP 714', days: [zi('2026-05-05', 1), zi('2026-05-06', 2)] },
       { evogps_name: 'PWT LIEBHERR LGP 714', days: [zi('2026-05-05', 7)] },
     ], L)
-    expect(r.legate).toEqual([])
-    expect(r.dubluri.map(x => [x.data, x.total_km_zi])).toEqual([['2026-05-05', 1], ['2026-05-05', 7], ['2026-05-06', 2]])
-    expect(r.rezumat[0].numeComun).toBe(true)
+    expect(r.dubluri.map(x => [x.data, x.total_km_zi])).toEqual([['2026-05-05', 1], ['2026-05-05', 7]])
+    expect(r.legate.map(x => [x.data, x.asset_id])).toEqual([['2026-05-06', 136]])
+    expect([...r.zileDuble]).toEqual(['PWT LIEBHERR LGP 714|2026-05-05'])
+    expect(r.rezumat[0]).toMatchObject({ numeComun: true, zileNumeComun: 1, zileLegate: 1, zileDeLegat: 0 })
   })
   it('aceeași zi repetată IDENTIC (aceeași tabelă citită de două ori) se trimite o singură dată și nu e nume comun', () => {
     const r = pregatesteImport([

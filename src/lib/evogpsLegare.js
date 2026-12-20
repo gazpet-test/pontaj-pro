@@ -38,9 +38,11 @@ export const continutZi = d => JSON.stringify(CAMPURI_ZI.map(c => d[c] ?? null))
  * Întoarce:
  *   legate:   rânduri cu asset_id = utilajul legăturii zilei (se scriu în telemetrie);
  *   deLegat:  rânduri fără legătură în ziua lor (asset_id null: BD le păstrează „de legat”, nu le scrie pe niciun utilaj);
- *   dubluri:  rândurile numelor care apar în MAI MULTE tabele ale fișierului cu conținut diferit în aceeași zi (două trackere cu același nume):
- *             se trimit într-o SINGURĂ cerere, ca BD să le vadă în aceeași tranzacție și să marcheze ziua „nume_dublu”;
- *   rezumat:  pe nume de tracker: zile, zile legate, zile de legat, utilajele legăturilor, nume comun în fișier.
+ *   dubluri:  rândurile ZILELOR cu mai multe conținute diferite pentru același nume în fișier (două trackere cu același nume): se trimit
+ *             într-o SINGURĂ cerere, ca BD să le vadă în aceeași tranzacție și să marcheze ziua „nume_dublu”. Celelalte zile ale aceluiași
+ *             nume se tratează normal (legate / de legat), exact ca în BD, care judecă pe zi (r4 P2);
+ *   zileDuble: mulțimea cheilor `nume|zi` ale zilelor cu nume comun (pentru previzualizare);
+ *   rezumat:  pe nume de tracker: zile, zile legate, zile de legat, zile cu nume comun, utilajele legăturilor.
  * Zilele identice repetate (același nume, aceeași zi, același conținut) se trimit o singură dată (altfel upsert-ul ar atinge rândul de două ori).
  */
 export function pregatesteImport(vehicule, legaturi, { fisier = null, acum = null } = {}) {
@@ -58,24 +60,26 @@ export function pregatesteImport(vehicule, legaturi, { fisier = null, acum = nul
       if (!g.zile.get(d.data).has(c)) g.zile.get(d.data).set(c, d)
     }
   }
-  const legate = [], deLegat = [], dubluri = [], rezumat = []
+  const legate = [], deLegat = [], dubluri = [], rezumat = [], zileDuble = new Set()
   for (const g of peNume.values()) {
-    const comun = [...g.zile.values()].some(m => m.size > 1)
-    const r = { nume: g.nume, tabele: g.tabele, zile: g.zile.size, zileLegate: 0, zileDeLegat: 0, active: new Set(), numeComun: comun }
+    const r = { nume: g.nume, tabele: g.tabele, zile: g.zile.size, zileLegate: 0, zileDeLegat: 0, zileNumeComun: 0, active: new Set() }
     for (const [zi, variante] of [...g.zile.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
       const l = legaturaPentru(legaturi, g.nume, zi)
+      const dubla = variante.size > 1
+      if (dubla) zileDuble.add(`${g.nume}|${zi}`)
       for (const d of variante.values()) {
         const rand = { ...d, asset_id: l ? l.asset_id : null, sursa: 'evogps',
           raw_data: { evogps_name: g.nume, file: fisier, imported_at: acum } }
-        if (comun) dubluri.push(rand)
+        if (dubla) dubluri.push(rand)
         else if (l) legate.push(rand)
         else deLegat.push(rand)
       }
-      if (!comun) { if (l) { r.zileLegate++; r.active.add(l.asset_id) } else r.zileDeLegat++ }
+      if (dubla) r.zileNumeComun++
+      else if (l) { r.zileLegate++; r.active.add(l.asset_id) } else r.zileDeLegat++
     }
-    rezumat.push({ ...r, active: [...r.active] })
+    rezumat.push({ ...r, numeComun: r.zileNumeComun > 0, active: [...r.active] })
   }
-  return { legate, deLegat, dubluri, rezumat }
+  return { legate, deLegat, dubluri, zileDuble, rezumat }
 }
 
 /** Tabelul legăturilor lipsește = migrarea 20270306c nu e aplicată (ecranul merge ca înainte). Orice altă eroare NU e „lipsă” (L18). */

@@ -381,10 +381,12 @@ export default function ImportEvoGPSModal({ open, onClose, supabase, profile, on
       const rez = new Map(pregatit.rezumat.map(r => [r.nume, r]))
       return parsedVehicles.map(v => {
         const r = rez.get(v.evogps_name)
+        // pe ZI, ca BD (r4 P2): o zi cu mai multe conținute = „nume dublu” (nu se pune pe niciun utilaj); celelalte zile ale numelui normal
         const daysWithStatus = v.days.map(d => {
-          const l = legaturaPentru(legaturi, v.evogps_name, d.data)
-          return { ...d, asset_id_legat: l ? l.asset_id : null,
-            is_duplicate: !!l && !r?.numeComun && existingTelem.has(`${l.asset_id}_${d.data}_${v.evogps_name}_${continutZi(d)}`) }
+          const dubla = pregatit.zileDuble.has(`${v.evogps_name}|${d.data}`)
+          const l = dubla ? null : legaturaPentru(legaturi, v.evogps_name, d.data)
+          return { ...d, nume_dublu: dubla, asset_id_legat: l ? l.asset_id : null,
+            is_duplicate: !!l && existingTelem.has(`${l.asset_id}_${d.data}_${v.evogps_name}_${continutZi(d)}`) }
         })
         const ultimLegat = [...daysWithStatus].reverse().find(d => d.asset_id_legat != null)
         const asset = ultimLegat ? (assetsBD.find(a => a.id === ultimLegat.asset_id_legat) || { id: ultimLegat.asset_id_legat }) : null
@@ -437,16 +439,22 @@ export default function ImportEvoGPSModal({ open, onClose, supabase, profile, on
   }, [legare, pregatit, legaturi, parsedVehicles, assignments, assetsBD, assetsByNr, existingTelem])
 
   const stats = useMemo(() => {
-    const s = { matched: 0, unmatched: 0, conflict: 0, duplicate_days: 0, total_days: 0, new_days: 0, de_legat_days: 0 }
+    const s = { matched: 0, unmatched: 0, conflict: 0, duplicate_days: 0, total_days: 0, new_days: 0, de_legat_days: 0, dublu_days: 0 }
     for (const v of matchedVehicles) {
-      if (v.conflict) s.conflict++
+      if (legare) {
+        // un tracker cu zile cu nume comun apare și la „Nume comun”, și (dacă are zile legate) la „Legate”
+        if (v.conflict) s.conflict++
+        if (v.asset) s.matched++
+        else if (!v.conflict) s.unmatched++
+      } else if (v.conflict) s.conflict++
       else if (v.asset) s.matched++
       else s.unmatched++
       for (const d of v.daysWithStatus) {
         s.total_days++
         if (legare) {
           // fiecare zi: pe utilajul legăturii ei, „de legat” (jurnal) sau zi cu nume comun (jurnal)
-          if (v.conflict || d.asset_id_legat == null) s.de_legat_days++
+          if (d.nume_dublu) s.dublu_days++
+          else if (d.asset_id_legat == null) s.de_legat_days++
           else if (d.is_duplicate) s.duplicate_days++
           else s.new_days++
         } else if (d.is_duplicate) s.duplicate_days++
@@ -858,14 +866,14 @@ export default function ImportEvoGPSModal({ open, onClose, supabase, profile, on
               {/* Tab content */}
               {tab === 'matched' && (
                 <VehiclesTable
-                  vehicles={matchedVehicles.filter(v => v.asset && !v.conflict)}
+                  vehicles={matchedVehicles.filter(v => v.asset && (legare || !v.conflict))}
                   colors={colors}
                   showDays
                 />
               )}
               {tab === 'conflict' && (legare
                 ? <ListaFaraUtilaj vehicles={matchedVehicles.filter(v => v.conflict)} colors={colors}
-                    text="Aceste nume apar pe mai multe tabele din fișier cu date diferite în aceeași zi: sunt mai multe trackere cu același nume. Zilele lor se marchează „nume dublu” și nu se pun pe niciun utilaj. În EvoGPS dați fiecărui tracker un nume unic, apoi legați-l din 🔗 Trackere EvoGPS." />
+                    text="Aceste nume apar pe mai multe tabele din fișier cu date diferite în ACEEAȘI zi: sunt mai multe trackere cu același nume. Doar zilele cu date diferite se marchează „nume dublu” și nu se pun pe niciun utilaj; celelalte zile ale numelui se tratează normal (vezi fila Legate / De legat). În EvoGPS dați fiecărui tracker un nume unic." />
                 : <ConflictTable
                   vehicles={matchedVehicles.filter(v => v.conflict)}
                   assets={assetsBD}
@@ -910,16 +918,16 @@ export default function ImportEvoGPSModal({ open, onClose, supabase, profile, on
         {/* Footer */}
         <div style={{ padding: '12px 20px', borderTop: `1px solid ${colors.border}`, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <div style={{ fontSize: 11, color: colors.muted }}>
-            {step === 'preview' && `${stats.new_days} înregistrări noi vor fi adăugate` + (legare && stats.de_legat_days > 0 ? ` · ${stats.de_legat_days} zile se păstrează „de legat”` : '')}
+            {step === 'preview' && `${stats.new_days} înregistrări noi vor fi adăugate` + (legare && stats.de_legat_days > 0 ? ` · ${stats.de_legat_days} zile se păstrează „de legat”` : '') + (legare && stats.dublu_days > 0 ? ` · ${stats.dublu_days} zile cu nume dublu (nu se pun pe utilaje)` : '')}
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
             {step === 'preview' && (
               <button onClick={() => { setStep('upload'); setFile(null); setParsedVehicles([]) }} style={btnS}>← Înapoi</button>
             )}
             <button onClick={onClose} style={btnS}>{step === 'done' ? 'Închide' : 'Anulează'}</button>
-            {step === 'preview' && (stats.new_days > 0 || (legare && stats.de_legat_days > 0)) && (
+            {step === 'preview' && (stats.new_days > 0 || (legare && stats.de_legat_days + stats.dublu_days > 0)) && (
               <button onClick={executeImport} disabled={importing} style={{ ...btnP, background: colors.green, opacity: importing ? .5 : 1 }}>
-                {importing ? '⏳ Import...' : legare ? `📥 Importă ${stats.new_days} zile (+ ${stats.de_legat_days} de legat)` : `📥 Importă ${stats.new_days} înregistrări`}
+                {importing ? '⏳ Import...' : legare ? `📥 Importă ${stats.new_days} zile (+ ${stats.de_legat_days + stats.dublu_days} păstrate în jurnal)` : `📥 Importă ${stats.new_days} înregistrări`}
               </button>
             )}
           </div>
@@ -1019,7 +1027,7 @@ function VehiclesTable({ vehicles, colors, showDays }) {
                                 <td style={{ padding: 4, textAlign: 'right', color: colors.muted }}>{d.viteza_maxima_kmh || '-'}</td>
                                 <td style={{ padding: 4, textAlign: 'right', color: colors.muted }}>{d.consum_total_normat_l?.toFixed(2) || '-'}L</td>
                                 <td style={{ padding: 4, fontSize: 10, color: d.is_duplicate ? colors.muted : colors.green }}>
-                                  {d.is_duplicate ? '🔁 DUP' : d.asset_id_legat === null ? '⏸ DE LEGAT' : '✓ NEW'}
+                                  {d.nume_dublu ? '🚨 NUME DUBLU' : d.is_duplicate ? '🔁 DUP' : d.asset_id_legat === null ? '⏸ DE LEGAT' : '✓ NEW'}
                                 </td>
                               </tr>
                             ))}
