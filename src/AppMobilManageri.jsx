@@ -26,6 +26,11 @@ import RubricaRezumat from './RubricaRezumat.jsx'
 // proiectele și dreptul pe fiecare (fn_executie_nod_drept) se verifică abia la apăsare, în UscareMobil
 import UscareMobil from './UscareMobil.jsx'
 import { arataButonUscare } from './uscareMobilLogica.js'
+// Portalul angajatului (F1b, migrarea 20270305a): un cont „teren” (rolul din JWT) vede DOAR Concediu și Observații, fără nicio citire
+// de tabele; un manager de proiect aprobator vede butonul „Concedii de aprobat” (fără drept nou: serverul spune dacă e aprobator)
+import PortalAngajat from './portal/PortalAngajat.jsx'
+import { esteContTeren } from './portal/portalLogica.js'
+import ConcediiDeAprobat from './ConcediiDeAprobat.jsx'
 
 const G = {
   bg: '#0D1117', surface: '#161B22', surface2: '#1C2230', border: '#21262D', border2: '#30363D',
@@ -70,11 +75,18 @@ export default function AppMobilManageri() {
   const [probeWrite, setProbeWrite] = useState(false)
   // butonul „Uscare conductă”: doar condiția de modul (fără enumerare de proiecte la deschidere); dreptul real îl dă serverul la apăsare
   const [areUscare, setAreUscare] = useState(false)
+  const [teren, setTeren] = useState(null)        // { uid } = cont „teren” (portalul angajatului); null = cont ERP
+  const [aprobatorMp, setAprobatorMp] = useState(false)
 
   useEffect(() => {
     (async () => {
+      // contul „teren” NU are drepturi pe tabele: se recunoaște din rolul JWT ÎNAINTEA oricărei citiri și primește doar portalul
+      const { data: { session } } = await supabase.auth.getSession()
+      if (esteContTeren(session)) { setTeren({ uid: session.user?.id || null }); setLoading(false); return }
       const { data: { user } } = await supabase.auth.getUser()
       if (!user) { setLoading(false); return }
+      // tabul MP: doar o întrebare către server (fără drept nou); o eroare = butonul nu apare (accesul real îl decide serverul la fiecare apel)
+      Promise.resolve(supabase.rpc('fn_concediu_mp_este_aprobator')).then(({ data, error }) => setAprobatorMp(!error && data === true)).catch(() => setAprobatorMp(false))
       const { data: prof } = await supabase.from('profiles').select('id, name, role, is_owner').eq('id', user.id).maybeSingle()
       setProfile(prof || null)
       // o singură citire ușoară (rândul propriu din user_module_access, ca la Logistica / Marketing), în paralel cu dreptul probelor;
@@ -101,6 +113,8 @@ export default function AppMobilManageri() {
 
   if (loading) return <Shell><div style={{ color: G.dim, textAlign: 'center', padding: 60 }}>Se încarcă…</div></Shell>
 
+  if (teren) return <Shell><PortalAngajat client={supabase} uid={teren.uid} onIesire={() => supabase.auth.signOut()} /></Shell>
+  if (view === 'concedii_mp' && aprobatorMp) return <Shell><ConcediiDeAprobat client={supabase} mobil onBack={() => setView('launcher')} /></Shell>
   if (view === 'raport') return <RaportZilnic profile={profile} sites={sites} onBack={() => setView('launcher')} />
   if (view === 'probe' && probeWrite) return <ProbeTerenMobil profile={profile} onBack={() => setView('launcher')} />
   if (view === 'uscare' && areUscare) return <UscareMobil client={supabase} onBack={() => setView('launcher')} />
@@ -112,6 +126,7 @@ export default function AppMobilManageri() {
     { icon: '🎫', label: 'Raportare\nproblemă', color: G.orange, onClick: () => nav('/tichete?action=new') },
     { icon: '🚛', label: 'Cerere\ntransport', color: G.green, onClick: () => nav('/logistica') },
     ...(areUscare ? [{ icon: '💨', label: 'Uscare\nconductă', color: G.purple, onClick: () => setView('uscare'), tot: true }] : []),
+    ...(aprobatorMp ? [{ icon: '🌴', label: 'Concedii\nde aprobat', color: G.green, onClick: () => setView('concedii_mp'), tot: true }] : []),
   ]
   return (
     <Shell>

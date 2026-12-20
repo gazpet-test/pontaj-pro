@@ -13,6 +13,8 @@ const SURSA = readFileSync(new URL('./TabConcedii.jsx', import.meta.url), 'utf8'
 // fara comentarii, ca un text din comentariu sa nu treaca drept cod
 const COD = SURSA.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(^|[^:'"`])\/\/[^\n]*/g, '$1')
 const MIG = readFileSync(new URL('../supabase/migrations/20270304a_hr_cereri_concediu_securizare.sql', import.meta.url), 'utf8').replace(/\r/g, '')
+// F1b (portalul angajatului): deciziile / perioada / reasignarea trec pe RPC-urile cu versiune din 20270305a (cele 3 vechi sunt retrase de 20270305b)
+const MIG_F1 = readFileSync(new URL('../supabase/migrations/20270305a_portal_f1a_concediu_observatii.sql', import.meta.url), 'utf8').replace(/\r/g, '')
 
 // corpul unei functii din componenta: de la `const nume = async` pana la urmatoarea definitie de acelasi nivel
 function corp(nume) {
@@ -27,41 +29,53 @@ function corpModal(nume) {
   const j = COD.indexOf('\nfunction ', i + 10)
   return COD.slice(i, j < 0 ? undefined : j)
 }
-const RPC = ['fn_concediu_hr_creeaza', 'fn_concediu_hr_semneaza', 'fn_concediu_hr_respinge', 'fn_concediu_hr_actualizeaza_perioada',
-  'fn_concediu_hr_seteaza_fisier', 'fn_concediu_hr_sterge', 'fn_concediu_hr_sterge_import_esuat']
+const RPC = ['fn_concediu_hr_creeaza', 'fn_concediu_hr_seteaza_fisier', 'fn_concediu_hr_sterge', 'fn_concediu_hr_sterge_import_esuat']
+const RPC_F1 = ['fn_concediu_hr_decide', 'fn_concediu_hr_perioada', 'fn_concediu_hr_reasigneaza']
+const RETRASE = ['fn_concediu_hr_semneaza', 'fn_concediu_hr_respinge', 'fn_concediu_hr_actualizeaza_perioada']
 
 describe('TabConcedii.jsx — scrierile doar prin RPC', () => {
   it('nicio scriere directa pe hr_cereri_concediu (insert / update / delete / upsert), oricum ar fi inlantuita', () => {
     const apeluri = [...COD.matchAll(/\.from\(\s*['"`]hr_cereri_concediu['"`]\s*\)([\s\S]{0,200})/g)].map(m => m[1])
-    expect(apeluri.length).toBe(1)
-    for (const rest of apeluri) expect(rest).not.toMatch(/^\s*\.(insert|update|delete|upsert)\s*\(/)
+    // doua citiri: lista (pe pagini) si recitirea randului dupa aprobarea HR (pentru PDF)
+    expect(apeluri.length).toBe(2)
+    for (const rest of apeluri) expect(rest).toMatch(/^\.select\('\*'\)/)
     expect(COD).not.toMatch(/hr_cereri_concediu['"`]\s*\)\s*\.(insert|update|delete|upsert)/)
   })
-  it('citirea ramane select(*) directa', () => {
-    expect(COD).toMatch(/\.from\('hr_cereri_concediu'\)\.select\('\*'\)\.order\('created_at', \{ ascending:false \}\)/)
+  it('citirea ramane select(*) directa, pe pagini keyset (L23: plafonul de 1000 de randuri)', () => {
+    expect(COD).toMatch(/let q = supabase\.from\('hr_cereri_concediu'\)\.select\('\*'\)\.order\('id', \{ ascending:false \}\)\.limit\(lim\)\n\s*if \(dupa != null\) q = q\.lt\('id', dupa\)/)
+    expect(COD).toMatch(/toatePaginile\(\(dupa, lim\) => \{/)
   })
-  it('apeleaza toate cele 7 RPC-uri, fiecare existent in migrare cu aceiasi parametri', () => {
+  it('apeleaza RPC-urile pastrate (20270304a) si pe cele cu versiune (20270305a), cu parametrii semnaturii', () => {
     for (const f of RPC) {
       expect(COD).toContain(`supabase.rpc('${f}'`)
       expect(MIG).toContain(`CREATE FUNCTION public.${f}(`)
     }
+    for (const f of RPC_F1) {
+      expect(COD).toMatch(new RegExp(`(supabase\\.rpc|apelRpc)\\('${f}'`))
+      expect(MIG_F1).toContain(`CREATE FUNCTION public.${f}(`)
+    }
+    for (const f of RETRASE) expect(COD).not.toContain(`'${f}'`)
     // numele parametrilor trimisi = numele din semnatura SQL (PostgREST potriveste dupa nume)
     const params = { fn_concediu_hr_creeaza: ['p_employee_id', 'p_data_start', 'p_data_sfarsit', 'p_nr_zile', 'p_sursa', 'p_aprobator', 'p_observatii'],
-      fn_concediu_hr_semneaza: ['p_id', 'p_rol'], fn_concediu_hr_respinge: ['p_id', 'p_motiv'],
-      fn_concediu_hr_actualizeaza_perioada: ['p_id', 'p_data_start', 'p_data_sfarsit', 'p_nr_zile'],
-      fn_concediu_hr_seteaza_fisier: ['p_id', 'p_camp', 'p_cale'], fn_concediu_hr_sterge: ['p_id'], fn_concediu_hr_sterge_import_esuat: ['p_id'] }
+      fn_concediu_hr_seteaza_fisier: ['p_id', 'p_camp', 'p_cale'], fn_concediu_hr_sterge: ['p_id'], fn_concediu_hr_sterge_import_esuat: ['p_id'],
+      fn_concediu_hr_decide: ['p_cerere', 'p_pas', 'p_motiv', 'p_stare_asteptata', 'p_versiune_asteptata'],
+      fn_concediu_hr_perioada: ['p_cerere', 'p_data_start', 'p_data_sfarsit', 'p_stare_asteptata', 'p_versiune_asteptata'],
+      fn_concediu_hr_reasigneaza: ['p_cerere', 'p_aprobator_nou', 'p_motiv', 'p_stare_asteptata', 'p_aprobator_anterior_asteptat', 'p_versiune_asteptata'] }
     for (const [f, lista] of Object.entries(params)) {
-      const sem = MIG.slice(MIG.indexOf(`CREATE FUNCTION public.${f}(`)).split(')')[0]
+      const sursa = RPC_F1.includes(f) ? MIG_F1 : MIG
+      const sem = sursa.slice(sursa.indexOf(`CREATE FUNCTION public.${f}(`)).split(')')[0]
       for (const p of lista) expect(sem).toContain(p + ' ')
-      for (const m of COD.matchAll(new RegExp(`supabase\\.rpc\\('${f}', \\{([^}]*)\\}`, 'g'))) {
+      const gasite = [...COD.matchAll(new RegExp(`(?:supabase\\.rpc|apelRpc)\\('${f}', \\{([^}]*)\\}`, 'g'))]
+      expect(gasite.length).toBeGreaterThan(0)
+      for (const m of gasite) {
         const trimise = [...m[1].matchAll(/(p_[a-z_]+):/g)].map(x => x[1]).sort()
         expect(trimise).toEqual([...lista].sort())
       }
     }
   })
-  it('identitatea semnaturii nu mai vine din ecran (fara semnat_*_de / profile.id trimise)', () => {
+  it('identitatea semnaturii nu mai vine din ecran (fara semnat_*_de trimise)', () => {
     expect(COD).not.toMatch(/semnat_(mp|hr)_de\s*:/)
-    expect(corp('semneaza')).not.toMatch(/profile\.id/)
+    expect(corp('semneaza')).not.toMatch(/p_[a-z_]*: profile\.id/)
   })
   it('stergerea: intai RPC-ul, apoi fisierele, pe caile randului intors de server', () => {
     const s = corp('stergeCerere')
@@ -71,10 +85,13 @@ describe('TabConcedii.jsx — scrierile doar prin RPC', () => {
     expect(s).toMatch(/sters\?\.pdf_path, sters\?\.scan_path/)
     expect(s).not.toMatch(/\[c\.pdf_path, c\.scan_path\]/)
   })
-  it('semnarea HR regenereaza PDF-ul din randul intors de RPC', () => {
+  it('semnarea HR regenereaza PDF-ul din randul RECITIT dupa aprobare (fn_concediu_hr_decide intoarce doar id / stare / versiune)', () => {
     const s = corp('semneaza')
-    expect(s).toMatch(/const \{ data, error \} = await supabase\.rpc\('fn_concediu_hr_semneaza'/)
-    expect(s).toMatch(/regeneratePdf\(data\)/)
+    const iDec = s.indexOf("apelRpc('fn_concediu_hr_decide'"), iCit = s.indexOf(".from('hr_cereri_concediu').select('*').eq('id', c.id)"), iPdf = s.indexOf('regeneratePdf(rand)')
+    expect(iDec).toBeGreaterThan(0)
+    expect(iCit).toBeGreaterThan(iDec)
+    expect(iPdf).toBeGreaterThan(iCit)
+    expect(s).toMatch(/rand\.status !== 'aprobata'/)
   })
   it('importul scanat: creare → urcare → legatura; stergere doar la refuz clar, altfel cererea ramane', () => {
     const s = corpModal('ImportScanModal')
@@ -94,8 +111,9 @@ describe('TabConcedii.jsx — scrierile doar prin RPC', () => {
   })
   it('editarea perioadei: la conflict / cerere disparuta modalul se inchide si lista se reincarca', () => {
     const s = corpModal('EditCerereModal')
-    expect(s).toMatch(/if \(ceruReincarcare\(e\)\) onConflict\(/)
-    expect(COD).toMatch(/onConflict=\{msg => \{ setEditC\(null\); loadAll\(\); showToast\(msg, 'error'\) \}\}/)
+    expect(s).toMatch(/if \(r === 'conflict'\) onConflict\(/)
+    expect(s).toMatch(/else if \(r === 'necunoscut'\) onConflict\(/)
+    expect(COD).toMatch(/onConflict=\{\(msg, e\) => \{ const c0 = editC; setEditC\(null\); if \(e\) arataEroare\('Eroare: ', e, c0\); else \{ loadAll\(\); showToast\(msg, 'error'\) \} \}\}/)
   })
   it('reincercarea din cerere urca pe aceeasi cale si leaga fisierul prin RPC (fara stergere)', () => {
     const s = corp('ataseazaScan')
