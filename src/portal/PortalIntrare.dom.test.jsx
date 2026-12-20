@@ -221,7 +221,8 @@ domObligatoriu('Portal angajat - activare și intrare (jsdom + react-dom)', () =
     await intra(u)
     expect(trimite.mock.calls[0][0]).toEqual({ actiune: 'login', dispozitiv_id: ID1, cheie: K1, nume: 'Pop Ion', pin: '583920' })
     expect(f.sesiuni.length).toBe(1)
-    expect(f.pasi()).toEqual(['instaleaza', 'fn_portal_sesiune_porneste'])
+    // 20270307c: portalul contului teren întreabă apoi (doar citire) dacă arată butonul Probe — DUPĂ pornirea sesiunii, cu clientul ei
+    expect(f.pasi()).toEqual(['instaleaza', 'fn_portal_sesiune_porneste', 'probe_teren_acces'])
     expect(f.jurnal[0][2]).toBe(ACCESS)
     expect(f.jurnal[1][3]).toEqual({ p_tichet: TICHET })
     expect(JSON.stringify(f.jurnal)).not.toContain(REFRESH)            // refresh_token-ul nu se păstrează / folosește nicăieri
@@ -272,7 +273,7 @@ domObligatoriu('Portal angajat - activare și intrare (jsdom + react-dom)', () =
     const f = fabrica({ fn_portal_sesiune_porneste: RETEA })
     const u = await monteaza(<PortalIntrare creeazaSesiune={f.creeazaSesiune} revocaAcces={f.revocaAcces} trimite={vi.fn(async () => LOGIN_OK)} storage={storage} cripto={cripto} />)
     await intra(u)
-    expect(f.pasi()).toEqual(['instaleaza', 'fn_portal_sesiune_porneste', 'fn_portal_sesiune_stare'])
+    expect(f.pasi()).toEqual(['instaleaza', 'fn_portal_sesiune_porneste', 'fn_portal_sesiune_stare', 'probe_teren_acces'])
     expect(u.text()).toContain('Bine ai venit')
     curataTot()
     const g = fabrica({ fn_portal_sesiune_porneste: RETEA, fn_portal_sesiune_stare: REFUZ_42501 })
