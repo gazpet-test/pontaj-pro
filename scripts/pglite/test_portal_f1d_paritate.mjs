@@ -15,7 +15,9 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const PGLITE_DIR = process.env.PGLITE_DIR ? resolve(process.env.PGLITE_DIR)
   : (existsSync(join(ROOT, '.tmp/pglite/node_modules/@electric-sql/pglite')) ? join(ROOT, '.tmp/pglite') : ROOT)
 const { PGlite } = await import(pathToFileURL(join(PGLITE_DIR, 'node_modules/@electric-sql/pglite/dist/index.js')).href)
-const L = await import(pathToFileURL(join(ROOT, 'src/portal/portalIntrareLogica.js')).href)
+// --logica <cale>: altă copie a logicii ecranului (probele de mutanți: o abatere trebuie să facă proba să pice)
+const iL = process.argv.indexOf('--logica')
+const L = await import(pathToFileURL(iL > 0 ? resolve(process.argv[iL + 1]) : join(ROOT, 'src/portal/portalIntrareLogica.js')).href)
 const MIG = readFileSync(join(ROOT, 'supabase/migrations/20270306b_portal_f1c_login_conturi.sql'), 'utf8').replace(/\r/g, '')
 
 let esec = 0, nrOk = 0
@@ -89,6 +91,9 @@ const ALF_COD = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-
 for (let k = 0; k < 30000; k++) { let x = ''; const n = alege([6, 7, 10, 11, 12, 24, 25, 26, rnd(30)]); for (let q = 0; q < n; q++) x += alege(ALF_COD); COD.push(x) }
 const sqlCod = `(upper(regexp_replace(coalesce(x.v, ''), '[^0-9A-Za-z]', '', 'g')) ~ '${mRe ? mRe[1] : '^$'}')`
 await compara('forma codului (normalizare + expresia din fn_portal_activare_confirma)', COD, sqlCod, v => L.tipCod(v) !== null, 'bool')
+// Jakarinos r1 P2-4: validatorul EFECTIV al ecranului (problemaCod) acceptă exact ce acceptă serverul (și codurile numai din cifre 2-9)
+for (let k = 0; k < 5000; k++) { let x = ''; const n = alege([10, 24]); for (let q = 0; q < n; q++) x += alege('23456789'); COD.push(x) }
+await compara('validatorul ecranului (problemaCod === null) = forma serverului', COD, sqlCod, v => L.problemaCod(v) === null, 'bool')
 await compara('normalizarea codului', COD, "upper(regexp_replace(coalesce(x.v, ''), '[^0-9A-Za-z]', '', 'g'))", L.normalizeazaCod)
 
 // ── forma cheii de dispozitiv: cea generată de ecran trece de verificarea serverului (p_cheie ~ '^[0-9a-f]{64}$') ──

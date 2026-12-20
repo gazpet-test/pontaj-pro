@@ -12,7 +12,7 @@ care nu are deja un angajat activat pe telefon (adică nimănui); `/m` cu sesiun
 | Fișier | Ce face |
 |---|---|
 | `src/portal/portalIntrareLogica.js` (nou) | Logica pură: numele / telefonul / forma codului / PIN slab fără fișă (aceleași reguli ca SQL), cheia de dispozitiv (CSPRNG), dispozitivele de pe telefon (localStorage), corpurile cererilor, clasificarea răspunsului edge, apelul edge (fetch), erorile de sesiune, termenul de 15 minute, codul din adresa QR, textele ecranului. |
-| `src/portal/portalClient.js` (nou) | Clientul Supabase AL PORTALULUI, separat de cel ERP: sesiunea doar în memorie (`persistSession: false`), fără reîmprospătare automată, fără citire din adresă, cheie de stocare proprie, aceeași gardă de cereri ca ERP-ul. |
+| `src/portal/portalClient.js` (nou) | Fabrica clientului Supabase AL PORTALULUI (un client NOU la fiecare intrare, abandonat la ieșire), separat de cel ERP: sesiunea doar în memorie (`persistSession: false`), fără reîmprospătare automată, fără citire din adresă, cheie de stocare proprie, aceeași gardă de cereri ca ERP-ul. |
 | `src/portal/PortalIntrare.jsx` (nou) | Ecranele: activare (C; B ascunsă), „Cine intră?” (telefon comun), PIN, portalul (PortalAngajat din F1b) cu minutele rămase; monitorul sesiunii; ieșirea. |
 | `src/portal/PortalPagina.jsx` (nou) | Ambalajul cu dependențele reale (client, edge, localStorage, codul din QR). |
 | `src/App.jsx` | `RutaMobil` (`/m`) și `RutaPortal` (`/portal`, public). |
@@ -55,11 +55,12 @@ Nicio cheie de modul nouă, niciun `user_module_access`, `ProtectedRoute` neatin
 
 | Ce | Rezultat |
 |---|---|
-| `src/portal/portalIntrare.test.js` (logică + statice) | 38 / 38 |
-| `src/portal/PortalIntrare.dom.test.jsx` (jsdom 24, ecranul real: activare corp exact, refuz uniform, aceeași cheie la reîncercare, pin_slab / maxim / edge oprit, validări fără trimitere, cod din QR, intrare setSession -> porneste -> portal, 5 refuzuri, temporar, tichet refuzat, pornire necunoscută lămurită, expirare cu ceas fals, verificarea serverului la minut cu timere false, ieșire, telefon comun + scoaterea unui nume, calea B; consola spionată: niciun PIN / cheie / tichet / token / id) | 15 / 15 |
-| Fișierele atinse (concediiF1b, hrConturiLogica, portalAcces edge, PortalFormulare, HrConturiPortal, UscareMobil, devizTinte + cele două de mai sus) | 230 / 230 |
-| Suita completă vitest (cu jsdom) | 12.612 trec, 9 sărite; 1 fișier pică DOAR local: `scripts/noduri_cuplare_import_sql.test.js` (shebang + CRLF pe Windows, cunoscut, trece pe CI) |
-| Paritatea PGlite 17.5 (funcțiile luate VERBATIM din 20270306b) | 10 OK / 0 NU: toate 1.000.000 de PIN-uri (+ forme greșite), 20.028 de nume, 20.020 de telefoane, 30.018 coduri (forma + normalizarea), expresia codului identică, forma cheii (64 hex) acceptată de server |
+| `src/portal/portalIntrare.test.js` (logică + statice) | 41 / 41 |
+| `src/portal/PortalIntrare.dom.test.jsx` (jsdom 24, ecranul real: activare corp exact, refuz uniform, aceeași cheie la reîncercare, cheie nouă la cod nou, pin_slab / maxim / edge oprit, validări fără trimitere, cod numeric valid, omonimi + plafon, cod din QR, intrare pe client nou setSession -> porneste -> portal, 5 refuzuri, temporar, tichet refuzat, pornire necunoscută lămurită, expirare cu ceas fals, ceas dat înapoi, verificarea serverului la revenire și la minut, ieșire, revocare agățată, logout 503, demontare în timpul pornirii, telefon comun + scoaterea unui nume, calea B; consola spionată: niciun PIN / cheie / tichet / token / id) | 22 / 22 |
+| Fișierele atinse (concediiF1b, hrConturiLogica, portalAcces edge, PortalFormulare, HrConturiPortal, UscareMobil, devizTinte + cele două de mai sus) | 241 / 241 |
+| Suita completă vitest (cu jsdom, pe r1) | 12.612 trec, 9 sărite; 1 fișier pică DOAR local: `scripts/noduri_cuplare_import_sql.test.js` (shebang + CRLF pe Windows, cunoscut, trece pe CI) |
+| Paritatea PGlite 17.5 (funcțiile luate VERBATIM din 20270306b) | 11 OK / 0 NU: toate 1.000.000 de PIN-uri (+ forme greșite), 20.028 de nume, 20.020 de telefoane, 30.018 coduri (forma + normalizarea), validatorul efectiv al ecranului pe 35.018 coduri, expresia codului identică, forma cheii (64 hex) acceptată de server |
+| Mutanții parității (`scripts/pglite/test_portal_f1d_mutanti.cjs`) | 7 / 7 prinși, fiecare pe linia lui (PIN aabbcc, trecerea 9 -> 0, 0040, sedila, un cuvânt, validatorul, litera I) |
 | `npx vite build` | OK |
 | Verificare vizuală locală (Edge, 390 x 844, build cu adresă Supabase INEXISTENTĂ, rețea blocată în afara localhost) | `/portal#cod=…` -> adresa curățată la încărcare, codul precompletat; activarea fără rețea -> „Nu știm dacă activarea a reușit”; `/m` cu 2 nume -> „Cine intră?” -> PIN -> fără rețea „Nu am putut verifica”; `/m` fără angajat -> `/login`; zero erori în pagină |
 
@@ -104,9 +105,33 @@ PILOT_PLAN (contul de test teren), după publicarea edge-ului și activarea hook
 - L20: căile legitime testate (activare, intrare, telefon comun, ieșire, expirare, reîncercare); `scoate numele` doar local, cu confirmare.
 - L21, L22: n/a (fără AI). L23: n/a (fără liste paginate noi).
 - L24: generația acțiunii (`genRef`) + montat (`viuRef`) verificate după fiecare `await`; o singură acțiune în zbor (`busy`); timerele oprite la
-  demontare și la schimbarea sesiunii; sesiunea închisă local la demontare.
+  demontare și la schimbarea sesiunii; la ieșire / demontare clientul autentificat (și cel al intrării în curs) e abandonat, revocarea în fundal.
 - L25: așteptările din spec / contract (scrise de mână); ecranul real în jsdom; paritatea pe funcțiile SQL reale; timere false pentru verificarea de la minut.
 
 ## 6. Review Jakarinos
 
-(se completează)
+| Runda | Verdict | Esențial |
+|---|---|---|
+| r1 | NO-GO (0 / 2 / 4) | P1: ieșirea / expirarea așteptau rețeaua înainte să ascundă portalul; `signOut` local eșuat (503) lăsa sesiunea în client, iar demontarea în timpul pornirii nu curăța. P2: ceasul dat înapoi prelungea afișarea + la revenire nu se întreba serverul; coduri HR numai din cifre refuzate local; omonimii de pe același telefon se suprascriau și plafonul elimina tacit; după „cere cod nou” se refolosea cheia deja înregistrată. Deciziile D1, D2, D3, D5, D6 acceptate; D4 = limitare acceptată |
+
+Brief-urile și răspunsurile: `paw-data/brief/rocky_f1d_jak_r1..rN.md`, `paw-data/out/rocky_f1d_jak_r1..rN.log`.
+
+## 7. Corecțiile r1 (runda 2)
+
+- P1-1: `inchide()` nu mai are niciun `await`: portalul dispare imediat (sesiunea scoasă din stare și din oglinda sincronă), o singură închidere
+  (a doua chemare găsește sesiunea deja nulă); revocarea (`fn_portal_sesiune_inchide` + `signOut` local) rulează în fundal, fiecare pas cu termen
+  (5 s). Test: revocarea agățată -> portalul a dispărut imediat după clic, `signOut` pleacă după termen, o singură revocare.
+- P1-2: **un client NOU la fiecare intrare** (`creeazaClient`, fabrica din `portalClient.js`): clientul autentificat e abandonat la ieșire / expirare /
+  refuz / demontare (nu se mai folosește, nicio referință), deci ștergerea locală nu depinde de răspunsul logout-ului. Clientul intrării în curs
+  e ținut separat (`incercareRef`) și abandonat la demontare; generația se verifică după FIECARE `await` (inclusiv înaintea reconcilierii cu
+  `_stare`). Teste: logout 503 -> intrarea următoare pe alt client, cel vechi nu mai primește nicio cerere; demontare în timpul pornirii -> signOut
+  pe clientul intrării, rezultatul sosit după nu mai cheamă nimic.
+- P2-3: două ceasuri: al telefonului și cel monoton (`performance.now`); expirat când ORICARE trece de termen; timerul de expirare e pe ceasul
+  monoton și închide necondiționat; la revenirea în pagină se întreabă și serverul (refuz cert -> PIN, rețea -> nimic). Teste: ceasul dat înapoi
+  cu o oră + 15 min monotone -> PIN; revenire cu refuz de server -> PIN, cu rețea căzută -> rămâne.
+- P2-4: `problemaCod` acceptă orice formă validă ÎNAINTEA diagnosticelor; paritatea PGlite compară și validatorul efectiv al ecranului (35.018
+  coduri, inclusiv 5.000 numai din cifre 2-9) + mutantul „fără forma validă întâi” prins.
+- P2-5: identitatea locală = `dispozitiv_id` (omonimii rămân două intrări, cu „activat pe ZZ.LL.AAAA” în listă); nimic nu se elimină implicit;
+  plafonul de 10 nume se verifică ÎNAINTEA trimiterii (nu se consumă codul), mesaj clar.
+- P2-6: cheia e legată de intenție (amprenta nume + cod + telefon, normalizate): aceeași activare reîncercată = aceeași cheie (L05); cod nou / alt
+  nume = cheie nouă. Test: necunoscut -> același cod (aceeași cheie) -> cod nou (cheie nouă) -> alt nume (cheie nouă).

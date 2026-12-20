@@ -7,7 +7,8 @@ import {
   numeCheie, numeValid, telefonE164, normalizeazaCod, tipCod, formateazaCod, problemaCod, pinSlab, problemaPin, cheieNoua,
   STOCARE_DISPOZITIVE, MAX_NUME_PE_TELEFON, citesteDispozitive, salveazaDispozitiv, scoateDispozitiv, stocareDisponibila, areDispozitive, numeAfisate,
   corpActivare, corpLogin, corpSms, clasificaRaspuns, sesiuneValida, activareValida, apelPortalAcces, eroareSesiune, termenSesiune, minuteRamase,
-  TTL_SESIUNE_MS, preiaCodDinAdresa, codDinAdresa, uitaCodul, SMS_ACTIV, RE_COD,
+  TTL_SESIUNE_MS, preiaCodDinAdresa, codDinAdresa, uitaCodul, SMS_ACTIV, RE_COD, amprentaActivare, locLiber, termeneSesiune, sesiuneExpirata,
+  minuteRamaseSesiune,
 } from './portalIntrareLogica.js'
 
 const citeste = rel => readFileSync(new URL(rel, import.meta.url), 'utf8').replace(/\r/g, '')
@@ -53,11 +54,30 @@ describe('codul de activare', () => {
     expect(tipCod('ABCDE2345O')).toBe(null)
     expect(problemaCod('ABCDE2345O')).toBe('COD_LITERE')
     expect(problemaCod('ABCDE-1234')).toBe('COD_LITERE')
+    expect(problemaCod('1234567890')).toBe('COD_LITERE')
     expect(problemaCod('ABCD')).toBe('COD_LUNGIME')
     expect(problemaCod('12345')).toBe('COD_LUNGIME')
+    expect(problemaCod('2345678')).toBe('COD_LUNGIME')
     expect(problemaCod('')).toBe('COD_GOL')
     expect(problemaCod('ABCDE-23456')).toBe(null)
     expect(RE_COD.test('ABCDEFGHJK')).toBe(true)
+  })
+  it('r1 P2-4: orice formă validă e acceptată (și codurile HR numai din cifre 2-9); validatorul ecranului = forma serverului', () => {
+    for (const c of ['2345678923', '23456-78923', '234567892345678923456789', '123456', '012345']) expect(problemaCod(c), c).toBe(null)
+    // pe orice șir: problemaCod acceptă EXACT ce acceptă tipCod (paritatea cu SQL a lui tipCod e pe PGlite)
+    let s = 7
+    const alf = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabc- '
+    for (let k = 0; k < 5000; k++) {
+      let x = ''; const n = [6, 10, 11, 24, 25][k % 5]
+      for (let q = 0; q < n; q++) { s = (s * 1103515245 + 12345) & 0x7fffffff; x += alf[s % alf.length] }
+      expect(problemaCod(x) === null, x).toBe(tipCod(x) !== null)
+    }
+  })
+  it('r1 P2-6: amprenta intenției de activare (nume + cod + telefon, normalizate)', () => {
+    expect(amprentaActivare({ nume: 'Pop Ion', cod: 'abcde-23456' })).toBe(amprentaActivare({ nume: ' ion  POP', cod: 'ABCDE23456' }))
+    expect(amprentaActivare({ nume: 'Pop Ion', cod: 'ABCDE23456' })).not.toBe(amprentaActivare({ nume: 'Pop Ion', cod: 'FGHJK23456' }))
+    expect(amprentaActivare({ nume: 'Pop Ion', cod: 'ABCDE23456' })).not.toBe(amprentaActivare({ nume: 'Pop Ana', cod: 'ABCDE23456' }))
+    expect(amprentaActivare({ nume: 'Pop Ion', cod: '123456', telefon: '0722123456' })).not.toBe(amprentaActivare({ nume: 'Pop Ion', cod: '123456', telefon: '0733123456' }))
   })
   it('afișarea codului de pe hârtie ca XXXXX-XXXXX', () => {
     expect(formateazaCod('abcde2')).toBe('ABCDE-2')
@@ -101,27 +121,36 @@ describe('cheia de dispozitiv (CSPRNG, 32 de octeți, hex ca la server)', () => 
 })
 
 describe('dispozitivele de pe telefon (localStorage: doar dispozitiv_id + cheie + nume)', () => {
-  it('salvare -> citire; intrarea are EXACT cele trei câmpuri (fără PIN / tichet / sesiune)', () => {
+  it('salvare -> citire; intrarea are EXACT câmpurile ei (fără PIN / tichet / sesiune)', () => {
     const st = mem()
-    expect(salveazaDispozitiv(st, { dispozitiv_id: ID1.toUpperCase(), cheie: K1, nume: ' Pop Ion ', pin: '583920', tichet: 'x' })).toBe(true)
+    expect(salveazaDispozitiv(st, { dispozitiv_id: ID1.toUpperCase(), cheie: K1, nume: ' Pop Ion ', activat_la: '2026-12-20', pin: '583920', tichet: 'x' })).toBe(true)
     const brut = JSON.parse(st.getItem(STOCARE_DISPOZITIVE))
-    expect(brut).toEqual([{ dispozitiv_id: ID1, cheie: K1, nume: 'Pop Ion' }])
+    expect(brut).toEqual([{ dispozitiv_id: ID1, cheie: K1, nume: 'Pop Ion', activat_la: '2026-12-20' }])
     expect([...st.m.keys()]).toEqual([STOCARE_DISPOZITIVE])
-    expect(citesteDispozitive(st)).toEqual({ lista: [{ dispozitiv_id: ID1, cheie: K1, nume: 'Pop Ion' }], stricate: 0, eroare: false })
+    expect(citesteDispozitive(st)).toEqual({ lista: [{ dispozitiv_id: ID1, cheie: K1, nume: 'Pop Ion', activat_la: '2026-12-20' }], stricate: 0, eroare: false })
     expect(areDispozitive(st)).toBe(true)
     // lista pentru afișare NU conține cheia
-    expect(numeAfisate(st)).toEqual([{ dispozitiv_id: ID1, nume: 'Pop Ion' }])
+    expect(numeAfisate(st)).toEqual([{ dispozitiv_id: ID1, nume: 'Pop Ion', activat_la: '2026-12-20' }])
+    expect(salveazaDispozitiv(mem(), { dispozitiv_id: ID1, cheie: K1, nume: 'Pop Ion', activat_la: '20.12.2026' })).toBe(false)
   })
-  it('telefon comun: mai multe nume; același nume (altă ordine / diacritice) înlocuiește intrarea veche; plafon', () => {
+  it('r1 P2-5: identitatea = dispozitiv_id: omonimii rămân intrări distincte; același id se înlocuiește; plafonul NU elimină nimic', () => {
     const st = mem()
     salveazaDispozitiv(st, { dispozitiv_id: ID1, cheie: K1, nume: 'Pop Ion' })
     salveazaDispozitiv(st, { dispozitiv_id: ID2, cheie: K2, nume: 'Ștefan Vasile' })
     expect(citesteDispozitive(st).lista.map(x => x.nume)).toEqual(['Ștefan Vasile', 'Pop Ion'])
     const ID3 = '33333333-2222-4333-8444-555555555555'
     salveazaDispozitiv(st, { dispozitiv_id: ID3, cheie: 'b'.repeat(64), nume: 'ion pop' })
-    expect(citesteDispozitive(st).lista.map(x => x.dispozitiv_id)).toEqual([ID3, ID2])
-    for (let i = 0; i < 15; i++) salveazaDispozitiv(st, { dispozitiv_id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`, cheie: 'c'.repeat(64), nume: `Nume Test${'x'.repeat(i)}` })
+    expect(citesteDispozitive(st).lista.map(x => x.dispozitiv_id)).toEqual([ID3, ID2, ID1])
+    salveazaDispozitiv(st, { dispozitiv_id: ID1, cheie: 'd'.repeat(64), nume: 'Pop Ion' })
+    expect(citesteDispozitive(st).lista.map(x => x.dispozitiv_id)).toEqual([ID1, ID3, ID2])
+    expect(citesteDispozitive(st).lista[0].cheie).toBe('d'.repeat(64))
+    for (let i = 0; i < 7; i++) expect(salveazaDispozitiv(st, { dispozitiv_id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`, cheie: 'c'.repeat(64), nume: `Nume Test${'x'.repeat(i)}` })).toBe(true)
     expect(citesteDispozitive(st).lista.length).toBe(MAX_NUME_PE_TELEFON)
+    expect(locLiber(st)).toBe(false)
+    const inainte = st.getItem(STOCARE_DISPOZITIVE)
+    expect(salveazaDispozitiv(st, { dispozitiv_id: '44444444-2222-4333-8444-555555555555', cheie: 'e'.repeat(64), nume: 'Altul Nou' })).toBe(false)
+    expect(st.getItem(STOCARE_DISPOZITIVE)).toBe(inainte)
+    expect(locLiber(mem())).toBe(true)
   })
   it('intrările stricate se ignoră și se NUMĂRĂ (nu dispar tăcut); JSON stricat; stocare care aruncă', () => {
     const st = mem()
@@ -220,6 +249,16 @@ describe('sesiunea de 15 minute', () => {
     expect(minuteRamase(termenSesiune(t0), t0 + 15 * 60000)).toBe(0)
     expect(minuteRamase(termenSesiune(t0), t0 + 99 * 60000)).toBe(0)
   })
+  it('r1 P2-3: două ceasuri; expirat când ORICARE trece de termen (ceasul telefonului dat înapoi nu prelungește)', () => {
+    const t0 = Date.UTC(2027, 0, 1, 10, 0, 0), m0 = 123.5
+    const s = termeneSesiune(t0, m0)
+    expect(s).toEqual({ termen: t0 + 900000, termenMonoton: m0 + 900000 })
+    expect(sesiuneExpirata(s, t0 + 899999, m0 + 899999)).toBe(false)
+    expect(sesiuneExpirata(s, t0 - 3600000, m0 + 900000)).toBe(true)     // ceasul dat înapoi cu o oră
+    expect(sesiuneExpirata(s, t0 + 900000, m0 + 1000)).toBe(true)         // ceasul monoton oprit în somn, ora a trecut
+    expect(minuteRamaseSesiune(s, t0 - 3600000, m0 + 600000)).toBe(5)
+    expect(minuteRamaseSesiune(s, t0 + 600000, m0)).toBe(5)
+  })
   it('erorile RPC: refuz cert vs necunoscut', () => {
     expect(eroareSesiune({ data: { ok: true }, error: null })).toBe(null)
     expect(eroareSesiune({ error: { code: '42501' }, status: 403 })).toBe('invalida')
@@ -260,7 +299,7 @@ describe('codul din adresa QR', () => {
 // ── statice: sursele ecranului ───────────────────────────────────────────────────────────────────────────────────────────────────
 const NOI = ['./portalIntrareLogica.js', './PortalIntrare.jsx', './PortalPagina.jsx', './portalClient.js']
 const MIG = readFileSync(new URL('../../supabase/migrations/20270306b_portal_f1c_login_conturi.sql', import.meta.url), 'utf8').replace(/\r/g, '')
-const apeluriRpc = cod => [...cod.matchAll(/rpcSigur\(client, '([a-z0-9_]+)'(?:, \{([^}]*)\})?\)|\.rpc\(\s*'([a-z0-9_]+)'/g)].map(m => ({ f: m[1] || m[3], chei: m[2] ? [...m[2].matchAll(/(p_[a-z0-9_]+)\s*:/g)].map(x => x[1]) : [] }))
+const apeluriRpc = cod => [...cod.matchAll(/rpcSigur\([a-z.]+, '([a-z0-9_]+)'(?:, \{([^}]*)\})?\)|\.rpc\(\s*'([a-z0-9_]+)'/g)].map(m => ({ f: m[1] || m[3], chei: m[2] ? [...m[2].matchAll(/(p_[a-z0-9_]+)\s*:/g)].map(x => x[1]) : [] }))
 
 describe('static: ecranul angajatului', () => {
   for (const f of NOI) {
@@ -278,8 +317,8 @@ describe('static: ecranul angajatului', () => {
     const pag = faraComentarii(citeste('./PortalPagina.jsx'))
     expect(pag).not.toMatch(/setItem/)
     const log = faraComentarii(citeste('./portalIntrareLogica.js'))
-    // singura scriere a listei: obiectul cu exact cele trei câmpuri
-    expect(log).toMatch(/JSON\.stringify\(lista\.map\(x => \(\{ dispozitiv_id: x\.dispozitiv_id, cheie: x\.cheie, nume: x\.nume \}\)\)\)/)
+    // singura scriere a listei: obiectul cu exact cele patru câmpuri
+    expect(log).toMatch(/JSON\.stringify\(lista\.map\(x => \(\{ dispozitiv_id: x\.dispozitiv_id, cheie: x\.cheie, nume: x\.nume, activat_la: x\.activat_la \?\? null \}\)\)\)/)
     expect([...log.matchAll(/\.setItem\(/g)].length).toBe(2)   // lista + proba de disponibilitate
     expect(log).not.toMatch(/setItem\([^)]*(tichet|access_token|refresh_token|pin)/)
   })
@@ -300,20 +339,28 @@ describe('static: ecranul angajatului', () => {
     expect(MIG).toMatch(/GRANT EXECUTE ON FUNCTION public\.fn_portal_sesiune_porneste\(text\), public\.fn_portal_sesiune_inchide\(\), public\.fn_portal_sesiune_stare\(\) TO teren;/)
     // orice .rpc( din fișier trece prin forma recunoscută (nimic ascuns)
     expect([...cod.matchAll(/\.rpc\(/g)].length).toBe(1)   // doar în rpcSigur
-    expect([...cod.matchAll(/rpcSigur\(client, '/g)].length).toBe(a.length)
+    expect([...cod.matchAll(/rpcSigur\([a-z.]+, '/g)].length).toBe(a.length)
   })
-  it('ordinea la intrare: setSession -> fn_portal_sesiune_porneste -> abia apoi ecranul portalului', () => {
+  it('ordinea la intrare: client NOU -> setSession -> fn_portal_sesiune_porneste -> abia apoi ecranul portalului', () => {
     const cod = faraComentarii(citeste('./PortalIntrare.jsx'))
-    const iSet = cod.indexOf('client.auth.setSession(')
-    const iPorn = cod.indexOf("rpcSigur(client, 'fn_portal_sesiune_porneste'")
+    const iNou = cod.indexOf('const c = creeazaClient()')
+    const iSet = cod.indexOf('c.auth.setSession(')
+    const iPorn = cod.indexOf("rpcSigur(c, 'fn_portal_sesiune_porneste'")
     const iPortal = cod.indexOf("setStare({ ecran: 'portal'")
-    expect(iSet).toBeGreaterThan(0)
+    expect(iNou).toBeGreaterThan(0)
+    expect(iSet).toBeGreaterThan(iNou)
     expect(iPorn).toBeGreaterThan(iSet)
     expect(iPortal).toBeGreaterThan(iPorn)
-    // ieșirea: revocarea în BD, apoi ștergerea locală a sesiunii (scope local: doar sesiunea acestui telefon)
-    expect(cod.indexOf("rpcSigur(client, 'fn_portal_sesiune_inchide')")).toBeLessThan(cod.indexOf('await iesireLocala()\n    if (!viuRef.current || gen !== genRef.current) return\n    setSesiune(null)'))
-    expect(cod).toMatch(/client\.auth\.signOut\(\{ scope: 'local' \}\)/)
+    // r1 P1-1: la ieșire / expirare portalul dispare ÎNAINTEA oricărei cereri; revocarea (inchide + signOut local) rulează în fundal, cu termen
+    const inch = cod.slice(cod.indexOf('const inchide = (mesaj) => {'), cod.indexOf('const inchideRef'))
+    expect(inch).not.toMatch(/await/)
+    expect(inch.indexOf('puneSesiune(null)')).toBeLessThan(inch.indexOf('abandoneaza(s.client, true)'))
+    const rev = cod.slice(cod.indexOf('async function revoca('), cod.indexOf('async function revoca(') + 400)
+    expect(rev.indexOf("rpcSigur(c, 'fn_portal_sesiune_inchide')")).toBeLessThan(rev.indexOf("c.auth.signOut({ scope: 'local' })"))
+    expect(rev).toMatch(/cuTermen\(/)
     expect(cod).not.toMatch(/signOut\(\)/)
+    // r1 P1-2: niciun client păstrat între intrări (nici prop `client`)
+    expect(cod).not.toMatch(/\{ client,|client=\{client\}/)
   })
   it('SMS (calea B) oprit în ecran până la „da” separat', () => {
     expect(SMS_ACTIV).toBe(false)

@@ -8,7 +8,7 @@
    serverul decide. Nimic de aici nu scrie în consolă (fără PIN / cheie / tichet / nume în loguri). */
 
 // ── Constante ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-export const STOCARE_DISPOZITIVE = 'portal_dispozitive_v1'   // localStorage: [{ dispozitiv_id, cheie, nume }] — DOAR cheia și id-ul dispozitivului
+export const STOCARE_DISPOZITIVE = 'portal_dispozitive_v1'   // localStorage: [{ dispozitiv_id, cheie, nume, activat_la }] — fără PIN / tichet / sesiune
 export const MAX_NUME_PE_TELEFON = 10                          // telefon comun: cel mult atâtea nume păstrate (protecție de stocare)
 export const TTL_SESIUNE_MS = 15 * 60 * 1000                   // sesiunea de date: 15 minute ABSOLUT de la PIN (spec 2.5, fn_portal_login)
 export const VERIFICARE_SESIUNE_MS = 60 * 1000                 // cât de des se întreabă serverul dacă sesiunea mai e validă
@@ -61,13 +61,15 @@ export function formateazaCod(cod) {
   return c.length > 5 && c.length <= 10 ? `${c.slice(0, 5)}-${c.slice(5)}` : c
 }
 // Ajutor pentru greșelile frecvente: codurile HR nu conțin O, I, L, 0, 1 (se confundă la citire)
+// (Jakarinos r1 P2-4) o formă VALIDĂ (tipCod) e acceptată înaintea oricărui diagnostic: codurile HR pot fi formate numai din cifre 2-9
 export function problemaCod(cod) {
   const c = normalizeazaCod(cod)
   if (!c) return 'COD_GOL'
-  if (/^[0-9]+$/.test(c) && c.length !== 6) return 'COD_LUNGIME'
-  if (!/^[0-9]+$/.test(c) && /[OIL01]/.test(c)) return 'COD_LITERE'
-  if (tipCod(c) === null) return 'COD_LUNGIME'
-  return null
+  if (tipCod(c) !== null) return null
+  const numeric = /^[0-9]+$/.test(c)
+  // 0 / 1 sunt valide doar în codul SMS (6 cifre); într-un cod mai lung sau cu litere = confuzie de citire
+  if (/[OIL]/.test(c) || (/[01]/.test(c) && (!numeric || c.length >= 10))) return 'COD_LITERE'
+  return 'COD_LUNGIME'
 }
 
 // ── PIN-ul (partea fără fișă a fn_portal_pin_slab; data nașterii / telefonul din fișă le verifică doar serverul -> răspuns pin_slab) ──
@@ -100,10 +102,14 @@ export function cheieNoua(cripto = globalThis.crypto) {
   return hex
 }
 
-// ── Dispozitivele activate pe ACEST telefon (localStorage): { dispozitiv_id, cheie, nume } ───────────────────────────────────────
+// ── Dispozitivele activate pe ACEST telefon (localStorage): { dispozitiv_id, cheie, nume, activat_la } ─────────────────────────
 // Fără PIN, fără tichet, fără sesiune. Intrările stricate se ignoră (și se numără, nu dispar tăcut: L12).
+// Identitatea unei intrări = dispozitiv_id (Jakarinos r1 P2-5): doi omonimi pe același telefon au intrări DISTINCTE; nimic nu se elimină
+// implicit (nici la plafon: plafonul se verifică ÎNAINTEA activării, deci înainte să se consume codul). activat_la (ziua) = doar pentru afișare.
+const RE_ZI = /^\d{4}-\d{2}-\d{2}$/
 const intrareValida = x => x && typeof x === 'object' && RE_UUID.test(String(x.dispozitiv_id || '')) && RE_HEX64.test(String(x.cheie || ''))
-  && typeof x.nume === 'string' && numeValid(x.nume)
+  && typeof x.nume === 'string' && numeValid(x.nume) && (x.activat_la == null || RE_ZI.test(String(x.activat_la)))
+const curata = x => ({ dispozitiv_id: String(x.dispozitiv_id).toLowerCase(), cheie: x.cheie, nume: x.nume, activat_la: x.activat_la ?? null })
 export function citesteDispozitive(storage) {
   let brut = null
   try { brut = storage?.getItem(STOCARE_DISPOZITIVE) ?? null } catch { return { lista: [], stricate: 0, eroare: true } }
@@ -111,28 +117,30 @@ export function citesteDispozitive(storage) {
   let v
   try { v = JSON.parse(brut) } catch { return { lista: [], stricate: 1, eroare: false } }
   if (!Array.isArray(v)) return { lista: [], stricate: 1, eroare: false }
-  const lista = v.filter(intrareValida).map(x => ({ dispozitiv_id: x.dispozitiv_id.toLowerCase(), cheie: x.cheie, nume: x.nume }))
+  const lista = v.filter(intrareValida).map(curata)
   return { lista, stricate: v.length - lista.length, eroare: false }
 }
 export const areDispozitive = storage => citesteDispozitive(storage).lista.length > 0
-// Lista pentru afișare (telefon comun): DOAR numele și id-ul dispozitivului
-export const numeAfisate = storage => citesteDispozitive(storage).lista.map(x => ({ dispozitiv_id: x.dispozitiv_id, nume: x.nume }))
+// Mai e loc pe telefon pentru încă un nume? (se întreabă ÎNAINTEA activării)
+export const locLiber = storage => citesteDispozitive(storage).lista.length < MAX_NUME_PE_TELEFON
+// Lista pentru afișare (telefon comun): DOAR numele, ziua activării și id-ul dispozitivului (fără cheie)
+export const numeAfisate = storage => citesteDispozitive(storage).lista.map(x => ({ dispozitiv_id: x.dispozitiv_id, nume: x.nume, activat_la: x.activat_la }))
 export const gasesteDispozitiv = (storage, id) => citesteDispozitive(storage).lista.find(x => x.dispozitiv_id === String(id || '').toLowerCase()) || null
 
 function scrieLista(storage, lista) {
-  const text = JSON.stringify(lista.map(x => ({ dispozitiv_id: x.dispozitiv_id, cheie: x.cheie, nume: x.nume })))
+  const text = JSON.stringify(lista.map(x => ({ dispozitiv_id: x.dispozitiv_id, cheie: x.cheie, nume: x.nume, activat_la: x.activat_la ?? null })))
   storage.setItem(STOCARE_DISPOZITIVE, text)
   // verificare după scriere (o scriere tăcută eșuată = eroare, nu „salvat”)
   if (storage.getItem(STOCARE_DISPOZITIVE) !== text) throw new Error('STOCARE_NEVERIFICATA')
 }
-// Un dispozitiv nou activat: înlocuiește intrarea cu ACELAȘI nume (aceeași cheie de nume) de pe acest telefon; întoarce true / false
-export function salveazaDispozitiv(storage, { dispozitiv_id, cheie, nume }) {
-  const nou = { dispozitiv_id: String(dispozitiv_id || '').toLowerCase(), cheie, nume: String(nume || '').trim() }
+// Un dispozitiv nou activat: se ADAUGĂ (aceeași intrare doar pentru același dispozitiv_id); peste plafon = false, fără să elimine nimic
+export function salveazaDispozitiv(storage, { dispozitiv_id, cheie, nume, activat_la = null }) {
+  const nou = { dispozitiv_id: String(dispozitiv_id || '').toLowerCase(), cheie, nume: String(nume || '').trim(), activat_la }
   if (!intrareValida(nou)) return false
   try {
-    const k = numeCheie(nou.nume)
-    const rest = citesteDispozitive(storage).lista.filter(x => numeCheie(x.nume) !== k && x.dispozitiv_id !== nou.dispozitiv_id)
-    scrieLista(storage, [nou, ...rest].slice(0, MAX_NUME_PE_TELEFON))
+    const rest = citesteDispozitive(storage).lista.filter(x => x.dispozitiv_id !== nou.dispozitiv_id)
+    if (rest.length + 1 > MAX_NUME_PE_TELEFON) return false
+    scrieLista(storage, [nou, ...rest])
     return true
   } catch { return false }
 }
@@ -155,6 +163,12 @@ export function stocareDisponibila(storage) {
     return ok
   } catch { return false }
 }
+
+// ── Intenția de activare (Jakarinos r1 P2-6) ────────────────────────────────────────────────────────────────────────────────────
+// Cheia de dispozitiv se refolosește DOAR la reîncercarea ACELEIAȘI activări (același nume, același cod, același telefon) după un rezultat
+// necunoscut (L05). Un cod nou (ex. HR a revocat dispozitivul creat „pe jumătate” și a dat alt cod) = intenție nouă = cheie nouă: cheia veche
+// poate fi deja înregistrată pe server și ar fi refuzată.
+export const amprentaActivare = ({ nume, cod, telefon = null }) => `${numeCheie(nume) || ''}|${normalizeazaCod(cod)}|${telefon == null ? '' : (telefonE164(telefon) || '')}`
 
 // ── Corpurile cererilor (EXACT câmpurile edge-ului) ─────────────────────────────────────────────────────────────────────────────
 export const corpActivare = ({ nume, telefon = null, cod, cheie, pin }) =>
@@ -213,6 +227,12 @@ export function eroareSesiune(res) {
 // deci termenul local e cel mult cel al serverului; ceasul greșit al telefonului nu contează: diferență, nu oră absolută) ─────────
 export const termenSesiune = tTrimis => tTrimis + TTL_SESIUNE_MS
 export const minuteRamase = (termen, acum) => Math.max(0, Math.ceil((termen - acum) / 60000))
+// (Jakarinos r1 P2-3) două ceasuri: cel al telefonului (Date.now, merge și în somn) și cel monoton (performance.now, nu poate fi dat înapoi);
+// sesiunea e expirată când ORICARE dintre ele a trecut de termen: corectarea ceasului telefonului înapoi nu mai prelungește afișarea.
+export const termeneSesiune = (tPerete, tMonoton) => ({ termen: termenSesiune(tPerete), termenMonoton: termenSesiune(tMonoton) })
+export const sesiuneExpirata = (s, acumPerete, acumMonoton) => acumPerete >= s.termen || acumMonoton >= s.termenMonoton
+export const minuteRamaseSesiune = (s, acumPerete, acumMonoton) => Math.min(minuteRamase(s.termen, acumPerete), minuteRamase(s.termenMonoton, acumMonoton))
+export const ceasMonoton = () => (globalThis.performance && typeof globalThis.performance.now === 'function' ? globalThis.performance.now() : Date.now())
 
 // ── Codul din adresa QR (/portal#cod=… sau /portal?cod=…) ───────────────────────────────────────────────────────────────────────
 // Preluat O DATĂ, la pornirea aplicației, ÎNAINTEA telemetriei (main.jsx): adresa se curăță imediat (history.replaceState), deci codul nu
@@ -246,6 +266,7 @@ export const MESAJE = {
   PIN_DIFERIT: 'Cele două PIN-uri nu sunt la fel. Scrie-l din nou.',
   STOCARE: 'Telefonul nu poate păstra activarea (poate e deschis în mod privat). Deschide pagina în browserul obișnuit.',
   STOCARE_DUPA: 'Activarea a reușit, dar telefonul nu a putut-o păstra. Cere un cod nou de la HR.',
+  PREA_MULTE_NUME: 'Pe acest telefon sunt deja 10 nume activate. Scoate un nume care nu mai e folosit, apoi activează.',
   ACTIVARE_REFUZ: 'Date sau cod invalide. Verifică și încearcă din nou; dacă nu merge, cere un cod nou de la HR.',
   ACTIVARE_PIN_SLAB: 'PIN-ul ales nu e permis (seamănă cu data nașterii sau cu numărul de telefon). Alege alt PIN.',
   ACTIVARE_MAXIM: 'Ai deja 2 telefoane activate. Cere la HR să scoată telefonul vechi.',
