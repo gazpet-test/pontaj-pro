@@ -42,6 +42,7 @@ import { construiesteF23, numeFisier, descarcaDocx } from './OfertareExport.js'
 import { pregatesteF23Categorie, NOTA_F23_CATEGORIE } from './logisticaF23Dovezi.js'
 import ImportEvoGPSModal from './ImportEvoGPSModal.jsx'
 import FleetlinkButon from './logisticaFleetlink/FleetlinkButon.jsx'
+import EvogpsLegareButon from './logisticaEvogps/EvogpsLegareButon.jsx'
 import ImportRompetrolModal from './ImportRompetrolModal.jsx'
 import Tichete from './Tichete.jsx'
 import TicheteWidget from './TicheteWidget.jsx'
@@ -3986,6 +3987,8 @@ function AlimentariBulkPage({ canDelete, active, ultimeAlim, sites, rezervoare, 
               </button>
               {/* FleetLink (Atlas Copco): orele compresoarelor / uscătoarelor; apare doar pentru owner / admin logistică */}
               <FleetlinkButon G={G} showToast={showToast} />
+              {/* EvoGPS (20270306c): trackerele „de legat” și legăturile tracker → utilaj; apare doar după aplicarea migrării */}
+              <EvogpsLegareButon G={G} showToast={showToast} />
               <button 
                 onClick={() => onImportRompetrol && onImportRompetrol()}
                 title='Rompetrol: import alimentări din raport „Refilling" (Excel .xls/.xlsx). Match pe nr înmatriculare. Cardurile GAZPET1-21 vor fi atribuite ulterior prin QR.'
