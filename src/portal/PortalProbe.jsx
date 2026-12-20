@@ -10,22 +10,30 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 const ProbeTerenMobil = lazy(() => import('../ProbeTerenMobil.jsx'))
 
 export const RPC_ACCES_PROBE = 'probe_teren_acces'
-export const arataProbe = res => !!res && !res.error && res.data === true
+// (Jakarinos r1 P2, L18) răspunsul serverului: 'da' (true) / 'nu' (false, refuz legitim) / 'eroare' (rețea, eroare RPC, răspuns cu altă formă).
+// Accesul rămâne ÎNCHIS la eroare, dar ecranul o arată distinct, cu reîncercare (nu e „fără drept”).
+export function stareAccesProbe(res) {
+  if (!res || res.error) return 'eroare'
+  if (res.data === true) return 'da'
+  if (res.data === false) return 'nu'
+  return 'eroare'
+}
 
-// starea butonului: null = se verifică / fără drept; true = arată butonul. Un răspuns întârziat al altui client nu se aplică (L24).
+// { stare: 'verificare' | 'da' | 'nu' | 'eroare', reincearca }. Un răspuns întârziat al altui client / al unei verificări vechi nu se aplică (L24).
 export function useAccesProbe(client) {
-  const [arata, setArata] = useState(false)
+  const [stare, setStare] = useState('nu')
+  const [runda, setRunda] = useState(0)
   const gen = useRef(0)
   useEffect(() => {
     const g = ++gen.current
-    setArata(false)
-    if (!client) return undefined
+    if (!client) { setStare('nu'); return undefined }
+    setStare('verificare')
     let viu = true
     Promise.resolve().then(() => client.rpc(RPC_ACCES_PROBE, { p_scriere: true }))
-      .then(r => { if (viu && g === gen.current) setArata(arataProbe(r)) }, () => { if (viu && g === gen.current) setArata(false) })
+      .then(r => { if (viu && g === gen.current) setStare(stareAccesProbe(r)) }, () => { if (viu && g === gen.current) setStare('eroare') })
     return () => { viu = false }
-  }, [client])
-  return arata
+  }, [client, runda])
+  return { stare, reincearca: () => setRunda(n => n + 1) }
 }
 
 export function EcranProbePortal({ client, uid, onBack }) {

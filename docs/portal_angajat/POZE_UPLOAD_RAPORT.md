@@ -121,10 +121,23 @@ Ordinea: 20270307a -> 20270307b -> **20270307c** (proba pe clona: apply -> rollb
 - `createSignedUploadUrl` fara upsert refuza a doua incarcare pe aceeasi cale (409 la client = "exista deja");
 - copia si stergerea cu service_role; `download` intoarce exact octetii urcati.
 
+## 7b. Runda 2 (Jakarinos r1 NO-GO: 2 x P1, 3 x P2)
+
+| Constatare | Corectie |
+|---|---|
+| P1 reluarea blocata cand urcarea a reusit, dar raspunsul s-a pierdut (semnarea refuza calea ocupata; dupa 10 min `POZE_EXPIRATA` desi poza ajunsese la timp) | `fn_poze_upload_cere`: daca obiectul de asteptare al cheii exista -> `incarcat` (fara URL nou, si dupa termen); edge-ul nu mai semneaza; clientul trece direct la `confirma`, unde verificarea decide termenul. Teste: PGlite (`incarcat`, si dupa termen + verificarea il accepta), edge, client; mutantul "cererea fara incarcat". |
+| P1 cursa cere / incheie: citire neblocata + UPDATE fara rezultat -> `POZE_STARE` -> cheie noua | `fn_poze_upload_cere` blocheaza randul (`FOR UPDATE`, dupa lacatul autorului) inaintea deciziei; `POZE_STARE` = necunoscut (edge + client, aceeasi cheie). Proba **PostgreSQL 17 real, doua sesiuni**: `scripts/portal/test_poze_concurenta_pg17.sh` (C1 respins / C2 confirmat concurent, C3 cota, C4 sesiune expirata in asteptare, C5 control): 0 abateri; mutantul fara blocare pica pe C1 (`POZE_STARE`) si C2. |
+| P2 JPEG doar pe markerii de capat (`FFD8FFD9` acceptat) | verificare STRUCTURALA: segmente cu lungimi coerente, cadru SOF0-2 (precizie 8 / 12, 1..12000 x 1..12000, 1-4 componente, lungime exacta), SOS coerent, date de scanare, EOI; cazul din review si 11 variante respinse. **DECIZIE**: decodarea completa a pixelilor cere o biblioteca noua in edge (de ex. un decodor JPEG) - nu am adaugat-o fara acord. |
+| P2 respingerea stergea fara raspunsul complet al incheierii | stergerea doar cu `stare = respins`, acelasi motiv, aceeasi poza; altfel necunoscut, nimic sters (test cu 5 raspunsuri incomplete). |
+| P2 eroarea la verificarea accesului Probe ascunsa ca "fara drept" (L18) | `stareAccesProbe`: da / nu / eroare; eroarea = mesaj distinct + "Reincearca" (accesul ramane inchis); test DOM. |
+
 ## 8. Teste
 
-- PGlite (`node scripts/pglite/test_poze_upload_local.mjs`): **129 OK / 0 NU** (t0 refuzuri 13, t1 drepturi + poarta + 13 derive, t3 7 grupuri
-  de comportament, t4 revenire + 7 refuzuri, t5 23 de mutanti: comportament pe abaterea proprie + poarta + postconditie).
-- vitest: `pozeUpload.test.js` 28, `pozeIncarcare.test.js` 15, `pozeUpload.dom.test.jsx` 7 (jsdom), testele portal / Probe actualizate verzi;
-  suita completa: vezi raportul PR.
+- PGlite (`node scripts/pglite/test_poze_upload_local.mjs`): **134 OK / 0 NU** (t0 refuzuri 13, t1 drepturi + poarta + 13 derive, t3 7 grupuri
+  de comportament, t4 revenire + 7 refuzuri, t5 25 de mutanti: comportament pe abaterea proprie + poarta + postconditie; cel de concurenta e
+  prins de poarta aici si de proba PG17).
+- PostgreSQL 17.6 real, doua sesiuni (`PG_BIN=/c/Users/Public/pgsql/bin LOCALE=C bash scripts/portal/test_poze_concurenta_pg17.sh`): 0 abateri;
+  cu `POZE_MUTANT=1`: 3 abateri (C1 / C2), cum trebuie.
+- vitest: `pozeUpload.test.js` 32, `pozeIncarcare.test.js` 17, `pozeUpload.dom.test.jsx` 7 (jsdom), testele portal / Probe actualizate verzi;
+  suita completa: 521 de fisiere verzi, 1 esec cunoscut doar local (`scripts/noduri_cuplare_import_sql.test.js`, CRLF, neatins).
 - `npx vite build` OK; detectorul Izometrie OK; validatorul runnerului accepta migrarea si revenirea.

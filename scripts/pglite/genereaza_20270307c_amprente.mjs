@@ -16,6 +16,20 @@ const inlocuieste = (text, vechi, nou, n = 1) => {
   if (k !== n) throw new Error(`inlocuire: ${JSON.stringify(vechi)} apare de ${k} ori (asteptat ${n})`)
   return text.split(vechi).join(nou)
 }
+// (r2) constantele deja generate se readuc la marcaje (regenerarea dupa o schimbare de corp), fiecare exact de cate ori e asteptat
+const reseteaza = (text, re, marcaj, n) => {
+  const k = (text.match(re) || []).length
+  if (k !== n) throw new Error(`resetare: ${re} apare de ${k} ori (asteptat ${n})`)
+  return text.replace(re, marcaj)
+}
+const H = '(?:[0-9a-f]{32}|DE_GENERAT[A-Z_]*)'
+let MIG0 = MIG
+for (const f of ['fn_poze_upload_cere\\(text, bigint, uuid, integer\\)', 'fn_poze_upload_incheie\\(uuid, text, text, text\\)', 'fn_poze_upload_verifica\\(uuid\\)'])
+  MIG0 = reseteaza(MIG0, new RegExp(`("public\\.${f}":)"${H}"`, 'g'), '$1"DE_GENERAT"', 1)
+MIG0 = reseteaza(MIG0, new RegExp(`(c_poarta_probe CONSTANT text := )'${H}'`, 'g'), "$1'DE_GENERAT_POARTA_PROBE'", 2)
+MIG0 = reseteaza(MIG0, new RegExp(`(c_politici CONSTANT text := )'${H}'`, 'g'), "$1'DE_GENERAT_POLITICI'", 1)
+MIG0 = reseteaza(MIG0, new RegExp(`(c_tabel CONSTANT text := )'${H}'`, 'g'), "$1'DE_GENERAT_TABEL'", 1)
+const REV0 = reseteaza(REV, new RegExp(`(c_poarta_poze CONSTANT text := )'${H}'`, 'g'), "$1'DE_GENERAT_POARTA_POZE'", 1)
 const val = async (db, sql) => Object.values((await db.query(sql)).rows[0] || {})[0]
 const amprenta = s => `SELECT md5(replace(p.prosrc, chr(13), '') || '|' || p.prosecdef::text || '|' || pg_get_userbyid(p.proowner) || '|'
   || coalesce(p.proconfig::text, '') || '|' || p.provolatile::text) AS v FROM pg_proc p WHERE p.oid = to_regprocedure('${s}')`
@@ -31,7 +45,7 @@ for (const [s, m] of Object.entries(DEP)) {
   const a = await val(db, amprenta(s))
   if (a !== m) throw new Error(`dependenta ${s}: ${a} != ${m}`)
 }
-let mig = inlocuieste(MIG, "'DE_GENERAT_POARTA_PROBE'", `'${poartaProbe}'`, 2)
+let mig = inlocuieste(MIG0, "'DE_GENERAT_POARTA_PROBE'", `'${poartaProbe}'`, 2)
 
 // (3)
 await db.exec('RESET ROLE')
@@ -67,7 +81,7 @@ db = await bazaPoze(DATE_IDENTITATI, DATE_PROBE)
 await aplicaMig(db, mig)
 const poartaPoze = await val(db, `SELECT md5(replace(p.prosrc, chr(13), '')) AS v FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_portal_porti_lipsa_poze()')`)
 const poarta = await val(db, 'SELECT public.fn_portal_porti_lipsa_poze()::text AS v')
-const rev = inlocuieste(REV, "'DE_GENERAT_POARTA_POZE'", `'${poartaPoze}'`)
+const rev = inlocuieste(REV0, "'DE_GENERAT_POARTA_POZE'", `'${poartaPoze}'`)
 // (5)
 await revino(db, rev)
 await db.close()

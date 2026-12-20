@@ -34,8 +34,8 @@
 -- NU face: niciun drept pe tabele / pe storage pentru teren sau authenticated, nicio schimbare in RPC-urile Probe / observatii (legarea ramane
 --   pe ele), nimic pe user_module_access / roluri / secrete. Comutatorul edge-ului (POZE_UPLOAD_ACTIV) ramane oprit pana la decizie.
 -- Identitate (L08): auth.uid() + rolul SQL real al sesiunii (current_setting('role')); calea server: fn_portal_rol_server (service_role).
--- Ordinea lock-urilor (L06): cere = lacatul consultativ al autorului -> randul jurnalului (UPDATE la repetare / INSERT cu FK pe proba sau pe
---   fisa); verifica = fara lock-uri; incheie = randul jurnalului FOR UPDATE. Writer-ul Probe (lacatul global -> proba FOR UPDATE -> obiectele)
+-- Ordinea lock-urilor (L06): cere = lacatul consultativ al autorului -> randul jurnalului FOR UPDATE (repetare) / INSERT cu FK pe proba sau pe
+--   fisa; verifica = fara lock-uri; incheie = randul jurnalului FOR UPDATE. Writer-ul Probe (lacatul global -> proba FOR UPDATE -> obiectele)
 --   nu ia lacatul autorului si nu atinge jurnalul => fara ciclu.
 -- Fisa de securitate a-e: docs/portal_angajat/POZE_UPLOAD_RAPORT.md (si antetul supabase/functions/poze-upload/index.ts).
 -- Revenire: supabase/revenire/20270307c_poze_upload_ROLLBACK.sql (refuza daca exista intrari in jurnal, obiecte in bucket-urile noi sau
@@ -192,7 +192,8 @@ REVOKE ALL ON SEQUENCE public.poze_upload_jurnal_id_seq FROM PUBLIC, anon, authe
 
 -- --- 3. Cererea (pasul 1) ---------------------------------------------------------------------------------------------------------------
 -- Identitatea si poarta INAINTEA cheii (ca F1a): un cont revocat nu afla nimic despre o cerere veche. Aceeasi cheie + aceeasi cerere (autor,
--- tip, tinta, marime) = aceeasi intrare (repetarea doar numara URL-ul nou); alta cerere pe aceeasi cheie = POZE_CHEIE_FOLOSITA. Cotele (L01:
+-- tip, tinta, marime) = aceeasi intrare (repetarea doar numara URL-ul nou; daca obiectul de asteptare a ajuns deja: 'incarcat', fara URL nou);
+-- alta cerere pe aceeasi cheie = POZE_CHEIE_FOLOSITA. Cotele (L01:
 -- numarate sub lacatul autorului): 100 de cereri noi / 24 h si 10 cereri deschise (emise, in termen) pe autor.
 CREATE FUNCTION public.fn_poze_upload_cere(p_tip text, p_calc_id bigint, p_cheie uuid, p_marime integer) RETURNS jsonb
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
@@ -219,7 +220,9 @@ BEGIN
     v_emp := public.fn_portal_angajat_curent();
   END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended('poze_upload.autor:' || v_uid::text, 0));
-  SELECT * INTO v_j FROM public.poze_upload_jurnal j WHERE j.cheie = p_cheie;
+  -- (Jakarinos r1 P1) randul blocat INAINTEA deciziei pe stare: o incheiere concurenta (FOR UPDATE in fn_poze_upload_incheie) se termina
+  -- intai, iar decizia se ia pe starea ei comisa (nu pe o citire veche urmata de un UPDATE fara rezultat)
+  SELECT * INTO v_j FROM public.poze_upload_jurnal j WHERE j.cheie = p_cheie FOR UPDATE;
   IF FOUND THEN
     IF v_j.autor IS DISTINCT FROM v_uid OR v_j.tip IS DISTINCT FROM p_tip OR v_j.calc_id IS DISTINCT FROM p_calc_id
        OR v_j.employee_id IS DISTINCT FROM v_emp OR v_j.marime IS DISTINCT FROM p_marime THEN
@@ -247,7 +250,13 @@ BEGIN
       RETURN jsonb_build_object('stare', 'confirmat', 'poza_id', v_j.poza_id, 'bucket', v_j.bucket_final, 'cale', v_j.cale_final);
     ELSIF v_j.stare = 'respins' THEN
       RAISE EXCEPTION 'POZE_RESPINSA' USING ERRCODE = 'PT409', DETAIL = v_j.motiv;
-    ELSIF v_acum > v_j.expira_la THEN
+    END IF;
+    -- (Jakarinos r1 P1) obiectul de asteptare a ajuns deja (incercare anterioara a ACESTEI chei, raspuns pierdut): fara URL nou (calea e
+    -- ocupata, fara suprascriere); clientul trece la confirmare, unde verificarea decide termenul (si dupa expirarea dreptului de incarcare)
+    IF EXISTS (SELECT 1 FROM storage.objects o WHERE o.bucket_id = 'poze-incarcare' AND o.name = v_j.cale_incarcare) THEN
+      RETURN jsonb_build_object('stare', 'incarcat', 'poza_id', v_j.poza_id, 'bucket_incarcare', 'poze-incarcare', 'cale_incarcare', v_j.cale_incarcare);
+    END IF;
+    IF v_acum > v_j.expira_la THEN
       RAISE EXCEPTION 'POZE_EXPIRATA' USING ERRCODE = 'PT409';
     END IF;
     UPDATE public.poze_upload_jurnal j SET cereri = j.cereri + 1, ultima_cerere_la = v_acum WHERE j.id = v_j.id AND j.stare = 'emis'
@@ -399,7 +408,7 @@ DECLARE
   c_amprente CONSTANT jsonb := '{"public.fn_portal_angajat_curent()":"8dd1280ae3654b523c1c542b358a2a51",
     "public.fn_portal_observatie_depune(uuid, date, text, text, uuid)":"de195774408e54e2ecbdf38ab7d7cea8",
     "public.fn_portal_rol_server()":"21077bf872743854fca450e7502a8aed",
-    "public.fn_poze_upload_cere(text, bigint, uuid, integer)":"cd3b2c52101167c40f3c2caaf8664ad2",
+    "public.fn_poze_upload_cere(text, bigint, uuid, integer)":"3d571614f18d4d8536300552c567f7e7",
     "public.fn_poze_upload_incheie(uuid, text, text, text)":"fe2aa64b61ea8a5b4c0e1b66879745f9",
     "public.fn_poze_upload_verifica(uuid)":"507a7f587f1a6ea8c6bf576ce7e905f3",
     "public.probe_teren_acces(boolean)":"90c051bb6f1f5e0f93db0c0d4adcb6d3",

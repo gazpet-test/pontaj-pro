@@ -18,7 +18,7 @@ export default function PortalAngajat({ client, uid, onIesire, cuProbe = false }
   const inapoi = () => setVedere('acasa')
   if (vedere === 'concediu') return <PortalConcediu client={client} uid={uid} onBack={inapoi} />
   if (vedere === 'observatii') return <PortalObservatii client={client} uid={uid} onBack={inapoi} />
-  if (vedere === 'probe' && probe) return <EcranProbePortal client={client} uid={uid} onBack={inapoi} />
+  if (vedere === 'probe' && probe.stare === 'da') return <EcranProbePortal client={client} uid={uid} onBack={inapoi} />
   const buton = (icon, label, culoare, onClick) => (
     <button onClick={onClick} style={{
       background: G.surface, border: `1px solid ${G.border}`, borderLeft: `4px solid ${culoare}`, borderRadius: 16, padding: '26px 14px',
@@ -37,8 +37,12 @@ export default function PortalAngajat({ client, uid, onIesire, cuProbe = false }
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
         {buton('🌴', 'Concediu', G.green, () => setVedere('concediu'))}
         {buton('📝', 'Observații', G.orange, () => setVedere('observatii'))}
-        {probe && buton('🧪', 'Probe presiune', G.blue, () => setVedere('probe'))}
+        {probe.stare === 'da' && buton('🧪', 'Probe presiune', G.blue, () => setVedere('probe'))}
       </div>
+      {probe.stare === 'eroare' && (
+        <div style={{ ...S.eroare, marginTop: 14 }}>Nu am putut verifica accesul la Probe presiune.
+          <button onClick={probe.reincearca} style={{ ...S.btnS, marginLeft: 8, padding: '4px 10px' }}>Reîncearcă</button></div>
+      )}
       {onIesire && <div style={{ textAlign: 'center', marginTop: 30 }}><button onClick={onIesire} style={S.btnS}>Ieșire</button></div>}
     </div>
   )

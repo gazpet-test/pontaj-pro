@@ -61,6 +61,19 @@ describe('incarcaPoza: Probe (contul teren)', () => {
       expect((await incarcaPoza(client, { tip: 'probe', calcId: 91 }, CHEIE, blob())).stare).toBe('necunoscut')
     }
   })
+  it('(Jakarinos r1 P1) reluarea după o urcare reușită cu răspuns pierdut: „incarcat” -> direct confirma, fără URL / urcare nouă', async () => {
+    const { client, j } = clientFals([ok({ ok: true, stare: 'incarcat', poza_id: P }), gata()])
+    expect(await incarcaPoza(client, { tip: 'probe', calcId: 91 }, CHEIE, blob())).toEqual({ stare: 'ok', poza_id: P, cale: `teren/91/${P}.jpg` })
+    expect(j.map(x => x[0] + ':' + (x[2]?.actiune || ''))).toEqual(['invoke:cere', 'invoke:confirma'])
+    const { client: c2, j: j2 } = clientFals([ok({ ok: true, stare: 'incarcat', poza_id: 'x' })])
+    expect((await incarcaPoza(c2, { tip: 'probe', calcId: 91 }, CHEIE, blob())).stare).toBe('necunoscut')
+    expect(j2.length).toBe(1)
+  })
+  it('(Jakarinos r1 P1) POZE_STARE (stare schimbată concurent) = necunoscut, ACEEAȘI cheie', async () => {
+    const { client } = clientFals([emis(), http(409, { ok: false, eroare: 'POZE_STARE', necunoscut: true })])
+    expect((await incarcaPoza(client, { tip: 'probe', calcId: 91 }, CHEIE, blob())).stare).toBe('necunoscut')
+    expect(clasifica({ status: 409, corp: { ok: false, eroare: 'POZE_STARE' } })).toMatchObject({ stare: 'refuz', cheieNoua: false })
+  })
   it('deja confirmată la „cere” (reluare) = ok fără urcare', async () => {
     const { client, j } = clientFals([gata()])
     expect(await incarcaPoza(client, { tip: 'probe', calcId: 91 }, CHEIE, blob())).toEqual({ stare: 'ok', poza_id: P, cale: `teren/91/${P}.jpg` })

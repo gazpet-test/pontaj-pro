@@ -134,6 +134,17 @@ const VERIF = {
     // cererea expirata (termen trecut, nimic incarcat): reluarea cu aceeasi cheie = POZE_EXPIRATA (cheie noua)
     await q(db, EXPIRA, [k1])
     t(refuz(await cere(db, 'authenticated', P.E1, null, 'probe', 91, k1, 1234), 'POZE_EXPIRATA'), 'cererea expirata -> POZE_EXPIRATA')
+    // (Jakarinos r1 P1) obiectul de asteptare deja urcat (raspunsul urcarii pierdut): reluarea = 'incarcat' (fara URL nou), si DUPA termen;
+    // verificarea decide termenul (incarcat la timp -> de_verificat)
+    const k3 = randomUUID(), e3 = await cere(db, 'teren', P.T1, s1.sid, 'probe', 94, k3, 800)
+    await obiect(db, 'poze-incarcare', e3.cale_incarcare, { marime: 800 })
+    const i3 = await cere(db, 'teren', P.T1, s1.sid, 'probe', 94, k3, 800)
+    t(i3?.stare === 'incarcat' && i3.poza_id === e3.poza_id && i3.cale_incarcare === e3.cale_incarcare && (await jurnal(db, k3))?.cereri === 1,
+      'reluare cu obiectul urcat -> incarcat, fara URL nou (cereri = 1): ' + JSON.stringify(i3))
+    await q(db, `UPDATE storage.objects SET created_at = now() - interval '30 minutes' WHERE bucket_id = 'poze-incarcare' AND name = $1`, [e3.cale_incarcare])
+    await q(db, `UPDATE public.poze_upload_jurnal SET emis_la = emis_la - interval '31 minutes', expira_la = expira_la - interval '31 minutes', ultima_cerere_la = ultima_cerere_la - interval '31 minutes' WHERE cheie = $1`, [k3])
+    t((await cere(db, 'teren', P.T1, s1.sid, 'probe', 94, k3, 800))?.stare === 'incarcat', 'urcat LA TIMP, reluat dupa termen -> tot incarcat (nu POZE_EXPIRATA)')
+    t((await verifica(db, 'teren', P.T1, s1.sid, k3))?.stare === 'de_verificat', '... iar verificarea il accepta (a ajuns la timp)')
     return ab
   },
   // cotele (L01: sub lacatul autorului): 10 deschise, 100 / 24 h
@@ -474,7 +485,7 @@ const MUTANTI = [
   ['cererea fara cote', [[`>= 100\n`, `>= 100000\n`], [`j.expira_la > v_acum) >= 10 THEN`, `j.expira_la > v_acum) >= 100000 THEN`]], /cererea deschisa -> POZE_LIMITA|in 24 h -> POZE_LIMITA/, AMP('fn_poze_upload_cere')],
   ['cererea: cheia altui autor refolosita', [[`IF v_j.autor IS DISTINCT FROM v_uid OR v_j.tip`, `IF v_j.tip`]], /alt autor -> POZE_CHEIE_FOLOSITA/, AMP('fn_poze_upload_cere')],
   ['cererea: alta marime pe aceeasi cheie', [[` OR v_j.marime IS DISTINCT FROM p_marime THEN`, ` THEN`]], /alta marime -> POZE_CHEIE_FOLOSITA/, AMP('fn_poze_upload_cere')],
-  ['cererea: cererea expirata reemisa', [[`    ELSIF v_acum > v_j.expira_la THEN\n      RAISE EXCEPTION 'POZE_EXPIRATA' USING ERRCODE = 'PT409';\n`, '']], /cererea expirata -> POZE_EXPIRATA/, AMP('fn_poze_upload_cere')],
+  ['cererea: cererea expirata reemisa', [[`    IF v_acum > v_j.expira_la THEN\n      RAISE EXCEPTION 'POZE_EXPIRATA' USING ERRCODE = 'PT409';\n    END IF;\n`, '']], /cererea expirata -> POZE_EXPIRATA/, AMP('fn_poze_upload_cere')],
   ['termenul de 60 de minute', [[`interval '10 minutes'`, `interval '60 minutes'`, true]], /termenul de 10 minute|dupa 10 minute -> de_respins expirat/, AMP('fn_poze_upload_cere')],
   ['verificarea fara termen', [[`  ELSIF v_creat IS NULL OR v_creat > v_j.expira_la THEN`, `  ELSIF v_creat IS NULL THEN`]], /dupa 10 minute -> de_respins expirat/, AMP('fn_poze_upload_verifica')],
   ['verificarea fara marime', [[`        OR (v_meta ->> 'size') !~ '^[0-9]{1,10}$' OR (v_meta ->> 'size')::bigint IS DISTINCT FROM v_j.marime::bigint THEN\n    v_motiv := 'marime';`,
@@ -496,6 +507,12 @@ const MUTANTI = [
   ['bucket-ul observatiilor public', [[`('portal-observatii', 'portal-observatii', false,`, `('portal-observatii', 'portal-observatii', true,`]], /nu face public portal-observatii/, /^poze storage:/],
   ['jurnalul citibil de authenticated', [[`-- --- 8. Postconditii`, `GRANT SELECT ON public.poze_upload_jurnal TO authenticated;\n-- --- 8. Postconditii`]], /fara SELECT pe jurnal/, /^poze relatie:/],
   ['cererea deschisa lui anon', [[`  TO authenticated, teren;\nGRANT EXECUTE ON FUNCTION public.fn_poze_upload_incheie`, `  TO authenticated, teren, anon;\nGRANT EXECUTE ON FUNCTION public.fn_poze_upload_incheie`]], /anon -> fara EXECUTE/, /^poze functie:anon /],
+  // (r2, Jakarinos r1 P1) reluarea cu obiectul deja urcat reemite URL / da POZE_EXPIRATA in loc de 'incarcat'
+  ['cererea fara „incarcat”', [[`    IF EXISTS (SELECT 1 FROM storage.objects o WHERE o.bucket_id = 'poze-incarcare' AND o.name = v_j.cale_incarcare) THEN`, `    IF false THEN`]],
+    /incarcat, fara URL nou|tot incarcat/, AMP('fn_poze_upload_cere')],
+  // (r2, Jakarinos r1 P1) decizia pe o citire neblocata: PGlite (o sesiune) nu o vede; o prind poarta si proba PG17 cu doua sesiuni (POZE_MUTANT=1)
+  ['cererea fara blocarea randului', [[`  SELECT * INTO v_j FROM public.poze_upload_jurnal j WHERE j.cheie = p_cheie FOR UPDATE;\n  IF FOUND THEN`, `  SELECT * INTO v_j FROM public.poze_upload_jurnal j WHERE j.cheie = p_cheie;\n  IF FOUND THEN`]],
+    null, AMP('fn_poze_upload_cere')],
   ['calea finala a probei in alt dosar', [[`CASE p_tip WHEN 'probe' THEN 'teren/' || p_calc_id::text`, `CASE p_tip WHEN 'probe' THEN 'teren2/' || p_calc_id::text`]], /poze_upload_jurnal_tinta_ck/, AMP('fn_poze_upload_cere')],
 ]
 function mutant(inlocuiri) {
@@ -528,6 +545,17 @@ if (ruleaza('t5')) {
     let e = null; try { await aplicaMig(db2, text) } catch (x) { e = x }
     ok(!!e && /20270307c: (poarta poze difera|drepturile EXECUTE|rolul teren are drepturi)/.test(e.message), `mutantul "${nume}" refuzat de postconditie: ${(e?.message || 'a trecut').slice(0, 160)}`)
   }
+}
+// fixture-ul probei PG17 (scripts/portal/test_poze_concurenta_pg17.sh): --scrie-fixture <fisier> [--mutant] (mutantul de concurenta: cererea
+// fara blocarea randului, FARA postconditii; proba PG17 TREBUIE sa pice pe el)
+if (arg('--scrie-fixture')) {
+  const m = MUTANTI.find(x => x[0] === 'cererea fara blocarea randului')
+  const text = process.argv.includes('--mutant') ? (mutant(m[1]) && faraPost(mutant(m[1]))) : MIG
+  if (!text) { console.log('mutantul de concurenta nu se aplica'); process.exit(2) }
+  const { writeFileSync } = await import('node:fs')
+  const { fixturaPG } = await import('./poze_upload_baza.mjs')
+  writeFileSync(arg('--scrie-fixture'), fixturaPG(DATE_IDENTITATI, DATE_PROBE, text))
+  console.log('fixture PG17 scris:', arg('--scrie-fixture'))
 }
 console.log(`\n${nrOk} OK, ${esec} NU`)
 process.exit(esec ? 1 : 0)

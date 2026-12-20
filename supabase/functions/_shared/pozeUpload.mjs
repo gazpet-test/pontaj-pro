@@ -74,9 +74,38 @@ export function caleFinala(d, cerere) {
   return { tip, poza_id: d.poza_id, bucket: d.bucket, cale: d.cale }
 }
 
-// semnătura JPEG: SOI (FF D8 FF) la început și EOI (FF D9) la sfârșit
-export const esteJpeg = b => b instanceof Uint8Array && b.length >= 4 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff
-  && b[b.length - 2] === 0xff && b[b.length - 1] === 0xd9
+// (Jakarinos r1 P2) STRUCTURA JPEG, nu doar markerii de capăt: SOI; segmentele de antet cu lungimi coerente (în limitele fișierului); un cadru
+// SOF (baseline / extins / progresiv, FFC0-FFC2) cu precizia 8 / 12, înălțimea și lățimea 1..LATURA_MAXIMA, 1..4 componente și lungimea exactă
+// a segmentului (8 + 3 * componente); apoi SOS (FFDA, antet coerent cu 1..4 componente), date de scanare (cel puțin 1 octet) și EOI (FFD9) la
+// final. Limite de resurse: parcurgere liniară, fără decodare. NU e o decodare completă (o bibliotecă de decodare = dependență nouă, DECIZIE):
+// respinge orice fișier fără cadru / scanare / dimensiuni, nu garantează că pixelii se decodează.
+export const LATURA_MAXIMA = 12000
+export function esteJpeg(b) {
+  if (!(b instanceof Uint8Array) || b.length < 64 || b[0] !== 0xff || b[1] !== 0xd8 || b[b.length - 2] !== 0xff || b[b.length - 1] !== 0xd9) return false
+  let i = 2, cadru = false
+  while (i + 4 <= b.length) {
+    if (b[i] !== 0xff) return false
+    let m = b[i + 1]
+    while (m === 0xff && i + 2 < b.length) { i++; m = b[i + 1] }            // octeți de umplere FF
+    if (m === 0xd8 || m === 0xd9 || m === 0x01 || (m >= 0xd0 && m <= 0xd7) || m === 0x00) return false   // fără SOI / EOI / RST / TEM în antet
+    const lung = (b[i + 2] << 8) | b[i + 3]
+    if (lung < 2 || i + 2 + lung > b.length) return false
+    const s = i + 4
+    if (m >= 0xc0 && m <= 0xc2) {
+      const nf = b[s + 5], h = (b[s + 1] << 8) | b[s + 2], w = (b[s + 3] << 8) | b[s + 4]
+      if (cadru || (b[s] !== 8 && b[s] !== 12) || h < 1 || w < 1 || h > LATURA_MAXIMA || w > LATURA_MAXIMA || nf < 1 || nf > 4 || lung !== 8 + 3 * nf) return false
+      cadru = true
+    } else if ((m >= 0xc3 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc)) {
+      return false                                                         // alte tipuri de cadru (aritmetic / fără pierderi) nu sunt fotografii de telefon
+    } else if (m === 0xda) {
+      const ns = b[s]
+      if (!cadru || ns < 1 || ns > 4 || lung !== 6 + 2 * ns) return false
+      return i + 2 + lung < b.length - 2                                   // cel puțin 1 octet de date de scanare înaintea EOI
+    }
+    i += 2 + lung
+  }
+  return false
+}
 
 export async function sha256Hex(b, subtle = globalThis.crypto.subtle) {
   const h = new Uint8Array(await subtle.digest('SHA-256', b))
@@ -98,6 +127,8 @@ export function dinEroareRpc(e) {
   if (cod === '42501') return { status: 403, corp: { ok: false, eroare: 'POZE_ACCES_REFUZAT' } }
   if (cod === 'PT400') return { status: 400, corp: { ok: false, eroare: mesaj || 'POZE_CERERE_INVALIDA' } }
   if (cod === 'PT404') return { status: 404, corp: { ok: false, eroare: mesaj || 'POZE_NEGASITA' } }
+  // (Jakarinos r1 P1) POZE_STARE nu dovedește că încercarea poate fi abandonată (starea s-a schimbat concurent): necunoscut, aceeași cheie
+  if (cod === 'PT409' && mesaj === 'POZE_STARE') return { status: 409, corp: { ok: false, eroare: mesaj, necunoscut: true } }
   if (cod === 'PT409') return { status: 409, corp: { ok: false, eroare: mesaj || 'POZE_CONFLICT', ...extra } }
   if (cod === 'PT412') return { status: 412, corp: { ok: false, eroare: mesaj || 'POZE_NEINCARCATA', necunoscut: true } }
   if (cod === 'PT413') return { status: 413, corp: { ok: false, eroare: 'POZE_MARIME' } }
@@ -113,6 +144,8 @@ const raspunsGata = c => ({ status: 200, corp: { ok: true, stare: 'confirmat', p
 async function respinge(server, cerere, c, motiv) {
   const r = await apelSigur(() => server.rpc('fn_poze_upload_incheie', { p_cheie: cerere.cheie, p_rezultat: 'respins', p_motiv: motiv, p_sha256: null }))
   if (r.error) return r.error.code === 'RETEA' ? NECUNOSCUT() : dinEroareRpc(r.error)
+  // (Jakarinos r1 P2) ștergerea DOAR după o încheiere dovedită: aceeași poză, starea respins, motivul cerut; altfel necunoscut, nimic șters
+  if (r.data?.stare !== 'respins' || r.data.motiv !== motiv || r.data.poza_id !== c.poza_id) return NECUNOSCUT(500)
   try { await server.sterge(BUCKET_INCARCARE, c.cale_incarcare) } catch { /* rămâne în așteptare; politica restrictivă îl ține închis */ }
   return { status: 422, corp: { ok: false, eroare: 'POZE_RESPINSA', motiv } }
 }
@@ -124,6 +157,11 @@ async function cere(cerere, utilizator, server) {
   if (d?.stare === 'confirmat') {
     const c = caleFinala(d, cerere)
     return c ? raspunsGata(c) : NECUNOSCUT(500)
+  }
+  // (Jakarinos r1 P1) obiectul de așteptare a ajuns deja (răspunsul urcării pierdut): fără URL nou; clientul trece la confirmare
+  if (d?.stare === 'incarcat') {
+    const c = d.bucket_incarcare === BUCKET_INCARCARE ? caiAsteptate({ poza_id: d.poza_id, cale_incarcare: d.cale_incarcare }, cerere) : null
+    return c ? { status: 200, corp: { ok: true, stare: 'incarcat', poza_id: c.poza_id } } : NECUNOSCUT(500)
   }
   if (d?.stare !== 'emis' || d.bucket_incarcare !== BUCKET_INCARCARE || d.marime !== cerere.marime || typeof d.expira_la !== 'string') return NECUNOSCUT(500)
   const c = caiAsteptate({ poza_id: d.poza_id, cale_incarcare: d.cale_incarcare }, cerere)

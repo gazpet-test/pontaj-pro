@@ -9,8 +9,18 @@ import { trateaza, valideazaCerere, caiAsteptate, caleFinala, esteJpeg, dinEroar
 
 const citeste = rel => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8').replace(/\r/g, '')
 const P = '0f4c2a8e-1b2c-4d3e-8f90-123456789abc'
+const N = 200
 const CHEIE = 'abcdef11-2222-4333-8444-555555555555'
-const jpeg = (n = 64) => { const b = new Uint8Array(n); b.fill(7); b[0] = 0xff; b[1] = 0xd8; b[2] = 0xff; b[n - 2] = 0xff; b[n - 1] = 0xd9; return b }
+// un JPEG minimal STRUCTURAL valid de n octeți: SOI, APP0 (JFIF), DQT, SOF0 (16x16, 3 componente), DHT, SOS, date de scanare, EOI
+function jpeg(n = 200, { h = 16, w = 16 } = {}) {
+  const seg = (m, corp) => [0xff, m, (corp.length + 2) >> 8, (corp.length + 2) & 0xff, ...corp]
+  const antet = [0xff, 0xd8, ...seg(0xe0, [0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0]), ...seg(0xdb, [0, ...new Array(64).fill(1)]),
+    ...seg(0xc0, [8, h >> 8, h & 0xff, w >> 8, w & 0xff, 3, 1, 0x22, 0, 2, 0x11, 0, 3, 0x11, 0]), ...seg(0xc4, [0, ...new Array(16).fill(0), 0]),
+    ...seg(0xda, [3, 1, 0, 2, 0x11, 3, 0x11, 0, 63, 0])]
+  if (n < antet.length + 3) throw new Error('jpeg prea mic')
+  const b = new Uint8Array(n); b.set(antet); b.fill(0x55, antet.length, n - 2); b[n - 2] = 0xff; b[n - 1] = 0xd9
+  return b
+}
 const sha = b => createHash('sha256').update(b).digest('hex')
 const ENV = { POZE_UPLOAD_ACTIV: 'da', POZE_UPLOAD_ORIGINE: 'https://app.test' }
 
@@ -31,8 +41,9 @@ const cerereHttp = (corp, { auth = 'Bearer eyJ.x.y', metoda = 'POST', origin = '
   method: metoda, headers: { ...(auth ? { authorization: auth } : {}), origin, 'content-type': 'application/json' },
   ...(metoda === 'POST' ? { body: text ?? JSON.stringify(corp) } : {}) })
 const ruleaza = async (corp, d, o) => { const r = await trateaza(cerereHttp(corp, o), d.deps); return { status: r.status, corp: r.status === 204 ? null : await r.json(), antete: r.headers } }
-const emis = (calc = 91) => ({ data: { stare: 'emis', poza_id: P, bucket_incarcare: 'poze-incarcare', cale_incarcare: `probe/${calc}/${P}.jpg`, marime: 64, expira_la: '2026-12-20T10:10:00+00:00' }, error: null })
-const deVerificat = (o = {}) => ({ data: { stare: 'de_verificat', poza_id: P, bucket_incarcare: 'poze-incarcare', cale_incarcare: `probe/91/${P}.jpg`, bucket: 'probe-citiri', cale: `teren/91/${P}.jpg`, marime: 64, ...o }, error: null })
+const emis = (calc = 91) => ({ data: { stare: 'emis', poza_id: P, bucket_incarcare: 'poze-incarcare', cale_incarcare: `probe/${calc}/${P}.jpg`, marime: N, expira_la: '2026-12-20T10:10:00+00:00' }, error: null })
+const deVerificat = (o = {}) => ({ data: { stare: 'de_verificat', poza_id: P, bucket_incarcare: 'poze-incarcare', cale_incarcare: `probe/91/${P}.jpg`, bucket: 'probe-citiri', cale: `teren/91/${P}.jpg`, marime: N, ...o }, error: null })
+const RESPINS = a => ({ data: { stare: 'respins', motiv: a.p_motiv, poza_id: P, bucket: 'probe-citiri', cale: `teren/91/${P}.jpg`, repetat: false }, error: null })
 const confirmat = { data: { stare: 'confirmat', poza_id: P, bucket: 'probe-citiri', cale: `teren/91/${P}.jpg`, repetat: false }, error: null }
 
 describe('cererea: doar formele exacte, nicio cale / bucket de la client', () => {
@@ -87,6 +98,26 @@ describe('JPEG, erori, duplicat', () => {
     const p = jpeg(); p[0] = 0x89; expect(esteJpeg(p)).toBe(false)
     expect(esteJpeg(new Uint8Array([0xff, 0xd8, 0xff]))).toBe(false)
   })
+  it('(Jakarinos r1 P2) structura JPEG: markerii de capăt singuri NU ajung', () => {
+    expect(esteJpeg(new Uint8Array([0xff, 0xd8, 0xff, 0xd9]))).toBe(false)                         // cazul din review: 4 octeți
+    const doarCapete = new Uint8Array(200); doarCapete.fill(7); doarCapete.set([0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0], 0); doarCapete[198] = 0xff; doarCapete[199] = 0xd9
+    expect(esteJpeg(doarCapete)).toBe(false)                                                       // segment APP0, apoi gunoi: fără SOF / SOS
+    const mod = (f, ...a) => { const b = jpeg(200, ...a); f(b); return esteJpeg(b) }
+    const sof = b => { for (let i = 2; i < b.length - 1; i++) if (b[i] === 0xff && b[i + 1] === 0xc0) return i; return -1 }
+    const sos = b => { for (let i = 2; i < b.length - 1; i++) if (b[i] === 0xff && b[i + 1] === 0xda) return i; return -1 }
+    expect(esteJpeg(jpeg())).toBe(true)
+    expect(esteJpeg(jpeg(200, { h: 0 }))).toBe(false)                                               // înălțime 0
+    expect(esteJpeg(jpeg(200, { w: 13000 }))).toBe(false)                                           // peste latura maximă
+    expect(mod(b => { b[sof(b) + 4] = 9 })).toBe(false)                                             // precizie 9
+    expect(mod(b => { b[sof(b) + 1] = 0xc3 })).toBe(false)                                          // cadru fără pierderi
+    expect(mod(b => { b[sof(b) + 9] = 5 })).toBe(false)                                             // 5 componente
+    expect(mod(b => { b[sof(b) + 1] = 0xe1 })).toBe(false)                                          // SOS fără cadru înainte
+    expect(mod(b => { b[sof(b) + 2] = 0x7f })).toBe(false)                                          // lungime în afara fișierului
+    expect(mod(b => { b[sos(b) + 4] = 0 })).toBe(false)                                             // SOS cu 0 componente
+    const scurt = jpeg(144 + 3); expect(esteJpeg(scurt)).toBe(true)                                // 1 octet de date de scanare
+    const fara = jpeg(144 + 3).slice(0, 144 + 2); fara[fara.length - 2] = 0xff; fara[fara.length - 1] = 0xd9
+    expect(esteJpeg(fara)).toBe(false)                                                             // fără date de scanare
+  })
   it('erorile RPC -> HTTP (fără drept ≠ invalid ≠ inexistent ≠ conflict ≠ neîncărcat ≠ neactivat ≠ eroare)', () => {
     expect(dinEroareRpc({ code: '42501', message: 'PORTAL_ACCESS_DENIED' }).status).toBe(403)
     expect(dinEroareRpc({ code: 'PT400', message: 'POZE_CERERE_INVALIDA' }).corp.eroare).toBe('POZE_CERERE_INVALIDA')
@@ -112,7 +143,7 @@ describe('handler: comutator, sesiune, CORS', () => {
     for (const v of [undefined, '', 'nu', 'DA', 'true']) {
       const d = dep()
       d.deps.env = k => (k === 'POZE_UPLOAD_ACTIV' ? v : ENV[k])
-      const r = await ruleaza({ actiune: 'cere', tip: 'probe', calc_id: 91, cheie: CHEIE, marime: 64 }, d)
+      const r = await ruleaza({ actiune: 'cere', tip: 'probe', calc_id: 91, cheie: CHEIE, marime: N }, d)
       expect(r.status).toBe(503)
       expect(d.jurnal).toEqual([])
     }
@@ -123,7 +154,7 @@ describe('handler: comutator, sesiune, CORS', () => {
     expect((await ruleaza({ actiune: 'confirma', cheie: CHEIE }, d, { auth: 'Basic x' })).status).toBe(401)
     expect((await ruleaza(null, d, { text: '{' })).status).toBe(400)
     expect((await ruleaza(null, d, { text: JSON.stringify({ actiune: 'confirma', cheie: CHEIE, x: 'a'.repeat(3000) }) })).status).toBe(400)
-    expect((await ruleaza({ actiune: 'cere', tip: 'probe', calc_id: 91, cheie: CHEIE, marime: 64, cale: 'teren/91/a.jpg' }, d)).status).toBe(400)
+    expect((await ruleaza({ actiune: 'cere', tip: 'probe', calc_id: 91, cheie: CHEIE, marime: N, cale: 'teren/91/a.jpg' }, d)).status).toBe(400)
     expect((await trateaza(cerereHttp(null, { metoda: 'GET' }), d.deps)).status).toBe(405)
     expect(d.jurnal).toEqual([])
   })
@@ -140,24 +171,24 @@ describe('handler: comutator, sesiune, CORS', () => {
 describe('handler: cere', () => {
   it('RPC-ul ca UTILIZATORUL (JWT-ul cererii), apoi URL semnat DOAR pe calea de așteptare a BD; răspunsul fără URL complet', async () => {
     const d = dep({ user: { fn_poze_upload_cere: emis() } })
-    const r = await ruleaza({ actiune: 'cere', tip: 'probe', calc_id: 91, cheie: CHEIE, marime: 64 }, d)
+    const r = await ruleaza({ actiune: 'cere', tip: 'probe', calc_id: 91, cheie: CHEIE, marime: N }, d)
     expect(r.status).toBe(200)
     expect(r.corp).toEqual({ ok: true, stare: 'emis', poza_id: P, bucket: 'poze-incarcare', cale: `probe/91/${P}.jpg`, token: 'tok-1', expira_la: '2026-12-20T10:10:00+00:00' })
-    expect(d.jurnal).toEqual([['user.rpc', 'fn_poze_upload_cere', { p_tip: 'probe', p_calc_id: 91, p_cheie: CHEIE, p_marime: 64 }, 'Bearer eyJ.x.y'],
+    expect(d.jurnal).toEqual([['user.rpc', 'fn_poze_upload_cere', { p_tip: 'probe', p_calc_id: 91, p_cheie: CHEIE, p_marime: N }, 'Bearer eyJ.x.y'],
       ['semneaza', BUCKET_INCARCARE, `probe/91/${P}.jpg`]])
   })
   it('observația: p_calc_id = NULL; fișa o alege BD-ul', async () => {
     const d = dep({ user: { fn_poze_upload_cere: { data: { ...emis().data, cale_incarcare: `observatii/520/${P}.jpg` }, error: null } } })
-    const r = await ruleaza({ actiune: 'cere', tip: 'observatie', cheie: CHEIE, marime: 64 }, d)
+    const r = await ruleaza({ actiune: 'cere', tip: 'observatie', cheie: CHEIE, marime: N }, d)
     expect(r.status).toBe(200)
-    expect(d.jurnal[0][2]).toEqual({ p_tip: 'observatie', p_calc_id: null, p_cheie: CHEIE, p_marime: 64 })
+    expect(d.jurnal[0][2]).toEqual({ p_tip: 'observatie', p_calc_id: null, p_cheie: CHEIE, p_marime: N })
     expect(d.jurnal[1]).toEqual(['semneaza', BUCKET_INCARCARE, `observatii/520/${P}.jpg`])
   })
   it('refuzul BD (fără drept / limită / cheie folosită) = 4xx și NICIO semnare', async () => {
     for (const [e, st] of [[{ code: '42501', message: 'POZE_ACCES_REFUZAT' }, 403], [{ code: 'PT429', message: 'POZE_LIMITA' }, 429],
       [{ code: 'PT409', message: 'POZE_CHEIE_FOLOSITA' }, 409], [{ code: 'PT404', message: 'POZE_TINTA' }, 404], [{ code: 'PT409', message: 'POZE_EXPIRATA' }, 409]]) {
       const d = dep({ user: { fn_poze_upload_cere: { data: null, error: e } } })
-      const r = await ruleaza({ actiune: 'cere', tip: 'probe', calc_id: 91, cheie: CHEIE, marime: 64 }, d)
+      const r = await ruleaza({ actiune: 'cere', tip: 'probe', calc_id: 91, cheie: CHEIE, marime: N }, d)
       expect(r.status).toBe(st)
       expect(d.jurnal.map(x => x[0])).toEqual(['user.rpc'])
     }
@@ -165,7 +196,7 @@ describe('handler: cere', () => {
   it('cale cu altă probă / altă poză / alt bucket / altă mărime de la BD = necunoscut, NICIO semnare', async () => {
     for (const x of [{ cale_incarcare: `probe/92/${P}.jpg` }, { cale_incarcare: `probe/91/${randomUUID()}.jpg` }, { bucket_incarcare: 'probe-citiri' }, { marime: 65 }, { stare: 'altceva' }]) {
       const d = dep({ user: { fn_poze_upload_cere: { data: { ...emis().data, ...x }, error: null } } })
-      const r = await ruleaza({ actiune: 'cere', tip: 'probe', calc_id: 91, cheie: CHEIE, marime: 64 }, d)
+      const r = await ruleaza({ actiune: 'cere', tip: 'probe', calc_id: 91, cheie: CHEIE, marime: N }, d)
       expect(r.status).toBe(500)
       expect(r.corp.necunoscut).toBe(true)
       expect(d.jurnal.map(y => y[0])).toEqual(['user.rpc'])
@@ -173,13 +204,24 @@ describe('handler: cere', () => {
   })
   it('semnarea eșuată / rețea la RPC = necunoscut (se reia cu aceeași cheie)', async () => {
     const d = dep({ user: { fn_poze_upload_cere: emis() }, storage: { semneaza: () => ({ data: null, error: { message: 'x' } }) } })
-    expect((await ruleaza({ actiune: 'cere', tip: 'probe', calc_id: 91, cheie: CHEIE, marime: 64 }, d)).corp).toEqual({ ok: false, eroare: 'POZE_EROARE', necunoscut: true })
+    expect((await ruleaza({ actiune: 'cere', tip: 'probe', calc_id: 91, cheie: CHEIE, marime: N }, d)).corp).toEqual({ ok: false, eroare: 'POZE_EROARE', necunoscut: true })
     const d2 = dep({ user: { fn_poze_upload_cere: () => { throw new Error('fetch failed') } } })
-    expect((await ruleaza({ actiune: 'cere', tip: 'probe', calc_id: 91, cheie: CHEIE, marime: 64 }, d2)).corp.necunoscut).toBe(true)
+    expect((await ruleaza({ actiune: 'cere', tip: 'probe', calc_id: 91, cheie: CHEIE, marime: N }, d2)).corp.necunoscut).toBe(true)
+  })
+  it('(Jakarinos r1 P1) poza acestei chei deja urcată (răspuns pierdut) = „incarcat”, FĂRĂ URL nou; formă greșită = necunoscut', async () => {
+    const inc = x => ({ data: { stare: 'incarcat', poza_id: P, bucket_incarcare: 'poze-incarcare', cale_incarcare: `probe/91/${P}.jpg`, ...x }, error: null })
+    const d = dep({ user: { fn_poze_upload_cere: inc() } })
+    const r = await ruleaza({ actiune: 'cere', tip: 'probe', calc_id: 91, cheie: CHEIE, marime: N }, d)
+    expect(r.corp).toEqual({ ok: true, stare: 'incarcat', poza_id: P })
+    expect(d.jurnal.map(x => x[0])).toEqual(['user.rpc'])
+    for (const x of [{ cale_incarcare: `probe/92/${P}.jpg` }, { bucket_incarcare: 'probe-citiri' }, { poza_id: 'x' }]) {
+      const d2 = dep({ user: { fn_poze_upload_cere: inc(x) } })
+      expect((await ruleaza({ actiune: 'cere', tip: 'probe', calc_id: 91, cheie: CHEIE, marime: N }, d2)).corp.necunoscut).toBe(true)
+    }
   })
   it('cererea deja confirmată (reluare) = calea finală, fără semnare', async () => {
     const d = dep({ user: { fn_poze_upload_cere: confirmat } })
-    const r = await ruleaza({ actiune: 'cere', tip: 'probe', calc_id: 91, cheie: CHEIE, marime: 64 }, d)
+    const r = await ruleaza({ actiune: 'cere', tip: 'probe', calc_id: 91, cheie: CHEIE, marime: N }, d)
     expect(r.corp).toEqual({ ok: true, stare: 'confirmat', poza_id: P, cale: `teren/91/${P}.jpg` })
     expect(d.jurnal.map(x => x[0])).toEqual(['user.rpc'])
   })
@@ -194,12 +236,12 @@ describe('handler: confirma', () => {
     expect(r.status).toBe(200)
     expect(r.corp).toEqual({ ok: true, stare: 'confirmat', poza_id: P, cale: `teren/91/${P}.jpg` })
     expect(d.jurnal).toEqual([['user.rpc', 'fn_poze_upload_verifica', { p_cheie: CHEIE }, 'Bearer eyJ.x.y'], ['descarca', BUCKET_INCARCARE, `probe/91/${P}.jpg`],
-      ['urca', 'probe-citiri', `teren/91/${P}.jpg`, 64], ['srv.rpc', 'fn_poze_upload_incheie', { p_cheie: CHEIE, p_rezultat: 'confirmat', p_motiv: null, p_sha256: sha(b) }],
+      ['urca', 'probe-citiri', `teren/91/${P}.jpg`, N], ['srv.rpc', 'fn_poze_upload_incheie', { p_cheie: CHEIE, p_rezultat: 'confirmat', p_motiv: null, p_sha256: sha(b) }],
       ['sterge', BUCKET_INCARCARE, `probe/91/${P}.jpg`]])
   })
   it('nu e JPEG -> respins „continut” (încheiere ÎNTÂI, apoi ștergere), nimic pe calea finală', async () => {
     const b = jpeg(); b[0] = 0x89
-    const d = dep({ user: { fn_poze_upload_verifica: deVerificat() }, srv: { fn_poze_upload_incheie: { data: { stare: 'respins' }, error: null } }, storage: { descarca: () => ({ data: b, error: null }) } })
+    const d = dep({ user: { fn_poze_upload_verifica: deVerificat() }, srv: { fn_poze_upload_incheie: RESPINS }, storage: { descarca: () => ({ data: b, error: null }) } })
     const r = await ruleaza(corp, d)
     expect(r.status).toBe(422)
     expect(r.corp).toEqual({ ok: false, eroare: 'POZE_RESPINSA', motiv: 'continut' })
@@ -207,7 +249,7 @@ describe('handler: confirma', () => {
     expect(d.jurnal[2][2]).toEqual({ p_cheie: CHEIE, p_rezultat: 'respins', p_motiv: 'continut', p_sha256: null })
   })
   it('lungimea citită ≠ mărimea deja confirmată de BD = citire ambiguă -> necunoscut (NU respingere), nimic scris / șters', async () => {
-    const d = dep({ user: { fn_poze_upload_verifica: deVerificat() }, srv: { fn_poze_upload_incheie: { data: {}, error: null } }, storage: { descarca: () => ({ data: jpeg(65), error: null }) } })
+    const d = dep({ user: { fn_poze_upload_verifica: deVerificat() }, srv: { fn_poze_upload_incheie: { data: {}, error: null } }, storage: { descarca: () => ({ data: jpeg(N + 1), error: null }) } })
     const r = await ruleaza(corp, d)
     expect(r.corp).toEqual({ ok: false, eroare: 'POZE_EROARE', necunoscut: true })
     expect(d.jurnal.some(x => ['urca', 'srv.rpc', 'sterge'].includes(x[0]))).toBe(false)
@@ -215,11 +257,28 @@ describe('handler: confirma', () => {
   it('BD spune de_respins (expirat / mărime / tip) -> încheiere + ștergere, fără citire de octeți', async () => {
     for (const motiv of ['expirat', 'marime', 'tip']) {
       const d = dep({ user: { fn_poze_upload_verifica: { data: { stare: 'de_respins', motiv, poza_id: P, bucket_incarcare: 'poze-incarcare', cale_incarcare: `probe/91/${P}.jpg` }, error: null } },
-        srv: { fn_poze_upload_incheie: { data: {}, error: null } } })
+        srv: { fn_poze_upload_incheie: RESPINS } })
       const r = await ruleaza(corp, d)
       expect(r.corp).toEqual({ ok: false, eroare: 'POZE_RESPINSA', motiv })
       expect(d.jurnal.map(x => x[0])).toEqual(['user.rpc', 'srv.rpc', 'sterge'])
     }
+  })
+  it('(Jakarinos r1 P2) încheierea respingerii fără răspuns complet (gol / altă poză / alt motiv / altă stare) = necunoscut, NIMIC șters', async () => {
+    for (const raspuns of [{ data: null, error: null }, { data: {}, error: null }, { data: { stare: 'respins', motiv: 'continut', poza_id: 'abcdef11-2222-4333-8444-000000000000' }, error: null },
+      { data: { stare: 'respins', motiv: 'tip', poza_id: P }, error: null }, { data: { stare: 'confirmat', motiv: 'continut', poza_id: P }, error: null }]) {
+      const b = jpeg(); b[0] = 0
+      const d = dep({ user: { fn_poze_upload_verifica: deVerificat() }, srv: { fn_poze_upload_incheie: raspuns }, storage: { descarca: () => ({ data: b, error: null }) } })
+      const r = await ruleaza(corp, d)
+      expect(r.corp.necunoscut).toBe(true)
+      expect(d.jurnal.some(x => x[0] === 'sterge')).toBe(false)
+    }
+  })
+  it('(Jakarinos r1 P1) POZE_STARE la încheiere = necunoscut (aceeași cheie), nu refuz', async () => {
+    const d = dep({ user: { fn_poze_upload_verifica: deVerificat() }, srv: { fn_poze_upload_incheie: { data: null, error: { code: 'PT409', message: 'POZE_STARE' } } } })
+    const r = await ruleaza(corp, d)
+    expect(r.status).toBe(409)
+    expect(r.corp).toEqual({ ok: false, eroare: 'POZE_STARE', necunoscut: true })
+    expect(d.jurnal.some(x => x[0] === 'sterge')).toBe(false)
   })
   it('încheierea eșuată / necunoscută: obiectul de așteptare NU se șterge (L02 / L05)', async () => {
     for (const inc of [{ data: null, error: { code: 'PT412', message: 'POZE_FINAL_LIPSA' } }, () => { throw new Error('retea') }, { data: { stare: 'confirmat', poza_id: P, cale: 'teren/92/x.jpg' }, error: null }]) {
@@ -241,7 +300,7 @@ describe('handler: confirma', () => {
     expect((await ruleaza(corp, d)).status).toBe(200)
     let n = 0
     const d2 = dep({ user: { fn_poze_upload_verifica: deVerificat() }, srv: { fn_poze_upload_incheie: confirmat },
-      storage: { descarca: () => ({ data: n++ === 0 ? b : jpeg(64).map((x, i) => (i === 10 ? 9 : x)), error: null }), urca: () => ({ error: null, exista: true }) } })
+      storage: { descarca: () => ({ data: n++ === 0 ? b : jpeg(N).map((x, i) => (i === 10 ? 9 : x)), error: null }), urca: () => ({ error: null, exista: true }) } })
     const r = await ruleaza(corp, d2)
     expect(r.status).toBe(409)
     expect(r.corp.eroare).toBe('POZE_FINAL_DIFERIT')

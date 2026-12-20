@@ -25,7 +25,7 @@ export const MESAJE = {
   POZE_LIMITA: 'Prea multe poze într-un timp scurt. Încearcă mai târziu.',
   POZE_INACTIV: 'Încărcarea pozelor nu e încă pornită.',
   POZE_NEACTIVAT: 'Încărcarea pozelor nu e încă pornită.',
-  POZE_RESPINSA: 'Poza nu a fost acceptată (nu e o fotografie JPEG validă sau a ajuns prea târziu). Alege-o din nou.',
+  POZE_RESPINSA: 'Poza nu a fost acceptată (fișierul nu are forma unei fotografii JPEG sau a ajuns prea târziu). Alege-o din nou.',
   POZE_EXPIRATA: 'Timpul pentru această poză a trecut. Alege-o din nou.',
   POZE_CHEIE_FOLOSITA: 'Încercarea veche nu mai e valabilă. Alege poza din nou.',
   POZE_FINAL_DIFERIT: 'Încercarea veche nu mai e valabilă. Alege poza din nou.',
@@ -34,7 +34,8 @@ export const MESAJE = {
 }
 const NECUNOSCUT = 'Nu știm dacă poza a ajuns (legătură slabă). Apasă din nou: nu se dublează.'
 // codurile după care cheia se schimbă (cererea ei e închisă sau invalidă pe server)
-const CHEIE_NOUA = new Set(['POZE_RESPINSA', 'POZE_EXPIRATA', 'POZE_CHEIE_FOLOSITA', 'POZE_FINAL_DIFERIT', 'POZE_STARE', 'POZE_NEGASITA', 'POZE_CERERE_INVALIDA', 'POZE_MARIME'])
+// (Jakarinos r1 P1) POZE_STARE NU e aici: o schimbare concurentă de stare nu dovedește că încercarea poate fi abandonată (= necunoscut)
+const CHEIE_NOUA = new Set(['POZE_RESPINSA', 'POZE_EXPIRATA', 'POZE_CHEIE_FOLOSITA', 'POZE_FINAL_DIFERIT', 'POZE_NEGASITA', 'POZE_CERERE_INVALIDA', 'POZE_MARIME'])
 
 // Comprimare înainte de upload (aceeași ca ecranul Probe de azi): JPEG 0,8, latura mare <= 1600 px.
 export async function comprima(file) {
@@ -101,6 +102,11 @@ export async function incarcaPoza(client, tinta, cheie, blob) {
   const r1 = await citesteRaspuns(await apel(client.functions.invoke(FUNCTIE, { body: corpCere })))
   if (r1.status !== 200) return clasifica(r1)
   if (r1.corp?.stare === 'confirmat') return rezultatValid(r1.corp, tinta) || { stare: 'necunoscut', mesaj: NECUNOSCUT }
+  // (Jakarinos r1 P1) poza acestei chei a ajuns deja (răspunsul urcării pierdut): fără urcare nouă, direct la confirmare
+  if (r1.corp?.stare === 'incarcat') {
+    if (r1.corp.ok !== true || !RE_UUID.test(String(r1.corp.poza_id || ''))) return { stare: 'necunoscut', mesaj: NECUNOSCUT }
+    return confirma(client, tinta, cheie)
+  }
   const e = r1.corp
   if (e?.ok !== true || e.stare !== 'emis' || e.bucket !== BUCKET_INCARCARE || typeof e.token !== 'string' || !e.token || !RE_UUID.test(String(e.poza_id || ''))
       || !(tinta.tip === 'probe' ? e.cale === `probe/${tinta.calcId}/${e.poza_id}.jpg` : /^observatii\/[1-9][0-9]*\/[0-9a-f-]{36}\.jpg$/.test(String(e.cale)) && e.cale.endsWith(`/${e.poza_id}.jpg`))) {
@@ -109,6 +115,9 @@ export async function incarcaPoza(client, tinta, cheie, blob) {
   const up = await apel(client.storage.from(BUCKET_INCARCARE).uploadToSignedUrl(e.cale, e.token, blob, { contentType: 'image/jpeg', upsert: false }))
   // „există deja” = o încercare anterioară a aceleiași chei a ajuns; altă eroare = nu știm (se reia cu aceeași cheie)
   if (up?.error && !eDuplicat(up.error)) return { stare: 'necunoscut', mesaj: NECUNOSCUT }
+  return confirma(client, tinta, cheie)
+}
+async function confirma(client, tinta, cheie) {
   const r2 = await citesteRaspuns(await apel(client.functions.invoke(FUNCTIE, { body: { actiune: 'confirma', cheie } })))
   if (r2.status !== 200) return clasifica(r2)
   return rezultatValid(r2.corp, tinta) || { stare: 'necunoscut', mesaj: NECUNOSCUT }

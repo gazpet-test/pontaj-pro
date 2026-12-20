@@ -26,7 +26,7 @@ SET LOCAL search_path = public, pg_temp;
 DO $pre$
 DECLARE v text; s text; v_acl text[]; v_lipsa text[];
   -- C_REVENIRE inceput
-  c_poarta_poze CONSTANT text := 'c0370c2b739695d9bbe595461dab1b8e';
+  c_poarta_poze CONSTANT text := 'd8a6e0d3c4b965268a87e934bb503d90';
   -- C_REVENIRE sfarsit
 BEGIN
   IF to_regclass('public.poze_upload_jurnal') IS NULL OR to_regprocedure('public.fn_portal_porti_lipsa_poze()') IS NULL

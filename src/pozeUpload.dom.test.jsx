@@ -175,11 +175,23 @@ domObligatoriu('pozele prin funcția edge (20270307c)', () => {
     await u.pana(() => u.text().includes('Probe presiune'))
     expect(cu.st.rpc).toEqual([['probe_teren_acces', { p_scriere: true }]])
     curataTot()
-    for (const r of [ok(false), { data: null, error: { code: '42501', message: 'x' } }, ok('true')]) {
-      const fara = clientFals({ rpc: { probe_teren_acces: r } })
-      u = await monteaza(<PortalAngajat client={fara.client} uid="u-t" cuProbe />)
-      await u.asteapta(4)
-      expect(u.text()).not.toContain('Probe presiune')
+    // refuzul legitim (false): fără buton, fără mesaj
+    const nu = clientFals({ rpc: { probe_teren_acces: ok(false) } })
+    u = await monteaza(<PortalAngajat client={nu.client} uid="u-t" cuProbe />)
+    await u.asteapta(4)
+    expect(u.text()).not.toContain('Probe presiune')
+    expect(u.text()).not.toContain('Nu am putut verifica')
+    curataTot()
+    // (Jakarinos r1 P2, L18) eroare / răspuns cu altă formă: fără buton, DAR mesaj distinct + Reîncearcă (o a doua întrebare)
+    for (const r of [{ data: null, error: { code: '42501', message: 'x' } }, ok('true'), () => { throw new TypeError('Failed to fetch') }]) {
+      let n = 0
+      const er = clientFals({ rpc: { probe_teren_acces: a => (++n === 1 ? (typeof r === 'function' ? r(a) : r) : ok(true)) } })
+      u = await monteaza(<PortalAngajat client={er.client} uid="u-t" cuProbe />)
+      await u.pana(() => u.text().includes('Nu am putut verifica accesul la Probe presiune'))
+      expect(u.text()).not.toContain('🧪')
+      await u.apasa(u.buton('Reîncearcă'))
+      await u.pana(() => u.text().includes('Probe presiune') && !u.text().includes('Nu am putut verifica'))
+      expect(er.st.rpc.length).toBe(2)
       curataTot()
     }
     const erp = clientFals({ rpc: { probe_teren_acces: ok(true) } })
