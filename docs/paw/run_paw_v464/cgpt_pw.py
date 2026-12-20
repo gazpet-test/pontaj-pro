@@ -33,11 +33,11 @@ JS_BLOCAJ = r"""() => {
   if (f.closest('[inert]') || (ed && ed.closest('[inert]'))) return 'formular_inert';
   if (!ed || ed.getAttribute('contenteditable') !== 'true' || !ed.isContentEditable) return 'editor_needitabil';
   const b = ed.getBoundingClientRect();
-  if (!(b.width > 0 && b.height > 0)) return 'editor_ascuns';
+  if (!(b.width > 0 && b.height > 0) || getComputedStyle(ed).visibility !== 'visible') return 'editor_ascuns';
   return '';
 }"""
 # r2 (Jakarinos r1 P2): inert verificat si pe stramosii EDITORULUI (nu doar ai formularului), starea efectiva isContentEditable,
-# editorul vizibil (latime si inaltime > 0; pe 20.12 formularul read-only avea inaltimea 0)
+# editorul vizibil (latime si inaltime > 0; pe 20.12 formularul read-only avea inaltimea 0); r3 (Jakarinos r2 P2): si visibility efectiva
 MOTIVE_BLOCAJ = ("read_only", "formular_inert", "editor_needitabil", "editor_ascuns", "fara_formular")
 _buf = []
 

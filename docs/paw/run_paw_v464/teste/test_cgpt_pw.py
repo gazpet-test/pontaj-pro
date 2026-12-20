@@ -174,6 +174,10 @@ HTML_COMPOZITOR = {
     "formular de inaltime 0": ('<form data-chatgpt-composer="" style="height:0;overflow:hidden"><div style="height:0">'
                                '<div contenteditable="true" role="textbox" class="ProseMirror" style="height:0;overflow:hidden">'
                                '</div></div></form>', "editor_ascuns"),
+    "editor visibility:hidden (Jakarinos r2)": ('<form data-chatgpt-composer=""><div contenteditable="true" role="textbox" '
+                                                'class="ProseMirror" style="visibility:hidden"><p>x</p></div></form>', "editor_ascuns"),
+    "stramos visibility:hidden": ('<form data-chatgpt-composer="" style="visibility:hidden"><div contenteditable="true" role="textbox" '
+                                  'class="ProseMirror"><p>x</p></div></form>', "editor_ascuns"),
     "fara formular": ('<div contenteditable="true" class="ProseMirror"><p>x</p></div>', "fara_formular"),
     "formular fara editor": ('<form data-chatgpt-composer=""><textarea></textarea></form>', "editor_needitabil"),
 }
