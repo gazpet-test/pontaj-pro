@@ -123,5 +123,8 @@ Fapte verificate (nu presupuse), din dump-ul de schema al clonei 177 (15.12.2026
 |---|---|---|---|
 | r1 | 235bb871 | NO-GO (0 / 1 / 2) | P1: preflight-ul nu fixa politicile pe `probe_log_utilaje` (citit prin `v_probe_raport`) -> adaugat in amprenta + test negativ + paritate pe o proba pneumatica cu citiri de utilaje. P2: schimbarea clientului cu ecranul deschis -> ecran nou pe cheie + raspunsurile intarziate oprite + test DOM. P2: varianta C din raport contrazicea predicatul -> corectata. Q1-Q5: fara alte obiectii |
 | r2 | 2680a858 | NO-GO (0 / 0 / 1) | P1 si varianta C inchise; schimbarea clientului corectata, DAR efectul `viu` nu se repunea la setup -> in React StrictMode (setup -> cleanup -> setup) ecranul ramanea blocat cu mesaj fals de drept. Corectat: setup-ul pune `viu = true`; doua teste StrictMode (incarcare + schimbarea clientului cu raspuns intarziat) |
+| r3 | 394bb804 | **GO (0 / 0 / 0)** | P2 din r2 inchis (reverificat de el cu React + jsdom: 7 cazuri DOM, mutantul cu efectul vechi pica pe ambele teste StrictMode, demontarea reala nu mai continua citirile). Storage, intrarea din portal si coordonarea cu hook-ul raman DECIZII; GO-ul nu e aprobarea aplicarii |
+
+Commitul de dupa GO schimba doar acest raport.
 
 Brief-urile si raspunsurile: `paw-data/brief/rocky_probe_opt_in_jak_r*.md`, `paw-data/out/rocky_probe_opt_in_jak_r*.log`.
