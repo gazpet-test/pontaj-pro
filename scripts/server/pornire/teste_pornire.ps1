@@ -65,8 +65,13 @@ $sb = Get-StareBlocareSesiune
 Verifica 'blocare: starea sesiunii citita (doar citire)' (@('BLOCAT', 'DEBLOCAT', 'NECUNOSCUT') -contains $sb)
 
 Verifica 'profil fara ghilimele' ((Get-ProfilDinComanda 'msedge.exe --remote-debugging-port=9333 --user-data-dir=C:\Users\X\edge-cdp --no-first-run') -eq 'C:\Users\X\edge-cdp')
-Verifica 'profil cu ghilimele si spatii' ((Get-ProfilDinComanda 'msedge.exe --user-data-dir="C:\Users\X Y\edge cdp\" --x') -eq 'C:\Users\X Y\edge cdp')
-Verifica 'profil lipsa' ((Get-ProfilDinComanda 'msedge.exe --no-first-run') -eq '')
+Verifica 'profil cu ghilimele si spatii' ((Get-ProfilDinComanda 'msedge.exe --user-data-dir="C:\Users\X Y\edge cdp" --x') -eq 'C:\Users\X Y\edge cdp')
+Verifica 'profil: argument intreg intre ghilimele, cale cu spatii (regresie r3)' ((Get-ProfilDinComanda '"C:\Program Files\msedge.exe" "--user-data-dir=C:\Test X\edge-prof" --no-first-run') -eq 'C:\Test X\edge-prof')
+Verifica 'profil lipsa = LIPSA (profilul implicit)' ((Get-ProfilDinComandaDetaliat 'msedge.exe --no-first-run').stare -eq 'LIPSA')
+Verifica 'profil: forma cu spatiu = AMBIGUU' ((Get-ProfilDinComandaDetaliat 'msedge.exe --user-data-dir C:\x').stare -eq 'AMBIGUU')
+Verifica 'profil: doua user-data-dir = AMBIGUU' ((Get-ProfilDinComandaDetaliat 'msedge.exe --user-data-dir=C:\a --user-data-dir=C:\b').stare -eq 'AMBIGUU')
+Verifica 'profil: user-data-dir gol = AMBIGUU' ((Get-ProfilDinComandaDetaliat 'msedge.exe --user-data-dir= --x').stare -eq 'AMBIGUU')
+Verifica 'profil: linie lipsa = AMBIGUU' ((Get-ProfilDinComandaDetaliat '').stare -eq 'AMBIGUU')
 Verifica 'profil: comparatie fara majuscule / slash final' (Test-AcelasiProfil 'C:\users\x\EDGE-CDP\' 'C:\Users\X\edge-cdp')
 Verifica 'profil: prefix nu e acelasi profil' (-not (Test-AcelasiProfil 'C:\Users\X\edge-cdp2' 'C:\Users\X\edge-cdp'))
 Verifica 'edge copil nu e principal' (-not (Test-EdgePrincipal 'msedge.exe --type=renderer --user-data-dir=C:\a'))
@@ -102,6 +107,8 @@ $ce = Ob @{ id = 'e'; port = 9333; profil = 'C:\P\edge cdp'; argumente_extra = @
 $a = @(Get-ArgumenteEdge $ce)
 Verifica 'argumente: CDP doar pe loopback' (($a -contains '--remote-debugging-address=127.0.0.1') -and -not ($a -contains '--remote-debugging-address=0.0.0.0'))
 Verifica 'argumente: profil intre ghilimele' ($a -contains '--user-data-dir="C:\P\edge cdp"')
+Verifica 'argumente: subprofilul verificat impus (--profile-directory=Default)' ($a -contains '--profile-directory=Default')
+Verifica 'argumente: linia de lansare se desparte inapoi in acelasi profil' ((Get-ProfilDinComanda ('msedge.exe ' + ($a -join ' '))) -eq 'C:\P\edge cdp')
 Verifica 'argumente: toate taburile obligatorii, de minim ori, fara cele cu minim 0' ((@($a | Where-Object { $_ -like 'https://*' }) -join ' ') -eq 'https://web.whatsapp.com/ https://gemini.google.com/app https://claude.ai/code https://claude.ai/code')
 
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('pornire_test_' + [guid]::NewGuid().ToString('N'))
@@ -244,6 +251,9 @@ try {
     Verifica 'R7: user-data-dir intr-o forma nerecunoscuta -> NECUNOSCUT, fara lansare' ($r.stare -eq 'NECUNOSCUT' -and $r.actiune -eq 'nimic')
     $r = Get-StareSigura $cE $cfgT @((Ob @{ pid = 8; nume = 'msedge.exe'; comanda = 'msedge.exe --user-data-dir=C:\Test\.\edge-prof'; sesiune = 1; sesiune_noastra = $true })) (Get-Date)
     Verifica 'R8: acelasi profil sub alta forma -> profil deschis, fara lansare' ($r.actiune -eq 'nimic' -and $r.date.decizie -eq 'PROFIL_FARA_CDP')
+    $cSp = Ob @{ id = 'edgesp'; tip = 'edge'; obligatoriu = $true; port = 9394; profil = 'C:\Test X\edge-prof'; taburi = @($gm) }
+    $r = Get-StareSigura $cSp $cfgT @((Ob @{ pid = 8; nume = 'msedge.exe'; comanda = '"C:\Program Files\msedge.exe" "--user-data-dir=C:\Test X\edge-prof" --no-first-run'; sesiune = 1; sesiune_noastra = $true })) (Get-Date)
+    Verifica 'R9: profil cu spatii, argument intreg intre ghilimele, deschis fara CDP -> fara lansare (regresie r3)' ($r.actiune -eq 'nimic' -and $r.date.decizie -eq 'PROFIL_FARA_CDP')
   }
 
   # --- lansarea Edge (Invoke-ComponentaEdge): lansatorul si CDP sunt inlocuite ---

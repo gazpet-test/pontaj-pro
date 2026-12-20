@@ -123,13 +123,43 @@ function Test-ConfigPornire($cfg) {
 # ---------------------------------------------------------------------------------------------------------------
 # Functii pure (testate in teste_pornire.ps1)
 # ---------------------------------------------------------------------------------------------------------------
-function Get-ProfilDinComanda([string]$Comanda) {
-  if (-not $Comanda) { return '' }
-  $m = [regex]::Match($Comanda, '--user-data-dir=(?:"([^"]+)"|(\S+))')
-  if (-not $m.Success) { return '' }
-  $p = if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value }
-  $p.TrimEnd('\')
+# Argumentele unei linii de comanda, despartite EXACT ca de Windows (shell32 CommandLineToArgvW: ghilimele, \", argumente intregi
+# intre ghilimele). Esec = exceptie.
+function Get-ArgumenteComanda([string]$Comanda) {
+  if (-not ('GazpetArgv' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+public static class GazpetArgv {
+  [DllImport("shell32.dll", SetLastError = true)] static extern IntPtr CommandLineToArgvW([MarshalAs(UnmanagedType.LPWStr)] string cmd, out int n);
+  [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr p);
+  public static string[] Split(string cmd) {
+    int n; IntPtr a = CommandLineToArgvW(cmd, out n);
+    if (a == IntPtr.Zero) throw new System.ComponentModel.Win32Exception();
+    try { var r = new string[n]; for (int i = 0; i < n; i++) r[i] = Marshal.PtrToStringUni(Marshal.ReadIntPtr(a, i * IntPtr.Size)); return r; }
+    finally { LocalFree(a); }
+  }
 }
+'@
+  }
+  if (-not $Comanda) { return @() }
+  [GazpetArgv]::Split($Comanda)
+}
+
+# Profilul (--user-data-dir=...) din linia de comanda a unui msedge.exe, pe argumentele despartite ca de Windows.
+# Rezultat: @{ stare = 'LIPSA' (fara user-data-dir = profilul implicit al Edge) | 'OK' (exact un argument --user-data-dir=<cale nevida>) |
+#              'AMBIGUU' (mentionat in alta forma, de mai multe ori, gol sau linia nu se poate desparti); profil = calea }.
+function Get-ProfilDinComandaDetaliat([string]$Comanda) {
+  if (-not $Comanda) { return @{ stare = 'AMBIGUU'; profil = '' } }
+  $arg = $null; try { $arg = @(Get-ArgumenteComanda $Comanda) } catch { return @{ stare = 'AMBIGUU'; profil = '' } }
+  $toate = @($arg | Where-Object { $_ -match '(?i)user-data-dir' })
+  if ($toate.Count -eq 0) { return @{ stare = 'LIPSA'; profil = '' } }
+  $bune = @($toate | Where-Object { $_ -match '^--user-data-dir=(.+)$' })
+  if ($toate.Count -ne 1 -or $bune.Count -ne 1) { return @{ stare = 'AMBIGUU'; profil = '' } }
+  $p = $bune[0].Substring('--user-data-dir='.Length).Trim('"').TrimEnd('\')
+  if (-not $p) { return @{ stare = 'AMBIGUU'; profil = '' } }
+  @{ stare = 'OK'; profil = $p }
+}
+function Get-ProfilDinComanda([string]$Comanda) { $d = Get-ProfilDinComandaDetaliat $Comanda; if ($d.stare -eq 'OK') { $d.profil } else { '' } }
 
 # Identitatea canonica a unui director de profil: cale completa (rezolva .\ si ..\), fara \ final, litere mici. '' = cale invalida.
 function Get-ProfilCanonic([string]$p) {
@@ -212,7 +242,8 @@ function Get-StareTaburi($Pagini, $Taburi) {
 
 # Argumentele de pornire Edge: CDP doar pe loopback, profilul, argumentele permise, apoi TOATE taburile obligatorii (de minim ori).
 function Get-ArgumenteEdge($c) {
-  $a = @("--remote-debugging-port=$($c.port)", '--remote-debugging-address=127.0.0.1', "--user-data-dir=`"$($c.profil)`"", '--no-first-run')
+  # --profile-directory=Default: se deschide EXACT subprofilul verificat de Test-ProfilFaraRestaurare (nu "ultimul folosit")
+  $a = @("--remote-debugging-port=$($c.port)", '--remote-debugging-address=127.0.0.1', "--user-data-dir=`"$($c.profil)`"", '--profile-directory=Default', '--no-first-run')
   foreach ($x in @(Get-Camp $c 'argumente_extra')) { if ($null -ne $x -and $script:ArgumenteEdgePermise -contains [string]$x) { $a += [string]$x } }
   foreach ($t in @(Get-Camp $c 'taburi' | Where-Object { $_ })) { for ($k = 0; $k -lt [int]$t.minim; $k++) { $a += ([Uri][string]$t.url).AbsoluteUri } }
   $a
@@ -439,7 +470,7 @@ function Get-StareComponenta($c, $cfg, $Procese, [datetime]$Acum) {
     'edge' {
       $profPids = @($Procese | Where-Object { $_.nume -eq 'msedge.exe' -and (Test-EdgePrincipal ([string]$_.comanda)) -and (Test-AcelasiProfil (Get-ProfilDinComanda ([string]$_.comanda)) ([string]$c.profil)) } | ForEach-Object { $_.pid })
       # necitibile: linie de comanda lipsa SAU care mentioneaza user-data-dir intr-o forma pe care parserul nu o recunoaste
-      $necit = @($Procese | Where-Object { $_.nume -eq 'msedge.exe' -and $_.sesiune_noastra -and (-not $_.comanda -or ([string]$_.comanda -match '(?i)user-data-dir' -and -not (Get-ProfilDinComanda ([string]$_.comanda)))) }).Count
+      $necit = @($Procese | Where-Object { $_.nume -eq 'msedge.exe' -and $_.sesiune_noastra -and (-not $_.comanda -or (Get-ProfilDinComandaDetaliat ([string]$_.comanda)).stare -eq 'AMBIGUU') }).Count
       $asc = @(Get-Ascultatori ([int]$c.port))
       $d = Get-DecizieEdge $profPids $asc $necit
       $dd = @{ decizie = $d }
