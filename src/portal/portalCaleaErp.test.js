@@ -1,7 +1,7 @@
 // Calea ERP a portalului (migrarea 20270307a): logica butonului + verificări statice între ecran și migrare.
 // Așteptările vin din brief (B: butonul doar după fn_portal_acces_disponibil; ecranele ERP și teren = aceeași listă de RPC-uri;
 // ecranele nu cheamă tabele) și din contractul migrării (GRANT-urile), nu din codul testat (L25).
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -91,17 +91,99 @@ describe('paritatea corpurilor (VERBATIM + doar înlocuirile declarate)', () => 
 
 describe('/m: calea ERP în ecran', () => {
   const cod = faraComentarii(citeste('../AppMobilManageri.jsx'))
-  it('butonul „Portalul meu” există DOAR sub portalErp, iar portalErp vine DOAR din fn_portal_acces_disponibil prin arataPortalErp', () => {
+  it('butonul „Portalul meu” există DOAR sub portalErp, iar portalErp se deschide DOAR la true de la fn_portal_acces_disponibil, pe clientul legat', () => {
     expect(cod).toMatch(/\.\.\.\(portalErp \? \[\{ icon: '[^']+', label: 'Portalul meu/)
-    expect([...cod.matchAll(/setPortalErp\(/g)].length).toBe(2)
-    expect(cod).toMatch(/supabase\.rpc\('fn_portal_acces_disponibil'\)\)\.then\(r => setPortalErp\(arataPortalErp\(r\) \? \{ uid: user\.id \} : null\)\)\.catch\(\(\) => setPortalErp\(null\)\)/)
+    expect(cod).toMatch(/pc\.client\.rpc\('fn_portal_acces_disponibil'\)\)\s*\.then\(r => \{ if \(pc\.activ\(\) && contRef\.current === pc\.uid && arataPortalErp\(r\)\) setPortalErp\(\{ uid: pc\.uid, client: pc\.client \}\) \}\)/)
+    // singurele alte scrieri ale lui portalErp: închiderea (null)
+    expect([...cod.matchAll(/setPortalErp\((?!\{ uid: pc\.uid)/g)].map(m => cod.slice(m.index, m.index + 18))).toEqual(['setPortalErp(null)'])
+    expect(cod).not.toMatch(/supabase\.rpc\('fn_portal_/)                 // portalul nu folosește niciodată clientul ERP comun
   })
   it('întrebarea de disponibilitate vine DUPĂ recunoașterea contului teren (teren nu întreabă nimic)', () => {
     expect(cod.indexOf('if (esteContTeren(session))')).toBeGreaterThan(0)
-    expect(cod.indexOf("supabase.rpc('fn_portal_acces_disponibil')")).toBeGreaterThan(cod.indexOf('if (esteContTeren(session))'))
+    expect(cod.indexOf("pc.client.rpc('fn_portal_acces_disponibil')")).toBeGreaterThan(cod.indexOf('if (esteContTeren(session))'))
   })
-  it('ecranul deschis e PortalAngajat (același ca la teren, deci aceeași listă de RPC-uri), cu clientul ERP și uid-ul contului', () => {
-    expect(cod).toMatch(/if \(view === 'portal_erp' && portalErp\) return <Shell><PortalAngajat key=\{portalErp\.uid\} client=\{supabase\} uid=\{portalErp\.uid\}/)
+  it('ecranul deschis e PortalAngajat (același ca la teren, deci aceeași listă de RPC-uri), cu clientul LEGAT de cont și uid-ul lui', () => {
+    expect(cod).toMatch(/if \(view === 'portal_erp' && portalErp\) return <Shell><PortalAngajat key=\{portalErp\.uid\} client=\{portalErp\.client\} uid=\{portalErp\.uid\}/)
     expect(faraComentarii(citeste('./PortalIntrare.jsx'))).toMatch(/<PortalAngajat /)
   })
+  it('schimbarea contului sesiunii închide clientul portalului și portalul (onAuthStateChange), la fel demontarea', () => {
+    const ef = cod.slice(cod.indexOf('supabase.auth.onAuthStateChange('), cod.indexOf('}, [])', cod.indexOf('supabase.auth.onAuthStateChange(')))
+    expect(ef).toMatch(/if \(contRef\.current === null \|\| uid === contRef\.current\) return/)
+    expect(ef).toMatch(/portalRef\.current\.inchide\(\)/)
+    expect(ef).toMatch(/setPortalErp\(null\)/)
+    expect(ef).toMatch(/unsubscribe\(\)/)
+  })
+})
+
+// Clientul portalului ERP legat de cont (Jakarinos r1 P1): SDK-ul REAL, transportul fals; contul din tokenul fiecărei cereri
+const URL_SB = 'https://proiect-test.supabase.co', ANON = 'cheie-publica-test'
+const UID_A = '00000000-0000-4000-8000-000000000400', UID_B = '00000000-0000-4000-8000-000000000401'
+const b64u = o => Buffer.from(JSON.stringify(o)).toString('base64url')
+const tok = uid => `${b64u({ alg: 'HS256' })}.${b64u({ sub: uid, role: 'authenticated' })}.semnatura-test`
+const { creeazaClientPortalErp } = await import('./portalClient.js')
+const { subJwt } = await import('./portalLogica.js')
+function transport() {
+  const trimise = []
+  vi.stubGlobal('fetch', vi.fn(async (input, init) => {
+    trimise.push({ fn: /\/rpc\/([a-z0-9_]+)/.exec(String(input))?.[1], sub: subJwt(String(new Headers(init?.headers || {}).get('authorization') || '').replace(/^Bearer\s+/i, '')) })
+    return new Response(JSON.stringify({ id: 1 }), { status: 200, headers: { 'content-type': 'application/json' } })
+  }))
+  return trimise
+}
+describe('creeazaClientPortalErp: o cerere a contului A nu pleacă niciodată cu sesiunea altui cont', () => {
+  afterEach(() => vi.unstubAllGlobals())
+  const nou = (uid, cit) => creeazaClientPortalErp(uid, cit, { url: URL_SB, cheiePublica: ANON })
+  it('tokenul contului legat -> cererea pleacă, cu acel token', async () => {
+    const trimise = transport()
+    const pc = nou(UID_A, async () => tok(UID_A))
+    const r = await pc.client.rpc('fn_portal_concediu_sold')
+    expect(r.error).toBe(null)
+    expect(trimise).toEqual([{ fn: 'fn_portal_concediu_sold', sub: UID_A }])
+  })
+  it('sesiunea curentă e a lui B -> NIMIC nu pleacă (401 FARA_SESIUNE local), rezultat „necunoscut” pentru ecran (intenția rămâne)', async () => {
+    const trimise = transport()
+    const pc = nou(UID_A, async () => tok(UID_B))
+    const r = await pc.client.rpc('fn_portal_concediu_depune', { p_cheie: 'k', p_data_start: '2027-01-04', p_data_sfarsit: '2027-01-05' })
+    expect(trimise).toEqual([])
+    expect(r.error?.code).toBe('FARA_SESIUNE')
+    expect(r.status).toBe(401)
+  })
+  it('scenariul r1: trimiterea așteaptă (ex. lacătul formularului), contul se schimbă A -> B, apoi pornește -> nimic nu pleacă', async () => {
+    const trimise = transport()
+    let sesiune = tok(UID_A), porneste
+    const asteptare = new Promise(r => { porneste = r })
+    const pc = nou(UID_A, async () => { await asteptare; return sesiune })   // tokenul e citit abia la expediere, după așteptare
+    const p = pc.client.rpc('fn_portal_concediu_depune', { p_cheie: 'k', p_data_start: '2027-01-04', p_data_sfarsit: '2027-01-05' })
+    sesiune = tok(UID_B)                                                     // schimbarea contului cât timp cererea așteaptă
+    porneste()
+    const r = await p
+    expect(trimise).toEqual([])
+    expect(r.error?.code).toBe('FARA_SESIUNE')
+  })
+  it('închis (cont schimbat / demontare) -> nimic nu mai pleacă, chiar cu tokenul contului legat', async () => {
+    const trimise = transport()
+    const pc = nou(UID_A, async () => tok(UID_A))
+    pc.inchide()
+    expect(pc.activ()).toBe(false)
+    expect((await pc.client.rpc('fn_portal_concediu_sold')).error?.code).toBe('FARA_SESIUNE')
+    expect(trimise).toEqual([])
+  })
+  it('închis CÂT TIMP cererea își citea tokenul -> nimic nu pleacă', async () => {
+    const trimise = transport()
+    let porneste
+    const asteptare = new Promise(r => { porneste = r })
+    const pc = nou(UID_A, async () => { await asteptare; return tok(UID_A) })
+    const p = pc.client.rpc('fn_portal_concediu_sold')
+    pc.inchide(); porneste()
+    expect((await p).error?.code).toBe('FARA_SESIUNE')
+    expect(trimise).toEqual([])
+  })
+  for (const [caz, uid, cit] of [['fără sesiune', UID_A, async () => null], ['citirea sesiunii aruncă', UID_A, async () => { throw new Error('x') }],
+    ['token fără sub', UID_A, async () => `${b64u({ alg: 'HS256' })}.${b64u({ role: 'authenticated' })}.s`], ['token stricat', UID_A, async () => 'nu-e-jwt'],
+    ['uid gol', '', async () => tok('')], ['uid lipsă', null, async () => tok(UID_A)]])
+    it(`${caz} -> nimic nu pleacă`, async () => {
+      const trimise = transport()
+      expect((await nou(uid, cit).client.rpc('fn_portal_concediu_sold')).error?.code).toBe('FARA_SESIUNE')
+      expect(trimise).toEqual([])
+    })
 })

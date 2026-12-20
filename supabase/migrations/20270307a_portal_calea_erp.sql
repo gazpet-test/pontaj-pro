@@ -17,7 +17,7 @@
 --         spec 2.7). Fara poarta de 15 minute: sesiunea ERP (JWT-ul GoTrue al contului ERP) e propria ei garantie. Niciun employee_id din
 --         parametri. Orice altceva = 42501 PORTAL_ACCESS_DENIED.
 --   * GRANT EXECUTE pe cele 6 RPC-uri ale angajatului catre authenticated (teren pastrat; PUBLIC / anon / service_role tot fara).
---   * fn_portal_acces_disponibil() (NOUA): true doar daca fn_portal_angajat_curent() ar reusi acum, altfel false; nu arunca (folosita de /m ca
+--   * fn_portal_acces_disponibil() (NOUA): true doar daca fn_portal_angajat_curent() ar reusi acum, altfel false; refuzurile / erorile identitatii devin false (anularea cererii / timeout-ul raman erori, intentionat) (folosita de /m ca
 --     sa decida daca arata butonul "Portalul meu"). EXECUTE authenticated + teren.
 --   * fn_hr_cereri_stare (trigger-ul de stare F1a): depunerea din portal (sursa 'portal') si anularea proprie cereau un rand conturi_teren activ;
 --     acum cer identitatea portalului a fisei (fn_portal_angajat_curent = fisa cererii), ca sa mearga si pe calea ERP. Restul corpului VERBATIM
@@ -185,7 +185,8 @@ BEGIN
   RETURN v_emp;
 END $fn$;
 
--- --- 2. Disponibilitatea (pentru ecran): fn_portal_angajat_curent ar reusi acum? Nu arunca; nu intoarce nimic despre fisa. ------------
+-- --- 2. Disponibilitatea (pentru ecran): fn_portal_angajat_curent ar reusi acum? Refuz / eroare = false (EXCEPTION WHEN OTHERS: anularea
+-- cererii si assert-urile NU sunt prinse, intentionat); nu intoarce nimic despre fisa. -----------------------------------------------------
 CREATE FUNCTION public.fn_portal_acces_disponibil() RETURNS boolean
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
 BEGIN

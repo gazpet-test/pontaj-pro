@@ -10,6 +10,7 @@
 // Revocarea (best-effort, în fundal, cu termen): fn_portal_sesiune_inchide + logout GoTrue (scope=local), apoi tokenul e uitat.
 import { createClient } from '@supabase/supabase-js'
 import { optiuniClient } from '../lib/sesiuneCereri.js'
+import { subJwt } from './portalLogica.js'
 
 const ENV_URL = () => import.meta.env.VITE_SUPABASE_URL
 const ENV_CHEIE = () => import.meta.env.VITE_SUPABASE_ANON_KEY
@@ -30,6 +31,26 @@ export function creeazaSesiunePortal({ url = ENV_URL(), cheiePublica = ENV_CHEIE
       return vechi
     },
   }
+}
+
+// Calea ERP (20270307a, Jakarinos r1 P1): portalul unui cont ERP NU folosește clientul ERP comun (a cărui sesiune se poate schimba pe alt
+// cont: alt tab, deconectare + conectare), ci un client SEPARAT, legat de contul (uid) cu care s-a deschis portalul. La FIECARE cerere
+// (opțiunea `accessToken`, citită de SDK imediat înaintea trimiterii) ia tokenul sesiunii ERP curente și îl întoarce DOAR dacă e al
+// contului legat; altfel întoarce null și garda comună (optiuniClient) oprește cererea pe loc (401 FARA_SESIUNE, nimic trimis). Verificarea
+// și folosirea sunt ACELAȘI token (fără fereastră între ele), deci o trimitere care a așteptat (lacătul formularului) și pornește după
+// schimbarea contului nu pleacă niciodată cu sesiunea altui cont. `inchide()` o oprește definitiv (demontare / cont schimbat).
+export function creeazaClientPortalErp(uid, citesteToken, { url = ENV_URL(), cheiePublica = ENV_CHEIE(), subDin = subJwt } = {}) {
+  let activ = typeof uid === 'string' && uid !== '' && typeof citesteToken === 'function'
+  const client = createClient(url, cheiePublica, {
+    ...optiuniClient(cheiePublica),
+    accessToken: async () => {
+      if (!activ) return null
+      let t = null
+      try { t = await citesteToken() } catch { t = null }
+      return activ && typeof t === 'string' && subDin(t) === uid ? t : null
+    },
+  })
+  return { client, uid, inchide() { activ = false }, activ: () => activ }
 }
 
 const cuTermen = (p, ms) => Promise.race([Promise.resolve(p).catch(() => null), new Promise(r => setTimeout(r, ms))])

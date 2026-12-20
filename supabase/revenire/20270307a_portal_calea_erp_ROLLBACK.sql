@@ -25,6 +25,28 @@ DO $garda$ BEGIN
 END $garda$;
 SET LOCAL search_path = public, pg_temp;
 
+-- L14 / L15 (Jakarinos r1 P2): INAINTEA oricarei schimbari, starea trebuie sa fie EXACT cea instalata de 20270307a: corpul portii ERP =
+-- cel revizuit (md5 generat de scripts/portal/erp_amprente.mjs) si poarta nu raporteaza nicio abatere 'erp ...' (amprentele celor 3 functii
+-- redefinite + disponibilitatea + dependentele caii ERP, ACL-urile celor 7 functii, indicele unic pe profiles, poarta INVOKER fara EXECUTE
+-- client). O corectie ulterioara (corp / ACL schimbat dupa aplicare) = refuz, nimic suprascris. Coordonarea DDL pana la COMMIT: runner-ul
+-- tine lacatul consultativ global al livrarilor pe toata tranzactia (orice alta migrare / revenire prin runner asteapta).
+DO $deriva$
+DECLARE v text[];
+BEGIN
+  IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_portal_porti_lipsa_erp()'))
+       IS DISTINCT FROM
+       -- C_MD5_POARTA_ERP inceput
+       '1314025c61c87bfec35762db61b18f27'
+       -- C_MD5_POARTA_ERP sfarsit
+  THEN
+    RAISE EXCEPTION '20270307a revenire: poarta ERP nu e cea instalata de migrare (modificata dupa aplicare?); nimic schimbat';
+  END IF;
+  SELECT array_agg(x) INTO v FROM unnest(public.fn_portal_porti_lipsa_erp()) x WHERE x LIKE 'erp %';
+  IF v IS NOT NULL THEN
+    RAISE EXCEPTION '20270307a revenire: deriva fata de starea instalata de migrare (%); nimic schimbat', array_to_string(v, '; ');
+  END IF;
+END $deriva$;
+
 DO $date$ DECLARE v_c bigint; v_o bigint; BEGIN
   -- doar informativ: randurile create pe calea ERP raman (autorul cererii / observatiei din portal fara cont teren pe fisa)
   SELECT count(*) INTO v_c FROM public.hr_cereri_concediu c

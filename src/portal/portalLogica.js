@@ -28,6 +28,17 @@ export function rolJwt(token) {
   } catch { return null }
 }
 export const esteContTeren = session => rolJwt(session?.access_token) === 'teren'
+// Contul („sub”) din token: DOAR ca să nu trimitem o cerere cu tokenul altui cont (calea ERP); semnătura o verifică serverul.
+export function subJwt(token) {
+  if (typeof token !== 'string') return null
+  const parti = token.split('.')
+  if (parti.length !== 3 || !parti[1]) return null
+  try {
+    const b64 = parti[1].replace(/-/g, '+').replace(/_/g, '/')
+    const json = JSON.parse(atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4)))
+    return typeof json?.sub === 'string' && json.sub ? json.sub : null
+  } catch { return null }
+}
 
 // ── Calea ERP (migrarea 20270307a) ───────────────────────────────────────────────────────────────────────────────────────────────
 // Un cont ERP (rolul authenticated) folosește ACELEAȘI ecrane și ACEEAȘI listă de RPC-uri (RPC_ANGAJAT) ca un cont teren; serverul

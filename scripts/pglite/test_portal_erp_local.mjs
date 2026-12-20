@@ -448,6 +448,26 @@ if (ruleaza('t4')) {
   await revino(db)
   e = null; try { await revino(db) } catch (x) { e = x }
   ok(/starea nu e cea pusa de migrare/.test(e?.message || ''), 'a doua revenire -> refuz')
+  // Jakarinos r1 P2: deriva DUPA aplicare (corectie ulterioara) -> revenirea refuza INAINTE de orice schimbare, nimic suprascris
+  const corectie = async (dbx, sig) => {
+    const def = await val(dbx, 'SELECT pg_get_functiondef(to_regprocedure($1)) AS d', [sig])
+    await dbx.exec(def.replace('\nBEGIN\n', '\nBEGIN\n  -- corectie ulterioara\n'))
+    return val(dbx, `SELECT md5(p.prosrc) AS m FROM pg_proc p WHERE p.oid = to_regprocedure($1)`, [sig])
+  }
+  for (const sig of ['public.fn_portal_angajat_curent()', 'public.fn_hr_cereri_stare()', 'public.fn_portal_observatie_depune(uuid, date, text, text, uuid)',
+    'public.fn_portal_acces_disponibil()', 'public.fn_portal_porti_lipsa_erp()']) {
+    const dbx = await bazaAplicata()
+    const m = await corectie(dbx, sig)
+    e = null; try { await revino(dbx) } catch (x) { e = x }
+    const ramas = await val(dbx, `SELECT md5(p.prosrc) AS m FROM pg_proc p WHERE p.oid = to_regprocedure($1)`, [sig])
+    ok(/deriva|nu e cea instalata/.test(e?.message || '') && ramas === m && faraDrept(await sold(dbx, P.T1, 'anon')) === true,
+      `deriva pe ${sig} -> revenirea refuza, corectia ramane: ${(e?.message || 'FARA REFUZ').slice(0, 120)}`)
+  }
+  const dba = await bazaAplicata()
+  await q(dba, 'GRANT EXECUTE ON FUNCTION public.fn_portal_concediu_sold() TO anon')
+  e = null; try { await revino(dba) } catch (x) { e = x }
+  ok(/deriva/.test(e?.message || '') && (await val(dba, `SELECT has_function_privilege('authenticated', 'public.fn_portal_concediu_sold()', 'EXECUTE') AS r`)) === true,
+    'ACL schimbat dupa aplicare -> revenirea refuza, nimic retras: ' + (e?.message || 'FARA REFUZ').slice(0, 120))
 }
 
 // mutantii migrarii: [nume, text cautat (exact o data), inlocuire]
