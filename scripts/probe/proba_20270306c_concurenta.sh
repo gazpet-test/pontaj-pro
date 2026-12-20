@@ -7,6 +7,10 @@
 #     pornește → TREBUIE să aștepte un lock → după COMMIT-ul importului reia ziua: primirea „legat”, rândul pe activul 900971.
 # (b) legarea T2 ține jurnalul (SHARE ROW EXCLUSIVE, tranzacție deschisă); importul T2 + T3 pornește → TREBUIE să aștepte → după COMMIT vede
 #     legătura: T2 scris direct pe 900972 („legat”), T3 „de legat”; nimic din T2 „de legat”; fără deadlock (ambele ies 0).
+# (c) (r1 P1-4) legarea T5 ține jurnalul; un UPDATE direct pe rândul legat al lui T1 (rândul blocat ÎNAINTEA trigger-ului) ia jurnalul NOWAIT
+#     → eroare 55P03 imediată (sub 3 s), nu deadlock; legarea iese 0.
+# (d) (r1 P1-3) două importuri (upsert) ale ACELEIAȘI zile pentru T1, cu conținut diferit: al doilea așteaptă advisory-ul (tracker, zi) → la
+#     final o singură primire curentă („legat”, conținutul celui de-al doilea), cealaltă „inlocuita”; telemetria = același conținut.
 # La final: curățenie (legăturile, primirile, trackerele și telemetria probei, activele probei); jurnalul în <dir_jurnal>.
 # Utilizare: scripts/probe/proba_20270306c_concurenta.sh <dir_jurnal>  (din rădăcina repo-ului; clona = 127.0.0.1:5434; psql în PATH)
 set -u
@@ -26,17 +30,17 @@ OWNER=$($Q -c "SELECT id FROM public.profiles WHERE is_owner IS TRUE ORDER BY id
 curata(){ $Q >>"$LOG" 2>&1 <<'SQL'
 BEGIN;
 LOCK TABLE public.logistica_evogps_primiri IN SHARE ROW EXCLUSIVE MODE;
-DELETE FROM public.logistica_telemetrie_zilnica WHERE asset_id BETWEEN 900971 AND 900972 OR (sursa = 'evogps' AND raw_data ->> 'evogps_name' LIKE 'PROBA-EVO-%');
+DELETE FROM public.logistica_telemetrie_zilnica WHERE asset_id BETWEEN 900971 AND 900973 OR (sursa = 'evogps' AND raw_data ->> 'evogps_name' LIKE 'PROBA-EVO-%');
 DELETE FROM public.logistica_evogps_primiri p USING public.logistica_evogps_trackere k WHERE k.id = p.tracker_id AND k.nume LIKE 'PROBA-EVO-%';
 DELETE FROM public.logistica_evogps_legaturi l USING public.logistica_evogps_trackere k WHERE k.id = l.tracker_id AND k.nume LIKE 'PROBA-EVO-%';
 DELETE FROM public.logistica_evogps_trackere WHERE nume LIKE 'PROBA-EVO-%';
-DELETE FROM public.logistica_active WHERE id BETWEEN 900971 AND 900972;
+DELETE FROM public.logistica_active WHERE id BETWEEN 900971 AND 900973;
 COMMIT;
 SQL
 }
 curata
 $Q >>"$LOG" 2>&1 <<'SQL' || { log "fixture eșuat"; exit 2; }
-INSERT INTO public.logistica_active (id, marca, model) VALUES (900971, 'PROBA-EVO', 'A'), (900972, 'PROBA-EVO', 'B');
+INSERT INTO public.logistica_active (id, marca, model) VALUES (900971, 'PROBA-EVO', 'A'), (900972, 'PROBA-EVO', 'B'), (900973, 'PROBA-EVO', 'C');
 SQL
 rand(){ echo "INSERT INTO public.logistica_telemetrie_zilnica (asset_id, data, total_km_zi, sursa, raw_data) VALUES (NULL, (now() AT TIME ZONE 'Europe/Bucharest')::date - 1, $2, 'evogps', jsonb_build_object('evogps_name', '$1'));"; }
 leaga(){ echo "SELECT public.fn_evogps_legatura_adauga(gen_random_uuid(), '$1', $2, (now() AT TIME ZONE 'Europe/Bucharest')::date - 5, NULL, 'proba concurenta');"; }
@@ -82,7 +86,41 @@ verif "$($Q -c "SELECT string_agg(k.nume || '=' || p.stare, ',' ORDER BY k.nume)
   "PROBA-EVO-T2=legat,PROBA-EVO-T3=de_legat" "(b) importul a văzut legătura făcută înaintea lui: T2 legat, T3 de legat"
 verif "$($Q -c "SELECT count(*) FROM public.logistica_telemetrie_zilnica WHERE asset_id = 900972 AND sursa = 'evogps'")" "1" "(b) rândul T2 e pe activul legăturii"
 
+# (c) UPDATE direct vs legare în curs: NOWAIT
+log "(c) legare T5 (ține tranzacția) ↔ UPDATE direct pe rândul lui T1"
+PGAPPNAME=proba_evo_c1 $Q >>"$LOG" 2>&1 <<SQL &
+BEGIN; SET LOCAL ROLE authenticated; SELECT set_config('request.jwt.claim.sub', '$OWNER', true); $(leaga PROBA-EVO-T5 900973) SELECT pg_sleep(4); COMMIT;
+SQL
+C1=$!
+asteapta_app proba_evo_c1 "query LIKE '%pg_sleep%'" || { log "NU  legarea nu a ajuns la pg_sleep"; esec=1; }
+t0=$(date +%s)
+PGAPPNAME=proba_evo_c2 $Q >"$J/c2.out" 2>&1 <<SQL
+BEGIN; SET LOCAL ROLE service_role; UPDATE public.logistica_telemetrie_zilnica SET total_km_zi = 12 WHERE asset_id = 900971 AND sursa = 'evogps'; COMMIT;
+SQL
+c2=$?; t1=$(date +%s); cat "$J/c2.out" >> "$LOG"
+verif "$([ $c2 -ne 0 ] && grep -q -e '55P03' -e 'could not obtain lock' "$J/c2.out" && [ $((t1 - t0)) -lt 3 ] && echo nowait || echo altceva)" "nowait" "(c) UPDATE-ul direct pică imediat (55P03), fără deadlock"
+wait $C1; verif "$?" "0" "(c) legarea a ieșit fără eroare"
+
+# (d) două importuri ale aceleiași zile
+log "(d) două upsert-uri T1 / aceeași zi, conținut diferit"
+ups(){ echo "INSERT INTO public.logistica_telemetrie_zilnica (asset_id, data, total_km_zi, sursa, raw_data) VALUES (NULL, (now() AT TIME ZONE 'Europe/Bucharest')::date - 2, $1, 'evogps', jsonb_build_object('evogps_name', 'PROBA-EVO-T1')) ON CONFLICT (asset_id, data, sursa) DO UPDATE SET total_km_zi = EXCLUDED.total_km_zi, raw_data = EXCLUDED.raw_data;"; }
+PGAPPNAME=proba_evo_d1 $Q >>"$LOG" 2>&1 <<SQL &
+BEGIN; SET LOCAL ROLE service_role; $(ups 41) SELECT pg_sleep(3); COMMIT;
+SQL
+D1=$!
+asteapta_app proba_evo_d1 "query LIKE '%pg_sleep%'" || { log "NU  primul import nu a ajuns la pg_sleep"; esec=1; }
+PGAPPNAME=proba_evo_d2 $Q >>"$LOG" 2>&1 <<SQL &
+BEGIN; SET LOCAL ROLE service_role; $(ups 42) COMMIT;
+SQL
+D2=$!
+if asteapta_app proba_evo_d2 "wait_event_type = 'Lock'"; then log "OK  al doilea import a așteptat (advisory pe tracker + zi)"; else log "NU  al doilea import NU a așteptat"; esec=1; fi
+wait $D1; d1=$?; wait $D2; d2=$?
+verif "$d1/$d2" "0/0" "(d) ambele importuri au ieșit fără eroare"
+verif "$($Q -c "SELECT string_agg(p.stare || '=' || ((p.randul ->> 'total_km_zi')::numeric)::int, ',' ORDER BY p.stare) FROM public.logistica_evogps_primiri p JOIN public.logistica_evogps_trackere k ON k.id = p.tracker_id WHERE k.nume = 'PROBA-EVO-T1' AND p.data = (now() AT TIME ZONE 'Europe/Bucharest')::date - 2")" \
+  "inlocuita=41,legat=42" "(d) o singură versiune curentă a zilei (a doua), prima înlocuită"
+verif "$($Q -c "SELECT total_km_zi::int FROM public.logistica_telemetrie_zilnica WHERE asset_id = 900971 AND sursa = 'evogps' AND data = (now() AT TIME ZONE 'Europe/Bucharest')::date - 2")" "42" "(d) telemetria = versiunea curentă din jurnal"
+
 curata
-verif "$($Q -c "SELECT count(*) FROM public.logistica_evogps_trackere WHERE nume LIKE 'PROBA-EVO-%'")/$($Q -c 'SELECT count(*) FROM public.logistica_active WHERE id BETWEEN 900971 AND 900972')" "0/0" "curățenie"
+verif "$($Q -c "SELECT count(*) FROM public.logistica_evogps_trackere WHERE nume LIKE 'PROBA-EVO-%'")/$($Q -c 'SELECT count(*) FROM public.logistica_active WHERE id BETWEEN 900971 AND 900973')" "0/0" "curățenie"
 log "$([ $esec = 0 ] && echo 'PROBA OK' || echo 'PROBA ESEC')"
 exit $esec

@@ -66,6 +66,7 @@ function PanouTrackere({ G, showToast, onClose }) {
   const [legaturi, setLegaturi] = useState(null)
   const [active, setActive] = useState([])
   const [poate, setPoate] = useState(false)
+  const [eroareDrept, setEroareDrept] = useState('')
   const [eroare, setEroare] = useState('')
   const [form, setForm] = useState(null)   // { tip: 'leaga' | 'inchide' | 'anuleaza', … }
   const [lucreaza, setLucreaza] = useState(false)
@@ -82,7 +83,9 @@ function PanouTrackere({ G, showToast, onClose }) {
         supabase.rpc('fn_fleetlink_poate_porni'),
       ])
       if (g !== gen.current) return
-      setTrackere(t); setLegaturi(l); setActive(a); setPoate(!p.error && p.data === true)
+      setTrackere(t); setLegaturi(l); setActive(a)
+      // L18 (r1 P2-8): eroarea verificării dreptului NU e „fără drept”: se spune, iar acțiunile rămân ascunse până la o verificare reușită
+      setPoate(!p.error && p.data === true); setEroareDrept(p.error ? 'Dreptul de legare nu s-a putut verifica (reîncarcă fereastra).' : '')
     } catch (e) {
       if (g !== gen.current) return
       setEroare('Datele nu s-au putut citi: ' + (e.message || e))   // L18
@@ -91,29 +94,32 @@ function PanouTrackere({ G, showToast, onClose }) {
   useEffect(() => { incarca() }, [incarca])
 
   const activId = new Map(active.map(a => [a.id, a]))
+  // L24 (r1 P2-9): răspunsul unei acțiuni atinge DOAR formularul ei (dacă între timp e alt formular, nu-l închide și nu-i schimbă cheia);
+  // cât se salvează, nu se poate deschide alt formular
   const trimite = async () => {
     if (lucreaza || !form) return
+    const f = form
     setLucreaza(true)
     try {
       let res
-      if (form.tip === 'leaga') {
-        res = await supabase.rpc('fn_evogps_legatura_adauga', { p_cheie: form.cheie, p_tracker: form.tracker, p_asset_id: Number(form.asset) || null,
-          p_de_la: form.deLa || null, p_pana_la: form.panaLa || null, p_dovada: form.dovada })
+      if (f.tip === 'leaga') {
+        res = await supabase.rpc('fn_evogps_legatura_adauga', { p_cheie: f.cheie, p_tracker: f.tracker, p_asset_id: Number(f.asset) || null,
+          p_de_la: f.deLa || null, p_pana_la: f.panaLa || null, p_dovada: f.dovada })
       } else {
-        res = await supabase.rpc('fn_evogps_legatura_inchide', { p_legatura_id: form.legatura.id, p_pana_la_citit: form.legatura.valabil_pana_la,
-          p_pana_la: form.tip === 'inchide' ? (form.panaLa || null) : null, p_anuleaza: form.tip === 'anuleaza', p_motiv: form.tip === 'anuleaza' ? form.motiv : null })
+        res = await supabase.rpc('fn_evogps_legatura_inchide', { p_legatura_id: f.legatura.id, p_pana_la_citit: f.legatura.valabil_pana_la,
+          p_pana_la: f.tip === 'inchide' ? (f.panaLa || null) : null, p_anuleaza: f.tip === 'anuleaza', p_motiv: f.tip === 'anuleaza' ? f.motiv : null })
       }
       const r = clasificaRaspunsLegare(res.error, res.status)
       if (r.tip === 'ok') {
         const d = res.data || {}
-        showToast?.(form.tip === 'leaga' ? `✓ Tracker legat${d.reluate ? `: ${d.reluate} zile puse pe utilaj` : ''}${d.duplicat ? ' (era deja salvat)' : ''}.`
-          : form.tip === 'inchide' ? `✓ Legătura închisă${d.zile_de_legat ? `; ${d.zile_de_legat} zile redevin „de legat”` : ''}.`
+        showToast?.(f.tip === 'leaga' ? `✓ Tracker legat${d.reluate ? `: ${d.reluate} zile puse pe utilaj` : ''}${d.duplicat ? ' (era deja salvat)' : ''}.`
+          : f.tip === 'inchide' ? `✓ Legătura închisă${d.zile_de_legat ? `; ${d.zile_de_legat} zile redevin „de legat”` : ''}.`
           : `✓ Legătura anulată${d.zile_de_legat ? `; ${d.zile_de_legat} zile redevin „de legat”` : ''}.`, 'success')
-        setForm(null)
+        setForm(cur => (cur && cur.id === f.id ? null : cur))
       } else if (r.tip === 'refuz') {
         showToast?.('⚠️ ' + r.text, 'error')
         // refuz determinist: formularul rămâne (se poate corecta); legarea primește o cheie nouă (alte date = altă intenție)
-        if (form.tip === 'leaga') setForm(f => f && { ...f, cheie: cheieNoua() })
+        if (f.tip === 'leaga') setForm(cur => (cur && cur.id === f.id ? { ...cur, cheie: cheieNoua() } : cur))
       } else {
         // L05: rezultat necunoscut → lista se recitește; o retrimitere folosește ACEEAȘI cheie (dacă s-a salvat, RPC-ul întoarce „duplicat”)
         showToast?.('ℹ️ ' + r.text, 'warn')
@@ -139,7 +145,7 @@ function PanouTrackere({ G, showToast, onClose }) {
     // ziua de început propusă: prima zi de legat, dar după ultima zi cu nume comun (altfel legarea e refuzată)
     let deLa = t.prima_zi_de_legat || ''
     if (t.ultima_zi_nume_comun && (!deLa || deLa <= t.ultima_zi_nume_comun)) deLa = ziUrmatoare(t.ultima_zi_nume_comun)
-    setForm({ tip: 'leaga', cheie: cheieNoua(), tracker: t.nume, asset: '', deLa, panaLa: '', dovada: '' })
+    setForm({ id: cheieNoua(), tip: 'leaga', cheie: cheieNoua(), tracker: t.nume, asset: '', deLa, panaLa: '', dovada: '' })
   }
 
   return (
@@ -154,7 +160,8 @@ function PanouTrackere({ G, showToast, onClose }) {
           utilaj în ziua respectivă. Un tracker nelegat nu se potrivește „după nume”: zilele lui așteaptă aici, „de legat”. Un tracker mutat pe alt
           utilaj: închideți legătura veche la ultima zi, apoi legați-l pe utilajul nou de a doua zi. Un nume folosit de mai multe trackere nu se poate
           lega în zilele în care s-au amestecat: dați fiecărui tracker un nume unic în EvoGPS.
-          {!poate && <><br /><strong style={{ color: c.text }}>Doar owner-ul sau un administrator al Logisticii poate lega trackerele.</strong></>}
+          {eroareDrept ? <><br /><strong style={{ color: c.red }}>{eroareDrept}</strong></>
+            : !poate && <><br /><strong style={{ color: c.text }}>Doar owner-ul sau un administrator al Logisticii poate lega trackerele.</strong></>}
         </div>
         {eroare && <div style={{ color: c.red, fontSize: 13, marginBottom: 10 }}>{eroare}</div>}
         {!eroare && trackere === null && <div style={{ color: c.muted, fontSize: 13 }}>Se încarcă…</div>}
@@ -222,7 +229,7 @@ function PanouTrackere({ G, showToast, onClose }) {
                     <td style={td}>{Number(t.zile_de_legat) > 0 ? `${t.zile_de_legat} (${fmtZi(t.prima_zi_de_legat)} – ${fmtZi(t.ultima_zi_de_legat)})` : '—'}</td>
                     <td style={{ ...td, color: Number(t.zile_nume_comun) > 0 ? c.red : c.muted }}>{Number(t.zile_nume_comun) > 0 ? `${t.zile_nume_comun} zile, ultima ${fmtZi(t.ultima_zi_nume_comun)}` : '—'}</td>
                     <td style={{ ...td, color: c.muted }}>{t.activ_ales_de_import ? etActiv(activId.get(t.activ_ales_de_import)) + ' (nu decide)' : '—'}</td>
-                    <td style={td}>{poate && <button onClick={() => deschideLegare(t)} style={btn(c.blue, '#0D1117')}>Leagă…</button>}</td>
+                    <td style={td}>{poate && <button onClick={() => deschideLegare(t)} disabled={lucreaza} style={{ ...btn(c.blue, '#0D1117'), opacity: lucreaza ? 0.5 : 1 }}>Leagă…</button>}</td>
                   </tr>
                 ))}
               </tbody>
@@ -246,8 +253,8 @@ function PanouTrackere({ G, showToast, onClose }) {
                     <td style={{ ...td, color: c.muted }}>{l.dovada}</td>
                     <td style={{ ...td, whiteSpace: 'nowrap' }}>
                       {poate && !l.anulata_la && <>
-                        <button onClick={() => setForm({ tip: 'inchide', legatura: l, panaLa: '' })} style={{ ...btn(c.orange, '#0D1117'), marginRight: 4 }}>Închide…</button>
-                        <button onClick={() => setForm({ tip: 'anuleaza', legatura: l, motiv: '' })} style={btn(c.red)}>Anulează…</button>
+                        <button onClick={() => setForm({ id: cheieNoua(), tip: 'inchide', legatura: l, panaLa: '' })} disabled={lucreaza} style={{ ...btn(c.orange, '#0D1117'), marginRight: 4, opacity: lucreaza ? 0.5 : 1 }}>Închide…</button>
+                        <button onClick={() => setForm({ id: cheieNoua(), tip: 'anuleaza', legatura: l, motiv: '' })} disabled={lucreaza} style={{ ...btn(c.red), opacity: lucreaza ? 0.5 : 1 }}>Anulează…</button>
                       </>}
                     </td>
                   </tr>

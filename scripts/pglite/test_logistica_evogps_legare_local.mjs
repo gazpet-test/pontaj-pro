@@ -98,7 +98,7 @@ const md5Obiecte = db => pg(db, `SELECT md5(pg_get_viewdef('public.v_active_km_o
   (SELECT md5(pg_get_viewdef(to_regclass('public.v_evogps_trackere'), true))) AS trackere,
   (SELECT string_agg(p.proname || ':' || md5(replace(p.prosrc, chr(13), '')) || ':' || p.prosecdef::text || ':' || p.provolatile::text || ':' || pg_get_userbyid(p.proowner)
           || ':' || array_to_string(p.proconfig, ';'), ',' ORDER BY p.proname)
-     FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND (p.proname LIKE 'fn_evogps%' OR p.proname = 'fn_telemetrie_evogps_legare')) AS functii,
+     FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND (p.proname LIKE 'fn_evogps%' OR p.proname IN ('fn_telemetrie_evogps_legare', 'fn_telemetrie_evogps_drept'))) AS functii,
   (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = 'public.fn_fleetlink_drept(uuid)'::regprocedure) AS drept,
   (SELECT string_agg(k.conname || ':' || pg_get_constraintdef(k.oid), ' | ' ORDER BY k.conname) FROM pg_constraint k
      WHERE k.conrelid = to_regclass('public.logistica_evogps_legaturi') AND k.contype = 'x') AS excl,
@@ -112,15 +112,23 @@ const stareCatalog = db => pg(db, `SELECT
   (SELECT string_agg(tgname || pg_get_triggerdef(oid), '|' ORDER BY tgname) FROM pg_trigger WHERE tgrelid = 'public.logistica_telemetrie_zilnica'::regclass AND NOT tgisinternal) AS trg,
   (SELECT string_agg(indexrelid::regclass::text, ',' ORDER BY indexrelid::regclass::text) FROM pg_index WHERE indrelid = 'public.logistica_telemetrie_zilnica'::regclass) AS idx,
   (SELECT count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relname LIKE '%evogps%' AND relname <> 'evogps_alias' AND relname NOT LIKE 'evogps_alias%') AS obiecte_noi,
-  (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND (proname LIKE 'fn_evogps%' OR proname = 'fn_telemetrie_evogps_legare')) AS functii_noi`).then(r => r[0])
+  (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND (proname LIKE 'fn_evogps%' OR proname IN ('fn_telemetrie_evogps_legare', 'fn_telemetrie_evogps_drept'))) AS functii_noi`).then(r => r[0])
 
+const SQL_POLITICI = `SELECT md5(string_agg(p.policyname || ':' || p.cmd || ':' || p.permissive || ':' || array_to_string(p.roles, ';') || ':' || coalesce(p.qual, '-')
+  || ':' || coalesce(p.with_check, '-'), ' | ' ORDER BY p.policyname)) FROM pg_policies p WHERE p.schemaname = 'public' AND p.tablename = 'logistica_telemetrie_zilnica'`
 // postcondițiile migrării / revenirii au md5-urile ca nume simbolice până le calculează harness-ul (--md5)
 const FARA_POST = t => t.split('-- ─── 5. Postcondiții')[0]
 if (process.argv.includes('--md5')) {
   const db = await bazaNoua()
   const drept = await val(db, `SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = 'public.fn_fleetlink_drept(uuid)'::regprocedure`)
+  const garda = await val(db, `SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = 'public.fn_telemetrie_fleetlink_garda()'::regprocedure`)
+  const politici = await val(db, SQL_POLITICI)
   console.log('fn_fleetlink_drept (schelet = 20270302a):', drept)
+  console.log('fn_telemetrie_fleetlink_garda:', garda)
+  console.log('politicile telemetriei:', politici)
   const fara = FARA_POST(MIG).replace(/= '[0-9a-f]{32}'\) THEN\n    RAISE EXCEPTION '20270306c: fn_fleetlink_drept/, `= '${drept}') THEN\n    RAISE EXCEPTION '20270306c: fn_fleetlink_drept`)
+    .replace(/= '(MD5_GARDA|[0-9a-f]{32})'\)\n     OR NOT EXISTS \(SELECT 1 FROM pg_proc p WHERE p.oid = 'public.fn_update_km/, `= '${garda}')\n     OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = 'public.fn_update_km`)
+    .replace(/IS DISTINCT FROM '(MD5_POLITICI|[0-9a-f]{32})' THEN\n    RAISE EXCEPTION '20270306c: politicile/, `IS DISTINCT FROM '${politici}' THEN\n    RAISE EXCEPTION '20270306c: politicile`)
   await aplicaMig(db, fara)
   console.log(JSON.stringify(await md5Obiecte(db), null, 1))
   process.exit(0)
@@ -214,8 +222,8 @@ async function verificaComportament(db, { tacut = false } = {}) {
   e(r.err === 'PT409' && /SUPRAPUNERE_TRACKER/.test(r.msg), `5 același tracker pe alt utilaj în perioada deschisă = refuz (${r.err})`)
   r = await caAdmin(leaga(U(3), 'TRK B', 1, Z(1)))
   e(r.err === 'PT409' && /SUPRAPUNERE_ACTIV/.test(r.msg), `5 alt tracker pe același utilaj în aceeași perioadă = refuz (${r.err})`)
-  const ex = await eroare(pg(db, `INSERT INTO public.logistica_evogps_legaturi (cheie, tracker_id, asset_id, valabil_de_la, dovada, creata_de)
-    SELECT '${U(99)}', k.id, 7, ${Z(1)}, 'ocolire', '${OWNER}' FROM public.logistica_evogps_trackere k WHERE k.nume = 'TRK A'`))
+  const ex = await eroare(pg(db, `INSERT INTO public.logistica_evogps_legaturi (cheie, amprenta_cerere, tracker_id, asset_id, valabil_de_la, dovada, creata_de)
+    SELECT '${U(99)}', md5('x'), k.id, 7, ${Z(1)}, 'ocolire', '${OWNER}' FROM public.logistica_evogps_trackere k WHERE k.nume = 'TRK A'`))
   e(/logistica_evogps_legaturi_tracker_excl/.test(ex || ''), `5 plasa din BD: EXCLUDE refuză suprapunerea și pe scrierea directă a proprietarului (${ex})`)
 
   // 6. importul unui tracker LEGAT cu alt utilaj ales de import → rândul ajunge pe activul legăturii
@@ -299,11 +307,44 @@ async function verificaComportament(db, { tacut = false } = {}) {
   r = await caAdmin(leaga(U(8), 'TRK A', 8, Z(2), Z(1)))
   e(!r.err && nr(r.rows[0].r.reluate) === 2, `10 după anulare, alt activ poate primi trackerul pe aceeași perioadă (${r.msg || ''})`)
 
+  // 10b (r1 P1-5): relegarea + o corectură ulterioară lasă două versiuni ale zilei pe două active (6 = vechea, 8 = nouă), dar NU e „nume comun”
+  r = await caImport(upsertEvo(randEvo(null, 1, { total: 27, nume: 'TRK A' })))
+  e(!r.err && (await tel(db, `asset_id = 8 AND data = ${Z(1)}`))[0]?.km === 27 && (await tel(db, `asset_id = 6 AND data = ${Z(1)}`))[0]?.km === 26,
+    `10b corectura ajunge pe activul legăturii noi (8 = 27 km); rândul vechi rămâne pe 6 (${r.msg || ''})`)
+  e(nr((await trk(db, 'TRK A')).zile_nume_comun) === 1, `10b relegarea + corectura nu fabrică „nume comun” (rămâne doar ziua dublă de azi) (${(await trk(db, 'TRK A')).zile_nume_comun})`)
+  // 10c (r1 P1-2): UPDATE direct autorizat pe un rând legat = versiunea curentă a zilei în jurnal; anulare + relegare reia valoarea corectată
+  r = await caImport(`UPDATE public.logistica_telemetrie_zilnica SET total_km_zi = 30 WHERE asset_id = 8 AND sursa = 'evogps' AND data = ${Z(1)}`)
+  const zi1 = await ziText(db, 1)
+  const curente = (await primiri(db, 'TRK A')).filter(x => x.zi === zi1 && (x.stare === 'legat' || x.stare === 'de_legat'))
+  e(!r.err && curente.length === 1 && curente[0].km === 30 && curente[0].stare === 'legat', `10c UPDATE-ul direct devine SINGURA versiune curentă a zilei (${r.msg || JSON.stringify(curente)})`)
+  const id8 = nr(await val(db, `SELECT l.id FROM public.logistica_evogps_legaturi l JOIN public.logistica_evogps_trackere k ON k.id = l.tracker_id WHERE k.nume = 'TRK A' AND l.asset_id = 8`))
+  r = await caAdmin(inchide(id8, Z(1), null, true, 'proba corectura'))
+  e(!r.err, `10c anularea legăturii pe 8 (${r.msg || ''})`)
+  r = await caAdmin(leaga(U(9), 'TRK A', 9, Z(2), Z(1)))
+  e(!r.err && (await tel(db, `asset_id = 9 AND data = ${Z(1)}`))[0]?.km === 30, `10c relegarea pe 9 reia valoarea CORECTATĂ (30 km), nu cea veche (${r.msg || JSON.stringify(await tel(db, 'asset_id = 9'))})`)
+  // 10d (r1 P2-10): retrimiterea cererii INIȚIALE după ce legătura a fost închisă de altcineva = „duplicat”, nu „cheie refolosită”
+  r = await caAdmin(leaga(U(1), 'TRK A', 1, Z(9)))
+  e(!r.err && r.rows[0].r.duplicat === true, `10d retrimiterea identică după închiderea legăturii = duplicat (${r.err || ''} ${r.msg || ''})`)
+  // 10e (r1 P1-1): un cont fără drept de import nu lasă nimic în jurnal (nici primire, nici tracker), nici pe tracker nelegat, nici pe legat
+  const nPrim = nr(await val(db, 'SELECT count(*) FROM public.logistica_evogps_primiri')), nTrk = nr(await val(db, 'SELECT count(*) FROM public.logistica_evogps_trackere'))
+  r = await caRol(db, 'authenticated', insEvo(randEvo(null, 3, { total: 5, nume: 'TRK INTRUS' })), VIEWER)
+  const r2 = await caRol(db, 'authenticated', insEvo(randEvo(null, 3, { total: 5, nume: 'TRK DUP' })), VIEWER)
+  e(r.err === '42501' && r2.err === '42501' && nr(await val(db, 'SELECT count(*) FROM public.logistica_evogps_primiri')) === nPrim
+    && nr(await val(db, 'SELECT count(*) FROM public.logistica_evogps_trackere')) === nTrk, `10e viewer-ul nu poate importa și nu lasă primiri / trackere (${r.err} / ${r2.err})`)
+  r = await caRol(db, 'authenticated', `UPDATE public.logistica_telemetrie_zilnica SET total_km_zi = 1 WHERE asset_id = 9 AND sursa = 'evogps'`, VIEWER)
+  e(nr((await tel(db, `asset_id = 9 AND data = ${Z(1)}`))[0]?.km) === 30, `10e viewer-ul nu poate modifica rândurile (${r.err || 'fără rânduri vizibile'})`)
+  // 10f: ziua cu nume dublu a unui tracker LEGAT: primul rând a ajuns pe activ, dar nu se mai poate modifica
+  r = await caAdmin(leaga(U(41), 'TRK E', 11, Z(5)))
+  r = await caImport(insEvo(randEvo(null, 4, { total: 3, nume: 'TRK E' }), randEvo(null, 4, { total: 4, nume: 'TRK E' })))
+  e(!r.err && (await tel(db, `asset_id = 11 AND data = ${Z(4)}`)).length === 1, `10f nume dublu pe tracker legat: primul rând e pe activ (${r.msg || ''})`)
+  r = await caImport(`UPDATE public.logistica_telemetrie_zilnica SET total_km_zi = 2 WHERE asset_id = 11 AND sursa = 'evogps' AND data = ${Z(4)}`)
+  e(r.err === '23514' && /EVOGPS_ZI_NUME_DUBLU/.test(r.msg), `10f UPDATE pe ziua cu nume dublu = refuz (${r.err})`)
+
   // 11. UPDATE direct pe rânduri EvoGPS: fără legătură = refuz; cu legătură = rămâne pe activul legăturii; schimbarea sursei = refuz
   r = await caImport(`UPDATE public.logistica_telemetrie_zilnica SET total_km_zi = 1 WHERE asset_id = 3 AND sursa = 'evogps'`)
   e(r.err === '23514' && /EVOGPS_TRACKER_NELEGAT/.test(r.msg), `11 UPDATE pe un rând al unui tracker nelegat = refuz (${r.err})`)
   r = await caImport(`UPDATE public.logistica_telemetrie_zilnica SET asset_id = 9 WHERE asset_id = 1 AND sursa = 'evogps' AND data = ${Z(8)}`)
-  e(!r.err && (await tel(db, `asset_id = 9`)).length === 0, `11 mutarea unui rând legat pe alt activ e anulată de poartă (rămâne pe 1) (${r.msg || ''})`)
+  e(!r.err && (await tel(db, `asset_id = 9 AND data = ${Z(8)}`)).length === 0, `11 mutarea unui rând legat pe alt activ e anulată de poartă (rămâne pe 1) (${r.msg || ''})`)
   r = await caImport(`UPDATE public.logistica_telemetrie_zilnica SET sursa = 'manual' WHERE asset_id = 1 AND sursa = 'evogps' AND data = ${Z(8)}`)
   e(r.err === '42501' && /EVOGPS_SURSA_SCHIMBATA/.test(r.msg), `11 schimbarea sursei dinspre evogps = refuz (${r.err})`)
 
@@ -361,6 +402,18 @@ await sectiune('t0', async () => {
   const db5 = await bazaNoua()
   await db5.exec(`ALTER TABLE public.logistica_telemetrie_zilnica DROP CONSTRAINT uq_telemetrie_asset_data_sursa;`)
   ok(/UNIQUE \(asset_id, data, sursa\)/.test(await eroare(aplicaMig(db5))), 'refuz fără UNIQUE (asset_id, data, sursa)')
+  const db8 = await bazaNoua()
+  await db8.exec(`CREATE OR REPLACE FUNCTION public.fn_telemetrie_fleetlink_garda() RETURNS trigger LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$ BEGIN RETURN NEW; END $fn$;`)
+  ok(/functiile trigger-elor de pe telemetrie/.test(await eroare(aplicaMig(db8))), 'refuz când corpul gărzii FleetLink e altul (L15)')
+  const db9 = await bazaNoua()
+  await db9.exec(`CREATE OR REPLACE FUNCTION public.fn_update_km_actuali_din_telemetrie() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path TO 'public', 'pg_temp' AS $$ BEGIN RETURN NEW; END; $$;`)
+  ok(/functiile trigger-elor de pe telemetrie/.test(await eroare(aplicaMig(db9))), 'refuz când funcția de ore a telemetriei e alta (L15)')
+  const db10 = await bazaNoua()
+  await db10.exec(`DROP POLICY logistica_telemetrie_insert_authorized ON public.logistica_telemetrie_zilnica;
+    CREATE POLICY logistica_telemetrie_insert_authorized ON public.logistica_telemetrie_zilnica FOR INSERT TO authenticated WITH CHECK (auth.uid() IS NOT NULL);`)
+  ok(/politicile logistica_telemetrie_zilnica/.test(await eroare(aplicaMig(db10))), 'refuz când politica de import a telemetriei e alta (regula dreptului copiată în trigger)')
+  const db11 = await bazaNoua(DATE + '\n' + insEvo(randEvo(1, 3, { total: 1, nume: 'TRK X' })).replace("'match_type', 'exact')", "'match_type', 'exact', 'legatura_id', 5)") + ';')
+  ok(/istoricul EvoGPS are deja chei legatura_id/.test(await eroare(aplicaMig(db11))), 'refuz când istoricul are deja cheia legatura_id (ar ascunde dovezi de nume comun)')
   const db7 = await bazaNoua()
   await aplicaMig(db7)
   ok(true, 'aplicarea ca runnerul (postgres NOSUPERUSER, READ COMMITTED, marcaj), cu postcondiții')
@@ -439,7 +492,7 @@ await sectiune('t4', async () => {
     ['poarta păstrează utilajul importului', 'NEW.asset_id := v_activ;                     -- utilajul LEGĂTURII, orice ar fi ales importul', 'NEW.asset_id := coalesce(NEW.asset_id, v_activ);'],
     ['trackerul nelegat se scrie totuși', "    RETURN NULL;                               -- tracker nelegat", "    RETURN NEW;                               -- tracker nelegat"],
     ['fără detectarea dublurii în același import', "(q.stare = 'nume_dublu' OR (q.ultim_import_tx = v_tx AND q.stare <> 'inlocuita'))", "(q.stare = 'nume_dublu')"],
-    ['versiunile vechi nu se înlocuiesc', "UPDATE public.logistica_evogps_primiri q SET stare = 'inlocuita'", "UPDATE public.logistica_evogps_primiri q SET stare = stare"],
+    ['versiunile vechi nu se înlocuiesc', "  UPDATE public.logistica_evogps_primiri q SET stare = 'inlocuita'\n   WHERE", "  UPDATE public.logistica_evogps_primiri q SET stare = stare\n   WHERE"],
     ['UPDATE fără legătură permis', "    IF v_leg IS NULL THEN\n      RAISE EXCEPTION 'EVOGPS_TRACKER_NELEGAT'", "    IF false THEN\n      RAISE EXCEPTION 'EVOGPS_TRACKER_NELEGAT'"],
     ['schimbarea sursei permisă', "IF TG_OP = 'UPDATE' AND (OLD.sursa = 'evogps') IS DISTINCT FROM (NEW.sursa = 'evogps') THEN", "IF false THEN"],
     ['legarea fără drept', 'IF public.fn_fleetlink_drept(v_uid) IS NOT TRUE THEN\n    RAISE EXCEPTION \'EVOGPS_FARA_DREPT\' USING ERRCODE = \'42501\', HINT = \'Doar owner-ul sau un administrator al Logisticii leagă trackerele.\';\n  END IF;\n  IF p_cheie IS NULL', 'IF p_cheie IS NULL'],
@@ -448,7 +501,7 @@ await sectiune('t4', async () => {
     // (ordinea ultima_primire DESC din reluare e doar departajare: poarta lasă cel mult o primire „de_legat” pe zi — versiunile vechi devin
     // „inlocuita” — deci mutantul „prima primire” e echivalent și nu e în listă)
     ['reluarea lipsește', "     ORDER BY p.data, p.ultima_primire DESC, p.id DESC\n  LOOP", "       AND false\n     ORDER BY p.data, p.ultima_primire DESC, p.id DESC\n  LOOP"],
-    ['idempotența ignoră datele', 'AND v_l.valabil_pana_la IS NOT DISTINCT FROM p_pana_la AND v_l.dovada = p_dovada THEN', 'THEN'],
+    ['idempotența ignoră datele (doar cheia)', 'IF v_l.amprenta_cerere = v_cerere THEN', 'IF true THEN'],
     ['fără verificarea suprapunerii pe activ (doar EXCLUDE)', "IF EXISTS (SELECT 1 FROM public.logistica_evogps_legaturi l WHERE l.anulata_la IS NULL AND l.asset_id = p_asset_id", "IF false AND EXISTS (SELECT 1 FROM public.logistica_evogps_legaturi l WHERE l.anulata_la IS NULL AND l.asset_id = p_asset_id"],
     ['închiderea fără CAS', 'IF v_l.anulata_la IS NOT NULL OR v_l.valabil_pana_la IS DISTINCT FROM p_pana_la_citit THEN', 'IF v_l.anulata_la IS NOT NULL THEN'],
     ['închiderea nu eliberează zilele', "WHERE p.legatura_id = v_l.id AND p.stare = 'legat' AND p.data > p_pana_la;", "WHERE false;"],
@@ -457,6 +510,10 @@ await sectiune('t4', async () => {
     ['citirea „sigur” ignoră ziua dublă', "WHERE q.stare = 'nume_dublu' AND q.data = t.data AND k2.nume", "WHERE false AND q.data = t.data AND k2.nume"],
     ['citirea „sigur” ignoră perioada', 'AND l.valabil_de_la <= t.data AND (l.valabil_pana_la IS NULL OR t.data <= l.valabil_pana_la))', ')'],
     ['citirea „sigur” acceptă legături anulate', 'WHERE l.anulata_la IS NULL AND l.asset_id = t.asset_id', 'WHERE l.asset_id = t.asset_id'],
+    ['dreptul de import ignorat (r1 P1-1)', "AND current_user NOT IN ('postgres', 'service_role')", 'AND false'],
+    ['UPDATE-ul direct lasă versiunea veche curentă (r1 P1-2)', "    UPDATE public.logistica_evogps_primiri q SET stare = 'inlocuita'\n     WHERE", "    UPDATE public.logistica_evogps_primiri q SET stare = stare\n     WHERE"],
+    ['istoricul scris prin poartă tratat ca dovadă de nume comun (r1 P1-5)', "AND (t1.raw_data ->> 'legatura_id') IS NULL AND (t2.raw_data ->> 'legatura_id') IS NULL", 'AND true'],
+    ['idempotența fără autor (r1 P2-10)', 'p_pana_la, p_dovada, v_uid)::text);', 'p_pana_la, p_dovada)::text);'],
     ['view-ul fără zilele de legat', "count(DISTINCT p.data) FILTER (WHERE p.stare = 'de_legat') AS zile_de_legat", "0::bigint AS zile_de_legat"],
   ]
   // md5-urile corecte (pentru rescrierea postcondițiilor pe textul mutat)

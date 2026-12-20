@@ -1,6 +1,6 @@
 -- REVENIRE 20270306c_logistica_evogps_legare. Versiunea 20270306300001. NEAPLICAT. Runner: scripts/livrare_migrare.sh (plafonul standard).
 -- Pune înapoi definiția v_active_km_ore_bord de la 20270306a (md5 d001fdd1996455b4993bc4a6fe606438, CREATE OR REPLACE: aceleași coloane,
--- drepturi, proprietar; dependentul v_active_km_ore rămâne) și comentariul ei, apoi scoate trigger-ul porții de pe telemetrie, indexul
+-- drepturi, proprietar; dependentul v_active_km_ore rămâne) și comentariul ei, apoi scoate trigger-ele porții și dreptului de pe telemetrie, indexul
 -- idx_telemetrie_evogps_nume, v_evogps_trackere, funcțiile fn_evogps_* / fn_telemetrie_evogps_legare și cele 3 tabele (fără CASCADE).
 -- Date (L14): după lock, REFUZĂ dacă există vreo legătură sau vreo primire (jurnalul ține zilele „de legat”, care NU sunt în telemetrie:
 --   scoaterea lor ar pierde date; legăturile sunt decizii ale omului). Trackerele (doar nume, completate de migrare din istoric și de importuri)
@@ -26,6 +26,7 @@ DO $garda$ BEGIN
      OR to_regclass('public.logistica_evogps_primiri') IS NULL OR to_regclass('public.v_evogps_trackere') IS NULL
      OR to_regclass('public.idx_telemetrie_evogps_nume') IS NULL OR to_regclass('public.v_active_km_ore_bord') IS NULL
      OR to_regprocedure('public.fn_telemetrie_evogps_legare()') IS NULL OR to_regprocedure('public.fn_evogps_amprenta(jsonb)') IS NULL
+     OR to_regprocedure('public.fn_telemetrie_evogps_drept()') IS NULL
      OR to_regprocedure('public.fn_evogps_zile_ambigue(bigint)') IS NULL
      OR to_regprocedure('public.fn_evogps_legatura_adauga(uuid,text,integer,date,date,text)') IS NULL
      OR to_regprocedure('public.fn_evogps_legatura_inchide(bigint,date,date,boolean,text)') IS NULL THEN
@@ -44,6 +45,7 @@ LOCK TABLE public.logistica_telemetrie_zilnica IN ACCESS EXCLUSIVE MODE;
 LOCK TABLE public.logistica_evogps_primiri, public.logistica_evogps_legaturi, public.logistica_evogps_trackere IN ACCESS EXCLUSIVE MODE;
 ALTER VIEW public.v_evogps_trackere OWNER TO postgres;
 ALTER FUNCTION public.fn_telemetrie_evogps_legare() OWNER TO postgres;
+ALTER FUNCTION public.fn_telemetrie_evogps_drept() OWNER TO postgres;
 ALTER FUNCTION public.fn_evogps_amprenta(jsonb) OWNER TO postgres;
 ALTER FUNCTION public.fn_evogps_zile_ambigue(bigint) OWNER TO postgres;
 ALTER FUNCTION public.fn_evogps_legatura_adauga(uuid, text, integer, date, date, text) OWNER TO postgres;
@@ -56,14 +58,17 @@ DO $pre$ BEGIN
   END IF;
   IF (SELECT string_agg(p.proname || ':' || md5(replace(p.prosrc, chr(13), '')) || ':' || p.prosecdef::text || ':' || p.provolatile::text || ':' || pg_get_userbyid(p.proowner)
                         || ':' || array_to_string(p.proconfig, ';'), ',' ORDER BY p.proname)
-        FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND (p.proname LIKE 'fn_evogps%' OR p.proname = 'fn_telemetrie_evogps_legare'))
-     IS DISTINCT FROM 'fn_evogps_amprenta:1bd7100618017cfd479c656fbc854041:false:i:postgres:search_path=public, pg_temp,fn_evogps_legatura_adauga:cd8c91b84391405e18041b34ca06d7d8:true:v:postgres:search_path=public, pg_temp,fn_evogps_legatura_inchide:be0908f71c2f6b10fdec6463a94591ee:true:v:postgres:search_path=public, pg_temp,fn_evogps_zile_ambigue:5d41c088c572e36390cf5e2fbb10f5f8:false:s:postgres:search_path=public, pg_temp,fn_telemetrie_evogps_legare:7c347d754ed5d03d9b65a135f67fccf2:true:v:postgres:search_path=public, pg_temp' THEN
+        FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND (p.proname LIKE 'fn_evogps%' OR p.proname IN ('fn_telemetrie_evogps_legare', 'fn_telemetrie_evogps_drept')))
+     IS DISTINCT FROM 'fn_evogps_amprenta:1bd7100618017cfd479c656fbc854041:false:i:postgres:search_path=public, pg_temp,fn_evogps_legatura_adauga:fac1276c8312edf0d5b65a7b2e913a57:true:v:postgres:search_path=public, pg_temp,fn_evogps_legatura_inchide:be0908f71c2f6b10fdec6463a94591ee:true:v:postgres:search_path=public, pg_temp,fn_evogps_zile_ambigue:2694d8422a82a39a900aac82b7b3f022:false:s:postgres:search_path=public, pg_temp,fn_telemetrie_evogps_drept:fe51535d76cfe18815f8512ebbe16c8e:false:v:postgres:search_path=public, pg_temp,fn_telemetrie_evogps_legare:981242cbf420ab15909de4072b0c9fee:true:v:postgres:search_path=public, pg_temp' THEN
     RAISE EXCEPTION '20270306c revenire: functiile nu sunt cele puse de migrare; nimic schimbat';
   END IF;
-  -- trigger-ul porții: exact cel pus de migrare, singurul care folosește funcția
+  -- trigger-ele puse de migrare: exact cele două, singurele care folosesc funcțiile lor
   IF NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.logistica_telemetrie_zilnica'::regclass AND t.tgname = 'trg_telemetrie_evogps_legare'
                    AND pg_get_triggerdef(t.oid) = 'CREATE TRIGGER trg_telemetrie_evogps_legare BEFORE INSERT OR UPDATE ON public.logistica_telemetrie_zilnica FOR EACH ROW EXECUTE FUNCTION fn_telemetrie_evogps_legare()')
-     OR EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgfoid = 'public.fn_telemetrie_evogps_legare()'::regprocedure AND t.tgname <> 'trg_telemetrie_evogps_legare') THEN
+     OR NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.logistica_telemetrie_zilnica'::regclass AND t.tgname = 'trg_telemetrie_evogps_drept'
+                   AND pg_get_triggerdef(t.oid) = 'CREATE TRIGGER trg_telemetrie_evogps_drept BEFORE INSERT OR UPDATE ON public.logistica_telemetrie_zilnica FOR EACH ROW EXECUTE FUNCTION fn_telemetrie_evogps_drept()')
+     OR EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgfoid = 'public.fn_telemetrie_evogps_legare()'::regprocedure AND t.tgname <> 'trg_telemetrie_evogps_legare')
+     OR EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgfoid = 'public.fn_telemetrie_evogps_drept()'::regprocedure AND t.tgname <> 'trg_telemetrie_evogps_drept') THEN
     RAISE EXCEPTION '20270306c revenire: trigger-ul portii nu e cel pus de migrare; nimic schimbat';
   END IF;
   -- dependenții obiectelor noi: EXACT cei puși de migrare (view-urile v_active_km_ore_bord / v_evogps_trackere, FK-urile dintre tabelele noi)
@@ -162,11 +167,13 @@ END $view$;
 COMMENT ON VIEW public.v_active_km_ore_bord IS '20270306a: km / ore curente = ultima citire de bord acceptată + parcursul EvoGPS sigur de după ea (un rând pe activ și tip). Sursa afișată în Service.';
 
 DROP TRIGGER trg_telemetrie_evogps_legare ON public.logistica_telemetrie_zilnica;
+DROP TRIGGER trg_telemetrie_evogps_drept ON public.logistica_telemetrie_zilnica;
 DROP INDEX public.idx_telemetrie_evogps_nume;
 DROP VIEW public.v_evogps_trackere;
 DROP FUNCTION public.fn_evogps_legatura_adauga(uuid, text, integer, date, date, text);
 DROP FUNCTION public.fn_evogps_legatura_inchide(bigint, date, date, boolean, text);
 DROP FUNCTION public.fn_telemetrie_evogps_legare();
+DROP FUNCTION public.fn_telemetrie_evogps_drept();
 DROP FUNCTION public.fn_evogps_zile_ambigue(bigint);
 DROP FUNCTION public.fn_evogps_amprenta(jsonb);
 DROP TABLE public.logistica_evogps_primiri;
@@ -178,7 +185,7 @@ DO $post$ BEGIN
      OR to_regclass('public.logistica_evogps_trackere') IS NOT NULL OR to_regclass('public.logistica_evogps_legaturi') IS NOT NULL
      OR to_regclass('public.logistica_evogps_primiri') IS NOT NULL OR to_regclass('public.v_evogps_trackere') IS NOT NULL
      OR to_regclass('public.idx_telemetrie_evogps_nume') IS NOT NULL
-     OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND (p.proname LIKE 'fn_evogps%' OR p.proname = 'fn_telemetrie_evogps_legare'))
+     OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND (p.proname LIKE 'fn_evogps%' OR p.proname IN ('fn_telemetrie_evogps_legare', 'fn_telemetrie_evogps_drept')))
      OR (SELECT string_agg(t.tgname, ',' ORDER BY t.tgname) FROM pg_trigger t WHERE t.tgrelid = 'public.logistica_telemetrie_zilnica'::regclass AND NOT t.tgisinternal)
         IS DISTINCT FROM 'trg_telemetrie_fleetlink_garda,trg_telemetrie_update_km_actuali,trg_update_km_actuali_din_telemetrie' THEN
     RAISE EXCEPTION '20270306c revenire: starea dupa revenire nu e cea veche';

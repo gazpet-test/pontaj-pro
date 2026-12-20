@@ -3,7 +3,7 @@
 // Componentă standalone, integrabilă în Logistica.jsx sau Admin Settings.
 import { useState, useEffect, useRef, useMemo } from 'react'
 import * as XLSX from 'xlsx-js-style'
-import { pregatesteImport, legaturaPentru, esteTabelLipsa } from './lib/evogpsLegare.js'
+import { pregatesteImport, legaturaPentru, esteTabelLipsa, continutZi, CAMPURI_ZI } from './lib/evogpsLegare.js'
 import { paginareKeyset } from './hrDeciziiUtil.js'
 
 // 20270306c (legarea EXACTĂ a trackerelor): după aplicarea migrării, utilajul unui rând EvoGPS = utilajul LEGĂTURII trackerului în ziua
@@ -382,7 +382,7 @@ export default function ImportEvoGPSModal({ open, onClose, supabase, profile, on
         const daysWithStatus = v.days.map(d => {
           const l = legaturaPentru(legaturi, v.evogps_name, d.data)
           return { ...d, asset_id_legat: l ? l.asset_id : null,
-            is_duplicate: !!l && !r?.numeComun && existingTelem.has(`${l.asset_id}_${d.data}_${v.evogps_name}`) }
+            is_duplicate: !!l && !r?.numeComun && existingTelem.has(`${l.asset_id}_${d.data}_${v.evogps_name}_${continutZi(d)}`) }
         })
         const ultimLegat = [...daysWithStatus].reverse().find(d => d.asset_id_legat != null)
         const asset = ultimLegat ? (assetsBD.find(a => a.id === ultimLegat.asset_id_legat) || { id: ultimLegat.asset_id_legat }) : null
@@ -482,12 +482,13 @@ export default function ImportEvoGPSModal({ open, onClose, supabase, profile, on
         const set = new Set()
         if (ids.size > 0) {
           const existente = await paginareKeyset((ultim, pas) => {
-            let q = supabase.from('logistica_telemetrie_zilnica').select('id, asset_id, data, nume:raw_data->>evogps_name')
+            let q = supabase.from('logistica_telemetrie_zilnica').select('id, asset_id, data, nume:raw_data->>evogps_name, ' + CAMPURI_ZI.join(', '))
               .in('asset_id', [...ids]).in('data', [...zile]).eq('sursa', 'evogps').order('id').limit(pas)
             if (ultim != null) q = q.gt('id', ultim)
             return q
           })
-          existente.forEach(e => set.add(`${e.asset_id}_${e.data}_${e.nume}`))
+          // „deja în BD” = același tracker, aceeași zi, ACELAȘI conținut; o versiune corectată a zilei se trimite (r1 P2-7)
+          existente.forEach(e => set.add(`${e.asset_id}_${e.data}_${e.nume}_${continutZi(e)}`))
         }
         setExistingTelem(set)
         setStep('preview'); setTab('matched')
@@ -545,7 +546,7 @@ export default function ImportEvoGPSModal({ open, onClose, supabase, profile, on
       // într-o singură cerere (BD le vede în aceeași tranzacție și marchează ziua „nume dublu”). Ordinea: activ crescător (lock-urile ca la FleetLink).
       const acum = new Date().toISOString()
       const fix = r => ({ ...r, raw_data: { evogps_name: r.raw_data.evogps_name, file: file?.name || null, imported_at: acum } })
-      const legate = pregatit.legate.filter(r => !existingTelem.has(`${r.asset_id}_${r.data}_${r.raw_data.evogps_name}`)).map(fix)
+      const legate = pregatit.legate.filter(r => !existingTelem.has(`${r.asset_id}_${r.data}_${r.raw_data.evogps_name}_${continutZi(r)}`)).map(fix)
       const deLegat = pregatit.deLegat.map(fix)
       const dubluri = pregatit.dubluri.map(fix)
       if (legate.length + deLegat.length + dubluri.length === 0) {
@@ -553,23 +554,31 @@ export default function ImportEvoGPSModal({ open, onClose, supabase, profile, on
         return
       }
       setImporting(true)
-      let trimise = 0
+      let trimise = 0, scrise = 0
+      const assetScrise = new Set()
       try {
         const ord = (a, b) => ((a.asset_id ?? Infinity) - (b.asset_id ?? Infinity)) || String(a.data).localeCompare(String(b.data))
         const toate = [...legate, ...deLegat].sort(ord)
         for (let i = 0; i < toate.length; i += 500) {
-          const { error } = await supabase.from('logistica_telemetrie_zilnica').upsert(toate.slice(i, i + 500), { onConflict: 'asset_id,data,sursa', ignoreDuplicates: false })
+          // BD întoarce DOAR rândurile scrise pe un utilaj (cele fără legătură în ziua lor rămân „de legat” și nu se întorc): rezultatul real,
+          // nu estimarea din previzualizare (o legătură se poate închide între timp) (r1 P2-7)
+          const { data: scr, error } = await supabase.from('logistica_telemetrie_zilnica')
+            .upsert(toate.slice(i, i + 500), { onConflict: 'asset_id,data,sursa', ignoreDuplicates: false }).select('id, asset_id')
           if (error) throw error
           trimise += Math.min(500, toate.length - i)
+          scrise += (scr || []).length; (scr || []).forEach(x => assetScrise.add(x.asset_id))
         }
         if (dubluri.length) {
-          const { error } = await supabase.from('logistica_telemetrie_zilnica').upsert(dubluri, { onConflict: 'asset_id,data,sursa', ignoreDuplicates: false })
+          const { data: scr, error } = await supabase.from('logistica_telemetrie_zilnica')
+            .upsert(dubluri, { onConflict: 'asset_id,data,sursa', ignoreDuplicates: false }).select('id, asset_id')
           if (error) throw error
+          trimise += dubluri.length
+          scrise += (scr || []).length; (scr || []).forEach(x => assetScrise.add(x.asset_id))
         }
-        setToast({ type: 'success', msg: `✓ ${legate.length} zile scrise pe utilaje (după legăturile trackerelor); ${deLegat.length} zile „de legat”`
-          + (dubluri.length ? `; ${dubluri.length} zile ale unor nume folosite de mai multe trackere` : '') + '. Trackerele nelegate: Logistică → 🔗 Trackere EvoGPS.' })
+        setToast({ type: 'success', msg: `✓ ${trimise} zile trimise: ${scrise} scrise pe utilaje (după legăturile trackerelor), ${trimise - scrise} păstrate „de legat” / nume comun.`
+          + ' Trackerele nelegate: Logistică → 🔗 Trackere EvoGPS.' })
         try {
-          const assetIds = [...new Set(legate.map(r => r.asset_id))]
+          const assetIds = [...assetScrise]
           const dates = legate.map(r => r.data).sort()
           if (assetIds.length > 0) {
             const { data: diferente, error: difErr } = await supabase.rpc('fn_check_diferenta_ore_bord_evogps', {
@@ -580,7 +589,7 @@ export default function ImportEvoGPSModal({ open, onClose, supabase, profile, on
           console.warn('[ImportEvoGPS] Verificare diferențe ore eșuată (non-critică):', difCheckErr)
         }
         setStep('done')
-        onSuccess && onSuccess(legate.length)
+        onSuccess && onSuccess(scrise)
       } catch (e) {
         console.error('Import err:', e)
         // L05: o parte poate fi deja salvată; retrimiterea aceluiași fișier e sigură (aceeași zi = aceeași primire, upsert pe utilaj + zi)

@@ -29,7 +29,7 @@ export function legaturaPentru(legaturi, nume, zi) {
 }
 
 // Conținutul zilei (ce compară BD prin amprentă: rândul fără activ / raw_data / id / created_*)
-const CAMPURI_ZI = ['data', 'ora_inceput', 'ora_sfarsit', 'timp_miscare_secunde', 'timp_stationare_secunde', 'timp_total_secunde', 'total_km_zi',
+export const CAMPURI_ZI = ['data', 'ora_inceput', 'ora_sfarsit', 'timp_miscare_secunde', 'timp_stationare_secunde', 'timp_total_secunde', 'total_km_zi',
   'km_sfarsit_zi', 'viteza_maxima_kmh', 'consum_total_normat_l', 'ore_motor_secunde']
 export const continutZi = d => JSON.stringify(CAMPURI_ZI.map(c => d[c] ?? null))
 

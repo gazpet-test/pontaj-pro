@@ -18,7 +18,10 @@
 --   * trigger-ul trg_telemetrie_evogps_legare (BEFORE INSERT / UPDATE pe logistica_telemetrie_zilnica, doar sursa 'evogps', SECURITY DEFINER
 --     ca să scrie jurnalul pe care clienții nu-l pot scrie): utilajul rândului = utilajul legăturii trackerului în ziua rândului, ORICE ar fi
 --     trimis importul (L07: aceeași regulă pentru funcția de mail, ecran și PATCH direct). Tracker nelegat → rândul NU se scrie în telemetrie,
---     rămâne „de legat” în jurnal. UPDATE pe un rând EvoGPS fără legătură = refuz; schimbarea sursei spre / dinspre 'evogps' = refuz;
+--     rămâne „de legat” în jurnal. UPDATE pe un rând EvoGPS fără legătură = refuz; un UPDATE legat devine versiunea curentă a zilei în jurnal;
+--     schimbarea sursei spre / dinspre 'evogps' = refuz. Înaintea ei, trg_telemetrie_evogps_drept (INVOKER) cere dreptul de import al
+--     telemetriei (aceeași regulă ca politicile INSERT / UPDATE), ca nimeni fără drept să nu lase primiri; un advisory pe (tracker, zi)
+--     serializează importurile concurente ale aceleiași zile (r2, review Jakarinos);
 --   * public.fn_evogps_legatura_adauga / fn_evogps_legatura_inchide (DEFINER, doar authenticated, dreptul = public.fn_fleetlink_drept:
 --     owner sau admin pe logistica / logistica.active, identitatea din auth.uid(), L08): legarea scrie și zilele „de legat” ale perioadei în
 --     telemetrie (aceeași cale ca importul, prin trigger), atomic (L02); închiderea / anularea pune zilele scoase din perioadă înapoi „de legat”;
@@ -42,8 +45,9 @@
 --   rânduri de telemetrie pe care le-ar fi scris importul.
 -- Preflight (sub lock): 20270306a aplicată (md5 v_active_km_ore_bord d001fdd1996455b4993bc4a6fe606438, coloanele, dependentul
 --   v_active_km_ore), 20270302a aplicată (fn_fleetlink_drept: md5 22e56d677d71de3d05526980dbd9dd20, DEFINER, postgres; trigger-ul gărzii
---   FleetLink), coloanele telemetriei (forma din dump-ul clonei 177), exact cele 3 trigger-e de pe telemetrie, UNIQUE (asset_id, data, sursa),
---   obiectele noi lipsesc.
+--   FleetLink), coloanele telemetriei (forma din dump-ul clonei 177), exact cele 3 trigger-e de pe telemetrie și corpurile funcțiilor lor
+--   (garda FleetLink, funcția de ore de la 20270306a md5 5a1a01c4976c89ada70366501d94572d), politicile telemetriei (amprentă), UNIQUE
+--   (asset_id, data, sursa), istoricul fără chei legatura_id / primire_id, obiectele noi lipsesc.
 -- Revenire: supabase/revenire/20270306c_logistica_evogps_legare_ROLLBACK.sql (refuză dacă există vreo legătură sau vreo primire; numele de
 --   trackere sunt doar o listă, refăcută la reaplicare).
 DO $garda$ BEGIN
@@ -67,7 +71,7 @@ DO $stare$ BEGIN
   IF to_regclass('public.logistica_evogps_trackere') IS NOT NULL OR to_regclass('public.logistica_evogps_legaturi') IS NOT NULL
      OR to_regclass('public.logistica_evogps_primiri') IS NOT NULL OR to_regclass('public.v_evogps_trackere') IS NOT NULL
      OR to_regclass('public.idx_telemetrie_evogps_nume') IS NOT NULL
-     OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND (p.proname LIKE 'fn_evogps%' OR p.proname = 'fn_telemetrie_evogps_legare')) THEN
+     OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND (p.proname LIKE 'fn_evogps%' OR p.proname IN ('fn_telemetrie_evogps_legare', 'fn_telemetrie_evogps_drept'))) THEN
     RAISE EXCEPTION '20270306c: obiectele exista deja (aplicata?)';
   END IF;
   IF to_regclass('public.v_active_km_ore_bord') IS NULL OR to_regclass('public.v_active_km_ore') IS NULL OR to_regclass('public.logistica_active') IS NULL
@@ -129,6 +133,26 @@ DO $pre$ BEGIN
      OR EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.logistica_telemetrie_zilnica'::regclass AND NOT t.tgisinternal AND t.tgenabled <> 'O') THEN
     RAISE EXCEPTION '20270306c: trigger-ele de pe logistica_telemetrie_zilnica nu sunt cele revizuite — nimic schimbat';
   END IF;
+  -- corpurile funcțiilor acelor trigger-e (L15): garda FleetLink de la 20270302a (INVOKER) și funcția de ore de la 20270306a (DEFINER, nu mai scrie km)
+  IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = 'public.fn_telemetrie_fleetlink_garda()'::regprocedure AND NOT p.prosecdef
+                   AND pg_get_userbyid(p.proowner) = 'postgres' AND p.proconfig = ARRAY['search_path=public, pg_temp']
+                   AND md5(replace(p.prosrc, chr(13), '')) = '6867a8b98f79dd3a8c64b1aa7245a604')
+     OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = 'public.fn_update_km_actuali_din_telemetrie()'::regprocedure AND p.prosecdef
+                   AND pg_get_userbyid(p.proowner) = 'postgres' AND p.proconfig = ARRAY['search_path=public, pg_temp']
+                   AND md5(replace(p.prosrc, chr(13), '')) = '5a1a01c4976c89ada70366501d94572d') THEN
+    RAISE EXCEPTION '20270306c: functiile trigger-elor de pe telemetrie nu sunt cele revizuite — nimic schimbat';
+  END IF;
+  -- politicile telemetriei (fn_telemetrie_evogps_drept reproduce EXACT regula INSERT / UPDATE): amprenta tuturor politicilor de pe tabel
+  IF (SELECT md5(string_agg(p.policyname || ':' || p.cmd || ':' || p.permissive || ':' || array_to_string(p.roles, ';') || ':' || coalesce(p.qual, '-')
+                            || ':' || coalesce(p.with_check, '-'), ' | ' ORDER BY p.policyname))
+        FROM pg_policies p WHERE p.schemaname = 'public' AND p.tablename = 'logistica_telemetrie_zilnica') IS DISTINCT FROM '3cf9566da5d160c126f7611c2166ca9e' THEN
+    RAISE EXCEPTION '20270306c: politicile logistica_telemetrie_zilnica nu sunt cele revizuite — nimic schimbat';
+  END IF;
+  -- ștampilele serverului (legatura_id / primire_id) nu există în istoric: zilele ambigue deosebesc după ele rândurile scrise prin poartă
+  IF EXISTS (SELECT 1 FROM public.logistica_telemetrie_zilnica t WHERE t.sursa = 'evogps' AND jsonb_typeof(t.raw_data) = 'object'
+               AND (t.raw_data ? 'legatura_id' OR t.raw_data ? 'primire_id')) THEN
+    RAISE EXCEPTION '20270306c: istoricul EvoGPS are deja chei legatura_id / primire_id — nimic schimbat';
+  END IF;
 END $pre$;
 
 -- ─── 1. Tabelele ─────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -144,6 +168,7 @@ COMMENT ON TABLE public.logistica_evogps_trackere IS '20270306c: trackerele EvoG
 CREATE TABLE public.logistica_evogps_legaturi (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   cheie uuid NOT NULL,                         -- cheia intenției (ecranul o generează o dată și o refolosește la reîncercare, L04)
+  amprenta_cerere text NOT NULL,               -- md5 pe cererea INIȚIALĂ (tracker, utilaj, de la, până la, dovadă, autor): neschimbat la închidere / anulare
   tracker_id bigint NOT NULL REFERENCES public.logistica_evogps_trackere(id),
   asset_id integer NOT NULL REFERENCES public.logistica_active(id),
   valabil_de_la date NOT NULL,
@@ -229,9 +254,12 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = public, pg_temp AS $fn$
   SELECT md5((p_rand - ARRAY['id', 'asset_id', 'raw_data', 'created_at', 'created_by'])::text)
 $fn$;
 
--- Zilele în care un nume de tracker a avut două conținute diferite: în jurnal (nume_dublu) sau în istoricul de telemetrie (același nume, aceeași
--- zi, utilaje diferite, conținut diferit = două trackere cu același nume; același conținut pe două utilaje = un singur tracker importat de două
--- ori, nu e dovadă). O singură definiție (L19): o folosesc RPC-ul de legare și v_evogps_trackere.
+-- Zilele în care un nume de tracker a avut două conținute diferite: în jurnal (nume_dublu) sau în istoricul de DINAINTEA porții (același nume,
+-- aceeași zi, utilaje diferite, conținut diferit = două trackere cu același nume; același conținut pe două utilaje = un singur tracker importat
+-- de două ori, nu e dovadă). Rândurile scrise prin poartă (raw_data cu legatura_id, pus de server) NU sunt dovadă: o zi reluată pe alt utilaj
+-- după anulare / închidere și apoi corectată de un import lasă două versiuni pe două utilaje fără să existe două trackere; dublurile de după
+-- poartă le prinde jurnalul. Preflight-ul verifică că istoricul nu are deja cheia legatura_id. O singură definiție (L19): o folosesc RPC-ul de
+-- legare și v_evogps_trackere.
 CREATE FUNCTION public.fn_evogps_zile_ambigue(p_tracker_id bigint) RETURNS TABLE (zi date)
 LANGUAGE sql STABLE SET search_path = public, pg_temp AS $fn$
   SELECT DISTINCT z.data
@@ -243,12 +271,38 @@ LANGUAGE sql STABLE SET search_path = public, pg_temp AS $fn$
             JOIN public.logistica_telemetrie_zilnica t2 ON t2.sursa = 'evogps' AND (t2.raw_data ->> 'evogps_name') = k.nume
                                                     AND t2.data = t1.data AND t2.asset_id > t1.asset_id
            WHERE k.id = p_tracker_id
+             AND (t1.raw_data ->> 'legatura_id') IS NULL AND (t2.raw_data ->> 'legatura_id') IS NULL
              AND public.fn_evogps_amprenta(to_jsonb(t1)) IS DISTINCT FROM public.fn_evogps_amprenta(to_jsonb(t2))) z
 $fn$;
 
--- Poarta importului (BEFORE INSERT / UPDATE pe telemetrie). DEFINER: scrie jurnalul primirilor și trackerele, pe care clienții nu le pot scrie.
--- Nu folosește identitatea apelantului (L08): decide doar după numele trackerului, ziua rândului și legături.
--- Ordinea lock-urilor (L06): primiri ROW EXCLUSIVE → tracker → legătura → primirile zilei → rândul de telemetrie → utilajul (trigger-ul AFTER).
+-- Dreptul de import, ÎNAINTEA oricărei scrieri în jurnal (L07): SECURITY INVOKER, deci current_user = rolul care scrie rândul (authenticated /
+-- service_role din PostgREST; postgres doar în RPC-urile DEFINER ale migrării și în livrări). Regula = EXACT politicile INSERT / UPDATE ale
+-- telemetriei (owner / superadmin / admin_logistica; textul lor e verificat în preflight): un cont care nu poate scrie telemetria nu poate lăsa
+-- nici primiri (o primire „de legat” n-ar mai trece prin politica telemetriei, pentru că rândul nu se scrie). Se numește astfel încât să ruleze
+-- înaintea porții (trigger-ele BEFORE rulează în ordinea numelui).
+CREATE FUNCTION public.fn_telemetrie_evogps_drept() RETURNS trigger
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
+BEGIN
+  IF (NEW.sursa = 'evogps' OR (TG_OP = 'UPDATE' AND OLD.sursa = 'evogps'))
+     AND current_user NOT IN ('postgres', 'service_role')
+     AND NOT EXISTS (SELECT 1 FROM public.profiles p
+                      WHERE p.id = auth.uid() AND (p.is_owner = true OR p.role = ANY (ARRAY['superadmin'::text, 'admin_logistica'::text]))) THEN
+    RAISE EXCEPTION 'EVOGPS_FARA_DREPT_IMPORT' USING ERRCODE = '42501', HINT = 'Doar owner-ul, superadmin sau admin_logistica importă telemetria EvoGPS.';
+  END IF;
+  RETURN NEW;
+END $fn$;
+
+-- Poarta importului (BEFORE INSERT / UPDATE pe telemetrie, după trigger-ul dreptului). DEFINER: scrie jurnalul primirilor și trackerele, pe care
+-- clienții nu le pot scrie. Nu folosește identitatea apelantului (L08; dreptul l-a verificat trigger-ul de mai sus): decide doar după numele
+-- trackerului, ziua rândului și legături.
+-- Ordinea lock-urilor (L06):
+--   INSERT (importul; și faza INSERT a unui upsert): jurnal ROW EXCLUSIVE → tracker (citire / rând nou) → advisory (tracker, zi) → legătura
+--     (citire) → primirile zilei → rândul de telemetrie (după trigger) → utilajul (trigger-ul AFTER existent).
+--   UPDATE: rândul de telemetrie e DEJA blocat de PostgreSQL înaintea trigger-ului → jurnalul se ia NOWAIT (o legare în curs ține SHARE ROW
+--     EXCLUSIVE și ar putea aștepta exact acest rând = ciclu; NOWAIT = eroare 55P03 imediată, nimic scris, se reîncearcă). În faza UPDATE a unui
+--     upsert, lock-ul e deja al tranzacției (faza INSERT), deci NOWAIT nu pică.
+-- Advisory-ul (tracker, zi) serializează două importuri concurente ale aceleiași zile: al doilea vede primirea primului (după COMMIT) și o
+-- înlocuiește, deci rămâne o singură versiune curentă (legat / de_legat) pe zi.
 CREATE FUNCTION public.fn_telemetrie_evogps_legare() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
 DECLARE
@@ -261,7 +315,11 @@ BEGIN
     RETURN NEW;
   END IF;
   -- serializare cu legările (RPC-urile iau SHARE ROW EXCLUSIVE): legătura citită mai jos e cea de după orice legare terminată
-  LOCK TABLE public.logistica_evogps_primiri IN ROW EXCLUSIVE MODE;
+  IF TG_OP = 'INSERT' THEN
+    LOCK TABLE public.logistica_evogps_primiri IN ROW EXCLUSIVE MODE;
+  ELSE
+    LOCK TABLE public.logistica_evogps_primiri IN ROW EXCLUSIVE MODE NOWAIT;
+  END IF;
   v_tx := txid_current();
   v_nume := CASE WHEN jsonb_typeof(NEW.raw_data) = 'object' THEN NEW.raw_data ->> 'evogps_name' END;
   IF v_nume IS NOT NULL AND v_nume !~ '[^[:space:]]' THEN
@@ -275,25 +333,40 @@ BEGIN
         SELECT k.id INTO v_tid FROM public.logistica_evogps_trackere k WHERE k.nume = v_nume;
       END IF;
     END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended('logistica_evogps_primiri:' || v_tid::text || ':' || NEW.data::text, 0));
     SELECT l.id, l.asset_id INTO v_leg, v_activ
       FROM public.logistica_evogps_legaturi l
      WHERE l.tracker_id = v_tid AND l.anulata_la IS NULL AND l.valabil_de_la <= NEW.data
        AND (l.valabil_pana_la IS NULL OR NEW.data <= l.valabil_pana_la);
   END IF;
+  -- rândul de reluat = rândul fără id și fără ștampilele serverului (legatura_id / primire_id se pun doar aici, nu se preiau de la client)
+  v_rand := (to_jsonb(NEW) - 'id') || jsonb_build_object('raw_data', CASE WHEN jsonb_typeof(NEW.raw_data) = 'object'
+                                                                      THEN NEW.raw_data - 'legatura_id' - 'primire_id' ELSE NEW.raw_data END);
+  v_amp := public.fn_evogps_amprenta(v_rand);
 
   IF TG_OP = 'UPDATE' THEN
     -- un rând EvoGPS rămâne doar pe utilajul legăturii trackerului lui; fără legătură nu se modifică (nimic nu se mută pe ghicite)
     IF v_leg IS NULL THEN
       RAISE EXCEPTION 'EVOGPS_TRACKER_NELEGAT' USING ERRCODE = '23514', HINT = 'Trackerul EvoGPS al rândului nu e legat de niciun utilaj în ziua rândului.';
     END IF;
+    IF EXISTS (SELECT 1 FROM public.logistica_evogps_primiri q WHERE q.tracker_id = v_tid AND q.data = NEW.data AND q.stare = 'nume_dublu') THEN
+      RAISE EXCEPTION 'EVOGPS_ZI_NUME_DUBLU' USING ERRCODE = '23514', HINT = 'Ziua e a mai multor trackere cu același nume; nu se modifică.';
+    END IF;
+    -- conținutul rezultat (după SET) devine versiunea curentă a zilei în jurnal: o reluare ulterioară (anulare + relegare) scrie ce e în telemetrie
+    INSERT INTO public.logistica_evogps_primiri AS p (tracker_id, data, amprenta, randul, asset_import, stare, legatura_id, ultim_import_tx)
+    VALUES (v_tid, NEW.data, v_amp, v_rand, NEW.asset_id, 'legat', v_leg, v_tx)
+    ON CONFLICT (tracker_id, data, amprenta) DO UPDATE
+       SET randul = EXCLUDED.randul, asset_import = EXCLUDED.asset_import, ultim_import_tx = EXCLUDED.ultim_import_tx, ultima_primire = now(),
+           stare = 'legat', legatura_id = EXCLUDED.legatura_id
+    RETURNING p.id INTO v_pid;
+    UPDATE public.logistica_evogps_primiri q SET stare = 'inlocuita'
+     WHERE q.tracker_id = v_tid AND q.data = NEW.data AND q.id <> v_pid AND q.stare IN ('legat', 'de_legat');
     NEW.asset_id := v_activ;
-    NEW.raw_data := NEW.raw_data || jsonb_build_object('legatura_id', v_leg);
+    NEW.raw_data := (v_rand -> 'raw_data') || jsonb_build_object('legatura_id', v_leg, 'primire_id', v_pid);
     RETURN NEW;
   END IF;
 
   -- INSERT: primirea intră în jurnal (o dată pe conținut; aceeași zi retrimisă identic = aceeași primire)
-  v_rand := to_jsonb(NEW) - 'id';
-  v_amp := public.fn_evogps_amprenta(v_rand);
   INSERT INTO public.logistica_evogps_primiri AS p (tracker_id, data, amprenta, randul, asset_import, stare, ultim_import_tx)
   VALUES (v_tid, NEW.data, v_amp, v_rand, NEW.asset_id, CASE WHEN v_tid IS NULL THEN 'fara_nume' ELSE 'de_legat' END, v_tx)
   ON CONFLICT (tracker_id, data, amprenta) DO UPDATE
@@ -320,7 +393,7 @@ BEGIN
   END IF;
   UPDATE public.logistica_evogps_primiri q SET stare = 'legat', legatura_id = v_leg WHERE q.id = v_pid;
   NEW.asset_id := v_activ;                     -- utilajul LEGĂTURII, orice ar fi ales importul
-  NEW.raw_data := NEW.raw_data || jsonb_build_object('legatura_id', v_leg, 'primire_id', v_pid);
+  NEW.raw_data := (v_rand -> 'raw_data') || jsonb_build_object('legatura_id', v_leg, 'primire_id', v_pid);
   RETURN NEW;
 END $fn$;
 
@@ -332,8 +405,8 @@ CREATE FUNCTION public.fn_evogps_legatura_adauga(p_cheie uuid, p_tracker text, p
 RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
 DECLARE
-  v_uid uuid := auth.uid(); v_tid bigint; v_l public.logistica_evogps_legaturi%ROWTYPE; v_nume_l text; v_id bigint; v_n integer := 0;
-  v_amb date; v_r record;
+  v_uid uuid := auth.uid(); v_tid bigint; v_l public.logistica_evogps_legaturi%ROWTYPE; v_id bigint; v_n integer := 0;
+  v_amb date; v_r record; v_cerere text;
 BEGIN
   IF public.fn_fleetlink_drept(v_uid) IS NOT TRUE THEN
     RAISE EXCEPTION 'EVOGPS_FARA_DREPT' USING ERRCODE = '42501', HINT = 'Doar owner-ul sau un administrator al Logisticii leagă trackerele.';
@@ -342,12 +415,12 @@ BEGIN
      OR (p_pana_la IS NOT NULL AND p_pana_la < p_de_la) OR p_dovada IS NULL OR length(btrim(p_dovada)) NOT BETWEEN 3 AND 1000 THEN
     RAISE EXCEPTION 'EVOGPS_DATE_INVALIDE' USING ERRCODE = 'PT400', HINT = 'Trackerul, utilajul, data de început și dovada (3–1000 de caractere) sunt obligatorii; sfârșitul nu e înaintea începutului.';
   END IF;
+  -- amprenta cererii inițiale: o retrimitere identică e recunoscută și după ce legătura a fost închisă / anulată între timp
+  v_cerere := md5(jsonb_build_array(p_tracker, p_asset_id, p_de_la, p_pana_la, p_dovada, v_uid)::text);
   LOCK TABLE public.logistica_evogps_primiri IN SHARE ROW EXCLUSIVE MODE;
   SELECT * INTO v_l FROM public.logistica_evogps_legaturi l WHERE l.cheie = p_cheie;
   IF FOUND THEN
-    SELECT k.nume INTO v_nume_l FROM public.logistica_evogps_trackere k WHERE k.id = v_l.tracker_id;
-    IF v_l.creata_de = v_uid AND v_nume_l = p_tracker AND v_l.asset_id = p_asset_id AND v_l.valabil_de_la = p_de_la
-       AND v_l.valabil_pana_la IS NOT DISTINCT FROM p_pana_la AND v_l.dovada = p_dovada THEN
+    IF v_l.amprenta_cerere = v_cerere THEN
       RETURN jsonb_build_object('legatura_id', v_l.id, 'reluate', 0, 'duplicat', true);
     END IF;
     RAISE EXCEPTION 'EVOGPS_CHEIE_REFOLOSITA' USING ERRCODE = 'PT409', HINT = 'Cererea a mai fost trimisă cu alte date; reîncarcă lista.';
@@ -371,8 +444,8 @@ BEGIN
                AND daterange(l.valabil_de_la, l.valabil_pana_la, '[]') && daterange(p_de_la, p_pana_la, '[]')) THEN
     RAISE EXCEPTION 'EVOGPS_SUPRAPUNERE_ACTIV' USING ERRCODE = 'PT409', HINT = 'Utilajul are deja alt tracker în această perioadă; închide întâi legătura veche.';
   END IF;
-  INSERT INTO public.logistica_evogps_legaturi (cheie, tracker_id, asset_id, valabil_de_la, valabil_pana_la, dovada, creata_de)
-  VALUES (p_cheie, v_tid, p_asset_id, p_de_la, p_pana_la, p_dovada, v_uid)
+  INSERT INTO public.logistica_evogps_legaturi (cheie, amprenta_cerere, tracker_id, asset_id, valabil_de_la, valabil_pana_la, dovada, creata_de)
+  VALUES (p_cheie, v_cerere, v_tid, p_asset_id, p_de_la, p_pana_la, p_dovada, v_uid)
   RETURNING id INTO v_id;
   -- zilele „de legat” ale perioadei: ultima primire a fiecărei zile intră în telemetrie pe calea importului (trigger-ul o leagă și o marchează)
   FOR v_r IN
@@ -443,7 +516,7 @@ BEGIN
   RETURN jsonb_build_object('legatura_id', v_l.id, 'zile_de_legat', v_n);
 END $fn$;
 
-REVOKE ALL ON FUNCTION public.fn_evogps_amprenta(jsonb), public.fn_evogps_zile_ambigue(bigint), public.fn_telemetrie_evogps_legare(),
+REVOKE ALL ON FUNCTION public.fn_evogps_amprenta(jsonb), public.fn_evogps_zile_ambigue(bigint), public.fn_telemetrie_evogps_legare(), public.fn_telemetrie_evogps_drept(),
   public.fn_evogps_legatura_adauga(uuid, text, integer, date, date, text), public.fn_evogps_legatura_inchide(bigint, date, date, boolean, text)
   FROM PUBLIC, anon, authenticated, service_role;
 -- amprenta și zilele ambigue: citite de view-urile security_invoker (cu rolul cititorului)
@@ -451,6 +524,8 @@ GRANT EXECUTE ON FUNCTION public.fn_evogps_amprenta(jsonb), public.fn_evogps_zil
 GRANT EXECUTE ON FUNCTION public.fn_evogps_legatura_adauga(uuid, text, integer, date, date, text), public.fn_evogps_legatura_inchide(bigint, date, date, boolean, text) TO authenticated;
 
 -- trigger-ul: numele sortează înaintea gărzii FleetLink (BEFORE se execută în ordinea numelui); rândurile 'fleetlink' trec neatinse
+CREATE TRIGGER trg_telemetrie_evogps_drept BEFORE INSERT OR UPDATE ON public.logistica_telemetrie_zilnica
+  FOR EACH ROW EXECUTE FUNCTION public.fn_telemetrie_evogps_drept();
 CREATE TRIGGER trg_telemetrie_evogps_legare BEFORE INSERT OR UPDATE ON public.logistica_telemetrie_zilnica
   FOR EACH ROW EXECUTE FUNCTION public.fn_telemetrie_evogps_legare();
 
@@ -574,12 +649,13 @@ DO $post$ BEGIN
   END IF;
   IF (SELECT string_agg(p.proname || ':' || md5(replace(p.prosrc, chr(13), '')) || ':' || p.prosecdef::text || ':' || p.provolatile::text || ':' || pg_get_userbyid(p.proowner)
                         || ':' || array_to_string(p.proconfig, ';'), ',' ORDER BY p.proname)
-        FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND (p.proname LIKE 'fn_evogps%' OR p.proname = 'fn_telemetrie_evogps_legare'))
-     IS DISTINCT FROM 'fn_evogps_amprenta:1bd7100618017cfd479c656fbc854041:false:i:postgres:search_path=public, pg_temp,fn_evogps_legatura_adauga:cd8c91b84391405e18041b34ca06d7d8:true:v:postgres:search_path=public, pg_temp,fn_evogps_legatura_inchide:be0908f71c2f6b10fdec6463a94591ee:true:v:postgres:search_path=public, pg_temp,fn_evogps_zile_ambigue:5d41c088c572e36390cf5e2fbb10f5f8:false:s:postgres:search_path=public, pg_temp,fn_telemetrie_evogps_legare:7c347d754ed5d03d9b65a135f67fccf2:true:v:postgres:search_path=public, pg_temp' THEN
+        FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND (p.proname LIKE 'fn_evogps%' OR p.proname IN ('fn_telemetrie_evogps_legare', 'fn_telemetrie_evogps_drept')))
+     IS DISTINCT FROM 'fn_evogps_amprenta:1bd7100618017cfd479c656fbc854041:false:i:postgres:search_path=public, pg_temp,fn_evogps_legatura_adauga:fac1276c8312edf0d5b65a7b2e913a57:true:v:postgres:search_path=public, pg_temp,fn_evogps_legatura_inchide:be0908f71c2f6b10fdec6463a94591ee:true:v:postgres:search_path=public, pg_temp,fn_evogps_zile_ambigue:2694d8422a82a39a900aac82b7b3f022:false:s:postgres:search_path=public, pg_temp,fn_telemetrie_evogps_drept:fe51535d76cfe18815f8512ebbe16c8e:false:v:postgres:search_path=public, pg_temp,fn_telemetrie_evogps_legare:981242cbf420ab15909de4072b0c9fee:true:v:postgres:search_path=public, pg_temp' THEN
     RAISE EXCEPTION '20270306c: functiile noi nu sunt cele revizuite';
   END IF;
   IF (SELECT string_agg(pg_get_triggerdef(t.oid), ' | ' ORDER BY t.tgname) FROM pg_trigger t WHERE t.tgrelid = 'public.logistica_telemetrie_zilnica'::regclass AND NOT t.tgisinternal)
-     IS DISTINCT FROM 'CREATE TRIGGER trg_telemetrie_evogps_legare BEFORE INSERT OR UPDATE ON public.logistica_telemetrie_zilnica FOR EACH ROW EXECUTE FUNCTION fn_telemetrie_evogps_legare()'
+     IS DISTINCT FROM 'CREATE TRIGGER trg_telemetrie_evogps_drept BEFORE INSERT OR UPDATE ON public.logistica_telemetrie_zilnica FOR EACH ROW EXECUTE FUNCTION fn_telemetrie_evogps_drept()'
+       || ' | CREATE TRIGGER trg_telemetrie_evogps_legare BEFORE INSERT OR UPDATE ON public.logistica_telemetrie_zilnica FOR EACH ROW EXECUTE FUNCTION fn_telemetrie_evogps_legare()'
        || ' | CREATE TRIGGER trg_telemetrie_fleetlink_garda BEFORE INSERT OR UPDATE ON public.logistica_telemetrie_zilnica FOR EACH ROW EXECUTE FUNCTION fn_telemetrie_fleetlink_garda()'
        || ' | CREATE TRIGGER trg_telemetrie_update_km_actuali AFTER INSERT OR UPDATE ON public.logistica_telemetrie_zilnica FOR EACH ROW EXECUTE FUNCTION fn_update_km_actuali_din_telemetrie()'
        || ' | CREATE TRIGGER trg_update_km_actuali_din_telemetrie AFTER INSERT OR UPDATE OF km_sfarsit_zi, ore_motor_secunde ON public.logistica_telemetrie_zilnica FOR EACH ROW EXECUTE FUNCTION fn_update_km_actuali_din_telemetrie()' THEN
@@ -597,7 +673,7 @@ DO $post$ BEGIN
        || 'service_role:public.logistica_evogps_trackere:SELECT,service_role:public.v_evogps_trackere:SELECT'
      OR (SELECT string_agg(r || ':' || f, ',' ORDER BY r, f)
            FROM unnest(ARRAY['anon', 'authenticated', 'service_role']) r,
-                unnest(ARRAY['public.fn_evogps_amprenta(jsonb)', 'public.fn_evogps_zile_ambigue(bigint)', 'public.fn_telemetrie_evogps_legare()',
+                unnest(ARRAY['public.fn_evogps_amprenta(jsonb)', 'public.fn_evogps_zile_ambigue(bigint)', 'public.fn_telemetrie_evogps_legare()', 'public.fn_telemetrie_evogps_drept()',
                              'public.fn_evogps_legatura_adauga(uuid,text,integer,date,date,text)', 'public.fn_evogps_legatura_inchide(bigint,date,date,boolean,text)']) f
           WHERE has_function_privilege(r, f, 'EXECUTE'))
      IS DISTINCT FROM 'authenticated:public.fn_evogps_amprenta(jsonb),authenticated:public.fn_evogps_legatura_adauga(uuid,text,integer,date,date,text),'
