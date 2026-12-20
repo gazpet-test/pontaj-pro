@@ -271,8 +271,9 @@ CREATE TABLE IF NOT EXISTS mesaje(
   retrimis INTEGER NOT NULL DEFAULT 0 CHECK (retrimis IN (0,1)),
   simulat INTEGER NOT NULL DEFAULT 0 CHECK (simulat IN (0,1)),
   executie_id TEXT, termen_revendicare TEXT, exec_pid INTEGER, exec_creat INTEGER,
-  copil_pid INTEGER, copil_creat INTEGER, copil_iesire TEXT,
+  copil_pid INTEGER, copil_creat INTEGER, copil_iesire TEXT, copil_reluat INTEGER NOT NULL DEFAULT 0,
   lansat_la TEXT, prima_lansare TEXT,
+  incert_vreodata INTEGER NOT NULL DEFAULT 0 CHECK (incert_vreodata IN (0,1)),
   rezultat TEXT, sursa TEXT NOT NULL DEFAULT '',
   creat_la TEXT NOT NULL, actualizat_la TEXT NOT NULL,
   CHECK ((stare = 'in_curs') = (pas IS NOT NULL)),
@@ -284,11 +285,15 @@ CREATE TABLE IF NOT EXISTS jurnal(
 CREATE TABLE IF NOT EXISTS verificari(
   data TEXT NOT NULL, tip TEXT NOT NULL, stare TEXT NOT NULL, incercari INTEGER NOT NULL DEFAULT 0, la TEXT NOT NULL, PRIMARY KEY (data, tip)
 );
+CREATE TABLE IF NOT EXISTS meta(cheie TEXT PRIMARY KEY, valoare TEXT NOT NULL);
 """
+FEL_COADA = {"productie": "productie", "uscat": "proba", "test": "test"}
 
 
 class Coada:
-    def __init__(self, dosar):
+    def __init__(self, dosar, fel=None):
+        """fel = felul cozii ('productie' / 'proba' / 'test'), scris in BAZA la creare si verificat la fiecare deschidere: o configurare de proba nu
+        poate deschide coada de productie nici printr-o alta cale (junction, link, alt nume) spre acelasi fisier. fel=None = doar citire (listeaza)."""
         os.makedirs(dosar, exist_ok=True)
         for sub in ("lucru", "jurnal", "mail_de_trimis"): os.makedirs(os.path.join(dosar, sub), exist_ok=True)
         self.dosar = dosar
@@ -297,9 +302,15 @@ class Coada:
         self.db.execute("PRAGMA synchronous=FULL")
         self.db.execute("PRAGMA foreign_keys=ON")
         v = self.db.execute("PRAGMA user_version").fetchone()[0]
-        if v not in (0, VERSIUNE_SCHEMA): raise EroareConfig(f"coada are schema {v}, codul cere {VERSIUNE_SCHEMA} (verificare umana)")
+        if v not in (0, VERSIUNE_SCHEMA): self.db.close(); raise EroareConfig(f"coada are schema {v}, codul cere {VERSIUNE_SCHEMA} (verificare umana)")
         self.db.executescript(SCHEMA)
         if v == 0: self.db.execute(f"PRAGMA user_version = {VERSIUNE_SCHEMA}")
+        if fel is not None:
+            with self.tx() as db:
+                r = db.execute("SELECT valoare FROM meta WHERE cheie = 'fel'").fetchone()
+                if r is None: db.execute("INSERT INTO meta(cheie, valoare) VALUES ('fel', ?)", (fel,))
+            if r is not None and r["valoare"] != fel:
+                self.db.close(); raise EroareConfig(f"coada din {dosar} e de tip '{r['valoare']}', configurarea cere '{fel}' (proba si productia nu se amesteca)")
 
     @contextlib.contextmanager
     def tx(self):
@@ -335,7 +346,6 @@ def adauga(cfg, coada, tip, data, text, ora_tinta=None, expira=None, id_programa
     aceeasi cheie + acelasi text = randul existent (existent=True); aceeasi cheie + alt text = Refuz REFUZ_CHEIE_ALT_TEXT (L04).
     Coada oprita (OPRIT) = Refuz REFUZ_OPRIT. Rezumatul unei zile pentru care 08:15 a trimis deja rezerva = Refuz REFUZ_REZERVA_TRIMISA."""
     v = _valideaza(cfg, tip, data, text, ora_tinta, expira, id_programare, destinatar, acum or acum_real())
-    if os.path.exists(os.path.join(cfg.dosar, "OPRIT")): raise Refuz("REFUZ_OPRIT", "coada e oprita (fisierul OPRIT)")
     with coada.tx() as db:
         return _insereaza(coada, db, v, sursa)
 
@@ -372,6 +382,9 @@ def _valideaza(cfg, tip, data, text, ora_tinta, expira, id_programare, destinata
 
 def _insereaza(coada, db, v, sursa):
     """Partea cu BD a adaugarii, IN tranzactia apelantului (BEGIN IMMEDIATE): idempotenta pe cheie, codul unic, regula rezervei de la 08:15."""
+    # OPRIT reverificat SUB lacatul de scriere: arhivarea (wa_coada.py arhiveaza) pune OPRIT, apoi ia acelasi lacat ca bariera; orice scriere care a
+    # trecut de bariera vede OPRIT, deci nimic nu intra in coada dupa arhiva
+    if os.path.exists(os.path.join(coada.dosar, "OPRIT")): raise Refuz("REFUZ_OPRIT", "coada e oprita (fisierul OPRIT)")
     cheie = _cheie(v.data, v.tip, v.dest, v.id_programare)
     baza_sha = sha(v.text)
     ex = db.execute("SELECT * FROM mesaje WHERE cheie = ?", (cheie,)).fetchone()
@@ -406,6 +419,8 @@ if os.name == "nt":
     _k.CloseHandle.argtypes = (wintypes.HANDLE,)
     _k.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
     _k.GetProcessTimes.argtypes = (wintypes.HANDLE,) + (ctypes.POINTER(wintypes.FILETIME),) * 4
+    _k.TerminateProcess.argtypes = (wintypes.HANDLE, wintypes.UINT)
+    _k.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD); _k.WaitForSingleObject.restype = wintypes.DWORD
 
 
 def _proces(pid):
@@ -426,6 +441,34 @@ def _proces(pid):
 
 def creare_proces(pid):
     return _proces(pid)[1]
+
+
+CREATE_SUSPENDED = 0x00000004
+
+
+def reia_proces(popen):
+    """Porneste firul unui proces creat suspendat (NtResumeProcess pe handle-ul Popen). True = reluat."""
+    if os.name != "nt": return False
+    try:
+        nt = ctypes.WinDLL("ntdll"); nt.NtResumeProcess.argtypes = (wintypes.HANDLE,); nt.NtResumeProcess.restype = ctypes.c_long
+        return nt.NtResumeProcess(wintypes.HANDLE(int(popen._handle))) == 0
+    except Exception:
+        return False
+
+
+def opreste_proces(pid, creat):
+    """TerminateProcess DOAR pe procesul cu acest pid SI aceasta ora a crearii (identitatea). True = oprit (sau deja iesit)."""
+    if os.name != "nt" or not isinstance(pid, int) or creat is None: return False
+    h = _k.OpenProcess(0x0001 | 0x1000 | 0x100000, False, pid)   # TERMINATE | QUERY_LIMITED | SYNCHRONIZE
+    if not h: return ctypes.get_last_error() == 87
+    try:
+        c, e, kk, u = wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME()
+        if not _k.GetProcessTimes(h, ctypes.byref(c), ctypes.byref(e), ctypes.byref(kk), ctypes.byref(u)): return False
+        if ((c.dwHighDateTime << 32) | c.dwLowDateTime) != creat: return True          # pid refolosit: procesul nostru nu mai exista
+        _k.TerminateProcess(h, 1)
+        return _k.WaitForSingleObject(h, 10000) == 0
+    finally:
+        _k.CloseHandle(h)
 
 
 def proces_stare(pid, creat):
@@ -585,8 +628,15 @@ class Executor:
     def acum(self):
         return self.acum_fn()
 
-    def _opreste_aici(self, punct):
-        if self.cfg.mod == "test" and punct in self.opriri: os._exit(9)
+    def _opreste_aici(self, punct, copil=None):
+        """Doar mod test: trecerea moare brusc (os._exit) in acest punct, ca un proces omorat. pid-ul copilului (daca exista) se scrie intr-un fisier
+        al testului, ca testul sa-l poata opri la final (in productie nu se apeleaza)."""
+        if self.cfg.mod != "test" or punct not in self.opriri: return
+        if copil is not None:
+            try:
+                with open(os.path.join(self.c.dosar, "test_copil_orfan.txt"), "w", encoding="utf-8") as f: f.write(f"{copil.pid} {creare_proces(copil.pid)}")
+            except OSError: pass
+        os._exit(9)
 
     def log(self, eveniment, **d):
         """Jurnalul lunar al executorului: DOAR coduri, id-uri, numere (niciodata textul mesajelor)."""
@@ -602,6 +652,7 @@ class Executor:
         """UPDATE cu CAS: conditiile (stare / executie) in WHERE; 0 randuri = conflict (nu se suprascrie). True = aplicat."""
         a = self.acum()
         campuri = dict(campuri); campuri["actualizat_la"] = iso(a)
+        if campuri.get("stare") == "incert": campuri["incert_vreodata"] = 1     # o lansare cu rezultat necunoscut ramane in istoria randului
         sets = ", ".join(f"{k} = ?" for k in campuri)
         with self.c.tx() as db:
             n = db.execute(f"UPDATE mesaje SET {sets} WHERE id = ? {cond}", tuple(campuri.values()) + (id_,) + tuple(parametri_cond)).rowcount
@@ -625,13 +676,15 @@ class Executor:
         if self.cfg.mod != "productie": e["WA_COADA_ACUM"] = iso(self.acum())   # uneltele false folosesc ora injectata
         return e
 
-    def _porneste(self, argv, out, err, termen_intern):
+    def _porneste(self, argv, out, err, termen_intern, suspendat=False):
         """Unealta ruleaza ca proces SEPARAT (nu intr-un job legat de executor): daca executorul moare, unealta isi termina treaba si isi elibereaza
-        singura lacatul tab-ului; iesirea ei ramane in fisierul .out, citit la reconciliere."""
+        singura lacatul tab-ului; iesirea ei ramane in fisierul .out, citit la reconciliere. suspendat=True (trimiterea): procesul e creat SUSPENDAT si
+        nu executa nimic pana la reia_proces(), pe care executorul il cheama DUPA ce a salvat pid-ul + ora crearii in coada."""
         fo, fe = open(out, "wb"), open(err, "wb")
+        fl = (NO_WINDOW | (CREATE_SUSPENDED if suspendat else 0)) if os.name == "nt" else 0
         try:
             return subprocess.Popen([self.cfg.python, "-I", "-X", "utf8"] + argv, stdin=subprocess.DEVNULL, stdout=fo, stderr=fe,
-                                    env=self._env_copil(termen_intern), creationflags=NO_WINDOW if os.name == "nt" else 0, close_fds=True)
+                                    env=self._env_copil(termen_intern), creationflags=fl, close_fds=True)
         finally:
             fo.close(); fe.close()
 
@@ -657,13 +710,23 @@ class Executor:
             elif r["pas"] == "verificare":     # citirea e fara efect: incertul ramane incert
                 self._upd(r["id"], {"stare": "incert", "pas": None, "executie_id": None, "termen_revendicare": None}, cond, par, "verificare_abandonata")
             else:                              # lansat: unealta poate inca rula / poate fi apasat Enter
-                # Unealta e "terminata" DOAR daca: (a) procesul ei (pid + ora crearii) e dovedit mort, sau (b) a trecut termenul ei intern + marja de la
-                # lansare: gardianul wa_lacat (WA_TERMEN_INTERN, numarat de la pornirea procesului) a oprit-o sigur. Fara pid salvat (executorul mort
-                # intre Popen si salvare) se asteapta (b): pana atunci randul NU se atinge (nicio verificare, nicio retrimitere in paralel cu ea).
-                st = proces_stare(r["copil_pid"], r["copil_creat"]) if r["copil_pid"] else "necunoscut"
+                # (1) Fara pid salvat: unealta a fost creata SUSPENDATA si nimeni n-a reluat-o (reluarea vine DOAR dupa salvarea pid-ului) -> n-a executat
+                #     nimic: inapoi in coada. (Un proces suspendat orfan poate ramane pana la repornire; nu ruleaza niciodata.)
+                if not r["copil_pid"]:
+                    if r["copil_iesire"]: self._sterge(r["copil_iesire"], r["copil_iesire"][:-4] + ".err", r["copil_iesire"][:-4] + ".txt")
+                    self._upd(r["id"], {"stare": "de_trimis", "pas": None, "executie_id": None, "termen_revendicare": None, "rezultat": "NELANSAT_EFECTIV"},
+                              cond, par, "lansare_fara_pid_nereluata"); continue
+                # (2) Cu pid: unealta e "terminata" doar dovedit moarta. Vie: se asteapta; peste lansare + termenul ei intern + marja e oprita
+                #     (TerminateProcess pe pid + ora crearii): wa_lacat numara WA_TERMEN_INTERN de la CREAREA procesului (_varsta), deci dupa termen
+                #     unealta nu mai poate trece de pas("enter"); oprirea doar deblocheaza randul (ex. proces ramas suspendat, nereluat).
+                st = proces_stare(r["copil_pid"], r["copil_creat"])
                 limita = (din_iso(r["lansat_la"]) if r["lansat_la"] else a) + datetime.timedelta(seconds=self.cfg.termen_trimitere_s + MARJA_COPIL_S)
-                if st == "viu" or (st != "mort" and a < limita):
+                if st != "mort" and a < limita:
                     self.log("copil_nedovedit_terminat", mesaj=r["id"], stare=st); continue
+                if st == "viu":
+                    oprit = opreste_proces(r["copil_pid"], r["copil_creat"])
+                    self.log("copil_oprit_dupa_termen", mesaj=r["id"], oprit=oprit)
+                    if not oprit: continue
                 iesire = self._citeste_out(r["copil_iesire"]) if r["copil_iesire"] else None
                 if iesire is not None and ultima_linie(iesire):
                     # unealta s-a terminat dupa moartea executorului: codul ei final (din fisier) decide, ca la o trecere normala
@@ -704,7 +767,10 @@ class Executor:
         return os.path.exists(os.path.join(self.c.dosar, "OPRIT"))
 
     def _fereastra_ok(self, a, expira_la):
-        """Unealta poate apasa Enter oricand pana la termenul ei intern (+60 s): TOATA fereastra trebuie sa fie zi (07-22) si inaintea expirarii."""
+        """Unealta poate apasa Enter oricand pana la termenul ei intern (+60 s): TOATA fereastra trebuie sa fie zi (07-22) si inaintea expirarii.
+        Termenul e numarat de wa_lacat de la CREAREA procesului (wa_lacat.ia: asteptarea si gardianul folosesc _varsta() = acum - ora crearii;
+        gardianul anuleaza sub mutex, iar pas("enter") verifica anularea): o unealta intarziata inainte de ia() nu poate apasa Enter dupa termen.
+        Procesul e creat suspendat si reluat imediat dupa salvarea pid-ului, deci crearea ~= lansarea."""
         fin = a + datetime.timedelta(seconds=self.cfg.termen_trimitere_s + 60)
         return not e_noapte(a) and not e_noapte(fin) and fin < din_iso(expira_la)
 
@@ -742,14 +808,29 @@ class Executor:
                 self._sterge(txt); continue
             self._opreste_aici("dupa_lansat")
             argv = [self.cfg.wa_send, "--phone", self.cfg.owner, "--msg-file", txt] + (["--dry-run"] if self.cfg.mod == "uscat" else [])
+            neplecat = {"stare": "de_trimis", "pas": None, "executie_id": None, "termen_revendicare": None, "copil_pid": None, "copil_creat": None}
             try:
-                p = self._porneste(argv, out, err, self.cfg.termen_trimitere_s)
+                p = self._porneste(argv, out, err, self.cfg.termen_trimitere_s, suspendat=True)
             except OSError as e:   # nu a pornit: nimic n-a putut pleca
-                self._upd(r["id"], {"stare": "de_trimis", "pas": None, "executie_id": None, "termen_revendicare": None, "rezultat": "NEPORNIT"},
-                          cond, par, "unealta_nepornita", eroare=type(e).__name__)
+                self._upd(r["id"], {**neplecat, "rezultat": "NEPORNIT"}, cond, par, "unealta_nepornita", eroare=type(e).__name__)
                 self._sterge(txt, out, err); return "NEPORNIT"
-            self._opreste_aici("dupa_popen_inainte_de_pid")
-            self._upd(r["id"], {"copil_pid": p.pid, "copil_creat": creare_proces(p.pid)}, cond, par)
+            # Ordinea (Jakarinos r2 P0): proces SUSPENDAT -> pid + ora crearii salvate -> abia apoi reluat. Fara pid salvat, procesul n-a executat nimic.
+            self._opreste_aici("dupa_popen_inainte_de_pid", p)
+            creat = creare_proces(p.pid)
+            if creat is None or not self._upd(r["id"], {"copil_pid": p.pid, "copil_creat": creat}, cond, par):
+                try: p.kill()
+                except OSError: pass
+                self._upd(r["id"], {**neplecat, "rezultat": "NEPORNIT"}, cond, par, "unealta_nepornita", eroare="pid")
+                self._sterge(txt, out, err); return "NEPORNIT"
+            self._opreste_aici("dupa_pid_inainte_de_reluare", p)
+            if not reia_proces(p):
+                try: p.kill(); p.wait(10)
+                except (OSError, subprocess.TimeoutExpired): pass
+                if proces_stare(p.pid, creat) == "mort":   # suspendat si oprit: nimic n-a rulat
+                    self._upd(r["id"], {**neplecat, "rezultat": "NERELUAT"}, cond, par, "unealta_nereluata")
+                    self._sterge(txt, out, err); return "NERELUAT"
+                self.log("unealta_nereluata_vie", mesaj=r["id"]); return "NERELUAT"   # ramane lansat: reconcilierea o rezolva
+            self._upd(r["id"], {"copil_reluat": 1}, cond, par)
             self._opreste_aici("dupa_pornire")
             try:
                 rc = p.wait(timeout=self.cfg.termen_trimitere_s + 120)
@@ -889,7 +970,7 @@ class Executor:
             self._noteaza_verificare(data, "0730", "ok", incercari); return "ok"
         self._noteaza_verificare(data, "0730", "problema", incercari)
         self.log("verificare_0730_problema", cod=token_cod(cod), lacat=problema_lacat is not None)
-        if rez == "ok":   # doar lacatul: acelasi anunt (aceeasi cheie) ca al paznicului, deci o singura data pe zi
+        if problema_lacat is not None and rez in ("ok", "tab"):   # lacatul (si tab-ul ocupat de el): acelasi anunt / cheie ca paznicul
             self._mail_lacat(data, problema_lacat)
         else:
             self._mail(data, "tab_0730", "WhatsApp-ul asistentului nu e gata",
@@ -985,7 +1066,8 @@ class Executor:
             r = db.execute("SELECT * FROM mesaje WHERE cheie = ?", (_cheie(data, "rezumat", self.cfg.owner, ""),)).fetchone()
             st = r["stare"] if r else "lipsa"
             if st == "trimis" and r["simulat"] == 0: decizie = "ok"
-            elif st in ("in_curs", "incert"): decizie = "necunoscut"
+            # o lansare anterioara cu rezultat necunoscut (incert_vreodata; ex. readus in de_trimis pentru retrimitere) = poate a plecat deja
+            elif st in ("in_curs", "incert") or (r is not None and r["incert_vreodata"] == 1): decizie = "necunoscut"
             else: decizie = "rezerva"
             db.execute("INSERT INTO verificari(data, tip, stare, incercari, la) VALUES (?, '0815', ?, 1, ?)", (data, decizie, iso(a)))
             if decizie == "rezerva":
@@ -1034,7 +1116,7 @@ def ruleaza(cfg, acum_fn=acum_real, opriri=None):
     with lacat_executor(cfg.dosar) as ok:
         if not ok: return {"rezultat": "OCUPAT"}
         if e_noapte(acum_fn()): return {"rezultat": "NOAPTE"}
-        coada = Coada(cfg.dosar)
+        coada = Coada(cfg.dosar, FEL_COADA[cfg.mod])
         try:
             return Executor(cfg, coada, acum_fn, opriri).trecere()
         finally:
@@ -1098,8 +1180,13 @@ def main(argv=None):
     if a.cmd == "arhiveaza":
         src = os.path.join(a.dosar, "coada.sqlite")
         if not os.path.isfile(src) or os.path.exists(a.tinta): return _iesire({"ok": False, "cod": "ARHIVA_REFUZ", "detalii": "sursa lipsa sau tinta exista"}, 1)
-        s = sqlite3.connect(src, timeout=60); d = sqlite3.connect(a.tinta)
-        try: s.backup(d)
+        if not os.path.exists(os.path.join(a.dosar, "OPRIT")): return _iesire({"ok": False, "cod": "ARHIVA_FARA_OPRIT", "detalii": "pune intai OPRIT"}, 1)
+        s = sqlite3.connect(src, timeout=60, isolation_level=None); d = sqlite3.connect(a.tinta)
+        try:
+            # bariera: lacatul de scriere luat si eliberat DUPA ce OPRIT exista -> orice scriere in curs s-a terminat inainte, iar orice scriere ulterioara
+            # vede OPRIT sub acelasi lacat (_insereaza) si e refuzata; deci copia de mai jos contine tot ce a intrat vreodata in coada
+            s.execute("BEGIN IMMEDIATE"); s.execute("COMMIT")
+            s.backup(d)
         finally: d.close(); s.close()
         return _iesire({"ok": True, "tinta": a.tinta}, 0)
     if getattr(a, "dosar", None):
@@ -1118,12 +1205,15 @@ def main(argv=None):
             except ValueError: return _iesire({"ok": False, "cod": "ACUM_INVALID"}, 2)
             acum_fn = lambda: fix
         opriri = set(x for x in os.environ.get("WA_COADA_TEST_OPRIRE", "").split(",") if x) if cfg.mod == "test" else set()
-        return _iesire({"ok": True, **ruleaza(cfg, acum_fn, opriri)}, 0)
+        try: return _iesire({"ok": True, **ruleaza(cfg, acum_fn, opriri)}, 0)
+        except EroareConfig as e: return _iesire({"ok": False, "cod": "CONFIGURARE", "detalii": str(e)}, 2)
     if a.cmd == "proba":
         lipsa = [k for k in ("python", "wa_send", "wa_citeste", "sonda") if getattr(cfg, k) and not os.path.isfile(getattr(cfg, k))]
-        c = Coada(cfg.dosar); c.inchide()
+        try: c = Coada(cfg.dosar, FEL_COADA[cfg.mod]); c.inchide()
+        except EroareConfig as e: return _iesire({"ok": False, "cod": "CONFIGURARE", "detalii": str(e)}, 2)
         return _iesire({"ok": not lipsa, "mod": cfg.mod, "lipsa": lipsa, "noapte_acum": e_noapte(acum_real()), "dosar": cfg.dosar}, 0 if not lipsa else 1)
-    c = Coada(cfg.dosar)
+    try: c = Coada(cfg.dosar, FEL_COADA.get(getattr(cfg, "mod", None)))
+    except EroareConfig as e: return _iesire({"ok": False, "cod": "CONFIGURARE", "detalii": str(e)}, 2)
     try:
         if a.cmd == "adauga":
             try:

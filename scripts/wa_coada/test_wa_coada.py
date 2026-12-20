@@ -280,7 +280,8 @@ class TestExecutor(Baza):
         p = cli("stare", "--cod", "#D2112")
         self.assertEqual([e["eveniment"] for e in json.loads(p.stdout)["jurnal"]], ["adaugat", "revendicat", "lansat", "trimis"])
         self.assertEqual(self.apeluri("send")[0]["text"], "#D2112 Rezumat CLI\n1) unu")   # CRLF normalizat, albul final scos, rescris ca wa_send
-        arh = os.path.join(self.d, "arhiva.sqlite")                                  # arhiva coerenta + citirea ei fara configurare
+        arh = os.path.join(self.d, "arhiva.sqlite")                                  # arhiva coerenta (dupa OPRIT) + citirea ei fara configurare
+        open(os.path.join(self.cfg.dosar, "OPRIT"), "w").close()
         p = subprocess.run([sys.executable, "-X", "utf8", os.path.join(AICI, "wa_coada.py"), "arhiveaza", "--dosar", self.cfg.dosar, "--tinta", arh],
                            capture_output=True, timeout=60)
         self.assertEqual(p.returncode, 0, p.stdout)
@@ -490,24 +491,45 @@ class TestExecutor(Baza):
         row = self.rand(a["id"]); self.assertEqual((row["stare"], row["rezultat"]), ("trimis", "SENT_OK"))
         self.assertEqual(len(self.apeluri("send")), 1); self.assertEqual(self.apeluri("citeste"), [])
 
+    def orfan(self):
+        """Procesul lasat de un executor omorat intr-un punct de test (pid + ora crearii); oprit la sfarsitul testului."""
+        p = os.path.join(self.cfg.dosar, "test_copil_orfan.txt")
+        pid, creat = citeste_b(p).decode().split()
+        pid, creat = int(pid), int(creat)
+        self.addCleanup(W.opreste_proces, pid, creat)
+        return pid, creat
+
     def test_executor_mort_intre_pornire_si_pid(self):
-        """Jakarinos r1 P0: executorul moare DUPA Popen, INAINTE de salvarea pid-ului. Unealta orfana poate inca apasa Enter: randul NU se atinge
-        (nicio verificare, nicio retrimitere) pana la lansare + termenul intern al uneltei + marja; apoi decide codul ei din fisier."""
-        self.config(retrimitere_automata=True)
-        self.conv_adauga("2026-12-21 07:40", "Owner Test", "vechi")
+        """Jakarinos r1/r2 P0: executorul moare DUPA Popen, INAINTE de salvarea pid-ului. Unealta e creata SUSPENDATA si reluata doar dupa salvarea
+        pid-ului, deci n-a executat nimic: randul revine in coada si pleaca O data (de la urmatoarea trecere); orfanul suspendat nu ruleaza niciodata."""
         a = self.adauga()
-        self.scenariu("send", [{"cod": "SENT_OK", "rc": 0, "enter": True, "dormi": 4}])
         p = self.ruleaza_proces("2026-12-21 08:06", "dupa_popen_inainte_de_pid")
         self.assertEqual(p.returncode, 9)
+        pid, creat = self.orfan()
         row = self.rand(a["id"]); self.assertEqual((row["stare"], row["pas"], row["copil_pid"]), ("in_curs", "lansat", None))
-        self.ruleaza("2026-12-21 08:07")                                             # unealta poate fi inca vie: nimic atins
-        self.assertEqual(self.rand(a["id"])["stare"], "in_curs")
-        self.asteapta_mort(self.asteapta_apel())
-        self.ruleaza("2026-12-21 08:11")                                             # 08:06 + 30 s + 300 s nu a trecut: tot nimic (pid necunoscut)
-        self.assertEqual(self.rand(a["id"])["stare"], "in_curs"); self.assertEqual(self.apeluri("citeste"), [])
-        self.ruleaza("2026-12-21 08:12")                                             # dupa limita: codul din fisier
-        self.assertEqual((self.rand(a["id"])["stare"], self.rand(a["id"])["rezultat"]), ("trimis", "SENT_OK"))
-        self.assertEqual(len(self.apeluri("send")), 1)
+        time.sleep(1.5)
+        self.assertEqual(self.apeluri("send"), [])                                   # suspendat: unealta n-a rulat nicio linie
+        self.assertEqual(W.proces_stare(pid, creat), "viu")
+        self.ruleaza("2026-12-21 08:07")
+        row = self.rand(a["id"]); self.assertEqual((row["stare"], row["rezultat"]), ("trimis", "SENT_OK"))
+        time.sleep(1.0)
+        self.assertEqual(len(self.apeluri("send")), 1)                               # doar trimiterea noua; orfanul tot suspendat
+
+    def test_executor_mort_dupa_pid_inainte_de_reluare(self):
+        """pid salvat, procesul suspendat nereluat (executor mort intre salvare si reluare): randul nu se atinge pana la lansare + termen + marja,
+        apoi procesul e OPRIT (pid + ora crearii) si randul devine incert (nu se stie ca nu fusese reluat); fara retrimitere implicita."""
+        self.conv_adauga("2026-12-21 07:40", "Owner Test", "vechi")
+        a = self.adauga()
+        p = self.ruleaza_proces("2026-12-21 08:06", "dupa_pid_inainte_de_reluare")
+        self.assertEqual(p.returncode, 9)
+        pid, creat = self.orfan()
+        self.assertEqual(self.rand(a["id"])["copil_pid"], pid)
+        self.ruleaza("2026-12-21 08:11")                                             # 08:06 + 30 s + 300 s = 08:11:30: inca nimic
+        self.assertEqual(self.rand(a["id"])["stare"], "in_curs"); self.assertEqual(W.proces_stare(pid, creat), "viu")
+        self.ruleaza("2026-12-21 08:12")
+        self.assertEqual(W.proces_stare(pid, creat), "mort")                         # oprit dupa termen
+        row = self.rand(a["id"]); self.assertEqual((row["stare"], row["incert_vreodata"]), ("incert", 1))
+        self.assertEqual(self.apeluri("send"), [])
 
     def test_fereastra_uneltei_noapte_si_expirare(self):
         """Jakarinos r1 P0: unealta poate apasa Enter pana la termenul ei intern: lansarea cere ca TOATA fereastra sa fie zi si inaintea expirarii."""
@@ -535,7 +557,41 @@ class TestExecutor(Baza):
     def test_uscat_si_productie_cozi_separate(self):
         with self.assertRaises(W.EroareConfig): self.config(mod="uscat")             # dosarul "coada" nu e de proba
         with self.assertRaises(W.EroareConfig): self.config(mod="productie", dosar_coada=os.path.join(self.d, "coada_proba"))
-        self.uscat()
+        # felul e si in BAZA (Jakarinos r2 P1): o junctiune cu "proba" in nume spre coada de productie e refuzata la deschidere
+        self.config(mod="productie", wa_send=os.path.join(self.fals, "fals_wa_send.py"))
+        prod = self.cfg.dosar; W.Coada(prod, "productie").inchide()
+        alias = os.path.join(self.d, "alias_proba")
+        r = subprocess.run(["cmd", "/c", "mklink", "/J", alias, prod], capture_output=True)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.addCleanup(lambda: os.path.isdir(alias) and os.rmdir(alias))
+        self.config(mod="uscat", dosar_coada=alias)
+        self.assertEqual(self.ruleaza_cli_cod("2026-12-21 08:06"), "CONFIGURARE")
+        with self.assertRaises(W.EroareConfig): W.Coada(alias, "proba")
+
+    def ruleaza_cli_cod(self, local):
+        p = subprocess.run([sys.executable, "-X", "utf8", os.path.join(AICI, "wa_coada.py"), "ruleaza", "--config", self.cale_cfg, "--acum",
+                            W.iso(T(local))], capture_output=True, timeout=60)
+        return json.loads(p.stdout).get("cod")
+
+    def test_oprit_verificat_sub_lacat_si_arhiva(self):
+        """Jakarinos r2 P1: OPRIT se verifica SUB lacatul de scriere (o adaugare validata inainte de OPRIT e refuzata la inserare); arhiveaza cere
+        OPRIT si ia lacatul ca bariera."""
+        c = W.Coada(self.cfg.dosar)
+        try:
+            v = W._valideaza(self.cfg, "mesaj", "2026-12-21", "x", None, None, "", None, T("2026-12-21 06:00"))
+            arh = os.path.join(self.d, "a.sqlite")
+            p = subprocess.run([sys.executable, "-X", "utf8", os.path.join(AICI, "wa_coada.py"), "arhiveaza", "--dosar", self.cfg.dosar, "--tinta", arh],
+                               capture_output=True, timeout=60)
+            self.assertEqual(json.loads(p.stdout)["cod"], "ARHIVA_FARA_OPRIT")
+            open(os.path.join(self.cfg.dosar, "OPRIT"), "w").close()                 # OPRIT apare intre validare si inserare
+            with self.assertRaises(W.Refuz) as e:
+                with c.tx() as db: W._insereaza(c, db, v, "test")
+            self.assertEqual(e.exception.cod, "REFUZ_OPRIT")
+        finally:
+            c.inchide()
+        p = subprocess.run([sys.executable, "-X", "utf8", os.path.join(AICI, "wa_coada.py"), "arhiveaza", "--dosar", self.cfg.dosar, "--tinta", arh],
+                           capture_output=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stdout); self.assertEqual(self.randuri(), [])
 
     def test_token_refuz_noapte(self):
         self.assertEqual(W.clasifica_trimitere("REFUZ_NOAPTE: intre 22:00 si 07:00 nu se trimit mesaje", 3, False), ("tab", True))
@@ -562,17 +618,23 @@ class TestExecutor(Baza):
                  "prima_lansare=? WHERE id=?", (termen, mort.pid, lansat, lansat, b["id"]))
         self.sql("UPDATE mesaje SET stare='in_curs', pas='verificare', executie_id='vechi', termen_revendicare=?, exec_pid=?, exec_creat=1, "
                  "prima_lansare=?, rezultat='SENT_PENDING' WHERE id=?", (termen, mort.pid, lansat, c["id"]))
+        d = self.adauga(tip="mesaj", text="d", id_programare="d")                    # lansat CU pid (unealta moarta), fara rezultat
+        self.sql("UPDATE mesaje SET stare='in_curs', pas='lansat', executie_id='vechi', termen_revendicare=?, exec_pid=?, exec_creat=1, lansat_la=?, "
+                 "prima_lansare=?, copil_pid=?, copil_creat=1, copil_reluat=1 WHERE id=?", (termen, mort.pid, lansat, lansat, mort.pid, d["id"]))
         self.conv_adauga("2026-12-21 07:00", "Owner Test", "vechi")
         self.conv_adauga("2026-12-21 08:00", PROPRIU, self.rand(c["id"])["text"])
         self.ruleaza("2026-12-21 08:20")
         self.assertEqual(self.rand(a["id"])["stare"], "trimis")                      # revendicat, nelansat: trimis acum
-        rb = self.rand(b["id"])                                                      # lansat fara rezultat -> incert -> absent -> fara retrimitere
-        self.assertEqual((rb["stare"], rb["retrimis"], rb["rezultat"]), ("incert", 0, "ABSENT_FARA_RETRIMITERE_AUTOMATA"))
-        self.assertEqual([x for x in self.apeluri("send") if x["text"].startswith(rb["cod"] + " ")], [])
+        rb = self.rand(b["id"])                                                      # lansat FARA pid = creat suspendat, nereluat: trimis acum, o data
+        self.assertEqual((rb["stare"], rb["incert_vreodata"]), ("trimis", 0))
+        self.assertEqual(len([x for x in self.apeluri("send") if x["text"].startswith(rb["cod"] + " ")]), 1)
         self.assertEqual(self.rand(c["id"])["stare"], "trimis")                      # verificarea reluata: gasit
+        rd = self.rand(d["id"])                                                      # lansat cu pid, fara rezultat -> incert -> absent -> fara retrimitere
+        self.assertEqual((rd["stare"], rd["retrimis"], rd["rezultat"]), ("incert", 0, "ABSENT_FARA_RETRIMITERE_AUTOMATA"))
+        self.assertEqual([x for x in self.apeluri("send") if x["text"].startswith(rd["cod"] + " ")], [])
         db = sqlite3.connect(os.path.join(self.cfg.dosar, "coada.sqlite"))
-        ev = [x[0] for x in db.execute("SELECT eveniment FROM jurnal WHERE mesaj_id = ?", (b["id"],))]; db.close()
-        self.assertIn("lansat_fara_rezultat", ev)                                    # lansat fara rezultat = incert (nu de_trimis)
+        ev = lambda i: [x[0] for x in db.execute("SELECT eveniment FROM jurnal WHERE mesaj_id = ?", (i,))]
+        self.assertIn("lansare_fara_pid_nereluata", ev(b["id"])); self.assertIn("lansat_fara_rezultat", ev(d["id"])); db.close()
 
     def test_un_singur_executor_si_oprit(self):
         import msvcrt
@@ -649,6 +711,30 @@ class TestVerificariPaznic(Baza):
         self.assertEqual(len(texte), 4)
         self.assertFalse(self.adauga(data="2026-12-22", acum="2026-12-22 06:00")["existent"])   # rezumatul altei zile: permis
 
+    def test_0815_rezumat_readus_dupa_incert_nu_e_declarat_neplecat(self):
+        """Jakarinos r2 P1: un rezumat incert, readus in de_trimis pentru retrimitere, poate sa fi plecat deja: la 08:15 = stare necunoscuta (mail),
+        nu rezerva "nu a plecat"."""
+        self.config(verificare_0815=True, retrimitere_automata=True)
+        self.conv_adauga("2026-12-21 07:40", "Owner Test", "vechi")
+        a = self.adauga(ora_tinta="2026-12-21 08:00")
+        self.scenariu("send", [{"fara_cod": True, "rc": 1}] + [{"cod": "ABORT_TAB_OCUPAT (x)", "rc": 4}] * 3)
+        self.ruleaza("2026-12-21 08:00"); self.ruleaza("2026-12-21 08:05"); self.ruleaza("2026-12-21 08:10")
+        row = self.rand(a["id"]); self.assertEqual((row["stare"], row["retrimis"], row["incert_vreodata"]), ("de_trimis", 1, 1))
+        self.assertEqual(self.ruleaza("2026-12-21 08:15")["verificare_0815"], "necunoscut")
+        self.assertIn("2026-12-21_rezumat_necunoscut.json", self.mailuri())
+        self.assertFalse(any(W.TEXT_REZUMAT_NEPLECAT in x["text"] for x in self.apeluri("send")))
+        self.assertEqual(self.rand(a["id"])["stare"], "de_trimis")                   # retrimiterea ramane posibila, marcata (retrimis)
+
+    def test_0815_rezumat_in_curs_e_necunoscut(self):
+        """Rezumatul tinut de o trecere inca vie (in_curs, revendicare neexpirata) la 08:15: poate pleca chiar acum -> necunoscut, fara rezerva."""
+        self.config(verificare_0815=True)
+        a = self.adauga(ora_tinta="2026-12-21 08:00")
+        self.sql("UPDATE mesaje SET stare='in_curs', pas='lansat', executie_id='alta', termen_revendicare=?, exec_pid=?, exec_creat=?, lansat_la=?, "
+                 "prima_lansare=? WHERE id=?", (W.iso(T("2026-12-21 09:00")), os.getpid(), W.creare_proces(os.getpid()), W.iso(T("2026-12-21 08:14")),
+                                                W.iso(T("2026-12-21 08:14")), a["id"]))
+        self.assertEqual(self.ruleaza("2026-12-21 08:15")["verificare_0815"], "necunoscut")
+        self.assertEqual(self.apeluri("send"), []); self.assertIn("2026-12-21_rezumat_necunoscut.json", self.mailuri())
+
     def test_0815_rezumat_pus_dupa_rezerva_refuzat(self):
         self.config(verificare_0815=True)
         self.ruleaza("2026-12-21 08:15")                                             # rezumatul lipsea: rezerva
@@ -718,6 +804,16 @@ class TestVerificariPaznic(Baza):
         self.ruleaza("2026-12-21 08:05"); self.ruleaza("2026-12-21 08:10")
         self.assertEqual(self.mailuri(), ["2026-12-21_lacat_tab.json"])
         self.assertEqual(citeste_b(lac), octeti)                            # lacatul neatins
+
+    def test_0730_lacat_mort_si_tab_ocupat_un_singur_anunt(self):
+        lac = os.path.join(self.d, "wa_tab_asistent.lock")
+        mort = subprocess.Popen([sys.executable, "-X", "utf8", "-c", "pass"]); mort.wait()
+        scrie_b(lac, json.dumps({"pid": mort.pid, "la": W.iso(T("2026-12-21 07:00")), "unealta": "wa_send", "proc_creat": 1}).encode())
+        self.config(verificare_0730=True, lacat_tab=lac)
+        self.scenariu("sonda", [{"cod": "ABORT_TAB_OCUPAT (x)", "rc": 4}] * 4)
+        for ora in ("07:30", "07:35", "07:40", "07:45", "07:50"):
+            self.ruleaza("2026-12-21 " + ora)
+        self.assertEqual(self.mailuri(), ["2026-12-21_lacat_tab.json"])               # nu si tab_0730 pentru aceeasi cauza
 
     def test_lacat_viu_proaspat_nu_e_problema(self):
         lac = os.path.join(self.d, "wa_tab_asistent.lock")
