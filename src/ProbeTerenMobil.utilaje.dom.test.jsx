@@ -46,16 +46,17 @@ function clientFals({ utilaje, amana = () => false }) {
   }
   const st = { citiri: [], cereri: [] }
   const from = tabel => {
-    const f = { cols: '*', eq: [], gt: null, lim: null, unul: false, in: [], is: [], ord: null }
+    const f = { cols: '*', eq: [], gt: null, gtCol: null, lim: null, unul: false, in: [], is: [], ord: null }
     const calc = () => {
       if (tabel === 'logistica_active') {
-        const lipsa = f.cols.split(',').map(c => c.trim()).find(c => c && !COLOANE_REALE.has(c))
+        // coloanele din select, din filtrul gt si din order trebuie sa existe in tabel (altfel serverul raspunde 42703)
+        const lipsa = [...f.cols.split(',').map(c => c.trim()), f.gtCol, f.ord?.[0]].find(c => c && !COLOANE_REALE.has(c))
         if (lipsa) return { data: null, error: { code: '42703', message: `column logistica_active.${lipsa} does not exist` } }
         // plasa testului: o paginare gresita (ex. ordine descrescatoare) nu se mai termina; peste 10 pagini = eroare vizibila, rapid
         if (st.citiri.filter(c => c.tabel === 'logistica_active').length > 10) return { data: null, error: { code: 'TEST', message: 'prea multe pagini' } }
       }
       let r = (T[tabel] || []).filter(x => f.eq.every(([c, v]) => String(x[c]) === String(v)) && f.in.every(([c, v]) => v.includes(x[c]))
-        && f.is.every(([c, v]) => x[c] === v) && (f.gt == null || x.id > f.gt))
+        && f.is.every(([c, v]) => x[c] === v) && (f.gt == null || x[f.gtCol] > f.gt))
       // ordinea CERUTA (ca serverul): coloana + directia din .order(); fara .order() = ordinea de stocare
       if (f.ord) {
         const [c, asc] = f.ord, cmp = (a, b) => (a[c] == null) - (b[c] == null) || (a[c] < b[c] ? -1 : a[c] > b[c] ? 1 : 0)
@@ -65,11 +66,11 @@ function clientFals({ utilaje, amana = () => false }) {
       return { data: f.unul ? r[0] || null : r, error: null }
     }
     const q = {
-      select: c => { f.cols = c; return q }, order: (c, o) => { f.ord = [c, o?.ascending !== false]; return q }, limit: n => { f.lim = n; return q }, gt: (_c, v) => { f.gt = v; return q },
+      select: c => { f.cols = c; return q }, order: (c, o) => { f.ord = [c, o?.ascending !== false]; return q }, limit: n => { f.lim = n; return q }, gt: (c, v) => { f.gtCol = c; f.gt = v; return q },
       eq: (c, v) => { f.eq.push([c, v]); return q }, in: (c, v) => { f.in.push([c, v]); return q }, is: (c, v) => { f.is.push([c, v]); return q },
       single: () => { f.unul = true; return q },
       then: (res, rej) => {
-        st.citiri.push({ tabel, cols: f.cols, gt: f.gt, lim: f.lim, ord: f.ord })
+        st.citiri.push({ tabel, cols: f.cols, gt: f.gt, gtCol: f.gtCol, lim: f.lim, ord: f.ord })
         if (amana(tabel, f)) { const snap = calc(); let r; const p = new Promise(x => { r = x }); st.cereri.push({ tabel, gt: f.gt, res: r }); return p.then(() => snap).then(res, rej) }
         return Promise.resolve(calc()).then(res, rej)
       },
@@ -147,6 +148,7 @@ dom(numeDom('Probe presiune /m: utilajele din coloanele reale ale logistica_acti
     const pagini = fc.st.citiri.filter(c => c.tabel === 'logistica_active')
     expect(pagini.map(c => c.gt)).toEqual([null, 1000, 1200])     // a treia pagina e goala => stop
     expect(pagini.map(c => c.ord)).toEqual([['id', true], ['id', true], ['id', true]])   // keyset = id CRESCATOR pe fiecare pagina
+    expect(pagini.map(c => c.gtCol)).toEqual([null, 'id', 'id'])                         // ... si filtrul de continuare tot pe id
     await u.alege(u.d.querySelector('select'), '1')                // lucrarea
     await u.apasa(u.buton('Continua'))                            // un singur tronson => direct la alegerea probei
     await u.apasa(u.buton('Continua #9'))                         // proba in executie
