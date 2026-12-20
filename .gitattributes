@@ -228,3 +228,4 @@ scripts/portal/erp_amprente.mjs text eol=lf
 src/portal/portalCaleaErp.test.js text eol=lf
 src/appMobilPortalErp.dom.test.jsx text eol=lf
 docs/portal_angajat/CALEA_ERP_RAPORT.md text eol=lf
+scripts/wa_coada/* text eol=lf
