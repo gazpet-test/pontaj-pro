@@ -28,7 +28,9 @@ import UscareMobil from './UscareMobil.jsx'
 import { arataButonUscare } from './uscareMobilLogica.js'
 // Portalul angajatului (F1b, migrarea 20270305a): un cont „teren” (rolul din JWT) vede DOAR Concediu și Observații, fără nicio citire
 // de tabele; un manager de proiect aprobator vede butonul „Concedii de aprobat” (fără drept nou: serverul spune dacă e aprobator)
-import PortalAngajat from './portal/PortalAngajat.jsx'
+// F1d: datele portalului cer sesiunea de 15 minute pornită cu PIN-ul (F1c) => un cont teren ajuns aici cu o sesiune ERP primește ecranul
+// de intrare al portalului (nume + PIN, clientul portalului cu sesiunea doar în memorie), nu datele direct
+import PortalPagina from './portal/PortalPagina.jsx'
 import { esteContTeren } from './portal/portalLogica.js'
 import ConcediiDeAprobat from './ConcediiDeAprobat.jsx'
 
@@ -113,7 +115,7 @@ export default function AppMobilManageri() {
 
   if (loading) return <Shell><div style={{ color: G.dim, textAlign: 'center', padding: 60 }}>Se încarcă…</div></Shell>
 
-  if (teren) return <Shell><PortalAngajat client={supabase} uid={teren.uid} onIesire={() => supabase.auth.signOut()} /></Shell>
+  if (teren) return <PortalPagina />
   if (view === 'concedii_mp' && aprobatorMp) return <Shell><ConcediiDeAprobat client={supabase} mobil onBack={() => setView('launcher')} /></Shell>
   if (view === 'raport') return <RaportZilnic profile={profile} sites={sites} onBack={() => setView('launcher')} />
   if (view === 'probe' && probeWrite) return <ProbeTerenMobil profile={profile} onBack={() => setView('launcher')} />

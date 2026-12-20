@@ -863,7 +863,8 @@ describe('static: ecranele angajatului', () => {
     const ef = cod.slice(cod.indexOf('useEffect(() => {'), i)
     expect(ef).not.toMatch(/\.from\(|\.rpc\(/)
     expect(cod.slice(i, i + 200)).toMatch(/return \}/)
-    expect(cod).toMatch(/if \(teren\) return <Shell><PortalAngajat /)
+    // F1d: contul teren primește ecranul de intrare al portalului (PIN + sesiunea de 15 min), care abia apoi arată PortalAngajat
+    expect(cod).toMatch(/if \(teren\) return <PortalPagina \/>/)
   })
 })
 
