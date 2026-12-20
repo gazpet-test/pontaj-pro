@@ -215,3 +215,7 @@ supabase/migrations/20270306a_logistica_km_ore_bord.sql text eol=lf
 supabase/revenire/20270306a_logistica_km_ore_bord_ROLLBACK.sql text eol=lf
 supabase/tests/20270306a_* text eol=lf
 scripts/pglite/test_logistica_km_ore_bord_local.mjs text eol=lf
+supabase/migrations/20270306c_logistica_evogps_legare.sql text eol=lf
+supabase/revenire/20270306c_logistica_evogps_legare_ROLLBACK.sql text eol=lf
+supabase/tests/20270306c_* text eol=lf
+scripts/pglite/test_logistica_evogps_legare_local.mjs text eol=lf
