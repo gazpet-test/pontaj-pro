@@ -7694,7 +7694,7 @@ function TransporturiPage({ canDelete, active, sites, profile, accessLevel, show
             <div style={{fontSize:32, marginBottom:8}}>🔍</div>
             <div style={{fontSize:14, fontWeight:700, color:G.text, marginBottom:4}}>Nimic găsit pentru „{cautare.trim()}” în perioada aleasă</div>
             <div style={{fontSize:12}}>
-              Căutarea se face doar în transporturile din perioada{statusFilter !== 'Toate' ? ' și statusul' : ''} selectat{statusFilter !== 'Toate' ? 'e' : 'ă'}.
+              Căutarea se face în lista afișată: transporturile din perioada aleasă, plus cele încă deschise (planificate mai devreme sau fără dată){statusFilter !== 'Toate' ? ', după statusul selectat' : ''}.
               {perioadaFilter !== 'tot' && <> Pune perioada pe <strong style={{color:G.logistica}}>Toate</strong> ca să cauți în tot istoricul.</>}
               {' '}<button onClick={() => setCautare('')} style={{border:'none', background:'transparent', color:G.logistica, cursor:'pointer', fontSize:12, textDecoration:'underline', padding:0}}>Golește căutarea</button>
             </div>
