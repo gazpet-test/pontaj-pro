@@ -95,40 +95,42 @@ function Test-JsonVerifica($Linii, $Cod, $Cfg) {
   @{ stare = $calc; rele = @($ob | Where-Object { $_.stare -ne 'OK' } | ForEach-Object { '{0}={1}' -f $_.id, $_.stare }) }
 }
 
-# r3 (Jakarinos r2 P1): oprirea SIGURA a pornirii noi inainte de o revenire. Stergerea unei sarcini nu opreste instanta care ruleaza:
-#   1. sarcinile noi (daca exista) se DEZACTIVEAZA (nicio declansare noua);
-#   2. o instanta in curs a sarcinii "Pornire server" se opreste (Stop-ScheduledTask), apoi orice proces care ruleaza porneste_tot.ps1
-#      din dosarul instalat (si cel pornit de mana din scurtatura) se opreste;
-#   3. dovada: mutexul lui porneste_tot (Local\GazpetPornesteTot) e LIBER si niciun proces nu mai are porneste_tot.ps1 in linia de comanda.
-# Intoarce $true doar cu dovada; $false = nu se poate confirma (apelantul NU reactiveaza lansatorii vechi si NU redenumeste dosarul).
-function Test-PornesteTotOprit {
-  $proc = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.CommandLine -and $_.CommandLine -like '*\Gazpet\Pornire\porneste_tot.ps1*' })
-  if ($proc.Count) { return $false }
-  $m = $null
-  try { $m = [Threading.Mutex]::OpenExisting('Local\GazpetPornesteTot') } catch [Threading.WaitHandleCannotBeOpenedException] { return $true }
-  try {
-    $liber = $false
-    try { $liber = $m.WaitOne(0) } catch [Threading.AbandonedMutexException] { $liber = $true }
-    if ($liber) { $m.ReleaseMutex() }
-    return $liber
-  } finally { $m.Dispose() }
-}
-function Stop-PornireNoua([int]$AsteaptaS = 60) {
+# r3 / r4 (Jakarinos r2 P1, r3 P1): oprirea SIGURA a pornirii noi inainte de o revenire, cu BARIERA tinuta pe toata revenirea.
+# Stergerea unei sarcini nu opreste instanta care ruleaza, iar o verificare de moment lasa o fereastra (ex. un clic pe scurtatura).
+# Bariera = mutexul propriu al lui porneste_tot (Local\GazpetPornesteTot): porneste_tot.ps1 il cere la start cu WaitOne(0) si, daca e
+# ocupat, iese imediat ("alta instanta porneste_tot ruleaza - ies"), deci cat il tine revenirea NICIUN porneste_tot nu poate lucra
+# (din sarcina, din scurtatura sau de mana). Pasii:
+#   1. sarcinile noi (daca exista) se DEZACTIVEAZA (nicio declansare noua); o instanta in curs se opreste (Stop-ScheduledTask);
+#   2. procesele care ruleaza ...\Gazpet\Pornire\porneste_tot.ps1 se opresc;
+#   3. bariera se ia (WaitOne(0); mutex abandonat de un proces oprit = luat) si se verifica sub ea ca nu mai e niciun proces.
+# Intoarce mutexul TINUT (apelantul il elibereaza cu Exit-BarieraPornire in finally, dupa ultima schimbare) sau $null = fara dovada
+# (apelantul NU reactiveaza lansatorii / scurtaturile vechi si NU redenumeste dosarul). Mutexul e legat de firul curent (un singur fir).
+function Get-ProceseNoua { @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.CommandLine -and $_.CommandLine -like '*\Gazpet\Pornire\porneste_tot.ps1*' -and $_.ProcessId -ne $PID }) }
+function Enter-BarieraPornire([int]$AsteaptaS = 60) {
   foreach ($n in @($SarcinaBlocare, $SarcinaPornire)) {
     $t = Get-SarcinaRadacina $n
     if ($t -and [string]$t.State -ne 'Disabled') { [void](Disable-ScheduledTask -TaskPath '\' -TaskName $n); J "  sarcina '$n' dezactivata (nicio declansare noua)" }
   }
   $t = Get-SarcinaRadacina $SarcinaPornire
   if ($t -and [string]$t.State -eq 'Running') { Stop-ScheduledTask -TaskPath '\' -TaskName $SarcinaPornire; J "  instanta in curs a '$SarcinaPornire' oprita (Stop-ScheduledTask)" }
+  $mx = New-Object Threading.Mutex($false, 'Local\GazpetPornesteTot')
   $pana = (Get-Date).AddSeconds($AsteaptaS)
   do {
-    $proc = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.CommandLine -and $_.CommandLine -like '*\Gazpet\Pornire\porneste_tot.ps1*' -and $_.ProcessId -ne $PID })
-    foreach ($p in $proc) { try { Stop-Process -Id $p.ProcessId -Force -ErrorAction Stop; J "  proces porneste_tot oprit (pid $($p.ProcessId))" } catch { J "  nu pot opri pid $($p.ProcessId): $($_.Exception.Message)" } }
-    if (Test-PornesteTotOprit) { J '  porneste_tot: nicio instanta (mutex liber, niciun proces)'; return $true }
+    foreach ($p in (Get-ProceseNoua)) { try { Stop-Process -Id $p.ProcessId -Force -ErrorAction Stop; J "  proces porneste_tot oprit (pid $($p.ProcessId))" } catch { J "  nu pot opri pid $($p.ProcessId): $($_.Exception.Message)" } }
+    $am = $false
+    try { $am = $mx.WaitOne(0) } catch [Threading.AbandonedMutexException] { $am = $true }
+    if ($am) {
+      if ((Get-ProceseNoua).Count -eq 0) { J '  BARIERA luata: niciun porneste_tot nu mai poate lucra pana la final'; return $mx }
+      $mx.ReleaseMutex()
+    }
     Start-Sleep -Seconds 3
   } while ((Get-Date) -lt $pana)
-  J '  porneste_tot: NU pot confirma oprirea (mutex ocupat sau proces ramas)'
-  $false
+  $mx.Dispose()
+  J '  porneste_tot: NU pot lua bariera / confirma oprirea (mutex ocupat sau proces ramas)'
+  $null
+}
+function Exit-BarieraPornire($Mx) {
+  if ($Mx) { try { $Mx.ReleaseMutex() } catch {}; $Mx.Dispose(); J '  bariera eliberata' }
 }
 
 # Starea unei sarcini dupa repornire: @{ ruleaza; ultima; cod }.

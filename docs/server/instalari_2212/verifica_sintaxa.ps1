@@ -13,6 +13,11 @@ Start-Jurnal $PSScriptRoot 'verifica_sintaxa'
 $erori = New-Object System.Collections.Generic.List[string]
 try {
   $fis = @(Get-ChildItem -LiteralPath $PSScriptRoot -Recurse -File -Filter '*.ps1' | Where-Object { $_.FullName -notmatch '\\(livrare|jurnal|_lucru)\\' })
+  # r4 (Jakarinos r3 P1): lista EXPLICITA a scripturilor elevate (-like nu deosebeste majusculele: lanseaza_admin.ps1 nu e unul dintre ele)
+  $Admin = @('gemini\pas3_inlocuire_ADMIN.ps1', 'gemini\rollback_ADMIN.ps1', 'pornire\instaleaza_pornire_ADMIN.ps1', 'pornire\dezinstaleaza_pornire_ADMIN.ps1',
+    'pornire\autologon_ADMIN.ps1', 'pornire\autologon_DEZACTIVEAZA_ADMIN.ps1', 'pornire\sarcini_vechi_ADMIN.ps1')
+  $gasiteAdmin = @($fis | Where-Object { $_.Name -clike '*_ADMIN.ps1' } | ForEach-Object { $_.FullName.Substring($PSScriptRoot.Length + 1) } | Sort-Object)
+  if (($gasiteAdmin -join '|') -cne (@($Admin | Sort-Object) -join '|')) { $erori.Add('scripturile *_ADMIN.ps1 gasite difera de lista: ' + ($gasiteAdmin -join ', ')) }
   J ("{0} scripturi .ps1" -f $fis.Count)
   $hashuri = @{}
   $blocuri = @{}
@@ -30,7 +35,7 @@ try {
       $n = $m.Groups[1].Value; $v = $m.Groups[2].Value.ToUpperInvariant()
       if ($hashuri.ContainsKey($n) -and $hashuri[$n][0] -ne $v) { $erori.Add("`$$n difera: $($hashuri[$n][1]) vs $rel") } elseif (-not $hashuri.ContainsKey($n)) { $hashuri[$n] = @($v, $rel) }
     }
-    if ($f.Name -like '*_ADMIN.ps1') {
+    if ($Admin -ccontains $rel) {
       if ($text.Contains('#@@BLOC_ADMIN@@')) { $erori.Add("$rel`: blocul ADMIN nu a fost inserat") }
       $i = $text.IndexOf('# ---- bloc comun ADMIN'); $j = $text.IndexOf('# ---- sfarsit bloc comun ----')
       if ($i -lt 0 -or $j -lt $i) { $erori.Add("$rel`: fara bloc comun ADMIN") } else { $blocuri[$rel] = $text.Substring($i, $j - $i).Replace("`r`n", "`n") }
@@ -45,7 +50,11 @@ try {
   # 4. hash-urile *_ADMIN.ps1 fata de ORDINE.md
   $ordine = Join-Path $PSScriptRoot 'ORDINE.md'
   $txtO = if (Test-Path -LiteralPath $ordine) { Get-Content -LiteralPath $ordine -Raw } else { '' }
-  foreach ($f in @($fis | Where-Object { $_.Name -like '*_ADMIN.ps1' })) {
+  # lansatorul, verificat separat: garda -File, modulele doar din sistem, fara -NoExit
+  $la = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'comun\lanseaza_admin.ps1'))
+  foreach ($must in @('if ($MyInvocation.MyCommand.Path) { throw', '`$PSModuleAutoLoadingPreference = ''None''', '`$env:PSModulePath = `$sys', 'ReadAllBytes(''$Script'')')) { if (-not $la.Contains($must)) { $erori.Add("lanseaza_admin.ps1: lipseste '$must'") } }
+  if ($la.Contains('-NoExit''')) { $erori.Add('lanseaza_admin.ps1: -NoExit') }
+  foreach ($f in @($fis | Where-Object { $Admin -ccontains $_.FullName.Substring($PSScriptRoot.Length + 1) })) {
     $h = Get-Sha $f.FullName
     J ("  SHA-256 {0,-38} {1}" -f $f.Name, $h)
     if (-not $txtO.Contains($f.Name + '` | `' + $h)) { $erori.Add("$($f.Name): hash-ul nu e cel din ORDINE.md ($h)") }

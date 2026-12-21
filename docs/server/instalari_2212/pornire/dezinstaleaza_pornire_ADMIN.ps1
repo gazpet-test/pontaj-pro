@@ -12,6 +12,7 @@ $SarcinaPornire = 'Pornire server (Gazpet)'
 # ---- bloc comun ADMIN (identic in toate scripturile *_ADMIN.ps1 din install_2212) ----
 $script:Linii = New-Object System.Collections.Generic.List[string]
 $script:DirJurnaleAdmin = 'C:\ProgramData\Gazpet\Jurnale\install_2212'
+$script:JurnalEsuat = $false
 function J([string]$m) { $l = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' ' + $m; [void]$script:Linii.Add($l); Write-Host $l }
 $script:Admini = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
 function Assert-FaraReparse([string]$p) {
@@ -61,7 +62,20 @@ function Stop-JurnalAdmin([string]$Nume) {
     $f = Join-Path $script:DirJurnaleAdmin ($Nume + '_' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log')
     [IO.File]::WriteAllLines($f, $script:Linii, (New-Object Text.UTF8Encoding $false))
     Write-Host "Jurnal: $f"
-  } catch { Write-Host ('Jurnalul NU s-a putut scrie: ' + $_.Exception.Message) }
+  } catch { $script:JurnalEsuat = $true; Write-Host ('Jurnalul NU s-a putut scrie: ' + $_.Exception.Message) -ForegroundColor Red }
+}
+# Ultima linie a ferestrei: GATA_OK / GATA_NECUNOSCUT / GATA_EROARE. Jurnal nescris = niciodata GATA_OK (spune si daca operatia s-a aplicat).
+function Write-Rezultat([string]$Stare, [string]$Nume) {
+  if ($script:JurnalEsuat) {
+    $ce = if ($Stare -eq 'OK') { 'operatia S-A APLICAT' } elseif ($Stare -eq 'NECUNOSCUT') { 'rezultat NECUNOSCUT' } else { 'operatia a ESUAT' }
+    Write-Host ('GATA_EROARE ' + $Nume + ' - ' + $ce + ', DAR jurnalul NU s-a scris: copiaza textul din fereastra pentru chat') -ForegroundColor Red
+    return
+  }
+  switch ($Stare) {
+    'OK' { Write-Host ('GATA_OK ' + $Nume) -ForegroundColor Green }
+    'NECUNOSCUT' { Write-Host ('GATA_NECUNOSCUT ' + $Nume + ' (NU e OK - vezi jurnalul)') -ForegroundColor Yellow }
+    default { Write-Host ('GATA_EROARE ' + $Nume + ' (vezi jurnalul de mai sus)') -ForegroundColor Red }
+  }
 }
 # cdx_security.ps1 sta in zona protejata (doar adminii scriu): se verifica ACL-ul si hash-ul, apoi apelantul il incarca cu "."
 function Assert-CdxSecurity([string]$BinDir, [string]$Hash) {
@@ -97,4 +111,4 @@ try {
   }
   $ok = $true
 } catch { J ('EROARE: ' + $_.Exception.Message) } finally { Stop-JurnalAdmin $NUME }
-if ($ok) { Write-Host "GATA_OK $NUME" -ForegroundColor Green } else { Write-Host "GATA_EROARE $NUME (vezi jurnalul de mai sus)" -ForegroundColor Red }
+Write-Rezultat $(if ($ok) { 'OK' } else { 'EROARE' }) $NUME

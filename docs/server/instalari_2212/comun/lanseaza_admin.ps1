@@ -22,7 +22,7 @@ $ErrorActionPreference = 'Stop'
 if ($MyInvocation.MyCommand.Path) { throw 'lanseaza_admin.ps1 se ruleaza DOAR din memorie, dupa verificarea hash-ului lui (vezi ORDINE.md), nu cu -File' }
 $permise = @('-DoarVerifica', '-Reconfigureaza', '-Reactiveaza')
 if ($Sha256 -notmatch '^[A-Fa-f0-9]{64}$') { throw 'Sha256 invalid (64 de caractere hex, din raport)' }
-if ($Script -notmatch '^[A-Za-z]:\\[^"''`$;&|<>]+_ADMIN\.ps1$') { throw 'Script: cale absoluta X:\...\*_ADMIN.ps1, fara ghilimele / caractere speciale' }
+if ($Script -cnotmatch '^[A-Za-z]:\\[^"''`$;&|<>]+_ADMIN\.ps1$') { throw 'Script: cale absoluta X:\...\*_ADMIN.ps1, fara ghilimele / caractere speciale' }
 if (-not (Test-Path -LiteralPath $Script -PathType Leaf)) { throw "Lipseste: $Script" }
 foreach ($c in $Comutatoare) { if ($permise -cnotcontains $c) { throw "Comutator nepermis: $c (permise: $($permise -join ', '))" } }
 # verificare informativa si pe partea ne-elevata (cea care conteaza e in fereastra elevata, pe octetii rulati)
