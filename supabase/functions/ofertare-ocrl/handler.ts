@@ -60,7 +60,10 @@ const zecimale4 = (v: number) => Math.abs(Math.round(v * 1e4) - v * 1e4) < 1e-6
 const esteSuma = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= 1 && zecimale4(v)
 const esteCost = (v: unknown): boolean => v === null || (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1 && zecimale4(v))
 const esteMotiv = (v: unknown): v is string => typeof v === 'string' && v.length <= 300 && /\S/.test(v)
-const estePagini = (v: unknown): v is number[] => Array.isArray(v) && v.length <= 9999 && v.every((x) => Number.isSafeInteger(x) && x >= 1 && x <= 9999)
+// Jakarinos r1 P2: numerotarea ORIGINALULUI (bucata unui PDF spart) = pagina_offset (<= 99999 în BD) + pagini (<= 9999); intervalul exact
+// (offset + 1 .. offset + pagini) îl verifică fn_ofertare_ocrl_text_scrie. Aici doar forma: cel mult 9999 de pagini, fiecare în 1..109998.
+export const MAX_PAGINA_ORIGINAL = 99999 + 9999
+const estePagini = (v: unknown): v is number[] => Array.isArray(v) && v.length <= 9999 && v.every((x) => Number.isSafeInteger(x) && x >= 1 && x <= MAX_PAGINA_ORIGINAL)
 const esteRezumat = (v: unknown): boolean => v === null || (esteObiect(v) && JSON.stringify(v).length <= 60_000)
 const esteText = (v: unknown): v is string => typeof v === 'string' && v.length <= MAX_TEXT && INCEPUT_TEXT.test(v)
 

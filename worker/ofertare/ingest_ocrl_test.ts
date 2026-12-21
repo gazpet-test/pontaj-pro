@@ -39,13 +39,17 @@ Object.defineProperty(Deno, 'Command', { configurable: true, value: class {
   constructor(cmd: string, o: { args: string[] }) { this.cmd = cmd; this.args = o.args }
   output() {
     const cale = this.cmd === 'pdfinfo' ? this.args[0] : this.args[this.args.length - 2]
-    const pagini = dec.decode(disc.get(cale)!).split('\f')
+    const continut = dec.decode(disc.get(cale)!)
+    // „PDF-uri” care fac uneltele să eșueze: NOPAG = pdfinfo fără „Pages:”; NOTXT = pdftotext cu cod 1 (paginile se știu)
+    if (continut.startsWith('NOPAG')) return Promise.resolve({ code: 1, stdout: new Uint8Array(), stderr: enc.encode('Syntax Error') })
+    if (continut.startsWith('NOTXT') && this.cmd !== 'pdfinfo') return Promise.resolve({ code: 1, stdout: new Uint8Array(), stderr: enc.encode('err') })
+    const pagini = continut.split('\f')
     const out = this.cmd === 'pdfinfo' ? `Title: x\nPages:          ${pagini.length}\n` : pagini.join('\f') + '\f'
     return Promise.resolve({ code: 0, stdout: enc.encode(out), stderr: new Uint8Array() })
   }
 } })
 
-const { citesteDocument, proceseazaIngest, clasificaCere, PAUZE, ceas } = await import(new URL('./ingest.ts', import.meta.url).href)
+const { citesteDocument, proceseazaIngest, clasificaCere, PAUZE, ceas, _mare } = await import(new URL('./ingest.ts', import.meta.url).href)
 PAUZE.edgeMs = 0; PAUZE.edgeNeclarMs = 0
 ceas.dormi = () => Promise.resolve()
 
@@ -182,6 +186,53 @@ Deno.test({ ...Z, name: 'PDF cu text → citit local ca azi (fără cerere de ci
   assertMatch(await citesteDocument(m.supa, doc(5), null), /^procesat \(2 pagini, text local/)
   assertEquals(m.g.cereri.length, 0); assertEquals(retea.edge - e0, 0)
   assertEquals(m.g.rezultate.map(r => r.p_rezultat), ['succes'])
+} })
+
+// Jakarinos r1 P1: drumul plătit doar când citirea locală lipsește SIGUR
+const instalata = (a: any): RaspCere => (a.p_pagini == null ? { data: null, error: { code: '22023', message: 'Parametri invalizi' }, status: 400 }
+  : { data: { ok: true, cerere_id: 41 }, error: null, status: 200 })
+Deno.test({ ...Z, name: 'pdftotext eșuat, paginile cunoscute → citire locală (fără edge / AI)', fn: async () => {
+  const pdf = enc.encode(['NOTXT', 'x', 'y'].join('\f'))
+  const m = mediu([doc(6)], { '7/atribuire/6.pdf': pdf }, { cere: instalata })
+  const e0 = retea.edge, a0 = retea.anthropic
+  assertMatch(await citesteDocument(m.supa, doc(6), null), /^gestionat: citire locală: cererea 41 \(3 pagini/)
+  assertEquals(m.g.cereri.map(c => c.p_pagini), [3])
+  assertEquals([retea.edge - e0, retea.anthropic - a0], [0, 0])
+} })
+Deno.test({ ...Z, name: 'pdfinfo fără pagini: citirea locală instalată (sonda = 22023, nimic scris) → eroare explicită, FĂRĂ edge / AI; funcția lipsă → drumul de azi', fn: async () => {
+  const pdf = enc.encode('NOPAG')
+  const m = mediu([doc(7)], { '7/atribuire/7.pdf': pdf }, { cere: instalata })
+  const e0 = retea.edge, a0 = retea.anthropic
+  assertMatch(await citesteDocument(m.supa, doc(7), null), /^eroare\(salvat\): PDF ilizibil local: pdfinfo nu dă numărul de pagini/)
+  assertEquals([retea.edge - e0, retea.anthropic - a0], [0, 0])
+  assertEquals(m.g.cereri.map(c => c.p_pagini), [null], 'doar sonda (p_pagini NULL), refuzată înaintea oricărei scrieri')
+  assertEquals(m.g.rezultate.map(r => r.p_rezultat), ['esec']); assertEquals(m.tabele.ofertare_documente_atribuire[0].status_procesare, 'eroare')
+  const m2 = mediu([doc(8)], { '7/atribuire/8.pdf': pdf }, { cere: { data: null, error: { code: 'PGRST202', message: 'nu există' }, status: 404 } })
+  const e1 = retea.edge
+  assertMatch(await citesteDocument(m2.supa, doc(8), null), /^gestionat: procesat/)
+  assertEquals(retea.edge - e1, 1)
+  const m3 = mediu([doc(9)], { '7/atribuire/9.pdf': pdf }, { cere: 'arunca' })
+  const e2 = retea.edge, a2 = retea.anthropic
+  assertMatch(await citesteDocument(m3.supa, doc(9), null), /^eroare\(salvat\): pdfinfo fără pagini; sonda citirii locale fără răspuns sigur/)
+  assertEquals([retea.edge - e2, retea.anthropic - a2], [0, 0], 'sonda fără răspuns: nimic plătit')
+} })
+Deno.test({ ...Z, name: 'scan întreg peste 60 MB (citire pe felii) → cererea de citire locală cu amprenta fișierului; niciun al doilea rezultat pe token', fn: async () => {
+  const vechi = _mare.citesteMare
+  try {
+    _mare.citesteMare = async (_s: any, _id: number, deps: any) => (await deps.predaLocal({ sha256: 'c'.repeat(64), marime: 70_000_000, nPag: 300 })) ?? 'eroare: lipsa'
+    const d = doc(31, { size_bytes: 70_000_000 })
+    const m = mediu([d], {})
+    const e0 = retea.edge, a0 = retea.anthropic
+    assertMatch(await citesteDocument(m.supa, d, null), /^gestionat: citire locală: cererea 41 \(300 pagini, scan întreg/)
+    assertEquals(m.g.cereri.map(c => [c.p_doc_id, c.p_pdf_sha256, c.p_pdf_octeti, c.p_pagini]), [[31, 'c'.repeat(64), 70_000_000, 300]])
+    assertEquals(m.g.rezultate.length, 0, 'încercarea e închisă de server: nimic trimis pe token după predare')
+    assertEquals([retea.edge - e0, retea.anthropic - a0], [0, 0])
+    // funcția lipsă: citire_mare primește null și închide cu eșecul explicit (un singur „esec” pe token)
+    _mare.citesteMare = async (_s: any, _id: number, deps: any) => (await deps.predaLocal({ sha256: 'c'.repeat(64), marime: 70_000_000, nPag: 300 })) ?? 'eroare: scan întreg; citirea locală nu e instalată'
+    const m2 = mediu([d], {}, { cere: { data: null, error: { code: 'PGRST202', message: 'nu există' }, status: 404 } })
+    assertMatch(await citesteDocument(m2.supa, d, null), /^gestionat: eroare: scan întreg/)
+    assertEquals(m2.g.rezultate.map(r => r.p_rezultat), ['esec'])
+  } finally { _mare.citesteMare = vechi }
 } })
 
 Deno.test({ ...Z, name: 'clasificaCere: tabelul de cazuri (lipsă / refuz / ok / necunoscut)', fn: () => {

@@ -391,7 +391,7 @@ CREATE FUNCTION public.fn_ofertare_ocrl_rezerva(p_cerere_id bigint, p_token uuid
 RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp
 AS $f$
 DECLARE v_lic bigint; p public.ofertare_ocrl_plafon%ROWTYPE; c public.ofertare_ocrl_cereri%ROWTYPE; x public.ofertare_ocrl_rezervari%ROWTYPE;
-  v_ai bigint;
+  v_ai bigint; v_ex boolean;
 BEGIN
   IF p_cheie IS NULL OR p_suma IS NULL OR p_suma <= 0 OR p_suma > 1 OR p_suma <> round(p_suma, 4)
      OR p_scop IS NULL OR p_scop NOT IN ('arbitraj', 'transcriere') THEN
@@ -403,17 +403,29 @@ BEGIN
   SELECT * INTO p FROM public.ofertare_ocrl_plafon WHERE licitatie_id = v_lic FOR UPDATE;
   SELECT * INTO c FROM public.ofertare_ocrl_cereri WHERE id = p_cerere_id FOR UPDATE;
   SELECT * INTO x FROM public.ofertare_ocrl_rezervari WHERE cheie = p_cheie;
-  IF FOUND THEN
-    IF x.cerere_id = p_cerere_id AND x.suma = p_suma AND x.scop = p_scop THEN
-      RETURN jsonb_build_object('ok', true, 'cheie', x.cheie, 'existenta', true, 'stare', x.stare);
-    END IF;
+  v_ex := FOUND;
+  IF v_ex AND NOT (x.cerere_id = p_cerere_id AND x.suma = p_suma AND x.scop = p_scop) THEN
     RAISE EXCEPTION 'Cheia rezervarii e folosita deja pentru alt apel' USING ERRCODE = '22023';
   END IF;
+  -- rezervarea INCHISA (decontata / pastrata): apelul ei s-a incheiat; aceeasi cheie nu mai autorizeaza niciun apel
+  IF v_ex AND x.stare <> 'deschisa' THEN
+    RETURN jsonb_build_object('refuz', 'inchisa', 'cheie', x.cheie, 'existenta', true, 'stare', x.stare,
+                              'motiv', 'rezervarea acestei chei e deja decontata: apelul nu se mai face');
+  END IF;
+  -- autorizarea se reverifica si pentru o rezervare DESCHISA existenta (reincercare dupa un raspuns pierdut, Jakarinos r1 P1): token, plafon
+  -- activ, poarta. Refuzul lasa rezervarea deschisa ('existenta' = true): apelantul, care n-a facut apelul, o inchide cu cost 0.
   IF c.stare <> 'preluata' OR c.token IS DISTINCT FROM p_token THEN
-    RETURN jsonb_build_object('refuz', 'token', 'motiv', 'cererea nu mai e a acestui lucrator');
+    RETURN jsonb_build_object('refuz', 'token', 'existenta', v_ex, 'motiv', 'cererea nu mai e a acestui lucrator');
   END IF;
   IF p.licitatie_id IS NULL OR NOT p.activ THEN
-    RETURN jsonb_build_object('refuz', 'plafon_oprit', 'motiv', 'verificarea Claude nu e aprobata / a fost oprita pe licitatie');
+    RETURN jsonb_build_object('refuz', 'plafon_oprit', 'existenta', v_ex, 'motiv', 'verificarea Claude nu e aprobata / a fost oprita pe licitatie');
+  END IF;
+  IF v_ex THEN
+    IF NOT coalesce(public.fn_ofertare_poate_cheltui(v_lic, p.aprobat_de), false) THEN
+      RETURN jsonb_build_object('refuz', 'poarta', 'existenta', true, 'motiv', 'cel care a aprobat plafonul nu mai are drept de cheltuiala pe licitatie');
+    END IF;
+    -- suma e deja rezervata (in plafonul licitatiei si in cel lunar): nimic de rezervat din nou
+    RETURN jsonb_build_object('ok', true, 'cheie', x.cheie, 'existenta', true, 'stare', x.stare);
   END IF;
   IF p.rezervat_usd + p.consumat_usd + p_suma > p.plafon_usd THEN
     RETURN jsonb_build_object('refuz', 'plafon', 'motiv', 'plafonul licitatiei atins', 'plafon_usd', p.plafon_usd,

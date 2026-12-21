@@ -89,6 +89,7 @@ Deno.test('parametri invalizi = 400, nimic chemat (inclusiv chei în plus / lips
     ['text_scrie', { ...VALIDE.text_scrie, pagini_necitite: [0] }], ['text_scrie', { ...VALIDE.text_scrie, pagini_necitite: [null] }],
     ['text_scrie', { ...VALIDE.text_scrie, pagini_necitite: null }], ['text_scrie', { ...VALIDE.text_scrie, producator: 'laborator-ocr' }],
     ['text_scrie', { ...VALIDE.text_scrie, producator: 'ocr-local-LightOn' }], ['text_scrie', { ...VALIDE.text_scrie, rezumat: [1] }],
+    ['text_scrie', { ...VALIDE.text_scrie, pagini_necitite: [99999 + 9999 + 1] }],
     ['esec', { cerere_id: 5, token: TOK, motiv: '   ' }], ['esec', { cerere_id: 5, token: TOK, motiv: 'x'.repeat(301) }],
   ]
   for (const [op, args] of rele) {
@@ -106,6 +107,8 @@ Deno.test('parametri invalizi = 400, nimic chemat (inclusiv chei în plus / lips
   assert.equal(apelDinCorp({ op: 'text_scrie', args: { ...VALIDE.text_scrie, rezumat: null } }).ok, true)
   assert.equal(apelDinCorp({ op: 'deconteaza', args: { cheie: CHEIE, cost: 0 } }).ok, true)
   assert.equal(apelDinCorp({ op: 'deconteaza', args: { cheie: CHEIE, cost: 0.0213 } }).ok, true)
+  // Jakarinos r1 P2: bucata unui PDF spart, numerotarea originalului peste 9999 (offset 10000 + pagina 1); intervalul exact îl verifică BD
+  assert.equal(apelDinCorp({ op: 'text_scrie', args: { ...VALIDE.text_scrie, text: '⟦PAGINA 10001⟧\nText', pagini_necitite: [10001, 109998] } }).ok, true)
 })
 
 Deno.test('refuz cert al BD trece cu codul lui; transport căzut / răspuns ciudat = 500 (necunoscut)', async () => {

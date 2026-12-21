@@ -394,6 +394,8 @@ if (ruleaza('t1')) {
   ok(r.ok && r.v.cost_usd == 0.0133, 'decontarea cu costul real')
   r = await srv(db, RPC.deconteaza(K(11), 0.0133))
   ok(r.ok && r.v.deja === true, 'aceeasi decontare repetata = idempotenta')
+  r = await srv(db, RPC.rezerva(c1b, k1, K(11), 0.02, 'arbitraj'))
+  ok(r.ok && r.v.refuz === 'inchisa' && r.v.existenta === true, `(r1 P1) cheia unei rezervari decontate nu mai autorizeaza un apel: ${JSON.stringify(r.v)}`)
   r = await srv(db, RPC.deconteaza(K(11), 0.01))
   ok(!r.ok && r.code === '55000', 'alta decontare pe aceeasi rezervare = refuz')
   pl = (await db.query(`SELECT rezervat_usd::text, consumat_usd::text FROM public.ofertare_ocrl_plafon WHERE licitatie_id = $1`, [LIC1])).rows[0]
@@ -415,12 +417,18 @@ if (ruleaza('t1')) {
   ok((await val(db, `SELECT count(*)::int FROM public.ofertare_ocrl_rezervari WHERE cheie = $1`, [K(15)])) === 0, 'refuzul nu scrie nicio rezervare')
   // oprirea verificarii: oricine cu acces Ofertare (siguranta ocoleste poarta pe cheltuiala, L20)
   await ecran(db, U.OWNER, RPC.porneste(LIC1, 25))
+  r = await srv(db, RPC.rezerva(c1b, k1, K(21), 0.02, 'arbitraj'))
+  ok(r.ok && r.v.ok === true, 'o rezervare deschisa inainte de oprire')
   r = await ecran(db, U.NOMOD, RPC.opreste(LIC1))
   ok(!r.ok && r.code === '42501', 'fara modulul Ofertare nu opreste')
   r = await ecran(db, U.EDIT, RPC.opreste(LIC1))
   ok(r.ok && r.v.oprite === 1, 'editorul Ofertare opreste verificarea Claude')
   r = await srv(db, RPC.rezerva(c1b, k1, K(16), 0.02, 'arbitraj'))
   ok(r.ok && r.v.refuz === 'plafon_oprit', 'dupa oprire: rezervarea refuzata (plafon_oprit)')
+  r = await srv(db, RPC.rezerva(c1b, k1, K(21), 0.02, 'arbitraj'))
+  ok(r.ok && r.v.refuz === 'plafon_oprit' && r.v.existenta === true, `(r1 P1) aceeasi cheie, rezervare deschisa, dupa oprire: refuz (nu „ok”): ${JSON.stringify(r.v)}`)
+  r = await srv(db, RPC.deconteaza(K(21), 0))
+  ok(r.ok && r.v.cost_usd == 0, 'apelantul, care n-a facut apelul, inchide rezervarea refuzata cu cost 0')
   await ecran(db, U.OWNER, RPC.porneste(LIC1, 25))
   // plafonul lunar general atins
   await db.exec(`UPDATE public.ai_plafon_lunar SET plafon_usd = consumat_usd + rezervat_usd + 0.01 WHERE cheie = 'ofertare-ocr-local'`)
@@ -435,6 +443,10 @@ if (ruleaza('t1')) {
   await db.exec(`UPDATE public.ofertare_licitatii SET responsabil_id = NULL WHERE id = ${LIC3}`)
   r = await srv(db, RPC.rezerva(c807.cerere, c807.token, K(19), 0.02, 'arbitraj'))
   ok(r.ok && r.v.refuz === 'poarta', `responsabilitatea retrasa = refuz (poarta): ${JSON.stringify(r.v)}`)
+  r = await srv(db, RPC.rezerva(c807.cerere, c807.token, K(18), 0.02, 'arbitraj'))
+  ok(r.ok && r.v.refuz === 'poarta' && r.v.existenta === true, `(r1 P1) aceeasi cheie deschisa, responsabilitatea retrasa: refuz: ${JSON.stringify(r.v)}`)
+  r = await srv(db, RPC.rezerva(c807.cerere, K(5), K(18), 0.02, 'arbitraj'))
+  ok(r.ok && r.v.refuz === 'token' && r.v.existenta === true, `(r1 P1) aceeasi cheie deschisa, alt token: refuz: ${JSON.stringify(r.v)}`)
   // --- textul (L03: tokenul propriu + documentul inca cel cererii)
   const bad = [['fara marcaj de pagina', 'text fara marcaj', 'ocr-local-lighton-mineru'], ['producator invalid', TEXT_OK, 'laborator'],
     ['producator cu majuscule', TEXT_OK, 'ocr-local-LightOn']]
@@ -596,7 +608,16 @@ if (ruleaza('t3')) {
       await ecran(db, U.RESPX, RPC.porneste(LIC3, 5)); const c = await cerereVie(db, 807)
       await db.exec(`UPDATE public.ofertare_licitatii SET responsabil_id = NULL WHERE id = ${LIC3}`)
       const r = await srv(db, RPC.rezerva(c.cerere, c.token, K(3), 0.02, 'arbitraj')); return r.ok && r.v.refuz === 'poarta' }],
-    ['rezerva fara plafonul oprit', mutant(`  IF p.licitatie_id IS NULL OR NOT p.activ THEN`, `  IF p.licitatie_id IS NULL THEN`), async db => {
+    ['rezerva: cheia existenta fara reverificare (forma r0)', mutant(`  v_ex := FOUND;
+  IF v_ex AND NOT`, `  v_ex := FOUND;
+  IF v_ex AND x.cerere_id = p_cerere_id AND x.suma = p_suma AND x.scop = p_scop THEN
+    RETURN jsonb_build_object('ok', true, 'cheie', x.cheie, 'existenta', true, 'stare', x.stare);
+  END IF;
+  IF v_ex AND NOT`), async db => {
+      await ecran(db, U.OWNER, RPC.porneste(LIC1, 5)); const c = await cerereVie(db, 802)
+      await srv(db, RPC.rezerva(c.cerere, c.token, K(7), 0.02, 'arbitraj')); await ecran(db, U.EDIT, RPC.opreste(LIC1))
+      const r = await srv(db, RPC.rezerva(c.cerere, c.token, K(7), 0.02, 'arbitraj')); return r.ok && r.v.refuz === 'plafon_oprit' }],
+    ['rezerva fara plafonul oprit',mutant(`  IF p.licitatie_id IS NULL OR NOT p.activ THEN`, `  IF p.licitatie_id IS NULL THEN`), async db => {
       await ecran(db, U.OWNER, RPC.porneste(LIC1, 0)); const c = await cerereVie(db, 802)
       const r = await srv(db, RPC.rezerva(c.cerere, c.token, K(4), 0.02, 'arbitraj')); return r.ok && r.v.refuz === 'plafon_oprit' }],
     ['cere fara verificarea tokenului garzii', mutant(`  IF NOT FOUND OR g.incercare_token IS DISTINCT FROM p_garda_token THEN`, `  IF NOT FOUND THEN`), async db => {

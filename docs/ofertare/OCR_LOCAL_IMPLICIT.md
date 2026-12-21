@@ -140,6 +140,13 @@ Sarcina programată pe serverul AI (contul care rulează deja coada `ocr_coada`)
 
 ## 8. Limite cunoscute
 
+- Runda 1 Jakarinos (21.12): (a) o rezervare existentă (aceeași cheie, reluată după un răspuns pierdut) trece și ea prin token / plafon
+  activ / poarta pe cheltuială; refuzată, pasul o închide cu cost 0 (apelul nu s-a făcut), iar cheia unei rezervări deja decontate nu mai
+  autorizează niciun apel; (b) plasa ține un registru persistent pe pagină (`transcriere.jsonl` în folderul cererii): cel mult UN apel plătit
+  pe pagină, un apel început și neîncheiat înainte de o cădere rămâne „necunoscut” (suma rezervată socotită), fără repetare; (c) workerul
+  NAS: `pdftotext` eșuat cu paginile cunoscute = citire locală; `pdfinfo` fără pagini = citirea plătită DOAR dacă funcția locală lipsește
+  sigur (sondă refuzată înaintea oricărei scrieri), altfel eroare explicită; un scan ÎNTREG peste 60 MB (citirea pe felii) se predă și el
+  citirii locale (serverul AI descarcă până la 500 MB). PDF-urile mari parțial scanate rămân pe drumul de azi (text + pagini necitite).
 - Bucățile unui PDF spart (`pagina_offset` > 0): cererea copiază offsetul documentului, `preia` îl întoarce, iar marcajele
   ⟦PAGINA n⟧ și `pagini_necitite` se scriu în numerotarea ORIGINALULUI (offset + 1 … offset + pagini), ca pe drumul NAS
   (`citire_mare.compuneText`); `fn_ofertare_ocrl_text_scrie` refuză paginile necitite din afara acestui interval.

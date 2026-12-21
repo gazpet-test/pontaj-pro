@@ -82,7 +82,7 @@ def pas(tmp, edge, coada=None, text=TEXT2, aplicate=0, arbitreaza=None, transcri
     p = E.Pas(E.ApelErp(edge, dormi=lambda s: None), lucru=tmp / 'ocr_erp', coada=coada or CoadaFalsa(), descarca=descarca,
               planifica=k.pop('planifica', planifica()), text_coada=lambda d, st, r: (text, {1: 'ocr', 2: 'ocr'}, aplicate),
               arbitreaza=arbitreaza or (lambda d, st, b, viu, c, ct: {'stare': 'complet', 'dezacorduri': 3, 'arbitrate': 2, 'la_om': 1}),
-              transcrie=transcrie or (lambda png, c, ch, b: None), randeaza=lambda pdf, n: b'png', cheie=cheie, contract=CONTRACT,
+              transcrie=transcrie or (lambda png, c, ch, b, **kk: None), randeaza=lambda pdf, n: b'png', cheie=cheie, contract=CONTRACT,
               dormi=lambda s: None, jurnal=lambda ev, **kk: jur.append((ev, kk)), **k)
     p.jur = jur
     return p
@@ -326,7 +326,7 @@ class PasTests(unittest.TestCase):
             e = EdgeFals({'preia': lambda a, n: ok(cerere(critic=True, plafon={'activ': True, 'disponibil_usd': 5})) if n == 1 else ok({'cerere': None}),
                           'pdf': url_ok})
             pagini = []
-            p = pas(tmp, e, transcrie=lambda png, c, ch, b: (pagini.append(b.scop), 'Pagina doi: 7 buc')[1])
+            p = pas(tmp, e, transcrie=lambda png, c, ch, b, **kk: (pagini.append(b.scop), 'Pagina doi: 7 buc')[1])
             p.tura(); p.tura(preia=False)
             (_, a), = e.ops('text_scrie')
             self.assertEqual(pagini, ['transcriere'])
@@ -340,13 +340,85 @@ class PasTests(unittest.TestCase):
             e = EdgeFals({'preia': lambda a, n: ok(cerere(critic=True, plafon={'activ': True, 'disponibil_usd': 5})) if n == 1 else ok({'cerere': None}),
                           'pdf': url_ok})
 
-            def opreste(png, c, ch, b):
+            def opreste(png, c, ch, b, **kk):
                 raise ARB.Oprire('plafon', 'atins')
             p = pas(tmp, e, transcrie=opreste)
             p.tura(); p.tura(preia=False)
             (_, a), = e.ops('text_scrie')
             self.assertEqual(a['pagini_necitite'], [2])
             self.assertEqual(a['producator'], 'ocr-local-lighton-mineru')
+
+    def test_plasa_reluare_dupa_cadere_cel_mult_un_apel_pe_pagina(self):
+        # Jakarinos r1 P1: caderea procesului (a) dupa 'start' / in timpul apelului -> la reluare NICIUN apel nou, rezervarea decontata
+        # ca necunoscuta (cost None), pagina ramane necitita; (b) dupa raspuns (textul in registru), inainte de scriere -> la reluare
+        # textul refolosit, fara apel
+        class Cadere(BaseException):
+            pass
+        with temporar() as tmp:
+            e = EdgeFals({'preia': lambda a, n: ok(cerere(critic=True, plafon={'activ': True, 'disponibil_usd': 5})) if n == 1 else ok({'cerere': None}),
+                          'pdf': url_ok})
+
+            def cade_in_apel(png, c, ch, b, a=None, la_start=None):
+                la_start(a, 0.01)
+                b.rezerva(a, 1, 0.01)
+                raise Cadere()
+            p = pas(tmp, e, transcrie=cade_in_apel)
+            p.tura()
+            with self.assertRaises(Cadere):
+                p.tura(preia=False)
+            (_, r1), = e.ops('rezerva')
+            apeluri = []
+            p2 = pas(tmp, e, transcrie=lambda png, c, ch, b, **kk: (apeluri.append(1), 'nu trebuia')[1])
+            p2.tura(preia=False)
+            self.assertEqual(apeluri, [], 'niciun al doilea apel platit pe pagina dupa cadere')
+            self.assertEqual(len(e.ops('rezerva')), 1)
+            self.assertIn(('deconteaza', {'cheie': r1['cheie'], 'cost': None}), e.ops('deconteaza'))
+            (_, a), = e.ops('text_scrie')
+            self.assertEqual(a['pagini_necitite'], [2])
+        with temporar() as tmp:
+            e = EdgeFals({'preia': lambda a, n: ok(cerere(critic=True, plafon={'activ': True, 'disponibil_usd': 5})) if n == 1 else ok({'cerere': None}),
+                          'pdf': url_ok, 'text_scrie': lambda a, n: Cadere() if n == 1 else ok({'ok': True, 'status': 'procesat'})})
+            apeluri = []
+            p = pas(tmp, e, transcrie=lambda png, c, ch, b, **kk: (apeluri.append(1), 'Pagina doi: 7 buc')[1])
+            p.tura()
+            with self.assertRaises(Cadere):
+                p.tura(preia=False)
+            p2 = pas(tmp, e, transcrie=lambda png, c, ch, b, **kk: (apeluri.append(2), 'alt text')[1])
+            p2.tura(preia=False)
+            self.assertEqual(apeluri, [1], 'textul transcris din registru, fara al doilea apel')
+            scrieri = [x for _, x in e.ops('text_scrie')]
+            self.assertEqual(len(scrieri), 2)
+            self.assertIn('Pagina doi: 7 buc', scrieri[1]['text'])
+            self.assertEqual(scrieri[1]['pagini_necitite'], [])
+
+    def test_pragul_ferestrei_granita(self):
+        # pragul drumului ERP (docs/ofertare/OCR_LOCAL_IMPLICIT.md §3): pe ultimele 40, „peste 85 %” la om opreste -> 34/40 continua, 35/40 opreste
+        self.assertEqual((E.FEREASTRA, E.PRAG, E.MINIM), (40, 0.85, 20))
+
+        def dupa(la_om, total=E.FEREASTRA):
+            a = ARB.Arbitraj('.', 'c', {}, 'k', CONTRACT, prag=E.PRAG, minim=E.MINIM, fereastra=E.FEREASTRA)
+            for i in range(total):
+                a._numara({'cerere': 'c', 'sursa': 'claude', 'decizie': 'needs_human' if i < la_om else ARB.DECIZII_CLAUDE[0]})
+            return a.peste_prag()
+        self.assertFalse(dupa(34))
+        self.assertTrue(dupa(35))
+        self.assertFalse(dupa(19, total=19), 'sub minimul de 20 nu se opreste')
+        self.assertFalse(dupa(26), 'un document greu ca Cahul (65 %) e verificat complet')
+
+    def test_rezervare_existenta_refuzata_se_inchide_cu_cost_zero(self):
+        # Jakarinos r1 P1: reluarea aceleiasi chei primeste refuz (autorizarea retrasa intre timp) -> fara apel, rezervarea inchisa cu 0
+        e = EdgeFals({'rezerva': lambda a, n: ok({'refuz': 'plafon_oprit', 'existenta': True, 'motiv': 'oprit'})})
+        b = E.BancaERP(E.ApelErp(e, dormi=lambda s: None), 41, TOK)
+        a = 'ab' * 16
+        with self.assertRaises(ARB.Oprire) as o:
+            b.rezerva(a, 1, 0.02)
+        self.assertEqual(o.exception.stare, 'plafon')
+        self.assertEqual(e.ops('deconteaza'), [('deconteaza', {'cheie': E.BancaERP.cheie(a), 'cost': 0.0})])
+        e2 = EdgeFals({'rezerva': lambda a, n: ok({'refuz': 'inchisa', 'existenta': True, 'stare': 'decontata'})})
+        b2 = E.BancaERP(E.ApelErp(e2, dormi=lambda s: None), 41, TOK)
+        with self.assertRaises(ARB.Oprire):
+            b2.rezerva(a, 1, 0.02)
+        self.assertEqual(e2.ops('deconteaza'), [], 'rezervarea inchisa nu se mai deconteaza')
 
     def test_scriere_ambigua_reluata_cu_acelasi_text(self):
         with temporar() as tmp:

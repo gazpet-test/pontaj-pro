@@ -33,7 +33,7 @@ DECLARE v text; s text; v_amp text;
     "public.fn_ofertare_ocrl_preia(text)":"033b1ae370153187d5e76ab55d0011a7",
     "public.fn_ofertare_ocrl_pdf(bigint, uuid)":"8da12c735c3c79cd63869bdeb9638a14",
     "public.fn_ofertare_ocrl_heartbeat(bigint, uuid, text)":"b64c46180e3f46fa0bab5f2c3a030fab",
-    "public.fn_ofertare_ocrl_rezerva(bigint, uuid, uuid, numeric, text)":"1bc4e889b3629623b611145c6c619eb8",
+    "public.fn_ofertare_ocrl_rezerva(bigint, uuid, uuid, numeric, text)":"310d4fa6065586c17e0528cd61003f7d",
     "public.fn_ofertare_ocrl_deconteaza(uuid, numeric)":"417b7ab979acff7c1e7bb8374360d9d3",
     "public.fn_ofertare_ocrl_text_scrie(bigint, uuid, text, integer[], text, jsonb)":"7cec23e8d21d1e866b4006f2c996adb2",
     "public.fn_ofertare_ocrl_esec(bigint, uuid, text)":"fb2f800e2fb997c40b822dbe0c1f96ba"}'::jsonb;

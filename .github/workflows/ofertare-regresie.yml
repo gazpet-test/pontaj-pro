@@ -48,6 +48,8 @@ on:
       - 'worker/ofertare/egress.ts'
       - 'worker/ofertare/arhive_platforma_test.ts'
       - 'worker/ofertare/verifica_manifest*.ts'
+      - 'worker/ofertare/ingest*.ts'
+      - 'worker/ofertare/citire_mare*.ts'
       - 'supabase/functions/api-consum-extern/**'
       - 'src/apiConsum*'
       - 'src/ApiConsumExtern.jsx'
@@ -168,6 +170,10 @@ jobs:
       # supabase-js din bibliotecă are erori vechi de tip „never”, fără efect la rulare (același cod rulează pe NAS).
       - name: Verificarea manifestului SEAP (R6) cu dependente simulate
         run: deno test -A --no-check --node-modules-dir=none worker/ofertare/verifica_manifest_test.ts
+      # 21.12.2026 (OCR local implicit F2, 20270310a): scanatul -> cererea de citire locală (fără citire plătită), inclusiv scanul întreg
+      # peste 60 MB și eșecurile pdfinfo / pdftotext; pdfinfo / pdftotext simulate, fără rețea.
+      - name: Workerul NAS - scanatul la citirea locală (20270310a)
+        run: deno test -A --no-check --node-modules-dir=none worker/ofertare/ingest_ocrl_test.ts worker/ofertare/citire_mare_test.ts
       # J04: testul node:test importă handler-ul .ts, deci rulează sub Deno (Node 20 nu elimină tipurile).
       - name: Hash pe server J04 - logica edge, poarta si paritatea rolurilor
         run: deno test -A --node-modules-dir=none scripts/test-jakv202-hash-server.mjs

@@ -55,14 +55,16 @@ async function ruleaza(cmd: string, args: string[], ms?: number): Promise<{ code
 }
 
 // textul pe pagini, din stratul de text al PDF-ului (pdftotext separă paginile cu \f)
-async function textLocal(caleaPdf: string, termen = Infinity): Promise<{ pagini: string[]; nPag: number } | null> {
+// 20270310a (Jakarinos r1 P1): numărul de pagini (pdfinfo) e separat de extragerea textului (pdftotext): nPag = 0 = pdfinfo n-a dat
+// paginile; pagini = null = pdftotext a eșuat, dar paginile sunt cunoscute (scanul merge atunci la citirea locală, nu la AI).
+async function textLocal(caleaPdf: string, termen = Infinity): Promise<{ pagini: string[] | null; nPag: number }> {
   const ramas = () => (termen === Infinity ? undefined : termen - Date.now())
   const info = await ruleaza('pdfinfo', [caleaPdf], ramas())
   const mPag = info.out.match(/^Pages:\s+(\d+)/m)
   const nPag = mPag ? Number(mPag[1]) : 0
-  if (!nPag) return null
+  if (!nPag) return { pagini: null, nPag: 0 }
   const r = await ruleaza('pdftotext', ['-layout', '-enc', 'UTF-8', caleaPdf, '-'], ramas())
-  if (r.code !== 0) { log('pdftotext:', r.err.slice(0, 200)); return null }
+  if (r.code !== 0) { log('pdftotext:', r.err.slice(0, 200)); return { pagini: null, nPag } }
   // -layout păstrează coloanele tabelelor, dar umflă textul cu spații (fișa SEAP: ~4,6k car./pagină); rulăm 2+ spații
   // într-unul dublu — aceeași funcție ca pe felii (citire_mare.ts)
   return { pagini: imparteText(r.out, nPag), nPag }
@@ -224,7 +226,24 @@ async function citesteMareCuGarda(supabase: Supa, doc: any, cerutDe: string | nu
   const meta = await metaObiect(supabase, BUCKET, doc.fisier_path)
   const garda = await gardaIncearca(supabase, doc.id, meta, 'nas:citire_mare')
   if (garda.actiune !== 'continua') return `garda: ${garda.actiune} — ${garda.motiv}`
-  const inc = incercareGarda(supabase, doc.id, garda.token!)
+  // 20270310a: încercarea poate fi închisă de server (scanul întreg predat citirii locale, vezi predaLocal mai jos)
+  const inc = incercarePredabila(incercareGarda(supabase, doc.id, garda.token!))
+  let predatLocal = false
+  // Jakarinos r1 P1: un scan ÎNTREG peste 60 MB intră și el în citirea locală (citire_mare constată scanul, aici se face cererea)
+  const predaLocal = async (i: { sha256: string; marime: number; nPag: number }): Promise<string | null> => {
+    const c = await cereCitireLocala(supabase, doc.id, inc, i.sha256, i.marime, i.nPag, PAUZE.marcajTermenMs)
+    if (c.tip === 'lipsa') return null
+    if (c.tip === 'ok') { predatLocal = true; return `citire locală: cererea ${c.cerereId} (${i.nPag} pagini, scan întreg, doi cititori pe serverul AI)` }
+    if (c.tip === 'refuz') {
+      const m = `citire locală refuzată (${c.cod}): ${c.motiv}`
+      await inc.inchide({ rezultat: 'esec', eroare: m, doc: { status_procesare: 'eroare', eroare: m.slice(0, 500) } })
+      inc.predatLaServer()   // încercarea e închisă: apelantul nu mai trimite un al doilea rezultat
+      predatLocal = true
+      return 'eroare(salvat): ' + m
+    }
+    predatLocal = true
+    return `necunoscut: cererea de citire locală fără răspuns sigur (${c.motiv}) — se reconciliază la tura următoare`
+  }
   // runda 4 (Copilot 2): heartbeat SERIALIZAT — următoarea prelungire pleacă doar după răspunsul celei anterioare; fiecare cu
   // termen (PAUZE.marcajTermenMs); timeout / RPC fără răspuns / acceptat:false ⇒ pierdut (citirea se oprește la felia următoare)
   let pierdut = false, viu = true
@@ -240,7 +259,8 @@ async function citesteMareCuGarda(supabase: Supa, doc: any, cerutDe: string | nu
   })()
   try {
     return GESTIONAT + await cuIncercare(inc, async () => {
-      const rez = await _mare.citesteMare(supabase, doc.id, depsMare(cerutDe, () => esteOprire() || pierdut, stare, supabase, poarta))
+      const rez = await _mare.citesteMare(supabase, doc.id, { ...depsMare(cerutDe, () => esteOprire() || pierdut, stare, supabase, poarta), predaLocal })
+      if (predatLocal) return rez   // încercarea e la server (sau închisă de predaLocal): nimic de închis aici
       if (pierdut) {   // lease pierdut: NU raportăm procesat/parțial, oricare ar fi rezultatul local
         await inc.inchide({ rezultat: 'predat', eroare: 'lease pierdut în timpul citirii pe felii' })
         return `garda: lease pierdut în timpul citirii pe felii — rezultat local ignorat (${rez.slice(0, 120)})`
@@ -291,6 +311,19 @@ export function clasificaCere(r: { data?: any; error?: any; status?: number } | 
   return { tip: 'necunoscut', motiv: 'răspuns fără ok / cerere_id' }
 }
 
+// 20270310a: cererea de citire locală, comună drumului obișnuit și scanurilor mari. `ok` și `necunoscut` = încercarea e de-acum a
+// serverului (închisă „predat” de RPC, sau poate închisă) → predatLaServer(); `refuz` / `lipsa` = încercarea e tot a apelantului.
+export async function cereCitireLocala(supabase: Supa, docId: number, inc: IncercarePredabila, sha256: string, octeti: number, nPag: number, termenMs: number): Promise<RaspunsCere> {
+  let r: any
+  try {
+    r = await cuTermen(supabase.rpc('fn_ofertare_ocrl_cere', { p_doc_id: docId, p_garda_token: inc.token, p_pdf_sha256: sha256,
+      p_pdf_octeti: octeti, p_pagini: nPag }) as unknown as Promise<any>, Math.max(1, termenMs), 'cererea de citire locală')
+  } catch (e) { r = { error: { message: mesajEroare(e) } } }
+  const c = clasificaCere(r)
+  if (c.tip === 'ok' || c.tip === 'necunoscut') inc.predatLaServer()
+  return c
+}
+
 // Munca unei încercări acordate de gardă (lease-ul e al nostru). Fiecare `return` închide încercarea explicit; o excepție
 // ajunge în cuIncercare (→ 'esec'), apoi în proceseazaIngest (→ documentul 'eroare', ca înainte).
 async function citesteDupaGarda(supabase: Supa, doc: any, inc: IncercarePredabila, meta: MetaObiect | null, cerutDe: string | null, esteOprire: () => boolean, stare: (s: string) => void, poarta?: () => Promise<boolean>): Promise<string> {
@@ -320,12 +353,7 @@ async function citesteDupaGarda(supabase: Supa, doc: any, inc: IncercarePredabil
   // 20270310a (OCR local implicit, Q1–Q5 owner 21.12.2026): scanul NU mai pleacă la edge-ul plătit — cererea de citire locală (doi
   // cititori pe serverul AI) se creează în BD și închide încercarea gărzii „predat” ATOMIC (cerut_de = cine a pornit coada, citit în BD).
   const predaLaCitireLocala = async (nPag: number): Promise<string> => {
-    let r: any
-    try {
-      r = await cuTermen(supabase.rpc('fn_ofertare_ocrl_cere', { p_doc_id: doc.id, p_garda_token: inc.token, p_pdf_sha256: await sha256Hex(bytes),
-        p_pdf_octeti: bytes.length, p_pagini: nPag }) as unknown as Promise<any>, Math.max(1, termen - Date.now()), 'cererea de citire locală')
-    } catch (e) { r = { error: { message: mesajEroare(e) } } }
-    const c = clasificaCere(r)
+    const c = await cereCitireLocala(supabase, doc.id, inc, await sha256Hex(bytes), bytes.length, nPag, termen - Date.now())
     if (c.tip === 'lipsa') {
       log(`#${doc.id} citirea locală nu e instalată încă (fn_ofertare_ocrl_cere lipsește) — drumul de azi, edge-ul cu AI`)
       return await predaLaAI('scan / majoritar imagini → AI (citirea locală nu e instalată)')
@@ -345,20 +373,42 @@ async function citesteDupaGarda(supabase: Supa, doc: any, inc: IncercarePredabil
   await Deno.writeFile(cale, bytes)
   try {
     const local = await textLocal(cale, termen)
-    // pdfinfo/pdftotext n-au putut: nu știm nici câte pagini are (cererea locală le cere, iar planul OCR are nevoie de ele) — rămâne
-    // drumul de azi, edge-ul cu AI (care decide și dacă PDF-ul e corupt); e rar și trece tot prin poarta pe cheltuială
-    if (!local) return await predaLaAI('pdfinfo/pdftotext fără rezultat → AI')
-    const cuText = local.pagini.filter(p => p.replace(/\s/g, '').length >= PRAG_TEXT_PAGINA).length
+    // Jakarinos r1 P1: drumul plătit rămâne DOAR când citirea locală lipsește sigur (migrarea neaplicată).
+    // (a) paginile cunoscute, dar pdftotext a eșuat → citire locală (planul OCR randează paginile, nu are nevoie de stratul de text);
+    if (local.nPag && !local.pagini) return await predaLaCitireLocala(local.nPag)
+    // (b) pdfinfo n-a dat paginile: cererea locală nu se poate face (le cere). Sonda: RPC-ul cu p_pagini NULL e refuzat (22023) ÎNAINTEA
+    //     oricărei scrieri dacă e instalat; „funcție lipsă” = drumul de azi (edge-ul decide și dacă PDF-ul e corupt); altfel eroare explicită,
+    //     fără niciun apel plătit.
+    if (!local.nPag) {
+      let s: any
+      try {
+        s = await cuTermen(supabase.rpc('fn_ofertare_ocrl_cere', { p_doc_id: doc.id, p_garda_token: inc.token, p_pdf_sha256: null, p_pdf_octeti: null,
+          p_pagini: null }) as unknown as Promise<any>, Math.max(1, termen - Date.now()), 'sonda citirii locale')
+      } catch (e) { s = { error: { message: mesajEroare(e) } } }
+      const c = clasificaCere(s)
+      if (c.tip === 'lipsa') return await predaLaAI('pdfinfo fără pagini → AI (citirea locală nu e instalată)')
+      if (c.tip === 'refuz' && c.cod === '22023') {
+        const m = 'PDF ilizibil local: pdfinfo nu dă numărul de pagini (nici citirea locală, nici cea plătită nu pornesc) — de verificat fișierul'
+        await inc.inchide({ rezultat: 'esec', eroare: m, doc: { status_procesare: 'eroare', eroare: m } })
+        return 'eroare(salvat): ' + m
+      }
+      // sonda fără răspuns sigur: nimic plătit, încercarea se închide ca eșec (o tură următoare reîncearcă, sub backoff-ul gărzii)
+      const m = `pdfinfo fără pagini; sonda citirii locale fără răspuns sigur (${c.tip === 'necunoscut' ? c.motiv : c.tip}) — reîncercare la tura următoare`
+      await inc.inchide({ rezultat: 'esec', eroare: m.slice(0, 500), doc: { status_procesare: 'eroare', eroare: m.slice(0, 500) } })
+      return 'eroare(salvat): ' + m
+    }
+    const pagini = local.pagini!
+    const cuText = pagini.filter(p => p.replace(/\s/g, '').length >= PRAG_TEXT_PAGINA).length
     if (cuText / local.nPag < PRAG_DOC_TEXT) return await predaLaCitireLocala(local.nPag)   // scan / majoritar imagini → citire locală
     // runda 3 (J2): marcajul in_lucru doar cu tokenul activ (scris de server; prelungește lease-ul)
     const mk = await inc.marcheaza({ status_procesare: 'in_lucru', eroare: null, procesat_de: cerutDe, procesat_la: new Date().toISOString() })
     if (mk?.acceptat !== true) return 'garda: lease pierdut înainte de scriere — documentul NU s-a atins'
     // aceeași compunere ca pe felii: peste plafon, paginile care nu mai încap intră în pagini_necitite (nu doar tăiere tăcută)
-    const comp = compuneText(local.pagini, local.nPag, off, MAX_TEXT)
+    const comp = compuneText(pagini, local.nPag, off, MAX_TEXT)
     const necitite = comp.necitite, text = comp.text
     let antet: any = null, tokIn = 0, tokOut = 0
     try { if (poarta && !(await poarta())) throw new Error('poarta pe cheltuială: antet sărit (fără apel AI)')
-      const a = await antetDinText(local.pagini.slice(0, 2).join('\n\n'), { supa: supabase, docId: doc.id }); antet = a.antet; tokIn = a.tokIn; tokOut = a.tokOut } catch (e) { log(`#${doc.id} antet:`, (e as Error).message) }
+      const a = await antetDinText(pagini.slice(0, 2).join('\n\n'), { supa: supabase, docId: doc.id }); antet = a.antet; tokIn = a.tokIn; tokOut = a.tokOut } catch (e) { log(`#${doc.id} antet:`, (e as Error).message) }
     try { await supabase.from('ai_usage_log').insert({ function_name: 'ofertare-ingest-doc', model: HAIKU.id, tokens_in: tokIn, tokens_out: tokOut, cost_usd: tokIn * HAIKU.in + tokOut * HAIKU.out, ref_table: 'ofertare_documente_atribuire', ref_id: doc.id }) } catch (_) {}
     const upd: Record<string, unknown> = {
       text_extras: text.trim() || null, pagini: local.nPag, size_bytes: bytes.length, pagini_procesate: local.nPag, pagini_necitite: necitite,
