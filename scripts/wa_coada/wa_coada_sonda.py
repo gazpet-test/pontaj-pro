@@ -18,13 +18,14 @@ JS_STARE = r"""() => ({
 
 
 def ascultatori_captura_tastatura(listeners):
-    """Din DOMDebugger.getEventListeners(window): cate ascultatoare keydown / keypress de CAPTURA are window (fara poarta cozii). Poarta din
-    wa_coada_trimite.py e sigura doar daca nimeni nu le inregistreaza inaintea ei. None = lista ilizibila."""
+    """Din DOMDebugger.getEventListeners(window): cate ascultatoare de tastatura (keydown / keyup / keypress) de CAPTURA are window. Fail-closed: lista sau
+    o intrare fara `type` text / `useCapture` boolean = None (necitit). ACEEASI regula ca wa_coada_trimite.ascultatori_captura (paritate testata;
+    sonda e instalata separat, langa wa_send.py). Lansatorul cere exact 1 (poarta lui) la fiecare trimitere; sonda (fara poarta pusa) cere 0."""
     if not isinstance(listeners, list): return None
     n = 0
     for x in listeners:
-        if not isinstance(x, dict): return None
-        if x.get("type") in ("keydown", "keypress") and x.get("useCapture") is True: n += 1
+        if not isinstance(x, dict) or not isinstance(x.get("type"), str) or not isinstance(x.get("useCapture"), bool): return None
+        if x["type"] in ("keydown", "keyup", "keypress") and x["useCapture"]: n += 1
     return n
 
 

@@ -63,7 +63,22 @@ class _Kb:
     def __init__(self, pg): self.pg = pg
     def press(self, key):
         if key == "Enter": self.pg.tasta_enter()
+class _Cdp:                                                               # CDP fals: ascultatorii de pe window = ai WhatsApp (din scenariu) + poarta
+    def __init__(self, pg): self.pg = pg
+    def send(self, metoda, par=None):
+        if pas.get("cdp_esec"): raise RuntimeError("cdp")
+        if metoda == "Runtime.evaluate": return {"result": {"objectId": "window-1"}}
+        if metoda == "DOMDebugger.getEventListeners":
+            l = [dict(x) for x in pas.get("ascultatori_wa", [])]
+            if self.pg.poarta is not None: l.append({"type": "keydown", "useCapture": True})
+            return {"listeners": l}
+        return {}
+    def detach(self): pass
+class _Ctx:
+    def __init__(self, pg): self.pg = pg
+    def new_cdp_session(self, p): return _Cdp(self.pg)
 page = _Pagina(pas.get("poarta_esec", False))
+page.context = _Ctx(page)
 if pas.get("pune_oprit_inainte_enter"): open(pas["pune_oprit_inainte_enter"], "w").close()
 if pas.get("enter"):
     if pas.get("dormi_inainte_enter"): time.sleep(pas["dormi_inainte_enter"])
@@ -606,6 +621,31 @@ class TestExecutor(Baza):
         self.assertEqual(self.apeluri("lacat")[-1], {"unealta": "lacat", "final": 1})
         self.assertTrue(all(x["poarta_ramasa"] is False for x in self.apeluri("pagina")))   # poarta scoasa dupa fiecare Enter al cozii
 
+    def test_poarta_precondita_singurul_ascultator_de_captura(self):
+        """Jakarinos r7 P0/P1: poarta e sigura doar ca SINGUR ascultator de tastatura in captura pe window (verificat prin CDP la fiecare trimitere,
+        dupa punerea ei). Un ascultator WhatsApp de captura (keydown sau keyup) / CDP necitit / intrare fara useCapture = refuz inainte de Enter."""
+        conv = os.path.join(self.fals, "conv.jsonl")
+        for extra in ({"ascultatori_wa": [{"type": "keydown", "useCapture": True}]}, {"ascultatori_wa": [{"type": "keyup", "useCapture": True}]},
+                      {"ascultatori_wa": [{"type": "keydown"}]}, {"cdp_esec": True}):
+            self.scenariu("send", [{"cod": "SENT_OK", "rc": 0, "enter": True, **extra}])
+            p = self.trimite_direct(30)
+            self.assertEqual(p.returncode, 1, extra); self.assertTrue(W.ultima_linie(p.stdout.decode()).startswith("ABORT_POARTA_BROWSER_NESIGURA"), extra)
+            self.assertFalse(os.path.exists(conv), extra)
+            self.assertEqual(W.clasifica_trimitere(W.ultima_linie(p.stdout.decode()), 1, False), ("inainte", True))
+        # ascultatori care nu conteaza: alt tip, fara captura
+        self.scenariu("send", [{"cod": "SENT_OK", "rc": 0, "enter": True,
+                                "ascultatori_wa": [{"type": "click", "useCapture": True}, {"type": "keydown", "useCapture": False}]}])
+        p = self.trimite_direct(30)
+        self.assertEqual(W.ultima_linie(p.stdout.decode()), "SENT_OK"); self.assertTrue(os.path.exists(conv))
+
+    def test_paritate_ascultatori_lansator_sonda(self):
+        import wa_coada_trimite as L
+        cazuri = [None, [], ["x"], [{"type": "keydown", "useCapture": True}], [{"type": "keyup", "useCapture": True}, {"type": "keypress", "useCapture": True}],
+                  [{"type": "keydown"}], [{"type": "keydown", "useCapture": "true"}], [{"type": 1, "useCapture": True}],
+                  [{"type": "click", "useCapture": True}, {"type": "keydown", "useCapture": False}]]
+        for c in cazuri: self.assertEqual(L.ascultatori_captura(c), S.ascultatori_captura_tastatura(c), c)
+        self.assertEqual([L.ascultatori_captura(c) for c in cazuri], [None, 0, None, 1, 2, None, None, None, 0])
+
     def test_poarta_nu_se_consuma_la_enterul_omului(self):
         """Jakarinos r6 P0: un Enter al omului in tab NU consuma poarta. Inainte de T trece (si trimite caseta: in realitate mesajul nostru), iar
         Enter-ul tarziu al cozii e blocat; dupa T sunt blocate amandoua. Doua Enter-uri vazute = ambiguu: fara ABORT_POARTA_BROWSER (nu e dovada
@@ -665,6 +705,7 @@ class TestExecutor(Baza):
     def test_sonda_ascultatori_captura(self):
         self.assertEqual(S.ascultatori_captura_tastatura([{"type": "keydown", "useCapture": True}, {"type": "keydown", "useCapture": False},
                                                           {"type": "click", "useCapture": True}, {"type": "keypress", "useCapture": True}]), 2)
+        self.assertIsNone(S.ascultatori_captura_tastatura([{"type": "keydown"}]))      # fara useCapture = necitit (fail-closed)
         self.assertIsNone(S.ascultatori_captura_tastatura(None)); self.assertIsNone(S.ascultatori_captura_tastatura(["x"]))
         ok = {"bara": True, "qr": False}
         self.assertEqual(S.clasifica(1, ok, 0), ("SONDA_OK", 0))
