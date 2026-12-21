@@ -570,6 +570,26 @@ describe('generatorul pe bucăți', () => {
     const r429 = await rulare(apiFals([raspunsHttp(429, { error: { type: 'rate_limit_error', message: 'slow down' } }), raspunsHttp(429, {}), raspunsHttp(529, {})]), plataFalsa()).catch(err => err)
     expect(r429.motiv).toBe('api_ocupat'); expect(r429.message).toBe('API-ul a refuzat cererea (HTTP 529)')
   })
+  it('refuzul API-ului: cheia nu ajunge în notă, iar corpul se citește limitat (octeți + timp) și fluxul se anulează (review r1)', async () => {
+    const cheie = 'sk-ant-api03-SECRET_xyz'
+    const corp = JSON.stringify({ error: { type: 'authentication_error', message: `invalid x-api-key ${cheie} / alta sk-ant-zzz9` } })
+    const d = await detaliuEroareApi({ headers: { get: () => `req-${cheie}` }, text: async () => corp }, { secret: cheie })
+    expect(d).toBe('authentication_error: invalid x-api-key [cheie] / alta [cheie] [request-id req-[cheie]]')
+    expect(d).not.toContain('SECRET')
+    // prin apelApi: cheia folosită la apel e cea ascunsă
+    const e = await rulare(apiFals([raspunsHttp(401, { error: { type: 'authentication_error', message: 'cheia SECRET-K e rea' } })]), plataFalsa(), { apiKey: 'SECRET-K' }).catch(err => err)
+    expect(e.message).not.toContain('SECRET-K'); expect(e.message).toContain('cheia [cheie] e rea')
+    // flux uriaș: se opresc citirile după limită și fluxul se anulează
+    let citiri = 0, anulat = false
+    const uriaș = { getReader: () => ({ read: async () => { citiri++; return { done: false, value: new TextEncoder().encode('a'.repeat(1000)) } }, cancel: async () => { anulat = true } }) }
+    expect(await detaliuEroareApi({ body: uriaș }, { octeti: 5000 })).toBe('a'.repeat(300))
+    expect(citiri).toBe(5); expect(anulat).toBe(true)
+    // flux fără sfârșit: termenul de timp închide citirea cu ce s-a primit
+    let pas = 0; anulat = false
+    const agatat = { getReader: () => ({ read: () => (pas++ === 0 ? Promise.resolve({ done: false, value: new TextEncoder().encode('inceput') }) : new Promise(() => {})), cancel: async () => { anulat = true } }) }
+    expect(await detaliuEroareApi({ body: agatat }, { ms: 30 })).toBe('inceput'); expect(anulat).toBe(true)
+    expect(await detaliuEroareApi({ text: () => new Promise(() => {}) }, { ms: 30 })).toBe('')
+  })
   it('alt 4xx = refuz cert, decontat 0; 429 / 529 = decontat 0 și cel mult 2 reîncercări cu cheie nouă', async () => {
     const p1 = plataFalsa()
     expect((await rulare(apiFals([raspunsHttp(400, { error: 'invalid' })]), p1).catch(e => e)).motiv).toBe('api_refuz')
