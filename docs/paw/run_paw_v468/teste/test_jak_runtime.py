@@ -1107,7 +1107,7 @@ $fns=$ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefi
 foreach($f in $fns){if(@('GetCdxPinnedVersion','AssertCdxInstallPackage') -ccontains $f.Name){. ([scriptblock]::Create($f.Extent.Text))}}
 $params=@($ast.ParamBlock.Parameters | ForEach-Object {$_.Name.VariablePath.UserPath})
 $vars=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.VariableExpressionAst]},$true) | ForEach-Object {$_.VariablePath.UserPath} | Sort-Object -Unique)
-$r=[ordered]@{params=$params;vars=$vars;pinned=(GetCdxPinnedVersion);cases=[ordered]@{}}
+$r=[ordered]@{params=$params;vars=$vars;pinned=(GetCdxPinnedVersion);cases=(New-Object 'System.Collections.Specialized.OrderedDictionary' ([StringComparer]::Ordinal))}
 foreach($c in @(@('0.162.0','@openai/codex'),@('0.179.0','@openai/codex'),@('0.162.1','@openai/codex'),@('0.162.0 ','@openai/codex'),@('','@openai/codex'),@('0.162.0','@OpenAI/codex'),@('0.162.0','codex'))){
  try {AssertCdxInstallPackage ([pscustomobject]@{version=$c[0];name=$c[1]});$r.cases[$c[1]+'@'+$c[0]]='ok'}
  catch {$r.cases[$c[1]+'@'+$c[0]]=$_.Exception.Message}
