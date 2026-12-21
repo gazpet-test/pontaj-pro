@@ -1,0 +1,25 @@
+{
+  "versiune": 1,
+  "mod": "productie",
+  "owner_numar": "<numarul owner-ului, doar cifre; DOAR in copia de pe server, niciodata in repo>",
+  "dosar_coada": "C:\\Users\\Public\\paw-data\\wa_coada",
+  "retrimitere_automata": false,
+  "python": "<interpretorul cu Playwright folosit azi de wa_send.py (where python)>",
+  "wa_send": "C:\\Users\\Gazpet-Ai\\claude-tasks\\wa\\wa_send.py",
+  "wa_coada_trimite": "C:\\ProgramData\\Gazpet\\wa-coada\\wa_coada_trimite.py",
+  "wa_citeste": "C:\\Users\\Gazpet-Ai\\claude-tasks\\wa\\wa_citeste.py",
+  "sonda": "C:\\Users\\Gazpet-Ai\\claude-tasks\\wa\\wa_coada_sonda.py",
+  "wa_cont": "milmoi",
+  "expeditor_propriu": ["<numele contului asistentului, exact ca in iesirea wa_citeste pentru mesajele proprii>"],
+  "termen_trimitere_s": 300,
+  "termen_citire_s": 200,
+  "termen_sonda_s": 120,
+  "verificare_0730": true,
+  "verificare_0815": false,
+  "heartbeat": {"max_minute": 180, "de_la_ora": 8, "pana_la_ora": 21},
+  "supravegheri": [
+    {"nume": "poll_fire", "fisiere": "C:\\Users\\Gazpet-Ai\\claude-tasks\\wa\\.last_*", "max_minute": 75, "de_la_ora": 8, "pana_la_ora": 21}
+  ],
+  "lacat_tab": "C:\\Users\\Public\\paw-data\\wa_lacat\\wa_tab_asistent.lock",
+  "lacat_max_minute": 20
+}
