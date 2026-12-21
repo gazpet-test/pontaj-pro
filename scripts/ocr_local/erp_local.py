@@ -73,12 +73,15 @@ def cost_persistent(plan_dir, d):
     for x in (C._jsonl(cd) if cd.exists() else []):
         if isinstance(x, dict) and x.get('sursa') == 'claude' and isinstance(x.get('a'), str) and num(x.get('cost_usd')):
             cost_dec[x['a']] = x['cost_usd']
-    pornite = {}
+    pornite, refuzate = {}, set()
     for x in (C._jsonl(ca) if ca.exists() else []):
         if isinstance(x, dict) and x.get('faza') == 'start' and isinstance(x.get('a'), str):
             pornite[x['a']] = x.get('limita') if num(x.get('limita')) else 0.0
+        # (#1486 r11 P2) refuzul cert al API-ului (401 / 403 / 429 / alt 4xx) e NEFACTURAT: cost 0, chiar fara decizie salvata
+        if isinstance(x, dict) and x.get('faza') == 'gata' and x.get('rezultat') == 'refuz' and isinstance(x.get('a'), str):
+            refuzate.add(x['a'])
     for a in set(cost_dec) | set(pornite):
-        total += cost_dec[a] if a in cost_dec else pornite[a]
+        total += cost_dec[a] if a in cost_dec else (0.0 if a in refuzate else pornite[a])
     ct = pathlib.Path(d) / 'transcriere.jsonl'
     pe_cheie = {}
     for x in (C._jsonl(ct) if ct.exists() else []):

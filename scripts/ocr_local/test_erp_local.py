@@ -749,6 +749,23 @@ class PasTests(unittest.TestCase):
             reg.scrie(4, 'rezervare', 'e' * 32, limita=0.04)      # rezervare fara apel -> 0
             self.assertEqual(E.cost_persistent(pd, d), round(0.0123 + 0.02 + 0.03 + 0.031 + 0.04, 4))
 
+    def test_refuz_api_nefacturat_cost_raportat_zero(self):
+        # Jakarinos #1486 r11 P2: arbitrajul REAL primeste 401 / 403 / 429 (nefacturat) -> costul persistent raportat = 0, si cu decontarea
+        # temporar indisponibila (restanta), si dupa repornire (recalcul din registre)
+        for status in (401, 403, 429):
+            with temporar() as tmp:
+                d = tmp / 'plan'
+                items_sintetice(d, 1)
+                e = EdgeFals({'rezerva': lambda a, n: ok({'ok': True, 'existenta': False}), 'deconteaza': lambda a, n: (502, {'error': 'gateway'})})
+                banca = E.BancaERP(E.ApelErp(e, dormi=lambda s: None), 41, TOK)
+                arb = ARB.Arbitraj(tmp / 'coada', 'c000001', {'activ': True, 'plafon_cerere_usd': 5, 'plafon_zi_usd': 5, 'motiv': None}, CHEIE,
+                                   ARB.contract_arbitru(), http=Api(lambda c, n, s=status: (s, {'error': {'type': 'x'}})), banca=banca)
+                arb.plan(d, None)
+                self.assertTrue(e.ops('rezerva'), 'apelul a fost rezervat si trimis')
+                self.assertEqual(E.cost_persistent(d, tmp / 'fara_plasa'), 0.0, status)
+                # repornire: acelasi calcul din registre
+                self.assertEqual(E.cost_persistent(d, tmp / 'fara_plasa'), 0.0, status)
+
     def test_cadere_intre_decizie_si_gata_costul_real(self):
         # Jakarinos #1486 r7 P2: decizia (cost 0,0123) salvata, procesul cade INAINTE de 'gata' -> la reluare decontarea cu 0,0123 (nu None),
         # fara apel nou; 'gata' + 'decontat' scrise dupa confirmare
