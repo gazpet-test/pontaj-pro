@@ -16,7 +16,7 @@ import { citesteTronsoane, cheieTronson, aplicaTronsonFisa, textRespinseTronson,
 import LitriTronsonLuna from './LitriTronsonLuna.jsx'
 import LogisticaAlocari from './logisticaAlocari/LogisticaAlocari.jsx'  // 13.12: alocări utilaje pe șantier (prelungire în masă, alocare, închidere, anulare)
 import { paginareKeyset } from './hrDeciziiUtil.js'
-import { STATUS_DESCHIS, FILTRU_BLOCATE, esteTransportBlocat, incarcaTransporturi, filtreazaTransporturi } from './lib/logisticaTransporturi.js'
+import { STATUS_DESCHIS, FILTRU_BLOCATE, esteTransportBlocat, incarcaTransporturi, filtreazaTransporturi, cautaTransporturi } from './lib/logisticaTransporturi.js'
 import { ziBucuresti } from './adminAlerte.js'
 import { ziUtc, adunaZile, dataRo, litri as fmtLitri, litriCuSemn, lipsesteFactura, avizDinObservatii, dataFacturiiDinObservatii, observatiiLibere, observatiiCuAviz, filtruDubluriServer, cautaDubluri, textAvertizareDubluri, valideazaFactura, construiesteCompletare, aplicaCas, ordoneazaIntrari, MESAJ_RAND_SCHIMBAT } from './lib/intrariVrac.js'  // 10.12.2026: intrările vrac + factura pe același rând
 import { creeazaActiunePv, mesajRezultatPv } from './pvPredareAvizActiune.js'  // TKT-2026-0379 r2 (L24), mic și fără dependențe
@@ -7466,6 +7466,7 @@ function TransporturiPage({ canDelete, active, sites, profile, accessLevel, show
   const [loadError, setLoadError] = useState('')
   const fetchReq = useRef(0)
   const [meleFilter, setMeleFilter] = useState(false)
+  const [cautare, setCautare] = useState('')  // TKT-2026-0420: mașină, șofer, repere, dată
   const [exportingExcel, setExportingExcel] = useState(false)
   const [showComanda, setShowComanda] = useState(false)
   const [editTransport, setEditTransport] = useState(null)
@@ -7533,7 +7534,10 @@ function TransporturiPage({ canDelete, active, sites, profile, accessLevel, show
   // Lista filtrată după status (în memorie) + ordinea: filtreazaTransporturi (src/lib/logisticaTransporturi.js).
   // „Aprobat” cuprinde și statusul vechi „programat” (KPI-ul „Aprobate” le numără împreună);
   // „Blocate” = exact regula bannerului de pe Active.
-  const list = useMemo(() => filtreazaTransporturi(allInPeriod, statusFilter, ziBucuresti()), [allInPeriod, statusFilter])
+  // Apoi căutarea (TKT-2026-0420), tot în memorie; lista afișată și exportul Excel = rezultatul ei.
+  const listaStatus = useMemo(() => filtreazaTransporturi(allInPeriod, statusFilter, ziBucuresti()), [allInPeriod, statusFilter])
+  const list = useMemo(() => cautaTransporturi(listaStatus, cautare), [listaStatus, cautare])
+  const cautareActiva = cautare.trim() !== ''
   const nrBlocate = useMemo(() => filtreazaTransporturi(allInPeriod, FILTRU_BLOCATE, ziBucuresti()).length, [allInPeriod])
   
   // KPI calculate din TOATE transporturile din perioadă (NU se schimbă cu filtrul status)
@@ -7671,7 +7675,22 @@ function TransporturiPage({ canDelete, active, sites, profile, accessLevel, show
             }}>{p.l}</button>
           ))}
         </div>
-        
+
+        {/* Căutare în lista din perioadă (după filtrul de status) — TKT-2026-0420 */}
+        <div style={{position:'relative', display:'flex', alignItems:'center', minWidth:220, flex:'0 1 300px'}}>
+          <input value={cautare} onChange={e => setCautare(e.target.value)}
+            placeholder="Caută: mașină, șofer, repere, dată..."
+            title="Nr. auto, cod, șofer, solicitant, plecare / destinație, conținut, observații, data (2026-12-05 sau 05.12.2026). Mai multe cuvinte = toate trebuie să apară."
+            style={{...S.input, padding:'7px 28px 7px 10px', fontSize:12, width:'100%',
+              borderColor: cautareActiva ? G.logistica : undefined}} />
+          {cautare && (
+            <button onClick={() => setCautare('')} title="Golește căutarea" style={{
+              position:'absolute', right:4, border:'none', background:'transparent',
+              color:G.muted, cursor:'pointer', fontSize:14, padding:'2px 6px', lineHeight:1
+            }}>×</button>
+          )}
+        </div>
+
         <div style={{flex:1}} />
         
         {/* Toggle "Doar ale mele" — MAI MARE și mai vizibil */}
@@ -7720,6 +7739,16 @@ function TransporturiPage({ canDelete, active, sites, profile, accessLevel, show
           <div style={{padding:40, textAlign:'center', color:G.muted}}>Se încarcă...</div>
         ) : list.length === 0 && loadError && allInPeriod.length === 0 ? (
           <div style={{padding:40, textAlign:'center', color:G.orange, fontSize:13}}>Lista nu e disponibilă (eroare la încărcare, vezi mai sus). Reîncercați cu Ctrl+Shift+R.</div>
+        ) : list.length === 0 && cautareActiva ? (
+          <div style={{padding:40, textAlign:'center', color:G.muted}}>
+            <div style={{fontSize:32, marginBottom:8}}>🔍</div>
+            <div style={{fontSize:14, fontWeight:700, color:G.text, marginBottom:4}}>Nimic găsit pentru „{cautare.trim()}” în perioada aleasă</div>
+            <div style={{fontSize:12}}>
+              Căutarea se face în lista afișată: transporturile din perioada aleasă, plus cele încă deschise (planificate mai devreme sau fără dată){statusFilter !== 'Toate' ? ', după statusul selectat' : ''}.
+              {perioadaFilter !== 'tot' && <> Pune perioada pe <strong style={{color:G.logistica}}>Toate</strong> ca să cauți în tot istoricul.</>}
+              {' '}<button onClick={() => setCautare('')} style={{border:'none', background:'transparent', color:G.logistica, cursor:'pointer', fontSize:12, textDecoration:'underline', padding:0}}>Golește căutarea</button>
+            </div>
+          </div>
         ) : list.length === 0 ? (
           <div style={{padding:40, textAlign:'center', color:G.muted}}>
             <div style={{fontSize:32, marginBottom:8}}>🚚</div>
