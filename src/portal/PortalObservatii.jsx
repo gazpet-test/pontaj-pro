@@ -3,7 +3,8 @@
 // Mesaj liber: ziua (din ultimele 62, în fusul României), tipul, textul (cel mult 500 de caractere). Nimic nu e preumplut din pontaj
 // și ecranul nu citește pontajul. Poza (opțională, 20270307c): urcată ÎNAINTEA trimiterii prin funcția edge poze-upload (src/lib/pozeIncarcare.js:
 // URL semnat + verificare pe server; contul teren nu are drepturi Storage); id-ul pozei confirmate intră în conținutul intenției, deci
-// retrimiterea folosește ACEEAȘI poză; fără poză p_poza = NULL, ca în F1b.
+// retrimiterea folosește ACEEAȘI poză; fără poză p_poza = NULL, ca în F1b. Poza vine din „Fă poza” (camera) sau „Din galerie” (21.12.2026),
+// pe aceeași cale.
 // Doar RPC-urile fn_portal_observatie_depune / _lista (20270305a). Răspunsul HR se afișează ca text simplu (React îl escapează).
 // L04 / L05: cheia (uuid) intră în registrul local înaintea trimiterii, sub lacătul formularului (Web Locks, comun taburilor); la
 //   rezultat necunoscut formularul rămâne blocat pe aceeași observație și o retrimite identic, cu aceeași cheie (serverul întoarce
@@ -31,6 +32,8 @@ export default function PortalObservatii({ client, uid, storage = globalThis.loc
   const [poza, setPoza] = useState(null)
   const pozaRef = useRef(null)          // { file, blob, cheie } — aceeași cheie și același fișier la reluare
   const pozaLacat = useRef(false)
+  const camRef = useRef(null)           // intrarea cu camera (capture)
+  const galRef = useRef(null)           // intrarea din galerie (fără capture)
   const [intentie, setIntentie] = useState(existenta)
   const [lista, setLista] = useState({ stare: 'incarcare', randuri: [] })
   const [busy, setBusy] = useState(false)
@@ -129,6 +132,9 @@ export default function PortalObservatii({ client, uid, storage = globalThis.loc
   }
 
   const blocat = !!intentie
+  // ambele intrări (camera și galeria) se opresc la fel: observație pornită, trimitere în curs, poză în urcare
+  const pozaOprita = blocat || busy || poza?.stare === 'urcare'
+  const alege = e => { const f = e.target.files?.[0]; if (f) urcaPoza(f); e.target.value = '' }
   const n = lungimeText(form.text)
   return (
     <div>
@@ -157,8 +163,14 @@ export default function PortalObservatii({ client, uid, storage = globalThis.loc
               <span>📷 Poză atașată</span>
               {!blocat && <button onClick={scoatePoza} disabled={busy} style={{ ...S.btnS, padding: '4px 10px' }}>Scoate poza</button>}
             </div>
-          : <input type="file" accept="image/*" capture="environment" aria-label="Poza observației" disabled={blocat || busy || poza?.stare === 'urcare'}
-              onChange={e => { const f = e.target.files?.[0]; if (f) urcaPoza(f); e.target.value = '' }} style={{ ...S.input, padding: 8 }} />}
+          : <div style={{ display: 'flex', gap: 8 }}>
+              {/* (21.12.2026) DOUĂ intrări: pe Android `capture` deschide DOAR camera, deci poza deja făcută se alege din a doua (fără capture).
+                  Ambele duc în ACELAȘI urcaPoza (comprima -> incarcaPoza); intrările sunt ascunse, butoanele mari le deschid. */}
+              <button type="button" onClick={() => camRef.current?.click()} disabled={pozaOprita} style={{ ...S.btnS, flex: 1, padding: '14px 10px', fontSize: 16, fontWeight: 700, color: G.text, opacity: pozaOprita ? 0.6 : 1 }}>📷 Fă poza</button>
+              <button type="button" onClick={() => galRef.current?.click()} disabled={pozaOprita} style={{ ...S.btnS, flex: 1, padding: '14px 10px', fontSize: 16, fontWeight: 700, color: G.text, opacity: pozaOprita ? 0.6 : 1 }}>🖼️ Din galerie</button>
+              <input ref={camRef} type="file" accept="image/*" capture="environment" aria-label="Poza observației" disabled={pozaOprita} onChange={alege} style={{ display: 'none' }} />
+              <input ref={galRef} type="file" accept="image/*" aria-label="Poza observației din galerie" disabled={pozaOprita} onChange={alege} style={{ display: 'none' }} />
+            </div>}
         {poza?.stare === 'urcare' && <div style={{ color: G.dim, fontSize: 13, marginTop: 4 }}>Se urcă poza…</div>}
         {poza?.stare === 'eroare' && <div style={S.eroare}>{poza.mesaj}{pozaRef.current && <button onClick={() => urcaPoza()} style={{ ...S.btnS, marginLeft: 8, padding: '4px 10px' }}>Reîncearcă</button>}</div>}
         <button onClick={() => trimite(false)} disabled={busy || poza?.stare === 'urcare'} style={{ ...S.btnP, marginTop: 10, opacity: busy || poza?.stare === 'urcare' ? 0.6 : 1 }}>
