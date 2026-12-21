@@ -1,6 +1,18 @@
 // Arhiva avizelor: avizele istorice (de pe hârtie) grupate din eticheta de pe bucăți (tichetele 0416 / 0417). Date inventate.
 import { describe, it, expect } from 'vitest'
-import { grupeazaAvizeIstorice, filtruIstoric, COLOANE_BUCATA_ISTORIC } from './izoAviz.js'
+import { grupeazaAvizeIstorice, filtruIstoric, optiuniDepozit, COLOANE_BUCATA_ISTORIC } from './izoAviz.js'
+
+describe('optiuniDepozit (Jakarinos r1 P2: depozitul dezactivat rămâne filtrabil)', () => {
+  it('activele în ordinea primită, apoi cele referite care lipsesc, marcate inactive, fără dubluri / goluri', () => {
+    expect(optiuniDepozit([{ id: 9, name: 'Nord' }, { id: 3, name: '' }], [9, '11', 11, null, '', '4', 3], { 11: 'Vechi' })).toEqual([
+      { id: '9', name: 'Nord', inactiv: false }, { id: '3', name: '3', inactiv: false },
+      { id: '4', name: 'depozit #4', inactiv: true }, { id: '11', name: 'Vechi', inactiv: true }])
+  })
+  it('fără referite = doar activele; liste nule tolerate', () => {
+    expect(optiuniDepozit([{ id: 1, name: 'A' }], [])).toEqual([{ id: '1', name: 'A', inactiv: false }])
+    expect(optiuniDepozit(null, null)).toEqual([])
+  })
+})
 
 const b = (id, nr, data, extra = {}) => ({ id, parinte_id: null, serie: `S${id}`, uid: `U${id}`, stare: 'pe_tronson', tronson_id: 7, depozit_id: null,
   lungime_mm: 12000, greutate_kg: 500, aviz: nr === null ? null : { nr, data }, origine: '3', ...extra })
@@ -40,6 +52,10 @@ describe('grupeazaAvizeIstorice', () => {
     const g = grupeazaAvizeIstorice([b(1, 'K 1', '2026-05-02', { tip_cod: 'curba', lungime_mm: null }), b(2, 'K 1', '2026-05-02', { tip_cod: 'curba', lungime_mm: null }),
       b(3, 'K 1', '2026-05-02', { tip_cod: 'teava', lungime_mm: 6000 }), b(4, 'K 1', '2026-05-02', { tip_cod: 'teava', lungime_mm: 0 }), b(5, 'K 1', '2026-05-02', { tip_cod: 'teava', lungime_mm: '' })])
     expect(g[0]).toMatchObject({ n: 5, m: 6, curbe: 2, mLipsa: 1 })
+  })
+  it('data trebuie să fie o zi reală: 2026-02-31 / 2026-13-01 / 2025-02-29 = lipsă; 2024-02-29 e valabilă', () => {
+    const g = grupeazaAvizeIstorice([b(1, 'D 1', '2026-02-31'), b(2, 'D 1', '2026-13-01'), b(3, 'D 1', '2025-02-29'), b(4, 'D 2', '2024-02-29')])
+    expect(g.map(x => [x.nr, x.date])).toEqual([['D 2', ['2024-02-29']], ['D 1', []]])
   })
   it('ordinea: data descrescător (fără dată la final), apoi numărul natural', () => {
     const g = grupeazaAvizeIstorice([b(1, 'X 10', '2026-05-02'), b(2, 'X 9', '2026-05-02'), b(3, 'X 1', null), b(4, 'X 2', '2026-06-01')])

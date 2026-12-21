@@ -84,8 +84,10 @@ ERP)” și lista seriilor la cerere. Aceeași etichetă o au și bucățile din
 * **Fără numărare dublă**: debitarea copiază `atribute` pe copii, deci o bucată tăiată după ieșire și copiii ei au aceeași etichetă;
   se numără doar bucata care a ieșit (copilul cu aceeași etichetă ca părintele nu se adaugă). Bucățile `anulata` nu intră.
 * **Filtre**: „Stare → Istorice (de pe hârtie)” le arată doar pe ele; depozitul / tronsonul se potrivesc pe oricare bucată a avizului,
-  perioada pe oricare dată a lui. Citirea e keyset pe id până la pagina goală (L23); o eroare la istorice se afișează separat și nu
-  ascunde avizele ERP.
+  perioada pe oricare dată a lui (doar zile calendaristice reale). Depozitele referite de avize care lipsesc din lista ecranului
+  (dezactivate) apar în filtru marcate „(inactiv)”, cu numele citit din `logistica_depozite` (altfel „depozit #id”). Citirea e keyset pe
+  id până la pagina goală (L23) și se oprește la schimbarea proiectului (L24); o eroare la istorice se afișează separat și nu ascunde
+  avizele ERP (nici invers).
 * Probe: `src/lib/izoAvizIstoriceArhiva.test.js` (gruparea, filtrele) și `src/izoAvizArhivaIstorice.test.jsx` (ecranul cu client fals).
 
 ## Probe

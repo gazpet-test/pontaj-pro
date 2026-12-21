@@ -6,7 +6,7 @@ import { supabase } from './lib/supabase.js'
 import { ziBucuresti } from './lib/izoTeren.js'
 import { citestePagini, eroareBirou } from './lib/izoBirou.js'
 import { paginareKeyset } from './hrDeciziiUtil.js'
-import { filtreazaBucati, totaluri, fmtNr, cerereIesireAviz, caleAviz, numeFisierAviz, htmlAviz, semnaturaUnica, refuzDefinitiv, reconciliazaAviz, reconciliazaLista, COLOANE_BUCATA_ISTORIC, grupeazaAvizeIstorice, filtruIstoric } from './lib/izoAviz.js'
+import { filtreazaBucati, totaluri, fmtNr, cerereIesireAviz, caleAviz, numeFisierAviz, htmlAviz, semnaturaUnica, refuzDefinitiv, reconciliazaAviz, reconciliazaLista, COLOANE_BUCATA_ISTORIC, grupeazaAvizeIstorice, filtruIstoric, optiuniDepozit } from './lib/izoAviz.js'
 
 const G = { card: '#FFFFFF', text: '#152536', muted: '#4A5969', border: '#9BA9B6', blue: '#1259A7', red: '#9C2121', yellow: '#FFF0BA', green: '#1E6B3A' }
 const S = {
@@ -218,6 +218,7 @@ export function ArhivaAvize({ ui, proiectId, depozite, tronsoane = [], disabled,
   const gen = useRef(0), proiectCurent = useRef(proiectId)
   // Avizele istorice (de pe hârtie): doar eticheta de pe bucăți, grupată pe număr; doar citire (fără anulare / PDF).
   const [istorice, setIstorice] = useState([]), [istoricEroare, setIstoricEroare] = useState(''), [istoricDeschis, setIstoricDeschis] = useState(null)
+  const [numeDepExtra, setNumeDepExtra] = useState({})
   async function incarca() {
     const g = ++gen.current, p = proiectId
     if (!p) return
@@ -234,12 +235,25 @@ export function ArhivaAvize({ ui, proiectId, depozite, tronsoane = [], disabled,
         try {
           // Keyset pe id până la pagina goală (plafonul max-rows al serverului nu trunchiază tăcut; L23).
           const r = await paginareKeyset((ultim, pas) => {
+            // Proiect schimbat / încărcare mai nouă / demontare: nu mai cere paginile următoare (L24).
+            if (!curent()) throw Error('încărcare abandonată')
             let q = supabase.from('magazie_bucati').select(COLOANE_BUCATA_ISTORIC).eq('proiect_id', p).eq('provenienta', 'beneficiar')
               .not('tip_cod', 'is', null).not('atribute->aviz_iesire', 'is', null)
             if (ultim != null) q = q.gt('id', ultim)
             return q.order('id').limit(pas)
           })
-          if (curent()) { setIstorice(grupeazaAvizeIstorice(r)); setIstoricEroare('') }
+          if (!curent()) return
+          const grupe = grupeazaAvizeIstorice(r)
+          setIstorice(grupe); setIstoricEroare('')
+          // Numele depozitelor de origine (și ale celor dezactivate, pe care părintele nu le încarcă), doar pentru etichete;
+          // o eroare aici lasă eticheta „depozit #id”, fără să ascundă avizele.
+          const ids = [...new Set(grupe.flatMap(x => x.depozite))].map(Number).filter(Number.isFinite)
+          if (ids.length) {
+            try {
+              const { data } = await supabase.from('logistica_depozite').select('id,name').in('id', ids)
+              if (curent() && Array.isArray(data)) setNumeDepExtra(Object.fromEntries(data.map(d => [String(d.id), d.name || String(d.id)])))
+            } catch { /* rămâne eticheta „depozit #id” */ }
+          }
         } catch (e) { if (curent()) setIstoricEroare(eroareBirou(e)) }
       })(),
     ])
@@ -248,7 +262,7 @@ export function ArhivaAvize({ ui, proiectId, depozite, tronsoane = [], disabled,
   useEffect(() => {
     let viu = true
     proiectCurent.current = proiectId; gen.current++
-    setAvize([]); setIstorice([]); setIstoricEroare(''); setIstoricDeschis(null)
+    setAvize([]); setIstorice([]); setIstoricEroare(''); setIstoricDeschis(null); setNumeDepExtra({})
     if (proiectId) {
       incarca()
       supabase.auth.getUser().then(r => { if (viu) setEu(r.data?.user?.id || null) })
@@ -259,7 +273,8 @@ export function ArhivaAvize({ ui, proiectId, depozite, tronsoane = [], disabled,
     && (!f.stare || a.stare === f.stare) && (!f.de || a.data_aviz >= f.de) && (!f.pana || a.data_aviz <= f.pana))
   const istoriceVizibile = istorice.filter(g => filtruIstoric(g, f))
   const numeTronson = id => tronsoane.find(t => String(t.id) === String(id))?.cod || id
-  const numeDepozit = id => depozite.find(d => String(d.id) === String(id))?.name || id
+  const optiuniDep = optiuniDepozit(depozite, [...avize.map(a => a.depozit_id), ...istorice.flatMap(g => g.depozite)], numeDepExtra)
+  const numeDepozit = id => { const d = optiuniDep.find(x => x.id === String(id)); return d ? `${d.name}${d.inactiv ? ' (inactiv)' : ''}` : id }
   const listaNume = (ids, nume) => (ids.length ? ids.map(nume).join(', ') : '—')
   const dataIst = g => (!g.date.length ? '—' : g.date.length === 1 ? g.date[0] : `${g.date[0]} – ${g.date[g.date.length - 1]}`)
   const optiuniTronson = [...new Set([...avize.map(a => String(a.tronson_id)), ...istorice.flatMap(g => g.tronsoane)])]
@@ -274,7 +289,7 @@ export function ArhivaAvize({ ui, proiectId, depozite, tronsoane = [], disabled,
   })
   return <div style={S.card}><h3>Arhiva avizelor de ieșire ({avize.length}{istorice.length ? ` + ${istorice.length} istorice` : ''})</h3>
     <div style={S.row}>
-      <select style={S.input} aria-label="Filtru depozit" value={f.depozit} onChange={e => setF({ ...f, depozit: e.target.value })}><option value="">Toate depozitele</option>{depozite.map(d => <option key={d.id} value={d.id}>{d.name || d.id}</option>)}</select>
+      <select style={S.input} aria-label="Filtru depozit" value={f.depozit} onChange={e => setF({ ...f, depozit: e.target.value })}><option value="">Toate depozitele</option>{optiuniDep.map(d => <option key={d.id} value={d.id}>{d.name}{d.inactiv ? ' (inactiv)' : ''}</option>)}</select>
       <select style={S.input} aria-label="Filtru tronson" value={f.tronson} onChange={e => setF({ ...f, tronson: e.target.value })}><option value="">Toate tronsoanele</option>{optiuniTronson.map(t => <option key={t} value={t}>{numeTronson(t)}</option>)}</select>
       <select style={S.input} aria-label="Filtru stare" value={f.stare} onChange={e => setF({ ...f, stare: e.target.value })}><option value="">Toate</option><option value="emis">Emise</option><option value="anulat">Anulate</option><option value="istoric">Istorice (de pe hârtie)</option></select>
       <label>De la <input style={S.input} type="date" value={f.de} onChange={e => setF({ ...f, de: e.target.value })} /></label>

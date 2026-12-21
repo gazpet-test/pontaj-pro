@@ -7,25 +7,30 @@ import { afterEach, describe, it, expect, vi } from 'vitest'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 
-const st = vi.hoisted(() => ({ tabele: {}, cereri: [], rpc: [], erori: {} }))
+const st = vi.hoisted(() => ({ tabele: {}, cereri: [], rpc: [], erori: {}, poarta: null }))
 vi.mock('html2canvas', () => ({ default: vi.fn() }))
 vi.mock('jspdf', () => ({ jsPDF: vi.fn() }))
 vi.mock('./lib/supabase.js', () => ({
   supabase: {
     from: tabel => {
-      const c = { tabel, select: null, eq: [], not: [], gt: null, order: null, range: null, limit: null }
+      const c = { tabel, select: null, eq: [], not: [], gt: null, in: null, order: null, range: null, limit: null }
+      const raspuns = () => {
+        if (st.erori[tabel]) return { data: null, error: { message: st.erori[tabel] } }
+        // Ca PostgREST: ordinea pe id, plafonul max-rows = 1000 (o pagină mai mare vine trunchiată).
+        const toate = (st.tabele[tabel] || []).filter(r => c.eq.every(([k, v]) => String(r[k] ?? '') === String(v)) && (!c.gt || r[c.gt[0]] > c.gt[1])
+          && (!c.in || c.in[1].map(String).includes(String(r[c.in[0]])))).sort((a, b) => (c.order === 'id' ? a.id - b.id : 0))
+        const rows = (c.range ? toate.slice(c.range[0], c.range[1] + 1) : toate.slice(0, c.limit ?? Infinity)).slice(0, 1000)
+        return { data: rows.map(r => ({ ...r })), error: null }
+      }
       const q = {
         select: s => { c.select = s; return q }, eq: (k, v) => { c.eq.push([k, v]); return q }, not: (k, op, v) => { c.not.push([k, op, v]); return q },
-        gt: (k, v) => { c.gt = [k, v]; return q }, order: k => { c.order = k; return q },
+        gt: (k, v) => { c.gt = [k, v]; return q }, in: (k, v) => { c.in = [k, v]; return q }, order: k => { c.order = k; return q },
         range: (a, b) => { c.range = [a, b]; return q }, limit: n => { c.limit = n; return q },
         then: (res, rej) => {
           st.cereri.push(c)
-          if (st.erori[tabel]) return Promise.resolve({ data: null, error: { message: st.erori[tabel] } }).then(res, rej)
-          // Ca PostgREST: ordinea pe id, plafonul max-rows = 1000 (o pagină mai mare vine trunchiată).
-          const toate = (st.tabele[tabel] || []).filter(r => c.eq.every(([k, v]) => String(r[k] ?? '') === String(v)) && (!c.gt || r[c.gt[0]] > c.gt[1]))
-            .sort((a, b) => (c.order === 'id' ? a.id - b.id : 0))
-          const rows = (c.range ? toate.slice(c.range[0], c.range[1] + 1) : toate.slice(0, c.limit ?? Infinity)).slice(0, 1000)
-          return Promise.resolve({ data: rows.map(r => ({ ...r })), error: null }).then(res, rej)
+          // poarta(c) poate întoarce o promisiune: răspunsul cererii așteaptă (curse între încărcări)
+          const p = st.poarta?.(c)
+          return (p ? p.then(raspuns) : Promise.resolve(raspuns())).then(res, rej)
         },
       }
       return q
@@ -59,8 +64,8 @@ const TABELE = () => ({
 const curata = []
 afterEach(() => { while (curata.length) curata.pop()() })
 
-async function monteaza({ tabele = TABELE(), erori = {} } = {}) {
-  st.tabele = tabele; st.cereri = []; st.rpc = []; st.erori = erori
+async function monteaza({ tabele = TABELE(), erori = {}, poarta = null, depozite = [{ id: 3, name: 'Depozit Nord' }] } = {}) {
+  st.tabele = tabele; st.cereri = []; st.rpc = []; st.erori = erori; st.poarta = poarta
   const j = new JSDOM('<!doctype html><div id="r"></div>', { url: 'https://erp.invalid/' })
   const vechi = { window: globalThis.window, document: globalThis.document }
   Object.assign(globalThis, { window: j.window, document: j.window.document })
@@ -70,10 +75,13 @@ async function monteaza({ tabele = TABELE(), erori = {} } = {}) {
   const mesaje = []
   const ui = { setMesaj: m => mesaje.push(m), run: fn => fn(() => true), busy: false }
   const root = createRoot(j.window.document.getElementById('r'))
-  await act(async () => {
-    root.render(<ArhivaAvize ui={ui} proiectId={1} depozite={[{ id: 3, name: 'Depozit Nord' }]} tronsoane={[{ id: 5, cod: 'T5' }, { id: 6, cod: 'T6' }]} disabled={false} reincarca={0} />)
-  })
-  for (let i = 0; i < 5; i++) await act(async () => { await new Promise(r => setTimeout(r, 0)) })
+  const randeaza = async proiectId => {
+    await act(async () => {
+      root.render(<ArhivaAvize ui={ui} proiectId={proiectId} depozite={depozite} tronsoane={[{ id: 5, cod: 'T5' }, { id: 6, cod: 'T6' }]} disabled={false} reincarca={0} />)
+    })
+    for (let i = 0; i < 5; i++) await act(async () => { await new Promise(r => setTimeout(r, 0)) })
+  }
+  await randeaza(1)
   curata.push(() => { act(() => root.unmount()); Object.assign(globalThis, vechi) })
   const d = j.window.document
   const text = () => d.body.textContent
@@ -86,7 +94,8 @@ async function monteaza({ tabele = TABELE(), erori = {} } = {}) {
     const b = [...d.querySelectorAll('button')].find(x => x.textContent === txt)
     await act(async () => { b.dispatchEvent(new j.window.MouseEvent('click', { bubbles: true })) })
   }
-  return { d, text, randuri, alege, apasa, mesaje }
+  const asteapta = async () => { for (let i = 0; i < 5; i++) await act(async () => { await new Promise(r => setTimeout(r, 0)) }) }
+  return { d, text, randuri, alege, apasa, mesaje, randeaza, asteapta }
 }
 
 dom('ArhivaAvize: avizele istorice de pe hârtie', () => {
@@ -156,6 +165,49 @@ dom('ArhivaAvize: avizele istorice de pe hârtie', () => {
     const { text, randuri } = await monteaza({ erori: { magazie_bucati: 'permission denied' } })
     expect(text()).toContain('Avizele istorice nu s-au putut citi')
     expect(randuri()[0]).toContain('CJPT 0012')
+  })
+  it('eroarea la avizele ERP nu ascunde istoricele (mesajul ERP merge în bara ecranului)', async () => {
+    const { randuri, mesaje, text } = await monteaza({ erori: { izo_avize_iesire: 'timeout' } })
+    expect(mesaje.join(' ')).toMatch(/timeout/)
+    expect(text()).toContain('Avize istorice (de pe hârtie, trecute pe țevi) · 2')
+    expect(randuri().map(x => x.slice(0, 9))).toEqual(['CJPT 0008', 'CJPT 0007'])
+  })
+  it('depozitul dezactivat (lipsă din lista primită) apare în filtru, cu numele citit și „(inactiv)”, și filtrează (Jakarinos r1 P2)', async () => {
+    const t = TABELE()
+    t.magazie_bucati.push(buc(6, 'CJPT 0001', '2026-04-01', { origine: '11' }))
+    t.logistica_depozite = [{ id: 3, name: 'Depozit Nord' }, { id: 11, name: 'Depozit Vechi' }]
+    const { d, alege, randuri } = await monteaza({ tabele: t })
+    const optiuni = [...d.querySelectorAll('select[aria-label="Filtru depozit"] option')].map(o => [o.value, o.textContent])
+    expect(optiuni).toEqual([['', 'Toate depozitele'], ['3', 'Depozit Nord'], ['11', 'Depozit Vechi (inactiv)']])
+    await alege('Filtru depozit', '11')
+    expect(randuri()).toHaveLength(1)
+    expect(randuri()[0]).toMatch(/^CJPT 00012026-04-01T5Depozit Vechi \(inactiv\)1/)
+    const c = st.cereri.find(x => x.tabel === 'logistica_depozite')
+    expect(c.in).toEqual(['id', [3, 11]])
+  })
+  it('numele depozitului inactiv nu se poate citi: eticheta „depozit #id”, istoricele rămân afișate', async () => {
+    const t = TABELE()
+    t.magazie_bucati.push(buc(6, 'CJPT 0001', '2026-04-01', { origine: '11' }))
+    const { d, text } = await monteaza({ tabele: t, erori: { logistica_depozite: 'permission denied' } })
+    expect([...d.querySelectorAll('select[aria-label="Filtru depozit"] option')].map(o => o.textContent)).toContain('depozit #11 (inactiv)')
+    expect(text()).not.toContain('nu s-au putut citi')
+    expect(text()).toContain('· 3')
+  })
+  it('proiect schimbat în timpul încărcării: paginile proiectului vechi nu mai sunt cerute și nu suprascriu arhiva (L24)', async () => {
+    const t = TABELE()
+    t.magazie_bucati = [...Array.from({ length: 1500 }, (_, i) => buc(i + 1, 'VECHI 1', '2026-06-01')), buc(9001, 'NOU 1', '2026-07-01', { proiect_id: 2 })]
+    let elibereaza
+    const tinut = new Promise(r => { elibereaza = r })
+    const { randeaza, asteapta, randuri, text } = await monteaza({ tabele: t,
+      poarta: c => (c.tabel === 'magazie_bucati' && c.eq.some(([k, v]) => k === 'proiect_id' && v === 1) ? tinut : null) })
+    await randeaza(2)
+    expect(randuri().map(x => x.slice(0, 5))).toEqual(['NOU 1'])
+    elibereaza(); await asteapta()
+    const vechi = st.cereri.filter(x => x.tabel === 'magazie_bucati' && x.eq.some(([k, v]) => k === 'proiect_id' && v === 1))
+    expect(vechi).toHaveLength(1)
+    expect(randuri().map(x => x.slice(0, 5))).toEqual(['NOU 1'])
+    expect(text()).not.toContain('VECHI')
+    expect(text()).not.toContain('abandonat')
   })
   it('fără avize istorice: secțiunea nu apare; cu filtrul „Istorice” spune clar că nu sunt', async () => {
     const { text, alege } = await monteaza({ tabele: { izo_avize_iesire: [AVIZ_ERP], magazie_bucati: [] } })

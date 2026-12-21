@@ -33,7 +33,14 @@ export function totaluri(bucati, ids) {
 // origine (= atribute->>depozit_origine_id). Doar citire: nu emite, nu anulează, nu are PDF.
 export const COLOANE_BUCATA_ISTORIC = 'id,parinte_id,serie,uid,tip_cod,stare,tronson_id,depozit_id,lungime_mm,greutate_kg,aviz:atribute->aviz_iesire,origine:atribute->>depozit_origine_id'
 const nrIstoric = b => (b?.aviz && typeof b.aviz === 'object' && typeof b.aviz.nr === 'string' ? b.aviz.nr.trim() : '')
-const dataIstoric = b => (b?.aviz && typeof b.aviz.data === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(b.aviz.data) ? b.aviz.data : null)
+// Data doar dacă e o zi calendaristică reală AAAA-LL-ZZ (2026-02-31 = lipsă), verificată pe UTC (fără fus orar).
+const dataIstoric = b => {
+  const s = b?.aviz && typeof b.aviz.data === 'string' ? b.aviz.data : ''
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s)
+  if (!m) return null
+  const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]))
+  return d.getUTCFullYear() === +m[1] && d.getUTCMonth() === +m[2] - 1 && d.getUTCDate() === +m[3] ? s : null
+}
 // Grupare pe numărul avizului. Bucata tăiată DUPĂ ieșire își lasă eticheta copiilor (debitarea copiază atribute):
 // se numără doar bucata care a ieșit pe aviz, nu și copilul cu aceeași etichetă ca părintele (altfel m / kg s-ar dubla).
 // Bucățile anulate (înregistrări greșite) nu intră.
@@ -60,6 +67,15 @@ export function grupeazaAvizeIstorice(bucati) {
     return { nr: g.nr, date, data: date[date.length - 1] || null, n: g.n, m: Math.round(g.mm) / 1000, curbe: g.curbe, mLipsa: g.mLipsa, kg: Math.round(g.kg * 100) / 100,
       kgLipsa: g.kgLipsa, tronsoane: [...g.tronsoane], depozite: [...g.depozite], serii: g.serii }
   }).sort((a, b) => (b.data || '').localeCompare(a.data || '') || a.nr.localeCompare(b.nr, 'ro', { numeric: true }))
+}
+// Opțiunile filtrului de depozit: depozitele primite (active) + cele referite de avize (ERP sau istorice) care lipsesc din listă
+// (ex. depozit dezactivat între timp) — altfel avizul rămâne afișat, dar nu mai poate fi filtrat după depozit. numeExtra: {id: nume}.
+export function optiuniDepozit(depozite, referite, numeExtra = {}) {
+  const active = new Set((depozite || []).map(d => String(d.id)))
+  const lipsa = [...new Set((referite || []).filter(x => x != null && x !== '').map(String))].filter(id => !active.has(id))
+    .sort((a, b) => Number(a) - Number(b))
+  return [...(depozite || []).map(d => ({ id: String(d.id), name: d.name || String(d.id), inactiv: false })),
+    ...lipsa.map(id => ({ id, name: numeExtra[id] || `depozit #${id}`, inactiv: true }))]
 }
 // Filtrele arhivei aplicate pe un aviz istoric (depozit / tronson = oricare bucată din grup; perioada = oricare dată a grupului).
 export function filtruIstoric(g, f) {
