@@ -227,11 +227,14 @@ export default function SemnaturiInvitatiiPanel({ client = supabase }) {
   const [reload, setReload] = useState(0)
   // nivelul SMS (r2, Jakarinos P2-4): null = fără acces SMS → nu poate crea lotul (BD-ul refuză oricum); eroare la citire = necunoscut (BD-ul decide)
   const [nivelSms, setNivelSms] = useState(undefined)
+  const [nivelEroare, setNivelEroare] = useState(false)
   const gen = useRef(0)
 
   useEffect(() => {
     let activ = true
-    api.nivelSms().then(n => { if (activ) setNivelSms(typeof n === 'string' ? n : null) }, () => { if (activ) setNivelSms(undefined) })
+    // eroarea la citire NU înseamnă „fără acces” (butonul rămâne activ, BD-ul decide), dar se spune (L18)
+    api.nivelSms().then(n => { if (activ) { setNivelEroare(false); setNivelSms(typeof n === 'string' ? n : null) } },
+      () => { if (activ) { setNivelEroare(true); setNivelSms(undefined) } })
     return () => { activ = false }
   }, [api])
   const faraSms = nivelSms === null
@@ -266,6 +269,7 @@ export default function SemnaturiInvitatiiPanel({ client = supabase }) {
       <div style={{ ...S.card, padding: '12px 16px', marginBottom: 12, fontSize: 13, lineHeight: 1.55 }}>
         Fiecare om bifat primește un SMS cu un link <b>personal</b>, valabil 7 zile. Își desenează semnătura pe telefon, iar ea apare aici la <b>„De verificat”</b>;
         devine activă doar după ce o aprobi. Oamenii fără mobil valid în fișă nu pot fi bifați.
+        {nivelEroare && <div data-test="nivel-eroare" style={{ marginTop: 6, color: G.yellow }}>Nu am putut verifica accesul tău în modulul SMS; se verifică la previzualizarea trimiterii.</div>}
         {faraSms && <div data-test="fara-sms" style={{ marginTop: 6, color: G.yellow }}>Contul tău nu are acces în modulul SMS: poți verifica și aproba semnăturile, dar trimiterea invitațiilor o face cineva cu acces SMS.</div>}
       </div>
       {numere && (
@@ -320,7 +324,8 @@ export default function SemnaturiInvitatiiPanel({ client = supabase }) {
                           {r.stare === 'asteptare' && `semnată ${fmt(r.asteptare.la)}`}
                           {r.stare === 'invitat' && r.invitatie && `valabil până ${fmt(r.invitatie.expira_la)}`}
                           {r.stare === 'expirat' && r.invitatie && `expirat ${fmt(r.invitatie.expira_la)}`}
-                          {r.stare === 'sms_in_coada' && r.sms && `lot SMS: ${r.sms.lot_stare}`}
+                          {/* detaliul ultimului mesaj doar dacă el e chiar cel din coadă (un mesaj mai vechi poate fi cel blocant) */}
+                          {r.stare === 'sms_in_coada' && r.sms?.stare === 'in_coada' && `lot SMS: ${r.sms.lot_stare}`}
                         </td>
                         <td style={{ ...S.td, textAlign: 'right', whiteSpace: 'nowrap' }}>
                           {r.stare === 'asteptare' && <button type="button" style={{ ...S.btnP, padding: '6px 12px', fontSize: 12, background: G.yellow }} onClick={() => setVerificare(r)} data-test={`verifica-${r.id}`}>Verifică</button>}

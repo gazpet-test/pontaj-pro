@@ -135,6 +135,18 @@ dom('SemnaturiInvitatiiPanel (jsdom + react-dom)', () => {
     expect(chei[1]).toBe(chei[0])
     expect(u.q('aproba-trimite')).not.toBeNull()
   })
+  it('nivelul SMS nu se poate citi: mesaj vizibil, trimiterea rămâne activă (BD-ul decide)', async () => {
+    const c = clientFals({ erori: { fn_sms_nivel: { message: 'Failed to fetch' } } }); const u = await monteaza(c)
+    expect(u.q('nivel-eroare')).not.toBeNull()
+    expect(u.q('fara-sms')).toBeNull()
+    await u.apasa(u.q('bifa-1'))
+    expect(u.q('trimite').disabled).toBe(false)
+  })
+  it('SMS în coadă cu ultimul mesaj anulat: detaliul „lot SMS” nu contrazice starea', async () => {
+    const lista = [rand(1, 'sms_in_coada', { sms: { stare: 'anulat', lot_stare: 'anulat', la: '2026-12-21T09:00:00Z' } })]
+    const u = await monteaza(clientFals({ lista }))
+    expect(u.q('rand-1').textContent).not.toMatch(/anulat/)
+  })
   it('fără acces SMS: lista și verificarea merg, trimiterea e oprită și explicată (fără „Retrimite”)', async () => {
     const c = clientFals({ nivel: null }); const u = await monteaza(c)
     expect(u.q('fara-sms')).not.toBeNull()
