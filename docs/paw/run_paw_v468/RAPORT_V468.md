@@ -1,5 +1,16 @@
 # Paw v4.6.8 - jak pe Codex 0.179.0 + gpt-6.3-astra (NEINSTALAT) - raport
 
+## Runda 4 (dupa NO-GO Jakarinos r3) - ce s-a reparat
+
+| Punct r3 | Reparatie | Unde | Teste |
+|---|---|---|---|
+| P2 esecul unei scrieri atomice poate lasa `<tinta>.paw-nou` | `WriteJakFileAtomic`: tot ce urmeaza crearii temporarului (scriere, ACL, `File.Replace` / `Move`) sta intr-un `try`; `finally` sterge temporarul creat de ACEST apel (`RemoveJakFile`: doar fisier simplu, fara reparse / hardlink; folder in locul lui = refuz, nimic sters). Tinta nu e stearsa niciodata. Exceptie unica: tinta exista inainte si acum lipseste (ReplaceFile fara copie de rezerva poate pierde tinta) - temporarul e singura copie, ramane si eroarea il numeste (`jak_temporar_ramas`); jak refuza un config lipsa, iar revenirea rescrie config.toml si cand lipseste. Audit inainte de marker: copia config + `bin_inainte.json` in acelasi `try`; esec fara marker = `RemoveJakPreMarker` sterge copia config si temporarul markerului (copia nu exista inainte - verificat - deci e a acestui apel). `RestoreJakState`: fara marker sterge aceleasi resturi; la final, dupa ce bin + config sunt verificate, sterge temporarele ramase dupa o cadere (`config.toml.paw-nou`, `bin_inainte.json.paw-nou`, `bin_nou.json.paw-nou`). | `jak.ps1` `WriteJakFileAtomic`, `RemoveJakFile`, `RemoveJakPreMarker`, `InstallJakBin` (inceput), `RestoreJakState` (inceput + final) | `InstallRollback`: `test_failed_atomic_write_leaves_no_temp` (esec injectat dupa scriere si dupa ACL, pe `config.toml` si `bin_nou.json`, fara si cu revenire: niciun `.paw-nou`, config vechi, markerul pastrat), `test_failure_before_marker_leaves_audit_empty` (scenariul din review: `copie_config` si cele doua puncte din scrierea markerului, fara / cu revenire: audit gol), `test_real_replace_failure_keeps_old_config` (esec REAL al `File.Replace`: config.toml deschis de alt proces fara drept de stergere), `test_restore_removes_temps_left_by_a_crash`, `test_temp_that_is_a_directory_is_refused_untouched`; `STEPS` + `copie_config`, `assert_restored` verifica si auditul; `AtomicWrite.test_lost_target_keeps_the_only_copy` |
+
+Acelasi tipar in afara deltei jak: `run_paw.ps1` `ScrieGemLucrari` (registrul Gemini) sterge temporarul in `finally`
+doar dupa scriere; un esec la scriere (disc plin) il poate lasa (nume unic `gem-<guid>.tmp`, nefolosit de nimeni).
+`run_paw.ps1` e legat de certificatul cdx si trebuie sa ramana octet cu octet cel instalat, deci NU e atins aici;
+propus pentru versiunea urmatoare a lansatorului.
+
 ## Runda 3 (dupa NO-GO Jakarinos r2) - ce s-a reparat
 
 | Punct r2 | Reparatie | Unde | Teste |

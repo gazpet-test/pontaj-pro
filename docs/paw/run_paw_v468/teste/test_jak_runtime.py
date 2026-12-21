@@ -922,7 +922,7 @@ class ExternalContent(unittest.TestCase):
 
 
 # Pasii de injectie din InstallJakBin / InstallJakRuntime, in ordine.
-STEPS = ('pregatire', 'copie_bin', 'runtime_copie', 'runtime', 'verificare', 'comutare', 'dupa_comutare', 'config')
+STEPS = ('copie_config', 'pregatire', 'copie_bin', 'runtime_copie', 'runtime', 'verificare', 'comutare', 'dupa_comutare', 'config')
 OLD_FILES = {'jak.ps1': b'old jak', 'jak_config_probe.py': b'old probe', 'install.ps1': b'old install',
              'SHA256.json': b'{"old":1}', 'run_paw.ps1': b'launcher', 'cdx_install.json': b'{"cdx":1}',
              'cdx_sandbox_validat.json': b'{"cert":1}', 'no-hooks/': None}
@@ -1003,6 +1003,7 @@ class InstallRollback(unittest.TestCase):
             data['bin'] = self.snapshot(paw / 'bin')
             data['config'] = (paw / 'state' / 'jak-home' / 'config.toml').read_bytes()
             data['tmp_left'] = sorted(p.name for p in (paw / 'state' / 'jak-home').iterdir() if p.name.endswith('.paw-nou'))
+            data['audit_left'] = sorted(p.name for p in (paw / ('operator-v468-' + AUDIT_ID)).iterdir())
             if check:
                 check(paw, data)
             return data
@@ -1023,6 +1024,7 @@ class InstallRollback(unittest.TestCase):
         self.assertEqual(data['config'], OLD_CONFIG)
         self.assertEqual(data['codex'], [], 'runtime-ul 0.179.0 / folderul partial sterse')
         self.assertEqual(data['tmp_left'], [])
+        self.assertEqual([n for n in data['audit_left'] if n.endswith('.paw-nou')], [])
         expected = ['bin', 'codex', 'operator-v468-' + AUDIT_ID, 'state'] + (['bin-anulat-v468-' + AUDIT_ID] if anulat else [])
         self.assertEqual(sorted(data['dirs']), sorted(expected))
 
@@ -1100,6 +1102,76 @@ class InstallRollback(unittest.TestCase):
                 self.assertEqual(data['restore1'], 'ok')
                 self.assert_restored(data, anulat=False)
 
+    # r4 (Jakarinos r3, P2): esecul unei scrieri atomice nu lasa <tinta>.paw-nou, nici FARA revenire.
+    def test_failed_atomic_write_leaves_no_temp(self):
+        for name in ('config.toml', 'bin_nou.json'):
+            for stage in ('scriere_temp', 'scriere_acl'):
+                step = stage + ':' + name
+                with self.subTest(step=step):
+                    data = self.scenario(fail=step, restores=0)
+                    self.assertEqual(data['install'], 'injectat: ' + step)
+                    self.assertEqual(data['tmp_left'], [])
+                    self.assertEqual([n for n in data['audit_left'] if n.endswith('.paw-nou')], [])
+                    # Tinta valida neatinsa: config.toml ramane cel vechi (inlocuirea n-a avut loc).
+                    self.assertEqual(data['config'], OLD_CONFIG)
+                    self.assertEqual('bin_nou.json' in data['audit_left'], name == 'config.toml')
+                    self.assertIn('bin_inainte.json', data['audit_left'], 'markerul (tinta valida) pastrat')
+                    data = self.scenario(fail=step)
+                    self.assertEqual(data['restore1'], 'ok')
+                    self.assert_restored(data, anulat=name == 'config.toml')
+
+    def test_failure_before_marker_leaves_audit_empty(self):
+        # Exemplul din review: esec in audit inainte de bin_inainte.json. Nimic schimbat, nimic ramas.
+        for step in ('copie_config', 'scriere_temp:bin_inainte.json', 'scriere_acl:bin_inainte.json'):
+            for restores in (0, 1):
+                with self.subTest(step=step, restores=restores):
+                    data = self.scenario(fail=step, restores=restores)
+                    self.assertEqual(data['install'], 'injectat: ' + step)
+                    self.assertEqual(data['audit_left'], [])
+                    self.assertEqual(data['bin'], self.old_bin())
+                    self.assertEqual(data['config'], OLD_CONFIG)
+                    self.assertEqual(data['tmp_left'], [])
+                    if restores:
+                        self.assertEqual(data['restore1'], 'ok')
+
+    def test_real_replace_failure_keeps_old_config(self):
+        # Esec REAL al File.Replace (config.toml deschis de alt proces fara drept de stergere): vechiul config
+        # ramane intact, temporarul dispare; revenirea readuce apoi tot.
+        config = "(Join-Path $PAW_ROOT 'state\\jak-home\\config.toml')"
+        lock = "$lock=[IO.File]::Open(" + config + ",[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)"
+        data = self.scenario(preinstall=lock, postinstall='$lock.Dispose()', restores=0)
+        self.assertNotEqual(data['install'], 'ok')
+        self.assertNotIn('injectat', data['install'])
+        self.assertEqual(data['config'], OLD_CONFIG)
+        self.assertEqual(data['tmp_left'], [])
+        data = self.scenario(preinstall=lock, postinstall='$lock.Dispose()')
+        self.assertEqual(data['restore1'], 'ok')
+        self.assert_restored(data, anulat=True)
+
+    def test_restore_removes_temps_left_by_a_crash(self):
+        # Proces oprit (finally nerulat): temporarele ramase sunt sterse de revenire, dupa ce tintele sunt verificate.
+        plant = ("foreach($t in @((Join-Path $PAW_ROOT 'state\\jak-home\\config.toml.paw-nou'),"
+                 "(Join-Path $audit 'bin_inainte.json.paw-nou'),(Join-Path $audit 'bin_nou.json.paw-nou')))"
+                 "{[IO.File]::WriteAllText($t,'ramas')}")
+        data = self.scenario(postinstall=plant)
+        self.assertEqual((data['install'], data['restore1']), ('ok', 'ok'))
+        self.assert_restored(data, anulat=True)
+        self.assertEqual(data['audit_left'], ['bin_inainte.json', 'bin_nou.json', 'jak-home-config.toml.v466'])
+        # Inainte de marker: copia config si temporarul markerului, lasate de o cadere, sterse.
+        plant = ("foreach($n in @('jak-home-config.toml.v466','bin_inainte.json.paw-nou'))"
+                 "{[IO.File]::WriteAllText((Join-Path $audit $n),'ramas')}")
+        data = self.scenario(fail='copie_config', postinstall=plant)
+        self.assertEqual(data['restore1'], 'ok')
+        self.assertEqual(data['audit_left'], [])
+
+    def test_temp_that_is_a_directory_is_refused_untouched(self):
+        # In locul temporarului, un folder (nu un rest al nostru): refuz, nimic sters, config neschimbat.
+        plant = "[void][IO.Directory]::CreateDirectory((Join-Path $PAW_ROOT 'state\\jak-home\\config.toml.paw-nou'))"
+        data = self.scenario(preinstall=plant, restores=0)
+        self.assertNotEqual(data['install'], 'ok')
+        self.assertEqual(data['tmp_left'], ['config.toml.paw-nou'])
+        self.assertEqual(data['config'], OLD_CONFIG)
+
 
 INSTALL_FUNCTIONS = r'''
 $ast=[Management.Automation.Language.Parser]::ParseFile('__INSTALL__',[ref]$null,[ref]$null)
@@ -1171,6 +1243,28 @@ class AtomicWrite(unittest.TestCase):
             self.assertEqual((root / 'config.toml').read_bytes(), b'nou')
             self.assertEqual((root / 'creat.toml').read_bytes(), b'creat')
             self.assertEqual(sorted(p.name for p in root.iterdir()), ['config.toml', 'creat.toml'])
+
+    def test_lost_target_keeps_the_only_copy(self):
+        # r4: daca inlocuirea pierde tinta (ReplaceFile fara copie de rezerva), temporarul e singura copie:
+        # nu se sterge, eroarea il numeste; urmatoarea scriere (ca revenirea) il curata si scrie tinta.
+        with tempfile.TemporaryDirectory(dir=HERE / 'teste') as directory:
+            root = Path(directory)
+            (root / 'config.toml').write_bytes(b'vechi')
+            body = (". '%s\\cdx_security.ps1'\r\n. '%s\\jak.ps1'\r\nfunction SetCdxAdminAcl($p,$s){}\r\n"
+                    "$t='%s\\config.toml'\r\n"
+                    "function JakPas([string]$n){if($n -ceq 'scriere_acl:config.toml'){[IO.File]::Delete($t);throw 'injectat'}}\r\n"
+                    "try {WriteJakFileAtomic $t ([Text.Encoding]::ASCII.GetBytes('nou')) 'S-1-5-32-545';$m='ok'} catch {$m=$_.Exception.Message}\r\n"
+                    "$left=[IO.File]::ReadAllText($t+'.paw-nou')\r\n"
+                    "function JakPas([string]$n){}\r\n"
+                    "WriteJakFileAtomic $t ([Text.Encoding]::ASCII.GetBytes('refacut')) 'S-1-5-32-545'\r\n"
+                    "@{m=$m;left=$left}|ConvertTo-Json -Compress\r\n" % (HERE, HERE, root))
+            data = run_ps(body)
+            self.assertIn('jak_temporar_ramas', data['m'])
+            self.assertIn('tinta lipsa', data['m'])
+            self.assertIn('injectat', data['m'])
+            self.assertEqual(data['left'], 'nou')
+            self.assertEqual((root / 'config.toml').read_bytes(), b'refacut')
+            self.assertEqual(sorted(p.name for p in root.iterdir()), ['config.toml'])
 
 
 class CdxCertificate(unittest.TestCase):

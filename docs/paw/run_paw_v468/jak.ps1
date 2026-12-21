@@ -100,12 +100,38 @@ function WriteJakFileAtomic([string]$path,[byte[]]$bytes,[string]$readerSid) {
  # folder, primeste ACL admin, apoi inlocuieste tinta printr-o singura operatie NTFS (File.Replace / Move).
  $path=AssertCdxPath $path
  $tmp=AssertCdxPath ($path+'.paw-nou')
- if(Test-Path -LiteralPath $tmp){AssertCdxSingleFile $tmp;[IO.File]::Delete($tmp)}
- $fs=[IO.File]::Open($tmp,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
- try {$fs.Write($bytes,0,$bytes.Length);$fs.Flush($true)} finally {$fs.Dispose()}
- SetCdxAdminAcl $tmp $readerSid
- if(Test-Path -LiteralPath $path){AssertCdxSingleFile $path;[IO.File]::Replace($tmp,$path,[NullString]::Value)}
- else{[IO.File]::Move($tmp,$path)}
+ # Rest de la o cadere anterioara (proces oprit, finally nerulat): sters inainte de orice scriere.
+ RemoveJakFile $tmp
+ $hadTarget=Test-Path -LiteralPath $path
+ $leaf=Split-Path $path -Leaf
+ $created=$false;$err=$null
+ try {
+  $fs=[IO.File]::Open($tmp,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+  $created=$true
+  try {$fs.Write($bytes,0,$bytes.Length);$fs.Flush($true)} finally {$fs.Dispose()}
+  JakPas ('scriere_temp:'+$leaf)
+  SetCdxAdminAcl $tmp $readerSid
+  JakPas ('scriere_acl:'+$leaf)
+  if($hadTarget){AssertCdxSingleFile $path;[IO.File]::Replace($tmp,$path,[NullString]::Value)}
+  else{[IO.File]::Move($tmp,$path)}
+ } catch {$err=$_}
+ finally {
+  # r4 (Jakarinos r3, P2): temporarul creat AICI nu ramane dupa niciun esec (scriere, ACL, inlocuire).
+  # Se sterge doar <tinta>.paw-nou, niciodata tinta. Singura exceptie: tinta exista inainte si acum lipseste
+  # (ReplaceFile fara copie de rezerva poate pierde tinta si lasa inlocuitorul sub numele lui): temporarul e
+  # atunci singura copie, ramane pe loc si eroarea il numeste (jak refuza un config lipsa; revenirea il rescrie).
+  if($created -and (Test-Path -LiteralPath $tmp)){
+   $rest=$null
+   if($hadTarget -and -not(Test-Path -LiteralPath $path)){$rest='tinta lipsa, continutul e doar in temporar'}
+   else{try {RemoveJakFile $tmp} catch {$rest='nu s-a putut sterge ('+$_.Exception.Message+')'}}
+   if($rest){
+    $m='jak_temporar_ramas: '+$tmp+': '+$rest
+    if($err){$m+=' / '+$err.Exception.Message}
+    throw $m
+   }
+  }
+ }
+ if($err){throw $err}
  SetCdxAdminAcl $path $readerSid
  AssertCdxSingleFile $path
  $sha=[Security.Cryptography.SHA256]::Create()
@@ -212,6 +238,23 @@ function RemoveJakTree([string]$path,[string]$parent) {
  if(Test-Path -LiteralPath $path){throw ('jak_stergere_incompleta: '+$path)}
 }
 
+function RemoveJakFile([string]$path) {
+ # r4: sterge DOAR un fisier simplu (fara reparse / hardlink, verificat de AssertCdxSingleFile); lipsa = nimic de facut.
+ # Folder sau legatura in locul lui = refuz, nimic sters.
+ $path=AssertCdxPath $path
+ if(-not(Test-Path -LiteralPath $path)){return}
+ AssertCdxSingleFile $path
+ [IO.File]::Delete($path)
+ if(Test-Path -LiteralPath $path){throw ('jak_stergere_incompleta: '+$path)}
+}
+
+function RemoveJakPreMarker([string]$audit) {
+ # r4: inainte de bin_inainte.json nu s-a schimbat nimic; resturile din audit ale acestei instalari (copia
+ # config.toml si temporarul markerului) se sterg. Apel DOAR cand markerul lipseste.
+ if(Test-Path -LiteralPath (Join-Path $audit 'bin_inainte.json')){throw 'jak_marker_exista'}
+ foreach($n in @('jak-home-config.toml.v466','bin_inainte.json.paw-nou')){RemoveJakFile (Join-Path $audit $n)}
+}
+
 function CopyJakBinTree([string]$from,[string]$to,[string]$readerSid) {
  # Copie fidela a lui bin (fisiere + foldere). GetCdxTree refuza reparse points / hardlinks.
  $from=([IO.Path]::GetFullPath($from)).TrimEnd('\')
@@ -239,11 +282,24 @@ function InstallJakBin([string]$pawRoot,[string]$bin,[string]$stage,[string]$aud
  AssertCdxSingleFile $config
  # Starea de dinainte, in audit (admin): config.toml jak, apoi arborele complet al lui bin. bin_inainte.json se
  # scrie ULTIMUL (prin fisier nou + redenumire): existenta lui = copia de siguranta completa.
- [IO.File]::Copy($config,(Join-Path $audit 'jak-home-config.toml.v466'),$false)
- SetCdxAdminAcl (Join-Path $audit 'jak-home-config.toml.v466') $readerSid
- if((HashCdx (Join-Path $audit 'jak-home-config.toml.v466')) -cne (HashCdx $config)){throw 'jak_copie_config_neverificata'}
- $before=GetCdxTreeHashes $bin
- WriteJakFileAtomic (Join-Path $audit 'bin_inainte.json') ((New-Object Text.UTF8Encoding($false)).GetBytes(($before|ConvertTo-Json -Depth 30))) $readerSid
+ $copy=Join-Path $audit 'jak-home-config.toml.v466'
+ foreach($p in @($copy,(Join-Path $audit 'bin_inainte.json'))){if(Test-Path -LiteralPath $p){throw 'jak_instalare_reluata'}}
+ # r4 (Jakarinos r3, P2): un esec inainte de marker nu lasa nimic in audit (copia config + temporarul markerului).
+ # Copia nu exista inainte (verificat mai sus), deci orice fisier de pe calea ei e al acestui apel.
+ try {
+  [IO.File]::Copy($config,$copy,$false)
+  SetCdxAdminAcl $copy $readerSid
+  JakPas 'copie_config'
+  if((HashCdx $copy) -cne (HashCdx $config)){throw 'jak_copie_config_neverificata'}
+  $before=GetCdxTreeHashes $bin
+  WriteJakFileAtomic (Join-Path $audit 'bin_inainte.json') ((New-Object Text.UTF8Encoding($false)).GetBytes(($before|ConvertTo-Json -Depth 30))) $readerSid
+ } catch {
+  $err=$_
+  if(-not(Test-Path -LiteralPath (Join-Path $audit 'bin_inainte.json'))){
+   try {RemoveJakPreMarker $audit} catch {throw ('jak_audit_rest: '+$_.Exception.Message+' / '+$err.Exception.Message)}
+  }
+  throw $err
+ }
  JakPas 'pregatire'
  [void][IO.Directory]::CreateDirectory($staged);SetCdxAdminAcl $staged $readerSid
  CopyJakBinTree $bin $staged $readerSid
@@ -283,8 +339,9 @@ function RestoreJakState([string]$pawRoot,[string]$bin,[string]$audit,[string]$i
  $out=Join-Path $pawRoot ('bin-anulat-v468-'+$id)
  $config=Join-Path $pawRoot 'state\jak-home\config.toml'
  $oldConfig=Join-Path $audit 'jak-home-config.toml.v466'
- # InstallJakBin scrie bin_inainte.json INAINTEA oricarei alte schimbari: lipsa lui = nimic atins.
- if(-not(Test-Path -LiteralPath (Join-Path $audit 'bin_inainte.json'))){return}
+ # InstallJakBin scrie bin_inainte.json INAINTEA oricarei alte schimbari: lipsa lui = nimic atins
+ # (r4: doar resturile din audit de dinaintea markerului, daca o cadere le-a lasat, se sterg).
+ if(-not(Test-Path -LiteralPath (Join-Path $audit 'bin_inainte.json'))){RemoveJakPreMarker $audit;return}
  $before=ReadJakAuditJson (Join-Path $audit 'bin_inainte.json')
  AssertCdxAdminAcl $oldConfig;AssertCdxSingleFile $oldConfig
  $newPath=Join-Path $audit 'bin_nou.json'
@@ -307,10 +364,17 @@ function RestoreJakState([string]$pawRoot,[string]$bin,[string]$audit,[string]$i
   else {throw 'jak_revenire_bin_necunoscut (schimbat dupa instalare): nimic atins'}
  }
  JakPas 'revenire_bin'
- if((HashCdx $config) -cne (HashCdx $oldConfig)){WriteJakFileAtomic $config ([IO.File]::ReadAllBytes($oldConfig)) $readerSid}
+ # r4: config.toml lipsa (inlocuire esuata care a pierdut tinta) = rescris din audit, ca un config diferit.
+ if(-not(Test-Path -LiteralPath $config) -or (HashCdx $config) -cne (HashCdx $oldConfig)){WriteJakFileAtomic $config ([IO.File]::ReadAllBytes($oldConfig)) $readerSid}
  JakPas 'revenire_config'
  if((GetJakTreeJson $bin) -cne $before){throw 'jak_revenire_incompleta: bin'}
  if((HashCdx $config) -cne (HashCdx $oldConfig)){throw 'jak_revenire_incompleta: config.toml'}
+ # r4 (Jakarinos r3, P2): temporarele scrierilor atomice ramase dupa o cadere (config identic cu cel vechi,
+ # deci temporarul nu mai e copia nimanui; temporarele markerelor din audit nu sunt citite niciodata).
+ foreach($t in @(($config+'.paw-nou'),(Join-Path $audit 'bin_inainte.json.paw-nou'),(Join-Path $audit 'bin_nou.json.paw-nou'))){
+  try {RemoveJakFile $t}
+  catch {throw ('jak_curatare_incompleta: '+$t+' (jak e deja revenit; fisierul ramas nu e folosit)')}
+ }
  # bin + config sunt cele vechi (jak merge pe 0.162.0); urmeaza doar curatenia folderelor nefolosite.
  $codexRoot=Join-Path $pawRoot 'codex'
  $leaf=(GetJakCodexVersion)+'-'+$id
