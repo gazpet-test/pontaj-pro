@@ -253,19 +253,23 @@ def _citeste(cdp, tok, ctx):
 
 
 def inchide_sesiunea(ses):
-    """Sesiunea portii ({cdp, script}): INTAI scoate scriptul pentru documente noi (cerere confirmata de browser), apoi inchide sesiunea CDP (care
-    oricum il scoate; la moartea procesului browserul inchide sesiunea singur). Idempotent. Apelantul scoate poarta din documentul curent DUPA
-    aceasta (Jakarinos r2 P2: o reincarcare intre scoaterea portii si inchidere ar fi primit inca poarta, ramasa apoi in tab)."""
-    if not ses or ses.get("cdp") is None: return
-    cdp, ses["cdp"] = ses["cdp"], None
-    if ses.get("script"):
-        try: cdp.send("Page.removeScriptToEvaluateOnNewDocument", {"identifier": ses["script"]})
+    """Sesiunea portii ({cdp, script}): INTAI scoate scriptul pentru documente noi (Page.removeScriptToEvaluateOnNewDocument), apoi inchide sesiunea
+    CDP (care oricum il scoate; la moartea procesului browserul inchide sesiunea singur). Apelantul scoate poarta din documentul curent DUPA aceasta
+    (Jakarinos r2 P2: o reincarcare intre scoaterea portii si inchidere ar fi primit inca poarta, ramasa apoi in tab). Intoarce True daca scriptul e
+    sigur scos (cererea de scoatere sau inchiderea sesiunii au reusit, ori nu era niciun script); la esec dublu starea RAMANE, ca un apel ulterior sa
+    reincerce (Jakarinos r3 P2). Fara sesiune = True (nimic de scos)."""
+    if not ses or ses.get("cdp") is None: return True
+    cdp, scos = ses["cdp"], not ses.get("script")
+    if not scos:
+        try: cdp.send("Page.removeScriptToEvaluateOnNewDocument", {"identifier": ses["script"]}); scos = True; ses["script"] = None
         except Exception: pass
-        ses["script"] = None
     try: cdp.send("Runtime.releaseObjectGroup", {"objectGroup": GRUP_CDP})
     except Exception: pass
-    try: cdp.detach()
-    except Exception: pass
+    try:
+        cdp.detach(); ses["cdp"] = None; ses["script"] = None
+        return True
+    except Exception:
+        return scos
 
 
 def pune_poarta(page, t_ms, tok, ses):

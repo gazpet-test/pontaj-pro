@@ -1599,6 +1599,30 @@ class TestReguli(unittest.TestCase):
             for l in linii: exec(l, ns)
             self.assertEqual(ns["msg"], W.transforma_ca_wa_send(t), t)
 
+    def test_inchiderea_sesiunii_pastreaza_starea_la_esec(self):
+        """Jakarinos r3 P2: daca scoaterea scriptului SI inchiderea sesiunii esueaza, starea ramane (alt apel reincearca) si rezultatul e False."""
+        import wa_coada_trimite as L
+        class Cdp:
+            def __init__(s, cade): s.cade = set(cade); s.apeluri = []
+            def send(s, m, par=None):
+                s.apeluri.append(m)
+                if m in s.cade: raise RuntimeError("cdp")
+                return {}
+            def detach(s):
+                s.apeluri.append("detach")
+                if "detach" in s.cade: raise RuntimeError("cdp")
+        c = Cdp(["Page.removeScriptToEvaluateOnNewDocument", "Runtime.releaseObjectGroup", "detach"])
+        ses = {"cdp": c, "script": "7"}
+        self.assertFalse(L.inchide_sesiunea(ses)); self.assertEqual(ses, {"cdp": c, "script": "7"})
+        c.cade = {"Page.removeScriptToEvaluateOnNewDocument"}                    # a doua incercare: scriptul tot nu iese, dar sesiunea se inchide
+        self.assertTrue(L.inchide_sesiunea(ses)); self.assertEqual(ses, {"cdp": None, "script": None})
+        self.assertEqual(c.apeluri.count("Page.removeScriptToEvaluateOnNewDocument"), 2)
+        c2 = Cdp(["detach"]); ses = {"cdp": c2, "script": "8"}                     # script scos, sesiunea nu se inchide: sigur, dar se reincearca detach
+        self.assertTrue(L.inchide_sesiunea(ses)); self.assertEqual(ses, {"cdp": c2, "script": None})
+        c2.cade = set(); self.assertTrue(L.inchide_sesiunea(ses)); self.assertEqual(ses, {"cdp": None, "script": None})
+        self.assertEqual(c2.apeluri.count("Page.removeScriptToEvaluateOnNewDocument"), 1)
+        self.assertTrue(L.inchide_sesiunea({"cdp": None, "script": None})); self.assertTrue(L.inchide_sesiunea(None))
+
     def test_sonda_document_schimbat_intre_citiri(self):
         """Sonda: lumile se citesc inainte si dupa ascultatori; alta lume principala (document nou) intre ele = necitit, nu OK."""
         class Cdp:

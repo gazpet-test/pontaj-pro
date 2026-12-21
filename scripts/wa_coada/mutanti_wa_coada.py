@@ -104,6 +104,8 @@ MUTANTI = [
          '            try: pg.evaluate(JS_SCOATE, tok)\n            except Exception: pass\n',
          '        if pusa["page"] is not None:\n            pg, pusa["page"] = pusa["page"], None\n'
          '            try: pg.evaluate(JS_SCOATE, tok)\n            except Exception: pass\n        inchide_sesiunea(ses)\n')], "wa_coada_trimite.py"),
+    ("poarta: starea sesiunii pierduta la esec", [('    cdp, scos = ses["cdp"], not ses.get("script")\n',
+                                                   '    cdp, scos = ses["cdp"], not ses.get("script"); ses["cdp"] = None\n')], "wa_coada_trimite.py"),
     ("poarta: context fara cadru ignorat", [('if not isinstance(aux.get("frameId"), str) or not aux["frameId"] or not isinstance(aux.get("isDefault"), bool): return None',
                                             'if not isinstance(aux.get("frameId"), str): continue')], "wa_coada_trimite.py"),
     ("poarta: id numeric de context in loc de uniqueId", [('(principale if aux["isDefault"] else altele).append(uid)',
