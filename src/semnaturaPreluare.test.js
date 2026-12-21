@@ -2,7 +2,8 @@
 // nici dacă pagina /s nu se mai încarcă (componenta e lazy). Adresă falsă: replaceState chiar schimbă adresa, ca în browser.
 import { afterEach, describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { preiaTokenSemnatura, tokenSemnaturaPreluat, uitaTokenulSemnaturii } from './semnaturaPreluare.js'
+import { matchRoutes } from 'react-router-dom'
+import { preiaTokenSemnatura, tokenSemnaturaPreluat, uitaTokenulSemnaturii, esteCaleaSemnatura } from './semnaturaPreluare.js'
 import { tokenInScurt } from '../supabase/functions/_shared/semnaturaLink.mjs'
 
 const HEX = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90'
@@ -43,6 +44,20 @@ describe('preiaTokenSemnatura', () => {
       expect(preiaTokenSemnatura(a.loc, a.hist)).toBe(null)
       expect(a.apeluri).toEqual([])
     }
+  })
+  it('PARITATE cu routerul (matchRoutes din react-router, ruta „/s”): orice cale care deschide pagina e curățată; restul nu', () => {
+    const cai = ['/s', '/s/', '/S', '/S/', '/s//', '/s///', '/%73', '/%53', '/%73/', '/%73%2F', '/s%2F', '//s', '/s/x', '/sx', '/xs', '/', '/s%20', '/%2573',
+      '/%E2', '/s/%73', '/portal', '/co', '/S%2f', '/%73%73']
+    for (const c of cai) {
+      const router = !!matchRoutes([{ path: '/s' }], c)
+      expect([c, esteCaleaSemnatura(c)]).toEqual([c, router])
+      const a = adresa('https://pontaj-pro-sooty.vercel.app' + c + '#t=' + HEX)
+      uitaTokenulSemnaturii()
+      preiaTokenSemnatura(a.loc, a.hist)
+      // routerul deschide pagina ⇒ adresa nu mai conține tokenul înaintea telemetriei
+      if (router) expect([c, a.loc.href.includes(HEX)]).toEqual([c, false])
+    }
+    expect(['/S', '/s//', '/%73'].every(c => matchRoutes([{ path: '/s' }], c))).toBe(true)   // cazurile din review chiar deschid pagina
   })
   it('main.jsx: tokenul se preia și se șterge din adresă ÎNAINTEA Sentry.init', () => {
     const m = readFileSync(new URL('./main.jsx', import.meta.url), 'utf8')

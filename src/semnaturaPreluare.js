@@ -7,7 +7,10 @@ import { tokenDinFragment } from '../supabase/functions/_shared/semnaturaLink.mj
 let preluat = false
 let tokenMemorat = null
 
-export const esteCaleaSemnatura = pathname => /^\/s\/?$/.test(String(pathname || ''))
+// Calea /s EXACT cum o potrivește routerul (react-router 6, ruta „/s”, fără caseSensitive): fiecare segment decodat (cu „/” recodat ca %2F, ca decodePath),
+// fără diferență de majuscule, oricâte „/” la final (Jakarinos r5 P1: /S, /s//, /%73 deschid aceeași pagină). Paritatea cu matchRoutes e testată.
+const decodeazaCalea = p => p.split('/').map(s => { try { return decodeURIComponent(s).replace(/\//g, '%2F') } catch { return s } }).join('/')
+export const esteCaleaSemnatura = pathname => /^\/s\/*$/i.test(decodeazaCalea(String(pathname || '')))
 
 /** Pe /s: citește tokenul din fragment, îl ține în memorie și curăță adresa (orice fragment / query, chiar invalid). Altă cale = nimic. */
 export function preiaTokenSemnatura(loc = globalThis.location, hist = globalThis.history) {
