@@ -16,6 +16,7 @@
 #                     ASTEAPTA pe A (pg_blocking_pids); A COMMIT -> B = {refuz: depasit}, text_extras ramane NULL, cererea „depasita”.
 #   s_rezerva_dubla   A: rezervarea NECOMISA cu cheia K (plafonul FOR UPDATE), tinuta 4 s. B: aceeasi cheie K -> ASTEAPTA pe A; A COMMIT -> B = existenta,
 #                     O SINGURA rezervare, plafonul rezervat o singura data.
+#   s_revenire_nowait A: un scriitor NECOMIS pe plafon. B: revenirea livrata ca runnerul -> 55P03 IMEDIAT (LOCK NOWAIT), tabelele si functiile raman.
 #   s_rezerva_plafon  plafon 0,03. A: rezervare 0,02 NECOMISA. B: alta cheie, 0,02 -> ASTEAPTA; A COMMIT -> B = {refuz: plafon}; rezervat = 0,02.
 set -euo pipefail
 [ "${CP_CLUSTER_DISPENSABIL:-}" = da ] || { echo "REFUZ: doar pe un cluster dispensabil (CP_CLUSTER_DISPENSABIL=da)" >&2; exit 2; }
@@ -95,6 +96,25 @@ astept da "$(blocat_de ocrl_b3 ocrl_a3)" "a doua rezervare (alta cheie) asteapta
 asteapta_ab "$SCEN"
 astept plafon "$(tail -n 1 "$TMP/ocrl_b3.out")" "dupa COMMIT: plafonul atins = refuz curat (fara a depasi plafonul)"
 astept 0.0400 "$(q "SELECT rezervat_usd FROM public.ofertare_ocrl_plafon WHERE licitatie_id = 9101")" "rezervat = 0,02 + 0,02 (nimic peste plafonul de 0,04)"
+
+SCEN=s_revenire_nowait; echo "$SCEN"
+# A: un scriitor NECOMIS pe plafon (UPDATE prin RPC-ul de pornire), tinut 4 s. B: revenirea livrata ca runnerul -> LOCK ... NOWAIT = 55P03
+# IMEDIAT, nimic schimbat (tabelele si functiile raman). Revenirea ar refuza oricum (exista date), dar lock-ul trebuie sa decida PRIMUL.
+{ echo "BEGIN ISOLATION LEVEL READ COMMITTED;"
+  echo "SELECT set_config('gazpet.livrare_migrare', '20270310a_ofertare_ocr_local_implicit_ROLLBACK:' || txid_current(), true);"
+  cat "$RAD/supabase/revenire/20270310a_ofertare_ocr_local_implicit_ROLLBACK.sql"
+  echo "COMMIT;"; } > "$TMP/revenire.sql"
+a_tine ocrl_a4 "$(ECRAN $OWNER) SELECT public.fn_ofertare_ocrl_porneste(9101, 0.05);"
+a_activ ocrl_a4 || astept da nu "sesiunea A (ocrl_a4) tine lock-ul"
+T0=$(date +%s)
+cb=0; PGAPPNAME=ocrl_b4 psql -X -q -w -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -d "$BAZA" -f "$TMP/revenire.sql" > "$TMP/ocrl_b4.out" 2> "$TMP/ocrl_b4.err" || cb=$?
+T1=$(date +%s)
+astept 3 "$cb" "revenirea refuzata (psql ON_ERROR_STOP)"
+astept da "$(grep -q 55P03 "$TMP/ocrl_b4.err" && echo da || echo nu)" "refuzul e 55P03 (LOCK NOWAIT), nu o asteptare"
+astept da "$([ $((T1 - T0)) -lt 3 ] && echo da || echo nu)" "refuz imediat (fara a astepta scriitorul)"
+wait "$PA" || true
+astept 3 "$(q "SELECT count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND relname LIKE 'ofertare\_ocrl\_%'")" "tabelele citirii locale raman"
+astept 11 "$(q "SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname LIKE 'fn\_ofertare\_ocrl\_%'")" "functiile raman"
 
 [ "$esec" = 0 ] && { echo "TOTUL OK"; exit 0; }
 echo "ESEC: $esec abateri"; exit 1
