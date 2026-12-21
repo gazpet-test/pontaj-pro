@@ -27,6 +27,65 @@ export function totaluri(bucati, ids) {
   return { n, m: Math.round(mm) / 1000, kg: Math.round(kg * 100) / 100, kgLipsa }
 }
 
+// Avizele ISTORICE (scrise pe hârtie, fără rând în izo_avize_iesire): există doar ca etichetă pe fiecare bucată,
+// atribute.aviz_iesire = {nr, data[, serie]} (importul soldului inițial / fn_izo_avize_istorice_aplica, docs/izometrie/AVIZE_ISTORICE.md).
+// Coloanele citite: id, parinte_id, serie, uid, tip_cod, stare, tronson_id, depozit_id, lungime_mm, greutate_kg, aviz (= atribute->aviz_iesire),
+// origine (= atribute->>depozit_origine_id). Doar citire: nu emite, nu anulează, nu are PDF.
+export const COLOANE_BUCATA_ISTORIC = 'id,parinte_id,serie,uid,tip_cod,stare,tronson_id,depozit_id,lungime_mm,greutate_kg,aviz:atribute->aviz_iesire,origine:atribute->>depozit_origine_id'
+const nrIstoric = b => (b?.aviz && typeof b.aviz === 'object' && typeof b.aviz.nr === 'string' ? b.aviz.nr.trim() : '')
+// Data doar dacă e o zi calendaristică reală AAAA-LL-ZZ (2026-02-31 = lipsă), verificată pe UTC (fără fus orar).
+const dataIstoric = b => {
+  const s = b?.aviz && typeof b.aviz.data === 'string' ? b.aviz.data : ''
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s)
+  if (!m) return null
+  const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]))
+  return d.getUTCFullYear() === +m[1] && d.getUTCMonth() === +m[2] - 1 && d.getUTCDate() === +m[3] ? s : null
+}
+// Grupare pe numărul avizului. Bucata tăiată DUPĂ ieșire își lasă eticheta copiilor (debitarea copiază atribute):
+// se numără doar bucata care a ieșit pe aviz, nu și copilul cu aceeași etichetă ca părintele (altfel m / kg s-ar dubla).
+// Bucățile anulate (înregistrări greșite) nu intră.
+export function grupeazaAvizeIstorice(bucati) {
+  const valide = (bucati || []).filter(b => nrIstoric(b) && b.stare !== 'anulata')
+  const eticheta = new Map(valide.map(b => [String(b.id), nrIstoric(b)]))
+  const grupe = new Map()
+  for (const b of valide) {
+    const nr = nrIstoric(b)
+    if (b.parinte_id != null && eticheta.get(String(b.parinte_id)) === nr) continue
+    let g = grupe.get(nr)
+    if (!g) grupe.set(nr, g = { nr, date: new Set(), n: 0, mm: 0, curbe: 0, mLipsa: 0, kg: 0, kgLipsa: 0, tronsoane: new Set(), depozite: new Set(), serii: [] })
+    const d = dataIstoric(b); if (d) g.date.add(d)
+    // Curbele n-au lungime (ca pe avizul ERP); orice altă bucată fără lungime e numărată separat, nu ca „0 m”.
+    const mm = num(b.lungime_mm)
+    g.n++; if (mm !== null) g.mm += mm; else if (b.tip_cod === 'curba') g.curbe++; else g.mLipsa++
+    const k = num(b.greutate_kg); if (k === null) g.kgLipsa++; else g.kg += k
+    if (b.tronson_id != null) g.tronsoane.add(String(b.tronson_id))
+    const dep = num(b.origine) ?? num(b.depozit_id); if (dep !== null) g.depozite.add(String(dep))
+    g.serii.push(b.serie || b.uid || `#${b.id}`)
+  }
+  return [...grupe.values()].map(g => {
+    const date = [...g.date].sort()
+    return { nr: g.nr, date, data: date[date.length - 1] || null, n: g.n, m: Math.round(g.mm) / 1000, curbe: g.curbe, mLipsa: g.mLipsa, kg: Math.round(g.kg * 100) / 100,
+      kgLipsa: g.kgLipsa, tronsoane: [...g.tronsoane], depozite: [...g.depozite], serii: g.serii }
+  }).sort((a, b) => (b.data || '').localeCompare(a.data || '') || a.nr.localeCompare(b.nr, 'ro', { numeric: true }))
+}
+// Opțiunile filtrului de depozit: depozitele primite (active) + cele referite de avize (ERP sau istorice) care lipsesc din listă
+// (ex. depozit dezactivat între timp) — altfel avizul rămâne afișat, dar nu mai poate fi filtrat după depozit. numeExtra: {id: nume}.
+export function optiuniDepozit(depozite, referite, numeExtra = {}) {
+  const active = new Set((depozite || []).map(d => String(d.id)))
+  const lipsa = [...new Set((referite || []).filter(x => x != null && x !== '').map(String))].filter(id => !active.has(id))
+    .sort((a, b) => Number(a) - Number(b))
+  return [...(depozite || []).map(d => ({ id: String(d.id), name: d.name || String(d.id), inactiv: false })),
+    ...lipsa.map(id => ({ id, name: numeExtra[id] || `depozit #${id}`, inactiv: true }))]
+}
+// Filtrele arhivei aplicate pe un aviz istoric (depozit / tronson = oricare bucată din grup; perioada = oricare dată a grupului).
+export function filtruIstoric(g, f) {
+  if (f.stare && f.stare !== 'istoric') return false
+  if (f.depozit && !g.depozite.includes(String(f.depozit))) return false
+  if (f.tronson && !g.tronsoane.includes(String(f.tronson))) return false
+  if ((f.de || f.pana) && !g.date.some(d => (!f.de || d >= f.de) && (!f.pana || d <= f.pana))) return false
+  return true
+}
+
 export const fmtNr = (v, z = 2) => (num(v) === null ? '—' : Number(v).toLocaleString('ro-RO', { minimumFractionDigits: z, maximumFractionDigits: z }))
 export const normNrAuto = s => String(s || '').toUpperCase().replace(/\s+/g, ' ').trim()
 
