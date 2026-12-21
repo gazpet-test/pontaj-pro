@@ -65,9 +65,15 @@ MUTANTI = [
     ("executorul ocoleste lansatorul (wa_send direct)", [('argv = ([self.cfg.trimite, "--wa-send", self.cfg.wa_send, "--buget-s", str(self.cfg.termen_trimitere_s),\n'
                                                           '                     "--oprit", os.path.join(self.c.dosar, "OPRIT"), "--", "--phone"',
                                                           'argv = ([self.cfg.wa_send, "--phone"')]),
-    ("lansator: OPRIT neverificat la Enter", [('if os.path.exists(oprit): motiv =', 'if False: motiv =')], "wa_coada_trimite.py"),
-    ("lansator: bugetul neverificat la Enter", [('elif time.time() - t0 > buget: motiv =', 'elif False: motiv =')], "wa_coada_trimite.py"),
+    ("lansator: OPRIT neverificat la Enter", [('if os.path.exists(oprit): iesi(', 'if False: iesi(')], "wa_coada_trimite.py"),
+    ("lansator: bugetul neverificat la Enter", [('if acum - t0 > buget: iesi(', 'if False: iesi(')], "wa_coada_trimite.py"),
     ("lansator: pas() original necheamat", [('        return original(stadiu)\n', '        return None\n')], "wa_coada_trimite.py"),
+    ("poarta JS: termenul neverificat", [("if (Date.now() > t) { e.preventDefault();", "if (false) { e.preventDefault();")], "wa_coada_trimite.py"),
+    ("poarta JS: nu se scoate dupa prima folosire", [("    window.removeEventListener('keydown', f, true);\n", "")], "wa_coada_trimite.py"),
+    ("poarta: blocarea din browser neraportata", [("if blocat: iesi(", "if False: iesi(")], "wa_coada_trimite.py"),
+    ("poarta: T fara fereastra OPRIT", [("min(t0 + buget, acum + fereastra)", "(t0 + buget)")], "wa_coada_trimite.py"),
+    ("poarta: T fara bugetul de la creare", [("min(t0 + buget, acum + fereastra)", "(acum + fereastra)")], "wa_coada_trimite.py"),
+    ("poarta neinstalata ignorata", [('iesi("ABORT_POARTA_BROWSER_NEINSTALATA', 'print("IGNORAT')], "wa_coada_trimite.py"),
 ]
 
 
