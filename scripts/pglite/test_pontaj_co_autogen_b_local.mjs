@@ -97,6 +97,10 @@ const CAI_FK = `CREATE TABLE teste_fix.parinte (id integer PRIMARY KEY); INSERT 
   ALTER TABLE public.pontaj_records ADD COLUMN parinte_id integer REFERENCES teste_fix.parinte (id) ON DELETE SET NULL;`
 const CAI_VEDERE = `CREATE VIEW public.zz_pontaj_vedere AS SELECT id, employee_id, date, norma FROM public.pontaj_records;
   GRANT SELECT, INSERT, UPDATE ON public.zz_pontaj_vedere TO authenticated;`
+// review r2 P1: o regula pe ALT tabel a carei actiune scrie pontajul
+const CAI_REGULA = `CREATE TABLE teste_fix.sursa_regula (emp integer, zi date); GRANT INSERT ON teste_fix.sursa_regula TO authenticated;
+  CREATE RULE zz_ruta AS ON INSERT TO teste_fix.sursa_regula DO ALSO
+    INSERT INTO public.pontaj_records (employee_id, date, norma) VALUES (NEW.emp, NEW.zi, 'CO');`
 
 async function baza(varianta = '', { faraA = false } = {}) {
   const db = await bazaPoze(DATE_IDENTITATI, DATE_PROBE)
@@ -292,29 +296,36 @@ async function verificaInainte(db) {
   if (!(r.ok && await rand(db, 600, Z.L) === 'CO' && (await cereri(db, 600)).length === 0 && refuzNotat(r))) ab.push(`inainte (doar A): manager cu drept -> pontaj salvat FARA cerere (${r.ok} ${r.msg || ''} ${await cereri(db, 600)})`)
   return ab
 }
-// cai indirecte puse dupa aplicarea textului dat: (1) o zi CO fara cerere legata de un parinte prin FK ON DELETE SET NULL, managerul cu
-// drept sterge parintele (actiunea FK actualizeaza pontajul); (2) managerul scrie prin vederea actualizabila; (3) scriere directa normala
-async function scenariuIndirect(text) {
+// O SINGURA cale indirecta (cale = 'fk' | 'vedere' | 'regula'), pusa DUPA aplicarea textului dat; managerul cu drept scrie pontajul
+// prin ea (fk: o zi CO fara cerere legata de un parinte prin ON DELETE SET NULL, managerul sterge parintele; vedere: insereaza prin
+// vederea actualizabila; regula: insereaza intr-un ALT tabel a carui regula scrie pontajul). Intoarce { aplicat, salvat, cereri, poarta };
+// orice eroare de pregatire / aplicare iese ca aplicat = false (review r2 P3: o eroare nu poate trece drept mutant prins).
+async function scenariuIndirect(text, cale) {
   const db = await baza()
+  const rez = { aplicat: false, salvat: false, cereri: '-', poarta: false, eroare: null }
   try {
     await aplica(db, text)
     await db.exec('RESET ROLE')
-    await db.exec(CAI_FK + CAI_VEDERE)
-    await db.exec(`ALTER TABLE public.pontaj_records DISABLE TRIGGER trg_pontaj_co_autogen_ins;
-      INSERT INTO public.pontaj_records (employee_id, date, norma, parinte_id) VALUES (600, '${Z.L}', 'CO', 1);
-      ALTER TABLE public.pontaj_records ENABLE TRIGGER trg_pontaj_co_autogen_ins;`)
-    const r1 = await ca(db, P.E1, 'DELETE FROM teste_fix.parinte WHERE id = 1')
-    const fk = `${r1.ok ? 'salvat' : 'cazut ' + r1.cod}:${(await cereri(db, 600)).join(',') || '-'}`
-    const r2 = await ca(db, P.E1, `INSERT INTO public.zz_pontaj_vedere (employee_id, date, norma) VALUES (601, '${Z.L}', 'CO')`)
-    const ve = `${r2.ok ? 'salvat' : 'cazut ' + r2.cod}:${(await cereri(db, 601)).join(',') || '-'}`
-    await db.exec('RESET ROLE')
-    await db.exec(`INSERT INTO public.employees (id, name, active) VALUES (602, 'M2', true)`)
-    const r4 = await ca(db, P.E1, pontaj(602, Z.Mi, 'CO'))
-    const di = `${r4.ok ? 'salvat' : 'cazut ' + r4.cod}:${(await cereri(db, 602)).join(',') || '-'}`
-    const g = /co cai indirecte:public\.pontaj_records/.test(await val(db, `SELECT coalesce(array_to_string(public.fn_portal_porti_lipsa_co(), ' ; '), '')`)) ? 'da' : 'nu'
-    return `fk=${fk}|vedere=${ve}|direct=${di}|poarta=${g}`
-  } catch (e) { return 'eroare: ' + e.message.slice(0, 160) } finally { await db.close() }
+    await db.exec({ fk: CAI_FK, vedere: CAI_VEDERE, regula: CAI_REGULA }[cale])
+    if (cale === 'fk') {
+      await db.exec(`ALTER TABLE public.pontaj_records DISABLE TRIGGER trg_pontaj_co_autogen_ins;
+        INSERT INTO public.pontaj_records (employee_id, date, norma, parinte_id) VALUES (600, '${Z.L}', 'CO', 1);
+        ALTER TABLE public.pontaj_records ENABLE TRIGGER trg_pontaj_co_autogen_ins;`)
+    }
+    rez.aplicat = true
+    const sql = { fk: 'DELETE FROM teste_fix.parinte WHERE id = 1',
+      vedere: `INSERT INTO public.zz_pontaj_vedere (employee_id, date, norma) VALUES (600, '${Z.L}', 'CO')`,
+      regula: `INSERT INTO teste_fix.sursa_regula (emp, zi) VALUES (600, '${Z.L}')` }[cale]
+    const r = await ca(db, P.E1, sql)
+    rez.salvat = r.ok && await rand(db, 600, Z.L) === 'CO'
+    rez.cereri = (await cereri(db, 600)).join(',') || '-'
+    rez.poarta = /co cai indirecte:public\.pontaj_records/.test(await val(db, `SELECT coalesce(array_to_string(public.fn_portal_porti_lipsa_co(), ' ; '), '')`))
+    if (!r.ok) rez.eroare = r.msg
+  } catch (e) { rez.eroare = e.message.slice(0, 160) } finally { await db.close() }
+  return rez
 }
+const CAI = ['fk', 'vedere', 'regula']
+const sigur = s => s.aplicat && s.salvat && s.cereri === '-' && s.poarta && !s.eroare
 const POL_EXTRA = `CREATE POLICY zz_extra_v1 ON public.pontaj_records FOR INSERT TO authenticated WITH CHECK (auth.uid() = '${P.V1}'::uuid);`
 
 // ══════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
@@ -366,6 +377,7 @@ DECLARE r record; BEGIN FOR r IN SELECT DISTINCT employee_id FROM new_rows LOOP 
     ['FK ON UPDATE CASCADE pe pontaj', 'CREATE TABLE teste_fix.p2 (id integer PRIMARY KEY); ALTER TABLE public.pontaj_records ADD COLUMN p2_id integer REFERENCES teste_fix.p2 (id) ON UPDATE CASCADE', /poate fi scris indirect/],
     ['vedere actualizabila peste pontaj', CAI_VEDERE, /poate fi scris indirect/],
     ['regula pe pontaj', 'CREATE RULE zz_regula AS ON UPDATE TO public.pontaj_records DO ALSO NOTIFY zz_canal', /poate fi scris indirect/],
+    ['regula pe ALT tabel care scrie pontajul (r2 P1)', CAI_REGULA, /poate fi scris indirect/],
     ['tabel mostenitor din pontaj', 'CREATE TABLE teste_fix.copil () INHERITS (public.pontaj_records)', /poate fi scris indirect/],
   ]
   for (const [et, prep, re] of ABATERI) {
@@ -436,8 +448,10 @@ if (ruleaza('t1')) {
   }
   {
     // review r1 P1: cai INDIRECTE de scriere in pontaj aparute DUPA aplicare -> ramura refuza (si poarta le raporteaza)
-    const s = await scenariuIndirect(MIG)
-    ok(s === 'fk=salvat:-|vedere=salvat:-|direct=salvat:-|poarta=da', `cai indirecte dupa aplicare (FK SET NULL, vedere actualizabila): nicio cerere, poarta le vede (${s})`)
+    for (const cale of CAI) {
+      const s = await scenariuIndirect(MIG, cale)
+      ok(sigur(s), `cale indirecta „${cale}” aparuta dupa aplicare: pontaj salvat, nicio cerere, poarta o raporteaza (${JSON.stringify(s)})`)
+    }
   }
   {
     const db = await baza(POL_EXTRA)
@@ -569,12 +583,25 @@ if (ruleaza('t4')) {
       `CREATE FUNCTION teste_fix.aa_semneaza() RETURNS trigger LANGUAGE plpgsql AS $f$BEGIN NEW.semnat_mp_la := now(); RETURN NEW; END$f$;
        CREATE TRIGGER aa_semneaza BEFORE INSERT ON public.hr_cereri_concediu FOR EACH ROW EXECUTE FUNCTION teste_fix.aa_semneaza();`],
   ]
-  // review r1 P1: fara verificarea cailor indirecte in ramura -> actiunea FK / vederea produc cereri
-  {
-    const SIGUR_I = 'fk=salvat:-|vedere=salvat:-|direct=salvat:-|poarta=da'
-    const mut = faraPost(inloc(MIG, "<> 2\n         OR (EXISTS (SELECT 1 FROM pg_constraint k", "<> 2\n         OR false AND (EXISTS (SELECT 1 FROM pg_constraint k"))
-    const [real, m] = [await scenariuIndirect(MIG), await scenariuIndirect(mut)]
-    ok(real === SIGUR_I && m !== SIGUR_I, `mutantul „fara verificarea cailor indirecte” e prins (martor: ${real}; mutant: ${m})`)
+  // review r1 / r2 P1 + r2 P3: fiecare parte a verificarii cailor indirecte, scoasa SINGURA (in toate cele 3 copii ale expresiei: ramura,
+  // preflight, poarta), lasa sa treaca EXACT calea ei: mutantul trebuie sa se aplice si sa genereze o cerere pe acea cale; martorul (migrarea
+  // reala) trebuie sa fie sigur pe aceeasi cale. O eroare de aplicare / pregatire NU conteaza ca mutant prins.
+  const inlocToate = (text, din, in_, n) => {
+    const k = text.split(din).length - 1
+    if (k !== n) throw new Error(`mutantul gaseste textul de ${k} ori (nu ${n}): ${din.slice(0, 80)}`)
+    return text.split(din).join(in_)
+  }
+  const MUT_CAI = [
+    ['fk', "(k.confdeltype IN ('n', 'd') OR k.confupdtype IN ('c', 'n', 'd'))", 'false'],
+    ['vedere', '(pg_relation_is_updatable(v.oid, false) & 12) <> 0', 'false'],
+    ['regula', "AND (w.rulename <> '_RETURN' OR (v.relkind", "AND (false OR (v.relkind"],
+  ]
+  for (const [cale, din, in_] of MUT_CAI) {
+    let mut
+    try { mut = faraPost(inlocToate(MIG, din, in_, 3)) } catch (e) { ok(false, `mutantul cailor indirecte „${cale}”: ${e.message}`); continue }
+    const real = await scenariuIndirect(MIG, cale), m = await scenariuIndirect(mut, cale)
+    ok(sigur(real) && m.aplicat && !m.eroare && m.salvat && m.cereri !== '-',
+      `mutantul „fara verificarea caii ${cale}” e prins (martor: ${JSON.stringify(real)}; mutant: ${JSON.stringify(m)})`)
   }
   for (const [nume, din, in_, dupa] of MUT_V) {
     const rez = []
