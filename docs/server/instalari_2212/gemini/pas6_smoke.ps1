@@ -1,0 +1,57 @@
+# pas6_smoke.ps1 - Gemini v4.6.7, pasul 6 din RUNBOOK (NE-elevat, dupa markerul de la pasul 5): proba prin lansatorul unic run_paw.
+#   gem -> ultima linie PAW_GATA, iar in jurnal GEM_MODEL: Automat (un mesaj de proba "Raspunde exact: PAW_TEST_OK", chat nou)
+#   jak -> ultima linie PAW_GATA
+#   cop -> refuzul clar: ultima linie PAW_EROARE ... COP_BLOCAT (NIMIC trimis; toate conversatiile GPT-ului sunt read-only).
+#          PAW_GATA la cop = STOP (ar insemna ca a plecat ceva). -FaraCop sare peste el (Copilot iese oricum din lansator, decizia C).
+# Iesire: 0 + "OK pas6_smoke" / 1 + "EROARE pas6_smoke <motiv>". Fisier ASCII.
+param([switch]$FaraCop)
+$ErrorActionPreference = 'Stop'
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'comun\comun_N.ps1')
+. (Join-Path $PSScriptRoot 'variabile_v467.ps1')
+Start-Jurnal $PSScriptRoot 'pas6_smoke'
+$RunPaw = "$Bin\run_paw.cmd"
+$DirOut = 'C:\Users\Public\paw-data\out'
+$Cmd = Join-Path $env:SystemRoot 'System32\cmd.exe'
+function Invoke-RunPaw([string[]]$Argumente, [string]$Eticheta, [int]$TimeoutS) { Invoke-Proces $Cmd (@('/c', $RunPaw) + $Argumente) $Eticheta $TimeoutS }
+function Get-UltimaLinie([string]$f) {
+  if (-not (Test-Path -LiteralPath $f)) { return '' }
+  $l = @(Get-Content -LiteralPath $f -Encoding UTF8 | Where-Object { $_.Trim() -ne '' })
+  if ($l.Count) { [string]$l[-1] } else { '' }
+}
+try {
+  if ((Get-Sha "$Bin\gemini_pw.py") -ne $GemHashNou) { throw 'gemini_pw.py instalat nu e v4.6.7' }
+  if (-not (Test-Path -LiteralPath $GemMarker) -or (Get-Content -LiteralPath $GemMarker -Raw) -notmatch ('^CANAL_VALIDAT ' + $GemHashNou + ' .* Razvan-v467')) { throw 'markerul v4.6.7 lipseste (pasul 5 nu e terminat) - lansatorul ar refuza gem' }
+  $Id = Get-Date -Format 'yyyyMMdd-HHmmss'
+  $B = "C:\Users\Public\paw-data\brief\smoke-v467-$Id.md"
+  'Raspunde exact: PAW_TEST_OK' | Set-Content -LiteralPath $B -Encoding ASCII
+  # gem
+  $lg = "$DirOut\smoke-v467-gem-$Id.log"
+  $r = Invoke-RunPaw @('gem', $B, $lg, 'argon') 'gem' 900
+  $u = Get-UltimaLinie $lg
+  J "gem: cod $($r.cod), ultima linie: $u"
+  if ($u -notmatch '^PAW_GATA') { throw "gem: asteptat PAW_GATA (vezi $lg)" }
+  if (@(Get-Content -LiteralPath $lg -Encoding UTF8 | Where-Object { $_ -cmatch 'GEM_MODEL: (Gemini )?Automat' }).Count -eq 0) { throw "gem: lipseste GEM_MODEL: Automat in $lg" }
+  # jak
+  $lj = "$DirOut\smoke-v467-jak-$Id.log"
+  $r = Invoke-RunPaw @('jak', $B, $lj) 'jak' 900
+  $u = Get-UltimaLinie $lj
+  J "jak: cod $($r.cod), ultima linie: $u"
+  if ($u -notmatch '^PAW_GATA') { throw "jak: asteptat PAW_GATA (vezi $lj)" }
+  # cop (doar refuzul)
+  if ($FaraCop) { J 'cop: sarit (-FaraCop)' } else {
+    $lc = "$DirOut\smoke-v467-cop-$Id.log"
+    $r = Invoke-RunPaw @('cop', $B, $lc, '6ae06a05') 'cop' 300
+    $u = Get-UltimaLinie $lc
+    J "cop: cod $($r.cod), ultima linie: $u"
+    if ($u -match '^PAW_GATA') { throw "cop: PAW_GATA = a plecat ceva - STOP, la chat ($lc)" }
+    if ($u -match '^PAW_EROARE' -and $u -match 'COP_BLOCAT') { J 'cop: refuz clar COP_BLOCAT (nimic trimis) - asteptat' }
+    elseif ($u -match '^PAW_EROARE') { J 'ATENTIE cop: refuzat, dar fara COP_BLOCAT (ex. tabul conversatiei nu mai e deschis) - nimic trimis; notat pentru chat' }
+    else { throw "cop: ultima linie neasteptata (vezi $lc)" }
+  }
+  J 'DUPA SMOKE (coordonatoarea): registru_automatizari + randul run_paw din public.automatizari (Gemini: model Automat, v4.6.7; Copilot: decizia C)'
+  Stop-Jurnal $true
+  exit 0
+} catch {
+  Stop-Jurnal $false $_.Exception.Message
+  exit 1
+}

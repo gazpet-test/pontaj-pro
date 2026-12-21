@@ -1,0 +1,92 @@
+# dezinstaleaza_pornire_ADMIN.ps1 - Pornire automata, revenire (ELEVAT): redenumeste C:\ProgramData\Gazpet\Pornire in
+# Pornire-anulat-<data> (nu sterge nimic). Refuza cat timp exista sarcinile "Blocare ecran la logare (Gazpet)" / "Pornire server (Gazpet)"
+# (le scoate intai dezinstaleaza_sarcina_logare.ps1, ne-elevat, care reactiveaza si lansatorii vechi). Se porneste DOAR prin
+# comun\lanseaza_admin.ps1. Ultima linie: GATA_OK / GATA_EROARE. Fisier ASCII.
+param()
+$ErrorActionPreference = 'Stop'
+$NUME = 'dezinstaleaza_pornire_ADMIN'
+$DosarInstalat = 'C:\ProgramData\Gazpet\Pornire'
+$SarcinaBlocare = 'Blocare ecran la logare (Gazpet)'
+$SarcinaPornire = 'Pornire server (Gazpet)'
+
+# ---- bloc comun ADMIN (identic in toate scripturile *_ADMIN.ps1 din install_2212) ----
+$script:Linii = New-Object System.Collections.Generic.List[string]
+$script:DirJurnaleAdmin = 'C:\ProgramData\Gazpet\Jurnale\install_2212'
+function J([string]$m) { $l = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' ' + $m; [void]$script:Linii.Add($l); Write-Host $l }
+$script:Admini = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+function Assert-FaraReparse([string]$p) {
+  for ($x = [IO.Path]::GetFullPath($p); $x; $x = Split-Path $x -Parent) {
+    if (Test-Path -LiteralPath $x) { if ((Get-Item -LiteralPath $x -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "legatura (reparse point) refuzata: $x" } }
+  }
+}
+function Assert-AclAdmin([string]$p) {
+  Assert-FaraReparse $p
+  $acl = Get-Acl -LiteralPath $p
+  if ($script:Admini -notcontains $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value) { throw "proprietar ne-admin: $p" }
+  $scriere = [int][Security.AccessControl.FileSystemRights]::Write -bor [int][Security.AccessControl.FileSystemRights]::Delete -bor [int][Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor [int][Security.AccessControl.FileSystemRights]::ChangePermissions -bor [int][Security.AccessControl.FileSystemRights]::TakeOwnership -bor 0x10000000 -bor 0x40000000
+  foreach ($r in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+    if ($r.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) { continue }
+    if ($r.AccessControlType -eq 'Allow' -and ([int]$r.FileSystemRights -band $scriere) -and $script:Admini -notcontains $r.IdentityReference.Value) { throw "scriitor ne-admin pe $p ($($r.IdentityReference.Value))" }
+  }
+}
+function Get-SidOperator { (New-Object Security.Principal.NTAccount("$env:COMPUTERNAME\Gazpet-Ai")).Translate([Security.Principal.SecurityIdentifier]).Value }
+function New-SecuritateDosarAdmin {
+  $a = New-Object Security.AccessControl.DirectorySecurity
+  $a.SetAccessRuleProtection($true, $false)
+  $a.SetOwner((New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')))
+  $drepturi = [ordered]@{ 'S-1-5-18' = 'FullControl'; 'S-1-5-32-544' = 'FullControl' }
+  $drepturi[(Get-SidOperator)] = 'ReadAndExecute'
+  foreach ($sid in $drepturi.Keys) {
+    $a.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier($sid)), $drepturi[$sid], 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+  }
+  $a
+}
+# dosar nou creat ATOMIC cu ACL-ul admin (fara fereastra in care un utilizator ar putea scrie in el); existent = doar verificat
+function Initializeaza-DosarAdmin([string]$p) {
+  Assert-AclAdmin (Split-Path $p -Parent)
+  if (-not (Test-Path -LiteralPath $p)) { [void][IO.Directory]::CreateDirectory($p, (New-SecuritateDosarAdmin)) }
+  Assert-AclAdmin $p
+}
+function Start-JurnalAdmin {
+  if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'consola NU e elevata (porneste prin comun\lanseaza_admin.ps1)' }
+  Initializeaza-DosarAdmin 'C:\ProgramData\Gazpet\Jurnale'
+  Initializeaza-DosarAdmin $script:DirJurnaleAdmin
+  Initializeaza-DosarAdmin (Join-Path $script:DirJurnaleAdmin 'tmp')
+  # Add-Type (cdx_security.ps1) compileaza in TMP: in consola elevata TMP = dosarul admin, nu %TEMP% al utilizatorului
+  $env:TMP = Join-Path $script:DirJurnaleAdmin 'tmp'; $env:TEMP = $env:TMP
+}
+function Stop-JurnalAdmin([string]$Nume) {
+  try {
+    Assert-AclAdmin $script:DirJurnaleAdmin
+    $f = Join-Path $script:DirJurnaleAdmin ($Nume + '_' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log')
+    [IO.File]::WriteAllLines($f, $script:Linii, (New-Object Text.UTF8Encoding $false))
+    Write-Host "Jurnal: $f"
+  } catch { Write-Host ('Jurnalul NU s-a putut scrie: ' + $_.Exception.Message) }
+}
+# cdx_security.ps1 sta in zona protejata (doar adminii scriu): se verifica ACL-ul si hash-ul, apoi apelantul il incarca cu "."
+function Assert-CdxSecurity([string]$BinDir, [string]$Hash) {
+  $p = Join-Path $BinDir 'cdx_security.ps1'
+  Assert-AclAdmin $BinDir; Assert-AclAdmin $p
+  $s = [Security.Cryptography.SHA256]::Create(); try { $h = ([BitConverter]::ToString($s.ComputeHash([IO.File]::ReadAllBytes($p)))).Replace('-', '') } finally { $s.Dispose() }
+  if ($h -ine $Hash) { throw "cdx_security.ps1 are alt hash ($h)" }
+  $p
+}
+# ---- sfarsit bloc comun ----
+
+$ok = $false
+try {
+  Start-JurnalAdmin
+  J "START $NUME"
+  foreach ($n in $SarcinaBlocare, $SarcinaPornire) {
+    if (@(Get-ScheduledTask -TaskPath '\' -TaskName $n -ErrorAction SilentlyContinue).Count) { throw "sarcina '$n' exista inca: intai dezinstaleaza_sarcina_logare.ps1 (ne-elevat)" }
+  }
+  if (-not (Test-Path -LiteralPath $DosarInstalat)) { J "$DosarInstalat nu exista - nimic de facut" }
+  else {
+    Assert-AclAdmin $DosarInstalat
+    $nou = 'Pornire-anulat-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
+    Rename-Item -LiteralPath $DosarInstalat -NewName $nou
+    J "redenumit: $DosarInstalat -> $nou (nimic sters)"
+  }
+  $ok = $true
+} catch { J ('EROARE: ' + $_.Exception.Message) } finally { Stop-JurnalAdmin $NUME }
+if ($ok) { Write-Host "GATA_OK $NUME" -ForegroundColor Green } else { Write-Host "GATA_EROARE $NUME (vezi jurnalul de mai sus)" -ForegroundColor Red }

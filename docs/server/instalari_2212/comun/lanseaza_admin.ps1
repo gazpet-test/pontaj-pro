@@ -1,0 +1,44 @@
+# lanseaza_admin.ps1 - porneste UN script *_ADMIN.ps1 intr-o fereastra PowerShell elevata (o fereastra UAC: Razvan apasa "Da").
+# Rulat NE-elevat de coordonatoare. Fisier ASCII (PowerShell 5.1 citeste .ps1 fara BOM ca ANSI).
+#
+# De ce asa: scripturile stau intr-un dosar scriibil de utilizator (claude-tasks). Partea ELEVATA nu ruleaza fisierul de pe disc:
+# il citeste O SINGURA DATA in memorie, calculeaza SHA-256 pe octetii cititi, il compara cu -Sha256 (valoarea din raportul de
+# review) si ruleaza EXACT acei octeti (ScriptBlock). Un fisier schimbat dupa review = alt hash = nimic rulat.
+# Scripturile *_ADMIN.ps1 nu folosesc $PSScriptRoot si nu apeleaza "exit" (fereastra ramane deschisa cu -NoExit, ca Razvan sa vada
+# rezultatul); ultima linie e GATA_OK <nume> sau GATA_EROARE <nume> <motiv>; jurnalul lor sta in C:\ProgramData\Gazpet\Jurnale\install_2212.
+#
+# Folosire:
+#   powershell -NoProfile -ExecutionPolicy Bypass -File lanseaza_admin.ps1 -Script C:\...\pas3_inlocuire_ADMIN.ps1 -Sha256 <64 hex>
+#   ... -Comutatoare -DoarVerifica          (doar comutatoare fara valoare, din lista de mai jos)
+param(
+  [Parameter(Mandatory = $true)][string]$Script,
+  [Parameter(Mandatory = $true)][string]$Sha256,
+  [string[]]$Comutatoare = @()
+)
+$ErrorActionPreference = 'Stop'
+$permise = @('-DoarVerifica', '-Reconfigureaza', '-Reactiveaza')
+if ($Sha256 -notmatch '^[A-Fa-f0-9]{64}$') { throw 'Sha256 invalid (64 de caractere hex, din raport)' }
+if ($Script -notmatch '^[A-Za-z]:\\[^"''`$;&|<>]+_ADMIN\.ps1$') { throw 'Script: cale absoluta X:\...\*_ADMIN.ps1, fara ghilimele / caractere speciale' }
+if (-not (Test-Path -LiteralPath $Script -PathType Leaf)) { throw "Lipseste: $Script" }
+foreach ($c in $Comutatoare) { if ($permise -cnotcontains $c) { throw "Comutator nepermis: $c (permise: $($permise -join ', '))" } }
+# verificare informativa si pe partea ne-elevata (cea care conteaza e in fereastra elevata, pe octetii rulati)
+$hNe = (Get-FileHash -LiteralPath $Script -Algorithm SHA256).Hash
+if ($hNe -ine $Sha256) { throw "REFUZ: $Script are hash-ul $hNe, nu $Sha256 (nimic lansat)" }
+$nume = Split-Path -Leaf $Script
+$boot = @"
+`$ErrorActionPreference = 'Stop'
+try { `$Host.UI.RawUI.WindowTitle = 'ADMIN - $nume' } catch {}
+try {
+  `$b = [IO.File]::ReadAllBytes('$Script')
+  `$s = [Security.Cryptography.SHA256]::Create()
+  try { `$h = ([BitConverter]::ToString(`$s.ComputeHash(`$b))).Replace('-', '') } finally { `$s.Dispose() }
+  if (`$h -ine '$Sha256') { throw ('REFUZ: hash ' + `$h + ' diferit de cel revizuit - nimic rulat') }
+  foreach (`$x in `$b) { if (`$x -gt 126 -or (`$x -lt 32 -and `$x -ne 9 -and `$x -ne 10 -and `$x -ne 13)) { throw 'REFUZ: scriptul nu e ASCII - nimic rulat' } }
+  `$sb = [ScriptBlock]::Create([Text.Encoding]::ASCII.GetString(`$b))
+  & `$sb $($Comutatoare -join ' ')
+} catch { Write-Host ('GATA_EROARE $nume ' + `$_.Exception.Message) -ForegroundColor Red }
+"@
+$enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($boot))
+$ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+Start-Process -FilePath $ps -Verb RunAs -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-NoExit', '-EncodedCommand', $enc)
+"LANSAT_ADMIN $nume (UAC: Razvan apasa Da). Rezultatul = ultima linie din fereastra ADMIN + jurnalul din C:\ProgramData\Gazpet\Jurnale\install_2212\"
