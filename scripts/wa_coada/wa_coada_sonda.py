@@ -3,8 +3,8 @@
 # contului (CDP pe loopback), gaseste tab-ul web.whatsapp.com si citeste DOAR prezenta unor elemente (bara laterala = conectat; codul QR = delogat).
 #   WA_CONT=milmoi python -I -X utf8 wa_coada_sonda.py
 # Verifica si conditia portii din wa_coada_trimite.py (citit prin CDP, fara nicio schimbare in pagina): ascultatorii keydown / keypress / keyup de
-# CAPTURA pe window se citesc in ordine, cu functia fiecaruia, si se deosebesc ai WhatsApp de o poarta a COZII ramasa (marcajul __waCoadaPoarta pe
-# functie sau window.__waCoadaPoarta). Ascultatorii WhatsApp sunt asteptati (pagina reala are 3 keydown in captura): lansatorul ii muta dupa poarta la
+# CAPTURA pe window se citesc in ordine, cu functia fiecaruia, si se deosebesc ai WhatsApp de o poarta a COZII ramasa (registrul WeakSet
+# window.__waCoadaPorti al documentului sau window.__waCoadaPoarta). Ascultatorii WhatsApp sunt asteptati (pagina reala are 3 keydown in captura): lansatorul ii muta dupa poarta la
 # fiecare trimitere. NESIGUR doar daca a ramas o poarta a cozii SAU exista ascultatori de tastatura in captura pe window intr-o ALTA lume JS a paginii
 # (ex. o extensie: invizibili din lumea paginii, nu pot fi mutati, deci lansatorul ar refuza orice trimitere); NECITITI daca ascultatorii nu se pot
 # citi sau unul nu poate fi mutat (fara functie).
@@ -25,8 +25,8 @@ TIPURI_TASTATURA = ("keydown", "keyup", "keypress")
 
 # ACELASI text ca wa_coada_trimite.JS_AI_NOSTRI (paritate testata): doar citeste (identitate / marcaj), nu schimba nimic.
 JS_AI_NOSTRI = r"""function (tok, ...h) {
-  const g = window.__waCoadaPoarta;
-  const marcat = (x) => typeof x === 'function' && (Object.getOwnPropertyDescriptor(x, '__waCoadaPoarta') || {}).value === true;
+  const g = window.__waCoadaPoarta, reg = window.__waCoadaPorti;
+  const marcat = (x) => reg instanceof WeakSet && reg.has(x);
   return {poarta: g != null,
           ai_nostri: h.map(x => marcat(x) || (!!g && x === g.f)),
           a_portii: h.map(x => !!g && typeof tok === 'string' && g.tok === tok && x === g.f)};
@@ -57,13 +57,15 @@ def marcaj_valid(m, n):
 
 def lumi_secundare(contexte, cadru):
     """Ca wa_coada_trimite.lumi_secundare (paritate testata)."""
-    if not isinstance(contexte, list): return None
+    if not isinstance(contexte, list) or not isinstance(cadru, str) or not cadru: return None
     principale, altele = [], []
     for c in contexte:
         if not isinstance(c, dict) or not isinstance(c.get("auxData"), dict): return None
-        if c["auxData"].get("frameId") != cadru: continue
-        if not isinstance(c.get("id"), int) or isinstance(c.get("id"), bool): return None
-        (principale if c["auxData"].get("isDefault") is True else altele).append(c["id"])
+        aux, uid = c["auxData"], c.get("uniqueId")
+        if not isinstance(aux.get("frameId"), str) or not aux["frameId"] or not isinstance(aux.get("isDefault"), bool): return None
+        if not isinstance(uid, str) or not uid: return None
+        if aux["frameId"] != cadru: continue
+        (principale if aux["isDefault"] else altele).append(uid)
     return (principale[0], altele) if len(principale) == 1 else None
 
 
@@ -93,7 +95,7 @@ def tastatura_alte_lumi(cdp, grup):
     if lumi is None: return None
     n = 0
     for i in lumi[1]:
-        o = cdp.send("Runtime.evaluate", {"expression": "window", "contextId": i, "objectGroup": grup})
+        o = cdp.send("Runtime.evaluate", {"expression": "window", "uniqueContextId": i, "objectGroup": grup})
         oid = (o.get("result") or {}).get("objectId")
         if not oid: return None
         k = numara_tastatura(cdp.send("DOMDebugger.getEventListeners", {"objectId": oid}).get("listeners"))
@@ -139,7 +141,7 @@ def captura_pe_window(page):
         cdp = page.context.new_cdp_session(page)
         l1 = tastatura_alte_lumi(cdp, "wa_coada_sonda")
         if l1 is None: return None
-        o = cdp.send("Runtime.evaluate", {"expression": "window", "contextId": l1[0], "objectGroup": "wa_coada_sonda"})
+        o = cdp.send("Runtime.evaluate", {"expression": "window", "uniqueContextId": l1[0], "objectGroup": "wa_coada_sonda"})
         oid = (o.get("result") or {}).get("objectId")
         if not oid: return None
         lista = ascultatori_tastatura(cdp.send("DOMDebugger.getEventListeners", {"objectId": oid}).get("listeners"))
