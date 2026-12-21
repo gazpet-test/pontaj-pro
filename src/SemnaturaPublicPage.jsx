@@ -4,7 +4,7 @@
 // Depunerea merge prin funcția edge instruiri-semnatura-primeste (POST JSON, CORS doar pentru domeniul ERP); Supabase nu poate servi HTML pe
 // supabase.co (îl transformă în text simplu), de aceea pagina e aici. Semnătura rămâne „în așteptare” până o verifică HR-ul.
 import React, { useEffect, useRef, useState } from 'react'
-import { tokenDinFragment } from '../supabase/functions/_shared/semnaturaLink.mjs'
+import { preiaTokenSemnatura } from './semnaturaPreluare.js'
 import { desenSuficient, citesteRaspuns } from './semnaturaPublicaLogica.js'
 
 const EDGE = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/instruiri-semnatura-primeste`
@@ -23,16 +23,13 @@ const Mesaj = ({ ok, children }) => (
 )
 
 export default function SemnaturaPublicPage() {
-  // tokenul se citește O DATĂ, la prima randare, apoi se scoate din adresă (useState cu inițializare leneșă: nu se recitește după ștergere)
-  const [token] = useState(() => tokenDinFragment(typeof window !== 'undefined' ? window.location.hash : ''))
+  // tokenul l-a preluat main.jsx ÎNAINTEA telemetriei (adresa e deja curată); apelul de aici îl întoarce din memorie (sau îl preia, dacă pagina
+  // e deschisă altfel) — o singură dată, la prima randare
+  const [token] = useState(() => (typeof window !== 'undefined' ? preiaTokenSemnatura(window.location, window.history) : null))
   const canvasRef = useRef(null)
   const desen = useRef({ activ: false, puncte: 0, minX: Infinity, maxX: -Infinity })
   const [stare, setStare] = useState({ tip: token ? 'gata' : 'eroare', text: token ? '' : 'Linkul nu este complet. Deschide din nou linkul primit în SMS.' })
   const [trimis, setTrimis] = useState(false)
-
-  useEffect(() => {
-    try { window.history.replaceState(null, '', window.location.pathname) } catch { /* ignorat */ }
-  }, [])
 
   useEffect(() => {
     const c = canvasRef.current
