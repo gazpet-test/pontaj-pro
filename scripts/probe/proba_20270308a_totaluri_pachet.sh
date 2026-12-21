@@ -45,6 +45,11 @@ verifica() {
            RAISE EXCEPTION 'ANTET_GRESIT pachet % : antet %/%/% real %/%/%', r.id, r.nr_tevi, r.total_lungime_m, r.nr_pending_sant, r.rn, r.rm, r.rp;
          END IF; END LOOP; END \$v\$;"
 }
+# antetele = valorile SCRISE DE MANA (id:nr_tevi:total_lungime_m:nr_pending_sant), independent de formula (review r2 P2)
+exact() {
+  local v; v="$($PSQL -c "SELECT string_agg(id || ':' || nr_tevi || ':' || total_lungime_m || ':' || nr_pending_sant, ' ' ORDER BY id) FROM executie_pachete_lansare WHERE proiect_id=900001")"
+  [ "$v" = "$1" ] || esec "ANTET_DIFERIT de valorile scrise de mana: $v (asteptat $1)"
+}
 asteapta_lock() { # $1 = application_name care trebuie sa astepte un lock (max 20 s)
   for i in $(seq 1 200); do
     [ "$($PSQL -c "select count(*) from pg_stat_activity where application_name='$1' and wait_event_type='Lock'")" = "1" ] && return 0
@@ -66,24 +71,24 @@ rc() { wait; cat "$LOG/$1.rc"; }
 vechi_rezultat() { if ( verifica ) >/dev/null 2>&1; then echo "${1}_FARA_BUG (functia veche: antete = real in acest scenariu)"; else echo "${1}_BUG_REPRODUS (asteptat cu functia veche)"; fi; }
 
 echo "== T1: o sesiune (insert, mutare, stergere, bloc, coloana irelevanta, instructiune pe 3 pachete)"
-pregateste; verifica
+pregateste; verifica; exact "900001:2:23.50:1 900002:2:13.25:1 900003:1:9.00:0"
 q "UPDATE executie_tevi SET pachet_id=900002, poz_in_pachet=3 WHERE id=900101"
 if [ "$MOD" = vechi ]; then vechi_rezultat T1; else
-verifica
-q "DELETE FROM executie_tevi WHERE id=900102"; verifica
-q "UPDATE executie_tevi SET pachet_id=900003, poz_in_pachet=poz_in_pachet+10 WHERE pachet_id=900002"; verifica
-q "UPDATE executie_tevi SET lungime_m=lungime_m+1, sudura_sant_pending=NOT sudura_sant_pending WHERE id IN (900103,900301,900202)"; verifica
-q "UPDATE executie_tevi SET tip_rand='separator' WHERE id=900301"; verifica
-q "INSERT INTO executie_tevi(id,pachet_id,poz_in_pachet,tip_rand,lungime_m) VALUES (900104,900001,4,'teava',1),(900203,900002,1,'teava',2),(900302,900003,50,'teava',3)"; verifica
-q "DELETE FROM executie_tevi WHERE id IN (900104,900203,900302)"; verifica
+verifica; exact "900001:1:11.50:0 900002:3:25.25:2 900003:1:9.00:0"
+q "DELETE FROM executie_tevi WHERE id=900102"; verifica; exact "900001:0:0.00:0 900002:3:25.25:2 900003:1:9.00:0"
+q "UPDATE executie_tevi SET pachet_id=900003, poz_in_pachet=poz_in_pachet+10 WHERE pachet_id=900002"; verifica; exact "900001:0:0.00:0 900002:0:0.00:0 900003:4:34.25:2"
+q "UPDATE executie_tevi SET lungime_m=lungime_m+1, sudura_sant_pending=NOT sudura_sant_pending WHERE id IN (900103,900301,900202)"; verifica; exact "900001:0:0.00:1 900002:0:0.00:0 900003:4:36.25:2"
+q "UPDATE executie_tevi SET tip_rand='separator' WHERE id=900301"; verifica; exact "900001:0:0.00:1 900002:0:0.00:0 900003:3:36.25:2"
+q "INSERT INTO executie_tevi(id,pachet_id,poz_in_pachet,tip_rand,lungime_m) VALUES (900104,900001,4,'teava',1),(900203,900002,1,'teava',2),(900302,900003,50,'teava',3)"; verifica; exact "900001:1:1.00:1 900002:1:2.00:0 900003:4:39.25:2"
+q "DELETE FROM executie_tevi WHERE id IN (900104,900203,900302)"; verifica; exact "900001:0:0.00:1 900002:0:0.00:0 900003:3:36.25:2"
 echo "T1_OK"; fi
 
 echo "== I: UPDATE care schimba id-ul tevii (imagini OLD/NEW fara pereche)"
 pregateste
 q "UPDATE executie_tevi SET id=900199, pachet_id=900003, poz_in_pachet=60, lungime_m=20 WHERE id=900102"
-if [ "$MOD" = nou ]; then verifica
-  q "UPDATE executie_tevi SET id=id+50, lungime_m=lungime_m+1 WHERE pachet_id=900002"; verifica
-  q "UPDATE executie_tevi SET id=900198, lungime_m=4 WHERE id=900301"; verifica; echo "I_OK"
+if [ "$MOD" = nou ]; then verifica; exact "900001:1:12.00:1 900002:2:13.25:1 900003:2:29.00:0"
+  q "UPDATE executie_tevi SET id=id+50, lungime_m=lungime_m+1 WHERE pachet_id=900002"; verifica; exact "900001:1:12.00:1 900002:2:15.25:1 900003:2:29.00:0"
+  q "UPDATE executie_tevi SET id=900198, lungime_m=4 WHERE id=900301"; verifica; exact "900001:1:12.00:1 900002:2:15.25:1 900003:2:24.00:0"; echo "I_OK"
 else vechi_rezultat I; fi
 
 echo "== S: doua sesiuni insereaza in pachetul A; S1 tine antetul (poarta), S2 asteapta un lock, apoi S1 comite"

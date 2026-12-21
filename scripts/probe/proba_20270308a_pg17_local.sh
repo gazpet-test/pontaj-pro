@@ -70,6 +70,25 @@ STARE_SQL="SELECT (SELECT string_agg(g.tgname || ':' || g.tgfoid::regproc::text 
            || '|' || array_to_string(public.fn_izo_porti_lipsa(), ';')"
 VECHE='tg_executie_tevi_touch:fn_executie_touch_updated_at:O,tg_tevi_update_totaluri:fn_executie_update_pachet_totaluri:O,trg_executie_tevi_insert_recalc:fn_executie_tevi_trg_insert_recalc:O|b49f7c1c41f8850904457663b0ad9376|-|'
 NOUA='tg_executie_tevi_touch:fn_executie_touch_updated_at:O,tg_tevi_totaluri_del:fn_executie_pachet_totaluri_instr:O,tg_tevi_totaluri_ins:fn_executie_pachet_totaluri_instr:O,tg_tevi_totaluri_upd:fn_executie_pachet_totaluri_instr:O,trg_executie_tevi_insert_recalc:fn_executie_tevi_trg_insert_recalc:O|b49f7c1c41f8850904457663b0ad9376|46242a7bfce01e27dc75b390e454be91|'
+# starea COMPLETA (review r2 P2): definitia integrala a fiecarui trigger de pe executie_tevi (si a celor interne, FK) + activarea; pentru
+# fiecare functie din schema public: owner, DEFINER, proconfig, ACL, md5 al definitiei; comentariile (stampilele) celor 5 functii de definitii;
+# antetele pachetelor. Se compara INAINTE si IMEDIAT DUPA fiecare refuz, inaintea oricarei reparari.
+COMPLETA_SQL="SELECT md5(concat_ws(E'\n',
+   (SELECT string_agg(pg_get_triggerdef(g.oid) || ' #' || g.tgenabled::text, E'\n' ORDER BY g.tgname) FROM pg_trigger g WHERE g.tgrelid = 'public.executie_tevi'::regclass),
+   (SELECT string_agg(p.oid::regprocedure::text || ' ' || pg_get_userbyid(p.proowner) || ' ' || p.prosecdef::text || ' ' || coalesce(p.proconfig::text, '-')
+                      || ' ' || coalesce(p.proacl::text, '-') || ' ' || md5(pg_get_functiondef(p.oid)), E'\n' ORDER BY p.oid::regprocedure::text)
+      FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace),
+   (SELECT string_agg(p.proname || '=' || coalesce(obj_description(p.oid, 'pg_proc'), '-'), E'\n' ORDER BY p.proname) FROM pg_proc p
+     WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_izo\_porti\_%definitii'),
+   (SELECT string_agg(id || ':' || nr_tevi || ':' || total_lungime_m || ':' || nr_pending_sant, ' ' ORDER BY id) FROM public.executie_pachete_lansare)))"
+# refuz <log> <eticheta> <fisier> <marcaj> <plafon> [fara_marcaj]: aplica, cere psql 3 si starea completa IDENTICA imediat dupa
+refuz() {
+  local log="$1" et="$2" i0 rc; shift 2
+  i0="$(q "$COMPLETA_SQL")"
+  aplica "$1" "$2" "$3" "$log" "${4:-}"; rc=$?
+  egal 3 "$rc" "$et: refuz (psql 3)"
+  egal "$i0" "$(q "$COMPLETA_SQL")" "$et: nimic schimbat (stare completa, imediat dupa refuz)"
+}
 
 # runnerul SIMULAT (forma lui scripts/livrare_migrare.sh pe calea cu plafon): transaction_timeout de SESIUNE, marcajul legat de txid,
 # marcajul plafonului, tabelul temporar ag_ina_<16 hex> creat (si blocat) in tranzactie = pasul "inainte"; apoi fisierul, COMMIT.
@@ -112,15 +131,16 @@ for m in T1_BUG_REPRODUS I_BUG_REPRODUS M_BUG_REPRODUS B_BUG_REPRODUS; do contin
 echo "  --  azi, informativ: $(grep -Eo '(S|K)_(BUG_REPRODUS|FARA_BUG|OK)' "$D/proba_vechi_1.log" | paste -sd ' ') (S: triggerul vecin de recalculare km re-declanseaza triggerul pe rand cu o fotografie noua)"
 
 echo "2. refuzuri inainte de aplicare (nimic schimbat dupa fiecare)"
-aplica "$MIG" x 15000 "$D/n1.log" fara_marcaj; egal 3 "$?" "N1: fara marcajul runnerului -> eroare (psql 3)"
+refuz "$D/n1.log" "N1 fara marcajul runnerului" "$MIG" x 15000 fara_marcaj
 contine 'garda start invalida' "$D/n1.log" "N1: mesajul gardei de start"
-egal "$VECHE" "$(q "$STARE_SQL")" "N1: nimic schimbat"
-aplica "$MIG" 20270308a_executie_totaluri_pachet_vechi 5000 "$D/n2.log"; egal 3 "$?" "N2: plafonul 5000 (fara --plafon-extins) -> eroare"
+egal "$VECHE" "$(q "$STARE_SQL")" "N1: starea de azi"
+refuz "$D/n2.log" "N2 plafonul 5000 (fara --plafon-extins)" "$MIG" 20270308a_executie_totaluri_pachet_vechi 5000
 contine 'PLAFON_TRANZACTIE lipsa: 5000/session' "$D/n2.log" "N2: mesajul plafonului"
-egal "$VECHE" "$(q "$STARE_SQL")" "N2: nimic schimbat"
+egal "$VECHE" "$(q "$STARE_SQL")" "N2: starea de azi"
 q "COMMENT ON FUNCTION public.fn_izo_porti_e3_definitii() IS 'porti_e3=altceva'" >/dev/null
-aplica "$MIG" 20270308a_executie_totaluri_pachet_vechi 15000 "$D/n3.log"; egal 3 "$?" "N3: poarta rosie INAINTE -> eroare"
+refuz "$D/n3.log" "N3 poarta rosie INAINTE" "$MIG" 20270308a_executie_totaluri_pachet_vechi 15000
 contine 'porti invalide inainte: {"stampila porti_e3"}' "$D/n3.log" "N3: PRE-ul porti"
+egal "${VECHE}stampila porti_e3" "$(q "$STARE_SQL")" "N3: inainte de reparare, starea de azi cu stampila stricata (scris de mana)"
 q "DO \$s\$ BEGIN EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e3_definitii() IS %L', 'porti_e3=' || public.fn_izo_porti_e3_definitii()); END \$s\$" >/dev/null
 egal "$VECHE" "$(q "$STARE_SQL")" "N3: nimic schimbat, poarta verde din nou"
 # N4: executie_tevi ocupat (ROW EXCLUSIVE, ca o scriere in curs) -> BUGET_LOCK dupa ~1 s, fara asteptare pana la eliberare
@@ -130,38 +150,43 @@ for i in $(seq 1 300); do
   [ "$(q "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE a.application_name = 'ocupa' AND l.relation = 'public.executie_tevi'::regclass AND l.mode = 'RowExclusiveLock' AND l.granted")" = 1 ] && break
 done
 T0=$(date +%s%N)
-aplica "$MIG" 20270308a_executie_totaluri_pachet_vechi 15000 "$D/n4.log"; egal 3 "$?" "N4: executie_tevi ocupat -> eroare"
+refuz "$D/n4.log" "N4 executie_tevi ocupat" "$MIG" 20270308a_executie_totaluri_pachet_vechi 15000
 T1=$(date +%s%N); MS=$(( (T1 - T0) / 1000000 ))
 contine 'BUGET_LOCK' "$D/n4.log" "N4: BUGET_LOCK"
 if [ "$MS" -lt 4000 ]; then echo "  OK  N4: refuzul vine in $MS ms (nu asteapta eliberarea, ~6 s)"; else echo "  NU  N4: refuzul a venit in $MS ms"; esec=$((esec + 1)); fi
 wait "$OCUPA"
-egal "$VECHE" "$(q "$STARE_SQL")" "N4: nimic schimbat"
+egal "$VECHE" "$(q "$STARE_SQL")" "N4: starea de azi"
 sed '/^DO \$stampile\$/,/^END \$stampile\$;/d' "$MIG" > "$D/mutant_fara_stampile.sql"
 egal 0 "$(grep -c 'COMMENT ON FUNCTION' "$D/mutant_fara_stampile.sql")" "N5: mutantul fara stampile construit"
-aplica "$D/mutant_fara_stampile.sql" 20270308a_executie_totaluri_pachet_vechi 15000 "$D/n5.log"; egal 3 "$?" "N5: mutantul FARA stampile -> eroare"
+refuz "$D/n5.log" "N5 mutantul FARA stampile" "$D/mutant_fara_stampile.sql" 20270308a_executie_totaluri_pachet_vechi 15000
 contine 'porti invalide dupa migrare: {"stampila porti_e4"}' "$D/n5.log" "N5: POST-ul porti (E4 rosie: triggerele s-au schimbat)"
-egal "$VECHE" "$(q "$STARE_SQL")" "N5: nimic schimbat (triggerul pe rand inca acolo)"
+egal "$VECHE" "$(q "$STARE_SQL")" "N5: starea de azi (triggerul pe rand inca acolo)"
 sed -n '/^CREATE OR REPLACE FUNCTION public.fn_executie_update_pachet_totaluri()/,/^\$function\$;/p' "$SCHELET" > "$D/fn_veche.sql"
 sed 's/RETURN COALESCE(NEW, OLD);/RETURN COALESCE(NEW, OLD); -- derivat/' "$D/fn_veche.sql" > "$D/fn_veche_derivata.sql"
 "${PS[@]}" -f "$D/fn_veche_derivata.sql" >/dev/null 2>&1
-aplica "$MIG" 20270308a_executie_totaluri_pachet_vechi 15000 "$D/n6.log"; egal 3 "$?" "N6: functia veche derivata -> eroare"
+DERIVAT="$(q "SELECT md5(pg_get_functiondef('public.fn_executie_update_pachet_totaluri()'::regprocedure))")"
+refuz "$D/n6.log" "N6a functia veche derivata" "$MIG" 20270308a_executie_totaluri_pachet_vechi 15000
 contine 'porti invalide inainte: {"stampila porti_e4"}' "$D/n6.log" "N6a: prins de PRE (E4 amprenteaza functiile triggerelor)"
+egal "${VECHE/b49f7c1c41f8850904457663b0ad9376/$DERIVAT}stampila porti_e4" "$(q "$STARE_SQL")" "N6a: inainte de reparare, deriva ramasa exact cum era (functia derivata, E4 rosie)"
 # N6b: aceeasi deriva, dar cu stampilele refacute (deriva "acceptata" de alta migrare): o prinde garda de stare (md5 functiei de azi)
 STAMPILE="DO \$s\$ BEGIN EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e4_definitii() IS %L', 'porti_e4=' || public.fn_izo_porti_e4_definitii()); END \$s\$"
 q "$STAMPILE" >/dev/null
-aplica "$MIG" 20270308a_executie_totaluri_pachet_vechi 15000 "$D/n6b.log"; egal 3 "$?" "N6b: functia veche derivata, poarta verde -> eroare"
+refuz "$D/n6b.log" "N6b functia veche derivata, poarta verde" "$MIG" 20270308a_executie_totaluri_pachet_vechi 15000
 contine 'functia veche nu e cea asteptata' "$D/n6b.log" "N6b: garda de stare (baseline-ul functiei de azi)"
+egal "${VECHE/b49f7c1c41f8850904457663b0ad9376/$DERIVAT}" "$(q "$STARE_SQL")" "N6b: inainte de reparare, deriva ramasa exact cum era"
 "${PS[@]}" -f "$D/fn_veche.sql" >/dev/null 2>&1; q "$STAMPILE" >/dev/null
 egal "$VECHE" "$(q "$STARE_SQL")" "N6: functia de azi repusa octet cu octet (md5 b49f7c1c…), poarta verde"
 
 echo "3. APLICAREA prin runnerul simulat"
+C0="$(q "$COMPLETA_SQL")"
 aplica "$MIG" 20270308a_executie_totaluri_pachet_vechi 15000 "$D/aplica_1.log"; egal 0 "$?" "migrarea aplicata (postconditiile + POST-ul porti trecute)"
+if [ "$C0" != "$(q "$COMPLETA_SQL")" ]; then echo "  OK  starea completa se schimba la aplicare (comparatia din refuzuri discrimineaza)"; else echo "  NU  starea completa identica dupa aplicare"; esec=$((esec + 1)); fi
 contine '20270308a: lock la' "$D/aplica_1.log" "NOTICE-ul lock-ului (bugetul de 1 s)"
 egal "$NOUA" "$(q "$STARE_SQL")" "starea noua: 3 triggere pe instructiune, functia noua md5 46242a7b…, functia veche neatinsa, poarta verde"
 egal '{postgres=X/postgres,service_role=X/postgres}' "$(q "SELECT proacl::text FROM pg_proc WHERE oid = 'public.fn_executie_pachet_totaluri_instr()'::regprocedure")" "ACL-ul functiei noi"
-aplica "$MIG" 20270308a_executie_totaluri_pachet_vechi 15000 "$D/aplica_2.log"; egal 3 "$?" "a doua aplicare -> refuz"
+refuz "$D/aplica_2.log" "a doua aplicare" "$MIG" 20270308a_executie_totaluri_pachet_vechi 15000
 contine 'triggerul tg_tevi_update_totaluri nu e cel asteptat' "$D/aplica_2.log" "a doua aplicare: garda de stare"
-egal "$NOUA" "$(q "$STARE_SQL")" "a doua aplicare: nimic schimbat"
+egal "$NOUA" "$(q "$STARE_SQL")" "a doua aplicare: starea noua"
 
 echo "4. comportament + concurenta pe varianta B"
 proba nou "$D/proba_nou_1.log"; ok $? "proba pe varianta B (PROBA_OK)"
@@ -174,11 +199,12 @@ proba nou "$D/proba_mutant.log"; R=$?
 if [ "$R" != 0 ] && grep -q 'ANTET_GRESIT' "$D/proba_mutant.log" && grep -q 'I_OK' "$D/proba_mutant.log" && ! grep -q 'S_OK' "$D/proba_mutant.log"; then
   echo "  OK  mutantul prins: o sesiune pica pe S (antet gresit dupa asteptare), cele secventiale (T1, I) trec"
 else echo "  NU  mutantul NU a fost prins de proba (rc $R)"; esec=$((esec + 1)); fi
-aplica "$REV" 20270308a_executie_totaluri_pachet_vechi_ROLLBACK 15000 "$D/r0.log"; egal 3 "$?" "revenirea cu functia noua derivata -> refuz"
+refuz "$D/r0.log" "revenirea cu functia noua derivata (mutantul)" "$REV" 20270308a_executie_totaluri_pachet_vechi_ROLLBACK 15000
 contine 'porti invalide inainte: {"stampila porti_e4"}' "$D/r0.log" "revenire: prinsa de PRE (E4)"
 q "$STAMPILE" >/dev/null
-aplica "$REV" 20270308a_executie_totaluri_pachet_vechi_ROLLBACK 15000 "$D/r0b.log"; egal 3 "$?" "revenirea cu functia noua derivata, poarta verde -> refuz"
+refuz "$D/r0b.log" "revenirea cu functia noua derivata, poarta verde" "$REV" 20270308a_executie_totaluri_pachet_vechi_ROLLBACK 15000
 contine 'functia noua nu e cea pusa de 20270308a' "$D/r0b.log" "revenire: garda de stare (md5-ul functiei noi)"
+egal 0 "$(q "SELECT count(*) FROM pg_trigger WHERE tgname = 'tg_tevi_update_totaluri'")" "revenire refuzata: triggerul pe rand NU a fost repus"
 functia_noua; ok $? "functia reala repusa"; q "$STAMPILE" >/dev/null
 egal "$NOUA" "$(q "$STARE_SQL")" "starea noua refacuta (md5 46242a7b…), poarta verde"
 
@@ -188,9 +214,9 @@ contine '20270308a ROLLBACK: lock la' "$D/revenire_1.log" "revenire: NOTICE-ul l
 egal "$VECHE" "$(q "$STARE_SQL")" "starea de azi repusa (triggerul pe rand, functia noua stearsa, poarta verde)"
 proba vechi "$D/proba_vechi_2.log"; ok $? "comportamentul de azi revine (PROBA_OK)"
 for m in T1_BUG_REPRODUS I_BUG_REPRODUS M_BUG_REPRODUS B_BUG_REPRODUS; do contine "$m" "$D/proba_vechi_2.log" "dupa revenire: $m"; done
-aplica "$REV" 20270308a_executie_totaluri_pachet_vechi_ROLLBACK 15000 "$D/revenire_2.log"; egal 3 "$?" "a doua revenire -> refuz"
+refuz "$D/revenire_2.log" "a doua revenire" "$REV" 20270308a_executie_totaluri_pachet_vechi_ROLLBACK 15000
 contine 'lipseste functia noua' "$D/revenire_2.log" "a doua revenire: nimic de revenit"
-egal "$VECHE" "$(q "$STARE_SQL")" "a doua revenire: nimic schimbat"
+egal "$VECHE" "$(q "$STARE_SQL")" "a doua revenire: starea de azi"
 
 echo "7. RE-APLICAREA"
 aplica "$MIG" 20270308a_executie_totaluri_pachet_vechi 15000 "$D/aplica_3.log"; egal 0 "$?" "migrarea re-aplicata"
