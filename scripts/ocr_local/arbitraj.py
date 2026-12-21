@@ -563,6 +563,11 @@ class BancaLocala:
     def necunoscut(self, a, limita):
         pass  # rezervarea ramane in registru (limita de sus = costul socotit)
 
+    def inchide_zero(self, a):
+        """Rezervarea unei chei al carei apel n-a plecat se inchide cu 0. Registrul local se scrie sincron: confirmat = True."""
+        self.deconteaza(a, 1, 0.0)
+        return True
+
     def cost_apel(self, a, implicit):
         return self.arb._cost_apel_local(a, implicit)
 
@@ -712,9 +717,13 @@ class Arbitraj:
         # itemul ramane eligibil (fara decizie) si se reia cu o cheie noua
         for x in ap:
             if isinstance(x, dict) and x.get('faza') == 'rezervare' and x.get('a') not in pornite and x.get('a') not in gata:
-                self._deconteaza(x.get('a'), 1, 0.0)
-                _adauga(apeluri, {'a': x.get('a'), 'faza': 'gata', 'rezultat': 'rezervare_inchisa', 'la': int(self.acum())})
-                gata.add(x.get('a'))
+                # (#1486 r5 P2) 'gata' DOAR dupa decontarea confirmata; altfel cheia ramane deschisa (o reluare / reconcilierea o inchide)
+                inchide = getattr(self.banca, 'inchide_zero', None)
+                if inchide is not None and inchide(x.get('a')) is True:
+                    _adauga(apeluri, {'a': x.get('a'), 'faza': 'gata', 'rezultat': 'rezervare_inchisa', 'la': int(self.acum())})
+                    gata.add(x.get('a'))
+                else:
+                    self.jurnal('arbitraj_rezervare_nereconciliata', cerere=self.cerere, a=x.get('a'))
         # un `start` fara `gata` si fara decizie = rezultat necunoscut (cadere in timpul apelului): posibil platit -> fara alt apel
         for x in ap:
             if isinstance(x, dict) and x.get('faza') == 'start' and x.get('a') not in gata and x.get('item_sha256') not in decise:

@@ -59,7 +59,7 @@ const SCAN = enc.encode(['a', 'b'].join('\f'))   // sub pragul de text pe pagin�
 const sha = async (b: Uint8Array) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', b))].map(x => x.toString(16).padStart(2, '0')).join('')
 
 type RaspCere = { data?: any; error?: any; status?: number } | 'arunca'
-type Opt = { cere?: RaspCere | ((a: any) => RaspCere); cereriVii?: number[]; cereriEroare?: { code?: string; message: string } }
+type Opt = { cere?: RaspCere | ((a: any) => RaspCere); cereriVii?: number[]; cereriEroare?: { code?: string; message: string }; garziEroare?: { code?: string; message: string } }
 function mediu(docs: any[], fisiere: Record<string, Uint8Array>, opt: Opt = {}) {
   const tabele: Record<string, any[]> = { ofertare_documente_atribuire: docs, ofertare_ingest_garda: [], ofertare_ingest_lansari: [], ofertare_ingest_coada: [],
     notifications: [], ofertare_licitatii: [], ai_usage_log: [], ofertare_ocrl_cereri: (opt.cereriVii ?? []).map(id => ({ document_id: id, stare: 'preluata' })) }
@@ -83,6 +83,7 @@ function mediu(docs: any[], fisiere: Record<string, Uint8Array>, opt: Opt = {}) 
       maybeSingle: () => Promise.resolve({ data: structuredClone(pot()[0] ?? null), error: null }),
       then: (ok: any, ko: any) => new Promise(res => {
         if (t === 'ofertare_ocrl_cereri' && opt.cereriEroare) return res({ data: null, error: opt.cereriEroare })
+        if (t === 'ofertare_ingest_garda' && op.tip === 'sel' && opt.garziEroare) return res({ data: null, error: opt.garziEroare })
         if (op.tip === 'ins') { tabele[t].push(structuredClone(op.patch)); return res({ data: null, error: null }) }
         if (op.tip === 'upd' && t === 'ofertare_documente_atribuire') g.scrieriDirecte.push(structuredClone(op.patch))
         const rows = pot()
@@ -287,8 +288,13 @@ Deno.test({ ...Z, name: '(r4 P1) rezultat necunoscut / încercare în curs: coad
   m.tabele.ofertare_ingest_garda.push({ doc_id: 51, blocat: false, urmatoarea_dupa: null, incercare_token: 't', in_curs_pana: new Date(Date.now() + 600_000).toISOString() })
   await proceseazaIngest(m.supa, 7, () => false, () => {}, gardaTest(m.supa, 7))
   assertEquals(m.tabele.ofertare_ingest_coada[0].activ, true, 'încercare în curs: coada nu se închide')
-  // lease expirat: tura următoare reia documentul; RPC-ul (idempotent pe sha256) răspunde acum sigur -> predat, coada se închide
-  m.tabele.ofertare_ingest_garda.length = 0
+  // (r5 P1) lease expirat -> _incearca închide încercarea ca ABANDONATĂ + pauză (backoff): documentul încă nu se ia, coada rămâne activă
+  Object.assign(m.tabele.ofertare_ingest_garda[0], { incercare_token: null, in_curs_pana: null, incercari_esuate: 1, urmatoarea_dupa: new Date(Date.now() + 60_000).toISOString() })
+  await proceseazaIngest(m.supa, 7, () => false, () => {}, gardaTest(m.supa, 7))
+  assertEquals(m.tabele.ofertare_ingest_coada[0].activ, true, 'backoff după abandon: coada nu se închide')
+  assertEquals(m.g.cereri.length, 1, 'în backoff documentul nu se reia')
+  // pauza trecută: tura următoare reia documentul; RPC-ul (idempotent pe sha256) răspunde acum sigur -> predat, coada se închide
+  m.tabele.ofertare_ingest_garda[0].urmatoarea_dupa = new Date(Date.now() - 1_000).toISOString()
   r = { data: { ok: true, cerere_id: 41 }, error: null, status: 200 }
   await proceseazaIngest(m.supa, 7, () => false, () => {}, gardaTest(m.supa, 7))
   assertEquals(m.g.cereri.length, 2)
@@ -296,6 +302,14 @@ Deno.test({ ...Z, name: '(r4 P1) rezultat necunoscut / încercare în curs: coad
   const c = m.tabele.ofertare_ingest_coada[0]
   assertEquals(c.activ, false)
   assertMatch(c.nota, /1 scanate în citire locală/)
+} })
+
+Deno.test({ ...Z, name: '(r5 P2) gărzile nu se pot citi: tura amânată, nimic procesat, coada activă', fn: async () => {
+  const m = mediu([doc(61)], { '7/atribuire/61.pdf': SCAN }, { garziEroare: { code: '57014', message: 'timeout' } })
+  m.tabele.ofertare_ingest_coada.push({ licitatie_id: 7, activ: true, cerut_de: null, lansari: 0 })
+  await proceseazaIngest(m.supa, 7, () => false, () => {}, gardaTest(m.supa, 7))
+  assertEquals(m.g.incercari, [])
+  assertEquals(m.tabele.ofertare_ingest_coada[0].activ, true)
 } })
 
 Deno.test({ ...Z, name: 'candidații: tabelul cererilor lipsă (migrarea neaplicată) = niciun filtru; altă eroare = tura AMÂNATĂ, coada activă (fail-closed, r4 P1)', fn: async () => {

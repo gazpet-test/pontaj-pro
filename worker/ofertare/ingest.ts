@@ -498,16 +498,24 @@ async function candidati(supabase: Supa, licId: number): Promise<{ lista: any[];
   const loturi = await filtreazaLoturi(supabase, licId, toti0)
   const toti = loturi.eligibile
   // gărzile pe bucăți de 200 de id-uri (L23: o singură interogare .in() pe mii de id-uri e tăiată la 1000 de rânduri)
+  // (#1486 r5 P2) o bucată de gărzi necitită = tura AMÂNATĂ (o listă goală ar ascunde o încercare în curs și coada s-ar putea închide)
   const garzi: any[] = []
   for (let i = 0; i < toti.length; i += 200) {
-    const { data: g } = await supabase.from('ofertare_ingest_garda').select('doc_id, blocat, urmatoarea_dupa, incercare_token, in_curs_pana').in('doc_id', toti.slice(i, i + 200).map(d => d.id))
-    garzi.push(...((g ?? []) as any[]))
+    let rg: any
+    try { rg = await supabase.from('ofertare_ingest_garda').select('doc_id, blocat, urmatoarea_dupa, incercare_token, in_curs_pana').in('doc_id', toti.slice(i, i + 200).map(d => d.id)) } catch (e) { rg = { error: { message: mesajEroare(e) } } }
+    if (rg?.error) {
+      log(`candidați: gărzile nu se citesc (${String(rg.error.message ?? rg.error.code ?? '?').slice(0, 120)})`)
+      return { lista: [], loturi: { ok: false, eligibile: [], blocate: { eroare_garzi: 1 } } }
+    }
+    garzi.push(...((rg?.data ?? []) as any[]))
   }
   const acum = new Date()
-  const opriti = new Set(((garzi ?? []) as any[]).filter(g => opritDeGarda(g, acum)).map(g => g.doc_id))
-  // (#1486 r4 P1) documentele cu o încercare ÎN CURS (lease neexpirat, neblocate): rezultatul lor nu e încă cunoscut (ex. cererea locală
-  // fără răspuns sigur) — apelantul NU închide coada cât există, ca documentul să fie reluat după expirarea lease-ului
-  const inCurs = ((garzi ?? []) as any[]).filter(g => !g.blocat && g.incercare_token && Date.parse(g.in_curs_pana ?? '') > acum.getTime()).length
+  const opriti = new Set(garzi.filter(g => opritDeGarda(g, acum)).map(g => g.doc_id))
+  // (#1486 r4 P1 + r5 P1) documentele NEBLOCATE care așteaptă la gardă — o încercare ÎN CURS (lease neexpirat) sau pauza după un eșec /
+  // o încercare abandonată (backoff) — sunt temporar în afara turei: apelantul NU închide coada cât există, ca documentul să fie reluat
+  // (o încercare abandonată = lease expirat → _incearca o închide ca eșec + backoff). Terminarea e garantată: după 5 eșecuri garda blochează.
+  const inCurs = garzi.filter(g => !g.blocat && ((g.incercare_token && Date.parse(g.in_curs_pana ?? '') > acum.getTime())
+    || Date.parse(g.urmatoarea_dupa ?? '') > acum.getTime())).length
   // 20270310a: cererile de citire locală vii; dacă nu se pot citi = fail-closed: tura se AMÂNĂ (loturi.ok = false), coada nu se închide
   // (r4 P1: înainte documentele 'in_lucru' săreau tura și coada se putea închide cu ele necitite)
   const vii = await cereriLocaleVii(supabase, toti.map(d => Number(d.id)))
@@ -684,13 +692,16 @@ export async function proceseazaIngest(supabase: Supa, licId: number, esteOprire
       // r4: garda a refuzat între două runde AI (revocare / cerere înlocuită / eroare) — rularea se oprește aici, fără notă finală
       if (/^oprit: poarta/.test(interior)) { log(`#${licId} citire: oprit de poarta pe cheltuială în timpul documentului ${d.id}`); return }
       // 20270310a: „necunoscut” (cererea locală fără răspuns sigur) = nu se reia în tura asta; „citire locală” = predat serverului AI
-      if (/^necunoscut/.test(interior)) amanate.add(d.id)
+      if (/^necunoscut/.test(interior) || /^garda: (asteapta|in_curs)\b/.test(interior)) amanate.add(d.id)
       else if (/^(eroare|garda|blocat_lot)/.test(interior)) esuate.add(d.id)
       else if (/^citire locală/.test(interior)) laCitireLocala++
       else if (!/^(reia|întrerupt)/.test(interior)) citite++
+    } else if (/^garda: (asteapta|in_curs)\b/.test(rez)) {
+      // (#1486 r5 P1) așteptare TEMPORARĂ la gardă (backoff / altă încercare în curs): nu e eșec — nu se reia în tura asta, coada rămâne activă
+      amanate.add(d.id)
     } else if (rez.startsWith('garda') || rez.startsWith('eroare(salvat)')) {
       // garda ține starea / eroarea e deja scrisă atomic sub token (runda 3): nicio scriere nepăzită aici
-      esuate.add(d.id)   // blocat/backoff/deja citit: nu se atinge statusul (garda ține starea), nu se reia în tura asta
+      esuate.add(d.id)   // blocat / deja citit: nu se atinge statusul (garda ține starea), nu se reia în tura asta
     } else if (rez.startsWith('eroare')) {
       esuate.add(d.id)
       await supabase.from('ofertare_documente_atribuire').update({ status_procesare: 'eroare', eroare: rez.slice(0, 500) }).eq('id', d.id).in('status_procesare', ['neprocesat', 'in_lucru'])

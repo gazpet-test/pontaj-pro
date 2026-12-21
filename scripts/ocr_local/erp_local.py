@@ -110,9 +110,12 @@ class BancaERP:
     'ofertare-ocr-local' INAINTEA apelului (fn_ofertare_ocrl_rezerva, cheia = uuid-ul apelului, aceeasi la reluare), decontarea o
     singura data dupa (costul real sau None = necunoscut, ramane socotita). Refuzul de buget = ARB.Oprire('plafon'): oprire curata."""
 
-    def __init__(self, api, cerere_id, token, scop='arbitraj', jurnal=None):
+    def __init__(self, api, cerere_id, token, scop='arbitraj', jurnal=None, restanta=None):
         self.api, self.cerere_id, self.token, self.scop = api, cerere_id, token, scop
         self.jurnal = jurnal or (lambda ev, **k: None)
+        # (#1486 r5 P2) o decontare neconfirmata se noteaza PERSISTENT (Pas._restanta -> decontari_restante.jsonl) si se reia la fiecare tura,
+        # si dupa ce cererea s-a terminat: o rezervare nu ramane deschisa doar pentru ca procesul a uitat-o
+        self.restanta = restanta or (lambda cheie, cost: None)
         self.costuri = {}           # a -> USD socotit (rezervat sau decontat)
         self.nedecontate = []       # decontari cu rezultat necunoscut (raman deschise in BD = socotite la suma rezervata)
         self.pierduta = False       # tokenul nu mai e al nostru
@@ -154,16 +157,33 @@ class BancaERP:
         try:
             self.api.op_reluabil('deconteaza', {'cheie': self.cheie(a), 'cost': cost})
         except Refuz as e:
-            if cost is not None and e.cod == '22023':  # costul real peste rezervare: decontare ca necunoscut (suma rezervata ramane)
+            if cost is not None and cost > 0 and e.cod == '22023':  # costul real peste rezervare: decontare ca necunoscut (suma rezervata ramane)
                 return self._deconteaza(a, None)
             self.nedecontate.append(a)
+            self.restanta(self.cheie(a), cost)
             self.jurnal('erp_deconteaza_refuz', cerere=self.cerere_id, cod=str(e.cod)[:10])
             return None
         except Necunoscut:
             self.nedecontate.append(a)
+            self.restanta(self.cheie(a), cost)
             self.jurnal('erp_deconteaza_necunoscut', cerere=self.cerere_id)
             return None
         return cost
+
+    def inchide_zero(self, a):
+        """Rezervarea unei chei al carei apel NU a plecat se inchide cu 0. True DOAR la confirmare: decontata acum / deja inchisa (55000) /
+        inexistenta (22023: nimic rezervat). Altfel False + restanta persistenta (o tura urmatoare o inchide) - Jakarinos #1486 r5 P2."""
+        try:
+            self.api.op_reluabil('deconteaza', {'cheie': self.cheie(a), 'cost': 0.0})
+            return True
+        except Refuz as e:
+            if e.cod in ('22023', '55000'):
+                return True
+            self.restanta(self.cheie(a), 0.0)
+            return False
+        except Necunoscut:
+            self.restanta(self.cheie(a), 0.0)
+            return False
 
     def deconteaza(self, a, k, usd):
         cost = ARB.rotunjeste_sus(usd) if isinstance(usd, (int, float)) and not isinstance(usd, bool) and usd >= 0 else None
@@ -194,7 +214,7 @@ def inchide_apeluri_necunoscute(d, banca):
         # (#1486 r3 P2) cheia scrisa inaintea rezervarii, fara 'start': apelul n-a plecat -> rezervarea (daca s-a comis) se inchide cu 0
         if isinstance(x, dict) and x.get('faza') == 'rezervare' and x.get('a') not in pornite and x.get('a') not in gata \
                 and isinstance(x.get('a'), str) and re.fullmatch(r'[0-9a-f]{32}', x['a']):
-            banca._deconteaza(x['a'], 0.0)
+            banca.inchide_zero(x['a'])      # neconfirmata = restanta persistenta (Pas.reconciliaza_restante)
             n += 1
     for x in ap:
         if isinstance(x, dict) and x.get('faza') == 'start' and x.get('a') not in gata and isinstance(x.get('a'), str) \
@@ -574,7 +594,7 @@ class Pas:
         bani = plaf.get('activ') is True and (plaf.get('disponibil_usd') or 0) > 0 and self.cheie is not None and self.contract is not None
         rez_arb = {'stare': 'oprit', 'motiv': 'verificarea Claude neaprobata / fara buget / fara cheie'} if not bani else None
         # banca exista mereu (decontarile apelurilor ramase deschise nu cer buget); bugetul conditioneaza DOAR apelurile noi (Jakarinos r2 P1)
-        banca = BancaERP(self.api, st['id'], st['token'], jurnal=self.jurnal)
+        banca = BancaERP(self.api, st['id'], st['token'], jurnal=self.jurnal, restanta=self._restanta)
         are_benzi = bool((st.get('plan_rezumat') or {}).get('benzi'))
         if are_benzi:
             # apelurile incepute si neincheiate la o rulare anterioara: decontate ca necunoscute, oricare ar fi bugetul de acum
@@ -621,7 +641,7 @@ class Pas:
             # registrul se citeste MEREU (transcrierile platite deja nu se pierd, Jakarinos r2 P1); apelurile noi doar cu buget
             if bani and not self.heartbeat(st, 'transcriere', fortat=True):
                 return self.pierduta(st, 'heartbeat respins la transcriere')
-            bt = BancaERP(self.api, st['id'], st['token'], scop='transcriere', jurnal=self.jurnal)
+            bt = BancaERP(self.api, st['id'], st['token'], scop='transcriere', jurnal=self.jurnal, restanta=self._restanta)
             reg = RegistruTranscriere(d)
             vechi = reg.stari()
             cheie_ok = lambda x: isinstance(x, str) and re.fullmatch(r'[0-9a-f]{32}', x) is not None
@@ -629,7 +649,7 @@ class Pas:
             def inchide_rezervarea(n_, a_):
                 # faza 'rezervare' fara 'start': apelul NU a plecat -> rezervarea (daca s-a comis) se inchide cu 0 (Jakarinos #1486 r4 P2);
                 # reusit = cheia rezolvata ('nimic'); nereusit = ramane 'rezervare' in registru (o reluare o inchide)
-                if cheie_ok(a_) and bt._deconteaza(a_, 0.0) is not None:
+                if cheie_ok(a_) and bt.inchide_zero(a_) is True:
                     reg.scrie(n_, 'nimic', a_, motiv='rezervare_inchisa')
                     return True
                 return False
@@ -743,9 +763,56 @@ class Pas:
                     out.append(st)
         return out
 
+    # --- decontarile restante (Jakarinos #1486 r5 P2) -----------------------------------------------------------------------
+    def _cale_restante(self):
+        return self.lucru / 'decontari_restante.jsonl'
+
+    def _restanta(self, cheie, cost):
+        """O decontare neconfirmata (rezervare posibil deschisa in BD): notata PERSISTENT, independent de cerere (fsync)."""
+        self.lucru.mkdir(parents=True, exist_ok=True)
+        with self._cale_restante().open('a', encoding='utf-8') as f:
+            f.write(json.dumps({'cheie': cheie, 'cost': cost, 'faza': 'restanta', 'la': int(self.acum())}) + '\n')
+            f.flush()
+            os.fsync(f.fileno())
+
+    def reconciliaza_restante(self):
+        """La FIECARE tura (si dupa ce cererile s-au terminat: decontarea nu cere token): fiecare cheie restanta se deconteaza din nou cu
+        acelasi cost; confirmata (sau deja inchisa 55000 / inexistenta 22023) = 'gata'; necunoscut / alt refuz = ramane restanta.
+        -> numarul de chei inca restante."""
+        cale = self._cale_restante()
+        if not cale.exists():
+            return 0
+        ultim = {}
+        for x in C._jsonl(cale):
+            if isinstance(x, dict) and isinstance(x.get('cheie'), str):
+                ultim[x['cheie']] = x
+        raman = 0
+        for cheie, x in ultim.items():
+            if x.get('faza') == 'gata':
+                continue
+            try:
+                self.api.op_reluabil('deconteaza', {'cheie': cheie, 'cost': x.get('cost')})
+                rez = 'decontata'
+            except Refuz as e:
+                rez = 'inchisa' if e.cod in ('22023', '55000') else None
+            except Necunoscut:
+                rez = None
+            if rez is None:
+                raman += 1
+                continue
+            with cale.open('a', encoding='utf-8') as f:
+                f.write(json.dumps({'cheie': cheie, 'faza': 'gata', 'rezultat': rez, 'la': int(self.acum())}) + '\n')
+            self.jurnal('erp_restanta_reconciliata', rezultat=rez)
+        return raman
+
     def tura(self, preia=True):
         """Cererile active (pregatire / asteptare / finalizare), apoi preluari noi pana la MAX_IN_LUCRU. -> numarul de cereri atinse."""
         atinse = 0
+        try:
+            if self.reconciliaza_restante():
+                self.jurnal('erp_restante', raman=True)
+        except OSError as e:
+            self.jurnal('erp_restante_eroare', cod=type(e).__name__)
         for st in self.active():
             try:
                 if st['pas'] in ('descarcare', 'plan', 'coada'):

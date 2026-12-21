@@ -551,6 +551,43 @@ class PasTests(unittest.TestCase):
             self.assertNotEqual(E.BancaERP.cheie(apeluri[0]), r1['cheie'])
             self.assertIn('Pagina doi: 7 buc', [x for _, x in e.ops('text_scrie')][-1]['text'])
 
+    def test_rezervare_fara_apel_decontare_indisponibila_apoi_recuperata(self):
+        # Jakarinos #1486 r5 P2: rezervare comisa -> cadere inainte de 'start' -> la reluare decontarea e indisponibila (cheia NU e marcata
+        # rezolvata, restanta persistenta) -> cererea se termina -> o tura urmatoare (conexiunea revenita) inchide rezervarea cu 0
+        class Cadere(BaseException):
+            pass
+        with temporar() as tmp:
+            jos = {'v': False}
+            e = EdgeFals({'preia': lambda a, n: ok(cerere(critic=True, plafon={'activ': True, 'disponibil_usd': 5})) if n in (1, 3) else ok({'cerere': None}),
+                          'pdf': url_ok, 'deconteaza': lambda a, n: (502, {'error': 'gateway'}) if jos['v'] else ok({'ok': True})})
+
+            def cade_dupa_rezervare(png, c, ch, b, a=None, la_start=None, dupa_rezervare=None):
+                la_start(a, 0.01)
+                b.rezerva(a, 1, 0.01)
+                raise Cadere()
+            p = pas(tmp, e, transcrie=cade_dupa_rezervare)
+            p.tura()
+            with self.assertRaises(Cadere):
+                p.tura(preia=False)
+            (_, r1), = e.ops('rezerva')
+            d = next((tmp / 'ocr_erp').glob('e41_*'))
+            st = json.loads((d / 'stare.json').read_text(encoding='utf-8'))
+            st['local'] = 'pierduta'
+            E.scrie_stare(d, st)
+            jos['v'] = True
+            apeluri = []
+            p2 = pas(tmp, e, transcrie=lambda png, c, ch, b, **kk: (apeluri.append(1), 'x')[1])
+            p2.tura(preia=True); p2.tura(preia=False)
+            self.assertEqual(apeluri, [], 'cheia nereconciliata: pagina nu se transcrie din nou')
+            (_, a), = e.ops('text_scrie')
+            self.assertEqual(a['pagini_necitite'], [2])
+            self.assertEqual(p2.reconciliaza_restante(), 1, 'restanta ramane cat decontarea e indisponibila')
+            jos['v'] = False
+            p3 = pas(tmp, e)
+            p3.tura(preia=False)
+            self.assertEqual(p3.reconciliaza_restante(), 0)
+            self.assertEqual(e.ops('deconteaza')[-1], ('deconteaza', {'cheie': r1['cheie'], 'cost': 0.0}), 'inchisa cu 0 dupa revenire')
+
     def test_rezervare_existenta_refuzata_se_inchide_cu_cost_zero(self):
         # Jakarinos r1 P1: reluarea aceleiasi chei primeste refuz (autorizarea retrasa intre timp) -> fara apel, rezervarea inchisa cu 0
         e = EdgeFals({'rezerva': lambda a, n: ok({'refuz': 'plafon_oprit', 'existenta': True, 'motiv': 'oprit'})})
