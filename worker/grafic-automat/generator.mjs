@@ -159,7 +159,9 @@ async function citesteLimitat(r, { octeti, ms }) {
         while (n < octeti) {
           const x = await Promise.race([cititor.read(), termen])
           if (x === TERMEN || !x || x.done) break
-          const b = Buffer.from(x.value ?? [])
+          if (!(x.value instanceof Uint8Array)) break                           // bucată de alt tip = abatere: se oprește citirea
+          // review r2 P2: doar o VEDERE peste octeții de care mai e nevoie (fără copie), deci o bucată uriașă nu se dublează în memorie
+          const b = Buffer.from(x.value.buffer, x.value.byteOffset, Math.min(x.value.byteLength, octeti - n))
           parti.push(b); n += b.length
         }
       } finally { cititor.cancel().catch(() => {}) }

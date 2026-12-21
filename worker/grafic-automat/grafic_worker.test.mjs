@@ -584,6 +584,11 @@ describe('generatorul pe bucăți', () => {
     const uriaș = { getReader: () => ({ read: async () => { citiri++; return { done: false, value: new TextEncoder().encode('a'.repeat(1000)) } }, cancel: async () => { anulat = true } }) }
     expect(await detaliuEroareApi({ body: uriaș }, { octeti: 5000 })).toBe('a'.repeat(300))
     expect(citiri).toBe(5); expect(anulat).toBe(true)
+    // o singură bucată supradimensionată (review r2 P2): se ia doar cât intră în limită, fluxul se anulează după prima citire
+    citiri = 0; anulat = false
+    const mare = { getReader: () => ({ read: async () => { citiri++; return { done: false, value: new TextEncoder().encode('{' + 'b'.repeat(2_000_000)) } }, cancel: async () => { anulat = true } }) }
+    expect(await detaliuEroareApi({ body: mare }, { octeti: 5000 })).toBe('{' + 'b'.repeat(299))
+    expect(citiri).toBe(1); expect(anulat).toBe(true)
     // flux fără sfârșit: termenul de timp închide citirea cu ce s-a primit
     let pas = 0; anulat = false
     const agatat = { getReader: () => ({ read: () => (pas++ === 0 ? Promise.resolve({ done: false, value: new TextEncoder().encode('inceput') }) : new Promise(() => {})), cancel: async () => { anulat = true } }) }
