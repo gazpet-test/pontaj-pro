@@ -20,6 +20,7 @@ INBOX = r"C:\Users\Public\paw-data\inbox_coordonatoare"
 BASH = r"C:\Program Files\Git\bin\bash.exe"
 PYTHON_POSIX = "/c/Program Files/Python313/python.exe"   # interpretorul cu Playwright (cel din poll_fire / wa_send)
 PRAG = datetime.timedelta(minutes=15)
+PRAG_NEDOVEDIT = datetime.timedelta(minutes=60)   # lipsa vazuta doar cand existau procese bash cu linia de comanda necitibila (alt context)
 WA_DE_LA, WA_PANA = 7, 22            # fereastra WhatsApp: [07:00, 22:00)
 WA_MAX_INCERCARI = 6                 # doar pentru esecuri CERTE (nimic trimis); la 10 min = ~1 ora
 WA_TERMEN_S = 1800                   # manual.sh asteapta tab-ul pana la 5 min + wa_send are termenul lui intern de 15 min
@@ -37,16 +38,28 @@ ap.add_argument("--acum", help="ora injectata (ora Romaniei), AAAA-LL-ZZ HH:MM; 
 ap.add_argument("--procese-test", help="fisier cu linii de comanda (una pe rand) in locul listarii reale; doar pentru probe")
 ap.add_argument("--dry-run", action="store_true", help="WhatsApp-ul doar se noteaza, nu se trimite")
 ap.add_argument("--arata-procese", action="store_true", help="tipareste procesele bash gasite (diagnostic) si iese")
+ap.add_argument("--test-ora-ro", help=argparse.SUPPRESS)
+ap.add_argument("--procese-necitite", type=int, default=0, help="cu --procese-test: cate procese bash fara linie de comanda sa simuleze")
 a = ap.parse_args()
+
+
+def ora_ro(utc):
+    """Ora Romaniei din UTC (naiv), dupa regula UE, fara tzdata si fara sa depinda de fusul serverului: +3 h intre ultima duminica din martie
+    01:00 UTC si ultima duminica din octombrie 01:00 UTC, altfel +2 h."""
+    def ultima_duminica(luna):
+        d = datetime.datetime(utc.year, luna, 31, 1, 0)          # martie si octombrie au 31 de zile
+        while d.weekday() != 6: d -= datetime.timedelta(days=1)
+        return d
+    return utc + datetime.timedelta(hours=3 if ultima_duminica(3) <= utc < ultima_duminica(10) else 2)
 
 
 def acum_ro():
     if a.acum: return datetime.datetime.strptime(a.acum, "%Y-%m-%d %H:%M")
-    loc = datetime.datetime.now().astimezone(); off = loc.utcoffset().total_seconds() / 3600
-    if off in (2, 3): return loc.replace(tzinfo=None, microsecond=0)        # serverul e pe fusul GTB (EET / EEST)
-    return (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=2)).replace(tzinfo=None, microsecond=0)  # fus neasteptat: EET
+    return ora_ro(datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None, microsecond=0))
 
 
+if a.test_ora_ro:   # proba conversiei: --test-ora-ro "AAAA-LL-ZZ HH:MM" (UTC) -> ora Romaniei
+    print(ora_ro(datetime.datetime.strptime(a.test_ora_ro, "%Y-%m-%d %H:%M")).strftime("%Y-%m-%d %H:%M")); sys.exit(0)
 ACUM = acum_ro()
 
 
@@ -105,7 +118,7 @@ def lista_procese():
     """Liniile de comanda ale proceselor bash/sh. Canarul: propriul proces trebuie sa apara cu linia lui de comanda (altfel listarea nu e de
     incredere -> None, nimic nu se declara lipsa)."""
     if a.procese_test:
-        with open(a.procese_test, encoding="utf-8") as f: return [l.rstrip("\r\n") for l in f if l.strip()], 0
+        with open(a.procese_test, encoding="utf-8") as f: return [l.rstrip("\r\n") for l in f if l.strip()], a.procese_necitite
     cod = base64.b64encode(PS_LISTA.replace("__PID__", str(os.getpid())).encode("utf-16-le")).decode("ascii")
     try:
         r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", cod],
@@ -132,7 +145,8 @@ def forme_cale(script):
 
 
 def ruleaza(script, linii):
-    tipare = [re.compile(re.escape(x) + r"(?=$|[\s'\";&|)])") for x in forme_cale(script)]   # numele intreg, nu prefix (x.sh vs x.sh.bak)
+    # calea intreaga, delimitata la ambele capete: nu prefix (x.sh vs x.sh.bak) si nu sufix (/d/backup/c/... vs /c/...)
+    tipare = [re.compile(r"(?<![^\s'\"=])" + re.escape(x) + r"(?=$|[\s'\";&|)])") for x in forme_cale(script)]
     for cl in linii:
         c = cl.replace("\\", "/").lower()
         if any(t.search(c) for t in tipare): return True
@@ -140,22 +154,56 @@ def ruleaza(script, linii):
 
 
 # ---------- starea ----------
+STARI_WA = ("in_curs", "trimis", "incert", "esec", "dry_run")
+
+
+def valideaza(s):
+    """Forma completa a starii; orice abatere = stare corupta (ValueError)."""
+    if not isinstance(s, dict) or not isinstance(s.get("incidente"), dict): raise ValueError("forma necunoscuta")
+    if not isinstance(s.get("suspendate", []), list) or not all(isinstance(x, str) for x in s.get("suspendate", [])): raise ValueError("suspendate")
+    for nume, inc in s["incidente"].items():
+        if not isinstance(inc, dict): raise ValueError(f"incident {nume}")
+        datetime.datetime.strptime(inc.get("lipsa_din") or "", FMT)
+        for k in ("inbox_nume", "inbox_scris"):
+            if inc.get(k) is not None and not isinstance(inc[k], str): raise ValueError(f"{k} {nume}")
+        wa = inc.get("wa")
+        if wa is not None and (not isinstance(wa, dict) or wa.get("stare") not in STARI_WA or not isinstance(wa.get("incercari", 0), int)):
+            raise ValueError(f"wa {nume}")
+    return s
+
+
 def citeste_stare():
-    if not os.path.exists(a.stare): return {"versiune": 1, "incidente": {}}
+    """Starea pierduta (corupta, sau stearsa dupa ce paznicul a mai rulat) NU inseamna „nimic trimis”: notificarile se suspenda DURABIL
+    (lista „suspendate” = toate numele, „*”) pana cand fiecare supraveghere e vazuta pornita; abia un incident nou, inceput dupa aceea,
+    mai poate scrie in cutie / trimite WhatsApp. Asa o pierdere a istoricului nu poate dubla un mesaj deja trimis."""
+    if not os.path.exists(a.stare):
+        if not (os.path.exists(a.log) or os.path.exists(a.log + ".1")): return {"versiune": 2, "incidente": {}, "suspendate": []}   # prima rulare
+        jurnal("STARE_LIPSA dupa rulari anterioare -> notificarile se suspenda pana revine fiecare supraveghere")
+        return {"versiune": 2, "incidente": {}, "suspendate": ["*"], "suspendat_la": ACUM.strftime(FMT)}
     try:
-        with open(a.stare, encoding="utf-8") as f: s = json.load(f)
-        if not isinstance(s, dict) or not isinstance(s.get("incidente"), dict): raise ValueError("forma necunoscuta")
-        return s
+        with open(a.stare, encoding="utf-8") as f: return valideaza(json.load(f))
     except Exception as e:
         rez = f"{a.stare}.corupt_{ACUM.strftime('%Y%m%d_%H%M%S')}"
         try: os.replace(a.stare, rez)
         except OSError: pass
-        jurnal(f"STARE_CORUPTA ({type(e).__name__}) -> pastrata in {os.path.basename(rez)}; o iau de la zero, FARA WhatsApp la rularea asta")
-        return {"versiune": 1, "incidente": {}, "fara_wa_rularea_asta": True}
+        jurnal(f"STARE_CORUPTA ({type(e).__name__}: {e}"[:160] + f") -> pastrata in {os.path.basename(rez)}; notificarile se suspenda pana revine fiecare supraveghere")
+        return {"versiune": 2, "incidente": {}, "suspendate": ["*"], "suspendat_la": ACUM.strftime(FMT)}
+
+
+def suspendata(stare, nume):
+    s = stare.get("suspendate") or []
+    return "*" in s or nume in s
+
+
+def ridica_suspendarea(stare, nume, intrari):
+    s = stare.get("suspendate") or []
+    if not s: return
+    if "*" in s: s = [i["nume"] for i in intrari]          # „*” se desface pe numele din registru la prima rulare reusita
+    if nume in s: s.remove(nume); jurnal(f"SUSPENDARE_RIDICATA {nume} (vazuta pornita)")
+    stare["suspendate"] = s
 
 
 def salveaza(stare):
-    stare = {k: v for k, v in stare.items() if k != "fara_wa_rularea_asta"}
     stare["ultima_rulare"] = ACUM.strftime(FMT)
     scrie_atomic(a.stare, json.dumps(stare, ensure_ascii=False, indent=1))
 
@@ -165,27 +213,41 @@ def ora_txt(t):
 
 
 # ---------- cutia coordonatoarei ----------
-def scrie_inbox(intr, din):
+def nume_inbox(nume, din):
+    """Numele intrarii = identitatea incidentului (supravegherea + momentul primei lipse): acelasi incident -> acelasi nume, la orice reluare."""
+    slug = re.sub(r"[^a-z0-9-]+", "-", nume.lower()).strip("-") or "fara-nume"
+    return f"{din.strftime('%Y-%m-%d_%H%M%S')}_paznic_veghe-oprita-{slug}.md"
+
+
+def deja_in_cutie(nume_fis):
+    """Intrarea exista deja: in cutie sau mutata de coordonatoare in preluat\\ (orice subdosar)."""
+    if os.path.exists(os.path.join(a.inbox, nume_fis)): return True
+    for rad, _dirs, fis in os.walk(os.path.join(a.inbox, "preluat")):
+        if nume_fis in fis: return True
+    return False
+
+
+def scrie_inbox(intr, din, nedovedit):
+    """Publica intrarea cu rename FARA suprascriere pe numele determinist: daca exista deja (aceeasi identitate), nu se scrie a doua."""
     if not os.path.isdir(a.inbox): raise OSError(f"cutia lipseste: {a.inbox}")   # nu o creez: o cale gresita trebuie sa se vada in jurnal
-    slug = re.sub(r"[^a-z0-9-]+", "-", intr["nume"].lower()).strip("-") or "fara-nume"
+    nota = ("- Atentie: in rularile de pana acum existau procese bash cu linia de comanda necitibila (alt context de securitate); "
+            "lipsa e vazuta de peste 60 de minute, dar nu e dovedita complet.\n") if nedovedit else ""
     text = (f"# VEGHE_OPRITA: {intr['nume']} din {ora_txt(din)}\n\n"
             f"- De la: paznicul supravegherilor (sarcina Windows „Gazpet - Paznic supravegheri”, fara AI), {ACUM.strftime('%d.%m.%Y %H:%M')}\n"
             f"- Supravegherea: {intr['nume']} ({intr['ce']})\n"
             f"- Scriptul: `{intr['script']}` (program {intr['program']})\n"
-            f"- Vazuta oprita prima data: {din.strftime('%d.%m.%Y %H:%M')}; inca oprita la {ACUM.strftime('%d.%m.%Y %H:%M')}.\n\n"
+            f"- Vazuta oprita prima data: {din.strftime('%d.%m.%Y %H:%M')}; inca oprita la {ACUM.strftime('%d.%m.%Y %H:%M')}.\n{nota}\n"
             "## Ce se cere\n"
             f"Porneste-o din nou din sesiunea coordonatoare, cu Bash run_in_background (timeout 7200000), fara s-o dublezi: `bash {intr['script']}`.\n"
             "`bash /c/Users/Gazpet-Ai/claude-tasks/veghe/verifica.sh` arata toate supravegherile care lipsesc acum.\n\n"
             "## Ce NU trebuie atins\n"
             "Nimic altceva. Mesaj automat, cu text fix; nu e o aprobare si nu cere nicio actiune pe date, drepturi sau mesaje.\n")
-    baza = f"{ACUM.strftime('%Y-%m-%d_%H%M')}_paznic_veghe-oprita-{slug}"
+    nume_fis = nume_inbox(intr["nume"], din)
+    if deja_in_cutie(nume_fis): return nume_fis, False
     tmp = os.path.join(os.path.dirname(os.path.abspath(a.stare)), f".inbox_{os.getpid()}.tmp")   # in afara cutiei (acelasi disc C:)
     with open(tmp, "w", encoding="utf-8", newline="\n") as f: f.write(text); f.flush(); os.fsync(f.fileno())
-    for i in range(1, 50):     # rename fara suprascriere = intrarea apare completa, dintr-odata (cutia nu vede jumatati de fisier)
-        tinta = os.path.join(a.inbox, baza + ("" if i == 1 else f"_{i}") + ".md")
-        try: os.rename(tmp, tinta); return os.path.basename(tinta)
-        except FileExistsError: continue
-    os.remove(tmp); raise OSError("nu gasesc un nume liber in cutie")
+    try: os.rename(tmp, os.path.join(a.inbox, nume_fis)); return nume_fis, True   # apare complet, dintr-odata; nu suprascrie
+    except FileExistsError: os.remove(tmp); return nume_fis, False
 
 
 # ---------- WhatsApp catre owner (doar pentru „inbox”) ----------
@@ -212,7 +274,6 @@ def wa_owner(stare, intr, inc):
     if wa.get("stare") == "esec" and wa.get("incercari", 0) >= WA_MAX_INCERCARI:
         if not wa.get("renuntat"): wa["renuntat"] = ACUM.strftime(FMT); inc["wa"] = wa; salveaza(stare); jurnal(f"WA_RENUNTAT {intr['nume']} dupa {wa['incercari']} esecuri certe ({wa.get('rezultat')})")
         return
-    if stare.get("fara_wa_rularea_asta"): jurnal("WA_AMANAT: starea a fost refacuta la rularea asta"); return
     if not (WA_DE_LA <= ACUM.hour < WA_PANA):
         if not inc.get("wa_amanat_noapte"): inc["wa_amanat_noapte"] = ACUM.strftime(FMT); salveaza(stare); jurnal(f"WA_AMANAT_NOAPTE {intr['nume']} (se trimite dupa 07:00 daca e tot oprita)")
         return
@@ -258,13 +319,13 @@ def main():
             inc["wa"].update({"stare": "incert", "rezultat": "rulare anterioara intrerupta in timpul trimiterii"})
             jurnal(f"WA_INCERT {nume}: rularea anterioara s-a oprit in timpul trimiterii (nu retrimit; verifica pe telefon)")
     intrari = citeste_registru()
-    linii, info = lista_procese()
+    linii, necitite = lista_procese()
     if a.arata_procese:
-        print(f"necitite: {info}") if linii is not None else print(f"LISTARE_ESUATA: {info}")
+        print(f"necitite: {necitite}") if linii is not None else print(f"LISTARE_ESUATA: {necitite}")
         for l in linii or []: print(l[:300])
         return 0
     if linii is None:
-        jurnal(f"LISTARE_ESUATA: {info} (nu declar nimic lipsa la rularea asta)"); salveaza(stare); return 2
+        jurnal(f"LISTARE_ESUATA: {necitite} (nu declar nimic lipsa la rularea asta)"); salveaza(stare); return 2
     rez, vazute = [], set()
     for intr in intrari:
         nume = intr["nume"]; vazute.add(nume); inc = stare["incidente"].get(nume)
@@ -273,24 +334,32 @@ def main():
             rez.append(f"{nume}=pauza"); continue
         if ruleaza(intr["script"], linii):
             if inc: jurnal(f"REVENIT {nume} (lipsea din {inc['lipsa_din']})"); del stare["incidente"][nume]
+            ridica_suspendarea(stare, nume, intrari)
             rez.append(f"{nume}=ok"); continue
         if not inc:
             inc = stare["incidente"][nume] = {"lipsa_din": ACUM.strftime(FMT)}
-            jurnal(f"LIPSA_NOUA {nume} ({intr['script']})")
+            if suspendata(stare, nume): inc["suspendat"] = True     # incident inceput cu istoricul pierdut: fara notificari pana revine
+            jurnal(f"LIPSA_NOUA {nume} ({intr['script']})" + (" - suspendata (istoric pierdut)" if inc.get("suspendat") else ""))
+        # lipsa „dovedita” = vazuta la o rulare fara procese bash necitibile; altfel notificarea asteapta PRAG_NEDOVEDIT
+        if necitite == 0 and not inc.get("dovedit"): inc["dovedit"] = ACUM.strftime(FMT)
         salveaza(stare)
         din = datetime.datetime.strptime(inc["lipsa_din"], FMT)
-        rez.append(f"{nume}=LIPSA({ora_txt(din)})")
-        if ACUM - din < PRAG: continue
+        rez.append(f"{nume}=LIPSA({ora_txt(din)}{'' if inc.get('dovedit') else ', nedovedita'})")
+        if ACUM - din < (PRAG if inc.get("dovedit") else PRAG_NEDOVEDIT): continue
+        if inc.get("suspendat"):
+            if not inc.get("suspendat_notat"): inc["suspendat_notat"] = ACUM.strftime(FMT); salveaza(stare); jurnal(f"NOTIFICARE_SUSPENDATA {nume}: starea paznicului s-a pierdut; nu stiu ce s-a trimis deja")
+            continue
         if not inc.get("inbox_scris"):
             try:
-                inc["inbox_scris"] = scrie_inbox(intr, din); salveaza(stare); jurnal(f"INBOX_SCRIS {nume}: {inc['inbox_scris']}")
+                inc["inbox_scris"], nou = scrie_inbox(intr, din, not inc.get("dovedit")); salveaza(stare)
+                jurnal(f"INBOX_SCRIS {nume}: {inc['inbox_scris']}" if nou else f"INBOX_EXISTA {nume}: {inc['inbox_scris']} (publicata la o rulare intrerupta)")
             except Exception as e:
                 jurnal(f"INBOX_ESEC {nume}: {type(e).__name__}: {e}"[:300])
         if nume == "inbox": wa_owner(stare, intr, inc)
     for nume in [n for n in stare["incidente"] if n not in vazute]:    # scos din registru = nu mai e urmarit
         jurnal(f"SCOS_DIN_REGISTRU {nume}: incidentul se inchide"); del stare["incidente"][nume]
     salveaza(stare)
-    jurnal("RULARE " + " ".join(rez) + (f" (procese fara linie de comanda: {info})" if info else ""))
+    jurnal("RULARE " + " ".join(rez) + (f" (procese bash fara linie de comanda: {necitite})" if necitite else ""))
     return 0
 
 
@@ -298,23 +367,18 @@ LACAT = os.path.abspath(a.stare) + ".lock"
 
 
 def ia_lacat():
-    """O singura rulare odata (sarcina are si IgnoreNew). Lacat ramas de la o rulare moarta: se ia dupa 60 de minute."""
-    for _ in range(2):
-        try:
-            fd = os.open(LACAT, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            os.write(fd, f"{os.getpid()} {ACUM.strftime(FMT)}\n".encode()); os.close(fd); return True
-        except FileExistsError:
-            try: varsta = time.time() - os.path.getmtime(LACAT)
-            except OSError: continue
-            if varsta < 3600 or a.acum: return False      # in probe (ora injectata) nu se sparge nimic
-            try: os.remove(LACAT); jurnal(f"LACAT_VECHI sters ({int(varsta)} s)")
-            except OSError: return False
-    return False
+    """O singura rulare odata, si la pornire manuala (sarcina are si IgnoreNew): lacat de SISTEM pe primul octet al fisierului (msvcrt.locking).
+    Il tine handle-ul procesului: moartea procesului il elibereaza automat, deci nu exista lacat „expirat” de spart si nimeni nu sterge
+    lacatul altuia (fisierul ramane pe disc, doar blocarea conteaza)."""
+    import msvcrt
+    fd = os.open(LACAT, os.O_RDWR | os.O_CREAT)
+    try:
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1); return fd
+    except OSError:
+        os.close(fd); return None
 
 
 if __name__ == "__main__":
-    if not ia_lacat(): jurnal("ALTA_RULARE_IN_CURS (lacatul paznicului e luat); ies"); sys.exit(0)
-    try: sys.exit(main())
-    finally:
-        try: os.remove(LACAT)
-        except OSError: pass
+    _lacat = ia_lacat()       # tinut deschis pana la iesirea procesului
+    if _lacat is None: jurnal("ALTA_RULARE_IN_CURS (lacatul paznicului e luat); ies"); sys.exit(0)
+    sys.exit(main())
