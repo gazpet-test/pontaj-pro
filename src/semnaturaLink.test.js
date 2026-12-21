@@ -1,5 +1,5 @@
 // Linkul personal de semnătură (supabase/functions/_shared/semnaturaLink.mjs): token scurt, textul SMS, fragmentul paginii, CORS / redirecționarea
-// funcției edge și paritatea cu migrarea 20270308a + domeniul ERP. Valorile așteptate vin din surse independente (Buffer din Node, textul migrării).
+// funcției edge și paritatea cu migrarea 20270308c + domeniul ERP. Valorile așteptate vin din surse independente (Buffer din Node, textul migrării).
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import {
@@ -59,8 +59,8 @@ describe('textul SMS-ului personal', () => {
     expect(cereLinkPersonal(SABLON_SMS_SEMNATURA)).toBe(true)
     expect(cereLinkPersonal('Salut, maine e sedinta')).toBe(false)
   })
-  it('PARITATE: șablonul = fn_hr_semnatura_sms_sablon() din migrarea 20270308a (corp și postcondiție)', () => {
-    const mig = readFileSync(new URL('../supabase/migrations/20270308a_hr_semnaturi_invitatii_sms.sql', import.meta.url), 'utf8')
+  it('PARITATE: șablonul = fn_hr_semnatura_sms_sablon() din migrarea 20270308c (corp și postcondiție)', () => {
+    const mig = readFileSync(new URL('../supabase/migrations/20270308c_hr_semnaturi_invitatii_sms.sql', import.meta.url), 'utf8')
     const corp = /CREATE FUNCTION public\.fn_hr_semnatura_sms_sablon\(\)[\s\S]*?SELECT '([^']*)'::text/.exec(mig)
     expect(corp?.[1]).toBe(SABLON_SMS_SEMNATURA)
     expect(mig).toContain(`IS DISTINCT FROM '${SABLON_SMS_SEMNATURA}'`)

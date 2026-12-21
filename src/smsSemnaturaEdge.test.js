@@ -1,4 +1,4 @@
-// Edge sms-trimite, r3 (invitațiile HR de semnătură, 20270308a): lotul cu „<link>” pleacă cu link PERSONAL pe fiecare mesaj, tokenul cerut BD-ului
+// Edge sms-trimite, r3 (invitațiile HR de semnătură, 20270308c): lotul cu „<link>” pleacă cu link PERSONAL pe fiecare mesaj, tokenul cerut BD-ului
 // pentru mesajul rezervat (fn_hr_semnatura_sms_emite), fără să apară în răspuns / loguri; orice refuz = mesajul NU pleacă (eșuat).
 // Furnizorul e adaptorul SMSLink real cu `fetch` simulat (nu iese nimic în rețea): testul vede EXACT corpul care ar pleca.
 import { describe, expect, it, vi } from 'vitest'

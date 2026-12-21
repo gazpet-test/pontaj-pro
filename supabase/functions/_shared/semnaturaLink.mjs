@@ -2,7 +2,7 @@
 //   edge sms-trimite (compune SMS-ul personal la trimitere), edge instruiri-semnatura-primeste (CORS + redirecționarea paginii vechi),
 //   pagina publică /s din ERP (src/SemnaturaPublicPage.jsx) și ecranul HR. Fără dependențe, fără rețea: Node (vitest), browser (Vite), Deno.
 //
-// De ce aici și nu în BD: tokenul în clar NU se scrie nicăieri. Îl generează BD-ul (fn_hr_semnatura_sms_emite, migrarea 20270308a) chiar în
+// De ce aici și nu în BD: tokenul în clar NU se scrie nicăieri. Îl generează BD-ul (fn_hr_semnatura_sms_emite, migrarea 20270308c) chiar în
 //   momentul trimiterii, îl întoarce O SINGURĂ DATĂ funcției edge, iar ea îl pune doar în textul SMS-ului (în BD rămâne doar sha256).
 // Linkul scurt: tokenul (64 de cifre hex = 32 de octeți) se scrie în base64url (43 de caractere), ca SMS-ul să încapă în 160 de caractere
 //   (un singur SMS: concatenarea e oprită în modulul SMS). Pagina îl transformă înapoi în hex înainte de POST (edge-ul cere tot hex64).
@@ -14,7 +14,7 @@ export const ORIGINE_PAGINA_SEMNATURA = 'https://pontaj-pro-sooty.vercel.app'
 export const CALE_PAGINA_SEMNATURA = '/s'
 // marcajul din textul lotului, înlocuit la trimitere cu linkul PERSONAL al fiecărui om
 export const MARCAJ_LINK = '<link>'
-// șablonul (textul lotului SMS); ACEEAȘI valoare ca public.fn_hr_semnatura_sms_sablon() din migrarea 20270308a (testul de paritate)
+// șablonul (textul lotului SMS); ACEEAȘI valoare ca public.fn_hr_semnatura_sms_sablon() din migrarea 20270308c (testul de paritate)
 export const SABLON_SMS_SEMNATURA = 'Gazpet: inregistreaza-ti semnatura in ERP (1 minut): <link> Link personal, 7 zile'
 export const VALABILITATE_SMS_ZILE = 7
 

@@ -14,7 +14,7 @@
 // Identitate: clientul service_role e folosit DOAR pentru auth.getUser / fn_verifica_secret (poarta) și pentru RPC-urile de trimitere
 //   (service_role nu are drepturi directe pe tabelele sms_*); clientul cu JWT-ul utilizatorului doar pentru fn_sms_nivel().
 //   Răspunsul și logurile au doar numere și coduri — niciun telefon, niciun text, niciun token, niciun secret.
-// r3 (21.12.2026, invitațiile HR de semnătură, migrarea 20270308a): un lot al cărui text conține marcajul „<link>” cere un link PERSONAL pe fiecare
+// r3 (21.12.2026, invitațiile HR de semnătură, migrarea 20270308c): un lot al cărui text conține marcajul „<link>” cere un link PERSONAL pe fiecare
 //   mesaj. Pentru fiecare mesaj rezervat, ÎNAINTEA furnizorului: fn_hr_semnatura_sms_emite (doar service_role) întoarce tokenul O SINGURĂ DATĂ, iar
 //   textul se compune în memorie (_shared/semnaturaLink.mjs: textul lotului trebuie să fie EXACT șablonul, un singur SMS GSM-7). Tokenul nu se
 //   scrie nicăieri (nici log, nici răspuns, nici BD — acolo doar sha256). Orice refuz / eroare la acest pas = mesajul NU pleacă (eșuat, cod

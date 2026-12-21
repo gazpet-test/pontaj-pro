@@ -1,7 +1,7 @@
 // HR → 🖋️ Semnături → „📱 Invitații pe telefon” (21.12.2026): fiecare angajat primește prin SMS un link PERSONAL (7 zile) spre pagina de semnat;
 // semnătura primită apare aici „De verificat” și o aprobă / respinge HR-ul, cu imaginea în față.
 // Trimiterea: previzualizare → lotul SMS (ciornă, lista fixată) → „Aprobă și trimite” (regulile modulului SMS: nivel, plafoane, opt-out, comutator).
-// Tokenul NU trece prin acest ecran: îl generează BD-ul în momentul trimiterii fiecărui SMS (migrarea 20270308a, edge sms-trimite).
+// Tokenul NU trece prin acest ecran: îl generează BD-ul în momentul trimiterii fiecărui SMS (migrarea 20270308c, edge sms-trimite).
 // L24: fiecare încărcare / acțiune are token de generație; rezultatul vechi nu suprascrie unul nou. L05: o trimitere cu răspuns pierdut = „necunoscut”,
 // fără reîncercare automată (se verifică lotul în pagina SMS).
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'

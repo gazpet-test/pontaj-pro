@@ -1,7 +1,7 @@
 // instruiri-semnatura-primeste — PUBLICĂ (verify_jwt = false, prin construcție: omul care își înregistrează semnătura n-are cont). E3b / S2 al „Instruirilor zilnice”.
 // GET     → 302 spre pagina de desen din ERP (/s, src/SemnaturaPublicPage.jsx). Supabase servește HTML-ul funcțiilor ca TEXT SIMPLU pe supabase.co (la fel ca la /co și
 //           /aplica), deci pagina stă în ERP; browserul păstrează fragmentul (#t=…) la redirecționare, iar linkurile vechi (telefon / tabletă) merg mai departe.
-// OPTIONS → 204 cu CORS doar pentru originea ERP (pagina e pe alt domeniu decât funcția). 21.12.2026 (invitațiile HR prin SMS, migrarea 20270308a).
+// OPTIONS → 204 cu CORS doar pentru originea ERP (pagina e pe alt domeniu decât funcția). 21.12.2026 (invitațiile HR prin SMS, migrarea 20270308c).
 // POST    → { token, imagine } (JSON, data-URL PNG): totul în supabase/functions/_shared/instruiriSemnatura.mjs → proceseazaDepunere (limită de rată atomică în BD, token valid o singură
 //           dată, imagine PNG validată strict ÎNAINTE de orice scriere, cale decisă de server, depunere atomică). Semnătura rămâne ÎN AȘTEPTARE până o confirmă un om (nu apare pe documente).
 // Identitate: service_role, DOAR pentru RPC-urile rezervate ei (fn_instruiri_semnatura_admite / _rezultat / fn_instruiri_invitatie_valideaza / fn_instruiri_semnatura_depune) și pentru

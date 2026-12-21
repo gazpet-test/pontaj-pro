@@ -7,7 +7,7 @@ import {
 import { creeazaApi, BUCKET_SEMNATURI } from './semnaturiInvitatiiApi.js'
 import { SABLON_SMS_SEMNATURA } from '../../supabase/functions/_shared/semnaturaLink.mjs'
 
-// rândul, în forma întoarsă de fn_hr_semnaturi_invitatii_lista (20270308a)
+// rândul, în forma întoarsă de fn_hr_semnaturi_invitatii_lista (20270308c)
 const rand = (id, stare, o = {}) => ({
   id, nume: `OM ${id}`, departament: 'Executie', mobil: true, telefon_mascat: '07** *** ' + String(id).padStart(3, '0'), optout: false, stare,
   activa_din_link: stare === 'aprobat', invitatii_active: 0, asteptare: null, invitatie: null, sms: null, ...o,

@@ -1,4 +1,4 @@
--- DRY 20270308a_hr_semnaturi_invitatii_sms: se rulează DUPĂ aplicarea migrării, într-o singură tranzacție cu ROLLBACK la final, pe clona PG17
+-- DRY 20270308c_hr_semnaturi_invitatii_sms: se rulează DUPĂ aplicarea migrării, într-o singură tranzacție cu ROLLBACK la final, pe clona PG17
 -- (psql -v ON_ERROR_STOP=1 -f, ca superuser; identitățile: SET LOCAL ROLE authenticated / service_role + claims JWT). Nimic nu rămâne, nimic nu pleacă
 -- (nu se cheamă edge-ul: tokenul îl cere aici direct RPC-ul, ca service_role). Rulat și local, întreg: scripts/pglite/test_hr_semnaturi_invitatii_local.mjs (J).
 -- Conturi SINTETICE: h = HR (date personale + hr editor + sms editor), x = sms editor + hr admin FĂRĂ date personale, n = fără drepturi.
@@ -164,5 +164,5 @@ BEGIN
 END $t$;
 
 RESET ROLE;
-DO $t$ BEGIN RAISE NOTICE 'dryrun 20270308a: TOATE OK'; END $t$;
+DO $t$ BEGIN RAISE NOTICE 'dryrun 20270308c: TOATE OK'; END $t$;
 ROLLBACK;

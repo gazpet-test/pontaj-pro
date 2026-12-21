@@ -1,6 +1,6 @@
 -- Version 20270308120000. NEAPLICAT. Runner: scripts/livrare_migrare.sh --plafon-tranzactie-ms 5000 --amprenta-globala <GLOBAL> --diferente-globale
 --   (manifestul .l15.tsv îl generează coordonatorul / pregătitorul pe clonă, docs/LIVRARE_L15_V2.md §5; garda de livrare e în $pre$, ca la 20270224a).
--- 20270308a_hr_semnaturi_invitatii_sms — HR: invitații de semnătură electronică în masă, prin SMS (cererea owner-ului 21.12.2026).
+-- 20270308c_hr_semnaturi_invitatii_sms — HR: invitații de semnătură electronică în masă, prin SMS (cererea owner-ului 21.12.2026).
 --   Fiecare angajat primește pe telefon un link PERSONAL (valabil 7 zile) spre pagina de semnat din ERP; semnătura intră „în așteptare” (20270224a)
 --   și o aprobă / respinge HR-ul din fila 🖋️ Semnături. Planul și fișa a–e: docs/executie/INSTRUIRI_SEMNATURI.md (secțiunea „Invitații prin SMS”).
 -- Tokenul în clar NU se scrie nicăieri în BD și nu trece prin browserul HR-ului: lotul SMS are textul-șablon cu marcajul „<link>” (același text pentru
@@ -30,32 +30,32 @@
 -- Ce NU face: nu schimbă nicio funcție, trigger, politică sau tabel SMS (sms_*), nu atinge funcțiile din 20270223a / 20270224a, nu scrie date,
 --   nu acordă drepturi de modul, nu trimite nimic.
 -- Ordinea de livrare: ÎNTÂI edge-ul sms-trimite nou (altfel un lot cu șablonul ar pleca cu „<link>” în clar), apoi migrarea, apoi ecranul.
--- Revenire: supabase/revenire/20270308a_hr_semnaturi_invitatii_sms_ROLLBACK.sql (refuză dacă există invitații 'sms', intenții sau loturi cu șablonul încă
+-- Revenire: supabase/revenire/20270308c_hr_semnaturi_invitatii_sms_ROLLBACK.sql (refuză dacă există invitații 'sms', intenții sau loturi cu șablonul încă
 --   procesabile — ciornă / aprobat / în trimitere).
--- Probe: supabase/tests/20270308a_hr_semnaturi_invitatii_sms_dryrun.sql (clonă) + scripts/pglite/test_hr_semnaturi_invitatii_local.mjs (local, PGlite).
+-- Probe: supabase/tests/20270308c_hr_semnaturi_invitatii_sms_dryrun.sql (clonă) + scripts/pglite/test_hr_semnaturi_invitatii_local.mjs (local, PGlite).
 DO $pre$
 DECLARE v_plafon text;
 BEGIN
   IF current_user IS DISTINCT FROM 'postgres'
-     OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270308a_hr_semnaturi_invitatii_sms:' || txid_current() THEN
-    RAISE EXCEPTION '20270308a: garda start invalida (fara marcajul runnerului din aceasta tranzactie)';
+     OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270308c_hr_semnaturi_invitatii_sms:' || txid_current() THEN
+    RAISE EXCEPTION '20270308c: garda start invalida (fara marcajul runnerului din aceasta tranzactie)';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_db_role_setting s, unnest(s.setconfig) c WHERE lower(c) LIKE 'gazpet.livrare_migrare=%') THEN
-    RAISE EXCEPTION '20270308a: armare persistenta refuzata';
+    RAISE EXCEPTION '20270308c: armare persistenta refuzata';
   END IF;
   IF current_setting('transaction_isolation') IS DISTINCT FROM 'read committed' OR current_setting('server_version_num')::int < 170000 THEN
-    RAISE EXCEPTION '20270308a: necesita PG17 si READ COMMITTED';
+    RAISE EXCEPTION '20270308c: necesita PG17 si READ COMMITTED';
   END IF;
   SELECT setting || '/' || source INTO v_plafon FROM pg_catalog.pg_settings WHERE name = 'transaction_timeout';
   IF v_plafon IS DISTINCT FROM '5000/session' OR current_setting('gazpet.plafon_tranzactie', true) IS DISTINCT FROM '5000:' || txid_current() THEN
-    RAISE EXCEPTION '20270308a: PLAFON_TRANZACTIE lipsa: % (cerut 5000/session pus de runner)', coalesce(v_plafon, 'lipsa');
+    RAISE EXCEPTION '20270308c: PLAFON_TRANZACTIE lipsa: % (cerut 5000/session pus de runner)', coalesce(v_plafon, 'lipsa');
   END IF;
   PERFORM set_config('lock_timeout', '100ms', true);
   PERFORM set_config('search_path', 'public, pg_temp', true);
   IF NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = pg_my_temp_schema() AND c.relkind = 'r' AND c.relname ~ '^ag_ina_[0-9a-f]{16}$'
                    AND c.xmin::text = (txid_current() % 4294967296)::text
                    AND EXISTS (SELECT 1 FROM pg_locks l WHERE l.relation = c.oid AND l.pid = pg_backend_pid() AND l.granted)) THEN
-    RAISE EXCEPTION '20270308a: AMPRENTA_GLOBALA_LIPSA (pasul inainte al runnerului lipseste)';
+    RAISE EXCEPTION '20270308c: AMPRENTA_GLOBALA_LIPSA (pasul inainte al runnerului lipseste)';
   END IF;
 END $pre$;
 
@@ -69,14 +69,14 @@ BEGIN
      OR to_regclass('public.user_module_access') IS NULL OR to_regclass('public.sms_loturi') IS NULL OR to_regclass('public.sms_mesaje') IS NULL
      OR to_regclass('public.sms_optout') IS NULL OR to_regprocedure('public.fn_sms_tel_normalizat(text)') IS NULL OR to_regprocedure('auth.uid()') IS NULL
      OR to_regprocedure('public.fn_instruiri_semnatura_confirma(bigint)') IS NULL OR to_regprocedure('public.fn_instruiri_semnatura_depune(text,text,integer,integer,integer)') IS NULL THEN
-    RAISE EXCEPTION '20270308a: lipsesc obiectele din 20270223a / 20270224a / SMS / HR';
+    RAISE EXCEPTION '20270308c: lipsesc obiectele din 20270223a / 20270224a / SMS / HR';
   END IF;
   -- crearea lotului intern: O SINGURĂ variantă (4 parametri din 20261130b sau 5 din 20261220a), cu parametrii numiți folosiți aici
   IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = 'fn_sms_lot_intern_creeaza') <> 1
      OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = 'fn_sms_lot_intern_creeaza'
                       AND p.proargnames[1:4] = ARRAY['p_text', 'p_departamente', 'p_angajati', 'p_doar_preview']
                       AND p.prorettype = 'jsonb'::regtype AND p.prosecdef) THEN
-    RAISE EXCEPTION '20270308a: fn_sms_lot_intern_creeaza nu are forma asteptata (o varianta, p_text / p_departamente / p_angajati / p_doar_preview, jsonb, DEFINER)';
+    RAISE EXCEPTION '20270308c: fn_sms_lot_intern_creeaza nu are forma asteptata (o varianta, p_text / p_departamente / p_angajati / p_doar_preview, jsonb, DEFINER)';
   END IF;
   -- coloanele citite / scrise
   IF (SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'sms_mesaje'
@@ -91,19 +91,19 @@ BEGIN
            AND column_name IN ('id', 'name', 'department', 'active', 'telefon')) <> 5
      OR (SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'hr_semnaturi_electronice'
            AND column_name IN ('id', 'employee_id', 'fisier_path', 'activ', 'deleted_at')) <> 5 THEN
-    RAISE EXCEPTION '20270308a: coloanele citite lipsesc (sms_mesaje / sms_loturi / profiles / user_module_access / employees / hr_semnaturi_electronice)';
+    RAISE EXCEPTION '20270308c: coloanele citite lipsesc (sms_mesaje / sms_loturi / profiles / user_module_access / employees / hr_semnaturi_electronice)';
   END IF;
   -- reaplicare = refuz
   IF EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.instruiri_semnatura_invitatii'::regclass AND attname = 'sms_mesaj_id' AND NOT attisdropped)
      OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname ~ '^fn_hr_semnatur')
      OR to_regclass('public.hr_semnatura_sms_intentii') IS NOT NULL THEN
-    RAISE EXCEPTION '20270308a: obiectele exista deja (aplicata?)';
+    RAISE EXCEPTION '20270308c: obiectele exista deja (aplicata?)';
   END IF;
   -- CHECK-ul refăcut: exact cel din 20270223a (unul singur pe canal)
   IF (SELECT string_agg(c.conname || ' ' || pg_get_constraintdef(c.oid), '; ') FROM pg_constraint c
        WHERE c.conrelid = 'public.instruiri_semnatura_invitatii'::regclass AND c.contype = 'c' AND pg_get_constraintdef(c.oid) LIKE '%canal%')
      IS DISTINCT FROM 'instruiri_sem_inv_canal_ck CHECK ((canal = ANY (ARRAY[''telefon''::text, ''tableta''::text])))' THEN
-    RAISE EXCEPTION '20270308a: CHECK-ul pe canal nu e cel din 20270223a';
+    RAISE EXCEPTION '20270308c: CHECK-ul pe canal nu e cel din 20270223a';
   END IF;
 END $stare$;
 
@@ -113,7 +113,7 @@ ALTER TABLE public.instruiri_semnatura_invitatii ADD CONSTRAINT instruiri_sem_in
 ALTER TABLE public.instruiri_semnatura_invitatii ADD COLUMN sms_mesaj_id uuid;
 ALTER TABLE public.instruiri_semnatura_invitatii ADD CONSTRAINT instruiri_sem_inv_sms_uk UNIQUE (sms_mesaj_id);
 ALTER TABLE public.instruiri_semnatura_invitatii ADD CONSTRAINT instruiri_sem_inv_sms_ck CHECK ((canal = 'sms') = (sms_mesaj_id IS NOT NULL));
-COMMENT ON COLUMN public.instruiri_semnatura_invitatii.sms_mesaj_id IS 'Invitatia trimisa prin SMS: mesajul (sms_mesaje.id) care a dus linkul. Scrisa DOAR de fn_hr_semnatura_sms_emite (fara FK: vezi 20270308a). canal = sms <=> NOT NULL.';
+COMMENT ON COLUMN public.instruiri_semnatura_invitatii.sms_mesaj_id IS 'Invitatia trimisa prin SMS: mesajul (sms_mesaje.id) care a dus linkul. Scrisa DOAR de fn_hr_semnatura_sms_emite (fara FK: vezi 20270308c). canal = sms <=> NOT NULL.';
 
 -- 2. funcții
 -- textul lotului (șablonul); oglinda lui SABLON_SMS_SEMNATURA din _shared/semnaturaLink.mjs (paritate verificată de test)
@@ -121,7 +121,7 @@ CREATE FUNCTION public.fn_hr_semnatura_sms_sablon() RETURNS text
 LANGUAGE sql IMMUTABLE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
   SELECT 'Gazpet: inregistreaza-ti semnatura in ERP (1 minut): <link> Link personal, 7 zile'::text
 $fn$;
-COMMENT ON FUNCTION public.fn_hr_semnatura_sms_sablon() IS 'HR semnaturi (intern): textul lotului SMS de invitatie; <link> e inlocuit la trimitere, in edge-ul sms-trimite, cu linkul personal al fiecarui om. 20270308a';
+COMMENT ON FUNCTION public.fn_hr_semnatura_sms_sablon() IS 'HR semnaturi (intern): textul lotului SMS de invitatie; <link> e inlocuit la trimitere, in edge-ul sms-trimite, cu linkul personal al fiecarui om. 20270308c';
 
 -- regula de drept a invitațiilor HR (un singur loc; L19): owner, sau date personale + modulul hr editor / admin
 CREATE FUNCTION public.fn_hr_semnatura_drept_cont(p_uid uuid) RETURNS boolean
@@ -133,7 +133,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
             OR (p.can_access_personal_data IS TRUE
                 AND EXISTS (SELECT 1 FROM public.user_module_access a WHERE a.profile_id = p_uid AND a.module = 'hr' AND a.access_level IN ('editor', 'admin')))))
 $fn$;
-COMMENT ON FUNCTION public.fn_hr_semnatura_drept_cont(uuid) IS 'HR semnaturi (intern): contul poate trimite invitatii si vedea starea lor: owner, sau profiles.can_access_personal_data + user_module_access hr editor/admin. 20270308a';
+COMMENT ON FUNCTION public.fn_hr_semnatura_drept_cont(uuid) IS 'HR semnaturi (intern): contul poate trimite invitatii si vedea starea lor: owner, sau profiles.can_access_personal_data + user_module_access hr editor/admin. 20270308c';
 
 -- 3. intențiile de creare a lotului (r2, L04): cheia UUID a intenției (generată de ecran, refolosită la reîncercare) → lotul creat.
 --   Fără FK spre sms_loturi (un FK ar adăuga triggere interne pe un tabel cu amprentă L15). Scrisă DOAR de fn_hr_semnatura_sms_lot_creeaza.
@@ -148,7 +148,7 @@ CREATE TABLE public.hr_semnatura_sms_intentii (
 );
 ALTER TABLE public.hr_semnatura_sms_intentii ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.hr_semnatura_sms_intentii FROM PUBLIC, anon, authenticated, service_role;
-COMMENT ON TABLE public.hr_semnatura_sms_intentii IS 'HR semnaturi: intentia de trimitere (cheie UUID din ecran, refolosita la reincercare) -> lotul SMS creat; aceeasi cheie + aceeasi lista = acelasi lot. Fara drepturi pentru clienti. 20270308a';
+COMMENT ON TABLE public.hr_semnatura_sms_intentii IS 'HR semnaturi: intentia de trimitere (cheie UUID din ecran, refolosita la reincercare) -> lotul SMS creat; aceeasi cheie + aceeasi lista = acelasi lot. Fara drepturi pentru clienti. 20270308c';
 
 -- starea fiecărui angajat activ: O SINGURĂ definiție (L19), folosită de listă și de crearea lotului. Internă (fără EXECUTE pentru clienți).
 -- sm = ultimul mesaj al omului dintr-un lot cu șablonul; smi = invitația emisă PENTRU acel mesaj (dacă există). Ordinea:
@@ -229,7 +229,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
          r.inv_sms_stare, r.sm_stare, r.sm_lot_stare, r.sm_la
     FROM r
 $fn$;
-COMMENT ON FUNCTION public.fn_hr_semnatura_stari() IS 'HR semnaturi (intern): starea fiecarui angajat activ (asteptare / aprobat / are_semnatura / sms_in_coada / sms_in_lucru / sms_necunoscut / invitat / sms_esuat / respins / expirat / fara), o singura definitie pentru lista si pentru crearea lotului. 20270308a';
+COMMENT ON FUNCTION public.fn_hr_semnatura_stari() IS 'HR semnaturi (intern): starea fiecarui angajat activ (asteptare / aprobat / are_semnatura / sms_in_coada / sms_in_lucru / sms_necunoscut / invitat / sms_esuat / respins / expirat / fara), o singura definitie pentru lista si pentru crearea lotului. 20270308c';
 
 -- lista pentru ecran: UN obiect JSON {total, randuri} (plafonul de rânduri PostgREST nu-l taie; L23); starea din fn_hr_semnatura_stari (L19)
 CREATE FUNCTION public.fn_hr_semnaturi_invitatii_lista() RETURNS jsonb
@@ -251,7 +251,7 @@ BEGIN
     INTO v_randuri FROM public.fn_hr_semnatura_stari() s;
   RETURN jsonb_build_object('total', jsonb_array_length(v_randuri), 'randuri', v_randuri, 'sablon', public.fn_hr_semnatura_sms_sablon(), 'generat_la', now());
 END $fn$;
-COMMENT ON FUNCTION public.fn_hr_semnaturi_invitatii_lista() IS 'HR semnaturi: starea fiecarui angajat activ (fn_hr_semnatura_stari), telefon mascat. Doar fn_hr_semnatura_drept_cont. {total, randuri}. 20270308a';
+COMMENT ON FUNCTION public.fn_hr_semnaturi_invitatii_lista() IS 'HR semnaturi: starea fiecarui angajat activ (fn_hr_semnatura_stari), telefon mascat. Doar fn_hr_semnatura_drept_cont. {total, randuri}. 20270308c';
 
 -- lotul SMS de invitații (draft): previzualizare sau creare, cu textul-șablon, PRIN fn_sms_lot_intern_creeaza (nivelul SMS, opt-out, un SMS pe telefon,
 -- plafoane, aprobare: ale modulului SMS). Crearea cere cheia intenției (L04): aceeași cheie + aceeași listă (+ același cont) = lotul deja creat, întors
@@ -307,7 +307,7 @@ BEGIN
   END IF;
   RETURN v_r || jsonb_build_object('alesi', v_n, 'sablon', v_sablon, 'reluat', false);
 END $fn$;
-COMMENT ON FUNCTION public.fn_hr_semnatura_sms_lot_creeaza(integer[], boolean, uuid) IS 'HR semnaturi: previzualizeaza / creeaza (draft) lotul SMS de invitatii pentru angajatii alesi (1-300, activi, fara SMS in curs), cu textul-sablon, prin fn_sms_lot_intern_creeaza; crearea cere cheia intentiei (aceeasi cheie = acelasi lot). Drept HR + nivel SMS. 20270308a';
+COMMENT ON FUNCTION public.fn_hr_semnatura_sms_lot_creeaza(integer[], boolean, uuid) IS 'HR semnaturi: previzualizeaza / creeaza (draft) lotul SMS de invitatii pentru angajatii alesi (1-300, activi, fara SMS in curs), cu textul-sablon, prin fn_sms_lot_intern_creeaza; crearea cere cheia intentiei (aceeasi cheie = acelasi lot). Drept HR + nivel SMS. 20270308c';
 
 -- invitația PERSONALĂ a mesajului rezervat ACUM de fn_sms_rezerva (doar edge-ul sms-trimite, service_role). Tokenul se întoarce O SINGURĂ DATĂ
 -- (în BD doar sha256), 7 zile, o singură invitație pe mesaj (UNIQUE). Refuz = mesajul nu pleacă (edge-ul îl marchează eșuat).
@@ -358,7 +358,7 @@ BEGIN
   VALUES (v_emp, encode(sha256(convert_to(v_token, 'UTF8')), 'hex'), 'sms', l.creat_de, v_exp, p_mesaj_id);
   RETURN jsonb_build_object('token', v_token, 'expira_la', v_exp, 'employee_id', v_emp);
 END $fn$;
-COMMENT ON FUNCTION public.fn_hr_semnatura_sms_emite(uuid) IS 'HR semnaturi (doar service_role, edge sms-trimite): invitatia sms (7 zile) a mesajului rezervat acum dintr-un lot cu textul-sablon; tokenul intors o singura data, in BD doar sha256. 20270308a';
+COMMENT ON FUNCTION public.fn_hr_semnatura_sms_emite(uuid) IS 'HR semnaturi (doar service_role, edge sms-trimite): invitatia sms (7 zile) a mesajului rezervat acum dintr-un lot cu textul-sablon; tokenul intors o singura data, in BD doar sha256. 20270308c';
 
 REVOKE ALL ON FUNCTION public.fn_hr_semnatura_sms_sablon(), public.fn_hr_semnatura_drept_cont(uuid), public.fn_hr_semnatura_stari(), public.fn_hr_semnaturi_invitatii_lista(),
   public.fn_hr_semnatura_sms_lot_creeaza(integer[], boolean, uuid), public.fn_hr_semnatura_sms_emite(uuid) FROM PUBLIC, anon, authenticated, service_role;
@@ -377,24 +377,24 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = v_p AND p.prosecdef AND pg_get_userbyid(p.proowner) = 'postgres' AND p.proconfig = ARRAY['search_path=public, pg_temp'])
        OR has_function_privilege('anon', v_p, 'EXECUTE')
        OR EXISTS (SELECT 1 FROM pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a WHERE p.oid = v_p AND a.grantee = 0) THEN
-      RAISE EXCEPTION '20270308a: postconditie functie % (DEFINER / owner / cale / anon / PUBLIC)', v_p;
+      RAISE EXCEPTION '20270308c: postconditie functie % (DEFINER / owner / cale / anon / PUBLIC)', v_p;
     END IF;
   END LOOP;
   FOREACH v_p IN ARRAY v_user LOOP
     IF NOT has_function_privilege('authenticated', v_p, 'EXECUTE') OR NOT has_function_privilege('service_role', v_p, 'EXECUTE') THEN
-      RAISE EXCEPTION '20270308a: postconditie drepturi utilizator %', v_p;
+      RAISE EXCEPTION '20270308c: postconditie drepturi utilizator %', v_p;
     END IF;
   END LOOP;
   IF has_function_privilege('authenticated', v_srv, 'EXECUTE') OR NOT has_function_privilege('service_role', v_srv, 'EXECUTE') THEN
-    RAISE EXCEPTION '20270308a: fn_hr_semnatura_sms_emite doar pentru service_role';
+    RAISE EXCEPTION '20270308c: fn_hr_semnatura_sms_emite doar pentru service_role';
   END IF;
   FOREACH v_p IN ARRAY v_int LOOP
     IF has_function_privilege('authenticated', v_p, 'EXECUTE') OR has_function_privilege('service_role', v_p, 'EXECUTE') THEN
-      RAISE EXCEPTION '20270308a: functia interna % nu trebuie sa fie chemabila de clienti', v_p;
+      RAISE EXCEPTION '20270308c: functia interna % nu trebuie sa fie chemabila de clienti', v_p;
     END IF;
   END LOOP;
   IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname ~ '^fn_hr_semnatur') <> 6 THEN
-    RAISE EXCEPTION '20270308a: postconditie: 6 functii fn_hr_semnatur*';
+    RAISE EXCEPTION '20270308c: postconditie: 6 functii fn_hr_semnatur*';
   END IF;
   -- tabelul intențiilor: RLS fără politici, niciun drept pentru clienți / service_role
   IF NOT (SELECT c.relrowsecurity FROM pg_class c WHERE c.oid = 'public.hr_semnatura_sms_intentii'::regclass)
@@ -404,7 +404,7 @@ BEGIN
      OR has_table_privilege('authenticated', 'public.hr_semnatura_sms_intentii', 'UPDATE') OR has_table_privilege('authenticated', 'public.hr_semnatura_sms_intentii', 'DELETE')
      OR has_table_privilege('service_role', 'public.hr_semnatura_sms_intentii', 'SELECT') OR has_table_privilege('service_role', 'public.hr_semnatura_sms_intentii', 'INSERT')
      OR has_table_privilege('service_role', 'public.hr_semnatura_sms_intentii', 'UPDATE') OR has_table_privilege('service_role', 'public.hr_semnatura_sms_intentii', 'DELETE') THEN
-    RAISE EXCEPTION '20270308a: postconditie tabelul intentiilor (RLS, fara politici, fara drepturi)';
+    RAISE EXCEPTION '20270308c: postconditie tabelul intentiilor (RLS, fara politici, fara drepturi)';
   END IF;
   -- ACL-ul EXACT (cine în afară de proprietar are EXECUTE): aceeași formă o verifică revenirea înainte de ștergere
   IF (SELECT array_agg(x.f || '=' || coalesce(x.e, '-') ORDER BY x.f COLLATE "C") FROM (
@@ -415,28 +415,28 @@ BEGIN
      IS DISTINCT FROM ARRAY['fn_hr_semnatura_drept_cont(uuid)=-', 'fn_hr_semnatura_sms_emite(uuid)=service_role',
                             'fn_hr_semnatura_sms_lot_creeaza(integer[],boolean,uuid)=authenticated,service_role', 'fn_hr_semnatura_sms_sablon()=-',
                             'fn_hr_semnatura_stari()=-', 'fn_hr_semnaturi_invitatii_lista()=authenticated,service_role'] THEN
-    RAISE EXCEPTION '20270308a: postconditie ACL exact pe functiile noi';
+    RAISE EXCEPTION '20270308c: postconditie ACL exact pe functiile noi';
   END IF;
   -- tabelul: exact constrângerile CHECK / UNIQUE așteptate, coloana fără drept pentru clienți, politicile din 20270223a neschimbate
   IF (SELECT string_agg(c.conname || ' ' || pg_get_constraintdef(c.oid), '; ' ORDER BY c.conname) FROM pg_constraint c
        WHERE c.conrelid = 'public.instruiri_semnatura_invitatii'::regclass AND c.contype IN ('c', 'u') AND c.conname ~ '^instruiri_sem_inv_(canal|sms)')
      IS DISTINCT FROM 'instruiri_sem_inv_canal_ck CHECK ((canal = ANY (ARRAY[''telefon''::text, ''tableta''::text, ''sms''::text]))); '
                    || 'instruiri_sem_inv_sms_ck CHECK (((canal = ''sms''::text) = (sms_mesaj_id IS NOT NULL))); instruiri_sem_inv_sms_uk UNIQUE (sms_mesaj_id)' THEN
-    RAISE EXCEPTION '20270308a: postconditie constrangeri pe instruiri_semnatura_invitatii';
+    RAISE EXCEPTION '20270308c: postconditie constrangeri pe instruiri_semnatura_invitatii';
   END IF;
   IF has_column_privilege('authenticated', 'public.instruiri_semnatura_invitatii', 'sms_mesaj_id', 'INSERT')
      OR has_column_privilege('authenticated', 'public.instruiri_semnatura_invitatii', 'sms_mesaj_id', 'UPDATE')
      OR has_column_privilege('anon', 'public.instruiri_semnatura_invitatii', 'sms_mesaj_id', 'SELECT')
      OR has_table_privilege('authenticated', 'public.instruiri_semnatura_invitatii', 'UPDATE')
      OR has_table_privilege('authenticated', 'public.instruiri_semnatura_invitatii', 'DELETE') THEN
-    RAISE EXCEPTION '20270308a: postconditie drepturi pe sms_mesaj_id / tabel';
+    RAISE EXCEPTION '20270308c: postconditie drepturi pe sms_mesaj_id / tabel';
   END IF;
   IF (SELECT array_agg(p.policyname ORDER BY p.policyname) FROM pg_policies p WHERE p.schemaname = 'public' AND p.tablename = 'instruiri_semnatura_invitatii')
      IS DISTINCT FROM ARRAY['instruiri_sem_inv_ins', 'instruiri_sem_inv_sel']::name[] THEN
-    RAISE EXCEPTION '20270308a: postconditie politici pe invitatii (cele 2 din 20270223a)';
+    RAISE EXCEPTION '20270308c: postconditie politici pe invitatii (cele 2 din 20270223a)';
   END IF;
   IF public.fn_hr_semnatura_sms_sablon() IS DISTINCT FROM 'Gazpet: inregistreaza-ti semnatura in ERP (1 minut): <link> Link personal, 7 zile'
      OR length(public.fn_hr_semnatura_sms_sablon()) - length(replace(public.fn_hr_semnatura_sms_sablon(), '<link>', '')) <> 6 THEN
-    RAISE EXCEPTION '20270308a: postconditie sablon (un singur marcaj <link>)';
+    RAISE EXCEPTION '20270308c: postconditie sablon (un singur marcaj <link>)';
   END IF;
 END $post$;

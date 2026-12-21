@@ -37,7 +37,7 @@ Un secret nou: `INSTRUIRI_IP_HMAC_KEY` (Edge Secrets, folosit doar de F1; lipsa 
 - Un desen necorespunzător (nu o semnătură) e prins doar de omul care confirmă; nu există recunoaștere automată.
 - Pe tabletă, MP-ul deschide pagina publică în aceeași aplicație (token creat în momentul respectiv); semnăturile electronice rămân „semnătură simplă” a firmei, nu semnătură calificată (decizia owner-ului: complementară scanului semnat de mână).
 
-## Invitații HR prin SMS (21.12.2026; migrarea 20270308a, NEAPLICATĂ)
+## Invitații HR prin SMS (21.12.2026; migrarea 20270308c, NEAPLICATĂ)
 Cererea owner-ului: toți angajații activi (127, doar 13 cu semnătură) își înregistrează semnătura de pe telefon, printr-un link personal trimis prin SMS din ERP; HR-ul (Natalia Udrea) aprobă / respinge semnăturile primite.
 
 **Fluxul.** HR → 🖋️ Semnături → „📱 Invitații pe telefon”: lista angajaților activi cu starea calculată în BD (`fn_hr_semnatura_stari`, o singură definiție: de verificat / SMS în coadă / se trimite / SMS neconfirmat / aprobată / are semnătură / link trimis / SMS netrimis / respinsă / link expirat / fără semnătură), filtrul implicit „fără semnătură”, bife, „Trimite invitații prin SMS”, „Retrimite” (expirat / netrimis / respins), „Verifică” (imaginea + Aprobă / Respinge, prin `fn_instruiri_semnatura_confirma` / `_respinge` din 20270224a; butoanele abia după ce imaginea s-a încărcat). Trimiterea: previzualizare → lotul SMS în ciornă (lista fixată, ca în pagina SMS) → „Aprobă și trimite” (aprobarea + edge-ul `sms-trimite`, cu regulile modulului SMS: nivel, plafoane, opt-out, comutatorul general). **Crearea lotului (și previzualizarea) cer nivel SMS** (owner / utilizator): HR-ul fără acces SMS vede lista și aprobă semnăturile, dar nu trimite (ecranul o spune dinainte). Fiecare fereastră de trimitere are o cheie de intenție (`hr_semnatura_sms_intentii`): o reîncercare după un răspuns pierdut întoarce același lot, nu altul.
@@ -63,7 +63,7 @@ Cererea owner-ului: toți angajații activi (127, doar 13 cu semnătură) își 
 - Aprobarea semnăturilor: `fn_instruiri_poate_semnatura` (20270224a) — date personale ajung.
 
 ### Ordinea de livrare
-1. Edge `sms-trimite` + `instruiri-semnatura-primeste` (altfel: un lot cu șablonul, trimis de edge-ul vechi, ar pleca cu `<link>` în clar; pagina /s n-ar putea trimite, fără CORS). 2. Migrarea 20270308a (runner cu amprenta globală + manifestul `.l15.tsv`). 3. Ecranul (merge → Vercel). Pilot: 5 oameni, trimiși de owner (are toate drepturile).
+1. Edge `sms-trimite` + `instruiri-semnatura-primeste` (altfel: un lot cu șablonul, trimis de edge-ul vechi, ar pleca cu `<link>` în clar; pagina /s n-ar putea trimite, fără CORS). 2. Migrarea 20270308c (runner cu amprenta globală + manifestul `.l15.tsv`). 3. Ecranul (merge → Vercel). Pilot: 5 oameni, trimiși de owner (are toate drepturile).
 
 ### Riscuri / limite declarate (SMS)
 - Linkul trece prin furnizorul SMS și stă în telefonul omului 7 zile: cine îl are poate depune O semnătură, care rămâne în așteptare până o vede HR-ul.

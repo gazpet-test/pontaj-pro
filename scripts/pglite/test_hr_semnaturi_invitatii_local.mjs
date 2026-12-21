@@ -1,5 +1,5 @@
-// Proba LOCALĂ a migrării 20270308a (HR: invitații de semnătură prin SMS) pe PGlite (Postgres în WASM, în memorie) — NU atinge nicio bază reală.
-// Baza: schema falsă supabase/tests/20270308a_hr_semnaturi_invitatii_sms_schelet.sql + funcțiile REALE extrase verbatim din migrările care le-au creat
+// Proba LOCALĂ a migrării 20270308c (HR: invitații de semnătură prin SMS) pe PGlite (Postgres în WASM, în memorie) — NU atinge nicio bază reală.
+// Baza: schema falsă supabase/tests/20270308c_hr_semnaturi_invitatii_sms_schelet.sql + funcțiile REALE extrase verbatim din migrările care le-au creat
 //   (SMS: 20261130a / 20261130b / 20261220a; semnături: 20270224a). Simplificările scheletului sunt declarate în antetul lui.
 // Ce verifică (valorile așteptate scrise de mână, L25; conturile sunt rolul `authenticated` cu JWT fals, edge-ul = `service_role` fără JWT):
 //   A. aplicarea ca runnerul (marcaj + plafon 5000/session + tabela temporară a amprentei globale) și refuzurile (fără marcaj, fără amprentă, reaplicare);
@@ -12,7 +12,7 @@
 //   G. revenirea (refuz cu invitații 'sms'; refuz cu funcție / ACL schimbate; apoi revenire → starea 20270224a → re-aplicare);
 //   H. amprentele corpurilor din revenire = cele calculate aici (`--scrie-amprente` le scrie în fișierul de revenire);
 //   I. MUTANȚI ai migrării: fiecare trebuie să pice (la aplicare sau la verificările de comportament);
-//   J. dry-run-ul pentru clonă (supabase/tests/20270308a_hr_semnaturi_invitatii_sms_dryrun.sql), rulat întreg pe baza probei.
+//   J. dry-run-ul pentru clonă (supabase/tests/20270308c_hr_semnaturi_invitatii_sms_dryrun.sql), rulat întreg pe baza probei.
 // Ce NU probează PGlite (o singură conexiune, PG 19 aici vs PG 17 în producție): concurența reală și triggerele reale ale modulului SMS — pe clonă.
 // Rulare (din rădăcina repo-ului): node scripts/pglite/test_hr_semnaturi_invitatii_local.mjs [--pglite <dir cu node_modules/@electric-sql/pglite>] [--scrie-amprente]
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -27,7 +27,7 @@ const { PGlite } = await import(PGL ? pathToFileURL(join(resolve(PGL), 'node_mod
 const SCRIE = process.argv.includes('--scrie-amprente')
 
 const citeste = rel => readFileSync(join(ROOT, rel), 'utf8').replace(/\r/g, '')
-const NUME = '20270308a_hr_semnaturi_invitatii_sms'
+const NUME = '20270308c_hr_semnaturi_invitatii_sms'
 const MIG = citeste(`supabase/migrations/${NUME}.sql`)
 const REV_CALE = `supabase/revenire/${NUME}_ROLLBACK.sql`
 let REV = citeste(REV_CALE)
@@ -386,7 +386,7 @@ const dbD = await bazaNoua()
 await aplica(dbD, MIG, NUME)
 const note = []
 try { await dbD.exec(DRY, { onNotice: n => note.push(n.message) }) } catch (e) { note.push('EROARE ' + e.message) }
-ok(note.includes('dryrun 20270308a: TOATE OK') && !note.some(n => /^EROARE/.test(n)), `J dry-run: ${note.slice(-1)[0] || 'fără mesaje'}`)
+ok(note.includes('dryrun 20270308c: TOATE OK') && !note.some(n => /^EROARE/.test(n)), `J dry-run: ${note.slice(-1)[0] || 'fără mesaje'}`)
 const ramas = (await dbD.query(`SELECT (SELECT count(*)::int FROM public.sms_loturi) + (SELECT count(*)::int FROM public.instruiri_semnatura_invitatii) AS n`)).rows[0].n
 ok(ramas === 0, 'J dry-run: nimic rămas (ROLLBACK la final)')
 

@@ -1,4 +1,4 @@
--- Schelet PGlite pentru proba locală a 20270308a (scripts/pglite/test_hr_semnaturi_invitatii_local.mjs). NU se rulează pe nicio bază reală.
+-- Schelet PGlite pentru proba locală a 20270308c (scripts/pglite/test_hr_semnaturi_invitatii_local.mjs). NU se rulează pe nicio bază reală.
 -- Supabase fals: rolurile anon / authenticated / service_role (BYPASSRLS), auth.uid() din request.jwt.claim.sub (ca Supabase), drepturile implicite
 --   ALL pentru cele trei roluri pe obiectele noi din public (ca ALTER DEFAULT PRIVILEGES din Supabase: migrarea trebuie să le retragă singură).
 -- Tabelele: copiate din migrările care le-au creat (20261130a / b / 20261220a pentru sms_*, 20270223a / 20270224a pentru instruiri_*), cu coloanele

@@ -1,5 +1,5 @@
 // Apelurile ecranului „📱 Invitații pe telefon” (HR → Semnături). Clientul se primește ca parametru (testele folosesc unul simulat).
-// Dreptul îl verifică BD-ul: lista / lotul = fn_hr_semnatura_drept_cont (20270308a); trimiterea = nivelul SMS (modulul SMS, neschimbat);
+// Dreptul îl verifică BD-ul: lista / lotul = fn_hr_semnatura_drept_cont (20270308c); trimiterea = nivelul SMS (modulul SMS, neschimbat);
 // aprobarea semnăturii = fn_instruiri_semnatura_confirma / _respinge (20270224a). Tokenul NU trece niciodată prin acest ecran.
 import { validareLista } from './semnaturiInvitatiiLogica.js'
 

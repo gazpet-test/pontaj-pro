@@ -1,5 +1,5 @@
 // HR → 🖋️ Semnături → „📱 Invitații pe telefon”: logica pură a ecranului (testată în semnaturiInvitatiiLogica.test.js).
-// Starea fiecărui om o calculează BD-ul (fn_hr_semnaturi_invitatii_lista, migrarea 20270308a; L19): aici doar o afișăm, pe o listă albă de stări.
+// Starea fiecărui om o calculează BD-ul (fn_hr_semnaturi_invitatii_lista, migrarea 20270308c; L19): aici doar o afișăm, pe o listă albă de stări.
 import { MARCAJ_LINK } from '../../supabase/functions/_shared/semnaturaLink.mjs'
 
 // stările din BD (lista albă: o stare necunoscută = răspuns invalid, nu „fără semnătură”; L18)
