@@ -18,6 +18,19 @@ export function facturileGrupului(docs) {
   return (Array.isArray(docs) ? docs : []).filter(d => d && d.tip === 'factura')
 }
 
+// facturile pe lucrare, după IDENTITATEA proiectului (`_proiectCheie`, ex. 'p47'), nu după etichetă: două lucrări cu același
+// cod / nume rămân separate. Documentele fără proiect găsit (cheie lipsă) nu intră: „Fără proiect” nu e o lucrare.
+export function facturiPeLucrare(docs) {
+  const m = new Map()
+  for (const d of facturileGrupului(docs)) {
+    const k = typeof d._proiectCheie === 'string' && d._proiectCheie ? d._proiectCheie : null
+    if (!k) continue
+    if (!m.has(k)) m.set(k, [])
+    m.get(k).push(d)
+  }
+  return m
+}
+
 // bucată sigură de nume: fără diacritice, doar [A-Za-z0-9._-], fără punct / _ / - la capete (Windows nu acceptă punct final)
 const CAPETE = /^[._-]+|[._-]+$/g
 function parte(text, max, implicit) {

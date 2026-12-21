@@ -4,7 +4,7 @@ import JSZip from 'jszip'
 
 vi.mock('../lib/supabase.js', () => ({ supabase: {} }))
 
-import { facturileGrupului, numeFacturaInZip, numeArhiva, construiesteZipFacturi, FISIER_EROARE, BUCKET_FACTURI } from './ctcZipFacturi.js'
+import { facturileGrupului, facturiPeLucrare, numeFacturaInZip, numeArhiva, construiesteZipFacturi, FISIER_EROARE, BUCKET_FACTURI } from './ctcZipFacturi.js'
 
 const doc = (o) => ({ tip: 'factura', _furnizor: 'Valrom', _cmd: 'CMD-12', fisier_nume: 'F 100.pdf', fisier_path: 'cmd/12/a.pdf', ...o })
 
@@ -19,6 +19,33 @@ describe('facturileGrupului', () => {
   it('intrare care nu e listă → listă goală', () => {
     expect(facturileGrupului(undefined)).toEqual([])
     expect(facturileGrupului(null)).toEqual([])
+  })
+})
+
+describe('facturiPeLucrare (Jak r1: identitatea proiectului, nu eticheta)', () => {
+  it('două lucrări cu aceeași etichetă rămân separate, pe cheia proiectului', () => {
+    const docs = [
+      { id: 1, tip: 'factura', _proiect: 'RUNC', _proiectCheie: 'p47' },
+      { id: 2, tip: 'factura', _proiect: 'RUNC', _proiectCheie: 'p52' },
+      { id: 3, tip: 'factura', _proiect: 'RUNC', _proiectCheie: 'p47' },
+      { id: 4, tip: 'calitate', _proiect: 'RUNC', _proiectCheie: 'p47' },
+    ]
+    const m = facturiPeLucrare(docs)
+    expect([...m.keys()]).toEqual(['p47', 'p52'])
+    expect(m.get('p47').map(d => d.id)).toEqual([1, 3])
+    expect(m.get('p52').map(d => d.id)).toEqual([2])
+  })
+  it('facturile fără proiect găsit (cheie lipsă / goală / nu e text) nu intră în nicio lucrare', () => {
+    const docs = [
+      { id: 1, tip: 'factura', _proiect: 'Fără proiect', _proiectCheie: null },
+      { id: 2, tip: 'factura', _proiect: 'Fără proiect' },
+      { id: 3, tip: 'factura', _proiectCheie: '' },
+      { id: 4, tip: 'factura', _proiectCheie: 47 },
+      { id: 5, tip: 'factura', _proiectCheie: 'p9' },
+    ]
+    const m = facturiPeLucrare(docs)
+    expect([...m.keys()]).toEqual(['p9'])
+    expect(m.get('p9').map(d => d.id)).toEqual([5])
   })
 })
 
