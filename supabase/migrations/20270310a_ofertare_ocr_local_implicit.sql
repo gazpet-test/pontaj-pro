@@ -49,15 +49,17 @@ DECLARE s text; v_amp text; v text;
   -- C_PREFLIGHT inceput
   -- amprenta = md5(corp fara CR | DEFINER | proprietar | configuratie | volatilitate), formula 20270307c; corpurile = cele din migrarile
   -- de pe main (verificate de scripts/pglite/test_ofertare_ocr_local_implicit_local.mjs pe textul migrarilor; pe clona = producția)
-  c_dependente CONSTANT jsonb := '{"public.fn_ofertare_poate_cheltui(bigint, uuid)":"AMPRENTA_POATE_CHELTUI",
-    "public.ofertare_coada_porneste(text, bigint)":"AMPRENTA_COADA_PORNESTE",
-    "public.ofertare_ingest_garda_incearca(bigint, bigint, text, text)":"AMPRENTA_GARDA_INCEARCA",
-    "public.ofertare_ingest_garda_rezultat(bigint, uuid, text, text, bigint, text, text, jsonb)":"AMPRENTA_GARDA_REZULTAT",
-    "public.fn_ofertare_cb_text_scrie(bigint, text, text, text, text, integer[])":"AMPRENTA_TEXT_SCRIE",
-    "public.fn_ai_plafon_rezerva(text, numeric, numeric, uuid)":"AMPRENTA_AI_REZERVA",
-    "public.fn_ai_plafon_deconteaza(bigint, numeric)":"AMPRENTA_AI_DECONTEAZA",
-    "public.fn_ofertare_document_eligibil(bigint)":"AMPRENTA_ELIGIBIL",
-    "public.fn_are_acces_ofertare()":"AMPRENTA_ACCES"}'::jsonb;
+  c_dependente CONSTANT jsonb := '{"public.fn_ofertare_poate_cheltui(bigint, uuid)":"5d3426cfda06904a48ed10be70cc5f71",
+    "public.ofertare_coada_porneste(text, bigint)":"9fffb75839b719bc729e890e00d9ec85",
+    "public.ofertare_ingest_garda_incearca(bigint, bigint, text, text)":"bfcb37070b298424735e99cb613fc133",
+    "public.ofertare_ingest_garda_rezultat(bigint, uuid, text, text, bigint, text, text, jsonb)":"41b8d0f969765aea8fac4e7175735537",
+    "public.fn_ofertare_cb_text_scrie(bigint, text, text, text, text, integer[])":"a40514612c2cf8f2109f734b577ac391",
+    "public.fn_ai_plafon_rezerva(text, numeric, numeric, uuid)":"67c50a2b3cf83393079e7c7f391debd0",
+    "public.fn_ai_plafon_deconteaza(bigint, numeric)":"524974e5c3a8dd39129de3b941d6b5ee",
+    "public.fn_ofertare_document_eligibil(bigint)":"4f46fa04ee85b8b250ad9f267b284fcd",
+    "public.fn_ofertare_eligibilitate(bigint, bigint)":"57a45c02250dce3662676b698bb0a29c",
+    "public.ofertare_ingest_garda_notifica(bigint, text)":"7f19c17adb76be6023bc0f49cbbc09c2",
+    "public.fn_are_acces_ofertare()":"f9e3859534e951febc041bbee35564ab"}'::jsonb;
   -- C_PREFLIGHT sfarsit
 BEGIN
   IF to_regprocedure('auth.uid()') IS NULL OR to_regclass('public.ofertare_licitatii') IS NULL
