@@ -85,6 +85,60 @@ export function filtreazaTransporturi(lista, statusFilter, azi) {
 }
 
 // ============================================================
+// Căutarea din lista de transporturi (TKT-2026-0420): mașină, șofer, repere, dată.
+// Se aplică DUPĂ filtrul de status, pe lista deja încărcată pentru perioadă.
+// ============================================================
+
+// Fără diacritice (inclusiv ş/ţ cu sedilă) și fără majuscule.
+export const normalizeazaCautare = s => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+
+// Doar text / număr real; null, lipsă, obiecte = ignorate (nu ajunge „null” în text).
+const bucata = v => (typeof v === 'string' ? v : (typeof v === 'number' && Number.isFinite(v) ? String(v) : null))
+
+// Nr. de înmatriculare și în forma lipită („PH 12 ABC” → „PH12ABC”), ca să se găsească scris oricum.
+const campuriActiv = (a, campuri) => {
+  if (!a || typeof a !== 'object') return []
+  const r = campuri.map(c => a[c])
+  if (typeof a.nr_inmatriculare === 'string') r.push(a.nr_inmatriculare.replace(/[\s-]+/g, ''))
+  return r
+}
+
+// Data în ambele forme: 'AAAA-LL-ZZ' și 'ZZ.LL.AAAA', compusă din bucățile șirului (fără new Date, L17).
+const formeData = v => {
+  const z = zi(v)
+  if (!z) return []
+  const [y, m, d] = z.split('-')
+  return [z, `${d}.${m}.${y}`]
+}
+
+// Textul în care se caută pentru un transport (normalizat).
+export function textCautareTransport(t) {
+  if (!t || typeof t !== 'object') return ''
+  const parti = [
+    t.numar_transport,
+    ...campuriActiv(t.masina, ['nr_inmatriculare', 'cod_intern', 'marca', 'model']),
+    ...campuriActiv(t.remorca, ['nr_inmatriculare', 'cod_intern', 'marca', 'model']),
+    ...campuriActiv(t.activ_transportat, ['cod_intern', 'nr_inventar', 'marca', 'model', 'nr_inmatriculare', 'serie_sasiu']),
+    t.sofer?.name, t.sofer_employee?.name, t.sofer_extern_nume, t.solicitant?.name,
+    t.plecare_site?.name, t.destinatie_site?.name, t.plecare_locatie_text, t.destinatie_locatie_text,
+    t.continut_descriere, t.observatii,
+    ...formeData(t.data_transport),
+  ]
+  return normalizeazaCautare(parti.map(bucata).filter(Boolean).join(' \n '))
+}
+
+// Toate cuvintele căutate trebuie să apară (ȘI). Text gol = lista neschimbată; ordinea se păstrează.
+export function cautaTransporturi(lista, text) {
+  const l = lista || []
+  const cuvinte = typeof text === 'string' ? normalizeazaCautare(text).split(/\s+/).filter(Boolean) : []
+  if (!cuvinte.length) return l
+  return l.filter(t => {
+    const h = textCautareTransport(t)
+    return cuvinte.every(c => h.includes(c))
+  })
+}
+
+// ============================================================
 // Citirea completă a listei (r2, P1 / L23): același contract ca citesteArhivaCompleta
 // (src/lib/arhivaAlimentari.js) — numărare exactă pe prima pagină, keyset până la capăt,
 // numărare finală, reîncercare de la zero la orice abatere, altfel EROARE (nu listă parțială).
