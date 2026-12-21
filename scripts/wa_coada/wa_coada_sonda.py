@@ -18,14 +18,14 @@ JS_STARE = r"""() => ({
 
 
 def ascultatori_captura_tastatura(listeners):
-    """Din DOMDebugger.getEventListeners(window): cate ascultatoare de tastatura (keydown / keyup / keypress) de CAPTURA are window. Fail-closed: lista sau
-    o intrare fara `type` text / `useCapture` boolean = None (necitit). ACEEASI regula ca wa_coada_trimite.ascultatori_captura (paritate testata;
-    sonda e instalata separat, langa wa_send.py). Lansatorul cere exact 1 (poarta lui) la fiecare trimitere; sonda (fara poarta pusa) cere 0."""
+    """Din DOMDebugger.getEventListeners(window): {tip: cate ascultatoare de CAPTURA} pentru keydown / keyup / keypress. Fail-closed: lista sau o intrare
+    fara `type` text / `useCapture` boolean = None (necitit). ACEEASI regula ca wa_coada_trimite.ascultatori_captura (paritate testata; sonda e instalata
+    separat, langa wa_send.py). Lansatorul cere exact ascultatoarele portii lui la fiecare trimitere; sonda (fara poarta pusa) cere zero."""
     if not isinstance(listeners, list): return None
-    n = 0
+    n = {"keydown": 0, "keyup": 0, "keypress": 0}
     for x in listeners:
         if not isinstance(x, dict) or not isinstance(x.get("type"), str) or not isinstance(x.get("useCapture"), bool): return None
-        if x["type"] in ("keydown", "keyup", "keypress") and x["useCapture"]: n += 1
+        if x["type"] in n and x["useCapture"]: n[x["type"]] += 1
     return n
 
 
@@ -37,7 +37,8 @@ def clasifica(n_taburi, stare, captura=0):
     if stare.get("qr") is True: return "SONDA_QR", 1
     if stare.get("bara") is not True: return "SONDA_NEINCARCAT", 1
     if captura is None: return "SONDA_ASCULTATORI_NECITITI", 1
-    if captura > 0: return f"SONDA_POARTA_NESIGURA ({captura} ascultatori keydown de captura pe window)", 1
+    total = sum(captura.values()) if isinstance(captura, dict) else captura
+    if total > 0: return f"SONDA_POARTA_NESIGURA (ascultatori de tastatura in captura pe window: {captura})", 1
     return "SONDA_OK", 0
 
 

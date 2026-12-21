@@ -6,18 +6,19 @@
 #   1. poarta din proces (sincrona): ceasul citit INTAI, apoi fisierul OPRIT -> ABORT_COADA_OPRITA; peste --buget-s secunde de la CREAREA procesului
 #      (GetProcessTimes) -> ABORT_TERMEN_ABSOLUT;
 #   2. pas() original (etapa marcata atomic + anularea gardianului: un fir anulat se opreste aici, inainte de poarta);
-#   3. poarta din BROWSER (Jakarinos r5 / r6): in pagina conversatiei (variabila globala `page` a lui wa_send, din cadrul apelantului) un ascultator
-#      `keydown` in faza de captura pe window, ARMAT pana il scoate lansatorul dupa Enter-ul lui (sau pana la reincarcarea paginii): ORICE Enter fara
-#      modificatori dupa termenul T e blocat (preventDefault + stopImmediatePropagation: WhatsApp nu-l primeste), cele de dinainte trec; fiecare Enter e
-#      numarat. T = min(crearea + buget, ceasul citit la pasul 1 + --fereastra-enter-s). Browserul verifica T la procesarea tastei, deci nici o suspendare
+#   3. poarta din BROWSER (Jakarinos r5 - r8): in pagina conversatiei (variabila globala `page` a lui wa_send, din cadrul apelantului) un ascultator pe
+#      keydown, keypress SI keyup, in faza de captura pe window, ARMAT pana il scoate lansatorul dupa Enter-ul lui (sau pana la reincarcarea paginii):
+#      ORICE eveniment al tastei Enter fara modificatori dupa termenul T e oprit (preventDefault + stopImmediatePropagation: WhatsApp nu-l primeste, la
+#      oricare dintre cele trei ar trimite), cele de dinainte trec; keydown si keyup se numara. T = min(crearea + buget, ceasul citit la pasul 1 + --fereastra-enter-s). Browserul verifica T la procesarea tastei, deci nici o suspendare
 #      a procesului Python, nici o comanda ramasa in tranzit, nici un Enter al omului in tab (poarta nu se consuma) nu pot duce la un Enter dupa T:
 #      limita de 22:00 / expirare (crearea + buget < limita, verificat de executor) si "OPRIT opreste orice Enter mai tarziu de fereastra-enter-s" sunt
 #      impuse de browser. PRECONDITIE verificata la FIECARE trimitere, imediat dupa punerea portii (CDP DOMDebugger.getEventListeners pe window, doar
-#      citire): poarta e SINGURUL ascultator de tastatura in captura pe window (unul pus de WhatsApp inaintea ei ar rula primul); altfel / necitit ->
-#      ABORT_POARTA_BROWSER_NESIGURA (poarta scoasa, Enter neapasat). Instalarea esuata = ABORT_POARTA_BROWSER_NEINSTALATA (nimic trimis).
+#      citire): pe window, in captura, exista DOAR cele trei ascultatoare ale portii (keydown / keypress / keyup; unul pus de WhatsApp inaintea ei ar
+#      rula primul); altfel / necitit -> ABORT_POARTA_BROWSER_NESIGURA (poarta scoasa, Enter neapasat). Probat intr-un Edge real (test_wa_coada.py,
+#      TestBrowserReal): dupa T, nici document (captura / bubble), nici editorul, nici window bubble nu primesc nimic, iar editorul ramane neschimbat. Instalarea esuata = ABORT_POARTA_BROWSER_NEINSTALATA (nimic trimis).
 # Dupa page.keyboard.press("Enter") (metoda inlocuita doar pentru tasta "Enter" exacta; press se intoarce dupa procesarea tastei), lansatorul citeste
-# starea portii si o scoate: exact un Enter vazut si acela blocat -> ABORT_POARTA_BROWSER (nimic trimis); orice altceva (alt Enter in tab, stare necitita)
-# = ambiguu: wa_send continua (fara bifa -> SENT_PENDING -> incert; sigur).
+# starea portii si o scoate: exact o apasare vazuta si blocata INTREG (keydown si keyup) -> ABORT_POARTA_BROWSER (nimic trimis); orice altceva (alt Enter
+# in tab, keyup trecut, stare necitita) = ambiguu: wa_send continua (fara bifa -> SENT_PENDING -> incert; sigur).
 # Iesirile proprii = ca done() din wa_send: wa_lacat.final(rc), linia de cod, sys.exit(rc); lacatul tab-ului se elibereaza normal (atexit din wa_lacat).
 # Coduri proprii (toate INAINTE de Enter / cu Enter blocat): ABORT_TRIMITE_ARGUMENTE, ABORT_TRIMITE_FARA_LACAT, ABORT_TRIMITE_FARA_CREARE,
 # ABORT_COADA_OPRITA, ABORT_TERMEN_ABSOLUT, ABORT_POARTA_BROWSER_NEINSTALATA, ABORT_POARTA_BROWSER_NESIGURA, ABORT_POARTA_BROWSER. Restul iesirii este
@@ -32,36 +33,46 @@ FEREASTRA_ENTER_IMPLICITA = 10.0
 # Poarta din pagina (Jakarinos r6): ARMATA pana o scoate lansatorul (JS_SCOATE, dupa Enter-ul lui) sau pana la reincarcarea paginii; NU se consuma la
 # primul Enter. Fiecare Enter fara modificatori e numarat (n) si: Date.now() > T -> blocat (preventDefault + stopImmediatePropagation), altfel trece.
 # T in milisecunde epoca (Date.now()), acelasi ceas al masinii.
+# Jakarinos r8: poarta acopera TOATE evenimentele tastei (keydown, keypress, keyup): oricare dintre ele, cu Enter fara modificatori dupa T, e oprit
+# (preventDefault + stopImmediatePropagation) - nu conteaza la care eveniment trimite WhatsApp. keydown si keyup se numara separat (n / nu).
 JS_POARTA = r"""(a) => {
-  if (window.__waCoadaPoarta) window.removeEventListener('keydown', window.__waCoadaPoarta.f, true);
-  const g = {tok: a.tok, t: a.t, n: 0, ultim: null};
+  const tipuri = ['keydown', 'keypress', 'keyup'];
+  const vechi = window.__waCoadaPoarta;
+  if (vechi) for (const t of tipuri) window.removeEventListener(t, vechi.f, true);
+  const g = {tok: a.tok, t: a.t, n: 0, ultim: null, nu: 0, ultim_up: null};
   g.f = (e) => {
     if (e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
-    g.n++;
-    if (Date.now() > g.t) { e.preventDefault(); e.stopImmediatePropagation(); g.ultim = 'blocat'; } else { g.ultim = 'trecut'; }
+    const tarziu = Date.now() > g.t;
+    if (e.type === 'keydown') { g.n++; g.ultim = tarziu ? 'blocat' : 'trecut'; }
+    else if (e.type === 'keyup') { g.nu++; g.ultim_up = tarziu ? 'blocat' : 'trecut'; }
+    if (tarziu) { e.preventDefault(); e.stopImmediatePropagation(); }
   };
   window.__waCoadaPoarta = g;
-  window.addEventListener('keydown', g.f, true);
+  for (const t of tipuri) window.addEventListener(t, g.f, true);
   return a.tok;
 }"""
-JS_STARE = r"""(tok) => { const g = window.__waCoadaPoarta; return (g && g.tok === tok) ? {n: g.n, ultim: g.ultim} : null; }"""
+JS_STARE = r"""(tok) => { const g = window.__waCoadaPoarta;
+  return (g && g.tok === tok) ? {n: g.n, ultim: g.ultim, nu: g.nu, ultim_up: g.ultim_up} : null; }"""
 JS_SCOATE = r"""(tok) => { const g = window.__waCoadaPoarta;
-  if (g && g.tok === tok) { window.removeEventListener('keydown', g.f, true); window.__waCoadaPoarta = null; return true; } return false; }"""
+  if (g && g.tok === tok) { for (const t of ['keydown', 'keypress', 'keyup']) window.removeEventListener(t, g.f, true); window.__waCoadaPoarta = null; return true; }
+  return false; }"""
 
 
 TIPURI_TASTATURA = ("keydown", "keyup", "keypress")
 
 
 def ascultatori_captura(listeners):
-    """Din DOMDebugger.getEventListeners(window): cate ascultatoare de tastatura (keydown / keyup / keypress) in faza de CAPTURA are window. Fail-closed:
-    lista sau o intrare fara `type` text / `useCapture` boolean = None (necitit). Aceeasi regula ca wa_coada_sonda.ascultatori_captura_tastatura
-    (paritate testata)."""
+    """Din DOMDebugger.getEventListeners(window): {tip: cate ascultatoare in faza de CAPTURA} pentru keydown / keyup / keypress. Fail-closed: lista sau o
+    intrare fara `type` text / `useCapture` boolean = None (necitit). Aceeasi regula ca wa_coada_sonda.ascultatori_captura_tastatura (paritate testata)."""
     if not isinstance(listeners, list): return None
-    n = 0
+    n = {t: 0 for t in TIPURI_TASTATURA}
     for x in listeners:
         if not isinstance(x, dict) or not isinstance(x.get("type"), str) or not isinstance(x.get("useCapture"), bool): return None
-        if x["type"] in TIPURI_TASTATURA and x["useCapture"]: n += 1
+        if x["type"] in n and x["useCapture"]: n[x["type"]] += 1
     return n
+
+
+DOAR_POARTA = {"keydown": 1, "keyup": 1, "keypress": 1}      # precondita: pe window, in captura, DOAR cele 3 ascultatoare ale portii
 
 
 def captura_pe_window(page):
@@ -149,11 +160,11 @@ def main(argv=None):
             # INAINTEA ei ar rula primul (si ar putea trimite inaintea blocarii); unul pus DUPA aceasta citire ruleaza dupa poarta (blocat de
             # stopImmediatePropagation). Citire esuata / alt numar decat 1 = refuz, poarta scoasa, Enter neapasat.
             n_captura = captura_pe_window(page)
-            if n_captura != 1:
+            if n_captura != DOAR_POARTA:
                 try: page.evaluate(JS_SCOATE, tok)
                 except Exception: pass
-                iesi(f"ABORT_POARTA_BROWSER_NESIGURA ({'ascultatori necititi' if n_captura is None else str(n_captura) + ' ascultatori de captura'} "
-                     f"pe window; Enter NU s-a apasat, nimic trimis)")
+                iesi(f"ABORT_POARTA_BROWSER_NESIGURA (ascultatori de tastatura in captura pe window: "
+                     f"{'necititi' if n_captura is None else n_captura}; Enter NU s-a apasat, nimic trimis)")
             kb = page.keyboard
             apasa = kb.press
 
@@ -164,9 +175,11 @@ def main(argv=None):
                     except Exception: st = None
                     try: page.evaluate(JS_SCOATE, tok)
                     except Exception: pass
-                    # dovada de blocare DOAR daca poarta a vazut exact un Enter (al nostru: press se intoarce dupa procesarea tastei) si l-a blocat;
-                    # alt Enter in tab (n != 1) sau stare necitita = ambiguu: wa_send continua (fara bifa -> incert), nimic nu se repeta
-                    if isinstance(st, dict) and st.get("n") == 1 and st.get("ultim") == "blocat":
+                    # dovada de blocare DOAR daca poarta a vazut exact o apasare (al nostru: press se intoarce dupa procesarea lui keyup) si a blocat-o
+                    # INTREAGA: keydown SI keyup (keypress e anulat de keydown blocat). Alt Enter in tab, keyup netrecut prin poarta sau stare necitita =
+                    # ambiguu: wa_send continua (fara bifa -> incert), nimic nu se repeta
+                    if (isinstance(st, dict) and st.get("n") == 1 and st.get("ultim") == "blocat" and st.get("nu") == 1
+                            and st.get("ultim_up") == "blocat"):
                         iesi("ABORT_POARTA_BROWSER (Enter blocat in browser: dupa termen sau dupa OPRIT; nimic trimis)")
                 return rez
 

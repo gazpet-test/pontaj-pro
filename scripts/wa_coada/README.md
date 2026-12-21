@@ -15,8 +15,8 @@ Nimic de aici nu modifică `wa_send.py`, `wa_citeste.py` sau `wa_lacat.py`: exec
 | `wa_coada_sonda.py` | sonda tab-ului WhatsApp pentru verificarea de la 07:30 (fără trimitere, fără navigare, fără clic); se instalează lângă `wa_send.py` |
 | `wa_coada_config.exemplu.json` | forma configurării; copia reală stă DOAR pe server (numărul owner-ului nu intră în repo) |
 | `dezinstaleaza.ps1` | oprirea și dezinstalarea (OPRIT, task dezactivat / șters, arhiva cozii) |
-| `test_wa_coada.py` | 71 de teste, fără WhatsApp / Edge / rețea: unelte false (ieșirea `wa_citeste` în forma reală) + conversație simulată + număr fals |
-| `mutanti_wa_coada.py` | 60 de mutanți (fiecare gardă scoasă pe rând trebuie să pice suita) |
+| `test_wa_coada.py` | 75 de teste, fără WhatsApp / rețea (3 într-un Edge local headless, pe o pagină HTML proprie): unelte false (ieșirea `wa_citeste` în forma reală) + conversație simulată + număr fals |
+| `mutanti_wa_coada.py` | 62 de mutanți (fiecare gardă scoasă pe rând trebuie să pice suita) |
 
 Teste (doar Windows: procese, `msvcrt`): `python -X utf8 scripts/wa_coada/test_wa_coada.py` și `python -X utf8 scripts/wa_coada/mutanti_wa_coada.py`.
 
@@ -78,13 +78,15 @@ python -I -X utf8 wa_coada.py listeaza --dosar <dosar cu coada.sqlite>          
    (lacătul tab-ului îl ia `wa_send`; `.wa_manual` = pauză), pornit prin `wa_coada_trimite.py`: acesta înlocuiește în memorie `wa_lacat.pas`, pe care
    `wa_send` îl cheamă imediat înainte de `page.keyboard.press("Enter")`. La etapa `enter`: (1) citește ceasul, apoi verifică `OPRIT`
    (→ `ABORT_COADA_OPRITA`) și timpul de la crearea procesului față de buget = termenul (→ `ABORT_TERMEN_ABSOLUT`); (2) cheamă `pas` original (un fir
-   anulat de gardian se oprește aici); (3) pune în pagina conversației o **poartă din browser**: un ascultător `keydown` în captură pe `window`, ARMAT
-   până îl scoate lansatorul după Enter-ul lui, care blochează ORICE Enter simplu după T = min(crearea + buget, ceasul de la (1) + 10 s) și le numără —
-   browserul decide la procesarea tastei, deci nici o suspendare a procesului, nici o comandă rămasă în tranzit, nici un Enter al omului în tab (poarta
-   nu se consumă) nu pot duce la un Enter după T. După Enter: exact un Enter văzut și acela blocat → `ABORT_POARTA_BROWSER` (nimic trimis); altfel
-   ambiguu → `wa_send` continuă (fără bifă → incert). Poarta nepusă → `ABORT_POARTA_BROWSER_NEINSTALATA`. **Precondiție la fiecare trimitere**, imediat
-   după punerea porții: prin CDP (doar citire, `DOMDebugger.getEventListeners` pe `window`) poarta trebuie să fie SINGURUL ascultător de tastatură
-   (`keydown` / `keyup` / `keypress`) în captură pe `window` — unul pus de WhatsApp înaintea ei ar rula primul; unul pus după citire rulează după poartă
+   anulat de gardian se oprește aici); (3) pune în pagina conversației o **poartă din browser**: un ascultător pe `keydown`, `keypress` și `keyup`, în
+   captură pe `window`, ARMAT până îl scoate lansatorul după Enter-ul lui, care oprește ORICE eveniment al tastei Enter simple după T = min(crearea +
+   buget, ceasul de la (1) + 10 s) și le numără — browserul decide la procesarea tastei, deci nici o suspendare a procesului, nici o comandă rămasă în
+   tranzit, nici un Enter al omului în tab (poarta nu se consumă) nu pot duce la un Enter după T, oricare ar fi evenimentul la care trimite WhatsApp.
+   După Enter: exact o apăsare văzută și blocată întreg (keydown și keyup) → `ABORT_POARTA_BROWSER` (nimic trimis); altfel ambiguu → `wa_send`
+   continuă (fără bifă → incert). Probat într-un **Edge real** (headless, pagină HTML proprie, fără rețea): după T nici `document`, nici editorul, nici
+   `window` nu primesc evenimentele, editorul rămâne neschimbat; citirea CDP a ascultătorilor e cea reală. Poarta nepusă → `ABORT_POARTA_BROWSER_NEINSTALATA`. **Precondiție la fiecare trimitere**, imediat
+   după punerea porții: prin CDP (doar citire, `DOMDebugger.getEventListeners` pe `window`) pe `window`, în captură, trebuie să existe DOAR cele trei
+   ascultătoare ale porții (`keydown` / `keyup` / `keypress`) — unul pus de WhatsApp înaintea ei ar rula primul; unul pus după citire rulează după poartă
    (oprit de ea). Altfel / necitit (inclusiv o intrare fără `useCapture`) → `ABORT_POARTA_BROWSER_NESIGURA`, poarta scoasă, Enter neapăsat (încercarea
    contează; trecerea se oprește). Sonda de la 07:30 verifică aceeași condiție (zero, fără poartă) ca să afli dimineața. Fișierele `wa_send.py` /
    `wa_lacat.py` rămân neschimbate. Rezultatul (ultima linie + codul de ieșire):
@@ -170,8 +172,8 @@ Oprire de urgență: fișierul `OPRIT` în `dosar_coada`. Dezinstalarea: `dezins
   incert și owner-ul e anunțat (Jakarinos r1: absența din fereastra randată de WhatsApp Web nu e o dovadă). Pornită: două citiri absente, pe treceri
   diferite, apoi cel mult o retrimitere marcată `(retrimis)` — poate dubla mesajul dacă WhatsApp Web a arătat conversația incomplet.
 - La reconcilierea după moartea executorului, codul de ieșire al uneltei nu se mai știe: decide doar ultima linie din `.out` (lista albă de coduri).
-- `OPRIT` oprește tot ce ar urma; un Enter deja în ultimele 10 s (fereastra porții) poate pleca. Poarta din browser a fost probată pe un model DOM
-  (JavaScript-ul ei exact, în Node) și cu un browser fals, NU pe WhatsApp Web real: proba uscată de la instalare o exercită (`--dry-run` nu apasă
+- `OPRIT` oprește tot ce ar urma; un Enter deja în ultimele 10 s (fereastra porții) poate pleca. Poarta din browser a fost probată într-un Edge real pe o
+  pagină proprie, pe un model DOM (Node) și cu un browser fals, NU pe WhatsApp Web real: proba uscată de la instalare o exercită (`--dry-run` nu apasă
   Enter; o probă cu Enter real către owner = decizia coordonatoarei). Dacă procesul moare între punerea porții și scoaterea ei, poarta rămâne în tab
   până la reîncărcarea paginii și blochează Enter-ul simplu după T (lacătul tab-ului rămâne și el al procesului mort → paznicul anunță omul, care
   reîncarcă tab-ul; sonda o vede ca `SONDA_POARTA_NESIGURA`).

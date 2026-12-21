@@ -43,18 +43,21 @@ def _conv():
         f.write(json.dumps({"la": os.environ["WA_COADA_ACUM"], "exp": "Asistent Test", "text": msg.strip()}) + "\n")
 class _Pagina:                                                            # `page` global, ca in wa_send.py (lansatorul il ia din cadrul apelantului)
     def __init__(self, esec): self.poarta = None; self.esec = esec; self.keyboard = _Kb(self)
-    def tasta_enter(self):                                                # browserul fals: poarta ARMATA decide la fiecare Enter; ce trece trimite caseta
+    def tasta_enter(self):                                                # browserul fals: keydown + keyup; poarta ARMATA decide; ce trece trimite caseta
         g = self.poarta
         if g is not None:
-            g["n"] += 1
-            if time.time() * 1000 > g["t"]: g["ultim"] = "blocat"; return
-            g["ultim"] = "trecut"
+            tarziu = time.time() * 1000 > g["t"]
+            g["n"] += 1; g["nu"] += 1; g["ultim"] = g["ultim_up"] = "blocat" if tarziu else "trecut"
+            if pas.get("keyup_trece"): g["ultim_up"] = "trecut"                # keydown inainte de T, keyup dupa (sau invers): fara dovada completa
+            if tarziu: return
         _conv()
     def evaluate(self, js, arg=None):
         if js == L.JS_POARTA:
             if self.esec: raise RuntimeError("pagina inchisa")
-            self.poarta = {"t": arg["t"], "tok": arg["tok"], "n": 0, "ultim": None}; return arg["tok"]
-        if js == L.JS_STARE: return {"n": self.poarta["n"], "ultim": self.poarta["ultim"]} if self.poarta and self.poarta["tok"] == arg else None
+            self.poarta = {"t": arg["t"], "tok": arg["tok"], "n": 0, "ultim": None, "nu": 0, "ultim_up": None}; return arg["tok"]
+        if js == L.JS_STARE:
+            g = self.poarta
+            return {k: g[k] for k in ("n", "ultim", "nu", "ultim_up")} if g and g["tok"] == arg else None
         if js == L.JS_SCOATE:
             if self.poarta and self.poarta["tok"] == arg: self.poarta = None; return True
             return False
@@ -70,7 +73,7 @@ class _Cdp:                                                               # CDP 
         if metoda == "Runtime.evaluate": return {"result": {"objectId": "window-1"}}
         if metoda == "DOMDebugger.getEventListeners":
             l = [dict(x) for x in pas.get("ascultatori_wa", [])]
-            if self.pg.poarta is not None: l.append({"type": "keydown", "useCapture": True})
+            if self.pg.poarta is not None: l += [{"type": t, "useCapture": True} for t in ("keydown", "keypress", "keyup")]
             return {"listeners": l}
         return {}
     def detach(self): pass
@@ -638,13 +641,22 @@ class TestExecutor(Baza):
         p = self.trimite_direct(30)
         self.assertEqual(W.ultima_linie(p.stdout.decode()), "SENT_OK"); self.assertTrue(os.path.exists(conv))
 
+    def test_dovada_de_blocare_cere_si_keyup_blocat(self):
+        """Jakarinos r8: ABORT_POARTA_BROWSER (netrimitere dovedita) doar cu apasarea INTREAGA blocata (keydown SI keyup); keyup trecut = ambiguu."""
+        self.scenariu("send", [{"cod": "SENT_PENDING (fara bifa)", "rc": 1, "enter": True, "dormi_dupa_poarta": 1.6, "keyup_trece": True}])
+        p = self.trimite_direct(30, fereastra=1)
+        self.assertEqual(W.ultima_linie(p.stdout.decode()), "SENT_PENDING (fara bifa)")
+        self.assertEqual(W.clasifica_trimitere("SENT_PENDING (fara bifa)", 1, False)[0], "incert")
+
     def test_paritate_ascultatori_lansator_sonda(self):
         import wa_coada_trimite as L
         cazuri = [None, [], ["x"], [{"type": "keydown", "useCapture": True}], [{"type": "keyup", "useCapture": True}, {"type": "keypress", "useCapture": True}],
                   [{"type": "keydown"}], [{"type": "keydown", "useCapture": "true"}], [{"type": 1, "useCapture": True}],
                   [{"type": "click", "useCapture": True}, {"type": "keydown", "useCapture": False}]]
         for c in cazuri: self.assertEqual(L.ascultatori_captura(c), S.ascultatori_captura_tastatura(c), c)
-        self.assertEqual([L.ascultatori_captura(c) for c in cazuri], [None, 0, None, 1, 2, None, None, None, 0])
+        z = {"keydown": 0, "keyup": 0, "keypress": 0}
+        self.assertEqual([L.ascultatori_captura(c) for c in cazuri],
+                         [None, z, None, {**z, "keydown": 1}, {**z, "keyup": 1, "keypress": 1}, None, None, None, z])
 
     def test_poarta_nu_se_consuma_la_enterul_omului(self):
         """Jakarinos r6 P0: un Enter al omului in tab NU consuma poarta. Inainte de T trece (si trimite caseta: in realitate mesajul nostru), iar
@@ -678,9 +690,10 @@ class TestExecutor(Baza):
               f"const poarta = ({L.JS_POARTA});\nconst stare = ({L.JS_STARE});\nconst scoate = ({L.JS_SCOATE});\n"
               "const rez = [];\n"
               "let primit = 0; const wa = () => { primit++; };\n"
-              "function tasta(shift) { const e = {type: 'keydown', key: 'Enter', shiftKey: !!shift, ctrlKey: false, altKey: false, metaKey: false,\n"
+              "function ev(type, shift) { const e = {type, key: 'Enter', shiftKey: !!shift, ctrlKey: false, altKey: false, metaKey: false,\n"
               "  defaultPrevented: false, oprit: false, preventDefault() { this.defaultPrevented = true; }, stopImmediatePropagation() { this.oprit = true; }};\n"
               "  window.dispatchEvent(e); if (!e.oprit) wa(e); return e.defaultPrevented; }\n"
+              "function tasta(shift) { return [ev('keydown', shift), ev('keyup', shift)]; }\n"
               "poarta({t: Date.now() + 60000, tok: 'a'});\n"
               "rez.push(['inainte', tasta(false), primit, stare('a')]);\n"
               "rez.push(['inainte_2', tasta(false), primit, stare('a')]);\n"            # NU se consuma: al doilea Enter e tot numarat
@@ -696,21 +709,24 @@ class TestExecutor(Baza):
         f = os.path.join(self.d, "poarta.cjs"); scrie_b(f, js.encode("utf-8"))
         p = subprocess.run(["node", f], capture_output=True, timeout=60)
         self.assertEqual(p.returncode, 0, p.stderr)
+        s = lambda n, u: {"n": n, "ultim": u, "nu": n, "ultim_up": u}
         self.assertEqual(json.loads(p.stdout), [
-            ["inainte", False, 1, {"n": 1, "ultim": "trecut"}], ["inainte_2", False, 2, {"n": 2, "ultim": "trecut"}],
-            ["scoate_alt_tok", False, {"n": 2, "ultim": "trecut"}], ["vechi", None],
-            ["shift", False, 3, {"n": 0, "ultim": None}], ["dupa", True, 3, {"n": 1, "ultim": "blocat"}], ["dupa_2", True, 3, {"n": 2, "ultim": "blocat"}],
-            ["scoate", True, None], ["fara_poarta", False, 4]])
+            ["inainte", [False, False], 2, s(1, "trecut")], ["inainte_2", [False, False], 4, s(2, "trecut")],
+            ["scoate_alt_tok", False, s(2, "trecut")], ["vechi", None],
+            ["shift", [False, False], 6, s(0, None)], ["dupa", [True, True], 6, s(1, "blocat")], ["dupa_2", [True, True], 6, s(2, "blocat")],
+            ["scoate", True, None], ["fara_poarta", [False, False], 8]])
 
     def test_sonda_ascultatori_captura(self):
         self.assertEqual(S.ascultatori_captura_tastatura([{"type": "keydown", "useCapture": True}, {"type": "keydown", "useCapture": False},
-                                                          {"type": "click", "useCapture": True}, {"type": "keypress", "useCapture": True}]), 2)
+                                                          {"type": "click", "useCapture": True}, {"type": "keypress", "useCapture": True}]),
+                         {"keydown": 1, "keyup": 0, "keypress": 1})
         self.assertIsNone(S.ascultatori_captura_tastatura([{"type": "keydown"}]))      # fara useCapture = necitit (fail-closed)
         self.assertIsNone(S.ascultatori_captura_tastatura(None)); self.assertIsNone(S.ascultatori_captura_tastatura(["x"]))
-        ok = {"bara": True, "qr": False}
-        self.assertEqual(S.clasifica(1, ok, 0), ("SONDA_OK", 0))
-        self.assertTrue(S.clasifica(1, ok, 1)[0].startswith("SONDA_POARTA_NESIGURA")); self.assertEqual(S.clasifica(1, ok, None)[0], "SONDA_ASCULTATORI_NECITITI")
-        self.assertEqual(W.clasifica_sonda(S.clasifica(1, ok, 2)[0], 1), "problema")
+        ok = {"bara": True, "qr": False}; z = {"keydown": 0, "keyup": 0, "keypress": 0}
+        self.assertEqual(S.clasifica(1, ok, z), ("SONDA_OK", 0))
+        self.assertTrue(S.clasifica(1, ok, {**z, "keyup": 1})[0].startswith("SONDA_POARTA_NESIGURA"))
+        self.assertEqual(S.clasifica(1, ok, None)[0], "SONDA_ASCULTATORI_NECITITI")
+        self.assertEqual(W.clasifica_sonda(S.clasifica(1, ok, {**z, "keydown": 2})[0], 1), "problema")
 
     def test_lansator_verificare_sincrona_la_enter(self):
         """Jakarinos r4: verificarea SINCRONA chiar inainte de Enter (wa_lacat.pas("enter") inlocuit in memorie, wa_send.py neschimbat):
@@ -1083,6 +1099,79 @@ class TestVerificariPaznic(Baza):
         self.config(lacat_tab=lac, lacat_max_minute=20)
         self.ruleaza("2026-12-21 08:10"); self.assertEqual(self.mailuri(), [])
         self.ruleaza("2026-12-21 08:30"); self.assertEqual(self.mailuri(), ["2026-12-21_lacat_tab.json"])   # tinut prea mult
+
+
+# ------------------------------------------------------------------------------------------------------------------------------- browser real (Edge local)
+PAGINA_PROBA = """<!doctype html><html><body><div id="ed" contenteditable="true">#M2112 text</div><script>
+window.rec = [];
+for (const t of ['keydown', 'keypress', 'keyup']) {
+  document.addEventListener(t, () => rec.push('doc-cap-' + t), true);
+  document.addEventListener(t, () => rec.push('doc-' + t));
+  document.getElementById('ed').addEventListener(t, () => rec.push('ed-' + t));
+  window.addEventListener(t, () => rec.push('win-' + t));
+}
+</script></body></html>"""
+
+
+class TestBrowserReal(unittest.TestCase):
+    """Jakarinos r8: poarta din lansator (JS_POARTA / JS_STARE / JS_SCOATE + citirea CDP a ascultatorilor) intr-un Microsoft Edge REAL, headless, local,
+    pe o pagina HTML proprie (fara retea, fara WhatsApp): ascultatori pe document (captura + bubble), pe editor si pe window (bubble); apasarea =
+    page.keyboard.press("Enter") real (CDP Input.dispatchKeyEvent: keydown, keypress, keyup)."""
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            from playwright.sync_api import sync_playwright
+            cls.pw = sync_playwright().start()
+        except Exception as e:
+            raise unittest.SkipTest(f"playwright indisponibil: {type(e).__name__}")
+        try: cls.br = cls.pw.chromium.launch(channel="msedge", headless=True)
+        except Exception:
+            try: cls.br = cls.pw.chromium.launch(headless=True)
+            except Exception as e: cls.pw.stop(); raise unittest.SkipTest(f"niciun browser local: {type(e).__name__}")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.br.close(); cls.pw.stop()
+
+    def setUp(self):
+        import wa_coada_trimite as L
+        self.L = L
+        self.page = self.br.new_page(); self.addCleanup(self.page.close)
+        self.page.set_content(PAGINA_PROBA)
+        self.page.focus("#ed")
+
+    def apasa(self, t_ms, tok):
+        p, L = self.page, self.L
+        self.assertEqual(p.evaluate(L.JS_POARTA, {"t": t_ms, "tok": tok}), tok)
+        p.evaluate("() => { window.rec = []; }")
+        p.keyboard.press("Enter")
+        return p.evaluate("() => window.rec"), p.evaluate(L.JS_STARE, tok), p.evaluate("() => document.getElementById('ed').innerText")
+
+    def test_dupa_termen_nimic_nu_trece(self):
+        rec, st, text = self.apasa(int(time.time() * 1000) - 1000, "b")
+        self.assertEqual(rec, [])                                                  # nici document (captura / bubble), nici editorul, nici window bubble
+        self.assertEqual(st, {"n": 1, "ultim": "blocat", "nu": 1, "ultim_up": "blocat"})
+        self.assertEqual(text.strip(), "#M2112 text")                              # niciun rand nou in editor (actiunea implicita anulata)
+
+    def test_inainte_de_termen_totul_trece(self):
+        rec, st, text = self.apasa(int(time.time() * 1000) + 60000, "a")
+        for t in ("keydown", "keyup"):
+            for unde in ("doc-cap-", "ed-", "doc-", "win-"): self.assertIn(unde + t, rec)
+        self.assertEqual(st, {"n": 1, "ultim": "trecut", "nu": 1, "ultim_up": "trecut"})
+
+    def test_cdp_ascultatori_si_scoaterea(self):
+        p, L = self.page, self.L
+        z = {"keydown": 0, "keyup": 0, "keypress": 0}
+        self.assertEqual(L.captura_pe_window(p), z)                               # pagina: pe window doar ascultatori bubble
+        p.evaluate(L.JS_POARTA, {"t": int(time.time() * 1000) + 60000, "tok": "c"})
+        self.assertEqual(L.captura_pe_window(p), L.DOAR_POARTA)                    # precondita indeplinita: doar poarta
+        p.evaluate("() => window.addEventListener('keyup', () => {}, true)")       # "WhatsApp" pune un keyup de captura pe window
+        self.assertEqual(L.captura_pe_window(p), {**L.DOAR_POARTA, "keyup": 2})   # -> precondita picata (refuz in lansator)
+        self.assertTrue(p.evaluate(L.JS_SCOATE, "c")); self.assertIsNone(p.evaluate(L.JS_STARE, "c"))
+        self.assertEqual(L.captura_pe_window(p), {**z, "keyup": 1})
+        import wa_coada_sonda as S2
+        self.assertTrue(S2.clasifica(1, {"bara": True, "qr": False}, L.captura_pe_window(p))[0].startswith("SONDA_POARTA_NESIGURA"))
 
 
 # ------------------------------------------------------------------------------------------------------------------------------- reguli comune
