@@ -83,8 +83,12 @@ portile F1 / F1c, inlocuite de poarta ERP):
    de revizuit la fiecare poarta noua.
 9. Daca pe productie `track_counts` nu e `on`, un rol are drept explicit pe el, rolul de livrare poate deveni superuser sau o
    functie il seteaza, ORICE livrare e refuzata (`PORTI_FARA_CONTOARE`; se vede pe clona inainte de aplicare; clona are rolul
-   `postgres` NOSUPERUSER, ca productia). Testele vechi ale runnerului care livreaza ca superuser pe un cluster cu triggere
-   amanabile proprii (ex. `scripts/test_livrare_plafon.sh`, WSL) primesc acum acest refuz si trebuie aduse la un rol fara superuser.
+   `postgres` NOSUPERUSER, ca productia).
+11. Regresiile vechi ale runnerului pe PostgreSQL real (`scripts/test_livrare_plafon.sh`, WSL; livreaza deja ca `postgres`
+    NOSUPERUSER) au cazuri care SCRIU in tabele cu triggere amanabile proprii si asteapta alt rezultat: 8d (`a_pre`: controlul
+    asteapta 0, forma livrata asteapta `PLAFON_DEPASIT`), 8f (`ra_*` / `rb_*`: controlul r4c asteapta 0, forma livrata asteapta
+    `PLAFON_AMANABIL`), 8i (`h_pre`: asteapta 0). Cu garda portilor, toate primesc intai `PORTI_REAMANARE` (refuz, nimic comis).
+    De adaptat la contractul actual si rerulat in WSL (restanta L25 din review, neblocanta); fara rulare locala aici.
 10. Codul PREEXISTENT, proprietate a unui superuser, care schimba `track_counts` din corp (nu din configuratie) nu e acoperit:
     e cod privilegiat, in afara a ce poate face o migrare livrata fara superuser (aceeasi limita de incredere ca a runnerului).
 
