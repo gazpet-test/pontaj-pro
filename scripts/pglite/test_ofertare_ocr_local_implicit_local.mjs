@@ -99,7 +99,9 @@ INSERT INTO public.ofertare_documente_atribuire (id, licitatie_id, fisier_path, 
   (805, ${LIC1}, '${LIC1}/atribuire/esec.pdf', 'esec.pdf', 'alta'),
   (806, ${LIC1}, '${LIC1}/atribuire/anulat.pdf', 'anulat.pdf', 'alta'),
   (807, ${LIC3}, '${LIC3}/atribuire/poarta.pdf', 'poarta.pdf', 'alta'),
-  (808, ${LIC1}, '${LIC1}/atribuire/termen.pdf', 'termen.pdf', 'alta');`
+  (808, ${LIC1}, '${LIC1}/atribuire/termen.pdf', 'termen.pdf', 'alta');
+INSERT INTO public.ofertare_documente_atribuire (id, licitatie_id, fisier_path, nume_original, tip, pagina_offset) VALUES
+  (809, ${LIC1}, '${LIC1}/atribuire/caiet — p2_pag11-13.pdf', 'caiet — p2_pag11-13.pdf', 'cs_volum', 10);`
 
 async function bazaNoua() {
   const db = await PGlite.create()
@@ -510,6 +512,14 @@ if (ruleaza('t1')) {
   }
   r = await srv(db, RPC.preia('srv-ai'))
   ok(r.ok && r.v.cerere === null, 'dupa 5 preluari cererea nu se mai ia (ramane pentru om)')
+  // bucata unui PDF spart (pagina_offset 10, 3 pagini): numerotarea originalului 11..13, ca pe drumul NAS
+  const c809 = await cerereVie(db, 809, SHA_A, 3)
+  ok(c809.preia.cerere.pagina_offset === 10, `preluarea intoarce pagina_offset: ${c809.preia.cerere.pagina_offset}`)
+  r = await srv(db, RPC.text(c809.cerere, c809.token, '⟦PAGINA 11⟧\na\n\n⟦PAGINA 12⟧\n\n⟦PAGINA 13⟧\nc', [2], 'ocr-local-lighton-mineru', null))
+  ok(!r.ok && r.code === '22023', 'bucata: pagina necitita 2 (numerotarea bucatii) refuzata')
+  r = await srv(db, RPC.text(c809.cerere, c809.token, '⟦PAGINA 11⟧\na\n\n⟦PAGINA 12⟧\n\n⟦PAGINA 13⟧\nc', [12], 'ocr-local-lighton-mineru', null))
+  ok(r.ok && r.v.status === 'partial' && JSON.stringify((await db.query(`SELECT pagini_necitite FROM public.ofertare_documente_atribuire WHERE id = 809`)).rows[0].pagini_necitite) === '[12]',
+    'bucata: pagina necitita 12 (numerotarea originalului) acceptata')
   // drepturile finale: anon nu are nimic, authenticated doar cele 3 ale ecranului
   const anonExec = await val(db, `SELECT count(*)::int FROM pg_proc p WHERE p.proname LIKE 'fn\\_ofertare\\_ocrl\\_%' AND has_function_privilege('anon', p.oid, 'EXECUTE')`)
   const authExec = await val(db, `SELECT string_agg(p.proname, ',' ORDER BY p.proname) FROM pg_proc p WHERE p.proname LIKE 'fn\\_ofertare\\_ocrl\\_%' AND has_function_privilege('authenticated', p.oid, 'EXECUTE')`)

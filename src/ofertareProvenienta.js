@@ -34,7 +34,11 @@ export function etichetaProvenienta(p) {
     return p.are_text === false ? null : { text: 'fără proveniență', icon: '⚠', nivel: 'info',
       titlu: 'Textul documentului nu are proveniență înregistrată (citit înainte de TKT-0329 B sau scrierea provenienței a eșuat). ' + NU_SURSA }
   }
-  const o = ORIGINI[p.origine] || { text: `origine necunoscută: ${p.origine}`, icon: '⚠', nivel: 'atentie' }
+  const o0 = ORIGINI[p.origine] || { text: `origine necunoscută: ${p.origine}`, icon: '⚠', nivel: 'atentie' }
+  // 20270310a (OCR local implicit): producătorul „ocr-local-…-claude” = două citiri locale + diferențele dintre ele verificate automat.
+  // Rămâne „neverificat” (portocaliu): verificarea automată NU e confirmarea omului pe cifre.
+  const verificatAutomat = p.origine === 'ocr_local_neverificat' && /^ocr-local-[a-z0-9-]*-claude$/.test(String(p.producator || ''))
+  const o = verificatAutomat ? { ...o0, text: 'OCR local, diferențe verificate automat — neverificat de om' } : o0
   const cand = p.constatat_la ? new Date(p.constatat_la).toLocaleString('ro-RO') : ''
   if (p.curent !== true) {
     return { text: 'proveniență veche — textul s-a schimbat după', icon: '⚠', nivel: 'atentie',
@@ -43,6 +47,7 @@ export function etichetaProvenienta(p) {
   }
   const titlu = [`Proveniența textului: ${o.text}`, p.producator ? `producător ${p.producator}` : '',
     p.completitudine ? `text ${p.completitudine}` : '', cand ? `din ${cand}` : '',
+    verificatAutomat ? 'citit local de doi cititori; diferențele dintre citiri au fost verificate automat pe imagine' : '',
     p.origine === 'ocr_local_neverificat' ? 'produs de OCR local, NEverificat la producere: devine sursă pentru extragerea cantităților ' +
       'doar după confirmarea omului pe acest text (decizia „text confirmat”)'
       : o.nivel === 'atentie' ? 'origine necunoscută pentru această versiune a aplicației: nu presupune că textul e verificat' : '']

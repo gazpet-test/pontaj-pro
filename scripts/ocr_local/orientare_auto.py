@@ -13,7 +13,7 @@ rândurilor (testată și calibrată fără numpy); PIL doar pentru profil, nump
 import collections
 
 VERSIUNE = 'orientare-auto-v1'
-PRAG_ASIMETRIE = 1.35     # raportul deasupra / dedesubt (sau inversul) de la care pagina se decide (calibrare: PIPELINE §2.10)
+PRAG_ASIMETRIE = 1.35     # raportul deasupra / dedesubt (sau inversul) de la care pagina se decide (sub prag = nerezolvat -> om; cazurile in test_orientare_auto.py)
 MIN_RANDURI = 8           # rânduri de text măsurate pe pagină; sub atât = nedecis
 MIN_CARACTERE_NATIVE = 200
 DOMINANTA_NATIVA = 0.8    # direcția nativă majoritară: cel puțin 80% din caractere

@@ -89,6 +89,8 @@ function mediu(docs: any[], fisiere: Record<string, Uint8Array | { mare: number 
   }
   const rpc = (nume: string, a: any) => {
     if (nume === 'ofertare_doc_de_citit') return Promise.resolve({ data: true, error: null })
+    // 20270310a: aici migrarea NU e aplicată (funcția lipsește) → drumul de azi; drumul nou e în ingest_ocrl_test.ts
+    if (nume === 'fn_ofertare_ocrl_cere') return Promise.resolve({ data: null, error: { code: 'PGRST202', message: 'Could not find the function' }, status: 404 })
     if (nume === 'fn_ofertare_eligibilitate') {
       g.poarta++
       if (opt.elig === 'eroare_rpc') return Promise.resolve({ data: null, error: { message: 'function does not exist' } })

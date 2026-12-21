@@ -1,0 +1,408 @@
+"""Pasul erp-local (Faza 2 OCR local implicit, erp_local.py). Offline: edge-ul ofertare-ocrl, coada, planul, randarea si API-ul
+Anthropic sunt FALSE (nicio retea, niciun model, nicio cheie reala); arbitrajul (arbitraj.Arbitraj) si reconcilierea sunt cele reale,
+cu banii in „BD”-ul fals (BancaERP). Rulare: PYTHONPATH=scripts python -m unittest ocr_local.test_erp_local"""
+import hashlib
+import json
+import pathlib
+import unittest
+from ocr_local import arbitraj as ARB
+from ocr_local import client as CL
+from ocr_local import coada as Q
+from ocr_local import erp_local as E
+from ocr_local.tests.coada.test_arbitraj import Api, CHEIE, items_sintetice, linii, raspuns
+from ocr_local.tests.coada.test_coada import temporar
+
+PDF = b'%PDF-1.7\n' + b'x' * 200 + b'\n%%EOF\n'
+SHA = hashlib.sha256(PDF).hexdigest()
+TOK = '0b4e7c2a-1111-4c3d-8e9f-0123456789ab'
+CONTRACT = {'model': 'claude-sonnet-5-5', 'gandire': {'type': 'between_tools'}, 'prompt': 'P', 'versiune': 'arb-v3-local1'}
+
+
+class EdgeFals:
+    """client.Edge fals: post(fn, corp) -> (status, json) dupa handler-ul operatiei; retine apelurile (op, args)."""
+    def __init__(self, h=None):
+        self.h, self.apeluri = dict(h or {}), []
+
+    def post(self, fn, corp, timeout=60):
+        assert fn == 'ofertare-ocrl'
+        op, args = corp['op'], corp['args']
+        self.apeluri.append((op, json.loads(json.dumps(args))))
+        f = self.h.get(op)
+        if f is None:
+            return 200, {'rezultat': {'ok': True, 'acceptat': True}}
+        r = f(args, len([a for a in self.apeluri if a[0] == op]))
+        if isinstance(r, BaseException):
+            raise r
+        return r
+
+    def ops(self, op=None):
+        return [a for a in self.apeluri if op is None or a[0] == op]
+
+
+def ok(rez):
+    return 200, {'rezultat': rez}
+
+
+def cerere(critic=False, plafon=None, cid=41, doc=1700):
+    return {'cerere': {'id': cid, 'licitatie_id': 103, 'document_id': doc, 'pdf_sha256': SHA, 'pdf_octeti': len(PDF), 'pagini': 2,
+                       'critic': critic, 'token': TOK, 'lease_pana': 'x', 'preluari': 1}, 'plafon': plafon}
+
+
+class CoadaFalsa:
+    def __init__(self, stare='gata'):
+        self.adaugate, self.stare_ = [], stare
+
+    def adauga(self, planuri, cine):
+        assert cine == E.CINE
+        self.adaugate.append(planuri)
+        return {'id': 'c%06d' % (100 + len(self.adaugate))}
+
+    def citeste(self, id):
+        return {'id': id, 'stare': self.stare_}
+
+
+def planifica(benzi=1):
+    def f(pdf, plan_dir):
+        assert CL.sha(pathlib.Path(pdf).read_bytes()) == SHA
+        plan_dir.mkdir(parents=True)
+        (plan_dir / 'plan.json').write_text(json.dumps({'status': 'plan_complete', 'pages': [{'page': 1, 'route': 'ocr'}, {'page': 2, 'route': 'ocr'}],
+                                                        'bands': [], 'summary': {'pages': 2, 'bands': benzi}}), encoding='utf-8')
+        return {'pagini': 2, 'benzi': benzi, 'rute': {'ocr': 2}, 'orientari': {'cerneala': 1, 'nerezolvata': 1}}
+    return f
+
+
+TEXT2 = '⟦PAGINA 1⟧\nCantitate 105 mc\n\n⟦PAGINA 2⟧\n[BANDĂ NECITITĂ p0002_b0: fără citire validă la ambii cititori]'
+
+
+def pas(tmp, edge, coada=None, text=TEXT2, aplicate=0, arbitreaza=None, transcrie=None, cheie=CHEIE, **k):
+    def descarca(url, dest):
+        pathlib.Path(dest).write_bytes(PDF)
+        return {'sha256': SHA, 'octeti': len(PDF), 'etag': None}
+    jur = []
+    p = E.Pas(E.ApelErp(edge, dormi=lambda s: None), lucru=tmp / 'ocr_erp', coada=coada or CoadaFalsa(), descarca=descarca,
+              planifica=k.pop('planifica', planifica()), text_coada=lambda d, st, r: (text, {1: 'ocr', 2: 'ocr'}, aplicate),
+              arbitreaza=arbitreaza or (lambda d, st, b, viu, c, ct: {'stare': 'complet', 'dezacorduri': 3, 'arbitrate': 2, 'la_om': 1}),
+              transcrie=transcrie or (lambda png, c, ch, b: None), randeaza=lambda pdf, n: b'png', cheie=cheie, contract=CONTRACT,
+              dormi=lambda s: None, jurnal=lambda ev, **kk: jur.append((ev, kk)), **k)
+    p.jur = jur
+    return p
+
+
+def url_ok(a, n):
+    return 200, {'url': CL.SEMNAT + '103/atribuire/x.pdf?token=abc', 'expira_in_sec': 300, 'pdf_sha256': SHA}
+
+
+class ApelErpTests(unittest.TestCase):
+    def test_200_refuz_cert_necunoscut(self):
+        e = EdgeFals({'preia': lambda a, n: ok({'cerere': None}), 'heartbeat': lambda a, n: (409, {'error': 'ocupat', 'cod': '55000'}),
+                      'rezerva': lambda a, n: (502, {'error': 'gateway'}), 'esec': lambda a, n: ConnectionError('cazut'),
+                      'text_scrie': lambda a, n: (200, {'altceva': 1})})
+        api = E.ApelErp(e, dormi=lambda s: None)
+        self.assertEqual(api.op('preia', {'lucrator': E.LUCRATOR}), {'cerere': None})
+        with self.assertRaises(E.Refuz) as r:
+            api.op('heartbeat', {})
+        self.assertEqual((r.exception.status, r.exception.cod), (409, '55000'))
+        for op in ('rezerva', 'esec', 'text_scrie'):
+            with self.assertRaises(E.Necunoscut):
+                api.op(op, {})
+
+    def test_reluabil_acelasi_corp_refuzul_nu_se_reia(self):
+        e = EdgeFals({'text_scrie': lambda a, n: (504, {}) if n < 3 else ok({'ok': True}), 'esec': lambda a, n: (422, {'cod': '22023'})})
+        pauze = []
+        api = E.ApelErp(e, dormi=pauze.append)
+        args = {'cerere_id': 1, 'token': TOK, 'text': '⟦PAGINA 1⟧\nx'}
+        self.assertEqual(api.op_reluabil('text_scrie', args), {'ok': True})
+        self.assertEqual([a for _, a in e.ops('text_scrie')], [args] * 3)   # acelasi corp de fiecare data
+        self.assertEqual(pauze, [5, 20])
+        with self.assertRaises(E.Refuz):
+            api.op_reluabil('esec', {'motiv': 'x'})
+        self.assertEqual(len(e.ops('esec')), 1)
+
+
+class BancaTests(unittest.TestCase):
+    def banca(self, h):
+        e = EdgeFals(h)
+        return E.BancaERP(E.ApelErp(e, dormi=lambda s: None), 41, TOK), e
+
+    def test_rezerva_inainte_cheia_uuid_si_refuzul_de_buget(self):
+        b, e = self.banca({'rezerva': lambda a, n: ok({'ok': True, 'cheie': a['cheie'], 'existenta': False}) if n == 1
+                           else ok({'refuz': 'plafon', 'motiv': 'plafonul licitatiei atins'})})
+        a1 = 'ab' * 16
+        b.rezerva(a1, 1, 0.00351)
+        op, args = e.ops('rezerva')[0]
+        self.assertEqual(args, {'cerere_id': 41, 'token': TOK, 'cheie': 'abababab-abab-abab-abab-abababababab', 'suma': 0.0036, 'scop': 'arbitraj'})
+        self.assertEqual(b.cost_apel(a1, None), 0.0036)
+        with self.assertRaises(ARB.Oprire) as o:
+            b.rezerva('cd' * 16, 1, 0.003)
+        self.assertEqual(o.exception.stare, 'plafon')
+        self.assertFalse(b.pierduta)
+
+    def test_token_pierdut_si_rezultat_necunoscut(self):
+        b, _ = self.banca({'rezerva': lambda a, n: ok({'refuz': 'token', 'motiv': 'x'})})
+        with self.assertRaises(ARB.Oprire):
+            b.rezerva('ab' * 16, 1, 0.003)
+        self.assertTrue(b.pierduta)
+        b2, e2 = self.banca({'rezerva': lambda a, n: (503, {})})
+        with self.assertRaises(ARB.Oprire) as o:
+            b2.rezerva('ef' * 16, 1, 0.003)
+        self.assertEqual(o.exception.stare, 'eroare')
+        self.assertEqual(len({json.dumps(a) for _, a in e2.ops('rezerva')}), 1)   # 4 incercari, ACEEASI cheie
+        self.assertEqual(len(e2.ops('rezerva')), 4)
+
+    def test_decontarea(self):
+        b, e = self.banca({'rezerva': lambda a, n: ok({'ok': True}),
+                           'deconteaza': lambda a, n: (422, {'cod': '22023'}) if a['cost'] == 0.002 else ok({'ok': True})})
+        a = '12' * 16
+        b.rezerva(a, 1, 0.003)
+        b.deconteaza(a, 1, 0.0021)              # rotunjit in sus la 4 zecimale
+        b.deconteaza(a, 1, 0.009)               # peste rezervare -> necunoscut (None), nu Math.min
+        self.assertEqual([x['cost'] for _, x in e.ops('deconteaza')], [0.0021, None])
+        b.rezerva('34' * 16, 1, 0.003)
+        b.deconteaza('34' * 16, 1, 0.002)       # BD refuza (22023) -> reluat ca necunoscut
+        self.assertEqual([x['cost'] for _, x in e.ops('deconteaza')][-2:], [0.002, None])
+        b.necunoscut('56' * 16, 0.004)
+        self.assertEqual(e.ops('deconteaza')[-1][1]['cost'], None)
+
+
+class ArbitrajCuBancaERP(unittest.TestCase):
+    """arbitraj.Arbitraj REAL, cu BancaERP pe „BD”-ul fals: rezervarea inaintea fiecarui apel, oprirea curata la plafon, pragul pe fereastra."""
+
+    def ruleaza(self, n, decide, rezerva=None, **k):
+        with temporar() as tmp:
+            d = tmp / 'p'
+            d.mkdir()
+            items_sintetice(d, n)
+            e = EdgeFals({'rezerva': rezerva or (lambda a, i: ok({'ok': True})), 'deconteaza': lambda a, i: ok({'ok': True})})
+            banca = E.BancaERP(E.ApelErp(e, dormi=lambda s: None), 41, TOK)
+            api = Api(decide)
+            arb = ARB.Arbitraj(tmp / 'coada', 'c000101', {'activ': True, 'plafon_cerere_usd': 0.01, 'plafon_zi_usd': 0.01},
+                               CHEIE, CONTRACT, http=api, banca=banca, **k)
+            rez = arb.plan(d, {'bands': []})
+            self.assertFalse((tmp / 'coada' / ARB.FISIER_COST).exists())   # registrul LOCAL nu se atinge pe drumul ERP
+            return rez, arb, e, api, linii(d / 'decizii.jsonl')
+
+    def test_rezerva_inainte_de_fiecare_apel_si_oprire_la_plafon(self):
+        rez, arb, e, api, dec = self.ruleaza(4, lambda c, n: raspuns('ales_mineru'),
+                                             rezerva=lambda a, i: ok({'ok': True}) if i <= 2 else ok({'refuz': 'plafon', 'motiv': 'atins'}))
+        self.assertEqual(len(api.cereri), 2)                          # doar apelurile cu rezervare confirmata
+        self.assertEqual(len(e.ops('rezerva')), 3)
+        self.assertEqual([x['cost'] for _, x in e.ops('deconteaza')], [0.0036, 0.0036])
+        self.assertEqual((rez['arbitrate'], rez['nearbitrate']), (2, 2))
+        self.assertEqual(arb.oprire.stare, 'plafon')
+        # ordinea: rezervarea i precede apelul i (cheile rezervate = apelurile din decizii)
+        chei = [x['cheie'] for _, x in e.ops('rezerva')[:2]]
+        self.assertEqual([E.BancaERP.cheie(x['a']) for x in dec if x.get('sursa') == 'claude'], chei)
+
+    def test_fereastra_nu_opreste_documentul_greu_pe_alocuri(self):
+        # 30% la om: regula veche (15% dupa 20) ar fi oprit dupa 20; fereastra (> 70% din ultimele 40) le arbitreaza pe toate 60
+        decide = lambda c, n: raspuns('needs_human') if n % 10 in (1, 4, 7) else raspuns('ales_lighton')
+        rez, arb, *_ = self.ruleaza(60, decide, fereastra=E.FEREASTRA, prag=E.PRAG, minim=E.MINIM)
+        self.assertIsNone(arb.oprire)
+        self.assertEqual((rez['arbitrate'], rez['nearbitrate']), (60, 0))
+        rez2, arb2, *_ = self.ruleaza(60, decide)                       # regula veche, pentru comparatie
+        self.assertEqual(arb2.oprire.stare, 'oprit_needs_human')
+        self.assertLess(rez2['arbitrate'], 30)
+
+    def test_fereastra_opreste_defectul_sistematic(self):
+        rez, arb, _, api, _ = self.ruleaza(30, lambda c, n: raspuns('needs_human'), fereastra=E.FEREASTRA, prag=E.PRAG, minim=E.MINIM)
+        self.assertEqual(arb.oprire.stare, 'oprit_needs_human')
+        self.assertEqual(len(api.cereri), E.MINIM)
+
+    def test_rezultat_ambiguu_decontat_ca_necunoscut(self):
+        rez, arb, e, api, dec = self.ruleaza(1, lambda c, n: ARB.EroareRetea('timeout'))
+        self.assertEqual(rez['necunoscut'], 1)
+        self.assertEqual([x['cost'] for _, x in e.ops('deconteaza')], [None])
+        self.assertEqual(len(api.cereri), 1)                           # fara reincercare a apelului platit
+
+
+class TextTests(unittest.TestCase):
+    def test_pagini_si_necitite(self):
+        t = '⟦PAGINA 1⟧\nabc\n\n⟦PAGINA 2⟧\n[BANDĂ GOALĂ DE VERIFICAT p0002_b0: x]\n\n⟦PAGINA 3⟧\n\n\n⟦PAGINA 4⟧\n'
+        p = E.pagini_text(t)
+        self.assertEqual([n for n, _ in p], [1, 2, 3, 4])
+        self.assertEqual(E.pagini_necitite(p, {1: 'ocr', 2: 'ocr', 3: 'orientare_nerezolvata', 4: 'exclus_pagina_alba'}), [2, 3])
+
+    def test_compune_nota_vizibila_transcriere_si_plafon(self):
+        p = [(1, 'abc'), (2, ''), (3, 'x' * 50), (4, 'y' * 50)]
+        text, nec = E.compune_text(p, [2], {})
+        self.assertTrue(text.startswith('⟦PAGINA 1⟧\nabc'))
+        self.assertIn(E.NOTA_NECITITA % 2, text)
+        self.assertEqual(nec, [2])
+        text, nec = E.compune_text(p, [2], {2: 'Transcris 12,5 mc'})
+        self.assertIn(E.NOTA_TRANSCRISA % 2 + '\nTranscris 12,5 mc', text)
+        self.assertEqual(nec, [])
+        p2 = [(1, 'abc'), (2, 'z' * 40), (3, 'x' * 50), (4, 'y' * 50)]
+        text, nec = E.compune_text(p2, [], {}, max_text=300)    # loc = 100: paginile 1-2 incap, 3-4 nu
+        self.assertEqual(nec, [3, 4])
+        self.assertIn('z' * 40, text)
+        self.assertIn('paginile 3-4 necitite', text)
+        self.assertNotIn('⟦PAGINA 3⟧', text)
+        self.assertLessEqual(len(text), 300)
+
+    def test_compune_bucata_numerotarea_originalului(self):
+        # bucata unui PDF spart (pagina_offset 10): marcajele, notele si paginile necitite in numerotarea originalului (ca citire_mare)
+        p = [(1, 'abc'), (2, ''), (3, 'x' * 50), (4, 'y' * 50)]
+        text, nec = E.compune_text(p, [2], {}, offset=10)
+        self.assertTrue(text.startswith('⟦PAGINA 11⟧\nabc'))
+        self.assertIn('⟦PAGINA 12⟧\n' + E.NOTA_NECITITA % 12, text)
+        self.assertNotIn('⟦PAGINA 1⟧', text)
+        self.assertEqual(nec, [12])
+        text, nec = E.compune_text(p, [2], {2: 'Transcris'}, offset=10)
+        self.assertIn(E.NOTA_TRANSCRISA % 12, text)
+        self.assertEqual(nec, [])
+        text, nec = E.compune_text([(1, 'abc'), (2, 'z' * 40), (3, 'x' * 50)], [], {}, max_text=300, offset=10)
+        self.assertEqual(nec, [13])
+        self.assertIn('paginile 13-13 necitite', text)
+        with self.assertRaises(ValueError):
+            E.compune_text(p, [], {}, offset=-1)
+
+
+class PasTests(unittest.TestCase):
+    def test_cap_coada_text_scris_cu_proveninta_si_fara_text_in_rezumat(self):
+        with temporar() as tmp:
+            e = EdgeFals({'preia': lambda a, n: ok(cerere(plafon={'plafon_usd': 25, 'activ': True, 'disponibil_usd': 25}) if n == 1 else {'cerere': None}),
+                          'pdf': url_ok, 'text_scrie': lambda a, n: ok({'ok': True, 'status': 'partial'})})
+            q = CoadaFalsa('citeste_lighton')
+            p = pas(tmp, e, coada=q, aplicate=1)
+            p.tura()
+            st, = p.active()
+            self.assertEqual((st['pas'], st['coada_id']), ('asteapta', 'c000101'))
+            self.assertEqual(e.ops('preia')[0][1], {'lucrator': E.LUCRATOR})
+            self.assertEqual(len(q.adaugate), 1)
+            self.assertFalse(e.ops('text_scrie'))
+            q.stare_ = 'gata'
+            p.tura(preia=False)
+            (_, a), = e.ops('text_scrie')
+            self.assertEqual(a['producator'], 'ocr-local-lighton-mineru-claude')
+            self.assertEqual(a['pagini_necitite'], [2])
+            self.assertTrue(a['text'].startswith('⟦PAGINA 1⟧\nCantitate 105 mc'))
+            self.assertIn(E.NOTA_NECITITA % 2, a['text'])
+            self.assertNotIn('105', json.dumps(a['rezumat']))              # rezumatul = doar numere, fara text din document
+            self.assertEqual(a['token'], TOK)
+            self.assertFalse(p.active())
+            # fazele raportate la ERP, in ordine
+            self.assertEqual([x['faza'] for _, x in e.ops('heartbeat')], ['descarcare', 'plan', 'citire', 'arbitraj', 'scriere'])
+
+    def test_sha_diferit_esec_fara_text(self):
+        with temporar() as tmp:
+            e = EdgeFals({'preia': lambda a, n: ok(cerere()) if n == 1 else ok({'cerere': None}), 'pdf': url_ok})
+            p = pas(tmp, e)
+            p.descarca = lambda url, dest: (pathlib.Path(dest).write_bytes(b'%PDF-alt\n%%EOF'), {'sha256': 'c' * 64, 'octeti': 14})[1]
+            p.tura()
+            (_, a), = e.ops('esec')
+            self.assertIn('sha256', a['motiv'])
+            self.assertFalse(e.ops('text_scrie'))
+
+    def test_url_strain_esec(self):
+        with temporar() as tmp:
+            e = EdgeFals({'preia': lambda a, n: ok(cerere()) if n == 1 else ok({'cerere': None}),
+                          'pdf': lambda a, n: (200, {'url': 'https://alt.exemplu/x.pdf', 'pdf_sha256': SHA})})
+            pas(tmp, e).tura()
+            self.assertEqual(len(e.ops('esec')), 1)
+
+    def test_heartbeat_respins_nimic_scris(self):
+        with temporar() as tmp:
+            e = EdgeFals({'preia': lambda a, n: ok(cerere()) if n == 1 else ok({'cerere': None}), 'pdf': url_ok,
+                          'heartbeat': lambda a, n: ok({'acceptat': n < 3})})
+            p = pas(tmp, e)
+            p.tura()
+            self.assertFalse(p.active())
+            self.assertFalse(e.ops('text_scrie') or e.ops('esec'))
+            self.assertIn('erp_pierduta', [ev for ev, _ in p.jur])
+
+    def test_fara_plafon_niciun_apel_claude(self):
+        with temporar() as tmp:
+            chemat = []
+            e = EdgeFals({'preia': lambda a, n: ok(cerere(critic=True, plafon=None)) if n == 1 else ok({'cerere': None}), 'pdf': url_ok})
+            p = pas(tmp, e, arbitreaza=lambda *a: chemat.append(1), transcrie=lambda *a: chemat.append(2))
+            p.tura(); p.tura(preia=False)
+            self.assertEqual(chemat, [])
+            self.assertFalse(e.ops('rezerva'))
+            (_, a), = e.ops('text_scrie')
+            self.assertEqual(a['producator'], 'ocr-local-lighton-mineru')
+
+    def test_plasa_critic_transcrie_pagina_necitita(self):
+        with temporar() as tmp:
+            e = EdgeFals({'preia': lambda a, n: ok(cerere(critic=True, plafon={'activ': True, 'disponibil_usd': 5})) if n == 1 else ok({'cerere': None}),
+                          'pdf': url_ok})
+            pagini = []
+            p = pas(tmp, e, transcrie=lambda png, c, ch, b: (pagini.append(b.scop), 'Pagina doi: 7 buc')[1])
+            p.tura(); p.tura(preia=False)
+            (_, a), = e.ops('text_scrie')
+            self.assertEqual(pagini, ['transcriere'])
+            self.assertEqual(a['pagini_necitite'], [])
+            self.assertIn(E.NOTA_TRANSCRISA % 2 + '\nPagina doi: 7 buc', a['text'])
+            self.assertTrue(a['producator'].endswith('-claude'))
+            self.assertEqual(a['rezumat']['transcrise_claude'], 1)
+
+    def test_plasa_oprita_la_plafon_pagina_ramane_necitita(self):
+        with temporar() as tmp:
+            e = EdgeFals({'preia': lambda a, n: ok(cerere(critic=True, plafon={'activ': True, 'disponibil_usd': 5})) if n == 1 else ok({'cerere': None}),
+                          'pdf': url_ok})
+
+            def opreste(png, c, ch, b):
+                raise ARB.Oprire('plafon', 'atins')
+            p = pas(tmp, e, transcrie=opreste)
+            p.tura(); p.tura(preia=False)
+            (_, a), = e.ops('text_scrie')
+            self.assertEqual(a['pagini_necitite'], [2])
+            self.assertEqual(a['producator'], 'ocr-local-lighton-mineru')
+
+    def test_scriere_ambigua_reluata_cu_acelasi_text(self):
+        with temporar() as tmp:
+            e = EdgeFals({'preia': lambda a, n: ok(cerere()) if n == 1 else ok({'cerere': None}), 'pdf': url_ok,
+                          'text_scrie': lambda a, n: (500, {})})
+            p = pas(tmp, e)
+            p.tura(); p.tura(preia=False)
+            scrieri = [a for _, a in e.ops('text_scrie')]
+            self.assertEqual(len(scrieri), 4)
+            self.assertEqual(len({json.dumps(x, sort_keys=True) for x in scrieri}), 1)
+            self.assertFalse(e.ops('esec'))                                 # necunoscut != esec
+            st = json.loads(next((tmp / 'ocr_erp').glob('e41_*/stare.json')).read_text(encoding='utf-8'))
+            self.assertEqual(st['local'], 'scriere_necunoscuta')
+
+    def test_reluare_aceeasi_cerere_pastreaza_coada(self):
+        with temporar() as tmp:
+            e = EdgeFals({'preia': lambda a, n: ok(cerere()) if n in (1, 3) else ok({'cerere': None}), 'pdf': url_ok,
+                          'heartbeat': lambda a, n: ok({'acceptat': True})})
+            q = CoadaFalsa('citeste_mineru')
+            p = pas(tmp, e, coada=q)
+            p.tura(preia=True)
+            st, = p.active()
+            st['local'] = 'pierduta'                                   # ex. termen expirat: o preluare noua (token nou) o reia
+            E.scrie_stare(p.dir_cerere(st), st)
+            p.tura(preia=True)
+            st2, = p.active()
+            self.assertEqual((st2['coada_id'], len(q.adaugate)), (st['coada_id'], 1))
+            self.assertEqual(len(e.ops('pdf')), 1)                     # PDF-ul din cache (aceeasi amprenta), fara a doua descarcare
+
+    def test_coada_eroare_esec(self):
+        with temporar() as tmp:
+            e = EdgeFals({'preia': lambda a, n: ok(cerere()) if n == 1 else ok({'cerere': None}), 'pdf': url_ok})
+            p = pas(tmp, e, coada=CoadaFalsa('eroare'))
+            p.tura(); p.tura(preia=False)
+            (_, a), = e.ops('esec')
+            self.assertIn('coada', a['motiv'])
+            self.assertFalse(e.ops('text_scrie'))
+
+
+class CoadaSareArbitrajulERP(unittest.TestCase):
+    def test_cererile_erp_nu_se_arbitreaza_in_coada(self):
+        scrise = []
+
+        class Fals:
+            coada = type('X', (), {'scrie': lambda self, c: scrise.append(json.loads(json.dumps(c)))})()
+            arbitraj_config = None
+
+            def jurnal(self, *a, **k):
+                raise AssertionError('fara jurnal de arbitraj')
+        c = {'id': 'c000101', 'cine': E.CINE, 'planuri': [{'cale': 'x', 'dezacorduri': 5}]}
+        Q.Lucrator.arbitreaza(Fals(), c)
+        self.assertEqual(c['planuri'][0]['arbitraj']['stare'], 'oprit')
+        self.assertTrue(Q.e_cerere_erp(c))
+        self.assertFalse(Q.e_cerere_erp({'cine': 'chat'}))
+        self.assertEqual(len(scrise), 1)
+
+
+if __name__ == '__main__':
+    unittest.main()

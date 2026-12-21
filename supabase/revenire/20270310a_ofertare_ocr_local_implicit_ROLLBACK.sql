@@ -29,13 +29,13 @@ DECLARE v text; s text; v_amp text;
   c_functii CONSTANT jsonb := '{"public.fn_ofertare_ocrl_porneste(bigint, numeric)":"642d2a17ff94def05d7350792510331d",
     "public.fn_ofertare_ocrl_plafon_opreste(bigint)":"dc73d71b17ec466e3c4a1406dc74a513",
     "public.fn_ofertare_ocrl_anuleaza(bigint)":"df9b9d709c19eecdd25bb5bd7a761aef",
-    "public.fn_ofertare_ocrl_cere(bigint, uuid, text, bigint, integer)":"9f1a46c07c188f5665516fb8609a50c2",
-    "public.fn_ofertare_ocrl_preia(text)":"75886bf5927e3eb9d542f32e678168b3",
+    "public.fn_ofertare_ocrl_cere(bigint, uuid, text, bigint, integer)":"937618f7cb3aedbbcd903cbb9f3522a0",
+    "public.fn_ofertare_ocrl_preia(text)":"033b1ae370153187d5e76ab55d0011a7",
     "public.fn_ofertare_ocrl_pdf(bigint, uuid)":"8da12c735c3c79cd63869bdeb9638a14",
     "public.fn_ofertare_ocrl_heartbeat(bigint, uuid, text)":"b64c46180e3f46fa0bab5f2c3a030fab",
     "public.fn_ofertare_ocrl_rezerva(bigint, uuid, uuid, numeric, text)":"1bc4e889b3629623b611145c6c619eb8",
     "public.fn_ofertare_ocrl_deconteaza(uuid, numeric)":"417b7ab979acff7c1e7bb8374360d9d3",
-    "public.fn_ofertare_ocrl_text_scrie(bigint, uuid, text, integer[], text, jsonb)":"a5ba09f09a7d8dbb1ae48bbec58700eb",
+    "public.fn_ofertare_ocrl_text_scrie(bigint, uuid, text, integer[], text, jsonb)":"7cec23e8d21d1e866b4006f2c996adb2",
     "public.fn_ofertare_ocrl_esec(bigint, uuid, text)":"fb2f800e2fb997c40b822dbe0c1f96ba"}'::jsonb;
   -- C_REVENIRE sfarsit
 BEGIN

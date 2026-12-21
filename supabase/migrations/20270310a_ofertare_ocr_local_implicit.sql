@@ -90,8 +90,8 @@ BEGIN
   END IF;
   IF (SELECT string_agg(a.attname || ':' || format_type(a.atttypid, a.atttypmod), ',' ORDER BY a.attname) FROM pg_attribute a
        WHERE a.attrelid = 'public.ofertare_documente_atribuire'::regclass AND NOT a.attisdropped
-         AND a.attname IN ('id', 'licitatie_id', 'fisier_path', 'tip', 'status_procesare', 'text_extras', 'pagini_necitite'))
-     IS DISTINCT FROM 'fisier_path:text,id:bigint,licitatie_id:bigint,pagini_necitite:integer[],status_procesare:text,text_extras:text,tip:text' THEN
+         AND a.attname IN ('id', 'licitatie_id', 'fisier_path', 'tip', 'status_procesare', 'text_extras', 'pagini_necitite', 'pagina_offset'))
+     IS DISTINCT FROM 'fisier_path:text,id:bigint,licitatie_id:bigint,pagina_offset:integer,pagini_necitite:integer[],status_procesare:text,text_extras:text,tip:text' THEN
     RAISE EXCEPTION '20270310a: coloanele ofertare_documente_atribuire nu au forma asteptata';
   END IF;
   IF (SELECT string_agg(a.attname || ':' || format_type(a.atttypid, a.atttypmod), ',' ORDER BY a.attname) FROM pg_attribute a
@@ -132,6 +132,9 @@ CREATE TABLE public.ofertare_ocrl_cereri (
   pdf_sha256        text NOT NULL CHECK (pdf_sha256 ~ '^[0-9a-f]{64}$'),
   pdf_octeti        bigint NOT NULL CHECK (pdf_octeti > 0),
   pagini            integer NOT NULL CHECK (pagini BETWEEN 1 AND 9999),
+  -- bucata unui PDF spart: paginile ei sunt pagina_offset + 1 .. pagina_offset + pagini in original (marcajele ⟦PAGINA n⟧ si paginile
+  -- necitite se scriu in numerotarea originalului, ca pe drumul NAS - citire_mare.compuneText)
+  pagina_offset     integer NOT NULL DEFAULT 0 CHECK (pagina_offset BETWEEN 0 AND 99999),
   -- fisa de date / clarificari / formulare (Q3 = A cu plasa): paginile pe care citirea locala nu le poate da trec la Claude (cu plafon)
   critic            boolean NOT NULL,
   -- textul documentului in clipa cererii (sha256 sau NULL): scrierea rezultatului e CAS pe el (L03)
@@ -286,7 +289,8 @@ BEGIN
   IF NOT FOUND OR g.incercare_token IS DISTINCT FROM p_garda_token THEN
     RAISE EXCEPTION 'Tokenul garzii nu e incercarea activa a documentului' USING ERRCODE = '42501';
   END IF;
-  SELECT x.licitatie_id, x.fisier_path, x.tip, x.text_extras INTO d FROM public.ofertare_documente_atribuire x WHERE x.id = p_doc_id;
+  SELECT x.licitatie_id, x.fisier_path, x.tip, x.text_extras, greatest(coalesce(x.pagina_offset, 0), 0) AS pagina_offset
+    INTO d FROM public.ofertare_documente_atribuire x WHERE x.id = p_doc_id;
   IF NOT FOUND OR d.fisier_path IS NULL THEN RAISE EXCEPTION 'Document inexistent' USING ERRCODE = '22023'; END IF;
   -- cine a pornit citirea: coada NAS activa a licitatiei (scrisa doar de ofertare_coada_porneste = auth.uid() al celui care a pornit)
   SELECT q.cerut_de INTO v_cerut FROM public.ofertare_ingest_coada q WHERE q.licitatie_id = d.licitatie_id AND q.activ;
@@ -299,7 +303,7 @@ BEGIN
   END IF;
   -- 2. cererea vie a documentului
   SELECT * INTO c FROM public.ofertare_ocrl_cereri WHERE document_id = p_doc_id AND stare IN ('ceruta', 'preluata') FOR UPDATE;
-  IF FOUND AND c.pdf_sha256 = p_pdf_sha256 AND c.fisier_path = d.fisier_path THEN
+  IF FOUND AND c.pdf_sha256 = p_pdf_sha256 AND c.fisier_path = d.fisier_path AND c.pagina_offset = d.pagina_offset THEN
     v_id := c.id;
   ELSE
     IF FOUND THEN
@@ -307,8 +311,9 @@ BEGIN
              motiv = 'documentul s-a schimbat (alt fisier / alt sha256)'
        WHERE id = c.id;
     END IF;
-    INSERT INTO public.ofertare_ocrl_cereri (licitatie_id, document_id, cerut_de, fisier_path, pdf_sha256, pdf_octeti, pagini, critic, text_sha_cerere)
-    VALUES (d.licitatie_id, p_doc_id, v_cerut, d.fisier_path, p_pdf_sha256, p_pdf_octeti, p_pagini,
+    INSERT INTO public.ofertare_ocrl_cereri (licitatie_id, document_id, cerut_de, fisier_path, pdf_sha256, pdf_octeti, pagini, pagina_offset, critic,
+                                             text_sha_cerere)
+    VALUES (d.licitatie_id, p_doc_id, v_cerut, d.fisier_path, p_pdf_sha256, p_pdf_octeti, p_pagini, d.pagina_offset,
             coalesce(d.tip IN ('fisa_date', 'raspuns_clarificare', 'formular'), false),
             CASE WHEN d.text_extras IS NULL THEN NULL ELSE encode(sha256(convert_to(d.text_extras, 'UTF8')), 'hex') END)
     RETURNING id INTO v_id;
@@ -345,7 +350,7 @@ BEGIN
    WHERE id = c.id RETURNING * INTO c;
   SELECT * INTO p FROM public.ofertare_ocrl_plafon WHERE licitatie_id = c.licitatie_id;
   RETURN jsonb_build_object('cerere', jsonb_build_object('id', c.id, 'licitatie_id', c.licitatie_id, 'document_id', c.document_id,
-    'pdf_sha256', c.pdf_sha256, 'pdf_octeti', c.pdf_octeti, 'pagini', c.pagini, 'critic', c.critic, 'token', c.token,
+    'pdf_sha256', c.pdf_sha256, 'pdf_octeti', c.pdf_octeti, 'pagini', c.pagini, 'pagina_offset', c.pagina_offset, 'critic', c.critic, 'token', c.token,
     'lease_pana', c.lease_pana, 'preluari', c.preluari),
     'plafon', CASE WHEN p.licitatie_id IS NULL THEN NULL ELSE jsonb_build_object('plafon_usd', p.plafon_usd, 'activ', p.activ,
       'disponibil_usd', greatest(p.plafon_usd - p.rezervat_usd - p.consumat_usd, 0)) END);
@@ -492,7 +497,8 @@ BEGIN
     RAISE EXCEPTION 'Cererea nu mai e a acestui lucrator' USING ERRCODE = '42501';
   END IF;
   SELECT array_agg(DISTINCT x ORDER BY x) INTO v_nec FROM unnest(coalesce(p_pagini_necitite, '{}')) x;
-  IF EXISTS (SELECT 1 FROM unnest(coalesce(v_nec, '{}')) x WHERE x < 1 OR x > c.pagini) THEN
+  -- numerotarea originalului (bucata unui PDF spart: pagina_offset + 1 .. pagina_offset + pagini)
+  IF EXISTS (SELECT 1 FROM unnest(coalesce(v_nec, '{}')) x WHERE x < c.pagina_offset + 1 OR x > c.pagina_offset + c.pagini) THEN
     RAISE EXCEPTION 'Pagini necitite in afara documentului' USING ERRCODE = '22023';
   END IF;
   v_sha := encode(sha256(convert_to(p_text, 'UTF8')), 'hex');

@@ -734,6 +734,13 @@ class Coada:
         return {'proces': proces, 'cereri': out}
 
 
+CINE_ERP = 'erp-'   # cererile puse de pasul erp-local (erp_local.CINE = 'erp-ocrl'): arbitrajul cozii nu ruleaza pe ele
+
+
+def e_cerere_erp(c):
+    return isinstance(c.get('cine'), str) and c['cine'].startswith(CINE_ERP)
+
+
 def jurnal(root, ev, **campuri):
     root = pathlib.Path(root)
     root.mkdir(parents=True, exist_ok=True)
@@ -1158,6 +1165,13 @@ class Lucrator:
         Oprirea cerută (`opreste`) iese curat; la repornire cererea se reia din `compara`, iar arbitrajul e idempotent."""
         planuri = [p for p in c['planuri'] if not p.get('eroare') and p.get('dezacorduri') is not None]
         if not planuri:
+            return
+        if e_cerere_erp(c):
+            # drumul ERP (erp_local.py, 21.12.2026): arbitrajul il face pasul erp-local, cu banii in BD (plafonul aprobat pe licitatie),
+            # nu registrul local al cozii; aici nimic platit, cererea ajunge `gata` cu citirile si comparatia
+            for p in planuri:
+                p['arbitraj'] = {'stare': 'oprit', 'motiv': 'drumul ERP: arbitrajul il face pasul erp-local (plafonul licitatiei din BD)'}
+            self.coada.scrie(c)
             return
         cfg = ARB.citeste_config(self.arbitraj_config)
         sarit, cheie, contract = None, None, None

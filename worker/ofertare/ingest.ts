@@ -2,7 +2,8 @@
 // Consumă ofertare_ingest_coada (aceeași coadă ca butonul „☁ Pe server"). Pentru PDF-urile cu strat de text,
 // textul se scoate GRATUIT cu pdftotext (poppler) și se scrie cu marcajele ⟦PAGINA n⟧ exact ca edge function-ul
 // ofertare-ingest-doc; doar antetul (obiectiv/beneficiar/proiectant/revizie) se citește cu Haiku din primele pagini
-// (~0,001 USD). Scanurile (fără strat de text) merg pe drumul vechi: edge function-ul ofertare-ingest-doc, cu AI.
+// (~0,001 USD). Scanurile (fără strat de text): din 20270310a (OCR local implicit) cerere de citire locală cu doi cititori pe serverul
+// AI (fn_ofertare_ocrl_cere); doar până la aplicarea migrării (funcția lipsă) — drumul vechi, edge function-ul ofertare-ingest-doc cu AI.
 // 26.09 (R6, doc 770): PDF-urile peste 60 MB (pe care edge-ul le refuză) se citesc aici, pe felii — vezi citire_mare.ts.
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.116.0'
 import JSZip from 'https://esm.sh/jszip@3.10.1'
@@ -206,7 +207,9 @@ export async function citesteDocument(supabase: Supa, doc: any, cerutDe: string 
   const meta = await metaObiect(supabase, BUCKET, doc.fisier_path)
   const garda = await gardaIncearca(supabase, doc.id, meta, 'nas:ingest')
   if (garda.actiune !== 'continua') return `garda: ${garda.actiune} — ${garda.motiv}`
-  const inc = incercareGarda(supabase, doc.id, garda.token!)
+  // 20270310a: încercarea poate fi închisă de SERVER (fn_ofertare_ocrl_cere o închide „predat” atomic cu cererea de citire locală) —
+  // atunci plasa din cuIncercare nu mai trimite nimic pe tokenul închis (vezi incercarePredabila)
+  const inc = incercarePredabila(incercareGarda(supabase, doc.id, garda.token!))
   // runda 3 (J2): excepția → 'esec' + documentul 'eroare' scrise ATOMIC sub token; proceseazaIngest nu mai scrie nimic după
   try {
     return await cuIncercare(inc, () => citesteDupaGarda(supabase, doc, inc, meta, cerutDe, esteOprire, stare, poarta),
@@ -250,9 +253,47 @@ async function citesteMareCuGarda(supabase: Supa, doc: any, cerutDe: string | nu
   } catch (e) { return GESTIONAT + 'eroare: ' + mesajEroare(e) } finally { viu = false; trezeste(); await bucla }
 }
 
+// 20270310a: o încercare pe care o poate închide și SERVERUL. După `predatLaServer()` (fn_ofertare_ocrl_cere a închis-o „predat” în
+// aceeași tranzacție cu cererea de citire locală — sau răspunsul a fost ambiguu și nu știm), încercarea e „închisă” local: nici drumul,
+// nici plasa din cuIncercare nu mai trimit un al doilea rezultat pe token (ar fi „token vechi” sau, la ambiguu, ar putea închide o
+// încercare pe care serverul a predat-o deja). Raport pierdut = lease-ul expiră → abandonată la următorul _incearca (ca azi).
+export type IncercarePredabila = Incercare & { predatLaServer(): void }
+export function incercarePredabila(inc: Incercare): IncercarePredabila {
+  let laServer = false
+  return {
+    get token() { return inc.token },
+    get inchisa() { return laServer || inc.inchisa },
+    get raport() { return inc.raport },
+    get raspuns() { return inc.raspuns },
+    inchide: (r) => (laServer ? Promise.resolve(false) : inc.inchide(r)),
+    marcheaza: (d) => (laServer ? Promise.resolve(null) : inc.marcheaza(d)),
+    predatLaServer() { laServer = true },
+  }
+}
+
+// 20270310a — clasificarea răspunsului RPC-ului fn_ofertare_ocrl_cere (L05): `lipsa` = funcția nu există încă (migrarea neaplicată:
+// PGRST202 / 42883) → drumul de azi; `refuz` = refuz CERT al BD (tranzacția anulată, nimic scris: drept / stare / parametri);
+// `ok` = cererea creată (sau aceeași cerere vie, idempotent pe sha256); orice altceva (rețea, 5xx, timeout, răspuns fără ok) =
+// `necunoscut`: poate s-a scris, poate nu — fără fallback plătit, fără închidere (RPC-ul e idempotent pe sha256 la reluare).
+export const COD_FUNCTIE_LIPSA = ['PGRST202', '42883']
+export const COD_REFUZ_CERT = ['42501', '55000', '22023']
+export type RaspunsCere = { tip: 'ok'; cerereId: number } | { tip: 'lipsa' } | { tip: 'refuz'; cod: string; motiv: string } | { tip: 'necunoscut'; motiv: string }
+export function clasificaCere(r: { data?: any; error?: any; status?: number } | null | undefined): RaspunsCere {
+  const e = r?.error
+  if (e) {
+    const cod = String(e.code ?? '')
+    if (COD_FUNCTIE_LIPSA.includes(cod)) return { tip: 'lipsa' }
+    if (COD_REFUZ_CERT.includes(cod)) return { tip: 'refuz', cod, motiv: String(e.message ?? cod).slice(0, 300) }
+    return { tip: 'necunoscut', motiv: `${cod || 'fără cod'}${r?.status ? ` (HTTP ${r.status})` : ''}: ${String(e.message ?? '').slice(0, 200)}` }
+  }
+  const id = Number(r?.data?.cerere_id)
+  if (r?.data?.ok === true && Number.isSafeInteger(id) && id > 0) return { tip: 'ok', cerereId: id }
+  return { tip: 'necunoscut', motiv: 'răspuns fără ok / cerere_id' }
+}
+
 // Munca unei încercări acordate de gardă (lease-ul e al nostru). Fiecare `return` închide încercarea explicit; o excepție
 // ajunge în cuIncercare (→ 'esec'), apoi în proceseazaIngest (→ documentul 'eroare', ca înainte).
-async function citesteDupaGarda(supabase: Supa, doc: any, inc: Incercare, meta: MetaObiect | null, cerutDe: string | null, esteOprire: () => boolean, stare: (s: string) => void, poarta?: () => Promise<boolean>): Promise<string> {
+async function citesteDupaGarda(supabase: Supa, doc: any, inc: IncercarePredabila, meta: MetaObiect | null, cerutDe: string | null, esteOprire: () => boolean, stare: (s: string) => void, poarta?: () => Promise<boolean>): Promise<string> {
   const off = Math.max(0, Number(doc.pagina_offset) || 0)
   const termen = Date.now() + TERMENE.lucruLocalMs   // runda 3 (J2): tot lucrul local (download, pdfinfo, pdftotext) sub lease
   const { data: blob, error: dlErr } = await cuTermen(descarcaCuJurnal(supabase, BUCKET, doc.fisier_path, 'nas:ingest', doc.id), termen - Date.now(), 'download') as any   // garda → poarta egress (#543) → descărcare
@@ -276,13 +317,39 @@ async function citesteDupaGarda(supabase: Supa, doc: any, inc: Incercare, meta: 
     // runda 4 (Copilot 1): ownership-ul e la edge (tokenurile lui) — orice rezultat din aval e „gestionat”, fără scriere aici
     return GESTIONAT + await citesteCuAI(supabase, doc.id, esteOprire, poarta)
   }
+  // 20270310a (OCR local implicit, Q1–Q5 owner 21.12.2026): scanul NU mai pleacă la edge-ul plătit — cererea de citire locală (doi
+  // cititori pe serverul AI) se creează în BD și închide încercarea gărzii „predat” ATOMIC (cerut_de = cine a pornit coada, citit în BD).
+  const predaLaCitireLocala = async (nPag: number): Promise<string> => {
+    let r: any
+    try {
+      r = await cuTermen(supabase.rpc('fn_ofertare_ocrl_cere', { p_doc_id: doc.id, p_garda_token: inc.token, p_pdf_sha256: await sha256Hex(bytes),
+        p_pdf_octeti: bytes.length, p_pagini: nPag }) as unknown as Promise<any>, Math.max(1, termen - Date.now()), 'cererea de citire locală')
+    } catch (e) { r = { error: { message: mesajEroare(e) } } }
+    const c = clasificaCere(r)
+    if (c.tip === 'lipsa') {
+      log(`#${doc.id} citirea locală nu e instalată încă (fn_ofertare_ocrl_cere lipsește) — drumul de azi, edge-ul cu AI`)
+      return await predaLaAI('scan / majoritar imagini → AI (citirea locală nu e instalată)')
+    }
+    if (c.tip === 'ok') { inc.predatLaServer(); return GESTIONAT + `citire locală: cererea ${c.cerereId} (${nPag} pagini, doi cititori pe serverul AI)` }
+    if (c.tip === 'refuz') {
+      // tranzacția RPC-ului s-a anulat: încercarea e tot a noastră → 'esec' cu motivul BD (mesajele noastre, fără text din document)
+      const m = `citire locală refuzată (${c.cod}): ${c.motiv}`
+      await inc.inchide({ rezultat: 'esec', eroare: m, doc: { status_procesare: 'eroare', eroare: m.slice(0, 500) } })
+      return 'eroare(salvat): ' + m
+    }
+    // L05: necunoscut — fără AI, fără închidere (lease-ul expiră; la reluare RPC-ul întoarce aceeași cerere pe același sha256)
+    inc.predatLaServer()
+    return GESTIONAT + `necunoscut: cererea de citire locală fără răspuns sigur (${c.motiv}) — se reconciliază la tura următoare`
+  }
   const cale = `/tmp/ingest_${doc.id}.pdf`
   await Deno.writeFile(cale, bytes)
   try {
     const local = await textLocal(cale, termen)
-    if (!local) return await predaLaAI('pdfinfo/pdftotext fără rezultat → AI')   // pdfinfo/pdftotext n-au putut → AI (și decide el dacă e corupt)
+    // pdfinfo/pdftotext n-au putut: nu știm nici câte pagini are (cererea locală le cere, iar planul OCR are nevoie de ele) — rămâne
+    // drumul de azi, edge-ul cu AI (care decide și dacă PDF-ul e corupt); e rar și trece tot prin poarta pe cheltuială
+    if (!local) return await predaLaAI('pdfinfo/pdftotext fără rezultat → AI')
     const cuText = local.pagini.filter(p => p.replace(/\s/g, '').length >= PRAG_TEXT_PAGINA).length
-    if (cuText / local.nPag < PRAG_DOC_TEXT) return await predaLaAI('scan / majoritar imagini → AI')   // scan sau majoritar imagini → AI
+    if (cuText / local.nPag < PRAG_DOC_TEXT) return await predaLaCitireLocala(local.nPag)   // scan / majoritar imagini → citire locală
     // runda 3 (J2): marcajul in_lucru doar cu tokenul activ (scris de server; prelungește lease-ul)
     const mk = await inc.marcheaza({ status_procesare: 'in_lucru', eroare: null, procesat_de: cerutDe, procesat_la: new Date().toISOString() })
     if (mk?.acceptat !== true) return 'garda: lease pierdut înainte de scriere — documentul NU s-a atins'
@@ -323,6 +390,27 @@ export async function filtreazaLoturi(supabase: Supa, licId: number, docs: any[]
 }
 export const rezumatBlocate = (b: Record<string, number>) => Object.entries(b).map(([m, n]) => `${n} × ${m}`).join(', ')
 
+// 20270310a: documentele cu cerere de citire locală VIE (ceruta / preluata) — nu se mai iau în coada NAS (serverul AI le citește; o nouă
+// descărcare ar consuma degeaba din plafonul gărzii). Pe bucăți de id-uri (o cerere vie pe document ⇒ ≤ 200 de rânduri pe pagină, sub
+// plafonul de 1000 al PostgREST — L23). ok:true + gol când tabelul nu există încă (42P01 / PGRST205: migrarea neaplicată = fără cereri);
+// orice altă eroare ⇒ ok:false (apelantul e fail-closed).
+export const COD_TABEL_LIPSA = ['42P01', 'PGRST205']
+export async function cereriLocaleVii(supabase: Supa, docIds: number[]): Promise<{ ok: boolean; docs: Set<number> }> {
+  const docs = new Set<number>()
+  for (let i = 0; i < docIds.length; i += 200) {
+    const bucata = docIds.slice(i, i + 200)
+    let r: any
+    try { r = await supabase.from('ofertare_ocrl_cereri').select('document_id').in('document_id', bucata).in('stare', ['ceruta', 'preluata']) } catch (e) { r = { error: { message: mesajEroare(e) } } }
+    if (r?.error) {
+      if (COD_TABEL_LIPSA.includes(String(r.error.code ?? ''))) return { ok: true, docs: new Set() }
+      log(`citire locală: cererile vii nu se citesc (${String(r.error.message ?? r.error.code ?? '?').slice(0, 120)})`)
+      return { ok: false, docs }
+    }
+    for (const x of (r?.data ?? []) as any[]) docs.add(Number(x.document_id))
+  }
+  return { ok: true, docs }
+}
+
 async function candidati(supabase: Supa, licId: number): Promise<{ lista: any[]; loturi: FiltruLoturi }> {
   const COL = 'id, licitatie_id, nume_original, tip, fisier_path, pagina_offset, revizie, status_procesare, pagini_procesate, size_bytes, eroare, citire_mare:analiza->citire_mare'
   const [{ data: docs }, { data: mari }] = await Promise.all([
@@ -341,9 +429,13 @@ async function candidati(supabase: Supa, licId: number): Promise<{ lista: any[];
   const { data: garzi } = toti.length ? await supabase.from('ofertare_ingest_garda').select('doc_id, blocat, urmatoarea_dupa, incercare_token, in_curs_pana').in('doc_id', toti.map(d => d.id)) : { data: [] }
   const acum = new Date()
   const opriti = new Set(((garzi ?? []) as any[]).filter(g => opritDeGarda(g, acum)).map(g => g.doc_id))
+  // 20270310a: cererile de citire locală vii; dacă nu se pot citi, documentele 'in_lucru' sar tura asta (fail-closed: fără descărcări
+  // în plus; cererea vie a unui scan e în 'in_lucru'). Un scan nou ('neprocesat' / 'eroare') rămâne candidat: RPC-ul e idempotent.
+  const vii = await cereriLocaleVii(supabase, toti.map(d => Number(d.id)))
   const out: any[] = []
   for (const d of toti) {
     if (opriti.has(d.id)) continue
+    if (vii.docs.has(Number(d.id)) || (!vii.ok && d.status_procesare === 'in_lucru')) continue
     const { data: ok } = await supabase.rpc('ofertare_doc_de_citit', { p_licitatie_id: d.licitatie_id, p_doc_id: d.id, p_nume: d.nume_original, p_tip: d.tip })
     if (ok !== true) continue
     // PDF mare: intră doar dacă decizia o permite (încercări rămase, fără eșec definitiv) — altfel NU se atinge, deci nu buclează
@@ -468,14 +560,14 @@ export async function proceseazaIngest(supabase: Supa, licId: number, esteOprire
   // anti-buclă (770: același document „citit” de 5421 de ori într-o activare, pentru că după fiecare trecere rămânea
   // tot candidat): de câte ori a revenit fiecare document în tura asta; peste limită → eșuat, nu încă o trecere
   const treceri = new Map<number, number>()
-  let citite = 0
+  let citite = 0, laCitireLocala = 0
   let blocateLot: Record<string, number> = {}, ultimLogLot = ''
   const t0Tura = Date.now()
   while (!esteOprire()) {
     if (!await coadaActiva(supabase, licId)) { log(`#${licId} citire: coada a fost oprită între timp (activ=false) — mă opresc (${citite} citite în tura asta)`); return }
     // 24.09: rând între licitații — după o tură (15 documente sau 15 min) cedăm locul, dacă mai e cineva la coadă;
     // main alege următoarea după ultimul_tick (cea mai veche), deci nicio licitație nu mai stă ore după alta
-    if (citite + esuate.size >= 15 || Date.now() - t0Tura > 15 * 60_000) {
+    if (citite + laCitireLocala + esuate.size >= 15 || Date.now() - t0Tura > 15 * 60_000) {
       const { data: altele } = await supabase.from('ofertare_ingest_coada').select('licitatie_id').eq('activ', true).neq('licitatie_id', licId).limit(1)
       if (altele?.length) { log(`#${licId} citire: cedez rândul (${citite} citite în tura asta)`); return }
     }
@@ -506,7 +598,9 @@ export async function proceseazaIngest(supabase: Supa, licId: number, esteOprire
       const interior = rez.slice(GESTIONAT.length)
       // r4: garda a refuzat între două runde AI (revocare / cerere înlocuită / eroare) — rularea se oprește aici, fără notă finală
       if (/^oprit: poarta/.test(interior)) { log(`#${licId} citire: oprit de poarta pe cheltuială în timpul documentului ${d.id}`); return }
-      if (/^(eroare|garda|blocat_lot)/.test(interior)) esuate.add(d.id)
+      // 20270310a: „necunoscut” (cererea locală fără răspuns sigur) = nu se reia în tura asta; „citire locală” = predat serverului AI
+      if (/^(eroare|garda|blocat_lot|necunoscut)/.test(interior)) esuate.add(d.id)
+      else if (/^citire locală/.test(interior)) laCitireLocala++
       else if (!/^(reia|întrerupt)/.test(interior)) citite++
     } else if (rez.startsWith('garda') || rez.startsWith('eroare(salvat)')) {
       // garda ține starea / eroarea e deja scrisă atomic sub token (runda 3): nicio scriere nepăzită aici
@@ -519,14 +613,18 @@ export async function proceseazaIngest(supabase: Supa, licId: number, esteOprire
       // (și pe drumul AI, între felii: documentul rămâne 'in_lucru' cu pagini_procesate, tura următoare continuă de acolo)
     } else citite++
     // r5 (review r4 Jakarinos P2-01 / Copilot P2-02): orice rezultat diferit de „ok” (înlocuită / oprită / eroare de scriere) oprește tura
-    const sp = await poarta.scrie({ ultimul_tick: new Date().toISOString(), lansari: (c.lansari ?? 0) + citite + esuate.size })
+    const sp = await poarta.scrie({ ultimul_tick: new Date().toISOString(), lansari: (c.lansari ?? 0) + citite + laCitireLocala + esuate.size })
     if (sp !== 'ok') { log(`#${licId} citire: scrierea progresului pe coadă — ${sp === 'inlocuita' ? 'cererea a fost înlocuită / oprită între timp' : 'eroare'} — mă opresc`); return }
   }
   if (esteOprire()) return
-  const { data: toate } = await supabase.from('ofertare_documente_atribuire').select('status_procesare').eq('licitatie_id', licId).not('fisier_path', 'like', '%/neincarcat/%')
+  const { data: toate } = await supabase.from('ofertare_documente_atribuire').select('id, status_procesare').eq('licitatie_id', licId).not('fisier_path', 'like', '%/neincarcat/%')
+  // 20270310a: documentele 'in_lucru' cu cerere de citire locală VIE nu sunt „cu eroare”: le citește serverul AI (scanate)
+  const inLucru = ((toate ?? []) as any[]).filter(d => d.status_procesare === 'in_lucru').map(d => Number(d.id))
+  const vii = await cereriLocaleVii(supabase, inLucru)
+  const nLocal = vii.ok ? vii.docs.size : 0
   const n = (s: string[]) => (toate ?? []).filter(d => s.includes(d.status_procesare)).length
   const nBlocLot = Object.values(blocateLot).reduce((a, b) => a + b, 0)
-  const nota = `${n(['procesat'])} procesate, ${n(['partial'])} parțiale, ${n(['eroare', 'neprocesat', 'in_lucru'])} cu eroare/epuizate${nBlocLot ? `; ${nBlocLot} sărite — blocate pe loturi (${rezumatBlocate(blocateLot)}), se citesc după triere cu încă un „Procesează”` : ''} (worker NAS: ${citite} citite acum, ${esuate.size} eșuate)`
+  const nota = `${n(['procesat'])} procesate, ${n(['partial'])} parțiale, ${n(['eroare', 'neprocesat', 'in_lucru']) - nLocal} cu eroare/epuizate${nLocal ? `; ${nLocal} scanate în citire locală pe serverul AI (textul vine singur, de urmărit în „Citire locală”)` : ''}${nBlocLot ? `; ${nBlocLot} sărite — blocate pe loturi (${rezumatBlocate(blocateLot)}), se citesc după triere cu încă un „Procesează”` : ''} (worker NAS: ${citite} citite acum, ${laCitireLocala} predate la citirea locală, ${esuate.size} eșuate)`
   // r4 (Jakarinos r3 P2-01): închiderea doar pe ACEEAȘI cerere (CAS) — rezultatul unei rulări vechi nu închide cererea nouă
   const rInch = await poarta.scrie({ activ: false, terminat_la: new Date().toISOString(), nota, ultimul_tick: new Date().toISOString() })
   if (rInch !== 'ok') { log(`#${licId}: rezultatul NU s-a scris pe coadă (${rInch === 'inlocuita' ? 'cererea a fost înlocuită / oprită între timp' : 'eroare de scriere'})`); return }
