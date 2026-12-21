@@ -81,20 +81,31 @@ describe('inParalel', () => {
   })
 })
 
-describe('arataButonUscare (lansatorul: fără enumerare la deschidere)', () => {
-  it('owner -> da, fără citire', () => { expect(arataButonUscare({ is_owner: true }, null)).toBe(true) })
-  it('modulul executie editor / admin -> da; viewer / fără rând -> nu', () => {
-    const r = l => ({ data: l.map(access_level => ({ access_level })), error: null })
-    expect(arataButonUscare({ is_owner: false }, r(['editor']))).toBe(true)
-    expect(arataButonUscare({ is_owner: false }, r(['admin']))).toBe(true)
-    expect(arataButonUscare({ is_owner: false }, r(['viewer']))).toBe(false)
-    expect(arataButonUscare({ is_owner: false }, r([]))).toBe(false)
-    expect(arataButonUscare(null, r([]))).toBe(false)
+// Porțile /m (21.12.2026): butonul nu mai are o citire proprie; regula se aplică pe profilul din AuthContext (module_access_levels).
+// Testele vechi (al doilea argument = rezultatul citirii { data, error }; eroare / necunoscut = butonul SE ARĂTA) s-au înlocuit explicit:
+// decizia owner-ului cere fail-closed („necunoscut / eroare” = ascuns, L18), iar argumentul al doilea e acum bypass-ul owner-ului.
+describe('arataButonUscare (lansatorul: fără enumerare și fără citire la deschidere)', () => {
+  const lv = nivel => ({ is_owner: false, module_access: ['executie'], module_access_levels: { executie: nivel } })
+  it('owner -> da cu bypass; fără bypass, owner-ul e ca orice cont', () => {
+    expect(arataButonUscare({ is_owner: true })).toBe(true)
+    expect(arataButonUscare({ is_owner: true }, true)).toBe(true)
+    expect(arataButonUscare({ is_owner: true }, false)).toBe(false)
+    expect(arataButonUscare({ is_owner: true, module_access_levels: { executie: 'editor' } }, false)).toBe(true)
   })
-  it('L18: citirea eșuată / răspuns fără listă = necunoscut -> butonul se arată (decide verificarea de la apăsare)', () => {
-    expect(arataButonUscare({ is_owner: false }, { data: null, error: { message: 'Failed to fetch' } })).toBe(true)
-    expect(arataButonUscare({ is_owner: false }, { data: null, error: null })).toBe(true)
-    expect(arataButonUscare({ is_owner: false }, null)).toBe(true)
+  it('modulul executie EXACT editor / admin -> da; viewer / fără rând / doar sub-modul executie.* -> nu (ca fn_executie_nod_drept)', () => {
+    for (const bypass of [true, false]) {
+      expect(arataButonUscare(lv('editor'), bypass)).toBe(true)
+      expect(arataButonUscare(lv('admin'), bypass)).toBe(true)
+      expect(arataButonUscare(lv('viewer'), bypass)).toBe(false)
+      expect(arataButonUscare({ is_owner: false, module_access: [], module_access_levels: {} }, bypass)).toBe(false)
+      expect(arataButonUscare({ is_owner: false, module_access: ['executie.izometrie'], module_access_levels: { 'executie.izometrie': 'admin' } }, bypass)).toBe(false)
+    }
+  })
+  it('L18 fail-closed: profil necunoscut / formă greșită = butonul NU se arată (înainte: se arăta)', () => {
+    for (const p of [null, undefined, {}, { is_owner: false }, { is_owner: false, module_access_levels: null }, { is_owner: 'true' },
+      { module_access_levels: [{ module: 'executie', access_level: 'editor' }] }]) {
+      expect(arataButonUscare(p), JSON.stringify(p)).toBe(false)
+    }
   })
 })
 
