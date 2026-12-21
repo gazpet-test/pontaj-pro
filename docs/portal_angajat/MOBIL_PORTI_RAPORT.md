@@ -167,4 +167,9 @@ Testele pure și cele de ecran rulează în AMBELE valori (pe ecran, constanta e
   revenire). Comportamentul conturilor teren e același când contul nu se schimbă în timpul încărcării.
   Teste noi: sesiunea teren veche sosită după schimbare (primul eveniment = contul nou; după un eveniment pentru contul vechi), fără
   nicio citire / RPC; primul eveniment = B, `getUser` = A, apoi revenire pe A = niciun buton.
-  Mutanți pe toate reparațiile (r1-r3): 13 / 13 prinși. Suitele atinse (11 fișiere): 290 / 290 verzi.
+  Mutanți pe toate reparațiile (r1-r3): 13 / 13 prinși. Suitele atinse (11 fișiere): 290 / 290 verzi; suita completă: 12.933 verzi
+  (același unic fișier picat cunoscut pe Windows); `npx vite build` verde.
+- **Runda 4: GO** pe head-ul de cod `64e73480`, fără P0 / P1 / P2 / P3: cele două P2 închise (verificarea epocii și a identității
+  înaintea ramurii „teren”; oprirea definitivă la nepotrivirea utilizatorului), protecția A -> B -> A și la deconectare păstrată,
+  contul teren neschimbat ajunge direct la portal fără citiri; regulile confirmate în r1-r3 rămân. Commit-ul de după GO atinge
+  doar acest raport.
