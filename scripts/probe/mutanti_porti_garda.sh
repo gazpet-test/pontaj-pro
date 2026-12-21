@@ -50,6 +50,11 @@ mutant fara_imediat G fara 'fara/amanat: cod runner' \
   "printf '  SET CONSTRAINTS ALL IMMEDIATE;" "printf '  -- fara;"
 mutant reamanare_ignorata G cu 'cu/reamanare: cod runner' \
   "WHERE t.tgdeferrable AND NOT t.tgisinternal" "WHERE false AND t.tgdeferrable AND NOT t.tgisinternal"
+# r3 (Jakarinos r2 P1): detectorul din r2 (regex pe „set<spatii>constraints”) lasa lantul A -> B sa comita cu poarta rosie
+mutant reamanare_regex_r2 G fara 'fara/reamanare_ab: cod runner' \
+  "(g.lanname NOT IN ('plpgsql', 'sql') OR p.prosrc ~* 'constraints' OR p.prosrc ~* 'execute')" "p.prosrc ~* 'set[[:space:]]+constraints'"
+mutant reamanare_fara_execute G cu 'cu/reamanare_dinamic: cod runner' \
+  " OR p.prosrc ~* 'execute')" ")"
 mutant amprenta_alt_snapshot S cu 'scriitorul extern a comis in timpul fotografiei: livrarea refuzata' \
   "SELECT DISTINCT b.amprenta FROM pg_temp.porti_ina_%s b;\\n' \"\$T\" \"\$oc\" \"\$T\"" "SELECT %s AS amprenta;\\n' \"\$T\" \"\$oc\" \"\$PORTI_ISTORIC\""
 mutant exceptie_nefolosita_acceptata G fara 'fara/exceptie_nefolosita: cod runner' \

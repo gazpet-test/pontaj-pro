@@ -181,6 +181,18 @@ are G && for cale in $CAI; do
   caz "$cale" reamanare 10 'PORTI_REAMANARE' \
     "CREATE TABLE public.t_ream (id integer); CREATE FUNCTION public.fn_tg_ream() RETURNS trigger LANGUAGE plpgsql AS \$f\$ BEGIN SET CONSTRAINTS ALL DEFERRED; RETURN NULL; END \$f\$; CREATE CONSTRAINT TRIGGER tg_ream AFTER INSERT ON public.t_ream DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.fn_tg_ream();" \
     'SELECT 1;'
+  # r3 (Jakarinos r2 P1): lantul EFECTIV A -> B. A (amanat, preexistent) reamana cu „SET /* comentariu */ CONSTRAINTS” si scrie in
+  # t_b, al carui trigger B (amanat) inroseste pa DUPA evaluarea portilor (la golirea finala / COMMIT). Fara refuz, livrarea ar comite
+  # cu pa rosie (mutantul reamanare_regex_r2 o arata).
+  AB_B="CREATE TABLE public.t_a (id integer); CREATE TABLE public.t_b (id integer); CREATE FUNCTION public.fn_tg_b() RETURNS trigger LANGUAGE plpgsql AS \$f\$ BEGIN INSERT INTO public.proba_porti VALUES ('pa', 'B'); RETURN NULL; END \$f\$; CREATE CONSTRAINT TRIGGER tg_b AFTER INSERT ON public.t_b DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.fn_tg_b();"
+  AB_T="CREATE CONSTRAINT TRIGGER tg_a AFTER INSERT ON public.t_a DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.fn_tg_a();"
+  caz "$cale" reamanare_ab 10 'PORTI_REAMANARE' \
+    "$AB_B CREATE FUNCTION public.fn_tg_a() RETURNS trigger LANGUAGE plpgsql AS \$f\$ BEGIN SET /* comentariu */ CONSTRAINTS ALL DEFERRED; INSERT INTO public.t_b VALUES (1); RETURN NULL; END \$f\$; $AB_T" \
+    'INSERT INTO public.t_a VALUES (1);'
+  # aceeasi reamanare prin SQL dinamic, fara cuvantul intreg in corp => prinsa de regula „execute”
+  caz "$cale" reamanare_dinamic 10 'PORTI_REAMANARE' \
+    "$AB_B CREATE FUNCTION public.fn_tg_a() RETURNS trigger LANGUAGE plpgsql AS \$f\$ BEGIN EXECUTE 'SET ' || 'CONSTRAIN' || 'TS ALL DEFERRED'; INSERT INTO public.t_b VALUES (1); RETURN NULL; END \$f\$; $AB_T" \
+    'INSERT INTO public.t_a VALUES (1);'
   caz "$cale" exceptie 0 "PORTI_EXCEPTIE: porti inrosite cu exceptie declarata: fn_pa_porti_lipsa: lipsa A; motiv: $MOTIV" - \
     "INSERT INTO public.proba_porti VALUES ('pa', 'lipsa A');" --permite-porti-rosii fn_pa_porti_lipsa --motiv-porti-rosii "$MOTIV"
   caz "$cale" exceptie_alta 10 'PORTI_ROSII_NOI' - "INSERT INTO public.proba_porti VALUES ('pa', 'lipsa A');" --permite-porti-rosii fn_pb_porti_e1_lipsa --motiv-porti-rosii "$MOTIV"
