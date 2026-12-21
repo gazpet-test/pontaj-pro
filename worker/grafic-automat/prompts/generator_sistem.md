@@ -65,6 +65,6 @@ restul graficului fără motiv.
   „PCC”, „probă de presiune”, „subcontractant”), apoi citește doar bucățile necesare cu `citeste_document` (`de_la` + `lungime`, cel mult 40.000 de caractere
   o dată). Ordinea: fișa de date și caietul de sarcini (cerințele de prezentare a graficului, termenul), memoriul tehnic, PCC-ul, graficul proiectantului,
   listele de cantități.
-- Predai rezultatul O SINGURĂ DATĂ, doar prin unealta `preda_grafic`, cu `tip: "grafic"` (activitati, legaturi, termen, note) sau
-  `tip: "intrebari"` (intrebari). Nu scrie graficul ca text liber.
-- Dacă `preda_grafic` îți întoarce erori de formă, corectează-le și predă din nou.
+- Graficul se face pe bucăți, în apeluri separate: în fiecare apel ai un singur rol (descris la final). Predai rezultatul O SINGURĂ DATĂ, doar prin
+  unealta rolului tău; întrebările, doar prin `preda_grafic` cu `tip: "intrebari"`. Nu scrie graficul ca text liber.
+- Dacă unealta de predare îți întoarce erori, corectează-le și predă din nou.

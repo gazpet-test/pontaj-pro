@@ -201,4 +201,13 @@ describe('L25: alocarea „fără QR” e CAS pe qr_status și pe șantierul cit
     const { client } = clientFals([rand()], { eroare: () => ({ message: 'permission denied' }) })
     await expect(alocaFaraQr(client, rand(), 3, 9)).rejects.toMatchObject({ message: 'permission denied' })
   })
+  it('TKT-2026-0413: confirmarea gărzii (km suspect față de vehiculul ales) intră în același UPDATE, cu același CAS', async () => {
+    const { client, tabel, cereri } = clientFals([rand({ site_id: 7 })])
+    expect(await alocaFaraQr(client, rand({ site_id: 7 }), 3, 7, { citire_bord_stare: 'confirmata' })).toBe('ok')
+    expect(tabel[0]).toEqual({ id: 50, qr_status: 'matched', site_id: 7, active_id: 3, sursa_alocare_santier: null, citire_bord_stare: 'confirmata' })
+    expect(cereri[0].urme).toEqual(['id=eq.50', 'qr_status=eq.real_fara_qr', 'site_id=eq.7'])
+    const fara = clientFals([rand({ site_id: 7 })])
+    expect(await alocaFaraQr(fara.client, rand({ site_id: 7 }), 3, 7, {})).toBe('ok')
+    expect('citire_bord_stare' in fara.tabel[0]).toBe(false)
+  })
 })

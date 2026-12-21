@@ -122,15 +122,21 @@ describe('valideazaCitireBord — mașină (km obligatoriu)', () => {
     const r = valideazaCitireBord({ tip: 'km', km: '125400', ultimKm: 125400 })
     assert.deepEqual(r.avertismente, [])
   })
-  it('o cifră în plus (salt > 80.000 km) → avertisment, nu blocare', () => {
+  it('o cifră în plus → avertisment, nu blocare; spune că biroul verifică', () => {
     const r = valideazaCitireBord({ tip: 'km', km: '1254000', ultimKm: 125400 })
     assert.equal(r.ok, true)
     assert.equal(r.avertismente.length, 1)
     assert.match(r.avertismente[0], /cu 1\.128\.600 km peste ultima valoare cunoscută/)
+    assert.match(r.avertismente[0], /alimentarea se salvează, iar biroul verifică cifra\.$/)
   })
-  it('salt exact la prag (80.000 km) → fără avertisment; 80.001 → avertisment', () => {
-    assert.deepEqual(valideazaCitireBord({ tip: 'km', km: '180000', ultimKm: 100000 }).avertismente, [])
-    assert.equal(valideazaCitireBord({ tip: 'km', km: '180001', ultimKm: 100000 }).avertismente.length, 1)
+  it('TKT-2026-0413: salt exact la pragul gărzii (3.000 km) → fără avertisment; 3.001 → avertisment (cazul 226.000 → 335.298)', () => {
+    assert.deepEqual(valideazaCitireBord({ tip: 'km', km: '103000', ultimKm: 100000 }).avertismente, [])
+    assert.equal(valideazaCitireBord({ tip: 'km', km: '103001', ultimKm: 100000 }).avertismente.length, 1)
+    assert.match(valideazaCitireBord({ tip: 'km', km: '335298', ultimKm: 226000 }).avertismente[0], /cu 109\.298 km peste ultima valoare cunoscută \(226\.000 km\)/)
+  })
+  it('TKT-2026-0413: ore — pragul gărzii e 300 h', () => {
+    assert.deepEqual(valideazaCitireBord({ tip: 'ore', ore: '5300', ultimOre: 5000 }).avertismente, [])
+    assert.equal(valideazaCitireBord({ tip: 'ore', ore: '5301', ultimOre: 5000 }).avertismente.length, 1)
   })
   it('peste plafon (1.500.000 km) fără istoric → avertisment', () => {
     const r = valideazaCitireBord({ tip: 'km', km: '1500001' })
@@ -170,9 +176,9 @@ describe('valideazaCitireBord — utilaj (ore obligatorii)', () => {
     assert.equal(r.avertismente.length, 1)
     assert.match(r.avertismente[0], /3\.400 ore, mai puțin decât ultima valoare cunoscută \(3\.450 ore\)/)
   })
-  it('ore: salt peste 1.500 → avertisment; peste plafonul de 50.000 → „pare prea mult”', () => {
-    assert.equal(valideazaCitireBord({ tip: 'ore', ore: '5000', ultimOre: 3450 }).avertismente.length, 1)
-    assert.deepEqual(valideazaCitireBord({ tip: 'ore', ore: '4950', ultimOre: 3450 }).avertismente, [])
+  it('ore: salt peste 300 (garda TKT-2026-0413) → avertisment; peste plafonul de 50.000 → „pare prea mult”', () => {
+    assert.equal(valideazaCitireBord({ tip: 'ore', ore: '3751', ultimOre: 3450 }).avertismente.length, 1)
+    assert.deepEqual(valideazaCitireBord({ tip: 'ore', ore: '3750', ultimOre: 3450 }).avertismente, [])
     assert.match(valideazaCitireBord({ tip: 'ore', ore: '50001' }).avertismente[0], /pare prea mult/)
   })
 })
