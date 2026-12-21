@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { supabase } from './lib/supabase.js'
 import { FAZE, cereManometru, ceLipseste, codEroare, confirmaSalt, etichetaUtilaj, fazaUrmatoare, formularActiune, lista, mesajEroare, operatieValida, pregatesteCreare, pregatestePayload, programCitire, stareProba } from './probeTerenLogica.js'
+import { comprima, incarcaPoza } from './lib/pozeIncarcare.js'
 
 const G = { bg: '#0D1117', surface: '#1C2128', border: '#30363D', text: '#E6EDF3', muted: '#8B949E', blue: '#58A6FF', green: '#3FB950', red: '#F85149' }
 const S = {
@@ -19,20 +20,11 @@ function Select({ label, value, onChange, rows, disabled }) {
   return <label>{label}<select disabled={disabled} style={S.input} value={value || ''} onChange={e => onChange(e.target.value)}><option value="">Alege...</option>{rows.map(r => <option key={r.id} value={r.id}>{r.label}</option>)}</select></label>
 }
 
-// Comprimare inainte de upload. File-ul si calea se pastreaza la retry.
-async function comprima(file) {
-  if (!file.type.startsWith('image/')) throw new Error('Alege o imagine.')
-  const url = URL.createObjectURL(file)
-  try {
-    const img = await new Promise((resolve, reject) => { const i = new Image(); i.onload = () => resolve(i); i.onerror = () => reject(new Error('Imaginea nu poate fi citita. Alege JPEG.')); i.src = url })
-    const scala = Math.min(1, 1600 / Math.max(img.width, img.height))
-    const canvas = document.createElement('canvas')
-    canvas.width = Math.max(1, Math.round(img.width * scala)); canvas.height = Math.max(1, Math.round(img.height * scala))
-    canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height)
-    return await new Promise((resolve, reject) => canvas.toBlob(b => b ? resolve(b) : reject(new Error('Comprimarea a esuat.')), 'image/jpeg', .8))
-  } finally { URL.revokeObjectURL(url) }
-}
-function Photo({ sb, calcId, value, onChange, onBusy, disabled }) {
+// Comprimare inainte de upload (src/lib/pozeIncarcare.js). File-ul si calea (sau cheia) se pastreaza la retry.
+// prinEdge (20270307c, contul teren deschis din portal): contul teren nu are Storage; poza trece prin functia edge poze-upload (URL semnat pe
+// calea de asteptare + verificare pe server), iar calea FINALA teren/<proba>/<poza>.jpg o alege serverul. Aceeasi cheie la reluare (rezultat
+// necunoscut); cheie noua doar dupa un refuz care inchide incercarea. Contul ERP ramane pe calea de azi (urcare directa in probe-citiri).
+function Photo({ sb, calcId, value, onChange, onBusy, disabled, prinEdge }) {
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const retained = useRef(null)
@@ -43,9 +35,16 @@ function Photo({ sb, calcId, value, onChange, onBusy, disabled }) {
     if (lock.current) return
     lock.current = true; setBusy(true); latest.current.onBusy?.(1); setErr('')
     try {
-      if (file) retained.current = { file, path: `teren/${calcId}/${uuid()}.jpg` }
+      if (file) retained.current = prinEdge ? { file, cheie: uuid() } : { file, path: `teren/${calcId}/${uuid()}.jpg` }
       const item = retained.current
       if (!item.blob) item.blob = await comprima(item.file)
+      if (prinEdge) {
+        if (!item.cheie) item.cheie = uuid()
+        const rez = await incarcaPoza(sb, { tip: 'probe', calcId }, item.cheie, item.blob)
+        if (rez.stare !== 'ok') { if (rez.cheieNoua) item.cheie = null; throw new Error(rez.mesaj) }
+        latest.current.onChange(rez.cale)
+        return
+      }
       const r = await sb.storage.from('probe-citiri').upload(item.path, item.blob, { contentType: 'image/jpeg', upsert: false })
       // Un raspuns pierdut poate lasa obiectul deja incarcat. Verificam prin download autentificat.
       if (r.error) {
@@ -66,7 +65,8 @@ function Photo({ sb, calcId, value, onChange, onBusy, disabled }) {
 }
 
 // 20270307b: citirile trec prin functiile fn_probe_teren_* (aceleasi pentru contul ERP si pentru contul teren, fara citiri directe din tabele);
-// `clientSupabase` = clientul sesiunii care deschide ecranul (implicit cel ERP); scrierile si pozele raman pe calea de azi.
+// `clientSupabase` = clientul sesiunii care deschide ecranul (implicit cel ERP); scrierile raman pe calea de azi. `pozePrinEdge` (20270307c) =
+// pozele prin functia edge poze-upload (contul teren, din portal); fara el, pozele raman pe calea de azi (contul ERP).
 // Jakarinos r1 P2: ecranul e legat de clientul (si contul) cu care s-a deschis: alt client = ecran NOU (cheie), deci starea, listele,
 // proba deschisa si raspunsurile intarziate ale clientului vechi nu trec in sesiunea noua.
 const ID_CLIENT = new WeakMap()
@@ -76,7 +76,7 @@ export default function ProbeTerenMobil(props) {
   const sb = props.clientSupabase || supabase
   return <EcranProbe key={`${idClient(sb)}:${props.profile?.id ?? ''}`} {...props} sb={sb} />
 }
-function EcranProbe({ profile, onBack, sb }) {
+function EcranProbe({ profile, onBack, sb, pozePrinEdge }) {
   const [projects, setProjects] = useState([])
   const [project, setProject] = useState('')
   const [sections, setSections] = useState([])
@@ -234,13 +234,13 @@ function EcranProbe({ profile, onBack, sb }) {
       {choose ? <Select disabled={uploads > 0} label="Utilaj" value={u.active_id} rows={assetRows} onChange={v => update({ ...u, active_id: v, ore_bord: '', poza_path: '' })} /> : <h3>{assetLabel(u.active_id)}</h3>}
       {(choose || form.actiune === 'porneste') && proba.tip_fluid === 'aer' && <Select label="Rol" value={u.rol} rows={['compresor', 'booster', 'pompa'].map(id => ({ id, label: id }))} onChange={v => update({ ...u, rol: v })} />}
       {proba.tip_fluid === 'aer' && <><label>Ore de bord<input style={S.input} type="number" min="0" step="any" inputMode="decimal" value={u.ore_bord} onChange={e => update({ ...u, ore_bord: e.target.value })} /></label>
-        <Photo sb={sb} calcId={proba.id} value={u.poza_path} onBusy={uploadBusy} onChange={v => update({ ...u, poza_path: v })} /></>}
+        <Photo sb={sb} prinEdge={pozePrinEdge === true} calcId={proba.id}value={u.poza_path} onBusy={uploadBusy} onChange={v => update({ ...u, poza_path: v })} /></>}
     </div>
   }
   function renderForm() {
     const gauge = cereManometru(proba, form.actiune, form.rezultat)
     const panels = []
-    if (gauge) panels.push(<div key="gauge"><h2>Manometru</h2><label>Presiune (bar)<input style={S.input} type="number" min="0" step="any" inputMode="decimal" value={form.presiune} onChange={e => patch({ presiune: e.target.value })} /></label><Photo sb={sb} calcId={proba.id} value={form.poza} onBusy={uploadBusy} onChange={v => patch({ poza: v })} /></div>)
+    if (gauge) panels.push(<div key="gauge"><h2>Manometru</h2><label>Presiune (bar)<input style={S.input} type="number" min="0" step="any" inputMode="decimal" value={form.presiune} onChange={e => patch({ presiune: e.target.value })} /></label><Photo sb={sb} prinEdge={pozePrinEdge === true} calcId={proba.id}value={form.poza} onBusy={uploadBusy} onChange={v => patch({ poza: v })} /></div>)
     if (form.actiune === 'porneste') panels.push(<div key="assets"><h2>{proba.tip_fluid === 'apa' ? 'Pompe (optional)' : 'Utilaje la pornire'}</h2>
       {form.utilaje.map((u, i) => <div key={i} style={S.card}><Select label={`Utilaj ${i + 1}`} value={u.active_id} rows={assetRows} onChange={v => patch({ utilaje: form.utilaje.map((x, j) => i === j ? { ...x, active_id: v, ore_bord: '', poza_path: '' } : x) })} /><Button secondary disabled={uploads > 0} onClick={() => patch({ utilaje: form.utilaje.filter((_, j) => i !== j) })}>Scoate din lista</Button></div>)}
       <Button secondary disabled={uploads > 0} onClick={() => patch({ utilaje: [...form.utilaje, { active_id: '', rol: proba.tip_fluid === 'apa' ? 'pompa' : 'compresor', ore_bord: '', poza_path: '' }] })}>+ Alege utilaj</Button></div>)
