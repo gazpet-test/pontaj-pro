@@ -667,6 +667,9 @@ class Arbitraj:
                                     'la': int(self.acum())})
 
     def _deconteaza_local(self, a, k, usd):
+        # (#1486 r4) inchiderea cu 0 a unei chei a carei rezervare nu s-a confirmat: fara registru de cost = nimic rezervat local, nimic de scris
+        if usd == 0 and not self._cost_path().exists():
+            return
         _adauga(self._cost_path(), {'a': a, 'k': k, 'faza': 'decontat', 'usd': usd, 'la': int(self.acum())})
 
     # --- pragul §8 ------------------------------------------------------------------------------------------------------
@@ -795,8 +798,11 @@ class Arbitraj:
                           'limita': limita, 'la': int(self.acum())})
         try:
             self._rezerva(a, 1, limita)  # Oprire('plafon') aici = nimic pornit pe item
-        except Oprire:
-            _adauga(apeluri, {'a': a, 'faza': 'gata', 'rezultat': 'nerezervat', 'la': int(self.acum())})
+        except Oprire as o:
+            # refuz CERT = nimic rezervat -> cheia e rezolvata; rezervare NECONFIRMATA (posibil comisa) -> cheia ramane deschisa in registru,
+            # iar recuperarea ('rezervare' fara 'start') o inchide cu 0 (Jakarinos #1486 r4 P2)
+            if not getattr(o, 'rezervare_necunoscuta', False):
+                _adauga(apeluri, {'a': a, 'faza': 'gata', 'rezultat': 'nerezervat', 'la': int(self.acum())})
             raise
         _adauga(apeluri, {'a': a, 'id': it['id'], 'item_sha256': it['item_sha256'], 'faza': 'start', 'cerere': self.cerere,
                           'limita': limita, 'la': int(self.acum())})

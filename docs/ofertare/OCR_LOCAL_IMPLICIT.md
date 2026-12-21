@@ -140,6 +140,11 @@ Sarcina programată pe serverul AI (contul care rulează deja coada `ocr_coada`)
 
 ## 8. Limite cunoscute
 
+- Runda 3-4 Jakarinos (21.12): workerul NAS citește candidații și sumarul final pe TOATE documentele (keyset pe id); o citire eșuată amână
+  tura, nu închide coada; un rezultat necunoscut al cererii locale sau o încercare în curs (lease neexpirat) țin coada activă până la
+  lămurire. Arbitrajul și plasa scriu cheia apelului pe disc ÎNAINTEA rezervării (faza „rezervare”) și „start” abia după rezervare: o
+  rezervare neconfirmată sau o cădere înaintea apelului se închide cu cost 0 (apelul n-a plecat); „start” fără rezultat rămâne
+  „necunoscut” (posibil plătit, fără repetare). Planul fără benzi trece prin asamblarea comună (textul nativ al paginilor păstrat).
 - Runda 2 Jakarinos (21.12): (a) **Q1 = C pe drumul ERP înseamnă TOATE diferențele**: `Arbitraj(toate_diferentele=True)` trimite la
   Claude și diferențele doar de litere (ex. „obligatoriu” / „opțional”), DUPĂ cele cu cifre / cantități (la plafon rămân nearbitrate cele
   mai puțin importante). Rămân fără arbitraj, explicit: tipurile care nu se pot arbitra automat (structura de tabel diferită, bandă întreagă
@@ -156,7 +161,8 @@ Sarcina programată pe serverul AI (contul care rulează deja coada `ocr_coada`)
   pe pagină, un apel început și neîncheiat înainte de o cădere rămâne „necunoscut” (suma rezervată socotită), fără repetare; (c) workerul
   NAS: `pdftotext` eșuat cu paginile cunoscute = citire locală; `pdfinfo` fără pagini = citirea plătită DOAR dacă funcția locală lipsește
   sigur (sondă refuzată înaintea oricărei scrieri), altfel eroare explicită; un scan ÎNTREG peste 60 MB (citirea pe felii) se predă și el
-  citirii locale (serverul AI descarcă până la 500 MB). PDF-urile mari parțial scanate rămân pe drumul de azi (text + pagini necitite).
+  citirii locale (serverul AI citește până la 200 MB = limita la care coada asamblează textul; peste ea cererea se închide cu eroare
+  explicită „se sparge în bucăți”, înaintea oricărei descărcări sau cheltuieli). PDF-urile mari parțial scanate rămân pe drumul de azi (text + pagini necitite).
 - Bucățile unui PDF spart (`pagina_offset` > 0): cererea copiază offsetul documentului, `preia` îl întoarce, iar marcajele
   ⟦PAGINA n⟧ și `pagini_necitite` se scriu în numerotarea ORIGINALULUI (offset + 1 … offset + pagini), ca pe drumul NAS
   (`citire_mare.compuneText`); `fn_ofertare_ocrl_text_scrie` refuză paginile necitite din afara acestui interval.

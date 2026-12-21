@@ -480,7 +480,7 @@ async function toatePeId(fa: () => any): Promise<any[] | null> {
   }
 }
 
-async function candidati(supabase: Supa, licId: number): Promise<{ lista: any[]; loturi: FiltruLoturi }> {
+async function candidati(supabase: Supa, licId: number): Promise<{ lista: any[]; loturi: FiltruLoturi; inCurs?: number }> {
   const COL = 'id, licitatie_id, nume_original, tip, fisier_path, pagina_offset, revizie, status_procesare, pagini_procesate, size_bytes, eroare, citire_mare:analiza->citire_mare'
   const [docs, mari] = await Promise.all([
     toatePeId(() => supabase.from('ofertare_documente_atribuire').select(COL)
@@ -505,13 +505,17 @@ async function candidati(supabase: Supa, licId: number): Promise<{ lista: any[];
   }
   const acum = new Date()
   const opriti = new Set(((garzi ?? []) as any[]).filter(g => opritDeGarda(g, acum)).map(g => g.doc_id))
-  // 20270310a: cererile de citire locală vii; dacă nu se pot citi, documentele 'in_lucru' sar tura asta (fail-closed: fără descărcări
-  // în plus; cererea vie a unui scan e în 'in_lucru'). Un scan nou ('neprocesat' / 'eroare') rămâne candidat: RPC-ul e idempotent.
+  // (#1486 r4 P1) documentele cu o încercare ÎN CURS (lease neexpirat, neblocate): rezultatul lor nu e încă cunoscut (ex. cererea locală
+  // fără răspuns sigur) — apelantul NU închide coada cât există, ca documentul să fie reluat după expirarea lease-ului
+  const inCurs = ((garzi ?? []) as any[]).filter(g => !g.blocat && g.incercare_token && Date.parse(g.in_curs_pana ?? '') > acum.getTime()).length
+  // 20270310a: cererile de citire locală vii; dacă nu se pot citi = fail-closed: tura se AMÂNĂ (loturi.ok = false), coada nu se închide
+  // (r4 P1: înainte documentele 'in_lucru' săreau tura și coada se putea închide cu ele necitite)
   const vii = await cereriLocaleVii(supabase, toti.map(d => Number(d.id)))
+  if (!vii.ok) return { lista: [], loturi: { ok: false, eligibile: [], blocate: { eroare_cereri_locale: 1 } }, inCurs }
   const out: any[] = []
   for (const d of toti) {
     if (opriti.has(d.id)) continue
-    if (vii.docs.has(Number(d.id)) || (!vii.ok && d.status_procesare === 'in_lucru')) continue
+    if (vii.docs.has(Number(d.id))) continue
     const { data: ok } = await supabase.rpc('ofertare_doc_de_citit', { p_licitatie_id: d.licitatie_id, p_doc_id: d.id, p_nume: d.nume_original, p_tip: d.tip })
     if (ok !== true) continue
     // PDF mare: intră doar dacă decizia o permite (încercări rămase, fără eșec definitiv) — altfel NU se atinge, deci nu buclează
@@ -525,7 +529,7 @@ async function candidati(supabase: Supa, licId: number): Promise<{ lista: any[];
   // cantități), apoi restul în ordinea id — altfel un studiu geotehnic de 100 MB ținea „Volumul 2” în așteptare
   const ESENTIAL = ['fisa_date', 'cs_volum', 'lista_cantitati']
   const rang = (d: any) => (ESENTIAL.includes(d.tip) ? 0 : 1)
-  return { lista: out.sort((x, y) => rang(x) - rang(y) || x.id - y.id), loturi }
+  return { lista: out.sort((x, y) => rang(x) - rang(y) || x.id - y.id), loturi, inCurs }
 }
 
 // 24.09: .docx-urile (formularul de propunere tehnică, acordul contractual…) rămâneau „ignorat" — edge-ul
@@ -633,6 +637,10 @@ export async function proceseazaIngest(supabase: Supa, licId: number, esteOprire
   }
   try { await citesteWordLicitatie(supabase, licId) } catch (e) { log('word:', (e as Error)?.message ?? e) }
   const esuate = new Set<number>()
+  // (#1486 r4 P1) rezultat NECUNOSCUT (cererea de citire locală fără răspuns sigur): nu e un eșec — documentul nu se reia în tura asta, dar
+  // coada NU se închide cât există (se reia după expirarea lease-ului, când RPC-ul idempotent pe sha256 lămurește starea)
+  const amanate = new Set<number>()
+  let inCurs = 0
   // anti-buclă (770: același document „citit” de 5421 de ori într-o activare, pentru că după fiecare trecere rămânea
   // tot candidat): de câte ori a revenit fiecare document în tura asta; peste limită → eșuat, nu încă o trecere
   const treceri = new Map<number, number>()
@@ -650,11 +658,12 @@ export async function proceseazaIngest(supabase: Supa, licId: number, esteOprire
     const cand = await candidati(supabase, licId)
     // poarta re-întrebată la FIECARE document (o debifare de lot în timpul turei se respectă de la documentul următor)
     if (!cand.loturi.ok) return await amanaPoarta('în tură')
+    inCurs = cand.inCurs ?? 0
     blocateLot = cand.loturi.blocate
     const rezLot = rezumatBlocate(blocateLot)
     if (rezLot && rezLot !== ultimLogLot) log(`#${licId} citire: sar ${rezLot} (blocate pe loturi — nu se ating, intră după triere)`)
     ultimLogLot = rezLot
-    const lista = cand.lista.filter(d => !esuate.has(d.id))
+    const lista = cand.lista.filter(d => !esuate.has(d.id) && !amanate.has(d.id))
     if (!lista.length) break
     const d = lista[0]
     stare(`citesc ${String(d.nume_original || d.id).split('/').pop()} (${citite + 1}; ${lista.length} rămase)`)
@@ -675,7 +684,8 @@ export async function proceseazaIngest(supabase: Supa, licId: number, esteOprire
       // r4: garda a refuzat între două runde AI (revocare / cerere înlocuită / eroare) — rularea se oprește aici, fără notă finală
       if (/^oprit: poarta/.test(interior)) { log(`#${licId} citire: oprit de poarta pe cheltuială în timpul documentului ${d.id}`); return }
       // 20270310a: „necunoscut” (cererea locală fără răspuns sigur) = nu se reia în tura asta; „citire locală” = predat serverului AI
-      if (/^(eroare|garda|blocat_lot|necunoscut)/.test(interior)) esuate.add(d.id)
+      if (/^necunoscut/.test(interior)) amanate.add(d.id)
+      else if (/^(eroare|garda|blocat_lot)/.test(interior)) esuate.add(d.id)
       else if (/^citire locală/.test(interior)) laCitireLocala++
       else if (!/^(reia|întrerupt)/.test(interior)) citite++
     } else if (rez.startsWith('garda') || rez.startsWith('eroare(salvat)')) {
@@ -693,12 +703,22 @@ export async function proceseazaIngest(supabase: Supa, licId: number, esteOprire
     if (sp !== 'ok') { log(`#${licId} citire: scrierea progresului pe coadă — ${sp === 'inlocuita' ? 'cererea a fost înlocuită / oprită între timp' : 'eroare'} — mă opresc`); return }
   }
   if (esteOprire()) return
-  const { data: toate } = await supabase.from('ofertare_documente_atribuire').select('id, status_procesare').eq('licitatie_id', licId).not('fisier_path', 'like', '%/neincarcat/%')
+  // (#1486 r4 P1) coada NU se închide cât un document are rezultatul necunoscut sau o încercare în curs (lease neexpirat): tura se amână
+  const amana = async (motiv: string) => {
+    log(`#${licId} citire: coada rămâne activă — ${motiv}; reiau la o tură următoare (${citite} citite, ${laCitireLocala} predate la citirea locală)`)
+    const sa = await poarta.scrie({ ultimul_tick: new Date().toISOString() })
+    if (sa !== 'ok') log(`#${licId} citire: ultimul_tick nu s-a scris (${sa === 'inlocuita' ? 'cerere înlocuită / oprită' : 'eroare'})`)
+  }
+  if (amanate.size || inCurs) return await amana(`${amanate.size} cu rezultat necunoscut, ${inCurs} cu o încercare în curs`)
+  // (#1486 r4 P2) sumarul pe TOATE documentele (keyset, L23); o citire eșuată NU publică un sumar trunchiat / gol: tura se amână
+  const toate = await toatePeId(() => supabase.from('ofertare_documente_atribuire').select('id, status_procesare').eq('licitatie_id', licId).not('fisier_path', 'like', '%/neincarcat/%'))
+  if (toate === null) return await amana('sumarul documentelor nu s-a putut citi')
   // 20270310a: documentele 'in_lucru' cu cerere de citire locală VIE nu sunt „cu eroare”: le citește serverul AI (scanate)
-  const inLucru = ((toate ?? []) as any[]).filter(d => d.status_procesare === 'in_lucru').map(d => Number(d.id))
+  const inLucru = (toate as any[]).filter(d => d.status_procesare === 'in_lucru').map(d => Number(d.id))
   const vii = await cereriLocaleVii(supabase, inLucru)
-  const nLocal = vii.ok ? vii.docs.size : 0
-  const n = (s: string[]) => (toate ?? []).filter(d => s.includes(d.status_procesare)).length
+  if (!vii.ok) return await amana('cererile de citire locală nu s-au putut citi')
+  const nLocal = vii.docs.size
+  const n = (s: string[]) => (toate as any[]).filter(d => s.includes(d.status_procesare)).length
   const nBlocLot = Object.values(blocateLot).reduce((a, b) => a + b, 0)
   const nota = `${n(['procesat'])} procesate, ${n(['partial'])} parțiale, ${n(['eroare', 'neprocesat', 'in_lucru']) - nLocal} cu eroare/epuizate${nLocal ? `; ${nLocal} scanate în citire locală pe serverul AI (textul vine singur, de urmărit în „Citire locală”)` : ''}${nBlocLot ? `; ${nBlocLot} sărite — blocate pe loturi (${rezumatBlocate(blocateLot)}), se citesc după triere cu încă un „Procesează”` : ''} (worker NAS: ${citite} citite acum, ${laCitireLocala} predate la citirea locală, ${esuate.size} eșuate)`
   // r4 (Jakarinos r3 P2-01): închiderea doar pe ACEEAȘI cerere (CAS) — rezultatul unei rulări vechi nu închide cererea nouă

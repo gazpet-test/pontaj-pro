@@ -358,9 +358,10 @@ class PasTests(unittest.TestCase):
             e = EdgeFals({'preia': lambda a, n: ok(cerere(critic=True, plafon={'activ': True, 'disponibil_usd': 5})) if n == 1 else ok({'cerere': None}),
                           'pdf': url_ok})
 
-            def cade_in_apel(png, c, ch, b, a=None, la_start=None):
+            def cade_in_apel(png, c, ch, b, a=None, la_start=None, dupa_rezervare=None):
                 la_start(a, 0.01)
                 b.rezerva(a, 1, 0.01)
+                dupa_rezervare(a)
                 raise Cadere()
             p = pas(tmp, e, transcrie=cade_in_apel)
             p.tura()
@@ -390,6 +391,21 @@ class PasTests(unittest.TestCase):
             self.assertEqual(len(scrieri), 2)
             self.assertIn('Pagina doi: 7 buc', scrieri[1]['text'])
             self.assertEqual(scrieri[1]['pagini_necitite'], [])
+
+    def test_pdf_peste_limita_cozii_esec_fara_descarcare(self):
+        # Jakarinos #1486 r3 P2: limita drumului ERP = limita la care coada asambleaza textul; peste ea -> esec explicit, fara PDF / bani
+        from ocr_local import coada as Q
+        self.assertEqual(E.MAX_PDF_OCTETI, Q.MAX_PDF_TEXT_OCTETI)
+        with temporar() as tmp:
+            mare = cerere()
+            mare['cerere']['pdf_octeti'] = E.MAX_PDF_OCTETI + 1
+            e = EdgeFals({'preia': lambda a, n: ok(mare) if n == 1 else ok({'cerere': None})})
+            p = pas(tmp, e)
+            p.tura(); p.tura(preia=False)
+            self.assertEqual(e.ops('pdf'), [])
+            self.assertEqual(e.ops('rezerva'), [])
+            (_, a), = e.ops('esec')
+            self.assertIn('se sparge in bucati', a['motiv'])
 
     def test_plan_fara_benzi_pastreaza_textul_nativ(self):
         # Jakarinos #1486 r3 P2: zero benzi (orientare nerezolvata peste tot), dar o pagina are text nativ -> asamblarea comuna il pastreaza;
@@ -478,6 +494,62 @@ class PasTests(unittest.TestCase):
         self.assertTrue(dupa(35))
         self.assertFalse(dupa(19, total=19), 'sub minimul de 20 nu se opreste')
         self.assertFalse(dupa(26), 'un document greu ca Cahul (65 %) e verificat complet')
+
+    def test_plasa_rezervare_neconfirmata_si_cadere_inainte_de_apel(self):
+        # Jakarinos #1486 r4 P2: (a) rezervarea se comite, raspunsurile se pierd (necunoscut) -> zero apeluri Claude, rezervarea inchisa cu 0;
+        # (b) cadere dupa 'rezervare', inainte de 'start' -> la reluare rezervarea veche inchisa cu 0 si pagina transcrisa O DATA (cheie noua)
+        class Cadere(BaseException):
+            pass
+        with temporar() as tmp:
+            e = EdgeFals({'preia': lambda a, n: ok(cerere(critic=True, plafon={'activ': True, 'disponibil_usd': 5})) if n == 1 else ok({'cerere': None}),
+                          'pdf': url_ok, 'rezerva': lambda a, n: (502, {'error': 'gateway'})})
+            apeluri = []
+
+            def transcrie(png, c, ch, b, a=None, la_start=None, dupa_rezervare=None):
+                la_start(a, 0.01)
+                b.rezerva(a, 1, 0.01)
+                dupa_rezervare(a)
+                apeluri.append(a)
+                return 'nu trebuia'
+            p = pas(tmp, e, transcrie=transcrie)
+            p.tura(); p.tura(preia=False)
+            self.assertEqual(apeluri, [], 'rezervare neconfirmata: niciun apel Claude')
+            cheie_rez = {x['cheie'] for _, x in e.ops('rezerva')}
+            self.assertEqual(len(cheie_rez), 1, 'aceeasi cheie la toate reincercarile')
+            self.assertIn(('deconteaza', {'cheie': cheie_rez.pop(), 'cost': 0.0}), e.ops('deconteaza'))
+            (_, a), = e.ops('text_scrie')
+            self.assertEqual(a['pagini_necitite'], [2])
+        with temporar() as tmp:
+            e = EdgeFals({'preia': lambda a, n: ok(cerere(critic=True, plafon={'activ': True, 'disponibil_usd': 5})) if n in (1, 3) else ok({'cerere': None}),
+                          'pdf': url_ok})
+            apeluri = []
+
+            def cade_dupa_rezervare(png, c, ch, b, a=None, la_start=None, dupa_rezervare=None):
+                la_start(a, 0.01)
+                b.rezerva(a, 1, 0.01)
+                raise Cadere()
+            p = pas(tmp, e, transcrie=cade_dupa_rezervare)
+            p.tura()
+            with self.assertRaises(Cadere):
+                p.tura(preia=False)
+            (_, r1), = e.ops('rezerva')
+            d = next((tmp / 'ocr_erp').glob('e41_*'))
+            st = json.loads((d / 'stare.json').read_text(encoding='utf-8'))
+            st['local'] = 'pierduta'
+            E.scrie_stare(d, st)
+
+            def transcrie_ok(png, c, ch, b, a=None, la_start=None, dupa_rezervare=None):
+                la_start(a, 0.01)
+                b.rezerva(a, 1, 0.01)
+                dupa_rezervare(a)
+                apeluri.append(a)
+                return 'Pagina doi: 7 buc'
+            p2 = pas(tmp, e, transcrie=transcrie_ok)
+            p2.tura(preia=True); p2.tura(preia=False)
+            self.assertIn(('deconteaza', {'cheie': r1['cheie'], 'cost': 0.0}), e.ops('deconteaza'), 'rezervarea fara apel inchisa cu 0')
+            self.assertEqual(len(apeluri), 1, 'pagina transcrisa o singura data')
+            self.assertNotEqual(E.BancaERP.cheie(apeluri[0]), r1['cheie'])
+            self.assertIn('Pagina doi: 7 buc', [x for _, x in e.ops('text_scrie')][-1]['text'])
 
     def test_rezervare_existenta_refuzata_se_inchide_cu_cost_zero(self):
         # Jakarinos r1 P1: reluarea aceleiasi chei primeste refuz (autorizarea retrasa intre timp) -> fara apel, rezervarea inchisa cu 0

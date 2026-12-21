@@ -270,9 +270,35 @@ Deno.test({ ...Z, name: '(r3 P1, L23) primele 1.000 de documente cu cereri local
   await proceseazaIngest(m.supa, 7, () => false, () => {}, gardaTest(m.supa, 7))
   assertEquals(m.g.cereri.map(c => c.p_doc_id).sort(), noi.map(d => d.id), 'cele 5 scanuri de după primele 1.000 au cererea de citire locală')
   assertEquals(m.g.incercari.filter(id => id < 4000).length, 0, 'documentele cu cerere vie nu se ating')
+  // (r4 P2) sumarul final pe TOATE cele 1.005 documente (keyset), nu pe primele 1.000
+  const c = m.tabele.ofertare_ingest_coada[0]
+  assertEquals(c.activ, false)
+  assertMatch(c.nota, /0 cu eroare\/epuizate; 1005 scanate în citire locală/)
 } })
 
-Deno.test({ ...Z, name: 'candidații: tabelul cererilor lipsă (migrarea neaplicată) = niciun filtru; altă eroare = „in_lucru” sare tura (fail-closed)', fn: async () => {
+Deno.test({ ...Z, name: '(r4 P1) rezultat necunoscut / încercare în curs: coada RĂMÂNE activă; tura următoare (lease expirat) lămurește și abia atunci închide', fn: async () => {
+  let r: RaspCere = { data: null, error: { message: 'fetch failed' }, status: 0 }
+  const m = mediu([doc(51)], { '7/atribuire/51.pdf': SCAN }, { cere: () => r })
+  m.tabele.ofertare_ingest_coada.push({ licitatie_id: 7, activ: true, cerut_de: null, lansari: 0 })
+  await proceseazaIngest(m.supa, 7, () => false, () => {}, gardaTest(m.supa, 7))
+  assertEquals(m.tabele.ofertare_ingest_coada[0].activ, true, 'necunoscut: coada nu se închide')
+  assertEquals(m.g.rezultate.length, 0, 'nicio închidere a încercării, nimic plătit')
+  // o încercare în curs (lease neexpirat) pe document: tura nu-l ia, dar nici nu închide coada
+  m.tabele.ofertare_ingest_garda.push({ doc_id: 51, blocat: false, urmatoarea_dupa: null, incercare_token: 't', in_curs_pana: new Date(Date.now() + 600_000).toISOString() })
+  await proceseazaIngest(m.supa, 7, () => false, () => {}, gardaTest(m.supa, 7))
+  assertEquals(m.tabele.ofertare_ingest_coada[0].activ, true, 'încercare în curs: coada nu se închide')
+  // lease expirat: tura următoare reia documentul; RPC-ul (idempotent pe sha256) răspunde acum sigur -> predat, coada se închide
+  m.tabele.ofertare_ingest_garda.length = 0
+  r = { data: { ok: true, cerere_id: 41 }, error: null, status: 200 }
+  await proceseazaIngest(m.supa, 7, () => false, () => {}, gardaTest(m.supa, 7))
+  assertEquals(m.g.cereri.length, 2)
+  assertEquals(m.g.cereri[0].p_pdf_sha256, m.g.cereri[1].p_pdf_sha256, 'aceeași amprentă la reluare (cererea idempotentă)')
+  const c = m.tabele.ofertare_ingest_coada[0]
+  assertEquals(c.activ, false)
+  assertMatch(c.nota, /1 scanate în citire locală/)
+} })
+
+Deno.test({ ...Z, name: 'candidații: tabelul cererilor lipsă (migrarea neaplicată) = niciun filtru; altă eroare = tura AMÂNATĂ, coada activă (fail-closed, r4 P1)', fn: async () => {
   const docs = () => [doc(21, { status_procesare: 'in_lucru' }), doc(22)]
   const fis = { '7/atribuire/21.pdf': TEXT, '7/atribuire/22.pdf': TEXT }
   const m = mediu(docs(), fis, { cereriEroare: { code: '42P01', message: 'relation does not exist' } })
@@ -282,6 +308,6 @@ Deno.test({ ...Z, name: 'candidații: tabelul cererilor lipsă (migrarea neaplic
   const m2 = mediu(docs(), fis, { cereriEroare: { code: '57014', message: 'timeout' } })
   m2.tabele.ofertare_ingest_coada.push({ licitatie_id: 7, activ: true, cerut_de: null, lansari: 0 })
   await proceseazaIngest(m2.supa, 7, () => false, () => {}, gardaTest(m2.supa, 7))
-  assertEquals(m2.g.incercari, [22], 'documentul în lucru nu se descarcă din nou când cererile vii nu se pot citi')
-  assert(m2.g.descarcari.every(p => !p.includes('/21.')))
+  assertEquals(m2.g.incercari, [], 'cererile vii nu se pot citi: nimic procesat în tura asta')
+  assertEquals(m2.tabele.ofertare_ingest_coada[0].activ, true, 'coada nu se închide pe o citire eșuată')
 } })

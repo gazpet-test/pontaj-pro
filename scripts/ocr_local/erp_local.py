@@ -40,7 +40,7 @@ CINE = 'erp-ocrl'                              # cererile ERP in coada; coada.py
 PRODUCATOR = 'ocr-local-lighton-mineru'
 SUFIX_CLAUDE = '-claude'
 MAX_TEXT = 900_000                             # = fn_ofertare_ocrl_text_scrie / ingest.ts
-MAX_PDF_OCTETI = 500 * 1024 * 1024
+MAX_PDF_OCTETI = 200 * 1024 * 1024             # = coada.MAX_PDF_TEXT_OCTETI (peste ea textul nu se poate asambla; test de paritate)
 HEARTBEAT_S = 15 * 60                          # termenul cererii e 2 h; semnul de viata il prelungeste
 POLL_S = 60
 MAX_IN_LUCRU = 20                              # cereri preluate simultan (coada le citeste intr-un singur lot)
@@ -129,8 +129,11 @@ class BancaERP:
             r = self.api.op_reluabil('rezerva', {'cerere_id': self.cerere_id, 'token': self.token, 'cheie': self.cheie(a),
                                                  'suma': suma, 'scop': self.scop})
         except Necunoscut:
-            # rezervarea poate exista (deschisa = socotita): niciun apel platit fara confirmare, pasul se opreste
-            raise ARB.Oprire('eroare', 'rezervarea nu s-a putut confirma (rezultat necunoscut): oprire, nimic trimis la Claude') from None
+            # rezervarea poate exista (deschisa = socotita): niciun apel platit fara confirmare, pasul se opreste. Marcajul spune apelantului
+            # ca cheia NU e „rezolvata” (Jakarinos #1486 r4 P2): ramane in registru si se inchide cu 0 (apelul n-a plecat)
+            o = ARB.Oprire('eroare', 'rezervarea nu s-a putut confirma (rezultat necunoscut): oprire, nimic trimis la Claude')
+            o.rezervare_necunoscuta = True
+            raise o from None
         except Refuz as e:
             raise ARB.Oprire('eroare', 'rezervarea refuzata de BD (%s)' % (e.cod or e.status)) from None
         if r.get('refuz'):
@@ -299,9 +302,10 @@ class RegistruTranscriere:
             os.fsync(f.fileno())
 
 
-def transcrie_pagina(png, contract, cheie, banca, http=ARB.post_api, a=None, la_start=None):
+def transcrie_pagina(png, contract, cheie, banca, http=ARB.post_api, a=None, la_start=None, dupa_rezervare=None):
     """Un apel Claude pe o pagina (fara reincercare, L05): rezervarea INAINTEA apelului (scop 'transcriere'), decontarea dupa.
-    a = cheia apelului (data de apelant, ca sa fie in registru INAINTE de rezervare); la_start(a, limita) = inregistrarea ei.
+    a = cheia apelului (data de apelant, ca sa fie in registru INAINTE de rezervare); la_start(a, limita) = inregistrarea ei (faza
+    'rezervare'); dupa_rezervare(a) = rezervarea confirmata, apelul pleaca acum (faza 'start': de aici o cadere = posibil platit).
     -> textul (curatat de marcajele de pagina) sau None (refuz / raspuns in afara schemei / ambiguu: pagina ramane necitita).
     ARB.Oprire (plafon / cerere pierduta) se propaga: plasa se opreste."""
     dim = ARB.dimensiuni_png(png)
@@ -314,6 +318,8 @@ def transcrie_pagina(png, contract, cheie, banca, http=ARB.post_api, a=None, la_
     if la_start is not None:
         la_start(a, limita)
     banca.rezerva(a, 1, limita)
+    if dupa_rezervare is not None:
+        dupa_rezervare(a)
     corp = {'model': model, 'max_tokens': MAX_TOKENI_TRANSCRIERE, 'thinking': contract['gandire'], 'system': PROMPT_TRANSCRIERE,
             'messages': [{'role': 'user', 'content': [
                 {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/png', 'data': base64.b64encode(png).decode('ascii')}},
@@ -463,6 +469,10 @@ class Pas:
         pdf = d / 'pdf' / (nume + '.pdf')
         plan_dir = d / nume
         if st['pas'] == 'descarcare':
+            # Jakarinos #1486 r3 P2: peste limita la care coada asambleaza textul (coada.MAX_PDF_TEXT_OCTETI) citirea n-ar putea scrie nimic
+            # -> esec explicit INAINTEA descarcarii si a oricarei cheltuieli (documentul se sparge in bucati si se reia)
+            if not isinstance(st.get('pdf_octeti'), int) or st['pdf_octeti'] > MAX_PDF_OCTETI:
+                return self.esec(st, 'PDF peste %d MB: se sparge in bucati (fiecare bucata se citeste separat)' % (MAX_PDF_OCTETI // (1024 * 1024)))
             if not self.heartbeat(st, 'descarcare', fortat=True):
                 return self.pierduta(st, 'heartbeat respins la descarcare')
             if not (pdf.exists() and C.sha(pdf.read_bytes()) == st['pdf_sha256']):
@@ -593,6 +603,9 @@ class Pas:
                 rez_arb = {'stare': 'eroare', 'motiv': type(e).__name__}
             if banca.pierduta:
                 return self.pierduta(st, 'cererea pierduta in timpul arbitrajului')
+            # rezervarile neconfirmate ramase in registru in ACEASTA rulare (apelul n-a plecat): inchise cu 0 inainte de scriere, nu
+            # abia la o reluare care poate sa nu mai vina (Jakarinos #1486 r4 P2); idempotent in BD
+            inchide_apeluri_necunoscute(plan_dir, banca)
         # 2. textul (final dupa arbitraj, altfel cel al cozii)
         try:
             text, rute, aplicate = self.text_coada(plan_dir, st, rez_arb) if are_benzi else text_fara_benzi(plan_dir, st)
@@ -611,8 +624,20 @@ class Pas:
             bt = BancaERP(self.api, st['id'], st['token'], scop='transcriere', jurnal=self.jurnal)
             reg = RegistruTranscriere(d)
             vechi = reg.stari()
+            cheie_ok = lambda x: isinstance(x, str) and re.fullmatch(r'[0-9a-f]{32}', x) is not None
+
+            def inchide_rezervarea(n_, a_):
+                # faza 'rezervare' fara 'start': apelul NU a plecat -> rezervarea (daca s-a comis) se inchide cu 0 (Jakarinos #1486 r4 P2);
+                # reusit = cheia rezolvata ('nimic'); nereusit = ramane 'rezervare' in registru (o reluare o inchide)
+                if cheie_ok(a_) and bt._deconteaza(a_, 0.0) is not None:
+                    reg.scrie(n_, 'nimic', a_, motiv='rezervare_inchisa')
+                    return True
+                return False
             for n in nec:
                 s = vechi.get(n)
+                if s is not None and s.get('faza') == 'rezervare':
+                    # reluare: rezervare fara apel -> inchisa cu 0; pagina se poate transcrie din nou (o singura data, cheie noua)
+                    s = None if inchide_rezervarea(n, s.get('a')) else s
                 if s is None and not bani:
                     continue
                 if s is not None:
@@ -621,7 +646,7 @@ class Pas:
                         transcrise[n] = s['text']
                     elif s.get('faza') == 'start':
                         # apel posibil trimis inainte de o cadere: rezervarea ramane socotita (necunoscut), pagina ramane necitita
-                        if isinstance(s.get('a'), str) and re.fullmatch(r'[0-9a-f]{32}', s['a']):
+                        if cheie_ok(s.get('a')):
                             bt.necunoscut(s['a'], s.get('limita'))
                         reg.scrie(n, 'nimic', s.get('a'), motiv='necunoscut_dupa_reluare')
                         self.jurnal('erp_plasa_necunoscut', cerere=st['id'], pagina=n)
@@ -630,20 +655,37 @@ class Pas:
                 pornit = {}
 
                 def la_start(a_, l_, n_=n, p_=pornit):
-                    reg.scrie(n_, 'start', a_, limita=l_)
-                    p_['limita'] = l_
+                    reg.scrie(n_, 'rezervare', a_, limita=l_)
+                    p_.update(faza='rezervare', limita=l_)
+
+                def dupa_rezervare(a_, n_=n, p_=pornit):
+                    reg.scrie(n_, 'start', a_, limita=p_.get('limita'))
+                    p_['faza'] = 'start'
                 try:
                     png = self.randeaza(pdf, n)
-                    t = self.transcrie(png, self.contract, self.cheie, bt, a=a, la_start=la_start)
+                    t = self.transcrie(png, self.contract, self.cheie, bt, a=a, la_start=la_start, dupa_rezervare=dupa_rezervare)
                 except ARB.Oprire as o:
-                    reg.scrie(n, 'nimic', a, motiv='oprit')
+                    if getattr(o, 'rezervare_necunoscuta', False) or pornit.get('faza') == 'start':
+                        # rezervarea neconfirmata (posibil comisa) / oprire dupa apel: cheia NU se marcheaza rezolvata fara reconciliere
+                        if pornit.get('faza') == 'start':
+                            bt.necunoscut(a, pornit.get('limita'))
+                            reg.scrie(n, 'nimic', a, motiv='oprit_dupa_apel')
+                        else:
+                            inchide_rezervarea(n, a)
+                    else:
+                        reg.scrie(n, 'nimic', a, motiv='oprit')   # refuz CERT: nimic rezervat
                     self.jurnal('erp_plasa_oprita', cerere=st['id'], stare=o.stare)
                     break
                 except Exception as e:
-                    # exceptie dupa 'start' (rezervare / apel): posibil platit -> necunoscut (suma rezervata ramane), fara repetare
-                    if pornit:
+                    # dupa 'start' (apelul a plecat): posibil platit -> necunoscut (suma rezervata ramane), fara repetare;
+                    # doar 'rezervare' (apelul n-a plecat): rezervarea se inchide cu 0
+                    if pornit.get('faza') == 'start':
                         bt.necunoscut(a, pornit.get('limita'))
-                    reg.scrie(n, 'nimic', a, motiv='exceptie')
+                        reg.scrie(n, 'nimic', a, motiv='exceptie')
+                    elif pornit.get('faza') == 'rezervare':
+                        inchide_rezervarea(n, a)
+                    else:
+                        reg.scrie(n, 'nimic', a, motiv='exceptie')
                     self.jurnal('erp_plasa_eroare', cerere=st['id'], pagina=n, cod=type(e).__name__)
                     continue
                 if t:
