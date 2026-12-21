@@ -53,8 +53,8 @@ def asimetrie_profil(prof):
     if h < 50:
         return None, 0
     rp = [0.0 if v > LINIE_TABEL else v for v in prof]   # liniile de tabel / chenarele nu sunt rânduri de text
-    sus = jos = 0.0
-    n = y = 0
+    benzi = []
+    y = 0
     while y < h:
         if rp[y] <= PRAG_RAND:
             y += 1
@@ -62,10 +62,20 @@ def asimetrie_profil(prof):
         y0 = y
         while y < h and rp[y] > PRAG_RAND:
             y += 1
-        hr = y - y0                # rândul = [y0, y)
-        if hr < 6 or hr > 0.08 * h:
-            continue               # zgomot sau bloc (planșă, imagine): nu e un rând de text
-        p = rp[y0:y]
+        if 6 <= y - y0 <= 0.08 * h:  # altfel zgomot sau bloc (planșă, imagine): nu e un rând de text
+            benzi.append((y0, y))
+    if not benzi:
+        return None, 0
+    # doar benzile cu înălțimea unui SINGUR rând de text (mediana paginii): în tabele, rândurile unei celule se lipesc într-o bandă înaltă,
+    # iar „deasupra / dedesubt” ar măsura atunci spațiul din celulă (calibrarea, Drobeta d2106 p. 109)
+    med = sorted(b - a for a, b in benzi)[len(benzi) // 2]
+    sus = jos = 0.0
+    n = 0
+    for y0, y1 in benzi:
+        hr = y1 - y0
+        if not 0.6 * med <= hr <= 1.5 * med:
+            continue
+        p = rp[y0:y1]
         m = max(p)
         miez = [i for i, v in enumerate(p) if v >= 0.45 * m]
         a, b = miez[0], miez[-1]
