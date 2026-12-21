@@ -71,6 +71,23 @@ Revenirea **codului** (`supabase/revenire/20270229f_…_ROLLBACK.sql`) refuză c
   `--cu-aviz` (B) doar după confirmarea CTC a numerelor: fără ea se aplică numai schimbările de tronson.
 * Rândurile B excluse (în fișierul „respinse”, cu motivul): `aviz_neconfirmat_ctc`, `pachet_aprobat`, `pachet_alt_tronson`.
 
+## În arhiva avizelor (Izometrie → 📦 Gestionar (depozit), tichetele 0416 / 0417)
+
+`ArhivaAvize` (`src/izoAvizIesire.jsx`) arată, sub avizele emise din ERP, și **avizele istorice**: bucățile proiectului din registru
+(`provenienta = beneficiar`, `tip_cod` nevid) care au eticheta `atribute.aviz_iesire`, grupate pe `nr` (`grupeazaAvizeIstorice`,
+`src/lib/izoAviz.js`). Pe fiecare aviz: numărul, data (sau intervalul, dacă bucățile au date diferite), tronsoanele și depozitul de
+origine (`atribute.depozit_origine_id`, altfel `depozit_id`) ale bucăților, numărul de bucăți, m și kg, eticheta „istoric (fără PDF din
+ERP)” și lista seriilor la cerere. Aceeași etichetă o au și bucățile din importul soldului inițial, deci apar și acele avize.
+
+* **Doar citire**: fără PDF, fără regenerare, fără anulare; nicio migrare, niciun RPC nou — citirea trece prin politica existentă
+  `magbuc_izo_client_sel` (owner / cei atribuiți proiectului), ca restul ecranului.
+* **Fără numărare dublă**: debitarea copiază `atribute` pe copii, deci o bucată tăiată după ieșire și copiii ei au aceeași etichetă;
+  se numără doar bucata care a ieșit (copilul cu aceeași etichetă ca părintele nu se adaugă). Bucățile `anulata` nu intră.
+* **Filtre**: „Stare → Istorice (de pe hârtie)” le arată doar pe ele; depozitul / tronsonul se potrivesc pe oricare bucată a avizului,
+  perioada pe oricare dată a lui. Citirea e keyset pe id până la pagina goală (L23); o eroare la istorice se afișează separat și nu
+  ascunde avizele ERP.
+* Probe: `src/lib/izoAvizIstoriceArhiva.test.js` (gruparea, filtrele) și `src/izoAvizArhivaIstorice.test.jsx` (ecranul cu client fals).
+
 ## Probe
 
 * `src/lib/izoAvizeIstorice.test.js` — generatorul pe fixtură (forma canonică, refuzurile, CSV, încărcarea).
