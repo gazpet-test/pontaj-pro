@@ -82,7 +82,7 @@ python -I -X utf8 wa_coada.py listeaza --dosar <dosar cu coada.sqlite>          
    captură pe `window`, ARMAT până îl scoate lansatorul după Enter-ul lui, care oprește ORICE eveniment al tastei Enter simple după T = min(crearea +
    buget, ceasul de la (1) + 10 s) și le numără — browserul decide la procesarea tastei, deci nici o suspendare a procesului, nici o comandă rămasă în
    tranzit, nici un Enter al omului în tab (poarta nu se consumă) nu pot duce la un Enter după T, oricare ar fi evenimentul la care trimite WhatsApp.
-   După Enter: exact o apăsare văzută și blocată întreg (keydown și keyup) → `ABORT_POARTA_BROWSER` (nimic trimis); altfel ambiguu → `wa_send`
+   După Enter: exact o apăsare văzută și blocată întreg (keydown și keyup) → `ABORT_POARTA_BROWSER` (incert, vezi „Perimetru” mai jos); altfel ambiguu → `wa_send`
    continuă (fără bifă → incert). Probat într-un **Edge real** (headless, pagină HTML proprie, fără rețea): după T nici `document`, nici editorul, nici
    `window` nu primesc evenimentele, editorul rămâne neschimbat; citirea CDP a ascultătorilor e cea reală. Poarta nepusă → `ABORT_POARTA_BROWSER_NEINSTALATA`.
    **Poarta e PRIMA** (sonda din 21.12.2026: WhatsApp Web are el însuși 3 ascultători `keydown` în captură pe `window`, puși la încărcare; pe același
@@ -92,12 +92,20 @@ python -I -X utf8 wa_coada.py listeaza --dosar <dosar cu coada.sqlite>          
    `__waCoadaPoarta`), apoi se pun la loc cei ai paginii, în aceeași ordine și cu aceleași opțiuni (`capture` / `passive` / `once`); (c) a doua citire
    CDP verifică: pe fiecare tip (`keydown` / `keypress` / `keyup`) primul ascultător e poarta ACESTEI trimiteri (identitate + token), o singură dată,
    iar cei ai paginii sunt tot atâția. `window` în captură e primul nod prin care trece orice eveniment de tastatură, deci poarta primă rulează înaintea
-   ORICĂRUI ascultător al paginii; unul pus de pagină după verificare rulează după poartă (oprit de ea). **Alte lumi JS** (scriptul unei extensii):
+   oricărui ascultător al paginii raportat de Chromium; unul pus de pagină după verificare rulează după poartă (oprit de ea). **Atomic** (Jakarinos r1 pe
+   #1482): inventarul, mutarea și verificarea din pagină sunt UN singur pas JavaScript (`getEventListeners` din Command Line API, prin
+   `Runtime.evaluate`), deci nimic al paginii nu rulează între ele (un `once` consumat nu e readus). **Același document**: lumea principală a paginii
+   (contextul JS) se citește înainte și după punere și trebuie să fie aceeași; iar cât poarta e armată (până după Enter), sesiunea CDP a porții ține un
+   script pentru documente noi (`Page.addScriptToEvaluateOnNewDocument`): o reîncărcare între verificare și Enter primește poarta la pornire, înaintea
+   scripturilor paginii (probat în Edge). **Alte lumi JS** (scriptul unei extensii):
    ascultătorii lor NU apar în citirea din lumea paginii și nu pot fi mutați, iar puși înaintea porții rulează înaintea ei (probat în Edge) → lansatorul
    enumeră lumile paginii (`Runtime.enable`) și cere zero ascultători de tastatură în captură pe `window` în celelalte lumi (lumea Playwright are doar
    ascultători de mouse). Orice abatere / citire eșuată (intrare fără `useCapture`, ascultător fără funcție) → `ABORT_POARTA_BROWSER_NESIGURA`, poarta
-   scoasă, Enter neapăsat (încercarea contează; trecerea se oprește). Sonda de la 07:30 verifică aceleași condiții (fără să schimbe pagina), ca să afli
-   dimineața. Fișierele `wa_send.py` / `wa_lacat.py` rămân neschimbate. Rezultatul (ultima linie + codul de ieșire):
+   scoasă, Enter neapăsat (încercarea contează; trecerea se oprește). **Perimetru**: un ascultător pe care Chromium nu-l raportează deloc (obiect fără
+   `handleEvent` apelabil în momentul citirii) poate rămâne înaintea porții (probat în Edge) → `ABORT_POARTA_BROWSER` (Enter blocat de poartă) NU mai
+   e dovadă de netrimitere: executorul îl tratează ca **incert** (verificare în conversație, fără retrimitere oarbă). Sonda de la 07:30 verifică
+   aceleași condiții (fără să schimbe pagina), ca să afli dimineața. Fișierele `wa_send.py` / `wa_lacat.py` rămân neschimbate. Rezultatul (ultima
+   linie + codul de ieșire):
    `SENT_OK` → `trimis`; `ABORT_TAB_OCUPAT` / `PAUZA_MANUAL` / `REFUZ_NOAPTE` → `de_trimis`, nu contează, trecerea se oprește; codurile `ABORT_*` din lista
    albă (tipărite de `wa_send` DOAR înainte de Enter) → `de_trimis`, încercarea contează (4 → `esuat`); **orice altceva** (`SENT_PENDING`,
    `SENT_INCERT_TERMEN`, `ABORT_SEND_FAILED`, ieșire fără cod, cod necunoscut, cod contrazis de codul de ieșire) → `incert`.
@@ -188,9 +196,11 @@ Oprire de urgență: fișierul `OPRIT` în `dosar_coada`. Dezinstalarea: `dezins
   până la reîncărcarea paginii și blochează Enter-ul simplu după T (lacătul tab-ului rămâne și el al procesului mort → paznicul anunță omul, care
   reîncarcă tab-ul; sonda o vede ca `SONDA_POARTA_NESIGURA`).
 - Ascultătorii WhatsApp mutați după poartă sunt re-înregistrați cu aceleași opțiuni, dar fără legătura cu un eventual `AbortSignal` al paginii (CDP
-  nu o arată): dacă pagina îi scoate prin abort, ei rămân până la reîncărcarea tab-ului. Nu afectează siguranța (rămân după poartă), doar
-  comportamentul paginii. Poarta acoperă `window`-ul cadrului principal (unde stă caseta de scris); o tastă într-un cadru interior (iframe) nu trece
-  prin ea.
+  nu o arată): dacă pagina îi scoate prin abort, ei rămân până la reîncărcarea tab-ului. Cât poarta e pusă, rulează după ea (Enter-ul târziu nu
+  ajunge la ei); în rest, un astfel de ascultător rămas poate rula când pagina nu-l mai aștepta — efect asupra paginii, nu asupra termenului.
+- Poarta acoperă `window`-ul cadrului principal (unde stă caseta de scris); o tastă într-un cadru interior (iframe) nu trece prin ea.
+- Ascultătorii pe care Chromium nu-i raportează (mai sus, „Perimetru”) nu pot fi mutați; consecința e limitată la clasificarea incert a unui Enter
+  blocat. Codul paginii poate rula și la citirea marcajului (o funcție-proxy), dar citirea nu scrie nimic în pagină.
 - Coada stă pe disc local: dacă serverul e oprit / nimeni nu e logat, nu pleacă nimic și nu se anunță nimic (pentru asta: felia 2, din cloud).
 - Perimetrul dosarului de instalare nu e verificat la fiecare pornire (spre deosebire de lansatorul colectorului): protecția e ACL-ul dosarului.
 - `dezinstaleaza.ps1` și sonda pe tab-ul real NU au fost rulate de sesiunea de cod (fără acces la producție); le probează coordonatoarea la instalare.

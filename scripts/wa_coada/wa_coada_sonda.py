@@ -26,8 +26,9 @@ TIPURI_TASTATURA = ("keydown", "keyup", "keypress")
 # ACELASI text ca wa_coada_trimite.JS_AI_NOSTRI (paritate testata): doar citeste (identitate / marcaj), nu schimba nimic.
 JS_AI_NOSTRI = r"""function (tok, ...h) {
   const g = window.__waCoadaPoarta;
+  const marcat = (x) => typeof x === 'function' && (Object.getOwnPropertyDescriptor(x, '__waCoadaPoarta') || {}).value === true;
   return {poarta: g != null,
-          ai_nostri: h.map(x => !!x && (x.__waCoadaPoarta === true || (!!g && x === g.f))),
+          ai_nostri: h.map(x => marcat(x) || (!!g && x === g.f)),
           a_portii: h.map(x => !!g && typeof tok === 'string' && g.tok === tok && x === g.f)};
 }"""
 
@@ -57,14 +58,13 @@ def marcaj_valid(m, n):
 def lumi_secundare(contexte, cadru):
     """Ca wa_coada_trimite.lumi_secundare (paritate testata)."""
     if not isinstance(contexte, list): return None
-    principala, altele = False, []
+    principale, altele = [], []
     for c in contexte:
         if not isinstance(c, dict) or not isinstance(c.get("auxData"), dict): return None
         if c["auxData"].get("frameId") != cadru: continue
-        if c["auxData"].get("isDefault") is True: principala = True
-        elif isinstance(c.get("id"), int) and not isinstance(c.get("id"), bool): altele.append(c["id"])
-        else: return None
-    return altele if principala else None
+        if not isinstance(c.get("id"), int) or isinstance(c.get("id"), bool): return None
+        (principale if c["auxData"].get("isDefault") is True else altele).append(c["id"])
+    return (principale[0], altele) if len(principale) == 1 else None
 
 
 def numara_tastatura(listeners):
@@ -89,17 +89,17 @@ def tastatura_alte_lumi(cdp, grup):
         try: cdp.send("Runtime.disable")
         except Exception: pass
         cdp.remove_listener("Runtime.executionContextCreated", f)
-    altele = lumi_secundare(contexte, cadru)
-    if altele is None: return None
+    lumi = lumi_secundare(contexte, cadru)
+    if lumi is None: return None
     n = 0
-    for i in altele:
+    for i in lumi[1]:
         o = cdp.send("Runtime.evaluate", {"expression": "window", "contextId": i, "objectGroup": grup})
         oid = (o.get("result") or {}).get("objectId")
         if not oid: return None
         k = numara_tastatura(cdp.send("DOMDebugger.getEventListeners", {"objectId": oid}).get("listeners"))
         if k is None: return None
         n += k
-    return n
+    return lumi[0], n
 
 
 def stare_ascultatori(lista, marcaj, alte_lumi):
@@ -132,19 +132,24 @@ def clasifica(n_taburi, stare, captura):
 
 
 def captura_pe_window(page):
-    """Citire prin CDP (DOMDebugger.getEventListeners pe window + JS_AI_NOSTRI pe functiile gasite); nu schimba nimic in pagina. Eroare = None."""
+    """Citire prin CDP (lumile cadrului principal, apoi DOMDebugger.getEventListeners pe window-ul lumii principale + JS_AI_NOSTRI pe functiile
+    gasite, apoi lumile din nou: aceeasi lume principala = acelasi document); nu schimba nimic in pagina. Eroare / document schimbat = None."""
     cdp = None
     try:
         cdp = page.context.new_cdp_session(page)
-        o = cdp.send("Runtime.evaluate", {"expression": "window", "objectGroup": "wa_coada_sonda"})
-        oid = o.get("result", {}).get("objectId")
+        l1 = tastatura_alte_lumi(cdp, "wa_coada_sonda")
+        if l1 is None: return None
+        o = cdp.send("Runtime.evaluate", {"expression": "window", "contextId": l1[0], "objectGroup": "wa_coada_sonda"})
+        oid = (o.get("result") or {}).get("objectId")
         if not oid: return None
         lista = ascultatori_tastatura(cdp.send("DOMDebugger.getEventListeners", {"objectId": oid}).get("listeners"))
         if lista is None: return None
         r = cdp.send("Runtime.callFunctionOn", {"functionDeclaration": JS_AI_NOSTRI, "objectId": oid, "returnByValue": True, "silent": True,
                                                 "arguments": [{"value": None}] + [{"objectId": x["h"]} for x in lista]})
         if not isinstance(r, dict) or r.get("exceptionDetails"): return None
-        return stare_ascultatori(lista, (r.get("result") or {}).get("value"), tastatura_alte_lumi(cdp, "wa_coada_sonda"))
+        l2 = tastatura_alte_lumi(cdp, "wa_coada_sonda")
+        if l2 is None or l2[0] != l1[0]: return None
+        return stare_ascultatori(lista, (r.get("result") or {}).get("value"), max(l1[1], l2[1]))
     except Exception:
         return None
     finally:
