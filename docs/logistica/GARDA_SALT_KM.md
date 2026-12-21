@@ -1,6 +1,6 @@
 # Garda la saltul de km / ore la alimentare (TKT-2026-0413)
 
-Stare: PR draft, migrarea `20270308a` NEAPLICATĂ. Corectura alimentării greșite din 18.12.2026 și a valorii de pe utilaj o face separat
+Stare: PR draft, migrarea `20270308b` NEAPLICATĂ. Corectura alimentării greșite din 18.12.2026 și a valorii de pe utilaj o face separat
 coordonatoarea, cu „da”-ul owner-ului (nu e în acest PR).
 
 ## Problema
@@ -19,7 +19,7 @@ coordonatoarea, cu „da”-ul owner-ului (nu e în acest PR).
 - O singură definiție: în BD `fn_km_ore_garda_praguri()` + `fn_km_ore_citire_suspecta()`, în ecran `GARDA_ACTIV` +
   `citireSuspectaFataDeActiv()` din `src/lib/citiriBord.js` (paritate testată pe 150 de cazuri).
 
-## Ce face BD (migrarea 20270308a, pe toate căile)
+## Ce face BD (migrarea 20270308b, pe toate căile)
 
 | Situația | Marcajul pe alimentare | Utilajul |
 | --- | --- | --- |
@@ -47,14 +47,14 @@ coordonatoarea, cu „da”-ul owner-ului (nu e în acest PR).
 
 ## Ordinea livrării
 
-1. Migrarea `20270308a` (proba pe clonă: aplicare → revenire → reaplicare; o face coordonatoarea).
+1. Migrarea `20270308b` (proba pe clonă: aplicare → revenire → reaplicare; o face coordonatoarea).
 2. Ecranul (merge-ul PR-ului). Ecranul merge și înainte de migrare (sonda coloanei), dar abia după migrare utilajul nu mai urcă din citirile
    neconfirmate.
 3. Separat: corectura alimentării din 18.12 și a `km_actuali` al utilajului (preview → „da” → aplicare).
 
 ## Revenire
 
-`supabase/revenire/20270308a_logistica_garda_salt_km_ROLLBACK.sql`: pune la loc funcția veche (verbatim), scoate trigger-ul, funcțiile, CHECK-ul
+`supabase/revenire/20270308b_logistica_garda_salt_km_ROLLBACK.sql`: pune la loc funcția veche (verbatim), scoate trigger-ul, funcțiile, CHECK-ul
 și coloanele. Refuză dacă există deja marcaje (nu le pierde în tăcere): atunci coordonatoarea exportă lista și decide separat.
 
 ## Limite cunoscute

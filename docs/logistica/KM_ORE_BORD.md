@@ -1,7 +1,7 @@
 # Km / ore curente din BORD (TKT-2026-0380, TKT-2026-0413)
 
 Stare: felia 1 = PR draft, migrarea `20270306a` NEAPLICATĂ. Corecturile de date sunt o listă separată, pentru decizia owner-ului.
-Garda la salvare (citire suspectă față de valoarea de pe utilaj → confirmare / „de verificat”): [GARDA_SALT_KM.md](GARDA_SALT_KM.md) (20270308a).
+Garda la salvare (citire suspectă față de valoarea de pe utilaj → confirmare / „de verificat”): [GARDA_SALT_KM.md](GARDA_SALT_KM.md) (20270308b).
 
 ## Problema
 

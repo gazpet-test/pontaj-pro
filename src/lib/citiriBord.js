@@ -35,7 +35,7 @@ export const MAX_ORE = PRAG_CITIRI.ore.plafon
 
 // TKT-2026-0413 (garda la saltul de km / ore): o alimentare cu 335.298 km în loc de ~226.000 a urcat km_actuali al utilajului.
 // Garda compară citirea cu valoarea de PE UTILAJ (km_actuali / ore_functionare_actuale): mai mică decât ea sau mai mare cu peste prag
-// = suspectă → omul confirmă explicit. Aceleași valori și același predicat ca în BD (migrarea 20270308a: fn_km_ore_garda_praguri,
+// = suspectă → omul confirmă explicit. Aceleași valori și același predicat ca în BD (migrarea 20270308b: fn_km_ore_garda_praguri,
 // fn_km_ore_citire_suspecta; paritate testată în scripts/pglite/test_logistica_garda_salt_km_local.mjs, L19). În BD, o citire suspectă
 // neconfirmată (QR, importuri automate) se salvează „de_verificat” și NU urcă valoarea de pe utilaj.
 export const GARDA_ACTIV = { km: 3000, ore: 300 }
@@ -347,7 +347,7 @@ export async function incarcaCitiriActive(client, activIds, { excludeAlimIds = [
   return rez
 }
 
-// TKT-2026-0413: coloana citire_bord_stare există (migrarea 20270308a aplicată)? true / false; altă eroare = aruncă (necunoscut, L18).
+// TKT-2026-0413: coloana citire_bord_stare există (migrarea 20270308b aplicată)? true / false; altă eroare = aruncă (necunoscut, L18).
 // Doar „există” se ține minte (pe client): după aplicare coloana nu mai dispare; „lipsă” se reverifică la următoarea salvare.
 const gardaBD = new WeakMap()
 export async function areColoanaGardaCitire(client) {

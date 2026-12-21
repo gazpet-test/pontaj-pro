@@ -1,4 +1,4 @@
--- Schelet LOCAL (PGlite / PG de unică folosință) pentru 20270308a (Logistică: garda la saltul de km / ore la alimentare). NU se rulează pe
+-- Schelet LOCAL (PGlite / PG de unică folosință) pentru 20270308b (Logistică: garda la saltul de km / ore la alimentare). NU se rulează pe
 -- producție. Reproduce DOAR ce citește / atinge migrarea; se rulează ca postgres NOSUPERUSER (proprietarul obiectelor, ca pe Supabase), după
 -- rolurile anon / authenticated / service_role și după schema auth (puse de harness).
 -- Sursa formelor: dump-ul schemei clonei 177 (15.12.2026):

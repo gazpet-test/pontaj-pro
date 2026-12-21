@@ -1,4 +1,4 @@
--- REVENIRE 20270308a_logistica_garda_salt_km. Versiunea 20270308100001. NEAPLICAT. Runner: scripts/livrare_migrare.sh (plafonul standard).
+-- REVENIRE 20270308b_logistica_garda_salt_km. Versiunea 20270308100001. NEAPLICAT. Runner: scripts/livrare_migrare.sh (plafonul standard).
 -- Pune înapoi corpul vechi al fn_sync_alimentari_to_active_km_ore (md5 d73449cd5e3666a408531ae3e815cf03, EXACT din dump-ul clonei 177, cu comentariul vechi),
 -- apoi scoate trigger-ul trg_alimentari_garda_citire, funcțiile fn_alimentari_garda_citire / fn_km_ore_citire_suspecta / fn_km_ore_garda_praguri,
 -- CHECK-ul logistica_alimentari_citire_bord_ck și cele 4 coloane citire_bord_*.
@@ -8,21 +8,21 @@
 -- Ordinea lock-urilor (L06), aceeași ca la aplicare: logistica_alimentari ACCESS EXCLUSIVE → funcția de sincronizare → funcțiile noi.
 DO $garda$ BEGIN
   IF current_user IS DISTINCT FROM 'postgres'
-     OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270308a_logistica_garda_salt_km_ROLLBACK:' || txid_current() THEN
-    RAISE EXCEPTION '20270308a revenire: garda start invalida';
+     OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270308b_logistica_garda_salt_km_ROLLBACK:' || txid_current() THEN
+    RAISE EXCEPTION '20270308b revenire: garda start invalida';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_db_role_setting s, unnest(s.setconfig) c WHERE lower(c) LIKE 'gazpet.livrare_migrare=%') THEN
-    RAISE EXCEPTION '20270308a revenire: armare persistenta refuzata';
+    RAISE EXCEPTION '20270308b revenire: armare persistenta refuzata';
   END IF;
   IF current_setting('transaction_isolation') IS DISTINCT FROM 'read committed' THEN
-    RAISE EXCEPTION '20270308a revenire: necesita READ COMMITTED';
+    RAISE EXCEPTION '20270308b revenire: necesita READ COMMITTED';
   END IF;
   PERFORM set_config('lock_timeout', '1000ms', true);
   PERFORM set_config('search_path', 'public, pg_temp', true);
   IF to_regprocedure('public.fn_sync_alimentari_to_active_km_ore()') IS NULL OR to_regprocedure('public.fn_alimentari_garda_citire()') IS NULL
      OR to_regprocedure('public.fn_km_ore_citire_suspecta(integer, integer, integer)') IS NULL OR to_regprocedure('public.fn_km_ore_garda_praguri()') IS NULL
      OR NOT EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = 'public.logistica_alimentari'::regclass AND a.attname = 'citire_bord_stare' AND NOT a.attisdropped) THEN
-    RAISE EXCEPTION '20270308a revenire: starea nu e cea pusa de migrare; nimic schimbat';
+    RAISE EXCEPTION '20270308b revenire: starea nu e cea pusa de migrare; nimic schimbat';
   END IF;
 END $garda$;
 
@@ -36,16 +36,16 @@ DO $pre$
 DECLARE v_n bigint;
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = 'public.fn_sync_alimentari_to_active_km_ore()'::regprocedure AND p.prosecdef
-                   AND pg_get_userbyid(p.proowner) = 'postgres' AND md5(replace(p.prosrc, chr(13), '')) = '2674c5640f2ecec3c5754766e06b2c75')
+                   AND pg_get_userbyid(p.proowner) = 'postgres' AND md5(replace(p.prosrc, chr(13), '')) = 'b71529915ae5dfe6f07709dc48e40966')
      OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = 'public.fn_alimentari_garda_citire()'::regprocedure AND md5(replace(p.prosrc, chr(13), '')) = '046d56797eed234881c76d77255cc525')
      OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = 'public.fn_km_ore_citire_suspecta(integer, integer, integer)'::regprocedure AND md5(replace(p.prosrc, chr(13), '')) = '67c1cc4e46845418b3c07e45401646d3')
      OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = 'public.fn_km_ore_garda_praguri()'::regprocedure AND md5(replace(p.prosrc, chr(13), '')) = 'dafeb12b2805155b180045860efc6e03') THEN
-    RAISE EXCEPTION '20270308a revenire: functiile nu sunt cele puse de migrare; nimic schimbat';
+    RAISE EXCEPTION '20270308b revenire: functiile nu sunt cele puse de migrare; nimic schimbat';
   END IF;
   -- trigger-ul gărzii: exact cel pus de migrare, singurul care folosește funcția
   IF (SELECT string_agg(pg_get_triggerdef(t.oid), ' | ') FROM pg_trigger t WHERE t.tgfoid = 'public.fn_alimentari_garda_citire()'::regprocedure)
        IS DISTINCT FROM 'CREATE TRIGGER trg_alimentari_garda_citire BEFORE INSERT OR UPDATE ON public.logistica_alimentari FOR EACH ROW EXECUTE FUNCTION fn_alimentari_garda_citire()' THEN
-    RAISE EXCEPTION '20270308a revenire: trigger-ul garzii nu e cel pus de migrare; nimic schimbat';
+    RAISE EXCEPTION '20270308b revenire: trigger-ul garzii nu e cel pus de migrare; nimic schimbat';
   END IF;
   -- nimic altceva (view, funcție SQL, index, constrângere) nu depinde de coloanele noi sau de funcțiile noi
   IF EXISTS (SELECT 1 FROM pg_depend d JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid
@@ -57,13 +57,13 @@ BEGIN
                                      'public.fn_km_ore_garda_praguri()'::regprocedure)
                   AND NOT (d.classid = 'pg_trigger'::regclass AND d.objid = (SELECT t.oid FROM pg_trigger t WHERE t.tgname = 'trg_alimentari_garda_citire'
                                                                               AND t.tgrelid = 'public.logistica_alimentari'::regclass))) THEN
-    RAISE EXCEPTION '20270308a revenire: alte obiecte depind de coloanele / functiile noi; nimic schimbat';
+    RAISE EXCEPTION '20270308b revenire: alte obiecte depind de coloanele / functiile noi; nimic schimbat';
   END IF;
   -- L14: marcajele nu se pierd în tăcere (sub lock-ul ACCESS EXCLUSIVE: nimic nou nu se poate scrie până la COMMIT)
   SELECT count(*) INTO v_n FROM public.logistica_alimentari
    WHERE citire_bord_stare IS NOT NULL OR citire_bord_motiv IS NOT NULL OR citire_bord_confirmata_de IS NOT NULL OR citire_bord_confirmata_la IS NOT NULL;
   IF v_n > 0 THEN
-    RAISE EXCEPTION '20270308a revenire: MARCAJE_EXISTENTE: % alimentari au citire_bord_* completat; exporta lista si decide separat; nimic schimbat', v_n;
+    RAISE EXCEPTION '20270308b revenire: MARCAJE_EXISTENTE: % alimentari au citire_bord_* completat; exporta lista si decide separat; nimic schimbat', v_n;
   END IF;
 END $pre$;
 
@@ -114,6 +114,6 @@ DO $post$ BEGIN
      OR EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.logistica_alimentari'::regclass AND t.tgname = 'trg_alimentari_garda_citire')
      OR EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = 'public.logistica_alimentari'::regclass AND NOT a.attisdropped AND a.attname LIKE 'citire_bord_%')
      OR EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = 'public.logistica_alimentari'::regclass AND k.conname = 'logistica_alimentari_citire_bord_ck') THEN
-    RAISE EXCEPTION '20270308a revenire: starea dupa revenire nu e cea veche';
+    RAISE EXCEPTION '20270308b revenire: starea dupa revenire nu e cea veche';
   END IF;
 END $post$;

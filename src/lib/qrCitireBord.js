@@ -63,7 +63,7 @@ export const TEXT_LIPSA_ORICARE = 'Scrie km SAU orele de la bord (cel puțin una
 
 // TKT-2026-0413: saltul se judecă față de valoarea de pe utilaj cu pragul gărzii (GARDA_ACTIV: 3.000 km / 300 h, același ca în BD),
 // nu cu vechiul prag de 80.000 km. Dacă șoferul trimite oricum, alimentarea se salvează, dar BD o marchează „de verificat” și NU urcă
-// km / orele utilajului până o confirmă biroul (migrarea 20270308a) — textul îi spune asta.
+// km / orele utilajului până o confirmă biroul (migrarea 20270308b) — textul îi spune asta.
 const DUPA_TRIMITERE = 'Dacă trimiți așa, alimentarea se salvează, iar biroul verifică cifra.'
 function avertismente(tip, val, ultim) {
   const prag = PRAG_CITIRI[tip]

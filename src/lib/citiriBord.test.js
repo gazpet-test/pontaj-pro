@@ -476,7 +476,7 @@ describe('confirmaCitiriAlimentari (pasul dinaintea scrierii)', () => {
 })
 
 describe('TKT-2026-0413: garda față de valoarea de pe utilaj (km 3.000 / ore 300)', () => {
-  it('pragurile = cele din BD (20270308a: fn_km_ore_garda_praguri), sursă independentă: tichetul', () => {
+  it('pragurile = cele din BD (20270308b: fn_km_ore_garda_praguri), sursă independentă: tichetul', () => {
     assert.deepEqual(GARDA_ACTIV, { km: 3000, ore: 300 })
   })
   it('predicatul: sub valoare sau peste prag = suspect; fix pe prag nu; fără valoare pe utilaj nu se judecă', () => {

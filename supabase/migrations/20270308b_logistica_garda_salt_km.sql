@@ -1,5 +1,5 @@
 -- Version 20270308100000. NEAPLICAT. Runner: scripts/livrare_migrare.sh (plafonul standard; marcajul gazpet.livrare_migrare legat de txid).
--- 20270308a — Logistică: garda la saltul de km / ore la alimentare (TKT-2026-0413).
+-- 20270308b — Logistică: garda la saltul de km / ore la alimentare (TKT-2026-0413).
 --   Cazul: o alimentare scrisă de mână (18.12.2026) a avut 335.298 km în loc de ~226.000; trigger-ul trg_alimentari_sync_active_km_ore a urcat
 --   imediat logistica_active.km_actuali la 335.298 (urcă orice valoare mai mare, pe orice cale: ecranul din birou, importuri, QR, RPC-ul de
 --   rezervor). Varianta aleasă de owner: avertizare + confirmare, nu blocare. Specificația: docs/logistica/GARDA_SALT_KM.md.
@@ -35,18 +35,18 @@
 --   rândului salvat; funcția de sincronizare scrie mai rar decât înainte. Funcțiile noi nu sunt expuse lui anon / authenticated.
 -- Preflight (sub lock): fn_sync_alimentari_to_active_km_ore = corpul din dump-ul clonei 177 (md5 d73449cd5e3666a408531ae3e815cf03), DEFINER, proprietar postgres;
 --   trigger-ul ei exact; coloanele citite au forma din dump; obiectele noi lipsesc.
--- Revenire: supabase/revenire/20270308a_logistica_garda_salt_km_ROLLBACK.sql (corpul vechi al funcției, verbatim; scoate trigger-ul, funcțiile,
+-- Revenire: supabase/revenire/20270308b_logistica_garda_salt_km_ROLLBACK.sql (corpul vechi al funcției, verbatim; scoate trigger-ul, funcțiile,
 --   CHECK-ul și coloanele; refuză dacă există deja citiri marcate — L14, nu pierde marcaje în tăcere).
 DO $garda$ BEGIN
   IF current_user IS DISTINCT FROM 'postgres'
-     OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270308a_logistica_garda_salt_km:' || txid_current() THEN
-    RAISE EXCEPTION '20270308a: garda start invalida';
+     OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270308b_logistica_garda_salt_km:' || txid_current() THEN
+    RAISE EXCEPTION '20270308b: garda start invalida';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_db_role_setting s, unnest(s.setconfig) c WHERE lower(c) LIKE 'gazpet.livrare_migrare=%') THEN
-    RAISE EXCEPTION '20270308a: armare persistenta refuzata';
+    RAISE EXCEPTION '20270308b: armare persistenta refuzata';
   END IF;
   IF current_setting('transaction_isolation') IS DISTINCT FROM 'read committed' THEN
-    RAISE EXCEPTION '20270308a: necesita READ COMMITTED';
+    RAISE EXCEPTION '20270308b: necesita READ COMMITTED';
   END IF;
   -- ACCESS EXCLUSIVE pe alimentări: nu stă la coadă mult în spatele tranzacțiilor lungi (ar ține pe loc ecranele și QR-ul)
   PERFORM set_config('lock_timeout', '1000ms', true);
@@ -56,7 +56,7 @@ END $garda$;
 DO $stare$ BEGIN
   IF to_regclass('public.logistica_alimentari') IS NULL OR to_regclass('public.logistica_active') IS NULL
      OR to_regprocedure('public.fn_sync_alimentari_to_active_km_ore()') IS NULL THEN
-    RAISE EXCEPTION '20270308a: lipsesc obiectele de baza';
+    RAISE EXCEPTION '20270308b: lipsesc obiectele de baza';
   END IF;
   IF to_regprocedure('public.fn_km_ore_garda_praguri()') IS NOT NULL OR to_regprocedure('public.fn_km_ore_citire_suspecta(integer, integer, integer)') IS NOT NULL
      OR to_regprocedure('public.fn_alimentari_garda_citire()') IS NOT NULL
@@ -66,7 +66,7 @@ DO $stare$ BEGIN
                   AND a.attname IN ('citire_bord_stare', 'citire_bord_motiv', 'citire_bord_confirmata_de', 'citire_bord_confirmata_la'))
      OR EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = 'public.logistica_alimentari'::regclass AND k.conname = 'logistica_alimentari_citire_bord_ck')
      OR EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.logistica_alimentari'::regclass AND t.tgname = 'trg_alimentari_garda_citire') THEN
-    RAISE EXCEPTION '20270308a: obiectele exista deja (aplicata?)';
+    RAISE EXCEPTION '20270308b: obiectele exista deja (aplicata?)';
   END IF;
 END $stare$;
 
@@ -81,7 +81,7 @@ DO $pre$ BEGIN
                    AND pg_get_userbyid(p.proowner) = 'postgres' AND p.prorettype = 'trigger'::regtype
                    AND p.proconfig = ARRAY['search_path=public, pg_temp']
                    AND md5(replace(p.prosrc, chr(13), '')) = 'd73449cd5e3666a408531ae3e815cf03') THEN
-    RAISE EXCEPTION '20270308a: fn_sync_alimentari_to_active_km_ore nu e cea revizuita — nimic schimbat';
+    RAISE EXCEPTION '20270308b: fn_sync_alimentari_to_active_km_ore nu e cea revizuita — nimic schimbat';
   END IF;
   -- funcția e folosită EXACT de trigger-ul ei, cu definiția din dump (alt trigger pe ea = alt comportament de verificat)
   IF (SELECT string_agg(pg_get_triggerdef(t.oid), ' | ' ORDER BY t.tgname) FROM pg_trigger t
@@ -89,7 +89,7 @@ DO $pre$ BEGIN
      IS DISTINCT FROM 'CREATE TRIGGER trg_alimentari_sync_active_km_ore AFTER INSERT OR UPDATE ON public.logistica_alimentari FOR EACH ROW EXECUTE FUNCTION fn_sync_alimentari_to_active_km_ore()'
      OR NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.logistica_alimentari'::regclass AND t.tgname = 'trg_alimentari_sync_active_km_ore'
                       AND t.tgenabled = 'O') THEN
-    RAISE EXCEPTION '20270308a: trigger-ul de sincronizare km / ore nu e cel revizuit — nimic schimbat';
+    RAISE EXCEPTION '20270308b: trigger-ul de sincronizare km / ore nu e cel revizuit — nimic schimbat';
   END IF;
   -- coloanele citite / scrise: forma din dump-ul clonei 177
   IF (SELECT string_agg(a.attname || ':' || format_type(a.atttypid, a.atttypmod) || CASE WHEN a.attnotnull THEN ':nn' ELSE '' END, ',' ORDER BY a.attname)
@@ -100,7 +100,7 @@ DO $pre$ BEGIN
         FROM pg_attribute a WHERE a.attrelid = 'public.logistica_active'::regclass AND NOT a.attisdropped
          AND a.attname IN ('id', 'km_actuali', 'ore_functionare_actuale'))
        IS DISTINCT FROM 'id:integer:nn,km_actuali:integer,ore_functionare_actuale:integer' THEN
-    RAISE EXCEPTION '20270308a: coloanele citite nu au forma revizuita — nimic schimbat';
+    RAISE EXCEPTION '20270308b: coloanele citite nu au forma revizuita — nimic schimbat';
   END IF;
 END $pre$;
 
@@ -115,10 +115,10 @@ ALTER TABLE public.logistica_alimentari ADD CONSTRAINT logistica_alimentari_citi
   AND (citire_bord_motiv IS NULL OR citire_bord_motiv ~ '[^[:space:]]')
   AND ((citire_bord_stare IS NOT DISTINCT FROM 'confirmata') = (citire_bord_confirmata_de IS NOT NULL))
   AND ((citire_bord_confirmata_de IS NULL) = (citire_bord_confirmata_la IS NULL)));
-COMMENT ON COLUMN public.logistica_alimentari.citire_bord_stare IS '20270308a (TKT-2026-0413): NULL = citire obișnuită; de_verificat = km / ore sub valoarea de pe utilaj sau peste ea cu mai mult decât pragul (fn_km_ore_garda_praguri), neconfirmată: NU urcă km_actuali / ore_functionare_actuale; confirmata = aceeași situație, confirmată explicit de un utilizator logat. Pusă de trigger-ul trg_alimentari_garda_citire.';
-COMMENT ON COLUMN public.logistica_alimentari.citire_bord_motiv IS '20270308a: de ce e suspectă citirea (km / ore față de valoarea de pe utilaj la momentul judecății). Pus de trigger.';
-COMMENT ON COLUMN public.logistica_alimentari.citire_bord_confirmata_de IS '20270308a: auth.uid() al celui care a confirmat citirea suspectă. Pus de trigger, nu din cerere.';
-COMMENT ON COLUMN public.logistica_alimentari.citire_bord_confirmata_la IS '20270308a: momentul confirmării citirii suspecte. Pus de trigger.';
+COMMENT ON COLUMN public.logistica_alimentari.citire_bord_stare IS '20270308b (TKT-2026-0413): NULL = citire obișnuită; de_verificat = km / ore sub valoarea de pe utilaj sau peste ea cu mai mult decât pragul (fn_km_ore_garda_praguri), neconfirmată: NU urcă km_actuali / ore_functionare_actuale; confirmata = aceeași situație, confirmată explicit de un utilizator logat. Pusă de trigger-ul trg_alimentari_garda_citire.';
+COMMENT ON COLUMN public.logistica_alimentari.citire_bord_motiv IS '20270308b: de ce e suspectă citirea (km / ore față de valoarea de pe utilaj la momentul judecății). Pus de trigger.';
+COMMENT ON COLUMN public.logistica_alimentari.citire_bord_confirmata_de IS '20270308b: auth.uid() al celui care a confirmat citirea suspectă. Pus de trigger, nu din cerere.';
+COMMENT ON COLUMN public.logistica_alimentari.citire_bord_confirmata_la IS '20270308b: momentul confirmării citirii suspecte. Pus de trigger.';
 
 -- ─── 2. Pragurile și predicatul: o singură definiție în BD (L19), aceleași ca GARDA_ACTIV / citireSuspectaFataDeActiv din src/lib/citiriBord.js
 CREATE FUNCTION public.fn_km_ore_garda_praguri() RETURNS TABLE (tip text, salt integer)
@@ -126,7 +126,7 @@ LANGUAGE sql IMMUTABLE SET search_path = public, pg_temp AS $fn$
   VALUES ('km'::text, 3000), ('ore'::text, 300)
 $fn$;
 REVOKE ALL ON FUNCTION public.fn_km_ore_garda_praguri() FROM PUBLIC, anon, authenticated, service_role;
-COMMENT ON FUNCTION public.fn_km_ore_garda_praguri() IS '20270308a: pragurile gărzii la alimentare față de valoarea de pe utilaj (km 3.000, ore 300); = GARDA_ACTIV din src/lib/citiriBord.js.';
+COMMENT ON FUNCTION public.fn_km_ore_garda_praguri() IS '20270308b: pragurile gărzii la alimentare față de valoarea de pe utilaj (km 3.000, ore 300); = GARDA_ACTIV din src/lib/citiriBord.js.';
 
 CREATE FUNCTION public.fn_km_ore_citire_suspecta(p_nou integer, p_actual integer, p_salt integer) RETURNS boolean
 LANGUAGE sql IMMUTABLE SET search_path = public, pg_temp AS $fn$
@@ -134,7 +134,7 @@ LANGUAGE sql IMMUTABLE SET search_path = public, pg_temp AS $fn$
      AND (p_nou < p_actual OR p_nou - p_actual > p_salt)
 $fn$;
 REVOKE ALL ON FUNCTION public.fn_km_ore_citire_suspecta(integer, integer, integer) FROM PUBLIC, anon, authenticated, service_role;
-COMMENT ON FUNCTION public.fn_km_ore_citire_suspecta(integer, integer, integer) IS '20270308a: citirea (km / ore la alimentare) e suspectă față de valoarea de pe utilaj: sub ea sau peste ea cu mai mult decât pragul; fără valoare pe utilaj (NULL / 0) nu se judecă. = citireSuspectaFataDeActiv din src/lib/citiriBord.js.';
+COMMENT ON FUNCTION public.fn_km_ore_citire_suspecta(integer, integer, integer) IS '20270308b: citirea (km / ore la alimentare) e suspectă față de valoarea de pe utilaj: sub ea sau peste ea cu mai mult decât pragul; fără valoare pe utilaj (NULL / 0) nu se judecă. = citireSuspectaFataDeActiv din src/lib/citiriBord.js.';
 
 -- ─── 3. Marcajul, pe orice cale (L07): trigger BEFORE pe alimentări ───────────────────────────────────────────────────
 -- SECURITY DEFINER doar ca citirea valorii de pe utilaj să nu depindă de politicile celui care salvează (un rând invizibil ar lăsa citirea
@@ -197,7 +197,7 @@ BEGIN
   RETURN NEW;
 END $fn$;
 REVOKE ALL ON FUNCTION public.fn_alimentari_garda_citire() FROM PUBLIC, anon, authenticated, service_role;
-COMMENT ON FUNCTION public.fn_alimentari_garda_citire() IS '20270308a (TKT-2026-0413): marchează citirea de bord a alimentării (de_verificat / confirmata / NULL) față de valoarea de pe utilaj; confirmarea doar de un utilizator logat (auth.uid()).';
+COMMENT ON FUNCTION public.fn_alimentari_garda_citire() IS '20270308b (TKT-2026-0413): marchează citirea de bord a alimentării (de_verificat / confirmata / NULL) față de valoarea de pe utilaj; confirmarea doar de un utilizator logat (auth.uid()).';
 CREATE TRIGGER trg_alimentari_garda_citire BEFORE INSERT OR UPDATE ON public.logistica_alimentari
   FOR EACH ROW EXECUTE FUNCTION public.fn_alimentari_garda_citire();
 
@@ -210,7 +210,7 @@ DECLARE
   v_salt_km integer;
   v_salt_ore integer;
 BEGIN
-  -- 20270308a (TKT-2026-0413): citirea marcată de_verificat (sub valoarea de pe utilaj sau peste ea cu mai mult decât pragul, neconfirmată)
+  -- 20270308b (TKT-2026-0413): citirea marcată de_verificat (sub valoarea de pe utilaj sau peste ea cu mai mult decât pragul, neconfirmată)
   -- NU urcă km / orele utilajului. Plasa: sub lock-ul rândului utilajului (UPDATE) saltul peste prag se reverifică; urcă doar confirmat.
   IF NEW.citire_bord_stare IS NOT DISTINCT FROM 'de_verificat' THEN
     RETURN NEW;
@@ -241,16 +241,16 @@ BEGIN
   RETURN NEW;
 END;
 $$;
-COMMENT ON FUNCTION public.fn_sync_alimentari_to_active_km_ore() IS 'Sincronizează KM/Ore din logistica_alimentari → logistica_active. Anti-rollback (doar valori mai mari). 20270308a: citirea de_verificat nu urcă nimic; saltul peste prag urcă doar confirmat.';
+COMMENT ON FUNCTION public.fn_sync_alimentari_to_active_km_ore() IS 'Sincronizează KM/Ore din logistica_alimentari → logistica_active. Anti-rollback (doar valori mai mari). 20270308b: citirea de_verificat nu urcă nimic; saltul peste prag urcă doar confirmat.';
 
 -- ─── 5. Postcondiții ───────────────────────────────────────────────────────────────────────────────────────────────────
 DO $post$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = 'public.fn_sync_alimentari_to_active_km_ore()'::regprocedure AND p.prosecdef
                    AND pg_get_userbyid(p.proowner) = 'postgres' AND p.proconfig = ARRAY['search_path=public, pg_temp']
-                   AND md5(replace(p.prosrc, chr(13), '')) = '2674c5640f2ecec3c5754766e06b2c75')
+                   AND md5(replace(p.prosrc, chr(13), '')) = 'b71529915ae5dfe6f07709dc48e40966')
      OR has_function_privilege('authenticated', 'public.fn_sync_alimentari_to_active_km_ore()', 'EXECUTE')
      OR has_function_privilege('anon', 'public.fn_sync_alimentari_to_active_km_ore()', 'EXECUTE') THEN
-    RAISE EXCEPTION '20270308a: fn_sync_alimentari_to_active_km_ore nu e cea noua / drepturile s-au schimbat';
+    RAISE EXCEPTION '20270308b: fn_sync_alimentari_to_active_km_ore nu e cea noua / drepturile s-au schimbat';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = 'public.fn_alimentari_garda_citire()'::regprocedure AND p.prosecdef
                    AND pg_get_userbyid(p.proowner) = 'postgres' AND p.proconfig = ARRAY['search_path=public, pg_temp']
@@ -262,18 +262,18 @@ DO $post$ BEGIN
                    AND p.provolatile = 'i' AND pg_get_userbyid(p.proowner) = 'postgres' AND p.proconfig = ARRAY['search_path=public, pg_temp']
                    AND md5(replace(p.prosrc, chr(13), '')) = 'dafeb12b2805155b180045860efc6e03')
      OR (SELECT string_agg(x.tip || '=' || x.salt, ',' ORDER BY x.tip) FROM public.fn_km_ore_garda_praguri() x) IS DISTINCT FROM 'km=3000,ore=300' THEN
-    RAISE EXCEPTION '20270308a: functiile noi nu sunt cele asteptate';
+    RAISE EXCEPTION '20270308b: functiile noi nu sunt cele asteptate';
   END IF;
   IF EXISTS (SELECT 1 FROM unnest(ARRAY['anon', 'authenticated', 'service_role']) r(rol),
                unnest(ARRAY['public.fn_alimentari_garda_citire()', 'public.fn_km_ore_citire_suspecta(integer, integer, integer)', 'public.fn_km_ore_garda_praguri()']) f(fn)
               WHERE has_function_privilege(r.rol, f.fn, 'EXECUTE')) THEN
-    RAISE EXCEPTION '20270308a: functiile noi sunt expuse clientilor';
+    RAISE EXCEPTION '20270308b: functiile noi sunt expuse clientilor';
   END IF;
   IF (SELECT string_agg(pg_get_triggerdef(t.oid), ' | ') FROM pg_trigger t WHERE t.tgfoid = 'public.fn_alimentari_garda_citire()'::regprocedure)
        IS DISTINCT FROM 'CREATE TRIGGER trg_alimentari_garda_citire BEFORE INSERT OR UPDATE ON public.logistica_alimentari FOR EACH ROW EXECUTE FUNCTION fn_alimentari_garda_citire()'
      OR (SELECT string_agg(pg_get_triggerdef(t.oid), ' | ') FROM pg_trigger t WHERE t.tgfoid = 'public.fn_sync_alimentari_to_active_km_ore()'::regprocedure)
        IS DISTINCT FROM 'CREATE TRIGGER trg_alimentari_sync_active_km_ore AFTER INSERT OR UPDATE ON public.logistica_alimentari FOR EACH ROW EXECUTE FUNCTION fn_sync_alimentari_to_active_km_ore()' THEN
-    RAISE EXCEPTION '20270308a: trigger-ele nu sunt cele asteptate';
+    RAISE EXCEPTION '20270308b: trigger-ele nu sunt cele asteptate';
   END IF;
   IF (SELECT string_agg(a.attname || ':' || format_type(a.atttypid, a.atttypmod) || CASE WHEN a.attnotnull THEN ':nn' ELSE '' END
                         || CASE WHEN a.atthasdef THEN ':def' ELSE '' END, ',' ORDER BY a.attname)
@@ -283,6 +283,6 @@ DO $post$ BEGIN
                       AND k.contype = 'c' AND k.convalidated)
      OR EXISTS (SELECT 1 FROM public.logistica_alimentari WHERE citire_bord_stare IS NOT NULL OR citire_bord_motiv IS NOT NULL
                   OR citire_bord_confirmata_de IS NOT NULL OR citire_bord_confirmata_la IS NOT NULL) THEN
-    RAISE EXCEPTION '20270308a: coloanele noi nu au forma asteptata sau au date';
+    RAISE EXCEPTION '20270308b: coloanele noi nu au forma asteptata sau au date';
   END IF;
 END $post$;

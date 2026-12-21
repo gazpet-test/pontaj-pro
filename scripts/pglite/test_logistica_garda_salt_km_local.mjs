@@ -1,6 +1,6 @@
-// Proba LOCALĂ a migrării 20270308a (Logistică: garda la saltul de km / ore la alimentare, TKT-2026-0413) pe PGlite 0.4.x (PostgreSQL 17.5) —
+// Proba LOCALĂ a migrării 20270308b (Logistică: garda la saltul de km / ore la alimentare, TKT-2026-0413) pe PGlite 0.4.x (PostgreSQL 17.5) —
 // NU atinge nicio bază reală. Baza: rolurile Supabase + auth.uid() (claim-ul sub), postgres NOSUPERUSER ca proprietar (ca pe Supabase), apoi
-// scheletul supabase/tests/20270308a_logistica_garda_salt_km_schelet.sql (funcțiile și trigger-ele existente cu textul EXACT din dump).
+// scheletul supabase/tests/20270308b_logistica_garda_salt_km_schelet.sql (funcțiile și trigger-ele existente cu textul EXACT din dump).
 // Secțiuni (--sectiune t0,t1,…; implicit toate):
 //   t0  validatorul runnerului; md5 vechi = constanta din migrare; refuzurile (fără marcaj, funcție / trigger schimbate, coloană cu alt tip,
 //       a doua aplicare); aplicarea ca runnerul
@@ -22,7 +22,7 @@ const PGLITE_DIR = process.env.PGLITE_DIR ? resolve(process.env.PGLITE_DIR) : (e
 const { PGlite } = await import(pathToFileURL(join(PGLITE_DIR, 'node_modules/@electric-sql/pglite/dist/index.js')).href)
 const { GARDA_ACTIV, citireSuspectaFataDeActiv } = await import(pathToFileURL(join(ROOT, 'src/lib/citiriBord.js')).href)
 const citeste = rel => readFileSync(join(ROOT, rel), 'utf8').replace(/\r/g, '')
-const NUME = '20270308a_logistica_garda_salt_km', NUME_REV = NUME + '_ROLLBACK'
+const NUME = '20270308b_logistica_garda_salt_km', NUME_REV = NUME + '_ROLLBACK'
 const F_MIG = `supabase/migrations/${NUME}.sql`, F_REV = `supabase/revenire/${NUME_REV}.sql`
 const MIG = citeste(F_MIG), REV = citeste(F_REV), SCHELET = citeste(`supabase/tests/${NUME}_schelet.sql`)
 const arg = n => { const i = process.argv.indexOf(n); return i >= 0 ? process.argv[i + 1] : null }
