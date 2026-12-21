@@ -1173,6 +1173,198 @@ class InstallRollback(unittest.TestCase):
         self.assertEqual(data['config'], OLD_CONFIG)
 
 
+# r5 (Jakarinos r4, P2): calea PUBLICA de revenire (faza JakRollback din install.ps1), nu doar RestoreJakState.
+# Instalarea e oprita brusc ([Environment]::Exit: niciun catch / finally nu ruleaza) la un pas dinaintea markerului.
+CRASH_BODY = r'''
+. '__SOURCE__\cdx_security.ps1'
+. '__SOURCE__\jak.ps1'
+function AssertCdxAdminAcl($p){}
+function SetCdxAdminAcl($p,$s){}
+function JakPas([string]$n){if($n -ceq '__CRASH__'){[Environment]::Exit(9)}}
+$PAW_ROOT='__PAW__';$id='__ID__';$audit=Join-Path $PAW_ROOT ('operator-v468-'+$id)
+$sha=GetJakPackageTreeSha256 (GetCdxTreeHashes '__PKG__')
+InstallJakBin $PAW_ROOT (Join-Path $PAW_ROOT 'bin') '__STAGE__' $audit $id '__PKG__' '__NODE__' $sha 'S-1-5-32-545'
+@{ok=$true}|ConvertTo-Json -Compress
+'''
+
+# Faza JakRollback EXACT cum e scrisa in install.ps1 (blocul if extras din AST); doar ACL-urile admin, enumerarea
+# proceselor si verificarea pachetului (PrepareJakStage) sunt simulate. Stage = folderul cu jak.ps1 revizuit.
+ROLLBACK_BODY = r'''
+$ErrorActionPreference='Stop'
+. '__SOURCE__\cdx_security.ps1'
+$Phase='JakRollback';$PAW_ROOT='__PAW__';$Destination=Join-Path $PAW_ROOT 'bin';$Stage='__SOURCE__'
+$JakAudit=Join-Path $PAW_ROOT 'operator-v468-__ID__';$readerSid='S-1-5-32-545'
+$ast=[Management.Automation.Language.Parser]::ParseFile('__SOURCE__\install.ps1',[ref]$null,[ref]$null)
+foreach($s in $ast.EndBlock.Statements){
+ if($s -is [Management.Automation.Language.FunctionDefinitionAst]){. ([scriptblock]::Create($s.Extent.Text))}
+ elseif($s -is [Management.Automation.Language.AssignmentStatementAst] -and @('$cdxBound','$jakRestoreNames') -ccontains $s.Left.Extent.Text){. ([scriptblock]::Create($s.Extent.Text))}
+}
+function AssertCdxAdminAcl($p){}
+function SetCdxAdminAcl($p,$s){}
+function AssertNoPawLaunchers {}
+function PrepareJakStage {}
+$blocks=@($ast.EndBlock.Statements | Where-Object {$_ -is [Management.Automation.Language.IfStatementAst] -and $_.Clauses[0].Item1.Extent.Text -ceq "`$Phase -eq 'JakRollback'"})
+if($blocks.Count -ne 1){throw 'test: blocul JakRollback negasit'}
+. ([scriptblock]::Create($blocks[0].Extent.Text))
+'''
+
+INSTALL_CDX_BOUND = ('run_paw.cmd', 'run_paw.ps1', 'cdx.ps1', 'cdx_security.ps1', 'certifica_cdx.ps1', 'cdx_wfp.ps1',
+                     'cdx_wfp.cs', 'cdx_wfp_engine.ps1', 'cdx_install.json', 'cdx_runtime_manifest.json',
+                     'cdx_sandbox_validat.json')
+
+
+def sha_upper(data):
+    return hashlib.sha256(data).hexdigest().upper()
+
+
+class PublicJakRollback(unittest.TestCase):
+    """r5 (Jakarinos r4, P2): JakRollback curata resturile unei instalari oprite brusc inainte de bin_inainte.json,
+    nu refuza cand nu e nimic de curatat si nu atinge o instalare valida (nici cand markerul ei lipseste)."""
+
+    def build(self, root):
+        paw, stage, pkg = root / 'paw', root / 'stage', root / 'pkg'
+        (paw / 'bin' / 'no-hooks').mkdir(parents=True)
+        files = {k: v for k, v in OLD_FILES.items() if v is not None and k != 'SHA256.json'}
+        for name, data in files.items():
+            (paw / 'bin' / name).write_bytes(data)
+        # Manifestul vechi CORECT (faza JakRollback verifica bin-ul revenit fata de el).
+        manifest = json.dumps({k: sha_upper(v) for k, v in files.items()}, indent=2).encode('ascii')
+        (paw / 'bin' / 'SHA256.json').write_bytes(manifest)
+        (paw / 'codex').mkdir()
+        (paw / 'state' / 'jak-home').mkdir(parents=True)
+        (paw / 'state' / 'jak-home' / 'config.toml').write_bytes(OLD_CONFIG)
+        (paw / 'install.lock').write_bytes(b'Paw installation barrier')
+        audit = paw / ('operator-v468-' + AUDIT_ID)
+        audit.mkdir()
+        bound = {}
+        for name in INSTALL_CDX_BOUND:
+            path = paw / 'bin' / name
+            bound[name] = sha_upper(path.read_bytes()) if path.is_file() else 'ABSENT'
+        (audit / 'cdx_inainte.json').write_text(json.dumps(bound, indent=2), encoding='ascii')
+        stage.mkdir()
+        for name, data in NEW_FILES.items():
+            (stage / name).write_bytes(data)
+        native = pkg / 'node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin'
+        native.mkdir(parents=True)
+        (native / 'codex.exe').write_bytes(b'native')
+        (pkg / 'bin').mkdir()
+        (pkg / 'bin' / 'codex.js').write_bytes(b'// cli')
+        (pkg / 'package.json').write_text(json.dumps({'name': '@openai/codex', 'version': '0.179.0'}), encoding='ascii')
+        (root / 'node.exe').write_bytes(b'node')
+        old_bin = InstallRollback.snapshot(paw / 'bin')
+        return paw, audit, old_bin
+
+    @staticmethod
+    def ps(root, body, crash=''):
+        for key, value in (('__CRASH__', crash), ('__PAW__', root / 'paw'), ('__SOURCE__', HERE), ('__ID__', AUDIT_ID),
+                           ('__PKG__', root / 'pkg'), ('__STAGE__', root / 'stage'), ('__NODE__', root / 'node.exe')):
+            body = body.replace(key, str(value))
+        script = root / ('t%d.ps1' % len(list(root.glob('t*.ps1'))))
+        script.write_text("$ErrorActionPreference='Stop'\r\n" + body.replace('\n', '\r\n'), encoding='ascii')
+        result = subprocess.run([PS, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', str(script)],
+                                capture_output=True, text=True, cwd=root, timeout=180)
+        return result.returncode, result.stdout + result.stderr
+
+    def rollback(self, root):
+        return self.ps(root, ROLLBACK_BODY)
+
+    def assert_untouched(self, paw, old_bin):
+        self.assertEqual(InstallRollback.snapshot(paw / 'bin'), old_bin)
+        self.assertEqual((paw / 'state' / 'jak-home' / 'config.toml').read_bytes(), OLD_CONFIG)
+        self.assertEqual(sorted(p.name for p in (paw / 'state' / 'jak-home').iterdir()), ['config.toml'])
+        self.assertEqual(sorted(p.name for p in paw.iterdir()),
+                         ['bin', 'codex', 'install.lock', 'operator-v468-' + AUDIT_ID, 'state'])
+        self.assertEqual(list((paw / 'codex').iterdir()), [])
+
+    def test_crash_before_marker_cleaned_by_public_rollback(self):
+        # Exemplul din review: proces oprit dupa copia config.toml sau in timpul temporarului markerului.
+        expected_left = {'copie_config': ['cdx_inainte.json', 'jak-home-config.toml.v466'],
+                         'scriere_temp:bin_inainte.json': ['bin_inainte.json.paw-nou', 'cdx_inainte.json', 'jak-home-config.toml.v466'],
+                         'scriere_acl:bin_inainte.json': ['bin_inainte.json.paw-nou', 'cdx_inainte.json', 'jak-home-config.toml.v466']}
+        for step, left in expected_left.items():
+            with self.subTest(step=step), tempfile.TemporaryDirectory(dir=HERE / 'teste') as directory:
+                root = Path(directory)
+                paw, audit, old_bin = self.build(root)
+                code, out = self.ps(root, CRASH_BODY, crash=step)
+                self.assertEqual(code, 9, out)
+                self.assertEqual(sorted(p.name for p in audit.iterdir()), left, 'resturile lasate de oprire')
+                self.assertEqual((audit / 'jak-home-config.toml.v466').read_bytes(), OLD_CONFIG)
+                for attempt in (1, 2):   # reluabila: a doua rulare nu mai are nimic de curatat si nu refuza
+                    code, out = self.rollback(root)
+                    self.assertEqual(code, 0, out)
+                    self.assertIn('Nimic de revenit', out)
+                    self.assertEqual(sorted(p.name for p in audit.iterdir()), ['cdx_inainte.json'])
+                    self.assert_untouched(paw, old_bin)
+
+    def test_nothing_to_clean_is_not_refused(self):
+        # Audit fara marker si fara resturi; cdx_inainte.json scris pe jumatate nu e citit pe aceasta cale.
+        for cdx in (None, b'{"run_paw'):
+            with self.subTest(cdx=cdx), tempfile.TemporaryDirectory(dir=HERE / 'teste') as directory:
+                root = Path(directory)
+                paw, audit, old_bin = self.build(root)
+                if cdx is not None:
+                    (audit / 'cdx_inainte.json').write_bytes(cdx)
+                before = {p.name: p.read_bytes() for p in audit.iterdir()}
+                code, out = self.rollback(root)
+                self.assertEqual(code, 0, out)
+                self.assertIn('Nimic de revenit', out)
+                self.assertEqual({p.name: p.read_bytes() for p in audit.iterdir()}, before)
+                self.assert_untouched(paw, old_bin)
+
+    def test_valid_install_rolled_back_through_public_path(self):
+        with tempfile.TemporaryDirectory(dir=HERE / 'teste') as directory:
+            root = Path(directory)
+            paw, audit, old_bin = self.build(root)
+            code, out = self.ps(root, CRASH_BODY)
+            self.assertEqual(code, 0, out)
+            self.assertEqual((paw / 'bin' / 'jak.ps1').read_bytes(), NEW_FILES['jak.ps1'])
+            code, out = self.rollback(root)
+            self.assertEqual(code, 0, out)
+            self.assertIn('Revenit', out)
+            self.assertEqual(InstallRollback.snapshot(paw / 'bin'), old_bin)
+            self.assertEqual((paw / 'state' / 'jak-home' / 'config.toml').read_bytes(), OLD_CONFIG)
+            self.assertEqual(sorted(p.name for p in audit.iterdir()),
+                             ['bin_inainte.json', 'bin_nou.json', 'cdx_inainte.json', 'jak-home-config.toml.v466'])
+
+    def test_marker_missing_after_valid_install_refused_untouched(self):
+        # Instalare REUSITA, apoi markerul (si eventual bin_nou.json) lipsa: copia config din audit e singura copie a
+        # config-ului vechi. Revenirea publica refuza si nu sterge nimic (instalarea valida ramane activa).
+        for removed in (('bin_inainte.json',), ('bin_inainte.json', 'bin_nou.json')):
+            with self.subTest(removed=removed), tempfile.TemporaryDirectory(dir=HERE / 'teste') as directory:
+                root = Path(directory)
+                paw, audit, old_bin = self.build(root)
+                code, out = self.ps(root, CRASH_BODY)
+                self.assertEqual(code, 0, out)
+                for name in removed:
+                    (audit / name).unlink()
+                installed = InstallRollback.snapshot(paw / 'bin')
+                config = (paw / 'state' / 'jak-home' / 'config.toml').read_bytes()
+                audit_before = {p.name: p.read_bytes() for p in audit.iterdir()}
+                dirs_before = sorted(p.name for p in paw.iterdir())
+                code, out = self.rollback(root)
+                self.assertNotEqual(code, 0, out)
+                self.assertIn('jak_audit_fara_marker_contradictoriu', out)
+                self.assertEqual({p.name: p.read_bytes() for p in audit.iterdir()}, audit_before)
+                self.assertEqual((audit / 'jak-home-config.toml.v466').read_bytes(), OLD_CONFIG)
+                self.assertEqual(InstallRollback.snapshot(paw / 'bin'), installed)
+                self.assertEqual((paw / 'state' / 'jak-home' / 'config.toml').read_bytes(), config)
+                self.assertEqual(sorted(p.name for p in paw.iterdir()), dirs_before)
+
+    def test_leftover_folder_without_marker_refused(self):
+        # Fara marker, dar cu un folder al acestei instalari (de dupa marker): refuz, copia config pastrata.
+        for folder in (('bin-retired-v468-' + AUDIT_ID,), ('codex', '0.179.0-' + AUDIT_ID), ('codex', 'partial-0.179.0-' + AUDIT_ID)):
+            with self.subTest(folder=folder), tempfile.TemporaryDirectory(dir=HERE / 'teste') as directory:
+                root = Path(directory)
+                paw, audit, old_bin = self.build(root)
+                (audit / 'jak-home-config.toml.v466').write_bytes(OLD_CONFIG)
+                paw.joinpath(*folder).mkdir()
+                code, out = self.rollback(root)
+                self.assertNotEqual(code, 0, out)
+                self.assertIn('jak_audit_fara_marker_contradictoriu', out)
+                self.assertTrue((audit / 'jak-home-config.toml.v466').exists())
+                self.assertTrue(paw.joinpath(*folder).is_dir())
+
+
 INSTALL_FUNCTIONS = r'''
 $ast=[Management.Automation.Language.Parser]::ParseFile('__INSTALL__',[ref]$null,[ref]$null)
 $fns=$ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst]},$true)

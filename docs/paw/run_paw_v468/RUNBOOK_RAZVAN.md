@@ -311,7 +311,9 @@ redenumiri de folder (`bin`-ul v4.6.8 ramane ca `bin-anulat-v468-<data>`), readu
 operatie, verifica `bin` fata de manifestul vechi si legatura cdx fata de cea de la instalare, apoi sterge folderele noi ale
 acestei instalari (`codex\0.179.0-<data>`, eventualele `bin-staged-v468-*` / `codex\partial-*`). Daca e intrerupta sau da
 eroare, se ruleaza din nou aceeasi comanda: continua de unde a ramas (si dupa o instalare esuata). Daca `bin` a fost schimbat
-de altceva dupa instalare (de ex. alta versiune Paw), refuza fara sa atinga nimic: mesajul la chat.
+de altceva dupa instalare (de ex. alta versiune Paw), refuza fara sa atinga nimic: mesajul la chat. Daca instalarea a fost
+oprita brusc inainte sa schimbe ceva (de ex. fereastra inchisa), aceeasi comanda doar sterge resturile din audit si scrie
+`Nimic de revenit`; daca auditul arata o instalare mai avansata fara amprenta ei, refuza fara sa stearga nimic: mesajul la chat.
 
 ```powershell
 $JakAudit = Join-Path $PawRoot 'operator-v468-INLOCUIESTE'    # din mesajul pasului 3

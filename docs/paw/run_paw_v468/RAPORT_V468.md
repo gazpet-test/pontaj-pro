@@ -1,5 +1,11 @@
 # Paw v4.6.8 - jak pe Codex 0.179.0 + gpt-6.3-astra (NEINSTALAT) - raport
 
+## Runda 5 (dupa NO-GO Jakarinos r4) - ce s-a reparat
+
+| Punct r4 | Reparatie | Unde | Teste |
+|---|---|---|---|
+| P2 `JakRollback` refuza cand `bin_inainte.json` lipseste, deci nu curata resturile unei instalari oprite brusc inainte de marker | Faza `JakRollback`: fara marker NU mai refuza; apeleaza `RestoreJakState` (aceeasi functie ca revenirea automata), care sterge doar resturile din audit (`jak-home-config.toml.v466`, `bin_inainte.json.paw-nou`) si scrie `Nimic de revenit`; fara resturi = acelasi mesaj, cod 0. Pe aceasta cale `cdx_inainte.json` nu e citit (poate fi scris pe jumatate). Garda noua in `RemoveJakPreMarker` (ambele cai): marker lipsa DAR urme de dupa marker (`bin_nou.json`, `bin-staged/retired/anulat-v468-<id>`, `codex\0.179.0-<id>`, `codex\partial-...`) = stare contradictorie, refuz `jak_audit_fara_marker_contradictoriu`, nimic sters (copia config poate fi singura copie a config-ului vechi). | `install.ps1` faza `JakRollback`; `jak.ps1` `RemoveJakPreMarker` (+ apelantii din `InstallJakBin` / `RestoreJakState`); `RUNBOOK_RAZVAN.md` sectiunea de revenire | `PublicJakRollback` (blocul `JakRollback` EXTRAS din `install.ps1` si rulat ca proces; oprire reala cu `[Environment]::Exit` la `copie_config`, `scriere_temp:` / `scriere_acl:bin_inainte.json` -> resturile exista, revenirea publica le sterge, de doua ori, bin / config / foldere neatinse); fara resturi + `cdx_inainte.json` stricat = cod 0, nimic schimbat; instalare reusita revenita pe calea publica; instalare reusita cu markerul (si `bin_nou.json`) sters = refuz, nimic sters; folder de dupa marker fara marker = refuz |
+
 ## Runda 4 (dupa NO-GO Jakarinos r3) - ce s-a reparat
 
 | Punct r3 | Reparatie | Unde | Teste |

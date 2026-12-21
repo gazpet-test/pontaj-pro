@@ -248,10 +248,17 @@ function RemoveJakFile([string]$path) {
  if(Test-Path -LiteralPath $path){throw ('jak_stergere_incompleta: '+$path)}
 }
 
-function RemoveJakPreMarker([string]$audit) {
+function RemoveJakPreMarker([string]$pawRoot,[string]$audit,[string]$id) {
  # r4: inainte de bin_inainte.json nu s-a schimbat nimic; resturile din audit ale acestei instalari (copia
  # config.toml si temporarul markerului) se sterg. Apel DOAR cand markerul lipseste.
  if(Test-Path -LiteralPath (Join-Path $audit 'bin_inainte.json')){throw 'jak_marker_exista'}
+ # r5 (Jakarinos r4, P2): copia config din audit poate fi singura copie a config-ului vechi daca instalarea a trecut
+ # de marker. Orice urma de dupa marker (bin_nou.json, folderele acestei instalari) fara marker = stare
+ # contradictorie: refuz, nimic sters.
+ $codexRoot=Join-Path $pawRoot 'codex';$leaf=(GetJakCodexVersion)+'-'+$id
+ foreach($p in @((Join-Path $audit 'bin_nou.json'),(Join-Path $pawRoot ('bin-staged-v468-'+$id)),(Join-Path $pawRoot ('bin-retired-v468-'+$id)),(Join-Path $pawRoot ('bin-anulat-v468-'+$id)),(Join-Path $codexRoot $leaf),(Join-Path $codexRoot ('partial-'+$leaf)))){
+  if(Test-Path -LiteralPath $p){throw ('jak_audit_fara_marker_contradictoriu: '+$p+' (nimic sters)')}
+ }
  foreach($n in @('jak-home-config.toml.v466','bin_inainte.json.paw-nou')){RemoveJakFile (Join-Path $audit $n)}
 }
 
@@ -296,7 +303,7 @@ function InstallJakBin([string]$pawRoot,[string]$bin,[string]$stage,[string]$aud
  } catch {
   $err=$_
   if(-not(Test-Path -LiteralPath (Join-Path $audit 'bin_inainte.json'))){
-   try {RemoveJakPreMarker $audit} catch {throw ('jak_audit_rest: '+$_.Exception.Message+' / '+$err.Exception.Message)}
+   try {RemoveJakPreMarker $pawRoot $audit $id} catch {throw ('jak_audit_rest: '+$_.Exception.Message+' / '+$err.Exception.Message)}
   }
   throw $err
  }
@@ -341,7 +348,7 @@ function RestoreJakState([string]$pawRoot,[string]$bin,[string]$audit,[string]$i
  $oldConfig=Join-Path $audit 'jak-home-config.toml.v466'
  # InstallJakBin scrie bin_inainte.json INAINTEA oricarei alte schimbari: lipsa lui = nimic atins
  # (r4: doar resturile din audit de dinaintea markerului, daca o cadere le-a lasat, se sterg).
- if(-not(Test-Path -LiteralPath (Join-Path $audit 'bin_inainte.json'))){RemoveJakPreMarker $audit;return}
+ if(-not(Test-Path -LiteralPath (Join-Path $audit 'bin_inainte.json'))){RemoveJakPreMarker $pawRoot $audit $id;return}
  $before=ReadJakAuditJson (Join-Path $audit 'bin_inainte.json')
  AssertCdxAdminAcl $oldConfig;AssertCdxSingleFile $oldConfig
  $newPath=Join-Path $audit 'bin_nou.json'

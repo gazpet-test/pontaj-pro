@@ -193,9 +193,15 @@ if($Phase -eq 'JakRollback') {
   . (Join-Path $Stage 'jak.ps1')
   AssertJakLists
   AssertCdxAdminAcl $audit
+  if(-not(Test-Path -LiteralPath (Join-Path $audit 'bin_inainte.json'))){
+   # r5 (Jakarinos r4, P2): instalare oprita brusc INAINTE de marker = bin, config si runtime neatinse; raman cel mult
+   # resturile din audit (copia config, temporarul markerului). Aceeasi functie ca la revenirea completa le sterge
+   # (urme de dupa marker fara marker = refuz, nimic sters). Nu citeste cdx_inainte.json (poate fi scris pe jumatate).
+   RestoreJakState $PAW_ROOT $Destination $audit $id $readerSid
+   Write-Output ('Nimic de revenit: instalarea s-a oprit inainte sa schimbe bin / config.toml; resturile din audit (daca erau) sterse. Audit: '+$audit)
+  } else {
   $cdxBeforeFile=Join-Path $audit 'cdx_inainte.json';AssertCdxAdminAcl $cdxBeforeFile;AssertCdxSingleFile $cdxBeforeFile
   $cdxBefore=Get-Content -LiteralPath $cdxBeforeFile -Raw|ConvertFrom-Json
-  if(-not(Test-Path -LiteralPath (Join-Path $audit 'bin_inainte.json'))){throw 'Audit fara bin_inainte.json: instalarea nu a schimbat nimic, nu e nimic de revenit'}
   # Reluabila: din orice punct (instalare reusita, esuata sau revenire intrerupta) duce la starea de dinainte.
   RestoreJakState $PAW_ROOT $Destination $audit $id $readerSid
   # bin = exact manifestul de dinainte (v4.6.6), iar legatura cdx = cea de la instalare.
@@ -204,6 +210,7 @@ if($Phase -eq 'JakRollback') {
   $now=GetCdxBoundHashes
   foreach($p in $cdxBefore.PSObject.Properties){if([string]$now[$p.Name] -cne [string]$p.Value){throw ('Legatura cdx difera: '+$p.Name)}}
   Write-Output ('Revenit: jak pe runtime-ul din cdx_install.json (0.162.0); bin-ul v4.6.8 (daca a fost activ) pastrat in bin-anulat-v468-'+$id+'. Audit: '+$audit)
+  }
  } finally {$barrier.Dispose()}
  exit
 }
