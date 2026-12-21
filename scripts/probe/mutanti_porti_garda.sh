@@ -46,15 +46,13 @@ mutant volatila_acceptata G cu 'cu/volatila: cod runner' \
 mutant prezenta_doar_forma_buna G fara 'fara/supraincarcata_stearsa: cod runner' \
   $'    element := \'PORTI_GARDA:prezenta\'; RETURN NEXT;\n    IF r.k <> 1 OR NOT r.forma THEN' \
   $'    IF r.k = 1 AND r.forma THEN element := \'PORTI_GARDA:prezenta\'; RETURN NEXT; END IF;\n    IF r.k <> 1 OR NOT r.forma THEN'
-mutant fara_imediat G fara 'fara/amanat_revizuit: cod runner' \
-  "printf '  SET CONSTRAINTS ALL IMMEDIATE;" "printf '  -- fara;"
-# r4 (Jakarinos r2-r3 P1): lista alba a triggerelor amanabile
-mutant lista_alba_ignorata G cu 'cu/reamanare_do: cod runner' \
-  "AND NOT EXISTS (SELECT 1 FROM (VALUES %s) AS w(tabel, tg, fn)" "AND false AND NOT EXISTS (SELECT 1 FROM (VALUES %s) AS w(tabel, tg, fn)"
-mutant lista_alba_ignorata_ab G fara 'fara/reamanare_ab: cod runner' \
-  "AND NOT EXISTS (SELECT 1 FROM (VALUES %s) AS w(tabel, tg, fn)" "AND false AND NOT EXISTS (SELECT 1 FROM (VALUES %s) AS w(tabel, tg, fn)"
-mutant amprente_ignorate G fara 'fara/redari_alterat: cod runner' \
-  "IS DISTINCT FROM f.amp) THEN" "IS DISTINCT FROM f.amp AND false) THEN"
+# r5 (Jakarinos r1-r4 P1): scrierile in tabele cu triggere amanabile proprii (contoarele tranzactiei) + track_counts
+mutant contoare_ignorate G fara 'fara/reamanare_ab: cod runner' \
+  "pg_stat_get_xact_tuples_deleted(c.oid) > 0;" "pg_stat_get_xact_tuples_deleted(c.oid) > 0 AND false;"
+mutant contoare_ignorate_do G cu 'cu/reamanare_do: cod runner' \
+  "pg_stat_get_xact_tuples_deleted(c.oid) > 0;" "pg_stat_get_xact_tuples_deleted(c.oid) > 0 AND false;"
+mutant fara_track_counts G cu 'cu/fara_contoare: cod runner' \
+  "IS DISTINCT FROM 'on' THEN" "IS DISTINCT FROM 'on' AND false THEN"
 mutant amprenta_alt_snapshot S cu 'scriitorul extern a comis in timpul fotografiei: livrarea refuzata' \
   "SELECT DISTINCT b.amprenta FROM pg_temp.porti_ina_%s b;\\n' \"\$T\" \"\$oc\" \"\$T\"" "SELECT %s AS amprenta;\\n' \"\$T\" \"\$oc\" \"\$PORTI_ISTORIC\""
 mutant exceptie_nefolosita_acceptata G fara 'fara/exceptie_nefolosita: cod runner' \

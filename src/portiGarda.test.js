@@ -86,7 +86,7 @@ describe('runnerul — runda 21 (garda porților)', () => {
   })
   it('pasul după: fotografia, reamânarea, triggerele amânate, evaluarea + istoricul din același snapshot, apoi refuzurile în ordine', () => {
     const d = LIB.slice(LIB.indexOf('porti_dupa_sql() {'))
-    const ordine = ['PORTI_FARA_INAINTE', 'PORTI_REAMANARE', "printf '  SET CONSTRAINTS ALL IMMEDIATE;", 'CREATE TEMP TABLE porti_dup_', 'PORTI_ISTORIC_SCHIMBAT',
+    const ordine = ['PORTI_FARA_INAINTE', 'PORTI_FARA_CONTOARE', "printf '  SET CONSTRAINTS ALL IMMEDIATE;", 'PORTI_REAMANARE', 'CREATE TEMP TABLE porti_dup_', 'PORTI_ISTORIC_SCHIMBAT',
       'PORTI_ROSII_NOI', 'PORTI_EXCEPTIE_NEFOLOSITA', 'PORTI_EXCEPTIE: ', 'DROP FUNCTION pg_temp.porti_eval_']
     const poz = ordine.map(x => d.indexOf(x))
     expect(poz.every(p => p > 0)).toBe(true)
@@ -99,16 +99,13 @@ describe('runnerul — runda 21 (garda porților)', () => {
     expect(ina).toContain('AS SELECT DISTINCT b.amprenta FROM pg_temp.porti_ina_%s b;')
     expect(d).toContain("ON COMMIT DROP AS SELECT a.amprenta, f.functie, f.element FROM (SELECT %s AS amprenta) a LEFT JOIN LATERAL pg_temp.porti_eval_%s() f ON true;")
   })
-  it('r4: triggerele amânabile = listă albă exactă (fără analiză de text); amprentele = corpurile din 20261130k, calculate aici', () => {
-    const red = citeste('supabase/migrations/20261130k_redari_mail_f1_reguli.sql')
-    const corp = n => { const i = red.indexOf(`CREATE FUNCTION public.${n}(`), a = red.indexOf('AS $fn$', i) + 7; return red.slice(a, red.indexOf('$fn$', a)) }
-    expect(LIB).toContain(`PORTI_AMANATE_TRIGGERE="('public.red_raspunsuri', 'trg_red_raspunsuri_mail_sursa', 'public.fn_red_mail_raspuns_sursa_ceruta()')"`)
-    expect(LIB).toContain(`PORTI_AMANATE_FUNCTII="('public.fn_red_mail_raspuns_sursa_ceruta()', '${md5(corp('fn_red_mail_raspuns_sursa_ceruta'))}'), ('public.fn_red_mail_referinta_obiectii(text, uuid)', '${md5(corp('fn_red_mail_referinta_obiectii'))}')"`)
-    // triggerul din migrare e exact cel din listă (tabel, nume, funcție, amânat)
-    expect(red).toContain('CREATE CONSTRAINT TRIGGER trg_red_raspunsuri_mail_sursa AFTER INSERT ON public.red_raspunsuri DEFERRABLE INITIALLY DEFERRED\n  FOR EACH ROW WHEN (NEW.canal = \'email\') EXECUTE FUNCTION public.fn_red_mail_raspuns_sursa_ceruta();')
+  it('r5: reamânarea = scrieri ale livrării în tabele cu triggere amânabile proprii (contoarele tranzacției), DUPĂ golire; fără analiză de text', () => {
     const d = LIB.slice(LIB.indexOf('porti_dupa_sql() {'))
-    expect(d).not.toMatch(/prosrc ~\*|lanname/)
+    const tc = d.indexOf("current_setting('track_counts') IS DISTINCT FROM 'on'"), sc = d.indexOf("printf '  SET CONSTRAINTS ALL IMMEDIATE;"), ct = d.indexOf('pg_stat_get_xact_tuples_inserted(c.oid) + pg_catalog.pg_stat_get_xact_tuples_updated(c.oid) + pg_catalog.pg_stat_get_xact_tuples_deleted(c.oid) > 0')
+    expect(tc > 0 && sc > tc && ct > sc).toBe(true)
     expect(d).toContain('WHERE t.tgdeferrable AND NOT t.tgisinternal')
+    expect(d).not.toMatch(/prosrc ~\*|lanname|PORTI_AMANATE/)
+    expect(LIB).not.toContain('PORTI_AMANATE_')
   })
   it('evaluarea: prezența pe NUME (orice formă), porți doar STABLE, eroarea fără textul brut (L10)', () => {
     const c = corpLib()

@@ -93,7 +93,7 @@ for x in (f'CREATE TEMP TABLE porti_ina_{T} AS', f'CREATE TEMP TABLE porti_leg_{
 k = m.find(cop); s = m.find('\n;\n', k + len(cop))
 if k < 0 or s != k + len(cop): e('copia + despartitorul')
 dupa = m[s + 3:]
-if not dupa.startswith(f'DO $porti_cere_{T}$ BEGIN'): e('pasul dupa nu sta imediat dupa copie + despartitor, cu acelasi tag')
+if not dupa.startswith(f'DO $porti_cere_{T}$ DECLARE v_t text; BEGIN'): e('pasul dupa nu sta imediat dupa copie + despartitor, cu acelasi tag')
 for x in (f'CREATE TEMP TABLE porti_dup_{T} ON COMMIT DROP AS', f'DO $porti_dupa_{T}$', f'DROP TABLE pg_temp.porti_dup_{T}, pg_temp.porti_ina_{T}, pg_temp.porti_leg_{T};',
           f'DROP FUNCTION pg_temp.porti_eval_{T}();', 'PORTI_ROSII_NOI', 'PORTI_EXCEPTIE_NEFOLOSITA', 'PORTI_ISTORIC_SCHIMBAT', 'PORTI_FARA_INAINTE'):
     if x not in dupa: e('pasul dupa fara ' + x)
