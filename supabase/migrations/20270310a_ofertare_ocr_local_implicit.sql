@@ -472,7 +472,7 @@ AS $f$
 DECLARE c public.ofertare_ocrl_cereri%ROWTYPE; d record; g jsonb; r jsonb; pv jsonb; v_sha text; v_nec integer[]; v_status text; v_doc bigint;
 BEGIN
   IF p_text IS NULL OR length(p_text) > 900000 OR p_text !~ '^⟦PAGINA [0-9]+⟧'
-     OR p_producator IS NULL OR p_producator !~ '^[a-z0-9.+_-]{1,80}$'
+     OR p_producator IS NULL OR p_producator !~ '^ocr-local-[a-z0-9-]{1,50}$'
      OR (p_rezumat IS NOT NULL AND (jsonb_typeof(p_rezumat) <> 'object' OR pg_column_size(p_rezumat) > 65536))
      OR array_position(p_pagini_necitite, NULL) IS NOT NULL THEN
     RAISE EXCEPTION 'Parametri invalizi' USING ERRCODE = '22023';
@@ -510,7 +510,7 @@ BEGIN
          jsonb_build_object('text_extras', p_text, 'pagini', c.pagini, 'pagini_procesate', c.pagini, 'pagini_necitite', coalesce(v_nec, '{}'),
            'status_procesare', v_status, 'ocr', true, 'procesat_la', now(), 'procesat_de', c.cerut_de,
            'eroare', 'Citit local cu doi cititori (LightOn + MinerU)'
-             || CASE WHEN p_producator LIKE '%claude%' THEN ', diferentele verificate de Claude' ELSE '' END
+             || CASE WHEN p_producator LIKE '%-claude' THEN ', diferentele verificate de Claude' ELSE '' END
              || CASE WHEN v_status = 'partial' THEN '; ' || cardinality(v_nec) || ' pagini necitite' ELSE '' END
              || '. Text NEVERIFICAT de om: cifrele se confirma pe document.'));
   IF (r ->> 'acceptat') IS DISTINCT FROM 'true' THEN
