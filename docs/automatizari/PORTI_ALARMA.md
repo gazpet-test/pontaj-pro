@@ -31,9 +31,13 @@ porti deja rosii. Poarta disparuta, poarta noua rosie, eroare noua = la fel. La 
 Fotografia si amprenta istoricului (`supabase_migrations.schema_migrations`) se iau in ACEEASI instructiune, deci din
 acelasi snapshot; la fel evaluarea „dupa”. Daca intre cele doua evaluari se inregistreaza alta migrare (oricine ar livra-o),
 livrarea se opreste (`PORTI_ISTORIC_SCHIMBAT`, nimic comis; se reia). Inaintea evaluarii „dupa” ruleaza triggerele amanate
-(`SET CONSTRAINTS ALL IMMEDIATE`), ca efectele lor sa fie vazute; un trigger amanabil care ar PUTEA reamana evenimente
-opreste livrarea (`PORTI_REAMANARE`) — verificare conservatoare: functia lui contine „constraints” sau „execute” oriunde
-(si in comentarii) sau nu e plpgsql / sql. Comparatia „dupa” ruleaza in plafon, pentru ca tine
+(`SET CONSTRAINTS ALL IMMEDIATE`), ca efectele lor sa fie vazute. Un trigger amanabil (ne-intern) care ar putea reamana
+evenimente ar lasa efecte dupa verificare, iar textul functiei nu se poate analiza sigur (comentarii, `E'\ooo'`, `DO`,
+`EXECUTE`). De aceea regula e o **lista alba exacta** (`PORTI_AMANATE_*` in `scripts/livrare_porti.sh`): orice trigger
+amanabil ne-intern care nu e exact unul revizuit (schema.tabel + nume + functie), cu toate functiile lui la amprenta
+revizuita (md5 al corpului), opreste livrarea (`PORTI_REAMANARE`). Azi lista are un singur rand: triggerul Redari
+`trg_red_raspunsuri_mail_sursa` (functia doar citeste si refuza; helperul e o functie SQL pura). Un trigger amanabil nou =
+review + rand nou in lista (PR). Comparatia „dupa” ruleaza in plafon, pentru ca tine
 lock-urile migrarii (costul ei = cel al portilor; se masoara pe clona).
 
 **Scriitorii coordonati:** doar livrarile prin runner tin lock-ul consultativ pana la COMMIT. CLI-ul, `apply_migration` sau
@@ -65,14 +69,14 @@ portile F1 / F1c, inlocuite de poarta ERP):
    foloseste (`--amprenta-globala`); altfel ramane review-ul.
 3. O poarta care da eroare deja inainte ramane „rosie deja”; o schimbare in ea se vede doar daca se schimba codul erorii.
 4. Exceptia e exacta la nivel de POARTA, nu de lipsa: orice lipsa noua a unei porti exceptate e acceptata (si scrisa in jurnal).
-5. Triggerele amanate care reamana evenimente indirect (prin alte functii) si scrierile de dupa verificare (doar inregistrarea
-   in istoric) nu sunt acoperite.
+5. Siguranta triggerelor amanate din lista alba tine de review-ul lor (amprentele fixeaza corpurile revizuite); scrierile de
+   dupa verificare (doar inregistrarea in istoric) nu sunt acoperite.
 6. Garda e de PROTOCOL (ca L15 v2): un artefact rau-intentionat poate altera tabelele temporare ale sesiunii; nu e autorizatie.
 7. Calea cu plafon cere pooler in mod sesiune (in mod tranzactie obiectele temporare se pierd => `PORTI_FARA_INAINTE`, refuz).
 8. Cerinta STABLE nu e tranzitiva: o poarta STABLE care cheama un helper VOLATILE iese din snapshot; dependentele portilor raman
    de revizuit la fiecare poarta noua.
-9. Verificarea reamanarii e conservatoare: daca pe productie exista triggere amanabile cu „execute” / „constraints” in corp, ORICE
-   livrare e refuzata pana la analiza lor (se vede pe clona inainte de aplicare).
+9. Lista alba e fail-closed: daca pe productie exista un trigger amanabil ne-intern necunoscut repo-ului, sau corpul functiei
+   Redari difera de cel din 20261130k, ORICE livrare e refuzata pana la analiza (se vede pe clona inainte de aplicare).
 
 ## 3. Alarma (`20270309a`, NEAPLICATA)
 
@@ -117,5 +121,5 @@ La pornire: rand nou in `public.automatizari` + sectiunea din `registru_automati
   nu-l consuma; controlul cu costul ei inauntru pica), golul, un scriitor extern care comite IN TIMPUL fotografiei (bariera),
   alarma (aplicare, drepturi, tranzitii, concurenta pe doua sesiuni cu bariere, paritatea evaluarii, revenire cu / fara date /
   cu programare, reaplicare).
-- `scripts/probe/mutanti_porti_garda.sh` — 11 mutanti ai garzii, fiecare prins de proba pe abaterea lui.
+- `scripts/probe/mutanti_porti_garda.sh` — 13 mutanti ai garzii, fiecare prins de proba pe abaterea lui.
 - Pe clona (coordonatoarea): aceeasi garda pe portile REALE (timpul evaluarii in plafon), apply -> rollback -> reapply 20270309a.

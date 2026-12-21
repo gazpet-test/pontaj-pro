@@ -111,8 +111,33 @@ CREATE FUNCTION public.fn_porti_lipsa_fara_modul() RETURNS text[] LANGUAGE sql S
 REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC;
 SQL
 printf '%s\n' "$FN_OWNER" "REVOKE ALL ON FUNCTION public.fn_sms_e_owner() FROM PUBLIC;" >>"$D/tpl.sql"
+# r4: triggerul amanabil REVIZUIT de pe productie (Redari 20261130k), cu functiile EXACTE din migrare (tabele reduse la coloanele citite)
+RED_MIG="$(ls "$ROOT"/supabase/migrations/20261130k_*.sql | head -1)"
+{ printf '%s\n' 'CREATE TABLE public.red_raspunsuri (id uuid PRIMARY KEY, canal text, obiectii_text text, detinator_id uuid);' \
+    'CREATE TABLE public.red_mail_raspuns_sursa (raspuns_id uuid PRIMARY KEY, detinator_id uuid, tip_sursa text, primit_id uuid);'
+  tr -d '\r' <"$RED_MIG" | sed -n '/^CREATE FUNCTION public.fn_red_mail_referinta_obiectii(/,/^\$fn\$;/p'
+  tr -d '\r' <"$RED_MIG" | sed -n '/^CREATE FUNCTION public.fn_red_mail_raspuns_sursa_ceruta(/,/END \$fn\$;/p'
+  tr -d '\r' <"$RED_MIG" | sed -n '/^CREATE CONSTRAINT TRIGGER trg_red_raspunsuri_mail_sursa/,/EXECUTE FUNCTION/p'
+  printf '%s\n' 'REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC;'; } >>"$D/tpl.sql"
 "${PS[@]}" -d tpl -f "$D/tpl.sql" >"$D/tpl.log" 2>&1 || { cat "$D/tpl.log"; mediu 'sablonul'; }
 egal 4ea29d605a2a8b491594f9d43da7385c "$(q tpl "SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = 'public.fn_sms_e_owner()'::regprocedure")" 'fn_sms_e_owner = corpul din 20261130a'
+egal 'd8790cb76a0fb0fe5090b9550343ab24|cc0c1aa04696226fa023bccc7a4fdbd4|1' "$(q tpl "SELECT (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = 'public.fn_red_mail_raspuns_sursa_ceruta()'::regprocedure), (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = 'public.fn_red_mail_referinta_obiectii(text, uuid)'::regprocedure), (SELECT count(*) FROM pg_trigger WHERE tgname = 'trg_red_raspunsuri_mail_sursa' AND tgdeferrable AND tginitdeferred)")" 'triggerul amanabil revizuit (Redari) = functiile exacte din 20261130k, amanat'
+# runnerul de proba cu lista amanatelor EXTINSA cu triggerul t_amanat (doar pentru cazul „amanat_revizuit”: efectele unui amanat revizuit
+# trebuie vazute de evaluare); restul e copia exacta a runnerului testat
+AMANAT_CORP=" BEGIN INSERT INTO public.proba_porti VALUES ('pa', 'amanat'); RETURN NULL; END "
+AMANAT_PRE="CREATE TABLE public.t_amanat (id integer); CREATE FUNCTION public.fn_tg_amanat() RETURNS trigger LANGUAGE plpgsql AS \$f\$$AMANAT_CORP\$f\$; CREATE CONSTRAINT TRIGGER tg_amanat AFTER INSERT ON public.t_amanat DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.fn_tg_amanat();"
+mkdir -p "$D/lista"
+cp "$(dirname "$RUNNER")"/livrare_*.sh "$(dirname "$RUNNER")"/livrare_validator.py "$(dirname "$RUNNER")"/control_0e.sql "$D/lista/"
+python3 - "$D/lista/livrare_porti.sh" "$(printf '%s' "$AMANAT_CORP" | md5sum | cut -d' ' -f1)" <<'PY' || mediu 'runnerul cu lista extinsa'
+import sys
+p, md = sys.argv[1], sys.argv[2]
+t = open(p, encoding='utf-8').read()
+a, b = 'PORTI_AMANATE_TRIGGERE="(', 'PORTI_AMANATE_FUNCTII="('
+if t.count(a) != 1 or t.count(b) != 1: sys.exit(1)
+t = t.replace(a, a + "'public.t_amanat', 'tg_amanat', 'public.fn_tg_amanat()'), (").replace(b, b + f"'public.fn_tg_amanat()', '{md}'), (")
+open(p, 'w', encoding='utf-8', newline='\n').write(t)
+PY
+RUNNER_LISTA="$D/lista/livrare_migrare.sh"
 
 MIG_GARDA="DO \$g\$ BEGIN IF current_setting('gazpet.livrare_migrare', true) IS NULL THEN RAISE EXCEPTION 'fara runner'; END IF; END \$g\$;"
 STARE_SQL="SELECT md5(concat_ws('|',
@@ -126,7 +151,7 @@ nou_db() { NDB=$((NDB + 1)); DB="s_$NDB"; q postgres "CREATE DATABASE $DB TEMPLA
 livra() {
   local db="$1" mig="$2" ver="$3" et="$4" sha; shift 4
   sha="$(sha256sum "$mig" | cut -d' ' -f1)"
-  PSQL_BIN="$D/bin/psql_lf" bash "$RUNNER" --migrare "$mig" --sha256 "$sha" --versiune "$ver" --tinta-db "$db" \
+  PSQL_BIN="$D/bin/psql_lf" bash "${RUNNER_CAZ:-$RUNNER}" --migrare "$mig" --sha256 "$sha" --versiune "$ver" --tinta-db "$db" \
     --tinta-sistem "$SIS" --tinta-host 127.0.0.1 --tinta-port "$PORT" --user postgres "$@" >"$D/$et.log" 2>&1
   RC=$?
 }
@@ -173,10 +198,23 @@ are G && for cale in $CAI; do
     'DROP FUNCTION public.fn_pa_porti_lipsa(); DROP FUNCTION public.fn_pa_porti_lipsa(integer);'
   # r2: poarta VOLATILE (interogarile ei ar lua snapshot-uri noi) = forma neasteptata
   caz "$cale" volatila 10 'fn_pa_porti_lipsa: PORTI_GARDA:forma neasteptata (1 functii' - 'ALTER FUNCTION public.fn_pa_porti_lipsa() VOLATILE;'
-  # r2 (Jakarinos r1 P1): trigger AMANAT preexistent, pornit de migrare, care inroseste poarta la COMMIT => vazut de garda
-  caz "$cale" amanat 10 'fn_pa_porti_lipsa: amanat' \
-    "CREATE TABLE public.t_amanat (id integer); CREATE FUNCTION public.fn_tg_amanat() RETURNS trigger LANGUAGE plpgsql AS \$f\$ BEGIN INSERT INTO public.proba_porti VALUES ('pa', 'amanat'); RETURN NULL; END \$f\$; CREATE CONSTRAINT TRIGGER tg_amanat AFTER INSERT ON public.t_amanat DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.fn_tg_amanat();" \
-    'INSERT INTO public.t_amanat VALUES (1);'
+  # r4: trigger AMANAT preexistent, NErevizuit => refuz (lista alba), oricare i-ar fi corpul
+  caz "$cale" amanat 10 'PORTI_REAMANARE' "$AMANAT_PRE" 'INSERT INTO public.t_amanat VALUES (1);'
+  # r2 (Jakarinos r1 P1): acelasi trigger, REVIZUIT (runnerul de proba cu lista extinsa), inroseste poarta la COMMIT => efectul e vazut
+  # de evaluare (SET CONSTRAINTS ALL IMMEDIATE inaintea ei), refuz PORTI_ROSII_NOI
+  RUNNER_CAZ="$RUNNER_LISTA" caz "$cale" amanat_revizuit 10 'fn_pa_porti_lipsa: amanat' "$AMANAT_PRE" 'INSERT INTO public.t_amanat VALUES (1);'
+  # r4: triggerul amanabil revizuit de pe productie (Redari): nu blocheaza o livrare corecta; o incalcare iese inaintea verificarii;
+  # orice schimbare a functiilor lui (aici helperul) = refuz
+  RED_OK="INSERT INTO public.red_raspunsuri VALUES ('00000000-0000-0000-0000-000000000c01', 'email', NULL, '00000000-0000-0000-0000-0000000000a1'); INSERT INTO public.red_mail_raspuns_sursa VALUES ('00000000-0000-0000-0000-000000000c01', '00000000-0000-0000-0000-0000000000a1', 'gmail_redari', NULL);"
+  caz "$cale" redari_ok 0 'PORTI_DUPA: 4 porti evaluate dupa migrare; rosii: niciuna' - "$RED_OK"
+  caz "$cale" redari_incalcat 10 'sursa lipsa' - "INSERT INTO public.red_raspunsuri VALUES ('00000000-0000-0000-0000-000000000c02', 'email', NULL, NULL);"
+  caz "$cale" redari_alterat 10 'PORTI_REAMANARE' \
+    "CREATE OR REPLACE FUNCTION public.fn_red_mail_referinta_obiectii(p_tip_sursa text, p_primit_id uuid) RETURNS text LANGUAGE sql IMMUTABLE SET search_path = public, pg_temp AS \$fn\$ SELECT 'alt corp'::text \$fn\$;" \
+    "$RED_OK"
+  # r4 (Jakarinos r3 P1): reamanarea dintr-un bloc DO cu text escapat (E'... \\111 ...) — trigger nerevizuit => refuz
+  caz "$cale" reamanare_do 10 'PORTI_REAMANARE' \
+    "CREATE TABLE public.t_a (id integer); CREATE TABLE public.t_b (id integer); CREATE FUNCTION public.fn_tg_b() RETURNS trigger LANGUAGE plpgsql AS \$f\$ BEGIN INSERT INTO public.proba_porti VALUES ('pa', 'B'); RETURN NULL; END \$f\$; CREATE CONSTRAINT TRIGGER tg_b AFTER INSERT ON public.t_b DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.fn_tg_b(); CREATE FUNCTION public.fn_tg_a() RETURNS trigger LANGUAGE plpgsql AS \$f\$ BEGIN DO E'BEGIN SET CONSTRA\\111NTS ALL DEFERRED; END'; INSERT INTO public.t_b VALUES (1); RETURN NULL; END \$f\$; CREATE CONSTRAINT TRIGGER tg_a AFTER INSERT ON public.t_a DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.fn_tg_a();" \
+    'INSERT INTO public.t_a VALUES (1);'
   # r2: un trigger amanabil care REAMANA (SET CONSTRAINTS in functie) => refuz fail-closed
   caz "$cale" reamanare 10 'PORTI_REAMANARE' \
     "CREATE TABLE public.t_ream (id integer); CREATE FUNCTION public.fn_tg_ream() RETURNS trigger LANGUAGE plpgsql AS \$f\$ BEGIN SET CONSTRAINTS ALL DEFERRED; RETURN NULL; END \$f\$; CREATE CONSTRAINT TRIGGER tg_ream AFTER INSERT ON public.t_ream DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.fn_tg_ream();" \

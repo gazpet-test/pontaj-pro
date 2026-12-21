@@ -99,6 +99,17 @@ describe('runnerul — runda 21 (garda porților)', () => {
     expect(ina).toContain('AS SELECT DISTINCT b.amprenta FROM pg_temp.porti_ina_%s b;')
     expect(d).toContain("ON COMMIT DROP AS SELECT a.amprenta, f.functie, f.element FROM (SELECT %s AS amprenta) a LEFT JOIN LATERAL pg_temp.porti_eval_%s() f ON true;")
   })
+  it('r4: triggerele amânabile = listă albă exactă (fără analiză de text); amprentele = corpurile din 20261130k, calculate aici', () => {
+    const red = citeste('supabase/migrations/20261130k_redari_mail_f1_reguli.sql')
+    const corp = n => { const i = red.indexOf(`CREATE FUNCTION public.${n}(`), a = red.indexOf('AS $fn$', i) + 7; return red.slice(a, red.indexOf('$fn$', a)) }
+    expect(LIB).toContain(`PORTI_AMANATE_TRIGGERE="('public.red_raspunsuri', 'trg_red_raspunsuri_mail_sursa', 'public.fn_red_mail_raspuns_sursa_ceruta()')"`)
+    expect(LIB).toContain(`PORTI_AMANATE_FUNCTII="('public.fn_red_mail_raspuns_sursa_ceruta()', '${md5(corp('fn_red_mail_raspuns_sursa_ceruta'))}'), ('public.fn_red_mail_referinta_obiectii(text, uuid)', '${md5(corp('fn_red_mail_referinta_obiectii'))}')"`)
+    // triggerul din migrare e exact cel din listă (tabel, nume, funcție, amânat)
+    expect(red).toContain('CREATE CONSTRAINT TRIGGER trg_red_raspunsuri_mail_sursa AFTER INSERT ON public.red_raspunsuri DEFERRABLE INITIALLY DEFERRED\n  FOR EACH ROW WHEN (NEW.canal = \'email\') EXECUTE FUNCTION public.fn_red_mail_raspuns_sursa_ceruta();')
+    const d = LIB.slice(LIB.indexOf('porti_dupa_sql() {'))
+    expect(d).not.toMatch(/prosrc ~\*|lanname/)
+    expect(d).toContain('WHERE t.tgdeferrable AND NOT t.tgisinternal')
+  })
   it('evaluarea: prezența pe NUME (orice formă), porți doar STABLE, eroarea fără textul brut (L10)', () => {
     const c = corpLib()
     expect(c.indexOf("element := 'PORTI_GARDA:prezenta'; RETURN NEXT;")).toBeLessThan(c.indexOf('IF r.k <> 1 OR NOT r.forma THEN'))

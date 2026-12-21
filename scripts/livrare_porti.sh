@@ -28,9 +28,9 @@
 #             r2 (Jakarinos r1 P1): fotografia si amprenta istoricului se iau in ACEEASI instructiune (un singur snapshot), deci un
 #             scriitor care nu foloseste lock-ul runnerului si comite in timpul evaluarii nu poate fi vazut intr-una si nu in cealalta.
 #   dupa      4_porti_dupa.sql, imediat dupa copie (+ despartitorul), inaintea inregistrarii (3_inreg) si a pasilor L15 / garzii
-#             finale: cere fotografia (PORTI_FARA_INAINTE); refuza daca exista un trigger amanabil a carui functie POATE reamana
-#             evenimente (r3, conservator: „constraints” / „execute” oriunde in corp, sau alt limbaj decat plpgsql / sql =
-#             PORTI_REAMANARE); SET CONSTRAINTS ALL IMMEDIATE (r2, Jakarinos r1 P1: efectele triggerelor amanate intra in
+#             finale: cere fotografia (PORTI_FARA_INAINTE); refuza daca exista un trigger amanabil ne-intern care NU e exact unul
+#             din lista revizuita PORTI_AMANATE_* (r4: lista alba cu amprente, fara analiza de text = PORTI_REAMANARE);
+#             SET CONSTRAINTS ALL IMMEDIATE (r2, Jakarinos r1 P1: efectele triggerelor amanate intra in
 #             evaluare, pe ambele cai); reevalueaza portile + amprenta istoricului (aceeasi instructiune); cere aceeasi amprenta
 #             (PORTI_ISTORIC_SCHIMBAT: alta livrare INREGISTRATA a comis intre cele doua instructiuni) si compara:
 #               nou = element dupa (fara 'prezenta') absent inainte, plus 'functia portii a disparut' pentru o poarta prezenta
@@ -48,9 +48,9 @@
 #   amprenta istoricului; (2) o poarta slabita de migrare (functia rescrisa sa intoarca mai putin) nu e „inrosire” — o prinde
 #   amprenta globala L15 DOAR cand livrarea o foloseste (--amprenta-globala), altfel doar review-ul; (3) o poarta care da eroare deja
 #   inainte ramane „rosie deja”: o schimbare in ea se vede doar daca se schimba codul erorii (SQLSTATE); (4) exceptia e exacta la
-#   nivel de POARTA, nu de lipsa: orice lipsa noua a unei porti exceptate e acceptata (si scrisa in jurnal); (5) triggerele amanate
-#   care reamana evenimente INDIRECT (prin alte functii) si scrierile de dupa verificare (doar inregistrarea in istoric) nu sunt
-#   acoperite; (6) un artefact rau-intentionat poate altera tabelele temporare ale sesiunii (garda de PROTOCOL, ca L15 v2), nu
+#   nivel de POARTA, nu de lipsa: orice lipsa noua a unei porti exceptate e acceptata (si scrisa in jurnal); (5) siguranta triggerelor
+#   amanate revizuite tine de review-ul lor (lista PORTI_AMANATE_*, cu amprente); scrierile de dupa verificare (doar inregistrarea in
+#   istoric) nu sunt acoperite; (6) un artefact rau-intentionat poate altera tabelele temporare ale sesiunii (garda de PROTOCOL, ca L15 v2), nu
 #   autorizatie; (7) calea cu plafon cere pooler in mod sesiune (cel in mod tranzactie pierde obiectele temporare => PORTI_FARA_INAINTE);
 #   (8) cerinta STABLE nu e tranzitiva: o poarta STABLE care cheama un helper VOLATILE iese din snapshot-ul instructiunii — dependentele
 #   portilor raman de revizuit (azi: portile Izometrie / portal, revizuite in PR-urile lor).
@@ -59,6 +59,13 @@
 
 # Tiparul numelor de porti (SQL ~ si bash =~, aceeasi expresie ERE; o singura definitie, L19).
 PORTI_RE='^fn_[a-z0-9]+_porti(_[a-z0-9]+)?_lipsa(_[a-z0-9]+)?$'
+
+# r4: triggerele AMANABILE ne-interne revizuite (singurele acceptate la livrare; restul = PORTI_REAMANARE). Fiecare a fost citit: nu
+# scrie, nu reamana, nu cheama cod dinamic. Functiile lor (si helperii) fixate prin md5(prosrc fara CR) din migrarea care le-a creat.
+#   Redari 20261130k: trg_red_raspunsuri_mail_sursa -> fn_red_mail_raspuns_sursa_ceruta() (doar citeste si ridica 42501) ->
+#   fn_red_mail_referinta_obiectii(text, uuid) (SQL IMMUTABLE, un CASE). Un trigger amanabil NOU = review + rand nou aici (PR).
+PORTI_AMANATE_TRIGGERE="('public.red_raspunsuri', 'trg_red_raspunsuri_mail_sursa', 'public.fn_red_mail_raspuns_sursa_ceruta()')"
+PORTI_AMANATE_FUNCTII="('public.fn_red_mail_raspuns_sursa_ceruta()', 'd8790cb76a0fb0fe5090b9550343ab24'), ('public.fn_red_mail_referinta_obiectii(text, uuid)', 'cc0c1aa04696226fa023bccc7a4fdbd4')"
 
 # porti_tag — 16 hex aleatori (ca reg_ / lm_ / ag_ din runner)
 porti_tag() { od -An -N8 -tx1 /dev/urandom | tr -d ' \n'; }
@@ -167,13 +174,17 @@ porti_dupa_sql() {
   # r2 (Jakarinos r1 P1): efectele triggerelor AMANATE (si preexistente) intra in evaluare: SET CONSTRAINTS ALL IMMEDIATE inainte de ea
   # (dupa copie nu mai ruleaza cod al migrarii, deci rezultatul = cel de la COMMIT). Un trigger amanabil care REAMANA evenimente
   # (functia lui contine SET CONSTRAINTS) ar putea lasa efecte dupa evaluare => refuz fail-closed (indirectarile: limita declarata).
-  # r3 (Jakarinos r2 P1): detectorul e CONSERVATOR, nu un parser: „constraints” ORIUNDE in corp (si in comentarii: SET /* x */
-  # CONSTRAINTS), orice SQL dinamic („execute”) sau alt limbaj decat plpgsql / sql = refuz. Cuvantul-cheie CONSTRAINTS nu se poate
-  # scrie altfel in SQL static (citat = identificator, nu cuvant-cheie). Ramane limita: un helper apelat din trigger (indirectare).
-  printf "  IF EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid JOIN pg_catalog.pg_language g ON g.oid = p.prolang\n"
+  # r4 (Jakarinos r2-r3 P1): NU se analizeaza textul (comentarii, E'\\ooo', DO, EXECUTE il ocolesc). LISTA ALBA EXACTA: orice trigger
+  # amanabil ne-intern care nu e EXACT unul revizuit (schema.tabel + nume + functie) cu TOATE functiile lui revizuite la amprenta
+  # md5(prosrc fara CR) = refuz. Triggerele interne amanabile (FK / UNIQUE amanabile) au functii C ale PostgreSQL, care nu reamana.
+  printf "  IF EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace\n"
   printf "              WHERE t.tgdeferrable AND NOT t.tgisinternal\n"
-  printf "                AND (g.lanname NOT IN ('plpgsql', 'sql') OR p.prosrc ~* 'constraints' OR p.prosrc ~* 'execute')) THEN\n"
-  printf "    RAISE EXCEPTION 'PORTI_REAMANARE: exista un trigger amanabil a carui functie poate reamana evenimente (contine constraints / execute sau nu e plpgsql / sql) - efectele lui ar putea urma dupa verificarea portilor - refuz, nimic comis'; END IF;\n"
+  printf "                AND NOT EXISTS (SELECT 1 FROM (VALUES %s) AS w(tabel, tg, fn)\n" "$PORTI_AMANATE_TRIGGERE"
+  printf "                                 WHERE w.tabel = n.nspname || '.' || c.relname AND w.tg = t.tgname AND to_regprocedure(w.fn) = t.tgfoid)) \n"
+  printf "     OR EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t WHERE t.tgdeferrable AND NOT t.tgisinternal)\n"
+  printf "        AND EXISTS (SELECT 1 FROM (VALUES %s) AS f(sig, amp)\n" "$PORTI_AMANATE_FUNCTII"
+  printf "                     WHERE (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure(f.sig)) IS DISTINCT FROM f.amp) THEN\n"
+  printf "    RAISE EXCEPTION 'PORTI_REAMANARE: exista un trigger amanabil nerevizuit (sau o functie a lui schimbata) - efectele lui ar putea urma dupa verificarea portilor - refuz, nimic comis (lista revizuita: PORTI_AMANATE_* in scripts/livrare_porti.sh)'; END IF;\n"
   printf '  SET CONSTRAINTS ALL IMMEDIATE;\n'
   printf 'END $porti_cere_%s$;\n' "$T"
   # aceeasi instructiune: evaluarea de dupa + amprenta istoricului (acelasi snapshot, ca la fotografie)
