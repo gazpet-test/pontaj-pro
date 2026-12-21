@@ -157,7 +157,12 @@ def proxy_pentru(gazda):
     try:
         if not urllib.request.getproxies_environment() and not _registru_proxy_citibil():
             return '(setari proxy necitibile: registru)'
-        p = urllib.request.getproxies().get('https')
+        # ca ProxyHandler (Python 3.13): tipul se compara cu litere mici, iar la chei duplicate castiga ULTIMA
+        # (setattr '<tip>_open' in ordinea dict-ului) - registrul poate da 'HTTPS=…' (Jakarinos r3 P2)
+        p = None
+        for tip, url in urllib.request.getproxies().items():
+            if str(tip).lower() == 'https':
+                p = url
         if not p or urllib.request.proxy_bypass(gazda):
             return None
         u = urllib.parse.urlsplit(p if '://' in p else 'http://' + p)

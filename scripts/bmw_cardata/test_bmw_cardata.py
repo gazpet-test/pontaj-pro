@@ -1032,6 +1032,30 @@ class TestTls(unittest.TestCase):
             with mock.patch.object(urllib.request, 'getproxies', side_effect=OSError('registru')):
                 self.assertIn('necitibile', T.proxy_pentru('api-cardata.bmwgroup.com'))
 
+    def test_proxy_ca_proxyhandler_majuscule_si_duplicate(self):
+        """Jakarinos r3 P2: registrul da 'HTTPS=proxy.local:8080' -> cheia 'HTTPS'; urllib.ProxyHandler o foloseste.
+        Oracolul independent: proxy-ul pe care ProxyHandler-ul REAL l-a legat pe https_open."""
+        cazuri = [{'HTTPS': 'http://proxy.local:8080'},
+                  {'https': 'http://a.local:1', 'HTTPS': 'http://b.local:2'},
+                  {'HTTPS': 'http://b.local:2', 'https': 'http://a.local:1'},
+                  {'Https': 'proxy.local:3128', 'http': 'http://x.local:9'}]
+        for proxies in cazuri:
+            with self.subTest(proxies=proxies):
+                h = urllib.request.ProxyHandler(proxies)
+                legat = h.https_open.__defaults__[0]
+                u = urllib.parse.urlsplit(legat if '://' in legat else 'http://' + legat)
+                with mock.patch.object(T, '_registru_proxy_citibil', return_value=True), \
+                        mock.patch.object(urllib.request, 'getproxies_environment', return_value={}), \
+                        mock.patch.object(urllib.request, 'getproxies', return_value=proxies), \
+                        mock.patch.object(urllib.request, 'proxy_bypass', return_value=False):
+                    self.assertEqual(T.proxy_pentru('api-cardata.bmwgroup.com'), f'{u.hostname}:{u.port}')
+        # si fara https in nicio forma: ProxyHandler nu are https_open propriu -> direct
+        self.assertFalse(hasattr(urllib.request.ProxyHandler({'http': 'http://x.local:9'}), 'https_open'))
+        with mock.patch.object(T, '_registru_proxy_citibil', return_value=True), \
+                mock.patch.object(urllib.request, 'getproxies_environment', return_value={}), \
+                mock.patch.object(urllib.request, 'getproxies', return_value={'HTTP': 'http://x.local:9'}):
+            self.assertIsNone(T.proxy_pentru('api-cardata.bmwgroup.com'))
+
     @unittest.skipUnless(os.name == 'nt', 'registrul Windows')
     def test_registru_proxy_inaccesibil_nu_e_direct(self):
         """Jakarinos r2 P2: winreg.OpenKey -> PermissionError: urllib.getproxies() da {} (eroare inghitita), dar
