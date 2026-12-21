@@ -75,6 +75,8 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
 BEGIN
   IF NEW.mod = 'consolidare' THEN
     PERFORM public.fn_concediu_consolidare(NEW.emp, NULL);
+  ELSIF NEW.mod = 'pontaj' THEN
+    INSERT INTO public.pontaj_records (employee_id, date, norma) VALUES (NEW.emp, NEW.zi, 'CO');
   ELSE
     INSERT INTO public.hr_cereri_concediu (employee_id, an, data_start, data_sfarsit, nr_zile_lucratoare, status, sursa, observatii)
     VALUES (NEW.emp, extract(year FROM NEW.zi)::integer, NEW.zi, NEW.zi, 1, 'depusa', 'reconciliere', 'din alt trigger');
@@ -82,8 +84,19 @@ BEGIN
   RETURN NEW;
 END $f$;
 CREATE TRIGGER trg_altul AFTER INSERT ON teste_fix.declansator FOR EACH ROW EXECUTE FUNCTION teste_fix.trg_altul();
-REVOKE ALL ON FUNCTION teste_fix.scrie_pontaj(integer, date, text), teste_fix.rpc_cerere(integer, date), teste_fix.trg_altul() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION teste_fix.scrie_pontaj(integer, date, text), teste_fix.rpc_cerere(integer, date) TO authenticated, service_role;`
+-- un "RPC" LANGUAGE sql care scrie pontajul (cadru SQL, nu PL)
+CREATE FUNCTION teste_fix.scrie_pontaj_sql(p_emp integer, p_zi date) RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+  INSERT INTO public.pontaj_records (employee_id, date, norma) VALUES (p_emp, p_zi, 'CO');
+$f$;
+REVOKE ALL ON FUNCTION teste_fix.scrie_pontaj(integer, date, text), teste_fix.rpc_cerere(integer, date), teste_fix.trg_altul(), teste_fix.scrie_pontaj_sql(integer, date) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION teste_fix.scrie_pontaj(integer, date, text), teste_fix.rpc_cerere(integer, date), teste_fix.scrie_pontaj_sql(integer, date) TO authenticated, service_role;`
+// cai INDIRECTE de scriere in pontaj (puse DUPA aplicare, review r1 P1): o actiune FK ON DELETE SET NULL si o vedere actualizabila
+const CAI_FK = `CREATE TABLE teste_fix.parinte (id integer PRIMARY KEY); INSERT INTO teste_fix.parinte VALUES (1);
+  GRANT SELECT, DELETE ON teste_fix.parinte TO authenticated;
+  ALTER TABLE public.pontaj_records ADD COLUMN parinte_id integer REFERENCES teste_fix.parinte (id) ON DELETE SET NULL;`
+const CAI_VEDERE = `CREATE VIEW public.zz_pontaj_vedere AS SELECT id, employee_id, date, norma FROM public.pontaj_records;
+  GRANT SELECT, INSERT, UPDATE ON public.zz_pontaj_vedere TO authenticated;`
 
 async function baza(varianta = '', { faraA = false } = {}) {
   const db = await bazaPoze(DATE_IDENTITATI, DATE_PROBE)
@@ -241,6 +254,25 @@ async function verificaDupa(db, { extra = false } = {}) {
   r = await ca(db, P.E1, pontaj(601, '2030-03-19', 'N'))
   r = await ca(db, P.E1, `UPDATE public.pontaj_records SET norma = 'CO' WHERE employee_id = 601 AND date = '2030-03-19'`)
   c(r.ok && (await cereri(db, 601)).some(x => x.startsWith('03-19..03-19:depusa')), `B11 UPDATE N -> CO de manager: cererea se genereaza (${r.ok} ${r.msg || ''})`)
+  // B14. ALT trigger care scrie pontajul (cadru PL dupa trigger-ul de pontaj): pontaj salvat, fara cerere
+  r = await ca(db, P.E1, `INSERT INTO teste_fix.declansator (emp, zi, mod) VALUES (601, '2030-03-20', 'pontaj')`)
+  c(r.ok && await rand(db, 601, '2030-03-20') === 'CO' && !(await cereri(db, 601)).some(x => x.startsWith('03-20')) && refuzNotat(r),
+    `B14 alt trigger scrie pontajul: fara cerere (${r.ok} ${r.msg || ''})`)
+  // B15. RPC LANGUAGE sql care scrie pontajul (cadru SQL): pontaj salvat, fara cerere
+  r = await ca(db, P.E1, `SELECT teste_fix.scrie_pontaj_sql(601, '2030-03-21')`)
+  c(r.ok && await rand(db, 601, '2030-03-21') === 'CO' && !(await cereri(db, 601)).some(x => x.startsWith('03-21')) && refuzNotat(r),
+    `B15 RPC sql scrie pontajul: fara cerere (${r.ok} ${r.msg || ''})`)
+  // B16. upsert-ul ecranului (INSERT ... ON CONFLICT DO UPDATE) N -> CO: cererea se genereaza (si zilele ramase ale fisei se recupereaza)
+  r = await ca(db, P.E1, pontaj(601, '2030-03-26', 'N'))
+  r = await ca(db, P.E1, `INSERT INTO public.pontaj_records (employee_id, date, norma) VALUES (601, '2030-03-26', 'CO')
+    ON CONFLICT (employee_id, date) DO UPDATE SET norma = EXCLUDED.norma`)
+  c(r.ok && await rand(db, 601, '2030-03-26') === 'CO' && (await cereri(db, 601)).some(x => x.startsWith('03-26..03-26:depusa')),
+    `B16 upsert N -> CO: cererea se genereaza (${r.ok} ${r.msg || ''} ${await cereri(db, 601)})`)
+  // B17. lot mixt cu propria fisa: refuzul pe fisa proprie anuleaza tot pasul (A) -> pontajele salvate, nicio cerere in acest lot
+  r = await ca(db, P.E1, `INSERT INTO public.pontaj_records (employee_id, date, norma) VALUES (501, '2030-03-27', 'CO'), (600, '2030-03-27', 'CO')`)
+  c(r.ok && await rand(db, 501, '2030-03-27') === 'CO' && await rand(db, 600, '2030-03-27') === 'CO'
+    && !(await cereri(db, 600)).some(x => x.startsWith('03-27')) && (await cereri(db, 501)).length === 0 && refuzNotat(r),
+    `B17 lot mixt cu propria fisa: pontaje salvate, nicio cerere in lot (${r.ok} ${r.msg || ''} ${await cereri(db, 600)})`)
   // B12. consolidarea fara JWT (cron) recupereaza zilele ramase fara cerere (600 / L2, 601 / L2, 601 / Ma2)
   await db.exec('RESET ROLE')
   await db.query(`SELECT set_config('request.jwt.claim.sub', '', false), set_config('request.jwt.claims', '', false)`)
@@ -259,6 +291,29 @@ async function verificaInainte(db) {
   const r = await ca(db, P.E1, pontaj(600, Z.L, 'CO'))
   if (!(r.ok && await rand(db, 600, Z.L) === 'CO' && (await cereri(db, 600)).length === 0 && refuzNotat(r))) ab.push(`inainte (doar A): manager cu drept -> pontaj salvat FARA cerere (${r.ok} ${r.msg || ''} ${await cereri(db, 600)})`)
   return ab
+}
+// cai indirecte puse dupa aplicarea textului dat: (1) o zi CO fara cerere legata de un parinte prin FK ON DELETE SET NULL, managerul cu
+// drept sterge parintele (actiunea FK actualizeaza pontajul); (2) managerul scrie prin vederea actualizabila; (3) scriere directa normala
+async function scenariuIndirect(text) {
+  const db = await baza()
+  try {
+    await aplica(db, text)
+    await db.exec('RESET ROLE')
+    await db.exec(CAI_FK + CAI_VEDERE)
+    await db.exec(`ALTER TABLE public.pontaj_records DISABLE TRIGGER trg_pontaj_co_autogen_ins;
+      INSERT INTO public.pontaj_records (employee_id, date, norma, parinte_id) VALUES (600, '${Z.L}', 'CO', 1);
+      ALTER TABLE public.pontaj_records ENABLE TRIGGER trg_pontaj_co_autogen_ins;`)
+    const r1 = await ca(db, P.E1, 'DELETE FROM teste_fix.parinte WHERE id = 1')
+    const fk = `${r1.ok ? 'salvat' : 'cazut ' + r1.cod}:${(await cereri(db, 600)).join(',') || '-'}`
+    const r2 = await ca(db, P.E1, `INSERT INTO public.zz_pontaj_vedere (employee_id, date, norma) VALUES (601, '${Z.L}', 'CO')`)
+    const ve = `${r2.ok ? 'salvat' : 'cazut ' + r2.cod}:${(await cereri(db, 601)).join(',') || '-'}`
+    await db.exec('RESET ROLE')
+    await db.exec(`INSERT INTO public.employees (id, name, active) VALUES (602, 'M2', true)`)
+    const r4 = await ca(db, P.E1, pontaj(602, Z.Mi, 'CO'))
+    const di = `${r4.ok ? 'salvat' : 'cazut ' + r4.cod}:${(await cereri(db, 602)).join(',') || '-'}`
+    const g = /co cai indirecte:public\.pontaj_records/.test(await val(db, `SELECT coalesce(array_to_string(public.fn_portal_porti_lipsa_co(), ' ; '), '')`)) ? 'da' : 'nu'
+    return `fk=${fk}|vedere=${ve}|direct=${di}|poarta=${g}`
+  } catch (e) { return 'eroare: ' + e.message.slice(0, 160) } finally { await db.close() }
 }
 const POL_EXTRA = `CREATE POLICY zz_extra_v1 ON public.pontaj_records FOR INSERT TO authenticated WITH CHECK (auth.uid() = '${P.V1}'::uuid);`
 
@@ -306,6 +361,12 @@ DECLARE r record; BEGIN FOR r IN SELECT DISTINCT employee_id FROM new_rows LOOP 
     ['poarta pozelor schimbata', "CREATE OR REPLACE FUNCTION public.fn_portal_porti_lipsa_poze() RETURNS text[] LANGUAGE plpgsql STABLE SET search_path = public, pg_temp AS $x$BEGIN RETURN NULL; END$x$", /poarta pozelor nu e cea revizuita/],
     ['coloana lipsa pe cereri', 'ALTER TABLE public.hr_cereri_concediu DROP COLUMN scan_path', /coloanele hr_cereri_concediu/],
     ['poarta pozelor lipsa (20270307c neaplicata)', 'DROP FUNCTION public.fn_portal_porti_lipsa_poze()', /lipsesc obiectele de baza/],
+    // review r1 P1: caile indirecte de scriere in pontaj
+    ['FK ON DELETE SET NULL pe pontaj', CAI_FK, /poate fi scris indirect/],
+    ['FK ON UPDATE CASCADE pe pontaj', 'CREATE TABLE teste_fix.p2 (id integer PRIMARY KEY); ALTER TABLE public.pontaj_records ADD COLUMN p2_id integer REFERENCES teste_fix.p2 (id) ON UPDATE CASCADE', /poate fi scris indirect/],
+    ['vedere actualizabila peste pontaj', CAI_VEDERE, /poate fi scris indirect/],
+    ['regula pe pontaj', 'CREATE RULE zz_regula AS ON UPDATE TO public.pontaj_records DO ALSO NOTIFY zz_canal', /poate fi scris indirect/],
+    ['tabel mostenitor din pontaj', 'CREATE TABLE teste_fix.copil () INHERITS (public.pontaj_records)', /poate fi scris indirect/],
   ]
   for (const [et, prep, re] of ABATERI) {
     const e = await eroare(aplica(db, MIG, { prep }))
@@ -363,6 +424,22 @@ if (ruleaza('t1')) {
     await db.close()
   }
   {
+    // propria fisa recunoscuta DOAR prin conturi_teren (profilul ERP al autorului e legat de alta fisa): fara cerere
+    const db = await baza(`INSERT INTO public.employees (id, name, active) VALUES (602, 'M2', true);
+      UPDATE public.profiles SET can_access_pontaj_brut = true WHERE id = '${P.R1}';
+      INSERT INTO public.conturi_teren (auth_user_id, employee_id, stare) VALUES ('${P.R1}', 602, 'revocat');`)
+    await aplica(db)
+    const r = await ca(db, P.R1, pontaj(602, '2030-04-03', 'CO'))
+    ok(r.ok && await rand(db, 602, '2030-04-03') === 'CO' && (await cereri(db, 602)).length === 0 && refuzNotat(r),
+      `propria fisa doar prin conturi_teren: pontaj salvat fara cerere (${r.ok} ${r.msg || ''} ${await cereri(db, 602)})`)
+    await db.close()
+  }
+  {
+    // review r1 P1: cai INDIRECTE de scriere in pontaj aparute DUPA aplicare -> ramura refuza (si poarta le raporteaza)
+    const s = await scenariuIndirect(MIG)
+    ok(s === 'fk=salvat:-|vedere=salvat:-|direct=salvat:-|poarta=da', `cai indirecte dupa aplicare (FK SET NULL, vedere actualizabila): nicio cerere, poarta le vede (${s})`)
+  }
+  {
     const db = await baza(POL_EXTRA)
     await aplica(db)
     const ab = await verificaDupa(db, { extra: true })
@@ -418,6 +495,9 @@ if (ruleaza('t3')) {
     ['ACL schimbat', 'GRANT EXECUTE ON FUNCTION public.fn_hr_cereri_stare() TO authenticated', /ACL-ul \/ trigger-ul/],
     ['trigger-ul de stare dezactivat', 'ALTER TABLE public.hr_cereri_concediu DISABLE TRIGGER trg_hr_cereri_stare', /ACL-ul \/ trigger-ul/],
     ['poarta co cu EXECUTE pentru authenticated', 'GRANT EXECUTE ON FUNCTION public.fn_portal_porti_lipsa_co() TO authenticated', /poarta co nu e cea pusa/],
+    // review r1 P2: corpul portii inlocuit, cu acelasi rezultat pe starea curenta
+    ['corpul portii co inlocuit (acelasi rezultat)', `CREATE OR REPLACE FUNCTION public.fn_portal_porti_lipsa_co() RETURNS text[] LANGUAGE plpgsql STABLE SET search_path = public, pg_temp AS $x$BEGIN RETURN public.fn_portal_porti_lipsa_poze(); END$x$;
+      REVOKE ALL ON FUNCTION public.fn_portal_porti_lipsa_co() FROM PUBLIC, anon, authenticated, service_role, teren;`, /poarta co nu e cea pusa/],
   ]
   for (const [et, prep, re] of DRIFT) {
     const e = await eroare(revino(db, REV, { prep }))
@@ -481,7 +561,7 @@ if (ruleaza('t4')) {
   }
   const SIGUR = 'salvat|pontaj=CO|cereri=-'
   const MUT_V = [
-    ['fara garda ghilimelelor (consolidare cu ghilimele duble intr-un comentariu)', "AND strpos(p.prosrc, '\"') = 0) <> 2 THEN\n        RAISE", "AND true) <> 2 THEN\n        RAISE",
+    ['fara garda ghilimelelor (consolidare cu ghilimele duble intr-un comentariu)', "AND strpos(p.prosrc, '\"') = 0) <> 2\n         OR (EXISTS", "AND true) <> 2\n         OR (EXISTS",
       consolidareCu("'DECLARE'", "'-- \"comentariu\"' || chr(10) || 'DECLARE'")],
     ['fara conditia sursei (consolidare care insereaza sursa erp)', "IF (NEW.sursa = 'reconciliere' AND v_rol", 'IF (true AND v_rol',
       consolidareCu("'''depusa'', ''reconciliere'', v_msg);'", "'''depusa'', ''erp'', v_msg);'")],
@@ -489,6 +569,13 @@ if (ruleaza('t4')) {
       `CREATE FUNCTION teste_fix.aa_semneaza() RETURNS trigger LANGUAGE plpgsql AS $f$BEGIN NEW.semnat_mp_la := now(); RETURN NEW; END$f$;
        CREATE TRIGGER aa_semneaza BEFORE INSERT ON public.hr_cereri_concediu FOR EACH ROW EXECUTE FUNCTION teste_fix.aa_semneaza();`],
   ]
+  // review r1 P1: fara verificarea cailor indirecte in ramura -> actiunea FK / vederea produc cereri
+  {
+    const SIGUR_I = 'fk=salvat:-|vedere=salvat:-|direct=salvat:-|poarta=da'
+    const mut = faraPost(inloc(MIG, "<> 2\n         OR (EXISTS (SELECT 1 FROM pg_constraint k", "<> 2\n         OR false AND (EXISTS (SELECT 1 FROM pg_constraint k"))
+    const [real, m] = [await scenariuIndirect(MIG), await scenariuIndirect(mut)]
+    ok(real === SIGUR_I && m !== SIGUR_I, `mutantul „fara verificarea cailor indirecte” e prins (martor: ${real}; mutant: ${m})`)
+  }
   for (const [nume, din, in_, dupa] of MUT_V) {
     const rez = []
     for (const text of [MIG, faraPost(inloc(MIG, din, in_))]) {

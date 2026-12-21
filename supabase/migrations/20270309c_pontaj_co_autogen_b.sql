@@ -21,6 +21,10 @@
 --           lui si capatul ancorat impune ca ultimul cadru sa fie chiar trigger-ul, iar cel dinaintea lui consolidarea). Clientul nu poate
 --           scrie stiva: o instructiune PostgREST nu apare in ea, iar o functie noua cu aceste nume nu se poate crea (exista deja).
 --           (O cerere scrisa direct din client, dintr-un RPC, dintr-un alt trigger sau dintr-o consolidare chemata altfel = alta stiva = refuz.)
+--           Ultimul cadru = instructiunea clientului DOAR daca pontaj_records nu poate fi scris indirect de o instructiune care nu lasa cadru
+--           PL in stiva: ramura (si preflight-ul, si poarta, cu aceeasi expresie) cere sa NU existe nicio actiune FK care actualizeaza
+--           randuri de pontaj (ON DELETE SET NULL / SET DEFAULT, ON UPDATE CASCADE / SET NULL / SET DEFAULT), nicio regula, nicio
+--           mostenire / partitie si nicio vedere actualizabila peste pontaj_records (review r1 P1);
 --       (4) autorul (auth.uid()) are dreptul de scriere pe pontaj: ACELASI predicat ca politicile pontaj_insert_authorized /
 --           pontaj_update_authorized (owner SAU profiles.can_access_pontaj_brut; pe productie nu exista o restrangere pe santier / pe angajat
 --           in BD si nici o functie a predicatului: e scris inline in politici). Preflight-ul fixeaza textul exact al celor doua politici;
@@ -129,6 +133,18 @@ BEGIN
   IF (SELECT count(*) FROM pg_proc p WHERE p.oid IN (v_t, v_c) AND p.prosecdef AND pg_get_userbyid(p.proowner) = 'postgres' AND strpos(p.prosrc, '"') = 0) <> 2 THEN
     RAISE EXCEPTION '20270309c: fn_concediu_consolidare / trg_pontaj_co_autogen nu sunt DEFINER ale lui postgres sau contin ghilimele duble - nimic schimbat';
   END IF;
+  -- nicio cale INDIRECTA de scriere in pontaj_records (actiune FK care actualizeaza pontajul, regula, mostenire, vedere actualizabila):
+  -- aceeasi expresie ca in ramura noua si in poarta
+  IF (EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = to_regclass('public.pontaj_records') AND k.contype = 'f'
+              AND (k.confdeltype IN ('n', 'd') OR k.confupdtype IN ('c', 'n', 'd')))
+           OR EXISTS (SELECT 1 FROM pg_rewrite w WHERE w.ev_class = to_regclass('public.pontaj_records') AND w.rulename <> '_RETURN')
+           OR EXISTS (SELECT 1 FROM pg_inherits i WHERE to_regclass('public.pontaj_records') IN (i.inhrelid, i.inhparent))
+           OR EXISTS (SELECT 1 FROM pg_depend d JOIN pg_rewrite w ON w.oid = d.objid JOIN pg_class v ON v.oid = w.ev_class
+                       WHERE d.classid = 'pg_rewrite'::regclass AND d.refclassid = 'pg_class'::regclass
+                         AND d.refobjid = to_regclass('public.pontaj_records') AND v.relkind = 'v'
+                         AND (pg_relation_is_updatable(v.oid, false) & 12) <> 0)) IS NOT FALSE THEN
+    RAISE EXCEPTION '20270309c: pontaj_records poate fi scris indirect (FK cu actiune de actualizare / regula / mostenire / vedere actualizabila) - nimic schimbat';
+  END IF;
   -- politicile de scriere de pe pontaj_records = predicatul copiat in ramura noua; RLS activ
   IF (SELECT string_agg(concat_ws(':', p.polname, p.polcmd, p.polpermissive, p.polroles::regrole[]::text,
              regexp_replace(coalesce(pg_get_expr(p.polqual, p.polrelid), '-'), '\s+', ' ', 'g'),
@@ -210,9 +226,19 @@ BEGIN
       END IF;
       -- (3) lantul: consolidarea si trigger-ul de pontaj fara ghilimele duble (textul instructiunilor lor din stiva se inchide exact la
       -- ghilimeaua lui, nu poate imita un cadru), apoi stiva EXACTA, ancorata la ambele capete: aceasta functie <- INSERT-ul consolidarii <-
-      -- consolidarea <- PERFORM-ul trigger-ului <- trigger-ul de pontaj pornit direct de instructiunea clientului (ultimul cadru)
+      -- consolidarea <- PERFORM-ul trigger-ului <- trigger-ul de pontaj pornit direct de instructiunea clientului (ultimul cadru).
+      -- Ultimul cadru dovedeste instructiunea clientului doar daca pontaj_records nu poate fi scris INDIRECT de o instructiune fara cadru
+      -- PL in stiva: actiune FK care actualizeaza randuri de pontaj, regula, mostenire / partitie, vedere actualizabila -> niciuna (r1 P1).
       IF (SELECT count(*) FROM pg_proc p WHERE p.oid IN (to_regprocedure('public.fn_concediu_consolidare(integer,date)'),
-            to_regprocedure('public.trg_pontaj_co_autogen()')) AND strpos(p.prosrc, '"') = 0) <> 2 THEN
+            to_regprocedure('public.trg_pontaj_co_autogen()')) AND strpos(p.prosrc, '"') = 0) <> 2
+         OR (EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = to_regclass('public.pontaj_records') AND k.contype = 'f'
+              AND (k.confdeltype IN ('n', 'd') OR k.confupdtype IN ('c', 'n', 'd')))
+           OR EXISTS (SELECT 1 FROM pg_rewrite w WHERE w.ev_class = to_regclass('public.pontaj_records') AND w.rulename <> '_RETURN')
+           OR EXISTS (SELECT 1 FROM pg_inherits i WHERE to_regclass('public.pontaj_records') IN (i.inhrelid, i.inhparent))
+           OR EXISTS (SELECT 1 FROM pg_depend d JOIN pg_rewrite w ON w.oid = d.objid JOIN pg_class v ON v.oid = w.ev_class
+                       WHERE d.classid = 'pg_rewrite'::regclass AND d.refclassid = 'pg_class'::regclass
+                         AND d.refobjid = to_regclass('public.pontaj_records') AND v.relkind = 'v'
+                         AND (pg_relation_is_updatable(v.oid, false) & 12) <> 0)) IS NOT FALSE THEN
         RAISE EXCEPTION 'CONCEDIU_CREARE_REFUZATA' USING ERRCODE = '42501';
       END IF;
       GET DIAGNOSTICS v_lant = PG_CONTEXT;
@@ -361,7 +387,7 @@ DECLARE
   v text[]; v_acl text[]; v_amp text; v_t oid := to_regprocedure('public.trg_pontaj_co_autogen()');
   v_c oid := to_regprocedure('public.fn_concediu_consolidare(integer,date)');
   -- C_AMPRENTE_CO inceput
-  c_stare CONSTANT text := '6dd205298c7495453461b810fbc50db9';
+  c_stare CONSTANT text := '0ee8bd51479eec749e0f9a8c826ecdeb';
   c_poarta_poze CONSTANT text := 'd8a6e0d3c4b965268a87e934bb503d90';
   c_pol_scriere CONSTANT text := 'pontaj_insert_authorized:a:t:{authenticated}:-:(EXISTS ( SELECT 1 FROM profiles WHERE ((profiles.id = auth.uid()) AND ((profiles.is_owner = true) OR (profiles.can_access_pontaj_brut = true))))),pontaj_update_authorized:w:t:{authenticated}:(EXISTS ( SELECT 1 FROM profiles WHERE ((profiles.id = auth.uid()) AND ((profiles.is_owner = true) OR (profiles.can_access_pontaj_brut = true))))):(EXISTS ( SELECT 1 FROM profiles WHERE ((profiles.id = auth.uid()) AND ((profiles.is_owner = true) OR (profiles.can_access_pontaj_brut = true)))))';
   -- C_AMPRENTE_CO sfarsit
@@ -393,6 +419,16 @@ BEGIN
      OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = v_t AND left(p.prosrc, 22) = chr(10) || '-- 20270309b inceput:') THEN
     v := array_append(v, 'co lant:public.trg_pontaj_co_autogen() / public.fn_concediu_consolidare(integer,date)');
   END IF;
+  IF (EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = to_regclass('public.pontaj_records') AND k.contype = 'f'
+              AND (k.confdeltype IN ('n', 'd') OR k.confupdtype IN ('c', 'n', 'd')))
+           OR EXISTS (SELECT 1 FROM pg_rewrite w WHERE w.ev_class = to_regclass('public.pontaj_records') AND w.rulename <> '_RETURN')
+           OR EXISTS (SELECT 1 FROM pg_inherits i WHERE to_regclass('public.pontaj_records') IN (i.inhrelid, i.inhparent))
+           OR EXISTS (SELECT 1 FROM pg_depend d JOIN pg_rewrite w ON w.oid = d.objid JOIN pg_class v ON v.oid = w.ev_class
+                       WHERE d.classid = 'pg_rewrite'::regclass AND d.refclassid = 'pg_class'::regclass
+                         AND d.refobjid = to_regclass('public.pontaj_records') AND v.relkind = 'v'
+                         AND (pg_relation_is_updatable(v.oid, false) & 12) <> 0)) IS NOT FALSE THEN
+    v := array_append(v, 'co cai indirecte:public.pontaj_records');
+  END IF;
   SELECT array_agg(q.x ORDER BY q.x COLLATE "C") INTO v_acl FROM (
     SELECT (CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END) || '|' || pg_get_userbyid(a.grantor)
            || '|' || a.privilege_type || '|' || a.is_grantable::text AS x
@@ -412,7 +448,7 @@ REVOKE ALL ON FUNCTION public.fn_portal_porti_lipsa_co() FROM PUBLIC, anon, auth
 -- --- 4. Postconditii ----------------------------------------------------------------------------------------------------------
 DO $post$
 DECLARE v_oid oid := to_regprocedure('public.fn_hr_cereri_stare()'); v_dupa text[];
-  c_stare CONSTANT text := '6dd205298c7495453461b810fbc50db9';
+  c_stare CONSTANT text := '0ee8bd51479eec749e0f9a8c826ecdeb';
 BEGIN
   IF (SELECT md5(replace(p.prosrc, chr(13), '') || '|' || p.prosecdef::text || '|' || pg_get_userbyid(p.proowner) || '|'
                  || coalesce(p.proconfig::text, '') || '|' || p.provolatile::text) FROM pg_proc p WHERE p.oid = v_oid) IS DISTINCT FROM c_stare THEN

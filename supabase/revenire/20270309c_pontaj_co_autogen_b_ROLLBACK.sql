@@ -3,7 +3,7 @@
 --   ACL) si sterge poarta fn_portal_porti_lipsa_co(). Dupa revenire ramane varianta A (20270309b): managerul fara HR salveaza pontajul cu CO,
 --   cererea nu se genereaza.
 -- Refuza (nimic schimbat) daca: migrarea nu e aplicata; fn_hr_cereri_stare nu mai are amprenta pusa de 20270309c; atributele / trigger-ul ei
---   s-au schimbat; poarta co nu e cea pusa de migrare (INVOKER, EXECUTE doar postgres).
+--   s-au schimbat; poarta co nu e cea pusa de migrare (corpul exact, INVOKER, EXECUTE doar postgres).
 -- NU sterge cererile generate intre timp din pontajul managerilor: sunt cereri 'depusa' obisnuite, le trateaza HR.
 -- Ordinea lock-urilor: ca migrarea (pontaj_records, apoi hr_cereri_concediu, SHARE UPDATE EXCLUSIVE).
 -- IZO_PORTI: nu atinge niciun obiect amprentat de portile Izometrie.
@@ -35,7 +35,7 @@ LOCK TABLE public.hr_cereri_concediu IN SHARE UPDATE EXCLUSIVE MODE;
 DO $pre$
 DECLARE
   v_oid oid := to_regprocedure('public.fn_hr_cereri_stare()');
-  c_stare CONSTANT text := '6dd205298c7495453461b810fbc50db9';
+  c_stare CONSTANT text := '0ee8bd51479eec749e0f9a8c826ecdeb';
 BEGIN
   IF (SELECT md5(replace(p.prosrc, chr(13), '') || '|' || p.prosecdef::text || '|' || pg_get_userbyid(p.proowner) || '|'
                  || coalesce(p.proconfig::text, '') || '|' || p.provolatile::text) FROM pg_proc p WHERE p.oid = v_oid) IS DISTINCT FROM c_stare THEN
@@ -56,7 +56,8 @@ BEGIN
           FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
          WHERE p.oid = to_regprocedure('public.fn_portal_porti_lipsa_co()')) q) IS DISTINCT FROM ARRAY['postgres|postgres|EXECUTE|false']::text[]
      OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_portal_porti_lipsa_co()') AND NOT p.prosecdef
-                      AND pg_get_userbyid(p.proowner) = 'postgres' AND p.proconfig = ARRAY['search_path=public, pg_temp']) THEN
+                      AND pg_get_userbyid(p.proowner) = 'postgres' AND p.proconfig = ARRAY['search_path=public, pg_temp']
+                      AND md5(replace(p.prosrc, chr(13), '')) = '01c83f83ba99b926f388a11803601239') THEN
     RAISE EXCEPTION '20270309c revenire: poarta co nu e cea pusa de migrare - nimic schimbat';
   END IF;
   PERFORM set_config('gazpet.co_b_rev_porti', coalesce(array_to_string(public.fn_portal_porti_lipsa_co(), chr(30)), 'NULL'), true);
