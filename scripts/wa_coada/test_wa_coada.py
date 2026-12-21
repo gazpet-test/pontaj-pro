@@ -37,33 +37,43 @@ p = os.path.join(D, "scenariu_send.json")
 sc = json.load(open(p, encoding="utf-8")) if os.path.exists(p) else []
 pas = sc.pop(0) if sc else {"cod": "SENT_OK", "rc": 0, "enter": True}
 json.dump(sc, open(p, "w", encoding="utf-8"))
+import wa_coada_trimite as L                                            # constantele JS ale portii (browserul fals le recunoaste)
+def _conv():
+    with open(os.path.join(D, "conv.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps({"la": os.environ["WA_COADA_ACUM"], "exp": "Asistent Test", "text": msg.strip()}) + "\n")
+class _Pagina:                                                            # `page` global, ca in wa_send.py (lansatorul il ia din cadrul apelantului)
+    def __init__(self, esec): self.poarta = None; self.esec = esec; self.keyboard = _Kb(self)
+    def tasta_enter(self):                                                # browserul fals: poarta ARMATA decide la fiecare Enter; ce trece trimite caseta
+        g = self.poarta
+        if g is not None:
+            g["n"] += 1
+            if time.time() * 1000 > g["t"]: g["ultim"] = "blocat"; return
+            g["ultim"] = "trecut"
+        _conv()
+    def evaluate(self, js, arg=None):
+        if js == L.JS_POARTA:
+            if self.esec: raise RuntimeError("pagina inchisa")
+            self.poarta = {"t": arg["t"], "tok": arg["tok"], "n": 0, "ultim": None}; return arg["tok"]
+        if js == L.JS_STARE: return {"n": self.poarta["n"], "ultim": self.poarta["ultim"]} if self.poarta and self.poarta["tok"] == arg else None
+        if js == L.JS_SCOATE:
+            if self.poarta and self.poarta["tok"] == arg: self.poarta = None; return True
+            return False
+        raise RuntimeError("js necunoscut")
 class _Kb:
     def __init__(self, pg): self.pg = pg
-    def press(self, key):                                                 # browserul fals: poarta (daca e pusa) decide la procesarea tastei
-        if key != "Enter": return
-        g = self.pg.poarta
-        if g is not None:
-            self.pg.poarta = None
-            if time.time() * 1000 > g["t"]: self.pg.blocat = g["tok"]; return
-        self.pg.trimis = True
-class _Pagina:                                                            # `page` global, ca in wa_send.py (lansatorul il ia din cadrul apelantului)
-    def __init__(self, esec): self.poarta = None; self.blocat = None; self.trimis = False; self.esec = esec; self.keyboard = _Kb(self)
-    def evaluate(self, js, arg=None):
-        if "addEventListener" in js:
-            if self.esec: raise RuntimeError("pagina inchisa")
-            self.poarta = dict(arg); self.blocat = None; return arg["tok"]
-        if "__waCoadaBlocat" in js: return self.blocat == arg
-        raise RuntimeError("js necunoscut")
+    def press(self, key):
+        if key == "Enter": self.pg.tasta_enter()
 page = _Pagina(pas.get("poarta_esec", False))
 if pas.get("pune_oprit_inainte_enter"): open(pas["pune_oprit_inainte_enter"], "w").close()
 if pas.get("enter"):
     if pas.get("dormi_inainte_enter"): time.sleep(pas["dormi_inainte_enter"])
     wa_lacat.pas("enter")                                                  # ca wa_send.py: chiar inainte de page.keyboard.press("Enter")
+    if pas.get("om_enter_inainte"): page.tasta_enter()                     # omul apasa Enter in tab dupa poarta (o "consuma" daca ar fi de unica folosinta)
     if pas.get("dormi_dupa_poarta"): time.sleep(pas["dormi_dupa_poarta"])  # procesul "suspendat" intre verificare si tasta
+    if pas.get("om_enter_dupa_somn"): page.tasta_enter()
     page.keyboard.press("Enter")
-    if page.trimis:
-        with open(os.path.join(D, "conv.jsonl"), "a", encoding="utf-8") as f:
-            f.write(json.dumps({"la": os.environ["WA_COADA_ACUM"], "exp": "Asistent Test", "text": msg.strip()}) + "\n")
+    with open(os.path.join(D, "apeluri.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps({"unealta": "pagina", "poarta_ramasa": page.poarta is not None}) + "\n")
 if pas.get("pune_oprit"): open(pas["pune_oprit"], "w").close()      # OPRIT pus de om in timpul trecerii
 if pas.get("dormi"): time.sleep(pas["dormi"])
 print("CHAT: Owner Test")
@@ -590,11 +600,26 @@ class TestExecutor(Baza):
         self.scenariu("send", [{"cod": "SENT_OK", "rc": 0, "enter": True, "dormi_inainte_enter": 1.0, "dormi_dupa_poarta": 1.0}])
         p = self.trimite_direct(1.5, fereastra=30)                                   # bugetul (crearea + 1.5 s) mai strict decat fereastra
         self.assertTrue(W.ultima_linie(p.stdout.decode()).startswith("ABORT_POARTA_BROWSER (")); self.assertFalse(os.path.exists(conv))
-        n_pas = len([x for x in self.apeluri("lacat") if x.get("pas") == "enter"])
         self.scenariu("send", [{"cod": "SENT_OK", "rc": 0, "enter": True, "poarta_esec": True}])
         p = self.trimite_direct(30)
         self.assertTrue(W.ultima_linie(p.stdout.decode()).startswith("ABORT_POARTA_BROWSER_NEINSTALATA")); self.assertFalse(os.path.exists(conv))
-        self.assertEqual(len([x for x in self.apeluri("lacat") if x.get("pas") == "enter"]), n_pas)   # pas() original NEchemat
+        self.assertEqual(self.apeluri("lacat")[-1], {"unealta": "lacat", "final": 1})
+        self.assertTrue(all(x["poarta_ramasa"] is False for x in self.apeluri("pagina")))   # poarta scoasa dupa fiecare Enter al cozii
+
+    def test_poarta_nu_se_consuma_la_enterul_omului(self):
+        """Jakarinos r6 P0: un Enter al omului in tab NU consuma poarta. Inainte de T trece (si trimite caseta: in realitate mesajul nostru), iar
+        Enter-ul tarziu al cozii e blocat; dupa T sunt blocate amandoua. Doua Enter-uri vazute = ambiguu: fara ABORT_POARTA_BROWSER (nu e dovada
+        de netrimitere), wa_send continua -> SENT_PENDING -> incert (verificarea il gaseste sau nu)."""
+        conv = os.path.join(self.fals, "conv.jsonl")
+        self.scenariu("send", [{"cod": "SENT_PENDING (fara bifa)", "rc": 1, "enter": True, "om_enter_inainte": True, "dormi_dupa_poarta": 1.6}])
+        p = self.trimite_direct(30, fereastra=1)
+        self.assertEqual(W.ultima_linie(p.stdout.decode()), "SENT_PENDING (fara bifa)")
+        with open(conv, encoding="utf-8") as f: self.assertEqual(len(f.readlines()), 1)   # doar Enter-ul omului (inainte de T); al cozii blocat
+        os.unlink(conv)
+        self.scenariu("send", [{"cod": "SENT_PENDING (fara bifa)", "rc": 1, "enter": True, "dormi_dupa_poarta": 1.6, "om_enter_dupa_somn": True}])
+        p = self.trimite_direct(30, fereastra=1)
+        self.assertEqual(W.ultima_linie(p.stdout.decode()), "SENT_PENDING (fara bifa)"); self.assertFalse(os.path.exists(conv))
+        self.assertTrue(all(x["poarta_ramasa"] is False for x in self.apeluri("pagina")))
 
     def test_poarta_js_reala_in_node(self):
         """JavaScript-ul EXACT al portii (JS_POARTA / JS_BLOCAT din lansator), rulat in Node pe un EventTarget ca window: inainte de T Enter-ul ajunge
@@ -610,24 +635,41 @@ class TestExecutor(Baza):
               "  removeEventListener(t, f, c) { const i = this.l.findIndex(x => x.t === t && x.f === f && x.c === !!c); if (i >= 0) { this.l[i].scos = true; this.l.splice(i, 1); } }\n"
               "  dispatchEvent(e) { for (const x of this.l.slice()) { if (x.scos || x.t !== e.type) continue; x.f(e); if (e.oprit) break; } } }\n"
               "globalThis.window = new W();\n"
-              f"const poarta = ({L.JS_POARTA});\nconst blocat = ({L.JS_BLOCAT});\n"
+              f"const poarta = ({L.JS_POARTA});\nconst stare = ({L.JS_STARE});\nconst scoate = ({L.JS_SCOATE});\n"
               "const rez = [];\n"
               "let primit = 0; const wa = () => { primit++; };\n"
               "function tasta(shift) { const e = {type: 'keydown', key: 'Enter', shiftKey: !!shift, ctrlKey: false, altKey: false, metaKey: false,\n"
               "  defaultPrevented: false, oprit: false, preventDefault() { this.defaultPrevented = true; }, stopImmediatePropagation() { this.oprit = true; }};\n"
               "  window.dispatchEvent(e); if (!e.oprit) wa(e); return e.defaultPrevented; }\n"
               "poarta({t: Date.now() + 60000, tok: 'a'});\n"
-              "rez.push(['inainte', tasta(false), primit, blocat('a')]);\n"
-              "poarta({t: Date.now() - 1, tok: 'b'});\n"
-              "rez.push(['shift', tasta(true), primit, blocat('b')]);\n"
-              "rez.push(['dupa', tasta(false), primit, blocat('b')]);\n"
-              "rez.push(['o_data', tasta(false), primit, blocat('b')]);\n"
+              "rez.push(['inainte', tasta(false), primit, stare('a')]);\n"
+              "rez.push(['inainte_2', tasta(false), primit, stare('a')]);\n"            # NU se consuma: al doilea Enter e tot numarat
+              "rez.push(['scoate_alt_tok', scoate('x'), stare('a')]);\n"
+              "poarta({t: Date.now() - 1, tok: 'b'});\n"                                # inlocuieste poarta veche
+              "rez.push(['vechi', stare('a')]);\n"
+              "rez.push(['shift', tasta(true), primit, stare('b')]);\n"
+              "rez.push(['dupa', tasta(false), primit, stare('b')]);\n"
+              "rez.push(['dupa_2', tasta(false), primit, stare('b')]);\n"               # tot blocat: Enter-ul omului nu o deschide
+              "rez.push(['scoate', scoate('b'), stare('b')]);\n"
+              "rez.push(['fara_poarta', tasta(false), primit]);\n"
               "console.log(JSON.stringify(rez));\n")
         f = os.path.join(self.d, "poarta.cjs"); scrie_b(f, js.encode("utf-8"))
         p = subprocess.run(["node", f], capture_output=True, timeout=60)
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(json.loads(p.stdout), [["inainte", False, 1, False], ["shift", False, 2, False], ["dupa", True, 2, True],
-                                                ["o_data", False, 3, True]])
+        self.assertEqual(json.loads(p.stdout), [
+            ["inainte", False, 1, {"n": 1, "ultim": "trecut"}], ["inainte_2", False, 2, {"n": 2, "ultim": "trecut"}],
+            ["scoate_alt_tok", False, {"n": 2, "ultim": "trecut"}], ["vechi", None],
+            ["shift", False, 3, {"n": 0, "ultim": None}], ["dupa", True, 3, {"n": 1, "ultim": "blocat"}], ["dupa_2", True, 3, {"n": 2, "ultim": "blocat"}],
+            ["scoate", True, None], ["fara_poarta", False, 4]])
+
+    def test_sonda_ascultatori_captura(self):
+        self.assertEqual(S.ascultatori_captura_tastatura([{"type": "keydown", "useCapture": True}, {"type": "keydown", "useCapture": False},
+                                                          {"type": "click", "useCapture": True}, {"type": "keypress", "useCapture": True}]), 2)
+        self.assertIsNone(S.ascultatori_captura_tastatura(None)); self.assertIsNone(S.ascultatori_captura_tastatura(["x"]))
+        ok = {"bara": True, "qr": False}
+        self.assertEqual(S.clasifica(1, ok, 0), ("SONDA_OK", 0))
+        self.assertTrue(S.clasifica(1, ok, 1)[0].startswith("SONDA_POARTA_NESIGURA")); self.assertEqual(S.clasifica(1, ok, None)[0], "SONDA_ASCULTATORI_NECITITI")
+        self.assertEqual(W.clasifica_sonda(S.clasifica(1, ok, 2)[0], 1), "problema")
 
     def test_lansator_verificare_sincrona_la_enter(self):
         """Jakarinos r4: verificarea SINCRONA chiar inainte de Enter (wa_lacat.pas("enter") inlocuit in memorie, wa_send.py neschimbat):

@@ -15,8 +15,8 @@ Nimic de aici nu modifică `wa_send.py`, `wa_citeste.py` sau `wa_lacat.py`: exec
 | `wa_coada_sonda.py` | sonda tab-ului WhatsApp pentru verificarea de la 07:30 (fără trimitere, fără navigare, fără clic); se instalează lângă `wa_send.py` |
 | `wa_coada_config.exemplu.json` | forma configurării; copia reală stă DOAR pe server (numărul owner-ului nu intră în repo) |
 | `dezinstaleaza.ps1` | oprirea și dezinstalarea (OPRIT, task dezactivat / șters, arhiva cozii) |
-| `test_wa_coada.py` | 67 de teste, fără WhatsApp / Edge / rețea: unelte false (ieșirea `wa_citeste` în forma reală) + conversație simulată + număr fals |
-| `mutanti_wa_coada.py` | 53 de mutanți (fiecare gardă scoasă pe rând trebuie să pice suita) |
+| `test_wa_coada.py` | 69 de teste, fără WhatsApp / Edge / rețea: unelte false (ieșirea `wa_citeste` în forma reală) + conversație simulată + număr fals |
+| `mutanti_wa_coada.py` | 56 de mutanți (fiecare gardă scoasă pe rând trebuie să pice suita) |
 
 Teste (doar Windows: procese, `msvcrt`): `python -X utf8 scripts/wa_coada/test_wa_coada.py` și `python -X utf8 scripts/wa_coada/mutanti_wa_coada.py`.
 
@@ -76,12 +76,15 @@ python -I -X utf8 wa_coada.py listeaza --dosar <dosar cu coada.sqlite>          
    (care n-a rulat nimic) e oprit, rândul rămâne în coadă.
    Apoi `wa_send.py --phone <owner> --msg-file <text exact>` cu `WA_CONT=milmoi`, `WA_LACAT_ROL=automat`, `WA_TERMEN_INTERN=termen_trimitere_s`
    (lacătul tab-ului îl ia `wa_send`; `.wa_manual` = pauză), pornit prin `wa_coada_trimite.py`: acesta înlocuiește în memorie `wa_lacat.pas`, pe care
-   `wa_send` îl cheamă imediat înainte de `page.keyboard.press("Enter")`. La etapa `enter`: (1) verifică în proces `OPRIT` (→ `ABORT_COADA_OPRITA`) și
-   timpul de la crearea procesului față de buget = termenul (→ `ABORT_TERMEN_ABSOLUT`); (2) pune în pagina conversației o **poartă din browser**: un
-   ascultător `keydown` în captură pe `window`, de unică folosință, care blochează Enter-ul dacă `Date.now()` a trecut de T = min(crearea + buget,
-   verificarea `OPRIT` + 10 s) — browserul decide la procesarea tastei, deci nici o suspendare a procesului după verificare, nici o comandă rămasă în
-   tranzit nu poate duce la un Enter după T (blocat → `ABORT_POARTA_BROWSER`, nimic trimis; poarta nepusă → `ABORT_POARTA_BROWSER_NEINSTALATA`);
-   (3) cheamă `pas` original. Fișierele `wa_send.py` / `wa_lacat.py` rămân neschimbate. Rezultatul (ultima linie + codul de ieșire):
+   `wa_send` îl cheamă imediat înainte de `page.keyboard.press("Enter")`. La etapa `enter`: (1) citește ceasul, apoi verifică `OPRIT`
+   (→ `ABORT_COADA_OPRITA`) și timpul de la crearea procesului față de buget = termenul (→ `ABORT_TERMEN_ABSOLUT`); (2) cheamă `pas` original (un fir
+   anulat de gardian se oprește aici); (3) pune în pagina conversației o **poartă din browser**: un ascultător `keydown` în captură pe `window`, ARMAT
+   până îl scoate lansatorul după Enter-ul lui, care blochează ORICE Enter simplu după T = min(crearea + buget, ceasul de la (1) + 10 s) și le numără —
+   browserul decide la procesarea tastei, deci nici o suspendare a procesului, nici o comandă rămasă în tranzit, nici un Enter al omului în tab (poarta
+   nu se consumă) nu pot duce la un Enter după T. După Enter: exact un Enter văzut și acela blocat → `ABORT_POARTA_BROWSER` (nimic trimis); altfel
+   ambiguu → `wa_send` continuă (fără bifă → incert). Poarta nepusă → `ABORT_POARTA_BROWSER_NEINSTALATA`. Condiția porții: WhatsApp să nu aibă
+   ascultători `keydown` de captură pe `window` (ar rula înaintea ei) — sonda de la 07:30 o verifică prin CDP (doar citire; altfel
+   `SONDA_POARTA_NESIGURA` / `SONDA_ASCULTATORI_NECITITI` → „mail”). Fișierele `wa_send.py` / `wa_lacat.py` rămân neschimbate. Rezultatul (ultima linie + codul de ieșire):
    `SENT_OK` → `trimis`; `ABORT_TAB_OCUPAT` / `PAUZA_MANUAL` / `REFUZ_NOAPTE` → `de_trimis`, nu contează, trecerea se oprește; codurile `ABORT_*` din lista
    albă (tipărite de `wa_send` DOAR înainte de Enter) → `de_trimis`, încercarea contează (4 → `esuat`); **orice altceva** (`SENT_PENDING`,
    `SENT_INCERT_TERMEN`, `ABORT_SEND_FAILED`, ieșire fără cod, cod necunoscut, cod contrazis de codul de ieșire) → `incert`.
@@ -94,7 +97,8 @@ acele ultime secunde poate pleca; `dezinstaleaza.ps1` așteaptă oricum uneltele
 
 ## 07:30 — verificarea fără trimitere
 `wa_coada_sonda.py` (lângă `wa_send.py`): ia lacătul tab-ului (rol automat), se conectează la Edge-ul asistentului, citește doar prezența barei laterale
-(= conectat) și a codului QR (= delogat). Plus lacătul tab-ului: lipsă = sănătos; ținut de un proces mort / ilizibil / de peste 20 de minute = problemă
+(= conectat) și a codului QR (= delogat), plus — prin CDP, doar citire — ascultătorii `keydown` / `keypress` de captură de pe `window` (condiția porții
+din browser: zero). Plus lacătul tab-ului: lipsă = sănătos; ținut de un proces mort / ilizibil / de peste 20 de minute = problemă
 (**doar se anunță, nu se sparge**; decizia B rămâne). Tab ocupat → se reîncearcă (până la 4 treceri). Problemă → „mail” (WhatsApp-ul poate fi chiar el problema).
 
 ## 08:15 — rezumatul zilei (`verificare_0815`, pornit DOAR după ce coordonatoarea pune rezumatul în coadă)
@@ -165,8 +169,9 @@ Oprire de urgență: fișierul `OPRIT` în `dosar_coada`. Dezinstalarea: `dezins
 - La reconcilierea după moartea executorului, codul de ieșire al uneltei nu se mai știe: decide doar ultima linie din `.out` (lista albă de coduri).
 - `OPRIT` oprește tot ce ar urma; un Enter deja în ultimele 10 s (fereastra porții) poate pleca. Poarta din browser a fost probată pe un model DOM
   (JavaScript-ul ei exact, în Node) și cu un browser fals, NU pe WhatsApp Web real: proba uscată de la instalare o exercită (`--dry-run` nu apasă
-  Enter; o probă cu Enter real către owner = decizia coordonatoarei). Dacă procesul moare între punerea porții și Enter, poarta rămâne în tab până la
-  următorul Enter (îl consumă: trece dacă e înainte de T, altfel e blocat o dată).
+  Enter; o probă cu Enter real către owner = decizia coordonatoarei). Dacă procesul moare între punerea porții și scoaterea ei, poarta rămâne în tab
+  până la reîncărcarea paginii și blochează Enter-ul simplu după T (lacătul tab-ului rămâne și el al procesului mort → paznicul anunță omul, care
+  reîncarcă tab-ul; sonda o vede ca `SONDA_POARTA_NESIGURA`).
 - Coada stă pe disc local: dacă serverul e oprit / nimeni nu e logat, nu pleacă nimic și nu se anunță nimic (pentru asta: felia 2, din cloud).
 - Perimetrul dosarului de instalare nu e verificat la fiecare pornire (spre deosebire de lansatorul colectorului): protecția e ACL-ul dosarului.
 - `dezinstaleaza.ps1` și sonda pe tab-ul real NU au fost rulate de sesiunea de cod (fără acces la producție); le probează coordonatoarea la instalare.

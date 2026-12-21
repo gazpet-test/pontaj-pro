@@ -2,7 +2,9 @@
 # Se instaleaza LANGA wa_send.py (importa wa_lacat.py de acolo, ca celelalte unelte): ia lacatul tab-ului (rol automat), se conecteaza la Edge-ul
 # contului (CDP pe loopback), gaseste tab-ul web.whatsapp.com si citeste DOAR prezenta unor elemente (bara laterala = conectat; codul QR = delogat).
 #   WA_CONT=milmoi python -I -X utf8 wa_coada_sonda.py
-# Ultima linie: SONDA_OK | SONDA_QR | SONDA_FARA_TAB | SONDA_TABURI_MULTIPLE | SONDA_NEINCARCAT | SONDA_EROARE | ABORT_BROWSER_NOT_RUNNING |
+# Verifica si conditia portii din wa_coada_trimite.py: niciun ascultator keydown / keypress de CAPTURA pe window (citit prin CDP, doar citire).
+# Ultima linie: SONDA_OK | SONDA_QR | SONDA_FARA_TAB | SONDA_TABURI_MULTIPLE | SONDA_NEINCARCAT | SONDA_EROARE | SONDA_POARTA_NESIGURA |
+#   SONDA_ASCULTATORI_NECITITI | ABORT_BROWSER_NOT_RUNNING |
 #   ABORT_CONT_NECUNOSCUT | (de la wa_lacat) ABORT_TAB_OCUPAT / PAUZA_MANUAL / ABORT_LACAT_*. Cod 0 doar la SONDA_OK.
 # Nu citeste mesaje, nu scrie nimic in pagina, nu deschide tab-uri (un tab lipsa = SONDA_FARA_TAB, nu se deschide altul).
 import os, sys
@@ -15,14 +17,48 @@ JS_STARE = r"""() => ({
 })"""
 
 
-def clasifica(n_taburi, stare):
-    """Pur (testat): numarul de tab-uri WhatsApp + rezultatul JS_STARE -> (cod, rc)."""
+def ascultatori_captura_tastatura(listeners):
+    """Din DOMDebugger.getEventListeners(window): cate ascultatoare keydown / keypress de CAPTURA are window (fara poarta cozii). Poarta din
+    wa_coada_trimite.py e sigura doar daca nimeni nu le inregistreaza inaintea ei. None = lista ilizibila."""
+    if not isinstance(listeners, list): return None
+    n = 0
+    for x in listeners:
+        if not isinstance(x, dict): return None
+        if x.get("type") in ("keydown", "keypress") and x.get("useCapture") is True: n += 1
+    return n
+
+
+def clasifica(n_taburi, stare, captura=0):
+    """Pur (testat): numarul de tab-uri WhatsApp + rezultatul JS_STARE + ascultatoarele de captura pe window (None = necitite) -> (cod, rc)."""
     if n_taburi == 0: return "SONDA_FARA_TAB", 1
     if n_taburi > 1: return "SONDA_TABURI_MULTIPLE", 1
     if not isinstance(stare, dict): return "SONDA_EROARE", 1
     if stare.get("qr") is True: return "SONDA_QR", 1
-    if stare.get("bara") is True: return "SONDA_OK", 0
-    return "SONDA_NEINCARCAT", 1
+    if stare.get("bara") is not True: return "SONDA_NEINCARCAT", 1
+    if captura is None: return "SONDA_ASCULTATORI_NECITITI", 1
+    if captura > 0: return f"SONDA_POARTA_NESIGURA ({captura} ascultatori keydown de captura pe window)", 1
+    return "SONDA_OK", 0
+
+
+def captura_pe_window(page):
+    """Citire prin CDP (DOMDebugger.getEventListeners pe obiectul window); nu schimba nimic in pagina. Poarta cozii nu e pusa cand ruleaza sonda
+    (sonda tine lacatul tab-ului), deci orice ascultator gasit e al WhatsApp. Eroare = None."""
+    cdp = None
+    try:
+        cdp = page.context.new_cdp_session(page)
+        o = cdp.send("Runtime.evaluate", {"expression": "window", "objectGroup": "wa_coada_sonda"})
+        oid = o.get("result", {}).get("objectId")
+        if not oid: return None
+        r = cdp.send("DOMDebugger.getEventListeners", {"objectId": oid})
+        try: cdp.send("Runtime.releaseObjectGroup", {"objectGroup": "wa_coada_sonda"})
+        except Exception: pass
+        return ascultatori_captura_tastatura(r.get("listeners"))
+    except Exception:
+        return None
+    finally:
+        if cdp is not None:
+            try: cdp.detach()
+            except Exception: pass
 
 
 def main():
@@ -42,11 +78,12 @@ def main():
         try: browser = p.chromium.connect_over_cdp("http://127.0.0.1:" + port)
         except Exception: return gata(f"ABORT_BROWSER_NOT_RUNNING (Edge {port})", 1)
         pagini = [pg for ctx in browser.contexts for pg in ctx.pages if "web.whatsapp.com" in (pg.url or "")]
-        stare = None
+        stare, captura = None, None
         if len(pagini) == 1:
             try: stare = pagini[0].evaluate(JS_STARE)
             except Exception: stare = None
-        cod, rc = clasifica(len(pagini), stare)
+            captura = captura_pe_window(pagini[0])
+        cod, rc = clasifica(len(pagini), stare, captura)
         return gata(cod, rc)
 
 

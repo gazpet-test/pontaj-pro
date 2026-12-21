@@ -3,42 +3,48 @@
 #   python -I -X utf8 wa_coada_trimite.py --wa-send <wa_send.py> --buget-s <s> --oprit <dosar_coada\OPRIT> [--fereastra-enter-s 10] -- <argumente wa_send>
 # wa_send.py cheama wa_lacat.pas("enter") imediat inainte de page.keyboard.press("Enter"). Lansatorul inlocuieste wa_lacat.pas (acelasi obiect-modul pe
 # care il importa wa_send, prin sys.modules) cu o functie care, la etapa "enter":
-#   1. poarta din proces (sincrona): fisierul OPRIT exista -> ABORT_COADA_OPRITA; au trecut peste --buget-s secunde de la CREAREA procesului
+#   1. poarta din proces (sincrona): ceasul citit INTAI, apoi fisierul OPRIT -> ABORT_COADA_OPRITA; peste --buget-s secunde de la CREAREA procesului
 #      (GetProcessTimes) -> ABORT_TERMEN_ABSOLUT;
-#   2. poarta din BROWSER (Jakarinos r5): instaleaza in pagina conversatiei (variabila globala `page` a lui wa_send, din cadrul apelantului) un ascultator
-#      `keydown` in faza de captura pe window, de unica folosinta, care la primul Enter (fara modificatori) se scoate singur si, daca Date.now() a depasit
-#      termenul T, il blocheaza (preventDefault + stopImmediatePropagation: WhatsApp nu-l primeste) si noteaza blocarea. T = min(crearea + buget,
-#      momentul verificarii OPRIT + --fereastra-enter-s). Browserul verifica T la procesarea tastei, deci o suspendare a procesului Python dupa poarta 1
-#      (sau o comanda "Enter" ramasa in tranzit) nu poate duce la un Enter dupa T: limita de 22:00 / expirare (crearea + buget < limita, verificat de
-#      executor) si "OPRIT opreste orice Enter mai tarziu de fereastra-enter-s" sunt garantate de browser;
-#   3. abia apoi pas() original (etapa marcata atomic + anularea gardianului). Instalarea esuata = ABORT_POARTA_BROWSER_NEINSTALATA (nimic trimis).
-# Dupa page.keyboard.press("Enter") (metoda inlocuita doar pentru tasta "Enter" exacta), lansatorul intreaba pagina daca poarta a blocat tasta: da ->
-# ABORT_POARTA_BROWSER (Enter blocat in browser; nimic trimis). Intrebarea esuata = wa_send continua (fara bifa -> SENT_PENDING -> incert; sigur).
+#   2. pas() original (etapa marcata atomic + anularea gardianului: un fir anulat se opreste aici, inainte de poarta);
+#   3. poarta din BROWSER (Jakarinos r5 / r6): in pagina conversatiei (variabila globala `page` a lui wa_send, din cadrul apelantului) un ascultator
+#      `keydown` in faza de captura pe window, ARMAT pana il scoate lansatorul dupa Enter-ul lui (sau pana la reincarcarea paginii): ORICE Enter fara
+#      modificatori dupa termenul T e blocat (preventDefault + stopImmediatePropagation: WhatsApp nu-l primeste), cele de dinainte trec; fiecare Enter e
+#      numarat. T = min(crearea + buget, ceasul citit la pasul 1 + --fereastra-enter-s). Browserul verifica T la procesarea tastei, deci nici o suspendare
+#      a procesului Python, nici o comanda ramasa in tranzit, nici un Enter al omului in tab (poarta nu se consuma) nu pot duce la un Enter dupa T:
+#      limita de 22:00 / expirare (crearea + buget < limita, verificat de executor) si "OPRIT opreste orice Enter mai tarziu de fereastra-enter-s" sunt
+#      impuse de browser. Conditie: niciun ascultator keydown de captura pe window inregistrat de WhatsApp INAINTEA portii (sonda de la 07:30 verifica).
+#      Instalarea esuata = ABORT_POARTA_BROWSER_NEINSTALATA (nimic trimis).
+# Dupa page.keyboard.press("Enter") (metoda inlocuita doar pentru tasta "Enter" exacta; press se intoarce dupa procesarea tastei), lansatorul citeste
+# starea portii si o scoate: exact un Enter vazut si acela blocat -> ABORT_POARTA_BROWSER (nimic trimis); orice altceva (alt Enter in tab, stare necitita)
+# = ambiguu: wa_send continua (fara bifa -> SENT_PENDING -> incert; sigur).
 # Iesirile proprii = ca done() din wa_send: wa_lacat.final(rc), linia de cod, sys.exit(rc); lacatul tab-ului se elibereaza normal (atexit din wa_lacat).
 # Coduri proprii (toate INAINTE de Enter / cu Enter blocat): ABORT_TRIMITE_ARGUMENTE, ABORT_TRIMITE_FARA_LACAT, ABORT_TRIMITE_FARA_CREARE,
 # ABORT_COADA_OPRITA, ABORT_TERMEN_ABSOLUT, ABORT_POARTA_BROWSER_NEINSTALATA, ABORT_POARTA_BROWSER. Restul iesirii este a lui wa_send.py.
-# Limita cunoscuta: daca procesul moare intre instalarea portii si Enter, poarta ramane in tab pana la urmatorul Enter (pe care il consuma: il lasa sa
-# treaca daca e inainte de T, altfel il blocheaza o data).
+# Limita cunoscuta: daca procesul moare intre punerea portii si scoaterea ei, poarta ramane in tab pana la reincarcarea paginii si blocheaza Enter-ul
+# simplu dupa T (lacatul tab-ului ramane si el al procesului mort -> paznicul anunta omul, care reincarca tab-ul).
 import os, sys, time, uuid, runpy
 
 EPOCA_FILETIME = 116444736000000000
 FEREASTRA_ENTER_IMPLICITA = 10.0
 
-# poarta din pagina: o singura data, la primul Enter fara modificatori; T in milisecunde epoca (Date.now()), acelasi ceas al masinii
+# Poarta din pagina (Jakarinos r6): ARMATA pana o scoate lansatorul (JS_SCOATE, dupa Enter-ul lui) sau pana la reincarcarea paginii; NU se consuma la
+# primul Enter. Fiecare Enter fara modificatori e numarat (n) si: Date.now() > T -> blocat (preventDefault + stopImmediatePropagation), altfel trece.
+# T in milisecunde epoca (Date.now()), acelasi ceas al masinii.
 JS_POARTA = r"""(a) => {
-  const tok = a.tok, t = a.t;
-  if (window.__waCoadaPoarta) window.removeEventListener('keydown', window.__waCoadaPoarta, true);
-  const f = (e) => {
+  if (window.__waCoadaPoarta) window.removeEventListener('keydown', window.__waCoadaPoarta.f, true);
+  const g = {tok: a.tok, t: a.t, n: 0, ultim: null};
+  g.f = (e) => {
     if (e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
-    window.removeEventListener('keydown', f, true);
-    if (window.__waCoadaPoarta === f) window.__waCoadaPoarta = null;
-    if (Date.now() > t) { e.preventDefault(); e.stopImmediatePropagation(); window.__waCoadaBlocat = tok; }
+    g.n++;
+    if (Date.now() > g.t) { e.preventDefault(); e.stopImmediatePropagation(); g.ultim = 'blocat'; } else { g.ultim = 'trecut'; }
   };
-  window.__waCoadaPoarta = f; window.__waCoadaBlocat = null;
-  window.addEventListener('keydown', f, true);
-  return tok;
+  window.__waCoadaPoarta = g;
+  window.addEventListener('keydown', g.f, true);
+  return a.tok;
 }"""
-JS_BLOCAT = r"""(tok) => window.__waCoadaBlocat === tok"""
+JS_STARE = r"""(tok) => { const g = window.__waCoadaPoarta; return (g && g.tok === tok) ? {n: g.n, ultim: g.ultim} : null; }"""
+JS_SCOATE = r"""(tok) => { const g = window.__waCoadaPoarta;
+  if (g && g.tok === tok) { window.removeEventListener('keydown', g.f, true); window.__waCoadaPoarta = null; return true; } return false; }"""
 
 
 def _creare_proprie_epoca():
@@ -89,33 +95,43 @@ def main(argv=None):
         wa_lacat.final(1); print(motiv); sys.exit(1)
 
     def pas(stadiu=None):
-        if stadiu == "enter":
-            # 1. poarta din proces
-            if os.path.exists(oprit): iesi("ABORT_COADA_OPRITA (fisierul OPRIT al cozii; Enter NU s-a apasat, nimic trimis)")
-            acum = time.time()
-            if acum - t0 > buget: iesi(f"ABORT_TERMEN_ABSOLUT (peste {int(buget)} s de la crearea procesului; Enter NU s-a apasat, nimic trimis)")
-            # 2. poarta din browser: pagina = variabila `page` a lui wa_send (cadrul care a chemat wa_lacat.pas)
-            page = sys._getframe(1).f_globals.get("page")
-            t_ms = int(min(t0 + buget, acum + fereastra) * 1000)
-            try:
-                if page is None or page.evaluate(JS_POARTA, {"t": t_ms, "tok": tok}) != tok: raise RuntimeError("poarta neconfirmata")
-                kb = page.keyboard
-                apasa = kb.press
+        if stadiu != "enter": return original(stadiu)
+        # 1. poarta din proces. Ceasul se citeste INAINTEA verificarii OPRIT (Jakarinos r6 P1): un OPRIT aparut dupa citire e vazut de verificare,
+        #    iar unul aparut dupa verificare lasa Enter-ul doar pana la acum + fereastra <= aparitia lui + fereastra.
+        acum = time.time()
+        if os.path.exists(oprit): iesi("ABORT_COADA_OPRITA (fisierul OPRIT al cozii; Enter NU s-a apasat, nimic trimis)")
+        if acum - t0 > buget: iesi(f"ABORT_TERMEN_ABSOLUT (peste {int(buget)} s de la crearea procesului; Enter NU s-a apasat, nimic trimis)")
+        # pas() original INAINTEA portii: daca gardianul wa_lacat a anulat, firul se opreste aici si nicio poarta nu ramane in tab
+        r = original(stadiu)
+        # 2. poarta din browser: pagina = variabila `page` a lui wa_send (cadrul care a chemat wa_lacat.pas)
+        page = sys._getframe(1).f_globals.get("page")
+        t_ms = int(min(t0 + buget, acum + fereastra) * 1000)
+        try:
+            if page is None or page.evaluate(JS_POARTA, {"t": t_ms, "tok": tok}) != tok: raise RuntimeError("poarta neconfirmata")
+            kb = page.keyboard
+            apasa = kb.press
 
-                def press(key, *a, **kw):
-                    r = apasa(key, *a, **kw)
-                    if key == "Enter":
-                        try: blocat = page.evaluate(JS_BLOCAT, tok) is True
-                        except Exception: blocat = False          # necunoscut: wa_send continua (fara bifa -> incert), nimic nu se repeta
-                        if blocat: iesi("ABORT_POARTA_BROWSER (Enter blocat in browser: dupa termen sau dupa OPRIT; nimic trimis)")
-                    return r
+            def press(key, *a, **kw):
+                rez = apasa(key, *a, **kw)
+                if key == "Enter":
+                    try: st = page.evaluate(JS_STARE, tok)
+                    except Exception: st = None
+                    try: page.evaluate(JS_SCOATE, tok)
+                    except Exception: pass
+                    # dovada de blocare DOAR daca poarta a vazut exact un Enter (al nostru: press se intoarce dupa procesarea tastei) si l-a blocat;
+                    # alt Enter in tab (n != 1) sau stare necitita = ambiguu: wa_send continua (fara bifa -> incert), nimic nu se repeta
+                    if isinstance(st, dict) and st.get("n") == 1 and st.get("ultim") == "blocat":
+                        iesi("ABORT_POARTA_BROWSER (Enter blocat in browser: dupa termen sau dupa OPRIT; nimic trimis)")
+                return rez
 
-                kb.press = press
-            except SystemExit:
-                raise
-            except Exception:
-                iesi("ABORT_POARTA_BROWSER_NEINSTALATA (poarta din pagina nu s-a putut pune; Enter NU s-a apasat, nimic trimis)")
-        return original(stadiu)
+            kb.press = press
+        except SystemExit:
+            raise
+        except Exception:
+            try: page.evaluate(JS_SCOATE, tok)
+            except Exception: pass
+            iesi("ABORT_POARTA_BROWSER_NEINSTALATA (poarta din pagina nu s-a putut pune; Enter NU s-a apasat, nimic trimis)")
+        return r
 
     wa_lacat.pas = pas
     sys.argv = [wa_send] + rest
