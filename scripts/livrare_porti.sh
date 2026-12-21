@@ -11,10 +11,12 @@
 # Porțile se DESCOPERA in catalog la fiecare evaluare: garda nu depinde de niciun registru sau tabel din baza (migrarea
 # 20270309a, alarma, foloseste ACELASI corp de evaluare: testul de paritate src/portiGarda.test.js).
 #
-# EVALUAREA (pg_temp.porti_eval_<T>(), corpul PORTI_EVAL_CORP, identic in 20270309a): pentru fiecare nume de poarta, randuri
-# (functie, element): 'PORTI_GARDA:prezenta' (functia exista cu forma ceruta), apoi fiecare lipsa (DISTINCT); marcaje pentru
-# ce nu e verde fara sa fie o lipsa: 'PORTI_GARDA:forma neasteptata ...' (supraincarcata / alt tip / cu argumente),
-# 'PORTI_GARDA:eroare <SQLSTATE>: <mesaj>' (exceptia porții, prinsa: subtranzactie fara xid), 'PORTI_GARDA:rezultat NULL',
+# EVALUAREA (pg_temp.porti_eval_<T>(), corpul PORTI_EVAL_CORP, identic in 20270309a): pentru fiecare NUME de poarta din catalog,
+# randuri (functie, element): 'PORTI_GARDA:prezenta' (numele exista, oricare ar fi forma — r2: disparitia unei porti supraincarcate
+# se vede), apoi fiecare lipsa (DISTINCT); marcaje pentru ce nu e verde fara sa fie o lipsa: 'PORTI_GARDA:forma neasteptata ...'
+# (supraincarcata / cu argumente / alt tip / VOLATILE — r2: poarta trebuie sa fie STABLE, ca toate interogarile ei sa foloseasca
+# snapshot-ul instructiunii), 'PORTI_GARDA:eroare <SQLSTATE>' (exceptia portii, prinsa; r2: DOAR codul, fara textul brut al
+# erorii, care nu se persista / afiseaza — L10; diagnosticul = apelul direct al portii), 'PORTI_GARDA:rezultat NULL',
 # 'PORTI_GARDA:element NULL' (L18: NULL nu e verde).
 #
 # PASII (fisiere generate, tag aleator <T>: artefactul, fixat inainte, nu le poate numi obiectele):
@@ -23,9 +25,13 @@
 #             CU plafon:   01_porti_inainte.sql, pe ACEEASI conexiune, INAINTEA lui 00_sesiune.sql: SET transaction_timeout = 0,
 #                          tranzactie proprie (READ COMMITTED, lock consultativ, fotografia in tabele temporare de sesiune), COMMIT
 #                          => fotografia NU consuma plafonul livrarii (verdictul Jakarinos 20.12 pe #1378, P1).
+#             r2 (Jakarinos r1 P1): fotografia si amprenta istoricului se iau in ACEEASI instructiune (un singur snapshot), deci un
+#             scriitor care nu foloseste lock-ul runnerului si comite in timpul evaluarii nu poate fi vazut intr-una si nu in cealalta.
 #   dupa      4_porti_dupa.sql, imediat dupa copie (+ despartitorul), inaintea inregistrarii (3_inreg) si a pasilor L15 / garzii
-#             finale: cere fotografia (PORTI_FARA_INAINTE), cere aceeasi amprenta a istoricului (PORTI_ISTORIC_SCHIMBAT: alta
-#             livrare a intrat intre fotografie si tranzactie), reevalueaza portile si compara:
+#             finale: cere fotografia (PORTI_FARA_INAINTE); refuza daca exista un trigger amanabil care reamana evenimente
+#             (PORTI_REAMANARE); SET CONSTRAINTS ALL IMMEDIATE (r2, Jakarinos r1 P1: efectele triggerelor amanate intra in
+#             evaluare, pe ambele cai); reevalueaza portile + amprenta istoricului (aceeasi instructiune); cere aceeasi amprenta
+#             (PORTI_ISTORIC_SCHIMBAT: alta livrare INREGISTRATA a comis intre cele doua instructiuni) si compara:
 #               nou = element dupa (fara 'prezenta') absent inainte, plus 'functia portii a disparut' pentru o poarta prezenta
 #               inainte si absenta dupa. Nou pe o poarta neexceptata => PORTI_ROSII_NOI (refuz); poarta exceptata fara nimic
 #               nou => PORTI_EXCEPTIE_NEFOLOSITA (refuz: exceptia trebuie sa fie exact ce s-a revizuit); nou pe poarta
@@ -34,11 +40,17 @@
 # EXCEPTIA: --permite-porti-rosii fn_a[,fn_b] + --motiv-porti-rosii "<motiv>" (impreuna, cate o data; numele = PORTI_RE, fara
 #   dubluri; motivul: >= 10 caractere non-spatiu, <= 500, fara caractere de control, backslash sau „$”). Acordul owner-ului pentru
 #   exceptie se da inainte, ca pentru livrare; runnerul doar o aplica exact si o scrie in jurnal.
-# LIMITE (declarate): (1) DDL / scrieri care NU trec prin runner intre fotografie si tranzactia livrarii (calea cu plafon, ~1 drum
-#   client-server) nu sunt vazute de amprenta istoricului; (2) o poarta slabita de migrare (functia rescrisa sa intoarca mai putin)
-#   nu e „inrosire” — o prind amprenta globala L15 si review-ul; (3) o poarta care nu se poate evalua inainte (eroare) ramane
-#   „rosie deja”: schimbarile din ea se vad doar daca eroarea se schimba; (4) un artefact rau-intentionat poate altera tabelele
-#   temporare ale sesiunii (garda de PROTOCOL, ca L15 v2), nu autorizatie.
+# SCRIITORII COORDONATI: doar livrarile prin acest runner tin lock-ul consultativ 'gazpet.livrare_migrare' pana la COMMIT. Orice
+#   alt scriitor (CLI, apply_migration, DDL manual) NU e blocat; garda il prinde doar daca INREGISTREAZA o migrare intre cele doua
+#   evaluari (amprenta istoricului) sau daca efectul lui apare in evaluarea „dupa” ca lipsa noua.
+# LIMITE (declarate): (1) DDL / scrieri NEINREGISTRATE in istoric, comise intre fotografie si evaluarea „dupa”, nu sunt vazute de
+#   amprenta istoricului; (2) o poarta slabita de migrare (functia rescrisa sa intoarca mai putin) nu e „inrosire” — o prinde
+#   amprenta globala L15 DOAR cand livrarea o foloseste (--amprenta-globala), altfel doar review-ul; (3) o poarta care da eroare deja
+#   inainte ramane „rosie deja”: o schimbare in ea se vede doar daca se schimba codul erorii (SQLSTATE); (4) exceptia e exacta la
+#   nivel de POARTA, nu de lipsa: orice lipsa noua a unei porti exceptate e acceptata (si scrisa in jurnal); (5) triggerele amanate
+#   care reamana evenimente INDIRECT (prin alte functii) si scrierile de dupa verificare (doar inregistrarea in istoric) nu sunt
+#   acoperite; (6) un artefact rau-intentionat poate altera tabelele temporare ale sesiunii (garda de PROTOCOL, ca L15 v2), nu
+#   autorizatie; (7) calea cu plafon cere pooler in mod sesiune (cel in mod tranzactie pierde obiectele temporare => PORTI_FARA_INAINTE).
 # Fara optiunile de exceptie: garda ruleaza mereu (nu exista optiune de a o sari).
 # ============================================================================
 
@@ -74,21 +86,22 @@ PORTI_EVAL_CORP="
 DECLARE r record; v text[];
 BEGIN
   FOR r IN SELECT p.proname::text AS n, count(*) AS k,
-                  bool_and(p.pronargs = 0 AND p.prokind = 'f' AND NOT p.proretset AND p.prorettype = 'text[]'::regtype) AS forma
+                  bool_and(p.pronargs = 0 AND p.prokind = 'f' AND NOT p.proretset AND p.prorettype = 'text[]'::regtype
+                           AND p.provolatile IN ('s', 'i')) AS forma
              FROM pg_catalog.pg_proc p
             WHERE p.pronamespace = 'public'::regnamespace AND p.proname ~ '$PORTI_RE'
             GROUP BY p.proname ORDER BY p.proname COLLATE \"C\"
   LOOP
     functie := r.n;
+    element := 'PORTI_GARDA:prezenta'; RETURN NEXT;
     IF r.k <> 1 OR NOT r.forma THEN
-      element := 'PORTI_GARDA:forma neasteptata (' || r.k || ' functii cu acest nume; ceruta: fara argumente, intoarce text[])';
+      element := 'PORTI_GARDA:forma neasteptata (' || r.k || ' functii cu acest nume; ceruta: una, fara argumente, STABLE, intoarce text[])';
       RETURN NEXT; CONTINUE;
     END IF;
-    element := 'PORTI_GARDA:prezenta'; RETURN NEXT;
     BEGIN
       EXECUTE format('SELECT public.%I()', r.n) INTO v;
     EXCEPTION WHEN OTHERS THEN
-      element := 'PORTI_GARDA:eroare ' || SQLSTATE || ': ' || SQLERRM; RETURN NEXT; CONTINUE;
+      element := 'PORTI_GARDA:eroare ' || SQLSTATE; RETURN NEXT; CONTINUE;
     END;
     IF v IS NULL THEN element := 'PORTI_GARDA:rezultat NULL'; RETURN NEXT; CONTINUE; END IF;
     FOR element IN SELECT DISTINCT coalesce(x.e, 'PORTI_GARDA:element NULL') FROM unnest(v) AS x(e) LOOP
@@ -124,8 +137,10 @@ porti_inainte_sql() {
     *) echo "porti_inainte_sql: mod invalid $mod" >&2; return 2 ;;
   esac
   porti_eval_sql "$T"
-  printf 'CREATE TEMP TABLE porti_ina_%s%s AS SELECT f.functie, f.element FROM pg_temp.porti_eval_%s() f;\n' "$T" "$oc" "$T"
-  printf 'CREATE TEMP TABLE porti_leg_%s%s AS SELECT %s AS amprenta;\n' "$T" "$oc" "$PORTI_ISTORIC"
+  # r2 (Jakarinos r1 P1): fotografia si amprenta istoricului in ACEEASI instructiune = acelasi snapshot (evaluarea e STABLE si cere
+  # porti STABLE: interogarile lor folosesc snapshot-ul instructiunii). Un rand garantat (LEFT JOIN) chiar fara nicio poarta.
+  printf 'CREATE TEMP TABLE porti_ina_%s%s AS SELECT a.amprenta, f.functie, f.element FROM (SELECT %s AS amprenta) a LEFT JOIN LATERAL pg_temp.porti_eval_%s() f ON true;\n' "$T" "$oc" "$PORTI_ISTORIC" "$T"
+  printf 'CREATE TEMP TABLE porti_leg_%s%s AS SELECT DISTINCT b.amprenta FROM pg_temp.porti_ina_%s b;\n' "$T" "$oc" "$T"
   printf 'DO $porti_ina_%s$ DECLARE v_n integer; v_r text; BEGIN\n' "$T"
   printf "  SELECT count(*) FILTER (WHERE b.element = 'PORTI_GARDA:prezenta'), string_agg(DISTINCT b.functie, ', ') FILTER (WHERE b.element <> 'PORTI_GARDA:prezenta')\n"
   printf '    INTO v_n, v_r FROM pg_temp.porti_ina_%s b;\n' "$T"
@@ -146,14 +161,22 @@ porti_dupa_sql() {
   printf 'DO $porti_cere_%s$ BEGIN\n' "$T"
   printf "  IF to_regclass('pg_temp.porti_ina_%s') IS NULL OR to_regclass('pg_temp.porti_leg_%s') IS NULL OR to_regprocedure('pg_temp.porti_eval_%s()') IS NULL THEN\n" "$T" "$T" "$T"
   printf "    RAISE EXCEPTION 'PORTI_FARA_INAINTE: fotografia portilor de dinainte lipseste din sesiune - refuz, nimic comis'; END IF;\n"
-  printf '  IF (SELECT l.amprenta FROM pg_temp.porti_leg_%s l) IS DISTINCT FROM %s THEN\n' "$T" "$PORTI_ISTORIC"
-  printf "    RAISE EXCEPTION 'PORTI_ISTORIC_SCHIMBAT: alta migrare a fost inregistrata intre fotografia portilor si livrare - refuz, nimic comis; reluati livrarea'; END IF;\n"
+  # r2 (Jakarinos r1 P1): efectele triggerelor AMANATE (si preexistente) intra in evaluare: SET CONSTRAINTS ALL IMMEDIATE inainte de ea
+  # (dupa copie nu mai ruleaza cod al migrarii, deci rezultatul = cel de la COMMIT). Un trigger amanabil care REAMANA evenimente
+  # (functia lui contine SET CONSTRAINTS) ar putea lasa efecte dupa evaluare => refuz fail-closed (indirectarile: limita declarata).
+  printf "  IF EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid\n"
+  printf "              WHERE t.tgdeferrable AND NOT t.tgisinternal AND p.prosrc ~* 'set[[:space:]]+constraints') THEN\n"
+  printf "    RAISE EXCEPTION 'PORTI_REAMANARE: exista un trigger amanabil care reamana evenimente (SET CONSTRAINTS in functia lui) - efectele lui ar putea urma dupa verificarea portilor - refuz, nimic comis'; END IF;\n"
+  printf '  SET CONSTRAINTS ALL IMMEDIATE;\n'
   printf 'END $porti_cere_%s$;\n' "$T"
-  printf 'CREATE TEMP TABLE porti_dup_%s ON COMMIT DROP AS SELECT f.functie, f.element FROM pg_temp.porti_eval_%s() f;\n' "$T" "$T"
+  # aceeasi instructiune: evaluarea de dupa + amprenta istoricului (acelasi snapshot, ca la fotografie)
+  printf 'CREATE TEMP TABLE porti_dup_%s ON COMMIT DROP AS SELECT a.amprenta, f.functie, f.element FROM (SELECT %s AS amprenta) a LEFT JOIN LATERAL pg_temp.porti_eval_%s() f ON true;\n' "$T" "$PORTI_ISTORIC" "$T"
   printf 'DO $porti_dupa_%s$\n' "$T"
   printf 'DECLARE c_perm CONSTANT text[] := %s; c_motiv CONSTANT text := %s;\n' "$perm" "$mot"
   printf '  v_f text[]; v_e text[]; v_noi text; v_ex text; v_nefol text; v_r text; v_n integer;\n'
   printf 'BEGIN\n'
+  printf '  IF (SELECT array_agg(DISTINCT l.amprenta) FROM pg_temp.porti_leg_%s l) IS DISTINCT FROM (SELECT array_agg(DISTINCT d.amprenta) FROM pg_temp.porti_dup_%s d) THEN\n' "$T" "$T"
+  printf "    RAISE EXCEPTION 'PORTI_ISTORIC_SCHIMBAT: alta migrare a fost inregistrata intre fotografia portilor si livrare - refuz, nimic comis; reluati livrarea'; END IF;\n"
   printf '  SELECT coalesce(array_agg(z.functie ORDER BY z.functie COLLATE "C", z.el COLLATE "C"), %s), coalesce(array_agg(z.el ORDER BY z.functie COLLATE "C", z.el COLLATE "C"), %s)\n' "'{}'" "'{}'"
   printf '    INTO v_f, v_e FROM (\n'
   printf "      SELECT DISTINCT d.functie, d.element AS el FROM pg_temp.porti_dup_%s d\n" "$T"

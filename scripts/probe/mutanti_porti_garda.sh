@@ -23,7 +23,7 @@ t = open(p, encoding='utf-8').read()
 if t.count(v) != 1: sys.exit(1)
 open(p, 'w', encoding='utf-8', newline='\n').write(t.replace(v, n))
 PY
-  PROBA_RUNNER="$M/scripts/livrare_migrare.sh" PROBA_SECTIUNI="$sect" PROBA_CAI="$cai" bash "$ROOT/scripts/probe/proba_porti_garda_pg17_local.sh" >"$M/proba.log" 2>&1
+  PROBA_RUNNER="$M/scripts/livrare_migrare.sh" PROBA_SECTIUNI="$sect" PROBA_CAI="$cai" PROBA_PORT="${MUTANT_PORT:-5996}" bash "$ROOT/scripts/probe/proba_porti_garda_pg17_local.sh" >"$M/proba.log" 2>&1
   rc=$?
   if [ "$rc" = 1 ] && grep -qF -- "  NU  $nu" "$M/proba.log"; then
     echo "PRINS   $nume: $(grep -c '  NU  ' "$M/proba.log") asteptari NU, intre ele: '$nu'"
@@ -39,11 +39,23 @@ mutant disparuta_ignorata G cu 'cu/disparuta: cod runner' \
 mutant null_ignorat G fara 'fara/element_null: cod runner' \
   "coalesce(x.e, 'PORTI_GARDA:element NULL')" "x.e"
 mutant eroare_inghitita G cu 'cu/eroare_noua: cod runner' \
-  "element := 'PORTI_GARDA:eroare ' || SQLSTATE || ': ' || SQLERRM; RETURN NEXT; CONTINUE;" "CONTINUE;"
+  "element := 'PORTI_GARDA:eroare ' || SQLSTATE; RETURN NEXT; CONTINUE;" "CONTINUE;"
+# r2 (corecturile Jakarinos r1)
+mutant volatila_acceptata G cu 'cu/volatila: cod runner' \
+  "AND p.provolatile IN ('s', 'i')" "AND true"
+mutant prezenta_doar_forma_buna G fara 'fara/supraincarcata_stearsa: cod runner' \
+  $'    element := \'PORTI_GARDA:prezenta\'; RETURN NEXT;\n    IF r.k <> 1 OR NOT r.forma THEN' \
+  $'    IF r.k = 1 AND r.forma THEN element := \'PORTI_GARDA:prezenta\'; RETURN NEXT; END IF;\n    IF r.k <> 1 OR NOT r.forma THEN'
+mutant fara_imediat G fara 'fara/amanat: cod runner' \
+  "printf '  SET CONSTRAINTS ALL IMMEDIATE;" "printf '  -- fara;"
+mutant reamanare_ignorata G cu 'cu/reamanare: cod runner' \
+  "WHERE t.tgdeferrable AND NOT t.tgisinternal" "WHERE false AND t.tgdeferrable AND NOT t.tgisinternal"
+mutant amprenta_alt_snapshot S cu 'scriitorul extern a comis in timpul fotografiei: livrarea refuzata' \
+  "SELECT DISTINCT b.amprenta FROM pg_temp.porti_ina_%s b;\\n' \"\$T\" \"\$oc\" \"\$T\"" "SELECT %s AS amprenta;\\n' \"\$T\" \"\$oc\" \"\$PORTI_ISTORIC\""
 mutant exceptie_nefolosita_acceptata G fara 'fara/exceptie_nefolosita: cod runner' \
   'printf "  IF v_nefol IS NOT NULL THEN\n"' 'printf "  IF false THEN\n"'
 mutant gol_neverificat L cu 'refuz PORTI_ISTORIC_SCHIMBAT' \
-  "IS DISTINCT FROM %s THEN\n' \"\$T\" \"\$PORTI_ISTORIC\"" "IS DISTINCT FROM %s AND false THEN\n' \"\$T\" \"\$PORTI_ISTORIC\""
+  "FROM pg_temp.porti_dup_%s d) THEN\\n' \"\$T\" \"\$T\"" "FROM pg_temp.porti_dup_%s d) AND false THEN\\n' \"\$T\" \"\$T\""
 echo "Artefacte: $W"
 if [ "$neprinsi" = 0 ]; then echo 'MUTANTI PORTI: TOTI PRINSI'; exit 0; fi
 echo "MUTANTI PORTI: $neprinsi NEPRINSI / INVALIZI"; exit 1

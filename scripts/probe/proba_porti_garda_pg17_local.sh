@@ -42,7 +42,7 @@ MIG_A="$ROOT/supabase/migrations/20270309a_porti_alarma.sql"
 REV_A="$ROOT/supabase/revenire/20270309a_porti_alarma_ROLLBACK.sql"
 OWNER_FN="$ROOT/supabase/migrations/20261130a_sms_modul.sql"
 RUNNER="${PROBA_RUNNER:-$ROOT/scripts/livrare_migrare.sh}"
-SECT=" ${PROBA_SECTIUNI:-G P L A} "; CAI="${PROBA_CAI:-fara cu}"
+SECT=" ${PROBA_SECTIUNI:-G P L S A} "; CAI="${PROBA_CAI:-fara cu}"
 are() { [[ "$SECT" == *" $1 "* ]]; }
 for f in "$MIG_A" "$REV_A" "$RUNNER" "$(dirname "$RUNNER")/livrare_porti.sh"; do [ -f "$f" ] || mediu "lipseste $f"; done
 [ "$RUNNER" = "$ROOT/scripts/livrare_migrare.sh" ] || echo "ATENTIE: runner de proba (mutant?): $RUNNER; sectiuni:$SECT; cai: $CAI"
@@ -161,12 +161,26 @@ are G && for cale in $CAI; do
   caz "$cale" disparuta 10 'fn_pb_porti_e1_lipsa: PORTI_GARDA:functia portii a disparut' - 'DROP FUNCTION public.fn_pb_porti_e1_lipsa();'
   caz "$cale" noua_rosie 10 'fn_pd_porti_lipsa: x' - "CREATE FUNCTION public.fn_pd_porti_lipsa() RETURNS text[] LANGUAGE sql STABLE AS \$f\$ SELECT ARRAY['x'] \$f\$;"
   caz "$cale" noua_verde 0 'PORTI_DUPA: 5 porti evaluate dupa migrare; rosii: niciuna' - "CREATE FUNCTION public.fn_pd_porti_lipsa() RETURNS text[] LANGUAGE sql STABLE AS \$f\$ SELECT '{}'::text[] \$f\$;"
-  caz "$cale" eroare_noua 10 'fn_pc_porti_lipsa_x: PORTI_GARDA:eroare P0001: stricat' - "CREATE OR REPLACE FUNCTION public.fn_pc_porti_lipsa_x() RETURNS text[] LANGUAGE plpgsql STABLE AS \$f\$ BEGIN RAISE EXCEPTION 'stricat'; END \$f\$;"
+  caz "$cale" eroare_noua 10 'fn_pc_porti_lipsa_x: PORTI_GARDA:eroare P0001' - "CREATE OR REPLACE FUNCTION public.fn_pc_porti_lipsa_x() RETURNS text[] LANGUAGE plpgsql STABLE AS \$f\$ BEGIN RAISE EXCEPTION 'stricat'; END \$f\$;"
   caz "$cale" eroare_veche 0 'rosii deja (nu blocheaza, dar nu pot primi lipsuri noi): fn_pc_porti_lipsa_x' \
     "CREATE OR REPLACE FUNCTION public.fn_pc_porti_lipsa_x() RETURNS text[] LANGUAGE plpgsql STABLE AS \$f\$ BEGIN RAISE EXCEPTION 'stricat'; END \$f\$;" 'SELECT 1;'
   caz "$cale" rezultat_null 10 'fn_pc_porti_lipsa_x: PORTI_GARDA:rezultat NULL' - "CREATE OR REPLACE FUNCTION public.fn_pc_porti_lipsa_x() RETURNS text[] LANGUAGE sql STABLE AS \$f\$ SELECT NULL::text[] \$f\$;"
   caz "$cale" element_null 10 'fn_pa_porti_lipsa: PORTI_GARDA:element NULL' - "INSERT INTO public.proba_porti VALUES ('pa', NULL);"
   caz "$cale" supraincarcata 10 'fn_pa_porti_lipsa: PORTI_GARDA:forma neasteptata (2 functii' - "CREATE FUNCTION public.fn_pa_porti_lipsa(integer) RETURNS text[] LANGUAGE sql STABLE AS \$f\$ SELECT '{}'::text[] \$f\$;"
+  # r2 (Jakarinos r1 P2): poarta supraincarcata DEJA inainte, apoi toate variantele sterse => „a disparut” (nu trece tacit)
+  caz "$cale" supraincarcata_stearsa 10 'fn_pa_porti_lipsa: PORTI_GARDA:functia portii a disparut' \
+    "CREATE FUNCTION public.fn_pa_porti_lipsa(integer) RETURNS text[] LANGUAGE sql STABLE AS \$f\$ SELECT '{}'::text[] \$f\$;" \
+    'DROP FUNCTION public.fn_pa_porti_lipsa(); DROP FUNCTION public.fn_pa_porti_lipsa(integer);'
+  # r2: poarta VOLATILE (interogarile ei ar lua snapshot-uri noi) = forma neasteptata
+  caz "$cale" volatila 10 'fn_pa_porti_lipsa: PORTI_GARDA:forma neasteptata (1 functii' - 'ALTER FUNCTION public.fn_pa_porti_lipsa() VOLATILE;'
+  # r2 (Jakarinos r1 P1): trigger AMANAT preexistent, pornit de migrare, care inroseste poarta la COMMIT => vazut de garda
+  caz "$cale" amanat 10 'fn_pa_porti_lipsa: amanat' \
+    "CREATE TABLE public.t_amanat (id integer); CREATE FUNCTION public.fn_tg_amanat() RETURNS trigger LANGUAGE plpgsql AS \$f\$ BEGIN INSERT INTO public.proba_porti VALUES ('pa', 'amanat'); RETURN NULL; END \$f\$; CREATE CONSTRAINT TRIGGER tg_amanat AFTER INSERT ON public.t_amanat DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.fn_tg_amanat();" \
+    'INSERT INTO public.t_amanat VALUES (1);'
+  # r2: un trigger amanabil care REAMANA (SET CONSTRAINTS in functie) => refuz fail-closed
+  caz "$cale" reamanare 10 'PORTI_REAMANARE' \
+    "CREATE TABLE public.t_ream (id integer); CREATE FUNCTION public.fn_tg_ream() RETURNS trigger LANGUAGE plpgsql AS \$f\$ BEGIN SET CONSTRAINTS ALL DEFERRED; RETURN NULL; END \$f\$; CREATE CONSTRAINT TRIGGER tg_ream AFTER INSERT ON public.t_ream DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.fn_tg_ream();" \
+    'SELECT 1;'
   caz "$cale" exceptie 0 "PORTI_EXCEPTIE: porti inrosite cu exceptie declarata: fn_pa_porti_lipsa: lipsa A; motiv: $MOTIV" - \
     "INSERT INTO public.proba_porti VALUES ('pa', 'lipsa A');" --permite-porti-rosii fn_pa_porti_lipsa --motiv-porti-rosii "$MOTIV"
   caz "$cale" exceptie_alta 10 'PORTI_ROSII_NOI' - "INSERT INTO public.proba_porti VALUES ('pa', 'lipsa A');" --permite-porti-rosii fn_pb_porti_e1_lipsa --motiv-porti-rosii "$MOTIV"
@@ -215,6 +229,27 @@ contine 'PORTI_FARA_INAINTE' "$D/fara_ina.log" 'refuz PORTI_FARA_INAINTE'
 egal 'f|1' "$(q "$DB" "SELECT to_regclass('public.t_marcaj') IS NOT NULL, (SELECT count(*) FROM supabase_migrations.schema_migrations)")" 'nimic comis'
 fi
 
+if are S; then
+echo "S. fotografia + amprenta istoricului din ACELASI snapshot (scriitor necoordonat care comite in timpul fotografiei; Jakarinos r1 P1)"
+# pa rosie cu A; migrarea reintroduce A. Un scriitor EXTERN (fara lock-ul runnerului) repara A si inregistreaza o migrare CAT TIMP
+# fotografia ruleaza (poarta lenta 1,5 s, evaluata inaintea lui pa). Cu fotografia si amprenta din snapshot-uri diferite, A ar parea
+# „deja rosie” si istoricul „neschimbat” => livrarea ar trece; corect: PORTI_ISTORIC_SCHIMBAT.
+nou_db; S_DB="$DB"
+q "$S_DB" "UPDATE public.proba_lent SET sec = 1.5; INSERT INTO public.proba_porti VALUES ('pa', 'A')" >/dev/null
+printf '%s\n' "$MIG_GARDA" 'CREATE TABLE public.t_marcaj (id integer);' "INSERT INTO public.proba_porti VALUES ('pa', 'A');" >"$D/mig/20990101a_snapshot.sql"
+( livra "$S_DB" "$D/mig/20990101a_snapshot.sql" 20990101000001 snapshot --plafon-tranzactie-ms 5000; echo "$RC" >"$D/snapshot.rc" ) & P_S=$!
+b=1; for i in $(seq 1 300); do
+  [ "$(q "$S_DB" "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event = 'PgSleep' AND query LIKE '%porti_ina_%'")" = 1 ] && { b=0; break; }
+  sleep 0.05
+done
+ok "$b" 'bariera: fotografia portilor e in curs (poarta lenta doarme in instructiunea fotografiei)'
+q "$S_DB" "BEGIN; INSERT INTO supabase_migrations.schema_migrations (version, name, statements) VALUES ('20990101000009', '20990101z_externa', '{}'); DELETE FROM public.proba_porti WHERE functie = 'pa'; COMMIT" >"$D/snapshot_extern.log"
+wait "$P_S"
+egal 10 "$(cat "$D/snapshot.rc")" 'scriitorul extern a comis in timpul fotografiei: livrarea refuzata'
+contine 'PORTI_ISTORIC_SCHIMBAT' "$D/snapshot.log" 'motivul: istoricul difera de cel din snapshot-ul fotografiei'
+egal 'f|0' "$(q "$S_DB" "SELECT to_regclass('public.t_marcaj') IS NOT NULL, (SELECT count(*) FROM public.proba_porti WHERE functie = 'pa')")" 'nimic comis (A ramane reparata)'
+fi
+
 if are A; then
 echo "A. alarma 20270309a prin runnerul real"
 nou_db; A="$DB"
@@ -250,22 +285,31 @@ q "$A" "DELETE FROM public.proba_porti; SELECT count(*) FROM public.fn_porti_ver
 egal '3|rosu|verde|{}|t' "$(q "$A" "SELECT (SELECT count(*) FROM public.porti_jurnal), j.stare_veche, j.stare_noua, j.lipsuri, (SELECT rosu_din IS NULL FROM public.porti_stare WHERE functie = 'fn_pa_porti_lipsa') FROM public.porti_jurnal j ORDER BY j.id DESC LIMIT 1")" 'reparata: rosu -> verde, rosu_din NULL'
 egal '' "$(ca "$OWN" "SELECT string_agg(functie, ',') FROM public.v_porti_alerte")" 'owner: nicio alerta cand toate sunt verzi si verificarea e recenta'
 q "$A" "DROP FUNCTION public.fn_pb_porti_e1_lipsa(); CREATE OR REPLACE FUNCTION public.fn_pc_porti_lipsa_x() RETURNS text[] LANGUAGE plpgsql STABLE AS \$f\$ BEGIN RAISE EXCEPTION 'stricat'; END \$f\$; SELECT count(*) FROM public.fn_porti_verifica()" >/dev/null
-egal 'fn_pb_porti_e1_lipsa|absenta|{"PORTI_GARDA:functia portii a disparut"},fn_pc_porti_lipsa_x|eroare|{"PORTI_GARDA:eroare P0001: stricat"}' \
+egal 'fn_pb_porti_e1_lipsa|absenta|{"PORTI_GARDA:functia portii a disparut"},fn_pc_porti_lipsa_x|eroare|{"PORTI_GARDA:eroare P0001"}' \
   "$(ca "$OWN" "SELECT string_agg(functie || '|' || stare || '|' || lipsuri::text, ',' ORDER BY functie) FROM public.v_porti_alerte")" 'functie stearsa = absenta, exceptie = eroare (owner le vede)'
 q "$A" "UPDATE public.porti_stare SET verificat_la = now() - interval '3 hours'" >/dev/null
 egal 'fn_pb_porti_e1_lipsa,fn_pc_porti_lipsa_x,verificarea_portilor' "$(ca "$OWN" "SELECT string_agg(functie, ',' ORDER BY functie) FROM public.v_porti_alerte")" 'verificare veche de 3 ore: apare „neverificat”'
-# CONCURENTA: o tranzitie in asteptare (pa rosie), doua sesiuni reale; prima tine lock-ul consultativ 1,5 s, a doua asteapta
+# CONCURENTA (r2, Jakarinos r1 L25: bariere deterministe, nu sleep): o tranzitie in asteptare (pa rosie), doua sesiuni reale.
+#   bariera 1: A tine lock-ul consultativ al verificarii (pg_locks, granted, alt pid); abia apoi porneste B;
+#   bariera 2: B ASTEAPTA lock-ul consultativ (pg_stat_activity: wait_event_type Lock / advisory) cat timp A e deschisa.
 q "$A" "INSERT INTO public.proba_porti VALUES ('pa', 'C1')" >/dev/null
 J0="$(q "$A" "SELECT count(*) FROM public.porti_jurnal WHERE functie = 'fn_pa_porti_lipsa'")"
-( "${PS[@]}" -d "$A" -tA -c "BEGIN; SELECT count(*) FROM public.fn_porti_verifica(); SELECT pg_sleep(1.5); COMMIT;" >"$D/conc_a.log" 2>&1 ) & PA=$!
-sleep 0.4
-( "${PS[@]}" -d "$A" -tA -c "SELECT clock_timestamp(); SELECT count(*) FROM public.fn_porti_verifica(); SELECT clock_timestamp();" >"$D/conc_b.log" 2>&1 ) & PB=$!
+( "${PS[@]}" -d "$A" -tA -c "BEGIN; SELECT count(*) FROM public.fn_porti_verifica(); SELECT pg_sleep(4); COMMIT;" >"$D/conc_a.log" 2>&1 ) & PA=$!
+b1=1; for i in $(seq 1 200); do
+  [ "$(q "$A" "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity s ON s.pid = l.pid WHERE l.locktype = 'advisory' AND l.granted AND s.datname = current_database() AND l.pid <> pg_backend_pid()")" = 1 ] && { b1=0; break; }
+  sleep 0.05
+done
+ok "$b1" 'concurenta, bariera 1: sesiunea A tine lock-ul consultativ al verificarii'
+( "${PS[@]}" -d "$A" -tA -c "SELECT count(*) FROM public.fn_porti_verifica();" >"$D/conc_b.log" 2>&1 ) & PB=$!
+b2=1; for i in $(seq 1 200); do
+  [ "$(q "$A" "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event = 'advisory'")" = 1 ] && { b2=0; break; }
+  sleep 0.05
+done
+ok "$b2" 'concurenta, bariera 2: sesiunea B asteapta lock-ul (A inca deschisa)'
+egal 0 "$(q "$A" "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND state = 'idle in transaction (aborted)'")" 'concurenta: nicio sesiune abandonata'
 wait "$PA"; RA=$?; wait "$PB"; RB=$?
 egal '0|0' "$RA|$RB" 'concurenta: ambele sesiuni terminate fara eroare'
-egal "$((J0 + 1))" "$(q "$A" "SELECT count(*) FROM public.porti_jurnal WHERE functie = 'fn_pa_porti_lipsa'")" 'concurenta: O singura tranzitie in jurnal (a doua a asteptat lock-ul si a vazut starea comisa)'
-ASTEPT="$(tr -d '\r' <"$D/conc_b.log" | grep -E '^[0-9]{4}-' | sed -n '1p;$p' | tr '\n' '|')"
-q "$A" "SELECT extract(epoch FROM ('$(printf '%s' "$ASTEPT" | cut -d'|' -f2)'::timestamptz - '$(printf '%s' "$ASTEPT" | cut -d'|' -f1)'::timestamptz)) >= 0.8" >"$D/conc_t.log"
-egal t "$(cat "$D/conc_t.log")" 'concurenta: a doua sesiune a asteptat (>= 0,8 s) lock-ul primei'
+egal "$((J0 + 1))" "$(q "$A" "SELECT count(*) FROM public.porti_jurnal WHERE functie = 'fn_pa_porti_lipsa'")" 'concurenta: O singura tranzitie in jurnal (B a asteptat lock-ul si a vazut starea comisa de A)'
 # PARITATEA evaluarii: functia din BD = functia temporara generata de runner (aceeasi biblioteca), pe aceleasi porti
 ( . "$ROOT/scripts/livrare_porti.sh"; porti_eval_sql 00000000000000aa ) >"$D/eval_tmp.sql"
 "${PS[@]}" -d "$A" -tA -f "$D/eval_tmp.sql" -c "SELECT (SELECT array_agg(f.functie || '=' || f.element ORDER BY f.functie, f.element) FROM public.fn_porti_evalueaza() f) = (SELECT array_agg(t.functie || '=' || t.element ORDER BY t.functie, t.element) FROM pg_temp.porti_eval_00000000000000aa() t),(SELECT md5(prosrc) FROM pg_proc WHERE oid = 'public.fn_porti_evalueaza()'::regprocedure) = (SELECT md5(prosrc) FROM pg_proc WHERE proname = 'porti_eval_00000000000000aa')" >"$D/paritate.log" 2>&1

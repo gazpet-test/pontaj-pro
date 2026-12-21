@@ -76,21 +76,22 @@ LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $fn$
 DECLARE r record; v text[];
 BEGIN
   FOR r IN SELECT p.proname::text AS n, count(*) AS k,
-                  bool_and(p.pronargs = 0 AND p.prokind = 'f' AND NOT p.proretset AND p.prorettype = 'text[]'::regtype) AS forma
+                  bool_and(p.pronargs = 0 AND p.prokind = 'f' AND NOT p.proretset AND p.prorettype = 'text[]'::regtype
+                           AND p.provolatile IN ('s', 'i')) AS forma
              FROM pg_catalog.pg_proc p
             WHERE p.pronamespace = 'public'::regnamespace AND p.proname ~ '^fn_[a-z0-9]+_porti(_[a-z0-9]+)?_lipsa(_[a-z0-9]+)?$'
             GROUP BY p.proname ORDER BY p.proname COLLATE "C"
   LOOP
     functie := r.n;
+    element := 'PORTI_GARDA:prezenta'; RETURN NEXT;
     IF r.k <> 1 OR NOT r.forma THEN
-      element := 'PORTI_GARDA:forma neasteptata (' || r.k || ' functii cu acest nume; ceruta: fara argumente, intoarce text[])';
+      element := 'PORTI_GARDA:forma neasteptata (' || r.k || ' functii cu acest nume; ceruta: una, fara argumente, STABLE, intoarce text[])';
       RETURN NEXT; CONTINUE;
     END IF;
-    element := 'PORTI_GARDA:prezenta'; RETURN NEXT;
     BEGIN
       EXECUTE format('SELECT public.%I()', r.n) INTO v;
     EXCEPTION WHEN OTHERS THEN
-      element := 'PORTI_GARDA:eroare ' || SQLSTATE || ': ' || SQLERRM; RETURN NEXT; CONTINUE;
+      element := 'PORTI_GARDA:eroare ' || SQLSTATE; RETURN NEXT; CONTINUE;
     END;
     IF v IS NULL THEN element := 'PORTI_GARDA:rezultat NULL'; RETURN NEXT; CONTINUE; END IF;
     FOR element IN SELECT DISTINCT coalesce(x.e, 'PORTI_GARDA:element NULL') FROM unnest(v) AS x(e) LOOP
@@ -192,7 +193,7 @@ BEGIN
     END IF;
   END LOOP;
   -- corpurile exacte (md5 fara CR; aceleasi valori in revenire si in src/portiGarda.test.js)
-  IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = 'public.fn_porti_evalueaza()'::regprocedure) IS DISTINCT FROM '092513062aaccfb1e3c5260c9789fd78'
+  IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = 'public.fn_porti_evalueaza()'::regprocedure) IS DISTINCT FROM '9dffa2b396cfd06a0a131e16c795b22a'
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = 'public.fn_porti_verifica()'::regprocedure) IS DISTINCT FROM '16d44e934e113a9fdea57ce60e08e8da'
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = 'public.fn_porti_alerte()'::regprocedure) IS DISTINCT FROM '659651d9a45861e72be52e6adec07463' THEN
     RAISE EXCEPTION '20270309a: corpurile functiilor nu sunt cele revizuite';

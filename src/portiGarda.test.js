@@ -84,14 +84,27 @@ describe('runnerul — runda 21 (garda porților)', () => {
     expect(sep.indexOf("printf 'SET transaction_timeout = 0;\\n'")).toBeLessThan(sep.indexOf("printf 'BEGIN;\\n'"))
     expect(sep).toContain("pg_advisory_xact_lock(hashtext('gazpet.livrare_migrare'))")
   })
-  it('pasul după: cere fotografia + istoricul neschimbat, apoi refuzurile în ordine; textul fără backslash (mesajul unic)', () => {
+  it('pasul după: fotografia, reamânarea, triggerele amânate, evaluarea + istoricul din același snapshot, apoi refuzurile în ordine', () => {
     const d = LIB.slice(LIB.indexOf('porti_dupa_sql() {'))
-    const ordine = ['PORTI_FARA_INAINTE', 'PORTI_ISTORIC_SCHIMBAT', 'CREATE TEMP TABLE porti_dup_', 'PORTI_ROSII_NOI', 'PORTI_EXCEPTIE_NEFOLOSITA', 'PORTI_EXCEPTIE: ', 'DROP FUNCTION pg_temp.porti_eval_']
+    const ordine = ['PORTI_FARA_INAINTE', 'PORTI_REAMANARE', "printf '  SET CONSTRAINTS ALL IMMEDIATE;", 'CREATE TEMP TABLE porti_dup_', 'PORTI_ISTORIC_SCHIMBAT',
+      'PORTI_ROSII_NOI', 'PORTI_EXCEPTIE_NEFOLOSITA', 'PORTI_EXCEPTIE: ', 'DROP FUNCTION pg_temp.porti_eval_']
     const poz = ordine.map(x => d.indexOf(x))
     expect(poz.every(p => p > 0)).toBe(true)
     expect([...poz].sort((a, b) => a - b)).toEqual(poz)
     // „functia portii a disparut” = poartă prezentă înainte și absentă după
     expect(d).toContain("'PORTI_GARDA:functia portii a disparut'")
+    // r2 (Jakarinos r1 P1): fotografia și evaluarea „după” iau amprenta istoricului în ACEEAȘI instrucțiune (un snapshot)
+    const ina = LIB.slice(LIB.indexOf('porti_inainte_sql() {'), LIB.indexOf('porti_dupa_sql() {'))
+    expect(ina).toContain("AS SELECT a.amprenta, f.functie, f.element FROM (SELECT %s AS amprenta) a LEFT JOIN LATERAL pg_temp.porti_eval_%s() f ON true;")
+    expect(ina).toContain('AS SELECT DISTINCT b.amprenta FROM pg_temp.porti_ina_%s b;')
+    expect(d).toContain("ON COMMIT DROP AS SELECT a.amprenta, f.functie, f.element FROM (SELECT %s AS amprenta) a LEFT JOIN LATERAL pg_temp.porti_eval_%s() f ON true;")
+  })
+  it('evaluarea: prezența pe NUME (orice formă), porți doar STABLE, eroarea fără textul brut (L10)', () => {
+    const c = corpLib()
+    expect(c.indexOf("element := 'PORTI_GARDA:prezenta'; RETURN NEXT;")).toBeLessThan(c.indexOf('IF r.k <> 1 OR NOT r.forma THEN'))
+    expect(c).toContain("AND p.provolatile IN ('s', 'i')")
+    expect(c).toContain("element := 'PORTI_GARDA:eroare ' || SQLSTATE; RETURN NEXT; CONTINUE;")
+    expect(c).not.toMatch(/SQLERRM|MESSAGE_TEXT/)
   })
   it('excepția: doar împreună, nume de poartă, motiv fără $ / backslash / control (validarea locală)', () => {
     const v = LIB.slice(LIB.indexOf('porti_optiuni_ok() {'), LIB.indexOf('# PORTI_EVAL_CORP'))
@@ -148,7 +161,7 @@ describe('Administrator → Alerte: sursa „Porți de siguranță”', () => {
   it('poartă roșie / eroare / dispărută = critic; verde ignorat; primele 5 lipsuri, fără marcajul tehnic', () => {
     const r = alertePorti([
       { functie: 'fn_izo_porti_lipsa', stare: 'rosu', lipsuri: ['a', 'b', 'c', 'd', 'e', 'f', 'g'], rosu_din: '2026-12-20T10:00:00Z', verificat_la: '2026-12-21T10:00:00Z' },
-      { functie: 'fn_portal_porti_lipsa_f1c', stare: 'eroare', lipsuri: ['PORTI_GARDA:eroare P0001: stricat'], rosu_din: '2026-12-21T09:00:00Z' },
+      { functie: 'fn_portal_porti_lipsa_f1c', stare: 'eroare', lipsuri: ['PORTI_GARDA:eroare P0001'], rosu_din: '2026-12-21T09:00:00Z' },
       { functie: 'fn_probe_porti_lipsa', stare: 'absenta', lipsuri: ['PORTI_GARDA:functia portii a disparut'], rosu_din: '2026-12-21T09:30:00Z' },
       { functie: 'fn_alt_porti_lipsa', stare: 'verde', lipsuri: [] },
     ])
@@ -157,7 +170,7 @@ describe('Administrator → Alerte: sursa „Porți de siguranță”', () => {
     expect(r[0].reference).toBe('a · b · c · d · e · și încă 2')
     expect(r[0].timestamp).toBe('2026-12-20T10:00:00Z')
     expect(r[1].title).toBe('Poarta Portal angajat nu se poate verifica (fn_portal_porti_lipsa_f1c)')
-    expect(r[1].reference).toBe('eroare P0001: stricat')
+    expect(r[1].reference).toBe('eroare P0001')
     expect(r[2].title).toBe('Poarta Probe a dispărut din bază (fn_probe_porti_lipsa)')
     for (const a of r) expect(`${a.title} ${a.impact} ${a.reason}`).not.toMatch(/\bAI\b|Claude|Rocky|paw-data/)
   })

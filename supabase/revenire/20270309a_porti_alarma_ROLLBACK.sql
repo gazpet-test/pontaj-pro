@@ -32,7 +32,7 @@ BEGIN
       RAISE EXCEPTION '20270309a revenire: % nu e functia creata de 20270309a (proprietar / DEFINER / search_path)', v_o;
     END IF;
   END LOOP;
-  IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = 'public.fn_porti_evalueaza()'::regprocedure) IS DISTINCT FROM '092513062aaccfb1e3c5260c9789fd78'
+  IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = 'public.fn_porti_evalueaza()'::regprocedure) IS DISTINCT FROM '9dffa2b396cfd06a0a131e16c795b22a'
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = 'public.fn_porti_verifica()'::regprocedure) IS DISTINCT FROM '16d44e934e113a9fdea57ce60e08e8da'
      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = 'public.fn_porti_alerte()'::regprocedure) IS DISTINCT FROM '659651d9a45861e72be52e6adec07463' THEN
     RAISE EXCEPTION '20270309a revenire: corpurile functiilor nu sunt cele din 20270309a';
