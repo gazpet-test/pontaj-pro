@@ -17,6 +17,10 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
 DECLARE
   v_n integer;
 BEGIN
+  -- proba NOTICE-ului: un refuz de drept cu text sensibil sintetic (NU trebuie sa ajunga in NOTICE)
+  IF NEW.notes = 'sensibil-test' THEN
+    RAISE EXCEPTION 'refuz cu date sensibile CNP 1960101123456 POPESCU' USING ERRCODE = '42501';
+  END IF;
   IF NEW.norma = 'CO' AND (TG_OP = 'INSERT' OR OLD.norma IS DISTINCT FROM 'CO') THEN
     INSERT INTO teste_fix.co_pontat (employee_id, zi) VALUES (NEW.employee_id, NEW.date);
     v_n := public.fn_concediu_consolidare(NEW.employee_id, NEW.date);

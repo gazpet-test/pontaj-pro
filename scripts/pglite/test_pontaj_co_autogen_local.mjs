@@ -157,6 +157,11 @@ async function verificaDupa(db, { inainte = false, before = false } = {}) {
   r = await ca(db, P.M, `INSERT INTO public.pontaj_records (employee_id, date, norma) VALUES (501, '2026-12-21', 'CO'), (501, '2026-12-22', 'CO'), (500, '2026-12-21', 'N')`)
   c(r.ok && Number(await val(db, `SELECT count(*) FROM public.pontaj_records WHERE date IN ('2026-12-21', '2026-12-22')`)) === 3
     && await cereri(db, 501, '2026-12-21') === 0 && await cereri(db, 501, '2026-12-22') === 0, `non-HR multi-rand (${r.ok} ${r.msg || ''})`)
+  // 10b. un 42501 cu text sensibil (sintetic) din corpul vechi: pontaj salvat, NOTICE-ul are DOAR textul constant, fara mesajul brut
+  r = await ca(db, P.M, pontaj(501, '2026-12-23', 'N', 'sensibil-test'))
+  c(r.ok && (await rand(db, 501, '2026-12-23'))?.notes === 'sensibil-test', `42501 cu text sensibil: pontajul nu s-a salvat (${r.cod} ${r.msg})`)
+  c(r.note.some(x => /nu s-a generat \(alt refuz de drept\)/.test(x)) && !r.note.some(x => /CNP|1960101123456|POPESCU/.test(x)),
+    `42501 cu text sensibil: NOTICE-ul nu e constant / scapa mesajul brut (${r.note.join(' | ').slice(0, 160)})`)
   // 11. consolidarea fara JWT (cron-ul) recupereaza zilele CO fara cerere (fixture-ul consolidarii citeste teste_fix.co_pontat; consolidarea
   //     reala citeste pontajul -> zilele CO din pontaj se copiaza intai acolo)
   await db.exec('RESET ROLE')
@@ -186,7 +191,10 @@ async function verificaInainte(db) {
 // ---- formele corpului vechi (t2) ----
 const FIX = (corp, extra = '') => `CREATE OR REPLACE FUNCTION public.trg_pontaj_co_autogen() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $fn$${corp}$fn$;${extra}`
-const LOGICA = `  IF NEW.norma = 'CO' AND (TG_OP = 'INSERT' OR OLD.norma IS DISTINCT FROM 'CO') THEN
+const LOGICA = `  IF NEW.notes = 'sensibil-test' THEN
+    RAISE EXCEPTION 'refuz cu date sensibile CNP 1960101123456 POPESCU' USING ERRCODE = '42501';
+  END IF;
+  IF NEW.norma = 'CO' AND (TG_OP = 'INSERT' OR OLD.norma IS DISTINCT FROM 'CO') THEN
     INSERT INTO teste_fix.co_pontat (employee_id, zi) VALUES (NEW.employee_id, NEW.date);
     PERFORM public.fn_concediu_consolidare(NEW.employee_id, NEW.date);
   ELSIF TG_OP = 'UPDATE' AND OLD.norma = 'CO' AND NEW.norma IS DISTINCT FROM 'CO' THEN
@@ -200,6 +208,8 @@ const VARIANTE = [
   ['eticheta + comentariu dupa END', FIX(`<<corp>>\nDECLARE\n  v_n integer := 0;\nBEGIN\n${LOGICA}  RETURN NEW;\nEND corp -- sfarsit; cu punct si virgula in comentariu\n`), {}],
   ['";" + comentariu dupa END', FIX(`BEGIN\n${LOGICA}  RETURN NEW;\nEND; -- final\n`), {}],
   ['"$function$" in corp (delimitatorul se alege altfel)', FIX(`BEGIN\n  -- mentiune: $function$ si $functionx\n${LOGICA}  RETURN NEW;\nEND;`), {}],
+  ['antet cu "$user" in search_path (r1 P3)', `CREATE OR REPLACE FUNCTION public.trg_pontaj_co_autogen() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = "$user", public, pg_temp AS $fn$BEGIN\n${LOGICA}  RETURN NEW;\nEND;$fn$;`, {}],
   ['trigger BEFORE care modifica NEW inainte de generare', FIX(`
 BEGIN
   IF NEW.norma = 'CO' THEN
@@ -214,6 +224,9 @@ CREATE TRIGGER trg_pontaj_co_autogen_ins BEFORE INSERT ON public.pontaj_records 
 CREATE TRIGGER trg_pontaj_co_autogen_upd BEFORE UPDATE ON public.pontaj_records FOR EACH ROW EXECUTE FUNCTION public.trg_pontaj_co_autogen();`), { before: true }],
 ]
 // in varianta BEFORE, managerul trebuie sa vada randul EXACT cum l-a trimis (fara " [CO]" adaugat de trigger inainte de refuz)
+// r1 P2 (Jakarinos): un corp vechi care foloseste un nume co403_* ca nume de coloana; invelit fara gardă, plpgsql.variable_conflict = error
+// il face ambiguu (42702) -> preflight-ul trebuie sa-l refuze
+const COLIZIUNE = FIX(`\nBEGIN\n  SELECT co403_mesaj INTO NEW.notes FROM (VALUES ('pastrat'::text)) AS s(co403_mesaj);\n${LOGICA}  RETURN NEW;\nEND;\n`)
 
 // ══════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
 if (ruleaza('t0')) {
@@ -234,6 +247,9 @@ if (ruleaza('t0')) {
     ['un al treilea trigger pe functie', 'CREATE TRIGGER trg_strain AFTER DELETE ON public.pontaj_records FOR EACH ROW EXECUTE FUNCTION public.trg_pontaj_co_autogen()', /nu e folosita exact/],
     ['trigger-ul de UPDATE scos', 'DROP TRIGGER trg_pontaj_co_autogen_upd ON public.pontaj_records', /nu e folosita exact/],
     ['optiune de compilator la inceputul corpului', FIX('#variable_conflict use_column\nBEGIN\n  RETURN NEW;\nEND'), /optiuni de compilator/],
+    ['coliziune de nume cu blocul exterior (r1 P2, exemplul Jakarinos)', COLIZIUNE, /foloseste deja identificatori co403/],
+    ['coliziune scrisa cu majuscule / citata', FIX('BEGIN\n  PERFORM 1 FROM (VALUES (1)) AS s("CO403_Mesaj");\n  RETURN NEW;\nEND'), /foloseste deja identificatori co403/],
+    ['un trigger dezactivat', 'ALTER TABLE public.pontaj_records DISABLE TRIGGER trg_pontaj_co_autogen_ins', /nu e folosita exact/],
     ['functia lipsa', 'DROP TRIGGER trg_pontaj_co_autogen_ins ON public.pontaj_records; DROP TRIGGER trg_pontaj_co_autogen_upd ON public.pontaj_records; DROP FUNCTION public.trg_pontaj_co_autogen()', /lipsesc pontaj_records \/ trg_pontaj_co_autogen/],
   ]
   for (const [et, prep, re] of ABATERI) {
@@ -308,8 +324,14 @@ if (ruleaza('t3')) {
   const DRIFT = [
     ['corpul schimbat dupa migrare (in blocul interior)', FIX(c1.replace("'Ziua nu mai e CO in pontaj (fixture).'", "'schimbat'")), /blocul interior nu mai e corpul vechi/],
     ['antetul schimbat dupa migrare', FIX(c1.replace('co403_rand_initial := NEW;', 'co403_rand_initial := NEW; -- x')), /nu are antetul pus de migrare/],
-    ['un trigger in plus pe functie', 'CREATE TRIGGER trg_strain AFTER DELETE ON public.pontaj_records FOR EACH ROW EXECUTE FUNCTION public.trg_pontaj_co_autogen()', /nu mai sunt cele de la migrare/],
-    ['functia devenita INVOKER', 'ALTER FUNCTION public.trg_pontaj_co_autogen() SECURITY INVOKER', /nu mai e trigger-ul plpgsql DEFINER/],
+    ['un trigger in plus pe functie', 'CREATE TRIGGER trg_strain AFTER DELETE ON public.pontaj_records FOR EACH ROW EXECUTE FUNCTION public.trg_pontaj_co_autogen()', /trigger-ele .* difera de cele de la aplicare/],
+    ['functia devenita INVOKER', 'ALTER FUNCTION public.trg_pontaj_co_autogen() SECURITY INVOKER', /atributele .* difera de cele de la aplicare/],
+    // r1 P2 (Jakarinos): deriva fata de APLICARE, nu fata de inceputul revenirii
+    ['un trigger dezactivat dupa aplicare', 'ALTER TABLE public.pontaj_records DISABLE TRIGGER trg_pontaj_co_autogen_ins', /trigger-ele .* difera de cele de la aplicare/],
+    ['definitia unui trigger schimbata sub acelasi nume', 'DROP TRIGGER trg_pontaj_co_autogen_upd ON public.pontaj_records; CREATE TRIGGER trg_pontaj_co_autogen_upd AFTER UPDATE OF norma ON public.pontaj_records FOR EACH ROW EXECUTE FUNCTION public.trg_pontaj_co_autogen()', /trigger-ele .* difera de cele de la aplicare/],
+    ['search_path schimbat', 'ALTER FUNCTION public.trg_pontaj_co_autogen() SET search_path = public', /atributele .* difera de cele de la aplicare/],
+    ['ACL schimbat', 'REVOKE EXECUTE ON FUNCTION public.trg_pontaj_co_autogen() FROM anon', /atributele .* difera de cele de la aplicare/],
+    ['comentariu schimbat', "COMMENT ON FUNCTION public.trg_pontaj_co_autogen() IS 'alt comentariu'", /atributele .* difera de cele de la aplicare/],
   ]
   for (const [et, prep, re] of DRIFT) {
     const e = await eroare(revino(db, REV, { prep }))
@@ -347,7 +369,7 @@ if (ruleaza('t4')) {
   }
   // postconditia: corpul vechi alterat la invelire (o litera) -> refuz la aplicare
   {
-    const text = inloc(MIG, 'v_nou := v_p1 || md5(v_src) || v_p2 || v_src || v_term || v_coada;', "v_nou := v_p1 || md5(v_src) || v_p2 || replace(v_src, 'fixture', 'fixturE') || v_term || v_coada;")
+    const text = inloc(MIG, 'v_nou := v_antet || v_src || v_term || v_coada;', "v_nou := v_antet || replace(v_src, 'fixture', 'fixturE') || v_term || v_coada;")
     const db = await baza()
     const e = await eroare(aplica(db, text))
     ok(/corpul vechi nu e VERBATIM/.test(e || ''), `mutantul „corp vechi alterat la invelire” e prins (${(e || 'TRECE').slice(0, 90)})`)
@@ -358,7 +380,37 @@ if (ruleaza('t4')) {
     const text = inloc(MIG, "EXECUTE v_cap || v_tag_nou || v_nou || v_tag_nou;", "EXECUTE replace(v_cap, 'SET search_path', 'SET work_mem TO ''4MB''' || chr(10) || ' SET search_path') || v_tag_nou || v_nou || v_tag_nou;")
     const db = await baza()
     const e = await eroare(aplica(db, text))
-    ok(/atributele trg_pontaj_co_autogen\(\) s-au schimbat/.test(e || ''), `mutantul „configuratie schimbata la reconstruire” e prins (${(e || 'TRECE').slice(0, 90)})`)
+    ok(/atributele \/ trigger-ele trg_pontaj_co_autogen\(\) s-au schimbat/.test(e || ''), `mutantul „configuratie schimbata la reconstruire” e prins (${(e || 'TRECE').slice(0, 90)})`)
+    await db.close()
+  }
+  // r1 P2: NOTICE cu mesajul brut -> proba cu text sensibil
+  {
+    const text = inloc(MIG, "THEN co403_mesaj ELSE ''alt refuz de drept'' END", "THEN co403_mesaj ELSE co403_mesaj END")
+    const db = await baza()
+    let ab
+    try { await aplica(db, text); ab = await verificaDupa(db) } catch (e) { ab = ['refuzat la aplicare: ' + e.message.slice(0, 120)] }
+    ok(ab.some(x => /text sensibil/.test(x)), `mutantul „NOTICE cu mesajul brut” e prins: ${ab.join(' | ').slice(0, 170) || 'NIMIC'}`)
+    await db.close()
+  }
+  // r1 P2: fara garda de coliziune -> corpul cu co403_mesaj ca nume de coloana se invelește si cade la executie (42702)
+  {
+    const text = inloc(MIG, "IF strpos(lower(v_src), 'co403') > 0 THEN", 'IF false THEN')
+    const db = await baza(COLIZIUNE)
+    let ab
+    try { await aplica(db, text); ab = await verificaDupa(db) } catch (e) { ab = ['refuzat la aplicare: ' + e.message.slice(0, 120)] }
+    ok(ab.length > 0 && !/^refuzat la aplicare/.test(ab[0]), `mutantul „fara garda de coliziune” e prins (corpul invelit cade): ${ab.join(' | ').slice(0, 170) || 'NIMIC'}`)
+    await db.close()
+  }
+  // r1 P2: revenirea fara comparatia atributelor cu aplicarea -> accepta un search_path schimbat dupa aplicare
+  {
+    const text = inloc(REV, 'IS DISTINCT FROM v_ma THEN', 'IS DISTINCT FROM v_ma AND false THEN')
+    const db = await baza()
+    await aplica(db)
+    const eReal = await eroare(revino(db, REV, { prep: 'ALTER FUNCTION public.trg_pontaj_co_autogen() SET search_path = public' }))
+    const e = await eroare(revino(db, text, { prep: 'ALTER FUNCTION public.trg_pontaj_co_autogen() SET search_path = public' }))
+    // fara verificarea din pre, postconditia revenirii (atributele de dupa = amprenta de la aplicare) refuza tot
+    ok(/difera de cele de la aplicare/.test(eReal || '') && /revenire post: atributele/.test(e || ''),
+      `mutantul revenirii „fara comparatia cu aplicarea” e prins de postconditie (real: ${(eReal || 'TRECE').slice(0, 60)}; mutant: ${(e || 'TRECE').slice(0, 60)})`)
     await db.close()
   }
   // revenirea care nu repune nimic -> postconditia revenirii
