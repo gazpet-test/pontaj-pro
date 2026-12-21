@@ -456,8 +456,16 @@ def are_cifre(s):
     return any(ch.isnumeric() for ch in s)  # orice caracter numeric Unicode (ca \p{N} din edge): 0-9, ², ½, cifre arabe ...
 
 
-def clasifica(it):
+MOTIV_LITERE = 'diferenta de litere fara cifre: fara AI, de verificat de om (LightOn ramane provizoriu)'
+MOTIV_LITERE_TOATE = 'litere fara cifre (drumul ERP, Q1 = C: toate diferentele)'
+
+
+def clasifica(it, toate_diferentele=False):
     """(fel, motiv, la_om). fel = 'trimite' (merge la Claude) sau 'fara_ai' (nu se plateste nimic pe el).
+    toate_diferentele (drumul ERP, decizia owner-ului Q1 = C, 21.12.2026, Jakarinos #1486 r2 P1): si diferentele de LITERE fara cifre
+    (ex. „obligatoriu” / „optional”) merg la Claude. Raman fara arbitraj, EXPLICIT, doar cazurile care nu se pot arbitra automat (tipurile
+    FARA_AI_TIP: structura de tabel diferita, banda intreaga oprita de garda, banda goala la un cititor; tipul necunoscut; citirile
+    invalide) — la om — si cosmeticele (spatii, diacritice, punctuatie din afara numerelor, chenare, imagine / sigla) — fara efect.
     la_om = adevarat pentru ORICE dezacord fara AI care nu e doar cosmetic (Jakarinos #1353 r1 P2 + decizia coordonatoarei):
     tipurile fara arbitraj automat, tipul necunoscut, citirile invalide si diferentele de litere fara cifre; acolo textul LightOn
     e doar provizoriu, iar rezultatul planului e declarat incomplet. Cosmeticele (imagine / sigla, spatii, diacritice,
@@ -489,7 +497,9 @@ def clasifica(it):
         return 'trimite', 'cifre', False
     if it.get('e_cantitate') is True:
         return 'trimite', 'e_cantitate', False
-    return 'fara_ai', 'diferenta de litere fara cifre: fara AI, de verificat de om (LightOn ramane provizoriu)', True
+    if toate_diferentele:
+        return 'trimite', MOTIV_LITERE_TOATE, False
+    return 'fara_ai', MOTIV_LITERE, True
 
 
 # --- apelul HTTP ---------------------------------------------------------------------------------------------------------
@@ -564,7 +574,7 @@ class Arbitraj:
     arbitraje, nu pe tot istoricul cererii (None = regula cumulata de pana acum)."""
 
     def __init__(self, root, cerere, cfg, cheie, contract, *, http=post_api, acum=time.time,
-                 verifica_oprire=None, jurnal=None, prag=PRAG_NH, minim=MIN_NH, banca=None, fereastra=None):
+                 verifica_oprire=None, jurnal=None, prag=PRAG_NH, minim=MIN_NH, banca=None, fereastra=None, toate_diferentele=False):
         self.root, self.cerere, self.cfg, self.cheie, self.k = pathlib.Path(root), cerere, cfg, cheie, contract
         self.http, self.acum, self.prag, self.minim = http, acum, prag, minim
         self.verifica_oprire = verifica_oprire or (lambda: None)
@@ -576,6 +586,7 @@ class Arbitraj:
         self.fereastra = fereastra
         self.ultimele = collections.deque(maxlen=fereastra) if fereastra else None
         self.banca = banca or BancaLocala(self)
+        self.toate_diferentele = toate_diferentele is True   # drumul ERP (Q1 = C); coada obisnuita ramane pe regula cifrelor
 
     # --- banii --------------------------------------------------------------------------------------------------------
     def zi(self):
@@ -704,10 +715,14 @@ class Arbitraj:
                 _adauga(apeluri, {'a': x.get('a'), 'faza': 'gata', 'rezultat': 'necunoscut', 'la': int(self.acum())})
                 decise.add(nec['item_sha256'])
                 self._numara(nec)
-        for it in items:
+        ordine = items
+        if self.toate_diferentele:
+            # drumul ERP: intai diferentele cu cifre / cantitati, apoi cele de litere (la plafon raman nearbitrate cele mai putin importante)
+            ordine = sorted(items, key=lambda x: 1 if clasifica(x, True)[1] == MOTIV_LITERE_TOATE else 0)
+        for it in ordine:
             if it['item_sha256'] in decise:
                 continue
-            fel, motiv, la_om = clasifica(it)
+            fel, motiv, la_om = clasifica(it, self.toate_diferentele)
             if fel == 'trimite':
                 if self.oprire is not None:
                     continue  # ramane nearbitrat (plafon / prag / cheie)

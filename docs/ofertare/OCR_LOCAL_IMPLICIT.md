@@ -140,6 +140,16 @@ Sarcina programată pe serverul AI (contul care rulează deja coada `ocr_coada`)
 
 ## 8. Limite cunoscute
 
+- Runda 2 Jakarinos (21.12): (a) **Q1 = C pe drumul ERP înseamnă TOATE diferențele**: `Arbitraj(toate_diferentele=True)` trimite la
+  Claude și diferențele doar de litere (ex. „obligatoriu” / „opțional”), DUPĂ cele cu cifre / cantități (la plafon rămân nearbitrate cele
+  mai puțin importante). Rămân fără arbitraj, explicit: tipurile care nu se pot arbitra automat (structura de tabel diferită, bandă întreagă
+  oprită de gardă, bandă goală la un cititor, tip necunoscut, citiri invalide) — la om — și cosmeticele (spații, diacritice, punctuație din
+  afara numerelor, chenare, imagine / siglă) — fără efect. Coada obișnuită rămâne pe regula cifrelor. **Costul crește**: estimarea de
+  ~25 USD pe Drobeta era doar pentru cele ~1.950 de diferențe cu cifre; diferențele de text vin peste ele (numărul exact se vede la prima
+  rulare reală), iar plafonul licitației (max 50 USD) oprește curat. (b) Verificarea documentului la scrierea textului / eșec / anulare / cerere
+  se face SUB lock (licitația FOR KEY SHARE, apoi documentul FOR NO KEY UPDATE), cu offsetul inclus. (c) Rezultatele deja plătite și salvate
+  (deciziile arbitrajului, transcrierile din registru) se recuperează și fără buget; bugetul condiționează doar apelurile noi. (d) O pagină cu
+  o bandă necitită intră în `pagini_necitite` (document „partial”), chiar dacă alte benzi au text.
 - Runda 1 Jakarinos (21.12): (a) o rezervare existentă (aceeași cheie, reluată după un răspuns pierdut) trece și ea prin token / plafon
   activ / poarta pe cheltuială; refuzată, pasul o închide cu cost 0 (apelul nu s-a făcut), iar cheia unei rezervări deja decontate nu mai
   autorizează niciun apel; (b) plasa ține un registru persistent pe pagină (`transcriere.jsonl` în folderul cererii): cel mult UN apel plătit

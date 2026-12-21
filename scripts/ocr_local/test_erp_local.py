@@ -391,6 +391,56 @@ class PasTests(unittest.TestCase):
             self.assertIn('Pagina doi: 7 buc', scrieri[1]['text'])
             self.assertEqual(scrieri[1]['pagini_necitite'], [])
 
+    def test_pagina_incompleta_e_necitita(self):
+        # Jakarinos r2 P2: o banda citita + una necitita pe aceeasi pagina -> pagina in pagini_necitite (document partial), nu „integral”
+        p = [(1, 'Text banda 1\n[BANDĂ NECITITĂ p0001_b1: fără citire validă la ambii cititori]'), (2, 'Complet'),
+             (3, '[BANDĂ GOALĂ DE VERIFICAT p0003_b0: niciun text citit; se verifică imaginea benzii]\nrest'), (4, '')]
+        self.assertEqual(E.pagini_necitite(p, {1: 'ocr', 2: 'ocr', 3: 'ocr', 4: 'exclus_pagina_alba'}), [1, 3])
+        with temporar() as tmp:
+            e = EdgeFals({'preia': lambda a, n: ok(cerere()) if n == 1 else ok({'cerere': None}), 'pdf': url_ok})
+            p2 = pas(tmp, e, text='⟦PAGINA 1⟧\nCantitate 105 mc\n[BANDĂ NECITITĂ p0001_b1: fără citire validă la ambii cititori]\n\n⟦PAGINA 2⟧\nAlt text')
+            p2.tura(); p2.tura(preia=False)
+            (_, a), = e.ops('text_scrie')
+            self.assertEqual(a['pagini_necitite'], [1])
+            self.assertIn('Cantitate 105 mc', a['text'])
+
+    def test_rezultatele_platite_se_recupereaza_fara_buget(self):
+        # Jakarinos r2 P1: cadere dupa ce transcrierea / deciziile au fost platite si salvate; preluarea urmatoare are plafonul OPRIT ->
+        # acelasi text recuperat, zero apeluri / rezervari noi; apelul ramas deschis se deconteaza ca necunoscut si fara buget
+        class Cadere(BaseException):
+            pass
+        with temporar() as tmp:
+            def preia(a, n):
+                if n == 1:
+                    return ok(cerere(critic=True, plafon={'activ': True, 'disponibil_usd': 5}))
+                if n == 3:
+                    return ok(cerere(critic=True, plafon={'activ': False, 'disponibil_usd': 0}))
+                return ok({'cerere': None})
+            e = EdgeFals({'preia': preia, 'pdf': url_ok, 'text_scrie': lambda a, n: Cadere() if n == 1 else ok({'ok': True, 'status': 'procesat'})})
+            apeluri = []
+            p = pas(tmp, e, transcrie=lambda png, c, ch, b, **kk: (apeluri.append(1), 'Pagina doi: 7 buc')[1])
+            p.tura()
+            with self.assertRaises(Cadere):
+                p.tura(preia=False)
+            rez0 = len(e.ops('rezerva'))
+            # o pagina cu apel inceput si neincheiat (start fara rezultat) in registru
+            d = next((tmp / 'ocr_erp').glob('e41_*'))
+            E.RegistruTranscriere(d).scrie(9, 'start', 'cd' * 16, limita=0.02)
+            st = json.loads((d / 'stare.json').read_text(encoding='utf-8'))
+            st['local'] = 'pierduta'
+            E.scrie_stare(d, st)
+            reconciliate = []
+            p2 = pas(tmp, e, transcrie=lambda png, c, ch, b, **kk: (apeluri.append(2), 'nu')[1],
+                     text='⟦PAGINA 1⟧\nCantitate 105 mc\n\n⟦PAGINA 2⟧\n[BANDĂ NECITITĂ p0002_b0: fără citire validă la ambii cititori]\n\n⟦PAGINA 9⟧\n',
+                     reconciliaza=lambda pd, s: (reconciliate.append(1), {'stare': 'reconciliat', 'aplicate_claude': 2})[1])
+            p2.tura(preia=True); p2.tura(preia=False)
+            self.assertEqual(apeluri, [1], 'transcrierea salvata refolosita, niciun apel nou')
+            self.assertEqual(len(e.ops('rezerva')), rez0, 'fara buget: nicio rezervare noua')
+            self.assertIn(('deconteaza', {'cheie': E.BancaERP.cheie('cd' * 16), 'cost': None}), e.ops('deconteaza'))
+            scrieri = [x for _, x in e.ops('text_scrie')]
+            self.assertIn('Pagina doi: 7 buc', scrieri[-1]['text'])
+            self.assertEqual(reconciliate, [1], 'deciziile salvate se reconciliaza fara buget')
+
     def test_pragul_ferestrei_granita(self):
         # pragul drumului ERP (docs/ofertare/OCR_LOCAL_IMPLICIT.md §3): pe ultimele 40, „peste 85 %” la om opreste -> 34/40 continua, 35/40 opreste
         self.assertEqual((E.FEREASTRA, E.PRAG, E.MINIM), (40, 0.85, 20))

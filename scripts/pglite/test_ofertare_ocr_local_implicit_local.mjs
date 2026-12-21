@@ -208,6 +208,25 @@ async function genereaza() {
 }
 if (process.argv.includes('--scrie')) await genereaza()
 const MIG = citeste(F_MIG), REV = citeste(F_REV)
+// Fixtura pentru un cluster PostgreSQL REAL si dispensabil (supabase/tests/20270310a_ofertare_ocr_local_implicit_concurenta.sh): aceeasi baza ca
+// proba PGlite (rolurile API create doar daca lipsesc, auth.uid(), scheletul cu functiile verbatim, drepturile implicite, datele sintetice) +
+// migrarea livrata ca runnerul (READ COMMITTED + marcajul legat de txid). Rulata de superuser-ul `postgres` (garda migrarii cere current_user postgres).
+if (arg('--fixtura-pg')) {
+  const roluri = `DO $r$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN CREATE ROLE anon NOLOGIN NOINHERIT; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN CREATE ROLE authenticated NOLOGIN NOINHERIT; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN CREATE ROLE service_role NOLOGIN NOINHERIT BYPASSRLS; END IF;
+END $r$;
+GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
+CREATE SCHEMA auth;
+GRANT USAGE ON SCHEMA auth TO anon, authenticated, service_role;
+${BOOT[BOOT.length - 2]};
+${BOOT[BOOT.length - 1]};`
+  const runner = ['BEGIN ISOLATION LEVEL READ COMMITTED;', `SELECT set_config('gazpet.livrare_migrare', '${NUME}:' || txid_current(), true);`, MIG, 'COMMIT;'].join('\n')
+  writeFileSync(arg('--fixtura-pg'), [roluri, SCHELET, IMPLICITE, DATE, runner].join('\n'))
+  console.log('FIXTURA', arg('--fixtura-pg'))
+  process.exit(0)
+}
 const aplica = (db, text = MIG, o) => caRunner(db, NUME, text, o)
 const revino = (db, text = REV, o) => caRunner(db, NUME_REV, text, o)
 const PY = (() => {
@@ -489,6 +508,12 @@ if (ruleaza('t1')) {
   ok(r.ok && r.v.refuz === 'depasit', 'documentul schimbat = refuz „depasit”')
   ok((await val(db, `SELECT text_extras IS NULL FROM public.ofertare_documente_atribuire WHERE id = 804`)) === true
     && (await val(db, `SELECT stare FROM public.ofertare_ocrl_cereri WHERE id = $1`, [c804.cerere])) === 'depasita', 'documentul neatins, cererea „depasita”')
+  // (r2 P1) offsetul documentului schimbat dupa cerere (alta impartire in bucati) = „depasit”, nimic scris
+  const c804b = await (async () => { await db.exec(`UPDATE public.ofertare_documente_atribuire SET status_procesare = 'neprocesat', fisier_path = '${LIC1}/atribuire/mutat_v3.pdf' WHERE id = 804`); return cerereVie(db, 804) })()
+  await db.exec(`UPDATE public.ofertare_documente_atribuire SET pagina_offset = 20 WHERE id = 804`)
+  r = await srv(db, RPC.text(c804b.cerere, c804b.token, TEXT_OK, [], 'ocr-local-lighton-mineru', null))
+  ok(r.ok && r.v.refuz === 'depasit' && (await val(db, `SELECT text_extras IS NULL FROM public.ofertare_documente_atribuire WHERE id = 804`)) === true,
+    `offset schimbat dupa cerere = „depasit”, documentul neatins: ${JSON.stringify(r.v ?? r.msg)}`)
   // esecul
   const c805 = await cerereVie(db, 805)
   r = await srv(db, RPC.esec(c805.cerere, K(5), 'plan imposibil'))
@@ -628,7 +653,7 @@ if (ruleaza('t3')) {
       `  IF v_uid IS NULL OR p_licitatie_id IS NULL THEN`), async db => {
       // poarta pe cheltuiala verificata de functia insasi, inaintea scrierii plafonului (nu doar de ofertare_coada_porneste, dupa)
       const r = await ecran(db, U.EDIT, RPC.porneste(LIC1, 25)); return !r.ok && /Citirea costa/.test(r.msg) }],
-    ['text_scrie fara CAS pe document', mutant(`  IF d.fisier_path IS DISTINCT FROM c.fisier_path OR d.status_procesare IS DISTINCT FROM 'in_lucru'
+    ['text_scrie fara CAS pe document', mutant(`  IF d.fisier_path IS DISTINCT FROM c.fisier_path OR d.status_procesare IS DISTINCT FROM 'in_lucru' OR d.pagina_offset IS DISTINCT FROM c.pagina_offset
      OR (CASE`, `  IF false
      AND (CASE`), async db => {
       await ecran(db, U.OWNER, RPC.porneste(LIC1, 5)); const c = await cerereVie(db, 804)

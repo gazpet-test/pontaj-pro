@@ -461,6 +461,31 @@ class PlanTests(unittest.TestCase):
         c = citiri_din(corp)
         return raspuns('ales_mineru') if '10,5' in c['citire_mineru'] else raspuns('ales_lighton')
 
+    def test_drumul_erp_trimite_si_diferentele_de_litere(self):
+        # Jakarinos #1486 r2 P1 (Q1 = C): pe drumul ERP o diferenta EXCLUSIV textuala („obligatoriu” / „optional”), cu buget, se rezerva si
+        # se trimite; pe coada obisnuita (implicit) ramane fara AI, la om. Cosmeticele raman fara AI in ambele.
+        L = 'Ofertantul este obligatoriu sa prezinte certificatul de calitate si un text comun destul de lung aici'
+        M = 'Ofertantul este optional sa prezinte certificatul de calitate si un text comun destul de lung aici'
+        for toate, apeluri in ((False, 0), (True, 1)):
+            with temporar() as tmp:
+                d, plan = fa_plan_png(tmp, 'doc')
+                scrie_citiri(d, plan, {'p0001_b0': (L, M)})
+                compare(d)
+                api = Api(lambda c, n: raspuns('needs_human'))
+                rezervari = []
+
+                class Banca(ARB.BancaLocala):
+                    def rezerva(self, a, k, limita):
+                        rezervari.append(a)
+                        super().rezerva(a, k, limita)
+                arb = ARB.Arbitraj(tmp / 'coada', 'c000001', CFG, CHEIE, ARB.contract_arbitru(), http=api, toate_diferentele=toate)
+                arb.banca = Banca(arb)
+                arb.plan(d, plan)
+                self.assertEqual((len(api.cereri), len(rezervari)), (apeluri, apeluri), toate)
+        self.assertEqual(ARB.clasifica(it('text', 'obligatoriu', 'optional'), True)[:3:2], ('trimite', False))
+        for x in (it('text', 'Teava', 'Țeava'), it('text', 'a, b.', 'a b'), it('structura_tabele', 'x', 'y'), it('tip_nou', 'x', 'y')):
+            self.assertEqual(ARB.clasifica(x, True)[0], 'fara_ai', x)
+
     def test_complet_text_final_si_rezolvare(self):
         with temporar() as tmp:
             d, plan = self.pregateste(tmp)

@@ -206,9 +206,13 @@ def fara_marcaje_banda(t):
 
 
 def pagini_necitite(pagini, rute):
-    """Paginile fara niciun text citit (orientare nerezolvata, toate benzile necitite / goale la ambii cititori). Paginile albe
+    """Paginile necitite INTEGRAL: fara niciun text citit (orientare nerezolvata, toate benzile necitite / goale la ambii cititori) SAU
+    incomplete (cel putin o banda necitita / goala de verificat, chiar daca altele au text — Jakarinos r2 P2: altfel pagina ar intra
+    „integral”). Toate intra in pagini_necitite (document 'partial') si sunt candidate la plasa pe documentele critice. Paginile albe
     (exclus_pagina_alba) nu sunt necitite: n-au ce da."""
-    return sorted(n for n, t in pagini if not fara_marcaje_banda(t) and rute.get(n) != 'exclus_pagina_alba')
+    def incompleta(t):
+        return any(l.startswith(MARCAJE_BANDA) for l in t.split('\n'))
+    return sorted(n for n, t in pagini if (not fara_marcaje_banda(t) or incompleta(t)) and rute.get(n) != 'exclus_pagina_alba')
 
 
 def compune_text(pagini, necitite, transcrise=None, max_text=MAX_TEXT, offset=0):
@@ -353,13 +357,14 @@ class Pas:
     retea, modele, PIL sau fitz."""
 
     def __init__(self, api, *, lucru=LUCRU, coada=None, descarca=None, planifica=None, text_coada=None, arbitreaza=None,
-                 transcrie=None, randeaza=None, cheie=None, contract=None, acum=time.time, dormi=time.sleep, jurnal=None):
+                 transcrie=None, randeaza=None, cheie=None, contract=None, acum=time.time, dormi=time.sleep, jurnal=None, reconciliaza=None):
         self.api, self.lucru = api, pathlib.Path(lucru)
         self.coada = coada
         self.descarca = descarca or self._descarca
         self.planifica = planifica or planifica_cu_orientare
         self.text_coada = text_coada or text_din_coada
         self.arbitreaza = arbitreaza or arbitreaza_plan
+        self.reconciliaza = reconciliaza or reconciliaza_salvate
         self.transcrie = transcrie or transcrie_pagina
         self.randeaza = randeaza or randeaza_pagina
         self.cheie, self.contract = cheie, contract
@@ -551,13 +556,22 @@ class Pas:
         plaf = st.get('plafon') or {}
         bani = plaf.get('activ') is True and (plaf.get('disponibil_usd') or 0) > 0 and self.cheie is not None and self.contract is not None
         rez_arb = {'stare': 'oprit', 'motiv': 'verificarea Claude neaprobata / fara buget / fara cheie'} if not bani else None
-        banca = BancaERP(self.api, st['id'], st['token'], jurnal=self.jurnal) if bani else None
+        # banca exista mereu (decontarile apelurilor ramase deschise nu cer buget); bugetul conditioneaza DOAR apelurile noi (Jakarinos r2 P1)
+        banca = BancaERP(self.api, st['id'], st['token'], jurnal=self.jurnal)
         are_benzi = bool((st.get('plan_rezumat') or {}).get('benzi'))
+        if are_benzi:
+            # apelurile incepute si neincheiate la o rulare anterioara: decontate ca necunoscute, oricare ar fi bugetul de acum
+            inchide_apeluri_necunoscute(plan_dir, banca)
+        # 1a. fara buget: deciziile deja platite si salvate (o rulare anterioara cazuta inainte de scriere) se reconciliaza fara niciun apel
+        if are_benzi and not bani:
+            try:
+                rez_arb = self.reconciliaza(plan_dir, st) or rez_arb
+            except Exception as e:
+                self.jurnal('erp_reconciliere_eroare', cerere=st['id'], cod=type(e).__name__)
         # 1. arbitrajul diferentelor (doar daca exista citiri si buget aprobat)
         if are_benzi and bani:
             if not self.heartbeat(st, 'arbitraj', fortat=True):
                 return self.pierduta(st, 'heartbeat respins la arbitraj')
-            inchide_apeluri_necunoscute(plan_dir, banca)
             ultim = [self.acum()]
 
             def viu():
@@ -583,14 +597,17 @@ class Pas:
         nec = pagini_necitite(pag, rute)
         # 3. plasa (Q3 = A): documentele critice -> paginile necitite transcrise de Claude, sub acelasi plafon
         transcrise = {}
-        if st.get('critic') and nec and bani:
-            if not self.heartbeat(st, 'transcriere', fortat=True):
+        if st.get('critic') and nec:
+            # registrul se citeste MEREU (transcrierile platite deja nu se pierd, Jakarinos r2 P1); apelurile noi doar cu buget
+            if bani and not self.heartbeat(st, 'transcriere', fortat=True):
                 return self.pierduta(st, 'heartbeat respins la transcriere')
             bt = BancaERP(self.api, st['id'], st['token'], scop='transcriere', jurnal=self.jurnal)
             reg = RegistruTranscriere(d)
             vechi = reg.stari()
             for n in nec:
                 s = vechi.get(n)
+                if s is None and not bani:
+                    continue
                 if s is not None:
                     # reluare: cel mult UN apel platit pe pagina (Jakarinos r1 P1)
                     if s.get('faza') == 'gata' and isinstance(s.get('text'), str) and s['text']:
@@ -751,7 +768,7 @@ def arbitreaza_plan(plan_dir, st, banca, viu, cheie, contract):
     doc = load_plan(plan_dir)
     cfg = {'activ': True, 'plafon_cerere_usd': ARB.PLAFON_MAXIM_USD, 'plafon_zi_usd': ARB.PLAFON_MAXIM_USD, 'motiv': None}
     arb = ARB.Arbitraj(ROOT, st['coada_id'], cfg, cheie, contract, verifica_oprire=viu, banca=banca,
-                       fereastra=FEREASTRA, prag=PRAG, minim=MINIM)
+                       fereastra=FEREASTRA, prag=PRAG, minim=MINIM, toate_diferentele=True)
     rez = arb.plan(plan_dir, doc)
     o = arb.oprire
     rez.update(stare=o.stare if o else 'complet', motiv=o.motiv if o else None)
@@ -761,12 +778,28 @@ def arbitreaza_plan(plan_dir, st, banca, viu, cheie, contract):
     return rez
 
 
+def reconciliaza_salvate(plan_dir, st):
+    """Fara buget (Jakarinos r2 P1): deciziile Claude deja platite si salvate (decizii.jsonl, de la o rulare anterioara cazuta inainte de
+    scriere) se aplica textului FARA niciun apel (arbitraj.reconciliaza). Fara decizii salvate: nimic (textul cozii ramane)."""
+    from .coada import text_plan
+    from .plan import load_plan
+    p = pathlib.Path(plan_dir)
+    dec = p / 'decizii.jsonl'
+    if not dec.exists() or dec.stat().st_size == 0:
+        return None
+    ARB.reconciliaza(p, load_plan(p), text_plan, cerere=st['coada_id'])
+    rec, _ = ARB.citeste_rezolvare(p)
+    return {'stare': 'reconciliat', 'motiv': 'decizii salvate, fara apeluri noi', 'la_om': rec['sumar']['la_om'],
+            'aplicate_claude': rec['sumar']['aplicate_claude']}
+
+
 def text_din_coada(plan_dir, st, rez_arb):
-    """(text, rute, aplicate_claude): textul final (text_final.txt, dupa arbitraj) daca generatia lui e intreaga (citeste_rezolvare:
-    aceeasi generatie + sha256), altfel textul cozii (text_conv.txt, scris atomic de coada)."""
+    """(text, rute, aplicate_claude): textul final (text_final.txt, dupa arbitraj / reconcilierea deciziilor salvate) daca generatia lui e
+    intreaga (citeste_rezolvare: aceeasi generatie + sha256), altfel textul cozii (text_conv.txt, scris atomic de coada). Jakarinos r2 P1:
+    starea arbitrajului de ACUM (ex. oprit, fara buget) nu ascunde o rezolvare valida deja scrisa: deciziile platite nu se pierd."""
     plan_dir = pathlib.Path(plan_dir)
     _, rute = _rute(plan_dir)
-    if isinstance(rez_arb, dict) and rez_arb.get('stare') not in (None, 'oprit') and (plan_dir / 'rezolvare.json').exists():
+    if (plan_dir / 'rezolvare.json').exists():
         try:
             rec, date = ARB.citeste_rezolvare(plan_dir)
             if date is not None:

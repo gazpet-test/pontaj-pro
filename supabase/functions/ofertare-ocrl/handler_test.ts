@@ -155,8 +155,17 @@ Deno.test('pdf: URL semnat 300 s pe calea din BD doar la „permis”; respins /
 
 Deno.test('corp prea mare = 413 înainte de orice RPC de operație', async () => {
   const { m, apeluri } = mediu()
-  const mare = { op: 'text_scrie', args: { ...VALIDE.text_scrie, text: '⟦PAGINA 1⟧' + 'ă'.repeat(2_200_000) } }
+  // Jakarinos r2 P2: corpul EFECTIV peste plafonul de 4 MiB, fără să depindă de lungimea în octeți a diacriticelor (5 MB ASCII)
+  const mare = { op: 'text_scrie', args: { ...VALIDE.text_scrie, text: '⟦PAGINA 1⟧' + 'x'.repeat(5_000_000) } }
   const r = await trateaza(cerere(mare), m as any)
   assert.equal(r.status, 413)
+  assert.equal(rpcFara(apeluri).length, 0)
+})
+
+Deno.test('text peste MAX_TEXT, corp sub plafon = 400 (parametru invalid), nimic chemat', async () => {
+  const { m, apeluri } = mediu()
+  const lung = { op: 'text_scrie', args: { ...VALIDE.text_scrie, text: '⟦PAGINA 1⟧' + 'x'.repeat(MAX_TEXT) } }
+  const r = await trateaza(cerere(lung), m as any)
+  assert.equal(r.status, 400)
   assert.equal(rpcFara(apeluri).length, 0)
 })

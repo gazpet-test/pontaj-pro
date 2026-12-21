@@ -39,7 +39,8 @@ export function textDialogPlafon(plafonExistent) {
   return [
     'Citirea documentelor pe server: PDF-urile cu text se citesc gratuit; SCANATELE se citesc local, pe serverul firmei, de doi cititori (gratuit).',
     `Diferențele dintre cele două citiri se verifică automat pe imagine: ~${String(COST_DIFERENTA_USD).replace('.', ',')} USD pe diferență; ` +
-      `pe o licitație ca Drobeta ~${ESTIMARE_DROBETA_USD} USD. Verificarea se oprește singură la plafon; ce rămâne nerezolvat merge la om.`,
+      `pe o licitație ca Drobeta ~${ESTIMARE_DROBETA_USD} USD pentru diferențele cu cifre, care se verifică primele; diferențele doar de text ` +
+      'se verifică după ele și pot costa mai mult. Verificarea se oprește singură la plafon; ce rămâne nerezolvat merge la om.',
     r ? `Pe licitația asta deja: ${r}.` : 'Pe licitația asta nu s-a aprobat încă niciun plafon.',
     '',
     `Plafonul verificării automate pe licitație (USD, 0–${PLAFON_MAX_USD}; 0 = fără verificare automată, cifrele le confirmă omul):`,

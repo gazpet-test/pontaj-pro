@@ -245,7 +245,7 @@ END $f$;
 CREATE FUNCTION public.fn_ofertare_ocrl_anuleaza(p_cerere_id bigint)
 RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp
 AS $f$
-DECLARE c public.ofertare_ocrl_cereri%ROWTYPE; g jsonb; r jsonb;
+DECLARE c public.ofertare_ocrl_cereri%ROWTYPE; g jsonb; r jsonb; v_ok boolean;
 BEGIN
   SELECT * INTO c FROM public.ofertare_ocrl_cereri WHERE id = p_cerere_id;
   -- acelasi mesaj pentru „nu exista” si „nu ai drept”
@@ -260,8 +260,12 @@ BEGIN
   IF c.stare NOT IN ('ceruta', 'preluata') THEN
     RAISE EXCEPTION 'Cererea e deja inchisa (%)', c.stare USING ERRCODE = '55000';
   END IF;
+  -- documentul citit SUB lock (licitatie -> document), ca decizia „neprocesat” sa nu se bazeze pe o citire veche
+  PERFORM 1 FROM public.ofertare_licitatii WHERE id = c.licitatie_id FOR KEY SHARE;
+  SELECT (x.status_procesare = 'in_lucru' AND x.fisier_path = c.fisier_path AND greatest(coalesce(x.pagina_offset, 0), 0) = c.pagina_offset) INTO v_ok
+    FROM public.ofertare_documente_atribuire x WHERE x.id = c.document_id FOR NO KEY UPDATE;
   r := public.ofertare_ingest_garda_rezultat(c.document_id, (g ->> 'token')::uuid, 'predat', NULL, NULL, NULL, 'citire locala anulata',
-         CASE WHEN (SELECT d.status_procesare = 'in_lucru' AND d.fisier_path = c.fisier_path FROM public.ofertare_documente_atribuire d WHERE d.id = c.document_id)
+         CASE WHEN coalesce(v_ok, false)
               THEN jsonb_build_object('status_procesare', 'neprocesat', 'eroare', 'Citirea locala a fost anulata de utilizator.') END);
   IF (r ->> 'acceptat') IS DISTINCT FROM 'true' THEN
     RAISE EXCEPTION 'Garda documentului a refuzat inchiderea' USING ERRCODE = '55000';
@@ -279,6 +283,7 @@ CREATE FUNCTION public.fn_ofertare_ocrl_cere(p_doc_id bigint, p_garda_token uuid
 RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp
 AS $f$
 DECLARE g public.ofertare_ingest_garda%ROWTYPE; d record; v_cerut uuid; v_el jsonb; c public.ofertare_ocrl_cereri%ROWTYPE; v_id bigint; r jsonb;
+  v_vie boolean;
 BEGIN
   IF p_doc_id IS NULL OR p_garda_token IS NULL OR p_pdf_sha256 IS NULL OR p_pdf_sha256 !~ '^[0-9a-f]{64}$'
      OR p_pdf_octeti IS NULL OR p_pdf_octeti <= 0 OR p_pagini IS NULL OR p_pagini NOT BETWEEN 1 AND 9999 THEN
@@ -303,10 +308,18 @@ BEGIN
   END IF;
   -- 2. cererea vie a documentului
   SELECT * INTO c FROM public.ofertare_ocrl_cereri WHERE document_id = p_doc_id AND stare IN ('ceruta', 'preluata') FOR UPDATE;
-  IF FOUND AND c.pdf_sha256 = p_pdf_sha256 AND c.fisier_path = d.fisier_path AND c.pagina_offset = d.pagina_offset THEN
+  v_vie := FOUND;
+  -- documentul SUB lock (licitatie FOR KEY SHARE -> document FOR NO KEY UPDATE) si reverificat fata de citirea de mai sus
+  PERFORM 1 FROM public.ofertare_licitatii WHERE id = d.licitatie_id FOR KEY SHARE;
+  IF NOT EXISTS (SELECT 1 FROM public.ofertare_documente_atribuire x WHERE x.id = p_doc_id AND x.fisier_path = d.fisier_path
+                   AND greatest(coalesce(x.pagina_offset, 0), 0) = d.pagina_offset
+                   AND x.text_extras IS NOT DISTINCT FROM d.text_extras FOR NO KEY UPDATE) THEN
+    RAISE EXCEPTION 'Documentul s-a schimbat in timpul cererii' USING ERRCODE = '55000';
+  END IF;
+  IF v_vie AND c.pdf_sha256 = p_pdf_sha256 AND c.fisier_path = d.fisier_path AND c.pagina_offset = d.pagina_offset THEN
     v_id := c.id;
   ELSE
-    IF FOUND THEN
+    IF v_vie THEN
       UPDATE public.ofertare_ocrl_cereri SET stare = 'depasita', token = NULL, lease_pana = NULL, terminat_la = now(),
              motiv = 'documentul s-a schimbat (alt fisier / alt sha256)'
        WHERE id = c.id;
@@ -514,9 +527,13 @@ BEGIN
     RAISE EXCEPTION 'Pagini necitite in afara documentului' USING ERRCODE = '22023';
   END IF;
   v_sha := encode(sha256(convert_to(p_text, 'UTF8')), 'hex');
-  -- 3. documentul e inca cel cererii?
-  SELECT x.fisier_path, x.status_procesare, x.text_extras INTO d FROM public.ofertare_documente_atribuire x WHERE x.id = c.document_id;
-  IF d.fisier_path IS DISTINCT FROM c.fisier_path OR d.status_procesare IS DISTINCT FROM 'in_lucru'
+  -- 3. documentul e inca cel cererii? Comparatia SUB lock (Jakarinos r2 P1): licitatia FOR KEY SHARE, apoi documentul FOR NO KEY UPDATE
+  --    (ordinea comuna licitatie -> document, ca fn_ofertare_cb_text_scrie); o scriere directa concurenta asteapta commit-ul nostru si nu
+  --    poate fi suprascrisa pe baza unei citiri vechi. Offsetul (bucata unui PDF spart) face parte din identitate.
+  PERFORM 1 FROM public.ofertare_licitatii WHERE id = c.licitatie_id FOR KEY SHARE;
+  SELECT x.fisier_path, x.status_procesare, x.text_extras, greatest(coalesce(x.pagina_offset, 0), 0) AS pagina_offset INTO d
+    FROM public.ofertare_documente_atribuire x WHERE x.id = c.document_id FOR NO KEY UPDATE;
+  IF d.fisier_path IS DISTINCT FROM c.fisier_path OR d.status_procesare IS DISTINCT FROM 'in_lucru' OR d.pagina_offset IS DISTINCT FROM c.pagina_offset
      OR (CASE WHEN d.text_extras IS NULL THEN NULL ELSE encode(sha256(convert_to(d.text_extras, 'UTF8')), 'hex') END) IS DISTINCT FROM c.text_sha_cerere THEN
     r := public.ofertare_ingest_garda_rezultat(c.document_id, (g ->> 'token')::uuid, 'predat', NULL, NULL, NULL, 'citire locala depasita', NULL);
     UPDATE public.ofertare_ocrl_cereri SET stare = 'depasita', token = NULL, lease_pana = NULL, terminat_la = now(),
@@ -524,10 +541,8 @@ BEGIN
      WHERE id = c.id;
     RETURN jsonb_build_object('refuz', 'depasit');
   END IF;
-  -- 4. scrierea prin garda (tokenul ei, in aceeasi tranzactie), apoi proveniența pe exact acest text. Licitatia FOR KEY SHARE INAINTEA
-  --    scrierii documentului (L06): fn_ofertare_cb_text_scrie o ia oricum, iar ordinea comuna din Ofertare e licitatie -> document
-  --    (altfel: documentul tinut de noi + licitatia ceruta dupa = ciclu cu o cale care tine licitatia FOR UPDATE si asteapta documentul)
-  PERFORM 1 FROM public.ofertare_licitatii WHERE id = c.licitatie_id FOR KEY SHARE;
+  -- 4. scrierea prin garda (tokenul ei, in aceeasi tranzactie; licitatia si documentul sunt deja blocate la pasul 3), apoi proveniența
+  --    pe exact acest text
   v_status := CASE WHEN coalesce(cardinality(v_nec), 0) > 0 THEN 'partial' ELSE 'procesat' END;
   r := public.ofertare_ingest_garda_rezultat(c.document_id, (g ->> 'token')::uuid, 'succes', c.pdf_sha256, c.pdf_octeti, NULL, NULL,
          jsonb_build_object('text_extras', p_text, 'pagini', c.pagini, 'pagini_procesate', c.pagini, 'pagini_necitite', coalesce(v_nec, '{}'),
@@ -569,8 +584,11 @@ BEGIN
   IF c.stare <> 'preluata' OR c.token IS DISTINCT FROM p_token THEN
     RAISE EXCEPTION 'Cererea nu mai e a acestui lucrator' USING ERRCODE = '42501';
   END IF;
-  SELECT x.fisier_path, x.status_procesare INTO d FROM public.ofertare_documente_atribuire x WHERE x.id = c.document_id;
-  IF d.fisier_path IS DISTINCT FROM c.fisier_path OR d.status_procesare IS DISTINCT FROM 'in_lucru' THEN
+  -- comparatia SUB lock, in ordinea licitatie -> document (ca la text_scrie)
+  PERFORM 1 FROM public.ofertare_licitatii WHERE id = c.licitatie_id FOR KEY SHARE;
+  SELECT x.fisier_path, x.status_procesare, greatest(coalesce(x.pagina_offset, 0), 0) AS pagina_offset INTO d
+    FROM public.ofertare_documente_atribuire x WHERE x.id = c.document_id FOR NO KEY UPDATE;
+  IF d.fisier_path IS DISTINCT FROM c.fisier_path OR d.status_procesare IS DISTINCT FROM 'in_lucru' OR d.pagina_offset IS DISTINCT FROM c.pagina_offset THEN
     r := public.ofertare_ingest_garda_rezultat(c.document_id, (g ->> 'token')::uuid, 'predat', NULL, NULL, NULL, 'citire locala depasita', NULL);
     UPDATE public.ofertare_ocrl_cereri SET stare = 'depasita', token = NULL, lease_pana = NULL, terminat_la = now(), motiv = left('esec dupa schimbarea documentului: ' || v_m, 300)
      WHERE id = c.id;
