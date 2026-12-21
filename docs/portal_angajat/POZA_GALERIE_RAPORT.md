@@ -68,4 +68,14 @@ atașa o poză veche a manometrului). Recomandare: **A**.
 
 ## Rezultate / ce nu s-a putut rula
 
-(completat la final, vezi mai jos)
+- Suitele atinse (4 fișiere, cu jsdom): 43 / 43 verzi.
+- `npx vite build`: verde.
+- Suita completă vitest (cu jsdom, Windows): 12.871 teste verzi, 9 sărite; 532 fișiere verzi, 1 picat:
+  `scripts/noduri_cuplare_import_sql.test.js` - „Invalid or unexpected token” la importul unui script cu shebang pe checkout CRLF
+  (problemă cunoscută doar pe Windows, trece pe CI; fișier neatins de acest PR).
+- Neverificat: telefoane reale (Android / iPhone) - butoanele deschid selectorul sistemului, ce jsdom nu poate arăta; decodarea HEIC
+  reală depinde de browser (testul simulează decodarea). De verificat la proba următoare în portal: „Din galerie” pe Android.
+- Jakarinos runda 1 (pe codul și testele de mai sus): **GO**, fără P0 / P1 / P2. A notat ca limite de acoperire exact cele două
+  de mai sus (HEIC pe dispozitiv real, realegerea aceluiași fișier în browser - resetarea `value` există în cod) și a confirmat
+  afirmațiile despre verificările serverului la Probe (nu certifică momentul fotografierii, nu deduplică după conținut).
+- Fără migrări, fără funcții edge, fără drepturi, fără date reale. Merge: nu l-am făcut (rămâne la sesiunea coordonatoare).
