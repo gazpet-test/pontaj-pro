@@ -4,7 +4,7 @@ import JSZip from 'jszip'
 
 vi.mock('../lib/supabase.js', () => ({ supabase: {} }))
 
-import { facturileGrupului, facturiPeLucrare, numeFacturaInZip, numeArhiva, construiesteZipFacturi, FISIER_EROARE, BUCKET_FACTURI } from './ctcZipFacturi.js'
+import { facturileGrupului, facturiPeLucrare, ordineArhiva, incarcaArhivaComenzi, numeFacturaInZip, numeArhiva, construiesteZipFacturi, FISIER_EROARE, BUCKET_FACTURI } from './ctcZipFacturi.js'
 
 const doc = (o) => ({ tip: 'factura', _furnizor: 'Valrom', _cmd: 'CMD-12', fisier_nume: 'F 100.pdf', fisier_path: 'cmd/12/a.pdf', ...o })
 
@@ -19,6 +19,20 @@ describe('facturileGrupului', () => {
   it('intrare care nu e listă → listă goală', () => {
     expect(facturileGrupului(undefined)).toEqual([])
     expect(facturileGrupului(null)).toEqual([])
+  })
+})
+
+describe('ordineArhiva (Jak r2: citirea e pe chei, ordinea se face în client)', () => {
+  it('cele mai noi primele, fără dată întâi, la egalitate id descrescător', () => {
+    const docs = [
+      { id: 1, uploadat_la: '2026-12-01T10:00:00+00:00' },
+      { id: 2, uploadat_la: null },
+      { id: 3, uploadat_la: '2026-12-20T08:00:00+00:00' },
+      { id: 4, uploadat_la: '2026-12-01T10:00:00+00:00' },
+      { id: 5, uploadat_la: 'nu e data' },
+      { id: 6, uploadat_la: '2026-12-15T23:59:00+00:00' },
+    ]
+    expect([...docs].sort(ordineArhiva).map(d => d.id)).toEqual([5, 2, 3, 6, 4, 1])
   })
 })
 
@@ -198,5 +212,72 @@ describe('construiesteZipFacturi', () => {
     const r = await construiesteZipFacturi({ docs: dubla, proiect: 'Fără proiect', client: c, azi: '2026-12-21' })
     expect(r.nume).toBe('Facturi_Fara_proiect_2026-12-21.zip')
     expect(await citesteZip(r.blob)).toEqual({ 'Valrom_CMD-12_F_100.pdf': 'a', 'Valrom_CMD-12_F_100_2.pdf': 'b' })
+  })
+})
+
+// client Supabase fals pentru citirea pe chei: from(t).select().order('id').limit(n).gt('id', u) → { data, error }
+function clientTabele(tabele, { eroarePe = null, cereri = [] } = {}) {
+  return {
+    from(t) {
+      const st = { t, gt: null, limit: Infinity }
+      const q = {
+        select() { return q },
+        order() { return q },
+        limit(n) { st.limit = n; return q },
+        gt(_c, u) { st.gt = u; return q },
+        then(res, rej) {
+          cereri.push(`${t}>${st.gt ?? '-'}`)
+          if (eroarePe === t) return Promise.resolve({ data: null, error: { message: `eroare ${t}` } }).then(res, rej)
+          const data = (tabele[t] || []).filter(r => st.gt == null || r.id > st.gt).sort((a, b) => a.id - b.id).slice(0, st.limit)
+          return Promise.resolve({ data, error: null }).then(res, rej)
+        },
+      }
+      return q
+    },
+  }
+}
+
+describe('incarcaArhivaComenzi (Jak r2: toate rândurile, eroarea se aruncă)', () => {
+  const tabele = {
+    comenzi_furnizor_documente: [
+      { id: 1, comanda_id: 10, tip: 'factura', uploadat_la: '2026-12-01T10:00:00+00:00' },
+      { id: 2, comanda_id: 11, tip: 'factura', uploadat_la: '2026-12-03T10:00:00+00:00' },
+      { id: 3, comanda_id: 12, tip: 'calitate', uploadat_la: '2026-12-02T10:00:00+00:00' },
+      { id: 4, comanda_id: 99, tip: 'factura', uploadat_la: '2026-12-04T10:00:00+00:00' },
+      { id: 5, comanda_id: 13, tip: 'factura', uploadat_la: '2026-12-05T10:00:00+00:00' },
+    ],
+    comenzi_furnizor: [
+      { id: 10, numar_comanda: 'C-10', furnizor_id: 7, proiect_id: 47 },
+      { id: 11, numar_comanda: 'C-11', furnizor_id: 8, proiect_id: 52 },
+      { id: 12, numar_comanda: 'C-12', furnizor_id: 7, proiect_id: 47 },
+      { id: 13, numar_comanda: 'C-13', furnizor_id: 7, proiect_id: 60 },
+    ],
+    logistica_furnizori: [{ id: 7, nume: 'Valrom' }, { id: 8, nume: 'Teraplast' }],
+    executie_proiecte: [{ id: 47, cod_intern: 'RUNC', nume: 'Runc–Borsec' }, { id: 52, cod_intern: 'RUNC', nume: 'Runc 2' }],
+  }
+
+  it('citește pe pagini mici până la pagina goală și asociază pe identitatea proiectului', async () => {
+    const cereri = []
+    const r = await incarcaArhivaComenzi({ client: clientTabele(tabele, { cereri }), pas: 2 })
+    // documente: 3 pagini cu date (1-2, 3-4, 5) + pagina goală
+    expect(cereri.filter(c => c.startsWith('comenzi_furnizor_documente'))).toEqual([
+      'comenzi_furnizor_documente>-', 'comenzi_furnizor_documente>2', 'comenzi_furnizor_documente>4', 'comenzi_furnizor_documente>5',
+    ])
+    expect(r.map(d => d.id)).toEqual([5, 4, 2, 3, 1])
+    expect(r.map(d => [d.id, d._proiectCheie, d._proiect, d._cmd, d._furnizor])).toEqual([
+      [5, null, 'Fără proiect', 'C-13', 'Valrom'],      // proiectul 60 nu există în listă → fără proiect
+      [4, null, 'Fără proiect', '#99', '—'],            // comanda 99 nu există
+      [2, 'p52', 'RUNC', 'C-11', 'Teraplast'],
+      [3, 'p47', 'RUNC', 'C-12', 'Valrom'],
+      [1, 'p47', 'RUNC', 'C-10', 'Valrom'],
+    ])
+    const m = facturiPeLucrare(r)
+    expect([...m.entries()].map(([k, v]) => [k, v.map(d => d.id)])).toEqual([['p52', [2]], ['p47', [1]]])
+  })
+
+  it('o eroare pe ORICARE din cele 4 citiri se aruncă (nu listă goală / parțială)', async () => {
+    for (const t of ['comenzi_furnizor_documente', 'comenzi_furnizor', 'logistica_furnizori', 'executie_proiecte']) {
+      await expect(incarcaArhivaComenzi({ client: clientTabele(tabele, { eroarePe: t }), pas: 2 })).rejects.toMatchObject({ message: `eroare ${t}` })
+    }
   })
 })

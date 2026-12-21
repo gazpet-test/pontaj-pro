@@ -12,7 +12,7 @@
 // ════════════════════════════════════════════════════════════════
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { supabase } from './lib/supabase.js'
-import { facturiPeLucrare, construiesteZipFacturi, FISIER_EROARE } from './ctc/ctcZipFacturi.js'
+import { facturiPeLucrare, incarcaArhivaComenzi, construiesteZipFacturi, FISIER_EROARE } from './ctc/ctcZipFacturi.js'
 import { descarcaBlob } from './ctc/ctcExport.js'
 import CtcCarti from './ctc/CtcCarti.jsx'
 import CtcTemplate from './ctc/CtcTemplate.jsx'
@@ -47,37 +47,22 @@ function ArhivaComenzi() {
   const [eroareIncarcare, setEroareIncarcare] = useState(null)  // L18: o listă necitită ≠ listă goală (asocierea pe proiect nu mai e sigură)
 
   useEffect(() => {
-    (async () => {
+    let anulat = false   // L24: după demontare nu mai scriem stare
+    ;(async () => {
       setLoading(true)
       try {
-        // Query-uri separate + merge manual (fără FK implicit joins)
-        const [rDocs, rCmd, rFz, rProj] = await Promise.all([
-          supabase.from('comenzi_furnizor_documente').select('*').order('uploadat_la', { ascending: false }),
-          supabase.from('comenzi_furnizor').select('id, numar_comanda, furnizor_id, proiect_id, status'),
-          supabase.from('logistica_furnizori').select('id, nume'),
-          supabase.from('executie_proiecte').select('id, nume, cod_intern, activ'),
-        ])
-        const necitite = [['documentele', rDocs], ['comenzile', rCmd], ['furnizorii', rFz], ['proiectele', rProj]].filter(([, r]) => r.error || !Array.isArray(r.data))
-        setEroareIncarcare(necitite.length ? `Nu s-au putut citi ${necitite.map(([n]) => n).join(', ')}: asocierea documentelor pe lucrări poate fi incompletă, așa că „ZIP facturi” e oprit. Reîncarcă pagina.` : null)
-        const cmdMap = Object.fromEntries((rCmd.data || []).map(c => [c.id, c]))
-        const fzMap  = Object.fromEntries((rFz.data || []).map(f => [f.id, f.nume]))
-        const pjMap  = Object.fromEntries((rProj.data || []).map(p => [p.id, p]))
-        setRows((rDocs.data || []).map(d => {
-          const cmd = cmdMap[d.comanda_id]
-          const pj = cmd?.proiect_id ? pjMap[cmd.proiect_id] : null
-          return {
-            ...d,
-            _cmd: cmd?.numar_comanda || `#${d.comanda_id}`,
-            _comandaId: d.comanda_id,
-            _furnizor: (cmd?.furnizor_id && fzMap[cmd.furnizor_id]) || '—',
-            _proiectId: cmd?.proiect_id || null,
-            // cheia grupului = identitatea proiectului găsit (nu eticheta: două lucrări pot avea același cod / nume); null = „Fără proiect”
-            _proiectCheie: pj ? `p${pj.id}` : null,
-            _proiect: pj ? (pj.cod_intern || pj.nume) : 'Fără proiect',
-          }
-        }))
-      } finally { setLoading(false) }
+        // TKT-2026-0421 (Jak r2): toate rândurile, pe chei, eroarea se aruncă (incarcaArhivaComenzi, testat în ctcZipFacturi.test.js)
+        const randuri = await incarcaArhivaComenzi()
+        if (anulat) return
+        setEroareIncarcare(null)
+        setRows(randuri)
+      } catch (e) {
+        if (anulat) return
+        setRows([])
+        setEroareIncarcare(`Arhiva nu s-a putut citi complet (${e?.message || e}). Nu afișăm o listă parțială și „ZIP facturi” e oprit. Reîncarcă pagina.`)
+      } finally { if (!anulat) setLoading(false) }
     })()
+    return () => { anulat = true }
   }, [])
 
   const openDoc = async (path) => {
@@ -212,7 +197,7 @@ function ArhivaComenzi() {
 
         {loading && <div style={{ padding: 40, textAlign: 'center', color: G.muted }}>Se încarcă...</div>}
 
-        {!loading && !grupe.length && (
+        {!loading && !eroareIncarcare && !grupe.length && (
           <div style={{ padding: 50, textAlign: 'center', background: G.surface, borderRadius: 12, border: `1px dashed ${G.border}` }}>
             <div style={{ fontSize: 36, marginBottom: 10 }}>📑</div>
             <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 4 }}>{search || filtruTip !== 'toate' ? 'Niciun document pe filtrele curente.' : 'Niciun document încă.'}</div>

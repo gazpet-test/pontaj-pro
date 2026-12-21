@@ -8,6 +8,7 @@
 import { supabase } from '../lib/supabase.js'
 import { slugFisier } from './ctcUtil.js'
 import { aziBucuresti } from './ctcResponsabiliUtil.js'
+import { citesteToate } from '../lib/citireCompleta.js'
 
 export const BUCKET_FACTURI = 'comenzi-furnizor'
 export const FISIER_EROARE = '000_EROARE_fisiere_necitite.txt'
@@ -16,6 +17,47 @@ export const MAX_NUME_IN_ZIP = 120   // caractere, cu sufixul _N și extensia (c
 // doar facturile, în ordinea primită
 export function facturileGrupului(docs) {
   return (Array.isArray(docs) ? docs : []).filter(d => d && d.tip === 'factura')
+}
+
+// ordinea listei din Arhivă (înainte: .order('uploadat_la', desc) pe server; acum citirea e pe chei, deci sortăm în client):
+// încărcate cel mai recent primele, fără dată întâi (ca DESC în PostgreSQL, NULLS FIRST), la egalitate id descrescător (ordine stabilă)
+export function ordineArhiva(a, b) {
+  const t = d => { const x = Date.parse(d?.uploadat_la ?? ''); return Number.isFinite(x) ? x : null }
+  const ta = t(a), tb = t(b)
+  if (ta !== tb) {
+    if (ta == null) return -1
+    if (tb == null) return 1
+    return tb - ta
+  }
+  return (Number(b?.id) || 0) - (Number(a?.id) || 0)
+}
+
+// Încărcarea tab-ului „Arhivă comenzi”: documentele + comenzile + furnizorii + proiectele, query-uri separate + merge manual (fără FK joins).
+// Jak r2: TOATE rândurile, pe chei (citesteToate, L23 — PostgREST dă cel mult 1000 pe cerere), iar orice eroare se ARUNCĂ (L18):
+// o listă trunchiată sau necitită nu ajunge în ecran și nici în ZIP. `_proiectCheie` = identitatea proiectului găsit (Jak r1), null = „Fără proiect”.
+export async function incarcaArhivaComenzi({ client = supabase, pas = 1000 } = {}) {
+  const [docs, cmds, fzs, pjs] = await Promise.all([
+    citesteToate(() => client.from('comenzi_furnizor_documente').select('*'), pas),
+    citesteToate(() => client.from('comenzi_furnizor').select('id, numar_comanda, furnizor_id, proiect_id, status'), pas),
+    citesteToate(() => client.from('logistica_furnizori').select('id, nume'), pas),
+    citesteToate(() => client.from('executie_proiecte').select('id, nume, cod_intern, activ'), pas),
+  ])
+  const cmdMap = new Map(cmds.map(c => [c.id, c]))
+  const fzMap = new Map(fzs.map(f => [f.id, f.nume]))
+  const pjMap = new Map(pjs.map(p => [p.id, p]))
+  return [...docs].sort(ordineArhiva).map(d => {
+    const cmd = cmdMap.get(d.comanda_id)
+    const pj = cmd?.proiect_id != null ? pjMap.get(cmd.proiect_id) : null
+    return {
+      ...d,
+      _cmd: cmd?.numar_comanda || `#${d.comanda_id}`,
+      _comandaId: d.comanda_id,
+      _furnizor: (cmd?.furnizor_id != null && fzMap.get(cmd.furnizor_id)) || '—',
+      _proiectId: cmd?.proiect_id || null,
+      _proiectCheie: pj ? `p${pj.id}` : null,
+      _proiect: pj ? (pj.cod_intern || pj.nume) : 'Fără proiect',
+    }
+  })
 }
 
 // facturile pe lucrare, după IDENTITATEA proiectului (`_proiectCheie`, ex. 'p47'), nu după etichetă: două lucrări cu același
