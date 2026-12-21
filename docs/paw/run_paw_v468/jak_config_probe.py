@@ -4,6 +4,8 @@ Fara thread, turn sau cerere catre model. Orice abatere = JAK_CONFIG_REFUZAT <mo
 fara valori), iar jak nu porneste. v4.6.8 r2: sonda verifica TOATA configuratia efectiva (lista alba), provenienta
 fiecarei chei (doar profilul jak + override-urile lansatorului + valorile implicite din binarul revizuit),
 cerintele administrate (registru / requirements.toml / cloud) si inventarul de skills al runtime-ului.
+r3: provenienta e DOVEDITA pe fiecare valoare efectiva (validate_origins): origine prezenta, strat raportat exact,
+valoare identica in acel strat; origins gol / partial = refuz.
 """
 import json
 import os
@@ -140,6 +142,69 @@ def validate_layers(response, codex_home):
     for meta in origins.values():
         if not isinstance(meta, dict) or source_kind(meta.get('name'), user_file) == 'system':
             raise ValueError('origins')
+    validate_origins(response.get('config'), layers, origins)
+
+
+def config_nodes(value, prefix=()):
+    """Toate nodurile unei configuratii, cu calea lor (tabele pe cheie, liste pe index, ca in Codex)."""
+    yield prefix, value
+    if isinstance(value, dict):
+        for key, child in value.items():
+            yield from config_nodes(child, prefix + (key,))
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            yield from config_nodes(child, prefix + (str(index),))
+
+
+def node_at(value, path):
+    for segment in path:
+        if isinstance(value, dict) and segment in value:
+            value = value[segment]
+        elif isinstance(value, list) and segment.isdigit() and int(segment) < len(value):
+            value = value[int(segment)]
+        else:
+            return MISSING
+    return value
+
+
+def validate_origins(config, layers, origins):
+    """r3 (Jakarinos r2, P1 #2): provenienta DOVEDITA pentru fiecare valoare efectiva.
+
+    Codex raporteaza in `origins` cheia cu puncte a fiecarei valori setate (scalar; listele pe index sau intregi)
+    -> stratul care a dat-o. Se cere: (1) fiecare valoare setata (scalar ne-null) din configuratia efectiva are o
+    origine, la calea ei sau la lista care o contine; (2) fiecare origine indica o valoare reala din configuratia
+    efectiva (scalar sau lista, nu tabel / lipsa); (3) originea numeste EXACT un strat raportat (acelasi nume si
+    aceeasi versiune), iar acel strat contine la acea cale EXACT valoarea efectiva. origins gol / partial = refuz.
+    """
+    if not isinstance(config, dict) or not origins:
+        raise ValueError('origine_lipsa')
+    by_key = {}
+    for path, node in config_nodes(config):
+        if path:
+            key = '.'.join(path)
+            if key in by_key:
+                # Doua cai diferite cu aceeasi cheie cu puncte (ex. nume de proiect cu punct): nu se poate dovedi.
+                raise ValueError('origine_ambigua')
+            by_key[key] = (path, node)
+    covered = set()
+    for key, meta in origins.items():
+        if key not in by_key:
+            raise ValueError('origine_in_plus')
+        path, node = by_key[key]
+        if node is None or isinstance(node, dict):
+            raise ValueError('origine_in_plus')
+        matches = [layer for layer in layers
+                   if exact(meta.get('name'), layer.get('name')) and exact(meta.get('version'), layer.get('version'))]
+        if len(matches) != 1 or not isinstance(meta.get('version'), str):
+            raise ValueError('origine_strat')
+        if not exact(node_at(matches[0].get('config'), path), node):
+            raise ValueError('origine_valoare')
+        covered.add(key)
+    for path, node in config_nodes(config):
+        if not path or node is None or isinstance(node, (dict, list)):
+            continue
+        if not any('.'.join(path[:size]) in covered for size in range(1, len(path) + 1)):
+            raise ValueError('origine_lipsa')
 
 
 def validate_requirements(result):

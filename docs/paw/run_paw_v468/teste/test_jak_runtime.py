@@ -111,6 +111,21 @@ class Parity(unittest.TestCase):
     def test_probe_accepts_the_installed_config(self):
         PROBE.validate(dict(self.config))
 
+    def test_fixture_layers_are_the_real_config(self):
+        # r3: straturile din fixturile Layers = config.toml jak real si override-urile reale ale lansatorului.
+        self.assertEqual(user_layer_config(), self.config)
+        merged = {}
+
+        def merge(into, value):
+            for key, child in value.items():
+                if isinstance(child, dict):
+                    merge(into.setdefault(key, {}), child)
+                else:
+                    into[key] = child
+        for override in self.overrides[1::2]:
+            merge(merged, tomllib.loads(override))
+        self.assertEqual(session_layer_config(), merged)
+
     def test_overrides_force_every_feature_once(self):
         values = [self.overrides[i + 1] for i in range(0, len(self.overrides), 2)]
         self.assertEqual(self.overrides[0::2], ['-c'] * len(values))
@@ -278,17 +293,66 @@ class Probe(unittest.TestCase):
 HOME = r'C:\ProgramData\Gazpet\Paw\state\jak-home'
 
 
+USER_SOURCE = {'type': 'user', 'file': HOME + r'\config.toml'}
+SESSION_SOURCE = {'type': 'sessionFlags'}
+REPO = r'C:\Users\Gazpet-Ai\gazpet-erp'
+
+
+def user_layer_config():
+    # Stratul user = config.toml jak, scris aici de mana (sursa independenta de sonda; paritatea cu GetJakConfig
+    # e verificata in Parity.test_fixture_layers_are_the_real_config).
+    config = {'model': 'gpt-6.3-astra', 'model_reasoning_effort': 'high', 'approval_policy': 'never',
+              'sandbox_mode': 'read-only', 'forced_login_method': 'chatgpt', 'cli_auth_credentials_store': 'file',
+              'check_for_update_on_startup': False, 'notify': [], 'windows': {'sandbox': 'unelevated'},
+              'skills': {'include_instructions': False, 'bundled': {'enabled': False}},
+              'projects': {REPO: {'trust_level': 'untrusted'}}}
+    config['features'] = {name: False for name in PROBE.FEATURES_OFF}
+    return config
+
+
+def session_layer_config():
+    # Stratul sessionFlags = override-urile lansatorului (GetJakOverrides), ca tabel imbricat.
+    return {'windows': {'sandbox': 'unelevated'}, 'notify': [], 'check_for_update_on_startup': False,
+            'approval_policy': 'never', 'sandbox_mode': 'read-only',
+            'skills': {'include_instructions': False, 'bundled': {'enabled': False}},
+            'features': {name: False for name in PROBE.FEATURES_OFF},
+            'projects': {REPO: {'trust_level': 'untrusted'}}}
+
+
+def scalar_paths(value, prefix=()):
+    # Enumerare proprie a testului (nu cea din sonda): frunzele scalare ne-null, liste pe index.
+    if isinstance(value, dict):
+        return [p for k, v in value.items() for p in scalar_paths(v, prefix + (k,))]
+    if isinstance(value, list):
+        return [p for i, v in enumerate(value) for p in scalar_paths(v, prefix + (str(i),))]
+    return [] if value is None else [prefix]
+
+
+def full_origins(list_leaves=False):
+    # Ca record_origins din Codex: stratul cu prioritate mai mare (sessionFlags) castiga.
+    session = session_layer_config()
+    origins = {}
+    for path in scalar_paths(user_layer_config()):
+        holder = session
+        for segment in path:
+            holder = holder.get(segment) if isinstance(holder, dict) else None
+        source, version = (SESSION_SOURCE, 'c') if holder is not None else (USER_SOURCE, 'b')
+        origins['.'.join(path)] = {'name': source, 'version': version}
+    if list_leaves:
+        # Varianta in care Codex raporteaza listele intregi (inclusiv cele goale) ca o singura valoare.
+        origins['notify'] = {'name': SESSION_SOURCE, 'version': 'c'}
+    return origins
+
+
 def read_response(layers=None, origins=None):
-    user = {'type': 'user', 'file': HOME + r'\config.toml'}
-    session = {'type': 'sessionFlags'}
     if layers is None:
         layers = [
             {'name': {'type': 'system', 'file': r'C:\ProgramData\OpenAI\Codex\config.toml'}, 'version': 'a',
              'config': {}, 'disabledReason': None},
-            {'name': user, 'version': 'b', 'config': {'model': PROBE.EXPECTED_MODEL}, 'disabledReason': None},
-            {'name': session, 'version': 'c', 'config': {'notify': []}, 'disabledReason': None}]
+            {'name': USER_SOURCE, 'version': 'b', 'config': user_layer_config(), 'disabledReason': None},
+            {'name': SESSION_SOURCE, 'version': 'c', 'config': session_layer_config(), 'disabledReason': None}]
     if origins is None:
-        origins = {'model': {'name': user, 'version': 'b'}, 'features.hooks': {'name': session, 'version': 'c'}}
+        origins = full_origins()
     return {'config': Probe.good(None), 'origins': origins, 'layers': layers}
 
 
@@ -306,6 +370,9 @@ class Layers(unittest.TestCase):
         # Prefixul \\?\, alta capitalizare si stratul packagedDefaults (incorporat in binar) sunt admise.
         response = read_response()
         response['layers'][1]['name'] = {'type': 'user', 'file': '\\\\?\\' + HOME.upper() + r'\CONFIG.TOML'}
+        for meta in response['origins'].values():
+            if meta['name'] == USER_SOURCE:
+                meta['name'] = response['layers'][1]['name']
         response['layers'].append({'name': {'type': 'packagedDefaults', 'file': 'packaged'}, 'version': 'd',
                                    'config': {}, 'disabledReason': None})
         PROBE.check_read(response, HOME)
@@ -376,6 +443,101 @@ class Layers(unittest.TestCase):
             del response[key]
             self.refused(response, 'layers')
         self.refused({'origins': {}, 'layers': []}, 'config')
+
+    # --- r3 (Jakarinos r2, P1 #2): provenienta DOVEDITA pentru fiecare cheie efectiva ---
+
+    def test_full_origins_both_list_forms_accepted(self):
+        PROBE.check_read(read_response(), HOME)
+        PROBE.check_read(read_response(origins=full_origins(list_leaves=True)), HOME)
+        # Sanity pe fixtura: toate cele 27 de functii + politicile au origine (enumerare a testului).
+        origins = full_origins()
+        for name in PROBE.FEATURES_OFF:
+            self.assertEqual(origins['features.' + name]['name'], SESSION_SOURCE)
+        self.assertEqual(origins['model']['name'], USER_SOURCE)
+        self.assertEqual(origins['projects.%s.trust_level' % REPO]['name'], SESSION_SOURCE)
+
+    def test_empty_origins_refused(self):
+        # Scenariul din review: valori conforme, straturile obligatorii si origins {} = refuz.
+        self.refused(read_response(origins={}), 'origine_lipsa')
+
+    def test_each_missing_origin_refused(self):
+        # Fiecare cheie efectiva fara origine (oricare din ele, una cate una) = refuz.
+        for key in full_origins():
+            with self.subTest(key=key):
+                origins = full_origins()
+                del origins[key]
+                self.refused(read_response(origins=origins), 'origine_lipsa')
+
+    def test_origin_must_name_a_reported_layer(self):
+        for name, version in ((USER_SOURCE, 'alta'), (SESSION_SOURCE, 'b'), (USER_SOURCE, None), (USER_SOURCE, 7),
+                              ({'type': 'packagedDefaults', 'file': 'packaged'}, 'd'),
+                              ({'type': 'user', 'file': HOME + r'\config.toml', 'x': 1}, 'b')):
+            with self.subTest(name=name, version=version):
+                response = read_response()
+                response['origins']['model'] = {'name': name, 'version': version}
+                with self.assertRaises(ValueError):
+                    PROBE.check_read(response, HOME)
+        # Un strat raportat de doua ori cu acelasi nume si aceeasi versiune nu dovedeste un singur izvor.
+        response = read_response()
+        response['layers'].append({'name': {'type': 'packagedDefaults', 'file': 'p'}, 'version': 'd',
+                                   'config': {}, 'disabledReason': None})
+        response['layers'].append(dict(response['layers'][-1]))
+        response['origins']['model'] = {'name': {'type': 'packagedDefaults', 'file': 'p'}, 'version': 'd'}
+        self.refused(response, 'origine_strat')
+
+    def test_origin_layer_must_hold_the_effective_value(self):
+        # Originea indica un strat permis care NU contine valoarea efectiva = provenienta nedovedita.
+        response = read_response()
+        response['layers'][1]['config']['model'] = 'alt-model'
+        self.refused(response, 'origine_valoare')
+        response = read_response()
+        del response['layers'][1]['config']['model']
+        self.refused(response, 'origine_valoare')
+        response = read_response()
+        response['layers'][2]['config']['features']['hooks'] = True
+        self.refused(response, 'origine_valoare')
+        response = read_response()
+        response['origins']['features.hooks'] = {'name': USER_SOURCE, 'version': 'b'}
+        response['layers'][1]['config']['features']['hooks'] = 0
+        self.refused(response, 'origine_valoare')
+        # packagedDefaults poate da o valoare doar daca chiar o contine.
+        response = read_response()
+        response['layers'].append({'name': {'type': 'packagedDefaults', 'file': 'p'}, 'version': 'd',
+                                   'config': {'model': PROBE.EXPECTED_MODEL}, 'disabledReason': None})
+        response['origins']['model'] = {'name': {'type': 'packagedDefaults', 'file': 'p'}, 'version': 'd'}
+        PROBE.check_read(response, HOME)
+        response['layers'][-1]['config'] = {}
+        self.refused(response, 'origine_valoare')
+
+    def test_origin_for_unset_or_table_refused(self):
+        for key in ('mcp_servers', 'model_provider', 'cheie_necunoscuta', 'features', 'windows', 'projects',
+                    'features.functie_noua', 'notify.0'):
+            with self.subTest(key=key):
+                response = read_response()
+                response['origins'][key] = {'name': USER_SOURCE, 'version': 'b'}
+                self.refused(response, 'origine_in_plus')
+
+    def test_origins_not_a_mapping_of_objects_refused(self):
+        for value in ([], 'x', None):
+            response = read_response()
+            response['origins'] = value
+            with self.assertRaises(ValueError):
+                PROBE.check_read(response, HOME)
+        response = read_response()
+        response['origins']['model'] = 'user'
+        self.refused(response, 'origins')
+
+    def test_ambiguous_dotted_keys_refused(self):
+        # Un proiect cu punct in nume ar da aceeasi cheie cu puncte ca alta cale: provenienta nu se poate dovedi.
+        # (validate() refuza deja astfel de forme in configuratia efectiva; garda e testata direct.)
+        layers = [{'name': USER_SOURCE, 'version': 'b', 'config': {'p': {'a.b': 1, 'a': {'b': 1}}}}]
+        origins = {'p.a.b': {'name': USER_SOURCE, 'version': 'b'}}
+        with self.assertRaises(ValueError) as ctx:
+            PROBE.validate_origins({'p': {'a.b': 1, 'a': {'b': 1}}}, layers, origins)
+        self.assertEqual(str(ctx.exception), 'origine_ambigua')
+        # Fara coliziune, o cheie cu punct in nume e acceptata (ex. un proiect cu punct in cale).
+        PROBE.validate_origins({'p': {'a.b': 1}}, [{'name': USER_SOURCE, 'version': 'b', 'config': {'p': {'a.b': 1}}}],
+                               origins)
 
     def test_requirements(self):
         PROBE.validate_requirements({'requirements': None})
@@ -685,7 +847,10 @@ class ExternalContent(unittest.TestCase):
     """r2 (Jakarinos r1, P1 #2): skills / instructiuni / config de proiect pe disc = refuz inainte si dupa sonda."""
 
     def guard(self, plant, through_home=False):
-        with tempfile.TemporaryDirectory(dir=HERE / 'teste') as directory:
+        # r3: fixtura sta in %TEMP%, NU in worktree: garda urca prin TOTI parintii repo-ului pana la radacina discului,
+        # iar radacina repo-ului de lucru are AGENTS.md (versionat). Parintii lui %TEMP% (profilul contului, C:\Users,
+        # C:\) sunt aceiasi ca ai repo-ului jak real (C:\Users\Gazpet-Ai\gazpet-erp): un AGENTS.md acolo pica si testul.
+        with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for sub in ('jak-home', 'user', 'parinte/repo'):
                 (root / sub).mkdir(parents=True)
@@ -726,6 +891,24 @@ class ExternalContent(unittest.TestCase):
                           ('.agents', 'dir')):
             with self.subTest(path=rel):
                 self.assertIn('jak_continut_extern_refuzat', self.guard([(rel, kind)]).get('error', ''))
+
+    def test_parent_instructions_refused(self):
+        # r3 (Jakarinos r2, P1 #1): AGENTS.md / AGENTS.override.md in ORICARE parinte al repo-ului (ex. home-ul
+        # contului) = refuz; ca fisier sau ca folder, orice capitalizare (NTFS), la orice nivel de deasupra.
+        for rel, kind in (('parinte/AGENTS.md', 'file'), ('parinte/AGENTS.override.md', 'file'),
+                          ('AGENTS.md', 'file'), ('AGENTS.override.md', 'file'), ('parinte/agents.md', 'file'),
+                          ('parinte/Agents.Override.MD', 'file'), ('parinte/AGENTS.md', 'dir'), ('.agents', 'file')):
+            with self.subTest(path=rel, kind=kind):
+                self.assertIn('jak_continut_extern_refuzat', self.guard([(rel, kind)]).get('error', ''))
+        # Si prin AssertJakHome (calea folosita de InvokeJak inainte si dupa sonda).
+        self.assertIn('jak_continut_extern_refuzat',
+                      self.guard([('parinte/AGENTS.md', 'file')], through_home=True).get('error', ''))
+
+    def test_parent_list_and_repo_exception(self):
+        self.assertEqual(jak_value('@(GetJakParentRefused)'), ['.agents', 'AGENTS.md', 'AGENTS.override.md'])
+        # Exceptia ramane DOAR AGENTS.md din radacina repo-ului; alte fisiere banale din parinti nu conteaza.
+        self.assertEqual(self.guard([('parinte/repo/AGENTS.md', 'file'), ('parinte/README.md', 'file'),
+                                     ('parinte/AGENTS.txt', 'file')]), {'ok': True})
 
     def test_skills_as_file_refused(self):
         self.assertIn('jak_continut_extern_refuzat', self.guard([('jak-home/skills', 'file')]).get('error', ''))
@@ -916,6 +1099,61 @@ class InstallRollback(unittest.TestCase):
                 self.assertNotEqual(data['install'], 'ok')
                 self.assertEqual(data['restore1'], 'ok')
                 self.assert_restored(data, anulat=False)
+
+
+INSTALL_FUNCTIONS = r'''
+$ast=[Management.Automation.Language.Parser]::ParseFile('__INSTALL__',[ref]$null,[ref]$null)
+$fns=$ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst]},$true)
+foreach($f in $fns){if(@('GetCdxPinnedVersion','AssertCdxInstallPackage') -ccontains $f.Name){. ([scriptblock]::Create($f.Extent.Text))}}
+$params=@($ast.ParamBlock.Parameters | ForEach-Object {$_.Name.VariablePath.UserPath})
+$vars=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.VariableExpressionAst]},$true) | ForEach-Object {$_.VariablePath.UserPath} | Sort-Object -Unique)
+$r=[ordered]@{params=$params;vars=$vars;pinned=(GetCdxPinnedVersion);cases=[ordered]@{}}
+foreach($c in @(@('0.162.0','@openai/codex'),@('0.179.0','@openai/codex'),@('0.162.1','@openai/codex'),@('0.162.0 ','@openai/codex'),@('','@openai/codex'),@('0.162.0','@OpenAI/codex'),@('0.162.0','codex'))){
+ try {AssertCdxInstallPackage ([pscustomobject]@{version=$c[0];name=$c[1]});$r.cases[$c[1]+'@'+$c[0]]='ok'}
+ catch {$r.cases[$c[1]+'@'+$c[0]]=$_.Exception.Message}
+}
+$r | ConvertTo-Json -Compress -Depth 5
+'''
+
+
+class CdxPinnedVersion(unittest.TestCase):
+    """r3 (Jakarinos r2, P2): Install complet fixeaza cdx pe 0.162.0 printr-o constanta, nu printr-un parametru."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.data = run_ps(INSTALL_FUNCTIONS.replace('__INSTALL__', str(HERE / 'install.ps1')).replace('\n', '\r\n'))
+
+    def test_no_version_parameter(self):
+        self.assertNotIn('CdxCodexVersion', self.data['params'])
+        self.assertFalse([v for v in self.data['vars'] if v.lower() == 'cdxcodexversion'])
+        self.assertEqual(self.data['pinned'], '0.162.0')
+
+    def test_only_the_certified_package_passes(self):
+        cases = self.data['cases']
+        self.assertEqual(cases.pop('@openai/codex@0.162.0'), 'ok')
+        for key, message in cases.items():
+            self.assertIn('cdx fixat pe 0.162.0', message, key)
+
+    def test_install_phase_uses_the_check(self):
+        # Exact un apel, in blocul Install, inainte de orice copiere (ordinea din text).
+        text = (HERE / 'install.ps1').read_text(encoding='ascii')
+        block = text.split("if($Phase -eq 'Install') {", 1)[1].split('\n}', 1)[0]
+        self.assertEqual(block.count('AssertCdxInstallPackage $pkg'), 1)
+        self.assertEqual(text.count('AssertCdxInstallPackage $pkg'), 1)
+        self.assertLess(text.index('AssertCdxInstallPackage $pkg'), text.index('Copy-Item -LiteralPath $CodexPackage'))
+
+    def test_old_parameter_refused_by_powershell(self):
+        # Scenariul din review: `-CdxCodexVersion 0.179.0` nu mai poate muta pinul; PowerShell refuza apelul la
+        # legarea parametrilor, inainte sa ruleze vreo linie din script.
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run([PS, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
+                                     str(HERE / 'install.ps1'), '-Phase', 'Install', '-Stage',
+                                     str(Path(directory) / 'stage'), '-ManifestSha256', '0' * 64,
+                                     '-CdxCodexVersion', '0.179.0'], capture_output=True, text=True, timeout=60)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('CdxCodexVersion', result.stdout + result.stderr)
+            self.assertNotIn('Administrator required', result.stdout + result.stderr)
+            self.assertEqual(os.listdir(directory), [])
 
 
 class AtomicWrite(unittest.TestCase):

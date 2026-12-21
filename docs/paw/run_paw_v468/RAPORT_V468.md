@@ -1,5 +1,18 @@
 # Paw v4.6.8 - jak pe Codex 0.179.0 + gpt-6.3-astra (NEINSTALAT) - raport
 
+## Runda 3 (dupa NO-GO Jakarinos r2) - ce s-a reparat
+
+| Punct r2 | Reparatie | Unde | Teste |
+|---|---|---|---|
+| P1 #1 instructiuni din parintii repo-ului | Garda pe disc urca prin TOTI parintii repo-ului pana la radacina discului si refuza `.agents`, `AGENTS.md` si `AGENTS.override.md` (lista unica `GetJakParentRefused`; fisier SAU folder, orice capitalizare - NTFS). Exceptia ramane doar `AGENTS.md` din radacina repo-ului. `.codex` din parinti ramane admis (= home-ul Codex al contului, nu e strat de proiect; sonda refuza oricum orice strat `project`). Runbook 2b: proba negativa noua `parinte_disc` (AGENTS.md deasupra unui repo de proba) + ce faci daca garda refuza deja pe `gazpet-erp`. | `jak.ps1` `GetJakParentRefused`, `AssertJakNoExternalContent` (bucla parintilor); runbook 2b (d) | `ExternalContent.test_parent_instructions_refused` (8 plantari pe 2 niveluri, fisier / folder / capitalizari, si prin `AssertJakHome`), `test_parent_list_and_repo_exception`; fixturile `ExternalContent` mutate in `%TEMP%` (parintii = profilul contului, `C:\Users`, `C:\`, ca la `gazpet-erp`: un AGENTS.md real acolo pica si testul) |
+| P1 #2 provenienta nedovedita (`origins: {}` trecea) | `validate_origins()` (chemata din `validate_layers`): `origins` gol = refuz; FIECARE valoare setata (scalar ne-null) din configuratia efectiva are o origine la calea ei sau la lista care o contine (ambele forme Codex: liste pe index sau intregi); fiecare origine indica o valoare reala (scalar / lista; tabel, null sau lipsa = `origine_in_plus`); originea numeste EXACT UN strat raportat (nume identic + aceeasi versiune, altfel `origine_strat`); stratul contine la acea cale EXACT valoarea efectiva (tip strict, altfel `origine_valoare`); chei cu puncte care se suprapun = `origine_ambigua`. | `jak_config_probe.py` `validate_layers`, `validate_origins`, `config_nodes`, `node_at` | `Layers`: `test_empty_origins_refused` (scenariul din review), `test_each_missing_origin_refused` (fiecare din cele 38 de valori efective - 10 politici / setari, 27 de functii, proiectul - pe rand), `test_origin_must_name_a_reported_layer`, `test_origin_layer_must_hold_the_effective_value`, `test_origin_for_unset_or_table_refused`, `test_origins_not_a_mapping_of_objects_refused`, `test_ambiguous_dotted_keys_refused`, `test_full_origins_both_list_forms_accepted`; fixtura = straturile reale (`Parity.test_fixture_layers_are_the_real_config`: config.toml jak + override-urile lansatorului parsate cu tomllib) |
+| P2 `Install` complet nu fixa cdx pe 0.162.0 | Parametrul `-CdxCodexVersion` scos. Constanta `GetCdxPinnedVersion` = `0.162.0` + `AssertCdxInstallPackage` (nume si versiune, comparatie exacta), chemata o singura data in faza `Install`, inainte de orice copiere. Un apel vechi cu `-CdxCodexVersion 0.179.0` e respins de PowerShell la legarea parametrilor, inainte de prima linie a scriptului. | `install.ps1` param, `GetCdxPinnedVersion`, `AssertCdxInstallPackage`, faza `Install` | `CdxPinnedVersion` (AST: niciun parametru / variabila `CdxCodexVersion`; functiile reale extrase din AST: doar `@openai/codex@0.162.0` trece, 0.179.0 / 0.162.1 / spatiu / gol / alt nume / alta capitalizare = refuz; un singur apel, inainte de copiere; `install.ps1 -CdxCodexVersion 0.179.0` = eroare de parametru, nimic creat) |
+
+Ramane declarat (r3): forma `origins` din 0.179.0 (cheie cu puncte pe fiecare valoare, liste pe index sau intregi) e
+cea din protocolul app-server; daca binarul real raporteaza altfel, profilul curat e refuzat la calibrarea 2b
+(`origine_*`), adica sonda se opreste, nu trece. Verificarea parintilor nu putea fi facuta din contul redari@
+(listarea profilului e blocata): pasul 2b o face oricum (`AssertJakNoExternalContent $Home179 $Repo`).
+
 ## Runda 2 (dupa NO-GO Jakarinos r1) - ce s-a reparat
 
 | Punct r1 | Reparatie | Unde | Teste |
@@ -31,7 +44,7 @@ rebazeaza (pasul 2 din runbook si `AssertJakDelta` refuza altfel, sigur).
 |---|---|
 | `jak.ps1` | `GetJakRuntime` citeste `jak_install.json` + `jak_runtime_manifest.json` (schema 1, `kind=jak`, versiunea `0.179.0` ca parametru unic `GetJakCodexVersion`, folder `0.179.0-*`, `package.json` 0.179.0), FARA cadere pe `cdx_install.json`. Config: `model = "gpt-6.3-astra"`, `model_reasoning_effort = "high"`, `check_for_update_on_startup = false`, 27 de functii oprite (lista unica `GetJakFeaturesOff`). Override-urile `-c` forteaza aceleasi 27 + actualizarea. `AssertJakFeaturesList` (lista completa, nu 5). Politicile din registru refuzate. Functii de instalare (`InstallJakRuntime`, `GetJakPackageTreeSha256`, `AssertJakDelta`). |
 | `jak_config_probe.py` | `FEATURES_OFF` (aceeasi lista, test de paritate), model / efort / actualizare verificate, `plugins` / `marketplaces` din config = refuz. |
-| `install.ps1` | Faze noi `JakRuntime` (doar runtime-ul jak, peste instalarea existenta) si `JakRollback`. `Install` complet: cdx fixat pe `-CdxCodexVersion` (0.162.0) si instaleaza si runtime-ul jak. |
+| `install.ps1` | Faze noi `JakRuntime` (doar runtime-ul jak, peste instalarea existenta) si `JakRollback`. `Install` complet: cdx fixat pe 0.162.0 prin constanta `GetCdxPinnedVersion` (r3; fara parametru) si instaleaza si runtime-ul jak. |
 | `SHA256.json` | 3 linii noi (jak.ps1, jak_config_probe.py, install.ps1); celelalte 9 = cele instalate. |
 | `run_paw.ps1`, `run_paw.cmd`, `cdx*.ps1/.cs`, `gemini_pw.py` | NESCHIMBATE (legatura certificatului cdx ramane identica). |
 

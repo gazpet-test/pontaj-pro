@@ -4,7 +4,6 @@ param([ValidateSet('Prepare','Install','JakRuntime','JakRollback')][string]$Phas
  [Parameter(Mandatory=$true)][string]$Stage,
  [Parameter(Mandatory=$true)][string]$ManifestSha256,
  [string]$CodexPackage='C:\Users\Gazpet-Ai\AppData\Roaming\npm\node_modules\@openai\codex',
- [string]$CdxCodexVersion='0.162.0',
  [string]$JakCodexPackage,
  [string]$JakPackageTreeSha256,
  [string]$JakAudit,
@@ -20,6 +19,12 @@ $files=@('run_paw.cmd','run_paw.ps1','cdx.ps1','cdx_security.ps1','certifica_cdx
 # Fisierele legate de certificatul cdx (GetCdxBinding) + certificatul: JakRuntime / JakRollback nu le ating.
 $cdxBound=@('run_paw.cmd','run_paw.ps1','cdx.ps1','cdx_security.ps1','certifica_cdx.ps1','cdx_wfp.ps1','cdx_wfp.cs','cdx_wfp_engine.ps1','cdx_install.json','cdx_runtime_manifest.json','cdx_sandbox_validat.json')
 $Stage=AssertCdxPath $Stage
+# r3 (Jakarinos r2, P2): versiunea cdx e o CONSTANTA a pachetului revizuit, nu un parametru: Install complet
+# accepta doar 0.162.0 (versiunea certificata). Alta versiune cdx = pachet nou + review + recertificare.
+function GetCdxPinnedVersion { return '0.162.0' }
+function AssertCdxInstallPackage($pkg) {
+ if($pkg.name -cne '@openai/codex' -or $pkg.version -cne (GetCdxPinnedVersion)){throw ('Codex package/version invalid (cdx fixat pe '+(GetCdxPinnedVersion)+')')}
+}
 function GetLegacyHelperPlan([string]$destination,[string]$expectedHash) {
  # BEFORE changing any ancestor ACL: never turn an untrusted old helper into trusted code.
  # Only cgpt_pw.py is an unshipped dependency. All other old files stay out of incoming.
@@ -81,7 +86,7 @@ if($Phase -eq 'Install') {
  $source=GetCdxTreeHashes $CodexPackage;$nodeHash=HashCdx $NodeExe
  $pkg=Get-Content -LiteralPath (Join-Path $CodexPackage 'package.json') -Raw|ConvertFrom-Json
  # cdx ramane pe versiunea certificata; o alta versiune cdx = decizie separata + recertificare.
- if($pkg.name -ne '@openai/codex' -or $pkg.version -cne $CdxCodexVersion){throw ('Codex package/version invalid (cdx fixat pe '+$CdxCodexVersion+')')}
+ AssertCdxInstallPackage $pkg
  $native=Join-Path $CodexPackage 'node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin\codex.exe'
  if(-not(Test-Path -LiteralPath $native -PathType Leaf)){throw 'Bundled native Codex missing; refusing external module resolution'}
 }

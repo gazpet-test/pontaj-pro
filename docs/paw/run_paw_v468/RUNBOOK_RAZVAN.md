@@ -30,6 +30,12 @@ A = PowerShell 5.1 admin Gazpet-Ai; N = acelasi cont NE-elevat. Orice eroare = S
   = jak refuza. Skills sunt oprite si inventariate (Codex trebuie sa raporteze zero skills), iar pe disc jak refuza
   daca gaseste skills / instructiuni / config de proiect in locurile din care Codex le-ar incarca. Exceptie declarata:
   `AGENTS.md` din radacina `gazpet-erp` (versionat, e contextul echipei pentru Jakarinos).
+- **Runda 3 (dupa review):** (1) jak refuza si `AGENTS.md` / `AGENTS.override.md` / `.agents` din ORICE folder de
+  deasupra repo-ului (de ex. `C:\Users\Gazpet-Ai\AGENTS.md`); exceptia ramane doar `AGENTS.md` din radacina repo-ului.
+  (2) Sonda cere dovada de provenienta pentru FIECARE valoare efectiva: fiecare are o origine, originea numeste exact
+  un strat raportat (acelasi nume si aceeasi versiune), iar stratul contine exact acea valoare; o lista de origini goala
+  sau incompleta = refuz. (3) `Install` complet nu mai are parametrul `-CdxCodexVersion`: cdx e fixat pe 0.162.0 in cod
+  (alt pachet = refuz; parametrul vechi e respins de PowerShell inainte sa ruleze ceva).
 - **Instalarea si revenirea nu mai lasa nimic pe jumatate:** `bin` nou se pregateste complet ALATURI si se
   verifica, apoi se schimba dintr-o data (redenumirea folderului); la orice eroare totul revine singur. Revenirea
   se poate relua oricand pana reuseste.
@@ -153,26 +159,35 @@ $RepoProba = "C:\Users\Public\livrare\jak179-repo-$Id"
 [IO.File]::WriteAllText((Join-Path $RepoProba '.codex\config.toml'), "model_verbosity = `"high`"`n")
 $neg.proiect = Sonda179 $RepoProba @()
 try { AssertJakNoExternalContent $Home179 $RepoProba; $neg.proiect_disc = 'NEREFUZAT' } catch { $neg.proiect_disc = $_.Exception.Message }
+# (d) runda 3: AGENTS.md intr-un folder DE DEASUPRA unui repo de proba (fara .codex): garda pe disc refuza
+$ParinteProba = "C:\Users\Public\livrare\jak179-parinte-$Id"
+[void][IO.Directory]::CreateDirectory((Join-Path $ParinteProba 'repo\.git'))
+[IO.File]::WriteAllText((Join-Path $ParinteProba 'AGENTS.md'), "proba`n")
+try { AssertJakNoExternalContent $Home179 (Join-Path $ParinteProba 'repo'); $neg.parinte_disc = 'NEREFUZAT' } catch { $neg.parinte_disc = $_.Exception.Message }
 $neg | ConvertTo-Json | Set-Content "$Out\probe_negative.txt"
 $neg
 foreach ($k in 'cheie', 'skill') { if ($neg[$k] -notmatch '^JAK_CONFIG_REFUZAT ') { throw "Proba negativa $k NU a fost refuzata: STOP" } }
 # proiect: refuz (stratul "project" e raportat) SAU OK (Codex nu incarca deloc config-ul unui proiect netrusted;
 # daca l-ar fi incarcat, model_verbosity ar fi fost refuzat ca cheie in plus). Orice alt text = STOP.
 if ($neg.proiect -notmatch '^JAK_CONFIG_(REFUZAT [a-z_]+|OK)$') { throw 'Proba negativa proiect: raspuns neasteptat, STOP' }
-foreach ($k in 'skill_disc', 'proiect_disc') { if ($neg[$k] -notmatch 'jak_continut_extern_refuzat') { throw "Garda pe disc nu a refuzat ($k): STOP" } }
+foreach ($k in 'skill_disc', 'proiect_disc', 'parinte_disc') { if ($neg[$k] -notmatch 'jak_continut_extern_refuzat') { throw "Garda pe disc nu a refuzat ($k): STOP" } }
 'Probe negative OK'
 ```
 
 Asteptat: `cheie` = `JAK_CONFIG_REFUZAT cheie_in_plus`, `skill` = `JAK_CONFIG_REFUZAT skills`, `proiect` =
-`JAK_CONFIG_REFUZAT strat_nepermis` (sau `JAK_CONFIG_OK`, vezi comentariul), `skill_disc` si `proiect_disc` =
-`jak_continut_extern_refuzat`. Daca
+`JAK_CONFIG_REFUZAT strat_nepermis` (sau `JAK_CONFIG_OK`, vezi comentariul), `skill_disc`, `proiect_disc` si
+`parinte_disc` = `jak_continut_extern_refuzat`. Daca
 `Calibrare OK` NU apare din cauza sondei (de ex. `JAK_CONFIG_REFUZAT cheie_in_plus` pe profilul curat), NU continua:
 trimite motivul chat-ului (o valoare implicita a lui 0.179.0 pe care runda 2 n-a prevazut-o = runda noua, nu ocolire).
+La fel pentru `origine_lipsa` / `origine_strat` / `origine_valoare` / `origine_in_plus` / `origine_ambigua` pe profilul
+curat: forma raspunsului `origins` din 0.179.0 difera de cea asteptata = runda noua (sonda refuza, nu trece).
+Daca garda pe disc refuza deja la calibrare (`jak_continut_extern_refuzat` pe `$Repo`), cauta `AGENTS.md` /
+`AGENTS.override.md` / `.agents` in `C:\Users\Gazpet-Ai`, `C:\Users`, `C:\` si spune-i chat-ului (nu le sterge tu).
 
 Trimite chat-ului: `$JakTreeShaCalculat`, hash-ul binarului nativ de la 2a si folderul `$Out` (contine lista COMPLETA a
 functiilor din 0.179.0 cu starea lor - chat-ul se uita si la cele ramase `true` - si `probe_negative.txt`). Chat-ul
-confirma amprenta (de ex. fata de o a doua descarcare independenta) si abia apoi o pui in `$JakTreeSha`. `$Home179` si
-`$RepoProba` se pot sterge (N).
+confirma amprenta (de ex. fata de o a doua descarcare independenta) si abia apoi o pui in `$JakTreeSha`. `$Home179`,
+`$RepoProba` si `$ParinteProba` se pot sterge (N).
 
 ### 2c. Testele pachetului (N; nu au nevoie de admin, retea sau Codex)
 

@@ -433,6 +433,7 @@ function GetJakUserProfile {
  if([string]::IsNullOrWhiteSpace($p)){throw 'jak_continut_extern_neverificabil'}
  return $p
 }
+function GetJakParentRefused { return @('.agents','AGENTS.md','AGENTS.override.md') }
 function AssertJakNoExternalContent([string]$jakHomePath,[string]$repo) {
  # r2: locurile din care Codex 0.179.0 descopera skills, instructiuni, agenti, hooks sau config de proiect
  # (capability_locations: codex-home-skills, .agents/skills, user-agent-skills, system-skills; .codex/config.toml,
@@ -457,10 +458,15 @@ function AssertJakNoExternalContent([string]$jakHomePath,[string]$repo) {
   foreach($name in @('.codex','.agents','AGENTS.override.md')){
    if(GetJakPolicyItem (Join-Path $repo $name)){throw 'extern'}
   }
-  # Parintii repo-ului: .agents (skills) refuzat. .codex din parinti (ex. home-ul contului) nu e citit ca proiect
-  # (radacina proiectului = repo-ul, are .git); sonda refuza oricum orice strat "project".
+  # Parintii repo-ului (pana la radacina discului): .agents (skills), AGENTS.md si AGENTS.override.md = refuz.
+  # r3 (Jakarinos r2, P1 #1): instructiunile din parinti (ex. C:\Users\<cont>\AGENTS.md) nu sunt nici ale Paw,
+  # nici versionate in repo; singura exceptie ramane AGENTS.md din RADACINA repo-ului (lipseste intentionat din lista repo-ului, mai sus).
+  # .codex din parinti (= home-ul Codex al contului) nu e citit ca proiect (radacina proiectului = repo-ul, are .git);
+  # sonda refuza oricum orice strat "project".
   for($dir=Split-Path ([IO.Path]::GetFullPath($repo)) -Parent;$dir;$dir=Split-Path $dir -Parent){
-   if(GetJakPolicyItem (Join-Path $dir '.agents')){throw 'extern'}
+   foreach($name in @(GetJakParentRefused)){
+    if(GetJakPolicyItem (Join-Path $dir $name)){throw 'extern'}
+   }
   }
  } catch {throw 'jak_continut_extern_refuzat'}
 }
