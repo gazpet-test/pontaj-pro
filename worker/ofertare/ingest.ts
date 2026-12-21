@@ -461,22 +461,48 @@ export async function cereriLocaleVii(supabase: Supa, docIds: number[]): Promise
   return { ok: true, docs }
 }
 
+// 20270310a (Jakarinos #1486 r3 P1, L23): toate rândurile, keyset pe id până la pagina goală (plafonul PostgREST max-rows = 1000);
+// o eroare = null (apelantul amână tura, NU închide coada pe o listă trunchiată)
+export const PAGINA_CANDIDATI = 1000
+async function toatePeId(fa: () => any): Promise<any[] | null> {
+  const out: any[] = []
+  let dupa = 0
+  for (;;) {
+    let r: any
+    try { r = await fa().gt('id', dupa).order('id').limit(PAGINA_CANDIDATI) } catch (e) { r = { error: { message: mesajEroare(e) } } }
+    if (r?.error) { log(`candidați: citirea documentelor a eșuat (${String(r.error.message ?? r.error.code ?? '?').slice(0, 120)})`); return null }
+    const rand = (r?.data ?? []) as any[]
+    if (!rand.length) return out
+    out.push(...rand)
+    const ultim = Number(rand[rand.length - 1].id)
+    if (!Number.isSafeInteger(ultim) || ultim <= dupa) { log('candidați: paginare fără progres'); return null }
+    dupa = ultim
+  }
+}
+
 async function candidati(supabase: Supa, licId: number): Promise<{ lista: any[]; loturi: FiltruLoturi }> {
   const COL = 'id, licitatie_id, nume_original, tip, fisier_path, pagina_offset, revizie, status_procesare, pagini_procesate, size_bytes, eroare, citire_mare:analiza->citire_mare'
-  const [{ data: docs }, { data: mari }] = await Promise.all([
-    supabase.from('ofertare_documente_atribuire').select(COL)
-      .eq('licitatie_id', licId).in('status_procesare', ['neprocesat', 'in_lucru', 'eroare']).not('fisier_path', 'like', '%/neincarcat/%').order('id'),
+  const [docs, mari] = await Promise.all([
+    toatePeId(() => supabase.from('ofertare_documente_atribuire').select(COL)
+      .eq('licitatie_id', licId).in('status_procesare', ['neprocesat', 'in_lucru', 'eroare']).not('fisier_path', 'like', '%/neincarcat/%')),
     // R6 (770): 'ignorat' DOAR pentru că depășea pragul edge-ului → se citește aici, pe felii (alte 'ignorat' rămân în pace)
-    supabase.from('ofertare_documente_atribuire').select(COL)
-      .eq('licitatie_id', licId).eq('status_procesare', 'ignorat').like('eroare', `${MARCAJ_PREA_MARE}%`).not('fisier_path', 'like', '%/neincarcat/%').order('id'),
+    toatePeId(() => supabase.from('ofertare_documente_atribuire').select(COL)
+      .eq('licitatie_id', licId).eq('status_procesare', 'ignorat').like('eroare', `${MARCAJ_PREA_MARE}%`).not('fisier_path', 'like', '%/neincarcat/%')),
   ])
+  // citire incompletă = fail-closed: nimic de procesat în tura asta, iar apelantul amână (ca la poarta pe loturi căzută), nu închide coada
+  if (docs === null || mari === null) return { lista: [], loturi: { ok: false, eligibile: [], blocate: { eroare_citire_documente: 1 } } }
   // GARDA: documentele blocate (plafon atins), în backoff sau cu altă încercare în curs (lease neexpirat) nu sunt candidate —
   // reactivare doar din ERP (owner). Decizia finală rămâne la _incearca (atomic); filtrul doar evită apeluri inutile.
   const toti0 = [...(docs ?? []), ...(mari ?? [])] as any[]
   // LOTURI: înaintea oricărui alt filtru (și a gărzii) — un document neeligibil nu e candidat, oricare i-ar fi starea
   const loturi = await filtreazaLoturi(supabase, licId, toti0)
   const toti = loturi.eligibile
-  const { data: garzi } = toti.length ? await supabase.from('ofertare_ingest_garda').select('doc_id, blocat, urmatoarea_dupa, incercare_token, in_curs_pana').in('doc_id', toti.map(d => d.id)) : { data: [] }
+  // gărzile pe bucăți de 200 de id-uri (L23: o singură interogare .in() pe mii de id-uri e tăiată la 1000 de rânduri)
+  const garzi: any[] = []
+  for (let i = 0; i < toti.length; i += 200) {
+    const { data: g } = await supabase.from('ofertare_ingest_garda').select('doc_id, blocat, urmatoarea_dupa, incercare_token, in_curs_pana').in('doc_id', toti.slice(i, i + 200).map(d => d.id))
+    garzi.push(...((g ?? []) as any[]))
+  }
   const acum = new Date()
   const opriti = new Set(((garzi ?? []) as any[]).filter(g => opritDeGarda(g, acum)).map(g => g.doc_id))
   // 20270310a: cererile de citire locală vii; dacă nu se pot citi, documentele 'in_lucru' sar tura asta (fail-closed: fără descărcări

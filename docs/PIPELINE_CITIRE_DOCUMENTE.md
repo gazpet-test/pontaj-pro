@@ -451,7 +451,7 @@ Design complet: `docs/ofertare/OCR_LOCAL_IMPLICIT.md`. Pe scurt:
   planul cu **orientarea automată** (`orientare_auto.py`: axa din `geometry.orientation`, direcția textului nativ, asimetria cernelii
   în rânduri; nedecis = `orientare_nerezolvata`, nu se ghicește) → coada (cererea cu `cine = erp-ocrl`; `coada.Lucrator.arbitreaza`
   NU arbitrează cererile `erp-*`) → arbitrajul (`arbitraj.Arbitraj` neschimbat, cu `banca = BancaERP`: rezervare în BD pe plafonul
-  licitației ÎNAINTEA apelului, decontare după, refuz de buget = `Oprire('plafon')`; pragul pe fereastră 40 / > 70 % / minim 20) →
+  licitației ÎNAINTEA apelului, decontare după, refuz de buget = `Oprire('plafon')`; pragul pe fereastră 40 / > 85 % / minim 20) →
   plasa pe documentele critice (paginile fără text transcrise de Claude, rezervare `transcriere`, notă „un singur cititor”) →
   `text_scrie` (text cu ⟦PAGINA n⟧ în `text_extras` prin garda documentului + proveniența `ocr_local_neverificat`, producătorul
   `ocr-local-lighton-mineru[-claude]`, atomic) sau `esec` (motiv scurt, fără text din document).

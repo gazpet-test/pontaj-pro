@@ -44,8 +44,12 @@ cerere_vie() {
   cid="$(q "BEGIN; $SRV SELECT public.fn_ofertare_ocrl_cere($1, '$tok', repeat('a', 64), 1000, 3)->>'cerere_id'; COMMIT;" | tail -n 1)"
   q "BEGIN; $SRV SELECT (r->'cerere'->>'id') || ' ' || (r->'cerere'->>'token') FROM public.fn_ofertare_ocrl_preia('srv-ai') r; COMMIT;" | tail -n 1
 }
-# sesiunea B in fundal (rezultatul in $TMP/<nume>.out); asteptarea ca B sa fie blocata de sesiunea A (application_name)
-b_porneste() { ( PGAPPNAME="$1" psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -tAc "SET lock_timeout = '20s'; $2" > "$TMP/$1.out" 2> "$TMP/$1.err"; echo "$?" > "$TMP/$1.cod" ) & echo "$!"; }
+# Sesiunile A si B pornesc in fundal DIN SHELL-UL PRINCIPAL (Jakarinos r3 P2: nu in $(...), altfel `wait` nu le poate astepta): PA / PB = PID-urile
+# lor (copii directi), codurile de iesire din `wait`. A tine lock-ul 4 s; B are lock_timeout 20 s si rezultatul in $TMP/<nume>.out.
+b_porneste() { PGAPPNAME="$1" psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -tAc "SET lock_timeout = '20s'; $2" > "$TMP/$1.out" 2> "$TMP/$1.err" & PB=$!; }
+a_tine() { PGAPPNAME="$1" psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -tAc "BEGIN; $2 SELECT pg_sleep(4); COMMIT;" > /dev/null 2> "$TMP/$1.err" & PA=$!; }
+# asteapta ambele sesiuni si verifica codurile lor (0 = fara eroare)
+asteapta_ab() { local ca=0 cb=0; wait "$PA" || ca=$?; wait "$PB" || cb=$?; astept 0 "$ca" "$1: sesiunea A termina fara eroare"; astept 0 "$cb" "$1: sesiunea B termina fara eroare"; }
 blocat_de() {
   local i=0
   while [ "$i" -lt 200 ]; do
@@ -55,42 +59,40 @@ blocat_de() {
   done
   echo nu
 }
-a_tine() { ( PGAPPNAME="$1" psql -X -q -w -v ON_ERROR_STOP=1 -d "$BAZA" -tAc "BEGIN; $2 SELECT pg_sleep(4); COMMIT;" > /dev/null 2> "$TMP/$1.err" ) & echo "$!"; }
 a_activ() { local i=0; while [ "$i" -lt 200 ]; do [ "$(q "SELECT count(*) FROM pg_stat_activity WHERE application_name = '$1' AND query LIKE '%pg_sleep%'")" = 1 ] && return 0; i=$((i + 1)); sleep 0.05; done; return 1; }
 
 q "BEGIN; $(ECRAN $OWNER) SELECT public.fn_ofertare_ocrl_porneste(9101, 25); COMMIT;" > /dev/null
 
-echo "s_text_vs_update"
+SCEN=s_text_vs_update; echo "$SCEN"
 read -r CID TOK <<< "$(cerere_vie 802)"
-PA="$(a_tine ocrl_a1 "UPDATE public.ofertare_documente_atribuire SET fisier_path = '9101/atribuire/caiet_v2.pdf' WHERE id = 802;")"
-a_activ ocrl_a1
-PB="$(b_porneste ocrl_b1 "BEGIN; $SRV SELECT public.fn_ofertare_ocrl_text_scrie($CID, '$TOK', E'\\u27E6PAGINA 1\\u27E7\\nText', '{}', 'ocr-local-lighton-mineru', NULL)::text; COMMIT;")"
+a_tine ocrl_a1 "UPDATE public.ofertare_documente_atribuire SET fisier_path = '9101/atribuire/caiet_v2.pdf' WHERE id = 802;"
+a_activ ocrl_a1 || astept da nu "sesiunea A (ocrl_a1) tine lock-ul"
+b_porneste ocrl_b1 "BEGIN; $SRV SELECT public.fn_ofertare_ocrl_text_scrie($CID, '$TOK', E'\\u27E6PAGINA 1\\u27E7\\nText', '{}', 'ocr-local-lighton-mineru', NULL)::text; COMMIT;"
 astept da "$(blocat_de ocrl_b1 ocrl_a1)" "text_scrie asteapta UPDATE-ul direct necomis (lock pe document inaintea comparatiei)"
-wait "$PA"; wait "$PB" || true
-astept 0 "$(cat "$TMP/ocrl_b1.cod")" "text_scrie termina fara eroare"
+asteapta_ab "$SCEN"
 astept '{"refuz": "depasit"}' "$(tail -n 1 "$TMP/ocrl_b1.out")" "dupa COMMIT-ul lui A: refuz depasit (comparatia vede documentul nou)"
 astept t "$(q "SELECT text_extras IS NULL FROM public.ofertare_documente_atribuire WHERE id = 802")" "documentul NU a fost suprascris"
 astept depasita "$(q "SELECT stare FROM public.ofertare_ocrl_cereri WHERE id = $CID")" "cererea depasita"
 
-echo "s_rezerva_dubla"
+SCEN=s_rezerva_dubla; echo "$SCEN"
 read -r CID TOK <<< "$(cerere_vie 805)"
 K=00000000-0000-4000-9000-000000000071
-PA="$(a_tine ocrl_a2 "$SRV SELECT public.fn_ofertare_ocrl_rezerva($CID, '$TOK', '$K', 0.02, 'arbitraj');")"
-a_activ ocrl_a2
-PB="$(b_porneste ocrl_b2 "BEGIN; $SRV SELECT public.fn_ofertare_ocrl_rezerva($CID, '$TOK', '$K', 0.02, 'arbitraj')->>'existenta'; COMMIT;")"
+a_tine ocrl_a2 "$SRV SELECT public.fn_ofertare_ocrl_rezerva($CID, '$TOK', '$K', 0.02, 'arbitraj');"
+a_activ ocrl_a2 || astept da nu "sesiunea A (ocrl_a2) tine lock-ul"
+b_porneste ocrl_b2 "BEGIN; $SRV SELECT public.fn_ofertare_ocrl_rezerva($CID, '$TOK', '$K', 0.02, 'arbitraj')->>'existenta'; COMMIT;"
 astept da "$(blocat_de ocrl_b2 ocrl_a2)" "a doua rezervare cu aceeasi cheie asteapta prima (plafonul FOR UPDATE)"
-wait "$PA"; wait "$PB" || true
+asteapta_ab "$SCEN"
 astept true "$(tail -n 1 "$TMP/ocrl_b2.out")" "dupa COMMIT: aceeasi rezervare (existenta)"
 astept 1 "$(q "SELECT count(*) FROM public.ofertare_ocrl_rezervari WHERE cheie = '$K'")" "o singura rezervare"
 astept 0.0200 "$(q "SELECT rezervat_usd FROM public.ofertare_ocrl_plafon WHERE licitatie_id = 9101")" "suma rezervata o singura data"
 
-echo "s_rezerva_plafon"
+SCEN=s_rezerva_plafon; echo "$SCEN"
 q "BEGIN; $(ECRAN $OWNER) SELECT public.fn_ofertare_ocrl_porneste(9101, 0.04); COMMIT;" > /dev/null
-PA="$(a_tine ocrl_a3 "$SRV SELECT public.fn_ofertare_ocrl_rezerva($CID, '$TOK', '00000000-0000-4000-9000-000000000072', 0.02, 'arbitraj');")"
-a_activ ocrl_a3
-PB="$(b_porneste ocrl_b3 "BEGIN; $SRV SELECT public.fn_ofertare_ocrl_rezerva($CID, '$TOK', '00000000-0000-4000-9000-000000000073', 0.02, 'arbitraj')->>'refuz'; COMMIT;")"
+a_tine ocrl_a3 "$SRV SELECT public.fn_ofertare_ocrl_rezerva($CID, '$TOK', '00000000-0000-4000-9000-000000000072', 0.02, 'arbitraj');"
+a_activ ocrl_a3 || astept da nu "sesiunea A (ocrl_a3) tine lock-ul"
+b_porneste ocrl_b3 "BEGIN; $SRV SELECT public.fn_ofertare_ocrl_rezerva($CID, '$TOK', '00000000-0000-4000-9000-000000000073', 0.02, 'arbitraj')->>'refuz'; COMMIT;"
 astept da "$(blocat_de ocrl_b3 ocrl_a3)" "a doua rezervare (alta cheie) asteapta prima"
-wait "$PA"; wait "$PB" || true
+asteapta_ab "$SCEN"
 astept plafon "$(tail -n 1 "$TMP/ocrl_b3.out")" "dupa COMMIT: plafonul atins = refuz curat (fara a depasi plafonul)"
 astept 0.0400 "$(q "SELECT rezervat_usd FROM public.ofertare_ocrl_plafon WHERE licitatie_id = 9101")" "rezervat = 0,02 + 0,02 (nimic peste plafonul de 0,04)"
 

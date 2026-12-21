@@ -469,7 +469,7 @@ pe `ocr_erp\erp_local.lock`) le ia prin edge-ul `ofertare-ocrl` (secretul `OCR_L
 `preia` → PDF (URL semnat, sha256 = cel din cerere) → planul cu **orientarea automată** (`orientare_auto.py`; pagina nedecisă rămâne
 `orientare_nerezolvata`) → cererea în coadă (`cine = erp-ocrl`; coada NU o arbitrează) → arbitrajul Claude pe diferențe cu banii în BD
 (`BancaERP`: rezervare pe plafonul licitației ÎNAINTEA fiecărui apel, decontare după; refuz de buget = oprire curată; prag pe fereastră:
-> 70 % la om din ultimele 40, după 20) → plasa pe documentele critice (pagini necitite transcrise de Claude, sub același plafon, cu notă
+> 85 % la om din ultimele 40, după 20) → plasa pe documentele critice (pagini necitite transcrise de Claude, sub același plafon, cu notă
 vizibilă „un singur cititor”) → `text_scrie` (text cu „⟦PAGINA n⟧” + proveniența `ocr_local_neverificat`, atomic) sau `esec`.
 Semn de viață la fiecare fază și la 15 min (termenul cererii = 2 h). Rezultat ambiguu = reluat cu aceeași cheie / același text.
 Starea locală: `ocr_erp\e<cerere>_<sha12>\stare.json`; jurnalul `ocr_erp\jurnal.jsonl` (doar id-uri, stări, numere, costuri).

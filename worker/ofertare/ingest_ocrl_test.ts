@@ -68,12 +68,15 @@ function mediu(docs: any[], fisiere: Record<string, Uint8Array>, opt: Opt = {}) 
     tabele[t] ||= []
     const filtre: ((r: any) => boolean)[] = []
     let op: { tip: 'sel' | 'upd' | 'ins'; patch?: any } = { tip: 'sel' }
-    const pot = () => tabele[t].filter(r => filtre.every(f => f(r)))
+    // limit respectat (plafonul PostgREST max-rows = 1000 simulat), ordinea pe id: paginarea keyset e probată real (#1486 r3)
+    let lim = 1000
+    const pot = () => tabele[t].filter(r => filtre.every(f => f(r))).sort((x, y) => Number(x.id ?? 0) - Number(y.id ?? 0)).slice(0, op.tip === 'sel' ? lim : undefined)
     const b: any = {
-      select: () => b, order: () => b, limit: () => b, is: () => b, or: () => b,
+      select: () => b, order: () => b, limit: (n: number) => { lim = Math.min(n, 1000); return b }, is: () => b, or: () => b,
       like: () => b, not: (c: string, _o: string, p: string) => { filtre.push(r => !String(r[c] ?? '').includes(p.replaceAll('%', ''))); return b },
       eq: (c: string, v: unknown) => { filtre.push(r => String(r[c]) === String(v)); return b },
       neq: (c: string, v: unknown) => { filtre.push(r => String(r[c]) !== String(v)); return b },
+      gt: (c: string, v: unknown) => { filtre.push(r => Number(r[c]) > Number(v)); return b },   // paginarea keyset (#1486 r3)
       in: (c: string, v: unknown[]) => { filtre.push(r => v.map(String).includes(String(r[c]))); return b },
       update: (p: any) => { op = { tip: 'upd', patch: p }; return b },
       insert: (p: any) => { op = { tip: 'ins', patch: p }; return b },
@@ -256,6 +259,17 @@ Deno.test({ ...Z, name: 'proceseazaIngest: cerere vie = nu se ia; scanul nou →
   assertEquals(c.activ, false)
   assertMatch(c.nota, /1 procesate, 0 parțiale, 0 cu eroare\/epuizate; 2 scanate în citire locală/)
   assertMatch(c.nota, /1 predate la citirea locală/)
+} })
+
+Deno.test({ ...Z, name: '(r3 P1, L23) primele 1.000 de documente cu cereri locale vii: documentele de după ele tot ajung la citirea locală (paginare keyset)', fn: async () => {
+  const vii = Array.from({ length: 1000 }, (_, i) => doc(2000 + i, { status_procesare: 'in_lucru' }))
+  const noi = Array.from({ length: 5 }, (_, i) => doc(4000 + i))
+  const fis: Record<string, Uint8Array> = Object.fromEntries(noi.map(d => [d.fisier_path, SCAN]))
+  const m = mediu([...vii, ...noi], fis, { cereriVii: vii.map(d => d.id) })
+  m.tabele.ofertare_ingest_coada.push({ licitatie_id: 7, activ: true, cerut_de: null, lansari: 0 })
+  await proceseazaIngest(m.supa, 7, () => false, () => {}, gardaTest(m.supa, 7))
+  assertEquals(m.g.cereri.map(c => c.p_doc_id).sort(), noi.map(d => d.id), 'cele 5 scanuri de după primele 1.000 au cererea de citire locală')
+  assertEquals(m.g.incercari.filter(id => id < 4000).length, 0, 'documentele cu cerere vie nu se ating')
 } })
 
 Deno.test({ ...Z, name: 'candidații: tabelul cererilor lipsă (migrarea neaplicată) = niciun filtru; altă eroare = „in_lucru” sare tura (fail-closed)', fn: async () => {

@@ -461,6 +461,46 @@ class PlanTests(unittest.TestCase):
         c = citiri_din(corp)
         return raspuns('ales_mineru') if '10,5' in c['citire_mineru'] else raspuns('ales_lighton')
 
+    def test_cadere_dupa_rezervare_inainte_de_start(self):
+        # Jakarinos #1486 r3 P2: cheia e pe disc INAINTEA rezervarii; o cadere dupa rezervarea comisa si inainte de 'start' -> la reluare
+        # rezervarea veche se inchide cu cost 0 (apelul n-a plecat), iar itemul se arbitreaza o singura data, cu o cheie noua
+        class Cadere(BaseException):
+            pass
+        evenimente = []
+
+        class Banca(ARB.BancaLocala):
+            cade = True
+
+            def rezerva(self, a, k, limita):
+                evenimente.append(('rezerva', a))
+                super().rezerva(a, k, limita)
+                if Banca.cade:
+                    Banca.cade = False
+                    raise Cadere()
+
+            def deconteaza(self, a, k, usd):
+                evenimente.append(('deconteaza', a, usd))
+                super().deconteaza(a, k, usd)
+        with temporar() as tmp:
+            d = tmp / 'plan'
+            items_sintetice(d, 1)
+            api = Api(lambda c, n: raspuns('ales_lighton'))
+            arb = ARB.Arbitraj(tmp / 'coada', 'c000001', CFG, CHEIE, ARB.contract_arbitru(), http=api)
+            arb.banca = Banca(arb)
+            with self.assertRaises(Cadere):
+                arb.plan(d, None)
+            a_vechi = evenimente[0][1]
+            self.assertEqual([x['faza'] for x in linii(d / 'arbitraj_apeluri.jsonl')], ['rezervare'])
+            arb2 = ARB.Arbitraj(tmp / 'coada', 'c000001', CFG, CHEIE, ARB.contract_arbitru(), http=api)
+            arb2.banca = Banca(arb2)
+            arb2.plan(d, None)
+            self.assertIn(('deconteaza', a_vechi, 0.0), evenimente, 'rezervarea fara apel inchisa cu 0')
+            rezervari = [x for x in evenimente if x[0] == 'rezerva']
+            self.assertEqual(len(rezervari), 2)
+            self.assertNotEqual(rezervari[1][1], a_vechi, 'reluarea foloseste o cheie noua (cea veche e inchisa)')
+            self.assertEqual(len(api.cereri), 1, 'un singur apel platit pe item')
+            self.assertEqual([x['decizie'] for x in linii(d / 'decizii.jsonl')], ['ales_lighton'])
+
     def test_drumul_erp_trimite_si_diferentele_de_litere(self):
         # Jakarinos #1486 r2 P1 (Q1 = C): pe drumul ERP o diferenta EXCLUSIV textuala („obligatoriu” / „optional”), cu buget, se rezerva si
         # se trimite; pe coada obisnuita (implicit) ramane fara AI, la om. Cosmeticele raman fara AI in ambele.

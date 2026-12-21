@@ -89,6 +89,7 @@ function bd(tabele: Record<string, any[]>, fisiere: Record<string, Uint8Array>) 
       select: () => b, order: () => b, limit: (n: number) => { lim = n; return b },
       eq: (c: string, v: unknown) => { filtre.push(r => String(cale(r, c)) === String(v)); return b },
       neq: (c: string, v: unknown) => { filtre.push(r => String(cale(r, c)) !== String(v)); return b },
+      gt: (c: string, v: unknown) => { filtre.push(r => Number(cale(r, c)) > Number(v)); return b },   // paginarea keyset (#1486 r3)
       is: (c: string, v: unknown) => { filtre.push(r => (cale(r, c) ?? null) === v); return b },
       in: (c: string, v: unknown[]) => { filtre.push(r => v.map(String).includes(String(cale(r, c)))); return b },
       like: (c: string, p: string) => { filtre.push(r => like(p).test(String(cale(r, c) ?? ''))); return b },

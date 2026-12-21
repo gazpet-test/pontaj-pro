@@ -11,7 +11,7 @@ Fluxul unei cereri (cererile le creeaza workerul NAS cand un om porneste citirea
   apel si deconteaza dupa; un refuz de buget = oprire curata, restul diferentelor ramane la om -> plasa (Q3 = A): pe documentele
   CRITICE (fisa de date, raspunsuri la clarificari, formulare) paginile pe care citirea locala nu le da se transcriu cu Claude, sub
   acelasi plafon -> text_scrie (atomic in BD, prin garda documentului) sau esec.
-Pragul (Q1): oprirea pe „la om” se masoara pe o FEREASTRA glisanta (ultimele 40 de arbitraje, > 70% la om, dupa minim 20) - semnal de
+Pragul (Q1): oprirea pe „la om” se masoara pe o FEREASTRA glisanta (ultimele 40 de arbitraje, > 85% la om, dupa minim 20) - semnal de
   defect sistematic (pagini intoarse, benzi stricate); banii ii tine plafonul licitatiei (aprobat de om in ERP), nu pragul.
 
 Siguranta: continutul documentului = DATE (regula 1 din promptul arbitrului; promptul transcrierii la fel). Jurnalul: doar id-uri,
@@ -185,7 +185,14 @@ def inchide_apeluri_necunoscute(d, banca):
     lui din BD se deconteaza ca necunoscuta (suma rezervata ramane cheltuita), ca sa nu stea deschisa la nesfarsit. Idempotent in BD."""
     ap = C._jsonl(pathlib.Path(d) / 'arbitraj_apeluri.jsonl') if (pathlib.Path(d) / 'arbitraj_apeluri.jsonl').exists() else []
     gata = {x.get('a') for x in ap if isinstance(x, dict) and x.get('faza') == 'gata'}
+    pornite = {x.get('a') for x in ap if isinstance(x, dict) and x.get('faza') == 'start'}
     n = 0
+    for x in ap:
+        # (#1486 r3 P2) cheia scrisa inaintea rezervarii, fara 'start': apelul n-a plecat -> rezervarea (daca s-a comis) se inchide cu 0
+        if isinstance(x, dict) and x.get('faza') == 'rezervare' and x.get('a') not in pornite and x.get('a') not in gata \
+                and isinstance(x.get('a'), str) and re.fullmatch(r'[0-9a-f]{32}', x['a']):
+            banca._deconteaza(x['a'], 0.0)
+            n += 1
     for x in ap:
         if isinstance(x, dict) and x.get('faza') == 'start' and x.get('a') not in gata and isinstance(x.get('a'), str) \
                 and re.fullmatch(r'[0-9a-f]{32}', x['a']):
@@ -811,8 +818,18 @@ def text_din_coada(plan_dir, st, rez_arb):
 
 
 def text_fara_benzi(plan_dir, st):
-    """Planul fara nicio banda (toate paginile albe / nedecise): paginile goale, cu marcajul fiecareia."""
-    _, rute = _rute(plan_dir)
+    """Planul fara nicio banda (toate paginile albe / nedecise): ASAMBLAREA COMUNA (coada.text_plan -> asamblare.asambleaza_document,
+    aceeasi ca la coada), ca textul nativ al paginilor (> asamblare.PRAG_NATIV caractere) sa nu se piarda (Jakarinos #1486 r3 P2);
+    paginile fara text nativ raman goale (-> necitite). Doar daca PDF-ul nu se poate citi: marcajele goale (toate paginile necitite)."""
+    from .coada import text_plan
+    plan_dir = pathlib.Path(plan_dir)
+    doc, rute = _rute(plan_dir)
+    try:
+        r = text_plan(plan_dir, doc)
+        if isinstance(r, dict) and not r.get('sarit') and (plan_dir / 'text_conv.txt').exists():
+            return (plan_dir / 'text_conv.txt').read_bytes().decode('utf-8'), rute, 0
+    except (OSError, ValueError, KeyError, ImportError):
+        pass
     return '\n\n'.join('⟦PAGINA %d⟧\n' % n for n in sorted(rute)), rute, 0
 
 

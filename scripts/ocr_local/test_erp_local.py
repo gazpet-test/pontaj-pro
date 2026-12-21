@@ -194,7 +194,7 @@ class ArbitrajCuBancaERP(unittest.TestCase):
         self.assertEqual([E.BancaERP.cheie(x['a']) for x in dec if x.get('sursa') == 'claude'], chei)
 
     def test_fereastra_nu_opreste_documentul_greu_pe_alocuri(self):
-        # 30% la om: regula veche (15% dupa 20) ar fi oprit dupa 20; fereastra (> 70% din ultimele 40) le arbitreaza pe toate 60
+        # 30% la om: regula veche (15% dupa 20) ar fi oprit dupa 20; fereastra (> 85% din ultimele 40) le arbitreaza pe toate 60
         decide = lambda c, n: raspuns('needs_human') if n % 10 in (1, 4, 7) else raspuns('ales_lighton')
         rez, arb, *_ = self.ruleaza(60, decide, fereastra=E.FEREASTRA, prag=E.PRAG, minim=E.MINIM)
         self.assertIsNone(arb.oprire)
@@ -390,6 +390,30 @@ class PasTests(unittest.TestCase):
             self.assertEqual(len(scrieri), 2)
             self.assertIn('Pagina doi: 7 buc', scrieri[1]['text'])
             self.assertEqual(scrieri[1]['pagini_necitite'], [])
+
+    def test_plan_fara_benzi_pastreaza_textul_nativ(self):
+        # Jakarinos #1486 r3 P2: zero benzi (orientare nerezolvata peste tot), dar o pagina are text nativ -> asamblarea comuna il pastreaza;
+        # PDF-ul necitibil (text_plan „sarit”) -> doar marcajele goale
+        from unittest import mock
+        from ocr_local import coada as Q
+        with temporar() as tmp:
+            pd = tmp / 'd1'
+            pd.mkdir()
+            (pd / 'plan.json').write_text(json.dumps({'pages': [{'page': 1, 'route': 'nerezolvat'}, {'page': 2, 'route': 'nerezolvat'}],
+                                                      'bands': []}), encoding='utf-8')
+
+            def text_plan(plan_dir, doc, texte_benzi=None, nume='text_conv.txt'):
+                (pathlib.Path(plan_dir) / nume).write_text('⟦PAGINA 1⟧\nText nativ al paginii unu, peste pragul de cincizeci de caractere\n\n⟦PAGINA 2⟧\n',
+                                                           encoding='utf-8')
+                return {'cale': str(pathlib.Path(plan_dir) / nume)}
+            with mock.patch.object(Q, 'text_plan', text_plan):
+                text, rute, aplicate = E.text_fara_benzi(pd, {})
+            self.assertIn('Text nativ al paginii unu', text)
+            self.assertEqual(E.pagini_necitite(E.pagini_text(text), rute), [2])
+            (pd / 'text_conv.txt').unlink()
+            with mock.patch.object(Q, 'text_plan', lambda *a, **k: {'sarit': 'sursa PDF negasita'}):
+                text, rute, _ = E.text_fara_benzi(pd, {})
+            self.assertEqual(text, '⟦PAGINA 1⟧\n\n\n⟦PAGINA 2⟧\n')
 
     def test_pagina_incompleta_e_necitita(self):
         # Jakarinos r2 P2: o banda citita + una necitita pe aceeasi pagina -> pagina in pagini_necitite (document partial), nu „integral”

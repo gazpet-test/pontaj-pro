@@ -704,6 +704,14 @@ class Arbitraj:
             self._numara(x)
         ap = _jsonl(apeluri)
         gata = {x.get('a') for x in ap if isinstance(x, dict) and x.get('faza') == 'gata'}
+        pornite = {x.get('a') for x in ap if isinstance(x, dict) and x.get('faza') == 'start'}
+        # (#1486 r3 P2) 'rezervare' fara 'start' si fara 'gata' = rezervarea poate fi comisa, dar apelul NU a plecat: se inchide cu cost 0;
+        # itemul ramane eligibil (fara decizie) si se reia cu o cheie noua
+        for x in ap:
+            if isinstance(x, dict) and x.get('faza') == 'rezervare' and x.get('a') not in pornite and x.get('a') not in gata:
+                self._deconteaza(x.get('a'), 1, 0.0)
+                _adauga(apeluri, {'a': x.get('a'), 'faza': 'gata', 'rezultat': 'rezervare_inchisa', 'la': int(self.acum())})
+                gata.add(x.get('a'))
         # un `start` fara `gata` si fara decizie = rezultat necunoscut (cadere in timpul apelului): posibil platit -> fara alt apel
         for x in ap:
             if isinstance(x, dict) and x.get('faza') == 'start' and x.get('a') not in gata and x.get('item_sha256') not in decise:
@@ -781,7 +789,15 @@ class Arbitraj:
                     {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/png', 'data': base64.b64encode(img).decode('ascii')}},
                     {'type': 'text', 'text': text}]}]}
         a = uuid.uuid4().hex
-        self._rezerva(a, 1, limita)  # Oprire('plafon') aici = nimic pornit pe item
+        # Jakarinos #1486 r3 P2: cheia se scrie pe disc INAINTEA rezervarii (faza 'rezervare'); o cadere intre rezervarea comisa si 'start'
+        # lasa urma -> la reluare rezervarea se inchide cu cost 0 (apelul n-a plecat), in loc sa ramana deschisa in plafon
+        _adauga(apeluri, {'a': a, 'id': it['id'], 'item_sha256': it['item_sha256'], 'faza': 'rezervare', 'cerere': self.cerere,
+                          'limita': limita, 'la': int(self.acum())})
+        try:
+            self._rezerva(a, 1, limita)  # Oprire('plafon') aici = nimic pornit pe item
+        except Oprire:
+            _adauga(apeluri, {'a': a, 'faza': 'gata', 'rezultat': 'nerezervat', 'la': int(self.acum())})
+            raise
         _adauga(apeluri, {'a': a, 'id': it['id'], 'item_sha256': it['item_sha256'], 'faza': 'start', 'cerere': self.cerere,
                           'limita': limita, 'la': int(self.acum())})
         # UN SINGUR apel pe item, fara reincercare automata (Jakarinos #1353 r1 P1, L05 / L22; decizia coordonatoarei: regula are
