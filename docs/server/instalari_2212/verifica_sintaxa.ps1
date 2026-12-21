@@ -71,7 +71,7 @@ try {
   } else { J 'componente.json: validarea reala sare (ruleaza intai pornire\pas1_livrare.ps1)' }
   if ($erori.Count) { J-Linii $erori '  X '; throw ("{0} probleme" -f $erori.Count) }
   Stop-Jurnal $true
-  exit 0
+  exit $script:CodFinal
 } catch {
   Stop-Jurnal $false $_.Exception.Message
   exit 1

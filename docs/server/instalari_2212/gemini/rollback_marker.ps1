@@ -17,7 +17,7 @@ try {
   Copy-Item -LiteralPath $copie -Destination $GemMarker -Force
   J "markerul v4.6.6 pus la loc: $GemMarker"
   Stop-Jurnal $true
-  exit 0
+  exit $script:CodFinal
 } catch {
   Stop-Jurnal $false $_.Exception.Message
   exit 1

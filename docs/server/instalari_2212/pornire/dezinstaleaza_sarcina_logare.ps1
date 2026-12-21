@@ -54,7 +54,7 @@ try {
   if (Test-Path -LiteralPath $retras) { Remove-Item -LiteralPath $retras; J "  scurtatura noua scoasa definitiv" }
   J 'URMEAZA (daca se renunta de tot): dezinstaleaza_pornire_ADMIN.ps1 prin lanseaza_admin'
   Stop-Jurnal $true
-  exit 0
+  exit $script:CodFinal
 } catch {
   Exit-BarieraPornire $mx
   Stop-Jurnal $false $_.Exception.Message

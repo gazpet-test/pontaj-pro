@@ -82,7 +82,7 @@ try {
   if ($stSim -ne 'OK') { throw "simularea porneste_tot: $stSim (nu OK) - de lamurit inainte de instalare" }
   if ($bl -eq 'NECUNOSCUT') { throw 'starea sesiunii (blocat / deblocat) nu se poate citi: blocarea dupa repornire n-ar putea fi verificata' }
   Stop-Jurnal $true
-  exit 0
+  exit $script:CodFinal
 } catch {
   Stop-Jurnal $false $_.Exception.Message
   exit 1

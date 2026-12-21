@@ -62,7 +62,7 @@ try {
     } else { J "ATENTIE: markerul curent nu e al lui v4.6.6 si nu exista copie $SufVechi (rollback-ul nu va avea ce marker pune la loc)" }
   } else { J 'nu exista marker de canal (nimic de copiat)' }
   Stop-Jurnal $true
-  exit 0
+  exit $script:CodFinal
 } catch {
   Stop-Jurnal $false $_.Exception.Message
   exit 1

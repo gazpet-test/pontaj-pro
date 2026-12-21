@@ -86,7 +86,7 @@ try {
   if ($lips.Count) { Stop-Jurnal $false ('LIPSA: ' + ($lips -join ', ')); exit 1 }
   if ($nec.Count) { Stop-Jurnal $false ('NECUNOSCUT: ' + ($nec -join ', ')); exit 2 }
   Stop-Jurnal $true
-  exit 0
+  exit $script:CodFinal
 } catch {
   Stop-Jurnal $false ('NECUNOSCUT: eroare a probei: ' + $_.Exception.Message)
   exit 2

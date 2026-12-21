@@ -8,6 +8,8 @@ $script:FisJurnal = $null
 $script:DirJurnal = $null
 $script:NumePas = ''
 $script:Id = Get-Date -Format 'yyyyMMdd-HHmmss'
+$script:JurnalNescris = $false
+$script:CodFinal = 1
 
 function Test-Elevat {
   ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -27,12 +29,16 @@ function Start-Jurnal([string]$Dosar, [string]$Nume) {
 function J([string]$m) {
   $l = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' ' + $m
   Write-Host $l
-  if ($script:FisJurnal) { [IO.File]::AppendAllText($script:FisJurnal, $l + "`r`n", (New-Object Text.UTF8Encoding $false)) }
+  # r5 (Jakarinos r4 P2): scrierea jurnalului nu arunca niciodata (ar intrerupe o revenire); esecul se retine si intra in rezultatul final
+  if ($script:FisJurnal) { try { [IO.File]::AppendAllText($script:FisJurnal, $l + "`r`n", (New-Object Text.UTF8Encoding $false)) } catch { $script:JurnalNescris = $true } }
 }
 
-# Ultima linie a pasului: "OK <pas>" sau "EROARE <pas> <motiv>" (si in jurnal).
+# Ultima linie a pasului: "OK <pas>" sau "EROARE <pas> <motiv>" (si in jurnal). $script:CodFinal = 0 doar pentru OK cu jurnal complet;
+# jurnal nescris = EROARE (cu mentiunea ca pasul s-a facut). Pasii ies cu "exit $script:CodFinal".
 function Stop-Jurnal([bool]$Ok, [string]$Motiv = '') {
-  if ($Ok) { J ('OK ' + $script:NumePas) } else { J ('EROARE ' + $script:NumePas + ' ' + $Motiv) }
+  if ($Ok -and -not $script:JurnalNescris) { $script:CodFinal = 0; J ('OK ' + $script:NumePas) }
+  elseif ($Ok) { $script:CodFinal = 1; J ('EROARE ' + $script:NumePas + ' - pasul S-A FACUT, dar jurnalul NU s-a scris complet (' + $script:FisJurnal + '): copiaza iesirea pentru chat') }
+  else { $script:CodFinal = 1; J ('EROARE ' + $script:NumePas + ' ' + $Motiv + $(if ($script:JurnalNescris) { ' (si jurnalul NU s-a scris complet)' } else { '' })) }
 }
 
 # Ruleaza un program, cu iesirea (stdout / stderr) in fisiere din jurnal; intoarce @{ cod; out; err }. Timeout = proces oprit + exceptie.

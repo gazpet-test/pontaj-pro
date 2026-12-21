@@ -239,7 +239,7 @@ try {
   }
   if ($Pas -ne 'pregatire') { Set-Rezultat $g $cheie $true }
   Stop-Jurnal $true
-  exit 0
+  exit $script:CodFinal
 } catch {
   if ($Pas -notin @('pregatire', 'rezumat', 'marker') -and (Get-Variable -Name g -ErrorAction SilentlyContinue) -and $g) { Set-Rezultat $g $cheie $false }
   Stop-Jurnal $false $_.Exception.Message

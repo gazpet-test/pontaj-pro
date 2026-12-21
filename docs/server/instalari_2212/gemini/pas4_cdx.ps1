@@ -28,7 +28,7 @@ try {
     J ("{0} instalat = {1} ({2})" -f $n, $ce, $h)
   }
   Stop-Jurnal $true
-  exit 0
+  exit $script:CodFinal
 } catch {
   Stop-Jurnal $false $_.Exception.Message
   exit 1

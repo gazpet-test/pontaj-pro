@@ -51,7 +51,7 @@ try {
   J 'DUPA SMOKE (coordonatoarea): registru_automatizari + randul run_paw din public.automatizari (Gemini: model Automat, v4.6.7; Copilot: decizia C)'
   if ($FaraCop) { J 'INCOMPLET pas6_smoke: gem + jak OK, proba cop SARITA (-FaraCop) - nu e OK complet'; exit 3 }
   Stop-Jurnal $true
-  exit 0
+  exit $script:CodFinal
 } catch {
   Stop-Jurnal $false $_.Exception.Message
   exit 1

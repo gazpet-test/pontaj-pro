@@ -43,7 +43,7 @@ try {
   if ($s.cod -ne 0 -or $ar.Count) { throw "simularea ar porni ceva acum ($($ar.Count)) sau nu e OK (cod $($s.cod)): lamureste inainte de repornire" }
   J 'POARTA: se poate reporni. Inainte: sesiunile salveaza ce au deschis, chat-ul nu lanseaza nimic; Razvan de fata (ecranul se blocheaza dupa logare).'
   Stop-Jurnal $true
-  exit 0
+  exit $script:CodFinal
 } catch {
   Stop-Jurnal $false $_.Exception.Message
   exit 1

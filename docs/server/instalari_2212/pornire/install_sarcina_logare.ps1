@@ -82,7 +82,7 @@ try {
   J "  scurtatura noua: $ScurtaturaNoua"
   J 'URMEAZA: proba_inainte.ps1 (ne-elevat), apoi repornirea de proba cu Razvan de fata'
   Stop-Jurnal $true
-  exit 0
+  exit $script:CodFinal
 } catch {
   $m = $_.Exception.Message
   J "EROARE: $m - revin DOAR la ce a schimbat acest apel"
@@ -90,13 +90,21 @@ try {
   try {
     # r4 (Jakarinos r3 P1): scurtatura noua (daca a facut-o acest apel) scoasa intai; apoi BARIERA (sarcinile create aici dezactivate,
     # porneste_tot oprit, mutexul lui tinut pana la final). Fara bariera: nimic vechi reactivat, nicio scurtatura veche pusa la loc.
-    if ($scurtaturaNouaFacuta -and (Test-Path -LiteralPath $ScurtaturaNoua)) { try { Remove-Item -LiteralPath $ScurtaturaNoua; J '  revenire: scurtatura noua scoasa' } catch { J "  nu pot scoate scurtatura noua: $($_.Exception.Message)" } }
+    if ($scurtaturaNouaFacuta -and (Test-Path -LiteralPath $ScurtaturaNoua)) {
+      try { Remove-Item -LiteralPath $ScurtaturaNoua; J '  revenire: scurtatura noua scoasa' } catch {
+        J "  nu pot scoate scurtatura noua: $($_.Exception.Message) - incerc s-o retrag (redenumire)"
+        try { Rename-Item -LiteralPath $ScurtaturaNoua -NewName ((Split-Path -Leaf $ScurtaturaNoua) + '.retras-' + $script:Id); J '  revenire: scurtatura noua retrasa' } catch { J "  nu pot retrage scurtatura noua: $($_.Exception.Message)" }
+      }
+    }
+    # r5 (Jakarinos r4 P1): scurtatura noua trebuie dovedit ABSENTA, altfel ar putea porni porneste_tot dupa reactivarea lansatorilor vechi
+    $scurtaturaAbsenta = $false
+    try { $scurtaturaAbsenta = -not (Test-Path -LiteralPath $ScurtaturaNoua) } catch { J "  nu pot verifica scurtatura noua: $($_.Exception.Message)" }
     if ($create.Count) { try { $mx = Enter-BarieraPornire 60 } catch { J "  bariera: $($_.Exception.Message)" } }
     foreach ($n in $create) { try { if (Get-SarcinaRadacina $n) { Unregister-ScheduledTask -TaskPath '\' -TaskName $n -Confirm:$false; J "  revenire: sarcina '$n' scoasa" } } catch { J "  REVENIRE ESUATA pentru '$n': $($_.Exception.Message)" } }
     $nouaPrezenta = $true
     try { $nouaPrezenta = @(@($SarcinaBlocare, $SarcinaPornire) | Where-Object { $create -contains $_ } | Where-Object { Get-SarcinaRadacina $_ }).Count -gt 0 } catch { J "  nu pot confirma lipsa sarcinilor noi: $($_.Exception.Message)" }
-    $sigur = (-not $nouaPrezenta) -and ($create.Count -eq 0 -or $mx)
-    if (-not $sigur) { J "  REVENIRE INCOMPLETA: sarcina noua prezenta sau porneste_tot neoprit dovedit - NU reactivez lansatorii vechi ($($dezactivate -join ', ')) si NU pun la loc scurtaturile vechi; reia dezinstaleaza_sarcina_logare.ps1" }
+    $sigur = (-not $nouaPrezenta) -and ($create.Count -eq 0 -or $mx) -and ((-not $scurtaturaNouaFacuta) -or $scurtaturaAbsenta)
+    if (-not $sigur) { J "  REVENIRE INCOMPLETA: sarcina noua prezenta, scurtatura noua inca pe Desktop sau porneste_tot neoprit dovedit - NU reactivez lansatorii vechi ($($dezactivate -join ', ')) si NU pun la loc scurtaturile vechi; reia dezinstaleaza_sarcina_logare.ps1" }
     else {
       foreach ($n in $dezactivate) { try { [void](Enable-ScheduledTask -TaskPath '\' -TaskName $n); J "  revenire: '$n' reactivata" } catch { J "  REVENIRE ESUATA pentru '$n': $($_.Exception.Message)" } }
       foreach ($f in $redenumite) { try { Rename-Item -LiteralPath ($f + $SufixScurtatura) -NewName (Split-Path -Leaf $f); J "  revenire: $f pusa la loc" } catch { J "  REVENIRE ESUATA pentru $f" } }
