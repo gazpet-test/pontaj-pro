@@ -64,7 +64,23 @@ python -B -m bmw_cardata login
    se dublează (`id_citire` unic, `ON CONFLICT DO NOTHING`).
 5. `python -B -m bmw_cardata stare` — doar local, fără rețea: tokenuri valabile încă X min / Y zile, setup, cereri azi, citiri nescrise.
 
+6. `python -B -m bmw_cardata tls` — diagnostic de rețea, fără tokenuri: pentru `customer.bmwgroup.com` și
+   `api-cardata.bmwgroup.com` face DOAR handshake-ul TLS (nicio cerere HTTP, nu citește și nu scrie nimic în directorul local,
+   nu scrie în jurnal). Dacă certificatul e respins, arată lanțul primit (subiect / emitent / SHA-256) și ce înseamnă rădăcina.
+
 Coduri de ieșire: `0` OK · `1` eroare · `2` trebuie `login` din nou · `3` limita de cereri atinsă (nu se reîncearcă).
+
+### Când jurnalul arată „retea (…): certificate verify failed”
+
+Așa a căzut rularea zilnică începând cu 04.12.2026 („self-signed certificate in certificate chain”, doar pe API; reînnoirea
+tokenului la `customer.bmwgroup.com` mergea). Jurnalul spune acum gazda. Pașii:
+1. `python -B -m bmw_cardata tls` pe același calculator, cu același cont Windows ca sarcina.
+2. Rădăcina (ultimul certificat din lanț) e un CA public → lipsește din magazinul Windows (Windows descarcă rădăcinile doar
+   la nevoie, Python nu le poate cere): deschizi o dată `https://api-cardata.bmwgroup.com` în Edge pe acel calculator, apoi
+   rulezi din nou `tls`. Rădăcina are numele unui firewall / antivirus / proxy → conexiunea e interceptată în rețea: excepție
+   pentru gazdele BMW la echipamentul respectiv. Rădăcina e un CA intern BMW → problema e la BMW.
+3. Verificarea certificatului **nu** se dezactivează în script (tokenurile ar putea pleca spre oricine stă la mijloc).
+4. Cât timp reînnoirea tokenului merge, nu e nevoie de `login`; dacă jurnalul arată codul 2, atunci da (pasul `login` din „Pașii pentru Răzvan”).
 
 ### Programarea zilnică (Task Scheduler, python direct — fără .ps1/.cmd)
 
@@ -156,7 +172,7 @@ Limita locală implicită: 10 cereri/zi UTC (`--limita-zi`, maxim 49).
 ## Teste
 
 ```bash
-PYTHONPATH=scripts python -B -m unittest bmw_cardata.test_bmw_cardata -v      # 64 teste, fără rețea externă, fără BD
+PYTHONPATH=scripts python -B -m unittest bmw_cardata.test_bmw_cardata -v      # fără rețea externă, fără BD (+9 teste TLS)
 PG_BIN=/c/Users/Public/pgsql/bin bash scripts/test_bmw_cardata.sh            # PG17 local: migrare + RLS + capăt-la-capăt + revenire
 ```
 Unittest (HTTP simulat): device flow cu PKCE (verifier ↔ challenge), `authorization_pending` / `slow_down` (+5 s) / `expired_token` /
