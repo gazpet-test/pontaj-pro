@@ -39,6 +39,50 @@ EDGE_FN = 'ofertare-ocrl'
 CINE = 'erp-ocrl'                              # cererile ERP in coada; coada.py nu le arbitreaza (o face pasul acesta, cu banca in BD)
 PRODUCATOR = 'ocr-local-lighton-mineru'
 SUFIX_CLAUDE = '-claude'
+
+
+def producator(are_benzi, aplicate, rez_arb, transcrise):
+    """Ce s-a facut EXACT cu textul (#1486 r9 P2), aceeasi gramatica ca fn_ofertare_ocrl_text_scrie / ecranul:
+    ocr-local-<lighton-mineru | fara-benzi>[-claude | -claude-partial][-transcriere]. '-claude' = diferentele verificate COMPLET (arbitrajul
+    terminat, nimic ramas nearbitrat); '-claude-partial' = cel putin o decizie aplicata, dar arbitrajul oprit / reconciliat / cu diferente
+    nearbitrate; '-transcriere' = pagini fara citire locala transcrise de un singur cititor (plasa)."""
+    p = 'ocr-local-' + ('lighton-mineru' if are_benzi else 'fara-benzi')
+    if aplicate > 0:
+        r = rez_arb if isinstance(rez_arb, dict) else {}
+        complet = r.get('stare') == 'complet' and not (r.get('nearbitrate') or 0)
+        p += SUFIX_CLAUDE if complet else '-claude-partial'
+    if transcrise:
+        p += '-transcriere'
+    return p
+
+
+def cost_persistent(plan_dir, d):
+    """Costul cererii din registrele PERSISTENTE (#1486 r9 P2: nu din memoria rularii curente, care la reluare porneste goala):
+    arbitrajul = suma cost_usd din decizii.jsonl (deciziile Claude, inclusiv cele „necunoscut” la limita de sus); plasa = pe fiecare cheie,
+    costul salvat ('cost') sau, pentru un apel pornit fara cost cunoscut, limita rezervata (conservator)."""
+    total = 0.0
+    cd = pathlib.Path(plan_dir) / 'decizii.jsonl'
+    for x in (C._jsonl(cd) if cd.exists() else []):
+        if isinstance(x, dict) and x.get('sursa') == 'claude' and isinstance(x.get('cost_usd'), (int, float)) and not isinstance(x.get('cost_usd'), bool):
+            total += x['cost_usd']
+    ct = pathlib.Path(d) / 'transcriere.jsonl'
+    pe_cheie = {}
+    for x in (C._jsonl(ct) if ct.exists() else []):
+        if not (isinstance(x, dict) and isinstance(x.get('a'), str)):
+            continue
+        v = pe_cheie.setdefault(x['a'], {})
+        if x.get('faza') == 'cost' and isinstance(x.get('cost'), (int, float)) and not isinstance(x.get('cost'), bool):
+            v['cost'] = x['cost']
+        if x.get('faza') in ('rezervare', 'start') and isinstance(x.get('limita'), (int, float)):
+            v['limita'] = x['limita']
+        if x.get('faza') == 'start':
+            v['pornit'] = True
+    for v in pe_cheie.values():
+        if 'cost' in v:
+            total += v['cost']
+        elif v.get('pornit') and 'limita' in v:
+            total += v['limita']
+    return round(total, 4)
 MAX_TEXT = 900_000                             # = fn_ofertare_ocrl_text_scrie / ingest.ts
 MAX_PDF_OCTETI = 200 * 1024 * 1024             # = coada.MAX_PDF_TEXT_OCTETI (peste ea textul nu se poate asambla; test de paritate)
 HEARTBEAT_S = 15 * 60                          # termenul cererii e 2 h; semnul de viata il prelungeste
@@ -779,8 +823,11 @@ class Pas:
             if banca is not None:
                 banca.costuri.update({('t' + k): v for k, v in bt.costuri.items()})
         text_final, nec_final = compune_text(pag, nec, transcrise, offset=st.get('pagina_offset') or 0)
-        claude = aplicate > 0 or bool(transcrise)
-        cost = round(sum(v for v in (banca.costuri.values() if banca else []) if isinstance(v, (int, float))), 4)
+        prod = producator(are_benzi, aplicate, rez_arb, transcrise)
+        try:
+            cost = cost_persistent(plan_dir, d)
+        except (OSError, ValueError):
+            cost = round(sum(v for v in (banca.costuri.values() if banca else []) if isinstance(v, (int, float))), 4)
         rezumat = {'pagini': st['pagini'], 'pagini_necitite': len(nec_final), 'transcrise_claude': len(transcrise),
                    'benzi': (st.get('plan_rezumat') or {}).get('benzi', 0),
                    'orientari': (st.get('plan_rezumat') or {}).get('orientari'),
@@ -790,7 +837,7 @@ class Pas:
         if not self.heartbeat(st, 'scriere', fortat=True):
             return self.pierduta(st, 'heartbeat respins la scriere')
         args = {'cerere_id': st['id'], 'token': st['token'], 'text': text_final, 'pagini_necitite': nec_final,
-                'producator': PRODUCATOR + (SUFIX_CLAUDE if claude else ''), 'rezumat': rezumat}
+                'producator': prod, 'rezumat': rezumat}
         try:
             r = self.api.op_reluabil('text_scrie', args)
         except Refuz as e:

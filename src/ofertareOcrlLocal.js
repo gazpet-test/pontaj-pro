@@ -100,15 +100,16 @@ export const FAZA = { descarcare: 'descărcare', plan: 'pregătirea paginilor', 
 export const MAX_PRELUARI = 5        // ca în BD (preluari < 5): peste atât cererea nu se mai ia singură
 export const TERMEN_FARA_SEMN_MS = 2 * 60 * 60 * 1000   // termenul unei preluări (2 h, prelungit de semnul de viață)
 
-// O cerere vie „blocată” (de anulat de om): epuizată (5 preluări) sau preluată fără semn de viață peste termen.
+// O cerere vie „blocată” (de anulat de om). Preluată: DOAR când termenul preluării a expirat fără semn de viață (#1486 r9: a cincea preluare
+// lucrează legitim până la termen — limita împiedică preluarea URMĂTOARE, nu o invalidează pe cea curentă). Cerută (nepreluată): când nu
+// se mai poate prelua singură (5 preluări consumate).
 export function cerereBlocata(c, acum = Date.now()) {
   if (!c || !CERERE_VIE.includes(c.stare)) return false
-  if ((Number(c.preluari) || 0) >= MAX_PRELUARI) return true
   if (c.stare === 'preluata') {
     const t = Date.parse(c.lease_pana || '')
     return Number.isFinite(t) && t < acum
   }
-  return false
+  return (Number(c.preluari) || 0) >= MAX_PRELUARI
 }
 
 // Ultima cerere pe document (id maxim) — Map(document_id → cerere)

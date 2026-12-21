@@ -454,7 +454,7 @@ Design complet: `docs/ofertare/OCR_LOCAL_IMPLICIT.md`. Pe scurt:
   licitației ÎNAINTEA apelului, decontare după, refuz de buget = `Oprire('plafon')`; pragul pe fereastră 40 / > 85 % / minim 20) →
   plasa pe documentele critice (paginile fără text transcrise de Claude, rezervare `transcriere`, notă „un singur cititor”) →
   `text_scrie` (text cu ⟦PAGINA n⟧ în `text_extras` prin garda documentului + proveniența `ocr_local_neverificat`, producătorul
-  `ocr-local-lighton-mineru[-claude]`, atomic) sau `esec` (motiv scurt, fără text din document).
+  `ocr-local-<lighton-mineru|fara-benzi>[-claude|-claude-partial][-transcriere]` — spune exact ce s-a făcut: citire pe benzi sau nu, verificare completă / parțială, pagini transcrise, atomic) sau `esec` (motiv scurt, fără text din document).
 - **Paginile necitite**: fără niciun text (orientare nerezolvată / benzi necitite la ambii) → notă vizibilă în text + `pagini_necitite`
   (status `partial`); paginile albe nu se numără. Plafonul de 900k caractere se aplică pe pagini (restul în `pagini_necitite`).
 - **Costul** (estimare Drobeta): citire 0; verificarea tuturor diferențelor cu cifre ≈ 24–27 USD; plasa < 1 USD. Plafonul pe licitație

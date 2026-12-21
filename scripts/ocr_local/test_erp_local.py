@@ -332,7 +332,8 @@ class PasTests(unittest.TestCase):
             self.assertEqual(pagini, ['transcriere'])
             self.assertEqual(a['pagini_necitite'], [])
             self.assertIn(E.NOTA_TRANSCRISA % 2 + '\nPagina doi: 7 buc', a['text'])
-            self.assertTrue(a['producator'].endswith('-claude'))
+            # (r9 P2) doar transcriere, zero diferente arbitrate: NU „diferente verificate”
+            self.assertEqual(a['producator'], 'ocr-local-lighton-mineru-transcriere')
             self.assertEqual(a['rezumat']['transcrise_claude'], 1)
 
     def test_plasa_oprita_la_plafon_pagina_ramane_necitita(self):
@@ -701,6 +702,41 @@ class PasTests(unittest.TestCase):
             self.assertEqual(len(e.ops('heartbeat')), hb0, 'nicio prelungire dupa termen')
             p.tura(preia=False)
             self.assertEqual(len(e.ops('heartbeat')), hb0)
+
+    def test_producatorul_spune_exact_ce_s_a_facut(self):
+        # Jakarinos #1486 r9 P2: aceeasi gramatica ca fn_ofertare_ocrl_text_scrie (regex-ul din migrare)
+        import re
+        regex = re.compile(r'^ocr-local-(lighton-mineru|fara-benzi)(-claude|-claude-partial)?(-transcriere)?$')
+        cazuri = [((True, 0, {'stare': 'complet'}, {}), 'ocr-local-lighton-mineru'),
+                  ((True, 3, {'stare': 'complet', 'nearbitrate': 0}, {}), 'ocr-local-lighton-mineru-claude'),
+                  ((True, 3, {'stare': 'plafon', 'nearbitrate': 40}, {}), 'ocr-local-lighton-mineru-claude-partial'),
+                  ((True, 2, {'stare': 'complet', 'nearbitrate': 5}, {}), 'ocr-local-lighton-mineru-claude-partial'),
+                  ((True, 2, {'stare': 'reconciliat'}, {}), 'ocr-local-lighton-mineru-claude-partial'),
+                  ((False, 0, None, {2: 'x'}), 'ocr-local-fara-benzi-transcriere'),
+                  ((True, 1, {'stare': 'complet'}, {2: 'x'}), 'ocr-local-lighton-mineru-claude-transcriere')]
+        for args, asteptat in cazuri:
+            self.assertEqual(E.producator(*args), asteptat, args)
+            self.assertTrue(regex.fullmatch(asteptat))
+            self.assertLessEqual(len(asteptat), 60)   # CHECK-ul provenientei: ^[a-z0-9-]{1,60}$
+
+    def test_costul_raportat_din_registrele_persistente(self):
+        # Jakarinos #1486 r9 P2: apeluri decontate si salvate, cadere inainte de scriere, reluare fara apeluri noi -> acelasi cost total
+        with temporar() as tmp:
+            d = tmp / 'e41'
+            pd = d / 'd1'
+            pd.mkdir(parents=True)
+            (pd / 'decizii.jsonl').write_text(''.join(json.dumps(x) + '\n' for x in (
+                {'a': 'a' * 32, 'sursa': 'claude', 'cost_usd': 0.0123}, {'a': 'b' * 32, 'sursa': 'claude', 'cost_usd': 0.02},
+                {'item_sha256': 'x', 'sursa': 'fara_ai', 'cost_usd': 0})), encoding='utf-8')
+            reg = E.RegistruTranscriere(d)
+            reg.scrie(2, 'rezervare', 'c' * 32, limita=0.05)
+            reg.scrie(2, 'start', 'c' * 32, limita=0.05)
+            reg.scrie(2, 'cost', 'c' * 32, cost=0.031, text='t')
+            reg.scrie(2, 'gata', 'c' * 32, text='t')
+            reg.scrie(3, 'rezervare', 'd' * 32, limita=0.04)
+            reg.scrie(3, 'start', 'd' * 32, limita=0.04)          # apel pornit fara cost cunoscut -> limita (conservator)
+            reg.scrie(4, 'rezervare', 'e' * 32, limita=0.04)      # rezervare fara apel -> 0
+            self.assertEqual(E.cost_persistent(pd, d), round(0.0123 + 0.02 + 0.031 + 0.04, 4))
 
     def test_cadere_intre_decizie_si_gata_costul_real(self):
         # Jakarinos #1486 r7 P2: decizia (cost 0,0123) salvata, procesul cade INAINTE de 'gata' -> la reluare decontarea cu 0,0123 (nu None),

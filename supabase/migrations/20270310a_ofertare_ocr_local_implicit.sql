@@ -208,7 +208,7 @@ BEGIN
     RAISE EXCEPTION 'Citirea costa: o porneste doar ownerul sau un responsabil al licitatiei numit de owner / un admin Ofertare.' USING ERRCODE = '42501';
   END IF;
   IF p_plafon_usd IS NULL OR p_plafon_usd < 0 OR p_plafon_usd > 50 OR p_plafon_usd <> round(p_plafon_usd, 2) THEN
-    RAISE EXCEPTION 'Plafonul verificarii Claude: intre 0 si 50 USD, cel mult 2 zecimale' USING ERRCODE = '22023';
+    RAISE EXCEPTION 'Plafonul verificarii automate: intre 0 si 50 USD, cel mult 2 zecimale' USING ERRCODE = '22023';
   END IF;
   -- ordinea banilor: plafonul intai (FOR UPDATE prin INSERT ... ON CONFLICT); FK-ul pe licitatie ia FOR KEY SHARE (compatibil cu rezervarile,
   -- care nu ating licitatia)
@@ -434,7 +434,7 @@ BEGIN
     RETURN jsonb_build_object('refuz', 'token', 'existenta', v_ex, 'motiv', 'cererea nu mai e a acestui lucrator');
   END IF;
   IF p.licitatie_id IS NULL OR NOT p.activ THEN
-    RETURN jsonb_build_object('refuz', 'plafon_oprit', 'existenta', v_ex, 'motiv', 'verificarea Claude nu e aprobata / a fost oprita pe licitatie');
+    RETURN jsonb_build_object('refuz', 'plafon_oprit', 'existenta', v_ex, 'motiv', 'verificarea automata nu e aprobata / a fost oprita pe licitatie');
   END IF;
   IF v_ex THEN
     IF NOT coalesce(public.fn_ofertare_poate_cheltui(v_lic, p.aprobat_de), false) THEN
@@ -507,7 +507,7 @@ AS $f$
 DECLARE c public.ofertare_ocrl_cereri%ROWTYPE; d record; g jsonb; r jsonb; pv jsonb; v_sha text; v_nec integer[]; v_status text; v_doc bigint;
 BEGIN
   IF p_text IS NULL OR length(p_text) > 900000 OR p_text !~ '^⟦PAGINA [0-9]+⟧'
-     OR p_producator IS NULL OR p_producator !~ '^ocr-local-[a-z0-9-]{1,50}$'
+     OR p_producator IS NULL OR p_producator !~ '^ocr-local-(lighton-mineru|fara-benzi)(-claude|-claude-partial)?(-transcriere)?$'
      OR (p_rezumat IS NOT NULL AND (jsonb_typeof(p_rezumat) <> 'object' OR pg_column_size(p_rezumat) > 65536))
      OR array_position(p_pagini_necitite, NULL) IS NOT NULL THEN
     RAISE EXCEPTION 'Parametri invalizi' USING ERRCODE = '22023';
@@ -550,8 +550,13 @@ BEGIN
   r := public.ofertare_ingest_garda_rezultat(c.document_id, (g ->> 'token')::uuid, 'succes', c.pdf_sha256, c.pdf_octeti, NULL, NULL,
          jsonb_build_object('text_extras', p_text, 'pagini', c.pagini, 'pagini_procesate', c.pagini, 'pagini_necitite', coalesce(v_nec, '{}'),
            'status_procesare', v_status, 'ocr', true, 'procesat_la', now(), 'procesat_de', c.cerut_de,
-           'eroare', 'Citit local cu doi cititori (LightOn + MinerU)'
-             || CASE WHEN p_producator LIKE '%-claude' THEN ', diferentele verificate de Claude' ELSE '' END
+           -- nota vizibila colegilor (fara nume de AI, regula casei); producatorul spune EXACT ce s-a facut (#1486 r9 P2):
+           -- ocr-local-<lighton-mineru | fara-benzi>[-claude | -claude-partial][-transcriere]
+           'eroare', CASE WHEN p_producator LIKE 'ocr-local-fara-benzi%' THEN 'Fara citire locala pe benzi (orientare nerezolvata / pagini albe)'
+                          ELSE 'Citit local cu doi cititori' END
+             || CASE WHEN p_producator LIKE '%-claude-partial%' THEN ', doar o parte din diferente verificate automat'
+                     WHEN p_producator LIKE '%-claude%' THEN ', diferentele verificate automat' ELSE '' END
+             || CASE WHEN p_producator LIKE '%-transcriere' THEN ', paginile fara citire locala transcrise automat (un singur cititor)' ELSE '' END
              || CASE WHEN v_status = 'partial' THEN '; ' || cardinality(v_nec) || ' pagini necitite' ELSE '' END
              || '. Text NEVERIFICAT de om: cifrele se confirma pe document.'));
   IF (r ->> 'acceptat') IS DISTINCT FROM 'true' THEN

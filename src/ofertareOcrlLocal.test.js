@@ -51,6 +51,9 @@ describe('cererile de citire locală', () => {
     expect(cerereBlocata({ stare: 'ceruta', preluari: 4 }, acum)).toBe(false)
     for (const s of ['scrisa', 'esuata', 'anulata', 'depasita']) expect(cerereBlocata({ stare: s, preluari: 5, lease_pana: '2020-01-01T00:00:00Z' }, acum)).toBe(false)
     expect(cerereBlocata({ stare: 'preluata', preluari: 1, lease_pana: null }, acum)).toBe(false)
+    // (#1486 r9) a cincea preluare lucrează legitim până la termen; blocată doar după expirare
+    expect(cerereBlocata({ stare: 'preluata', preluari: 5, lease_pana: '2026-12-21T21:00:00Z' }, acum)).toBe(false)
+    expect(cerereBlocata({ stare: 'preluata', preluari: 5, lease_pana: '2026-12-21T19:59:00Z' }, acum)).toBe(true)
   })
   it('ultima cerere pe document = id-ul cel mai mare', () => {
     const m = ultimaPeDocument([{ id: 3, document_id: 10, stare: 'depasita' }, { id: 7, document_id: 10, stare: 'ceruta' }, { id: 5, document_id: 11, stare: 'scrisa' }, { id: 9, document_id: null }])
@@ -165,5 +168,18 @@ describe('proveniența: OCR local cu diferențele verificate automat', () => {
     }
     // altă origine cu producător „-claude” nu primește eticheta OCR local
     expect(etichetaProvenienta({ prov_id: 1, origine: 'transcriere', producator: 'ocr-local-x-claude', curent: true, are_text: true }).text).toBe('transcriere AI')
+  })
+  it('(#1486 r9) doar transcriere, zero diferențe arbitrate = NU „diferențe verificate”; parțial și fără benzi se spun ca atare', () => {
+    const et = producator => etichetaProvenienta({ prov_id: 1, origine: 'ocr_local_neverificat', producator, curent: true, are_text: true })
+    const t1 = et('ocr-local-lighton-mineru-transcriere')
+    expect(t1.text).toBe('OCR local, pagini transcrise automat — neverificat de om')
+    expect(t1.text).not.toMatch(/diferențe verificate/); expect(t1.titlu).toMatch(/NU au fost verificate automat/); expect(t1.titlu).toMatch(/un singur cititor/)
+    const t2 = et('ocr-local-lighton-mineru-claude-partial')
+    expect(t2.text).toBe('OCR local, diferențe verificate automat parțial — neverificat de om'); expect(t2.titlu).toMatch(/doar o parte/)
+    const t3 = et('ocr-local-fara-benzi-transcriere')
+    expect(t3.text).toBe('OCR local, pagini transcrise automat, fără citire locală pe benzi — neverificat de om')
+    expect(t3.titlu).not.toMatch(/doi cititori/)
+    expect(et('ocr-local-fara-benzi').text).toBe('OCR local, fără citire locală pe benzi — neverificat de om')
+    for (const t of [t1, t2, t3]) expect(t.text + t.titlu).not.toMatch(/Claude/)
   })
 })

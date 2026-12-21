@@ -26,16 +26,16 @@ SET LOCAL search_path = public, pg_temp;
 DO $pre$
 DECLARE v text; s text; v_amp text;
   -- C_REVENIRE inceput (amprentele functiilor livrate: md5(corp fara CR | DEFINER | proprietar | configuratie | volatilitate), ca in migrare)
-  c_functii CONSTANT jsonb := '{"public.fn_ofertare_ocrl_porneste(bigint, numeric)":"642d2a17ff94def05d7350792510331d",
+  c_functii CONSTANT jsonb := '{"public.fn_ofertare_ocrl_porneste(bigint, numeric)":"ef5518016a1378574f4dc9c3cfee6e4b",
     "public.fn_ofertare_ocrl_plafon_opreste(bigint)":"dc73d71b17ec466e3c4a1406dc74a513",
     "public.fn_ofertare_ocrl_anuleaza(bigint)":"fd73950c5688e648eae83f17b60e825e",
     "public.fn_ofertare_ocrl_cere(bigint, uuid, text, bigint, integer)":"4014a3c546d740779a02a668ee987205",
     "public.fn_ofertare_ocrl_preia(text)":"033b1ae370153187d5e76ab55d0011a7",
     "public.fn_ofertare_ocrl_pdf(bigint, uuid)":"8da12c735c3c79cd63869bdeb9638a14",
     "public.fn_ofertare_ocrl_heartbeat(bigint, uuid, text)":"b64c46180e3f46fa0bab5f2c3a030fab",
-    "public.fn_ofertare_ocrl_rezerva(bigint, uuid, uuid, numeric, text)":"310d4fa6065586c17e0528cd61003f7d",
+    "public.fn_ofertare_ocrl_rezerva(bigint, uuid, uuid, numeric, text)":"405f4104ce955537b91d7e1d70f93f91",
     "public.fn_ofertare_ocrl_deconteaza(uuid, numeric)":"417b7ab979acff7c1e7bb8374360d9d3",
-    "public.fn_ofertare_ocrl_text_scrie(bigint, uuid, text, integer[], text, jsonb)":"bc2cdb4ac9bf8e897931085aecf0cd86",
+    "public.fn_ofertare_ocrl_text_scrie(bigint, uuid, text, integer[], text, jsonb)":"6c74f60fe4caf34c613d458a9bcf7ba8",
     "public.fn_ofertare_ocrl_esec(bigint, uuid, text)":"939bc3903c453c757445928b678184e5"}'::jsonb;
   -- C_REVENIRE sfarsit
 BEGIN

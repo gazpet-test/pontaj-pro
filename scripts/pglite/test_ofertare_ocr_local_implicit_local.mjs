@@ -475,7 +475,8 @@ if (ruleaza('t1')) {
   ok(r.ok && r.v.refuz === 'token' && r.v.existenta === true, `(r1 P1) aceeasi cheie deschisa, alt token: refuz: ${JSON.stringify(r.v)}`)
   // --- textul (L03: tokenul propriu + documentul inca cel cererii)
   const bad = [['fara marcaj de pagina', 'text fara marcaj', 'ocr-local-lighton-mineru'], ['producator invalid', TEXT_OK, 'laborator'],
-    ['producator cu majuscule', TEXT_OK, 'ocr-local-LightOn']]
+    ['producator cu majuscule', TEXT_OK, 'ocr-local-LightOn'], ['producator in afara gramaticii', TEXT_OK, 'ocr-local-lighton-mineru-claude-x'],
+    ['sufixe in alta ordine', TEXT_OK, 'ocr-local-lighton-mineru-transcriere-claude']]
   for (const [n, t, p] of bad) {
     r = await srv(db, RPC.text(c1b, k1, t, [], p, null))
     ok(!r.ok && r.code === '22023', `text_scrie: ${n} refuzat`)
@@ -490,7 +491,8 @@ if (ruleaza('t1')) {
   doc = (await db.query(`SELECT status_procesare, text_extras, ocr, eroare, pagini_procesate, pagini_necitite, procesat_de FROM public.ofertare_documente_atribuire WHERE id = 801`)).rows[0]
   ok(doc.status_procesare === 'procesat' && doc.text_extras === TEXT_OK && doc.ocr === true && doc.pagini_procesate === 3 && doc.procesat_de === U.OWNER,
     `documentul: text, procesat, procesat_de = cine a pornit: ${JSON.stringify({ ...doc, text_extras: undefined })}`)
-  ok(/doi cititori/.test(doc.eroare) && /verificate de Claude/.test(doc.eroare) && /NEVERIFICAT de om/.test(doc.eroare), `nota documentului: ${doc.eroare}`)
+  ok(/doi cititori/.test(doc.eroare) && /diferentele verificate automat/.test(doc.eroare) && /NEVERIFICAT de om/.test(doc.eroare) && !/Claude|LightOn|MinerU/.test(doc.eroare),
+    `nota documentului (fara nume de AI): ${doc.eroare}`)
   const prov = (await db.query(`SELECT origine, producator, completitudine, sha256 FROM public.ofertare_doc_texte_prov WHERE document_id = 801`)).rows
   ok(prov.length === 1 && prov[0].origine === 'ocr_local_neverificat' && prov[0].producator === 'ocr-local-lighton-mineru-claude' && prov[0].completitudine === 'integral'
     && prov[0].sha256 === sha256(TEXT_OK), `proveniența: ${JSON.stringify(prov)}`)
@@ -503,10 +505,11 @@ if (ruleaza('t1')) {
   ok(r.ok && r.v.refuz === 'token', 'dupa scriere nu se mai rezerva nimic pe cerere')
   // partial
   const c802 = await cerereVie(db, 802, SHA_A, 5)
-  r = await srv(db, RPC.text(c802.cerere, c802.token, TEXT_OK, [5, 2, 2], 'ocr-local-lighton-mineru', null))
+  r = await srv(db, RPC.text(c802.cerere, c802.token, TEXT_OK, [5, 2, 2], 'ocr-local-fara-benzi-claude-partial-transcriere', null))
   doc = (await db.query(`SELECT status_procesare, pagini_necitite, eroare FROM public.ofertare_documente_atribuire WHERE id = 802`)).rows[0]
-  ok(r.ok && r.v.status === 'partial' && JSON.stringify(doc.pagini_necitite) === '[2,5]' && /2 pagini necitite/.test(doc.eroare) && !/Claude/.test(doc.eroare),
-    `partial: necitite {2,5}, fara mentiunea Claude: ${JSON.stringify(doc)}`)
+  ok(r.ok && r.v.status === 'partial' && JSON.stringify(doc.pagini_necitite) === '[2,5]' && /2 pagini necitite/.test(doc.eroare)
+    && /^Fara citire locala pe benzi/.test(doc.eroare) && /doar o parte din diferente verificate automat/.test(doc.eroare) && /transcrise automat \(un singur cititor\)/.test(doc.eroare)
+    && !/doi cititori|Claude/.test(doc.eroare), `partial, fara benzi, verificare partiala, transcriere: ${JSON.stringify(doc)}`)
   ok((await val(db, `SELECT completitudine FROM public.ofertare_doc_texte_prov WHERE document_id = 802`)) === 'partial', 'proveniența partiala')
   // depasit: documentul s-a schimbat intre cerere si rezultat
   const c804 = await cerereVie(db, 804)
