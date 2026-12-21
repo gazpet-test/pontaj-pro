@@ -273,7 +273,8 @@ class PasTests(unittest.TestCase):
             q.stare_ = 'gata'
             p.tura(preia=False)
             (_, a), = e.ops('text_scrie')
-            self.assertEqual(a['producator'], 'ocr-local-lighton-mineru-claude')
+            # arbitrajul simulat lasa o diferenta la om (la_om 1): verificare PARTIALA (r10 P2), nu „toate diferentele verificate”
+            self.assertEqual(a['producator'], 'ocr-local-lighton-mineru-claude-partial')
             self.assertEqual(a['pagini_necitite'], [2])
             self.assertTrue(a['text'].startswith('⟦PAGINA 1⟧\nCantitate 105 mc'))
             self.assertIn(E.NOTA_NECITITA % 2, a['text'])
@@ -712,6 +713,10 @@ class PasTests(unittest.TestCase):
                   ((True, 3, {'stare': 'plafon', 'nearbitrate': 40}, {}), 'ocr-local-lighton-mineru-claude-partial'),
                   ((True, 2, {'stare': 'complet', 'nearbitrate': 5}, {}), 'ocr-local-lighton-mineru-claude-partial'),
                   ((True, 2, {'stare': 'reconciliat'}, {}), 'ocr-local-lighton-mineru-claude-partial'),
+                  # (r10 P2) o decizie aplicata + un rezultat necunoscut (502) / o diferenta ramasa la om = NU „toate verificate”
+                  ((True, 1, {'stare': 'complet', 'nearbitrate': 0, 'necunoscut': 1}, {}), 'ocr-local-lighton-mineru-claude-partial'),
+                  ((True, 1, {'stare': 'complet', 'nearbitrate': 0, 'necunoscut': 0, 'la_om': 1}, {}), 'ocr-local-lighton-mineru-claude-partial'),
+                  ((True, 2, {'stare': 'complet', 'nearbitrate': 0, 'necunoscut': 0, 'la_om': 0}, {}), 'ocr-local-lighton-mineru-claude'),
                   ((False, 0, None, {2: 'x'}), 'ocr-local-fara-benzi-transcriere'),
                   ((True, 1, {'stare': 'complet'}, {2: 'x'}), 'ocr-local-lighton-mineru-claude-transcriere')]
         for args, asteptat in cazuri:
@@ -728,6 +733,12 @@ class PasTests(unittest.TestCase):
             (pd / 'decizii.jsonl').write_text(''.join(json.dumps(x) + '\n' for x in (
                 {'a': 'a' * 32, 'sursa': 'claude', 'cost_usd': 0.0123}, {'a': 'b' * 32, 'sursa': 'claude', 'cost_usd': 0.02},
                 {'item_sha256': 'x', 'sursa': 'fara_ai', 'cost_usd': 0})), encoding='utf-8')
+            # (r10 P2) arbitrajul: un apel PORNIT fara decizie salvata (cadere) = limita rezervata; o rezervare fara apel = 0; cheia cu
+            # decizie apare o singura data (deduplicare)
+            (pd / 'arbitraj_apeluri.jsonl').write_text(''.join(json.dumps(x) + chr(10) for x in (
+                {'a': 'a' * 32, 'faza': 'rezervare', 'limita': 0.05}, {'a': 'a' * 32, 'faza': 'start', 'limita': 0.05},
+                {'a': 'f' * 32, 'faza': 'rezervare', 'limita': 0.03}, {'a': 'f' * 32, 'faza': 'start', 'limita': 0.03},
+                {'a': '9' * 32, 'faza': 'rezervare', 'limita': 0.03})), encoding='utf-8')
             reg = E.RegistruTranscriere(d)
             reg.scrie(2, 'rezervare', 'c' * 32, limita=0.05)
             reg.scrie(2, 'start', 'c' * 32, limita=0.05)
@@ -736,7 +747,7 @@ class PasTests(unittest.TestCase):
             reg.scrie(3, 'rezervare', 'd' * 32, limita=0.04)
             reg.scrie(3, 'start', 'd' * 32, limita=0.04)          # apel pornit fara cost cunoscut -> limita (conservator)
             reg.scrie(4, 'rezervare', 'e' * 32, limita=0.04)      # rezervare fara apel -> 0
-            self.assertEqual(E.cost_persistent(pd, d), round(0.0123 + 0.02 + 0.031 + 0.04, 4))
+            self.assertEqual(E.cost_persistent(pd, d), round(0.0123 + 0.02 + 0.03 + 0.031 + 0.04, 4))
 
     def test_cadere_intre_decizie_si_gata_costul_real(self):
         # Jakarinos #1486 r7 P2: decizia (cost 0,0123) salvata, procesul cade INAINTE de 'gata' -> la reluare decontarea cu 0,0123 (nu None),

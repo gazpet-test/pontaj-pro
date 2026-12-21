@@ -49,7 +49,10 @@ def producator(are_benzi, aplicate, rez_arb, transcrise):
     p = 'ocr-local-' + ('lighton-mineru' if are_benzi else 'fara-benzi')
     if aplicate > 0:
         r = rez_arb if isinstance(rez_arb, dict) else {}
-        complet = r.get('stare') == 'complet' and not (r.get('nearbitrate') or 0)
+        # (#1486 r10 P2) „complet” = arbitrajul terminat SI nimic ramas nelamurit: 0 nearbitrate, 0 rezultate necunoscute (ex. 502), 0 diferente
+        # ramase la om (trimise direct, structurale, sau pe care verificarea nu le-a putut decide); altfel „partial”
+        complet = (r.get('stare') == 'complet' and not (r.get('nearbitrate') or 0) and not (r.get('necunoscut') or 0)
+                   and not (r.get('la_om') or 0))
         p += SUFIX_CLAUDE if complet else '-claude-partial'
     if transcrise:
         p += '-transcriere'
@@ -61,10 +64,21 @@ def cost_persistent(plan_dir, d):
     arbitrajul = suma cost_usd din decizii.jsonl (deciziile Claude, inclusiv cele „necunoscut” la limita de sus); plasa = pe fiecare cheie,
     costul salvat ('cost') sau, pentru un apel pornit fara cost cunoscut, limita rezervata (conservator)."""
     total = 0.0
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+    # arbitrajul, deduplicat pe cheia apelului (#1486 r10 P2): costul deciziei salvate; fara decizie, un apel PORNIT ('start') = limita
+    # rezervata (conservator, ca la decontarea „necunoscut”); rezervare fara apel = 0. Deciziile fara cheie (fara AI) nu costa.
     cd = pathlib.Path(plan_dir) / 'decizii.jsonl'
+    ca = pathlib.Path(plan_dir) / 'arbitraj_apeluri.jsonl'
+    cost_dec = {}
     for x in (C._jsonl(cd) if cd.exists() else []):
-        if isinstance(x, dict) and x.get('sursa') == 'claude' and isinstance(x.get('cost_usd'), (int, float)) and not isinstance(x.get('cost_usd'), bool):
-            total += x['cost_usd']
+        if isinstance(x, dict) and x.get('sursa') == 'claude' and isinstance(x.get('a'), str) and num(x.get('cost_usd')):
+            cost_dec[x['a']] = x['cost_usd']
+    pornite = {}
+    for x in (C._jsonl(ca) if ca.exists() else []):
+        if isinstance(x, dict) and x.get('faza') == 'start' and isinstance(x.get('a'), str):
+            pornite[x['a']] = x.get('limita') if num(x.get('limita')) else 0.0
+    for a in set(cost_dec) | set(pornite):
+        total += cost_dec[a] if a in cost_dec else pornite[a]
     ct = pathlib.Path(d) / 'transcriere.jsonl'
     pe_cheie = {}
     for x in (C._jsonl(ct) if ct.exists() else []):
