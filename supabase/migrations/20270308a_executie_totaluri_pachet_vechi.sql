@@ -1,6 +1,10 @@
--- Version 20270228120000. NEAPLICAT. Runner: scripts/livrare_migrare.sh --plafon-tranzactie-ms 5000 --amprenta-globala <GLOBAL> --diferente-globale 20270228a_executie_totaluri_pachet_vechi.l15.tsv
---   (manifestul .l15.tsv îl generează pregătitorul pe clonă, docs/LIVRARE_L15_V2.md §5).
--- 20270228a_executie_totaluri_pachet_vechi — totalurile din antetul pachetului de lansare și pentru pachetul VECHI la mutarea unei țevi (varianta B, decizia owner-ului 15.12.2026).
+-- Version 20270308100000. NEAPLICAT. Runner: scripts/livrare_migrare.sh --plafon-tranzactie-ms 15000 --plafon-extins --amprenta-globala <md5> --diferente-globale
+--   supabase/migrations/20270308a_executie_totaluri_pachet_vechi.l15.tsv (manifestul îl generează coordonatoarea pe clonă, docs/LIVRARE_L15_V2.md §5;
+--   lista revizuită a obiectelor: supabase/tests/20270308a_executie_totaluri_pachet_vechi.l15.obiecte.tsv). Plafonul EXTINS, ca 20270219a / 20270303a:
+--   ritualul porților Izometrie (PRE + POST, ~2,6 s / apel pe producție) + cele 5 ștampile nu încap în 5000 ms.
+-- Renumerotată 21.12.2026 (fostă 20270228a, review Jakarinos 20.12 P1: anterioară migrărilor aplicate pe main; acum peste 20270307c, maximul pe
+--   toate branch-urile origin). Conținutul funcției și al triggerelor IDENTIC cu 20270228a (md5 46242a7b… neschimbat).
+-- 20270308a_executie_totaluri_pachet_vechi — totalurile din antetul pachetului de lansare și pentru pachetul VECHI la mutarea unei țevi (varianta B, decizia owner-ului 15.12.2026).
 -- Bug (găsit 14.12.2026 la împărțirea pachetului 64, aprobarea A94): triggerul AFTER pe rând tg_tevi_update_totaluri → fn_executie_update_pachet_totaluri
 --   recalcula nr_tevi / total_lungime_m / nr_pending_sant DOAR pentru COALESCE(NEW.pachet_id, OLD.pachet_id): la mutarea unei țevi antetul pachetului VECHI
 --   rămânea cu totalurile dinainte; în plus, la scrieri concurente în același pachet, totalurile se citeau cu snapshotul de dinaintea așteptării (stale).
@@ -18,55 +22,85 @@
 --   Fișa a–e: trigger, nu automatizare — (a) nu citește conținut extern; (b) scrie doar coloanele de total din executie_pachete_lansare; (c) SECURITY DEFINER,
 --   ca funcția de azi (owner postgres, search_path fix), EXECUTE doar postgres / service_role; (d) declanșat doar de scrierile pe executie_tevi (care trec
 --   prin gărzile existente); (e) n/a.
--- Revenire: supabase/revenire/20270228a_executie_totaluri_pachet_vechi_ROLLBACK.sql (șterge cele trei triggere + funcția nouă, repune triggerul pe rând identic).
+--   Porțile Izometrie (docs/izometrie/PORTI_REGULA.md): triggerele de pe executie_tevi și funcțiile lor sunt în amprenta porții E4 ⇒ ritualul complet:
+--   PRE (poarta verde, în $pre$, înaintea lock-ului și a oricărei schimbări) → schimbarea → cele 5 ștampile CALCULATE → POST (poarta verde).
+--   Lock-ul: șablonul cu buget de 1 s din docs/LIVRARE_L15_V2.md (executie_tevi, ACCESS EXCLUSIVE: DROP TRIGGER îl cere; încercări NOWAIT).
+-- Revenire: supabase/revenire/20270308a_executie_totaluri_pachet_vechi_ROLLBACK.sql (șterge cele trei triggere + funcția nouă, repune triggerul pe rând identic).
 DO $pre$
 DECLARE v_plafon text;
 BEGIN
   IF current_user IS DISTINCT FROM 'postgres'
-     OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270228a_executie_totaluri_pachet_vechi:' || txid_current() THEN
-    RAISE EXCEPTION '20270228a: garda start invalida (fara marcajul runnerului din aceasta tranzactie)';
+     OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270308a_executie_totaluri_pachet_vechi:' || txid_current() THEN
+    RAISE EXCEPTION '20270308a: garda start invalida (fara marcajul runnerului din aceasta tranzactie)';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_db_role_setting s, unnest(s.setconfig) c WHERE lower(c) LIKE 'gazpet.livrare_migrare=%') THEN
-    RAISE EXCEPTION '20270228a: armare persistenta refuzata';
+    RAISE EXCEPTION '20270308a: armare persistenta refuzata';
   END IF;
   IF current_setting('transaction_isolation') IS DISTINCT FROM 'read committed' OR current_setting('server_version_num')::int < 170000 THEN
-    RAISE EXCEPTION '20270228a: necesita PG17 si READ COMMITTED';
+    RAISE EXCEPTION '20270308a: necesita PG17 si READ COMMITTED';
   END IF;
   SELECT setting || '/' || source INTO v_plafon FROM pg_catalog.pg_settings WHERE name = 'transaction_timeout';
-  IF v_plafon IS DISTINCT FROM '5000/session' OR current_setting('gazpet.plafon_tranzactie', true) IS DISTINCT FROM '5000:' || txid_current() THEN
-    RAISE EXCEPTION '20270228a: PLAFON_TRANZACTIE lipsa: % (cerut 5000/session pus de runner)', coalesce(v_plafon, 'lipsa');
+  IF v_plafon IS DISTINCT FROM '15000/session' OR current_setting('gazpet.plafon_tranzactie', true) IS DISTINCT FROM '15000:' || txid_current() THEN
+    RAISE EXCEPTION '20270308a: PLAFON_TRANZACTIE lipsa: % (cerut 15000/session pus de runner, --plafon-extins)', coalesce(v_plafon, 'lipsa');
   END IF;
   PERFORM set_config('lock_timeout', '100ms', true);
   PERFORM set_config('search_path', 'public, pg_temp', true);
   IF NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = pg_my_temp_schema() AND c.relkind = 'r' AND c.relname ~ '^ag_ina_[0-9a-f]{16}$'
                    AND c.xmin::text = (txid_current() % 4294967296)::text
                    AND EXISTS (SELECT 1 FROM pg_locks l WHERE l.relation = c.oid AND l.pid = pg_backend_pid() AND l.granted)) THEN
-    RAISE EXCEPTION '20270228a: AMPRENTA_GLOBALA_LIPSA (pasul inainte al runnerului lipseste)';
+    RAISE EXCEPTION '20270308a: AMPRENTA_GLOBALA_LIPSA (pasul inainte al runnerului lipseste)';
+  END IF;
+  -- PRE: porțile Izometrie verzi ÎNAINTEA lock-ului și a primei schimbări (triggerele executie_tevi sunt în amprenta E4)
+  IF public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[] THEN
+    RAISE EXCEPTION '20270308a: porti invalide inainte: %', public.fn_izo_porti_lipsa();
   END IF;
 END $pre$;
 
--- Lock-urile, ÎNAINTEA verificărilor de stare (L14): DROP / CREATE TRIGGER pe executie_tevi
-LOCK TABLE public.executie_tevi IN ACCESS EXCLUSIVE MODE NOWAIT;
+-- Lock-urile, ÎNAINTEA verificărilor de stare (L14): DROP / CREATE TRIGGER pe executie_tevi (șablonul cu buget, docs/LIVRARE_L15_V2.md)
+DO $lock$
+DECLARE v_incercari integer := 0; v_t0 timestamptz := clock_timestamp(); v_buget constant interval := interval '1 second';
+BEGIN
+  LOOP
+    IF clock_timestamp() >= v_t0 + v_buget THEN
+      RAISE EXCEPTION '20270308a: BUGET_LOCK: % incercari, % ms de la prima incercare; nimic schimbat', v_incercari,
+        round(extract(epoch FROM clock_timestamp() - v_t0) * 1000) USING ERRCODE = '55P03';
+    END IF;
+    v_incercari := v_incercari + 1;
+    BEGIN
+      LOCK TABLE public.executie_tevi IN ACCESS EXCLUSIVE MODE NOWAIT;
+      EXIT;
+    EXCEPTION WHEN lock_not_available THEN
+      PERFORM pg_sleep(0.05);
+    END;
+  END LOOP;
+  IF clock_timestamp() >= v_t0 + v_buget THEN
+    RAISE EXCEPTION '20270308a: BUGET_LOCK: lock-urile obtinute abia la % ms de la prima incercare; nimic schimbat',
+      round(extract(epoch FROM clock_timestamp() - v_t0) * 1000) USING ERRCODE = '55P03';
+  END IF;
+  PERFORM set_config('gazpet.lock_puternic_la', round(extract(epoch FROM clock_timestamp()) * 1000000)::bigint::text, true);
+  RAISE NOTICE '20270308a: lock la % ms de la BEGIN (% incercari, % ms de la prima incercare)',
+    round(extract(epoch FROM clock_timestamp() - now()) * 1000), v_incercari, round(extract(epoch FROM clock_timestamp() - v_t0) * 1000);
+END $lock$;
 
 DO $stare$
 DECLARE v_def text;
 BEGIN
   IF to_regprocedure('public.fn_executie_update_pachet_totaluri()') IS NULL THEN
-    RAISE EXCEPTION '20270228a: lipseste public.fn_executie_update_pachet_totaluri()';
+    RAISE EXCEPTION '20270308a: lipseste public.fn_executie_update_pachet_totaluri()';
   END IF;
   -- baseline: funcția de azi, exact (md5 pg_get_functiondef, citit live 14.12.2026) — rămâne neatinsă, dar trebuie să fie cea cunoscută (pentru revenire)
   SELECT md5(pg_get_functiondef('public.fn_executie_update_pachet_totaluri()'::regprocedure)) INTO v_def;
   IF v_def IS DISTINCT FROM 'b49f7c1c41f8850904457663b0ad9376' THEN
-    RAISE EXCEPTION '20270228a: functia veche nu e cea asteptata (md5 %, asteptat b49f7c1c41f8850904457663b0ad9376)', v_def;
+    RAISE EXCEPTION '20270308a: functia veche nu e cea asteptata (md5 %, asteptat b49f7c1c41f8850904457663b0ad9376)', v_def;
   END IF;
   IF (SELECT count(*) FROM pg_trigger g WHERE g.tgrelid = 'public.executie_tevi'::regclass AND NOT g.tgisinternal
         AND g.tgname = 'tg_tevi_update_totaluri' AND g.tgenabled = 'O'
         AND pg_get_triggerdef(g.oid) = 'CREATE TRIGGER tg_tevi_update_totaluri AFTER INSERT OR DELETE OR UPDATE ON public.executie_tevi FOR EACH ROW EXECUTE FUNCTION fn_executie_update_pachet_totaluri()') <> 1 THEN
-    RAISE EXCEPTION '20270228a: triggerul tg_tevi_update_totaluri nu e cel asteptat';
+    RAISE EXCEPTION '20270308a: triggerul tg_tevi_update_totaluri nu e cel asteptat';
   END IF;
   IF to_regprocedure('public.fn_executie_pachet_totaluri_instr()') IS NOT NULL
      OR EXISTS (SELECT 1 FROM pg_trigger g WHERE g.tgrelid = 'public.executie_tevi'::regclass AND g.tgname LIKE 'tg\_tevi\_totaluri\_%') THEN
-    RAISE EXCEPTION '20270228a: functia / triggerele noi exista deja';
+    RAISE EXCEPTION '20270308a: functia / triggerele noi exista deja';
   END IF;
 END $stare$;
 
@@ -129,24 +163,50 @@ CREATE TRIGGER tg_tevi_totaluri_upd AFTER UPDATE ON public.executie_tevi
 CREATE TRIGGER tg_tevi_totaluri_del AFTER DELETE ON public.executie_tevi
   REFERENCING OLD TABLE AS tr_vechi FOR EACH STATEMENT EXECUTE FUNCTION public.fn_executie_pachet_totaluri_instr();
 
-DO $post$
+-- postcondițiile structurale (funcția nouă, funcția veche, triggerele exacte), înaintea ștampilelor
+DO $verif$
 DECLARE v_p regprocedure := 'public.fn_executie_pachet_totaluri_instr()'::regprocedure;
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = v_p AND pg_get_userbyid(p.proowner) = 'postgres' AND p.prosecdef
                    AND p.proconfig = ARRAY['search_path=public, pg_temp'])
      OR has_function_privilege('anon', v_p, 'EXECUTE') OR has_function_privilege('authenticated', v_p, 'EXECUTE')
      OR (SELECT proacl::text FROM pg_proc WHERE oid = v_p) IS DISTINCT FROM '{postgres=X/postgres,service_role=X/postgres}' THEN
-    RAISE EXCEPTION '20270228a: postconditie functie noua (owner / DEFINER / cale / ACL)';
+    RAISE EXCEPTION '20270308a: postconditie functie noua (owner / DEFINER / cale / ACL)';
   END IF;
   IF md5(pg_get_functiondef(v_p)) IS DISTINCT FROM '46242a7bfce01e27dc75b390e454be91' THEN
-    RAISE EXCEPTION '20270228a: functia noua nu e cea din acest fisier (md5 %)', md5(pg_get_functiondef(v_p));
+    RAISE EXCEPTION '20270308a: functia noua nu e cea din acest fisier (md5 %)', md5(pg_get_functiondef(v_p));
   END IF;
   IF md5(pg_get_functiondef('public.fn_executie_update_pachet_totaluri()'::regprocedure)) IS DISTINCT FROM 'b49f7c1c41f8850904457663b0ad9376' THEN
-    RAISE EXCEPTION '20270228a: functia veche s-a schimbat';
+    RAISE EXCEPTION '20270308a: functia veche s-a schimbat';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_trigger g WHERE g.tgrelid = 'public.executie_tevi'::regclass AND g.tgname = 'tg_tevi_update_totaluri')
      OR (SELECT count(*) FROM pg_trigger g WHERE g.tgrelid = 'public.executie_tevi'::regclass AND NOT g.tgisinternal AND g.tgenabled = 'O'
-           AND g.tgfoid = v_p AND g.tgname IN ('tg_tevi_totaluri_ins', 'tg_tevi_totaluri_upd', 'tg_tevi_totaluri_del')) <> 3 THEN
-    RAISE EXCEPTION '20270228a: postconditie triggere (vechiul sters, cele 3 noi pe instructiune)';
+           AND g.tgfoid = v_p AND pg_get_triggerdef(g.oid) IN (
+             'CREATE TRIGGER tg_tevi_totaluri_ins AFTER INSERT ON public.executie_tevi REFERENCING NEW TABLE AS tr_nou FOR EACH STATEMENT EXECUTE FUNCTION fn_executie_pachet_totaluri_instr()',
+             'CREATE TRIGGER tg_tevi_totaluri_upd AFTER UPDATE ON public.executie_tevi REFERENCING OLD TABLE AS tr_vechi NEW TABLE AS tr_nou FOR EACH STATEMENT EXECUTE FUNCTION fn_executie_pachet_totaluri_instr()',
+             'CREATE TRIGGER tg_tevi_totaluri_del AFTER DELETE ON public.executie_tevi REFERENCING OLD TABLE AS tr_vechi FOR EACH STATEMENT EXECUTE FUNCTION fn_executie_pachet_totaluri_instr()')) <> 3
+     OR (SELECT count(*) FROM pg_trigger g WHERE g.tgfoid = v_p) <> 3 THEN
+    RAISE EXCEPTION '20270308a: postconditie triggere (vechiul sters, cele 3 noi pe instructiune, definitia exacta)';
+  END IF;
+END $verif$;
+
+-- ștampilele porților Izometrie, CALCULATE, după ultima schimbare (docs/izometrie/PORTI_REGULA.md pct. 3)
+DO $stampile$
+BEGIN
+  EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_definitii() IS %L', 'porti=' || public.fn_izo_porti_definitii());
+  EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e3_definitii() IS %L', 'porti_e3=' || public.fn_izo_porti_e3_definitii());
+  EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e3b_definitii() IS %L', 'porti_e3b=' || public.fn_izo_porti_e3b_definitii());
+  EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e4_definitii() IS %L', 'porti_e4=' || public.fn_izo_porti_e4_definitii());
+  EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e4b_definitii() IS %L', 'porti_e4b=' || public.fn_izo_porti_e4b_definitii());
+END $stampile$;
+
+-- POST: porțile Izometrie verzi după ștampile + garda finală
+DO $post$
+BEGIN
+  IF public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[] THEN
+    RAISE EXCEPTION '20270308a: porti invalide dupa migrare: %', public.fn_izo_porti_lipsa();
+  END IF;
+  IF current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270308a_executie_totaluri_pachet_vechi:' || txid_current() THEN
+    RAISE EXCEPTION '20270308a: garda finala invalida';
   END IF;
 END $post$;

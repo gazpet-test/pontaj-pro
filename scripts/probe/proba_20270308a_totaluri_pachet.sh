@@ -1,14 +1,19 @@
 #!/usr/bin/env bash
-# Proba #1421 (varianta B) - DOAR pe clona locala 127.0.0.1:5434 (refuza alta tinta). Fixture comis, cu FK-urile reale, sters la final.
+# Proba #1421 / migrarea 20270308a (varianta B; fosta 20270228a) - DOAR pe clona locala 127.0.0.1:5434 SAU pe clusterul efemer al probei locale
+# (scripts/probe/proba_20270308a_pg17_local.sh exporta PROBA_PORT + PROBA_SISTEM = system_identifier-ul clusterului creat de ea). Orice alta
+# tinta e refuzata (system_identifier verificat). Fixture comis, cu FK-urile reale, sters la final.
 # Bariere deterministe: o sesiune asteapta "poarta" (rand in proba_1421.poarta); controlorul o deschide abia dupa ce vede in pg_stat_activity
 # ca cealalta sesiune ASTEAPTA un lock. Verificari automate: orice diferenta = RAISE / exit != 0. Ultima linie: PROBA_OK sau PROBA_ESEC.
 set -u
-HOST=127.0.0.1; PORT=5434; SISTEM=7707778163907470425
-PSQL="/c/Users/Public/pgsql/bin/psql.exe -X -q -At -v ON_ERROR_STOP=1 -h $HOST -p $PORT -U postgres -d postgres"
+HOST=127.0.0.1; PORT="${PROBA_PORT:-5434}"; SISTEM="${PROBA_SISTEM:-7707778163907470425}"
+PSQL_EXE="${PROBA_PSQL:-/c/Users/Public/pgsql/bin/psql.exe}"
+# psql.exe pe Windows scrie CRLF: \r se scoate aici, altfel comparatiile "= 1" pica; codul de iesire = al lui psql
+psql_() { "$PSQL_EXE" -X -q -At -v ON_ERROR_STOP=1 -h "$HOST" -p "$PORT" -U postgres -d postgres "$@" | tr -d '\r'; return "${PIPESTATUS[0]}"; }
+PSQL=psql_
 LOG=$(mktemp -d)
 esec() { echo "ESEC: $*"; curata >/dev/null 2>&1; echo PROBA_ESEC; exit 1; }
 q() { $PSQL -c "$1" || esec "SQL: $1"; }
-[ "$($PSQL -c 'select system_identifier from pg_control_system()')" = "$SISTEM" ] || { echo "REFUZ: nu e clona"; exit 2; }
+[ "$($PSQL -c 'select system_identifier from pg_control_system()' | tr -d '\r')" = "$SISTEM" ] || { echo "REFUZ: nu e clona / clusterul probei"; exit 2; }
 MOD=${1:?"mod: nou | vechi"}   # nou = varianta B aplicata (antete = real); vechi = triggerul de azi (bug-ul trebuie sa apara)
 [ "$MOD" = nou ] || [ "$MOD" = vechi ] || { echo "mod: nou | vechi"; exit 2; }
 
@@ -52,14 +57,18 @@ asteapta_poarta() { # $1 = application_name care sta la poarta (pg_sleep)
     sleep 0.1; done; esec "$1 nu a ajuns la poarta"
 }
 sesiune() { # $1 nume, $2 sql ; ruleaza in fundal, rc in $LOG/$1.rc, iesirea in $LOG/$1.out
-  ( PGAPPNAME="$1" $PSQL -c "$2" >"$LOG/$1.out" 2>&1; echo $? >"$LOG/$1.rc" ) &
+  ( export PGAPPNAME="$1"; $PSQL -c "$2" >"$LOG/$1.out" 2>&1; echo $? >"$LOG/$1.rc" ) &
 }
 rc() { wait; cat "$LOG/$1.rc"; }
+# modul vechi = INFORMATIV: spune daca triggerul de azi lasa un antet gresit in scenariu (X_BUG_REPRODUS) sau nu (X_FARA_BUG). Pe o baza
+# cu triggerele vecine (recalcularea km rescrie randuri ale pachetului) triggerul pe rand de azi se poate re-declansa cu o fotografie noua
+# si ascunde bug-ul; ce trebuie sa se reproduca decide apelantul (proba locala: T1, I, M, B).
+vechi_rezultat() { if ( verifica ) >/dev/null 2>&1; then echo "${1}_FARA_BUG (functia veche: antete = real in acest scenariu)"; else echo "${1}_BUG_REPRODUS (asteptat cu functia veche)"; fi; }
 
 echo "== T1: o sesiune (insert, mutare, stergere, bloc, coloana irelevanta, instructiune pe 3 pachete)"
 pregateste; verifica
 q "UPDATE executie_tevi SET pachet_id=900002, poz_in_pachet=3 WHERE id=900101"
-if [ "$MOD" = vechi ]; then ( verifica ) >/dev/null 2>&1 && esec "T1: functia veche nu a reprodus bug-ul"; echo "T1_BUG_REPRODUS (asteptat cu functia veche)"; else
+if [ "$MOD" = vechi ]; then vechi_rezultat T1; else
 verifica
 q "DELETE FROM executie_tevi WHERE id=900102"; verifica
 q "UPDATE executie_tevi SET pachet_id=900003, poz_in_pachet=poz_in_pachet+10 WHERE pachet_id=900002"; verifica
@@ -75,7 +84,7 @@ q "UPDATE executie_tevi SET id=900199, pachet_id=900003, poz_in_pachet=60, lungi
 if [ "$MOD" = nou ]; then verifica
   q "UPDATE executie_tevi SET id=id+50, lungime_m=lungime_m+1 WHERE pachet_id=900002"; verifica
   q "UPDATE executie_tevi SET id=900198, lungime_m=4 WHERE id=900301"; verifica; echo "I_OK"
-else ( verifica ) >/dev/null 2>&1 && esec "I: functia veche nu a reprodus bug-ul" || echo "I_BUG_REPRODUS (asteptat cu functia veche)"; fi
+else vechi_rezultat I; fi
 
 echo "== S: doua sesiuni insereaza in pachetul A; S1 tine antetul (poarta), S2 asteapta un lock, apoi S1 comite"
 pregateste
@@ -85,7 +94,7 @@ sesiune s2 "BEGIN; INSERT INTO executie_tevi(id,pachet_id,poz_in_pachet,tip_rand
 asteapta_lock s2
 q "INSERT INTO proba_1421.poarta VALUES ('s')"
 wait; [ "$(cat $LOG/s1.rc)$(cat $LOG/s2.rc)" = "00" ] || esec "S: rc $(cat $LOG/s1.rc)/$(cat $LOG/s2.rc) $(cat $LOG/s2.out)"
-if [ "$MOD" = nou ]; then verifica; echo "S_OK"; else $PSQL -c "select 1" >/dev/null; ( verifica ) >/dev/null 2>&1 && esec "S: functia veche nu a reprodus bug-ul" || echo "S_BUG_REPRODUS (asteptat cu functia veche)"; fi
+if [ "$MOD" = nou ]; then verifica; echo "S_OK"; else vechi_rezultat S; fi
 
 echo "== M: mutari opuse simultane (S1 A->B tine antetele la poarta, S2 B->A asteapta), fara deadlock"
 pregateste
@@ -95,7 +104,7 @@ sesiune s2 "BEGIN; UPDATE executie_tevi SET pachet_id=900001, poz_in_pachet=9 WH
 if [ "$MOD" = nou ]; then asteapta_lock s2; else for i in $(seq 1 200); do [ -s "$LOG/s2.rc" ] && break; sleep 0.1; done; fi
 q "INSERT INTO proba_1421.poarta VALUES ('m')"
 wait; [ "$(cat $LOG/s1.rc)$(cat $LOG/s2.rc)" = "00" ] || esec "M: rc $(cat $LOG/s1.rc)/$(cat $LOG/s2.rc) $(cat $LOG/s2.out)"
-if [ "$MOD" = nou ]; then verifica; echo "M_OK"; else ( verifica ) >/dev/null 2>&1 && esec "M: functia veche nu a reprodus bug-ul" || echo "M_BUG_REPRODUS (asteptat cu functia veche)"; fi
+if [ "$MOD" = nou ]; then verifica; echo "M_OK"; else vechi_rezultat M; fi
 
 echo "== B: o instructiune pe tevi DISTINCTE din A si B in fiecare sesiune (S1 tine antetele la poarta), fara deadlock"
 pregateste
@@ -105,7 +114,7 @@ sesiune s2 "BEGIN; UPDATE executie_tevi SET lungime_m=lungime_m+2 WHERE id IN (9
 asteapta_lock s2
 q "INSERT INTO proba_1421.poarta VALUES ('b')"
 wait; [ "$(cat $LOG/s1.rc)$(cat $LOG/s2.rc)" = "00" ] || esec "B: rc $(cat $LOG/s1.rc)/$(cat $LOG/s2.rc) $(cat $LOG/s2.out)"
-if [ "$MOD" = nou ]; then verifica; echo "B_OK"; else ( verifica ) >/dev/null 2>&1 && esec "B: functia veche nu a reprodus bug-ul" || echo "B_BUG_REPRODUS (asteptat cu functia veche)"; fi
+if [ "$MOD" = nou ]; then verifica; echo "B_OK"; else vechi_rezultat B; fi
 
 echo "== K: doua sesiuni tin KEY SHARE pe antetul A (lock-ul verificarii FK), apoi insereaza simultan in A"
 pregateste

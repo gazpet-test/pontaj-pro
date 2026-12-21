@@ -228,3 +228,7 @@ scripts/portal/erp_amprente.mjs text eol=lf
 src/portal/portalCaleaErp.test.js text eol=lf
 src/appMobilPortalErp.dom.test.jsx text eol=lf
 docs/portal_angajat/CALEA_ERP_RAPORT.md text eol=lf
+supabase/migrations/20270308a_executie_totaluri_pachet_vechi.sql text eol=lf
+supabase/revenire/20270308a_executie_totaluri_pachet_vechi_ROLLBACK.sql text eol=lf
+supabase/tests/20270308a_* text eol=lf
+scripts/probe/proba_20270308a_* text eol=lf
