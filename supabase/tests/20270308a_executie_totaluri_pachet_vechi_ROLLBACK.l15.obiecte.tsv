@@ -1,0 +1,7 @@
+# 20270308a ROLLBACK: obiectele din manifestul L15 v2 al revenirii (familie TAB eticheta TAB operatie), fara amprente; PG17; generat pe clona DUPA
+# aplicarea migrarii. Asteptat EXACT 5 randuri, inversul migrarii. Stampilele nu apar (familia comentariilor nu e in amprenta globala).
+functie	functie public.fn_executie_pachet_totaluri_instr()	sters
+trigger	trigger public.executie_tevi.tg_tevi_totaluri_del	sters
+trigger	trigger public.executie_tevi.tg_tevi_totaluri_ins	sters
+trigger	trigger public.executie_tevi.tg_tevi_totaluri_upd	sters
+trigger	trigger public.executie_tevi.tg_tevi_update_totaluri	creat
