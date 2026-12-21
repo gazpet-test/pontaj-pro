@@ -892,9 +892,11 @@ def _nume_der(**atribute):
 
 
 def cert_fictiv(subiect, emitent, versiune=True, umplutura=0):
-    """Certificat X.509 DER minimal (doar structura citita de parser), cu nume fictive."""
+    """Certificat X.509 DER minimal (doar structura citita de parser), cu nume fictive (dict) sau Name DER brut (bytes)."""
+    def n(x):
+        return x if isinstance(x, bytes) else _nume_der(**x)
     tbs = ((_der(0xA0, _der(0x02, b'\x02')) if versiune else b'') + _der(0x02, b'\x01\x23') + _der(0x30, _der(0x06, b'\x2a\x86\x48'))
-           + _nume_der(**emitent) + _der(0x30, _der(0x17, b'261201000000Z') * 2) + _nume_der(**subiect)
+           + n(emitent) + _der(0x30, _der(0x17, b'261201000000Z') * 2) + n(subiect)
            + _der(0x30, b'\x00' * umplutura))
     return _der(0x30, _der(0x30, tbs) + _der(0x30, _der(0x06, b'\x2a\x86\x48')) + _der(0x03, b'\x00\x01'))
 
@@ -917,7 +919,37 @@ class TestTls(unittest.TestCase):
             with self.subTest(rau=rau):
                 d = T.descrie_lant([rau])
                 self.assertTrue(d[0]['subiect'].startswith('(nedecodabil'))
-                self.assertFalse(d[0]['autosemnat'])
+                self.assertFalse(d[0]['nume_egale'])
+
+    def test_parser_refuza_structura_gresita(self):
+        """Jakarinos r1 P2: tag schimbat (issuer SEQUENCE -> OCTET STRING), copil peste parinte, SET gol, sir de tip
+        neasteptat, octeti dupa certificat - toate refuzate explicit, nu nume „valide”."""
+        bun = cert_fictiv(self.FRUNZA, self.RADACINA)
+        emitent = _nume_der(**self.RADACINA)
+        pos = bun.index(emitent)
+        # Name cu un singur RDN al carui SET declara 3 octeti in plus: iese din Name, dar ramane inauntrul tbsCertificate
+        rdn = _der(0x30, _der(0x06, b'\x55\x04\x03') + _der(0x0C, b'Radacina'))
+        peste = _der(0x30, bytes([0x31, len(rdn) + 3]) + rdn)
+        cazuri = {   # (DER, motivul asteptat) - motivul dovedeste ca a cazut verificarea vizata, nu alta
+            'issuer OCTET STRING': (bun[:pos] + b'\x04' + bun[pos + 1:], 'tag DER neasteptat 0x04'),
+            'octeti dupa certificat': (bun + b'\x00', 'octeti dupa certificat'),
+            'SET gol': (cert_fictiv(self.FRUNZA, _der(0x30, _der(0x31, b''))), 'RDN gol'),
+            'valoare OCTET STRING': (bun.replace(_der(0x0C, b'Firma Test'), _der(0x04, b'Firma Test')), 'tip de sir neasteptat'),
+            'copil peste parinte': (cert_fictiv(self.FRUNZA, peste), 'peste limita parintelui'),
+        }
+        for nume, (der, motiv) in cazuri.items():
+            with self.subTest(nume):
+                self.assertNotEqual(der, bun)
+                with self.assertRaisesRegex(ValueError, re.escape(motiv)):
+                    T.nume_certificat(der)
+                self.assertTrue(T.descrie_lant([der])[0]['subiect'].startswith('(nedecodabil'))
+        # controlul: aceeasi constructie fara defect trece
+        self.assertEqual(T.nume_certificat(cert_fictiv(self.FRUNZA, _der(0x30, _der(0x31, rdn))))[1], 'CN=Radacina')
+
+    def test_valoare_lunga_marcata_trunchiata(self):
+        subiect = T.nume_certificat(cert_fictiv({'CN': 'x' * 200}, self.RADACINA))[0]
+        self.assertTrue(subiect.endswith('...[trunchiat]'))
+        self.assertIn('x' * T.VALOARE_MAX, subiect)
 
     def test_caractere_de_control_din_certificat_curatate(self):
         der = cert_fictiv({'CN': 'rau\x1b[31m\nlinie noua'}, self.RADACINA)
@@ -925,32 +957,71 @@ class TestTls(unittest.TestCase):
         self.assertNotIn('\x1b', subiect)
         self.assertNotIn('\n', subiect)
 
-    def test_diagnostic_o_gazda_cade_cu_radacina_autosemnata(self):
+    def test_diagnostic_o_gazda_cade_ipoteze_nu_certitudini(self):
         lant = [cert_fictiv(self.FRUNZA, self.RADACINA), cert_fictiv(self.RADACINA, self.RADACINA)]
         apeluri = []
 
         def conectare(gazda, verifica):
             apeluri.append((gazda, verifica))
             if gazda == 'customer.bmwgroup.com':
-                return None, []
-            return ('self-signed certificate in certificate chain (cod 19)', []) if verifica else (None, lant)
+                return None, None, []
+            return ('self-signed certificate in certificate chain', 19, []) if verifica else (None, None, lant)
         iesire = []
-        rc = T.diagnostic(conectare=conectare, afis=iesire.append)
+        rc = T.diagnostic(conectare=conectare, proxy=lambda g: None, afis=iesire.append)
         tot = '\n'.join(iesire)
         self.assertEqual(rc, 1)
         self.assertIn('customer.bmwgroup.com: TLS OK', tot)
-        self.assertIn('api-cardata.bmwgroup.com: TLS EROARE: self-signed', tot)
+        self.assertIn('api-cardata.bmwgroup.com: TLS EROARE: self-signed certificate in certificate chain (cod 19: ', tot)
         self.assertIn('[1] subiect: CN=Radacina Fictiva CA, O=Firma Test', tot)
-        self.assertIn('AUTOSEMNAT', tot)
+        self.assertIn('probabil autosemnat, nedovedit', tot)
+        self.assertIn('poate lipsi radacina', tot)
+        self.assertIn('Ipoteze de confirmat de un om', tot)
+        self.assertIn('INCERCARE de remediere (nu confirmare)', tot)
         self.assertIn(hashlib.sha256(lant[1]).hexdigest(), tot)
         # gazda care trece NU e reconectata fara verificare; doar cele permise sunt contactate
         self.assertEqual(sorted(apeluri), [('api-cardata.bmwgroup.com', False), ('api-cardata.bmwgroup.com', True),
                                            ('customer.bmwgroup.com', True)])
 
+    def test_certificat_expirat_fara_ipoteza_radacinii(self):
+        lant = [cert_fictiv(self.FRUNZA, {'CN': 'CA Public Fictiv'})]
+
+        def conectare(gazda, verifica):
+            if verifica:
+                return 'certificate has expired', 10, []
+            return None, None, lant
+        iesire = []
+        self.assertEqual(T.diagnostic(gazde=['api-cardata.bmwgroup.com'], conectare=conectare, proxy=lambda g: None,
+                                      afis=iesire.append), 1)
+        tot = '\n'.join(iesire)
+        self.assertIn('cod 10: certificat expirat', tot)
+        self.assertNotIn('magazinul Windows', tot)
+        self.assertNotIn('Edge', tot)
+
     def test_diagnostic_totul_ok(self):
         iesire = []
-        self.assertEqual(T.diagnostic(conectare=lambda g, v: (None, []), afis=iesire.append), 0)
-        self.assertIn('toate gazdele BMW trec', iesire[-1])
+        self.assertEqual(T.diagnostic(conectare=lambda g, v: (None, None, []), proxy=lambda g: None, afis=iesire.append), 0)
+        self.assertIn('pe acelasi traseu ca rularea zilnica', iesire[-1])
+
+    def test_proxy_face_rezultatul_insuficient(self):
+        """Jakarinos r1 P2: urllib foloseste proxy-ul, diagnosticul merge direct -> „OK” direct nu e OK pentru aplicatie."""
+        iesire = []
+        rc = T.diagnostic(conectare=lambda g, v: (None, None, []), proxy=lambda g: 'proxy.local:8080', afis=iesire.append)
+        self.assertEqual(rc, 1)
+        tot = '\n'.join(iesire)
+        self.assertIn('ar trece prin proxy proxy.local:8080', tot)
+        self.assertIn('INSUFICIENT', iesire[-1])
+
+    def test_proxy_pentru_fara_credentiale_si_bypass(self):
+        with mock.patch.object(urllib.request, 'getproxies', return_value={'https': 'http://user:parola-secreta@proxy.local:8080'}), \
+                mock.patch.object(urllib.request, 'proxy_bypass', return_value=False):
+            self.assertEqual(T.proxy_pentru('api-cardata.bmwgroup.com'), 'proxy.local:8080')
+        with mock.patch.object(urllib.request, 'getproxies', return_value={'https': 'proxy.local:3128'}), \
+                mock.patch.object(urllib.request, 'proxy_bypass', return_value=True):
+            self.assertIsNone(T.proxy_pentru('api-cardata.bmwgroup.com'))
+        with mock.patch.object(urllib.request, 'getproxies', return_value={'http': 'proxy.local:3128'}):
+            self.assertIsNone(T.proxy_pentru('api-cardata.bmwgroup.com'))
+        with mock.patch.object(urllib.request, 'getproxies', side_effect=OSError('registru')):
+            self.assertIn('necitibile', T.proxy_pentru('api-cardata.bmwgroup.com'))
 
     def test_conecteaza_nu_arunca_pe_server_care_nu_vorbeste_tls(self):
         import socket
@@ -971,8 +1042,9 @@ class TestTls(unittest.TestCase):
         fir.start()
         try:
             for verifica in (True, False):
-                eroare, lant = T.conecteaza('127.0.0.1', verifica, timeout=5, port=srv.getsockname()[1])
+                eroare, cod, lant = T.conecteaza('127.0.0.1', verifica, timeout=5, port=srv.getsockname()[1])
                 self.assertIsInstance(eroare, str)
+                self.assertIsNone(cod)
                 self.assertEqual(lant, [])
         finally:
             srv.close()
@@ -981,10 +1053,13 @@ class TestTls(unittest.TestCase):
     def test_cli_tls_nu_atinge_directorul_local(self):
         with tempfile.TemporaryDirectory() as d:
             out = io.StringIO()
-            with mock.patch.object(T, 'conecteaza', lambda g, v: (None, [])), contextlib.redirect_stdout(out):
+            with mock.patch.object(T, 'conecteaza', lambda g, v: (None, None, [])), \
+                    mock.patch.object(T, 'proxy_pentru', lambda g: None), \
+                    mock.patch.object(C.Stocare, '__init__', side_effect=AssertionError('tls nu deschide Stocare')), \
+                    contextlib.redirect_stdout(out):
                 rc = M.main(['--dir', d, 'tls'])
             self.assertEqual(rc, 0)
-            self.assertEqual(os.listdir(d), [])                 # fara jurnal, fara lock, fara tokenuri citite
+            self.assertEqual(os.listdir(d), [])                 # fara jurnal, fara lock; Stocare (tokenuri) nici deschisa
 
     def test_eroare_de_certificat_spune_gazda_si_diagnosticul(self):
         http = C.Http()
