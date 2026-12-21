@@ -1,0 +1,95 @@
+// ════════════════════════════════════════════════════════════════
+// ctcZipFacturi.js — TKT-2026-0421: „ZIP facturi” pe o lucrare din CTC → Arhivă comenzi.
+// Toate facturile proiectului (comenzi_furnizor_documente cu tip = 'factura') într-o singură arhivă,
+// ca utilizatorul să le organizeze singur pe diametre / repere pentru cartea tehnică.
+// Doar citire: aceleași rânduri și același bucket ('comenzi-furnizor') ca butonul „⬇” existent; nimic scris în BD.
+// JSZip se încarcă DINAMIC (CTC.jsx e importat static din App.jsx). Testat în ctcZipFacturi.test.js.
+// ════════════════════════════════════════════════════════════════
+import { supabase } from '../lib/supabase.js'
+import { slugFisier } from './ctcUtil.js'
+import { aziBucuresti } from './ctcResponsabiliUtil.js'
+
+export const BUCKET_FACTURI = 'comenzi-furnizor'
+export const FISIER_EROARE = '000_EROARE_fisiere_necitite.txt'
+export const MAX_NUME_IN_ZIP = 120   // caractere, cu sufixul _N și extensia (căile Windows au plafon de 260 cu tot cu dosar)
+
+// doar facturile, în ordinea primită
+export function facturileGrupului(docs) {
+  return (Array.isArray(docs) ? docs : []).filter(d => d && d.tip === 'factura')
+}
+
+// bucată sigură de nume: fără diacritice, doar [A-Za-z0-9._-], fără punct / _ / - la capete (Windows nu acceptă punct final)
+const CAPETE = /^[._-]+|[._-]+$/g
+function parte(text, max, implicit) {
+  const s = slugFisier(text, 400).replace(CAPETE, '')
+  // slugFisier întoarce „fisier” pentru text gol; vrem implicitul nostru dacă nu există nicio literă / cifră reală
+  if (!/[A-Za-z0-9]/.test(String(text ?? '').normalize('NFD'))) return implicit
+  return s.slice(0, max).replace(CAPETE, '') || implicit
+}
+
+// numele original: fisier_nume, altfel ultimul segment din fisier_path
+function numeOriginal(doc) {
+  const n = typeof doc?.fisier_nume === 'string' ? doc.fisier_nume.trim() : ''
+  if (n) return n
+  return String(doc?.fisier_path ?? '').split('/').filter(Boolean).pop() || ''
+}
+
+// '<furnizor>_<nr comanda>_<nume fișier>.<ext>', sigur pe Windows și UNIC în arhivă (comparat fără majuscule, ca pe Windows).
+// `folosite` = Set cu numele deja puse (lowercase); funcția îl completează. Coliziune → _2, _3 … înaintea extensiei.
+export function numeFacturaInZip(doc, folosite) {
+  const orig = numeOriginal(doc)
+  const m = /\.([A-Za-z0-9]{1,8})$/.exec(orig)
+  const ext = m ? '.' + m[1] : ''
+  const fara = m ? orig.slice(0, -m[0].length) : orig
+  const furnizor = doc?._furnizor && doc._furnizor !== '—' ? doc._furnizor : ''
+  const baza = [parte(furnizor, 40, 'Furnizor_necunoscut'), parte(doc?._cmd, 30, 'Comanda'), parte(fara, 80, 'factura')].join('_')
+  for (let n = 1; ; n++) {
+    const sufix = n === 1 ? '' : `_${n}`
+    const b = baza.slice(0, MAX_NUME_IN_ZIP - sufix.length - ext.length).replace(CAPETE, '')
+    const nume = `${b}${sufix}${ext}`
+    const cheie = nume.toLowerCase()
+    if (!folosite.has(cheie)) { folosite.add(cheie); return nume }
+  }
+}
+
+// 'Facturi_<proiect>_<AAAA-LL-ZZ>.zip' — ziua în Europe/Bucharest (L17), din helperul existent
+export function numeArhiva(proiect, azi = aziBucuresti()) {
+  const zi = /^\d{4}-\d{2}-\d{2}$/.test(String(azi)) ? azi : aziBucuresti()
+  return `Facturi_${parte(proiect, 60, 'Fara_proiect')}_${zi}.zip`
+}
+
+// Descarcă SECVENȚIAL facturile (un fișier în memorie odată, pe lângă ZIP); ce nu se poate citi intră în FISIER_EROARE,
+// nu oprește arhiva. `esteActiv()` = garda ecranului (L24): fals → se oprește între fișiere, fără ZIP.
+// Rezultat: { blob, nume, total, adaugate, esuate[] } sau { blob: null, eroare } / { blob: null, anulat: true }.
+export async function construiesteZipFacturi({ docs, proiect, onProgres, esteActiv = () => true, client = supabase, azi } = {}) {
+  const facturi = facturileGrupului(docs)
+  const total = facturi.length
+  if (!total) return { blob: null, total: 0, adaugate: 0, esuate: [], eroare: 'Lucrarea nu are nicio factură încărcată.' }
+  const { default: JSZip } = await import('jszip')
+  const zip = new JSZip()
+  const folosite = new Set([FISIER_EROARE.toLowerCase()])
+  const esuate = []
+  let adaugate = 0
+  for (let i = 0; i < total; i++) {
+    if (!esteActiv()) return { blob: null, anulat: true, total, adaugate, esuate }
+    const d = facturi[i]
+    const eticheta = `${numeOriginal(d) || '(fără nume)'} — comanda ${d._cmd ?? '?'}, furnizor ${d._furnizor ?? '?'}`
+    onProgres?.(i + 1, total)
+    try {
+      if (typeof d.fisier_path !== 'string' || !d.fisier_path.trim()) { esuate.push(`${eticheta}: fără cale de fișier`); continue }
+      const { data, error } = await client.storage.from(BUCKET_FACTURI).download(d.fisier_path)
+      if (error) { esuate.push(`${eticheta}: ${error.message || 'eroare la descărcare'}`); continue }   // L18: eroarea înaintea lui „gol”
+      if (!data) { esuate.push(`${eticheta}: fără date`); continue }
+      const continut = typeof data.arrayBuffer === 'function' ? await data.arrayBuffer() : data
+      zip.file(numeFacturaInZip(d, folosite), continut)
+      adaugate++
+    } catch (e) {
+      esuate.push(`${eticheta}: ${e?.message || 'eroare de rețea'}`)
+    }
+  }
+  if (!esteActiv()) return { blob: null, anulat: true, total, adaugate, esuate }
+  if (!adaugate) return { blob: null, total, adaugate, esuate, eroare: `Nicio factură nu s-a putut descărca (${esuate.length} din ${total}).` }
+  if (esuate.length) zip.file(FISIER_EROARE, 'Aceste facturi nu au putut fi descărcate:\r\n' + esuate.join('\r\n') + '\r\n')
+  const blob = await zip.generateAsync({ type: 'blob', compression: 'STORE' })   // PDF-urile / pozele sunt deja comprimate
+  return { blob, nume: numeArhiva(proiect, azi), total, adaugate, esuate }
+}
