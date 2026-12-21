@@ -25,7 +25,9 @@ import { numarRc } from './ofertareCitireToateRc.js'
 // precedența din ofertare_rc_doc_stare (20261104a): ignorat → citit; OCR local neverificat → text_neverificat; partial → partial;
 // procesat cu citire_noi → citit; procesat → perechi_necitite; altfel necitit. in_alerta = necitit / perechi_necitite / text_neverificat.
 const stareSql = (d) => d.status_procesare === 'ignorat' ? 'citit' : d.ocr_neverificat ? 'text_neverificat' : d.status_procesare === 'partial' ? 'partial'
-  : d.status_procesare === 'procesat' && d.citit_la ? 'citit' : d.status_procesare === 'procesat' ? 'perechi_necitite' : 'necitit'
+  : d.status_procesare === 'procesat' && d.citire_noi != null ? 'citit' : d.status_procesare === 'procesat' ? 'perechi_necitite' : 'necitit'
+// rândurile fixturii țin `citire_noi` (= analiza.citire_noi) și `citit_la` (= ce întoarce aliasul citit_la:analiza->citire_noi->>citit_la)
+const scrieCitirea = (d, la) => Object.assign(d, { citire_noi: la == null ? {} : { citit_la: la }, citit_la: la ?? null })
 const rcStari = (s, lic) => (s.tabele.ofertare_documente_atribuire || []).filter(d => d.licitatie_id === lic && d.tip === 'raspuns_clarificare')
   .map(d => ({ id: d.id, nume_original: d.nume_original, created_at: d.created_at, stare: stareSql(d), in_alerta: ['necitit', 'perechi_necitite', 'text_neverificat'].includes(stareSql(d)) }))
 
@@ -74,7 +76,7 @@ function clientFals(s) {
         // implicit: citirea pe felii se termină într-o rundă (→ procesat); rezumatul reușește și scrie citirea
         const rand = (s.tabele.ofertare_documente_atribuire || []).find(x => x.id === id)
         if (rand && fn === 'ofertare-ingest-doc') rand.status_procesare = 'procesat'
-        if (rand && fn === 'ofertare-document-nou-citeste') { rand.status_procesare = rand.status_procesare === 'partial' ? 'partial' : 'procesat'; rand.citit_la = '2026-12-21T10:00:00Z' }
+        if (rand && fn === 'ofertare-document-nou-citeste') { rand.status_procesare = rand.status_procesare === 'partial' ? 'partial' : 'procesat'; scrieCitirea(rand, '2026-12-21T10:00:00Z') }
         return { data: { ok: true, continua: false }, error: null }
       }
       return s.amana[`${fn}:${id}`] ? s.amana[`${fn}:${id}`]().then(fa) : Promise.resolve(fa())
@@ -94,12 +96,12 @@ const dom = JSDOM ? describe : describe.skip
 const LIC = { id: 121, nr_anunt: 'CN-TEST', responsabil_id: 'resp', responsabil_setat_de: 'owner', termen_depunere: '2027-01-30' }
 const OWNER = { id: 'owner', is_owner: true }
 const DOC = (id, status_procesare, zi, o = {}) => ({ id, licitatie_id: LIC.id, nume_original: `Raspuns ${id}.pdf`, tip: 'raspuns_clarificare', fisier_path: `ofertare/121/${id}.pdf`,
-  size_bytes: 200_000, status_procesare, pagini: 2, pagini_procesate: 0, created_at: `2026-12-${zi}T08:00:00Z`, citit_la: null, aparut_ulterior: true, analiza: null, eroare: null, ...o })
+  size_bytes: 200_000, status_procesare, pagini: 2, pagini_procesate: 0, created_at: `2026-12-${zi}T08:00:00Z`, citit_la: null, citire_noi: null, aparut_ulterior: true, analiza: null, eroare: null, ...o })
 // Drobeta: 4 răspunsuri în bandă (12 procesat fără rezumat, 11 / 14 neprocesate, 13 cu eroare) + unul citit complet (15)
 const scena = () => {
   st.tabele = {
     ofertare_documente_atribuire: [DOC(11, 'neprocesat', '15'), DOC(12, 'procesat', '10'), DOC(13, 'eroare', '18'), DOC(14, 'neprocesat', '12'),
-      DOC(15, 'procesat', '01', { citit_la: '2026-12-02T08:00:00Z' })],
+      scrieCitirea(DOC(15, 'procesat', '01'), '2026-12-02T08:00:00Z')],
     v_ofertare_loturi_triere: [{ licitatie_id: LIC.id, stare_loturi: 'fara_loturi' }],
   }
   st.rpcExtra.fn_ofertare_eligibilitate = () => (st.tabele.ofertare_documente_atribuire || []).map(d => ({ document_id: d.id, eligibil: !d.lot_blocat, motiv: d.lot_blocat ? 'in_afara_loturilor' : 'ok' }))
@@ -201,7 +203,7 @@ dom('Citește toate răspunsurile autorității — controlerul', () => {
     st.raspuns['ofertare-document-nou-citeste:11'] = { data: { error: 'Documentul s-a schimbat', cod: 'sursa_schimbata' }, error: null }
     const { d, apasa, buton, panou, gata } = await monteaza()
     await apasa(d.querySelector('[data-citeste-toate]'))
-    Object.assign(doc(14), { status_procesare: 'procesat', citit_la: '2026-12-21T09:00:00Z' })   // citit din alt ecran după confirmare
+    scrieCitirea(Object.assign(doc(14), { status_procesare: 'procesat' }), '2026-12-21T09:00:00Z')   // citit din alt ecran după confirmare
     await apasa(buton('Pornește citirea'))
     expect(invocari()).toEqual(['rezumat:12', 'felii:11', 'rezumat:11', 'felii:13', 'rezumat:13'])
     const rez = d.querySelector('[data-rezumat]').textContent
@@ -209,6 +211,18 @@ dom('Citește toate răspunsurile autorității — controlerul', () => {
     expect(panou()).toContain('Raspuns 11.pdf — Documentul s-a schimbat')
     expect(panou()).toContain('Raspuns 14.pdf — citit între timp')
     expect(gata()).toBe('1')
+  })
+  it('procesat cu analiza.citire_noi = {} (fără citit_la) e „citit” în SQL: nu intră în plan; citit așa după confirmare → sărit, fără apel (review r2 P3)', async () => {
+    scena()
+    scrieCitirea(doc(13), null); doc(13).status_procesare = 'procesat'
+    const { d, apasa, buton, panou } = await monteaza()
+    await apasa(d.querySelector('[data-citeste-toate]'))
+    expect(panou()).not.toContain('Raspuns 13.pdf')
+    expect(buton('Pornește citirea (3)')).toBeTruthy()
+    scrieCitirea(Object.assign(doc(11), { status_procesare: 'procesat' }), null)   // citit din alt ecran, rezumat fără citit_la
+    await apasa(buton('Pornește citirea'))
+    expect(invocari()).toEqual(['rezumat:12', 'felii:14', 'rezumat:14'])
+    expect(panou()).toContain('Raspuns 11.pdf — citit între timp')
   })
   it('textul devenit OCR local neverificat DUPĂ confirmare → sărit la recitirea stării canonice, fără apel (review r1 P2-3)', async () => {
     scena()

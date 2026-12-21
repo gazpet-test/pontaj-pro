@@ -113,7 +113,8 @@ export async function incarcaEligibilitate(licitatieId) {
     return { incarcat:true, lipsa:false, eroare:null, stare:rV.data?.stare_loturi || null, triere:rV.data || null,
       harta:new Map((rE.data || []).map(r => [Number(r.document_id), { eligibil:r.eligibil === true, motiv:String(r.motiv) }])) }
   } catch (e) {
-    return { incarcat:true, lipsa:false, eroare:e?.message || String(e), stare:null, triere:null, harta:new Map() }
+    // exceptie: true = nu știm nimic nou despre migrare (hook-ul păstrează `lipsa` anterior, ca înainte de extragere)
+    return { incarcat:true, lipsa:false, exceptie:true, eroare:e?.message || String(e), stare:null, triere:null, harta:new Map() }
   }
 }
 // motivul blocării unui document (sau null) dintr-o stare de eligibilitate — aceeași regulă pentru hook și pentru citirea în lot
@@ -138,7 +139,8 @@ export function useEligibilitateLoturi(licitatieId) {
     if (!licitatieId) return
     let viu = true
     // la eroare / migrare lipsă se păstrează restul stării anterioare (ca înainte de extragerea funcției)
-    incarcaEligibilitate(licitatieId).then(s2 => { if (viu) setSt(s => (s2.eroare || s2.lipsa ? { ...s, incarcat:true, lipsa:s2.lipsa, eroare:s2.eroare } : s2)) })
+    incarcaEligibilitate(licitatieId).then(s2 => { if (viu) setSt(s => (s2.exceptie ? { ...s, incarcat:true, eroare:s2.eroare }
+      : s2.eroare || s2.lipsa ? { ...s, incarcat:true, lipsa:s2.lipsa, eroare:s2.eroare } : s2)) })
     return () => { viu = false }
   }, [licitatieId, tick])
   const activ = st.incarcat && !st.lipsa && !st.eroare
