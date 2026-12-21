@@ -89,6 +89,18 @@ function numeOriginal(doc) {
   return String(doc?.fisier_path ?? '').split('/').filter(Boolean).pop() || ''
 }
 
+// Windows refuză numele de dispozitiv (CON, PRN, AUX, NUL, COM0–9, LPT0–9) ca nume de fișier, și cu orice extensie după ele:
+// „CON.SRL_C-1_F.pdf” e tot „CON” (contează partea dinaintea primului punct). Le facem neutre inserând „_” imediat după partea
+// rezervată („CON_.SRL_C-1_F.pdf”, „CON_.pdf”): extensia rămâne, numele crește cu 1 caracter.
+const REZERVAT_WINDOWS = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i
+export function faraNumeRezervat(nume) {
+  const s = String(nume ?? '')
+  const p = s.indexOf('.')
+  const stem = p < 0 ? s : s.slice(0, p)
+  if (!REZERVAT_WINDOWS.test(stem.replace(/ +$/, ''))) return s
+  return p < 0 ? `${s}_` : `${stem}_${s.slice(p)}`
+}
+
 // '<furnizor>_<nr comanda>_<nume fișier>.<ext>', sigur pe Windows și UNIC în arhivă (comparat fără majuscule, ca pe Windows).
 // `folosite` = Set cu numele deja puse (lowercase); funcția îl completează. Coliziune → _2, _3 … înaintea extensiei.
 export function numeFacturaInZip(doc, folosite) {
@@ -100,8 +112,11 @@ export function numeFacturaInZip(doc, folosite) {
   const baza = [parte(furnizor, 40, 'Furnizor_necunoscut'), parte(doc?._cmd, 30, 'Comanda'), parte(fara, 80, 'factura')].join('_')
   for (let n = 1; ; n++) {
     const sufix = n === 1 ? '' : `_${n}`
-    const b = baza.slice(0, MAX_NUME_IN_ZIP - sufix.length - ext.length).replace(CAPETE, '')
-    const nume = `${b}${sufix}${ext}`
+    const lim = MAX_NUME_IN_ZIP - sufix.length - ext.length
+    const compune = (l) => `${baza.slice(0, l).replace(CAPETE, '')}${sufix}${ext}`
+    let nume = compune(lim)
+    // nume rezervat Windows (ex. furnizor „CON.SRL”) → „_” după partea rezervată; baza se scurtează cu 1 ca plafonul să rămână 120
+    if (faraNumeRezervat(nume) !== nume) nume = faraNumeRezervat(compune(lim - 1))
     const cheie = nume.toLowerCase()
     if (!folosite.has(cheie)) { folosite.add(cheie); return nume }
   }
@@ -136,6 +151,9 @@ export async function construiesteZipFacturi({ docs, proiect, onProgres, esteAct
       if (error) { esuate.push(`${eticheta}: ${error.message || 'eroare la descărcare'}`); continue }   // L18: eroarea înaintea lui „gol”
       if (!data) { esuate.push(`${eticheta}: fără date`); continue }
       const continut = typeof data.arrayBuffer === 'function' ? await data.arrayBuffer() : data
+      // un fișier gol (0 octeți, fără eroare) nu e o factură reușită: intră la „eșuate” (L18: gol ≠ reușit)
+      const marime = typeof continut?.byteLength === 'number' ? continut.byteLength : typeof continut?.size === 'number' ? continut.size : typeof continut?.length === 'number' ? continut.length : null
+      if (!marime) { esuate.push(`${eticheta}: fișier gol (0 octeți)`); continue }
       zip.file(numeFacturaInZip(d, folosite), continut)
       adaugate++
     } catch (e) {
