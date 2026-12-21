@@ -4,7 +4,7 @@
 # verifica_sintaxa.ps1 compara valorile intre fisiere (acelasi nume = aceeasi valoare). Fisier ASCII.
 $Commit = '1d38b18bef82c4860e7b098105ca85b932ea549f'          # head-ul aprobat al PR #1467
 $TarLivrare = Join-Path $PSScriptRoot 'livrare\run_paw_v467_1d38b18b.tar'
-$TarHash = '200B9ABDA038151B998E96581E9857D63C7DF7E67FC6081C22A3F48B3F36DD7B'   # git archive 1d38b18b -- docs/paw/run_paw_v464
+$TarHashV467 = '200B9ABDA038151B998E96581E9857D63C7DF7E67FC6081C22A3F48B3F36DD7B'   # git archive 1d38b18b -- docs/paw/run_paw_v464
 $Livrare = 'C:\Users\Public\livrare\run_paw_v467'
 $Source = 'C:\Users\Public\livrare\run_paw_v467\docs\paw\run_paw_v464'
 $PawRoot = 'C:\ProgramData\Gazpet\Paw'
@@ -20,6 +20,7 @@ $CgptHashNou = 'F2356E7C491C5D0C239AFAAAA481AB1EBD49C1957F000B22B20BDE6F7E0C51D2
 $DiagHash = 'C3E940C638C16E01EEE62EB91C11D93B4D67609C2DA12E7800EA127B626D0CF9'
 $GemHashVechi = 'AC8773B830D30A43181DD8CC5D9BC100E6EEF0B627E207ED09876149ABCA092F'    # v4.6.6, instalat acum
 $CgptHashVechi = 'F451BBFD03191406236028350EB4BB6C299EDB4128D718CE1C7CA73B68AC3FBF'   # cgpt_pw.py din bin (20.12.2026)
+$ManifestHashVechi = 'F8C4EFCE761B49DFFA4F529AC6E001F77AD64DF8CF4322A1041BB6F0152F3E3E'  # SHA256.json din bin acum (v4.6.6), citit 21.12.2026
 $CdxSecHash = 'C2319A28641FCCF863FEF5DBA58245248636394D2E38EA9077AA80ABEE6EE8DA'     # cdx_security.ps1 (neschimbat, in manifest)
 # Hash-urile celorlalte fisiere din pachet (verificate la pasul 1, dupa dezarhivare)
 $TesteGemHash = '6241C21D3DF6122009AF014336F189EDF72054E9D9A702CE3CECB04F018655A8'

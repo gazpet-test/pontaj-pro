@@ -17,6 +17,11 @@ try {
       try { Unregister-ScheduledTask -TaskPath '\' -TaskName $n -Confirm:$false; J "  sarcina '$n' scoasa" } catch { $erori.Add("scoaterea '$n': $($_.Exception.Message)") }
     } else { J "  sarcina '$n' nu exista" }
   }
+  # r2 (Jakarinos r1 P1): lansatorii vechi se reactiveaza DOAR daca s-a confirmat ca sarcina noua de pornire a disparut
+  # (altfel doi lansatori automati pe aceleasi profiluri Edge); neconfirmat = STOP cu revenire incompleta
+  $ramase = @()
+  try { $ramase = @(@($SarcinaBlocare, $SarcinaPornire) | Where-Object { Get-SarcinaRadacina $_ }) } catch { throw "REVENIRE INCOMPLETA: nu pot verifica sarcinile noi ($($_.Exception.Message)) - lansatorii vechi raman opriti" }
+  if ($ramase.Count) { throw ("REVENIRE INCOMPLETA: sarcini noi inca prezente ({0}) - lansatorii vechi raman opriti; {1}" -f ($ramase -join ', '), ($erori -join '; ')) }
   foreach ($n in $SarciniVechi) {
     $t = Get-SarcinaRadacina $n
     if (-not $t) { J "  lansator vechi '$n' nu exista"; continue }

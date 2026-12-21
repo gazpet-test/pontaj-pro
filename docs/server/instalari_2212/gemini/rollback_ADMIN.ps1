@@ -107,7 +107,7 @@ try {
   $nou = (Split-Path -Leaf $Audit) + '-anulat-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
   Rename-Item -LiteralPath $Audit -NewName $nou
   J "operator-v467 redenumit in $nou"
-  J 'URMEAZA (ne-elevat): rollback_marker.ps1 (pune la loc markerul v4.6.6); apoi pas4_cdx.ps1 ca verificare'
+  J 'URMEAZA (ne-elevat): rollback_marker.ps1 (pune la loc markerul v4.6.6); apoi pas4_cdx.ps1 -DupaRollback ca verificare'
   $ok = $true
 } catch { J ('EROARE: ' + $_.Exception.Message) } finally { Stop-JurnalAdmin $NUME }
 if ($ok) { Write-Host "GATA_OK $NUME" -ForegroundColor Green } else { Write-Host "GATA_EROARE $NUME (vezi jurnalul de mai sus)" -ForegroundColor Red }

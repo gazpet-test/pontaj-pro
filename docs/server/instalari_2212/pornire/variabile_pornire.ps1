@@ -2,7 +2,7 @@
 # ne-elevati; scripturile *_ADMIN.ps1 au aceleasi valori scrise in ele (verifica_sintaxa.ps1 le compara). Fisier ASCII.
 $Commit1466 = 'b901f078058b3bb4efb452705938c078da16061b'
 $TarLivrare = Join-Path $PSScriptRoot 'livrare\pornire_1466_b901f078.tar'
-$TarHash = '7878DAA985D79862E6041CD164D7A3F6FC1B2CF994BC3F8CAEF46AA6D0749976'      # git archive b901f078 -- scripts/server/pornire
+$TarHash1466 = '7878DAA985D79862E6041CD164D7A3F6FC1B2CF994BC3F8CAEF46AA6D0749976'      # git archive b901f078 -- scripts/server/pornire
 $Livrare = 'C:\Users\Public\livrare\pornire_1466'
 $SursaPornire = 'C:\Users\Public\livrare\pornire_1466\scripts\server\pornire'
 $DosarInstalat = 'C:\ProgramData\Gazpet\Pornire'

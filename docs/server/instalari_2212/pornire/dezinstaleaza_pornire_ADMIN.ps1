@@ -77,9 +77,13 @@ $ok = $false
 try {
   Start-JurnalAdmin
   J "START $NUME"
+  # r2 (Jakarinos r1 P1): enumerare cu -ErrorAction Stop; o eroare de citire blocheaza redenumirea (nu inseamna "sarcina lipseste")
+  $toate = @(Get-ScheduledTask -TaskPath '\' -ErrorAction Stop)
+  if ($toate.Count -eq 0) { throw 'Task Scheduler a intors zero sarcini in radacina - neverificabil, nu redenumesc' }
   foreach ($n in $SarcinaBlocare, $SarcinaPornire) {
-    if (@(Get-ScheduledTask -TaskPath '\' -TaskName $n -ErrorAction SilentlyContinue).Count) { throw "sarcina '$n' exista inca: intai dezinstaleaza_sarcina_logare.ps1 (ne-elevat)" }
+    if (@($toate | Where-Object { $_.TaskName -eq $n }).Count) { throw "sarcina '$n' exista inca: intai dezinstaleaza_sarcina_logare.ps1 (ne-elevat)" }
   }
+  J '  sarcinile noi nu mai exista (enumerare completa)'
   if (-not (Test-Path -LiteralPath $DosarInstalat)) { J "$DosarInstalat nu exista - nimic de facut" }
   else {
     Assert-AclAdmin $DosarInstalat

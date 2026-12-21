@@ -5,11 +5,13 @@
 #   4. blocheaza_ecran.ps1 -DoarVerifica -> starea sesiunii (nu blocheaza);
 #   5. comparatia sarcinilor din config cu inventarul (lipsa / dezactivate / ale Gazpet neacoperite) + starea lansatorilor vechi.
 # Toate scripturile ruleaza din livrare (verificate prin hash la pasul 1), NE-elevat. Nimic pornit, oprit sau scris in afara jurnalului.
-# Iesire: 0 + "OK pas2_inventar_verificare" (configuratia valida si sondele au rulat; starea gasita e in jurnal) / 1 + "EROARE ...".
+# Iesire: 0 + "OK pas2_inventar_verificare" = toate sondele au rulat (cod + structura validate) SI componentele obligatorii sunt OK;
+# 1 + "EROARE ..." = o sonda a esuat / iesire neasteptata, SAU o componenta obligatorie e LIPSA / NECUNOSCUT (lista in motiv).
 param()
 $ErrorActionPreference = 'Stop'
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'comun\comun_N.ps1')
 . (Join-Path $PSScriptRoot 'variabile_pornire.ps1')
+. (Join-Path $PSScriptRoot 'functii_pornire_N.ps1')
 Start-Jurnal $PSScriptRoot 'pas2_inventar_verificare'
 $PS = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 function Invoke-Ps([string]$Script, [string[]]$Argumente, [string]$Eticheta, [int]$TimeoutS = 600) {
@@ -20,26 +22,35 @@ try {
   foreach ($n in $Verif.Keys) { if ((Get-Sha (Join-Path $SursaPornire $n)) -ne $Verif[$n]) { throw "$n din livrare nu e cel revizuit (ruleaza pas1_livrare.ps1)" } }
   if ((Get-Sha $ConfigReal) -ne $ConfigHash) { throw 'componente.json nu e cel revizuit' }
   # 1. inventarul
+  # r2 (Jakarinos r1 P1): fiecare sonda e validata pe COD + STRUCTURA; o sonda esuata = EROARE a pasului (nu "OK" cu tabel gol).
   $inv = Join-Path $script:DirJurnal ("inventar_{0}.json" -f $script:Id)
   $r = Invoke-Ps 'inventar.ps1' @('-Iesire', $inv) 'inventar' 900
   J "inventar.ps1: cod $($r.cod) -> $inv"
+  if ($r.cod -ne 0) { J-Linii $r.err '  ! '; throw "inventar.ps1 a iesit cu codul $($r.cod)" }
   if (-not (Test-Path -LiteralPath $inv)) { throw 'inventar.ps1 nu a scris fisierul' }
   $I = Get-Content -LiteralPath $inv -Raw -Encoding UTF8 | ConvertFrom-Json
-  # 2. verificarea cu configuratia reala
+  foreach ($k in 'generat_la', 'procese', 'sarcini', 'pornire_windows') { if (-not ($I.PSObject.Properties.Name -contains $k)) { throw "inventarul nu are cheia '$k'" } }
+  if (@($I.sarcini).Count -lt 5 -or @($I.procese).Count -lt 10) { throw "inventar incomplet: $(@($I.sarcini).Count) sarcini, $(@($I.procese).Count) procese" }
+  # 2. verificarea cu configuratia reala (tabel pentru om + JSON validat pe structura)
   $r = Invoke-Ps 'verifica_pornire.ps1' @('-Config', $ConfigReal) 'verifica'
   J "verifica_pornire.ps1: cod $($r.cod) (0 = OK, 1 = LIPSA, 2 = NECUNOSCUT / eroare)"
   J-Linii $r.out
-  if (@($r.out | Where-Object { $_ -match '^VERIFICARE_EROARE' }).Count) { throw 'verifica_pornire: configuratia sau scriptul au dat eroare (vezi mai sus) - STOP, la Rocky' }
+  if (@($r.out | Where-Object { $_ -match '^VERIFICARE_EROARE' }).Count -or @(0, 1, 2) -notcontains $r.cod) { throw 'verifica_pornire: configuratia sau scriptul au dat eroare (vezi mai sus) - STOP, la Rocky' }
   $rj = Invoke-Ps 'verifica_pornire.ps1' @('-Config', $ConfigReal, '-Json') 'verifica_json'
   @($rj.out) | Set-Content -LiteralPath (Join-Path $script:DirJurnal ("verifica_{0}.json" -f $script:Id)) -Encoding UTF8
-  # 3. simularea
+  $V = Test-JsonVerifica $rj.out $rj.cod (@((Get-Content -LiteralPath $ConfigReal -Raw | ConvertFrom-Json).componente).Count)
+  # 3. simularea: cod 0 / 1 si linia finala "GATA porneste_tot: <stare>"
   $r = Invoke-Ps 'porneste_tot.ps1' @('-Config', $ConfigReal, '-Simulare') 'simulare' 300
   J "porneste_tot.ps1 -Simulare: cod $($r.cod)"
   J-Linii $r.out
-  if (@($r.out | Where-Object { $_ -match 'EROARE porneste_tot' }).Count) { throw 'simularea a dat eroare - STOP, la Rocky' }
-  # 4. starea sesiunii
+  $gata = @($r.out | Where-Object { $_ -match 'GATA porneste_tot: (OK|LIPSA|NECUNOSCUT)$' })
+  if (@($r.out | Where-Object { $_ -match 'EROARE porneste_tot|alta instanta porneste_tot' }).Count -or $gata.Count -ne 1 -or @(0, 1, 2) -notcontains $r.cod) { throw 'simularea a dat eroare sau nu s-a terminat (fara linia GATA) - STOP, la Rocky' }
+  $arPorni = @($r.out | Where-Object { $_ -match 'AR PORNI' })
+  # 4. starea sesiunii: exact o linie BLOCAT / DEBLOCAT / NECUNOSCUT
   $r = Invoke-Ps 'blocheaza_ecran.ps1' @('-DoarVerifica') 'blocare' 60
-  J ("blocheaza_ecran.ps1 -DoarVerifica: {0} (cod {1})" -f ((@($r.out) -join ' ').Trim()), $r.cod)
+  $bl = (@($r.out) -join ' ').Trim()
+  J ("blocheaza_ecran.ps1 -DoarVerifica: {0} (cod {1})" -f $bl, $r.cod)
+  if ($bl -notmatch '^(BLOCAT|DEBLOCAT|NECUNOSCUT)$' -or @(0, 1) -notcontains $r.cod) { throw "blocheaza_ecran -DoarVerifica: iesire neasteptata '$bl' (cod $($r.cod))" }
   # 5. sarcinile: config vs inventar
   $cfg = Get-Content -LiteralPath $ConfigReal -Raw | ConvertFrom-Json
   $dinConfig = New-Object System.Collections.Generic.List[string]
@@ -62,6 +73,9 @@ try {
   foreach ($n in $neac) { J ("  {0,-45} {1}" -f $n, $inv2[$n].stare) }
   foreach ($f in $ScurtaturiVechi) { J ("Scurtatura veche: {0} - {1}" -f $f, $(if (Test-Path -LiteralPath $f) { 'exista (se redenumeste la instalare)' } else { 'nu exista' })) }
   J ("Windows: autologon {0}, repornire in asteptare {1}" -f $I.pornire_windows.autologon, $I.pornire_windows.repornire_in_asteptare)
+  # rezultatul: sondele au rulat; starea componentelor obligatorii decide separat
+  J ("STARE COMPONENTE: {0} | simularea ar porni acum: {1}" -f $V.stare, $arPorni.Count)
+  if ($V.stare -ne 'OK') { throw ("componente obligatorii {0}: {1} - de lamurit inainte de instalare" -f $V.stare, ($V.rele -join ', ')) }
   Stop-Jurnal $true
   exit 0
 } catch {

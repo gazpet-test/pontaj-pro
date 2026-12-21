@@ -1,7 +1,7 @@
 # proba_dupa_repornire.ps1 - Pornire automata, proba DUPA repornirea de proba (NE-elevat, doar citire). Pe fiecare punct: OK / LIPSA / NECUNOSCUT.
 #   repornire   Windows a pornit DUPA fotografia din proba_inainte.ps1
-#   logare      contul s-a logat la cateva minute dupa pornire (explorer.exe din sesiunea noastra); "automata" o confirma Razvan
-#               (nu a tastat parola la ecranul de logare)
+#   logare      contul s-a logat la cel mult 5 minute dupa pornire (explorer.exe din sesiunea noastra) SI Razvan confirma ca nu a
+#               tastat parola la ecranul de logare (-LogareAutomataConfirmata DA); fara confirmare = NECUNOSCUT
 #   blocare     sarcina "Blocare ecran la logare (Gazpet)" a rulat dupa pornire cu codul 0 (= blocare CONFIRMATA prin WTS)
 #   pornire     sarcina "Pornire server (Gazpet)" a rulat dupa pornire; codul ei (0 = tot OK, 1 = ceva lipsa, 2 = necunoscut) +
 #               ultimele linii din porneste_tot.log
@@ -9,7 +9,7 @@
 #   vechi       lansatorii vechi au ramas dezactivati
 # Iesire: 0 + "OK proba_dupa_repornire" (totul OK) / 1 + "EROARE proba_dupa_repornire LIPSA: ..." / 2 + "... NECUNOSCUT: ...".
 # -AsteaptaMin N: daca "Pornire server" inca ruleaza, asteapta cel mult N minute (implicit 0 = raporteaza imediat).
-param([int]$AsteaptaMin = 0)
+param([int]$AsteaptaMin = 0, [ValidateSet('', 'DA')][string]$LogareAutomataConfirmata = '')
 $ErrorActionPreference = 'Stop'
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'comun\comun_N.ps1')
 . (Join-Path $PSScriptRoot 'variabile_pornire.ps1')
@@ -33,9 +33,11 @@ try {
   $ex = @(Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $ses } | Sort-Object StartTime | Select-Object -First 1)
   if (-not $ex.Count -or -not $ex[0].StartTime) { Set-Punct 'logare' 'NECUNOSCUT' 'nu gasesc explorer.exe in sesiune' }
   else {
+    # r2 (Jakarinos r1 P1): ora singura nu deosebeste logarea automata de una manuala rapida -> OK DOAR cu confirmarea explicita a lui Razvan
     $dm = ($ex[0].StartTime - $boot).TotalMinutes
-    $st = if ($dm -ge 0 -and $dm -le 5) { 'OK' } else { 'NECUNOSCUT' }
-    Set-Punct 'logare' $st ("sesiunea a pornit la {0:N1} min dupa Windows (confirma Razvan: nu a tastat parola la ecranul de logare)" -f $dm)
+    if ($dm -lt 0 -or $dm -gt 5) { Set-Punct 'logare' 'NECUNOSCUT' ("sesiunea a pornit la {0:N1} min dupa Windows (peste 5 min: logare manuala sau autologon esuat?)" -f $dm) }
+    elseif ($LogareAutomataConfirmata -ne 'DA') { Set-Punct 'logare' 'NECUNOSCUT' ("sesiunea a pornit la {0:N1} min dupa Windows; lipseste confirmarea lui Razvan (-LogareAutomataConfirmata DA = nu a tastat parola la ecranul de logare)" -f $dm) }
+    else { Set-Punct 'logare' 'OK' ("sesiunea a pornit la {0:N1} min dupa Windows; Razvan confirma: fara parola la ecranul de logare" -f $dm) }
   }
   # blocare
   $bl = Get-RulareSarcina $SarcinaBlocare
@@ -69,10 +71,12 @@ try {
   # componente
   $v = Invoke-Proces $PS @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $DosarInstalat 'verifica_pornire.ps1')) 'verifica' 300
   J-Linii $v.out '            '
-  $vs = switch ($v.cod) { 0 { 'OK' } 1 { 'LIPSA' } default { 'NECUNOSCUT' } }
-  Set-Punct 'componente' $vs "verifica_pornire cod $($v.cod)"
   $vj = Invoke-Proces $PS @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $DosarInstalat 'verifica_pornire.ps1'), '-Json') 'verifica_json' 300
   @($vj.out) | Set-Content -LiteralPath (Join-Path $script:DirJurnal ("proba_dupa_verifica_{0}.json" -f $script:Id)) -Encoding UTF8
+  try {
+    $V = Test-JsonVerifica $vj.out $vj.cod (@($cfg.componente).Count)
+    Set-Punct 'componente' $V.stare $(if ($V.rele.Count) { 'obligatorii: ' + ($V.rele -join ', ') } else { 'toate obligatoriile OK' })
+  } catch { Set-Punct 'componente' 'NECUNOSCUT' ('verificarea nu s-a putut citi: ' + $_.Exception.Message) }
   # vechi
   $act = @($SarciniVechi | Where-Object { $t = Get-SarcinaRadacina $_; $t -and [string]$t.State -ne 'Disabled' })
   if ($act.Count) { Set-Punct 'vechi' 'LIPSA' ('lansatori vechi activi: ' + ($act -join ', ')) } else { Set-Punct 'vechi' 'OK' 'lansatorii vechi au ramas dezactivati' }

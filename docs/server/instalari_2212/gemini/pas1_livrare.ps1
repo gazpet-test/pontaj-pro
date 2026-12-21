@@ -32,8 +32,8 @@ $Asteptat = [ordered]@{
 try {
   if (-not (Test-Path -LiteralPath $TarLivrare -PathType Leaf)) { throw "lipseste arhiva $TarLivrare" }
   $h = Get-Sha $TarLivrare
-  if ($h -ne $TarHash) { throw "arhiva are alt hash ($h), asteptat $TarHash" }
-  J "arhiva OK: $TarLivrare ($TarHash, commit $Commit)"
+  if ($h -ne $TarHashV467) { throw "arhiva are alt hash ($h), asteptat $TarHashV467" }
+  J "arhiva OK: $TarLivrare ($TarHashV467, commit $Commit)"
   if (Test-Path -LiteralPath $Livrare) {
     J "dosarul $Livrare exista deja: NU il suprascriu, doar il verific"
   } else {

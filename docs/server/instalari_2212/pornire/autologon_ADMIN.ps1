@@ -12,7 +12,8 @@
 # varianta cu Read-Host ar cere cod propriu care scrie secretul LSA (LsaStorePrivateData) = cod nou, sensibil, de revizuit separat.
 # Executabilul e COPIAT intai intr-un dosar doar-admin, iar copia e verificata (SHA-256 fixat + semnatura Microsoft valida) si abia
 # apoi pornita: dosarul de pe Desktop-ul comun permite utilizatorilor sa stearga / inlocuiasca fisiere.
-# Se porneste DOAR prin comun\lanseaza_admin.ps1 (-Comutatoare -DoarVerifica sau -Reconfigureaza). Ultima linie: GATA_OK / GATA_EROARE.
+# Se porneste DOAR prin comun\lanseaza_admin.ps1 (-Comutatoare -DoarVerifica sau -Reconfigureaza).
+# Ultima linie: GATA_OK (verificat complet) / GATA_NECUNOSCUT (secretul LSA neverificabil - NU e OK) / GATA_EROARE.
 param([switch]$DoarVerifica, [switch]$Reconfigureaza)
 $ErrorActionPreference = 'Stop'
 $NUME = 'autologon_ADMIN'
@@ -189,8 +190,12 @@ try {
     J 'Parola nu e scrisa nicaieri de acest script. Dovada finala = repornirea de proba (proba_dupa_repornire.ps1).'
   } else {
     if ($s.stare -eq 'AUTOLOGON_INCOMPLET') { throw 'autologonul NU e complet (vezi motivele): -Reconfigureaza cu Razvan de fata' }
-    if ($s.stare -eq 'NECUNOSCUT') { J 'ATENTIE: secretul LSA nu s-a putut verifica; registry-ul e corect. Dovada = repornirea de proba.' }
+    # r2 (Jakarinos r1 P1): NECUNOSCUT != OK - fara dovada secretului LSA rezultatul e GATA_NECUNOSCUT, nu succes;
+    # dovada ramane atunci DOAR repornirea de proba (proba_dupa_repornire.ps1, cu confirmarea lui Razvan)
+    if ($s.stare -eq 'NECUNOSCUT') { $script:Necunoscut = $true; J 'NECUNOSCUT: registry-ul e corect, dar secretul LSA nu s-a putut verifica. Nu e OK: dovada = repornirea de proba.' }
   }
   $ok = $true
 } catch { J ('EROARE: ' + $_.Exception.Message) } finally { Stop-JurnalAdmin $NUME }
-if ($ok) { Write-Host "GATA_OK $NUME" -ForegroundColor Green } else { Write-Host "GATA_EROARE $NUME (vezi jurnalul de mai sus)" -ForegroundColor Red }
+if ($ok -and -not ((Get-Variable -Name Necunoscut -Scope Script -ErrorAction SilentlyContinue) -and $script:Necunoscut)) { Write-Host "GATA_OK $NUME" -ForegroundColor Green }
+elseif ($ok) { Write-Host "GATA_NECUNOSCUT $NUME (secretul LSA neverificat; NU e OK - dovada = repornirea de proba)" -ForegroundColor Yellow }
+else { Write-Host "GATA_EROARE $NUME (vezi jurnalul de mai sus)" -ForegroundColor Red }

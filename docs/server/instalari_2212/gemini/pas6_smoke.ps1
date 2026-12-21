@@ -2,8 +2,8 @@
 #   gem -> ultima linie PAW_GATA, iar in jurnal GEM_MODEL: Automat (un mesaj de proba "Raspunde exact: PAW_TEST_OK", chat nou)
 #   jak -> ultima linie PAW_GATA
 #   cop -> refuzul clar: ultima linie PAW_EROARE ... COP_BLOCAT (NIMIC trimis; toate conversatiile GPT-ului sunt read-only).
-#          PAW_GATA la cop = STOP (ar insemna ca a plecat ceva). -FaraCop sare peste el (Copilot iese oricum din lansator, decizia C).
-# Iesire: 0 + "OK pas6_smoke" / 1 + "EROARE pas6_smoke <motiv>". Fisier ASCII.
+#          Orice altceva la cop (PAW_GATA, timeout, alta eroare) = STOP. -FaraCop sare peste el = proba INCOMPLETA (iesire 3).
+# Iesire: 0 + "OK pas6_smoke" / 1 + "EROARE pas6_smoke <motiv>" / 3 + "INCOMPLET pas6_smoke" (cu -FaraCop). Fisier ASCII.
 param([switch]$FaraCop)
 $ErrorActionPreference = 'Stop'
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'comun\comun_N.ps1')
@@ -38,17 +38,18 @@ try {
   J "jak: cod $($r.cod), ultima linie: $u"
   if ($u -notmatch '^PAW_GATA') { throw "jak: asteptat PAW_GATA (vezi $lj)" }
   # cop (doar refuzul)
-  if ($FaraCop) { J 'cop: sarit (-FaraCop)' } else {
+  # r2 (Jakarinos r1 P1): DOAR refuzul explicit COP_BLOCAT read_only e proba; orice alta eroare (timeout, tab lipsa) nu dovedeste
+  # ca nimic nu a plecat = EROARE. -FaraCop = proba INCOMPLETA (iesire 3), nu OK.
+  if (-not $FaraCop) {
     $lc = "$DirOut\smoke-v467-cop-$Id.log"
     $r = Invoke-RunPaw @('cop', $B, $lc, '6ae06a05') 'cop' 300
     $u = Get-UltimaLinie $lc
     J "cop: cod $($r.cod), ultima linie: $u"
-    if ($u -match '^PAW_GATA') { throw "cop: PAW_GATA = a plecat ceva - STOP, la chat ($lc)" }
-    if ($u -match '^PAW_EROARE' -and $u -match 'COP_BLOCAT') { J 'cop: refuz clar COP_BLOCAT (nimic trimis) - asteptat' }
-    elseif ($u -match '^PAW_EROARE') { J 'ATENTIE cop: refuzat, dar fara COP_BLOCAT (ex. tabul conversatiei nu mai e deschis) - nimic trimis; notat pentru chat' }
-    else { throw "cop: ultima linie neasteptata (vezi $lc)" }
+    if ($u -notmatch '^PAW_EROARE .*COP_BLOCAT read_only') { throw "cop: asteptat PAW_EROARE ... COP_BLOCAT read_only, vazut '$u' - STOP, la chat ($lc)" }
+    J 'cop: refuz clar COP_BLOCAT read_only (nimic trimis) - asteptat'
   }
   J 'DUPA SMOKE (coordonatoarea): registru_automatizari + randul run_paw din public.automatizari (Gemini: model Automat, v4.6.7; Copilot: decizia C)'
+  if ($FaraCop) { J 'INCOMPLET pas6_smoke: gem + jak OK, proba cop SARITA (-FaraCop) - nu e OK complet'; exit 3 }
   Stop-Jurnal $true
   exit 0
 } catch {

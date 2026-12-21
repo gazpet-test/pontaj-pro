@@ -23,12 +23,16 @@ try {
   J "verifica_pornire.ps1: cod $($r.cod)"; J-Linii $r.out
   $rj = Invoke-Instalat 'verifica_pornire.ps1' @('-Json') 'verifica_json'
   @($rj.out) | Set-Content -LiteralPath (Join-Path $script:DirJurnal ("proba_inainte_verifica_{0}.json" -f $script:Id)) -Encoding UTF8
+  $V = Test-JsonVerifica $rj.out $rj.cod (@((Get-Content -LiteralPath (Join-Path $DosarInstalat 'componente.json') -Raw | ConvertFrom-Json).componente).Count)
+  if ($V.stare -ne 'OK') { throw ('componente obligatorii ' + $V.stare + ': ' + ($V.rele -join ', ')) }
   $s = Invoke-Instalat 'porneste_tot.ps1' @('-Simulare') 'simulare'
   J "porneste_tot.ps1 -Simulare: cod $($s.cod)"; J-Linii $s.out
   $ar = @($s.out | Where-Object { $_ -match 'AR PORNI' })
+  if (@($s.out | Where-Object { $_ -match 'GATA porneste_tot: OK$' }).Count -ne 1) { throw 'simularea nu s-a terminat cu "GATA porneste_tot: OK"' }
   $b = Invoke-Instalat 'blocheaza_ecran.ps1' @('-DoarVerifica') 'blocare' 60
   $blocare = (@($b.out) -join ' ').Trim()
   J "sesiunea acum: $blocare"
+  if ($blocare -notmatch '^(BLOCAT|DEBLOCAT)$') { throw "starea sesiunii nu se poate citi ('$blocare'): blocarea dupa repornire nu ar putea fi verificata" }
   $aal = [string](Get-Item -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon').GetValue('AutoAdminLogon', '')
   $boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime
   J "Windows: pornit la $($boot.ToString('yyyy-MM-dd HH:mm')); AutoAdminLogon = '$aal'"

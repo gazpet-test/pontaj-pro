@@ -19,8 +19,8 @@ $Asteptat = [ordered]@{
   'scripts\server\pornire\verifica_pornire.ps1' = 'CCD56DCB471C72AAC744CB7A8F32329CD5FD3F6EA4880468D69BDB841EFEB415'
 }
 try {
-  if ((Get-Sha $TarLivrare) -ne $TarHash) { throw "arhiva $TarLivrare are alt hash" }
-  J "arhiva OK ($TarHash, commit $Commit1466)"
+  if ((Get-Sha $TarLivrare) -ne $TarHash1466) { throw "arhiva $TarLivrare are alt hash" }
+  J "arhiva OK ($TarHash1466, commit $Commit1466)"
   if ((Get-Sha $ConfigReal) -ne $ConfigHash) { throw "componente.json are alt hash decat cel revizuit ($ConfigHash) - STOP (schimbarea cere hash nou in raport si in instaleaza_pornire_ADMIN.ps1)" }
   J "componente.json OK ($ConfigHash)"
   if (Test-Path -LiteralPath $Livrare) { J "dosarul $Livrare exista deja: NU il suprascriu, doar il verific" }

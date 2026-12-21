@@ -7,15 +7,19 @@
 # Scripturile *_ADMIN.ps1 nu folosesc $PSScriptRoot si nu apeleaza "exit" (fereastra ramane deschisa cu -NoExit, ca Razvan sa vada
 # rezultatul); ultima linie e GATA_OK <nume> sau GATA_EROARE <nume> <motiv>; jurnalul lor sta in C:\ProgramData\Gazpet\Jurnale\install_2212.
 #
-# Folosire:
-#   powershell -NoProfile -ExecutionPolicy Bypass -File lanseaza_admin.ps1 -Script C:\...\pas3_inlocuire_ADMIN.ps1 -Sha256 <64 hex>
-#   ... -Comutatoare -DoarVerifica          (doar comutatoare fara valoare, din lista de mai jos)
+# r2 (Jakarinos r1 P1): si lansatorul sta intr-un dosar scriibil de utilizator, deci NU se ruleaza din fisier (-File il refuza):
+# coordonatoarea il citeste O DATA, verifica SHA-256-ul lui (din ORDINE.md al PR-ului revizuit) pe octetii cititi si ruleaza acei octeti:
+#   $L = 'C:\Users\Gazpet-Ai\claude-tasks\install_2212\comun\lanseaza_admin.ps1'; $LH = '<hash lanseaza_admin.ps1 din ORDINE.md>'
+#   $b = [IO.File]::ReadAllBytes($L); $s = [Security.Cryptography.SHA256]::Create(); $h = ([BitConverter]::ToString($s.ComputeHash($b))).Replace('-', '')
+#   if ($h -ne $LH) { throw "lanseaza_admin.ps1 nu e cel revizuit ($h)" }
+#   & ([ScriptBlock]::Create([Text.Encoding]::ASCII.GetString($b))) -Script <cale *_ADMIN.ps1> -Sha256 <hash din ORDINE.md> [-Comutatoare -DoarVerifica]
 param(
   [Parameter(Mandatory = $true)][string]$Script,
   [Parameter(Mandatory = $true)][string]$Sha256,
   [string[]]$Comutatoare = @()
 )
 $ErrorActionPreference = 'Stop'
+if ($MyInvocation.MyCommand.Path) { throw 'lanseaza_admin.ps1 se ruleaza DOAR din memorie, dupa verificarea hash-ului lui (vezi ORDINE.md), nu cu -File' }
 $permise = @('-DoarVerifica', '-Reconfigureaza', '-Reactiveaza')
 if ($Sha256 -notmatch '^[A-Fa-f0-9]{64}$') { throw 'Sha256 invalid (64 de caractere hex, din raport)' }
 if ($Script -notmatch '^[A-Za-z]:\\[^"''`$;&|<>]+_ADMIN\.ps1$') { throw 'Script: cale absoluta X:\...\*_ADMIN.ps1, fara ghilimele / caractere speciale' }
