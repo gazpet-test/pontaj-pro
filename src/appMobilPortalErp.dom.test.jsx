@@ -40,7 +40,10 @@ function client({ rol = 'authenticated', faraAscultator = false } = {}) {
   const apeluri = [], tabele = [], ascultatori = new Set()
   const lant = tabel => {
     const rez = { data: tabel === 'profiles' ? { id: UID_A, name: 'ERP UNU', role: 'manager', is_owner: false } : [], error: null }
-    const o = { select: () => o, eq: () => o, order: () => o, maybeSingle: async () => rez, then: (a, b) => Promise.resolve({ data: [], error: null }).then(a, b) }
+    // porțile /m (21.12.2026): „Raport lucrare” apare doar cu cel puțin o lucrare alocată -> contul de test are una (ca înainte, butonul
+    // „Raport” e martorul că ecranul de start obișnuit a rămas)
+    const lista = tabel === 'profile_sites' ? [{ site_id: 1, sites: { id: 1, name: 'Lucrare test' } }] : []
+    const o = { select: () => o, eq: () => o, order: () => o, maybeSingle: async () => rez, then: (a, b) => Promise.resolve({ data: lista, error: null }).then(a, b) }
     return o
   }
   return {

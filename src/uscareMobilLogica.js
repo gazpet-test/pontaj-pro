@@ -7,19 +7,22 @@
 // ═══════════════════════════════════════════════════════════════════════════
 
 import { paginareKeyset } from './hrDeciziiUtil.js'
+import { areNivelModul } from './lib/accesModul.js'
 
 export const RPC_DREPT_USCARE = 'fn_executie_nod_drept'
 export const PARALEL_DREPT = 6   // câte verificări de drept pleacă deodată (telefon pe semnal slab)
+// partea de MODUL din fn_executie_nod_drept(proiect, true) (20261209a): owner SAU user_module_access.module = 'executie' EXACT cu nivel
+// editor / admin; sub-modulele 'executie.*' NU dau drept la uscare pe server, deci nici butonul
+export const MODUL_USCARE = 'executie'
+export const NIVELURI_USCARE = ['editor', 'admin']
 
-// Butonul din lansator (runda 2): la deschiderea lui /m NU se enumeră proiecte. Butonul apare după ce lansatorul știe deja / află dintr-O
-// citire ușoară: owner (profilul încărcat oricum) sau rândul propriu 'executie' din user_module_access cu nivel editor / admin — partea de
-// MODUL din fn_executie_nod_drept(proiect, true). E doar o condiție NECESARĂ pentru afișare; dreptul real (și pe proiect) îl dă serverul la
-// apăsare, pe fiecare proiect activ. Citirea eșuată = „necunoscut” (L18): butonul se arată, iar verificarea de la apăsare decide și spune.
-// randuri = rezultatul citirii { data, error } (data = rândurile 'executie' ale contului) sau null când profilul e owner
-export function arataButonUscare(profil, randuri) {
-  if (profil?.is_owner === true) return true
-  if (!randuri || randuri.error || !Array.isArray(randuri.data)) return true      // necunoscut: decide verificarea de la apăsare
-  return randuri.data.some(r => r?.access_level === 'editor' || r?.access_level === 'admin')
+// Butonul din lansator (porțile /m, 21.12.2026): la deschiderea lui /m NU se enumeră proiecte și nu se mai citește nimic în plus: regula se
+// aplică pe profilul din AuthContext (module_access_levels, aceeași sursă ca rutele). E doar o condiție NECESARĂ pentru afișare; dreptul
+// real (și pe proiect) îl dă serverul la apăsare, pe fiecare proiect activ. Profil necunoscut / încă neîncărcat / formă greșită = butonul
+// NU se arată (fail-closed, L18; înainte, o citire eșuată arăta butonul).
+// profil = profilul verificat (null = necunoscut); ownerBypass = OWNER_VEDE_TOT al ecranului /m
+export function arataButonUscare(profil, ownerBypass = true) {
+  return areNivelModul(profil, MODUL_USCARE, NIVELURI_USCARE, ownerBypass === true)
 }
 
 // Paginare keyset (L23, până la pagina goală) care se OPREȘTE (L24) când viu() devine fals: viu() se verifică înaintea FIECĂREI pagini,

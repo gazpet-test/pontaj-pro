@@ -6,11 +6,14 @@
 //   automat aici, grupate pe proiect. Sursa: comenzi_furnizor_documente.
 // v0.6: 30.09.2026 — tab „Cărți tehnice" (src/ctc/*): carte per proiect, template per beneficiar,
 //   checklist pe tronsoane/probe, upload PDF, borderou PDF, ZIP. Arhiva v0.5 rămâne tab „Arhivă comenzi".
+// TKT-2026-0421 (21.12.2026): „🗜 ZIP facturi (k)” pe fiecare lucrare din Arhivă — toate facturile ei într-o arhivă (src/ctc/ctcZipFacturi.js).
 // Owner principal: Apostol Andrut (cont de creat la Faza 5)
 // Next (Faza 5 completă): marcare arhivat, search full-text, export Excel
 // ════════════════════════════════════════════════════════════════
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo, useRef } from 'react'
 import { supabase } from './lib/supabase.js'
+import { facturiPeLucrare, incarcaArhivaComenzi, construiesteZipFacturi, FISIER_EROARE } from './ctc/ctcZipFacturi.js'
+import { descarcaBlob } from './ctc/ctcExport.js'
 import CtcCarti from './ctc/CtcCarti.jsx'
 import CtcTemplate from './ctc/CtcTemplate.jsx'
 import CtcAutorizatii from './ctc/CtcAutorizatii.jsx'
@@ -41,35 +44,25 @@ function ArhivaComenzi() {
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
   const [filtruTip, setFiltruTip] = useState('toate')  // toate | calitate | factura
+  const [eroareIncarcare, setEroareIncarcare] = useState(null)  // L18: o listă necitită ≠ listă goală (asocierea pe proiect nu mai e sigură)
 
   useEffect(() => {
-    (async () => {
+    let anulat = false   // L24: după demontare nu mai scriem stare
+    ;(async () => {
       setLoading(true)
       try {
-        // Query-uri separate + merge manual (fără FK implicit joins)
-        const [rDocs, rCmd, rFz, rProj] = await Promise.all([
-          supabase.from('comenzi_furnizor_documente').select('*').order('uploadat_la', { ascending: false }),
-          supabase.from('comenzi_furnizor').select('id, numar_comanda, furnizor_id, proiect_id, status'),
-          supabase.from('logistica_furnizori').select('id, nume'),
-          supabase.from('executie_proiecte').select('id, nume, cod_intern, activ'),
-        ])
-        const cmdMap = Object.fromEntries((rCmd.data || []).map(c => [c.id, c]))
-        const fzMap  = Object.fromEntries((rFz.data || []).map(f => [f.id, f.nume]))
-        const pjMap  = Object.fromEntries((rProj.data || []).map(p => [p.id, p]))
-        setRows((rDocs.data || []).map(d => {
-          const cmd = cmdMap[d.comanda_id]
-          const pj = cmd?.proiect_id ? pjMap[cmd.proiect_id] : null
-          return {
-            ...d,
-            _cmd: cmd?.numar_comanda || `#${d.comanda_id}`,
-            _comandaId: d.comanda_id,
-            _furnizor: (cmd?.furnizor_id && fzMap[cmd.furnizor_id]) || '—',
-            _proiectId: cmd?.proiect_id || null,
-            _proiect: pj ? (pj.cod_intern || pj.nume) : 'Fără proiect',
-          }
-        }))
-      } finally { setLoading(false) }
+        // TKT-2026-0421 (Jak r2): toate rândurile, pe chei, eroarea se aruncă (incarcaArhivaComenzi, testat în ctcZipFacturi.test.js)
+        const randuri = await incarcaArhivaComenzi()
+        if (anulat) return
+        setEroareIncarcare(null)
+        setRows(randuri)
+      } catch (e) {
+        if (anulat) return
+        setRows([])
+        setEroareIncarcare(`Arhiva nu s-a putut citi complet (${e?.message || e}). Nu afișăm o listă parțială și „ZIP facturi” e oprit. Reîncarcă pagina.`)
+      } finally { if (!anulat) setLoading(false) }
     })()
+    return () => { anulat = true }
   }, [])
 
   const openDoc = async (path) => {
@@ -98,12 +91,46 @@ function ArhivaComenzi() {
   const grupe = useMemo(() => {
     const m = new Map()
     for (const r of filtered) {
-      const k = r._proiect
+      const k = r._proiectCheie || 'fara_proiect'
       if (!m.has(k)) m.set(k, [])
       m.get(k).push(r)
     }
     return [...m.entries()].sort((a, b) => b[1].length - a[1].length)
   }, [filtered])
+
+  // TKT-2026-0421: „ZIP facturi” pe lucrare — TOATE facturile proiectului din `rows` (nu doar ce lasă căutarea / filtrul).
+  // Un singur ZIP odată (zipOcupat = anti dublu-click); zipGen + montat = garda L24: după demontare nu mai scriem stare și nu descărcăm.
+  // pe identitatea proiectului (`_proiectCheie`), nu pe etichetă; „Fără proiect” nu e o lucrare → fără buton ZIP (Jak r1)
+  const facturiPeProiect = useMemo(() => facturiPeLucrare(rows), [rows])
+  const [zip, setZip] = useState(null)              // { cheie, i, k } cât lucrează
+  const [zipMesaj, setZipMesaj] = useState(null)    // { eroare?, text }
+  const zipOcupat = useRef(false)
+  const zipGen = useRef(0)
+  const montat = useRef(true)
+  useEffect(() => { montat.current = true; return () => { montat.current = false; zipGen.current++ } }, [])
+  const descarcaZipFacturi = async (cheie) => {
+    const facturi = facturiPeProiect.get(cheie) || []
+    if (zipOcupat.current || eroareIncarcare || !facturi.length) return
+    const proiect = facturi[0]._proiect
+    zipOcupat.current = true
+    const gen = ++zipGen.current
+    const curent = () => montat.current && gen === zipGen.current
+    setZipMesaj(null); setZip({ cheie, i: 0, k: facturi.length })
+    try {
+      const r = await construiesteZipFacturi({ docs: facturi, proiect, esteActiv: curent, onProgres: (i, k) => { if (curent()) setZip({ cheie, i, k }) } })
+      if (!curent() || r.anulat) return
+      if (!r.blob) { setZipMesaj({ eroare: true, text: `„${proiect}”: ${r.eroare}` }); return }
+      descarcaBlob(r.blob, r.nume)
+      setZipMesaj(r.esuate.length
+        ? { eroare: true, text: `ZIP gata pentru „${proiect}”, dar ${r.esuate.length} din ${r.total} fișiere nu s-au putut citi (vezi ${FISIER_EROARE} din arhivă).` }
+        : { text: `ZIP gata pentru „${proiect}”: ${r.adaugate} ${r.adaugate === 1 ? 'factură' : 'facturi'}.` })
+    } catch (e) {
+      if (curent()) setZipMesaj({ eroare: true, text: `ZIP-ul pentru „${proiect}” nu s-a putut crea: ${e?.message || e}` })
+    } finally {
+      zipOcupat.current = false
+      if (curent()) setZip(null)
+    }
+  }
 
   const kpi = useMemo(() => ({
     total: rows.length,
@@ -154,9 +181,23 @@ function ArhivaComenzi() {
             style={{ padding: '9px 13px', background: G.surface, border: `1px solid ${G.border}`, borderRadius: 8, color: G.text, fontSize: 13, outline: 'none', minWidth: 280 }} />
         </div>
 
+        {eroareIncarcare && !loading && (
+          <div style={{ marginBottom: 14, padding: '10px 14px', borderRadius: 10, fontSize: 12.5, fontWeight: 600, background: G.red + '18', border: `1px solid ${G.red}55`, color: G.red }}>
+            ⚠️ {eroareIncarcare}
+          </div>
+        )}
+
+        {zipMesaj && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14, padding: '10px 14px', borderRadius: 10, fontSize: 12.5, fontWeight: 600,
+            background: (zipMesaj.eroare ? G.orange : G.green) + '18', border: `1px solid ${(zipMesaj.eroare ? G.orange : G.green)}55`, color: zipMesaj.eroare ? G.orange : G.green }}>
+            <span style={{ flex: 1 }}>{zipMesaj.eroare ? '⚠️' : '✅'} {zipMesaj.text}</span>
+            <button onClick={() => setZipMesaj(null)} title="Închide" style={{ background: 'none', border: 'none', color: 'inherit', cursor: 'pointer', fontSize: 14 }}>✕</button>
+          </div>
+        )}
+
         {loading && <div style={{ padding: 40, textAlign: 'center', color: G.muted }}>Se încarcă...</div>}
 
-        {!loading && !grupe.length && (
+        {!loading && !eroareIncarcare && !grupe.length && (
           <div style={{ padding: 50, textAlign: 'center', background: G.surface, borderRadius: 12, border: `1px dashed ${G.border}` }}>
             <div style={{ fontSize: 36, marginBottom: 10 }}>📑</div>
             <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 4 }}>{search || filtruTip !== 'toate' ? 'Niciun document pe filtrele curente.' : 'Niciun document încă.'}</div>
@@ -165,14 +206,28 @@ function ArhivaComenzi() {
         )}
 
         {/* Grupare pe proiect */}
-        {!loading && grupe.map(([proiect, docs]) => (
-          <div key={proiect} style={{ background: G.surface, border: `1px solid ${G.border}`, borderRadius: 12, overflow: 'hidden', marginBottom: 14 }}>
+        {!loading && grupe.map(([cheie, docs]) => { const proiect = docs[0]._proiect; return (
+          <div key={cheie} style={{ background: G.surface, border: `1px solid ${G.border}`, borderRadius: 12, overflow: 'hidden', marginBottom: 14 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '11px 16px', borderBottom: `1px solid ${G.border}`, background: G.card2 }}>
               <span style={{ fontSize: 16 }}>📂</span>
               <span style={{ fontSize: 14, fontWeight: 800, flex: 1 }}>{proiect}</span>
               <span style={{ background: G.ctc + '22', color: G.ctc, border: `1px solid ${G.ctc}55`, borderRadius: 12, padding: '2px 10px', fontSize: 11, fontWeight: 800 }}>
                 {docs.length} {docs.length === 1 ? 'document' : 'documente'}
               </span>
+              {(() => {
+                const k = facturiPeProiect.get(cheie)?.length || 0
+                if (!k || eroareIncarcare) return null
+                const aici = zip?.cheie === cheie
+                const blocat = !!zip
+                return (
+                  <button onClick={() => descarcaZipFacturi(cheie)} disabled={blocat}
+                    title={`Descarcă într-o singură arhivă ZIP toate cele ${k} ${k === 1 ? 'factură' : 'facturi'} ale lucrării (indiferent de căutare sau de filtrul de tip)`}
+                    style={{ padding: '3px 11px', background: G.yellow + '22', border: `1px solid ${G.yellow}55`, borderRadius: 12, color: G.yellow, fontSize: 11, fontWeight: 800, fontFamily: 'inherit',
+                      cursor: blocat ? 'default' : 'pointer', opacity: blocat && !aici ? 0.45 : 1 }}>
+                    {aici ? `⏳ Se descarcă ${zip.i}/${zip.k}` : `🗜 ZIP facturi (${k})`}
+                  </button>
+                )
+              })()}
             </div>
             {docs.map(d => {
               const t = TIP_DOC[d.tip] || TIP_DOC.calitate
@@ -194,7 +249,7 @@ function ArhivaComenzi() {
               )
             })}
           </div>
-        ))}
+        )})}
 
         {/* Roadmap Faza 5 */}
         <div style={{ marginTop: 20, padding: '14px 18px', background: G.card2, borderRadius: 10, border: `1px solid ${G.border}` }}>

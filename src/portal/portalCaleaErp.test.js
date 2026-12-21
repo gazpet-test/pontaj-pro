@@ -92,7 +92,9 @@ describe('paritatea corpurilor (VERBATIM + doar înlocuirile declarate)', () => 
 describe('/m: calea ERP în ecran', () => {
   const cod = faraComentarii(citeste('../AppMobilManageri.jsx'))
   it('butonul „Portalul meu” există DOAR sub portalErp, iar portalErp se deschide DOAR la true de la fn_portal_acces_disponibil, pe clientul legat', () => {
-    expect(cod).toMatch(/\.\.\.\(portalErp \? \[\{ icon: '[^']+', label: 'Portalul meu/)
+    // porțile /m (21.12.2026): fiecare buton are câmpul vizibil (lista se filtrează pe vizibil === true) în loc de spread-ul condiționat
+    expect(cod).toMatch(/\{ icon: '[^']+', label: 'Portalul meu[^\n]*, vizibil: !!portalErp \},?\n/)
+    expect(cod).toMatch(/\]\.filter\(b => b\.vizibil === true\)/)
     expect(cod).toMatch(/pc\.client\.rpc\('fn_portal_acces_disponibil'\)\)\s*\.then\(r => \{ if \(pc\.activ\(\) && contRef\.current === pc\.uid && arataPortalErp\(r\)\) setPortalErp\(\{ uid: pc\.uid, client: pc\.client \}\) \}\)/)
     // singurele alte scrieri ale lui portalErp: închiderea (null)
     expect([...cod.matchAll(/setPortalErp\((?!\{ uid: pc\.uid)/g)].map(m => cod.slice(m.index, m.index + 18))).toEqual(['setPortalErp(null)'])
