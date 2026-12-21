@@ -76,6 +76,7 @@ const MesajVocal = lazy(() => import('./MesajVocal.jsx'))   // 🎙 text → voc
 const Redari = lazy(() => import('./Redari.jsx'))   // 🌾 Redări teren (Lot 1 Transgaz) — docs/redari/CONTRACT_SCHEMA.md; modulul 'redari'
 const RedariMailOauthRetur = lazy(() => import('./redari/ui/MailOauthRetur.jsx'))   // întoarcerea de la Google (OAuth trimitere redari@), doar owner logat; F2b
 const RedariRaspunsPublic = lazy(() => import('./RedariRaspunsPublic.jsx'))   // formular public de răspuns cu token, fără login
+const SemnaturaPublicPage = lazy(() => import('./SemnaturaPublicPage.jsx'))   // /s#<token>: semnătura pe telefon (invitații HR prin SMS), fără login
 const RedariInformarePublic = lazy(() => import('./RedariInformarePublic.jsx'))   // informarea GDPR completă (țintă QR/link din convocator), fără login
 // 📱 SMS (20261130b): ruta proprie /sms pentru owner și modulul 'sms' (utilizator / test); nivelul real îl dă BD-ul (fn_sms_nivel)
 const SmsPagina = lazy(() => import('./sms/SmsPagina.jsx'))
@@ -9059,6 +9060,8 @@ export default function App() {
         <Route path="/redari/raspuns/:token" element={<Suspense fallback={<LoadingScreen/>}><RedariRaspunsPublic/></Suspense>}/>
         <Route path="/redari/informare" element={<Suspense fallback={<LoadingScreen/>}><RedariInformarePublic/></Suspense>}/>
         <Route path="/aplica" element={<AplicaPublic/>}/>
+        {/* Route PUBLIC semnătura electronică pe telefon (token în fragment, din SMS / linkul MP-ului) — FĂRĂ cont */}
+        <Route path="/s" element={<Suspense fallback={<LoadingScreen/>}><SemnaturaPublicPage/></Suspense>}/>
         <Route path="/" element={<ProtectedRoute><HomeDashboard/></ProtectedRoute>}/>
         <Route path="/panou" element={<ProtectedRoute requireModule="pontajpro"><DashboardPage/></ProtectedRoute>}/>
         <Route path="/pontaj" element={<ProtectedRoute requireModule="pontajpro"><PontajPage/></ProtectedRoute>}/>

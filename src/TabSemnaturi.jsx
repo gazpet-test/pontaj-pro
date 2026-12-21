@@ -8,6 +8,7 @@
 // ===========================================================================
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from './lib/supabase.js'
+import SemnaturiInvitatiiPanel from './hr/SemnaturiInvitatiiPanel.jsx'
 
 // Theme (consistent cu HR.jsx și TabDocumentePersonale.jsx)
 const G = {
@@ -576,7 +577,9 @@ export default function TabSemnaturi({ profile, showToast }) {
   // Modale
   const [uploadFor, setUploadFor] = useState(null)  // { employee, existing }
   const [previewFor, setPreviewFor] = useState(null)  // { semnatura, employee }
-  
+  // 21.12.2026: „📱 Invitații pe telefon” (link personal prin SMS + verificarea semnăturilor primite) — hr/SemnaturiInvitatiiPanel.jsx
+  const [vedere, setVedere] = useState('semnaturi')  // semnaturi | invitatii
+
   const hasAccess = profile?.can_access_personal_data === true || profile?.is_owner === true
   
   // ─── Load data ────────────────────────────────────────────────────────────
@@ -658,8 +661,21 @@ export default function TabSemnaturi({ profile, showToast }) {
     )
   }
   
+  const comutatorVedere = (
+    <div style={{display:'flex', gap:8, marginBottom:14}}>
+      {[['semnaturi', '🖋️ Semnături'], ['invitatii', '📱 Invitații pe telefon']].map(([k, l]) => (
+        <button key={k} type="button" onClick={()=>{ setVedere(k); if (k === 'semnaturi') load() }}
+          style={{...S.btnS, fontWeight:700, background: vedere === k ? G.hr : G.surface, color: vedere === k ? '#fff' : G.text, borderColor: vedere === k ? G.hr : G.border}}>
+          {l}
+        </button>
+      ))}
+    </div>
+  )
+  if (vedere === 'invitatii') return <div>{comutatorVedere}<SemnaturiInvitatiiPanel /></div>
+
   return (
     <div>
+      {comutatorVedere}
       {/* Stats top */}
       <div style={{display:'grid', gridTemplateColumns:'repeat(auto-fit, minmax(180px, 1fr))', gap:12, marginBottom:16}}>
         <div style={{...S.card, padding:'14px 16px'}}>
