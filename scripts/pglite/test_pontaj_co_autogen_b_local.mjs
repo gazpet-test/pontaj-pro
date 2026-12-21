@@ -546,42 +546,66 @@ if (ruleaza('t4')) {
   }
   // migrarea mutanta FARA postconditii (comportamentul, nu poarta); un mutant e prins doar daca s-a APLICAT si comportamentul abate
   const faraPost = t => t.slice(0, t.indexOf('-- --- 4. Postconditii'))
+  // review r3 P3: fiecare mutant are UN scenariu concret si rezultatul asteptat pentru martor (migrarea reala) si pentru mutant; o eroare a
+  // harness-ului (pregatire, aplicare, citiri) iese separat (eroareHarness) si nu satisface niciodata vreuna din asteptari.
+  async function rezultat(text, { varianta = '', dupa = '', pregatire = '', actor, rol = 'authenticated', sql, emp }) {
+    const rez = { eroareHarness: null }
+    const db = await baza(varianta)
+    try {
+      await aplica(db, text)
+      await db.exec('RESET ROLE')
+      if (dupa) await db.exec(dupa)
+      if (pregatire) await db.exec(pregatire)
+      const r = await ca(db, actor, sql, rol)
+      Object.assign(rez, { ok: r.ok, cod: r.cod || null, msg: r.msg || null, pontaj: await rand(db, emp, Z.L),
+        cereri: (await val(db, `SELECT string_agg(c.sursa || '/' || c.status, ',' ORDER BY c.id) FROM public.hr_cereri_concediu c
+          WHERE c.employee_id = $1 AND $2::date BETWEEN c.data_start AND c.data_sfarsit`, [emp, Z.L])) || '-' })
+    } catch (e) { rez.eroareHarness = e.message.slice(0, 160) } finally { await db.close() }
+    return rez
+  }
+  const curat = x => !x.eroareHarness
+  const salvatFara = x => curat(x) && x.ok && x.pontaj === 'CO' && x.cereri === '-'
+  const salvatCu = re => x => curat(x) && x.ok && x.pontaj === 'CO' && re.test(x.cereri)
+  // o zi CO a fisei 600 fara cerere (scrisa cu trigger-ul de pontaj oprit, ca postgres)
+  const ZI_FARA_CERERE = `ALTER TABLE public.pontaj_records DISABLE TRIGGER trg_pontaj_co_autogen_ins;
+    INSERT INTO public.pontaj_records (employee_id, date, norma) VALUES (600, '${Z.L}', 'CO');
+    ALTER TABLE public.pontaj_records ENABLE TRIGGER trg_pontaj_co_autogen_ins;`
   const MUT = [
-    ['fara stiva (lantul nu se mai verifica)', "IF (v_lant ~ ('^PL/pgSQL", "IF (true OR v_lant ~ ('^PL/pgSQL", '', {}],
-    ['stiva neancorata la capat', "at PERFORM$')) IS NOT TRUE", "at PERFORM')) IS NOT TRUE", '', {}],
-    ['fara dreptul de pontaj (4)', 'IF NOT EXISTS (SELECT 1 FROM public.profiles pf WHERE pf.id = v_uid AND (pf.is_owner = true OR pf.can_access_pontaj_brut = true)) THEN',
-      'IF false AND NOT EXISTS (SELECT 1 FROM public.profiles pf WHERE pf.id = v_uid AND (pf.is_owner = true OR pf.can_access_pontaj_brut = true)) THEN', POL_EXTRA, { extra: true }],
+    ['fara stiva (consolidarea chemata de alt trigger)', "IF (v_lant ~ ('^PL/pgSQL", "IF (true OR v_lant ~ ('^PL/pgSQL",
+      { pregatire: ZI_FARA_CERERE, actor: P.E1, sql: `INSERT INTO teste_fix.declansator (emp, zi, mod) VALUES (600, '${Z.L}', 'consolidare')`, emp: 600 },
+      x => curat(x) && !x.ok && x.cod === '42501' && /CONCEDIU_CREARE_REFUZATA/.test(x.msg) && x.cereri === '-', salvatCu(/^reconciliere\/depusa$/)],
+    ['stiva neancorata la capat (pontaj scris printr-un RPC)', "at PERFORM$')) IS NOT TRUE", "at PERFORM')) IS NOT TRUE",
+      { actor: P.E1, sql: `SELECT teste_fix.scrie_pontaj(600, '${Z.L}', 'CO')`, emp: 600 }, salvatFara, salvatCu(/^reconciliere\/depusa$/)],
+    ['fara dreptul de pontaj (4) (scriere directa printr-o politica extra)', 'IF NOT EXISTS (SELECT 1 FROM public.profiles pf WHERE pf.id = v_uid AND (pf.is_owner = true OR pf.can_access_pontaj_brut = true)) THEN',
+      'IF false AND NOT EXISTS (SELECT 1 FROM public.profiles pf WHERE pf.id = v_uid AND (pf.is_owner = true OR pf.can_access_pontaj_brut = true)) THEN',
+      { varianta: POL_EXTRA, actor: P.V1, sql: pontaj(600, Z.L, 'CO'), emp: 600 }, salvatFara, salvatCu(/^reconciliere\/depusa$/)],
     ['fara interdictia pe propria fisa (5)', 'IF EXISTS (SELECT 1 FROM public.profiles pf WHERE pf.id = v_uid AND pf.employee_id = NEW.employee_id)',
-      'IF false AND EXISTS (SELECT 1 FROM public.profiles pf WHERE pf.id = v_uid AND pf.employee_id = NEW.employee_id)', '', {}],
-    ['fara rolul real authenticated', "AND v_rol = 'authenticated' AND pg_trigger_depth()", 'AND pg_trigger_depth()', '', {}],
+      'IF false AND EXISTS (SELECT 1 FROM public.profiles pf WHERE pf.id = v_uid AND pf.employee_id = NEW.employee_id)',
+      { actor: P.E1, sql: pontaj(501, Z.L, 'CO'), emp: 501 }, salvatFara, salvatCu(/^reconciliere\/depusa$/)],
+    ['fara rolul real authenticated (service_role cu JWT de manager)', "AND v_rol = 'authenticated' AND pg_trigger_depth()", 'AND pg_trigger_depth()',
+      { actor: P.E1, rol: 'service_role', sql: pontaj(600, Z.L, 'CO'), emp: 600 }, salvatFara, salvatCu(/^reconciliere\/depusa$/)],
   ]
-  for (const [nume, din, in_, varianta, opt] of MUT) {
+  for (const [nume, din, in_, scen, martorOk, mutantOk] of MUT) {
     let text
     try { text = faraPost(inloc(MIG, din, in_)) } catch (e) { ok(false, `mutantul „${nume}”: ${e.message}`); continue }
-    const db = await baza(varianta)
-    let ab, aplicat = false
-    try { await aplica(db, text); aplicat = true; ab = await verificaDupa(db, opt) } catch (e) { ab = ['refuzat la aplicare: ' + e.message.slice(0, 160)] }
-    ok(aplicat && ab.length > 0, `mutantul „${nume}” e prins: ${ab.join(' | ').slice(0, 200) || 'NIMIC'}`)
-    await db.close()
+    const real = await rezultat(MIG, scen), m = await rezultat(text, scen)
+    ok(martorOk(real) && mutantOk(m), `mutantul „${nume}” e prins (martor: ${JSON.stringify(real)}; mutant: ${JSON.stringify(m)})`)
   }
   // Mutantii conditiilor care nu se pot observa pe lantul de azi (consolidarea insereaza mereu 'reconciliere' / 'depusa' fara ghilimele):
   // o abatere a lantului pusa DUPA aplicare; martorul (migrarea reala) trebuie sa dea rezultatul sigur, mutantul altul.
   const consolidareCu = (din, in_) => `DO $d$ DECLARE s text; BEGIN SELECT prosrc INTO s FROM pg_proc WHERE oid = 'public.fn_concediu_consolidare(integer,date)'::regprocedure;
     IF strpos(s, ${din}) = 0 THEN RAISE EXCEPTION 'varianta nu gaseste textul'; END IF;
     EXECUTE 'CREATE OR REPLACE FUNCTION public.fn_concediu_consolidare(p_employee_id integer, p_data date) RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $q$' || replace(s, ${din}, ${in_}) || '$q$'; END $d$;`
-  const scenariu = async db => {
-    const r = await ca(db, P.E1, pontaj(600, Z.L, 'CO'))
-    return `${r.ok ? 'salvat' : 'cazut ' + r.cod}|pontaj=${await rand(db, 600, Z.L)}|cereri=${(await val(db, `SELECT string_agg(c.sursa || '/' || c.status, ',') FROM public.hr_cereri_concediu c WHERE c.employee_id = 600`)) || '-'}`
-  }
-  const SIGUR = 'salvat|pontaj=CO|cereri=-'
+  const SC_V = { actor: P.E1, sql: pontaj(600, Z.L, 'CO'), emp: 600 }
   const MUT_V = [
     ['fara garda ghilimelelor (consolidare cu ghilimele duble intr-un comentariu)', "AND strpos(p.prosrc, '\"') = 0) <> 2\n         OR (EXISTS", "AND true) <> 2\n         OR (EXISTS",
-      consolidareCu("'DECLARE'", "'-- \"comentariu\"' || chr(10) || 'DECLARE'")],
+      consolidareCu("'DECLARE'", "'-- \"comentariu\"' || chr(10) || 'DECLARE'"), salvatCu(/^reconciliere\/depusa$/)],
     ['fara conditia sursei (consolidare care insereaza sursa erp)', "IF (NEW.sursa = 'reconciliere' AND v_rol", 'IF (true AND v_rol',
-      consolidareCu("'''depusa'', ''reconciliere'', v_msg);'", "'''depusa'', ''erp'', v_msg);'")],
+      consolidareCu("'''depusa'', ''reconciliere'', v_msg);'", "'''depusa'', ''erp'', v_msg);'"), salvatCu(/^erp\/depusa$/)],
     ['fara conditia semnaturilor (cererea soseste cu o semnatura MP)', 'AND NEW.semnat_mp_la IS NULL AND NEW.semnat_hr_de IS NULL', 'AND NEW.semnat_hr_de IS NULL',
       `CREATE FUNCTION teste_fix.aa_semneaza() RETURNS trigger LANGUAGE plpgsql AS $f$BEGIN NEW.semnat_mp_la := now(); RETURN NEW; END$f$;
-       CREATE TRIGGER aa_semneaza BEFORE INSERT ON public.hr_cereri_concediu FOR EACH ROW EXECUTE FUNCTION teste_fix.aa_semneaza();`],
+       CREATE TRIGGER aa_semneaza BEFORE INSERT ON public.hr_cereri_concediu FOR EACH ROW EXECUTE FUNCTION teste_fix.aa_semneaza();`,
+      x => curat(x) && !x.ok && x.cod === 'PT400' && /CONCEDIU_STARE_INITIALA/.test(x.msg) && x.pontaj === '-'],
   ]
   // review r1 / r2 P1 + r2 P3: fiecare parte a verificarii cailor indirecte, scoasa SINGURA (in toate cele 3 copii ale expresiei: ramura,
   // preflight, poarta), lasa sa treaca EXACT calea ei: mutantul trebuie sa se aplice si sa genereze o cerere pe acea cale; martorul (migrarea
@@ -603,14 +627,11 @@ if (ruleaza('t4')) {
     ok(sigur(real) && m.aplicat && !m.eroare && m.salvat && m.cereri !== '-',
       `mutantul „fara verificarea caii ${cale}” e prins (martor: ${JSON.stringify(real)}; mutant: ${JSON.stringify(m)})`)
   }
-  for (const [nume, din, in_, dupa] of MUT_V) {
-    const rez = []
-    for (const text of [MIG, faraPost(inloc(MIG, din, in_))]) {
-      const db = await baza()
-      try { await aplica(db, text); await db.exec('RESET ROLE'); await db.exec(dupa); rez.push(await scenariu(db)) } catch (e) { rez.push('eroare: ' + e.message.slice(0, 120)) }
-      await db.close()
-    }
-    ok(rez[0] === SIGUR && rez[1] !== SIGUR, `mutantul „${nume}” e prins (martor: ${rez[0]}; mutant: ${rez[1]})`)
+  for (const [nume, din, in_, dupa, mutantOk] of MUT_V) {
+    let text
+    try { text = faraPost(inloc(MIG, din, in_)) } catch (e) { ok(false, `mutantul „${nume}”: ${e.message}`); continue }
+    const real = await rezultat(MIG, { ...SC_V, dupa }), m = await rezultat(text, { ...SC_V, dupa })
+    ok(salvatFara(real) && mutantOk(m), `mutantul „${nume}” e prins (martor: ${JSON.stringify(real)}; mutant: ${JSON.stringify(m)})`)
   }
 }
 
