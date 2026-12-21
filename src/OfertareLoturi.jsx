@@ -99,6 +99,36 @@ async function toatePaginile(fac) {
   return { data: out, error: null }
 }
 
+// Citirea eligibilității pentru O licitație (o interogare + numărătoarea din view), ca obiect de stare. Folosită de hook-ul de mai jos
+// și, proaspăt, de „Citește toate răspunsurile autorității” la fiecare pregătire (21.12.2026: harta din hook poate fi veche după triere).
+// Nu aruncă: eroarea / migrarea lipsă intră în stare (motivBlocat decide).
+export async function incarcaEligibilitate(licitatieId) {
+  try {
+    const [rE, rV] = await Promise.all([
+      toatePaginile((a, b) => supabase.rpc('fn_ofertare_eligibilitate', { p_licitatie_id: licitatieId }).order('document_id').range(a, b)),
+      supabase.from('v_ofertare_loturi_triere').select('*').eq('licitatie_id', licitatieId).maybeSingle(),
+    ])
+    const err = rE.error || rV.error
+    if (err) return { incarcat:true, lipsa:lipsaInBd(err), eroare:lipsaInBd(err) ? null : (err.message || String(err)), stare:null, triere:null, harta:new Map() }
+    return { incarcat:true, lipsa:false, eroare:null, stare:rV.data?.stare_loturi || null, triere:rV.data || null,
+      harta:new Map((rE.data || []).map(r => [Number(r.document_id), { eligibil:r.eligibil === true, motiv:String(r.motiv) }])) }
+  } catch (e) {
+    // exceptie: true = nu știm nimic nou despre migrare (hook-ul păstrează `lipsa` anterior, ca înainte de extragere)
+    return { incarcat:true, lipsa:false, exceptie:true, eroare:e?.message || String(e), stare:null, triere:null, harta:new Map() }
+  }
+}
+// motivul blocării unui document (sau null) dintr-o stare de eligibilitate — aceeași regulă pentru hook și pentru citirea în lot
+export function motivBlocat(st, id) {
+  // review Jakarinos P2 #9: nu „liber” cât poarta nu e citită / a căzut — motiv explicit; doar migrarea lipsă lasă serverul să decidă
+  if (st.lipsa) return null
+  if (st.eroare) return 'eroare_poarta'
+  if (!st.incarcat) return 'verificare_in_curs'
+  const e = st.harta.get(Number(id))
+  if (e) return e.eligibil ? null : e.motiv
+  // document apărut după ultima citire a porții: nou = necunoscut, deci starea licitației decide
+  return st.stare === 'fara_loturi' ? null : st.stare === 'neinitializat' ? 'loturi_neinitializate' : 'de_triat'
+}
+
 // Eligibilitatea pe loturi pentru O licitație: o singură interogare (+ numărătoarea din view), nu una per document.
 // blocat(docId) → motivul blocării sau null. Inactiv (migrare lipsă / eroare) → null peste tot: serverul decide.
 export function useEligibilitateLoturi(licitatieId) {
@@ -108,30 +138,13 @@ export function useEligibilitateLoturi(licitatieId) {
   useEffect(() => {
     if (!licitatieId) return
     let viu = true
-    ;(async () => {
-      const [rE, rV] = await Promise.all([
-        toatePaginile((a, b) => supabase.rpc('fn_ofertare_eligibilitate', { p_licitatie_id: licitatieId }).order('document_id').range(a, b)),
-        supabase.from('v_ofertare_loturi_triere').select('*').eq('licitatie_id', licitatieId).maybeSingle(),
-      ])
-      if (!viu) return
-      const err = rE.error || rV.error
-      if (err) { setSt(s => ({ ...s, incarcat:true, lipsa:lipsaInBd(err), eroare:lipsaInBd(err) ? null : (err.message || String(err)) })); return }
-      setSt({ incarcat:true, lipsa:false, eroare:null, stare:rV.data?.stare_loturi || null, triere:rV.data || null,
-        harta:new Map((rE.data || []).map(r => [Number(r.document_id), { eligibil:r.eligibil === true, motiv:String(r.motiv) }])) })
-    })().catch(e => { if (viu) setSt(s => ({ ...s, incarcat:true, eroare:e?.message || String(e) })) })
+    // la eroare / migrare lipsă se păstrează restul stării anterioare (ca înainte de extragerea funcției)
+    incarcaEligibilitate(licitatieId).then(s2 => { if (viu) setSt(s => (s2.exceptie ? { ...s, incarcat:true, eroare:s2.eroare }
+      : s2.eroare || s2.lipsa ? { ...s, incarcat:true, lipsa:s2.lipsa, eroare:s2.eroare } : s2)) })
     return () => { viu = false }
   }, [licitatieId, tick])
   const activ = st.incarcat && !st.lipsa && !st.eroare
-  const blocat = useCallback(id => {
-    // review Jakarinos P2 #9: nu „liber” cât poarta nu e citită / a căzut — motiv explicit; doar migrarea lipsă lasă serverul să decidă
-    if (st.lipsa) return null
-    if (st.eroare) return 'eroare_poarta'
-    if (!st.incarcat) return 'verificare_in_curs'
-    const e = st.harta.get(Number(id))
-    if (e) return e.eligibil ? null : e.motiv
-    // document apărut după ultima citire a porții: nou = necunoscut, deci starea licitației decide
-    return st.stare === 'fara_loturi' ? null : st.stare === 'neinitializat' ? 'loturi_neinitializate' : 'de_triat'
-  }, [activ, st])
+  const blocat = useCallback(id => motivBlocat(st, id), [activ, st])   // eslint-disable-line react-hooks/exhaustive-deps
   return { ...st, activ, blocat, reincarca }
 }
 

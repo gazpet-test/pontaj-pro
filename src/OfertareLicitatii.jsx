@@ -30,6 +30,8 @@ import OfertareNomenclatoare from './OfertareNomenclatoare.jsx'
 import CantitatiPanel from './OfertareCantitati.jsx'
 import ClarificariPanel, { TextOriginalToggle, IntrebareRaspunsItem, ARHIVA_DOC_RE, MESAJ_ARHIVA } from './OfertareClarificari.jsx'
 import { citesteCuAi, avertismentCitire } from './ofertareCitireDoc.js'
+import { useCitireToateRc, ButonCitireToateRc, PanouCitireToateRc } from './OfertareCitireToateRc.jsx'   // „Citește toate răspunsurile autorității” (21.12.2026)
+import { numarRc } from './ofertareCitireToateRc.js'
 import GarantieSection, { useSemnalGarantie } from './OfertareGarantie.jsx'
 import { termenMutat, indicatorGarantie } from './ofertareGarantieValabilitate.js'
 import PropunerePanel, { PropunereRezumat } from './OfertarePropunere.jsx'
@@ -3536,7 +3538,10 @@ const TIP_NOU = {
 }
 const estePlaceholderDoc = d => !d.fisier_path || String(d.fisier_path).includes('/neincarcat/')
 const fmtDataScurt = d => d ? new Date(d).toLocaleString('ro-RO', { day:'2-digit', month:'2-digit', year:'numeric', hour:'2-digit', minute:'2-digit' }) : '—'
-function DocumenteNoiSection({ licitatie: l, showToast = null }) {
+// citire / nRc / reloadKey (21.12.2026): controlerul „Citește toate răspunsurile autorității” al fișei — butonul de aici îl folosește pe
+// același ca banda roșie; cât rulează, butoanele per document stau blocate, iar o citire per document în curs blochează pornirea lui.
+// Exportat pentru testul de integrare (OfertareCitireToateRc.integrare.test.jsx).
+export function DocumenteNoiSection({ licitatie: l, showToast = null, citire = null, nRc = 0, reloadKey = null }) {
   const [docs, setDocs] = useState(null)
   const vizibile = docs ? primiteVizibile(docs) : null   // fără fișierele extrase din arhive (rămâne arhiva, cu rezumat)
   const [toate, setToate] = useState([])      // toată Documentația licitației — ca să știm ce e deja citit
@@ -3574,7 +3579,9 @@ function DocumenteNoiSection({ licitatie: l, showToast = null }) {
     if (alt) return { citit: false, alt, fam: fam ? fam[1] : `un document de tip „${d.tip}”` }
     return null
   }
-  useEffect(() => { load() }, [l.id])   // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { load() }, [l.id, reloadKey])   // eslint-disable-line react-hooks/exhaustive-deps
+  // „citește toate” în zbor (inclusiv o rulare veche care își termină documentul curent) → citirea per document nu pornește
+  const toateRuleaza = !!citire?.lotActiv
   const anunta = (t, tip = 'ok') => { if (showToast) showToast(t, tip); else setMsg({ t, tip }) }
   const deschide = async d => {
     const { data, error } = await supabase.storage.from('ofertare').createSignedUrl(d.fisier_path, 600)
@@ -3582,6 +3589,12 @@ function DocumenteNoiSection({ licitatie: l, showToast = null }) {
     window.open(data.signedUrl, '_blank')
   }
   const citeste = async d => {
+    if (citire?.lotInZbor?.()) return
+    // ocuparea stă în controlerul fișei și se eliberează când citirea se TERMINĂ, chiar dacă fila s-a demontat între timp (review jak r1 P1-2)
+    const elibereaza = citire?.ocupaDoc?.() || (() => {})
+    try { await citesteUnDoc(d) } finally { elibereaza() }
+  }
+  const citesteUnDoc = async d => {
     setBusy(d.id); setMsg(null); setEroareCitire(m => ({ ...m, [d.id]: null }))
     // Regula documentației (06.10): necitit → întâi pe felii (ca „Procesează”), apoi rezumatul din text. Colegii fără
     // drept de cheltuială (poarta owner/responsabil) primesc mesaj pe card, FĂRĂ apel AI (Copilot P1: nu mai cad pe PDF întreg).
@@ -3628,6 +3641,7 @@ function DocumenteNoiSection({ licitatie: l, showToast = null }) {
           title="Întreabă SEAP acum dacă a apărut ceva nou pe anunțul ăsta. Altfel verificarea automată rulează de două ori pe zi.">
           {verific ? '⏳ verific SEAP…' : '🔄 Verifică SEAP acum'}
         </button>
+        <ButonCitireToateRc c={citire} n={nRc} mic />
       </div>
       {veghe && (
         <div style={{ marginBottom:10, padding:'9px 11px', background:G.bg, borderRadius:9, border:`1px solid ${G.border2}`, fontSize:12 }}>
@@ -3663,11 +3677,11 @@ function DocumenteNoiSection({ licitatie: l, showToast = null }) {
                   : <button style={{ ...S.btnS, padding:'3px 9px', fontSize:11.5 }} onClick={() => deschide(d)}>📎 Deschide documentul original</button>}
                 {sc?.citit && <span style={{ fontSize:11.5, fontWeight:800, color:G.green, border:`1px solid ${G.green}55`, borderRadius:6, padding:'1px 7px' }}>✅ Deja citit în Documentație{sc.bucati ? ` (spart în ${sc.bucati} bucăți)` : ''}</span>}
                 {sc?.citit ? (
-                  <button style={{ ...S.btnS, padding:'2px 8px', fontSize:10.5, color:G.dim }} disabled={ph || !!busy || !!lotB} onClick={() => citeste(d)}
+                  <button style={{ ...S.btnS, padding:'2px 8px', fontSize:10.5, color:G.dim }} disabled={ph || !!busy || !!lotB || toateRuleaza} onClick={() => citeste(d)}
                     title={lotB ? mesajLot(lotB) : 'E deja citit în Documentație — recitește-l aici doar dacă vrei rezumatul de document nou'}>{busy === d.id ? (progres || '⏳ citesc…') : 'recitește'}</button>
                 ) :
                 <button style={{ ...S.btnS, padding:'3px 9px', fontSize:11.5, color: ph ? G.dim : G.ofertare, borderColor: ph ? G.border2 : G.ofertare + '66', opacity: ph ? .5 : 1, cursor: ph || busy ? 'default' : 'pointer' }}
-                  disabled={ph || ARHIVA_DOC_RE.test(d.nume_original || '') || !!busy || !!lotB} onClick={() => citeste(d)} title={ph ? 'Fișierul nu e în platformă — urcă-l întâi din Documente' : lotB ? mesajLot(lotB) : ARHIVA_DOC_RE.test(d.nume_original || '') ? MESAJ_ARHIVA : c ? 'Recitește documentul cu AI (Sonnet)' : 'Citește documentul cu AI (Sonnet): tip, rezumat, modificări, întrebări răspunse'}>
+                  disabled={ph || ARHIVA_DOC_RE.test(d.nume_original || '') || !!busy || !!lotB || toateRuleaza} onClick={() => citeste(d)} title={toateRuleaza ? 'Se citesc acum toate răspunsurile autorității — așteaptă să termine' : ph ? 'Fișierul nu e în platformă — urcă-l întâi din Documente' : lotB ? mesajLot(lotB) : ARHIVA_DOC_RE.test(d.nume_original || '') ? MESAJ_ARHIVA : c ? 'Recitește documentul cu AI (Sonnet)' : 'Citește documentul cu AI (Sonnet): tip, rezumat, modificări, întrebări răspunse'}>
                   {busy === d.id ? (progres || '⏳ citesc…') : c ? '🤖 recitește' : '🤖 Citește cu AI'}
                 </button>}
                 {lotB && !ph && <span style={{ fontSize:11, color:G.orange }}>{mesajLot(lotB)}</span>}
@@ -3718,7 +3732,10 @@ function DocumenteNoiSection({ licitatie: l, showToast = null }) {
 // Review Copilot r1: (1) se reîncarcă la schimbarea tab-ului (reloadKey) și la 60 s — procesarea e asincronă, statusul se schimbă
 // cu fișa deschisă; (2) eroarea de citire NU e „nimic necitit” — afișează un avertisment (fail-closed vizibil); (3) rezultatul e legat
 // de licitația pentru care a fost cerut (nu se afișează documentele licitației precedente).
-function BannerRcNecitit({ licitatie: l, onProceseaza, reloadKey = null }) {
+// 21.12.2026: citire = controlerul „Citește toate răspunsurile autorității” (butonul lângă „Procesează”, care rămâne doar navigare);
+// citirea plătită pornește numai după confirmarea din panou (listă + cost), pentru cine trece poarta. onStari(docs) dă fișei
+// rândurile RPC-ului (aceeași numărătoare N și pentru butonul din fila Clarificări — o singură citire a stărilor).
+export function BannerRcNecitit({ licitatie: l, onProceseaza, reloadKey = null, citire = null, onStari = null }) {
   const [st, setSt] = useState({ licId: null, docs: null, eroare: null })
   const [tick, setTick] = useState(0)
   useEffect(() => { const t = setInterval(() => setTick(x => x + 1), 60000); return () => clearInterval(t) }, [])
@@ -3731,6 +3748,7 @@ function BannerRcNecitit({ licitatie: l, onProceseaza, reloadKey = null }) {
     return () => { activ = false }
   }, [l.id, reloadKey, tick])
   const curent = st.licId === l.id
+  useEffect(() => { onStari?.(curent ? st.docs : null) }, [curent, st.docs, onStari])
   const r = useMemo(() => curent && st.docs ? rcNecitite(st.docs, l.termen_depunere) : null, [curent, st.docs, l.termen_depunere])
   if (curent && st.eroare) return (
     <div style={{ background: G.orange + '1f', border: `1.5px dashed ${G.orange}`, borderRadius: 12, padding: '10px 16px', margin: '-6px 0 16px', fontSize: 13, color: G.orange, fontWeight: 700 }}>
@@ -3755,6 +3773,7 @@ function BannerRcNecitit({ licitatie: l, onProceseaza, reloadKey = null }) {
           {r.rosu && r.partiale.length > 0 ? ` — plus ${r.partiale.length} citit parțial` : ''}
         </div>
       </div>
+      <ButonCitireToateRc c={citire} n={r.necitite.length + r.partiale.length} />
       <button style={{ ...S.btnP, borderRadius: 10, background: col }} onClick={onProceseaza}>📥 Procesează</button>
     </div>
   )
@@ -3902,6 +3921,10 @@ function LicitatieDetailModal({ licitatie: l, profile, echipa = [], onChanged, o
     })
     return () => { activ = false }
   }, [l.id])
+  // „Citește toate răspunsurile autorității” (21.12.2026): UN controler pe fișă, folosit de banda roșie și de fila Clarificări.
+  // Aceleași reguli de sărire ca butonul per document (fișier lipsă, arhivă, poarta pe loturi); rcStari = rândurile benzii (N).
+  const citireRc = useCitireToateRc({ licitatie: l, profile, estePlaceholder: estePlaceholderDoc, esteArhiva: d => ARHIVA_DOC_RE.test(d.nume_original || '') })
+  const [rcStari, setRcStari] = useState(null)
   // R7 propagare: semnalul garanției pe termenul CURENT (aceeași evaluare ca în tab-ul 🛡) — KPI-ul nu mai e verde
   // doar pentru că status = 'original' când termenul s-a mutat sau polița nu acoperă cerința recalculată
   // indicatorGarantie: KPI + eticheta tab-ului din aceeași funcție (testată); polița încă neoriginală rămâne „în curs” roșu,
@@ -3976,7 +3999,8 @@ function LicitatieDetailModal({ licitatie: l, profile, echipa = [], onChanged, o
         </div>
         <div style={{ fontSize:15, color:G.muted, margin:'6px 0 18px', maxWidth:900 }}>{l.obiect}</div>
         <div style={{ margin:'-10px 0 12px' }}><CostAI licitatieId={l.id} /></div>
-        <BannerRcNecitit licitatie={l} reloadKey={tab} onProceseaza={() => setTab('documente')} />
+        <BannerRcNecitit licitatie={l} reloadKey={`${tab}:${citireRc.gataN}`} onProceseaza={() => setTab('documente')} citire={citireRc} onStari={setRcStari} />
+        <PanouCitireToateRc c={citireRc} />
         {sT.fel === 'trecut' && <BannerTermenTrecut licitatie={l} stare={sT} profile={profile}
           onAmDepus={() => { onClose(); onGoPropunere?.() }} onNuAmDepus={(motiv) => onInchideNedepusa?.(l, motiv)} />}
 
@@ -4040,7 +4064,7 @@ function LicitatieDetailModal({ licitatie: l, profile, echipa = [], onChanged, o
             {tab === 'propunere' && <PropunereRezumat st={ptSt} onDeschide={() => { onClose(); onGoPropunere?.() }} />}
 
             {tab === 'verificari' && <VerificareFinalaSection licitatie={l} profile={profile} />}
-            {tab === 'clarificari' && <DocumenteNoiSection licitatie={l} showToast={showToast} />}
+            {tab === 'clarificari' && <DocumenteNoiSection licitatie={l} showToast={showToast} citire={citireRc} nRc={numarRc(rcStari)} reloadKey={citireRc.gataN} />}
             {tab === 'clarificari' && (
               <div style={{ ...S.card, padding:16, background:G.surface }}>
                 <div style={{ display:'flex', alignItems:'center', gap:10, marginBottom:10, flexWrap:'wrap' }}>
