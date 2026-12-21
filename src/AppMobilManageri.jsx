@@ -140,7 +140,8 @@ export default function AppMobilManageri() {
       // o singură citire ușoară (rândul propriu din user_module_access, ca la Logistica / Marketing), în paralel cu dreptul probelor;
       // owner-ul nu are nevoie de ea; o eroare = „necunoscut” -> butonul se arată, verificarea de la apăsare decide (L18)
       const [{ data: probeDrept, error: probeErr }, accesExecutie] = await Promise.all([
-        supabase.rpc('probe_teren_drept', { p_scriere: true }),
+        // 20270307b: acelasi predicat ca ecranul (dreptul modulului + pentru conturile teren sesiunea / eligibilitatea)
+        supabase.rpc('probe_teren_acces', { p_scriere: true }),
         prof?.is_owner === true ? null : Promise.resolve(supabase.from('user_module_access').select('access_level').eq('profile_id', user.id).eq('module', 'executie'))
           .catch(e => ({ data: null, error: e || { message: 'eroare' } })),
       ])
