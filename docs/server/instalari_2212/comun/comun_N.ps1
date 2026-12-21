@@ -35,10 +35,16 @@ function J([string]$m) {
 
 # Ultima linie a pasului: "OK <pas>" sau "EROARE <pas> <motiv>" (si in jurnal). $script:CodFinal = 0 doar pentru OK cu jurnal complet;
 # jurnal nescris = EROARE (cu mentiunea ca pasul s-a facut). Pasii ies cu "exit $script:CodFinal".
+# r6 (Jakarinos r5 P2): codul final se stabileste DUPA scrierea liniei OK si dupa reverificarea indicatorului (si ultima scriere poate pica);
+# atunci ultima linie de pe ecran devine EROARE si codul 1.
 function Stop-Jurnal([bool]$Ok, [string]$Motiv = '') {
-  if ($Ok -and -not $script:JurnalNescris) { $script:CodFinal = 0; J ('OK ' + $script:NumePas) }
-  elseif ($Ok) { $script:CodFinal = 1; J ('EROARE ' + $script:NumePas + ' - pasul S-A FACUT, dar jurnalul NU s-a scris complet (' + $script:FisJurnal + '): copiaza iesirea pentru chat') }
-  else { $script:CodFinal = 1; J ('EROARE ' + $script:NumePas + ' ' + $Motiv + $(if ($script:JurnalNescris) { ' (si jurnalul NU s-a scris complet)' } else { '' })) }
+  $script:CodFinal = 1
+  if ($Ok -and -not $script:JurnalNescris) {
+    J ('OK ' + $script:NumePas)
+    if (-not $script:JurnalNescris) { $script:CodFinal = 0; return }
+  }
+  if ($Ok) { J ('EROARE ' + $script:NumePas + ' - pasul S-A FACUT, dar jurnalul NU s-a scris complet (' + $script:FisJurnal + '): copiaza iesirea pentru chat') }
+  else { J ('EROARE ' + $script:NumePas + ' ' + $Motiv + $(if ($script:JurnalNescris) { ' (si jurnalul NU s-a scris complet)' } else { '' })) }
 }
 
 # Ruleaza un program, cu iesirea (stdout / stderr) in fisiere din jurnal; intoarce @{ cod; out; err }. Timeout = proces oprit + exceptie.
