@@ -12,10 +12,18 @@
 #      oricare dintre cele trei ar trimite), cele de dinainte trec; keydown si keyup se numara. T = min(crearea + buget, ceasul citit la pasul 1 + --fereastra-enter-s). Browserul verifica T la procesarea tastei, deci nici o suspendare
 #      a procesului Python, nici o comanda ramasa in tranzit, nici un Enter al omului in tab (poarta nu se consuma) nu pot duce la un Enter dupa T:
 #      limita de 22:00 / expirare (crearea + buget < limita, verificat de executor) si "OPRIT opreste orice Enter mai tarziu de fereastra-enter-s" sunt
-#      impuse de browser. PRECONDITIE verificata la FIECARE trimitere, imediat dupa punerea portii (CDP DOMDebugger.getEventListeners pe window, doar
-#      citire): pe window, in captura, exista DOAR cele trei ascultatoare ale portii (keydown / keypress / keyup; unul pus de WhatsApp inaintea ei ar
-#      rula primul); altfel / necitit -> ABORT_POARTA_BROWSER_NESIGURA (poarta scoasa, Enter neapasat). Probat intr-un Edge real (test_wa_coada.py,
-#      TestBrowserReal): dupa T, nici document (captura / bubble), nici editorul, nici window bubble nu primesc nimic, iar editorul ramane neschimbat. Instalarea esuata = ABORT_POARTA_BROWSER_NEINSTALATA (nimic trimis).
+#      impuse de browser. POARTA E PRIMA (sonda 21.12.2026: WhatsApp Web are el insusi 3 ascultatori keydown in captura pe window, pusi la incarcare;
+#      ascultatorii de pe acelasi obiect si aceeasi faza ruleaza in ordinea inregistrarii, deci o poarta adaugata dupa ei ar rula DUPA ei): prin CDP se
+#      citesc ascultatorii de tastatura in captura pe window, in ordine (DOMDebugger.getEventListeners, cu obiectul functiei fiecaruia), apoi INTR-UN
+#      SINGUR apel sincron in pagina se scot ai paginii, se pune poarta, se pun la loc ai paginii in aceeasi ordine si cu aceleasi optiuni (capture /
+#      passive / once). Verificat la FIECARE trimitere, prin a doua citire CDP: pe fiecare tip (keydown / keypress / keyup) primul ascultator in
+#      captura pe window e poarta ACESTEI trimiteri (identitate + tok), o singura data, iar ai paginii sunt tot atatia; altfel / necitit ->
+#      ABORT_POARTA_BROWSER_NESIGURA (poarta scoasa, Enter neapasat). Window in captura e primul nod al drumului oricarui eveniment de tastatura, deci
+#      poarta prima ruleaza inaintea ORICARUI ascultator al paginii. Ascultatorii din ALTE lumi JS ale paginii (scriptul unei extensii) nu apar in
+#      citirea din lumea paginii si nu pot fi mutati: lumile se enumera (Runtime.enable) si trebuie sa aiba 0 ascultatori de tastatura in captura pe
+#      window, inainte si dupa punere (altfel NESIGURA). Probat intr-un Edge real (test_wa_coada.py, TestBrowserReal), cu 3 ascultatori
+#      "WhatsApp" pusi in captura pe window inaintea portii: dupa T, nici ei, nici document (captura / bubble), nici editorul, nici window bubble nu
+#      primesc nimic, iar editorul ramane neschimbat. Instalarea esuata = ABORT_POARTA_BROWSER_NEINSTALATA (nimic trimis).
 # Dupa page.keyboard.press("Enter") (metoda inlocuita doar pentru tasta "Enter" exacta; press se intoarce dupa procesarea tastei), lansatorul citeste
 # starea portii si o scoate: exact o apasare vazuta si blocata INTREG (keydown si keyup) -> ABORT_POARTA_BROWSER (nimic trimis); orice altceva (alt Enter
 # in tab, keyup trecut, stare necitita) = ambiguu: wa_send continua (fara bifa -> SENT_PENDING -> incert; sigur).
@@ -23,8 +31,10 @@
 # Coduri proprii (toate INAINTE de Enter / cu Enter blocat): ABORT_TRIMITE_ARGUMENTE, ABORT_TRIMITE_FARA_LACAT, ABORT_TRIMITE_FARA_CREARE,
 # ABORT_COADA_OPRITA, ABORT_TERMEN_ABSOLUT, ABORT_POARTA_BROWSER_NEINSTALATA, ABORT_POARTA_BROWSER_NESIGURA, ABORT_POARTA_BROWSER. Restul iesirii este
 # a lui wa_send.py.
-# Limita cunoscuta: daca procesul moare intre punerea portii si scoaterea ei, poarta ramane in tab pana la reincarcarea paginii si blocheaza Enter-ul
-# simplu dupa T (lacatul tab-ului ramane si el al procesului mort -> paznicul anunta omul, care reincarca tab-ul).
+# Limite cunoscute: daca procesul moare intre punerea portii si scoaterea ei, poarta ramane in tab pana la reincarcarea paginii si blocheaza Enter-ul
+# simplu dupa T (lacatul tab-ului ramane si el al procesului mort -> paznicul anunta omul, care reincarca tab-ul; sonda o vede dupa marcaj).
+# Ascultatorii paginii pusi la loc NU mai sunt legati de un eventual AbortSignal al paginii (CDP nu-l arata): un abort ulterior al paginii nu-i mai
+# scoate (raman pana la reincarcarea tab-ului). Nu atinge siguranta (raman dupa poarta); doar comportamentul paginii.
 import os, sys, time, uuid, runpy
 
 EPOCA_FILETIME = 116444736000000000
@@ -35,8 +45,13 @@ FEREASTRA_ENTER_IMPLICITA = 10.0
 # T in milisecunde epoca (Date.now()), acelasi ceas al masinii.
 # Jakarinos r8: poarta acopera TOATE evenimentele tastei (keydown, keypress, keyup): oricare dintre ele, cu Enter fara modificatori dupa T, e oprit
 # (preventDefault + stopImmediatePropagation) - nu conteaza la care eveniment trimite WhatsApp. keydown si keyup se numara separat (n / nu).
-JS_POARTA = r"""(a) => {
+# Poarta PRIMA (sonda 21.12.2026): `a.pagina` = ascultatorii paginii de tastatura in captura pe window ({type, passive, once}, in ordinea CDP),
+# iar h = functiile lor (obiectele trimise prin CDP, in aceeasi ordine). Totul sincron: scoate-i, pune poarta, pune-i la loc (in `finally`, ca o
+# eroare la jumatate sa nu lase pagina fara ei; re-adaugarea unui ascultator deja prezent nu face nimic). Functia portii poarta marcajul
+# __waCoadaPoarta (nescriibil), ca sonda sa deosebeasca o poarta ramasa de ascultatorii paginii.
+JS_POARTA = r"""function (a, ...h) {
   const tipuri = ['keydown', 'keypress', 'keyup'];
+  if (!Array.isArray(a.pagina) || a.pagina.length !== h.length) throw new Error('pagina');
   const vechi = window.__waCoadaPoarta;
   if (vechi) for (const t of tipuri) window.removeEventListener(t, vechi.f, true);
   const g = {tok: a.tok, t: a.t, n: 0, ultim: null, nu: 0, ultim_up: null};
@@ -47,9 +62,24 @@ JS_POARTA = r"""(a) => {
     else if (e.type === 'keyup') { g.nu++; g.ultim_up = tarziu ? 'blocat' : 'trecut'; }
     if (tarziu) { e.preventDefault(); e.stopImmediatePropagation(); }
   };
-  window.__waCoadaPoarta = g;
-  for (const t of tipuri) window.addEventListener(t, g.f, true);
+  Object.defineProperty(g.f, '__waCoadaPoarta', {value: true});
+  const p = a.pagina.map((x, i) => ({type: x.type, h: h[i], o: {capture: true, passive: x.passive === true, once: x.once === true}}));
+  try {
+    for (const x of p) window.removeEventListener(x.type, x.h, true);
+    window.__waCoadaPoarta = g;
+    for (const t of tipuri) window.addEventListener(t, g.f, true);
+  } finally {
+    for (const x of p) window.addEventListener(x.type, x.h, x.o);
+  }
   return a.tok;
+}"""
+# Marcajul ascultatorilor (h, in ordinea CDP): ai_nostri = orice poarta a cozii (marcaj sau poarta curenta din window); a_portii = EXACT poarta cu
+# tok-ul dat (identitate). poarta = exista poarta in window. ACELASI text in wa_coada_sonda.py (paritate testata).
+JS_AI_NOSTRI = r"""function (tok, ...h) {
+  const g = window.__waCoadaPoarta;
+  return {poarta: g != null,
+          ai_nostri: h.map(x => !!x && (x.__waCoadaPoarta === true || (!!g && x === g.f))),
+          a_portii: h.map(x => !!g && typeof tok === 'string' && g.tok === tok && x === g.f)};
 }"""
 JS_STARE = r"""(tok) => { const g = window.__waCoadaPoarta;
   return (g && g.tok === tok) ? {n: g.n, ultim: g.ultim, nu: g.nu, ultim_up: g.ultim_up} : null; }"""
@@ -61,36 +91,142 @@ JS_SCOATE = r"""(tok) => { const g = window.__waCoadaPoarta;
 TIPURI_TASTATURA = ("keydown", "keyup", "keypress")
 
 
-def ascultatori_captura(listeners):
-    """Din DOMDebugger.getEventListeners(window): {tip: cate ascultatoare in faza de CAPTURA} pentru keydown / keyup / keypress. Fail-closed: lista sau o
-    intrare fara `type` text / `useCapture` boolean = None (necitit). Aceeasi regula ca wa_coada_sonda.ascultatori_captura_tastatura (paritate testata)."""
+def ascultatori_tastatura(listeners):
+    """Din DOMDebugger.getEventListeners(window): lista ascultatorilor keydown / keyup / keypress in faza de CAPTURA, in ordinea CDP (= ordinea
+    inregistrarii = ordinea in care ii cheama browserul), ca [{type, passive, once, h}] (h = objectId-ul functiei date la addEventListener).
+    Fail-closed: lista sau o intrare fara `type` text / `useCapture` boolean = None; la un ascultator de tastatura in captura si fara
+    originalHandler.objectId / `passive` / `once` booleene = None (nu poate fi mutat dupa poarta). ACEEASI regula ca wa_coada_sonda (paritate testata)."""
     if not isinstance(listeners, list): return None
-    n = {t: 0 for t in TIPURI_TASTATURA}
+    r = []
     for x in listeners:
         if not isinstance(x, dict) or not isinstance(x.get("type"), str) or not isinstance(x.get("useCapture"), bool): return None
-        if x["type"] in n and x["useCapture"]: n[x["type"]] += 1
+        if x["type"] in TIPURI_TASTATURA and x["useCapture"]:
+            h = x.get("originalHandler")
+            oid = h.get("objectId") if isinstance(h, dict) else None
+            if not isinstance(oid, str) or not oid or not isinstance(x.get("passive"), bool) or not isinstance(x.get("once"), bool): return None
+            r.append({"type": x["type"], "passive": x["passive"], "once": x["once"], "h": oid})
+    return r
+
+
+def marcaj_valid(m, n):
+    """Rezultatul JS_AI_NOSTRI pentru n ascultatori: {poarta: bool, ai_nostri: [bool]*n, a_portii: [bool]*n}. Altfel False (necitit)."""
+    if not isinstance(m, dict) or not isinstance(m.get("poarta"), bool): return False
+    return all(isinstance(m.get(k), list) and len(m[k]) == n and all(isinstance(v, bool) for v in m[k]) for k in ("ai_nostri", "a_portii"))
+
+
+def poarta_prima(pagina, dupa, marcaj):
+    """Pur (testat). Dupa punere (`dupa` + `marcaj` = a doua citire CDP): pe FIECARE tip (keydown / keypress / keyup) primul ascultator in captura pe
+    window e poarta acestei trimiteri (a_portii), ea apare o singura data, nicio alta poarta a cozii nu e in lista, iar ascultatorii paginii sunt
+    tot atatia cat in `pagina` (prima citire, fara portile cozii). Altfel False."""
+    if any(n and not a for n, a in zip(marcaj["ai_nostri"], marcaj["a_portii"])): return False
+    for t in TIPURI_TASTATURA:
+        seq = [a for x, a in zip(dupa, marcaj["a_portii"]) if x["type"] == t]
+        if not seq or seq[0] is not True or seq.count(True) != 1 or len(seq) - 1 != sum(1 for x in pagina if x["type"] == t): return False
+    return True
+
+
+GRUP_CDP = "wa_coada_poarta"
+
+
+def _cheama(cdp, oid, functie, argumente):
+    """Runtime.callFunctionOn pe window (lumea principala a paginii); valoarea intoarsa sau None (exceptie in pagina)."""
+    r = cdp.send("Runtime.callFunctionOn", {"functionDeclaration": functie, "objectId": oid, "arguments": argumente, "returnByValue": True,
+                                            "silent": True})
+    if not isinstance(r, dict) or r.get("exceptionDetails"): return None
+    return (r.get("result") or {}).get("value")
+
+
+def lumi_secundare(contexte, cadru):
+    """Pur (testat): contextele JS raportate la Runtime.enable -> id-urile celorlalte lumi (izolate: extensii, Playwright) ale cadrului principal.
+    None (necitit) daca lumea principala a cadrului nu apare (lista incompleta) sau o intrare nu e citibila."""
+    if not isinstance(contexte, list): return None
+    principala, altele = False, []
+    for c in contexte:
+        if not isinstance(c, dict) or not isinstance(c.get("auxData"), dict): return None
+        if c["auxData"].get("frameId") != cadru: continue
+        if c["auxData"].get("isDefault") is True: principala = True
+        elif isinstance(c.get("id"), int) and not isinstance(c.get("id"), bool): altele.append(c["id"])
+        else: return None
+    return altele if principala else None
+
+
+def numara_tastatura(listeners):
+    """Cate ascultatoare keydown / keyup / keypress in captura are lista CDP; None daca lista / o intrare nu e citibila."""
+    if not isinstance(listeners, list): return None
+    n = 0
+    for x in listeners:
+        if not isinstance(x, dict) or not isinstance(x.get("type"), str) or not isinstance(x.get("useCapture"), bool): return None
+        n += x["type"] in TIPURI_TASTATURA and x["useCapture"]
     return n
 
 
-DOAR_POARTA = {"keydown": 1, "keyup": 1, "keypress": 1}      # precondita: pe window, in captura, DOAR cele 3 ascultatoare ale portii
+def tastatura_alte_lumi(cdp, grup):
+    """Ascultatorii de tastatura in captura pe window din CELELALTE lumi JS ale cadrului principal (ex. scriptul unei extensii). Ei NU apar in citirea
+    din lumea paginii, nu pot fi mutati dupa poarta si, pusi inaintea ei, ruleaza inaintea ei (probat in Edge real) -> trebuie sa fie 0.
+    Lumile se afla din Runtime.enable (browserul raporteaza toate contextele existente inaintea raspunsului). Doar citire. None = necitit."""
+    cadru = cdp.send("Page.getFrameTree")["frameTree"]["frame"]["id"]
+    contexte = []
+    f = lambda e: contexte.append(e.get("context") if isinstance(e, dict) else None)
+    cdp.on("Runtime.executionContextCreated", f)
+    try: cdp.send("Runtime.enable")
+    finally:
+        try: cdp.send("Runtime.disable")
+        except Exception: pass
+        cdp.remove_listener("Runtime.executionContextCreated", f)
+    altele = lumi_secundare(contexte, cadru)
+    if altele is None: return None
+    n = 0
+    for i in altele:
+        o = cdp.send("Runtime.evaluate", {"expression": "window", "contextId": i, "objectGroup": grup})
+        oid = (o.get("result") or {}).get("objectId")
+        if not oid: return None
+        k = numara_tastatura(cdp.send("DOMDebugger.getEventListeners", {"objectId": oid}).get("listeners"))
+        if k is None: return None
+        n += k
+    return n
 
 
-def captura_pe_window(page):
-    """Citire prin CDP (Runtime.evaluate("window") + DOMDebugger.getEventListeners); nu schimba nimic in pagina. Eroare = None (necitit)."""
+def _citeste(cdp, tok):
+    """(oid window, lista ascultatorilor de tastatura in captura, marcaj, n din alte lumi) sau None (necitit). Doar citire."""
+    o = cdp.send("Runtime.evaluate", {"expression": "window", "objectGroup": GRUP_CDP})
+    oid = (o.get("result") or {}).get("objectId")
+    if not oid: return None
+    lista = ascultatori_tastatura(cdp.send("DOMDebugger.getEventListeners", {"objectId": oid}).get("listeners"))
+    if lista is None: return None
+    m = _cheama(cdp, oid, JS_AI_NOSTRI, [{"value": tok}] + [{"objectId": x["h"]} for x in lista])
+    if not marcaj_valid(m, len(lista)): return None
+    alte = tastatura_alte_lumi(cdp, GRUP_CDP)
+    if alte is None: return None
+    return oid, lista, m, alte
+
+
+def pune_poarta(page, t_ms, tok):
+    """Pune poarta PRIMA in captura pe window si o verifica. None = pusa si verificata; altfel (fel, motiv), fel = "NEINSTALATA" | "NESIGURA"
+    (apelantul scoate poarta si nu apasa Enter)."""
     cdp = None
     try:
         cdp = page.context.new_cdp_session(page)
-        o = cdp.send("Runtime.evaluate", {"expression": "window", "objectGroup": "wa_coada_poarta"})
-        oid = (o.get("result") or {}).get("objectId")
-        if not oid: return None
-        r = cdp.send("DOMDebugger.getEventListeners", {"objectId": oid})
-        try: cdp.send("Runtime.releaseObjectGroup", {"objectGroup": "wa_coada_poarta"})
-        except Exception: pass
-        return ascultatori_captura(r.get("listeners"))
-    except Exception:
+        c = _citeste(cdp, tok)
+        if c is None: return "NESIGURA", "ascultatorii de tastatura din captura pe window nu se pot citi"
+        oid, lista, m, alte = c
+        if alte != 0: return "NESIGURA", f"{alte} ascultatori de tastatura in captura pe window din alta lume JS (extensie): poarta nu poate fi prima"
+        pagina = [x for x, nostru in zip(lista, m["ai_nostri"]) if not nostru]
+        try:
+            r = _cheama(cdp, oid, JS_POARTA, [{"value": {"t": t_ms, "tok": tok, "pagina": [{k: x[k] for k in ("type", "passive", "once")} for x in pagina]}}]
+                        + [{"objectId": x["h"]} for x in pagina])
+        except Exception:
+            r = None
+        if r != tok: return "NEINSTALATA", "poarta din pagina nu s-a putut pune"
+        c2 = _citeste(cdp, tok)
+        if c2 is None: return "NESIGURA", "ascultatorii de dupa punere nu se pot citi"
+        if c2[3] != 0 or not poarta_prima(pagina, c2[1], c2[2]): return "NESIGURA", "poarta nu e prima pe fiecare tip de tasta in captura pe window"
         return None
+    except Exception:
+        return "NESIGURA", "citirea CDP a esuat"
     finally:
         if cdp is not None:
+            try: cdp.send("Runtime.releaseObjectGroup", {"objectGroup": GRUP_CDP})
+            except Exception: pass
             try: cdp.detach()
             except Exception: pass
 
@@ -155,16 +291,16 @@ def main(argv=None):
         page = sys._getframe(1).f_globals.get("page")
         t_ms = int(min(t0 + buget, acum + fereastra) * 1000)
         try:
-            if page is None or page.evaluate(JS_POARTA, {"t": t_ms, "tok": tok}) != tok: raise RuntimeError("poarta neconfirmata")
-            # Precondita (Jakarinos r7): poarta trebuie sa fie SINGURUL ascultator de tastatura in captura pe window. Un ascultator pus de WhatsApp
-            # INAINTEA ei ar rula primul (si ar putea trimite inaintea blocarii); unul pus DUPA aceasta citire ruleaza dupa poarta (blocat de
-            # stopImmediatePropagation). Citire esuata / alt numar decat 1 = refuz, poarta scoasa, Enter neapasat.
-            n_captura = captura_pe_window(page)
-            if n_captura != DOAR_POARTA:
+            if page is None: raise RuntimeError("fara pagina")
+            # Poarta PRIMA (sonda 21.12.2026, inlocuieste "singurul ascultator" din Jakarinos r7): ascultatorii WhatsApp de captura pe window sunt mutati
+            # DUPA poarta, iar a doua citire CDP verifica ordinea. Unul pus de pagina DUPA aceasta verificare ruleaza dupa poarta (oprit de
+            # stopImmediatePropagation). Citire esuata / poarta nu e prima = refuz, poarta scoasa, Enter neapasat.
+            refuz = pune_poarta(page, t_ms, tok)
+            if refuz is not None:
                 try: page.evaluate(JS_SCOATE, tok)
                 except Exception: pass
-                iesi(f"ABORT_POARTA_BROWSER_NESIGURA (ascultatori de tastatura in captura pe window: "
-                     f"{'necititi' if n_captura is None else n_captura}; Enter NU s-a apasat, nimic trimis)")
+                if refuz[0] == "NEINSTALATA": raise RuntimeError(refuz[1])
+                iesi(f"ABORT_POARTA_BROWSER_NESIGURA ({refuz[1]}; Enter NU s-a apasat, nimic trimis)")
             kb = page.keyboard
             apasa = kb.press
 

@@ -41,40 +41,85 @@ import wa_coada_trimite as L                                            # consta
 def _conv():
     with open(os.path.join(D, "conv.jsonl"), "a", encoding="utf-8") as f:
         f.write(json.dumps({"la": os.environ["WA_COADA_ACUM"], "exp": "Asistent Test", "text": msg.strip()}) + "\n")
+TIPURI = ("keydown", "keypress", "keyup")
 class _Pagina:                                                            # `page` global, ca in wa_send.py (lansatorul il ia din cadrul apelantului)
-    def __init__(self, esec): self.poarta = None; self.esec = esec; self.keyboard = _Kb(self)
+    def __init__(self, esec):
+        self.poarta = None; self.esec = esec; self.keyboard = _Kb(self)
+        # ascultatorii de pe window, IN ORDINEA inregistrarii (ai "WhatsApp" din scenariu, pusi la incarcare); "trimite" = unul care ar trimite la Enter
+        self.lst = [{"id": f"wa-{i}", "passive": False, "once": False, **x} for i, x in enumerate(pas.get("ascultatori_wa", []))]
     def tasta_enter(self):                                                # browserul fals: keydown + keyup; poarta ARMATA decide; ce trece trimite caseta
         g = self.poarta
+        tarziu = g is not None and time.time() * 1000 > g["t"]
         if g is not None:
-            tarziu = time.time() * 1000 > g["t"]
             g["n"] += 1; g["nu"] += 1; g["ultim"] = g["ultim_up"] = "blocat" if tarziu else "trecut"
             if pas.get("keyup_trece"): g["ultim_up"] = "trecut"                # keydown inainte de T, keyup dupa (sau invers): fara dovada completa
-            if tarziu: return
+        # captura pe window, in ordine (keydown): un ascultator al paginii care trimite si e INAINTEA portii trimite oricum; poarta tarzie opreste restul
+        for x in self.lst:
+            if x["type"] != "keydown" or x.get("useCapture") is not True: continue
+            if x["id"].startswith("poarta-"):
+                if tarziu: return
+            elif x.get("trimite"): _conv(); return
+        if tarziu: return
         _conv()
+    def scoate_poarta(self):
+        self.lst = [x for x in self.lst if not x["id"].startswith("poarta-")]; self.poarta = None
     def evaluate(self, js, arg=None):
-        if js == L.JS_POARTA:
-            if self.esec: raise RuntimeError("pagina inchisa")
-            self.poarta = {"t": arg["t"], "tok": arg["tok"], "n": 0, "ultim": None, "nu": 0, "ultim_up": None}; return arg["tok"]
         if js == L.JS_STARE:
             g = self.poarta
             return {k: g[k] for k in ("n", "ultim", "nu", "ultim_up")} if g and g["tok"] == arg else None
         if js == L.JS_SCOATE:
-            if self.poarta and self.poarta["tok"] == arg: self.poarta = None; return True
+            if self.poarta and self.poarta["tok"] == arg: self.scoate_poarta(); return True
             return False
         raise RuntimeError("js necunoscut")
 class _Kb:
     def __init__(self, pg): self.pg = pg
     def press(self, key):
         if key == "Enter": self.pg.tasta_enter()
-class _Cdp:                                                               # CDP fals: ascultatorii de pe window = ai WhatsApp (din scenariu) + poarta
-    def __init__(self, pg): self.pg = pg
+class _Cdp:                                                               # CDP fals: window cu ascultatorii in ordine (WhatsApp din scenariu + poarta)
+    def __init__(self, pg): self.pg = pg; self.asc = []
+    def on(self, ev, f): self.asc.append((ev, f))
+    def remove_listener(self, ev, f): self.asc.remove((ev, f))
     def send(self, metoda, par=None):
+        pg = self.pg
         if pas.get("cdp_esec"): raise RuntimeError("cdp")
-        if metoda == "Runtime.evaluate": return {"result": {"objectId": "window-1"}}
+        if metoda == "Page.getFrameTree": return {"frameTree": {"frame": {"id": "F"}}}
+        if metoda == "Runtime.enable":                                    # contextele existente: principala + (din scenariu) o lume izolata
+            ctx = [{"id": 1, "auxData": {"isDefault": True, "type": "default", "frameId": "F"}}]
+            if "alta_lume" in pas: ctx.append({"id": 7, "auxData": {"isDefault": False, "type": "isolated", "frameId": "F"}})
+            for ev, f in list(self.asc):
+                if ev == "Runtime.executionContextCreated":
+                    for c in ctx: f({"context": c})
+            return {}
+        if metoda == "Runtime.evaluate": return {"result": {"objectId": "window-7" if par.get("contextId") == 7 else "window-1"}}
+        if metoda == "DOMDebugger.getEventListeners" and par["objectId"] == "window-7": return {"listeners": pas["alta_lume"]}
         if metoda == "DOMDebugger.getEventListeners":
-            l = [dict(x) for x in pas.get("ascultatori_wa", [])]
-            if self.pg.poarta is not None: l += [{"type": t, "useCapture": True} for t in ("keydown", "keypress", "keyup")]
+            l = []
+            for x in pg.lst:
+                e = {k: x[k] for k in ("type", "useCapture", "passive", "once") if k in x}
+                if not x.get("fara_functie"): e["originalHandler"] = {"type": "function", "objectId": x["id"]}
+                l.append(e)
             return {"listeners": l}
+        if metoda == "Runtime.callFunctionOn":
+            arg = par["arguments"]
+            if par["functionDeclaration"] == L.JS_AI_NOSTRI:
+                tok, ids = arg[0]["value"], [a["objectId"] for a in arg[1:]]
+                g = pg.poarta
+                return {"result": {"value": {"poarta": g is not None, "ai_nostri": [i.startswith("poarta-") for i in ids],
+                                             "a_portii": [g is not None and i == "poarta-" + g["tok"] and g["tok"] == tok for i in ids]}}}
+            if par["functionDeclaration"] == L.JS_POARTA:
+                if pg.esec: return {"exceptionDetails": {"text": "pagina inchisa"}}
+                a, ids = arg[0]["value"], [x["objectId"] for x in arg[1:]]
+                if pas.get("wa_intre_citiri"):                            # pagina pune un ascultator nou INTRE citire si punere (necunoscut lansatorului)
+                    pg.lst.insert(0, {"id": "wa-nou", "type": "keydown", "useCapture": True, "passive": False, "once": False, "trimite": True})
+                if pas.get("alta_lume_la_punere"): pas["alta_lume"] = [{"type": "keydown", "useCapture": True}]   # extensie aparuta intre citiri
+                pg.scoate_poarta()
+                scosi = [x for x in pg.lst if x["id"] in ids and x.get("useCapture")] if not pas.get("nu_muta") else []
+                pg.lst = [x for x in pg.lst if x not in scosi]
+                pg.poarta = {"t": a["t"], "tok": a["tok"], "n": 0, "ultim": None, "nu": 0, "ultim_up": None}
+                pg.lst += [{"id": "poarta-" + a["tok"], "type": t, "useCapture": True, "passive": False, "once": False} for t in TIPURI]
+                if not pas.get("nu_repune"): pg.lst += scosi
+                return {"result": {"value": a["tok"]}}
+            raise RuntimeError("functie necunoscuta")
         return {}
     def detach(self): pass
 class _Ctx:
@@ -624,22 +669,83 @@ class TestExecutor(Baza):
         self.assertEqual(self.apeluri("lacat")[-1], {"unealta": "lacat", "final": 1})
         self.assertTrue(all(x["poarta_ramasa"] is False for x in self.apeluri("pagina")))   # poarta scoasa dupa fiecare Enter al cozii
 
-    def test_poarta_precondita_singurul_ascultator_de_captura(self):
-        """Jakarinos r7 P0/P1: poarta e sigura doar ca SINGUR ascultator de tastatura in captura pe window (verificat prin CDP la fiecare trimitere,
-        dupa punerea ei). Un ascultator WhatsApp de captura (keydown sau keyup) / CDP necitit / intrare fara useCapture = refuz inainte de Enter."""
+    WA_REAL = [{"type": "keydown", "useCapture": True}, {"type": "keydown", "useCapture": True, "passive": True},
+               {"type": "keydown", "useCapture": True}]                     # ca pe WhatsApp Web real (sonda 21.12.2026): 3 keydown in captura pe window
+
+    def test_poarta_prima_cu_ascultatorii_whatsapp(self):
+        """Sonda 21.12.2026: WhatsApp Web are 3 ascultatori keydown in captura pe window, pusi INAINTEA portii. Lansatorul ii muta DUPA poarta (aceeasi
+        ordine), deci: in termen trimite normal; dupa T nici un ascultator al paginii care ar trimite din captura pe window nu mai apuca evenimentul."""
         conv = os.path.join(self.fals, "conv.jsonl")
-        for extra in ({"ascultatori_wa": [{"type": "keydown", "useCapture": True}]}, {"ascultatori_wa": [{"type": "keyup", "useCapture": True}]},
+        self.scenariu("send", [{"cod": "SENT_OK", "rc": 0, "enter": True, "ascultatori_wa": self.WA_REAL + [{"type": "keyup", "useCapture": True}],
+                                "alta_lume": [{"type": "click", "useCapture": True}, {"type": "keydown", "useCapture": False}]}])   # ca lumea Playwright
+        p = self.trimite_direct(30)
+        self.assertEqual(W.ultima_linie(p.stdout.decode()), "SENT_OK", p.stdout)
+        with open(conv, encoding="utf-8") as f: self.assertEqual(len(f.readlines()), 1)
+        os.unlink(conv)
+        # dupa T: un ascultator WhatsApp din captura pe window care ar trimite e mutat dupa poarta -> blocat, netrimitere dovedita
+        wa = [{**self.WA_REAL[0], "trimite": True}] + self.WA_REAL[1:]
+        self.scenariu("send", [{"cod": "SENT_OK", "rc": 0, "enter": True, "dormi_dupa_poarta": 1.6, "ascultatori_wa": wa}])
+        p = self.trimite_direct(30, fereastra=1)
+        self.assertTrue(W.ultima_linie(p.stdout.decode()).startswith("ABORT_POARTA_BROWSER ("), p.stdout); self.assertFalse(os.path.exists(conv))
+        self.assertTrue(all(x["poarta_ramasa"] is False for x in self.apeluri("pagina")))
+
+    def test_poarta_nesigura_cand_nu_e_prima(self):
+        """Poarta care NU ajunge prima pe fiecare tip / ascultatori necititi / pagina fara ascultatorii ei dupa mutare = refuz inainte de Enter
+        (ABORT_POARTA_BROWSER_NESIGURA, nimic trimis, poarta scoasa), chiar daca ascultatorul inaintea ei ar trimite."""
+        conv = os.path.join(self.fals, "conv.jsonl")
+        wa_trimite = [{**self.WA_REAL[0], "trimite": True}] + self.WA_REAL[1:]
+        for extra in ({"ascultatori_wa": wa_trimite, "nu_muta": True},                     # mutarea n-a avut efect: WhatsApp ramane inaintea portii
+                      {"ascultatori_wa": wa_trimite, "wa_intre_citiri": True},             # pagina pune un ascultator intre citire si punere
+                      {"ascultatori_wa": wa_trimite, "nu_repune": True},                   # ascultatorii paginii pierduti (WhatsApp stricat)
+                      {"ascultatori_wa": [{"type": "keyup", "useCapture": True, "fara_functie": True}]},   # fara functie: nu poate fi mutat
+                      {"ascultatori_wa": [{"type": "keydown", "useCapture": True, "passive": None}]},
+                      {"ascultatori_wa": self.WA_REAL, "alta_lume": [{"type": "keyup", "useCapture": True}]},     # extensie: invizibila, nemutabila
+                      {"ascultatori_wa": self.WA_REAL, "alta_lume": [{"type": "keydown"}]},                       # lume necitibila
+                      {"ascultatori_wa": self.WA_REAL, "alta_lume_la_punere": True},                             # extensie intre citire si punere
                       {"ascultatori_wa": [{"type": "keydown"}]}, {"cdp_esec": True}):
             self.scenariu("send", [{"cod": "SENT_OK", "rc": 0, "enter": True, **extra}])
             p = self.trimite_direct(30)
-            self.assertEqual(p.returncode, 1, extra); self.assertTrue(W.ultima_linie(p.stdout.decode()).startswith("ABORT_POARTA_BROWSER_NESIGURA"), extra)
+            self.assertEqual(p.returncode, 1, extra); self.assertTrue(W.ultima_linie(p.stdout.decode()).startswith("ABORT_POARTA_BROWSER_NESIGURA"), (extra, p.stdout))
             self.assertFalse(os.path.exists(conv), extra)
             self.assertEqual(W.clasifica_trimitere(W.ultima_linie(p.stdout.decode()), 1, False), ("inainte", True))
+        self.assertEqual(self.apeluri("pagina"), [])                                          # Enter-ul cozii nu s-a apasat niciodata
         # ascultatori care nu conteaza: alt tip, fara captura
         self.scenariu("send", [{"cod": "SENT_OK", "rc": 0, "enter": True,
-                                "ascultatori_wa": [{"type": "click", "useCapture": True}, {"type": "keydown", "useCapture": False}]}])
+                                "ascultatori_wa": [{"type": "click", "useCapture": True, "fara_functie": True}, {"type": "keydown", "useCapture": False}]}])
         p = self.trimite_direct(30)
         self.assertEqual(W.ultima_linie(p.stdout.decode()), "SENT_OK"); self.assertTrue(os.path.exists(conv))
+
+    def test_poarta_prima_pur(self):
+        import wa_coada_trimite as L
+        pg = [{"type": "keydown"}, {"type": "keydown"}, {"type": "keyup"}]
+        P = lambda *t: [{"type": x} for x in t]
+        def m(a, nostri=None): return {"poarta": True, "ai_nostri": nostri or a, "a_portii": a}
+        dupa = P("keydown", "keypress", "keyup", "keydown", "keydown", "keyup")
+        ok = m([True, True, True, False, False, False])
+        self.assertTrue(L.poarta_prima(pg, dupa, ok))
+        self.assertFalse(L.poarta_prima(pg, P("keydown", "keydown", "keypress", "keyup", "keydown", "keyup"),
+                                        m([False, True, True, True, False, False])))         # un keydown al paginii inaintea portii
+        self.assertFalse(L.poarta_prima(pg, P("keypress", "keyup", "keydown", "keydown", "keyup"), m([True, True, False, False, False])))  # keydown fara poarta
+        self.assertFalse(L.poarta_prima(pg, P("keydown", "keypress", "keyup", "keydown", "keyup"), m([True, True, True, False, False])))   # un keydown pierdut
+        self.assertFalse(L.poarta_prima(pg, dupa + P("keydown"), m(ok["a_portii"] + [False], ok["a_portii"] + [True])))  # alta poarta a cozii
+        self.assertFalse(L.poarta_prima(pg, dupa + P("keydown"), m(ok["a_portii"] + [True])))                         # poarta de doua ori
+        self.assertFalse(L.marcaj_valid({"poarta": True, "ai_nostri": [True], "a_portii": [True, False]}, 2))
+        self.assertFalse(L.marcaj_valid({"poarta": 1, "ai_nostri": [], "a_portii": []}, 0))
+        self.assertFalse(L.marcaj_valid({"poarta": True, "ai_nostri": [1], "a_portii": [True]}, 1))
+        self.assertTrue(L.marcaj_valid({"poarta": False, "ai_nostri": [], "a_portii": []}, 0))
+
+    def test_lumi_secundare_si_paritate(self):
+        import wa_coada_trimite as L
+        c = lambda i, d, fr="F": {"id": i, "auxData": {"isDefault": d, "frameId": fr}}
+        cazuri = [([c(1, True)], []), ([c(1, True), c(3, False), c(4, False, "alt")], [3]), ([c(3, False)], None),   # fara lumea principala = necitit
+                  ([c(1, True, "alt"), c(3, False)], None), ([c(1, True), {"id": 3}], None), ([c(1, True), c("3", False)], None),
+                  ([c(1, True), c(True, False)], None), (None, None), ([None], None), ([], None)]
+        for ctx, asteptat in cazuri:
+            self.assertEqual(L.lumi_secundare(ctx, "F"), asteptat, ctx); self.assertEqual(S.lumi_secundare(ctx, "F"), asteptat, ctx)
+        for l, n in (([], 0), ([{"type": "keydown", "useCapture": True}, {"type": "keyup", "useCapture": True}, {"type": "keypress", "useCapture": True}], 3),
+                     ([{"type": "keydown", "useCapture": False}, {"type": "click", "useCapture": True}], 0), ([{"type": "keydown"}], None), (None, None),
+                     ([{"type": "keyup", "useCapture": 1}], None)):
+            self.assertEqual(L.numara_tastatura(l), n, l); self.assertEqual(S.numara_tastatura(l), n, l)
 
     def test_dovada_de_blocare_cere_si_keyup_blocat(self):
         """Jakarinos r8: ABORT_POARTA_BROWSER (netrimitere dovedita) doar cu apasarea INTREAGA blocata (keydown SI keyup); keyup trecut = ambiguu."""
@@ -650,13 +756,20 @@ class TestExecutor(Baza):
 
     def test_paritate_ascultatori_lansator_sonda(self):
         import wa_coada_trimite as L
-        cazuri = [None, [], ["x"], [{"type": "keydown", "useCapture": True}], [{"type": "keyup", "useCapture": True}, {"type": "keypress", "useCapture": True}],
+        f = lambda t, c=True, **k: {"type": t, "useCapture": c, "passive": False, "once": False, "originalHandler": {"objectId": "o-" + t}, **k}
+        cazuri = [None, [], ["x"], [f("keydown")], [f("keyup"), f("keypress", passive=True, once=True)],
                   [{"type": "keydown"}], [{"type": "keydown", "useCapture": "true"}], [{"type": 1, "useCapture": True}],
-                  [{"type": "click", "useCapture": True}, {"type": "keydown", "useCapture": False}]]
-        for c in cazuri: self.assertEqual(L.ascultatori_captura(c), S.ascultatori_captura_tastatura(c), c)
-        z = {"keydown": 0, "keyup": 0, "keypress": 0}
-        self.assertEqual([L.ascultatori_captura(c) for c in cazuri],
-                         [None, z, None, {**z, "keydown": 1}, {**z, "keyup": 1, "keypress": 1}, None, None, None, z])
+                  [f("click", originalHandler=None), f("keydown", False, originalHandler=None)],
+                  [f("keydown", originalHandler=None)], [f("keyup", originalHandler={"objectId": ""})], [f("keydown", passive=None)],
+                  [f("keypress", once="da")], [f("keydown", originalHandler={"type": "function"})]]
+        for c in cazuri: self.assertEqual(L.ascultatori_tastatura(c), S.ascultatori_tastatura(c), c)
+        e = lambda t, p=False, o=False: {"type": t, "passive": p, "once": o, "h": "o-" + t}
+        self.assertEqual([L.ascultatori_tastatura(c) for c in cazuri],
+                         [None, [], None, [e("keydown")], [e("keyup"), e("keypress", True, True)], None, None, None, [], None, None, None, None, None])
+        self.assertEqual(L.JS_AI_NOSTRI, S.JS_AI_NOSTRI)
+        for m, n in (({"poarta": True, "ai_nostri": [True], "a_portii": [False]}, 1), ({"poarta": "x", "ai_nostri": [], "a_portii": []}, 0),
+                     ({"poarta": False, "ai_nostri": [True], "a_portii": []}, 1), (None, 0), ({"poarta": False, "ai_nostri": [], "a_portii": []}, 0)):
+            self.assertEqual(L.marcaj_valid(m, n), S.marcaj_valid(m, n), m)
 
     def test_poarta_nu_se_consuma_la_enterul_omului(self):
         """Jakarinos r6 P0: un Enter al omului in tab NU consuma poarta. Inainte de T trece (si trimite caseta: in realitate mesajul nostru), iar
@@ -682,51 +795,84 @@ class TestExecutor(Baza):
         # window = model minimal dupa specificatia DOM (EventTarget-ul din Node nu respecta scoaterea unui ascultator de captura in timpul
         # dispatch-ului): ascultatorii scosi in timpul dispatch-ului nu mai sunt chemati; stopImmediatePropagation opreste restul; captura pe window
         # vine INAINTEA tintei (ascultatorul WhatsApp de pe caseta = `wa`, chemat doar daca propagarea n-a fost oprita)
+        # Sonda 21.12.2026: `cap` = ascultatorul paginii pus in captura pe window INAINTEA portii (ca cei 3 ai WhatsApp); poarta il primeste in
+        # `pagina` si il muta dupa ea -> dupa T nu mai e chemat; inainte de T e chemat, dupa poarta. `aliat` = alt ascultator al paginii (alt tip) neatins.
         js = ("class W { constructor() { this.l = []; }\n"
-              "  addEventListener(t, f, c) { if (!this.l.some(x => x.t === t && x.f === f && x.c === !!c)) this.l.push({t, f, c: !!c, scos: false}); }\n"
-              "  removeEventListener(t, f, c) { const i = this.l.findIndex(x => x.t === t && x.f === f && x.c === !!c); if (i >= 0) { this.l[i].scos = true; this.l.splice(i, 1); } }\n"
+              "  addEventListener(t, f, o) { const c = typeof o === 'object' ? !!o.capture : !!o;\n"
+              "    if (!this.l.some(x => x.t === t && x.f === f && x.c === c)) this.l.push({t, f, c, o, scos: false}); }\n"
+              "  removeEventListener(t, f, o) { const c = typeof o === 'object' ? !!o.capture : !!o;\n"
+              "    const i = this.l.findIndex(x => x.t === t && x.f === f && x.c === c); if (i >= 0) { this.l[i].scos = true; this.l.splice(i, 1); } }\n"
               "  dispatchEvent(e) { for (const x of this.l.slice()) { if (x.scos || x.t !== e.type) continue; x.f(e); if (e.oprit) break; } } }\n"
               "globalThis.window = new W();\n"
-              f"const poarta = ({L.JS_POARTA});\nconst stare = ({L.JS_STARE});\nconst scoate = ({L.JS_SCOATE});\n"
+              f"const poarta = ({L.JS_POARTA});\nconst stare = ({L.JS_STARE});\nconst scoate = ({L.JS_SCOATE});\nconst nostri = ({L.JS_AI_NOSTRI});\n"
               "const rez = [];\n"
-              "let primit = 0; const wa = () => { primit++; };\n"
+              "let primit = 0, prins = 0; const wa = () => { primit++; }; const cap = () => { prins++; }; const aliat = () => {};\n"
+              "window.addEventListener('keydown', cap, true); window.addEventListener('click', aliat, true);\n"
+              "const P = [{type: 'keydown', passive: false, once: false}];\n"
               "function ev(type, shift) { const e = {type, key: 'Enter', shiftKey: !!shift, ctrlKey: false, altKey: false, metaKey: false,\n"
               "  defaultPrevented: false, oprit: false, preventDefault() { this.defaultPrevented = true; }, stopImmediatePropagation() { this.oprit = true; }};\n"
               "  window.dispatchEvent(e); if (!e.oprit) wa(e); return e.defaultPrevented; }\n"
               "function tasta(shift) { return [ev('keydown', shift), ev('keyup', shift)]; }\n"
-              "poarta({t: Date.now() + 60000, tok: 'a'});\n"
-              "rez.push(['inainte', tasta(false), primit, stare('a')]);\n"
-              "rez.push(['inainte_2', tasta(false), primit, stare('a')]);\n"            # NU se consuma: al doilea Enter e tot numarat
+              "const ordine = () => window.l.map(x => x.f === cap ? 'cap' : x.f === aliat ? 'aliat' : (x.f.__waCoadaPoarta === true ? 'poarta-' + x.t : '?'));\n"
+              "rez.push(['inceput', ordine()]);\n"
+              "poarta({t: Date.now() + 60000, tok: 'a', pagina: P}, cap);\n"
+              "rez.push(['prima', ordine(), nostri('a', cap, window.__waCoadaPoarta.f), nostri(null, cap)]);\n"
+              "rez.push(['inainte', tasta(false), primit, prins, stare('a')]);\n"
+              "rez.push(['inainte_2', tasta(false), primit, prins, stare('a')]);\n"       # NU se consuma: al doilea Enter e tot numarat
               "rez.push(['scoate_alt_tok', scoate('x'), stare('a')]);\n"
-              "poarta({t: Date.now() - 1, tok: 'b'});\n"                                # inlocuieste poarta veche
-              "rez.push(['vechi', stare('a')]);\n"
-              "rez.push(['shift', tasta(true), primit, stare('b')]);\n"
-              "rez.push(['dupa', tasta(false), primit, stare('b')]);\n"
-              "rez.push(['dupa_2', tasta(false), primit, stare('b')]);\n"               # tot blocat: Enter-ul omului nu o deschide
-              "rez.push(['scoate', scoate('b'), stare('b')]);\n"
-              "rez.push(['fara_poarta', tasta(false), primit]);\n"
+              "poarta({t: Date.now() - 1, tok: 'b', pagina: P}, cap);\n"                  # inlocuieste poarta veche
+              "rez.push(['vechi', stare('a'), ordine()]);\n"
+              "rez.push(['shift', tasta(true), primit, prins, stare('b')]);\n"
+              "rez.push(['dupa', tasta(false), primit, prins, stare('b')]);\n"           # cap (al paginii, mutat dupa poarta) NU e chemat
+              "rez.push(['dupa_2', tasta(false), primit, prins, stare('b')]);\n"         # tot blocat: Enter-ul omului nu o deschide
+              "rez.push(['scoate', scoate('b'), stare('b'), ordine(), nostri(null, cap)]);\n"
+              "rez.push(['fara_poarta', tasta(false), primit, prins]);\n"
+              "let err = null; try { poarta({t: 0, tok: 'c', pagina: P}); } catch (e) { err = e.message; }\n"   # pagina fara functii: refuz, nimic schimbat
+              "rez.push(['nepereche', err, ordine()]);\n"
               "console.log(JSON.stringify(rez));\n")
         f = os.path.join(self.d, "poarta.cjs"); scrie_b(f, js.encode("utf-8"))
         p = subprocess.run(["node", f], capture_output=True, timeout=60)
         self.assertEqual(p.returncode, 0, p.stderr)
         s = lambda n, u: {"n": n, "ultim": u, "nu": n, "ultim_up": u}
+        g = ["poarta-keydown", "poarta-keypress", "poarta-keyup"]
         self.assertEqual(json.loads(p.stdout), [
-            ["inainte", [False, False], 2, s(1, "trecut")], ["inainte_2", [False, False], 4, s(2, "trecut")],
-            ["scoate_alt_tok", False, s(2, "trecut")], ["vechi", None],
-            ["shift", [False, False], 6, s(0, None)], ["dupa", [True, True], 6, s(1, "blocat")], ["dupa_2", [True, True], 6, s(2, "blocat")],
-            ["scoate", True, None], ["fara_poarta", [False, False], 8]])
+            ["inceput", ["cap", "aliat"]],
+            ["prima", ["aliat"] + g + ["cap"], {"poarta": True, "ai_nostri": [False, True], "a_portii": [False, True]},
+             {"poarta": True, "ai_nostri": [False], "a_portii": [False]}],
+            ["inainte", [False, False], 2, 1, s(1, "trecut")], ["inainte_2", [False, False], 4, 2, s(2, "trecut")],
+            ["scoate_alt_tok", False, s(2, "trecut")], ["vechi", None, ["aliat"] + g + ["cap"]],
+            ["shift", [False, False], 6, 3, s(0, None)], ["dupa", [True, True], 6, 3, s(1, "blocat")], ["dupa_2", [True, True], 6, 3, s(2, "blocat")],
+            ["scoate", True, None, ["aliat", "cap"], {"poarta": False, "ai_nostri": [False], "a_portii": [False]}],
+            ["fara_poarta", [False, False], 8, 4], ["nepereche", "pagina", ["aliat", "cap"]]])
 
     def test_sonda_ascultatori_captura(self):
-        self.assertEqual(S.ascultatori_captura_tastatura([{"type": "keydown", "useCapture": True}, {"type": "keydown", "useCapture": False},
-                                                          {"type": "click", "useCapture": True}, {"type": "keypress", "useCapture": True}]),
-                         {"keydown": 1, "keyup": 0, "keypress": 1})
-        self.assertIsNone(S.ascultatori_captura_tastatura([{"type": "keydown"}]))      # fara useCapture = necitit (fail-closed)
-        self.assertIsNone(S.ascultatori_captura_tastatura(None)); self.assertIsNone(S.ascultatori_captura_tastatura(["x"]))
-        ok = {"bara": True, "qr": False}; z = {"keydown": 0, "keyup": 0, "keypress": 0}
-        self.assertEqual(S.clasifica(1, ok, z), ("SONDA_OK", 0))
-        self.assertTrue(S.clasifica(1, ok, {**z, "keyup": 1})[0].startswith("SONDA_POARTA_NESIGURA"))
+        """Sonda 21.12.2026: ascultatorii WhatsApp de captura pe window (3 keydown pe pagina reala) NU mai fac sonda nesigura; doar o poarta a cozii
+        ramasa (marcaj / window.__waCoadaPoarta) -> SONDA_POARTA_NESIGURA; ascultator fara functie / marcaj necitit -> SONDA_ASCULTATORI_NECITITI."""
+        f = lambda t, c=True, i="x", **k: {"type": t, "useCapture": c, "passive": False, "once": False, "originalHandler": {"objectId": i}, **k}
+        lista = S.ascultatori_tastatura([f("keydown", i="a"), f("keydown", False, i="b"), f("click", i="c"), f("keypress", i="d"), f("keydown", i="e")])
+        self.assertEqual([x["h"] for x in lista], ["a", "d", "e"])
+        self.assertIsNone(S.ascultatori_tastatura([{"type": "keydown"}]))               # fara useCapture = necitit (fail-closed)
+        self.assertIsNone(S.ascultatori_tastatura([f("keydown", originalHandler=None)]))  # fara functie: lansatorul nu l-ar putea muta
+        self.assertIsNone(S.ascultatori_tastatura(None)); self.assertIsNone(S.ascultatori_tastatura(["x"]))
+        ok = {"bara": True, "qr": False}
+        nimic = {"poarta": False, "ai_nostri": [False] * 3, "a_portii": [False] * 3}
+        st = S.stare_ascultatori(lista, nimic, 0)
+        self.assertEqual(st, {"pagina": {"keydown": 2, "keyup": 0, "keypress": 1}, "poarta_ramasa": False, "alte_lumi": 0})
+        self.assertEqual(S.clasifica(1, ok, st), ("SONDA_OK", 0))
+        wa3 = S.ascultatori_tastatura([f("keydown", i=str(i)) for i in range(3)])     # ca pe pagina reala
+        self.assertEqual(S.clasifica(1, ok, S.stare_ascultatori(wa3, {"poarta": False, "ai_nostri": [False] * 3, "a_portii": [False] * 3}, 0)),
+                         ("SONDA_OK", 0))
+        for m, alte in (({"poarta": False, "ai_nostri": [False, True, False], "a_portii": [False] * 3}, 0),   # functie marcata ramasa (window curatat)
+                        ({"poarta": True, "ai_nostri": [False] * 3, "a_portii": [False] * 3}, 0),            # window.__waCoadaPoarta ramasa
+                        (nimic, 1)):                                                                        # ascultator de extensie (alta lume)
+            c = S.clasifica(1, ok, S.stare_ascultatori(lista, m, alte))
+            self.assertTrue(c[0].startswith("SONDA_POARTA_NESIGURA"), m); self.assertEqual(W.clasifica_sonda(c[0], c[1]), "problema")
         self.assertEqual(S.clasifica(1, ok, None)[0], "SONDA_ASCULTATORI_NECITITI")
-        self.assertEqual(W.clasifica_sonda(S.clasifica(1, ok, {**z, "keydown": 2})[0], 1), "problema")
+        self.assertIsNone(S.stare_ascultatori(lista, {"poarta": False, "ai_nostri": [False], "a_portii": [False]}, 0))   # marcaj cu alta lungime
+        self.assertIsNone(S.stare_ascultatori(None, nimic, 0))
+        for alte in (None, -1, True, "0"): self.assertIsNone(S.stare_ascultatori(lista, nimic, alte), alte)   # alte lumi necitite
+        self.assertEqual(S.clasifica(1, ok, {"pagina": {}})[0], "SONDA_ASCULTATORI_NECITITI")
+        self.assertEqual(S.clasifica(1, ok, {"pagina": {}, "poarta_ramasa": False})[0], "SONDA_ASCULTATORI_NECITITI")
 
     def test_lansator_verificare_sincrona_la_enter(self):
         """Jakarinos r4: verificarea SINCRONA chiar inainte de Enter (wa_lacat.pas("enter") inlocuit in memorie, wa_send.py neschimbat):
@@ -1102,8 +1248,14 @@ class TestVerificariPaznic(Baza):
 
 
 # ------------------------------------------------------------------------------------------------------------------------------- browser real (Edge local)
+# Ca WhatsApp Web real (sonda 21.12.2026): ascultatori in CAPTURA pe window pusi la incarcare, INAINTEA portii: 3 keydown (unul pasiv, unul obiect cu
+# handleEvent) + un keyup; `wa-cap-1` "trimite" (scrie in editor) la Enter, ca un ascultator al paginii care ar ocoli o poarta pusa dupa el.
 PAGINA_PROBA = """<!doctype html><html><body><div id="ed" contenteditable="true">#M2112 text</div><script>
 window.rec = [];
+window.addEventListener('keydown', (e) => { rec.push('wa-cap-1'); if (e.key === 'Enter') document.getElementById('ed').innerText += ' TRIMIS'; }, true);
+window.addEventListener('keydown', () => rec.push('wa-cap-2'), {capture: true, passive: true});
+window.addEventListener('keydown', {handleEvent() { rec.push('wa-cap-3'); }}, true);
+window.addEventListener('keyup', () => rec.push('wa-cap-up'), true);
 for (const t of ['keydown', 'keypress', 'keyup']) {
   document.addEventListener(t, () => rec.push('doc-cap-' + t), true);
   document.addEventListener(t, () => rec.push('doc-' + t));
@@ -1143,35 +1295,100 @@ class TestBrowserReal(unittest.TestCase):
 
     def apasa(self, t_ms, tok):
         p, L = self.page, self.L
-        self.assertEqual(p.evaluate(L.JS_POARTA, {"t": t_ms, "tok": tok}), tok)
+        self.assertIsNone(L.pune_poarta(p, t_ms, tok))                            # calea reala din lansator: CDP + mutare + verificare
         p.evaluate("() => { window.rec = []; }")
         p.keyboard.press("Enter")
         return p.evaluate("() => window.rec"), p.evaluate(L.JS_STARE, tok), p.evaluate("() => document.getElementById('ed').innerText")
 
+    def lista(self):
+        """Ascultatorii de tastatura in captura pe window, in ordinea CDP: 'poarta' sau descrierea functiei paginii."""
+        cdp = self.page.context.new_cdp_session(self.page)
+        try:
+            oid = cdp.send("Runtime.evaluate", {"expression": "window", "objectGroup": "t"})["result"]["objectId"]
+            l = cdp.send("DOMDebugger.getEventListeners", {"objectId": oid})["listeners"]
+            return [(x["type"], "poarta" if "__waCoadaPoarta" in (x["handler"].get("description") or "") or "g.t" in (x["handler"].get("description") or "")
+                     else x["handler"].get("description"), x["passive"], x["once"]) for x in l if x["useCapture"] and x["type"] in self.L.TIPURI_TASTATURA]
+        finally: cdp.detach()
+
     def test_dupa_termen_nimic_nu_trece(self):
         rec, st, text = self.apasa(int(time.time() * 1000) - 1000, "b")
-        self.assertEqual(rec, [])                                                  # nici document (captura / bubble), nici editorul, nici window bubble
+        self.assertEqual(rec, [])        # nici ascultatorii WhatsApp din captura pe window (pusi INAINTEA portii), nici document, editorul, window bubble
         self.assertEqual(st, {"n": 1, "ultim": "blocat", "nu": 1, "ultim_up": "blocat"})
-        self.assertEqual(text.strip(), "#M2112 text")                              # niciun rand nou in editor (actiunea implicita anulata)
+        self.assertEqual(text.strip(), "#M2112 text")                              # niciun rand nou, nimic "TRIMIS" (actiunea implicita anulata)
 
     def test_inainte_de_termen_totul_trece(self):
         rec, st, text = self.apasa(int(time.time() * 1000) + 60000, "a")
         for t in ("keydown", "keyup"):
             for unde in ("doc-cap-", "ed-", "doc-", "win-"): self.assertIn(unde + t, rec)
+        self.assertEqual([x for x in rec if x.startswith("wa-cap")], ["wa-cap-1", "wa-cap-2", "wa-cap-3", "wa-cap-up"])   # aceeasi ordine a paginii
         self.assertEqual(st, {"n": 1, "ultim": "trecut", "nu": 1, "ultim_up": "trecut"})
+        self.assertIn("TRIMIS", text)
 
-    def test_cdp_ascultatori_si_scoaterea(self):
+    def test_poarta_e_prima_si_optiunile_raman(self):
         p, L = self.page, self.L
-        z = {"keydown": 0, "keyup": 0, "keypress": 0}
-        self.assertEqual(L.captura_pe_window(p), z)                               # pagina: pe window doar ascultatori bubble
-        p.evaluate(L.JS_POARTA, {"t": int(time.time() * 1000) + 60000, "tok": "c"})
-        self.assertEqual(L.captura_pe_window(p), L.DOAR_POARTA)                    # precondita indeplinita: doar poarta
-        p.evaluate("() => window.addEventListener('keyup', () => {}, true)")       # "WhatsApp" pune un keyup de captura pe window
-        self.assertEqual(L.captura_pe_window(p), {**L.DOAR_POARTA, "keyup": 2})   # -> precondita picata (refuz in lansator)
-        self.assertTrue(p.evaluate(L.JS_SCOATE, "c")); self.assertIsNone(p.evaluate(L.JS_STARE, "c"))
-        self.assertEqual(L.captura_pe_window(p), {**z, "keyup": 1})
+        inainte = self.lista()
+        self.assertEqual([x[0] for x in inainte], ["keydown", "keydown", "keydown", "keyup"])
+        self.assertIsNone(L.pune_poarta(p, int(time.time() * 1000) + 60000, "e"))
+        dupa = self.lista()
+        for t in L.TIPURI_TASTATURA:                                               # pe fiecare tip, primul in captura = poarta; ai paginii dupa ea
+            self.assertEqual([x[1] for x in dupa if x[0] == t][0], "poarta", t)
+        self.assertEqual([x for x in dupa if x[1] != "poarta"], inainte)           # aceiasi, aceeasi ordine, acelasi passive / once
+        self.assertTrue(p.evaluate(L.JS_SCOATE, "e"))
+        self.assertEqual(self.lista(), inainte)
+
+    def test_ascultator_pus_dupa_poarta_e_blocat(self):
+        """Un ascultator pus de pagina in captura pe window DUPA punerea portii ruleaza dupa ea (oprit dupa T)."""
+        p, L = self.page, self.L
+        self.assertIsNone(L.pune_poarta(p, int(time.time() * 1000) - 1000, "f"))
+        p.evaluate("() => window.addEventListener('keydown', () => rec.push('wa-tarziu'), true)")
+        p.evaluate("() => { window.rec = []; }"); p.keyboard.press("Enter")
+        self.assertEqual(p.evaluate("() => window.rec"), [])
+
+    def test_sonda_pe_pagina_cu_ascultatori_si_poarta_ramasa(self):
+        """Sonda 21.12.2026 pe o pagina care imita WhatsApp (3 keydown + 1 keyup in captura pe window): SONDA_OK; cu o poarta a cozii ramasa (procesul
+        mort intre punere si scoatere) -> SONDA_POARTA_NESIGURA, si dupa curatarea lui window.__waCoadaPoarta (marcajul de pe functie); scoasa -> OK."""
+        p, L = self.page, self.L
         import wa_coada_sonda as S2
-        self.assertTrue(S2.clasifica(1, {"bara": True, "qr": False}, L.captura_pe_window(p))[0].startswith("SONDA_POARTA_NESIGURA"))
+        ok = {"bara": True, "qr": False}
+        st = S2.captura_pe_window(p)
+        self.assertEqual(st, {"pagina": {"keydown": 3, "keyup": 1, "keypress": 0}, "poarta_ramasa": False, "alte_lumi": 0})   # lumea Playwright: fara tastatura
+        self.assertEqual(S2.clasifica(1, ok, st), ("SONDA_OK", 0))
+        self.assertIsNone(L.pune_poarta(p, int(time.time() * 1000) + 60000, "g"))
+        st = S2.captura_pe_window(p)
+        self.assertEqual(st, {"pagina": {"keydown": 3, "keyup": 1, "keypress": 0}, "poarta_ramasa": True, "alte_lumi": 0})
+        self.assertTrue(S2.clasifica(1, ok, st)[0].startswith("SONDA_POARTA_NESIGURA"))
+        p.evaluate("() => { window.__gTest = window.__waCoadaPoarta; window.__waCoadaPoarta = undefined; }")   # doar functia marcata ramane
+        self.assertTrue(S2.clasifica(1, ok, S2.captura_pe_window(p))[0].startswith("SONDA_POARTA_NESIGURA"))
+        p.evaluate("() => { window.__waCoadaPoarta = window.__gTest; }")
+        self.assertTrue(p.evaluate(L.JS_SCOATE, "g"))
+        self.assertEqual(S2.clasifica(1, ok, S2.captura_pe_window(p)), ("SONDA_OK", 0))
+        # o poarta veche ramasa e inlocuita de urmatoarea trimitere (nu ramane inaintea celei noi)
+        self.assertIsNone(L.pune_poarta(p, int(time.time() * 1000) + 60000, "h"))
+        self.assertIsNone(L.pune_poarta(p, int(time.time() * 1000) + 60000, "i"))
+        self.assertEqual(sum(1 for x in self.lista() if x[1] == "poarta"), 3)
+
+    def test_ascultator_in_alta_lume_refuzat(self):
+        """Un ascultator de tastatura in captura pe window pus dintr-o ALTA lume JS (ca scriptul unei extensii) NU apare in citirea din lumea paginii
+        si, pus inaintea portii, ruleaza inaintea ei (probat mai jos: "trimite" dupa T). Lansatorul il afla din lista lumilor (Runtime.enable) si
+        refuza (NESIGURA, Enter neapasat); sonda -> SONDA_POARTA_NESIGURA. Fara verificarea asta poarta s-ar fi pus "prima" doar in lumea paginii."""
+        p, L = self.page, self.L
+        cdp = p.context.new_cdp_session(p)
+        try:
+            ctx = cdp.send("Page.createIsolatedWorld", {"frameId": cdp.send("Page.getFrameTree")["frameTree"]["frame"]["id"], "worldName": "ext"})
+            cdp.send("Runtime.evaluate", {"contextId": ctx["executionContextId"], "expression":
+                     "window.addEventListener('keydown', () => { document.body.dataset.ext = 'TRIMIS'; }, true)"})
+        finally: cdp.detach()
+        r = L.pune_poarta(p, int(time.time() * 1000) - 1000, "j")
+        self.assertEqual(r[0], "NESIGURA", r); self.assertIn("alta lume", r[1])
+        self.assertIsNone(p.evaluate(L.JS_STARE, "j"))                             # refuzat INAINTE de punere: nimic schimbat in pagina
+        import wa_coada_sonda as S2
+        c = S2.clasifica(1, {"bara": True, "qr": False}, S2.captura_pe_window(p))
+        self.assertTrue(c[0].startswith("SONDA_POARTA_NESIGURA") and "alta lume" in c[0], c)
+        # de ce: cu poarta pusa direct (fara verificarea lumilor), ascultatorul extensiei ruleaza inaintea ei si dupa T
+        p.evaluate(L.JS_POARTA, {"t": int(time.time() * 1000) - 1000, "tok": "k", "pagina": []})
+        p.keyboard.press("Enter")
+        self.assertEqual(p.evaluate("() => document.body.dataset.ext"), "TRIMIS")
+        self.assertEqual(p.evaluate(L.JS_STARE, "k")["ultim"], "blocat")
 
 
 # ------------------------------------------------------------------------------------------------------------------------------- reguli comune
@@ -1206,12 +1423,13 @@ class TestReguli(unittest.TestCase):
             self.assertEqual(ns["msg"], W.transforma_ca_wa_send(t), t)
 
     def test_sonda_clasifica(self):
-        self.assertEqual(S.clasifica(1, {"bara": True, "qr": False, "aplicatie": True}), ("SONDA_OK", 0))
-        self.assertEqual(S.clasifica(1, {"bara": True, "qr": True}), ("SONDA_QR", 1))
-        self.assertEqual(S.clasifica(1, {"bara": False, "qr": False}), ("SONDA_NEINCARCAT", 1))
-        self.assertEqual(S.clasifica(0, None), ("SONDA_FARA_TAB", 1))
-        self.assertEqual(S.clasifica(2, {"bara": True}), ("SONDA_TABURI_MULTIPLE", 1))
-        self.assertEqual(S.clasifica(1, None), ("SONDA_EROARE", 1))
+        c = {"pagina": {"keydown": 3, "keyup": 0, "keypress": 0}, "poarta_ramasa": False, "alte_lumi": 0}
+        self.assertEqual(S.clasifica(1, {"bara": True, "qr": False, "aplicatie": True}, c), ("SONDA_OK", 0))
+        self.assertEqual(S.clasifica(1, {"bara": True, "qr": True}, c), ("SONDA_QR", 1))
+        self.assertEqual(S.clasifica(1, {"bara": False, "qr": False}, c), ("SONDA_NEINCARCAT", 1))
+        self.assertEqual(S.clasifica(0, None, None), ("SONDA_FARA_TAB", 1))
+        self.assertEqual(S.clasifica(2, {"bara": True}, None), ("SONDA_TABURI_MULTIPLE", 1))
+        self.assertEqual(S.clasifica(1, None, c), ("SONDA_EROARE", 1))
         self.assertEqual(W.clasifica_sonda("SONDA_OK", 0), "ok"); self.assertEqual(W.clasifica_sonda("SONDA_OK", 1), "problema")
         self.assertEqual(W.clasifica_sonda("PAUZA_MANUAL (x)", 4), "tab"); self.assertEqual(W.clasifica_sonda("", None), "problema")
 
