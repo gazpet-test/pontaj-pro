@@ -74,7 +74,7 @@ try {
   $vj = Invoke-Proces $PS @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $DosarInstalat 'verifica_pornire.ps1'), '-Json') 'verifica_json' 300
   @($vj.out) | Set-Content -LiteralPath (Join-Path $script:DirJurnal ("proba_dupa_verifica_{0}.json" -f $script:Id)) -Encoding UTF8
   try {
-    $V = Test-JsonVerifica $vj.out $vj.cod (@($cfg.componente).Count)
+    $V = Test-JsonVerifica $vj.out $vj.cod $cfg
     Set-Punct 'componente' $V.stare $(if ($V.rele.Count) { 'obligatorii: ' + ($V.rele -join ', ') } else { 'toate obligatoriile OK' })
   } catch { Set-Punct 'componente' 'NECUNOSCUT' ('verificarea nu s-a putut citi: ' + $_.Exception.Message) }
   # vechi

@@ -64,10 +64,11 @@ function Assert-SarcinaNoua([string]$Nume) {
   if ($ac.Count -ne 1 -or [string]$ac[0].Execute -ne (Join-Path $env:SystemRoot 'System32\conhost.exe') -or [string]$ac[0].Arguments -cne $asteptat) { throw "sarcina '$Nume': actiunea difera" }
 }
 
-# Iesirea JSON a lui verifica_pornire.ps1 -Json, validata pe structura (r2, Jakarinos r1 P1): versiune 2, fara "eroare", stare in
-# OK / LIPSA / NECUNOSCUT si = codul de iesire, exact cate o intrare pe componenta din config, fiecare cu stare valida.
-# Intoarce @{ stare; rele = id-urile obligatorii care nu sunt OK }. Orice abatere = exceptie (NECUNOSCUT, nu OK).
-function Test-JsonVerifica($Linii, $Cod, [int]$NrComponente) {
+# Iesirea JSON a lui verifica_pornire.ps1 -Json, validata pe structura (r2, Jakarinos r1 P1) si pe CONCORDANTA cu configuratia
+# (r3, Jakarinos r2 P2): versiune 2, fara "eroare"; exact componentele din config (id-uri unice, acelasi set, acelasi tip si acelasi
+# "obligatoriu"), fiecare cu stare valida; starea globala RECALCULATA din obligatorii (LIPSA > NECUNOSCUT > OK) trebuie sa fie egala
+# cu cea raportata si cu codul de iesire. Intoarce @{ stare; rele }. Orice abatere = exceptie (NECUNOSCUT, nu OK).
+function Test-JsonVerifica($Linii, $Cod, $Cfg) {
   $text = ($Linii | ForEach-Object { [string]$_ }) -join "`n"
   try { $o = $text | ConvertFrom-Json } catch { throw 'verifica_pornire -Json: iesire care nu e JSON' }
   if ($null -eq $o -or $o.PSObject.Properties.Name -contains 'eroare') { throw ('verifica_pornire -Json: eroare: ' + $(if ($o) { $o.eroare } else { 'iesire goala' })) }
@@ -76,10 +77,58 @@ function Test-JsonVerifica($Linii, $Cod, [int]$NrComponente) {
   if ($stari -notcontains [string]$o.stare) { throw "verifica_pornire -Json: stare '$($o.stare)'" }
   $codAsteptat = @{ 'OK' = 0; 'LIPSA' = 1; 'NECUNOSCUT' = 2 }[[string]$o.stare]
   if ($Cod -ne $codAsteptat) { throw "verifica_pornire -Json: codul $Cod nu corespunde starii $($o.stare)" }
-  $c = @($o.componente)
-  if ($c.Count -ne $NrComponente) { throw "verifica_pornire -Json: $($c.Count) componente, asteptat $NrComponente" }
-  foreach ($x in $c) { if ($stari -notcontains [string]$x.stare) { throw "verifica_pornire -Json: componenta $($x.id) are starea '$($x.stare)'" } }
-  @{ stare = [string]$o.stare; rele = @($c | Where-Object { $_.obligatoriu -and $_.stare -ne 'OK' } | ForEach-Object { '{0}={1}' -f $_.id, $_.stare }) }
+  $dinCfg = @{}; foreach ($k in @($Cfg.componente)) { $dinCfg[[string]$k.id] = $k }
+  $vazute = @{}
+  foreach ($x in @($o.componente)) {
+    $id = [string]$x.id
+    if ($vazute.ContainsKey($id)) { throw "verifica_pornire -Json: componenta $id apare de doua ori" }
+    $vazute[$id] = 1
+    if (-not $dinCfg.ContainsKey($id)) { throw "verifica_pornire -Json: componenta $id nu e in configuratie" }
+    if ([string]$x.tip -ne [string]$dinCfg[$id].tip -or [bool]$x.obligatoriu -ne [bool]$dinCfg[$id].obligatoriu) { throw "verifica_pornire -Json: componenta $id are alt tip / alt 'obligatoriu' decat configuratia" }
+    if ($stari -notcontains [string]$x.stare) { throw "verifica_pornire -Json: componenta $id are starea '$($x.stare)'" }
+  }
+  $lipsesc = @($dinCfg.Keys | Where-Object { -not $vazute.ContainsKey($_) })
+  if ($lipsesc.Count) { throw ('verifica_pornire -Json: lipsesc componentele ' + ($lipsesc -join ', ')) }
+  $ob = @(@($o.componente) | Where-Object { [bool]$_.obligatoriu })
+  $calc = if (@($ob | Where-Object { $_.stare -eq 'LIPSA' }).Count) { 'LIPSA' } elseif (@($ob | Where-Object { $_.stare -ne 'OK' }).Count) { 'NECUNOSCUT' } else { 'OK' }
+  if ($calc -ne [string]$o.stare) { throw "verifica_pornire -Json: starea globala '$($o.stare)' nu corespunde componentelor obligatorii ('$calc')" }
+  @{ stare = $calc; rele = @($ob | Where-Object { $_.stare -ne 'OK' } | ForEach-Object { '{0}={1}' -f $_.id, $_.stare }) }
+}
+
+# r3 (Jakarinos r2 P1): oprirea SIGURA a pornirii noi inainte de o revenire. Stergerea unei sarcini nu opreste instanta care ruleaza:
+#   1. sarcinile noi (daca exista) se DEZACTIVEAZA (nicio declansare noua);
+#   2. o instanta in curs a sarcinii "Pornire server" se opreste (Stop-ScheduledTask), apoi orice proces care ruleaza porneste_tot.ps1
+#      din dosarul instalat (si cel pornit de mana din scurtatura) se opreste;
+#   3. dovada: mutexul lui porneste_tot (Local\GazpetPornesteTot) e LIBER si niciun proces nu mai are porneste_tot.ps1 in linia de comanda.
+# Intoarce $true doar cu dovada; $false = nu se poate confirma (apelantul NU reactiveaza lansatorii vechi si NU redenumeste dosarul).
+function Test-PornesteTotOprit {
+  $proc = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.CommandLine -and $_.CommandLine -like '*\Gazpet\Pornire\porneste_tot.ps1*' })
+  if ($proc.Count) { return $false }
+  $m = $null
+  try { $m = [Threading.Mutex]::OpenExisting('Local\GazpetPornesteTot') } catch [Threading.WaitHandleCannotBeOpenedException] { return $true }
+  try {
+    $liber = $false
+    try { $liber = $m.WaitOne(0) } catch [Threading.AbandonedMutexException] { $liber = $true }
+    if ($liber) { $m.ReleaseMutex() }
+    return $liber
+  } finally { $m.Dispose() }
+}
+function Stop-PornireNoua([int]$AsteaptaS = 60) {
+  foreach ($n in @($SarcinaBlocare, $SarcinaPornire)) {
+    $t = Get-SarcinaRadacina $n
+    if ($t -and [string]$t.State -ne 'Disabled') { [void](Disable-ScheduledTask -TaskPath '\' -TaskName $n); J "  sarcina '$n' dezactivata (nicio declansare noua)" }
+  }
+  $t = Get-SarcinaRadacina $SarcinaPornire
+  if ($t -and [string]$t.State -eq 'Running') { Stop-ScheduledTask -TaskPath '\' -TaskName $SarcinaPornire; J "  instanta in curs a '$SarcinaPornire' oprita (Stop-ScheduledTask)" }
+  $pana = (Get-Date).AddSeconds($AsteaptaS)
+  do {
+    $proc = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.CommandLine -and $_.CommandLine -like '*\Gazpet\Pornire\porneste_tot.ps1*' -and $_.ProcessId -ne $PID })
+    foreach ($p in $proc) { try { Stop-Process -Id $p.ProcessId -Force -ErrorAction Stop; J "  proces porneste_tot oprit (pid $($p.ProcessId))" } catch { J "  nu pot opri pid $($p.ProcessId): $($_.Exception.Message)" } }
+    if (Test-PornesteTotOprit) { J '  porneste_tot: nicio instanta (mutex liber, niciun proces)'; return $true }
+    Start-Sleep -Seconds 3
+  } while ((Get-Date) -lt $pana)
+  J '  porneste_tot: NU pot confirma oprirea (mutex ocupat sau proces ramas)'
+  $false
 }
 
 # Starea unei sarcini dupa repornire: @{ ruleaza; ultima; cod }.

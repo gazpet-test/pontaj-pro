@@ -84,6 +84,10 @@ try {
     if (@($toate | Where-Object { $_.TaskName -eq $n }).Count) { throw "sarcina '$n' exista inca: intai dezinstaleaza_sarcina_logare.ps1 (ne-elevat)" }
   }
   J '  sarcinile noi nu mai exista (enumerare completa)'
+  # r3 (Jakarinos r2 P1): stergerea sarcinii nu opreste o instanta in curs -> niciun proces nu trebuie sa ruleze scripturi din dosar
+  $vii = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.CommandLine -and $_.CommandLine -like '*\Gazpet\Pornire\*' -and $_.ProcessId -ne $PID })
+  if ($vii.Count) { throw ('procese care ruleaza inca din ' + $DosarInstalat + ': ' + (($vii | ForEach-Object { $_.ProcessId }) -join ', ') + ' - reia dezinstaleaza_sarcina_logare.ps1 (le opreste), apoi acest script') }
+  J '  niciun proces nu ruleaza din dosar'
   if (-not (Test-Path -LiteralPath $DosarInstalat)) { J "$DosarInstalat nu exista - nimic de facut" }
   else {
     Assert-AclAdmin $DosarInstalat

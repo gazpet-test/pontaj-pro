@@ -38,13 +38,16 @@ try {
   if (@($r.out | Where-Object { $_ -match '^VERIFICARE_EROARE' }).Count -or @(0, 1, 2) -notcontains $r.cod) { throw 'verifica_pornire: configuratia sau scriptul au dat eroare (vezi mai sus) - STOP, la Rocky' }
   $rj = Invoke-Ps 'verifica_pornire.ps1' @('-Config', $ConfigReal, '-Json') 'verifica_json'
   @($rj.out) | Set-Content -LiteralPath (Join-Path $script:DirJurnal ("verifica_{0}.json" -f $script:Id)) -Encoding UTF8
-  $V = Test-JsonVerifica $rj.out $rj.cod (@((Get-Content -LiteralPath $ConfigReal -Raw | ConvertFrom-Json).componente).Count)
+  $V = Test-JsonVerifica $rj.out $rj.cod (Get-Content -LiteralPath $ConfigReal -Raw | ConvertFrom-Json)
   # 3. simularea: cod 0 / 1 si linia finala "GATA porneste_tot: <stare>"
   $r = Invoke-Ps 'porneste_tot.ps1' @('-Config', $ConfigReal, '-Simulare') 'simulare' 300
   J "porneste_tot.ps1 -Simulare: cod $($r.cod)"
   J-Linii $r.out
   $gata = @($r.out | Where-Object { $_ -match 'GATA porneste_tot: (OK|LIPSA|NECUNOSCUT)$' })
-  if (@($r.out | Where-Object { $_ -match 'EROARE porneste_tot|alta instanta porneste_tot' }).Count -or $gata.Count -ne 1 -or @(0, 1, 2) -notcontains $r.cod) { throw 'simularea a dat eroare sau nu s-a terminat (fara linia GATA) - STOP, la Rocky' }
+  if (@($r.out | Where-Object { $_ -match 'EROARE porneste_tot|alta instanta porneste_tot' }).Count -or $gata.Count -ne 1) { throw 'simularea a dat eroare sau nu s-a terminat (fara linia GATA) - STOP, la Rocky' }
+  # r3 (Jakarinos r2 P1): starea simularii + codul ei trebuie sa corespunda; NECUNOSCUT nu trece (verificat la final)
+  $stSim = ([regex]::Match($gata[0], 'GATA porneste_tot: (OK|LIPSA|NECUNOSCUT)$')).Groups[1].Value
+  if ($r.cod -ne @{ 'OK' = 0; 'LIPSA' = 1; 'NECUNOSCUT' = 2 }[$stSim]) { throw "simularea: codul $($r.cod) nu corespunde starii $stSim" }
   $arPorni = @($r.out | Where-Object { $_ -match 'AR PORNI' })
   # 4. starea sesiunii: exact o linie BLOCAT / DEBLOCAT / NECUNOSCUT
   $r = Invoke-Ps 'blocheaza_ecran.ps1' @('-DoarVerifica') 'blocare' 60
@@ -76,6 +79,8 @@ try {
   # rezultatul: sondele au rulat; starea componentelor obligatorii decide separat
   J ("STARE COMPONENTE: {0} | simularea ar porni acum: {1}" -f $V.stare, $arPorni.Count)
   if ($V.stare -ne 'OK') { throw ("componente obligatorii {0}: {1} - de lamurit inainte de instalare" -f $V.stare, ($V.rele -join ', ')) }
+  if ($stSim -ne 'OK') { throw "simularea porneste_tot: $stSim (nu OK) - de lamurit inainte de instalare" }
+  if ($bl -eq 'NECUNOSCUT') { throw 'starea sesiunii (blocat / deblocat) nu se poate citi: blocarea dupa repornire n-ar putea fi verificata' }
   Stop-Jurnal $true
   exit 0
 } catch {

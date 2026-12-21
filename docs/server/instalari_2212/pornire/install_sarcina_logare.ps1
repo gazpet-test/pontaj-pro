@@ -79,12 +79,16 @@ try {
 } catch {
   $m = $_.Exception.Message
   J "EROARE: $m - revin la starea de dinainte"
+  # r3 (Jakarinos r2 P1): sarcinile noi dezactivate si orice porneste_tot in curs oprit si dovedit oprit, INAINTE de stergere / reactivare
+  $oprit = $false
+  try { $oprit = Stop-PornireNoua 60 } catch { J "  nu pot opri / verifica porneste_tot: $($_.Exception.Message)" }
   foreach ($n in $create) { try { Unregister-ScheduledTask -TaskPath '\' -TaskName $n -Confirm:$false; J "  revenire: sarcina '$n' scoasa" } catch { J "  REVENIRE ESUATA pentru '$n': $($_.Exception.Message)" } }
   # r2 (Jakarinos r1 P1): lansatorii vechi se reactiveaza DOAR daca s-a confirmat ca sarcina noua de pornire nu mai exista
   # (altfel ar fi doi lansatori automati pe aceleasi profiluri Edge); neconfirmat = revenire INCOMPLETA, lansatorii vechi raman opriti
   $nouaPrezenta = $true
   try { $nouaPrezenta = [bool](Get-SarcinaRadacina $SarcinaPornire) } catch { J "  nu pot confirma lipsa sarcinii '$SarcinaPornire': $($_.Exception.Message)" }
-  if ($dezactivate.Count -and $nouaPrezenta) { J "  REVENIRE INCOMPLETA: '$SarcinaPornire' exista sau nu se poate verifica - NU reactivez lansatorii vechi ($($dezactivate -join ', ')); lamureste de mana / dezinstaleaza_sarcina_logare.ps1" }
+  if ($dezactivate.Count -and -not $oprit) { J "  REVENIRE INCOMPLETA: oprirea lui porneste_tot nu e dovedita - NU reactivez lansatorii vechi ($($dezactivate -join ', ')); reia dezinstaleaza_sarcina_logare.ps1" }
+  elseif ($dezactivate.Count -and $nouaPrezenta) { J "  REVENIRE INCOMPLETA: '$SarcinaPornire' exista sau nu se poate verifica - NU reactivez lansatorii vechi ($($dezactivate -join ', ')); lamureste de mana / dezinstaleaza_sarcina_logare.ps1" }
   elseif ($dezactivate.Count) { foreach ($n in $dezactivate) { try { [void](Enable-ScheduledTask -TaskPath '\' -TaskName $n); J "  revenire: '$n' reactivata" } catch { J "  REVENIRE ESUATA pentru '$n': $($_.Exception.Message)" } } }
   foreach ($f in $redenumite) { try { Rename-Item -LiteralPath ($f + $SufixScurtatura) -NewName (Split-Path -Leaf $f); J "  revenire: $f pusa la loc" } catch { J "  REVENIRE ESUATA pentru $f" } }
   if ($scurtaturaNouaFacuta) { try { Remove-Item -LiteralPath $ScurtaturaNoua; J '  revenire: scurtatura noua scoasa' } catch {} }

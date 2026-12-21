@@ -23,7 +23,7 @@ try {
   J "verifica_pornire.ps1: cod $($r.cod)"; J-Linii $r.out
   $rj = Invoke-Instalat 'verifica_pornire.ps1' @('-Json') 'verifica_json'
   @($rj.out) | Set-Content -LiteralPath (Join-Path $script:DirJurnal ("proba_inainte_verifica_{0}.json" -f $script:Id)) -Encoding UTF8
-  $V = Test-JsonVerifica $rj.out $rj.cod (@((Get-Content -LiteralPath (Join-Path $DosarInstalat 'componente.json') -Raw | ConvertFrom-Json).componente).Count)
+  $V = Test-JsonVerifica $rj.out $rj.cod (Get-Content -LiteralPath (Join-Path $DosarInstalat 'componente.json') -Raw | ConvertFrom-Json)
   if ($V.stare -ne 'OK') { throw ('componente obligatorii ' + $V.stare + ': ' + ($V.rele -join ', ')) }
   $s = Invoke-Instalat 'porneste_tot.ps1' @('-Simulare') 'simulare'
   J "porneste_tot.ps1 -Simulare: cod $($s.cod)"; J-Linii $s.out

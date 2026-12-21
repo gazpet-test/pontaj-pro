@@ -4,7 +4,7 @@
 # De ce asa: scripturile stau intr-un dosar scriibil de utilizator (claude-tasks). Partea ELEVATA nu ruleaza fisierul de pe disc:
 # il citeste O SINGURA DATA in memorie, calculeaza SHA-256 pe octetii cititi, il compara cu -Sha256 (valoarea din raportul de
 # review) si ruleaza EXACT acei octeti (ScriptBlock). Un fisier schimbat dupa review = alt hash = nimic rulat.
-# Scripturile *_ADMIN.ps1 nu folosesc $PSScriptRoot si nu apeleaza "exit" (fereastra ramane deschisa cu -NoExit, ca Razvan sa vada
+# Scripturile *_ADMIN.ps1 nu folosesc $PSScriptRoot si nu apeleaza "exit" (fereastra asteapta Enter la final, ca Razvan sa vada
 # rezultatul); ultima linie e GATA_OK <nume> sau GATA_EROARE <nume> <motiv>; jurnalul lor sta in C:\ProgramData\Gazpet\Jurnale\install_2212.
 #
 # r2 (Jakarinos r1 P1): si lansatorul sta intr-un dosar scriibil de utilizator, deci NU se ruleaza din fisier (-File il refuza):
@@ -29,10 +29,22 @@ foreach ($c in $Comutatoare) { if ($permise -cnotcontains $c) { throw "Comutator
 $hNe = (Get-FileHash -LiteralPath $Script -Algorithm SHA256).Hash
 if ($hNe -ine $Sha256) { throw "REFUZ: $Script are hash-ul $hNe, nu $Sha256 (nimic lansat)" }
 $nume = Split-Path -Leaf $Script
+# r3 (Jakarinos r2 P1): in fereastra elevata NU se incarca module din mediul utilizatorului: PSModulePath = doar dosarul de module al
+# sistemului (scris de mana, nu din variabile de mediu), autoincarcarea oprita, modulele necesare importate explicit de acolo si
+# verificate pe cale. Fara -NoExit (consola interactiva ar incarca PSReadLine): fereastra asteapta Enter la final ([Console]::ReadLine).
 $boot = @"
 `$ErrorActionPreference = 'Stop'
+`$sys = 'C:\Windows\System32\WindowsPowerShell\v1.0\Modules'
+`$env:PSModulePath = `$sys
+`$PSModuleAutoLoadingPreference = 'None'
 try { `$Host.UI.RawUI.WindowTitle = 'ADMIN - $nume' } catch {}
 try {
+  foreach (`$m in 'Microsoft.PowerShell.Management', 'Microsoft.PowerShell.Utility', 'Microsoft.PowerShell.Security', 'CimCmdlets', 'ScheduledTasks') {
+    Import-Module -Name (`$sys + '\' + `$m) -ErrorAction Stop
+  }
+  foreach (`$mod in @(Get-Module)) {
+    if (`$mod.ModuleBase -and -not `$mod.ModuleBase.StartsWith(`$sys + '\', [StringComparison]::OrdinalIgnoreCase)) { throw ('REFUZ: modul incarcat din afara sistemului: ' + `$mod.Name + ' ' + `$mod.ModuleBase) }
+  }
   `$b = [IO.File]::ReadAllBytes('$Script')
   `$s = [Security.Cryptography.SHA256]::Create()
   try { `$h = ([BitConverter]::ToString(`$s.ComputeHash(`$b))).Replace('-', '') } finally { `$s.Dispose() }
@@ -40,9 +52,12 @@ try {
   foreach (`$x in `$b) { if (`$x -gt 126 -or (`$x -lt 32 -and `$x -ne 9 -and `$x -ne 10 -and `$x -ne 13)) { throw 'REFUZ: scriptul nu e ASCII - nimic rulat' } }
   `$sb = [ScriptBlock]::Create([Text.Encoding]::ASCII.GetString(`$b))
   & `$sb $($Comutatoare -join ' ')
-} catch { Write-Host ('GATA_EROARE $nume ' + `$_.Exception.Message) -ForegroundColor Red }
+} catch { [Console]::WriteLine('GATA_EROARE $nume ' + `$_.Exception.Message) }
+[Console]::WriteLine('')
+[Console]::WriteLine('Apasa Enter ca sa inchizi fereastra ADMIN (rezultatul e si in jurnal).')
+[void][Console]::ReadLine()
 "@
 $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($boot))
-$ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-Start-Process -FilePath $ps -Verb RunAs -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-NoExit', '-EncodedCommand', $enc)
+$ps = 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
+Start-Process -FilePath $ps -Verb RunAs -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $enc)
 "LANSAT_ADMIN $nume (UAC: Razvan apasa Da). Rezultatul = ultima linie din fereastra ADMIN + jurnalul din C:\ProgramData\Gazpet\Jurnale\install_2212\"
