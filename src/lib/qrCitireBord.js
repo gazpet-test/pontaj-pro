@@ -11,9 +11,9 @@
 //   orice altceva ('none', lipsă, valoare necunoscută) → nu știm sigur ce contor are:
 //         arătăm ambele câmpuri și cerem CEL PUȚIN UNA (km SAU ore), ca omul să nu rămână blocat.
 // Avertismentele (valoare sub ultima cunoscută, peste plafon, salt mare) NU blochează: ecranul
-// cere confirmare. Pragurile sunt cele comune din citiriBord.js (PRAG_CITIRI), nu altele noi.
+// cere confirmare. Pragurile sunt cele comune din citiriBord.js (PRAG_CITIRI: plafonul; GARDA_ACTIV: saltul față de utilaj), nu altele noi.
 
-import { PRAG_CITIRI } from './citiriBord.js'
+import { PRAG_CITIRI, GARDA_ACTIV, citireSuspectaFataDeActiv } from './citiriBord.js'
 
 export const TIP_KM = 'km'
 export const TIP_ORE = 'ore'
@@ -61,17 +61,21 @@ const TEXT = {
 }
 export const TEXT_LIPSA_ORICARE = 'Scrie km SAU orele de la bord (cel puțin una)'
 
+// TKT-2026-0413: saltul se judecă față de valoarea de pe utilaj cu pragul gărzii (GARDA_ACTIV: 3.000 km / 300 h, același ca în BD),
+// nu cu vechiul prag de 80.000 km. Dacă șoferul trimite oricum, alimentarea se salvează, dar BD o marchează „de verificat” și NU urcă
+// km / orele utilajului până o confirmă biroul (migrarea 20270308b) — textul îi spune asta.
+const DUPA_TRIMITERE = 'Dacă trimiți așa, alimentarea se salvează, iar biroul verifică cifra.'
 function avertismente(tip, val, ultim) {
   const prag = PRAG_CITIRI[tip]
   const u = TEXT[tip].unit
   const out = []
   if (val > prag.plafon) {
     out.push(`Ai scris ${fmt(val)} ${u} — pare prea mult. Verifică să nu fi scris o cifră în plus.`)
-  } else if (ultim != null && val > ultim + prag.salt) {
-    out.push(`Ai scris ${fmt(val)} ${u}, cu ${fmt(Math.round(val - ultim))} ${u} peste ultima valoare cunoscută (${fmt(ultim)} ${u}). Verifică să nu fi scris o cifră în plus.`)
+  } else if (ultim != null && citireSuspectaFataDeActiv(val, ultim, GARDA_ACTIV[tip]) && val > ultim) {
+    out.push(`Ai scris ${fmt(val)} ${u}, cu ${fmt(Math.round(val - ultim))} ${u} peste ultima valoare cunoscută (${fmt(ultim)} ${u}). Verifică să nu fi scris o cifră în plus. ${DUPA_TRIMITERE}`)
   }
   if (ultim != null && val < ultim) {
-    out.push(`Ai scris ${fmt(val)} ${u}, mai puțin decât ultima valoare cunoscută (${fmt(ultim)} ${u}). Verifică cifra la bord.`)
+    out.push(`Ai scris ${fmt(val)} ${u}, mai puțin decât ultima valoare cunoscută (${fmt(ultim)} ${u}). Verifică cifra la bord. ${DUPA_TRIMITERE}`)
   }
   return out
 }

@@ -125,9 +125,11 @@ export function planAlocareFaraQr(alim, activeId, siteId) {
   return { upd, siteVechi }
 }
 
-export async function alocaFaraQr(supabase, alim, activeId, siteId) {
+// garda (TKT-2026-0413) = campGarda(...) din src/lib/citiriBord.js: confirmarea omului pentru km-ul citit la pompă, dacă e suspect față
+// de valoarea de pe vehiculul ales ({} = fără confirmare; BD marchează atunci citirea „de verificat”).
+export async function alocaFaraQr(supabase, alim, activeId, siteId, garda = {}) {
   const { upd, siteVechi } = planAlocareFaraQr(alim, activeId, siteId)
-  let q = supabase.from(TABEL).update(upd).eq('id', alim.id).eq('qr_status', 'real_fara_qr')
+  let q = supabase.from(TABEL).update({ ...upd, ...garda }).eq('id', alim.id).eq('qr_status', 'real_fara_qr')
   q = siteVechi !== null ? q.eq('site_id', siteVechi) : q.is('site_id', null)
   const { data, error } = await q.select('id')
   if (error) throw error
