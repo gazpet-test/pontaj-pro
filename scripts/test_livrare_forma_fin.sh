@@ -46,7 +46,8 @@ livreaza() { # $1 directorul de captura, restul = optiuni suplimentare
 P="$TMP/cu"; livreaza "$P" --plafon-tranzactie-ms 2000
 LIV="$(grep -v 'reconc.sql\|control_0e.sql' "$P/apeluri")"
 [[ "$(printf '%s\n' "$LIV" | wc -l | tr -d ' ')" == 1 ]] || fail "cu plafon: asteptam UN apel de livrare, am: $LIV"
-[[ "$LIV" == *" -X -q -v ON_ERROR_STOP=1 -f 00_sesiune.sql -f 5_mesaj.sql -f 9_reset.sql -h "* ]] \
+# runda 21: înaintea SET-ului de sesiune, fotografia porților în tranzacția ei (01_porti_inainte.sql, în afara plafonului; scripts/test_livrare_porti.sh)
+[[ "$LIV" == *" -X -q -v ON_ERROR_STOP=1 -f 01_porti_inainte.sql -f 00_sesiune.sql -f 5_mesaj.sql -f 9_reset.sql -h "* ]] \
   || fail "cu plafon: ordinea / optiunile psql: $LIV"
 [[ "$LIV" != *single-transaction* ]] || fail 'cu plafon: --single-transaction nu are voie sa apara (BEGIN / COMMIT sunt ale runnerului)'
 N="${LIV%%:*}"
@@ -87,7 +88,7 @@ echo 'FORMA_GENEREAZA: --genereaza-in => fisierele (inclusiv 5_mesaj.sql verific
 # 2. Fara optiune: invocarea de dinainte, nimic despre plafon.
 F="$TMP/fara"; livreaza "$F"
 LIV="$(grep -v 'reconc.sql\|control_0e.sql' "$F/apeluri")"
-[[ "$LIV" == *" -X -q -v ON_ERROR_STOP=1 --single-transaction -f 0_prolog.sql -f 1_pre.sql -f 20990101a_forma_fin.sql -f 3_inreg.sql -h "* ]] \
+[[ "$LIV" == *" -X -q -v ON_ERROR_STOP=1 --single-transaction -f 0_prolog.sql -f 1_pre.sql -f 2_porti_inainte.sql -f 20990101a_forma_fin.sql -f 4_porti_dupa.sql -f 3_inreg.sql -h "* ]] \
   || fail "fara: invocarea veche (--single-transaction, 4 fisiere): $LIV"
 ! ls "$F" | grep -q '_00_sesiune.sql\|_5_mesaj.sql\|_9_reset.sql\|_9_fin.sql' || fail 'fara: fisierele formei cu plafon trimise fara optiune'
 # r13 (harness r15): datele testului (baza tinta, numele si continutul migrarii) NU au voie sa contina cuvintele cautate,

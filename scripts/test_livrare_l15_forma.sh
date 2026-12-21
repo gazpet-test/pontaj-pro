@@ -153,7 +153,8 @@ N="${LIV%%:*}"
 python3 "$ROOT/scripts/test_livrare_mesaj_unic.py" "$P/${N}_5_mesaj.sql" "$MIG" "$SHA" "$PL" --l15 "$AG" "$MAN" >"$P/mu.log" 2>&1 \
   || { cat "$P/mu.log"; fail 'cu plafon: mesajul nu trece verificatorul cu --l15'; }
 grep -q 'L15 v2: amprenta globala inainte / dupa' "$P/mu.log" || fail 'cu plafon: verificatorul nu a facut verificarea L15'
-grep -q 'AMPRENTA_GLOBALA înainte + copie + înregistrare + AMPRENTA_GLOBALA după = manifest' "$P/runner.log" || fail 'cu plafon: runnerul nu anunta pasii'
+# runda 21: între copie și înregistrare, comparația porților („PORȚI după”)
+grep -q 'AMPRENTA_GLOBALA înainte + copie + PORȚI după + înregistrare + AMPRENTA_GLOBALA după = manifest' "$P/runner.log" || fail 'cu plafon: runnerul nu anunta pasii'
 grep -q "manifest $NUME.l15.tsv sha256 .* = aprobat" "$P/runner.log" || { cat "$P/runner.log"; fail 'cu plafon: sha-ul manifestului nu e anuntat ca aprobat'; }
 # runda 16: garda finala a mesajului L15 raporteaza si durata lock-urilor puternice (dupa PLAFON_TIMP, in acelasi DO)
 grep -q "LOCK_TINUT $NUME: lock-urile puternice ale migrarii tinute" "$P/${N}_5_mesaj.sql" \
@@ -172,7 +173,7 @@ echo "L15_FORMA_PLAFON: un mesaj; inainte imediat inaintea copiei, dupa imediat 
 # 3. Fara plafon: fisierele in --single-transaction, in ordine.
 F="$TMP/fara_plafon"; livreaza "$F" 0 --sha256 "$SHA" --amprenta-globala "$AG" --diferente-globale "$MAN"
 LIV="$(grep -v 'reconc.sql\|control_0e.sql' "$F/apeluri")"
-[[ "$LIV" == *" -X -q -v ON_ERROR_STOP=1 --single-transaction -f 0_prolog.sql -f 1_pre.sql -f 2_ag_inainte.sql -f $NUME.sql -f 3_inreg.sql -f 4_ag_dupa.sql -h "* ]] \
+[[ "$LIV" == *" -X -q -v ON_ERROR_STOP=1 --single-transaction -f 0_prolog.sql -f 1_pre.sql -f 2_porti_inainte.sql -f 2_ag_inainte.sql -f $NUME.sql -f 4_porti_dupa.sql -f 3_inreg.sql -f 4_ag_dupa.sql -h "* ]] \
   || fail "fara plafon: invocarea: $LIV"
 N="${LIV%%:*}"
 grep -q "IS DISTINCT FROM '$AG'" "$F/${N}_2_ag_inainte.sql" && grep -q "IS DISTINCT FROM '$AG'" "$F/${N}_4_ag_dupa.sql" || fail 'fara plafon: md5-ul aprobat lipseste din pasi'
