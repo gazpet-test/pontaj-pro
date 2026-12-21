@@ -43,11 +43,28 @@ async function monteaza(docs = []) {
   curata.push(() => { act(() => root.unmount()); Object.assign(globalThis, vechi) })
   const buton = t => [...j.window.document.querySelectorAll('button')].find(b => b.textContent.includes(t))
   const clic = async b => { await act(async () => { b.dispatchEvent(new j.window.MouseEvent('click', { bubbles: true })) }); await astepta() }
-  return { d: j.window.document, toast, buton, clic }
+  const randeaza = async lic => { await act(async () => { root.render(<OfertareCitireLocala licitatieId={lic} docs={docs} reloadKey={1} showToast={toast} />) }); await astepta() }
+  return { d: j.window.document, toast, buton, clic, randeaza, astepta }
 }
 const acumIso = ms => new Date(Date.now() + ms).toISOString()
 
 dom('Citire locală (scanate) — ecranul', () => {
+  it('(#1486 r7) răspunsul întârziat al „Oprește” pe licitația A nu ascunde licitația B, afișată între timp', async () => {
+    st.tabele.ofertare_ocrl_plafon = [{ licitatie_id: LIC, plafon_usd: 25, rezervat_usd: 0, consumat_usd: 0, activ: true },
+      { licitatie_id: 104, plafon_usd: 10, rezervat_usd: 0, consumat_usd: 1, activ: true }]
+    let rezolva
+    st.rpcRasp.fn_ofertare_ocrl_plafon_opreste = new Promise(r => { rezolva = r })
+    const { d, toast, buton, clic, randeaza, astepta } = await monteaza()
+    expect(d.body.textContent).toMatch(/plafon 25,00 USD/)
+    await clic(buton('Oprește verificarea automată'))
+    await randeaza(104)
+    expect(d.body.textContent).toMatch(/plafon 10,00 USD/)
+    rezolva({ data: { oprite: 1 }, error: null })
+    await astepta()
+    expect(d.body.textContent).toMatch(/plafon 10,00 USD/)
+    expect(toast).not.toHaveBeenCalled()
+    expect(buton('Oprește verificarea automată').disabled).toBe(false)
+  })
   it('tabelele lipsă (migrarea neaplicată) = secțiunea NU apare', async () => {
     st.erori = { ofertare_ocrl_cereri: { code: '42P01', message: 'nu există' }, ofertare_ocrl_plafon: { code: 'PGRST205', message: 'nu există' } }
     const { d } = await monteaza()

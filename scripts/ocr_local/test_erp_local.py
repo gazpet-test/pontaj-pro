@@ -609,6 +609,64 @@ class PasTests(unittest.TestCase):
             self.assertEqual(len(e.ops('deconteaza')), 1, 'a doua reluare: nimic de decontat')
             self.assertEqual(e.ops('rezerva'), [])
 
+    def test_transcriere_refuz_429_cost_zero_si_cu_decontare_indisponibila(self):
+        # Jakarinos #1486 r7 P2: functia REALA transcrie_pagina, raspuns 429 (nefacturat), decontarea 0 indisponibila apoi recuperata ->
+        # costul final 0 (restanta cu 0, nu None), un singur apel Claude
+        import functools
+        from ocr_local.tests.coada.test_arbitraj import png
+        with temporar() as tmp:
+            jos = {'v': True}
+            e = EdgeFals({'preia': lambda a, n: ok(cerere(critic=True, plafon={'activ': True, 'disponibil_usd': 5})) if n == 1 else ok({'cerere': None}),
+                          'pdf': url_ok, 'deconteaza': lambda a, n: (502, {'error': 'gateway'}) if jos['v'] else ok({'ok': True})})
+            apeluri = []
+
+            def http(cheie, corp):
+                apeluri.append(1)
+                return 429, {'error': {'type': 'rate_limit_error'}}
+            p = pas(tmp, e, transcrie=functools.partial(E.transcrie_pagina, http=http))
+            p.randeaza = lambda pdf, n: png(200, 100)
+            p.tura(); p.tura(preia=False)
+            self.assertEqual(len(apeluri), 1)
+            (_, r1), = e.ops('rezerva')
+            restante = [json.loads(l) for l in (tmp / 'ocr_erp' / 'decontari_restante.jsonl').read_text(encoding='utf-8').splitlines()]
+            self.assertEqual({x['cost'] for x in restante if x['cheie'] == r1['cheie']}, {0.0}, 'restanta cu costul cunoscut 0, niciodata None')
+            jos['v'] = False
+            self.assertEqual(p.reconciliaza_restante(), 0)
+            self.assertEqual(e.ops('deconteaza')[-1], ('deconteaza', {'cheie': r1['cheie'], 'cost': 0.0}))
+            self.assertNotIn(('deconteaza', {'cheie': r1['cheie'], 'cost': None}), e.ops('deconteaza'))
+
+    def test_cadere_intre_decizie_si_gata_costul_real(self):
+        # Jakarinos #1486 r7 P2: decizia (cost 0,0123) salvata, procesul cade INAINTE de 'gata' -> la reluare decontarea cu 0,0123 (nu None),
+        # fara apel nou; 'gata' + 'decontat' scrise dupa confirmare
+        with temporar() as tmp:
+            d = tmp / 'plan'
+            d.mkdir()
+            a1 = 'c3' * 16
+            (d / 'arbitraj_apeluri.jsonl').write_text(''.join(json.dumps(x) + '\n' for x in (
+                {'a': a1, 'faza': 'rezervare', 'limita': 0.02}, {'a': a1, 'faza': 'start', 'limita': 0.02})), encoding='utf-8')
+            (d / 'decizii.jsonl').write_text(json.dumps({'a': a1, 'item_sha256': 'x', 'cost_usd': 0.0123}) + '\n', encoding='utf-8')
+            e = EdgeFals({})
+            b = E.BancaERP(E.ApelErp(e, dormi=lambda s: None), 41, TOK)
+            E.inchide_apeluri_necunoscute(d, b)
+            self.assertEqual(e.ops('deconteaza'), [('deconteaza', {'cheie': E.BancaERP.cheie(a1), 'cost': 0.0123})])
+            faze = [json.loads(l)['faza'] for l in (d / 'arbitraj_apeluri.jsonl').read_text(encoding='utf-8').splitlines()]
+            self.assertEqual(faze[-2:], ['gata', 'decontat'])
+            E.inchide_apeluri_necunoscute(d, b)
+            self.assertEqual(len(e.ops('deconteaza')), 1, 'a doua reluare: nimic')
+
+    def test_pdf_502_la_cererea_noua_nu_opreste_procesul(self):
+        # Jakarinos #1486 r7 P2: prima operatie pdf a unei cereri nou-preluate raspunde 502 (necunoscut) -> tura continua, cererea ramane
+        # activa; tura urmatoare reia si descarca
+        with temporar() as tmp:
+            e = EdgeFals({'preia': lambda a, n: ok(cerere()) if n == 1 else ok({'cerere': None}),
+                          'pdf': lambda a, n: (502, {'error': 'gateway'}) if n == 1 else url_ok(a, n)})
+            p = pas(tmp, e)
+            p.tura()
+            st, = p.active()
+            self.assertEqual(st['pas'], 'descarcare')
+            p.tura(preia=False)
+            self.assertNotEqual(p.active()[0]['pas'] if p.active() else 'gata', 'descarcare')
+
     def test_rezervare_existenta_refuzata_se_inchide_cu_cost_zero(self):
         # Jakarinos r1 P1: reluarea aceleiasi chei primeste refuz (autorizarea retrasa intre timp) -> fara apel, rezervarea inchisa cu 0
         e = EdgeFals({'rezerva': lambda a, n: ok({'refuz': 'plafon_oprit', 'existenta': True, 'motiv': 'oprit'})})

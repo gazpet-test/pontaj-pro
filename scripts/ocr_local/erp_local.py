@@ -219,18 +219,28 @@ def inchide_apeluri_necunoscute(d, banca):
                 and isinstance(x.get('a'), str) and re.fullmatch(r'[0-9a-f]{32}', x['a']):
             banca.inchide_zero(x['a'])      # neconfirmata = restanta persistenta (Pas.reconciliaza_restante)
             n += 1
-    for x in ap:
-        if isinstance(x, dict) and x.get('faza') == 'start' and x.get('a') not in gata and isinstance(x.get('a'), str) \
-                and re.fullmatch(r'[0-9a-f]{32}', x['a']):
-            banca.necunoscut(x['a'], x.get('limita'))
-            n += 1
-    # (#1486 r6 P2) apel incheiat ('gata' decizie / refuz) fara decontarea CONFIRMATA ('decontat'): o cadere intre rezultat si decontare ->
-    # decontarea se reface cu costul salvat in decizie (refuz = 0), aceeasi cheie, fara niciun apel; confirmata = marcajul 'decontat'
     cale_ap = pathlib.Path(d) / 'arbitraj_apeluri.jsonl'
-    decontate = {x.get('a') for x in ap if isinstance(x, dict) and x.get('faza') == 'decontat'}
     cale_dec = pathlib.Path(d) / 'decizii.jsonl'
     dec = C._jsonl(cale_dec) if cale_dec.exists() else []
     cost_dec = {x.get('a'): x.get('cost_usd') for x in dec if isinstance(x, dict) and isinstance(x.get('a'), str)}
+    for x in ap:
+        if isinstance(x, dict) and x.get('faza') == 'start' and x.get('a') not in gata and isinstance(x.get('a'), str) \
+                and re.fullmatch(r'[0-9a-f]{32}', x['a']):
+            a = x['a']
+            if a in cost_dec:
+                # (#1486 r7 P2) cadere INTRE decizia salvata si 'gata': costul real e cunoscut (decizii.jsonl) -> decontarea cu el, nu cu None;
+                # 'gata' + 'decontat' scrise abia dupa confirmare (altfel restanta persistenta cu acelasi cost)
+                if banca.deconteaza(a, 1, cost_dec[a]) is True:
+                    with cale_ap.open('a', encoding='utf-8') as f:
+                        f.write(json.dumps({'a': a, 'faza': 'gata', 'rezultat': 'decizie', 'reluare': True}) + '\n')
+                        f.write(json.dumps({'a': a, 'faza': 'decontat', 'reluare': True}) + '\n')
+                    gata.add(a)
+            else:
+                banca.necunoscut(a, x.get('limita'))
+            n += 1
+    # (#1486 r6 P2) apel incheiat ('gata' decizie / refuz) fara decontarea CONFIRMATA ('decontat'): o cadere intre rezultat si decontare ->
+    # decontarea se reface cu costul salvat in decizie (refuz = 0), aceeasi cheie, fara niciun apel; confirmata = marcajul 'decontat'
+    decontate = {x.get('a') for x in ap if isinstance(x, dict) and x.get('faza') == 'decontat'}
     for x in ap:
         a = x.get('a') if isinstance(x, dict) else None
         if not (isinstance(x, dict) and x.get('faza') == 'gata' and x.get('rezultat') in ('decizie', 'refuz') and a not in decontate
@@ -376,7 +386,9 @@ def transcrie_pagina(png, contract, cheie, banca, http=ARB.post_api, a=None, la_
     if status != 200:
         banca.deconteaza(a, 1, 0.0)    # refuz cert 4xx: nefacturat
         if status in (401, 403, 429):
-            raise ARB.Oprire('eroare', 'API a refuzat (HTTP %d): plasa se opreste' % status)
+            o = ARB.Oprire('eroare', 'API a refuzat (HTTP %d): plasa se opreste' % status)
+            o.refuz_cert_api = True   # (#1486 r7 P2) nefacturat: costul e 0, CUNOSCUT (decontarea 0 tocmai s-a cerut; neconfirmata = restanta 0)
+            raise o
         return None
     data = data if isinstance(data, dict) else {}
     u = data.get('usage') if isinstance(data.get('usage'), dict) else {}
@@ -706,7 +718,10 @@ class Pas:
                     png = self.randeaza(pdf, n)
                     t = self.transcrie(png, self.contract, self.cheie, bt, a=a, la_start=la_start, dupa_rezervare=dupa_rezervare)
                 except ARB.Oprire as o:
-                    if getattr(o, 'rezervare_necunoscuta', False) or pornit.get('faza') == 'start':
+                    if getattr(o, 'refuz_cert_api', False):
+                        # refuz cert al API-ului dupa 'start': costul 0 e cunoscut si deja cerut la decontare -> NU necunoscut
+                        reg.scrie(n, 'nimic', a, motiv='refuz_api')
+                    elif getattr(o, 'rezervare_necunoscuta', False) or pornit.get('faza') == 'start':
                         # rezervarea neconfirmata (posibil comisa) / oprire dupa apel: cheia NU se marcheaza rezolvata fara reconciliere
                         if pornit.get('faza') == 'start':
                             bt.necunoscut(a, pornit.get('limita'))
@@ -853,7 +868,12 @@ class Pas:
                 break
             if st is None:
                 break
-            st = self.pregateste(st)
+            # (#1486 r7 P2) un rezultat necunoscut la pregatire (ex. operatia pdf -> 502) NU iese din tura: cererea ramane activa (starea e pe
+            # disc), tura urmatoare o reia, iar celelalte cereri continua
+            try:
+                st = self.pregateste(st)
+            except Necunoscut as e:
+                self.jurnal('erp_necunoscut', cerere=st.get('id'), cod=str(e)[:60])
             atinse += 1
         return atinse
 

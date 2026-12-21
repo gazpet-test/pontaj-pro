@@ -26,6 +26,8 @@ export default function OfertareCitireLocala({ licitatieId, docs, reloadKey, sho
   const [busy, setBusy] = useState(false)
   const [eroareActiune, setEroareActiune] = useState(null)
   const gen = useRef(0)                       // L24: doar ultima încărcare, pe licitația curentă, își aplică rezultatul
+  const licCurenta = useRef(licitatieId)      // (#1486 r7) o acțiune întârziată pe altă licitație nu mai atinge starea / reîncărcarea
+  licCurenta.current = licitatieId
   const toast = (m, t) => (showToast ? showToast(m, t) : null)
 
   const incarca = useCallback(async () => {
@@ -41,7 +43,7 @@ export default function OfertareCitireLocala({ licitatieId, docs, reloadKey, sho
     if (!rc.ok || rp.error) { setStare({ licId: lic, eroare: rc.eroare || rp.error?.message || 'eroare' }); return }
     setStare({ licId: lic, cereri: rc.cereri, plafon: rp.data || null })
   }, [licitatieId])
-  useEffect(() => { setStare(null); setEroareActiune(null) }, [licitatieId])
+  useEffect(() => { setStare(null); setEroareActiune(null); setBusy(false) }, [licitatieId])
   useEffect(() => { incarca() }, [incarca, reloadKey])
   useEffect(() => () => { gen.current++ }, [])   // demontare: un răspuns întârziat nu mai scrie nimic
 
@@ -63,16 +65,20 @@ export default function OfertareCitireLocala({ licitatieId, docs, reloadKey, sho
 
   const opresteVerificarea = async () => {
     if (busy || !window.confirm('Oprești verificarea automată a diferențelor pe licitația asta? Citirea locală continuă gratuit; diferențele nerezolvate merg la om.')) return
+    const lic = licitatieId
     setBusy(true); setEroareActiune(null)
-    const { data, error } = await supabase.rpc('fn_ofertare_ocrl_plafon_opreste', { p_licitatie_id: licitatieId })
+    const { data, error } = await supabase.rpc('fn_ofertare_ocrl_plafon_opreste', { p_licitatie_id: lic })
+    if (licCurenta.current !== lic) return   // s-a trecut pe altă licitație între timp: rezultatul nu mai privește ecranul curent
     setBusy(false)
     if (error) { setEroareActiune('Oprirea nu s-a făcut: ' + error.message); await incarca(); return }
     toast(data?.oprite ? 'Verificarea automată a fost oprită' : 'Verificarea automată era deja oprită', 'ok'); incarca()
   }
   const anuleaza = async (c) => {
     if (busy || !window.confirm(`Anulezi citirea locală pentru „${nume.get(c.document_id) || '#' + c.document_id}”? Documentul revine la „neprocesat”; ce s-a cheltuit rămâne în evidență.`)) return
+    const lic = licitatieId
     setBusy(true); setEroareActiune(null)
     const { error } = await supabase.rpc('fn_ofertare_ocrl_anuleaza', { p_cerere_id: c.id })
+    if (licCurenta.current !== lic) return   // s-a trecut pe altă licitație între timp
     setBusy(false)
     if (error) { setEroareActiune('Anularea nu s-a făcut: ' + error.message); await incarca(); return }
     toast('Cererea de citire locală a fost anulată', 'ok'); incarca()
