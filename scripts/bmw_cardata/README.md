@@ -67,8 +67,9 @@ python -B -m bmw_cardata login
 6. `python -B -m bmw_cardata tls` — diagnostic de rețea, fără tokenuri: pentru `customer.bmwgroup.com` și
    `api-cardata.bmwgroup.com` face DOAR handshake-ul TLS, pe conexiune directă (nicio cerere HTTP, nu citește și nu scrie
    nimic în directorul local, nu scrie în jurnal). Dacă certificatul e respins, arată codul erorii și lanțul TRIMIS de server
-   (subiect / emitent / SHA-256; rădăcina poate lipsi din el). Dacă rularea zilnică ar trece printr-un proxy, rezultatul e
-   marcat „insuficient” (traseu diferit). Rezultatul e un indiciu, nu dovada cauzei.
+   (subiect / emitent / SHA-256; rădăcina poate lipsi din el). Dacă rularea zilnică ar trece printr-un proxy sau setările de
+   proxy din registru nu pot fi citite, rezultatul e marcat „insuficient” (traseu diferit / necunoscut). Rezultatul e un
+   indiciu, nu dovada cauzei.
 
 Coduri de ieșire: `0` OK · `1` eroare · `2` trebuie `login` din nou · `3` limita de cereri atinsă (nu se reîncearcă).
 
@@ -183,7 +184,7 @@ Limita locală implicită: 10 cereri/zi UTC (`--limita-zi`, maxim 49).
 ## Teste
 
 ```bash
-PYTHONPATH=scripts python -B -m unittest bmw_cardata.test_bmw_cardata -v      # fără rețea externă, fără BD (+14 teste TLS)
+PYTHONPATH=scripts python -B -m unittest bmw_cardata.test_bmw_cardata -v      # fără rețea externă, fără BD (+18 teste TLS)
 PG_BIN=/c/Users/Public/pgsql/bin bash scripts/test_bmw_cardata.sh            # PG17 local: migrare + RLS + capăt-la-capăt + revenire
 ```
 Unittest (HTTP simulat): device flow cu PKCE (verifier ↔ challenge), `authorization_pending` / `slow_down` (+5 s) / `expired_token` /

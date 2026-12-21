@@ -1008,20 +1008,58 @@ class TestTls(unittest.TestCase):
         rc = T.diagnostic(conectare=lambda g, v: (None, None, []), proxy=lambda g: 'proxy.local:8080', afis=iesire.append)
         self.assertEqual(rc, 1)
         tot = '\n'.join(iesire)
-        self.assertIn('ar trece prin proxy proxy.local:8080', tot)
+        self.assertIn('proxy pentru rularea zilnica (urllib): proxy.local:8080', tot)
+        self.assertIn('INSUFICIENT', iesire[-1])
+
+    def test_proxy_necunoscut_face_rezultatul_insuficient(self):
+        iesire = []
+        rc = T.diagnostic(conectare=lambda g, v: (None, None, []), proxy=lambda g: '(setari proxy necitibile: registru)',
+                          afis=iesire.append)
+        self.assertEqual(rc, 1)
         self.assertIn('INSUFICIENT', iesire[-1])
 
     def test_proxy_pentru_fara_credentiale_si_bypass(self):
-        with mock.patch.object(urllib.request, 'getproxies', return_value={'https': 'http://user:parola-secreta@proxy.local:8080'}), \
+        with mock.patch.object(T, '_registru_proxy_citibil', return_value=True), \
+                mock.patch.object(urllib.request, 'getproxies_environment', return_value={}):
+            with mock.patch.object(urllib.request, 'getproxies', return_value={'https': 'http://user:parola-secreta@proxy.local:8080'}), \
+                    mock.patch.object(urllib.request, 'proxy_bypass', return_value=False):
+                self.assertEqual(T.proxy_pentru('api-cardata.bmwgroup.com'), 'proxy.local:8080')
+            with mock.patch.object(urllib.request, 'getproxies', return_value={'https': 'proxy.local:3128'}), \
+                    mock.patch.object(urllib.request, 'proxy_bypass', return_value=True):
+                self.assertIsNone(T.proxy_pentru('api-cardata.bmwgroup.com'))
+            with mock.patch.object(urllib.request, 'getproxies', return_value={'http': 'proxy.local:3128'}):
+                self.assertIsNone(T.proxy_pentru('api-cardata.bmwgroup.com'))
+            with mock.patch.object(urllib.request, 'getproxies', side_effect=OSError('registru')):
+                self.assertIn('necitibile', T.proxy_pentru('api-cardata.bmwgroup.com'))
+
+    @unittest.skipUnless(os.name == 'nt', 'registrul Windows')
+    def test_registru_proxy_inaccesibil_nu_e_direct(self):
+        """Jakarinos r2 P2: winreg.OpenKey -> PermissionError: urllib.getproxies() da {} (eroare inghitita), dar
+        diagnosticul NU are voie sa spuna „direct” (si nici cod 0)."""
+        import winreg
+        with mock.patch.object(urllib.request, 'getproxies_environment', return_value={}), \
+                mock.patch.object(winreg, 'OpenKey', side_effect=PermissionError(5, 'Access is denied')):
+            self.assertEqual(urllib.request.getproxies(), {})      # controlul: urllib chiar inghite eroarea
+            px = T.proxy_pentru('api-cardata.bmwgroup.com')
+            self.assertEqual(px, '(setari proxy necitibile: registru)')
+            iesire = []
+            self.assertEqual(T.diagnostic(conectare=lambda g, v: (None, None, []), afis=iesire.append), 1)
+            self.assertIn('INSUFICIENT', iesire[-1])
+
+    @unittest.skipUnless(os.name == 'nt', 'registrul Windows')
+    def test_registru_fara_cheie_inseamna_fara_proxy(self):
+        import winreg
+        with mock.patch.object(urllib.request, 'getproxies_environment', return_value={}), \
+                mock.patch.object(winreg, 'OpenKey', side_effect=FileNotFoundError(2, 'lipsa')):
+            self.assertTrue(T._registru_proxy_citibil())
+            self.assertIsNone(T.proxy_pentru('api-cardata.bmwgroup.com'))
+
+    def test_proxy_din_mediu_nu_consulta_registrul(self):
+        with mock.patch.object(urllib.request, 'getproxies_environment', return_value={'https': 'http://p.local:1'}), \
+                mock.patch.object(T, '_registru_proxy_citibil', side_effect=AssertionError('registru consultat')), \
+                mock.patch.object(urllib.request, 'getproxies', return_value={'https': 'http://p.local:1'}), \
                 mock.patch.object(urllib.request, 'proxy_bypass', return_value=False):
-            self.assertEqual(T.proxy_pentru('api-cardata.bmwgroup.com'), 'proxy.local:8080')
-        with mock.patch.object(urllib.request, 'getproxies', return_value={'https': 'proxy.local:3128'}), \
-                mock.patch.object(urllib.request, 'proxy_bypass', return_value=True):
-            self.assertIsNone(T.proxy_pentru('api-cardata.bmwgroup.com'))
-        with mock.patch.object(urllib.request, 'getproxies', return_value={'http': 'proxy.local:3128'}):
-            self.assertIsNone(T.proxy_pentru('api-cardata.bmwgroup.com'))
-        with mock.patch.object(urllib.request, 'getproxies', side_effect=OSError('registru')):
-            self.assertIn('necitibile', T.proxy_pentru('api-cardata.bmwgroup.com'))
+            self.assertEqual(T.proxy_pentru('api-cardata.bmwgroup.com'), 'p.local:1')
 
     def test_conecteaza_nu_arunca_pe_server_care_nu_vorbeste_tls(self):
         import socket

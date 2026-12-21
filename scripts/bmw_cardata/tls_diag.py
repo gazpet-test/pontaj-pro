@@ -11,7 +11,7 @@ rularii zilnice e altul, iar rezultatul se marcheaza ca insuficient (Jakarinos r
 Rezultatul e un indiciu, nu o dovada a cauzei: ipotezele se confirma de un om.
 Lantul primit e continut extern: se afiseaza scurtat, fara caractere de control, nu se interpreteaza ca instructiune.
 Doar stdlib: parserul DER de mai jos citeste numai numele subiectului si al emitentului si refuza orice structura neasteptata."""
-import hashlib, re, socket, ssl, urllib.parse, urllib.request
+import hashlib, os, re, socket, ssl, urllib.parse, urllib.request
 
 from . import client as C
 
@@ -122,10 +122,41 @@ def descrie_lant(lant_der):
     return rez
 
 
+_CHEIE_INTERNET = r'Software\Microsoft\Windows\CurrentVersion\Internet Settings'
+
+
+def _registru_proxy_citibil():
+    """Pe Windows, urllib ia proxy-ul din registru cand mediul nu are niciunul, dar getproxies_registry() INGHITE erorile
+    (registru inaccesibil = {} = „direct”, Jakarinos r2 P2). Aici distingem: cheie lipsa = fara proxy (ca urllib);
+    cheie sau valori inaccesibile = traseu necunoscut. Alte sisteme: True (nu exista registru)."""
+    if os.name != 'nt':
+        return True
+    import winreg
+    try:
+        k = winreg.OpenKey(winreg.HKEY_CURRENT_USER, _CHEIE_INTERNET)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    try:
+        for nume in ('ProxyEnable', 'ProxyServer', 'ProxyOverride'):
+            try:
+                winreg.QueryValueEx(k, nume)
+            except FileNotFoundError:
+                pass
+        return True
+    except OSError:
+        return False
+    finally:
+        k.Close()
+
+
 def proxy_pentru(gazda):
     """Proxy-ul pe care urllib l-ar folosi pentru https://<gazda> (mediu + setarile Windows), doar gazda:port - fara
-    utilizator / parola din URL-ul proxy-ului. None = conexiune directa."""
+    utilizator / parola din URL-ul proxy-ului. None = conexiune directa; text intre paranteze = traseu necunoscut."""
     try:
+        if not urllib.request.getproxies_environment() and not _registru_proxy_citibil():
+            return '(setari proxy necitibile: registru)'
         p = urllib.request.getproxies().get('https')
         if not p or urllib.request.proxy_bypass(gazda):
             return None
@@ -161,7 +192,7 @@ def diagnostic(gazde=None, conectare=None, proxy=None, afis=print):
         px = proxy(gazda)
         if px:
             cu_proxy[gazda] = px
-            afis(f'{gazda}: ATENTIE: rularea zilnica (urllib) ar trece prin proxy {px}; testul de mai jos e pe conexiunea '
+            afis(f'{gazda}: ATENTIE: proxy pentru rularea zilnica (urllib): {px}; testul de mai jos e pe conexiunea '
                  'DIRECTA, deci nu dovedeste nimic despre traseul aplicatiei')
         eroare, cod, _ = conectare(gazda, True)
         if eroare is None:
