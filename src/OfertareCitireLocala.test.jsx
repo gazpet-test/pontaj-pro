@@ -27,7 +27,7 @@ const LIC = 103
 let curata = []
 afterEach(() => { [...curata].reverse().forEach(f => f()); curata = []; Object.assign(st, { tabele: {}, cereri: [], erori: {}, rpc: [], rpcRasp: {} }); vi.restoreAllMocks() })
 
-async function monteaza(docs = []) {
+async function monteaza(docs = [], onTerminata = undefined) {
   const j = new JSDOM('<!doctype html><div id="r"></div>', { pretendToBeVisual: true })
   const vechi = { window: globalThis.window, document: globalThis.document }
   Object.assign(globalThis, { window: j.window, document: j.window.document })
@@ -38,17 +38,32 @@ async function monteaza(docs = []) {
   const root = createRoot(j.window.document.getElementById('r'))
   const toast = vi.fn()
   const astepta = async () => { await act(async () => { for (let i = 0; i < 80; i++) await Promise.resolve() }) }
-  await act(async () => { root.render(<OfertareCitireLocala licitatieId={LIC} docs={docs} reloadKey={1} showToast={toast} />) })
+  await act(async () => { root.render(<OfertareCitireLocala licitatieId={LIC} docs={docs} reloadKey={1} showToast={toast} onTerminata={onTerminata} />) })
   await astepta()
   curata.push(() => { act(() => root.unmount()); Object.assign(globalThis, vechi) })
   const buton = t => [...j.window.document.querySelectorAll('button')].find(b => b.textContent.includes(t))
   const clic = async b => { await act(async () => { b.dispatchEvent(new j.window.MouseEvent('click', { bubbles: true })) }); await astepta() }
-  const randeaza = async lic => { await act(async () => { root.render(<OfertareCitireLocala licitatieId={lic} docs={docs} reloadKey={1} showToast={toast} />) }); await astepta() }
+  const randeaza = async (lic, rk = 1) => { await act(async () => { root.render(<OfertareCitireLocala licitatieId={lic} docs={docs} reloadKey={rk} showToast={toast} onTerminata={onTerminata} />) }); await astepta() }
   return { d: j.window.document, toast, buton, clic, randeaza, astepta }
 }
 const acumIso = ms => new Date(Date.now() + ms).toISOString()
 
 dom('Citire locală (scanate) — ecranul', () => {
+  it('(#1486 r8) o cerere care trece din „vie” în „scrisă” cere reîncărcarea listei de documente (o dată, doar pe aceeași licitație)', async () => {
+    st.tabele.ofertare_ocrl_cereri = [{ id: 1, licitatie_id: LIC, document_id: 7001, stare: 'preluata', preluari: 1, heartbeat_la: acumIso(-60_000) }]
+    const terminata = vi.fn()
+    const { randeaza } = await monteaza([], terminata)
+    expect(terminata).not.toHaveBeenCalled()
+    st.tabele.ofertare_ocrl_cereri[0].stare = 'scrisa'
+    await randeaza(LIC, 2)
+    expect(terminata).toHaveBeenCalledTimes(1)
+    await randeaza(LIC, 3)
+    expect(terminata).toHaveBeenCalledTimes(1)
+    // altă licitație, cu propriile cereri: nicio „terminare” moștenită
+    st.tabele.ofertare_ocrl_cereri.push({ id: 2, licitatie_id: 104, document_id: 7002, stare: 'scrisa', preluari: 1 })
+    await randeaza(104, 4)
+    expect(terminata).toHaveBeenCalledTimes(1)
+  })
   it('(#1486 r7) răspunsul întârziat al „Oprește” pe licitația A nu ascunde licitația B, afișată între timp', async () => {
     st.tabele.ofertare_ocrl_plafon = [{ licitatie_id: LIC, plafon_usd: 25, rezervat_usd: 0, consumat_usd: 0, activ: true },
       { licitatie_id: 104, plafon_usd: 10, rezervat_usd: 0, consumat_usd: 1, activ: true }]

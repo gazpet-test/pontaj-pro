@@ -1615,7 +1615,7 @@ function DocumenteSection({ licitatie, profile, onChanged, intrareDocument = nul
         <div style={{ fontSize:12, color:G.green, marginBottom:8 }}>☁️ Citire pe server terminată {new Date(coada.terminat_la).toLocaleString('ro-RO')}: {coada.nota}</div>
       )}
       {/* 20270310a: scanatele în citire locală pe serverul AI (starea pe document + plafonul verificării automate) */}
-      <OfertareCitireLocala licitatieId={licitatie.id} docs={docs} reloadKey={docs} showToast={showToast} />
+      <OfertareCitireLocala licitatieId={licitatie.id} docs={docs} reloadKey={docs} showToast={showToast} onTerminata={load} />
       {plansaBusy && <Lucru icon="📐" text={plansaBusy} />}
       {anBusy && <Lucru icon="🔍" text={`Impact asupra cerințelor: ${anBusy}`} />}
       {warn && <div style={{ fontSize:12, color:G.orange, marginBottom:8 }}>{warn}</div>}

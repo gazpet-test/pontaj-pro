@@ -358,7 +358,7 @@ class PasTests(unittest.TestCase):
             e = EdgeFals({'preia': lambda a, n: ok(cerere(critic=True, plafon={'activ': True, 'disponibil_usd': 5})) if n == 1 else ok({'cerere': None}),
                           'pdf': url_ok})
 
-            def cade_in_apel(png, c, ch, b, a=None, la_start=None, dupa_rezervare=None):
+            def cade_in_apel(png, c, ch, b, a=None, la_start=None, dupa_rezervare=None, la_cost=None):
                 la_start(a, 0.01)
                 b.rezerva(a, 1, 0.01)
                 dupa_rezervare(a)
@@ -505,7 +505,7 @@ class PasTests(unittest.TestCase):
                           'pdf': url_ok, 'rezerva': lambda a, n: (502, {'error': 'gateway'})})
             apeluri = []
 
-            def transcrie(png, c, ch, b, a=None, la_start=None, dupa_rezervare=None):
+            def transcrie(png, c, ch, b, a=None, la_start=None, dupa_rezervare=None, la_cost=None):
                 la_start(a, 0.01)
                 b.rezerva(a, 1, 0.01)
                 dupa_rezervare(a)
@@ -524,7 +524,7 @@ class PasTests(unittest.TestCase):
                           'pdf': url_ok})
             apeluri = []
 
-            def cade_dupa_rezervare(png, c, ch, b, a=None, la_start=None, dupa_rezervare=None):
+            def cade_dupa_rezervare(png, c, ch, b, a=None, la_start=None, dupa_rezervare=None, la_cost=None):
                 la_start(a, 0.01)
                 b.rezerva(a, 1, 0.01)
                 raise Cadere()
@@ -538,7 +538,7 @@ class PasTests(unittest.TestCase):
             st['local'] = 'pierduta'
             E.scrie_stare(d, st)
 
-            def transcrie_ok(png, c, ch, b, a=None, la_start=None, dupa_rezervare=None):
+            def transcrie_ok(png, c, ch, b, a=None, la_start=None, dupa_rezervare=None, la_cost=None):
                 la_start(a, 0.01)
                 b.rezerva(a, 1, 0.01)
                 dupa_rezervare(a)
@@ -561,7 +561,7 @@ class PasTests(unittest.TestCase):
             e = EdgeFals({'preia': lambda a, n: ok(cerere(critic=True, plafon={'activ': True, 'disponibil_usd': 5})) if n in (1, 3) else ok({'cerere': None}),
                           'pdf': url_ok, 'deconteaza': lambda a, n: (502, {'error': 'gateway'}) if jos['v'] else ok({'ok': True})})
 
-            def cade_dupa_rezervare(png, c, ch, b, a=None, la_start=None, dupa_rezervare=None):
+            def cade_dupa_rezervare(png, c, ch, b, a=None, la_start=None, dupa_rezervare=None, la_cost=None):
                 la_start(a, 0.01)
                 b.rezerva(a, 1, 0.01)
                 raise Cadere()
@@ -634,6 +634,73 @@ class PasTests(unittest.TestCase):
             self.assertEqual(p.reconciliaza_restante(), 0)
             self.assertEqual(e.ops('deconteaza')[-1], ('deconteaza', {'cheie': r1['cheie'], 'cost': 0.0}))
             self.assertNotIn(('deconteaza', {'cheie': r1['cheie'], 'cost': None}), e.ops('deconteaza'))
+
+    def test_transcriere_cost_cunoscut_salvat_inainte_de_decontare(self):
+        # Jakarinos #1486 r8 P2: 429 -> costul 0 salvat in registru ('cost') -> cadere inainte de marcaj -> la reluare decontarea e inca
+        # indisponibila (restanta CU 0), apoi conexiunea revine -> cost final 0, niciodata None, niciun apel nou
+        class Cadere(BaseException):
+            pass
+        import functools
+        from ocr_local.tests.coada.test_arbitraj import png
+        with temporar() as tmp:
+            jos = {'v': True}
+            e = EdgeFals({'preia': lambda a, n: ok(cerere(critic=True, plafon={'activ': True, 'disponibil_usd': 5})) if n in (1, 3) else ok({'cerere': None}),
+                          'pdf': url_ok, 'deconteaza': lambda a, n: (502, {'error': 'gateway'}) if jos['v'] else ok({'ok': True})})
+            apeluri = []
+
+            def http(cheie, corp):
+                apeluri.append(1)
+                return 429, {'error': {'type': 'rate_limit_error'}}
+
+            def cade_dupa_cost(png_, c, ch, b, **kk):
+                inainte = kk['la_cost']
+
+                def la_cost(a_, cost_, text_):
+                    inainte(a_, cost_, text_)
+                    raise Cadere()          # cadere imediat dupa salvarea costului, inaintea decontarii si a marcajului
+                return E.transcrie_pagina(png_, c, ch, b, http=http, **dict(kk, la_cost=la_cost))
+            p = pas(tmp, e, transcrie=cade_dupa_cost)
+            p.randeaza = lambda pdf, n: png(200, 100)
+            p.tura()
+            with self.assertRaises(Cadere):
+                p.tura(preia=False)
+            (_, r1), = e.ops('rezerva')
+            d = next((tmp / 'ocr_erp').glob('e41_*'))
+            st = json.loads((d / 'stare.json').read_text(encoding='utf-8'))
+            st['local'] = 'pierduta'
+            E.scrie_stare(d, st)
+            p2 = pas(tmp, e, transcrie=functools.partial(E.transcrie_pagina, http=http))
+            p2.randeaza = lambda pdf, n: png(200, 100)
+            p2.tura(preia=True); p2.tura(preia=False)
+            self.assertEqual(len(apeluri), 1, 'un singur apel Claude')
+            self.assertNotIn(('deconteaza', {'cheie': r1['cheie'], 'cost': None}), e.ops('deconteaza'))
+            jos['v'] = False
+            self.assertEqual(p2.reconciliaza_restante(), 0)
+            self.assertEqual(e.ops('deconteaza')[-1], ('deconteaza', {'cheie': r1['cheie'], 'cost': 0.0}))
+            self.assertNotIn(('deconteaza', {'cheie': r1['cheie'], 'cost': None}), e.ops('deconteaza'))
+
+    def test_coada_necitibila_termenul_36h_se_aplica(self):
+        # Jakarinos #1486 r8 P2: coada.citeste() esueaza persistent; peste 36 h cererea se lasa ('pierduta'), fara alte prelungiri
+        class CoadaRupta(CoadaFalsa):
+            def citeste(self, id):
+                raise OSError('lipsa')
+        with temporar() as tmp:
+            ceas = {'t': 1_000_000.0}
+            e = EdgeFals({'preia': lambda a, n: ok(cerere()) if n == 1 else ok({'cerere': None}), 'pdf': url_ok,
+                          'heartbeat': lambda a, n: ok({'acceptat': True})})
+            p = pas(tmp, e, coada=CoadaRupta(), acum=lambda: ceas['t'])
+            p.tura()
+            st, = p.active()
+            self.assertEqual(st['pas'], 'asteapta')
+            p.tura(preia=False)
+            self.assertEqual(p.active()[0]['local'], 'activa', 'inainte de termen: inca asteapta')
+            ceas['t'] += E.MAX_ASTEPTARE_COADA_S + 1
+            hb0 = len(e.ops('heartbeat'))
+            p.tura(preia=False)
+            self.assertEqual(p.active(), [], 'dupa termen: cererea lasata')
+            self.assertEqual(len(e.ops('heartbeat')), hb0, 'nicio prelungire dupa termen')
+            p.tura(preia=False)
+            self.assertEqual(len(e.ops('heartbeat')), hb0)
 
     def test_cadere_intre_decizie_si_gata_costul_real(self):
         # Jakarinos #1486 r7 P2: decizia (cost 0,0123) salvata, procesul cade INAINTE de 'gata' -> la reluare decontarea cu 0,0123 (nu None),

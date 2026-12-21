@@ -353,10 +353,12 @@ class RegistruTranscriere:
             os.fsync(f.fileno())
 
 
-def transcrie_pagina(png, contract, cheie, banca, http=ARB.post_api, a=None, la_start=None, dupa_rezervare=None):
+def transcrie_pagina(png, contract, cheie, banca, http=ARB.post_api, a=None, la_start=None, dupa_rezervare=None, la_cost=None):
     """Un apel Claude pe o pagina (fara reincercare, L05): rezervarea INAINTEA apelului (scop 'transcriere'), decontarea dupa.
     a = cheia apelului (data de apelant, ca sa fie in registru INAINTE de rezervare); la_start(a, limita) = inregistrarea ei (faza
     'rezervare'); dupa_rezervare(a) = rezervarea confirmata, apelul pleaca acum (faza 'start': de aici o cadere = posibil platit).
+    la_cost(a, cost, text) = costul CUNOSCUT al apelului (0 la refuz cert, costul real la succes) + textul, scris INAINTEA decontarii
+    (#1486 r8 P2): o cadere intre ele nu-l mai poate transforma in „necunoscut” la reluare.
     -> textul (curatat de marcajele de pagina) sau None (refuz / raspuns in afara schemei / ambiguu: pagina ramane necitita).
     ARB.Oprire (plafon / cerere pierduta) se propaga: plasa se opreste."""
     dim = ARB.dimensiuni_png(png)
@@ -384,6 +386,8 @@ def transcrie_pagina(png, contract, cheie, banca, http=ARB.post_api, a=None, la_
         banca.necunoscut(a, limita)
         return None
     if status != 200:
+        if la_cost is not None:
+            la_cost(a, 0.0, None)
         banca.deconteaza(a, 1, 0.0)    # refuz cert 4xx: nefacturat
         if status in (401, 403, 429):
             o = ARB.Oprire('eroare', 'API a refuzat (HTTP %d): plasa se opreste' % status)
@@ -393,14 +397,16 @@ def transcrie_pagina(png, contract, cheie, banca, http=ARB.post_api, a=None, la_
     data = data if isinstance(data, dict) else {}
     u = data.get('usage') if isinstance(data.get('usage'), dict) else {}
     tin, tout = u.get('input_tokens'), u.get('output_tokens')
+    txt, respins = ARB.text_din_raspuns(data)
+    rez = None if (respins is not None or not txt.strip() or len(txt) > 60000) else txt.replace('⟦', '[').replace('⟧', ']').strip()
     if all(isinstance(x, int) and not isinstance(x, bool) and x >= 0 for x in (tin, tout)):
-        banca.deconteaza(a, 1, ARB.cost_real(tin, tout, model))
+        cost = ARB.cost_real(tin, tout, model)
+        if la_cost is not None:
+            la_cost(a, cost, rez)
+        banca.deconteaza(a, 1, cost)
     else:
         banca.necunoscut(a, limita)
-    txt, respins = ARB.text_din_raspuns(data)
-    if respins is not None or not txt.strip() or len(txt) > 60000:
-        return None
-    return txt.replace('⟦', '[').replace('⟧', ']').strip()
+    return rez
 
 
 # --- starea locala a unei cereri ----------------------------------------------------------------------------------------------
@@ -600,22 +606,27 @@ class Pas:
 
     # --- asteptarea cozii ------------------------------------------------------------------------------------------------------
     def asteapta(self, st):
-        """'gata' -> pasul text; eroare / anulata -> esec; altfel semn de viata (periodic) si mai asteapta."""
-        if not self.heartbeat(st, 'citire'):
-            return self.pierduta(st, 'heartbeat respins in asteptarea cozii')
+        """'gata' -> pasul text; eroare / anulata -> esec; altfel semn de viata (periodic) si mai asteapta. Termenul maxim (36 h) se aplica
+        si cand starea cozii NU se poate citi (#1486 r8 P2): dupa el niciun semn de viata nu mai prelungeste cererea (o preluare noua o reia)."""
         try:
             qc = self.coada.citeste(st['coada_id'])
         except (OSError, ValueError):
-            return st
-        s = qc.get('stare')
+            qc = None
+        s = qc.get('stare') if isinstance(qc, dict) else None
         if s == 'gata':
+            if not self.heartbeat(st, 'citire'):
+                return self.pierduta(st, 'heartbeat respins in asteptarea cozii')
             st['pas'] = 'text'
             scrie_stare(self.dir_cerere(st), st)
-        elif s in ('eroare', 'anulata'):
+            return st
+        if s in ('eroare', 'anulata'):
             return self.esec(st, 'citirea locala a esuat in coada (%s)' % s)
-        elif self.acum() - st.get('coada_la', self.acum()) > MAX_ASTEPTARE_COADA_S:
-            # coada nu a terminat (proces oprit?): cererea se lasa; termenul expira si o preluare noua o reia (munca locala ramane)
-            return self.pierduta(st, 'coada nu a terminat in %d h' % (MAX_ASTEPTARE_COADA_S // 3600))
+        if self.acum() - st.get('coada_la', self.acum()) > MAX_ASTEPTARE_COADA_S:
+            # coada nu a terminat / nu se poate citi (proces oprit, fisier lipsa): cererea se lasa, FARA alt semn de viata; termenul ei
+            # expira si o preluare noua o reia (munca locala ramane)
+            return self.pierduta(st, 'coada nu a terminat in %d h%s' % (MAX_ASTEPTARE_COADA_S // 3600, '' if qc is not None else ' (starea cozii necitibila)'))
+        if not self.heartbeat(st, 'citire'):
+            return self.pierduta(st, 'heartbeat respins in asteptarea cozii')
         return st
 
     # --- textul, arbitrajul, plasa, scrierea -------------------------------------------------------------------------------------
@@ -697,6 +708,16 @@ class Pas:
                     # reluare: cel mult UN apel platit pe pagina (Jakarinos r1 P1)
                     if s.get('faza') == 'gata' and isinstance(s.get('text'), str) and s['text']:
                         transcrise[n] = s['text']
+                    elif s.get('faza') == 'cost' and cheie_ok(s.get('a')) and isinstance(s.get('cost'), (int, float)) \
+                            and not isinstance(s.get('cost'), bool):
+                        # (#1486 r8 P2) costul CUNOSCUT salvat inaintea decontarii: decontarea cu el (neconfirmata = restanta CU el), textul
+                        # (daca exista) refolosit; niciodata „necunoscut”
+                        bt.deconteaza(s['a'], 1, s['cost'])
+                        if isinstance(s.get('text'), str) and s['text']:
+                            transcrise[n] = s['text']
+                            reg.scrie(n, 'gata', s['a'], text=s['text'])
+                        else:
+                            reg.scrie(n, 'nimic', s['a'], motiv='cost_cunoscut_dupa_reluare')
                     elif s.get('faza') == 'start':
                         # apel posibil trimis inainte de o cadere: rezervarea ramane socotita (necunoscut), pagina ramane necitita
                         if cheie_ok(s.get('a')):
@@ -714,9 +735,13 @@ class Pas:
                 def dupa_rezervare(a_, n_=n, p_=pornit):
                     reg.scrie(n_, 'start', a_, limita=p_.get('limita'))
                     p_['faza'] = 'start'
+
+                def la_cost(a_, cost_, text_, n_=n, p_=pornit):
+                    reg.scrie(n_, 'cost', a_, cost=cost_, text=text_)
+                    p_['faza'] = 'cost'
                 try:
                     png = self.randeaza(pdf, n)
-                    t = self.transcrie(png, self.contract, self.cheie, bt, a=a, la_start=la_start, dupa_rezervare=dupa_rezervare)
+                    t = self.transcrie(png, self.contract, self.cheie, bt, a=a, la_start=la_start, dupa_rezervare=dupa_rezervare, la_cost=la_cost)
                 except ARB.Oprire as o:
                     if getattr(o, 'refuz_cert_api', False):
                         # refuz cert al API-ului dupa 'start': costul 0 e cunoscut si deja cerut la decontare -> NU necunoscut

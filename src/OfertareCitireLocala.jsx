@@ -21,13 +21,18 @@ const S = {
   card: { background:G.surface, border:`1px solid ${G.border2}`, borderRadius:8, padding:'9px 11px', marginBottom:8 },
 }
 
-export default function OfertareCitireLocala({ licitatieId, docs, reloadKey, showToast }) {
+export default function OfertareCitireLocala({ licitatieId, docs, reloadKey, showToast, onTerminata }) {
   const [stare, setStare] = useState(null)   // { licId, cereri, plafon } | { licId, lipsa:true } | { licId, eroare }
   const [busy, setBusy] = useState(false)
   const [eroareActiune, setEroareActiune] = useState(null)
   const gen = useRef(0)                       // L24: doar ultima încărcare, pe licitația curentă, își aplică rezultatul
   const licCurenta = useRef(licitatieId)      // (#1486 r7) o acțiune întârziată pe altă licitație nu mai atinge starea / reîncărcarea
   licCurenta.current = licitatieId
+  // (#1486 r8) o cerere care trece din „vie” într-o stare finală (text scris / eșec / anulată / depășită) schimbă documentul: părintele își
+  // reîncarcă lista (statusul, textul, proveniența). Doar pe ACEEAȘI licitație, între două încărcări reușite ale ei.
+  const ultimeleVii = useRef({ licId: null, ids: new Set() })
+  const laTerminare = useRef(onTerminata)
+  laTerminare.current = onTerminata
   const toast = (m, t) => (showToast ? showToast(m, t) : null)
 
   const incarca = useCallback(async () => {
@@ -42,6 +47,11 @@ export default function OfertareCitireLocala({ licitatieId, docs, reloadKey, sho
     if (rc.lipsa || esteLipsa(rp.error)) { setStare({ licId: lic, lipsa: true }); return }
     if (!rc.ok || rp.error) { setStare({ licId: lic, eroare: rc.eroare || rp.error?.message || 'eroare' }); return }
     setStare({ licId: lic, cereri: rc.cereri, plafon: rp.data || null })
+    const acumVii = new Set((rc.cereri || []).filter(c => CERERE_VIE.includes(c.stare)).map(c => c.id))
+    const inainte = ultimeleVii.current
+    const terminate = inainte.licId === lic && [...inainte.ids].some(id => !acumVii.has(id))
+    ultimeleVii.current = { licId: lic, ids: acumVii }
+    if (terminate && licCurenta.current === lic && laTerminare.current) laTerminare.current()
   }, [licitatieId])
   useEffect(() => { setStare(null); setEroareActiune(null); setBusy(false) }, [licitatieId])
   useEffect(() => { incarca() }, [incarca, reloadKey])
