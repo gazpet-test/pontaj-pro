@@ -1,4 +1,4 @@
--- Version 20270308100000. NEAPLICAT. Runner: scripts/livrare_migrare.sh (plafonul standard; marcajul gazpet.livrare_migrare legat de txid).
+-- Version 20270308110000. NEAPLICAT. Runner: scripts/livrare_migrare.sh (plafonul standard; marcajul gazpet.livrare_migrare legat de txid).
 -- 20270308b — Logistică: garda la saltul de km / ore la alimentare (TKT-2026-0413).
 --   Cazul: o alimentare scrisă de mână (18.12.2026) a avut 335.298 km în loc de ~226.000; trigger-ul trg_alimentari_sync_active_km_ore a urcat
 --   imediat logistica_active.km_actuali la 335.298 (urcă orice valoare mai mare, pe orice cale: ecranul din birou, importuri, QR, RPC-ul de

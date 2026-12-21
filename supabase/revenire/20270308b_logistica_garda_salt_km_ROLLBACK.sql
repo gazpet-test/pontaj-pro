@@ -1,4 +1,4 @@
--- REVENIRE 20270308b_logistica_garda_salt_km. Versiunea 20270308100001. NEAPLICAT. Runner: scripts/livrare_migrare.sh (plafonul standard).
+-- REVENIRE 20270308b_logistica_garda_salt_km. Versiunea 20270308110001. NEAPLICAT. Runner: scripts/livrare_migrare.sh (plafonul standard).
 -- Pune înapoi corpul vechi al fn_sync_alimentari_to_active_km_ore (md5 d73449cd5e3666a408531ae3e815cf03, EXACT din dump-ul clonei 177, cu comentariul vechi),
 -- apoi scoate trigger-ul trg_alimentari_garda_citire, funcțiile fn_alimentari_garda_citire / fn_km_ore_citire_suspecta / fn_km_ore_garda_praguri,
 -- CHECK-ul logistica_alimentari_citire_bord_ck și cele 4 coloane citire_bord_*.
