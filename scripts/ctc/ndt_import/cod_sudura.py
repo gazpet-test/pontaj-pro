@@ -98,11 +98,71 @@ def _btrim(s):
     return s.strip(' ')
 
 
+# v3.3 (20270229a): sudurile NOI de pe T10 — A) T<t>S<nr>/<L>NOU (L fără R), B) T<t>SX<nr>NOU și C) cheia canonică citită înapoi T<t>S<nr>#SXNOU;
+# pe textul deja curățat (spațiul simplu), încercate primele, disjuncte de tot ce citea v3.2 (ca SQL-ul)
+_V33_A = re.compile(r'^T(?:R)? ?-? ?([0-9]{1,3}) ?-? ?S ?-? ?([0-9]{1,5}) ?/ ?([A-QS-Z]) ?NOU$')
+_V33_B = re.compile(r'^T(?:R)? ?-? ?([0-9]{1,3}) ?-? ?(?:SX ?-? ?([0-9]{1,5}) ?NOU|S ?-? ?([0-9]{1,5})#SXNOU)$')
+
+
+def _v33(s, tronson):
+    m = _V33_A.match(s)
+    if m:
+        t, nr, ser, suf, inl = int(m.group(1)), int(m.group(2)), 'S', '/' + m.group(3) + 'NOU', None
+        inl = 'T%dS%d/%s' % (t, nr, m.group(3))
+    else:
+        m = _V33_B.match(s)
+        if not m:
+            return None
+        t, nr, ser, suf = int(m.group(1)), int(m.group(2) or m.group(3)), 'SX', '#SXNOU'
+        inl = 'T%dS%d#SX' % (t, nr)
+    if t <= 0:
+        return {'stare': 'nepotrivit', 'motiv': 'tronson'}
+    if nr <= 0:
+        return {'stare': 'nepotrivit', 'motiv': 'numar'}
+    if tronson is not None and t != tronson:
+        return {'stare': 'nepotrivit', 'motiv': 'alt_tronson', 'tronson': t, 'nr': nr, 'sufix': suf, 'refacuta': False, 'remediere': 0,
+                'serie': ser, 'inlocuieste': inl}
+    return {'stare': 'ok', 'motiv': None, 'tronson': t, 'nr': nr, 'sufix': suf, 'refacuta': False, 'remediere': 0, 'serie': ser,
+            'inlocuieste': inl, 'cheie': 'T%dS%d%s' % (t, nr, suf)}
+
+
+# v3.4 (20270229c): seria „SCP” — A) T<t>SCP<nr> cu remedierea opțională R / R<k> și B) cheia canonică citită înapoi T<t>S<nr>#SCP; pe textul
+# deja curățat, încercată după v3.3, disjunctă de tot ce citea v3.3 (forma minimă: litera, „/k”, BIS / NOU, forma scurtă = refuz, ca azi)
+_V34 = re.compile(r'^T(?:R)? ?-? ?([0-9]{1,3}) ?-? ?(?:SCP ?-? ?([0-9]{1,5})( ?R([0-9])?)?|S ?-? ?([0-9]{1,5})#SCP)$')
+
+
+def _v34(s, tronson):
+    m = _V34.match(s)
+    if not m:
+        return None
+    t, nr = int(m.group(1)), int(m.group(2) or m.group(5))
+    if t <= 0:
+        return {'stare': 'nepotrivit', 'motiv': 'tronson'}
+    if nr <= 0:
+        return {'stare': 'nepotrivit', 'motiv': 'numar'}
+    ref, rem = False, 0
+    if m.group(3) is not None:
+        if m.group(4) in ('0', '1'):
+            return {'stare': 'nepotrivit', 'motiv': 'remediere_ambigua'}
+        ref, rem = True, int(m.group(4)) if m.group(4) is not None else 1
+    if tronson is not None and t != tronson:
+        return {'stare': 'nepotrivit', 'motiv': 'alt_tronson', 'tronson': t, 'nr': nr, 'sufix': '#SCP', 'refacuta': ref, 'remediere': rem,
+                'serie': 'SCP', 'inlocuieste': None}
+    return {'stare': 'ok', 'motiv': None, 'tronson': t, 'nr': nr, 'sufix': '#SCP', 'refacuta': ref, 'remediere': rem, 'serie': 'SCP',
+            'inlocuieste': None, 'cheie': 'T%dS%d#SCP' % (t, nr)}
+
+
 def normalizeaza_cod(raw, tronson):
     """fn_sud_cod_normalizeaza(p_raw, p_tronson) → dict cu aceleași chei ca jsonb-ul SQL."""
     s = _btrim(_SPATII.sub(' ', _PREFIX.sub('', _btrim('' if raw is None else str(raw)).upper(), count=1)))
     if s == '':
         return {'stare': 'nepotrivit', 'motiv': 'gol'}
+    v33 = _v33(s, tronson)
+    if v33 is not None:
+        return v33
+    v34 = _v34(s, tronson)
+    if v34 is not None:
+        return v34
     ser = 'S'
     loc = None
     k = None
@@ -214,8 +274,8 @@ def normalizeaza_cod(raw, tronson):
 def afisare_cod(cod):
     """Forma pentru om a cheii (doar afișare, niciodată cheie): „T10S1#SA” → „T10 SA1”, „T10S1#SAA” → „T10 SA1A”; v3.1: „T10S1#SW@TD14” →
     „T10 TD14 SW1”, „T10S5@TD14” → „T10 TD14 S5”; v3.2: „T10S65#SW/2” → „T10 SW65/2”, „T10S65#SW@TD14/2” → „T10 TD14 SW65/2”;
-    seria S fără traversare rămâne „T10S1” / „T10S65/2”."""
-    m = re.match(r'^T([0-9]{1,3})S([0-9]{1,5})(?:#(S[AWR]))?(?:@(TD[1-9][0-9]{0,2}))?(.*)$', cod or '')
+    seria S fără traversare rămâne „T10S1” / „T10S65/2”; v3.3: „T10S1#SXNOU” → „T10 SX1NOU”."""
+    m = re.match(r'^T([0-9]{1,3})S([0-9]{1,5})(?:#(S(?:[AWRX]|CP)))?(?:@(TD[1-9][0-9]{0,2}))?(.*)$', cod or '')
     if not m or not (m.group(3) or m.group(4)):
         return cod or ''
     return 'T%s %s%s%s%s' % (m.group(1), m.group(4) + ' ' if m.group(4) else '', m.group(3) or 'S', m.group(2), m.group(5))

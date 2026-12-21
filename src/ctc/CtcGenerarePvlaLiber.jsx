@@ -11,6 +11,7 @@ import { TIPURI_GENERARE, propuneTronson, decizieCiorna, antetDocument } from '.
 import { dreptGenerare, tronsoaneProiect, ataseazaCiorna } from './ctcGenerareSuduraDb.js'
 import { tronsonDinCod } from './ctcGenerareIzolatie.js'
 import { CONFIG_PVLA_LIBER, randGolLiber, randNeatinsLiber, parseazaLipireLiber, valideazaRanduriLiber, rezumatLiber } from './ctcGenerarePvlaLiber.js'
+import { eroarePlansa } from './ctcGenerarePat.js'
 import { genereazaPdfLiber, paginiCareNuIncap, paginaPvLiberHtml } from './ctcGenerarePvlaLiberPdf.js'
 
 const unicNou = () => `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
@@ -75,6 +76,7 @@ export default function CtcGenerarePvlaLiber({ tip, carte, doc, profile, onClose
     : baza.drept === null ? 'Dreptul de scriere în cartea CTC / accesul la proiect nu s-a putut verifica: reîncearcă.'
       : baza.drept !== true ? 'Nu ai drept de editare în cartea CTC sau acces la proiectul ei în Execuție.' : !dec.permis ? dec.motiv : !tronson ? 'Alege tronsonul din Execuție.'
         : lipire.erori.length ? 'Lipirea are linii respinse: corectează-le în câmp și apasă din nou „Adaugă din text” (sau golește câmpul).'
+          : eroarePlansa(comune.plansa) ? `Planșa comună: ${eroarePlansa(comune.plansa)}.`
           : validare.erori.length ? `Rândul ${validare.erori[0].index + 1}: ${validare.erori[0].mesaj}.`
             : rezumat.gol ? 'Adaugă rândurile.' : null
 
@@ -106,7 +108,7 @@ export default function CtcGenerarePvlaLiber({ tip, carte, doc, profile, onClose
   const schimba = (i, k, v) => setRanduri(x => x.map((r, j) => (j === i ? { ...r, [k]: v } : r)))
   const eroareRand = (i) => validare.erori.find(e => e.index === i)?.mesaj
   const camp = (r, i, k, ph, w, max = 300) => (
-    <input data-camp={k} placeholder={ph} value={r[k] ?? ''} disabled={!!lucru} maxLength={max} onChange={e => schimba(i, k, e.target.value)} style={{ ...inputSt, width: w, padding: '5px 8px', boxSizing: 'border-box' }} />
+    <input data-camp={k} placeholder={ph} value={r[k] ?? ''} disabled={!!lucru} maxLength={max ?? undefined} onChange={e => schimba(i, k, e.target.value)} style={{ ...inputSt, width: w, padding: '5px 8px', boxSizing: 'border-box' }} />
   )
 
   return (
@@ -133,7 +135,7 @@ export default function CtcGenerarePvlaLiber({ tip, carte, doc, profile, onClose
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, flexWrap: 'wrap', fontSize: 12.5 }}>
             <span style={{ fontWeight: 700 }}>Pe toate PV-urile:</span>
             <input data-comun="proiect" placeholder="Nr. proiect" value={comune.proiect} disabled={!!lucru} maxLength={60} onChange={e => setComune(x => ({ ...x, proiect: e.target.value }))} style={{ ...inputSt, width: 150, padding: '5px 8px' }} />
-            <input data-comun="plansa" placeholder="Planșa comună" value={comune.plansa} disabled={!!lucru} maxLength={80} onChange={e => setComune(x => ({ ...x, plansa: e.target.value }))} style={{ ...inputSt, width: 220, padding: '5px 8px' }} />
+            <input data-comun="plansa" placeholder="Planșa comună" value={comune.plansa} disabled={!!lucru} onChange={e => setComune(x => ({ ...x, plansa: e.target.value }))} style={{ ...inputSt, width: 220, padding: '5px 8px' }} />
           </div>
           <div data-randuri="1" style={{ border: `1px solid ${G.border}`, borderRadius: 10, padding: '8px 10px', marginBottom: 10, fontSize: 12.5 }}>
             <div style={{ fontWeight: 700, marginBottom: 6 }}>Rândurile (un PV pe rând)</div>
@@ -143,7 +145,7 @@ export default function CtcGenerarePvlaLiber({ tip, carte, doc, profile, onClose
                   <span style={{ width: 22, color: G.dim }}>{i + 1}.</span>
                   {camp(r, i, 'data', 'Data', 120, 40)}
                   {camp(r, i, 'identificare', 'Identificare (între km… – km…)', 220)}
-                  {camp(r, i, 'plansa', 'Planșa (gol = comună)', 170, 120)}
+                  {camp(r, i, 'plansa', 'Planșa (gol = comună)', 170, null)}
                   {camp(r, i, 'numar', 'Nr. PV (opțional)', 100, 30)}
                   <button onClick={() => setRanduri(x => (x.length === 1 ? [randGolLiber()] : x.filter((_, j) => j !== i)))} disabled={!!lucru} style={btn(G.muted)}>✕</button>
                 </div>

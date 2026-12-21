@@ -1,0 +1,105 @@
+# L15 v2 - manifestul diferentelor pentru 20270229f_izometrie_avize_istorice_ROLLBACK (AMPRENTA_GLOBALA v2); familie TAB eticheta TAB operatie TAB amprenta
+# generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 caa848ea1a7277df734fb876ec75b6f3e0d6bd87323ac5c903f23df0ce562a39
+# clona: server_version_num 170006, rol postgres
+# clona: GLOBAL inainte f32fa4a915ee18d243ff0ee76c1d9ad1 (31250 randuri), dupa 9dffeb96ebe7b27c6a26528fb58ea1a3 (31149 randuri); 101 obiecte
+coloana	coloana public.izo_avize_istorice_contoare.depozit_id	sters	-
+coloana	coloana public.izo_avize_istorice_contoare.lot_id	sters	-
+coloana	coloana public.izo_avize_istorice_contoare.serie	sters	-
+coloana	coloana public.izo_avize_istorice_contoare.ultim_nr_asteptat	sters	-
+coloana	coloana public.izo_avize_istorice_loturi.aplicat_la	sters	-
+coloana	coloana public.izo_avize_istorice_loturi.creat_la	sters	-
+coloana	coloana public.izo_avize_istorice_loturi.id	sters	-
+coloana	coloana public.izo_avize_istorice_loturi.motiv	sters	-
+coloana	coloana public.izo_avize_istorice_loturi.proiect_id	sters	-
+coloana	coloana public.izo_avize_istorice_loturi.revenire_motiv	sters	-
+coloana	coloana public.izo_avize_istorice_loturi.revenire_motiv_cerut	sters	-
+coloana	coloana public.izo_avize_istorice_loturi.revenit_la	sters	-
+coloana	coloana public.izo_avize_istorice_loturi.rezultat	sters	-
+coloana	coloana public.izo_avize_istorice_loturi.sha256	sters	-
+coloana	coloana public.izo_avize_istorice_loturi.stare	sters	-
+coloana	coloana public.izo_avize_istorice_loturi.tip	sters	-
+coloana	coloana public.izo_avize_istorice_randuri.aviz_asteptat	sters	-
+coloana	coloana public.izo_avize_istorice_randuri.aviz_data	sters	-
+coloana	coloana public.izo_avize_istorice_randuri.aviz_numar	sters	-
+coloana	coloana public.izo_avize_istorice_randuri.aviz_serie	sters	-
+coloana	coloana public.izo_avize_istorice_randuri.bucata_id	sters	-
+coloana	coloana public.izo_avize_istorice_randuri.depozit_asteptat	sters	-
+coloana	coloana public.izo_avize_istorice_randuri.lot_id	sters	-
+coloana	coloana public.izo_avize_istorice_randuri.motiv	sters	-
+coloana	coloana public.izo_avize_istorice_randuri.ordine	sters	-
+coloana	coloana public.izo_avize_istorice_randuri.pachete_asteptate	sters	-
+coloana	coloana public.izo_avize_istorice_randuri.schimba	sters	-
+coloana	coloana public.izo_avize_istorice_randuri.serie	sters	-
+coloana	coloana public.izo_avize_istorice_randuri.stare_asteptata	sters	-
+coloana	coloana public.izo_avize_istorice_randuri.tip_cod	sters	-
+coloana	coloana public.izo_avize_istorice_randuri.tronson_asteptat	sters	-
+coloana	coloana public.izo_avize_istorice_randuri.tronson_nou	sters	-
+constrangere	constrangere tabel public.izo_avize_istorice_contoare.izo_avize_istorice_contoare_depozit_id_check	sters	-
+constrangere	constrangere tabel public.izo_avize_istorice_contoare.izo_avize_istorice_contoare_lot_id_fkey	sters	-
+constrangere	constrangere tabel public.izo_avize_istorice_contoare.izo_avize_istorice_contoare_pkey	sters	-
+constrangere	constrangere tabel public.izo_avize_istorice_contoare.izo_avize_istorice_contoare_serie_check	sters	-
+constrangere	constrangere tabel public.izo_avize_istorice_contoare.izo_avize_istorice_contoare_ultim_nr_asteptat_check	sters	-
+constrangere	constrangere tabel public.izo_avize_istorice_loturi.izo_avize_istorice_loturi_check	sters	-
+constrangere	constrangere tabel public.izo_avize_istorice_loturi.izo_avize_istorice_loturi_check1	sters	-
+constrangere	constrangere tabel public.izo_avize_istorice_loturi.izo_avize_istorice_loturi_check2	sters	-
+constrangere	constrangere tabel public.izo_avize_istorice_loturi.izo_avize_istorice_loturi_motiv_check	sters	-
+constrangere	constrangere tabel public.izo_avize_istorice_loturi.izo_avize_istorice_loturi_pkey	sters	-
+constrangere	constrangere tabel public.izo_avize_istorice_loturi.izo_avize_istorice_loturi_proiect_id_check	sters	-
+constrangere	constrangere tabel public.izo_avize_istorice_loturi.izo_avize_istorice_loturi_revenire_motiv_cerut_check	sters	-
+constrangere	constrangere tabel public.izo_avize_istorice_loturi.izo_avize_istorice_loturi_revenire_motiv_check	sters	-
+constrangere	constrangere tabel public.izo_avize_istorice_loturi.izo_avize_istorice_loturi_sha256_check	sters	-
+constrangere	constrangere tabel public.izo_avize_istorice_loturi.izo_avize_istorice_loturi_stare_check	sters	-
+constrangere	constrangere tabel public.izo_avize_istorice_loturi.izo_avize_istorice_loturi_tip_check	sters	-
+constrangere	constrangere tabel public.izo_avize_istorice_randuri.izo_avize_istorice_randuri_aviz_asteptat_check	sters	-
+constrangere	constrangere tabel public.izo_avize_istorice_randuri.izo_avize_istorice_randuri_aviz_numar_check	sters	-
+constrangere	constrangere tabel public.izo_avize_istorice_randuri.izo_avize_istorice_randuri_aviz_serie_check	sters	-
+constrangere	constrangere tabel public.izo_avize_istorice_randuri.izo_avize_istorice_randuri_bucata_id_check	sters	-
+constrangere	constrangere tabel public.izo_avize_istorice_randuri.izo_avize_istorice_randuri_check	sters	-
+constrangere	constrangere tabel public.izo_avize_istorice_randuri.izo_avize_istorice_randuri_check1	sters	-
+constrangere	constrangere tabel public.izo_avize_istorice_randuri.izo_avize_istorice_randuri_check2	sters	-
+constrangere	constrangere tabel public.izo_avize_istorice_randuri.izo_avize_istorice_randuri_check3	sters	-
+constrangere	constrangere tabel public.izo_avize_istorice_randuri.izo_avize_istorice_randuri_check4	sters	-
+constrangere	constrangere tabel public.izo_avize_istorice_randuri.izo_avize_istorice_randuri_depozit_asteptat_check	sters	-
+constrangere	constrangere tabel public.izo_avize_istorice_randuri.izo_avize_istorice_randuri_lot_id_fkey	sters	-
+constrangere	constrangere tabel public.izo_avize_istorice_randuri.izo_avize_istorice_randuri_lot_id_ordine_key	sters	-
+constrangere	constrangere tabel public.izo_avize_istorice_randuri.izo_avize_istorice_randuri_motiv_check	sters	-
+constrangere	constrangere tabel public.izo_avize_istorice_randuri.izo_avize_istorice_randuri_ordine_check	sters	-
+constrangere	constrangere tabel public.izo_avize_istorice_randuri.izo_avize_istorice_randuri_pachete_asteptate_check	sters	-
+constrangere	constrangere tabel public.izo_avize_istorice_randuri.izo_avize_istorice_randuri_pkey	sters	-
+constrangere	constrangere tabel public.izo_avize_istorice_randuri.izo_avize_istorice_randuri_schimba_check	sters	-
+constrangere	constrangere tabel public.izo_avize_istorice_randuri.izo_avize_istorice_randuri_serie_check	sters	-
+constrangere	constrangere tabel public.izo_avize_istorice_randuri.izo_avize_istorice_randuri_stare_asteptata_check	sters	-
+constrangere	constrangere tabel public.izo_avize_istorice_randuri.izo_avize_istorice_randuri_tip_cod_check	sters	-
+constrangere	constrangere tabel public.izo_avize_istorice_randuri.izo_avize_istorice_randuri_tronson_asteptat_check	sters	-
+constrangere	constrangere tabel public.izo_avize_istorice_randuri.izo_avize_istorice_randuri_tronson_nou_check	sters	-
+functie	functie public.fn_izo_avize_istorice_abateri(uuid,bigint)	sters	-
+functie	functie public.fn_izo_avize_istorice_aplica(uuid,text)	sters	-
+functie	functie public.fn_izo_avize_istorice_canonic(uuid)	sters	-
+functie	functie public.fn_izo_avize_istorice_eticheta(text,integer)	sters	-
+functie	functie public.fn_izo_avize_istorice_legaturi(bigint)	sters	-
+functie	functie public.fn_izo_avize_istorice_pachete(bigint)	sters	-
+functie	functie public.fn_izo_avize_istorice_previzualizare(uuid)	sters	-
+functie	functie public.fn_izo_avize_istorice_revino(uuid,text,text)	sters	-
+functie	functie public.fn_izo_avize_istorice_scrie(uuid,bigint,text)	sters	-
+functie	functie public.fn_izo_avize_istorice_tinta(uuid,bigint,text)	sters	-
+relatie	relatie public.izo_avize_istorice_contoare	sters	-
+relatie	relatie public.izo_avize_istorice_contoare_pkey	sters	-
+relatie	relatie public.izo_avize_istorice_loturi	sters	-
+relatie	relatie public.izo_avize_istorice_loturi_pkey	sters	-
+relatie	relatie public.izo_avize_istorice_randuri	sters	-
+relatie	relatie public.izo_avize_istorice_randuri_lot_id_ordine_key	sters	-
+relatie	relatie public.izo_avize_istorice_randuri_pkey	sters	-
+tip	tip public.izo_avize_istorice_contoare	sters	-
+tip	tip public.izo_avize_istorice_contoare[]	sters	-
+tip	tip public.izo_avize_istorice_loturi	sters	-
+tip	tip public.izo_avize_istorice_loturi[]	sters	-
+tip	tip public.izo_avize_istorice_randuri	sters	-
+tip	tip public.izo_avize_istorice_randuri[]	sters	-
+trigger	trigger public.izo_avize_istorice_contoare intern izo_avize_istorice_contoare_lot_id_fkey "RI_FKey_check_ins"() 5	sters	-
+trigger	trigger public.izo_avize_istorice_contoare intern izo_avize_istorice_contoare_lot_id_fkey "RI_FKey_check_upd"() 17	sters	-
+trigger	trigger public.izo_avize_istorice_loturi intern izo_avize_istorice_contoare_lot_id_fkey "RI_FKey_noaction_upd"() 17	sters	-
+trigger	trigger public.izo_avize_istorice_loturi intern izo_avize_istorice_contoare_lot_id_fkey "RI_FKey_restrict_del"() 9	sters	-
+trigger	trigger public.izo_avize_istorice_loturi intern izo_avize_istorice_randuri_lot_id_fkey "RI_FKey_noaction_upd"() 17	sters	-
+trigger	trigger public.izo_avize_istorice_loturi intern izo_avize_istorice_randuri_lot_id_fkey "RI_FKey_restrict_del"() 9	sters	-
+trigger	trigger public.izo_avize_istorice_randuri intern izo_avize_istorice_randuri_lot_id_fkey "RI_FKey_check_ins"() 5	sters	-
+trigger	trigger public.izo_avize_istorice_randuri intern izo_avize_istorice_randuri_lot_id_fkey "RI_FKey_check_upd"() 17	sters	-

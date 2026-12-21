@@ -26,6 +26,19 @@ import RubricaRezumat from './RubricaRezumat.jsx'
 // proiectele și dreptul pe fiecare (fn_executie_nod_drept) se verifică abia la apăsare, în UscareMobil
 import UscareMobil from './UscareMobil.jsx'
 import { arataButonUscare } from './uscareMobilLogica.js'
+// Portalul angajatului (F1b, migrarea 20270305a): un cont „teren” (rolul din JWT) vede DOAR Concediu și Observații, fără nicio citire
+// de tabele; un manager de proiect aprobator vede butonul „Concedii de aprobat” (fără drept nou: serverul spune dacă e aprobator)
+// F1d: datele portalului cer sesiunea de 15 minute pornită cu PIN-ul (F1c) => un cont teren ajuns aici cu o sesiune ERP primește ecranul
+// de intrare al portalului (nume + PIN, clientul portalului cu sesiunea doar în memorie), nu datele direct
+// Calea ERP (migrarea 20270307a): un cont ERP legat de o fișă eligibilă vede butonul „Portalul meu” (Concediu + Observații) DOAR dacă
+// serverul răspunde fn_portal_acces_disponibil() = true; ecranele sunt aceleași (PortalAngajat), cu clientul ERP, aceleași RPC-uri fn_portal_*
+import PortalPagina from './portal/PortalPagina.jsx'
+// Jakarinos r1 P1: portalul ERP are clientul LUI, legat de contul cu care s-a deschis (creeazaClientPortalErp: la fiecare cerere trimite
+// tokenul sesiunii doar dacă e al acelui cont); la schimbarea contului sesiunii clientul se închide definitiv și portalul dispare
+import PortalAngajat from './portal/PortalAngajat.jsx'
+import { esteContTeren, arataPortalErp } from './portal/portalLogica.js'
+import { creeazaClientPortalErp } from './portal/portalClient.js'
+import ConcediiDeAprobat from './ConcediiDeAprobat.jsx'
 
 const G = {
   bg: '#0D1117', surface: '#161B22', surface2: '#1C2230', border: '#21262D', border2: '#30363D',
@@ -70,11 +83,58 @@ export default function AppMobilManageri() {
   const [probeWrite, setProbeWrite] = useState(false)
   // butonul „Uscare conductă”: doar condiția de modul (fără enumerare de proiecte la deschidere); dreptul real îl dă serverul la apăsare
   const [areUscare, setAreUscare] = useState(false)
+  const [teren, setTeren] = useState(null)        // { uid } = cont „teren” (portalul angajatului); null = cont ERP
+  const [aprobatorMp, setAprobatorMp] = useState(false)
+  const [portalErp, setPortalErp] = useState(null)  // { uid, client } = contul ERP are acces la portalul propriu (serverul a spus „disponibil”)
+  const contRef = useRef(null)                     // contul sesiunii ERP pentru care s-a încărcat ecranul (null = încă nu / teren)
+  const portalRef = useRef(null)                   // clientul portalului legat de cont (închis la demontare / schimbarea contului)
+
+  const ascultaRef = useRef(false)                 // ascultătorul de schimbare a contului e instalat (fără el portalul ERP NU se oferă)
+
+  // contul sesiunii se schimbă (alt tab, deconectare + conectare): portalul contului vechi se închide DEFINITIV, înaintea oricărei alte acțiuni
+  useEffect(() => {
+    let abonare = null
+    try {
+      abonare = supabase.auth.onAuthStateChange((_ev, session) => {
+        const uid = session?.user?.id || null
+        if (contRef.current === null || uid === contRef.current) return
+        contRef.current = uid
+        if (portalRef.current) { portalRef.current.inchide(); portalRef.current = null }
+        setPortalErp(null)
+        setView(v => (v === 'portal_erp' ? 'launcher' : v))
+      })?.data?.subscription || null
+    } catch { abonare = null }
+    ascultaRef.current = !!abonare
+    return () => {
+      ascultaRef.current = false
+      try { abonare?.unsubscribe() } catch { /* deja dezabonat */ }
+      if (portalRef.current) { portalRef.current.inchide(); portalRef.current = null }
+    }
+  }, [])
 
   useEffect(() => {
     (async () => {
+      // contul „teren” NU are drepturi pe tabele: se recunoaște din rolul JWT ÎNAINTEA oricărei citiri și primește doar portalul
+      const { data: { session } } = await supabase.auth.getSession()
+      if (esteContTeren(session)) { setTeren({ uid: session.user?.id || null }); setLoading(false); return }
       const { data: { user } } = await supabase.auth.getUser()
       if (!user) { setLoading(false); return }
+      // tabul MP: doar o întrebare către server (fără drept nou); o eroare = butonul nu apare (accesul real îl decide serverul la fiecare apel)
+      Promise.resolve(supabase.rpc('fn_concediu_mp_este_aprobator')).then(({ data, error }) => setAprobatorMp(!error && data === true)).catch(() => setAprobatorMp(false))
+      // portalul propriu (calea ERP): o singură întrebare, pe clientul LEGAT de cont; orice în afară de true = butonul nu apare; un răspuns
+      // sosit după schimbarea contului (sau după închiderea clientului) nu deschide nimic
+      // fără ascultătorul de schimbare a contului sau fără clientul legat (configurare lipsă) = fără portal (fail-closed), restul /m merge
+      contRef.current = user.id
+      let pc = null
+      if (ascultaRef.current) {
+        try { pc = creeazaClientPortalErp(user.id, async () => (await supabase.auth.getSession()).data?.session?.access_token || null) } catch { pc = null }
+      }
+      if (pc) {
+        portalRef.current = pc
+        Promise.resolve(pc.client.rpc('fn_portal_acces_disponibil'))
+          .then(r => { if (pc.activ() && contRef.current === pc.uid && arataPortalErp(r)) setPortalErp({ uid: pc.uid, client: pc.client }) })
+          .catch(() => {})
+      }
       const { data: prof } = await supabase.from('profiles').select('id, name, role, is_owner').eq('id', user.id).maybeSingle()
       setProfile(prof || null)
       // o singură citire ușoară (rândul propriu din user_module_access, ca la Logistica / Marketing), în paralel cu dreptul probelor;
@@ -101,6 +161,9 @@ export default function AppMobilManageri() {
 
   if (loading) return <Shell><div style={{ color: G.dim, textAlign: 'center', padding: 60 }}>Se încarcă…</div></Shell>
 
+  if (teren) return <PortalPagina />
+  if (view === 'portal_erp' && portalErp) return <Shell><PortalAngajat key={portalErp.uid} client={portalErp.client} uid={portalErp.uid}onIesire={() => setView('launcher')} /></Shell>
+  if (view === 'concedii_mp' && aprobatorMp) return <Shell><ConcediiDeAprobat client={supabase} mobil onBack={() => setView('launcher')} /></Shell>
   if (view === 'raport') return <RaportZilnic profile={profile} sites={sites} onBack={() => setView('launcher')} />
   if (view === 'probe' && probeWrite) return <ProbeTerenMobil profile={profile} onBack={() => setView('launcher')} />
   if (view === 'uscare' && areUscare) return <UscareMobil client={supabase} onBack={() => setView('launcher')} />
@@ -112,6 +175,8 @@ export default function AppMobilManageri() {
     { icon: '🎫', label: 'Raportare\nproblemă', color: G.orange, onClick: () => nav('/tichete?action=new') },
     { icon: '🚛', label: 'Cerere\ntransport', color: G.green, onClick: () => nav('/logistica') },
     ...(areUscare ? [{ icon: '💨', label: 'Uscare\nconductă', color: G.purple, onClick: () => setView('uscare'), tot: true }] : []),
+    ...(aprobatorMp ? [{ icon: '🌴', label: 'Concedii\nde aprobat', color: G.green, onClick: () => setView('concedii_mp'), tot: true }] : []),
+    ...(portalErp ? [{ icon: '🧾', label: 'Portalul meu\n(concediu, observații)', color: G.purple, onClick: () => setView('portal_erp'), tot: true }] : []),
   ]
   return (
     <Shell>

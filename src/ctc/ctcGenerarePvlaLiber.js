@@ -5,6 +5,9 @@
 // Tipurile stau într-un singur obiect de configurare (TIPURI_PVLA_LIBER); nimic inventat (L18), o linie lipită greșit respinge toată lipirea (L12).
 // ════════════════════════════════════════════════════════════════
 
+import { eroarePlansa, LIMITA_PLANSA } from './ctcGenerarePat.js'
+export { LIMITA_PLANSA }
+
 const txt = (v) => (v === null || v === undefined ? '' : String(v)).replace(/\s+/g, ' ').trim()
 const fara = (s) => txt(s).normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
 
@@ -58,6 +61,7 @@ export function valideazaRanduriLiber(randuri) {
     const v = Object.fromEntries(CAMPURI.map(k => [k, txt(r?.[k])]))
     const lipsa = Object.entries(OBLIGATORII).filter(([k]) => !v[k]).map(([, n]) => n)
     if (lipsa.length) return erori.push({ index: i, mesaj: `lipsește ${lipsa.join(', ')}` })
+    if (eroarePlansa(v.plansa)) return erori.push({ index: i, mesaj: eroarePlansa(v.plansa) })
     ok.push({ ...v, index: i })
   })
   return { ok, erori }

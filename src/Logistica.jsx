@@ -9,6 +9,7 @@ import { removeLogisticaFiles } from './utils/logisticaStorage.js'
 import { recalculeazaPret, sursaBonComunValida } from './lib/logisticaPrB.js'
 import { filtreazaAlerteActiveStationare, activStationar } from './lib/logisticaActivStationar.js'
 import { confirmaCitiriAlimentari, confirmaAjustareManuala, incarcaSurseMaxime, textSursaValoriiActiv } from './lib/citiriBord.js'
+import { regulaBordActiva, campuriAjustare, salveazaAjustareKmOre } from './lib/kmOreBord.js'
 import { alocaFaraQr } from './alimentariAlocare.js'
 import { separaDejaPrinQr, perimetruCitireQr, citesteQrRezervor, citesteRezervoare, mesajImportFisa } from './lib/importFisaQr.js'  // 07.12.2026: fișa sare peste ce a venit deja prin QR din rezervor
 import { citesteTronsoane, cheieTronson, aplicaTronsonFisa, textRespinseTronson, textTronson, potrivesteFiltruTronson, optiuniFiltruTronson, FILTRU_TOATE, FILTRU_NU_STIU, FILTRU_NECOMPLETAT } from './lib/tronsoaneAlimentari.js'  // 08.12.2026: tronsonul la alimentare
@@ -40,6 +41,8 @@ import BmwCardataCard from './BmwCardataCard.jsx'
 import { construiesteF23, numeFisier, descarcaDocx } from './OfertareExport.js'
 import { pregatesteF23Categorie, NOTA_F23_CATEGORIE } from './logisticaF23Dovezi.js'
 import ImportEvoGPSModal from './ImportEvoGPSModal.jsx'
+import FleetlinkButon from './logisticaFleetlink/FleetlinkButon.jsx'
+import EvogpsLegareButon from './logisticaEvogps/EvogpsLegareButon.jsx'
 import ImportRompetrolModal from './ImportRompetrolModal.jsx'
 import Tichete from './Tichete.jsx'
 import TicheteWidget from './TicheteWidget.jsx'
@@ -50,6 +53,9 @@ import DeclaratieTehnicaSection from './DeclaratieTehnicaSection.jsx'
 import CitesteOricePanel from './CitesteOricePanel.jsx'
 import { compressFileBeforeUpload } from './utils/compressFile'
 import ImprumuturiEchipamente from './ImprumuturiEchipamente.jsx'  // TKT-2026-0127
+import QRCode from 'qrcode'
+import { esteContainer, normNrContainer, nrContainerValid, urmatorulNrContainer, nrContainerOcupat, urlFisaActiv, activIdDinUrl, citesteToateKeyset, cereriUltimaCastiga } from './lib/logisticaContainere.js'  // registrul containerelor (18.12.2026)
+import TransferRezervoareModal from './logisticaTransfer/TransferRezervoareModal.jsx'  // A156 (18.12.2026): transfer de motorină între rezervoare + lista, cu anulare
 
 // ─── Theme ───────────────────────────────────────────────────────────────────
 const G = {
@@ -1547,7 +1553,7 @@ function MentenantaFacutaModal({ activ, plan, onClose, onSaved, showToast }) {
 }
 
 // ─── Modal Form (View / Edit / Create) ───────────────────────────────────────
-function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onSaved, accessLevel, showToast, rezervoare, sites, pretMotorina, prefilComodat }) {
+function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onSaved, accessLevel, showToast, rezervoare, sites, pretMotorina, prefilComodat, activeToate = [] }) {
   const [mode, setMode] = useState(initialMode)
   const [saving, setSaving] = useState(false)
   
@@ -1728,15 +1734,29 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
   }, [activ?.id, mode])
   
   // ETAPA 12.5: Handler ajustare km/ore cu audit
+  // Jakarinos r3: o singură salvare odată — garda se pune ÎNAINTEA primului await (sonda regulii), se eliberează în finally
+  const handleAjustareKmOreInCurs = useRef(false)
   const handleAjustareKmOre = async () => {
+    if (handleAjustareKmOreInCurs.current) return
+    handleAjustareKmOreInCurs.current = true
+    setSavingAjust(true)
+    try { await ajustareKmOreFaraGarda() } finally { handleAjustareKmOreInCurs.current = false; setSavingAjust(false) }
+  }
+  const ajustareKmOreFaraGarda = async () => {
     const kmCurent = activ?.km_actuali != null ? Number(activ.km_actuali) : null
     const oreCurent = activ?.ore_functionare_actuale != null ? Number(activ.ore_functionare_actuale) : null
     const kmNouNum = kmNou !== '' ? Number(kmNou) : null
     const oreNouNum = oreNou !== '' ? Number(oreNou) : null
-    
+
+    // 20270306a: ce regulă e activă pe server; în regula nouă orice valoare introdusă e o citire de bord (chiar egală cu cea de pe activ)
+    let regulaBord
+    try {
+      regulaBord = await regulaBordActiva(supabase)
+    } catch (e) {
+      showToast(`Nu am putut verifica regula km / ore: ${e.message || e}`, 'error'); return
+    }
     // Validare: cel puțin una din valori e modificată
-    const kmModificat = kmNouNum !== null && kmNouNum !== kmCurent
-    const oreModificat = oreNouNum !== null && oreNouNum !== oreCurent
+    const { kmModificat, oreModificat } = campuriAjustare({ kmNou: kmNouNum, oreNou: oreNouNum, kmCurent, oreCurent }, regulaBord)
     if (!kmModificat && !oreModificat) {
       showToast('Introdu cel puțin o valoare nouă diferită de cea curentă', 'warn')
       return
@@ -1759,35 +1779,21 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
     }
     // TKT-2026-0380: valoarea afișată = maximul tuturor surselor; dacă o alimentare / fișă / telemetrie
     // e mai mare, ajustarea nu o coboară → spunem înainte ce rând o ține sus (cu numărul și data lui).
-    setSavingAjust(true)
     const okSurse = await confirmaAjustareManuala(supabase, activ.id, { km: kmModificat ? kmNouNum : null, ore: oreModificat ? oreNouNum : null })
-    setSavingAjust(false)
     if (!okSurse) return
 
-    setSavingAjust(true)
     try {
       const { data: { user } } = await supabase.auth.getUser()
       
-      // 1. INSERT audit
-      const auditPayload = {
-        activ_id: activ.id,
-        km_vechi: kmModificat ? kmCurent : null,
-        km_nou: kmModificat ? kmNouNum : null,
-        ore_vechi: oreModificat ? oreCurent : null,
-        ore_nou: oreModificat ? oreNouNum : null,
+      // regula nouă: doar jurnalul (trigger-ul din BD scrie activul atomic); regula veche: jurnal + activ, ca înainte
+      await salveazaAjustareKmOre(supabase, {
+        activId: activ.id,
+        km: kmModificat ? kmNouNum : null, kmVechi: kmCurent,
+        ore: oreModificat ? oreNouNum : null, oreVechi: oreCurent,
         motiv: motivAjust.trim() || null,
-        created_by: user?.id || null,
-      }
-      const { error: auditErr } = await supabase.from('logistica_active_km_ore_ajustari').insert(auditPayload)
-      if (auditErr) throw auditErr
-      
-      // 2. UPDATE active
-      const updatePayload = {}
-      if (kmModificat) updatePayload.km_actuali = kmNouNum
-      if (oreModificat) updatePayload.ore_functionare_actuale = oreNouNum
-      const { error: updErr } = await supabase.from('logistica_active').update(updatePayload).eq('id', activ.id)
-      if (updErr) throw updErr
-      
+        createdBy: user?.id || null,
+      }, regulaBord)
+
       showToast('✓ Km/ore ajustate (audit salvat)', 'success')
       setKmNou(''); setOreNou(''); setMotivAjust('')
       // Re-fetch istoric ajustări
@@ -1801,9 +1807,10 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
       onSaved?.()
     } catch (e) {
       console.error('Eroare ajustare km/ore:', e)
-      showToast(`Eroare: ${e.message || 'unknown'}`, 'error')
+      showToast(`Eroare: ${e.message || 'unknown'}. Verifică istoricul ajustărilor înainte să reîncerci.`, 'error')
+      // starea reală se recitește oricum (o eroare de rețea nu dovedește că nu s-a salvat, L05)
+      onSaved?.()
     }
-    setSavingAjust(false)
   }
   
   const tipuri = useMemo(() => ['', ...Array.from(new Set(categorii.map(c => c.tip))).sort()], [categorii])
@@ -1820,6 +1827,10 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
   }, [form.tip])
   
   const isReadOnly = mode === 'view'
+  // L24 (Jakarinos r6): după citirile de verificare a containerului, salvarea continuă doar dacă formularul e încă deschis și NEMODIFICAT
+  const formRef = useRef(form); formRef.current = form
+  const deschisRef = useRef(true)
+  useEffect(() => () => { deschisRef.current = false }, [])
   const canEdit = accessLevel === 'admin' || accessLevel === 'editor'
   const mentenanta = activ?.logistica_mentenanta_plan?.[0]
   const days = mentenanta?.urmatoarea_data ? daysUntil(mentenanta.urmatoarea_data) : null
@@ -1835,6 +1846,38 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
     if (mode === 'create' && !faraInventar(form.tip_proprietate) && !form.nr_inventar.trim()) { showToast('Nr. inventar (registrul imobilizărilor) este obligatoriu la activ nou', 'error'); return }
     if (mode !== 'create' && faraInventar(activ?.tip_proprietate) && !faraInventar(form.tip_proprietate) && !form.nr_inventar.trim()) { showToast('La trecerea pe proprietatea firmei / leasing, nr. de inventar e obligatoriu', 'error'); return }
     if (mode !== 'create' && activ?.nr_inventar?.trim() && !form.nr_inventar.trim()) { showToast('Nr. inventar nu se poate șterge, doar corecta', 'error'); return }
+    // registrul containerelor (18.12.2026): nr. scurt C1, C2 … obligatoriu și unic între containere; seria de pe plăcuță în „Serie plăcuță”
+    if (esteContainer(form.tip)) {
+      // Jakarinos r1: verificarea se face pe containerele citite ACUM din server (toate, inclusiv vândute), nu pe lista încărcată în pagină
+      // (poate fi veche sau filtrată). Garanția fermă la salvări simultane = indexul unic EXISTENT ux_logistica_active_cod_intern (cod_intern
+      // exact, pe TOATE activele; salvăm numărul normalizat, deci „c 2” și „C2” sunt aceeași cheie): a doua salvare primește „duplicate key”.
+      // Pe orice altă cale de scriere, forma canonică o impune baza: trigger-ul din migrarea 20270229e (A157).
+      // L23 / L18 (Jakarinos r4): și categoriile Container se citesc ACUM din server (nu din lista încărcată de pagină, care poate fi goală
+      // după o eroare); apoi toate containerele, keyset pe id până la pagina goală. Orice abatere sau zero categorii = salvarea se oprește.
+      // L24 (Jakarinos r5): formularul se blochează pe durata citirilor (butonul de salvare e dezactivat de „saving”); salvarea folosește
+      // valorile formularului din momentul apăsării (închise în această funcție), nu cele de după citiri
+      setSaving(true)
+      const instantaneu = JSON.stringify(form)
+      let lista = []
+      try {
+        const cats = await citesteToateKeyset((dupa, pas) => supabase.from('logistica_categorii').select('id, tip').eq('tip', 'Container').gt('id', dupa).order('id').limit(pas))
+        const idsCat = cats.map(c => c.id)
+        if (!idsCat.length) throw new Error('categoria Container nu se găsește')
+        lista = await citesteToateKeyset((dupa, pas) => supabase.from('logistica_active').select('id, cod_intern, logistica_categorii(tip)')
+          .in('categorie_id', idsCat).gt('id', dupa).order('id').limit(pas))
+      } catch (e) { setSaving(false); showToast(`Nu pot verifica numerele containerelor: ${e.message}`, 'error'); return }
+      if (!nrContainerValid(form.cod_intern)) { setSaving(false); showToast(`Containerul are nevoie de nr. scurt de forma C1, C2 … (următorul liber: ${urmatorulNrContainer(lista)})`, 'error'); return }
+      if (nrContainerOcupat(form.cod_intern, lista, activ?.id)) { setSaving(false); showToast(`Nr. ${normNrContainer(form.cod_intern)} e deja folosit de alt container (următorul liber: ${urmatorulNrContainer(lista)})`, 'error'); return }
+      // indexul unic e pe toate activele: numărul nu poate fi nici codul intern al unui activ din altă categorie (L18: răspuns fără listă = oprire)
+      let alt
+      try { alt = await supabase.from('logistica_active').select('id').eq('cod_intern', normNrContainer(form.cod_intern)).limit(2) }
+      catch (e) { alt = { error: e } }
+      if (alt.error || !Array.isArray(alt.data)) { setSaving(false); showToast(`Nu pot verifica numărul containerului: ${alt.error?.message || 'răspuns fără listă'}`, 'error'); return }
+      if (alt.data.some(x => String(x.id) !== String(activ?.id ?? ''))) { setSaving(false); showToast(`Nr. ${normNrContainer(form.cod_intern)} e deja codul intern al altui activ (următorul liber: ${urmatorulNrContainer(lista)})`, 'error'); return }
+      if (!deschisRef.current) return                                             // formularul s-a închis între timp: nu se mai salvează
+      if (JSON.stringify(formRef.current) !== instantaneu) { setSaving(false); showToast('Formularul s-a schimbat în timpul verificării — apăsați din nou „Salvează”', 'error'); return }
+      setSaving(false)
+    }
     if (!form.cod_intern.trim() && !form.nr_inmatriculare.trim()) {
       showToast('Trebuie cod intern SAU plăcuță înmatriculare', 'error'); return
     }
@@ -1853,7 +1896,7 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
     setSaving(true)
     
     const payload = {
-      cod_intern: form.cod_intern.trim() || null,
+      cod_intern: esteContainer(form.tip) ? normNrContainer(form.cod_intern) : (form.cod_intern.trim() || null),
       nr_inventar: form.nr_inventar.trim() || null,
       nr_inmatriculare: form.nr_inmatriculare.trim() || null,
       categorie_id: cat.id,
@@ -1902,7 +1945,7 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
       deep_sleep_data: form.deep_sleep ? (form.deep_sleep_data || new Date().toISOString().split('T')[0]) : null,
       // Fără service Gazpet — exclus din acoperire flotă & scadențe service
       fara_service_gazpet: !!form.fara_service_gazpet,
-      non_motor: !!form.non_motor,
+      non_motor: esteContainer(form.tip) ? true : !!form.non_motor,   // containerul nu se alimentează (exclus din QR alimentare)
       // 27.05.2026: Contract de comodat / Închiriere
       tip_proprietate: form.tip_proprietate || 'firma',
       comodat_employee_id: form.tip_proprietate === 'comodat' ? (form.comodat_employee_id || null) : null,
@@ -1946,7 +1989,7 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
     if (result.error) {
       let msg = result.error.message
       if (msg.includes('duplicate key')) {
-        if (msg.includes('cod_intern')) msg = `Codul intern "${form.cod_intern}" există deja!`
+        if (msg.includes('cod_intern')) msg = esteContainer(form.tip) ? `Nr. ${normNrContainer(form.cod_intern)} tocmai a fost folosit de alt activ (salvare simultană). Alegeți alt număr.` : `Codul intern "${form.cod_intern}" există deja!`
         else if (msg.includes('nr_inmatriculare')) msg = `Plăcuța "${form.nr_inmatriculare}" există deja!`
       }
       // TKT-2026-0384 / 0386: refuzul de drept vine din baza de date, la verificarea nr. de inventar (corectura e la administrator)
@@ -2044,7 +2087,7 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
                 )}
               </>
             )}
-            <button onClick={onClose} style={{background:'transparent', border:'none', color:G.muted, fontSize: 22, cursor:'pointer', padding: 4, lineHeight: 1}}>×</button>
+            <button onClick={onClose} disabled={saving} style={{background:'transparent', border:'none', color:G.muted, fontSize: 22, cursor: saving ? 'wait' : 'pointer', padding: 4, lineHeight: 1}}>×</button>
           </div>
         </div>
         
@@ -2070,7 +2113,9 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
         <div style={{marginBottom: 14}}>
           <div style={{fontSize: 11, color: G.logistica, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.6px', marginBottom: 8}}>🆔 Identificare</div>
           <div style={{display:'grid', gridTemplateColumns:'1fr 1fr', gap: 12}}>
-            <FieldText label="Cod intern (TST...)" value={form.cod_intern} onChange={v => setField('cod_intern', v)} placeholder="ex: TST094" readonly={isReadOnly} />
+            {esteContainer(form.tip)
+              ? <FieldText label={`Nr. container (scurt, vopsit pe el) — următorul liber: ${urmatorulNrContainer(activeToate)}`} value={form.cod_intern} onChange={v => setField('cod_intern', v)} placeholder={urmatorulNrContainer(activeToate)} readonly={isReadOnly} />
+              : <FieldText label="Cod intern (TST...)" value={form.cod_intern} onChange={v => setField('cod_intern', v)} placeholder="ex: TST094" readonly={isReadOnly} />}
             <FieldText label={(form.tip_proprietate === 'inchiriat' || form.tip_proprietate === 'comodat') ? 'Nr inventar (nu e necesar la închiriat / comodat)' : 'Nr inventar (registrul imobilizărilor)'} value={form.nr_inventar} onChange={v => setField('nr_inventar', v)} placeholder="ex: MF-00123"
               required={!isReadOnly && ((mode === 'create' && form.tip_proprietate !== 'inchiriat' && form.tip_proprietate !== 'comodat') || !!activ?.nr_inventar?.trim()
                 || (mode !== 'create' && (activ?.tip_proprietate === 'inchiriat' || activ?.tip_proprietate === 'comodat') && form.tip_proprietate !== 'inchiriat' && form.tip_proprietate !== 'comodat'))} readonly={isReadOnly} />
@@ -2347,8 +2392,8 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
             <input
               type="checkbox"
               id="non_motor_checkbox"
-              checked={!!form.non_motor}
-              disabled={isReadOnly}
+              checked={esteContainer(form.tip) || !!form.non_motor}
+              disabled={isReadOnly || esteContainer(form.tip)}
               onChange={e => setField('non_motor', e.target.checked)}
               style={{width:18, height:18, cursor: isReadOnly ? 'default' : 'pointer', accentColor: '#EF4444'}}
             />
@@ -2357,7 +2402,9 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
                 ⚡ Fără motor termic (nu se alimentează cu combustibil)
               </div>
               <div style={{fontSize: 11, color: G.muted, marginTop: 2}}>
-                Echipament electric sau remorcă fără motor. <strong>Exclus din QR alimentare.</strong> Debifează pentru echipamente cu motor diesel montate pe remorci (ex: motocompresoare).
+                {esteContainer(form.tip)
+                  ? <>Containerele nu se alimentează: bifa e fixă și se salvează automat. <strong>Exclus din QR alimentare.</strong></>
+                  : <>Echipament electric sau remorcă fără motor. <strong>Exclus din QR alimentare.</strong> Debifează pentru echipamente cu motor diesel montate pe remorci (ex: motocompresoare).</>}
               </div>
             </label>
           </div>
@@ -2505,7 +2552,7 @@ function ActivFormModal({ canDelete, activ, initialMode, categorii, onClose, onS
             <FieldText label="Normă consum" value={form.norma_consum} onChange={v => setField('norma_consum', v)} type="number" placeholder="ex: 12.5" readonly={isReadOnly} />
             <FieldSelect label="Unitate" value={form.unitate_norma} onChange={v => setField('unitate_norma', v)} options={UNITATI_NORMA} readonly={isReadOnly} />
             <FieldText label="Prag alertă consum (%)" value={form.prag_alerta_consum} onChange={v => setField('prag_alerta_consum', v)} type="number" placeholder="10" readonly={isReadOnly} />
-            <FieldText label="Serie șasiu (VIN)" value={form.serie_sasiu} onChange={v => setField('serie_sasiu', v)} placeholder="ex: WDB9061..." readonly={isReadOnly} />
+            <FieldText label={esteContainer(form.tip) ? 'Serie plăcuță (de pe container)' : 'Serie șasiu (VIN)'} value={form.serie_sasiu} onChange={v => setField('serie_sasiu', v)} placeholder={esteContainer(form.tip) ? 'ex: SN23463' : 'ex: WDB9061...'} readonly={isReadOnly} />
             <FieldSelect label="Firmă proprietară" value={form.firma_proprietara} onChange={v => setField('firma_proprietara', v)} options={FIRME} readonly={isReadOnly} />
             {/* date din talon / CIV (completate automat de extract-talon-ai) */}
             <FieldText label="Serie motor" value={form.serie_motor} onChange={v => setField('serie_motor', v)} readonly={isReadOnly} />
@@ -3938,6 +3985,10 @@ function AlimentariBulkPage({ canDelete, active, ultimeAlim, sites, rezervoare, 
                 }}>
                 🏗️ Import ore utilaje (EvoGPS)
               </button>
+              {/* FleetLink (Atlas Copco): orele compresoarelor / uscătoarelor; apare doar pentru owner / admin logistică */}
+              <FleetlinkButon G={G} showToast={showToast} />
+              {/* EvoGPS (20270306c): trackerele „de legat” și legăturile tracker → utilaj; apare doar după aplicarea migrării */}
+              <EvogpsLegareButon G={G} showToast={showToast} />
               <button 
                 onClick={() => onImportRompetrol && onImportRompetrol()}
                 title='Rompetrol: import alimentări din raport „Refilling" (Excel .xls/.xlsx). Match pe nr înmatriculare. Cardurile GAZPET1-21 vor fi atribuite ulterior prin QR.'
@@ -9187,7 +9238,61 @@ const tdStyleAlim = { padding: '10px 12px', textAlign: 'left', color: '#E6EDF3',
 // QR PRINT MODAL - generator QR pentru utilaj (27.05.2026)
 // Folosește api.qrserver.com (zero deps, gratis, reliable)
 // ============================================================
+// 18.12.2026 — eticheta containerului (registrul containerelor): nr. scurt mare (același care se vopsește pe container), seria de pe plăcuță,
+// tipul, și un QR care deschide FIȘA activului în ERP (cere cont). QR-ul se generează local (biblioteca qrcode din proiect), fără serviciu extern.
+// Fără „alimentare”: containerul nu se alimentează (non_motor).
+const escHtml = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+function QrContainerModal({ activ, onClose }) {
+  const url = urlFisaActiv(window.location.origin, activ.id)
+  const [qr, setQr] = useState(null), [eroare, setEroare] = useState('')
+  useEffect(() => { let viu = true
+    QRCode.toDataURL(url, { margin: 1, width: 480, errorCorrectionLevel: 'M' }).then(d => { if (viu) setQr(d) }).catch(e => { if (viu) setEroare(e?.message || 'QR negenerat') })
+    return () => { viu = false } }, [url])
+  const nr = activ.cod_intern || `#${activ.id}`
+  const tip = activ.logistica_categorii?.subcategorie || 'Container'
+  function doPrint() {
+    if (!qr) return
+    const w = window.open('', '_blank', 'width=600,height=800')
+    if (!w) { alert('Permite popup-urile ca să tipărești eticheta.'); return }
+    w.document.write(`<html><head><title>Container ${escHtml(nr)}</title><style>
+      @page { size: A6 portrait; margin: 8mm; } body { font-family: Arial, sans-serif; text-align: center; margin: 0; }
+      .c { border: 3px solid #000; border-radius: 12px; padding: 14px; } .t { font-size: 14px; font-weight: 700; letter-spacing: 2px; }
+      .nr { font-size: 72px; font-weight: 900; line-height: 1; margin: 6px 0; } .s { font-size: 13px; margin: 2px 0; }
+      .qr img { width: 210px; height: 210px; margin-top: 8px; } .f { font-size: 9px; color: #555; margin-top: 6px; }
+    </style></head><body><div class="c">
+      <div class="t">CONTAINER GAZPET</div><div class="nr">${escHtml(nr)}</div>
+      <div class="s">${escHtml(tip)}${activ.serie_sasiu ? ` · Serie: ${escHtml(activ.serie_sasiu)}` : ''}</div>
+      <div class="qr"><img src="${qr}" alt="QR" /></div>
+      <div class="f">Scanează: fișa containerului în ERP (cont Gazpet) · ID ${escHtml(activ.id)}</div>
+    </div><script>setTimeout(() => window.print(), 400);<\/script></body></html>`)
+    w.document.close()
+  }
+  return (
+    <div onClick={onClose} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.85)', zIndex: 99999, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
+      <div onClick={e => e.stopPropagation()} style={{ background: G.surface, borderRadius: 12, padding: 24, maxWidth: 440, width: '100%', border: `1px solid ${G.border}` }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+          <div style={{ fontSize: 18, fontWeight: 800, color: G.text }}>🏷️ Etichetă container {nr}</div>
+          <button onClick={onClose} style={{ background: 'transparent', border: 'none', color: G.muted, fontSize: 22, cursor: 'pointer' }}>×</button>
+        </div>
+        <div style={{ textAlign: 'center', padding: 14, background: '#fff', borderRadius: 10, marginBottom: 12, color: '#000' }}>
+          <div style={{ fontSize: 13, fontWeight: 700, letterSpacing: 2 }}>CONTAINER GAZPET</div>
+          <div style={{ fontSize: 56, fontWeight: 900, lineHeight: 1.05 }}>{nr}</div>
+          <div style={{ fontSize: 12 }}>{tip}{activ.serie_sasiu ? ` · Serie: ${activ.serie_sasiu}` : ''}</div>
+          {qr ? <img src={qr} alt="QR" style={{ width: 220, height: 220, marginTop: 8 }} /> : <div style={{ padding: 40, fontSize: 12 }}>{eroare || 'Se generează codul QR…'}</div>}
+        </div>
+        {!nrContainerValid(activ.cod_intern) && <div style={{ fontSize: 12, color: G.orange, marginBottom: 10 }}>Containerul nu are încă nr. scurt (C1, C2 …): completează-l în fișă înainte de tipărire.</div>}
+        <div style={{ fontSize: 12, color: G.muted, marginBottom: 12, lineHeight: 1.5 }}>Nr. scurt se vopsește și pe container, vizibil. Codul QR deschide fișa lui în ERP (cu cont).</div>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button disabled={!qr} onClick={doPrint} style={{ flex: 1, padding: 12, background: '#2563EB', color: '#fff', border: 'none', borderRadius: 8, fontWeight: 700, cursor: qr ? 'pointer' : 'default', opacity: qr ? 1 : .6 }}>🖨️ Print A6</button>
+          <button onClick={onClose} style={{ padding: 12, background: 'transparent', color: G.muted, border: `1px solid ${G.border}`, borderRadius: 8, cursor: 'pointer' }}>Închide</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function QrPrintModal({ activ, onClose }) {
+  if (esteContainer(activ?.logistica_categorii?.tip)) return <QrContainerModal activ={activ} onClose={onClose} />
   const qrUrl = `${window.location.origin}/q/${activ.id}`
   const qrImg = `https://api.qrserver.com/v1/create-qr-code/?size=400x400&data=${encodeURIComponent(qrUrl)}&margin=10`
   
@@ -10641,7 +10746,7 @@ function AlerteGlobaleSidebar({ open, onClose, alerte, onNavigate }) {
                 <div 
                   key={`${a.tip}-${a.asset_id}-${idx}`}
                   onClick={() => {
-                    if ((a.tip === 'revizie_km' || a.tip === 'revizie_data') && a.asset_id) onNavigate('service', a.asset_id)
+                    if ((a.tip === 'revizie_km' || a.tip === 'revizie_data' || a.tip === 'revizie_ore') && a.asset_id) onNavigate('service', a.asset_id)
                     else if (a.tip === 'telemetrie_veche') onNavigate('alimentari', null)
                   }}
                   style={{
@@ -10679,6 +10784,17 @@ function AlerteGlobaleSidebar({ open, onClose, alerte, onNavigate }) {
                           </div>
                         </>
                       )}
+                      {/* 18.12.2026: revizia pe ore (fișe sau service pe trepte, cu lista restanțelor în mesaj) */}
+                      {a.tip === 'revizie_ore' && (
+                        <>
+                          <div style={{fontSize: 13, fontWeight: 700, color: G.text, marginBottom: 2}}>
+                            ⏱️ {a.marca} {a.model || ''}
+                          </div>
+                          <div style={{fontSize: 11, color: G.muted}}>
+                            {a.mesaj}
+                          </div>
+                        </>
+                      )}
                       {a.tip === 'telemetrie_veche' && (
                         <>
                           <div style={{fontSize: 13, fontWeight: 700, color: G.text, marginBottom: 2}}>
@@ -10705,6 +10821,14 @@ function AlerteGlobaleSidebar({ open, onClose, alerte, onNavigate }) {
                             {a.km_ramase} {a.km_ramase === 1 ? 'zi' : 'zile'}
                           </div>
                           <div style={{fontSize: 10, color: G.muted}}>până la revizie</div>
+                        </>
+                      )}
+                      {a.tip === 'revizie_ore' && a.km_ramase != null && (
+                        <>
+                          <div style={{fontSize: 14, fontWeight: 800, color: colorByNivel[nivel]}}>
+                            {Number(a.km_ramase).toLocaleString('ro-RO')} h
+                          </div>
+                          <div style={{fontSize: 10, color: G.muted}}>{Number(a.km_ramase) < 0 ? 'depășit' : 'până la revizie'}</div>
                         </>
                       )}
                       {a.tip === 'telemetrie_veche' && (
@@ -11680,6 +11804,27 @@ export default function LogisticaPage() {
   const [comodatAlerte, setComodatAlerte] = useState({ expirate: 0, expira_30z: 0, incomplete: 0 })
   const [sortBy, setSortBy] = useState({ col: 'marca', dir: 'asc' })  // sortare tabel
   const [modal, setModal] = useState(null)
+  // 18.12.2026 (registrul containerelor): /logistica?…&activ_id=ID deschide fișa activului (linkul din QR-ul containerului și din alerte).
+  // Activul se citește direct (cu drepturile utilizatorului, RLS), nu din lista încărcată (poate fi goală, filtrată sau încă în citire).
+  // Parametrul se scoate din adresă după deschidere, ca închiderea fișei să nu o redeschidă; un link nou către același activ îl redeschide.
+  const activLinkCerere = useRef(null)
+  if (!activLinkCerere.current) activLinkCerere.current = cereriUltimaCastiga()
+  useEffect(() => {
+    const id = activIdDinUrl(loc.search)
+    if (!id) return
+    const cerere = activLinkCerere.current.noua()   // L24: doar răspunsul ultimei cereri contează
+    supabase.from('logistica_active').select('*, logistica_categorii(tip, subcategorie), logistica_mentenanta_plan(urmatoarea_data, urmatoarea_ore)').eq('id', id).maybeSingle()
+      .then(({ data, error }) => {
+        if (!activLinkCerere.current.valida(cerere)) return
+        if (error || !data) showToast(`Nu pot deschide activul #${id}: ${error?.message || 'inexistent sau fără drept de citire'}`, 'error')
+        else { setTab('lista'); setModal({ mode: 'view', activ: data }) }
+        // scot parametrul DOAR dacă adresa arată încă același activ (altfel a venit între timp alt link)
+        const p = new URLSearchParams(window.location.search)
+        if (activIdDinUrl(window.location.search) === id) { p.delete('activ_id'); nav(window.location.pathname + (p.toString() ? '?' + p.toString() : ''), { replace: true }) }
+      })
+    // L24: adresa s-a schimbat (parametrul a dispărut / alt link) sau pagina s-a închis → cererea în curs nu mai deschide nimic
+    return () => activLinkCerere.current.invalideaza(cerere)
+  }, [loc.search])  // eslint-disable-line react-hooks/exhaustive-deps
   const [rezervoare, setRezervoare] = useState([])         // [Gazpet - Oscar 1, Gazpet - Oscar 2]
   const [sites, setSites] = useState([])                  // pentru alocare alimentare pe șantier
   const [pretMotorina, setPretMotorina] = useState(null) // preț curent
@@ -11687,6 +11832,7 @@ export default function LogisticaPage() {
   const [showAchizitie, setShowAchizitie] = useState(null) // null | obiect rezervor (Oscar 1/2)
   const [showEditStoc, setShowEditStoc] = useState(null)   // null | obiect rezervor
   const [showIntrariVrac, setShowIntrariVrac] = useState(null)   // 10.12.2026: lista intrărilor vrac (null | rezervor)
+  const [showTransfer, setShowTransfer] = useState(false)        // A156: transfer între rezervoare (formular + listă)
   const [showSetariPret, setShowSetariPret] = useState(false)
   const [alerteTransp, setAlerteTransp] = useState([])     // transporturi cu status='cerut'
   const [transpBlocate, setTranspBlocate] = useState([])   // aprobate sau in_tranzit cu data depășită
@@ -11780,9 +11926,10 @@ export default function LogisticaPage() {
   // Etapa 8.5: Auto-load ultima telemetrie + alerte globale
   useEffect(() => {
     if (!accessLevel) return
-    // Ultima dată telemetrie
+    // Ultima dată telemetrie EvoGPS (bannerul „ultimul import”: rândurile FleetLink zilnice nu sunt un import EvoGPS)
     supabase.from('logistica_telemetrie_zilnica')
       .select('data')
+      .eq('sursa', 'evogps')
       .order('data', { ascending: false })
       .limit(1)
       .maybeSingle()
@@ -12953,7 +13100,13 @@ export default function LogisticaPage() {
             </div>
           )
         })}
-        
+
+        {/* A156: transferul de motorină între rezervoarele proprii (ex. Oscar 1 → Oscar 2) + lista transferurilor, cu anulare */}
+        <button onClick={() => setShowTransfer(true)} style={{...S.card, padding: '10px 14px', minWidth: 140, borderLeft: `3px solid ${G.blue}`, color: G.text, cursor: 'pointer', textAlign: 'left', fontFamily: 'inherit'}} title="Motorină mutată dintr-un rezervor în altul (cu aviz intern de transfer) și lista transferurilor" data-test="transfer-deschide">
+          <div style={{fontSize: 10, color: G.muted, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '.5px'}}>⇄ Transfer</div>
+          <div style={{fontSize: 12, fontWeight: 700, marginTop: 3}}>între rezervoare</div>
+        </button>
+
         {/* Card preț motorină — compact */}
         <div style={{...S.card, padding: '10px 14px', minWidth: 140, borderLeft: `3px solid ${G.green}`}}>
           <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 2}}>
@@ -13462,6 +13615,7 @@ export default function LogisticaPage() {
       {modal && (
         <ActivFormModal canDelete={canDelete} 
           activ={modal.activ}
+          activeToate={active}
           initialMode={modal.mode}
           categorii={categorii}
           accessLevel={accessLevel}
@@ -13494,6 +13648,11 @@ export default function LogisticaPage() {
           onChanged={loadAll}
           showToast={showToast}
         />
+      )}
+
+      {/* A156: transfer între rezervoare (scrierile prin RPC-urile 20270230a; dreptul și stocul verificate în BD) */}
+      {showTransfer && (
+        <TransferRezervoareModal G={G} S={S} canEdit={canEdit} onClose={() => setShowTransfer(false)} onChanged={loadAll} showToast={showToast} />
       )}
 
       {/* Modal edit stoc rezervor — pe rezervorul selectat (corecții manuale) */}
@@ -13624,6 +13783,7 @@ export default function LogisticaPage() {
           // ETAPA 8.5 FIX: refresh banner ultima telemetrie + alerte globale (km_live nou poate trigger alerte revizie)
           supabase.from('logistica_telemetrie_zilnica')
             .select('data')
+            .eq('sursa', 'evogps')
             .order('data', { ascending: false })
             .limit(1)
             .maybeSingle()

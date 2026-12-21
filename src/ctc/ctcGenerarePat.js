@@ -8,6 +8,9 @@
 
 export const TIP_PAT = 'pvla_pat_pamant'
 export const FELURI = Object.freeze({ fir: 'fir', subtraversare: 'subtraversare' })
+// planșa (comună sau pe rând): fără tăiere tăcută în câmp (review / cerere 14.12: „Planșa comună” se tăia la 80 de caractere); peste limită = eroare vizibilă
+export const LIMITA_PLANSA = 300
+export const eroarePlansa = (v) => { const n = txt(v).length; return n > LIMITA_PLANSA ? `planșa are ${n} caractere (cel mult ${LIMITA_PLANSA})` : null }
 
 export const CONFIG_PAT = Object.freeze({
   codFormular: '',
@@ -69,6 +72,7 @@ export function valideazaRanduri(randuri) {
     if (!identificare) return erori.push({ index: i, mesaj: 'lipsește identificarea (km / porțiune)' })
     if (!fel) return erori.push({ index: i, mesaj: 'alege felul (fir / subtraversare)' })
     if (fel === 'subtraversare' && !obiect) return erori.push({ index: i, mesaj: 'la subtraversare scrie obiectul (ce se montează)' })
+    if (eroarePlansa(plansa)) return erori.push({ index: i, mesaj: eroarePlansa(plansa) })
     ok.push({ data, identificare, fel, obiect: fel === 'subtraversare' ? obiect : '', numar, plansa, index: i })
   })
   return { ok, erori }

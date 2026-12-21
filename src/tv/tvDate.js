@@ -198,7 +198,7 @@ export async function citesteTot(client, proiect, acum = new Date()) {
   if (alimRand.ok) for (const r of alimRand.date || []) if (r.active_id != null) ids.add(String(r.active_id))
   const idList = [...ids]   // toate (citite pe bucăți), nu tăiate
   const active = await slide(async () => idList.length ? await inBucati(idList, buc => client.from('logistica_active')
-    .select('id,cod_intern,nr_inmatriculare,marca,model,stare,vandut,deep_sleep').in('id', buc), 'utilaje') : [])
+    .select('id,cod_intern,nr_inmatriculare,marca,model,stare,vandut,deep_sleep,logistica_categorii(tip)').in('id', buc), 'utilaje') : [])
   const activePeId = new Map((active.ok ? active.date : []).map(a => [String(a.id), a]))
 
   // dependențe (review #1379): un slide calculat din alte citiri e „eroare” dacă vreuna a picat — niciodată „zero” / subset prezentat ca proaspăt

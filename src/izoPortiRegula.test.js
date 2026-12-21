@@ -349,6 +349,18 @@ describe('regula porților Izometrie — detectorul (P2-2 perimetrul, P2-3 struc
     const post = txtRev.slice(txtRev.indexOf('DO $post$'))
     expect(post).toContain("IF public.fn_izo_porti_lipsa() IS DISTINCT FROM ARRAY['invocare implicită neanalizată: trigger trg_wa_mesaje_grup on table wa_mesaje")
     expect(post.match(/invocare implicită neanalizată/g)).toHaveLength(2)
+    // 20270229b (16.12.2026, calea nouă a funcțiilor platformei Supabase) e tot o reconciliere, în aceeași formă: migrarea — singura lipsă e PRE-ul
+    // verde (PRE-ul fixează EXACT cele 3 lipsuri ale event trigger-elor platformei); revenirea — PRE verde, ștampile calculate, POST roșu EXACT cu cele 3
+    const sb = R.verifica(citeste('supabase/migrations/20270229b_izometrie_porti_supabase_cale.sql'), P)
+    expect(sb.ok).toBe(false)
+    expect(sb.lipsa).toEqual([expect.stringMatching(/^PRE:/)])
+    const txtSbRev = citeste('supabase/revenire/20270229b_izometrie_porti_supabase_cale_ROLLBACK.sql')
+    const sbRev = R.verifica(txtSbRev, P)
+    expect(sbRev.ok).toBe(false)
+    expect(sbRev.lipsa).toEqual([expect.stringMatching(/^POST:/)])
+    const postSb = txtSbRev.slice(txtSbRev.indexOf('DO $post$'))
+    expect(postSb).toContain("IF public.fn_izo_porti_lipsa() IS DISTINCT FROM ARRAY['invocare implicită neanalizată: event trigger issue_graphql_placeholder")
+    expect(postSb.match(/invocare implicită neanalizată/g)).toHaveLength(3)
   })
   it('lexerul: comentarii imbricate, literali, corpuri $…$; text nelexabil = refuz', () => {
     const lx = R.lexeaza("SELECT 'a -- b' /* x /* y */ z */, $f$ -- c\n$f$, E'\\' -- d';")
@@ -373,8 +385,10 @@ describe('regula porților Izometrie — depozitul și lista veche', () => {
   it('lista veche e fixă: numărul și amprenta ei (nu se adaugă rânduri)', () => {
     // valori puse la introducerea regulii (19.11.2026): o listă schimbată cere schimbarea ACESTUI test, în review.
     // 13.12.2026: +2 rânduri „reconciliere” pentru 20270220a (porțile WA, aplicată pe producție; excepția din PORTI_REGULA.md) — doar atât
-    expect(L.size).toBe(505)
-    expect(R.sha256(LISTA)).toBe('ba220bcb6b16cd83849b3c25f55f6d3e586b02c98d30c91dd898de5b0e3f5ff6')
+    // 16.12.2026: +2 rânduri „reconciliere” pentru 20270229b (calea nouă a funcțiilor platformei Supabase; aceeași excepție) — doar atât
+    // 16.12.2026 seara: sha256-ul revenirii 20270229b schimbat (plafon 5000 → 15000 extins; revenirea, neaplicată, cheamă poarta de 2 ori) — 0 rânduri noi
+    expect(L.size).toBe(507)
+    expect(R.sha256(LISTA)).toBe('a9d64d52b0ce5add8c73e61830eeb2946d3789483907eb51c258db3bee101742')
   })
   it('lista veche: reconcilierea și cele trei vinovate sunt în ea, cu motivul corect', () => {
     expect(L.get('migrations/20261230a_izometrie_porti_reconciliere.sql')?.motiv).toBe('reconciliere')
@@ -382,9 +396,13 @@ describe('regula porților Izometrie — depozitul și lista veche', () => {
     for (const f of VINOVATE) expect(L.get(`migrations/${f}`)?.motiv, f).toBe('vechi')
     expect(L.get('migrations/20270220a_izometrie_porti_wa_grupuri.sql')?.motiv).toBe('reconciliere')
     expect(L.get('revenire/20270220a_izometrie_porti_wa_grupuri_ROLLBACK.sql')?.motiv).toBe('reconciliere')
+    expect(L.get('migrations/20270229b_izometrie_porti_supabase_cale.sql')?.motiv).toBe('reconciliere')
+    expect(L.get('revenire/20270229b_izometrie_porti_supabase_cale_ROLLBACK.sql')?.motiv).toBe('reconciliere')
     expect([...L.values()].filter((e) => e.motiv === 'reconciliere').map((e) => e.sha)).toEqual([
       '47439660c3a7a306a78f709eda55791fda3fe50981ac8f0cdbd4d91d6401a7c0', '7260e0cd2e8a54ca425b0e37628269e9400160fa90e078230fe86aaf1477a4a1',
+      '79fc0e16bcf9bb16aa3e85713738fdc079b4cd56f421657307f5b3738c256336',
       'f864110e78fad8bb588e3a7d9e73d1369e7ae9da891b083a4682540fc8a01e67', 'ec6a9621a40f93092ace62f9db490d0c4921cb207ca384bfaf096527a058646c',
+      'b9530d44e9032e7200e5193cf535bd867737a8acb470c138ae8bb74c2e28a2cc',
     ])
   })
   it('lista veche: rândurile invalide sau dublate sunt refuzate', () => {

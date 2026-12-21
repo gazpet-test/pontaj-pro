@@ -1,0 +1,74 @@
+{
+  "_": "Cazurile de paritate pentru forma canonică a lotului de avize istorice (20270229f): DATE INVENTATE (serii TSA / TSB, bucăți 9000xx, proiect 9001, tronsoane 901 / 902, depozite 91 / 92). Valorile așteptate sunt scrise de mână, nu generate de cod. Le folosesc: src/lib/izoAvizeIstorice.test.js (JS), generatorul Python din paw-data (--test) și proba pe clonă (SQL).",
+  "loturi": [
+    {
+      "nume": "A_trei_bucati",
+      "tip": "A",
+      "cfg": { "lotId": "11111111-2222-4333-8444-555555555555", "proiectId": 9001, "tronsoane": { "T1": 901, "T2": 902 }, "depozite": { "TSA": 91, "TSB": 92 },
+               "contoare": { "TSB": 0, "TSA": 7 }, "motiv": "Lot de proba A", "azi": "2026-06-30" },
+      "csv": "aviz,data,tronson,tip,serie,id,stare,depozit,pachete,risc\nTSA 0008,05.01.2026,T1,teava,X0001,900001,receptionat,91,,\nTSA 0008,05.01.2026,T1,teava,X0002,900002,sosit,91,500/tr901/aprobat,\nTSB 0001,06.01.2026,T2,curba,C0001,900003,receptionat,92,,\n",
+      "canonic": [
+        "A155v1|11111111-2222-4333-8444-555555555555|A|9001|Lot de proba A",
+        "C|TSA|91|7",
+        "C|TSB|92|0",
+        "R|1|900001|teava|X0001|receptionat|91|~|~|-|901|TSA|8|2026-01-05|iesire|Aviz de hârtie TSA 0008 din 05.01.2026 (ieșire lipsă din ERP)",
+        "R|2|900002|teava|X0002|sosit|91|~|~|500:901:aprobat|901|TSA|8|2026-01-05|iesire|Aviz de hârtie TSA 0008 din 05.01.2026 (ieșire lipsă din ERP)",
+        "R|3|900003|curba|C0001|receptionat|92|~|~|-|902|TSB|1|2026-01-06|iesire|Aviz de hârtie TSB 0001 din 06.01.2026 (ieșire lipsă din ERP)"
+      ],
+      "respinse": []
+    },
+    {
+      "nume": "B_cu_aviz_confirmat",
+      "tip": "B",
+      "cfg": { "lotId": "66666666-7777-4888-8999-aaaaaaaaaaaa", "proiectId": 9001, "tronsoane": { "T1": 901, "T2": 902 }, "motiv": "Lot de proba B", "azi": "2026-06-30", "cuAviz": true },
+      "csv": "serie,tip,id,aviz_hartie,data_hartie,tronson_hartie,aviz_erp,tronson_erp,schimba,pachete\nY0001,teava,900011,TSA 0003,02.01.2026,T1,TSA 0003,T2,tronson,600/tr901/draft\nY0002,teava,900012,TSA 0004,03.01.2026,T1,TSA 0002,T2,tronson aviz,\nY0003,teava,900013,TSA 0005,04.01.2026,T1,TSA 0006,T1,aviz,\nY0004,teava,900014,TSA 0003,02.01.2026,T1,TSA 0003,T2,tronson,700/tr902/aprobat\nY0005,teava,900015,TSA 0003,02.01.2026,T1,TSA 0003,T2,tronson,800/tr902/draft\n",
+      "canonic": [
+        "A155v1|66666666-7777-4888-8999-aaaaaaaaaaaa|B|9001|Lot de proba B",
+        "R|1|900011|teava|Y0001|pe_tronson|~|902|TSA 0003|600:901:draft|901|TSA|3|2026-01-02|tronson|Corecție după avizul de hârtie TSA 0003 din 02.01.2026: tronsonul",
+        "R|2|900012|teava|Y0002|pe_tronson|~|902|TSA 0002|-|901|TSA|4|2026-01-03|tronson_aviz|Corecție după avizul de hârtie TSA 0004 din 03.01.2026: tronsonul și numărul avizului",
+        "R|3|900013|teava|Y0003|pe_tronson|~|901|TSA 0006|-|901|TSA|5|2026-01-04|aviz|Corecție după avizul de hârtie TSA 0005 din 04.01.2026: numărul avizului"
+      ],
+      "respinse": [ { "bucata_id": "900014", "motiv": "pachet_aprobat" }, { "bucata_id": "900015", "motiv": "pachet_alt_tronson" } ]
+    },
+    {
+      "nume": "B_pachet_aprobat_pe_tinta_20270303a",
+      "tip": "B",
+      "cfg": { "lotId": "77777777-8888-4999-8aaa-bbbbbbbbbbbb", "proiectId": 9001, "tronsoane": { "T1": 901, "T2": 902 }, "motiv": "Lot de proba B 20270303a", "azi": "2026-06-30" },
+      "csv": "serie,tip,id,aviz_hartie,data_hartie,tronson_hartie,aviz_erp,tronson_erp,schimba,pachete\nZ0001,teava,900021,TSA 0003,02.01.2026,T1,TSA 0003,T2,tronson,900/tr901/aprobat\nZ0002,teava,900022,TSA 0003,02.01.2026,T1,TSA 0003,T2,tronson,910/tr901/trimis\nZ0003,teava,900023,TSA 0003,02.01.2026,T1,TSA 0003,T2,tronson,920/tr902/aprobat\nZ0004,teava,900024,TSA 0003,02.01.2026,T1,TSA 0003,T2,tronson,930/tr901/aprobat;931/tr901/draft\n",
+      "canonic": [
+        "A155v1|77777777-8888-4999-8aaa-bbbbbbbbbbbb|B|9001|Lot de proba B 20270303a",
+        "R|1|900021|teava|Z0001|pe_tronson|~|902|TSA 0003|900:901:aprobat|901|TSA|3|2026-01-02|tronson|Corecție după avizul de hârtie TSA 0003 din 02.01.2026: tronsonul",
+        "R|2|900024|teava|Z0004|pe_tronson|~|902|TSA 0003|930:901:aprobat;931:901:draft|901|TSA|3|2026-01-02|tronson|Corecție după avizul de hârtie TSA 0003 din 02.01.2026: tronsonul"
+      ],
+      "respinse": [ { "bucata_id": "900022", "motiv": "pachet_aprobat" }, { "bucata_id": "900023", "motiv": "pachet_aprobat" } ]
+    },
+    {
+      "nume": "B_fara_confirmarea_ctc",
+      "tip": "B",
+      "cfg": { "lotId": "66666666-7777-4888-8999-bbbbbbbbbbbb", "proiectId": 9001, "tronsoane": { "T1": 901, "T2": 902 }, "motiv": "Lot de proba B fara aviz", "azi": "2026-06-30", "cuAviz": false },
+      "csv": "serie,tip,id,aviz_hartie,data_hartie,tronson_hartie,aviz_erp,tronson_erp,schimba,pachete\nY0001,teava,900011,TSA 0003,02.01.2026,T1,TSA 0003,T2,tronson,600/tr901/draft\nY0002,teava,900012,TSA 0004,03.01.2026,T1,TSA 0002,T2,tronson aviz,\nY0003,teava,900013,TSA 0005,04.01.2026,T1,TSA 0006,T1,aviz,\n",
+      "canonic": [
+        "A155v1|66666666-7777-4888-8999-bbbbbbbbbbbb|B|9001|Lot de proba B fara aviz",
+        "R|1|900011|teava|Y0001|pe_tronson|~|902|TSA 0003|600:901:draft|901|TSA|3|2026-01-02|tronson|Corecție după avizul de hârtie TSA 0003 din 02.01.2026: tronsonul",
+        "R|2|900012|teava|Y0002|pe_tronson|~|902|TSA 0002|-|901|TSA|2|2026-01-03|tronson|Corecție după avizul de hârtie TSA 0004 din 03.01.2026: tronsonul"
+      ],
+      "respinse": [ { "bucata_id": "900013", "motiv": "aviz_neconfirmat_ctc" } ]
+    }
+  ],
+  "erori": [
+    { "nume": "A_rand_cu_risc", "tip": "A", "baza": "A_trei_bucati", "inlocuieste": [",92,,\n", ",92,,depozit 93\n"], "contine": "risc" },
+    { "nume": "A_gol_in_numere", "tip": "A", "baza": "A_trei_bucati", "inlocuieste": ["TSB 0001,06.01.2026", "TSB 0002,06.01.2026"], "contine": "numerele nu sunt exact" },
+    { "nume": "A_depozit_altul", "tip": "A", "baza": "A_trei_bucati", "inlocuieste": ["X0001,900001,receptionat,91", "X0001,900001,receptionat,92"], "contine": "depozitul 92" },
+    { "nume": "A_aviz_doua_date", "tip": "A", "baza": "A_trei_bucati", "inlocuieste": ["TSA 0008,05.01.2026,T1,teava,X0002", "TSA 0008,07.01.2026,T1,teava,X0002"], "contine": "două date" },
+    { "nume": "A_bucata_dubla", "tip": "A", "baza": "A_trei_bucati", "inlocuieste": ["C0001,900003", "C0001,900001"], "contine": "de două ori" },
+    { "nume": "A_data_in_viitor", "tip": "A", "baza": "A_trei_bucati", "inlocuieste": ["06.01.2026", "06.01.2027"], "contine": "viitor" },
+    { "nume": "A_aviz_necanonic", "tip": "A", "baza": "A_trei_bucati", "inlocuieste": ["TSB 0001", "TSB 00001"], "contine": "necanonic" },
+    { "nume": "A_pachet_alt_tronson", "tip": "A", "baza": "A_trei_bucati", "inlocuieste": ["500/tr901/aprobat", "500/tr902/aprobat"], "contine": "alt tronson" },
+    { "nume": "A_separator_in_serie", "tip": "A", "baza": "A_trei_bucati", "inlocuieste": ["C0001,", "C|0001,"], "contine": "rezervate" },
+    { "nume": "A_antet_risc_dublat", "tip": "A", "baza": "A_trei_bucati", "inlocuieste": ["pachete,risc\n", "pachete,risc,risc\n"], "contine": "coloane dublate" },
+    { "nume": "A_antet_fara_risc", "tip": "A", "baza": "A_trei_bucati", "inlocuieste": ["depozit,pachete,risc\n", "depozit,pachete,extra\n"], "contine": "antetul nu e cel așteptat" },
+    { "nume": "B_schimba_minte", "tip": "B", "baza": "B_cu_aviz_confirmat", "inlocuieste": ["TSA 0006,T1,aviz", "TSA 0006,T1,tronson"], "contine": "nu bate" },
+    { "nume": "B_tronson_necunoscut", "tip": "B", "baza": "B_cu_aviz_confirmat", "inlocuieste": ["T1,TSA 0003,T2,tronson,600", "T9,TSA 0003,T2,tronson,600"], "contine": "tronson necunoscut" },
+    { "nume": "B_pachet_necitibil", "tip": "B", "baza": "B_cu_aviz_confirmat", "inlocuieste": ["600/tr901/draft", "600-tr901-draft"], "contine": "pachet necitibil" }
+  ]
+}

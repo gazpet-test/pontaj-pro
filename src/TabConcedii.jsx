@@ -7,11 +7,18 @@
    - Aprobare doar Natalia Udrea (1B): unic aprobator, semnează ambii pași.
    - Edit/Delete pe cereri; aprobatele copiate și în „Documente personale" (dosar angajat).
    - Descarcă cerere goală (template) + Import cerere scanată de mână (PDF). */
-import React, { useEffect, useMemo, useState, useCallback } from 'react'
+import React, { useEffect, useMemo, useState, useCallback, useRef } from 'react'
 import { supabase } from './lib/supabase.js'
 import { jsPDF } from 'jspdf'
 import html2canvas from 'html2canvas'
 import JSZip from 'jszip'
+// Scrierile pe hr_cereri_concediu merg DOAR prin RPC-urile fn_concediu_hr_* (migrarea 20270304a): tabelul nu mai primește scrieri
+// directe de la conturile logate; citirea select('*') rămâne directă (o văd doar HR / owner), pe pagini (plafonul de 1000 de rânduri, L23).
+// F1b (portalul angajatului, 20270305a): deciziile (semnare MP / HR, respingere), perioada și reasignarea trec DOAR prin RPC-urile cu
+// starea și versiunea văzute (fn_concediu_hr_decide / _perioada / _reasigneaza; CAS): la conflict lista se reîncarcă și ecranul spune ce
+// s-a schimbat. RPC-urile vechi fără versiune (semneaza / respinge / actualizeaza_perioada) nu mai sunt chemate: 20270305b le retrage.
+import { clasificaEroareUpload, mesajConcedii, ceruReincarcare, caleScan, calePdf, descrieSchimbare, motivPasMpCerut, MOTIV_HR_APROBATOR, rezultatActiune, optiuniReasignare } from './concediiHr.js'
+import { toatePaginile } from './portal/portalLogica.js'
 
 const G = {
   bg:'#0D1117', surface:'#161B22', card:'#1C2128', card2:'#21262D', text:'#E6EDF3',
@@ -47,6 +54,12 @@ const STATUS_INFO = {
   anulata:     { label:'Anulată',                      emoji:'⛔', color:G.dim },
 }
 const fmtD = d => d ? new Date(d + 'T12:00').toLocaleDateString('ro-RO') : '—'
+// Cererile din portalul angajatului: cum a fost aleasă ruta (motiv_rutare, pus de server)
+const RUTA_INFO = {
+  mp_din_pontaj: 'la MP (pontajul zilei)', mp_ultimul_pontaj: 'la MP (ultimul pontaj)', hr_fara_mp: 'la HR: proiect fără MP',
+  hr_fara_pontaj: 'la HR: fără pontaj în 14 zile', hr_ambiguu: 'la HR: mai mulți MP posibili', hr_mp_indisponibil: 'la HR: MP indisponibil',
+  hr_reasignat: 'reasignată de HR',
+}
 
 // Semnătură activă a unui angajat → dataURL (signed URL + fetch, anti-bug CORS)
 async function fetchSemnaturaDataURL(employeeId) {
@@ -132,6 +145,10 @@ export default function TabConcedii({ profile, employees = [], showToast }) {
   const [showNew, setShowNew] = useState(false)
   const [showImport, setShowImport] = useState(false)
   const [editC, setEditC] = useState(null)
+  const [reasignC, setReasignC] = useState(null)
+  const [profili, setProfili] = useState([])         // profilurile cu fișă (candidați la reasignare; serverul validează)
+  const [eroareLista, setEroareLista] = useState(null)
+  const genRef = useRef(0)
   const [busyId, setBusyId] = useState(null)
   const [fltEmp, setFltEmp] = useState('')
   const [fltStatus, setFltStatus] = useState('active')
@@ -140,23 +157,40 @@ export default function TabConcedii({ profile, employees = [], showToast }) {
   const empMap = useMemo(() => Object.fromEntries(employees.map(e => [e.id, e])), [employees])
   const isHR = profile?.is_owner || profile?.id === HR_PROFILE_ID || profile?.department === 'HR'
 
+  // Întoarce lista nouă de cereri (sau null la eroare / încărcare depășită), ca o acțiune pierdută să poată spune ce s-a schimbat.
+  // L23: cererile pe pagini keyset (id descrescător) până la pagina goală; L18: o eroare de citire se arată, nu devine listă goală;
+  // L24: doar ultima încărcare se aplică.
   const loadAll = useCallback(async () => {
+    const g = ++genRef.current
+    const viu = () => g === genRef.current
     setLoading(true)
     try {
       const [cer, rt, sold, prof, tip] = await Promise.all([
-        supabase.from('hr_cereri_concediu').select('*').order('created_at', { ascending:false }),
+        toatePaginile((dupa, lim) => {
+          let q = supabase.from('hr_cereri_concediu').select('*').order('id', { ascending:false }).limit(lim)
+          if (dupa != null) q = q.lt('id', dupa)
+          return q
+        }, viu, 500),
         supabase.from('hr_concediu_rute').select('employee_id, aprobator_profile_id'),
         supabase.from('v_hr_sold_co').select('*'),
-        supabase.from('profiles').select('id, name'),
+        supabase.from('profiles').select('id, name, employee_id'),
         supabase.from('hr_documente_personale_tipuri').select('id').eq('cod', 'cerere_concediu').maybeSingle(),
       ])
-      setCereri(cer.data || [])
+      if (!viu() || cer === null) return null
+      const lista = [...cer].sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')) || b.id - a.id)
+      setCereri(lista)
+      setEroareLista(null)
       setRute(Object.fromEntries((rt.data || []).map(r => [r.employee_id, r.aprobator_profile_id])))
       setSoldMap(Object.fromEntries((sold.data || []).map(s => [s.employee_id, s])))
       setProfNames(Object.fromEntries((prof.data || []).map(p => [p.id, p.name])))
+      setProfili((prof.data || []).filter(p => p.employee_id != null).sort((a, b) => (a.name || '').localeCompare(b.name || '')))
       setTipDocId(tip.data?.id || null)
-    } catch (e) { showToast('Eroare încărcare concedii: ' + e.message, 'error') }
-    finally { setLoading(false) }
+      return lista
+    } catch (e) {
+      if (viu()) { setEroareLista(mesajConcedii(e)); showToast('Eroare încărcare concedii: ' + mesajConcedii(e), 'error') }
+      return null
+    }
+    finally { if (viu()) setLoading(false) }
   }, [])  // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { loadAll() }, [loadAll])
 
@@ -173,10 +207,11 @@ export default function TabConcedii({ profile, employees = [], showToast }) {
       hrNume: profNames[c.semnat_hr_de] || 'Natalia Udrea',
     }
     const blob = await generatePdfBlob(buildCerereHTML(c, emp, aprobNume, semn))
-    const path = `concedii/${c.employee_id}/${c.an}_cerere_${c.id}.pdf`
+    const path = calePdf(c)
     const { error: eUp } = await supabase.storage.from('documente-personal').upload(path, blob, { upsert:true, contentType:'application/pdf' })
     if (eUp) throw eUp
-    await supabase.from('hr_cereri_concediu').update({ pdf_path: path }).eq('id', c.id)
+    const { error: eSet } = await supabase.rpc('fn_concediu_hr_seteaza_fisier', { p_id: c.id, p_camp: 'pdf_path', p_cale: path })
+    if (eSet) throw eSet
     return path
   }
 
@@ -207,34 +242,87 @@ export default function TabConcedii({ profile, employees = [], showToast }) {
     } catch (e) { showToast('Eroare PDF: ' + e.message, 'error') }
   }
 
+  // Refuz al unui RPC: textul pe înțeles; la conflict de stare / cerere dispărută lista de pe ecran e veche → se reîncarcă (L01) și
+  // mesajul spune ce s-a schimbat la cererea respectivă (starea, aprobatorul, perioada), comparând cu rândul de pe ecran
+  const arataEroare = async (prefix, e, c = null) => {
+    if (!ceruReincarcare(e)) { showToast(prefix + mesajConcedii(e), 'error'); return }
+    const lista = await loadAll()
+    const ce = c && lista ? ' ' + descrieSchimbare(c, lista.find(x => x.id === c.id) || null, profNames) : ''
+    showToast(prefix + mesajConcedii(e) + ce, 'error')
+  }
+  // L05: un rezultat fără răspuns clar de la server (rețea, timeout, 5xx; rezultatActiune = 'necunoscut') nu dovedește că nu s-a scris →
+  // lista se reîncarcă și se cere verificarea, fără repetare automată (CAS-ul pe versiune refuză oricum o a doua aplicare)
+  const necunoscut = (ce) => { showToast(`Nu știm dacă ${ce} a ajuns (problemă de legătură). Am reîncărcat lista: verifică starea cererii.`, 'error'); loadAll() }
+  const apelRpc = async (f, args) => { try { return await supabase.rpc(f, args) } catch (e) { return { data: null, error: e, status: 0 } } }
+
+  // Semnarea MP / HR și respingerea: fn_concediu_hr_decide cu starea și versiunea văzute (CAS). Semnătura = contul logat (auth.uid() în BD).
+  // Pasul MP cere mereu motiv în BD: pe cererile din portal sau atribuite altui aprobator îl scrie omul; altfel motivul fix MOTIV_HR_APROBATOR.
   const semneaza = async (c, rol) => {
+    let motiv = null
+    if (rol === 'mp') {
+      if (motivPasMpCerut(c, profile?.id)) {
+        motiv = window.prompt(c.sursa === 'portal'
+          ? 'Semnezi în locul managerului de proiect. Motivul (obligatoriu, rămâne în jurnal):'
+          : 'Cererea e atribuită altui aprobator. Motivul pentru care semnezi tu pasul 1 (obligatoriu):')
+        if (motiv === null) return
+        if (!motiv.trim()) { showToast('Motivul e obligatoriu', 'error'); return }
+        motiv = motiv.trim()
+      } else motiv = MOTIV_HR_APROBATOR
+    }
     setBusyId(c.id)
     try {
-      const patch = rol === 'mp'
-        ? { status:'aprobata_mp', semnat_mp_de: profile.id, semnat_mp_la: new Date().toISOString() }
-        : { status:'aprobata', semnat_hr_de: profile.id, semnat_hr_la: new Date().toISOString() }
-      const { data, error } = await supabase.from('hr_cereri_concediu').update(patch).eq('id', c.id).select().single()
-      if (error) throw error
+      const res = await apelRpc('fn_concediu_hr_decide', { p_cerere: c.id, p_pas: rol, p_motiv: motiv, p_stare_asteptata: c.status, p_versiune_asteptata: c.versiune })
+      const r = rezultatActiune(res)
+      if (r === 'necunoscut') { necunoscut('semnarea'); return }
+      if (r !== 'ok') { await arataEroare('Eroare: ', res.error, c); return }
       if (rol === 'hr') {
-        const path = await regeneratePdf(data)  // PDF final cu toate semnăturile
-        await copiazaInDosar(data, path)        // 3B → dosarul angajatului
+        // aprobarea e deja salvată; PDF-ul se face din rândul RECITIT după aprobare (semnăturile puse de server); dacă PDF-ul sau copia în
+        // dosar nu reușesc, o spunem separat (nu „Eroare” pe aprobare)
+        try {
+          const { data: rand, error: eR } = await supabase.from('hr_cereri_concediu').select('*').eq('id', c.id).maybeSingle()
+          if (eR) throw eR
+          if (!rand || rand.status !== 'aprobata') throw new Error('cererea nu mai e aprobată (modificată între timp)')
+          const path = await regeneratePdf(rand)  // PDF final cu toate semnăturile
+          await copiazaInDosar(rand, path)        // 3B → dosarul angajatului
+        } catch (ePdf) {
+          showToast('✅ Aprobată, dar PDF-ul nu s-a generat: ' + mesajConcedii(ePdf) + ' — deschide „📄 PDF” din cerere ca să-l refaci', 'error')
+          loadAll()
+          return
+        }
       }
       showToast(rol === 'mp' ? '🖊️ Semnat — mai trebuie semnătura HR' : '✅ Aprobată + PDF în arhivă și în dosarul angajatului')
       loadAll()
-    } catch (e) { showToast('Eroare: ' + e.message, 'error') }
+    } catch (e) { await arataEroare('Eroare: ', e, c) }
     finally { setBusyId(null) }
   }
 
   const respinge = async (c) => {
-    const motiv = window.prompt('Motivul respingerii:')
+    const motiv = window.prompt('Motivul respingerii (obligatoriu; îl vede angajatul):')
     if (motiv === null) return
+    if (!motiv.trim()) { showToast('Motivul e obligatoriu', 'error'); return }
     setBusyId(c.id)
     try {
-      const { error } = await supabase.from('hr_cereri_concediu')
-        .update({ status:'respinsa', motiv_respingere: motiv || null }).eq('id', c.id)
-      if (error) throw error
+      const res = await apelRpc('fn_concediu_hr_decide', { p_cerere: c.id, p_pas: 'respinge', p_motiv: motiv.trim(), p_stare_asteptata: c.status, p_versiune_asteptata: c.versiune })
+      const r = rezultatActiune(res)
+      if (r === 'necunoscut') { necunoscut('respingerea'); return }
+      if (r !== 'ok') { await arataEroare('Eroare: ', res.error, c); return }
       showToast('Cerere respinsă'); loadAll()
-    } catch (e) { showToast('Eroare: ' + e.message, 'error') }
+    } catch (e) { await arataEroare('Eroare: ', e, c) }
+    finally { setBusyId(null) }
+  }
+
+  // Reasignarea (HR / owner): alt manager de proiect sau HR, cu motiv; CAS pe stare + aprobatorul văzut + versiune (fn_concediu_hr_reasigneaza)
+  const reasigneaza = async (c, aprobatorNou, motiv) => {
+    setBusyId(c.id)
+    try {
+      const res = await apelRpc('fn_concediu_hr_reasigneaza', { p_cerere: c.id, p_aprobator_nou: aprobatorNou, p_motiv: motiv, p_stare_asteptata: c.status, p_aprobator_anterior_asteptat: c.aprobator_id ?? null, p_versiune_asteptata: c.versiune })
+      const r = rezultatActiune(res)
+      if (r === 'necunoscut') { setReasignC(null); necunoscut('reasignarea'); return }
+      if (r === 'conflict') { setReasignC(null); await arataEroare('Eroare: ', res.error, c); return }
+      if (r !== 'ok') { showToast('Eroare: ' + mesajConcedii(res.error), 'error'); return }
+      setReasignC(null)
+      showToast('↪️ Cerere reasignată'); loadAll()
+    } catch (e) { setReasignC(null); await arataEroare('Eroare: ', e, c) }
     finally { setBusyId(null) }
   }
 
@@ -243,13 +331,43 @@ export default function TabConcedii({ profile, employees = [], showToast }) {
     if (!window.confirm(`Ștergi cererea ${emp?.name || '#' + c.employee_id} (${fmtD(c.data_start)}–${fmtD(c.data_sfarsit)})?\n\nAcțiune ireversibilă. PDF-ul din arhivă și copia din dosar se șterg.`)) return
     setBusyId(c.id)
     try {
-      const paths = [c.pdf_path, c.scan_path].filter(Boolean)
-      if (paths.length) await supabase.storage.from('documente-personal').remove(paths)
-      if (c.pdf_path) await supabase.from('hr_documente_personale').update({ deleted_at: new Date().toISOString() }).eq('fisier_path', c.pdf_path)
-      const { error } = await supabase.from('hr_cereri_concediu').delete().eq('id', c.id)
+      // L02: întâi ștergerea în BD (RPC, cu jurnal); fișierele și copia din dosar DOAR după ștergerea confirmată,
+      // pe căile rândului șters întors de server (nu pe copia din ecran)
+      const { data: sters, error } = await supabase.rpc('fn_concediu_hr_sterge', { p_id: c.id })
       if (error) throw error
-      showToast('🗑 Cerere ștearsă'); loadAll()
-    } catch (e) { showToast('Eroare ștergere: ' + e.message, 'error') }
+      const paths = [sters?.pdf_path, sters?.scan_path].filter(Boolean)
+      let restFisiere = null
+      try {
+        if (paths.length) {
+          const { error: eRm } = await supabase.storage.from('documente-personal').remove(paths)
+          if (eRm) throw eRm
+        }
+        if (sters?.pdf_path) {
+          const { error: eDos } = await supabase.from('hr_documente_personale').update({ deleted_at: new Date().toISOString() }).eq('fisier_path', sters.pdf_path)
+          if (eDos) throw eDos
+        }
+      } catch (eF) { restFisiere = eF }
+      if (restFisiere) showToast('🗑 Cerere ștearsă, dar PDF-ul / copia din dosar nu s-au putut șterge: ' + mesajConcedii(restFisiere), 'error')
+      else showToast('🗑 Cerere ștearsă')
+      loadAll()
+    } catch (e) { arataEroare('Eroare ștergere: ', e) }
+    finally { setBusyId(null) }
+  }
+
+  // Reîncercarea urcării scanului unei cereri importate (când urcarea inițială nu a fost confirmată): aceeași cale, apoi legătura în BD
+  const ataseazaScan = async (c, file) => {
+    if (!file) return
+    if (file.type !== 'application/pdf') { showToast('Doar PDF', 'error'); return }
+    if (file.size > 10485760) { showToast('PDF prea mare (max 10MB)', 'error'); return }
+    setBusyId(c.id)
+    try {
+      const path = caleScan(c)
+      const { error: eUp } = await supabase.storage.from('documente-personal').upload(path, file, { upsert:true, contentType:'application/pdf' })
+      if (eUp) throw eUp
+      const { error } = await supabase.rpc('fn_concediu_hr_seteaza_fisier', { p_id: c.id, p_camp: 'scan_path', p_cale: path })
+      if (error) throw error
+      showToast('📎 PDF-ul scanat a fost atașat cererii'); loadAll()
+    } catch (e) { arataEroare('PDF-ul nu a fost atașat (reîncearcă): ', e) }
     finally { setBusyId(null) }
   }
 
@@ -356,7 +474,9 @@ export default function TabConcedii({ profile, employees = [], showToast }) {
         <button onClick={() => setShowNew(true)} style={S.btnP}>➕ Cerere nouă</button>
       </div>
 
-      {loading ? <div style={{ padding:40, textAlign:'center', color:G.muted }}>⏳ Se încarcă...</div> : (
+      {eroareLista && !loading && <div style={{ padding:'10px 14px', marginBottom:12, color:G.red, background:G.red + '11', border:`1px solid ${G.red}44`, borderRadius:8 }}>
+        Lista cererilor nu s-a putut citi complet: {eroareLista} <button onClick={loadAll} style={{ ...S.btnS, marginLeft:8 }}>Reîncearcă</button></div>}
+      {loading ? <div style={{ padding:40, textAlign:'center', color:G.muted }}>⏳ Se încarcă...</div> : eroareLista ? null : (
         vederArhiva ? (
           arhivaGrupata.length === 0 ? <div style={{ padding:40, textAlign:'center', color:G.muted, background:G.surface, borderRadius:12, border:`1px solid ${G.border}` }}>Nicio cerere aprobată în arhivă.</div> :
           <div style={{ display:'flex', flexDirection:'column', gap:12 }}>
@@ -385,10 +505,12 @@ export default function TabConcedii({ profile, employees = [], showToast }) {
             const emp = empMap[c.employee_id]
             const st = STATUS_INFO[c.status] || STATUS_INFO.depusa
             const sold = soldMap[c.employee_id]
-            // 1B — Natalia (HR) e aprobator unic: poate semna ambii pași
-            const potSemnaMp = c.status === 'depusa' && (isHR || profile?.id === c.aprobator_id)
+            // 1B — Natalia (HR) e aprobator unic: poate semna ambii pași. Managerul de proiect decide din tabul lui („Concedii de aprobat”),
+            // nu de aici (fn_concediu_hr_decide e doar pentru HR); serverul verifică oricum dreptul și starea.
+            const potSemnaMp = c.status === 'depusa' && isHR
             const potSemnaHr = c.status === 'aprobata_mp' && isHR
             const potEdita = isHR && ['depusa','aprobata_mp'].includes(c.status)
+            const ePortal = c.sursa === 'portal'
             const eAuto = c.sursa === 'reconciliere'
             const eScan = c.sursa === 'import_scanat'
             return (
@@ -399,17 +521,28 @@ export default function TabConcedii({ profile, employees = [], showToast }) {
                 </div>
                 <div style={{ minWidth:190 }}>
                   <div style={{ fontSize:13, color:G.text }}>{fmtD(c.data_start)} → {fmtD(c.data_sfarsit)} · <b>{c.nr_zile_lucratoare} zile</b></div>
-                  <div style={{ fontSize:11, color:G.muted }}>către: {profNames[c.aprobator_id] || 'Natalia Udrea'} · an {c.an}</div>
+                  <div style={{ fontSize:11, color:G.muted }}>către: {c.aprobator_id ? (profNames[c.aprobator_id] || '—') : (ePortal ? 'HR' : 'Natalia Udrea')} · an {c.an}</div>
                 </div>
                 <span style={{ padding:'4px 10px', borderRadius:6, fontSize:12, fontWeight:700, background:st.color + '22', color:st.color }}>{st.emoji} {st.label}</span>
                 {eAuto && <span title="Generată automat din pontaj CO" style={{ padding:'4px 8px', borderRadius:6, fontSize:11, fontWeight:700, background:G.orange + '22', color:G.orange }}>⚙️ AUTO</span>}
                 {eScan && <span title="Import cerere scanată de mână" style={{ padding:'4px 8px', borderRadius:6, fontSize:11, fontWeight:700, background:G.blue + '22', color:G.blue }}>📥 SCAN</span>}
+                {ePortal && <span title="Depusă de angajat din portal" style={{ padding:'4px 8px', borderRadius:6, fontSize:11, fontWeight:700, background:G.green + '22', color:G.green }}>📱 PORTAL{RUTA_INFO[c.motiv_rutare] ? ` · ${RUTA_INFO[c.motiv_rutare]}` : ''}</span>}
+                {!ePortal && c.motiv_rutare === 'hr_reasignat' && <span style={{ fontSize:11, color:G.muted }}>↪️ reasignată de HR</span>}
+                {c.motiv_pas_mp && <span title="Motivul semnării pasului 1 de către HR" style={{ fontSize:11, color:G.muted }}>Pas 1 de HR: {c.motiv_pas_mp}</span>}
                 {c.motiv_respingere && <span style={{ fontSize:11, color:G.red }}>Motiv: {c.motiv_respingere}</span>}
                 <div style={{ flex:1 }} />
                 {potSemnaMp && <button disabled={busyId === c.id} onClick={() => semneaza(c, 'mp')} style={{ ...S.btnS, color:G.orange, borderColor:G.orange + '66' }}>🖊️ Semnează (1/2)</button>}
                 {potSemnaHr && <button disabled={busyId === c.id} onClick={() => semneaza(c, 'hr')} style={{ ...S.btnS, color:G.green, borderColor:G.green + '66' }}>✅ Aprobă (HR)</button>}
                 {(potSemnaMp || potSemnaHr) && <button disabled={busyId === c.id} onClick={() => respinge(c)} style={{ ...S.btnS, color:G.red, borderColor:G.red + '44' }}>❌</button>}
+                {isHR && eScan && !c.scan_path && (
+                  <label title="Încărcarea PDF-ului scanat nu a fost confirmată — reîncearcă" style={{ ...S.btnS, color:G.yellow, borderColor:G.yellow + '66', opacity: busyId === c.id ? 0.5 : 1 }}>
+                    📎 Atașează PDF-ul scanat
+                    <input type="file" accept="application/pdf" disabled={busyId === c.id} style={{ display:'none' }}
+                      onChange={e => { const f = e.target.files?.[0] || null; e.target.value = ''; ataseazaScan(c, f) }} />
+                  </label>
+                )}
                 {potEdita && <button disabled={busyId === c.id} onClick={() => setEditC(c)} style={S.btnS} title="Editează perioada/zilele">✏️</button>}
+                {potEdita && <button disabled={busyId === c.id} onClick={() => setReasignC(c)} style={S.btnS} title="Reasignează aprobatorul (alt manager de proiect sau HR)">↪️</button>}
                 {isHR && <button disabled={busyId === c.id} onClick={() => stergeCerere(c)} style={{ ...S.btnS, color:G.red, borderColor:G.red + '44' }} title="Șterge cererea">🗑</button>}
                 <button onClick={() => openPdf(c)} style={S.btnS}>📄 PDF</button>
                 {eAuto && c.observatii && (
@@ -426,9 +559,13 @@ export default function TabConcedii({ profile, employees = [], showToast }) {
       {showNew && <CerereNouaModal employees={employees} rute={rute} soldMap={soldMap} profNames={profNames}
         onClose={() => setShowNew(false)} onSaved={() => { setShowNew(false); loadAll(); showToast('🌴 Cerere depusă!') }} showToast={showToast} />}
       {showImport && <ImportScanModal employees={employees} soldMap={soldMap}
-        onClose={() => setShowImport(false)} onSaved={() => { setShowImport(false); loadAll(); showToast('📥 Cerere scanată importată!') }} showToast={showToast} />}
+        onClose={() => setShowImport(false)} onSaved={() => { setShowImport(false); loadAll(); showToast('📥 Cerere scanată importată!') }}
+        onPartial={msg => { setShowImport(false); loadAll(); showToast(msg, 'error') }} showToast={showToast} />}
       {editC && <EditCerereModal cerere={editC}
-        onClose={() => setEditC(null)} onSaved={() => { setEditC(null); loadAll(); showToast('✏️ Cerere actualizată') }} showToast={showToast} />}
+        onClose={() => setEditC(null)} onSaved={() => { setEditC(null); loadAll(); showToast('✏️ Cerere actualizată') }}
+        onConflict={(msg, e) => { const c0 = editC; setEditC(null); if (e) arataEroare('Eroare: ', e, c0); else { loadAll(); showToast(msg, 'error') } }} showToast={showToast} />}
+      {reasignC && <ReasignareModal cerere={reasignC} profili={profili} profNames={profNames} busy={busyId === reasignC.id}
+        onClose={() => setReasignC(null)} onSave={(nou, motiv) => reasigneaza(reasignC, nou, motiv)} />}
     </div>
   )
 }
@@ -459,13 +596,14 @@ function CerereNouaModal({ employees, rute, soldMap, profNames, onClose, onSaved
     if (!nrZile || nrZile < 1) { showToast('Perioada nu conține zile lucrătoare', 'error'); return }
     setSaving(true)
     try {
-      const { error } = await supabase.from('hr_cereri_concediu').insert({
-        employee_id: parseInt(empId), an, data_start: dataStart, data_sfarsit: dataSfarsit,
-        nr_zile_lucratoare: nrZile, aprobator_id: HR_PROFILE_ID, status:'depusa', sursa:'erp',
+      // anul cererii îl pune BD-ul din data de început; starea „depusă” și sursa „erp” la fel
+      const { error } = await supabase.rpc('fn_concediu_hr_creeaza', {
+        p_employee_id: parseInt(empId), p_data_start: dataStart, p_data_sfarsit: dataSfarsit, p_nr_zile: nrZile,
+        p_sursa: 'erp', p_aprobator: HR_PROFILE_ID, p_observatii: null,
       })
       if (error) throw error
       onSaved()
-    } catch (e) { showToast('Eroare: ' + e.message, 'error') }
+    } catch (e) { showToast('Eroare: ' + mesajConcedii(e), 'error') }
     finally { setSaving(false) }
   }
 
@@ -519,7 +657,7 @@ function CerereNouaModal({ employees, rute, soldMap, profNames, onClose, onSaved
 }
 
 // ─────────── Modal: Import cerere scanată de mână (PDF) ───────────
-function ImportScanModal({ employees, soldMap, onClose, onSaved, showToast }) {
+function ImportScanModal({ employees, soldMap, onClose, onSaved, onPartial, showToast }) {
   const [empId, setEmpId] = useState('')
   const [dataStart, setDataStart] = useState('')
   const [dataSfarsit, setDataSfarsit] = useState('')
@@ -527,7 +665,6 @@ function ImportScanModal({ employees, soldMap, onClose, onSaved, showToast }) {
   const [nrManual, setNrManual] = useState('')   // Natalia poate suprascrie manual
   const [file, setFile] = useState(null)
   const [saving, setSaving] = useState(false)
-  const an = dataStart ? Number(dataStart.slice(0, 4)) : new Date().getFullYear()
   const emp = employees.find(e => String(e.id) === empId)
   const sold = empId ? soldMap[parseInt(empId)] : null
 
@@ -550,20 +687,35 @@ function ImportScanModal({ employees, soldMap, onClose, onSaved, showToast }) {
     if (file.size > 10485760) { showToast('PDF prea mare (max 10MB)', 'error'); return }
     setSaving(true)
     try {
-      // 1) insert cerere (pt. a avea id-ul în path)
-      const { data: c, error } = await supabase.from('hr_cereri_concediu').insert({
-        employee_id: parseInt(empId), an, data_start: dataStart, data_sfarsit: dataSfarsit,
-        nr_zile_lucratoare: zileFinal, aprobator_id: HR_PROFILE_ID, status:'depusa', sursa:'import_scanat',
-        observatii:'Cerere depusă pe hârtie (scanată), completată manual de HR.',
-      }).select().single()
+      // 1) cererea (pentru id-ul din cale), prin RPC
+      const { data: id, error } = await supabase.rpc('fn_concediu_hr_creeaza', {
+        p_employee_id: parseInt(empId), p_data_start: dataStart, p_data_sfarsit: dataSfarsit, p_nr_zile: zileFinal,
+        p_sursa: 'import_scanat', p_aprobator: HR_PROFILE_ID, p_observatii: 'Cerere depusă pe hârtie (scanată), completată manual de HR.',
+      })
       if (error) throw error
-      // 2) upload scan
-      const path = `concedii/${empId}/scan_${c.id}.pdf`
-      const { error: eUp } = await supabase.storage.from('documente-personal').upload(path, file, { upsert:true, contentType:'application/pdf' })
-      if (eUp) { await supabase.from('hr_cereri_concediu').delete().eq('id', c.id); throw eUp }
-      await supabase.from('hr_cereri_concediu').update({ scan_path: path }).eq('id', c.id)
+      if (!Number.isInteger(id) || id <= 0) throw new Error('Cererea nu a întors un număr valid')
+      // 2) urcarea scanului. L05: DOAR un refuz clar (4xx) al stocării = fișier nescris → cererea goală se șterge (RPC-ul de compensare
+      //    o șterge doar dacă e încă exact cea creată aici, neatinsă de altcineva — altfel o lasă, cu mesaj);
+      //    rezultat AMBIGUU (rețea, timeout, 5xx) = fișierul poate exista → cererea rămâne „depusă” fără scan, HR reîncearcă din cerere
+      //    (butonul „📎 Atașează PDF-ul scanat”, aceeași cale) sau o șterge manual.
+      const path = caleScan({ employee_id: parseInt(empId), id })
+      let eUp = null
+      try { eUp = (await supabase.storage.from('documente-personal').upload(path, file, { upsert:true, contentType:'application/pdf' })).error }
+      catch (x) { eUp = x || new Error('upload întrerupt') }
+      if (eUp) {
+        if (clasificaEroareUpload(eUp) === 'definitiv') {
+          const { error: eDel } = await supabase.rpc('fn_concediu_hr_sterge_import_esuat', { p_id: id })
+          if (eDel) { onPartial('Încărcarea PDF-ului a eșuat, iar cererea creată nu s-a putut șterge automat (' + mesajConcedii(eDel) + ') — verifică-o în listă: atașează PDF-ul din cerere sau șterge-o.'); return }
+          throw eUp
+        }
+        onPartial('Cererea a fost creată, încărcarea PDF-ului nu e confirmată — reîncearcă din cerere („📎 Atașează PDF-ul scanat”).')
+        return
+      }
+      // 3) legătura cerere → fișier
+      const { error: eSet } = await supabase.rpc('fn_concediu_hr_seteaza_fisier', { p_id: id, p_camp: 'scan_path', p_cale: path })
+      if (eSet) { onPartial('Cererea a fost creată și PDF-ul încărcat, dar legătura nu s-a salvat — reîncearcă din cerere („📎 Atașează PDF-ul scanat”).'); return }
       onSaved()
-    } catch (e) { showToast('Eroare: ' + e.message, 'error') }
+    } catch (e) { showToast('Eroare: ' + mesajConcedii(e), 'error') }
     finally { setSaving(false) }
   }
 
@@ -608,7 +760,7 @@ function ImportScanModal({ employees, soldMap, onClose, onSaved, showToast }) {
 }
 
 // ─────────── Modal: Editează cerere (perioadă / zile) ───────────
-function EditCerereModal({ cerere, onClose, onSaved, showToast }) {
+function EditCerereModal({ cerere, onClose, onSaved, onConflict, showToast }) {
   const [dataStart, setDataStart] = useState(cerere.data_start)
   const [dataSfarsit, setDataSfarsit] = useState(cerere.data_sfarsit)
   const [nrZile, setNrZile] = useState(cerere.nr_zile_lucratoare)
@@ -627,13 +779,21 @@ function EditCerereModal({ cerere, onClose, onSaved, showToast }) {
     if (!nrZile || nrZile < 1) { showToast('Perioada nu conține zile lucrătoare', 'error'); return }
     setSaving(true)
     try {
-      const { error } = await supabase.from('hr_cereri_concediu').update({
-        data_start: dataStart, data_sfarsit: dataSfarsit, nr_zile_lucratoare: nrZile,
-        an: Number(dataStart.slice(0, 4)),
-      }).eq('id', cerere.id)
-      if (error) throw error
-      onSaved()
-    } catch (e) { showToast('Eroare: ' + e.message, 'error') }
+      // anul și zilele lucrătoare le pune BD-ul (fn_concediu_hr_perioada); doar cererile depuse / semnate 1/2, cu starea și versiunea
+      // văzute (CAS): o cerere modificată între timp = conflict, nu suprascriere
+      let res
+      try { res = await supabase.rpc('fn_concediu_hr_perioada', { p_cerere: cerere.id, p_data_start: dataStart, p_data_sfarsit: dataSfarsit, p_stare_asteptata: cerere.status, p_versiune_asteptata: cerere.versiune }) }
+      catch (x) { res = { data: null, error: x, status: 0 } }
+      const r = rezultatActiune(res)
+      if (r === 'ok') { onSaved(); return }
+      // cererea a fost aprobată / ștearsă / schimbată între timp: modalul se închide și lista se reîncarcă (L01), mesajul spune ce s-a schimbat;
+      // rezultat necunoscut (rețea): la fel, cu cererea de verificare (L05)
+      if (r === 'conflict') onConflict('Eroare: ' + mesajConcedii(res.error), res.error)
+      else if (r === 'necunoscut') onConflict('Nu știm dacă modificarea a ajuns (problemă de legătură). Am reîncărcat lista: verifică perioada cererii.')
+      else showToast('Eroare: ' + mesajConcedii(res.error), 'error')
+    } catch (e) {
+      showToast('Eroare: ' + mesajConcedii(e), 'error')
+    }
     finally { setSaving(false) }
   }
 
@@ -659,6 +819,40 @@ function EditCerereModal({ cerere, onClose, onSaved, showToast }) {
         <div style={{ display:'flex', gap:10, justifyContent:'flex-end' }}>
           <button onClick={onClose} style={S.btnS} disabled={saving}>Anulează</button>
           <button onClick={save} style={S.btnP} disabled={saving}>{saving ? '⏳...' : '💾 Salvează'}</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ─────────── Modal: Reasignează aprobatorul (HR / owner; fn_concediu_hr_reasigneaza) ───────────
+// Candidații = profilurile ERP legate de o fișă (fără solicitant și fără aprobatorul actual); serverul validează aprobatorul
+// (profil unic, eligibil, nu cont teren, nu solicitantul). „HR” = fără manager de proiect (aprobator gol).
+function ReasignareModal({ cerere, profili, profNames, busy, onClose, onSave }) {
+  const optiuni = optiuniReasignare(cerere, profili)
+  const [nou, setNou] = useState('')
+  const [motiv, setMotiv] = useState('')
+  const save = () => {
+    if (nou === '' || !motiv.trim()) return
+    onSave(nou === 'HR' ? null : nou, motiv.trim())
+  }
+  return (
+    <div onClick={() => !busy && onClose()} style={{ position:'fixed', inset:0, background:'#000A', display:'flex', alignItems:'center', justifyContent:'center', zIndex:1000 }}>
+      <div onClick={e => e.stopPropagation()} style={{ width:480, maxWidth:'94vw', background:G.card, border:`1px solid ${G.border}`, borderRadius:14, padding:22 }}>
+        <div style={{ fontSize:16, fontWeight:800, color:G.text, marginBottom:6 }}>↪️ Reasignează aprobatorul</div>
+        <div style={{ fontSize:12, color:G.muted, marginBottom:14 }}>
+          {fmtD(cerere.data_start)} – {fmtD(cerere.data_sfarsit)} · acum: <b style={{ color:G.text }}>{cerere.aprobator_id ? (profNames[cerere.aprobator_id] || '—') : 'HR (fără manager de proiect)'}</b>
+        </div>
+        <label style={S.label}>Aprobator nou *</label>
+        <select value={nou} onChange={e => setNou(e.target.value)} style={{ ...S.input, marginBottom:12 }}>
+          <option value="">— alege —</option>
+          {optiuni.map(o => <option key={o.valoare} value={o.valoare}>{o.eticheta}</option>)}
+        </select>
+        <label style={S.label}>Motiv * (rămâne în jurnal)</label>
+        <textarea rows={3} maxLength={500} value={motiv} onChange={e => setMotiv(e.target.value)} style={{ ...S.input, resize:'vertical', marginBottom:16 }} />
+        <div style={{ display:'flex', gap:10, justifyContent:'flex-end' }}>
+          <button onClick={onClose} style={S.btnS} disabled={busy}>Anulează</button>
+          <button onClick={save} style={S.btnP} disabled={busy || nou === '' || !motiv.trim()}>{busy ? '⏳...' : '↪️ Reasignează'}</button>
         </div>
       </div>
     </div>

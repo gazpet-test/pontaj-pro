@@ -29,7 +29,7 @@ class TestParitateSql(unittest.TestCase):
         self.assertTrue(any(c['asteptat'].get('localizare') and c['asteptat'].get('motiv') == 'alt_tronson' for c in CAZURI['cazuri']))
         # v3 (20270124a): fiecare serie, BIS / NOU, cheia canonică citită înapoi; seria în sufix ca „#S?” (cheia ≠ seria S)
         serii = {c['asteptat'].get('serie') for c in CAZURI['cazuri'] if c['asteptat'].get('stare') == 'ok'}
-        self.assertEqual(serii, {'S', 'SA', 'SW', 'SR'})
+        self.assertEqual(serii, {'S', 'SA', 'SW', 'SR', 'SX', 'SCP'})  # SX: v3.3 (20270229a), doar „SX<nr>NOU”; SCP: v3.4 (20270229c)
         self.assertTrue(any(c['asteptat'].get('inlocuieste') for c in CAZURI['cazuri']))
         self.assertTrue(any(c['asteptat'].get('refacuta') for c in CAZURI['cazuri']))
         # remedierea numerotată (20270120a): R → 1, R2…R9 → n, pe aceeași cheie ca originalul; alt_tronson poartă și el remedierea

@@ -11,10 +11,13 @@
 //     telemetria NU e referință (odometrul GPS poate fi cu zeci de mii de km peste bord);
 //   - unde un număr mare „ține” valoarea sus, arătăm sursa și rândul (sursaValoriiMari).
 // Nimic de aici nu blochează: apelantul cere confirmare explicită (window.confirm).
+// 20270306a (după aplicare): km_live / ore_live = ultima citire de bord sigură + parcursul EvoGPS de după (v_active_km_ore_bord,
+// src/lib/kmOreBord.js), nu maximul; ajustarea manuală devine noua bază (confirmaAjustareManuala alege regula după existența view-ului).
 // Capcane de nume: logistica_alimentari.active_id (cu E), logistica_service_fise.activ_id (fără E),
 // logistica_telemetrie_zilnica.asset_id.
 
 import { paginareKeyset } from '../hrDeciziiUtil.js'
+import { incarcaKmOreBord } from './kmOreBord.js'
 
 // salt = cu cât poate crește peste referință fără să fie suspect; regres = cât poate scădea;
 // plafon = peste el valoarea e imposibilă fizic; maxPeZi = creșterea maximă posibilă pe zi
@@ -184,11 +187,50 @@ export function textAjustareTinutaSus(probleme) {
     '\n\nSalvez ajustarea oricum?'
 }
 
+// 20270306a: cu km / ore curente din BORD (v_active_km_ore_bord există), ajustarea manuală devine noua citire de bord de
+// referință: valoarea afișată = valoarea scrisă + parcursul EvoGPS de după. Întrebăm doar când ea schimbă valoarea afișată acum cu
+// mai mult decât pragul de scădere (o corectură mare, în orice sens), față de valoarea AFIȘATĂ efectiv (v_active_km_ore.km_live /
+// ore_live: din bord sau, fără ancoră, maximul surselor). dif = [{ tip, nou, afisat, rand }] (rand = rândul din v_active_km_ore_bord).
+export function textAjustareBazaNoua(dif) {
+  const linii = dif.map(({ tip, nou, afisat, rand }) => {
+    const u = PRAG_CITIRI[tip]?.unit || ''
+    const de = rand?.bord_val != null && rand?.bord_data
+      ? ` (ultima citire de bord sigură din ${fmtZi(rand.bord_data)}, plus parcursul EvoGPS de după)`
+      : ' (cea mai mare valoare din toate sursele: nu există o citire de bord sigură)'
+    return `• ${tip === 'km' ? 'Km' : 'Ore'}: scrii ${fmtNr(nou)} ${u}; acum se afișează ${fmtNr(Math.round(Number(afisat)))} ${u}${de}.`
+  })
+  return '⚠️ Ajustarea devine noua citire de bord de referință:\n\n' + linii.join('\n') +
+    '\n\nDe acum, valoarea afișată (și reviziile) = ce scrii aici + parcursul EvoGPS de după; citirile de bord mai vechi nu mai contează.' +
+    '\n\nVerifică cifra la bord. Salvez ajustarea?'
+}
+
 // Pasul dinaintea ajustării manuale. valori = { km, ore } (null = neschimbat).
 // true = se poate salva (nimic nu ține valoarea sus sau omul a confirmat); false = renunță.
 export async function confirmaAjustareManuala(client, activId, valori, { confirma = m => window.confirm(m) } = {}) {
   const tipuri = ['km', 'ore'].filter(t => numar(valori?.[t]) != null)
   if (!tipuri.length || activId == null) return true
+  // 20270306a aplicată (view-ul există) → regula nouă; view-ul lipsă → regula veche (maximul surselor), mai jos
+  let bord
+  try {
+    bord = await incarcaKmOreBord(client, activId)
+  } catch (e) {
+    bord = { lipsa: false, eroare: e?.message || String(e) }
+  }
+  if (!bord.lipsa) {
+    if (bord.eroare) return confirma(`⚠️ Nu am putut citi km / ore afișate acum (${bord.eroare}).\n\nSalvez ajustarea oricum?`)
+    // valoarea afișată efectiv (cu fallback pe maximul surselor când nu e ancoră de bord)
+    let afis
+    try {
+      const { data, error } = await client.from('v_active_km_ore').select('km_live, ore_live').eq('activ_id', Number(activId)).maybeSingle()
+      if (error) throw error
+      afis = { km: numar(data?.km_live), ore: numar(data?.ore_live) }
+    } catch (e) {
+      return confirma(`⚠️ Nu am putut citi km / ore afișate acum (${e?.message || e}).\n\nSalvez ajustarea oricum?`)
+    }
+    const dif = tipuri.map(t => ({ tip: t, nou: Number(valori[t]), afisat: afis[t], rand: bord[t] }))
+      .filter(x => x.afisat != null && Math.abs(x.nou - x.afisat) > PRAG_CITIRI[x.tip].regres)
+    return dif.length ? confirma(textAjustareBazaNoua(dif)) : true
+  }
   let surse
   try {
     surse = await incarcaSurseMaxime(client, activId)

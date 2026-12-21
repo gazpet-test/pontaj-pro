@@ -29,7 +29,7 @@ const RE_DOAR_CIFRE = /^[ \t]*[0-9]+[ \t]*$/
 /** „10|1|#SA” → „T10S1#SA” (codul canonic pe care fn_sud_cod_normalizeaza îl citește înapoi la aceeași cheie); cu traversare (v3.1)
  *  „10|1|#SW@TD14” → „T10S1#SW@TD14”, cu sudură suplimentară (v3.2) „10|65|#SW/2” → „T10S65#SW/2”; altceva → null. */
 export function codServerDinCheie(k) {
-  const m = typeof k === 'string' ? k.match(/^([1-9][0-9]{0,2})\|([1-9][0-9]{0,4})\|((?:#S[AWR])?(?:@TD[1-9][0-9]{0,2})?[A-Z0-9/]*)$/) : null
+  const m = typeof k === 'string' ? k.match(/^([1-9][0-9]{0,2})\|([1-9][0-9]{0,4})\|((?:#S(?:[AWRX]|CP))?(?:@TD[1-9][0-9]{0,2})?[A-Z0-9/]*)$/) : null
   return m ? `T${m[1]}S${m[2]}${m[3]}` : null
 }
 /** Codul pentru om („T10 SA1”) din cheia serverului sau a ecranului — doar afișare (afisareCodSudura). */

@@ -42,6 +42,13 @@ export function exceptiiCalendar(calendar, de, pana) {
   return lista
 }
 
+// Intervalul excepțiilor scrise în fișier: anii proiectului + anul de după final (editări ulterioare în MS Project), fără să iasă
+// din 1900–2099 (r1 Jak P2). Aceeași funcție dă și lista din foaia „Instrucțiuni” a exportului Excel, ca listele să fie identice.
+export function intervalExceptii(dataStart, dataFinal) {
+  const anStart = Number(String(dataStart).slice(0, 4)), anFinal = Math.min(2099, Number(String(dataFinal).slice(0, 4)) + 1)
+  return { de: `${anStart}-01-01`, pana: `${anFinal}-12-31` }
+}
+
 export function genereazaMSPDI(rez, { titlu = 'Grafic de execuție', fisier = 'grafic', parametri = {}, autor = 'Gazpet Instal — PontajPRO' } = {}) {
   if (!rez?.calculat) throw new Error('graficul nu e calculat (are erori de structură) — nu se exportă')
   // același calendar cu care s-a calculat (rez.calendar.parametri), ca datele din fișier să coincidă cu cele calculate
@@ -95,8 +102,8 @@ export function genereazaMSPDI(rez, { titlu = 'Grafic de execuție', fisier = 'g
   })
 
   // excepțiile acoperă și anul de după final (editări ulterioare în MS Project), dar nu ies din 1900–2099 (r1 Jak P2)
-  const anStart = Number(rez.data_start.slice(0, 4)), anFinal = Math.min(2099, Number(rez.data_final.slice(0, 4)) + 1)
-  const exceptii = exceptiiCalendar(calendar, `${anStart}-01-01`, `${anFinal}-12-31`)
+  const interval = intervalExceptii(rez.data_start, rez.data_final)
+  const exceptii = exceptiiCalendar(calendar, interval.de, interval.pana)
   const xmlExceptii = exceptii.map(e => `<Exception><EnteredByOccurrences>0</EnteredByOccurrences><TimePeriod><FromDate>${e.de}T00:00:00</FromDate><ToDate>${e.pana}T23:59:00</ToDate></TimePeriod>` +
     `<Occurrences>1</Occurrences><Name>${esc(e.nume)}</Name><Type>1</Type><DayWorking>${e.lucratoare ? 1 : 0}</DayWorking>${e.lucratoare ? PROGRAM : ''}</Exception>`).join('')
   const zile = [1, 2, 3, 4, 5, 6, 7].map(d => (d === 1 || d === 7)
