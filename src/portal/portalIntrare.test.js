@@ -381,7 +381,8 @@ describe('static: ecranul angajatului', () => {
     const rm = app.slice(app.indexOf('function RutaMobil()'), app.indexOf('function RutaPortal()'))
     expect(rm).toMatch(/if \(session === undefined\) return <LoadingScreen \/>/)
     expect(rm).toMatch(/if \(!session && areDispozitive\(stocareTelefon\(\)\)\) return <PortalPagina \/>/)
-    expect(rm).toMatch(/return <ProtectedRoute><AppMobilManageri\/><\/ProtectedRoute>/)
+    // porțile /m (21.12.2026): aceeași poartă, ecranul primește în plus profilul din AuthContext ca prop (doar vizibilitatea butoanelor)
+    expect(rm).toMatch(/return <ProtectedRoute><AppMobilManageri authProfile=\{profile\} authGata=\{profileReady\}\/><\/ProtectedRoute>/)
     // ProtectedRoute neschimbat; nicio cheie de modul nouă pentru portal
     expect(app).not.toMatch(/requireModule(Exact)?="portal/)
     expect(app).toMatch(/function ProtectedRoute\(\{ children, adminOnly = false, salaryAccess = false, requireModule = null, requireModuleExact = null \}\)/)

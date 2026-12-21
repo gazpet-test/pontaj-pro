@@ -1,7 +1,7 @@
 // ═══════════════════════════════════════════════════════════════════════════
 // AppMobilManageri.jsx — v1 (30.06.2026)
 // Pagină mobile-first pentru managerii de proiect (rută /m, PWA add-to-home).
-// Launcher cu 4 butoane mari + Raport zilnic de lucrare (hibrid):
+// Launcher cu butoane mari (fiecare doar cu dreptul lui, porțile din src/mobilPortiLogica.js) + Raport zilnic de lucrare (hibrid):
 //   - Personal: automat din pontaj (v_pontaj_personal_santier), editabil
 //   - Utilaje: carry-forward din ultimul raport + alimentări noi (raportUtilaje.js), stare bifabilă
 //   - Activități/probleme/plan: text (paste din WhatsApp)
@@ -22,10 +22,12 @@ import { exportRaportDistributiePDF } from './raportDistributiePdf.js'
 import { blocNou, blocuriDinLinii, liniiDinBlocuri, activitatiBloc, tintaPe, fmtNr, citesteTinte, cantitateLinie } from './devizTinte.js'
 // Rezumatul scurt salvat pe raport (20261216a): îl scrie serverul la salvare; aici se vede, se copiază, se corectează
 import RubricaRezumat from './RubricaRezumat.jsx'
-// Uscare conductă (20261225a) pe telefon: butonul apare după dreptul pe modulul Execuție (owner / editor / admin, o citire ușoară);
+// Uscare conductă (20261225a) pe telefon: butonul apare după dreptul pe modulul Execuție (owner / editor / admin, din profilul AuthContext);
 // proiectele și dreptul pe fiecare (fn_executie_nod_drept) se verifică abia la apăsare, în UscareMobil
 import UscareMobil from './UscareMobil.jsx'
-import { arataButonUscare } from './uscareMobilLogica.js'
+// Porțile de afișare (21.12.2026): FIECARE buton din lansator se arată doar cu dreptul cerut de ruta / serverul unde duce; „fără drept” și
+// „necunoscut / eroare / încă se încarcă” = ascuns (L18). Regulile: src/mobilPortiLogica.js (aceleași funcții ca rutele, src/lib/accesModul.js)
+import { vizibilitateButoane } from './mobilPortiLogica.js'
 // Portalul angajatului (F1b, migrarea 20270305a): un cont „teren” (rolul din JWT) vede DOAR Concediu și Observații, fără nicio citire
 // de tabele; un manager de proiect aprobator vede butonul „Concedii de aprobat” (fără drept nou: serverul spune dacă e aprobator)
 // F1d: datele portalului cer sesiunea de 15 minute pornită cu PIN-ul (F1c) => un cont teren ajuns aici cu o sesiune ERP primește ecranul
@@ -74,15 +76,18 @@ const oreKm = (u) => /utilaj/i.test(u.tip || '')
   ? (u.ore != null ? `${Number(u.ore).toLocaleString('ro-RO')} ore` : '')
   : (u.km != null ? `${Number(u.km).toLocaleString('ro-RO')} km` : '')
 
-export default function AppMobilManageri() {
+// authProfile / authGata = profilul din AuthContext (module_access, module_access_levels) și profileReady, trimise de RutaMobil (App.jsx);
+// lipsă / negata = necunoscut -> butoanele care depind de profil stau ascunse
+export default function AppMobilManageri({ authProfile = null, authGata = false } = {}) {
   const nav = useNavigate()
   const [view, setView] = useState('launcher')   // launcher | raport
   const [profile, setProfile] = useState(null)
   const [sites, setSites] = useState([])
+  const [sitesStare, setSitesStare] = useState(null)  // 'ok' | 'eroare' (null = încă se încarcă): lista goală din eroare ≠ zero lucrări (L18)
+  const [userErp, setUserErp] = useState(null)       // utilizatorul pentru care s-a încărcat ecranul (getUser: e-mailul pentru „cont intern”)
+  const [uidSesiune, setUidSesiune] = useState(null) // contul sesiunii ACUM (se schimbă la deconectare / alt cont); diferit de userErp = necunoscut
   const [loading, setLoading] = useState(true)
   const [probeWrite, setProbeWrite] = useState(false)
-  // butonul „Uscare conductă”: doar condiția de modul (fără enumerare de proiecte la deschidere); dreptul real îl dă serverul la apăsare
-  const [areUscare, setAreUscare] = useState(false)
   const [teren, setTeren] = useState(null)        // { uid } = cont „teren” (portalul angajatului); null = cont ERP
   const [aprobatorMp, setAprobatorMp] = useState(false)
   const [portalErp, setPortalErp] = useState(null)  // { uid, client } = contul ERP are acces la portalul propriu (serverul a spus „disponibil”)
@@ -99,6 +104,7 @@ export default function AppMobilManageri() {
         const uid = session?.user?.id || null
         if (contRef.current === null || uid === contRef.current) return
         contRef.current = uid
+        setUidSesiune(uid)   // porțile butoanelor: datele încărcate sunt ale contului vechi -> necunoscut (ascuns)
         if (portalRef.current) { portalRef.current.inchide(); portalRef.current = null }
         setPortalErp(null)
         setView(v => (v === 'portal_erp' ? 'launcher' : v))
@@ -125,6 +131,7 @@ export default function AppMobilManageri() {
       // sosit după schimbarea contului (sau după închiderea clientului) nu deschide nimic
       // fără ascultătorul de schimbare a contului sau fără clientul legat (configurare lipsă) = fără portal (fail-closed), restul /m merge
       contRef.current = user.id
+      setUserErp(user); setUidSesiune(user.id)
       let pc = null
       if (ascultaRef.current) {
         try { pc = creeazaClientPortalErp(user.id, async () => (await supabase.auth.getSession()).data?.session?.access_token || null) } catch { pc = null }
@@ -137,25 +144,21 @@ export default function AppMobilManageri() {
       }
       const { data: prof } = await supabase.from('profiles').select('id, name, role, is_owner').eq('id', user.id).maybeSingle()
       setProfile(prof || null)
-      // o singură citire ușoară (rândul propriu din user_module_access, ca la Logistica / Marketing), în paralel cu dreptul probelor;
-      // owner-ul nu are nevoie de ea; o eroare = „necunoscut” -> butonul se arată, verificarea de la apăsare decide (L18)
-      const [{ data: probeDrept, error: probeErr }, accesExecutie] = await Promise.all([
-        // 20270307b: acelasi predicat ca ecranul (dreptul modulului + pentru conturile teren sesiunea / eligibilitatea)
-        supabase.rpc('probe_teren_acces', { p_scriere: true }),
-        prof?.is_owner === true ? null : Promise.resolve(supabase.from('user_module_access').select('access_level').eq('profile_id', user.id).eq('module', 'executie'))
-          .catch(e => ({ data: null, error: e || { message: 'eroare' } })),
-      ])
+      // dreptul probelor (20270307b: același predicat ca ecranul — dreptul modulului + pentru conturile teren sesiunea / eligibilitatea);
+      // butonul „Uscare conductă” nu mai cere o citire proprie: regula se aplică pe profilul din AuthContext (porțile /m)
+      const { data: probeDrept, error: probeErr } = await supabase.rpc('probe_teren_acces', { p_scriere: true })
       setProbeWrite(!probeErr && probeDrept === true)
-      setAreUscare(arataButonUscare(prof, accesExecutie))
-      let siteList = []
+      // lista lucrărilor: o eroare (sau un răspuns fără listă) NU e „zero lucrări” (L18): butonul „Raport lucrare” se ascunde și se spune
+      let siteList = [], sitesOk = false
       if (prof?.is_owner) {
-        const { data } = await supabase.from('sites').select('id, name').eq('active', true).order('name')
-        siteList = data || []
+        const { data, error } = await supabase.from('sites').select('id, name').eq('active', true).order('name')
+        if (!error && Array.isArray(data)) { siteList = data; sitesOk = true }
       } else {
-        const { data: ps } = await supabase.from('profile_sites').select('site_id, sites(id, name)').eq('profile_id', user.id)
-        siteList = (ps || []).map(r => r.sites).filter(Boolean).sort((a, b) => (a.name || '').localeCompare(b.name || ''))
+        const { data: ps, error } = await supabase.from('profile_sites').select('site_id, sites(id, name)').eq('profile_id', user.id)
+        if (!error && Array.isArray(ps)) { siteList = ps.map(r => r.sites).filter(Boolean).sort((a, b) => (a.name || '').localeCompare(b.name || '')); sitesOk = true }
       }
       setSites(siteList)
+      setSitesStare(sitesOk ? 'ok' : 'eroare')
       setLoading(false)
     })()
   }, [])
@@ -167,27 +170,33 @@ export default function AppMobilManageri() {
   if (view === 'concedii_mp' && aprobatorMp) return <Shell><ConcediiDeAprobat client={supabase} mobil onBack={() => setView('launcher')} /></Shell>
   if (view === 'raport') return <RaportZilnic profile={profile} sites={sites} onBack={() => setView('launcher')} />
   if (view === 'probe' && probeWrite) return <ProbeTerenMobil profile={profile} onBack={() => setView('launcher')} />
-  if (view === 'uscare' && areUscare) return <UscareMobil client={supabase} onBack={() => setView('launcher')} />
+  // ecranul de uscare se deschide doar din butonul lui (vizibil numai cu dreptul); nu se închide când profilul AuthContext se reîncarcă
+  // (reîmprospătarea sesiunii), iar dreptul real pe fiecare proiect îl verifică UscareMobil la server
+  if (view === 'uscare') return <UscareMobil client={supabase} onBack={() => setView('launcher')} />
 
   // ── Launcher ──
+  // porțile: un singur calcul (src/mobilPortiLogica.js); FIECARE buton are câmpul `vizibil` și se arată doar la vizibil === true
+  const viz = vizibilitateButoane({ authProfile, authGata, uidIncarcat: userErp?.id || null, uidSesiune, user: userErp, sites, sitesStare })
   const butoane = [
-    { icon: '📋', label: 'Raport\nlucrare', color: G.logistica, onClick: () => setView('raport') },
-    { icon: '⏱️', label: 'Pontaj\nechipă', color: G.blue, onClick: () => nav('/pontaj') },
-    { icon: '🎫', label: 'Raportare\nproblemă', color: G.orange, onClick: () => nav('/tichete?action=new') },
-    { icon: '🚛', label: 'Cerere\ntransport', color: G.green, onClick: () => nav('/logistica') },
-    ...(areUscare ? [{ icon: '💨', label: 'Uscare\nconductă', color: G.purple, onClick: () => setView('uscare'), tot: true }] : []),
-    ...(aprobatorMp ? [{ icon: '🌴', label: 'Concedii\nde aprobat', color: G.green, onClick: () => setView('concedii_mp'), tot: true }] : []),
-    ...(portalErp ? [{ icon: '🧾', label: 'Portalul meu\n(concediu, observații)', color: G.purple, onClick: () => setView('portal_erp'), tot: true }] : []),
-  ]
+    { icon: '📋', label: 'Raport\nlucrare', color: G.logistica, onClick: () => setView('raport'), vizibil: viz.raport },
+    { icon: '⏱️', label: 'Pontaj\nechipă', color: G.blue, onClick: () => nav('/pontaj'), vizibil: viz.pontaj },
+    { icon: '🎫', label: 'Raportare\nproblemă', color: G.orange, onClick: () => nav('/tichete?action=new'), vizibil: viz.tichet },
+    { icon: '🚛', label: 'Cerere\ntransport', color: G.green, onClick: () => nav('/logistica'), vizibil: viz.transport },
+    { icon: '💨', label: 'Uscare\nconductă', color: G.purple, onClick: () => setView('uscare'), tot: true, vizibil: viz.uscare },
+    { icon: '🌴', label: 'Concedii\nde aprobat', color: G.green, onClick: () => setView('concedii_mp'), tot: true, vizibil: aprobatorMp === true },
+    { icon: '🧾', label: 'Portalul meu\n(concediu, observații)', color: G.purple, onClick: () => setView('portal_erp'), tot: true, vizibil: !!portalErp },
+  ].filter(b => b.vizibil === true)
   return (
     <Shell>
       <div style={{ textAlign: 'center', marginBottom: 28, marginTop: 12 }}>
         <div style={{ fontSize: 26, fontWeight: 800, color: G.text }}>Salut{profile?.name ? `, ${profile.name.split(' ')[0]}` : ''}! 👋</div>
-        <div style={{ fontSize: 14, color: G.muted, marginTop: 4 }}>{fmtDate(azi())} · {sites.length} {sites.length === 1 ? 'lucrare' : 'lucrări'}</div>
+        <div style={{ fontSize: 14, color: G.muted, marginTop: 4 }}>{fmtDate(azi())} · {sitesStare === 'ok'
+          ? `${sites.length} ${sites.length === 1 ? 'lucrare' : 'lucrări'}`
+          : 'lista lucrărilor nu s-a putut încărca (redeschide pagina)'}</div>
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
-        {butoane.map((b, i) => (
-          <button key={i} onClick={b.onClick} style={{
+        {butoane.map(b => (
+          <button key={b.label} onClick={b.onClick} style={{
             ...(b.tot ? { gridColumn: '1 / -1' } : {}),
             background: G.surface, border: `1px solid ${G.border}`, borderLeft: `4px solid ${b.color}`,
             borderRadius: 16, padding: '26px 14px', cursor: 'pointer', minHeight: 130,
@@ -201,6 +210,8 @@ export default function AppMobilManageri() {
           </button>
         ))}
         {probeWrite && <button onClick={() => setView('probe')} style={{ background: G.surface, border: `1px solid ${G.border}`, borderLeft: `4px solid ${G.blue}`, borderRadius: 16, padding: '26px 14px', minHeight: 110, gridColumn: '1 / -1', color: G.text, fontSize: 19, fontWeight: 800, fontFamily: 'inherit', cursor: 'pointer' }}>Probe presiune</button>}
+        {!butoane.length && !probeWrite && <div style={{ gridColumn: '1 / -1', color: G.muted, fontSize: 14, textAlign: 'center', padding: '20px 8px' }}>
+          Nu ai încă nicio acțiune disponibilă aici. Dacă îți trebuie una, cere accesul celui care administrează conturile.</div>}
       </div>
       <div style={{ textAlign: 'center', marginTop: 30 }}>
         <button onClick={() => nav('/')} style={{ background: 'transparent', border: 'none', color: G.dim, fontSize: 13, cursor: 'pointer', fontFamily: 'inherit', textDecoration: 'underline' }}>

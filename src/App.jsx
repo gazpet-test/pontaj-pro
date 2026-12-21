@@ -49,6 +49,7 @@ import AplicaPublic from './AplicaPublic.jsx'
 import ConcediuMobilPage from './ConcediuMobilPage.jsx'
 import HomeScada from './HomeScada.jsx'
 import { ADMIN_ALERTE_KEY, areAccesAdministrator } from './adminAlerte.js'
+import { areModul, esteContIntern } from './lib/accesModul.js'   // regula generică de modul + „cont intern”, comună cu ecranul /m
 // ════════════ Buton global „De aprobat" în navbar (12.06.2026) ════════════
 import DeAprobatButton from './DeAprobatButton.jsx'
 // Meniurile din bara de sus se randează prin portal — bara are overflow-x:auto
@@ -140,13 +141,12 @@ function AuthProvider({ children }) {
 // ─── Module access helper ───────────────────────────────────────────────────
 // Acces dacă: is_owner (bypass total - Razvan + Marilena), SAU user_module_access conține fix cheia,
 // SAU conține orice sub-modul de tipul "<cheia>.xxx" (ex: 'pontajpro.pontaj' => are acces la 'pontajpro')
+// Regula generică stă în src/lib/accesModul.js (areModul), comună cu ecranul /m; rutele păstrează MEREU bypass-ul owner-ului.
 function hasModuleAccess(profile, moduleName) {
   if (!profile) return false
   // Vedere transversală: acord explicit inclusiv pentru owner; fără moștenire de la HR.
   if (moduleName === ADMIN_ALERTE_KEY) return areAccesAdministrator(profile)
-  if (profile.is_owner === true) return true
-  const ma = profile.module_access || []
-  return ma.some(m => m === moduleName || m.startsWith(moduleName + '.'))
+  return areModul(profile, moduleName, true)
 }
 
 function ProtectedRoute({ children, adminOnly = false, salaryAccess = false, requireModule = null, requireModuleExact = null }) {
@@ -173,11 +173,13 @@ function ProtectedRoute({ children, adminOnly = false, salaryAccess = false, req
 //  * /portal = pagina publică a activării (codul HR pe hârtie / QR); după activare, fără sesiune ERP, angajatul e dus la /m.
 // Contul ERP obișnuit nu vede niciodată ecranul portalului (are sesiune). Drepturile le decide serverul (rolul teren + sesiunea de 15 min).
 const stocareTelefon = () => { try { return window.localStorage } catch { return null } }
+// Porțile /m (21.12.2026): ecranul primește profilul din AuthContext (module_access / module_access_levels) și dacă e gata, ca prop
+// (AppMobilManageri nu importă din App.jsx); butoanele care depind de el stau ascunse până e gata
 function RutaMobil() {
-  const { session } = useAuth()
+  const { session, profile, profileReady } = useAuth()
   if (session === undefined) return <LoadingScreen />
   if (!session && areDispozitive(stocareTelefon())) return <PortalPagina />
-  return <ProtectedRoute><AppMobilManageri/></ProtectedRoute>
+  return <ProtectedRoute><AppMobilManageri authProfile={profile} authGata={profileReady}/></ProtectedRoute>
 }
 function RutaPortal() {
   const { session } = useAuth()
@@ -9122,7 +9124,7 @@ function DoarIntern({ children }) {
   const [ok, setOk] = useState(null)
   useEffect(() => {
     supabase.auth.getUser().then(({ data: { user } }) =>
-      setOk((user?.email || '').toLowerCase().endsWith('@gazpet.ro')))
+      setOk(esteContIntern(user)))   // aceeași regulă ca butonul „Raportare problemă” din /m (src/lib/accesModul.js)
   }, [])
   if (ok === null) return null
   return ok ? children : <Navigate to="/" replace />
