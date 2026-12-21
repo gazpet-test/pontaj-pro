@@ -110,6 +110,46 @@ class Asamblare(unittest.TestCase):
         self.assertEqual(text.count('Sapatura manuala'), 1); self.assertIn('| 004 | Umplutura | mc | 9 |', text)
         self.assertEqual(st['cusaturi_nesigure'], 0)
 
+    # 21.12.2026 (Drobeta d2121): paragraful de la limită apărea de două ori când cititorul refăcea altfel rândurile lui
+    PARAGRAF = ('Instrucțiunile pentru ofertanți (p. 8, pct. 5) cer în propunerea tehnică formularele F5, adică fișele tehnice '
+                'ale echipamentelor livrate pe șantier.')
+
+    def _trei_benzi(self, b0, b1, b2):
+        r = Rulare([{'id': 'p1_b%d' % i, 'page': 1, 'index': i} for i in range(3)])
+        for i, raw in enumerate((b0, b1, b2)):
+            citire(r.banda(1, 'p1_b%d' % i), 'lighton', raw)
+        return A.asambleaza_document(r.rd, 'd1', pagini_native={1: ''})
+
+    def test_paragraf_refacut_la_cusatura_nu_se_dubleaza(self):
+        sus = 'Titlul capitolului doi\n\nInstrucțiunile pentru ofertanți (p. 8, pct. 5) cer în propunerea tehnică formularele F5, adică'
+        jos = ('Instrucțiunile pentru ofertanți (p. 8, pct. 5) cer în propunerea tehnică formularele F5, adică fișele tehnice ale '
+               'echipamentelor livrate pe șantier.\n\nCapitolul trei')
+        r = Rulare([{'id': 'p1_b0', 'page': 1, 'index': 0}, {'id': 'p1_b1', 'page': 1, 'index': 1}])
+        citire(r.banda(1, 'p1_b0'), 'lighton', sus); citire(r.banda(1, 'p1_b1'), 'lighton', jos)
+        text, st = A.asambleaza_document(r.rd, 'd1', pagini_native={1: ''})
+        self.assertEqual(text.count('Instrucțiunile pentru'), 1)
+        self.assertIn(self.PARAGRAF, text)            # paragraful continuă pe rândul benzii de sus, întreg
+        self.assertIn('Capitolul trei', text); self.assertNotIn('CUSĂTURĂ', text)
+        self.assertEqual((st['cusaturi_nesigure'], st['cusaturi_cuvinte'], st['lista_cusaturi_cuvinte']), (0, 1, ['p1_b1']))
+
+    def test_o_cusatura_esuata_nu_strica_celelalte(self):
+        # b0/b1: suprapunere sigură rând cu rând; b1/b2: nimic comun -> doar acolo marcajul, fără dublarea suprapunerii b0/b1
+        comun = 'Rândul comun de suprapunere are destui tokeni de conținut aici'
+        text, st = self._trei_benzi('Început de pagină\n' + comun, comun + '\nMijlocul paginii fără legătură',
+                                    'Altă bandă complet diferită de cea de sus')
+        self.assertEqual(text.count(comun), 1)
+        self.assertIn(A.MARCAJ_CUSATURA % ('p1_b1', 'p1_b2'), text)
+        self.assertEqual((st['cusaturi_nesigure'], st['lista_cusaturi_nesigure']), (1, ['p1_b2']))
+
+    def test_suprapunere_sub_prag_nu_se_taie(self):
+        self.assertIsNone(A.lipeste_cuvinte('a b c d e f g', 'a b c d e f g h'))   # 7 tokeni < 8
+        self.assertIsNone(A.lipeste_cuvinte('unu doi trei patru cinci sase sapte opt', 'nimic comun aici'))
+        # cea mai lungă suprapunere câștigă; „|” nu intră în prag
+        self.assertEqual(A.lipeste_cuvinte('x a b c d e f g h', 'a b c d e f g h i'), 'x a b c d e f g h i')
+        self.assertIsNone(A.lipeste_cuvinte('| a | b | c | d |', '| a | b | c | d | e |'))
+        # suprapunerea trebuie să fie la SFÂRȘITUL lui A: o potrivire în mijlocul lui A nu se taie
+        self.assertIsNone(A.lipeste_cuvinte('a b c d e f g h ZZ', 'a b c d e f g h i'))
+
     def test_text_conv_scrie_fisier_si_manifest(self):
         r = Rulare([{'id': 'p1_b0', 'page': 1, 'index': 0}])
         citire(r.banda(1, 'p1_b0'), 'lighton', 'abc')
