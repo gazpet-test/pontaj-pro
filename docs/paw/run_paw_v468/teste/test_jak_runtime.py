@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import tomllib
 import unittest
@@ -94,8 +95,18 @@ class Parity(unittest.TestCase):
         self.assertIs(self.config['check_for_update_on_startup'], False)
         self.assertEqual(self.config['windows'], {'sandbox': 'unelevated'})
         self.assertEqual(self.config['projects'], {r'C:\Users\Gazpet-Ai\gazpet-erp': {'trust_level': 'untrusted'}})
-        for key in ('mcp_servers', 'hooks', 'plugins', 'marketplaces', 'apps', 'profiles', 'model_providers'):
+        # r2: skills oprite (nici bundled, nici lista in prompt).
+        self.assertEqual(self.config['skills'], {'include_instructions': False, 'bundled': {'enabled': False}})
+        for key in ('mcp_servers', 'hooks', 'plugins', 'marketplaces', 'apps', 'profiles', 'model_providers',
+                    'profile', 'model_provider', 'instructions', 'developer_instructions', 'linked_codex_home'):
             self.assertNotIn(key, self.config)
+
+    def test_probe_expected_is_exactly_the_config(self):
+        # L19: lista alba a sondei = config.toml jak (fara features / projects, verificate separat).
+        rest = {k: v for k, v in self.config.items() if k not in ('features', 'projects')}
+        self.assertEqual(rest, PROBE.EXPECTED)
+        for key, value in rest.items():
+            self.assertTrue(PROBE.exact(value, PROBE.EXPECTED[key]), key)
 
     def test_probe_accepts_the_installed_config(self):
         PROBE.validate(dict(self.config))
@@ -108,6 +119,9 @@ class Parity(unittest.TestCase):
         self.assertIn('windows.sandbox="unelevated"', values)
         self.assertIn('notify=[]', values)
         self.assertIn('check_for_update_on_startup=false', values)
+        for forced in ('approval_policy="never"', 'sandbox_mode="read-only"',
+                       'skills.include_instructions=false', 'skills.bundled.enabled=false'):
+            self.assertEqual(values.count(forced), 1, forced)
         self.assertEqual(values[-1], r'projects."C:\\Users\\Gazpet-Ai\\gazpet-erp".trust_level="untrusted"')
         self.assertFalse([v for v in values if v.startswith('model')], 'modelul vine doar din config / -m')
 
@@ -141,9 +155,15 @@ class Probe(unittest.TestCase):
     """validate() pe config/read: orice abatere = refuz (L18: lipsa != oprit)."""
 
     def good(self):
-        return {'notify': [], 'model': 'gpt-6.3-astra', 'model_reasoning_effort': 'high',
-                'check_for_update_on_startup': False,
-                'features': {name: False for name in PROBE.FEATURES_OFF}}
+        # Ca raspunsul config/read: valorile profilului jak + chei tipate nesetate (null).
+        config = json.loads(json.dumps(PROBE.EXPECTED))
+        config['features'] = {name: False for name in PROBE.FEATURES_OFF}
+        config['projects'] = {r'C:\Users\Gazpet-Ai\gazpet-erp': {'trust_level': 'untrusted'}}
+        for key in ('model_provider', 'profile', 'review_model', 'developer_instructions', 'compact_prompt',
+                    'sandbox_workspace_write', 'forced_chatgpt_workspace_id', 'model_reasoning_summary',
+                    'model_verbosity', 'service_tier', 'analytics'):
+            config[key] = None
+        return config
 
     def refused(self, config):
         with self.assertRaises(ValueError):
@@ -187,6 +207,271 @@ class Probe(unittest.TestCase):
             config = self.good()
             config[key] = value
             self.refused(config)
+
+    # --- r2 (Jakarinos r1, P1 #1): ORICE abatere de configuratie, nu doar campurile alese ---
+
+    def test_every_expected_key_changed_or_missing_refused(self):
+        for key in PROBE.EXPECTED:
+            for value in ('abatere', None, 0, True, {}, []):
+                if PROBE.exact(value, PROBE.EXPECTED[key]):
+                    continue
+                config = self.good()
+                config[key] = value
+                self.refused(config)
+            config = self.good()
+            del config[key]
+            self.refused(config)
+
+    def test_policy_and_sandbox_deviations_refused(self):
+        # Scenariul din review: aceleasi campuri verificate pana acum, alta politica de aprobare / alt sandbox.
+        for key, value in (('approval_policy', 'on-request'), ('approval_policy', 'untrusted'),
+                           ('approval_policy', 'on-failure'), ('approval_policy', {'granular': {}}),
+                           ('sandbox_mode', 'workspace-write'), ('sandbox_mode', 'danger-full-access'),
+                           ('windows', {'sandbox': 'elevated'}), ('windows', {'sandbox': 'unelevated', 'x': 1}),
+                           ('forced_login_method', 'api'), ('cli_auth_credentials_store', 'keyring'),
+                           ('skills', {'include_instructions': True, 'bundled': {'enabled': False}}),
+                           ('skills', {'include_instructions': False, 'bundled': {'enabled': True}}),
+                           ('skills', {'include_instructions': False}),
+                           ('skills', {'include_instructions': 0, 'bundled': {'enabled': 0}})):
+            config = self.good()
+            config[key] = value
+            self.refused(config)
+
+    def test_any_other_key_set_refused(self):
+        # Furnizori de modele, profiluri, instructiuni, URL-uri, home legat, env shell etc. = refuz.
+        for key, value in (('model_provider', 'oss'), ('model_providers', {'x': {'base_url': 'http://x'}}),
+                           ('profile', 'p'), ('profiles', {'p': {'model': 'x'}}), ('instructions', 'x'),
+                           ('developer_instructions', 'x'), ('model_instructions_file', 'C:\\x.md'),
+                           ('chatgpt_base_url', 'https://x'), ('openai_base_url', 'https://x'),
+                           ('linked_codex_home', 'C:\\x'), ('shell_environment_policy', {'inherit': 'all'}),
+                           ('project_doc_fallback_filenames', ['X.md']), ('sandbox_workspace_write', {'network_access': True}),
+                           ('tools', {'web_search': True}), ('agents', {'max_threads': 4}), ('cheie_noua', 1),
+                           ('cheie_noua', False), ('cheie_noua', '')):
+            config = self.good()
+            config[key] = value
+            self.refused(config)
+        for value in (None, {}, []):
+            config = self.good()
+            config['cheie_noua'] = value
+            PROBE.validate(config)
+
+    def test_extra_features_only_off(self):
+        config = self.good()
+        config['features']['functie_noua'] = False
+        PROBE.validate(config)
+        for value in (True, None, 0, 'false'):
+            config = self.good()
+            config['features']['functie_noua'] = value
+            self.refused(config)
+
+    def test_projects_only_untrusted(self):
+        for value in ({}, None, [], {'C:\\r': {'trust_level': 'trusted'}},
+                      {'C:\\r': {'trust_level': 'untrusted', 'x': 1}}, {'C:\\r': {}}):
+            config = self.good()
+            config['projects'] = value
+            self.refused(config)
+        config = self.good()
+        config['projects']['C:\\alt'] = {'trust_level': 'untrusted'}
+        PROBE.validate(config)
+
+
+HOME = r'C:\ProgramData\Gazpet\Paw\state\jak-home'
+
+
+def read_response(layers=None, origins=None):
+    user = {'type': 'user', 'file': HOME + r'\config.toml'}
+    session = {'type': 'sessionFlags'}
+    if layers is None:
+        layers = [
+            {'name': {'type': 'system', 'file': r'C:\ProgramData\OpenAI\Codex\config.toml'}, 'version': 'a',
+             'config': {}, 'disabledReason': None},
+            {'name': user, 'version': 'b', 'config': {'model': PROBE.EXPECTED_MODEL}, 'disabledReason': None},
+            {'name': session, 'version': 'c', 'config': {'notify': []}, 'disabledReason': None}]
+    if origins is None:
+        origins = {'model': {'name': user, 'version': 'b'}, 'features.hooks': {'name': session, 'version': 'c'}}
+    return {'config': Probe.good(None), 'origins': origins, 'layers': layers}
+
+
+class Layers(unittest.TestCase):
+    """r2 (P1 #1 + #2): provenienta fiecarui strat si a fiecarei chei efective."""
+
+    def refused(self, response, reason=None):
+        with self.assertRaises(ValueError) as ctx:
+            PROBE.check_read(response, HOME)
+        if reason:
+            self.assertEqual(str(ctx.exception), reason)
+
+    def test_good_and_tolerated_forms(self):
+        PROBE.check_read(read_response(), HOME)
+        # Prefixul \\?\, alta capitalizare si stratul packagedDefaults (incorporat in binar) sunt admise.
+        response = read_response()
+        response['layers'][1]['name'] = {'type': 'user', 'file': '\\\\?\\' + HOME.upper() + r'\CONFIG.TOML'}
+        response['layers'].append({'name': {'type': 'packagedDefaults', 'file': 'packaged'}, 'version': 'd',
+                                   'config': {}, 'disabledReason': None})
+        PROBE.check_read(response, HOME)
+        # Fara strat system (fisier lipsa, neincarcat deloc) = admis.
+        response = read_response()
+        del response['layers'][0]
+        PROBE.check_read(response, HOME)
+
+    def test_external_layer_types_refused(self):
+        for source in ({'type': 'project', 'dotCodexFolder': r'C:\Users\Gazpet-Ai\gazpet-erp\.codex'},
+                       {'type': 'mdm', 'domain': 'd', 'key': 'k'}, {'type': 'enterpriseManaged', 'id': 'x', 'name': 'y'},
+                       {'type': 'profile', 'name': 'p'}, {'type': 'legacyManagedConfigTomlFromFile', 'file': 'C:\\m.toml'},
+                       {'type': 'legacyManagedConfigTomlFromMdm'}, {'type': 'cloudRequirements'}, {'type': 'plugin'},
+                       {'type': 'necunoscut'}, {}, None, 'user'):
+            response = read_response()
+            response['layers'].append({'name': source, 'version': 'x', 'config': {}, 'disabledReason': None})
+            self.refused(response)
+
+    def test_disabled_project_layer_still_refused(self):
+        # Un .codex de proiect ignorat (proiect netrusted) tot inseamna continut extern pe disc.
+        response = read_response()
+        response['layers'].append({'name': {'type': 'project', 'dotCodexFolder': 'C:\\r\\.codex'}, 'version': 'x',
+                                   'config': {'mcp_servers': {}}, 'disabledReason': 'untrusted project'})
+        self.refused(response)
+        response = read_response()
+        response['layers'][1]['disabledReason'] = 'x'
+        self.refused(response, 'strat_dezactivat')
+
+    def test_user_layer_must_be_jak_home(self):
+        for path in (r'C:\Users\Gazpet-Ai\.codex\config.toml', HOME + r'\alt.toml', r'\\server\share\config.toml',
+                     '\\\\?\\UNC\\server\\share\\config.toml', '', None, 5):
+            response = read_response()
+            response['layers'][1]['name'] = {'type': 'user', 'file': path}
+            self.refused(response)
+
+    def test_layer_counts(self):
+        response = read_response()
+        response['layers'].append(dict(response['layers'][1]))
+        self.refused(response, 'layers')
+        response = read_response()
+        del response['layers'][2]
+        self.refused(response, 'layers')
+        response = read_response()
+        del response['layers'][1]
+        self.refused(response, 'layers')
+
+    def test_system_layer_must_be_empty(self):
+        for value in ({'model': 'x'}, {'mcp_servers': {}}, [], 'x'):
+            response = read_response()
+            response['layers'][0]['config'] = value
+            self.refused(response)
+
+    def test_origins_only_from_allowed_layers(self):
+        for source in ({'type': 'project', 'dotCodexFolder': 'C:\\r\\.codex'}, {'type': 'mdm', 'domain': 'd', 'key': 'k'},
+                       {'type': 'system', 'file': 'C:\\ProgramData\\OpenAI\\Codex\\config.toml'},
+                       {'type': 'user', 'file': r'C:\Users\Gazpet-Ai\.codex\config.toml'}, None):
+            response = read_response()
+            response['origins']['approval_policy'] = {'name': source, 'version': 'x'}
+            self.refused(response)
+
+    def test_missing_layers_or_origins_refused(self):
+        for key in ('layers', 'origins'):
+            for value in (None, 'x', 1):
+                response = read_response()
+                response[key] = value
+                self.refused(response, 'layers')
+            response = read_response()
+            del response[key]
+            self.refused(response, 'layers')
+        self.refused({'origins': {}, 'layers': []}, 'config')
+
+    def test_requirements(self):
+        PROBE.validate_requirements({'requirements': None})
+        for value in ({'requirements': {}}, {'requirements': {'allowedSandboxModes': ['read-only']}}, {}, None, []):
+            with self.assertRaises(ValueError):
+                PROBE.validate_requirements(value)
+
+    def test_skills_inventory(self):
+        PROBE.validate_skills({'data': [{'cwd': 'C:\\r', 'skills': [], 'errors': []}]})
+        PROBE.validate_skills({'data': [{'cwd': 'C:\\r', 'skills': []}]})
+        skill = {'name': 'x', 'path': HOME + r'\skills\x\SKILL.md', 'scope': 'user', 'enabled': True}
+        for value in ({'data': [{'cwd': 'C:\\r', 'skills': [skill], 'errors': []}]},
+                      {'data': [{'cwd': 'C:\\r', 'skills': [dict(skill, scope='system')], 'errors': []}]},
+                      {'data': [{'cwd': 'C:\\r', 'skills': [dict(skill, enabled=False)], 'errors': []}]},
+                      {'data': [{'cwd': 'C:\\r', 'skills': [], 'errors': [{'path': 'x', 'message': 'y'}]}]},
+                      {'data': [{'cwd': 'C:\\r', 'errors': []}]}, {'data': [{'cwd': 'C:\\r', 'skills': None}]},
+                      {'data': []}, {'data': None}, {}, None,
+                      {'data': [{'cwd': 'C:\\r', 'skills': []}, {'cwd': 'C:\\s', 'skills': [skill]}]}):
+            with self.assertRaises(ValueError):
+                PROBE.validate_skills(value)
+
+
+FAKE_SERVER = r'''
+import json, os, sys
+scenario = json.load(open(os.environ['FAKE_SCENARIO'], encoding='utf-8'))
+log = open(os.environ['FAKE_LOG'], 'a', encoding='utf-8')
+log.write(json.dumps({'argv': sys.argv[1:], 'codex_home': os.environ.get('CODEX_HOME')}) + '\n')
+for line in sys.stdin:
+    message = json.loads(line)
+    log.write(json.dumps(message) + '\n')
+    log.flush()
+    if 'id' not in message:
+        continue
+    method = message['method']
+    if method in scenario['errors']:
+        reply = {'id': message['id'], 'error': {'code': -32600, 'message': 'x'}}
+    else:
+        reply = {'id': message['id'], 'result': scenario['results'].get(method, {})}
+    sys.stdout.write(json.dumps(reply) + '\n')
+    sys.stdout.flush()
+'''
+
+
+class ProbeProtocol(unittest.TestCase):
+    """main() cap-coada pe un app-server fals (JSON-RPC pe stdio, ca Codex): cererile reale si refuzurile."""
+
+    def run_probe(self, results=None, errors=(), codex_home=HOME):
+        good = {'initialize': {}, 'config/read': read_response(), 'configRequirements/read': {'requirements': None},
+                'skills/list': {'data': [{'cwd': 'C:\\r', 'skills': [], 'errors': []}]}}
+        good.update(results or {})
+        with tempfile.TemporaryDirectory(dir=HERE / 'teste') as directory:
+            root = Path(directory)
+            (root / 'fake_server.py').write_text(FAKE_SERVER, encoding='ascii')
+            (root / 'scenario.json').write_text(json.dumps({'results': good, 'errors': list(errors)}), encoding='ascii')
+            env = dict(os.environ, FAKE_SCENARIO=str(root / 'scenario.json'), FAKE_LOG=str(root / 'log.jsonl'))
+            env.pop('CODEX_HOME', None)
+            if codex_home:
+                env['CODEX_HOME'] = codex_home
+            cwd = str(root)
+            result = subprocess.run([sys.executable, '-I', '-B', str(HERE / 'jak_config_probe.py'), sys.executable,
+                                     str(root / 'fake_server.py'), cwd, '-c', 'notify=[]'],
+                                    capture_output=True, text=True, env=env, cwd=cwd, timeout=60)
+            log_path = root / 'log.jsonl'
+            log = [json.loads(line) for line in log_path.read_text(encoding='utf-8').splitlines()] if log_path.exists() else []
+            return result.returncode, result.stdout.strip(), log, cwd
+
+    def test_good_and_requests_as_sent(self):
+        code, out, log, cwd = self.run_probe()
+        self.assertEqual((code, out), (0, 'JAK_CONFIG_OK'))
+        self.assertEqual(log[0]['argv'], ['-c', 'notify=[]', 'app-server', '--listen', 'stdio://'])
+        self.assertEqual(log[0]['codex_home'], HOME)
+        requests = {m['method']: m for m in log[1:] if 'id' in m}
+        self.assertEqual(requests['config/read']['params'], {'includeLayers': True, 'cwd': cwd})
+        self.assertIn('configRequirements/read', requests)
+        self.assertEqual(requests['skills/list']['params'], {'cwds': [cwd], 'forceReload': True})
+
+    def test_deviations_refused_end_to_end(self):
+        bad_policy = read_response()
+        bad_policy['config']['approval_policy'] = 'on-request'
+        project = read_response()
+        project['layers'].append({'name': {'type': 'project', 'dotCodexFolder': 'C:\\r\\.codex'}, 'version': 'x',
+                                  'config': {}, 'disabledReason': None})
+        skill = {'data': [{'cwd': 'C:\\r', 'skills': [{'name': 'x', 'path': 'C:\\s\\SKILL.md'}], 'errors': []}]}
+        for results, errors, reason in (({'config/read': bad_policy}, (), 'approval_policy'),
+                                        ({'config/read': project}, (), 'strat_nepermis'),
+                                        ({'configRequirements/read': {'requirements': {'x': 1}}}, (), 'requirements'),
+                                        ({'skills/list': skill}, (), 'skills'),
+                                        ({}, ('skills/list',), 'rpc'), ({}, ('configRequirements/read',), 'rpc')):
+            with self.subTest(reason=reason, errors=errors):
+                code, out, _, _ = self.run_probe(results, errors)
+                self.assertEqual((code, out), (3, 'JAK_CONFIG_REFUZAT ' + reason))
+
+    def test_without_codex_home_refused(self):
+        code, out, log, _ = self.run_probe(codex_home=None)
+        self.assertEqual((code, out), (3, 'JAK_CONFIG_REFUZAT codex_home'))
+        self.assertEqual(log, [], 'fara CODEX_HOME nu porneste nici app-server-ul')
 
 
 class FeaturesList(unittest.TestCase):
@@ -374,6 +659,331 @@ catch {@{error=$_.Exception.Message}|ConvertTo-Json -Compress}
         self.assertEqual(jak_value('@(GetJakRegistryPolicyRoots)'),
                          [r'HKLM:\SOFTWARE\Policies\OpenAI', r'HKCU:\SOFTWARE\Policies\OpenAI',
                           r'HKLM:\SOFTWARE\WOW6432Node\Policies\OpenAI'])
+
+    def test_system_root_skills_and_agents_refused(self):
+        # r2: skills / AGENTS.md administrate din ProgramData\OpenAI\Codex = refuz (ca config.toml de acolo).
+        for name, is_dir in (('skills', True), ('AGENTS.md', False), ('AGENTS.override.md', False)):
+            with self.subTest(name=name), tempfile.TemporaryDirectory(dir=HERE / 'teste') as directory:
+                root = Path(directory)
+                (root / 'jak-home').mkdir()
+                (root / 'system').mkdir()
+                if is_dir:
+                    (root / 'system' / name / 'x').mkdir(parents=True)
+                else:
+                    (root / 'system' / name).write_text('x', encoding='ascii')
+                body = r'''
+. '__SOURCE__\jak.ps1'
+function GetJakSystemPolicyRoots { return @('__ROOT__\system') }
+function GetJakRegistryPolicyRoots { return @('__ROOT__\reg-absent') }
+try {AssertJakRules '__ROOT__\jak-home';@{ok=$true}|ConvertTo-Json -Compress}
+catch {@{error=$_.Exception.Message}|ConvertTo-Json -Compress}
+'''.replace('__SOURCE__', str(HERE)).replace('__ROOT__', str(root))
+                self.assertIn('jak_rules_neverificabile', run_ps(body.replace('\n', '\r\n')).get('error', ''))
+
+
+class ExternalContent(unittest.TestCase):
+    """r2 (Jakarinos r1, P1 #2): skills / instructiuni / config de proiect pe disc = refuz inainte si dupa sonda."""
+
+    def guard(self, plant, through_home=False):
+        with tempfile.TemporaryDirectory(dir=HERE / 'teste') as directory:
+            root = Path(directory)
+            for sub in ('jak-home', 'user', 'parinte/repo'):
+                (root / sub).mkdir(parents=True)
+            for rel, kind in plant:
+                path = root / rel
+                if kind == 'dir':
+                    path.mkdir(parents=True, exist_ok=True)
+                else:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text('---\nname: x\n---\nx', encoding='ascii')
+            call = ("AssertJakHome '__ROOT__\\jak-home' '__ROOT__\\parinte\\repo'" if through_home else
+                    "AssertJakNoExternalContent '__ROOT__\\jak-home' '__ROOT__\\parinte\\repo'")
+            body = (". '__SOURCE__\\jak.ps1'\r\n"
+                    "function GetJakUserProfile { return '__ROOT__\\user' }\r\n"
+                    "function GetJakSystemPolicyRoots { return @('__ROOT__\\system-absent') }\r\n"
+                    "function GetJakRegistryPolicyRoots { return @('__ROOT__\\reg-absent') }\r\n"
+                    "try {" + call + ";@{ok=$true}|ConvertTo-Json -Compress}\r\n"
+                    "catch {@{error=$_.Exception.Message}|ConvertTo-Json -Compress}\r\n")
+            return run_ps(body.replace('__SOURCE__', str(HERE)).replace('__ROOT__', str(root)))
+
+    def test_clean_and_allowed(self):
+        self.assertEqual(self.guard([]), {'ok': True})
+        # Admis: folderul .system scris de Codex din binar (+ marcajul lui) si AGENTS.md versionat in repo.
+        self.assertEqual(self.guard([('jak-home/skills/.system/skill-creator/SKILL.md', 'file'),
+                                     ('jak-home/skills/.codex-system-skills.marker', 'file'),
+                                     ('parinte/repo/AGENTS.md', 'file')]), {'ok': True})
+        self.assertEqual(self.guard([], through_home=True), {'ok': True})
+
+    def test_planted_content_refused(self):
+        for rel, kind in (('jak-home/AGENTS.md', 'file'), ('jak-home/AGENTS.override.md', 'file'),
+                          ('jak-home/agents', 'dir'), ('jak-home/hooks', 'dir'), ('jak-home/hooks.json', 'file'),
+                          ('jak-home/prompts', 'dir'), ('jak-home/plugins', 'dir'), ('jak-home/.agents', 'dir'),
+                          ('jak-home/skills/evil/SKILL.md', 'file'), ('jak-home/skills/note.md', 'file'),
+                          ('jak-home/skills/.system2', 'dir'), ('jak-home/skills/.codex-system-skills.marker', 'dir'),
+                          ('user/.agents/skills/x/SKILL.md', 'file'), ('parinte/repo/.codex/config.toml', 'file'),
+                          ('parinte/repo/.codex', 'dir'), ('parinte/repo/.agents/skills/x/SKILL.md', 'file'),
+                          ('parinte/repo/AGENTS.override.md', 'file'), ('parinte/.agents/skills/x/SKILL.md', 'file'),
+                          ('.agents', 'dir')):
+            with self.subTest(path=rel):
+                self.assertIn('jak_continut_extern_refuzat', self.guard([(rel, kind)]).get('error', ''))
+
+    def test_skills_as_file_refused(self):
+        self.assertIn('jak_continut_extern_refuzat', self.guard([('jak-home/skills', 'file')]).get('error', ''))
+
+    def test_guard_is_part_of_assert_jak_home(self):
+        # InvokeJak apeleaza AssertJakHome inainte SI dupa sonda; garda e in ea.
+        self.assertIn('jak_continut_extern_refuzat',
+                      self.guard([('jak-home/AGENTS.md', 'file')], through_home=True).get('error', ''))
+        text = (HERE / 'jak.ps1').read_text(encoding='ascii')
+        self.assertEqual(text.count('AssertJakHome $jakHomePath $repo'), 2)
+
+
+# Pasii de injectie din InstallJakBin / InstallJakRuntime, in ordine.
+STEPS = ('pregatire', 'copie_bin', 'runtime_copie', 'runtime', 'verificare', 'comutare', 'dupa_comutare', 'config')
+OLD_FILES = {'jak.ps1': b'old jak', 'jak_config_probe.py': b'old probe', 'install.ps1': b'old install',
+             'SHA256.json': b'{"old":1}', 'run_paw.ps1': b'launcher', 'cdx_install.json': b'{"cdx":1}',
+             'cdx_sandbox_validat.json': b'{"cert":1}', 'no-hooks/': None}
+NEW_FILES = {'jak.ps1': b'new jak', 'jak_config_probe.py': b'new probe', 'install.ps1': b'new install',
+             'SHA256.json': b'{"new":1}'}
+OLD_CONFIG = b'model = "gpt-6-astra"\nold = true\n'
+AUDIT_ID = '20261222-010203-0001'
+
+INSTALL_BODY = r'''
+$PAW_ROOT='__PAW__'
+. '__SOURCE__\cdx_security.ps1'
+. '__SOURCE__\jak.ps1'
+function AssertCdxAdminAcl($p){}
+function SetCdxAdminAcl($p,$s){}
+$script:fail='__FAIL__';$script:failRestore='__FAILR__'
+function JakPas([string]$n){if($n -ceq $script:fail -or $n -ceq $script:failRestore){throw ('injectat: '+$n)}}
+$id='__ID__';$bin=Join-Path $PAW_ROOT 'bin'
+$audit=Join-Path $PAW_ROOT ('operator-v468-'+$id);[void][IO.Directory]::CreateDirectory($audit)
+$sha=GetJakPackageTreeSha256 (GetCdxTreeHashes '__PKG__')
+$r=[ordered]@{}
+__PREINSTALL__
+try {InstallJakBin $PAW_ROOT $bin '__STAGE__' $audit $id '__PKG__' '__NODE__' $sha 'S-1-5-32-545';$r.install='ok'}
+catch {$r.install=$_.Exception.Message}
+__POSTINSTALL__
+$script:fail=''
+for($i=1;$i -le __RESTORES__;$i++){
+ try {RestoreJakState $PAW_ROOT $bin $audit $id 'S-1-5-32-545';$r['restore'+$i]='ok'}
+ catch {$r['restore'+$i]=$_.Exception.Message}
+ $script:failRestore=''
+}
+$r.dirs=@(Get-ChildItem -LiteralPath $PAW_ROOT -Force | ForEach-Object {$_.Name} | Sort-Object)
+$r.codex=@(Get-ChildItem -LiteralPath (Join-Path $PAW_ROOT 'codex') -Force | ForEach-Object {$_.Name} | Sort-Object)
+$r | ConvertTo-Json -Compress -Depth 5
+'''
+
+
+class InstallRollback(unittest.TestCase):
+    """r2 (Jakarinos r1, P1 #3): instalare / revenire fara stari pe jumatate, cu esec injectat la FIECARE pas.
+
+    Codul real din jak.ps1 (InstallJakBin / InstallJakRuntime / RestoreJakState), pe un Paw sintetic;
+    doar ACL-urile admin sunt simulate. Starea finala e comparata cu octetii scrisi de test (sursa independenta).
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.jak_config = run_ps(". '%s'\r\n@{c=(GetJakConfig)}|ConvertTo-Json -Compress\r\n" % (HERE / 'jak.ps1'))['c']
+
+    def scenario(self, fail='', fail_restore='', restores=1, preinstall='', postinstall='', check=None):
+        with tempfile.TemporaryDirectory(dir=HERE / 'teste') as directory:
+            root = Path(directory)
+            paw, stage, pkg = root / 'paw', root / 'stage', root / 'pkg'
+            for name, data in OLD_FILES.items():
+                if data is None:
+                    (paw / 'bin' / name).mkdir(parents=True)
+                else:
+                    (paw / 'bin').mkdir(parents=True, exist_ok=True)
+                    (paw / 'bin' / name).write_bytes(data)
+            (paw / 'codex').mkdir()
+            (paw / 'state' / 'jak-home').mkdir(parents=True)
+            (paw / 'state' / 'jak-home' / 'config.toml').write_bytes(OLD_CONFIG)
+            stage.mkdir()
+            for name, data in NEW_FILES.items():
+                (stage / name).write_bytes(data)
+            native = pkg / 'node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin'
+            native.mkdir(parents=True)
+            (native / 'codex.exe').write_bytes(b'native')
+            (pkg / 'bin').mkdir()
+            (pkg / 'bin' / 'codex.js').write_bytes(b'// cli')
+            (pkg / 'package.json').write_text(json.dumps({'name': '@openai/codex', 'version': '0.179.0'}), encoding='ascii')
+            (root / 'node.exe').write_bytes(b'node')
+            body = INSTALL_BODY
+            for key, value in (('__PREINSTALL__', preinstall), ('__POSTINSTALL__', postinstall), ('__PAW__', paw),
+                               ('__SOURCE__', HERE), ('__FAILR__', fail_restore), ('__FAIL__', fail),
+                               ('__ID__', AUDIT_ID), ('__PKG__', pkg), ('__STAGE__', stage),
+                               ('__NODE__', root / 'node.exe'), ('__RESTORES__', restores)):
+                body = body.replace(key, str(value))
+            data = run_ps(body.replace('\n', '\r\n'), cwd=root, timeout=180)
+            data['bin'] = self.snapshot(paw / 'bin')
+            data['config'] = (paw / 'state' / 'jak-home' / 'config.toml').read_bytes()
+            data['tmp_left'] = sorted(p.name for p in (paw / 'state' / 'jak-home').iterdir() if p.name.endswith('.paw-nou'))
+            if check:
+                check(paw, data)
+            return data
+
+    @staticmethod
+    def snapshot(bin_dir):
+        result = {}
+        for path in sorted(bin_dir.rglob('*')):
+            rel = path.relative_to(bin_dir).as_posix()
+            result[rel + ('/' if path.is_dir() else '')] = None if path.is_dir() else path.read_bytes()
+        return result
+
+    def old_bin(self):
+        return dict(OLD_FILES)
+
+    def assert_restored(self, data, anulat):
+        self.assertEqual(data['bin'], self.old_bin())
+        self.assertEqual(data['config'], OLD_CONFIG)
+        self.assertEqual(data['codex'], [], 'runtime-ul 0.179.0 / folderul partial sterse')
+        self.assertEqual(data['tmp_left'], [])
+        expected = ['bin', 'codex', 'operator-v468-' + AUDIT_ID, 'state'] + (['bin-anulat-v468-' + AUDIT_ID] if anulat else [])
+        self.assertEqual(sorted(data['dirs']), sorted(expected))
+
+    def test_install_ok(self):
+        data = self.scenario(restores=0)
+        self.assertEqual(data['install'], 'ok')
+        want = self.old_bin()
+        want.update(NEW_FILES)
+        pointer = json.loads(data['bin'].pop('jak_install.json'))
+        manifest = json.loads(data['bin'].pop('jak_runtime_manifest.json'))
+        self.assertEqual(data['bin'], want, 'tot ce nu e jak = octet cu octet bin-ul vechi')
+        self.assertEqual((pointer['kind'], pointer['version']), ('jak', '0.179.0'))
+        self.assertTrue(pointer['runtime_root'].endswith('\\codex\\0.179.0-' + AUDIT_ID))
+        self.assertEqual(manifest['node.exe'], hashlib.sha256(b'node').hexdigest().upper())
+        self.assertEqual(data['config'], self.jak_config.encode('utf-8'))
+        self.assertEqual(data['codex'], ['0.179.0-' + AUDIT_ID])
+        self.assertEqual(sorted(data['dirs']), sorted(['bin', 'bin-retired-v468-' + AUDIT_ID, 'codex',
+                                                       'operator-v468-' + AUDIT_ID, 'state']))
+        self.assertEqual(data['tmp_left'], [])
+
+    def test_failure_at_every_step_restores_everything(self):
+        for step in STEPS:
+            with self.subTest(step=step):
+                data = self.scenario(fail=step)
+                self.assertEqual(data['install'], 'injectat: ' + step)
+                self.assertEqual(data['restore1'], 'ok')
+                self.assert_restored(data, anulat=step in ('dupa_comutare', 'config'))
+
+    def test_partial_runtime_removed_by_install_itself(self):
+        # Fara RestoreJakState: InstallJakRuntime sterge singur folderul partial.
+        data = self.scenario(fail='runtime_copie', restores=0)
+        self.assertEqual(data['install'], 'injectat: runtime_copie')
+        self.assertEqual(data['codex'], [])
+        self.assertEqual(data['bin'], self.old_bin(), 'bin-ul activ neatins inainte de comutare')
+        self.assertEqual(data['config'], OLD_CONFIG)
+
+    def test_rollback_after_success_is_idempotent(self):
+        data = self.scenario(restores=2)
+        self.assertEqual((data['install'], data['restore1'], data['restore2']), ('ok', 'ok', 'ok'))
+        self.assert_restored(data, anulat=True)
+
+    def test_interrupted_rollback_resumes(self):
+        for step in ('revenire_start', 'revenire_comutare', 'revenire_bin', 'revenire_config'):
+            with self.subTest(step=step):
+                data = self.scenario(fail_restore=step, restores=2)
+                self.assertEqual(data['install'], 'ok')
+                self.assertEqual(data['restore1'], 'injectat: ' + step)
+                self.assertEqual(data['restore2'], 'ok')
+                self.assert_restored(data, anulat=True)
+
+    def test_interrupted_between_renames(self):
+        # Ca o cadere intre cele doua redenumiri: bin lipseste, bin-retired e cel vechi.
+        move = "Move-Item -LiteralPath $bin -Destination (Join-Path $PAW_ROOT ('bin-retired-v468-'+$id))"
+        data = self.scenario(fail='verificare', postinstall=move)
+        self.assertEqual(data['restore1'], 'ok')
+        self.assert_restored(data, anulat=False)
+
+    def test_bin_changed_after_install_refused_untouched(self):
+        plant = "[IO.File]::WriteAllText((Join-Path $bin 'strain.txt'),'x')"
+        data = self.scenario(postinstall=plant)
+        self.assertIn('jak_revenire_bin_necunoscut', data['restore1'])
+        self.assertEqual(data['bin']['jak.ps1'], NEW_FILES['jak.ps1'])
+        self.assertEqual(data['bin']['strain.txt'], b'x')
+        self.assertEqual(data['config'], self.jak_config.encode('utf-8'))
+
+    def test_locked_file_during_copy(self):
+        # Exemplul din review: un fisier blocat (alt proces) la a treia copiere a deltei jak. Copierea se face in
+        # bin-staged, deci bin-ul activ ramane intreg; folderele noi se sterg.
+        for path in ("'__STAGE__\\install.ps1'", "(Join-Path $bin 'run_paw.ps1')"):
+            with self.subTest(path=path):
+                lock = ("$lock=[IO.File]::Open(" + path + ",[IO.FileMode]::Open,"
+                        "[IO.FileAccess]::Read,[IO.FileShare]::None)")
+                data = self.scenario(preinstall=lock, postinstall='$lock.Dispose()')
+                self.assertNotEqual(data['install'], 'ok')
+                self.assertEqual(data['restore1'], 'ok')
+                self.assert_restored(data, anulat=False)
+
+
+class AtomicWrite(unittest.TestCase):
+
+    def test_replace_and_stale_temp(self):
+        with tempfile.TemporaryDirectory(dir=HERE / 'teste') as directory:
+            root = Path(directory)
+            (root / 'config.toml').write_bytes(b'vechi')
+            (root / 'config.toml.paw-nou').write_bytes(b'ramas de la o cadere')
+            body = (". '%s\\cdx_security.ps1'\r\n. '%s\\jak.ps1'\r\nfunction SetCdxAdminAcl($p,$s){}\r\n"
+                    "WriteJakFileAtomic '%s\\config.toml' ([Text.Encoding]::ASCII.GetBytes('nou')) 'S-1-5-32-545'\r\n"
+                    "WriteJakFileAtomic '%s\\creat.toml' ([Text.Encoding]::ASCII.GetBytes('creat')) 'S-1-5-32-545'\r\n"
+                    "@{ok=$true}|ConvertTo-Json -Compress\r\n" % (HERE, HERE, root, root))
+            self.assertEqual(run_ps(body), {'ok': True})
+            self.assertEqual((root / 'config.toml').read_bytes(), b'nou')
+            self.assertEqual((root / 'creat.toml').read_bytes(), b'creat')
+            self.assertEqual(sorted(p.name for p in root.iterdir()), ['config.toml', 'creat.toml'])
+
+
+class CdxCertificate(unittest.TestCase):
+    """r2 (Jakarinos r1, P2): pasul 4 din runbook = legatura COMPLETA + verificarea certificatului din cdx.ps1."""
+
+    def authorize(self, change=None):
+        with tempfile.TemporaryDirectory(dir=HERE / 'teste') as directory:
+            root = Path(directory)
+            for name in ('cdx.ps1', 'cdx_security.ps1'):
+                shutil.copyfile(HERE / name, root / name)
+            body = r'''
+. '__ROOT__\cdx_security.ps1'
+. '__ROOT__\cdx.ps1'
+function AssertCdxAdminAcl($p){}
+$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$CdxInstall=[pscustomobject]@{reader_sid=$sid}
+$b=[ordered]@{schema=5;wfp='WFP';codex_version='0.162.0';auth_acl_sddl='A';codex_home_acl_sddl='H';bin=[ordered]@{'cdx.ps1'='X'};runtime_manifest_sha256='M';node_sha256='N';identity=$sid;isolation='native-elevated-candidate'}
+$c=[ordered]@{schema=7;protocol='cdx-probes-r6';result='PASS';probe_count=20;evidence_sha256='E';admin_review_sha256='R';validity_policy='until-deliberate-change';expires_utc=$null;certified_utc='2026-11-03T15:00:00Z';network_denied=$true;dns_exception_accepted=$false;parent_apply_patch_residual_accepted=$true;parent_apply_patch_residual_reason='r';parent_apply_patch='policy-enforced, not OS-attested';scope='parent_apply_patch=policy-enforced, not OS-attested';binding=$b}
+__CHANGE__
+WriteCdxJson '__ROOT__\cdx_sandbox_validat.json' $c
+$c=Get-Content -LiteralPath '__ROOT__\cdx_sandbox_validat.json' -Raw | ConvertFrom-Json
+$b=[ordered]@{schema=5;wfp='WFP';codex_version='0.162.0';auth_acl_sddl='A';codex_home_acl_sddl='H';bin=[ordered]@{'cdx.ps1'='X'};runtime_manifest_sha256='M';node_sha256='N';identity=$sid;isolation='native-elevated-candidate'}
+try {AssertCdxHashes $b $c.binding;[void](GetCdxAuthorization $b);@{ok=$true}|ConvertTo-Json -Compress}
+catch {@{error=$_.Exception.Message}|ConvertTo-Json -Compress}
+'''.replace('__CHANGE__', change or '').replace('__ROOT__', str(root))
+            return run_ps(body.replace('\n', '\r\n'), cwd=root)
+
+    def test_valid(self):
+        self.assertEqual(self.authorize(), {'ok': True})
+
+    def test_binding_change_outside_bin_refused(self):
+        # Exemplul din review: o componenta a legaturii din afara `bin` (WFP, ACL auth/home, node, manifest).
+        for field in ('wfp', 'auth_acl_sddl', 'codex_home_acl_sddl', 'node_sha256', 'runtime_manifest_sha256',
+                      'codex_version', 'identity', 'isolation'):
+            with self.subTest(field=field):
+                self.assertIn('cdx_hash_set_mismatch', self.authorize("$c.binding.%s='ALTA'" % field).get('error', ''))
+
+    def test_certificate_fields_refused(self):
+        for change, error in (("$c.result='FAIL'", 'cdx_sandbox_unverified'), ("$c.probe_count=19", 'cdx_sandbox_unverified'),
+                              ("$c.expires_utc='2027-01-01T00:00:00Z'", 'cdx_certificate_policy_invalid'),
+                              ("$c.network_denied=$false", 'cdx_network_claim_invalid')):
+            with self.subTest(change=change):
+                self.assertIn(error, self.authorize(change).get('error', ''))
+
+    def test_runbook_step4_uses_full_check(self):
+        text = (HERE / 'RUNBOOK_RAZVAN.md').read_text(encoding='ascii')
+        step = text.split('## 4.', 1)[1].split('## 5.', 1)[0]
+        self.assertIn('AssertCdxHashes $b $c.binding', step)
+        self.assertIn('GetCdxAuthorization $b', step)
+        self.assertIn('cdx_certification_permit.json', step)
+        self.assertNotIn('binding.bin.PSObject', step)
 
 
 if __name__ == '__main__':

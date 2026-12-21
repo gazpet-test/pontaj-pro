@@ -60,6 +60,12 @@ daemon_auto_start = false
 daemon_updates = false
 in_app_updates = false
 
+[skills]
+include_instructions = false
+
+[skills.bundled]
+enabled = false
+
 [projects.'C:\Users\Gazpet-Ai\gazpet-erp']
 trust_level = "untrusted"
 
@@ -85,16 +91,34 @@ function InitializeJakProfile([string]$pawRoot,[string]$readerSid) {
   Set-Acl -LiteralPath $jakHomePath -AclObject $acl
  }
  $config=Join-Path $jakHomePath 'config.toml';[void](AssertCdxPath $config)
- if(Test-Path -LiteralPath $config){AssertCdxSingleFile $config}
- [IO.File]::WriteAllText($config,(GetJakConfig),(New-Object Text.UTF8Encoding($false)))
- SetCdxAdminAcl $config $readerSid
-
+ # r2: scriere atomica (fisier nou + File.Replace), nu rescriere pe loc.
+ WriteJakFileAtomic $config ((New-Object Text.UTF8Encoding($false)).GetBytes((GetJakConfig))) $readerSid
 }
 
-function GetJakRuntime {
+function WriteJakFileAtomic([string]$path,[byte[]]$bytes,[string]$readerSid) {
+ # Fisierul tinta e fie vechi, fie nou, niciodata pe jumatate: continutul se scrie intr-un fisier NOU din acelasi
+ # folder, primeste ACL admin, apoi inlocuieste tinta printr-o singura operatie NTFS (File.Replace / Move).
+ $path=AssertCdxPath $path
+ $tmp=AssertCdxPath ($path+'.paw-nou')
+ if(Test-Path -LiteralPath $tmp){AssertCdxSingleFile $tmp;[IO.File]::Delete($tmp)}
+ $fs=[IO.File]::Open($tmp,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+ try {$fs.Write($bytes,0,$bytes.Length);$fs.Flush($true)} finally {$fs.Dispose()}
+ SetCdxAdminAcl $tmp $readerSid
+ if(Test-Path -LiteralPath $path){AssertCdxSingleFile $path;[IO.File]::Replace($tmp,$path,[NullString]::Value)}
+ else{[IO.File]::Move($tmp,$path)}
+ SetCdxAdminAcl $path $readerSid
+ AssertCdxSingleFile $path
+ $sha=[Security.Cryptography.SHA256]::Create()
+ try {$want=([BitConverter]::ToString($sha.ComputeHash($bytes))).Replace('-','')} finally {$sha.Dispose()}
+ if((HashCdx $path) -cne $want){throw ('jak_scriere_neverificata: '+$path)}
+}
+
+function GetJakRuntime([string]$binDir) {
  # v4.6.8: runtime-ul propriu jak, instalat protejat de install.ps1 (JakRuntime). Fara rezolvare
  # npm/PATH din profil si FARA cadere pe cdx_install.json: fisier lipsa / alta versiune = refuz.
- $cfgPath=Join-Path $PSScriptRoot 'jak_install.json'
+ # $binDir gol = folderul acestui jak.ps1 (lansatorul); instalarea verifica si copia pregatita inainte de comutare.
+ if(-not $binDir){$binDir=$PSScriptRoot}
+ $cfgPath=Join-Path $binDir 'jak_install.json'
  if(-not(Test-Path -LiteralPath $cfgPath -PathType Leaf)){throw 'jak_install_lipsa'}
  AssertCdxSingleFile $cfgPath;AssertCdxAdminAcl $cfgPath
  $cfg=Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json
@@ -104,7 +128,7 @@ function GetJakRuntime {
  if(-not (Split-Path $root -Leaf).StartsWith((GetJakCodexVersion)+'-',[StringComparison]::Ordinal)){throw 'jak_runtime_versiune'}
  foreach($p in @($PAW_ROOT,(Join-Path $PAW_ROOT 'codex'),$root)){AssertCdxAdminAcl $p}
  foreach($entry in GetCdxTree $root){AssertCdxAdminAcl $entry.FullName}
- $manifest=Join-Path $PSScriptRoot 'jak_runtime_manifest.json'
+ $manifest=Join-Path $binDir 'jak_runtime_manifest.json'
  AssertCdxSingleFile $manifest;AssertCdxAdminAcl $manifest
  AssertCdxHashes (GetCdxTreeHashes $root) (Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json)
  $pkg=Get-Content -LiteralPath (Join-Path $root 'package\package.json') -Raw | ConvertFrom-Json
@@ -139,20 +163,161 @@ function InstallJakRuntime([string]$pawRoot,[string]$package,[string]$nodeExe,[s
  $codexRoot=Join-Path $pawRoot 'codex'
  if(-not(Test-Path -LiteralPath $codexRoot)){[void][IO.Directory]::CreateDirectory($codexRoot);SetCdxAdminAcl $codexRoot $readerSid}
  AssertCdxAdminAcl $codexRoot
- $runtime=Join-Path $codexRoot ((GetJakCodexVersion)+'-'+$id)
- if(Test-Path -LiteralPath $runtime){throw 'jak_runtime_exista'}
- [void][IO.Directory]::CreateDirectory($runtime);SetCdxAdminAcl $runtime $readerSid
- Copy-Item -LiteralPath $package -Destination (Join-Path $runtime 'package') -Recurse
- Copy-Item -LiteralPath $nodeExe -Destination (Join-Path $runtime 'node.exe')
- AssertCdxHashes $source (GetCdxTreeHashes (Join-Path $runtime 'package'))
- AssertCdxHashes $source (GetCdxTreeHashes $package)
- if((HashCdx (Join-Path $runtime 'node.exe')) -ne $nodeHash){throw 'jak_node_schimbat'}
- foreach($e in GetCdxTree $runtime){SetCdxAdminAcl $e.FullName $readerSid}
+ $leaf=(GetJakCodexVersion)+'-'+$id
+ $runtime=Join-Path $codexRoot $leaf
+ # r2: copierea se face intr-un folder "partial-..." (GetJakRuntime nu-l accepta niciodata: nu incepe cu versiunea);
+ # doar copia completa si verificata devine runtime, printr-o singura redenumire. Esec = folderul partial sters.
+ $partial=Join-Path $codexRoot ('partial-'+$leaf)
+ foreach($p in @($runtime,$partial)){if(Test-Path -LiteralPath $p){throw 'jak_runtime_exista'}}
+ [void][IO.Directory]::CreateDirectory($partial)
+ try {
+  SetCdxAdminAcl $partial $readerSid
+  Copy-Item -LiteralPath $package -Destination (Join-Path $partial 'package') -Recurse
+  Copy-Item -LiteralPath $nodeExe -Destination (Join-Path $partial 'node.exe')
+  JakPas 'runtime_copie'
+  AssertCdxHashes $source (GetCdxTreeHashes (Join-Path $partial 'package'))
+  AssertCdxHashes $source (GetCdxTreeHashes $package)
+  if((HashCdx (Join-Path $partial 'node.exe')) -ne $nodeHash){throw 'jak_node_schimbat'}
+  foreach($e in GetCdxTree $partial){SetCdxAdminAcl $e.FullName $readerSid}
+  AssertCdxAdminAcl $partial
+  Move-Item -LiteralPath $partial -Destination $runtime
+ } catch {
+  $err=$_
+  try {RemoveJakTree $partial $codexRoot} catch {throw ('jak_runtime_partial_ramas (nefolosit): '+$partial+' / '+$err.Exception.Message)}
+  throw $err
+ }
  AssertCdxAdminAcl $runtime
  WriteCdxJson (Join-Path $binDir 'jak_install.json') ([ordered]@{schema=1;kind='jak';version=(GetJakCodexVersion);runtime_root=$runtime})
  WriteCdxJson (Join-Path $binDir 'jak_runtime_manifest.json') (GetCdxTreeHashes $runtime)
  foreach($n in @('jak_install.json','jak_runtime_manifest.json')){SetCdxAdminAcl (Join-Path $binDir $n) $readerSid}
  return $runtime
+}
+
+# --- r2: instalare / revenire fara stari pe jumatate (apel DOAR din install.ps1, admin, sub bariera) ---
+# Principiu: tot ce e nou se pregateste ALATURI (bin-staged-v468-<id>, codex\partial-...), complet si verificat;
+# bin se schimba prin redenumiri atomice ale folderului intreg, config.toml jak prin File.Replace.
+# Orice stare intermediara e sigura: bin e mereu un folder complet (vechi sau nou), iar o pereche bin/config
+# nepotrivita face jak sa refuze (config.toml comparat exact cu GetJakConfig, in v4.6.6 si in v4.6.8).
+# RestoreJakState e reluabila: din orice punct (inclusiv o revenire intrerupta) duce la starea de dinainte.
+function JakPas([string]$nume) {}   # punct de injectie pentru teste (gol in productie)
+
+function RemoveJakTree([string]$path,[string]$parent) {
+ # Sterge DOAR un folder creat de instalarea jak, direct sub $parent; GetCdxTree refuza reparse points /
+ # hardlinks inainte de orice stergere (Remove-Item nu urmeaza nicio legatura).
+ $path=AssertCdxPath $path
+ if((Split-Path $path -Parent) -ine ([IO.Path]::GetFullPath($parent)).TrimEnd('\')){throw 'jak_stergere_in_afara'}
+ if(-not(Test-Path -LiteralPath $path)){return}
+ [void]@(GetCdxTree $path)
+ Remove-Item -LiteralPath $path -Recurse -Force
+ if(Test-Path -LiteralPath $path){throw ('jak_stergere_incompleta: '+$path)}
+}
+
+function CopyJakBinTree([string]$from,[string]$to,[string]$readerSid) {
+ # Copie fidela a lui bin (fisiere + foldere). GetCdxTree refuza reparse points / hardlinks.
+ $from=([IO.Path]::GetFullPath($from)).TrimEnd('\')
+ foreach($e in @(GetCdxTree $from)){
+  $dest=Join-Path $to $e.FullName.Substring($from.Length+1)
+  if($e.PSIsContainer){[void][IO.Directory]::CreateDirectory($dest)}
+  else{[void][IO.Directory]::CreateDirectory((Split-Path $dest -Parent));[IO.File]::Copy($e.FullName,$dest,$false)}
+ }
+ foreach($e in @(GetCdxTree $to)){SetCdxAdminAcl $e.FullName $readerSid}
+}
+
+function GetJakTreeJson([string]$root) {return ((GetCdxTreeHashes $root) | ConvertTo-Json -Depth 30 -Compress)}
+function ReadJakAuditJson([string]$path) {
+ AssertCdxAdminAcl $path;AssertCdxSingleFile $path
+ return ((Get-Content -LiteralPath $path -Raw | ConvertFrom-Json) | ConvertTo-Json -Depth 30 -Compress)
+}
+
+function InstallJakBin([string]$pawRoot,[string]$bin,[string]$stage,[string]$audit,[string]$id,[string]$package,[string]$nodeExe,[string]$treeSha,[string]$readerSid) {
+ # $audit exista deja (admin). Pana la comutare, bin si jak-home nu sunt atinse.
+ $names=@(GetJakDeltaFiles)+@('SHA256.json')
+ $staged=Join-Path $pawRoot ('bin-staged-v468-'+$id)
+ $retired=Join-Path $pawRoot ('bin-retired-v468-'+$id)
+ $config=Join-Path $pawRoot 'state\jak-home\config.toml'
+ foreach($p in @($staged,$retired,(Join-Path $pawRoot ('bin-anulat-v468-'+$id)))){if(Test-Path -LiteralPath $p){throw 'jak_instalare_reluata'}}
+ AssertCdxSingleFile $config
+ # Starea de dinainte, in audit (admin): config.toml jak, apoi arborele complet al lui bin. bin_inainte.json se
+ # scrie ULTIMUL (prin fisier nou + redenumire): existenta lui = copia de siguranta completa.
+ [IO.File]::Copy($config,(Join-Path $audit 'jak-home-config.toml.v466'),$false)
+ SetCdxAdminAcl (Join-Path $audit 'jak-home-config.toml.v466') $readerSid
+ if((HashCdx (Join-Path $audit 'jak-home-config.toml.v466')) -cne (HashCdx $config)){throw 'jak_copie_config_neverificata'}
+ $before=GetCdxTreeHashes $bin
+ WriteJakFileAtomic (Join-Path $audit 'bin_inainte.json') ((New-Object Text.UTF8Encoding($false)).GetBytes(($before|ConvertTo-Json -Depth 30))) $readerSid
+ JakPas 'pregatire'
+ [void][IO.Directory]::CreateDirectory($staged);SetCdxAdminAcl $staged $readerSid
+ CopyJakBinTree $bin $staged $readerSid
+ JakPas 'copie_bin'
+ foreach($n in $names){$d=Join-Path $staged $n;[IO.File]::Copy((Join-Path $stage $n),$d,$true);SetCdxAdminAcl $d $readerSid}
+ [void](InstallJakRuntime $pawRoot $package $nodeExe $readerSid $id $treeSha $staged)
+ JakPas 'runtime'
+ # Copia pregatita = bin-ul de azi, cu EXACT delta jak (fisierele din pachet) + cei doi pointeri jak.
+ $new=GetCdxTreeHashes $staged
+ $want=[ordered]@{}
+ foreach($k in @($before.Keys)+@('jak_install.json','jak_runtime_manifest.json')){
+  if(@('jak_install.json','jak_runtime_manifest.json') -ccontains $k){$want[$k]=$new[$k]}
+  elseif($names -ccontains $k){$want[$k]=HashCdx (Join-Path $stage $k)}
+  else{$want[$k]=$before[$k]}
+ }
+ foreach($k in @($new.Keys)){if(-not $want.Contains($k)){throw ('jak_copie_bin_in_plus: '+$k)}}
+ foreach($k in @($want.Keys)){if([string]$new[$k] -cne [string]$want[$k]){throw ('jak_copie_bin_diferita: '+$k)}}
+ [void](GetJakRuntime $staged)
+ WriteJakFileAtomic (Join-Path $audit 'bin_nou.json') ((New-Object Text.UTF8Encoding($false)).GetBytes(($new|ConvertTo-Json -Depth 30))) $readerSid
+ JakPas 'verificare'
+ # Comutare: doua redenumiri ale folderului intreg (lansatoarele oprite, bariera tinuta).
+ Move-Item -LiteralPath $bin -Destination $retired
+ try {JakPas 'comutare';Move-Item -LiteralPath $staged -Destination $bin}
+ catch {$err=$_;Move-Item -LiteralPath $retired -Destination $bin;throw $err}
+ if((GetJakTreeJson $bin) -cne ($new | ConvertTo-Json -Depth 30 -Compress)){throw 'jak_comutare_neverificata'}
+ JakPas 'dupa_comutare'
+ WriteJakFileAtomic $config ((New-Object Text.UTF8Encoding($false)).GetBytes((GetJakConfig))) $readerSid
+ JakPas 'config'
+}
+
+function RestoreJakState([string]$pawRoot,[string]$bin,[string]$audit,[string]$id,[string]$readerSid) {
+ # Reluabila si idempotenta: bin = arborele din bin_inainte.json, config.toml jak = copia din audit,
+ # folderele noi ale ACESTEI instalari (bin pregatit, runtime 0.179.0, partial) sterse.
+ # bin intr-o stare necunoscuta (nici vechi, nici nou) = refuz, nimic atins.
+ $staged=Join-Path $pawRoot ('bin-staged-v468-'+$id)
+ $retired=Join-Path $pawRoot ('bin-retired-v468-'+$id)
+ $out=Join-Path $pawRoot ('bin-anulat-v468-'+$id)
+ $config=Join-Path $pawRoot 'state\jak-home\config.toml'
+ $oldConfig=Join-Path $audit 'jak-home-config.toml.v466'
+ # InstallJakBin scrie bin_inainte.json INAINTEA oricarei alte schimbari: lipsa lui = nimic atins.
+ if(-not(Test-Path -LiteralPath (Join-Path $audit 'bin_inainte.json'))){return}
+ $before=ReadJakAuditJson (Join-Path $audit 'bin_inainte.json')
+ AssertCdxAdminAcl $oldConfig;AssertCdxSingleFile $oldConfig
+ $newPath=Join-Path $audit 'bin_nou.json'
+ $new=if(Test-Path -LiteralPath $newPath){ReadJakAuditJson $newPath}else{$null}
+ JakPas 'revenire_start'
+ if(-not(Test-Path -LiteralPath $bin)){
+  # Comutare intrerupta intre cele doua redenumiri.
+  if((GetJakTreeJson $retired) -cne $before){throw 'jak_revenire_bin_vechi_diferit'}
+  Move-Item -LiteralPath $retired -Destination $bin
+ } else {
+  $now=GetJakTreeJson $bin
+  if($now -ceq $before){}
+  elseif($new -and $now -ceq $new){
+   if((GetJakTreeJson $retired) -cne $before){throw 'jak_revenire_bin_vechi_diferit'}
+   if(Test-Path -LiteralPath $out){throw 'jak_revenire_anulat_exista'}
+   Move-Item -LiteralPath $bin -Destination $out
+   try {JakPas 'revenire_comutare';Move-Item -LiteralPath $retired -Destination $bin}
+   catch {$err=$_;Move-Item -LiteralPath $out -Destination $bin;throw $err}
+  }
+  else {throw 'jak_revenire_bin_necunoscut (schimbat dupa instalare): nimic atins'}
+ }
+ JakPas 'revenire_bin'
+ if((HashCdx $config) -cne (HashCdx $oldConfig)){WriteJakFileAtomic $config ([IO.File]::ReadAllBytes($oldConfig)) $readerSid}
+ JakPas 'revenire_config'
+ if((GetJakTreeJson $bin) -cne $before){throw 'jak_revenire_incompleta: bin'}
+ if((HashCdx $config) -cne (HashCdx $oldConfig)){throw 'jak_revenire_incompleta: config.toml'}
+ # bin + config sunt cele vechi (jak merge pe 0.162.0); urmeaza doar curatenia folderelor nefolosite.
+ $codexRoot=Join-Path $pawRoot 'codex'
+ $leaf=(GetJakCodexVersion)+'-'+$id
+ foreach($pair in @(@($staged,$pawRoot),@((Join-Path $codexRoot $leaf),$codexRoot),@((Join-Path $codexRoot ('partial-'+$leaf)),$codexRoot))){
+  try {RemoveJakTree $pair[0] $pair[1]}
+  catch {throw ('jak_curatare_incompleta: '+$pair[0]+' (jak e deja revenit; folderul ramas nu e folosit)')}
+ }
 }
 
 # Fisierele pe care v4.6.8 le schimba in bin. Restul (si TOATE fisierele din legatura cdx) trebuie sa fie
@@ -168,6 +333,8 @@ function AssertJakDelta($manifest,[string]$stage,[string]$bin) {
 
 function GetJakOverrides([string]$repo) {
  $overrides=@('-c','windows.sandbox="unelevated"','-c','notify=[]','-c','check_for_update_on_startup=false')
+ # r2: politica de aprobare, sandbox-ul si skills fortate si din linia de comanda (ca functiile).
+ $overrides+=@('-c','approval_policy="never"','-c','sandbox_mode="read-only"','-c','skills.include_instructions=false','-c','skills.bundled.enabled=false')
  foreach($name in @(GetJakFeaturesOff)){
   $overrides+=@('-c',('features.'+$name+'=false'))
  }
@@ -216,7 +383,8 @@ function AssertJakRules([string]$jakHomePath) {
     if($item -and ((-not $item.PSIsContainer) -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint))){throw 'policy'}
     $cursor=Split-Path $cursor -Parent
    }
-   foreach($name in @('config.toml','requirements.toml','managed_config.toml')){
+   # r2: si skills / instructiuni administrate din ProgramData.
+   foreach($name in @('config.toml','requirements.toml','managed_config.toml','skills','AGENTS.md','AGENTS.override.md')){
     if(GetJakPolicyItem (Join-Path $root $name)){throw 'policy'}
    }
   }
@@ -244,7 +412,11 @@ function AssertJakMcp([string]$exe,[string]$cli,[string[]]$overrides,[string]$re
  $probe=Join-Path $PSScriptRoot 'jak_config_probe.py'
  AssertCdxSingleFile $probe;AssertCdxAdminAcl $probe
  $r=Ruleaza 'C:\Program Files\Python313\python.exe' (@('-I','-B',$probe,$exe,$cli,$repo)+$overrides) '' $repo $timeout $childEnv $true $true
- if($r.timeout -or $r.exit -ne 0 -or ([string]$r.out).Trim() -cne 'JAK_CONFIG_OK'){throw 'jak_config_efectiv_refuzat'}
+ if($r.timeout -or $r.exit -ne 0 -or ([string]$r.out).Trim() -cne 'JAK_CONFIG_OK'){
+  # Motivul sondei (doar nume de cheie, fara valori) ajuta la diagnostic; orice alt text = fara motiv.
+  $motiv=if(([string]$r.out).Trim() -cmatch '^JAK_CONFIG_REFUZAT ([a-z_]{1,40})$'){' '+$matches[1]}else{''}
+  throw ('jak_config_efectiv_refuzat'+$motiv)
+ }
  $remaining=[int][Math]::Floor($timeout-$clock.Elapsed.TotalSeconds)
  if($remaining -lt 1){throw 'jak_preflight_timeout'}
  $r=Ruleaza $exe (@($cli)+$overrides+@('features','list')) '' $repo $remaining $childEnv $true $true
@@ -256,9 +428,47 @@ function AssertJakMcp([string]$exe,[string]$cli,[string[]]$overrides,[string]$re
  if($r.timeout -or $r.exit -ne 0 -or ([string]$r.out).Trim() -cnotmatch '^\[[ \t\r\n]*\]$'){throw 'jak_mcp_refuzat'}
 }
 
-function AssertJakHome([string]$jakHomePath) {
+function GetJakUserProfile {
+ $p=[Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
+ if([string]::IsNullOrWhiteSpace($p)){throw 'jak_continut_extern_neverificabil'}
+ return $p
+}
+function AssertJakNoExternalContent([string]$jakHomePath,[string]$repo) {
+ # r2: locurile din care Codex 0.179.0 descopera skills, instructiuni, agenti, hooks sau config de proiect
+ # (capability_locations: codex-home-skills, .agents/skills, user-agent-skills, system-skills; .codex/config.toml,
+ # .codex/agents, .codex/hooks; AGENTS.md / AGENTS.override.md globale). Prezent / ilizibil = refuz.
+ # Dovada la rulare vine din sonda (skills/list gol, fara strat project); aceasta e garda pe disc, inainte si dupa.
+ # Ramane PERMIS (declarat in raport): AGENTS.md din radacina repo-ului (versionat, revizuit prin PR).
+ try {
+  foreach($name in @('AGENTS.md','AGENTS.override.md','agents','hooks','hooks.json','prompts','plugins','.agents')){
+   if(GetJakPolicyItem (Join-Path $jakHomePath $name)){throw 'extern'}
+  }
+  # skills din jak-home: admis DOAR folderul .system scris de Codex din binar (bundled = oprit in config;
+  # sonda dovedeste ca nu se incarca nimic). Orice alt skill = refuz.
+  $skills=GetJakPolicyItem (Join-Path $jakHomePath 'skills')
+  if($skills){
+   if((-not $skills.PSIsContainer) -or ($skills.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'extern'}
+   foreach($e in @(Get-ChildItem -LiteralPath $skills.FullName -Force -ErrorAction Stop)){
+    if($e.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'extern'}
+    if(-not(($e.PSIsContainer -and $e.Name -ceq '.system') -or ((-not $e.PSIsContainer) -and $e.Name -ceq '.codex-system-skills.marker'))){throw 'extern'}
+   }
+  }
+  if(GetJakPolicyItem (Join-Path (GetJakUserProfile) '.agents')){throw 'extern'}
+  foreach($name in @('.codex','.agents','AGENTS.override.md')){
+   if(GetJakPolicyItem (Join-Path $repo $name)){throw 'extern'}
+  }
+  # Parintii repo-ului: .agents (skills) refuzat. .codex din parinti (ex. home-ul contului) nu e citit ca proiect
+  # (radacina proiectului = repo-ul, are .git); sonda refuza oricum orice strat "project".
+  for($dir=Split-Path ([IO.Path]::GetFullPath($repo)) -Parent;$dir;$dir=Split-Path $dir -Parent){
+   if(GetJakPolicyItem (Join-Path $dir '.agents')){throw 'extern'}
+  }
+ } catch {throw 'jak_continut_extern_refuzat'}
+}
+
+function AssertJakHome([string]$jakHomePath,[string]$repo) {
  if(GetJakPolicyItem (Join-Path $jakHomePath '.env')){throw 'jak_env_refuzat'}
  AssertJakRules $jakHomePath
+ AssertJakNoExternalContent $jakHomePath $repo
 }
 
 function InvokeJak([string]$exe,[string[]]$argv,[string]$prompt,[string]$repo,[int]$timeout) {
@@ -277,9 +487,9 @@ function InvokeJak([string]$exe,[string[]]$argv,[string]$prompt,[string]$repo,[i
  if($argv[-1] -cne '-'){throw 'jak_stdin_obligatoriu'}
  $overrides=GetJakOverrides $repo
  $argv=@($argv | Select-Object -SkipLast 1)+@('--ephemeral','--ignore-rules')+$overrides+@('-')
- AssertJakHome $jakHomePath
+ AssertJakHome $jakHomePath $repo
  AssertJakMcp $exe $argv[0] $overrides $repo ([Math]::Min(60,$timeout)) $childEnv
- AssertJakHome $jakHomePath
+ AssertJakHome $jakHomePath $repo
  $remaining=[int][Math]::Floor($timeout-$clock.Elapsed.TotalSeconds)
  if($remaining -lt 1){throw 'jak_timeout'}
  try {return (Ruleaza $exe $argv $prompt $repo $remaining $childEnv $true $true)}

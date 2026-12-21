@@ -1,5 +1,21 @@
 # Paw v4.6.8 - jak pe Codex 0.179.0 + gpt-6.3-astra (NEINSTALAT) - raport
 
+## Runda 2 (dupa NO-GO Jakarinos r1) - ce s-a reparat
+
+| Punct r1 | Reparatie | Unde | Teste |
+|---|---|---|---|
+| P1 #1 sonda nu refuza orice abatere | `config/read` cu `includeLayers: true`. `validate()` = lista alba COMPLETA: valori exacte (tip strict, `False != 0`) pentru model, efort, `approval_policy`, `sandbox_mode`, login, stocarea credentialelor, actualizare, notify, `[windows]`, `[skills]`; functiile = exact cele 27 (in plus doar `false`); `projects` doar `untrusted`; ORICE alta cheie trebuie sa fie null / goala (furnizori de modele, profiluri, instructiuni, URL-uri, `linked_codex_home` etc. = refuz). `validate_layers()`: straturi permise doar `user` (EXACT `CODEX_HOME\config.toml`), `sessionFlags` (override-urile lansatorului), `system` GOL si `packagedDefaults` (incorporat in binar); `project` (si dezactivat), `profile`, `mdm`, `enterpriseManaged`, `legacyManagedConfig*`, necunoscut = refuz; provenienta fiecarei chei (`origins`) doar din straturile permise. `configRequirements/read`: cerinte administrate (registru, requirements.toml, MDM, cloud) trebuie sa lipseasca. Override-uri noi: `approval_policy`, `sandbox_mode`, `skills.*`. Refuzul spune motivul (nume de cheie, fara valori). | `jak_config_probe.py` (tot), `jak.ps1` `GetJakOverrides`, `AssertJakMcp` | `Probe` (fiecare cheie schimbata / lipsa, politica / sandbox, chei in plus, functii in plus, proiecte), `Layers`, `ProbeProtocol` (cap-coada pe un app-server fals JSON-RPC: cererile trimise exact, refuz pe politica, strat project, cerinte, skills, erori RPC, fara `CODEX_HOME`), `Parity.test_probe_expected_is_exactly_the_config` |
+| P1 #2 absenta skills / config extern nedemonstrata | (a) config: `skills.include_instructions = false`, `skills.bundled.enabled = false` (+ override). (b) la rulare: sonda cere `skills/list` (cu `forceReload`) = zero skills si zero erori, si refuza orice strat `project`. (c) pe disc, inainte SI dupa sonda (`AssertJakHome`): `AssertJakNoExternalContent` refuza `AGENTS.md` / `AGENTS.override.md` / `agents` / `hooks` / `hooks.json` / `prompts` / `plugins` / `.agents` in jak-home, orice skill in `jak-home\skills` (admis doar `.system`, scris de Codex din binar), `~\.agents`, `.codex` / `.agents` / `AGENTS.override.md` in repo, `.agents` in parintii repo-ului; `ProgramData\OpenAI\Codex\skills` / `AGENTS*.md` refuzate in `AssertJakRules`. (d) runbook 2b: probe NEGATIVE pe binarul 0.179.0 real (cheie in plus, skill pus in home, `.codex` de proiect) care trebuie refuzate inainte de instalare. | `jak.ps1` `GetJakConfig`, `AssertJakNoExternalContent`, `AssertJakHome`, `AssertJakRules`; runbook 2b | `ExternalContent` (19 locuri plantate, cazurile admise, garda chemata din `AssertJakHome`), `Policies.test_system_root_skills_and_agents_refused`, `Layers.test_disabled_project_layer_still_refused`, `Layers.test_skills_inventory` |
+| P1 #3 instalare / revenire pe jumatate | Nicio copiere fisier cu fisier in `bin` activ. `InstallJakBin`: salveaza config + amprenta completa a lui `bin` (`bin_inainte.json`, scris ultimul, atomic), pregateste `bin-staged-v468-<id>` complet (copia lui `bin` + delta jak + pointeri), runtime-ul intr-un folder `partial-...` sters la esec si redenumit doar dupa verificare, verifica copia fata de `bin` (tot ce nu e jak = acelasi hash, nimic in plus), apoi comuta prin 2 redenumiri de folder (cu anulare) si config.toml prin `File.Replace` (`WriteJakFileAtomic`). `RestoreJakState` (aceeasi pentru esecul instalarii si pentru `JakRollback`): reluabila si idempotenta din orice punct (bin lipsa intre redenumiri, bin nou, bin vechi), refuza fara sa atinga nimic daca `bin` a fost schimbat din afara, verifica bin + config, apoi sterge folderele noi. Orice stare intermediara e refuzata de jak (bin complet + config nepotrivit). | `jak.ps1` `InstallJakRuntime`, `InstallJakBin`, `RestoreJakState`, `WriteJakFileAtomic`, `RemoveJakTree`, `CopyJakBinTree`; `install.ps1` JakRuntime / JakRollback | `InstallRollback`: succes, esec injectat la FIECARE din cei 8 pasi + revenire completa, folder partial sters de instalare, revenire idempotenta, revenire intrerupta la fiecare din 4 pasi si reluata, cadere intre redenumiri, bin schimbat dupa instalare = refuz neatins, fisier blocat (pachet / bin) in timpul pregatirii; `AtomicWrite` |
+| P2 proba certificatului doar pe `binding.bin` | Pasul 4 compara legatura COMPLETA (`AssertCdxHashes $b $c.binding`: WFP, ACL auth / home, manifest, node, versiune, identitate, izolare, bin) si ruleaza `GetCdxAuthorization` din `cdx.ps1` instalat (exact verificarea lansatorului: PASS, 20 probe, politica, retea, patch parinte, cont ne-elevat); permisul de certificare prezent = STOP. | `RUNBOOK_RAZVAN.md` pasul 4 | `CdxCertificate` (cod real `cdx.ps1`: valid; fiecare camp al legaturii din afara `bin` schimbat = refuz; campuri de certificat; textul pasului 4) |
+
+Ramane declarat (nu se poate dovedi static): forma exacta a raspunsurilor app-server 0.179.0 (`origins`, `layers`,
+`skills/list`, `configRequirements/read`) e luata din sirurile binarului; daca difera, sonda REFUZA (nu trece), iar pasul 2b
+o arata cu motivul inainte de instalare. La fel, o valoare implicita nenula a lui 0.179.0 pe o cheie neprevazuta = refuz
+la 2b, runda noua (nu ocolire). Fereastra dintre sonda si pornirea `exec` (acelasi cont ar putea scrie un skill in jak-home)
+ramane risc rezidual: garda pe disc ruleaza si dupa sonda, iar `include_instructions = false` tine lista de skills in afara
+promptului.
+
 ## Baza: ce e instalat azi
 
 `C:\ProgramData\Gazpet\Paw\bin` = octet cu octet `docs/paw/run_paw_v464` (v4.6.6): toate cele 12 fisiere si
@@ -50,8 +66,9 @@ Nou fata de 0.162.0 (absent din binarul 0.162.0) si cum e acoperit:
 2. **`exec --trust`** ("Save trust ... including MCP commands outside the sandbox"). jak nu il trimite (argv fixat de
    `run_paw.ps1`), iar proiectul e marcat explicit `untrusted` (0.179.0: "Does not override an explicitly untrusted project").
 3. **`exec --cloud` / `--remote`** (rulare in cloud / pe un app-server existent). Nefolosite; argv fixat.
-4. **Descoperire noua de skills** (`codex-home-skills`, `.agents/skills`). Skills = instructiuni, nu cod; repo-ul nu are
-   `.agents`. Risc rezidual acceptat ca la AGENTS.md (continut din repo citit ca date).
+4. **Descoperire noua de skills** (`codex-home-skills`, `.agents/skills`, `user-agent-skills`, `system-skills`). Runda 2:
+   oprite in config (`skills.bundled.enabled`, `skills.include_instructions`), inventariate la rulare (`skills/list` = gol)
+   si refuzate pe disc (`AssertJakNoExternalContent`). Ramane permis doar `AGENTS.md` din radacina repo-ului (versionat).
 
 Suprafete prezente si in 0.162.0, acum OPRITE explicit (config + override + sonda + `features list`): hooks
 (`hooks`, `plugin_hooks`, `codex_hooks`), plugins / marketplace (`plugins`, `remote_plugin`, `recommended_plugins`,
@@ -81,7 +98,8 @@ hooks, plugins, marketplaces, model, efort ultra, actualizare, notify), `AssertJ
 dublura, prefixe), `GetJakRuntime` (lipsa pointer jak cu pointer cdx prezent, outside, versiune, kind, schema, folder,
 package.json, tamper, fisier in plus), amprenta arborelui fata de `hashlib`, `AssertJakDelta`, politici (registru prezent /
 absent, providerul de registru), delta jak disjuncta de legatura cdx (citita din `cdx_security.ps1`), manifestul si
-fisierele neschimbate fata de `run_paw_v464`.
+fisierele neschimbate fata de `run_paw_v464`. Runda 2 (tabelul de sus): `Layers`, `ProbeProtocol`, `ExternalContent`,
+`InstallRollback`, `AtomicWrite`, `CdxCertificate` + extinderi in `Probe`, `Parity`, `Policies`.
 
 **NERULATE de agent** (sesiunea nu poate porni `python` / `powershell` cu scripturi / `node`). Se ruleaza la pasul 2c sau de
 chat: `"C:\Program Files\Python313\python.exe" -B docs/paw/run_paw_v468/teste/test_jak_runtime.py`.
@@ -92,7 +110,7 @@ chat: `"C:\Program Files\Python313\python.exe" -B docs/paw/run_paw_v468/teste/te
 | Regula | Aplicare |
 |---|---|
 | L01 | n/a (fara RPC); instalarea ia bariera exclusiva `install.lock` inainte de orice verificare / scriere (`install.ps1` JakRuntime / JakRollback). |
-| L02 | Instalarea jak = o faza, cu revenire automata la esec dupa prima scriere (`RestoreJakFromAudit`). |
+| L02 | Instalarea jak = o faza: totul pregatit alaturi, comutare prin redenumiri atomice + `File.Replace`; revenirea automata si `JakRollback` = aceeasi functie reluabila (`RestoreJakState`), testata cu esec la fiecare pas. |
 | L03 | Copia npm: o singura citire a arborelui (`$source`), comparata cu amprenta revizuita SI cu copia (`InstallJakRuntime`); manifestul runtime-ului se verifica la fiecare rulare jak. |
 | L04 | n/a. |
 | L05 | Esec / timeout in preflight = refuz, fara retry sau cadere pe runtime-ul cdx (`GetJakRuntime`: `jak_install_lipsa`). |
@@ -106,9 +124,9 @@ chat: `"C:\Program Files\Python313\python.exe" -B docs/paw/run_paw_v468/teste/te
 | L13 | Regex ancorat cu `[regex]::Escape` si `[ \t]` (`AssertJakFeaturesList`); test pozitiv + negativ (prefixe). |
 | L14-L16 | n/a (fara migrari / porti BD / chei unice). |
 | L17 | n/a. |
-| L18 | Registru: acces refuzat = refuz, nu absenta (`GetJakPolicyItem`); sonda: tabel `features` lipsa = refuz. |
-| L19 | O singura lista de functii (`GetJakFeaturesOff`) folosita de config, override-uri si `features list`; dublura din sonda Python = test de paritate. Versiunea = `GetJakCodexVersion`. |
-| L20 | Teste pe calea legitima (pachet curat, rezerva `gpt-6-astra` in proba) si pe refuzuri; revenirea are proba proprie (pasul 4 + smoke). |
+| L18 | Registru / disc: acces refuzat = refuz, nu absenta (`GetJakPolicyItem`); sonda: cheie lipsa != valoarea asteptata, `straturi` / `origins` / `requirements` / `skills` lipsa sau in alta forma = refuz; tip strict (`False != 0`). |
+| L19 | O singura lista de functii (`GetJakFeaturesOff`) folosita de config, override-uri si `features list`; lista alba a sondei (`EXPECTED`) = config.toml jak, test de paritate pe `tomllib`. O singura functie de revenire pentru esec si `JakRollback`. Versiunea = `GetJakCodexVersion`. |
+| L20 | Teste pe calea legitima (config curat, `packagedDefaults`, `\\?\`, `.system`, `AGENTS.md` din repo, instalare reusita, revenire idempotenta) si pe refuzuri; probe negative pe binarul real la 2b; revenirea are proba proprie (pasul 4 + smoke). |
 | L21-L22 | n/a (fara raspunsuri AI scrise / cost nou; efortul fixat high). |
 | L23-L24 | n/a. |
-| L25 | Asteptari din surse independente (`tomllib`, `hashlib`, lista din `cdx_security.ps1`, `run_paw_v464`); PowerShell real, doar ACL-ul admin simulat. Probele OS / Codex live sunt in runbook (2b, 5), nerulate de agent. |
+| L25 | Asteptari din surse independente (`tomllib`, `hashlib`, octetii scrisi de test pentru bin / config, lista din `cdx_security.ps1`, `run_paw_v464`); PowerShell real (inclusiv `cdx.ps1` pentru certificat), doar ACL-ul admin simulat; sonda rulata ca proces, pe stdio, ca de `AssertJakMcp`. Probele OS / Codex live (inclusiv cele negative) sunt in runbook (2b, 5), nerulate de agent. |

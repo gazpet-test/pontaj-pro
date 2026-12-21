@@ -24,6 +24,15 @@ A = PowerShell 5.1 admin Gazpet-Ai; N = acelasi cont NE-elevat. Orice eroare = S
   hooks / plugins / apps / conectori, fara browser / computer use / control la distanta, fara importul configurarilor
   altor agenti, fara memorie intre rulari, fara actualizari / procese de fundal. Nou in 0.179.0: politici citite si
   din registru (`SOFTWARE\Policies\OpenAI`) - orice astfel de cheie = jak refuza (ca fisierele din ProgramData).
+- **Runda 2 (dupa review):** inainte de fiecare rulare jak, sonda citeste de la Codex TOATA configuratia efectiva si
+  de unde vine fiecare valoare; orice valoare in plus / alta (politica de aprobare, sandbox, furnizor de modele,
+  profil, instructiuni etc.) sau orice strat de configurare din afara profilului jak (proiect, administrat, MDM)
+  = jak refuza. Skills sunt oprite si inventariate (Codex trebuie sa raporteze zero skills), iar pe disc jak refuza
+  daca gaseste skills / instructiuni / config de proiect in locurile din care Codex le-ar incarca. Exceptie declarata:
+  `AGENTS.md` din radacina `gazpet-erp` (versionat, e contextul echipei pentru Jakarinos).
+- **Instalarea si revenirea nu mai lasa nimic pe jumatate:** `bin` nou se pregateste complet ALATURI si se
+  verifica, apoi se schimba dintr-o data (redenumirea folderului); la orice eroare totul revine singur. Revenirea
+  se poate relua oricand pana reuseste.
 
 **Daca intre timp s-a instalat v4.6.7 (PR #1467, Gemini/Copilot):** pasul 2 pica la `Difera de instalat: gemini_pw.py`
 (sau la manifest). Nu e periculos: se cere chat-ului rebazarea v4.6.8 peste v4.6.7 (copiile fisierelor Gemini /
@@ -108,18 +117,62 @@ $r = Ruleaza179 $Node @($Cli, '--version');                          $r.out + $r
 $r = Ruleaza179 $Node (@($Cli) + $ov + @('exec', '--help'));         $r.out + $r.err | Set-Content "$Out\exec_help.txt"
 $f = Ruleaza179 $Node (@($Cli) + $ov + @('features', 'list'));       $f.out + $f.err | Set-Content "$Out\features_list.txt"
 $m = Ruleaza179 $Node (@($Cli) + $ov + @('mcp', 'list', '--json'));  $m.out + $m.err | Set-Content "$Out\mcp_list.txt"
+AssertJakNoExternalContent $Home179 $Repo    # garda pe disc, ca la fiecare rulare jak (inainte)
 $c = Ruleaza179 $Python (@('-I', '-B', "$Source\jak_config_probe.py", $Node, $Cli, $Repo) + $ov); $c.out + $c.err | Set-Content "$Out\config_probe.txt"
+AssertJakNoExternalContent $Home179 $Repo    # si dupa (Codex nu a creat skills / hooks / plugins in home)
 "features exit=$($f.exit) | mcp exit=$($m.exit) out=$($m.out.Trim()) | sonda exit=$($c.exit) out=$($c.out.Trim())"
 if (Select-String -LiteralPath "$Out\exec_help.txt" -SimpleMatch '--ignore-rules' -Quiet) { 'exec --ignore-rules: DA' } else { throw 'exec --ignore-rules lipseste' }
 AssertJakFeaturesList $f.out          # arunca daca o functie oprita lipseste / e true
 if ($m.exit -ne 0 -or $m.out.Trim() -notmatch '^\[[ \t\r\n]*\]$') { throw 'mcp list nu e gol' }
-if ($c.exit -ne 0 -or $c.out.Trim() -cne 'JAK_CONFIG_OK') { throw 'sonda config/read a refuzat' }
+if ($c.exit -ne 0 -or $c.out.Trim() -cne 'JAK_CONFIG_OK') { throw "sonda a refuzat: $($c.out.Trim()) (motivul = cheia / stratul; trimite-l chat-ului)" }
 'Calibrare OK'
 ```
 
+Probe NEGATIVE pe binarul real (aceeasi consola; fiecare trebuie sa fie REFUZATA, altfel STOP si spune-i chat-ului).
+Arata ca sonda refuza abaterile in Codex 0.179.0 real, nu doar in testele cu configuratii sintetice:
+
+```powershell
+function Sonda179([string]$cwd, [string[]]$extra) {
+    $ovx = (GetJakOverrides $cwd) + $extra
+    (Ruleaza179 $Python (@('-I', '-B', "$Source\jak_config_probe.py", $Node, $Cli, $cwd) + $ovx)).out.Trim()
+}
+$neg = [ordered]@{}
+# (a) o valoare in plus in configuratia efectiva (nu e printre cele verificate inainte de runda 2)
+$neg.cheie = Sonda179 $Repo @('-c', 'model_reasoning_summary="detailed"')
+# (b) un skill pus in home-ul jak: Codex il raporteaza, sonda refuza (si garda pe disc)
+$sk = Join-Path $Home179 'skills\proba-paw'
+[void][IO.Directory]::CreateDirectory($sk)
+[IO.File]::WriteAllText((Join-Path $sk 'SKILL.md'), "---`nname: proba-paw`ndescription: proba`n---`nproba`n")
+$neg.skill = Sonda179 $Repo @()
+try { AssertJakNoExternalContent $Home179 $Repo; $neg.skill_disc = 'NEREFUZAT' } catch { $neg.skill_disc = $_.Exception.Message }
+Remove-Item -LiteralPath (Join-Path $Home179 'skills\proba-paw') -Recurse -Force
+# (c) config de proiect (.codex) intr-un repo de proba: stratul "project" = refuz
+$RepoProba = "C:\Users\Public\livrare\jak179-repo-$Id"
+[void][IO.Directory]::CreateDirectory((Join-Path $RepoProba '.git'))
+[void][IO.Directory]::CreateDirectory((Join-Path $RepoProba '.codex'))
+[IO.File]::WriteAllText((Join-Path $RepoProba '.codex\config.toml'), "model_verbosity = `"high`"`n")
+$neg.proiect = Sonda179 $RepoProba @()
+try { AssertJakNoExternalContent $Home179 $RepoProba; $neg.proiect_disc = 'NEREFUZAT' } catch { $neg.proiect_disc = $_.Exception.Message }
+$neg | ConvertTo-Json | Set-Content "$Out\probe_negative.txt"
+$neg
+foreach ($k in 'cheie', 'skill') { if ($neg[$k] -notmatch '^JAK_CONFIG_REFUZAT ') { throw "Proba negativa $k NU a fost refuzata: STOP" } }
+# proiect: refuz (stratul "project" e raportat) SAU OK (Codex nu incarca deloc config-ul unui proiect netrusted;
+# daca l-ar fi incarcat, model_verbosity ar fi fost refuzat ca cheie in plus). Orice alt text = STOP.
+if ($neg.proiect -notmatch '^JAK_CONFIG_(REFUZAT [a-z_]+|OK)$') { throw 'Proba negativa proiect: raspuns neasteptat, STOP' }
+foreach ($k in 'skill_disc', 'proiect_disc') { if ($neg[$k] -notmatch 'jak_continut_extern_refuzat') { throw "Garda pe disc nu a refuzat ($k): STOP" } }
+'Probe negative OK'
+```
+
+Asteptat: `cheie` = `JAK_CONFIG_REFUZAT cheie_in_plus`, `skill` = `JAK_CONFIG_REFUZAT skills`, `proiect` =
+`JAK_CONFIG_REFUZAT strat_nepermis` (sau `JAK_CONFIG_OK`, vezi comentariul), `skill_disc` si `proiect_disc` =
+`jak_continut_extern_refuzat`. Daca
+`Calibrare OK` NU apare din cauza sondei (de ex. `JAK_CONFIG_REFUZAT cheie_in_plus` pe profilul curat), NU continua:
+trimite motivul chat-ului (o valoare implicita a lui 0.179.0 pe care runda 2 n-a prevazut-o = runda noua, nu ocolire).
+
 Trimite chat-ului: `$JakTreeShaCalculat`, hash-ul binarului nativ de la 2a si folderul `$Out` (contine lista COMPLETA a
-functiilor din 0.179.0 cu starea lor - chat-ul se uita si la cele ramase `true`). Chat-ul confirma amprenta (de ex.
-fata de o a doua descarcare independenta) si abia apoi o pui in `$JakTreeSha`. `$Home179` se poate sterge (N).
+functiilor din 0.179.0 cu starea lor - chat-ul se uita si la cele ramase `true` - si `probe_negative.txt`). Chat-ul
+confirma amprenta (de ex. fata de o a doua descarcare independenta) si abia apoi o pui in `$JakTreeSha`. `$Home179` si
+`$RepoProba` se pot sterge (N).
 
 ### 2c. Testele pachetului (N; nu au nevoie de admin, retea sau Codex)
 
@@ -136,10 +189,13 @@ if ($cod -ne 0) { throw 'Testele v4.6.8 au picat' }
 Spune-i sesiunii de chat sa nu lanseze nimic pana termini. In consola admin NU se executa nimic din folderul de livrare:
 fiecare fisier al pachetului se citeste de acolo O SINGURA DATA, in memorie, hash-ul se verifica pe octetii cititi si doar
 acei octeti se scriu in `$StageDir` (scriibil doar de admin). Abia de acolo ruleaza `install.ps1 -Phase JakRuntime`, care:
-ia bariera de instalare, verifica din nou totul, face copiile de siguranta in `operator-v468-<data>`, copiaza Codex 0.179.0
-in `codex\0.179.0-<data>` (comparat cu amprenta de la pasul 2), scrie cei doi pointeri jak, inlocuieste cele 4 fisiere jak,
-rescrie profilul jak si verifica la final ca fisierele cdx sunt neschimbate. La o eroare dupa inceputul inlocuirii, readuce
-singur fisierele de dinainte.
+ia bariera de instalare, verifica din nou totul, salveaza in `operator-v468-<data>` starea de dinainte (config-ul jak si
+amprenta COMPLETA a lui `bin`), pregateste ALATURI un `bin` nou complet (`bin-staged-v468-<data>` = copia lui `bin` + cele
+4 fisiere jak + cei doi pointeri) si Codex 0.179.0 intr-un folder `codex\partial-...` care devine `codex\0.179.0-<data>`
+doar dupa verificarea completa (fata de amprenta de la pasul 2). Abia apoi schimba `bin` dintr-o data (doua redenumiri
+de folder: cel vechi ramane ca `bin-retired-v468-<data>`) si inlocuieste config-ul jak printr-o singura operatie.
+La orice eroare readuce singur totul (bin, config) si sterge folderele noi; mesajul spune `totul readus ... (verificat)`.
+Daca apare `REVENIRE AUTOMATA INCOMPLETA`: nu porni lansatoarele, ruleaza Revenirea (mai jos) - se poate relua.
 
 ```powershell
 if ($ManifestHash -notmatch '^[A-Fa-f0-9]{64}$' -or $JakTreeSha -notmatch '^[A-Fa-f0-9]{64}$') { throw 'Pune hash-urile' }
@@ -176,19 +232,29 @@ if ($cod -ne 0) { throw 'JakRuntime esuat - copiaza mesajul pentru chat (bin rea
 
 Noteaza din mesajul final calea `operator-v468-<data>` (pentru revenire) si calea runtime-ului.
 
-## 4. Legatura cdx neschimbata (N, consola noua, dupa pasul 1)
+## 4. Certificatul cdx ramane valid (N, consola noua, dupa pasul 1)
+
+Ruleaza EXACT verificarea pe care o face lansatorul inainte de fiecare rulare cdx (`GetCdxAuthorization` din `cdx.ps1`
+instalat): legatura COMPLETA recalculata acum (fisierele din `bin`, `git.exe`, filtrele WFP, ACL-urile `auth.json` si ale
+home-ului cdx, manifestul si `node.exe` din runtime-ul 0.162.0, versiunea, identitatea, izolarea) comparata camp cu camp cu
+cea din `cdx_sandbox_validat.json`, plus campurile certificatului (rezultat PASS, 20 de probe, politica de valabilitate,
+reteaua, patch-ul parinte) si contul ne-elevat.
 
 ```powershell
 . "$Bin\cdx_security.ps1"
 $PAW_ROOT = $PawRoot
-$b = GetCdxBinding
+. "$Bin\cdx.ps1"                     # doar definitii de functii (GitCdx, GetCdxAuthorization, RuleazaCdx)
+if (Test-Path -LiteralPath "$Bin\cdx_certification_permit.json") { throw 'Permis de certificare prezent (certificare in curs): STOP' }
+$b = GetCdxBinding                   # legatura completa, recalculata acum
+$CdxInstall = Get-Content -LiteralPath "$Bin\cdx_install.json" -Raw | ConvertFrom-Json
 $c = Get-Content -LiteralPath "$Bin\cdx_sandbox_validat.json" -Raw | ConvertFrom-Json
-foreach ($k in $c.binding.bin.PSObject.Properties) {
-    if ([string]$b.bin[$k.Name] -cne [string]$k.Value) { throw "Legatura cdx difera: $($k.Name)" }
-}
-if (@($b.bin.Keys).Count -ne @($c.binding.bin.PSObject.Properties).Count) { throw 'Legatura cdx: alt numar de fisiere' }
-'Legatura cdx identica cu certificatul (' + @($b.bin.Keys).Count + ' fisiere); cdx ramane pe ' + $b.codex_version
+AssertCdxHashes $b $c.binding        # TOATE campurile legaturii, nu doar `bin`
+[void](GetCdxAuthorization $b)       # validarea completa a certificatului, ca la fiecare rulare cdx
+'Certificat cdx VALID; legatura identica pe toate campurile (' + (@($b.Keys) -join ', ') + '); cdx pe ' + $b.codex_version
 ```
+
+Orice eroare (`cdx_hash_set_mismatch`, `cdx_sandbox_unverified`, `cdx_certificate_*`, `cdx_network_*`, `cdx_wrong_identity`)
+= certificatul cdx NU mai e valid: Revenire (mai jos) si mesajul la chat.
 
 ## 5. Proba dupa instalare (N)
 
@@ -216,8 +282,8 @@ Asteptat:
 - al treilea: rezerva `gpt-6-astra` merge (`PAW_GATA`);
 - `git status` in `gazpet-erp` fara schimbari aduse de proba.
 
-Orice `PAW_EROARE` cu `jak_features_active_sau_necunoscute`, `jak_config_efectiv_refuzat`, `jak_mcp_refuzat`,
-`jak_rules_neverificabile` sau `jak_runtime_*` = jak refuza sigur (nimic trimis la model): copiaza logul pentru chat;
+Orice `PAW_EROARE` cu `jak_features_active_sau_necunoscute`, `jak_config_efectiv_refuzat <motiv>`, `jak_mcp_refuzat`,
+`jak_rules_neverificabile`, `jak_continut_extern_refuzat` sau `jak_runtime_*` = jak refuza sigur (nimic trimis la model): copiaza logul pentru chat;
 daca e nevoie de jak imediat, revenire (mai jos).
 
 Dupa proba: sesiunea de chat actualizeaza `registru_automatizari`, randul `run_paw` din `public.automatizari`
@@ -225,9 +291,12 @@ Dupa proba: sesiunea de chat actualizeaza `registru_automatizari`, randul `run_p
 
 ## Revenire la jak pe 0.162.0 (A, consola noua, dupa pasul 1)
 
-Readuce `jak.ps1`, `jak_config_probe.py`, `install.ps1`, `SHA256.json` si `jak-home\config.toml` de dinainte (copiile `.v466`
-din `operator-v468-<data>`), muta pointerii jak in acelasi folder (`.anulat`) si verifica `bin` fata de manifestul vechi si
-legatura cdx fata de cea de la instalare. Copia `codex\0.179.0-<data>` ramane pe disc (nefolosita), ca si celelalte copii vechi.
+Pune inapoi `bin`-ul de dinainte INTREG (`bin-retired-v468-<data>`, verificat fata de amprenta salvata la instalare) prin
+redenumiri de folder (`bin`-ul v4.6.8 ramane ca `bin-anulat-v468-<data>`), readuce `jak-home\config.toml` dintr-o singura
+operatie, verifica `bin` fata de manifestul vechi si legatura cdx fata de cea de la instalare, apoi sterge folderele noi ale
+acestei instalari (`codex\0.179.0-<data>`, eventualele `bin-staged-v468-*` / `codex\partial-*`). Daca e intrerupta sau da
+eroare, se ruleaza din nou aceeasi comanda: continua de unde a ramas (si dupa o instalare esuata). Daca `bin` a fost schimbat
+de altceva dupa instalare (de ex. alta versiune Paw), refuza fara sa atinga nimic: mesajul la chat.
 
 ```powershell
 $JakAudit = Join-Path $PawRoot 'operator-v468-INLOCUIESTE'    # din mesajul pasului 3
@@ -239,5 +308,5 @@ $lines | ForEach-Object { Write-Host $_ }
 if ($cod -ne 0) { throw 'JakRollback esuat - copiaza mesajul pentru chat' }
 ```
 
-Apoi pasul 4 (cdx neschimbat) si un smoke jak cu v4.6.6: `& "$Bin\run_paw.cmd" jak $B1 <iesire> gpt-6-astra`
+Apoi pasul 4 (certificatul cdx valid) si un smoke jak cu v4.6.6: `& "$Bin\run_paw.cmd" jak $B1 <iesire> gpt-6-astra`
 (pe 0.162.0 modelul 6.3 nu exista). `$StageDir` se redenumeste (A) inainte de o noua incercare a pasului 3.

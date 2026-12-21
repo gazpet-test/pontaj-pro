@@ -119,25 +119,17 @@ function GetCdxBoundHashes {
  foreach($n in $cdxBound){$p=Join-Path $Destination $n;if(Test-Path -LiteralPath $p){AssertCdxSingleFile $p;$h[$n]=HashCdx $p}else{$h[$n]='ABSENT'}}
  return $h
 }
-function RestoreJakFromAudit([string]$audit) {
- # Readuce in bin fisierele jak de dinainte (copiile .v466) si config.toml-ul jak; scoate pointerii jak.
- $audit=AssertCdxPath $audit;AssertCdxAdminAcl $audit
- $cfg=Join-Path $audit 'jak-home-config.toml.v466'
- foreach($b in @($jakRestoreNames|ForEach-Object {Join-Path $audit ($_+'.v466')})+@($cfg)){AssertCdxAdminAcl $b;AssertCdxSingleFile $b}
- foreach($n in $jakRestoreNames){
-  $src=Join-Path $audit ($n+'.v466');$dest=Join-Path $Destination $n
-  Copy-Item -LiteralPath $src -Destination $dest -Force
-  AssertCdxAdminAcl $dest;AssertCdxSingleFile $dest
-  if((HashCdx $dest) -ine (HashCdx $src)){throw ('Revenire incompleta: '+$n)}
- }
- foreach($n in @('jak_install.json','jak_runtime_manifest.json')){
-  $p=Join-Path $Destination $n
-  if(Test-Path -LiteralPath $p){AssertCdxSingleFile $p;Move-Item -LiteralPath $p -Destination (Join-Path $audit ($n+'.anulat'))}
- }
- $jakConfig=Join-Path $PAW_ROOT 'state\jak-home\config.toml'
- Copy-Item -LiteralPath $cfg -Destination $jakConfig -Force
- AssertCdxAdminAcl $jakConfig;AssertCdxSingleFile $jakConfig
- if((HashCdx $jakConfig) -ine (HashCdx $cfg)){throw 'Revenire incompleta: config.toml jak'}
+function PrepareJakStage {
+ # Pachetul revizuit e stabilizat (ACL admin) INAINTE de verificare; nimic din el nu ruleaza inainte.
+ foreach($e in @(GetCdxTree $Stage)){SetCdxAdminAcl $e.FullName $readerSid};SetCdxAdminAcl $Stage $readerSid
+ VerifyStage $Stage
+ $m=Get-Content -LiteralPath (Join-Path $Stage 'SHA256.json') -Raw|ConvertFrom-Json
+ if(@($m.PSObject.Properties).Count -ne $files.Count){throw 'Manifest: alt numar de fisiere'}
+ return $m
+}
+function AssertJakLists {
+ if((@(GetJakDeltaFiles)+@('SHA256.json') -join '|') -cne ($jakRestoreNames -join '|')){throw 'Lista fisierelor jak difera intre jak.ps1 si install.ps1'}
+ foreach($n in $jakRestoreNames){if($cdxBound -ccontains $n){throw ('Delta jak atinge legatura cdx: '+$n)}}
 }
 if($Phase -eq 'JakRuntime') {
  if(-not $JakCodexPackage -or $JakPackageTreeSha256 -notmatch '^[A-Fa-f0-9]{64}$'){throw 'JakRuntime cere -JakCodexPackage si -JakPackageTreeSha256'}
@@ -148,14 +140,10 @@ if($Phase -eq 'JakRuntime') {
  $touched=$false;$done=$false
  try {
   AssertNoPawLaunchers
-  # Pachetul revizuit e stabilizat (ACL admin) INAINTE de verificare; nimic din el nu ruleaza inainte.
-  foreach($e in @(GetCdxTree $Stage)){SetCdxAdminAcl $e.FullName $readerSid};SetCdxAdminAcl $Stage $readerSid
-  VerifyStage $Stage
-  $manifest=Get-Content -LiteralPath (Join-Path $Stage 'SHA256.json') -Raw|ConvertFrom-Json
-  if(@($manifest.PSObject.Properties).Count -ne $files.Count){throw 'Manifest: alt numar de fisiere'}
+  $manifest=PrepareJakStage
+  # Codul de instalare / revenire = jak.ps1 din pachetul revizuit (Stage, admin, hash verificat).
   . (Join-Path $Stage 'jak.ps1')
-  if((@(GetJakDeltaFiles)+@('SHA256.json') -join '|') -cne ($jakRestoreNames -join '|')){throw 'Lista fisierelor jak difera intre jak.ps1 si install.ps1'}
-  foreach($n in $jakRestoreNames){if($cdxBound -ccontains $n){throw ('Delta jak atinge legatura cdx: '+$n)}}
+  AssertJakLists
   # Tot ce NU e jak trebuie sa fie exact ce e instalat (cdx, lansator, Gemini): altfel pachetul e pe alta baza.
   AssertJakDelta $manifest $Stage $Destination
   foreach($n in @('jak_install.json','jak_runtime_manifest.json')){if(Test-Path -LiteralPath (Join-Path $Destination $n)){throw ('Exista deja '+$n+' (instalare reluata? vezi JakRollback)')}}
@@ -164,32 +152,25 @@ if($Phase -eq 'JakRuntime') {
   AssertCdxAdminAcl $jakConfig;AssertCdxSingleFile $jakConfig
   if(Test-Path -LiteralPath $audit){throw 'Audit exista deja'}
   [void][IO.Directory]::CreateDirectory($audit);SetCdxAdminAcl $audit $readerSid
-  foreach($n in $jakRestoreNames){
-   $src=Join-Path $Destination $n;AssertCdxAdminAcl $src;AssertCdxSingleFile $src
-   Copy-Item -LiteralPath $src -Destination (Join-Path $audit ($n+'.v466'))
-  }
-  Copy-Item -LiteralPath $jakConfig -Destination (Join-Path $audit 'jak-home-config.toml.v466')
-  WriteCdxJson (Join-Path $audit 'cdx_inainte.json') $cdxBefore
-  foreach($e in @(GetCdxTree $audit)){SetCdxAdminAcl $e.FullName $readerSid}
+  WriteCdxJson (Join-Path $audit 'cdx_inainte.json') $cdxBefore;SetCdxAdminAcl (Join-Path $audit 'cdx_inainte.json') $readerSid
   $touched=$true
-  $runtime=InstallJakRuntime $PAW_ROOT $JakCodexPackage $NodeExe $readerSid $id $JakPackageTreeSha256 $Destination
-  foreach($n in $jakRestoreNames){
-   $dest=Join-Path $Destination $n
-   Copy-Item -LiteralPath (Join-Path $Stage $n) -Destination $dest -Force
-   AssertCdxAdminAcl $dest;AssertCdxSingleFile $dest
-  }
+  # r2: bin nou pregatit ALATURI + runtime in folder partial, verificate complet, apoi comutare prin redenumiri
+  # si config.toml prin File.Replace (InstallJakBin, jak.ps1). Nicio copiere fisier cu fisier in bin-ul activ.
+  InstallJakBin $PAW_ROOT $Destination $Stage $audit $id $JakCodexPackage $NodeExe $JakPackageTreeSha256 $readerSid
   VerifyStage $Destination
-  # Profilul jak (config.toml protejat) rescris DOAR din jak.ps1 instalat in bin (zona admin).
-  . (Join-Path $Destination 'jak.ps1')
-  InitializeJakProfile $PAW_ROOT $readerSid
-  [void](GetJakRuntime)
+  $runtime=(GetJakRuntime $Destination).exe
   $cdxAfter=GetCdxBoundHashes
   if(($cdxBefore|ConvertTo-Json -Compress) -cne ($cdxAfter|ConvertTo-Json -Compress)){throw 'Legatura cdx schimbata'}
   $done=$true
-  Write-Output ('jak pe Codex '+(GetJakCodexVersion)+'. Runtime: '+$runtime+'; copii de siguranta: '+$audit+'. cdx neatins.')
+  Write-Output ('jak pe Codex '+(GetJakCodexVersion)+'. Runtime: '+(Split-Path $runtime -Parent)+'; audit (pentru revenire): '+$audit+'. cdx neatins.')
  } finally {
-  try {if($touched -and -not $done){RestoreJakFromAudit $audit;Write-Output ('Esec dupa inceputul inlocuirii: revenit automat din '+$audit)}}
-  finally {$barrier.Dispose()}
+  try {
+   if($touched -and -not $done){
+    # Aceeasi functie ca JakRollback (reluabila): bin vechi, config vechi, folderele noi sterse.
+    try {RestoreJakState $PAW_ROOT $Destination $audit $id $readerSid;Write-Output ('Esec: totul readus la starea de dinainte (verificat). Audit: '+$audit)}
+    catch {Write-Output ('REVENIRE AUTOMATA INCOMPLETA ('+$_.Exception.Message+'). Orice stare intermediara e refuzata de jak (bin complet + config nepotrivit). NU porni lansatoarele; ruleaza JakRollback -JakAudit '+$audit+' (reluabil) si trimite mesajul chat-ului.')}
+   }
+  } finally {$barrier.Dispose()}
  }
  exit
 }
@@ -197,19 +178,27 @@ if($Phase -eq 'JakRollback') {
  if(-not $JakAudit){throw 'JakRollback cere -JakAudit <C:\ProgramData\Gazpet\Paw\operator-v468-...>'}
  $audit=AssertCdxPath $JakAudit
  if((Split-Path $audit -Parent) -ine $PAW_ROOT -or (Split-Path $audit -Leaf) -cnotmatch '^operator-v468-\d{8}-\d{6}-\d{4}$'){throw 'JakAudit invalid'}
+ $id=(Split-Path $audit -Leaf).Substring('operator-v468-'.Length)
  AssertNoPawLaunchers
  $barrier=OpenCdxInstallBarrier $true
  try {
   AssertNoPawLaunchers
+  # Codul de revenire = jak.ps1 din pachetul revizuit (Stage), nu din bin (bin poate fi in oricare stare).
+  [void](PrepareJakStage)
+  . (Join-Path $Stage 'jak.ps1')
+  AssertJakLists
+  AssertCdxAdminAcl $audit
   $cdxBeforeFile=Join-Path $audit 'cdx_inainte.json';AssertCdxAdminAcl $cdxBeforeFile;AssertCdxSingleFile $cdxBeforeFile
   $cdxBefore=Get-Content -LiteralPath $cdxBeforeFile -Raw|ConvertFrom-Json
-  RestoreJakFromAudit $audit
+  if(-not(Test-Path -LiteralPath (Join-Path $audit 'bin_inainte.json'))){throw 'Audit fara bin_inainte.json: instalarea nu a schimbat nimic, nu e nimic de revenit'}
+  # Reluabila: din orice punct (instalare reusita, esuata sau revenire intrerupta) duce la starea de dinainte.
+  RestoreJakState $PAW_ROOT $Destination $audit $id $readerSid
   # bin = exact manifestul de dinainte (v4.6.6), iar legatura cdx = cea de la instalare.
   $old=Get-Content -LiteralPath (Join-Path $Destination 'SHA256.json') -Raw|ConvertFrom-Json
   foreach($p in $old.PSObject.Properties){$f=Join-Path $Destination $p.Name;AssertCdxSingleFile $f;if((HashCdx $f) -ine [string]$p.Value){throw ('Dupa revenire difera: '+$p.Name)}}
   $now=GetCdxBoundHashes
   foreach($p in $cdxBefore.PSObject.Properties){if([string]$now[$p.Name] -cne [string]$p.Value){throw ('Legatura cdx difera: '+$p.Name)}}
-  Write-Output ('Revenit: jak pe runtime-ul din cdx_install.json (0.162.0). Copii: '+$audit)
+  Write-Output ('Revenit: jak pe runtime-ul din cdx_install.json (0.162.0); bin-ul v4.6.8 (daca a fost activ) pastrat in bin-anulat-v468-'+$id+'. Audit: '+$audit)
  } finally {$barrier.Dispose()}
  exit
 }
