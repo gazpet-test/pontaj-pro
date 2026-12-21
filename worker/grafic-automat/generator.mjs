@@ -117,7 +117,7 @@ export function mesajBucata(intrari, parametriEfectivi, bucata, cadru, probleme 
   }, `Predă bucata ${bucata.id} prin unealta preda_bucata (sau întrebările prin preda_grafic).`)
 }
 
-// Un apel la API, clasificat: { fel: 'ok', corp } | { fel: 'ocupat' } (429/529, nefacturat) | { fel: 'refuz', status } (alt 4xx: cererea e greșită,
+// Un apel la API, clasificat: { fel: 'ok', corp } | { fel: 'ocupat', status, detaliu } (429/529, nefacturat) | { fel: 'refuz', status, detaliu } (alt 4xx: cererea e greșită,
 // nefacturată) | { fel: 'necunoscut', status? } (rețea / timeout / 5xx / corp ilizibil: poate s-a facturat)
 export async function apelApi({ fetch: f, apiKey, corpText, timeoutMs = LIMITE_GENERATOR.timeoutMs, flux = false }) {
   let r
@@ -125,8 +125,8 @@ export async function apelApi({ fetch: f, apiKey, corpText, timeoutMs = LIMITE_G
     r = await f(URL_API, { method: 'POST', headers: { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
       body: corpText, signal: AbortSignal.timeout(timeoutMs) })
   } catch { return { fel: 'necunoscut' } }
-  if (r.status === 429 || r.status === 529) return { fel: 'ocupat', status: r.status }
-  if (r.status >= 400 && r.status < 500) return { fel: 'refuz', status: r.status }
+  if (r.status === 429 || r.status === 529) return { fel: 'ocupat', status: r.status, detaliu: await detaliuEroareApi(r, { secret: apiKey }) }
+  if (r.status >= 400 && r.status < 500) return { fel: 'refuz', status: r.status, detaliu: await detaliuEroareApi(r, { secret: apiKey }) }
   if (r.status !== 200) return { fel: 'necunoscut', status: r.status }
   let text
   try { text = await r.text() } catch { return { fel: 'necunoscut', status: 200 } }
@@ -140,6 +140,55 @@ export async function apelApi({ fetch: f, apiKey, corpText, timeoutMs = LIMITE_G
   // contractul minim al unui mesaj: obiect, nu „error”, content listă, stop_reason text
   if (!corp || typeof corp !== 'object' || corp.type === 'error' || !Array.isArray(corp.content) || typeof corp.stop_reason !== 'string') return { fel: 'necunoscut', status: 200 }
   return { fel: 'ok', corp }
+}
+
+// Motivul unui refuz al API-ului (21.12.2026, cererea 10: HTTP 400 fără nicio explicație în notă). Corpul de eroare al API-ului e
+// {type:'error', error:{type, message}}; se păstrează doar tipul + mesajul (+ request-id din antet, pentru suport), curățate de caractere de control
+// și tăiate la 300 de caractere. E text extern: intră doar în nota cererii, ca dată; nu decide nimic. Orice abatere → '' (refuzul rămâne refuz).
+// Review r1: (P2) cheia API (și orice „sk-ant-…”) se înlocuiește cu [cheie] în tot textul, ÎNAINTE de tăiere; (P2) corpul se citește cel mult
+// 20 000 de octeți și cel mult 10 s, apoi fluxul se anulează — un corp uriaș sau fără sfârșit nu ține decontarea și reîncercarea în loc.
+export const LIMITE_EROARE_API = { octeti: 20000, ms: 10000, mesaj: 300 }
+async function citesteLimitat(r, { octeti, ms }) {
+  let ceas
+  const termen = new Promise(res => { ceas = setTimeout(() => res(TERMEN), ms) })
+  try {
+    if (r.body && typeof r.body.getReader === 'function') {
+      const cititor = r.body.getReader(), parti = []
+      let n = 0
+      try {
+        while (n < octeti) {
+          const x = await Promise.race([cititor.read(), termen])
+          if (x === TERMEN || !x || x.done) break
+          if (!(x.value instanceof Uint8Array)) break                           // bucată de alt tip = abatere: se oprește citirea
+          // review r2 P2: doar o VEDERE peste octeții de care mai e nevoie (fără copie), deci o bucată uriașă nu se dublează în memorie
+          const b = Buffer.from(x.value.buffer, x.value.byteOffset, Math.min(x.value.byteLength, octeti - n))
+          parti.push(b); n += b.length
+        }
+      } finally { cititor.cancel().catch(() => {}) }
+      return new TextDecoder().decode(Buffer.concat(parti).subarray(0, octeti))
+    }
+    const t = await Promise.race([r.text(), termen])                           // răspunsuri fără flux (teste)
+    return t === TERMEN ? '' : String(t).slice(0, octeti)
+  } finally { clearTimeout(ceas) }
+}
+const TERMEN = Symbol('termen')
+export async function detaliuEroareApi(r, { secret = '', octeti = LIMITE_EROARE_API.octeti, ms = LIMITE_EROARE_API.ms } = {}) {
+  const ascunde = v => {
+    let t = String(v ?? '')
+    if (secret) t = t.split(secret).join('[cheie]')
+    return t.replace(/sk-ant-[A-Za-z0-9_-]*/g, '[cheie]')
+  }
+  const curat = (v, n) => ascunde(v).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n)
+  let tip = '', mesaj = '', id = ''
+  try { id = curat(r.headers?.get?.('request-id'), 80) } catch { id = '' }
+  try {
+    const text = await citesteLimitat(r, { octeti, ms })
+    let e, json = true
+    try { e = JSON.parse(text) } catch { json = false }
+    if (e && typeof e === 'object' && e.error && typeof e.error === 'object') { tip = curat(e.error.type, 60); mesaj = curat(e.error.message, LIMITE_EROARE_API.mesaj) }
+    else if (!json) mesaj = curat(text, LIMITE_EROARE_API.mesaj)            // JSON fără câmpul error = nimic de spus
+  } catch { /* corp ilizibil: rămâne doar codul HTTP */ }
+  return [tip, mesaj].filter(Boolean).join(': ') + (id ? ` [request-id ${id}]` : '')
 }
 
 // Fluxul SSE al API-ului (11.12.2026, cererea 6): fără flux, fetch-ul din Node închide conexiunea dacă antetul răspunsului nu vine în 5 minute
@@ -286,7 +335,7 @@ async function apelPlatit(ctx, corp, maxTokens) {
     if (r.fel === 'ocupat' || r.fel === 'refuz') {
       await plata.deconteaza(cheie, 'decontat', 0, 0, 0)
       if (r.fel === 'ocupat' && stare.ocupat < limite.reincercariOcupat) { stare.ocupat++; await asteapta(30000 * stare.ocupat); continue }
-      throw new EroareGenerator(r.fel === 'ocupat' ? 'api_ocupat' : 'api_refuz', `API-ul a refuzat cererea (HTTP ${r.status})`)
+      throw new EroareGenerator(r.fel === 'ocupat' ? 'api_ocupat' : 'api_refuz', `API-ul a refuzat cererea (HTTP ${r.status})${r.detaliu ? ` — ${r.detaliu}` : ''}`)
     }
     if (r.fel === 'necunoscut') {
       await plata.deconteaza(cheie, 'necunoscut')
