@@ -50,31 +50,158 @@ export const SCHEMA_PREDARE = {
 const eObiect = x => x !== null && typeof x === 'object' && !Array.isArray(x)
 const textBun = (x, max) => typeof x === 'string' && x.trim().length > 0 && x.length <= max
 
+// ── Generarea pe bucăți (docs/ofertare/GRAFIC_AUTOMAT_PE_BUCATI.md, 12.12.2026) ──
+// Identitatea bucăților o dă programul (P01…P99); jaloanele lor (Pkk.START / Pkk.FINAL) le pune tot programul. Cadrul leagă DOAR jaloane și
+// activitățile lui (C.*); o bucată predă doar activitățile ei, cu coduri locale, pe care programul le prefixează la asamblare.
+export const LIMITE_BUCATI = Object.freeze({ activitatiCadru: 80, legaturiCadru: 500, activitatiBucata: 80, legaturiBucata: 1500, codCadru: 40, codLocal: 36 })
+export const RE_ID_BUCATA = /^P\d{2}$/
+const RE_COD_REZERVAT = /^(P\d{2}\.|C\.)/
+const REZERVATE = new Set(['START', 'FINAL'])
+
+export const SCHEMA_CADRU = {
+  type: 'object', additionalProperties: false, required: ['termen', 'activitati', 'legaturi'],
+  properties: { termen: SCHEMA_PREDARE.properties.termen,
+    activitati: { ...SCHEMA_PREDARE.properties.activitati, maxItems: LIMITE_BUCATI.activitatiCadru },
+    legaturi: { ...SCHEMA_PREDARE.properties.legaturi, maxItems: LIMITE_BUCATI.legaturiCadru }, note: SCHEMA_PREDARE.properties.note },
+}
 export const SCHEMA_BUCATA = {
-  type: 'object', additionalProperties: false, required: ['obiect', 'activitati'],
-  properties: { obiect: s(60), activitati: { ...SCHEMA_PREDARE.properties.activitati, maxItems: 80 },
-    legaturi: { ...SCHEMA_PREDARE.properties.legaturi, maxItems: 1500 } },
+  type: 'object', additionalProperties: false, required: ['activitati'],
+  properties: { activitati: { ...SCHEMA_PREDARE.properties.activitati, maxItems: LIMITE_BUCATI.activitatiBucata },
+    legaturi: { ...SCHEMA_PREDARE.properties.legaturi, maxItems: LIMITE_BUCATI.legaturiBucata } },
+}
+// preda_grafic în conversațiile pe bucăți primește DOAR întrebări (cadrul și bucata au uneltele lor)
+export const SCHEMA_INTREBARI = { ...SCHEMA_PREDARE, required: ['tip', 'intrebari'],
+  properties: { tip: { type: 'string', enum: ['intrebari'] }, intrebari: SCHEMA_PREDARE.properties.intrebari } }
+
+// jaloanele unei bucăți, puse de program (durată 0, fără articole)
+export function jaloaneBucata(id, eticheta = '') {
+  const e = eticheta ? ` ${eticheta}`.slice(0, 250) : ''
+  return [{ cod: `${id}.START`, denumire: `Început${e}`, jalon: true, categorie: 'jalon', executant: 'Gazpet', durata_zile_lucratoare: 0 },
+    { cod: `${id}.FINAL`, denumire: `Sfârșit${e}`, jalon: true, categorie: 'jalon', executant: 'Gazpet', durata_zile_lucratoare: 0 }]
 }
 
-export function valideazaBucata(x) {
-  if (!eObiect(x)) return { ok: false, erori: ['bucata: obiect obligatoriu'] }
+// Cicluri (DFS iterativ) într-un graf dat ca listă de muchii [de, la]; → un ciclu găsit (listă de noduri) sau null
+export function gasesteCiclu(noduri, muchii) {
+  const urm = new Map([...noduri].map(n => [n, []]))
+  for (const [a, b] of muchii) if (urm.has(a) && urm.has(b)) urm.get(a).push(b)
+  const stare = new Map()   // 1 = pe stivă, 2 = terminat
+  for (const start of urm.keys()) {
+    if (stare.get(start)) continue
+    const stiva = [[start, 0]], drum = [start]
+    stare.set(start, 1)
+    while (stiva.length) {
+      const varf = stiva.at(-1), [n, i] = varf
+      const vecini = urm.get(n)
+      if (i >= vecini.length) { stare.set(n, 2); stiva.pop(); drum.pop(); continue }
+      varf[1]++
+      const v = vecini[i]
+      if (stare.get(v) === 1) return [...drum.slice(drum.indexOf(v)), v]
+      if (!stare.get(v)) { stare.set(v, 1); stiva.push([v, 0]); drum.push(v) }
+    }
+  }
+  return null
+}
+// nodurile care NU au drum spre `tinta` (pe muchiile date)
+export function faraDrumSpre(noduri, muchii, tinta) {
+  const inapoi = new Map([...noduri].map(n => [n, []]))
+  for (const [a, b] of muchii) if (inapoi.has(a) && inapoi.has(b)) inapoi.get(b).push(a)
+  const vazut = new Set([tinta]), coada = [tinta]
+  while (coada.length) for (const p of inapoi.get(coada.shift()) || []) if (!vazut.has(p)) { vazut.add(p); coada.push(p) }
+  return [...noduri].filter(n => !vazut.has(n))
+}
+
+// Regulile motorului care se pot verifica pe o singură predare (aceleași ca src/graficMotor/verificari.js; motorul rămâne autoritatea):
+// greșeala se corectează în aceeași conversație, nu printr-o regenerare întreagă. `executie` = dacă execuția (cu articol) e permisă aici.
+function reguliActivitati(activitati, e, { executie }) {
+  activitati.forEach((a, i) => {
+    if (!eObiect(a) || a.rezumat === true) return
+    const u = `activitati[${i}]`
+    if (!CATEGORII.includes(a.categorie)) e(`${u}.categorie: obligatorie (${CATEGORII.join(' / ')})`)
+    if (!textBun(a.executant, 120)) e(`${u}.executant: obligatoriu („Gazpet”, subcontractantul din parametri, „laborator” / „beneficiar”)`)
+    else if ((a.categorie === 'jalon') !== (a.jalon === true)) e(`${u}: categoria „jalon” doar la jaloane (jalon: true), și invers`)
+    if (a.jalon === true && a.durata_zile_lucratoare !== 0) e(`${u}: jalonul are durata 0`)
+    if (a.jalon !== true && a.durata_zile_lucratoare === 0) e(`${u}: durata 0 doar la jaloane`)
+    const art = Array.isArray(a.articole_deviz) ? a.articole_deviz : []
+    if (art.length > 1) e(`${u}: o activitate acoperă cel mult un articol (are ${art.length}); împarte-o`)
+    if (a.categorie === 'executie' && !executie) e(`${u}: execuția (cu articole de deviz) se detaliază în bucăți, nu în cadru`)
+    else if (a.categorie === 'executie' && !art.length) e(`${u}: activitatea de execuție are articolul ei de deviz`)
+  })
+}
+
+// Cadrul: termen + activitățile generale C.* (cu C.START și C.FINAL) + legăturile care așază bucățile (doar jaloane Pkk.START / Pkk.FINAL și C.*).
+export function valideazaCadru(x, idBucati) {
+  if (!eObiect(x)) return { ok: false, erori: ['cadrul: obiect obligatoriu'] }
   const erori = []
-  for (const k of Object.keys(x)) if (!['obiect', 'activitati', 'legaturi'].includes(k)) erori.push(`bucata: cheie necunoscută „${k}”`)
-  if (!textBun(x.obiect, 60)) erori.push('obiect: text nevid ≤ 60')
-  if (!Array.isArray(x.activitati)) erori.push('activitati: listă obligatorie')
-  else if (x.activitati.length > 80) erori.push('cel mult 80 de activitati pe bucata; imparte obiectul in subobiecte')
-  if (x.legaturi !== undefined && (!Array.isArray(x.legaturi) || x.legaturi.length > 1500)) erori.push('legaturi: listă de cel mult 1500 elemente')
-  const v = valideazaIesire({ tip: 'grafic', activitati: x.activitati, legaturi: x.legaturi }, { bucata: true })
-  if (!v.ok) erori.push(...v.erori)
+  const e = m => { if (erori.length < 50) erori.push(m) }
+  for (const k of Object.keys(x)) if (!['termen', 'activitati', 'legaturi', 'note'].includes(k)) e(`cadrul: cheie necunoscută „${k}”`)
+  if (x.termen === undefined) e('termen: obligatoriu în cadru')
+  if (!Array.isArray(x.activitati) || x.activitati.length < 2 || x.activitati.length > LIMITE_BUCATI.activitatiCadru)
+    return { ok: false, erori: [...erori, `activitati: listă de 2–${LIMITE_BUCATI.activitatiCadru} elemente (cel puțin C.START și C.FINAL)`] }
+  if (!Array.isArray(x.legaturi) || x.legaturi.length > LIMITE_BUCATI.legaturiCadru) return { ok: false, erori: [...erori, `legaturi: listă de cel mult ${LIMITE_BUCATI.legaturiCadru} elemente`] }
+  x.activitati.forEach((a, i) => {
+    if (!eObiect(a)) return
+    const u = `activitati[${i}]`
+    if (typeof a.cod === 'string' && (!a.cod.startsWith('C.') || a.cod.length > LIMITE_BUCATI.codCadru)) e(`${u}.cod: în cadru codurile încep cu „C.” și au cel mult ${LIMITE_BUCATI.codCadru} de caractere`)
+    if (a.articole_deviz !== undefined) e(`${u}: activitățile cadrului nu au articole de deviz (articolele sunt ale bucăților)`)
+    if (a.parinte !== undefined && a.parinte !== null && !(typeof a.parinte === 'string' && a.parinte.startsWith('C.'))) e(`${u}.parinte: doar spre un cod „C.*” al cadrului`)
+  })
+  reguliActivitati(x.activitati, e, { executie: false })
+  for (const cap of ['C.START', 'C.FINAL']) {
+    const g = x.activitati.filter(a => eObiect(a) && a.cod === cap)
+    if (g.length !== 1) e(`cadrul are nevoie de exact o activitate ${cap}`)
+    else if (g[0].jalon !== true || g[0].durata_zile_lucratoare !== 0) e(`${cap}: jalon (jalon: true), durată 0`)
+  }
+  const jal = idBucati.flatMap(id => jaloaneBucata(id))
+  const v = valideazaIesire({ tip: 'grafic', activitati: [...x.activitati, ...jal], legaturi: x.legaturi,
+    ...(x.termen === undefined ? {} : { termen: x.termen }), ...(x.note === undefined ? {} : { note: x.note }) })
+  if (!v.ok) for (const m of v.erori) e(m)
+  if (erori.length) return { ok: false, erori }
+  // rețeaua cadrului: jaloanele bucăților legate, fără cicluri, fiecare nod cu drum spre C.FINAL (o bucată = muchia Pkk.START → Pkk.FINAL)
+  const leg = x.legaturi.map(l => [l.de, l.la])
+  for (const id of idBucati) {
+    if (!leg.some(([, la]) => la === `${id}.START`)) e(`${id}.START: are nevoie de cel puțin un predecesor (ce trebuie gata înainte de bucată)`)
+    if (!leg.some(([de]) => de === `${id}.FINAL`)) e(`${id}.FINAL: are nevoie de cel puțin un succesor (drumul spre C.FINAL)`)
+  }
+  const noduri = new Set([...x.activitati.filter(a => a.rezumat !== true).map(a => a.cod), ...jal.map(j => j.cod)])
+  const muchii = [...leg, ...idBucati.map(id => [`${id}.START`, `${id}.FINAL`])]
+  const ciclu = gasesteCiclu(noduri, muchii)
+  if (ciclu) e(`legăturile cadrului se închid în cerc: ${ciclu.join(' → ')}`)
+  const izolate = faraDrumSpre(noduri, muchii, 'C.FINAL')
+  if (izolate.length) e(`fără drum spre C.FINAL: ${izolate.slice(0, 20).join(', ')}${izolate.length > 20 ? ` (+${izolate.length - 20})` : ''}`)
   return erori.length ? { ok: false, erori } : { ok: true, iesire: x }
 }
 
-export function combinaBucati(bucati, final) {
-  if (!eObiect(final)) return { ok: false, erori: ['ieșirea nu e un obiect'] }
-  if (final.activitati !== undefined && !Array.isArray(final.activitati)) return { ok: false, erori: ['activitati: listă obligatorie'] }
-  if (final.legaturi !== undefined && !Array.isArray(final.legaturi)) return { ok: false, erori: ['legaturi: listă obligatorie'] }
-  return valideazaIesire({ ...final, activitati: [...bucati.flatMap(b => b.activitati), ...(final.activitati || [])],
-    legaturi: [...bucati.flatMap(b => b.legaturi || []), ...(final.legaturi || [])] })
+// O bucată: activitățile ei (coduri locale) + legăturile interne. `articole` = codurile de articol ale bucății (identitatea din intrări).
+export function valideazaBucata(x, articole) {
+  if (!eObiect(x)) return { ok: false, erori: ['bucata: obiect obligatoriu'] }
+  const erori = []
+  const e = m => { if (erori.length < 50) erori.push(m) }
+  for (const k of Object.keys(x)) if (!['activitati', 'legaturi'].includes(k)) e(`bucata: cheie necunoscută „${k}”`)
+  if (!Array.isArray(x.activitati) || x.activitati.length < 1 || x.activitati.length > LIMITE_BUCATI.activitatiBucata)
+    return { ok: false, erori: [...erori, `activitati: listă de 1–${LIMITE_BUCATI.activitatiBucata} elemente; cel mult ${LIMITE_BUCATI.activitatiBucata} de activitati pe bucata`] }
+  if (x.legaturi !== undefined && (!Array.isArray(x.legaturi) || x.legaturi.length > LIMITE_BUCATI.legaturiBucata)) return { ok: false, erori: [...erori, `legaturi: listă de cel mult ${LIMITE_BUCATI.legaturiBucata} elemente`] }
+  const ale = new Set(articole), coduri = new Set(x.activitati.filter(eObiect).map(a => a.cod)), acoperite = new Set()
+  x.activitati.forEach((a, i) => {
+    if (!eObiect(a)) return
+    const u = `activitati[${i}]`
+    if (typeof a.cod === 'string' && (a.cod.length > LIMITE_BUCATI.codLocal || RE_COD_REZERVAT.test(a.cod) || REZERVATE.has(a.cod.toUpperCase())))
+      e(`${u}.cod: cod local de cel mult ${LIMITE_BUCATI.codLocal} de caractere, care nu începe cu „C.” / „Pkk.” și nu e START / FINAL`)
+    if (a.parinte !== undefined && a.parinte !== null && !coduri.has(a.parinte)) e(`${u}.parinte: doar spre o activitate a aceleiași bucăți`)
+    for (const c of Array.isArray(a.articole_deviz) ? a.articole_deviz : []) {
+      if (ale.has(c)) acoperite.add(c)
+      else if (typeof c === 'string') e(`${u}.articole_deviz: „${c.slice(0, 60)}” nu e un articol al acestei bucăți`)
+    }
+  })
+  reguliActivitati(x.activitati, e, { executie: true })
+  const v = valideazaIesire({ tip: 'grafic', activitati: x.activitati, ...(x.legaturi === undefined ? {} : { legaturi: x.legaturi }) })
+  if (!v.ok) for (const m of v.erori) e(m)
+  const lipsa = [...ale].filter(c => !acoperite.has(c))
+  if (lipsa.length) e(`articole neacoperite (fiecare articol al bucății apare în articole_deviz la cel puțin o activitate): ${lipsa.slice(0, 30).join(', ')}${lipsa.length > 30 ? ` (+${lipsa.length - 30})` : ''}`)
+  if (!x.activitati.some(a => eObiect(a) && a.rezumat !== true)) e('bucata are nevoie de cel puțin o activitate care nu e rezumat')
+  if (erori.length) return { ok: false, erori }
+  const ciclu = gasesteCiclu(coduri, (x.legaturi || []).map(l => [l.de, l.la]))
+  if (ciclu) return { ok: false, erori: [`legăturile bucății se închid în cerc: ${ciclu.join(' → ')}`] }
+  return { ok: true, iesire: x }
 }
 
 // → { ok: true, iesire } sau { ok: false, erori: [...] } (cel mult 50 de erori, ca mesajul înapoi spre generator să rămână mic)
