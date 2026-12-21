@@ -52,7 +52,12 @@ mutant contoare_ignorate G fara 'fara/reamanare_ab: cod runner' \
 mutant contoare_ignorate_do G cu 'cu/reamanare_do: cod runner' \
   "pg_stat_get_xact_tuples_deleted(c.oid) > 0;" "pg_stat_get_xact_tuples_deleted(c.oid) > 0 AND false;"
 mutant fara_track_counts G cu 'cu/fara_contoare: cod runner' \
-  "IS DISTINCT FROM 'on' THEN" "IS DISTINCT FROM 'on' AND false THEN"
+  "current_setting('track_counts') IS DISTINCT FROM 'on'" "current_setting('track_counts') IS DISTINCT FROM 'on' AND false"
+# r6 (Jakarinos r5 P1): oprirea temporara a contoarelor
+mutant fara_proconfig G fara 'fara/contoare_proconfig: cod runner' \
+  "WHERE lower(g.c) LIKE 'track%%counts=%%')" "WHERE false AND lower(g.c) LIKE 'track%%counts=%%')"
+mutant fara_drept_set G cu 'cu/contoare_drept: cod runner' \
+  "OR pg_catalog.has_parameter_privilege('track_counts', 'SET')" "OR (false AND pg_catalog.has_parameter_privilege('track_counts', 'SET'))"
 mutant amprenta_alt_snapshot S cu 'scriitorul extern a comis in timpul fotografiei: livrarea refuzata' \
   "SELECT DISTINCT b.amprenta FROM pg_temp.porti_ina_%s b;\\n' \"\$T\" \"\$oc\" \"\$T\"" "SELECT %s AS amprenta;\\n' \"\$T\" \"\$oc\" \"\$PORTI_ISTORIC\""
 mutant exceptie_nefolosita_acceptata G fara 'fara/exceptie_nefolosita: cod runner' \

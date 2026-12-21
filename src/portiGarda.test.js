@@ -103,6 +103,12 @@ describe('runnerul — runda 21 (garda porților)', () => {
     const d = LIB.slice(LIB.indexOf('porti_dupa_sql() {'))
     const tc = d.indexOf("current_setting('track_counts') IS DISTINCT FROM 'on'"), sc = d.indexOf("printf '  SET CONSTRAINTS ALL IMMEDIATE;"), ct = d.indexOf('pg_stat_get_xact_tuples_inserted(c.oid) + pg_catalog.pg_stat_get_xact_tuples_updated(c.oid) + pg_catalog.pg_stat_get_xact_tuples_deleted(c.oid) > 0')
     expect(tc > 0 && sc > tc && ct > sc).toBe(true)
+    // r6: contoarele garantate pe toata tranzactia (rolul nu le poate opri; nicio functie nu le seteaza)
+    for (const x of ['(SELECT r.rolsuper FROM pg_catalog.pg_roles r WHERE r.rolname = current_user) IS NOT FALSE',
+      "OR pg_catalog.has_parameter_privilege('track_counts', 'SET')", "unnest(p.proconfig) AS g(c) WHERE lower(g.c) LIKE 'track%%counts=%%'"]) {
+      expect(d.indexOf(x), x).toBeGreaterThan(tc)
+      expect(d.indexOf(x), x).toBeLessThan(sc)
+    }
     expect(d).toContain('WHERE t.tgdeferrable AND NOT t.tgisinternal')
     expect(d).not.toMatch(/prosrc ~\*|lanname|PORTI_AMANATE/)
     expect(LIB).not.toContain('PORTI_AMANATE_')

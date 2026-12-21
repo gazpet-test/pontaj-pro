@@ -66,8 +66,12 @@ egal() { local v; v="$(printf '%s' "$2" | tr -d '\r')"; if [ "$v" = "$1" ]; then
 contine() { if grep -qF -- "$1" "$2"; then echo "  OK  $3"; else echo "  NU  $3 (lipseste '$1' in $(basename "$2"))"; esec=$((esec + 1)); fi; }
 lipseste() { if grep -qF -- "$1" "$2"; then echo "  NU  $3 (apare '$1' in $(basename "$2"))"; esec=$((esec + 1)); else echo "  OK  $3"; fi; }
 PSQL_REAL="$PG_BIN/psql$EXE"; export PSQL_REAL
+# r6 (L25, Jakarinos r5): ca pe productie, rolul de LIVRARE `postgres` NU e superuser; superuser-ul clusterului = supabase_admin (doar
+# pregatirea: roluri, baza, setari de superuser).
 PS=("$PSQL_REAL" -X -q -w -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$PORT" -U postgres)
+PA=("$PSQL_REAL" -X -q -w -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$PORT" -U supabase_admin)
 q() { local db="$1"; shift; "${PS[@]}" -d "$db" -tAc "$1" 2>&1 | tr -d '\r'; }
+qa() { local db="$1"; shift; "${PA[@]}" -d "$db" -tAc "$1" 2>&1 | tr -d '\r'; }
 # psql-ul dat runnerului: psql.exe scrie CRLF; runnerul (bash) citeste campuri din iesire => invelis care scoate CR-ul (stdout si stderr)
 mkdir -p "$D/bin" "$D/mig"
 cat >"$D/bin/psql_lf" <<'EOF'
@@ -80,12 +84,14 @@ EOF
 chmod +x "$D/bin/psql_lf"
 
 echo "0. cluster efemer PG17 (127.0.0.1:$PORT) + sablonul (roluri Supabase, istoricul, porti de proba, owner)"
-"$PG_BIN/initdb$EXE" -D "$DATA" -U postgres --auth=trust --encoding=UTF8 --locale=C >"$D/init.log" 2>&1 || { tail -5 "$D/init.log"; mediu 'initdb'; }
+"$PG_BIN/initdb$EXE" -D "$DATA" -U supabase_admin --auth=trust --encoding=UTF8 --locale=C >"$D/init.log" 2>&1 || { tail -5 "$D/init.log"; mediu 'initdb'; }
 "$PG_BIN/pg_ctl$EXE" -D "$DATA" -o "-p $PORT -c listen_addresses=127.0.0.1" -l "$D/server.log" -w start >"$D/start.log" 2>&1 || { tail -5 "$D/server.log"; mediu 'pornire'; }
+qa postgres "CREATE ROLE postgres LOGIN NOSUPERUSER CREATEDB CREATEROLE NOBYPASSRLS; GRANT pg_monitor TO postgres; GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO postgres" >"$D/roluri.log"
+qa postgres "CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN BYPASSRLS; GRANT anon, authenticated, service_role TO postgres" >>"$D/roluri.log"
+qa postgres "CREATE DATABASE tpl OWNER postgres" >>"$D/roluri.log"
+egal 'f|f' "$(q postgres "SELECT rolsuper, has_parameter_privilege('track_counts', 'SET') FROM pg_roles WHERE rolname = current_user")" 'rolul de livrare postgres: fara superuser, fara drept SET pe track_counts'
 SIS="$(q postgres 'SELECT system_identifier FROM pg_control_system()')"
 [[ "$SIS" =~ ^[0-9]+$ ]] || mediu "system_identifier: $SIS"
-q postgres "CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN BYPASSRLS" >/dev/null
-q postgres "CREATE DATABASE tpl" >/dev/null
 # fn_sms_e_owner: corpul EXACT din 20261130a (md5 cerut de 20270309a), luat din fisier
 FN_OWNER="$(tr -d '\r' <"$OWNER_FN" | sed -n '/^CREATE FUNCTION public.fn_sms_e_owner() RETURNS boolean/,/^\$fn\$;/p')"
 [ -n "$FN_OWNER" ] || mediu 'fn_sms_e_owner nu se gaseste in 20261130a'
@@ -146,6 +152,7 @@ caz() {
   local cale="$1" et="$2" cod="$3" txt="$4" pre="$5" corp="$6" s0 mig nume; shift 6
   nou_db
   [ "$pre" = - ] || q "$DB" "$pre" >"$D/pre_$NDB.log"
+  [ -z "${PRE_ADMIN:-}" ] || qa "$DB" "$PRE_ADMIN" >>"$D/pre_$NDB.log"   # r6: pregatire care cere superuser (setari, drepturi)
   nume="20990101a_${et}_${cale}"; mig="$D/mig/$nume.sql"
   printf '%s\n' "$MIG_GARDA" 'CREATE TABLE public.t_marcaj (id integer);' "$corp" >"$mig"
   s0="$(q "$DB" "$STARE_SQL")"
@@ -213,10 +220,26 @@ are G && for cale in $CAI; do
   caz "$cale" reamanare_do 10 'PORTI_REAMANARE' \
     "$AB_B CREATE FUNCTION public.fn_tg_a() RETURNS trigger LANGUAGE plpgsql AS \$f\$ BEGIN DO E'BEGIN SET CONSTRA\\111NTS ALL DEFERRED; END'; INSERT INTO public.t_b VALUES (1); RETURN NULL; END \$f\$; $AB_T" \
     'INSERT INTO public.t_a VALUES (1);'
-  # contoarele oprite (track_counts = off pe baza) => refuz: fara ele scrierile nu se pot verifica (lantul A -> B ar trece)
-  caz "$cale" fara_contoare 10 'PORTI_FARA_CONTOARE' \
-    "$AB_B CREATE FUNCTION public.fn_tg_a() RETURNS trigger LANGUAGE plpgsql AS \$f\$ BEGIN SET CONSTRAINTS ALL DEFERRED; INSERT INTO public.t_b VALUES (1); RETURN NULL; END \$f\$; $AB_T DO \$x\$ BEGIN EXECUTE format('ALTER DATABASE %I SET track_counts = off', current_database()); END \$x\$;" \
-    'INSERT INTO public.t_a VALUES (1);'
+  # contoarele: oprite pe baza (track_counts = off) => refuz; lantul A -> B ar trece altfel
+  AB_SIMPLU="$AB_B CREATE FUNCTION public.fn_tg_a() RETURNS trigger LANGUAGE plpgsql AS \$f\$ BEGIN SET CONSTRAINTS ALL DEFERRED; INSERT INTO public.t_b VALUES (1); RETURN NULL; END \$f\$; $AB_T"
+  PRE_ADMIN="DO \$x\$ BEGIN EXECUTE format('ALTER DATABASE %I SET track_counts = off', current_database()); END \$x\$;" \
+    caz "$cale" fara_contoare 10 'PORTI_FARA_CONTOARE' "$AB_SIMPLU" 'INSERT INTO public.t_a VALUES (1);'
+  # r6 (Jakarinos r5 P1): oprirea TEMPORARA (off -> scriere -> on). Rolul de livrare fara superuser nu poate: SET LOCAL = refuzat de
+  # server (nimic comis); o functie preexistenta cu track_counts in configuratie (creata de superuser) = refuz; un drept SET acordat
+  # rolului de livrare = refuz
+  caz "$cale" contoare_set_local 10 'permission denied to set parameter "track_counts"' "$AB_SIMPLU" \
+    "DO \$s\$ BEGIN PERFORM set_config('track_counts', 'off', true); END \$s\$; INSERT INTO public.t_a VALUES (1); DO \$s\$ BEGIN PERFORM set_config('track_counts', 'on', true); END \$s\$;"
+  # contraexemplul r5, prin configuratia functiilor: doar functiile SECURITY DEFINER ale unui superuser pot aplica track_counts = off
+  # (o functie a rolului de livrare cu aceasta configuratie e refuzata chiar de PostgreSQL la apel). Scrierea in t_a printr-o astfel de
+  # functie, iar A (amanat) e si el una => nicio scriere numarata; refuz prin configuratie
+  PRE_ADMIN="CREATE FUNCTION public.fn_scrie_fara_contoare() RETURNS void LANGUAGE sql SECURITY DEFINER SET track_counts = off AS \$f\$ INSERT INTO public.t_a VALUES (1) \$f\$; GRANT EXECUTE ON FUNCTION public.fn_scrie_fara_contoare() TO postgres; ALTER FUNCTION public.fn_tg_a() SECURITY DEFINER; ALTER FUNCTION public.fn_tg_a() OWNER TO supabase_admin; ALTER FUNCTION public.fn_tg_a() SET track_counts = off;" \
+    caz "$cale" contoare_proconfig 10 'PORTI_FARA_CONTOARE' "$AB_SIMPLU" 'SELECT public.fn_scrie_fara_contoare();'
+  # acelasi contraexemplu cu dreptul SET acordat rolului de livrare: off -> scriere -> on, si in migrare, si in A
+  PRE_ADMIN="GRANT SET ON PARAMETER track_counts TO postgres;" \
+    caz "$cale" contoare_drept 10 'PORTI_FARA_CONTOARE' \
+    "$AB_B CREATE FUNCTION public.fn_tg_a() RETURNS trigger LANGUAGE plpgsql AS \$f\$ BEGIN PERFORM set_config('track_counts', 'off', true); SET CONSTRAINTS ALL DEFERRED; INSERT INTO public.t_b VALUES (1); PERFORM set_config('track_counts', 'on', true); RETURN NULL; END \$f\$; $AB_T" \
+    "DO \$s\$ BEGIN PERFORM set_config('track_counts', 'off', true); END \$s\$; INSERT INTO public.t_a VALUES (1); DO \$s\$ BEGIN PERFORM set_config('track_counts', 'on', true); END \$s\$;"
+  qa postgres "REVOKE SET ON PARAMETER track_counts FROM postgres" >/dev/null   # dreptul e pe cluster: scos imediat
   caz "$cale" exceptie 0 "PORTI_EXCEPTIE: porti inrosite cu exceptie declarata: fn_pa_porti_lipsa: lipsa A; motiv: $MOTIV" - \
     "INSERT INTO public.proba_porti VALUES ('pa', 'lipsa A');" --permite-porti-rosii fn_pa_porti_lipsa --motiv-porti-rosii "$MOTIV"
   caz "$cale" exceptie_alta 10 'PORTI_ROSII_NOI' - "INSERT INTO public.proba_porti VALUES ('pa', 'lipsa A');" --permite-porti-rosii fn_pb_porti_e1_lipsa --motiv-porti-rosii "$MOTIV"

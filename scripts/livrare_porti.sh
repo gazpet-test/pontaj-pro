@@ -173,8 +173,15 @@ porti_dupa_sql() {
   # Deci: golirea (SET CONSTRAINTS ALL IMMEDIATE), APOI refuz daca vreun tabel cu trigger amanabil ne-intern are scrieri in tranzactia
   # curenta (contoarele pg_stat_get_xact_*, si cele scrise in timpul golirii; o reamanare ar lasa evenimente doar pe astfel de tabele).
   # Contoarele cer track_counts = on (altfel refuz). Triggerele INTERNE amanabile (FK / UNIQUE) au functii C ale PostgreSQL, nu reamana.
-  printf "  IF pg_catalog.current_setting('track_counts') IS DISTINCT FROM 'on' THEN\n"
-  printf "    RAISE EXCEPTION 'PORTI_FARA_CONTOARE: track_counts nu e on - scrierile tranzactiei nu se pot verifica - refuz, nimic comis'; END IF;\n"
+  # r6 (Jakarinos r5 P1): contoarele trebuie sa fi fost pornite pe TOATA tranzactia. track_counts e parametru de superuser
+  # (PGC_SUSET): un rol fara superuser si fara drept SET pe el nu-l poate opri nici cu SET LOCAL, nici printr-o functie pe care o
+  # creeaza (SET in configuratia functiei cere acelasi drept). Deci refuz daca: valoarea nu e on; rolul de livrare e superuser sau are
+  # drept SET pe track_counts; vreo functie are track_counts in configuratie (o functie preexistenta, privilegiata, l-ar putea opri).
+  printf "  IF pg_catalog.current_setting('track_counts') IS DISTINCT FROM 'on'\n"
+  printf "     OR (SELECT r.rolsuper FROM pg_catalog.pg_roles r WHERE r.rolname = current_user) IS NOT FALSE\n"
+  printf "     OR pg_catalog.has_parameter_privilege('track_counts', 'SET')\n"
+  printf "     OR EXISTS (SELECT 1 FROM pg_catalog.pg_proc p, unnest(p.proconfig) AS g(c) WHERE lower(g.c) LIKE 'track%%counts=%%') THEN\n"
+  printf "    RAISE EXCEPTION 'PORTI_FARA_CONTOARE: contoarele tranzactiei nu sunt garantate (track_counts nu e on, rolul de livrare il poate schimba - superuser / drept SET - sau o functie il seteaza) - refuz, nimic comis'; END IF;\n"
   printf '  SET CONSTRAINTS ALL IMMEDIATE;\n'
   printf "  SELECT string_agg(DISTINCT c.oid::regclass::text, ', ') INTO v_t FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid\n"
   printf "   WHERE t.tgdeferrable AND NOT t.tgisinternal\n"
