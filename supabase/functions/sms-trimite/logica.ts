@@ -11,12 +11,18 @@
 //   configurare / credit opresc automat trimiterea (kill-switch în BD) și runda. Un rezultat nescris lasă mesajul `necunoscut`.
 // r2 (Copilot r1 P3-01): la loturile Redări, fereastra 08–20 (ora României) se verifică și aici, imediat înaintea fiecărei cereri către
 //   furnizor; la ieșirea din fereastră mesajul nu pleacă (eșuat cu codul in_afara_orelor) și trimiterea lotului se oprește.
-// Identitate: clientul service_role e folosit DOAR pentru auth.getUser / fn_verifica_secret (poarta) și pentru cele 2 RPC-uri de trimitere
+// Identitate: clientul service_role e folosit DOAR pentru auth.getUser / fn_verifica_secret (poarta) și pentru RPC-urile de trimitere
 //   (service_role nu are drepturi directe pe tabelele sms_*); clientul cu JWT-ul utilizatorului doar pentru fn_sms_nivel().
-//   Răspunsul și logurile au doar numere și coduri — niciun telefon, niciun text, niciun secret.
+//   Răspunsul și logurile au doar numere și coduri — niciun telefon, niciun text, niciun token, niciun secret.
+// r3 (21.12.2026, invitațiile HR de semnătură, migrarea 20270308c): un lot al cărui text conține marcajul „<link>” cere un link PERSONAL pe fiecare
+//   mesaj. Pentru fiecare mesaj rezervat, ÎNAINTEA furnizorului: fn_hr_semnatura_sms_emite (doar service_role) întoarce tokenul O SINGURĂ DATĂ, iar
+//   textul se compune în memorie (_shared/semnaturaLink.mjs: textul lotului trebuie să fie EXACT șablonul, un singur SMS GSM-7). Tokenul nu se
+//   scrie nicăieri (nici log, nici răspuns, nici BD — acolo doar sha256). Orice refuz / eroare la acest pas = mesajul NU pleacă (eșuat, cod
+//   invitatie_refuzata / invitatie_text): marcajul nu ajunge niciodată în clar la om. Cererea către furnizor nu s-a făcut, deci nu e „necunoscut”.
 import { esteApelIntern } from '../_shared/poartaIntern.ts'
 import { creeazaFurnizor, EROARE_IN_AFARA_ORELOR, type Env, type Rezultat } from '../_shared/smsFurnizor.ts'
 import { codSigur, inFereastraExterna } from '../_shared/smsText.mjs'
+import { cereLinkPersonal, textSmsSemnatura } from '../_shared/semnaturaLink.mjs'
 
 // deno-lint-ignore no-explicit-any
 type Client = any
@@ -48,6 +54,26 @@ const json = (status: number, b: unknown) => new Response(JSON.stringify(b), { s
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 type MesajRezervat = { id: string; telefon: string }
+
+/** Textul personal al unui mesaj dintr-un lot cu „<link>”: tokenul cerut BD-ului pentru ACEST mesaj rezervat, compus doar în memorie. */
+export async function textPersonal(sb: Client, mesajId: string, textLot: string): Promise<{ ok: true; text: string } | { ok: false; eroare: string }> {
+  // șablonul se verifică ÎNAINTE de a cere un token (un text străin cu marcaj nu consumă nimic în BD)
+  if (!textSmsSemnatura(textLot, '0'.repeat(64)).ok) return { ok: false, eroare: 'invitatie_text' }
+  let token: unknown = null
+  try {
+    const { data, error } = await sb.rpc('fn_hr_semnatura_sms_emite', { p_mesaj_id: mesajId })
+    if (error) {
+      console.error('sms-trimite: invitatie refuzata', { cod: error.code ?? null })
+      return { ok: false, eroare: 'invitatie_refuzata' }
+    }
+    token = data?.token
+  } catch (_) {
+    console.error('sms-trimite: invitatie refuzata', { cod: 'exceptie' })
+    return { ok: false, eroare: 'invitatie_refuzata' }
+  }
+  const t = textSmsSemnatura(textLot, typeof token === 'string' ? token : '')
+  return t.ok ? { ok: true, text: t.text } : { ok: false, eroare: 'invitatie_text' }
+}
 
 /** Poarta: cronul intern sau un cont cu nivel SMS (verificat în BD cu JWT-ul lui). Orice eroare → null (fail closed). */
 export async function poartaSms(req: Request, deps: Pick<Deps, 'sb' | 'sbUtilizator'>): Promise<Apelant | null> {
@@ -99,11 +125,20 @@ export async function handler(req: Request, deps: Deps): Promise<Response> {
     const mesaje: MesajRezervat[] = Array.isArray(data?.mesaje) ? data.mesaje : []
     if (!mesaje.length) { rez.motiv = typeof data?.motiv === 'string' ? data.motiv : 'gata'; break }
     const text = String(data?.text ?? '')
+    // r3: lotul cu „<link>” = link personal pe fiecare mesaj (fără token valid nu pleacă nimic)
+    const personal = cereLinkPersonal(text)
     // Redări (extern): fereastra 08–20 verificată imediat înaintea fiecărei cereri către furnizor, pe ceasul edge-ului
     const inainteDeApel = data?.categorie === 'redari' ? () => inFereastraExterna(deps.acum()) : undefined
-    const rezultate: Rezultat[] = await Promise.all(mesaje.map(m =>
-      furnizor.trimite({ to: String(m.telefon), text, ref: String(m.id), inainteDeApel })
-        .catch((): Rezultat => ({ ok: false, clasa: 'necunoscut', eroare: 'adaptor_exceptie', segmente: 1 }))))
+    const rezultate: Rezultat[] = await Promise.all(mesaje.map(async (m): Promise<Rezultat> => {
+      let textMesaj = text
+      if (personal) {
+        const p = await textPersonal(deps.sb, String(m.id), text)
+        if (!p.ok) return { ok: false, clasa: 'permanent', eroare: p.eroare, segmente: 1 }
+        textMesaj = p.text
+      }
+      return furnizor.trimite({ to: String(m.telefon), text: textMesaj, ref: String(m.id), inainteDeApel })
+        .catch((): Rezultat => ({ ok: false, clasa: 'necunoscut', eroare: 'adaptor_exceptie', segmente: 1 }))
+    }))
     let oprire: string | null = null
     for (let i = 0; i < mesaje.length; i++) {
       const r = rezultate[i]

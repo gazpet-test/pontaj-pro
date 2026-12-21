@@ -286,7 +286,7 @@ export async function proceseazaCerere({ coada, cerere, model, apiKey, fetch: f,
     }
     let gen
     try {
-      gen = await genereazaFn({ intrari, parametriEfectivi: p, model, apiKey, fetch: f, plata, citesteDocument })
+      gen = await genereazaFn({ intrari, parametriEfectivi: p, model, apiKey, fetch: f, plata, citesteDocument, jurnal: m => jurnal(`cererea ${id}: ${m}`) })
     } catch (e) {
       if (!(e instanceof EroareGenerator)) throw e
       // costul necunoscut / rezervarea refuzată: BD a închis deja cererea → rezultatul întoarce PT409 (tolerat); altfel cererea se închide cu eroare

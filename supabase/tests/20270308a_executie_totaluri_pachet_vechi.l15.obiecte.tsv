@@ -1,0 +1,9 @@
+# 20270308a: obiectele din manifestul L15 v2 (familie TAB eticheta TAB operatie), fara amprente; PG17. Asteptat EXACT 5 randuri: functia noua,
+# cele 3 triggere pe instructiune create si triggerul pe rand sters (lista din manifestul generat pe clona pentru 20270228a, 31148 -> 31151 randuri;
+# functia si triggerele sunt identice in 20270308a). Cele 5 stampile (COMMENT ON FUNCTION) NU apar: amprenta globala nu are familia comentariilor;
+# le verifica POST-ul (fn_izo_porti_lipsa() = {}).
+functie	functie public.fn_executie_pachet_totaluri_instr()	creat
+trigger	trigger public.executie_tevi.tg_tevi_totaluri_del	creat
+trigger	trigger public.executie_tevi.tg_tevi_totaluri_ins	creat
+trigger	trigger public.executie_tevi.tg_tevi_totaluri_upd	creat
+trigger	trigger public.executie_tevi.tg_tevi_update_totaluri	sters

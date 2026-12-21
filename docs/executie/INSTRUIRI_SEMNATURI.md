@@ -36,3 +36,37 @@ Un secret nou: `INSTRUIRI_IP_HMAC_KEY` (Edge Secrets, folosit doar de F1; lipsa 
 - Tokenul ajunge la om prin WhatsApp / mesaj trimis de MP: cine îl interceptează în cele 48 h poate depune O semnătură — de aceea rămâne în așteptare până o vede un om.
 - Un desen necorespunzător (nu o semnătură) e prins doar de omul care confirmă; nu există recunoaștere automată.
 - Pe tabletă, MP-ul deschide pagina publică în aceeași aplicație (token creat în momentul respectiv); semnăturile electronice rămân „semnătură simplă” a firmei, nu semnătură calificată (decizia owner-ului: complementară scanului semnat de mână).
+
+## Invitații HR prin SMS (21.12.2026; migrarea 20270308c, NEAPLICATĂ)
+Cererea owner-ului: toți angajații activi (127, doar 13 cu semnătură) își înregistrează semnătura de pe telefon, printr-un link personal trimis prin SMS din ERP; HR-ul (Natalia Udrea) aprobă / respinge semnăturile primite.
+
+**Fluxul.** HR → 🖋️ Semnături → „📱 Invitații pe telefon”: lista angajaților activi cu starea calculată în BD (`fn_hr_semnatura_stari`, o singură definiție: de verificat / SMS în coadă / se trimite / SMS neconfirmat / aprobată / are semnătură / link trimis / SMS netrimis / respinsă / link expirat / fără semnătură), filtrul implicit „fără semnătură”, bife, „Trimite invitații prin SMS”, „Retrimite” (expirat / netrimis / respins), „Verifică” (imaginea + Aprobă / Respinge, prin `fn_instruiri_semnatura_confirma` / `_respinge` din 20270224a; butoanele abia după ce imaginea s-a încărcat). Trimiterea: previzualizare → lotul SMS în ciornă (lista fixată, ca în pagina SMS) → „Aprobă și trimite” (aprobarea + edge-ul `sms-trimite`, cu regulile modulului SMS: nivel, plafoane, opt-out, comutatorul general). **Crearea lotului (și previzualizarea) cer nivel SMS** (owner / utilizator): HR-ul fără acces SMS vede lista și aprobă semnăturile, dar nu trimite (ecranul o spune dinainte). Fiecare fereastră de trimitere are o cheie de intenție (`hr_semnatura_sms_intentii`): o reîncercare după un răspuns pierdut întoarce același lot, nu altul.
+
+**Stările „în curs” (L05).** „Se trimite” = mesaj rezervat în ultimele 15 minute, rezultat nescris; „SMS neconfirmat” = link emis, rezultatul furnizorului necunoscut. Ambele NU se retrimit (nici din ecran, nici prin BD) până la lămurire în pagina SMS sau până expiră linkul. „Link trimis” doar cu dovadă (SMS confirmat de furnizor sau link de telefon / tabletă). „SMS netrimis” e dovedit: mesajul a eșuat sau n-a primit niciodată token (după 15 minute emiterea nu mai e posibilă, deci niciun link n-a plecat).
+
+**De ce tokenul nu stă în BD și nu trece prin browser.** Modulul SMS are UN text pe lot (aprobat o dată, max 160 GSM-7). Lotul de invitații are textul-șablon `Gazpet: inregistreaza-ti semnatura in ERP (1 minut): <link> Link personal, 7 zile` (`fn_hr_semnatura_sms_sablon()` = `SABLON_SMS_SEMNATURA` din `_shared/semnaturaLink.mjs`, test de paritate). `sms-trimite`, pentru fiecare mesaj deja rezervat de `fn_sms_rezerva`, cheamă `fn_hr_semnatura_sms_emite(mesaj)` (doar `service_role`), care creează invitația `canal = 'sms'` (7 zile, legată de mesaj, o singură invitație pe mesaj) și întoarce tokenul O SINGURĂ DATĂ; textul se compune în memorie și pleacă. În BD rămâne doar sha256. Orice refuz la acest pas = mesajul NU pleacă (eșuat), deci marcajul `<link>` nu ajunge niciodată în clar la om.
+
+**Linkul scurt (un singur SMS).** `https://pontaj-pro-sooty.vercel.app/s#<token în base64url, 43 de caractere>` → SMS-ul are 156 de caractere. Textul propus inițial (cu „de pe telefon (dureaza 1 minut)… Linkul e personal si valabil 7 zile.”) plus link ar fi avut ~195 de caractere = 2 SMS-uri, iar modulul SMS are concatenarea oprită.
+
+**Pagina de semnat mutată în ERP (`/s`, `src/SemnaturaPublicPage.jsx`).** Supabase servește HTML-ul funcțiilor edge ca text simplu pe `supabase.co` (la fel ca la `/co` și `/aplica`), deci pagina GET a funcției `instruiri-semnatura-primeste` nu se putea deschide ca pagină. Funcția: GET → 302 spre `/s` (browserul păstrează fragmentul, deci și linkurile vechi `#t=<hex64>` ale MP-ului merg), OPTIONS / POST cu CORS doar pentru originea ERP; restul (limită de rată, validarea PNG, depunerea atomică) neschimbat.
+
+### F3 `sms-trimite` (schimbare r3) — fișa a–e
+- **(a)** Niciun conținut extern nou: textul lotului e șablonul fix din BD; tokenul vine din BD.
+- **(b)** Prin `fn_hr_semnatura_sms_emite`: un rând în `instruiri_semnatura_invitatii` (canal sms) pe mesajul rezervat; restul trimiterii neschimbat (rezervare → furnizor → rezultat). Nu atinge bani, drepturi, salarii.
+- **(c)** `service_role`, ca până acum (rezervarea / rezultatul); emiterea e rezervată lui (`authenticated` n-are EXECUTE).
+- **(d)** Aceeași poartă: cronul intern sau un cont cu nivel SMS; un lot pleacă doar aprobat. Emiterea verifică în BD: lotul are exact textul-șablon și e în trimitere, mesajul e rezervat acum (≤ 15 min, fără id de furnizor), destinatarul e angajat activ cu ACELAȘI telefon ca în lot, creatorul lotului are încă dreptul HR (owner, sau date personale + `hr` editor / admin), cel mult 5 invitații active pe om.
+- **(e)** Două confirmări umane: aprobarea lotului SMS (pe lista fixată) și aprobarea fiecărei semnături de către HR (semnătura rămâne „în așteptare” și invizibilă pe documente până atunci).
+
+### Drepturi necesare (NU acordate de migrare)
+- Lista: `profiles.can_access_personal_data = true` + `user_module_access` pe `hr` cu `editor` / `admin` (owner-ul are oricum).
+- Crearea / aprobarea / trimiterea lotului: în plus nivel SMS `utilizator` (`user_module_access` pe `sms`, `editor` / `admin`) sau owner.
+- Aprobarea semnăturilor: `fn_instruiri_poate_semnatura` (20270224a) — date personale ajung.
+
+### Ordinea de livrare
+1. Edge `sms-trimite` + `instruiri-semnatura-primeste` (altfel: un lot cu șablonul, trimis de edge-ul vechi, ar pleca cu `<link>` în clar; pagina /s n-ar putea trimite, fără CORS). 2. Migrarea 20270308c (runner cu amprenta globală + manifestul `.l15.tsv`). 3. Ecranul (merge → Vercel). Pilot: 5 oameni, trimiși de owner (are toate drepturile).
+
+### Riscuri / limite declarate (SMS)
+- Linkul trece prin furnizorul SMS și stă în telefonul omului 7 zile: cine îl are poate depune O semnătură, care rămâne în așteptare până o vede HR-ul.
+- Un SMS eșuat după emitere lasă o invitație nefolosită (tokenul n-a ajuns la nimeni; expiră singur, contează la plafonul de 5 active).
+- Revenirea migrării refuză cât există invitații `sms`, intenții sau loturi cu șablonul încă procesabile (ciornă / aprobat / în trimitere): după prima folosire, revenirea practic nu mai e posibilă; oprirea se face din ecran / pagina SMS.
+- Probat local pe PGlite (PG 19, triggerele SMS simplificate); dry-run-ul de clonă (PG 17, triggerele reale) îl rulează coordonatoarea.
