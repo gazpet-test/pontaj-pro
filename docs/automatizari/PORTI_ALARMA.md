@@ -112,5 +112,5 @@ La pornire: rand nou in `public.automatizari` + sectiunea din `registru_automati
   nu-l consuma; controlul cu costul ei inauntru pica), golul, un scriitor extern care comite IN TIMPUL fotografiei (bariera),
   alarma (aplicare, drepturi, tranzitii, concurenta pe doua sesiuni cu bariere, paritatea evaluarii, revenire cu / fara date /
   cu programare, reaplicare).
-- `scripts/probe/mutanti_porti_garda.sh` — 12 mutanti ai garzii, fiecare prins de proba pe abaterea lui.
+- `scripts/probe/mutanti_porti_garda.sh` — 11 mutanti ai garzii, fiecare prins de proba pe abaterea lui.
 - Pe clona (coordonatoarea): aceeasi garda pe portile REALE (timpul evaluarii in plafon), apply -> rollback -> reapply 20270309a.
