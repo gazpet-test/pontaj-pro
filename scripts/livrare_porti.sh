@@ -122,6 +122,23 @@ porti_eval_sql() {
   printf 'LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $porti_eval_%s$%s$porti_eval_%s$;\n' "$T" "$PORTI_EVAL_CORP" "$T"
 }
 
+# r6-r7 (Jakarinos r5-r6 P1): contoarele tranzactiei (regula reamanarii) sunt garantate DOAR daca nimic din sesiune nu poate opri
+# track_counts. Parametrul e PGC_SUSET: il pot schimba doar superuser-ii si rolurile cu drept explicit pe el (pg_parameter_acl).
+# Conditia, la nivel de CLUSTER (nu a rolului curent; un rol atins prin SET ROLE fara mostenire ar ocoli o verificare pe current_user):
+#   track_counts = on; NICIUN rol nu are drept explicit pe track_counts (ACL-ul parametrului gol); sesiunea (session_user si
+#   current_user) nu poate deveni, pe nicio cale de apartenenta, un superuser; nicio functie nu are track_counts in configuratie.
+# Verificata la fotografie (inainte) si inaintea golirii (dupa migrare): un drept / o apartenenta de superuser se poate acorda doar
+# de un superuser (sau de cineva cu GRANT OPTION, exclus de ACL-ul gol), deci nu apare si nu dispare in tranzactie fara cod privilegiat.
+PORTI_CONTOARE_SIGURE="(pg_catalog.current_setting('track_counts') = 'on'
+     AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_parameter_acl a, pg_catalog.aclexplode(a.paracl) x WHERE a.parname = 'track_counts')
+     AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolsuper
+                      AND (pg_catalog.pg_has_role(session_user, r.oid, 'MEMBER') OR pg_catalog.pg_has_role(current_user, r.oid, 'MEMBER')))
+     AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_proc p, unnest(p.proconfig) AS g(c) WHERE lower(g.c) LIKE 'track%counts=%'))"
+# Contoarele conteaza doar daca exista triggere amanabile ne-interne (fara ele nu exista evenimente ne-interne de reamanat); un trigger
+# creat de migrare e vazut de verificarea de dupa. Refuzul = exista unul SI contoarele nu sunt garantate.
+PORTI_CONTOARE_REFUZ="(EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t WHERE t.tgdeferrable AND NOT t.tgisinternal) AND NOT $PORTI_CONTOARE_SIGURE)"
+PORTI_CONTOARE_MESAJ="PORTI_FARA_CONTOARE: exista triggere amanabile proprii, dar contoarele tranzactiei nu sunt garantate (track_counts nu e on, un rol are drept explicit pe el, sesiunea poate deveni superuser sau o functie il seteaza) - refuz, nimic comis"
+
 # amprenta istoricului (numar + md5 pe versiune/nume, ordine C): o livrare intrata intre fotografie si tranzactie o schimba
 PORTI_ISTORIC="(SELECT count(*)::text || ':' || md5(coalesce(string_agg(m.version || '/' || coalesce(m.name, ''), ',' ORDER BY m.version COLLATE \"C\"), '')) FROM supabase_migrations.schema_migrations m)"
 
@@ -140,6 +157,8 @@ porti_inainte_sql() {
       printf "SELECT pg_advisory_xact_lock(hashtext('gazpet.livrare_migrare'));\n" ;;
     *) echo "porti_inainte_sql: mod invalid $mod" >&2; return 2 ;;
   esac
+  # r7: contoarele garantate si la fotografie (o apartenenta / un drept nu poate aparea si disparea in tranzactie fara cod privilegiat)
+  printf 'DO $porti_contoare_%s$ BEGIN IF %s THEN RAISE EXCEPTION %s; END IF; END $porti_contoare_%s$;\n' "$T" "$PORTI_CONTOARE_REFUZ" "'$PORTI_CONTOARE_MESAJ'" "$T"
   porti_eval_sql "$T"
   # r2 (Jakarinos r1 P1): fotografia si amprenta istoricului in ACEEASI instructiune = acelasi snapshot (evaluarea e STABLE si cere
   # porti STABLE: interogarile lor folosesc snapshot-ul instructiunii). Un rand garantat (LEFT JOIN) chiar fara nicio poarta.
@@ -173,15 +192,8 @@ porti_dupa_sql() {
   # Deci: golirea (SET CONSTRAINTS ALL IMMEDIATE), APOI refuz daca vreun tabel cu trigger amanabil ne-intern are scrieri in tranzactia
   # curenta (contoarele pg_stat_get_xact_*, si cele scrise in timpul golirii; o reamanare ar lasa evenimente doar pe astfel de tabele).
   # Contoarele cer track_counts = on (altfel refuz). Triggerele INTERNE amanabile (FK / UNIQUE) au functii C ale PostgreSQL, nu reamana.
-  # r6 (Jakarinos r5 P1): contoarele trebuie sa fi fost pornite pe TOATA tranzactia. track_counts e parametru de superuser
-  # (PGC_SUSET): un rol fara superuser si fara drept SET pe el nu-l poate opri nici cu SET LOCAL, nici printr-o functie pe care o
-  # creeaza (SET in configuratia functiei cere acelasi drept). Deci refuz daca: valoarea nu e on; rolul de livrare e superuser sau are
-  # drept SET pe track_counts; vreo functie are track_counts in configuratie (o functie preexistenta, privilegiata, l-ar putea opri).
-  printf "  IF pg_catalog.current_setting('track_counts') IS DISTINCT FROM 'on'\n"
-  printf "     OR (SELECT r.rolsuper FROM pg_catalog.pg_roles r WHERE r.rolname = current_user) IS NOT FALSE\n"
-  printf "     OR pg_catalog.has_parameter_privilege('track_counts', 'SET')\n"
-  printf "     OR EXISTS (SELECT 1 FROM pg_catalog.pg_proc p, unnest(p.proconfig) AS g(c) WHERE lower(g.c) LIKE 'track%%counts=%%') THEN\n"
-  printf "    RAISE EXCEPTION 'PORTI_FARA_CONTOARE: contoarele tranzactiei nu sunt garantate (track_counts nu e on, rolul de livrare il poate schimba - superuser / drept SET - sau o functie il seteaza) - refuz, nimic comis'; END IF;\n"
+  printf "  IF %s THEN\n" "$PORTI_CONTOARE_REFUZ"
+  printf "    RAISE EXCEPTION '%s'; END IF;\n" "$PORTI_CONTOARE_MESAJ"
   printf '  SET CONSTRAINTS ALL IMMEDIATE;\n'
   printf "  SELECT string_agg(DISTINCT c.oid::regclass::text, ', ') INTO v_t FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid\n"
   printf "   WHERE t.tgdeferrable AND NOT t.tgisinternal\n"

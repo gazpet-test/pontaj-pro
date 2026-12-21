@@ -36,10 +36,13 @@ evenimente ar lasa efecte dupa verificare, iar nici textul functiei, nici depend
 sprijina pe faptul de baza: un eveniment amanat al unui trigger ne-intern exista DOAR daca tabelul lui a fost scris in
 tranzactie. Deci, dupa golire, livrarea e refuzata (`PORTI_REAMANARE`) daca a scris (direct sau prin alte triggere, inclusiv
 in timpul golirii) in vreun tabel cu trigger amanabil propriu — numaratorile tranzactiei curente (`pg_stat_get_xact_*`).
-Contoarele trebuie sa fi mers pe TOATA tranzactia: `track_counts` e parametru de superuser, deci un rol de livrare fara
-superuser si fara drept `SET` pe el nu-l poate opri (nici cu `SET LOCAL`, nici printr-o functie creata de el). Refuz
-`PORTI_FARA_CONTOARE` daca valoarea nu e `on`, daca rolul de livrare e superuser sau are drept `SET` pe `track_counts`, sau
-daca vreo functie are `track_counts` in configuratie. Simpla existenta a unui trigger amanabil nu blocheaza nimic. Triggerele interne amanabile (FK / UNIQUE) sunt ale PostgreSQL si nu reamana. Comparatia „dupa” ruleaza in plafon, pentru ca tine
+Contoarele trebuie sa fi mers pe TOATA tranzactia: `track_counts` e parametru de superuser, deci il pot schimba doar
+superuser-ii si rolurile cu drept explicit pe el. Cand exista triggere amanabile proprii, refuz `PORTI_FARA_CONTOARE`
+(verificat la fotografie si dupa migrare) daca: valoarea nu e `on`; ORICE rol are drept explicit pe `track_counts` (ACL-ul
+parametrului nu e gol — un rol atins prin `SET ROLE`, fara mostenire, nu poate ocoli asa ceva); sesiunea poate deveni, pe
+orice cale de apartenenta, un superuser; vreo functie are `track_counts` in configuratie. Un drept sau o apartenenta de
+superuser se pot acorda doar de un superuser, deci nu apar si nu dispar in tranzactie fara cod privilegiat. Simpla existenta
+a unui trigger amanabil nu blocheaza nimic. Triggerele interne amanabile (FK / UNIQUE) sunt ale PostgreSQL si nu reamana. Comparatia „dupa” ruleaza in plafon, pentru ca tine
 lock-urile migrarii (costul ei = cel al portilor; se masoara pe clona).
 
 **Scriitorii coordonati:** doar livrarile prin runner tin lock-ul consultativ pana la COMMIT. CLI-ul, `apply_migration` sau
@@ -78,8 +81,10 @@ portile F1 / F1c, inlocuite de poarta ERP):
 7. Calea cu plafon cere pooler in mod sesiune (in mod tranzactie obiectele temporare se pierd => `PORTI_FARA_INAINTE`, refuz).
 8. Cerinta STABLE nu e tranzitiva: o poarta STABLE care cheama un helper VOLATILE iese din snapshot; dependentele portilor raman
    de revizuit la fiecare poarta noua.
-9. Daca pe productie `track_counts` nu e `on`, rolul de livrare e superuser / are drept `SET` pe el, sau o functie il seteaza,
-   ORICE livrare e refuzata (`PORTI_FARA_CONTOARE`; se vede pe clona inainte de aplicare).
+9. Daca pe productie `track_counts` nu e `on`, un rol are drept explicit pe el, rolul de livrare poate deveni superuser sau o
+   functie il seteaza, ORICE livrare e refuzata (`PORTI_FARA_CONTOARE`; se vede pe clona inainte de aplicare; clona are rolul
+   `postgres` NOSUPERUSER, ca productia). Testele vechi ale runnerului care livreaza ca superuser pe un cluster cu triggere
+   amanabile proprii (ex. `scripts/test_livrare_plafon.sh`, WSL) primesc acum acest refuz si trebuie aduse la un rol fara superuser.
 10. Codul PREEXISTENT, proprietate a unui superuser, care schimba `track_counts` din corp (nu din configuratie) nu e acoperit:
     e cod privilegiat, in afara a ce poate face o migrare livrata fara superuser (aceeasi limita de incredere ca a runnerului).
 
@@ -126,5 +131,5 @@ La pornire: rand nou in `public.automatizari` + sectiunea din `registru_automati
   nu-l consuma; controlul cu costul ei inauntru pica), golul, un scriitor extern care comite IN TIMPUL fotografiei (bariera),
   alarma (aplicare, drepturi, tranzitii, concurenta pe doua sesiuni cu bariere, paritatea evaluarii, revenire cu / fara date /
   cu programare, reaplicare).
-- `scripts/probe/mutanti_porti_garda.sh` — 14 mutanti ai garzii, fiecare prins de proba pe abaterea lui.
+- `scripts/probe/mutanti_porti_garda.sh` — 15 mutanti ai garzii, fiecare prins de proba pe abaterea lui.
 - Pe clona (coordonatoarea): aceeasi garda pe portile REALE (timpul evaluarii in plafon), apply -> rollback -> reapply 20270309a.

@@ -89,6 +89,7 @@ echo "0. cluster efemer PG17 (127.0.0.1:$PORT) + sablonul (roluri Supabase, isto
 qa postgres "CREATE ROLE postgres LOGIN NOSUPERUSER CREATEDB CREATEROLE NOBYPASSRLS; GRANT pg_monitor TO postgres; GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO postgres" >"$D/roluri.log"
 qa postgres "CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN BYPASSRLS; GRANT anon, authenticated, service_role TO postgres" >>"$D/roluri.log"
 qa postgres "CREATE DATABASE tpl OWNER postgres" >>"$D/roluri.log"
+qa postgres "CREATE ROLE r_contoare NOLOGIN NOSUPERUSER" >>"$D/roluri.log"   # r7: rol nesuperuser folosit doar de cazul contoare_rol_set
 egal 'f|f' "$(q postgres "SELECT rolsuper, has_parameter_privilege('track_counts', 'SET') FROM pg_roles WHERE rolname = current_user")" 'rolul de livrare postgres: fara superuser, fara drept SET pe track_counts'
 SIS="$(q postgres 'SELECT system_identifier FROM pg_control_system()')"
 [[ "$SIS" =~ ^[0-9]+$ ]] || mediu "system_identifier: $SIS"
@@ -240,6 +241,17 @@ are G && for cale in $CAI; do
     "$AB_B CREATE FUNCTION public.fn_tg_a() RETURNS trigger LANGUAGE plpgsql AS \$f\$ BEGIN PERFORM set_config('track_counts', 'off', true); SET CONSTRAINTS ALL DEFERRED; INSERT INTO public.t_b VALUES (1); PERFORM set_config('track_counts', 'on', true); RETURN NULL; END \$f\$; $AB_T" \
     "DO \$s\$ BEGIN PERFORM set_config('track_counts', 'off', true); END \$s\$; INSERT INTO public.t_a VALUES (1); DO \$s\$ BEGIN PERFORM set_config('track_counts', 'on', true); END \$s\$;"
   qa postgres "REVOKE SET ON PARAMETER track_counts FROM postgres" >/dev/null   # dreptul e pe cluster: scos imediat
+  # r7 (Jakarinos r6 P1): rolul de livrare fara drept, dar cu acces la un rol NEsuperuser care are drept SET (apartenenta INHERIT FALSE,
+  # SET TRUE): migrarea face SET ROLE + off -> scriere -> on, iar A e SECURITY DEFINER al acelui rol => refuz (ACL-ul parametrului nu e gol)
+  PRE_ADMIN="GRANT SET ON PARAMETER track_counts TO r_contoare; GRANT r_contoare TO postgres WITH INHERIT FALSE, SET TRUE; GRANT USAGE ON SCHEMA public TO r_contoare; GRANT INSERT ON public.t_a, public.t_b, public.proba_porti TO r_contoare; ALTER FUNCTION public.fn_tg_a() SECURITY DEFINER; ALTER FUNCTION public.fn_tg_a() OWNER TO r_contoare;" \
+    caz "$cale" contoare_rol_set 10 'PORTI_FARA_CONTOARE' \
+    "$AB_B CREATE FUNCTION public.fn_tg_a() RETURNS trigger LANGUAGE plpgsql AS \$f\$ BEGIN PERFORM set_config('track_counts', 'off', true); SET CONSTRAINTS ALL DEFERRED; INSERT INTO public.t_b VALUES (1); PERFORM set_config('track_counts', 'on', true); RETURN NULL; END \$f\$; $AB_T" \
+    "DO \$s\$ BEGIN SET ROLE r_contoare; PERFORM set_config('track_counts', 'off', true); INSERT INTO public.t_a VALUES (1); PERFORM set_config('track_counts', 'on', true); RESET ROLE; END \$s\$;"
+  qa postgres "REVOKE SET ON PARAMETER track_counts FROM r_contoare; REVOKE r_contoare FROM postgres" >/dev/null
+  # r7: sesiunea poate deveni superuser (apartenenta SET TRUE la supabase_admin) => refuz, chiar la fotografie
+  PRE_ADMIN="GRANT supabase_admin TO postgres WITH INHERIT FALSE, SET TRUE;" \
+    caz "$cale" contoare_membru_super 10 'PORTI_FARA_CONTOARE' - 'SELECT 1;'
+  qa postgres "REVOKE supabase_admin FROM postgres" >/dev/null
   caz "$cale" exceptie 0 "PORTI_EXCEPTIE: porti inrosite cu exceptie declarata: fn_pa_porti_lipsa: lipsa A; motiv: $MOTIV" - \
     "INSERT INTO public.proba_porti VALUES ('pa', 'lipsa A');" --permite-porti-rosii fn_pa_porti_lipsa --motiv-porti-rosii "$MOTIV"
   caz "$cale" exceptie_alta 10 'PORTI_ROSII_NOI' - "INSERT INTO public.proba_porti VALUES ('pa', 'lipsa A');" --permite-porti-rosii fn_pb_porti_e1_lipsa --motiv-porti-rosii "$MOTIV"

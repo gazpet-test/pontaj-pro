@@ -86,7 +86,7 @@ describe('runnerul — runda 21 (garda porților)', () => {
   })
   it('pasul după: fotografia, reamânarea, triggerele amânate, evaluarea + istoricul din același snapshot, apoi refuzurile în ordine', () => {
     const d = LIB.slice(LIB.indexOf('porti_dupa_sql() {'))
-    const ordine = ['PORTI_FARA_INAINTE', 'PORTI_FARA_CONTOARE', "printf '  SET CONSTRAINTS ALL IMMEDIATE;", 'PORTI_REAMANARE', 'CREATE TEMP TABLE porti_dup_', 'PORTI_ISTORIC_SCHIMBAT',
+    const ordine = ['PORTI_FARA_INAINTE', '"$PORTI_CONTOARE_REFUZ"', "printf '  SET CONSTRAINTS ALL IMMEDIATE;", 'PORTI_REAMANARE', 'CREATE TEMP TABLE porti_dup_', 'PORTI_ISTORIC_SCHIMBAT',
       'PORTI_ROSII_NOI', 'PORTI_EXCEPTIE_NEFOLOSITA', 'PORTI_EXCEPTIE: ', 'DROP FUNCTION pg_temp.porti_eval_']
     const poz = ordine.map(x => d.indexOf(x))
     expect(poz.every(p => p > 0)).toBe(true)
@@ -101,14 +101,17 @@ describe('runnerul — runda 21 (garda porților)', () => {
   })
   it('r5: reamânarea = scrieri ale livrării în tabele cu triggere amânabile proprii (contoarele tranzacției), DUPĂ golire; fără analiză de text', () => {
     const d = LIB.slice(LIB.indexOf('porti_dupa_sql() {'))
-    const tc = d.indexOf("current_setting('track_counts') IS DISTINCT FROM 'on'"), sc = d.indexOf("printf '  SET CONSTRAINTS ALL IMMEDIATE;"), ct = d.indexOf('pg_stat_get_xact_tuples_inserted(c.oid) + pg_catalog.pg_stat_get_xact_tuples_updated(c.oid) + pg_catalog.pg_stat_get_xact_tuples_deleted(c.oid) > 0')
+    const tc = d.indexOf('"$PORTI_CONTOARE_REFUZ"'), sc = d.indexOf("printf '  SET CONSTRAINTS ALL IMMEDIATE;"), ct = d.indexOf('pg_stat_get_xact_tuples_inserted(c.oid) + pg_catalog.pg_stat_get_xact_tuples_updated(c.oid) + pg_catalog.pg_stat_get_xact_tuples_deleted(c.oid) > 0')
     expect(tc > 0 && sc > tc && ct > sc).toBe(true)
-    // r6: contoarele garantate pe toata tranzactia (rolul nu le poate opri; nicio functie nu le seteaza)
-    for (const x of ['(SELECT r.rolsuper FROM pg_catalog.pg_roles r WHERE r.rolname = current_user) IS NOT FALSE',
-      "OR pg_catalog.has_parameter_privilege('track_counts', 'SET')", "unnest(p.proconfig) AS g(c) WHERE lower(g.c) LIKE 'track%%counts=%%'"]) {
-      expect(d.indexOf(x), x).toBeGreaterThan(tc)
-      expect(d.indexOf(x), x).toBeLessThan(sc)
-    }
+    // r6-r7: contoarele garantate pe toata tranzactia, la nivel de cluster (ACL-ul parametrului gol, sesiunea nu poate deveni superuser,
+    // nicio functie nu-l seteaza), verificat si la fotografie si inaintea golirii
+    const sig = LIB.slice(LIB.indexOf('PORTI_CONTOARE_SIGURE="'), LIB.indexOf('PORTI_CONTOARE_REFUZ="'))
+    for (const x of ["pg_catalog.current_setting('track_counts') = 'on'", "pg_catalog.aclexplode(a.paracl) x WHERE a.parname = 'track_counts')",
+      "pg_catalog.pg_has_role(session_user, r.oid, 'MEMBER') OR pg_catalog.pg_has_role(current_user, r.oid, 'MEMBER')",
+      "unnest(p.proconfig) AS g(c) WHERE lower(g.c) LIKE 'track%counts=%'"]) expect(sig, x).toContain(x)
+    expect(d.slice(0, sc)).toContain('"$PORTI_CONTOARE_REFUZ"')
+    const ina = LIB.slice(LIB.indexOf('porti_inainte_sql() {'), LIB.indexOf('porti_dupa_sql() {'))
+    expect(ina.indexOf('$PORTI_CONTOARE_REFUZ')).toBeLessThan(ina.indexOf('porti_eval_sql "$T"'))
     expect(d).toContain('WHERE t.tgdeferrable AND NOT t.tgisinternal')
     expect(d).not.toMatch(/prosrc ~\*|lanname|PORTI_AMANATE/)
     expect(LIB).not.toContain('PORTI_AMANATE_')
