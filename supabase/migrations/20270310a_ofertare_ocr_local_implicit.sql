@@ -23,9 +23,9 @@
 --   utilizator ca parametru (cerut_de / aprobat_de se citesc din BD).
 -- Ordinea lock-urilor (L06), aceeasi pe toate caile:
 --   * banii:  ofertare_ocrl_plafon (FOR UPDATE) -> ofertare_ocrl_cereri (FOR UPDATE) -> ai_plafon_lunar (prin fn_ai_plafon_*) -> rezervarea.
---   * documentul: ofertare_ingest_garda (FOR UPDATE, prin garda) -> ofertare_ocrl_cereri (FOR UPDATE) -> ofertare_documente_atribuire
---     (prin garda_rezultat) -> licitatia FOR KEY SHARE + documentul (prin fn_ofertare_cb_text_scrie). Garda e mutexul documentului: toate
---     caile care scriu documentul o iau intai.
+--   * documentul: ofertare_ingest_garda (FOR UPDATE, prin garda) -> ofertare_ocrl_cereri (FOR UPDATE) -> licitatia FOR KEY SHARE (explicit,
+--     inaintea documentului, ca ordinea comuna licitatie -> document din fn_ofertare_cb_text_scrie) -> ofertare_documente_atribuire (prin
+--     garda_rezultat, apoi fn_ofertare_cb_text_scrie). Garda e mutexul documentului: toate caile care scriu documentul o iau intai.
 --   * rezervarile NU au FK pe licitatie (FK = FOR KEY SHARE pe licitatie, care ar inchide un ciclu cu pornirea).
 -- Revenire: supabase/revenire/20270310a_ofertare_ocr_local_implicit_ROLLBACK.sql (refuza daca exista cereri / plafoane / rezervari).
 -- Fisa de securitate a-e (CLAUDE.md pct. 7): docs/ofertare/OCR_LOCAL_IMPLICIT.md §5 si antetul supabase/functions/ofertare-ocrl/index.ts.
@@ -94,7 +94,7 @@ BEGIN
   END IF;
   IF (SELECT string_agg(a.attname || ':' || format_type(a.atttypid, a.atttypmod), ',' ORDER BY a.attname) FROM pg_attribute a
        WHERE a.attrelid = 'public.ofertare_ingest_coada'::regclass AND NOT a.attisdropped AND a.attname IN ('licitatie_id', 'activ', 'cerut_de'))
-     IS DISTINCT FROM 'activ:boolean,cerut_de:uuid,licitatie_id:bigint' THEN
+     IS DISTINCT FROM 'activ:boolean,cerut_de:uuid,licitatie_id:integer' THEN
     RAISE EXCEPTION '20270310a: coloanele ofertare_ingest_coada nu au forma asteptata';
   END IF;
   -- starea INAINTE a drepturilor EXECUTE ale clientilor in public (POST: dupa = inainte + EXACT functiile declarate)
@@ -307,7 +307,7 @@ BEGIN
     END IF;
     INSERT INTO public.ofertare_ocrl_cereri (licitatie_id, document_id, cerut_de, fisier_path, pdf_sha256, pdf_octeti, pagini, critic, text_sha_cerere)
     VALUES (d.licitatie_id, p_doc_id, v_cerut, d.fisier_path, p_pdf_sha256, p_pdf_octeti, p_pagini,
-            coalesce(d.tip IN ('fisa_date', 'clarificare', 'raspuns_clarificare', 'formular'), false),
+            coalesce(d.tip IN ('fisa_date', 'raspuns_clarificare', 'formular'), false),
             CASE WHEN d.text_extras IS NULL THEN NULL ELSE encode(sha256(convert_to(d.text_extras, 'UTF8')), 'hex') END)
     RETURNING id INTO v_id;
   END IF;
@@ -504,7 +504,10 @@ BEGIN
      WHERE id = c.id;
     RETURN jsonb_build_object('refuz', 'depasit');
   END IF;
-  -- 4. scrierea prin garda (tokenul ei, in aceeasi tranzactie), apoi proveniența pe exact acest text
+  -- 4. scrierea prin garda (tokenul ei, in aceeasi tranzactie), apoi proveniența pe exact acest text. Licitatia FOR KEY SHARE INAINTEA
+  --    scrierii documentului (L06): fn_ofertare_cb_text_scrie o ia oricum, iar ordinea comuna din Ofertare e licitatie -> document
+  --    (altfel: documentul tinut de noi + licitatia ceruta dupa = ciclu cu o cale care tine licitatia FOR UPDATE si asteapta documentul)
+  PERFORM 1 FROM public.ofertare_licitatii WHERE id = c.licitatie_id FOR KEY SHARE;
   v_status := CASE WHEN coalesce(cardinality(v_nec), 0) > 0 THEN 'partial' ELSE 'procesat' END;
   r := public.ofertare_ingest_garda_rezultat(c.document_id, (g ->> 'token')::uuid, 'succes', c.pdf_sha256, c.pdf_octeti, NULL, NULL,
          jsonb_build_object('text_extras', p_text, 'pagini', c.pagini, 'pagini_procesate', c.pagini, 'pagini_necitite', coalesce(v_nec, '{}'),
