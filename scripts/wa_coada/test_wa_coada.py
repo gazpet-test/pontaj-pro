@@ -806,6 +806,9 @@ class TestExecutor(Baza):
         self.assertFalse(L.poarta_prima(pg, P("keydown", "keypress", "keyup", "keydown", "keyup"), m([True, True, True, False, False])))   # un keydown pierdut
         self.assertFalse(L.poarta_prima(pg, dupa + P("keydown"), m(ok["a_portii"] + [False], ok["a_portii"] + [True])))  # alta poarta a cozii
         self.assertFalse(L.poarta_prima(pg, dupa + P("keydown"), m(ok["a_portii"] + [True])))                         # poarta de doua ori
+        # cazuri care izoleaza cate o regula (numarul de ascultatori al paginii iese corect, deci doar regula respectiva refuza):
+        self.assertFalse(L.poarta_prima(pg, dupa, m([True, True, True, True, False, False])))        # poarta de doua ori in locul unui ascultator
+        self.assertFalse(L.poarta_prima(pg, dupa, m(ok["a_portii"], [True, True, True, True, False, False])))   # alta poarta a cozii in locul lui
         self.assertFalse(L.marcaj_valid({"poarta": True, "ai_nostri": [True], "a_portii": [True, False]}, 2))
         self.assertFalse(L.marcaj_valid({"poarta": 1, "ai_nostri": [], "a_portii": []}, 0))
         self.assertFalse(L.marcaj_valid({"poarta": True, "ai_nostri": [1], "a_portii": [True]}, 1))
@@ -886,6 +889,7 @@ class TestExecutor(Baza):
         # removeEventListener nu-l scoate (verificarea din acelasi pas JS trebuie sa vada ca poarta nu e prima si sa intoarca ok = false).
         js = ("class W { constructor() { this.l = []; this.lipicios = null; }\n"
               "  addEventListener(t, f, o) { const c = typeof o === 'object' ? !!o.capture : !!o;\n"
+              "    if (this.inlocuieste && t === 'keypress' && this.__waCoadaPorti && this.__waCoadaPorti.has(f)) f = this.inlocuieste;\n"   # punere stricata
               "    if (!this.l.some(x => x.t === t && x.f === f && x.c === c)) this.l.push({t, f, c, p: !this.fara_optiuni && typeof o === 'object' && !!o.passive,\n"
               "      once: !this.fara_optiuni && typeof o === 'object' && !!o.once, scos: false}); }\n"
               "  removeEventListener(t, f, o) { const c = typeof o === 'object' ? !!o.capture : !!o; if (f === this.lipicios) return;\n"
@@ -922,6 +926,9 @@ class TestExecutor(Baza):
               "const pasiv = () => {}; window.addEventListener('keyup', pasiv, {capture: true, passive: true}); window.fara_optiuni = true;\n"
               "r = R(Date.now() - 1, 'p'); rez.push(['optiuni', r.ok]); scoate('p'); window.fara_optiuni = false;\n"   # passive pierdut la repunere -> ok false
               "window.removeEventListener('keyup', pasiv, true);\n"
+              # punerea portii pe keypress inlocuita cu alt ascultator (Y): numarul iese corect, dar primul pe keypress nu e poarta -> ok false
+              "const Y = () => {}; window.inlocuieste = Y; r = R(Date.now() - 1, 'w'); rez.push(['inlocuit', r.ok]);\n"
+              "window.inlocuieste = null; scoate('w'); window.removeEventListener('keypress', Y, true);\n"
               "window.lipicios = cap; r = R(Date.now() - 1, 'c');\n"                      # cap nu poate fi scos: poarta NU e prima -> ok = false
               "rez.push(['lipicios', r, ordine()]); scoate('c'); window.lipicios = null;\n"
               # Jakarinos r2 P2: o functie-proxy a paginii cu capcane care ar consuma un `once` (dispatch reintrant) - marcajul nu mai atinge
@@ -955,7 +962,7 @@ class TestExecutor(Baza):
             ["scoate_alt_tok", False, s(2, "trecut")], ["vechi", {"tok": "b", "ok": True, "pagina": n(1)}, None, ["aliat"] + g + ["cap"]],
             ["shift", [False, False], 6, 3, s(0, None)], ["dupa", [True, True], 6, 3, s(1, "blocat")], ["dupa_2", [True, True], 6, 3, s(2, "blocat")],
             ["scoate", True, None, ["aliat", "cap"], {"poarta": False, "ai_nostri": [False], "a_portii": [False]}],
-            ["fara_poarta", [False, False], 8, 4], ["optiuni", False],
+            ["fara_poarta", [False, False], 8, 4], ["optiuni", False], ["inlocuit", False],
             ["lipicios", {"tok": "c", "ok": False, "pagina": n(1)}, ["aliat", "cap"] + g],
             ["proxy", True, 0, 0, ["aliat"] + g + ["cap", "?", "?"]],
             ["schimbat", {"tok": None, "ok": False, "pagina": n(1), "motiv": "ascultatorii paginii s-au schimbat in timpul citirii"}, ["aliat", "cap"], None],
