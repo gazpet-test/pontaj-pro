@@ -4,6 +4,8 @@ import {
   PRAG_CITIRI, SALT_KM, MAX_ORE, referintaIndependenta, verificaCitire, verificaCitiriAlimentare,
   sursaValoriiMari, descrieSursa, textConfirmareCitiri, confirmaCitiriAlimentari, incarcaCitiriActive,
   sursaCareTineSus, confirmaAjustareManuala, incarcaSurseMaxime, stabilesteSursa, textSursa,
+  GARDA_ACTIV, citireSuspectaFataDeActiv, verificaGardaActiv, verificaCitiriPentruSalvare, campGarda, areColoanaGardaCitire,
+  confirmaCitireDeVerificat,
 } from './citiriBord.js'
 import {
   calcUrmService, urmServiceLevel, urmServiceColor, urmServiceBadgeText, citireFisa, citireNeverosimila,
@@ -429,14 +431,15 @@ describe('confirmaCitiriAlimentari (pasul dinaintea scrierii)', () => {
       { id: 10, active_id: 7, data_alimentare: '2026-10-01', km_la_alimentare: 371200, ore_la_alimentare: null },
       { id: 11, active_id: 7, data_alimentare: '2026-10-15', km_la_alimentare: 569786, ore_la_alimentare: null },
     ],
-    logistica_active: [{ id: 7, km_actuali: 569786, ore_functionare_actuale: null }],
+    // valoarea de pe utilaj deja corectată (cu 569.786 pe utilaj, garda TKT-2026-0413 ar întreba la orice citire reală — testat separat)
+    logistica_active: [{ id: 7, km_actuali: 371200, ore_functionare_actuale: null }],
   }
   it('citire suspectă → cere confirmare cu mesajul; refuz = nu se scrie', async () => {
     const mesaje = []
     const ok = await confirmaCitiriAlimentari(clientFals(tabele), [{ active_id: 7, data_alimentare: '2026-10-20', km_la_alimentare: 980000, eticheta: 'PH-TEST' }], { confirma: m => { mesaje.push(m); return false } })
     assert.equal(ok, false)
     assert.equal(mesaje.length, 1)
-    assert.match(mesaje[0], /PH-TEST — Km la alimentare: 980\.000 km/)
+    assert.match(mesaje[0], /PH-TEST — Kilometrajul pare greșit: 980\.000 km față de 371\.200 km pe utilaj[^\n]*\n   Km la alimentare: 980\.000 km/)
   })
   it('citire normală → fără întrebare', async () => {
     let intrebat = false
@@ -469,5 +472,129 @@ describe('confirmaCitiriAlimentari (pasul dinaintea scrierii)', () => {
   it('textul de confirmare limitează lista și spune câte au rămas', () => {
     const t = textConfirmareCitiri(Array.from({ length: 14 }, (_, i) => ({ eticheta: `R${i}`, mesaje: ['x'] })), 12)
     assert.match(t, /… și încă 2 rânduri/)
+  })
+})
+
+describe('TKT-2026-0413: garda față de valoarea de pe utilaj (km 3.000 / ore 300)', () => {
+  it('pragurile = cele din BD (20270308a: fn_km_ore_garda_praguri), sursă independentă: tichetul', () => {
+    assert.deepEqual(GARDA_ACTIV, { km: 3000, ore: 300 })
+  })
+  it('predicatul: sub valoare sau peste prag = suspect; fix pe prag nu; fără valoare pe utilaj nu se judecă', () => {
+    const cazuri = [
+      [335298, 226000, 3000, true], [229000, 226000, 3000, false], [229001, 226000, 3000, true], [225999, 226000, 3000, true],
+      [226000, 226000, 3000, false], [500000, null, 3000, false], [500000, 0, 3000, false], [0, 226000, 3000, false],
+      [null, 226000, 3000, false], ['335298', '226000', 3000, true], [5301, 5000, 300, true], [5300, 5000, 300, false],
+    ]
+    for (const [n, a, s, asteptat] of cazuri) assert.equal(citireSuspectaFataDeActiv(n, a, s), asteptat, `${n} / ${a} / ${s}`)
+  })
+  it('mesajul cerut: „Kilometrajul pare greșit: X față de Y”', () => {
+    const m = verificaGardaActiv({ km_la_alimentare: 335298 }, { km: 226000, ore: null })
+    assert.equal(m.length, 1)
+    assert.equal(m[0].mesaj, 'Kilometrajul pare greșit: 335.298 km față de 226.000 km pe utilaj (cu 109.298 km mai mult; pragul e 3.000 km față de ultima citire).')
+    const r = verificaGardaActiv({ km_la_alimentare: 220000, ore_la_alimentare: 5400 }, { km: 226000, ore: 5000 })
+    assert.deepEqual(r.map(x => x.tip), ['km', 'ore'])
+    assert.match(r[0].mesaj, /^Kilometrajul pare greșit: 220\.000 km față de 226\.000 km pe utilaj \(mai puțin/)
+    assert.match(r[1].mesaj, /^Orele de bord par greșite: 5\.400 h față de 5\.000 h pe utilaj \(cu 400 h mai mult; pragul e 300 h/)
+    assert.deepEqual(verificaGardaActiv({ km_la_alimentare: 227000 }, { km: 226000 }), [])
+    assert.deepEqual(verificaGardaActiv({ km_la_alimentare: 227000 }, undefined), [])
+  })
+
+  // utilajul din tichet: 226.000 pe utilaj, alimentări în jur de 225–226 mii
+  const tabele = {
+    logistica_service_fise: [],
+    logistica_alimentari: [
+      { id: 1, active_id: 5, data_alimentare: '2026-12-10', km_la_alimentare: 225400, ore_la_alimentare: null },
+      { id: 2, active_id: 5, data_alimentare: '2026-12-14', km_la_alimentare: 226000, ore_la_alimentare: null },
+    ],
+    logistica_active: [{ id: 5, km_actuali: 226000, ore_functionare_actuale: null }],
+  }
+  const rand = km => ({ active_id: 5, data_alimentare: '2026-12-18', km_la_alimentare: km, eticheta: 'B-01-TST' })
+
+  it('cazul din tichet: 335.298 → o singură întrebare, cu mesajul gărzii; confirmat → rândul intră în „confirmate”, coloana există', async () => {
+    const mesaje = []
+    const v = await verificaCitiriPentruSalvare(clientFals(tabele), [rand(335298)], { confirma: m => { mesaje.push(m); return true } })
+    assert.equal(mesaje.length, 1)
+    assert.match(mesaje[0], /B-01-TST — Kilometrajul pare greșit: 335\.298 km față de 226\.000 km pe utilaj/)
+    assert.match(mesaje[0], /Dacă confirmi, alimentarea se salvează și km \/ orele utilajului se actualizează/)
+    assert.deepEqual([v.ok, [...v.confirmate], v.coloana], [true, [0], true])
+    assert.deepEqual(campGarda(v, 0), { citire_bord_stare: 'confirmata' })
+  })
+  it('saltul de 4.000 km (sub pragul vechi de 80.000, dar posibil în zile) e prins acum de gardă', async () => {
+    const mesaje = []
+    const v = await verificaCitiriPentruSalvare(clientFals(tabele), [{ ...rand(230000), data_alimentare: '2026-12-20' }], { confirma: m => { mesaje.push(m); return false } })
+    assert.equal(v.ok, false)
+    assert.equal(v.confirmate.size, 0)
+    assert.match(mesaje[0], /cu 4\.000 km mai mult/)
+  })
+  it('sub valoarea de pe utilaj (chiar cu puțin) → întreabă', async () => {
+    const mesaje = []
+    await verificaCitiriPentruSalvare(clientFals(tabele), [rand(225900)], { confirma: m => { mesaje.push(m); return true } })
+    assert.match(mesaje[0], /225\.900 km față de 226\.000 km pe utilaj \(mai puțin/)
+  })
+  it('citire normală (+1.500 km) → nicio întrebare, nicio confirmare, nicio sondă de coloană', async () => {
+    const c = clientFals(tabele)
+    let intrebat = false
+    const v = await verificaCitiriPentruSalvare(c, [rand(227500)], { confirma: () => { intrebat = true; return false } })
+    assert.deepEqual([v.ok, v.confirmate.size, intrebat], [true, 0, false])
+    assert.deepEqual(campGarda(v, 0), {})
+  })
+  it('import fără confirmarea gărzii (gardaSeConfirma: false) → textul spune că rămâne „de verificat”; nimic în confirmate', async () => {
+    const mesaje = []
+    const ok = await confirmaCitiriAlimentari(clientFals(tabele), [rand(335298)], { confirma: m => { mesaje.push(m); return true } })
+    assert.equal(ok, true)
+    assert.match(mesaje[0], /NU se actualizează: rămân „de verificat”/)
+    const v = await verificaCitiriPentruSalvare(clientFals(tabele), [rand(335298)], { gardaSeConfirma: false, confirma: () => true })
+    assert.equal(v.confirmate.size, 0)
+  })
+  it('indicii confirmați sunt cei din lista primită (rândurile fără citire sar, dar nu decalează indicii)', async () => {
+    const v = await verificaCitiriPentruSalvare(clientFals(tabele), [{ active_id: 5, data_alimentare: '2026-12-18' }, rand(227000), rand(335298)], { confirma: () => true })
+    assert.deepEqual([...v.confirmate], [2])
+    assert.deepEqual([campGarda(v, 0), campGarda(v, 1), campGarda(v, 2)], [{}, {}, { citire_bord_stare: 'confirmata' }])
+  })
+  it('înainte de migrare (coloana lipsă, 42703) → coloana false: fără câmp în cerere (altfel cererea ar pica), textul fără promisiuni', async () => {
+    const baza = clientFals(tabele)
+    const client = { from: t => {
+      const q = baza.from(t)
+      const sel = q.select
+      q.select = col => (col === 'citire_bord_stare'
+        ? { limit: () => Promise.resolve({ data: null, error: { code: '42703', message: 'column logistica_alimentari.citire_bord_stare does not exist' } }) }
+        : sel(col))
+      return q
+    } }
+    const mesaje = []
+    const v = await verificaCitiriPentruSalvare(client, [rand(335298)], { confirma: m => { mesaje.push(m); return true } })
+    assert.deepEqual([v.ok, [...v.confirmate], v.coloana], [true, [0], false])
+    assert.deepEqual(campGarda(v, 0), {})
+    assert.doesNotMatch(mesaje[0], /Dacă confirmi|de verificat/)
+  })
+  it('sonda coloanei: altă eroare = necunoscut (aruncă); verificarea o trece ca null, fără câmp în cerere', async () => {
+    const eroare = { from: () => ({ select: () => ({ limit: () => Promise.resolve({ data: null, error: { code: '57014', message: 'timeout' } }) }) }) }
+    await assert.rejects(areColoanaGardaCitire(eroare), { message: 'timeout' })
+    const ok = { from: () => ({ select: () => ({ limit: () => Promise.resolve({ data: [], error: null }) }) }) }
+    assert.equal(await areColoanaGardaCitire(ok), true)
+    assert.equal(campGarda({ coloana: null, confirmate: new Set([0]) }, 0).citire_bord_stare, undefined)
+  })
+
+  // client fals pentru confirmarea din fișa alimentării: înregistrează filtrele CAS și întoarce ce „ar întoarce” BD
+  const clientUpdate = (raspuns) => {
+    const jurnal = { upd: null, filtre: [] }
+    const q = {
+      update: v => { jurnal.upd = v; return q },
+      eq: (c, v) => { jurnal.filtre.push(['eq', c, v]); return q },
+      is: (c, v) => { jurnal.filtre.push(['is', c, v]); return q },
+      select: () => Promise.resolve(raspuns),
+    }
+    return { client: { from: t => { jurnal.tabel = t; return q } }, jurnal }
+  }
+  const alim = { id: 6651, active_id: 5, km_la_alimentare: 335298, ore_la_alimentare: null, citire_bord_stare: 'de_verificat' }
+  it('confirmaCitireDeVerificat: CAS pe stare + citire (L01); BD rejudecă → confirmata / normala / conflict', async () => {
+    const a = clientUpdate({ data: [{ id: 6651, citire_bord_stare: 'confirmata' }], error: null })
+    assert.equal(await confirmaCitireDeVerificat(a.client, alim), 'confirmata')
+    assert.equal(a.jurnal.tabel, 'logistica_alimentari')
+    assert.deepEqual(a.jurnal.upd, { citire_bord_stare: 'confirmata' })
+    assert.deepEqual(a.jurnal.filtre, [['eq', 'id', 6651], ['eq', 'citire_bord_stare', 'de_verificat'], ['eq', 'active_id', 5], ['eq', 'km_la_alimentare', 335298], ['is', 'ore_la_alimentare', null]])
+    assert.equal(await confirmaCitireDeVerificat(clientUpdate({ data: [{ id: 6651, citire_bord_stare: null }], error: null }).client, alim), 'normala')
+    assert.equal(await confirmaCitireDeVerificat(clientUpdate({ data: [], error: null }).client, alim), 'conflict')
+    await assert.rejects(confirmaCitireDeVerificat(clientUpdate({ data: null, error: { message: 'rețea' } }).client, alim), { message: 'rețea' })
   })
 })

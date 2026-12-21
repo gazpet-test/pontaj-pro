@@ -33,6 +33,19 @@ export const SALT_ORE = PRAG_CITIRI.ore.salt
 export const REGRES_ORE = PRAG_CITIRI.ore.regres
 export const MAX_ORE = PRAG_CITIRI.ore.plafon
 
+// TKT-2026-0413 (garda la saltul de km / ore): o alimentare cu 335.298 km în loc de ~226.000 a urcat km_actuali al utilajului.
+// Garda compară citirea cu valoarea de PE UTILAJ (km_actuali / ore_functionare_actuale): mai mică decât ea sau mai mare cu peste prag
+// = suspectă → omul confirmă explicit. Aceleași valori și același predicat ca în BD (migrarea 20270308a: fn_km_ore_garda_praguri,
+// fn_km_ore_citire_suspecta; paritate testată în scripts/pglite/test_logistica_garda_salt_km_local.mjs, L19). În BD, o citire suspectă
+// neconfirmată (QR, importuri automate) se salvează „de_verificat” și NU urcă valoarea de pe utilaj.
+export const GARDA_ACTIV = { km: 3000, ore: 300 }
+
+// nou / actual = numere (sau text numeric); fără valoare pe utilaj (null / 0) nu se judecă.
+export function citireSuspectaFataDeActiv(nou, actual, salt) {
+  const n = numar(nou), a = numar(actual), s = numar(salt)
+  return n != null && n > 0 && a != null && a > 0 && s != null && (n < a || n - a > s)
+}
+
 const ZI = /^\d{4}-\d{2}-\d{2}$/
 export const zi = v => (typeof v === 'string' && ZI.test(v.slice(0, 10)) ? v.slice(0, 10) : null)
 export const zileIntre = (a, b) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400000)
@@ -107,6 +120,23 @@ export function verificaCitiriAlimentare(alim, citiri) {
     const ref = referintaIndependenta(citiri?.[tip], alim.data_alimentare, prag.plafon)
     const m = verificaCitire(eticheta, alim[camp], ref, prag, alim.data_alimentare)
     if (m) out.push(m)
+  }
+  return out
+}
+
+// TKT-2026-0413: alimentarea față de valoarea de pe utilaj (activ = { km, ore }: km_actuali / ore_functionare_actuale).
+// Întoarce [{ tip, mesaj }] — mesajul cerut de owner: „Kilometrajul pare greșit: X față de Y”.
+export function verificaGardaActiv(alim, activ) {
+  const out = []
+  for (const [tip, camp] of [['km', 'km_la_alimentare'], ['ore', 'ore_la_alimentare']]) {
+    const v = numar(alim?.[camp]), a = numar(activ?.[tip]), salt = GARDA_ACTIV[tip]
+    if (!citireSuspectaFataDeActiv(v, a, salt)) continue
+    const u = PRAG_CITIRI[tip].unit
+    const cine = tip === 'km' ? 'Kilometrajul pare greșit' : 'Orele de bord par greșite'
+    const de = v < a
+      ? 'mai puțin decât valoarea de pe utilaj'
+      : `cu ${fmtNr(Math.round(v - a))} ${u} mai mult; pragul e ${fmtNr(salt)} ${u} față de ultima citire`
+    out.push({ tip, mesaj: `${cine}: ${fmtNr(v)} ${u} față de ${fmtNr(a)} ${u} pe utilaj (${de}).` })
   }
   return out
 }
@@ -245,11 +275,19 @@ export async function confirmaAjustareManuala(client, activId, valori, { confirm
 }
 
 // Textul pentru confirmare la salvare / import. probleme = [{ eticheta, mesaje: [] }].
-export function textConfirmareCitiri(probleme, max = 12) {
+// garda (TKT-2026-0413) = cel puțin un rând e semnalat față de valoarea de pe utilaj; coloana = garda există în BD (true / false / null);
+// gardaSeConfirma = apelantul trimite confirmarea omului (altfel citirea rămâne „de verificat”).
+export function textConfirmareCitiri(probleme, max = 12, { garda = false, coloana = null, gardaSeConfirma = true } = {}) {
   const linii = probleme.slice(0, max).map(p => `• ${p.eticheta ? p.eticheta + ' — ' : ''}${p.mesaje.join('\n   ')}`)
   const rest = probleme.length > max ? `\n… și încă ${probleme.length - max} ${probleme.length - max === 1 ? 'rând' : 'rânduri'}` : ''
+  let efect = ''
+  if (garda && coloana === true) {
+    efect = gardaSeConfirma
+      ? '\n\nDacă confirmi, alimentarea se salvează și km / orele utilajului se actualizează la valoarea scrisă.'
+      : '\n\nAlimentările semnalate față de utilaj se salvează, dar km / orele utilajului NU se actualizează: rămân „de verificat” (le confirmi din fișa alimentării, ✏️).'
+  }
   return '⚠️ Citiri de bord neobișnuite:\n\n' + linii.join('\n\n') + rest +
-    '\n\nO cifră greșită aici strică permanent kilometrajul / orele afișate și alertele de service pentru utilaj.' +
+    '\n\nO cifră greșită aici strică permanent kilometrajul / orele afișate și alertele de service pentru utilaj.' + efect +
     '\n\nVerifică cifra pe bon / la bord. Salvez oricum?'
 }
 
@@ -302,29 +340,83 @@ export async function incarcaCitiriActive(client, activIds, { excludeAlimIds = [
       const r = rez.get(Number(a.id)); if (!r) continue
       if (numar(a.km_actuali) != null) r.km.push({ val: Number(a.km_actuali), data: null, sursa: 'manual', id: null })
       if (numar(a.ore_functionare_actuale) != null) r.ore.push({ val: Number(a.ore_functionare_actuale), data: null, sursa: 'manual', id: null })
+      // TKT-2026-0413: valoarea de pe utilaj, pentru garda față de ea (verificaGardaActiv)
+      r.activ = { km: numar(a.km_actuali), ore: numar(a.ore_functionare_actuale) }
     }
   }
   return rez
 }
 
+// TKT-2026-0413: coloana citire_bord_stare există (migrarea 20270308a aplicată)? true / false; altă eroare = aruncă (necunoscut, L18).
+// Doar „există” se ține minte (pe client): după aplicare coloana nu mai dispare; „lipsă” se reverifică la următoarea salvare.
+const gardaBD = new WeakMap()
+export async function areColoanaGardaCitire(client) {
+  if (gardaBD.get(client) === true) return true
+  const { error } = await client.from('logistica_alimentari').select('citire_bord_stare').limit(0)
+  if (!error) { gardaBD.set(client, true); return true }
+  const msg = String(error.message || '')
+  if (error.code === '42703' || error.code === 'PGRST204' || (/citire_bord_stare/.test(msg) && /does not exist|could not find/i.test(msg))) return false
+  throw error
+}
+
+// Câmpul pe care îl adaugă apelantul în rândul i, după verificaCitiriPentruSalvare: confirmarea explicită a omului, DOAR când coloana
+// există sigur (altfel cererea ar pica înainte de migrare). Fără câmp, BD marchează singură citirea suspectă „de_verificat” (fail-closed).
+export const campGarda = (v, i = 0) => (v?.coloana === true && v.confirmate?.has(i) ? { citire_bord_stare: 'confirmata' } : {})
+
 // Pasul de verificare înaintea scrierii alimentărilor (formular, editare, import).
 // randuri = [{ active_id, data_alimentare, km_la_alimentare, ore_la_alimentare, eticheta? }].
-// true = se poate scrie (nimic suspect sau omul a confirmat); false = omul a renunțat.
-export async function confirmaCitiriAlimentari(client, randuri, { excludeAlimIds = [], deLa = null, confirma = m => window.confirm(m) } = {}) {
-  const deVerificat = (randuri || []).filter(r => r && r.active_id != null && (numar(r.km_la_alimentare) != null || numar(r.ore_la_alimentare) != null))
-  if (!deVerificat.length) return true
+// gardaSeConfirma = apelantul trimite confirmarea (campGarda) pentru rândurile semnalate de gardă; false = importuri care nu o trimit
+// (citirea suspectă rămâne „de verificat” în BD și nu urcă valoarea de pe utilaj — textul o spune).
+// Întoarce { ok, confirmate: Set(indici în randuri ai rândurilor cu gardă confirmate), coloana: true | false | null (necunoscut) }.
+export async function verificaCitiriPentruSalvare(client, randuri, { excludeAlimIds = [], deLa = null, confirma = m => window.confirm(m), gardaSeConfirma = true } = {}) {
+  const lista = randuri || []
+  const indici = lista.map((r, i) => i).filter(i => {
+    const r = lista[i]
+    return r && r.active_id != null && (numar(r.km_la_alimentare) != null || numar(r.ore_la_alimentare) != null)
+  })
+  const fara = { ok: true, confirmate: new Set(), coloana: null }
+  if (!indici.length) return fara
   let citiri
   try {
-    citiri = await incarcaCitiriActive(client, deVerificat.map(r => r.active_id), { excludeAlimIds, deLa })
+    citiri = await incarcaCitiriActive(client, indici.map(i => lista[i].active_id), { excludeAlimIds, deLa })
   } catch (e) {
-    return confirma(`⚠️ Nu am putut verifica citirile de bord (km / ore) față de istoric: ${e?.message || e}\n\nSalvez fără verificare?`)
+    // fără confirmare pe gardă: dacă citirea e suspectă, BD o marchează „de verificat” (nu urcă valoarea de pe utilaj)
+    return { ...fara, ok: confirma(`⚠️ Nu am putut verifica citirile de bord (km / ore) față de istoric: ${e?.message || e}\n\nSalvez fără verificare?`) }
   }
-  const probleme = []
-  for (const r of deVerificat) {
-    const mesaje = verificaCitiriAlimentare(r, citiri.get(Number(r.active_id)))
+  const probleme = [], cuGarda = []
+  for (const i of indici) {
+    const r = lista[i], c = citiri.get(Number(r.active_id))
+    const garda = verificaGardaActiv(r, c?.activ)
+    const mesaje = [...garda.map(g => g.mesaj), ...verificaCitiriAlimentare(r, c)]
+    if (garda.length) cuGarda.push(i)
     if (mesaje.length) probleme.push({ eticheta: r.eticheta || '', mesaje })
   }
-  return probleme.length ? confirma(textConfirmareCitiri(probleme)) : true
+  if (!probleme.length) return fara
+  let coloana = null
+  if (cuGarda.length) {
+    try { coloana = await areColoanaGardaCitire(client) } catch { coloana = null }
+  }
+  const ok = confirma(textConfirmareCitiri(probleme, 12, { garda: cuGarda.length > 0, coloana, gardaSeConfirma }))
+  return { ok, confirmate: ok && gardaSeConfirma ? new Set(cuGarda) : new Set(), coloana }
+}
+
+// Forma veche (true / false), pentru apelanții care nu trimit confirmarea gărzii (importul Rompetrol).
+export async function confirmaCitiriAlimentari(client, randuri, opts = {}) {
+  return (await verificaCitiriPentruSalvare(client, randuri, { gardaSeConfirma: false, ...opts })).ok
+}
+
+// TKT-2026-0413: biroul confirmă o citire rămasă „de_verificat” (QR, import, salvare fără confirmare). CAS pe starea și citirea văzute (L01):
+// dacă rândul s-a schimbat între timp → 'conflict'. BD rejudecă citirea față de valoarea de ACUM a utilajului: 'confirmata' (urcă valoarea
+// de pe utilaj, dacă e mai mare) sau 'normala' (nu mai e suspectă). Eroarea se aruncă (L18).
+export async function confirmaCitireDeVerificat(client, alim) {
+  let q = client.from('logistica_alimentari').update({ citire_bord_stare: 'confirmata' })
+    .eq('id', alim.id).eq('citire_bord_stare', 'de_verificat').eq('active_id', alim.active_id)
+  q = alim.km_la_alimentare == null ? q.is('km_la_alimentare', null) : q.eq('km_la_alimentare', alim.km_la_alimentare)
+  q = alim.ore_la_alimentare == null ? q.is('ore_la_alimentare', null) : q.eq('ore_la_alimentare', alim.ore_la_alimentare)
+  const { data, error } = await q.select('id, citire_bord_stare')
+  if (error) throw error
+  if (!data || !data.length) return 'conflict'
+  return data[0].citire_bord_stare === 'confirmata' ? 'confirmata' : 'normala'
 }
 
 // Maximul fiecărei surse pentru un activ (pentru „de unde vine valoarea mare”).
