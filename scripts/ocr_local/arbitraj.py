@@ -623,7 +623,13 @@ class Arbitraj:
         self.banca.rezerva(a, k, limita)
 
     def _deconteaza(self, a, k, usd):
-        self.banca.deconteaza(a, k, usd)
+        return self.banca.deconteaza(a, k, usd)   # True = decontarea confirmata (BancaERP); None = banca locala (registru sincron)
+
+    def _marcheaza_decontat(self, apeluri, a, ok):
+        # (#1486 r6 P2) decontarea CONFIRMATA se marcheaza separat de rezultatul apelului ('gata'): un 'gata' fara 'decontat' e reconciliat
+        # la reluare (erp_local.inchide_apeluri_necunoscute) cu costul salvat in decizie, aceeasi cheie, fara alt apel
+        if ok is True:
+            _adauga(apeluri, {'a': a, 'faza': 'decontat', 'la': int(self.acum())})
 
     def _cost_apel_local(self, a, implicit):
         """Costul unui apel `a` din registrul financiar, in USD: suma TUTUROR incercarilor lui (a, k) - decontat, altfel rezervat
@@ -828,19 +834,19 @@ class Arbitraj:
             return self._necunoscut(it, a, limita, decizii, apeluri, 'HTTP %s' % str(status)[:10])
         if status in (401, 403, 429):
             # refuz cert al API-ului (4xx): nefacturat; cheia respinsa / limita de rata -> pasul se opreste, itemul ramane nearbitrat
-            self._deconteaza(a, 1, 0.0)
             _adauga(apeluri, {'a': a, 'faza': 'gata', 'rezultat': 'refuz', 'status': status, 'la': int(self.acum())})
+            self._marcheaza_decontat(apeluri, a, self._deconteaza(a, 1, 0.0))
             raise Oprire('eroare', ('limita de rata API (HTTP 429)' if status == 429 else 'cheia API a fost respinsa (HTTP %d)' % status)
                          + ': arbitrajul se opreste, restul ramane nearbitrat (la om)')
         if status != 200:
             # alt refuz 4xx (cerere invalida, imagine respinsa ...): nefacturat, repetarea ar da acelasi refuz -> la om
-            self._deconteaza(a, 1, 0.0)
             r = {'id': it['id'], 'item_sha256': it['item_sha256'], 'decizie': 'needs_human', 'sursa': 'claude', 'text': '',
                  'motiv': 'API a refuzat cererea (HTTP %d): verificare manuala' % status, 'arbitru_model': model,
                  'prompt_versiune': self.k['versiune'], 'cost_usd': 0.0, 'cost_estimat': False, 'la_om': True,
                  'cerere': self.cerere, 'a': a, 'la': int(self.acum())}
             _adauga(decizii, r)
             _adauga(apeluri, {'a': a, 'faza': 'gata', 'rezultat': 'refuz', 'status': status, 'la': int(self.acum())})
+            self._marcheaza_decontat(apeluri, a, self._deconteaza(a, 1, 0.0))
             return r
         data = data if isinstance(data, dict) else {}
         u = data.get('usage') if isinstance(data.get('usage'), dict) else {}
@@ -867,7 +873,7 @@ class Arbitraj:
         _adauga(decizii, r)  # decizia INAINTEA decontarii: o cadere intre ele lasa rezervarea (limita de sus) in plafon
         # forma raspunsului (lungimi, clase, numaratori; niciodata textul): diagnosticul iesirilor refuzate (10.12.2026)
         _adauga(apeluri, {'a': a, 'faza': 'gata', 'rezultat': 'decizie', 'forma': forma, 'la': int(self.acum())})
-        self._deconteaza(a, 1, cost)
+        self._marcheaza_decontat(apeluri, a, self._deconteaza(a, 1, cost))
         return r
 
     def _necunoscut(self, it, a, limita, decizii, apeluri, cauza):

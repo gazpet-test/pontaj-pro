@@ -83,6 +83,11 @@ BEGIN
        || 'ofertare_ocrl_rezervari:ofertare_ocrl_rezervari_select:r:( SELECT fn_are_acces_ofertare() AS fn_are_acces_ofertare)' THEN
     RAISE EXCEPTION '20270310a revenire: drepturile / politicile tabelelor nu sunt cele livrate - nimic schimbat';
   END IF;
+  -- secventa cererilor: tot fara drepturi pentru alte roluri decat proprietarul (cum a livrat-o migrarea)
+  IF EXISTS (SELECT 1 FROM pg_class s CROSS JOIN LATERAL aclexplode(coalesce(s.relacl, acldefault('S', s.relowner))) x
+              WHERE s.oid = 'public.ofertare_ocrl_cereri_id_seq'::regclass AND x.grantee <> s.relowner) THEN
+    RAISE EXCEPTION '20270310a revenire: drepturile secventei ofertare_ocrl_cereri_id_seq nu sunt cele livrate - nimic schimbat';
+  END IF;
   -- fara date (dupa lock)
   IF EXISTS (SELECT 1 FROM public.ofertare_ocrl_cereri) OR EXISTS (SELECT 1 FROM public.ofertare_ocrl_plafon)
      OR EXISTS (SELECT 1 FROM public.ofertare_ocrl_rezervari) THEN

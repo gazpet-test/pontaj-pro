@@ -339,6 +339,13 @@ if (ruleaza('t1')) {
   ok(!r.ok && r.code === '42501', `service_role nu scrie direct cererile (doar prin RPC): ${r.code}`)
   r = await ca(db, 'service_role', null, `SELECT count(*) FROM public.ofertare_ocrl_rezervari`)
   ok(!r.ok && r.code === '42501', `service_role nu citeste direct rezervarile: ${r.code}`)
+  // (r6 P2) secventa cererilor: niciun drept pentru rolurile API (setval / nextval refuzate); cererile se creeaza doar prin functia DEFINER
+  for (const rol of ['anon', 'authenticated', 'service_role']) {
+    r = await ca(db, rol, U.OWNER, `SELECT setval('public.ofertare_ocrl_cereri_id_seq', 1000000)`)
+    ok(!r.ok && r.code === '42501', `${rol}: setval pe secventa cererilor refuzat (${r.code})`)
+    ok((await val(db, `SELECT has_sequence_privilege('${rol}', 'public.ofertare_ocrl_cereri_id_seq', 'USAGE') OR has_sequence_privilege('${rol}', 'public.ofertare_ocrl_cereri_id_seq', 'SELECT')
+      OR has_sequence_privilege('${rol}', 'public.ofertare_ocrl_cereri_id_seq', 'UPDATE')`)) === false, `${rol}: niciun drept pe secventa`)
+  }
   r = await ecran(db, U.RESP, RPC.cere(801, K(1), SHA_A, 10, 1))
   ok(!r.ok && r.code === '42501', `ecranul nu poate crea cereri (functia workerului): ${r.code}`)
   r = await ecran(db, U.RESP, RPC.preia('x'))
@@ -579,6 +586,7 @@ if (ruleaza('t2')) {
     ['configuratie schimbata', `ALTER FUNCTION public.fn_ofertare_ocrl_preia(text) SET work_mem = '4MB'`, /fn_ofertare_ocrl_preia.*nu e cea livrata/],
     ['drept in plus', `GRANT EXECUTE ON FUNCTION public.fn_ofertare_ocrl_preia(text) TO authenticated`, /drepturile functiilor/],
     ['drept pe tabel in plus', `GRANT INSERT ON public.ofertare_ocrl_plafon TO authenticated`, /drepturile \/ politicile tabelelor/],
+    ['drept pe secventa', `GRANT USAGE ON SEQUENCE public.ofertare_ocrl_cereri_id_seq TO authenticated`, /secventei ofertare_ocrl_cereri_id_seq/],
   ]) {
     await db.exec('BEGIN'); await db.exec(sql)
     const x = await (async () => { try { await db.exec(`SELECT set_config('gazpet.livrare_migrare', '${NUME_REV}:' || txid_current(), true)`); await db.exec(REV); return { ok: true } } catch (e) { return { ok: false, eroare: e.message } } })()
@@ -677,7 +685,8 @@ if (ruleaza('t3')) {
       // dupa 5 preluari: nimic de preluat, FARA eroare (o eroare aici ar bloca toata coada)
       const r = await srv(db, RPC.preia('srv-ai')); return r.ok && r.v.cerere === null }],
     ['drept EXECUTE in plus pentru anon', mutant(`  public.fn_ofertare_ocrl_anuleaza(bigint) TO authenticated;`, `  public.fn_ofertare_ocrl_anuleaza(bigint) TO authenticated, anon;`), null],
-    ['politica de citire deschisa', mutant(`CREATE POLICY ofertare_ocrl_plafon_select ON public.ofertare_ocrl_plafon FOR SELECT TO authenticated USING ((SELECT public.fn_are_acces_ofertare()));`,
+    ['secventa cererilor cu drepturile implicite', mutant(`REVOKE ALL ON SEQUENCE public.ofertare_ocrl_cereri_id_seq FROM PUBLIC, anon, authenticated, service_role;`, ``), null],
+    ['politica de citire deschisa',mutant(`CREATE POLICY ofertare_ocrl_plafon_select ON public.ofertare_ocrl_plafon FOR SELECT TO authenticated USING ((SELECT public.fn_are_acces_ofertare()));`,
       `CREATE POLICY ofertare_ocrl_plafon_select ON public.ofertare_ocrl_plafon FOR SELECT TO authenticated USING (true);`), async db => {
       await ecran(db, U.OWNER, RPC.porneste(LIC1, 5)); const r = await ecran(db, U.NOMOD, [`SELECT count(*)::int FROM public.ofertare_ocrl_plafon`, []]); return r.v === 0 }],
   ]

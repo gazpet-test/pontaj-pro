@@ -588,6 +588,27 @@ class PasTests(unittest.TestCase):
             self.assertEqual(p3.reconciliaza_restante(), 0)
             self.assertEqual(e.ops('deconteaza')[-1], ('deconteaza', {'cheie': r1['cheie'], 'cost': 0.0}), 'inchisa cu 0 dupa revenire')
 
+    def test_cadere_dupa_gata_inainte_de_decontare(self):
+        # Jakarinos #1486 r6 P2: decizia si 'gata' scrise, procesul cade INAINTE de decontare -> la reluare decontarea se face O DATA, cu costul
+        # salvat in decizie si aceeasi cheie (marcaj 'decontat'), fara niciun apel Claude; a doua reluare nu mai deconteaza nimic
+        with temporar() as tmp:
+            d = tmp / 'plan'
+            d.mkdir()
+            a1, a2 = 'a1' * 16, 'b2' * 16
+            (d / 'arbitraj_apeluri.jsonl').write_text(''.join(json.dumps(x) + '\n' for x in (
+                {'a': a1, 'faza': 'rezervare'}, {'a': a1, 'faza': 'start'}, {'a': a1, 'faza': 'gata', 'rezultat': 'decizie'},
+                {'a': a2, 'faza': 'rezervare'}, {'a': a2, 'faza': 'start'}, {'a': a2, 'faza': 'gata', 'rezultat': 'decizie'},
+                {'a': a2, 'faza': 'decontat'})), encoding='utf-8')
+            (d / 'decizii.jsonl').write_text(json.dumps({'a': a1, 'item_sha256': 'x', 'cost_usd': 0.0123}) + '\n'
+                                             + json.dumps({'a': a2, 'item_sha256': 'y', 'cost_usd': 0.02}) + '\n', encoding='utf-8')
+            e = EdgeFals({})
+            b = E.BancaERP(E.ApelErp(e, dormi=lambda s: None), 41, TOK)
+            E.inchide_apeluri_necunoscute(d, b)
+            self.assertEqual(e.ops('deconteaza'), [('deconteaza', {'cheie': E.BancaERP.cheie(a1), 'cost': 0.0123})], 'doar a1, o data')
+            E.inchide_apeluri_necunoscute(d, b)
+            self.assertEqual(len(e.ops('deconteaza')), 1, 'a doua reluare: nimic de decontat')
+            self.assertEqual(e.ops('rezerva'), [])
+
     def test_rezervare_existenta_refuzata_se_inchide_cu_cost_zero(self):
         # Jakarinos r1 P1: reluarea aceleiasi chei primeste refuz (autorizarea retrasa intre timp) -> fara apel, rezervarea inchisa cu 0
         e = EdgeFals({'rezerva': lambda a, n: ok({'refuz': 'plafon_oprit', 'existenta': True, 'motiv': 'oprit'})})

@@ -185,6 +185,9 @@ ALTER TABLE public.ofertare_ocrl_cereri ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.ofertare_ocrl_rezervari ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.ofertare_ocrl_plafon, public.ofertare_ocrl_cereri, public.ofertare_ocrl_rezervari FROM PUBLIC, anon, authenticated, service_role;
 GRANT SELECT ON public.ofertare_ocrl_plafon, public.ofertare_ocrl_cereri, public.ofertare_ocrl_rezervari TO authenticated;
+-- secventa identitatii cererilor: drepturile implicite Supabase (ALL pentru rolurile API) retrase; doar proprietarul (functiile DEFINER) o
+-- foloseste (Jakarinos #1486 r6 P2: setval din client = coliziuni / epuizarea id-urilor)
+REVOKE ALL ON SEQUENCE public.ofertare_ocrl_cereri_id_seq FROM PUBLIC, anon, authenticated, service_role;
 -- workerul NAS citeste cererile vii (filtrul candidatilor: un document cu cerere vie nu se mai ia)
 GRANT SELECT ON public.ofertare_ocrl_cereri TO service_role;
 CREATE POLICY ofertare_ocrl_plafon_select ON public.ofertare_ocrl_plafon FOR SELECT TO authenticated USING ((SELECT public.fn_are_acces_ofertare()));
@@ -664,6 +667,11 @@ BEGIN
      OR has_table_privilege('service_role', 'public.ofertare_ocrl_cereri', 'INSERT') OR has_table_privilege('service_role', 'public.ofertare_ocrl_cereri', 'UPDATE')
      OR has_table_privilege('service_role', 'public.ofertare_ocrl_plafon', 'SELECT') OR has_table_privilege('service_role', 'public.ofertare_ocrl_rezervari', 'SELECT') THEN
     RAISE EXCEPTION '20270310a: RLS / drepturile tabelelor noi nu sunt cele declarate';
+  END IF;
+  -- secventa: niciun drept pentru PUBLIC / rolurile API (ACL = doar proprietarul)
+  IF EXISTS (SELECT 1 FROM pg_class s CROSS JOIN LATERAL aclexplode(coalesce(s.relacl, acldefault('S', s.relowner))) x
+              WHERE s.oid = 'public.ofertare_ocrl_cereri_id_seq'::regclass AND x.grantee <> s.relowner) THEN
+    RAISE EXCEPTION '20270310a: secventa ofertare_ocrl_cereri_id_seq are drepturi pentru alte roluri decat proprietarul';
   END IF;
   IF current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270310a_ofertare_ocr_local_implicit:' || txid_current() THEN
     RAISE EXCEPTION '20270310a: garda final invalida';

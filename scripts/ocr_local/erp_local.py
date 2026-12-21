@@ -153,22 +153,24 @@ class BancaERP:
             raise ARB.Oprire('eroare', 'rezervarea nu e deschisa pentru apelul acesta')
         self.costuri[a] = suma
 
-    def _deconteaza(self, a, cost):
+    def _deconteaza(self, a, cost, confirmare=False):
+        """Decontarea in BD (o singura data; aceeasi cheie si acelasi cost la repetare = idempotenta). confirmare=True -> True / False
+        (confirmata sau nu); altfel costul decontat / None. Neconfirmata = restanta persistenta (Pas.reconciliaza_restante)."""
         try:
             self.api.op_reluabil('deconteaza', {'cheie': self.cheie(a), 'cost': cost})
         except Refuz as e:
             if cost is not None and cost > 0 and e.cod == '22023':  # costul real peste rezervare: decontare ca necunoscut (suma rezervata ramane)
-                return self._deconteaza(a, None)
+                return self._deconteaza(a, None, confirmare)
             self.nedecontate.append(a)
             self.restanta(self.cheie(a), cost)
             self.jurnal('erp_deconteaza_refuz', cerere=self.cerere_id, cod=str(e.cod)[:10])
-            return None
+            return False if confirmare else None
         except Necunoscut:
             self.nedecontate.append(a)
             self.restanta(self.cheie(a), cost)
             self.jurnal('erp_deconteaza_necunoscut', cerere=self.cerere_id)
-            return None
-        return cost
+            return False if confirmare else None
+        return True if confirmare else cost
 
     def inchide_zero(self, a):
         """Rezervarea unei chei al carei apel NU a plecat se inchide cu 0. True DOAR la confirmare: decontata acum / deja inchisa (55000) /
@@ -189,8 +191,9 @@ class BancaERP:
         cost = ARB.rotunjeste_sus(usd) if isinstance(usd, (int, float)) and not isinstance(usd, bool) and usd >= 0 else None
         if cost is not None and cost > self.costuri.get(a, math.inf):
             cost = None
-        rez = self._deconteaza(a, cost)
-        self.costuri[a] = rez if rez is not None else self.costuri.get(a, usd)
+        ok = self._deconteaza(a, cost, confirmare=True)
+        self.costuri[a] = cost if (ok and cost is not None) else self.costuri.get(a, usd)
+        return ok
 
     def necunoscut(self, a, limita):
         self._deconteaza(a, None)      # 'pastrata': suma rezervata ramane cheltuita
@@ -221,6 +224,24 @@ def inchide_apeluri_necunoscute(d, banca):
                 and re.fullmatch(r'[0-9a-f]{32}', x['a']):
             banca.necunoscut(x['a'], x.get('limita'))
             n += 1
+    # (#1486 r6 P2) apel incheiat ('gata' decizie / refuz) fara decontarea CONFIRMATA ('decontat'): o cadere intre rezultat si decontare ->
+    # decontarea se reface cu costul salvat in decizie (refuz = 0), aceeasi cheie, fara niciun apel; confirmata = marcajul 'decontat'
+    cale_ap = pathlib.Path(d) / 'arbitraj_apeluri.jsonl'
+    decontate = {x.get('a') for x in ap if isinstance(x, dict) and x.get('faza') == 'decontat'}
+    cale_dec = pathlib.Path(d) / 'decizii.jsonl'
+    dec = C._jsonl(cale_dec) if cale_dec.exists() else []
+    cost_dec = {x.get('a'): x.get('cost_usd') for x in dec if isinstance(x, dict) and isinstance(x.get('a'), str)}
+    for x in ap:
+        a = x.get('a') if isinstance(x, dict) else None
+        if not (isinstance(x, dict) and x.get('faza') == 'gata' and x.get('rezultat') in ('decizie', 'refuz') and a not in decontate
+                and isinstance(a, str) and re.fullmatch(r'[0-9a-f]{32}', a)):
+            continue
+        cost = 0.0 if x.get('rezultat') == 'refuz' else cost_dec.get(a)
+        if banca.deconteaza(a, 1, cost) is True:
+            with cale_ap.open('a', encoding='utf-8') as f:
+                f.write(json.dumps({'a': a, 'faza': 'decontat', 'reluare': True}) + '\n')
+            decontate.add(a)
+        n += 1
     return n
 
 
