@@ -21,6 +21,7 @@ Siguranta:
   - continutul documentului = DATE pentru model, nu instructiuni (regula 1 din prompt). Jurnalul cozii primeste doar id-uri,
     stari, numere si costuri, niciodata text din document."""
 import base64
+import collections
 import hashlib
 import http.client
 import json
@@ -536,18 +537,45 @@ def _cale_imagine(d, rel):
     raise ValueError('imaginea iese din plan')
 
 
+class BancaLocala:
+    """Banii arbitrajului pe registrul LOCAL al cozii (arbitraj_cost.jsonl, plafonul pe cerere si pe zi din config): comportamentul de
+    pana la 21.12.2026, neschimbat. Drumul ERP (erp_local.py) foloseste in loc o banca in BD (plafonul aprobat pe licitatie)."""
+
+    def __init__(self, arb):
+        self.arb = arb
+
+    def rezerva(self, a, k, limita):
+        self.arb._rezerva_local(a, k, limita)
+
+    def deconteaza(self, a, k, usd):
+        self.arb._deconteaza_local(a, k, usd)
+
+    def necunoscut(self, a, limita):
+        pass  # rezervarea ramane in registru (limita de sus = costul socotit)
+
+    def cost_apel(self, a, implicit):
+        return self.arb._cost_apel_local(a, implicit)
+
+
 class Arbitraj:
     """Arbitrajul unei cereri a cozii, plan cu plan (plafonul pe cerere si pragul needs_human sunt pe toata cererea).
-    http(cheie, corp) -> (status, json) e injectabil (testele nu fac apeluri reale)."""
+    http(cheie, corp) -> (status, json) e injectabil (testele nu fac apeluri reale). banca = cine rezerva / deconteaza banii
+    (implicit BancaLocala). fereastra (21.12.2026, drumul ERP, Q1 = C): pragul needs_human se masoara pe ULTIMELE `fereastra`
+    arbitraje, nu pe tot istoricul cererii (None = regula cumulata de pana acum)."""
 
     def __init__(self, root, cerere, cfg, cheie, contract, *, http=post_api, acum=time.time,
-                 verifica_oprire=None, jurnal=None, prag=PRAG_NH, minim=MIN_NH):
+                 verifica_oprire=None, jurnal=None, prag=PRAG_NH, minim=MIN_NH, banca=None, fereastra=None):
         self.root, self.cerere, self.cfg, self.cheie, self.k = pathlib.Path(root), cerere, cfg, cheie, contract
         self.http, self.acum, self.prag, self.minim = http, acum, prag, minim
         self.verifica_oprire = verifica_oprire or (lambda: None)
         self.jurnal = jurnal or (lambda ev, **k: None)
         self.oprire = None       # Oprire: dupa ea nu se mai face niciun apel in cererea asta
         self.n_claude = self.n_nh = 0  # pragul: arbitraje Claude (+ necunoscute) si needs_human (+ necunoscute) in cerere
+        if fereastra is not None and not (isinstance(fereastra, int) and not isinstance(fereastra, bool) and fereastra >= minim >= 1):
+            raise ValueError('fereastra pragului trebuie sa fie un intreg >= minim >= 1')
+        self.fereastra = fereastra
+        self.ultimele = collections.deque(maxlen=fereastra) if fereastra else None
+        self.banca = banca or BancaLocala(self)
 
     # --- banii --------------------------------------------------------------------------------------------------------
     def zi(self):
@@ -573,6 +601,15 @@ class Arbitraj:
                 sum(v['u'] for v in inc.values() if v['cerere'] == self.cerere))
 
     def cost_apel(self, a, implicit):
+        return self.banca.cost_apel(a, implicit)
+
+    def _rezerva(self, a, k, limita):
+        self.banca.rezerva(a, k, limita)
+
+    def _deconteaza(self, a, k, usd):
+        self.banca.deconteaza(a, k, usd)
+
+    def _cost_apel_local(self, a, implicit):
         """Costul unui apel `a` din registrul financiar, in USD: suma TUTUROR incercarilor lui (a, k) - decontat, altfel rezervat
         (Jakarinos #1353 r1 P2: decizia recuperata la reluare nu poate subraporta expunerea). Fara nicio linie in registru:
         `implicit` (limita din `start`). Pasul scrie azi o singura incercare (k = 1); k = 2 vine din registrele versiunii cu
@@ -606,7 +643,7 @@ class Arbitraj:
                 inc[cheie].update(u=unitati(usd), decontat=True)
         return inc
 
-    def _rezerva(self, a, k, limita):
+    def _rezerva_local(self, a, k, limita):
         """Rezervarea limitei de sus INAINTEA apelului, daca incape in ambele plafoane; altfel Oprire('plafon')."""
         zi, cer = self.cheltuit()
         u = unitati(limita)
@@ -618,11 +655,16 @@ class Arbitraj:
         _adauga(self._cost_path(), {'a': a, 'k': k, 'faza': 'rezervat', 'usd': limita, 'zi': self.zi(), 'cerere': self.cerere,
                                     'la': int(self.acum())})
 
-    def _deconteaza(self, a, k, usd):
+    def _deconteaza_local(self, a, k, usd):
         _adauga(self._cost_path(), {'a': a, 'k': k, 'faza': 'decontat', 'usd': usd, 'la': int(self.acum())})
 
     # --- pragul §8 ------------------------------------------------------------------------------------------------------
     def peste_prag(self):
+        if self.ultimele is not None:
+            # fereastra glisanta (drumul ERP): oprire doar cand ULTIMELE `fereastra` arbitraje sunt, in proportie > prag, la om
+            # (semnal de defect sistematic: pagini intoarse / benzi stricate), nu cand documentul e greu pe alocuri
+            n = len(self.ultimele)
+            return n >= self.minim and sum(self.ultimele) / n > self.prag
         return self.n_claude >= self.minim and self.n_nh / self.n_claude > self.prag
 
     def _numara(self, dec):
@@ -630,7 +672,10 @@ class Arbitraj:
             return
         if dec.get('sursa') == 'claude' and dec.get('decizie') in DECIZII_CLAUDE + ('necunoscut',):
             self.n_claude += 1
-            self.n_nh += dec['decizie'] in ('needs_human', 'necunoscut')
+            la_om = dec['decizie'] in ('needs_human', 'necunoscut')
+            self.n_nh += la_om
+            if self.ultimele is not None:
+                self.ultimele.append(1 if la_om else 0)
 
     # --- un plan --------------------------------------------------------------------------------------------------------
     def plan(self, d, doc):
@@ -782,6 +827,7 @@ class Arbitraj:
     def _necunoscut(self, it, a, limita, decizii, apeluri, cauza):
         """Rezultat ambiguu (retea / timeout / 5xx): fara alt apel, rezervarea RAMANE in plafon (nu se scrie decontarea: costul e
         limita de sus a incercarii, din registru), itemul e `necunoscut` si merge la om."""
+        self.banca.necunoscut(a, limita)
         cost = self.cost_apel(a, limita)
         r = {'id': it['id'], 'item_sha256': it['item_sha256'], 'decizie': 'necunoscut', 'sursa': 'claude', 'text': '',
              'motiv': 'rezultat ambiguu (%s), posibil platit: fara reincercare, verificare manuala' % cauza,

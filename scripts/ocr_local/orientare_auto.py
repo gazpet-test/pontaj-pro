@@ -20,16 +20,30 @@ DOMINANTA_NATIVA = 0.8    # direcția nativă majoritară: cel puțin 80% din ca
 PRAG_CERNEALA = 160       # gri sub atât = cerneală
 PRAG_RAND = 0.004         # fracțiunea de cerneală de la care un rând de pixeli face parte dintr-un rând de text
 LINIE_TABEL = 0.5         # rândurile de pixeli peste atât = linii de tabel / chenare, nu text
+LINIE_VERTICALA = 0.3     # coloanele de pixeli cu cerneală pe peste 30% din înălțime = linii verticale de tabel / chenare
+
+
+def coloane_linii(col):
+    """Indicii coloanelor de pixeli care sunt linii verticale (fracțiunea de cerneală pe coloană > LINIE_VERTICALA). Calibrarea
+    (Drobeta d2106 p. 109, tabel de tronsoane): fără scoaterea lor, fiecare rând de pixeli din tabel avea cerneală și euristica
+    măsura spațiul din celule, nu literele (pagina dreaptă ieșea „întoarsă”)."""
+    return [x for x, v in enumerate(col) if v > LINIE_VERTICALA]
 
 
 def profil(image):
-    """Fracțiunea de cerneală pe fiecare rând de pixeli (rândurile de text ORIZONTALE). Doar PIL: imaginea alb-negru, mediată pe
-    lățime (BOX) = media fiecărui rând."""
-    from PIL import Image
+    """Fracțiunea de cerneală pe fiecare rând de pixeli (rândurile de text ORIZONTALE), FĂRĂ liniile verticale de tabel. Doar PIL:
+    imaginea alb-negru, coloanele-linie albite, apoi mediată pe lățime (BOX) = media fiecărui rând."""
+    from PIL import Image, ImageDraw
     g = image.convert('L')
     bw = g.point(lambda v: 255 if v < PRAG_CERNEALA else 0)
-    col = bw.resize((1, g.height), Image.Resampling.BOX)
-    return [v / 255.0 for v in col.getdata()]
+    col = [v / 255.0 for v in bw.resize((g.width, 1), Image.Resampling.BOX).getdata()]
+    linii = coloane_linii(col)
+    if linii:
+        d = ImageDraw.Draw(bw)
+        for x in linii:
+            d.line([(x, 0), (x, g.height - 1)], fill=0)
+    rand = bw.resize((1, g.height), Image.Resampling.BOX)
+    return [v / 255.0 for v in rand.getdata()]
 
 
 def asimetrie_profil(prof):
