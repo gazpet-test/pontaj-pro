@@ -175,6 +175,12 @@ shadow root-ul browserului) si 19 elemente cu cuvintele file / upload / incarca 
   la urmatoarea instalare cu `install.ps1`, `-LegacyHelperSha256` = hash-ul NOU al lui `cgpt_pw.py` din raport.
 - Se instaleaza PESTE v4.6.6: `$GemHashVechi = AC8773B8...`, `$CgptHashVechi = F451BBFD...`, zona protejata noua `operator-v467`, copiile
   de siguranta cu sufixul `.v466`, fisierele noi cu `.v467`, marker `Razvan-v467`. Rollback-ul (mai jos) readuce v4.6.6 + cgpt_pw.py vechi.
+- **Copilot - decizia owner-ului (21.12.2026): varianta C.** `cop` iese COMPLET din lansator la URMATOAREA versiune a lui `run_paw.ps1`
+  (lista `cop` / ramura `cop` scoase, cand oricum se reinstaleaza `run_paw.ps1` si se recertifica cdx). v4.6.7 NU schimba `run_paw.ps1`:
+  pana atunci `cop` refuza clar (`COP_BLOCAT`), nimic nu pleaca. Nicio sesiune nu mai cere review Copilot: poarta ramane Jakarinos (+ Fable),
+  Gemini = a doua opinie. Smoke-ul `cop` de la pasul 6 ramane doar proba refuzului (se poate sari).
+- Pasii 1-6 + rollback de mai jos exista si ca scripturi gata de rulat (un script pe pas, hash-urile completate, jurnal, OK / EROARE):
+  `docs/server/instalari_2212/gemini/` (PR #1485), ordinea completa in `docs/server/instalari_2212/ORDINE.md`.
 
 Hash-urile vin din raportul de review, nu din acest fisier. Livrare: folderul din commit-ul
 aprobat ajunge in `$Source` (`git archive` al commit-ului, dezarhivat in
