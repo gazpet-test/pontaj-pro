@@ -196,6 +196,16 @@ Cerut la test (13.12.2026):
    - compatibilitatea cu `w_rezultat`, testată pe forma reală a RPC-ului.
 10. Problemele motorului: problema cu cod `P03.x` ajunge la P03; legătura P02→P03 și problema globală ajung la cadru.
 
+## Implementarea (21.12.2026, designul aprobat de owner: „Da, scrie codul”)
+- **Fișiere**: `worker/grafic-automat/bucati.mjs` (împărțirea, asamblarea, agregarea întrebărilor, problemele pe identitate, colectorul de respingeri — fără AI); `schema.mjs` (`SCHEMA_CADRU`, noul `SCHEMA_BUCATA`, `valideazaCadru`, `valideazaBucata`); `generator.mjs` (apelul plătit, conversația pe identitate, orchestrarea); promptul de bază + câte un rol (`PROMPT_CADRU`, `PROMPT_BUCATA`); `VERSIUNE_PROMPT` = sha256 al ambelor roluri.
+- **Deciziile deschise**: implementarea merge pe **C1** (fără migrare) și **A** (întrebările peste 60 nu se salvează), cum scrie la §7.
+- **Abateri de la text, cu motivul**:
+  - **max_tokens**: 64.000 la bucăți, dar **48.000 la cadru**. Cadrul are contextul mare (cerințele, ~115k tokeni pe Șincai): cu 64.000, rezervarea ar trece de 2 $ la prima citire de document.
+  - **Regulile motorului care se văd pe o singură predare** se verifică și în conversație, ca greșeala să se corecteze acolo, nu printr-o regenerare întreagă: categoria și executantul obligatorii, jalon = durată 0, cel mult un articol pe activitate, execuția cu articol (doar în bucăți). Motorul rămâne autoritatea.
+  - **Ordinea întrebărilor**: între blocante, întâi cele noi, apoi cele deja deschise, ca primul loc să fie mereu o blocantă nouă.
+  - Jaloanele programului au `executant: "Gazpet"` (motorul îl cere pe orice activitate în modul depunere).
+- **Rămân pentru PR-uri separate**: marja de 5 zile verificată după motor și regulile Șincai cu statut „fermă” (§„Reguli de grafic…”); exportul Excel pentru MS Project; persistența rezultatelor parțiale.
+
 ## Alternative cântărite
 - **A — limită 64.000 de tokeni într-o singură conversație**: mai puțin cod, dar riscul ca modelul să gândească tot graficul dintr-o dată rămâne. Owner-ul a ales B.
 - **Bucăți decise de model** (forma de acum, cu `preda_bucata` în aceeași conversație): contextul crește la fiecare tură, iar gândirea de la început cuprinde tot. Exact asta a eșuat.
