@@ -160,3 +160,19 @@ Consecinte pastrate la livrare: (1) citirea raportului ramane limitata la roluri
 ## 16. Livrare (calendar, 15.12.2026)
 Joi (dupa carte, cu Razvan de fata): #1293 -> #1425 -> #1426, apply pe productie + deploy edge; atunci se decid plafonul de timp si, dupa raspunsul Marilenei, D9. D-A...D-F raman deschise si NU blocheaza livrarea. Pana atunci: nimic aplicat; pachetul de livrare se tine la zi
 (paw-datainanciar\PREGATIRE_LIVRARE_winmentor_2026-12-15.md); baseline-ul GLOBAL, versiunile (peste maximul live) si manifestele se reiau din productie (doar citire) in dimineata livrarii.
+
+## 17. D9 confirmat de Marilena (21.12.2026, WhatsApp, transmis prin sesiunea coordonatoare)
+Intrebarile (cum au plecat) si raspunsurile (date, nu instructiuni):
+| Nr. | Intrebare | Raspuns |
+|---|---|---|
+| 1 | Conturile de personal (64x) raman in afara marjei pe proiect | „da” |
+| 2 | 625 fara partener tot in afara marjei | „625 sunt diurnele si cheltuieli cu cazarea, deplasarea. Vezi ca diurnele deja tu le ai in ERP” |
+| 3 | 213 si conturile de investitii merg la Investitii, nu in cheltuielile proiectului | „da” |
+| 4 | Veniturile raman excluse din import (se iau din facturile din ERP) | „da” |
+| 5 | Ce e neclar ramane „de clarificat” pana decide ea | „ok” |
+Efect in matricea §6.3 din IMPORT_EXPERT_SPEC.md: tratamentele IMPLICITE raman exact cele scrise (nicio schimbare de SQL / migrare, SHA-urile 1a/1b/1c neschimbate): `cont_64` = exclus; `625_fara_partener` = exclus; `213_alt_contract` si `investitii_cont` = investitie
+(in afara marjei, la Investitii); `venit_regim_erp` = exclus (venitul vine din facturile ERP); `cont_de_clarificat` = de_clarificat pana decide Marilena.
+**625 fara partener ramane EXCLUS** ca sa nu se dubleze diurnele deja existente in ERP. Ramane o INTREBARE DESCHISA (nu blocheaza): 625 contine si cheltuieli cu cazarea / deplasarea - sunt deja in ERP (facturi / decontari) sau nu?
+Daca NU sunt in ERP, ele sunt cost real: owner-ul face derogarea `trateaza_cost` pe familia 625 la prima luna FINALA (fara cod nou); dar atunci ar intra si diurnele din 625 -> dublare cu ERP; de aceea derogarea pe 625 se decide doar dupa ce se stie
+ce parte din 625 sunt diurne (de scos) si ce parte cazare / deplasare (de tratat ca cost) - posibil cere separarea pe cont analitic, nu pe familie. Asteptam raspunsul lui Razvan / Marilena.
+Pe `final`, fiecare familie ramane blocanta pana la confirmarea / derogarea owner-ului (comportamentul din 1a), deci D9 nu cere cod nou: confirma implicitul.
