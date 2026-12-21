@@ -29,14 +29,18 @@ import AppMobilManageri from './AppMobilManageri.jsx'
 
 const UID = '00000000-0000-4000-8000-000000000600', ALT = '00000000-0000-4000-8000-000000000601'
 const RAND_SITE = { site_id: 1, sites: { id: 1, name: 'Lucrare test' } }
+// token cu rolul în payload (esteContTeren citește rolul din JWT; semnătura o verifică serverul)
+const b64u = o => Buffer.from(JSON.stringify(o)).toString('base64url')
+const token = (uid, rol = 'authenticated') => `${b64u({ alg: 'HS256' })}.${b64u({ sub: uid, role: rol })}.semnatura-test`
 
 // clientul fals: profilul local (id, name, role, is_owner), lucrările (profile_sites / sites pentru owner), RPC-urile serverului
 // userAmanat = getUser ține utilizatorul din MOMENTUL cererii și răspunde abia la eliberare (ca o cerere în zbor cât se schimbă contul)
 // profilAmanat = citirea profilului local așteaptă eliberarea; rpcCont = { uid: { fn: răspuns } } = răspunsul serverului după contul
 // sesiunii din MOMENTUL apelului (ca un server real: tokenul trimis e al sesiunii curente)
+// sesiuneAmanata = getSession ține sesiunea din MOMENTUL cererii și răspunde la eliberare; rol = rolul din tokenul sesiunii inițiale
 function client({ email = 'mp@gazpet.ro', owner = false, lucrari = [RAND_SITE], eroareLucrari = false, lucrariAmanate = null, userAmanat = null,
-  profilAmanat = null, rpc = {}, rpcCont = null } = {}) {
-  let sesiune = { access_token: 'tok', user: { id: UID, email } }
+  profilAmanat = null, sesiuneAmanata = null, rol = 'authenticated', rpc = {}, rpcCont = null } = {}) {
+  let sesiune = { access_token: token(UID, rol), user: { id: UID, email } }
   const tabele = [], ascultatori = new Set(), apeluri = []
   const lant = tabel => {
     const rezList = () => {
@@ -57,9 +61,9 @@ function client({ email = 'mp@gazpet.ro', owner = false, lucrari = [RAND_SITE], 
   }
   return {
     tabele, apeluri,
-    schimbaCont(uid, mail = email) { sesiune = uid ? { access_token: 'tok2', user: { id: uid, email: mail } } : null; for (const f of [...ascultatori]) f(uid ? 'SIGNED_IN' : 'SIGNED_OUT', sesiune) },
+    schimbaCont(uid, mail = email) { sesiune = uid ? { access_token: token(uid), user: { id: uid, email: mail } } : null; for (const f of [...ascultatori]) f(uid ? 'SIGNED_IN' : 'SIGNED_OUT', sesiune) },
     auth: {
-      getSession: async () => ({ data: { session: sesiune }, error: null }),
+      getSession: async () => { const s = sesiune; if (sesiuneAmanata) await sesiuneAmanata.p; return { data: { session: s }, error: null } },
       getUser: async () => { const u = sesiune?.user || null; if (userAmanat) await userAmanat.p; return { data: { user: u }, error: null } },
       onAuthStateChange: f => { ascultatori.add(f); return { data: { subscription: { unsubscribe: () => ascultatori.delete(f) } } } },
     },
@@ -239,6 +243,36 @@ domObligatoriu('/m: porțile de afișare ale butoanelor', () => {
     await m.asteapta()
     expect(ref.client.tabele).toEqual(tabeleInainte)
     expect(tabeleInainte).not.toContain('sites')
+    expect(vizibile(m)).toEqual([])
+    expect(m.text()).toContain('Contul cu care ești conectat s-a schimbat')
+  })
+  // Jakarinos r3 P2 (1): sesiunea „teren” citită înainte de schimbarea contului nu mai deschide portalul teren după schimbare
+  for (const [caz, initial] of [['primul eveniment = deja contul nou', false], ['după un eveniment pentru contul vechi (epocă schimbată)', true]]) {
+    it(`r3 P2: sesiunea teren veche sosită după schimbarea contului (${caz}) -> nu se aplică, mesaj`, async () => {
+      const am = amana()
+      ref.client = client({ rol: 'teren', sesiuneAmanata: am })
+      const m = await monteazaM(null, false)
+      if (initial) await m.act(async () => { ref.client.schimbaCont(UID) })
+      await m.act(async () => { ref.client.schimbaCont(ALT, 'mp2@gazpet.ro') })
+      am.res()
+      await m.asteapta()
+      expect(m.text()).toContain('Contul cu care ești conectat s-a schimbat')
+      expect(vizibile(m)).toEqual([])
+      expect(ref.client.tabele).toEqual([])
+      expect(ref.client.apeluri).toEqual([])
+    })
+  }
+  // Jakarinos r3 P2 (2): primul eveniment e deja B, getUser întoarce A -> oprire definitivă, și după revenirea pe A
+  it('r3 P2: primul eveniment = B, getUser întoarce A, apoi revenire pe A -> niciun buton (oprirea e definitivă)', async () => {
+    const am = amana()
+    ref.client = client({ userAmanat: am })
+    const m = await monteazaM(prof({ is_owner: true }))
+    await m.act(async () => { ref.client.schimbaCont(ALT, 'x@extern.ro') })
+    am.res()
+    await m.asteapta()
+    expect(vizibile(m)).toEqual([])
+    await m.act(async () => { ref.client.schimbaCont(UID) })
+    await m.asteapta()
     expect(vizibile(m)).toEqual([])
     expect(m.text()).toContain('Contul cu care ești conectat s-a schimbat')
   })

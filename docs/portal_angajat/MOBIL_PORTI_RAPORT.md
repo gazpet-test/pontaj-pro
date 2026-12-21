@@ -158,3 +158,13 @@ Testele pure și cele de ecran rulează în AMBELE valori (pe ecran, constanta e
   Mutanți pe reparațiile r1 + r2: 10 / 10 prinși (forma r1 a ascultătorului, fără oprire pe contul vechi, lista negolită, Probe la cont
   schimbat, epoca blocată, fără verificare după profil / după probe, aprobatorul aplicat după schimbare, încărcarea oprită fără efect,
   epoca crescută și la primul eveniment).
+- **Runda 3: NO-GO, două P2** (P1 din r2 confirmat reparat, inclusiv A -> B -> A și A -> deconectare -> A): (1) ramura contului
+  „teren” se aplica ÎNAINTEA verificării epocii (o sesiune teren veche sosită după schimbarea contului deschidea portalul teren);
+  (2) dacă primul eveniment era deja contul B și `getUser` întorcea A, încărcarea se oprea fără marcajul definitiv, iar revenirea pe A
+  reactiva butoane (ex. „Raportare problemă”).
+- **Reparația (r4)**: verificarea epocii stă înaintea ramurii „teren”, plus comparația sesiunii citite cu contul știut de ascultător
+  (primul eveniment poate fi deja alt cont); oprirea pe utilizator vechi e definitivă (`opreste()`: niciun buton + mesaj, și după
+  revenire). Comportamentul conturilor teren e același când contul nu se schimbă în timpul încărcării.
+  Teste noi: sesiunea teren veche sosită după schimbare (primul eveniment = contul nou; după un eveniment pentru contul vechi), fără
+  nicio citire / RPC; primul eveniment = B, `getUser` = A, apoi revenire pe A = niciun buton.
+  Mutanți pe toate reparațiile (r1-r3): 13 / 13 prinși. Suitele atinse (11 fișiere): 290 / 290 verzi.

@@ -135,14 +135,17 @@ export default function AppMobilManageri({ authProfile = null, authGata = false 
       const opreste = () => { setIncarcareOprita(true); setLoading(false) }
       // contul „teren” NU are drepturi pe tabele: se recunoaște din rolul JWT ÎNAINTEA oricărei citiri și primește doar portalul
       const { data: { session } } = await supabase.auth.getSession()
+      // r3 P2: epoca se verifică ÎNAINTEA ramurii „teren” (o sesiune teren veche, sosită după schimbarea contului, nu se mai aplică)
+      // ...și sesiunea citită trebuie să fie contul sesiunii știut de ascultător (primul eveniment poate fi deja alt cont)
+      if (!viu() || (sesiuneRef.current !== undefined && sesiuneRef.current !== (session?.user?.id || null))) return opreste()
       if (esteContTeren(session)) { setTeren({ uid: session.user?.id || null }); setLoading(false); return }
-      if (!viu()) return opreste()
       const { data: { user } } = await supabase.auth.getUser()
       if (!viu()) return opreste()
       if (!user) { setLoading(false); return }
       setUserErp(user)
       // sesiunea a trecut deja pe alt cont (eveniment sosit cât se citea utilizatorul): nimic din contul vechi nu se mai cere și nu se arată
-      if (sesiuneRef.current !== undefined && sesiuneRef.current !== user.id) { setLoading(false); return }
+      // r3 P2: oprire DEFINITIVĂ (o revenire ulterioară pe contul citit nu reactivează nimic din încărcarea abandonată)
+      if (sesiuneRef.current !== undefined && sesiuneRef.current !== user.id) return opreste()
       if (sesiuneRef.current === undefined) { sesiuneRef.current = user.id; setUidSesiune(user.id) }
       // tabul MP: doar o întrebare către server (fără drept nou); o eroare = butonul nu apare (accesul real îl decide serverul la fiecare apel)
       Promise.resolve(supabase.rpc('fn_concediu_mp_este_aprobator')).then(({ data, error }) => { if (viu()) setAprobatorMp(!error && data === true) }).catch(() => { if (viu()) setAprobatorMp(false) })
