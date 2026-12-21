@@ -95,6 +95,9 @@ export default function AppMobilManageri({ authProfile = null, authGata = false 
   const portalRef = useRef(null)                   // clientul portalului legat de cont (închis la demontare / schimbarea contului)
 
   const ascultaRef = useRef(false)                 // ascultătorul de schimbare a contului e instalat (fără el portalul ERP NU se oferă)
+  // porțile butoanelor (Jakarinos r1 P1): contul sesiunii din ULTIMUL eveniment onAuthStateChange, ținut și ÎN TIMPUL încărcării inițiale
+  // (undefined = niciun eveniment încă); încărcarea nu-l suprascrie, deci un rezultat al contului vechi sosit după schimbare nu arată nimic
+  const sesiuneRef = useRef(undefined)
 
   // contul sesiunii se schimbă (alt tab, deconectare + conectare): portalul contului vechi se închide DEFINITIV, înaintea oricărei alte acțiuni
   useEffect(() => {
@@ -102,9 +105,10 @@ export default function AppMobilManageri({ authProfile = null, authGata = false 
     try {
       abonare = supabase.auth.onAuthStateChange((_ev, session) => {
         const uid = session?.user?.id || null
+        sesiuneRef.current = uid
+        setUidSesiune(uid)   // porțile butoanelor: alt cont decât cel încărcat = necunoscut (ascuns)
         if (contRef.current === null || uid === contRef.current) return
         contRef.current = uid
-        setUidSesiune(uid)   // porțile butoanelor: datele încărcate sunt ale contului vechi -> necunoscut (ascuns)
         if (portalRef.current) { portalRef.current.inchide(); portalRef.current = null }
         setPortalErp(null)
         setView(v => (v === 'portal_erp' ? 'launcher' : v))
@@ -125,13 +129,16 @@ export default function AppMobilManageri({ authProfile = null, authGata = false 
       if (esteContTeren(session)) { setTeren({ uid: session.user?.id || null }); setLoading(false); return }
       const { data: { user } } = await supabase.auth.getUser()
       if (!user) { setLoading(false); return }
+      setUserErp(user)
+      // sesiunea a trecut deja pe alt cont (eveniment sosit cât se citea utilizatorul): nimic din contul vechi nu se mai cere și nu se arată
+      if (sesiuneRef.current !== undefined && sesiuneRef.current !== user.id) { setLoading(false); return }
+      if (sesiuneRef.current === undefined) { sesiuneRef.current = user.id; setUidSesiune(user.id) }
       // tabul MP: doar o întrebare către server (fără drept nou); o eroare = butonul nu apare (accesul real îl decide serverul la fiecare apel)
       Promise.resolve(supabase.rpc('fn_concediu_mp_este_aprobator')).then(({ data, error }) => setAprobatorMp(!error && data === true)).catch(() => setAprobatorMp(false))
       // portalul propriu (calea ERP): o singură întrebare, pe clientul LEGAT de cont; orice în afară de true = butonul nu apare; un răspuns
       // sosit după schimbarea contului (sau după închiderea clientului) nu deschide nimic
       // fără ascultătorul de schimbare a contului sau fără clientul legat (configurare lipsă) = fără portal (fail-closed), restul /m merge
       contRef.current = user.id
-      setUserErp(user); setUidSesiune(user.id)
       let pc = null
       if (ascultaRef.current) {
         try { pc = creeazaClientPortalErp(user.id, async () => (await supabase.auth.getSession()).data?.session?.access_token || null) } catch { pc = null }
@@ -177,7 +184,10 @@ export default function AppMobilManageri({ authProfile = null, authGata = false 
   // ── Launcher ──
   // porțile: un singur calcul (src/mobilPortiLogica.js); FIECARE buton are câmpul `vizibil` și se arată doar la vizibil === true
   const viz = vizibilitateButoane({ authProfile, authGata, uidIncarcat: userErp?.id || null, uidSesiune, user: userErp, sites, sitesStare })
-  const butoane = [
+  // contul sesiunii nu mai e cel pentru care s-a încărcat ecranul (Jakarinos r1 P1): niciun buton, nici cele decise de server pentru contul
+  // vechi (Concedii / Portal / Probe); mesaj în loc de ecran gol
+  const contSchimbat = !!userErp && uidSesiune !== userErp.id
+  const butoane = contSchimbat ? [] : [
     { icon: '📋', label: 'Raport\nlucrare', color: G.logistica, onClick: () => setView('raport'), vizibil: viz.raport },
     { icon: '⏱️', label: 'Pontaj\nechipă', color: G.blue, onClick: () => nav('/pontaj'), vizibil: viz.pontaj },
     { icon: '🎫', label: 'Raportare\nproblemă', color: G.orange, onClick: () => nav('/tichete?action=new'), vizibil: viz.tichet },
@@ -209,8 +219,10 @@ export default function AppMobilManageri({ authProfile = null, authGata = false 
             <span style={{ fontSize: 15, fontWeight: 700, textAlign: 'center', whiteSpace: 'pre-line', lineHeight: 1.25 }}>{b.label}</span>
           </button>
         ))}
-        {probeWrite && <button onClick={() => setView('probe')} style={{ background: G.surface, border: `1px solid ${G.border}`, borderLeft: `4px solid ${G.blue}`, borderRadius: 16, padding: '26px 14px', minHeight: 110, gridColumn: '1 / -1', color: G.text, fontSize: 19, fontWeight: 800, fontFamily: 'inherit', cursor: 'pointer' }}>Probe presiune</button>}
-        {!butoane.length && !probeWrite && <div style={{ gridColumn: '1 / -1', color: G.muted, fontSize: 14, textAlign: 'center', padding: '20px 8px' }}>
+        {probeWrite && !contSchimbat && <button onClick={() => setView('probe')} style={{ background: G.surface, border: `1px solid ${G.border}`, borderLeft: `4px solid ${G.blue}`, borderRadius: 16, padding: '26px 14px', minHeight: 110, gridColumn: '1 / -1', color: G.text, fontSize: 19, fontWeight: 800, fontFamily: 'inherit', cursor: 'pointer' }}>Probe presiune</button>}
+        {contSchimbat && <div style={{ gridColumn: '1 / -1', color: G.yellow, fontSize: 14, textAlign: 'center', padding: '20px 8px' }}>
+          Contul cu care ești conectat s-a schimbat. Redeschide pagina ca să vezi acțiunile contului curent.</div>}
+        {!contSchimbat && !butoane.length && !probeWrite && <div style={{ gridColumn: '1 / -1', color: G.muted, fontSize: 14, textAlign: 'center', padding: '20px 8px' }}>
           Nu ai încă nicio acțiune disponibilă aici. Dacă îți trebuie una, cere accesul celui care administrează conturile.</div>}
       </div>
       <div style={{ textAlign: 'center', marginTop: 30 }}>

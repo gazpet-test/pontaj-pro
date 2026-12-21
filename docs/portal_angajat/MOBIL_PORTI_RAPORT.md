@@ -128,5 +128,21 @@ Testele pure și cele de ecran rulează în AMBELE valori (pe ecran, constanta e
   ignorată, raport fără lucrări, raport pe eroare, tichet fără e-mail intern, pontaj pe alt modul, transport fără poartă, lista
   nefiltrată, eroarea listei de lucrări tratată ca listă goală, rutele cu bypass-ul din /m, altă regulă în `DoarIntern`.
 - Neverificat: telefonul real (ecranul live), din lipsa unui cont de test cu drepturi diferite fără schimbări de acces.
-- Jakarinos: vezi secțiunea de mai jos.
 - Fără migrări, fără funcții edge, fără drepturi, fără date reale. Merge: nu l-am făcut.
+
+## Review Jakarinos
+
+- **Runda 1: NO-GO, un P1** — dacă sesiunea trecea pe alt cont ÎN TIMPUL încărcării inițiale (înainte ca ecranul să-și fi memorat
+  contul), ascultătorul ignora evenimentul, iar încărcarea scria apoi contul vechi ca „cont al sesiunii”: butonul „Raportare problemă”
+  putea apărea după e-mailul contului vechi pentru un cont nou extern. Confirmate: paritatea `hasModuleAccess` / `DoarIntern`, regula
+  exactă `executie` editor / admin, ecranele deschise nu depind de `authGata`.
+- **Reparația (r2)**: ascultătorul memorează contul sesiunii de la PRIMUL eveniment (și în timpul încărcării, `sesiuneRef`); încărcarea
+  nu-l mai suprascrie; un utilizator citit care nu mai e contul sesiunii oprește încărcarea (nimic cerut pentru contul vechi: profil,
+  lucrări, RPC-uri); cât timp contul sesiunii diferă de cel încărcat, lansatorul nu arată NICIUN buton (nici Concedii / Portal / Probe
+  decise de server pentru contul vechi) și spune „Contul cu care ești conectat s-a schimbat. Redeschide pagina…”.
+  Teste noi: schimbare A -> B (extern) cât `getUser` e în zbor (niciun buton, nicio citire / RPC pentru A); schimbare cât se încarcă
+  lucrările (niciun buton, nici Concedii / Probe); eveniment pentru ACELAȘI cont în timpul încărcării (nimic ascuns).
+  Mutanți pe reparație: 4 / 5 prinși (forma r1 a ascultătorului, fără oprire pe contul vechi, lista negolită, Probe la cont schimbat);
+  al 5-lea („încărcarea suprascrie contul sesiunii”) e ECHIVALENT: după oprirea pe contul vechi, contul sesiunii e fie necunoscut, fie
+  egal cu cel încărcat, deci suprascrierea nu schimbă nimic observabil.
+  Suitele atinse (11 fișiere): 283 / 283 verzi; `npx vite build` verde.

@@ -31,9 +31,10 @@ const UID = '00000000-0000-4000-8000-000000000600', ALT = '00000000-0000-4000-80
 const RAND_SITE = { site_id: 1, sites: { id: 1, name: 'Lucrare test' } }
 
 // clientul fals: profilul local (id, name, role, is_owner), lucrările (profile_sites / sites pentru owner), RPC-urile serverului
-function client({ email = 'mp@gazpet.ro', owner = false, lucrari = [RAND_SITE], eroareLucrari = false, lucrariAmanate = null, rpc = {} } = {}) {
+// userAmanat = getUser ține utilizatorul din MOMENTUL cererii și răspunde abia la eliberare (ca o cerere în zbor cât se schimbă contul)
+function client({ email = 'mp@gazpet.ro', owner = false, lucrari = [RAND_SITE], eroareLucrari = false, lucrariAmanate = null, userAmanat = null, rpc = {} } = {}) {
   let sesiune = { access_token: 'tok', user: { id: UID, email } }
-  const tabele = [], ascultatori = new Set()
+  const tabele = [], ascultatori = new Set(), apeluri = []
   const lant = tabel => {
     const rezList = () => {
       if (eroareLucrari && (tabel === 'profile_sites' || tabel === 'sites')) return { data: null, error: { message: 'Failed to fetch' } }
@@ -49,15 +50,15 @@ function client({ email = 'mp@gazpet.ro', owner = false, lucrari = [RAND_SITE], 
     return o
   }
   return {
-    tabele,
-    schimbaCont(uid) { sesiune = uid ? { access_token: 'tok2', user: { id: uid, email } } : null; for (const f of [...ascultatori]) f(uid ? 'SIGNED_IN' : 'SIGNED_OUT', sesiune) },
+    tabele, apeluri,
+    schimbaCont(uid, mail = email) { sesiune = uid ? { access_token: 'tok2', user: { id: uid, email: mail } } : null; for (const f of [...ascultatori]) f(uid ? 'SIGNED_IN' : 'SIGNED_OUT', sesiune) },
     auth: {
       getSession: async () => ({ data: { session: sesiune }, error: null }),
-      getUser: async () => ({ data: { user: sesiune?.user || null }, error: null }),
+      getUser: async () => { const u = sesiune?.user || null; if (userAmanat) await userAmanat.p; return { data: { user: u }, error: null } },
       onAuthStateChange: f => { ascultatori.add(f); return { data: { subscription: { unsubscribe: () => ascultatori.delete(f) } } } },
     },
     from: t => { tabele.push(t); return lant(t) },
-    rpc: fn => Promise.resolve({ data: fn in rpc ? rpc[fn] : false, error: null }),
+    rpc: fn => { apeluri.push(fn); return Promise.resolve({ data: fn in rpc ? rpc[fn] : false, error: null }) },
   }
 }
 const prof = (extra = {}) => ({ id: UID, is_owner: false, module_access: [], module_access_levels: {}, ...extra })
@@ -164,6 +165,39 @@ domObligatoriu('/m: porțile de afișare ale butoanelor', () => {
     await m.act(async () => { ref.client.schimbaCont(ALT) })
     await m.asteapta()
     expect(vizibile(m)).toEqual([])
+  })
+  // Jakarinos r1 P1: schimbarea contului ÎN TIMPUL încărcării inițiale nu se pierde (contul extern B nu vede butoanele contului intern A)
+  it('r1 P1: contul trece A -> B (extern) cât getUser al lui A e în zbor -> niciun buton, mesaj, nimic cerut pentru A', async () => {
+    const am = amana()
+    ref.client = client({ userAmanat: am, rpc: { fn_concediu_mp_este_aprobator: true, probe_teren_acces: true } })
+    const m = await monteazaM(prof({ is_owner: true }))
+    expect(m.text()).toContain('Se încarcă')
+    await m.act(async () => { ref.client.schimbaCont(ALT, 'x@extern.ro') })
+    am.res()
+    await m.asteapta()
+    expect(vizibile(m)).toEqual([])
+    expect(m.text()).toContain('Contul cu care ești conectat s-a schimbat')
+    expect(ref.client.tabele).toEqual([])                                     // nici profilul, nici lucrările contului vechi
+    expect(ref.client.apeluri).toEqual([])
+  })
+  it('r1 P1: contul se schimbă cât se încarcă lucrările -> niciun buton (nici Concedii / Probe ale contului vechi)', async () => {
+    const am = amana()
+    ref.client = client({ lucrariAmanate: am, rpc: { fn_concediu_mp_este_aprobator: true, probe_teren_acces: true } })
+    const m = await monteazaM(prof({ is_owner: true }))
+    await m.act(async () => { ref.client.schimbaCont(ALT, 'x@extern.ro') })
+    am.res()
+    await m.asteapta()
+    expect(vizibile(m)).toEqual([])
+    expect(m.text()).toContain('Contul cu care ești conectat s-a schimbat')
+  })
+  it('r1 P1: evenimentul de sesiune pentru ACELAȘI cont în timpul încărcării nu ascunde nimic', async () => {
+    const am = amana()
+    ref.client = client({ userAmanat: am })
+    const m = await monteazaM(prof({ is_owner: true }))
+    await m.act(async () => { ref.client.schimbaCont(UID) })
+    am.res()
+    await m.asteapta()
+    expect(vizibile(m)).toEqual([RAPORT, PONTAJ, TICHET, TRANSPORT, USCARE])
   })
   it('Concedii / Portal / Probe: neschimbate (decide răspunsul serverului), independente de porțile noi', async () => {
     ref.client = client({ email: 'x@extern.ro', lucrari: [], rpc: { fn_concediu_mp_este_aprobator: true, probe_teren_acces: true } })

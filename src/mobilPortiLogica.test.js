@@ -90,7 +90,7 @@ describe('profilVerificat', () => {
 // ── static: lansatorul nu mai are niciun buton fix (fiecare are `vizibil`), iar lista se filtrează pe vizibil === true ──
 describe('static: AppMobilManageri, lista de butoane', () => {
   const cod = readFileSync(new URL('./AppMobilManageri.jsx', import.meta.url), 'utf8').replace(/\r/g, '')
-  const i0 = cod.indexOf('  const butoane = [\n'), i1 = cod.indexOf('  ].filter(b => b.vizibil === true)\n')
+  const i0 = cod.indexOf('  const butoane = contSchimbat ? [] : [\n'), i1 = cod.indexOf('  ].filter(b => b.vizibil === true)\n')
   const lista = cod.slice(i0, i1)
   const intrari = lista.split('\n').filter(l => l.trim().startsWith('{ icon:'))
   it('fiecare element din listă are câmpul vizibil, calculat (nu literal true), și nimic nu e adăugat pe altă cale', () => {
@@ -117,10 +117,12 @@ describe('static: AppMobilManageri, lista de butoane', () => {
   })
   it('lansatorul are doar 3 feluri de <button: lista filtrată, „Probe presiune” sub probeWrite și „Înapoi la aplicația completă”', () => {
     const lans = cod.slice(cod.indexOf('  // ── Launcher ──'), cod.indexOf('// ── Ecran Raport zilnic ──'))
-    const b = [...lans.matchAll(/<button\b/g)].map(m => lans.slice(Math.max(0, m.index - 30), m.index + 60))
+    const b = [...lans.matchAll(/<button\b/g)].map(m => lans.slice(Math.max(0, m.index - 50), m.index + 60))
     expect(b.length).toBe(3)
     expect(b[0]).toMatch(/butoane\.map\(b => \(\n\s*<button key=\{b\.label\} onClick=\{b\.onClick\}/)
-    expect(b[1]).toMatch(/\{probeWrite && <button onClick=\{\(\) => setView\('probe'\)\}/)
+    expect(b[1]).toMatch(/\{probeWrite && !contSchimbat && <button onClick=\{\(\) => setView\('probe'\)\}/)
+    // contul schimbat (Jakarinos r1 P1) = nicio intrare din listă
+    expect(cod).toMatch(/const contSchimbat = !!userErp && uidSesiune !== userErp\.id\n/)
     expect(b[2]).toMatch(/<button onClick=\{\(\) => nav\('\/'\)\}/)
   })
   it('/m nu mai citește user_module_access și nu importă din App.jsx (profilul vine ca prop)', () => {
