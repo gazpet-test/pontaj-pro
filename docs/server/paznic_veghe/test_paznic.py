@@ -33,12 +33,12 @@ def reset():
         elif x not in ("registru_test.tsv",): os.remove(p)
 
 
-def ruleaza(acum, procese, dry=True, cfg=None, necitite=0, rc=0):
+def ruleaza(acum, procese, dry=True, cfg=None, necitite=0, rc=0, utc=False):
     with open(PROC, "w", encoding="utf-8") as f: f.write("\n".join(LINIE[p] for p in procese) + "\n")
     if cfg is not None:
         with open(CFG, "w", encoding="utf-8") as f: json.dump(cfg, f)
     cmd = [PY, "-I", "-X", "utf8", PAZNIC, "--registru", REG, "--stare", os.path.join(D, "stare.json"), "--inbox", INB, "--log", os.path.join(D, "paznic.log"),
-           "--config", CFG, "--acum", acum, "--procese-test", PROC, "--procese-necitite", str(necitite)] + (["--dry-run"] if dry else [])
+           "--config", CFG, "--acum-utc" if utc else "--acum", acum, "--procese-test", PROC, "--procese-necitite", str(necitite)] + (["--dry-run"] if dry else [])
     r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == rc, (r.returncode, r.stdout, r.stderr)
     return r.stdout
@@ -59,7 +59,7 @@ caz("o singura intrare in cutie + un singur WhatsApp pe incident")
 reset()
 ruleaza("2026-12-21 12:00", ["whatsapp"]); assert cutie() == [] and nr(jurnal(), "WA_DRY_RUN") == 0
 ruleaza("2026-12-21 12:10", ["whatsapp"]); assert cutie() == [], "sub 15 minute nu se scrie nimic"
-ruleaza("2026-12-21 12:15", ["whatsapp"]); assert cutie() == ["2026-12-21_120000_paznic_veghe-oprita-inbox.md"], cutie()
+ruleaza("2026-12-21 12:15", ["whatsapp"]); assert cutie() == ["2026-12-21_100000Z_paznic_veghe-oprita-inbox.md"], cutie()
 t = open(os.path.join(INB, cutie()[0]), encoding="utf-8").read()
 assert t.startswith("# VEGHE_OPRITA: inbox din 12:00\n"), t[:80]
 assert "nu e dovedita complet" not in t
@@ -98,7 +98,7 @@ reset(); ruleaza("2026-12-21 21:45", ["whatsapp"]); ruleaza("2026-12-21 22:00", 
 caz("programul unei supravegheri: whatsapp lipsa dupa 21:55 nu e incident; la 07:20 (din 07:00) da, fara WhatsApp")
 reset(); ruleaza("2026-12-21 21:56", ["inbox"]); ruleaza("2026-12-21 22:30", ["inbox"]); assert cutie() == []
 ruleaza("2026-12-22 07:00", ["inbox"]); ruleaza("2026-12-22 07:20", ["inbox"])
-assert cutie() == ["2026-12-22_070000_paznic_veghe-oprita-whatsapp.md"] and nr(jurnal(), "WA_") == 0
+assert cutie() == ["2026-12-22_050000Z_paznic_veghe-oprita-whatsapp.md"] and nr(jurnal(), "WA_") == 0
 
 caz("ora Romaniei dupa regula UE, independenta de fusul serverului (vara / iarna / trecerile din 2026)")
 for utc, ro in (("2026-07-01 19:30", "2026-07-01 22:30"), ("2026-12-21 12:00", "2026-12-21 14:00"), ("2026-03-29 00:59", "2026-03-29 02:59"),
@@ -142,7 +142,7 @@ assert nr(jurnal(), "WA_TRIMIT") == 6 and nr(jurnal(), "WA_RENUNTAT") == 1
 
 caz("rulare intrerupta in timpul trimiterii (stare „in_curs”) = incert, fara retrimitere")
 reset()
-scrie_stare({"versiune": 2, "incidente": {"inbox": {"lipsa_din": "2026-12-21 12:00:00", "dovedit": "2026-12-21 12:00:00", "inbox_scris": "x.md",
+scrie_stare({"versiune": 3, "incidente": {"inbox": {"lipsa_din_utc": "2026-12-21 10:00:00", "dovedit": "2026-12-21 12:00:00", "inbox_scris": "x.md",
                                                     "wa": {"stare": "in_curs", "incercari": 1}}}})
 ruleaza("2026-12-21 12:30", [], dry=False, cfg=FALS("SENT_OK"))
 assert nr(jurnal(), "WA_TRIMIT") == 0 and stare()["incidente"]["inbox"]["wa"]["stare"] == "incert"
@@ -156,14 +156,41 @@ reset(); ruleaza("2026-12-21 12:00", [], dry=False, cfg={"wa_to": "cineva"}); ru
 assert "WA_REFUZ_ORA_INJECTATA" in jurnal() and nr(jurnal(), "WA_TRIMIT") == 0
 
 # 5) intreruperi si stare pierduta (review r1 P1)
-caz("intrarea publicata, dar rularea moare inainte sa noteze: la reluare NU se scrie a doua (in cutie sau mutata in preluat)")
-for unde in ("", "preluat", os.path.join("preluat", "2026-12")):
-    reset(); os.makedirs(os.path.join(INB, unde), exist_ok=True)
-    open(os.path.join(INB, unde, "2026-12-21_120000_paznic_veghe-oprita-whatsapp.md"), "w").write("publicata inainte de cadere\n")
-    scrie_stare({"versiune": 2, "incidente": {"whatsapp": {"lipsa_din": "2026-12-21 12:00:00", "dovedit": "2026-12-21 12:00:00"}}})
+NUME_W = "2026-12-21_100000Z_paznic_veghe-oprita-whatsapp.md"
+PREP_W = os.path.join(D, ".pregatit_" + NUME_W)
+INC_W = {"lipsa_din_utc": "2026-12-21 10:00:00", "dovedit": "2026-12-21 12:00:00"}
+caz("cadere DUPA publicare, inainte de notare: nu se scrie a doua, oriunde ar fi mutata intrarea (cutie / preluat / arhiva / stearsa)")
+for unde in ("", "preluat", os.path.join("preluat", "2026-12"), "arhiva", None):
+    reset()
+    if unde is not None:
+        os.makedirs(os.path.join(INB, unde), exist_ok=True); open(os.path.join(INB, unde, NUME_W), "w").write("publicata inainte de cadere\n")
+    scrie_stare({"versiune": 3, "incidente": {"whatsapp": dict(INC_W, inbox_pregatit=True)}})     # pasul 2 facut: fisierul pregatit a disparut
     ruleaza("2026-12-21 12:20", ["inbox"]); ruleaza("2026-12-21 12:30", ["inbox"])
     assert "INBOX_EXISTA whatsapp" in jurnal() and "INBOX_SCRIS" not in jurnal(), (unde, jurnal())
-    n = sum(len(f) for _r, _d, f in os.walk(INB)); assert n == 1, (unde, n)
+    n = sum(len(f) for _r, _d, f in os.walk(INB)); assert n == (0 if unde is None else 1), (unde, n)
+
+caz("cadere INTRE pregatire si publicare: la reluare se publica exact fisierul pregatit, o data")
+reset(); open(PREP_W, "w", encoding="utf-8").write("# VEGHE_OPRITA: whatsapp din 12:00\ntext pregatit\n")
+scrie_stare({"versiune": 3, "incidente": {"whatsapp": dict(INC_W, inbox_pregatit=True)}})
+ruleaza("2026-12-21 12:20", ["inbox"]); ruleaza("2026-12-21 12:30", ["inbox"])
+assert cutie() == [NUME_W] and nr(jurnal(), "INBOX_SCRIS whatsapp") == 1 and not os.path.exists(PREP_W)
+assert open(os.path.join(INB, NUME_W), encoding="utf-8").read().endswith("text pregatit\n")
+
+caz("cadere IN TIMPUL pregatirii (nedeclarata in stare): fisierul partial se rescrie complet si se publica o data")
+reset(); open(PREP_W, "w", encoding="utf-8").write("# VEGHE_OPR")
+scrie_stare({"versiune": 3, "incidente": {"whatsapp": dict(INC_W)}})
+ruleaza("2026-12-21 12:20", ["inbox"]); ruleaza("2026-12-21 12:30", ["inbox"])
+assert cutie() == [NUME_W] and "## Ce NU trebuie atins" in open(os.path.join(INB, NUME_W), encoding="utf-8").read()
+
+caz("schimbarea orei: durata si identitatea in UTC (29.03: 10 min reale nu ajung; 25.10: 20 min reale ajung; aceeasi ora locala de doua ori = doua incidente)")
+reset(); ruleaza("2026-03-29 00:50", [], utc=True); ruleaza("2026-03-29 01:00", [], utc=True); assert cutie() == [], cutie()
+ruleaza("2026-03-29 01:05", [], utc=True); assert cutie() == ["2026-03-29_005000Z_paznic_veghe-oprita-inbox.md"], cutie()
+assert "# VEGHE_OPRITA: inbox din 02:50" in open(os.path.join(INB, cutie()[0]), encoding="utf-8").read()
+reset(); ruleaza("2026-10-25 00:50", [], utc=True); ruleaza("2026-10-25 01:10", [], utc=True); assert len(cutie()) == 1, cutie()
+reset()
+for t, p in (("00:30", []), ("00:45", []), ("00:50", ["inbox"]), ("01:30", []), ("01:45", [])): ruleaza(f"2026-10-25 {t}", p, utc=True)
+assert cutie() == ["2026-10-25_003000Z_paznic_veghe-oprita-inbox.md", "2026-10-25_013000Z_paznic_veghe-oprita-inbox.md"], cutie()
+assert all("inbox din 03:30" in open(os.path.join(INB, x), encoding="utf-8").read() for x in cutie())
 
 caz("stare corupta dupa SENT_OK: fara al doilea WhatsApp / a doua intrare pentru acelasi incident; revine -> incidentele noi se notifica")
 reset(); ruleaza("2026-12-21 12:00", ["whatsapp"], dry=False, cfg=FALS("SENT_OK")); ruleaza("2026-12-21 12:15", ["whatsapp"], dry=False)
@@ -177,7 +204,7 @@ ruleaza("2026-12-21 15:20", ["whatsapp"], dry=False); ruleaza("2026-12-21 15:35"
 assert nr(jurnal(), "WA_TRIMIT") == 2 and len(cutie()) == 2
 
 caz("JSON valid dar strambat (incident null / fara lipsa_din / stare wa necunoscuta) = corupt, fara cadere si fara notificari duble")
-for strambat in ({"incidente": {"inbox": None}}, {"incidente": {"inbox": {"x": 1}}}, {"incidente": {"inbox": {"lipsa_din": "2026-12-21 12:00:00", "wa": {"stare": "ceva"}}}},
+for strambat in ({"incidente": {"inbox": None}}, {"incidente": {"inbox": {"x": 1}}}, {"incidente": {"inbox": {"lipsa_din_utc": "2026-12-21 10:00:00", "wa": {"stare": "ceva"}}}}, {"incidente": {"inbox": {"lipsa_din": "2026-12-21 12:00:00"}}},
                  {"incidente": [], "x": 1}, [1, 2]):
     reset(); scrie_stare(strambat)
     ruleaza("2026-12-21 12:00", ["whatsapp"]); ruleaza("2026-12-21 12:30", ["whatsapp"])
@@ -203,7 +230,7 @@ assert os.path.exists(os.path.join(D, "stare.json.lock")), "fisierul de lacat nu
 caz("cutia lipsa (cale gresita): eroare in jurnal, reincercare la rularea urmatoare")
 reset(); shutil.rmtree(INB)
 ruleaza("2026-12-21 12:00", ["inbox"]); ruleaza("2026-12-21 12:15", ["inbox"]); assert "INBOX_ESEC whatsapp" in jurnal()
-os.makedirs(INB); ruleaza("2026-12-21 12:25", ["inbox"]); assert cutie() == ["2026-12-21_120000_paznic_veghe-oprita-whatsapp.md"]
+os.makedirs(INB); ruleaza("2026-12-21 12:25", ["inbox"]); assert cutie() == [NUME_W]
 
 caz("rotirea jurnalului la 1 MB")
 reset(); open(os.path.join(D, "paznic.log"), "w").write("x" * 1_000_100)

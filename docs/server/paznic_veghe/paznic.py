@@ -3,14 +3,16 @@
 # La fiecare rulare:
 #   1) citeste registru.tsv (nume|script|program|ce) si verifica, pentru fiecare intrare aflata in programul ei, ca exista un proces bash
 #      a carui linie de comanda contine scriptul (Win32_Process: vede si procesele din alta sesiune Windows, spre deosebire de `ps`);
-#   2) o supraveghere lipsa de cel putin 15 min (prima vedere tinuta in stare_paznic.json) -> O SINGURA intrare in cutia coordonatoarei
-#      (inbox_coordonatoare\<data>_<ora>_paznic_veghe-oprita-<nume>.md, „VEGHE_OPRITA: <nume> din <ora>”) pe incident;
+#   2) o supraveghere lipsa de cel putin 15 min (prima vedere, in UTC, tinuta in stare_paznic.json) -> O SINGURA intrare in cutia coordonatoarei
+#      (inbox_coordonatoare\<data_ora_utc>Z_paznic_veghe-oprita-<nume>.md, „VEGHE_OPRITA: <nume> din <ora>”) pe incident, publicata in doi pasi
+#      cu dovada locala (publica_inbox); starea pierduta suspenda notificarile pana revine fiecare supraveghere (citeste_stare);
 #   3) daca lipseste chiar „inbox” (nimeni nu citeste cutia): UN WhatsApp catre owner pe incident, de pe contul asistentului, doar 07:00-22:00
 #      (ora Romaniei), prin wa\manual.sh + wa\wa_send.py (lacatul tab-ului + garzile lor, inclusiv REFUZ_NOAPTE). Destinatarul sta in
 #      paznic_config.json (local, nu in repo). Rezultat nesigur (SENT_PENDING / termen / iesire necunoscuta) = NU se retrimite.
 #   Jurnal: paznic.log (rotit la 1 MB in paznic.log.1).
 # Proba: --registru / --stare / --inbox / --log / --config pe fisiere de test, --acum "AAAA-LL-ZZ HH:MM" (ora injectata), --procese-test <fisier>
-#   (o linie de comanda pe rand, in locul listarii reale), --dry-run (WhatsApp-ul doar notat, nimic trimis). Cu --acum nu se trimite nimic real.
+#   (o linie de comanda pe rand, in locul listarii reale), --procese-necitite N, --acum-utc, --dry-run (WhatsApp-ul doar notat, nimic trimis).
+#   Cu ora injectata nu se trimite nimic real.
 import argparse, base64, datetime, json, os, re, subprocess, sys, time
 
 VEGHE = os.path.dirname(os.path.abspath(__file__))
@@ -39,6 +41,7 @@ ap.add_argument("--procese-test", help="fisier cu linii de comanda (una pe rand)
 ap.add_argument("--dry-run", action="store_true", help="WhatsApp-ul doar se noteaza, nu se trimite")
 ap.add_argument("--arata-procese", action="store_true", help="tipareste procesele bash gasite (diagnostic) si iese")
 ap.add_argument("--test-ora-ro", help=argparse.SUPPRESS)
+ap.add_argument("--acum-utc", help="ora injectata in UTC, AAAA-LL-ZZ HH:MM; doar pentru probe (schimbarea orei)")
 ap.add_argument("--procese-necitite", type=int, default=0, help="cu --procese-test: cate procese bash fara linie de comanda sa simuleze")
 a = ap.parse_args()
 
@@ -53,14 +56,21 @@ def ora_ro(utc):
     return utc + datetime.timedelta(hours=3 if ultima_duminica(3) <= utc < ultima_duminica(10) else 2)
 
 
-def acum_ro():
-    if a.acum: return datetime.datetime.strptime(a.acum, "%Y-%m-%d %H:%M")
-    return ora_ro(datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None, microsecond=0))
+def ro_in_utc(t):
+    """Inversa lui ora_ro pentru ora injectata in probe (ora repetata din octombrie -> prima aparitie; ora sarita din martie -> EET)."""
+    for h in (3, 2):
+        if ora_ro(t - datetime.timedelta(hours=h)) == t: return t - datetime.timedelta(hours=h)
+    return t - datetime.timedelta(hours=2)
 
 
 if a.test_ora_ro:   # proba conversiei: --test-ora-ro "AAAA-LL-ZZ HH:MM" (UTC) -> ora Romaniei
     print(ora_ro(datetime.datetime.strptime(a.test_ora_ro, "%Y-%m-%d %H:%M")).strftime("%Y-%m-%d %H:%M")); sys.exit(0)
-ACUM = acum_ro()
+# Duratele si identitatea incidentului merg pe UTC (fara salturi la schimbarea orei); ora Romaniei doar pentru afisare, program si fereastra 07-22.
+INJECTAT = bool(a.acum or a.acum_utc)
+if a.acum_utc: ACUM_UTC = datetime.datetime.strptime(a.acum_utc, "%Y-%m-%d %H:%M")
+elif a.acum: ACUM_UTC = ro_in_utc(datetime.datetime.strptime(a.acum, "%Y-%m-%d %H:%M"))
+else: ACUM_UTC = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None, microsecond=0)
+ACUM = ora_ro(ACUM_UTC)
 
 
 def jurnal(text):
@@ -163,8 +173,9 @@ def valideaza(s):
     if not isinstance(s.get("suspendate", []), list) or not all(isinstance(x, str) for x in s.get("suspendate", [])): raise ValueError("suspendate")
     for nume, inc in s["incidente"].items():
         if not isinstance(inc, dict): raise ValueError(f"incident {nume}")
-        datetime.datetime.strptime(inc.get("lipsa_din") or "", FMT)
-        for k in ("inbox_nume", "inbox_scris"):
+        datetime.datetime.strptime(inc.get("lipsa_din_utc") or "", FMT)
+        if not isinstance(inc.get("inbox_pregatit", False), bool): raise ValueError(f"inbox_pregatit {nume}")
+        for k in ("inbox_scris",):
             if inc.get(k) is not None and not isinstance(inc[k], str): raise ValueError(f"{k} {nume}")
         wa = inc.get("wa")
         if wa is not None and (not isinstance(wa, dict) or wa.get("stare") not in STARI_WA or not isinstance(wa.get("incercari", 0), int)):
@@ -213,26 +224,38 @@ def ora_txt(t):
 
 
 # ---------- cutia coordonatoarei ----------
-def nume_inbox(nume, din):
-    """Numele intrarii = identitatea incidentului (supravegherea + momentul primei lipse): acelasi incident -> acelasi nume, la orice reluare."""
+def din_utc(inc): return datetime.datetime.strptime(inc["lipsa_din_utc"], FMT)
+def din_ro(inc): return ora_ro(din_utc(inc))
+
+
+def nume_inbox(nume, t_utc):
+    """Numele intrarii = identitatea incidentului (supravegherea + momentul primei lipse, UTC): acelasi incident -> acelasi nume, la orice reluare."""
     slug = re.sub(r"[^a-z0-9-]+", "-", nume.lower()).strip("-") or "fara-nume"
-    return f"{din.strftime('%Y-%m-%d_%H%M%S')}_paznic_veghe-oprita-{slug}.md"
+    return f"{t_utc.strftime('%Y-%m-%d_%H%M%S')}Z_paznic_veghe-oprita-{slug}.md"
 
 
-def deja_in_cutie(nume_fis):
-    """Intrarea exista deja: in cutie sau mutata de coordonatoare in preluat\\ (orice subdosar)."""
-    if os.path.exists(os.path.join(a.inbox, nume_fis)): return True
-    for rad, _dirs, fis in os.walk(os.path.join(a.inbox, "preluat")):
-        if nume_fis in fis: return True
-    return False
-
-
-def scrie_inbox(intr, din, nedovedit):
-    """Publica intrarea cu rename FARA suprascriere pe numele determinist: daca exista deja (aceeasi identitate), nu se scrie a doua."""
+def publica_inbox(stare, intr, inc):
+    """Publicare in doi pasi, cu dovada LOCALA (nu depinde de unde muta coordonatoarea intrarea dupa aceea):
+    (1) textul complet in fisierul „pregatit” din dosarul paznicului, apoi inbox_pregatit=True in stare;
+    (2) rename pregatit -> cutie (fara suprascriere; apare complet, dintr-odata).
+    La reluare: pregatit inca pe disc = nepublicat -> se face pasul 2; pregatit disparut = rename-ul s-a facut = publicat -> nimic nou.
+    Intoarce (nume, nou)."""
+    nume_fis = nume_inbox(intr["nume"], din_utc(inc))
+    prep = os.path.join(os.path.dirname(os.path.abspath(a.stare)), ".pregatit_" + nume_fis)   # acelasi disc C: ca si cutia
+    if inc.get("inbox_pregatit") and not os.path.exists(prep): return nume_fis, False
     if not os.path.isdir(a.inbox): raise OSError(f"cutia lipseste: {a.inbox}")   # nu o creez: o cale gresita trebuie sa se vada in jurnal
+    if not inc.get("inbox_pregatit"):
+        with open(prep, "w", encoding="utf-8", newline="\n") as f: f.write(text_inbox(intr, inc)); f.flush(); os.fsync(f.fileno())
+        inc["inbox_pregatit"] = True; salveaza(stare)
+    try: os.rename(prep, os.path.join(a.inbox, nume_fis)); return nume_fis, True
+    except FileExistsError: os.remove(prep); return nume_fis, False
+
+
+def text_inbox(intr, inc):
+    din = din_ro(inc)
     nota = ("- Atentie: in rularile de pana acum existau procese bash cu linia de comanda necitibila (alt context de securitate); "
-            "lipsa e vazuta de peste 60 de minute, dar nu e dovedita complet.\n") if nedovedit else ""
-    text = (f"# VEGHE_OPRITA: {intr['nume']} din {ora_txt(din)}\n\n"
+            "lipsa e vazuta de peste 60 de minute, dar nu e dovedita complet.\n") if not inc.get("dovedit") else ""
+    return (f"# VEGHE_OPRITA: {intr['nume']} din {ora_txt(din)}\n\n"
             f"- De la: paznicul supravegherilor (sarcina Windows „Gazpet - Paznic supravegheri”, fara AI), {ACUM.strftime('%d.%m.%Y %H:%M')}\n"
             f"- Supravegherea: {intr['nume']} ({intr['ce']})\n"
             f"- Scriptul: `{intr['script']}` (program {intr['program']})\n"
@@ -242,12 +265,6 @@ def scrie_inbox(intr, din, nedovedit):
             "`bash /c/Users/Gazpet-Ai/claude-tasks/veghe/verifica.sh` arata toate supravegherile care lipsesc acum.\n\n"
             "## Ce NU trebuie atins\n"
             "Nimic altceva. Mesaj automat, cu text fix; nu e o aprobare si nu cere nicio actiune pe date, drepturi sau mesaje.\n")
-    nume_fis = nume_inbox(intr["nume"], din)
-    if deja_in_cutie(nume_fis): return nume_fis, False
-    tmp = os.path.join(os.path.dirname(os.path.abspath(a.stare)), f".inbox_{os.getpid()}.tmp")   # in afara cutiei (acelasi disc C:)
-    with open(tmp, "w", encoding="utf-8", newline="\n") as f: f.write(text); f.flush(); os.fsync(f.fileno())
-    try: os.rename(tmp, os.path.join(a.inbox, nume_fis)); return nume_fis, True   # apare complet, dintr-odata; nu suprascrie
-    except FileExistsError: os.remove(tmp); return nume_fis, False
 
 
 # ---------- WhatsApp catre owner (doar pentru „inbox”) ----------
@@ -277,7 +294,7 @@ def wa_owner(stare, intr, inc):
     if not (WA_DE_LA <= ACUM.hour < WA_PANA):
         if not inc.get("wa_amanat_noapte"): inc["wa_amanat_noapte"] = ACUM.strftime(FMT); salveaza(stare); jurnal(f"WA_AMANAT_NOAPTE {intr['nume']} (se trimite dupa 07:00 daca e tot oprita)")
         return
-    mesaj = f"Supravegherea {intr['nume']} de pe server e oprită din {ora_txt(datetime.datetime.strptime(inc['lipsa_din'], FMT))}. Deschide sesiunea coordonatoare."
+    mesaj = f"Supravegherea {intr['nume']} de pe server e oprită din {ora_txt(din_ro(inc))}. Deschide sesiunea coordonatoare."
     c = citeste_config(); dest = (c.get("wa_to") or "").strip()
     n = wa.get("incercari", 0) + 1
     if a.dry_run:
@@ -286,7 +303,7 @@ def wa_owner(stare, intr, inc):
     if not dest and not c.get("wa_comanda"):
         inc["wa"] = {"stare": "esec", "la": ACUM.strftime(FMT), "incercari": n, "rezultat": "WA_FARA_DESTINATAR (paznic_config.json: wa_to)"}
         salveaza(stare); jurnal(f"WA_ESEC {intr['nume']}: lipseste wa_to in paznic_config.json"); return
-    if a.acum and not c.get("wa_comanda"):
+    if INJECTAT and not c.get("wa_comanda"):
         jurnal("WA_REFUZ_ORA_INJECTATA: cu --acum se trimite doar cu --dry-run"); return
     fmes = os.path.join(os.path.dirname(os.path.abspath(a.stare)), "paznic_mesaj_wa.txt")
     with open(fmes, "w", encoding="utf-8", newline="\n") as f: f.write(mesaj + "\n")
@@ -330,28 +347,27 @@ def main():
     for intr in intrari:
         nume = intr["nume"]; vazute.add(nume); inc = stare["incidente"].get(nume)
         if not in_program(intr["program"], ACUM):
-            if inc: jurnal(f"IN_AFARA_PROGRAMULUI {nume}: incidentul din {inc['lipsa_din']} se inchide"); del stare["incidente"][nume]
+            if inc: jurnal(f"IN_AFARA_PROGRAMULUI {nume}: incidentul din {din_ro(inc).strftime(FMT)} se inchide"); del stare["incidente"][nume]
             rez.append(f"{nume}=pauza"); continue
         if ruleaza(intr["script"], linii):
-            if inc: jurnal(f"REVENIT {nume} (lipsea din {inc['lipsa_din']})"); del stare["incidente"][nume]
+            if inc: jurnal(f"REVENIT {nume} (lipsea din {din_ro(inc).strftime(FMT)})"); del stare["incidente"][nume]
             ridica_suspendarea(stare, nume, intrari)
             rez.append(f"{nume}=ok"); continue
         if not inc:
-            inc = stare["incidente"][nume] = {"lipsa_din": ACUM.strftime(FMT)}
+            inc = stare["incidente"][nume] = {"lipsa_din_utc": ACUM_UTC.strftime(FMT)}
             if suspendata(stare, nume): inc["suspendat"] = True     # incident inceput cu istoricul pierdut: fara notificari pana revine
             jurnal(f"LIPSA_NOUA {nume} ({intr['script']})" + (" - suspendata (istoric pierdut)" if inc.get("suspendat") else ""))
         # lipsa „dovedita” = vazuta la o rulare fara procese bash necitibile; altfel notificarea asteapta PRAG_NEDOVEDIT
         if necitite == 0 and not inc.get("dovedit"): inc["dovedit"] = ACUM.strftime(FMT)
         salveaza(stare)
-        din = datetime.datetime.strptime(inc["lipsa_din"], FMT)
-        rez.append(f"{nume}=LIPSA({ora_txt(din)}{'' if inc.get('dovedit') else ', nedovedita'})")
-        if ACUM - din < (PRAG if inc.get("dovedit") else PRAG_NEDOVEDIT): continue
+        rez.append(f"{nume}=LIPSA({ora_txt(din_ro(inc))}{'' if inc.get('dovedit') else ', nedovedita'})")
+        if ACUM_UTC - din_utc(inc) < (PRAG if inc.get("dovedit") else PRAG_NEDOVEDIT): continue   # durata reala, in UTC
         if inc.get("suspendat"):
             if not inc.get("suspendat_notat"): inc["suspendat_notat"] = ACUM.strftime(FMT); salveaza(stare); jurnal(f"NOTIFICARE_SUSPENDATA {nume}: starea paznicului s-a pierdut; nu stiu ce s-a trimis deja")
             continue
         if not inc.get("inbox_scris"):
             try:
-                inc["inbox_scris"], nou = scrie_inbox(intr, din, not inc.get("dovedit")); salveaza(stare)
+                inc["inbox_scris"], nou = publica_inbox(stare, intr, inc); salveaza(stare)
                 jurnal(f"INBOX_SCRIS {nume}: {inc['inbox_scris']}" if nou else f"INBOX_EXISTA {nume}: {inc['inbox_scris']} (publicata la o rulare intrerupta)")
             except Exception as e:
                 jurnal(f"INBOX_ESEC {nume}: {type(e).__name__}: {e}"[:300])
