@@ -153,8 +153,10 @@ COMMENT ON TABLE public.hr_semnatura_sms_intentii IS 'HR semnaturi: intentia de 
 -- starea fiecărui angajat activ: O SINGURĂ definiție (L19), folosită de listă și de crearea lotului. Internă (fără EXECUTE pentru clienți).
 -- sm = ultimul mesaj al omului dintr-un lot cu șablonul; smi = invitația emisă PENTRU acel mesaj (dacă există). Ordinea:
 --   asteptare > sms_in_coada > sms_in_lucru > sms_necunoscut > aprobat / are_semnatura > invitat > sms_esuat > respins > expirat > fara.
---   sms_in_lucru: sm rezervat în ultimele 15 minute (fereastra în care fn_hr_semnatura_sms_emite mai poate emite), rezultatul încă nescris;
---   sms_necunoscut: sm „necunoscut” DUPĂ fereastră, cu link emis, nefolosit și valabil (poate a plecat, poate nu: nu se retrimite până la lămurire / expirare);
+--   stările blocante (sms_in_coada / sms_in_lucru / sms_necunoscut) se calculează peste ORICE mesaj cu șablonul al omului, nu doar peste sm (r3):
+--   sms_in_coada: un mesaj în coada unui lot neanulat; sms_in_lucru: un mesaj rezervat în ultimele 15 minute (fereastra în care fn_hr_semnatura_sms_emite
+--   mai poate emite), rezultatul încă nescris; sms_necunoscut: un mesaj „necunoscut” cu link emis, nefolosit și valabil (poate a plecat, poate nu: nu se
+--   retrimite până la lămurire / expirare);
 --   invitat: un link nefolosit și valabil, CU DOVADĂ (telefon / tabletă, sau sms cu mesajul confirmat de furnizor: trimis / livrat);
 --   sms_esuat (dovedit): ultima încercare SMS (mai nouă decât ultima invitație, sau chiar invitația ei) fără token emis — după fereastră nu se mai poate emite,
 --     deci niciun link n-a plecat — sau cu mesajul eșuat / anulat.
@@ -177,7 +179,21 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
            (SELECT count(*)::integer FROM public.instruiri_semnatura_invitatii i3 WHERE i3.employee_id = e.id AND i3.folosit_la IS NULL AND i3.expira_la > now()) AS inv_active,
            EXISTS (SELECT 1 FROM public.instruiri_semnatura_invitatii i4 LEFT JOIN public.sms_mesaje m4 ON m4.id = i4.sms_mesaj_id
                     WHERE i4.employee_id = e.id AND i4.folosit_la IS NULL AND i4.expira_la > now()
-                      AND (i4.canal <> 'sms' OR m4.stare IN ('trimis', 'livrat'))) AS inv_dovedita
+                      AND (i4.canal <> 'sms' OR m4.stare IN ('trimis', 'livrat'))) AS inv_dovedita,
+           -- r3 (Jakarinos r2 P2): stările BLOCANTE se calculează peste TOATE mesajele cu șablonul ale omului (nu doar ultimul): un lot mai nou,
+           -- anulat / eșuat, nu ascunde un SMS mai vechi încă în coadă / în lucru / neconfirmat
+           EXISTS (SELECT 1 FROM public.sms_mesaje m5 JOIN public.sms_loturi l5 ON l5.id = m5.lot_id
+                    WHERE m5.destinatar_tip = 'angajat' AND m5.destinatar_id = e.id::text AND l5.text = public.fn_hr_semnatura_sms_sablon()
+                      AND m5.stare = 'in_coada' AND l5.stare IN ('draft', 'aprobat', 'in_trimitere')) AS bl_coada,
+           EXISTS (SELECT 1 FROM public.sms_mesaje m6 JOIN public.sms_loturi l6 ON l6.id = m6.lot_id
+                     LEFT JOIN public.instruiri_semnatura_invitatii i6 ON i6.sms_mesaj_id = m6.id
+                    WHERE m6.destinatar_tip = 'angajat' AND m6.destinatar_id = e.id::text AND l6.text = public.fn_hr_semnatura_sms_sablon()
+                      AND m6.stare = 'necunoscut' AND m6.rezervat_la >= now() - interval '15 minutes'
+                      AND (i6.id IS NULL OR (i6.folosit_la IS NULL AND i6.expira_la > now()))) AS bl_lucru,
+           EXISTS (SELECT 1 FROM public.sms_mesaje m7 JOIN public.sms_loturi l7 ON l7.id = m7.lot_id
+                     JOIN public.instruiri_semnatura_invitatii i7 ON i7.sms_mesaj_id = m7.id
+                    WHERE m7.destinatar_tip = 'angajat' AND m7.destinatar_id = e.id::text AND l7.text = public.fn_hr_semnatura_sms_sablon()
+                      AND m7.stare = 'necunoscut' AND i7.folosit_la IS NULL AND i7.expira_la > now()) AS bl_necunoscut
       FROM public.employees e
       CROSS JOIN LATERAL (SELECT public.fn_sms_tel_normalizat(e.telefon) AS tel) t
       LEFT JOIN LATERAL (SELECT h.fisier_path FROM public.hr_semnaturi_electronice h
@@ -198,10 +214,9 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
          CASE
            WHEN r.ast_id IS NOT NULL THEN 'asteptare'
            -- SMS-ul în curs are prioritate și față de o semnătură activă (retrimitere către cineva care are deja semnătură): altfel un al doilea lot ar trece
-           WHEN r.sm_stare = 'in_coada' AND r.sm_lot_stare IN ('draft', 'aprobat', 'in_trimitere') THEN 'sms_in_coada'
-           WHEN r.sm_stare = 'necunoscut' AND r.sm_rez >= now() - interval '15 minutes'
-                AND (r.smi_id IS NULL OR (r.smi_folosit IS NULL AND r.smi_expira > now())) THEN 'sms_in_lucru'
-           WHEN r.sm_stare = 'necunoscut' AND r.smi_id IS NOT NULL AND r.smi_folosit IS NULL AND r.smi_expira > now() THEN 'sms_necunoscut'
+           WHEN r.bl_coada THEN 'sms_in_coada'
+           WHEN r.bl_lucru THEN 'sms_in_lucru'
+           WHEN r.bl_necunoscut THEN 'sms_necunoscut'
            WHEN r.activa_cale IS NOT NULL AND r.activa_din_link THEN 'aprobat'
            WHEN r.activa_cale IS NOT NULL THEN 'are_semnatura'
            WHEN r.inv_dovedita THEN 'invitat'

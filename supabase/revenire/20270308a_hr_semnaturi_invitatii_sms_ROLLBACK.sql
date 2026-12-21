@@ -53,7 +53,7 @@ BEGIN
   FOR r IN SELECT * FROM (VALUES
       ('public.fn_hr_semnatura_sms_sablon()', '7ca61d43e1aa376ea7212e77b90b4f4a', NULL::text),
       ('public.fn_hr_semnatura_drept_cont(uuid)', 'f355f65ca01e23d552c7ab6a1a62a639', NULL),
-      ('public.fn_hr_semnatura_stari()', 'dfe8e77c807c0499a7979adf8838a523', NULL),
+      ('public.fn_hr_semnatura_stari()', '7263fc81cfa719e5ad6146d76bf14363', NULL),
       ('public.fn_hr_semnaturi_invitatii_lista()', '9aad26eb60869d5876a0b79723b3f557', 'authenticated,service_role'),
       ('public.fn_hr_semnatura_sms_lot_creeaza(integer[],boolean,uuid)', 'b2d04a5ccdcebe59ab685532a340f31f', 'authenticated,service_role'),
       ('public.fn_hr_semnatura_sms_emite(uuid)', '50644d755619eafe4251f17ddefb4b29', 'service_role')) AS v(semnatura, md5_corp, executanti) LOOP

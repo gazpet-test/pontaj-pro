@@ -243,6 +243,24 @@ async function comportament(db, raport = true) {
   v(await cod(lot(db, U.H, [106, 108], false, K)) === '23505', 'C refuz: aceeași cheie, altă listă')
   v(await cod(lot(db, U.O, [106], false, K)) === '23505', 'C refuz: aceeași cheie, alt cont')
   v(await cod(lot(db, U.H, [106], false)) === '22023', 'C refuz: intenție NOUĂ pentru un om cu SMS deja în coadă')
+  // r3 (Jakarinos r2 P2): un mesaj MAI NOU, anulat (lot creat direct în modulul SMS), NU ascunde mesajul A încă blocant — în toate cele 3 stări
+  await db.exec(`INSERT INTO public.employees (id, name, department, active, telefon) VALUES (109, 'IOTA ION', 'Executie', true, '0700000109')`)
+  const A = await lot(db, U.H, [109], false)
+  const mA = await mesajDe(db, A.lot_id, 109)
+  const B = (await ca(db, 'authenticated', U.X, `SELECT public.fn_sms_lot_intern_creeaza(p_text => $1, p_angajati => '{109}'::integer[], p_doar_preview => false) AS j`, [P.text_final]))[0].j
+  await db.exec(`UPDATE public.sms_loturi SET stare = 'anulat' WHERE id = '${B.lot_id}'; UPDATE public.sms_mesaje SET stare = 'anulat' WHERE lot_id = '${B.lot_id}'`)
+  const blocat = async (stare, eticheta) => {
+    v((await lista(db)).dupa[109].stare === stare, `F lista: A ${eticheta} + B mai nou anulat → ${stare}`)
+    v(await cod(lot(db, U.H, [109], false)) === '22023', `C refuz: A ${eticheta} (B mai nou anulat) → lot nou refuzat`)
+  }
+  await blocat('sms_in_coada', 'în coadă')
+  await rezerva(db, A.lot_id)
+  await blocat('sms_in_lucru', 'rezervat acum')
+  await emite(db, mA)
+  await db.exec(`UPDATE public.sms_mesaje SET rezervat_la = now() - interval '20 minutes' WHERE id = '${mA}'`)
+  await blocat('sms_necunoscut', 'cu link emis, rezultat necunoscut')
+  await db.exec(`UPDATE public.sms_mesaje SET stare = 'trimis', furnizor_id = 'F109', trimis_la = now() WHERE id = '${mA}'`)
+  v((await lista(db)).dupa[109].stare === 'invitat', 'F lista: A confirmat de furnizor (B anulat) → invitat')
   // E. scrierea directă a unei invitații 'sms'
   v(await cod(ca(db, 'authenticated', U.O, `INSERT INTO public.instruiri_semnatura_invitatii (employee_id, token_hash, canal, creat_de, expira_la) VALUES (101, $1, 'sms', $2, now() + interval '1 day')`, [sha('direct'), U.O])) === '23514',
     'E refuz: INSERT direct cu canal sms (fără mesaj) pică pe CHECK')
@@ -336,11 +354,12 @@ const MUTANTI = [
   ['M9 CHECK-ul sms fără legătura cu mesajul', [`ALTER TABLE public.instruiri_semnatura_invitatii ADD CONSTRAINT instruiri_sem_inv_sms_ck CHECK ((canal = 'sms') = (sms_mesaj_id IS NOT NULL));`, `ALTER TABLE public.instruiri_semnatura_invitatii ADD CONSTRAINT instruiri_sem_inv_sms_ck CHECK (true);`]],
   ['M10 o invitație pe mesaj nu mai e unică', [`  IF EXISTS (SELECT 1 FROM public.instruiri_semnatura_invitatii i WHERE i.sms_mesaj_id = p_mesaj_id) THEN`, `  IF false THEN`],
     ['ALTER TABLE public.instruiri_semnatura_invitatii ADD CONSTRAINT instruiri_sem_inv_sms_uk UNIQUE (sms_mesaj_id);', 'CREATE INDEX instruiri_sem_inv_sms_ix ON public.instruiri_semnatura_invitatii (sms_mesaj_id);']],
-  ['M11 starea: fără „SMS în coadă”', [`           WHEN r.sm_stare = 'in_coada' AND r.sm_lot_stare IN ('draft', 'aprobat', 'in_trimitere') THEN 'sms_in_coada'\n`, '']],
+  ['M11 starea: fără „SMS în coadă”', [`           WHEN r.bl_coada THEN 'sms_in_coada'\n`, '']],
+  ['M17 blocarea doar pe ULTIMUL mesaj (forma r2)', [`           WHEN r.bl_coada THEN 'sms_in_coada'\n`, `           WHEN r.sm_stare = 'in_coada' AND r.sm_lot_stare IN ('draft', 'aprobat', 'in_trimitere') THEN 'sms_in_coada'\n`]],
   ['M12 „invitat” fără dovada furnizorului', [`\n                      AND (i4.canal <> 'sms' OR m4.stare IN ('trimis', 'livrat'))`, '']],
   ['M13 crearea fără căutarea cheii (reîncercare = lot nou)', [`    SELECT * INTO v_int FROM public.hr_semnatura_sms_intentii x WHERE x.cheie = p_cheie;\n    IF FOUND THEN`, `    SELECT * INTO v_int FROM public.hr_semnatura_sms_intentii x WHERE x.cheie = p_cheie;\n    IF false THEN`]],
-  ['M14 „în lucru” fără fereastra de 15 minute', [`           WHEN r.sm_stare = 'necunoscut' AND r.sm_rez >= now() - interval '15 minutes'\n`, `           WHEN r.sm_stare = 'necunoscut'\n`]],
-  ['M15 „necunoscut” tratat ca eșuat', [`           WHEN r.sm_stare = 'necunoscut' AND r.smi_id IS NOT NULL AND r.smi_folosit IS NULL AND r.smi_expira > now() THEN 'sms_necunoscut'\n`, '']],
+  ['M14 „în lucru” fără fereastra de 15 minute', [` AND m6.rezervat_la >= now() - interval '15 minutes'\n`, `\n`]],
+  ['M15 „necunoscut” tratat ca eșuat', [`           WHEN r.bl_necunoscut THEN 'sms_necunoscut'\n`, '']],
   ['M16 cheia refolosită pe altă listă', [`      IF v_int.creat_de IS DISTINCT FROM auth.uid() OR v_int.ids_hash IS DISTINCT FROM v_hash THEN`, `      IF v_int.creat_de IS DISTINCT FROM auth.uid() THEN`]],
 ]
 for (const [nume, ...inloc] of MUTANTI) {
