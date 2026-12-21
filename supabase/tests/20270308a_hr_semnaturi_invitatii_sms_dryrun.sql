@@ -45,11 +45,17 @@ BEGIN
   BEGIN PERFORM public.fn_hr_semnatura_sms_lot_creeaza(ARRAY[9301, 9303], true); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
   BEGIN PERFORM public.fn_hr_semnatura_sms_lot_creeaza(ARRAY[]::integer[], true); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
   BEGIN PERFORM public.fn_hr_semnatura_sms_lot_creeaza(ARRAY[9301, 9301], true); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
-  j := public.fn_hr_semnatura_sms_lot_creeaza(ARRAY[9301, 9302], false);
-  IF j ->> 'lot_id' IS NULL OR (j ->> 'nr_destinatari')::int IS DISTINCT FROM 2 THEN RAISE EXCEPTION 't_hr: creare %', j; END IF;
+  -- crearea cere cheia intenției (L04)
+  BEGIN PERFORM public.fn_hr_semnatura_sms_lot_creeaza(ARRAY[9301, 9302], false); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
+  j := public.fn_hr_semnatura_sms_lot_creeaza(ARRAY[9301, 9302], false, 'f0000000-0000-4000-8000-00000000c001'::uuid);
+  IF j ->> 'lot_id' IS NULL OR (j ->> 'nr_destinatari')::int IS DISTINCT FROM 2 OR (j ->> 'reluat')::boolean IS DISTINCT FROM false THEN RAISE EXCEPTION 't_hr: creare %', j; END IF;
   INSERT INTO hs_fix VALUES ('lot1', j ->> 'lot_id');
-  -- același om, încă în coada unui lot neanulat: refuz
-  BEGIN PERFORM public.fn_hr_semnatura_sms_lot_creeaza(ARRAY[9302], false); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
+  -- reîncercarea cu ACEEAȘI cheie (răspuns pierdut) = același lot, nimic nou
+  r := public.fn_hr_semnatura_sms_lot_creeaza(ARRAY[9302, 9301], false, 'f0000000-0000-4000-8000-00000000c001'::uuid);
+  IF r ->> 'lot_id' IS DISTINCT FROM j ->> 'lot_id' OR (r ->> 'reluat')::boolean IS NOT TRUE THEN RAISE EXCEPTION 't_hr: reincercare %', r; END IF;
+  BEGIN PERFORM public.fn_hr_semnatura_sms_lot_creeaza(ARRAY[9301], false, 'f0000000-0000-4000-8000-00000000c001'::uuid); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN unique_violation THEN NULL; END;
+  -- același om, încă în coada unui lot neanulat, cu o intenție NOUĂ: refuz
+  BEGIN PERFORM public.fn_hr_semnatura_sms_lot_creeaza(ARRAY[9302], false, gen_random_uuid()); RAISE EXCEPTION 'nu trebuia'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
   SELECT x INTO r FROM jsonb_array_elements(public.fn_hr_semnaturi_invitatii_lista() -> 'randuri') x WHERE (x ->> 'id')::int = 9301;
   IF r ->> 'stare' IS DISTINCT FROM 'sms_in_coada' THEN RAISE EXCEPTION 't_hr: dupa creare 9301 %', r; END IF;
   -- tokenul NU e al clientului
@@ -144,8 +150,9 @@ BEGIN
   PERFORM public.fn_instruiri_semnatura_confirma((SELECT v::bigint FROM hs_fix WHERE k = 'ast'));
   SELECT x INTO r FROM jsonb_array_elements(public.fn_hr_semnaturi_invitatii_lista() -> 'randuri') x WHERE (x ->> 'id')::int = 9301;
   IF r ->> 'stare' IS DISTINCT FROM 'aprobat' OR (r ->> 'activa_din_link')::boolean IS NOT TRUE THEN RAISE EXCEPTION 't_semnatura: aprobat %', r; END IF;
+  -- 9302: ultimul mesaj (lotul fără drept HR) e rezervat acum, fără token: „în lucru” (nici eșuat, nici trimis) — L05
   SELECT x INTO r FROM jsonb_array_elements(public.fn_hr_semnaturi_invitatii_lista() -> 'randuri') x WHERE (x ->> 'id')::int = 9302;
-  IF r ->> 'stare' IS DISTINCT FROM 'sms_esuat' THEN RAISE EXCEPTION 't_semnatura: 9302 (mesaj rezervat fara invitatie) %', r; END IF;
+  IF r ->> 'stare' IS DISTINCT FROM 'sms_in_lucru' THEN RAISE EXCEPTION 't_semnatura: 9302 (mesaj rezervat acum, fara invitatie) %', r; END IF;
   -- INSERT direct cu canalul sms (clientul): refuz pe CHECK
   BEGIN
     INSERT INTO public.instruiri_semnatura_invitatii (employee_id, token_hash, canal, creat_de, expira_la)

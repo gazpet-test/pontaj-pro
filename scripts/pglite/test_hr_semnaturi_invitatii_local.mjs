@@ -16,7 +16,7 @@
 // Ce NU probează PGlite (o singură conexiune, PG 19 aici vs PG 17 în producție): concurența reală și triggerele reale ale modulului SMS — pe clonă.
 // Rulare (din rădăcina repo-ului): node scripts/pglite/test_hr_semnaturi_invitatii_local.mjs [--pglite <dir cu node_modules/@electric-sql/pglite>] [--scrie-amprente]
 import { readFileSync, writeFileSync } from 'node:fs'
-import { createHash, randomBytes } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { dirname, resolve, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -119,7 +119,9 @@ const lista = async (db, uid = U.H) => {
   const r = (await ca(db, 'authenticated', uid, 'SELECT public.fn_hr_semnaturi_invitatii_lista() AS j'))[0].j
   return { ...r, dupa: Object.fromEntries(r.randuri.map(x => [x.id, x])) }
 }
-const lot = async (db, uid, ids, preview) => (await ca(db, 'authenticated', uid, 'SELECT public.fn_hr_semnatura_sms_lot_creeaza($1::integer[], $2) AS j', [`{${ids.join(',')}}`, preview]))[0].j
+// crearea cere cheia intenției (r2, L04): o cheie nouă la fiecare apel, dacă nu se dă una (reîncercarea o refolosește explicit)
+const lot = async (db, uid, ids, preview, cheie = preview ? null : randomUUID()) =>
+  (await ca(db, 'authenticated', uid, 'SELECT public.fn_hr_semnatura_sms_lot_creeaza($1::integer[], $2, $3::uuid) AS j', [`{${ids.join(',')}}`, preview, cheie]))[0].j
 const emite = async (db, mesaj, rol = 'service_role') => (await ca(db, rol, null, 'SELECT public.fn_hr_semnatura_sms_emite($1::uuid) AS j', [mesaj]))[0].j
 const mesajDe = async (db, lotId, emp) => (await db.query(`SELECT id FROM public.sms_mesaje WHERE lot_id = $1 AND destinatar_id = $2`, [lotId, String(emp)])).rows[0]?.id
 // rezervarea simulată (ce face fn_sms_rezerva înaintea edge-ului): lot în trimitere, mesajele necunoscut + furnizor + rezervat acum
@@ -159,6 +161,7 @@ async function comportament(db, raport = true) {
   for (const [k, ids] of [['inactiv', [101, 104]], ['inexistent', [101, 999]], ['gol', []], ['dublură', [101, 101]], ['> 300', Array.from({ length: 301 }, (_, i) => 1000 + i)]])
     v(await cod(lot(db, U.H, ids, true)) === '22023', `C refuz: ${k}`)
   v(await cod(ca(db, 'authenticated', U.H, `SELECT public.fn_hr_semnatura_sms_lot_creeaza('{101,NULL}'::integer[], true)`)) === '22023', 'C refuz: gol în listă (NULL)')
+  v(await cod(lot(db, U.H, [101], false, null)) === '22023', 'C refuz: creare fără cheia intenției')
   const C1 = await lot(db, U.H, [101, 102], false)
   const lot1 = (await db.query(`SELECT * FROM public.sms_loturi WHERE id = $1`, [C1.lot_id])).rows[0]
   const ms1 = (await db.query(`SELECT destinatar_id, telefon, stare FROM public.sms_mesaje WHERE lot_id = $1 ORDER BY destinatar_id`, [C1.lot_id])).rows
@@ -191,14 +194,25 @@ async function comportament(db, raport = true) {
   const E2 = await emite(db, m102)
   v(/^[0-9a-f]{64}$/.test(E2.token) && E2.token !== E1.token, 'D emitere: al doilea angajat, token diferit')
   let L = await lista(db)
-  v(L.dupa[101].stare === 'invitat' && L.dupa[101].invitatie?.canal === 'sms' && L.dupa[101].invitatii_active === 1, 'F lista: invitat (sms)')
+  // r2 (Jakarinos P2-1): link emis, rezultatul furnizorului încă nescris = „în lucru”, NU „link trimis”
+  v(L.dupa[101].stare === 'sms_in_lucru' && L.dupa[101].invitatie?.canal === 'sms' && L.dupa[101].invitatii_active === 1, 'F lista: link emis, rezultat nescris → sms_in_lucru')
+  v(await cod(lot(db, U.H, [101], true)) === '22023', 'C refuz: SMS în lucru (nu se retrimite peste el)')
+  await db.exec(`UPDATE public.sms_mesaje SET stare = 'trimis', furnizor_id = 'F101', trimis_la = now() WHERE id = '${m101}'`)
+  v((await lista(db)).dupa[101].stare === 'invitat', 'F lista: furnizorul a confirmat trimiterea → invitat')
+  await db.exec(`UPDATE public.sms_mesaje SET stare = 'necunoscut', furnizor_id = NULL, trimis_la = NULL, rezervat_la = now() - interval '20 minutes' WHERE id = '${m101}'`)
+  v((await lista(db)).dupa[101].stare === 'sms_necunoscut', 'F lista: link emis, rezultat necunoscut după fereastră → sms_necunoscut (nu „trimis”, nu „eșuat”)')
+  v(await cod(lot(db, U.H, [101], false)) === '22023', 'C refuz: SMS neconfirmat (nu se retrimite până la lămurire / expirare)')
+  await db.exec(`UPDATE public.sms_mesaje SET stare = 'trimis', furnizor_id = 'F101', trimis_la = now() WHERE id = '${m101}'`)
   await db.exec(`UPDATE public.sms_mesaje SET stare = 'esuat', cod_eroare = 'x' WHERE id = '${m102}'`)
   v((await lista(db)).dupa[102].stare === 'sms_esuat', 'F lista: SMS-ul invitației a eșuat → sms_esuat')
   // lot creat direct prin modulul SMS (fără drept HR), cu textul-șablon: tokenul NU se emite
   const CX = (await ca(db, 'authenticated', U.X, `SELECT public.fn_sms_lot_intern_creeaza(p_text => $1, p_angajati => '{107}'::integer[], p_doar_preview => false) AS j`, [P.text_final]))[0].j
   await rezerva(db, CX.lot_id)
-  v(await cod(emite(db, await mesajDe(db, CX.lot_id, 107))) === '42501', 'D refuz: creatorul lotului n-are dreptul HR (lot creat direct în modulul SMS)')
-  v((await lista(db)).dupa[107].stare === 'sms_esuat', 'F lista: mesaj fără invitație (niciun link plecat) → sms_esuat')
+  const mx107 = await mesajDe(db, CX.lot_id, 107)
+  v(await cod(emite(db, mx107)) === '42501', 'D refuz: creatorul lotului n-are dreptul HR (lot creat direct în modulul SMS)')
+  v((await lista(db)).dupa[107].stare === 'sms_in_lucru', 'F lista: mesaj rezervat acum, fără token încă → sms_in_lucru')
+  await db.exec(`UPDATE public.sms_mesaje SET rezervat_la = now() - interval '20 minutes' WHERE id = '${mx107}'`)
+  v((await lista(db)).dupa[107].stare === 'sms_esuat', 'F lista: după fereastră, fără token emis (niciun link plecat) → sms_esuat')
   // lot cu alt text (care conține marcajul): refuz
   const CT = (await ca(db, 'authenticated', U.H, `SELECT public.fn_sms_lot_intern_creeaza(p_text => 'Test <link>', p_angajati => '{108}'::integer[], p_doar_preview => false) AS j`))[0].j
   await rezerva(db, CT.lot_id)
@@ -215,8 +229,20 @@ async function comportament(db, raport = true) {
   for (let i = 0; i < 5; i++) await db.query(`INSERT INTO public.instruiri_semnatura_invitatii (employee_id, token_hash, canal, expira_la) VALUES (108, $1, 'telefon', now() + interval '1 day')`, [sha('t108-' + i)])
   const C8 = await lot(db, U.H, [108], false)
   await rezerva(db, C8.lot_id)
-  v(await cod(emite(db, await mesajDe(db, C8.lot_id, 108))) === '23514', 'D refuz: deja 5 invitații active')
+  const m108 = await mesajDe(db, C8.lot_id, 108)
+  v(await cod(emite(db, m108)) === '23514', 'D refuz: deja 5 invitații active')
+  await db.exec(`UPDATE public.sms_mesaje SET stare = 'esuat', cod_eroare = 'invitatie_refuzata' WHERE id = '${m108}'`)   // ce scrie edge-ul la refuz
   v((await lista(db)).dupa[108].stare === 'invitat', 'F lista: are invitații active (telefon) → invitat')
+  // idempotența creării (r2, Jakarinos P2-2): aceeași cheie + aceeași listă = același lot; altă listă / alt cont pe cheie = refuz
+  const K = randomUUID()
+  const nLot = async () => (await db.query('SELECT count(*)::int AS n FROM public.sms_loturi')).rows[0].n
+  const I1 = await lot(db, U.H, [106], false, K)
+  const n1 = await nLot()
+  const I2 = await lot(db, U.H, [106], false, K)
+  v(I1.reluat === false && I2.reluat === true && I2.lot_id === I1.lot_id && await nLot() === n1, 'C idempotență: reîncercarea cu aceeași cheie întoarce lotul existent, nu altul')
+  v(await cod(lot(db, U.H, [106, 108], false, K)) === '23505', 'C refuz: aceeași cheie, altă listă')
+  v(await cod(lot(db, U.O, [106], false, K)) === '23505', 'C refuz: aceeași cheie, alt cont')
+  v(await cod(lot(db, U.H, [106], false)) === '22023', 'C refuz: intenție NOUĂ pentru un om cu SMS deja în coadă')
   // E. scrierea directă a unei invitații 'sms'
   v(await cod(ca(db, 'authenticated', U.O, `INSERT INTO public.instruiri_semnatura_invitatii (employee_id, token_hash, canal, creat_de, expira_la) VALUES (101, $1, 'sms', $2, now() + interval '1 day')`, [sha('direct'), U.O])) === '23514',
     'E refuz: INSERT direct cu canal sms (fără mesaj) pică pe CHECK')
@@ -254,7 +280,8 @@ ok(await comportament(db) === 0, 'B–F fără abateri')
 
 // ── H. amprentele corpurilor (aceleași constante în revenire) ──
 console.log('H. amprentele corpurilor pentru revenire')
-const FN = { SABLON: 'fn_hr_semnatura_sms_sablon', DREPT: 'fn_hr_semnatura_drept_cont', LISTA: 'fn_hr_semnaturi_invitatii_lista', LOT: 'fn_hr_semnatura_sms_lot_creeaza', EMITE: 'fn_hr_semnatura_sms_emite' }
+const FN = { SABLON: 'fn_hr_semnatura_sms_sablon', DREPT: 'fn_hr_semnatura_drept_cont', STARI: 'fn_hr_semnatura_stari', LISTA: 'fn_hr_semnaturi_invitatii_lista',
+  LOT: 'fn_hr_semnatura_sms_lot_creeaza', EMITE: 'fn_hr_semnatura_sms_emite' }
 const amp = {}
 for (const [k, n] of Object.entries(FN)) amp[k] = (await db.query(`SELECT md5(replace(prosrc, chr(13), '')) AS m FROM pg_proc WHERE proname = $1`, [n])).rows[0].m
 if (SCRIE) {
@@ -272,6 +299,11 @@ const revino = d => aplica(d, REV, NUME + '_ROLLBACK', { plafon: 2000, amprenta:
 ok(/invitatii trimise prin SMS/.test(await revino(db).then(() => 'aplicat', e => e.message)), 'G refuz: există invitații sms')
 await db.exec(`DELETE FROM public.instruiri_semnatura_asteptare WHERE invitatie_id IN (SELECT id FROM public.instruiri_semnatura_invitatii WHERE canal = 'sms');
   DELETE FROM public.instruiri_semnatura_invitatii WHERE canal = 'sms';`)
+ok(/intentii de trimitere/.test(await revino(db).then(() => 'aplicat', e => e.message)), 'G refuz: există intenții (loturi create din ecran)')
+await db.exec(`DELETE FROM public.hr_semnatura_sms_intentii`)
+// r2 (Jakarinos P2-5): un lot cu șablonul încă procesabil (creat direct în modulul SMS, fără intenție) blochează revenirea
+ok(/inca procesabile/.test(await revino(db).then(() => 'aplicat', e => e.message)), 'G refuz: loturi cu șablonul încă procesabile (ciornă / aprobat / în trimitere)')
+await db.exec(`UPDATE public.sms_loturi SET stare = 'anulat' WHERE stare IN ('draft', 'aprobat', 'in_trimitere')`)
 const corpSablon = functie(MIG, 'CREATE FUNCTION public.fn_hr_semnatura_sms_sablon(').replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION')
 await db.exec(corpSablon.replace('Link personal, 7 zile', 'Link personal, 8 zile'))
 ok(/difera de cea instalata/.test(await revino(db).then(() => 'aplicat', e => e.message)), 'G refuz: corp schimbat după aplicare')
@@ -282,12 +314,13 @@ await db.exec(`REVOKE EXECUTE ON FUNCTION public.fn_hr_semnatura_sms_emite(uuid)
 ok(await revino(db).then(() => true, e => { console.log('    ' + e.message); return false }), 'G revenire: trece')
 const dupaRev = (await db.query(`SELECT (SELECT count(*)::int FROM pg_proc WHERE proname ~ '^fn_hr_semnatur') AS f,
   (SELECT count(*)::int FROM pg_attribute WHERE attrelid = 'public.instruiri_semnatura_invitatii'::regclass AND attname = 'sms_mesaj_id' AND NOT attisdropped) AS c,
-  (SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'instruiri_sem_inv_canal_ck') AS ck`)).rows[0]
-ok(dupaRev.f === 0 && dupaRev.c === 0 && dupaRev.ck === `CHECK ((canal = ANY (ARRAY['telefon'::text, 'tableta'::text])))`, 'G revenire: starea 20270224a (fără funcții, fără coloană, CHECK vechi)')
+  (SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'instruiri_sem_inv_canal_ck') AS ck,
+  to_regclass('public.hr_semnatura_sms_intentii')::text AS t`)).rows[0]
+ok(dupaRev.f === 0 && dupaRev.c === 0 && dupaRev.t === null && dupaRev.ck === `CHECK ((canal = ANY (ARRAY['telefon'::text, 'tableta'::text])))`, 'G revenire: starea 20270224a (fără funcții, fără coloană, CHECK vechi)')
 ok(await cod(db.query(`INSERT INTO public.instruiri_semnatura_invitatii (employee_id, token_hash, canal, expira_la) VALUES (101, $1, 'sms', now() + interval '1 day')`, [sha('dupa-rev')])) === '23514', 'G revenire: canalul sms refuzat din nou')
 ok(await aplica(db, MIG, NUME).then(() => true, e => { console.log('    ' + e.message); return false }), 'G re-aplicare după revenire: trece')
 const dbR = await bazaNoua()
-ok(/garda start|lipseste/.test(await revino(dbR).then(() => 'aplicat', e => e.message)), 'G refuz: revenire pe o bază fără migrare')
+ok(/garda start|lipseste|does not exist/.test(await revino(dbR).then(() => 'aplicat', e => e.message)), 'G refuz: revenire pe o bază fără migrare')
 
 // ── I. mutanți ──
 console.log('I. mutanți (fiecare trebuie să pice)')
@@ -295,16 +328,20 @@ const MUTANTI = [
   ['M1 emiterea fără dreptul HR al creatorului', [`  IF NOT public.fn_hr_semnatura_drept_cont(l.creat_de) THEN\n    RAISE EXCEPTION 'creatorul lotului nu are dreptul HR pentru invitatii' USING ERRCODE = 'insufficient_privilege';\n  END IF;\n`, '']],
   ['M2 emiterea fără fereastra de rezervare', [`\n     OR m.rezervat_la < now() - interval '15 minutes'`, '']],
   ['M3 emiterea chemabilă de authenticated', ['GRANT EXECUTE ON FUNCTION public.fn_hr_semnatura_sms_emite(uuid) TO service_role;', 'GRANT EXECUTE ON FUNCTION public.fn_hr_semnatura_sms_emite(uuid) TO service_role, authenticated;']],
-  ['M4 lista fără drept', [`DECLARE v_sablon text := public.fn_hr_semnatura_sms_sablon(); v_randuri jsonb;\nBEGIN\n  IF NOT public.fn_hr_semnatura_drept_cont(auth.uid()) THEN`, `DECLARE v_sablon text := public.fn_hr_semnatura_sms_sablon(); v_randuri jsonb;\nBEGIN\n  IF false THEN`]],
-  ['M5 lotul fără verificarea cozii', [`  IF v_coada > 0 THEN\n`, `  IF v_coada > 999 THEN\n`]],
+  ['M4 lista fără drept', [`DECLARE v_randuri jsonb;\nBEGIN\n  IF NOT public.fn_hr_semnatura_drept_cont(auth.uid()) THEN`, `DECLARE v_randuri jsonb;\nBEGIN\n  IF false THEN`]],
+  ['M5 lotul fără verificarea stărilor ocupate', [`  IF v_ocupati > 0 THEN\n`, `  IF v_ocupati > 999 THEN\n`]],
   ['M6 dreptul HR fără modulul hr', [`AND a.module = 'hr' AND a.access_level IN ('editor', 'admin')`, `AND a.module = 'hr'`]],
   ['M7 emiterea fără verificarea telefonului', [`  IF v_tel IS DISTINCT FROM m.telefon THEN`, `  IF false THEN`]],
   ['M8 emiterea pe lot cu alt text', [`  IF l.text IS DISTINCT FROM public.fn_hr_semnatura_sms_sablon() OR l.categorie`, `  IF l.categorie`]],
   ['M9 CHECK-ul sms fără legătura cu mesajul', [`ALTER TABLE public.instruiri_semnatura_invitatii ADD CONSTRAINT instruiri_sem_inv_sms_ck CHECK ((canal = 'sms') = (sms_mesaj_id IS NOT NULL));`, `ALTER TABLE public.instruiri_semnatura_invitatii ADD CONSTRAINT instruiri_sem_inv_sms_ck CHECK (true);`]],
   ['M10 o invitație pe mesaj nu mai e unică', [`  IF EXISTS (SELECT 1 FROM public.instruiri_semnatura_invitatii i WHERE i.sms_mesaj_id = p_mesaj_id) THEN`, `  IF false THEN`],
     ['ALTER TABLE public.instruiri_semnatura_invitatii ADD CONSTRAINT instruiri_sem_inv_sms_uk UNIQUE (sms_mesaj_id);', 'CREATE INDEX instruiri_sem_inv_sms_ix ON public.instruiri_semnatura_invitatii (sms_mesaj_id);']],
-  ['M11 starea: invitat înaintea cozii', [`      WHEN r.sm_stare = 'in_coada' AND r.sm_lot_stare IN ('draft', 'aprobat', 'in_trimitere') THEN 'sms_in_coada'\n`, '']],
-  ['M12 lista: SMS eșuat tot „invitat”', [`\n           AND (r.inv_canal <> 'sms' OR r.inv_sms_stare IS NULL OR r.inv_sms_stare NOT IN ('esuat', 'anulat'))`, '']],
+  ['M11 starea: fără „SMS în coadă”', [`           WHEN r.sm_stare = 'in_coada' AND r.sm_lot_stare IN ('draft', 'aprobat', 'in_trimitere') THEN 'sms_in_coada'\n`, '']],
+  ['M12 „invitat” fără dovada furnizorului', [`\n                      AND (i4.canal <> 'sms' OR m4.stare IN ('trimis', 'livrat'))`, '']],
+  ['M13 crearea fără căutarea cheii (reîncercare = lot nou)', [`    SELECT * INTO v_int FROM public.hr_semnatura_sms_intentii x WHERE x.cheie = p_cheie;\n    IF FOUND THEN`, `    SELECT * INTO v_int FROM public.hr_semnatura_sms_intentii x WHERE x.cheie = p_cheie;\n    IF false THEN`]],
+  ['M14 „în lucru” fără fereastra de 15 minute', [`           WHEN r.sm_stare = 'necunoscut' AND r.sm_rez >= now() - interval '15 minutes'\n`, `           WHEN r.sm_stare = 'necunoscut'\n`]],
+  ['M15 „necunoscut” tratat ca eșuat', [`           WHEN r.sm_stare = 'necunoscut' AND r.smi_id IS NOT NULL AND r.smi_folosit IS NULL AND r.smi_expira > now() THEN 'sms_necunoscut'\n`, '']],
+  ['M16 cheia refolosită pe altă listă', [`      IF v_int.creat_de IS DISTINCT FROM auth.uid() OR v_int.ids_hash IS DISTINCT FROM v_hash THEN`, `      IF v_int.creat_de IS DISTINCT FROM auth.uid() THEN`]],
 ]
 for (const [nume, ...inloc] of MUTANTI) {
   let m = MIG

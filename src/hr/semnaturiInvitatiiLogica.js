@@ -6,7 +6,9 @@ import { MARCAJ_LINK } from '../../supabase/functions/_shared/semnaturaLink.mjs'
 export const STARI = {
   asteptare: { eticheta: 'De verificat', culoare: '#D29922', descriere: 'A semnat pe telefon; semnătura așteaptă verificarea HR.' },
   sms_in_coada: { eticheta: 'SMS în coadă', culoare: '#A371F7', descriere: 'Lotul SMS e creat, dar nu a plecat încă (aprobare / trimitere în pagina SMS).' },
-  invitat: { eticheta: 'Link trimis', culoare: '#1F6FEB', descriere: 'Are un link valabil; încă nu a semnat.' },
+  sms_in_lucru: { eticheta: 'Se trimite', culoare: '#A371F7', descriere: 'SMS-ul e chiar acum în trimitere; rezultatul vine în câteva minute.' },
+  sms_necunoscut: { eticheta: 'SMS neconfirmat', culoare: '#D29922', descriere: 'Linkul a fost generat, dar nu știm dacă SMS-ul a ajuns. Nu se retrimite până nu se lămurește în pagina SMS sau până expiră linkul.' },
+  invitat: { eticheta: 'Link trimis', culoare: '#1F6FEB', descriere: 'Are un link valabil (SMS confirmat de furnizor sau link de telefon / tabletă); încă nu a semnat.' },
   sms_esuat: { eticheta: 'SMS netrimis', culoare: '#F85149', descriere: 'SMS-ul nu a plecat sau a eșuat; se poate retrimite.' },
   respins: { eticheta: 'Respinsă', culoare: '#F0883E', descriere: 'Semnătura trimisă a fost respinsă; se poate retrimite invitația.' },
   expirat: { eticheta: 'Link expirat', culoare: '#F0883E', descriere: 'Linkul a expirat nefolosit; se poate retrimite.' },
@@ -66,6 +68,8 @@ export function motivNebifabil(r) {
   if (r.optout) return 'Numărul e în lista „nu mai primește SMS”.'
   if (r.stare === 'asteptare') return 'Are deja o semnătură de verificat.'
   if (r.stare === 'sms_in_coada') return 'Are deja un SMS în coadă.'
+  if (r.stare === 'sms_in_lucru') return 'SMS-ul lui e chiar acum în trimitere.'
+  if (r.stare === 'sms_necunoscut') return 'Nu știm încă dacă SMS-ul anterior a ajuns; verifică în pagina SMS.'
   if (r.invitatii_active >= 5) return 'Are deja 5 linkuri valabile.'
   return null
 }
@@ -111,8 +115,9 @@ export function mesajEroare(e) {
   const m = String(e?.message || e?.details || e || '')
   if (/nu ai acces la modulul SMS/i.test(m)) return 'Trimiterea SMS cere acces în modulul SMS (nivel utilizator). Cere-l coordonatorului sau trimite lotul din pagina SMS.'
   if (/fara drept: invitatiile de semnatura/i.test(m)) return 'Nu ai dreptul pentru invitațiile de semnătură (cere „Acces date personale” și modulul HR).'
-  const k = /(\d+) dintre angajatii alesi au deja o invitatie in coada SMS/.exec(m)
-  if (k) return `${k[1]} dintre oamenii aleși au deja un SMS în coadă (lot încă netrimis). Trimite sau anulează întâi lotul acela din pagina SMS.`
+  const k = /(\d+) dintre angajatii alesi au deja o semnatura de verificat sau un SMS/.exec(m)
+  if (k) return `${k[1]} dintre oamenii aleși au deja o semnătură de verificat sau un SMS în coadă / în trimitere / neconfirmat. Reîncarcă lista.`
+  if (/cheia intentiei a fost folosita/i.test(m)) return 'Cererea s-a schimbat față de prima încercare. Închide fereastra și pornește din nou.'
   if (/nu mai e activ; reincarca/i.test(m)) return 'Un om ales nu mai e activ. Reîncarcă lista și alege din nou.'
   return m || 'Eroare necunoscută.'
 }

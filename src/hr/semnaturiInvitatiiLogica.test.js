@@ -17,7 +17,8 @@ const ast = id => ({ id: 7, cale: `${id}/2026-12-21_abcdef12.png`, la: '2026-12-
 describe('validareLista', () => {
   it('acceptă forma corectă (toate stările din BD) și întoarce rândurile', () => {
     const r = Object.keys(STARI).map((s, i) => rand(i + 1, s, s === 'asteptare' ? { asteptare: ast(i + 1) } : {}))
-    expect(validareLista({ total: r.length, randuri: r })).toHaveLength(9)
+    expect(Object.keys(STARI)).toHaveLength(11)
+    expect(validareLista({ total: r.length, randuri: r })).toHaveLength(11)
   })
   it('EROARE (nu listă goală) la: trunchiere, stare necunoscută, formă greșită, dublură, cale străină, null', () => {
     const bun = [rand(1, 'fara'), rand(2, 'invitat')]
@@ -44,6 +45,10 @@ describe('cine poate fi bifat / retrimis', () => {
     expect(motivNebifabil(rand(1, 'asteptare', { asteptare: ast(1) }))).toMatch(/verificat/)
     expect(motivNebifabil(rand(1, 'sms_in_coada'))).toMatch(/coadă/)
     expect(motivNebifabil(rand(1, 'invitat', { invitatii_active: 5 }))).toMatch(/5/)
+    // r2 (L05): SMS în trimitere / neconfirmat = NU se retrimite (nici nu se bifează) până la lămurire
+    expect(motivNebifabil(rand(1, 'sms_in_lucru'))).toMatch(/trimitere/)
+    expect(motivNebifabil(rand(1, 'sms_necunoscut'))).toMatch(/pagina SMS/)
+    expect(['sms_in_lucru', 'sms_necunoscut'].some(s => deRetrimis(rand(1, s)))).toBe(false)
     for (const s of ['fara', 'invitat', 'expirat', 'sms_esuat', 'respins', 'are_semnatura', 'aprobat']) expect(poateFiBifat(rand(1, s))).toBe(true)
   })
   it('„Retrimite” doar la expirat / SMS netrimis / respins, și doar dacă se poate bifa', () => {
@@ -82,7 +87,8 @@ describe('texte', () => {
   })
   it('mesajele de eroare ale serverului, pe înțelesul omului', () => {
     expect(mesajEroare({ message: 'sms: nu ai acces la modulul SMS (owner sau nivelul utilizator / test, acordat de Razvan)' })).toMatch(/modulul SMS/)
-    expect(mesajEroare({ message: '2 dintre angajatii alesi au deja o invitatie in coada SMS (lot neanulat); trimite sau anuleaza intai lotul acela' })).toMatch(/^2 dintre oamenii aleși/)
+    expect(mesajEroare({ message: '2 dintre angajatii alesi au deja o semnatura de verificat sau un SMS in coada / in curs / neconfirmat; reincarca lista' })).toMatch(/^2 dintre oamenii aleși/)
+    expect(mesajEroare({ message: 'cheia intentiei a fost folosita pentru alta cerere' })).toMatch(/pornește din nou/)
     expect(mesajEroare({ message: 'altceva' })).toBe('altceva')
   })
 })
@@ -107,12 +113,12 @@ describe('apelurile (client simulat)', () => {
     const c = client()
     const api = creeazaApi(c)
     await api.previzualizeaza([3, 1])
-    await api.creeazaLot([1, 3])
+    await api.creeazaLot([1, 3], 'K1')
     await api.aprobaLot('L1', 1)
     await api.trimiteLot('L1')
     expect(c.apeluri).toEqual([
       ['fn_hr_semnatura_sms_lot_creeaza', { p_employee_ids: [3, 1], p_doar_preview: true }],
-      ['fn_hr_semnatura_sms_lot_creeaza', { p_employee_ids: [1, 3], p_doar_preview: false }],
+      ['fn_hr_semnatura_sms_lot_creeaza', { p_employee_ids: [1, 3], p_doar_preview: false, p_cheie: 'K1' }],
       ['fn_sms_lot_aproba', { p_lot_id: 'L1', p_versiune: 1 }],
       ['sms-trimite', { body: { lot_id: 'L1' } }],
     ])

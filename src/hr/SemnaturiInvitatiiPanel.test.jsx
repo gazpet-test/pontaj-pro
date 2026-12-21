@@ -21,13 +21,17 @@ const LISTA = [rand(1, 'fara'), rand(2, 'expirat', { invitatie: { canal: 'sms', 
   rand(3, 'fara', { mobil: false, telefon_mascat: null }), rand(4, 'aprobat'),
   rand(5, 'asteptare', { asteptare: { id: 77, cale: '5/2026-12-21_abcdef12.png', la: '2026-12-21T09:00:00Z' } })]
 
-function clientFals({ lista = LISTA, erori = {}, trimite = null } = {}) {
+function clientFals({ lista = LISTA, erori = {}, trimite = null, nivel = 'utilizator', esecCreare = 0 } = {}) {
   const apeluri = []
+  let creari = 0
   return {
     apeluri,
     rpc: async (n, args) => {
       apeluri.push([n, args])
       if (erori[n]) return { data: null, error: erori[n] }
+      if (n === 'fn_sms_nivel') return { data: nivel, error: null }
+      // primele `esecCreare` creări: răspuns pierdut (eroare de rețea), ca la un timeout după scriere
+      if (n === 'fn_hr_semnatura_sms_lot_creeaza' && !args.p_doar_preview && creari++ < esecCreare) return { data: null, error: { message: 'Failed to fetch' } }
       if (n === 'fn_hr_semnaturi_invitatii_lista') return { data: { total: lista.length, randuri: lista }, error: null }
       if (n === 'fn_hr_semnatura_sms_lot_creeaza') return { data: args.p_doar_preview
         ? { preview: true, lot_id: null, nr_destinatari: args.p_employee_ids.length, excluse_fara_mobil: 0, excluse_optout: 0, excluse_duplicat: 0, text_final: 'Gazpet: inregistreaza-ti semnatura in ERP (1 minut): <link> Link personal, 7 zile' }
@@ -59,7 +63,9 @@ async function monteaza(client) {
   const clic = ev => async el => { await act(async () => { el.dispatchEvent(new j.window.MouseEvent(ev, { bubbles: true })) }); await asteapta() }
   const apasa = clic('click')
   const apasaDublu = async el => { await act(async () => { el.dispatchEvent(new j.window.MouseEvent('click', { bubbles: true })); el.dispatchEvent(new j.window.MouseEvent('click', { bubbles: true })) }); await asteapta() }
-  return { d, q, apasa, apasaDublu, asteapta, text: () => d.body.textContent }
+  // jsdom nu descarcă imagini: evenimentul load / error al imaginii se trimite explicit
+  const imagine = async tip => { await act(async () => { d.querySelector('img').dispatchEvent(new j.window.Event(tip)) }); await asteapta() }
+  return { d, q, apasa, apasaDublu, asteapta, imagine, text: () => d.body.textContent }
 }
 const nr = (c, n) => c.apeluri.filter(a => a[0] === n).length
 
@@ -92,7 +98,10 @@ dom('SemnaturiInvitatiiPanel (jsdom + react-dom)', () => {
     expect(u.text()).toMatch(/\[link personal\]/)
     expect(u.text()).not.toMatch(/<link>/)
     await u.apasaDublu(u.q('creeaza-lot'))
-    expect(c.apeluri.filter(a => a[0] === 'fn_hr_semnatura_sms_lot_creeaza' && a[1].p_doar_preview === false)).toHaveLength(1)
+    const creari = c.apeluri.filter(a => a[0] === 'fn_hr_semnatura_sms_lot_creeaza' && a[1].p_doar_preview === false)
+    expect(creari).toHaveLength(1)
+    expect(creari[0][1]).toMatchObject({ p_employee_ids: [1, 2] })
+    expect(creari[0][1].p_cheie).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
     expect(u.text()).toMatch(/OM 1/)
     await u.apasaDublu(u.q('aproba-trimite'))
     expect(nr(c, 'fn_sms_lot_aproba')).toBe(1)
@@ -115,15 +124,49 @@ dom('SemnaturiInvitatiiPanel (jsdom + react-dom)', () => {
     expect(u.q('eroare').textContent).toMatch(/modulul SMS/)
     expect(nr(c, 'fn_sms_lot_aproba') + nr(c, 'functions:sms-trimite')).toBe(0)
   })
-  it('verificarea: imaginea din hr-semnaturi (URL semnat), „Aprobă” = confirmarea rândului previzualizat, o singură dată; lista se reîncarcă', async () => {
+  it('crearea reîncercată după un răspuns pierdut refolosește ACEEAȘI cheie (L04); o fereastră nouă = cheie nouă', async () => {
+    const c = clientFals({ esecCreare: 1 }); const u = await monteaza(c)
+    await u.apasa(u.q('bifa-1')); await u.apasa(u.q('trimite'))
+    await u.apasa(u.q('creeaza-lot'))
+    expect(u.q('eroare').textContent).toMatch(/Failed to fetch/)
+    await u.apasa(u.q('creeaza-lot'))
+    const chei = c.apeluri.filter(a => a[0] === 'fn_hr_semnatura_sms_lot_creeaza' && a[1].p_doar_preview === false).map(a => a[1].p_cheie)
+    expect(chei).toHaveLength(2)
+    expect(chei[1]).toBe(chei[0])
+    expect(u.q('aproba-trimite')).not.toBeNull()
+  })
+  it('fără acces SMS: lista și verificarea merg, trimiterea e oprită și explicată (fără „Retrimite”)', async () => {
+    const c = clientFals({ nivel: null }); const u = await monteaza(c)
+    expect(u.q('fara-sms')).not.toBeNull()
+    await u.apasa(u.q('bifa-1'))
+    expect(u.q('trimite').disabled).toBe(true)
+    expect(u.q('retrimite-2')).toBeNull()
+    expect(u.q('verifica-5')).not.toBeNull()
+  })
+  it('verificarea: imaginea din hr-semnaturi (URL semnat); butoanele DOAR după ce imaginea s-a încărcat; „Aprobă” = confirmarea rândului previzualizat, o singură dată', async () => {
     const c = clientFals(); const u = await monteaza(c)
     const inainte = nr(c, 'fn_hr_semnaturi_invitatii_lista')
     await u.apasa(u.q('verifica-5'))
     expect(c.apeluri.find(a => a[0] === 'storage')).toEqual(['storage', 'hr-semnaturi', '5/2026-12-21_abcdef12.png', 300])
     expect(u.d.querySelector('img').getAttribute('src')).toBe('http://x/sem.png')
+    expect(u.q('aproba-semnatura').disabled).toBe(true)
+    expect(u.q('respinge-semnatura').disabled).toBe(true)
+    await u.apasa(u.q('aproba-semnatura'))
+    expect(nr(c, 'fn_instruiri_semnatura_confirma')).toBe(0)
+    await u.imagine('load')
+    expect(u.q('aproba-semnatura').disabled).toBe(false)
     await u.apasaDublu(u.q('aproba-semnatura'))
     expect(c.apeluri.filter(a => a[0] === 'fn_instruiri_semnatura_confirma')).toEqual([['fn_instruiri_semnatura_confirma', { p_asteptare_id: 77 }]])
     expect(nr(c, 'fn_hr_semnaturi_invitatii_lista')).toBeGreaterThan(inainte)
     expect(u.q('aproba-semnatura')).toBeNull()
+  })
+  it('imaginea nu se încarcă: eroare vizibilă, aprobarea rămâne oprită', async () => {
+    const c = clientFals(); const u = await monteaza(c)
+    await u.apasa(u.q('verifica-5'))
+    await u.imagine('error')
+    expect(u.q('eroare').textContent).toMatch(/nu s-a putut încărca/)
+    expect(u.q('aproba-semnatura').disabled).toBe(true)
+    await u.apasa(u.q('aproba-semnatura'))
+    expect(nr(c, 'fn_instruiri_semnatura_confirma')).toBe(0)
   })
 })

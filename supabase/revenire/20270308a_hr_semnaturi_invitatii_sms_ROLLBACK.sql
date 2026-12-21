@@ -1,10 +1,12 @@
 -- Version 20270308120001. NEAPLICAT. Runner: scripts/livrare_migrare.sh --plafon-tranzactie-ms 2000 (fara amprenta globala, ca revenirile 20270224a).
--- Revenirea 20270308a: sterge cele 5 functii fn_hr_semnatur*, constrangerile instruiri_sem_inv_sms_ck / _sms_uk si coloana sms_mesaj_id, si reface
---   CHECK-ul pe canal EXACT ca in 20270223a ('telefon', 'tableta').
--- REFUZ (nimic schimbat) daca exista invitatii 'sms' (istoricul trimiterilor: dovada ca un link a plecat, legata de mesajul SMS) sau daca o functie
---   a fost schimbata dupa aplicare (amprenta corpului + DEFINER / proprietar / cale / ACL, aceleasi valori ca in migrare). In loc: se lasa migrarea pe loc
---   si se opreste folosirea din ecran (lotul SMS se poate anula din pagina SMS); invitatiile 'sms' expira singure in 7 zile.
--- Loturile / mesajele SMS create intre timp NU se ating (sunt ale modulului SMS).
+-- Revenirea 20270308a: sterge cele 6 functii fn_hr_semnatur*, tabelul hr_semnatura_sms_intentii, constrangerile instruiri_sem_inv_sms_ck / _sms_uk si
+--   coloana sms_mesaj_id, si reface CHECK-ul pe canal EXACT ca in 20270223a ('telefon', 'tableta').
+-- REFUZ (nimic schimbat) daca exista: invitatii 'sms' (istoricul trimiterilor: dovada ca un link a plecat), intentii de trimitere (istoricul loturilor
+--   create din ecran), loturi SMS cu textul-sablon inca PROCESABILE (ciorna / aprobat / in trimitere: dupa revenire cronul le-ar rezerva, iar emiterea
+--   tokenului n-ar mai exista — r2, Jakarinos P2-5), sau o functie schimbata dupa aplicare (amprenta corpului + DEFINER / proprietar / cale / ACL).
+--   In loc: se lasa migrarea pe loc si se opreste folosirea din ecran (loturile se anuleaza din pagina SMS); invitatiile 'sms' expira singure in 7 zile.
+-- Lock-uri (L14, inaintea verificarilor): invitatiile si intentiile ACCESS EXCLUSIVE; sms_loturi SHARE (nicio creare / aprobare / rezervare de lot nu se
+--   poate face intre verificare si COMMIT; ocupat = 55P03, nimic schimbat). Loturile / mesajele SMS NU se modifica.
 DO $pre$
 DECLARE v_plafon text;
 BEGIN
@@ -28,6 +30,8 @@ END $pre$;
 
 -- Lock-ul, ÎNAINTEA verificării „fără date” (L14): o invitație 'sms' nouă (fn_hr_semnatura_sms_emite) așteaptă sau pică
 LOCK TABLE public.instruiri_semnatura_invitatii IN ACCESS EXCLUSIVE MODE NOWAIT;
+LOCK TABLE public.hr_semnatura_sms_intentii IN ACCESS EXCLUSIVE MODE NOWAIT;
+LOCK TABLE public.sms_loturi IN SHARE MODE NOWAIT;
 
 DO $stare$
 DECLARE r record;
@@ -38,12 +42,20 @@ BEGIN
   IF EXISTS (SELECT 1 FROM public.instruiri_semnatura_invitatii i WHERE i.canal = 'sms' OR i.sms_mesaj_id IS NOT NULL) THEN
     RAISE EXCEPTION '20270308a ROLLBACK: exista invitatii trimise prin SMS (istoric); nimic schimbat';
   END IF;
+  IF EXISTS (SELECT 1 FROM public.hr_semnatura_sms_intentii) THEN
+    RAISE EXCEPTION '20270308a ROLLBACK: exista intentii de trimitere (loturi create din ecranul HR); nimic schimbat';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.sms_loturi l WHERE l.text = 'Gazpet: inregistreaza-ti semnatura in ERP (1 minut): <link> Link personal, 7 zile'
+               AND l.stare IN ('draft', 'aprobat', 'in_trimitere')) THEN
+    RAISE EXCEPTION '20270308a ROLLBACK: exista loturi SMS cu sablonul inca procesabile (ciorna / aprobat / in trimitere); anuleaza-le din pagina SMS; nimic schimbat';
+  END IF;
   -- funcțiile sunt EXACT cele instalate de 20270308a (corp fără CR, DEFINER, proprietar, cale, ACL); altfel nu se șterge ce nu e al nostru
   FOR r IN SELECT * FROM (VALUES
       ('public.fn_hr_semnatura_sms_sablon()', '7ca61d43e1aa376ea7212e77b90b4f4a', NULL::text),
       ('public.fn_hr_semnatura_drept_cont(uuid)', 'f355f65ca01e23d552c7ab6a1a62a639', NULL),
-      ('public.fn_hr_semnaturi_invitatii_lista()', '2e1c8da9fcac0b40e84c3f75759f3dee', 'authenticated,service_role'),
-      ('public.fn_hr_semnatura_sms_lot_creeaza(integer[],boolean)', '3b0b76a6d1ba081a727629b79f8e3771', 'authenticated,service_role'),
+      ('public.fn_hr_semnatura_stari()', 'dfe8e77c807c0499a7979adf8838a523', NULL),
+      ('public.fn_hr_semnaturi_invitatii_lista()', '9aad26eb60869d5876a0b79723b3f557', 'authenticated,service_role'),
+      ('public.fn_hr_semnatura_sms_lot_creeaza(integer[],boolean,uuid)', 'b2d04a5ccdcebe59ab685532a340f31f', 'authenticated,service_role'),
       ('public.fn_hr_semnatura_sms_emite(uuid)', '50644d755619eafe4251f17ddefb4b29', 'service_role')) AS v(semnatura, md5_corp, executanti) LOOP
     IF to_regprocedure(r.semnatura) IS NULL
        OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure(r.semnatura) AND p.prosecdef AND pg_get_userbyid(p.proowner) = 'postgres'
@@ -54,8 +66,8 @@ BEGIN
       RAISE EXCEPTION '20270308a ROLLBACK: functia % lipseste sau difera de cea instalata de 20270308a; nimic schimbat', r.semnatura;
     END IF;
   END LOOP;
-  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname ~ '^fn_hr_semnatur') <> 5 THEN
-    RAISE EXCEPTION '20270308a ROLLBACK: alte functii fn_hr_semnatur* decat cele 5; nimic schimbat';
+  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname ~ '^fn_hr_semnatur') <> 6 THEN
+    RAISE EXCEPTION '20270308a ROLLBACK: alte functii fn_hr_semnatur* decat cele 6; nimic schimbat';
   END IF;
   IF (SELECT string_agg(c.conname || ' ' || pg_get_constraintdef(c.oid), '; ' ORDER BY c.conname) FROM pg_constraint c
        WHERE c.conrelid = 'public.instruiri_semnatura_invitatii'::regclass AND c.contype IN ('c', 'u') AND c.conname ~ '^instruiri_sem_inv_(canal|sms)')
@@ -66,10 +78,12 @@ BEGIN
 END $stare$;
 
 DROP FUNCTION public.fn_hr_semnatura_sms_emite(uuid);
-DROP FUNCTION public.fn_hr_semnatura_sms_lot_creeaza(integer[], boolean);
+DROP FUNCTION public.fn_hr_semnatura_sms_lot_creeaza(integer[], boolean, uuid);
 DROP FUNCTION public.fn_hr_semnaturi_invitatii_lista();
+DROP FUNCTION public.fn_hr_semnatura_stari();
 DROP FUNCTION public.fn_hr_semnatura_drept_cont(uuid);
 DROP FUNCTION public.fn_hr_semnatura_sms_sablon();
+DROP TABLE public.hr_semnatura_sms_intentii;
 ALTER TABLE public.instruiri_semnatura_invitatii DROP CONSTRAINT instruiri_sem_inv_sms_ck;
 ALTER TABLE public.instruiri_semnatura_invitatii DROP CONSTRAINT instruiri_sem_inv_sms_uk;
 ALTER TABLE public.instruiri_semnatura_invitatii DROP COLUMN sms_mesaj_id;
@@ -79,6 +93,7 @@ ALTER TABLE public.instruiri_semnatura_invitatii ADD CONSTRAINT instruiri_sem_in
 DO $post$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname ~ '^fn_hr_semnatur')
+     OR to_regclass('public.hr_semnatura_sms_intentii') IS NOT NULL
      OR EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.instruiri_semnatura_invitatii'::regclass AND attname = 'sms_mesaj_id' AND NOT attisdropped)
      OR (SELECT string_agg(c.conname || ' ' || pg_get_constraintdef(c.oid), '; ') FROM pg_constraint c
           WHERE c.conrelid = 'public.instruiri_semnatura_invitatii'::regclass AND c.contype IN ('c', 'u') AND c.conname ~ '^instruiri_sem_inv_(canal|sms)')

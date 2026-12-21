@@ -9,9 +9,12 @@ const date = ({ data, error }) => { if (error) throw error; return data }
 export function creeazaApi(client) {
   return {
     lista: async () => validareLista(date(await client.rpc('fn_hr_semnaturi_invitatii_lista'))),
-    // previzualizarea nu scrie nimic; crearea face lotul SMS în ciornă (cu textul-șablon din BD)
+    // nivelul SMS al contului (owner / utilizator / test / null): fără el, crearea lotului e refuzată de BD; ecranul o spune dinainte
+    nivelSms: async () => date(await client.rpc('fn_sms_nivel')),
+    // previzualizarea nu scrie nimic; crearea face lotul SMS în ciornă (cu textul-șablon din BD). Cheia = UNA pe intenție (fereastra de trimitere),
+    // refolosită la reîncercare: aceeași cheie + aceeași listă întoarce lotul deja creat (L04), nu altul
     previzualizeaza: async ids => date(await client.rpc('fn_hr_semnatura_sms_lot_creeaza', { p_employee_ids: ids, p_doar_preview: true })),
-    creeazaLot: async ids => date(await client.rpc('fn_hr_semnatura_sms_lot_creeaza', { p_employee_ids: ids, p_doar_preview: false })),
+    creeazaLot: async (ids, cheie) => date(await client.rpc('fn_hr_semnatura_sms_lot_creeaza', { p_employee_ids: ids, p_doar_preview: false, p_cheie: cheie })),
     // lista FIXATĂ a lotului (nume + telefon mascat + versiunea), afișată înainte de aprobare — ca în pagina SMS
     destinatariLot: async lotId => date(await client.rpc('fn_sms_lot_destinatari', { p_lot_id: lotId })),
     aprobaLot: async (lotId, versiune) => date(await client.rpc('fn_sms_lot_aproba', { p_lot_id: lotId, p_versiune: versiune })),

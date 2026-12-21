@@ -41,6 +41,9 @@ function ModalTrimitere({ api, ids, onClose, onSchimbat }) {
   const [prev, setPrev] = useState(null)
   const [lot, setLot] = useState(null)
   const [rez, setRez] = useState(null)
+  const [reluat, setReluat] = useState(false)
+  // cheia intenției (L04): UNA pe fereastră = o trimitere deliberată; „Creează lotul” reîncercat după un răspuns pierdut o refolosește → același lot
+  const [cheie] = useState(() => crypto.randomUUID())
   const viu = useRef(true)
   // „viu” se armează în efect (nu doar la creare): StrictMode demontează și remontează o dată
   useEffect(() => { viu.current = true; return () => { viu.current = false } }, [])
@@ -57,12 +60,13 @@ function ModalTrimitere({ api, ids, onClose, onSchimbat }) {
     ocupat.current = true
     setLucru(true); setEroare('')
     try {
-      // o creare cu răspuns pierdut, reîncercată, nu dublează SMS-ul: BD-ul refuză omul care are deja un mesaj în coada unui lot neanulat
-      const c = await api.creeazaLot(ids)
+      // o creare cu răspuns pierdut, reîncercată, întoarce ACELAȘI lot (aceeași cheie); o fereastră nouă = intenție nouă, refuzată de BD
+      // dacă omul are deja un SMS în coadă / în trimitere / neconfirmat
+      const c = await api.creeazaLot(ids, cheie)
       onSchimbat()
       const d = await api.destinatariLot(c.lot_id)
       if (!viu.current) return
-      setLot(d); setPas('lot')
+      setReluat(c.reluat === true); setLot(d); setPas('lot')
     } catch (e) { if (viu.current) setEroare(mesajEroare(e)) } finally { ocupat.current = false; if (viu.current) setLucru(false) }
   }
   const aprobaSiTrimite = async () => {
@@ -111,7 +115,9 @@ function ModalTrimitere({ api, ids, onClose, onSchimbat }) {
         )}
         {pas === 'lot' && lot && (
           <>
-            <div style={{ fontSize: 13, marginBottom: 8 }}>Lotul e creat (ciornă). Lista exactă a celor care primesc SMS-ul:</div>
+            <div style={{ fontSize: 13, marginBottom: 8 }}>
+              {reluat ? 'Lotul fusese deja creat la încercarea anterioară (nu s-a creat altul). ' : 'Lotul e creat (ciornă). '}Lista exactă a celor care primesc SMS-ul:
+            </div>
             <div style={{ maxHeight: 260, overflowY: 'auto', border: `1px solid ${G.border2}`, borderRadius: 8, marginBottom: 10 }}>
               {(lot.destinatari || []).map(d => (
                 <div key={d.mesaj_id} style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 10px', borderBottom: `1px solid ${G.border2}`, fontSize: 13 }}>
@@ -120,7 +126,7 @@ function ModalTrimitere({ api, ids, onClose, onSchimbat }) {
               ))}
             </div>
             <div style={{ fontSize: 12, color: G.muted }}>
-              „Aprobă și trimite” pornește trimiterea acum. Dacă nu ai acces de trimitere în modulul SMS, lotul rămâne în pagina SMS, unde îl poate aproba cine are acces.
+              „Aprobă și trimite” pornește trimiterea acum. „Închide” lasă lotul în ciornă în pagina SMS (acolo se poate aproba mai târziu sau anula).
             </div>
             <Eroare>{eroare}</Eroare>
             <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 14, flexWrap: 'wrap' }}>
@@ -161,14 +167,18 @@ function ModalVerificare({ api, rand, onClose, onSchimbat }) {
   const [url, setUrl] = useState(null)
   const [eroare, setEroare] = useState('')
   const [lucru, setLucru] = useState(false)
+  // r2 (Jakarinos P2-3): aprobarea / respingerea abia după ce imaginea s-a ÎNCĂRCAT efectiv (onLoad), nu doar după ce există URL-ul;
+  // eșecul încărcării = eroare vizibilă, butoanele rămân oprite (verificarea vizuală e chiar decizia)
+  const [imagineVazuta, setImagineVazuta] = useState(false)
   const viu = useRef(true)
   useEffect(() => { viu.current = true; return () => { viu.current = false } }, [])
   useEffect(() => {
+    setUrl(null); setImagineVazuta(false)
     api.urlSemnatura(rand.asteptare.cale).then(u => { if (viu.current) setUrl(u) }, e => { if (viu.current) setEroare(mesajEroare(e)) })
   }, [api, rand.asteptare.cale])
   const ocupat = useRef(false)
   const decide = async aproba => {
-    if (ocupat.current) return
+    if (ocupat.current || !imagineVazuta) return
     ocupat.current = true
     setLucru(true); setEroare('')
     try {
@@ -183,7 +193,12 @@ function ModalVerificare({ api, rand, onClose, onSchimbat }) {
         <div style={{ fontSize: 16, fontWeight: 800 }}>🖋️ {rand.nume}</div>
         <div style={{ fontSize: 12, color: G.muted, marginBottom: 10 }}>Semnată pe telefon la {fmt(rand.asteptare.la)}. Verifică dacă e o semnătură reală și lizibilă.</div>
         <div style={{ background: '#fff', borderRadius: 8, padding: 10, minHeight: 120, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-          {url ? <img src={url} alt={`Semnătura lui ${rand.nume}`} style={{ maxWidth: '100%', maxHeight: 220 }} /> : !eroare && <span style={{ color: '#666', fontSize: 13 }}>⏳ Se încarcă imaginea…</span>}
+          {url && (
+            <img src={url} alt={`Semnătura lui ${rand.nume}`} style={{ maxWidth: '100%', maxHeight: 220, display: imagineVazuta ? 'block' : 'none' }}
+              onLoad={() => { if (viu.current) setImagineVazuta(true) }}
+              onError={() => { if (viu.current) { setImagineVazuta(false); setEroare('Imaginea semnăturii nu s-a putut încărca. Nu o aproba fără s-o vezi; încearcă din nou mai târziu.') } }} />
+          )}
+          {!imagineVazuta && !eroare && <span style={{ color: '#666', fontSize: 13 }}>⏳ Se încarcă imaginea…</span>}
         </div>
         {rand.activa_din_link === false && rand.stare === 'asteptare' && (
           <div style={{ fontSize: 12, color: G.muted, marginTop: 8 }}>La aprobare, semnătura nouă devine cea activă (o eventuală semnătură veche se dezactivează).</div>
@@ -191,8 +206,8 @@ function ModalVerificare({ api, rand, onClose, onSchimbat }) {
         <Eroare>{eroare}</Eroare>
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 14 }}>
           <button type="button" style={S.btnS} onClick={onClose} disabled={lucru}>Închide</button>
-          <button type="button" style={{ ...S.btnS, color: G.red, borderColor: G.red }} onClick={() => decide(false)} disabled={lucru || !url} data-test="respinge-semnatura">Respinge</button>
-          <button type="button" style={{ ...S.btnP, background: G.green, opacity: lucru || !url ? 0.5 : 1 }} onClick={() => decide(true)} disabled={lucru || !url} data-test="aproba-semnatura">Aprobă</button>
+          <button type="button" style={{ ...S.btnS, color: G.red, borderColor: G.red }} onClick={() => decide(false)} disabled={lucru || !imagineVazuta} data-test="respinge-semnatura">Respinge</button>
+          <button type="button" style={{ ...S.btnP, background: G.green, opacity: lucru || !imagineVazuta ? 0.5 : 1 }} onClick={() => decide(true)} disabled={lucru || !imagineVazuta} data-test="aproba-semnatura">Aprobă</button>
         </div>
       </div>
     </div>
@@ -210,7 +225,16 @@ export default function SemnaturiInvitatiiPanel({ client = supabase }) {
   const [trimitere, setTrimitere] = useState(null)   // lista de id-uri pentru fereastra de trimitere
   const [verificare, setVerificare] = useState(null) // rândul de verificat
   const [reload, setReload] = useState(0)
+  // nivelul SMS (r2, Jakarinos P2-4): null = fără acces SMS → nu poate crea lotul (BD-ul refuză oricum); eroare la citire = necunoscut (BD-ul decide)
+  const [nivelSms, setNivelSms] = useState(undefined)
   const gen = useRef(0)
+
+  useEffect(() => {
+    let activ = true
+    api.nivelSms().then(n => { if (activ) setNivelSms(typeof n === 'string' ? n : null) }, () => { if (activ) setNivelSms(undefined) })
+    return () => { activ = false }
+  }, [api])
+  const faraSms = nivelSms === null
 
   useEffect(() => {
     const g = ++gen.current
@@ -242,6 +266,7 @@ export default function SemnaturiInvitatiiPanel({ client = supabase }) {
       <div style={{ ...S.card, padding: '12px 16px', marginBottom: 12, fontSize: 13, lineHeight: 1.55 }}>
         Fiecare om bifat primește un SMS cu un link <b>personal</b>, valabil 7 zile. Își desenează semnătura pe telefon, iar ea apare aici la <b>„De verificat”</b>;
         devine activă doar după ce o aprobi. Oamenii fără mobil valid în fișă nu pot fi bifați.
+        {faraSms && <div data-test="fara-sms" style={{ marginTop: 6, color: G.yellow }}>Contul tău nu are acces în modulul SMS: poți verifica și aproba semnăturile, dar trimiterea invitațiilor o face cineva cu acces SMS.</div>}
       </div>
       {numere && (
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
@@ -259,7 +284,8 @@ export default function SemnaturiInvitatiiPanel({ client = supabase }) {
         ))}
         <input style={{ ...S.input, minWidth: 200 }} placeholder="🔍 Caută angajat…" value={cautare} onChange={e => setCautare(e.target.value)} aria-label="Caută angajat" />
         <button type="button" style={S.btnS} onClick={reincarca} disabled={incarcare}>↻ Reîncarcă</button>
-        <button type="button" style={{ ...S.btnP, marginLeft: 'auto', opacity: bifati.size ? 1 : 0.5 }} disabled={!bifati.size} onClick={() => deschideTrimitere([...bifati])} data-test="trimite">
+        <button type="button" style={{ ...S.btnP, marginLeft: 'auto', opacity: bifati.size && !faraSms ? 1 : 0.5 }} disabled={!bifati.size || faraSms} onClick={() => deschideTrimitere([...bifati])} data-test="trimite"
+          title={faraSms ? 'Trimiterea SMS cere acces în modulul SMS (nivel utilizator).' : ''}>
           📱 Trimite invitații prin SMS ({bifati.size})
         </button>
       </div>
@@ -298,7 +324,7 @@ export default function SemnaturiInvitatiiPanel({ client = supabase }) {
                         </td>
                         <td style={{ ...S.td, textAlign: 'right', whiteSpace: 'nowrap' }}>
                           {r.stare === 'asteptare' && <button type="button" style={{ ...S.btnP, padding: '6px 12px', fontSize: 12, background: G.yellow }} onClick={() => setVerificare(r)} data-test={`verifica-${r.id}`}>Verifică</button>}
-                          {deRetrimis(r) && <button type="button" style={{ ...S.btnS, padding: '6px 12px', fontSize: 12 }} onClick={() => deschideTrimitere([r.id])} data-test={`retrimite-${r.id}`}>Retrimite</button>}
+                          {deRetrimis(r) && !faraSms && <button type="button" style={{ ...S.btnS, padding: '6px 12px', fontSize: 12 }} onClick={() => deschideTrimitere([r.id])} data-test={`retrimite-${r.id}`}>Retrimite</button>}
                         </td>
                       </tr>
                     )
