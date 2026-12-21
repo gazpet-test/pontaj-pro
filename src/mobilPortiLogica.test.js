@@ -122,7 +122,7 @@ describe('static: AppMobilManageri, lista de butoane', () => {
     expect(b[0]).toMatch(/butoane\.map\(b => \(\n\s*<button key=\{b\.label\} onClick=\{b\.onClick\}/)
     expect(b[1]).toMatch(/\{probeWrite && !contSchimbat && <button onClick=\{\(\) => setView\('probe'\)\}/)
     // contul schimbat (Jakarinos r1 P1) = nicio intrare din listă
-    expect(cod).toMatch(/const contSchimbat = !!userErp && uidSesiune !== userErp\.id\n/)
+    expect(cod).toMatch(/const contSchimbat = incarcareOprita \|\| \(!!userErp && uidSesiune !== userErp\.id\)\n/)
     expect(b[2]).toMatch(/<button onClick=\{\(\) => nav\('\/'\)\}/)
   })
   it('/m nu mai citește user_module_access și nu importă din App.jsx (profilul vine ca prop)', () => {

@@ -98,6 +98,10 @@ export default function AppMobilManageri({ authProfile = null, authGata = false 
   // porțile butoanelor (Jakarinos r1 P1): contul sesiunii din ULTIMUL eveniment onAuthStateChange, ținut și ÎN TIMPUL încărcării inițiale
   // (undefined = niciun eveniment încă); încărcarea nu-l suprascrie, deci un rezultat al contului vechi sosit după schimbare nu arată nimic
   const sesiuneRef = useRef(undefined)
+  // Jakarinos r2 P1: epoca identității — crește la ORICE schimbare reală a contului sesiunii (nu la primul eveniment, nici la același cont);
+  // încărcarea inițială aplică un rezultat DOAR dacă epoca e cea de la pornirea ei (A -> B -> A în timpul încărcării = rezultate aruncate)
+  const epocaRef = useRef(0)
+  const [incarcareOprita, setIncarcareOprita] = useState(false)   // încărcarea a fost oprită de o schimbare de cont: niciun buton + mesaj
 
   // contul sesiunii se schimbă (alt tab, deconectare + conectare): portalul contului vechi se închide DEFINITIV, înaintea oricărei alte acțiuni
   useEffect(() => {
@@ -105,6 +109,7 @@ export default function AppMobilManageri({ authProfile = null, authGata = false 
     try {
       abonare = supabase.auth.onAuthStateChange((_ev, session) => {
         const uid = session?.user?.id || null
+        if (sesiuneRef.current !== undefined && sesiuneRef.current !== uid) epocaRef.current += 1
         sesiuneRef.current = uid
         setUidSesiune(uid)   // porțile butoanelor: alt cont decât cel încărcat = necunoscut (ascuns)
         if (contRef.current === null || uid === contRef.current) return
@@ -124,17 +129,23 @@ export default function AppMobilManageri({ authProfile = null, authGata = false 
 
   useEffect(() => {
     (async () => {
+      // L24 (Jakarinos r2 P1): după FIECARE așteptare, o schimbare de cont între timp oprește încărcarea; nimic din ea nu se mai aplică
+      const epoca = epocaRef.current
+      const viu = () => epocaRef.current === epoca
+      const opreste = () => { setIncarcareOprita(true); setLoading(false) }
       // contul „teren” NU are drepturi pe tabele: se recunoaște din rolul JWT ÎNAINTEA oricărei citiri și primește doar portalul
       const { data: { session } } = await supabase.auth.getSession()
       if (esteContTeren(session)) { setTeren({ uid: session.user?.id || null }); setLoading(false); return }
+      if (!viu()) return opreste()
       const { data: { user } } = await supabase.auth.getUser()
+      if (!viu()) return opreste()
       if (!user) { setLoading(false); return }
       setUserErp(user)
       // sesiunea a trecut deja pe alt cont (eveniment sosit cât se citea utilizatorul): nimic din contul vechi nu se mai cere și nu se arată
       if (sesiuneRef.current !== undefined && sesiuneRef.current !== user.id) { setLoading(false); return }
       if (sesiuneRef.current === undefined) { sesiuneRef.current = user.id; setUidSesiune(user.id) }
       // tabul MP: doar o întrebare către server (fără drept nou); o eroare = butonul nu apare (accesul real îl decide serverul la fiecare apel)
-      Promise.resolve(supabase.rpc('fn_concediu_mp_este_aprobator')).then(({ data, error }) => setAprobatorMp(!error && data === true)).catch(() => setAprobatorMp(false))
+      Promise.resolve(supabase.rpc('fn_concediu_mp_este_aprobator')).then(({ data, error }) => { if (viu()) setAprobatorMp(!error && data === true) }).catch(() => { if (viu()) setAprobatorMp(false) })
       // portalul propriu (calea ERP): o singură întrebare, pe clientul LEGAT de cont; orice în afară de true = butonul nu apare; un răspuns
       // sosit după schimbarea contului (sau după închiderea clientului) nu deschide nimic
       // fără ascultătorul de schimbare a contului sau fără clientul legat (configurare lipsă) = fără portal (fail-closed), restul /m merge
@@ -150,10 +161,12 @@ export default function AppMobilManageri({ authProfile = null, authGata = false 
           .catch(() => {})
       }
       const { data: prof } = await supabase.from('profiles').select('id, name, role, is_owner').eq('id', user.id).maybeSingle()
+      if (!viu()) return opreste()
       setProfile(prof || null)
       // dreptul probelor (20270307b: același predicat ca ecranul — dreptul modulului + pentru conturile teren sesiunea / eligibilitatea);
       // butonul „Uscare conductă” nu mai cere o citire proprie: regula se aplică pe profilul din AuthContext (porțile /m)
       const { data: probeDrept, error: probeErr } = await supabase.rpc('probe_teren_acces', { p_scriere: true })
+      if (!viu()) return opreste()
       setProbeWrite(!probeErr && probeDrept === true)
       // lista lucrărilor: o eroare (sau un răspuns fără listă) NU e „zero lucrări” (L18): butonul „Raport lucrare” se ascunde și se spune
       let siteList = [], sitesOk = false
@@ -164,6 +177,7 @@ export default function AppMobilManageri({ authProfile = null, authGata = false 
         const { data: ps, error } = await supabase.from('profile_sites').select('site_id, sites(id, name)').eq('profile_id', user.id)
         if (!error && Array.isArray(ps)) { siteList = ps.map(r => r.sites).filter(Boolean).sort((a, b) => (a.name || '').localeCompare(b.name || '')); sitesOk = true }
       }
+      if (!viu()) return opreste()
       setSites(siteList)
       setSitesStare(sitesOk ? 'ok' : 'eroare')
       setLoading(false)
@@ -186,7 +200,7 @@ export default function AppMobilManageri({ authProfile = null, authGata = false 
   const viz = vizibilitateButoane({ authProfile, authGata, uidIncarcat: userErp?.id || null, uidSesiune, user: userErp, sites, sitesStare })
   // contul sesiunii nu mai e cel pentru care s-a încărcat ecranul (Jakarinos r1 P1): niciun buton, nici cele decise de server pentru contul
   // vechi (Concedii / Portal / Probe); mesaj în loc de ecran gol
-  const contSchimbat = !!userErp && uidSesiune !== userErp.id
+  const contSchimbat = incarcareOprita || (!!userErp && uidSesiune !== userErp.id)
   const butoane = contSchimbat ? [] : [
     { icon: '📋', label: 'Raport\nlucrare', color: G.logistica, onClick: () => setView('raport'), vizibil: viz.raport },
     { icon: '⏱️', label: 'Pontaj\nechipă', color: G.blue, onClick: () => nav('/pontaj'), vizibil: viz.pontaj },

@@ -146,3 +146,15 @@ Testele pure și cele de ecran rulează în AMBELE valori (pe ecran, constanta e
   al 5-lea („încărcarea suprascrie contul sesiunii”) e ECHIVALENT: după oprirea pe contul vechi, contul sesiunii e fie necunoscut, fie
   egal cu cel încărcat, deci suprascrierea nu schimbă nimic observabil.
   Suitele atinse (11 fișiere): 283 / 283 verzi; `npx vite build` verde.
+- **Runda 2: NO-GO, un P1** — cursa inițială A -> B e reparată, dar la A -> B -> A în timpul încărcării, încărcarea continua cu sesiunea
+  B (ex. întrebarea probelor) și rezultatul rămânea aplicat după revenirea pe A (ex. „Probe presiune” după drepturile lui B).
+- **Reparația (r3)**: o „epocă” a identității (`epocaRef`) crește la ORICE schimbare reală a contului sesiunii (nu la primul eveniment,
+  nici la un eveniment pentru același cont). Încărcarea inițială își reține epoca la pornire și, după FIECARE așteptare (sesiune,
+  utilizator, profil, probe, lucrări) și în răspunsul „aprobator”, se oprește dacă epoca s-a schimbat: nimic din ea nu se mai aplică,
+  lansatorul rămâne fără butoane, cu mesajul „Contul … s-a schimbat. Redeschide pagina…” (și după revenirea pe contul inițial).
+  Teste noi: A -> B cât se citește profilul, apoi revenire pe A; A -> B -> A înainte de profil (nicio cerere după); schimbare cât e în
+  zbor întrebarea probelor (lucrările nu se mai cer); răspunsul „aprobator” sosit după A -> B -> A nu se aplică, iar datele lui A
+  încărcate complet înainte rămân valabile.
+  Mutanți pe reparațiile r1 + r2: 10 / 10 prinși (forma r1 a ascultătorului, fără oprire pe contul vechi, lista negolită, Probe la cont
+  schimbat, epoca blocată, fără verificare după profil / după probe, aprobatorul aplicat după schimbare, încărcarea oprită fără efect,
+  epoca crescută și la primul eveniment).
