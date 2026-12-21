@@ -285,7 +285,7 @@ export default function PortalIntrare({ creeazaSesiune, revocaAcces, trimite, st
           <span>{sesiune.nume}</span>
           <span>{`Mai ai ${min} ${min === 1 ? 'minut' : 'minute'}`}</span>
         </div>
-        <PortalAngajat key={sesiune.uid + sesiune.termenMonoton} client={sesiune.portal.client} uid={sesiune.uid} onIesire={() => inchide(MESAJE.IESIT)} />
+        <PortalAngajat key={sesiune.uid + sesiune.termenMonoton} client={sesiune.portal.client} uid={sesiune.uid} cuProbe onIesire={() => inchide(MESAJE.IESIT)} />
       </div>
     )
   }

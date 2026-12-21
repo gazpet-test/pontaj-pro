@@ -55,7 +55,7 @@ function client({ rol = 'authenticated', faraAscultator = false } = {}) {
       onAuthStateChange: f => { if (faraAscultator) throw new TypeError('onAuthStateChange lipsa'); ascultatori.add(f); return { data: { subscription: { unsubscribe: () => ascultatori.delete(f) } } } },
     },
     from: t => { tabele.push(t); return lant(t) },
-    rpc: fn => { apeluri.push(fn); return Promise.resolve({ data: false, error: null }) },   // fn_concediu_mp_este_aprobator / probe_teren_drept
+    rpc: fn => { apeluri.push(fn); return Promise.resolve({ data: false, error: null }) },   // fn_concediu_mp_este_aprobator / probe_teren_acces
   }
 }
 // transportul fals al clientului portalului: răspunsul pe numele RPC-ului; fiecare cerere înregistrează funcția și contul din token

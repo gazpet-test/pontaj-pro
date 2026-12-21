@@ -258,7 +258,9 @@ export const cheieRegistru = (uid, formular) => `gazpet.portal.intentie.${uid}.$
 // Conținutul canonic al unei intenții (același obiect se trimite și se compară): concediu = perioada; observație = data, tip, text curățat
 export function continutIntentie(formular, v) {
   if (formular === 'concediu') return { start: v.start, sfarsit: v.sfarsit }
-  if (formular === 'observatie') return { data: v.data, tip: v.tip, text: curataText(v.text) }
+  // poza (20270307c): id-ul pozei confirmate de funcția edge poze-upload, DOAR dacă există (fără cheie = forma de dinainte, deci o observație
+  // fără poză se compară identic cu cele vechi din registru); același id la retrimitere (serverul compară și calea pozei)
+  if (formular === 'observatie') return { data: v.data, tip: v.tip, text: curataText(v.text), ...(RE_UUID.test(String(v.poza || '')) ? { poza: v.poza } : {}) }
   throw new Error('formular necunoscut')
 }
 export const acelasiContinut = (a, b) => !!a && !!b && JSON.stringify(a) === JSON.stringify(b)

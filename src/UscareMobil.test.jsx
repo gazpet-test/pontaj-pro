@@ -89,7 +89,9 @@ function clientFals({ proiecte = [], uscari = [], drept = new Map(), nivel = 'ed
     storage: { from: () => ({ createSignedUrls: async () => ({ data: [], error: null }) }) },
     rpc: async (fn, a) => {
       st.rpc.push({ fn, a })
-      if (fn === 'probe_teren_drept') return { data: st.probe === true, error: null }
+      if (fn === 'probe_teren_acces') return { data: st.probe === true, error: null }
+      // citirile ecranului de probe (20270307b): liste goale, forma reala (jsonb array)
+      if (/^fn_probe_teren_(proiecte|active|tronsoane|calcule|referinte)$/.test(fn)) return { data: [], error: null }
       if (fn === 'fn_executie_contract_drept') return { data: false, error: null }
       if (fn === 'fn_executie_nod_drept') {
         const v = st.drept.get(a.p_proiect)
@@ -335,7 +337,7 @@ dom(numeDom('Uscare conductă în lansatorul /m (jsdom + react-dom)'), () => {
     const u = await monteaza(fc)
     expect(crescator(pozitii(u.etichete(), [...LANSATOR, 'Uscare conductă']))).toBe(true)
     expect(u.areButon('Probe presiune')).toBe(false)
-    expect(fc.st.rpc.filter(r => r.fn === 'probe_teren_drept').map(r => r.a)).toEqual([{ p_scriere: true }])
+    expect(fc.st.rpc.filter(r => r.fn === 'probe_teren_acces').map(r => r.a)).toEqual([{ p_scriere: true }])
   })
 
   it('regresie: cu dreptul probelor -> „Probe presiune” rămâne după butoanele lansatorului și deschide ecranul REAL de probe', async () => {
