@@ -1,7 +1,7 @@
 // „Citește toate răspunsurile autorității” (21.12.2026) — logica pură: ce intră, ordinea, costul, rularea secvențială.
 // Valorile așteptate la cost sunt calculate de mână din prețul Sonnet 5.5 din edge-uri (2 / 10 $ pe 1M), nu din funcția testată.
 import { describe, it, expect } from 'vitest'
-import { candidatiRc, numarRc, planCitire, esteCititComplet, costEstimat, costEstimatDoc, paginiDoc, citesteToate, MOTIV, fmtUsd } from './ofertareCitireToateRc.js'
+import { candidatiRc, numarRc, planCitire, nimicDeCitit, costEstimat, costEstimatDoc, paginiDoc, citesteToate, MOTIV, fmtUsd } from './ofertareCitireToateRc.js'
 
 // rânduri ca ale RPC-ului ofertare_rc_stari (id, nume_original, created_at, stare, in_alerta)
 const S = (id, stare, created_at, in_alerta = stare !== 'partial' && stare !== 'citit') => ({ id, nume_original: `R${id}.pdf`, created_at, stare, in_alerta })
@@ -35,11 +35,11 @@ describe('planCitire: ordinea și ce se sare', () => {
     expect(p.sarite.map(x => [x.doc.id, x.motiv])).toEqual([[1, MOTIV.citit], [2, MOTIV.ignorat], [3, MOTIV.partialCitit], [4, MOTIV.neverificat],
       [5, MOTIV.placeholder], [6, MOTIV.arhiva], [7, 'blocat pe loturi'], [8, MOTIV.lipsa]])
   })
-  it('esteCititComplet: necitit / în lucru / eroare / procesat fără rezumat = nu', () => {
-    for (const s of ['neprocesat', 'in_lucru', 'eroare', null]) expect(esteCititComplet({ status_procesare: s, citit_la: '2026-12-01' })).toBe(false)
-    expect(esteCititComplet({ status_procesare: 'procesat', citit_la: null })).toBe(false)
-    expect(esteCititComplet({ status_procesare: 'procesat', citit_la: '2026-12-01' })).toBe(true)
-    expect(esteCititComplet(null)).toBe(false)
+  it('nimicDeCitit: necitit / în lucru / eroare / procesat fără rezumat = nu', () => {
+    for (const s of ['neprocesat', 'in_lucru', 'eroare', null]) expect(nimicDeCitit({ status_procesare: s, citit_la: '2026-12-01' })).toBe(false)
+    expect(nimicDeCitit({ status_procesare: 'procesat', citit_la: null })).toBe(false)
+    expect(nimicDeCitit({ status_procesare: 'procesat', citit_la: '2026-12-01' })).toBe(true)
+    expect(nimicDeCitit(null)).toBe(false)
   })
 })
 
@@ -106,10 +106,11 @@ describe('citesteToate: secvențial, sare ce s-a citit între timp, continuă du
   })
   it('„Oprește” în timpul documentului 2: documentul 2 se termină, 3 și 4 rămân neîncepute', async () => {
     let oprit = false
-    const chemate = []
-    const r = await citesteToate(lista, { stareProaspata: stareDin({}), oprit: () => oprit,
+    const chemate = [], recitite = []
+    const r = await citesteToate(lista, { stareProaspata: async d => { recitite.push(d.id); return stareDin({})(d) }, oprit: () => oprit,
       citesteUnul: async d => { chemate.push(d.id); if (d.id === 2) oprit = true; return { ok: true } } })
     expect(chemate).toEqual([1, 2])
+    expect(recitite).toEqual([1, 2])   // după „Oprește” nu se mai atinge nici măcar starea următorului document
     expect(r.oprit).toBe(true); expect(r.citite.map(x => x.doc.id)).toEqual([1, 2]); expect(r.neincepute.map(d => d.id)).toEqual([3, 4])
   })
   it('refuzul porții pe cheltuială e terminal: nu se mai încearcă restul', async () => {
@@ -118,6 +119,21 @@ describe('citesteToate: secvențial, sare ce s-a citit între timp, continuă du
       citesteUnul: async d => { chemate.push(d.id); return d.id === 2 ? { ok: false, poarta: true, eroare: 'poarta' } : { ok: true } } })
     expect(chemate).toEqual([1, 2])
     expect(r.poarta).toBe(true); expect(r.erori.map(x => x.doc.id)).toEqual([2]); expect(r.neincepute.map(d => d.id)).toEqual([3, 4])
+  })
+  it('„Oprește” / fișa închisă CÂT se recitește starea: apelul plătit nu mai pornește, documentul rămâne neînceput (review r1 P1-1)', async () => {
+    let oprit = false
+    const chemate = []
+    const r = await citesteToate(lista, { oprit: () => oprit, citesteUnul: async d => { chemate.push(d.id); return { ok: true } },
+      stareProaspata: async d => { if (d.id === 2) oprit = true; return { status_procesare: d.status_procesare, citit_la: null } } })
+    expect(chemate).toEqual([1])
+    expect(r.oprit).toBe(true); expect(r.neincepute.map(d => d.id)).toEqual([2, 3, 4])
+  })
+  it('starea canonică recitită: text OCR neverificat → sărit cu motivul lui; „citit” (ex. ignorat) → citit între timp; fără apel (review r1 P2-3)', async () => {
+    const chemate = []
+    const r = await citesteToate(lista.slice(0, 3), { citesteUnul: async d => { chemate.push(d.id); return { ok: true } },
+      stareProaspata: stareDin({ 1: { stare: 'text_neverificat', status_procesare: 'procesat', citit_la: null }, 2: { stare: 'citit', status_procesare: 'procesat', citit_la: null } }) })
+    expect(chemate).toEqual([3])
+    expect(r.sarite.map(x => [x.doc.id, x.motiv])).toEqual([[1, MOTIV.neverificat], [2, MOTIV.intreTimp]])
   })
   it('progresul anunță i/n și numele documentului curent, inclusiv textul citirii pe felii', async () => {
     const p = []

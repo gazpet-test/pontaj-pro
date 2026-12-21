@@ -9,10 +9,11 @@ import { STARI_CITITE, trebuieCititPeFelii } from './ofertareCitireDoc.js'
 export const candidatiRc = (stari) => { const r = rcNecitite(stari || [], null); return r ? [...r.necitite, ...r.partiale] : [] }
 export const numarRc = (stari) => candidatiRc(stari).length
 
-// „Citit complet” = nu mai are rost un apel plătit: ignorat de om, sau text extras (procesat / parțial) ȘI rezumatul AI există
-// (citit_la = analiza.citire_noi.citit_la, scris de ofertare-document-nou-citeste). Un „partial” fără rezumat se citește
+// „Nimic de citit” = un apel plătit nu mai aduce nimic: ignorat de om, sau text extras (procesat / parțial) ȘI rezumatul AI există
+// (citit_la = analiza.citire_noi.citit_la, scris de ofertare-document-nou-citeste). Un „partial” CU rezumat nu e citit complet
+// (paginile lipsă rămân), dar recitirea lui aici ar da același rezumat → sărit cu motivul lui. Un „partial” fără rezumat se citește
 // (doar rezumatul, ca la butonul per document: citesteCuAi nu mai trece pe felii un document parțial).
-export const esteCititComplet = (d) => !!d && (d.status_procesare === 'ignorat' || (STARI_CITITE.includes(d.status_procesare) && !!d.citit_la))
+export const nimicDeCitit = (d) => !!d && (d.status_procesare === 'ignorat' || (STARI_CITITE.includes(d.status_procesare) && !!d.citit_la))
 
 export const MOTIV = {
   lipsa: 'nu găsesc documentul în Documentație',
@@ -44,7 +45,7 @@ export function planCitire(stari, detalii, { blocat = () => null, estePlaceholde
     let motiv = null
     if (!d) motiv = MOTIV.lipsa
     else if (s.stare === 'text_neverificat') motiv = MOTIV.neverificat
-    else if (esteCititComplet(d)) motiv = motivCitit(d)
+    else if (nimicDeCitit(d)) motiv = motivCitit(d)
     else if (estePlaceholder(d)) motiv = MOTIV.placeholder
     else if (esteArhiva(d)) motiv = MOTIV.arhiva
     else motiv = blocat(d.id) || null
@@ -100,8 +101,10 @@ export const fmtUsd = (v) => `${Number(v || 0).toLocaleString('ro-RO', { minimum
 
 // ── Rularea: un document după altul, în ordinea planului ──
 // citesteUnul(doc, status, onProgres) → {ok} | {ok:false, eroare, poarta?}  (= citesteCuAi, ca butonul per document)
-// stareProaspata(doc) → {status_procesare, citit_la} | null (dispărut) | {eroare}  — starea se recitește ÎNAINTEA fiecărui document
-// oprit() → true = omul a apăsat „Oprește” / fișa s-a închis: nu se mai începe niciun document (cel în curs se termină).
+// stareProaspata(doc) → {stare, status_procesare, citit_la} | null (dispărut) | {eroare}  — starea se recitește ÎNAINTEA fiecărui
+//   document: `stare` = starea canonică a benzii (ofertare_rc_stari: citit / text_neverificat / …), plus rândul documentului
+// oprit() → true = omul a apăsat „Oprește” / fișa s-a închis / altă licitație: nu se mai începe niciun apel plătit (cel în curs se
+//   termină). Se verifică ÎNAINTEA recitirii stării și din nou DUPĂ ea, imediat înaintea apelului plătit (review jak r1 P1).
 // La eroare pe un document se trece la următorul. Refuzul porții pe cheltuială e TERMINAL (aceeași persoană, aceeași licitație:
 // următoarele ar fi refuzate la fel) — restul rămân „neîncepute”.
 export async function citesteToate(lista, { citesteUnul, stareProaspata, oprit = () => false, onProgres } = {}) {
@@ -117,7 +120,11 @@ export async function citesteToate(lista, { citesteUnul, stareProaspata, oprit =
     // eroare la citirea stării ≠ „necitit” (L18): fără apel plătit pe o stare necunoscută
     if (st?.eroare) { rez.erori.push({ doc, motiv: `${MOTIV.stareNecitita}: ${st.eroare}` }); continue }
     if (!st) { rez.erori.push({ doc, motiv: MOTIV.disparut }); continue }
-    if (esteCititComplet(st)) { rez.sarite.push({ doc, motiv: MOTIV.intreTimp }); continue }
+    // starea canonică a benzii, recitită acum: textul poate fi devenit OCR local neverificat după confirmare (review jak r1 P2)
+    if (st.stare === 'text_neverificat') { rez.sarite.push({ doc, motiv: MOTIV.neverificat }); continue }
+    if (st.stare === 'citit' || nimicDeCitit(st)) { rez.sarite.push({ doc, motiv: MOTIV.intreTimp }); continue }
+    // oprirea / închiderea fișei în timpul recitirii stării: documentul NU se mai începe
+    if (oprit()) { rez.oprit = true; rez.neincepute = lista.slice(i); break }
     let r
     try { r = await citesteUnul(doc, st.status_procesare, anunta) } catch (e) { r = { ok: false, eroare: e?.message || String(e) } }
     if (r?.ok) { rez.citite.push({ doc }); continue }

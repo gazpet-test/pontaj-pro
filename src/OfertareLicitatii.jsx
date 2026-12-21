@@ -3540,7 +3540,8 @@ const estePlaceholderDoc = d => !d.fisier_path || String(d.fisier_path).includes
 const fmtDataScurt = d => d ? new Date(d).toLocaleString('ro-RO', { day:'2-digit', month:'2-digit', year:'numeric', hour:'2-digit', minute:'2-digit' }) : '—'
 // citire / nRc / reloadKey (21.12.2026): controlerul „Citește toate răspunsurile autorității” al fișei — butonul de aici îl folosește pe
 // același ca banda roșie; cât rulează, butoanele per document stau blocate, iar o citire per document în curs blochează pornirea lui.
-function DocumenteNoiSection({ licitatie: l, showToast = null, citire = null, nRc = 0, reloadKey = null }) {
+// Exportat pentru testul de integrare (OfertareCitireToateRc.integrare.test.jsx).
+export function DocumenteNoiSection({ licitatie: l, showToast = null, citire = null, nRc = 0, reloadKey = null }) {
   const [docs, setDocs] = useState(null)
   const vizibile = docs ? primiteVizibile(docs) : null   // fără fișierele extrase din arhive (rămâne arhiva, cu rezumat)
   const [toate, setToate] = useState([])      // toată Documentația licitației — ca să știm ce e deja citit
@@ -3579,10 +3580,8 @@ function DocumenteNoiSection({ licitatie: l, showToast = null, citire = null, nR
     return null
   }
   useEffect(() => { load() }, [l.id, reloadKey])   // eslint-disable-line react-hooks/exhaustive-deps
-  // citirea per document în curs → controlerul „citește toate” nu pornește peste ea
-  const semnalOcupat = citire?.setOcupatExtern
-  useEffect(() => { semnalOcupat?.(!!busy); return () => semnalOcupat?.(false) }, [busy, semnalOcupat])
-  const toateRuleaza = citire?.faza === 'ruleaza'
+  // „citește toate” în zbor (inclusiv o rulare veche care își termină documentul curent) → citirea per document nu pornește
+  const toateRuleaza = !!citire?.lotActiv
   const anunta = (t, tip = 'ok') => { if (showToast) showToast(t, tip); else setMsg({ t, tip }) }
   const deschide = async d => {
     const { data, error } = await supabase.storage.from('ofertare').createSignedUrl(d.fisier_path, 600)
@@ -3590,6 +3589,12 @@ function DocumenteNoiSection({ licitatie: l, showToast = null, citire = null, nR
     window.open(data.signedUrl, '_blank')
   }
   const citeste = async d => {
+    if (citire?.lotInZbor?.()) return
+    // ocuparea stă în controlerul fișei și se eliberează când citirea se TERMINĂ, chiar dacă fila s-a demontat între timp (review jak r1 P1-2)
+    const elibereaza = citire?.ocupaDoc?.() || (() => {})
+    try { await citesteUnDoc(d) } finally { elibereaza() }
+  }
+  const citesteUnDoc = async d => {
     setBusy(d.id); setMsg(null); setEroareCitire(m => ({ ...m, [d.id]: null }))
     // Regula documentației (06.10): necitit → întâi pe felii (ca „Procesează”), apoi rezumatul din text. Colegii fără
     // drept de cheltuială (poarta owner/responsabil) primesc mesaj pe card, FĂRĂ apel AI (Copilot P1: nu mai cad pe PDF întreg).
@@ -3730,7 +3735,7 @@ function DocumenteNoiSection({ licitatie: l, showToast = null, citire = null, nR
 // 21.12.2026: citire = controlerul „Citește toate răspunsurile autorității” (butonul lângă „Procesează”, care rămâne doar navigare);
 // citirea plătită pornește numai după confirmarea din panou (listă + cost), pentru cine trece poarta. onStari(docs) dă fișei
 // rândurile RPC-ului (aceeași numărătoare N și pentru butonul din fila Clarificări — o singură citire a stărilor).
-function BannerRcNecitit({ licitatie: l, onProceseaza, reloadKey = null, citire = null, onStari = null }) {
+export function BannerRcNecitit({ licitatie: l, onProceseaza, reloadKey = null, citire = null, onStari = null }) {
   const [st, setSt] = useState({ licId: null, docs: null, eroare: null })
   const [tick, setTick] = useState(0)
   useEffect(() => { const t = setInterval(() => setTick(x => x + 1), 60000); return () => clearInterval(t) }, [])
@@ -3918,9 +3923,7 @@ function LicitatieDetailModal({ licitatie: l, profile, echipa = [], onChanged, o
   }, [l.id])
   // „Citește toate răspunsurile autorității” (21.12.2026): UN controler pe fișă, folosit de banda roșie și de fila Clarificări.
   // Aceleași reguli de sărire ca butonul per document (fișier lipsă, arhivă, poarta pe loturi); rcStari = rândurile benzii (N).
-  const eligRc = useEligibilitateLoturi(l.id)
-  const citireRc = useCitireToateRc({ licitatie: l, profile, elig: eligRc, mesajLot, estePlaceholder: estePlaceholderDoc,
-    esteArhiva: d => ARHIVA_DOC_RE.test(d.nume_original || '') })
+  const citireRc = useCitireToateRc({ licitatie: l, profile, estePlaceholder: estePlaceholderDoc, esteArhiva: d => ARHIVA_DOC_RE.test(d.nume_original || '') })
   const [rcStari, setRcStari] = useState(null)
   // R7 propagare: semnalul garanției pe termenul CURENT (aceeași evaluare ca în tab-ul 🛡) — KPI-ul nu mai e verde
   // doar pentru că status = 'original' când termenul s-a mutat sau polița nu acoperă cerința recalculată

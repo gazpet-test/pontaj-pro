@@ -4,10 +4,15 @@
 // SECVENȚIALĂ (cel mai vechi întâi) cu aceeași funcție ca butonul per document (citesteCuAi) → rezumat citite / sărite / erori →
 // reîncărcarea benzii (gataN intră în reloadKey). Poarta pe cheltuială: butonul e activ doar pentru owner / responsabilul numit
 // (poateCheltuiUI, ca restul procesărilor plătite din fișă); serverul decide oricum (refuzul porții oprește rularea).
-import { useState, useEffect, useRef } from 'react'
+// Review jak r1 (NO-GO): oprirea / generația se reverifică după recitirea stării, imediat înaintea apelului plătit; „citire per
+// document în curs” e ținută de controler (ocupaDoc → eliberată la finalul citirii, nu la demontarea filei); starea canonică a benzii
+// se recitește înaintea fiecărui document; eligibilitatea pe loturi se citește proaspăt la fiecare pregătire; citirile sunt paginate.
+import { useState, useEffect, useRef, useCallback } from 'react'
 import { supabase } from './lib/supabase.js'
 import { citesteCuAi, MESAJ_POARTA } from './ofertareCitireDoc.js'
 import { poateCheltuiUI } from './ofertareResponsabili.js'
+import { incarcaEligibilitate, motivBlocat, mesajLot } from './OfertareLoturi.jsx'
+import { paginareKeyset } from './hrDeciziiUtil.js'
 import { candidatiRc, planCitire, costEstimat, costEstimatDoc, citesteToate, fmtUsd } from './ofertareCitireToateRc.js'
 
 const G = {
@@ -26,9 +31,13 @@ const COLOANE = 'id, nume_original, tip, fisier_path, size_bytes, status_procesa
 const fmtZi = (x) => { const d = new Date(x || ''); return Number.isNaN(d.getTime()) ? '—' : d.toLocaleDateString('ro-RO', { timeZone: 'Europe/Bucharest' }) }
 const numeDoc = (d) => d?.nume_original || `#${d?.id}`
 
-// licitatie, profile — din fișă; elig = useEligibilitateLoturi(licitatie.id); mesajLot(motiv) → text; estePlaceholder / esteArhiva —
-// aceleași reguli ca butonul per document (din OfertareLicitatii.jsx); invoke = supabase.functions.invoke (injectabil în teste).
-export function useCitireToateRc({ licitatie: l, profile, elig = null, mesajLot = (m) => m, estePlaceholder = () => false, esteArhiva = () => false,
+// citirile complete, pe chei (L23): keyset pe id până la pagina goală (paginareKeyset), filtrele pe server înaintea limitei
+const toateRandurile = (fac) => paginareKeyset((ultim, pas) => { let q = fac(); if (ultim != null) q = q.gt('id', ultim); return q.order('id').limit(pas) })
+export const BUCATA_IN = 200   // id-uri pe o cerere .in() (URL scurt); fiecare bucată tot pe keyset
+
+// licitatie, profile — din fișă; estePlaceholder / esteArhiva — aceleași reguli ca butonul per document (din OfertareLicitatii.jsx);
+// invoke = supabase.functions.invoke (injectabil în teste). Poarta pe loturi: citită PROASPĂT la fiecare pregătire (incarcaEligibilitate).
+export function useCitireToateRc({ licitatie: l, profile, estePlaceholder = () => false, esteArhiva = () => false,
   invoke = (fn, o) => supabase.functions.invoke(fn, o) }) {
   const [faza, setFaza] = useState('inactiv')       // inactiv | pregatesc | confirm | ruleaza | gata | eroare
   const [plan, setPlan] = useState(null)
@@ -37,7 +46,12 @@ export function useCitireToateRc({ licitatie: l, profile, elig = null, mesajLot 
   const [eroare, setEroare] = useState(null)
   const [opresc, setOpresc] = useState(false)
   const [gataN, setGataN] = useState(0)             // crește la fiecare final de rulare → reloadKey pentru bandă și listă
-  const [ocupatExtern, setOcupatExtern] = useState(false)   // o citire per document e în curs în fila Clarificări
+  // Ocuparea e ținută AICI (controlerul trăiește cât fișa), nu în fila care se poate demonta (review jak r1 P1-2):
+  // docRef = citiri per document în curs (ocupaDoc → eliberare la finalul citirii); lotRef = rulări „citește toate” încă în zbor
+  // (inclusiv una veche care își termină documentul curent după „Oprește” / schimbarea licitației).
+  const docRef = useRef(0), lotRef = useRef(0)
+  const [ocupatExtern, setOcupatExtern] = useState(false)
+  const [lotActiv, setLotActiv] = useState(false)
   const genRef = useRef(0), opritRef = useRef(false), licRef = useRef(l?.id)
   // L24: altă licitație / fișa închisă → generație nouă, rularea veche nu mai începe alt document și nu mai scrie în ecran
   useEffect(() => {
@@ -48,25 +62,33 @@ export function useCitireToateRc({ licitatie: l, profile, elig = null, mesajLot 
   }, [l?.id])
   const poate = poateCheltuiUI(l, profile)
 
+  // o citire per document începe: întoarce eliberarea (o singură dată), chemată când citirea se TERMINĂ (finally), oricând ar fi
+  const ocupaDoc = useCallback(() => {
+    let liber = false
+    docRef.current++; setOcupatExtern(true)
+    return () => { if (liber) return; liber = true; docRef.current--; setOcupatExtern(docRef.current > 0) }
+  }, [])
+  const lotInZbor = useCallback(() => lotRef.current > 0, [])
+
   const pregateste = async () => {
     if (!poate || faza === 'ruleaza' || faza === 'pregatesc') return
     const gen = ++genRef.current, lic = l.id
     const curent = () => gen === genRef.current && lic === licRef.current
     setFaza('pregatesc'); setEroare(null); setRezultat(null); setPlan(null)
     try {
-      // starea proaspătă din ACEEAȘI funcție ca banda (ofertare_rc_stari); eroarea ≠ „nimic de citit” (L18)
-      const { data: stari, error } = await supabase.rpc('ofertare_rc_stari', { p_licitatie_id: lic })
+      // starea proaspătă din ACEEAȘI funcție ca banda (ofertare_rc_stari), completă (paginată); eroarea ≠ „nimic de citit” (L18)
+      const stari = await toateRandurile(() => supabase.rpc('ofertare_rc_stari', { p_licitatie_id: lic }))
       if (!curent()) return
-      if (error) throw new Error(error.message || 'eroare la citirea stărilor')
       const ids = candidatiRc(stari).map(x => x.id)
-      let detalii = []
-      if (ids.length) {
-        const { data, error: e2 } = await supabase.from('ofertare_documente_atribuire').select(COLOANE).eq('licitatie_id', lic).in('id', ids)
+      const detalii = []
+      for (let k = 0; k < ids.length; k += BUCATA_IN) {
+        const bucata = ids.slice(k, k + BUCATA_IN)
+        detalii.push(...await toateRandurile(() => supabase.from('ofertare_documente_atribuire').select(COLOANE).eq('licitatie_id', lic).in('id', bucata)))
         if (!curent()) return
-        if (e2) throw new Error(e2.message || 'eroare la citirea documentelor')
-        detalii = data || []
       }
-      const p = planCitire(stari, detalii, { estePlaceholder, esteArhiva, blocat: (id) => { const b = elig?.blocat?.(id); return b ? mesajLot(b) : null } })
+      const el = await incarcaEligibilitate(lic)   // harta proaspătă: trierea pe loturi poate fi schimbat-o cu fișa deschisă
+      if (!curent()) return
+      const p = planCitire(stari, detalii, { estePlaceholder, esteArhiva, blocat: (id) => { const b = motivBlocat(el, id); return b ? mesajLot(b) : null } })
       setPlan({ ...p, cost: costEstimat(p.deCitit) }); setFaza('confirm')
     } catch (e) {
       if (curent()) { setEroare(e?.message || String(e)); setFaza('eroare') }
@@ -74,21 +96,32 @@ export function useCitireToateRc({ licitatie: l, profile, elig = null, mesajLot 
   }
 
   const porneste = async () => {
-    if (faza !== 'confirm' || !plan?.deCitit?.length || !poate || ocupatExtern) return
+    // refurile, nu starea randată: o citire per document / o rulare veche pornite între timp blochează (fără suprapunere)
+    if (faza !== 'confirm' || !plan?.deCitit?.length || !poate || docRef.current > 0 || lotRef.current > 0) return
     const gen = ++genRef.current, lic = l.id
     const curent = () => gen === genRef.current && lic === licRef.current
+    lotRef.current++; setLotActiv(true)
     opritRef.current = false; setOpresc(false); setFaza('ruleaza'); setProgres({ i: 0, n: plan.deCitit.length, nume: '', text: '' })
-    const rez = await citesteToate(plan.deCitit, {
-      citesteUnul: (d, status, onProgres) => citesteCuAi(invoke, d.id, status, { onProgres }),
-      // ca butonul per document: starea se recitește chiar înainte (documentul poate fi fost citit între timp din alt ecran)
-      stareProaspata: async (d) => {
-        const { data, error } = await supabase.from('ofertare_documente_atribuire').select('id, status_procesare, citit_la:analiza->citire_noi->>citit_la')
-          .eq('id', d.id).eq('licitatie_id', lic).maybeSingle()
-        return error ? { eroare: error.message || 'eroare' } : data
-      },
-      oprit: () => opritRef.current || !curent(),
-      onProgres: (p) => { if (curent()) setProgres({ i: p.i, n: p.n, nume: numeDoc(p.doc), text: p.text }) },
-    })
+    let rez
+    try {
+      rez = await citesteToate(plan.deCitit, {
+        citesteUnul: (d, status, onProgres) => citesteCuAi(invoke, d.id, status, { onProgres }),
+        // ca butonul per document, starea se recitește chiar înainte: starea CANONICĂ a benzii (citit / text_neverificat / …) + rândul
+        stareProaspata: async (d) => {
+          const { data: s, error: e1 } = await supabase.rpc('ofertare_rc_stari', { p_licitatie_id: lic }).eq('id', d.id)
+          if (e1) return { eroare: e1.message || 'eroare' }
+          const { data, error } = await supabase.from('ofertare_documente_atribuire').select('id, status_procesare, citit_la:analiza->citire_noi->>citit_la')
+            .eq('id', d.id).eq('licitatie_id', lic).maybeSingle()
+          if (error) return { eroare: error.message || 'eroare' }
+          if (!data || !Array.isArray(s) || s.length !== 1) return null
+          return { ...data, stare: s[0].stare }
+        },
+        oprit: () => opritRef.current || !curent(),
+        onProgres: (p) => { if (curent()) setProgres({ i: p.i, n: p.n, nume: numeDoc(p.doc), text: p.text }) },
+      })
+    } finally {
+      lotRef.current--; setLotActiv(lotRef.current > 0)
+    }
     if (!curent()) return   // fișa s-a închis / altă licitație: rularea s-a oprit după documentul în curs, nimic de afișat
     setRezultat({ ...rez, sarite: [...plan.sarite.map(x => ({ ...x, dinPlan: true })), ...rez.sarite] })
     setProgres(null); setFaza('gata'); setGataN(x => x + 1)
@@ -96,16 +129,17 @@ export function useCitireToateRc({ licitatie: l, profile, elig = null, mesajLot 
 
   const opreste = () => { opritRef.current = true; setOpresc(true) }
   const inchide = () => { if (faza === 'ruleaza') return; genRef.current++; setFaza('inactiv'); setPlan(null); setRezultat(null); setEroare(null) }
-  return { faza, plan, progres, rezultat, eroare, opresc, gataN, poate, ocupatExtern, setOcupatExtern, pregateste, porneste, opreste, inchide }
+  return { faza, plan, progres, rezultat, eroare, opresc, gataN, poate, ocupatExtern, lotActiv, ocupaDoc, lotInZbor, pregateste, porneste, opreste, inchide }
 }
 
 // Butonul (banda roșie și fila Clarificări). n = răspunsurile necitite / citite parțial (aceeași numărătoare ca banda).
 export function ButonCitireToateRc({ c, n, mic = false }) {
   if (!c || !(n > 0)) return null
   const ocupat = c.faza === 'ruleaza' || c.faza === 'pregatesc'
-  const dez = !c.poate || ocupat || c.ocupatExtern
+  const dez = !c.poate || ocupat || c.ocupatExtern || c.lotActiv
   const title = !c.poate ? MESAJ_POARTA
     : c.ocupatExtern ? 'Se citește deja un document — așteaptă să termine'
+    : c.lotActiv && !ocupat ? 'Se termină documentul în curs al rulării anterioare — încearcă după'
     : 'Citește cu AI (Sonnet), unul după altul, toate răspunsurile autorității necitite sau citite parțial — întâi vezi lista și costul estimat'
   const eticheta = c.faza === 'ruleaza' && c.progres ? `⏳ citesc ${c.progres.i}/${c.progres.n}…`
     : c.faza === 'pregatesc' ? '⏳ pregătesc lista…'
@@ -160,9 +194,10 @@ export function PanouCitireToateRc({ c }) {
           </>}
         {listaSarite(sarite)}
         <div style={{ display:'flex', gap:10, marginTop:10, flexWrap:'wrap', alignItems:'center' }}>
-          {deCitit.length > 0 && <button style={{ ...S.btnP, opacity: c.ocupatExtern || !c.poate ? .55 : 1 }} disabled={c.ocupatExtern || !c.poate} onClick={c.porneste}>▶ Pornește citirea ({deCitit.length})</button>}
+          {deCitit.length > 0 && <button style={{ ...S.btnP, opacity: c.ocupatExtern || c.lotActiv || !c.poate ? .55 : 1 }} disabled={c.ocupatExtern || c.lotActiv || !c.poate} onClick={c.porneste}>▶ Pornește citirea ({deCitit.length})</button>}
           <button style={S.btnS} onClick={c.inchide}>{deCitit.length ? 'Renunț' : 'Închide'}</button>
           {c.ocupatExtern && <span style={{ fontSize:12, color:G.yellow }}>Se citește deja un document — așteaptă să termine.</span>}
+          {c.lotActiv && !c.ocupatExtern && <span style={{ fontSize:12, color:G.yellow }}>Se termină documentul în curs al rulării anterioare — încearcă după.</span>}
         </div>
       </div>
     )
