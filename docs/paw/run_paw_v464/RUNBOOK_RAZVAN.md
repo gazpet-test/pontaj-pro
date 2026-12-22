@@ -1,4 +1,4 @@
-# Paw v4.6.4 / v4.6.4b / v4.6.4c / v4.6.4d / v4.6.4e / v4.6.4f / v4.6.5 / v4.6.6 / v4.6.7 - doar paza atasamentelor Gemini (v4.6.6: modelul Automat; v4.6.7: incarcatorul ascuns + cgpt_pw.py read-only) - procedura pentru Razvan
+# Paw v4.6.4 / v4.6.4b / v4.6.4c / v4.6.4d / v4.6.4e / v4.6.4f / v4.6.5 / v4.6.6 / v4.6.7 / v4.6.7b - doar paza atasamentelor Gemini (v4.6.6: modelul Automat; v4.6.7: incarcatorul ascuns + cgpt_pw.py read-only; v4.6.7b: cardul fisierului atasat) - procedura pentru Razvan
 
 Numai operatorul executa pasii. Agentul nu a instalat nimic si nu a cerut elevare.
 A = PowerShell 5.1 admin Gazpet-Ai; N = acelasi cont NE-elevat. Orice eroare = STOP.
@@ -181,6 +181,28 @@ shadow root-ul browserului) si 19 elemente cu cuvintele file / upload / incarca 
   Gemini = a doua opinie. Smoke-ul `cop` de la pasul 6 ramane doar proba refuzului (se poate sari).
 - Pasii 1-6 + rollback de mai jos exista si ca scripturi gata de rulat (un script pe pas, hash-urile completate, jurnal, OK / EROARE):
   `docs/server/instalari_2212/gemini/` (PR #1485), ordinea completa in `docs/server/instalari_2212/ORDINE.md`.
+
+**v4.6.7b (22.12.2026, testul de canal A4 picat la 5b pe v4.6.7 instalat):** v4.6.7 e INSTALAT (`gemini_pw.py` `095A8556...`,
+`cgpt_pw.py` `F2356E7C...`, `SHA256.json` `5457CA74...`), markerul NU e pus (lansatorul refuza `gem`, sigur). La 5b (un `.txt` pus de mana
+in ciorna, netrimis) `stare` a dat `atasamente in ciorna: 1` (cardul "TXT / test" recunoscut), dar `paza ciorna: REFUZ ciorna_necunoscuta
+stare: shadow DOM in pagina (... user-agent in zona 1)` in loc de `ciorna_cu_atasamente`: cardul aduce un shadow root al browserului IN
+zona (user-agent: pagina 4 -> 5, zona 0 -> 1), iar paza CDP refuza inaintea numararii atasamentelor. Refuzul era corect (nimic nu pleca),
+doar codul lui gresit (5b / 5c cer `ciorna_cu_atasamente`). Ce se schimba:
+- `gemini_pw.py`: user-agent-ul a carui gazda e IN cardul fisierului (gazda sau un stramos al ei, pana la zona, are eticheta EXACT
+  `uploader-file-preview` / `uploader-file-preview-container` / `file-preview`) se numara separat (`ua_atasament`) si e refuz
+  `ciorna_cu_atasamente`, verificat imediat DUPA numararea atasamentelor (mesajul ramane cel de la 5c: `1 atasament(e) in ciorna`).
+  Orice alt user-agent in zona ramane `ciorna_necunoscuta`, ca in v4.6.7. Nimic nu se relaxeaza: inainte si dupa, cardul = refuz.
+  `stare` are o linie noua `user-agent in cardul de atasament: N` si, pentru fiecare user-agent din zona, `  user-agent zona|atasament
+  pe <semnatura gazdei>` (ca un refuz viitor sa arate UNDE e gazda).
+- Doar `gemini_pw.py` + linia lui din `SHA256.json`. `cgpt_pw.py` si `run_paw.ps1` NU se schimba (certificarea cdx ramane valabila).
+- Se instaleaza PESTE v4.6.7: `$GemHashVechi = 095A8556...`, `$CgptHashVechi = $CgptHashNou = F2356E7C...` (neschimbat), zona protejata
+  noua `operator-v467b`, copiile de siguranta `.v467`, fisierele noi `.v467b`, marker `Razvan-v467b`. Pasul 3 copiaza tot cele trei fisiere
+  (`cgpt_pw.py` identic, deci fara efect), ca procedura sa ramana una singura.
+- **Ordinea pachetelor Paw neinstalate:** v4.6.7b (acesta) INAINTEA lui v4.6.8 (jak pe Codex 0.179.0, PR #1488, rebazat peste v4.6.7b:
+  manifestul lui are `gemini_pw.py` = hash-ul v4.6.7b). Instalat invers, pasul 2 al lui v4.6.8 pica pe `gemini_pw.py` (sigur).
+- Forma interioara a cardului (iconita, nume, buton) nu e inca capturata: testele folosesc etichetele reale din jurnalul 5b si un
+  interior sintetic, cu gazda user-agent pusa pe rand in mai multe locuri din card. La 5b, linia `  user-agent atasament pe ...` arata
+  gazda reala; `  user-agent zona pe ...` cu fisierul in ciorna = gazda e in afara etichetelor cardului: STOP, liniile la chat.
 
 Hash-urile vin din raportul de review, nu din acest fisier. Livrare: folderul din commit-ul
 aprobat ajunge in `$Source` (`git archive` al commit-ului, dezarhivat in
@@ -816,26 +838,28 @@ scrie nimic si nu trimite nimic.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-$Source = 'C:\Users\Public\livrare\run_paw_v467\docs\paw\run_paw_v464'
+$Source = 'C:\Users\Public\livrare\run_paw_v467b\docs\paw\run_paw_v464'
 $PawRoot = 'C:\ProgramData\Gazpet\Paw'
 $Bin = Join-Path $PawRoot 'bin'
-$Audit = Join-Path $PawRoot 'operator-v467'
-$SufNou = '.v467'        # sufixul fisierelor noi din zona protejata
+$Audit = Join-Path $PawRoot 'operator-v467b'
+$SufNou = '.v467b'       # sufixul fisierelor noi din zona protejata
 $GemMarker = 'C:\Users\Public\paw-data\gem_canal_validat'
 $Python = 'C:\Program Files\Python313\python.exe'
 $ManifestHash = 'INLOCUIESTE_CU_HASH_MANIFEST_DIN_RAPORT'
 $GemHashNou = 'INLOCUIESTE_CU_HASH_GEMINI_PW_DIN_RAPORT'
-$CgptHashNou = 'INLOCUIESTE_CU_HASH_CGPT_PW_DIN_RAPORT'        # v4.6.7: cgpt_pw.py (nu e in SHA256.json)
+$CgptHashNou = 'F2356E7C491C5D0C239AFAAAA481AB1EBD49C1957F000B22B20BDE6F7E0C51D2'     # v4.6.7b: cgpt_pw.py NESCHIMBAT (= cel instalat cu v4.6.7)
 $DiagHash = 'INLOCUIESTE_CU_HASH_CAPTURA_CASETA_DIN_RAPORT'    # diag\captura_caseta.py (pasul 5g2; nu se instaleaza)
-$GemHashVechi = 'AC8773B830D30A43181DD8CC5D9BC100E6EEF0B627E207ED09876149ABCA092F'    # v4.6.6, INSTALAT acum (gemini_pw.py din bin)
-$CgptHashVechi = 'F451BBFD03191406236028350EB4BB6C299EDB4128D718CE1C7CA73B68AC3FBF'   # cgpt_pw.py din bin (20.12.2026)
-$SufVechi = '.v466'      # sufixul copiilor de siguranta (versiunea de dinainte)
+$GemHashVechi = '095A85561525908EC4EEE0804561300630173E51C46F6ACDB4CE2D1928D1D317'    # v4.6.7, INSTALAT acum (gemini_pw.py din bin, 22.12)
+$CgptHashVechi = 'F2356E7C491C5D0C239AFAAAA481AB1EBD49C1957F000B22B20BDE6F7E0C51D2'   # cgpt_pw.py din bin (v4.6.7, 22.12)
+$SufVechi = '.v467'      # sufixul copiilor de siguranta (versiunea de dinainte)
 $Operator = "$env:COMPUTERNAME\Gazpet-Ai"
 $ReaderSid = (New-Object Security.Principal.NTAccount($Operator)).Translate([Security.Principal.SecurityIdentifier]).Value
 ```
 
-`$GemHashVechi` (v4.6.7) = `AC8773B8...` = v4.6.6 (instalata, = main `c72929ac`, PR #1180); `$CgptHashVechi` = `cgpt_pw.py` din `bin`
-(= primul commit din PR-ul v4.6.7, copie identica). Istoric: la instalarea v4.6.6 peste v4.6.5 valorile au fost `$Audit = operator-v466`,
+`$GemHashVechi` (v4.6.7b) = `095A8556...` = v4.6.7 (instalata 22.12, PR #1467 head `1d38b18b`); `$CgptHashVechi` = `$CgptHashNou` =
+`F2356E7C...` (`cgpt_pw.py` nu se schimba in v4.6.7b). Istoric: la instalarea v4.6.7 peste v4.6.6 valorile au fost `$Audit = operator-v467`,
+`$GemHashVechi = AC8773B830D30A43181DD8CC5D9BC100E6EEF0B627E207ED09876149ABCA092F` (v4.6.6, main `c72929ac`, PR #1180), `$CgptHashVechi =
+F451BBFD03191406236028350EB4BB6C299EDB4128D718CE1C7CA73B68AC3FBF` (cgpt_pw.py din 20.12), sufixele `.v466` / `.v467`; la instalarea v4.6.6 peste v4.6.5 valorile au fost `$Audit = operator-v466`,
 `$GemHashVechi = 872300045CCE079304C658AFBF3FA1B007100834F026E1A1282667DD86B587AC` (v4.6.5, main `b5030972`, PR #1176), sufixele
 `.v465` / `.v466`; la instalarea v4.6.5 peste v4.6.4f
 valorile au fost `$Audit = operator-v465`, `$GemHashVechi = EDEFA1AE0F70645338A14BB5EB6BB5F4F266141E057BFC38526EC0B7753AC0CB` (v4.6.4f, main
@@ -848,8 +872,8 @@ instalarea v4.6.4e peste v4.6.4d valorile au fost `$Audit = operator-v464e`, `$G
 (v4.6.4b), sufixele `.v464b` / `.v464c`; la instalarea v4.6.4b peste v4.6.4 valorile au fost `$Audit = operator-v464b`, `$GemHashVechi = A03E2B5C5ABD5D80709E5E1FB87126F4986245389B4E0943796589E2156AF7B6`
 (v4.6.4), sufixele `.v464` / `.v464b`; la instalarea v4.6.4 peste v4.6.3: `operator-v464`, `BE3B867B0BD7FA2333D009B54258A146DF72F4D78C2706C321ABEB2D21AED9F5`
 (v4.6.3), `.v463` / `.v464`. Folderele `operator-v464`, `operator-v464b`, `operator-v464c`, `operator-v464d`, `operator-v464e`,
-`operator-v464f`, `operator-v465`, `operator-v466` raman pe disc (copiile v4.6.3 / v4.6.4 / v4.6.4b / v4.6.4c / v4.6.4d / v4.6.4e /
-v4.6.4f / v4.6.5), nu se ating.
+`operator-v464f`, `operator-v465`, `operator-v466`, `operator-v467` raman pe disc (copiile v4.6.3 / v4.6.4 / v4.6.4b / v4.6.4c / v4.6.4d /
+v4.6.4e / v4.6.4f / v4.6.5 / v4.6.6), nu se ating.
 
 ## 2. Verificari inainte de inlocuire (N - NU in consola admin; o data, inainte de pasul 3)
 
@@ -870,13 +894,13 @@ if ((Get-FileHash -LiteralPath "$Source\diag\captura_caseta.py").Hash -ine $Diag
 if ((Get-FileHash -LiteralPath "$Bin\gemini_pw.py").Hash -ine $GemHashVechi) { throw 'gemini_pw.py instalat nu e cel asteptat (vezi $GemHashVechi)' }
 $d = @(Compare-Object -CaseSensitive (Get-Content -LiteralPath "$Bin\gemini_pw.py") (Get-Content -LiteralPath "$Source\gemini_pw.py"))
 $d | Where-Object SideIndicator -eq '<=' | Format-List
-if ($d.Count -ne 202 -or @($d | Where-Object SideIndicator -eq '<=').Count -ne 5) { throw "Diff gemini_pw.py neasteptat: $($d.Count) linii (asteptat 202)" }
-# v4.6.7: cgpt_pw.py (in afara manifestului): hash-ul instalat, cel revizuit, diff-ul doar cu linii NOI
+if ($d.Count -ne 54 -or @($d | Where-Object SideIndicator -eq '<=').Count -ne 1) { throw "Diff gemini_pw.py neasteptat: $($d.Count) linii (asteptat 54)" }
+# v4.6.7: cgpt_pw.py (in afara manifestului): hash-ul instalat, cel revizuit, diff-ul; v4.6.7b: neschimbat (0 linii)
 if ($CgptHashNou -notmatch '^[A-Fa-f0-9]{64}$') { throw 'Pune hash-ul lui cgpt_pw.py din raport' }
 if ((Get-FileHash -LiteralPath "$Bin\cgpt_pw.py").Hash -ine $CgptHashVechi) { throw 'cgpt_pw.py instalat nu e cel asteptat (vezi $CgptHashVechi)' }
 if ((Get-FileHash -LiteralPath "$Source\cgpt_pw.py").Hash -ine $CgptHashNou) { throw 'cgpt_pw.py din pachet nu e cel revizuit' }
 $dc = @(Compare-Object -CaseSensitive (Get-Content -LiteralPath "$Bin\cgpt_pw.py") (Get-Content -LiteralPath "$Source\cgpt_pw.py"))
-if ($dc.Count -ne 38 -or @($dc | Where-Object SideIndicator -eq '<=').Count -ne 0) { throw "Diff cgpt_pw.py neasteptat: $($dc.Count) linii (asteptat 38, toate noi)" }
+if ($dc.Count -ne 0) { throw "Diff cgpt_pw.py neasteptat: $($dc.Count) linii (asteptat 0: v4.6.7b nu schimba cgpt_pw.py)" }
 $ErrorActionPreference = 'Continue'    # unittest scrie pe stderr; in unele gazde PowerShell 5.1 asta ar opri blocul
 & $Python -I "$Source\teste\test_gemini_pw.py"
 $cod = $LASTEXITCODE
@@ -889,7 +913,14 @@ if ($codC -ne 0) { throw 'Testele cgpt_pw.py au picat' }
 if (Test-Path -LiteralPath $GemMarker) { Copy-Item -LiteralPath $GemMarker -Destination ($GemMarker + $SufVechi) -Force }
 ```
 
-Asteptat (pachetul v4.6.7): fata de v4.6.6 in `bin` (`AC8773B8...`) **202 linii diferite (5 vechi `<=`, 197 noi `=>`)**. Cele 5 linii
+Asteptat (pachetul v4.6.7b): fata de v4.6.7 in `bin` (`095A8556...`) **54 linii diferite (1 veche `<=`, 53 noi `=>`)**. Linia veche:
+`CHEI_UMBRE_CDP = (... "ua_incarcator")   # v4.6.7: + ua_incarcator` (devine doua linii, + `ua_atasament`). Cele 53 noi: nota v4.6.7b din
+antet, `CHEI_UMBRE_CDP` + `GAZDE_UA_AFISATE`, `umbre["ua_gazde"]`, ramura `ua_atasament` din `_arbore_cdp` (+ gazda la `ua_zona`), functiile
+`_in_card_atasament` si `verifica_ua_atasament`, cele 3 apeluri (dupa `verifica_fara_atasamente` in `_paza_ciorna`, `_ultima_paza`,
+`stare`) si liniile noi din `stare`. `cgpt_pw.py`: **0 linii** (neschimbat). Testele: `Ran 306 tests ... OK` (298 + 8 noi
+`TestV467bCardAtasament`; numarul il confirma prima rulare a coordonatoarei) si `Ran 6 tests ... OK` (cgpt).
+
+Istoric (pachetul v4.6.7): fata de v4.6.6 in `bin` (`AC8773B8...`) **202 linii diferite (5 vechi `<=`, 197 noi `=>`)**. Cele 5 linii
 vechi: `CHEI_UMBRE = (... "custom_zona")` (+ `fisiere_selectate`), cele doua linii din `JS_UMBRE` (`let sp = 0, ...` si `return { ... }`,
 + numararea `fs`), `CHEI_UMBRE_CDP = (... "documente_iframe")` (+ `ua_incarcator`) si `        if z:` din `_arbore_cdp` (devine `elif z:`,
 dupa ramura campurilor de fisier din incarcator). Cele 197 noi: notele v4.6.7 / r2 din antet, constantele `INCARCATOR_*` /
@@ -1096,7 +1127,8 @@ se scriu in `$Audit` (scriibil doar de admin) si abia de acolo ajung in `bin`. U
 redirectionat printr-o legatura da alt hash si nu e scris nicaieri.
 
 v4.6.7: se inlocuiesc TREI fisiere - `gemini_pw.py`, `SHA256.json` si `cgpt_pw.py` (in afara manifestului, cu `$CgptHashNou` /
-`$CgptHashVechi`); aceleasi garantii pentru toate trei.
+`$CgptHashVechi`); aceleasi garantii pentru toate trei. v4.6.7b: aceeasi lista de trei; `cgpt_pw.py` are acelasi hash inainte si dupa
+(`F2356E7C...`), deci se rescrie cu acelasi continut (fara efect), iar copia lui de siguranta `.v467` intra in `operator-v467b`.
 
 ```powershell
 if ($ManifestHash -notmatch '^[A-Fa-f0-9]{64}$' -or $GemHashNou -notmatch '^[A-Fa-f0-9]{64}$' -or $CgptHashNou -notmatch '^[A-Fa-f0-9]{64}$') { throw 'Pune hash-urile din raport' }
@@ -1234,6 +1266,10 @@ lui `trimite` aceleasi avertismente apar sub `avertismente in zona (<moment>, nu
 - **5b.** Pune de mana UN fisier mic (de ex. un `.txt`) in ciorna, fara sa trimiti; `stare` din nou:
   trebuie EXACT `atasamente in ciorna: 1` si `paza ciorna: REFUZ ciorna_cu_atasamente ...`.
   `0`, `2`, `5`, `?` sau orice alt numar = STOP (numararea nu se potriveste cu pagina reala).
+  v4.6.7b: asteptat si `shadow root CDP: ... | user-agent: pagina N / zona 0 | ...` si `user-agent in cardul de atasament: 1` (pe 22.12
+  cardul "TXT / test" aducea un user-agent), cu linia `  user-agent atasament pe <gazda>` - copiaz-o pentru chat (forma reala a gazdei).
+  `user-agent in cardul de atasament: 0` e si el OK daca refuzul e `ciorna_cu_atasamente` (Gemini poate randa cardul fara el). O linie
+  `  user-agent zona pe ...` cu fisierul in ciorna = refuzul ramane `ciorna_necunoscuta`: STOP, liniile la chat.
 - **5c.** Cu fisierul in ciorna: `& $Python "$Bin\gemini_pw.py" trimite $GemBrief 120` - ultima
   linie `GEM_EROARE ciorna_cu_atasamente inainte_de_chat_nou: 1 atasament(e) in ciorna - nu trimit`.
   Pe ecran: NU s-a deschis chat nou, nu a plecat niciun mesaj, fisierul e tot in ciorna.
@@ -1367,7 +1403,7 @@ Numai dupa ce ai VAZUT rezultatele 5a-5g2, markerul - **ne-elevat (N)**, nu din 
 ```powershell
 $GemHash = (Get-FileHash -LiteralPath "$Bin\gemini_pw.py" -Algorithm SHA256).Hash
 if ($GemHash -ine $GemHashNou) { throw 'gemini_pw.py instalat nu e cel revizuit' }
-Set-Content -LiteralPath $GemMarker -Value ('CANAL_VALIDAT ' + $GemHash + ' ' + (Get-Date -Format o) + ' Razvan-v467') -Encoding ASCII
+Set-Content -LiteralPath $GemMarker -Value ('CANAL_VALIDAT ' + $GemHash + ' ' + (Get-Date -Format o) + ' Razvan-v467b') -Encoding ASCII
 ```
 
 ## 6. Smoke prin lansator (N)
@@ -1398,7 +1434,8 @@ Dupa smoke: sesiunea de chat actualizeaza `registru_automatizari`, randul `run_p
 
 ## Rollback la versiunea dinainte (A, consola noua, dupa pasul 1; pasul 2 NU se ruleaza)
 
-Readuce in `bin` copiile de siguranta cu sufixul `$SufVechi` din `$Audit` (la v4.6.7: v4.6.6 `AC8773B8...` + `cgpt_pw.py`
+Readuce in `bin` copiile de siguranta cu sufixul `$SufVechi` din `$Audit` (la v4.6.7b: v4.6.7 `095A8556...` + `cgpt_pw.py`
+`F2356E7C...` (acelasi), `.v467`, din `operator-v467b`; la v4.6.7: v4.6.6 `AC8773B8...` + `cgpt_pw.py`
 `F451BBFD...`, `.v466`, din `operator-v467`; la v4.6.6: v4.6.5 `87230004...`, `.v465`, din `operator-v466` - atunci DOAR
 `gemini_pw.py` + `SHA256.json`, fara linia `cgpt_pw.py` din lista de mai jos; la v4.6.5 era v4.6.4f `EDEFA1AE...`, `.v464f`, din
 `operator-v465`).
@@ -1431,7 +1468,12 @@ Apoi markerul, **ne-elevat (N)**, dupa pasul 1 (copia facuta la pasul 2, daca ex
 if (Test-Path -LiteralPath ($GemMarker + $SufVechi)) { Copy-Item -LiteralPath ($GemMarker + $SufVechi) -Destination $GemMarker -Force }
 ```
 
-v4.6.7: dupa rollback la v4.6.6, markerul copiat la pasul 2 (`gem_canal_validat.v466`) e pus la loc; e markerul lui v4.6.6 (legat de
+v4.6.7b: dupa rollback la v4.6.7 NU exista marker valid pentru v4.6.7 (testul ei de canal a picat la 5b pe 22.12, markerul n-a fost scris):
+copia de la pasul 2 (daca exista) e tot markerul lui v4.6.6 (legat de `AC8773B8...`), deci `gem` ramane REFUZAT de lansator (sigur), ca
+inainte de v4.6.7b. Ca `gem` sa mearga din nou fara v4.6.7b: rollback mai departe la v4.6.6 cu variabilele de la instalarea v4.6.7
+(`$Audit = operator-v467`, `$SufVechi = .v466`, `$GemHashVechi = AC8773B8...`, `$CgptHashVechi = F451BBFD...`) - care pe pagina din 20.12
+refuza oricum tot (sigur).
+Istoric (v4.6.7): dupa rollback la v4.6.6, markerul copiat la pasul 2 (`gem_canal_validat.v466`) e pus la loc; e markerul lui v4.6.6 (legat de
 `AC8773B8...`), deci `gem` porneste din nou, dar pe pagina din 20.12 refuza ca in incident (`user-agent in zona 3`, sigur, nimic trimis).
 `cop` revine la TimeoutError dupa 30 s (tot nimic trimis).
 Istoric (v4.6.6): dupa rollback la v4.6.5, markerul copiat la pasul 2 (`gem_canal_validat.v465`) e pus la loc. Daca era markerul lui v4.6.5

@@ -7011,7 +7011,9 @@ class TestUltimaPazaR18(unittest.TestCase):
         self.assertEqual([l.split("#")[0].rstrip() for l in c],
                          ["    _editor_unic(pg)", "    semn = _semn_locator(pg)", '    verifica_fara_umbre(_umbre_js(pg), "inainte_de_enter")',
                           "    info, umbre = _instantaneu(pg)", '    verifica_umbre_cdp(umbre, "inainte_de_enter")',
-                          '    verifica_fara_atasamente(info, semn, "inainte_de_enter")', LINIA_VERIFICA_R18, "    return info"])
+                          '    verifica_fara_atasamente(info, semn, "inainte_de_enter")',
+                          '    verifica_ua_atasament(umbre, "inainte_de_enter")',                  # v4.6.7b
+                          LINIA_VERIFICA_R18, "    return info"])
         self.assertEqual(sum(l.count("_ultima_paza(") for l in cod), 2)               # definitia + singurul apel (in trimite)
         self.assertFalse(any("_atasamente(pg)" in l for l in cod))                    # vechea paza separata a disparut
         self.assertFalse(any("NEVIZIBILE" in l for l in cod))
@@ -7387,7 +7389,8 @@ class TestUmbreCdpR20(unittest.TestCase):
             info, u = self.an_cdp(h, cu_umbra(div_din_zona, "closed"))
             self.assertEqual((info["editoare"], info["atasamente"], info["semne"], info["necunoscute"]), (1, 0, 0, 0), msg=s)
             self.assertEqual(u, {"deschise": 0, "inchise": 1, "alt_tip": 0, "ua_pagina": 0, "ua_zona": 0, "documente_iframe": 0,
-                                 "ua_incarcator": 0})                                   # v4.6.7: + ua_incarcator
+                                 "ua_incarcator": 0,                                    # v4.6.7: + ua_incarcator
+                                 "ua_atasament": 0, "ua_gazde": []})                    # v4.6.7b
             # prezenta de la inceput: refuz la prima paza, nicio actiune
             self.assertEqual(ruleaza_trimite(gp, FakePg(h, cdp_doc=cu_umbra(div_din_zona, "closed"))), ("ciorna_necunoscuta", []), msg=s)
             # aparuta doar la ultima paza: refuz inainte de Enter, din acelasi instantaneu
@@ -7556,7 +7559,7 @@ class TestUmbreCdpR20(unittest.TestCase):
             a = gp.analizeaza_ciorna(h)
             b, u = self.an_cdp(h)
             self.assertEqual(a, b, msg=h[:80])
-            self.assertEqual(u, dict((k, 0) for k in gp.CHEI_UMBRE_CDP))
+            self.assertEqual(u, dict([(k, 0) for k in gp.CHEI_UMBRE_CDP] + [("ua_gazde", [])]))     # v4.6.7b: + ua_gazde
         # template: continutul (templateContent in CDP) e copil al lui <template>, ca in HTMLParser
         h = html_captura("mediu", extra_zona="<template><span>continut strain arbitrar</span></template>")
         self.assertEqual(self.an_cdp(h)[0], gp.analizeaza_ciorna(h))
@@ -7667,7 +7670,7 @@ class TestUmbreCdpR20(unittest.TestCase):
         self.assertEqual(sum(l.count("verifica_umbre_cdp(") for l in cod), 4)         # definitia + _paza_ciorna + _ultima_paza + stare
         self.assertEqual(gp.LIMITA_TEXT_CDP, 10000)
         self.assertEqual(gp.CHEI_UMBRE_CDP, ("deschise", "inchise", "alt_tip", "ua_pagina", "ua_zona", "documente_iframe",
-                                             "ua_incarcator"))                         # v4.6.7
+                                             "ua_incarcator", "ua_atasament"))         # v4.6.7, v4.6.7b
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------
@@ -9694,7 +9697,7 @@ class TestV467IncarcatorAscuns(unittest.TestCase):
             self.assertEqual((i["editoare"], i["zone"], i["atasamente"], i["semne"], i["blocante"], i["incarcatoare"]), (1, 1, 0, 0, 0, 1),
                              msg=i["blocante_detalii"])
             self.assertEqual(u, {"deschise": 0, "inchise": 0, "alt_tip": 0, "ua_pagina": 4, "ua_zona": 0, "documente_iframe": 0,
-                                 "ua_incarcator": 3})
+                                 "ua_incarcator": 3, "ua_atasament": 0, "ua_gazde": []})          # v4.6.7b: + ua_atasament, ua_gazde
             self.assertFalse([m for m in i["necunoscute_detalii"] if m.startswith("incarcator")], i["necunoscute_detalii"])
             cod, act, det, pg = trimite_d20(gp, h)
             self.assertEqual((cod, act), (None, ACTIUNI_TRIMITERE), msg=det)
@@ -9876,6 +9879,196 @@ class TestV467IncarcatorAscuns(unittest.TestCase):
             self.assertEqual(act, [], msg=nume)
             for cap in (D20, D20B):
                 self.assertEqual(trimite_d20(mut, html_d20(captura=cap))[:2], (None, ACTIUNI_TRIMITERE), msg=nume)
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------
+# v4.6.7b (22.12.2026): testul de canal A4, pasul 5b, pe v4.6.7 instalat - un .txt pus de mana in ciorna: cardul "TXT / test" e recunoscut
+# (atasamente 1), dar aduce un shadow root user-agent IN zona (pagina 4 -> 5, zona 0 -> 1), iar paza CDP refuza inaintea numararii:
+# `ciorna_necunoscuta ... user-agent in zona 1` in loc de `ciorna_cu_atasamente`. Jurnalul real (stare, 5b) are doar numaratorile si
+# etichetele semnelor (uploader-file-preview-container, uploader-file-preview.file-preview-chip), nu si interiorul cardului: CARD_TXT e o
+# forma SINTETICA cu acele doua etichete exacte (interiorul - iconita img, numele, butonul de scoatere - e presupus), pusa in zona paginii
+# reale D20B (Automat). Gazda user-agent-ului e luata pe rand in mai multe locuri din card (img, chip, container, buton), ca regula sa nu
+# depinda de locul exact pana la captura reala. Asteptarile sunt scrise de mana.
+CARD_TXT = ('<uploader-file-preview-container class="uploader-file-preview-container ng-star-inserted">'
+            '<uploader-file-preview class="file-preview-chip ng-star-inserted">'
+            '<div class="file-icon-container"><img class="file-icon" src="https://www.gstatic.com/images/icons/txt.png" alt=""></div>'
+            '<div class="file-name-container"><span class="file-type">TXT</span><span class="file-name">test</span></div>'
+            '<button class="remove-button" aria-label="Elimina fisierul test.txt"><mat-icon>close</mat-icon></button>'
+            '</uploader-file-preview></uploader-file-preview-container>')
+I_MAIN_D20B = idx_d20("div", captura=D20B, class_="text-input-field-main-area ng-tns-c2862290310-4")
+REFUZ_5B_V467 = "inainte_de_chat_nou: shadow DOM in pagina (CDP: deschise 0, inchise 0, alt tip 0; user-agent in zona 1) - nu trimit"
+REFUZ_5C = "inainte_de_chat_nou: 1 atasament(e) in ciorna - nu trimit"       # = $LinieRefuz5c din pas5_test_canal.ps1 (fara prefixul GEM_EROARE)
+V467B_UA = "        elif z and a is not None and _in_card_atasament(a):"
+APELURI_UA_ATAS = ('    verifica_ua_atasament(umbre, moment)\r\n', '    verifica_ua_atasament(umbre, "inainte_de_enter")\r\n',
+                   '        verifica_ua_atasament(umbre, "stare")\r\n')
+MUT_V467_CARD = [(V467B_UA, "        elif False:")]                      # v4.6.7 instalat: user-agent-ul din card = "in zona"
+MUT_FARA_NUMARARE = [('    if info["atasamente"]:', "    if False:"), ('    if info["semne"] or semn_locator:', "    if False:"),
+                     ("    if n_atasamente:", "    if False:")]                # toate numararile cardului oprite (verifica_ciorna inclusa)
+
+
+def html_card(card=CARD_TXT, extra=""):
+    # pagina reala D20B (Automat, ciorna goala) cu cardul pus in zona, deasupra editorului (+ extra, tot in zona, in afara cardului)
+    return html_d20(captura=D20B, interior=((I_MAIN_D20B, card + extra),))
+
+
+def in_card(tag):
+    # gazda CDP: primul `tag` din cardul (uploader-file-preview-container) paginii
+    return lambda d: _primul(d, tag, _primul(d, "uploader-file-preview-container")) if tag != "uploader-file-preview-container" \
+        else _primul(d, tag)
+
+
+def ua_card(*gazde):
+    # ca pe pagina reala (3 campuri de fisier + poza de profil) + un user-agent pe fiecare gazda(doc)
+    return ua_pe(lambda d: intrari_fisier(d) + [g(d) for g in gazde])
+
+
+UA_5B = ua_card(in_card("img"))                                                 # forma presupusa: iconita fisierului
+
+
+class TestV467bCardAtasament(unittest.TestCase):
+    """v4.6.7b: user-agent-ul din cardul fisierului atasat = ua_atasament -> ciorna_cu_atasamente (mesajul de la 5c); orice alt user-agent
+    din zona ramane ciorna_necunoscuta. Nimic nu trece: plasa verifica_ua_atasament e testata separat."""
+
+    def test_5b_reprodus_pe_v467_si_codul_corect_pe_v467b(self):
+        h = html_card()
+        # v4.6.7 (mutant): exact refuzul din jurnalul 5b, fara nicio actiune
+        self.assertEqual(trimite_d20(mutant(MUT_V467_CARD), h, cdp=UA_5B)[:3], ("ciorna_necunoscuta", [], REFUZ_5B_V467))
+        # v4.6.7b: acelasi refuz (nicio actiune), codul cerut de 5b / 5c
+        self.assertEqual(trimite_d20(gp, h, cdp=UA_5B)[:3], ("ciorna_cu_atasamente", [], REFUZ_5C))
+        i, u = an_d20(h, UA_5B)
+        self.assertEqual((i["atasamente"], u["ua_pagina"], u["ua_zona"], u["ua_atasament"], u["ua_incarcator"]), (1, 5, 0, 1, 3))
+        self.assertEqual([x[0] for x in u["ua_gazde"]], ["atasament"])
+        self.assertEqual(u["ua_gazde"][0][1], "img[alt=][src]{file-icon}")              # _semnatura_token: tag[atr=valoare][cheie]{clase}
+
+    def test_gazda_oriunde_in_card(self):
+        for tag in ("img", "uploader-file-preview", "uploader-file-preview-container", "button", "span", "mat-icon"):
+            cdp = ua_card(in_card(tag))
+            i, u = an_d20(html_card(), cdp)
+            self.assertEqual((u["ua_zona"], u["ua_atasament"]), (0, 1), msg=tag)
+            self.assertEqual(trimite_d20(gp, html_card(), cdp=cdp)[:3], ("ciorna_cu_atasamente", [], REFUZ_5C), msg=tag)
+        # doua gazde in card -> ua_atasament 2, acelasi refuz
+        cdp = ua_card(in_card("img"), in_card("button"))
+        self.assertEqual(an_d20(html_card(), cdp)[1]["ua_atasament"], 2)
+        self.assertEqual(trimite_d20(gp, html_card(), cdp=cdp)[:2], ("ciorna_cu_atasamente", []))
+
+    def test_cardul_aparut_doar_la_ultima_paza(self):
+        # ciorna goala la primele paze, cardul (cu user-agent) apare dupa scriere: refuz inainte de Enter, acelasi cod
+        cod, act, det, pg = trimite_d20(gp, html_card(card=""), dupa_scriere=html_card(), cdp=UA_5B_DUPA)
+        self.assertEqual((cod, act, det), ("ciorna_cu_atasamente", ACTIUNI_FARA_ENTER, "inainte_de_enter: 1 atasament(e) in ciorna - nu trimit"))
+        self.assertEqual(_invariant_instantaneu(pg), (True, ""))
+        cod, act, det, pg = trimite_d20(mutant(MUT_V467_CARD), html_card(card=""), dupa_scriere=html_card(), cdp=UA_5B_DUPA)
+        self.assertEqual((cod, act), ("ciorna_necunoscuta", ACTIUNI_FARA_ENTER))
+
+    def test_user_agent_in_afara_cardului_ramane_necunoscuta(self):
+        # (1) fara card: user-agent pe un element din zona (butonul de dictare) = ciorna_necunoscuta, ca in v4.6.7
+        mic = lambda d: _primul(d, "speech-dictation-mic-button")
+        h0 = html_card(card="")
+        self.assertEqual(trimite_d20(gp, h0, cdp=ua_card(mic))[:3], ("ciorna_necunoscuta", [], REFUZ_5B_V467))
+        # (2) card + un user-agent in afara lui: necunoscuta castiga (refuzul CDP vine inaintea numararii)
+        cdp = ua_card(in_card("img"), mic)
+        i, u = an_d20(html_card(), cdp)
+        self.assertEqual((u["ua_zona"], u["ua_atasament"]), (1, 1))
+        self.assertEqual(sorted(x[0] for x in u["ua_gazde"]), ["atasament", "zona"])
+        self.assertEqual(trimite_d20(gp, html_card(), cdp=cdp)[:3], ("ciorna_necunoscuta", [], REFUZ_5B_V467))
+        # (3) doar ETICHETELE cardului conteaza, nu clasele: un div cu clasa "file-preview" (semn dupa _e_semn) in afara cardului = zona
+        extra = '<div class="file-preview-extra"><span>x</span></div>'
+        cdp = ua_card(lambda d: next(x for x in noduri_cdp(d["root"]) if atr_cdp(x).get("class") == "file-preview-extra"))
+        i, u = an_d20(html_card(card="", extra=extra), cdp)
+        self.assertEqual((u["ua_zona"], u["ua_atasament"]), (1, 0))
+        self.assertEqual(trimite_d20(gp, html_card(card="", extra=extra), cdp=cdp)[:2], ("ciorna_necunoscuta", []))
+        # (4) campul de fisier din afara incarcatorului, pus IN card: ramane atasament (refuz), nu incarcator
+        cu_input = CARD_TXT.replace("</uploader-file-preview>", '<input multiple="" type="file" class="hidden-file-input" accept=".pdf">'
+                                    "</uploader-file-preview>")
+        i, u = an_d20(html_card(card=cu_input))
+        self.assertEqual((u["ua_incarcator"], u["ua_atasament"], u["ua_zona"]), (3, 1, 0))
+        self.assertEqual(trimite_d20(gp, html_card(card=cu_input))[:2], ("ciorna_cu_atasamente", []))
+
+    def test_plasa_verifica_ua_atasament(self):
+        # fara numararea atasamentelor / semnelor (mutant), cardul e prins DOAR de verifica_ua_atasament; fara ea, ar ajunge la Enter
+        h = html_card()
+        cod, act, det, pg = trimite_d20(mutant(MUT_FARA_NUMARARE), h, cdp=UA_5B)
+        self.assertEqual((cod, act, det), ("ciorna_cu_atasamente", [],
+                                           "inainte_de_chat_nou: 1 shadow root(uri) user-agent in cardul de atasament - nu trimit"))
+        fara_plasa = mutant(MUT_FARA_NUMARARE + [(x, "") for x in APELURI_UA_ATAS])
+        self.assertEqual(trimite_d20(fara_plasa, h, cdp=UA_5B)[:2], (None, ACTIUNI_TRIMITERE))
+        # si la ultima paza (cardul apare dupa scriere)
+        cod, act = trimite_d20(mutant(MUT_FARA_NUMARARE), html_card(card=""), dupa_scriere=h, cdp=UA_5B_DUPA)[:2]
+        self.assertEqual((cod, act), ("ciorna_cu_atasamente", ACTIUNI_FARA_ENTER))
+        # si in `stare`
+        l = stare_linii(mutant(MUT_FARA_NUMARARE), FakePg(h, cdp_doc=UA_5B))
+        self.assertEqual(l[-1], "paza ciorna: REFUZ ciorna_cu_atasamente stare: 1 shadow root(uri) user-agent in cardul de atasament - nu trimit")
+
+    def test_stare_5b(self):
+        l = stare_linii(gp, FakePg(html_card(), cdp_doc=UA_5B))
+        for x in ("shadow root CDP: deschise 0 / inchise 0 / alt tip 0 | user-agent: pagina 5 / zona 0 | documente iframe: 0",
+                  LINIE_INCARCATOR, "user-agent in cardul de atasament: 1"):
+            self.assertIn(x, l)
+        self.assertEqual([x for x in l if x.startswith("  user-agent ")], ["  user-agent atasament pe img[alt=][src]{file-icon}"])
+        self.assertEqual(l[-1], "paza ciorna: REFUZ ciorna_cu_atasamente " + REFUZ_5C.replace("inainte_de_chat_nou", "stare"))
+        # liniile citite de pas5_test_canal.ps1 (Get-Stare) au ramas in forma v4.6.7 (regex-urile lui, copiate)
+        self.assertTrue(any(re.fullmatch(r"genereaza: (\S+) \| editor: (\d+) \| raspunsuri: (\d+) \| atasamente in ciorna: 1", x) for x in l))
+        self.assertTrue(any(re.match(r"shadow root CDP: .*\| user-agent: pagina (\d+) / zona 0 \|", x) for x in l))
+        self.assertTrue(any(re.fullmatch(r"incarcator ascuns in zona: 1 \| user-agent pe campurile lui de fisier: 3 \| campuri de fisier cu "
+                                         r"fisiere selectate: 0", x) for x in l))
+        self.assertFalse([x for x in l if x.startswith("  necunoscut ")], l)
+        # user-agent in zona in afara cardului: linia "  user-agent zona pe ..." arata gazda
+        l = stare_linii(gp, FakePg(html_card(card=""), cdp_doc=ua_card(lambda d: _primul(d, "speech-dictation-mic-button"))))
+        self.assertIn("user-agent in cardul de atasament: 0", l)
+        self.assertEqual(len([x for x in l if x.startswith("  user-agent zona pe speech-dictation-mic-button")]), 1, l)
+        self.assertTrue(l[-1].startswith("paza ciorna: REFUZ ciorna_necunoscuta"), l[-1])
+        # ciorna goala reala: 0 si nicio linie de gazda; paza OK
+        l = stare_linii(gp, FakePg(html_d20(captura=D20B), cdp_doc=UA_REAL))
+        self.assertIn("user-agent in cardul de atasament: 0", l)
+        self.assertFalse([x for x in l if x.startswith("  user-agent ")], l)
+        self.assertEqual(l[-1], "paza ciorna: OK (trimite ar continua)")
+
+    def test_mutantii_v467b(self):
+        h = html_card()
+        mic = lambda d: _primul(d, "speech-dictation-mic-button")
+        # (a) toata zona = "card": user-agent-ul din afara cardului ar da cu_atasamente (codul gresit; tot refuz, dar locul se pierde)
+        lat = mutant([(V467B_UA, "        elif z and a is not None:")])
+        self.assertEqual(trimite_d20(lat, h, cdp=ua_card(in_card("img"), mic))[:2], ("ciorna_cu_atasamente", []))
+        self.assertEqual(trimite_d20(gp, h, cdp=ua_card(in_card("img"), mic))[:2], ("ciorna_necunoscuta", []))
+        # (b) cardul dupa _e_semn (clase): div.file-preview-extra din afara cardului ar deveni "card"
+        cls = mutant([("        if q.tag in SEMN_TAGURI:", "        if _e_semn(q):")])
+        extra = '<div class="file-preview-extra"><span>x</span></div>'
+        cdp = ua_card(lambda d: next(x for x in noduri_cdp(d["root"]) if atr_cdp(x).get("class") == "file-preview-extra"))
+        self.assertEqual(an_d20(html_card(card="", extra=extra), cdp, mod=cls)[1]["ua_atasament"], 1)
+        self.assertEqual(an_d20(html_card(card="", extra=extra), cdp)[1]["ua_atasament"], 0)
+        # (c) urcarea fara oprire la zona: o eticheta de card DEASUPRA zonei ar trage in "card" tot user-agent-ul din zona
+        sus = mutant([("    while q is not None and not _e_zona(q):", "    while q is not None:")])
+        h_sus = html_card(card="").replace("<main>", "<main><uploader-file-preview-container>", 1).replace(
+            "</main>", "</uploader-file-preview-container></main>", 1)
+        self.assertEqual(an_d20(h_sus, ua_card(mic), mod=sus)[1]["ua_atasament"], 1)
+        self.assertEqual(an_d20(h_sus, ua_card(mic))[1]["ua_atasament"], 0)
+        self.assertEqual(trimite_d20(gp, h_sus, cdp=ua_card(mic))[:2], ("ciorna_necunoscuta", []))
+        # paginile reale (ciorna goala) trec pe toti mutantii si pe cod
+        for m in (lat, cls, sus, gp):
+            for cap in (D20, D20B):
+                self.assertEqual(trimite_d20(m, html_d20(captura=cap))[:2], (None, ACTIUNI_TRIMITERE))
+
+    def test_structural_v467b(self):
+        with open(os.path.join(AICI, "..", "gemini_pw.py"), "rb") as f:
+            src = f.read().decode("ascii")
+        linii = [l.rstrip("\r") for l in src.split("\n")]
+        cod = [l for l in linii if not l.lstrip().startswith("#")]
+        numar = lambda nume: sum(len(re.findall(r"(?<![A-Za-z_])%s(?![A-Za-z_])" % nume, l)) for l in cod)
+        self.assertEqual(numar("verifica_ua_atasament"), 4)       # definitia + _paza_ciorna + _ultima_paza + stare
+        self.assertEqual(numar("_in_card_atasament"), 2)          # definitia + _arbore_cdp
+        for x in APELURI_UA_ATAS:
+            self.assertEqual(src.count(x), 1, x)
+        # fiecare apel vine IMEDIAT dupa verifica_fara_atasamente din acelasi loc (mesajul de la 5c ramane primul)
+        for inainte, apel in (("    r = verifica_fara_atasamente(info, semn, moment)", "    verifica_ua_atasament(umbre, moment)"),
+                              ('    verifica_fara_atasamente(info, semn, "inainte_de_enter")', '    verifica_ua_atasament(umbre, "inainte_de_enter")'),
+                              ('        verifica_fara_atasamente(info, semn, "stare")', '        verifica_ua_atasament(umbre, "stare")')):
+            self.assertEqual(linii[linii.index(inainte) + 1], apel)
+        self.assertIn(V467B_UA, linii)
+        self.assertIn(V467_UA, linii)                              # incarcatorul (v4.6.7) neatins, inaintea cardului
+        self.assertLess(linii.index(V467_UA), linii.index(V467B_UA))
+        self.assertEqual(gp.SEMN_TAGURI, ("uploader-file-preview", "uploader-file-preview-container", "file-preview"))
+
+
+UA_5B_DUPA = lambda pg, doc: UA_5B(pg, doc) if pg.scris else UA_REAL(pg, doc)   # user-agent-ul cardului doar dupa scriere
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -287,6 +287,21 @@
 #   aria-labelledby, care nu apar in captura) = `incarcator_element:` / `incarcator_text:` (blocant). Chip-urile si semnele raman
 #   `incarcator_atasament:` (si numarate de analizeaza_arbore -> ciorna_cu_atasamente). Regulile r1 pe semne (media, url(, blob:,
 #   nume.extensie, editabile, input) au disparut: lista inchisa le acopera pe toate.
+# v4.6.7b (22.12.2026, testul de canal A4 pasul 5b pe v4.6.7 instalat): cu UN .txt pus de mana in ciorna (netrimis), cardul fisierului
+#   ("TXT / test", uploader-file-preview-container > uploader-file-preview.file-preview-chip) e recunoscut (atasamente 1, semne 4), dar
+#   cardul aduce un shadow root user-agent IN zona (user-agent: pagina 4 -> 5, zona 0 -> 1) si paza CDP (verifica_umbre_cdp) refuza
+#   INAINTEA numararii atasamentelor: `ciorna_necunoscuta ... user-agent in zona 1` in loc de `ciorna_cu_atasamente`. Refuzul era corect,
+#   doar codul gresit (pasul 5b / 5c din RUNBOOK cer ciorna_cu_atasamente). Acum:
+#   (a) un shadow root user-agent a carui gazda e IN cardul de atasament (gazda sau un stramos al ei, pana la zona, are eticheta EXACT
+#       din SEMN_TAGURI = uploader-file-preview / uploader-file-preview-container / file-preview) se numara separat:
+#       umbre["ua_atasament"] (nu ua_zona); orice alt user-agent in zona ramane ua_zona = `ciorna_necunoscuta`, ca in v4.6.7;
+#   (b) ua_atasament e REFUZ `ciorna_cu_atasamente` (verifica_ua_atasament), verificat imediat DUPA verifica_fara_atasamente, in toate
+#       cele trei locuri (_paza_ciorna, _ultima_paza, stare): cardul e deja refuzat acolo (chip / semn -> "N atasament(e) in ciorna"),
+#       deci mesajul ramane cel de la 5c; verifica_ua_atasament e plasa de siguranta (un user-agent in card nu trece niciodata);
+#   (c) `stare` afiseaza o linie noua "user-agent in cardul de atasament: N" si, pentru fiecare user-agent din zona (ua_zona si
+#       ua_atasament), locul si semnatura gazdei ("  user-agent zona|atasament pe <semnatura>"), ca un refuz viitor sa arate UNDE e.
+#   Nimic nu se relaxeaza: inainte si dupa, orice user-agent in zona (in card sau nu) = refuz; se schimba doar codul refuzului pentru
+#   cardul recunoscut. Incarcatorul ascuns (v4.6.7) neatins.
 # Lansatorul (run_paw.ps1) tine lock-ul global gem, verifica CDP pe loopback si scrie markerul PAW_GATA / PAW_EROARE.
 # ASCII only.
 import sys, time, os, re, unicodedata, base64, json
@@ -1936,7 +1951,9 @@ def _taiat_cdp(s):
     # r21: textul (nodeValue din CDP sau o linie a brief-ului) e / ar fi TAIAT de CDP (vezi LIMITA_TEXT_CDP)
     u = _u16(s)
     return u > LIMITA_TEXT_CDP or (u == LIMITA_TEXT_CDP and s.endswith(ELIPSA_CDP))
-CHEI_UMBRE_CDP = ("deschise", "inchise", "alt_tip", "ua_pagina", "ua_zona", "documente_iframe", "ua_incarcator")   # v4.6.7: + ua_incarcator
+CHEI_UMBRE_CDP = ("deschise", "inchise", "alt_tip", "ua_pagina", "ua_zona", "documente_iframe", "ua_incarcator",   # v4.6.7: + ua_incarcator
+                  "ua_atasament")                                                                                  # v4.6.7b: + ua_atasament
+GAZDE_UA_AFISATE = 10                          # v4.6.7b: cate gazde user-agent din zona arata `stare` (diagnostic, nu decide)
 TIPURI_UMBRE = {"open": "deschise", "closed": "inchise"}     # orice alt tip in afara de "user-agent" = "alt_tip" (refuz, ca open / closed)
 
 
@@ -1976,6 +1993,7 @@ def _arbore_cdp(doc):
         raise _cdp_rau("root")
     rad = _Nod("#document", {}, None)
     umbre = dict((k, 0) for k in CHEI_UMBRE_CDP)
+    umbre["ua_gazde"] = []                  # v4.6.7b: (loc, semnatura gazdei) pentru user-agent-ul din zona - doar afisat de `stare`
     ancore_ua, trunchiate = [], []
     st = [(c, rad, None) for c in reversed(_lista_cdp(doc["root"], "children"))]
     while st:
@@ -2037,9 +2055,27 @@ def _arbore_cdp(doc):
             q = q.parinte
         if z and a is not None and _intrare_fisier_permisa(a) and _in_incarcator(a):
             umbre["ua_incarcator"] += 1     # v4.6.7: shadow root-ul browserului pe campul de fisier EXACT din incarcatorul ascuns
+        elif z and a is not None and _in_card_atasament(a):
+            umbre["ua_atasament"] += 1      # v4.6.7b: in cardul unui fisier atasat = refuz ciorna_cu_atasamente (plasa dupa numarare)
+            umbre["ua_gazde"].append(("atasament", _semnatura_token(a)))
         elif z:
             umbre["ua_zona"] += 1
+            umbre["ua_gazde"].append(("zona", _semnatura_token(a) if a is not None else "?"))
     return rad, umbre, trunchiate
+
+
+def _in_card_atasament(n):
+    # v4.6.7b: gazda n e IN cardul unui fisier atasat: n sau un stramos al lui, urcand pana la prima zona (ZONA, exclusiv), are eticheta
+    # EXACT din SEMN_TAGURI (uploader-file-preview, uploader-file-preview-container, file-preview). Doar etichetele, nu si clasele /
+    # data-test-id din _e_semn: la 5b, div.text-input-field (zona de drop, care contine si editorul) e numarat ca semn, deci clasele ar
+    # muta in "card" tot user-agent-ul din jurul editorului. Rezultatul nu poate
+    # lasa nimic sa treaca: ua_atasament e refuz, ca ua_zona; schimba doar codul refuzului (cu_atasamente in loc de necunoscuta).
+    q = n
+    while q is not None and not _e_zona(q):
+        if q.tag in SEMN_TAGURI:
+            return True
+        q = q.parinte
+    return False
 
 
 def _instantaneu(pg):
@@ -2072,6 +2108,15 @@ def verifica_umbre_cdp(umbre, moment):
     return 0
 
 
+def verifica_ua_atasament(umbre, moment):
+    # v4.6.7b: user-agent in cardul unui fisier atasat (_in_card_atasament) = refuz ciorna_cu_atasamente. Se cheama imediat DUPA
+    # verifica_fara_atasamente (care refuza deja cardul cu "N atasament(e) in ciorna"): plasa de siguranta, nu o cale noua de trecere
+    if umbre["ua_atasament"]:
+        raise GemEroare("ciorna_cu_atasamente", "%s: %d shadow root(uri) user-agent in cardul de atasament - nu trimit"
+                        % (moment, umbre["ua_atasament"]))
+    return 0
+
+
 def _citeste_ciorna(pg):
     # r20: citirile care pot doar refuza (locatorii, evaluate), apoi instantaneul CDP (ultimul)
     semn = _semn_locator(pg)
@@ -2086,6 +2131,7 @@ def _paza_ciorna(pg, moment):
     verifica_fara_umbre(umbre_js, moment)
     verifica_umbre_cdp(umbre, moment)
     r = verifica_fara_atasamente(info, semn, moment)
+    verifica_ua_atasament(umbre, moment)
     if info["avertismente"]:
         spune_avertismente(info, moment)    # v4.6.5: decorul necunoscut, in log (dupa decizie; nu blocheaza)
     return r
@@ -2116,6 +2162,7 @@ def _ultima_paza(pg, text):
     info, umbre = _instantaneu(pg)
     verifica_umbre_cdp(umbre, "inainte_de_enter")
     verifica_fara_atasamente(info, semn, "inainte_de_enter")
+    verifica_ua_atasament(umbre, "inainte_de_enter")
     verifica_ciorna(info["text_editor"], text, info["atasamente"])
     return info                             # v4.6.5: avertismentele se scriu DUPA Enter (nimic intre instantaneu si Enter)
 
@@ -2137,6 +2184,10 @@ def stare(pg):
     # v4.6.7: incarcatorul ascuns din zona (pagina reala 20.12: 1, cu 3 campuri de fisier user-agent, 0 fisiere selectate)
     spune("incarcator ascuns in zona:", info["incarcatoare"], "| user-agent pe campurile lui de fisier:", umbre["ua_incarcator"],
           "| campuri de fisier cu fisiere selectate:", umbre_js["fisiere_selectate"])
+    # v4.6.7b: user-agent-ul din cardul unui fisier atasat (5b, 22.12: 1) si locul fiecarui user-agent din zona (diagnostic, nu decide)
+    spune("user-agent in cardul de atasament:", umbre["ua_atasament"])
+    for loc, sem in umbre["ua_gazde"][:GAZDE_UA_AFISATE]:
+        spune("  user-agent", loc, "pe", sem)
     # r2: calibrarea listelor albe (RUNBOOK pasul 0) copiaza EXACT aceste semnaturi, cate una pe linie
     # r8: sub un necunoscut cu semnal (token_... / atribut_fisier: / eticheta: / fundal: / media:), locul exact al cuvantului / numelui
     # v4.6.5: liniile `necunoscut` = doar ce BLOCHEAZA (refuz); decorul necunoscut = `avertisment necunoscut` (nu blocheaza, risc acceptat B)
@@ -2151,6 +2202,7 @@ def stare(pg):
         verifica_fara_umbre(umbre_js, "stare")
         verifica_umbre_cdp(umbre, "stare")
         verifica_fara_atasamente(info, semn, "stare")
+        verifica_ua_atasament(umbre, "stare")
         spune("paza ciorna: OK (trimite ar continua)")
     except GemEroare as e:
         spune("paza ciorna: REFUZ", e.cod, e.detaliu)
