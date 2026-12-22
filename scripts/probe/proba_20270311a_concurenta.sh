@@ -7,7 +7,7 @@
 # Tipul de material comun (robinetul 900513) e singurul rând COMIS (fixturile sesiunilor nu se văd între ele); se șterge la final.
 # Toate tranzacțiile sesiunilor se încheie cu ROLLBACK: la final 0 bucăți CC-777, 0 documente de probă. Utilizare: <dir_jurnal>; cod 0 = verde.
 set -u
-J=${1:?dir jurnal}; mkdir -p "$J"; LOG="$J/concurenta.log"; : > "$LOG"
+J=${1:?dir jurnal}
 unset PGPASSWORD; export PGCLIENTENCODING=UTF8
 SIST=${PROBA_SISTEM:-7721750574896637967}; H=127.0.0.1; P=5434
 Q="psql -X -q -At -v ON_ERROR_STOP=1 -h $H -p $P -U postgres -d postgres"
@@ -16,9 +16,11 @@ T=supabase/tests
 log(){ echo "[$(date +%H:%M:%S)] $*" | tee -a "$LOG"; }
 # tipul comun al probei: identificat după id ȘI după fixtura probei (nume + cheie), niciodată doar după id (Jakarinos r3 P2)
 STERGE_TIP="DELETE FROM public.magazie_tipuri_material WHERE id = 900513 AND nume = 'Robinet concurenta proba' AND cheie = 'robinet'"
-# ÎNTÂI ținta (Jakarinos r3 P2): nicio scriere / ștergere înainte de verificarea clonei și a migrării
-[ "$($Q -c "SELECT system_identifier FROM pg_control_system()")" = "$SIST" ] || { echo "[$(date +%H:%M:%S)] PICAT: nu e clona" | tee -a "$LOG"; exit 1; }
-[ "$($Q -c "SELECT to_regclass('public.ux_magbuc_izo_alt') IS NOT NULL")" = t ] || { echo "[$(date +%H:%M:%S)] PICAT: migrarea nu e aplicata" | tee -a "$LOG"; exit 1; }
+# ÎNTÂI ținta (Jakarinos r3 / r4 P2): nicio scriere — nici în BD, nici jurnalul — înainte de verificarea clonei și a migrării;
+# refuzurile de aici merg doar pe stderr
+[ "$($Q -c "SELECT system_identifier FROM pg_control_system()")" = "$SIST" ] || { echo "[$(date +%H:%M:%S)] PICAT: nu e clona" >&2; exit 1; }
+[ "$($Q -c "SELECT to_regclass('public.ux_magbuc_izo_alt') IS NOT NULL")" = t ] || { echo "[$(date +%H:%M:%S)] PICAT: migrarea nu e aplicata" >&2; exit 1; }
+mkdir -p "$J"; LOG="$J/concurenta.log"; : > "$LOG"
 pica(){ log "PICAT: $*"; kill ${PS1:-} ${PS2B:-} 2>/dev/null
   $QS -c "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE application_name LIKE 'e3c_conc_%'" >/dev/null 2>&1; sleep 1
   $Q -c "$STERGE_TIP" >/dev/null 2>&1 || log "ATENTIE: tipul comun 900513 a ramas pe clona"; exit 1; }
