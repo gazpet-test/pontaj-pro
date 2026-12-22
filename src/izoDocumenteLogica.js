@@ -1,5 +1,5 @@
 // ════════════════════════════════════════════════════════════════════════
-// IZOMETRIE E3 — documentele de intrare (aviz țeavă / listă de ambalare curbe): logica pură a ecranului
+// IZOMETRIE E3 — documentele de intrare (aviz țeavă / listă de ambalare curbe / aviz armături): logica pură a ecranului
 // ════════════════════════════════════════════════════════════════════════
 // Folosit de src/IzoDocumenteIntrare.jsx (Magazie → 🧾 Documente de intrare). Fără React; Storage doar prin clientul primit ca
 // argument (scanurile). Seria canonică, numerele (format furnizor / RO), validarea rândurilor, totalurile, lipirea din Excel și
@@ -9,6 +9,9 @@
 // cerute — total_m / total_bucati — și cele scrise, motivul de 3+ caractere, peretele, lungimea / unghiul, dublurile) și sunt uneori
 // mai stricte (toleranțele fără explicație, intervalele, precizia). Totalurile pe care serverul le verifică doar dacă sunt scrise
 // (kg, pachete, net, brut) sunt și aici opționale, cu avertisment când lipsesc. Serverul recalculează tot și decide.
+// E3c (migrarea 20270311a, docs/izometrie/E3C_ARMATURI_DESIGN.md): al treilea șablon, aviz_armaturi — armături / fitinguri ale
+// beneficiarului PE CANTITATE (un rând = o înregistrare de registru cu cantitatea lui; seria opțională, obligatorie doar la robinete și
+// îmbinări electroizolante). Fără antet propriu, fără totaluri de document, fără citire AI și fără lipire din Excel (R9).
 
 export const SABLOANE = {
   aviz_teava: {
@@ -23,8 +26,50 @@ export const SABLOANE = {
       ['referinta_furnizor', 'Referința furnizorului'], ['placa_camion_container', 'Camion / container']],
     totaluri: [['total_bucati', 'Total bucăți', 'int'], ['total_pachete', 'Total pachete', 'int'], ['total_net_kg', 'Net kg', 'kg'], ['total_brut_kg', 'Brut kg (dacă e scris)', 'kg']],
   },
+  // E3c: doar cheile comune ale antetului; serverul nu verifică totaluri pe acest șablon
+  aviz_armaturi: { label: 'Aviz armături / fitinguri', emoji: '🔩', antet: [], totaluri: [] },
 }
 export const esteCurba = sablon => sablon === 'lista_ambalare_curbe'
+export const esteTeava = sablon => sablon === 'aviz_teava'
+export const esteArmatura = sablon => sablon === 'aviz_armaturi'
+// harta COMPLETĂ șablon → felul bucății din registru (ca fn_izo_doc_bucata_asteptata / fn_izo_doc_pv din 20270311a, R3 / R6): fără ramură
+// „altfel e țeavă”; un șablon necunoscut = eroare
+const FEL_SABLON = { aviz_teava: 'teava', lista_ambalare_curbe: 'curba', aviz_armaturi: 'alt' }
+export function felSablon(sablon) {
+  if (typeof sablon !== 'string' || !Object.hasOwn(FEL_SABLON, sablon)) throw new Error(`șablon necunoscut: ${sablon}`)
+  return FEL_SABLON[sablon]
+}
+// R9: pe avizul de armături citirea cu AI și lipirea din Excel sunt oprite (butoane ascunse + refuz în cod)
+export const MESAJ_FARA_AI_ARMATURI = 'Citirea cu AI nu e disponibilă pe avizul de armături — rândurile se introduc manual.'
+export const MESAJ_FARA_EXCEL_ARMATURI = 'Lipirea din Excel nu e disponibilă pe avizul de armături — rândurile se introduc manual.'
+/** Șablonul cerut citirii AI (edge ocr-packing-list, aviz_e3): doar țeava și curbele; avizul de armături (R9) și orice alt șablon = eroare. */
+export function sablonOCR(sablon) {
+  if (esteTeava(sablon)) return 'aviz_teava'
+  if (esteCurba(sablon)) return 'lista_curbe'
+  throw new Error(esteArmatura(sablon) ? MESAJ_FARA_AI_ARMATURI : `șablon necunoscut: ${sablon}`)
+}
+
+// ── E3c: tipurile de material permise pe aviz_armaturi ─────────────────────────────────────────────────────────
+// OGLINDA lui fn_izo_tip_armatura din 20270311a, SINGURA definiție (L19): aceleași chei, aceeași ordine (testul de paritate citește
+// textul migrării). Serverul decide (blocantele tip_nepermis / serie_lipsa); aici doar ce oferă lista din ecran și verificarea locală.
+export const TIPURI_ARMATURI = ['robinet', 'imbinare_electroizolanta', 'teu', 'weldolet', 'flansa', 'flansa_oarba', 'capac_bombat', 'prezoane', 'piulite',
+  'fitinguri', 'consumabil']
+// seria obligatorie (D1 = a): robinetele și îmbinările electroizolante
+export const TIPURI_CU_SERIE = ['robinet', 'imbinare_electroizolanta']
+// limitele coloanelor rândului (CHECK-urile din 20270311a: dn 6–2000, char_length(clasa) ≤ 40, char_length(actionare) ≤ 60)
+export const DN_MIN = 6, DN_MAX = 2000, CLASA_MAX = 40, ACTIONARE_MAX = 60
+/**
+ * Rândurile citite din magazie_tipuri_material (select id, nume, cheie, um_implicit, activ; .eq('activ', true)) → tipurile oferite pe
+ * aviz_armaturi: doar cele ACTIVE (activ === true, ca `t.activ IS TRUE` din fn_izo_tip_armatura) cu cheia în TIPURI_ARMATURI, în ordinea
+ * listei. Un răspuns care nu e listă = eroare (nu listă goală, L18); lista goală = zero tipuri active.
+ */
+export function tipuriArmaturi(data) {
+  if (!Array.isArray(data)) throw new Error('tipurile de material: răspuns neașteptat de la server (nu e listă)')
+  return data.filter(t => t && typeof t === 'object' && t.activ === true && TIPURI_ARMATURI.includes(t.cheie) && idValid(t.id))
+    .map(t => ({ id: Number(t.id), nume: txt(t.nume) || t.cheie, cheie: t.cheie, um_implicit: txt(t.um_implicit),
+      serie_obligatorie: TIPURI_CU_SERIE.includes(t.cheie) }))
+    .sort((a, b) => TIPURI_ARMATURI.indexOf(a.cheie) - TIPURI_ARMATURI.indexOf(b.cheie) || a.id - b.id)
+}
 
 // ── contractul RPC: listele ÎNCHISE de chei (o cheie necunoscută = refuz pe server) ─────────────────────────────
 export const CHEI_ANTET = {
@@ -33,13 +78,20 @@ export const CHEI_ANTET = {
   aviz_teava: ['cumparator', 'transport_nr', 'nume_proiect', 'lot', 'loc_livrare', 'data_incarcare', 'data_descarcare', 'nr_camion', 'total_m', 'total_kg'],
   lista_ambalare_curbe: ['factura', 'importator', 'destinatar', 'referinta_client', 'referinta_furnizor', 'placa_camion_container', 'total_bucati',
     'total_pachete', 'total_net_kg', 'total_brut_kg'],
+  aviz_armaturi: [],   // E3c: fără chei de antet proprii și fără totaluri de document
 }
 export const CHEI_RAND = {
   comune: ['nr_crt', 'serie', 'sarja', 'lot', 'specificatie', 'dimensiune', 'grad_otel', 'standard', 'izolatie', 'diametru_mm', 'perete_mm', 'greutate_kg',
     'decizie', 'motiv', 'observatie'],
   aviz_teava: ['lungime_doc_mm', 'lungime_masurata_mm'],
   lista_ambalare_curbe: ['cod', 'item', 'unghi_doc', 'unghi_masurat', 'cantitate', 'pachet_nr', 'dimensiuni_cm', 'net_kg', 'brut_kg'],
+  // E3c (20270311a): cheile noi ale rândului; pe șabloanele vechi NU se trimit deloc (serverul refuză tip / DN / clasă / acționare nenule acolo)
+  aviz_armaturi: ['cod', 'item', 'cantitate', 'tip_material_id', 'dn', 'clasa', 'actionare'],
 }
+// cheile comune care NU pleacă pe un șablon: pe armături peretele (garda rândului refuză perete / lungime / unghi nenule)
+export const CHEI_RAND_EXCLUSE = { aviz_armaturi: ['perete_mm'] }
+/** Cheile EXACTE ale unui rând din p_randuri pe șablon: comunele (fără cele excluse pe șablon) + cele ale șablonului. */
+export const cheiRand = sablon => [...CHEI_RAND.comune.filter(k => !(CHEI_RAND_EXCLUSE[sablon] || []).includes(k)), ...(CHEI_RAND[sablon] || [])]
 export const CHEI_SCAN = ['cale', 'sha256_original', 'sha256_pdf', 'marime', 'mime']
 export const IZOLATII = ['neizolata', 'PEHD', 'GRP']
 
@@ -62,6 +114,12 @@ export const COLOANE = {
     ['dimensiuni_cm', 'Dim. pachet (cm)', 'txt'], ['net_kg', 'Net kg', 'kg'], ['brut_kg', 'Brut kg', 'kg'], ['specificatie', 'Descriere', 'txt'],
     ['lot', 'Lot', 'txt'], ['greutate_kg', 'Greutate (kg)', 'kg'], ['dimensiune', 'Dimensiune', 'txt'], ['grad_otel', 'Grad oțel', 'txt'],
     ['izolatie', 'Izolație', 'izolatie']],
+  // E3c: tipul se alege din listă ('tip' = <select> cu tipurile permise); fără perete / lungimi / unghiuri
+  aviz_armaturi: [['nr_crt', 'Nr.', 'int'], ['tip_material_id', 'Tip', 'tip'], ['specificatie', 'Denumire', 'txt'], ['dn', 'DN', 'int'],
+    ['clasa', 'Clasă (PN / ANSI)', 'txt'], ['actionare', 'Acționare', 'txt'], ['cantitate', 'Cantitate', 'int'], ['serie', 'Serie', 'txt'],
+    ['sarja', 'Șarjă', 'txt'], ['lot', 'Lot', 'txt'], ['cod', 'Cod articol', 'txt'], ['item', 'Item', 'txt'], ['standard', 'Standard', 'txt'],
+    ['dimensiune', 'Dimensiune', 'txt'], ['grad_otel', 'Material / grad', 'txt'], ['diametru_mm', 'Diam. (mm)', 'int'], ['greutate_kg', 'Greutate (kg)', 'kg'],
+    ['izolatie', 'Izolație', 'izolatie']],
 }
 // lipirea fără rând de antet: ordinea coloanelor de pe documentele reale (aviz: Nr. Crt · Nr Teava · Specificatia · Nr Sarja ·
 // Nr Lot · Cantitate livrata (m) · Greutate (kg); listă: BEND NUMBER · CODE · PIPE HEAT NUMBER · ITEM · SIZE · WALL THICKNESS ·
@@ -76,6 +134,7 @@ export const ORDINE_SCURTA = {
   aviz_teava: ['serie', 'sarja', 'lot', 'lungime_doc', 'greutate_kg', 'lungime_masurata'],
   lista_ambalare_curbe: ['serie', 'sarja', 'unghi_doc', 'perete_mm', 'net_kg', 'brut_kg', 'pachet_nr', 'unghi_masurat'],
 }
+// aviz_armaturi nu are ordine de lipire: lipirea din Excel e oprită pe armături (R9, randuriDinLipire refuză)
 
 // toleranțele măsurat ↔ document (Q-E3-4, decizia Razvan 21.10): la prag exact NU e avertisment. Serverul le dă ca
 // AVERTISMENTE; în ecran, o diferență peste prag fără explicație e blocantă LOCAL (regulă de UI, nu a serverului)
@@ -181,18 +240,31 @@ export function izolatieDinText(v) {
  * specificație / standard / dimensiune / grad / izolație) — șarja, lotul și item-ul nu (o șarjă uitată ar deveni trasabilitate greșită).
  */
 export function randGol(sablon, nrCrt, prev = null) {
-  return { nr_crt: String(nrCrt), serie: '', sarja: '', lot: '', lungime_doc: '', lungime_masurata: '', greutate_kg: '',
+  const r = { nr_crt: String(nrCrt), serie: '', sarja: '', lot: '', lungime_doc: '', lungime_masurata: '', greutate_kg: '',
     perete_mm: prev?.perete_mm || '', diametru_mm: prev?.diametru_mm || '', specificatie: prev?.specificatie || '', standard: prev?.standard || '',
     dimensiune: prev?.dimensiune || '', grad_otel: prev?.grad_otel || '', izolatie: prev?.izolatie || '',
     cod: '', item: '', unghi_doc: '', unghi_masurat: '', cantitate: esteCurba(sablon) ? '1' : '', pachet_nr: '', dimensiuni_cm: '',
     net_kg: '', brut_kg: '', decizie: 'primit', motiv: '', observatie: '' }
+  if (!esteArmatura(sablon)) return r
+  // E3c: tipul / DN / clasa / acționarea sunt constantele piesei (ca diametrul) și se preiau din rândul de deasupra; cantitatea NU (e mărimea
+  // care intră în registru: se scrie pe fiecare rând), nici seria / șarja / lotul; fără perete pe armături
+  return { ...r, perete_mm: '', cantitate: '', tip_material_id: prev?.tip_material_id || '', dn: prev?.dn || '', clasa: prev?.clasa || '',
+    actionare: prev?.actionare || '' }
 }
+
+// E3c: valorile text ale rândului de armături → numere STRICTE (fără ghicit): id-ul tipului = întreg > 0; cantitatea = cifre, fără separatoare
+// sau zecimale („1.000” / „1,000” e ambiguu: o mie sau 1 cu trei zecimale, ca pe avizele SAP — se refuză, nu se ghicește; spațiile se ignoră)
+const idDinText = v => { const s = String(v ?? '').trim(); return !s ? null : /^[1-9]\d*$/.test(s) ? Number(s) : NaN }
+const cantitateDinText = v => { const s = String(v ?? '').replace(/\s+/g, ''); return !s ? null : /^\d+$/.test(s) ? Number(s) : NaN }
+// lungimea textului în caractere (ca char_length din PostgreSQL: puncte de cod, nu unități UTF-16)
+const lungimeText = s => (s == null ? 0 : [...String(s)].length)
 
 /**
  * Rândul editorului → valorile tipizate (lungimi în mm întregi). Diametrul / peretele / unghiurile / kilogramele rămân cum au fost
  * scrise (precizia lor e verificată, nu rotunjită tăcut — review #826 r1). NaN rămâne NaN (îl prinde validarea).
  */
 export function randNormalizat(r, sablon) {
+  if (esteArmatura(sablon)) return randNormalizatArmatura(r)
   const curba = esteCurba(sablon)
   const n = (v, o) => parseNumar(v, o)
   return {
@@ -208,6 +280,22 @@ export function randNormalizat(r, sablon) {
     decizie: r.decizie || null, motiv: txt(r.motiv), observatie: txt(r.observatie),
   }
 }
+/**
+ * E3c: rândul avizului de armături → valorile tipizate. Peretele / lungimile / unghiurile / pachetul sunt MEREU null (garda rândului le
+ * refuză nenule pe armături); cantitatea și tipul se citesc strict (cantitateDinText / idDinText); DN-ul cu parseNumar (NaN = blocant).
+ */
+function randNormalizatArmatura(r) {
+  const n = (v, o) => parseNumar(v, o)
+  return {
+    nr_crt: n(r.nr_crt), serie: txt(r.serie), serie_canon: serieCanon(r.serie) || null, sarja: txt(r.sarja), lot: txt(r.lot),
+    specificatie: txt(r.specificatie), dimensiune: txt(r.dimensiune), grad_otel: txt(r.grad_otel), standard: txt(r.standard),
+    izolatie: izolatieDinText(r.izolatie), diametru_mm: n(r.diametru_mm), perete_mm: null, greutate_kg: n(r.greutate_kg, { mii: true }),
+    lungime_doc_mm: null, lungime_masurata_mm: null, unghi_doc: null, unghi_masurat: null, cod: txt(r.cod), item: txt(r.item),
+    cantitate: cantitateDinText(r.cantitate), pachet_nr: null, dimensiuni_cm: null, net_kg: null, brut_kg: null,
+    tip_material_id: idDinText(r.tip_material_id), dn: n(r.dn), clasa: txt(r.clasa), actionare: txt(r.actionare),
+    decizie: r.decizie || null, motiv: txt(r.motiv), observatie: txt(r.observatie),
+  }
+}
 /** lungimea bucății în registru (Q-E3-5 A): cea măsurată dacă există, altfel cea din document */
 export const lungimeRegistruMm = rn => (esteNr(rn.lungime_masurata_mm) ? rn.lungime_masurata_mm : rn.lungime_doc_mm)
 /** unghiul curbei în registru: cel măsurat dacă există, altfel cel de pe listă (unghi_curba al bucății) */
@@ -217,9 +305,12 @@ export const unghiRegistru = rn => (esteNr(rn.unghi_masurat) ? rn.unghi_masurat 
  * aceeași serie + șarjă cu alt unghi e legitimă — regula convenită pentru E3, aceeași cheie ca indexul curbelor din registru,
  * ux_magbuc_izo_curba). Din 20261103b r5f serverul folosește aceeași cheie (serie canonică + șarjă + coalesce(unghi_masurat,
  * unghi_doc)), cu blocantul serie_dublura și mesajul „curba X / șarjă la U° apare de mai multe ori”.
+ * E3c: armăturile = serie canonică + tip (cheia indexului ux_magbuc_izo_alt și a blocantului serie_dublura din ramura aviz_armaturi);
+ * rândurile FĂRĂ serie n-au cheie de dublură (lotul pe cantitate nu se poate deosebi — limita R7 acceptată).
  */
 export function cheieDubluraRand(rn, sablon) {
   if (!rn.serie_canon) return null
+  if (esteArmatura(sablon)) return JSON.stringify([rn.serie_canon, rn.tip_material_id ?? null])
   return esteCurba(sablon) ? JSON.stringify([rn.serie_canon, rn.sarja ?? null, unghiRegistru(rn)]) : rn.serie_canon
 }
 
@@ -238,8 +329,12 @@ const izolatieRea = rn => rn.izolatie != null && !IZOLATII.includes(rn.izolatie)
 const blocant = (camp, mesaj) => ({ camp, nivel: 'blocant', mesaj })
 const avert = (camp, mesaj) => ({ camp, nivel: 'avertisment', mesaj })
 
-/** Verificările locale ale unui rând: [{camp, nivel: blocant|avertisment, mesaj}]. */
-export function validareRand(rn, sablon) {
+/**
+ * Verificările locale ale unui rând: [{camp, nivel: blocant|avertisment, mesaj}]. `ctx.tipuri` = tipurile permise pe aviz_armaturi
+ * (tipuriArmaturi), folosit doar pe acel șablon.
+ */
+export function validareRand(rn, sablon, ctx = {}) {
+  if (esteArmatura(sablon)) return validareRandArmatura(rn, ctx.tipuri)
   const curba = esteCurba(sablon), v = []
   for (const [c, et] of Object.entries(CAMPURI_NUMERICE)) if (Number.isNaN(rn[c])) v.push(blocant(c, `${et} nu e un număr`))
   for (const [c, z, mesaj] of PRECIZIE) if (!areMaxZecimale(rn[c], z)) v.push(blocant(c, mesaj))
@@ -303,6 +398,61 @@ export function validareRand(rn, sablon) {
   return v
 }
 
+// cantitatea pe armături: coloana rândului e integer (int4) — peste plafon serverul ar refuza cu o eroare de conversie
+const INT4_MAX = 2147483647
+const cantitateOk = q => Number.isSafeInteger(q) && q >= 1 && q <= INT4_MAX
+const dnOk = x => Number.isInteger(x) && x >= DN_MIN && x <= DN_MAX
+const MESAJ_CANTITATE = 'cantitatea se scrie ca număr întreg ≥ 1, fără separatoare sau zecimale (ex. 1000)'
+const MESAJ_CANTITATE_SERIE = 'un rând cu serie = o bucată (cantitatea 1); cantitatea mai mare doar pe rândurile fără serie'
+const MESAJ_DN = `DN-ul e număr întreg între ${DN_MIN} și ${DN_MAX}`
+/**
+ * E3c: rândul avizului de armături, aliniat cu ramura aviz_armaturi din fn_izo_doc_blocante (20270311a) + garda rândului. FĂRĂ regulile
+ * țevii / curbei: formatul seriei (verificaSerie), lungimea, unghiul, peretele, codul curbei. `tipuri` = lista permisă încărcată
+ * (tipuriArmaturi); neîncărcată (null) → tipul nu se poate verifica = blocant (necunoscut ≠ permis, L18).
+ */
+function validareRandArmatura(rn, tipuri) {
+  const v = []
+  for (const [c, et] of [['nr_crt', 'nr. crt.'], ['diametru_mm', 'diametrul'], ['greutate_kg', 'greutatea']]) if (Number.isNaN(rn[c])) v.push(blocant(c, `${et} nu e un număr`))
+  for (const [c, z, mesaj] of PRECIZIE) if (!areMaxZecimale(rn[c], z)) v.push(blocant(c, mesaj))
+  if (esteNr(rn.nr_crt) && (rn.nr_crt <= 0 || !Number.isInteger(rn.nr_crt))) v.push(blocant('nr_crt', 'nr. crt. trebuie să fie întreg > 0'))
+  // tipul: obligatoriu, din lista permisă (tip_nepermis pe server)
+  const tip = Array.isArray(tipuri) && Number.isInteger(rn.tip_material_id) ? tipuri.find(t => t.id === rn.tip_material_id) || null : null
+  if (rn.tip_material_id == null) v.push(blocant('tip_material_id', 'alege tipul materialului (armătură / fitinguri)'))
+  else if (!Number.isInteger(rn.tip_material_id)) v.push(blocant('tip_material_id', 'tipul ales nu e valid'))
+  else if (!Array.isArray(tipuri)) v.push(blocant('tip_material_id', 'lista tipurilor de material nu e încărcată — tipul nu se poate verifica'))
+  else if (!tip) v.push(blocant('tip_material_id', `tipul #${rn.tip_material_id} nu e permis pe avizul de armături (doar armături / fitinguri active)`))
+  // seria: opțională; goală după canonizare = refuz (serie_invalida); obligatorie la robinet / electroizolantă pe rândurile ne-refuzate (D1, serie_lipsa)
+  if (rn.serie && !rn.serie_canon) v.push(blocant('serie', 'seria e goală după canonizare (doar spații sau . _ / -)'))
+  if (tip?.serie_obligatorie && !rn.serie && rn.decizie !== 'refuzat_la_receptie') v.push(blocant('serie', `seria e obligatorie la ${tip.nume}`))
+  // cantitatea (D2 = a): număr întreg ≥ 1; > 1 doar fără serie (cantitate_invalida / cantitate_cu_serie)
+  if (rn.cantitate == null) v.push(blocant('cantitate', 'lipsește cantitatea'))
+  else if (!cantitateOk(rn.cantitate)) v.push(blocant('cantitate', MESAJ_CANTITATE))
+  else if (rn.cantitate > 1 && rn.serie) v.push(blocant('cantitate', MESAJ_CANTITATE_SERIE))
+  // DN / clasa / acționarea: opționale, cu limitele coloanelor (dn_invalid + CHECK-urile)
+  if (rn.dn != null && !dnOk(rn.dn)) v.push(blocant('dn', MESAJ_DN))
+  if (lungimeText(rn.clasa) > CLASA_MAX) v.push(blocant('clasa', `clasa are peste ${CLASA_MAX} de caractere`))
+  if (lungimeText(rn.actionare) > ACTIONARE_MAX) v.push(blocant('actionare', `acționarea are peste ${ACTIONARE_MAX} de caractere`))
+  if (esteNr(rn.diametru_mm) && rn.diametru_mm <= 0) v.push(blocant('diametru_mm', 'diametrul trebuie > 0'))
+  if (izolatieRea(rn)) v.push(blocant('izolatie', `izolația „${rn.izolatie}” nu e recunoscută: neizolată / PEHD / GRP (sau gol)`))
+  if (!DECIZII.some(d => d.cheie === rn.decizie)) v.push(blocant('decizie', 'alege decizia (primit / neconform / refuzat)'))
+  const neprimit = rn.decizie === 'refuzat_la_receptie' || rn.decizie === 'primit_neconform'
+  if (neprimit && !motivOk(rn.motiv)) v.push(blocant('motiv', `${rn.decizie === 'refuzat_la_receptie' ? 'refuzul' : 'neconformitatea'} cere motiv (cel puțin ${MOTIV_MIN} caractere)`))
+  return v
+}
+/** E3c: ce refuză serverul la SALVAREA unui rând de armături (pre-verificarea din fn_izo_doc_salveaza, garda rândului, CHECK-urile coloanelor). */
+function eroriSalvareArmatura(rn, et) {
+  const e = []
+  if (rn.tip_material_id == null) e.push(`${et}: alege tipul materialului.`)
+  else if (!Number.isInteger(rn.tip_material_id)) e.push(`${et}: tipul ales nu e valid.`)
+  if (rn.cantitate == null) e.push(`${et}: lipsește cantitatea.`)
+  else if (!cantitateOk(rn.cantitate)) e.push(`${et}: ${MESAJ_CANTITATE}.`)
+  else if (rn.cantitate > 1 && rn.serie) e.push(`${et}: ${MESAJ_CANTITATE_SERIE}.`)
+  if (rn.dn != null && !dnOk(rn.dn)) e.push(`${et}: ${MESAJ_DN}.`)
+  if (lungimeText(rn.clasa) > CLASA_MAX) e.push(`${et}: clasa are peste ${CLASA_MAX} de caractere.`)
+  if (lungimeText(rn.actionare) > ACTIONARE_MAX) e.push(`${et}: acționarea are peste ${ACTIONARE_MAX} de caractere.`)
+  return e
+}
+
 /** Codul curbei (ex. 9006-610-8,8-45-6100-9990003-3 = bend-diametru-perete-unghi-?-heat-item) față de câmpurile rândului. */
 export function verificaCodCurba(rn) {
   if (!rn.cod) return null
@@ -347,7 +497,7 @@ export function randPoatePrimiBulk(rn, sablon, doc, probleme = validareRand(rn, 
   if (rn.decizie || problemeDeVerificat(probleme).length) return false
   return probleme.every(x => {
     if (x.camp === 'decizie') return true
-    if (!esteCurba(sablon) && x.camp === 'greutate_kg') return true
+    if (esteTeava(sablon) && x.camp === 'greutate_kg') return true   // doar pe țeavă (avertismentul de kg lipsă); explicit, nu „altfel decât curba”
     if (['net_kg', 'brut_kg'].includes(x.camp) && rn[x.camp] == null && rn.pachet_nr)
       return (doc.randuri || []).some(r => { const n = randNormalizat(r, sablon); return n.pachet_nr === rn.pachet_nr && esteNr(n[x.camp]) && n[x.camp] > 0 })
     return false
@@ -384,8 +534,26 @@ export function rotesteCrop(rect, width, height, rotatie) {
 const m2 = mm => Math.round(mm) / 1000
 const egalZ = (a, b, z) => Math.round(a * 10 ** z) === Math.round(b * 10 ** z)
 
+/**
+ * E3c: totalurile avizului de armături — DOAR din rânduri (serverul nu verifică totaluri de document pe acest șablon, deci comparatii = []):
+ * numărul de rânduri și suma cantităților, separat, pe toate rândurile (refuzatele incluse, ca D#14) și pe decizii. Un rând fără cantitate
+ * validă NU intră în sumă ca 0: e numărat în cantitate_lipsa (necunoscut ≠ 0, L18). Fără metri / kg / bucăți de țeavă.
+ */
+function totaluriArmaturi(randuriNorm) {
+  const s = { randuri: randuriNorm.length, primit: 0, neconform: 0, refuzat: 0, cantitate: 0, cantitate_primit: 0, cantitate_neconform: 0,
+    cantitate_refuzat: 0, cantitate_lipsa: 0 }
+  for (const r of randuriNorm) {
+    const pe = r.decizie === 'primit' ? 'primit' : r.decizie === 'primit_neconform' ? 'neconform' : r.decizie === 'refuzat_la_receptie' ? 'refuzat' : null
+    if (pe) s[pe]++
+    if (!cantitateOk(r.cantitate)) { s.cantitate_lipsa++; continue }
+    s.cantitate += r.cantitate
+    if (pe) s[`cantitate_${pe}`] += r.cantitate
+  }
+  return { ...s, comparatii: [] }
+}
 /** Totalurile calculate din rânduri (rândurile refuzate INCLUSE — D#14) și comparația cu cele de pe document. */
 export function totaluriDocument(sablon, antet, randuriNorm) {
+  if (esteArmatura(sablon)) return totaluriArmaturi(randuriNorm)
   const curba = esteCurba(sablon), nr = (v, o) => parseNumar(v, o)
   const s = { randuri: randuriNorm.length, primit: 0, neconform: 0, refuzat: 0, m_doc_mm: 0, m_primit_mm: 0, m_real_mm: 0,
     kg: 0, bucati: 0, pachete: 0, net: 0, brut: 0 }
@@ -430,15 +598,15 @@ export function totaluriDocument(sablon, antet, randuriNorm) {
 }
 
 /**
- * Toate verificările locale ale documentului din editor ({sablon, antet, randuri}).
- * Întoarce { norm, randuri: [[...] aliniat cu doc.randuri], document: [...], totaluri, blocante, avertismente }.
+ * Toate verificările locale ale documentului din editor ({sablon, antet, randuri}). `ctx.tipuri` = tipurile permise pe aviz_armaturi
+ * (tipuriArmaturi; null = neîncărcate). Întoarce { norm, randuri: [[...] aliniat cu doc.randuri], document: [...], totaluri, blocante, avertismente }.
  */
-export function validareDocument(doc) {
+export function validareDocument(doc, ctx = {}) {
   const norm = (doc.randuri || []).map(r => randNormalizat(r, doc.sablon))
-  const randuri = norm.map(rn => validareRand(rn, doc.sablon))
+  const randuri = norm.map(rn => validareRand(rn, doc.sablon, ctx))
   const document = []
   if (!norm.length) document.push(blocant('randuri', 'documentul n-are niciun rând'))
-  const vazut = new Map(), vazutNr = new Map(), curba = esteCurba(doc.sablon)
+  const vazut = new Map(), vazutNr = new Map(), curba = esteCurba(doc.sablon), arm = esteArmatura(doc.sablon)
   norm.forEach((rn, i) => {
     const cheie = cheieDubluraRand(rn, doc.sablon)
     if (cheie) {
@@ -446,6 +614,7 @@ export function validareDocument(doc) {
         const j = vazut.get(cheie), pe = `(și pe rândul ${norm[j].nr_crt ?? j + 1})`
         randuri[i].push(blocant('serie', curba
           ? `curba ${rn.serie_canon} / șarja ${rn.sarja ?? '—'} / ${textNr(unghiRegistru(rn)) || '?'}° apare de două ori în document ${pe}`
+          : arm ? `seria ${rn.serie_canon} apare de două ori în document pe același tip ${pe}`
           : `seria ${rn.serie_canon} apare de două ori în document ${pe}`))
       } else vazut.set(cheie, i)
     }
@@ -481,6 +650,8 @@ const RE_DATA = /^\d{4}-\d{2}-\d{2}$/
  * depozitul (coloane obligatorii), motivul înlocuirii, datele YYYY-MM-DD, totalurile numerice, seria, nr. crt. întreg > 0 unic,
  * decizia (fără ea serverul ar pune „primit”), izolația, precizia (diametru întreg, perete / unghi / kg o zecimală, totalurile) și
  * curba = 1 bucată pe rând (cantitatea 1 sau goală — refuz 23514 pe server din 20261103b r5f).
+ * E3c, aviz_armaturi: seria NU e obligatorie la salvare (doar la confirmare, pe robinet / electroizolantă); tipul și cantitatea (întreg ≥ 1,
+ * > 1 doar fără serie) sunt obligatorii, DN-ul / clasa / acționarea în limitele coloanelor (altfel serverul refuză salvarea).
  */
 export function eroriSalvare(doc) {
   const e = []
@@ -498,11 +669,13 @@ export function eroriSalvare(doc) {
     // precizia coloanelor (total_m numeric(12,3), kg numeric(12,1)): fără rotunjire tăcută pe server
     else if (!areMaxZecimale(x, tip === 'm' ? 3 : tip === 'kg' ? 1 : 0)) e.push(`„${et}” are prea multe zecimale (${tip === 'm' ? '3' : '1'} cel mult).`)
   }
-  const curba = esteCurba(doc.sablon), nrs = new Set()
+  const curba = esteCurba(doc.sablon), arm = esteArmatura(doc.sablon), nrs = new Set()
   ;(doc.randuri || []).forEach((r, i) => {
     const rn = randNormalizat(r, doc.sablon), et = `Rândul ${r.nr_crt || i + 1}`
-    if (!rn.serie) e.push(`${et}: lipsește ${curba ? 'bend number' : 'seria țevii'}.`)
-    const rau = Object.entries(CAMPURI_NUMERICE).filter(([c]) => Number.isNaN(rn[c])).map(([, x]) => x)
+    if (arm) e.push(...eroriSalvareArmatura(rn, et))
+    else if (!rn.serie) e.push(`${et}: lipsește ${curba ? 'bend number' : 'seria țevii'}.`)
+    // pe armături cantitatea are mesajul ei (eroriSalvareArmatura), nu și „nu e număr”
+    const rau = Object.entries(CAMPURI_NUMERICE).filter(([c]) => Number.isNaN(rn[c]) && !(arm && c === 'cantitate')).map(([, x]) => x)
     if (rau.length) e.push(`${et}: ${rau.join(', ')} nu e număr.`)
     for (const [c, z, mesaj] of PRECIZIE) if (!areMaxZecimale(rn[c], z)) e.push(`${et}: ${mesaj}.`)
     if (!DECIZII.some(d => d.cheie === rn.decizie)) e.push(`${et}: alege decizia (primit / neconform / refuzat).`)
@@ -525,14 +698,27 @@ export function eroriPv(nr, data) {
   return e
 }
 
-/** Rezumatul recepției pe mai multe documente (ce ajunge în registru după confirmare). Metrii: de pe document și cu măsurătoarea. */
+/**
+ * Rezumatul recepției pe mai multe documente (ce ajunge în registru după confirmare). Metrii: de pe document și cu măsurătoarea.
+ * disponibile / carantina / refuzate = țeava și curbele (registrul de țeavă). E3c: armăturile (aviz_armaturi) NU se numără ca țeavă — au
+ * rezumatul lor în `armaturi` (rânduri + cantitate, pe decizii); un șablon necunoscut = eroare (felSablon, fără ramură „altfel”).
+ */
 export function rezumatRegistru(docs) {
-  const r = { disponibile: { n: 0, teava: 0, curbe: 0, m_doc: 0, m_real: 0 }, carantina: { n: 0, teava: 0, curbe: 0, m: 0 }, refuzate: 0 }
+  const r = { disponibile: { n: 0, teava: 0, curbe: 0, m_doc: 0, m_real: 0 }, carantina: { n: 0, teava: 0, curbe: 0, m: 0 }, refuzate: 0,
+    armaturi: { disponibile: { n: 0, cantitate: 0 }, carantina: { n: 0, cantitate: 0 }, refuzate: 0, cantitate_lipsa: 0 } }
   let mDoc = 0, mReal = 0, mCar = 0
   for (const d of docs) {
-    const curba = esteCurba(d.sablon)
+    const fel = felSablon(d.sablon), curba = fel === 'curba'
     for (const rand of d.randuri) {
       const rn = rand.serie_canon !== undefined && rand.lungime_doc_mm !== undefined ? rand : randNormalizat(rand, d.sablon)
+      if (fel === 'alt') {
+        const a = r.armaturi, grup = rn.decizie === 'primit' ? a.disponibile : rn.decizie === 'primit_neconform' ? a.carantina : null
+        if (rn.decizie === 'refuzat_la_receptie') a.refuzate++
+        if (!grup) continue
+        grup.n++
+        if (cantitateOk(rn.cantitate)) grup.cantitate += rn.cantitate; else a.cantitate_lipsa++
+        continue
+      }
       if (rn.decizie === 'primit') {
         r.disponibile.n++; r.disponibile[curba ? 'curbe' : 'teava']++
         if (!curba) { mDoc += rn.lungime_doc_mm || 0; mReal += lungimeRegistruMm(rn) || 0 }
@@ -597,7 +783,7 @@ export function campDinAntet(h, sablon) {
   const n = normAntet(h)
   if (!n) return null
   for (const [camp, re] of ALIAS) if (re.test(n)) {
-    if (camp === '_masurat') return esteCurba(sablon) ? 'unghi_masurat' : 'lungime_masurata'
+    if (camp === '_masurat') return esteCurba(sablon) ? 'unghi_masurat' : esteTeava(sablon) ? 'lungime_masurata' : null
     return camp
   }
   return null
@@ -622,6 +808,8 @@ export function decizieDinText(v) {
  * (celulele unite din listă vin goale). Întoarce { randuri, coloane, antet, ignorate }.
  */
 export function randuriDinLipire(text, sablon, { nrStart = 1 } = {}) {
+  // E3c (R9): pe avizul de armături lipirea e oprită (buton ascuns + refuz aici) — fără antete / ordine de armături, ar ghici tipul și cantitatea
+  if (esteArmatura(sablon)) throw new Error(MESAJ_FARA_EXCEL_ARMATURI)
   const rows = parseTsv(text)
   if (!rows.length) return { randuri: [], coloane: [], antet: false, ignorate: 0 }
   let coloane = null, antet = false, start = 0
@@ -671,6 +859,8 @@ export function randDinBd(r) {
     greutate_kg: g(r.greutate_kg), perete_mm: g(r.perete_mm), diametru_mm: g(r.diametru_mm), unghi_doc: g(r.unghi_doc), unghi_masurat: g(r.unghi_masurat),
     cod: t(r.cod), item: t(r.item), cantitate: t(r.cantitate), pachet_nr: t(r.pachet_nr), dimensiuni_cm: t(r.dimensiuni_cm),
     net_kg: g(r.net_kg), brut_kg: g(r.brut_kg), decizie: r.decizie || '', motiv: t(r.motiv), observatie: t(r.observatie), bucata_id: r.bucata_id ?? null,
+    // E3c: coloanele avizului de armături (nule pe șabloanele vechi → câmp gol, nefolosit acolo)
+    tip_material_id: t(r.tip_material_id), dn: t(r.dn), clasa: t(r.clasa), actionare: t(r.actionare),
   }
 }
 /** Antetul din izo_documente_intrare → câmpurile editorului (text): comune + ale ambelor șabloane + totalurile. */
@@ -683,11 +873,14 @@ export function antetDinBd(d) {
 }
 
 // ── argumentele RPC-urilor (contractul RPC E3, 21.10.2026) ─────────────────────────────────────────────────────
-/** Rândul pentru p_randuri: EXACT cheile comune + cele ale șablonului (fără bucata_id / serie_canon — le pune serverul). */
+/**
+ * Rândul pentru p_randuri: EXACT cheile comune + cele ale șablonului (cheiRand; fără bucata_id / serie_canon — le pune serverul).
+ * Pe aviz_armaturi fără perete / lungimi / unghiuri; pe șabloanele vechi fără cheile noi (tip / DN / clasă / acționare).
+ */
 export function randPentruRpc(rn, sablon) {
   if (!DECIZII.some(d => d.cheie === rn.decizie)) throw new Error(`rândul ${rn.nr_crt ?? '?'} n-are decizie validă`)   // fail-closed: serverul ar pune „primit”
   const r = {}
-  for (const k of [...CHEI_RAND.comune, ...(CHEI_RAND[sablon] || [])]) r[k] = rn[k] === undefined || Number.isNaN(rn[k]) ? null : rn[k]
+  for (const k of cheiRand(sablon)) r[k] = rn[k] === undefined || Number.isNaN(rn[k]) ? null : rn[k]
   if (r.izolatie != null && !IZOLATII.includes(r.izolatie)) r.izolatie = null
   return r
 }
@@ -773,14 +966,47 @@ export function normalizeazaConfirmare(data, docId) {
   return { document_id: Number(d.document_id), eveniment_id: d.eveniment_id ?? null, bucati: d.bucati, avertismente: listaServer(d.avertismente),
     versiune: Number(d.versiune), idempotent: d.idempotent === true }
 }
-/** fn_izo_doc_pv → {document_id, eveniment_pv_id, bucati_receptionate, avertismente, versiune, idempotent} */
-export function normalizeazaPv(data, docId) {
+// număr din răspunsul RPC: întreg ≥ 0 (rânduri / bucăți) sau finit ≥ 0 (cantitate); lipsă / boolean / text gol / altceva → null (eroare de contract)
+const nrContract = (x, intreg) => {
+  if (x == null || typeof x === 'boolean' || (typeof x === 'string' && !x.trim())) return null
+  const n = Number(x)
+  return Number.isFinite(n) && n >= 0 && (!intreg || Number.isInteger(n)) ? n : null
+}
+/**
+ * fn_izo_doc_pv → {document_id, eveniment_pv_id, randuri_receptionate, cantitate_receptionata, bucati_receptionate, avertismente, versiune,
+ * idempotent}. E3c (20270311a, R3''): rândurile și cantitatea, separat, identice la reapel; bucati_receptionate = randuri_receptionate
+ * (compatibilitate) — altfel eroare de contract. Pe aviz_armaturi (opts.sablon) lipsa lui randuri_receptionate / cantitate_receptionata =
+ * eroare de contract (ca bucati_receptionate). Pe țeavă / curbe un răspuns FĂRĂ ambele câmpuri noi rămâne valid, ca azi (serverul dinaintea
+ * lui 20270311a; o bucată = un rând): randuri_receptionate = bucăți, cantitate_receptionata = null (necunoscută, nu ghicită); dacă vine
+ * măcar unul, se validează amândouă.
+ */
+export function normalizeazaPv(data, docId, { sablon } = {}) {
   const d = raspuns(data, docId, 'PV-ul')
   const n = Number(d.bucati_receptionate)
   if (d.bucati_receptionate == null || !Number.isInteger(n) || n < 0) throw new Error('PV-ul: răspunsul n-are numărul bucăților recepționate')
-  return { document_id: Number(d.document_id), eveniment_pv_id: d.eveniment_pv_id ?? null, bucati_receptionate: n, avertismente: listaServer(d.avertismente),
-    versiune: Number(d.versiune), idempotent: d.idempotent === true }
+  const vechi = !esteArmatura(sablon) && d.randuri_receptionate === undefined && d.cantitate_receptionata === undefined
+  const randuri = vechi ? n : nrContract(d.randuri_receptionate, true), cantitate = vechi ? null : nrContract(d.cantitate_receptionata, false)
+  if (randuri == null) throw new Error('PV-ul: răspunsul n-are numărul rândurilor recepționate (randuri_receptionate)')
+  if (!vechi && cantitate == null) throw new Error('PV-ul: răspunsul n-are cantitatea recepționată (cantitate_receptionata)')
+  if (randuri !== n) throw new Error(`PV-ul: rândurile recepționate (${randuri}) diferă de bucățile recepționate (${n})`)
+  return { document_id: Number(d.document_id), eveniment_pv_id: d.eveniment_pv_id ?? null, bucati_receptionate: n, randuri_receptionate: randuri,
+    cantitate_receptionata: cantitate, avertismente: listaServer(d.avertismente), versiune: Number(d.versiune), idempotent: d.idempotent === true }
 }
+/** Cantitatea pentru afișare: întreagă fără separator de mii (1000, nu „1.000” — ambiguu), altfel cu virgulă; lipsă / nenumerică → „—”. */
+export const fmtCantitate = x => (x == null || x === '' || !esteNr(Number(x)) ? '—' : Number.isInteger(Number(x)) ? String(Number(x)) : textNr(Number(x)))
+/** Titlul după PV: pe armături rândurile ȘI cantitatea (R3); pe țeavă / curbe textul de azi (o bucată = un rând). */
+export function titluPv(sablon, nrPv, r) {
+  const deja = r.idempotent ? ' (era deja pus)' : ''
+  return esteArmatura(sablon)
+    ? `PV ${nrPv} pus: ${r.randuri_receptionate} rânduri (cantitate ${fmtCantitate(r.cantitate_receptionata)}) trecute în „recepționat”${deja}.`
+    : `PV ${nrPv} pus: ${r.bucati_receptionate} bucăți trecute în „recepționat”${deja}.`
+}
+/**
+ * Coloana de total din lista documentelor pentru un aviz de armături: rândurile + cantitatea (nu metri / kg), din statistica rândurilor
+ * ({n, cantitate, cantitate_lipsa}); fără statistică → „—”; rândurile fără cantitate se spun, nu se adună ca 0.
+ */
+export const totalListaArmaturi = k => (!k ? '—'
+  : `${k.n} rânduri · cantitate ${fmtCantitate(k.cantitate ?? 0)}${k.cantitate_lipsa ? ` (+${k.cantitate_lipsa} fără cantitate)` : ''}`)
 /** fn_izo_doc_anuleaza_draft → {document_id, versiune, stare: 'anulat'} */
 export function normalizeazaAnulare(data, docId) {
   const d = raspuns(data, docId, 'anularea')
