@@ -30,3 +30,7 @@ $RunbookHash = 'B9ECC524DE7AD11D89CBCDF36FEF2D539851B3689FEAC4C7F7B0CE3D4E64518B
 # PR (pasii 1-4 de acolo). Il cer DOAR pas5_test_canal.ps1 (testul de canal, decizia A la 5b / 5c) si pas6_smoke.ps1 (markerul Razvan-v467b);
 # pasii 1-4 / rollback-ul de aici raman pe v4.6.7 ($GemHashNou).
 $GemHashV467b = 'EEAEB570AF1AD3C9449C1412A4FB7667AD4076F72E294D5FE8CDE9BF46EA9243'
+# v4.6.7c (22.12.2026): gemini_pw.py din PR #1493, head 1b8721be (= SHA256.json din acel commit), instalat PESTE v4.6.7b r2 dupa
+# RUNBOOK-ul din PR (pasii 1-4 de acolo; testul de canal pe v4.6.7b r2 a picat la 5a: butoanele meniului cu _mat-animation-noopable).
+# Il cer DOAR pas5_test_canal.ps1 si pas6_smoke.ps1 (markerul Razvan-v467c); $GemHashV467b ramane ca istoric (versiunea de dinainte).
+$GemHashV467c = '791F6D77737FDCA386CB121501E5AA79F97904CE12C512EBCA6028CCFF094AD1'

@@ -1,4 +1,4 @@
-# pas5_test_canal.ps1 - Gemini v4.6.7b r2 (PR #1493, ef3d511f), pasul 5 din RUNBOOK (NE-elevat): testul de canal pe pagina reala,
+# pas5_test_canal.ps1 - Gemini v4.6.7c (PR #1493, 1b8721be), pasul 5 din RUNBOOK (NE-elevat): testul de canal pe pagina reala,
 # sub-pas cu sub-pas, apoi markerul. Fiecare sub-pas e un apel separat (coordonatoarea il ruleaza, Razvan face pe ecran ce scrie la
 # "RAZVAN:"), fara Read-Host:
 #   -Pas pregatire                      brief-urile de proba (scurt / mediu / lung) + instructiunile de pornire
@@ -37,10 +37,12 @@ $DirOut = 'C:\Users\Public\paw-data\out'
 $Obligatorii = @('5a-nou', '5a-existent', '5b', '5c', '5d', '5e-1', '5e-2', '5e-3', '5f-Neon', '5f-Carbon', '5g', '5g2a-scurt', '5g2a-mediu', '5g2a-lung', '5g2b')
 $LinieRefuz5c = 'GEM_EROARE ciorna_cu_atasamente inainte_de_chat_nou: 1 atasament(e) in ciorna - nu trimit'
 $RaspunsAsteptat = 'PAW_GEM_TEST_OK'
-# Paza testata: v4.6.7b r2 (PR #1493, head ef3d511f), instalata peste v4.6.7 dupa RUNBOOK-ul din PR. Doar ea afiseaza in `stare` liniile
-# "user-agent in cardul de atasament: N" si "  user-agent zona|atasament pe <gazda>" de care are nevoie decizia A. Markerul: Razvan-v467b.
-$GemHashTest = $GemHashV467b
-$EtichetaMarker = 'Razvan-v467b'
+# Paza testata: v4.6.7c (PR #1493, head 1b8721be), instalata peste v4.6.7b r2 dupa RUNBOOK-ul din PR (5a pe v4.6.7b r2 a picat pe 22.12:
+# butoanele meniului cu _mat-animation-noopable). Liniile lui `stare` au aceeasi forma ca in v4.6.7b r2 (inclusiv "user-agent in cardul de
+# atasament: N" si "  user-agent zona|atasament pe <gazda>" de care are nevoie decizia A); cu fisier in ciorna iesirea e identica cu
+# v4.6.7b r2 (testul pazei test_5b_5c_5d_pe_pagina_2212_identice_cu_20_12). Markerul: Razvan-v467c.
+$GemHashTest = $GemHashV467c
+$EtichetaMarker = 'Razvan-v467c'
 # Decizia A (Razvan, 22.12.2026): "acceptam la 5b/5c motivul ciorna_necunoscuta cand singura cauza e campul Filedata. Schimbam doar
 # scriptul de test, nu codul pazei." Campul <input type="file" name="Filedata"> apare in incarcatorul ascuns dupa "Incarca fisiere" (captura
 # reala 22.12); browserul ii pune un shadow root user-agent IN zona, iar paza CDP refuza (corect, nimic nu pleaca) inaintea numararii
@@ -81,7 +83,7 @@ function Get-Rezultate([string]$g) {
 }
 function Assert-Instalat {
   $h = Get-Sha "$Bin\gemini_pw.py"
-  if ($h -ne $GemHashTest) { throw "gemini_pw.py instalat = $h, nu v4.6.7b r2 (EEAEB570...; instalarea v4.6.7b din RUNBOOK-ul PR #1493 nu e facuta?)" }
+  if ($h -ne $GemHashTest) { throw "gemini_pw.py instalat = $h, nu v4.6.7c (791F6D77...; instalarea v4.6.7c din RUNBOOK-ul PR #1493 nu e facuta?)" }
 }
 function Invoke-Gem([string[]]$Argumente, [string]$Eticheta, [int]$TimeoutS = 300) {
   $r = Invoke-Proces $Python (@("$Bin\gemini_pw.py") + $Argumente) $Eticheta $TimeoutS
@@ -206,7 +208,7 @@ $cheie = $Pas
 try {
   if ($Pas -eq 'pregatire') {
     Assert-Instalat
-    if ((Test-Path -LiteralPath $GemMarker) -and ((Get-Content -LiteralPath $GemMarker -Raw) -match $GemHashTest)) { throw 'markerul v4.6.7b exista deja (canalul e validat) - nimic de facut' }
+    if ((Test-Path -LiteralPath $GemMarker) -and ((Get-Content -LiteralPath $GemMarker -Raw) -match $GemHashTest)) { throw 'markerul v4.6.7c exista deja (canalul e validat) - nimic de facut' }
     $g = Get-Date -Format 'yyyyMMdd-HHmmss'
     $b = Get-Briefuri $g
     'Raspunde exact: PAW_GEM_TEST_OK' | Set-Content -LiteralPath $b.scurt -Encoding ASCII
@@ -321,7 +323,7 @@ try {
         $lips = @($Obligatorii | Where-Object { $rez[$_] -ne 'OK' })
         if ($lips.Count) { throw ('sub-pasi fara OK in seria ' + $g + ': ' + ($lips -join ', ') + ' - fara marker') }
         $GemHash = Get-Sha "$Bin\gemini_pw.py"
-        if ($GemHash -ne $GemHashTest) { throw 'gemini_pw.py instalat nu e cel revizuit (v4.6.7b r2)' }
+        if ($GemHash -ne $GemHashTest) { throw 'gemini_pw.py instalat nu e cel revizuit (v4.6.7c)' }
         Set-Content -LiteralPath $GemMarker -Value ('CANAL_VALIDAT ' + $GemHash + ' ' + (Get-Date -Format o) + ' ' + $EtichetaMarker) -Encoding ASCII
         J "MARKER scris: $GemMarker ($EtichetaMarker). Urmeaza pas6_smoke.ps1"
       }

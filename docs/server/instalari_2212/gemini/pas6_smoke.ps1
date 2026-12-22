@@ -1,4 +1,4 @@
-# pas6_smoke.ps1 - Gemini v4.6.7b r2 (PR #1493; peste v4.6.7), pasul 6 din RUNBOOK (NE-elevat, dupa markerul de la pasul 5): proba prin lansatorul unic run_paw.
+# pas6_smoke.ps1 - Gemini v4.6.7c (PR #1493; peste v4.6.7b r2), pasul 6 din RUNBOOK (NE-elevat, dupa markerul de la pasul 5): proba prin lansatorul unic run_paw.
 #   gem -> ultima linie PAW_GATA, iar in jurnal GEM_MODEL: Automat (un mesaj de proba "Raspunde exact: PAW_TEST_OK", chat nou)
 #   jak -> ultima linie PAW_GATA
 #   cop -> refuzul clar: ultima linie PAW_EROARE ... COP_BLOCAT (NIMIC trimis; toate conversatiile GPT-ului sunt read-only).
@@ -19,9 +19,9 @@ function Get-UltimaLinie([string]$f) {
   if ($l.Count) { [string]$l[-1] } else { '' }
 }
 try {
-  # 22.12: dupa v4.6.7b r2 (PR #1493) testul de canal (pasul 5) valideaza paza v4.6.7b, deci si smoke-ul o cere pe ea + markerul ei
-  if ((Get-Sha "$Bin\gemini_pw.py") -ne $GemHashV467b) { throw 'gemini_pw.py instalat nu e v4.6.7b r2' }
-  if (-not (Test-Path -LiteralPath $GemMarker) -or (Get-Content -LiteralPath $GemMarker -Raw) -cnotmatch ('^CANAL_VALIDAT ' + $GemHashV467b + ' \S+ Razvan-v467b\s*$')) { throw 'markerul v4.6.7b lipseste (pasul 5 nu e terminat) - lansatorul ar refuza gem' }
+  # 22.12: dupa v4.6.7c (PR #1493, peste v4.6.7b r2) testul de canal (pasul 5) valideaza paza v4.6.7c, deci si smoke-ul o cere pe ea + markerul ei
+  if ((Get-Sha "$Bin\gemini_pw.py") -ne $GemHashV467c) { throw 'gemini_pw.py instalat nu e v4.6.7c' }
+  if (-not (Test-Path -LiteralPath $GemMarker) -or (Get-Content -LiteralPath $GemMarker -Raw) -cnotmatch ('^CANAL_VALIDAT ' + $GemHashV467c + ' \S+ Razvan-v467c\s*$')) { throw 'markerul v4.6.7c lipseste (pasul 5 nu e terminat) - lansatorul ar refuza gem' }
   $Id = Get-Date -Format 'yyyyMMdd-HHmmss'
   $B = "C:\Users\Public\paw-data\brief\smoke-v467-$Id.md"
   'Raspunde exact: PAW_TEST_OK' | Set-Content -LiteralPath $B -Encoding ASCII

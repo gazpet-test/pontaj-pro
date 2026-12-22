@@ -1,19 +1,20 @@
 # test_pas5_filedata.ps1 - testele deciziei A (Razvan, 22.12.2026) din pas5_test_canal.ps1: la 5b / 5c se accepta si refuzul
 # ciorna_necunoscuta, DOAR cand singura cauza e campul de fisier Filedata al incarcatorului. NE-elevat, DOAR CITIRE, nu porneste nimic
 # (nici Python, nici Edge, nici jurnalul pasilor):
-#   powershell -NoProfile -ExecutionPolicy Bypass -File gemini\teste\test_pas5_filedata.ps1 -IesiriPaza <dosar> [-GemPw <gemini_pw.py v4.6.7b r2>]
+#   powershell -NoProfile -ExecutionPolicy Bypass -File gemini\teste\test_pas5_filedata.ps1 -IesiriPaza <dosar> [-GemPw <gemini_pw.py v4.6.7c>]
 # Functiile si constantele se iau EXACT din pas5_test_canal.ps1 (parserul PowerShell, nu copii). Iesirile `stare` / `trimite` sunt scrise
 # aici din surse independente de pas5: jurnalul real 5b (22.12, v4.6.7) + liniile v4.6.7b din testul PR #1493 r2
 # (test_5b_real_ramane_necunoscuta: "user-agent in cardul de atasament: 0" si gazda Filedata; REFUZ_5B_V467).
 # r2 (Jakarinos NO-GO a688e3ae P3): -IesiriPaza = dosarul scris INAINTE de iesiri_paza_5b.py (iesirile REALE ale lui stare() din paza
-# ef3d511f, fara browser, pe fixture-urile testului pazei); fiecare trece prin validatorul din pas5, cu rezultatul asteptat scris de mana
+# 1b8721be, fara browser, pe fixture-urile testului pazei); fiecare trece prin validatorul din pas5, cu rezultatul asteptat scris de mana
 # aici. Fara -IesiriPaza (sau cu un dosar incomplet / alt manifest) testul PICA, nu sare cazurile.
-# -GemPw (implicit gemini_pw.py instalat in bin): paritatea formatului liniilor cu paza v4.6.7b r2 (hash-ul trebuie sa fie EEAEB570...;
-# inainte de instalare se da copia din commit-ul ef3d511f).
+# -GemPw (implicit gemini_pw.py instalat in bin): paritatea formatului liniilor cu paza v4.6.7c (hash-ul trebuie sa fie 791F6D77...;
+# inainte de instalare se da copia din commit-ul 1b8721be). v4.6.7c (22.12): paza si testul pazei din 1b8721be; formatul liniilor si
+# iesirile reale ale celor 11 scenarii sunt identice cu v4.6.7b r2 (ef3d511f) - se schimba doar hash-urile cerute.
 # Iesire: 0 + "OK test_pas5_filedata (N cazuri)" / 1 + "EROARE test_pas5_filedata (K din N picate: ...)". Fisier ASCII.
 param([string]$GemPw = 'C:\ProgramData\Gazpet\Paw\bin\gemini_pw.py', [string]$IesiriPaza = '')
 $ErrorActionPreference = 'Stop'
-$GemHashV467b = 'EEAEB570AF1AD3C9449C1412A4FB7667AD4076F72E294D5FE8CDE9BF46EA9243'
+$GemHashV467c = '791F6D77737FDCA386CB121501E5AA79F97904CE12C512EBCA6028CCFF094AD1'
 $Pas5 = Join-Path (Split-Path -Parent $PSScriptRoot) 'pas5_test_canal.ps1'
 
 # ---- functiile si constantele din pas5 ----
@@ -282,10 +283,10 @@ Caz 'alt motiv 5c: trimite cu 0 / alta linie / linie modificata / iesire goala' 
   Arunca { Get-Refuz5c (Iesire @() 3) } 'nu e refuzul asteptat'
 }
 
-# ---- r2 (Jakarinos P3): iesirile REALE ale pazei ef3d511f (iesiri_paza_5b.py, fara browser) prin validatorul din pas5 ----
+# ---- r2 (Jakarinos P3): iesirile REALE ale pazei 1b8721be (v4.6.7c; iesiri_paza_5b.py, fara browser) prin validatorul din pas5 ----
 # Rezultatul asteptat e scris de mana din scenariu (ce s-a pus in pagina), nu din validator: 'filedata' / 'cu_atasamente' = acceptat,
 # 'refuz' = Assert-StareCuFisiere -PermiteFiledata arunca (cu fragmentul dat). LIMITE = iesirea identica octet cu octet cu cazul bun.
-$TestHashV467b = 'FCB46FBE9789DC7568B9058F119487C0DC165C31D5CB7DEAAF45627833116647'      # teste/test_gemini_pw.py din ef3d511f
+$TestHashV467c = '79A7642D179A2F03F95688C5E4F2A557242DAD88C0E1B1B00D75284F877FBF74'      # teste/test_gemini_pw.py din 1b8721be
 $Scenarii = [ordered]@{
   'bun_filedata'                    = 'filedata'
   'bun_filedata_inaltime'           = 'filedata'
@@ -300,13 +301,13 @@ $Scenarii = [ordered]@{
   'limita_element_in_zona_drop'     = 'identic:bun_filedata_inaltime'
 }
 $script:Reale = $null
-Caz 'iesiri reale: dosarul + manifestul (paza ef3d511f, toate scenariile, hash-uri)' {
+Caz 'iesiri reale: dosarul + manifestul (paza 1b8721be, toate scenariile, hash-uri)' {
   if (-not $IesiriPaza) { throw 'lipseste -IesiriPaza <dosar> (ruleaza intai teste\iesiri_paza_5b.py)' }
   $man = Join-Path $IesiriPaza 'manifest.txt'
   if (-not (Test-Path -LiteralPath $man)) { throw "lipseste $man" }
   $l = @(Get-Content -LiteralPath $man -Encoding UTF8)
-  Egal ('gemini_pw.py ' + $GemHashV467b) $l[0] 'manifest, paza'
-  Egal ('test_gemini_pw.py ' + $TestHashV467b) $l[1] 'manifest, testul pazei'
+  Egal ('gemini_pw.py ' + $GemHashV467c) $l[0] 'manifest, paza'
+  Egal ('test_gemini_pw.py ' + $TestHashV467c) $l[1] 'manifest, testul pazei'
   $asteptat = @($Scenarii.Keys | ForEach-Object { $_ + '.txt' })
   $vazut = @($l | Select-Object -Skip 2 | ForEach-Object { ($_ -split ' ')[0] })
   Egal ($asteptat -join '|') ($vazut -join '|') 'scenariile din manifest'
@@ -353,11 +354,11 @@ Caz 'iesiri reale: linia zonei TAIATA in iesirea buna (Jakarinos P2)' {
   Arunca { Assert-StareCuFisiere (Iesire @($b | Select-Object -First 4)) 1 -PermiteFiledata } $NuDoar
 }
 
-# ---- paritatea cu paza v4.6.7b r2 (formatul liniilor + ordinea verificarilor pe care se sprijina decizia A) ----
-Caz 'paritate: gemini_pw.py v4.6.7b r2' {
-  if (-not (Test-Path -LiteralPath $GemPw)) { throw "lipseste $GemPw (da -GemPw <gemini_pw.py din commit-ul ef3d511f>)" }
+# ---- paritatea cu paza v4.6.7c (formatul liniilor + ordinea verificarilor pe care se sprijina decizia A) ----
+Caz 'paritate: gemini_pw.py v4.6.7c' {
+  if (-not (Test-Path -LiteralPath $GemPw)) { throw "lipseste $GemPw (da -GemPw <gemini_pw.py din commit-ul 1b8721be>)" }
   $h = (Get-FileHash -LiteralPath $GemPw -Algorithm SHA256).Hash.ToUpperInvariant()
-  if ($h -cne $GemHashV467b) { throw "$GemPw are $h, nu v4.6.7b r2 (da -GemPw <gemini_pw.py din commit-ul ef3d511f>)" }
+  if ($h -cne $GemHashV467c) { throw "$GemPw are $h, nu v4.6.7c (da -GemPw <gemini_pw.py din commit-ul 1b8721be>)" }
   $src = [IO.File]::ReadAllText($GemPw).Replace("`r`n", "`n")
   foreach ($t in @(
       'raise GemEroare("ciorna_necunoscuta", "%s: shadow DOM in pagina (CDP: deschise %d, inchise %d, alt tip %d; user-agent in zona %d)"',
