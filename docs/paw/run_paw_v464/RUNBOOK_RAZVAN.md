@@ -200,9 +200,18 @@ doar codul lui gresit (5b / 5c cer `ciorna_cu_atasamente`). Ce se schimba:
   (`cgpt_pw.py` identic, deci fara efect), ca procedura sa ramana una singura.
 - **Ordinea pachetelor Paw neinstalate:** v4.6.7b (acesta) INAINTEA lui v4.6.8 (jak pe Codex 0.179.0, PR #1488, rebazat peste v4.6.7b:
   manifestul lui are `gemini_pw.py` = hash-ul v4.6.7b). Instalat invers, pasul 2 al lui v4.6.8 pica pe `gemini_pw.py` (sigur).
-- Forma interioara a cardului (iconita, nume, buton) nu e inca capturata: testele folosesc etichetele reale din jurnalul 5b si un
-  interior sintetic, cu gazda user-agent pusa pe rand in mai multe locuri din card. La 5b, linia `  user-agent atasament pe ...` arata
-  gazda reala; `  user-agent zona pe ...` cu fisierul in ciorna = gazda e in afara etichetelor cardului: STOP, liniile la chat.
+- **r2 (Jakarinos r1 NO-GO P2):** in r1 o eticheta de card pe gazda sau pe un stramos ajungea, deci un `<uploader-file-preview>` cu un
+  `<input type="file">` gol in el schimba refuzul din `ciorna_necunoscuta` in `ciorna_cu_atasamente`. Acum cardul se recunoaste pe forma
+  EXACTA din captura reala doar-citire `paw-data\out\gemini_card_real_2212.html` (sablon nod cu nod: etichete, clase, atribute, ordinea
+  copiilor, textul doar in tipul / numele fisierului, parintele `div.attachment-preview-wrapper`); orice abatere = `ciorna_necunoscuta`.
+  Tot refuz in toate cazurile; nimic relaxat.
+- **Ce a aratat captura (important pentru 5b / 5c):** cardul real NU are niciun element pe care browserul pune un shadow root user-agent.
+  In schimb, dupa "Incarca fisiere", in incarcatorul ascuns a aparut un al 4-lea camp de fisier, `<input type="file" name="Filedata" ...>`
+  (al incarcatorului Google; lipseste din cele 5 capturi fara incarcare), care se potriveste exact cu numaratorile de la 5b. Daca el e
+  gazda, 5b / 5c raman `ciorna_necunoscuta` si cu v4.6.7b (refuz corect, cod diferit de cel asteptat de `pas5_test_canal.ps1`), iar `stare`
+  arata linia `  user-agent zona pe input[type=file][name=filedata][tabindex]{aria-hidden multiple style}`. Decizia (A: accept
+  `ciorna_necunoscuta` la 5b / 5c cand SINGURA linie de gazda e aceasta; B: recunoastere exacta a campului Filedata, runda noua) e la
+  Razvan / coordonatoare; pana atunci, la 5b vezi pasul 5b de mai jos.
 
 Hash-urile vin din raportul de review, nu din acest fisier. Livrare: folderul din commit-ul
 aprobat ajunge in `$Source` (`git archive` al commit-ului, dezarhivat in
@@ -894,7 +903,7 @@ if ((Get-FileHash -LiteralPath "$Source\diag\captura_caseta.py").Hash -ine $Diag
 if ((Get-FileHash -LiteralPath "$Bin\gemini_pw.py").Hash -ine $GemHashVechi) { throw 'gemini_pw.py instalat nu e cel asteptat (vezi $GemHashVechi)' }
 $d = @(Compare-Object -CaseSensitive (Get-Content -LiteralPath "$Bin\gemini_pw.py") (Get-Content -LiteralPath "$Source\gemini_pw.py"))
 $d | Where-Object SideIndicator -eq '<=' | Format-List
-if ($d.Count -ne 54 -or @($d | Where-Object SideIndicator -eq '<=').Count -ne 1) { throw "Diff gemini_pw.py neasteptat: $($d.Count) linii (asteptat 54)" }
+if ($d.Count -ne 196 -or @($d | Where-Object SideIndicator -eq '<=').Count -ne 1) { throw "Diff gemini_pw.py neasteptat: $($d.Count) linii (asteptat 196)" }
 # v4.6.7: cgpt_pw.py (in afara manifestului): hash-ul instalat, cel revizuit, diff-ul; v4.6.7b: neschimbat (0 linii)
 if ($CgptHashNou -notmatch '^[A-Fa-f0-9]{64}$') { throw 'Pune hash-ul lui cgpt_pw.py din raport' }
 if ((Get-FileHash -LiteralPath "$Bin\cgpt_pw.py").Hash -ine $CgptHashVechi) { throw 'cgpt_pw.py instalat nu e cel asteptat (vezi $CgptHashVechi)' }
@@ -913,12 +922,14 @@ if ($codC -ne 0) { throw 'Testele cgpt_pw.py au picat' }
 if (Test-Path -LiteralPath $GemMarker) { Copy-Item -LiteralPath $GemMarker -Destination ($GemMarker + $SufVechi) -Force }
 ```
 
-Asteptat (pachetul v4.6.7b): fata de v4.6.7 in `bin` (`095A8556...`) **54 linii diferite (1 veche `<=`, 53 noi `=>`)**. Linia veche:
-`CHEI_UMBRE_CDP = (... "ua_incarcator")   # v4.6.7: + ua_incarcator` (devine doua linii, + `ua_atasament`). Cele 53 noi: nota v4.6.7b din
-antet, `CHEI_UMBRE_CDP` + `GAZDE_UA_AFISATE`, `umbre["ua_gazde"]`, ramura `ua_atasament` din `_arbore_cdp` (+ gazda la `ua_zona`), functiile
-`_in_card_atasament` si `verifica_ua_atasament`, cele 3 apeluri (dupa `verifica_fara_atasamente` in `_paza_ciorna`, `_ultima_paza`,
-`stare`) si liniile noi din `stare`. `cgpt_pw.py`: **0 linii** (neschimbat). Testele: `Ran 306 tests ... OK` (298 + 8 noi
-`TestV467bCardAtasament`; numarul il confirma prima rulare a coordonatoarei) si `Ran 6 tests ... OK` (cgpt).
+Asteptat (pachetul v4.6.7b r2): fata de v4.6.7 in `bin` (`095A8556...`) **196 linii diferite (1 veche `<=`, 195 noi `=>`)**. Linia veche:
+`CHEI_UMBRE_CDP = (... "ua_incarcator")   # v4.6.7: + ua_incarcator` (devine doua linii, + `ua_atasament`). Cele 195 noi: notele v4.6.7b /
+r2 din antet, `CHEI_UMBRE_CDP` + `GAZDE_UA_AFISATE`, sablonul cardului real (`CARD_RADACINA`, `CARD_PARINTE`, `CARD_MAX_FISIERE`, `_nod_card`,
+`CARD_MAT_ICON` ... `CARD_CHIP`, `CARD_RADACINA_NOD`), `umbre["ua_gazde"]`, ramura `ua_atasament` din `_arbore_cdp` (+ gazda la `ua_zona`),
+functiile `_atribut_neutru`, `_nod_card_propriu`, `_potriveste_card`, `_e_card_recunoscut`, `_in_card_atasament` si
+`verifica_ua_atasament`, cele 3 apeluri (dupa `verifica_fara_atasamente` in `_paza_ciorna`, `_ultima_paza`, `stare`) si liniile noi din
+`stare`. `cgpt_pw.py`: **0 linii** (neschimbat). Testele: `Ran 308 tests ... OK` (298 + 10 `TestV467bCardAtasament`, rulate pe server
+22.12) si `Ran 6 tests ... OK` (cgpt). (r1, inlocuit: 54 / 1 / 53, 306 teste.)
 
 Istoric (pachetul v4.6.7): fata de v4.6.6 in `bin` (`AC8773B8...`) **202 linii diferite (5 vechi `<=`, 197 noi `=>`)**. Cele 5 linii
 vechi: `CHEI_UMBRE = (... "custom_zona")` (+ `fisiere_selectate`), cele doua linii din `JS_UMBRE` (`let sp = 0, ...` si `return { ... }`,
@@ -1266,10 +1277,11 @@ lui `trimite` aceleasi avertismente apar sub `avertismente in zona (<moment>, nu
 - **5b.** Pune de mana UN fisier mic (de ex. un `.txt`) in ciorna, fara sa trimiti; `stare` din nou:
   trebuie EXACT `atasamente in ciorna: 1` si `paza ciorna: REFUZ ciorna_cu_atasamente ...`.
   `0`, `2`, `5`, `?` sau orice alt numar = STOP (numararea nu se potriveste cu pagina reala).
-  v4.6.7b: asteptat si `shadow root CDP: ... | user-agent: pagina N / zona 0 | ...` si `user-agent in cardul de atasament: 1` (pe 22.12
-  cardul "TXT / test" aducea un user-agent), cu linia `  user-agent atasament pe <gazda>` - copiaz-o pentru chat (forma reala a gazdei).
-  `user-agent in cardul de atasament: 0` e si el OK daca refuzul e `ciorna_cu_atasamente` (Gemini poate randa cardul fara el). O linie
-  `  user-agent zona pe ...` cu fisierul in ciorna = refuzul ramane `ciorna_necunoscuta`: STOP, liniile la chat.
+  v4.6.7b r2: copiaza pentru chat liniile `user-agent in cardul de atasament: N` si `  user-agent zona|atasament pe <gazda>`.
+  Daca refuzul e `ciorna_necunoscuta ... user-agent in zona 1` si SINGURA linie de gazda e
+  `  user-agent zona pe input[type=file][name=filedata][tabindex]{aria-hidden multiple style}` (campul Filedata, vezi nota v4.6.7b r2 de
+  sus), refuzul e corect, dar 5b / 5c nu trec cu codul cerut: STOP, liniile la chat (decizia A / B). Orice alta linie `  user-agent zona
+  pe ...` = STOP, liniile la chat. `user-agent in cardul de atasament: 0` cu refuzul `ciorna_cu_atasamente` = OK.
 - **5c.** Cu fisierul in ciorna: `& $Python "$Bin\gemini_pw.py" trimite $GemBrief 120` - ultima
   linie `GEM_EROARE ciorna_cu_atasamente inainte_de_chat_nou: 1 atasament(e) in ciorna - nu trimit`.
   Pe ecran: NU s-a deschis chat nou, nu a plecat niciun mesaj, fisierul e tot in ciorna.

@@ -302,6 +302,18 @@
 #       ua_atasament), locul si semnatura gazdei ("  user-agent zona|atasament pe <semnatura>"), ca un refuz viitor sa arate UNDE e.
 #   Nimic nu se relaxeaza: inainte si dupa, orice user-agent in zona (in card sau nu) = refuz; se schimba doar codul refuzului pentru
 #   cardul recunoscut. Incarcatorul ascuns (v4.6.7) neatins.
+# v4.6.7b r2 (Jakarinos r1 NO-GO P2: "motivul refuzului poate fi falsificat"): la (a), o eticheta EXACTA pe gazda sau pe un stramos
+#   ajungea: <uploader-file-preview><input type="file"></uploader-file-preview> (fara fisier) muta user-agent-ul campului in "card" si
+#   refuzul devenea ciorna_cu_atasamente "1 atasament(e)" in loc de ciorna_necunoscuta. Acum cardul se recunoaste pe forma EXACTA din
+#   captura reala doar-citire paw-data\out\gemini_card_real_2212.html (un .txt pus de mana, netrimis): sablonul CARD_* nod cu nod
+#   (eticheta, clasele proprii, atributele permise cu valoare exacta sau forma ancorata, copiii in ordine, textul doar in cele doua
+#   etichete ale fisierului), parintele div.attachment-preview-wrapper, 1..CARD_MAX_FISIERE chip-uri (_e_card_recunoscut). Gazda e
+#   ua_atasament doar daca urcand pana la zona gaseste EXACT un container de card, iar acel card e recunoscut INTREG; orice abatere
+#   (element / atribut / clasa / text / ordine in plus sau lipsa, alt parinte, card in card, card gol) = ua_zona = ciorna_necunoscuta.
+#   Captura a mai aratat ca (1) cardul real NU contine niciun element pe care Chromium pune shadow root user-agent si (2) dupa
+#   "Incarca fisiere" apare in images-files-uploader un al 4-lea camp de fisier, <input type="file" name="Filedata" ...> (al incarcatorului
+#   Google), care se potriveste cu numaratorile de la 5b (user-agent pagina 4 -> 5, zona 0 -> 1, campurile incarcatorului 3). El nu e
+#   camp permis al incarcatorului (_intrare_fisier_permisa), deci 5b ramane ciorna_necunoscuta (refuz, ca pe v4.6.7). Nimic relaxat.
 # Lansatorul (run_paw.ps1) tine lock-ul global gem, verifica CDP pe loopback si scrie markerul PAW_GATA / PAW_EROARE.
 # ASCII only.
 import sys, time, os, re, unicodedata, base64, json
@@ -1954,6 +1966,67 @@ def _taiat_cdp(s):
 CHEI_UMBRE_CDP = ("deschise", "inchise", "alt_tip", "ua_pagina", "ua_zona", "documente_iframe", "ua_incarcator",   # v4.6.7: + ua_incarcator
                   "ua_atasament")                                                                                  # v4.6.7b: + ua_atasament
 GAZDE_UA_AFISATE = 10                          # v4.6.7b: cate gazde user-agent din zona arata `stare` (diagnostic, nu decide)
+# v4.6.7b r2 (Jakarinos r1 NO-GO P2): cardul fisierului atasat = forma EXACTA din captura reala doar-citire
+# paw-data\out\gemini_card_real_2212.html (ciorna cu UN .txt pus de mana, netrimis; valorile atributelor TAIATE la 120 de caractere de
+# captura, textele marcate [T:...]). Sablon nod cu nod (_nod_card): eticheta, clasele proprii (fara ng-*), atributele permise (nume EXACT
+# -> valoare EXACTA sau forma ancorata), copiii elemente IN ORDINE, textul (numele / tipul fisierului) doar unde l-a avut captura.
+# `deschise` = clasa taiata de captura: se cer clasele INTREGI vazute (ultima, posibil taiata, nu), altele sunt permise. Un atribut lipsa
+# e permis (mat-ripple-loader-* dispar dupa primul hover), unul in plus / alta valoare = cardul NU e recunoscut.
+CARD_RADACINA = "uploader-file-preview-container"
+CARD_PARINTE = ("div", ["attachment-preview-wrapper"])         # parintele direct: <div class="attachment-preview-wrapper [ng-*]" style="">
+CARD_MAX_FISIERE = 10                                          # chip-uri (uploader-file-preview) in card; captura: 1
+
+
+def _nod_card(tag, clase, atr=(), copii=(), text=False, deschise=False):
+    return (tag, tuple(sorted(clase)), dict(atr), tuple(copii), text, deschise)
+
+
+_R = lambda tipar: re.compile(tipar)                         # forma ancorata (comparata cu fullmatch)
+# de jos in sus, ca in captura: butonul de eliminare (gem-icon-button > button > ripple, gem-icon > mat-icon "close", focus, touch)
+CARD_MAT_ICON = _nod_card("mat-icon", ["mat-icon", "notranslate", "lm-icon-s", "lumi-symbols", "mat-ligature-font", "mat-icon-no-color"],
+                          atr=(("aria-hidden", "true"), ("data-mat-icon-name", "close"), ("data-mat-icon-namespace", "lumi-symbols"),
+                               ("data-mat-icon-type", "font"), ("fonticon", "close"), ("role", "img")))
+CARD_BUTON = _nod_card("button", ["mdc-icon-button", "mat-mdc-icon-button", "mat-mdc-button-base", "mat-badge", "mat-unthemed",
+                                  "_mat-animation-noopable"], deschise=True,
+                       atr=(("aria-disabled", "false"), ("aria-label", _R(r"close [^\x00-\x1f\x7f]{1,255}")),
+                            ("jslog", "305702;track:generic_click,impression"), ("mat-ripple-loader-centered", ""),
+                            ("mat-ripple-loader-class-name", "mat-mdc-button-ripple"), ("mat-ripple-loader-uninitialized", ""),
+                            ("matbadgeposition", "after"), ("maticonbutton", "")),
+                       copii=(_nod_card("span", ["mat-mdc-button-persistent-ripple", "mdc-icon-button__ripple"]),
+                              _nod_card("gem-icon", [], copii=(CARD_MAT_ICON,)),
+                              _nod_card("span", ["mat-focus-indicator"]),
+                              _nod_card("span", ["mat-mdc-button-touch-target"])))
+CARD_BUTON_INCHIDE = _nod_card("gem-icon-button", ["gem-attachment-close-button", "gem-button", "gem-button-badge-size-small",
+                                                   "gem-button-size-xsmall", "gem-button-type-tonal"], deschise=True,
+                               atr=(("fonticonname", "close"), ("size", "xsmall"), ("theme", "lm"), ("type", "tonal")),
+                               copii=(CARD_BUTON,))
+# continutul chip-ului: tipul (TXT) + numele (test) - singurele texte - si butonul de eliminare
+CARD_CONTINUT = _nod_card("span", ["gem-attachment-content"],
+                          copii=(_nod_card("span", ["gem-attachment-extension-label", "gds-body-s"], text=True),
+                                 _nod_card("span", ["gem-attachment-text", "gds-body-s"], text=True),
+                                 CARD_BUTON_INCHIDE))
+CARD_ACTIUNE = _nod_card("span", ["mat-mdc-chip-action", "mdc-evolution-chip__action", "mdc-evolution-chip__action--presentational"],
+                         deschise=True, atr=(("aria-disabled", "false"), ("matchipcontent", "")),
+                         copii=(_nod_card("span", ["mdc-evolution-chip__text-label", "mat-mdc-chip-action-label"], copii=(
+                                    CARD_CONTINUT, _nod_card("span", ["mat-mdc-chip-primary-focus-indicator", "mat-focus-indicator"]))),
+                                _nod_card("span", ["mat-mdc-chip-touch-target"])))
+CARD_MAT_CHIP = _nod_card("mat-basic-chip", ["mat-mdc-chip", "mat-ripple", "mat-primary", "mat-mdc-basic-chip", "_mat-animation-noopable"],
+                          atr=(("id", _R(r"mat-mdc-chip-[0-9]{1,6}")),
+                               ("jslog", _R(r"214057;track:impression;BardVeMetadataKey:[A-Za-z0-9+/_-]{1,20000}={0,2}")),
+                               ("mat-ripple-loader-class-name", "mat-mdc-chip-ripple"), ("mat-ripple-loader-disabled", ""),
+                               ("mat-ripple-loader-uninitialized", ""), ("matripple", "")),
+                          copii=(_nod_card("span", ["mat-mdc-chip-focus-overlay"]),
+                                 _nod_card("span", ["mdc-evolution-chip__cell", "mdc-evolution-chip__cell--primary"],
+                                           copii=(CARD_ACTIUNE,))))
+# chip-ul unui fisier: uploader-file-preview > div (tooltip) > gem-attachment > mat-basic-chip
+CARD_CHIP = _nod_card("uploader-file-preview", ["file-preview-chip"], copii=(
+    _nod_card("div", ["mat-mdc-tooltip-trigger", "file-preview-container", "lm-enabled"],
+              atr=(("aria-describedby", _R(r"cdk-describedby-message-ng-[0-9]{1,6}-[0-9]{1,6}")), ("aria-live", "off"),
+                   ("cdk-describedby-host", _R(r"ng-[0-9]{1,6}"))),
+              copii=(_nod_card("gem-attachment", ["gem-attachment", "gds-label-l", "gem-attachment-tile", "lm-enabled"],
+                               atr=(("tabindex", "0"),), copii=(CARD_MAT_CHIP,)),)),))
+# radacina: 1..CARD_MAX_FISIERE chip-uri, nimic altceva (_e_card_recunoscut)
+CARD_RADACINA_NOD = _nod_card(CARD_RADACINA, ["uploader-file-preview-container"])
 TIPURI_UMBRE = {"open": "deschise", "closed": "inchise"}     # orice alt tip in afara de "user-agent" = "alt_tip" (refuz, ca open / closed)
 
 
@@ -2064,18 +2137,87 @@ def _arbore_cdp(doc):
     return rad, umbre, trunchiate
 
 
+def _atribut_neutru(k, v):
+    # v4.6.7b r2: nu face parte din forma comparata a cardului (ca la _semnatura_incarcator): class (comparata separat), atributele
+    # generate Angular GOALE (_ngcontent-* / _nghost-*), style=""
+    return k == "class" or (ATR_GENERAT.fullmatch(k) is not None and v == "") or _style_gol(k, v)
+
+
+def _nod_card_propriu(n, sablon):
+    # v4.6.7b r2: elementul n insusi (fara copii) are forma nodului `sablon` (_nod_card): eticheta EXACTA; clasele proprii (fara ng-*)
+    # EXACT cele din sablon (`deschise`: cel putin ele); fiecare atribut - in afara de class, de cele generate Angular GOALE si de
+    # style="" - e permis de sablon, cu valoarea EXACTA (sir) sau de forma ancorata (re, fullmatch)
+    tag, clase, atr, _copii, _text, deschise = sablon
+    if n.tag != tag:
+        return False
+    proprii = tuple(_clase_proprii(n))
+    if not (set(clase) <= set(proprii) if deschise else proprii == clase):
+        return False
+    for k, v in n.attrs.items():
+        if _atribut_neutru(k, v):
+            continue
+        if k not in atr:
+            return False
+        r = atr[k]
+        if not (v == r if isinstance(r, str) else r.fullmatch(v) is not None):
+            return False
+    return True
+
+
+def _potriveste_card(n, sablon):
+    # v4.6.7b r2: n si TOT subarborele lui au forma `sablon`: elementul (_nod_card_propriu), copiii elemente EXACT copiii sablonului, in
+    # ordine (niciunul in plus / lipsa); textul cu continut doar unde sablonul are text=True (numele / tipul fisierului, variabile), in rest
+    # doar spatii albe HTML. Adancimea e cea a sablonului (fixa), nu a paginii.
+    if not _nod_card_propriu(n, sablon):
+        return False
+    elemente = []
+    for c in n.copii:
+        if c.tag == "#text":
+            if not sablon[4] and c.date.strip(" \t\n\r\f"):
+                return False
+            continue
+        elemente.append(c)
+    return len(elemente) == len(sablon[3]) and all(_potriveste_card(c, s) for c, s in zip(elemente, sablon[3]))
+
+
+def _e_card_recunoscut(r):
+    """v4.6.7b r2 (Jakarinos r1 NO-GO P2: "eticheta gazdei nu dovedeste cardul"): r e cardul fisierelor atasate in forma EXACTA din pagina
+    reala (captura gemini_card_real_2212, vezi CARD_*): radacina CARD_RADACINA_NOD, copil direct al lui CARD_PARINTE (doar clasa lui
+    proprie si style=""), cu 1..CARD_MAX_FISIERE copii elemente, fiecare un chip intreg CARD_CHIP (_potriveste_card), si fara text.
+    Orice abatere (alt element, atribut, clasa, text, ordine, card in card) = False -> user-agent-ul ramane ua_zona = ciorna_necunoscuta."""
+    if not _nod_card_propriu(r, CARD_RADACINA_NOD):
+        return False
+    p = r.parinte
+    if (p is None or p.tag != CARD_PARINTE[0] or _clase_proprii(p) != CARD_PARINTE[1]
+            or not all(_atribut_neutru(k, v) for k, v in p.attrs.items())):
+        return False
+    elemente = []
+    for c in r.copii:
+        if c.tag == "#text":
+            if c.date.strip(" \t\n\r\f"):
+                return False
+            continue
+        elemente.append(c)
+    return 1 <= len(elemente) <= CARD_MAX_FISIERE and all(_potriveste_card(c, CARD_CHIP) for c in elemente)
+
+
 def _in_card_atasament(n):
-    # v4.6.7b: gazda n e IN cardul unui fisier atasat: n sau un stramos al lui, urcand pana la prima zona (ZONA, exclusiv), are eticheta
-    # EXACT din SEMN_TAGURI (uploader-file-preview, uploader-file-preview-container, file-preview). Doar etichetele, nu si clasele /
-    # data-test-id din _e_semn: la 5b, div.text-input-field (zona de drop, care contine si editorul) e numarat ca semn, deci clasele ar
-    # muta in "card" tot user-agent-ul din jurul editorului. Rezultatul nu poate
-    # lasa nimic sa treaca: ua_atasament e refuz, ca ua_zona; schimba doar codul refuzului (cu_atasamente in loc de necunoscuta).
-    q = n
+    # v4.6.7b: gazda n a unui shadow root user-agent din zona e IN cardul fisierelor atasate -> ua_atasament (refuz ciorna_cu_atasamente);
+    # altfel ua_zona (refuz ciorna_necunoscuta). Rezultatul nu poate lasa nimic sa treaca (ambele sunt refuz), schimba doar codul.
+    # r2 (Jakarinos r1 NO-GO P2): in r1 ajungea ca n sau un stramos sa aiba o eticheta din SEMN_TAGURI, deci
+    # <uploader-file-preview><input type="file"></uploader-file-preview> muta user-agent-ul campului in "card". Acum: urcand de la n pana
+    # la prima zona (exclusiv) se gaseste EXACT un CARD_RADACINA (n insusi sau un stramos), iar acel card e recunoscut INTREG
+    # (_e_card_recunoscut) - deci n e un nod al sablonului cardului real. Clasele largi *file-preview* (_e_semn) nu decid nimic aici.
+    if n.tag == "#text":
+        return False
+    q, card = n, None
     while q is not None and not _e_zona(q):
-        if q.tag in SEMN_TAGURI:
-            return True
+        if q.tag == CARD_RADACINA:
+            if card is not None:
+                return False                # card in card: nu e forma reala
+            card = q
         q = q.parinte
-    return False
+    return card is not None and _e_card_recunoscut(card)
 
 
 def _instantaneu(pg):
