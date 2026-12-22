@@ -461,6 +461,106 @@ class PlanTests(unittest.TestCase):
         c = citiri_din(corp)
         return raspuns('ales_mineru') if '10,5' in c['citire_mineru'] else raspuns('ales_lighton')
 
+    def test_cadere_dupa_rezervare_inainte_de_start(self):
+        # Jakarinos #1486 r3 P2: cheia e pe disc INAINTEA rezervarii; o cadere dupa rezervarea comisa si inainte de 'start' -> la reluare
+        # rezervarea veche se inchide cu cost 0 (apelul n-a plecat), iar itemul se arbitreaza o singura data, cu o cheie noua
+        class Cadere(BaseException):
+            pass
+        evenimente = []
+
+        class Banca(ARB.BancaLocala):
+            cade = True
+
+            def rezerva(self, a, k, limita):
+                evenimente.append(('rezerva', a))
+                super().rezerva(a, k, limita)
+                if Banca.cade:
+                    Banca.cade = False
+                    raise Cadere()
+
+            def deconteaza(self, a, k, usd):
+                evenimente.append(('deconteaza', a, usd))
+                super().deconteaza(a, k, usd)
+        with temporar() as tmp:
+            d = tmp / 'plan'
+            items_sintetice(d, 1)
+            api = Api(lambda c, n: raspuns('ales_lighton'))
+            arb = ARB.Arbitraj(tmp / 'coada', 'c000001', CFG, CHEIE, ARB.contract_arbitru(), http=api)
+            arb.banca = Banca(arb)
+            with self.assertRaises(Cadere):
+                arb.plan(d, None)
+            a_vechi = evenimente[0][1]
+            self.assertEqual([x['faza'] for x in linii(d / 'arbitraj_apeluri.jsonl')], ['rezervare'])
+            arb2 = ARB.Arbitraj(tmp / 'coada', 'c000001', CFG, CHEIE, ARB.contract_arbitru(), http=api)
+            arb2.banca = Banca(arb2)
+            arb2.plan(d, None)
+            self.assertIn(('deconteaza', a_vechi, 0.0), evenimente, 'rezervarea fara apel inchisa cu 0')
+            rezervari = [x for x in evenimente if x[0] == 'rezerva']
+            self.assertEqual(len(rezervari), 2)
+            self.assertNotEqual(rezervari[1][1], a_vechi, 'reluarea foloseste o cheie noua (cea veche e inchisa)')
+            self.assertEqual(len(api.cereri), 1, 'un singur apel platit pe item')
+            self.assertEqual([x['decizie'] for x in linii(d / 'decizii.jsonl')], ['ales_lighton'])
+
+    def test_rezervare_neconfirmata_ramane_deschisa_si_se_inchide_cu_zero(self):
+        # Jakarinos #1486 r4 P2: rezervarea posibil comisa (raspunsuri pierdute) NU se marcheaza 'gata/nerezervat'; reluarea o inchide cu 0
+        evenimente = []
+
+        class Banca(ARB.BancaLocala):
+            prima = True
+
+            def rezerva(self, a, k, limita):
+                evenimente.append(('rezerva', a))
+                if Banca.prima:
+                    Banca.prima = False
+                    o = ARB.Oprire('eroare', 'rezervarea nu s-a putut confirma')
+                    o.rezervare_necunoscuta = True
+                    raise o
+                super().rezerva(a, k, limita)
+
+            def deconteaza(self, a, k, usd):
+                evenimente.append(('deconteaza', a, usd))
+                super().deconteaza(a, k, usd)
+        with temporar() as tmp:
+            d = tmp / 'plan'
+            items_sintetice(d, 1)
+            api = Api(lambda c, n: raspuns('ales_lighton'))
+            arb = ARB.Arbitraj(tmp / 'coada', 'c000001', CFG, CHEIE, ARB.contract_arbitru(), http=api)
+            arb.banca = Banca(arb)
+            arb.plan(d, None)
+            self.assertEqual(len(api.cereri), 0)
+            self.assertEqual([x['faza'] for x in linii(d / 'arbitraj_apeluri.jsonl')], ['rezervare'], 'cheia ramane deschisa (fara gata)')
+            a_vechi = evenimente[0][1]
+            arb2 = ARB.Arbitraj(tmp / 'coada', 'c000001', CFG, CHEIE, ARB.contract_arbitru(), http=api)
+            arb2.banca = Banca(arb2)
+            arb2.plan(d, None)
+            self.assertIn(('deconteaza', a_vechi, 0.0), evenimente)
+            self.assertEqual(len(api.cereri), 1)
+
+    def test_drumul_erp_trimite_si_diferentele_de_litere(self):
+        # Jakarinos #1486 r2 P1 (Q1 = C): pe drumul ERP o diferenta EXCLUSIV textuala („obligatoriu” / „optional”), cu buget, se rezerva si
+        # se trimite; pe coada obisnuita (implicit) ramane fara AI, la om. Cosmeticele raman fara AI in ambele.
+        L = 'Ofertantul este obligatoriu sa prezinte certificatul de calitate si un text comun destul de lung aici'
+        M = 'Ofertantul este optional sa prezinte certificatul de calitate si un text comun destul de lung aici'
+        for toate, apeluri in ((False, 0), (True, 1)):
+            with temporar() as tmp:
+                d, plan = fa_plan_png(tmp, 'doc')
+                scrie_citiri(d, plan, {'p0001_b0': (L, M)})
+                compare(d)
+                api = Api(lambda c, n: raspuns('needs_human'))
+                rezervari = []
+
+                class Banca(ARB.BancaLocala):
+                    def rezerva(self, a, k, limita):
+                        rezervari.append(a)
+                        super().rezerva(a, k, limita)
+                arb = ARB.Arbitraj(tmp / 'coada', 'c000001', CFG, CHEIE, ARB.contract_arbitru(), http=api, toate_diferentele=toate)
+                arb.banca = Banca(arb)
+                arb.plan(d, plan)
+                self.assertEqual((len(api.cereri), len(rezervari)), (apeluri, apeluri), toate)
+        self.assertEqual(ARB.clasifica(it('text', 'obligatoriu', 'optional'), True)[:3:2], ('trimite', False))
+        for x in (it('text', 'Teava', 'Țeava'), it('text', 'a, b.', 'a b'), it('structura_tabele', 'x', 'y'), it('tip_nou', 'x', 'y')):
+            self.assertEqual(ARB.clasifica(x, True)[0], 'fara_ai', x)
+
     def test_complet_text_final_si_rezolvare(self):
         with temporar() as tmp:
             d, plan = self.pregateste(tmp)

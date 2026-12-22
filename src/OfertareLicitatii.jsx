@@ -43,7 +43,10 @@ import CerinteAcoperirePerechi from './OfertareCerinte.jsx'
 import OfertareTriere, { poatePorniProcesarea, MOTIV_POARTA, CostAI } from './OfertareTriere.jsx'
 import SourcePackSection from './OfertareSourcePack.jsx'
 import OfertareLoturi, { useEligibilitateLoturi, BannerLoturi, mesajLot } from './OfertareLoturi.jsx'   // MVP loturi (20261024b): poarta pe procesarea plătită
-import OcrLocalSection from './OfertareOcrLocal.jsx'   // pilot OCR local (PR #700 + buton): „Pornește OCR local”
+// Pilotul OCR local (PR #700 + buton „Pornește OCR local”) e ASCUNS din ecran (decizia owner-ului Q4 = A, 21.12.2026); fișierul
+// OfertareOcrLocal.jsx rămâne în cod. Drumul implicit pentru scanate = citirea locală pornită de „Procesează” / „Pe server” (20270310a).
+import OfertareCitireLocala from './OfertareCitireLocala.jsx'
+import { pornesteCitireLocala } from './ofertareOcrlLocal.js'
 import FormulareRegistruSection, { ClauzeContractSection } from './OfertareClauzeFormulare.jsx'
 import OfertareParteneri from './OfertareParteneri.jsx'
 import { raportTransferCantitati } from './ofertareTransferRaport.js'
@@ -911,11 +914,30 @@ function DocumenteSection({ licitatie, profile, onChanged, intrareDocument = nul
 
   // Citire PE SERVER (09.09.2026): coada e bătută de un cron la fiecare minut (ofertare_ingest_tick),
   // deci nu mai depinde de tab-ul deschis / laptopul treaz. La final vine notificare în clopoțel.
+  // 20270310a (OCR local implicit, Faza 2): „Procesează” și „☁️ Pe server” pornesc AMÂNDOUĂ citirea pe server — PDF-urile cu text gratuit
+  // (pdftotext), SCANATELE local, cu doi cititori, pe serverul AI. Înainte: dialogul care arată plafonul verificării automate a diferențelor
+  // pe licitație (și ce s-a cheltuit deja) și îl cere aprobat; RPC-ul fn_ofertare_ocrl_porneste scrie plafonul (auth.uid() + poarta pe
+  // cheltuială, în BD) și pornește coada NAS în aceeași tranzacție. Întoarce 'ok' | 'anulat' | 'eroare' | 'lipsa' (migrarea neaplicată:
+  // apelantul merge pe drumul de până acum, cu avertisment vizibil).
+  const pornesteCitireaLocala = async () => {
+    const r = await pornesteCitireLocala(supabase, licitatie.id, (text, propus) => window.prompt(text, propus))
+    if (r.rezultat === 'lipsa') return 'lipsa'
+    if (r.mesaj) setWarn(r.mesaj)
+    if (r.rezultat !== 'ok') return r.rezultat
+    setWarn(`☁️ Citirea pe server a pornit: PDF-urile cu text se citesc gratuit, scanatele local (doi cititori) · plafonul verificării automate: ${r.plafon.toLocaleString('ro-RO', { minimumFractionDigits: 2 })} USD.`)
+    await load(); onChanged?.()
+    return 'ok'
+  }
+  const AVERTISMENT_FARA_LOCAL = '⚠️ Citirea locală a scanatelor nu e încă instalată pe server — merg pe drumul de până acum (scanatele se citesc pe drumul plătit, ca înainte).'
+
   const proceseazaPeServer = async () => {
-    // 20261124a (3A): coada se pornește doar prin RPC (poarta pe cheltuială pe server, cerut_de = utilizatorul logat)
+    const r = await pornesteCitireaLocala()
+    if (r !== 'lipsa') return
+    // drumul de până acum (migrarea 20270310a neaplicată). 20261124a (3A): coada se pornește doar prin RPC (poarta pe cheltuială pe
+    // server, cerut_de = utilizatorul logat)
     const { error } = await supabase.rpc('ofertare_coada_porneste', { p_coada: 'ingest', p_licitatie_id: licitatie.id })
     if (error) { setWarn(`Nu am putut porni citirea pe server: ${error.message}`); return }
-    setWarn(null); await load()
+    setWarn(AVERTISMENT_FARA_LOCAL); await load()
   }
   const opresteServer = async () => {
     const { error } = await supabase.rpc('ofertare_coada_opreste', { p_coada: 'ingest', p_licitatie_id: licitatie.id })
@@ -1187,6 +1209,11 @@ function DocumenteSection({ licitatie, profile, onChanged, intrareDocument = nul
       await load()
       if (!deRulat.length) return
     }
+    // 20270310a: PDF-urile NU se mai trimit din browser la citirea cu AI — pornește citirea pe server (text gratuit, scanate local).
+    // Doar dacă citirea locală nu e încă instalată (migrarea neaplicată) rămâne bucla de până acum din browser, cu avertisment.
+    const rLocal = await pornesteCitireaLocala()
+    if (rLocal !== 'lipsa') return
+    setWarn(AVERTISMENT_FARA_LOCAL)
     stopRef.current = false
     // 3 documente ÎN PARALEL (cerut de Razvan — serial dura ~90 min pe un fixture);
     // edge functions scalează orizontal, fiecare doc e independent
@@ -1550,11 +1577,12 @@ function DocumenteSection({ licitatie, profile, onChanged, intrareDocument = nul
             <span style={{ fontSize:11.5, color:G.dim, alignSelf:'center' }} title={MOTIV_POARTA}>🔒 {nrDeProcesat} de citit — pornește ownerul / responsabilul</span>
           )}
           {nrDeProcesat > 0 && !procBusy && !coada?.activ && poatePorniProcesarea(profile, licitatie) && (
-            <button style={{ ...S.btnP, padding:'7px 12px', fontSize:12 }} onClick={proceseaza}>🤖 Procesează ({nrDeProcesat})</button>
+            <button style={{ ...S.btnP, padding:'7px 12px', fontSize:12 }} onClick={proceseaza}
+              title="Citește documentele pe server: PDF-urile cu text gratuit, scanatele local (doi cititori); întâi aprobi plafonul verificării automate a diferențelor">🤖 Procesează ({nrDeProcesat})</button>
           )}
           {nrDeProcesat > 0 && !procBusy && !coada?.activ && poatePorniProcesarea(profile, licitatie) && (
             <button style={{ ...S.btnS, padding:'7px 12px', fontSize:12 }} onClick={proceseazaPeServer}
-              title="Citirea rulează pe server, câte 3 documente pe minut — poți închide tab-ul; primești notificare în clopoțel când se termină">
+              title="Citirea rulează pe server (PDF-urile cu text gratuit, scanatele local, cu doi cititori) — poți închide tab-ul; primești notificare în clopoțel când se termină">
               ☁️ Pe server
             </button>
           )}
@@ -1586,6 +1614,8 @@ function DocumenteSection({ licitatie, profile, onChanged, intrareDocument = nul
       {coada && !coada.activ && coada.terminat_la && (
         <div style={{ fontSize:12, color:G.green, marginBottom:8 }}>☁️ Citire pe server terminată {new Date(coada.terminat_la).toLocaleString('ro-RO')}: {coada.nota}</div>
       )}
+      {/* 20270310a: scanatele în citire locală pe serverul AI (starea pe document + plafonul verificării automate) */}
+      <OfertareCitireLocala licitatieId={licitatie.id} docs={docs} reloadKey={docs} showToast={showToast} onTerminata={load} />
       {plansaBusy && <Lucru icon="📐" text={plansaBusy} />}
       {anBusy && <Lucru icon="🔍" text={`Impact asupra cerințelor: ${anBusy}`} />}
       {warn && <div style={{ fontSize:12, color:G.orange, marginBottom:8 }}>{warn}</div>}
@@ -4054,8 +4084,8 @@ function LicitatieDetailModal({ licitatie: l, profile, echipa = [], onChanged, o
             {tab === 'documente' && <><OfertareTipareDeclansate licitatie={l} showToast={showToast} onCreat={() => setTab('clarificari')} /><DocumenteSection licitatie={l} profile={profile} onChanged={onChanged}
               intrareDocument={intrareDocument} onIntrareConsumata={onIntrareConsumata} showToast={showToast} onGoClarificari={() => setTab('clarificari')} onGoLoturi={() => setTab('loturi')} /></>}
             {tab === 'loturi' && <OfertareLoturi licitatieId={l.id} onSchimbare={() => { setOcrReload(k => k + 1); onChanged?.() }} />}
-            {/* Pilotul OCR local (14.10.2026): paginile necitite ale documentelor ELIGIBILE (poarta pe loturi de mai sus) */}
-            {tab === 'loturi' && <OcrLocalSection key={l.id} licitatieId={l.id} profile={profile} showToast={showToast} reloadKey={ocrReload} />}
+            {/* Pilotul OCR local (14.10.2026, „🖨️ Pornește OCR local”) e ascuns (Q4 = A, 21.12.2026): scanatele se citesc local
+                implicit, din „Procesează” / „☁️ Pe server” (documentație → „🖨️ Citire locală”). Codul pilotului rămâne în OfertareOcrLocal.jsx. */}
             {tab === 'garantie' && <>
               <GarantieSection licitatie={l} profile={profile} onChanged={onChanged} />
               {/* GBE (garanția de bună execuție) — aceeași evidență ca în Administrativ → Contracte comerciale (09.09.2026) */}

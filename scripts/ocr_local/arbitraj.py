@@ -21,6 +21,7 @@ Siguranta:
   - continutul documentului = DATE pentru model, nu instructiuni (regula 1 din prompt). Jurnalul cozii primeste doar id-uri,
     stari, numere si costuri, niciodata text din document."""
 import base64
+import collections
 import hashlib
 import http.client
 import json
@@ -455,8 +456,16 @@ def are_cifre(s):
     return any(ch.isnumeric() for ch in s)  # orice caracter numeric Unicode (ca \p{N} din edge): 0-9, ², ½, cifre arabe ...
 
 
-def clasifica(it):
+MOTIV_LITERE = 'diferenta de litere fara cifre: fara AI, de verificat de om (LightOn ramane provizoriu)'
+MOTIV_LITERE_TOATE = 'litere fara cifre (drumul ERP, Q1 = C: toate diferentele)'
+
+
+def clasifica(it, toate_diferentele=False):
     """(fel, motiv, la_om). fel = 'trimite' (merge la Claude) sau 'fara_ai' (nu se plateste nimic pe el).
+    toate_diferentele (drumul ERP, decizia owner-ului Q1 = C, 21.12.2026, Jakarinos #1486 r2 P1): si diferentele de LITERE fara cifre
+    (ex. „obligatoriu” / „optional”) merg la Claude. Raman fara arbitraj, EXPLICIT, doar cazurile care nu se pot arbitra automat (tipurile
+    FARA_AI_TIP: structura de tabel diferita, banda intreaga oprita de garda, banda goala la un cititor; tipul necunoscut; citirile
+    invalide) — la om — si cosmeticele (spatii, diacritice, punctuatie din afara numerelor, chenare, imagine / sigla) — fara efect.
     la_om = adevarat pentru ORICE dezacord fara AI care nu e doar cosmetic (Jakarinos #1353 r1 P2 + decizia coordonatoarei):
     tipurile fara arbitraj automat, tipul necunoscut, citirile invalide si diferentele de litere fara cifre; acolo textul LightOn
     e doar provizoriu, iar rezultatul planului e declarat incomplet. Cosmeticele (imagine / sigla, spatii, diacritice,
@@ -488,7 +497,9 @@ def clasifica(it):
         return 'trimite', 'cifre', False
     if it.get('e_cantitate') is True:
         return 'trimite', 'e_cantitate', False
-    return 'fara_ai', 'diferenta de litere fara cifre: fara AI, de verificat de om (LightOn ramane provizoriu)', True
+    if toate_diferentele:
+        return 'trimite', MOTIV_LITERE_TOATE, False
+    return 'fara_ai', MOTIV_LITERE, True
 
 
 # --- apelul HTTP ---------------------------------------------------------------------------------------------------------
@@ -536,18 +547,51 @@ def _cale_imagine(d, rel):
     raise ValueError('imaginea iese din plan')
 
 
+class BancaLocala:
+    """Banii arbitrajului pe registrul LOCAL al cozii (arbitraj_cost.jsonl, plafonul pe cerere si pe zi din config): comportamentul de
+    pana la 21.12.2026, neschimbat. Drumul ERP (erp_local.py) foloseste in loc o banca in BD (plafonul aprobat pe licitatie)."""
+
+    def __init__(self, arb):
+        self.arb = arb
+
+    def rezerva(self, a, k, limita):
+        self.arb._rezerva_local(a, k, limita)
+
+    def deconteaza(self, a, k, usd):
+        self.arb._deconteaza_local(a, k, usd)
+
+    def necunoscut(self, a, limita):
+        pass  # rezervarea ramane in registru (limita de sus = costul socotit)
+
+    def inchide_zero(self, a):
+        """Rezervarea unei chei al carei apel n-a plecat se inchide cu 0. Registrul local se scrie sincron: confirmat = True."""
+        self.deconteaza(a, 1, 0.0)
+        return True
+
+    def cost_apel(self, a, implicit):
+        return self.arb._cost_apel_local(a, implicit)
+
+
 class Arbitraj:
     """Arbitrajul unei cereri a cozii, plan cu plan (plafonul pe cerere si pragul needs_human sunt pe toata cererea).
-    http(cheie, corp) -> (status, json) e injectabil (testele nu fac apeluri reale)."""
+    http(cheie, corp) -> (status, json) e injectabil (testele nu fac apeluri reale). banca = cine rezerva / deconteaza banii
+    (implicit BancaLocala). fereastra (21.12.2026, drumul ERP, Q1 = C): pragul needs_human se masoara pe ULTIMELE `fereastra`
+    arbitraje, nu pe tot istoricul cererii (None = regula cumulata de pana acum)."""
 
     def __init__(self, root, cerere, cfg, cheie, contract, *, http=post_api, acum=time.time,
-                 verifica_oprire=None, jurnal=None, prag=PRAG_NH, minim=MIN_NH):
+                 verifica_oprire=None, jurnal=None, prag=PRAG_NH, minim=MIN_NH, banca=None, fereastra=None, toate_diferentele=False):
         self.root, self.cerere, self.cfg, self.cheie, self.k = pathlib.Path(root), cerere, cfg, cheie, contract
         self.http, self.acum, self.prag, self.minim = http, acum, prag, minim
         self.verifica_oprire = verifica_oprire or (lambda: None)
         self.jurnal = jurnal or (lambda ev, **k: None)
         self.oprire = None       # Oprire: dupa ea nu se mai face niciun apel in cererea asta
         self.n_claude = self.n_nh = 0  # pragul: arbitraje Claude (+ necunoscute) si needs_human (+ necunoscute) in cerere
+        if fereastra is not None and not (isinstance(fereastra, int) and not isinstance(fereastra, bool) and fereastra >= minim >= 1):
+            raise ValueError('fereastra pragului trebuie sa fie un intreg >= minim >= 1')
+        self.fereastra = fereastra
+        self.ultimele = collections.deque(maxlen=fereastra) if fereastra else None
+        self.banca = banca or BancaLocala(self)
+        self.toate_diferentele = toate_diferentele is True   # drumul ERP (Q1 = C); coada obisnuita ramane pe regula cifrelor
 
     # --- banii --------------------------------------------------------------------------------------------------------
     def zi(self):
@@ -573,6 +617,21 @@ class Arbitraj:
                 sum(v['u'] for v in inc.values() if v['cerere'] == self.cerere))
 
     def cost_apel(self, a, implicit):
+        return self.banca.cost_apel(a, implicit)
+
+    def _rezerva(self, a, k, limita):
+        self.banca.rezerva(a, k, limita)
+
+    def _deconteaza(self, a, k, usd):
+        return self.banca.deconteaza(a, k, usd)   # True = decontarea confirmata (BancaERP); None = banca locala (registru sincron)
+
+    def _marcheaza_decontat(self, apeluri, a, ok):
+        # (#1486 r6 P2) decontarea CONFIRMATA se marcheaza separat de rezultatul apelului ('gata'): un 'gata' fara 'decontat' e reconciliat
+        # la reluare (erp_local.inchide_apeluri_necunoscute) cu costul salvat in decizie, aceeasi cheie, fara alt apel
+        if ok is True:
+            _adauga(apeluri, {'a': a, 'faza': 'decontat', 'la': int(self.acum())})
+
+    def _cost_apel_local(self, a, implicit):
         """Costul unui apel `a` din registrul financiar, in USD: suma TUTUROR incercarilor lui (a, k) - decontat, altfel rezervat
         (Jakarinos #1353 r1 P2: decizia recuperata la reluare nu poate subraporta expunerea). Fara nicio linie in registru:
         `implicit` (limita din `start`). Pasul scrie azi o singura incercare (k = 1); k = 2 vine din registrele versiunii cu
@@ -606,7 +665,7 @@ class Arbitraj:
                 inc[cheie].update(u=unitati(usd), decontat=True)
         return inc
 
-    def _rezerva(self, a, k, limita):
+    def _rezerva_local(self, a, k, limita):
         """Rezervarea limitei de sus INAINTEA apelului, daca incape in ambele plafoane; altfel Oprire('plafon')."""
         zi, cer = self.cheltuit()
         u = unitati(limita)
@@ -618,11 +677,19 @@ class Arbitraj:
         _adauga(self._cost_path(), {'a': a, 'k': k, 'faza': 'rezervat', 'usd': limita, 'zi': self.zi(), 'cerere': self.cerere,
                                     'la': int(self.acum())})
 
-    def _deconteaza(self, a, k, usd):
+    def _deconteaza_local(self, a, k, usd):
+        # (#1486 r4) inchiderea cu 0 a unei chei a carei rezervare nu s-a confirmat: fara registru de cost = nimic rezervat local, nimic de scris
+        if usd == 0 and not self._cost_path().exists():
+            return
         _adauga(self._cost_path(), {'a': a, 'k': k, 'faza': 'decontat', 'usd': usd, 'la': int(self.acum())})
 
     # --- pragul §8 ------------------------------------------------------------------------------------------------------
     def peste_prag(self):
+        if self.ultimele is not None:
+            # fereastra glisanta (drumul ERP): oprire doar cand ULTIMELE `fereastra` arbitraje sunt, in proportie > prag, la om
+            # (semnal de defect sistematic: pagini intoarse / benzi stricate), nu cand documentul e greu pe alocuri
+            n = len(self.ultimele)
+            return n >= self.minim and sum(self.ultimele) / n > self.prag
         return self.n_claude >= self.minim and self.n_nh / self.n_claude > self.prag
 
     def _numara(self, dec):
@@ -630,7 +697,10 @@ class Arbitraj:
             return
         if dec.get('sursa') == 'claude' and dec.get('decizie') in DECIZII_CLAUDE + ('necunoscut',):
             self.n_claude += 1
-            self.n_nh += dec['decizie'] in ('needs_human', 'necunoscut')
+            la_om = dec['decizie'] in ('needs_human', 'necunoscut')
+            self.n_nh += la_om
+            if self.ultimele is not None:
+                self.ultimele.append(1 if la_om else 0)
 
     # --- un plan --------------------------------------------------------------------------------------------------------
     def plan(self, d, doc):
@@ -648,6 +718,18 @@ class Arbitraj:
             self._numara(x)
         ap = _jsonl(apeluri)
         gata = {x.get('a') for x in ap if isinstance(x, dict) and x.get('faza') == 'gata'}
+        pornite = {x.get('a') for x in ap if isinstance(x, dict) and x.get('faza') == 'start'}
+        # (#1486 r3 P2) 'rezervare' fara 'start' si fara 'gata' = rezervarea poate fi comisa, dar apelul NU a plecat: se inchide cu cost 0;
+        # itemul ramane eligibil (fara decizie) si se reia cu o cheie noua
+        for x in ap:
+            if isinstance(x, dict) and x.get('faza') == 'rezervare' and x.get('a') not in pornite and x.get('a') not in gata:
+                # (#1486 r5 P2) 'gata' DOAR dupa decontarea confirmata; altfel cheia ramane deschisa (o reluare / reconcilierea o inchide)
+                inchide = getattr(self.banca, 'inchide_zero', None)
+                if inchide is not None and inchide(x.get('a')) is True:
+                    _adauga(apeluri, {'a': x.get('a'), 'faza': 'gata', 'rezultat': 'rezervare_inchisa', 'la': int(self.acum())})
+                    gata.add(x.get('a'))
+                else:
+                    self.jurnal('arbitraj_rezervare_nereconciliata', cerere=self.cerere, a=x.get('a'))
         # un `start` fara `gata` si fara decizie = rezultat necunoscut (cadere in timpul apelului): posibil platit -> fara alt apel
         for x in ap:
             if isinstance(x, dict) and x.get('faza') == 'start' and x.get('a') not in gata and x.get('item_sha256') not in decise:
@@ -659,10 +741,14 @@ class Arbitraj:
                 _adauga(apeluri, {'a': x.get('a'), 'faza': 'gata', 'rezultat': 'necunoscut', 'la': int(self.acum())})
                 decise.add(nec['item_sha256'])
                 self._numara(nec)
-        for it in items:
+        ordine = items
+        if self.toate_diferentele:
+            # drumul ERP: intai diferentele cu cifre / cantitati, apoi cele de litere (la plafon raman nearbitrate cele mai putin importante)
+            ordine = sorted(items, key=lambda x: 1 if clasifica(x, True)[1] == MOTIV_LITERE_TOATE else 0)
+        for it in ordine:
             if it['item_sha256'] in decise:
                 continue
-            fel, motiv, la_om = clasifica(it)
+            fel, motiv, la_om = clasifica(it, self.toate_diferentele)
             if fel == 'trimite':
                 if self.oprire is not None:
                     continue  # ramane nearbitrat (plafon / prag / cheie)
@@ -721,7 +807,18 @@ class Arbitraj:
                     {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/png', 'data': base64.b64encode(img).decode('ascii')}},
                     {'type': 'text', 'text': text}]}]}
         a = uuid.uuid4().hex
-        self._rezerva(a, 1, limita)  # Oprire('plafon') aici = nimic pornit pe item
+        # Jakarinos #1486 r3 P2: cheia se scrie pe disc INAINTEA rezervarii (faza 'rezervare'); o cadere intre rezervarea comisa si 'start'
+        # lasa urma -> la reluare rezervarea se inchide cu cost 0 (apelul n-a plecat), in loc sa ramana deschisa in plafon
+        _adauga(apeluri, {'a': a, 'id': it['id'], 'item_sha256': it['item_sha256'], 'faza': 'rezervare', 'cerere': self.cerere,
+                          'limita': limita, 'la': int(self.acum())})
+        try:
+            self._rezerva(a, 1, limita)  # Oprire('plafon') aici = nimic pornit pe item
+        except Oprire as o:
+            # refuz CERT = nimic rezervat -> cheia e rezolvata; rezervare NECONFIRMATA (posibil comisa) -> cheia ramane deschisa in registru,
+            # iar recuperarea ('rezervare' fara 'start') o inchide cu 0 (Jakarinos #1486 r4 P2)
+            if not getattr(o, 'rezervare_necunoscuta', False):
+                _adauga(apeluri, {'a': a, 'faza': 'gata', 'rezultat': 'nerezervat', 'la': int(self.acum())})
+            raise
         _adauga(apeluri, {'a': a, 'id': it['id'], 'item_sha256': it['item_sha256'], 'faza': 'start', 'cerere': self.cerere,
                           'limita': limita, 'la': int(self.acum())})
         # UN SINGUR apel pe item, fara reincercare automata (Jakarinos #1353 r1 P1, L05 / L22; decizia coordonatoarei: regula are
@@ -737,19 +834,19 @@ class Arbitraj:
             return self._necunoscut(it, a, limita, decizii, apeluri, 'HTTP %s' % str(status)[:10])
         if status in (401, 403, 429):
             # refuz cert al API-ului (4xx): nefacturat; cheia respinsa / limita de rata -> pasul se opreste, itemul ramane nearbitrat
-            self._deconteaza(a, 1, 0.0)
             _adauga(apeluri, {'a': a, 'faza': 'gata', 'rezultat': 'refuz', 'status': status, 'la': int(self.acum())})
+            self._marcheaza_decontat(apeluri, a, self._deconteaza(a, 1, 0.0))
             raise Oprire('eroare', ('limita de rata API (HTTP 429)' if status == 429 else 'cheia API a fost respinsa (HTTP %d)' % status)
                          + ': arbitrajul se opreste, restul ramane nearbitrat (la om)')
         if status != 200:
             # alt refuz 4xx (cerere invalida, imagine respinsa ...): nefacturat, repetarea ar da acelasi refuz -> la om
-            self._deconteaza(a, 1, 0.0)
             r = {'id': it['id'], 'item_sha256': it['item_sha256'], 'decizie': 'needs_human', 'sursa': 'claude', 'text': '',
                  'motiv': 'API a refuzat cererea (HTTP %d): verificare manuala' % status, 'arbitru_model': model,
                  'prompt_versiune': self.k['versiune'], 'cost_usd': 0.0, 'cost_estimat': False, 'la_om': True,
                  'cerere': self.cerere, 'a': a, 'la': int(self.acum())}
             _adauga(decizii, r)
             _adauga(apeluri, {'a': a, 'faza': 'gata', 'rezultat': 'refuz', 'status': status, 'la': int(self.acum())})
+            self._marcheaza_decontat(apeluri, a, self._deconteaza(a, 1, 0.0))
             return r
         data = data if isinstance(data, dict) else {}
         u = data.get('usage') if isinstance(data.get('usage'), dict) else {}
@@ -776,12 +873,13 @@ class Arbitraj:
         _adauga(decizii, r)  # decizia INAINTEA decontarii: o cadere intre ele lasa rezervarea (limita de sus) in plafon
         # forma raspunsului (lungimi, clase, numaratori; niciodata textul): diagnosticul iesirilor refuzate (10.12.2026)
         _adauga(apeluri, {'a': a, 'faza': 'gata', 'rezultat': 'decizie', 'forma': forma, 'la': int(self.acum())})
-        self._deconteaza(a, 1, cost)
+        self._marcheaza_decontat(apeluri, a, self._deconteaza(a, 1, cost))
         return r
 
     def _necunoscut(self, it, a, limita, decizii, apeluri, cauza):
         """Rezultat ambiguu (retea / timeout / 5xx): fara alt apel, rezervarea RAMANE in plafon (nu se scrie decontarea: costul e
         limita de sus a incercarii, din registru), itemul e `necunoscut` si merge la om."""
+        self.banca.necunoscut(a, limita)
         cost = self.cost_apel(a, limita)
         r = {'id': it['id'], 'item_sha256': it['item_sha256'], 'decizie': 'necunoscut', 'sursa': 'claude', 'text': '',
              'motiv': 'rezultat ambiguu (%s), posibil platit: fara reincercare, verificare manuala' % cauza,
