@@ -562,8 +562,9 @@ Testele OpenCV / fus orar se omit explicit dacă dependențele lipsesc.
   `scripts/server/ocr_coada_lansator.py` și lui E3). Lipsă = `lighton3`. Altă valoare, JSON stricat sau fișier ilizibil = refuz la orice
   pas (`read.protocol`); `--config`-ul cozii / E3 cu altă variantă decât comutatorul = `config_cititor`. Planul notează varianta
   (`versions.cititor_lighton`), fiecare `result.json` poartă protocolul și SHA-ul greutăților.
-- **Memoria plăcii (16 GB)**: coada / E3 încarcă LightOn și MinerU ÎMPREUNĂ (`Coordinator.reconcile`), cu fracțiile din config
-  (0,3 + 0,4; `WslModels` refuză suma > 0,85 și fiecare în afara 0,05–0,8). LightOn-3 are exact arhitectura lui LightOn-2 (Qwen3 28 de
+- **Memoria plăcii (16 GB)**: coada pornește modelele PE RÂND (`coada.ia_placa`: LightOn, oprit cu dovadă, apoi MinerU), E3 le ține
+  ÎMPREUNĂ (`Coordinator.reconcile`); ambele cu fracțiile din config (0,3 + 0,4; `WslModels` refuză suma > 0,85 și fiecare în afara
+  0,05–0,8), deci 0,3 trebuie să încapă și alături de MinerU. LightOn-3 are exact arhitectura lui LightOn-2 (Qwen3 28 de
   straturi, 8 capete KV × 128, Pixtral 24 de straturi, 1,006 mld. parametri, 2,01 GB bf16), deci KV-ul pentru `--max-model-len 16384` cu
   `--max-num-seqs 1` (~1,8 GB) și greutățile încap în aceeași fracție 0,3 ca azi. Cei ~15,9 GB din banc vin din `0.85` (vLLM rezervă
   toată fracția pentru KV), nu din nevoia modelului. Nu se schimbă nimic în config pentru memorie.

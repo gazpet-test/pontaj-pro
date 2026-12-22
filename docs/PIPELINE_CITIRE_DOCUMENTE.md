@@ -285,7 +285,8 @@ LightOn-OCR (varianta activă) și MinerU 2.5 Pro 1.2B în vLLM pe loopback (`pr
 refuz (`read.protocol`). `--config`-ul cozii / E3 trebuie să spună aceeași variantă (`E3Error config_cititor`). Amprenta greutăților se
 verifică înainte de orice `vllm serve` (fail-closed); procesele vLLM ale ambelor variante sunt recunoscute (`radacini_servite`), deci
 modelul rămas din cealaltă variantă se oprește cu dovadă, nu ține placa. Memoria: LightOn-3 are arhitectura lui LightOn-2 (Qwen3 28
-straturi + Pixtral, 1,0 mld. parametri), deci rămâne fracția din config (0,3 LightOn + 0,4 MinerU, încărcate împreună); cei ~15,9 GB din
+straturi + Pixtral, 1,0 mld. parametri), deci rămâne fracția din config (0,3 LightOn + 0,4 MinerU: coada le pornește pe rând, E3
+împreună); cei ~15,9 GB din
 banc = rezervarea de 0,85 a bancului, nu nevoia modelului. Proveniența: ce variantă a citit EFECTIV benzile (după SHA-ul din
 `result.json`, nu după comutator) intră în `rezumat.cititori` al cererii ERP (`erp_local.cititori_folositi`); producătorul textului rămâne
 `ocr-local-lighton-mineru…`, singura gramatică acceptată de `fn_ofertare_ocrl_text_scrie` (20270310a) și de ecran. Comutarea (în ambele
