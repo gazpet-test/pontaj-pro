@@ -21,7 +21,7 @@ set -euo pipefail
 NAT=38d7120e-76be-40f5-9159-47f89b907bcc
 T=$(mktemp -d)
 CONS="public.fn_concediu_consolidare(integer,date)"
-q() { $PSQL -v ON_ERROR_STOP=1 -At -c "$1"; }
+q() { $PSQL -v ON_ERROR_STOP=1 -At -c "$1" | tr -d '\r'; }
 cleanup() {
   local rc=$?
   if [ "${MUTAT:-0}" = 1 ] && [ -f "$T/orig.sql" ]; then
@@ -50,7 +50,7 @@ SQL
     RAMAS=$(q "SELECT (SELECT count(*) FROM public.employees WHERE id BETWEEN 990631 AND 990634) + (SELECT count(*) FROM public.hr_cereri_concediu WHERE employee_id BETWEEN 990631 AND 990634)
       + (SELECT count(*) FROM public.pontaj_records WHERE employee_id BETWEEN 990631 AND 990634) + (SELECT count(*) FROM public.hr_concediu_auto_jurnal WHERE employee_id BETWEEN 990631 AND 990634)" 2>/dev/null || echo x)
     [ "$RAMAS" = 0 ] || { echo "ATENTIE: raman randuri ale probei ($RAMAS)" >&2; rc=1; }
-    [ "$(q "SELECT string_agg(tgname || ':' || tgenabled, ',' ORDER BY tgname) FROM pg_trigger WHERE tgrelid = 'public.hr_concediu_auto_jurnal'::regclass AND NOT tgisinternal" 2>/dev/null || echo x)" \
+    [ "$(q "SELECT string_agg(tgname || ':' || tgenabled::text, ',' ORDER BY tgname) FROM pg_trigger WHERE tgrelid = 'public.hr_concediu_auto_jurnal'::regclass AND NOT tgisinternal" 2>/dev/null || echo x)" \
       = 'hcaj_doar_adaugare:O,hcaj_fara_golire:O' ] || { echo "ATENTIE: trigger-ele jurnalului nu sunt active" >&2; rc=1; }
   fi
   rm -rf "$T"; exit $rc
@@ -75,7 +75,7 @@ EXISTA=$(q "SELECT (SELECT count(*) FROM public.employees WHERE id BETWEEN 99063
 [ "$EXISTA" = 0 ] || { echo "REFUZ: exista deja randuri pe angajatii probei: nimic modificat"; exit 2; }
 ACTIVE=$(q "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND state <> 'idle' AND backend_type = 'client backend'")
 [ "$ACTIVE" = 0 ] || { echo "REFUZ: ruleaza alte sesiuni pe aceasta baza: nimic modificat"; exit 2; }
-[ "$(q "SELECT string_agg(tgname || ':' || tgenabled, ',' ORDER BY tgname) FROM pg_trigger WHERE tgrelid = 'public.pontaj_records'::regclass AND tgname LIKE 'trg_pontaj_co_%'")" \
+[ "$(q "SELECT string_agg(tgname || ':' || tgenabled::text, ',' ORDER BY tgname) FROM pg_trigger WHERE tgrelid = 'public.pontaj_records'::regclass AND tgname LIKE 'trg_pontaj_co_%'")" \
   = 'trg_pontaj_co_autogen_ins:O,trg_pontaj_co_autogen_upd:O,trg_pontaj_co_corectura_del:O' ] || { echo "REFUZ: trigger-ele de pontaj nu sunt cele active ale migrarii"; exit 2; }
 MD5_ORIG=$(q "SELECT md5(prosrc) FROM pg_proc WHERE oid = '$CONS'::regprocedure")
 T0=$(q "SELECT clock_timestamp()::text")
@@ -174,7 +174,7 @@ ST3=$(q "SELECT status || CASE WHEN semnat_mp_la IS NULL THEN '' ELSE '+semnata'
 echo "S3 semnare care incepe dupa consolidare: asteapta COMMIT-ul, CAS-ul nu mai gaseste 'depusa' (UPDATE 0); ramane cererea consolidata: ok"
 
 # S4: MUTANT = corpul fara blocarea cererilor inaintea planului (forma r3); aceeasi cursa ca S1 trebuie sa lase doua cereri active suprapuse
-q "SELECT pg_get_functiondef('$CONS'::regprocedure)" > "$T/orig.sql"
+q "SELECT pg_get_functiondef('$CONS'::regprocedure)" | tr -d '' > "$T/orig.sql"
 cat > "$T/mut.py" <<'PY'
 import sys
 s = open(sys.argv[1], encoding='utf-8').read()
