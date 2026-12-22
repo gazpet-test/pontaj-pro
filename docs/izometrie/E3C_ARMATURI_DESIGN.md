@@ -106,6 +106,32 @@ R9'. Constrângerile existente `izo_doc_rand_o_bucata` (cantitate = 1) și CHECK
     variante condiționate de șablon, impuse prin garda rândului (care citește șablonul părintelui sub lock).
     CHECK-urile locale rămân stricte pentru tot ce nu depinde de părinte.
 
+## r4 (după Jakarinos design r3 NO-GO) + limitele acceptate de owner
+R1''. Garda bucăților `alt` — imuabile, după naștere, sunt DOAR câmpurile de identitate și cantitate:
+    `cantitate`, `um`, `tip_material_id`, `serie`, `atribute->dn/clasa/actionare`, `proiect_id`, `aviz_intrare_id`,
+    `nr_crt_aviz`. Tranzițiile de stare permise pentru `alt`, exhaustiv:
+    (i) `sosit` → `receptionat`, doar din `fn_izo_doc_pv` (marcajul de context E3 existent, ca la țeavă / curbă);
+    (ii) `sosit` / `carantina` / `receptionat` → `anulata`, doar din anularea documentului (storno E3b).
+    Orice altă tranziție e refuzată, inclusiv `carantina` → orice altceva decât `anulata` și orice ieșire / tranzit / montaj (R4).
+    Teste pozitive: confirmare → PV → `receptionat` pentru un rând `alt` conform. Teste negative: carantina nu iese prin PV;
+    ieșirea și tranzitul refuză; câmpurile imuabile nu se pot schimba.
+R3''. Răspunsul PV la retry, din setul ISTORIC: mișcările evenimentului PV (`eveniment_pv_id`), nu starea curentă a bucăților.
+    - `randuri_receptionate` = numărul mișcărilor evenimentului PV;
+    - `cantitate_receptionata` = suma `cantitate` pe bucățile acelor mișcări. E stabilă: la `alt` cantitatea e imuabilă
+      (R1''), iar la țeavă / curbă bucata are mereu cantitatea 1;
+    - `bucati_receptionate` = `randuri_receptionate` (compatibilitate).
+    Egalitatea primul apel = retry e garantată DOAR pentru aceste trei valori. Restul răspunsului (`idempotent`,
+    avertismentele, inclusiv `pv_fara_bucati` la primul apel vs listă goală la retry) rămâne exact contractul de azi.
+    Documentul anulat: refuzul existent rămâne neschimbat.
+    Teste: răspuns pierdut + reapel; reapel după o tranziție ulterioară legitimă (țeava trece mai departe pe traseu);
+    PV fără rânduri conforme.
+
+## Limite ACCEPTATE de owner (22.12.2026, „accept R7 și R8”, prin coordonatoare)
+- R7: materialul fără serie — același tip + DN + clasă, venit pe alt document, dă AVERTISMENT, nu refuz. Cu serie,
+  dubla recepție e refuzată global (toate proiectele).
+- R8: fără corecturi pe câmp pentru `alt` în acest PR. Un rând greșit sau neconform se repară prin anularea documentului
+  (administrativ) și reintroducerea lui.
+
 ## Ce NU face (în afara scopului, la cerere separată)
 - Ieșirea armăturilor din depozit spre tronson (avize de ieșire, tranzit, montaj E4): rămân în depozit, `sosit` →
   `receptionat` (PV). Ieșirea / tranzitul / montajul le REFUZĂ explicit (R4), până la un PR separat.
