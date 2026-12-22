@@ -22,22 +22,24 @@ import { documentEligibil, mesajLot } from '../_shared/eligibilLot.ts'
 import { coloaneLot, lotDinNumeFisier, parseLot, type Lot } from '../_shared/lot.ts'
 import { exempleFeedback } from './exemple.ts'
 import { verdictRaspunsAi } from '../_shared/raspunsAi.ts'
+import { ID, MODEL_SONNET, tarifBaza } from '../_shared/modele.mjs'
 
 const ANTHROPIC_KEY = Deno.env.get('ANTHROPIC_API_KEY') || ''
 // v9: modelul se poate cere din body. Implicit Opus (cum a fost dintotdeauna); Sonnet costa
 // ~40% mai putin si la citire s-a dovedit la egalitate — de comparat pe extragere inainte de comutare.
 // 17.10.2026: Sonnet 5.5 la 2 / 10 $ pe 1M (pretul vechi 3 / 15 era gresit: costul raportat ~50% peste cel real).
+// ID-urile și tarifele din _shared/modele.mjs (22.12.2026), valorile neschimbate.
 export const MODELE: Record<string, { in: number; out: number }> = {
-  'claude-opus-5': { in: 5 / 1e6, out: 25 / 1e6 },
-  'claude-sonnet-5-5': { in: 2 / 1e6, out: 10 / 1e6 },
+  [ID.OPUS_5]: tarifBaza(ID.OPUS_5),
+  [MODEL_SONNET]: tarifBaza(MODEL_SONNET),
 }
-// Cererile vechi (env-ul workerului WORKER_MODEL_CORPUS, coada) pot trimite inca 'claude-sonnet-5': merg pe Sonnet 5.5, nu cad pe Opus.
-const ALIAS: Record<string, string> = { 'claude-sonnet-5': 'claude-sonnet-5-5' }
+// Cererile vechi (env-ul workerului WORKER_MODEL_CORPUS, coada) pot trimite inca Sonnet 5 (ID.SONNET_5): merg pe Sonnet-ul curent, nu cad pe Opus.
+const ALIAS: Record<string, string> = { [ID.SONNET_5]: MODEL_SONNET }
 export const modelCerut = (m: unknown, implicit: string): string => {
   const x = typeof m === 'string' ? (Object.hasOwn(ALIAS, m) ? ALIAS[m] : m) : ''   // hasOwn: fara chei mostenite ('constructor')
   return Object.hasOwn(MODELE, x) ? x : implicit
 }
-const MODEL_IMPLICIT = 'claude-opus-5'
+const MODEL_IMPLICIT = ID.OPUS_5
 const BUCATA_MAX_DEFAULT = 150_000          // caractere per apel; sub limita de context, cu loc pentru răspuns
 const MARCAJ = /⟦PAGINA (\d+)(?:-(\d+))?⟧/g
 

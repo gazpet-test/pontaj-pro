@@ -9,15 +9,19 @@
 //   - tariful are două trepte: ≤ 100k tokeni de intrare $0,10 / $0,50 per MTok, peste $0,50 / $2,50.
 // Schema = exact câmpurile CAMPURI_RAND (randDinTablou acceptă obiectul doar cu cheile astea), fără enum pe câmpurile de domeniu.
 import { CAMPURI_RAND } from '../_shared/cantNormalizare.ts'
+import { MODEL_HAIKU, MODEL_SONNET, PRET, tarifBaza } from '../_shared/modele.mjs'
 
-export const MODEL_A = 'claude-haiku-5-5'
+// 22.12.2026: modelele și tarifele din _shared/modele.mjs (valorile neschimbate). Identitatea extractorului (idExtractor) conține ID-ul
+// modelului, deci altă versiune = alt extractor_id = alt cache (corect: alt rezultat posibil).
+export const MODEL_A = MODEL_HAIKU
 // escaladarea (PR A3): Claude Sonnet 5.5, $2 / $10 per MTok (fără treaptă). Gândirea NU se oprește cu {type:'disabled'} (400 pe Sonnet 5.5)
 // ci cu {type:'between_tools'}, acceptat la effort ≤ high → effort 'medium' explicit
-export const MODEL_S = 'claude-sonnet-5-5'
-export const TARIF_S = { in: 2 / 1e6, out: 10 / 1e6 }
+export const MODEL_S = MODEL_SONNET
+export const TARIF_S = tarifBaza(MODEL_S)   // 2 / 10 $ pe 1M
 export const tarifS = (_tokeniIntrare: number) => TARIF_S
 export const PRAG_TREAPTA = 100_000
-export const TARIF_A = { mic: { in: 0.10 / 1e6, out: 0.50 / 1e6 }, mare: { in: 0.50 / 1e6, out: 2.50 / 1e6 } }
+// Haiku 5.5: 0,10 / 0,50 $ pe 1M până la PRAG_TREAPTA tokeni de intrare, 0,50 / 2,50 peste (PRET[MODEL_A].peste)
+export const TARIF_A = { mic: tarifBaza(MODEL_A), mare: { in: PRET[MODEL_A].peste!.in, out: PRET[MODEL_A].peste!.out } }
 // treapta după numărul de tokeni de intrare (la rezervare: octeții, care sunt ≥ tokenii — deci treapta nu poate fi subestimată)
 export const tarifA = (tokeniIntrare: number) => tokeniIntrare > PRAG_TREAPTA ? TARIF_A.mare : TARIF_A.mic
 

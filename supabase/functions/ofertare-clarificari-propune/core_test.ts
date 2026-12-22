@@ -4,6 +4,7 @@
 import { assert, assertEquals, assertFalse } from 'jsr:@std/assert@1'
 import { MODEL_IMPLICIT, MODELE, modelCerut, propuneClarificari, randCantitatePentruAI, sectiuneConflictePlanse } from './core.ts'
 import { cuPoartaLot } from '../_test/poarta_lot.ts'
+import { ID, MODEL_SONNET } from '../_shared/modele.mjs'
 
 Deno.test('F02: generatorul persistă propunere, fără aprobare implicită', async () => {
   const baza = supaFals({ ofertare_licitatii: [{ id: 95, stare_loturi: 'fara_loturi' }], ofertare_cerinte: [{ id: 1, text_cerinta: 'Cerință verificabilă' }] });
@@ -324,9 +325,9 @@ Deno.test('proveniență r5: propunerea nouă se scrie cu surse_cerinte_ids + su
   } finally { globalThis.fetch = vechi }
 })
 
-Deno.test('model (17.10.2026): implicit Sonnet 5.5 la 2/10 $ (nu 3/15); „claude-sonnet-5” din coadă → 5.5; Opus 5 rămâne', () => {
-  assertEquals(MODEL_IMPLICIT, 'claude-sonnet-5-5'); assertEquals(MODELE['claude-sonnet-5-5'], { in: 2 / 1e6, out: 10 / 1e6 })
-  assertEquals([modelCerut('claude-sonnet-5'), modelCerut('claude-opus-5'), modelCerut(undefined), modelCerut('x')], ['claude-sonnet-5-5', 'claude-opus-5', 'claude-sonnet-5-5', 'claude-sonnet-5-5'])
+Deno.test('model (17.10.2026): implicit Sonnet 5.5 la 2/10 $ (nu 3/15); „Sonnet 5” (ID.SONNET_5) din coadă → 5.5; Opus 5 rămâne', () => {
+  assertEquals(MODEL_IMPLICIT, MODEL_SONNET); assertEquals(MODELE[MODEL_SONNET], { in: 2 / 1e6, out: 10 / 1e6 })
+  assertEquals([modelCerut(ID.SONNET_5), modelCerut(ID.OPUS_5), modelCerut(undefined), modelCerut('x')], [MODEL_SONNET, ID.OPUS_5, MODEL_SONNET, MODEL_SONNET])
 })
 
 // ── F08 (audit edge 09.12.2026): răspunsul AI trunchiat / refuzat / incomplet = eroare ÎNAINTEA upsert-ului (nimic scris) ──

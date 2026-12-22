@@ -71,6 +71,7 @@ function mediu(docs: any[], fisiere: Record<string, Uint8Array | { mare: number 
       not: (c: string, o: string, p: string) => { filtre.push(r => !(o === 'like' && likeRe(p).test(String(r[c] ?? '')))); return b },
       eq: (c: string, v: unknown) => { if (!c.includes('->')) filtre.push(r => String(r[c]) === String(v)); else if (opt.cas) filtre.push(r => String(caleJson(r, c)) === String(v)); return b },
       neq: (c: string, v: unknown) => { filtre.push(r => String(r[c]) !== String(v)); return b },
+      gt: (c: string, v: unknown) => { filtre.push(r => Number(r[c]) > Number(v)); return b },   // paginarea keyset (#1486 r3)
       in: (c: string, v: unknown[]) => { filtre.push(r => v.map(String).includes(String(r[c]))); return b },
       is: (c: string, v: unknown) => { if (opt.cas) filtre.push(r => (caleJson(r, c) ?? null) === v); return b },
       update: (p: any) => { op = { tip: 'upd', patch: p }; return b },
@@ -89,6 +90,8 @@ function mediu(docs: any[], fisiere: Record<string, Uint8Array | { mare: number 
   }
   const rpc = (nume: string, a: any) => {
     if (nume === 'ofertare_doc_de_citit') return Promise.resolve({ data: true, error: null })
+    // 20270310a: aici migrarea NU e aplicată (funcția lipsește) → drumul de azi; drumul nou e în ingest_ocrl_test.ts
+    if (nume === 'fn_ofertare_ocrl_cere') return Promise.resolve({ data: null, error: { code: 'PGRST202', message: 'Could not find the function' }, status: 404 })
     if (nume === 'fn_ofertare_eligibilitate') {
       g.poarta++
       if (opt.elig === 'eroare_rpc') return Promise.resolve({ data: null, error: { message: 'function does not exist' } })

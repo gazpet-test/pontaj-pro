@@ -2,7 +2,8 @@ import { strict as assert } from 'node:assert'
 import { citesteAvizE3 } from './avizE3Handler.ts'
 import { MAX_INPUT_SONNET_E3, MAX_TOKENS_E3, REZERVA_E3, costMaximE3, limitaInputE3, rezervaE3 } from './avizE3.ts'
 import { costApel } from '../_shared/haiku55.ts'
-const SONNET = 'claude-sonnet-5-5'   // aviz_e3 citește mereu pe Sonnet 5.5 (decizia Răzvan 27.10.2026)
+import { ID } from '../_shared/modele.mjs'
+const SONNET = ID.SONNET_55   // aviz_e3 citește mereu pe Sonnet 5.5 (decizia Răzvan 27.10.2026)
 const COST = 1000 * 2 / 1e6 + 100 * 10 / 1e6   // usage-ul simulat la prețul Sonnet = 0,003 USD
 
 type Opt = { model?: string; owner?: boolean; user?: boolean; modul?: boolean; atribuire?: boolean; queryError?: boolean; refuzPlafon?: boolean; count?: number; timeout?: boolean; invalid?: boolean; usage?: boolean; refuzAI?: boolean; truncat?: boolean; settleError?: boolean; countEsuat?: boolean; countAruncat?: boolean;
@@ -118,7 +119,7 @@ Deno.test('P1-01 r2: costul MAXIM Sonnet (costApel la plafoanele impuse) încape
   // marja pentru o diferență numărare ↔ usage: cel puțin 2.000 de tokeni de intrare
   assert.ok(rezervaE3(SONNET) - max >= 2000 * 2 / 1e6 - 1e-12)
   // Haiku (izo-e3-ocr-local, rezerva din BD 0,05 USD, neatinsă) — tot sub rezervă
-  assert.ok(costMaximE3('claude-haiku-5-5') <= REZERVA_E3)
+  assert.ok(costMaximE3(ID.HAIKU_55) <= REZERVA_E3)
 })
 Deno.test('P1-02 r2: termenul global — fără timp rămas, apelul plătit nu pornește (cost 0)', async () => {
   let t = 0
@@ -189,7 +190,7 @@ Deno.test('model invalid => 400 înainte de rezervare; sonnet rezervat și decon
   assert.deepEqual(invalid.evenimente, [])
   const sonnet = await scenariu({ model:'sonnet' })
   assert.equal(sonnet.status, 200)
-  assert.equal(sonnet.body.model, 'claude-sonnet-5-5')
+  assert.equal(sonnet.body.model, ID.SONNET_55)
   assert.equal(sonnet.body.rotatie_grade, 0)
   assert.ok(Math.abs(sonnet.body.cost_usd - 0.003) < 1e-12)
   assert.deepEqual(sonnet.decontari, [sonnet.body.cost_usd])

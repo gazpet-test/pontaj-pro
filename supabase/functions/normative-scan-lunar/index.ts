@@ -38,6 +38,7 @@ import {
   faraRand, lotSarit, urmatorulPas, areNotaScan, linieNota, construiesteMail, grupeaza, esteTranzitoriu,
   consolidari, paginaPotrivita, verdictOficial, imparteLot, URL_LEGISLATIE, plafoneazaAI, ordineRulare, ordinePrioritate,
 } from './logic.js';
+import { ID } from '../_shared/modele.mjs'
 
 const DESTINATARI = ['razvan.trusu@gazpet.ro'];
 const MARIME_LOT = 4;           // v11: 4 (era 6) — cele 8 cautari se impart la mai putine acte
@@ -157,7 +158,7 @@ async function scaneazaAI(lot: any[], nume: string, r: any) {
       signal: AbortSignal.timeout(TIMEOUT_AI_MS),
       headers: { 'x-api-key': Deno.env.get('ANTHROPIC_API_KEY')!, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
       body: JSON.stringify({
-        model: 'claude-opus-5', max_tokens: 16000,
+        model: ID.OPUS_5, max_tokens: 16000,
         tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: CAUTARI_PE_LOT }],
         messages: [{ role: 'user', content: prompt }],
       }),

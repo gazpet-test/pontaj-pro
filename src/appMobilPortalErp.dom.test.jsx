@@ -40,7 +40,10 @@ function client({ rol = 'authenticated', faraAscultator = false } = {}) {
   const apeluri = [], tabele = [], ascultatori = new Set()
   const lant = tabel => {
     const rez = { data: tabel === 'profiles' ? { id: UID_A, name: 'ERP UNU', role: 'manager', is_owner: false } : [], error: null }
-    const o = { select: () => o, eq: () => o, order: () => o, maybeSingle: async () => rez, then: (a, b) => Promise.resolve({ data: [], error: null }).then(a, b) }
+    // porțile /m (21.12.2026): „Raport lucrare” apare doar cu cel puțin o lucrare alocată -> contul de test are una (ca înainte, butonul
+    // „Raport” e martorul că ecranul de start obișnuit a rămas)
+    const lista = tabel === 'profile_sites' ? [{ site_id: 1, sites: { id: 1, name: 'Lucrare test' } }] : []
+    const o = { select: () => o, eq: () => o, order: () => o, maybeSingle: async () => rez, then: (a, b) => Promise.resolve({ data: lista, error: null }).then(a, b) }
     return o
   }
   return {
@@ -55,7 +58,7 @@ function client({ rol = 'authenticated', faraAscultator = false } = {}) {
       onAuthStateChange: f => { if (faraAscultator) throw new TypeError('onAuthStateChange lipsa'); ascultatori.add(f); return { data: { subscription: { unsubscribe: () => ascultatori.delete(f) } } } },
     },
     from: t => { tabele.push(t); return lant(t) },
-    rpc: fn => { apeluri.push(fn); return Promise.resolve({ data: false, error: null }) },   // fn_concediu_mp_este_aprobator / probe_teren_drept
+    rpc: fn => { apeluri.push(fn); return Promise.resolve({ data: false, error: null }) },   // fn_concediu_mp_este_aprobator / probe_teren_acces
   }
 }
 // transportul fals al clientului portalului: răspunsul pe numele RPC-ului; fiecare cerere înregistrează funcția și contul din token

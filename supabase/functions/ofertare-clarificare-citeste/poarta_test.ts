@@ -10,9 +10,10 @@
 import { assert, assertEquals } from 'jsr:@std/assert@1'
 import { cerereH, fakeSupa, JWT_FALS_SERVICE, OWNER, RESP, RESP_ALTA, STRAIN } from '../_test/fake_supa.ts'
 import { handler } from './handler.ts'
+import { ID } from '../_shared/modele.mjs'
 
 // contractul așteptat de UI (OfertareClarificari.jsx) și de operator — scris independent de handler
-const MODEL_ASTEPTAT = 'claude-haiku-4-5-20251001'
+const MODEL_ASTEPTAT = ID.HAIKU_45_20251001
 const MSG_ROL = 'Citirea PDF-ului cu AI costă — o pornește doar ownerul sau un responsabil al licitației numit de owner / un admin Ofertare.'
 const MSG_INACCESIBILA = 'Clarificarea nu există sau nu ai acces la ea.'
 const MSG_ESUATA = 'Verificarea clarificării a eșuat; reîncearcă.'

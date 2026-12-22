@@ -27,6 +27,20 @@ export const ERORI = {
   pt_schema: 'Etapa 2a necesita verificare de catre administrator.',
   pt_preflight: 'Schema necesita verificare de catre administrator.',
   pt_garda: 'Operatie indisponibila.', pt_izolare: 'Operatie indisponibila.',
+  pt_limita: 'Lista este prea mare. Cere verificarea de catre administrator.',
+}
+// Citirile ecranului (migrarea 20270307b): functii DEFINER, aceleasi pentru contul ERP si pentru contul teren; niciun .from() pe tabele.
+// Fiecare intoarce jsonb; raspunsul trebuie sa aiba forma asteptata (eroare != lista goala, L18).
+export const RPC_CITIRI = ['probe_teren_acces', 'fn_probe_teren_proiecte', 'fn_probe_teren_active', 'fn_probe_teren_tronsoane',
+  'fn_probe_teren_calcule', 'fn_probe_teren_referinte', 'fn_probe_teren_stare']
+export function lista(d) {
+  if (!Array.isArray(d)) throw Object.assign(new Error('Raspuns neasteptat de la server.'), { code: 'PT_FORMA' })
+  return d
+}
+export function stareProba(d) {
+  if (!d || typeof d !== 'object' || !d.calcul || typeof d.calcul !== 'object' || !Array.isArray(d.utilaje) || !Array.isArray(d.citiri)
+    || !d.raport || typeof d.raport !== 'object') throw Object.assign(new Error('Raspuns neasteptat de la server.'), { code: 'PT_FORMA' })
+  return d
 }
 // Coloanele REALE ale logistica_active citite de ecran (tabelul nu are "nume" / "cod": cererea veche cadea cu 42703).
 export const COLOANE_UTILAJ = 'id,cod_intern,marca,model,nr_inmatriculare'

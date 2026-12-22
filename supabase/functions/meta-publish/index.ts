@@ -14,10 +14,11 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { mesajRefuz, textRaspuns } from '../_shared/haiku55.ts';
 import { decideActiune, editabila, poateAproba as poateAprobaDrept, STARI_EDITABILE, type Drepturi } from './acces.ts';
+import { MODEL_SONNET } from '../_shared/modele.mjs'
 
 const GRAPH = 'https://graph.facebook.com/v22.0';
 const BUCKET = 'rapoarte-zilnice';
-const MODEL = 'claude-sonnet-5-5';  // Sonnet 5.5 (17.10.2026; înainte Sonnet 5)
+const MODEL = MODEL_SONNET;  // Sonnet 5.5 (17.10.2026; înainte Sonnet 5)
 const CORS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, content-type, apikey, x-client-info',

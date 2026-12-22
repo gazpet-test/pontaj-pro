@@ -49,13 +49,14 @@ import { scrieCapitolCuUrma } from './scriere.ts'   // INTERDICȚIILE 3-5 la scr
 import { poateCheltui } from '../_shared/poartaCheltuiala.ts'   // poarta unică pe cheltuială (20261124a)
 // audit Ofertare 08.11.2026 (problemele 3–4): contextul tehnic — tipul capitolului, scheletul, normativele și extrasele din proiect
 import { tipCapitol, SCHELET, blocTehnic, esteDocTehnic } from './tehnic.mjs'
+import { MODEL_SONNET, tarifBaza } from '../_shared/modele.mjs'
 
 const ANTHROPIC_KEY = Deno.env.get('ANTHROPIC_API_KEY') || ''
 // 17.09 seara: Opus cu pachetul de fapte depășea limita de ~150 s a unui apel edge (EarlyDrop la
 // 2m53s). Sonnet 5 scrie același capitol în jumătate din timp; generarea în fundal (fără limită)
 // rămâne de făcut — vezi task.
-const MODEL = 'claude-sonnet-5-5'  // Sonnet 5.5 (17.10.2026; înainte Sonnet 5)
-const PRICE_IN = 2 / 1e6, PRICE_OUT = 10 / 1e6  // Sonnet 5.5: 2 / 10 $ pe 1M, ca Sonnet 5 (înainte 3 / 15 — greșit, cost raportat +50%)
+const MODEL = MODEL_SONNET  // Sonnet 5.5 (17.10.2026; înainte Sonnet 5)
+const { in: PRICE_IN, out: PRICE_OUT } = tarifBaza(MODEL)  // 2 / 10 $ pe 1M, din _shared/modele.mjs; Sonnet 5.5: 2 / 10 $ pe 1M, ca Sonnet 5 (înainte 3 / 15 — greșit, cost raportat +50%)
 // Cache pe Sonnet 5.5 (pagina oficială de prețuri platform.claude.com/docs/en/about-claude/pricing, verificată 17.10.2026 + mailul
 // Anthropic din 17.10): cache hit = 0,05 × intrarea = 0,10 $/MTok (pe Sonnet 5 era 0,1× = 0,20). Scrierea 5 min rămâne 1,25× = 2,50.
 const PRICE_CACHE_READ = 0.10 / 1e6

@@ -3,8 +3,8 @@
 // fără librării noi. Date SINTETICE.
 // jsdom nu e dependență a proiectului (ca la src/UscareConducta.test.jsx): se caută în node_modules sau în REDARI_JSDOM_DIR; fără el,
 // suita e SĂRITĂ VIZIBIL.
-// Ce probează (runda 2): la deschiderea lansatorului NU se enumeră proiecte și nu se cer drepturi pe proiect (doar o citire a rândului
-// propriu de modul); butonul apare după dreptul pe modulul Execuție; la apăsare se verifică doar proiectele ACTIVE, cu aceeași funcție ca
+// Ce probează (runda 2; porțile /m 21.12.2026): la deschiderea lansatorului NU se enumeră proiecte, nu se cer drepturi pe proiect și nu se
+// citește nimic în plus (dreptul de modul vine din profilul AuthContext); butonul apare după dreptul pe modulul Execuție; la apăsare se verifică doar proiectele ACTIVE, cu aceeași funcție ca
 // ecranul de uscare (fn_executie_nod_drept(proiect, true)); niciun drept = mesaj clar; un proiect -> direct ecranul; mai multe -> lista;
 // o verificare eșuată se arată și se reîncearcă (L18); paginarea se oprește la ieșire și un răspuns vechi sosit ultimul se ignoră (L24);
 // butoanele existente (și „Probe presiune”, cu și fără dreptul probelor) rămân la locul lor.
@@ -57,11 +57,21 @@ const USCARE = (id, proiect_id, extra = {}) => ({
 // drept: Map proiect -> true | false | 'eroare'; nivel = access_level pe 'executie' (null = fără rând, 'eroare' = citire eșuată);
 // probe = dreptul probelor pe teren; st.amana(tabel, filtre) = true -> citirea așteaptă eliberarea manuală (st.cereri), cu datele din
 // MOMENTUL cererii (ca un server real: răspunsul vechi poartă starea veche); st.citiri = toate citirile, în ordine
+// Porțile /m (21.12.2026): drepturile de modul NU se mai citesc din /m, vin din profilul AuthContext (prop authProfile / authGata, ca de la
+// RutaMobil) -> clientFals construiește și profilul (auth): pontajpro + logistica + 'executie' pe nivelul dat; nivel 'eroare' = profil
+// necunoscut (authGata false). Contul de test are o lucrare și e-mail intern, ca cele 4 butoane ale lansatorului să rămână martorii regresiei.
 function clientFals({ proiecte = [], uscari = [], drept = new Map(), nivel = 'editor', owner = false, probe = false } = {}) {
   const T = {
     profiles: [{ id: 'u1', name: 'TEST SANTIER', role: 'sef_santier', is_owner: owner }],
-    profile_sites: [], sites: [], executie_proiecte: proiecte, executie_uscari: uscari, executie_probe_tronsoane: [],
+    profile_sites: [{ id: 1, profile_id: 'u1', site_id: 1, sites: { id: 1, name: 'Lucrare test' } }], sites: [{ id: 1, name: 'Lucrare test', active: true }],
+    executie_proiecte: proiecte, executie_uscari: uscari, executie_probe_tronsoane: [],
     user_module_access: nivel && nivel !== 'eroare' ? [{ id: 1, profile_id: 'u1', module: 'executie', access_level: nivel }] : [],
+  }
+  const cuExecutie = nivel && nivel !== 'eroare'
+  const auth = {
+    profil: { id: 'u1', is_owner: owner, module_access: ['pontajpro', 'logistica', ...(cuExecutie ? ['executie'] : [])],
+      module_access_levels: { pontajpro: 'editor', logistica: 'editor', ...(cuExecutie ? { executie: nivel } : {}) } },
+    gata: nivel !== 'eroare',
   }
   const st = { drept, nivel, probe, amana: () => false, cereri: [], rpc: [], citiri: [] }
   const interogare = tabel => {
@@ -84,12 +94,14 @@ function clientFals({ proiecte = [], uscari = [], drept = new Map(), nivel = 'ed
     return q
   }
   const client = {
-    auth: { getUser: async () => ({ data: { user: { id: 'u1' } }, error: null }), getSession: async () => ({ data: { session: { user: { id: 'u1' } } }, error: null }) },
+    auth: { getUser: async () => ({ data: { user: { id: 'u1', email: 'test@gazpet.ro' } }, error: null }), getSession: async () => ({ data: { session: { user: { id: 'u1' } } }, error: null }) },
     from: interogare,
     storage: { from: () => ({ createSignedUrls: async () => ({ data: [], error: null }) }) },
     rpc: async (fn, a) => {
       st.rpc.push({ fn, a })
-      if (fn === 'probe_teren_drept') return { data: st.probe === true, error: null }
+      if (fn === 'probe_teren_acces') return { data: st.probe === true, error: null }
+      // citirile ecranului de probe (20270307b): liste goale, forma reala (jsonb array)
+      if (/^fn_probe_teren_(proiecte|active|tronsoane|calcule|referinte)$/.test(fn)) return { data: [], error: null }
       if (fn === 'fn_executie_contract_drept') return { data: false, error: null }
       if (fn === 'fn_executie_nod_drept') {
         const v = st.drept.get(a.p_proiect)
@@ -98,7 +110,7 @@ function clientFals({ proiecte = [], uscari = [], drept = new Map(), nivel = 'ed
       throw new Error('rpc neașteptat ' + fn)
     },
   }
-  return { client, st, T }
+  return { client, st, T, auth }
 }
 const stocareFalsa = () => {
   const m = new Map(), s = { key: i => [...m.keys()][i] ?? null, getItem: k => (m.has(k) ? m.get(k) : null), removeItem: k => { m.delete(k) }, setItem: (k, v) => { m.set(k, String(v)) } }
@@ -111,7 +123,8 @@ const verificari = fc => fc.st.rpc.filter(r => r.fn === 'fn_executie_nod_drept')
 let curata = []
 afterEach(() => { [...curata].reverse().forEach(f => f()); curata = []; vi.restoreAllMocks() })
 
-async function monteaza(fc, element = <MemoryRouter><AppMobilManageri /></MemoryRouter>) {
+async function monteaza(fc, el = null) {
+  const element = el || <MemoryRouter><AppMobilManageri authProfile={fc.auth.profil} authGata={fc.auth.gata} /></MemoryRouter>
   fals.cur = fc.client
   const j = new JSDOM('<!doctype html><div id="r"></div>', { pretendToBeVisual: true })
   const vechi = { window: globalThis.window, document: globalThis.document, localStorage: Object.getOwnPropertyDescriptor(globalThis, 'localStorage'), sessionStorage: Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage') }
@@ -150,13 +163,14 @@ const pozitii = (et, cerute) => cerute.map(l => et.findIndex(t => t.includes(l))
 const crescator = a => a.every((x, i) => x >= 0 && (i === 0 || x > a[i - 1]))
 
 dom(numeDom('Uscare conductă în lansatorul /m (jsdom + react-dom)'), () => {
-  it('runda 2: deschiderea lansatorului NU enumeră proiecte și nu cere drepturi pe proiect (doar rândul propriu de modul)', async () => {
+  // porțile /m: nici rândul propriu de modul nu se mai citește (regula se aplică pe profilul AuthContext)
+  it('deschiderea lansatorului NU enumeră proiecte, nu cere drepturi pe proiect și nu citește user_module_access', async () => {
     const fc = clientFals({ proiecte: Array.from({ length: 60 }, (_, i) => PROIECT(i + 1)), drept: new Map([[1, true]]) })
     const u = await monteaza(fc)
     expect(u.areButon('Uscare')).toBe(true)
     expect(enumerari(fc)).toEqual([])
     expect(verificari(fc)).toEqual([])
-    expect(fc.st.citiri.filter(c => c.tabel === 'user_module_access').map(c => c.eq)).toEqual([[['profile_id', 'u1'], ['module', 'executie']]])
+    expect(fc.st.citiri.filter(c => c.tabel === 'user_module_access')).toEqual([])
   })
 
   it('viewer pe Execuție sau fără rând -> butonul NU apare (și nimic enumerat)', async () => {
@@ -178,12 +192,18 @@ dom(numeDom('Uscare conductă în lansatorul /m (jsdom + react-dom)'), () => {
     expect(fc.st.citiri.some(c => c.tabel === 'user_module_access')).toBe(false)
   })
 
-  it('L18: citirea de modul eșuată = necunoscut -> butonul se arată, iar verificarea de la apăsare decide', async () => {
-    const fc = clientFals({ proiecte: [PROIECT(1)], drept: new Map([[1, false]]), nivel: 'eroare' })
+  // porțile /m (decizia owner-ului 21.12.2026): necunoscutul NU mai arată butonul (fail-closed, L18); înainte se arăta și decidea apăsarea
+  it('L18: profilul necunoscut (încă negata) -> butonul NU apare, nimic enumerat; apare când profilul e gata', async () => {
+    const fc = clientFals({ proiecte: [PROIECT(1)], drept: new Map([[1, true]]), nivel: 'eroare' })
     const u = await monteaza(fc)
-    expect(u.areButon('Uscare')).toBe(true)
-    await u.apasa(u.buton('Uscare'))
-    expect(u.text()).toContain('Nu ai drept de scriere pe niciun proiect activ de Execuție')
+    expect(u.text()).toContain('Raport')
+    expect(u.areButon('Uscare')).toBe(false)
+    expect(enumerari(fc)).toEqual([])
+    expect(verificari(fc)).toEqual([])
+    const editor = clientFals({ proiecte: [PROIECT(1)], drept: new Map([[1, true]]) })
+    curata.pop()()
+    const u2 = await monteaza({ ...fc, auth: editor.auth })
+    expect(u2.areButon('Uscare')).toBe(true)
   })
 
   it('la apăsare: doar proiectele ACTIVE se verifică (arhiva nu, nici cu uscări deschise); niciun drept = mesaj clar, nu ecran gol', async () => {
@@ -335,7 +355,7 @@ dom(numeDom('Uscare conductă în lansatorul /m (jsdom + react-dom)'), () => {
     const u = await monteaza(fc)
     expect(crescator(pozitii(u.etichete(), [...LANSATOR, 'Uscare conductă']))).toBe(true)
     expect(u.areButon('Probe presiune')).toBe(false)
-    expect(fc.st.rpc.filter(r => r.fn === 'probe_teren_drept').map(r => r.a)).toEqual([{ p_scriere: true }])
+    expect(fc.st.rpc.filter(r => r.fn === 'probe_teren_acces').map(r => r.a)).toEqual([{ p_scriere: true }])
   })
 
   it('regresie: cu dreptul probelor -> „Probe presiune” rămâne după butoanele lansatorului și deschide ecranul REAL de probe', async () => {

@@ -16,14 +16,15 @@
 // Ce pica una din verificari se scrie totusi, cu motivul, ca sa se vada de ce.
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { mesajRefuz, textRaspuns } from '../_shared/haiku55.ts';
+import { ID, tarifBaza } from '../_shared/modele.mjs'
 
 const CORS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
-const MODEL = 'claude-opus-5';
-const PRET_IN = 5 / 1e6, PRET_OUT = 25 / 1e6;
+const MODEL = ID.OPUS_5;
+const { in: PRET_IN, out: PRET_OUT } = tarifBaza(MODEL);  // 5 / 25 $ pe 1M, din _shared/modele.mjs
 const BUCKET = 'documente-personal';
 const PARALEL = 3;
 const BUGET_MS = 110_000;

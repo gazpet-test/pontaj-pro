@@ -11,6 +11,7 @@ import {
 } from './izoBuletineNdtLogica.js'
 import { comparaCitiri } from './lib/izoNdt.js'
 import { createHash, webcrypto } from 'node:crypto'
+import { MODEL_SONNET } from '../supabase/functions/_shared/modele.mjs'
 
 describe('completeazaDataLipsa', () => {
   it('completează doar celulele goale, fără să modifice intrarea sau datele existente', () => {
@@ -212,7 +213,7 @@ describe('normalizeazaCitire / mapeazaRaspunsEdge', () => {
     expect(fara.mesaj).not.toContain('motiv:')
   })
   const citireEdge = {
-    ok: true, model: 'claude-sonnet-5-5',
+    ok: true, model: MODEL_SONNET,
     citire: { antet: { numar: '403', data: '2026-10-28', tronson: 'T12', nr_randuri_tiparit: 2, partial: true, pagini_necitite: [3] },
       randuri: [{ cod_raw: 'GAZPET TR12 S127', rezultat: 'ACCEPTED' }, { cod_raw: 'GAZPET TR12 S126R', rezultat: 'ACCEPTED' }], incerte: [] },
   }
@@ -222,7 +223,7 @@ describe('normalizeazaCitire / mapeazaRaspunsEdge', () => {
     expect(r.citire.partial).toBe(true)
     expect(r.citire.pagini_necitite).toEqual([3])
     expect(r.citire.antet.nr_randuri_tiparit).toBe(2)
-    expect(r.citire.model).toBe('claude-sonnet-5-5')
+    expect(r.citire.model).toBe(MODEL_SONNET)
   })
   it('formă greșită = invalid (L18), nu listă goală', () => {
     expect(normalizeazaCitire({ antet: {} }).ok).toBe(false)
@@ -263,7 +264,7 @@ describe('normalizeazaCitire / mapeazaRaspunsEdge', () => {
 })
 
 describe('citirile salvate (20270115b): alegerea la deschidere și semnătura rândurilor', () => {
-  const C = (id, tip, stare = 'gata') => ({ id, tip, stare, citire: { randuri: [] }, model: 'claude-sonnet-5-5' })
+  const C = (id, tip, stare = 'gata') => ({ id, tip, stare, citire: { randuri: [] }, model: MODEL_SONNET })
   it('ultima principală; alternativa doar dacă e MAI NOUĂ decât ea; „in_curs” / „esuat” / fără citire nu se aleg', () => {
     expect(alegeCitiriSalvate([])).toEqual({ principal: null, alternativ: null })
     expect(alegeCitiriSalvate(null)).toEqual({ principal: null, alternativ: null })
@@ -355,8 +356,8 @@ describe('cererile de citire păstrate în browser (PR #1222 r2, P1 cheia pierdu
   })
   it('ce se păstrează pentru reluare = citirea BRUTĂ + costul, exact ca de la edge; cost lipsă / invalid = nimic de reluat (cheia rămâne „trimisa”)', () => {
     const citire = { antet: { numar: '1' }, randuri: [{ cod_raw: 'T12S1' }], incerte: [] }
-    expect(raspunsDeSalvat({ citire, cost_usd: 0.0123, cost_cunoscut: true, model: 'claude-sonnet-5-5' }))
-      .toEqual({ citire, cost_usd: 0.0123, cost_cunoscut: true, model: 'claude-sonnet-5-5' })
+    expect(raspunsDeSalvat({ citire, cost_usd: 0.0123, cost_cunoscut: true, model: MODEL_SONNET }))
+      .toEqual({ citire, cost_usd: 0.0123, cost_cunoscut: true, model: MODEL_SONNET })
     expect(raspunsDeSalvat({ citire, cost_usd: 0.37, cost_cunoscut: false }).model).toBeNull()
     for (const rau of [null, {}, { citire: null, cost_usd: 1, cost_cunoscut: true }, { citire, cost_usd: '0.1', cost_cunoscut: true }, { citire, cost_usd: -1, cost_cunoscut: true },
       { citire, cost_usd: NaN, cost_cunoscut: true }, { citire, cost_usd: 0.1 }, { citire, cost_usd: 0.1, cost_cunoscut: 'true' }]) {

@@ -841,16 +841,17 @@ describe('static: ecranele angajatului', () => {
     const din = [...bloc.matchAll(/public\.(fn_[a-z_]+)\(/g)].map(m => m[1]).sort()
     expect(din).toEqual([...RPC_ANGAJAT].sort())
   })
-  it('toate cele 6 RPC-uri ale angajatului sunt chemate (concediu + observații), poza trimisă NULL', () => {
+  it('toate cele 6 RPC-uri ale angajatului sunt chemate (concediu + observații), poza = id-ul din intenție sau NULL', () => {
     const cod = ANGAJAT.map(f => faraComentarii(citeste(f))).join('\n')
     const chemate = new Set(apeluri(cod).map(a => a.f))
     for (const f of RPC_ANGAJAT) expect(chemate.has(f)).toBe(true)
-    expect(cod).toMatch(/p_poza: null/)
+    // 20270307c: poza vine DOAR din conținutul intenției (id-ul confirmat de funcția edge), altfel NULL
+    expect(cod).toMatch(/p_poza: i\.continut\.poza \?\? null/)
     // anularea trimite versiunea văzută; depunerile trimit cheia din registru (aceeași la retrimitere) și conținutul canonic al intenției
     expect(cod).toMatch(/fn_portal_concediu_anuleaza', \{ p_cerere: c\.id, p_versiune_asteptata: c\.versiune \}/)
     // depunerile trimit cheia și conținutul INTENȚIEI (i = cea aleasă de trimiteIntentie sub lacăt), nu valorile formularului
     expect(cod).toMatch(/fn_portal_concediu_depune', \{ p_cheie: i\.cheie, p_data_start: i\.continut\.start, p_data_sfarsit: i\.continut\.sfarsit \}/)
-    expect(cod).toMatch(/fn_portal_observatie_depune', \{ p_cheie: i\.cheie, p_data: i\.continut\.data, p_tip: i\.continut\.tip, p_text: i\.continut\.text, p_poza: null \}/)
+    expect(cod).toMatch(/fn_portal_observatie_depune', \{ p_cheie: i\.cheie, p_data: i\.continut\.data, p_tip: i\.continut\.tip, p_text: i\.continut\.text, p_poza: i\.continut\.poza \?\? null \}/)
     for (const f of ['./portal/PortalConcediu.jsx', './portal/PortalObservatii.jsx']) {
       const c = faraComentarii(citeste(f))
       expect(c.indexOf('if (trimitRef.current) return')).toBeLessThan(c.indexOf('await trimiteIntentie('))

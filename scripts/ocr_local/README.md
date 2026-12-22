@@ -462,6 +462,20 @@ zi în `ocr_coada\arbitraj_cost.jsonl`, prag 15 %, reluare idempotentă pe `item
 reîncercare: rezultatul ambiguu = `necunoscut`, la om); rezultatul: `text_final.txt` + `rezolvare.json` în plan (publicate atomic,
 aceeași generație; ce nu e doar cosmetic rămâne la om, iar textul e atunci provizoriu). Pornire: `coada lucreaza --arbitraj <fișier>` + `ANTHROPIC_API_KEY` în mediu (`COADA_CITIRE.md`).
 
+### Drumul ERP implicit pentru scanate (21.12.2026, `erp_local.py`, Faza 2)
+Documentele SCANATE din Ofertare nu mai pleacă la Claude plătit: workerul NAS creează în BD o cerere de citire locală
+(migrarea 20270310a), iar pe serverul AI `python -B -m ocr_local erp-local --bucla` (sarcină programată, proces unic: mutex de OS
+pe `ocr_erp\erp_local.lock`) le ia prin edge-ul `ofertare-ocrl` (secretul `OCR_LOCAL_SECRET`, ca pilotul):
+`preia` → PDF (URL semnat, sha256 = cel din cerere) → planul cu **orientarea automată** (`orientare_auto.py`; pagina nedecisă rămâne
+`orientare_nerezolvata`) → cererea în coadă (`cine = erp-ocrl`; coada NU o arbitrează) → arbitrajul Claude pe diferențe cu banii în BD
+(`BancaERP`: rezervare pe plafonul licitației ÎNAINTEA fiecărui apel, decontare după; refuz de buget = oprire curată; prag pe fereastră:
+> 85 % la om din ultimele 40, după 20) → plasa pe documentele critice (pagini necitite transcrise de Claude, sub același plafon, cu notă
+vizibilă „un singur cititor”) → `text_scrie` (text cu „⟦PAGINA n⟧” + proveniența `ocr_local_neverificat`, atomic) sau `esec`.
+Semn de viață la fiecare fază și la 15 min (termenul cererii = 2 h). Rezultat ambiguu = reluat cu aceeași cheie / același text.
+Starea locală: `ocr_erp\e<cerere>_<sha12>\stare.json`; jurnalul `ocr_erp\jurnal.jsonl` (doar id-uri, stări, numere, costuri).
+Design, bani, prag, instalare: `docs/ofertare/OCR_LOCAL_IMPLICIT.md`. Teste: `python -B -m unittest ocr_local.test_erp_local`
+(cu `PYTHONPATH=scripts`; edge / coadă / Claude falși, arbitrajul real).
+
 Ambele cititoare primesc cadrul întreg, în paralel. Adaptorul apelează
 `read.run_reader(..., lock=False)` în procese separate, cu garda v5 și termen
 absolut; terminarea procesului oprește și firul intern MinerU. La gardă, la

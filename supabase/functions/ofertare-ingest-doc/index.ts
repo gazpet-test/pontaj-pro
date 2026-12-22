@@ -36,6 +36,7 @@ import { REGULA_TABEL, maxOut } from '../_shared/transcriereTabel.ts'   // v16: 
 import { scrieProvenienta } from '../_shared/provenientaText.ts'   // TKT-0329 B: proveniența textului (transcriere)
 import { faraGandire } from '../_shared/gandire.ts'   // Sonnet 5.5: 'disabled' = 400 → between_tools; Haiku 5.5 rămâne pe 'disabled'
 import { poateCheltui } from '../_shared/poartaCheltuiala.ts'   // poarta unică pe cheltuială (20261124a)
+import { MODEL_HAIKU, MODEL_SONNET, PRET, tarifBaza } from '../_shared/modele.mjs'
 
 // Punctul de injecție pentru testul handler-ului (garda_test.ts): producția folosește createClient-ul real.
 export const _deps = { createClient: createClient as (url: string, key: string, opt?: any) => any }
@@ -46,15 +47,15 @@ const BUCKET = 'ofertare'
 // Haiku nu pierde conținut, dar mută text între pagini (4 din 23 greșite); Sonnet ≈ Opus.
 // Documentele critice (fișa de date, clarificări, formulare) → Sonnet 5, felii de 2 pagini;
 // volumele (caiete, planșe, alta) → Haiku, felii de 8.
-// v15 (15.10.2026): volumele trec de pe Haiku 4.5 (1 / 5 $ pe 1M) pe Haiku 5.5. Prețul Haiku 5.5 e copiat din
-// _shared/ocrLocal.ts PRETURI['claude-haiku-5-5'] (nu se importă, ca să nu legăm funcția de modulul OCR):
+// v15 (15.10.2026): volumele trec de pe Haiku 4.5 (1 / 5 $ pe 1M) pe Haiku 5.5:
 // 0,10 / 0,50 $ pe 1M până la 100K tokeni de intrare PE CERERE, 0,50 / 2,50 $ peste (pragul se aplică pe fiecare apel).
 // Atenție: tokenizerul Haiku 5.5 numără ~30% mai mulți tokeni pe același text decât Haiku 4.5.
+// 22.12.2026: ID-urile și tarifele vin din _shared/modele.mjs (PRET, cu treapta), nu mai sunt copiate aici; valorile neschimbate.
 type Model = { id: string; in: number; out: number; felie: number; prag?: number; peste?: { in: number; out: number } }
 const MODELE: Record<string, Model> = {
-  haiku: { id: 'claude-haiku-5-5', in: 0.10 / 1e6, out: 0.50 / 1e6, felie: 8, prag: 100_000, peste: { in: 0.50 / 1e6, out: 2.50 / 1e6 } },
-  // Sonnet 5.5 (17.10.2026; înainte Sonnet 5, același preț): 2 / 10 $ pe 1M (sursa: _shared/ocrLocal.ts PRETURI['claude-sonnet-5-5']).
-  sonnet: { id: 'claude-sonnet-5-5', in: 2 / 1e6, out: 10 / 1e6, felie: 2 },
+  haiku: { id: MODEL_HAIKU, ...PRET[MODEL_HAIKU], felie: 8 },
+  // Sonnet 5.5 (17.10.2026; înainte Sonnet 5, același preț): 2 / 10 $ pe 1M.
+  sonnet: { id: MODEL_SONNET, ...tarifBaza(MODEL_SONNET), felie: 2 },
 }
 // Costul unui singur apel: rata se alege după tokenii de intrare ai ACELUI apel (prompt > prag ⇒ rata „peste”).
 export function costApel(M: Model, tokIn: number, tokOut: number): number {

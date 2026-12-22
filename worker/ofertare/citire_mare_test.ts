@@ -267,6 +267,25 @@ Deno.test('mărime diferită de BD (descărcare incompletă) și scan întreg �
   assertEquals(doc(bd2).analiza.citire_mare.stare, 'esuat'); assertEquals(doc(bd2).status_procesare, 'eroare')
 })
 
+Deno.test('20270310a (Jakarinos r1 P1): scan întreg peste 60 MB → predat citirii locale (amprenta + mărimea + paginile); funcția lipsă → eșecul explicit', async () => {
+  const octeti = new TextEncoder().encode('%PDF-1.4 scan')
+  const h = [...new Uint8Array(await crypto.subtle.digest('SHA-256', octeti))].map(x => x.toString(16).padStart(2, '0')).join('')
+  // instalată: predaLocal primește exact fișierul descărcat; starea citirii pe felii se închide „predat_local” înainte de predare
+  const bd = bdFalsa([{ ...DOC_770, size_bytes: octeti.length }], { signedUrl: () => dataUrl(octeti) })
+  const { f } = extractorFals(40, new Set(), () => '')
+  const primite: any[] = []
+  const r = await citesteMare(bd.supa, 770, { cerutDe: null, dirLucru: await Deno.makeTempDir(), pagini: async () => ({ nPag: 40 }), extractor: () => f,
+    predaLocal: async (i) => { primite.push({ ...i, stareLaPredare: doc(bd).analiza.citire_mare.stare }); return 'citire locală: cererea 9' } })
+  assertEquals(r, 'citire locală: cererea 9')
+  assertEquals(primite, [{ sha256: h, marime: octeti.length, nPag: 40, stareLaPredare: 'predat_local' }])
+  // funcția lipsă (null): eșecul explicit de până acum, oprit definitiv
+  const bd2 = bdFalsa([{ ...DOC_770, size_bytes: octeti.length }], { signedUrl: () => dataUrl(octeti) })
+  const r2 = await citesteMare(bd2.supa, 770, { cerutDe: null, dirLucru: await Deno.makeTempDir(), pagini: async () => ({ nPag: 40 }), extractor: () => f,
+    predaLocal: async () => null })
+  assertMatch(r2, /^eroare: niciuna din cele 40 pagini nu are strat de text \(scan\); citirea locală nu e instalată/)
+  assertEquals(doc(bd2).analiza.citire_mare.stare, 'esuat'); assertEquals(doc(bd2).status_procesare, 'eroare')
+})
+
 Deno.test('oprirea workerului (SIGTERM) nu consumă încercarea: documentul revine la starea dinainte (ignorat + motivul edge)', async () => {
   const octeti = new TextEncoder().encode('%PDF')
   const bd = bdFalsa([{ ...DOC_770, size_bytes: octeti.length }], { signedUrl: () => dataUrl(octeti) })

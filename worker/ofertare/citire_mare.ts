@@ -222,6 +222,10 @@ export type DepsMare = {
   pauzaReluareMs?: number
   log?: (...a: unknown[]) => void
   acum?: () => number
+  // 20270310a (Jakarinos r1 P1): un scan ÎNTREG (0 pagini cu text) se predă citirii locale (doi cititori pe serverul AI) prin
+  // fn_ofertare_ocrl_cere, cu amprenta și mărimea fișierului descărcat aici. Întoarce rezumatul (cererea creată / refuz / necunoscut) sau
+  // null = citirea locală nu e instalată (funcția lipsește) → eșecul explicit de până acum. Lipsă în teste = comportamentul vechi.
+  predaLocal?: (i: { sha256: string; marime: number; nPag: number }) => Promise<string | null>
 }
 
 // Citirea unui PDF mare, cap-coadă. Întoarce un rezumat pentru log, cu prefixul pe care îl înțelege proceseazaIngest:
@@ -325,7 +329,18 @@ export async function citesteMare(supa: any, docId: number, deps: DepsMare): Pro
       felii_esuate: ex.apeluri.filter(a => !a[2]).length, pagini_cu_text: cuText, pagini_fara_text: c.faraText.length,
       pagini_eroare: c.cuEroare, pagini_netrecute: c.netrecute.length, oprit: ex.oprit,
     }
-    // un scan întreg nu devine „citit”: 0 pagini cu text = eșec explicit (OCR-ul pe bucăți e alt drum, cu cost)
+    // un scan întreg nu devine „citit”: 0 pagini cu text = citire locală (20270310a) dacă e instalată, altfel eșec explicit
+    if (cuText === 0 && deps.predaLocal) {
+      // starea citirii pe felii se închide „predat_local” ÎNAINTE de predare (CAS pe rev-ul nostru): documentul nu mai e „în curs” aici
+      const cmP = { ...cm, ...urma, rev: crypto.randomUUID(), stare: 'predat_local', terminat_la: iso() }
+      if (!await scrie(revCurent, {}, cmP)) return 'eroare: scan întreg, dar starea citirii pe felii nu s-a putut închide (scriere concurentă) — nu predau'
+      const r = await deps.predaLocal({ sha256: dl.sha256, marime: dl.marime, nPag })
+      if (r != null) return r
+      // funcția lipsește (migrarea neaplicată): eșecul explicit de până acum, pe noua stare
+      const cmE = { ...cmP, rev: crypto.randomUUID(), stare: 'esuat', motiv: 'scan întreg; citirea locală nu e instalată' }
+      await scrie(cmP.rev, { status_procesare: 'eroare', eroare: `citire NAS (PDF mare): niciuna din cele ${nPag} pagini nu are strat de text (scan) — de citit cu OCR pe bucăți`.slice(0, 500) }, cmE)
+      return `eroare: niciuna din cele ${nPag} pagini nu are strat de text (scan); citirea locală nu e instalată`
+    }
     if (cuText === 0) return await esec(`niciuna din cele ${nPag} pagini nu are strat de text (scan) — pdftotext n-are ce extrage; de citit cu OCR pe bucăți`, true, urma)
 
     // 5. antetul, ca pe drumul obișnuit (doar dacă primele pagini au text)

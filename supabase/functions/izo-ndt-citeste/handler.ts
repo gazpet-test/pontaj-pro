@@ -25,6 +25,7 @@
 import type { SupabaseClient } from 'jsr:@supabase/supabase-js@2'
 import { costApel, jsonDinText, mesajRefuz, textRaspuns } from '../_shared/haiku55.ts'
 import { faraGandire, SONNET_55 } from '../_shared/gandire.ts'
+import { ID, MODEL_OPUS, MODEL_SONNET, tarifBaza } from '../_shared/modele.mjs'
 import { citesteCorp, sha256Hex } from '../_shared/ocrLocal.ts'
 import { utilizatorE3 } from '../_shared/izoE3Poarta.ts'
 import { EroareE3 } from '../ocr-packing-list/avizE3.ts'
@@ -33,12 +34,14 @@ import { desfaceIntervale, scoateListaSuduri } from './intervale.ts'
 import { type Felie, type FelieCitita, MAX_INPUT_FELIE, type ModFelii, REGULI_FELIE, completitudineIntreaga, etichetaPagini, feliiPdf, lipesteFelii, textFelie } from './felii.ts'
 
 // ── modele (D5: principal = Sonnet; „Citește din nou” = alternativ, doar la cererea MP-ului) ──────────────────────────────
-export const OPUS_55 = 'claude-opus-5-5'
+// 22.12.2026: modelele și tarifele vin din _shared/modele.mjs (principal = Sonnet-ul curent, alternativ = Opus-ul curent), valorile
+// neschimbate (azi Sonnet 5.5 și Opus 5.5).
+export const OPUS_55 = ID.OPUS_55
 // Lista permisă: doar modele cu preț cunoscut în tabelul de mai jos. Variabilele de mediu IZO_NDT_MODEL_PRINCIPAL /
 // IZO_NDT_MODEL_ALTERNATIV pot schimba modelul (D5 „schimbabile din setare”), dar numai în această listă.
 export const PRETURI_NDT: Record<string, { in: number; out: number }> = {
-  [SONNET_55]: { in: 2 / 1e6, out: 10 / 1e6 },   // = PRETURI_HAIKU din _shared/haiku55.ts
-  [OPUS_55]: { in: 5 / 1e6, out: 25 / 1e6 },     // tariful Opus 5 din repo; DE CONFIRMAT de chat înainte de deploy
+  [MODEL_SONNET]: tarifBaza(MODEL_SONNET),   // 2 / 10 $ pe 1M
+  [MODEL_OPUS]: tarifBaza(MODEL_OPUS),       // 5 / 25 $ pe 1M = tariful Opus 5 din repo; DE CONFIRMAT de chat înainte de deploy
 }
 export const MODELE_NDT = Object.keys(PRETURI_NDT)
 export type ModeleNdt = { principal: string; alternativ: string }
@@ -49,7 +52,7 @@ export function modeleNdt(envPrincipal?: string, envAlternativ?: string): Modele
     console.warn(`${nume} respins (nu e în lista permisă); folosim ${implicit}`)
     return implicit
   }
-  return { principal: alege(envPrincipal, SONNET_55, 'IZO_NDT_MODEL_PRINCIPAL'), alternativ: alege(envAlternativ, OPUS_55, 'IZO_NDT_MODEL_ALTERNATIV') }
+  return { principal: alege(envPrincipal, MODEL_SONNET, 'IZO_NDT_MODEL_PRINCIPAL'), alternativ: alege(envAlternativ, MODEL_OPUS, 'IZO_NDT_MODEL_ALTERNATIV') }
 }
 export const costNdt = (model: string, u: Parameters<typeof costApel>[1]) => costApel(model, u, PRETURI_NDT[model])
 // Gândirea: pe Sonnet 5.5 cea mai joasă setare e between_tools (faraGandire). Pentru Opus 5.5 configurația „fără gândire” nu e

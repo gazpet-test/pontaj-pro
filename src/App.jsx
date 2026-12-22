@@ -49,6 +49,7 @@ import AplicaPublic from './AplicaPublic.jsx'
 import ConcediuMobilPage from './ConcediuMobilPage.jsx'
 import HomeScada from './HomeScada.jsx'
 import { ADMIN_ALERTE_KEY, areAccesAdministrator } from './adminAlerte.js'
+import { areModul, esteContIntern } from './lib/accesModul.js'   // regula generică de modul + „cont intern”, comună cu ecranul /m
 // ════════════ Buton global „De aprobat" în navbar (12.06.2026) ════════════
 import DeAprobatButton from './DeAprobatButton.jsx'
 // Meniurile din bara de sus se randează prin portal — bara are overflow-x:auto
@@ -76,6 +77,7 @@ const MesajVocal = lazy(() => import('./MesajVocal.jsx'))   // 🎙 text → voc
 const Redari = lazy(() => import('./Redari.jsx'))   // 🌾 Redări teren (Lot 1 Transgaz) — docs/redari/CONTRACT_SCHEMA.md; modulul 'redari'
 const RedariMailOauthRetur = lazy(() => import('./redari/ui/MailOauthRetur.jsx'))   // întoarcerea de la Google (OAuth trimitere redari@), doar owner logat; F2b
 const RedariRaspunsPublic = lazy(() => import('./RedariRaspunsPublic.jsx'))   // formular public de răspuns cu token, fără login
+const SemnaturaPublicPage = lazy(() => import('./SemnaturaPublicPage.jsx'))   // /s#<token>: semnătura pe telefon (invitații HR prin SMS), fără login
 const RedariInformarePublic = lazy(() => import('./RedariInformarePublic.jsx'))   // informarea GDPR completă (țintă QR/link din convocator), fără login
 // 📱 SMS (20261130b): ruta proprie /sms pentru owner și modulul 'sms' (utilizator / test); nivelul real îl dă BD-ul (fn_sms_nivel)
 const SmsPagina = lazy(() => import('./sms/SmsPagina.jsx'))
@@ -107,8 +109,9 @@ function AuthProvider({ children }) {
       const { data } = await supabase.from('profiles').select('*').eq('id', userId).single()
       if (data) {
         // Load all sites for this manager
-        const { data: ps } = await supabase.from('profile_sites').select('site_id').eq('profile_id', userId)
+        const { data: ps, error: psErr } = await supabase.from('profile_sites').select('site_id').eq('profile_id', userId)
         data.site_ids = (ps || []).map(x => x.site_id)
+        data.site_ids_necitite = !!psErr || !Array.isArray(ps)   // TKT-2026-0422 (L18): listă necitită ≠ fără șantiere
         // Load module access (Logistică, Pontaj, etc.)
         const { data: ma } = await supabase.from('user_module_access').select('module, access_level').eq('profile_id', userId)
         data.module_access = (ma || []).map(x => x.module)
@@ -118,8 +121,9 @@ function AuthProvider({ children }) {
         setTimeout(async () => {
           const { data: d2 } = await supabase.from('profiles').select('*').eq('id', userId).single()
           if (d2) {
-            const { data: ps } = await supabase.from('profile_sites').select('site_id').eq('profile_id', userId)
+            const { data: ps, error: psErr } = await supabase.from('profile_sites').select('site_id').eq('profile_id', userId)
             d2.site_ids = (ps || []).map(x => x.site_id)
+            d2.site_ids_necitite = !!psErr || !Array.isArray(ps)
             const { data: ma2 } = await supabase.from('user_module_access').select('module, access_level').eq('profile_id', userId)
             d2.module_access = (ma2 || []).map(x => x.module)
             d2.module_access_levels = Object.fromEntries((ma2 || []).map(x => [x.module, x.access_level]))
@@ -139,13 +143,12 @@ function AuthProvider({ children }) {
 // ─── Module access helper ───────────────────────────────────────────────────
 // Acces dacă: is_owner (bypass total - Razvan + Marilena), SAU user_module_access conține fix cheia,
 // SAU conține orice sub-modul de tipul "<cheia>.xxx" (ex: 'pontajpro.pontaj' => are acces la 'pontajpro')
+// Regula generică stă în src/lib/accesModul.js (areModul), comună cu ecranul /m; rutele păstrează MEREU bypass-ul owner-ului.
 function hasModuleAccess(profile, moduleName) {
   if (!profile) return false
   // Vedere transversală: acord explicit inclusiv pentru owner; fără moștenire de la HR.
   if (moduleName === ADMIN_ALERTE_KEY) return areAccesAdministrator(profile)
-  if (profile.is_owner === true) return true
-  const ma = profile.module_access || []
-  return ma.some(m => m === moduleName || m.startsWith(moduleName + '.'))
+  return areModul(profile, moduleName, true)
 }
 
 function ProtectedRoute({ children, adminOnly = false, salaryAccess = false, requireModule = null, requireModuleExact = null }) {
@@ -172,11 +175,13 @@ function ProtectedRoute({ children, adminOnly = false, salaryAccess = false, req
 //  * /portal = pagina publică a activării (codul HR pe hârtie / QR); după activare, fără sesiune ERP, angajatul e dus la /m.
 // Contul ERP obișnuit nu vede niciodată ecranul portalului (are sesiune). Drepturile le decide serverul (rolul teren + sesiunea de 15 min).
 const stocareTelefon = () => { try { return window.localStorage } catch { return null } }
+// Porțile /m (21.12.2026): ecranul primește profilul din AuthContext (module_access / module_access_levels) și dacă e gata, ca prop
+// (AppMobilManageri nu importă din App.jsx); butoanele care depind de el stau ascunse până e gata
 function RutaMobil() {
-  const { session } = useAuth()
+  const { session, profile, profileReady } = useAuth()
   if (session === undefined) return <LoadingScreen />
   if (!session && areDispozitive(stocareTelefon())) return <PortalPagina />
-  return <ProtectedRoute><AppMobilManageri/></ProtectedRoute>
+  return <ProtectedRoute><AppMobilManageri authProfile={profile} authGata={profileReady}/></ProtectedRoute>
 }
 function RutaPortal() {
   const { session } = useAuth()
@@ -1502,6 +1507,27 @@ function DashboardPage() {
     }
   }
   if (load) return <Layout><div style={{display:'flex',justifyContent:'center',padding:80}}><div className="sp" style={{width:30,height:30}}/></div></Layout>
+  // TKT-2026-0422: fără drept pe toți angajații și fără niciun șantier alocat, loadData se oprește înainte de date → nu arătăm zerouri care par reale
+  const faraSantiere = profile != null && !isAdmin && !(profile?.site_ids?.length > 0)
+  const santiereNecitite = faraSantiere && profile?.site_ids_necitite === true   // eroare la citirea alocărilor: nu afirmăm „nu ai șantiere”
+  if (faraSantiere) return (
+    <Layout>
+      <div style={{fontSize:19,fontWeight:800,marginBottom:18}}>Bun venit{profile?.name?`, ${profile.name.split(' ')[0]}`:''}! 👋</div>
+      <MesajCompanieBox />
+      <div style={{background:G.surface,border:`1px solid ${G.yellow}55`,borderRadius:12,padding:'18px 20px',display:'flex',gap:14,alignItems:'flex-start'}}>
+        <span style={{fontSize:24}}>🏗️</span>
+        <div>
+          {santiereNecitite ? <>
+            <div style={{fontSize:14,fontWeight:800,color:G.yellow,marginBottom:6}}>Nu s-au putut citi șantierele tale</div>
+            <div style={{fontSize:12.5,color:G.muted,lineHeight:1.6}}>Panoul arată prezența angajaților de pe șantierele tale, dar lista lor nu s-a putut încărca acum. Reîncarcă pagina (Ctrl+Shift+R); dacă mesajul rămâne, anunță administratorul.</div>
+          </> : <>
+            <div style={{fontSize:14,fontWeight:800,color:G.yellow,marginBottom:6}}>Nu ai șantiere alocate — cere acces administratorului</div>
+            <div style={{fontSize:12.5,color:G.muted,lineHeight:1.6}}>Panoul arată prezența angajaților de pe șantierele tale. Contului tău nu i-a fost alocat încă niciun șantier, de aceea aici nu apare niciun angajat.</div>
+          </>}
+        </div>
+      </div>
+    </Layout>
+  )
   return (
     <Layout>
       <div style={{fontSize:19,fontWeight:800,marginBottom:18}}>Bun venit{profile?.name?`, ${profile.name.split(' ')[0]}`:''}! 👋</div>
@@ -9059,6 +9085,8 @@ export default function App() {
         <Route path="/redari/raspuns/:token" element={<Suspense fallback={<LoadingScreen/>}><RedariRaspunsPublic/></Suspense>}/>
         <Route path="/redari/informare" element={<Suspense fallback={<LoadingScreen/>}><RedariInformarePublic/></Suspense>}/>
         <Route path="/aplica" element={<AplicaPublic/>}/>
+        {/* Route PUBLIC semnătura electronică pe telefon (token în fragment, din SMS / linkul MP-ului) — FĂRĂ cont */}
+        <Route path="/s" element={<Suspense fallback={<LoadingScreen/>}><SemnaturaPublicPage/></Suspense>}/>
         <Route path="/" element={<ProtectedRoute><HomeDashboard/></ProtectedRoute>}/>
         <Route path="/panou" element={<ProtectedRoute requireModule="pontajpro"><DashboardPage/></ProtectedRoute>}/>
         <Route path="/pontaj" element={<ProtectedRoute requireModule="pontajpro"><PontajPage/></ProtectedRoute>}/>
@@ -9119,7 +9147,7 @@ function DoarIntern({ children }) {
   const [ok, setOk] = useState(null)
   useEffect(() => {
     supabase.auth.getUser().then(({ data: { user } }) =>
-      setOk((user?.email || '').toLowerCase().endsWith('@gazpet.ro')))
+      setOk(esteContIntern(user)))   // aceeași regulă ca butonul „Raportare problemă” din /m (src/lib/accesModul.js)
   }, [])
   if (ok === null) return null
   return ok ? children : <Navigate to="/" replace />

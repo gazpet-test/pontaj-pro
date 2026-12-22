@@ -5,10 +5,11 @@ import { turtesteCandidati, marcheazaSudoriNepotriviti, aplicaInsemexPrinPartene
 import { termenRO } from '../_shared/oraRO.ts'
 import { filtreazaDerivate, mesajLot } from '../_shared/eligibilLot.ts'   // loturi (20261024b)
 import { verdictRaspunsAi } from '../_shared/raspunsAi.ts'   // F08 (09.12.2026): răspuns AI complet înaintea scrierii
+import { ID, tarifBaza } from '../_shared/modele.mjs'
 
 const ANTHROPIC_KEY = Deno.env.get('ANTHROPIC_API_KEY') || ''
-const MODEL = 'claude-opus-5'
-const PRICE_IN = 5 / 1e6, PRICE_OUT = 25 / 1e6
+const MODEL = ID.OPUS_5
+const { in: PRICE_IN, out: PRICE_OUT } = tarifBaza(MODEL)  // 5 / 25 $ pe 1M, din _shared/modele.mjs
 
 
 const PROMPT = `Ești motorul de confruntare cerințe↔capabilități al modulului de ofertare Gazpet Instal (construcții conducte gaze). Primești: (1) cerințele unei licitații, (2) CATALOGUL REAL: autorizațiile personalului (propriu și extern), DOCUMENTELE DE STUDII ale persoanelor (diplome și calificări — id-uri cu prefix D), DOCUMENTELE FIRMEI (autorizații/certificate ale Gazpet Instal ca societate — id-uri cu prefix F) și partenerii, (3) termenul de depunere.
@@ -275,7 +276,7 @@ export async function propuneAcoperiri(supabase: any, body: any): Promise<any> {
       headers: { 'x-api-key': ANTHROPIC_KEY, 'anthropic-version': '2023-06-01', 'content-type': 'application/json', ...(Deno.env.get('ANTHROPIC_WORKSPACE_ID') ? { 'anthropic-workspace-id': Deno.env.get('ANTHROPIC_WORKSPACE_ID')! } : {}) },
       signal: AbortSignal.timeout(10 * 60_000),   // pe NAS nu există limita gateway-ului; pe edge oricum cade la 150 s
       body: JSON.stringify({
-        // Pe claude-opus-5 gandirea e PORNITA implicit cand `thinking` lipseste (spre deosebire
+        // Pe Opus 5 gandirea e PORNITA implicit cand `thinking` lipseste (spre deosebire
         // de Opus 4.8/4.7), iar tokenii de gandire se scad din max_tokens. La 9000 se intampla
         // ca taietura sa cada in blocul de gandire: nu ramane niciun bloc `text`, raspunsul pare
         // gol si rularea se oprea. O declaram explicit si ii dam loc. `budget_tokens` ar da 400.

@@ -37,7 +37,7 @@ export function descrieSursaOCR(meta) {
   }
   return `${numeModel(meta.model)} (citire directă)`
 }
-// cui îi aparține costul afișat (P2 r2). Ordinea contează: modelul local arbitrat („ocr_local:…+claude-sonnet-5-5”) conține și el
+// cui îi aparține costul afișat (P2 r2). Ordinea contează: modelul local arbitrat („ocr_local:…+<ID-ul Sonnet>”) conține și el
 // „sonnet”, deci prefixul ocr_local se verifică ÎNAINTEA citirii directe.
 export function costEticheta(meta) {
   if (!meta) return ''

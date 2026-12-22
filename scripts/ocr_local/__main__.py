@@ -1,6 +1,7 @@
 """python -m ocr_local <comanda> ... (PYTHONPATH=scripts, interpretorul env_mineru al lui Codex).
 Comenzi: plan | foaie-orientare | citeste | compara | reconciliaza | text-conv | erp <pas> (legatura cu ERP, client.py)
-| coada <adauga|stare|anuleaza|opreste|lucreaza> (coada.py) | e3 <...> (serviciul Izometrie).
+| coada <adauga|stare|anuleaza|opreste|lucreaza> (coada.py) | erp-local [--o-data|--bucla] (cererile ERP ale scanatelor, erp_local.py)
+| e3 <...> (serviciul Izometrie).
 In afara de `coada lucreaza` si `e3 serveste` (procesele unice de pe server), nicio comanda nu porneste un server sau un model."""
 import argparse, json, pathlib, sys, uuid
 
@@ -23,6 +24,10 @@ def main(argv=None):
         # coada de citire (24.11.2026): sesiunile cer (adauga / stare / anuleaza), un singur proces citeste (lucreaza)
         from .coada import main as coada_main
         return coada_main(args[1:])
+    if args and args[0] == 'erp-local':
+        # OCR local implicit (21.12.2026, Faza 2): cererile ERP ale documentelor scanate -> coada -> textul inapoi in ERP (erp_local.py)
+        from .erp_local import main as erp_local_main
+        return erp_local_main(args[1:])
     p = argparse.ArgumentParser(prog='ocr_local', description=__doc__)
     sub = p.add_subparsers(dest='cmd', required=True)
     a = sub.add_parser('plan', help='CPU: randare, rutare, orientare, deskew, benzi')

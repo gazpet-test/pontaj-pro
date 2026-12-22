@@ -8,7 +8,7 @@ import { stareSectiunePin, scriePin, mesajScriere, PIN_NOU } from './lib/pinQrDr
 import { removeLogisticaFiles } from './utils/logisticaStorage.js'
 import { recalculeazaPret, sursaBonComunValida } from './lib/logisticaPrB.js'
 import { filtreazaAlerteActiveStationare, activStationar } from './lib/logisticaActivStationar.js'
-import { confirmaCitiriAlimentari, confirmaAjustareManuala, incarcaSurseMaxime, textSursaValoriiActiv } from './lib/citiriBord.js'
+import { verificaCitiriPentruSalvare, campGarda, confirmaCitireDeVerificat, confirmaAjustareManuala, incarcaSurseMaxime, textSursaValoriiActiv } from './lib/citiriBord.js'
 import { regulaBordActiva, campuriAjustare, salveazaAjustareKmOre } from './lib/kmOreBord.js'
 import { alocaFaraQr } from './alimentariAlocare.js'
 import { separaDejaPrinQr, perimetruCitireQr, citesteQrRezervor, citesteRezervoare, mesajImportFisa } from './lib/importFisaQr.js'  // 07.12.2026: fișa sare peste ce a venit deja prin QR din rezervor
@@ -16,7 +16,7 @@ import { citesteTronsoane, cheieTronson, aplicaTronsonFisa, textRespinseTronson,
 import LitriTronsonLuna from './LitriTronsonLuna.jsx'
 import LogisticaAlocari from './logisticaAlocari/LogisticaAlocari.jsx'  // 13.12: alocări utilaje pe șantier (prelungire în masă, alocare, închidere, anulare)
 import { paginareKeyset } from './hrDeciziiUtil.js'
-import { STATUS_DESCHIS, FILTRU_BLOCATE, esteTransportBlocat, incarcaTransporturi, filtreazaTransporturi } from './lib/logisticaTransporturi.js'
+import { STATUS_DESCHIS, FILTRU_BLOCATE, esteTransportBlocat, incarcaTransporturi, filtreazaTransporturi, cautaTransporturi } from './lib/logisticaTransporturi.js'
 import { ziBucuresti } from './adminAlerte.js'
 import { ziUtc, adunaZile, dataRo, litri as fmtLitri, litriCuSemn, lipsesteFactura, avizDinObservatii, dataFacturiiDinObservatii, observatiiLibere, observatiiCuAviz, filtruDubluriServer, cautaDubluri, textAvertizareDubluri, valideazaFactura, construiesteCompletare, aplicaCas, ordoneazaIntrari, MESAJ_RAND_SCHIMBAT } from './lib/intrariVrac.js'  // 10.12.2026: intrările vrac + factura pe același rând
 import { creeazaActiunePv, mesajRezultatPv } from './pvPredareAvizActiune.js'  // TKT-2026-0379 r2 (L24), mic și fără dependențe
@@ -568,8 +568,10 @@ function AlimentareModal({ activ, onClose, onSaved, showToast, rezervoare, sites
     }
 
     setSaving(true)
-    // TKT-2026-0380: aceeași verificare anti-typo ca la fișele de service (salt / regres / plafon)
-    if (!(await confirmaCitiriAlimentari(supabase, [{ active_id: activ.id, data_alimentare: form.data_alimentare, km_la_alimentare: form.km_la_alimentare, ore_la_alimentare: form.ore_la_alimentare }]))) { setSaving(false); return }
+    // TKT-2026-0380: aceeași verificare anti-typo ca la fișele de service (salt / regres / plafon);
+    // TKT-2026-0413: + garda față de valoarea de pe utilaj; confirmarea omului merge în rând (campGarda)
+    const verif = await verificaCitiriPentruSalvare(supabase, [{ active_id: activ.id, data_alimentare: form.data_alimentare, km_la_alimentare: form.km_la_alimentare, ore_la_alimentare: form.ore_la_alimentare }])
+    if (!verif.ok) { setSaving(false); return }
     const { data: { user } } = await supabase.auth.getUser()
     
     const payload = {
@@ -590,8 +592,9 @@ function AlimentareModal({ activ, onClose, onSaved, showToast, rezervoare, sites
       created_by: user?.id,
       anomalie_confirmata: hasAnomalie ? anomalieConfirmata : false,
       anomalie_motiv: hasAnomalie && anomalieMotiv.trim() ? anomalieMotiv.trim() : null,
+      ...campGarda(verif, 0),
     }
-    
+
     const { error } = await supabase.from('logistica_alimentari').insert(payload)
     setSaving(false)
     
@@ -3224,7 +3227,8 @@ function EditAlimentareModal({ canDelete, alim, sites, rezervoare, pretMotorina,
     }
     setSplitSaving(true)
     // TKT-2026-0380: verificare anti-typo km / ore (confirmare explicită, nu blocare)
-    if (!(await confirmaCitiriAlimentari(supabase, [{ active_id: Number(splitForm.active_id), data_alimentare: alim.data_alimentare, km_la_alimentare: splitForm.km, ore_la_alimentare: splitForm.ore }]))) { setSplitSaving(false); return }
+    const verif = await verificaCitiriPentruSalvare(supabase, [{ active_id: Number(splitForm.active_id), data_alimentare: alim.data_alimentare, km_la_alimentare: splitForm.km, ore_la_alimentare: splitForm.ore }])
+    if (!verif.ok) { setSplitSaving(false); return }
     const { data: { user } } = await supabase.auth.getUser()
     const pretL = Number(alim.pret_per_litru || form.pret_per_litru) || null
     const { error } = await supabase.from('logistica_alimentari').insert({
@@ -3242,6 +3246,7 @@ function EditAlimentareModal({ canDelete, alim, sites, rezervoare, pretMotorina,
       bon_comun_id: bonId,
       created_by: user?.id || null,
       observatii: `[SPLIT BON ${bonInfo?.cod_bon || ''}] adăugat manual din alimentarea #${alim.id} (utilaj fără QR)`,
+      ...campGarda(verif, 0),
     })
     if (error) { setSplitSaving(false); showToast(`Eroare: ${error.message}`, 'error'); return }
     // bon complet după adăugare → îl închidem
@@ -3272,12 +3277,15 @@ function EditAlimentareModal({ canDelete, alim, sites, rezervoare, pretMotorina,
     // editat nu intră în referință, ca o cifră greșită corectată să nu fie judecată după ea însăși.
     const dataSchimbata = form.data_alimentare !== alim.data_alimentare
     const schimbat = (nou, vechi) => dataSchimbata || String(nou ?? '') !== String(vechi ?? '')
-    if (alim.active_id != null && !(await confirmaCitiriAlimentari(supabase, [{
+    const verif = alim.active_id != null ? await verificaCitiriPentruSalvare(supabase, [{
       active_id: alim.active_id, data_alimentare: form.data_alimentare,
       km_la_alimentare: schimbat(form.km_la_alimentare, alim.km_la_alimentare) ? form.km_la_alimentare : null,
       ore_la_alimentare: schimbat(form.ore_la_alimentare, alim.ore_la_alimentare) ? form.ore_la_alimentare : null,
-    }], { excludeAlimIds: [alim.id] }))) { setSaving(false); return }
+    }], { excludeAlimIds: [alim.id] }) : { ok: true }
+    if (!verif.ok) { setSaving(false); return }
     const payload = {
+      // TKT-2026-0413: confirmarea omului doar dacă citirea schimbată a fost semnalată; altfel BD păstrează / rejudecă marcajul
+      ...campGarda(verif, 0),
       data_alimentare: form.data_alimentare,
       cantitate_litri: Number(form.cantitate_litri),
       ore_la_alimentare: form.ore_la_alimentare ? Number(form.ore_la_alimentare) : null,
@@ -3300,6 +3308,28 @@ function EditAlimentareModal({ canDelete, alim, sites, rezervoare, pretMotorina,
     onSaved()
   }
   
+  // TKT-2026-0413: biroul confirmă citirea rămasă „de verificat” (CAS pe starea și citirea văzute; BD o rejudecă față de utilaj)
+  const [confirmand, setConfirmand] = useState(false)
+  const confirmRef = useRef(false)
+  const handleConfirmaCitirea = async () => {
+    if (confirmRef.current) return
+    confirmRef.current = true
+    setConfirmand(true)
+    try {
+      if (!window.confirm(`Confirmi că citirea de la bord e corectă?\n\n${alim.citire_bord_motiv || ''}\n\nKilometrajul / orele utilajului se actualizează la această valoare (dacă e mai mare decât cea de acum).`)) return
+      const r = await confirmaCitireDeVerificat(supabase, alim)
+      if (r === 'conflict') showToast('Alimentarea s-a schimbat între timp — lista s-a reîncărcat, verifică din nou.', 'warning')
+      else if (r === 'normala') showToast('✓ Citirea nu mai e neobișnuită față de valoarea de acum a utilajului; s-a salvat ca citire obișnuită.', 'success')
+      else showToast('✓ Citire confirmată; utilajul s-a actualizat.', 'success')
+      onSaved()
+    } catch (e) {
+      showToast(`Eroare: ${e?.message || e}`, 'error')
+    } finally {
+      confirmRef.current = false
+      setConfirmand(false)
+    }
+  }
+
   const handleDelete = async () => {
     if (!window.confirm(`Ștergi alimentarea de ${alim.cantitate_litri} L de pe ${fmtDate(alim.data_alimentare)}?\n\nStocul rezervorului va fi ajustat automat.`)) return
     setDeleting(true)
@@ -3340,7 +3370,25 @@ function EditAlimentareModal({ canDelete, alim, sites, rezervoare, pretMotorina,
           <FieldText label="Km" value={form.km_la_alimentare} onChange={v => setField('km_la_alimentare', v)} type="number" />
           <FieldText label="Ore lucrate" value={form.ore_lucrate_efectiv} onChange={v => setField('ore_lucrate_efectiv', v)} type="number" />
         </div>
-        
+
+        {/* TKT-2026-0413: citirea de bord marcată „de verificat” (QR / import / salvare fără confirmare) nu a urcat km / orele utilajului */}
+        {alim.citire_bord_stare === 'de_verificat' && (
+          <div style={{padding: 10, marginBottom: 12, background: G.orange + '15', border: `1px solid ${G.orange}66`, borderRadius: 8, fontSize: 12, color: G.text}}>
+            <div style={{fontWeight: 700, color: G.orange, marginBottom: 4}}>⚠️ Km / ore de verificat</div>
+            <div style={{marginBottom: 6}}>{alim.citire_bord_motiv || 'Citirea diferă mult de valoarea de pe utilaj.'}</div>
+            <div style={{color: G.muted, marginBottom: 8}}>Kilometrajul / orele utilajului NU s-au actualizat din această alimentare. Dacă cifra e greșită, corecteaz-o mai sus și salvează; dacă e corectă, confirm-o.</div>
+            <button onClick={handleConfirmaCitirea} disabled={confirmand || saving}
+              style={{...S.btnS, padding: '6px 10px', fontSize: 12, color: G.orange, borderColor: G.orange + '88', opacity: confirmand || saving ? 0.6 : 1}}>
+              {confirmand ? 'Se confirmă…' : '✓ Cifra e corectă — actualizează utilajul'}
+            </button>
+          </div>
+        )}
+        {alim.citire_bord_stare === 'confirmata' && (
+          <div style={{padding: 8, marginBottom: 12, border: `1px solid ${G.border2}`, borderRadius: 8, fontSize: 11, color: G.muted}}>
+            Citire neobișnuită confirmată{alim.citire_bord_confirmata_la ? ` la ${fmtDate(String(alim.citire_bord_confirmata_la).slice(0, 10))}` : ''}: {alim.citire_bord_motiv}
+          </div>
+        )}
+
         <div style={{display:'grid', gridTemplateColumns:'1fr 1fr', gap: 12, marginBottom: 8}}>
           <FieldText label="Preț/litru (RON/L)" value={form.pret_per_litru} onChange={handlePretLChange} type="number" placeholder="ex: 7.50" />
           <FieldText label="Cost total (RON)" value={form.pret_total} onChange={handleTotalChange} type="number" placeholder="ex: 380.50" />
@@ -3853,7 +3901,8 @@ function AlimentariBulkPage({ canDelete, active, ultimeAlim, sites, rezervoare, 
 
     setSavingId(activ.id)
     // TKT-2026-0380: verificare anti-typo km / ore (confirmare explicită, nu blocare)
-    if (!(await confirmaCitiriAlimentari(supabase, [{ active_id: activ.id, data_alimentare: dataAlim, km_la_alimentare: f.km_la_alimentare, ore_la_alimentare: f.ore_la_alimentare, eticheta: activ.cod_intern || activ.nr_inmatriculare || '' }]))) { setSavingId(null); return }
+    const verif = await verificaCitiriPentruSalvare(supabase, [{ active_id: activ.id, data_alimentare: dataAlim, km_la_alimentare: f.km_la_alimentare, ore_la_alimentare: f.ore_la_alimentare, eticheta: activ.cod_intern || activ.nr_inmatriculare || '' }])
+    if (!verif.ok) { setSavingId(null); return }
     const { data: { user } } = await supabase.auth.getUser()
     
     // Calc ore lucrate efectiv = ore_la_alimentare - ore_precedente (dacă e disponibil)
@@ -3874,8 +3923,9 @@ function AlimentariBulkPage({ canDelete, active, ultimeAlim, sites, rezervoare, 
       rezervor_id: isGazpet && rezervorActiv ? rezervorActiv.id : null,
       site_id: f.site_id ? Number(f.site_id) : null,
       created_by: user?.id,
+      ...campGarda(verif, 0),
     }
-    
+
     const { error } = await supabase.from('logistica_alimentari').insert(payload)
     setSavingId(null)
     
@@ -7416,6 +7466,7 @@ function TransporturiPage({ canDelete, active, sites, profile, accessLevel, show
   const [loadError, setLoadError] = useState('')
   const fetchReq = useRef(0)
   const [meleFilter, setMeleFilter] = useState(false)
+  const [cautare, setCautare] = useState('')  // TKT-2026-0420: mașină, șofer, repere, dată
   const [exportingExcel, setExportingExcel] = useState(false)
   const [showComanda, setShowComanda] = useState(false)
   const [editTransport, setEditTransport] = useState(null)
@@ -7483,7 +7534,10 @@ function TransporturiPage({ canDelete, active, sites, profile, accessLevel, show
   // Lista filtrată după status (în memorie) + ordinea: filtreazaTransporturi (src/lib/logisticaTransporturi.js).
   // „Aprobat” cuprinde și statusul vechi „programat” (KPI-ul „Aprobate” le numără împreună);
   // „Blocate” = exact regula bannerului de pe Active.
-  const list = useMemo(() => filtreazaTransporturi(allInPeriod, statusFilter, ziBucuresti()), [allInPeriod, statusFilter])
+  // Apoi căutarea (TKT-2026-0420), tot în memorie; lista afișată și exportul Excel = rezultatul ei.
+  const listaStatus = useMemo(() => filtreazaTransporturi(allInPeriod, statusFilter, ziBucuresti()), [allInPeriod, statusFilter])
+  const list = useMemo(() => cautaTransporturi(listaStatus, cautare), [listaStatus, cautare])
+  const cautareActiva = cautare.trim() !== ''
   const nrBlocate = useMemo(() => filtreazaTransporturi(allInPeriod, FILTRU_BLOCATE, ziBucuresti()).length, [allInPeriod])
   
   // KPI calculate din TOATE transporturile din perioadă (NU se schimbă cu filtrul status)
@@ -7621,7 +7675,22 @@ function TransporturiPage({ canDelete, active, sites, profile, accessLevel, show
             }}>{p.l}</button>
           ))}
         </div>
-        
+
+        {/* Căutare în lista din perioadă (după filtrul de status) — TKT-2026-0420 */}
+        <div style={{position:'relative', display:'flex', alignItems:'center', minWidth:220, flex:'0 1 300px'}}>
+          <input value={cautare} onChange={e => setCautare(e.target.value)}
+            placeholder="Caută: mașină, șofer, repere, dată..."
+            title="Nr. auto, cod, șofer, solicitant, plecare / destinație, conținut, observații, data (2026-12-05 sau 05.12.2026). Mai multe cuvinte = toate trebuie să apară."
+            style={{...S.input, padding:'7px 28px 7px 10px', fontSize:12, width:'100%',
+              borderColor: cautareActiva ? G.logistica : undefined}} />
+          {cautare && (
+            <button onClick={() => setCautare('')} title="Golește căutarea" style={{
+              position:'absolute', right:4, border:'none', background:'transparent',
+              color:G.muted, cursor:'pointer', fontSize:14, padding:'2px 6px', lineHeight:1
+            }}>×</button>
+          )}
+        </div>
+
         <div style={{flex:1}} />
         
         {/* Toggle "Doar ale mele" — MAI MARE și mai vizibil */}
@@ -7670,6 +7739,16 @@ function TransporturiPage({ canDelete, active, sites, profile, accessLevel, show
           <div style={{padding:40, textAlign:'center', color:G.muted}}>Se încarcă...</div>
         ) : list.length === 0 && loadError && allInPeriod.length === 0 ? (
           <div style={{padding:40, textAlign:'center', color:G.orange, fontSize:13}}>Lista nu e disponibilă (eroare la încărcare, vezi mai sus). Reîncercați cu Ctrl+Shift+R.</div>
+        ) : list.length === 0 && cautareActiva ? (
+          <div style={{padding:40, textAlign:'center', color:G.muted}}>
+            <div style={{fontSize:32, marginBottom:8}}>🔍</div>
+            <div style={{fontSize:14, fontWeight:700, color:G.text, marginBottom:4}}>Nimic găsit pentru „{cautare.trim()}” în perioada aleasă</div>
+            <div style={{fontSize:12}}>
+              Căutarea se face în lista afișată: transporturile din perioada aleasă, plus cele încă deschise (planificate mai devreme sau fără dată){statusFilter !== 'Toate' ? ', după statusul selectat' : ''}.
+              {perioadaFilter !== 'tot' && <> Pune perioada pe <strong style={{color:G.logistica}}>Toate</strong> ca să cauți în tot istoricul.</>}
+              {' '}<button onClick={() => setCautare('')} style={{border:'none', background:'transparent', color:G.logistica, cursor:'pointer', fontSize:12, textDecoration:'underline', padding:0}}>Golește căutarea</button>
+            </div>
+          </div>
         ) : list.length === 0 ? (
           <div style={{padding:40, textAlign:'center', color:G.muted}}>
             <div style={{fontSize:32, marginBottom:8}}>🚚</div>
@@ -9086,6 +9165,11 @@ function ArhivaAlimentariPage({ canDelete, profile, sites, rezervoare, pretMotor
                           {av.cod_intern && <span style={{color: G.logistica, fontFamily: 'monospace'}}>{av.cod_intern}</span>}
                           {av.nr_inmatriculare && <span style={{color: G.blue, fontFamily: 'monospace', marginLeft: 6}}>{av.nr_inmatriculare}</span>}
                         </div>
+                        {a.citire_bord_stare === 'de_verificat' && (
+                          <div title={a.citire_bord_motiv || ''} style={{display: 'inline-block', marginTop: 3, padding: '1px 6px', borderRadius: 4, fontSize: 10, fontWeight: 700, color: G.orange, background: G.orange + '18', border: `1px solid ${G.orange}55`}}>
+                            ⚠️ km / ore de verificat
+                          </div>
+                        )}
                       </td>
                       <td style={{padding: '8px 12px', textAlign: 'right', color: G.orange, fontWeight: 700, fontVariantNumeric: 'tabular-nums'}}>
                         {Number(a.cantitate_litri).toFixed(1)} L
@@ -9710,12 +9794,13 @@ function QrReconciliereTab({ profile, showToast }) {
     setProcessingId(alocModal.alim.id)
     // TKT-2026-0380: km-ul citit la pompă (din raportul Rompetrol) trece pe vehiculul ales →
     // aceeași verificare anti-typo ca la orice alimentare (confirmare explicită, nu blocare).
-    if (!(await confirmaCitiriAlimentari(supabase, [{ active_id: Number(alocModal.activeId), data_alimentare: alocModal.alim.data_alimentare, km_la_alimentare: alocModal.alim.km_la_alimentare }]))) { setProcessingId(null); return }
+    const verif = await verificaCitiriPentruSalvare(supabase, [{ active_id: Number(alocModal.activeId), data_alimentare: alocModal.alim.data_alimentare, km_la_alimentare: alocModal.alim.km_la_alimentare }])
+    if (!verif.ok) { setProcessingId(null); return }
     try {
       // TKT-2026-0383/0387: șantierul deja pus (ex. din Bulk) vine precompletat; se scrie doar dacă s-a schimbat,
       // cu CAS pe valoarea citită (și pe qr_status), ca să nu suprascrie o alocare făcută între timp
       // (alocaFaraQr în alimentariAlocare.js, cu teste pe un tabel fals).
-      const stare = await alocaFaraQr(supabase, alocModal.alim, alocModal.activeId, alocModal.siteId || null)
+      const stare = await alocaFaraQr(supabase, alocModal.alim, alocModal.activeId, alocModal.siteId || null, campGarda(verif, 0))
       if (stare === 'conflict') {
         showToast?.('Alimentarea a fost modificată între timp (alocată sau alt șantier) — lista s-a reîncărcat', 'warning')
         setAlocModal(null)
@@ -12676,16 +12761,18 @@ export default function LogisticaPage() {
     
     // TKT-2026-0380: verificare anti-typo km / ore pe tot fișierul, o singură confirmare cu lista.
     // Istoricul se citește de la un an înainte de prima dată din fișier (referința = ultimele citiri).
+    let verifImport = null
     if (deInserat.length) {
       const prima = deInserat.map(r => r.data_alimentare).filter(Boolean).sort()[0]
       const deLa = prima ? new Date(Date.UTC(Number(prima.slice(0, 4)) - 1, Number(prima.slice(5, 7)) - 1, Number(prima.slice(8, 10)))).toISOString().slice(0, 10) : null
-      const ok = await confirmaCitiriAlimentari(supabase,
+      verifImport = await verificaCitiriPentruSalvare(supabase,
         deInserat.map(r => ({ ...r, eticheta: `${r.data_alimentare} · ${r.activ_label}` })), { deLa })
-      if (!ok) { showToast('Import anulat: corectează citirile semnalate în fișier și reîncarcă-l.', 'info'); return }
+      if (!verifImport.ok) { showToast('Import anulat: corectează citirile semnalate în fișier și reîncarcă-l.', 'info'); return }
     }
-    const payload = deInserat.map(r => {
+    // TKT-2026-0413: rândurile semnalate de gardă și confirmate de om poartă confirmarea (același indice ca în deInserat)
+    const payload = deInserat.map((r, i) => {
       const { activ_label, site_label, ...rest } = r  // strip label-uri UI-only
-      return { ...rest, pret_per_litru: r.pret_total && r.cantitate_litri ? Number((r.pret_total / r.cantitate_litri).toFixed(4)) : null, created_by: user?.id }
+      return { ...rest, pret_per_litru: r.pret_total && r.cantitate_litri ? Number((r.pret_total / r.cantitate_litri).toFixed(4)) : null, created_by: user?.id, ...campGarda(verifImport, i) }
     })
     
     if (payload.length) {

@@ -1,0 +1,9 @@
+# L15 v2 - manifestul diferentelor pentru 20270308a_executie_totaluri_pachet_vechi (AMPRENTA_GLOBALA v2); familie TAB eticheta TAB operatie TAB amprenta
+# generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 4c30627976476b47df84cfd4accc7a3f01c8c97fc0005859e848099ea1272ada
+# clona: server_version_num 170006, rol postgres
+# clona: GLOBAL inainte 4e7e5e9a808e7b02553ac9fa70f5ade3 (34131 randuri), dupa 34fb525314428e376ed62791267b9b60 (34134 randuri); 5 obiecte
+functie	functie public.fn_executie_pachet_totaluri_instr()	creat	e00cc6bd47c4a993a96c11e9729711e7
+trigger	trigger public.executie_tevi.tg_tevi_totaluri_del	creat	0ce30af8b9250e28861c9c8a5ccdb708
+trigger	trigger public.executie_tevi.tg_tevi_totaluri_ins	creat	8cc25c86b51680e4664ce28e0b19b438
+trigger	trigger public.executie_tevi.tg_tevi_totaluri_upd	creat	f876aed87c96ed594c9660b39a96d6cb
+trigger	trigger public.executie_tevi.tg_tevi_update_totaluri	sters	-
