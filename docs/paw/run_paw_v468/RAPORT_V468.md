@@ -1,5 +1,18 @@
 # Paw v4.6.8 - jak pe Codex 0.179.0 + gpt-6.3-astra (NEINSTALAT) - raport
 
+## Rebazare r6 (22.12.2026): baza = Gemini v4.6.7b, nu v4.6.6
+
+Pe 22.12 s-a instalat v4.6.7 (PR #1467: `gemini_pw.py` `095A8556...`, `cgpt_pw.py` `F2356E7C...`, `SHA256.json` `5457CA74...`),
+iar testul ei de canal a picat la 5b (refuz corect, cod gresit); corectura e v4.6.7b (PR #1493, doar `gemini_pw.py` + linia lui din
+manifest, `E045DB75...`). Ordinea propusa: **v4.6.7b, apoi v4.6.8**. Fata de r5, aici se schimba DOAR baza (nimic din delta jak):
+- branch-ul include v4.6.7 + v4.6.7b (merge, fara rescrierea istoricului): `run_paw_v464` = pachetul v4.6.7b;
+- `run_paw_v468/gemini_pw.py` = copia octet cu octet a lui v4.6.7b; `SHA256.json`: linia `gemini_pw.py` = `E045DB75...` (celelalte 8
+  neschimbate = cele instalate azi; cele 3 jak neschimbate fata de r5);
+- `jak.ps1`, `jak_config_probe.py`, `install.ps1`, `run_paw.ps1` si fisierele cdx: NEATINSE (aceleasi hash-uri ca la r5 si ca in bin).
+`AssertJakDelta` cere ca tot ce nu e jak sa fie exact ce e in `bin`: cu v4.6.7 instalat si v4.6.7b neinstalat, pasul 2 / `JakRuntime`
+refuza la `gemini_pw.py` (sigur) pana se instaleaza v4.6.7b. Daca v4.6.7b mai trece prin runde de review, copia de aici se reface
+pe hash-ul final. `cgpt_pw.py` nu e in manifest (helper vechi): faza `JakRuntime` nu il atinge.
+
 ## Runda 5 (dupa NO-GO Jakarinos r4) - ce s-a reparat
 
 | Punct r4 | Reparatie | Unde | Teste |
@@ -48,6 +61,8 @@ promptului.
 
 ## Baza: ce e instalat azi
 
+**Actualizat la r6 (22.12):** baza e v4.6.7b (vezi "Rebazare r6" sus). Textul de mai jos e starea de la r1-r5 (21.12).
+
 `C:\ProgramData\Gazpet\Paw\bin` = octet cu octet `docs/paw/run_paw_v464` (v4.6.6): toate cele 12 fisiere si
 `SHA256.json` au acelasi SHA256 (comparat pe server, 21.12.2026). v4.7 (cxw, `run_paw_v47`) NU e instalat
 (`run_paw.ps1` si `install.ps1` difera), iar v4.6.7 (PR #1467, Gemini/Copilot) e deschis, neinstalat.
@@ -63,7 +78,7 @@ rebazeaza (pasul 2 din runbook si `AssertJakDelta` refuza altfel, sigur).
 | `jak_config_probe.py` | `FEATURES_OFF` (aceeasi lista, test de paritate), model / efort / actualizare verificate, `plugins` / `marketplaces` din config = refuz. |
 | `install.ps1` | Faze noi `JakRuntime` (doar runtime-ul jak, peste instalarea existenta) si `JakRollback`. `Install` complet: cdx fixat pe 0.162.0 prin constanta `GetCdxPinnedVersion` (r3; fara parametru) si instaleaza si runtime-ul jak. |
 | `SHA256.json` | 3 linii noi (jak.ps1, jak_config_probe.py, install.ps1); celelalte 9 = cele instalate. |
-| `run_paw.ps1`, `run_paw.cmd`, `cdx*.ps1/.cs`, `gemini_pw.py` | NESCHIMBATE (legatura certificatului cdx ramane identica). |
+| `run_paw.ps1`, `run_paw.cmd`, `cdx*.ps1/.cs`, `gemini_pw.py` | NESCHIMBATE fata de baza (legatura certificatului cdx ramane identica); r6: `gemini_pw.py` = v4.6.7b. |
 
 SHA256 `SHA256.json` = vezi descrierea PR-ului (se recalculeaza la fiecare runda).
 

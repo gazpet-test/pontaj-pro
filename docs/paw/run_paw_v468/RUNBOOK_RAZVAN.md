@@ -40,9 +40,11 @@ A = PowerShell 5.1 admin Gazpet-Ai; N = acelasi cont NE-elevat. Orice eroare = S
   verifica, apoi se schimba dintr-o data (redenumirea folderului); la orice eroare totul revine singur. Revenirea
   se poate relua oricand pana reuseste.
 
-**Daca intre timp s-a instalat v4.6.7 (PR #1467, Gemini/Copilot):** pasul 2 pica la `Difera de instalat: gemini_pw.py`
-(sau la manifest). Nu e periculos: se cere chat-ului rebazarea v4.6.8 peste v4.6.7 (copiile fisierelor Gemini /
-Copilot + `SHA256.json` refacut), apoi se reiau pasii.
+**Baza (r6, 22.12.2026): Gemini v4.6.7b (PR #1493).** v4.6.7 (PR #1467) s-a instalat pe 22.12; v4.6.7b o corecteaza
+(testul de canal 5b). Pachetul acesta are `gemini_pw.py` = v4.6.7b (`E045DB75...`), deci **se instaleaza DUPA v4.6.7b**.
+Cu v4.6.7 (`095A8556...`) inca in `bin`, pasul 2 pica la `Difera de instalat: gemini_pw.py` (si `JakRuntime` la
+`jak_delta_nepermis: gemini_pw.py`): nu e periculos, nimic schimbat - intai v4.6.7b (runbook-ul lui), apoi acesti pasi.
+Orice alta versiune Paw instalata intre timp = rebazare ceruta chat-ului, apoi se reiau pasii.
 
 ## 1. Variabile (A si N, in orice consola noua, inclusiv la revenire)
 
@@ -325,5 +327,5 @@ $lines | ForEach-Object { Write-Host $_ }
 if ($cod -ne 0) { throw 'JakRollback esuat - copiaza mesajul pentru chat' }
 ```
 
-Apoi pasul 4 (certificatul cdx valid) si un smoke jak cu v4.6.6: `& "$Bin\run_paw.cmd" jak $B1 <iesire> gpt-6-astra`
+Apoi pasul 4 (certificatul cdx valid) si un smoke jak pe baza de dinainte (v4.6.7b): `& "$Bin\run_paw.cmd" jak $B1 <iesire> gpt-6-astra`
 (pe 0.162.0 modelul 6.3 nu exista). `$StageDir` se redenumeste (A) inainte de o noua incercare a pasului 3.

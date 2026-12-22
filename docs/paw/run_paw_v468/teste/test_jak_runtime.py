@@ -21,7 +21,7 @@ import tomllib
 import unittest
 
 HERE = Path(__file__).resolve().parent.parent          # docs/paw/run_paw_v468
-V464 = HERE.parent / 'run_paw_v464'                     # pachetul instalat azi (v4.6.6)
+V464 = HERE.parent / 'run_paw_v464'                     # baza pachetului (r6: v4.6.7b, PR #1493; inainte v4.6.6)
 PS = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'),
                   r'System32\WindowsPowerShell\v1.0\powershell.exe')
 CDX_BOUND = ('run_paw.cmd', 'run_paw.ps1', 'cdx.ps1', 'cdx_security.ps1', 'certifica_cdx.ps1',
