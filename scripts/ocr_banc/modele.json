@@ -1,0 +1,70 @@
+{
+ "versiune": "ocr-banc-modele-v1",
+ "nota": "Numele depozitelor vin din cercetarea din 21.12.2026 si NU au fost verificate online la scriere (acces web blocat pentru sesiunea de cod): `verifica` le confirma pe Hugging Face, fixeaza revizia (sha) si refuza licentele necomerciale. Un nume gresit = refuz explicit; se corecteaza aici, intr-un commit.",
+ "dosar_modele": "C:/Users/Gazpet-Ai/ocrlab_modele_noi",
+ "iesire": "C:/Users/Public/paw-data/out/ocr_banc",
+ "gpu_lock": "C:/Users/Public/paw-data/gpu.lock",
+ "termen_s": 180,
+ "licente_permise": ["apache-2.0", "mit", "bsd-2-clause", "bsd-3-clause"],
+ "radacini_set": [
+  "C:/Users/Public/paw-data/licitatii/drobeta_CN1098898/ocr",
+  "C:/Users/Public/paw-data/licitatii/drobeta_CN1098898/ocr_precedente",
+  "C:/Users/Public/paw-data/licitatii/cahul_moldova/ocr"
+ ],
+ "modele": {
+  "lighton3_1b": {
+   "repo": "lightonai/LightOnOCR-3-1B", "revizie": null, "adaptor": "vllm", "dosar": "lighton3_1b",
+   "greutati": ["*.safetensors"],
+   "server": {"port": 8027, "nume_servit": "banc_lighton3_1b",
+              "argumente": ["serve", "{dosar}", "--host", "127.0.0.1", "--port", "8027", "--served-model-name", "banc_lighton3_1b",
+                            "--gpu-memory-utilization", "0.85", "--max-model-len", "16384", "--max-num-seqs", "8"]},
+   "prompt": null, "cerere": {"temperature": 0, "max_tokens": 8192}, "format": "markdown",
+   "nota": "aceeasi forma de apel ca LightOnOCR-2 din productie (doar imaginea); daca fisa modelului cere alt prompt / alte setari, se trec aici"
+  },
+  "lighton3_08b": {
+   "repo": "lightonai/LightOnOCR-3-0.8B", "revizie": null, "adaptor": "vllm", "dosar": "lighton3_08b",
+   "greutati": ["*.safetensors"],
+   "server": {"port": 8028, "nume_servit": "banc_lighton3_08b",
+              "argumente": ["serve", "{dosar}", "--host", "127.0.0.1", "--port", "8028", "--served-model-name", "banc_lighton3_08b",
+                            "--gpu-memory-utilization", "0.85", "--max-model-len", "16384", "--max-num-seqs", "8"]},
+   "prompt": null, "cerere": {"temperature": 0, "max_tokens": 8192}, "format": "markdown",
+   "nota": "optional (viteza)"
+  },
+  "dots_ocr": {
+   "repo": "rednote-hilab/dots.ocr", "revizie": null, "adaptor": "vllm", "dosar": "dots_ocr",
+   "greutati": ["*.safetensors"],
+   "server": {"port": 8029, "nume_servit": "banc_dots_ocr",
+              "argumente": ["serve", "{dosar}", "--host", "127.0.0.1", "--port", "8029", "--served-model-name", "banc_dots_ocr",
+                            "--trust-remote-code", "--gpu-memory-utilization", "0.85", "--max-model-len", "16384", "--max-num-seqs", "8"]},
+   "prompt_fisier": "dots_layout_all_en.txt", "cerere": {"temperature": 0, "max_tokens": 8192}, "format": "dots_json",
+   "nota": "promptul de layout (tabele HTML + ordinea de citire) copiat VERBATIM din depozitul GitHub al modelului; dosarul local fara puncte in nume (cerinta dots.ocr la --trust-remote-code)"
+  },
+  "dots_mocr": {
+   "repo": "rednote-hilab/dots.mocr", "revizie": null, "adaptor": "vllm", "dosar": "dots_mocr",
+   "greutati": ["*.safetensors"],
+   "server": {"port": 8030, "nume_servit": "banc_dots_mocr",
+              "argumente": ["serve", "{dosar}", "--host", "127.0.0.1", "--port", "8030", "--served-model-name", "banc_dots_mocr",
+                            "--trust-remote-code", "--gpu-memory-utilization", "0.85", "--max-model-len", "16384", "--max-num-seqs", "8"]},
+   "prompt_fisier": "dots_mocr_layout.txt", "cerere": {"temperature": 0, "max_tokens": 8192}, "format": "dots_json",
+   "nota": "alternativa la dots_ocr (se ruleaza doar unul daca timpul e scurt); numele depozitului e de confirmat"
+  },
+  "paddle_vl18_corectii": {
+   "repo": "PaddlePaddle/PaddleOCR-VL-1.8", "repo_suplimentare": ["PaddlePaddle/PP-DocLayoutV4"], "revizie": null, "adaptor": "paddle",
+   "dosar": "paddlex_cache",
+   "greutati": ["**/*.safetensors", "**/*.pdiparams"],
+   "dosare_paddle": {"PaddleOCR-VL-1.8": "PaddlePaddle/PaddleOCR-VL-1.8", "PP-DocLayoutV4": "PaddlePaddle/PP-DocLayoutV4"},
+   "constructor": {"use_doc_unwarping": true, "use_seal_recognition": true},
+   "predict": {},
+   "nota": "VARIANTA PRINCIPALA (brief): corectia de deformare si stampilele PORNITE. Numele exacte ale parametrilor (si eventual pipeline_version pentru 1.8) se iau din fisa modelului; un parametru necunoscut da eroare la pornire, nu e ignorat"
+  },
+  "paddle_vl18_implicit": {
+   "repo": "PaddlePaddle/PaddleOCR-VL-1.8", "repo_suplimentare": ["PaddlePaddle/PP-DocLayoutV4"], "revizie": null, "adaptor": "paddle",
+   "dosar": "paddlex_cache",
+   "greutati": ["**/*.safetensors", "**/*.pdiparams"],
+   "dosare_paddle": {"PaddleOCR-VL-1.8": "PaddlePaddle/PaddleOCR-VL-1.8", "PP-DocLayoutV4": "PaddlePaddle/PP-DocLayoutV4"},
+   "constructor": {},
+   "predict": {},
+   "nota": "control: setarile implicite (corectiile oprite), ca sa se vada ce aduc ele"
+  }
+ }
+}
