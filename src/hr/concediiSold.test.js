@@ -7,7 +7,7 @@ const MIG = readFileSync(new URL('../../supabase/migrations/20270310b_concedii_p
 const PANOU = readFileSync(new URL('./ConcediiSold.jsx', import.meta.url), 'utf8').replace(/\r/g, '')
 const TAB = readFileSync(new URL('../TabConcedii.jsx', import.meta.url), 'utf8').replace(/\r/g, '')
 
-const rand = (o = {}) => ({ angajat_id: 1, an: 2027, drept_zile: 21, zile_aprobate: 5, zile_in_curs: 2, zile_co_pontaj: 7, zile_ramase: 14, ...o })
+const rand = (o = {}) => ({ angajat_id: 1, an: 2027, drept_zile: 21, zile_aprobate: 5, zile_in_curs: 2, zile_co_pontaj: 7, zile_co_fara_cerere: 0, zile_ramase: 14, ...o })
 
 describe('anCurentRo (L17: ora României)', () => {
   it('31 decembrie 23:30 UTC = deja 1 ianuarie la București', () => {
@@ -24,9 +24,10 @@ describe('normalizeazaSold (L18: lipsă ≠ 0)', () => {
     expect(n).toEqual({ randuri: [rand()], invalide: 0, trunchiat: false, eroare: null })
   })
   it('valoare lipsă, null, text sau alt an = rând neclar, nu 0', () => {
-    const n = normalizeazaSold([rand({ zile_ramase: null }), rand({ zile_aprobate: '5' }), rand({ an: 2026 }), (({ zile_in_curs, ...r }) => r)(rand()), null, rand({ angajat_id: 2 })], 2027)
+    const n = normalizeazaSold([rand({ zile_ramase: null }), rand({ zile_aprobate: '5' }), rand({ an: 2026 }), (({ zile_in_curs, ...r }) => r)(rand()), null,
+      (({ zile_co_fara_cerere, ...r }) => r)(rand()), rand({ angajat_id: 2 })], 2027)
     expect(n.randuri.map(r => r.angajat_id)).toEqual([2])
-    expect(n.invalide).toBe(5)
+    expect(n.invalide).toBe(6)
   })
   it('răspuns care nu e listă = eroare, nu listă goală', () => {
     const n = normalizeazaSold(null, 2027)
@@ -41,9 +42,13 @@ describe('normalizeazaSold (L18: lipsă ≠ 0)', () => {
 })
 
 describe('calculele afișate', () => {
-  it('zile CO din pontaj fără cerere = pontaj − aprobate − în curs, niciodată negativ', () => {
-    expect(zileFaraCerere(rand({ zile_co_pontaj: 9, zile_aprobate: 5, zile_in_curs: 2 }))).toBe(2)
-    expect(zileFaraCerere(rand({ zile_co_pontaj: 3, zile_aprobate: 5, zile_in_curs: 2 }))).toBe(0)
+  it('zile CO din pontaj fără cerere = valoarea calculată pe ZILE în BD, nu diferența totalurilor (review r4)', () => {
+    // 5 zile CO în iulie fără cerere + o cerere pe 5 zile în august: totalurile dau 0, zilele neacoperite sunt 5
+    expect(zileFaraCerere(rand({ zile_co_pontaj: 5, zile_aprobate: 0, zile_in_curs: 5, zile_co_fara_cerere: 5 }))).toBe(5)
+    expect(zileFaraCerere(rand({ zile_co_pontaj: 9, zile_aprobate: 5, zile_in_curs: 2, zile_co_fara_cerere: 0 }))).toBe(0)
+  })
+  it('migrarea: fără cerere = zilele CO care NU sunt în mulțimea zilelor acoperite (diferență de mulțimi)', () => {
+    expect(MIG).toContain('count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM zc WHERE zc.e = zpd.e AND zc.d = zpd.d))::integer AS fara')
   })
   it('starea soldului: depășit < 0, puțin ≤ 3, altfel ok', () => {
     expect(stareSold(rand({ zile_ramase: -1 }))).toBe('depasit')
@@ -52,7 +57,7 @@ describe('calculele afișate', () => {
     expect(stareSold(rand({ zile_ramase: 4 }))).toBe('ok')
   })
   it('totalurile', () => {
-    const t = totaluriSold([rand(), rand({ angajat_id: 2, zile_aprobate: 1, zile_in_curs: 0, zile_co_pontaj: 4, zile_ramase: -2 })])
+    const t = totaluriSold([rand(), rand({ angajat_id: 2, zile_aprobate: 1, zile_in_curs: 0, zile_co_pontaj: 4, zile_co_fara_cerere: 3, zile_ramase: -2 })])
     expect(t).toEqual({ angajati: 2, aprobate: 6, inCurs: 2, faraCerere: 3, depasiti: 1 })
   })
 })
@@ -87,7 +92,7 @@ describe('legătura ecran ↔ migrarea 20270310b', () => {
   it('panoul cheamă fn_hr_concediu_sold cu parametrul din semnătura SQL', () => {
     expect(PANOU).toContain("supabase.rpc('fn_hr_concediu_sold', { p_an: anCerut })")
     expect(MIG).toContain('CREATE FUNCTION public.fn_hr_concediu_sold(p_an integer DEFAULT NULL) RETURNS TABLE(angajat_id integer, an integer, drept_zile integer,')
-    for (const c of ['zile_aprobate integer', 'zile_in_curs integer', 'zile_co_pontaj integer', 'zile_ramase integer']) expect(MIG).toContain(c)
+    for (const c of ['zile_aprobate integer', 'zile_in_curs integer', 'zile_co_pontaj integer', 'zile_co_fara_cerere integer', 'zile_ramase integer']) expect(MIG).toContain(c)
   })
   it('soldul: doar HR (refuz explicit), EXECUTE doar pentru authenticated', () => {
     expect(MIG).toMatch(/IF auth\.uid\(\) IS NULL OR public\.fn_concediu_este_hr\(auth\.uid\(\)\) IS NOT TRUE THEN\n\s+RAISE EXCEPTION 'CONCEDII_FARA_DREPT' USING ERRCODE = '42501'/)

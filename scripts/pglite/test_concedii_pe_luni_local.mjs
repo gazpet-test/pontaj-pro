@@ -16,7 +16,9 @@
 //       paritate cu PRIMA consolidare dupa aplicare (jurnal, notificari, valoarea intoarsa), asteptari scrise de mana, mutanti
 // Baza are constrangerea productiei employees.department NOT NULL fara implicit (proba clonei 22.12.2026).
 // Rulare (din radacina): npm install --prefix .tmp/pglite @electric-sql/pglite@0.4.6 && node scripts/pglite/test_concedii_pe_luni_local.mjs
-// (verde 68/68 pe 0.4.6, instalare curata 22.12.2026, r3; o alta versiune PGlite poate da alta lista information_schema la replay-ul 20270306b)
+// (verde 68/68 pe 0.4.6, instalare curata 22.12.2026, r3; r4: t0-t3,t5,t6 62/62 + t2,t4 23/23; o alta versiune PGlite poate da alta lista
+// information_schema la replay-ul 20270306b). Cursa cu semnarea (doua sesiuni) NU se poate proba pe PGlite (o singura sesiune):
+// supabase/tests/20270310b_concedii_concurenta.sh, pe clona.
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { ROOT, citeste, caRunner, bazaPoze, aplicaMig as aplicaPoze } from './poze_upload_baza.mjs'
@@ -146,8 +148,8 @@ async function verificaDupa(db) {
   c(r.ok && await val(db, `SELECT norma FROM public.pontaj_records WHERE employee_id = 600 AND date = '2030-06-03'`) === 'N'
     && await active(db, 600) === '06-03..06-03:1', `M2 manager: pontaj salvat, cererea neatinsa (${r.ok} ${r.msg || ''} ${await active(db, 600)})`)
   await val(db, 'SELECT public.fn_concediu_consolidare(600, NULL)')
-  c(await active(db, 600) === '-' && Number(await val(db, `SELECT count(*) FROM public.hr_concediu_auto_jurnal WHERE employee_id = 600 AND actiune = 'anulata' AND motiv = 'corectura_pontaj'`)) === 1,
-    `M2 consolidarea zilnica anuleaza cererea (${await active(db, 600)})`)
+  c(await active(db, 600) === '-' && Number(await val(db, `SELECT count(*) FROM public.hr_concediu_auto_jurnal WHERE employee_id = 600 AND actiune = 'anulata' AND motiv = 'pontaj_alt_cod'`)) === 1,
+    `M2 consolidarea zilnica anuleaza cererea, motiv pontaj_alt_cod (${await active(db, 600)})`)
   // M3. manager fara HR: perioada inchisa de mai multe zile (10-11.06, 12.06 N) -> cererea pe toata perioada (stiva 20270309c)
   r = await ca(db, P.E1, `INSERT INTO public.pontaj_records (employee_id, date, norma) VALUES (600, '2030-06-10', 'CO'), (600, '2030-06-11', 'CO'), (600, '2030-06-12', 'N')`)
   c(r.ok && await active(db, 600) === '06-10..06-11:2', `M3 manager: cererea pe perioada (${r.ok} ${r.msg || ''} ${await active(db, 600)})`)
@@ -170,8 +172,20 @@ async function verificaDupa(db) {
   // SOLD (an 2030): 601 = 21 drept, 3 zile in curs (29.07, 31.07, 01.08), 0 aprobate, 3 zile CO in pontaj, 18 ramase
   r = await ca(db, P.H1, 'SELECT * FROM public.fn_hr_concediu_sold(2030) WHERE angajat_id = 601', { randuri: true })
   const s = r.rows?.[0]
-  c(r.ok && s && s.an === 2030 && s.drept_zile === 21 && s.zile_aprobate === 0 && s.zile_in_curs === 3 && s.zile_co_pontaj === 3 && s.zile_ramase === 18,
-    `SOLD HR: randul 601 (${r.ok} ${r.msg || ''} ${JSON.stringify(s)})`)
+  c(r.ok && s && s.an === 2030 && s.drept_zile === 21 && s.zile_aprobate === 0 && s.zile_in_curs === 3 && s.zile_co_pontaj === 3
+    && s.zile_co_fara_cerere === 0 && s.zile_ramase === 18, `SOLD HR: randul 601 (${r.ok} ${r.msg || ''} ${JSON.stringify(s)})`)
+  // SOLD r4 (P2 jak): 5 zile CO in iulie 2031 fara cerere (07-11.07, luni-vineri; generarea oprita) + o cerere scanata pe 5 zile in august
+  // (04-08.08) fara CO in pontaj -> fara cerere = 5 (diferenta de multimi), nu 0 (diferenta de totaluri)
+  await db.exec('RESET ROLE')
+  await db.exec(`ALTER TABLE public.pontaj_records DISABLE TRIGGER USER;
+    INSERT INTO public.pontaj_records (employee_id, date, norma) SELECT 600, d::date, 'CO' FROM generate_series('2031-07-07'::timestamp, '2031-07-11'::timestamp, interval '1 day') d;
+    ALTER TABLE public.pontaj_records ENABLE TRIGGER USER;
+    INSERT INTO public.hr_cereri_concediu (employee_id, an, data_start, data_sfarsit, nr_zile_lucratoare, status, sursa, scan_path, observatii)
+      VALUES (600, 2031, '2031-08-04', '2031-08-08', 5, 'depusa', 'import_scanat', 'concedii/600/scan_sold.pdf', 'scan sold');`)
+  r = await ca(db, P.H1, 'SELECT * FROM public.fn_hr_concediu_sold(2031) WHERE angajat_id = 600', { randuri: true })
+  const s2 = r.rows?.[0]
+  c(r.ok && s2 && s2.zile_co_pontaj === 5 && s2.zile_in_curs === 5 && s2.zile_co_fara_cerere === 5 && s2.zile_ramase === 16,
+    `SOLD HR: fara cerere pe multimi de zile, nu pe totaluri (${r.ok} ${r.msg || ''} ${JSON.stringify(s2)})`)
   r = await ca(db, P.H1, 'SELECT count(*)::int AS n FROM public.fn_hr_concediu_sold(2030)', { randuri: true })
   c(r.ok && r.rows[0].n === Number(await val(db, 'SELECT count(*) FROM public.employees WHERE active IS TRUE')), `SOLD HR: toti angajatii activi (${JSON.stringify(r.rows)})`)
   r = await ca(db, P.E1, 'SELECT * FROM public.fn_hr_concediu_sold(2030)', { randuri: true })
@@ -273,7 +287,8 @@ const main = async () => {
     ok(await poarta(db) === g0, `poarta co neschimbata (${g0.slice(0, 120)})`)
     const drept = async (rol, f) => val(db, `SELECT has_function_privilege('${rol}', '${f}', 'EXECUTE') AS d`)
     const F = ['public.fn_concediu_plan_auto(integer,date)', 'public.trg_pontaj_co_corectura()', 'public.fn_hr_concediu_sold(integer)',
-      'public.fn_concediu_auto_modificabila(text,text,text,uuid,timestamp with time zone,uuid,timestamp with time zone,text)']
+      'public.fn_concediu_auto_modificabila(text,text,text,uuid,timestamp with time zone,uuid,timestamp with time zone,text)',
+      'public.fn_concediu_motiv_anulare(integer,bigint,date,date,daterange[],daterange[])']
     for (const f of F) {
       ok(!(await drept('anon', f)) && !(await drept('teren', f)) && !(await drept('service_role', f)), `${f}: fara EXECUTE pentru anon / teren / service_role`)
       ok((await drept('authenticated', f)) === (f === 'public.fn_hr_concediu_sold(integer)'), `${f}: EXECUTE authenticated doar pe sold`)
@@ -336,6 +351,12 @@ const main = async () => {
       ['stergerea nu reface', t => inloc(t, "FROM old_rows o WHERE o.norma = 'CO'", "FROM old_rows o WHERE o.norma = 'XX'")],
       ['stergerea reface doar primul angajat din instructiune', t => inloc(t, "WHERE o.norma = 'CO' ORDER BY 1 LOOP", "WHERE o.norma = 'CO' ORDER BY 1 LIMIT 1 LOOP")],
       ['fara refacere la corectura', t => inloc(t, "AND (NOT (daterange(c.data_start, c.data_sfarsit, '[]') = ANY (v_plan))", "AND (false")],
+      // r4: fiecare motiv explicit e verificat de comportament (o ramura scoasa = alt motiv in jurnal)
+      ['motivul pontaj_alt_cod devine implicit', t => inloc(t, "THEN 'pontaj_alt_cod'", "THEN 'nepotrivire_plan'")],
+      ['motivul co_scos devine implicit', t => inloc(t, "THEN 'co_scos'", "THEN 'nepotrivire_plan'")],
+      ['motivul perioada_deschisa devine implicit', t => inloc(t, "THEN 'perioada_deschisa'", "THEN 'nepotrivire_plan'")],
+      ['soldul: fara cerere pe totaluri', t => inloc(t, 'count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM zc WHERE zc.e = zpd.e AND zc.d = zpd.d))::integer AS fara',
+        'greatest(0, count(*) - coalesce((SELECT zca.aprob + zca.curs FROM zca WHERE zca.e = zpd.e), 0))::integer AS fara')],
     ]
     for (const [nume, f] of MUT) {
       let text
@@ -405,18 +426,26 @@ const main = async () => {
     const pred = x => '(' + COL.reduce((s, c) => s.split(`p_${c}`).join(`${x}.${c}`), predCorp) + ')'
     const APEL = /public\.fn_concediu_auto_modificabila\((\w+)\.sursa, \1\.status, \1\.semnatura_angajat_path, \1\.semnat_mp_de, \1\.semnat_mp_la, \1\.semnat_hr_de, \1\.semnat_hr_la, \1\.scan_path\)/g
     const planMig = text => norm(text).split('p_employee_id').join('f.e').split('p_de_la').join('f.dl').replace(APEL, (_, x) => pred(x))
+    // r4: blocul MOTIV = corpul fn_concediu_motiv_anulare + inlocuirile parametrilor (p_deschise inaintea lui p_de) + predicatul inline
+    const motivMig = text => norm(text).replace(APEL, (_, x) => pred(x)).replace(/\bp_deschise\b/g, 'pr.v_deschise').replace(/\bp_plan\b/g, 'pr.v_plan')
+      .replace(/\bp_employee_id\b/g, 'c.employee_id').replace(/\bp_id\b/g, 'c.id').replace(/\bp_ds\b/g, 'c.data_start').replace(/\bp_de\b/g, 'c.data_sfarsit')
     const paritateText = prevText => {
       const ab = []
       if (norm(intre(prevText, '-- PLAN inceput', '-- PLAN sfarsit')) !== planMig(corpMig('fn_concediu_plan_auto'))) ab.push('blocul PLAN')
+      if (norm(intre(prevText, '-- MOTIV inceput', '-- MOTIV sfarsit')) !== motivMig(corpMig('fn_concediu_motiv_anulare'))) ab.push('blocul MOTIV')
       if (!norm(intre(prevText, '-- PRED inceput', '-- PRED sfarsit')).includes(pred('c') + ' AS modif')) ab.push('cereri.modif')
       const vmin0 = norm(MIG.match(/v_min0 date := ([\s\S]*?);\n/)[1]).split('p_de_la').join('NULL::date')
       if (norm(intre(prevText, 'p0 AS (', ' AS min0')).replace(/^SELECT /, '') !== vmin0) ab.push('fereastra p0')
       return ab
     }
     const abT = paritateText(PREV)
-    ok(abT.length === 0, `paritate textuala cu migrarea (PLAN, PRED, fereastra)${abT.length ? ': ' + abT.join(', ') : ''}`)
-    ok(APEL.test(norm(corpMig('fn_concediu_plan_auto'))) && planMig(corpMig('fn_concediu_plan_auto')).indexOf('fn_concediu_auto_modificabila') < 0,
-      'paritate textuala: inlocuirea apelului predicatului chiar a avut loc')
+    ok(abT.length === 0, `paritate textuala cu migrarea (PLAN, MOTIV, PRED, fereastra)${abT.length ? ': ' + abT.join(', ') : ''}`)
+    APEL.lastIndex = 0
+    const areApel = t => { APEL.lastIndex = 0; const r = APEL.test(norm(t)); APEL.lastIndex = 0; return r }
+    ok(areApel(corpMig('fn_concediu_plan_auto')) && planMig(corpMig('fn_concediu_plan_auto')).indexOf('fn_concediu_auto_modificabila') < 0
+      && areApel(corpMig('fn_concediu_motiv_anulare')) && motivMig(corpMig('fn_concediu_motiv_anulare')).indexOf('fn_concediu_auto_modificabila') < 0
+      && !/\bp_\w+/.test(motivMig(corpMig('fn_concediu_motiv_anulare'))),
+      'paritate textuala: inlocuirea apelului predicatului si a parametrilor chiar a avut loc (PLAN + MOTIV)')
     // D. doar citire: fara comentarii, instructiunile = BEGIN READ ONLY / SET LOCAL / WITH ... SELECT / ROLLBACK; nicio scriere / DDL;
     //    singura functie din public chemata = fn_zile_lucratoare (existenta pe productie)
     const cod = PREV.replace(/--[^\n]*/g, '')
@@ -430,8 +459,9 @@ const main = async () => {
     ok(fns.join(',') === 'fn_zile_lucratoare', `functiile din public chemate: doar fn_zile_lucratoare (${fns.join(',')})`)
 
     // B. paritate de comportament: aceleasi date sintetice -> previzualizarea INAINTE de aplicare = jurnalul + notificarile + valoarea intoarsa
-    //    de prima consolidare (fara JWT) DUPA aplicare. Scenariul acopera toate motivele (retaiere_luna, consolidare, corectura_pontaj,
-    //    acoperita, dublura), extinderea ferestrei, perioada deschisa, semnalarea cererii semnate si a celei scanate.
+    //    de prima consolidare (fara JWT) DUPA aplicare. Scenariul acopera toate motivele (r4: dublura, pontaj_alt_cod, co_scos, retaiere_luna,
+    //    consolidare, acoperita, perioada_deschisa, nepotrivire_plan), extinderea ferestrei, perioada deschisa, semnalarea cererii semnate si a
+    //    celei scanate.
     const zi = v => v instanceof Date ? v.toISOString().slice(0, 10) : (v === null || v === undefined ? '' : String(v))
     const previzualizare = async (d, text) => {
       await d.exec('RESET ROLE')
@@ -449,7 +479,7 @@ const main = async () => {
         (date_trunc('month', (now() AT TIME ZONE 'Europe/Bucharest')) - interval '1 month')::date)::timestamp)::date AS d`))
       await d.exec(`
         ALTER TABLE public.pontaj_records DISABLE TRIGGER USER;
-        INSERT INTO public.employees (id, name, department, active) SELECT g, 'T_PREV_' || g, 'proba 20270310b', true FROM generate_series(990701, 990708) g;
+        INSERT INTO public.employees (id, name, department, active) SELECT g, 'T_PREV_' || g, 'proba 20270310b', true FROM generate_series(990701, 990711) g;
         INSERT INTO public.pontaj_records (employee_id, date, norma)
           SELECT 990701, x::date, 'CO' FROM generate_series('2030-03-27'::timestamp, '2030-04-02'::timestamp, interval '1 day') x UNION ALL SELECT 990701, '2030-04-03', 'N'
           UNION ALL SELECT 990702, x::date, 'CO' FROM generate_series('2030-05-06'::timestamp, '2030-05-08'::timestamp, interval '1 day') x UNION ALL SELECT 990702, '2030-05-09', 'N'
@@ -459,13 +489,20 @@ const main = async () => {
           UNION ALL SELECT 990706, x::date, 'CO' FROM generate_series(DATE '${min0}' - 3, DATE '${min0}' + 4, interval '1 day') x UNION ALL SELECT 990706, DATE '${min0}' + 5, 'N'
           UNION ALL SELECT 990707, '2030-06-04', 'CO'
           UNION ALL VALUES (990708, '2030-10-07'::date, 'CO'), (990708, '2030-10-08', 'N')
-          UNION ALL SELECT 990708, x::date, 'N' FROM generate_series(DATE '${min0}' - 3, DATE '${min0}' - 1, interval '1 day') x;
+          UNION ALL SELECT 990708, x::date, 'N' FROM generate_series(DATE '${min0}' - 3, DATE '${min0}' - 1, interval '1 day') x
+          -- r4: 990710 perioada deschisa (04-05.11 luni-marti CO, 06.11 nepontat); 990711 doua perioade (21.06 vineri, 24.06 luni; 25.06 N)
+          UNION ALL VALUES (990710, '2030-11-04'::date, 'CO'), (990710, '2030-11-05', 'CO')
+          UNION ALL VALUES (990711, '2030-06-21'::date, 'CO'), (990711, '2030-06-24', 'CO'), (990711, '2030-06-25', 'N');
         ALTER TABLE public.pontaj_records ENABLE TRIGGER USER;
         INSERT INTO public.hr_cereri_concediu (employee_id, an, data_start, data_sfarsit, nr_zile_lucratoare, status, sursa, observatii) VALUES
           (990701, 2030, '2030-03-27', '2030-04-02', 5, 'depusa', 'reconciliere', 'p'),
           (990702, 2030, '2030-05-06', '2030-05-06', 1, 'depusa', 'reconciliere', 'p'), (990702, 2030, '2030-05-07', '2030-05-07', 1, 'depusa', 'reconciliere', 'p'),
           (990702, 2030, '2030-05-08', '2030-05-08', 1, 'depusa', 'reconciliere', 'p'),
-          (990703, 2030, '2030-06-10', '2030-06-10', 1, 'depusa', 'reconciliere', 'p');
+          (990703, 2030, '2030-06-10', '2030-06-10', 1, 'depusa', 'reconciliere', 'p'),
+          -- r4: 990709 = cerere automata pe o zi fara niciun rand de pontaj (CO scos); 990710 / 990711 = cereri pe 2 zile / peste doua perioade
+          (990709, 2030, '2030-06-17', '2030-06-17', 1, 'depusa', 'reconciliere', 'p'),
+          (990710, 2030, '2030-11-04', '2030-11-05', 2, 'depusa', 'reconciliere', 'p'),
+          (990711, 2030, '2030-06-21', '2030-06-24', 2, 'depusa', 'reconciliere', 'p');
         INSERT INTO public.hr_cereri_concediu (employee_id, an, data_start, data_sfarsit, nr_zile_lucratoare, status, sursa, semnat_mp_de, semnat_mp_la, observatii)
           VALUES (990704, 2030, '2030-07-08', '2030-07-10', 3, 'aprobata_mp', 'reconciliere', '38d7120e-76be-40f5-9159-47f89b907bcc', '2030-07-01 10:00+03'::timestamptz, 'semnata'),
                  -- semnata, peste inceputul ferestrei, cu N in zilele DINAINTEA ferestrei: consolidarea nu le semnaleaza (fereastra incepe la min0)
@@ -515,13 +552,17 @@ const main = async () => {
       'anulata|990701|retaiere_luna|2030-03-27|2030-04-02', 'creata|990701|perioada|2030-03-27|2030-03-31|3', 'creata|990701|perioada|2030-04-01|2030-04-02|2',
       'anulata|990702|consolidare|2030-05-06|2030-05-06', 'anulata|990702|consolidare|2030-05-07|2030-05-07', 'anulata|990702|consolidare|2030-05-08|2030-05-08',
       'creata|990702|perioada|2030-05-06|2030-05-08|3',
-      'anulata|990703|corectura_pontaj|2030-06-10|2030-06-10',
+      'anulata|990703|pontaj_alt_cod|2030-06-10|2030-06-10',
+      // r4: motivele explicite (10.06 pontata N; 17.06 fara pontaj; 04-05.11 perioada deschisa; 21-24.06 doua perioade inchise separat)
+      'anulata|990709|co_scos|2030-06-17|2030-06-17',
+      'anulata|990710|perioada_deschisa|2030-11-04|2030-11-05', 'creata|990710|zi|2030-11-04|2030-11-04|1', 'creata|990710|zi|2030-11-05|2030-11-05|1',
+      'anulata|990711|nepotrivire_plan|2030-06-21|2030-06-24', 'creata|990711|zi|2030-06-21|2030-06-21|1', 'creata|990711|zi|2030-06-24|2030-06-24|1',
       'anulata|990704|acoperita|2030-07-10|2030-07-10', 'semnalata|990704|pontaj_fara_co|2030-07-08|2030-07-10|2030-07-09',
       'anulata|990705|dublura|2030-09-02|2030-09-03',
       'creata|990707|zi|2030-06-04|2030-06-04|1',
       'semnalata|990708|pontaj_fara_co|2030-10-07|2030-10-09|2030-10-08',
     ].sort()
-    const reale = s.p0.filter(x => x.sectiune === '1 detaliu' && Number(x.angajat_id) >= 990701 && Number(x.angajat_id) <= 990708 && Number(x.angajat_id) !== 990706).map(scurt).sort()
+    const reale = s.p0.filter(x => x.sectiune === '1 detaliu' && Number(x.angajat_id) >= 990701 && Number(x.angajat_id) <= 990711 && Number(x.angajat_id) !== 990706).map(scurt).sort()
     ok(JSON.stringify(reale) === JSON.stringify(ASTEPT), `asteptarile scrise de mana (${reale.length}/${ASTEPT.length})${JSON.stringify(reale) === JSON.stringify(ASTEPT) ? '' : ': ' + reale.join(' ; ')}`)
     // fereastra extinsa (990706): cererea care incepe cu 3 zile inaintea ferestrei e re-taiata, iar bucata din luna dinainte se creeaza
     const minus3 = new Date(Date.parse(s.min0 + 'T00:00:00Z') - 3 * 86400000).toISOString().slice(0, 10)
@@ -531,7 +572,9 @@ const main = async () => {
     // M. mutanti pe previzualizare: fiecare TREBUIE prins (de paritatea cu consolidarea si / sau de paritatea textuala)
     const MUTP = [
       ['fara extinderea ferestrei', t => inloc(t, 'WHERE n.dl < fr.dl', 'WHERE false')],
-      ['fara motivul consolidare', t => inloc(t, "THEN 'consolidare'", "THEN 'corectura_pontaj'")],
+      ['fara motivul consolidare', t => inloc(t, "THEN 'consolidare'", "THEN 'nepotrivire_plan'")],
+      ['motivul co_scos inainte de pontaj_alt_cod (ordinea verificarilor)', t => inloc(t, "AND EXISTS (SELECT 1 FROM public.pontaj_records p WHERE p.employee_id = c.employee_id AND p.date = z.d::date)) THEN 'pontaj_alt_cod'",
+        "AND true) THEN 'pontaj_alt_cod'")],
       ['planul fara taiere pe luni', t => inloc(inloc(t, "PARTITION BY lb.e, date_trunc('month', lb.d::timestamp) ORDER BY lb.d", 'PARTITION BY lb.e ORDER BY lb.d'),
         'GROUP BY x.e, x.luna, x.g', 'GROUP BY x.e, x.g')],
       ['semnalarea incepe inaintea ferestrei', t => inloc(t, 'generate_series(greatest(c.data_start, f.dl)::timestamp', 'generate_series(c.data_start::timestamp')],

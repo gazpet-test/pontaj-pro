@@ -1,7 +1,7 @@
 -- Version 20270310200001. NEAPLICAT. Revenirea migrarii 20270310b_concedii_pe_luni_sold (runner: scripts/livrare_migrare.sh, marcajul legat de txid).
 -- Ce face (o tranzactie): repune fn_concediu_consolidare EXACT cu corpul de dinainte (VERBATIM, acelasi OID, proprietar, DEFINER, search_path,
 --   ACL, comentariu), sterge trigger-ul trg_pontaj_co_corectura_del si functiile noi (trg_pontaj_co_corectura, fn_hr_concediu_sold,
---   fn_concediu_plan_auto, fn_concediu_auto_modificabila). Jurnalul automat: GOL = sters; cu randuri = pastrat redenumit
+--   fn_concediu_plan_auto, fn_concediu_motiv_anulare, fn_concediu_auto_modificabila). Jurnalul automat: GOL = sters; cu randuri = pastrat redenumit
 --   hr_concediu_auto_jurnal_arh_20270310b (aceleasi RLS / politica / trigger-e append-only), ca istoricul sa nu se piarda.
 -- Refuza (nimic schimbat) daca: migrarea nu e aplicata; corpul / atributele consolidarii difera de cele puse de 20270310b; functiile noi,
 --   trigger-ele de pe pontaj sau jurnalul nu mai sunt cum le-a lasat migrarea; arhiva jurnalului exista deja (o revenire anterioara).
@@ -29,6 +29,7 @@ DO $stare$ BEGIN
   IF to_regclass('public.hr_concediu_auto_jurnal') IS NULL OR to_regprocedure('public.trg_pontaj_co_corectura()') IS NULL
      OR to_regprocedure('public.fn_concediu_plan_auto(integer,date)') IS NULL OR to_regprocedure('public.fn_hr_concediu_sold(integer)') IS NULL
      OR to_regprocedure('public.fn_concediu_auto_modificabila(text,text,text,uuid,timestamp with time zone,uuid,timestamp with time zone,text)') IS NULL
+     OR to_regprocedure('public.fn_concediu_motiv_anulare(integer,bigint,date,date,daterange[],daterange[])') IS NULL
      OR to_regprocedure('public.fn_concediu_consolidare(integer,date)') IS NULL OR to_regclass('public.pontaj_records') IS NULL
      OR to_regclass('public.hr_cereri_concediu') IS NULL OR to_regprocedure('public.fn_portal_porti_lipsa_co()') IS NULL THEN
     RAISE EXCEPTION '20270310b revenire: migrarea nu e aplicata (lipsesc obiectele ei) - nimic schimbat';
@@ -51,7 +52,9 @@ DECLARE
   c_corp_nou CONSTANT text := $nou$
 -- 20270310b: cererile automate pe luni calendaristice, refacute la corecturile de pontaj; cererile semnate / scanate doar semnalate HR.
 -- Planul dorit = public.fn_concediu_plan_auto (o singura definitie); cererea automata nesemnata = public.fn_concediu_auto_modificabila.
--- Ordinea lock-urilor (L06): lock consultativ pe angajat -> cererile FOR UPDATE (ORDER BY id) -> jurnalul automat -> notificarile.
+-- Ordinea lock-urilor (L06): lock consultativ pe angajat -> TOATE cererile active ale angajatului FOR NO KEY UPDATE (ORDER BY id), INAINTEA
+-- planului (r4: o semnare / scanare in curs e asteptata, planul o vede) -> jurnalul automat -> notificarile. Motivul anularii =
+-- public.fn_concediu_motiv_anulare (verificari explicite).
 -- Corpul nu contine ghilimele duble, iar INSERT-ul cererii ramane scris direct aici (stiva verificata de fn_hr_cereri_stare, 20270309c).
 DECLARE
   v_natalia uuid := '38d7120e-76be-40f5-9159-47f89b907bcc';
@@ -59,7 +62,7 @@ DECLARE
   v_min0 date := date_trunc('month', coalesce(p_de_la, least(date_trunc('year', (now() AT TIME ZONE 'Europe/Bucharest'))::date,
                    (date_trunc('month', (now() AT TIME ZONE 'Europe/Bucharest')) - interval '1 month')::date))::timestamp)::date;
   v_poate_anula boolean;
-  v_emp integer; v_nume text; v_min date; v_ext date; v_plan daterange[];
+  v_emp integer; v_nume text; v_min date; v_ext date; v_plan daterange[]; v_deschise daterange[];
   r record; v_id bigint; v_jid bigint; v_n integer; v_motiv text; v_text text; v_inloc bigint[];
   v_create int := 0; v_perioade int := 0; v_anulate int := 0;
   c_msg constant text := ' nu a depus cerere de concediu oficială, aceasta este generată automat de sistemul ERP-GAZPET pentru a nu rămâne neacoperită conform cerințelor legale. Orice mustrare, sub orice formă, venită din partea organelor de control este suportată de angajatul care nu și-a depus cererea de concediu, de MP-ul care a confirmat cererea verbal și de responsabilul HR care nu a urmărit depunerea ei.';
@@ -78,6 +81,10 @@ BEGIN
   LOOP
     -- L01: lock-ul angajatului inaintea citirilor (doua salvari concurente nu creeaza aceeasi cerere de doua ori)
     PERFORM pg_advisory_xact_lock(hashtextextended('concediu.consolidare:' || v_emp::text, 0));
+    -- L01 / L06 (r4): cererile active ale angajatului blocate INAINTEA ferestrei si a planului. O semnare / scanare / anulare in curs (UPDATE
+    -- pe cerere = lock de rand) e asteptata aici, iar instructiunile de mai jos (snapshot nou, READ COMMITTED) o vad: cererea semnata intra in
+    -- plan ca protejata si nu se creeaza o inlocuitoare peste ea. O semnare care incepe dupa asteapta COMMIT-ul consolidarii.
+    PERFORM 1 FROM public.hr_cereri_concediu c WHERE c.employee_id = v_emp AND c.status NOT IN ('respinsa', 'anulata') ORDER BY c.id FOR NO KEY UPDATE;
     SELECT e.name INTO v_nume FROM public.employees e WHERE e.id = v_emp;
     -- fereastra: aliniata la luna si extinsa pana la inceputul oricarei cereri automate nesemnate care o atinge
     v_min := v_min0;
@@ -89,7 +96,9 @@ BEGIN
       EXIT WHEN v_ext IS NULL OR v_ext >= v_min;
       v_min := v_ext;
     END LOOP;
-    SELECT coalesce(array_agg(daterange(p.data_start, p.data_sfarsit, '[]') ORDER BY p.data_start), '{}'::daterange[]) INTO v_plan
+    SELECT coalesce(array_agg(daterange(p.data_start, p.data_sfarsit, '[]') ORDER BY p.data_start), '{}'::daterange[]),
+           coalesce(array_agg(daterange(p.data_start, p.data_sfarsit, '[]') ORDER BY p.data_start) FILTER (WHERE p.tip = 'zi_deschisa'), '{}'::daterange[])
+      INTO v_plan, v_deschise
       FROM public.fn_concediu_plan_auto(v_emp, v_min) p;
 
     -- (1) bucatile din plan care lipsesc (nicio cerere activa cu exact aceeasi perioada); fara drept de anulare, doar cele libere
@@ -121,17 +130,9 @@ BEGIN
                 OR EXISTS (SELECT 1 FROM public.hr_cereri_concediu d WHERE d.employee_id = c.employee_id AND d.id < c.id
                              AND d.status NOT IN ('respinsa', 'anulata') AND d.data_start = c.data_start AND d.data_sfarsit = c.data_sfarsit))
          ORDER BY c.id
-         FOR UPDATE OF c
+         FOR NO KEY UPDATE OF c
       LOOP
-        v_motiv := CASE
-          WHEN date_trunc('month', r.ds::timestamp) <> date_trunc('month', r.de::timestamp) THEN 'retaiere_luna'
-          WHEN daterange(r.ds, r.de, '[]') = ANY (v_plan) THEN 'dublura'
-          WHEN EXISTS (SELECT 1 FROM unnest(v_plan) AS q(x) WHERE q.x @> daterange(r.ds, r.de, '[]')) THEN 'consolidare'
-          WHEN EXISTS (SELECT 1 FROM public.hr_cereri_concediu y WHERE y.employee_id = v_emp AND y.id <> r.id AND y.status NOT IN ('respinsa', 'anulata')
-                         AND y.data_start <= r.de AND y.data_sfarsit >= r.ds
-                         AND NOT public.fn_concediu_auto_modificabila(y.sursa, y.status, y.semnatura_angajat_path, y.semnat_mp_de, y.semnat_mp_la,
-                                                                      y.semnat_hr_de, y.semnat_hr_la, y.scan_path)) THEN 'acoperita'
-          ELSE 'corectura_pontaj' END;
+        v_motiv := public.fn_concediu_motiv_anulare(v_emp, r.id, r.ds, r.de, v_plan, v_deschise);
         -- cererile active care acopera acum perioada: bucatile din plan si cererile semnate / scanate / depuse de om
         SELECT array_agg(y.id ORDER BY y.id) INTO v_inloc FROM public.hr_cereri_concediu y
          WHERE y.employee_id = v_emp AND y.id <> r.id AND y.status NOT IN ('respinsa', 'anulata') AND y.data_start <= r.de AND y.data_sfarsit >= r.ds
@@ -139,11 +140,14 @@ BEGIN
                 OR NOT public.fn_concediu_auto_modificabila(y.sursa, y.status, y.semnatura_angajat_path, y.semnat_mp_de, y.semnat_mp_la,
                                                             y.semnat_hr_de, y.semnat_hr_la, y.scan_path));
         v_text := chr(10) || '[auto] Anulată: ' || CASE v_motiv
-            WHEN 'retaiere_luna' THEN 'refăcută pe luni calendaristice'
             WHEN 'dublura' THEN 'dublură a altei cereri pe aceeași perioadă'
+            WHEN 'pontaj_alt_cod' THEN 'în pontaj, o zi din cerere are acum alt cod decât CO'
+            WHEN 'co_scos' THEN 'CO a fost scos din pontaj într-o zi a cererii'
+            WHEN 'retaiere_luna' THEN 'refăcută pe luni calendaristice'
             WHEN 'consolidare' THEN 'consolidată în cererea pe toată perioada'
             WHEN 'acoperita' THEN 'perioada e acoperită de o cerere semnată, scanată sau depusă de angajat'
-            ELSE 'zilele nu mai corespund pontajului (corectură de CO)' END || '.'
+            WHEN 'perioada_deschisa' THEN 'perioada de CO nu e încă închisă în pontaj (până la închidere se generează câte o cerere pe zi)'
+            ELSE 'perioada cererii nu mai corespunde perioadelor de CO din pontaj' END || '.'
           || CASE WHEN v_inloc IS NULL THEN '' ELSE ' Perioada e acoperită acum de cererea #' || array_to_string(v_inloc, ', #') || '.' END;
         -- CAS: aceeasi stare (inca automata nesemnata) la scriere
         UPDATE public.hr_cereri_concediu c SET status = 'anulata', observatii = coalesce(c.observatii, '') || v_text, updated_at = now()
@@ -213,9 +217,11 @@ BEGIN
                FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a WHERE a.grantee <> p.proowner), '-'), ',' ORDER BY p.proname COLLATE "C")
         FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang
        WHERE p.oid IN (to_regprocedure('public.fn_concediu_auto_modificabila(text,text,text,uuid,timestamp with time zone,uuid,timestamp with time zone,text)'),
+                       to_regprocedure('public.fn_concediu_motiv_anulare(integer,bigint,date,date,daterange[],daterange[])'),
                        to_regprocedure('public.fn_concediu_plan_auto(integer,date)'), to_regprocedure('public.trg_pontaj_co_corectura()'),
                        to_regprocedure('public.fn_hr_concediu_sold(integer)')))
      IS DISTINCT FROM 'fn_concediu_auto_modificabila:sql:i:false:postgres:true:-,'
+       || 'fn_concediu_motiv_anulare:sql:s:false:postgres:true:-,'
        || 'fn_concediu_plan_auto:sql:s:false:postgres:true:-,'
        || 'fn_hr_concediu_sold:plpgsql:s:false:postgres:true:authenticated=EXECUTE,'
        || 'trg_pontaj_co_corectura:plpgsql:v:true:postgres:true:-' THEN
@@ -257,6 +263,7 @@ BEGIN
   -- nimic nu mai depinde de obiectele care se sterg (vederi, alte functii SQL cu corp atomic, alte trigger-e)
   IF EXISTS (SELECT 1 FROM pg_depend d WHERE d.refclassid = 'pg_proc'::regclass AND d.deptype = 'n'
                AND d.refobjid IN (to_regprocedure('public.fn_concediu_auto_modificabila(text,text,text,uuid,timestamp with time zone,uuid,timestamp with time zone,text)'),
+                                  to_regprocedure('public.fn_concediu_motiv_anulare(integer,bigint,date,date,daterange[],daterange[])'),
                                   to_regprocedure('public.fn_concediu_plan_auto(integer,date)'), to_regprocedure('public.fn_hr_concediu_sold(integer)'))) THEN
     RAISE EXCEPTION '20270310b revenire: alte obiecte depind de functiile noi - nimic schimbat';
   END IF;
@@ -270,7 +277,7 @@ BEGIN
         coalesce(p.proacl::text, '-'), pg_get_userbyid(p.proowner), p.provolatile, p.procost, p.prorows, p.proleakproof, p.proisstrict, p.proparallel, p.prokind,
         coalesce(obj_description(p.oid, 'pg_proc'), '-')), ',' ORDER BY p.oid::regprocedure::text COLLATE "C"))
         FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.oid IS DISTINCT FROM v_c
-          AND p.proname NOT IN ('fn_concediu_auto_modificabila', 'fn_concediu_plan_auto', 'fn_hr_concediu_sold', 'trg_pontaj_co_corectura'))
+          AND p.proname NOT IN ('fn_concediu_auto_modificabila', 'fn_concediu_motiv_anulare', 'fn_concediu_plan_auto', 'fn_hr_concediu_sold', 'trg_pontaj_co_corectura'))
     || (SELECT md5(string_agg(concat_ws(':', t.tgrelid::regclass::text || '.' || t.tgname, t.tgtype, t.tgenabled, t.tgfoid::regprocedure::text, pg_get_triggerdef(t.oid)),
         ',' ORDER BY t.tgrelid::regclass::text COLLATE "C", t.tgname COLLATE "C"))
         FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid WHERE c.relnamespace = 'public'::regnamespace AND NOT t.tgisinternal
@@ -365,6 +372,7 @@ DROP TRIGGER trg_pontaj_co_corectura_del ON public.pontaj_records;
 DROP FUNCTION public.trg_pontaj_co_corectura();
 DROP FUNCTION public.fn_hr_concediu_sold(integer);
 DROP FUNCTION public.fn_concediu_plan_auto(integer, date);
+DROP FUNCTION public.fn_concediu_motiv_anulare(integer, bigint, date, date, daterange[], daterange[]);
 DROP FUNCTION public.fn_concediu_auto_modificabila(text, text, text, uuid, timestamptz, uuid, timestamptz, text);
 
 -- --- 3. Jurnalul automat: gol = sters; cu randuri = pastrat redenumit (lock-ul ACCESS EXCLUSIVE e luat mai sus, inaintea numararii) -----
@@ -470,6 +478,7 @@ BEGIN
   IF to_regprocedure('public.trg_pontaj_co_corectura()') IS NOT NULL OR to_regprocedure('public.fn_hr_concediu_sold(integer)') IS NOT NULL
      OR to_regprocedure('public.fn_concediu_plan_auto(integer,date)') IS NOT NULL
      OR to_regprocedure('public.fn_concediu_auto_modificabila(text,text,text,uuid,timestamp with time zone,uuid,timestamp with time zone,text)') IS NOT NULL
+     OR to_regprocedure('public.fn_concediu_motiv_anulare(integer,bigint,date,date,daterange[],daterange[])') IS NOT NULL
      OR to_regclass('public.hr_concediu_auto_jurnal') IS NOT NULL
      OR EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.pontaj_records'::regclass AND t.tgname = 'trg_pontaj_co_corectura_del') THEN
     RAISE EXCEPTION '20270310b revenire post: obiectele noi nu au fost scoase';
@@ -500,7 +509,7 @@ BEGIN
         coalesce(p.proacl::text, '-'), pg_get_userbyid(p.proowner), p.provolatile, p.procost, p.prorows, p.proleakproof, p.proisstrict, p.proparallel, p.prokind,
         coalesce(obj_description(p.oid, 'pg_proc'), '-')), ',' ORDER BY p.oid::regprocedure::text COLLATE "C"))
         FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.oid IS DISTINCT FROM v_c
-          AND p.proname NOT IN ('fn_concediu_auto_modificabila', 'fn_concediu_plan_auto', 'fn_hr_concediu_sold', 'trg_pontaj_co_corectura'))
+          AND p.proname NOT IN ('fn_concediu_auto_modificabila', 'fn_concediu_motiv_anulare', 'fn_concediu_plan_auto', 'fn_hr_concediu_sold', 'trg_pontaj_co_corectura'))
     || (SELECT md5(string_agg(concat_ws(':', t.tgrelid::regclass::text || '.' || t.tgname, t.tgtype, t.tgenabled, t.tgfoid::regprocedure::text, pg_get_triggerdef(t.oid)),
         ',' ORDER BY t.tgrelid::regclass::text COLLATE "C", t.tgname COLLATE "C"))
         FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid WHERE c.relnamespace = 'public'::regnamespace AND NOT t.tgisinternal

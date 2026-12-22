@@ -12,8 +12,10 @@
 --       luna calendaristica (28.11-05.12 -> 28.11-30.11 + 01.12-05.12); o perioada inca deschisa = cereri de o zi, ca azi; zilele acoperite de
 --       o cerere care NU e automata-nesemnata (semnata, scanata, din portal / ERP / mobil) nu se mai genereaza (fara dubluri);
 --     - cererile automate NESEMNATE (public.fn_concediu_auto_modificabila: sursa 'reconciliere', 'depusa', fara nicio semnatura, fara scan)
---       care nu mai sunt exact o bucata din plan se ANULEAZA (status + observatii, ca azi), cu motivul in observatii si in jurnal: re-taiere
---       pe luni / consolidare / dublura / acoperita de alta cerere / corectura de pontaj; bucatile lipsa se creeaza (o cerere 'depusa', ca azi);
+--       care nu mai sunt exact o bucata din plan se ANULEAZA (status + observatii, ca azi), cu motivul in observatii si in jurnal, calculat
+--       EXPLICIT de public.fn_concediu_motiv_anulare (r4: fiecare motiv e o verificare, nu o ramura implicita): dublura / zi pontata acum cu
+--       alt cod (pontaj_alt_cod) / CO scos din pontaj (co_scos) / re-taiere pe luni / consolidare / acoperita de alta cerere / perioada inca
+--       deschisa (perioada_deschisa) / altfel nepotrivire_plan; bucatile lipsa se creeaza (o cerere 'depusa', ca azi);
 --     - cererile care NU sunt automate-nesemnate nu se modifica NICIODATA automat: daca in pontaj o zi lucratoare din ele e pontata cu
 --       altceva decat CO, HR primeste O notificare (o singura data pe acelasi set de zile: index unic in jurnal);
 --     - drept de anulare (L08, auth.uid()): calea fara JWT (consolidarea zilnica) si HR (fn_concediu_este_hr). Managerul fara HR (calea
@@ -23,7 +25,12 @@
 --     - fereastra: implicit de la inceputul anului (sau al lunii trecute, in ianuarie), aliniata la LUNA si extinsa pana la inceputul
 --       oricarei cereri automate nesemnate care o atinge (o cerere care incepe inainte se recalculeaza intreaga); ziua de azi = Europe/Bucharest;
 --     - lock consultativ pe angajat ('concediu.consolidare:<id>') inaintea citirilor: doua salvari de pontaj concurente pe acelasi angajat nu
---       mai pot crea aceeasi cerere de doua ori (L01).
+--       mai pot crea aceeasi cerere de doua ori (L01);
+--     - (r4, cursa cu semnarea) imediat dupa lock-ul consultativ, INAINTEA ferestrei si a planului, cererile ACTIVE ale angajatului se
+--       blocheaza FOR NO KEY UPDATE (ORDER BY id): o semnare / scanare / anulare in curs (UPDATE pe cerere = lock de rand) e asteptata si
+--       planul se calculeaza DUPA ea (cererea semnata e vazuta protejata, nu se mai creeaza o inlocuitoare peste ea); o semnare care incepe
+--       dupa asteapta COMMIT-ul consolidarii si isi reverifica starea (CAS-ul clientului pe status = 'depusa'). Semnarea nu ia niciun lock
+--       consultativ, deci ordinea ramane fara cicluri. Proba cu doua sesiuni: supabase/tests/20270310b_concedii_concurenta.sh.
 --   * public.hr_concediu_auto_jurnal: jurnalul actiunilor automate (creata / anulata / semnalata), append-only pe toate caile (acelasi trigger
 --     ca jurnalul cererilor, fn_concediu_jurnal_doar_adaugare), citire doar HR / owner (RLS, fn_concediu_este_hr), fara scrieri din client.
 --   * public.trg_pontaj_co_corectura() + trigger-ul trg_pontaj_co_corectura_del (AFTER DELETE ... REFERENCING OLD TABLE, pe instructiune):
@@ -37,7 +44,8 @@
 --     diurna, nici generarea. Trigger-ul de diurna si functia lui raman neatinse (amprenta completa comparata in postconditii si in revenire).
 --   * public.fn_hr_concediu_sold(p_an integer DEFAULT NULL): soldul de zile CO pe angajat activ si an, DOAR HR / owner (42501 altfel; INVOKER,
 --     citirile trec prin RLS-ul de azi): drept anual = employees.co_maxim_zile (implicit 21, coloana existenta), zile lucratoare din cererile
---     aprobate / in curs (zile distincte, intersectate cu anul, fn_zile_lucratoare), zile CO din pontaj (zile lucratoare), ramase = drept -
+--     aprobate / in curs (zile distincte, intersectate cu anul, fn_zile_lucratoare), zile CO din pontaj (zile lucratoare), zile CO din
+--     pontaj fara nicio cerere activa care sa le acopere (r4: diferenta de MULTIMI de zile, nu de totaluri), ramase = drept -
 --     (aprobate + in curs). Reportul din anii trecuti NU exista in schema (nicio coloana / tabel): nu se inventeaza aici (propunere in raport).
 -- NU face: nicio schimbare pe fn_hr_cereri_stare / trg_pontaj_co_autogen / fn_concediu_autogen / fn_concediu_este_hr / v_hr_sold_co,
 --   pe politici sau drepturi existente, pe user_module_access; nu modifica date la aplicare (cererile se refac la urmatoarea consolidare);
@@ -47,8 +55,10 @@
 --   SELECT * FROM public.fn_concediu_plan_auto(NULL, NULL) (planul dorit) fata de cererile automate nesemnate.
 -- Identitate (L08): auth.uid(); niciun employee_id / drept din parametri pentru drepturi.
 -- Ordinea lock-urilor (L06): migrarea: SHARE ROW EXCLUSIVE pe pontaj_records (cerut de CREATE TRIGGER; opreste scurt salvarile de pontaj),
---   apoi SHARE UPDATE EXCLUSIVE pe hr_cereri_concediu. Executia: instructiunea de pontaj -> lock consultativ pe angajat -> cererile
---   FOR UPDATE (ORDER BY id) -> jurnalul automat -> notificarile.
+--   apoi SHARE UPDATE EXCLUSIVE pe hr_cereri_concediu. Executia: instructiunea de pontaj -> lock consultativ pe angajat -> TOATE cererile
+--   active ale angajatului FOR NO KEY UPDATE (ORDER BY id; r4) -> plan -> creare / anulare (aceleasi randuri, deja blocate) -> jurnalul
+--   automat -> notificarile. Semnarea / scanarea (UPDATE direct pe cerere): randul cererii -> (doar la schimbarea perioadei) lock-ul
+--   persoanei 'portal.persoana', pe care consolidarea NU il ia -> nicio ordine inversa.
 -- Fisa de securitate a-e: (a) nu citeste continut extern (doar pontajul si cererile); (b) creeaza / anuleaza DOAR cereri automate nesemnate
 --   (sursa 'reconciliere'), scrie jurnalul automat si notificari interne catre HR; nu trimite mailuri / SMS, nu atinge bani / drepturi;
 --   (c) DEFINER postgres (consolidarea, trigger-ul de stergere; ca azi), identitatea = auth.uid() verificata si de fn_hr_cereri_stare;
@@ -75,7 +85,8 @@ SET LOCAL search_path = public, pg_temp;
 DO $stare$ BEGIN
   IF to_regclass('public.hr_concediu_auto_jurnal') IS NOT NULL OR to_regprocedure('public.trg_pontaj_co_corectura()') IS NOT NULL
      OR to_regprocedure('public.fn_concediu_plan_auto(integer,date)') IS NOT NULL OR to_regprocedure('public.fn_hr_concediu_sold(integer)') IS NOT NULL
-     OR to_regprocedure('public.fn_concediu_auto_modificabila(text,text,text,uuid,timestamp with time zone,uuid,timestamp with time zone,text)') IS NOT NULL THEN
+     OR to_regprocedure('public.fn_concediu_auto_modificabila(text,text,text,uuid,timestamp with time zone,uuid,timestamp with time zone,text)') IS NOT NULL
+     OR to_regprocedure('public.fn_concediu_motiv_anulare(integer,bigint,date,date,daterange[],daterange[])') IS NOT NULL THEN
     RAISE EXCEPTION '20270310b: obiectele exista deja (aplicata?)';
   END IF;
   IF to_regclass('public.pontaj_records') IS NULL OR to_regclass('public.hr_cereri_concediu') IS NULL OR to_regclass('public.employees') IS NULL
@@ -238,7 +249,7 @@ BEGIN
         coalesce(p.proacl::text, '-'), pg_get_userbyid(p.proowner), p.provolatile, p.procost, p.prorows, p.proleakproof, p.proisstrict, p.proparallel, p.prokind,
         coalesce(obj_description(p.oid, 'pg_proc'), '-')), ',' ORDER BY p.oid::regprocedure::text COLLATE "C"))
         FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.oid IS DISTINCT FROM v_c
-          AND p.proname NOT IN ('fn_concediu_auto_modificabila', 'fn_concediu_plan_auto', 'fn_hr_concediu_sold', 'trg_pontaj_co_corectura'))
+          AND p.proname NOT IN ('fn_concediu_auto_modificabila', 'fn_concediu_motiv_anulare', 'fn_concediu_plan_auto', 'fn_hr_concediu_sold', 'trg_pontaj_co_corectura'))
     || (SELECT md5(string_agg(concat_ws(':', t.tgrelid::regclass::text || '.' || t.tgname, t.tgtype, t.tgenabled, t.tgfoid::regprocedure::text, pg_get_triggerdef(t.oid)),
         ',' ORDER BY t.tgrelid::regclass::text COLLATE "C", t.tgname COLLATE "C"))
         FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid WHERE c.relnamespace = 'public'::regnamespace AND NOT t.tgisinternal
@@ -267,7 +278,8 @@ CREATE TABLE public.hr_concediu_auto_jurnal (
   CONSTRAINT hr_concediu_auto_jurnal_pkey PRIMARY KEY (id),
   CONSTRAINT ck_hcaj_actiune CHECK (actiune IN ('creata', 'anulata', 'semnalata')),
   CONSTRAINT ck_hcaj_motiv CHECK ((actiune = 'creata' AND motiv IN ('perioada', 'zi'))
-    OR (actiune = 'anulata' AND motiv IN ('retaiere_luna', 'consolidare', 'dublura', 'acoperita', 'corectura_pontaj'))
+    OR (actiune = 'anulata' AND motiv IN ('dublura', 'pontaj_alt_cod', 'co_scos', 'retaiere_luna', 'consolidare', 'acoperita', 'perioada_deschisa',
+                                          'nepotrivire_plan'))
     OR (actiune = 'semnalata' AND motiv = 'pontaj_fara_co')),
   CONSTRAINT ck_hcaj_zile CHECK ((actiune = 'semnalata') = (zile IS NOT NULL AND cardinality(zile) > 0)),
   CONSTRAINT ck_hcaj_perioada CHECK (data_sfarsit >= data_start)
@@ -342,13 +354,47 @@ LANGUAGE sql STABLE SET search_path = public, pg_temp AS $fn$
   SELECT q.e, q.ds, q.de, q.z, q.t FROM (
     SELECT b.e, b.ds, b.de, public.fn_zile_lucratoare(b.ds, b.de) AS z, CASE WHEN b.de > b.ds THEN 'perioada' ELSE 'zi' END AS t FROM bucati b
     UNION ALL
-    SELECT lb.e, lb.d, lb.d, public.fn_zile_lucratoare(lb.d, lb.d), 'zi' FROM libere lb WHERE NOT lb.inchisa
+    SELECT lb.e, lb.d, lb.d, public.fn_zile_lucratoare(lb.d, lb.d), 'zi_deschisa' FROM libere lb WHERE NOT lb.inchisa
   ) q
   WHERE q.z > 0
   ORDER BY q.e, q.ds
 $fn$;
 COMMENT ON FUNCTION public.fn_concediu_plan_auto(integer, date) IS
-  'HR concedii (intern): cererile automate dorite din pontajul CO (perioade inchise taiate pe luni, zile din perioade deschise), fara zilele acoperite de cereri semnate / scanate / depuse de om. 20270310b';
+  'HR concedii (intern): cererile automate dorite din pontajul CO (perioade inchise taiate pe luni = perioada / zi, zile din perioade deschise = zi_deschisa), fara zilele acoperite de cereri semnate / scanate / depuse de om. 20270310b';
+
+-- --- 3b. Motivul anularii unei cereri automate nesemnate (r4: fiecare motiv e o verificare EXPLICITA; o singura definitie, L19) ----------
+-- Primeste cererea (angajat, id, perioada) si planul angajatului (bucatile; zilele din perioade inca deschise). In ordine:
+--   dublura          - perioada e exact o bucata din plan (deci a fost aleasa pentru ca exista o cerere activa mai veche identica);
+--   pontaj_alt_cod   - o zi lucratoare din cerere nu mai are CO in pontaj, dar e pontata (alt cod / norma goala);
+--   co_scos          - o zi lucratoare din cerere nu mai are niciun rand de pontaj (CO sters);
+--   retaiere_luna    - toate zilele lucratoare au CO, cererea trece peste luna calendaristica;
+--   consolidare      - cererea e cuprinsa intr-o bucata mai mare din plan (perioada s-a inchis / s-a lungit);
+--   acoperita        - se suprapune cu o cerere activa care nu e automata-nesemnata (semnata, scanata, depusa de om);
+--   perioada_deschisa - cerere de mai multe zile peste o perioada de CO inca deschisa (planul cere cate o zi pana la inchidere);
+--   nepotrivire_plan - orice alt caz (de ex. cererea acopera zile CO din doua perioade diferite); numarat separat in previzualizare.
+CREATE FUNCTION public.fn_concediu_motiv_anulare(p_employee_id integer, p_id bigint, p_ds date, p_de date, p_plan daterange[], p_deschise daterange[])
+RETURNS text
+LANGUAGE sql STABLE SET search_path = public, pg_temp AS $fn$
+  SELECT CASE
+    WHEN daterange(p_ds, p_de, '[]') = ANY (p_plan) THEN 'dublura'
+    WHEN EXISTS (SELECT 1 FROM generate_series(p_ds::timestamp, p_de::timestamp, interval '1 day') AS z(d)
+                  WHERE public.fn_zile_lucratoare(z.d::date, z.d::date) = 1
+                    AND NOT EXISTS (SELECT 1 FROM public.pontaj_records p WHERE p.employee_id = p_employee_id AND p.date = z.d::date AND p.norma = 'CO')
+                    AND EXISTS (SELECT 1 FROM public.pontaj_records p WHERE p.employee_id = p_employee_id AND p.date = z.d::date)) THEN 'pontaj_alt_cod'
+    WHEN EXISTS (SELECT 1 FROM generate_series(p_ds::timestamp, p_de::timestamp, interval '1 day') AS z(d)
+                  WHERE public.fn_zile_lucratoare(z.d::date, z.d::date) = 1
+                    AND NOT EXISTS (SELECT 1 FROM public.pontaj_records p WHERE p.employee_id = p_employee_id AND p.date = z.d::date)) THEN 'co_scos'
+    WHEN date_trunc('month', p_ds::timestamp) <> date_trunc('month', p_de::timestamp) THEN 'retaiere_luna'
+    WHEN EXISTS (SELECT 1 FROM unnest(p_plan) AS q(x) WHERE q.x @> daterange(p_ds, p_de, '[]')) THEN 'consolidare'
+    WHEN EXISTS (SELECT 1 FROM public.hr_cereri_concediu y WHERE y.employee_id = p_employee_id AND y.id <> p_id AND y.status NOT IN ('respinsa', 'anulata')
+                   AND y.data_start <= p_de AND y.data_sfarsit >= p_ds
+                   AND NOT public.fn_concediu_auto_modificabila(y.sursa, y.status, y.semnatura_angajat_path, y.semnat_mp_de, y.semnat_mp_la,
+                                                                y.semnat_hr_de, y.semnat_hr_la, y.scan_path)) THEN 'acoperita'
+    WHEN p_de > p_ds AND EXISTS (SELECT 1 FROM unnest(p_deschise) AS q(x) WHERE q.x && daterange(p_ds, p_de, '[]')) THEN 'perioada_deschisa'
+    ELSE 'nepotrivire_plan' END
+$fn$;
+COMMENT ON FUNCTION public.fn_concediu_motiv_anulare(integer, bigint, date, date, daterange[], daterange[]) IS
+  'HR concedii (intern): motivul anularii unei cereri automate nesemnate care nu mai e o bucata din plan (verificari explicite pe pontaj, luna, plan, cereri protejate). 20270310b';
 
 -- --- 4. Consolidarea: corpul nou (aceeasi semnatura; CREATE OR REPLACE pastreaza OID, proprietar, ACL, comentariu) ---------------------
 CREATE OR REPLACE FUNCTION public.fn_concediu_consolidare(p_employee_id integer DEFAULT NULL::integer, p_de_la date DEFAULT NULL::date)
@@ -359,7 +405,9 @@ CREATE OR REPLACE FUNCTION public.fn_concediu_consolidare(p_employee_id integer 
 AS $function$
 -- 20270310b: cererile automate pe luni calendaristice, refacute la corecturile de pontaj; cererile semnate / scanate doar semnalate HR.
 -- Planul dorit = public.fn_concediu_plan_auto (o singura definitie); cererea automata nesemnata = public.fn_concediu_auto_modificabila.
--- Ordinea lock-urilor (L06): lock consultativ pe angajat -> cererile FOR UPDATE (ORDER BY id) -> jurnalul automat -> notificarile.
+-- Ordinea lock-urilor (L06): lock consultativ pe angajat -> TOATE cererile active ale angajatului FOR NO KEY UPDATE (ORDER BY id), INAINTEA
+-- planului (r4: o semnare / scanare in curs e asteptata, planul o vede) -> jurnalul automat -> notificarile. Motivul anularii =
+-- public.fn_concediu_motiv_anulare (verificari explicite).
 -- Corpul nu contine ghilimele duble, iar INSERT-ul cererii ramane scris direct aici (stiva verificata de fn_hr_cereri_stare, 20270309c).
 DECLARE
   v_natalia uuid := '38d7120e-76be-40f5-9159-47f89b907bcc';
@@ -367,7 +415,7 @@ DECLARE
   v_min0 date := date_trunc('month', coalesce(p_de_la, least(date_trunc('year', (now() AT TIME ZONE 'Europe/Bucharest'))::date,
                    (date_trunc('month', (now() AT TIME ZONE 'Europe/Bucharest')) - interval '1 month')::date))::timestamp)::date;
   v_poate_anula boolean;
-  v_emp integer; v_nume text; v_min date; v_ext date; v_plan daterange[];
+  v_emp integer; v_nume text; v_min date; v_ext date; v_plan daterange[]; v_deschise daterange[];
   r record; v_id bigint; v_jid bigint; v_n integer; v_motiv text; v_text text; v_inloc bigint[];
   v_create int := 0; v_perioade int := 0; v_anulate int := 0;
   c_msg constant text := ' nu a depus cerere de concediu oficială, aceasta este generată automat de sistemul ERP-GAZPET pentru a nu rămâne neacoperită conform cerințelor legale. Orice mustrare, sub orice formă, venită din partea organelor de control este suportată de angajatul care nu și-a depus cererea de concediu, de MP-ul care a confirmat cererea verbal și de responsabilul HR care nu a urmărit depunerea ei.';
@@ -386,6 +434,10 @@ BEGIN
   LOOP
     -- L01: lock-ul angajatului inaintea citirilor (doua salvari concurente nu creeaza aceeasi cerere de doua ori)
     PERFORM pg_advisory_xact_lock(hashtextextended('concediu.consolidare:' || v_emp::text, 0));
+    -- L01 / L06 (r4): cererile active ale angajatului blocate INAINTEA ferestrei si a planului. O semnare / scanare / anulare in curs (UPDATE
+    -- pe cerere = lock de rand) e asteptata aici, iar instructiunile de mai jos (snapshot nou, READ COMMITTED) o vad: cererea semnata intra in
+    -- plan ca protejata si nu se creeaza o inlocuitoare peste ea. O semnare care incepe dupa asteapta COMMIT-ul consolidarii.
+    PERFORM 1 FROM public.hr_cereri_concediu c WHERE c.employee_id = v_emp AND c.status NOT IN ('respinsa', 'anulata') ORDER BY c.id FOR NO KEY UPDATE;
     SELECT e.name INTO v_nume FROM public.employees e WHERE e.id = v_emp;
     -- fereastra: aliniata la luna si extinsa pana la inceputul oricarei cereri automate nesemnate care o atinge
     v_min := v_min0;
@@ -397,7 +449,9 @@ BEGIN
       EXIT WHEN v_ext IS NULL OR v_ext >= v_min;
       v_min := v_ext;
     END LOOP;
-    SELECT coalesce(array_agg(daterange(p.data_start, p.data_sfarsit, '[]') ORDER BY p.data_start), '{}'::daterange[]) INTO v_plan
+    SELECT coalesce(array_agg(daterange(p.data_start, p.data_sfarsit, '[]') ORDER BY p.data_start), '{}'::daterange[]),
+           coalesce(array_agg(daterange(p.data_start, p.data_sfarsit, '[]') ORDER BY p.data_start) FILTER (WHERE p.tip = 'zi_deschisa'), '{}'::daterange[])
+      INTO v_plan, v_deschise
       FROM public.fn_concediu_plan_auto(v_emp, v_min) p;
 
     -- (1) bucatile din plan care lipsesc (nicio cerere activa cu exact aceeasi perioada); fara drept de anulare, doar cele libere
@@ -429,17 +483,9 @@ BEGIN
                 OR EXISTS (SELECT 1 FROM public.hr_cereri_concediu d WHERE d.employee_id = c.employee_id AND d.id < c.id
                              AND d.status NOT IN ('respinsa', 'anulata') AND d.data_start = c.data_start AND d.data_sfarsit = c.data_sfarsit))
          ORDER BY c.id
-         FOR UPDATE OF c
+         FOR NO KEY UPDATE OF c
       LOOP
-        v_motiv := CASE
-          WHEN date_trunc('month', r.ds::timestamp) <> date_trunc('month', r.de::timestamp) THEN 'retaiere_luna'
-          WHEN daterange(r.ds, r.de, '[]') = ANY (v_plan) THEN 'dublura'
-          WHEN EXISTS (SELECT 1 FROM unnest(v_plan) AS q(x) WHERE q.x @> daterange(r.ds, r.de, '[]')) THEN 'consolidare'
-          WHEN EXISTS (SELECT 1 FROM public.hr_cereri_concediu y WHERE y.employee_id = v_emp AND y.id <> r.id AND y.status NOT IN ('respinsa', 'anulata')
-                         AND y.data_start <= r.de AND y.data_sfarsit >= r.ds
-                         AND NOT public.fn_concediu_auto_modificabila(y.sursa, y.status, y.semnatura_angajat_path, y.semnat_mp_de, y.semnat_mp_la,
-                                                                      y.semnat_hr_de, y.semnat_hr_la, y.scan_path)) THEN 'acoperita'
-          ELSE 'corectura_pontaj' END;
+        v_motiv := public.fn_concediu_motiv_anulare(v_emp, r.id, r.ds, r.de, v_plan, v_deschise);
         -- cererile active care acopera acum perioada: bucatile din plan si cererile semnate / scanate / depuse de om
         SELECT array_agg(y.id ORDER BY y.id) INTO v_inloc FROM public.hr_cereri_concediu y
          WHERE y.employee_id = v_emp AND y.id <> r.id AND y.status NOT IN ('respinsa', 'anulata') AND y.data_start <= r.de AND y.data_sfarsit >= r.ds
@@ -447,11 +493,14 @@ BEGIN
                 OR NOT public.fn_concediu_auto_modificabila(y.sursa, y.status, y.semnatura_angajat_path, y.semnat_mp_de, y.semnat_mp_la,
                                                             y.semnat_hr_de, y.semnat_hr_la, y.scan_path));
         v_text := chr(10) || '[auto] Anulată: ' || CASE v_motiv
-            WHEN 'retaiere_luna' THEN 'refăcută pe luni calendaristice'
             WHEN 'dublura' THEN 'dublură a altei cereri pe aceeași perioadă'
+            WHEN 'pontaj_alt_cod' THEN 'în pontaj, o zi din cerere are acum alt cod decât CO'
+            WHEN 'co_scos' THEN 'CO a fost scos din pontaj într-o zi a cererii'
+            WHEN 'retaiere_luna' THEN 'refăcută pe luni calendaristice'
             WHEN 'consolidare' THEN 'consolidată în cererea pe toată perioada'
             WHEN 'acoperita' THEN 'perioada e acoperită de o cerere semnată, scanată sau depusă de angajat'
-            ELSE 'zilele nu mai corespund pontajului (corectură de CO)' END || '.'
+            WHEN 'perioada_deschisa' THEN 'perioada de CO nu e încă închisă în pontaj (până la închidere se generează câte o cerere pe zi)'
+            ELSE 'perioada cererii nu mai corespunde perioadelor de CO din pontaj' END || '.'
           || CASE WHEN v_inloc IS NULL THEN '' ELSE ' Perioada e acoperită acum de cererea #' || array_to_string(v_inloc, ', #') || '.' END;
         -- CAS: aceeasi stare (inca automata nesemnata) la scriere
         UPDATE public.hr_cereri_concediu c SET status = 'anulata', observatii = coalesce(c.observatii, '') || v_text, updated_at = now()
@@ -524,7 +573,7 @@ CREATE TRIGGER trg_pontaj_co_corectura_del AFTER DELETE ON public.pontaj_records
 
 -- --- 6. Soldul de zile CO (citire HR) -------------------------------------------------------------------------------------------
 CREATE FUNCTION public.fn_hr_concediu_sold(p_an integer DEFAULT NULL) RETURNS TABLE(angajat_id integer, an integer, drept_zile integer,
-  zile_aprobate integer, zile_in_curs integer, zile_co_pontaj integer, zile_ramase integer)
+  zile_aprobate integer, zile_in_curs integer, zile_co_pontaj integer, zile_co_fara_cerere integer, zile_ramase integer)
 LANGUAGE plpgsql STABLE SET search_path = public, pg_temp AS $fn$
 DECLARE
   v_an integer := coalesce(p_an, extract(year FROM (now() AT TIME ZONE 'Europe/Bucharest'))::integer);
@@ -556,21 +605,30 @@ BEGIN
       SELECT zc.e, count(*) FILTER (WHERE zc.aprobata)::integer AS aprob, count(*) FILTER (WHERE NOT zc.aprobata)::integer AS curs
         FROM zc GROUP BY zc.e
     ),
-    zp AS (
-      SELECT pr.employee_id::integer AS e, count(DISTINCT pr.date)::integer AS n FROM public.pontaj_records pr
+    -- zilele lucratoare DISTINCTE cu CO in pontaj
+    zpd AS (
+      SELECT pr.employee_id::integer AS e, pr.date AS d FROM public.pontaj_records pr
        WHERE pr.norma = 'CO' AND pr.date BETWEEN v_ian AND v_dec AND public.fn_zile_lucratoare(pr.date, pr.date) = 1
-       GROUP BY pr.employee_id
+       GROUP BY pr.employee_id, pr.date
+    ),
+    -- r4 (P2): fara cerere = zilele CO din pontaj care NU sunt in multimea zilelor acoperite de o cerere activa (diferenta de multimi, nu de
+    -- totaluri: 5 zile CO in iulie fara cerere + 5 zile cerute in august = 5 fara cerere, nu 0)
+    zp AS (
+      SELECT zpd.e, count(*)::integer AS n,
+             count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM zc WHERE zc.e = zpd.e AND zc.d = zpd.d))::integer AS fara
+        FROM zpd GROUP BY zpd.e
     )
-    SELECT a.e, v_an, a.drept, coalesce(zca.aprob, 0), coalesce(zca.curs, 0), coalesce(zp.n, 0),
+    SELECT a.e, v_an, a.drept, coalesce(zca.aprob, 0), coalesce(zca.curs, 0), coalesce(zp.n, 0), coalesce(zp.fara, 0),
            a.drept - coalesce(zca.aprob, 0) - coalesce(zca.curs, 0)
       FROM ang a LEFT JOIN zca ON zca.e = a.e LEFT JOIN zp ON zp.e = a.e
      ORDER BY a.e;
 END $fn$;
 COMMENT ON FUNCTION public.fn_hr_concediu_sold(integer) IS
-  'HR concedii: soldul de zile CO pe angajat activ si an (drept = employees.co_maxim_zile, implicit 21; aprobate / in curs din cereri, zile lucratoare distincte; CO din pontaj). Fara report din anii trecuti. Doar HR / owner. 20270310b';
+  'HR concedii: soldul de zile CO pe angajat activ si an (drept = employees.co_maxim_zile, implicit 21; aprobate / in curs din cereri, zile lucratoare distincte; CO din pontaj; CO din pontaj fara cerere activa). Fara report din anii trecuti. Doar HR / owner. 20270310b';
 
 -- --- 7. Drepturile (Supabase da implicit EXECUTE la anon / authenticated / service_role: se retrag explicit) ------------------------
 REVOKE ALL ON FUNCTION public.fn_concediu_auto_modificabila(text, text, text, uuid, timestamptz, uuid, timestamptz, text),
+  public.fn_concediu_motiv_anulare(integer, bigint, date, date, daterange[], daterange[]),
   public.fn_concediu_plan_auto(integer, date), public.trg_pontaj_co_corectura(), public.fn_hr_concediu_sold(integer)
   FROM PUBLIC, anon, authenticated, service_role, teren;
 GRANT EXECUTE ON FUNCTION public.fn_hr_concediu_sold(integer) TO authenticated;
@@ -600,9 +658,11 @@ BEGIN
                FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a WHERE a.grantee <> p.proowner), '-'), ',' ORDER BY p.proname COLLATE "C")
         FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang
        WHERE p.oid IN (to_regprocedure('public.fn_concediu_auto_modificabila(text,text,text,uuid,timestamp with time zone,uuid,timestamp with time zone,text)'),
+                       to_regprocedure('public.fn_concediu_motiv_anulare(integer,bigint,date,date,daterange[],daterange[])'),
                        to_regprocedure('public.fn_concediu_plan_auto(integer,date)'), to_regprocedure('public.trg_pontaj_co_corectura()'),
                        to_regprocedure('public.fn_hr_concediu_sold(integer)')))
      IS DISTINCT FROM 'fn_concediu_auto_modificabila:sql:i:false:postgres:true:-,'
+       || 'fn_concediu_motiv_anulare:sql:s:false:postgres:true:-,'
        || 'fn_concediu_plan_auto:sql:s:false:postgres:true:-,'
        || 'fn_hr_concediu_sold:plpgsql:s:false:postgres:true:authenticated=EXECUTE,'
        || 'trg_pontaj_co_corectura:plpgsql:v:true:postgres:true:-' THEN
@@ -656,7 +716,7 @@ BEGIN
         coalesce(p.proacl::text, '-'), pg_get_userbyid(p.proowner), p.provolatile, p.procost, p.prorows, p.proleakproof, p.proisstrict, p.proparallel, p.prokind,
         coalesce(obj_description(p.oid, 'pg_proc'), '-')), ',' ORDER BY p.oid::regprocedure::text COLLATE "C"))
         FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.oid IS DISTINCT FROM v_c
-          AND p.proname NOT IN ('fn_concediu_auto_modificabila', 'fn_concediu_plan_auto', 'fn_hr_concediu_sold', 'trg_pontaj_co_corectura'))
+          AND p.proname NOT IN ('fn_concediu_auto_modificabila', 'fn_concediu_motiv_anulare', 'fn_concediu_plan_auto', 'fn_hr_concediu_sold', 'trg_pontaj_co_corectura'))
     || (SELECT md5(string_agg(concat_ws(':', t.tgrelid::regclass::text || '.' || t.tgname, t.tgtype, t.tgenabled, t.tgfoid::regprocedure::text, pg_get_triggerdef(t.oid)),
         ',' ORDER BY t.tgrelid::regclass::text COLLATE "C", t.tgname COLLATE "C"))
         FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid WHERE c.relnamespace = 'public'::regnamespace AND NOT t.tgisinternal

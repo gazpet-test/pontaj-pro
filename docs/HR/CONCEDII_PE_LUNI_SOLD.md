@@ -24,6 +24,17 @@ perioadei de CO, fara dubluri cu cererile scanate, refacute cand se scot zile CO
 - `fn_concediu_plan_auto(p_employee_id, p_de_la)`: planul dorit (o singura definitie; intern, executabil doar de postgres). Previzualizare pe
   clona: `SELECT * FROM public.fn_concediu_plan_auto(NULL, NULL);`
 - `fn_concediu_auto_modificabila(...)`: predicatul "cerere automata nesemnata" (sursa reconciliere, depusa, fara semnaturi, fara scan).
+- `fn_concediu_motiv_anulare(...)` (runda 4): motivul anularii, fiecare cu verificarea lui explicita, in ordine: `dublura`, `pontaj_alt_cod`
+  (o zi lucratoare din cerere e pontata acum cu alt cod), `co_scos` (o zi lucratoare nu mai are niciun rand de pontaj), `retaiere_luna`,
+  `consolidare`, `acoperita` (o cerere semnata / scanata / depusa de om peste ea), `perioada_deschisa` (cerere de mai multe zile peste o
+  perioada CO inca deschisa), altfel `nepotrivire_plan` (numarat separat in previzualizare). Vechiul `corectura_pontaj` (ramura implicita)
+  nu mai exista.
+- Concurenta (runda 4): consolidarea blocheaza TOATE cererile active ale angajatului (FOR NO KEY UPDATE, ORDER BY id) imediat dupa lock-ul
+  consultativ si INAINTEA planului. O semnare / scanare in curs e asteptata, iar planul o vede (nu se mai creeaza o inlocuitoare peste o
+  cerere tocmai semnata); o semnare care incepe dupa asteapta COMMIT-ul si isi reverifica starea. Proba cu doua sesiuni si bariera:
+  `supabase/tests/20270310b_concedii_concurenta.sh` (S1 semnare, S2 scanare, S3 ordinea inversa, S4 mutantul fara blocare = prins).
+  Rest declarat: o cerere NOUA depusa de om in aceeasi secunda cu consolidarea nu e blocata de lock-urile de rand (nu exista inca); daca
+  se suprapune, cererea automata se anuleaza la urmatoarea consolidare ca `acoperita` (cererea omului ramane).
 - `hr_concediu_auto_jurnal`: jurnal append-only (creata / anulata / semnalata), citire doar HR.
 - `trg_pontaj_co_corectura()` + trigger-ul `trg_pontaj_co_corectura_del` (stergerea zilelor CO din pontaj; AFTER DELETE pe instructiune,
   tgtype 8). Langa trigger-ele de azi de pe `pontaj_records` (lista EXACTA ceruta de preflight, nume : functie : tgtype):
@@ -37,7 +48,9 @@ perioadei de CO, fara dubluri cu cererile scanate, refacute cand se scot zile CO
 
 - Exista: `employees.co_maxim_zile` (drept anual, implicit 21, editabil in fisa angajatului) - folosit ca drept.
 - Calculul: zile lucratoare DISTINCTE (fara weekend / sarbatori din `calendar_days`) din cererile aprobate si din cele in curs, intersectate
-  cu anul; ramase = drept - aprobate - in curs. Se afiseaza separat zilele CO din pontaj si "fara cerere" (pontaj > cereri).
+  cu anul; ramase = drept - aprobate - in curs. Se afiseaza separat zilele CO din pontaj si "fara cerere" = zilele CO din pontaj care nu
+  sunt acoperite de nicio cerere activa (runda 4: calculat in BD pe ZILE, `zile_co_fara_cerere`; diferenta totalurilor dadea 0 pentru
+  5 zile CO in iulie fara cerere + 5 zile cerute in august).
 - LIPSESTE: reportul din anii trecuti (nicio coloana / tabel). Propunere (pas separat, dupa lista de la HR): tabel
   `hr_concediu_report (employee_id, an, zile, sursa, confirmat_de, confirmat_la)` cu UNIQUE (employee_id, an), scris doar printr-un RPC HR,
   iar `fn_hr_concediu_sold` aduna reportul la drept. Nu e in aceasta migrare.
@@ -59,6 +72,10 @@ perioadei de CO, fara dubluri cu cererile scanate, refacute cand se scot zile CO
   cu lista completa, orice alta coloana NOT NULL fara implicit nescrisa de fixture-uri; pe clona (diurna reala) ordinea la DELETE se masoara
   cu un trigger-sonda AFTER ROW pus doar in tranzactia probei. Baza PGlite are acum constrangerea productiei (testul de dinainte pica pe ea
   exact ca pe clona). Verde 68/68 (t5 forma clonei, t6 previzualizarea).
+- Runda 4 (22.12.2026, review jak r1): blocarea cererilor inaintea planului (cursa cu semnarea), motivele explicite, soldul "fara cerere"
+  pe zile. PGlite verde: t0-t3 + t5 + t6 62/62, t2 + t4 23/23 (mutanti noi: fiecare motiv explicit devenit implicit, soldul pe totaluri).
+  Pe clona (coordonatoarea): apply -> proba SQL -> `bash supabase/tests/20270310b_concedii_concurenta.sh` (PSQL in mediu) -> rollback ->
+  re-apply; previzualizarea pe productie se reface (motivele noi).
 
 ## Previzualizarea pe productie (doar citire)
 
@@ -66,6 +83,7 @@ perioadei de CO, fara dubluri cu cererile scanate, refacute cand se scot zile CO
 functii / tabele create. Calculeaza pe datele de azi ce face PRIMA consolidare dupa aplicare (`fn_concediu_consolidare(NULL, NULL)` fara JWT):
 cererile create (pe angajat si pe luni), cererile anulate cu motivul, semnalarile catre HR, numarul de notificari si valoarea intoarsa.
 Planul e corpul `fn_concediu_plan_auto` din migrare, copiat VERBATIM cu trei inlocuiri mecanice (parametrii -> fereastra angajatului,
-predicatul `fn_concediu_auto_modificabila` -> corpul lui); paritatea textuala si paritatea cu jurnalul primei consolidari pe date sintetice
-(toate motivele, fereastra extinsa, perioada deschisa, cereri semnate / scanate) sunt verificate in t6, cu 4 mutanti prinsi. Pe clona:
+predicatul `fn_concediu_auto_modificabila` -> corpul lui); la fel motivul (corpul `fn_concediu_motiv_anulare`, marcajele MOTIV, runda 4).
+Paritatea textuala si paritatea cu jurnalul primei consolidari pe date sintetice (toate cele 8 motive, fereastra extinsa, perioada deschisa,
+cereri semnate / scanate) sunt verificate in t6, cu 5 mutanti prinsi. Pe clona:
 previzualizarea inainte de consolidare = cea de pe productie; dupa consolidare, jurnalul = sectiunea "1 detaliu" (comanda in antetul fisierului).

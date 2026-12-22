@@ -4,7 +4,8 @@
 -- creat, nicio scriere. Nu foloseste obiectele noi ale migrarii (ruleaza la fel pe productie INAINTE si pe clona DUPA aplicare).
 -- Rulare: psql -X -v ON_ERROR_STOP=1 -f supabase/tests/20270310b_previzualizare_productie.sql (ca postgres: citirile ocolesc RLS, ca functia DEFINER).
 --
--- O singura definitie (L19): planul dorit = corpul public.fn_concediu_plan_auto din migrare, VERBATIM, intre marcajele PLAN inceput / sfarsit,
+-- O singura definitie (L19): motivul anularii = corpul public.fn_concediu_motiv_anulare (marcajele MOTIV, r4; inlocuirile sunt scrise la CTE-ul
+-- anulare). Planul dorit = corpul public.fn_concediu_plan_auto din migrare, VERBATIM, intre marcajele PLAN inceput / sfarsit,
 -- cu exact trei inlocuiri mecanice (functia nu exista inca pe productie si previzualizarea nu are voie s-o creeze):
 --   p_employee_id -> f.e, p_de_la -> f.dl (fereastra angajatului, ca apelul din consolidare: fn_concediu_plan_auto(v_emp, v_min)),
 --   public.fn_concediu_auto_modificabila(X.sursa, ..., X.scan_path) -> corpul ei (coalesce(...)) cu p_<coloana> -> X.<coloana>.
@@ -103,17 +104,19 @@ plan AS (
   SELECT q.e, q.ds, q.de, q.z, q.t FROM (
     SELECT b.e, b.ds, b.de, public.fn_zile_lucratoare(b.ds, b.de) AS z, CASE WHEN b.de > b.ds THEN 'perioada' ELSE 'zi' END AS t FROM bucati b
     UNION ALL
-    SELECT lb.e, lb.d, lb.d, public.fn_zile_lucratoare(lb.d, lb.d), 'zi' FROM libere lb WHERE NOT lb.inchisa
+    SELECT lb.e, lb.d, lb.d, public.fn_zile_lucratoare(lb.d, lb.d), 'zi_deschisa' FROM libere lb WHERE NOT lb.inchisa
   ) q
   WHERE q.z > 0
   ORDER BY q.e, q.ds
 -- PLAN sfarsit
   ) AS p(angajat_id, data_start, data_sfarsit, nr_zile, tip)
 ),
--- v_plan (daterange[], gol = '{}', ca in consolidare)
+-- v_plan si v_deschise (daterange[], gol = '{}', ca in consolidare)
 planr AS (
   SELECT f.e AS emp, coalesce((SELECT array_agg(daterange(pl.data_start, pl.data_sfarsit, '[]') ORDER BY pl.data_start) FROM plan pl WHERE pl.emp = f.e),
-                              '{}'::daterange[]) AS v_plan
+                              '{}'::daterange[]) AS v_plan,
+         coalesce((SELECT array_agg(daterange(pl.data_start, pl.data_sfarsit, '[]') ORDER BY pl.data_start) FROM plan pl WHERE pl.emp = f.e AND pl.tip = 'zi_deschisa'),
+                  '{}'::daterange[]) AS v_deschise
     FROM f
 ),
 -- pasul (1): bucatile din plan fara o cerere activa cu exact aceeasi perioada (calea cu drept de anulare: fara conditia de suprapunere)
@@ -123,17 +126,33 @@ creare AS (
                        AND c.data_start = pl.data_start AND c.data_sfarsit = pl.data_sfarsit)
 ),
 -- pasul (2): cererile automate nesemnate din fereastra care nu sunt exact o bucata din plan, sau dubluri (id mai mare) ale unei cereri active;
---   motivul = acelasi CASE (cererile create la pasul 1 sunt in plan si fara dubluri, iar cele semnate nu se schimba, deci motivul se poate
---   calcula pe starea de dinainte)
+--   motivul = corpul public.fn_concediu_motiv_anulare din migrare, VERBATIM intre marcajele MOTIV inceput / sfarsit, cu inlocuirile
+--   mecanice p_employee_id -> c.employee_id, p_id -> c.id, p_ds -> c.data_start, p_de -> c.data_sfarsit, p_plan -> pr.v_plan,
+--   p_deschise -> pr.v_deschise si predicatul inline (cererile create la pasul 1 sunt in plan si fara dubluri, cele semnate nu se schimba,
+--   iar pontajul nu se schimba in consolidare, deci motivul se poate calcula pe starea de dinainte)
 anulare AS (
   SELECT c.id, c.employee_id AS emp, c.data_start, c.data_sfarsit,
-         CASE
-           WHEN date_trunc('month', c.data_start::timestamp) <> date_trunc('month', c.data_sfarsit::timestamp) THEN 'retaiere_luna'
-           WHEN daterange(c.data_start, c.data_sfarsit, '[]') = ANY (pr.v_plan) THEN 'dublura'
-           WHEN EXISTS (SELECT 1 FROM unnest(pr.v_plan) AS q(x) WHERE q.x @> daterange(c.data_start, c.data_sfarsit, '[]')) THEN 'consolidare'
-           WHEN EXISTS (SELECT 1 FROM cereri y WHERE y.employee_id = c.employee_id AND y.id <> c.id AND y.status NOT IN ('respinsa', 'anulata')
-                          AND y.data_start <= c.data_sfarsit AND y.data_sfarsit >= c.data_start AND NOT y.modif) THEN 'acoperita'
-           ELSE 'corectura_pontaj' END AS motiv
+         (
+-- MOTIV inceput
+  SELECT CASE
+    WHEN daterange(c.data_start, c.data_sfarsit, '[]') = ANY (pr.v_plan) THEN 'dublura'
+    WHEN EXISTS (SELECT 1 FROM generate_series(c.data_start::timestamp, c.data_sfarsit::timestamp, interval '1 day') AS z(d)
+                  WHERE public.fn_zile_lucratoare(z.d::date, z.d::date) = 1
+                    AND NOT EXISTS (SELECT 1 FROM public.pontaj_records p WHERE p.employee_id = c.employee_id AND p.date = z.d::date AND p.norma = 'CO')
+                    AND EXISTS (SELECT 1 FROM public.pontaj_records p WHERE p.employee_id = c.employee_id AND p.date = z.d::date)) THEN 'pontaj_alt_cod'
+    WHEN EXISTS (SELECT 1 FROM generate_series(c.data_start::timestamp, c.data_sfarsit::timestamp, interval '1 day') AS z(d)
+                  WHERE public.fn_zile_lucratoare(z.d::date, z.d::date) = 1
+                    AND NOT EXISTS (SELECT 1 FROM public.pontaj_records p WHERE p.employee_id = c.employee_id AND p.date = z.d::date)) THEN 'co_scos'
+    WHEN date_trunc('month', c.data_start::timestamp) <> date_trunc('month', c.data_sfarsit::timestamp) THEN 'retaiere_luna'
+    WHEN EXISTS (SELECT 1 FROM unnest(pr.v_plan) AS q(x) WHERE q.x @> daterange(c.data_start, c.data_sfarsit, '[]')) THEN 'consolidare'
+    WHEN EXISTS (SELECT 1 FROM public.hr_cereri_concediu y WHERE y.employee_id = c.employee_id AND y.id <> c.id AND y.status NOT IN ('respinsa', 'anulata')
+                   AND y.data_start <= c.data_sfarsit AND y.data_sfarsit >= c.data_start
+                   AND NOT (coalesce(y.sursa = 'reconciliere' AND y.status = 'depusa' AND y.semnatura_angajat_path IS NULL AND y.semnat_mp_de IS NULL
+                  AND y.semnat_mp_la IS NULL AND y.semnat_hr_de IS NULL AND y.semnat_hr_la IS NULL AND y.scan_path IS NULL, false))) THEN 'acoperita'
+    WHEN c.data_sfarsit > c.data_start AND EXISTS (SELECT 1 FROM unnest(pr.v_deschise) AS q(x) WHERE q.x && daterange(c.data_start, c.data_sfarsit, '[]')) THEN 'perioada_deschisa'
+    ELSE 'nepotrivire_plan' END
+-- MOTIV sfarsit
+         ) AS motiv
     FROM cereri c JOIN f ON f.e = c.employee_id JOIN planr pr ON pr.emp = c.employee_id
    WHERE c.data_sfarsit >= f.dl AND c.modif
      AND (NOT (daterange(c.data_start, c.data_sfarsit, '[]') = ANY (pr.v_plan))

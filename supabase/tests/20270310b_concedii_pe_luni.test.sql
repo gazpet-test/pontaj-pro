@@ -6,6 +6,8 @@
 -- r3 (proba clonei 22.12.2026): fixture-urile scriu coloanele NOT NULL fara implicit ale schemei reale (employees.department) si o garda le
 -- verifica pe toate inaintea primului INSERT; pe clona (diurna reala, nu sonda) ordinea la DELETE se masoara cu un trigger-sonda AFTER ROW pus
 -- doar in tranzactia probei; notificarile se numara doar pe cele de semnalare ale angajatului de proba.
+-- r4: motivele anularilor sunt verificate explicit (pontaj_alt_cod in A2, co_scos + perioada_deschisa in A3 / A8). Cursa cu semnarea are
+-- proba ei cu doua sesiuni: supabase/tests/20270310b_concedii_concurenta.sh.
 BEGIN;
 SELECT set_config('request.jwt.claim.sub', '', true), set_config('request.jwt.claims', '', true);
 CREATE FUNCTION pg_temp.ok(p_et text, p_cond boolean) RETURNS void LANGUAGE plpgsql AS $t$
@@ -72,13 +74,14 @@ SELECT pg_temp.ok('A1 cererile noi: reconciliere, depusa, an 2030, nesemnate',
      FROM public.hr_cereri_concediu c WHERE c.employee_id = 990601));
 SELECT pg_temp.ok('A1 jurnal: doua cereri create', pg_temp.motive(990601) = 'creata:perioada,creata:perioada');
 
--- A2. corectura: 28.03 devine N -> 27.03 (1 zi) + 29-31.03 (vineri + weekend = 1) + 01-02.04 (neschimbata); 27-31.03 anulata (corectura)
+-- A2. corectura: 28.03 devine N -> 27.03 (1 zi) + 29-31.03 (vineri + weekend = 1) + 01-02.04 (neschimbata); 27-31.03 anulata
+--     r4: motivul e verificat EXPLICIT - 28.03 (joi, zi lucratoare) e pontata acum N, fara CO -> pontaj_alt_cod (nu o ramura implicita)
 UPDATE public.pontaj_records SET norma = 'N' WHERE employee_id = 990601 AND date = '2030-03-28';
 SELECT pg_temp.ok('A2 refacere la UPDATE: ' || pg_temp.active(990601), pg_temp.active(990601) = '03-27..03-27:1,03-29..03-31:1,04-01..04-02:2');
-SELECT pg_temp.ok('A2 cererea veche anulata cu motivul corecturii',
+SELECT pg_temp.ok('A2 cererea veche anulata: o zi pontata cu alt cod (pontaj_alt_cod): ' || pg_temp.motive(990601),
   EXISTS (SELECT 1 FROM public.hr_cereri_concediu c WHERE c.employee_id = 990601 AND c.data_start = '2030-03-27' AND c.data_sfarsit = '2030-03-31'
-            AND c.status = 'anulata' AND c.observatii LIKE '%[auto] Anulată: zilele nu mai corespund pontajului%')
-  AND pg_temp.motive(990601) LIKE '%anulata:corectura_pontaj%');
+            AND c.status = 'anulata' AND c.observatii LIKE '%[auto] Anulată: în pontaj, o zi din cerere are acum alt cod decât CO.%')
+  AND pg_temp.motive(990601) = 'creata:perioada,creata:perioada,creata:zi,creata:perioada,anulata:pontaj_alt_cod');
 
 -- A3. stergerea zilei 02.04 din pontaj: perioada 29.03-01.04 ramane DESCHISA (02.04 marti, viitor, nepontat) -> zile de cate o zi
 --     + ordinea fata de trigger-ul de diurna (AFTER ROW, tgtype 29): diurna ruleaza INTAI si vede cererile de DINAINTEA refacerii (A2)
@@ -87,6 +90,17 @@ DELETE FROM public.pontaj_records WHERE employee_id = 990601 AND date = '2030-04
 SELECT pg_temp.ok('A3 refacere la DELETE: ' || pg_temp.active(990601), pg_temp.active(990601) = '03-27..03-27:1,03-29..03-29:1,04-01..04-01:1');
 SELECT pg_temp.ok('A3 diurna a rulat o data, INAINTEA refacerii: ' || current_setting('gazpet.t_diurna', true),
   current_setting('gazpet.t_diurna', true) = '[990601 2030-04-02 2030-03-27..2030-03-27,2030-03-29..2030-03-31,2030-04-01..2030-04-02]');
+-- r4: motivele EXPLICITE ale anularilor de la stergere: 01-02.04 -> 02.04 (marti) nu mai are niciun rand de pontaj (co_scos);
+--     29-31.03 -> toate zilele lucratoare (29.03) au CO, dar perioada 29.03-01.04 e inca deschisa (perioada_deschisa)
+SELECT pg_temp.ok('A3 motive explicite: 01-02.04 co_scos, 29-31.03 perioada_deschisa',
+  EXISTS (SELECT 1 FROM public.hr_concediu_auto_jurnal j WHERE j.employee_id = 990601 AND j.actiune = 'anulata' AND j.motiv = 'co_scos'
+            AND j.data_start = '2030-04-01' AND j.data_sfarsit = '2030-04-02')
+  AND EXISTS (SELECT 1 FROM public.hr_concediu_auto_jurnal j WHERE j.employee_id = 990601 AND j.actiune = 'anulata' AND j.motiv = 'perioada_deschisa'
+            AND j.data_start = '2030-03-29' AND j.data_sfarsit = '2030-03-31')
+  AND EXISTS (SELECT 1 FROM public.hr_cereri_concediu c WHERE c.employee_id = 990601 AND c.data_start = '2030-04-01' AND c.data_sfarsit = '2030-04-02'
+            AND c.status = 'anulata' AND c.observatii LIKE '%[auto] Anulată: CO a fost scos din pontaj într-o zi a cererii.%')
+  AND EXISTS (SELECT 1 FROM public.hr_cereri_concediu c WHERE c.employee_id = 990601 AND c.data_start = '2030-03-29' AND c.data_sfarsit = '2030-03-31'
+            AND c.status = 'anulata' AND c.observatii LIKE '%[auto] Anulată: perioada de CO nu e încă închisă în pontaj%'));
 -- ... si la loc: 02.04 CO din nou -> perioada se inchide (03.04 N), zilele se consolideaza pe luni
 INSERT INTO public.pontaj_records (employee_id, date, norma) VALUES (990601, '2030-04-02', 'CO');
 SELECT pg_temp.ok('A3 consolidare dupa inchidere: ' || pg_temp.active(990601), pg_temp.active(990601) = '03-27..03-27:1,03-29..03-31:1,04-01..04-02:2');
@@ -169,6 +183,12 @@ SELECT pg_temp.ok('A8 diurna pe fiecare rand, inaintea refacerii: ' || current_s
 SELECT pg_temp.ok('A8 refacere 990601: ' || pg_temp.active(990601), pg_temp.active(990601) = '03-27..03-27:1,03-29..03-29:1,04-01..04-01:1');
 SELECT pg_temp.ok('A8 refacere 990603: ' || pg_temp.active(990603),
   pg_temp.active(990603) = '08-28..08-28:1,08-29..08-29:1,08-30..08-30:1,09-02..09-02:1,10-28..11-01:5');
+SELECT pg_temp.ok('A8 motive explicite 990603: ' || pg_temp.motive(990603),
+  pg_temp.motive(990603) LIKE '%,anulata:perioada_deschisa,anulata:co_scos'
+  AND EXISTS (SELECT 1 FROM public.hr_concediu_auto_jurnal j WHERE j.employee_id = 990603 AND j.motiv = 'perioada_deschisa'
+                AND j.data_start = '2030-08-28' AND j.data_sfarsit = '2030-08-31')
+  AND EXISTS (SELECT 1 FROM public.hr_concediu_auto_jurnal j WHERE j.employee_id = 990603 AND j.motiv = 'co_scos'
+                AND j.data_start = '2030-09-01' AND j.data_sfarsit = '2030-09-03'));
 SELECT pg_temp.ok('A8 cererea semnata ramane neschimbata',
   (SELECT to_jsonb(c) FROM public.hr_cereri_concediu c WHERE c.employee_id = 990603 AND c.status = 'aprobata_mp') = (SELECT r FROM t_semnata));
 

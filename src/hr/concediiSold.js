@@ -1,6 +1,7 @@
 // HR → Concedii → Sold zile CO (migrarea 20270310b, fn_hr_concediu_sold): logica fără React, testată în src/hr/concediiSold.test.js.
 // Soldul vine din BD (o singură definiție, L19): drept anual (employees.co_maxim_zile, implicit 21), zile lucrătoare din cererile aprobate
-// și din cele în curs (depusă / semnată de MP), zile CO din pontaj, rămase = drept − aprobate − în curs. Reportul din anii trecuți NU e în ERP.
+// și din cele în curs (depusă / semnată de MP), zile CO din pontaj, zile CO din pontaj fără cerere, rămase = drept − aprobate − în curs.
+// Reportul din anii trecuți NU e în ERP.
 
 // L17: anul curent în ora României, nu în UTC / ora calculatorului
 export function anCurentRo(acum = new Date()) {
@@ -8,7 +9,7 @@ export function anCurentRo(acum = new Date()) {
   return Number.isInteger(an) ? an : acum.getUTCFullYear()
 }
 
-const CAMPURI = ['angajat_id', 'an', 'drept_zile', 'zile_aprobate', 'zile_in_curs', 'zile_co_pontaj', 'zile_ramase']
+const CAMPURI = ['angajat_id', 'an', 'drept_zile', 'zile_aprobate', 'zile_in_curs', 'zile_co_pontaj', 'zile_co_fara_cerere', 'zile_ramase']
 // PostgREST trimite un rezultat de cel mult 1000 de rânduri: o listă plină e posibil trunchiată (L23) → eroare vizibilă, nu listă tăcută
 export const PLAFON_RANDURI = 1000
 
@@ -25,8 +26,9 @@ export function normalizeazaSold(rows, an) {
   return { randuri, invalide, trunchiat: rows.length >= PLAFON_RANDURI, eroare: null }
 }
 
-// zile CO din pontaj fără cerere care să le acopere (aprobate + în curs mai puține decât pontajul) — semnal pentru HR, nu corecție
-export const zileFaraCerere = r => Math.max(0, r.zile_co_pontaj - r.zile_aprobate - r.zile_in_curs)
+// zile CO din pontaj pe care nu le acoperă nicio cerere activă — calculate în BD pe ZILE (diferență de mulțimi), nu din totaluri:
+// 5 zile CO în iulie fără cerere + 5 zile cerute în august = 5 fără cerere, nu 0 (review r4). Semnal pentru HR, nu corecție.
+export const zileFaraCerere = r => r.zile_co_fara_cerere
 
 export function stareSold(r) {
   if (r.zile_ramase < 0) return 'depasit'
