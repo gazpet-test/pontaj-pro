@@ -3,6 +3,7 @@ import {
   amprentaDezacord, ANTET_OCR, canonic, NUME_SECRET, OPERATII, apelDinCorp, citesteCorp, costReal, decizieDinIesire, dimensiuniPng, dinBase64, esteApelOcrLocal,
   diferentaNumerica, limitaCost, MAX_TOKENI_IESIRE, octeti, sha256Hex, statusDinEroare, tokeniImagineMax,
 } from './ocrLocal.ts'
+import { ID } from './modele.mjs'
 
 const BUN = 'a'.repeat(32) + '0123456789abcdef0123456789abcdef'
 function client(rasp: { data?: unknown; error?: unknown; arunca?: boolean } = {}) {
@@ -102,15 +103,15 @@ Deno.test('imagine: doar PNG cu dimensiuni din IHDR; base64 strict; sha', async 
 
 Deno.test('cost: limita = octeți text + imaginea (formula × 2) + ambalaj + max ieșire; rotunjire în sus; preț pe model', () => {
   assert.equal(tokeniImagineMax(1500, 750), 3000)
-  const lim = limitaCost(octeti('ăș€'), 1500, 750, 'claude-sonnet-5')  // 7 octeți
+  const lim = limitaCost(octeti('ăș€'), 1500, 750, ID.SONNET_5)  // 7 octeți
   assert.equal(lim, Math.ceil(((7 + 3000 + 300) * 2e-6 + MAX_TOKENI_IESIRE * 10e-6) * 1e4 - 1e-9) / 1e4)
   // orice consum real care respectă „un token ≥ un octet” și formula imaginii încape
-  assert.ok(costReal(7 + 1500 + 300, MAX_TOKENI_IESIRE, 'claude-sonnet-5') <= lim)
-  assert.equal(costReal(3000, 300, 'claude-sonnet-5'), 0.009); assert.equal(costReal(3001, 300, 'claude-sonnet-5'), 0.0091)
+  assert.ok(costReal(7 + 1500 + 300, MAX_TOKENI_IESIRE, ID.SONNET_5) <= lim)
+  assert.equal(costReal(3000, 300, ID.SONNET_5), 0.009); assert.equal(costReal(3001, 300, ID.SONNET_5), 0.0091)
   // Sonnet 5.5 (arbitrul din 17.10.2026): același preț și tokenizer → aceeași limită de sus și același cost real ca Sonnet 5
-  assert.equal(limitaCost(octeti('ăș€'), 1500, 750, 'claude-sonnet-5-5'), lim); assert.equal(costReal(3000, 300, 'claude-sonnet-5-5'), 0.009)
-  assert.equal(costReal(3000, 200, 'claude-haiku-5-5'), 0.0004)                    // 0,10 / 0,50 $ pe 1M
-  assert.equal(costReal(200_000, 0, 'claude-haiku-5-5'), 0.1)                     // peste 100K tokeni: 0,50 $ pe 1M
+  assert.equal(limitaCost(octeti('ăș€'), 1500, 750, ID.SONNET_55), lim); assert.equal(costReal(3000, 300, ID.SONNET_55), 0.009)
+  assert.equal(costReal(3000, 200, ID.HAIKU_55), 0.0004)                    // 0,10 / 0,50 $ pe 1M
+  assert.equal(costReal(200_000, 0, ID.HAIKU_55), 0.1)                     // peste 100K tokeni: 0,50 $ pe 1M
   assert.throws(() => costReal(1, 1, 'claude-necunoscut')); assert.throws(() => limitaCost(1, 10, 10, 'claude-necunoscut'))
 })
 

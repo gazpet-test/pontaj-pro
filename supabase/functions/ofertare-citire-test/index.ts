@@ -9,6 +9,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.116.0'
 import { PDFDocument } from 'https://esm.sh/pdf-lib@1.17.1'
 import { documentEligibil, mesajLot } from '../_shared/eligibilLot.ts'   // poarta pe loturi (20261024b), fail-closed
 import { REGULA_TABEL, maxOut } from '../_shared/transcriereTabel.ts'   // v3: aceeași regulă + plafon ca ingest-ul de producție
+import { ID, MODEL_SONNET, PRET, tarifBaza } from '../_shared/modele.mjs'
 
 const ANTHROPIC_KEY = Deno.env.get('ANTHROPIC_API_KEY') || ''
 const BUCKET = 'ofertare'
@@ -19,10 +20,11 @@ const BUCKET = 'ofertare'
 // ofertare-ingest-doc, se trimite thinking disabled (valid la effort-ul implicit medium); fără temperature/top_p/top_k (400 pe 5.x).
 type Model = { id: string; in: number; out: number; prag?: number; peste?: { in: number; out: number }; faraGandire?: boolean }
 const MODELE: Record<string, Model> = {
-  haiku: { id: 'claude-haiku-4-5-20251001', in: 1 / 1e6, out: 5 / 1e6 },
-  haiku55: { id: 'claude-haiku-5-5', in: 0.10 / 1e6, out: 0.50 / 1e6, prag: 100_000, peste: { in: 0.50 / 1e6, out: 2.50 / 1e6 }, faraGandire: true },
-  sonnet: { id: 'claude-sonnet-5-5', in: 2 / 1e6, out: 10 / 1e6 },  // Sonnet 5.5 (17.10.2026), același preț ca Sonnet 5
-  opus: { id: 'claude-opus-5', in: 5 / 1e6, out: 25 / 1e6 },
+  // ID-urile și tarifele din _shared/modele.mjs (22.12.2026), valorile neschimbate (haiku55 = cu treapta de 100K).
+  haiku: { id: ID.HAIKU_45_20251001, ...tarifBaza(ID.HAIKU_45_20251001) },
+  haiku55: { id: ID.HAIKU_55, ...PRET[ID.HAIKU_55], faraGandire: true },
+  sonnet: { id: MODEL_SONNET, ...tarifBaza(MODEL_SONNET) },  // Sonnet 5.5 (17.10.2026), același preț ca Sonnet 5
+  opus: { id: ID.OPUS_5, ...tarifBaza(ID.OPUS_5) },
 }
 const costApel = (M: Model, tin: number, tout: number) => {
   const r = M.prag !== undefined && M.peste && tin > M.prag ? M.peste : M

@@ -14,6 +14,7 @@ import { raspundeVerificare } from '../../supabase/functions/_shared/redariImpor
 import { pregatesteVerificareAi, semnaleAiInDeVerificat, adaugaSemnaleAi, randuriAcoperite, cheieRandAi, mesajCodAi, EXPLICATIE_CATEGORIE_AI, clasificaRaspunsBucataAi } from './importVerificareAi.js'
 import { parseazaTgz, randuriDeTratat } from './importTgz.js'
 import { CAMPURI_VERIFICATE, mascheazaRand, indexDeVerificat, semnalFaraValori, VALOARE_ASCUNSA, numarRanduriDeVerificat } from './importVerificareFixa.js'
+import { ID } from '../../supabase/functions/_shared/modele.mjs'
 
 const ROOT = join(__dirname, '..', '..')
 const MIG = readFileSync(join(ROOT, 'supabase/migrations/20261131j_redari_import_verificare_ai.sql'), 'utf8').replace(/\r/g, '')
@@ -33,7 +34,7 @@ describe('cererea către funcția edge: DOAR cele trei câmpuri + index', () => 
   it('refuză orice altă cheie — pe rând (nume, adresă, CNP, telefon, e-mail, uat, rand) și pe cerere', () => {
     for (const k of ['nume', 'adresa', 'cnp', 'telefon', 'email', 'uat', 'rand', 'nr_crt', 'cheie_parcela'])
       expect(validaCerere(cerereOk([{ i: 0, tarla: '12', [k]: 'x' }])), k).toEqual({ ok: false, cod: 'cerere_invalida', detaliu: 'cheie_nepermisa' })
-    expect(validaCerere({ ...cerereOk(), model: 'claude-opus-5-5' }).detaliu).toBe('cheie_nepermisa')
+    expect(validaCerere({ ...cerereOk(), model: ID.OPUS_55 }).detaliu).toBe('cheie_nepermisa')
     expect(validaCerere({ ...cerereOk(), system: 'altceva' }).detaliu).toBe('cheie_nepermisa')
   })
   it('refuză formele greșite (uuid, sha, bucată, index dublu / negativ, valoare ne-text sau prea lungă, rând gol, prea multe rânduri)', () => {
@@ -57,7 +58,7 @@ describe('construcția cererii către Anthropic (payload-ul)', () => {
   it('conține EXACT: model Sonnet 5.5, max_tokens, gândirea minimă, schema, promptul de sistem, un mesaj user cu datele — fără temperature / prefill', () => {
     const c = corpTrimis()
     expect(Object.keys(c.corp).sort()).toEqual(['max_tokens', 'messages', 'model', 'output_config', 'system', 'thinking'])
-    expect(c.corp.model).toBe('claude-sonnet-5-5')
+    expect(c.corp.model).toBe(ID.SONNET_55)
     expect(c.corp.max_tokens).toBe(8000)
     expect(c.corp.thinking).toEqual({ type: 'between_tools' })
     expect(c.corp.output_config.format.type).toBe('json_schema')
@@ -142,8 +143,8 @@ describe('costul și tokenii (aceleași formule ca în migrare — L19)', () => 
     expect(costFinal(1000, 50)).toBe(0.0025)              // 2000 + 500
   })
   it('limitele din cod încap în CHECK-urile din SQL; modelul e același', () => {
-    expect(MIG).toContain("CHECK (model = 'claude-sonnet-5-5')")
-    expect(MODEL_AI).toBe('claude-sonnet-5-5')
+    expect(MIG).toContain(`CHECK (model = '${ID.SONNET_55}')`)
+    expect(MODEL_AI).toBe(ID.SONNET_55)
     expect(MIG).toContain('CHECK (randuri BETWEEN 1 AND 300)')
     expect(MAX_RANDURI_APEL).toBeLessThanOrEqual(300)
     expect(MIG).toContain('CHECK (max_iesire BETWEEN 1 AND 16000)')
@@ -186,7 +187,7 @@ function deps({ poate = { data: true, error: null }, rezerva, raspuns, cheie = '
     getUser: async () => user,
     poate: async p => { apeluri.poate.push(p); return poate },
     cheieApi: () => cheie,
-    rezerva: async p => { apeluri.rezerva.push(p); return rezerva ?? { data: { ok: true, nou: true, id: 'r-1', lease_token: '33333333-3333-4333-8333-333333333333', model: 'claude-sonnet-5-5', cost_rezervat_usd: 0.1 }, error: null } },
+    rezerva: async p => { apeluri.rezerva.push(p); return rezerva ?? { data: { ok: true, nou: true, id: 'r-1', lease_token: '33333333-3333-4333-8333-333333333333', model: ID.SONNET_55, cost_rezervat_usd: 0.1 }, error: null } },
     inchide: async p => { apeluri.inchide.push(p); return inchide ?? { data: true, error: null } },
     fetch: async (u, i) => { apeluri.fetch.push({ u, i }); if (typeof raspuns === 'function') return raspuns(); return raspuns ?? raspunsAi({ semnale: [{ i: 0, camp: 'tarla', categorie: 'nume_persoana' }] }) },
   }
@@ -334,7 +335,7 @@ describe('funcția edge: apelul și închiderea în jurnal', () => {
     expect((await ruleaza(cerereOk(), { inchide: { data: null, error: { message: 'x' } } })).body.jurnal_confirmat).toBe(false)
   })
   it('o rezervare cu alt model → închisă ca eroare, fără apel', async () => {
-    const r = await ruleaza(cerereOk(), { rezerva: { data: { ok: true, nou: true, id: 'r-1', lease_token: '33333333-3333-4333-8333-333333333333', model: 'claude-opus-5-5' }, error: null } })
+    const r = await ruleaza(cerereOk(), { rezerva: { data: { ok: true, nou: true, id: 'r-1', lease_token: '33333333-3333-4333-8333-333333333333', model: ID.OPUS_55 }, error: null } })
     expect([r.status, r.body.cod, r.apeluri.fetch.length]).toEqual([503, 'rezervare_diferita', 0]); expect(r.apeluri.inchide[0]).toMatchObject({ p_stare: 'eroare', p_eroare_cod: 'rezervare_diferita' })
   })
   it('nicio valoare în loguri sau în răspunsurile de eroare; handlerul nu loghează nimic', async () => {

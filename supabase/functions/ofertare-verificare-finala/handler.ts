@@ -1,8 +1,8 @@
 // ofertare-verificare-finala - Poarta 4 anti-descalificare (03.09.2026, aprobat Razvan):
 // 3 treceri pe o licitatie inainte de depunere:
 //   A. constructor (determinist, din registru): cerinte neconfirmate/neacoperite, dovezi rosii, formalitati
-//   B. adversarial (claude-sonnet-5-5; Sonnet 5 până la 17.10.2026): citeste independent registrul si cauta ce lipseste/descalifica
-//   C. ARBITRU (claude-fable-5-1, cerut explicit de Razvan): primeste A+B si da verdictul final verde/galben/rosu
+//   B. adversarial (MODEL_SONNET, azi Sonnet 5.5; Sonnet 5 până la 17.10.2026): citeste independent registrul si cauta ce lipseste/descalifica
+//   C. ARBITRU (MODEL_FABLE, azi Fable 5.1, cerut explicit de Razvan): primeste A+B si da verdictul final verde/galben/rosu
 // Rezultatul se scrie in ofertare_verificari.
 //
 // TKT-2026-0390 (decizia Răzvan 21.11.2026): verificarea pe ROL, pe server. Înainte, singura oprire era o parolă fixă scrisă în
@@ -24,6 +24,7 @@
 import { termenRO } from '../_shared/oraRO.ts'
 import { eligibilitateLicitatie, esteEligibil, filtreazaDerivate, mesajLot } from '../_shared/eligibilLot.ts'   // loturi (20261024b)
 import { poateCheltui } from '../_shared/poartaCheltuiala.ts'   // poarta unică pe cheltuială (20261124a)
+import { MODEL_FABLE, MODEL_SONNET } from '../_shared/modele.mjs'   // modelele Claude (22.12.2026)
 
 export const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type' }
 const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { ...CORS, 'Content-Type': 'application/json' } })
@@ -159,13 +160,13 @@ export async function handler(req: Request, deps: Deps): Promise<Response> {
   const meta = `LICITATIE: ${lic.nr_anunt || licId} - ${lic.obiect || ''}\nAutoritate: ${lic.autoritate || '?'} | Valoare estimata: ${lic.valoare_estimata || '?'} ${lic.moneda || 'RON'} | Termen depunere: ${termenRO(lic.termen_depunere) || '?'} (${zileRamase ?? '?'} zile) | Criteriu: ${lic.criteriu || '?'} | Garantie participare: ${lic.garantie_participare || 'NEDEFINITA'} | Loturi: ${lic.loturi || '?'} | Rol Gazpet: ${lic.rol_gazpet || '?'}`
 
   // --- Trecerea B: adversarial (sonnet-5-5) ---
-  const b1 = await claude(deps, 'claude-sonnet-5-5',
+  const b1 = await claude(deps, MODEL_SONNET,
     'Esti un evaluator ADVERSARIAL de oferte la licitatii publice romanesti (Legea 98/99/2016). Primesti registrul de cerinte al unei licitatii asa cum l-a construit echipa de ofertare. Misiunea ta: gaseste TOT ce poate duce la DESCALIFICARE - cerinte probabil ratate sau interpretate gresit, categorii de cerinte care lipsesc cu totul din registru (garantie de participare, DUAE, formulare semnate, valabilitate oferta, vizita amplasament, clarificari obligatorii, subcontractanti/terti declarati, cerinte pe loturi), dovezi improbabile, termene nerealiste. Fii dur, concret si CONCIS (detaliu de max 2 fraze). Raspunzi STRICT JSON: {"probleme":[{"gravitate":"descalificare"|"risc"|"minor","titlu":string,"detaliu":string,"cerinta_id":number|null}],"categorii_lipsa":[string],"observatie_generala":string}. Maxim 15 probleme, cele mai grave primele.',
     meta + '\n\nREGISTRUL DE CERINTE (confirmata = validata de om; acoperita = are dovada legata):\n' + JSON.stringify(compact),
     12000)
 
   // --- Trecerea C: ARBITRUL (fable-5-1) ---
-  const c1 = await claude(deps, 'claude-fable-5-1',
+  const c1 = await claude(deps, MODEL_FABLE,
     'Esti ARBITRUL FINAL al unei oferte la o licitatie publica romaneasca, ultimul filtru inainte de depunere; orice greseala scapata costa descalificarea. Primesti: (A) raportul determinist al platformei si (B) raportul evaluatorului adversarial. Cantareste-le critic - B poate exagera, A poate fi incomplet. ATENTIE: ambele rapoarte se uita DOAR la registrul de cerinte deja extras, NU la documentatia originala; nu poti deci exclude ca o obligatie sa fi fost omisa la extragere, iar verdictul tau trebuie sa spuna asta cand conteaza. Verdictul tau: "rosu" = NU se depune (exista cel putin o problema care descalifica sau un risc major neacoperit), "galben" = se poate depune DOAR dupa rezolvarea punctelor enumerate, "verde" = nimic in neregula in ce s-a extras. Fii concret, asumat si CONCIS. Raspunzi STRICT JSON, fara alt text: {"verdict":"verde"|"galben"|"rosu","motivare":string,"probleme_critice":[{"titlu":string,"actiune":string}],"puncte_de_verificat_de_om":[string]}. Maxim 8 probleme critice, maxim 5 puncte de om.',
     meta + '\n\n(A) RAPORT PLATFORMA:\n' + JSON.stringify(trecereaA) + '\n\n(B) RAPORT ADVERSARIAL' + (b1.eroare ? ' (EROARE: ' + b1.eroare + ' - judeca doar pe A)' : '') + ':\n' + JSON.stringify(b1.date || {}),
     8000,
@@ -192,7 +193,7 @@ export async function handler(req: Request, deps: Deps): Promise<Response> {
   }
   const { data: rand, error: eIns } = await sb.from('ofertare_verificari').insert({
     licitatie_id: licId, verdict: ['verde','galben','rosu'].includes(verdict || '') ? verdict : null,
-    raport, modele: 'A:determinist B:claude-sonnet-5-5 C:claude-fable-5-1', rulat_de: userId,
+    raport, modele: `A:determinist B:${MODEL_SONNET} C:${MODEL_FABLE}`, rulat_de: userId,
   }).select('id').single()
   if (eIns) return json({ ok: false, error: eIns.message, raport })
   return json({ ok: true, verificare_id: rand.id, verdict: verdict || null, raport })

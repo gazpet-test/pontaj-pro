@@ -6,6 +6,7 @@
 import { assert, assertEquals } from 'jsr:@std/assert@1'
 import { fakeSupa } from '../_test/fake_supa.ts'
 import { handler } from './handler.ts'
+import { MODEL_HAIKU } from '../_shared/modele.mjs'
 
 const OWNER = 'u-owner', ADMINL = 'u-adminl', ADMINL_FARA = 'u-adminl-fara-modul', SUPER = 'u-super', SANTIER = 'u-santier', CONTAB = 'u-contab'
 const PROFILES = [
@@ -153,7 +154,7 @@ Deno.test('admin_logistica cu modul, active_id dat → 200, un scan descărcat, 
   const r = await ruleaza({ Authorization: `Bearer ${ADMINL}` }, mediu({ cuScan: true }), 'k', { active_id: 7 })
   assertEquals(r.status, 200); assertEquals(r.corp.success, true); assertEquals(r.corp.active_id, 7)
   assertEquals(r.n.storage, 1); assertEquals(r.n.ai, 1); assertEquals(r.n.scrieri, 2)
-  assertEquals(r.usage, [{ function_name: 'extract-talon-ai', model: 'claude-haiku-5-5',
+  assertEquals(r.usage, [{ function_name: 'extract-talon-ai', model: MODEL_HAIKU,
     tokens_in: 100, tokens_out: 20, cost_usd: 100 * (0.10 / 1e6) + 20 * (0.50 / 1e6), ref_table: 'logistica_active', ref_id: 7 }])
   assert(r.n.citiri.includes('talon_extract_staging'))
 })

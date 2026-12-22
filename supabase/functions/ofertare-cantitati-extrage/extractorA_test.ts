@@ -3,6 +3,7 @@ import { assert, assertEquals } from 'jsr:@std/assert@1'
 import { CAMPURI_RAND, randDinTablou } from '../_shared/cantNormalizare.ts'
 import { cheamaA, MODEL_A, SCHEMA_A, TARIF_A, tarifA } from './extractorA.ts'
 import { type DepsStructurat, EXTRACTOARE, EXTRACTOR_ID, extrageStructurat, idExtractor, MAX_IESIRE, sumaRezervata } from './structurat.ts'
+import { MODEL_SONNET } from '../_shared/modele.mjs'
 
 const TEXT_F3 = 'Formularul F3\nLista cu cantitatile de lucrari\nObiect 3 Str. Platanului\n= NR. SIMBOL ART. CANTITATE UM =\n002 GD11A1 [ 1] M.C. 174.000\nDRENAJ\n0.000 0 Total=\n003 SA11G1 [ 2] M 1160.000\nTEAVA PVC ... DISTRIBUTIE D= 90 MM\n0.000 0 Total=\n'
 const OBIECT_RAND = { pagina: null, tabel: null, rand: '003', cod_articol: 'SA11G1', denumire: 'TEAVA PVC ... DISTRIBUTIE D= 90 MM', obiect: 'Str. Platanului',
@@ -93,7 +94,7 @@ Deno.test('A1: extractor A în modul structurat — identitate proprie (alt cach
   const f = fals()
   const r = await extrageStructurat(f.deps, { licitatie_id: 15, cerere_id: 5, extractor: 'A' })
   assertEquals(r.status, 200)
-  assertEquals(r.body.extractor, `${MODEL_A}/claude-sonnet-5-5:q1@p4@n7@f2`)   // A3: identitatea include modelul de escaladare
+  assertEquals(r.body.extractor, `${MODEL_A}/${MODEL_SONNET}:q1@p4@n7@f2`)   // A3: identitatea include modelul de escaladare
   assert(f.extractori[0].startsWith(idExtractor(EXTRACTOARE.A) + '@c-'))
   assert(!f.extractori[0].startsWith(EXTRACTOR_ID))
   assert(f.prompturi[0].includes('schema e impusă'))

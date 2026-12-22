@@ -24,6 +24,7 @@ import { inventarValid, comparatieValida } from './validare.ts'
 import { documentEligibil, eligibilitateLicitatie, esteEligibil, filtreazaDerivate, filtreazaDocumente, mesajLot, participareLicitatie } from '../_shared/eligibilLot.ts'
 import { eligibilaPeLot, lotRand, parseLot } from '../_shared/lot.ts'
 import { filtreazaRegistru, lotOperatie, lotOperatieSelectie, coadaIncompleta, type CtxOperatii, domeniuAcoperit, motivOperatie, provenientaCompleta, provenientaUnica, restrangeLaDocument, selectieSet, surseCoada, surseDispozitie, surseNoi, surseOperatie } from './loturi.ts'
+import { MODEL_SONNET, tarifBaza } from '../_shared/modele.mjs'
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -49,8 +50,8 @@ const MIN_CARACTERE = 200
 // Registrul (100.000 de caractere pe licitatia 1) nu mai intra de 6 ori in prompt.
 // ============================================================================
 
-const MODEL = 'claude-sonnet-5-5'  // Sonnet 5.5 (17.10.2026; înainte Sonnet 5)
-const PRET_IN = 2 / 1e6, PRET_OUT = 10 / 1e6  // Sonnet 5.5: 2 / 10 $ pe 1M, ca Sonnet 5 (înainte 3 / 15 — greșit, cost raportat +50%)
+const MODEL = MODEL_SONNET  // Sonnet 5.5 (17.10.2026; înainte Sonnet 5)
+const { in: PRET_IN, out: PRET_OUT } = tarifBaza(MODEL)  // 2 / 10 $ pe 1M, din _shared/modele.mjs; Sonnet 5.5: 2 / 10 $ pe 1M, ca Sonnet 5 (înainte 3 / 15 — greșit, cost raportat +50%)
 
 // --- ajutoare -----------------------------------------------------------------
 const enc = new TextEncoder()

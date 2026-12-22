@@ -8,6 +8,7 @@ import {
 import { ruteazaNdt } from './ruta.ts'
 import { sha256Hex } from '../_shared/ocrLocal.ts'
 import { pdfDinPagini } from './fixturi_pdf.ts'
+import { MODEL_OPUS, MODEL_SONNET } from '../_shared/modele.mjs'
 
 // Date inventate: proiectul 7, tronsonul 9. Tariful Haiku 5.5 din repo: 0,10 / 0,50 USD pe 1M (sub 100K tokeni).
 // Rezerva așteptată, calculată de mână: (90.000 + 2.000) × 0,10e-6 + 4.000 × 0,50e-6 = 0,0092 + 0,002 = 0,0112 → 0,02 (în sus, la cent).
@@ -627,7 +628,7 @@ Deno.test('clasificarea rezervării: formele necunoscute = indisponibil; esuat c
 
 Deno.test('rutare: { mod: "imparte" } merge la împărțire; fără mod, cererea veche ajunge NEATINSĂ la citire (aceleași refuzuri)', async () => {
   const caller = { auth: { getUser: () => Promise.resolve({ data: { user: null }, error: {} }) } }
-  const cfg = { apiKey: 'k', modele: { principal: 'claude-sonnet-5-5', alternativ: 'claude-opus-5-5' } }
+  const cfg = { apiKey: 'k', modele: { principal: MODEL_SONNET, alternativ: MODEL_OPUS } }
   const cer = (b: unknown, metoda = 'POST') => new Request('http://x', { method: metoda, headers: { Authorization: 'Bearer t' }, body: metoda === 'POST' ? JSON.stringify(b) : undefined })
   // deno-lint-ignore no-explicit-any
   const r1 = await ruteazaNdt(cer({ mod: 'imparte', fisier_path: SURSA, sha256: 'a'.repeat(64), cerere: CERERE }), caller as any, {} as any, cfg, {})

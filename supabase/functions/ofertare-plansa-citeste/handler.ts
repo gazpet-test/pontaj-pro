@@ -24,6 +24,7 @@ import { aceeasiValoare, aplicaRegulaAprobare, citestePaginat, DE_REVERIFICAT_CI
 // R5 sarcina 2 (Copilot, închiderea R4/R5, condiția 2a): conflictele transferului persistate pe document (analiza.transfer_cantitati)
 import { inregistrareLegacy, inregistrarePrecedenta, inregistrareTransfer, type Acoperire, type ConflictTransfer } from './transfer_conflicte.ts';
 import { cheieVersiune, cheiResetare, elibereazaRezervari, fuzioneazaZone, leaseTransferOcupat, regiuneZona, revNou, rezervaChei, rezervariNoi, scrieCAS, shaGeometrie, transferDeReluat, versiuneIncompatibila } from './concurenta.ts';
+import { ID, tarifBaza } from '../_shared/modele.mjs'
 
 // Apelul AI trece prin aiFetch ca testele (poarta_test.ts) să-l poată număra; în producție = fetch.
 let aiFetch: typeof fetch = (...a) => fetch(...a);
@@ -33,8 +34,8 @@ const CORS: Record<string, string> = {
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
-const MODEL = 'claude-opus-5';   // plansele cer citire vizuala buna; restul modulului foloseste Sonnet
-const PRET_IN = 5 / 1e6, PRET_OUT = 25 / 1e6;
+const MODEL = ID.OPUS_5;   // plansele cer citire vizuala buna; restul modulului foloseste Sonnet
+const { in: PRET_IN, out: PRET_OUT } = tarifBaza(MODEL);  // 5 / 25 $ pe 1M, din _shared/modele.mjs
 const FELII_PE_RULARE = 4;
 // 25.09.2026: concurența e CONFIGURABILĂ (body.paralel, 1..4; implicit 2 = comportamentul vechi). Testul cu 4 se
 // face controlat și se MĂSOARĂ (citire_ai.metrici): durata, 429/529, reîncercări, cost. Nu presupunem înjumătățirea.

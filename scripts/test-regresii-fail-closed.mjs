@@ -7,6 +7,7 @@ import vm from 'node:vm'
 import * as guards from '../supabase/functions/_shared/structuraExtrageri.ts'
 import * as haiku from '../supabase/functions/_shared/haiku55.ts'
 import * as gandire from '../supabase/functions/_shared/gandire.ts'
+import * as modele from '../supabase/functions/_shared/modele.mjs'   // ID / MODEL_* / tarifBaza (22.12.2026)
 
 registerHooks({
   resolve(specifier, context, next) {
@@ -81,7 +82,7 @@ function loadFunction(path, name, globals = {}) {
   const source = readFileSync(new URL('../' + path, import.meta.url), 'utf8')
     .replace(/^import[^\n]*\n/gm, '')
   let handler
-  const context = vm.createContext({ ...guards, ...haiku, ...gandire, Response, console, btoa,
+  const context = vm.createContext({ ...guards, ...haiku, ...gandire, ...modele, Response, console, btoa,
     Deno: { serve(fn) { handler = fn }, env: { get() { return 'offline-test' } } }, ...globals })
   const result = vm.runInContext(stripTypeScriptTypes(source) + (name ? `\n;${name}` : ''), context)
   return name ? result : handler

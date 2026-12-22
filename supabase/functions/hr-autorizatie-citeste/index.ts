@@ -24,6 +24,7 @@
 //  (e) confirmare umana OBLIGATORIE: nimic nu ajunge in hr_autorizatii fara apasarea unui om.
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { costApel, HAIKU_55, mesajRefuz, textRaspuns } from '../_shared/haiku55.ts';
+import { ID, tarifBaza } from '../_shared/modele.mjs';
 import { propunereValida } from '../_shared/structuraExtrageri.ts';
 
 const CORS: Record<string, string> = {
@@ -37,13 +38,14 @@ const CORS: Record<string, string> = {
 // tokeni de prompt) si merita incercat pe un lot mic, comparat cu Opus pe aceleasi documente.
 // Gandire: ambele modele merg pe `adaptive` (pe Haiku 5.5 `budget_tokens` da 400, ca pe Opus 5);
 // Haiku 4.5 mergea cu buget de 2000 de tokeni — intentia (sa gandeasca pe scanuri) ramane.
+// ID-urile și tarifele din _shared/modele.mjs (22.12.2026), valorile neschimbate.
 const MODELE: Record<string, { in: number; out: number }> = {
-  'claude-opus-5': { in: 5 / 1e6, out: 25 / 1e6 },
-  [HAIKU_55]: { in: 0.10 / 1e6, out: 0.50 / 1e6 }, // costul real il da costApel (pragul de 100K)
+  [ID.OPUS_5]: tarifBaza(ID.OPUS_5),
+  [HAIKU_55]: tarifBaza(HAIKU_55), // costul real il da costApel (pragul de 100K)
 };
-// UI-ul vechi (din cache-ul browserului) trimite inca 'claude-haiku-4-5' — il mutam pe Haiku 5.5, nu pe Opus (implicit, scump).
-const ALIAS: Record<string, string> = { 'claude-haiku-4-5': HAIKU_55 };
-const MODEL_IMPLICIT = 'claude-opus-5';
+// UI-ul vechi (din cache-ul browserului) trimite inca Haiku 4.5 (ID.HAIKU_45) — il mutam pe Haiku 5.5, nu pe Opus (implicit, scump).
+const ALIAS: Record<string, string> = { [ID.HAIKU_45]: HAIKU_55 };
+const MODEL_IMPLICIT = ID.OPUS_5;
 const BUCKET = 'documente-personal';
 const GANDIRE = { thinking: { type: 'adaptive' } };
 
@@ -103,7 +105,7 @@ async function citeste(apiKey: string, mime: string, bin: Uint8Array, sys: strin
   const r = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
-    // Anti-bug CLAUDE.md: pe claude-opus-5 gandirea e PORNITA implicit cand `thinking` lipseste, iar
+    // Anti-bug CLAUDE.md: pe Opus 5 gandirea e PORNITA implicit cand `thinking` lipseste, iar
     // tokenii de gandire se scad din max_tokens — taietura cadea in blocul de gandire si raspunsul
     // parea gol. O declaram explicit. `budget_tokens` ar da 400 pe modelul asta.
     body: JSON.stringify({ model, max_tokens: 8000, ...GANDIRE, system: sys,

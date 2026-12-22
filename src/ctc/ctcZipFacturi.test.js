@@ -4,7 +4,7 @@ import JSZip from 'jszip'
 
 vi.mock('../lib/supabase.js', () => ({ supabase: {} }))
 
-import { facturileGrupului, facturiPeLucrare, ordineArhiva, incarcaArhivaComenzi, numeFacturaInZip, numeArhiva, construiesteZipFacturi, FISIER_EROARE, BUCKET_FACTURI } from './ctcZipFacturi.js'
+import { facturileGrupului, facturiPeLucrare, ordineArhiva, incarcaArhivaComenzi, numeFacturaInZip, faraNumeRezervat, numeArhiva, construiesteZipFacturi, FISIER_EROARE, BUCKET_FACTURI } from './ctcZipFacturi.js'
 
 const doc = (o) => ({ tip: 'factura', _furnizor: 'Valrom', _cmd: 'CMD-12', fisier_nume: 'F 100.pdf', fisier_path: 'cmd/12/a.pdf', ...o })
 
@@ -108,6 +108,38 @@ describe('numeFacturaInZip', () => {
     expect(b.length).toBe(120)
     expect(numeFacturaInZip(doc({ fisier_nume: 'raport. . .pdf' }), new Set())).toBe('Valrom_CMD-12_raport.pdf')
   })
+  it('furnizor care începe cu un nume rezervat Windows + punct („CON.SRL”) → „_” după partea rezervată, extensia rămâne', () => {
+    const f = new Set()
+    expect(numeFacturaInZip(doc({ _furnizor: 'CON.SRL', _cmd: 'C-1', fisier_nume: 'F.pdf' }), f)).toBe('CON_.SRL_C-1_F.pdf')
+    expect(numeFacturaInZip(doc({ _furnizor: 'CON.SRL', _cmd: 'C-1', fisier_nume: 'F.pdf' }), f)).toBe('CON_.SRL_C-1_F_2.pdf')
+    expect(numeFacturaInZip(doc({ _furnizor: 'lpt1.ro', _cmd: 'C-1', fisier_nume: 'F.pdf' }), new Set())).toBe('lpt1_.ro_C-1_F.pdf')
+    expect(numeFacturaInZip(doc({ _furnizor: 'Contor.SRL', _cmd: 'C-1', fisier_nume: 'F.pdf' }), new Set())).toBe('Contor.SRL_C-1_F.pdf')
+  })
+  it('nume rezervat la lungimea maximă → tot 120 de caractere (baza scurtată cu 1)', () => {
+    const a = numeFacturaInZip(doc({ _furnizor: 'NUL.' + 'F'.repeat(100), _cmd: 'C'.repeat(100), fisier_nume: 'x'.repeat(300) + '.pdf' }), new Set())
+    // furnizor tăiat la 40 („NUL.” + 36 F) + _ + 30 C + _ + 43 x + .pdf = 119, plus „_” după NUL = 120
+    expect(a).toBe('NUL_.' + 'F'.repeat(36) + '_' + 'C'.repeat(30) + '_' + 'x'.repeat(43) + '.pdf')
+    expect(a.length).toBe(120)
+  })
+})
+
+describe('faraNumeRezervat', () => {
+  it('CON / PRN / AUX / NUL / COM0-9 / LPT0-9, cu sau fără extensie, orice majuscule → „_” după partea rezervată', () => {
+    expect(faraNumeRezervat('CON.pdf')).toBe('CON_.pdf')
+    expect(faraNumeRezervat('con.srl.pdf')).toBe('con_.srl.pdf')
+    expect(faraNumeRezervat('Aux')).toBe('Aux_')
+    expect(faraNumeRezervat('NUL.txt')).toBe('NUL_.txt')
+    expect(faraNumeRezervat('COM1.x')).toBe('COM1_.x')
+    expect(faraNumeRezervat('com0.x')).toBe('com0_.x')
+    expect(faraNumeRezervat('LPT9.pdf')).toBe('LPT9_.pdf')
+    expect(faraNumeRezervat('PRN')).toBe('PRN_')
+  })
+  it('numele care doar încep cu literele rezervate rămân neschimbate', () => {
+    expect(faraNumeRezervat('CONTOR.pdf')).toBe('CONTOR.pdf')
+    expect(faraNumeRezervat('COM10.pdf')).toBe('COM10.pdf')
+    expect(faraNumeRezervat('CON_SRL_C-1_F.pdf')).toBe('CON_SRL_C-1_F.pdf')
+    expect(faraNumeRezervat('Valrom_CMD-12_F1.pdf')).toBe('Valrom_CMD-12_F1.pdf')
+  })
 })
 
 describe('numeArhiva', () => {
@@ -179,6 +211,23 @@ describe('construiesteZipFacturi', () => {
       'F3.pdf — comanda CMD-12, furnizor Valrom: fără date',
     ])
     expect(Object.keys(await citesteZip(r.blob))).toEqual(['000_EROARE_fisiere_necitite.txt', 'Teraplast_CMD-13_F2.pdf'])
+  })
+
+  it('un fișier gol (0 octeți, fără eroare) intră la „eșuate”, nu în arhivă și nu în contor', async () => {
+    const c = clientFals({ 'p/1.pdf': blob('unu'), 'p/2.pdf': { data: new Blob([], { type: 'application/pdf' }), error: null }, 'p/3.pdf': blob('trei') })
+    const r = await construiesteZipFacturi({ docs, proiect: 'PR-104', client: c, azi: '2026-12-21' })
+    expect(r.adaugate).toBe(2)
+    expect(r.esuate).toEqual(['F2.pdf — comanda CMD-13, furnizor Teraplast: fișier gol (0 octeți)'])
+    const z = await citesteZip(r.blob)
+    expect(Object.keys(z)).toEqual(['000_EROARE_fisiere_necitite.txt', 'Valrom_CMD-12_F1.pdf', 'Valrom_CMD-12_F3.pdf'])
+  })
+
+  it('toate fișierele goale → fără arhivă, eroare clară', async () => {
+    const gol = () => ({ data: new Blob([]), error: null })
+    const c = clientFals({ 'p/1.pdf': gol(), 'p/2.pdf': gol(), 'p/3.pdf': gol() })
+    const r = await construiesteZipFacturi({ docs, proiect: 'PR-104', client: c, azi: '2026-12-21' })
+    expect(r.blob).toBeNull()
+    expect(r.eroare).toBe('Nicio factură nu s-a putut descărca (3 din 3).')
   })
 
   it('toate eșuează → fără arhivă, eroare clară', async () => {

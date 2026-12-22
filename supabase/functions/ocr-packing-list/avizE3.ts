@@ -1,9 +1,12 @@
 import { HAIKU_55, PRETURI_HAIKU, costApel, jsonDinText } from '../_shared/haiku55.ts'
+import { ID } from '../_shared/modele.mjs'
 
 // MODEL_E3 (Haiku) rămâne doar ca tarif de referință pentru REZERVA_E3 (0,05 USD) și pentru clienții vechi; NICIO citire de aviz
 // nu mai rulează pe el (decizia Răzvan 24.11.2026: Haiku a citit greșit seria pe Lot 2).
 export const MODEL_E3 = HAIKU_55
-export const MODELE_E3 = { haiku:HAIKU_55, sonnet:'claude-sonnet-5-5' }
+// Sonnet fixat pe VERSIUNE (ID.SONNET_55, _shared/modele.mjs 22.12.2026): rezerva din BD (0,20 USD) și limitele de intrare de mai jos
+// sunt calculate pe tariful Sonnet 5.5 — altă versiune cere întâi recalculul lor (și al rezervei din BD).
+export const MODELE_E3 = { haiku:HAIKU_55, sonnet:ID.SONNET_55 }
 // izo-e3-ocr-local (fallback-ul după citirea locală + arbitrajul celulelor): Sonnet 5.5, fără alegere de model (24.11.2026).
 // Rezerva din BD (ocr_local_config.rezerva_usd) trebuie să acopere costMaximE3(MODEL_LOCAL_E3) = 0,196 → 0,20 (migrarea 20270109a);
 // edge-ul verifică suma rezervată înaintea apelului plătit și refuză (fără apel) dacă BD are încă 0,05.

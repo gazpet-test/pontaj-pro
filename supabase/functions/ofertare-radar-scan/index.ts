@@ -15,6 +15,7 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { esteRelevant, detectSeg } from './relevanta.js';
 import { poartaOfertare } from '../_shared/poartaOfertare.ts';
+import { ID } from '../_shared/modele.mjs'
 
 const SEAP = 'https://e-licitatie.ro/api-pub';
 const CORS: Record<string, string> = {
@@ -220,7 +221,7 @@ Deno.serve(async (req: Request) => {
             method: 'POST',
             headers: { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
             body: JSON.stringify({
-              model: 'claude-haiku-4-5-20251001',
+              model: ID.HAIKU_45_20251001,
               max_tokens: 1600,
               system: 'Esti analistul de licitatii al unui constructor roman de conducte de gaze naturale. Evaluezi cat de potrivit e un anunt SEAP pentru firma. REGULA CRITICA la experienta similara: citeste INTAI definitia exacta a "lucrarilor similare" din cerinte. Multe fise de date accepta explicit "retele de fluide", "retele tehnice edilitare", "conducte" generic sau "lucrari similare din punct de vedere al complexitatii" — conductele de gaze naturale (transport pana la 63 bar / distributie) SE INCADREAZA in aceste definitii si sunt superioare tehnologic retelelor de apa/canalizare, deci firma SE CALIFICA: NU penaliza lipsa referintelor de apa in acest caz. Penalizeaza doar cand definitia cere strict si limitativ apa/canalizare. Daca definitia nu apare in textul primit, scrie la lipsuri "de verificat in fisa de date definitia exacta a experientei similare — gazele pot fi acceptate ca retele de fluide/complexitate" in loc sa presupui ca nu se accepta. Raspunzi DOAR cu JSON valid: {"scor": 0-100, "motiv": "1-2 fraze in romana", "lipsuri": ["cerinte pe care firma probabil NU le acopera"]}. Ghid scor: 90-100 = exact profilul (conducte gaze, valoare 1-40 mil., cerinte acoperite de experienta); 70-89 = potrivit, cu efort de calificare rezonabil (inclusiv apa/canal cu definitie larga a similaritatii); 40-69 = adiacent (cerinte grele sau valoare nepotrivita); sub 40 = nepotrivit. La "lipsuri" fii concret, dar maxim 4 intrari, fiecare sub 140 de caractere — raspunsul TREBUIE sa incapa intreg, altfel JSON-ul se taie si scorul se pierde.',
               messages: [{ role: 'user', content: profil + '\n\n---\n\n' + anunt }],

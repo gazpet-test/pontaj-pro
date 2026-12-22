@@ -1,6 +1,7 @@
 import { deepStrictEqual as assertEquals, ok } from 'node:assert/strict'
 import { costApel, HAIKU_55, jsonDinText, mesajRefuz, modelParsare, textRaspuns } from './haiku55.ts'
 import { faraGandire } from './gandire.ts'
+import { ID } from './modele.mjs'
 
 const aprox = (a: number, b: number) => ok(Math.abs(a - b) < 1e-12, `${a} != ${b}`)
 
@@ -11,8 +12,8 @@ Deno.test('modelParsare: modele permise, gandire si tarife cunoscute, fara avert
   try {
     for (const [model, thinking, pretIn, pretOut] of [
       [HAIKU_55, 'disabled', 0.10, 0.50],
-      ['claude-haiku-4-5', 'disabled', 1, 5],
-      ['claude-sonnet-5-5', 'between_tools', 2, 10],
+      [ID.HAIKU_45, 'disabled', 1, 5],
+      [ID.SONNET_55, 'between_tools', 2, 10],
     ] as const) {
       const ales = modelParsare(model)
       assertEquals(ales, model)
@@ -32,7 +33,7 @@ Deno.test('modelParsare: necunoscut sau gol revine la Haiku 5.5, cu un avertisme
   const avertismente: unknown[][] = []
   console.warn = (...args: unknown[]) => { avertismente.push(args) }
   try {
-    for (const valoare of ['claude-opus-5-5', 'model-necunoscut', '', ' ', 'claude-haiku-5-5 ', 'CLAUDE-HAIKU-5-5', 'claude-haiku-4-5-20251001']) {
+    for (const valoare of [ID.OPUS_55, 'model-necunoscut', '', ' ', ID.HAIKU_55 + ' ', ID.HAIKU_55.toUpperCase(), ID.HAIKU_45_20251001]) {
       avertismente.length = 0
       assertEquals(modelParsare(valoare), HAIKU_55)
       assertEquals(avertismente, [['PARSE_CONTRACT_MODEL respins; folosim Haiku 5.5:', valoare]])
@@ -43,14 +44,14 @@ Deno.test('modelParsare: necunoscut sau gol revine la Haiku 5.5, cu un avertisme
 })
 
 Deno.test('costApel: Haiku 5.5 0,10/0,50 $ pe 1M, peste 100K prompt 0,50/2,50, cache 0,1x / 1,25x', () => {
-  assertEquals(HAIKU_55, 'claude-haiku-5-5')
+  assertEquals(HAIKU_55, ID.HAIKU_55)
   aprox(costApel(HAIKU_55, { input_tokens: 1_000_000, output_tokens: 0 }), 0.5)            // 1M > prag → 0,50
   aprox(costApel(HAIKU_55, { input_tokens: 3000, output_tokens: 200 }), 0.0004)            // 0,0003 + 0,0001
   aprox(costApel(HAIKU_55, { input_tokens: 100_000, output_tokens: 1000 }), 0.0105)        // exact pragul: tariful mic
   aprox(costApel(HAIKU_55, { input_tokens: 1000, cache_read_input_tokens: 10_000 }), 0.0002) // 0,0001 + 10K × 0,01 $/1M
   aprox(costApel(HAIKU_55, { input_tokens: 0, cache_creation_input_tokens: 1_000_000 - 1 }), (1_000_000 - 1) * 0.5 / 1e6 * 1.25)
-  aprox(costApel('claude-haiku-4-5-20251001', { input_tokens: 1000, output_tokens: 1000 }), 0.006)
-  aprox(costApel('claude-opus-5', { input_tokens: 1000, output_tokens: 1000 }, { in: 5 / 1e6, out: 25 / 1e6 }), 0.03)
+  aprox(costApel(ID.HAIKU_45_20251001, { input_tokens: 1000, output_tokens: 1000 }), 0.006)
+  aprox(costApel(ID.OPUS_5, { input_tokens: 1000, output_tokens: 1000 }, { in: 5 / 1e6, out: 25 / 1e6 }), 0.03)
   aprox(costApel('model-necunoscut', { input_tokens: 1000 }), 0.001)                         // fără rezervă → prețul Haiku 4.5
   assertEquals(costApel(HAIKU_55, null), 0)
 })

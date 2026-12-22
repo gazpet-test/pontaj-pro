@@ -5,12 +5,15 @@
 // reîncarcă și ecranul spune ce s-a schimbat. Răspunsul e text simplu, cu avertismentul „nu include ore, șantier sau sume”.
 // Observația NU modifică pontajul: o corecție reală merge pe tichetul HR existent (corectura de pontaj).
 // Textul angajatului e conținut extern: se afișează ca text (React îl escapează), nu se execută nimic din el.
+// „Vezi poza” (22.12.2026): poza observației vine prin funcția edge poze-upload (src/hrObservatiiPoza.js: doar id-ul observației trimis,
+// URL semnat de 5 minute dat de server după verificarea rolului HR), descărcată ca blob și arătată într-o fereastră; nimic nu se păstrează.
 // ═══════════════════════════════════════════════════════════════════════════
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from './lib/supabase.js'
 import { etichetaTip, STARI_OBS, fmtZi, toatePaginile } from './portal/portalLogica.js'
 import { mesajConcedii, rezultatActiune } from './concediiHr.js'
 import { COLOANE_OBS, FILTRE_OBS, RASPUNS_MAX, AVERTISMENT_RASPUNS, semnaleRaspuns, valideazaRaspuns, poatePrelua, poateRaspunde } from './hrObservatiiLogica.js'
+import { veziPozaObservatie } from './hrObservatiiPoza.js'
 
 const G = {
   surface:'#161B22', card:'#1C2128', card2:'#21262D', text:'#E6EDF3', muted:'#8B949E', dim:'#6E7681', border:'#30363D',
@@ -34,7 +37,12 @@ export default function HrObservatiiPortal({ employees = [], showToast }) {
   const viuRef = useRef(true)
   const filtruRef = useRef(filtru)                    // filtrul CURENT: o reîncărcare pornită după o acțiune îl citește pe acesta
   filtruRef.current = filtru
-  useEffect(() => { viuRef.current = true; return () => { viuRef.current = false; gen.current++ } }, [])
+  // poza deschisă: { id, obs, nume, zi, stare: 'incarcare' | 'ok' | 'eroare', src, mesaj }; src = URL local (blob), eliberat la închidere / demontare
+  const [poza, setPoza] = useState(null)
+  const pozaGen = useRef(0)
+  const pozaSrc = useRef(null)
+  const elibereazaPoza = () => { if (pozaSrc.current) { try { URL.revokeObjectURL(pozaSrc.current) } catch { /* deja eliberat */ } pozaSrc.current = null } }
+  useEffect(() => { viuRef.current = true; return () => { viuRef.current = false; gen.current++; pozaGen.current++; elibereazaPoza() } }, [])
   const empMap = useMemo(() => Object.fromEntries(employees.map(e => [e.id, e.name])), [employees])
 
   useEffect(() => {
@@ -99,6 +107,22 @@ export default function HrObservatiiPortal({ employees = [], showToast }) {
     setBusy(null)
   }
 
+  // L24: rezultatul se aplică doar dacă e ultima cerere de poză ȘI fereastra e încă a aceleiași observații (închisă / alta = aruncat)
+  const veziPoza = async (o) => {
+    const g = ++pozaGen.current
+    elibereazaPoza()
+    setPoza({ id: o.id, obs: o, nume:empMap[o.employee_id] || `#${o.employee_id}`, zi: o.data, stare: 'incarcare' })
+    const r = await veziPozaObservatie(supabase, o.id, { baza: import.meta.env.VITE_SUPABASE_URL })
+    if (!viuRef.current || g !== pozaGen.current) return
+    if (r.stare !== 'ok') { setPoza(p => (p && p.id === o.id ? { ...p, stare: 'eroare', mesaj: r.mesaj } : p)); return }
+    let src = null
+    try { src = URL.createObjectURL(r.blob) } catch { src = null }
+    if (!src) { setPoza(p => (p && p.id === o.id ? { ...p, stare: 'eroare', mesaj: 'Poza nu poate fi afișată în acest browser.' } : p)); return }
+    pozaSrc.current = src
+    setPoza(p => (p && p.id === o.id ? { ...p, stare: 'ok', src } : p))
+  }
+  const inchidePoza = () => { pozaGen.current++; elibereazaPoza(); setPoza(null) }
+
   const semnale = raspuns ? semnaleRaspuns(raspuns.text) : []
   return (
     <div>
@@ -124,7 +148,7 @@ export default function HrObservatiiPortal({ employees = [], showToast }) {
                 <b style={{ color:G.text }}>{empMap[o.employee_id] || `#${o.employee_id}`}</b>
                 <span style={{ color:G.text, fontSize:13 }}>ziua {fmtZi(o.data)} · {etichetaTip(o.tip)}</span>
                 <span style={{ padding:'3px 8px', borderRadius:6, fontSize:12, fontWeight:700, background:c + '22', color:c }}>{st.label}</span>
-                {o.poza_path && <span style={{ fontSize:11, color:G.muted }}>📷 are poză</span>}
+                {o.poza_path && <button onClick={() => veziPoza(o)} disabled={poza?.id === o.id && poza.stare === 'incarcare'} style={{ ...S.btnS, padding:'3px 10px', fontSize:12, color:G.hr, borderColor:G.hr + '66' }}>📷 Vezi poza</button>}
                 <span style={{ fontSize:11, color:G.dim }}>trimisă {o.created_at ? new Date(o.created_at).toLocaleString('ro-RO') : '—'}{o.sef_santier_profile_id ? ` · copie: ${nume[o.sef_santier_profile_id] || 'șef de șantier'}` : ' · fără șef de șantier în copie'}</span>
                 <div style={{ flex:1 }} />
                 {poatePrelua(o) && <button disabled={busy != null} onClick={() => preia(o)} style={{ ...S.btnS, color:G.blue, borderColor:G.blue + '66' }}>{busy === o.id ? '⏳' : '✋ Preiau'}</button>}
@@ -156,6 +180,22 @@ export default function HrObservatiiPortal({ employees = [], showToast }) {
               <button onClick={() => setRaspuns(null)} disabled={busy != null} style={S.btnS}>Anulează</button>
               <button onClick={trimiteRaspuns} disabled={busy != null} style={S.btnP}>{busy != null ? '⏳...' : 'Trimite răspunsul'}</button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {poza && (
+        <div onClick={inchidePoza} style={{ position:'fixed', inset:0, background:'#000C', display:'flex', alignItems:'center', justifyContent:'center', zIndex:1000 }}>
+          <div onClick={e => e.stopPropagation()} role="dialog" aria-label="Poza observației" style={{ maxWidth:'94vw', maxHeight:'94vh', background:G.card, border:`1px solid ${G.border}`, borderRadius:14, padding:16, display:'flex', flexDirection:'column', gap:10 }}>
+            <div style={{ display:'flex', gap:10, alignItems:'center' }}>
+              <div style={{ fontSize:14, fontWeight:700, color:G.text }}>📷 Poza: {poza.nume}{poza.zi ? `, ziua ${fmtZi(poza.zi)}` : ''}</div>
+              <div style={{ flex:1 }} />
+              <button onClick={inchidePoza} style={S.btnS}>Închide</button>
+            </div>
+            {poza.stare === 'incarcare' && <div style={{ padding:40, textAlign:'center', color:G.muted, minWidth:280 }}>⏳ Se încarcă poza...</div>}
+            {poza.stare === 'eroare' && <div style={{ padding:12, color:G.red, background:G.red + '11', border:`1px solid ${G.red}44`, borderRadius:8, minWidth:280 }}>{poza.mesaj}
+              <button onClick={() => veziPoza(poza.obs)} style={{ ...S.btnS, marginLeft:8 }}>Reîncearcă</button></div>}
+            {poza.stare === 'ok' && <img src={poza.src} alt={`Poza observației lui ${poza.nume}`} style={{ maxWidth:'90vw', maxHeight:'80vh', objectFit:'contain', borderRadius:8, background:'#000' }} />}
           </div>
         </div>
       )}

@@ -20,6 +20,10 @@
 //  (d) cine o poate porni: orice cont logat poate face cererea, dar fără dreptul Probe (sau fără identitatea portalului) primește 403 din BD
 //      ÎNAINTEA oricărei semnări; cheia anon singură = refuz în BD; comutatorul POZE_UPLOAD_ACTIV oprit = 503 pentru toți;
 //  (e) confirmare umană: acțiunea e a omului (poza aleasă în ecran); nu pornește nimic automat și nu citește conținut extern în fundal.
+//  Acțiunea „vezi_observatie” (22.12.2026, HR -> Observații, „Vezi poza”): NU scrie nimic. Poarta: fn_concediu_este_hr = true ca utilizatorul
+//  (owner sau 'hr' editor / admin; aceeași funcție e politica SELECT a tabelului), apoi rândul citit ca utilizatorul (RLS). service_role
+//  semnează un URL de DESCĂRCARE de 5 minute DOAR pe poza_path a acelui rând (forma CHECK-ului tabelului reverificată); clientul trimite
+//  doar id-ul observației. Contul teren / cheia anon / alt utilizator ERP = 403 înaintea oricărei atingeri a Storage-ului.
 import { createClient } from 'jsr:@supabase/supabase-js@2'
 import { trateaza, esteDuplicat } from '../_shared/pozeUpload.mjs'
 
@@ -41,6 +45,8 @@ const server = {
     return esteDuplicat(error) ? { error: null, exista: true } : { error }
   },
   sterge: (bucket: string, cale: string) => sb!.storage.from(bucket).remove([cale]),
+  // URL semnat de DESCĂRCARE (doar acțiunea vezi_observatie, pe calea rândului citit ca utilizatorul)
+  semneazaCitire: (bucket: string, cale: string, secunde: number) => sb!.storage.from(bucket).createSignedUrl(cale, secunde),
 }
 
 Deno.serve((req: Request) => {
@@ -49,7 +55,11 @@ Deno.serve((req: Request) => {
     env: (k: string) => Deno.env.get(k),
     caUtilizator: (auth: string) => {
       const c = createClient(URL_SB, ANON, { ...optiuni, global: { headers: { Authorization: auth } } })
-      return { rpc: (nume: string, argumente: Record<string, unknown>) => c.rpc(nume, argumente) }
+      return {
+        rpc: (nume: string, argumente: Record<string, unknown>) => c.rpc(nume, argumente),
+        // citirea CA UTILIZATORUL (RLS portal_observatii_sel_hr): un rând pe care nu-l vede = null
+        citesteObservatie: (id: number) => c.from('portal_observatii').select('id, employee_id, poza_path').eq('id', id).maybeSingle(),
+      }
     },
     server,
   })

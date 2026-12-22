@@ -5,6 +5,7 @@ import aviz from '../scripts/ocr_local/tests/e3/aviz_comtech_p0160.json'
 import { EroareE3, MESAJ_SERIE_REPETATA_E3, MODEL_AVIZ_E3, costMaximE3, limitaInputE3, gradOtelE3, normalizeazaE3, promptE3, rezervaE3, valideazaCerereE3, verificaSeriiE3 } from '../supabase/functions/ocr-packing-list/avizE3.ts'
 import { MESAJ_SERIE_REPETATA, aplicaPropunereOCR, avertismenteOCR, seriiRepetateOCR } from './izoDocumentePrefill.js'
 import { randNormalizat, validareDocument } from './izoDocumenteLogica.js'
+import { ID } from '../supabase/functions/_shared/modele.mjs'
 
 const nul = { lot:null, standard:null, dimensiune:null, grad_otel:null, izolatie:'PEHD', cod:null, item:null, pachet_nr:null, dimensiuni_cm:null,
   motiv:null, observatie:null, perete_mm:null, diametru_mm:null, unghi_doc:null, cantitate:null, net_kg:null, brut_kg:null, pagina:1 }
@@ -62,8 +63,8 @@ describe('aviz COMTECH P 0160 — calea Sonnet (ocr-packing-list aviz_e3)', () =
   })
   it('decizia Răzvan: aviz_e3 citește pe Sonnet 5.5 (și cu „haiku” trimis de UI-ul vechi), rezerva 0,20 USD', () => {
     const cerere = { tip:'aviz_e3', proiect_id:1, depozit_id:2, sablon:'aviz_teava', pdf_base64:btoa('%PDF-1.7\n') }
-    for (const model of [undefined, 'haiku', 'sonnet']) expect(valideazaCerereE3({ ...cerere, model }).model).toBe('claude-sonnet-5-5')
-    expect(MODEL_AVIZ_E3).toBe('claude-sonnet-5-5')
+    for (const model of [undefined, 'haiku', 'sonnet']) expect(valideazaCerereE3({ ...cerere, model }).model).toBe(ID.SONNET_55)
+    expect(MODEL_AVIZ_E3).toBe(ID.SONNET_55)
     expect(rezervaE3(MODEL_AVIZ_E3)).toBe(0.2)
     // P1-01 r2: costul maxim (costApel la limita de intrare impusă + max_tokens) încape în rezervă
     expect(costMaximE3(MODEL_AVIZ_E3)).toBeLessThanOrEqual(rezervaE3(MODEL_AVIZ_E3))

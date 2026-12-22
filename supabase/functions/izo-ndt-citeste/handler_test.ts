@@ -9,8 +9,9 @@ import { CHEI_RAND_FELIE, PROMPT_NDT_FELIE, rezervaFeliiNdt, valideazaFelieNdt }
 import { MAX_INPUT_FELIE } from './felii.ts'
 import { textPagini } from './pdfText.ts'
 import { criptat, decriptat, pdfDinPagini } from './fixturi_pdf.ts'
+import { MODEL_FABLE, MODEL_HAIKU, MODEL_SONNET } from '../_shared/modele.mjs'
 
-const SONNET = 'claude-sonnet-5-5'
+const SONNET = MODEL_SONNET
 // Valori așteptate calculate de mână din tarifele publice folosite în repo (nu din codul testat):
 // Sonnet 5.5 = 2 / 10 USD pe 1M; Opus 5.5 = 5 / 25 USD pe 1M. Usage simulat: 1000 intrare, 100 ieșire.
 const COST_SONNET = 0.003, COST_OPUS = 0.0075
@@ -481,7 +482,7 @@ Deno.test('ordinea livrării: edge nou + bază fără 20270115b (fn_sud_citire_*
 
 Deno.test('modelele: doar din lista permisă; rezerva acoperă costul maxim impus', () => {
   assert.deepEqual(modeleNdt(undefined, undefined), { principal: SONNET, alternativ: OPUS_55 })
-  assert.deepEqual(modeleNdt('claude-haiku-5-5', 'claude-fable-5-1'), { principal: SONNET, alternativ: OPUS_55 })
+  assert.deepEqual(modeleNdt(MODEL_HAIKU, MODEL_FABLE), { principal: SONNET, alternativ: OPUS_55 })
   assert.deepEqual(modeleNdt(OPUS_55, SONNET), { principal: OPUS_55, alternativ: SONNET })
   assert.equal(rezervaNdt(SONNET), REZ_SONNET)
   assert.equal(rezervaNdt(OPUS_55), REZ_OPUS)

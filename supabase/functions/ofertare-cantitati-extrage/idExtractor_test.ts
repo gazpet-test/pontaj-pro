@@ -1,9 +1,10 @@
-// Fix 20.10 (bug în producție): A3 construia „claude-haiku-5-5>claude-sonnet-5-5@…”, iar CHECK-ul de pe ofertare_cant_extrageri.extractor_id
+// Fix 20.10 (bug în producție): A3 construia „<ID Haiku>><ID Sonnet>@…”, iar CHECK-ul de pe ofertare_cant_extrageri.extractor_id
 // nu permite „>” → extragere_incepe pica pe fiecare document. Testul citește regex-ul DIN MIGRARE și verifică TOATE id-urile construite
 // (A cu escaladare, B, cu orice convenție și context), ca un caracter nou în identitate să pice aici, nu în producție.
 import { assert, assertEquals } from 'jsr:@std/assert@1'
 import type { Conventie } from '../_shared/cantNumar.ts'
 import { EXTRACTOARE, extractorCuContext, idExtractor } from './structurat.ts'
+import { MODEL_HAIKU, MODEL_SONNET } from '../_shared/modele.mjs'
 
 const MIGRARI = new URL('../../migrations/', import.meta.url)
 
@@ -39,7 +40,7 @@ Deno.test('extractor_id: toate id-urile construite (A cu escaladare, B; orice co
       assert(re.test(id), `extractorCuContext(${ex.cheie}, ${c}) = ${id} nu respectă ${re}`)
     }
   }
-  assertEquals(idExtractor(EXTRACTOARE.A), 'claude-haiku-5-5/claude-sonnet-5-5:q1@p4@n7@f2')
+  assertEquals(idExtractor(EXTRACTOARE.A), `${MODEL_HAIKU}/${MODEL_SONNET}:q1@p4@n7@f2`)
 })
 
 // review Gemini #804 r1 (P2, verificat): modelul decontat la escaladare ('<haiku>+<sonnet>') ajunge în ofertare_ai_rezervari.model, al cărui

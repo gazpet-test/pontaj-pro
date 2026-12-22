@@ -12,6 +12,7 @@
 // ===========================================================================
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from './lib/supabase.js'
+import { ID } from '../supabase/functions/_shared/modele.mjs'   // ID-urile de model Claude (22.12.2026)
 
 const G = {
   bg:'#0D1117', surface:'#161B22', card:'#161B22', text:'#E6EDF3', muted:'#8B949E', dim:'#6E7681',
@@ -29,7 +30,8 @@ const th = { padding:'9px 10px', textAlign:'left', fontSize:11, fontWeight:700, 
 const td = { padding:'9px 10px', verticalAlign:'top', fontSize:12.5 }
 const BUCKET = 'documente-personal'
 const fmtZi = (d) => d ? new Date(d).toLocaleDateString('ro-RO') : '—'
-const MODELE = [['claude-opus-5', 'Opus 5 (~0,07 $/doc)'], ['claude-haiku-4-5', 'Haiku 4.5 (~0,014 $/doc)']]
+// Haiku 4.5: funcția hr-autorizatie-citeste îl mută pe Haiku 5.5 (alias); eticheta e cea veche — de decis separat (22.12.2026).
+const MODELE = [[ID.OPUS_5, 'Opus 5 (~0,07 $/doc)'], [ID.HAIKU_45, 'Haiku 4.5 (~0,014 $/doc)']]
 
 // Sita STRICTĂ, cea măsurată: descrierea citită la import spune, de regulă, ce e documentul.
 // Astea sunt cele ~181 care chiar arată a autorizație.
@@ -53,7 +55,7 @@ export default function HrAutorizatiiCitire({ profile, canEdit, showToast }) {
   // Opus implicit: greseste mai rar pe scanuri proaste, iar o data de expirare gresita intra in
   // alertele de expirare si arata „in regula". Haiku e de 5 ori mai ieftin — de probat pe un lot
   // mic, comparat cu Opus pe aceleasi documente, inainte de a-l pune pe tot.
-  const [model, setModel] = useState('claude-opus-5')
+  const [model, setModel] = useState(ID.OPUS_5)
   const [toate, setToate] = useState(null)
   const opresc = useRef(false)
 
@@ -102,7 +104,7 @@ export default function HrAutorizatiiCitire({ profile, canEdit, showToast }) {
     // 0,07 $/document e media MĂSURATĂ pe Opus, pe primele 25 de citiri reale ale recomandărilor
     // (1,74 $ / 25). Haiku 4.5 costă a cincea parte pe token (1/5 $ vs 5/25 $ pe milion), deci
     // estimarea se scalează la fel — rămâne o estimare până o măsurăm și pe ea.
-    const perDoc = model === 'claude-haiku-4-5' ? 0.014 : 0.07
+    const perDoc = model === ID.HAIKU_45 ? 0.014 : 0.07
     const cost = (lista.length * perDoc).toFixed(2)
     if (!window.confirm(
       `Citesc cu AI ${lista.length} documente din dosarele de personal, ca să văd care sunt autorizații.\n\n` +
