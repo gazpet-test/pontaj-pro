@@ -40,7 +40,7 @@ pentru materialele asigurate de beneficiar la stațiile de robinete (exemplu: Lo
 - Recepția Gazpet (provenienta `gazpet`) rămâne în Magazie, neschimbată.
 - Nu se schimbă `magazie_tipuri_material` (fără tipuri noi; șaibele / garniturile → `Consumabil`).
 
-## Decizii de luat ÎNAINTE de cod (owner)
+## Decizii (owner, 22.12.2026 ~17:4x, „a la toate”, prin coordonatoare): D1 a · D2 a · D3 a · D4 a
 - D1. Seria lipsă la piese care ar trebui să aibă una (robinete, electroizolante). Varianta (a), recomandată:
   serie obligatorie pe aceste două tipuri. Varianta (b): opțională peste tot, cu avertisment.
 - D2. Cantitatea. Varianta (a), recomandată: rândul fără serie = un singur rând de registru cu cantitate N (prezoane,
