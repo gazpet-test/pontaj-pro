@@ -129,6 +129,9 @@ Ordinea: (1) migrarea 20270310a (probă pe clonă: apply → rollback → reappl
 Până la pasul 4, cererile create de worker așteaptă în BD (vizibile în ecran); nimic nu se pierde.
 
 Sarcina programată pe serverul AI (contul care rulează deja coada `ocr_coada`):
+- lansatorul: `scripts/server/ocr_erp_lansator.py`, copiat byte cu byte în `C:\ProgramData\Gazpet\ocr-erp\lansator.py` și programat cu
+  `scripts/server/task_nou.sh "OCR ERP local (Gazpet)" <copia> 10` (același model ca lansatorul cozii: cheia doar în mediul procesului,
+  codul verificat pe origin/main, Job Object, oprire de urgență cu `ocr-erp\OPRIT`); `--proba` verifică tot fără să pornească;
 - comanda: interpretorul mediului MinerU (cel al cozii), `-B -m ocr_local erp-local --bucla`, cu `PYTHONPATH` = folderul `scripts`
   al clonei serviciului (aceeași clonă ca a cozii, actualizată la main după merge);
 - pornire: la boot + repornire la eșec (procesul e unic prin mutexul `ocr_erp\erp_local.lock`; o a doua instanță iese imediat);
