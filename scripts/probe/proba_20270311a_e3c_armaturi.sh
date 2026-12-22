@@ -37,7 +37,7 @@ nist(){ $Q -c "SELECT count(*) FROM supabase_migrations.schema_migrations WHERE 
 ist(){ $Q -c "DELETE FROM supabase_migrations.schema_migrations WHERE version IN ('$VM','$VR')" >/dev/null && [ "$(nist)" = 0 ]; }
 glob(){ bash scripts/livrare_l15_manifest.sh --migrare "$1" --versiune "$2" --tinta-host $H --tinta-port $P --tinta-db postgres --tinta-sistem $SIST \
     --user postgres --plafon-tranzactie-ms 15000 --plafon-extins --compara-cu "$3" 2>&1 | tee -a "$LOG" | grep -o "GLOBAL inainte [0-9a-f]*" | awk '{print $3}'; }
-run(){ local g; g=$(glob "$1" "$2" "$3"); [ -n "$g" ] || { echo 98; return; }
+run(){ local g; g=$(glob "$1" "$2" "$3"); [ -n "$g" ] || { echo 98; return; }; echo "$g" > "$J/glob_$2"
   bash scripts/livrare_migrare.sh --migrare "$1" --sha256 "$(sha256sum "$1" | cut -d' ' -f1)" --versiune "$2" --tinta-db postgres --tinta-sistem $SIST \
     --tinta-host $H --tinta-port $P --user postgres --plafon-tranzactie-ms 15000 --plafon-extins --amprenta-globala "$g" --diferente-globale "$3" >>"$LOG" 2>&1; echo $?; }
 # 55P03 (lock NOWAIT ocupat, de ex. autovacuum imediat după livrare) = reîncercare, de cel mult 5 ori; orice alt rezultat e final
@@ -67,12 +67,20 @@ date_sql supabase/tests/20270311a_e3c_r5.sql "$J/r5.out"; rc=$?
 log "   R5 verde: $(grep "^R5_OK" "$J/r5.out" | cut -f2)"
 log "2. manifestul migrarii + aplicarea (runner)"; manifest $M $VM $T || pica "manifest $T"
 A=$(run5 $M $VM $T); [ "$A" = 0 ] && [ "$(corp)" = "$V1" ] && [ "$(porti)" = t ] || pica "aplicare rc=$A (corp $(corp))"
-A2=$(run $M $VM $T); [ "$A2" = 11 ] || [ "$A2" = 98 ] || pica "a doua aplicare: $A2"; log "   aplicata; a doua aplicare refuzata ($A2)"
+# a doua aplicare (Jakarinos r2 P2): direct prin runner, cu amprenta globală de la prima aplicare (nu prin glob, care ar da 98 din alt motiv);
+# trebuie EXACT codul 11 și diagnosticul „DEJA ÎNREGISTRATĂ” al acestei migrări, apărut în jurnal DUPĂ apel
+L0=$(wc -l < "$LOG")
+bash scripts/livrare_migrare.sh --migrare $M --sha256 "$(sha256sum $M | cut -d' ' -f1)" --versiune $VM --tinta-db postgres --tinta-sistem $SIST   --tinta-host $H --tinta-port $P --user postgres --plafon-tranzactie-ms 15000 --plafon-extins --amprenta-globala "$(cat "$J/glob_$VM")" --diferente-globale $T >>"$LOG" 2>&1; A2=$?
+tail -n +$((L0+1)) "$LOG" | grep -q "DEJA ÎNREGISTRATĂ: 20270311a_izometrie_e3c_armaturi v$VM" && [ "$A2" = 11 ] || pica "a doua aplicare: cod $A2 fara diagnosticul DEJA INREGISTRATA"
+log "   aplicata; a doua aplicare refuzata (11, DEJA INREGISTRATA)"
 log "3. cazurile (C0-C18), tranzactie anulata"
 date_sql supabase/tests/20270311a_e3c_cazuri.sql "$J/cazuri.out"; rc=$?
 [ $rc -eq 0 ] && grep -q "^PROBA_CAZURI_OK" "$J/cazuri.out" || pica "cazuri: rc=$rc $(grep -m3 "REZ\|ERROR" "$J/cazuri.out")"
 [ "$(fixtura)" = 0 ] || pica "cazurile au lasat urme"
 log "   cazuri verzi: C0-C18"
+log "3b. concurenta cu doua sesiuni reale (scripts/probe/proba_20270311a_concurenta.sh)"
+bash scripts/probe/proba_20270311a_concurenta.sh "$J/concurenta" >>"$LOG" 2>&1 || pica "concurenta: $(tail -2 "$J/concurenta/concurenta.log")"
+log "   $(tail -1 "$J/concurenta/concurenta.log" | cut -c12-)"
 log "4. revenirea refuzata cu date E3c (runner simulat, tranzactie anulata)"
 date_sql supabase/tests/20270311a_e3c_revenire_refuz.sql "$J/revenire_refuz.out"; rc=$?
 [ $rc -ne 0 ] && grep -q "revenire refuzata: 1 documente aviz_armaturi, 0 bucati alt, 0 evenimente intrare_aviz_armaturi, 1 randuri" "$J/revenire_refuz.out" \

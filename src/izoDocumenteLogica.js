@@ -53,7 +53,7 @@ export function sablonOCR(sablon) {
 // OGLINDA lui fn_izo_tip_armatura din 20270311a, SINGURA definiție (L19): aceleași chei, aceeași ordine (testul de paritate citește
 // textul migrării). Serverul decide (blocantele tip_nepermis / serie_lipsa); aici doar ce oferă lista din ecran și verificarea locală.
 export const TIPURI_ARMATURI = ['robinet', 'imbinare_electroizolanta', 'teu', 'weldolet', 'flansa', 'flansa_oarba', 'capac_bombat', 'prezoane', 'piulite',
-  'fitinguri', 'consumabil']
+  'fitinguri', 'altele']
 // seria obligatorie (D1 = a): robinetele și îmbinările electroizolante
 export const TIPURI_CU_SERIE = ['robinet', 'imbinare_electroizolanta']
 // limitele coloanelor rândului (CHECK-urile din 20270311a: dn 6–2000, char_length(clasa) ≤ 40, char_length(actionare) ≤ 60)
@@ -972,10 +972,12 @@ export function normalizeazaConfirmare(data, docId) {
   return { document_id: Number(d.document_id), eveniment_id: d.eveniment_id ?? null, bucati: d.bucati, avertismente: listaServer(d.avertismente),
     versiune: Number(d.versiune), idempotent: d.idempotent === true }
 }
-// număr din răspunsul RPC: întreg ≥ 0 (rânduri / bucăți) sau finit ≥ 0 (cantitate); lipsă / boolean / text gol / altceva → null (eroare de contract)
+// număr din răspunsul RPC: întreg ≥ 0 (rânduri / bucăți) sau finit ≥ 0 (cantitate), DOAR ca număr JSON sau ca text numeric canonic (numeric-ul
+// Postgres poate veni ca text: „202.000”); lipsă / boolean / text gol / tablou / obiect / altceva → null = eroare de contract (r2, Jakarinos r2 P2,
+// L18: Number([3]) = 3 și Number([]) = 0 nu mai trec)
+const RE_NUMAR_TEXT = /^[0-9]+(?:\.[0-9]+)?$/
 const nrContract = (x, intreg) => {
-  if (x == null || typeof x === 'boolean' || (typeof x === 'string' && !x.trim())) return null
-  const n = Number(x)
+  const n = typeof x === 'number' ? x : typeof x === 'string' && RE_NUMAR_TEXT.test(x) ? Number(x) : NaN
   return Number.isFinite(n) && n >= 0 && (!intreg || Number.isInteger(n)) ? n : null
 }
 /**
@@ -988,8 +990,8 @@ const nrContract = (x, intreg) => {
  */
 export function normalizeazaPv(data, docId, { sablon } = {}) {
   const d = raspuns(data, docId, 'PV-ul')
-  const n = Number(d.bucati_receptionate)
-  if (d.bucati_receptionate == null || !Number.isInteger(n) || n < 0) throw new Error('PV-ul: răspunsul n-are numărul bucăților recepționate')
+  const n = nrContract(d.bucati_receptionate, true)   // aceeași regulă strictă ca rândurile / cantitatea (tabloul / obiectul = eroare)
+  if (n == null) throw new Error('PV-ul: răspunsul n-are numărul bucăților recepționate')
   const vechi = !esteArmatura(sablon) && d.randuri_receptionate === undefined && d.cantitate_receptionata === undefined
   const randuri = vechi ? n : nrContract(d.randuri_receptionate, true), cantitate = vechi ? null : nrContract(d.cantitate_receptionata, false)
   if (randuri == null) throw new Error('PV-ul: răspunsul n-are numărul rândurilor recepționate (randuri_receptionate)')

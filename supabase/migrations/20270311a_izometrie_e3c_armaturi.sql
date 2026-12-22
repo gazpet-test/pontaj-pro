@@ -173,7 +173,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$
     FROM public.magazie_tipuri_material t
    WHERE t.id = p_tip_material AND t.activ IS TRUE
      AND t.cheie IN ('robinet', 'imbinare_electroizolanta', 'teu', 'weldolet', 'flansa', 'flansa_oarba', 'capac_bombat', 'prezoane', 'piulite',
-                     'fitinguri', 'consumabil')
+                     'fitinguri', 'altele')
 $f$;
 
 CREATE FUNCTION public.fn_izo_doc_rand_garda_sablon() RETURNS trigger
@@ -2017,7 +2017,7 @@ BEGIN
       ('public.fn_izo_teren_op(uuid,jsonb,jsonb,bigint,text,public.izo_fronturi)', '247e825964cebab39bb01bcfe66c5b52', 'izo_teren_editor', true, '{izo_teren_editor=X/izo_teren_editor}', '97ec20bcc40d94ba0ecb9c14ec138a83'),
       ('public.fn_izo_sudura_decl(bigint)', '7420417406eeb589f5a14cca1b0c709f', 'izo_teren_editor', true, '{izo_teren_editor=X/izo_teren_editor}', '78815560831ee17db9ad77e4706b5c2b'),
       ('public.fn_izo_lot_efecte(bigint[])', '5f8ca71bef470476e5132880308b2860', 'izo_montaj_writer', true, '{izo_montaj_writer=X/izo_montaj_writer}', '2f64f79088bff36c94e1f475c19d00b2'),
-      ('public.fn_izo_tip_armatura(integer)', 'f52323dc6a219e6a15989b6d905c3794', 'postgres', true, '{postgres=X/postgres,izo_doc_editor=X/postgres,izo_receptie_writer=X/postgres}', '03432be60163ff1748b84bf3c1e62e1e'),
+      ('public.fn_izo_tip_armatura(integer)', '76d36f1d3be43a9d41f6666784bf37fd', 'postgres', true, '{postgres=X/postgres,izo_doc_editor=X/postgres,izo_receptie_writer=X/postgres}', '03432be60163ff1748b84bf3c1e62e1e'),
       ('public.fn_izo_doc_rand_garda_sablon()', 'ad7a208629781790968ace95948aa682', 'postgres', false, '{postgres=X/postgres}', '2418c0460155ffd7f99175b6a1f3852f')
     ) x(sig, corp, owner, definer, acl, atribute)
    WHERE NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure(x.sig)

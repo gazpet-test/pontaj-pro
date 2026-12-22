@@ -19,7 +19,7 @@ INSERT INTO public.magazie_tipuri_material (id, nume, categorie, cheie, um_impli
   (900301, 'Teava proba', 'teava', 'teava', 'm', true), (900302, 'Curba proba', 'fiting', 'curba', 'buc', true),
   (900303, 'Robinet proba', 'armatura', 'robinet', 'buc', true), (900304, 'Imbinare electroizolanta proba', 'armatura', 'imbinare_electroizolanta', 'buc', true),
   (900305, 'Prezoane proba', 'fiting', 'prezoane', 'buc', true), (900306, 'Flansa proba', 'fiting', 'flansa', 'buc', true),
-  (900307, 'Consumabil proba', 'altele', 'consumabil', 'buc', true), (900308, 'Produs productie proba', 'fiting', 'produs_productie', 'buc', true),
+  (900307, 'Consumabil proba', 'consumabil', 'altele', 'buc', true), (900308, 'Produs productie proba', 'fiting', 'produs_productie', 'buc', true),
   (900309, 'Tub protectie proba', 'teava', 'tub_protectie', 'm', true), (900310, 'Teu proba (inactiv)', 'fiting', 'teu', 'buc', false);
 -- r2 (C17 / C18, R4 pe traseele reale de montaj): 03 = utilizatorul de teren (inginer_izometrie), 02 = MP-ul care aprobă (manager_aprobator);
 -- ambii cu executie.izometrie editor, ca pe producție (fn_izo_teren_autorizat / fn_izo_birou_autorizat)

@@ -26,7 +26,7 @@ const TIPURI_BD = [
   { id: 12, nume: 'Fitinguri', cheie: 'fitinguri', um_implicit: 'buc', activ: false },
   { id: 13, nume: 'Îmbinare electroizolantă', cheie: 'imbinare_electroizolanta', um_implicit: 'buc', activ: true },
   { id: 14, nume: 'Godevil', cheie: 'godevil', um_implicit: 'buc', activ: true },
-  { id: 15, nume: 'Consumabil', cheie: 'consumabil', um_implicit: 'kg', activ: true },
+  { id: 15, nume: 'Consumabil', cheie: 'altele', um_implicit: 'kg', activ: true },
   { id: 16, nume: 'Produs finit producție', cheie: 'produs_productie', um_implicit: 'buc', activ: true },
 ]
 const TIPURI = tipuriArmaturi(TIPURI_BD)
@@ -70,7 +70,7 @@ describe('E3c — șablonul aviz_armaturi', () => {
 describe('E3c — tipurile permise (tipuriArmaturi)', () => {
   it('doar tipurile ACTIVE din lista armăturilor, în ordinea listei; seria obligatorie la robinet / electroizolantă', () => {
     expect(TIPURI.map(t => [t.id, t.cheie, t.serie_obligatorie])).toEqual([[11, 'robinet', true], [13, 'imbinare_electroizolanta', true], [4, 'teu', false],
-      [6, 'flansa', false], [9, 'prezoane', false], [10, 'piulite', false], [15, 'consumabil', false]])
+      [6, 'flansa', false], [9, 'prezoane', false], [10, 'piulite', false], [15, 'altele', false]])
     expect(TIPURI.find(t => t.id === 15)).toMatchObject({ nume: 'Consumabil', um_implicit: 'kg' })
   })
   it('activ trebuie să fie exact true, id-ul întreg > 0; un răspuns care nu e listă = eroare (nu listă goală)', () => {
@@ -288,6 +288,11 @@ describe("E3c — PV: rândurile și cantitatea, separat (R3 / R3'')", () => {
     for (const x of [-1, 1.5, 'trei', true, null, '']) expect(() => normalizeazaPv({ ...PV, randuri_receptionate: x }, 12, { sablon: S })).toThrow(/PV-ul/)
     for (const x of [-0.5, 'mult', false, null, '', NaN]) expect(() => normalizeazaPv({ ...PV, cantitate_receptionata: x }, 12, { sablon: S })).toThrow(/PV-ul/)
     expect(() => normalizeazaPv({ ...PV, randuri_receptionate: 4 }, 12, { sablon: S })).toThrow(/diferă/)
+    // Jakarinos r2 P2 (L18): tabloul / obiectul nu devin numere (Number([3]) = 3, Number([]) = 0); nici textul cu semn / exponent / spații
+    for (const k of ['randuri_receptionate', 'cantitate_receptionata', 'bucati_receptionate'])
+      for (const x of [[], [3], [0], {}, { n: 3 }, '-1', '1e2', ' 3', '3 ', '0x3', 'Infinity'])
+        expect(() => normalizeazaPv({ ...PV, [k]: x }, 12, { sablon: S })).toThrow(/PV-ul/)
+    expect(() => normalizeazaPv({ ...PV, randuri_receptionate: [3], bucati_receptionate: 3, cantitate_receptionata: [] }, 12, { sablon: S })).toThrow(/PV-ul/)
   })
   it('țeava / curbele: răspunsul complet se validează la fel; răspunsul de dinaintea lui 20270311a (doar bucăți) rămâne valid, cu cantitatea necunoscută', () => {
     expect(normalizeazaPv(PV, 12, { sablon: 'aviz_teava' })).toMatchObject({ randuri_receptionate: 3, cantitate_receptionata: 202 })

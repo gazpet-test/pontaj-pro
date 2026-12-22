@@ -50,7 +50,7 @@ const TIPURI_BD = [
   { id: 9, nume: 'Prezoane', cheie: 'prezoane', um_implicit: 'buc', activ: true }, { id: 11, nume: 'Robinet', cheie: 'robinet', um_implicit: 'buc', activ: true },
   { id: 12, nume: 'Fitinguri', cheie: 'fitinguri', um_implicit: 'buc', activ: false },
   { id: 13, nume: 'Îmbinare electroizolantă', cheie: 'imbinare_electroizolanta', um_implicit: 'buc', activ: true },
-  { id: 15, nume: 'Consumabil', cheie: 'consumabil', um_implicit: 'kg', activ: true },
+  { id: 15, nume: 'Consumabil', cheie: 'altele', um_implicit: 'kg', activ: true },
 ]
 const DOC = (id, stare, extra = {}) => ({ id, proiect_id: 7, depozit_id: 3, sablon: 'aviz_armaturi', stare, versiune: 1, furnizor: 'FURNIZOR ARM', furnizor_cif: null,
   nr_document: `ARM-${id}`, data_document: '2026-12-20', observatii: null, inlocuieste_document_id: null, motiv_inlocuire: null, avertismente: [], ...extra })

@@ -1,7 +1,7 @@
 # L15 v2 - manifestul diferentelor pentru 20270311a_izometrie_e3c_armaturi_ROLLBACK (AMPRENTA_GLOBALA v2); familie TAB eticheta TAB operatie TAB amprenta
-# generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 9ca7d268a93ee367741a11ea144efdc9e2adc71ab5559c45f83613007b07d152
+# generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 49cc8256234fd9c06c1f02b2329a49666a7ebfb407c6423074e0069db75a0d1c
 # clona: server_version_num 170006, rol postgres
-# clona: GLOBAL inainte 4a3bfaae971f40bd8e699999a45756ee (34356 randuri), dupa 2093ea62e591b18ccadea03776dd2d83 (34340 randuri); 40 obiecte
+# clona: GLOBAL inainte e6999ca2e40cd53dbc20fce9cc258307 (34356 randuri), dupa 2093ea62e591b18ccadea03776dd2d83 (34340 randuri); 40 obiecte
 coloana	coloana public.izo_documente_intrare_randuri.actionare	sters	-
 coloana	coloana public.izo_documente_intrare_randuri.clasa	sters	-
 coloana	coloana public.izo_documente_intrare_randuri.dn	sters	-
