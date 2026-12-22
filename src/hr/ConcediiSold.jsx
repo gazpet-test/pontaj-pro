@@ -2,7 +2,7 @@
 // Datele vin din fn_hr_concediu_sold (doar HR / owner, refuz explicit altfel). Logica (normalizare, sortare, totaluri) în concediiSold.js.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from '../lib/supabase.js'
-import { anCurentRo, citesteSoldPaginat, normalizeazaSold, sorteazaSold, filtreazaSold, totaluriSold, zileFaraCerere, stareSold, mesajEroareSold } from './concediiSold.js'
+import { anCurentRo, citesteSoldPaginat, PAS_SOLD, normalizeazaSold, sorteazaSold, filtreazaSold, totaluriSold, zileFaraCerere, stareSold, mesajEroareSold } from './concediiSold.js'
 
 const G = {
   surface:'#161B22', card2:'#21262D', text:'#E6EDF3', muted:'#8B949E', dim:'#6E7681', border:'#30363D',
@@ -25,26 +25,31 @@ export default function ConcediiSold({ employees = [], fltEmp = '', reloadKey = 
   const [ordine, setOrdine] = useState('ramase')
   const [cauta, setCauta] = useState('')
   const genRef = useRef(0)
+  const ctrlRef = useRef(null)
 
   const numeDupaId = useMemo(() => Object.fromEntries(employees.map(e => [e.id, e.name])), [employees])
 
-  // L24: doar ultima încărcare (anul curent, ultima reîncărcare cerută) se aplică; L18: eroarea se arată, nu devine listă goală;
-  // L23: pagini keyset pe angajat_id până la pagina goală (citesteSoldPaginat)
+  // L24: doar ultima încărcare (anul curent, ultima reîncărcare cerută) se aplică, iar cea veche se OPREȘTE (review jak r3): o încărcare
+  // nouă, schimbarea anului, reîncărcarea sau demontarea anulează controlerul încărcării de dinainte -> bucla de pagini nu mai cere nimic,
+  // cererea în zbor e anulată. L18: eroarea se arată, nu devine listă goală; L23: pagini keyset pe angajat_id până la pagina goală.
   const incarca = useCallback(async (anCerut) => {
     const g = ++genRef.current
+    ctrlRef.current?.abort()
+    const ctrl = new AbortController()
+    ctrlRef.current = ctrl
     setStare(s => ({ ...s, incarcare: true, eroare: null }))
-    const res = await citesteSoldPaginat((dupa, pas) => {
+    const res = await citesteSoldPaginat((dupa, pas, signal) => {
       let q = supabase.rpc('fn_hr_concediu_sold', { p_an: anCerut }).order('angajat_id', { ascending: true }).limit(pas)
       if (dupa != null) q = q.gt('angajat_id', dupa)
-      return q
-    })
-    if (g !== genRef.current) return
+      return q.abortSignal(signal)
+    }, PAS_SOLD, { signal: ctrl.signal })
+    if (res.anulat || g !== genRef.current) return
     if (res.error) { setStare({ incarcare: false, eroare: mesajEroareSold(res.error), randuri: [], invalide: 0 }); return }
     const n = normalizeazaSold(res.data, anCerut)
     setStare({ incarcare: false, eroare: n.eroare, randuri: n.randuri, invalide: n.invalide })
   }, [])
   useEffect(() => { incarca(an) }, [an, incarca, reloadKey])
-  useEffect(() => () => { genRef.current++ }, [])
+  useEffect(() => () => { genRef.current++; ctrlRef.current?.abort() }, [])
 
   const vizibile = useMemo(() => sorteazaSold(
     filtreazaSold(stare.randuri, { angajatId: fltEmp ? Number(fltEmp) : null, numeDupaId, cauta }), numeDupaId, ordine),

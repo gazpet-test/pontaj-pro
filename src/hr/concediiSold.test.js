@@ -89,6 +89,53 @@ describe('citesteSoldPaginat (L23: keyset până la pagina goală)', () => {
   })
 })
 
+// L24 (review jak r3): bucla de pagini se OPREȘTE la anulare (demontare, alt an, reîncărcare), nu doar își aruncă rezultatul la final
+describe('citesteSoldPaginat (L24: anularea oprește bucla)', () => {
+  const ANULAT = { data: null, error: null, anulat: true }
+  it('semnal deja anulat: nicio cerere', async () => {
+    const s = serverFals(30, 7)
+    const c = new AbortController(); c.abort()
+    expect(await citesteSoldPaginat(s.cere, 5, { signal: c.signal })).toEqual(ANULAT)
+    expect(s.cereri).toEqual([])
+  })
+  it('anulare după prima pagină: a doua pagină NU se mai cere, fără listă parțială', async () => {
+    const s = serverFals(30, 7)
+    const c = new AbortController()
+    const cere = async (dupa, pas, sig) => { const r = await s.cere(dupa, pas); if (s.cereri.length === 1) c.abort(); return r }
+    expect(await citesteSoldPaginat(cere, 5, { signal: c.signal })).toEqual(ANULAT)
+    expect(s.cereri).toEqual([[null, 5]])
+  })
+  it('anulare cât o cerere e în zbor: răspunsul sosit după nu se folosește și nu mai pleacă nicio cerere', async () => {
+    const c = new AbortController()
+    let elibereaza, n = 0
+    const cere = (dupa, pas) => { n++; return new Promise(res => { elibereaza = () => res({ data: [rand({ angajat_id: 1 })], error: null }) }) }
+    const p = citesteSoldPaginat(cere, 5, { signal: c.signal })
+    await Promise.resolve()
+    c.abort()
+    elibereaza()
+    expect(await p).toEqual(ANULAT)
+    expect(n).toBe(1)
+  })
+  it('cererea anulată care se termină cu eroare (AbortError de la fetch / supabase-js) = anulată, nu eroare de arătat', async () => {
+    const c = new AbortController()
+    const viaEroare = async (dupa, pas, sig) => { c.abort(); return { data: null, error: { message: 'AbortError: The user aborted a request.' } } }
+    expect(await citesteSoldPaginat(viaEroare, 5, { signal: c.signal })).toEqual(ANULAT)
+    const c2 = new AbortController()
+    const viaExceptie = async () => { c2.abort(); throw new DOMException('aborted', 'AbortError') }
+    expect(await citesteSoldPaginat(viaExceptie, 5, { signal: c2.signal })).toEqual(ANULAT)
+  })
+  it('semnalul ajunge la FIECARE cerere (ca cererea în zbor să poată fi anulată), iar fără anulare citirea e completă', async () => {
+    const s = serverFals(12, 5)
+    const c = new AbortController()
+    const semnale = []
+    const r = await citesteSoldPaginat(async (dupa, pas, sig) => { semnale.push(sig); return s.cere(dupa, pas) }, 5, { signal: c.signal })
+    expect(r.data.length).toBe(12)
+    expect(r.anulat).toBe(undefined)
+    expect(semnale.length).toBe(4)
+    expect(semnale.every(x => x === c.signal)).toBe(true)
+  })
+})
+
 describe('calculele afișate', () => {
   it('zile CO din pontaj fără cerere = valoarea calculată pe ZILE în BD, nu diferența totalurilor (review r4)', () => {
     // 5 zile CO în iulie fără cerere + o cerere pe 5 zile în august: totalurile dau 0, zilele neacoperite sunt 5
@@ -154,7 +201,13 @@ describe('legătura ecran ↔ migrarea 20270310b', () => {
     expect(TAB).toContain('{isHR && vederSold && <div style={{ marginBottom:16 }}><ConcediiSold employees={employees} fltEmp={fltEmp} reloadKey={reloadSold} /></div>}')
   })
   it('L24: panoul aplică doar ultima încărcare', () => {
-    expect(PANOU).toMatch(/const g = \+\+genRef\.current[\s\S]{0,600}if \(g !== genRef\.current\) return/)
+    expect(PANOU).toMatch(/const g = \+\+genRef\.current[\s\S]{0,900}if \(res\.anulat \|\| g !== genRef\.current\) return/)
+  })
+  it('L24 (review jak r3): încărcarea nouă și demontarea ANULEAZĂ încărcarea veche; semnalul ajunge la cererea supabase', () => {
+    expect(PANOU).toMatch(/const g = \+\+genRef\.current\n\s+ctrlRef\.current\?\.abort\(\)\n\s+const ctrl = new AbortController\(\)\n\s+ctrlRef\.current = ctrl/)
+    expect(PANOU).toContain('return q.abortSignal(signal)')
+    expect(PANOU).toContain('}, PAS_SOLD, { signal: ctrl.signal })')
+    expect(PANOU).toContain('useEffect(() => () => { genRef.current++; ctrlRef.current?.abort() }, [])')
   })
   it('L24 (review r5): soldul se recitește la fiecare reîncărcare a cererilor (reloadKey), nu doar la schimbarea anului', () => {
     expect(PANOU).toContain("export default function ConcediiSold({ employees = [], fltEmp = '', reloadKey = 0 })")
@@ -176,6 +229,18 @@ describe('consolidarea nouă păstrează lanțul 20270309c', () => {
   it('anularea / refacerea doar fără JWT sau HR (managerul doar creează)', () => {
     expect(corp).toContain('v_poate_anula := v_uid IS NULL OR public.fn_concediu_este_hr(v_uid) IS TRUE;')
     expect(corp).toMatch(/IF v_poate_anula THEN\n\s+FOR r IN/)
+  })
+  it('L06 (review jak r3, UPSERT mixt): lock-ul GLOBAL o dată, imediat înaintea lock-ului de angajat, același în copia din revenire', () => {
+    const K = "    PERFORM pg_advisory_xact_lock(hashtextextended('concediu.consolidare', 0));\n"
+    const E = "    PERFORM pg_advisory_xact_lock(hashtextextended('concediu.consolidare:' || v_emp::text, 0));\n"
+    expect(corp.split(K).length).toBe(2)
+    expect(corp.split(E).length).toBe(2)
+    expect(corp.split('pg_advisory_xact_lock').length).toBe(3)   // doar cele două
+    expect(corp).toMatch(/LOOP\n    -- L06 \(r6\)[^\n]*\n    PERFORM pg_advisory_xact_lock\(hashtextextended\('concediu\.consolidare', 0\)\);\n    -- L01[^\n]*\n    PERFORM pg_advisory_xact_lock\(hashtextextended\('concediu\.consolidare:' \|\| v_emp::text, 0\)\);\n/)
+    const REV = readFileSync(new URL('../../supabase/revenire/20270310b_concedii_pe_luni_sold_ROLLBACK.sql', import.meta.url), 'utf8').replace(/\r/g, '')
+    const copie = REV.slice(REV.indexOf('c_corp_nou CONSTANT text := $nou$\n') + 'c_corp_nou CONSTANT text := $nou$\n'.length, REV.indexOf('$nou$;'))
+    expect(copie.split(K).length).toBe(2)
+    expect(copie).toBe(corp + 'END ')   // copia din revenire = corpul din migrare, octet cu octet (inclusiv END-ul final)
   })
   it('planul taie perioadele închise pe luni calendaristice', () => {
     expect(MIG).toContain("PARTITION BY lb.e, date_trunc('month', lb.d::timestamp) ORDER BY lb.d")

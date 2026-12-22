@@ -14,12 +14,18 @@ const CAMPURI = ['angajat_id', 'an', 'drept_zile', 'zile_aprobate', 'zile_in_cur
 // L23 (review r5): soldul se citește pe PAGINI keyset (angajat_id crescător, „după ultimul id”) până la pagina GOALĂ — nu „pagina mai mică
 // decât pasul”: un plafon de server (max-rows, implicit 1000, oricât de mic) nu poate tăia lista în tăcere. cerePagina(dupa, pas) întoarce
 // { data, error } (ca supabase-js). Eroare, răspuns care nu e listă sau id lipsă / care nu crește strict = eroare vizibilă, nu listă parțială.
+// L24 (review jak r3): `{ signal }` (AbortSignal) OPREȘTE bucla — verificat înaintea FIECĂREI pagini și după fiecare răspuns; semnalul
+// se dă și cererii (cerePagina(dupa, pas, signal)), ca cererea în zbor să fie oprită. Anulat = { data: null, error: null, anulat: true }:
+// nici listă (parțială), nici eroare de arătat; nicio cerere după anulare.
 export const PAS_SOLD = 500
-export async function citesteSoldPaginat(cerePagina, pas = PAS_SOLD) {
+const anulat = () => ({ data: null, error: null, anulat: true })
+export async function citesteSoldPaginat(cerePagina, pas = PAS_SOLD, { signal = null } = {}) {
   const tot = []
   for (let dupa = null; ;) {
+    if (signal?.aborted) return anulat()
     let res
-    try { res = await cerePagina(dupa, pas) } catch (e) { return { data: null, error: e } }
+    try { res = await cerePagina(dupa, pas, signal) } catch (e) { return signal?.aborted ? anulat() : { data: null, error: e } }
+    if (signal?.aborted) return anulat()
     const { data, error } = res || {}
     if (error) return { data: null, error }
     if (!Array.isArray(data)) return { data: null, error: { message: 'Răspuns neașteptat de la server (nu e o listă).' } }

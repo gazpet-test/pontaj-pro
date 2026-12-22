@@ -44,9 +44,25 @@ perioadei de CO, fara dubluri cu cererile scanate, refacute cand se scot zile CO
   consolidarea zilnica, trigger-ul de stergere si (schimbarea din runda 5) trigger-ul de salvare `trg_pontaj_co_autogen` - bucla lui pe
   angajatii instructiunii nu avea ORDER BY (o salvare pe angajatii A < B luati in ordinea B, A + consolidarea zilnica = deadlock 40P01, care
   putea pica salvarea pontajului). Migrarea insereaza `ORDER BY employee_id /* 20270310b L06 ... */` in corpul invelit de 20270309b (o
-  singura schimbare, verificata in preflight pe corpul de azi; revenirea o scoate octet cu octet). Limita declarata: o tranzactie cu MAI
-  MULTE instructiuni pe pontaj (script manual) nu e ordonata. Probe: A9 (proba SQL, o instructiune pe doi angajati) si S5 / S5b / S6
-  (doua sesiuni, doi angajati, poarta pe lock-uri: fara deadlock cu ordinea comuna; mutantul fara ordine = 40P01).
+  singura schimbare, verificata in preflight pe corpul de azi; revenirea o scoate octet cu octet).
+- Lock-ul GLOBAL al consolidarii (runda 6, review jak r3 P1): ordinea crescatoare NU ajunge pentru o singura instructiune UPSERT (importul
+  pontajului din `src/App.jsx` face `upsert` pe `employee_id,date`): PostgreSQL ruleaza trigger-ul AFTER UPDATE (randurile actualizate)
+  INAINTEA celui AFTER INSERT (randurile inserate), deci "B actualizat + A inserat" ia B apoi A, iar consolidarea zilnica A apoi B -> ciclu.
+  Solutia aleasa (cea mai simpla corecta): `fn_concediu_consolidare` - singurul loc care ia lock-uri de angajat - ia INTAI lock-ul consultativ
+  GLOBAL `concediu.consolidare` (inaintea primului lock de angajat, tinut pana la COMMIT). Invariant: cine tine lock-ul unui angajat il tine
+  si pe cel global, deci doua tranzactii nu pot tine deodata lock-uri de angajat -> niciun ciclu intre ele, oricare ar fi ordinea din
+  instructiune (UPSERT mixt, DESC, mai multe instructiuni). Lock-ul global se ia DUPA ce instructiunea de pontaj si-a scris randurile
+  (trigger-e AFTER pe instructiune); cine il tine asteapta doar lock-uri de angajat (tinute doar de el), randuri de cereri (semnarea /
+  scanarea nu cer lock-ul global) si lock-ul persoanei din portal (idem). Variantele respinse: lock-urile tuturor angajatilor luate din
+  trigger-ul UPDATE (nu vede randurile inserate de aceeasi instructiune; ar cere un trigger nou pe rand + stare pe tranzactie) si amanarea
+  consolidarii la COMMIT (trigger-e de constrangere amanate pe rand, alta structura decat invelisul 20270309b). Pretul: consolidarile se
+  executa una dupa alta (o salvare de pontaj tine lock-ul global milisecunde, pana la COMMIT-ul cererii ei; consolidarea zilnica cat
+  dureaza ea). Ordinea crescatoare din runda 5 ramane ca parcurgere stabila. Limita declarata (mai ingusta decat in runda 5): o tranzactie
+  cu MAI MULTE instructiuni care, dupa o consolidare, scrie din nou pontaj / cereri pe randuri tinute de o salvare concurenta poate da 40P01
+  (rand contra lock-ului global); ecranul si PostgREST trimit o instructiune pe cerere.
+  Probe (doua sesiuni, poarta pe lock-uri): S5 / S5b (salvare / stergere pe doi angajati contra consolidarii zilnice), S6 (trigger-ul cu
+  bucla DESC + lock-ul global = fara deadlock), S7 (UPSERT mixt ca importul: MARE actualizat + MIC inserat intr-o instructiune, ordinea
+  dovedita din jurnal; fara deadlock), S7m (mutantul fara lock-ul global = 40P01).
 - `hr_concediu_auto_jurnal`: jurnal append-only (creata / anulata / semnalata), citire doar HR. Semnalarea `suprapunere` are si
   `cerere_pereche` (cealalta cerere); indexul unic al semnalarilor = (cerere, motiv, zile, pereche), NULLS NOT DISTINCT.
 - `trg_pontaj_co_corectura()` + trigger-ul `trg_pontaj_co_corectura_del` (stergerea zilelor CO din pontaj; AFTER DELETE pe instructiune,
@@ -95,6 +111,11 @@ perioadei de CO, fara dubluri cu cererile scanate, refacute cand se scot zile CO
   fara semnalarea suprapunerilor, suprapunerea anuleaza cererea protejata, trigger-ul in ordine descrescatoare, previzualizarea fara
   suprapuneri); revenirea refuza un trigger schimbat dupa aplicare, iar lantul de reveniri 20270310b -> 20270309c -> 20270309b trece.
   Pe clona: S5 / S5b / S6 in proba de concurenta (doua sesiuni, doi angajati; S6 = mutantul fara ordine trebuie sa dea 40P01).
+- Runda 6 (22.12.2026, review jak r3): (1) lock-ul GLOBAL al consolidarii (mai sus) contra deadlock-ului UPSERT mixt; proba de concurenta
+  are S7 / S7m, iar S6 verifica acum ca bucla DESC NU mai da deadlock. (2) L24: bucla de pagini a soldului primeste un AbortSignal si se
+  OPRESTE (verificat inaintea fiecarei pagini si dupa fiecare raspuns; semnalul ajunge si la cererea supabase prin `abortSignal`); panoul
+  anuleaza incarcarea veche la o incarcare noua (alt an, "Reincarca", `reloadKey`) si la demontare. Teste: `src/hr/concediiSold.test.js`
+  (logica) si `src/hr/ConcediiSold.dom.test.jsx` (ecran, jsdom: demontare, alt an, reincarcare in timpul incarcarii), 6 mutanti prinsi.
 
 ## Previzualizarea pe productie (doar citire)
 

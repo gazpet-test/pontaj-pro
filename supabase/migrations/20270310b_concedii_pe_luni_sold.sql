@@ -49,8 +49,9 @@
 --     (aprobate + in curs). Reportul din anii trecuti NU exista in schema (nicio coloana / tabel): nu se inventeaza aici (propunere in raport).
 --   * (r5, L06) public.trg_pontaj_co_autogen() (trigger-ul de salvare a pontajului, invelit de 20270309b): O SINGURA schimbare in corpul
 --     interior, bucla pe angajatii instructiunii primeste ORDINEA COMUNA: "FROM new_rows LOOP" -> "FROM new_rows ORDER BY employee_id
---     /* 20270310b L06 ... */ LOOP" (crescator, ca bucla consolidarii zilnice si trigger-ul de stergere). Fara ea, o salvare de pontaj pe
---     angajatii A < B care ii ia in ordinea B, A si consolidarea zilnica (A, B) se blocheaza reciproc (40P01, poate pica salvarea).
+--     /* 20270310b L06 ... */ LOOP" (crescator, ca bucla consolidarii zilnice si trigger-ul de stergere). (r6) Protectia impotriva
+--     ciclului intre angajati e acum lock-ul GLOBAL din consolidare (mai jos, Ordinea lock-urilor); ordinea crescatoare ramane ca parcurgere
+--     stabila, aceeasi pe toate caile, dar nu mai e ea cea care impiedica 40P01 (proba S6: bucla DESC + lock-ul global = fara deadlock).
 --     Preflight-ul cere corpul interior EXACT cel de azi (dump-ul clonei: textul din supabase/tests/20270309c_pontaj_co_autogen_b_schelet.sql,
 --     comparat cu spatiile normalizate) si invelisul 20270309b intact (marcajele lui, amprenta corpului vechi din antet = corpul interior);
 --     definitia se reconstruieste din pg_get_functiondef (antetul exact al productiei, ca 20270309b), doar corpul primeste inserarea.
@@ -70,16 +71,27 @@
 --   SELECT * FROM public.fn_concediu_plan_auto(NULL, NULL) (planul dorit) fata de cererile automate nesemnate.
 -- Identitate (L08): auth.uid(); niciun employee_id / drept din parametri pentru drepturi.
 -- Ordinea lock-urilor (L06): migrarea: SHARE ROW EXCLUSIVE pe pontaj_records (cerut de CREATE TRIGGER; opreste scurt salvarile de pontaj),
---   apoi SHARE UPDATE EXCLUSIVE pe hr_cereri_concediu. Executia: instructiunea de pontaj -> lock consultativ pe angajat -> TOATE cererile
+--   apoi SHARE UPDATE EXCLUSIVE pe hr_cereri_concediu. Executia: instructiunea de pontaj -> (r6) lock consultativ GLOBAL
+--   'concediu.consolidare' -> lock consultativ pe angajat -> TOATE cererile
 --   active ale angajatului FOR NO KEY UPDATE (ORDER BY id; r4) -> plan -> creare / anulare (aceleasi randuri, deja blocate) -> jurnalul
 --   automat -> notificarile. Semnarea / scanarea (UPDATE direct pe cerere): randul cererii -> (doar la schimbarea perioadei) lock-ul
 --   persoanei 'portal.persoana', pe care consolidarea NU il ia -> nicio ordine inversa.
 --   (r5) Intre ANGAJATI: toate caile care iau lock-ul angajatului ii parcurg CRESCATOR dupa employee_id, intr-o singura instructiune:
 --   consolidarea globala (ORDER BY x.e), trigger-ul de salvare (ORDER BY employee_id, schimbarea de mai sus), trigger-ul de stergere
---   (ORDER BY 1); consolidarea pe un angajat ia un singur angajat. Resursele unui angajat (lock-ul consultativ, randurile cererilor lui,
---   semnalarile lui) nu sunt atinse cand se proceseaza alt angajat -> nicio ordine inversa intre doua instructiuni. Limita declarata: o
---   tranzactie cu MAI MULTE instructiuni pe pontaj (ex. un script manual: intai angajatul B, apoi A) nu e ordonata de nimic; ecranul si
---   PostgREST trimit o instructiune pe cerere. Proba cu doua sesiuni si doi angajati: S5 / S6 in supabase/tests/20270310b_concedii_concurenta.sh.
+--   (ORDER BY 1); consolidarea pe un angajat ia un singur angajat.
+--   (r6, review jak r3 P1) Ordinea crescatoare NU ajunge pentru o singura instructiune UPSERT (importul pontajului, src/App.jsx: upsert pe
+--   employee_id,date): PostgreSQL ruleaza AFTER UPDATE (randurile actualizate) INAINTEA AFTER INSERT (randurile inserate), deci B actualizat
+--   + A inserat = B apoi A, iar consolidarea zilnica ia A apoi B -> ciclu. De aceea consolidarea ia INTAI lock-ul consultativ GLOBAL
+--   'concediu.consolidare' (inaintea primului lock de angajat, tinut pana la COMMIT; e singurul loc care ia lock-uri de angajat). Invariant:
+--   orice tranzactie care tine lock-ul unui angajat il tine si pe cel global -> lock-urile de angajat nu pot fi tinute de doua tranzactii
+--   deodata -> niciun ciclu intre ele, oricare ar fi ordinea dintr-o instructiune (UPSERT mixt, DESC, mai multe instructiuni). Lock-ul global
+--   se ia DUPA ce instructiunea de pontaj si-a scris randurile (trigger-e AFTER pe instructiune); cine il tine asteapta doar lock-uri de
+--   angajat (tinute doar de el), randuri de cereri (semnare / scanare = o instructiune care nu cere lock-ul global) si lock-ul persoanei
+--   din portal (idem). Pretul: consolidarile (salvari de pontaj cu angajati de consolidat, consolidarea zilnica, butonul HR) se executa una
+--   dupa alta, fiecare pana la COMMIT-ul tranzactiei ei (o instructiune pe cerere in ecran / PostgREST: milisecunde; consolidarea zilnica:
+--   cat dureaza ea). Limita declarata: o tranzactie cu MAI MULTE instructiuni care, dupa o consolidare, scrie din nou pontaj / cereri pe
+--   randuri pe care le tine o salvare concurenta poate da 40P01 (randul de pontaj / cerere contra lock-ului global); ecranul si PostgREST
+--   trimit o instructiune pe cerere. Probe cu doua sesiuni: S5-S7 in supabase/tests/20270310b_concedii_concurenta.sh (S7 = UPSERT mixt).
 -- Fisa de securitate a-e: (a) nu citeste continut extern (doar pontajul si cererile); (b) creeaza / anuleaza DOAR cereri automate nesemnate
 --   (sursa 'reconciliere'), scrie jurnalul automat si notificari interne catre HR; nu trimite mailuri / SMS, nu atinge bani / drepturi;
 --   (c) DEFINER postgres (consolidarea, trigger-ul de stergere; ca azi), identitatea = auth.uid() verificata si de fn_hr_cereri_stare;
@@ -466,10 +478,11 @@ CREATE OR REPLACE FUNCTION public.fn_concediu_consolidare(p_employee_id integer 
 AS $function$
 -- 20270310b: cererile automate pe luni calendaristice, refacute la corecturile de pontaj; cererile semnate / scanate doar semnalate HR.
 -- Planul dorit = public.fn_concediu_plan_auto (o singura definitie); cererea automata nesemnata = public.fn_concediu_auto_modificabila.
--- Ordinea lock-urilor (L06): lock consultativ pe angajat -> TOATE cererile active ale angajatului FOR NO KEY UPDATE (ORDER BY id), INAINTEA
--- planului (r4: o semnare / scanare in curs e asteptata, planul o vede) -> jurnalul automat -> notificarile. Motivul anularii =
--- public.fn_concediu_motiv_anulare (verificari explicite). Intre angajati (r5): CRESCATOR dupa id, ca trigger-ele de pontaj
--- (trg_pontaj_co_autogen ORDER BY employee_id, trg_pontaj_co_corectura ORDER BY 1); resursele unui angajat se ating doar la randul lui.
+-- Ordinea lock-urilor (L06): lock consultativ GLOBAL concediu.consolidare (r6) -> lock consultativ pe angajat -> TOATE cererile active ale
+-- angajatului FOR NO KEY UPDATE (ORDER BY id), INAINTEA planului (r4: o semnare / scanare in curs e asteptata, planul o vede) -> jurnalul
+-- automat -> notificarile. Motivul anularii = public.fn_concediu_motiv_anulare (verificari explicite). Intre angajati (r6): lock-ul global
+-- se ia inaintea ORICARUI lock de angajat si se tine pana la COMMIT, deci o singura tranzactie odata tine lock-uri de angajat; ordinea in
+-- care o instructiune atinge angajatii (UPSERT: AFTER UPDATE inaintea AFTER INSERT) nu mai poate forma un ciclu. In plus, crescator dupa id.
 -- Corpul nu contine ghilimele duble, iar INSERT-ul cererii ramane scris direct aici (stiva verificata de fn_hr_cereri_stare, 20270309c).
 DECLARE
   v_natalia uuid := '38d7120e-76be-40f5-9159-47f89b907bcc';
@@ -494,6 +507,8 @@ BEGIN
     ) x JOIN public.employees e ON e.id = x.e
     ORDER BY x.e
   LOOP
+    -- L06 (r6): lock-ul GLOBAL inaintea lock-ului de angajat (reintrant; luat doar cand exista un angajat de consolidat)
+    PERFORM pg_advisory_xact_lock(hashtextextended('concediu.consolidare', 0));
     -- L01: lock-ul angajatului inaintea citirilor (doua salvari concurente nu creeaza aceeasi cerere de doua ori)
     PERFORM pg_advisory_xact_lock(hashtextextended('concediu.consolidare:' || v_emp::text, 0));
     -- L01 / L06 (r4): cererile active ale angajatului blocate INAINTEA ferestrei si a planului. O semnare / scanare / anulare in curs (UPDATE

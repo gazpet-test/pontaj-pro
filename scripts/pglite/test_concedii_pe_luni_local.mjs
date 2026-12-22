@@ -23,6 +23,8 @@
 // (A9) si suprapunerea a doua cereri protejate (A10) in proba SQL, revenirea pe trigger (t3, trei refuzuri + lantul 10b -> 09c -> 09b),
 // mutanti noi (t4: fara semnalarea suprapunerilor, suprapunerea anuleaza, ordinea descrescatoare; t6: previzualizarea fara suprapuneri).
 // Verde pe 0.4.6 (22.12.2026): t0 28/28; t1,t2,t3,t5,t6 + t3,t4 fara esecuri. Deadlock-ul intre DOUA sesiuni: S5 / S6 pe clona.
+// r6 (review jak r3 P1): A11 in proba SQL (UPSERT mixt intr-o instructiune: UPDATE inaintea INSERT; lock-ul GLOBAL al consolidarii tinut),
+// mutanti t4 noi: fara lock-ul global, lock-ul global dupa lock-ul angajatului. Cursa reala UPSERT mixt (doua sesiuni): S7 / S7m pe clona.
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
@@ -418,6 +420,11 @@ const main = async () => {
         "RETURNING id INTO v_jid;\n      UPDATE public.hr_cereri_concediu SET status = 'anulata' WHERE id = r.id_b;\n      IF v_jid IS NOT NULL THEN\n        INSERT INTO public.notifications (profile_id, type, modul, title, message, link_to)\n        VALUES (v_natalia, 'warning', 'HR', '⚠️ Concediu: cereri suprapuse',")],
       ['trigger-ul de salvare in ordine descrescatoare', t => inloc(inloc(t, "c_ins CONSTANT text := ' ORDER BY employee_id /*", "c_ins CONSTANT text := ' ORDER BY employee_id DESC /*"),
         "'FROM new_rows ORDER BY employee_id /\\* 20270310b L06:", "'FROM new_rows ORDER BY employee_id DESC /\\* 20270310b L06:")],
+      // r6 (review jak r3 P1, UPSERT mixt): lock-ul GLOBAL al consolidarii (A11; cursa reala cu doua sesiuni: S7 / S7m pe clona)
+      ['consolidarea fara lock-ul global', t => inloc(t, "    PERFORM pg_advisory_xact_lock(hashtextextended('concediu.consolidare', 0));\n", '')],
+      ['lock-ul global DUPA lock-ul angajatului', t => inloc(t,
+        "    PERFORM pg_advisory_xact_lock(hashtextextended('concediu.consolidare', 0));\n    -- L01: lock-ul angajatului inaintea citirilor (doua salvari concurente nu creeaza aceeasi cerere de doua ori)\n    PERFORM pg_advisory_xact_lock(hashtextextended('concediu.consolidare:' || v_emp::text, 0));\n",
+        "    -- L01: lock-ul angajatului inaintea citirilor (doua salvari concurente nu creeaza aceeasi cerere de doua ori)\n    PERFORM pg_advisory_xact_lock(hashtextextended('concediu.consolidare:' || v_emp::text, 0));\n    PERFORM pg_advisory_xact_lock(hashtextextended('concediu.consolidare', 0));\n")],
       ['stergerea nu reface', t => inloc(t, "FROM old_rows o WHERE o.norma = 'CO'", "FROM old_rows o WHERE o.norma = 'XX'")],
       ['stergerea reface doar primul angajat din instructiune', t => inloc(t, "WHERE o.norma = 'CO' ORDER BY 1 LOOP", "WHERE o.norma = 'CO' ORDER BY 1 LIMIT 1 LOOP")],
       ['fara refacere la corectura', t => inloc(t, "AND (NOT (daterange(c.data_start, c.data_sfarsit, '[]') = ANY (v_plan))", "AND (false")],

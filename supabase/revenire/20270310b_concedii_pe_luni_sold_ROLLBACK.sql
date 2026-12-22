@@ -65,10 +65,11 @@ DECLARE
   c_corp_nou CONSTANT text := $nou$
 -- 20270310b: cererile automate pe luni calendaristice, refacute la corecturile de pontaj; cererile semnate / scanate doar semnalate HR.
 -- Planul dorit = public.fn_concediu_plan_auto (o singura definitie); cererea automata nesemnata = public.fn_concediu_auto_modificabila.
--- Ordinea lock-urilor (L06): lock consultativ pe angajat -> TOATE cererile active ale angajatului FOR NO KEY UPDATE (ORDER BY id), INAINTEA
--- planului (r4: o semnare / scanare in curs e asteptata, planul o vede) -> jurnalul automat -> notificarile. Motivul anularii =
--- public.fn_concediu_motiv_anulare (verificari explicite). Intre angajati (r5): CRESCATOR dupa id, ca trigger-ele de pontaj
--- (trg_pontaj_co_autogen ORDER BY employee_id, trg_pontaj_co_corectura ORDER BY 1); resursele unui angajat se ating doar la randul lui.
+-- Ordinea lock-urilor (L06): lock consultativ GLOBAL concediu.consolidare (r6) -> lock consultativ pe angajat -> TOATE cererile active ale
+-- angajatului FOR NO KEY UPDATE (ORDER BY id), INAINTEA planului (r4: o semnare / scanare in curs e asteptata, planul o vede) -> jurnalul
+-- automat -> notificarile. Motivul anularii = public.fn_concediu_motiv_anulare (verificari explicite). Intre angajati (r6): lock-ul global
+-- se ia inaintea ORICARUI lock de angajat si se tine pana la COMMIT, deci o singura tranzactie odata tine lock-uri de angajat; ordinea in
+-- care o instructiune atinge angajatii (UPSERT: AFTER UPDATE inaintea AFTER INSERT) nu mai poate forma un ciclu. In plus, crescator dupa id.
 -- Corpul nu contine ghilimele duble, iar INSERT-ul cererii ramane scris direct aici (stiva verificata de fn_hr_cereri_stare, 20270309c).
 DECLARE
   v_natalia uuid := '38d7120e-76be-40f5-9159-47f89b907bcc';
@@ -93,6 +94,8 @@ BEGIN
     ) x JOIN public.employees e ON e.id = x.e
     ORDER BY x.e
   LOOP
+    -- L06 (r6): lock-ul GLOBAL inaintea lock-ului de angajat (reintrant; luat doar cand exista un angajat de consolidat)
+    PERFORM pg_advisory_xact_lock(hashtextextended('concediu.consolidare', 0));
     -- L01: lock-ul angajatului inaintea citirilor (doua salvari concurente nu creeaza aceeasi cerere de doua ori)
     PERFORM pg_advisory_xact_lock(hashtextextended('concediu.consolidare:' || v_emp::text, 0));
     -- L01 / L06 (r4): cererile active ale angajatului blocate INAINTEA ferestrei si a planului. O semnare / scanare / anulare in curs (UPDATE

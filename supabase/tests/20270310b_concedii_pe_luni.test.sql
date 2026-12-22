@@ -10,6 +10,8 @@
 -- proba ei cu doua sesiuni: supabase/tests/20270310b_concedii_concurenta.sh.
 -- r5: A9 = ordinea comuna a angajatilor in trigger-ul de salvare (L06); A10 = cererea depusa de om + cererea automata semnata de MP,
 -- suprapuse = o singura semnalare HR, nimic anulat. Angajatii 990604..990606.
+-- r6: A11 = UPSERT mixt intr-o instructiune (ca importul pontajului): UPDATE inaintea INSERT, lock-ul global al consolidarii tinut.
+--     Angajatii 990607..990608.
 BEGIN;
 SELECT set_config('request.jwt.claim.sub', '', true), set_config('request.jwt.claims', '', true);
 CREATE FUNCTION pg_temp.ok(p_et text, p_cond boolean) RETURNS void LANGUAGE plpgsql AS $t$
@@ -240,5 +242,38 @@ SELECT pg_temp.ok('A10 a doua consolidare: nicio semnalare / notificare noua',
   public.fn_concediu_consolidare(990606, NULL) = 0
   AND (SELECT count(*) FROM public.hr_concediu_auto_jurnal j WHERE j.employee_id = 990606 AND j.actiune = 'semnalata') = 1
   AND pg_temp.notif_sase() = (SELECT n FROM t_notif6) + 1);
+
+-- A11 (r6, review jak r3 P1). UPSERT MIXT intr-o singura instructiune, ca importul pontajului (src/App.jsx: upsert pe employee_id,date):
+--     990608 are deja 03.06 (N) -> randul e ACTUALIZAT; 990607 nu are 03.06 -> randul e INSERAT. PostgreSQL ruleaza trigger-ul AFTER UPDATE
+--     (randurile actualizate) INAINTEA celui AFTER INSERT, deci instructiunea il ia pe 990608 INAINTEA lui 990607 (ordinea jurnalului) -
+--     de aceea ordinea crescatoare nu ajunge, iar consolidarea ia lock-ul GLOBAL inaintea oricarui lock de angajat: tranzactia il tine,
+--     impreuna cu lock-urile ambilor angajati (pg_locks). 04.06 N inchide perioada -> cate o cerere 03.06. (Cursa reala cu doua sesiuni:
+--     S7 / S7m in 20270310b_concedii_concurenta.sh.)
+INSERT INTO public.employees (id, name, department, active)
+VALUES (990607, 'T_LUNI_SAPTE', 'proba 20270310b', true), (990608, 'T_LUNI_OPT', 'proba 20270310b', true);
+INSERT INTO public.pontaj_records (employee_id, date, norma) VALUES (990608, '2030-06-03', 'N'), (990607, '2030-06-04', 'N'), (990608, '2030-06-04', 'N');
+CREATE TEMP TABLE t_upsert AS SELECT id FROM public.pontaj_records WHERE employee_id = 990608 AND date = '2030-06-03';
+INSERT INTO public.pontaj_records (employee_id, date, norma) VALUES (990607, '2030-06-03', 'CO'), (990608, '2030-06-03', 'CO')
+  ON CONFLICT (employee_id, date) DO UPDATE SET norma = EXCLUDED.norma;
+SELECT pg_temp.ok('A11 randurile: 990608 actualizat (acelasi id), 990607 inserat',
+  (SELECT string_agg(p.employee_id || ':' || p.norma || ':' || (p.id = (SELECT id FROM t_upsert))::text, ',' ORDER BY p.employee_id)
+     FROM public.pontaj_records p WHERE p.employee_id IN (990607, 990608) AND p.date = '2030-06-03') = '990607:CO:false,990608:CO:true');
+SELECT pg_temp.ok('A11 cate o cerere: ' || pg_temp.active(990607) || ' / ' || pg_temp.active(990608),
+  pg_temp.active(990607) = '06-03..06-03:1' AND pg_temp.active(990608) = '06-03..06-03:1');
+SELECT pg_temp.ok('A11 o instructiune, UPDATE inaintea INSERT: angajatul actualizat (mare) procesat inaintea celui inserat (mic): ' || x.o,
+  x.o = '990608,990607')
+  FROM (SELECT string_agg(j.employee_id::text, ',' ORDER BY j.id) AS o FROM public.hr_concediu_auto_jurnal j
+         WHERE j.employee_id IN (990607, 990608) AND j.actiune = 'creata') x;
+SELECT pg_temp.ok('A11 tranzactia tine lock-ul GLOBAL al consolidarii si lock-urile ambilor angajati',
+  (SELECT count(*) FROM pg_locks l
+     JOIN (SELECT hashtextextended(s, 0) AS k FROM unnest(ARRAY['concediu.consolidare', 'concediu.consolidare:990607', 'concediu.consolidare:990608']) AS s) c
+       ON l.classid::bigint = ((c.k >> 32) & 4294967295) AND l.objid::bigint = (c.k & 4294967295)
+    WHERE l.locktype = 'advisory' AND l.objsubid = 1 AND l.pid = pg_backend_pid() AND l.granted AND l.mode = 'ExclusiveLock') = 3);
+SELECT pg_temp.ok('A11 consolidarea ia lock-ul global O DATA, imediat inaintea lock-ului de angajat',
+  (SELECT (length(p.prosrc) - length(replace(p.prosrc, 'hashtextextended(''concediu.consolidare'', 0)', '')))
+            = length('hashtextextended(''concediu.consolidare'', 0)')
+          AND strpos(p.prosrc, 'PERFORM pg_advisory_xact_lock(hashtextextended(''concediu.consolidare'', 0));' || chr(10)
+                     || '    -- L01: lock-ul angajatului inaintea citirilor') > 0
+     FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_concediu_consolidare(integer,date)')));
 
 ROLLBACK;
