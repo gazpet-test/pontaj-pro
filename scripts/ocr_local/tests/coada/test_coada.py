@@ -1436,6 +1436,24 @@ class ComutareCititorTests(unittest.TestCase):
             self.assertEqual(s.coada.citeste('c000002')['stare'], 'gata')
             self.assertNotIn(s.coada.citeste('c000001')['stare'], ('asteapta',))
 
+    def test_o_data_nu_iese_cu_cereri_nescanate(self):
+        # r4 P2: între scanare și lacăt se anulează cererea precedentă și se adaugă una nouă, de 3 ori (cele 3 treceri epuizate):
+        # lotul iese gol, dar `--o-data` NU iese; ultima cerere (compatibilă) se rescanează și se termină
+        with temporar() as root:
+            s = Sistem(root)
+            planuri = [fa_plan(root, n, n=1) for n in 'PQR']
+            orig, adaugate = s.w.coada.preia_lot, []   # coada PROCESULUI (Lucrator are propriul obiect Coada)
+
+            def preia_lot(admite=None):
+                if len(adaugate) < 3:
+                    if adaugate:
+                        s.coada.anuleaza(adaugate[-1])
+                    adaugate.append(s.coada.adauga([str(planuri[len(adaugate)])], 'chat')['id'])
+                return orig(admite=admite)
+            s.w.coada.preia_lot = preia_lot
+            self.assertEqual(s.lucreaza(), 0)
+            self.assertEqual([s.coada.citeste(i)['stare'] for i in adaugate], ['anulata', 'anulata', 'gata'])
+
     def test_scanarea_planurilor_in_afara_lacatului_tranzitiei(self):
         # r3 P2: verificarea sha-urilor imaginilor nu ține lacătul scurt al tranziției (adauga / anuleaza concurente)
         with temporar() as root:
@@ -1443,7 +1461,7 @@ class ComutareCititorTests(unittest.TestCase):
             a = fa_plan(root, 'A', n=1)
             s.coada.adauga([str(a)], 'chat')
             tinut, scanari = [False], []
-            orig_tr, orig_scan = s.coada.tranzitie, s.w.protocoale_straine
+            orig_tr, orig_scan = s.w.coada.tranzitie, s.w.protocoale_straine   # coada PROCESULUI
 
             @contextlib.contextmanager
             def tranzitie():
@@ -1457,10 +1475,20 @@ class ComutareCititorTests(unittest.TestCase):
             def scan(c):
                 scanari.append(tinut[0])
                 return orig_scan(c)
-            s.coada.tranzitie, s.w.protocoale_straine = tranzitie, scan
+            s.w.coada.tranzitie, s.w.protocoale_straine = tranzitie, scan
+            folosit = []
+            orig_admite = s.w.coada.preia_lot
+
+            def preia_lot(admite=None):   # dovada că lacătul instrumentat e chiar cel sub care se admite (testul nu e vacuu)
+                def a(c):
+                    folosit.append(tinut[0])
+                    return admite(c)
+                return orig_admite(admite=a)
+            s.w.coada.preia_lot = preia_lot
             self.assertEqual(s.lucreaza(), 0)
             self.assertTrue(scanari)
             self.assertNotIn(True, scanari)
+            self.assertTrue(folosit and all(folosit))
             self.assertEqual(s.coada.citeste('c000001')['stare'], 'gata')
 
 

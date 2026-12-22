@@ -867,7 +867,7 @@ class Lucrator:
         self.clock, self._sleep, self.pornire_max_s, self.poll_s = clock, sleep, pornire_max_s, poll_s
         # arbitrajul Claude (arbitraj.py, 09.12.2026): OPRIT fără --arbitraj <fișier> cu {"activ": true}; cheia doar din mediu
         self.arbitraj_config, self.arbitraj_http, self.arbitraj_contract = arbitraj_config, arbitraj_http, arbitraj_contract
-        self._amanate, self._amanate_anterior = {}, {}   # cererile cu citiri ale altei variante LightOn (preia_lot / admisa)
+        self._amanate, self._amanate_anterior, self._sarite = {}, {}, []   # varianta LightOn: amânate / sărite la ultimul lot (preia_lot)
         self.mediu, self.acum = mediu, acum
         self.pauza = pauza or Pauza(plafon=3600, baza=60)
         self.vram_inainte, self._ultim_esec, self._faza, self._stare_la = None, None, None, float('-inf')
@@ -1298,6 +1298,9 @@ class Lucrator:
             lot = self.coada.preia_lot(admite=admite)
             if lot or not sarite:
                 break
+        # cereri active sărite DOAR pentru că s-au scris după scanare (nici admise, nici amânate): lotul gol NU înseamnă coadă terminată
+        # (r4 P2: `--o-data` nu iese cât ele există; bucla le rescanează la pasul următor)
+        self._sarite = sorted({x for x in sarite if x is not None})
         if self._amanate != self._amanate_anterior:
             self.jurnal('comutare_amanata', cereri=sorted(self._amanate), protocol=sorted({v for x in self._amanate.values() for v in x}))
             self._amanate_anterior = dict(self._amanate)
@@ -1325,6 +1328,8 @@ class Lucrator:
                         raise Oprit()
                     lot = self.preia_lot()   # cererile cu citiri ale altei variante LightOn: amânate, neatinse
                     if not lot:
+                        if self._sarite:
+                            continue   # nescanate încă (scrise între scanare și lacăt): rescanare imediată, și cu --o-data
                         if o_data:
                             break
                         if self._amanate:
