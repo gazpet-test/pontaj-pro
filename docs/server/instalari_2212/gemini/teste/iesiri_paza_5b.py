@@ -1,10 +1,10 @@
-# iesiri_paza_5b.py - iesirile REALE ale functiei stare() din paza gemini_pw.py v4.6.7c (PR #1493, 1b8721be), fara browser, pentru
+# iesiri_paza_5b.py - iesirile REALE ale functiei stare() din paza gemini_pw.py v4.6.7c (PR #1493, c637bdcb), fara browser, pentru
 # testul deciziei A (test_pas5_filedata.ps1 -IesiriPaza <dosar>). Paginile vin din fixture-urile testului pazei din ACELASI commit
 # (test_gemini_pw.py: pagina reala D20B, cardul real si campul Filedata din captura 22.12, user-agent pe campurile de fisier ca in
 # Chromium); aici se aleg doar scenariile. Ce asteapta validatorul pentru fiecare scenariu e scris de mana in test_pas5_filedata.ps1.
-#   python -I -B iesiri_paza_5b.py <test_gemini_pw.py din 1b8721be> <dosar_iesire nou sau gol>
-# gemini_pw.py se ia de langa test (..\gemini_pw.py, ca in testul pazei); amandoua trebuie sa fie cele din 1b8721be (SHA-256 791F6D77... /
-# 79A7642D...); altfel iesire 1, nimic scris. v4.6.7c (22.12): aceleasi 11 scenarii; iesirile sunt identice octet cu octet cu cele din
+#   python -I -B iesiri_paza_5b.py <test_gemini_pw.py din c637bdcb> <dosar_iesire nou sau gol>
+# gemini_pw.py se ia de langa test (..\gemini_pw.py, ca in testul pazei); amandoua trebuie sa fie cele din c637bdcb (SHA-256 6208C95C... /
+# 3F6F81EB...); altfel iesire 1, nimic scris. v4.6.7c (22.12): aceleasi 11 scenarii; iesirile sunt identice octet cu octet cu cele din
 # ef3d511f (v4.6.7b r2: paza EEAEB570... / test FCB46FBE...) - cu fisier in ciorna paza v4.6.7c nu schimba nimic (zona de drop = semn).
 # Scrie <scenariu>.txt (liniile lui stare, ASCII, LF) + manifest.txt (SHA-256 paza / test / fiecare fisier).
 # Nu deschide Edge, nu scrie altundeva. Iesire: 0 + "OK iesiri_paza_5b (N scenarii)" / 1 + "EROARE iesiri_paza_5b <motiv>". Fisier ASCII.
@@ -13,8 +13,8 @@ import importlib.util
 import os
 import sys
 
-GEM_HASH_V467C = "791F6D77737FDCA386CB121501E5AA79F97904CE12C512EBCA6028CCFF094AD1"
-TEST_HASH_V467C = "79A7642D179A2F03F95688C5E4F2A557242DAD88C0E1B1B00D75284F877FBF74"   # teste/test_gemini_pw.py din 1b8721be (blob, CRLF)
+GEM_HASH_V467C = "6208C95C149DB71A44778F7FB44B1F403DCA25B1ED40655BCA1450F5BA540998"
+TEST_HASH_V467C = "3F6F81EB2590D03B03202E3BE789E0BE2913B722DEF68FB207F3F2C3266AF770"   # teste/test_gemini_pw.py din c637bdcb (blob, CRLF)
 STIL_INALTIME = ("style", "--uploader-height: 112px;")      # pe zona (input-area-v2) cat e un fisier in ciorna (jurnalul real 5b, 22.12)
 
 
@@ -38,7 +38,7 @@ def main(argv):
     if sha(paza) != GEM_HASH_V467C:
         eroare("gemini_pw.py are %s, nu v4.6.7c" % sha(paza))
     if sha(test) != TEST_HASH_V467C:
-        eroare("test_gemini_pw.py are %s, nu cel din 1b8721be" % sha(test))
+        eroare("test_gemini_pw.py are %s, nu cel din c637bdcb" % sha(test))
     if os.path.exists(dosar) and os.listdir(dosar):
         eroare("dosarul de iesire nu e gol: " + dosar)
     s = importlib.util.spec_from_file_location("test_gemini_pw_5b", test)
