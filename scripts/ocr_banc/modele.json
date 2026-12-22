@@ -31,7 +31,7 @@
    "nota": "optional (viteza)"
   },
   "dots_ocr": {
-   "repo": "rednote-hilab/dots.ocr", "revizie": null, "adaptor": "vllm", "dosar": "dots_ocr",
+   "repo": "dots-studio/dots.ocr", "revizie": null, "adaptor": "vllm", "dosar": "dots_ocr",
    "greutati": ["*.safetensors"],
    "server": {"port": 8029, "nume_servit": "banc_dots_ocr",
               "argumente": ["serve", "{dosar}", "--host", "127.0.0.1", "--port", "8029", "--served-model-name", "banc_dots_ocr",
@@ -40,7 +40,7 @@
    "nota": "promptul de layout (tabele HTML + ordinea de citire) copiat VERBATIM din depozitul GitHub al modelului; dosarul local fara puncte in nume (cerinta dots.ocr la --trust-remote-code)"
   },
   "dots_mocr": {
-   "repo": "rednote-hilab/dots.mocr", "revizie": null, "adaptor": "vllm", "dosar": "dots_mocr",
+   "repo": "dots-studio/dots.mocr", "revizie": null, "adaptor": "vllm", "dosar": "dots_mocr",
    "greutati": ["*.safetensors"],
    "server": {"port": 8030, "nume_servit": "banc_dots_mocr",
               "argumente": ["serve", "{dosar}", "--host", "127.0.0.1", "--port", "8030", "--served-model-name", "banc_dots_mocr",
