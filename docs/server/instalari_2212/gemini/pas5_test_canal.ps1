@@ -47,9 +47,18 @@ $EtichetaMarker = 'Razvan-v467b'
 # atasamentelor. Se accepta DOAR la 5b / 5c si DOAR cu dovada din `stare` (Get-MotivFiledata): exact acest refuz, cu user-agent in zona 1
 # si 0 shadow root-uri deschise / inchise / alt tip; EXACT o linie de gazda, cea a campului Filedata; 0 user-agent in cardul de atasament;
 # o zona, un editor si N atasamente (fara Filedata, paza ar ajunge la ciorna_cu_atasamente). Orice alta cauza / linie = EROARE, ca pana acum.
+# r2 (Jakarinos NO-GO a688e3ae): Get-MotivFiledata verifica TOATA iesirea lui `stare`, linie cu linie, in ordinea din paza, fiecare linie
+# egala exact sau ancorata ^...$: semnele cardului = exact cele 4 ale cardului real (cardul gol / imitat = alta linie), necunoscutele = 0 sau
+# EXACT perechea --uploader-height (jurnalul real 5b; vine cu fisierul din ciorna, decizia 22.11 de la 5e), nimic in plus / lipsa / taiat.
+# LIMITA (nu se poate inchide din test): `stare` v4.6.7b r2 nu arata daca cardul e recunoscut INTREG (_e_card_recunoscut) si nu
+# analizeaza zona de drop cand are fisier (e "semn", sarita intreaga); doua iesiri reale identice octet cu octet cu cazul bun o arata
+# (teste\iesiri_paza_5b.py: limita_card_modificat, limita_element_in_zona_drop). Inchiderea cere o linie noua in `stare` (#1493).
 $LiniePazaFiledata = 'paza ciorna: REFUZ ciorna_necunoscuta stare: shadow DOM in pagina (CDP: deschise 0, inchise 0, alt tip 0; user-agent in zona 1) - nu trimit'
 $LinieRefuz5cFiledata = 'GEM_EROARE ciorna_necunoscuta inainte_de_chat_nou: shadow DOM in pagina (CDP: deschise 0, inchise 0, alt tip 0; user-agent in zona 1) - nu trimit'
 $LinieGazdaFiledata = '  user-agent zona pe input[type=file][name=filedata][tabindex]{aria-hidden multiple style}'
+$TiparZonaFiledata = '^zone compunere: 1 \| semne atasament: zona 4 / locator [1-9][0-9]{0,2} \| detalii: div\.mat-mdc-tooltip-trigger x1, div\.text-input-field x1, uploader-file-preview-container\.uploader-file-preview-contai x1, uploader-file-preview\.file-preview-chip x1$'
+$LinieNecunoscutInaltime = '  necunoscut token_upload:input-area-v2{ui-improvements-phase-1 with-toolbox-drawer input-box-shadow discovery-feed-theme single-line-input lm-input-redesign style trace}'
+$LinieSursaInaltime = '    sursa valoare_atribut:style=--uploader-height: 112px;'
 
 function Get-GemId {
   if (-not (Test-Path -LiteralPath $FisGemId)) { throw 'lipseste seria de test: ruleaza intai -Pas pregatire' }
@@ -115,21 +124,49 @@ function Assert-StareGoala($r) {
   if ($s.paza.Count -ne 1 -or $s.paza[0] -cne 'paza ciorna: OK (trimite ar continua)') { throw "paza ciorna: '$($s.paza -join ' / ')' (asteptat exact o linie OK)" }
 }
 # Decizia A: '' daca iesirea lui `stare` dovedeste ca SINGURA cauza a refuzului ciorna_necunoscuta e campul Filedata; altfel primul motiv.
-# Fiecare linie folosita trebuie sa apara EXACT o data (o linie lipsa = paza nu e v4.6.7b r2, o linie dubla = iesire neasteptata).
+# r2: TOATA iesirea, linie cu linie, in ordinea din stare() (gemini_pw.py v4.6.7b r2): nicio linie lipsa, in plus, dublata sau taiata;
+# fiecare linie egala exact (eq:) sau potrivita pe un tipar ancorat ^...$ (re:), sensibil la majuscule, doar cifre ASCII [0-9].
 function Get-MotivFiledata($out, [int]$N) {
+  if ($N -ne 1) { return "decizia A acopera doar un fisier in ciorna (N = $N)" }
   $o = @($out | ForEach-Object { [string]$_ })
-  $paza = @($o | Where-Object { $_ -clike 'paza ciorna:*' })
-  if ($paza.Count -ne 1 -or $paza[0] -cne $LiniePazaFiledata) { return "paza: '$($paza -join ' / ')'" }
-  $cdp = @($o | Where-Object { $_ -clike 'shadow root CDP:*' })
-  if ($cdp.Count -ne 1 -or $cdp[0] -cnotmatch '^shadow root CDP: deschise 0 / inchise 0 / alt tip 0 \| user-agent: pagina \d+ / zona 1 \| documente iframe: \d+$') { return "shadow root CDP: '$($cdp -join ' / ')'" }
-  $card = @($o | Where-Object { $_ -clike 'user-agent in cardul de atasament:*' })
-  if ($card.Count -ne 1 -or $card[0] -cne 'user-agent in cardul de atasament: 0') { return "user-agent in card: '$($card -join ' / ')' (lipsa = paza instalata nu e v4.6.7b r2)" }
-  $gazde = @($o | Where-Object { $_ -clike '  user-agent *' })
-  if ($gazde.Count -ne 1 -or $gazde[0] -cne $LinieGazdaFiledata) { return "gazde user-agent: '$($gazde -join ' / ')' (asteptat doar campul Filedata)" }
-  $zone = @($o | Where-Object { $_ -clike 'zone compunere:*' })
-  if ($zone.Count -ne 1 -or $zone[0] -cnotmatch '^zone compunere: 1 \|') { return "zone: '$($zone -join ' / ')'" }
-  $gen = @($o | Where-Object { $_ -clike 'genereaza:*' })
-  if ($gen.Count -ne 1 -or $gen[0] -cnotmatch ('^genereaza: \S+ \| editor: 1 \| raspunsuri: \d+ \| atasamente in ciorna: ' + $N + '$')) { return "editor / atasamente: '$($gen -join ' / ')' (asteptat editor 1, atasamente $N)" }
+  if (@($o | Where-Object { $_ -clike 'user-agent in cardul de atasament:*' }).Count -eq 0) { return "lipseste linia 'user-agent in cardul de atasament' (paza instalata nu e v4.6.7b r2)" }
+  for ($k = 0; $k -lt $o.Count; $k++) { if ($o[$k] -cmatch '[^\x20-\x7E]') { return "linia $($k + 1) are caractere in afara ASCII tiparibil" } }
+  $fix = @(
+    're:^URL: https://gemini\.google\.com/app(/[0-9a-fA-F]+)?$',
+    'eq:model: Automat',
+    're:^genereaza: False \| editor: 1 \| raspunsuri: [0-9]{1,4} \| atasamente in ciorna: 1$',
+    ('re:' + $TiparZonaFiledata),
+    'eq:shadow root: pagina 0 / zona 0 | custom inregistrate: pagina 0 / zona 0',
+    're:^shadow root CDP: deschise 0 / inchise 0 / alt tip 0 \| user-agent: pagina [1-9][0-9]{0,2} / zona 1 \| documente iframe: [0-9]{1,3}$',
+    'eq:incarcator ascuns in zona: 1 | user-agent pe campurile lui de fisier: 3 | campuri de fisier cu fisiere selectate: 0',
+    'eq:user-agent in cardul de atasament: 0',
+    ('eq:' + $LinieGazdaFiledata),
+    'eq:contenteditable in pagina in afara zonei: 0')
+  $i = 0
+  foreach ($f in $fix) {
+    $v = $f.Substring(3)
+    if ($i -ge $o.Count) { return "iesire incompleta: lipseste linia $($i + 1) (asteptat '$v')" }
+    $ok = if ($f.StartsWith('eq:')) { $o[$i] -ceq $v } else { $o[$i] -cmatch $v }
+    if (-not $ok) { return "linia $($i + 1): '$($o[$i])' (asteptat '$v')" }
+    $i++
+  }
+  # necunoscutele blocante: 0, sau EXACT perechea --uploader-height (jurnalul real 5b); orice alta linie / numar = refuz
+  if ($i -lt $o.Count -and $o[$i] -ceq 'necunoscute in zona: 0') { $i++ }
+  elseif (($i + 2) -lt $o.Count -and $o[$i] -ceq 'necunoscute in zona: 1' -and $o[$i + 1] -ceq $LinieNecunoscutInaltime -and $o[$i + 2] -ceq $LinieSursaInaltime) { $i += 3 }
+  else { return "necunoscute: '$(@($o | Where-Object { $_ -clike 'necunoscute in zona:*' -or $_ -clike '  necunoscut *' }) -join ' / ')' (asteptat 0 sau doar --uploader-height)" }
+  # avertismentele (decor, nu blocheaza): antetul cu K, apoi EXACT K intrari, fiecare cu cel mult o linie de sursa
+  if ($i -lt $o.Count -and $o[$i] -cmatch '^avertismente in zona \(stare, nu blocheaza\): ([0-9]{1,2})$') { $k = [int]$Matches[1]; $i++ }
+  else { return "linia $($i + 1): asteptat antetul avertismentelor" }
+  for ($j = 0; $j -lt $k; $j++) {
+    if ($i -ge $o.Count -or $o[$i] -cnotmatch '^  avertisment necunoscut [!-~].*$') { return "avertismentul $($j + 1) din $k lipseste sau are alta forma" }
+    $i++
+    if ($i -lt $o.Count -and $o[$i].StartsWith('    sursa ')) {
+      if ($o[$i] -cnotmatch '^    sursa [!-~].*$') { return "linia $($i + 1): sursa avertismentului are alta forma" }
+      $i++
+    }
+  }
+  # la final DOAR linia de paza Filedata (ultima linie a iesirii)
+  if ($i -ne ($o.Count - 1) -or $o[$i] -cne $LiniePazaFiledata) { return "dupa avertismente asteptat doar linia de paza Filedata: '$(@($o | Select-Object -Skip $i) -join ' / ')'" }
   return ''
 }
 # ciorna cu N fisiere puse de mana: exact N atasamente si refuz ciorna_cu_atasamente. -PermiteFiledata (DOAR 5b / 5c, decizia A): si
@@ -205,6 +242,7 @@ try {
         J 'RAZVAN (pe ecran): NU s-a deschis chat nou, nu a plecat niciun mesaj, fisierul e tot in ciorna. Apoi pune AL DOILEA fisier in ciorna si: -Pas 5d'
       }
       '5d' {
+        # fara -PermiteFiledata (decizia A nu acopera 5d); $null = doar varianta intoarsa ('cu_atasamente'), nefolosita aici
         $null = Assert-StareCuFisiere (Invoke-Gem @('stare') '5d') 2
         J 'RAZVAN: scoate AMBELE fisiere de mana, apoi F5 (reincarca pagina). Apoi: -Pas 5e -Repetare 1 (F5 de 3 ori in total, cate un 5e dupa fiecare)'
       }

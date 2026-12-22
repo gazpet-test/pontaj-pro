@@ -1,14 +1,17 @@
 # test_pas5_filedata.ps1 - testele deciziei A (Razvan, 22.12.2026) din pas5_test_canal.ps1: la 5b / 5c se accepta si refuzul
 # ciorna_necunoscuta, DOAR cand singura cauza e campul de fisier Filedata al incarcatorului. NE-elevat, DOAR CITIRE, nu porneste nimic
 # (nici Python, nici Edge, nici jurnalul pasilor):
-#   powershell -NoProfile -ExecutionPolicy Bypass -File gemini\teste\test_pas5_filedata.ps1 [-GemPw <gemini_pw.py v4.6.7b r2>]
+#   powershell -NoProfile -ExecutionPolicy Bypass -File gemini\teste\test_pas5_filedata.ps1 -IesiriPaza <dosar> [-GemPw <gemini_pw.py v4.6.7b r2>]
 # Functiile si constantele se iau EXACT din pas5_test_canal.ps1 (parserul PowerShell, nu copii). Iesirile `stare` / `trimite` sunt scrise
 # aici din surse independente de pas5: jurnalul real 5b (22.12, v4.6.7) + liniile v4.6.7b din testul PR #1493 r2
 # (test_5b_real_ramane_necunoscuta: "user-agent in cardul de atasament: 0" si gazda Filedata; REFUZ_5B_V467).
+# r2 (Jakarinos NO-GO a688e3ae P3): -IesiriPaza = dosarul scris INAINTE de iesiri_paza_5b.py (iesirile REALE ale lui stare() din paza
+# ef3d511f, fara browser, pe fixture-urile testului pazei); fiecare trece prin validatorul din pas5, cu rezultatul asteptat scris de mana
+# aici. Fara -IesiriPaza (sau cu un dosar incomplet / alt manifest) testul PICA, nu sare cazurile.
 # -GemPw (implicit gemini_pw.py instalat in bin): paritatea formatului liniilor cu paza v4.6.7b r2 (hash-ul trebuie sa fie EEAEB570...;
 # inainte de instalare se da copia din commit-ul ef3d511f).
 # Iesire: 0 + "OK test_pas5_filedata (N cazuri)" / 1 + "EROARE test_pas5_filedata (K din N picate: ...)". Fisier ASCII.
-param([string]$GemPw = 'C:\ProgramData\Gazpet\Paw\bin\gemini_pw.py')
+param([string]$GemPw = 'C:\ProgramData\Gazpet\Paw\bin\gemini_pw.py', [string]$IesiriPaza = '')
 $ErrorActionPreference = 'Stop'
 $GemHashV467b = 'EEAEB570AF1AD3C9449C1412A4FB7667AD4076F72E294D5FE8CDE9BF46EA9243'
 $Pas5 = Join-Path (Split-Path -Parent $PSScriptRoot) 'pas5_test_canal.ps1'
@@ -22,7 +25,7 @@ foreach ($n in @('Get-Stare', 'Assert-Camp', 'Get-MotivFiledata', 'Assert-StareC
   if ($f.Count -ne 1) { Write-Host "EROARE test_pas5_filedata: functia $n apare de $($f.Count) ori in pas5"; exit 1 }
   . ([ScriptBlock]::Create($f[0].Extent.Text))
 }
-foreach ($n in @('LinieRefuz5c', 'LiniePazaFiledata', 'LinieRefuz5cFiledata', 'LinieGazdaFiledata')) {
+foreach ($n in @('LinieRefuz5c', 'LiniePazaFiledata', 'LinieRefuz5cFiledata', 'LinieGazdaFiledata', 'TiparZonaFiledata', 'LinieNecunoscutInaltime', 'LinieSursaInaltime')) {
   $a = @($ast.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -ceq ('$' + $n) })
   # doar un sir constant (nimic executat din pas5 in afara definitiilor)
   if ($a.Count -ne 1 -or $a[0].Right -isnot [Management.Automation.Language.CommandExpressionAst] -or
@@ -67,24 +70,34 @@ $PazaF = 'paza ciorna: REFUZ ciorna_necunoscuta stare: shadow DOM in pagina (CDP
 $PazaCu = 'paza ciorna: REFUZ ciorna_cu_atasamente stare: 1 atasament(e) in ciorna - nu trimit'
 $Refuz5B = 'inainte_de_chat_nou: shadow DOM in pagina (CDP: deschise 0, inchise 0, alt tip 0; user-agent in zona 1) - nu trimit'   # REFUZ_5B_V467 (#1493 r2)
 $Refuz5C = 'inainte_de_chat_nou: 1 atasament(e) in ciorna - nu trimit'                                                              # REFUZ_5C (#1493 r2)
+$NecH = '  necunoscut token_upload:input-area-v2{ui-improvements-phase-1 with-toolbox-drawer input-box-shadow discovery-feed-theme single-line-input lm-input-redesign style trace}'   # jurnal 5b
+$SurH = '    sursa valoare_atribut:style=--uploader-height: 112px;'                                                             # jurnal 5b
+$Nec1 = 'necunoscute in zona: 1'
+$Av1 = 'avertismente in zona (stare, nu blocheaza): 1'
+$Av1L = '  avertisment necunoscut atribut_valoare:div{style}'
+$Av1S = '    sursa atribut_valoare:style=--initial-input-half-height: 32px;'
+$Ce0 = 'contenteditable in pagina in afara zonei: 0'
+$Inc = 'incarcator ascuns in zona: 1 | user-agent pe campurile lui de fisier: 3 | campuri de fisier cu fisiere selectate: 0'
+$Sh0 = 'shadow root: pagina 0 / zona 0 | custom inregistrate: pagina 0 / zona 0'
+$Url = 'URL: https://gemini.google.com/app/0123456789abcdef'
 # 5b real (jurnalul pas5_5b din 22.12, iesirea v4.6.7) + cele doua linii pe care v4.6.7b le adauga dupa "incarcator ascuns" (URL anonimizat)
 $Baza = @(
-  'URL: https://gemini.google.com/app/0123456789abcdef'
+  $Url
   'model: Automat'
   $Gen1
   $Zone1
-  'shadow root: pagina 0 / zona 0 | custom inregistrate: pagina 0 / zona 0'
+  $Sh0
   $CdpZ1
-  'incarcator ascuns in zona: 1 | user-agent pe campurile lui de fisier: 3 | campuri de fisier cu fisiere selectate: 0'
+  $Inc
   $Card0
   $G
-  'contenteditable in pagina in afara zonei: 0'
-  'necunoscute in zona: 1'
-  '  necunoscut token_upload:input-area-v2{ui-improvements-phase-1 with-toolbox-drawer input-box-shadow discovery-feed-theme single-line-input lm-input-redesign style trace}'
-  '    sursa valoare_atribut:style=--uploader-height: 112px;'
-  'avertismente in zona (stare, nu blocheaza): 1'
-  '  avertisment necunoscut atribut_valoare:div{style}'
-  '    sursa atribut_valoare:style=--initial-input-half-height: 32px;'
+  $Ce0
+  $Nec1
+  $NecH
+  $SurH
+  $Av1
+  $Av1L
+  $Av1S
   $PazaF
 )
 # forma asteptata initial (fara user-agent in zona): refuz ciorna_cu_atasamente
@@ -99,6 +112,19 @@ Caz 'constante: gazda Filedata = linia din testul #1493 r2' { Egal $G $LinieGazd
 Caz 'constante: refuzul 5c Filedata = GEM_EROARE + REFUZ_5B_V467' { Egal ('GEM_EROARE ciorna_necunoscuta ' + $Refuz5B) $LinieRefuz5cFiledata 'LinieRefuz5cFiledata' }
 Caz 'constante: paza Filedata = linia reala din jurnalul 5b' { Egal $PazaF $LiniePazaFiledata 'LiniePazaFiledata' }
 Caz 'constante: refuzul 5c clasic = GEM_EROARE + REFUZ_5C' { Egal ('GEM_EROARE ciorna_cu_atasamente ' + $Refuz5C) $LinieRefuz5c 'LinieRefuz5c' }
+Caz 'constante: necunoscutul --uploader-height = liniile reale din jurnalul 5b' {
+  Egal $NecH $LinieNecunoscutInaltime 'LinieNecunoscutInaltime'
+  Egal $SurH $LinieSursaInaltime 'LinieSursaInaltime'
+}
+Caz 'constante: tiparul zonei = linia reala 5b (pozitiv) si nimic din jur (negativ)' {
+  if ($Zone1 -cnotmatch $TiparZonaFiledata) { throw 'linia reala a zonei nu se potriveste' }
+  $zonaCardGol = 'zone compunere: 1 | semne atasament: zona 2 / locator 5 | detalii: div.text-input-field x1, uploader-file-preview x1'   # cardul gol (Jakarinos)
+  foreach ($x in @('zone compunere: 1 |', 'zone compunere: 1', ($Zone1 + ' '), (' ' + $Zone1), ($Zone1 + ', x x1'), $zonaCardGol, $Zone1.Replace('locator 5', 'locator 0'),
+                   $Zone1.Replace('zona 4', 'zona 5'), $Zone1.Replace('file-preview-chip x1', 'file-preview-chip x2'), $Zone1.ToUpperInvariant(),
+                   $Zone1.Replace('div.mat-mdc', 'divXmat-mdc'), $Zone1.Replace('locator 5', 'locator 1000'))) {
+    if ($x -cmatch $TiparZonaFiledata) { throw "tiparul accepta: '$x'" }
+  }
+}
 Caz 'pas5: -PermiteFiledata doar la 5b si 5c-stare, nu la 5d' {
   $c = @($ast.FindAll({ param($x) $x -is [Management.Automation.Language.CommandAst] -and $x.GetCommandName() -ceq 'Assert-StareCuFisiere' }, $true) | ForEach-Object { $_.Extent.Text } | Sort-Object)
   Egal ("Assert-StareCuFisiere (Invoke-Gem @('stare') '5b') 1 -PermiteFiledata|Assert-StareCuFisiere (Invoke-Gem @('stare') '5c-stare') 1 -PermiteFiledata|Assert-StareCuFisiere (Invoke-Gem @('stare') '5d') 2") ($c -join '|') 'apelurile'
@@ -178,6 +204,59 @@ Caz 'negativ 5c: trimite Filedata, dar stare de dupa nu dovedeste Filedata' {
   Arunca { Assert-Coerent5c 'filedata' 'cu_atasamente' } 'nu dovedeste campul Filedata'
 }
 
+# ---- r2 (Jakarinos P1 / P2): iesirea INTREAGA, linii ancorate, nimic in plus / lipsa / taiat ----
+Caz 'r2 pozitiv: fara necunoscute si fara avertismente (forma din fixture-urile pazei)' {
+  Egal 'filedata' (Assert-StareCuFisiere (Iesire @(Cu (Cu (Cu (Cu (Cu $Baza $NecH @()) $SurH @()) $Nec1 @('necunoscute in zona: 0')) $Av1L @()) $Av1S @() | ForEach-Object { if ($_ -ceq $Av1) { 'avertismente in zona (stare, nu blocheaza): 0' } else { $_ } })) 1 -PermiteFiledata) 'varianta'
+}
+Caz 'r2 pozitiv: avertisment fara linie de sursa / doua avertismente' {
+  Egal 'filedata' (Assert-StareCuFisiere (Iesire @(Cu $Baza $Av1S @())) 1 -PermiteFiledata) 'fara sursa'
+  Egal 'filedata' (Assert-StareCuFisiere (Iesire @(Cu (Cu $Baza $Av1 @('avertismente in zona (stare, nu blocheaza): 2')) $Av1S @($Av1S, '  avertisment necunoscut atribut_valoare:span{class}'))) 1 -PermiteFiledata) 'doua'
+}
+Caz 'r2 negativ: linia zonei taiata / fara detalii / cardul gol (Jakarinos)' {
+  Arunca { Assert-StareCuFisiere (Iesire @(Cu $Baza $Zone1 @('zone compunere: 1 |'))) 1 -PermiteFiledata } $NuDoar
+  Arunca { Assert-StareCuFisiere (Iesire @(Cu $Baza $Zone1 @('zone compunere: 1 | semne atasament: zona 4 / locator 5 | detalii: -'))) 1 -PermiteFiledata } $NuDoar
+  Arunca { Assert-StareCuFisiere (Iesire @(Cu $Baza $Zone1 @('zone compunere: 1 | semne atasament: zona 2 / locator 5 | detalii: div.text-input-field x1, uploader-file-preview x1'))) 1 -PermiteFiledata } $NuDoar
+  Arunca { Assert-StareCuFisiere (Iesire @(Cu $Baza $Zone1 @($Zone1.Replace('locator 5', 'locator 0')))) 1 -PermiteFiledata } $NuDoar
+}
+Caz 'r2 negativ: Filedata + alt necunoscut (contorul lasat pe 1 / urcat la 2 / in locul inaltimii)' {
+  Arunca { Assert-StareCuFisiere (Iesire @(Cu $Baza $SurH @($SurH, '  necunoscut media:video'))) 1 -PermiteFiledata } $NuDoar
+  Arunca { Assert-StareCuFisiere (Iesire @(Cu (Cu $Baza $Nec1 @('necunoscute in zona: 2')) $SurH @($SurH, '  necunoscut media:video'))) 1 -PermiteFiledata } $NuDoar
+  Arunca { Assert-StareCuFisiere (Iesire @(Cu (Cu $Baza $NecH @('  necunoscut media:video')) $SurH @())) 1 -PermiteFiledata } $NuDoar
+  Arunca { Assert-StareCuFisiere (Iesire @(Cu $Baza $SurH @('    sursa valoare_atribut:style=--uploader-height: 224px;'))) 1 -PermiteFiledata } $NuDoar
+  Arunca { Assert-StareCuFisiere (Iesire @(Cu $Baza $Nec1 @('necunoscute in zona: 0'))) 1 -PermiteFiledata } $NuDoar
+}
+Caz 'r2 negativ: o linie de diagnostic lipsa (fiecare pe rand)' {
+  foreach ($x in @($Url, 'model: Automat', $Gen1, $Zone1, $Sh0, $CdpZ1, $Inc, $Ce0, $Nec1, $Av1, $PazaF)) {
+    $m = $null
+    try { $null = Assert-StareCuFisiere (Iesire @(Cu $Baza $x @())) 1 -PermiteFiledata } catch { $m = $_.Exception.Message }
+    if ($null -eq $m) { throw "acceptat fara linia: $x" }
+  }
+}
+Caz 'r2 negativ: linie in plus (goala / la final / dublata / necunoscuta)' {
+  Arunca { Assert-StareCuFisiere (Iesire @(Cu $Baza $Ce0 @($Ce0, ''))) 1 -PermiteFiledata } $NuDoar
+  Arunca { Assert-StareCuFisiere (Iesire @($Baza + @('GEM_CHAT_URL https://gemini.google.com/app/0123456789abcdef'))) 1 -PermiteFiledata } $NuDoar
+  Arunca { Assert-StareCuFisiere (Iesire @(Cu $Baza $Sh0 @($Sh0, $Sh0))) 1 -PermiteFiledata } $NuDoar
+  Arunca { Assert-StareCuFisiere (Iesire @(Cu $Baza $Inc @($Inc, 'linie noua: 1'))) 1 -PermiteFiledata } $NuDoar
+  Arunca { Assert-StareCuFisiere (Iesire @(Cu $Baza $Av1L @($Av1L, $Av1S, $Av1L))) 1 -PermiteFiledata } $NuDoar
+}
+Caz 'r2 negativ: valori schimbate pe liniile fixe' {
+  foreach ($p in @(@($Url, 'URL: https://gemini.google.com.evil/app/0123'), @('model: Automat', 'model: Neon'),
+                   @($Gen1, 'genereaza: True | editor: 1 | raspunsuri: 2 | atasamente in ciorna: 1'),
+                   @($Sh0, 'shadow root: pagina 1 / zona 0 | custom inregistrate: pagina 0 / zona 0'),
+                   @($Inc, 'incarcator ascuns in zona: 1 | user-agent pe campurile lui de fisier: 3 | campuri de fisier cu fisiere selectate: 1'),
+                   @($Inc, 'incarcator ascuns in zona: 2 | user-agent pe campurile lui de fisier: 3 | campuri de fisier cu fisiere selectate: 0'),
+                   @($Ce0, 'contenteditable in pagina in afara zonei: 1'), @($CdpZ1, $CdpZ1.Replace('documente iframe: 3', 'documente iframe: 3 x')),
+                   @($Zone1, ($Zone1 + "`n")), @($Zone1, $Zone1.Replace('x1, uploader-file-preview.', ('x1, uploader-file-preview' + [char]0x2024))),
+                   @($PazaF, ($PazaF + ' ')), @($Av1, 'avertismente in zona (stare, nu blocheaza): 2'))) {
+    $m = $null
+    try { $null = Assert-StareCuFisiere (Iesire @(Cu $Baza $p[0] @($p[1]))) 1 -PermiteFiledata } catch { $m = $_.Exception.Message }
+    if ($null -eq $m) { throw "acceptat: $($p[1])" }
+  }
+}
+Caz 'r2 negativ: decizia A doar cu un fisier' {
+  if ((Get-MotivFiledata (@(Cu $Baza $Gen1 @('genereaza: False | editor: 1 | raspunsuri: 2 | atasamente in ciorna: 2'))) 2) -ceq '') { throw 'acceptat cu N = 2' }
+}
+
 # ---- NEGATIV: alt motiv ----
 $Fara = @(Cu (Cu $Baza $CdpZ1 @($CdpZ0)) $G @())
 Caz 'alt motiv: elemente nerecunoscute in zona' {
@@ -203,6 +282,77 @@ Caz 'alt motiv 5c: trimite cu 0 / alta linie / linie modificata / iesire goala' 
   Arunca { Get-Refuz5c (Iesire @() 3) } 'nu e refuzul asteptat'
 }
 
+# ---- r2 (Jakarinos P3): iesirile REALE ale pazei ef3d511f (iesiri_paza_5b.py, fara browser) prin validatorul din pas5 ----
+# Rezultatul asteptat e scris de mana din scenariu (ce s-a pus in pagina), nu din validator: 'filedata' / 'cu_atasamente' = acceptat,
+# 'refuz' = Assert-StareCuFisiere -PermiteFiledata arunca (cu fragmentul dat). LIMITE = iesirea identica octet cu octet cu cazul bun.
+$TestHashV467b = 'FCB46FBE9789DC7568B9058F119487C0DC165C31D5CB7DEAAF45627833116647'      # teste/test_gemini_pw.py din ef3d511f
+$Scenarii = [ordered]@{
+  'bun_filedata'                    = 'filedata'
+  'bun_filedata_inaltime'           = 'filedata'
+  'fara_filedata'                   = 'cu_atasamente'
+  'card_gol_filedata'               = 'refuz'
+  'filedata_plus_necunoscut'        = 'refuz'
+  'filedata_plus_necunoscut_singur' = 'refuz'
+  'filedata_plus_ua_card'           = 'refuz'
+  'filedata_card_imitat'            = 'refuz'
+  'ciorna_goala_filedata'           = 'refuz0'
+  'limita_card_modificat'           = 'identic:bun_filedata'
+  'limita_element_in_zona_drop'     = 'identic:bun_filedata_inaltime'
+}
+$script:Reale = $null
+Caz 'iesiri reale: dosarul + manifestul (paza ef3d511f, toate scenariile, hash-uri)' {
+  if (-not $IesiriPaza) { throw 'lipseste -IesiriPaza <dosar> (ruleaza intai teste\iesiri_paza_5b.py)' }
+  $man = Join-Path $IesiriPaza 'manifest.txt'
+  if (-not (Test-Path -LiteralPath $man)) { throw "lipseste $man" }
+  $l = @(Get-Content -LiteralPath $man -Encoding UTF8)
+  Egal ('gemini_pw.py ' + $GemHashV467b) $l[0] 'manifest, paza'
+  Egal ('test_gemini_pw.py ' + $TestHashV467b) $l[1] 'manifest, testul pazei'
+  $asteptat = @($Scenarii.Keys | ForEach-Object { $_ + '.txt' })
+  $vazut = @($l | Select-Object -Skip 2 | ForEach-Object { ($_ -split ' ')[0] })
+  Egal ($asteptat -join '|') ($vazut -join '|') 'scenariile din manifest'
+  $r = @{}
+  foreach ($x in @($l | Select-Object -Skip 2)) {
+    if (-not ($x -cmatch '^([a-z0-9_]+)\.txt ([0-9A-F]{64})$')) { throw "rand de manifest invalid: $x" }
+    $nume, $h = $Matches[1], $Matches[2]
+    $f = Join-Path $IesiriPaza ($nume + '.txt')
+    Egal $h ((Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToUpperInvariant()) "hash $nume"
+    # citite ca in pas5 (Invoke-Proces: Get-Content -Encoding UTF8)
+    $r[$nume] = [pscustomobject]@{ hash = $h; out = @(Get-Content -LiteralPath $f -Encoding UTF8) }
+  }
+  $script:Reale = $r
+}
+# (Caz ruleaza corpul imediat, deci $nume / $ce din bucla sunt cele curente)
+foreach ($nume in @($Scenarii.Keys)) {
+  $ce = $Scenarii[$nume]
+  Caz ("iesiri reale: $nume -> $ce") {
+    if ($null -eq $script:Reale) { throw 'iesirile reale nu s-au incarcat (vezi cazul manifestului)' }
+    $out = $script:Reale[$nume].out
+    switch -CaseSensitive -Regex ($ce) {
+      '^(filedata|cu_atasamente)$' {
+        Egal $ce (Assert-StareCuFisiere (Iesire $out) 1 -PermiteFiledata) 'cu -PermiteFiledata'
+        if ($ce -ceq 'filedata') { Arunca { Assert-StareCuFisiere (Iesire $out) 1 } 'asteptat REFUZ ciorna_cu_atasamente' }   # 5d
+        else { Egal $ce (Assert-StareCuFisiere (Iesire $out) 1) 'fara -PermiteFiledata' }
+      }
+      '^refuz$' { Arunca { Assert-StareCuFisiere (Iesire $out) 1 -PermiteFiledata } $NuDoar }
+      '^refuz0$' { Arunca { Assert-StareCuFisiere (Iesire $out) 1 -PermiteFiledata } "atasamente = '0'" }
+      '^identic:(.+)$' {
+        # LIMITA documentata: `stare` v4.6.7b r2 nu deosebeste scenariul de cazul bun -> niciun validator pe `stare` nu-l poate refuza
+        Egal ($script:Reale[$Matches[1]].hash) ($script:Reale[$nume].hash) "hash fata de $($Matches[1])"
+      }
+      default { throw "rezultat necunoscut in tabel: $ce" }
+    }
+  }
+}
+Caz 'iesiri reale: linia zonei TAIATA in iesirea buna (Jakarinos P2)' {
+  if ($null -eq $script:Reale) { throw 'iesirile reale nu s-au incarcat' }
+  $b = @($script:Reale['bun_filedata'].out)
+  $z = @($b | Where-Object { $_ -clike 'zone compunere:*' })
+  if ($z.Count -ne 1) { throw 'iesirea buna nu are exact o linie a zonei' }
+  Arunca { Assert-StareCuFisiere (Iesire @(Cu $b $z[0] @('zone compunere: 1 |'))) 1 -PermiteFiledata } $NuDoar
+  Arunca { Assert-StareCuFisiere (Iesire @($b | Select-Object -SkipLast 1)) 1 -PermiteFiledata } $NuDoar
+  Arunca { Assert-StareCuFisiere (Iesire @($b | Select-Object -First 4)) 1 -PermiteFiledata } $NuDoar
+}
+
 # ---- paritatea cu paza v4.6.7b r2 (formatul liniilor + ordinea verificarilor pe care se sprijina decizia A) ----
 Caz 'paritate: gemini_pw.py v4.6.7b r2' {
   if (-not (Test-Path -LiteralPath $GemPw)) { throw "lipseste $GemPw (da -GemPw <gemini_pw.py din commit-ul ef3d511f>)" }
@@ -217,6 +367,7 @@ Caz 'paritate: gemini_pw.py v4.6.7b r2' {
       'spune("paza ciorna: REFUZ", e.cod, e.detaliu)',
       'spune("GEM_EROARE", e.cod, e.detaliu)',
       '_paza_ciorna(pg, "inainte_de_chat_nou")',
+      '        if n.tag == CHIP or _e_semn(n):',      # r2: de aici LIMITA (zona de drop cu fisier = semn, sarita la necunoscute)
       ("    verifica_umbre_cdp(umbre, moment)`n    r = verifica_fara_atasamente(info, semn, moment)`n"),
       ('        verifica_umbre_cdp(umbre, "stare")' + "`n" + '        verifica_fara_atasamente(info, semn, "stare")' + "`n"))) {
     if (-not $src.Contains($t)) { throw "lipseste din sursa: $t" }
