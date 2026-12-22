@@ -1260,32 +1260,44 @@ class Lucrator:
                 continue
             try:
                 d, doc = self._plan_dir(p)
-            except (ValueError, OSError, KeyError, TypeError):
+                for b in doc['bands']:
+                    for r in READERS:
+                        f = d / ('page%04d' % b['page']) / b['id'] / r / 'result.json'
+                        try:
+                            res = json.loads(f.read_text(encoding='utf-8')) if f.exists() else None
+                        except (OSError, ValueError, RecursionError):   # stricat (și imbricat excesiv, r3 P2) = fluxul obișnuit
+                            res = None
+                        if isinstance(res, dict) and isinstance(res.get('protocol'), str) and res['protocol'] != versiune:
+                            alt.add(res['protocol'])
+            except Exception:
+                # orice altă problemă a planului NU oprește coada (r3 P2): planul merge pe fluxul de pe main (încercări limitate, eroare izolată)
                 continue
-            for b in doc['bands']:
-                for r in READERS:
-                    f = d / ('page%04d' % b['page']) / b['id'] / r / 'result.json'
-                    try:
-                        res = json.loads(f.read_text(encoding='utf-8')) if f.exists() else None
-                    except (OSError, ValueError):
-                        res = None
-                    if isinstance(res, dict) and isinstance(res.get('protocol'), str) and res['protocol'] != versiune:
-                        alt.add(res['protocol'])
         return alt
 
-    def admisa(self, c):
-        """Filtrul fiecărui lot (Coada.preia_lot, sub lacătul tranziției): cererea cu citiri ale altui protocol NU intră și NU se atinge
-        (nimic citit / marcat, deci niciun eșec în ERP); cererile compatibile merg mai departe. Se notează în `self._amanate`."""
-        alt = self.protocoale_straine(c)
-        if alt:
-            self._amanate[c['id']] = sorted(alt)
-            return False
-        return True
-
     def preia_lot(self):
-        """Lotul admis + semnalul cererilor amânate (jurnal doar când mulțimea lor se schimbă; starea procesului le arată mereu)."""
-        self._amanate = {}
-        lot = self.coada.preia_lot(admite=self.admisa)
+        """Lotul admis + semnalul cererilor amânate (jurnal doar când mulțimea lor se schimbă; starea procesului le arată mereu).
+        Scanarea planurilor (lentă: arborele + sha-ul imaginilor) se face ÎNAINTEA lacătului tranziției (Jakarinos #1497 r3 P2); sub lacăt
+        intră doar cererile scanate curat și NESCHIMBATE de atunci (aceeași `versiune`); cele adăugate / scrise între timp așteaptă lotul
+        următor, unde se scanează (r2 P1: nicio cerere nu intră nescanată)."""
+        for _ in range(3):   # o cerere scrisă între scanare și lacăt (ex. adăugată) nu golește lotul degeaba: se rescanează
+            self._amanate, curate, sarite = {}, {}, []
+            for c in self.coada.toate():
+                if c.get('stare') not in ACTIVE:
+                    continue
+                alt = self.protocoale_straine(c)
+                if alt:
+                    self._amanate[c['id']] = sorted(alt)
+                else:
+                    curate[c['id']] = c.get('versiune')
+
+            def admite(c, curate=curate, sarite=sarite):
+                ok = c.get('id') in curate and curate[c['id']] == c.get('versiune')
+                if not ok and c.get('id') not in self._amanate:
+                    sarite.append(c.get('id'))
+                return ok
+            lot = self.coada.preia_lot(admite=admite)
+            if lot or not sarite:
+                break
         if self._amanate != self._amanate_anterior:
             self.jurnal('comutare_amanata', cereri=sorted(self._amanate), protocol=sorted({v for x in self._amanate.values() for v in x}))
             self._amanate_anterior = dict(self._amanate)

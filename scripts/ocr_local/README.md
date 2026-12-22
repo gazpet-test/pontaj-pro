@@ -568,10 +568,11 @@ Testele OpenCV / fus orar se omit explicit dacă dependențele lipsesc.
   straturi, 8 capete KV × 128, Pixtral 24 de straturi, 1,006 mld. parametri, 2,01 GB bf16), deci KV-ul pentru `--max-model-len 16384` cu
   `--max-num-seqs 1` (~1,8 GB) și greutățile încap în aceeași fracție 0,3 ca azi. Cei ~15,9 GB din banc vin din `0.85` (vLLM rezervă
   toată fracția pentru KV), nu din nevoia modelului. Nu se schimbă nimic în config pentru memorie.
-- **Comutarea** (în ambele sensuri) se face cu coada GOALĂ și oprită, iar codul o impune (Jakarinos #1497 r1):
+- **Comutarea** (în ambele sensuri) se face cu coada GOALĂ și oprită (procedura); codul nu o impune, dar o face sigură dacă e încălcată (Jakarinos #1497 r1-r3):
   - procesele lungi (`coada lucreaza`, `e3 serveste`) își FIXEAZĂ varianta la pornire (`read.fixeaza_varianta`; copilul de citire E3
     o primește explicit): config-ul schimbat cât rulează are efect abia la repornire, nu la jumătatea unui lot;
-  - la FIECARE lot (`Lucrator.preia_lot` → `Coada.preia_lot(admite=...)`, sub lacătul tranziției), o cerere activă cu citiri ale
+  - la FIECARE lot (`Lucrator.preia_lot`: scanarea planurilor ÎNAINTEA lacătului tranziției, apoi `Coada.preia_lot(admite=...)` admite
+    sub lacăt doar cererile scanate curat și nescrise de atunci — aceeași `versiune`; un rezultat stricat nu oprește coada), o cerere activă cu citiri ale
     altui protocol (`protocoale_straine`) e AMÂNATĂ: nu intră în lot și nu se atinge (nimic citit / comparat / marcat), deci niciun
     document ajunge „eșuat” din cauza comutării; cererile compatibile merg mai departe. Semnal: jurnal `comutare_amanata` (cererile și
     protocoalele, la fiecare schimbare a listei), starea procesului `comutare_amanata` când nu e altceva de făcut. Ieșirea: revii la

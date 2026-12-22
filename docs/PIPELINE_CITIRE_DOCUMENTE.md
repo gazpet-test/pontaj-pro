@@ -290,7 +290,7 @@ straturi + Pixtral, 1,0 mld. parametri), deci rămâne fracția din config (0,3 
 banc = rezervarea de 0,85 a bancului, nu nevoia modelului. Proveniența: ce variantă a citit EFECTIV benzile (după SHA-ul din
 `result.json`, nu după comutator) intră în `rezumat.cititori` al cererii ERP (`erp_local.cititori_folositi`); producătorul textului rămâne
 `ocr-local-lighton-mineru…`, singura gramatică acceptată de `fn_ofertare_ocrl_text_scrie` (20270310a) și de ecran. Comutarea (în ambele
-sensuri) se face cu coada goală, impusă de cod: coada și E3 își fixează varianta la pornire (config schimbat cât rulează = efect la
+sensuri) se face cu coada goală (procedura); dacă e încălcată, codul o face sigură: coada și E3 își fixează varianta la pornire (config schimbat cât rulează = efect la
 repornire), iar la fiecare lot coada AMÂNĂ (nu atinge) cererile cu citiri ale altui protocol (`comutare_amanata`) — nimic nu se
 citește, nu se amestecă și niciun document nu ajunge eșuat din cauza comutării; cererile compatibile merg. Limită: o cerere ERP amânată
 peste 36 h e lăsată de `erp-local` și cere intervenție manuală (limita de preluări din 20270310a). Revenirea, proba de calitate

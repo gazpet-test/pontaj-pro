@@ -1420,7 +1420,48 @@ class ComutareCititorTests(unittest.TestCase):
                 (o / 'result.json').write_text(continut, encoding='utf-8')
             with s.mediu():
                 self.assertEqual(s.w.protocoale_straine(s.coada.citeste('c000001')), set())   # stricat = fluxul obișnuit, nu comutare
-                self.assertTrue(s.w.admisa(s.coada.citeste('c000001')))
+
+    def test_rezultat_imbricat_excesiv_nu_opreste_coada(self):
+        # r3 P2: json.loads -> RecursionError în filtru ar fi oprit tot procesul; A stricat merge pe fluxul de pe main, B termină
+        with temporar() as root:
+            s = Sistem(root)
+            a, b = fa_plan(root, 'A', n=1), fa_plan(root, 'B', n=1)
+            s.coada.adauga([str(a)], 'chat')
+            s.coada.adauga([str(b)], 'chat')
+            o = a / 'page0001' / 'p0001_b0' / 'lighton'; o.mkdir(parents=True)
+            (o / 'result.json').write_text('[' * 200000 + ']' * 200000, encoding='utf-8')
+            with s.mediu():
+                self.assertEqual(s.w.protocoale_straine(s.coada.citeste('c000001')), set())
+            self.assertEqual(s.lucreaza(), 0)
+            self.assertEqual(s.coada.citeste('c000002')['stare'], 'gata')
+            self.assertNotIn(s.coada.citeste('c000001')['stare'], ('asteapta',))
+
+    def test_scanarea_planurilor_in_afara_lacatului_tranzitiei(self):
+        # r3 P2: verificarea sha-urilor imaginilor nu ține lacătul scurt al tranziției (adauga / anuleaza concurente)
+        with temporar() as root:
+            s = Sistem(root)
+            a = fa_plan(root, 'A', n=1)
+            s.coada.adauga([str(a)], 'chat')
+            tinut, scanari = [False], []
+            orig_tr, orig_scan = s.coada.tranzitie, s.w.protocoale_straine
+
+            @contextlib.contextmanager
+            def tranzitie():
+                with orig_tr():
+                    tinut[0] = True
+                    try:
+                        yield
+                    finally:
+                        tinut[0] = False
+
+            def scan(c):
+                scanari.append(tinut[0])
+                return orig_scan(c)
+            s.coada.tranzitie, s.w.protocoale_straine = tranzitie, scan
+            self.assertEqual(s.lucreaza(), 0)
+            self.assertTrue(scanari)
+            self.assertNotIn(True, scanari)
+            self.assertEqual(s.coada.citeste('c000001')['stare'], 'gata')
 
 
 class ProtocolTests(unittest.TestCase):
