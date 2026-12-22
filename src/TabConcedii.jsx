@@ -19,6 +19,8 @@ import JSZip from 'jszip'
 // s-a schimbat. RPC-urile vechi fără versiune (semneaza / respinge / actualizeaza_perioada) nu mai sunt chemate: 20270305b le retrage.
 import { clasificaEroareUpload, mesajConcedii, ceruReincarcare, caleScan, calePdf, descrieSchimbare, motivPasMpCerut, MOTIV_HR_APROBATOR, rezultatActiune, optiuniReasignare } from './concediiHr.js'
 import { toatePaginile } from './portal/portalLogica.js'
+// 20270310b: soldul de zile CO pe angajat și an (fn_hr_concediu_sold, doar HR / owner)
+import ConcediiSold from './hr/ConcediiSold.jsx'
 
 const G = {
   bg:'#0D1117', surface:'#161B22', card:'#1C2128', card2:'#21262D', text:'#E6EDF3',
@@ -153,6 +155,7 @@ export default function TabConcedii({ profile, employees = [], showToast }) {
   const [fltEmp, setFltEmp] = useState('')
   const [fltStatus, setFltStatus] = useState('active')
   const [vederArhiva, setVederArhiva] = useState(false)
+  const [vederSold, setVederSold] = useState(false)
 
   const empMap = useMemo(() => Object.fromEntries(employees.map(e => [e.id, e])), [employees])
   const isHR = profile?.is_owner || profile?.id === HR_PROFILE_ID || profile?.department === 'HR'
@@ -456,6 +459,10 @@ export default function TabConcedii({ profile, employees = [], showToast }) {
         <button onClick={() => setVederArhiva(v => !v)} style={{ ...S.btnS, color: vederArhiva ? G.hr : G.muted, borderColor: vederArhiva ? G.hr + '88' : G.border }}>
           {vederArhiva ? '📋 Cereri' : '🗂️ Arhivă'}
         </button>
+        {isHR && <button onClick={() => setVederSold(v => !v)} title="Câte zile de concediu mai are fiecare angajat în anul ales"
+          style={{ ...S.btnS, color: vederSold ? G.hr : G.muted, borderColor: vederSold ? G.hr + '88' : G.border }}>
+          {vederSold ? '✖ Ascunde soldul' : '📊 Sold zile'}
+        </button>}
         {fltEmp && <button onClick={async () => {
           try {
             const { data } = await supabase.from('hr_concediu_tokens').select('token').eq('employee_id', parseInt(fltEmp)).eq('activ', true).maybeSingle()
@@ -473,6 +480,8 @@ export default function TabConcedii({ profile, employees = [], showToast }) {
         </button>}
         <button onClick={() => setShowNew(true)} style={S.btnP}>➕ Cerere nouă</button>
       </div>
+
+      {isHR && vederSold && <div style={{ marginBottom:16 }}><ConcediiSold employees={employees} fltEmp={fltEmp} /></div>}
 
       {eroareLista && !loading && <div style={{ padding:'10px 14px', marginBottom:12, color:G.red, background:G.red + '11', border:`1px solid ${G.red}44`, borderRadius:8 }}>
         Lista cererilor nu s-a putut citi complet: {eroareLista} <button onClick={loadAll} style={{ ...S.btnS, marginLeft:8 }}>Reîncearcă</button></div>}

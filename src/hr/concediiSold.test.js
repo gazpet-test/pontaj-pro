@@ -1,0 +1,122 @@
+// HR → Concedii → Sold zile CO (20270310b): logica ecranului + legătura cu migrarea (numele RPC-ului și al parametrului, coloanele).
+import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { anCurentRo, normalizeazaSold, sorteazaSold, filtreazaSold, totaluriSold, zileFaraCerere, stareSold, mesajEroareSold, PLAFON_RANDURI } from './concediiSold.js'
+
+const MIG = readFileSync(new URL('../../supabase/migrations/20270310b_concedii_pe_luni_sold.sql', import.meta.url), 'utf8').replace(/\r/g, '')
+const PANOU = readFileSync(new URL('./ConcediiSold.jsx', import.meta.url), 'utf8').replace(/\r/g, '')
+const TAB = readFileSync(new URL('../TabConcedii.jsx', import.meta.url), 'utf8').replace(/\r/g, '')
+
+const rand = (o = {}) => ({ angajat_id: 1, an: 2027, drept_zile: 21, zile_aprobate: 5, zile_in_curs: 2, zile_co_pontaj: 7, zile_ramase: 14, ...o })
+
+describe('anCurentRo (L17: ora României)', () => {
+  it('31 decembrie 23:30 UTC = deja 1 ianuarie la București', () => {
+    expect(anCurentRo(new Date('2026-12-31T23:30:00Z'))).toBe(2027)
+  })
+  it('31 decembrie 21:00 UTC = încă 31 decembrie la București', () => {
+    expect(anCurentRo(new Date('2026-12-31T21:00:00Z'))).toBe(2026)
+  })
+})
+
+describe('normalizeazaSold (L18: lipsă ≠ 0)', () => {
+  it('rândurile complete trec, cu exact câmpurile contractului', () => {
+    const n = normalizeazaSold([{ ...rand(), extra: 'x' }], 2027)
+    expect(n).toEqual({ randuri: [rand()], invalide: 0, trunchiat: false, eroare: null })
+  })
+  it('valoare lipsă, null, text sau alt an = rând neclar, nu 0', () => {
+    const n = normalizeazaSold([rand({ zile_ramase: null }), rand({ zile_aprobate: '5' }), rand({ an: 2026 }), (({ zile_in_curs, ...r }) => r)(rand()), null, rand({ angajat_id: 2 })], 2027)
+    expect(n.randuri.map(r => r.angajat_id)).toEqual([2])
+    expect(n.invalide).toBe(5)
+  })
+  it('răspuns care nu e listă = eroare, nu listă goală', () => {
+    const n = normalizeazaSold(null, 2027)
+    expect(n.eroare).toBeTruthy()
+    expect(n.randuri).toEqual([])
+  })
+  it('o listă plină până la plafonul serverului = posibil trunchiată (L23)', () => {
+    const multe = Array.from({ length: PLAFON_RANDURI }, (_, i) => rand({ angajat_id: i + 1 }))
+    expect(normalizeazaSold(multe, 2027).trunchiat).toBe(true)
+    expect(normalizeazaSold(multe.slice(1), 2027).trunchiat).toBe(false)
+  })
+})
+
+describe('calculele afișate', () => {
+  it('zile CO din pontaj fără cerere = pontaj − aprobate − în curs, niciodată negativ', () => {
+    expect(zileFaraCerere(rand({ zile_co_pontaj: 9, zile_aprobate: 5, zile_in_curs: 2 }))).toBe(2)
+    expect(zileFaraCerere(rand({ zile_co_pontaj: 3, zile_aprobate: 5, zile_in_curs: 2 }))).toBe(0)
+  })
+  it('starea soldului: depășit < 0, puțin ≤ 3, altfel ok', () => {
+    expect(stareSold(rand({ zile_ramase: -1 }))).toBe('depasit')
+    expect(stareSold(rand({ zile_ramase: 0 }))).toBe('putin')
+    expect(stareSold(rand({ zile_ramase: 3 }))).toBe('putin')
+    expect(stareSold(rand({ zile_ramase: 4 }))).toBe('ok')
+  })
+  it('totalurile', () => {
+    const t = totaluriSold([rand(), rand({ angajat_id: 2, zile_aprobate: 1, zile_in_curs: 0, zile_co_pontaj: 4, zile_ramase: -2 })])
+    expect(t).toEqual({ angajati: 2, aprobate: 6, inCurs: 2, faraCerere: 3, depasiti: 1 })
+  })
+})
+
+describe('ordinea și filtrele', () => {
+  const nume = { 1: 'POPESCU ION', 2: 'ANDREI ANA', 3: 'ȘERBAN DAN' }
+  const r = [rand({ angajat_id: 1, zile_ramase: 10 }), rand({ angajat_id: 2, zile_ramase: 10 }), rand({ angajat_id: 3, zile_ramase: -1 })]
+  it('puține zile rămase întâi, apoi alfabetic', () => {
+    expect(sorteazaSold(r, nume, 'ramase').map(x => x.angajat_id)).toEqual([3, 2, 1])
+  })
+  it('alfabetic (cu diacritice, ordinea românească)', () => {
+    expect(sorteazaSold(r, nume, 'nume').map(x => x.angajat_id)).toEqual([2, 1, 3])
+  })
+  it('filtrul pe angajat și căutarea după nume', () => {
+    expect(filtreazaSold(r, { angajatId: 2, numeDupaId: nume }).map(x => x.angajat_id)).toEqual([2])
+    expect(filtreazaSold(r, { cauta: 'șerb', numeDupaId: nume }).map(x => x.angajat_id)).toEqual([3])
+    expect(filtreazaSold(r, { numeDupaId: nume }).length).toBe(3)
+  })
+})
+
+describe('mesajEroareSold (L18: refuz ≠ gol)', () => {
+  it('refuzul de drept e spus ca atare', () => {
+    expect(mesajEroareSold({ code: '42501', message: 'CONCEDII_FARA_DREPT' })).toMatch(/doar HR/)
+  })
+  it('altă eroare = nu s-a putut citi', () => {
+    expect(mesajEroareSold({ message: 'Failed to fetch' })).toMatch(/nu s-a putut citi/)
+    expect(mesajEroareSold(null)).toBe(null)
+  })
+})
+
+describe('legătura ecran ↔ migrarea 20270310b', () => {
+  it('panoul cheamă fn_hr_concediu_sold cu parametrul din semnătura SQL', () => {
+    expect(PANOU).toContain("supabase.rpc('fn_hr_concediu_sold', { p_an: anCerut })")
+    expect(MIG).toContain('CREATE FUNCTION public.fn_hr_concediu_sold(p_an integer DEFAULT NULL) RETURNS TABLE(angajat_id integer, an integer, drept_zile integer,')
+    for (const c of ['zile_aprobate integer', 'zile_in_curs integer', 'zile_co_pontaj integer', 'zile_ramase integer']) expect(MIG).toContain(c)
+  })
+  it('soldul: doar HR (refuz explicit), EXECUTE doar pentru authenticated', () => {
+    expect(MIG).toMatch(/IF auth\.uid\(\) IS NULL OR public\.fn_concediu_este_hr\(auth\.uid\(\)\) IS NOT TRUE THEN\n\s+RAISE EXCEPTION 'CONCEDII_FARA_DREPT' USING ERRCODE = '42501'/)
+    expect(MIG).toContain('GRANT EXECUTE ON FUNCTION public.fn_hr_concediu_sold(integer) TO authenticated;')
+  })
+  it('ecranul Concedii arată panoul doar pentru HR, cu filtrul de angajat', () => {
+    expect(TAB).toContain("import ConcediiSold from './hr/ConcediiSold.jsx'")
+    expect(TAB).toContain('{isHR && vederSold && <div style={{ marginBottom:16 }}><ConcediiSold employees={employees} fltEmp={fltEmp} /></div>}')
+  })
+  it('L24: panoul aplică doar ultima încărcare', () => {
+    expect(PANOU).toMatch(/const g = \+\+genRef\.current[\s\S]{0,300}if \(g !== genRef\.current\) return/)
+  })
+})
+
+describe('consolidarea nouă păstrează lanțul 20270309c', () => {
+  const corp = (() => { const a = MIG.indexOf('AS $function$\n') + 'AS $function$\n'.length; return MIG.slice(a, MIG.indexOf('END $function$;', a)) })()
+  it('corpul nu conține ghilimele duble (garda din fn_hr_cereri_stare)', () => {
+    expect(corp.length).toBeGreaterThan(1000)
+    expect(corp).not.toContain('"')
+  })
+  it('INSERT-ul cererii e scris direct în consolidare, cu forma din stiva verificată', () => {
+    expect(corp.split('INSERT INTO public.hr_cereri_concediu (').length).toBe(2)
+  })
+  it('anularea / refacerea doar fără JWT sau HR (managerul doar creează)', () => {
+    expect(corp).toContain('v_poate_anula := v_uid IS NULL OR public.fn_concediu_este_hr(v_uid) IS TRUE;')
+    expect(corp).toMatch(/IF v_poate_anula THEN\n\s+FOR r IN/)
+  })
+  it('planul taie perioadele închise pe luni calendaristice', () => {
+    expect(MIG).toContain("PARTITION BY lb.e, date_trunc('month', lb.d::timestamp) ORDER BY lb.d")
+    expect(MIG).toContain('GROUP BY x.e, x.luna, x.g')
+  })
+})
