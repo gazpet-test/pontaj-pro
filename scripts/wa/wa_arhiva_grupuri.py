@@ -137,7 +137,8 @@ def valideaza_stare(d, titlu):
         if not (C.RE_ID_MESAJ.match(k) and isinstance(m, dict) and isinstance(m.get("ora"), str) and RE_ISO.match(m["ora"])
                 and isinstance(m.get("seq"), int) and m.get("directie") in ("primit", "trimis") and m.get("tip") in J.TIPURI
                 and isinstance(m.get("text"), str) and isinstance(m.get("atasament"), str)
-                and all(m.get(x) is None or isinstance(m.get(x), str) for x in ("autor_nume", "autor_numar"))): raise ValueError("mesaj invalid in stare")
+                and all(m.get(x) is None or isinstance(m.get(x), str) for x in ("autor_nume", "autor_numar"))
+                and m.get("trunchiat", False) in (True, False)): raise ValueError("mesaj invalid in stare")
     for g in d["goluri"]:
         if not (isinstance(g, dict) and isinstance(g.get("de_la"), str) and RE_ISO.match(g["de_la"]) and isinstance(g.get("pana_la"), str)
                 and RE_ISO.match(g["pana_la"]) and isinstance(g.get("motiv"), str) and g.get("tip", "gol") in ("gol", "incomplet")):
@@ -183,9 +184,21 @@ def marcaj_atins(stare, chei_citite, lot, inceput):
     return any(moment(m["ora_mesaj"]) < prag for m in lot if isinstance(m.get("ora_mesaj"), str))
 
 
-def imbina(stare, lot):
+def chei_trunchiate(inst, titlu):
+    """Cheile pe care clasificatorul colectorului le-a TRUNCHIAT (text peste LIMITA_TEXT / atasament peste LIMITA_ATASAMENT) in orice captura confirmata."""
+    tc = C.fara_marcaje(titlu); out = set()
+    for s in inst:
+        if not C.instantaneu_confirmat(s, tc, None, grup=True): continue
+        for r in s["randuri"]:
+            _cat, m, semne, k = C.clasifica_rand(r, tc, grup=True)
+            if k and m is not None and semne.get("trunchiat"): out.add(k)
+    return out
+
+
+def imbina(stare, lot, trunchiate=frozenset()):
     """Adauga in stare mesajele NOI din lot (in ordinea lotului = cronologica): cheia = id-ul mesajului; o cheie deja tinuta NU se rescrie (dedup); doar
-    mesajele din zilele >= acoperit_de_la (ziua = ora Romaniei a mesajului). Intoarce (noi, zilele lor)."""
+    mesajele din zilele >= acoperit_de_la (ziua = ora Romaniei a mesajului). Un mesaj din `trunchiate` e marcat „trunchiat” (fisierul il arata). Intoarce
+    (noi, zilele lor)."""
     de_la = datetime.date.fromisoformat(stare["acoperit_de_la"])
     noi, zile = 0, set()
     for m in lot:
@@ -196,6 +209,7 @@ def imbina(stare, lot):
         stare["seq"] += 1
         stare["mesaje"][k] = {"ora": J.iso(moment(ora)), "seq": stare["seq"], "directie": m["directie"], "tip": m["tip"], "text": m.get("text") or "",
                               "atasament": m.get("atasament_ref") or "", "autor_nume": m.get("autor_nume"), "autor_numar": m.get("autor_numar")}
+        if k in trunchiate: stare["mesaje"][k]["trunchiat"] = True
         noi += 1; zile.add(z)
     return noi, zile
 
@@ -258,7 +272,7 @@ def linie_mesaj(m):
     media = ""
     if m["tip"] == "document": media = f"[document: {m['atasament']}]" if m["atasament"] else ETICHETE_MEDIA["document"]
     elif m["tip"] in ETICHETE_MEDIA: media = ETICHETE_MEDIA[m["tip"]]
-    corp = " ".join(x for x in (media, m["text"].replace("\r", "")) if x)
+    corp = " ".join(x for x in (media, m["text"].replace("\r", ""), "[TRUNCHIAT: mesajul original e mai lung]" if m.get("trunchiat") else "") if x)
     linii = corp.split("\n")
     return "\n".join([f"[{_ora_ro(m['ora'])}] {autor}: {linii[0]}".rstrip()] + ["    " + l for l in linii[1:]])
 
@@ -339,7 +353,7 @@ def cod_iesire(rezultate, tab_luat=True, oprit=False):
     if not tab_luat: return 6
     if any(r.get("eroare") for r in rezultate): return 1
     if oprit: return 5
-    if any(r.get("gol") or r.get("lipsa") or r.get("necitite") for r in rezultate): return 4
+    if any(r.get("gol") or r.get("lipsa") or r.get("necitite") or r.get("trunchiate") for r in rezultate): return 4
     return 0
 
 
@@ -348,7 +362,7 @@ def arhiveaza_grup(cititor, titlu, stare_dir, iesire, acum, de_la_initial=None, 
     """Un grup: identitate -> citire pana la marcaj -> imbinare (dedup pe id, ziua Romaniei) -> stare (atomic) -> fisierele zilelor. Intoarce rezumatul (fara
     texte de mesaje): ok, noi, citite, lipsa (randuri citite dar necitibile complet: ore nededuse, extinderi esuate, conflicte ...), gol, incomplet, zile_scrise,
     n (fereastra finala), eroare (COD: detalii)."""
-    rez = {"titlu": titlu, "ok": False, "noi": 0, "citite": 0, "lipsa": 0, "necitite": 0, "gol": False, "incomplet": False, "zile_scrise": 0, "n": 0}
+    rez = {"titlu": titlu, "ok": False, "noi": 0, "citite": 0, "lipsa": 0, "necitite": 0, "trunchiate": 0, "gol": False, "incomplet": False, "zile_scrise": 0, "n": 0}
     cale = os.path.join(stare_dir, slug(titlu) + ".json")
     try: stare = citeste_stare(cale, titlu)
     except ValueError as e:
@@ -391,7 +405,10 @@ def arhiveaza_grup(cititor, titlu, stare_dir, iesire, acum, de_la_initial=None, 
     # jak r1 P1-2: mesajele necitibile din zona noua (dupa marcajul vechi) raman semnalate DURABIL in stare -> avertisment in fisierele zilelor lor
     lipsa_noi = necitite_noi(inst, titlu_wa, lot, stare["reper_cheie"])
     rez["necitite"] = len(lipsa_noi)
-    noi, _zile = imbina(stare, lot)
+    # jak r2 P1-2: mesajele pastrate TRUNCHIAT (text / nume de atasament peste limita clasificatorului) sunt marcate pe mesaj, durabil (fisierul le arata)
+    trunchiate, existente = chei_trunchiate(inst, titlu_wa), set(stare["mesaje"])
+    noi, _zile = imbina(stare, lot, trunchiate)
+    rez["trunchiate"] = sum(1 for k in trunchiate if k in stare["mesaje"] and k not in existente)     # doar cele arhivate ACUM (cod 4)
     if lipsa_noi:
         jos = stare["reper_ora"] or J.iso(inceput_zi(datetime.date.fromisoformat(stare["acoperit_de_la"])))
         de_la = min((x or jos for _k, x, _y in lipsa_noi), key=moment)
@@ -402,6 +419,9 @@ def arhiveaza_grup(cititor, titlu, stare_dir, iesire, acum, de_la_initial=None, 
         vechi = [moment(m["ora_mesaj"]) for m in lot if isinstance(m.get("ora_mesaj"), str)]
         de_la = stare["reper_ora"] or J.iso(inceput_zi(datetime.date.fromisoformat(stare["acoperit_de_la"])))
         pana_la = J.iso(min(vechi)) if vechi else J.iso(acum)
+        # jak r2 P1-1: o captura rupta (spre trecut SAU spre prezent: CAPAT_MUTAT) poate ascunde mesaje oriunde dupa marcaj -> golul acopera tot pana acum;
+        # la fel daca intervalul ar iesi inversat (marcajul e in partea citita, dar continuitatea nu e dovedita)
+        if p["numar"]["discontinuu"] or moment(pana_la) <= moment(de_la): pana_la = J.iso(acum)
         if moment(pana_la) > moment(de_la):
             stare["goluri"].append({"de_la": de_la, "pana_la": pana_la, "motiv": ", ".join(motive) or f"marcajul nu e in ultimele {n} mesaje"})
         rez["gol"] = True

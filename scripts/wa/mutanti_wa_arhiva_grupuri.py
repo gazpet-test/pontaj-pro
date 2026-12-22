@@ -75,7 +75,16 @@ MUTANTI = [
      [TB + "test_main_tab_ocupat_pana_la_termen"]),
     ("P2-4: sonda nu cedeaza", '                if oprita:\n                    afis({"titlu": t', '                if False:\n                    afis({"titlu": t',
      [RU + "test_sonda_cedeaza_noaptea_intre_grupuri"]),
-    ("cod: golul nu schimba codul", 'if any(r.get("gol") or r.get("lipsa") for r in rezultate): return 4', "pass", [FL + "test_marcaj_neatins_la_500_e_gol_semnalat"]),
+    ("cod: golul nu schimba codul", 'if any(r.get("gol") or r.get("lipsa") or r.get("necitite") or r.get("trunchiate") for r in rezultate): return 4', "pass",
+     [FL + "test_marcaj_neatins_la_500_e_gol_semnalat"]),
+    ("cod (r2): trunchierile nu schimba codul", ' or r.get("trunchiate") for r in rezultate): return 4', " for r in rezultate): return 4",
+     [FL + "test_mesaj_trunchiat_marcat_durabil"]),
+    # jak #1498 r2
+    ("r2 P1-1: golul dupa captura rupta pana la cel mai vechi pastrat", 'if p["numar"]["discontinuu"] or moment(pana_la) <= moment(de_la): pana_la = J.iso(acum)', "pass",
+     [FL + "test_capat_mutat_semnaleaza_ziua_mesajelor_recente", FL + "test_captura_discontinua_nu_e_citire_completa"]),
+    ("r2 P1-2: trunchierea nemarcata", '        if k in trunchiate: stare["mesaje"][k]["trunchiat"] = True\n', "", [FL + "test_mesaj_trunchiat_marcat_durabil"]),
+    ("r2 P1-2: marcajul trunchierii nescris in fisier", '"[TRUNCHIAT: mesajul original e mai lung]" if m.get("trunchiat") else ""', '""',
+     [FL + "test_mesaj_trunchiat_marcat_durabil"]),
 ]
 
 

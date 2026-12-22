@@ -3,7 +3,7 @@
 # (problema 2), deduplicarea pe id + ziua Romaniei (problema 3), zilele ratate recuperate din marcaj (problema 4), starea atomica / stricata, raportul.
 # Randurile trec prin clasificarea REALA a colectorului (C.planifica), cu fixture-urile sintetice din test_wa_colector / test_wa_grupuri.
 #   python -X utf8 -m unittest scripts/wa/test_wa_arhiva_grupuri.py
-import contextlib, datetime, io, json, os, shutil, sys, tempfile, unittest
+import contextlib, datetime, io, json, os, shutil, subprocess, sys, tempfile, unittest
 from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import wa_jurnal as J
@@ -330,9 +330,46 @@ class Flux(Baza):
         self.assertTrue(r["ok"]); self.assertTrue(r["gol"]); self.assertEqual(c.n_cerute, [60])
         g = self.stare_grup()["goluri"]
         self.assertEqual(len(g), 1); self.assertEqual(g[0]["de_la"], "2026-12-22T07:00:00Z"); self.assertEqual(g[0]["motiv"], "DERULARE_DISCONTINUA")
-        self.assertIn("-- ATENTIE: mesajele dintre 22.12.2026 09:00 si 22.12.2026 10:00 nu au putut fi citite (DERULARE_DISCONTINUA)", self.fisier(z))
+        # jak r2 P1-1: dupa o captura rupta golul acopera tot de la marcaj pana la momentul citirii (12:00 UTC = 14:00 RO)
+        self.assertIn("-- ATENTIE: mesajele dintre 22.12.2026 09:00 si 22.12.2026 14:00 nu au putut fi citite (DERULARE_DISCONTINUA)", self.fisier(z))
         self.assertNotIn("mesaj 5\n", self.fisier(z))                                  # captura rupta nu intra in arhiva
         self.assertEqual(A.cod_iesire([r]), 4)
+
+    def test_capat_mutat_semnaleaza_ziua_mesajelor_recente(self):
+        # jak r2 P1-1: marcajul 120 (ieri) e in capturile 100-150 (ieri); verificarea capatului gaseste 200-220 (azi) fara cheie comuna (CAPAT_MUTAT):
+        # intervalul „marcaj -> cel mai vechi pastrat” ar fi inversat -> golul merge pana la momentul citirii si apare in fisierul de AZI
+        z1, z2 = D(2026, 12, 21), D(2026, 12, 22)
+        ieri = [msg(k, zi_txt(z1), f"10:{k - 100:02d}") for k in range(100, 151)]
+        azi = [msg(k, zi_txt(z2), f"09:{k - 200:02d}") for k in range(200, 221)]
+        self.scrie_stare(z1, 120, datetime.datetime(2026, 12, 21, 10, 20))
+
+        class CapatMutat(CititorFals):
+            def mesaje(self, n):
+                self.n_cerute.append(n)
+                return {"instantanee": [ig(ieri), ig(azi)], "incomplet": True, "motiv": "CAPAT_MUTAT"}
+        r = self.arhiveaza(CapatMutat([]), utc(2026, 12, 22, 12, 0))
+        self.assertTrue(r["gol"]); self.assertEqual(A.cod_iesire([r]), 4)
+        g = self.stare_grup()["goluri"]
+        self.assertEqual([(x["de_la"], x["pana_la"]) for x in g], [("2026-12-21T08:20:00Z", "2026-12-22T12:00:00Z")])
+        f = self.fisier(z2)
+        self.assertIn("-- ATENTIE: mesajele dintre 21.12.2026 10:20 si 22.12.2026 14:00 nu au putut fi citite (CAPAT_MUTAT)", f)
+        self.assertNotIn("mesaj 200", f); self.assertIn("CITIT_OK (0 mesaje; citit pana la 14:00)", f)
+        self.assertIn("-- ATENTIE: mesajele dintre 21.12.2026 10:20", self.fisier(z1))
+
+    def test_mesaj_trunchiat_marcat_durabil(self):
+        # jak r2 P1-2: text peste 20.000 de caractere / nume de atasament peste 300: pastrat taiat, dar MARCAT pe mesaj (fisierul il arata), cod 4;
+        # a doua rulare nu-l mai numara (deja arhivat), marcajul ramane in fisier
+        z = D(2026, 12, 22)
+        h = [msg(1, zi_txt(z), "09:00"), msg(2, zi_txt(z), "10:00", text="x" * 20001),
+             msg(3, zi_txt(z), "11:00", parti=[], doc="a" * 301), msg(4, zi_txt(z), "12:00")]
+        self.scrie_stare(z, 1, datetime.datetime(2026, 12, 22, 9, 0))
+        r = self.arhiveaza(CititorFals(h, cu_inceput=False), utc(2026, 12, 22, 12, 0))
+        self.assertEqual((r["trunchiate"], r["noi"]), (2, 4)); self.assertEqual(A.cod_iesire([r]), 4)
+        linii = [l for l in self.fisier(z).splitlines() if l.startswith("[")]
+        self.assertEqual([l.endswith("[TRUNCHIAT: mesajul original e mai lung]") for l in linii], [False, True, True, False])
+        self.assertEqual(len(linii[1]), len("[22.12.2026 10:00] Ion Pop: ") + 20000 + len(" [TRUNCHIAT: mesajul original e mai lung]"))
+        r2 = self.arhiveaza(CititorFals(h, cu_inceput=False), utc(2026, 12, 22, 13, 0))
+        self.assertEqual(r2["trunchiate"], 0); self.assertEqual(self.fisier(z).count("[TRUNCHIAT"), 2)
 
     def test_mesaj_necitibil_semnalat_durabil_in_fisier(self):
         # jak r1 P1-2: un mesaj dupa marcaj ramane necitibil (directie incerta), cei de dupa lui sunt buni: marcajul trece de el, dar avertismentul cu
@@ -496,6 +533,22 @@ class Rulare(Baza):
         cod, _ = self.ruleaza_main(CititorFals(istoric((D(2026, 12, 22), "09:00"))), lambda: utc(2026, 12, 22, 19, 30))
         self.assertEqual(cod, 0)
         dupa = A.LacatArhiva(self.stare); self.assertTrue(dupa.ia()); dupa.elibereaza()     # eliberat la final
+
+    @unittest.skipUnless(os.name == "nt", "zona blocata cu msvcrt intre doua procese (serverul Windows)")
+    def test_alta_arhiva_in_alt_proces(self):
+        # jak r2 (nota): concurenta reala, doua procese: cat celalalt tine zona din arhiva.lock, rularea iese cu 8 fara sa citeasca / scrie nimic
+        cod = ("import msvcrt, sys, time; f = open(sys.argv[1], 'a+'); f.seek(0); msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1); "
+               "print('LUAT', flush=True); time.sleep(60)")
+        tine = subprocess.Popen([sys.executable, "-c", cod, os.path.join(self.stare, "arhiva.lock")], stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(tine.stdout.readline().strip(), "LUAT")
+            c = CititorFals(istoric((D(2026, 12, 22), "09:00")))
+            r, linii = self.ruleaza_main(c, lambda: utc(2026, 12, 22, 19, 30))
+            self.assertEqual((r, linii, c.intrari, os.listdir(self.iesire)), (8, [{"cod": "ALTA_ARHIVA"}], 0, []))
+        finally:
+            tine.kill(); tine.wait(); tine.stdout.close()
+        r, _ = self.ruleaza_main(CititorFals(istoric((D(2026, 12, 22), "09:00"))), lambda: utc(2026, 12, 22, 19, 30))
+        self.assertEqual(r, 0)                                                          # procesul mort = zona eliberata de sistem
 
     def test_reincercare_cu_fisierul_nescris_nu_e_reusita(self):
         # jak r1 P2-1: starea salvata, fisierul zilei nu poate fi scris; reincercarea in acelasi slot „sare” grupul, dar regenerarea esuata = eroare (cod 1)
