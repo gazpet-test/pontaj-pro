@@ -252,10 +252,16 @@ export function randGol(sablon, nrCrt, prev = null) {
     actionare: prev?.actionare || '' }
 }
 
-// E3c: valorile text ale rândului de armături → numere STRICTE (fără ghicit): id-ul tipului = întreg > 0; cantitatea = cifre, fără separatoare
-// sau zecimale („1.000” / „1,000” e ambiguu: o mie sau 1 cu trei zecimale, ca pe avizele SAP — se refuză, nu se ghicește; spațiile se ignoră)
+// E3c: valorile text ale rândului de armături → numere STRICTE (fără ghicit): id-ul tipului = întreg > 0; cantitatea = cifre, fără zecimale
+// („1.000” / „1,000” e ambiguu: o mie sau 1 cu trei zecimale, ca pe avizele SAP — se refuză, nu se ghicește). Singura grupare acceptată e cea pe
+// mii cu spațiu (obișnuit / neîntrerupt), validată ÎNAINTE de a scoate spațiile: „1 000” = 1000, dar „1 2” sau „12 34” = invalid (r2, Jakarinos r1 P2)
+const SPATII_MII = ' ' + String.fromCharCode(0xa0, 0x202f)
+const RE_CANTITATE = new RegExp(`^(?:\\d+|\\d{1,3}(?:[${SPATII_MII}]\\d{3})+)$`)
 const idDinText = v => { const s = String(v ?? '').trim(); return !s ? null : /^[1-9]\d*$/.test(s) ? Number(s) : NaN }
-const cantitateDinText = v => { const s = String(v ?? '').replace(/\s+/g, ''); return !s ? null : /^\d+$/.test(s) ? Number(s) : NaN }
+const cantitateDinText = v => {
+  const s = String(v ?? '').trim()
+  return !s ? null : RE_CANTITATE.test(s) ? Number(s.replace(new RegExp(`[${SPATII_MII}]`, 'g'), '')) : NaN
+}
 // lungimea textului în caractere (ca char_length din PostgreSQL: puncte de cod, nu unități UTF-16)
 const lungimeText = s => (s == null ? 0 : [...String(s)].length)
 

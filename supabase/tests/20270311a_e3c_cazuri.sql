@@ -274,6 +274,95 @@ DO $t$ DECLARE v_b bigint := (current_setting('p.conf_aa')::jsonb -> 'bucati' ->
   IF (SELECT stare || ':' || locatie_tip FROM public.magazie_bucati WHERE id = v_b) IS DISTINCT FROM 'receptionat:depozit' THEN RAISE EXCEPTION 'REZ C14: bucata s-a miscat'; END IF;
 END $t$;
 
+-- ═══ C17 (r2, Jakarinos r1 P1): R4 pe traseul REAL din teren. Utilizatorul de teren (03, inginer_izometrie, prin API: authenticator + authenticated +
+-- JWT) pregătește frontul, deschide sesiunea și trimite prin fn_izo_sync_push declarații de montaj, de tăiere și o cuplare (capăt de sudură) pe
+-- robinetul recepționat → fiecare operație e respinsă cu motivul explicit (IZ001 → rezultat „eroare”, motivul în răspunsul lotului și în jurnal),
+-- nicio declarație / rezervare / sudură scrisă, bucata neatinsă.
+-- C18: R4 pe traseul REAL de aprobare. O declarație de montaj trimisă pe același robinet (fixtură directă, ca o declarație de dinaintea migrării):
+-- previzualizarea MP (02, fn_izo_aprobare_lot) arată refuzul explicit în simulare, iar fn_izo_aproba îl ridică; nimic scris.
+-- Ambele într-un SAVEPOINT anulat: C15 / C16 pornesc din aceeași stare ca înainte. ═══
+\set CA_T 'RESET ROLE; RESET SESSION AUTHORIZATION; SET SESSION AUTHORIZATION authenticator; SELECT set_config(''request.jwt.claims'', ''{"sub":"90030000-0000-4000-8000-000000000003","role":"authenticated"}'', false) IS NOT NULL AS jwt; SET ROLE authenticated;'
+\set CA_MP 'RESET ROLE; RESET SESSION AUTHORIZATION; SET SESSION AUTHORIZATION authenticator; SELECT set_config(''request.jwt.claims'', ''{"sub":"90030000-0000-4000-8000-000000000002","role":"authenticated"}'', false) IS NOT NULL AS jwt; SET ROLE authenticated;'
+:CA_PG
+:CTX0
+SAVEPOINT c17_c18;
+:CA_T
+DO $t$ DECLARE v_r jsonb; v_dev uuid := '90030000-0000-4000-8000-00000000d017'; v_ses uuid := '90030000-0000-4000-8000-00000000c017';
+  v_rob bigint := (current_setting('p.conf_aa')::jsonb -> 'bucati' ->> 0)::bigint; v_tt bigint := (current_setting('p.conf_tt')::jsonb -> 'bucati' ->> 0)::bigint;
+  v_zi date := (now() AT TIME ZONE 'Europe/Bucharest')::date; v_seq integer := 1; v_uids uuid[] := '{}'; v_u uuid; c record;
+BEGIN
+  v_r := public.fn_izo_teren_pregateste(900300, 900301, v_dev);
+  IF NOT v_r ? 'checksum' THEN RAISE EXCEPTION 'REZ C17 pregatire: %', v_r; END IF;
+  v_r := public.fn_izo_sync_push(v_dev, jsonb_build_array(jsonb_build_object('op_id', gen_random_uuid(), 'seq', v_seq, 'versiune_format', 1,
+    'tip_op', 'sesiune_deschide', 'payload', jsonb_build_object('proiect_id', 900300, 'tronson_id', 900301, 'uid', v_ses, 'zi', v_zi))));
+  IF v_r #>> '{rezultate,0,cod}' IS DISTINCT FROM 'acceptat' THEN RAISE EXCEPTION 'REZ C17 sesiune: %', v_r; END IF;
+  FOR c IN SELECT * FROM (VALUES
+      ('montaj', jsonb_build_object('tip', 'montaj', 'bucata', jsonb_build_object('bucata_id', v_rob), 'lungime_montata_mm', 500,
+         'confirmare', jsonb_build_object('mod', 'masurat'))),
+      ('taiere', jsonb_build_object('tip', 'taiere', 'sursa', jsonb_build_object('bucata_id', v_rob), 'baza_mm', 500, 'puncte_mm', jsonb_build_array(200),
+         'copii', jsonb_build_array(jsonb_build_object('uid', gen_random_uuid(), 'lungime_mm', 200, 'destinatie', 'montaj'),
+                                    jsonb_build_object('uid', gen_random_uuid(), 'lungime_mm', 300, 'destinatie', 'depozit')),
+         'confirmare', jsonb_build_object('mod', 'masurat'))),
+      ('cuplare', jsonb_build_object('tip', 'cuplare', 'sudura', jsonb_build_object('nr', 9017),
+         'capat1', jsonb_build_object('bucata_id', v_rob, 'capat', 'A'), 'capat2', jsonb_build_object('bucata_id', v_tt, 'capat', 'B')))
+    ) x(et, p) LOOP
+    v_seq := v_seq + 1; v_u := gen_random_uuid(); v_uids := v_uids || v_u;
+    v_r := public.fn_izo_sync_push(v_dev, jsonb_build_array(jsonb_build_object('op_id', gen_random_uuid(), 'seq', v_seq, 'versiune_format', 1,
+      'tip_op', 'decl_salveaza', 'payload', c.p || jsonb_build_object('proiect_id', 900300, 'tronson_id', 900301, 'uid', v_u,
+        'preverificare_uid', v_ses, 'versiune_baza', 0))));
+    IF v_r #>> '{rezultate,0,cod}' IS DISTINCT FROM 'eroare' OR coalesce(v_r #>> '{rezultate,0,motiv}', '') NOT LIKE 'armatura_fara_iesire:%' THEN
+      RAISE EXCEPTION 'REZ C17 %: %', c.et, v_r;
+    END IF;
+  END LOOP;
+  PERFORM set_config('p.c17_uids', array_to_string(v_uids, ','), false);
+END $t$;
+:CA_PG
+DO $t$ DECLARE v_rob bigint := (current_setting('p.conf_aa')::jsonb -> 'bucati' ->> 0)::bigint; BEGIN
+  IF EXISTS (SELECT 1 FROM public.izo_declaratii d WHERE d.uid = ANY (string_to_array(current_setting('p.c17_uids'), ',')::uuid[]))
+     OR EXISTS (SELECT 1 FROM public.izo_suduri w WHERE w.proiect_id = 900300 AND w.nr = 9017)
+     OR EXISTS (SELECT 1 FROM public.izo_rezervari r WHERE r.bucata_id = v_rob)
+     OR (SELECT stare || ':' || locatie_tip FROM public.magazie_bucati WHERE id = v_rob) IS DISTINCT FROM 'receptionat:depozit'
+     OR (SELECT count(*) FROM public.izo_operatii o WHERE o.autor_profile_id = '90030000-0000-4000-8000-000000000003' AND o.rezultat = 'eroare'
+           AND o.cod LIKE 'armatura_fara_iesire:%') <> 3 THEN
+    RAISE EXCEPTION 'REZ C17: urme ale operatiilor respinse sau bucata schimbata';
+  END IF;
+END $t$;
+DO $t$ DECLARE v_s public.izo_preverificari; v_d public.izo_declaratii; v_rob bigint := (current_setting('p.conf_aa')::jsonb -> 'bucati' ->> 0)::bigint; BEGIN
+  INSERT INTO public.izo_preverificari (uid, proiect_id, tronson_id, autor_profile_id, dispozitiv_id, stare, trimisa_la, trimisa_op_id)
+    VALUES (gen_random_uuid(), 900300, 900301, '90030000-0000-4000-8000-000000000003', gen_random_uuid(), 'trimisa', now(), gen_random_uuid()) RETURNING * INTO v_s;
+  INSERT INTO public.izo_declaratii (uid, preverificare_id, proiect_id, tronson_id, tip, versiune, declarat_de, declarat_de_angajat, dispozitiv_id, ultimul_op_id,
+      stare, identificare, bucata_id, payload, data_montaj)
+    VALUES (gen_random_uuid(), v_s.id, 900300, 900301, 'montaj', 1, '90030000-0000-4000-8000-000000000003', 900303, v_s.dispozitiv_id, gen_random_uuid(),
+      'trimisa', 'bucata', v_rob, jsonb_build_object('lungime_montata_mm', 500, 'confirmare', jsonb_build_object('mod', 'masurat')),
+      (now() AT TIME ZONE 'Europe/Bucharest')::date)
+    RETURNING * INTO v_d;
+  PERFORM set_config('p.c18', jsonb_build_object('prev', v_s.id, 'id', v_d.id, 'versiune', v_d.versiune, 'updated_at', v_d.updated_at)::text, false);
+END $t$;
+:CTX0
+:CA_MP
+DO $t$ DECLARE c jsonb := current_setting('p.c18')::jsonb; v_p jsonb; BEGIN
+  v_p := public.fn_izo_aprobare_lot((c ->> 'prev')::bigint);
+  IF coalesce(v_p #>> '{simulare,refuz}', '') NOT LIKE 'armatura_fara_iesire:%' THEN RAISE EXCEPTION 'REZ C18 previzualizare: %', v_p -> 'simulare'; END IF;
+  BEGIN
+    PERFORM public.fn_izo_aproba(gen_random_uuid(), (c ->> 'prev')::bigint,
+      jsonb_build_array(jsonb_build_object('declaratie_id', (c ->> 'id')::bigint, 'versiune', (c ->> 'versiune')::integer, 'updated_at', c ->> 'updated_at')),
+      v_p ->> 'amprenta', '{}');
+    RAISE EXCEPTION 'NEREFUZAT';
+  EXCEPTION WHEN OTHERS THEN IF SQLERRM NOT LIKE 'armatura_fara_iesire:%' THEN RAISE EXCEPTION 'REZ C18 aprobare: %', SQLERRM; END IF; END;
+END $t$;
+:CA_PG
+DO $t$ DECLARE c jsonb := current_setting('p.c18')::jsonb; v_rob bigint := (current_setting('p.conf_aa')::jsonb -> 'bucati' ->> 0)::bigint; BEGIN
+  IF (SELECT stare FROM public.izo_declaratii WHERE id = (c ->> 'id')::bigint) IS DISTINCT FROM 'trimisa'
+     OR (SELECT stare || ':' || locatie_tip FROM public.magazie_bucati WHERE id = v_rob) IS DISTINCT FROM 'receptionat:depozit'
+     OR EXISTS (SELECT 1 FROM public.izo_operatii o WHERE o.autor_profile_id = '90030000-0000-4000-8000-000000000002') THEN
+    RAISE EXCEPTION 'REZ C18: aprobarea a lasat urme sau bucata s-a schimbat';
+  END IF;
+END $t$;
+ROLLBACK TO SAVEPOINT c17_c18;
+RELEASE SAVEPOINT c17_c18;
+:CA_PG
+:CTX0
+
 -- ═══ C15: R1'' — garda CENTRALĂ pe bucățile alt, izolată: scriitorul registrului E2a, cu marcajul lui valid (trece de celelalte gărzi), și o
 -- emulare a ieșirii scriitorului de montaj FĂRĂ refuzul explicit (marcajul montajului corect) → refuzate de fn_izo_garda_bucati ═══
 DO $t$ DECLARE v_aa bigint := current_setting('p.doc_aa')::bigint; v_rob bigint; v_prez bigint; v_car bigint; c record; BEGIN

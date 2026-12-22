@@ -2,7 +2,7 @@
 --   supabase/revenire/20270311a_izometrie_e3c_armaturi_ROLLBACK.l15.tsv (manifestul generat pe clonă, după aplicarea migrării). Plafonul EXTINS, ca
 --   revenirile 20270229f / 20270303a: porțile Izometrie de două ori (PRE + POST) + cele 5 ștampile + paritatea hash-urilor nu încap în 5000 ms.
 -- REVENIRE 20270311a_izometrie_e3c_armaturi: repune EXACT corpurile de dinainte (prosrc identic, octet cu octet, luat de pe clonă = producția) ale
---   celor 15 funcții, constrângerile (șablonul cu 2 valori, izo_doc_rand_o_bucata, NOT NULL pe serie, tipurile de eveniment), indexul
+--   celor 18 funcții (15 + cele 3 de pe traseele de montaj din r2: fn_izo_teren_op, fn_izo_sudura_decl, fn_izo_lot_efecte), constrângerile (șablonul cu 2 valori, izo_doc_rand_o_bucata, NOT NULL pe serie, tipurile de eveniment), indexul
 --   ux_magbuc_ev_doc_intrare, și scoate coloanele / garda rândului / fn_izo_tip_armatura / ux_magbuc_izo_alt. DOAR dacă nu există nicio urmă de date
 --   E3c: niciun document aviz_armaturi (oricare stare), nicio bucată alt, niciun eveniment intrare_aviz_armaturi, niciun rând cu coloanele noi
 --   (L14: lock-urile ÎNAINTEA verificării). Un document aviz_armaturi confirmat se anulează întâi (administrativ), dar istoricul lui rămâne în registru:
@@ -84,6 +84,9 @@ BEGIN
       ('public.fn_izo_iesire_cu_aviz(uuid,integer,bigint,bigint[],date,integer,text,boolean,integer,text,jsonb)', '46d9c511c599173a2ea923c287c8f8ba', 'postgres', true, '{postgres=X/postgres,authenticated=X/postgres}', '3c6ee2e9c56797c424168a2e2579fc15'),
       ('public.fn_izo_birou_fapt(bigint,text,text,bigint,integer,uuid,text,timestamp with time zone,text)', 'dacf1c61031898cda823003fd0da1c2b', 'izo_montaj_writer', true, '{izo_montaj_writer=X/izo_montaj_writer,postgres=X/izo_montaj_writer}', 'e2f2946475a7227e4205a7fcdaf0bc73'),
       ('public.fn_izo_taiere_fapt(bigint)', '28965906946a95167f1bd58682b3bd3e', 'izo_montaj_writer', true, '{izo_montaj_writer=X/izo_montaj_writer,postgres=X/izo_montaj_writer}', '7adb9891c83260175fe15d259615d67b'),
+      ('public.fn_izo_teren_op(uuid,jsonb,jsonb,bigint,text,public.izo_fronturi)', '247e825964cebab39bb01bcfe66c5b52', 'izo_teren_editor', true, '{izo_teren_editor=X/izo_teren_editor}', '97ec20bcc40d94ba0ecb9c14ec138a83'),
+      ('public.fn_izo_sudura_decl(bigint)', '7420417406eeb589f5a14cca1b0c709f', 'izo_teren_editor', true, '{izo_teren_editor=X/izo_teren_editor}', '78815560831ee17db9ad77e4706b5c2b'),
+      ('public.fn_izo_lot_efecte(bigint[])', '5f8ca71bef470476e5132880308b2860', 'izo_montaj_writer', true, '{izo_montaj_writer=X/izo_montaj_writer}', '2f64f79088bff36c94e1f475c19d00b2'),
       ('public.fn_izo_tip_armatura(integer)', 'f52323dc6a219e6a15989b6d905c3794', 'postgres', true, '{postgres=X/postgres,izo_doc_editor=X/postgres,izo_receptie_writer=X/postgres}', '03432be60163ff1748b84bf3c1e62e1e'),
       ('public.fn_izo_doc_rand_garda_sablon()', 'ad7a208629781790968ace95948aa682', 'postgres', false, '{postgres=X/postgres}', '2418c0460155ffd7f99175b6a1f3852f')
     ) x(sig, corp, owner, definer, acl, atribute) LOOP
@@ -1193,12 +1196,496 @@ BEGIN
  PERFORM public.fn_izo_montaj_marcheaza(NULL,NULL,NULL,NULL);
  RETURN v_ev.id;
 END $f$;
+  CREATE OR REPLACE FUNCTION public.fn_izo_lot_efecte(p_ids bigint[]) RETURNS jsonb
+  LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+DECLARE v_left bigint[]:=p_ids; v_done bigint[]:='{}'; v_order bigint[]:='{}';
+ v_state jsonb:='{}'; v_d public.izo_declaratii; v_p public.izo_declaratii;
+ v_b jsonb; v_c public.izo_bucati_declarate; v_uid uuid; v_root bigint;
+ v_caps jsonb; v_cap record; v_cb jsonb; v_s public.izo_suduri; v_wait boolean; v_nc integer; v_target uuid;
+ v_mm integer;
+ v_progress boolean; v_sum bigint; v_count integer; v_dep bigint; v_res public.izo_rezervari; v_prev text;
+BEGIN
+ SELECT coalesce(jsonb_object_agg(c.id,to_jsonb(c)||jsonb_build_object('uid',coalesce(b.uid,c.bucata_decl_uid),'stare_sudura',s.stare)),'{}')
+ INTO v_caps FROM public.izo_suduri_capete c JOIN public.izo_suduri s ON s.id=c.sudura_id
+ LEFT JOIN public.magazie_bucati b ON b.id=c.bucata_id WHERE c.activ AND s.stare<>'anulata' AND s.proiect_id IN (SELECT d.proiect_id FROM public.izo_declaratii d WHERE d.id=ANY(p_ids));
+ WHILE cardinality(v_left)>0 LOOP
+  v_progress:=false;
+  FOR v_d IN SELECT * FROM public.izo_declaratii WHERE id=ANY(v_left) ORDER BY id LOOP
+   IF v_d.stare<>'trimisa' OR v_d.conflict_cod IS NOT NULL THEN RAISE EXCEPTION 'cas'; END IF;
+   IF v_d.tip NOT IN ('taiere','montaj','cuplare') THEN RAISE EXCEPTION 'tip'; END IF;
+   v_dep:=NULL;
+   IF v_d.depinde_de_uid IS NOT NULL THEN
+    SELECT * INTO v_p FROM public.izo_declaratii WHERE uid=v_d.depinde_de_uid;
+    IF NOT FOUND OR v_p.versiune IS DISTINCT FROM v_d.depinde_de_versiune
+     OR v_p.proiect_id<>v_d.proiect_id OR v_p.tronson_id<>v_d.tronson_id THEN RAISE EXCEPTION 'dependenta'; END IF;
+    v_dep:=v_p.id;
+    IF v_p.stare<>'aprobata' AND NOT v_p.id=ANY(v_done) THEN
+     IF NOT v_p.id=ANY(p_ids) THEN RAISE EXCEPTION 'dependenta_lipsa'; END IF;
+     CONTINUE;
+    END IF;
+   END IF;
+   -- A weld waits for every endpoint's mount, including another session in this lot.
+   SELECT * INTO v_s FROM public.izo_suduri WHERE declaratie_id=v_d.id AND stare='declarata';
+   IF FOUND THEN
+    v_wait:=false; v_nc:=0; v_target:=NULL;
+    FOR v_cap IN SELECT key,value FROM jsonb_each(v_caps) WHERE (value->>'sudura_id')::bigint=v_s.id LOOP
+     v_nc:=v_nc+1;
+     IF v_target=(v_cap.value->>'uid')::uuid THEN RAISE EXCEPTION 'r4'; END IF;
+     v_target:=(v_cap.value->>'uid')::uuid;
+     v_cb:=v_state->(v_cap.value->>'uid');
+     IF v_cb IS NULL THEN SELECT to_jsonb(b) INTO v_cb FROM public.magazie_bucati b WHERE b.uid=v_target; END IF;
+     IF v_d.tip='montaj' AND (v_cb->>'id')::bigint=v_d.bucata_id OR v_d.tip='montaj' AND v_target=v_d.bucata_decl_uid THEN
+      v_cb:=v_cb||'{"stare":"montata"}'::jsonb;
+     END IF;
+     IF v_cb IS NULL OR v_cb->>'stare'<>'montata' THEN
+      IF EXISTS(SELECT 1 FROM public.izo_declaratii d LEFT JOIN public.magazie_bucati b ON b.id=d.bucata_id
+       WHERE d.id=ANY(v_left) AND d.id<>v_d.id AND d.tip='montaj' AND coalesce(b.uid,d.bucata_decl_uid)=v_target) THEN
+       v_wait:=true;
+      ELSE RAISE EXCEPTION 'r4'; END IF;
+     END IF;
+     IF v_cb IS NOT NULL AND ((v_cb->>'proiect_id')::bigint IS DISTINCT FROM v_d.proiect_id
+      OR (v_cb->>'tronson_id')::bigint IS DISTINCT FROM v_d.tronson_id
+      OR v_cap.value->>'capat_litera' NOT IN (v_cb->>'capat_stanga',v_cb->>'capat_dreapta')) THEN RAISE EXCEPTION 'r4'; END IF;
+    END LOOP;
+    IF v_nc<>2 THEN RAISE EXCEPTION 'r4'; END IF;
+    IF v_wait THEN CONTINUE; END IF;
+   ELSIF v_d.payload ? 'sudura' OR v_d.tip='cuplare' THEN RAISE EXCEPTION 'r4'; END IF;
+   IF v_d.tip<>'cuplare' THEN
+   IF v_d.tip='montaj' AND v_d.identificare='nerezolvata' THEN RAISE EXCEPTION 'stare'; END IF;
+   SELECT b.uid INTO v_uid FROM public.magazie_bucati b
+    WHERE b.id=CASE WHEN v_d.tip='taiere' THEN v_d.sursa_bucata_id ELSE v_d.bucata_id END;
+   v_uid:=coalesce(v_uid,CASE WHEN v_d.tip='taiere' THEN v_d.sursa_decl_uid ELSE v_d.bucata_decl_uid END);
+   IF v_uid IS NULL THEN RAISE EXCEPTION 'stare'; END IF;
+   v_b:=v_state->v_uid::text;
+   IF v_b IS NULL THEN SELECT to_jsonb(b) INTO v_b FROM public.magazie_bucati b WHERE b.uid=v_uid; END IF;
+   IF v_b IS NULL OR v_b->>'stare' NOT IN ('pe_tronson','montata') OR v_b->>'stare'='montata' AND v_d.tip<>'taiere' OR (v_b->>'tronson_id')::bigint IS DISTINCT FROM v_d.tronson_id
+    OR (v_b->>'proiect_id')::bigint IS DISTINCT FROM v_d.proiect_id OR v_b->>'tip_cod' IS NULL
+    THEN RAISE EXCEPTION 'stare'; END IF;
+   IF v_b->>'executie_teava_id' IS NOT NULL THEN RAISE EXCEPTION 'bucata_in_pachet'; END IF;
+   IF coalesce(v_d.sursa_decl_uid,v_d.bucata_decl_uid) IS NOT NULL THEN
+    SELECT * INTO v_c FROM public.izo_bucati_declarate WHERE uid=v_uid;
+    IF NOT FOUND OR v_c.declaratie_id IS DISTINCT FROM v_dep OR v_c.destinatie<>'montaj'
+     OR v_c.stare NOT IN ('declarata','aprobata') THEN RAISE EXCEPTION 'dependenta'; END IF;
+   END IF;
+   v_root:=(v_b->>'radacina_id')::bigint;
+   IF cardinality(public.fn_izo_pv_lipsa(ARRAY[v_root]))>0 THEN RAISE EXCEPTION 'fara_pv'; END IF;
+   SELECT * INTO v_res FROM public.izo_rezervari r WHERE r.declaratie_id=v_d.id AND r.declaratie_versiune=v_d.versiune
+    AND r.activa AND r.expira_dupa IS NULL AND (r.bucata_id=(v_b->>'id')::bigint OR r.bucata_decl_uid=v_uid);
+   IF NOT FOUND THEN RAISE EXCEPTION 'rezervare_pierduta'; END IF;
+   IF coalesce(v_d.payload#>>'{confirmare,mod}','') NOT IN ('marcaj','taiata','masurat','marcaj_diferit') THEN
+    RAISE EXCEPTION 'lungime_neconfirmata'; END IF;
+   IF v_d.payload#>>'{confirmare,mod}'='marcaj' AND (v_d.payload#>>'{confirmare,cm}')::integer
+    IS DISTINCT FROM round((v_b->>'lungime_mm')::numeric/10)::integer%100 THEN RAISE EXCEPTION 'marcaj'; END IF;
+   v_mm:=public.fn_izo_corectie_mm(v_d.id);
+   IF v_mm IS NOT NULL THEN
+    IF EXISTS(SELECT 1 FROM public.magazie_bucati b WHERE b.proiect_id=v_d.proiect_id AND b.uid<>v_uid
+     AND b.stare NOT IN ('taiata','anulata') AND b.serie_canon=v_b->>'serie_canon' AND b.sarja IS NOT DISTINCT FROM v_b->>'sarja'
+     AND b.lungime_cm=round(v_mm::numeric/10)::integer) THEN RAISE EXCEPTION 'r1d'; END IF;
+    v_b:=v_b||jsonb_build_object('lungime_mm',v_mm);
+   END IF;
+   IF v_d.tip='montaj' THEN
+    IF (v_d.payload->>'lungime_montata_mm')::integer IS DISTINCT FROM (v_b->>'lungime_mm')::integer THEN RAISE EXCEPTION 'stare'; END IF;
+    v_state:=jsonb_set(v_state,ARRAY[v_uid::text],v_b||'{"stare":"montata"}');
+   ELSE
+    IF v_b->>'executie_teava_id' IS NOT NULL THEN RAISE EXCEPTION 'bucata_in_pachet'; END IF;
+    IF v_b->>'stare'='montata' THEN
+     SELECT count(*) INTO v_nc FROM jsonb_each(v_caps) x WHERE x.value->>'uid'=v_uid::text AND x.value->>'stare_sudura'='aprobata';
+     IF v_nc NOT IN (1,2) THEN RAISE EXCEPTION 'ramura_neacoperita'; END IF;
+     IF (SELECT count(*) FROM public.izo_bucati_declarate c WHERE c.declaratie_id=v_d.id AND c.stare='declarata')<>v_nc+1
+      OR (SELECT count(*) FROM public.izo_bucati_declarate c WHERE c.declaratie_id=v_d.id AND c.stare='declarata' AND c.destinatie='ramane_montat')<>v_nc
+      OR (SELECT count(*) FROM public.izo_bucati_declarate c WHERE c.declaratie_id=v_d.id AND c.stare='declarata' AND c.destinatie='depozit')<>1 THEN RAISE EXCEPTION 'ramura_gresita'; END IF;
+    END IF;
+    IF v_b->>'tip_cod'<>'teava' THEN RAISE EXCEPTION 'tip_taiere'; END IF;
+    IF (v_d.payload->>'baza_mm')::integer IS DISTINCT FROM (v_b->>'lungime_mm')::integer THEN
+     RAISE EXCEPTION 'necesita_corectie'; END IF;
+    SELECT sum(c.lungime_mm),count(*) INTO v_sum,v_count FROM public.izo_bucati_declarate c
+     WHERE c.declaratie_id=v_d.id AND c.declaratie_versiune=v_d.versiune AND c.stare='declarata';
+    IF v_count NOT BETWEEN 2 AND 3 OR v_sum IS DISTINCT FROM (v_b->>'lungime_mm')::bigint THEN RAISE EXCEPTION 'r3'; END IF;
+    v_state:=jsonb_set(v_state,ARRAY[v_uid::text],v_b||'{"stare":"taiata"}');
+    v_prev:=v_b->>'capat_stanga';
+    FOR v_c IN SELECT * FROM public.izo_bucati_declarate WHERE declaratie_id=v_d.id AND stare='declarata' ORDER BY cod_bucata LOOP
+     IF v_c.declaratie_versiune<>v_d.versiune OR v_c.radacina_id<>v_root OR v_c.capat_stanga IS DISTINCT FROM v_prev
+      OR v_c.cod_bucata IS DISTINCT FROM v_c.capat_stanga||v_c.capat_dreapta THEN RAISE EXCEPTION 'geometrie'; END IF;
+     v_prev:=v_c.capat_dreapta;
+     IF v_c.destinatie NOT IN ('montaj','ramane_montat','depozit') OR v_c.destinatie='ramane_montat' AND v_b->>'stare'<>'montata' THEN RAISE EXCEPTION 'ramura_neacoperita'; END IF;
+     IF v_c.destinatie='depozit' AND NOT EXISTS(SELECT 1 FROM public.logistica_depozite dep
+      JOIN public.executie_proiecte pr ON pr.site_id=dep.site_id WHERE pr.id=v_d.proiect_id AND dep.activ
+       AND dep.id=coalesce(v_c.depozit_destinatie_id,(v_b#>>'{atribute,depozit_origine_id}')::integer)) THEN RAISE EXCEPTION 'depozit_invalid'; END IF;
+     IF EXISTS(SELECT 1 FROM public.magazie_bucati b WHERE b.proiect_id=v_d.proiect_id AND b.uid<>v_uid
+      AND coalesce(v_state->b.uid::text->>'stare',b.stare) NOT IN ('taiata','anulata')
+      AND b.serie_canon=v_b->>'serie_canon' AND b.sarja IS NOT DISTINCT FROM v_b->>'sarja'
+      AND b.lungime_cm=round(v_c.lungime_mm::numeric/10)::integer)
+      OR EXISTS(SELECT 1 FROM jsonb_each(v_state) x WHERE x.key<>v_uid::text AND x.value->>'stare' NOT IN ('taiata','anulata')
+       AND x.value->>'serie_canon'=v_b->>'serie_canon' AND x.value->>'sarja' IS NOT DISTINCT FROM v_b->>'sarja'
+       AND round((x.value->>'lungime_mm')::numeric/10)=round(v_c.lungime_mm::numeric/10))
+      OR EXISTS(SELECT 1 FROM public.izo_bucati_declarate c JOIN public.magazie_bucati root ON root.id=c.radacina_id
+       WHERE c.stare='declarata' AND c.declaratie_id<>v_d.id AND c.uid<>v_uid
+        AND root.serie_canon=v_b->>'serie_canon' AND root.sarja IS NOT DISTINCT FROM v_b->>'sarja'
+        AND round(c.lungime_mm::numeric/10)=round(v_c.lungime_mm::numeric/10)) THEN RAISE EXCEPTION 'r1d'; END IF;
+     v_state:=jsonb_set(v_state,ARRAY[v_c.uid::text],v_b||jsonb_build_object('id',NULL,'uid',v_c.uid,
+      'capat_stanga',v_c.capat_stanga,'capat_dreapta',v_c.capat_dreapta,'cod_bucata',v_c.cod_bucata,
+      'lungime_mm',v_c.lungime_mm,'stare',CASE WHEN v_c.destinatie='montaj' THEN 'pe_tronson' WHEN v_c.destinatie='ramane_montat' THEN 'montata' ELSE 'in_tranzit' END));
+    END LOOP;
+    IF v_b->>'stare'='montata' THEN
+     FOR v_cap IN SELECT key,value FROM jsonb_each(v_caps) WHERE value->>'uid'=v_uid::text LOOP
+      SELECT c.uid INTO v_target FROM public.izo_bucati_declarate c WHERE c.declaratie_id=v_d.id AND c.stare='declarata'
+       AND c.destinatie='ramane_montat' AND v_cap.value->>'capat_litera' IN (c.capat_stanga,c.capat_dreapta);
+      IF NOT FOUND THEN RAISE EXCEPTION 'ramura_gresita'; END IF;
+      v_caps:=jsonb_set(v_caps,ARRAY[v_cap.key],v_cap.value||jsonb_build_object('uid',v_target));
+     END LOOP;
+     IF EXISTS(SELECT 1 FROM public.izo_bucati_declarate c WHERE c.declaratie_id=v_d.id AND c.stare='declarata'
+      AND c.destinatie='ramane_montat' AND NOT EXISTS(SELECT 1 FROM jsonb_each(v_caps) x WHERE x.value->>'uid'=c.uid::text)) THEN RAISE EXCEPTION 'ramura_gresita'; END IF;
+     IF EXISTS(SELECT 1 FROM public.izo_bucati_declarate c WHERE c.declaratie_id=v_d.id AND c.stare='declarata'
+      AND c.destinatie='ramane_montat' AND NOT EXISTS(SELECT 1 FROM public.izo_rezervari r WHERE r.bucata_decl_uid=c.uid
+       AND r.declaratie_id=v_d.id AND r.declaratie_versiune=v_d.versiune AND r.activa AND r.expira_dupa IS NULL)) THEN RAISE EXCEPTION 'rezervare_pierduta'; END IF;
+    END IF;
+    IF v_prev IS DISTINCT FROM v_b->>'capat_dreapta' THEN RAISE EXCEPTION 'geometrie'; END IF;
+   END IF;
+   END IF; -- non-coupling
+   IF v_s.id IS NOT NULL THEN
+    FOR v_cap IN SELECT key,value FROM jsonb_each(v_caps) WHERE (value->>'sudura_id')::bigint=v_s.id LOOP
+     v_caps:=jsonb_set(v_caps,ARRAY[v_cap.key],v_cap.value||'{"stare_sudura":"aprobata"}'::jsonb);
+    END LOOP;
+   END IF;
+   v_done:=array_append(v_done,v_d.id); v_order:=array_append(v_order,v_d.id);
+   v_left:=array_remove(v_left,v_d.id); v_progress:=true;
+  END LOOP;
+  IF NOT v_progress THEN RAISE EXCEPTION 'ciclu'; END IF;
+ END LOOP;
+ RETURN jsonb_build_object('ordine',to_jsonb(v_order),'bucati',v_state,'capete',v_caps);
+END $f$;
   RESET ROLE;
   REVOKE CREATE ON SCHEMA public FROM izo_montaj_writer;
   IF has_schema_privilege('izo_montaj_writer', 'public', 'CREATE') OR current_user IS DISTINCT FROM 'postgres' THEN
     RAISE EXCEPTION '20270311a revenire: CREATE ramas la izo_montaj_writer sau rolul nerestabilit';
   END IF;
 END $montaj$;
+
+DO $teren$
+BEGIN
+  GRANT CREATE ON SCHEMA public TO izo_teren_editor;
+  SET LOCAL ROLE izo_teren_editor;
+  CREATE OR REPLACE FUNCTION public.fn_izo_teren_op(p_dispozitiv uuid, p_op jsonb, p_payload jsonb, p_emp bigint, p_hash text, p_front public.izo_fronturi) RETURNS jsonb
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+DECLARE v_s public.izo_preverificari; v_d public.izo_declaratii; v_b public.magazie_bucati;
+ v_c public.izo_bucati_declarate; v_cfg public.izo_proiect_config;
+ v_uid uuid:=public.fn_izo_uid(); v_type text:=p_op->>'tip_op'; v_id uuid:=(p_op->>'op_id')::uuid;
+ v_p jsonb:=p_payload; v_ref jsonb; v_child jsonb; v_source bigint; v_decl uuid; v_root bigint;
+ v_len integer; v_base integer; v_sum integer; v_n integer; v_i integer; v_letter integer; v_points integer[];
+ v_code text; v_left text; v_right text; v_prev text; v_state text:='ciorna'; v_ident text;
+ v_conflict text; v_date date; v_json jsonb; v_response jsonb; v_gps jsonb; v_affected bigint;
+BEGIN
+ IF (p_op->>'versiune_format')::integer IS DISTINCT FROM 1 THEN RAISE EXCEPTION 'versiune_format' USING ERRCODE='IZ001'; END IF;
+ IF v_type='sesiune_deschide' THEN
+  SELECT * INTO v_s FROM public.izo_preverificari WHERE uid=(v_p->>'uid')::uuid;
+  IF FOUND THEN
+   IF v_s.autor_profile_id<>v_uid OR v_s.proiect_id<>p_front.proiect_id OR v_s.tronson_id<>p_front.tronson_id THEN
+    RAISE EXCEPTION 'ref_alt_autor' USING ERRCODE='IZ001'; END IF;
+   IF v_s.dispozitiv_id IS DISTINCT FROM p_dispozitiv OR v_s.zi IS DISTINCT FROM (v_p->>'zi')::date
+    OR v_s.stare<>'deschisa' THEN RAISE EXCEPTION 'sesiune_stare' USING ERRCODE='IZ002'; END IF;
+   RETURN jsonb_build_object('cod','acceptat','sesiune_id',v_s.id,'versiune',v_s.versiune);
+  END IF;
+  IF (v_p->>'zi')::date IS DISTINCT FROM (now() AT TIME ZONE 'Europe/Bucharest')::date THEN RAISE EXCEPTION 'zi' USING ERRCODE='IZ001'; END IF;
+  INSERT INTO public.izo_preverificari(uid,proiect_id,tronson_id,autor_profile_id,dispozitiv_id)
+   VALUES((v_p->>'uid')::uuid,p_front.proiect_id,p_front.tronson_id,v_uid,p_dispozitiv) RETURNING * INTO v_s;
+  RETURN jsonb_build_object('cod','acceptat','sesiune_id',v_s.id,'versiune',v_s.versiune);
+ END IF;
+ SELECT * INTO v_s FROM public.izo_preverificari WHERE uid=(v_p->>'preverificare_uid')::uuid;
+ IF NOT FOUND OR v_s.autor_profile_id<>v_uid OR v_s.proiect_id<>p_front.proiect_id OR v_s.tronson_id<>p_front.tronson_id THEN
+  RAISE EXCEPTION 'ref_alt_autor' USING ERRCODE='IZ001'; END IF;
+ IF v_s.stare<>'deschisa' AND NOT (v_s.stare='trimisa' AND v_type='decl_salveaza') THEN RAISE EXCEPTION 'sesiune_stare' USING ERRCODE='IZ002'; END IF;
+ IF v_type='sesiune_trimite' THEN
+  IF EXISTS(SELECT 1 FROM public.izo_suduri w JOIN public.izo_declaratii d ON d.id=w.declaratie_id
+   WHERE d.preverificare_id=v_s.id AND w.stare='declarata'
+    AND (SELECT count(*) FROM public.izo_suduri_capete c WHERE c.sudura_id=w.id AND c.activ)<>2) THEN
+   RAISE EXCEPTION 'r4' USING ERRCODE='IZ002'; END IF;
+  IF EXISTS(SELECT 1 FROM public.izo_declaratii WHERE preverificare_id=v_s.id AND stare IN ('conflict','blocata','revizie_ceruta')) THEN
+   RAISE EXCEPTION 'rand_blocant' USING ERRCODE='IZ002'; END IF;
+  IF (SELECT coalesce(jsonb_agg(jsonb_build_object('uid',uid,'versiune',versiune) ORDER BY uid),'[]'::jsonb)
+    FROM public.izo_declaratii WHERE preverificare_id=v_s.id AND stare='ciorna') IS DISTINCT FROM
+   (SELECT coalesce(jsonb_agg(x ORDER BY x->>'uid'),'[]'::jsonb) FROM jsonb_array_elements(v_p->'randuri') x) THEN
+   RAISE EXCEPTION 'cas' USING ERRCODE='IZ002'; END IF;
+  IF EXISTS(SELECT 1 FROM public.izo_declaratii d WHERE preverificare_id=v_s.id AND stare='ciorna' AND tip<>'cuplare' AND identificare IS DISTINCT FROM 'nerezolvata'
+   AND NOT EXISTS(SELECT 1 FROM public.izo_rezervari r WHERE r.declaratie_id=d.id AND r.activa AND (r.expira_dupa IS NULL OR r.expira_dupa>now()))) THEN
+   RAISE EXCEPTION 'rezervare_pierduta' USING ERRCODE='IZ002'; END IF;
+  UPDATE public.izo_declaratii SET stare=CASE WHEN identificare='nerezolvata' THEN 'in_verificare' ELSE 'trimisa' END,
+   server_ver=nextval('public.izo_server_ver_seq') WHERE preverificare_id=v_s.id AND stare='ciorna';
+  UPDATE public.izo_rezervari SET expira_dupa=NULL,server_ver=nextval('public.izo_server_ver_seq') WHERE activa
+   AND declaratie_id IN (SELECT id FROM public.izo_declaratii WHERE preverificare_id=v_s.id);
+  UPDATE public.izo_preverificari SET stare='trimisa',trimisa_la=now(),trimisa_op_id=v_id,versiune=versiune+1,
+   server_ver=nextval('public.izo_server_ver_seq') WHERE id=v_s.id;
+  RETURN jsonb_build_object('cod','acceptat','sesiune_id',v_s.id);
+ END IF;
+ IF v_type NOT IN ('decl_salveaza','decl_sterge') THEN RAISE EXCEPTION 'tip_op' USING ERRCODE='IZ001'; END IF;
+ SELECT * INTO v_d FROM public.izo_declaratii WHERE uid=(v_p->>'uid')::uuid;
+ IF v_s.stare='trimisa' AND (v_d.id IS NULL OR v_d.stare NOT IN ('revizie_ceruta','conflict','blocata')) THEN
+  RAISE EXCEPTION 'sesiune_stare' USING ERRCODE='IZ002'; END IF;
+ IF FOUND THEN
+  IF v_d.declarat_de<>v_uid OR v_d.preverificare_id<>v_s.id THEN RAISE EXCEPTION 'ref_alt_autor' USING ERRCODE='IZ001'; END IF;
+  IF v_d.versiune IS DISTINCT FROM (v_p->>'versiune_baza')::integer OR v_d.stare NOT IN ('ciorna','conflict','blocata','revizie_ceruta') THEN
+   RAISE EXCEPTION 'cas' USING ERRCODE='IZ002'; END IF;
+ ELSE
+  IF (v_p->>'versiune_baza')::integer IS DISTINCT FROM 0 OR v_type='decl_sterge' THEN RAISE EXCEPTION 'cas' USING ERRCODE='IZ002'; END IF;
+ END IF;
+ IF v_d.id IS NOT NULL THEN
+  -- Entire author/project declaration closure was locked before any root lock.
+  WITH RECURSIVE deps AS (SELECT uid FROM public.izo_declaratii WHERE depinde_de_uid=v_d.uid
+   UNION SELECT d.uid FROM public.izo_declaratii d JOIN deps x ON d.depinde_de_uid=x.uid)
+  UPDATE public.izo_declaratii SET stare_inainte_blocare=stare,stare='blocata',blocata_motiv=CASE WHEN v_type='decl_sterge' THEN 'dependenta_anulata' ELSE 'dependenta_in_revizie' END,server_ver=nextval('public.izo_server_ver_seq')
+   WHERE uid IN (SELECT uid FROM deps) AND stare IN ('ciorna','conflict','trimisa','in_verificare','revizie_ceruta');
+  UPDATE public.izo_rezervari SET activa=false,eliberata_la=now(),motiv_eliberare=CASE WHEN v_type='decl_sterge' THEN 'stearsa' ELSE 'versiune_noua' END,
+   server_ver=nextval('public.izo_server_ver_seq') WHERE declaratie_id=v_d.id AND activa;
+  PERFORM public.fn_izo_suduri_invalideaza(ARRAY[v_d.id]);
+  UPDATE public.izo_bucati_declarate SET stare='anulata',server_ver=nextval('public.izo_server_ver_seq') WHERE declaratie_id=v_d.id AND stare='declarata';
+ END IF;
+ IF v_type='decl_sterge' THEN
+  UPDATE public.izo_declaratii SET stare='stearsa',stare_inainte_blocare=NULL,blocata_motiv=NULL,versiune=versiune+1,ultimul_op_id=v_id,
+   server_ver=nextval('public.izo_server_ver_seq') WHERE id=v_d.id RETURNING * INTO v_d;
+  INSERT INTO public.izo_declaratii_versiuni(declaratie_id,versiune,payload,hash_cerere,op_id) VALUES(v_d.id,v_d.versiune,v_p,p_hash,v_id);
+  RETURN jsonb_build_object('cod','acceptat','uid',v_d.uid,'versiune',v_d.versiune,'stare',v_d.stare);
+ END IF;
+ IF v_p->>'tip' NOT IN ('montaj','taiere','cuplare') OR v_p->>'tip' IS NULL THEN
+  RAISE EXCEPTION 'necesita_suduri_capete_E4b2' USING ERRCODE='IZ001'; END IF;
+ IF v_p ? 'depinde_de_uid' THEN
+  IF NOT EXISTS(SELECT 1 FROM public.izo_declaratii WHERE uid=(v_p->>'depinde_de_uid')::uuid AND declarat_de=v_uid
+   AND proiect_id=p_front.proiect_id AND tronson_id=p_front.tronson_id AND versiune=(v_p->>'depinde_de_versiune')::integer
+   AND stare IN ('ciorna','trimisa','aprobata')) THEN RAISE EXCEPTION 'dependenta' USING ERRCODE='IZ003'; END IF;
+  IF (v_p->>'depinde_de_uid')::uuid=(v_p->>'uid')::uuid THEN RAISE EXCEPTION 'ciclu' USING ERRCODE='IZ001'; END IF;
+  IF EXISTS(WITH RECURSIVE parinti AS (
+   SELECT uid,depinde_de_uid FROM public.izo_declaratii WHERE uid=(v_p->>'depinde_de_uid')::uuid
+   UNION SELECT d.uid,d.depinde_de_uid FROM public.izo_declaratii d JOIN parinti p ON d.uid=p.depinde_de_uid)
+   SELECT 1 FROM parinti WHERE uid=(v_p->>'uid')::uuid) THEN RAISE EXCEPTION 'ciclu' USING ERRCODE='IZ001'; END IF;
+ END IF;
+ v_date:=coalesce((v_p->>'data_montaj')::date,(now() AT TIME ZONE 'Europe/Bucharest')::date);
+ IF v_date>(now() AT TIME ZONE 'Europe/Bucharest')::date THEN RAISE EXCEPTION 'data_viitoare' USING ERRCODE='IZ001'; END IF;
+ SELECT * INTO STRICT v_cfg FROM public.fn_izo_proiect_config_citeste(p_front.proiect_id);
+ IF v_p->>'tip'<>'cuplare' THEN
+ v_ref:=CASE WHEN v_p->>'tip'='taiere' THEN v_p->'sursa' ELSE v_p->'bucata' END;
+ v_source:=(v_ref->>'bucata_id')::bigint; v_decl:=(v_ref->>'decl_uid')::uuid;
+ IF num_nonnulls(v_source,v_decl)>1 THEN RAISE EXCEPTION 'resursa' USING ERRCODE='IZ001'; END IF;
+ IF v_decl IS NOT NULL THEN
+  SELECT * INTO v_c FROM public.izo_bucati_declarate WHERE uid=v_decl;
+  IF NOT FOUND OR NOT EXISTS(SELECT 1 FROM public.izo_declaratii WHERE id=v_c.declaratie_id AND declarat_de=v_uid
+   AND proiect_id=p_front.proiect_id AND tronson_id=p_front.tronson_id AND uid=(v_p->>'depinde_de_uid')::uuid
+   AND versiune=(v_p->>'depinde_de_versiune')::integer AND stare IN ('ciorna','trimisa','aprobata')) THEN
+   RAISE EXCEPTION 'ref_alt_autor' USING ERRCODE='IZ001'; END IF;
+  SELECT id INTO v_source FROM public.magazie_bucati WHERE uid=v_decl;
+  IF v_source IS NOT NULL THEN v_decl:=NULL;
+  ELSIF v_c.stare<>'declarata' OR v_c.destinatie<>'montaj' THEN RAISE EXCEPTION 'copil_indisponibil' USING ERRCODE='IZ002'; END IF;
+ END IF;
+ IF v_source IS NOT NULL THEN
+  SELECT * INTO v_b FROM public.magazie_bucati WHERE id=v_source;
+  IF NOT FOUND OR v_b.proiect_id<>p_front.proiect_id OR v_b.tip_cod IS NULL THEN RAISE EXCEPTION 'bucata' USING ERRCODE='IZ001'; END IF;
+  IF v_b.stare='carantina' THEN RAISE EXCEPTION 'carantina' USING ERRCODE='IZ001'; END IF;
+  IF NOT (v_b.stare IN ('pe_tronson','montata') AND (v_b.stare<>'montata' OR v_p->>'tip'='taiere') AND v_b.tronson_id=p_front.tronson_id OR v_b.stare IN ('sosit','receptionat','retur') AND v_b.depozit_id IS NOT NULL) THEN
+   RAISE EXCEPTION 'stare_bucata' USING ERRCODE='IZ002'; END IF;
+  v_root:=coalesce(v_b.radacina_id,v_b.id); v_len:=v_b.lungime_mm;
+  IF cardinality(public.fn_izo_pv_lipsa(ARRAY[v_root]))>0 THEN RAISE EXCEPTION 'fara_pv' USING ERRCODE='IZ001'; END IF;
+  IF v_b.stare='pe_tronson' AND EXISTS(SELECT 1 FROM public.magazie_bucati_miscari m JOIN public.magazie_bucati_evenimente e ON e.id=m.eveniment_id
+   WHERE m.bucata_id=v_source AND e.tip='livrare' AND (e.ora_server AT TIME ZONE 'Europe/Bucharest')::date>v_date) THEN
+   RAISE EXCEPTION 'data_inainte_iesire' USING ERRCODE='IZ001'; END IF;
+ ELSE
+  v_root:=v_c.radacina_id; v_len:=v_c.lungime_mm;
+  IF v_root IS NOT NULL THEN SELECT * INTO v_b FROM public.magazie_bucati WHERE id=v_root; END IF;
+ END IF;
+ IF v_source IS NULL AND v_decl IS NULL THEN
+  IF v_p->>'tip'<>'montaj' OR length(coalesce(v_p->>'serie_bruta',''))=0 OR (v_p->>'lungime_masurata_mm')::integer IS NULL THEN
+   RAISE EXCEPTION 'identificare' USING ERRCODE='IZ001'; END IF;
+  v_ident:='nerezolvata'; v_len:=(v_p->>'lungime_masurata_mm')::integer;
+ ELSE v_ident:=CASE WHEN v_decl IS NULL THEN 'bucata' ELSE 'bucata_decl' END; END IF;
+ -- O serie nerezolvata se lamureste exclusiv prin MP, inclusiv dupa o revizie.
+ IF v_d.identificare='nerezolvata' AND v_ident IS DISTINCT FROM 'nerezolvata' THEN
+  RAISE EXCEPTION 'serie_context' USING ERRCODE='IZ001'; END IF;
+ IF v_len IS NULL OR v_len<=0 OR v_len>v_cfg.lungime_max_mm THEN RAISE EXCEPTION 'lungime' USING ERRCODE='IZ001'; END IF;
+ IF coalesce(v_p#>>'{confirmare,mod}','') NOT IN ('marcaj','marcaj_diferit','masurat','taiata') THEN RAISE EXCEPTION 'lungime_neconfirmata' USING ERRCODE='IZ001'; END IF;
+ IF v_p#>>'{confirmare,mod}'='marcaj' AND (v_p#>>'{confirmare,cm}')::integer IS DISTINCT FROM (round(v_len::numeric/10)::integer % 100) THEN
+  RAISE EXCEPTION 'confirmare_cm' USING ERRCODE='IZ001'; END IF;
+ IF v_p->>'tip'='montaj' THEN
+  IF v_p#>>'{confirmare,mod}' IN ('masurat','marcaj_diferit') AND abs(coalesce((v_p#>>'{confirmare,masurata_mm}')::integer,(v_p->>'lungime_masurata_mm')::integer,v_len)-v_len)>v_cfg.toleranta_mm
+   AND (v_source IS DISTINCT FROM v_root OR EXISTS(SELECT 1 FROM public.magazie_bucati b WHERE b.parinte_id=v_source)
+    OR EXISTS(SELECT 1 FROM public.izo_bucati_declarate c WHERE c.radacina_id=v_root AND c.declaratie_id IS DISTINCT FROM v_d.id AND c.stare<>'anulata')) THEN
+   v_state:='conflict'; v_conflict:='corectie_in_arbore'; END IF;
+  -- Sudura si cele doua capete se valideaza dupa identitatea declaratiei.
+  IF (v_p->>'lungime_montata_mm')::integer IS NULL OR (v_p->>'lungime_montata_mm')::integer<>(CASE WHEN v_p#>>'{confirmare,mod}' ='marcaj_diferit' OR v_p#>>'{confirmare,mod}'='masurat' AND abs(coalesce((v_p#>>'{confirmare,masurata_mm}')::integer,(v_p->>'lungime_masurata_mm')::integer,v_len)-v_len)>v_cfg.toleranta_mm THEN coalesce((v_p#>>'{confirmare,masurata_mm}')::integer,(v_p->>'lungime_masurata_mm')::integer) ELSE v_len END) THEN RAISE EXCEPTION 'montaj_lungime' USING ERRCODE='IZ001'; END IF;
+ ELSE
+  v_base:=(v_p->>'baza_mm')::integer;
+  IF v_base IS NULL OR v_base<=0 OR v_base>v_cfg.lungime_max_mm THEN RAISE EXCEPTION 'baza' USING ERRCODE='IZ001'; END IF;
+  IF abs(v_base-v_len)>v_cfg.toleranta_mm AND (v_source IS DISTINCT FROM v_root OR EXISTS
+   (SELECT 1 FROM public.magazie_bucati WHERE radacina_id=v_root AND id<>v_root AND stare<>'anulata') OR EXISTS
+   (SELECT 1 FROM public.izo_bucati_declarate WHERE radacina_id=v_root AND declaratie_id IS DISTINCT FROM v_d.id AND stare<>'anulata')) THEN
+   v_state:='conflict'; v_conflict:='corectie_in_arbore'; END IF;
+  SELECT array_agg(value::integer ORDER BY ordinality) INTO v_points FROM jsonb_array_elements_text(v_p->'puncte_mm') WITH ORDINALITY;
+  v_n:=jsonb_array_length(v_p->'copii');
+  IF cardinality(v_points) NOT BETWEEN 1 AND 2 OR v_n IS DISTINCT FROM cardinality(v_points)+1 OR v_points[1]<=0
+   OR v_points[cardinality(v_points)]>=v_base OR (cardinality(v_points)=2 AND v_points[1]>=v_points[2]) THEN RAISE EXCEPTION 'puncte' USING ERRCODE='IZ001'; END IF;
+  v_sum:=0; v_i:=0;
+  FOR v_child IN SELECT value FROM jsonb_array_elements(v_p->'copii') LOOP
+   v_i:=v_i+1;
+   v_len:=(v_child->>'lungime_mm')::integer;
+   IF v_len IS NULL OR v_len<=0 OR v_len IS DISTINCT FROM
+    (CASE WHEN v_i=v_n THEN v_base ELSE v_points[v_i] END)-(CASE WHEN v_i=1 THEN 0 ELSE v_points[v_i-1] END) THEN RAISE EXCEPTION 'r3' USING ERRCODE='IZ001'; END IF;
+   v_sum:=v_sum+v_len;
+   IF v_child->>'destinatie' NOT IN ('montaj','ramane_montat','depozit') OR v_child->>'destinatie' IS NULL THEN RAISE EXCEPTION 'destinatie' USING ERRCODE='IZ001'; END IF;
+   IF EXISTS(SELECT 1 FROM public.magazie_bucati WHERE uid=(v_child->>'uid')::uuid) OR EXISTS
+    (SELECT 1 FROM public.izo_bucati_declarate WHERE uid=(v_child->>'uid')::uuid AND
+     (declaratie_id IS DISTINCT FROM v_d.id OR radacina_id IS DISTINCT FROM v_root OR parinte_bucata_id IS DISTINCT FROM v_source OR parinte_decl_uid IS DISTINCT FROM v_decl)) THEN RAISE EXCEPTION 'uid_alt_arbore' USING ERRCODE='IZ002'; END IF;
+   IF EXISTS(SELECT 1 FROM public.magazie_bucati b WHERE b.proiect_id=p_front.proiect_id AND b.id IS DISTINCT FROM v_source AND b.stare NOT IN ('taiata','anulata')
+    AND b.serie_canon=v_b.serie_canon AND b.sarja IS NOT DISTINCT FROM v_b.sarja AND b.lungime_cm=round(v_len::numeric/10)::integer) THEN
+    v_state:='conflict'; v_conflict:='r1d'; END IF;
+   IF (SELECT count(*) FROM jsonb_array_elements(v_p->'copii') c WHERE round((c->>'lungime_mm')::numeric/10)=round(v_len::numeric/10))>1 OR EXISTS
+    (SELECT 1 FROM public.izo_bucati_declarate c JOIN public.magazie_bucati b ON b.id=c.radacina_id
+     WHERE c.stare='declarata' AND c.declaratie_id IS DISTINCT FROM v_d.id AND c.uid IS DISTINCT FROM v_decl
+      AND b.serie_canon=v_b.serie_canon AND b.sarja IS NOT DISTINCT FROM v_b.sarja AND round(c.lungime_mm::numeric/10)=round(v_len::numeric/10)) THEN
+    v_state:='conflict'; v_conflict:='r1d'; END IF;
+  END LOOP;
+  IF v_sum<>v_base THEN RAISE EXCEPTION 'r3' USING ERRCODE='IZ001'; END IF;
+ END IF;
+ END IF; -- montaj / taiere; cuplarea rezerva capete, nu bucati
+ IF v_s.stare='trimisa' AND v_state='ciorna' THEN
+  v_state:=CASE WHEN v_ident='nerezolvata' THEN 'in_verificare' ELSE 'trimisa' END;
+ END IF;
+ -- Stable declaration identity; no facts are written to the registry.
+ IF v_d.id IS NULL THEN
+  INSERT INTO public.izo_declaratii(uid,preverificare_id,proiect_id,tronson_id,tip,versiune,declarat_de,declarat_de_angajat,dispozitiv_id,ultimul_op_id,
+   stare,conflict_cod,identificare,bucata_id,bucata_decl_uid,sursa_bucata_id,sursa_decl_uid,depinde_de_uid,depinde_de_versiune,payload,gps_prezent,data_montaj)
+  VALUES((v_p->>'uid')::uuid,v_s.id,p_front.proiect_id,p_front.tronson_id,v_p->>'tip',1,v_uid,p_emp,p_dispozitiv,v_id,v_state,v_conflict,
+   CASE WHEN v_p->>'tip'='montaj' THEN v_ident END,CASE WHEN v_p->>'tip'='montaj' THEN v_source END,CASE WHEN v_p->>'tip'='montaj' THEN v_decl END,
+   CASE WHEN v_p->>'tip'='taiere' THEN v_source END,CASE WHEN v_p->>'tip'='taiere' THEN v_decl END,
+   (v_p->>'depinde_de_uid')::uuid,(v_p->>'depinde_de_versiune')::integer,v_p,(p_op->'payload') ? 'gps',v_date) RETURNING * INTO v_d;
+ ELSE
+  IF v_d.tip<>v_p->>'tip' THEN RAISE EXCEPTION 'tip_imuabil' USING ERRCODE='IZ001'; END IF;
+  UPDATE public.izo_declaratii SET versiune=versiune+1,stare=v_state,conflict_cod=v_conflict,stare_inainte_blocare=NULL,blocata_motiv=NULL,
+   identificare=CASE WHEN tip='montaj' THEN v_ident END,bucata_id=CASE WHEN tip='montaj' THEN v_source END,bucata_decl_uid=CASE WHEN tip='montaj' THEN v_decl END,
+   sursa_bucata_id=CASE WHEN tip='taiere' THEN v_source END,sursa_decl_uid=CASE WHEN tip='taiere' THEN v_decl END,
+   depinde_de_uid=(v_p->>'depinde_de_uid')::uuid,depinde_de_versiune=(v_p->>'depinde_de_versiune')::integer,
+   payload=v_p,ultimul_op_id=v_id,gps_prezent=(p_op->'payload') ? 'gps',data_montaj=v_date,
+   server_ver=nextval('public.izo_server_ver_seq') WHERE id=v_d.id RETURNING * INTO v_d;
+ END IF;
+ IF v_source IS NOT NULL OR v_decl IS NOT NULL THEN
+  UPDATE public.izo_rezervari SET activa=false,eliberata_la=now(),motiv_eliberare='expirata',server_ver=nextval('public.izo_server_ver_seq')
+   WHERE activa AND expira_dupa<now() AND (bucata_id=v_source OR bucata_decl_uid=v_decl);
+  INSERT INTO public.izo_rezervari(proiect_id,tronson_id,declaratie_id,declaratie_versiune,autor_profile_id,bucata_id,bucata_decl_uid,din_depozit,expira_dupa)
+   VALUES(p_front.proiect_id,p_front.tronson_id,v_d.id,v_d.versiune,v_uid,v_source,v_decl,coalesce(v_b.depozit_id IS NOT NULL,false),
+    CASE WHEN v_s.stare='deschisa' THEN p_front.expira_la+interval '24 hours' END);
+ END IF;
+ IF v_d.tip='taiere' THEN
+  -- Never recycle letters, including letters of cancelled declarations.
+  SELECT coalesce(max(x.n),0) INTO v_letter FROM (
+   SELECT ascii(left(capat_stanga,1))-65 n FROM public.izo_bucati_declarate WHERE radacina_id=v_root
+   UNION ALL SELECT ascii(left(capat_dreapta,1))-65 FROM public.izo_bucati_declarate WHERE radacina_id=v_root
+   UNION ALL SELECT ascii(left(capat_stanga,1))-65 FROM public.magazie_bucati WHERE radacina_id=v_root
+   UNION ALL SELECT ascii(left(capat_dreapta,1))-65 FROM public.magazie_bucati WHERE radacina_id=v_root) x;
+  v_prev:=coalesce(v_c.capat_stanga,v_b.capat_stanga,'A'); v_i:=0;
+  FOR v_child IN SELECT value FROM jsonb_array_elements(v_p->'copii') LOOP
+   v_i:=v_i+1; v_left:=v_prev;
+   IF v_i=v_n THEN v_right:=coalesce(v_c.capat_dreapta,v_b.capat_dreapta,'B');
+   ELSE v_letter:=v_letter+1; IF v_letter>25 THEN RAISE EXCEPTION 'litere_epuizate' USING ERRCODE='IZ001'; END IF; v_right:=chr(65+v_letter); END IF;
+   INSERT INTO public.izo_bucati_declarate(uid,declaratie_id,declaratie_versiune,parinte_bucata_id,parinte_decl_uid,radacina_id,lungime_mm,lungime_calculata,
+    capat_stanga,capat_dreapta,cod_bucata,destinatie,depozit_destinatie_id)
+   VALUES((v_child->>'uid')::uuid,v_d.id,v_d.versiune,v_source,v_decl,v_root,(v_child->>'lungime_mm')::integer,coalesce((v_child->>'calculata')::boolean,false),
+    v_left,v_right,v_left||v_right,v_child->>'destinatie',(v_child->>'depozit_destinatie_id')::integer)
+   ON CONFLICT(uid) DO UPDATE SET declaratie_versiune=excluded.declaratie_versiune,lungime_mm=excluded.lungime_mm,
+    lungime_calculata=excluded.lungime_calculata,
+    capat_stanga=CASE WHEN izo_bucati_declarate.lungime_mm=excluded.lungime_mm THEN izo_bucati_declarate.capat_stanga ELSE excluded.capat_stanga END,
+    capat_dreapta=CASE WHEN izo_bucati_declarate.lungime_mm=excluded.lungime_mm THEN izo_bucati_declarate.capat_dreapta ELSE excluded.capat_dreapta END,
+    cod_bucata=CASE WHEN izo_bucati_declarate.lungime_mm=excluded.lungime_mm THEN izo_bucati_declarate.cod_bucata ELSE excluded.cod_bucata END,
+    destinatie=excluded.destinatie,depozit_destinatie_id=excluded.depozit_destinatie_id,stare='declarata',server_ver=nextval('public.izo_server_ver_seq');
+   IF v_child->>'destinatie'='ramane_montat' THEN
+    INSERT INTO public.izo_rezervari(proiect_id,tronson_id,declaratie_id,declaratie_versiune,autor_profile_id,bucata_decl_uid,din_depozit,expira_dupa)
+    VALUES(p_front.proiect_id,p_front.tronson_id,v_d.id,v_d.versiune,v_uid,(v_child->>'uid')::uuid,false,
+     CASE WHEN v_s.stare='deschisa' THEN p_front.expira_la+interval '24 hours' END);
+   END IF;
+   v_prev:=v_right;
+  END LOOP;
+ END IF;
+ PERFORM public.fn_izo_sudura_decl(v_d.id);
+ PERFORM public.fn_izo_taiere_ramura(v_d.id);
+ -- A changed/disappeared child cannot keep its old consumer reservation.
+ -- Rezervarea proprie a taierii tine copilul ramane_montat, nu consuma
+ -- lungimea lui: baza_mm a taierii este lungimea parintelui. Comparam doar
+ -- consumatorii distincti; anularea copilului elibereaza orice rezervare.
+ UPDATE public.izo_rezervari r SET activa=false,eliberata_la=now(),motiv_eliberare='parinte_anulat',
+  server_ver=nextval('public.izo_server_ver_seq') WHERE r.activa AND r.bucata_decl_uid IN
+   (SELECT c.uid FROM public.izo_bucati_declarate c WHERE c.declaratie_id=v_d.id AND
+    (c.stare='anulata' OR EXISTS(SELECT 1 FROM public.izo_declaratii d WHERE d.id=r.declaratie_id AND d.id<>c.declaratie_id
+      AND coalesce((d.payload->>'lungime_montata_mm')::integer,(d.payload->>'baza_mm')::integer) IS DISTINCT FROM c.lungime_mm)));
+ -- Keep the severe reason; only unchanged referenced children can restore a row.
+ UPDATE public.izo_declaratii d SET blocata_motiv='dependenta_anulata',server_ver=nextval('public.izo_server_ver_seq')
+ WHERE d.stare='blocata' AND d.depinde_de_uid=v_d.uid AND EXISTS
+  (SELECT 1 FROM public.izo_bucati_declarate c WHERE c.declaratie_id=v_d.id AND c.uid IN (d.bucata_decl_uid,d.sursa_decl_uid)
+    AND (c.stare='anulata' OR coalesce((d.payload->>'lungime_montata_mm')::integer,(d.payload->>'baza_mm')::integer) IS DISTINCT FROM c.lungime_mm));
+ IF v_d.stare='trimisa' THEN
+  -- Iterate in dependency order; a transitive descendant waits for its parent.
+  LOOP
+   UPDATE public.izo_declaratii d SET stare=d.stare_inainte_blocare,stare_inainte_blocare=NULL,blocata_motiv=NULL,
+    depinde_de_versiune=p.versiune,server_ver=nextval('public.izo_server_ver_seq')
+   FROM public.izo_declaratii p WHERE d.depinde_de_uid=p.uid AND d.proiect_id=p_front.proiect_id AND d.declarat_de=v_uid
+    AND d.id=ANY(public.fn_izo_dependenti(v_d.id))
+    AND d.stare='blocata' AND d.blocata_motiv='dependenta_in_revizie' AND p.stare IN ('trimisa','ciorna','conflict')
+    AND (coalesce(d.bucata_decl_uid,d.sursa_decl_uid) IS NULL OR EXISTS(SELECT 1 FROM public.izo_bucati_declarate c
+     WHERE c.uid=coalesce(d.bucata_decl_uid,d.sursa_decl_uid) AND c.declaratie_id=p.id AND c.stare='declarata'
+      AND c.lungime_mm=coalesce((d.payload->>'lungime_montata_mm')::integer,(d.payload->>'baza_mm')::integer)));
+   GET DIAGNOSTICS v_affected=ROW_COUNT; EXIT WHEN v_affected=0;
+  END LOOP;
+ END IF;
+ INSERT INTO public.izo_declaratii_versiuni(declaratie_id,versiune,payload,hash_cerere,op_id) VALUES(v_d.id,v_d.versiune,v_p,p_hash,v_id);
+ IF (p_op->'payload') ? 'gps' THEN
+  v_gps:=p_op#>'{payload,gps}';
+  IF jsonb_typeof(v_gps)<>'object' OR v_gps-ARRAY['lat','lon','precizie_m','la']<>'{}'::jsonb THEN RAISE EXCEPTION 'gps' USING ERRCODE='IZ001'; END IF;
+  INSERT INTO public.izo_declaratii_gps(declaratie_id,versiune,lat,lon,precizie_m,la)
+   VALUES(v_d.id,v_d.versiune,(v_gps->>'lat')::numeric,(v_gps->>'lon')::numeric,(v_gps->>'precizie_m')::numeric,(v_gps->>'la')::timestamptz);
+ END IF;
+ RETURN jsonb_build_object('cod','acceptat','uid',v_d.uid,'versiune',v_d.versiune,'stare',v_d.stare,'conflict_cod',v_d.conflict_cod);
+END $f$;
+  CREATE OR REPLACE FUNCTION public.fn_izo_sudura_decl(p_decl bigint) RETURNS void
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+DECLARE v_d public.izo_declaratii; v_s bigint; v_ref jsonb; v_b public.magazie_bucati;
+ v_c public.izo_bucati_declarate; v_part text; v_id bigint; v_uid uuid; v_letter text;
+BEGIN
+ SELECT * INTO STRICT v_d FROM public.izo_declaratii WHERE id=p_decl;
+ IF NOT v_d.payload ? 'sudura' THEN
+  IF v_d.tip='cuplare' OR coalesce(v_d.payload#>>'{amonte,tip}','inceput_lant')<>'inceput_lant' THEN
+   RAISE EXCEPTION 'r4' USING ERRCODE='IZ002'; END IF;
+  RETURN;
+ END IF;
+ IF v_d.tip NOT IN ('montaj','cuplare') OR (v_d.payload#>>'{sudura,nr}')::integer IS NULL
+  OR (v_d.payload#>>'{sudura,nr}')::integer<1 OR (coalesce(v_d.payload#>>'{sudura,sufix}','')<>'' AND NOT EXISTS(SELECT 1 FROM public.fn_izo_proiect_config_citeste(v_d.proiect_id) cfg WHERE cfg.proiect_id=v_d.proiect_id AND upper(v_d.payload#>>'{sudura,sufix}')=ANY(cfg.conventie_sufixe))) THEN
+  RAISE EXCEPTION 'sudura_cod' USING ERRCODE='IZ001'; END IF;
+ v_s:=public.fn_izo_sudura_ins(v_d.id,(v_d.payload#>>'{sudura,nr}')::integer,upper(coalesce(v_d.payload#>>'{sudura,sufix}','')),
+  CASE WHEN v_d.tip='cuplare' THEN 'cuplare' ELSE 'linie' END,v_d.payload->>'executant',v_d.payload->>'poanson',v_d.data_montaj);
+ FOREACH v_part IN ARRAY ARRAY['amonte','aval'] LOOP
+  v_ref:=CASE WHEN v_d.tip='cuplare' THEN v_d.payload->CASE WHEN v_part='amonte' THEN 'capat1' ELSE 'capat2' END
+   WHEN v_part='amonte' THEN v_d.payload->'amonte'
+   ELSE jsonb_build_object('bucata_id',v_d.bucata_id,'decl_uid',v_d.bucata_decl_uid,'capat',v_d.payload->>'capat_amonte') END;
+  v_id:=(v_ref->>'bucata_id')::bigint; v_uid:=(v_ref->>'decl_uid')::uuid; v_letter:=v_ref->>'capat';
+  IF num_nonnulls(v_id,v_uid)<>1 OR v_letter IS NULL THEN RAISE EXCEPTION 'r4' USING ERRCODE='IZ002'; END IF;
+  IF v_uid IS NOT NULL THEN
+   SELECT * INTO v_c FROM public.izo_bucati_declarate WHERE uid=v_uid;
+   IF NOT FOUND OR v_c.stare='anulata' OR NOT EXISTS(SELECT 1 FROM public.izo_declaratii d WHERE d.id=v_c.declaratie_id
+    AND d.declarat_de=v_d.declarat_de AND d.proiect_id=v_d.proiect_id AND d.tronson_id=v_d.tronson_id
+    AND d.uid=v_d.depinde_de_uid AND d.versiune=v_d.depinde_de_versiune) THEN RAISE EXCEPTION 'dependenta' USING ERRCODE='IZ003'; END IF;
+   IF v_letter NOT IN (v_c.capat_stanga,v_c.capat_dreapta) THEN RAISE EXCEPTION 'r4' USING ERRCODE='IZ002'; END IF;
+   SELECT id INTO v_id FROM public.magazie_bucati WHERE uid=v_uid;
+   IF v_id IS NOT NULL THEN v_uid:=NULL; END IF;
+  END IF;
+  IF v_id IS NOT NULL THEN
+   SELECT * INTO v_b FROM public.magazie_bucati WHERE id=v_id;
+   IF NOT FOUND OR v_b.proiect_id<>v_d.proiect_id OR v_b.tronson_id IS DISTINCT FROM v_d.tronson_id
+    OR v_b.stare NOT IN ('pe_tronson','montata') OR v_letter NOT IN (v_b.capat_stanga,v_b.capat_dreapta) THEN
+    RAISE EXCEPTION 'r4' USING ERRCODE='IZ002'; END IF;
+  END IF;
+  PERFORM public.fn_izo_capat_ins(v_s,v_part,v_id,v_uid,v_letter,NULL);
+ END LOOP;
+ IF EXISTS(SELECT 1 FROM public.izo_suduri_capete a JOIN public.izo_suduri_capete b ON b.sudura_id=a.sudura_id AND b.parte<>a.parte
+  WHERE a.sudura_id=v_s AND (a.bucata_id=b.bucata_id OR a.bucata_decl_uid=b.bucata_decl_uid)) THEN
+  RAISE EXCEPTION 'r4' USING ERRCODE='IZ002'; END IF;
+END $f$;
+  RESET ROLE;
+  REVOKE CREATE ON SCHEMA public FROM izo_teren_editor;
+  IF has_schema_privilege('izo_teren_editor', 'public', 'CREATE') OR current_user IS DISTINCT FROM 'postgres' THEN
+    RAISE EXCEPTION '20270311a revenire: CREATE ramas la izo_teren_editor sau rolul nerestabilit';
+  END IF;
+END $teren$;
 
 -- ─────────── 2. schema: coloanele (cu FK-ul, CHECK-urile și dreptul pe coloane), constrângerile și indexurile de dinainte ───────────
 ALTER TABLE public.izo_documente_intrare_randuri DROP COLUMN tip_material_id, DROP COLUMN dn, DROP COLUMN clasa, DROP COLUMN actionare;
@@ -1238,7 +1725,10 @@ BEGIN
       ('public.fn_izo_iesire_intern(uuid,integer,bigint,bigint[],text,date)', '5bd014cb48c161784e00989d92ea048c', 'izo_montaj_writer', true, '{izo_montaj_writer=X/izo_montaj_writer}', 'd77cbdb09940107303156797e3e7ae0e'),
       ('public.fn_izo_iesire_cu_aviz(uuid,integer,bigint,bigint[],date,integer,text,boolean,integer,text,jsonb)', '559542328c6b41803cb7b6499ac50ce2', 'postgres', true, '{postgres=X/postgres,authenticated=X/postgres}', '3c6ee2e9c56797c424168a2e2579fc15'),
       ('public.fn_izo_birou_fapt(bigint,text,text,bigint,integer,uuid,text,timestamp with time zone,text)', '4df7cab3a1cc903c92183d72fb352a92', 'izo_montaj_writer', true, '{izo_montaj_writer=X/izo_montaj_writer,postgres=X/izo_montaj_writer}', 'e2f2946475a7227e4205a7fcdaf0bc73'),
-      ('public.fn_izo_taiere_fapt(bigint)', '091da1832afd561e23735a5be902f21d', 'izo_montaj_writer', true, '{izo_montaj_writer=X/izo_montaj_writer,postgres=X/izo_montaj_writer}', '7adb9891c83260175fe15d259615d67b')
+      ('public.fn_izo_taiere_fapt(bigint)', '091da1832afd561e23735a5be902f21d', 'izo_montaj_writer', true, '{izo_montaj_writer=X/izo_montaj_writer,postgres=X/izo_montaj_writer}', '7adb9891c83260175fe15d259615d67b'),
+      ('public.fn_izo_teren_op(uuid,jsonb,jsonb,bigint,text,public.izo_fronturi)', 'ff42dec2708ff8fd88513829459189c3', 'izo_teren_editor', true, '{izo_teren_editor=X/izo_teren_editor}', '97ec20bcc40d94ba0ecb9c14ec138a83'),
+      ('public.fn_izo_sudura_decl(bigint)', 'c155506eccb338458bc4af6fd4264ae3', 'izo_teren_editor', true, '{izo_teren_editor=X/izo_teren_editor}', '78815560831ee17db9ad77e4706b5c2b'),
+      ('public.fn_izo_lot_efecte(bigint[])', '0f4c356686f4641f1bff601bed7c2e06', 'izo_montaj_writer', true, '{izo_montaj_writer=X/izo_montaj_writer}', '2f64f79088bff36c94e1f475c19d00b2')
     ) x(sig, corp, owner, definer, acl, atribute)
    WHERE NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure(x.sig)
        AND md5(p.prosrc) = x.corp AND pg_get_userbyid(p.proowner) = x.owner AND p.prosecdef = x.definer
@@ -1261,7 +1751,7 @@ BEGIN
        IS DISTINCT FROM 'CHECK ((tip = ANY (ARRAY[''sold_initial''::text, ''intrare_aviz''::text, ''gasit''::text, ''iesire_tranzit''::text, ''livrare''::text, ''retur_fizic''::text, ''confirmare_primire_depozit''::text, ''mutare_tronson''::text, ''taiere''::text, ''montaj''::text, ''demontaj''::text, ''deseu''::text, ''pierdut''::text, ''inventar_ajustare''::text, ''corectie''::text, ''corectie_radacina''::text, ''storno''::text, ''intrare_lista_ambalare''::text, ''receptie_pv''::text, ''carantina_intrare''::text, ''carantina_iesire''::text, ''storno_partial''::text])))'
      OR (SELECT pg_get_indexdef(i.oid) FROM pg_class i WHERE i.oid = to_regclass('public.ux_magbuc_ev_doc_intrare'))
        IS DISTINCT FROM 'CREATE UNIQUE INDEX ux_magbuc_ev_doc_intrare ON public.magazie_bucati_evenimente USING btree (document_id) WHERE ((document_tip = ''doc_intrare''::text) AND (tip = ANY (ARRAY[''intrare_aviz''::text, ''intrare_lista_ambalare''::text])))'
-     OR EXISTS (SELECT 1 FROM unnest(ARRAY['izo_doc_editor', 'izo_receptie_writer', 'izo_montaj_writer']) r(n) WHERE has_schema_privilege(r.n, 'public', 'CREATE')) THEN
+     OR EXISTS (SELECT 1 FROM unnest(ARRAY['izo_doc_editor', 'izo_receptie_writer', 'izo_montaj_writer', 'izo_teren_editor']) r(n) WHERE has_schema_privilege(r.n, 'public', 'CREATE')) THEN
     RAISE EXCEPTION '20270311a revenire verif: obiecte E3c ramase sau definitii diferite de cele de dinainte';
   END IF;
   IF (SELECT count(*)::text || ':' || coalesce(md5(string_agg(d.id::text || '|' || coalesce(public.fn_izo_doc_hash(d.id), '~')

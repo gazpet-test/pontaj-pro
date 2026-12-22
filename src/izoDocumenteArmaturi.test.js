@@ -131,10 +131,14 @@ describe('E3c — validarea rândului pe aviz_armaturi (oglinda ramurii aviz_arm
     expect(validareRand(r, S, CTX)).toEqual([])
   })
   it('cantitatea (D2 = a): obligatorie, întreg ≥ 1, scrisă fără separatoare (1.000 e ambiguu); > 1 doar fără serie', () => {
-    for (const q of ['', '0', '-2', '1,5', '2.5', '1.000', '1,000', 'abc', '1e3', '99999999999'])
+    // r2 (Jakarinos r1 P2): gruparea se validează ÎNAINTE de a scoate spațiile — „1 2” nu devine 12, „12 34” nu devine 1234
+    for (const q of ['', '0', '-2', '1,5', '2.5', '1.000', '1,000', 'abc', '1e3', '99999999999', '1 2', '12 34', '1 0000', '1\t000', '1\n000', '1  000', ' 000'])
       expect([q, niv(validareRand(rn({ cantitate: q }), S, CTX))]).toEqual([q, ['blocant:cantitate']])
     expect(validareRand(rn({ cantitate: '' }), S, CTX)[0].mesaj).toBe('lipsește cantitatea')
     expect(rn({ cantitate: '1 000' }).cantitate).toBe(1000)
+    expect(rn({ cantitate: '12 345 678' }).cantitate).toBe(12345678)
+    expect(rn({ cantitate: '1' + String.fromCharCode(0xa0) + '000' }).cantitate).toBe(1000)
+    expect(rn({ cantitate: ' 48 ' }).cantitate).toBe(48)
     expect(validareRand(rn({ cantitate: '1 000' }), S, CTX)).toEqual([])
     expect(validareRand(rn({ cantitate: '250', serie: '' }), S, CTX)).toEqual([])
     expect(niv(validareRand(rn({ cantitate: '2', serie: 'T-01' }), S, CTX))).toEqual(['blocant:cantitate'])
@@ -398,11 +402,13 @@ describe('E3c — paritatea cu migrarea 20270311a', () => {
 
 describe('E3c — ecranul (sursa IzoDocumenteIntrare.jsx): tipurile, R9, modul telefon, PV', () => {
   const bucata = (de, pana) => { const i = JSX.indexOf(de), j = JSX.indexOf(pana, i + 1); expect(i).toBeGreaterThan(-1); expect(j).toBeGreaterThan(i); return JSX.slice(i, j) }
-  it('tipurile se citesc exact din magazie_tipuri_material (doar active); eroarea rămâne eroare (nu listă goală) și se vede', () => {
-    expect(JSX).toMatch(/from\('magazie_tipuri_material'\)\.select\('id, nume, cheie, um_implicit, activ'\)\.eq\('activ', true\)/)
-    const inc = bucata('const incarcaTipuri', 'useEffect(() => { incarcaTipuri() }')
-    expect(inc).toMatch(/if \(error\) throw error/)
+  it('tipurile se citesc din magazie_tipuri_material cu filtrele pe SERVER (doar active, doar cheile permise), paginat pe cheie; eroarea rămâne eroare și se vede', () => {
+    // r2 (Jakarinos r1 P2 / L23): filtrul pe chei pe server + citirea paginată existentă (citestePaginat: keyset până la pagina goală, eroarea aruncată)
+    expect(JSX).toMatch(/citestePaginat\(\(\) => supabase\.from\('magazie_tipuri_material'\)\.select\('id, nume, cheie, um_implicit, activ'\)\s*\.eq\('activ', true\)\.in\('cheie', TIPURI_ARMATURI\), 'id'\)/)
+    const inc = bucata('const incarcaTipuri', 'useEffect(() => { incarcaTipuri()')
     expect(inc).toMatch(/tipuriArmaturi\(data\)/)
+    // L24: la demontare generația avansează (o cerere în zbor nu mai aplică nimic)
+    expect(JSX).toMatch(/useEffect\(\(\) => \{ incarcaTipuri\(\); return \(\) => \{ cerereTipuri\.current\+\+ \} \}, \[incarcaTipuri\]\)/)
     expect(inc).toMatch(/catch \(e\) \{[^}]*setTipuri\(\{ lista:null, eroare:eroareBruta\(e\)/)
     expect(JSX).toMatch(/validareDocument\(ed, \{ tipuri:tipuri\.lista \}\)/)
     expect(JSX).toMatch(/Tipurile de material nu s-au putut încărca/)

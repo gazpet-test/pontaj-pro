@@ -1,7 +1,7 @@
 # L15 v2 - manifestul diferentelor pentru 20270311a_izometrie_e3c_armaturi (AMPRENTA_GLOBALA v2); familie TAB eticheta TAB operatie TAB amprenta
-# generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 1d22e38c99d95e03acdecd3f25a700c6a7fce462068e324f3be76fee5a36c864
+# generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 aace7b92e2be4f46404295bf3e476c18aac7546c93fc4c0603f97fee7b10a18e
 # clona: server_version_num 170006, rol postgres
-# clona: GLOBAL inainte 2093ea62e591b18ccadea03776dd2d83 (34340 randuri), dupa d182031ca47d45a3791154232ded0fda (34356 randuri); 37 obiecte
+# clona: GLOBAL inainte 2093ea62e591b18ccadea03776dd2d83 (34340 randuri), dupa 4a3bfaae971f40bd8e699999a45756ee (34356 randuri); 40 obiecte
 coloana	coloana public.izo_documente_intrare_randuri.actionare	creat	ac84aeba88f97f268a0eda802598f4f7
 coloana	coloana public.izo_documente_intrare_randuri.clasa	creat	76967eec5262aa63c1d3ce9f58eb819f
 coloana	coloana public.izo_documente_intrare_randuri.dn	creat	27415b1684c8f87465097c0c1704d8e2
@@ -30,7 +30,10 @@ functie	functie public.fn_izo_garda_bucati()	schimbat	2982bb5eefdba3cf3be515af76
 functie	functie public.fn_izo_garda_receptie(text,text,jsonb,jsonb)	schimbat	d609e60cf2d4d84394b2af703cc86163
 functie	functie public.fn_izo_iesire_cu_aviz(uuid,integer,bigint,bigint[],date,integer,text,boolean,integer,text,jsonb)	schimbat	fd6bba7f053e5184636a84e8ef9f2f36
 functie	functie public.fn_izo_iesire_intern(uuid,integer,bigint,bigint[],text,date)	schimbat	cbdceb4f7d5e55d69f5d56e11940d8ef
+functie	functie public.fn_izo_lot_efecte(bigint[])	schimbat	6bb65c7289122814eefe3b7ea1a4f4fe
+functie	functie public.fn_izo_sudura_decl(bigint)	schimbat	08f18f16561db630f2d85ef76f5a8eb3
 functie	functie public.fn_izo_taiere_fapt(bigint)	schimbat	68dcf49aad19bcc5c58b4661aa975f17
+functie	functie public.fn_izo_teren_op(uuid,jsonb,jsonb,bigint,text,public.izo_fronturi)	schimbat	9f298ddc55a076c6fa0c092ad811b8a4
 functie	functie public.fn_izo_tip_armatura(integer)	creat	6975e7301d36c65b2f6569d97780841f
 relatie	relatie public.ux_magbuc_ev_doc_intrare	schimbat	686cbe8ccf4d1692677e9f18e9779a30
 relatie	relatie public.ux_magbuc_izo_alt	creat	68d4d1bfe78ded93fec0d07533005148

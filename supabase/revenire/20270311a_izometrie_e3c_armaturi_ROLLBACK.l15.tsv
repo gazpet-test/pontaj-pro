@@ -1,7 +1,7 @@
 # L15 v2 - manifestul diferentelor pentru 20270311a_izometrie_e3c_armaturi_ROLLBACK (AMPRENTA_GLOBALA v2); familie TAB eticheta TAB operatie TAB amprenta
-# generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 954dda744f5b4ad4fb9728e377abbadcf40c3e77396c2f81b7cb23ab60c12e14
+# generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 9ca7d268a93ee367741a11ea144efdc9e2adc71ab5559c45f83613007b07d152
 # clona: server_version_num 170006, rol postgres
-# clona: GLOBAL inainte d182031ca47d45a3791154232ded0fda (34356 randuri), dupa 2093ea62e591b18ccadea03776dd2d83 (34340 randuri); 37 obiecte
+# clona: GLOBAL inainte 4a3bfaae971f40bd8e699999a45756ee (34356 randuri), dupa 2093ea62e591b18ccadea03776dd2d83 (34340 randuri); 40 obiecte
 coloana	coloana public.izo_documente_intrare_randuri.actionare	sters	-
 coloana	coloana public.izo_documente_intrare_randuri.clasa	sters	-
 coloana	coloana public.izo_documente_intrare_randuri.dn	sters	-
@@ -30,7 +30,10 @@ functie	functie public.fn_izo_garda_bucati()	schimbat	313ea2d57ad4026476de1e19ab
 functie	functie public.fn_izo_garda_receptie(text,text,jsonb,jsonb)	schimbat	a6ec4a47d83cd97115210f6ebe225097
 functie	functie public.fn_izo_iesire_cu_aviz(uuid,integer,bigint,bigint[],date,integer,text,boolean,integer,text,jsonb)	schimbat	c6c150a6bf8f7e93dc2f955caf941083
 functie	functie public.fn_izo_iesire_intern(uuid,integer,bigint,bigint[],text,date)	schimbat	217abacb3dcf752de06a6e65065e5dd5
+functie	functie public.fn_izo_lot_efecte(bigint[])	schimbat	59eb2416f713fa476c238ec04822df4f
+functie	functie public.fn_izo_sudura_decl(bigint)	schimbat	4e0971ceb9c77a686621a07912f97edd
 functie	functie public.fn_izo_taiere_fapt(bigint)	schimbat	227645d1c23d3c49a11cad785a98c180
+functie	functie public.fn_izo_teren_op(uuid,jsonb,jsonb,bigint,text,public.izo_fronturi)	schimbat	1cd0a74d8773b28c2096a78144b60c65
 functie	functie public.fn_izo_tip_armatura(integer)	sters	-
 relatie	relatie public.ux_magbuc_ev_doc_intrare	schimbat	ad8fe877917680167a6edfd1c55ca0d9
 relatie	relatie public.ux_magbuc_izo_alt	sters	-

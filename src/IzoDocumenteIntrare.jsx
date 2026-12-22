@@ -24,7 +24,7 @@ import {
   pregatesteScan, ataseazaScanSigur, stergeScanObiect, linkScan,
   randPoatePrimiBulk, problemeDeVerificat, avertismentVerificare, descriereProbleme, codCuValoare,
   geometrieRotatie, limiteCrop, rotesteCrop,
-  esteArmatura, esteTeava, sablonOCR, tipuriArmaturi, fmtCantitate, titluPv, totalListaArmaturi, eroareBruta,
+  esteArmatura, esteTeava, sablonOCR, tipuriArmaturi, TIPURI_ARMATURI, fmtCantitate, titluPv, totalListaArmaturi, eroareBruta,
   MESAJ_FARA_AI_ARMATURI, MESAJ_FARA_EXCEL_ARMATURI,
 } from './izoDocumenteLogica.js'
 
@@ -177,13 +177,14 @@ export default function IzoDocumenteIntrare() {
   useEffect(() => { incarca() }, [incarca])
 
   // ── E3c: tipurile de material pentru aviz_armaturi (doar citire; separat de sondă, ca o eroare aici să nu oprească țeava / curbele).
-  // Eroarea se arată în editorul de armături, cu „Reîncearcă” — nu devine listă goală (L18); se aplică doar ultima cerere ──
+  // Eroarea se arată în editorul de armături, cu „Reîncearcă” — nu devine listă goală (L18); se aplică doar ultima cerere. Filtrele (activ + cheile
+  // permise, TIPURI_ARMATURI = oglinda lui fn_izo_tip_armatura) stau pe SERVER, iar citirea e paginată pe cheie până la pagina goală (L23) ──
   const incarcaTipuri = useCallback(async () => {
     const c = ++cerereTipuri.current
     setTipuri({ lista:null, eroare:null })
     try {
-      const { data, error } = await supabase.from('magazie_tipuri_material').select('id, nume, cheie, um_implicit, activ').eq('activ', true).order('id')
-      if (error) throw error
+      const data = await citestePaginat(() => supabase.from('magazie_tipuri_material').select('id, nume, cheie, um_implicit, activ')
+        .eq('activ', true).in('cheie', TIPURI_ARMATURI), 'id')
       const lista = tipuriArmaturi(data)
       if (c === cerereTipuri.current) setTipuri({ lista, eroare:null })
     } catch (e) {
@@ -191,7 +192,8 @@ export default function IzoDocumenteIntrare() {
       if (c === cerereTipuri.current) setTipuri({ lista:null, eroare:eroareBruta(e) || 'eroare necunoscută' })
     }
   }, [])
-  useEffect(() => { incarcaTipuri() }, [incarcaTipuri])
+  // la demontare generația avansează: o cerere încă în zbor nu mai aplică nimic (L24)
+  useEffect(() => { incarcaTipuri(); return () => { cerereTipuri.current++ } }, [incarcaTipuri])
 
   // ── lista documentelor proiectului: doar ultima cerere se aplică; „în pregătire” doar la PRIMA listă (sonda), apoi erorile se arată
   // brut; la schimbarea proiectului / la eșec lista veche dispare (nu rămân documentele proiectului A sub selectorul proiectului B) ──

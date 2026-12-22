@@ -10,7 +10,9 @@
 #   2. manifestele + aplicarea reală (runner); a doua aplicare refuzată;
 #   3. cazurile (supabase/tests/20270311a_e3c_cazuri.sql): C1 confirmare (R1'), C2 PV + reapel (R3'' / R8'), C3 hash, C4 avertisment R7, C5 dubla
 #      serie refuzată global, C6 D1, C7–C10 cantitate / câmpuri / coloane pe șabloanele vechi, C11–C12 șabloanele vechi + reapelul PV după ieșire,
-#      C13 PV fără rânduri conforme, C14 R4 (refuzul explicit), C15 R1'' (garda centrală, izolată), C16 storno integral; ROLLBACK;
+#      C13 PV fără rânduri conforme, C14 R4 (refuzul explicit în scriitorii finali), C17 R4 pe traseul REAL din teren (fn_izo_sync_push: montaj,
+#      tăiere, cuplare), C18 R4 pe traseul REAL de aprobare (fn_izo_aprobare_lot + fn_izo_aproba), C15 R1'' (garda centrală, izolată),
+#      C16 storno integral; ROLLBACK;
 #   4. revenirea refuzată cu date E3c (supabase/tests/20270311a_e3c_revenire_refuz.sql, runner simulat, ROLLBACK);
 #   5. revenire → reaplicare → revenire (L14); istoricul curățat; clona ca la început.
 # Utilizare: scripts/probe/proba_20270311a_e3c_armaturi.sh <dir_jurnal>   (din rădăcina repo-ului; psql + python3 în PATH, ca runner-ul)
@@ -66,11 +68,11 @@ log "   R5 verde: $(grep "^R5_OK" "$J/r5.out" | cut -f2)"
 log "2. manifestul migrarii + aplicarea (runner)"; manifest $M $VM $T || pica "manifest $T"
 A=$(run5 $M $VM $T); [ "$A" = 0 ] && [ "$(corp)" = "$V1" ] && [ "$(porti)" = t ] || pica "aplicare rc=$A (corp $(corp))"
 A2=$(run $M $VM $T); [ "$A2" = 11 ] || [ "$A2" = 98 ] || pica "a doua aplicare: $A2"; log "   aplicata; a doua aplicare refuzata ($A2)"
-log "3. cazurile (C0-C16), tranzactie anulata"
+log "3. cazurile (C0-C18), tranzactie anulata"
 date_sql supabase/tests/20270311a_e3c_cazuri.sql "$J/cazuri.out"; rc=$?
 [ $rc -eq 0 ] && grep -q "^PROBA_CAZURI_OK" "$J/cazuri.out" || pica "cazuri: rc=$rc $(grep -m3 "REZ\|ERROR" "$J/cazuri.out")"
 [ "$(fixtura)" = 0 ] || pica "cazurile au lasat urme"
-log "   cazuri verzi: C0-C16"
+log "   cazuri verzi: C0-C18"
 log "4. revenirea refuzata cu date E3c (runner simulat, tranzactie anulata)"
 date_sql supabase/tests/20270311a_e3c_revenire_refuz.sql "$J/revenire_refuz.out"; rc=$?
 [ $rc -ne 0 ] && grep -q "revenire refuzata: 1 documente aviz_armaturi, 0 bucati alt, 0 evenimente intrare_aviz_armaturi, 1 randuri" "$J/revenire_refuz.out" \
