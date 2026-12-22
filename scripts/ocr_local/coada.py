@@ -1243,6 +1243,38 @@ class Lucrator:
                 self.coada.scrie(c)
                 self.compara(c)
 
+    def citiri_alta_varianta(self):
+        """Comutarea LightOn-2 <-> LightOn-3 (22.12.2026, Jakarinos #1497 r1 P1): o cerere ACTIVĂ cu citiri ale altui protocol (benzi
+        citite înainte de comutare) ar ajunge la reluare `interrupted_needs_review` / refuzată la comparare -> plan în eroare -> eșec
+        DEFINITIV al documentului în ERP. De aceea procesul nu pornește cât există așa ceva: nu se scrie nimic în cereri (cele ERP rămân
+        recuperabile: după termen, o preluare nouă), iar omul revine la varianta veche până se golește coada. Doar rezultatele citibile cu
+        alt protocol contează; planurile nevalide / rezultatele stricate rămân pe fluxul obișnuit (pică la citire, ca până acum)."""
+        from .read import protocol
+        versiune, gasite = protocol()['version'], []
+        for c in self.coada.toate():
+            if c.get('stare') not in ACTIVE:
+                continue
+            for p in c.get('planuri') or []:
+                if p.get('eroare'):
+                    continue
+                try:
+                    d, doc = self._plan_dir(p)
+                except (ValueError, OSError, KeyError, TypeError):
+                    continue
+                alt = set()
+                for b in doc['bands']:
+                    for r in READERS:
+                        f = d / ('page%04d' % b['page']) / b['id'] / r / 'result.json'
+                        try:
+                            res = json.loads(f.read_text(encoding='utf-8')) if f.exists() else None
+                        except (OSError, ValueError):
+                            res = None
+                        if isinstance(res, dict) and isinstance(res.get('protocol'), str) and res['protocol'] != versiune:
+                            alt.add(res['protocol'])
+                if alt:
+                    gasite.append({'cerere': c['id'], 'plan': p.get('cale'), 'protocol': sorted(alt)})
+        return gasite
+
     def lucreaza(self, o_data=False):
         """Procesul unic pe MAȘINĂ: mutex de OS (eliberat și la cădere) pe ocr_coada.instanta.lock de lângă gpu.lock,
         oricare ar fi --root (r1 P1). Înainte: destinațiile din rădăcină și de lângă gpu.lock verificate (fără reparse /
@@ -1260,6 +1292,12 @@ class Lucrator:
             self.stare('pornire')
             try:
                 self.curata_pornire()
+                alta = self.citiri_alta_varianta()
+                if alta:
+                    # comutare cu cereri începute: nimic citit / comparat / marcat, codul 2 (lansatorul reîncearcă la intervalul lui)
+                    self.jurnal('comutare_refuzata', cereri=sorted({x['cerere'] for x in alta}), protocol=sorted({v for x in alta for v in x['protocol']}))
+                    self.stare('comutare_refuzata', cereri=len({x['cerere'] for x in alta}))
+                    return 2
                 while True:
                     if self.oprire_ceruta():
                         raise Oprit()
@@ -1325,9 +1363,10 @@ def main(argv=None):
             res = {'opreste': True}
         else:
             from .e3_gpu import WslModels
-            from .read import protocol
+            from .read import protocol, fixeaza_varianta
             cfg, proto = json.loads(x.config.read_text(encoding='utf-8')), protocol()
             models = WslModels(cfg, proto)
+            fixeaza_varianta(proto['cititor_lighton'])   # config schimbat cat ruleaza = efect la repornire, nu la jumatatea lotului
             lock = GpuLock(proto['gpu_lock'], detinator=DETINATOR)
             coord = Coordinator(lock, models, cai_globale(proto['gpu_lock'])['modele'])  # obligația = a plăcii (r1 P1)
             return Lucrator(root, coord, models, gpu_lock_path=proto['gpu_lock'],

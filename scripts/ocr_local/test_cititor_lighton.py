@@ -85,6 +85,56 @@ class Comutator(unittest.TestCase):
         self.cfg.mkdir()   # cale existenta, dar nu se poate citi ca fisier: eroare, nu implicitul (L18)
         with self.assertRaises(OSError): RD.protocol()
 
+    def test_varianta_fixata_la_pornirea_procesului(self):
+        # Jakarinos #1497 r1 P1-2: config schimbat cat ruleaza coada / E3 = efect abia la repornire (modelul pornit si citirea raman la fel)
+        with patch.dict(RD._FIXATA, clear=True):
+            self.scrie(dict(CONFIG_PROD, cititor_lighton='lighton2'))
+            self.assertEqual(RD.fixeaza_varianta(RD.protocol()['cititor_lighton']), 'lighton2')
+            self.scrie(dict(CONFIG_PROD, cititor_lighton='lighton3'))
+            p = RD.protocol(); self.assertEqual((p['cititor_lighton'], p['version']), ('lighton2', 'lighton-mineru-v2'))
+            self.assertEqual(RD.protocol('lighton3')['cititor_lighton'], 'lighton3')   # explicit ramane explicit
+            self.assertEqual(RD.fixeaza_varianta('lighton2'), 'lighton2')              # idempotent
+            with self.assertRaises(ValueError): RD.fixeaza_varianta('lighton3')
+            self.assertEqual(RD.varianta_fixata(), 'lighton2')
+        with patch.dict(RD._FIXATA, clear=True):
+            with self.assertRaises(ValueError): RD.fixeaza_varianta('lighton9')
+            self.assertIsNone(RD.varianta_fixata())
+            self.assertEqual(RD.protocol()['cititor_lighton'], 'lighton3')            # nefixat = comutatorul
+
+    def test_e3_copilul_primeste_varianta_fixata(self):
+        from . import e3_read as R3
+        from PIL import Image
+        trimis = {}
+
+        class Pipe:
+            def poll(self, t): return True
+            def recv(self): return ('raw', None)
+            def close(self): pass
+
+        class Proc:
+            pid = None
+            def __init__(self, target, args, daemon): trimis['args'] = args
+            def start(self): pass
+
+        class Ctx:
+            def Pipe(self, duplex): return Pipe(), Pipe()
+            def Process(self, **k): return Proc(**k)
+        with patch.dict(RD._FIXATA, {'v': 'lighton2'}, clear=True), patch.object(R3.multiprocessing, 'get_context', return_value=Ctx()):
+            self.assertEqual(R3.Reader()('lighton', Image.new('RGB', (10, 10), 'white'), pathlib.Path(self.tmp.name) / 'r', 20), 'raw')
+        self.assertEqual(trimis['args'][-1], 'lighton2')
+        # in copilul `spawn` (fara fixare): varianta primita bate config-ul schimbat intre timp
+        self.scrie(dict(CONFIG_PROD, cititor_lighton='lighton3')); vazut = []
+
+        class Conn:
+            def send(self, x): vazut.append(x)
+            def close(self): pass
+
+        def rr(out, name, **k):
+            vazut.append(RD.protocol()['cititor_lighton']); raise RuntimeError('stop')
+        with patch.object(RD, 'protocol', RD.protocol), patch.object(RD, 'run_reader', rr):
+            R3._reader_process(pathlib.Path(self.tmp.name), 'lighton', 20, Conn(), 'lighton2')
+        self.assertEqual(vazut[0], 'lighton2')
+
     def test_wsl_models_acelasi_cititor_ca_protocolul(self):
         for cfg, var, ok in ((CONFIG_PROD, 'lighton3', True), (dict(CONFIG_PROD, cititor_lighton='lighton3'), 'lighton3', True),
                              (dict(CONFIG_PROD, cititor_lighton='lighton2'), 'lighton2', True),
@@ -241,10 +291,49 @@ class ProbaCalitate(unittest.TestCase):
             plan(d / 'i.png', d / 'vechi', clockwise=0, kind='continuous_text')
         self.vechi, self.nou = d / 'vechi', d / 'nou'; self.bands = load_plan(self.vechi)['bands']
 
-    def scrie(self, plan_dir, b, reader, sha, raw):
+    def scrie(self, plan_dir, b, reader, sha, raw, ok=True):
         o = plan_dir / ('page%04d' % b['page']) / b['id'] / reader; o.mkdir(parents=True, exist_ok=True)
         (o / 'raw.txt').write_text(raw, encoding='utf-8')
-        (o / 'result.json').write_text(json.dumps({'ok': True, 'reader': reader, 'weights_sha256': sha}), encoding='utf-8')
+        (o / 'result.json').write_text(json.dumps({'ok': ok, 'reader': reader, 'weights_sha256': sha, 'signal': None if ok else 'bucla'}), encoding='utf-8')
+
+    def toate(self, plan_dir, var):
+        for b in self.bands:
+            self.scrie(plan_dir, b, 'lighton', LIGHTON3_SHA if var == 'lighton3' else LIGHTON2_MAIN['weights_sha256'], 'Cantitate 12,5 mc')
+            self.scrie(plan_dir, b, 'mineru', MINERU_SHA_MAIN, 'Cantitate 12,5 mc')
+
+    def test_citiri_lipsa_nu_sunt_acord(self):
+        # Jakarinos #1497 r1 P2: citirile lipsa nu devin „zero diferente”
+        PC.pregateste(self.vechi, self.nou)
+        for b in self.bands:
+            self.scrie(self.nou, b, 'lighton', LIGHTON3_SHA, 'Cantitate 12,5 mc')   # doar LightOn nou; vechiul si MinerU lipsesc
+        rez = PC.compara(self.vechi, self.nou)
+        self.assertEqual(rez['total'].get('comparate', 0), 0)
+        self.assertTrue(any('lipseste citirea' in x and 'vechi lighton' in x and 'nou mineru' in x for x in rez['probleme']))
+        self.assertTrue(any('nicio banda comparabila' in x for x in rez['probleme']))
+        self.assertNotIn('dif_mineru_nou', rez['benzi_detalii'][0])
+        with patch('builtins.print'):
+            self.assertEqual(PC.main(['compara', str(self.vechi), str(self.nou)]), 2)
+        # banda oprita de garda (rezultat prezent, ok = false) = necomparabila, nu problema; scoasa din totaluri
+        self.toate(self.vechi, 'lighton2'); self.toate(self.nou, 'lighton3')
+        b0 = self.bands[0]; self.scrie(self.vechi, b0, 'mineru', MINERU_SHA_MAIN, '', ok=False)
+        rez = PC.compara(self.vechi, self.nou)
+        self.assertEqual(rez['probleme'], [])
+        self.assertEqual((rez['total']['comparate'], rez['total']['necomparabile']), (len(self.bands) - 1, 1))
+        self.assertIn('oprita: vechi mineru (bucla)', rez['benzi_detalii'][0]['necomparabila'])
+
+    def test_raportul_nu_se_scrie_in_planuri(self):
+        PC.pregateste(self.vechi, self.nou); self.toate(self.vechi, 'lighton2'); self.toate(self.nou, 'lighton3')
+        plan_vechi = (self.vechi / 'plan.json').read_bytes()
+        for t in (self.vechi / 'plan.json', self.nou / 'x.md', self.vechi, self.vechi / 'page0001' / 'r.md'):
+            with patch('builtins.print'):
+                self.assertEqual(PC.main(['compara', str(self.vechi), str(self.nou), '--iesire', str(t)]), 2, t)
+        self.assertEqual((self.vechi / 'plan.json').read_bytes(), plan_vechi)
+        self.assertFalse((self.nou / 'x.md').exists())
+        bun = pathlib.Path(self.tmp.name) / 'raport.md'
+        with patch('builtins.print'):
+            self.assertEqual(PC.main(['compara', str(self.vechi), str(self.nou), '--iesire', str(bun)]), 0)
+        self.assertIn('lighton3', bun.read_text(encoding='utf-8'))
+        with self.assertRaises(ValueError): PC.pregateste(self.vechi, self.vechi / 'sub')
 
     def test_pregateste_copiaza_doar_planul_si_imaginile(self):
         for b in self.bands:

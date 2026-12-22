@@ -31,6 +31,8 @@ def pregateste(vechi, nou):
     doc = load_plan(vechi)
     if nou.exists():
         raise ValueError('destinatia exista deja: %s' % nou)
+    if _in_arbore(nou, vechi) or _in_arbore(vechi, nou):
+        raise ValueError('destinatia nu poate fi in planul vechi (sau invers): %s' % nou)
     nou.mkdir(parents=True)
     shutil.copy2(vechi / 'plan.json', nou / 'plan.json')
     for d in sorted({'page%04d' % p['page'] for p in doc['pages']} | {'page%04d' % b['page'] for b in doc['bands']}):
@@ -40,6 +42,21 @@ def pregateste(vechi, nou):
                 shutil.copy2(f, nou / d / f.name)
     load_plan(nou)   # imaginile benzilor = cele din plan (sha256), altfel refuz
     return {'plan_nou': str(nou), 'benzi': len(doc['bands'])}
+
+
+def _in_arbore(cale, radacina):
+    cale, radacina = pathlib.Path(cale).resolve(), pathlib.Path(radacina).resolve()
+    return cale == radacina or radacina in cale.parents
+
+
+def cale_raport(iesire, *planuri):
+    """Raportul NU se scrie in arborele vreunui plan (Jakarinos #1497 r1 P2: `--iesire <plan>/plan.json` ar inlocui planul vechi)."""
+    p = pathlib.Path(iesire).resolve()
+    if any(_in_arbore(p, x) for x in planuri):
+        raise ValueError('raportul nu se scrie in arborele unui plan: %s' % p)
+    if p.exists() and not p.is_file():
+        raise ValueError('iesirea nu e un fisier: %s' % p)
+    return p
 
 
 def _citire(plan, band, reader):
@@ -70,25 +87,34 @@ def compara(vechi, nou, varianta_noua='lighton3'):
     p = protocol_brut(); randuri, probleme = [], []
     tot = collections.Counter()
     for b in dv['bands']:
-        lv, rv = _citire(vechi, b, 'lighton'); ln, rn = _citire(nou, b, 'lighton'); mn, _ = _citire(nou, b, 'mineru'); mv, _ = _citire(vechi, b, 'mineru')
+        citiri = {('vechi', 'lighton'): _citire(vechi, b, 'lighton'), ('nou', 'lighton'): _citire(nou, b, 'lighton'),
+                  ('vechi', 'mineru'): _citire(vechi, b, 'mineru'), ('nou', 'mineru'): _citire(nou, b, 'mineru')}
+        (lv, rv), (ln, rn) = citiri[('vechi', 'lighton')], citiri[('nou', 'lighton')]
+        (mv, _), (mn, _) = citiri[('vechi', 'mineru')], citiri[('nou', 'mineru')]
         var_v = varianta_dupa_greutati('lighton', (rv or {}).get('weights_sha256'), p) or 'necunoscut'
         var_n = varianta_dupa_greutati('lighton', (rn or {}).get('weights_sha256'), p) or 'necunoscut'
         if rn is not None and var_n != varianta_noua:
             probleme.append('%s: citirea noua e %s, nu %s' % (b['id'], var_n, varianta_noua))
-        if ln is None:
-            probleme.append('%s: LightOn nou necitit / oprit (%s)' % (b['id'], (rn or {}).get('signal') or (rn or {}).get('error') or 'fara rezultat'))
+        # Jakarinos #1497 r1 P2: o citire LIPSA nu e acord (zero diferente). Lipsa rezultatului = proba incompleta (problema); rezultat
+        # prezent dar oprit (garda / termen) = banda necomparabila, numarata separat si scoasa din totaluri.
+        lipsa = ['%s %s' % k for k, (_, res) in citiri.items() if res is None]
+        oprite = ['%s %s (%s)' % (k[0], k[1], res.get('signal') or res.get('error') or 'ok=false')
+                  for k, (txt, res) in citiri.items() if res is not None and txt is None]
+        if lipsa:
+            probleme.append('%s: lipseste citirea %s' % (b['id'], ', '.join(lipsa)))
         r = {'banda': b['id'], 'vechi': var_v, 'nou': var_n}
-        if lv is not None and ln is not None:
+        if lipsa or oprite:
+            r['necomparabila'] = '; '.join((['lipsa: ' + ', '.join(lipsa)] if lipsa else []) + (['oprita: ' + ', '.join(oprite)] if oprite else []))
+            tot['necomparabile'] += 1
+        else:
             pierdute, aparute = _dif_numere(lv, ln)
-            r.update(asemanare=round(difflib.SequenceMatcher(None, lv, ln, autojunk=False).ratio(), 3), pierdute=pierdute, aparute=aparute)
+            r.update(asemanare=round(difflib.SequenceMatcher(None, lv, ln, autojunk=False).ratio(), 3), pierdute=pierdute, aparute=aparute,
+                     # acordul numeric cu MinerU (al doilea cititor): mai putine numere diferite = mai putine diferente la om
+                     dif_mineru_vechi=sum(map(len, _dif_numere(lv, mv))), dif_mineru_nou=sum(map(len, _dif_numere(ln, mn))))
             tot['comparate'] += 1; tot['identice'] += lv == ln
-        if mn is not None:
-            # acordul numeric cu MinerU (al doilea cititor, din aceeasi rulare): mai putine numere diferite = mai putine diferente la om
-            if lv is not None and mv is not None:
-                r['dif_mineru_vechi'] = sum(map(len, _dif_numere(lv, mv)))
-            if ln is not None:
-                r['dif_mineru_nou'] = sum(map(len, _dif_numere(ln, mn)))
         randuri.append(r)
+    if not tot['comparate']:
+        probleme.append('nicio banda comparabila (toate citirile lipsesc sau sunt oprite)')
     for r in randuri:
         tot['pierdute'] += len(r.get('pierdute', ())); tot['aparute'] += len(r.get('aparute', ()))
         tot['dif_mineru_vechi'] += r.get('dif_mineru_vechi', 0); tot['dif_mineru_nou'] += r.get('dif_mineru_nou', 0)
@@ -100,19 +126,20 @@ def raport_md(rez):
     t = rez['total']
     L = ['# Proba LightOn-3 pe un document deja citit', '',
          '- plan vechi: `%s`' % rez['plan_vechi'], '- plan nou: `%s`' % rez['plan_nou'],
-         '- benzi: %d; comparate LightOn vechi/nou: %d (identice: %d)' % (rez['benzi'], t.get('comparate', 0), t.get('identice', 0)),
+         '- benzi: %d; comparate (toate cele 4 citiri ok): %d (LightOn identic: %d); necomparabile: %d' % (
+             rez['benzi'], t.get('comparate', 0), t.get('identice', 0), t.get('necomparabile', 0)),
          '- numere doar in citirea veche: %d; doar in citirea noua: %d' % (t.get('pierdute', 0), t.get('aparute', 0)),
          '- numere diferite LightOn <-> MinerU: inainte %d, dupa %d' % (t.get('dif_mineru_vechi', 0), t.get('dif_mineru_nou', 0)),
          '- dezacorduri ale documentului (comparatia cozii): inainte %s, dupa %s' % (rez['dezacorduri_vechi'], rez['dezacorduri_nou']), '']
     if rez['probleme']:
         L += ['## Probleme (proba invalida pana se lamuresc)', ''] + ['- ' + x for x in rez['probleme']] + ['']
-    L += ['## Benzi', '', '| banda | vechi | nou | asemanare | numere pierdute | numere aparute | dif. MinerU inainte | dif. MinerU dupa |',
-          '|---|---|---|---|---|---|---|---|']
+    L += ['## Benzi', '', '| banda | vechi | nou | asemanare | numere pierdute | numere aparute | dif. MinerU inainte | dif. MinerU dupa | necomparabila |',
+          '|---|---|---|---|---|---|---|---|---|']
     for r in rez['benzi_detalii']:
         ex = lambda xs: ('%d: %s' % (len(xs), ' '.join(xs[:6]) + (' …' if len(xs) > 6 else ''))) if xs else '0'
-        L.append('| %s | %s | %s | %s | %s | %s | %s | %s |' % (r['banda'], r['vechi'], r['nou'], r.get('asemanare', '—'),
+        L.append('| %s | %s | %s | %s | %s | %s | %s | %s | %s |' % (r['banda'], r['vechi'], r['nou'], r.get('asemanare', '—'),
                  ex(r.get('pierdute', [])) if 'pierdute' in r else '—', ex(r.get('aparute', [])) if 'aparute' in r else '—',
-                 r.get('dif_mineru_vechi', '—'), r.get('dif_mineru_nou', '—')))
+                 r.get('dif_mineru_vechi', '—'), r.get('dif_mineru_nou', '—'), r.get('necomparabila', '')))
     L += ['', 'Cifrele din tabel se verifica pe imaginea benzii (`pageNNNN/<banda>.png`) inainte de orice concluzie; proba nu scrie nimic in ERP.']
     return '\n'.join(L) + '\n'
 
@@ -128,13 +155,14 @@ def main(argv=None):
         if x.cmd == 'pregateste':
             print(json.dumps(pregateste(x.plan_vechi, x.plan_nou), ensure_ascii=False))
             return 0
+        iesire = cale_raport(x.iesire, x.plan_vechi, x.plan_nou) if x.iesire else None   # verificata INAINTE de orice citire / scriere
         rez = compara(x.plan_vechi, x.plan_nou, x.varianta)
     except (OSError, ValueError) as e:
         print(json.dumps({'eroare': str(e)[:300]}, ensure_ascii=False))
         return 2
     md = raport_md(rez)
-    if x.iesire:
-        pathlib.Path(x.iesire).write_text(md, encoding='utf-8')
+    if iesire:
+        iesire.write_text(md, encoding='utf-8')
     print(md if not x.iesire else json.dumps({'raport': x.iesire, 'total': rez['total'], 'probleme': len(rez['probleme'])}, ensure_ascii=False))
     return 2 if rez['probleme'] else 0
 

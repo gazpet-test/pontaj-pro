@@ -40,10 +40,25 @@ def rezolva_protocol(p, varianta):
                                  **{k: [v['served_root']] for k, v in p['readers'].items()}})
     return out
 
+_FIXATA = {}
+
+def fixeaza_varianta(varianta):
+    """Procesele lungi (coada lucreaza, E3 serveste) isi fixeaza varianta LA PORNIRE: o schimbare a config-ului cat ruleaza are efect
+    abia la repornire, nu la jumatatea unui lot (altfel modelul pornit = varianta veche, iar citirea / compararea ar cere varianta noua:
+    refuzuri repetate -> planuri in eroare -> esec definitiv al documentelor ERP). A doua fixare cu alta varianta = refuz."""
+    rezolva_protocol(protocol_brut(), varianta)
+    if _FIXATA.setdefault('v', varianta) != varianta:
+        raise ValueError('Procesul are deja varianta LightOn %r, nu %r - refuz' % (_FIXATA['v'], varianta))
+    return varianta
+
+def varianta_fixata(): return _FIXATA.get('v')
+
 def protocol(varianta=None, config=None):
-    """Protocolul efectiv (varianta LightOn activa din comutator, daca nu e data explicit)."""
+    """Protocolul efectiv: varianta data explicit, altfel cea fixata de proces (fixeaza_varianta), altfel cea din comutator."""
     p = protocol_brut()
-    return rezolva_protocol(p, varianta if varianta is not None else varianta_activa(p, config))
+    if varianta is None:
+        varianta = _FIXATA['v'] if 'v' in _FIXATA else varianta_activa(p, config)
+    return rezolva_protocol(p, varianta)
 
 def varianta_dupa_greutati(reader, weights_sha256, p=None):
     """Proveniența unei citiri deja facute: numele variantei dupa SHA-ul greutatilor scris in result.json (nu dupa comutatorul de acum).

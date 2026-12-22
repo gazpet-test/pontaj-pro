@@ -48,11 +48,12 @@ def cod_exceptie_cititor(exc):
     return 'intern'
 
 
-def _reader_process(out, name, timeout, conn):
-    """Izolează inclusiv firul intern MinerU: la termen nu rămân apeluri în fundal."""
+def _reader_process(out, name, timeout, conn, varianta=None):
+    """Izolează inclusiv firul intern MinerU: la termen nu rămân apeluri în fundal. `varianta` = varianta LightOn fixată de serviciul
+    părinte (read.fixeaza_varianta): copilul pornit cu `spawn` nu moștenește fixarea, deci n-o recitește din config (schimbat între timp)."""
     from . import read
     try:
-        proto = read.protocol()
+        proto = read.protocol(varianta)
         proto['deadline_seconds'] = min(40, timeout)
         read.protocol = lambda: proto  # numai în procesul copil E3, fără efect asupra Ofertării
         state = read.run_reader(out, name, run_id='e3', check_weights=False, check_server=False, lock=False)
@@ -89,7 +90,8 @@ class Reader:
             'id': 'p0001_b0', 'page': 1, 'image': 'page0001/p0001_b0.png', 'image_sha256': sha(data)}]})
         ctx = multiprocessing.get_context('spawn')
         parent, child = ctx.Pipe(duplex=False)
-        process = ctx.Process(target=_reader_process, args=(out, name, timeout, child), daemon=True)
+        from .read import varianta_fixata
+        process = ctx.Process(target=_reader_process, args=(out, name, timeout, child, varianta_fixata()), daemon=True)
         try:
             process.start()
             child.close()
