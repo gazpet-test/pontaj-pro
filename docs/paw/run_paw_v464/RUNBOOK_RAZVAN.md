@@ -236,6 +236,16 @@ ale meniului de incarcare ("Incarca fisiere", "Adauga din Drive", "Alte optiuni 
   trei fisiere (`cgpt_pw.py` identic, fara efect).
 - **Ordinea pachetelor Paw neinstalate:** v4.6.7c INAINTEA lui v4.6.8 (PR #1488); manifestul lui v4.6.8 trebuie rebazat pe hash-ul
   v4.6.7c al lui `gemini_pw.py` (altfel pasul 2 al lui v4.6.8 pica pe `gemini_pw.py`, sigur).
+- **Runda 2 (Jakarinos r1 NO-GO, 2 probleme; `gemini_pw.py` `6208C95C...`):** (1) clasele elementelor incarcatorului se compara acum
+  STRICT: o clasa noua de forma `ng-...` / `_ng...` (ex. `ng-arbitrary-new-class`, `_ngarbitrary`, `ng-file-present`) pe un buton era
+  ignorata si ciorna trecea; acum iese din comparatie DOAR `ng-star-inserted` (cel mult o data pe element), singura clasa generata din
+  cele 5 capturi din 20.12 (196 de elemente); orice alta clasa = refuz, pe toata lista incarcatorului (si pe radacina, parinte si campurile
+  de fisier). (2) unicitatea se numara pe TOATA zona de compunere: un al doilea incarcator ascuns (sub acelasi parinte) cu o copie a unui
+  buton trecea; acum doua incarcatoare in zona = refuz `incarcator_multiplu:`, iar butoanele noi trec doar daca apar EXACT o data in toata
+  zona (forma veche niciodata). Pagina reala din 22.12 trece la fel (`stare` identic: `necunoscute in zona: 0`, aceleasi 4 avertismente).
+  Testele: `Ran 324 tests ... OK` (317 + 7 noi `TestV467cR2ZonaSiClase`, cu reproducerile exacte ale lui Jakarinos si mutanti).
+  Instalarea ramane identica (aceleasi variabile, `$GemHashVechi = EEAEB570...`); se schimba doar hash-ul nou si cifrele diff-ului de la
+  pasul 2 (**102 / 13 / 89**).
 
 Hash-urile vin din raportul de review, nu din acest fisier. Livrare: folderul din commit-ul
 aprobat ajunge in `$Source` (`git archive` al commit-ului, dezarhivat in
@@ -929,7 +939,7 @@ if ((Get-FileHash -LiteralPath "$Source\diag\captura_caseta.py").Hash -ine $Diag
 if ((Get-FileHash -LiteralPath "$Bin\gemini_pw.py").Hash -ine $GemHashVechi) { throw 'gemini_pw.py instalat nu e cel asteptat (vezi $GemHashVechi)' }
 $d = @(Compare-Object -CaseSensitive (Get-Content -LiteralPath "$Bin\gemini_pw.py") (Get-Content -LiteralPath "$Source\gemini_pw.py"))
 $d | Where-Object SideIndicator -eq '<=' | Format-List
-if ($d.Count -ne 52 -or @($d | Where-Object SideIndicator -eq '<=').Count -ne 7) { throw "Diff gemini_pw.py neasteptat: $($d.Count) linii (asteptat 52)" }
+if ($d.Count -ne 102 -or @($d | Where-Object SideIndicator -eq '<=').Count -ne 13) { throw "Diff gemini_pw.py neasteptat: $($d.Count) linii (asteptat 102)" }
 # v4.6.7: cgpt_pw.py (in afara manifestului): hash-ul instalat, cel revizuit, diff-ul; v4.6.7b / v4.6.7c: neschimbat (0 linii)
 if ($CgptHashNou -notmatch '^[A-Fa-f0-9]{64}$') { throw 'Pune hash-ul lui cgpt_pw.py din raport' }
 if ((Get-FileHash -LiteralPath "$Bin\cgpt_pw.py").Hash -ine $CgptHashVechi) { throw 'cgpt_pw.py instalat nu e cel asteptat (vezi $CgptHashVechi)' }
@@ -948,13 +958,17 @@ if ($codC -ne 0) { throw 'Testele cgpt_pw.py au picat' }
 if (Test-Path -LiteralPath $GemMarker) { Copy-Item -LiteralPath $GemMarker -Destination ($GemMarker + $SufVechi) -Force }
 ```
 
-Asteptat (pachetul v4.6.7c): fata de v4.6.7b r2 in `bin` (`EEAEB570...`) **52 linii diferite (7 vechi `<=`, 45 noi `=>`)**. Cele 7
-vechi: antetele `def _motiv_incarcator_element(d):`, `def _motive_incarcator(rad):`, `def _necunoscute(zona, editoare, ids=None):`,
-`    if sem not in INCARCATOR_ELEMENTE:`, `        m = _motiv_incarcator_element(d)`, `            out.extend(_motive_incarcator(n))
-# v4.6.7: ...` si `        necunoscute.extend(_necunoscute(z, editoare, ids))` (toate primesc parametrul nou `fara_fisier` /
-`permise_v467c`). Cele 45 noi: nota v4.6.7c din antet, `INCARCATOR_ELEMENTE_V467C` (3 perechi), `_variante_v467c`, liniile de mai sus
-in forma noua, comentariile v4.6.7c si `fara_fisier = atas == 0 and semne == 0` din `analizeaza_arbore`. `cgpt_pw.py`: **0 linii**. Testele: `Ran 317 tests ... OK` (308 +
-9 `TestV467cButoaneNoopable`) si `Ran 6 tests ... OK` (cgpt). Istoric v4.6.7b r2 (fata de v4.6.7 `095A8556...`): 196 / 1 / 195, linia veche:
+Asteptat (pachetul v4.6.7c r2, `6208C95C...`): fata de v4.6.7b r2 in `bin` (`EEAEB570...`) **102 linii diferite (13 vechi `<=`, 89 noi
+`=>`)**. Cele 13 vechi: antetele `def _motiv_incarcator_element(d):`, `def _motive_incarcator(rad):`, `def _necunoscute(zona, editoare,
+ids=None):`, `    if sem not in INCARCATOR_ELEMENTE:`, `        m = _motiv_incarcator_element(d)`, `            out.extend(_motive_incarcator(n))
+# v4.6.7: ...` si `        necunoscute.extend(_necunoscute(z, editoare, ids))` (toate primesc parametrul nou `permise_v467c`); r2: comentariul
+lui `_clase_proprii`, cele 4 linii cu `_clase_proprii(...)` din incarcator (radacina, parinte, camp de fisier, semnatura; devin
+`_clase_incarcator(...)`) si `incarcatoare = sum(...)   # v4.6.7: afisare` din `analizeaza_arbore` (devine `len(_incarcatoare(zone))`). Cele
+89 noi: notele v4.6.7c / r2 din antet, `INCARCATOR_CLASE_GENERATE`, `_clase_incarcator`, `INCARCATOR_ELEMENTE_V467C` (3 perechi),
+`_incarcatoare`, `_variante_v467c` (pe toate zonele), refuzul `incarcator_multiplu:`, liniile de mai sus in forma noua, comentariile si
+`fara_fisier = atas == 0 and semne == 0` / `permise_v467c = _variante_v467c(zone, fara_fisier)` din `analizeaza_arbore`. `cgpt_pw.py`:
+**0 linii**. Testele: `Ran 324 tests ... OK` (308 + 9 `TestV467cButoaneNoopable` + 7 `TestV467cR2ZonaSiClase`) si `Ran 6 tests ... OK`
+(cgpt). Runda 1 (`791F6D77...`, NO-GO, neinstalata) avea 52 / 7 / 45 si 317 teste. Istoric v4.6.7b r2 (fata de v4.6.7 `095A8556...`): 196 / 1 / 195, linia veche:
 `CHEI_UMBRE_CDP = (... "ua_incarcator")   # v4.6.7: + ua_incarcator` (devine doua linii, + `ua_atasament`). Cele 195 noi: notele v4.6.7b /
 r2 din antet, `CHEI_UMBRE_CDP` + `GAZDE_UA_AFISATE`, sablonul cardului real (`CARD_RADACINA`, `CARD_PARINTE`, `CARD_MAX_FISIERE`, `_nod_card`,
 `CARD_MAT_ICON` ... `CARD_CHIP`, `CARD_RADACINA_NOD`), `umbre["ua_gazde"]`, ramura `ua_atasament` din `_arbore_cdp` (+ gazda la `ua_zona`),

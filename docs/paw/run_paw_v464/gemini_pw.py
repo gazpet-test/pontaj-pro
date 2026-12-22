@@ -322,11 +322,23 @@
 #   (a) INCARCATOR_ELEMENTE_V467C = EXACT cele trei semnaturi noi (forma din 20.12 + clasa `_mat-animation-noopable`, scrise intreg, ca
 #       perechi semnatura noua -> semnatura veche a aceluiasi buton); nicio regula pe prefix / subsir / clasa ignorata;
 #   (b) o semnatura V467C trece DOAR (_variante_v467c): cand in zona nu e niciun chip si niciun semn de atasament (analizeaza_arbore ->
-#       _necunoscute -> _motive_incarcator, `fara_fisier`; implicit False = refuz), cand apare EXACT o data in incarcator si cand forma
+#       _necunoscute -> _motive_incarcator, `fara_fisier`; implicit False = refuz), cand apare EXACT o data (r2: in toata zona) si cand forma
 #       veche a aceluiasi buton lipseste (un buton in plus / dublat = refuz). Campurile de fisier cu fisiere selectate sunt refuzate
 #       inaintea oricarei alte verificari (verifica_fara_umbre, primul pas in _paza_ciorna, _ultima_paza, stare), deci nici acolo nu trec;
 #   (c) orice alta varianta (alt aria-label / data-test-id / jslog / clasa / atribut, buton in plus) ramane `incarcator_element:` (refuz).
 #   Avertismentele de clasa (mat-badge, lm-enabled pe butoanele zonei) raman avertismente, neschimbate. Formatul lui `stare` neschimbat.
+# v4.6.7c r2 (Jakarinos r1 NO-GO, 2 probleme):
+#   (1) clasele incarcatorului erau comparate dupa _clase_proprii, care scoate ORICE clasa `ng-*` / `_ng*` (_generat): o clasa arbitrara
+#       (ng-arbitrary-new-class, _ngarbitrary, ng-file-present) pe un buton ajungea la Enter. Acum incarcatorul (semnaturile listei inchise
+#       si V467C, radacina si parintele lui la recunoastere, campurile de fisier permise) compara clasele STRICT (_clase_incarcator): iese
+#       din comparatie DOAR INCARCATOR_CLASE_GENERATE = ng-star-inserted, cel mult o data pe element - singura clasa generata din cele 196
+#       de elemente ale celor 5 capturi 20.12 (paw_v467_calibrare, numarate pe fiecare semnatura); orice alta clasa = refuz. _clase_proprii
+#       ramane doar la cardul de atasament (acolo schimba codul refuzului, nu admite nimic);
+#   (2) unicitatea se numara doar in incarcatorul curent: un al doilea div.hidden-uploader sub acelasi parinte, cu o copie a unui buton
+#       (forma noua sau veche), dadea 2 incarcatoare, 0 blocante. Acum (_variante_v467c, din analizeaza_arbore) semnaturile V467C trec doar
+#       daca in TOATA zona de compunere (toate zonele, toate elementele) e EXACT un incarcator ascuns, fiecare semnatura noua apare EXACT o
+#       data si forma ei veche niciodata; in plus, mai mult de un incarcator in zone = `incarcator_multiplu:` (blocant, pe orice pagina -
+#       capturile 20.12 au exact 1).
 # Lansatorul (run_paw.ps1) tine lock-ul global gem, verifica CDP pe loopback si scrie markerul PAW_GATA / PAW_EROARE.
 # ASCII only.
 import sys, time, os, re, unicodedata, base64, json
@@ -389,6 +401,10 @@ RE_URL_LOCAL = re.compile(r"(?<![a-z0-9+.-])(?:blob|filesystem|data):")
 # `oferta.pdf` (fara punct la inceput) sau `x/oferta.pdf` nu se potriveste. Valorile reale (captura 20.12): `image/*,video/*` si lista de
 # 200 de extensii (.txt,.pdf,...,.c++,.clang-format,...,.zip).
 INCARCATOR_CLASE = ["hidden-uploader"]
+# v4.6.7c r2: singura clasa generata Angular vazuta in incarcator (radacina, toti descendentii) si pe parintele lui in cele 5 capturi 20.12
+# (196 de elemente: 72 de aparitii, cel mult una pe element; parintele simplified-input-menu-container fara nicio clasa generata).
+# Doar ea iese din comparatia claselor (_clase_incarcator), cel mult o data; orice alta `ng-*` / `_ng*` = clasa in plus = refuz.
+INCARCATOR_CLASE_GENERATE = ("ng-star-inserted",)
 INCARCATOR_PARINTE = ("div", ["simplified-input-menu-container"])
 INCARCATOR_BUNIC = "simplified-input-menu"
 INTRARE_FISIER_CLASE = ["hidden-file-input"]
@@ -1120,8 +1136,20 @@ def _sub(n, stramos):
 # --- v4.6.7: incarcatorul ascuns al meniului "+" (vezi antetul) ---
 
 def _clase_proprii(n):
-    # clasele fara cele generate de Angular (`ng-*`), sortate (comparate EXACT cu listele INCARCATOR_*)
+    # clasele fara cele generate de Angular (`ng-*`), sortate; v4.6.7c r2: NU mai e folosita de incarcator (vezi _clase_incarcator),
+    # ramane doar pentru cardul de atasament (_nod_card_propriu / _e_card_recunoscut: schimba doar codul refuzului, nu admite nimic)
     return sorted(c for c in _clase(n) if not _generat(c))
+
+
+def _clase_incarcator(n):
+    # v4.6.7c r2 (Jakarinos r1 NO-GO, problema 1): clasele STRICTE ale unui element din incarcator, sortate: TOATE clasele, mai putin cel
+    # mult O aparitie din fiecare clasa din INCARCATOR_CLASE_GENERATE (singura clasa generata vazuta in incarcator in capturile 20.12).
+    # Orice alta clasa (si orice alta `ng-*` / `_ng*`, si o a doua aparitie a lui ng-star-inserted) ramane in lista -> nu se potriveste.
+    c = _clase(n)
+    for g in INCARCATOR_CLASE_GENERATE:
+        if g in c:
+            c.remove(g)
+    return sorted(c)
 
 
 def _doar_generate_goale(n, nume_ok):
@@ -1135,12 +1163,12 @@ def _e_incarcator_ascuns(n):
     <simplified-input-menu>; in el nu sta niciun element cu atributul contenteditable (oricare valoare: editorul, clipboard-ul, alt camp)
     si niciun rich-textarea - altfel nu e incarcator, iar subarborele se analizeaza normal. Orice abatere = False (regulile obisnuite ->
     refuz pe cuvintele de atasament / editabil:)."""
-    if n.tag != "div" or _clase_proprii(n) != INCARCATOR_CLASE or n.attrs.get("aria-hidden") != "true":
+    if n.tag != "div" or _clase_incarcator(n) != INCARCATOR_CLASE or n.attrs.get("aria-hidden") != "true":
         return False
     if not _doar_generate_goale(n, ("class", "aria-hidden")):
         return False
     p = n.parinte
-    if p is None or p.tag != INCARCATOR_PARINTE[0] or _clase_proprii(p) != INCARCATOR_PARINTE[1]:
+    if p is None or p.tag != INCARCATOR_PARINTE[0] or _clase_incarcator(p) != INCARCATOR_PARINTE[1]:
         return False
     if p.parinte is None or p.parinte.tag != INCARCATOR_BUNIC:
         return False
@@ -1161,7 +1189,7 @@ def _intrare_fisier_permisa(n):
     # v4.6.7: campul de fisier EXACT din incarcator: <input type="file" class="hidden-file-input [generate]" accept="<ACCEPT_FORMA>"
     # [multiple=""] [style=""] [_ngcontent-* gol]> - niciun alt atribut (value, name, capture, webkitdirectory...), fara copii
     a = n.attrs
-    if n.tag != "input" or a.get("type") != "file" or _clase_proprii(n) != INTRARE_FISIER_CLASE or n.copii:
+    if n.tag != "input" or a.get("type") != "file" or _clase_incarcator(n) != INTRARE_FISIER_CLASE or n.copii:
         return False
     if not ACCEPT_FORMA.fullmatch(a.get("accept", "")):
         return False
@@ -1174,6 +1202,7 @@ def _semnatura_incarcator(d):
     # r2: (tag, clasele proprii sortate, atributele sortate) - fara `class`, fara atributele generate Angular GOALE, fara style="";
     # `accept` pe un <input> cu valoarea de forma ACCEPT_FORMA devine VALOARE_ACCEPT (lista de extensii variaza; orice alta forma ramane
     # bruta, deci nu se potriveste). Comparata EXACT (egalitate de tuple) cu INCARCATOR_ELEMENTE.
+    # v4.6.7c r2: clasele = _clase_incarcator (STRICTE: doar ng-star-inserted, cel mult o data, iese din comparatie; orice alta ng-* ramane)
     atr = []
     for k, v in d.attrs.items():
         if k == "class" or (ATR_GENERAT.fullmatch(k) and v == "") or _style_gol(k, v):
@@ -1181,7 +1210,7 @@ def _semnatura_incarcator(d):
         if k == "accept" and d.tag == "input" and ACCEPT_FORMA.fullmatch(v):
             v = VALOARE_ACCEPT
         atr.append((k, v))
-    return (d.tag, tuple(_clase_proprii(d)), tuple(sorted(atr)))
+    return (d.tag, tuple(_clase_incarcator(d)), tuple(sorted(atr)))
 
 
 def _motiv_incarcator_element(d, permise_v467c):
@@ -1195,21 +1224,27 @@ def _motiv_incarcator_element(d, permise_v467c):
     return None
 
 
-def _variante_v467c(rad, fara_fisier):
-    # v4.6.7c: semnaturile din INCARCATOR_ELEMENTE_V467C care trec in incarcatorul rad: DOAR fara fisier in ciorna (fara_fisier = niciun
-    # chip si niciun semn de atasament in zona, din analizeaza_arbore), fiecare EXACT o data in incarcator si fara forma veche a aceluiasi
-    # buton langa ea (buton dublat / in plus = refuz). Orice altceva = multimea goala -> elementele raman incarcator_element: (refuz).
-    if fara_fisier is not True:
+def _incarcatoare(zone):
+    # v4.6.7c r2: TOATE incarcatoarele ascunse recunoscute din zonele de compunere (oriunde in ele: si sub semne, si unul in altul)
+    return [n for z in zone for n in _cu_descendenti(z) if n.tag != "#text" and _e_incarcator_ascuns(n)]
+
+
+def _variante_v467c(zone, fara_fisier):
+    # v4.6.7c: semnaturile din INCARCATOR_ELEMENTE_V467C care trec: DOAR fara fisier in ciorna (fara_fisier = niciun chip si niciun semn
+    # de atasament in zone, din analizeaza_arbore) si fara forma veche a aceluiasi buton (buton dublat / in plus = refuz). Orice altceva =
+    # multimea goala -> elementele raman incarcator_element: (refuz).
+    # r2 (Jakarinos r1 NO-GO, problema 2): numaratoarea se face pe TOATA zona de compunere (toate zonele, toate elementele, nu doar
+    # incarcatorul): EXACT un incarcator ascuns in zone, fiecare semnatura noua EXACT o data si forma ei veche de zero ori.
+    if fara_fisier is not True or len(_incarcatoare(zone)) != 1:
         return frozenset()
-    sem = [_semnatura_incarcator(d) for d in _cu_descendenti(rad) if d.tag != "#text"]
+    sem = [_semnatura_incarcator(d) for z in zone for d in _cu_descendenti(z) if d.tag != "#text"]
     return frozenset(s for s, vechi in INCARCATOR_ELEMENTE_V467C.items() if sem.count(s) == 1 and sem.count(vechi) == 0)
 
 
-def _motive_incarcator(rad, fara_fisier=False):
+def _motive_incarcator(rad, permise_v467c=frozenset()):
     # v4.6.7: TOATE motivele din incarcatorul ascuns rad (radacina inclusa), ca perechi (motiv, sursa); toate BLOCANTE (prefixul
     # `incarcator_` nu e in MOTIVE_AVERTISMENT). r2: textele = gol pe textul BRUT (doar spatii albe HTML) sau EXACT INCARCATOR_TEXTE.
-    # v4.6.7c: fara_fisier (implicit False = semnaturile V467C refuzate) vine din analizeaza_arbore, prin _necunoscute
-    permise_v467c = _variante_v467c(rad, fara_fisier)
+    # v4.6.7c r2: permise_v467c (implicit gol = semnaturile V467C refuzate) = _variante_v467c pe toate zonele, din analizeaza_arbore
     out = []
     for d in _cu_descendenti(rad):
         if d.tag == "#text":
@@ -1656,7 +1691,7 @@ def _motiv_element(n, ctrl, in_editor=False):
     return "element:" + sem, ctrl, ""
 
 
-def _necunoscute(zona, editoare, ids=None, fara_fisier=False):
+def _necunoscute(zona, editoare, ids=None, permise_v467c=frozenset()):
     """Elementele / textele din zona (r6: SI ELEMENTUL ZONEI INSESI, primul verificat) care NU fac parte din structura recunoscuta
     a ciornei goale (lista de motive). Se sar DOAR chip-urile si semnele (numarate separat, si pe zona: orice chip / semn = refuz in
     verifica_fara_atasamente). r18 (Jakarinos NO-GO r7): script / style / template / noscript NU se mai sar (nici in zona, nici in
@@ -1664,7 +1699,7 @@ def _necunoscute(zona, editoare, ids=None, fara_fisier=False):
     r7: UN SINGUR traseu pentru toate elementele - fiecare (zona, invelisuri, editor, descendenti) trece prin
     _motiv_element (deci prin _semnal); editorul si descendentii lui poarta doar contextul in_editor, nu o alta functie.
     r8: lista de perechi (motiv, sursa); sursa e "" pentru motivele fara semnal (element: / text...)."""
-    # v4.6.7c: fara_fisier (din analizeaza_arbore) merge doar la incarcatorul ascuns (_motive_incarcator)
+    # v4.6.7c r2: permise_v467c (din analizeaza_arbore, _variante_v467c pe toate zonele) merge doar la incarcatorul ascuns
     out = []
     st = [(zona, None, False)]              # r6 (Jakarinos r5 P1): zona insasi, cu aceleasi reguli ca orice element; apoi continutul ei
     while st:
@@ -1678,7 +1713,7 @@ def _necunoscute(zona, editoare, ids=None, fara_fisier=False):
         if n.tag == CHIP or _e_semn(n):
             continue                        # numarate separat (atasamente / semne): refuz acolo
         if not in_editor and _e_incarcator_ascuns(n):
-            out.extend(_motive_incarcator(n, fara_fisier))   # v4.6.7: incarcatorul ascuns, cu regulile lui (toate blocante); copiii nu mai trec pe aici
+            out.extend(_motive_incarcator(n, permise_v467c))   # v4.6.7: incarcatorul ascuns, cu regulile lui (toate blocante); copiii nu mai trec pe aici
             continue
         if any(n is e for e in editoare):
             in_editor = True                # r7: editorul = acelasi traseu, cu context (nu o cale separata)
@@ -1772,8 +1807,12 @@ def analizeaza_arbore(radacina, trunchiate=()):
             ids.setdefault(n.attrs["id"], []).append(n)
     necunoscute = []                        # r2: verificarea pozitiva (tot ce nu e structura recunoscuta a ciornei goale)
     fara_fisier = atas == 0 and semne == 0  # v4.6.7c: semnaturile V467C ale incarcatorului trec doar fara niciun chip / semn in zone
+    permise_v467c = _variante_v467c(zone, fara_fisier)  # v4.6.7c r2: numarate pe TOATE zonele (un incarcator, fiecare buton o data)
     for z in zone:
-        necunoscute.extend(_necunoscute(z, editoare, ids, fara_fisier))
+        necunoscute.extend(_necunoscute(z, editoare, ids, permise_v467c))
+    incarcatoare = len(_incarcatoare(zone))
+    if incarcatoare > 1:                    # v4.6.7c r2: in zona de compunere cel mult UN incarcator ascuns (capturile: exact 1) -> refuz
+        necunoscute.append(("incarcator_multiplu:%d incarcatoare ascunse in zona" % incarcatoare, ""))
     for x in trunchiate:                    # r20: text taiat de CDP in zona (si in editor) = nu stiu ce scrie -> refuz
         if any(_sub(x, z) for z in zone):
             necunoscute.append(("text_trunchiat_cdp:%d unitati UTF-16 citite" % _u16(x.date), ""))
@@ -1797,7 +1836,6 @@ def analizeaza_arbore(radacina, trunchiate=()):
     # doar pe `blocante` (motivele din afara MOTIVE_AVERTISMENT - si orice motiv nou); decorul (MOTIVE_AVERTISMENT) = `avertismente`
     blocante = [x for x in necunoscute if not _e_avertisment(x[0])]
     avertismente = [x for x in necunoscute if _e_avertisment(x[0])]
-    incarcatoare = sum(1 for z in zone for n in _cu_descendenti(z) if n.tag != "#text" and _e_incarcator_ascuns(n))   # v4.6.7: afisare
     return {"editoare": len(editoare), "zone": len(zone), "atasamente": atas, "semne": semne, "text_editor": text_editor,
             "incarcatoare": incarcatoare,
             "detalii": ["%s x%d" % (k, v) for k, v in sorted(detalii.items())][:12], "editabile_pagina": editabile_pagina,
