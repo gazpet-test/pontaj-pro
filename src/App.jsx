@@ -1505,6 +1505,21 @@ function DashboardPage() {
     }
   }
   if (load) return <Layout><div style={{display:'flex',justifyContent:'center',padding:80}}><div className="sp" style={{width:30,height:30}}/></div></Layout>
+  // TKT-2026-0422: fără drept pe toți angajații și fără niciun șantier alocat, loadData se oprește înainte de date → nu arătăm zerouri care par reale
+  const faraSantiere = profile != null && !isAdmin && !(profile?.site_ids?.length > 0)
+  if (faraSantiere) return (
+    <Layout>
+      <div style={{fontSize:19,fontWeight:800,marginBottom:18}}>Bun venit{profile?.name?`, ${profile.name.split(' ')[0]}`:''}! 👋</div>
+      <MesajCompanieBox />
+      <div style={{background:G.surface,border:`1px solid ${G.yellow}55`,borderRadius:12,padding:'18px 20px',display:'flex',gap:14,alignItems:'flex-start'}}>
+        <span style={{fontSize:24}}>🏗️</span>
+        <div>
+          <div style={{fontSize:14,fontWeight:800,color:G.yellow,marginBottom:6}}>Nu ai șantiere alocate — cere acces administratorului</div>
+          <div style={{fontSize:12.5,color:G.muted,lineHeight:1.6}}>Panoul arată prezența angajaților de pe șantierele tale. Contului tău nu i-a fost alocat încă niciun șantier, de aceea aici nu apare niciun angajat.</div>
+        </div>
+      </div>
+    </Layout>
+  )
   return (
     <Layout>
       <div style={{fontSize:19,fontWeight:800,marginBottom:18}}>Bun venit{profile?.name?`, ${profile.name.split(' ')[0]}`:''}! 👋</div>
