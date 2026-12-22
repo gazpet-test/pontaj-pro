@@ -29,6 +29,9 @@ aici e doar ce pot chema ele ca să scrie / citească starea în BD, plus colect
   propunerii listei, pe o copie temporară:
   `python -X utf8 scripts/wa/mutanti_wa_colector.py --jsdom <jsdom>` (cod 0 = toți prinși).
 - `scripts/pglite/test_wa_jurnal_sql.mjs` — execută în PGlite SQL-ul pe care modulul îl dă lui psql (valori grele, 1 MB, lot de 500, injecție, NUL).
+- `wa_arhiva_grupuri.py` — arhiva zilnică a grupurilor observate (22.12.2026, înlocuiește `claude-tasks\wa\arhiva_grupuri.sh`): un fișier text pe grup și pe
+  zi în `paw-data\wa_observatii` (citit de sinteza săptămânală), fără BD. Secțiunea „Arhiva grupurilor” de mai jos. Teste: `test_wa_arhiva_grupuri.py`;
+  mutanți: `python -X utf8 scripts/wa/mutanti_wa_arhiva_grupuri.py` (cod 0 = toți prinși).
 - `scripts/server/wa_colector_lansator.py` — lansatorul pornirii automate (W3, secțiunea de mai jos); `scripts/server/test_wa_colector_lansator.py` (logica pură +
   integrarea reală pe serverul Windows, cu o clonă git temporară și un colector fals) și `scripts/server/mutanti_wa_colector_lansator.py` (cod 0 = toți prinși).
 
@@ -187,6 +190,46 @@ Riscuri reziduale (de știut înainte de „da”):
 - procesele fără linie de comandă vizibilă (alt context) nu sunt văzute de enumerare;
 - perimetrul prinde DERIVA (cod editat, fișiere în plus, alt commit, drepturi lărgite), nu autentifică proveniența față de cine poate deja scrie în dosar;
 - o trecere pornită la 21:59 poate rula până la ~22:24 (doar citire); deschiderea conversațiilor marchează mesajele ca citite în WhatsApp.
+
+## Arhiva grupurilor (22.12.2026, propunerea nr. 1 din sinteza 15–22.12)
+Fișierele `C:\Users\Public\paw-data\wa_observatii\AAAA-LL-ZZ_<grup>_.txt` (același nume ca înainte) le scrie acum `wa_arhiva_grupuri.py`, pornit de
+lansatorul colectorului (punctul 13 din antetul lui), nu `arhiva_grupuri.sh` de la 21:55. Ce s-a stricat la vechea arhivă și ce face cea nouă:
+- **tab ocupat** (15–19.12): arhiva veche pornea la 21:55 exact când colectorul automat (la 10 minute, până la 22:00) ținea tab-ul și renunța după 60 s →
+  acum o pornește ACELAȘI lansator, la orele `ORE_ARHIVA` (07:30, 12:30, 17:30, 21:30 ora României), în locul unei treceri a colectorului: cele două nu se
+  mai suprapun. Dacă tab-ul e totuși ocupat (o trimitere, lucru manual), arhiva așteaptă cel mult 5 minute (verifică la 20 s, nu atinge lacătul altuia,
+  nu oprește niciun proces); o pornire amânată nu consumă încercări; cel mult 3 încercări pe oră programată, apoi colectorul își reia trecerile;
+- **zile lipsă** (16.12, 20–22.12): arhiva veche depindea de bucla de urmărire a unei sesiuni pornite la 21:55 → acum rulează din Task Scheduler (prin
+  lansator), iar o zi ratată se recuperează la rularea următoare din **marcajul** grupului (id-ul ultimului mesaj arhivat): citirea merge înapoi până la el
+  (fereastra crește 60 → 180 → 500 de mesaje); dacă nici la 500 nu-l găsește, golul e ținut minte și scris ca avertisment în fișierele zilelor atinse;
+- **mesaje repetate între zile** (18–19.12): arhiva veche lua ultimele N rânduri, fără fereastră pe zi → acum fiecare mesaj intră O SINGURĂ DATĂ (cheia =
+  id-ul mesajului WhatsApp; ora + autor + text NU e identitate: două „Nu!” la aceeași oră sunt două mesaje), în fișierul zilei LUI (ora României);
+- **același mesaj din 07.12 în fiecare zi** la „Raportare LOT2” (15–19.12): citirea veche a prins de fiecare dată începutul conversației (anunțul de criptare),
+  deci tot ce vedea contul în acel grup era un singur mesaj; fie grupul n-a mai avut mesaje văzute de asistent, fie căutarea a deschis alt grup cu același
+  nume (arhiva veche apăsa PRIMUL rezultat; vezi `ABORT_WRONG_CHAT` / `ABORT_NOT_FOUND` din 06–10.12) → acum identitatea e verificată ca la colector:
+  în stocarea WhatsApp Web exact o conversație cu acest nume, de tip grup (altfel `IDENTITATE`, nimic citit), apoi deschiderea verificată
+  (`CititorCdp.deschide_grup`: căutare, antet, „Info grup” ținut deschis), conversația adusă la mesajele recente și capătul reverificat după citire.
+Fișierul unei zile: `CHAT: <grup>`, avertismentele golurilor, mesajele `[ZZ.LL.AAAA HH:MM] Autor: text` (rândurile următoare ale textului indentate, ca un
+text extern să nu poată arăta ca un mesaj nou), apoi `CITIT_OK (N mesaje; ziua intreaga | citit pana la HH:MM)`. 0 mesaje = zi citită fără mesaje; un grup
+necitit azi NU primește fișierul de azi. Starea fiecărui grup (`<stare>\<grup>.json`: marcajul, mesajele ultimelor 14 zile, golurile) se scrie atomic,
+apoi fișierele zilelor se regenerează din ea (scrise doar dacă s-au schimbat). O stare stricată nu se suprascrie (`STARE_ILIZIBILA`, verificare umană);
+un titlu care arată acum alt grup decât cel arhivat = `GRUP_SCHIMBAT`. Raportul rulării: `<stare>\jurnal_arhiva_AAAALL.log` (grup → mesaje noi /
+eroare, fără textul mesajelor) + liniile numerice în jurnalul lansatorului (`arhiva: …`). Mesajele de sistem („X a adăugat pe Y”) nu sunt mesaje și nu
+intră în arhivă (rămân numărate ca `lipsa` / `nemesaj`).
+```
+python -I -B -X utf8 scripts/wa/wa_arhiva_grupuri.py --grupuri <lista.txt> --iesire <dosar> --stare <dosar> --sonda      # prima trecere: nimic scris
+python -I -B -X utf8 scripts/wa/wa_arhiva_grupuri.py --grupuri <lista.txt> --iesire <dosar> --stare <dosar> [--de-la AAAA-LL-ZZ]
+```
+Mediul: `WA_CDP_ASISTENT=9334`, `WA_LACAT_TAB_DIR` (obligatoriu), `WA_MANUAL_FISIER` (opțional). Coduri: `0` toate citite complet; `4` citite, cu goluri /
+rânduri necitibile semnalate; `1` cel puțin un grup eșuat; `2` configurare; `5` oprită la lucru manual / la 22:00; `6` tab-ul ocupat până la termen; `7` noapte.
+
+Instalarea (după merge și „da”-ul owner-ului; o face coordonatorul):
+1. Actualizarea clonei `cod` (`fetch` + `checkout --detach origin/main`) și copia byte cu byte a lansatorului nou (pașii 2–3 de mai sus), apoi
+   `lansator.py --proba` → trebuie să arate `arhiva scadenta (...)` sau `arhiva la zi (...)`, nu `arhiva lipsa din cod`.
+2. **Sonda, cu omul de față** (tab-ul liber, colectorul între treceri): `--sonda` cu lista reală, ieșirea pe ecran: pe fiecare grup `ok`, `mesaje`,
+   `ultimul`, `inceput_vazut`; `IDENTITATE` la un grup = două conversații cu același nume sau „Info grup” nerecunoscut → se lămurește înainte de pornire.
+3. Prima rulare cu recuperarea zilelor lipsă: `--de-la 2026-12-20` (fără el: azi și 2 zile în urmă), manual, cu ieșirea verificată; apoi pornirile automate.
+4. Oprirea arhivei vechi: în `claude-tasks\wa\poll_fire_v2.sh` linia `OPRIRE_NOAPTE` nu mai cheamă `arhiva_grupuri.sh` (fișierele ar fi rescrise în formatul
+   vechi); `arhiva_grupuri.sh` se păstrează ca rezervă până la prima săptămână completă.
 
 ## Grupurile și urmărirea din ERP (20270216a, NEAPLICATĂ; decizia owner-ului 10.12.2026)
 Specificația: `docs/wa/CONTINUITATE_WHATSAPP.md` §3.4 (grupurile, intervalele, identitatea) și §3.5 (urmărirea).

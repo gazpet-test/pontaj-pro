@@ -84,6 +84,63 @@ class LucruManualSiLacat(unittest.TestCase):
         for c in (json.dumps({"pid": 43, "unealta": "wa_colector"}), json.dumps({"pid": 42, "unealta": "wa_send"}), json.dumps({"pid": True, "unealta": "wa_colector"}),
                   "", "nu e json", json.dumps([42]), json.dumps({"pid": "42", "unealta": "wa_colector"})):
             self.assertFalse(L.lacat_al_copilului(c, 42 if "True" not in c else 1), c)
+        # arhiva: doar lacatul ei („wa_arhiva”), nu al colectorului (si invers)
+        self.assertTrue(L.lacat_al_copilului(json.dumps({"pid": 42, "unealta": "wa_arhiva"}), 42, "wa_arhiva"))
+        self.assertFalse(L.lacat_al_copilului(json.dumps({"pid": 42, "unealta": "wa_colector"}), 42, "wa_arhiva"))
+        self.assertFalse(L.lacat_al_copilului(json.dumps({"pid": 42, "unealta": "wa_arhiva"}), 42))
+
+
+class OreleArhivei(unittest.TestCase):
+    """Arhiva grupurilor (punctul 13): ultima ora programata, scadenta pe stare, incercarile, starea ilizibila."""
+
+    def test_slotul(self):
+        for moment, asteptat in ((utc(2026, 12, 22, 5, 29), "2026-12-21T19:30:00Z"),       # 07:29 RO: inca slotul de ieri 21:30
+                                 (utc(2026, 12, 22, 5, 30), "2026-12-22T05:30:00Z"),       # 07:30 RO
+                                 (utc(2026, 12, 22, 10, 29), "2026-12-22T05:30:00Z"),
+                                 (utc(2026, 12, 22, 10, 30), "2026-12-22T10:30:00Z"),      # 12:30 RO
+                                 (utc(2026, 12, 22, 19, 45), "2026-12-22T19:30:00Z"),      # 21:45 RO
+                                 (utc(2026, 7, 1, 18, 30), "2026-07-01T18:30:00Z"),        # vara: 21:30 RO = 18:30 UTC
+                                 (utc(2026, 7, 1, 4, 0), "2026-06-30T18:30:00Z"),
+                                 (utc(2026, 3, 29, 5, 0), "2026-03-29T04:30:00Z"),         # ziua trecerii la ora de vara: 07:30 RO = 04:30 UTC
+                                 (utc(2026, 10, 25, 6, 0), "2026-10-25T05:30:00Z")):       # ziua trecerii la ora de iarna: 07:30 RO = 05:30 UTC
+            self.assertEqual(L.slot_arhiva(moment), asteptat, moment.isoformat())
+        self.assertTrue(all(L.in_fereastra(L._local_spre_utc(datetime.datetime(2026, 12, 22, h, m))) for h, m in L.ORE_ARHIVA))   # toate in 07-22
+
+    def test_scadenta_si_incercarile(self):
+        t = utc(2026, 12, 22, 19, 45); s = "2026-12-22T19:30:00Z"
+        st = lambda **k: json.dumps(dict({"slot": s, "incercari": 1, "reusita": False}, **k))
+        self.assertEqual(L.arhiva_scadenta(t, ""), (True, s, 0))
+        self.assertEqual(L.arhiva_scadenta(t, json.dumps({"slot": "2026-12-22T15:30:00Z", "incercari": 3, "reusita": True})), (True, s, 0))   # slot nou
+        self.assertEqual(L.arhiva_scadenta(t, st()), (True, s, 1))
+        self.assertEqual(L.arhiva_scadenta(t, st(incercari=2)), (True, s, 2))
+        self.assertEqual(L.arhiva_scadenta(t, st(incercari=3)), (False, s, 3))                                    # cel mult 3 pe slot
+        self.assertEqual(L.arhiva_scadenta(t, st(reusita=True)), (False, s, 1))
+        self.assertEqual(L.arhiva_scadenta(t, st(reusita="true")), (True, s, 1))                                  # doar True e reusita
+        for rau in ("{nu e json", "[]", "null", json.dumps({"slot": 5})):
+            self.assertEqual(L.arhiva_scadenta(t, rau), (True, s, 0), rau)                                        # ilizibila = scadenta (se rescrie)
+        for inc in ("2", -1, True, None):
+            self.assertEqual(L.arhiva_scadenta(t, st(incercari=inc))[0], False, inc)                              # acelasi slot, forma ciudata: nu orbeste
+
+    def test_comanda_si_mediul_arhivei(self):
+        c = L.comanda_arhiva(r"C:\R\cod", "2026-12-22T19:30:00Z", r"C:\R\arhiva")
+        self.assertEqual(c, [L.PYTHON, "-I", "-B", "-X", "utf8", os.path.join(r"C:\R\cod", "scripts", "wa", "wa_arhiva_grupuri.py"), "--grupuri", L.GRUPURI_ARHIVA,
+                             "--iesire", L.IESIRE_ARHIVA, "--stare", r"C:\R\arhiva", "--slot", "2026-12-22T19:30:00Z", "--asteptare-tab", "300"])
+        self.assertLess(L.ASTEPTARE_TAB_ARHIVA_S, L.LIMITA_S)
+        m = L.mediu_arhiva({"SystemRoot": r"C:\Windows", "APPDATA": "a", "PGPASSWORD": "x", "WA_DB_DSN": "rau"})
+        self.assertNotIn("WA_DB_DSN", m); self.assertNotIn("WA_PSQL", m); self.assertNotIn("PGPASSWORD", m)
+        self.assertEqual((m["WA_CDP_ASISTENT"], m["WA_LACAT_TAB_DIR"], m["WA_MANUAL_FISIER"]), ("9334", L.LACAT_TAB_DIR, L.MANUAL))
+
+    def test_starea_scrisa_atomic(self):
+        d = tempfile.mkdtemp(prefix="wa_lans_"); f = os.path.join(d, "arhiva.json")
+        try:
+            L.scrie_stare_arhiva(f, "2026-12-22T19:30:00Z", 2, False)
+            self.assertEqual(json.load(open(f, encoding="utf-8")), {"slot": "2026-12-22T19:30:00Z", "incercari": 2, "reusita": False})
+            self.assertEqual(os.listdir(d), ["arhiva.json"])
+            os.remove(f); os.mkdir(f)                                                                             # un dosar in locul fisierului
+            with self.assertRaises(OSError): L.scrie_stare_arhiva(f, "x", 1, False)
+            self.assertEqual(os.listdir(d), ["arhiva.json"])                                                     # temporarul sters
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
 
 
 LINIE_REALA = {"cont": "asistent", "contact_id": 3, "ok": False, "complet": False, "eroare": "IDENTITATE: numarul conversatiei nu e verificat; nimic citit",
@@ -99,6 +156,11 @@ class Filtru(unittest.TestCase):
         self.assertNotIn("Nume", json.dumps(f)); self.assertNotIn("text liber", json.dumps(f))
         r = L.filtreaza_linie(json.dumps({"trecere": "2026-12-09T12:24:13.158508Z", "lista_ok": True, "conversatii": 15, "cod": 1}))
         self.assertEqual(r, {"trecere": "2026-12-09T12:24:13.158508Z", "lista_ok": True, "conversatii": 15, "cod": 1})
+        # liniile arhivei: titlul grupului si textele raman pe dinafara; asteptarea tab-ului ramane ca cod
+        a = L.filtreaza_linie(json.dumps({"grup_nr": 2, "titlu": "Grup Secret", "ok": False, "noi": 0, "eroare": "IDENTITATE: titlul apare la 2 conversatii"}))
+        self.assertEqual(a, {"grup_nr": 2, "ok": False, "noi": 0, "eroare": "IDENTITATE"})
+        self.assertEqual(L.filtreaza_linie(json.dumps({"tab": "ASTEPT", "motiv": "OCUPAT", "incercari": 3})), {"tab": "ASTEPT", "motiv": "OCUPAT", "incercari": 3})
+        self.assertEqual(L.filtreaza_linie(json.dumps({"tab": "astept pe Ion", "motiv": "lucru manual Ion"})), {})
         self.assertEqual(L.filtreaza_linie(json.dumps({"ok": False, "cod": "BD", "mesaj": "parola gresita pentru utilizatorul x"})), {"ok": False, "cod": "BD"})
         self.assertEqual(L.filtreaza_linie(json.dumps({"trecere": "azi la 10 cu Ion"})), {})
         self.assertEqual(L.filtreaza_linie(json.dumps({"cont": "Ion Popescu", "eroare": "fara cod la inceput", "lista_alba": "EROARE conexiune Ion"})), {})
@@ -156,6 +218,22 @@ print(json.dumps({"trecere": "2026-12-09T10:00:00Z", "lista_ok": True, "conversa
 sys.stderr.write("Traceback: eroare cu SECRET\n")
 sys.exit(1 if mod == "cade_cu_lacat" else 4)
 '''
+# arhiva FALSA (punctul 13): modul din control.json["arhiva"]; marcajul cu argumentele si cheile mediului; o linie cu titlul si textul unei erori (nu trebuie
+# sa ajunga in jurnal); codul de iesire dupa mod (normal = 4: citita cu goluri semnalate = reusita; esec = 1; cade_cu_lacat = 1 cu lacatul „wa_arhiva” lasat)
+ARHIVA_FALS = r'''# arhiva FALSA pentru testele lansatorului
+import json, os, sys
+lac = os.environ["WA_LACAT_TAB_DIR"]; baza = os.path.dirname(lac)
+mod = json.load(open(os.path.join(baza, "control.json"), encoding="utf-8")).get("arhiva", "normal")
+json.dump({"argv": sys.argv[1:], "chei": sorted(os.environ), "pid": os.getpid(), "manual": os.environ.get("WA_MANUAL_FISIER"),
+           "flags": [sys.flags.isolated, sys.flags.dont_write_bytecode, sys.flags.utf8_mode]}, open(os.path.join(baza, "marcaj_arhiva.json"), "w", encoding="utf-8"))
+if mod == "cade_cu_lacat":
+    os.makedirs(lac, exist_ok=True)
+    fd = os.open(os.path.join(lac, "wa_tab_asistent.lock"), os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+    with os.fdopen(fd, "w", encoding="utf-8") as f: f.write(json.dumps({"pid": os.getpid(), "la": "2026-12-09T10:00:00Z", "unealta": "wa_arhiva"}))
+print(json.dumps({"grup_nr": 0, "titlu": "Grup SECRET", "ok": False, "noi": 0, "eroare": "IDENTITATE: titlul SECRET apare la 2 conversatii"}))
+print(json.dumps({"trecere": "2026-12-09T10:30:00Z", "grupuri": 1, "ok": 0, "noi": 0, "cod": 1}))
+sys.exit({"normal": 4, "esec": 1, "cade_cu_lacat": 1}[mod])
+'''
 
 
 def git(cod, *a):
@@ -203,11 +281,25 @@ class Integrare(unittest.TestCase):
             try: shutil.rmtree(self.baza); return
             except OSError: time.sleep(1)
 
-    def mod(self, m):
-        json.dump({"mod": m}, open(os.path.join(self.baza, "control.json"), "w", encoding="utf-8"))
+    def mod(self, m, arhiva="normal"):
+        json.dump({"mod": m, "arhiva": arhiva}, open(os.path.join(self.baza, "control.json"), "w", encoding="utf-8"))
+
+    def adauga_arhiva(self):
+        """Commit nou in `cod` (si in origin/main) cu arhiva FALSA langa colectorul fals."""
+        with open(os.path.join(self.cod, "scripts", "wa", "wa_arhiva_grupuri.py"), "w", encoding="utf-8", newline="\n") as f: f.write(ARHIVA_FALS)
+        git(self.cod, "add", "-A"); git(self.cod, "commit", "-q", "-m", "arhiva"); git(self.cod, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+    def marcaj_arhiva(self):
+        p = os.path.join(self.baza, "marcaj_arhiva.json")
+        if not os.path.exists(p): return None
+        m = json.load(open(p, encoding="utf-8")); os.remove(p); return m
+
+    def stare_arhiva(self):
+        p = os.path.join(self.rad, "arhiva.json")
+        return json.load(open(p, encoding="utf-8")) if os.path.isfile(p) else None
 
     def ruleaza(self, ora=utc(2026, 12, 9, 10, 0), argv=(), unelte=0, limita=120, mediu=None):
-        cai = {"manual": self.manual, "lacat_dir": self.lacat}
+        cai = {"manual": self.manual, "lacat_dir": self.lacat, "grupuri": os.path.join(self.baza, "grupuri.txt"), "iesire_arhiva": os.path.join(self.baza, "iesire")}
         cod = ("import sys, os, datetime, json; sys.path.insert(0, sys.argv[1]); import lansator as L\n"
                "cai = json.loads(sys.argv[2]); n = json.loads(sys.argv[5]); ore = json.loads(sys.argv[4])\n"
                "def ceas():\n    t = ore.pop(0) if len(ore) > 1 else ore[0]\n    return datetime.datetime.fromisoformat(t)\n"
@@ -365,6 +457,60 @@ class Integrare(unittest.TestCase):
         self.mod("lacat_strain"); self.ruleaza()
         self.assertIn("lacatul tab-ului e al altui proces", self.jurnal())
         self.assertTrue(os.path.exists(os.path.join(self.lacat, "wa_tab_asistent.lock")))
+
+    # ---------------------------------------------------------------- arhiva grupurilor (punctul 13)
+    def test_arhiva_la_ora_ei_in_locul_colectorului(self):
+        ora = utc(2026, 12, 9, 10, 35)                                                                           # 12:35 RO: slotul 12:30
+        self.ruleaza(ora=ora); self.assertIsNone(self.marcaj_arhiva()); self.assertIsNotNone(self.marcaj())   # fara arhiva in cod: doar colectorul
+        self.assertIsNone(self.stare_arhiva()); os.remove(os.path.join(self.baza, "marcaj.json"))
+        self.adauga_arhiva()
+        r = self.ruleaza(ora=ora, argv=["--proba"]); self.assertIn("arhiva scadenta (slot 2026-12-09T10:30:00Z, incercari 0)", r.stdout, r.stdout + r.stderr)
+        self.assertIsNone(self.stare_arhiva())                                                                   # --proba nu pretinde nimic
+        self.ruleaza(ora=ora, mediu={"PGPASSWORD": "secret", "PYTHONPATH": r"C:\rau"})
+        a = self.marcaj_arhiva(); j = self.jurnal()
+        self.assertIsNotNone(a, j); self.assertIsNone(self.marcaj())                                             # arhiva IN LOCUL colectorului
+        self.assertEqual(a["argv"], ["--grupuri", os.path.join(self.baza, "grupuri.txt"), "--iesire", os.path.join(self.baza, "iesire"),
+                                     "--stare", os.path.join(self.rad, "arhiva"), "--slot", "2026-12-09T10:30:00Z", "--asteptare-tab", "300"])
+        self.assertEqual(a["flags"], [1, 1, 1]); self.assertEqual(a["manual"], self.manual)
+        self.assertFalse([k for k in a["chei"] if k.upper().startswith(("PYTHON", "NODE", "PG")) or k in ("WA_DB_DSN", "WA_PSQL", "WA_CDP_OWNER")], a["chei"])
+        self.assertIn("pornesc arhiva grupurilor (cod ", j); self.assertIn("slot 2026-12-09T10:30:00Z, incercarea 1 din 3)", j)
+        self.assertIn('arhiva: {"eroare": "IDENTITATE", "grup_nr": 0, "noi": 0, "ok": false}', j); self.assertNotIn("SECRET", j)
+        self.assertIn("arhiva a iesit cu codul 4", j); self.assertIn("arhiva: reusita (slot 2026-12-09T10:30:00Z, incercarea 1 din 3)", j)
+        self.assertEqual(self.stare_arhiva(), {"slot": "2026-12-09T10:30:00Z", "incercari": 1, "reusita": True})
+        # acelasi slot, deja reusit: colectorul; slotul urmator (17:30 RO): iar arhiva
+        self.ruleaza(ora=utc(2026, 12, 9, 10, 45)); self.assertIsNone(self.marcaj_arhiva()); self.assertIsNotNone(self.marcaj())
+        self.ruleaza(ora=utc(2026, 12, 9, 15, 31)); self.assertIsNotNone(self.marcaj_arhiva())
+        self.assertEqual(self.stare_arhiva()["slot"], "2026-12-09T15:30:00Z")
+
+    def test_arhiva_esuata_se_reia_de_cel_mult_3_ori(self):
+        self.adauga_arhiva(); self.mod("normal", arhiva="esec")
+        for k in (1, 2, 3):
+            self.ruleaza(ora=utc(2026, 12, 9, 19, 30 + 10 * (k - 1)))                                            # 21:30 / 21:40 / 21:50 RO
+            self.assertIsNotNone(self.marcaj_arhiva(), k)
+            self.assertEqual(self.stare_arhiva(), {"slot": "2026-12-09T19:30:00Z", "incercari": k, "reusita": False})
+        self.assertIn("arhiva: nereusita (slot 2026-12-09T19:30:00Z, incercarea 3 din 3)", self.jurnal())
+        self.ruleaza(ora=utc(2026, 12, 9, 19, 59)); self.assertIsNone(self.marcaj_arhiva()); self.assertIsNotNone(self.marcaj())   # a 4-a: colectorul
+        self.ruleaza(ora=utc(2026, 12, 10, 5, 31)); self.assertIsNotNone(self.marcaj_arhiva())                 # slotul de 07:30 a doua zi
+
+    def test_arhiva_amanata_nu_consuma_incercari_si_starea_nescriibila(self):
+        self.adauga_arhiva(); ora = utc(2026, 12, 9, 10, 35)
+        lac = os.path.join(self.lacat, "wa_tab_asistent.lock"); open(lac, "w").write('{"pid": 1, "unealta": "wa_send"}')
+        self.ruleaza(ora=ora); self.assertIsNone(self.marcaj_arhiva()); self.assertIsNone(self.stare_arhiva())
+        self.assertIn("amanat: lacatul tab-ului asistent e luat", self.jurnal()); os.remove(lac)
+        os.mkdir(os.path.join(self.rad, "arhiva.json"))                                                        # starea nu poate fi scrisa
+        self.ruleaza(ora=ora); self.assertIsNone(self.marcaj_arhiva()); self.assertIsNotNone(self.marcaj())    # nimic pretins = colectorul
+        self.assertIn("arhiva: starea nu a putut fi scrisa", self.jurnal())
+        self.assertEqual(sorted(os.listdir(self.rad)), ["arhiva.json", "cod", "jurnal", "lansator.lock", "lansator.py"])   # niciun temporar ramas
+        os.rmdir(os.path.join(self.rad, "arhiva.json")); open(os.path.join(self.rad, "arhiva.json"), "w").write("{stricat")
+        self.ruleaza(ora=ora); self.assertIsNotNone(self.marcaj_arhiva())                                       # ilizibila = scadenta, rescrisa
+        self.assertEqual(self.stare_arhiva()["incercari"], 1)
+
+    def test_lacatul_lasat_de_arhiva_cazuta(self):
+        self.adauga_arhiva(); self.mod("normal", arhiva="cade_cu_lacat")
+        self.ruleaza(ora=utc(2026, 12, 9, 10, 35)); j = self.jurnal()
+        self.assertIn("arhiva a iesit cu codul 1", j); self.assertIn("lacatul tab-ului lasat de arhiva a fost eliberat", j)
+        self.assertFalse(os.path.exists(os.path.join(self.lacat, "wa_tab_asistent.lock")))
+        self.assertEqual(self.stare_arhiva()["reusita"], False)
 
 
 @unittest.skipUnless(os.name == "nt", "enumerarea proceselor Windows")

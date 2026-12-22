@@ -30,7 +30,14 @@
 #      verificarea si stergerea se fac pe UN handle deschis exclusiv (elibereaza_lacat_atomic: nimeni nu-l poate inlocui intre ele);
 #  12. jurnal lunar RADACINA\jurnal\wa_colector_AAAALL.log (se pastreaza ultimele PASTREAZA_LUNI fisiere): DOAR numaratori si coduri — fiecare linie a
 #      colectorului e filtrata pe o lista alba de chei (numere, booleene, coduri de forma MAJUSCULE); orice alt text (erori, mesaje) nu ajunge pe disc.
-#   python -I -B lansator.py --proba   verifica tot (perimetru, cod, caile, fereastra, lacatele) si NU porneste colectorul.
+#  13. ARHIVA GRUPURILOR (scripts/wa/wa_arhiva_grupuri.py, 22.12.2026: inlocuieste arhiva_grupuri.sh pornita de bucla de urmarire la 21:55, care pica pe
+#      tab-ul ocupat de colector si lipsea in zilele fara sesiune): la orele ORE_ARHIVA (ora Romaniei) pornirea de dupa ora respectiva ruleaza ARHIVA in locul
+#      colectorului (acelasi job, aceeasi limita, acelasi jurnal filtrat — liniile ei cu „arhiva: ”; cele doua nu se pot suprapune pe tab). Starea
+#      RADACINA\arhiva.json ({slot, incercari, reusita}) e scrisa ATOMIC INAINTE de pornire (incercarea pretinsa); reusita = codul 0 / 4 al arhivei; altfel
+#      se reia la pornirile urmatoare, cel mult INCERCARI_ARHIVA pe slot (un grup stricat nu poate tine colectorul oprit). Pornirile amanate (tab ocupat,
+#      lucru manual) nu consuma incercari. Starea ilizibila = arhiva scadenta (se rescrie); nescriibila = colectorul (nimic pretins). Codul fara arhiva
+#      (commit vechi) = doar colectorul. Arhiva primeste --slot (grupurile deja arhivate in slot nu se redeschid) si propriul lacat de tab („wa_arhiva”).
+#   python -I -B lansator.py --proba   verifica tot (perimetru, cod, caile, fereastra, lacatele, arhiva scadenta) si NU porneste nimic.
 import datetime, json, os, re, sys, time
 
 LIMITA_S = 25 * 60                      # sub intervalul de 30 de minute al task-ului
@@ -48,7 +55,13 @@ LACAT_TAB_DIR = r'C:\Users\Public\paw-data\wa_lacat'
 ARGUMENTE = ['--o-data', '--n', '40', '--doar-cont', CONT]
 DOSAR_COD = 'scripts/wa/'
 COLECTOR = 'scripts/wa/wa_colector.py'
-RE_UNELTE_WA = r'wa_(citeste|send|descarca|colector|lista_propunere)'
+ARHIVA = 'scripts/wa/wa_arhiva_grupuri.py'
+GRUPURI_ARHIVA = r'C:\Users\Gazpet-Ai\claude-tasks\wa\grupuri_observate.txt'
+IESIRE_ARHIVA = r'C:\Users\Public\paw-data\wa_observatii'
+ORE_ARHIVA = ((7, 30), (12, 30), (17, 30), (21, 30))   # ora Romaniei; 21:30 lasa 3 porniri (21:30 / 21:40 / 21:50) inainte de 22:00
+INCERCARI_ARHIVA = 3
+ASTEPTARE_TAB_ARHIVA_S = 300                            # arhiva asteapta tab-ul (alta unealta in lucru) cel mult atat, in limita LIMITA_S
+RE_UNELTE_WA = r'wa_(citeste|send|descarca|colector|lista_propunere|arhiva_grupuri)'
 UTC = datetime.timezone.utc
 
 
@@ -73,6 +86,39 @@ def in_fereastra(moment):
     """Ora Romaniei in [07:00, 22:00) = fereastra in care colectorul poate porni (complementul lui wa_jurnal.e_noapte)."""
     local = moment.astimezone(UTC) + datetime.timedelta(hours=offset_romania(moment))
     return 7 <= local.hour < 22
+
+
+def _local_spre_utc(local):
+    """Ora Romaniei (naiva) -> moment UTC; in ora dublata de la trecerea la ora de iarna, prima aparitie (orele arhivei nu cad acolo)."""
+    for off in (3, 2):
+        m = (local - datetime.timedelta(hours=off)).replace(tzinfo=UTC)
+        if offset_romania(m) == off: return m
+    return (local - datetime.timedelta(hours=2)).replace(tzinfo=UTC)
+
+
+def slot_arhiva(moment, ore=ORE_ARHIVA):
+    """Ultima ora programata a arhivei (ora Romaniei, din `ore`) <= moment, ca ISO UTC („2026-12-22T19:30:00Z”): azi sau, inaintea primei ore, ieri."""
+    local = (moment.astimezone(UTC) + datetime.timedelta(hours=offset_romania(moment))).replace(tzinfo=None)
+    for zile in (0, 1):
+        d = local.date() - datetime.timedelta(days=zile)
+        cand = [datetime.datetime(d.year, d.month, d.day, h, m) for h, m in ore]
+        cand = [c for c in cand if c <= local]
+        if cand: return _local_spre_utc(max(cand)).strftime('%Y-%m-%dT%H:%M:%SZ')
+    return None
+
+
+def arhiva_scadenta(moment, stare_text, incercari_max=INCERCARI_ARHIVA):
+    """(scadenta, slot, incercari_facute) din RADACINA\\arhiva.json = {slot, incercari, reusita}: alt slot (sau stare lipsa / ilizibila / de alta forma) =
+    scadenta cu 0 incercari; acelasi slot: reusita = nu; altfel scadenta cat timp incercarile < incercari_max."""
+    slot = slot_arhiva(moment)
+    if slot is None: return False, None, 0
+    try: s = json.loads(stare_text) if stare_text else None
+    except (ValueError, TypeError): s = None
+    if not isinstance(s, dict) or s.get('slot') != slot: return True, slot, 0
+    inc = s.get('incercari')
+    if not (isinstance(inc, int) and not isinstance(inc, bool) and inc >= 0): inc = incercari_max     # forma ciudata pe ACELASI slot: nu reincerca orbeste
+    if s.get('reusita') is True: return False, slot, inc
+    return inc < incercari_max, slot, inc
 
 
 def manual_activ(cale, acum_s, stat=os.stat):
@@ -121,7 +167,7 @@ def filtreaza_linie(linie):
         elif isinstance(v, int): out[k] = v
         elif k == 'cont' and v in ('owner', 'asistent'): out[k] = v
         elif k == 'trecere' and isinstance(v, str) and RE_ISO.match(v): out[k] = v
-        elif k in ('progres', 'eroare', 'eroare_recitire', 'cod', 'lista_alba', 'lacate_expirate', 'inchidere_detalii') and _cod_din(v): out[k] = _cod_din(v)
+        elif k in ('progres', 'eroare', 'eroare_recitire', 'cod', 'lista_alba', 'lacate_expirate', 'inchidere_detalii', 'tab', 'motiv') and _cod_din(v): out[k] = _cod_din(v)
         elif k == 'apasari' and isinstance(v, dict):
             out[k] = {a: b for a, b in v.items() if isinstance(a, str) and re.fullmatch(r'[a-z_]{1,40}', a) and isinstance(b, int) and not isinstance(b, bool)}
     return out
@@ -141,8 +187,20 @@ def mediu_colector(sursa, lacat_dir=LACAT_TAB_DIR, manual=MANUAL):
     return m
 
 
+def mediu_arhiva(sursa, lacat_dir=LACAT_TAB_DIR, manual=MANUAL):
+    """Mediul arhivei: ca al colectorului, FARA conexiunea la BD (arhiva nu atinge baza de date)."""
+    m = mediu_colector(sursa, lacat_dir, manual)
+    for k in ('WA_DB_DSN', 'WA_PSQL'): m.pop(k, None)
+    return m
+
+
 def comanda_colector(cod):
     return [PYTHON, '-I', '-B', '-X', 'utf8', os.path.join(str(cod), *COLECTOR.split('/'))] + ARGUMENTE
+
+
+def comanda_arhiva(cod, slot, stare_dir, grupuri=GRUPURI_ARHIVA, iesire=IESIRE_ARHIVA):
+    return [PYTHON, '-I', '-B', '-X', 'utf8', os.path.join(str(cod), *ARHIVA.split('/')), '--grupuri', str(grupuri), '--iesire', str(iesire),
+            '--stare', str(stare_dir), '--slot', slot, '--asteptare-tab', str(ASTEPTARE_TAB_ARHIVA_S)]
 
 
 def fisier_jurnal(dosar, acum_local):
@@ -181,14 +239,27 @@ def numara_unelte_wa(exclus, clasa='Win32_Process'):
     return interpreteaza_enumerarea(r.returncode, r.stdout, r.stderr)
 
 
-def lacat_al_copilului(continut, pid):
-    """Fisierul lacatului tab-ului e al copilului DOAR daca e JSON cu pid-ul lui si unealta „wa_colector” (forma wa_jurnal.LacatTab)."""
+def lacat_al_copilului(continut, pid, unealta='wa_colector'):
+    """Fisierul lacatului tab-ului e al copilului DOAR daca e JSON cu pid-ul lui si unealta pornita („wa_colector” / „wa_arhiva”; forma wa_jurnal.LacatTab)."""
     try: o = json.loads(continut)
     except (ValueError, TypeError): return False
-    return isinstance(o, dict) and o.get('pid') == pid and not isinstance(o.get('pid'), bool) and o.get('unealta') == 'wa_colector'
+    return isinstance(o, dict) and o.get('pid') == pid and not isinstance(o.get('pid'), bool) and o.get('unealta') == unealta
 
 
-def elibereaza_lacat_atomic(cale, pid):
+def scrie_stare_arhiva(cale, slot, incercari, reusita):
+    """RADACINA\\arhiva.json scris ATOMIC (temporar + fsync + os.replace); OSError se propaga (apelantul nu porneste arhiva fara incercarea pretinsa)."""
+    tmp = str(cale) + '.%d.tmp' % os.getpid()
+    try:
+        with open(tmp, 'w', encoding='utf-8') as f:
+            f.write(json.dumps({'slot': slot, 'incercari': incercari, 'reusita': bool(reusita)})); f.flush(); os.fsync(f.fileno())
+        os.replace(tmp, str(cale))
+    finally:
+        if os.path.exists(tmp):
+            try: os.unlink(tmp)
+            except OSError: pass
+
+
+def elibereaza_lacat_atomic(cale, pid, unealta='wa_colector'):
     """Sterge lacatul tab-ului lasat de copil (jak r4-r1 P2-3: fara fereastra intre verificare si stergere): UN singur handle deschis EXCLUSIV (share 0:
     nimeni nu-l poate citi / inlocui / sterge cat e deschis; fara urmarirea legaturilor), continutul citit prin el, verificat (pid-ul copilului + unealta
     wa_colector), apoi marcat pentru stergere pe ACELASI handle (FileDispositionInfo) si sters la inchidere. Intoarce mesajul pentru jurnal sau None (lipsa)."""
@@ -212,14 +283,14 @@ def elibereaza_lacat_atomic(cale, pid):
     try:
         buf = ctypes.create_string_buffer(4096); citit = wintypes.DWORD(0)
         if not k32.ReadFile(h, buf, 4096, ctypes.byref(citit), None): return 'lacatul tab-ului ilizibil - ramane'
-        if not lacat_al_copilului(buf.raw[:citit.value].decode('utf-8', 'replace'), pid): return 'lacatul tab-ului e al altui proces - ramane'
+        if not lacat_al_copilului(buf.raw[:citit.value].decode('utf-8', 'replace'), pid, unealta): return 'lacatul tab-ului e al altui proces - ramane'
 
         class _DISPOZITIE(ctypes.Structure):
             _fields_ = [('DeleteFile', wintypes.BOOLEAN)]
         d = _DISPOZITIE(True)
         if not k32.SetFileInformationByHandle(h, 4, ctypes.byref(d), ctypes.sizeof(d)):   # 4 = FileDispositionInfo
             return f'lacatul tab-ului nu a putut fi sters (cod {ctypes.get_last_error()}) - ramane'
-        return 'lacatul tab-ului lasat de colector a fost eliberat'
+        return 'lacatul tab-ului lasat de ' + ('arhiva' if unealta == 'wa_arhiva' else 'colector') + ' a fost eliberat'
     finally:
         k32.CloseHandle(h)
 
@@ -498,10 +569,19 @@ def _principal(argv=None, ceas=None, cai=None, limita_s=LIMITA_S):
         n = cai['unelte_wa_active']() if 'unelte_wa_active' in cai else numara_unelte_wa(os.getpid())
         if n is None: ocupat, motiv_tab = True, 'enumerarea proceselor a esuat'
         elif n: ocupat, motiv_tab = True, f'{n} unelte WhatsApp in lucru'
+    # 13: arhiva grupurilor (doar daca e in commit-ul verificat: cod_verificat a comparat TOT dosarul scripts/wa cu arborele lui)
+    STARE_ARHIVA = RADACINA / 'arhiva.json'
+    are_arhiva = (COD / ARHIVA).is_file()
+
+    def text_stare_arhiva():
+        try: return STARE_ARHIVA.read_text(encoding='utf-8')
+        except OSError: return ''                      # lipsa / ilizibila = scadenta (arhiva_scadenta); se rescrie la pornire
     if proba:
+        sc = arhiva_scadenta(ceas(), text_stare_arhiva()) if are_arhiva else None
+        txt_arhiva = 'lipsa din cod' if sc is None else (f'scadenta (slot {sc[1]}, incercari {sc[2]})' if sc[0] else f'la zi (slot {sc[1]})')
         # motivele separate (jak r4-r1 P2-4: motivul lucrului manual nu mai e suprascris de cel al tab-ului)
         print(f'OK: in job, perimetru strict, cod {commit} identic byte cu byte cu commit-ul din main; fereastra {"deschisa" if fereastra else "inchisa"}; '
-              f'lucru manual {"DA (" + str(motiv_manual) + ")" if activ else "nu"}; tab {"ocupat: " + str(motiv_tab) if ocupat else "liber"}; '
+              f'lucru manual {"DA (" + str(motiv_manual) + ")" if activ else "nu"}; tab {"ocupat: " + str(motiv_tab) if ocupat else "liber"}; arhiva {txt_arhiva}; '
               'colectorul NU a fost pornit (--proba)')
         return
     if ocupat:
@@ -510,10 +590,25 @@ def _principal(argv=None, ceas=None, cai=None, limita_s=LIMITA_S):
     if motiv:
         jurnal(f'amanat: {motiv}'); return
 
-    jurnal(f'pornesc colectorul (cod {commit})')
-    cmd = comanda_colector(COD)
+    arhiva = None                                      # (slot, incercarea) cand porneste arhiva in locul colectorului
+    if are_arhiva:
+        scad, slot, inc = arhiva_scadenta(ceas(), text_stare_arhiva())
+        if scad:
+            try:
+                scrie_stare_arhiva(STARE_ARHIVA, slot, inc + 1, False)      # incercarea pretinsa INAINTE de pornire
+                arhiva = (slot, inc + 1)
+            except OSError as e:
+                jurnal(f'arhiva: starea nu a putut fi scrisa ({type(e).__name__}) - pornesc colectorul')
+    if arhiva:
+        jurnal(f'pornesc arhiva grupurilor (cod {commit}, slot {arhiva[0]}, incercarea {arhiva[1]} din {INCERCARI_ARHIVA})')
+        cmd = comanda_arhiva(COD, arhiva[0], RADACINA / 'arhiva', cai.get('grupuri', GRUPURI_ARHIVA), cai.get('iesire_arhiva', IESIRE_ARHIVA))
+        mediu, unealta, eticheta, nume_copil = mediu_arhiva(os.environ, lacat_dir, manual), 'wa_arhiva', 'arhiva', 'arhiva'
+    else:
+        jurnal(f'pornesc colectorul (cod {commit})')
+        cmd = comanda_colector(COD)
+        mediu, unealta, eticheta, nume_copil = mediu_colector(os.environ, lacat_dir, manual), 'wa_colector', 'colector', 'colectorul'
     cmd[0] = python
-    p = subprocess.Popen(cmd, cwd=str(COD), env=mediu_colector(os.environ, lacat_dir, manual), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    p = subprocess.Popen(cmd, cwd=str(COD), env=mediu, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, creationflags=FARA_FEREASTRA)  # intra in job la creare (mostenit)
     depasit = False
     iesire = erori = b''
@@ -521,7 +616,7 @@ def _principal(argv=None, ceas=None, cai=None, limita_s=LIMITA_S):
         iesire, erori = p.communicate(timeout=limita_s)
     except subprocess.TimeoutExpired:
         depasit = True
-        jurnal(f'limita de {limita_s} s depasita: opresc colectorul si driverul browserului')
+        jurnal(f'limita de {limita_s} s depasita: opresc {nume_copil} si driverul browserului')
     # dupa iesirea copilului (sau la limita): tot ce a ramas in job (colectorul, driverul Playwright) se opreste, apoi jobul e RECITIT — lacatul tab-ului
     # se poate elibera doar daca in job nu mai ruleaza nimic in afara lansatorului (verificarea e separata de oprire: o oprire incompleta nu elibereaza)
     try:
@@ -537,15 +632,21 @@ def _principal(argv=None, ceas=None, cai=None, limita_s=LIMITA_S):
     for l in linii:
         f = filtreaza_linie(l)
         if f is None: ignorate += 1; continue
-        jurnal('colector: ' + json.dumps(f, ensure_ascii=True, sort_keys=True))
+        jurnal(eticheta + ': ' + json.dumps(f, ensure_ascii=True, sort_keys=True))
     n_err = len((erori or b'').decode('utf-8', 'replace').splitlines())
-    jurnal(f'colectorul a iesit cu codul {p.returncode}' + (' (oprit la limita)' if depasit else '') + (f'; {ignorate} linii nefiltrabile' if ignorate else '')
+    jurnal(f'{nume_copil} a iesit cu codul {p.returncode}' + (' (oprit la limita)' if depasit else '') + (f'; {ignorate} linii nefiltrabile' if ignorate else '')
            + (f'; {n_err} linii pe stderr' if n_err else ''))
+    if arhiva:
+        # reusita = arhiva a citit toate grupurile (0) sau le-a citit cu goluri semnalate (4); altfel se reia la pornirile urmatoare (cel mult INCERCARI_ARHIVA)
+        reusita = not depasit and p.returncode in (0, 4)
+        try: scrie_stare_arhiva(STARE_ARHIVA, arhiva[0], arhiva[1], reusita)
+        except OSError as e: jurnal(f'arhiva: starea finala nu a putut fi scrisa ({type(e).__name__})')
+        jurnal(f'arhiva: {"reusita" if reusita else "nereusita"} (slot {arhiva[0]}, incercarea {arhiva[1]} din {INCERCARI_ARHIVA})')
     if ramase is None or ramase or p.poll() is None:
         jurnal(f'ATENTIE: {"jobul ilizibil" if ramase is None else str(len(ramase)) + " procese ale colectorului inca ruleaza"}; lacatul tab-ului ramane (verificare umana)')
         return
     if depasit: time.sleep(DECANTARE_S)          # o comanda CDP deja primita de browser se termina inainte ca alta unealta sa ia tab-ul
-    r = elibereaza_lacat_atomic(os.path.join(lacat_dir, f'wa_tab_{CONT}.lock'), p.pid)
+    r = elibereaza_lacat_atomic(os.path.join(lacat_dir, f'wa_tab_{CONT}.lock'), p.pid, unealta)
     if r: jurnal(r + ' (0 procese ramase in job)')
 
 
