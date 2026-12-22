@@ -230,10 +230,25 @@ BEGIN
      OR (SELECT count(*) FROM pg_trigger t WHERE t.tgfoid = to_regprocedure('public.trg_pontaj_co_corectura()')) <> 1 THEN
     RAISE EXCEPTION '20270310b revenire: trigger-ele de pe pontaj_records s-au schimbat dupa aplicare - nimic schimbat';
   END IF;
+  -- lista COMPLETA de pe pontaj_records = cea lasata de migrare (diurna AFTER ROW 29, generarea 4 / 16, stergerea 8), nume : functie : tgtype
+  IF (SELECT string_agg(t.tgname || ':' || t.tgfoid::regprocedure::text || ':' || t.tgtype::text, ',' ORDER BY t.tgname COLLATE "C")
+        FROM pg_trigger t WHERE t.tgrelid = 'public.pontaj_records'::regclass AND NOT t.tgisinternal)
+     IS DISTINCT FROM 'tg_pontaj_warn_diurna_retroactiv:fn_pontaj_warn_diurna_retroactiv():29,'
+       || 'trg_pontaj_co_autogen_ins:trg_pontaj_co_autogen():4,trg_pontaj_co_autogen_upd:trg_pontaj_co_autogen():16,'
+       || 'trg_pontaj_co_corectura_del:trg_pontaj_co_corectura():8' THEN
+    RAISE EXCEPTION '20270310b revenire: trigger-ele de pe pontaj_records nu sunt cele lasate de migrare (%) - nimic schimbat',
+      (SELECT string_agg(t.tgname || ':' || t.tgfoid::regprocedure::text || ':' || t.tgtype::text, ',' ORDER BY t.tgname COLLATE "C")
+         FROM pg_trigger t WHERE t.tgrelid = 'public.pontaj_records'::regclass AND NOT t.tgisinternal);
+  END IF;
+  -- trigger-ul de diurna ramane NEATINS: amprenta completa inainte, comparata dupa DROP TRIGGER
+  PERFORM set_config('gazpet.cs_rev_diurna', (SELECT concat_ws('|', t.oid, t.tgenabled::text, t.tgtype, pg_get_triggerdef(t.oid), p.oid, md5(p.prosrc),
+      p.prosecdef, pg_get_userbyid(p.proowner), coalesce(p.proconfig::text, '-'), coalesce(p.proacl::text, '-'), p.provolatile::text)
+      FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
+     WHERE t.tgrelid = 'public.pontaj_records'::regclass AND t.tgname = 'tg_pontaj_warn_diurna_retroactiv' AND NOT t.tgisinternal), true);
   -- jurnalul: cele doua trigger-e append-only, o politica (forma migrarii)
   IF (SELECT string_agg(t.tgname || ':' || t.tgfoid::regprocedure::text, ',' ORDER BY t.tgname COLLATE "C") FROM pg_trigger t WHERE t.tgrelid = v_j AND NOT t.tgisinternal)
        IS DISTINCT FROM 'hcaj_doar_adaugare:fn_concediu_jurnal_doar_adaugare(),hcaj_fara_golire:fn_concediu_jurnal_doar_adaugare()'
-     OR (SELECT string_agg(p.polname || ':' || p.polcmd || ':' || p.polroles::regrole[]::text, ',') FROM pg_policy p WHERE p.polrelid = v_j)
+     OR (SELECT string_agg(p.polname || ':' || p.polcmd::text || ':' || p.polroles::regrole[]::text, ',') FROM pg_policy p WHERE p.polrelid = v_j)
         IS DISTINCT FROM 'hcaj_sel_hr:r:{authenticated}'
      OR to_regclass('public.hr_concediu_auto_jurnal_id_seq') IS NULL OR to_regclass('public.hr_concediu_auto_jurnal_pkey') IS NULL
      OR to_regclass('public.ix_hcaj_cerere') IS NULL OR to_regclass('public.ux_hcaj_semnalata') IS NULL THEN
@@ -459,6 +474,17 @@ BEGIN
      OR EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.pontaj_records'::regclass AND t.tgname = 'trg_pontaj_co_corectura_del') THEN
     RAISE EXCEPTION '20270310b revenire post: obiectele noi nu au fost scoase';
   END IF;
+  -- pontaj_records: exact trigger-ele de dinaintea migrarii; diurna neatinsa (aceeasi amprenta completa)
+  IF (SELECT string_agg(t.tgname || ':' || t.tgfoid::regprocedure::text || ':' || t.tgtype::text || ':' || t.tgenabled::text, ',' ORDER BY t.tgname COLLATE "C")
+        FROM pg_trigger t WHERE t.tgrelid = 'public.pontaj_records'::regclass AND NOT t.tgisinternal AND t.tgname <> 'tg_pontaj_warn_diurna_retroactiv')
+     IS DISTINCT FROM 'trg_pontaj_co_autogen_ins:trg_pontaj_co_autogen():4:O,trg_pontaj_co_autogen_upd:trg_pontaj_co_autogen():16:O'
+     OR (SELECT concat_ws('|', t.oid, t.tgenabled::text, t.tgtype, pg_get_triggerdef(t.oid), p.oid, md5(p.prosrc),
+      p.prosecdef, pg_get_userbyid(p.proowner), coalesce(p.proconfig::text, '-'), coalesce(p.proacl::text, '-'), p.provolatile::text)
+      FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
+     WHERE t.tgrelid = 'public.pontaj_records'::regclass AND t.tgname = 'tg_pontaj_warn_diurna_retroactiv' AND NOT t.tgisinternal)
+     IS DISTINCT FROM nullif(current_setting('gazpet.cs_rev_diurna', true), '') THEN
+    RAISE EXCEPTION '20270310b revenire post: trigger-ele de pe pontaj_records nu sunt cele de dinainte / diurna s-a schimbat';
+  END IF;
   -- arhiva (daca exista): RLS activ, politica de citire HR, trigger-ele append-only
   IF to_regclass('public.hr_concediu_auto_jurnal_arh_20270310b') IS NOT NULL
      AND (NOT (SELECT c.relrowsecurity FROM pg_class c WHERE c.oid = to_regclass('public.hr_concediu_auto_jurnal_arh_20270310b'))
@@ -496,5 +522,6 @@ BEGIN
   END IF;
   PERFORM set_config('gazpet.cs_rev_porti', '', true);
   PERFORM set_config('gazpet.cs_rev_atribute', '', true);
+  PERFORM set_config('gazpet.cs_rev_diurna', '', true);
   PERFORM set_config('gazpet.cs_rev_alte', '', true);
 END $post$;

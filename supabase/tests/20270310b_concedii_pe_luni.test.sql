@@ -44,8 +44,12 @@ SELECT pg_temp.ok('A2 cererea veche anulata cu motivul corecturii',
   AND pg_temp.motive(990601) LIKE '%anulata:corectura_pontaj%');
 
 -- A3. stergerea zilei 02.04 din pontaj: perioada 29.03-01.04 ramane DESCHISA (02.04 marti, viitor, nepontat) -> zile de cate o zi
+--     + ordinea fata de trigger-ul de diurna (AFTER ROW, tgtype 29): diurna ruleaza INTAI si vede cererile de DINAINTEA refacerii (A2)
+SELECT set_config('gazpet.t_diurna', '', true);
 DELETE FROM public.pontaj_records WHERE employee_id = 990601 AND date = '2030-04-02';
 SELECT pg_temp.ok('A3 refacere la DELETE: ' || pg_temp.active(990601), pg_temp.active(990601) = '03-27..03-27:1,03-29..03-29:1,04-01..04-01:1');
+SELECT pg_temp.ok('A3 diurna a rulat o data, INAINTEA refacerii: ' || current_setting('gazpet.t_diurna', true),
+  current_setting('gazpet.t_diurna', true) = '[990601 2030-04-02 2030-03-27..2030-03-27,2030-03-29..2030-03-31,2030-04-01..2030-04-02]');
 -- ... si la loc: 02.04 CO din nou -> perioada se inchide (03.04 N), zilele se consolideaza pe luni
 INSERT INTO public.pontaj_records (employee_id, date, norma) VALUES (990601, '2030-04-02', 'CO');
 SELECT pg_temp.ok('A3 consolidare dupa inchidere: ' || pg_temp.active(990601), pg_temp.active(990601) = '03-27..03-27:1,03-29..03-31:1,04-01..04-02:2');
@@ -111,5 +115,20 @@ DO $t$ BEGIN
   EXCEPTION WHEN SQLSTATE 'PT409' THEN RAISE NOTICE 'OK   A7 jurnalul refuza UPDATE';
   END;
 END $t$;
+
+-- A8. un DELETE pe DOI angajati intr-o singura instructiune: diurna o data pe fiecare rand (ambele INAINTEA refacerii, cu cererile vechi),
+--     refacerea o data, pentru amandoi (old_rows are ambele randuri). 990601: 29.03-01.04 ramane deschisa (02.04 marti, nepontat) -> zile;
+--     990603: 28.08-02.09 ramane deschisa (03.09 marti, nepontat) -> zilele lucratoare 28, 29, 30.08 si 02.09; cererea semnata ramane.
+SELECT set_config('gazpet.t_diurna', '', true);
+DELETE FROM public.pontaj_records WHERE (employee_id = 990601 AND date = '2030-04-02') OR (employee_id = 990603 AND date = '2030-09-03');
+SELECT pg_temp.ok('A8 diurna pe fiecare rand, inaintea refacerii: ' || current_setting('gazpet.t_diurna', true),
+  length(current_setting('gazpet.t_diurna', true)) - length(replace(current_setting('gazpet.t_diurna', true), '[', '')) = 2
+  AND strpos(current_setting('gazpet.t_diurna', true), '[990601 2030-04-02 2030-03-27..2030-03-27,2030-03-29..2030-03-31,2030-04-01..2030-04-02]') > 0
+  AND strpos(current_setting('gazpet.t_diurna', true), '[990603 2030-09-03 2030-08-28..2030-08-31,2030-09-01..2030-09-03,2030-10-28..2030-11-01]') > 0);
+SELECT pg_temp.ok('A8 refacere 990601: ' || pg_temp.active(990601), pg_temp.active(990601) = '03-27..03-27:1,03-29..03-29:1,04-01..04-01:1');
+SELECT pg_temp.ok('A8 refacere 990603: ' || pg_temp.active(990603),
+  pg_temp.active(990603) = '08-28..08-28:1,08-29..08-29:1,08-30..08-30:1,09-02..09-02:1,10-28..11-01:5');
+SELECT pg_temp.ok('A8 cererea semnata ramane neschimbata',
+  (SELECT to_jsonb(c) FROM public.hr_cereri_concediu c WHERE c.employee_id = 990603 AND c.status = 'aprobata_mp') = (SELECT r FROM t_semnata));
 
 ROLLBACK;

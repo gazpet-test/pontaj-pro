@@ -25,7 +25,12 @@ perioadei de CO, fara dubluri cu cererile scanate, refacute cand se scot zile CO
   clona: `SELECT * FROM public.fn_concediu_plan_auto(NULL, NULL);`
 - `fn_concediu_auto_modificabila(...)`: predicatul "cerere automata nesemnata" (sursa reconciliere, depusa, fara semnaturi, fara scan).
 - `hr_concediu_auto_jurnal`: jurnal append-only (creata / anulata / semnalata), citire doar HR.
-- `trg_pontaj_co_corectura()` + trigger-ul `trg_pontaj_co_corectura_del` (stergerea zilelor CO din pontaj).
+- `trg_pontaj_co_corectura()` + trigger-ul `trg_pontaj_co_corectura_del` (stergerea zilelor CO din pontaj; AFTER DELETE pe instructiune,
+  tgtype 8). Langa trigger-ele de azi de pe `pontaj_records` (lista EXACTA ceruta de preflight, nume : functie : tgtype):
+  `tg_pontaj_warn_diurna_retroactiv` -> `fn_pontaj_warn_diurna_retroactiv()` 29 (AFTER ROW la INSERT / UPDATE / DELETE - 29 nu are bitul
+  BEFORE), `trg_pontaj_co_autogen_ins` 4 si `_upd` 16 (AFTER pe instructiune). La un DELETE, diurna ruleaza intai pe fiecare rand, apoi
+  refacerea o data, cu toate randurile sterse; un trigger AFTER nu poate suprima randuri, iar RETURN OLD / NULL e ignorat. Diurna ramane
+  neatinsa (amprenta completa comparata in postconditii si in revenire).
 - `fn_hr_concediu_sold(p_an)`: soldul, doar HR / owner (42501 altfel).
 
 ## Soldul: ce exista si ce lipseste in schema
@@ -40,10 +45,11 @@ perioadei de CO, fara dubluri cu cererile scanate, refacute cand se scot zile CO
 ## Proba si revenirea
 
 - Proba locala (PGlite): `node scripts/pglite/test_concedii_pe_luni_local.mjs` (t0 validator + preflight, t1 comportament prin JWT si proba
-  SQL `supabase/tests/20270310b_concedii_pe_luni.test.sql`, t2 porti / drepturi, t3 revenire, t4 mutanti). Netestata de autor (sesiunea nu
-  ruleaza node / psql): o ruleaza coordonatoarea.
+  SQL `supabase/tests/20270310b_concedii_pe_luni.test.sql`, t2 porti / drepturi, t3 revenire, t4 mutanti). Runda 2 (22.12.2026): verde
+  52/52 pe PGlite 0.4.6, inclusiv refuzurile preflight pe alta lista de trigger-e si ordinea diurna -> refacere (A3, A8).
 - Clona: apply -> `supabase/tests/20270310b_concedii_pe_luni.test.sql` (se anuleaza singura) -> rollback -> re-apply. Preflight-ul cere corpul
-  de azi al consolidarii EXACT (textul din dump-ul 10.11 / 13.11); daca difera, refuza si afiseaza md5-ul corpului gasit.
+  de azi al consolidarii EXACT (textul din dump-ul 10.11 / 13.11); daca difera, refuza si afiseaza md5-ul corpului gasit. La fel, daca lista
+  trigger-elor de pe `pontaj_records` difera, refuza si afiseaza lista gasita.
 - Revenire: `supabase/revenire/20270310b_concedii_pe_luni_sold_ROLLBACK.sql` - corpul vechi VERBATIM, obiectele noi sterse, jurnalul pastrat
   ca `hr_concediu_auto_jurnal_arh_20270310b` daca are randuri. Cererile create / anulate intre timp raman (jurnalul le arata). Ordinea:
   intai ecranul vechi, apoi revenirea BD.

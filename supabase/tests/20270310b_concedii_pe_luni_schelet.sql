@@ -3,7 +3,8 @@
 -- 20270309b + 20270309c prin runner), INAINTEA migrarii 20270310b.
 -- Ce aduce: fn_concediu_consolidare in forma EXACTA a productiei (argumentele p_employee_id / p_de_la cu valorile implicite NULL si corpul
 -- VERBATIM din dump-ul clonei 10.11 / 13.11.2026 = constanta c_corp_vechi din migrare; scheletul 20270309c il scurtase), ca preflight-ul
--- 20270310b sa vada starea productiei. Profilul HR fix din corp (UUID-ul productiei, deja public in src/TabConcedii.jsx) = profil sintetic.
+-- 20270310b sa vada starea productiei; trigger-ul de diurna de pe pontaj_records in forma productiei (nume, functie, tgtype 29), cu un corp-sonda
+-- pentru ordinea trigger-elor la DELETE. Profilul HR fix din corp (UUID-ul productiei, deja public in src/TabConcedii.jsx) = profil sintetic.
 -- Date sintetice, fara date personale.
 INSERT INTO public.profiles (id, name) VALUES ('38d7120e-76be-40f5-9159-47f89b907bcc', 'HR_FIX_T') ON CONFLICT (id) DO NOTHING;
 -- CREATE OR REPLACE nu poate redenumi parametrii (scheletul 20270309c ii numea p_data): functia se recreeaza (corpurile SQL care o cheama nu
@@ -82,3 +83,21 @@ BEGIN
   RETURN v_count + v_singles;
 END $function$;
 REVOKE ALL ON FUNCTION public.fn_concediu_consolidare(integer, date) FROM PUBLIC, anon, authenticated, service_role, teren;
+
+-- Trigger-ul de diurna din productie, ca FORMA (nume, functie, tgtype 29 = AFTER ROW la INSERT / UPDATE / DELETE; preflight-ul 20270310b cere
+-- lista exacta). Corpul de productie nu e in repo: aici e o SONDA - la DELETE adauga in gazpet.t_diurna randul sters si cererile ACTIVE ale
+-- angajatului din acel moment (dovada ordinii: daca refacerea ar rula inaintea diurnei, sonda ar vedea cererile deja refacute) si intoarce
+-- OLD, ca un trigger care „lasa randul sa treaca” (la AFTER valoarea e ignorata). DEFINER doar ca sonda sa vada cererile sub orice rol.
+CREATE FUNCTION public.fn_pontaj_warn_diurna_retroactiv() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    PERFORM set_config('gazpet.t_diurna', coalesce(nullif(current_setting('gazpet.t_diurna', true), ''), '') || '[' || OLD.employee_id || ' ' || OLD.date || ' '
+      || coalesce((SELECT string_agg(c.data_start || '..' || c.data_sfarsit, ',' ORDER BY c.data_start, c.id) FROM public.hr_cereri_concediu c
+                    WHERE c.employee_id = OLD.employee_id AND c.status NOT IN ('respinsa', 'anulata')), '-') || ']', true);
+    RETURN OLD;
+  END IF;
+  RETURN NEW;
+END $fn$;
+REVOKE ALL ON FUNCTION public.fn_pontaj_warn_diurna_retroactiv() FROM PUBLIC, anon, authenticated, service_role, teren;
+CREATE TRIGGER tg_pontaj_warn_diurna_retroactiv AFTER INSERT OR UPDATE OR DELETE ON public.pontaj_records
+  FOR EACH ROW EXECUTE FUNCTION public.fn_pontaj_warn_diurna_retroactiv();

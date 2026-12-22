@@ -5,12 +5,14 @@
 // Asteptarile sunt scrise din cerere (brief 22.12: taiere pe luni, generare la inchiderea perioadei, refacere la corectura, cereri semnate /
 // scanate neatinse + semnalate, sold pe angajat si an), cu zilele numarate de mana, nu din codul migrarii. Proba pe clona o face coordonatoarea.
 // Sectiuni (--sectiune t0,t1,...; implicit toate):
-//   t0  validatorul runnerului (migrare + revenire), refuzul preflight pe alt corp al consolidarii (starea identica), a doua aplicare refuzata
+//   t0  validatorul runnerului (migrare + revenire), refuzul preflight pe alt corp al consolidarii (starea identica), refuzul preflight pe
+//       alta lista de trigger-e pe pontaj_records (in plus / fara diurna / diurna BEFORE / alta functie), diurna neatinsa, a doua aplicare refuzata
 //   t1  comportamentul: proba SQL (calea fara JWT) + manager fara HR / HR / owner prin JWT, soldul si drepturile lui, RLS-ul jurnalului
 //   t2  portile: poarta co neschimbata, drepturile EXECUTE ale functiilor noi (anon / authenticated / teren)
 //   t3  revenirea: refuzuri, aplicare -> revenire = starea de dinainte, jurnal cu randuri -> arhiva, reaplicare
 //   t4  MUTANTI (fiecare TREBUIE prins de comportament, cu aplicarea reusita)
-// Rulare (din radacina): npm install --prefix .tmp/pglite @electric-sql/pglite@0.4 && node scripts/pglite/test_concedii_pe_luni_local.mjs
+// Rulare (din radacina): npm install --prefix .tmp/pglite @electric-sql/pglite@0.4.6 && node scripts/pglite/test_concedii_pe_luni_local.mjs
+// (verde 52/52 pe 0.4.6, instalare curata 22.12.2026; o alta versiune PGlite poate da alta lista information_schema la replay-ul 20270306b)
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { ROOT, citeste, caRunner, bazaPoze, aplicaMig as aplicaPoze } from './poze_upload_baza.mjs'
@@ -191,6 +193,29 @@ const main = async () => {
     const e0 = await eroare(aplica(db0))
     ok(/fn_concediu_consolidare nu are forma asteptata/.test(e0 || ''), `preflight: alta semnatura a consolidarii refuzata (${(e0 || 'TRECE').slice(0, 120)})`)
     ok(diferente(s0, await STARE(db0)).length === 0, 'preflight: starea identica dupa refuz')
+    // preflight: lista trigger-elor de pe pontaj_records trebuie sa fie EXACT cea a productiei (diurna 29 + generarea 4 / 16)
+    const TRG = [
+      ['un trigger BEFORE DELETE in plus', `CREATE FUNCTION public.t_trg_in_plus() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RETURN OLD; END $f$;
+        CREATE TRIGGER t_in_plus BEFORE DELETE ON public.pontaj_records FOR EACH ROW EXECUTE FUNCTION public.t_trg_in_plus();`, /t_in_plus:t_trg_in_plus\(\):11/],
+      ['fara trigger-ul de diurna', 'DROP TRIGGER tg_pontaj_warn_diurna_retroactiv ON public.pontaj_records;', /\(trg_pontaj_co_autogen_ins:trg_pontaj_co_autogen\(\):4,/],
+      ['diurna BEFORE in loc de AFTER', `DROP TRIGGER tg_pontaj_warn_diurna_retroactiv ON public.pontaj_records;
+        CREATE TRIGGER tg_pontaj_warn_diurna_retroactiv BEFORE INSERT OR UPDATE OR DELETE ON public.pontaj_records FOR EACH ROW
+          EXECUTE FUNCTION public.fn_pontaj_warn_diurna_retroactiv();`, /tg_pontaj_warn_diurna_retroactiv:fn_pontaj_warn_diurna_retroactiv\(\):31/],
+      ['diurna pe alta functie', `CREATE FUNCTION public.t_diurna_alta() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RETURN NULL; END $f$;
+        DROP TRIGGER tg_pontaj_warn_diurna_retroactiv ON public.pontaj_records;
+        CREATE TRIGGER tg_pontaj_warn_diurna_retroactiv AFTER INSERT OR UPDATE OR DELETE ON public.pontaj_records FOR EACH ROW
+          EXECUTE FUNCTION public.t_diurna_alta();`, /tg_pontaj_warn_diurna_retroactiv:t_diurna_alta\(\):29/],
+    ]
+    for (const [nume, sql, lista] of TRG) {
+      const dbt = await baza()
+      await dbt.exec('RESET ROLE')
+      await dbt.exec(sql)
+      const st = await STARE(dbt)
+      const et = await eroare(aplica(dbt))
+      ok(/trigger-ele de pe pontaj_records nu sunt cele revizuite/.test(et || '') && lista.test(et || ''),
+        `preflight: ${nume} -> refuz cu lista reala (${(et || 'TRECE').slice(0, 220)})`)
+      ok(diferente(st, await STARE(dbt)).length === 0, `preflight: ${nume} -> starea identica`)
+    }
     const db = await baza()
     // preflight: aceeasi semnatura, corp diferit cu un singur caracter -> refuz, nimic schimbat
     await db.exec('RESET ROLE')
@@ -202,7 +227,16 @@ const main = async () => {
     ok(diferente(s1, await STARE(db)).length === 0, 'preflight: starea identica dupa refuz (corp)')
     await db.exec(`CREATE OR REPLACE FUNCTION public.fn_concediu_consolidare(p_employee_id integer DEFAULT NULL::integer, p_de_la date DEFAULT NULL::date)
       RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path TO 'public', 'pg_temp' AS $function$${CORP_VECHI}$function$`)
-    ok((await eroare(aplica(db))) === null, 'aplicarea pe forma productiei')
+    const DIURNA = `SELECT concat_ws('|', t.oid, t.tgenabled::text, t.tgtype, pg_get_triggerdef(t.oid), p.oid, md5(p.prosrc), p.prosecdef, coalesce(p.proacl::text, '-'))
+      FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid WHERE t.tgname = 'tg_pontaj_warn_diurna_retroactiv' AND t.tgrelid = 'public.pontaj_records'::regclass`
+    const LISTA = `SELECT string_agg(t.tgname || ':' || t.tgtype::text || ':' || t.tgenabled::text, ',' ORDER BY t.tgname COLLATE "C") FROM pg_trigger t
+      WHERE t.tgrelid = 'public.pontaj_records'::regclass AND NOT t.tgisinternal`
+    const diurna0 = await val(db, DIURNA)
+    const ea = await eroare(aplica(db))
+    ok(ea === null, `aplicarea pe forma productiei${ea ? ' (' + ea.slice(0, 200) + ')' : ''}`)
+    ok(diurna0 && await val(db, DIURNA) === diurna0, 'aplicare: trigger-ul de diurna si functia lui neatinse')
+    ok(await val(db, LISTA) === 'tg_pontaj_warn_diurna_retroactiv:29:O,trg_pontaj_co_autogen_ins:4:O,trg_pontaj_co_autogen_upd:16:O,trg_pontaj_co_corectura_del:8:O',
+      `aplicare: lista trigger-elor de pe pontaj_records (${await val(db, LISTA)})`)
     const corp = await corpCons(db)
     ok(corp.startsWith('\n-- 20270310b') && !corp.includes('"'), 'corpul nou: marcaj, fara ghilimele duble (garda 20270309c)')
     const e2 = await eroare(aplica(db))
@@ -246,6 +280,16 @@ const main = async () => {
     await ca(db, P.H1, `INSERT INTO public.pontaj_records (employee_id, date, norma) VALUES (601, '2030-03-04', 'CO'), (601, '2030-03-05', 'N')`)
     const nJ = Number(await val(db, 'SELECT count(*) FROM public.hr_concediu_auto_jurnal'))
     ok(nJ > 0, `jurnal cu randuri inainte de revenire (${nJ})`)
+    // revenire refuzata daca pe pontaj_records a aparut alt trigger dupa aplicare (lista exacta)
+    await db.exec('RESET ROLE')
+    await db.exec(`CREATE FUNCTION public.t_trg_rev() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RETURN NULL; END $f$;
+      CREATE TRIGGER t_rev_in_plus AFTER DELETE ON public.pontaj_records FOR EACH STATEMENT EXECUTE FUNCTION public.t_trg_rev();`)
+    const sT = await STARE(db)
+    const eT = await eroare(revino(db))
+    ok(/nu sunt cele lasate de migrare \(.*t_rev_in_plus:t_trg_rev\(\):8/.test(eT || ''), `revenire refuzata pe un trigger in plus (${(eT || 'TRECE').slice(0, 160)})`)
+    ok(diferente(sT, await STARE(db)).length === 0, 'revenire refuzata (trigger): starea identica')
+    await db.exec('RESET ROLE')
+    await db.exec('DROP TRIGGER t_rev_in_plus ON public.pontaj_records; DROP FUNCTION public.t_trg_rev();')
     // revenire refuzata daca corpul consolidarii s-a schimbat dupa aplicare
     const corp = await corpCons(db)
     await db.exec('RESET ROLE')
@@ -274,6 +318,7 @@ const main = async () => {
       ['managerul incearca anularea', t => inloc(t, 'v_poate_anula := v_uid IS NULL OR public.fn_concediu_este_hr(v_uid) IS TRUE;', 'v_poate_anula := true;')],
       ['semnalarea fara deduplicare', t => inloc(t, "ON CONFLICT (cerere_id, zile) WHERE actiune = 'semnalata' DO NOTHING\n", '')],
       ['stergerea nu reface', t => inloc(t, "FROM old_rows o WHERE o.norma = 'CO'", "FROM old_rows o WHERE o.norma = 'XX'")],
+      ['stergerea reface doar primul angajat din instructiune', t => inloc(t, "WHERE o.norma = 'CO' ORDER BY 1 LOOP", "WHERE o.norma = 'CO' ORDER BY 1 LIMIT 1 LOOP")],
       ['fara refacere la corectura', t => inloc(t, "AND (NOT (daterange(c.data_start, c.data_sfarsit, '[]') = ANY (v_plan))", "AND (false")],
     ]
     for (const [nume, f] of MUT) {

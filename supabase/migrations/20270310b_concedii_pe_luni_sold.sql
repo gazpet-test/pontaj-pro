@@ -29,6 +29,12 @@
 --   * public.trg_pontaj_co_corectura() + trigger-ul trg_pontaj_co_corectura_del (AFTER DELETE ... REFERENCING OLD TABLE, pe instructiune):
 --     stergerea unor zile CO din pontaj reface cererile automate ale angajatilor atinsi. Un refuz de drept (42501) = pontajul se sterge,
 --     refacerea o face consolidarea zilnica / HR (ca 20270309b); orice alta eroare trece mai departe.
+--     Langa trigger-ul de azi tg_pontaj_warn_diurna_retroactiv (AFTER ROW la INSERT / UPDATE / DELETE, tgtype 29; preflight-ul cere lista
+--     EXACTA a trigger-elor de pe pontaj_records): la un DELETE, evenimentele AFTER ROW ale diurnei se pun in coada pe masura ce se sterg
+--     randurile, iar cel AFTER STATEMENT nou la sfarsitul instructiunii -> diurna ruleaza INTAI, pe fiecare rand, apoi refacerea, o data,
+--     cu toate randurile sterse in old_rows (un trigger AFTER nu poate suprima randuri; valorile intoarse - RETURN OLD / NULL - sunt ignorate).
+--     O eroare in diurna anuleaza DELETE-ul inainte de refacere (ca azi). Refacerea nu scrie in pontaj_records, deci nu mai porneste nici
+--     diurna, nici generarea. Trigger-ul de diurna si functia lui raman neatinse (amprenta completa comparata in postconditii si in revenire).
 --   * public.fn_hr_concediu_sold(p_an integer DEFAULT NULL): soldul de zile CO pe angajat activ si an, DOAR HR / owner (42501 altfel; INVOKER,
 --     citirile trec prin RLS-ul de azi): drept anual = employees.co_maxim_zile (implicit 21, coloana existenta), zile lucratoare din cererile
 --     aprobate / in curs (zile distincte, intersectate cu anul, fn_zile_lucratoare), zile CO din pontaj (zile lucratoare), ramase = drept -
@@ -186,9 +192,17 @@ BEGIN
        IS DISTINCT FROM c_stare_09c THEN
     RAISE EXCEPTION '20270310b: fn_hr_cereri_stare nu e in forma 20270309c - nimic schimbat';
   END IF;
-  -- niciun trigger DELETE pe pontaj_records (cel nou e singurul)
-  IF EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.pontaj_records'::regclass AND NOT t.tgisinternal AND (t.tgtype & 8) <> 0) THEN
-    RAISE EXCEPTION '20270310b: pontaj_records are deja un trigger la DELETE - nimic schimbat';
+  -- trigger-ele de pe pontaj_records: EXACT lista de azi (clona = productia, verificata de coordonatoare 22.12.2026), nume : functie : tgtype.
+  --   tg_pontaj_warn_diurna_retroactiv 29 = ROW | INSERT | DELETE | UPDATE, FARA bitul BEFORE (2) -> AFTER ROW: valoarea intoarsa e ignorata,
+  --   nu poate suprima randuri, deci old_rows al trigger-ului nou vede toate randurile sterse; trg_pontaj_co_autogen_ins 4 / _upd 16 = AFTER
+  --   STATEMENT. Orice alt trigger (alt nume / functie / tip, inclusiv unul BEFORE la DELETE) = refuz cu lista reala, nimic schimbat.
+  IF (SELECT string_agg(t.tgname || ':' || t.tgfoid::regprocedure::text || ':' || t.tgtype::text, ',' ORDER BY t.tgname COLLATE "C")
+        FROM pg_trigger t WHERE t.tgrelid = 'public.pontaj_records'::regclass AND NOT t.tgisinternal)
+     IS DISTINCT FROM 'tg_pontaj_warn_diurna_retroactiv:fn_pontaj_warn_diurna_retroactiv():29,'
+       || 'trg_pontaj_co_autogen_ins:trg_pontaj_co_autogen():4,trg_pontaj_co_autogen_upd:trg_pontaj_co_autogen():16' THEN
+    RAISE EXCEPTION '20270310b: trigger-ele de pe pontaj_records nu sunt cele revizuite (%) - nimic schimbat',
+      (SELECT string_agg(t.tgname || ':' || t.tgfoid::regprocedure::text || ':' || t.tgtype::text, ',' ORDER BY t.tgname COLLATE "C")
+         FROM pg_trigger t WHERE t.tgrelid = 'public.pontaj_records'::regclass AND NOT t.tgisinternal);
   END IF;
   -- coloanele citite / scrise (forma de azi)
   IF (SELECT string_agg(a.attname || ':' || format_type(a.atttypid, a.atttypmod), ',' ORDER BY a.attname) FROM pg_attribute a
@@ -215,6 +229,11 @@ BEGIN
       p.provolatile, p.procost, p.proleakproof, p.proisstrict, p.proparallel, coalesce(p.proacl::text, '-'), coalesce(obj_description(p.oid, 'pg_proc'), '-'),
       pg_get_function_arguments(p.oid), pg_get_function_result(p.oid))
       FROM pg_proc p WHERE p.oid = v_c), true);
+  -- trigger-ul de diurna si functia lui: raman NEATINSE (postconditia compara amprenta completa: activare, definitie, corp, atribute, drepturi)
+  PERFORM set_config('gazpet.cs_diurna', (SELECT concat_ws('|', t.oid, t.tgenabled::text, t.tgtype, pg_get_triggerdef(t.oid), p.oid, md5(p.prosrc),
+      p.prosecdef, pg_get_userbyid(p.proowner), coalesce(p.proconfig::text, '-'), coalesce(p.proacl::text, '-'), p.provolatile::text)
+      FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
+     WHERE t.tgrelid = 'public.pontaj_records'::regclass AND t.tgname = 'tg_pontaj_warn_diurna_retroactiv' AND NOT t.tgisinternal), true);
   PERFORM set_config('gazpet.cs_alte', (SELECT md5(string_agg(concat_ws(':', p.oid::regprocedure::text, md5(p.prosrc), p.prosecdef, coalesce(p.proconfig::text, '-'),
         coalesce(p.proacl::text, '-'), pg_get_userbyid(p.proowner), p.provolatile, p.procost, p.prorows, p.proleakproof, p.proisstrict, p.proparallel, p.prokind,
         coalesce(obj_description(p.oid, 'pg_proc'), '-')), ',' ORDER BY p.oid::regprocedure::text COLLATE "C"))
@@ -597,9 +616,25 @@ BEGIN
        || 'trg_pontaj_co_corectura_del:8:O:trg_pontaj_co_corectura()' THEN
     RAISE EXCEPTION '20270310b post: trigger-ele de pe pontaj_records nu sunt cele asteptate';
   END IF;
+  -- lista COMPLETA de pe pontaj_records = cea din preflight + trigger-ul nou (AFTER STATEMENT DELETE, tgtype 8), nimic altceva
+  IF (SELECT string_agg(t.tgname || ':' || t.tgfoid::regprocedure::text || ':' || t.tgtype::text, ',' ORDER BY t.tgname COLLATE "C")
+        FROM pg_trigger t WHERE t.tgrelid = 'public.pontaj_records'::regclass AND NOT t.tgisinternal)
+     IS DISTINCT FROM 'tg_pontaj_warn_diurna_retroactiv:fn_pontaj_warn_diurna_retroactiv():29,'
+       || 'trg_pontaj_co_autogen_ins:trg_pontaj_co_autogen():4,trg_pontaj_co_autogen_upd:trg_pontaj_co_autogen():16,'
+       || 'trg_pontaj_co_corectura_del:trg_pontaj_co_corectura():8' THEN
+    RAISE EXCEPTION '20270310b post: lista trigger-elor de pe pontaj_records nu e cea asteptata';
+  END IF;
+  -- trigger-ul de diurna si functia lui: amprenta identica cu cea din preflight
+  IF (SELECT concat_ws('|', t.oid, t.tgenabled::text, t.tgtype, pg_get_triggerdef(t.oid), p.oid, md5(p.prosrc),
+      p.prosecdef, pg_get_userbyid(p.proowner), coalesce(p.proconfig::text, '-'), coalesce(p.proacl::text, '-'), p.provolatile::text)
+      FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
+     WHERE t.tgrelid = 'public.pontaj_records'::regclass AND t.tgname = 'tg_pontaj_warn_diurna_retroactiv' AND NOT t.tgisinternal)
+     IS DISTINCT FROM nullif(current_setting('gazpet.cs_diurna', true), '') THEN
+    RAISE EXCEPTION '20270310b post: trigger-ul de diurna s-a schimbat';
+  END IF;
   -- jurnalul: RLS activ, o politica de citire, drepturile exacte (non-proprietar), cele doua trigger-e append-only
   IF NOT (SELECT c.relrowsecurity FROM pg_class c WHERE c.oid = v_j)
-     OR (SELECT string_agg(p.polname || ':' || p.polcmd || ':' || p.polroles::regrole[]::text, ',') FROM pg_policy p WHERE p.polrelid = v_j)
+     OR (SELECT string_agg(p.polname || ':' || p.polcmd::text || ':' || p.polroles::regrole[]::text, ',') FROM pg_policy p WHERE p.polrelid = v_j)
         IS DISTINCT FROM 'hcaj_sel_hr:r:{authenticated}'
      OR (SELECT string_agg(pg_get_userbyid(a.grantee) || '=' || a.privilege_type, ';' ORDER BY a.grantee, a.privilege_type) FROM pg_class c
            CROSS JOIN LATERAL aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) a WHERE c.oid = v_j AND a.grantee <> c.relowner)
@@ -640,5 +675,6 @@ BEGIN
   END IF;
   PERFORM set_config('gazpet.cs_porti_inainte', '', true);
   PERFORM set_config('gazpet.cs_atribute', '', true);
+  PERFORM set_config('gazpet.cs_diurna', '', true);
   PERFORM set_config('gazpet.cs_alte', '', true);
 END $post$;
