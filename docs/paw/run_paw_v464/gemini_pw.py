@@ -314,6 +314,19 @@
 #   "Incarca fisiere" apare in images-files-uploader un al 4-lea camp de fisier, <input type="file" name="Filedata" ...> (al incarcatorului
 #   Google), care se potriveste cu numaratorile de la 5b (user-agent pagina 4 -> 5, zona 0 -> 1, campurile incarcatorului 3). El nu e
 #   camp permis al incarcatorului (_intrare_fisier_permisa), deci 5b ramane ciorna_necunoscuta (refuz, ca pe v4.6.7). Nimic relaxat.
+# v4.6.7c (22.12.2026, testul de canal A4 pasul 5a pe v4.6.7b r2 instalat: chat nou, ciorna goala, Automat, dupa F5): Gemini randeaza
+#   acum cele trei butoane ale meniului de incarcare ("Incarca fisiere", "Adauga din Drive", "Alte optiuni de incarcare") cu o clasa in
+#   plus, `_mat-animation-noopable` (Angular Material, animatiile oprite; apare si pe butoanele zonei, ca avertisment de clasa). Restul
+#   formei e cel din 20.12: aceeasi eticheta, aceleasi alte clase, aceleasi atribute (stare, paw-data\out\gemini_stare_5a_2212_1543.txt:
+#   `necunoscute in zona: 3`, exact cele trei, copiii lor recunoscuti) -> `ciorna_necunoscuta` pe o ciorna goala. Acum:
+#   (a) INCARCATOR_ELEMENTE_V467C = EXACT cele trei semnaturi noi (forma din 20.12 + clasa `_mat-animation-noopable`, scrise intreg, ca
+#       perechi semnatura noua -> semnatura veche a aceluiasi buton); nicio regula pe prefix / subsir / clasa ignorata;
+#   (b) o semnatura V467C trece DOAR (_variante_v467c): cand in zona nu e niciun chip si niciun semn de atasament (analizeaza_arbore ->
+#       _necunoscute -> _motive_incarcator, `fara_fisier`; implicit False = refuz), cand apare EXACT o data in incarcator si cand forma
+#       veche a aceluiasi buton lipseste (un buton in plus / dublat = refuz). Campurile de fisier cu fisiere selectate sunt refuzate
+#       inaintea oricarei alte verificari (verifica_fara_umbre, primul pas in _paza_ciorna, _ultima_paza, stare), deci nici acolo nu trec;
+#   (c) orice alta varianta (alt aria-label / data-test-id / jslog / clasa / atribut, buton in plus) ramane `incarcator_element:` (refuz).
+#   Avertismentele de clasa (mat-badge, lm-enabled pe butoanele zonei) raman avertismente, neschimbate. Formatul lui `stare` neschimbat.
 # Lansatorul (run_paw.ps1) tine lock-ul global gem, verifica CDP pe loopback si scrie markerul PAW_GATA / PAW_EROARE.
 # ASCII only.
 import sys, time, os, re, unicodedata, base64, json
@@ -423,6 +436,16 @@ INCARCATOR_ELEMENTE = frozenset((
     ('span', ('mat-mdc-list-item-unscoped-content',), ()),
 ))
 INCARCATOR_TEXTE = ('\xcencarc\u0103 fi\u0219iere', 'Adaug\u0103 din Drive', 'Alte op\u021biuni de \xeenc\u0103rcare')
+# v4.6.7c: cele trei butoane ale meniului cu clasa `_mat-animation-noopable` (pagina reala 22.12, vezi antetul): semnatura noua EXACTA ->
+# semnatura veche a aceluiasi buton (din INCARCATOR_ELEMENTE). Trec doar prin _variante_v467c (fara fisier, o data, fara forma veche).
+INCARCATOR_ELEMENTE_V467C = {
+    ('button', ('_mat-animation-noopable', 'lm-menu-item-theme', 'mat-mdc-list-item', 'mat-mdc-list-item-interactive', 'mat-mdc-list-item-single-line', 'mdc-list-item', 'mdc-list-item--with-leading-icon', 'mdc-list-item--with-one-line'), (('aria-disabled', 'false'), ('aria-haspopup', 'dialog'), ('aria-label', '\xcencarc\u0103 fi\u0219iere. Documente, date, fi\u0219iere cu cod'), ('data-test-id', 'local-images-files-uploader-button'), ('jslog', '255324;track:generic_click,impression;BardVeMetadataKey:W251bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLFtdXQ=='), ('lmmenuitemtheme', ''), ('mat-list-item', ''), ('role', 'menuitem'), ('type', 'button'))):
+        ('button', ('lm-menu-item-theme', 'mat-mdc-list-item', 'mat-mdc-list-item-interactive', 'mat-mdc-list-item-single-line', 'mdc-list-item', 'mdc-list-item--with-leading-icon', 'mdc-list-item--with-one-line'), (('aria-disabled', 'false'), ('aria-haspopup', 'dialog'), ('aria-label', '\xcencarc\u0103 fi\u0219iere. Documente, date, fi\u0219iere cu cod'), ('data-test-id', 'local-images-files-uploader-button'), ('jslog', '255324;track:generic_click,impression;BardVeMetadataKey:W251bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLFtdXQ=='), ('lmmenuitemtheme', ''), ('mat-list-item', ''), ('role', 'menuitem'), ('type', 'button'))),
+    ('button', ('_mat-animation-noopable', 'lm-menu-item-theme', 'mat-mdc-list-item', 'mat-mdc-list-item-interactive', 'mat-mdc-list-item-single-line', 'mat-mdc-tooltip-disabled', 'mat-mdc-tooltip-trigger', 'mdc-list-item', 'mdc-list-item--with-leading-icon', 'mdc-list-item--with-one-line'), (('aria-disabled', 'false'), ('aria-haspopup', 'dialog'), ('aria-label', 'Adaug\u0103 din Drive. Foi de calcul, Documente, Prezent\u0103ri'), ('data-test-id', 'uploader-drive-button'), ('gemtooltipposition', 'right'), ('jslog', '214149;track:generic_click,impression;BardVeMetadataKey:W251bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLFtdXQ=='), ('lmmenuitemtheme', ''), ('mat-list-item', ''), ('role', 'menuitem'), ('type', 'button'))):
+        ('button', ('lm-menu-item-theme', 'mat-mdc-list-item', 'mat-mdc-list-item-interactive', 'mat-mdc-list-item-single-line', 'mat-mdc-tooltip-disabled', 'mat-mdc-tooltip-trigger', 'mdc-list-item', 'mdc-list-item--with-leading-icon', 'mdc-list-item--with-one-line'), (('aria-disabled', 'false'), ('aria-haspopup', 'dialog'), ('aria-label', 'Adaug\u0103 din Drive. Foi de calcul, Documente, Prezent\u0103ri'), ('data-test-id', 'uploader-drive-button'), ('gemtooltipposition', 'right'), ('jslog', '214149;track:generic_click,impression;BardVeMetadataKey:W251bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLFtdXQ=='), ('lmmenuitemtheme', ''), ('mat-list-item', ''), ('role', 'menuitem'), ('type', 'button'))),
+    ('button', ('_mat-animation-noopable', 'lm-menu-item-theme', 'mat-mdc-list-item', 'mat-mdc-list-item-interactive', 'mat-mdc-list-item-single-line', 'mdc-list-item', 'mdc-list-item--with-leading-icon', 'mdc-list-item--with-one-line', 'more-upload-button'), (('aria-disabled', 'false'), ('aria-expanded', 'false'), ('aria-haspopup', 'menu'), ('cdkoverlayorigin', ''), ('jslog', '308515;track:generic_click,impression'), ('lmmenuitemtheme', ''), ('mat-list-item', ''), ('type', 'button'))):
+        ('button', ('lm-menu-item-theme', 'mat-mdc-list-item', 'mat-mdc-list-item-interactive', 'mat-mdc-list-item-single-line', 'mdc-list-item', 'mdc-list-item--with-leading-icon', 'mdc-list-item--with-one-line', 'more-upload-button'), (('aria-disabled', 'false'), ('aria-expanded', 'false'), ('aria-haspopup', 'menu'), ('cdkoverlayorigin', ''), ('jslog', '308515;track:generic_click,impression'), ('lmmenuitemtheme', ''), ('mat-list-item', ''), ('type', 'button'))),
+}
 # r18: in editor intra DOAR ce produce Quill pentru textul brief-ului: <p> pe linie, <br> singur intr-un <p> (linia goala), FARA niciun
 # atribut (_motiv_element) si in forma de mai jos (_text_editor); orice alta eticheta (span, div, b, code, a, style...) = element_in_editor:
 EDITOR_TAGURI = ("p", "br")
@@ -1161,19 +1184,32 @@ def _semnatura_incarcator(d):
     return (d.tag, tuple(_clase_proprii(d)), tuple(sorted(atr)))
 
 
-def _motiv_incarcator_element(d):
+def _motiv_incarcator_element(d, permise_v467c):
     # r2: chip / semn de atasament -> "atasament"; altfel elementul trebuie sa fie EXACT unul din INCARCATOR_ELEMENTE -> altfel "element"
+    # v4.6.7c: sau EXACT una din semnaturile V467C permise in acest incarcator (_variante_v467c)
     if d.tag == CHIP or _e_semn(d):
         return "atasament", "tag:" + _ascii(d.tag)[:SURSA_AFISATA]
     sem = _semnatura_incarcator(d)
-    if sem not in INCARCATOR_ELEMENTE:
+    if sem not in INCARCATOR_ELEMENTE and sem not in permise_v467c:
         return "element", "semnatura:" + _ascii(repr(sem))[:SURSA_AFISATA]
     return None
 
 
-def _motive_incarcator(rad):
+def _variante_v467c(rad, fara_fisier):
+    # v4.6.7c: semnaturile din INCARCATOR_ELEMENTE_V467C care trec in incarcatorul rad: DOAR fara fisier in ciorna (fara_fisier = niciun
+    # chip si niciun semn de atasament in zona, din analizeaza_arbore), fiecare EXACT o data in incarcator si fara forma veche a aceluiasi
+    # buton langa ea (buton dublat / in plus = refuz). Orice altceva = multimea goala -> elementele raman incarcator_element: (refuz).
+    if fara_fisier is not True:
+        return frozenset()
+    sem = [_semnatura_incarcator(d) for d in _cu_descendenti(rad) if d.tag != "#text"]
+    return frozenset(s for s, vechi in INCARCATOR_ELEMENTE_V467C.items() if sem.count(s) == 1 and sem.count(vechi) == 0)
+
+
+def _motive_incarcator(rad, fara_fisier=False):
     # v4.6.7: TOATE motivele din incarcatorul ascuns rad (radacina inclusa), ca perechi (motiv, sursa); toate BLOCANTE (prefixul
     # `incarcator_` nu e in MOTIVE_AVERTISMENT). r2: textele = gol pe textul BRUT (doar spatii albe HTML) sau EXACT INCARCATOR_TEXTE.
+    # v4.6.7c: fara_fisier (implicit False = semnaturile V467C refuzate) vine din analizeaza_arbore, prin _necunoscute
+    permise_v467c = _variante_v467c(rad, fara_fisier)
     out = []
     for d in _cu_descendenti(rad):
         if d.tag == "#text":
@@ -1181,7 +1217,7 @@ def _motive_incarcator(rad):
             if b != "" and b not in INCARCATOR_TEXTE:
                 out.append(("incarcator_text:" + (_ascii(b) or _vizibil(b))[:TEXT_AFISAT], ""))
             continue
-        m = _motiv_incarcator_element(d)
+        m = _motiv_incarcator_element(d, permise_v467c)
         if m:
             out.append(("incarcator_%s:%s" % (m[0], _semnatura_token(d)), m[1]))
     return out
@@ -1620,7 +1656,7 @@ def _motiv_element(n, ctrl, in_editor=False):
     return "element:" + sem, ctrl, ""
 
 
-def _necunoscute(zona, editoare, ids=None):
+def _necunoscute(zona, editoare, ids=None, fara_fisier=False):
     """Elementele / textele din zona (r6: SI ELEMENTUL ZONEI INSESI, primul verificat) care NU fac parte din structura recunoscuta
     a ciornei goale (lista de motive). Se sar DOAR chip-urile si semnele (numarate separat, si pe zona: orice chip / semn = refuz in
     verifica_fara_atasamente). r18 (Jakarinos NO-GO r7): script / style / template / noscript NU se mai sar (nici in zona, nici in
@@ -1628,6 +1664,7 @@ def _necunoscute(zona, editoare, ids=None):
     r7: UN SINGUR traseu pentru toate elementele - fiecare (zona, invelisuri, editor, descendenti) trece prin
     _motiv_element (deci prin _semnal); editorul si descendentii lui poarta doar contextul in_editor, nu o alta functie.
     r8: lista de perechi (motiv, sursa); sursa e "" pentru motivele fara semnal (element: / text...)."""
+    # v4.6.7c: fara_fisier (din analizeaza_arbore) merge doar la incarcatorul ascuns (_motive_incarcator)
     out = []
     st = [(zona, None, False)]              # r6 (Jakarinos r5 P1): zona insasi, cu aceleasi reguli ca orice element; apoi continutul ei
     while st:
@@ -1641,7 +1678,7 @@ def _necunoscute(zona, editoare, ids=None):
         if n.tag == CHIP or _e_semn(n):
             continue                        # numarate separat (atasamente / semne): refuz acolo
         if not in_editor and _e_incarcator_ascuns(n):
-            out.extend(_motive_incarcator(n))   # v4.6.7: incarcatorul ascuns, cu regulile lui (toate blocante); copiii nu mai trec pe aici
+            out.extend(_motive_incarcator(n, fara_fisier))   # v4.6.7: incarcatorul ascuns, cu regulile lui (toate blocante); copiii nu mai trec pe aici
             continue
         if any(n is e for e in editoare):
             in_editor = True                # r7: editorul = acelasi traseu, cu context (nu o cale separata)
@@ -1734,8 +1771,9 @@ def analizeaza_arbore(radacina, trunchiate=()):
         if n.attrs.get("id"):
             ids.setdefault(n.attrs["id"], []).append(n)
     necunoscute = []                        # r2: verificarea pozitiva (tot ce nu e structura recunoscuta a ciornei goale)
+    fara_fisier = atas == 0 and semne == 0  # v4.6.7c: semnaturile V467C ale incarcatorului trec doar fara niciun chip / semn in zone
     for z in zone:
-        necunoscute.extend(_necunoscute(z, editoare, ids))
+        necunoscute.extend(_necunoscute(z, editoare, ids, fara_fisier))
     for x in trunchiate:                    # r20: text taiat de CDP in zona (si in editor) = nu stiu ce scrie -> refuz
         if any(_sub(x, z) for z in zone):
             necunoscute.append(("text_trunchiat_cdp:%d unitati UTF-16 citite" % _u16(x.date), ""))

@@ -2562,10 +2562,10 @@ class TestEditorInsusi(unittest.TestCase):
         self.assertLess(i_me, i_s)
         self.assertFalse(any("return" in l for l in linii[i_me:i_s]), linii[i_me:i_s])
         # editorul nu are nicio ramura proprie inaintea traseului unic (singura linie cu `editoare` din _necunoscute seteaza contextul)
-        i_nec = linii.index("def _necunoscute(zona, editoare, ids=None):")
+        i_nec = linii.index(ANTET_NECUNOSCUTE)
         i_urm = next(k for k in range(i_nec + 1, len(linii)) if linii[k].startswith("def "))
         corp = [l for l in linii[i_nec:i_urm] if "editoare" in l and not l.lstrip().startswith("#")]
-        self.assertEqual(corp, ["def _necunoscute(zona, editoare, ids=None):", "        if any(n is e for e in editoare):"])
+        self.assertEqual(corp, [ANTET_NECUNOSCUTE, "        if any(n is e for e in editoare):"])
 
     def test_stare_arata_editorul(self):
         out = io.StringIO()
@@ -7021,12 +7021,12 @@ class TestUltimaPazaR18(unittest.TestCase):
         self.assertEqual(sum(l.count("_text_editor(") for l in cod), 2)               # definitia + analizeaza_arbore
         # _necunoscute sare DOAR chip-urile / semnele (numarate si refuzate separat); nicio alta eticheta
         # v4.6.7: + incarcatorul ascuns, care NU e sarit: subarborele lui trece prin _motive_incarcator (toate motivele blocante)
-        c = corp("def _necunoscute(zona, editoare, ids=None):")
+        c = corp(ANTET_NECUNOSCUTE)
         self.assertEqual([l.split("#")[0].rstrip() for l in c if l.split("#")[0].strip() == "continue"], ["            continue"] * 3)
         self.assertIn("        if n.tag == CHIP or _e_semn(n):", c)
         i_inc = [l.split("#")[0].rstrip() for l in c].index("        if not in_editor and _e_incarcator_ascuns(n):")
         self.assertEqual([l.split("#")[0].rstrip() for l in c[i_inc + 1:i_inc + 3]],
-                         ["            out.extend(_motive_incarcator(n))", "            continue"])
+                         ["            out.extend(_motive_incarcator(n, fara_fisier))", "            continue"])   # v4.6.7c: + fara_fisier
         self.assertEqual(gp.EDITOR_TAGURI, ("p", "br"))
 
     # ---------- forma Quill a editorului ----------
@@ -9546,6 +9546,9 @@ LINIE_INCARCATOR = ("incarcator ascuns in zona: 1 | user-agent pe campurile lui 
 V467_HOOK = "        if not in_editor and _e_incarcator_ascuns(n):"
 V467_UA = "        if z and a is not None and _intrare_fisier_permisa(a) and _in_incarcator(a):"
 V467_SEM = '        if k == "class" or (ATR_GENERAT.fullmatch(k) and v == "") or _style_gol(k, v):'
+# v4.6.7c: linia listei inchise (+ semnaturile V467C permise) si antetul lui _necunoscute (+ fara_fisier)
+V467_ELEM = "    if sem not in INCARCATOR_ELEMENTE and sem not in permise_v467c:"
+ANTET_NECUNOSCUTE = "def _necunoscute(zona, editoare, ids=None, fara_fisier=False):"
 # v4.6.6 la aceste doua puncte (incarcatorul neexceptat, user-agent-ul campurilor lui = "in zona") = ce rula pe 20.12
 MUT_V466 = [(V467_HOOK, "        if False:"), (V467_UA, "        if False:")]
 MUT_V466_DOAR_HOOK = [(V467_HOOK, "        if False:")]
@@ -9742,7 +9745,7 @@ class TestV467IncarcatorAscuns(unittest.TestCase):
 
     def test_reproducerile_r1_ajungeau_la_enter_pe_r1(self):
         # codul r1 (reguli pe semne, fara lista inchisa, fara referinte) - reconstituit ca mutant: semnatura si textele neverificate
-        r1 = mutant([("    if sem not in INCARCATOR_ELEMENTE:", "    if False:"),
+        r1 = mutant([(V467_ELEM, "    if False:"),
                      ('            if b != "" and b not in INCARCATOR_TEXTE:', "            if False:")])
         for nume in ("attachment-card (r1)", "data-attachment-id (r1)", "aria-describedby (r1)", "aria-labelledby (r1)"):
             kw = next(x[1] for x in SEMNE_IN_INCARCATOR if x[0] == nume)
@@ -9834,8 +9837,14 @@ class TestV467IncarcatorAscuns(unittest.TestCase):
         self.assertEqual(numar("_e_incarcator_ascuns"), 4)       # definitia + _in_incarcator + _necunoscute + analizeaza_arbore (afisare)
         self.assertEqual(numar("_motive_incarcator"), 2)         # definitia + _necunoscute
         self.assertEqual(numar("_motiv_incarcator_element"), 2)  # definitia + _motive_incarcator
-        self.assertEqual(numar("_semnatura_incarcator"), 2)      # definitia + _motiv_incarcator_element
+        self.assertEqual(numar("_semnatura_incarcator"), 3)      # definitia + _motiv_incarcator_element + _variante_v467c (v4.6.7c)
         self.assertEqual(numar("INCARCATOR_ELEMENTE"), 2)        # definitia + _motiv_incarcator_element
+        self.assertEqual(numar("INCARCATOR_ELEMENTE_V467C"), 2)  # v4.6.7c: definitia + _variante_v467c
+        self.assertEqual(numar("_variante_v467c"), 2)            # v4.6.7c: definitia + _motive_incarcator
+        self.assertEqual(numar("fara_fisier"), 8)                # v4.6.7c: analizeaza_arbore (2) -> _necunoscute (2) -> _motive_incarcator (2) -> _variante_v467c (2)
+        self.assertIn(V467_ELEM, linii)
+        self.assertIn("    fara_fisier = atas == 0 and semne == 0  # v4.6.7c: semnaturile V467C ale incarcatorului trec doar fara niciun chip / semn in zone",
+                      linii)
         self.assertEqual(numar("INCARCATOR_TEXTE"), 2)           # definitia + _motive_incarcator
         self.assertEqual(numar("_in_incarcator"), 2)             # definitia + _arbore_cdp
         self.assertEqual(numar("_intrare_fisier_permisa"), 2)    # definitia + _arbore_cdp
@@ -9849,7 +9858,7 @@ class TestV467IncarcatorAscuns(unittest.TestCase):
         # fiecare mutant largeste o regula; scenariul lui ajunge la Enter pe mutant, refuz fara actiuni pe cod; paginile reale trec pe toti
         uploader_buton = ua_pe(lambda d: intrari_fisier(d) + [next(x for x in noduri_cdp(_primul(d, "uploader")) if x.get("localName") == "button")])
         cazuri = (
-            ("semnatura", [("    if sem not in INCARCATOR_ELEMENTE:", "    if False:")],
+            ("semnatura", [(V467_ELEM, "    if False:")],
              dict(h=html_d20(interior=((I_UPLOADER, "<attachment-card></attachment-card>"),)))),
             ("texte", [('            if b != "" and b not in INCARCATOR_TEXTE:', "            if False:")],
              dict(h=html_d20(interior=((I_UPLOADER, "<div>Document</div>"),)))),
@@ -10230,6 +10239,326 @@ class TestV467bCardAtasament(unittest.TestCase):
         # sablonul: radacina, parintele, plafonul (scrise de mana, din captura)
         self.assertEqual((gp.CARD_RADACINA, gp.CARD_PARINTE, gp.CARD_MAX_FISIERE),
                          ("uploader-file-preview-container", ("div", ["attachment-preview-wrapper"]), 10))
+
+
+# ---------- v4.6.7c: cele trei butoane ale meniului cu `_mat-animation-noopable` (pagina reala 22.12) ----------
+# Iesirea REALA a lui `stare` (v4.6.7b r2 instalat; chat nou, ciorna goala, Automat, dupa F5) = paw-data\out\gemini_stare_5a_2212_1543.txt
+# (fara BOM, liniile EXACTE). Sursa independenta a asteptarilor de mai jos: fixture-ul D22 trebuie sa o reproduca pe codul vechi.
+STARE_REALA_2212 = (
+    'URL: https://gemini.google.com/app',
+    'model: Automat',
+    'genereaza: False | editor: 1 | raspunsuri: 0 | atasamente in ciorna: 0',
+    'zone compunere: 1 | semne atasament: zona 0 / locator 0 | detalii: -',
+    'shadow root: pagina 0 / zona 0 | custom inregistrate: pagina 0 / zona 0',
+    'shadow root CDP: deschise 0 / inchise 0 / alt tip 0 | user-agent: pagina 4 / zona 0 | documente iframe: 3',
+    'incarcator ascuns in zona: 1 | user-agent pe campurile lui de fisier: 3 | campuri de fisier cu fisiere selectate: 0',
+    'user-agent in cardul de atasament: 0',
+    'contenteditable in pagina in afara zonei: 0',
+    'necunoscute in zona: 3',
+    '  necunoscut incarcator_element:button[role=menuitem][aria-label=incarca fisiere. documente, date, fisiere cu cod][data-test-id=local-images-files-uploader-button][type=button]{mat-mdc-list-item mdc-list-item mat-mdc-list-item-interactive mdc-list-item--with-leading-icon _mat-animation-noopable lm-menu-item-theme mat-mdc-list-item-single-line mdc-list-item--with-one-line aria-disabled aria-haspopup jslog lmmenuitemtheme mat-list-item}',
+    "    sursa semnatura:('button', ('_mat-animation-noopable', 'lm-menu-item-theme', 'mat-mdc-list-item', 'mat-mdc-list-item-interactive', 'mat-mdc-list-item-single-line', 'mdc-list-it",
+    '  necunoscut incarcator_element:button[role=menuitem][aria-label=adauga din drive. foi de calcul, documente, prezentari][data-test-id=uploader-drive-button][type=button]{mat-mdc-list-item mdc-list-item mat-mdc-tooltip-trigger mat-mdc-list-item-interactive mdc-list-item--with-leading-icon _mat-animation-noopable mat-mdc-tooltip-disabled lm-menu-item-theme mat-mdc-list-item-single-line mdc-list-item--with-one-line aria-disabled aria-haspopup gemtooltipposition jslog lmmenuitemtheme mat-list-item}',
+    "    sursa semnatura:('button', ('_mat-animation-noopable', 'lm-menu-item-theme', 'mat-mdc-list-item', 'mat-mdc-list-item-interactive', 'mat-mdc-list-item-single-line', 'mat-mdc-too",
+    '  necunoscut incarcator_element:button[type=button]{mat-mdc-list-item mdc-list-item mat-mdc-list-item-interactive more-upload-button mdc-list-item--with-leading-icon _mat-animation-noopable lm-menu-item-theme mat-mdc-list-item-single-line mdc-list-item--with-one-line aria-disabled aria-expanded aria-haspopup cdkoverlayorigin jslog lmmenuitemtheme mat-list-item}',
+    "    sursa semnatura:('button', ('_mat-animation-noopable', 'lm-menu-item-theme', 'mat-mdc-list-item', 'mat-mdc-list-item-interactive', 'mat-mdc-list-item-single-line', 'mdc-list-it",
+    'avertismente in zona (stare, nu blocheaza): 4',
+    '  avertisment necunoscut atribut_valoare:div{tooltipanchorposition}',
+    '    sursa atribut_valoare:tooltipanchorposition=above-center',
+    '  avertisment necunoscut atribut_valoare:button[aria-label=incarcare si instrumente]{class}',
+    '    sursa atribut_valoare:class=mdc-icon-button mat-mdc-icon-button mat-mdc-button-base mat-badge mat-unthemed _mat-animation-noopable mat-badge-overlap mat-badge-above mat-badge-after mat-bad',
+    '  avertisment necunoscut atribut_valoare:button[aria-label=deschide selectorul de moduri, momentan automat][data-test-id=bard-mode-menu-button][type=button][tabindex][aria-describedby]{class}',
+    '    sursa atribut_valoare:class=mdc-button mat-mdc-button-base mat-mdc-tooltip-trigger input-area-switch mat-mdc-button mat-unthemed _mat-animation-noopable lm-enabled',
+    '  avertisment necunoscut atribut_valoare:button[aria-label=dicteaza (^?d)]{class}',
+    '    sursa atribut_valoare:class=mdc-icon-button mat-mdc-icon-button mat-mdc-button-base mat-badge mat-unthemed _mat-animation-noopable mat-badge-overlap mat-badge-above mat-badge-after mat-bad',
+    'paza ciorna: REFUZ ciorna_necunoscuta stare: 3 element(e) nerecunoscute in zona ciornei - nu trimit (incarcator_element:button[role=menuitem][aria-label=incarca fisiere. documente, date, fisiere cu cod][data-test-id=local-images-files-uploader-button][type=button]{mat-mdc-list-item mdc-list-item mat-mdc-list-item-interactive mdc-list-item--with-leading-icon _mat-animation-noopable lm-menu-item-theme mat-mdc-list-item-single-line mdc-list-item--with-one-line aria-disabled aria-haspopup jslog lmmenuitemtheme mat-list-item}; incarcator_element:button[role=menuitem][aria-label=adauga din drive. foi de calcul, documente, prezentari][data-test-id=uploader-drive-button][type=button]{mat-mdc-list-item mdc-list-item mat-mdc-tooltip-trigger mat-mdc-list-item-interactive mdc-list-item--with-leading-icon _mat-animation-noopable mat-mdc-tooltip-disabled lm-menu-item-theme mat-mdc-list-item-single-line mdc-list-item--with-one-line aria-disabled aria-haspopup gemtooltipposition jslog lmmenuitemtheme mat-list-item}; incarcator_element:button[type=button]{mat-mdc-list-item mdc-list-item mat-mdc-list-item-interactive more-upload-button mdc-list-item--with-leading-icon _mat-animation-noopable lm-menu-item-theme mat-mdc-list-item-single-line mdc-list-item--with-one-line aria-disabled aria-expanded aria-haspopup cdkoverlayorigin jslog lmmenuitemtheme mat-list-item})',
+)
+NOOP = "_mat-animation-noopable"
+# motivele blocante reale (liniile `  necunoscut ...` fara prefix), in ordinea din pagina
+MOTIVE_REALE_2212 = tuple(l[len("  necunoscut "):] for l in STARE_REALA_2212[10:16:2])
+# codul instalat (v4.6.7b r2) la linia listei inchise; restul plumbing-ului v4.6.7c nu mai conteaza fara V467C
+MUT_V467B_ELEM = [(V467_ELEM, "    if sem not in INCARCATOR_ELEMENTE:")]
+V467C_FISIER = "    if fara_fisier is not True:"
+V467C_FARA_FISIER = ("    fara_fisier = atas == 0 and semne == 0  # v4.6.7c: semnaturile V467C ale incarcatorului trec doar fara niciun chip / "
+                     "semn in zone")
+V467C_PERMISE = ("    return frozenset(s for s, vechi in INCARCATOR_ELEMENTE_V467C.items() if sem.count(s) == 1 and sem.count(vechi) == 0)")
+
+
+def _cu_noop(cls, dupa):
+    t = cls.split(" ")
+    i = t.index(dupa)
+    return " ".join(t[:i + 1] + [NOOP] + t[i + 1:])
+
+
+def captura_d22(captura=D20B):
+    # pagina 22.12 = captura D20B (chat nou, Automat) + clasa `_mat-animation-noopable` EXACT unde o arata `stare` reala: dupa
+    # `mdc-list-item--with-leading-icon` pe cele 3 butoane ale meniului, dupa `mat-unthemed` pe cele 3 butoane mat ale zonei
+    el, k = [], [0, 0]
+    for ad, tag, atr, text in captura[0]:
+        c = dict(atr).get("class", "").split()
+        if tag == "button" and "mdc-list-item--with-leading-icon" in c:
+            atr, k[0] = tuple((a, _cu_noop(v, "mdc-list-item--with-leading-icon") if a == "class" else v) for a, v in atr), k[0] + 1
+        elif tag == "button" and "mat-unthemed" in c:
+            atr, k[1] = tuple((a, _cu_noop(v, "mat-unthemed") if a == "class" else v) for a, v in atr), k[1] + 1
+        el.append((ad, tag, atr, text))
+    assert k == [3, 3], k
+    return tuple(el)
+
+
+D22 = (captura_d22(), DESCRIERI_D20B, "Automat")
+assert [x[:2] for x in D22[0]] == [x[:2] for x in CAPTURA_D20B]      # aceeasi structura: indicii D20B (I_DROP_D20B ...) raman valabili
+BUTOANE_D22 = tuple(i for i, (_, t, a, _) in enumerate(D22[0]) if t == "button" and NOOP in dict(a).get("class", "").split()
+                    and "mdc-list-item" in dict(a)["class"].split())
+I_UPLOADER_D22 = idx_d20("uploader", captura=D22)
+
+
+def html_d22(**kw):
+    return html_d20(captura=D22, **kw)
+
+
+def html_d22_card(filedata=False, card=CARD_REAL):
+    # ca html_card (cardul real al unui fisier pus de mana, 22.12), pe pagina D22
+    interior = ((I_DROP_D20B, card),) + (((I_REL_D20B, FILEDATA),) if filedata else ())
+    return html_d20(captura=D22, interior=interior, inlocuiri=((I_DROP_D20B, DROP_CU_CARD),))
+
+
+def buton_d22(i, fara_noop=False, schimba=None):
+    # <button> cu atributele elementului i din D22 (fara copii); fara_noop = forma din 20.12; schimba = (atribut, valoare noua)
+    atr = [(k, v) for k, v in D22[0][i][2]]
+    if fara_noop:
+        atr = [(k, " ".join(x for x in v.split(" ") if x != NOOP) if k == "class" else v) for k, v in atr]
+    if schimba:
+        atr = [(k, schimba[1] if k == schimba[0] else v) for k, v in atr]
+    return "<button%s></button>" % "".join(' %s="%s"' % (k, _esc(v)) for k, v in atr)
+
+
+def schimba_atr(i, k, f):
+    # (index, atributele elementului i din D22 cu atributul k transformat de f; k lipsa -> adaugat cu f(None))
+    atr = D22[0][i][2]
+    if k in dict(atr):
+        return (i, tuple((a, f(v) if a == k else v) for a, v in atr))
+    return (i, atr + ((k, f(None)),))
+
+
+def fara_atr(i, k):
+    return (i, tuple((a, v) for a, v in D22[0][i][2] if a != k))
+
+
+def linii_d22(h, mod=gp, cdp=UA_REAL, **kw):
+    return stare_linii(mod, FakePg(h, cdp_doc=cdp, **kw))
+
+
+def motive_incarcator(i):
+    return [m for m in i["blocante_detalii"] if m.startswith("incarcator_")]
+
+
+# abaterile de la forma exacta, pe fiecare din cele trei butoane: fiecare = incarcator_element: (refuz)
+ABATERI_BUTON = (
+    ("aria-label alt", lambda i: (schimba_atr(i, "aria-label", lambda v: (v or "") + " x"),)),
+    ("aria-label fisier", lambda i: (schimba_atr(i, "aria-label", lambda v: "oferta.pdf"),)),
+    ("data-test-id alt", lambda i: (schimba_atr(i, "data-test-id", lambda v: (v or "") + "-x"),)),
+    ("jslog alt", lambda i: (schimba_atr(i, "jslog", lambda v: v + "x"),)),
+    ("aria-disabled true", lambda i: (schimba_atr(i, "aria-disabled", lambda v: "true"),)),
+    ("atribut in plus", lambda i: ((i, D22[0][i][2] + (("data-x", "1"),)),)),
+    ("aria-describedby in plus", lambda i: ((i, D22[0][i][2] + (("aria-describedby", "cdk-describedby-message-ng-1-2"),)),)),
+    ("atribut lipsa", lambda i: (fara_atr(i, "aria-haspopup"),)),
+    ("clasa in plus", lambda i: (schimba_atr(i, "class", lambda v: v + " x"),)),
+    ("clasa veche lipsa", lambda i: (schimba_atr(i, "class", lambda v: v.replace(" lm-menu-item-theme", "")),)),
+    ("clasa noua dublata", lambda i: (schimba_atr(i, "class", lambda v: v + " " + NOOP),)),
+    ("clasa noua cu sufix", lambda i: (schimba_atr(i, "class", lambda v: v.replace(NOOP, NOOP + "x")),)),
+    ("clasa noua prefix", lambda i: (schimba_atr(i, "class", lambda v: v.replace(NOOP, "_mat-animation")),)),
+    ("clasa noua fara _", lambda i: (schimba_atr(i, "class", lambda v: v.replace(NOOP, NOOP[1:])),)),
+    ("alta clasa in locul celei noi", lambda i: (schimba_atr(i, "class", lambda v: v.replace(NOOP, "_mat-animation-enabled")),)),
+)
+
+
+class TestV467cButoaneNoopable(unittest.TestCase):
+    """v4.6.7c: pagina reala 22.12 - cele trei butoane ale meniului de incarcare au in plus clasa `_mat-animation-noopable`. Ele trec
+    EXACT (INCARCATOR_ELEMENTE_V467C), doar fara fisier in ciorna, o singura data, fara forma veche alaturi; orice alta varianta =
+    refuz. Asteptarile vin din iesirea reala a lui `stare` (STARE_REALA_2212) sau sunt scrise de mana."""
+
+    def test_fixture_reproduce_iesirea_reala_pe_v467b(self):
+        # pe codul instalat (v4.6.7b r2: fara V467C) pagina D22 da EXACT iesirea reala; difera doar URL-ul si iframe-urile (nu sunt in fixture)
+        l = linii_d22(html_d22(), mod=mutant(MUT_V467B_ELEM))
+        self.assertEqual(len(l), len(STARE_REALA_2212))
+        for k, (a, b) in enumerate(zip(l, STARE_REALA_2212)):
+            if k == 0:
+                self.assertEqual((a, b), ("URL: https://gemini.google.com/app/abc123", "URL: https://gemini.google.com/app"))
+            elif k == 5:
+                self.assertEqual(a, b.replace("documente iframe: 3", "documente iframe: 0"))
+            else:
+                self.assertEqual(a, b, msg=k)
+
+    def test_lista_v467c_forma(self):
+        # exact 3 semnaturi: fiecare = semnatura veche a aceluiasi buton (din INCARCATOR_ELEMENTE) + clasa noua; nimic altceva schimbat
+        v = gp.INCARCATOR_ELEMENTE_V467C
+        self.assertEqual(len(v), 3)
+        self.assertEqual(len(set(v.values())), 3)
+        for nou, vechi in v.items():
+            self.assertIn(vechi, gp.INCARCATOR_ELEMENTE)
+            self.assertNotIn(nou, gp.INCARCATOR_ELEMENTE)
+            self.assertNotIn(NOOP, vechi[1])
+            self.assertEqual(nou, (vechi[0], tuple(sorted(vechi[1] + (NOOP,))), vechi[2]))
+            self.assertEqual(nou[0], "button")
+        # eticheta / data-test-id: din liniile reale (`stare`, forma ASCII mica)
+        reale = sorted(re.findall(r"\[aria-label=([^\]]*)\]\[data-test-id=([^\]]*)\]", " ".join(MOTIVE_REALE_2212)))
+        din_lista = sorted((gp._ascii(dict(n[2])["aria-label"]).lower(), dict(n[2])["data-test-id"]) for n in v if "aria-label" in dict(n[2]))
+        self.assertEqual(reale, din_lista)
+        self.assertEqual(reale, [("adauga din drive. foi de calcul, documente, prezentari", "uploader-drive-button"),
+                                 ("incarca fisiere. documente, date, fisiere cu cod", "local-images-files-uploader-button")])
+        self.assertEqual(sum(1 for n in v if "more-upload-button" in n[1]), 1)
+        self.assertFalse(any(NOOP in s[1] for s in gp.INCARCATOR_ELEMENTE))
+
+    def test_pagina_2212_trece_si_trimite(self):
+        h = html_d22()
+        i, u = an_d20(h)
+        self.assertEqual((i["editoare"], i["zone"], i["atasamente"], i["semne"], i["blocante"], i["incarcatoare"], i["avertismente"]),
+                         (1, 1, 0, 0, 0, 1, 4), msg=i["blocante_detalii"])
+        cod, act, det, pg = trimite_d20(gp, h)
+        self.assertEqual((cod, act), (None, ACTIUNI_TRIMITERE), msg=det)
+        self.assertEqual(_invariant_instantaneu(pg), (True, ""))
+        # = iesirea reala fara cele 3 necunoscute; avertismentele de clasa (mat-badge, lm-enabled) raman EXACT cele 4 reale, nu blocheaza
+        asteptat = (["URL: https://gemini.google.com/app/abc123"] + list(STARE_REALA_2212[1:5])
+                    + [STARE_REALA_2212[5].replace("documente iframe: 3", "documente iframe: 0")] + list(STARE_REALA_2212[6:9])
+                    + ["necunoscute in zona: 0"] + list(STARE_REALA_2212[16:25]) + ["paza ciorna: OK (trimite ar continua)"])
+        self.assertEqual(linii_d22(h), asteptat)
+        # paginile din 20.12 (fara clasa noua) trec ca inainte, fara nicio semnatura V467C folosita
+        for cap in (D20, D20B):
+            rad, _, _ = gp._arbore_cdp(html_in_cdp(html_d20(captura=cap)))
+            inc = next(n for n in gp._descendenti(rad) if n.tag != "#text" and gp._e_incarcator_ascuns(n))
+            self.assertEqual(gp._variante_v467c(inc, True), frozenset())
+            self.assertEqual(gp._motive_incarcator(inc, True), [])
+
+    def test_fiecare_buton_modificat_refuz(self):
+        self.assertEqual(len(BUTOANE_D22), 3)
+        for b in BUTOANE_D22:
+            for nume, f in ABATERI_BUTON:
+                h = html_d22(inlocuiri=f(b))
+                i, u = an_d20(h)
+                m = motive_incarcator(i)
+                self.assertEqual(len(m), 1, msg=(b, nume, m))
+                self.assertTrue(m[0].startswith("incarcator_element:button"), msg=(b, nume, m))
+                self.assertEqual(trimite_d20(gp, h)[:2], ("ciorna_necunoscuta", []), msg=(b, nume))
+        # dupa scriere (ultima paza): o abatere aparuta intre goto si Enter
+        h = html_d22(inlocuiri=ABATERI_BUTON[0][1](BUTOANE_D22[0]))
+        self.assertEqual(trimite_d20(gp, html_d22(), dupa_scriere=h)[:2], ("ciorna_necunoscuta", ACTIUNI_FARA_ENTER))
+
+    def test_buton_in_plus_refuz(self):
+        cazuri = []
+        for b in BUTOANE_D22:
+            cazuri.append(("dublura %d" % b, buton_d22(b)))                       # aceeasi semnatura noua de doua ori
+            cazuri.append(("forma veche alaturi %d" % b, buton_d22(b, fara_noop=True)))   # 20.12 + 22.12 pentru acelasi buton
+        cazuri.append(("al patrulea buton", buton_d22(BUTOANE_D22[0], schimba=("data-test-id", "local-images-files-uploader-button-2"))))
+        for nume, extra in cazuri:
+            h = html_d22(interior=((I_UPLOADER_D22, extra),))
+            i, u = an_d20(h)
+            self.assertTrue(motive_incarcator(i), msg=nume)
+            self.assertTrue(all(m.startswith("incarcator_element:button") for m in motive_incarcator(i)), msg=(nume, motive_incarcator(i)))
+            self.assertEqual(trimite_d20(gp, h)[:2], ("ciorna_necunoscuta", []), msg=nume)
+        # dublura: AMBELE copii raman refuzate (nu doar a doua)
+        i, u = an_d20(html_d22(interior=((I_UPLOADER_D22, buton_d22(BUTOANE_D22[0])),)))
+        self.assertEqual(len(motive_incarcator(i)), 2)
+
+    def test_cu_fisier_in_ciorna_butoanele_raman_refuzate(self):
+        # (a) fisier atasat (cardul real 22.12): zona de drop devine semn (clasa with-file-preview) si e sarita intreaga, cu incarcatorul
+        # din ea (limita cunoscuta din v4.6.7b r2) -> nicio linie de incarcator; codul ramane ciorna_cu_atasamente (5c)
+        h = html_d22_card()
+        i, u = an_d20(h)
+        self.assertEqual((i["atasamente"], tuple(motive_incarcator(i))), (1, ()))
+        self.assertEqual(trimite_d20(gp, h)[:3], ("ciorna_cu_atasamente", [], REFUZ_5C))
+        l = linii_d22(h, semn=1)
+        self.assertEqual(l[-1], "paza ciorna: REFUZ ciorna_cu_atasamente stare: 1 atasament(e) in ciorna - nu trimit")
+        # (b) un semn de atasament IN AFARA zonei de drop (zona principala, langa editor): incarcatorul se analizeaza, iar cele 3 butoane
+        # raman EXACT motivele reale (fara_fisier = False); codul = ciorna_cu_atasamente (numararea semnelor e inaintea necunoscutelor)
+        hs = html_d22(interior=((I_MAIN_D20B, '<div class="file-preview"></div>'),))
+        i, u = an_d20(hs)
+        self.assertEqual((i["atasamente"], i["semne"], tuple(motive_incarcator(i))), (0, 1, MOTIVE_REALE_2212))
+        self.assertEqual(trimite_d20(gp, hs)[:2], ("ciorna_cu_atasamente", []))
+        l = linii_d22(hs)
+        self.assertEqual([x for x in l if x.startswith("  necunoscut incarcator")], list(STARE_REALA_2212[10:16:2]))
+        self.assertTrue(l[-1].startswith("paza ciorna: REFUZ ciorna_cu_atasamente stare: semn de atasament fara chip"), l[-1])
+        # (b2) chip in zona principala (in afara zonei de drop): la fel
+        hc = html_d22(interior=((I_MAIN_D20B, "<uploader-file-preview></uploader-file-preview>"),))
+        i, u = an_d20(hc)
+        self.assertEqual((i["atasamente"], tuple(motive_incarcator(i))), (1, MOTIVE_REALE_2212))
+        self.assertEqual(trimite_d20(gp, hc)[:2], ("ciorna_cu_atasamente", []))
+        # (c) camp de fisier cu fisier selectat (files.length > 0): refuz inaintea oricarei alte verificari
+        pg = FakePg(html_d22(), dupa_goto=html_d22(), cdp_doc=UA_REAL, umbre=dict(UMBRE_ZERO, fisiere_selectate=1))
+        cod, det, act = trimite_brief(gp, pg, BRIEF_TEST)
+        self.assertEqual((cod, act, det), ("ciorna_cu_atasamente", [],
+                                           "inainte_de_chat_nou: 1 camp(uri) de fisier cu fisiere selectate in pagina - nu trimit"))
+        l = linii_d22(html_d22(), umbre=dict(UMBRE_ZERO, fisiere_selectate=1))
+        self.assertEqual(l[-1], "paza ciorna: REFUZ ciorna_cu_atasamente stare: 1 camp(uri) de fisier cu fisiere selectate in pagina - nu trimit")
+        # (d) fisierul apare intre goto si Enter
+        self.assertEqual(trimite_d20(gp, html_d22(), dupa_scriere=h)[:2], ("ciorna_cu_atasamente", ACTIUNI_FARA_ENTER))
+        # (e) direct: doar fara_fisier IDENTIC True deschide lista (implicit False; 1 / "da" nu)
+        rad, _, _ = gp._arbore_cdp(html_in_cdp(html_d22()))
+        inc = next(n for n in gp._descendenti(rad) if n.tag != "#text" and gp._e_incarcator_ascuns(n))
+        self.assertEqual(len(gp._variante_v467c(inc, True)), 3)
+        self.assertEqual([m for m, _ in gp._motive_incarcator(inc, True)], [])
+        for ff in (False, 1, "da", None):
+            self.assertEqual(gp._variante_v467c(inc, ff), frozenset(), msg=ff)
+            self.assertEqual(tuple(m for m, _ in gp._motive_incarcator(inc, ff)), MOTIVE_REALE_2212, msg=ff)
+        self.assertEqual(tuple(m for m, _ in gp._motive_incarcator(inc)), MOTIVE_REALE_2212)
+
+    def test_5b_5c_5d_pe_pagina_2212_identice_cu_20_12(self):
+        # cu fisier in ciorna (cardul real) zona de drop e sarita intreaga (semn), deci clasa noua de pe butoane nu se vede: `stare` si
+        # `trimite` dau OCTET CU OCTET ce dadeau pe pagina 20.12 (D20B) - testul de canal 5b / 5c / 5d (decizia A, pas5) neatins
+        for filedata in (True, False):
+            for card in (CARD_REAL, CARD_REAL.replace(CHIP_REAL, CHIP_REAL * 2)):
+                h22, h20 = html_d22_card(filedata=filedata, card=card), html_card(card=card, filedata=filedata)
+                self.assertNotEqual(h22, h20)
+                self.assertEqual(linii_d22(h22, semn=1), linii_d22(h20, semn=1), msg=(filedata, card == CARD_REAL))
+                self.assertEqual(trimite_d20(gp, h22)[:3], trimite_d20(gp, h20)[:3], msg=(filedata, card == CARD_REAL))
+        l = linii_d22(html_d22_card(filedata=True), semn=1)
+        self.assertEqual(l[-1], "paza ciorna: REFUZ ciorna_necunoscuta stare: shadow DOM in pagina (CDP: deschise 0, inchise 0, alt tip 0; "
+                                "user-agent in zona 1) - nu trimit")
+        self.assertIn("  user-agent zona pe input[type=file][name=filedata][tabindex]{aria-hidden multiple style}", l)
+        self.assertIn("necunoscute in zona: 0", l)
+
+    def test_mutantii_v467c(self):
+        dublura = html_d22(interior=((I_UPLOADER_D22, buton_d22(BUTOANE_D22[0])),))
+        alaturi = html_d22(interior=((I_UPLOADER_D22, buton_d22(BUTOANE_D22[1], fara_noop=True)),))
+        card = html_d22(interior=((I_MAIN_D20B, '<div class="file-preview"></div>'),))     # semn in zona principala (incarcatorul analizat)
+        # (nume, inlocuiri, pagina, ce face mutantul): "enter" = scenariul ajunge la Enter pe mutant; "lista" = cu semn de fisier in ciorna,
+        # butoanele nu mai apar printre motive (regula "doar fara fisier" pierduta; refuzul ramane din numararea semnelor)
+        cazuri = (
+            ("dubluri permise", [(V467C_PERMISE, V467C_PERMISE.replace("sem.count(s) == 1", "sem.count(s) >= 1"))], dublura, "enter"),
+            ("forma veche alaturi permisa", [(V467C_PERMISE, V467C_PERMISE.replace(" and sem.count(vechi) == 0", ""))], alaturi, "enter"),
+            ("toate, fara conditii", [(V467C_PERMISE, "    return frozenset(INCARCATOR_ELEMENTE_V467C)")], dublura, "enter"),
+            ("clasa noua ignorata peste tot", [("    return sorted(c for c in _clase(n) if not _generat(c))",
+                                                 "    return sorted(c for c in _clase(n) if not _generat(c) and c != %r)" % NOOP)], dublura, "enter"),
+            ("fara conditia fisierului", [(V467C_FISIER, "    if False:")], card, "lista"),
+            ("fara_fisier mereu adevarat", [(V467C_FARA_FISIER, "    fara_fisier = True")], card, "lista"),
+        )
+        for nume, inl, h, efect in cazuri:
+            mut = mutant(inl)
+            # pagina reala 22.12 trece si pe mutant (mutantul largeste, nu strica)
+            self.assertEqual(trimite_d20(mut, html_d22())[:2], (None, ACTIUNI_TRIMITERE), msg=nume)
+            if efect == "enter":
+                self.assertEqual(trimite_d20(mut, h)[:2], (None, ACTIUNI_TRIMITERE), msg=nume)
+                self.assertEqual(trimite_d20(gp, h)[:2], ("ciorna_necunoscuta", []), msg=nume)
+            else:
+                self.assertEqual(motive_incarcator(an_d20(h, mod=mut)[0]), [], msg=nume)
+                self.assertEqual(tuple(motive_incarcator(an_d20(h)[0])), MOTIVE_REALE_2212, msg=nume)
+                self.assertEqual(trimite_d20(mut, h)[:2], ("ciorna_cu_atasamente", []), msg=nume)
+        # v4.6.7b r2 (instalat): refuza pagina reala 22.12 (bug-ul reparat aici); codul o lasa
+        self.assertEqual(trimite_d20(mutant(MUT_V467B_ELEM), html_d22())[:2], ("ciorna_necunoscuta", []))
+        self.assertEqual(trimite_d20(gp, html_d22())[:2], (None, ACTIUNI_TRIMITERE))
+
+    def test_regula_intr_un_singur_loc(self):
+        with open(os.path.join(AICI, "..", "gemini_pw.py"), "rb") as f:
+            linii = [l.rstrip("\r") for l in f.read().decode("ascii").split("\n")]
+        for x in (V467_ELEM, V467C_FISIER, V467C_FARA_FISIER, V467C_PERMISE, ANTET_NECUNOSCUTE,
+                  "def _motive_incarcator(rad, fara_fisier=False):", "def _variante_v467c(rad, fara_fisier):",
+                  "def _motiv_incarcator_element(d, permise_v467c):", "    permise_v467c = _variante_v467c(rad, fara_fisier)",
+                  "        m = _motiv_incarcator_element(d, permise_v467c)", "        necunoscute.extend(_necunoscute(z, editoare, ids, fara_fisier))"):
+            self.assertEqual(linii.count(x), 1, x)
+        # fara_fisier se calculeaza dupa numararea chip-urilor / semnelor si inaintea necunoscutelor
+        self.assertLess(linii.index("    atas, semne, detalii = 0, 0, {}"), linii.index(V467C_FARA_FISIER))
+        self.assertLess(linii.index(V467C_FARA_FISIER), linii.index("        necunoscute.extend(_necunoscute(z, editoare, ids, fara_fisier))"))
+        self.assertFalse(any(p.startswith("incarcator") for p in gp.MOTIVE_AVERTISMENT))
+        self.assertEqual(gp.MOTIVE_AVERTISMENT, ("element:", "text:", "text_in_control:", "atribut_necunoscut:", "atribut_valoare:",
+                                                 "descriere_text:", "descriere_structura:"))     # avertismentele neschimbate
 
 
 if __name__ == "__main__":
