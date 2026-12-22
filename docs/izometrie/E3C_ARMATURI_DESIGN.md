@@ -76,6 +76,36 @@ R9. Validare + ecran (P2). `fn_izo_doc_blocante`, pe `aviz_armaturi`:
     Ecranul: OCR și lipirea din Excel DEZACTIVATE pe `aviz_armaturi` (buton ascuns + refuz în cod), iar totalurile
     afișează separat rânduri și cantitate. Grant-ul pe coloane pentru `izo_doc_editor` include coloanele noi.
 
+## r3 (după Jakarinos design r2 NO-GO) — dovada cantității, carantina, PV la retry
+R1'. Dovada cantității NU stă în payload-ul evenimentului (tabela nu are payload). R1 se înlocuiește cu un lanț de dovezi
+    existent, fără schemă nouă de eveniment:
+    (1) documentul confirmat: `hash_confirmat` (proiecția `aviz_armaturi`, R5) acoperă `nr_crt`, `tip_material_id`,
+        `cantitate`, `serie`, `dn`, `clasa`, `actionare` și decizia fiecărui rând; după confirmare documentul e imuabil
+        (garda E3 existentă);
+    (2) legătura rând ↔ bucată: `izo_documente_intrare_randuri.bucata_id` (UNIQUE) și `magazie_bucati.aviz_intrare_id` +
+        `nr_crt_aviz` (`ux_magbuc_izo_aviz_rand`);
+    (3) bucata: `cantitate` = cantitatea rândului. Garda bucăților (`fn_izo_garda_bucati`) refuză ORICE schimbare de
+        `cantitate`, `tip_material_id` și `atribute->dn/clasa/actionare` pe `tip_cod = 'alt'` după naștere; singura
+        tranziție permisă e spre `anulata`, prin storno;
+    (4) mișcarea: una per bucată, legată prin `bucata_id`, ca azi.
+    Confirmarea verifică, pe rândurile `primit` + `primit_neconform` (NU pe cele refuzate):
+    (a) nr. rânduri = nr. bucăți născute = nr. mișcări;
+    (b) suma(rând.cantitate) = suma(bucată.cantitate), pe aceeași mulțime.
+    Storno-ul (anularea E3b) verifică: toate bucățile documentului devin `anulata`, cu cantitatea neschimbată, și câte o
+    mișcare de storno per bucată.
+R8'. Carantina la `alt`. PV-ul procesează doar rândurile `primit` (`sosit` → `receptionat`), ca azi. Un lot
+    `primit_neconform` intră în `carantina` și NU iese prin PV; singura ieșire, în acest PR, e anularea documentului
+    (administrativ) + reintroducerea lui. Nu există cale de eliberare din carantină pentru `alt`.
+R3'. Răspunsul PV, identic la primul apel și la retry (ramura idempotentă). Se calculează din BD, pe setul efectiv
+    recepționat (rândurile `primit` ale documentului cu bucata în `receptionat`):
+    - `randuri_receptionate` și `cantitate_receptionata`;
+    - `bucati_receptionate` RĂMÂNE, cu aceeași valoare ca `randuri_receptionate`, pentru compatibilitate (ecranul vechi
+      și consumatorii existenți).
+    Test: răspuns pierdut + reapel → aceleași trei valori.
+R9'. Constrângerile existente `izo_doc_rand_o_bucata` (cantitate = 1) și CHECK-ul pe `serie` NOT NULL se ÎNLOCUIESC cu
+    variante condiționate de șablon, impuse prin garda rândului (care citește șablonul părintelui sub lock).
+    CHECK-urile locale rămân stricte pentru tot ce nu depinde de părinte.
+
 ## Ce NU face (în afara scopului, la cerere separată)
 - Ieșirea armăturilor din depozit spre tronson (avize de ieșire, tranzit, montaj E4): rămân în depozit, `sosit` →
   `receptionat` (PV). Ieșirea / tranzitul / montajul le REFUZĂ explicit (R4), până la un PR separat.
