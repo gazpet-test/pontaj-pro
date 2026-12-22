@@ -109,8 +109,9 @@ function AuthProvider({ children }) {
       const { data } = await supabase.from('profiles').select('*').eq('id', userId).single()
       if (data) {
         // Load all sites for this manager
-        const { data: ps } = await supabase.from('profile_sites').select('site_id').eq('profile_id', userId)
+        const { data: ps, error: psErr } = await supabase.from('profile_sites').select('site_id').eq('profile_id', userId)
         data.site_ids = (ps || []).map(x => x.site_id)
+        data.site_ids_necitite = !!psErr || !Array.isArray(ps)   // TKT-2026-0422 (L18): listă necitită ≠ fără șantiere
         // Load module access (Logistică, Pontaj, etc.)
         const { data: ma } = await supabase.from('user_module_access').select('module, access_level').eq('profile_id', userId)
         data.module_access = (ma || []).map(x => x.module)
@@ -120,8 +121,9 @@ function AuthProvider({ children }) {
         setTimeout(async () => {
           const { data: d2 } = await supabase.from('profiles').select('*').eq('id', userId).single()
           if (d2) {
-            const { data: ps } = await supabase.from('profile_sites').select('site_id').eq('profile_id', userId)
+            const { data: ps, error: psErr } = await supabase.from('profile_sites').select('site_id').eq('profile_id', userId)
             d2.site_ids = (ps || []).map(x => x.site_id)
+            d2.site_ids_necitite = !!psErr || !Array.isArray(ps)
             const { data: ma2 } = await supabase.from('user_module_access').select('module, access_level').eq('profile_id', userId)
             d2.module_access = (ma2 || []).map(x => x.module)
             d2.module_access_levels = Object.fromEntries((ma2 || []).map(x => [x.module, x.access_level]))
@@ -1507,6 +1509,7 @@ function DashboardPage() {
   if (load) return <Layout><div style={{display:'flex',justifyContent:'center',padding:80}}><div className="sp" style={{width:30,height:30}}/></div></Layout>
   // TKT-2026-0422: fără drept pe toți angajații și fără niciun șantier alocat, loadData se oprește înainte de date → nu arătăm zerouri care par reale
   const faraSantiere = profile != null && !isAdmin && !(profile?.site_ids?.length > 0)
+  const santiereNecitite = faraSantiere && profile?.site_ids_necitite === true   // eroare la citirea alocărilor: nu afirmăm „nu ai șantiere”
   if (faraSantiere) return (
     <Layout>
       <div style={{fontSize:19,fontWeight:800,marginBottom:18}}>Bun venit{profile?.name?`, ${profile.name.split(' ')[0]}`:''}! 👋</div>
@@ -1514,8 +1517,13 @@ function DashboardPage() {
       <div style={{background:G.surface,border:`1px solid ${G.yellow}55`,borderRadius:12,padding:'18px 20px',display:'flex',gap:14,alignItems:'flex-start'}}>
         <span style={{fontSize:24}}>🏗️</span>
         <div>
-          <div style={{fontSize:14,fontWeight:800,color:G.yellow,marginBottom:6}}>Nu ai șantiere alocate — cere acces administratorului</div>
-          <div style={{fontSize:12.5,color:G.muted,lineHeight:1.6}}>Panoul arată prezența angajaților de pe șantierele tale. Contului tău nu i-a fost alocat încă niciun șantier, de aceea aici nu apare niciun angajat.</div>
+          {santiereNecitite ? <>
+            <div style={{fontSize:14,fontWeight:800,color:G.yellow,marginBottom:6}}>Nu s-au putut citi șantierele tale</div>
+            <div style={{fontSize:12.5,color:G.muted,lineHeight:1.6}}>Panoul arată prezența angajaților de pe șantierele tale, dar lista lor nu s-a putut încărca acum. Reîncarcă pagina (Ctrl+Shift+R); dacă mesajul rămâne, anunță administratorul.</div>
+          </> : <>
+            <div style={{fontSize:14,fontWeight:800,color:G.yellow,marginBottom:6}}>Nu ai șantiere alocate — cere acces administratorului</div>
+            <div style={{fontSize:12.5,color:G.muted,lineHeight:1.6}}>Panoul arată prezența angajaților de pe șantierele tale. Contului tău nu i-a fost alocat încă niciun șantier, de aceea aici nu apare niciun angajat.</div>
+          </>}
         </div>
       </div>
     </Layout>
