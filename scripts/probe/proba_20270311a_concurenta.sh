@@ -14,13 +14,18 @@ Q="psql -X -q -At -v ON_ERROR_STOP=1 -h $H -p $P -U postgres -d postgres"
 QS="psql -X -q -At -v ON_ERROR_STOP=1 -h $H -p $P -U supabase_admin -d postgres"   # superuserul clonei: oprește sesiunile probei (pornite ca el)
 T=supabase/tests
 log(){ echo "[$(date +%H:%M:%S)] $*" | tee -a "$LOG"; }
+# tipul comun al probei: identificat după id ȘI după fixtura probei (nume + cheie), niciodată doar după id (Jakarinos r3 P2)
+STERGE_TIP="DELETE FROM public.magazie_tipuri_material WHERE id = 900513 AND nume = 'Robinet concurenta proba' AND cheie = 'robinet'"
+# ÎNTÂI ținta (Jakarinos r3 P2): nicio scriere / ștergere înainte de verificarea clonei și a migrării
+[ "$($Q -c "SELECT system_identifier FROM pg_control_system()")" = "$SIST" ] || { echo "[$(date +%H:%M:%S)] PICAT: nu e clona" | tee -a "$LOG"; exit 1; }
+[ "$($Q -c "SELECT to_regclass('public.ux_magbuc_izo_alt') IS NOT NULL")" = t ] || { echo "[$(date +%H:%M:%S)] PICAT: migrarea nu e aplicata" | tee -a "$LOG"; exit 1; }
 pica(){ log "PICAT: $*"; kill ${PS1:-} ${PS2B:-} 2>/dev/null
   $QS -c "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE application_name LIKE 'e3c_conc_%'" >/dev/null 2>&1; sleep 1
-  $Q -c "DELETE FROM public.magazie_tipuri_material WHERE id = 900513" >/dev/null 2>&1 || log "ATENTIE: tipul comun 900513 a ramas pe clona"; exit 1; }
-# un tip comun rămas de la o rulare întreruptă: doar dacă nu e folosit de nimic
-$Q -c "DELETE FROM public.magazie_tipuri_material WHERE id = 900513" >/dev/null 2>&1 || true
-[ "$($Q -c "SELECT system_identifier FROM pg_control_system()")" = "$SIST" ] || { log "PICAT: nu e clona"; exit 1; }
-[ "$($Q -c "SELECT to_regclass('public.ux_magbuc_izo_alt') IS NOT NULL")" = t ] || { log "PICAT: migrarea nu e aplicata"; exit 1; }
+  $Q -c "$STERGE_TIP" >/dev/null 2>&1 || log "ATENTIE: tipul comun 900513 a ramas pe clona"; exit 1; }
+# un tip comun rămas de la o rulare întreruptă (doar cel al probei; dacă e folosit de ceva, FK-ul refuză și rămâne)
+$Q -c "$STERGE_TIP" >/dev/null 2>&1 || true
+# un id 900513 care NU e al probei = refuz (nu-l atingem)
+[ "$($Q -c "SELECT count(*) FROM public.magazie_tipuri_material WHERE id = 900513")" = 0 ] || { log "PICAT: id-ul 900513 exista si nu e tipul probei"; exit 1; }
 # fixturile sesiunilor: aceeași fixtură, cu id-urile / codurile / numele deplasate (9003 → 9005 / 9006), ca să nu se blocheze între ele
 # (fn_employees_persoana_lock ia lock consultativ pe FIECARE cuvânt al numelui: „PROBA GESTIONAR” → „PROBAG GESTIONARG” / „PROBAH GESTIONARH”)
 fix(){ sed -e "s/9003/$1/g" -e "s/P-E3C/P-E3C$2/g" -e "s/proba-e3c-/proba-e3c$2-/g" -e "s/'QEA'/'Q$2A'/g" -e "s/'QEB'/'Q$2B'/g" -e "s/'PROBA E3C /'PROBA E3C$2 /g" \
@@ -88,5 +93,5 @@ grep -q "S2b_DUPA 1" "$J/s2b.out" || pica "S2b: numarul bucatilor CC-777 in tran
 log "S2b: dupa ROLLBACK-ul lui S1 a confirmat, exact 1 bucata CC-777; ROLLBACK"
 [ "$($Q -c "SELECT count(*) FROM public.magazie_bucati WHERE serie = 'CC-777'")" = 0 ] || pica "bucati CC-777 ramase"
 [ "$($Q -c "SELECT count(*) FROM public.izo_documente_intrare WHERE nr_document LIKE 'CC-S%'")" = 0 ] || pica "documente de proba ramase"
-$Q -c "DELETE FROM public.magazie_tipuri_material WHERE id = 900513" >/dev/null || pica "stergerea tipului comun"
+[ "$($Q -c "$STERGE_TIP RETURNING id")" = 900513 ] || pica "stergerea tipului comun"
 log "CONCURENTA VERDE (0 bucati CC-777, 0 documente de proba, tipul comun sters)"
