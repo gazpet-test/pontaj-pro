@@ -275,7 +275,22 @@ mai exclude pagina — e semnal `clasificare_incerta`, pagina se citește ca `qu
 (cerneală < 0,2 %, fără `kind` dat de om). Motiv: pe Răcari, 140/176 de pagini din lista de cantități erau excluse ca „planșe”.
 
 ### 2.3 Cititorii și garda
-LightOn-OCR-2 1B și MinerU 2.5 Pro 1.2B în vLLM pe loopback (`protocol.json`: căi, SHA-ul greutăților, comenzile `vllm serve`).
+LightOn-OCR (varianta activă) și MinerU 2.5 Pro 1.2B în vLLM pe loopback (`protocol.json`: căi, SHA-ul greutăților, comenzile `vllm serve`).
+**LightOn-3 în locul lui LightOn-2 (decizia owner-ului 22.12.2026, după bancul PR #1489: exact 75 % față de 68 %, cifre 86 % față de
+81 %, 0 acorduri false cu MinerU):** `protocol.json` are două variante (`variante_lighton`: `lighton2` = protocolul `lighton-mineru-v2`,
+`lighton3` = `lighton3-mineru-v3`, LightOnOCR-3-1B revizia `23d54408…`, apache-2.0, greutățile în
+`C:/Users/Public/paw-data/models/LightOnOCR-3-1B`, SHA-256 `32879861…`), aceeași formă de apel (doar imaginea, temperatura 0,
+8192 de tokeni), același port 8017. Varianta activă = cheia `cititor_lighton` din config-ul local al cozii / E3
+(`C:/Users/Gazpet-Ai/e3_ocr/config.json`, `comutator` în `protocol.json`); lipsa cheii = `lighton3`, altă valoare sau config stricat =
+refuz (`read.protocol`). `--config`-ul cozii / E3 trebuie să spună aceeași variantă (`E3Error config_cititor`). Amprenta greutăților se
+verifică înainte de orice `vllm serve` (fail-closed); procesele vLLM ale ambelor variante sunt recunoscute (`radacini_servite`), deci
+modelul rămas din cealaltă variantă se oprește cu dovadă, nu ține placa. Memoria: LightOn-3 are arhitectura lui LightOn-2 (Qwen3 28
+straturi + Pixtral, 1,0 mld. parametri), deci rămâne fracția din config (0,3 LightOn + 0,4 MinerU, încărcate împreună); cei ~15,9 GB din
+banc = rezervarea de 0,85 a bancului, nu nevoia modelului. Proveniența: ce variantă a citit EFECTIV benzile (după SHA-ul din
+`result.json`, nu după comutator) intră în `rezumat.cititori` al cererii ERP (`erp_local.cititori_folositi`); producătorul textului rămâne
+`ocr-local-lighton-mineru…`, singura gramatică acceptată de `fn_ofertare_ocrl_text_scrie` (20270310a) și de ecran. Comutarea (în ambele
+sensuri) se face cu coada goală: o bandă citită cu cealaltă variantă oprește citirea planului (`rezultat existent incompatibil`), nu se
+amestecă. Revenirea, proba de calitate (`proba_cititor.py`): `scripts/ocr_local/README.md`, „LightOn-3”.
 **Garda v5** (`guard.py`): oprește DOAR banda la buclă (bloc de 200 de caractere ×4, linie lungă ×4, celule goale, caractere unice puține),
 după confirmarea vLLM liber; banda devine `banda_intreaga` → om. Scutirea imaginilor base64 MinerU e pe **proveniență înregistrată**
 (#717), nu pe forma textului. **Garda v6** (28.11.2026): blocul de 200 și caracterele unice se socotesc pe tabele citite rând cu rând
@@ -546,3 +561,4 @@ Trecerea pe o versiune nouă (ex. 5.6) se probează întâi cu `scripts/modele_b
 | 10.12.2026 | (acest PR, `ocrlab/arbitraj-format-iesire`) | Arbitrajul în coadă, formatul ieșirii (§2.6b), după primul test real (ac23_anexa1: 3 din 5 răspunsuri Sonnet refuzate ca „nu e un obiect JSON”): se acceptă și EXACT un bloc ```` ```json ```` / ```` ``` ```` cu un singur obiect și doar spații în jur (fraza în jur, blocuri multiple, bloc gol = tot la om); instrucțiunea locală de format la finalul promptului de sistem, versiunea `arb-v3-local1` admisă în `protocol.json` (edge-ul neschimbat); `arbitraj_apeluri.jsonl` primește forma răspunsului fără conținut. Fără „prefill”. Fără edge, fără BD |
 | 21.12.2026 | (acest PR, `ofertare/ocr-local-implicit-f2`) | OCR local ca drum IMPLICIT pentru scanate (§2.13, deciziile owner-ului Q1 = C, Q2 = C, Q3 = A cu plasă, Q4 = A, Q5 = DA): migrarea 20270310a (cereri de citire locală, plafon pe licitație, rezervări; NEAPLICATĂ), edge-ul `ofertare-ocrl` (NEPUBLICAT), pasul `erp-local` (`erp_local.py`: preia → pdf → plan cu orientare automată → coadă → arbitraj cu banii în BD și prag pe fereastră → plasă pe documentele critice → text_scrie), coada nu mai arbitrează cererile `erp-*`; asamblarea coase fiecare cusătură separat (paragraful dublat din Drobeta: 371 → 0 rânduri dublate); `orientare_auto.py` |
 | 22.12.2026 | (acest PR, `infra/modele-claude-centralizate`) | Modelele Claude într-un singur loc (`_shared/modele.mjs`, secțiunea „Modelele Claude ale pipeline-ului”): ingest, citire-test, cantități, planșe, document nou și plafonul din `transcriereTabel.ts` folosesc constantele, cu aceleași valori (fără schimbare de comportament); arbitrul OCR și tarifele din `ocrLocal.ts` rămân scrise (citite ca text din `scripts/ocr_local`), cu egalitatea verificată de garda `src/modeleClaude.test.js`. Bancul `scripts/modele_banc/compara_56.mjs` pentru proba 5.6 |
+| 22.12.2026 | (acest PR, `ocr/lighton3-productie`) | LightOn-3 (1B) în locul lui LightOn-2 în coada OCR și pasul erp-local (§2.3, decizia owner-ului după bancul PR #1489), MinerU rămâne al doilea cititor: variantele `lighton2` / `lighton3` în `protocol.json`, comutatorul `cititor_lighton` în config-ul local (revenirea = o linie, fără cod), amprenta greutăților înainte de pornire, procesele ambelor variante recunoscute, `rezumat.cititori` din SHA-ul benzilor, proba de calitate `proba_cititor.py` (fără ERP, fără AI plătit) |

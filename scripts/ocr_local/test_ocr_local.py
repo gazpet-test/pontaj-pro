@@ -500,12 +500,15 @@ class Citire(unittest.TestCase):
                 st = RD.run_reader(out, 'mineru', run_id='t', check_weights=False, check_server=False)
             self.assertTrue(st['gpu_lock_pastrat']); self.assertTrue(lock.exists()); self.assertIn('pastrat', lock.read_text())
     def test_server_cu_alt_model_refuzat(self):
-        cfg = RD.protocol()['readers']['lighton']
+        cfg = RD.protocol('lighton3')['readers']['lighton']; vechi = RD.protocol('lighton2')['readers']['lighton']
         with patch('ocr_local.read.http.client.HTTPConnection') as C:
             C.return_value.getresponse.return_value.status = 200
-            C.return_value.getresponse.return_value.read.return_value = json.dumps({'data': [{'id': 'LightOnOCR2', 'root': '/alt/folder'}]}).encode()
+            C.return_value.getresponse.return_value.read.return_value = json.dumps({'data': [{'id': 'LightOnOCR3', 'root': '/alt/folder'}]}).encode()
             with self.assertRaises(RuntimeError): RD.verify_server(cfg)
-            C.return_value.getresponse.return_value.read.return_value = json.dumps({'data': [{'id': 'LightOnOCR2', 'root': cfg['served_root']}]}).encode()
+            # LightOn-2 ramas pe port dupa comutare (nume + radacina vechi) = refuz, nu citire cu modelul gresit
+            C.return_value.getresponse.return_value.read.return_value = json.dumps({'data': [{'id': 'LightOnOCR2', 'root': vechi['served_root']}]}).encode()
+            with self.assertRaises(RuntimeError): RD.verify_server(cfg)
+            C.return_value.getresponse.return_value.read.return_value = json.dumps({'data': [{'id': 'LightOnOCR3', 'root': cfg['served_root']}]}).encode()
             self.assertTrue(RD.verify_server(cfg))
     def test_plan_cu_cale_falsificata_refuzat(self):
         with tempfile.TemporaryDirectory() as d:

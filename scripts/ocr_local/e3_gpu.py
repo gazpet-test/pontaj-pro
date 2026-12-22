@@ -167,6 +167,13 @@ class GpuLock:
                 pass
 
 
+def radacini_servite(protocol):
+    """{cititor: [rădăcini vLLM recunoscute]}: pentru LightOn TOATE variantele declarate (read.rezolva_protocol), ca după o comutare
+    LightOn-2 <-> LightOn-3 procesul rămas din varianta veche să fie văzut (și oprit cu dovadă), nu lăsat să țină placa și portul."""
+    rad = protocol.get('radacini_servite')
+    return {k: list(rad[k]) if rad and k in rad else [v['served_root']] for k, v in protocol['readers'].items()}
+
+
 class WslModels:
     """Config locală verificată de operator: interpretoare WSL și fracții VRAM măsurate.
 
@@ -180,6 +187,11 @@ class WslModels:
             raise E3Error('config_memorie')
         if any(not .05 <= v['gpu_memory_utilization'] <= .8 for v in models.values()):
             raise E3Error('config_memorie')
+        # Varianta LightOn (comutatorul din protocol.json): config-ul dat cu --config trebuie sa spuna ACEEASI varianta ca protocolul
+        # rezolvat (citit din comutator.config); alt fisier / alta valoare = refuz la pornire, nu doua procese cu modele diferite.
+        com = protocol.get('comutator')
+        if com is not None and config.get(com['cheie'], com['implicit']) != protocol.get('cititor_lighton'):
+            raise E3Error('config_cititor')
         self.baseline = config['vram_baza_mb']
 
     def wsl(self, args, timeout=15):
@@ -196,8 +208,8 @@ class WslModels:
         return self.wsl([self.config['python_control'], '-c', code, *map(str, args)])
 
     def processes(self):
-        code = "import pathlib,json,sys; roots=json.loads(sys.argv[1]); out={k:[] for k in roots}\nfor p in pathlib.Path('/proc').iterdir():\n if not p.name.isdigit(): continue\n try: a=(p/'cmdline').read_bytes().decode().split('\\0')\n except (OSError,UnicodeError): continue\n if 'serve' not in a or not any(pathlib.Path(x).name=='vllm' for x in a[:2]): continue\n for k,r in roots.items():\n  if r in a: out[k].append(int(p.name))\nprint(json.dumps(out))"
-        return json.loads(self.py(code, json.dumps({k: v['served_root'] for k, v in self.protocol['readers'].items()})))
+        code = "import pathlib,json,sys; roots=json.loads(sys.argv[1]); out={k:[] for k in roots}\nfor p in pathlib.Path('/proc').iterdir():\n if not p.name.isdigit(): continue\n try: a=(p/'cmdline').read_bytes().decode().split('\\0')\n except (OSError,UnicodeError): continue\n if 'serve' not in a or not any(pathlib.Path(x).name=='vllm' for x in a[:2]): continue\n for k,r in roots.items():\n  if any(x in a for x in r): out[k].append(int(p.name))\nprint(json.dumps(out))"
+        return json.loads(self.py(code, json.dumps(radacini_servite(self.protocol))))
 
     def healthy(self, name):
         from .read import verify_server, endpoint_parts

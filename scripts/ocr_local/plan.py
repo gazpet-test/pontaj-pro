@@ -53,8 +53,16 @@ def plan(source, output, *, pages=None, clockwise=None, orientations=None, kind=
     with (output / 'plan_claim.json').open('x', encoding='utf-8') as f:
         json.dump({'started': time.time(), 'source_sha256': sha(src)}, f)
     protocol_bytes = (PACKAGE / 'protocol.json').read_bytes()
+    from .read import protocol
+    # varianta LightOn activa (comutatorul); doar informativ: compararea verifica result.json-ul fiecarei benzi. Un comutator stricat NU
+    # e o problema a documentului (erp-local ar marca planul „imposibil” = esec definitiv in ERP): planul noteaza „necunoscut”, iar
+    # citirea (coada / E3) refuza oricum pana se repara config-ul.
+    try:
+        proto = protocol(); v_prot, v_cit = proto['version'], proto['cititor_lighton']
+    except (ValueError, OSError):
+        v_prot, v_cit = None, 'necunoscut'
     doc = {'schema_version': '2.0.0', 'source': str(source), 'input_sha256': sha(src), 'status': 'planning',
-           'versions': {'pipeline': '0.2.0', 'protocol': json.loads(protocol_bytes)['version'], 'protocol_sha256': sha(protocol_bytes),
+           'versions': {'pipeline': '0.2.0', 'protocol': v_prot, 'cititor_lighton': v_cit, 'protocol_sha256': sha(protocol_bytes),
                         'guard': 'empty-cells-v3-consecutive600', 'guard_sha256': sha((PACKAGE / 'guard.py').read_bytes()),
                         'routing': 'v2-fara-excludere-pixeli'},
            'selection': {'pages_requested': pages, 'clockwise_override': clockwise, 'orientations_confirmed': {str(k): v for k, v in sorted(orientations.items())}, 'kind_override': kind, 'dpi': dpi},
