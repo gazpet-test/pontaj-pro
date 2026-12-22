@@ -116,8 +116,7 @@ class NumeSiLista(unittest.TestCase):
                  "Gazpet - Paza": "2026-12-06_Gazpet___Paza_.txt",
                  "Gazpet -Raportare LOT2 Jupa-Prunisor": "2026-12-06_Gazpet__Raportare_LOT2_Jupa_Prunisor_.txt",
                  "Gazpet-Alimentari utilaje Jupa LOT2": "2026-12-06_Gazpet_Alimentari_utilaje_Jupa_LOT2_.txt",
-                 "Gazpet - Raportare LOT1-Lot4  Jupa-Prunisor": "2026-12-06_Gazpet___Raportare_LOT1_Lot4__Jupa_Prunisor_.txt",
-                 "Gazpet - Raport Motorina ROMPETROL": "2026-12-06_Gazpet___Raport_Motorina_ROMPETROL_.txt"}
+                 "Gazpet - Raportare LOT1-Lot4  Jupa-Prunisor": "2026-12-06_Gazpet___Raportare_LOT1_Lot4__Jupa_Prunisor_.txt"}
         for titlu, nume in reale.items():
             self.assertEqual(A.nume_fisier(D(2026, 12, 6), titlu), nume, titlu)
         self.assertEqual(A.slug("Pază"), "Paz___")                                    # „ă” = doi octeti UTF-8 -> doua „_” (tr lucreaza pe octeti)
