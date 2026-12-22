@@ -26,7 +26,8 @@
 # Raportul rularii: o linie JSON pe grup la iesire (DOAR numaratori si coduri: o preia jurnalul lansatorului) + <stare>\jurnal_arhiva_AAAALL.log (titlul grupului,
 # numaratorile, codul erorii; niciodata textul mesajelor).
 # Codul de iesire: 0 = toate grupurile citite complet; 4 = toate citite, cel putin unul cu gol / mesaje necitite complet; 1 = cel putin un grup esuat;
-# 2 = configurare; 5 = oprita la lucrul manual / la ora de noapte (grupurile ramase se reiau); 6 = tab-ul ocupat pana la termen (nimic citit); 7 = noapte.
+# 2 = configurare; 5 = oprita la lucrul manual / la ora de noapte (grupurile ramase se reiau); 6 = tab-ul ocupat pana la termen (nimic citit); 7 = noapte;
+# 8 = alta rulare a arhivei tine dosarul de stare (nimic citit, nimic scris).
 import os, re, sys, json, time, argparse, datetime
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import wa_jurnal as J
@@ -139,7 +140,8 @@ def valideaza_stare(d, titlu):
                 and all(m.get(x) is None or isinstance(m.get(x), str) for x in ("autor_nume", "autor_numar"))): raise ValueError("mesaj invalid in stare")
     for g in d["goluri"]:
         if not (isinstance(g, dict) and isinstance(g.get("de_la"), str) and RE_ISO.match(g["de_la"]) and isinstance(g.get("pana_la"), str)
-                and RE_ISO.match(g["pana_la"]) and isinstance(g.get("motiv"), str)): raise ValueError("gol invalid in stare")
+                and RE_ISO.match(g["pana_la"]) and isinstance(g.get("motiv"), str) and g.get("tip", "gol") in ("gol", "incomplet")):
+            raise ValueError("gol invalid in stare")
     for x in ("ultima_rulare", "ultima_reusita"):
         if not _iso_sau_none(d.get(x)): raise ValueError(f"{x} invalid")
     return d
@@ -207,6 +209,33 @@ def muta_reperul(stare):
         stare["reper_cheie"], stare["reper_ora"] = k, m["ora"]
 
 
+def necitite_noi(inst, titlu, lot, reper_cheie):
+    """Mesajele din fereastra citita care NU au ajuns in lot (fara ora dedusa, restranse neextinse, directie incerta, conflicte, schelete nerezolvate ...) si nu
+    sunt randuri de sistem (anunturi, mesaje sterse): pe ordinea imbinata (fara marginea dinaintea primei chei incarcate), DOAR dupa marcajul vechi (zona
+    veche a fost semnalata la rularea ei). Intoarce [(cheie, ora mesajului persistat dinainte | None, ora celui de dupa | None)]: intervalul in care lipseste
+    (jak r1 P1-2: semnalarea trebuie sa ramana in fisierele zilelor, nu doar in jurnalul rularii)."""
+    tc = C.fara_marcaje(titlu)
+    sistem = set()
+    for s in inst:
+        if not C.instantaneu_confirmat(s, tc, None, grup=True): continue
+        for r in s["randuri"]:
+            k = C.cheie_rand(r)
+            if k and ((isinstance(r, dict) and r.get("sistem") is True) or C.clasifica_rand(r, tc, grup=True)[0] == "nemesaj"): sistem.add(k)
+    ordine = C.ordine_imbinata(inst)
+    prima, _ = C.chei_nerezolvate(ordine, C.chei_incarcate(inst))
+    ordine = ordine[prima:]
+    ore = {m["cheie_sursa"]: m["ora_mesaj"] for m in lot if isinstance(m.get("ora_mesaj"), str)}
+    start = ordine.index(reper_cheie) + 1 if reper_cheie in ordine else 0
+    out = []
+    for i in range(start, len(ordine)):
+        k = ordine[i]
+        if k in ore or k in sistem: continue
+        inainte = next((ore[ordine[j]] for j in range(i - 1, -1, -1) if ordine[j] in ore), None)
+        dupa = next((ore[ordine[j]] for j in range(i + 1, len(ordine)) if ordine[j] in ore), None)
+        out.append((k, inainte, dupa))
+    return out
+
+
 def taie_vechi(stare, azi):
     """Pastreaza in stare doar ultimele PASTREAZA_ZILE zile (mesaje, goluri); acoperit_de_la nu coboara niciodata sub fereastra."""
     lim = azi - datetime.timedelta(days=PASTREAZA_ZILE - 1)
@@ -243,7 +272,10 @@ def randeaza_zi(stare, zi, titlu):
     linii = [f"CHAT: {titlu}"]
     for g in stare["goluri"]:
         if moment(g["de_la"]) < b and moment(g["pana_la"]) >= a:
-            linii.append(f"-- ATENTIE: mesajele dintre {_ora_ro(g['de_la'])} si {_ora_ro(g['pana_la'])} nu au putut fi citite ({g['motiv']}); ziua poate fi incompleta")
+            if g.get("tip") == "incomplet":
+                linii.append(f"-- ATENTIE: intre {_ora_ro(g['de_la'])} si {_ora_ro(g['pana_la'])} {g['motiv']}; ziua poate fi incompleta")
+            else:
+                linii.append(f"-- ATENTIE: mesajele dintre {_ora_ro(g['de_la'])} si {_ora_ro(g['pana_la'])} nu au putut fi citite ({g['motiv']}); ziua poate fi incompleta")
     linii += [linie_mesaj(m) for m in msg]
     ultima = stare.get("ultima_reusita")
     pana = f"citit pana la {_ora_ro(ultima, '%H:%M')}" if ultima and zi_ro(moment(ultima)) == zi else "ziua intreaga"
@@ -296,9 +328,10 @@ def ia_tabul(intra, asteptare_s, pas_s, ceas, dormi, log, manual=None):
             except RuntimeError as e:
                 if not str(e).startswith("TAB_OCUPAT"): raise
                 motiv = "tab ocupat"
+        # log primeste OBIECTE (afis le serializeaza o singura data; jak r1 P2-3)
         if incercari >= maxim or ceas() - t0 + pas_s > asteptare_s:
-            log(json.dumps({"tab": "TAB_OCUPAT", "incercari": incercari, "asteptat_s": int(ceas() - t0)})); return False, incercari
-        if incercari == 1 or incercari % 3 == 0: log(json.dumps({"tab": "ASTEPT", "motiv": "MANUAL" if motiv == "lucru manual" else "OCUPAT", "incercari": incercari}))
+            log({"tab": "TAB_OCUPAT", "incercari": incercari, "asteptat_s": int(ceas() - t0)}); return False, incercari
+        if incercari == 1 or incercari % 3 == 0: log({"tab": "ASTEPT", "motiv": "MANUAL" if motiv == "lucru manual" else "OCUPAT", "incercari": incercari})
         dormi(pas_s)
 
 
@@ -306,7 +339,7 @@ def cod_iesire(rezultate, tab_luat=True, oprit=False):
     if not tab_luat: return 6
     if any(r.get("eroare") for r in rezultate): return 1
     if oprit: return 5
-    if any(r.get("gol") or r.get("lipsa") for r in rezultate): return 4
+    if any(r.get("gol") or r.get("lipsa") or r.get("necitite") for r in rezultate): return 4
     return 0
 
 
@@ -315,7 +348,7 @@ def arhiveaza_grup(cititor, titlu, stare_dir, iesire, acum, de_la_initial=None, 
     """Un grup: identitate -> citire pana la marcaj -> imbinare (dedup pe id, ziua Romaniei) -> stare (atomic) -> fisierele zilelor. Intoarce rezumatul (fara
     texte de mesaje): ok, noi, citite, lipsa (randuri citite dar necitibile complet: ore nededuse, extinderi esuate, conflicte ...), gol, incomplet, zile_scrise,
     n (fereastra finala), eroare (COD: detalii)."""
-    rez = {"titlu": titlu, "ok": False, "noi": 0, "citite": 0, "lipsa": 0, "gol": False, "incomplet": False, "zile_scrise": 0, "n": 0}
+    rez = {"titlu": titlu, "ok": False, "noi": 0, "citite": 0, "lipsa": 0, "necitite": 0, "gol": False, "incomplet": False, "zile_scrise": 0, "n": 0}
     cale = os.path.join(stare_dir, slug(titlu) + ".json")
     try: stare = citeste_stare(cale, titlu)
     except ValueError as e:
@@ -345,6 +378,8 @@ def arhiveaza_grup(cititor, titlu, stare_dir, iesire, acum, de_la_initial=None, 
             chei = set(C.ordine_imbinata(inst))
             inceput = any(C.este_inceput_conversatie(s["randuri"]) for s in inst)
             atins = marcaj_atins(stare, chei, p["lot"], inceput)
+            # jak r1 P1-1: o captura fara cheie comuna (discontinua) iese din ordine; inceputul / marcajul vazut DOAR in ea nu dovedeste continuitatea
+            if p["numar"]["discontinuu"]: atins = False
             # fereastra mai mare DOAR daca citirea s-a oprit la n mesaje (o citire incompleta — limita derularii, inceput neconfirmat — nu creste cu n)
             if atins or c["incomplet"] or n >= N_MAX: break
             n = min(N_MAX, n * 3)
@@ -353,7 +388,16 @@ def arhiveaza_grup(cititor, titlu, stare_dir, iesire, acum, de_la_initial=None, 
     # incomplet = diagnostic (motivele derularii); ce conteaza pentru fisiere e golul (marcaj neatins) si lipsa (randuri citite dar necitibile complet)
     rez["n"] = n; rez["citite"] = p["citite"]; rez["lipsa"] = C.lipsa_din(p["numar"]); rez["incomplet"] = bool(motive)
     lot = p["lot"]
+    # jak r1 P1-2: mesajele necitibile din zona noua (dupa marcajul vechi) raman semnalate DURABIL in stare -> avertisment in fisierele zilelor lor
+    lipsa_noi = necitite_noi(inst, titlu_wa, lot, stare["reper_cheie"])
+    rez["necitite"] = len(lipsa_noi)
     noi, _zile = imbina(stare, lot)
+    if lipsa_noi:
+        jos = stare["reper_ora"] or J.iso(inceput_zi(datetime.date.fromisoformat(stare["acoperit_de_la"])))
+        de_la = min((x or jos for _k, x, _y in lipsa_noi), key=moment)
+        pana_la = max((y or J.iso(acum) for _k, _x, y in lipsa_noi), key=moment)
+        stare["goluri"].append({"de_la": de_la, "pana_la": pana_la, "tip": "incomplet",
+                                "motiv": f"{len(lipsa_noi)} mesaje nu au putut fi citite complet (fara ora / restranse / directie incerta / conflict)"})
     if not atins:
         vechi = [moment(m["ora_mesaj"]) for m in lot if isinstance(m.get("ora_mesaj"), str)]
         de_la = stare["reper_ora"] or J.iso(inceput_zi(datetime.date.fromisoformat(stare["acoperit_de_la"])))
@@ -403,12 +447,44 @@ def sondeaza_grup(cititor, titlu, acum):
 
 
 def regenereaza(titlu, stare_dir, iesire, azi):
-    """Fisierele zilelor unui grup refacute DOAR din stare (fara browser): grupurile sarite / amanate in aceasta rulare raman la zi."""
-    try:
-        stare = citeste_stare(os.path.join(stare_dir, slug(titlu) + ".json"), titlu)
-        return scrie_zilele(stare, iesire, titlu, azi) if stare is not None else 0
-    except (ValueError, OSError):
-        return 0
+    """Fisierele zilelor unui grup refacute DOAR din stare (fara browser): grupurile sarite / amanate in aceasta rulare raman la zi. Intoarce (scrise, eroare):
+    o stare ilizibila / o scriere esuata = eroare (jak r1 P2-1: un grup „sarit” cu fisierele nescrise nu poate inchide slotul ca reusit)."""
+    try: stare = citeste_stare(os.path.join(stare_dir, slug(titlu) + ".json"), titlu)
+    except ValueError as e: return 0, f"STARE_ILIZIBILA: {str(e)[:120]}"
+    if stare is None: return 0, None
+    try: return scrie_zilele(stare, iesire, titlu, azi), None
+    except OSError as e: return 0, f"SCRIERE: {type(e).__name__}"
+
+
+class LacatArhiva:
+    """O singura rulare a arhivei pe un dosar de stare (jak r1 P1-3: o rulare care regenereaza dintr-o stare veche nu poate suprascrie fisierele scrise de alta):
+    zona de un octet blocata pe <stare>\\arhiva.lock (msvcrt / fcntl, fara asteptare), eliberata de sistem si la caderea procesului."""
+
+    def __init__(self, dosar):
+        self.cale = os.path.join(dosar, "arhiva.lock"); self.f = None
+
+    def ia(self):
+        f = open(self.cale, "a+")
+        try:
+            f.seek(0)
+            if os.name == "nt":
+                import msvcrt; msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl; fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            f.close(); return False
+        self.f = f; return True
+
+    def elibereaza(self):
+        if self.f is None: return
+        try:
+            self.f.seek(0)
+            if os.name == "nt":
+                import msvcrt; msvcrt.locking(self.f.fileno(), msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
+        finally:
+            self.f.close(); self.f = None
 
 
 # ----------------------------------------------------------------------------------------------------------------------- cititorul real
@@ -474,9 +550,14 @@ def main(argv=None, ceas=None, dormi=time.sleep, fabrica_cititor=None):
         # prima trecere, cu omul de fata: identitatea + o citire pe fiecare grup; pe ecran titlul si numaratorile; nimic scris pe disc
         luat, _inc = ia_tabul(cititor.__enter__, a.asteptare_tab, PAS_TAB_S, ceas_s, dormi, afis, manual)
         if not luat: return 6
-        rez = []
+        rez, oprita = [], False
         try:
             for i, t in enumerate(titluri):
+                # jak r1 P2-4: si sonda cedeaza intre grupuri lucrului manual / orei 22:00
+                try: oprita = (manual is not None and bool(manual())) or J.e_noapte(ceas())
+                except Exception: oprita = True
+                if oprita:
+                    afis({"titlu": t, "grup_nr": i, "ok": False, "amanat": True}); break
                 try: r = sondeaza_grup(cititor, t, ceas())
                 finally:
                     try: cititor.termina()
@@ -485,7 +566,21 @@ def main(argv=None, ceas=None, dormi=time.sleep, fabrica_cititor=None):
         finally:
             try: cititor.__exit__(None, None, None)
             except Exception: pass
-        return 0 if all(r.get("ok") for r in rez) else 1
+        return 1 if any(not r.get("ok") for r in rez) else (5 if oprita else 0)
+    # o singura rulare a arhivei pe dosarul de stare, pe TOATA durata (citire, stare, regenerare); ocupat = cod 8, nimic scris (jak r1 P1-3)
+    lacat_arhiva = LacatArhiva(a.stare)
+    try: luat_arhiva = lacat_arhiva.ia()
+    except OSError: luat_arhiva = False
+    if not luat_arhiva:
+        afis({"cod": "ALTA_ARHIVA"}); return 8
+    try:
+        return _ruleaza(a, titluri, cititor, ceas, ceas_s, dormi, afis, manual, de_la, acum)
+    finally:
+        lacat_arhiva.elibereaza()
+
+
+def _ruleaza(a, titluri, cititor, ceas, ceas_s, dormi, afis, manual, de_la, acum):
+    """Corpul rularii (sub LacatArhiva): grupurile de citit, lacatul tab-ului, arhivarea pe grup, regenerarea din stare, raportul."""
     # grupurile deja arhivate in slotul curent (o reincercare a lansatorului) nu se mai deschid
     de_citit, rezultate = [], []
     for i, t in enumerate(titluri):
@@ -522,7 +617,10 @@ def main(argv=None, ceas=None, dormi=time.sleep, fabrica_cititor=None):
     # fisierele TUTUROR grupurilor refacute din stare (si ale celor sarite / amanate: ziua de azi exista si fara mesaje noi)
     azi = zi_ro(ceas())
     for r in rezultate:
-        if not r.get("ok") or r.get("sarit"): r["zile_scrise"] = r.get("zile_scrise", 0) + regenereaza(r["titlu"], a.stare, a.iesire, azi)
+        if not r.get("ok") or r.get("sarit"):
+            n, err = regenereaza(r["titlu"], a.stare, a.iesire, azi)
+            r["zile_scrise"] = r.get("zile_scrise", 0) + n
+            if err and not r.get("eroare"): r["eroare"] = err; r["ok"] = False
     try:
         for n in fisiere_expirate(os.listdir(a.iesire), titluri, azi): os.unlink(os.path.join(a.iesire, n))
     except OSError:

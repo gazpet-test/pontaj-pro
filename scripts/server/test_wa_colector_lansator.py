@@ -504,6 +504,8 @@ class Integrare(unittest.TestCase):
         os.rmdir(os.path.join(self.rad, "arhiva.json")); open(os.path.join(self.rad, "arhiva.json"), "w").write("{stricat")
         self.ruleaza(ora=ora); self.assertIsNotNone(self.marcaj_arhiva())                                       # ilizibila = scadenta, rescrisa
         self.assertEqual(self.stare_arhiva()["incercari"], 1)
+        open(os.path.join(self.rad, "arhiva.json"), "wb").write(b'{"slot": "\xff\xfe"}')                       # jak r1 P2-2: UTF-8 invalid
+        self.ruleaza(ora=ora); self.assertIsNotNone(self.marcaj_arhiva()); self.assertEqual(self.stare_arhiva()["incercari"], 1)
 
     def test_lacatul_lasat_de_arhiva_cazuta(self):
         self.adauga_arhiva(); self.mod("normal", arhiva="cade_cu_lacat")

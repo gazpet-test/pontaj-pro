@@ -575,7 +575,7 @@ def _principal(argv=None, ceas=None, cai=None, limita_s=LIMITA_S):
 
     def text_stare_arhiva():
         try: return STARE_ARHIVA.read_text(encoding='utf-8')
-        except OSError: return ''                      # lipsa / ilizibila = scadenta (arhiva_scadenta); se rescrie la pornire
+        except (OSError, ValueError): return ''        # lipsa / ilizibila / UTF-8 invalid (jak r1 P2-2) = scadenta (arhiva_scadenta); se rescrie la pornire
     if proba:
         sc = arhiva_scadenta(ceas(), text_stare_arhiva()) if are_arhiva else None
         txt_arhiva = 'lipsa din cod' if sc is None else (f'scadenta (slot {sc[1]}, incercari {sc[2]})' if sc[0] else f'la zi (slot {sc[1]})')

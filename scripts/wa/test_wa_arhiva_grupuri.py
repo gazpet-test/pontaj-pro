@@ -307,6 +307,49 @@ class Flux(Baza):
         self.assertEqual(self.stare_grup()["goluri"][0]["motiv"], "LIMITA_DERULARE")
         self.assertIn("nu au putut fi citite (LIMITA_DERULARE)", self.fisier(z))
 
+    def scrie_stare(self, z, reper_k, reper_local, **extra):
+        s = A.stare_noua(TG, z)
+        s.update({"jid": JID, "reper_cheie": cheie(reper_k), "reper_ora": J.iso(J.moment_local_spre_aware(reper_local)),
+                  "ultima_reusita": J.iso(J.moment_local_spre_aware(reper_local))}, **extra)
+        A.scrie_atomic(os.path.join(self.stare, A.slug(TG) + ".json"), json.dumps(s).encode())
+
+    def test_captura_discontinua_nu_e_citire_completa(self):
+        # jak r1 P1-1: capturile 100-150 si apoi 1-10 + inceputul conversatiei, fara cheie comuna: inceputul vazut DOAR in captura rupta nu dovedeste
+        # nimic -> gol semnalat de la marcaj, fisierul cu avertisment, cod 4
+        z = D(2026, 12, 22)
+        noi = [msg(k, zi_txt(z), f"{10 + (k - 100) // 60:02d}:{(k - 100) % 60:02d}") for k in range(100, 151)]
+        vechi = [criptare()] + [msg(k, zi_txt(z), f"08:{k:02d}") for k in range(1, 11)]
+        self.scrie_stare(z, 50, datetime.datetime(2026, 12, 22, 9, 0))
+
+        class Rupt(CititorFals):
+            def mesaje(self, n):
+                self.n_cerute.append(n)
+                return {"instantanee": [ig(noi), ig(vechi)], "incomplet": True, "motiv": "DERULARE_DISCONTINUA"}
+        c = Rupt([])
+        r = self.arhiveaza(c, utc(2026, 12, 22, 12, 0))
+        self.assertTrue(r["ok"]); self.assertTrue(r["gol"]); self.assertEqual(c.n_cerute, [60])
+        g = self.stare_grup()["goluri"]
+        self.assertEqual(len(g), 1); self.assertEqual(g[0]["de_la"], "2026-12-22T07:00:00Z"); self.assertEqual(g[0]["motiv"], "DERULARE_DISCONTINUA")
+        self.assertIn("-- ATENTIE: mesajele dintre 22.12.2026 09:00 si 22.12.2026 10:00 nu au putut fi citite (DERULARE_DISCONTINUA)", self.fisier(z))
+        self.assertNotIn("mesaj 5\n", self.fisier(z))                                  # captura rupta nu intra in arhiva
+        self.assertEqual(A.cod_iesire([r]), 4)
+
+    def test_mesaj_necitibil_semnalat_durabil_in_fisier(self):
+        # jak r1 P1-2: un mesaj dupa marcaj ramane necitibil (directie incerta), cei de dupa lui sunt buni: marcajul trece de el, dar avertismentul cu
+        # intervalul lui ramane in stare si in fisierul zilei; anuntul de sistem nerecunoscut („a adaugat”) nu e mesaj lipsa; a doua rulare nu-l dubleaza
+        z = D(2026, 12, 22)
+        h = [msg(1, zi_txt(z), "09:00"), msg(2, zi_txt(z), "10:00"), dict(criptare(7), brut="Ion Pop a adăugat pe Ana"),
+             msg(3, zi_txt(z), "11:00", eticheta="", poz=None, meta=False), msg(4, zi_txt(z), "12:00")]
+        self.scrie_stare(z, 1, datetime.datetime(2026, 12, 22, 9, 0))
+        r = self.arhiveaza(CititorFals(h, cu_inceput=False), utc(2026, 12, 22, 12, 0))
+        self.assertTrue(r["ok"]); self.assertFalse(r["gol"]); self.assertEqual((r["necitite"], r["noi"]), (1, 3))
+        g = self.stare_grup()["goluri"]
+        self.assertEqual(len(g), 1); self.assertEqual((g[0]["tip"], g[0]["de_la"], g[0]["pana_la"]), ("incomplet", "2026-12-22T08:00:00Z", "2026-12-22T10:00:00Z"))
+        self.assertIn("-- ATENTIE: intre 22.12.2026 10:00 si 22.12.2026 12:00 1 mesaje nu au putut fi citite complet", self.fisier(z))
+        self.assertEqual(self.stare_grup()["reper_cheie"], cheie(4)); self.assertEqual(A.cod_iesire([r]), 4)
+        r2 = self.arhiveaza(CititorFals(h, cu_inceput=False), utc(2026, 12, 22, 13, 0))
+        self.assertEqual(r2["necitite"], 0); self.assertEqual(len(self.stare_grup()["goluri"]), 1)
+
     def test_identitate_ambigua_nimic_citit_nimic_scris(self):
         doua = stocare(chat=[{"id": JID, "name": TG}, {"id": JID2, "name": TG}], gm=[{"id": JID, "subject": TG}, {"id": JID2, "subject": TG}])
         c = CititorFals(istoric((D(2026, 12, 22), "09:00")), sto=doua)
@@ -440,6 +483,42 @@ class Rulare(Baza):
         cod, linii = self.ruleaza_main(CititorFals([], sto=doua), lambda: utc(2026, 12, 22, 10, 0), extra=["--sonda"])
         self.assertEqual(cod, 1); self.assertEqual(linii[0]["eroare"], "IDENTITATE: titlul apare la 2 conversatii")
         self.assertFalse(os.path.exists(self.stare))
+
+    def test_alta_arhiva_tine_dosarul(self):
+        # jak r1 P1-3: o a doua rulare (lansator + pornire manuala) nu citeste si nu regenereaza nimic cat prima tine dosarul de stare
+        alta = A.LacatArhiva(self.stare); self.assertTrue(alta.ia())
+        try:
+            c = CititorFals(istoric((D(2026, 12, 22), "09:00")))
+            cod, linii = self.ruleaza_main(c, lambda: utc(2026, 12, 22, 19, 30))
+            self.assertEqual((cod, linii, c.intrari, os.listdir(self.iesire)), (8, [{"cod": "ALTA_ARHIVA"}], 0, []))
+        finally:
+            alta.elibereaza()
+        cod, _ = self.ruleaza_main(CititorFals(istoric((D(2026, 12, 22), "09:00"))), lambda: utc(2026, 12, 22, 19, 30))
+        self.assertEqual(cod, 0)
+        dupa = A.LacatArhiva(self.stare); self.assertTrue(dupa.ia()); dupa.elibereaza()     # eliberat la final
+
+    def test_reincercare_cu_fisierul_nescris_nu_e_reusita(self):
+        # jak r1 P2-1: starea salvata, fisierul zilei nu poate fi scris; reincercarea in acelasi slot „sare” grupul, dar regenerarea esuata = eroare (cod 1)
+        z = D(2026, 12, 22)
+        blocat = os.path.join(self.iesire, A.nume_fisier(z, TG)); os.mkdir(blocat)
+        cod, linii = self.ruleaza_main(CititorFals(istoric((z, "09:00"))), lambda: utc(2026, 12, 22, 19, 30))
+        self.assertEqual(cod, 1); self.assertTrue(linii[0]["eroare"].startswith("SCRIERE"))
+        cod, linii = self.ruleaza_main(CititorFals([]), lambda: utc(2026, 12, 22, 19, 40), extra=["--slot", "2026-12-22T19:30:00Z"])
+        self.assertEqual(cod, 1); self.assertTrue(linii[0]["sarit"]); self.assertTrue(linii[0]["eroare"].startswith("SCRIERE"))
+        os.rmdir(blocat)
+        cod, linii = self.ruleaza_main(CititorFals([]), lambda: utc(2026, 12, 22, 19, 45), extra=["--slot", "2026-12-22T19:30:00Z"])
+        self.assertEqual(cod, 0); self.assertIn("mesaj 1", self.fisier(z))
+
+    def test_sonda_cedeaza_noaptea_intre_grupuri(self):
+        # jak r1 P2-4: sonda nu deschide alt grup dupa 22:00 (sau la lucru manual)
+        ore = iter([utc(2026, 12, 22, 19, 58)] * 4 + [utc(2026, 12, 22, 20, 1)] * 50)
+        c = CititorFals(istoric((D(2026, 12, 22), "09:00")))
+        cod, linii = self.ruleaza_main(c, lambda: next(ore), titluri=(TG, "Alt grup"), extra=["--sonda"])
+        self.assertEqual((cod, len(c.deschise)), (5, 1)); self.assertTrue(linii[1]["amanat"])
+        mf = os.path.join(self.d, ".wa_manual"); open(mf, "w").close()
+        c = CititorFals(istoric((D(2026, 12, 22), "09:00")))
+        cod, linii = self.ruleaza_main(c, lambda: utc(2026, 12, 22, 10, 0), extra=["--sonda", "--asteptare-tab", "0"], mediu={"WA_MANUAL_FISIER": mf})
+        self.assertEqual((cod, c.deschise), (6, []))                                    # lucru manual: tab-ul nici macar luat
 
     def test_configurare(self):
         cod, linii = self.ruleaza_main(CititorFals([]), lambda: utc(2026, 12, 22, 10, 0), extra=["--de-la", "2026-11-01"])

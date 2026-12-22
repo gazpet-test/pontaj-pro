@@ -88,6 +88,8 @@ MUTANTI = [
      [I + "test_arhiva_esuata_se_reia_de_cel_mult_3_ori", I + "test_lacatul_lasat_de_arhiva_cazuta"]),
     ("arhiva: lacatul copilului pe numele colectorului", "mediu_arhiva(os.environ, lacat_dir, manual), 'wa_arhiva', 'arhiva', 'arhiva'",
      "mediu_arhiva(os.environ, lacat_dir, manual), 'wa_colector', 'arhiva', 'arhiva'", [I + "test_lacatul_lasat_de_arhiva_cazuta"]),
+    ("arhiva (jak r1 P2-2): UTF-8 invalid blocheaza", "except (OSError, ValueError): return ''", "except OSError: return ''",
+     [I + "test_arhiva_amanata_nu_consuma_incercari_si_starea_nescriibila"]),
     ("arhiva: temporarul starii ramas", "        if os.path.exists(tmp):\n            try: os.unlink(tmp)\n            except OSError: pass\n", "        pass\n",
      [OA, I + "test_arhiva_amanata_nu_consuma_incercari_si_starea_nescriibila"]),
 ]
