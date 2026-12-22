@@ -38,7 +38,7 @@ export const EXTRACTOARE: Record<'A' | 'B', Extractor> = {
   A: { cheie: 'A', model: MODEL_A, prompt: 'p4', normalizator: 'n7', feliere: 'f2', tarif: tarifA, promptFelie: (n, r) => PROMPT_A(n, r),
     escaladare: { model: MODEL_S, tarif: tarifS, politica: 'q1' }, overheadOcteti: OVERHEAD_A },
 }
-// identitatea include și modelul de escaladare (alt rezultat posibil = alt cache): claude-haiku-5-5/claude-sonnet-5-5:q1@p4@n7@f2.
+// identitatea include și modelul de escaladare (alt rezultat posibil = alt cache): <MODEL_A>/<MODEL_S>:q1@p4@n7@f2 (ID-urile din _shared/modele.mjs).
 // Separatorul e „/” (fix 20.10, bug în producție): „>” nu e permis de CHECK-ul ofertare_cant_extrageri.extractor_id
 // ^[A-Za-z0-9._:@/-]{3,200}$ — orice id nou se verifică în idExtractor_test.ts contra regex-ului citit din migrare
 export const idExtractor = (e: Extractor) => `${e.model}${e.escaladare ? '/' + e.escaladare.model + (e.escaladare.politica ? ':' + e.escaladare.politica : '') : ''}@${e.prompt}@${e.normalizator}@${e.feliere}`

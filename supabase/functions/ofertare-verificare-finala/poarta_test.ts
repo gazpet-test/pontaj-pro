@@ -8,6 +8,7 @@ import { assert, assertEquals } from 'jsr:@std/assert@1'
 import { cerereH, fakeSupa, JWT_FALS_SERVICE, OWNER, RESP, RESP_ALTA, STRAIN } from '../_test/fake_supa.ts'
 import { cuPoartaLot } from '../_test/poarta_lot.ts'
 import { handler } from './handler.ts'
+import { MODEL_FABLE, MODEL_SONNET } from '../_shared/modele.mjs'
 
 const RESP2 = 'u-resp2-95', AUTO = 'u-autonumit'
 const PROFILE = [OWNER, RESP, RESP2, STRAIN, RESP_ALTA, AUTO].map((id) => ({ id, is_owner: id === OWNER }))
@@ -42,7 +43,7 @@ async function ruleaza(h: Hnd, headers: Record<string, string>, body: unknown, o
       n.ai++
       const model = JSON.parse(String(i?.body || '{}')).model
       ai.push(model)
-      const text = model === 'claude-fable-5-1'
+      const text = model === MODEL_FABLE
         ? '{"verdict":"verde","motivare":"ok","probleme_critice":[],"puncte_de_verificat_de_om":[]}'
         : '{"probleme":[],"categorii_lipsa":[],"observatie_generala":"ok"}'
       return Promise.resolve(new Response(JSON.stringify({ stop_reason: 'end_turn', content: [{ type: 'text', text }] }), { status: 200 }))
@@ -63,7 +64,7 @@ const refuzat = (r: Rez, status: number) => r.status === status && r.corp?.ok ==
 const descrie = (r: Rez) => `status ${r.status}, ai ${r.n.ai}, scrieri ${r.n.scrieri}, citiri [${r.n.citiri}], corp ${JSON.stringify(r.corp).slice(0, 160)}`
 const rulatDe = (r: Rez) => r.n.inserate.filter((x: any) => x.tabel === 'ofertare_verificari').flatMap((x: any) => x.rows).map((x: any) => x.rulat_de)
 const trecut = (r: Rez, uid: string) => r.status === 200 && r.corp?.ok === true && r.corp?.verificare_id === 501 && r.n.ai === 2 &&
-  r.ai.join(',') === 'claude-sonnet-5-5,claude-fable-5-1' && JSON.stringify(rulatDe(r)) === JSON.stringify([uid])
+  r.ai.join(',') === `${MODEL_SONNET},${MODEL_FABLE}` && JSON.stringify(rulatDe(r)) === JSON.stringify([uid])
 
 export const SCENARII: Scenariu[] = [
   ['fără rol (cont oarecare) -> 403, zero citiri / AI / scrieri', async (h) => {

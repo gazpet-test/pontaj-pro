@@ -9,6 +9,7 @@ import type { Client } from './rpc.ts'
 import { aplicaPropunereOCR } from '../../../src/izoDocumentePrefill.js'
 import { randNormalizat } from '../../../src/izoDocumenteLogica.js'
 import { readFile } from 'node:fs/promises'
+import { ID as ID_MODEL } from '../_shared/modele.mjs'   // alias: ID e deja id-ul cererii din fixtură
 
 const ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', TOKEN = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', USER = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
 const secret = 'a'.repeat(64)
@@ -235,8 +236,9 @@ Deno.test('arbitraj: numai câmpuri nestructurale, exact setul și tipurile, fă
   assert.equal(valideazaDecizii({ celule: [d] }, celule).arbitraj, 'ok')
 })
 
-// Modelul așteptat e scris aici, independent de avizE3.ts (L25): decizia Răzvan 24.11.2026, Haiku nu mai citește avize.
-const SONNET = 'claude-sonnet-5-5'
+// Modelul așteptat: ID-ul versiunii din _shared/modele.mjs (valoarea fixată de src/modeleClaude.test.js), independent de avizE3.ts (L25):
+// decizia Răzvan 24.11.2026, Haiku nu mai citește avize.
+const SONNET = ID_MODEL.SONNET_55
 function transport(o: { timeout?: boolean; countError?: boolean; jsonInvalid?: boolean; truncated?: boolean; noUsage?: boolean; tokeni?: number } = {}, events: string[] = [], payloads: Record<string, unknown>[] = []) {
   return (async (url: string | URL | Request, init?: RequestInit) => {
     const count = String(url).endsWith('count_tokens'), payload = JSON.parse(String(init!.body))
@@ -418,7 +420,7 @@ Deno.test('Sonnet: arbitrajul celulelor tot pe Sonnet; rezultatul local arbitrat
   assert.equal(payloads[1].max_tokens, 260)
   assert.equal((await f.call(rezultat(), true)).status, 200)
   const salvat = f.calls.find(c => c.fn === 'fn_ocr_local_rezultat')!.args.p_rezultat as Record<string, unknown>
-  assert.equal(salvat.model, 'ocr_local:lighton+mineru+claude-sonnet-5-5')
+  assert.equal(salvat.model, `ocr_local:lighton+mineru+${ID_MODEL.SONNET_55}`)
 })
 Deno.test('Sonnet: rezerva din BD sub costul maxim (0,05 = BD fără 20270109a) → niciun apel, cost 0, eroare rezerva_insuficienta', async () => {
   for (const [rezerva, trece] of [['0.050000', false], ['0.195000', false], [String(COST_MAXIM_FALLBACK), true], ['0.200000', true], [null, false], ['abc', false]] as const) {

@@ -1,6 +1,7 @@
 import { strict as assert } from 'node:assert'
 import { CHEI_ANTET, randGol } from '../../../src/izoDocumenteLogica.js'
 import { ANTET_COMUN, ANTET_SPECIFIC, atribuireValidaE3, EroareE3, gradOtelE3, MAX_PDF_E3, MESAJ_SERIE_REPETATA_E3, normalizeazaE3, numarE3, numarKgE3, RAND_NUMAR, RAND_TEXT, REZERVA_E3, rezervaE3, schemaE3, valideazaCerereE3, verificaSeriiE3 } from './avizE3.ts'
+import { ID } from '../_shared/modele.mjs'
 
 const ai = (r: Record<string, unknown> = {}) => JSON.stringify({ rotatie_grade:0, antet: { furnizor: '  Furnizor  ', nr_document: '00019', total_m: '99,15', decizie: 'primit' }, randuri: [{ serie: '  000123  ', sarja: '00009', lungime_doc: '12,345', pagina: 2, ...r }], totaluri_tiparite: { total_metri: '99,15', total_kg: '1.234,56' }, avertismente: ['  ilizibil  ', 7] })
 const cerere = () => ({ tip: 'aviz_e3', proiect_id: 1, depozit_id: 2, sablon: 'aviz_teava', pdf_base64: btoa('%PDF-1.7\n') })
@@ -78,10 +79,10 @@ Deno.test('kg: separator de mii din document (aviz Comtech, lista Gurgenler)', (
   assert.equal(numarE3('12.50'), 12.5)
 })
 Deno.test('model: aviz_e3 citește mereu pe Sonnet 5.5 (decizia Răzvan 27.10.2026), rezervă superioară', () => {
-  for (const model of [undefined, 'haiku', 'sonnet']) assert.equal(valideazaCerereE3({ ...cerere(), model }).model, 'claude-sonnet-5-5')
-  assert.equal(rezervaE3('claude-sonnet-5-5'), 0.2)
-  assert.ok(rezervaE3('claude-sonnet-5-5') > REZERVA_E3)
-  for (const model of ['opus', '', null, 1, 'claude-sonnet-5-5']) assert.throws(() => valideazaCerereE3({ ...cerere(), model }), { status:400, cod:'cerere_invalida' })
+  for (const model of [undefined, 'haiku', 'sonnet']) assert.equal(valideazaCerereE3({ ...cerere(), model }).model, ID.SONNET_55)
+  assert.equal(rezervaE3(ID.SONNET_55), 0.2)
+  assert.ok(rezervaE3(ID.SONNET_55) > REZERVA_E3)
+  for (const model of ['opus', '', null, 1, ID.SONNET_55]) assert.throws(() => valideazaCerereE3({ ...cerere(), model }), { status:400, cod:'cerere_invalida' })
 })
 Deno.test('P1-01: serie repetată pe țevi sau serie = șarjă → serie_repetata (aviz COMTECH P 0160)', () => {
   const rand = (serie: string, sarja: string | null, extra: Record<string, unknown> = {}) => ({ serie, sarja, lungime_doc: '5,95', greutate_kg: 684, pagina: 1, ...extra })

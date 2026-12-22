@@ -13,6 +13,7 @@
 import { createClient } from 'npm:@supabase/supabase-js@2'
 import { caleBlocata, filtreazaDerivate, filtreazaDocumente, mesajLot } from '../_shared/eligibilLot.ts'   // loturi (20261024b)
 import { filtreazaClarificari } from '../_shared/provenientaClar.ts'   // proveniența derivatelor (20261025a)
+import { MODEL_SONNET, tarifBaza } from '../_shared/modele.mjs'
 
 // Secretul NU mai sta in sursa: repo-ul e public. Verificare prin RPC contra Vault; functia
 // accepta si valoarea precedenta cat tine fereastra de rotire, ca sa nu pice cron-urile deodata.
@@ -26,8 +27,8 @@ async function secretOk(req: Request): Promise<boolean> {
 
 
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-radar-secret', 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Content-Type': 'application/json' }
-const MODEL = 'claude-sonnet-5-5'  // Sonnet 5.5 (17.10.2026; înainte Sonnet 5)
-const PRICE_IN = 2 / 1e6, PRICE_OUT = 10 / 1e6  // Sonnet 5.5: 2 / 10 $ pe 1M, ca Sonnet 5 (înainte 3 / 15 — greșit, cost raportat +50%)
+const MODEL = MODEL_SONNET  // Sonnet 5.5 (17.10.2026; înainte Sonnet 5)
+const { in: PRICE_IN, out: PRICE_OUT } = tarifBaza(MODEL)  // 2 / 10 $ pe 1M, din _shared/modele.mjs; Sonnet 5.5: 2 / 10 $ pe 1M, ca Sonnet 5 (înainte 3 / 15 — greșit, cost raportat +50%)
 const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: CORS })
 
 Deno.serve(async (req: Request) => {

@@ -10,6 +10,7 @@
 import { createClient } from 'jsr:@supabase/supabase-js@2';
 import { poartaModul } from '../_shared/poartaModul.ts';
 import { mesajRefuz } from '../_shared/haiku55.ts';
+import { MODEL_SONNET } from '../_shared/modele.mjs'
 
 const ANTHROPIC_API_KEY = Deno.env.get('ANTHROPIC_API_KEY')!;
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
@@ -68,7 +69,7 @@ async function callAI(pdfBase64: string, mediaType: string) {
       'content-type': 'application/json',
     },
     body: JSON.stringify({
-      model: 'claude-sonnet-5-5',  // Sonnet 5.5 (17.10.2026; înainte Sonnet 5)
+      model: MODEL_SONNET,  // Sonnet 5.5 (17.10.2026; înainte Sonnet 5)
       max_tokens: 8192,
       system: SYSTEM_PROMPT,
       messages: [{

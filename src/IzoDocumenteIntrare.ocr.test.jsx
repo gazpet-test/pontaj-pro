@@ -22,6 +22,7 @@ vi.mock('./lib/supabase.js', () => ({ supabase:{
 } }))
 vi.mock('./CitesteOricePanel.jsx', () => ({ imageToPdf:vi.fn() }))
 import IzoDocumenteIntrare from './IzoDocumenteIntrare.jsx'
+import { MODEL_SONNET } from '../supabase/functions/_shared/modele.mjs'
 
 let rtl, dom, motivLipsa
 try {
@@ -87,7 +88,7 @@ describe.skipIf(!rtl)(`E9 B4 — componentă montată${rtl ? '' : ` (infrastruct
   it('expirata → exact un fallback local și zero pilot direct; sursă și cost vizibile', async () => {
     mock.invoke.mockResolvedValueOnce(ok({ success:true, cerere_id:'id', termen_local:new Date(Date.now() + 90000).toISOString() }))
       .mockResolvedValueOnce(ok({ success:true, stare:'expirata' }))
-      .mockResolvedValueOnce(ok({ ...propunere, model:'claude-sonnet-5-5', sursa:{ ramura:'fallback' }, cost_usd:0.0123 }))
+      .mockResolvedValueOnce(ok({ ...propunere, model:MODEL_SONNET, sursa:{ ramura:'fallback' }, cost_usd:0.0123 }))
     rtl.fireEvent.click(await monteaza()); await avanseaza(1500)
     expect(ops()).toEqual(['cere', 'stare', 'fallback'])
     // 24.11.2026: fallback-ul local citește cu Sonnet („Sonnet automat dacă serviciul local nu poate citi” devine adevărat)

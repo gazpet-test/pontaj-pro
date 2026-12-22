@@ -9,9 +9,11 @@
 // fără gândire, ca tot plafonul de ieșire să rămână pentru text). Testul fixează cele patru grupe pe sursă, ca o schimbare viitoare
 // să fie deliberată.
 import { strict as assert } from 'node:assert'
+import { ID, MODEL_SONNET, tarifBaza } from './modele.mjs'
 
 const rad = new URL('../', import.meta.url)
-const sursa = (f: string) => Deno.readTextFileSync(new URL(f, rad))
+// fără \r: pe un checkout Windows (CRLF) tiparele cu \n nu se potriveau (testul de cost pica local, pe CI cu LF trecea)
+const sursa = (f: string) => Deno.readTextFileSync(new URL(f, rad)).replace(/\r/g, '')
 const TRIMITE_THINKING = /\bthinking\s*:/
 
 // (2) trimiteau thinking disabled pe Sonnet 5 → faraGandire(model)
@@ -49,15 +51,21 @@ Deno.test('Sonnet 5.5: genereaza-capitol trimite between_tools scris literal (f�
   }
 })
 
-Deno.test('Sonnet 5.5: toate cele 18 funcții cer claude-sonnet-5-5; claude-sonnet-5 rămâne doar ca istoric / alias', () => {
+// 22.12.2026: ID-urile de model stau doar în _shared/modele.mjs (garda: src/modeleClaude.test.js); funcțiile cer Sonnet-ul curent prin
+// MODEL_SONNET importat de acolo, iar MODEL_SONNET = ID.SONNET_55 azi (fixat și de garda din src).
+Deno.test('Sonnet 5.5: toate cele 18 funcții cer MODEL_SONNET (= Sonnet 5.5); Sonnet 5 rămâne doar ca istoric / alias', () => {
+  assert.equal(MODEL_SONNET, ID.SONNET_55)
   for (const f of [...FARA_GANDIRE.filter((f) => !f.startsWith('ofertare-ocr-arbitreaza/')), ...ADAPTIV_IMPLICIT, ...ADAPTIV_EXPLICIT, ...FARA_GANDIRE_LITERAL, 'ofertare-citire-test/index.ts']) {
-    assert.ok(sursa(f).includes("'claude-sonnet-5-5'"), f + ': nu cere claude-sonnet-5-5')
+    const s = sursa(f)
+    assert.ok(/^import \{[^}]*\bMODEL_SONNET\b[^}]*\} from '\.\.\/_shared\/modele\.mjs'/m.test(s), f + ': nu importă MODEL_SONNET din _shared/modele.mjs')
+    assert.ok(s.split('\n').some((l) => /\bMODEL_SONNET\b/.test(l) && !/^\s*(import|\/\/)/.test(l)), f + ': nu cere MODEL_SONNET')
   }
-  assert.ok(sursa('ofertare-ocr-arbitreaza/prompt.ts').includes("export const MODEL_ARBITRU = 'claude-sonnet-5-5'"))
-  // 'claude-sonnet-5' (exact) apare doar ca alias spre 5.5 sau ca preț istoric al arbitrului
+  // arbitrul OCR rămâne fixat pe versiune, scris literal (îl citesc ca text testele Python); egalitatea cu ID.SONNET_55 o verifică garda din src
+  assert.ok(sursa('ofertare-ocr-arbitreaza/prompt.ts').includes(`export const MODEL_ARBITRU = '${ID.SONNET_55}'`))
+  // Sonnet 5 (ID.SONNET_5 / literalul vechi) apare doar ca alias spre Sonnet-ul curent sau ca preț istoric al arbitrului
   for (const f of [...FARA_GANDIRE, ...ADAPTIV_IMPLICIT, ...ADAPTIV_EXPLICIT, ...FARA_GANDIRE_LITERAL, 'ofertare-citire-test/index.ts', 'ofertare-ocr-arbitreaza/prompt.ts']) {
-    const linii = sursa(f).split('\n').filter((l) => l.includes("'claude-sonnet-5'") && !l.trim().startsWith('//'))
-    for (const l of linii) assert.ok(/ALIAS/.test(l), f + ': claude-sonnet-5 în afara aliasului: ' + l.trim())
+    const linii = sursa(f).split('\n').filter((l) => (l.includes(`'${ID.SONNET_5}'`) || /\bID\.SONNET_5\b/.test(l)) && !l.trim().startsWith('//'))
+    for (const l of linii) assert.ok(/ALIAS/.test(l), f + ': Sonnet 5 în afara aliasului: ' + l.trim())
   }
 })
 
@@ -68,10 +76,13 @@ Deno.test('Sonnet 5.5: toate cele 18 funcții cer claude-sonnet-5-5; claude-sonn
 // genereaza-capitol (singura funcție atinsă care plătește cache) pe un cache hit.
 Deno.test('Sonnet 5.5, cache: genereaza-capitol taxează cache hit 0,10 $/MTok (0,05×) și cache write 2,50 $/MTok (formula din sursă)', () => {
   const s = sursa('ofertare-genereaza-capitol/index.ts')
-  const pret = s.match(/^const PRICE_IN = ([0-9.]+) \/ 1e6, PRICE_OUT = ([0-9.]+) \/ 1e6/m)
+  // 22.12.2026: PRICE_IN / PRICE_OUT vin din tarifBaza(MODEL) (_shared/modele.mjs), cu MODEL = MODEL_SONNET; cifrele de mai jos rămân
+  // verificate pe valori scrise independent (0,10 / 2,50 / 12 $).
+  assert.ok(/^const MODEL = MODEL_SONNET\b/m.test(s), 'MODEL nu e MODEL_SONNET')
+  assert.ok(/^const \{ in: PRICE_IN, out: PRICE_OUT \} = tarifBaza\(MODEL\)/m.test(s), 'PRICE_IN / PRICE_OUT nu vin din tarifBaza(MODEL)')
   const citire = s.match(/^const PRICE_CACHE_READ = ([0-9.]+) \/ 1e6/m)
-  assert.ok(pret && citire, 'PRICE_IN / PRICE_OUT / PRICE_CACHE_READ negăsite')
-  const PRICE_IN = Number(pret![1]) / 1e6, PRICE_OUT = Number(pret![2]) / 1e6, PRICE_CACHE_READ = Number(citire![1]) / 1e6
+  assert.ok(citire, 'PRICE_CACHE_READ negăsit')
+  const PRICE_IN = tarifBaza(MODEL_SONNET).in, PRICE_OUT = tarifBaza(MODEL_SONNET).out, PRICE_CACHE_READ = Number(citire![1]) / 1e6
   // #1030: costul se scrie o dată pe apel — ramura „cunoscut” (usage cu output_tokens finit) = formula; altfel estimarea MAXIMĂ
   // (toată intrarea la tariful cel mai scump, cache write, + plafonul de ieșire), ca un cost neraportat să nu fie niciodată subestimat.
   assert.ok(s.includes('const cunoscut = !!u && Number.isFinite(u.output_tokens)'), 'condiția „cunoscut” (output_tokens finit) negăsită')

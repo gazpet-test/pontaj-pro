@@ -1,0 +1,175 @@
+{
+  "type": "object",
+  "properties": {
+    "r": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "pagina": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tabel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rand": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cod_articol": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "denumire": {
+            "type": "string"
+          },
+          "obiect": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "material": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "dn_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sdr": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "um": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cantitate": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "e_total": {
+            "type": "integer",
+            "enum": [
+              0,
+              1
+            ]
+          },
+          "e_subtotal": {
+            "type": "integer",
+            "enum": [
+              0,
+              1
+            ]
+          },
+          "tip_lucrare": {
+            "type": "string",
+            "enum": [
+              "conducta",
+              "bransament",
+              "protectie",
+              "alt"
+            ]
+          },
+          "masura": {
+            "type": "string",
+            "enum": [
+              "lungime",
+              "montaj",
+              "proba",
+              "material",
+              "alt"
+            ]
+          },
+          "citat": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pagina",
+          "tabel",
+          "rand",
+          "cod_articol",
+          "denumire",
+          "obiect",
+          "material",
+          "dn_text",
+          "sdr",
+          "um",
+          "cantitate",
+          "e_total",
+          "e_subtotal",
+          "tip_lucrare",
+          "masura",
+          "citat"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "r"
+  ],
+  "additionalProperties": false
+}

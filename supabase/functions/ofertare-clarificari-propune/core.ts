@@ -10,12 +10,14 @@ import { termenRO } from '../_shared/oraRO.ts'
 import { caleBlocata, eligibilitateLicitatie, esteEligibil, filtreazaDerivate, filtreazaDocumente, mesajLot } from '../_shared/eligibilLot.ts'   // loturi (20261024b)
 import { COLOANE_SURSE, filtreazaClarificari } from '../_shared/provenientaClar.ts'   // proveniența derivatelor (20261025a)
 import { verdictRaspunsAi } from '../_shared/raspunsAi.ts'   // F08 (09.12.2026): răspuns AI complet înaintea scrierii
+import { ID, MODEL_SONNET, tarifBaza } from '../_shared/modele.mjs'
 const ANTHROPIC_KEY = Deno.env.get('ANTHROPIC_API_KEY') || ''
 // 17.10.2026: Sonnet 5.5 (implicit) la 2 / 10 $ pe 1M — pretul vechi 3 / 15 era gresit (cost raportat ~50% peste cel real).
-export const MODELE: Record<string, { in: number; out: number }> = { 'claude-sonnet-5-5': { in: 2 / 1e6, out: 10 / 1e6 }, 'claude-opus-5': { in: 5 / 1e6, out: 25 / 1e6 } }
-export const MODEL_IMPLICIT = 'claude-sonnet-5-5'
-// coada (ofertare_clarificari_coada.model) poate avea inca 'claude-sonnet-5' scris: merge pe Sonnet 5.5
-const ALIAS: Record<string, string> = { 'claude-sonnet-5': 'claude-sonnet-5-5' }
+// ID-urile și tarifele din _shared/modele.mjs (22.12.2026), valorile neschimbate.
+export const MODELE: Record<string, { in: number; out: number }> = { [MODEL_SONNET]: tarifBaza(MODEL_SONNET), [ID.OPUS_5]: tarifBaza(ID.OPUS_5) }
+export const MODEL_IMPLICIT = MODEL_SONNET
+// coada (ofertare_clarificari_coada.model) poate avea inca Sonnet 5 (ID.SONNET_5) scris: merge pe Sonnet-ul curent
+const ALIAS: Record<string, string> = { [ID.SONNET_5]: MODEL_SONNET }
 export const modelCerut = (m: unknown): string => {
   const x = typeof m === 'string' ? (Object.hasOwn(ALIAS, m) ? ALIAS[m] : m) : ''   // hasOwn: fara chei mostenite ('constructor')
   return Object.hasOwn(MODELE, x) ? x : MODEL_IMPLICIT

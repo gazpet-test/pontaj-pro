@@ -37,6 +37,7 @@ import { feliiDocument, type TipLista } from './sectiuni.ts'
 import { extrageStructurat, MAX_IESIRE } from './structurat.ts'
 import { raspunsCuPuls } from './puls.ts'
 import { cheamaA, MODEL_A, MODEL_S } from './extractorA.ts'
+import { ID } from '../_shared/modele.mjs'
 
 // Apelul AI trece prin aiFetch ca testele (poarta_test.ts) să-l poată număra; în producție = fetch.
 let aiFetch: typeof fetch = (...a) => fetch(...a)
@@ -67,7 +68,7 @@ const CORS = {
 // felie de text), si acolo sunt sub Haiku: $2,00 si $0,40 fata de $5,00.
 // Preturi de pe developers.openai.com/api/docs/pricing, 11.09.2026.
 const MODELE = {
-  anthropic:   { nume: 'claude-haiku-4-5-20251001', in: 1 / 1e6,    out: 5 / 1e6 },
+  anthropic:   { nume: ID.HAIKU_45_20251001, in: 1 / 1e6,    out: 5 / 1e6 },
   gemini:      { nume: 'gemini-3.8-flash',          in: 0.75 / 1e6, out: 3.75 / 1e6 },
   openai_mini: { nume: 'gpt-5-mini',                in: 0.25 / 1e6, out: 2 / 1e6 },
   openai_nano: { nume: 'gpt-5-nano',                in: 0.05 / 1e6, out: 0.4 / 1e6 },

@@ -7,6 +7,7 @@
 // scurtcircuitul mărime+etag. Nu se deployează (nu e importat de index.ts).
 import { assert, assertEquals, assertMatch } from 'jsr:@std/assert@1'
 import { REGULA_TABEL, maxOut } from '../_shared/transcriereTabel.ts'
+import { ID, MODEL_HAIKU, MODEL_SONNET } from '../_shared/modele.mjs'
 
 Deno.env.set('SUPABASE_URL', 'https://sb.test')
 Deno.env.set('SUPABASE_SERVICE_ROLE_KEY', 'service-test')
@@ -161,24 +162,24 @@ Deno.test({ ...Z, name: 'edge: document pe felii (Sonnet, 2 pagini/felie) → �
 
 // ── MODEL (15.10.2026; Sonnet 5.5 din 17.10): volumele pe Haiku 5.5, criticele pe Sonnet 5.5; cerere validă pentru modelele 5.x ──────────
 const fara_esantionare = (c: any) => !('temperature' in c) && !('top_p' in c) && !('top_k' in c) && !('output_config' in c)
-Deno.test({ ...Z, name: 'model: volum → claude-haiku-5-5, thinking disabled, fără temperature/top_p/top_k; cost Haiku 5.5 în ai_usage_log', fn: async () => {
+Deno.test({ ...Z, name: 'model: volum → Haiku 5.5, thinking disabled, fără temperature/top_p/top_k; cost Haiku 5.5 în ai_usage_log', fn: async () => {
   ai.mod = 'ok'; ai.corpuri = []
   const m = mediu(doc(), pdfMinimal(2))
   const j = await (await cere()).json()
   assertEquals([j.ok, j.status], [true, 'procesat'])
   assertEquals(ai.corpuri.length, 1)
   const c = ai.corpuri[0]
-  assertEquals(c.model, 'claude-haiku-5-5'); assertEquals(c.thinking, { type: 'disabled' }); assert(fara_esantionare(c)); assertEquals(c.max_tokens, 12000)
+  assertEquals(c.model, MODEL_HAIKU); assertEquals(c.thinking, { type: 'disabled' }); assert(fara_esantionare(c)); assertEquals(c.max_tokens, 12000)
   const log = m.tabele.ai_usage_log
-  assertEquals(log.length, 1); assertEquals(log[0].model, 'claude-haiku-5-5')
+  assertEquals(log.length, 1); assertEquals(log[0].model, MODEL_HAIKU)
   assert(Math.abs(log[0].cost_usd - (10 * 0.10 + 5 * 0.50) / 1e6) < 1e-15, 'cost ' + log[0].cost_usd)
 } })
 
-Deno.test({ ...Z, name: 'model: document critic → claude-sonnet-5-5 (thinking between_tools — disabled = 400 pe 5.5; preț 2/10 ca în _shared/ocrLocal.ts)', fn: async () => {
+Deno.test({ ...Z, name: 'model: document critic → Sonnet 5.5 (thinking between_tools — disabled = 400 pe 5.5; preț 2/10 ca în _shared/ocrLocal.ts)', fn: async () => {
   ai.mod = 'ok'; ai.corpuri = []
   const m = mediu(doc({ tip: 'fisa_date' }), pdfMinimal(2))
   await (await cere()).json()
-  assertEquals(ai.corpuri[0].model, 'claude-sonnet-5-5'); assertEquals(ai.corpuri[0].thinking, { type: 'between_tools' }); assert(fara_esantionare(ai.corpuri[0]))
+  assertEquals(ai.corpuri[0].model, MODEL_SONNET); assertEquals(ai.corpuri[0].thinking, { type: 'between_tools' }); assert(fara_esantionare(ai.corpuri[0]))
   assert(Math.abs(m.tabele.ai_usage_log[0].cost_usd - (10 * 2 + 5 * 10) / 1e6) < 1e-15, 'cost ' + m.tabele.ai_usage_log[0].cost_usd)
 } })
 
@@ -189,7 +190,7 @@ Deno.test({ ...Z, name: 'tabel + plafon: Haiku 5.5 → regula TABELE în prompt 
   ai.mod = 'ok'; ai.corpuri = []
   mediu(doc({ pagini_procesate: 8 }), pdfMinimal(10))   // felie de mijloc → PROMPT_TEXT
   await (await cere()).json()
-  assertEquals(ai.corpuri[0].model, 'claude-haiku-5-5'); assertEquals(ai.corpuri[0].max_tokens, 12000)
+  assertEquals(ai.corpuri[0].model, MODEL_HAIKU); assertEquals(ai.corpuri[0].max_tokens, 12000)
   assertMatch(textCerere(ai.corpuri[0]), /Fragmentul are 2 pagini; prima este pagina 9/); assert(areRegulaTabel(textCerere(ai.corpuri[0])), 'regula lipsește din PROMPT_TEXT')
   ai.corpuri = []
   mediu(doc(), pdfMinimal(2))   // prima felie → PROMPT_ANTET
@@ -198,10 +199,10 @@ Deno.test({ ...Z, name: 'tabel + plafon: Haiku 5.5 → regula TABELE în prompt 
   ai.corpuri = []
   mediu(doc({ tip: 'fisa_date' }), pdfMinimal(2))
   await (await cere()).json()
-  assertEquals(ai.corpuri[0].model, 'claude-sonnet-5-5'); assertEquals(ai.corpuri[0].max_tokens, 8000); assert(areRegulaTabel(textCerere(ai.corpuri[0])))
+  assertEquals(ai.corpuri[0].model, MODEL_SONNET); assertEquals(ai.corpuri[0].max_tokens, 8000); assert(areRegulaTabel(textCerere(ai.corpuri[0])))
 } })
 Deno.test({ name: 'tabel + plafon: maxOut pe model; ofertare-citire-test folosește ACEEAȘI regulă și același plafon (fără copie locală)', fn: () => {
-  assertEquals([maxOut('claude-haiku-5-5'), maxOut('claude-sonnet-5-5'), maxOut('claude-sonnet-5'), maxOut('claude-haiku-4-5-20251001'), maxOut('claude-opus-5')], [12000, 8000, 8000, 8000, 8000])
+  assertEquals([maxOut(MODEL_HAIKU), maxOut(MODEL_SONNET), maxOut(ID.SONNET_5), maxOut(ID.HAIKU_45_20251001), maxOut(ID.OPUS_5)], [12000, 8000, 8000, 8000, 8000])
   const src = Deno.readTextFileSync(new URL('../ofertare-citire-test/index.ts', import.meta.url))
   assert(src.includes("import { REGULA_TABEL, maxOut } from '../_shared/transcriereTabel.ts'"))
   assert(src.includes('${REGULA_TABEL}') && src.includes('max_tokens: maxOut(m.id)') && !src.includes('max_tokens: 8000') && !src.includes('celule prin " | "'))
@@ -243,7 +244,7 @@ Deno.test({ ...Z, name: 'cost: succes urmat de eroare (HTTP 500 / excepție) →
     assert(j.error, al2); assertEquals(j.jurnal_cost_eroare, undefined, al2)
     assert(m.exactOnce(), al2); assertEquals(rezultate(m), ['esec'], al2)
     const log = m.tabele.ai_usage_log
-    assertEquals(log.length, 1, al2); assertEquals([log[0].tokens_in, log[0].tokens_out, log[0].model], [60_000, 1000, 'claude-haiku-5-5'], al2)
+    assertEquals(log.length, 1, al2); assertEquals([log[0].tokens_in, log[0].tokens_out, log[0].model], [60_000, 1000, MODEL_HAIKU], al2)
     assert(aproape(log[0].cost_usd, 0.0065), al2 + ' cost ' + log[0].cost_usd)
   })
 } })
@@ -284,7 +285,7 @@ Deno.test({ ...Z, name: 'refuz urmat de continuare cu offset (bucata p49+) → p
 }) })
 
 Deno.test({ ...Z, name: 'cost: Haiku 5.5 peste 100K tokeni de intrare pe apel → rata 0,50 / 2,50; pragul e pe apel, nu pe sumă', fn: async () => {
-  const H = { id: 'claude-haiku-5-5', in: 0.10 / 1e6, out: 0.50 / 1e6, felie: 8, prag: 100_000, peste: { in: 0.50 / 1e6, out: 2.50 / 1e6 } }
+  const H = { id: MODEL_HAIKU, in: 0.10 / 1e6, out: 0.50 / 1e6, felie: 8, prag: 100_000, peste: { in: 0.50 / 1e6, out: 2.50 / 1e6 } }
   assert(Math.abs(costApel(H, 100_000, 1000) - (100_000 * 0.10 + 1000 * 0.50) / 1e6) < 1e-12)   // exact pe prag = rata mică
   assert(Math.abs(costApel(H, 100_001, 1000) - (100_001 * 0.50 + 1000 * 2.50) / 1e6) < 1e-12)
   // pe handler: un apel de 150K tokeni intră la rata mare

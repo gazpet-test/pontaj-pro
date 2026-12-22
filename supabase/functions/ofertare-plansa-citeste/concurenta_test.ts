@@ -4,6 +4,7 @@ import { assert, assertEquals } from 'jsr:@std/assert@1'
 import { handler, rezultatCitire } from './handler.ts'
 import { aceeasiValoare, descrieDiferenta } from './invalidare.js'
 import { scrieCAS, rezervaChei, elibereazaRezervari, CALE_REV, CALE_REZ, REZERVARE_EXPIRA_MS, TOLERANTA_CEAS_MS, fuzioneazaZone, leaseTransferOcupat, rezActiva, rezervariNoi, rezervateDeAltii, transferDeReluat, regiuneZona, versiuneIncompatibila } from './concurenta.ts'
+import { ID } from '../_shared/modele.mjs'
 
 // ---- DB simulată cu update real + filtre pe cale JSON (analiza->citire_ai->>rev) ----
 const cale = (row: any, c: string) => {
@@ -163,7 +164,7 @@ Deno.test('R4: rezultat bun salvat nu e înlocuit de o eroare nouă (fuziune pe 
 Deno.test('R4: versiune diferită la continua / reia_erori / de_la>0 -> 409, zero AI, zero scrieri', async () => {
   const v = await versiuneCurenta()   // aceeași tăiere/grilă/fișier; diferă doar cod/model/prompt
   for (const body of [{ mod: 'continua' }, { mod: 'reia_erori' }, { de_la: 4 }]) {
-    const ca = { felii: [felie('1_1'), { eticheta: 'z1_2', eroare: 'x' }], versiune: { ...v, cod: '2026-09-01.1', model: 'claude-opus-5', prompt_sha: 'vechi' },
+    const ca = { felii: [felie('1_1'), { eticheta: 'z1_2', eroare: 'x' }], versiune: { ...v, cod: '2026-09-01.1', model: ID.OPUS_5, prompt_sha: 'vechi' },
       taiat_la: 'T1', rev: 'r0' }
     const { supa, n } = supaCu({ id: 470, licitatie_id: 95, nume_original: 'PL1.pdf', analiza: { plansa: PLANSA, citire_ai: ca } })
     const r = await handler(cerereSvc({ doc_id: 470, ...body }), { SERVICE: 'svc', API_KEY: 'k', supa, getUser: () => Promise.resolve(null), fetch: aiFals(n, 0) })

@@ -28,14 +28,15 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { mesajRefuz, textRaspuns } from '../_shared/haiku55.ts';
 import { recomandariValide } from '../_shared/structuraExtrageri.ts';
+import { ID, tarifBaza } from '../_shared/modele.mjs'
 
 const CORS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
-const MODEL = 'claude-opus-5';
-const PRET_IN = 5 / 1e6, PRET_OUT = 25 / 1e6;
+const MODEL = ID.OPUS_5;
+const { in: PRET_IN, out: PRET_OUT } = tarifBaza(MODEL);  // 5 / 25 $ pe 1M, din _shared/modele.mjs
 const BUCKET = 'documente-personal';
 
 function b64(buf: Uint8Array) {
@@ -93,7 +94,7 @@ async function citeste(apiKey: string, mime: string, bin: Uint8Array) {
   const r = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
-    // 17.09.2026 — acelasi anti-bug ca in ofertare-acoperire (CLAUDE.md): pe claude-opus-5 gandirea
+    // 17.09.2026 — acelasi anti-bug ca in ofertare-acoperire (CLAUDE.md): pe Opus 5 gandirea
     // e PORNITA implicit cand `thinking` lipseste, iar tokenii de gandire se scad din max_tokens. La
     // 1500 taietura cadea in blocul de gandire pe documentele mai lungi: nu mai ramanea niciun bloc
     // `text`, iar functia raporta „fara text (stop max_tokens)" — adica o recomandare perfect lizibila

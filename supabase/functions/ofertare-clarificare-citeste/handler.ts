@@ -14,10 +14,11 @@
 import { mesajRefuz, textRaspuns } from '../_shared/haiku55.ts'
 import { caleBlocata, mesajLot } from '../_shared/eligibilLot.ts'   // loturi (20261024b)
 import { poateCheltui } from '../_shared/poartaCheltuiala.ts'       // poarta unică pe cheltuială (20261124a)
+import { ID, tarifBaza } from '../_shared/modele.mjs'
 
 export const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-radar-secret', 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Content-Type': 'application/json' }
-export const MODEL = 'claude-haiku-4-5-20251001'
-const PRICE_IN = 1 / 1e6, PRICE_OUT = 5 / 1e6
+export const MODEL = ID.HAIKU_45_20251001
+const { in: PRICE_IN, out: PRICE_OUT } = tarifBaza(MODEL)  // 1 / 5 $ pe 1M, din _shared/modele.mjs
 const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: CORS })
 const b64 = (bytes: Uint8Array) => { let bin = ''; for (let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode(...bytes.subarray(i, i + 8192)); return btoa(bin) }
 
