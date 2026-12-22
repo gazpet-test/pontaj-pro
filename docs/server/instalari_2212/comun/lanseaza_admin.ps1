@@ -43,7 +43,9 @@ try {
     Import-Module -Name (`$sys + '\' + `$m) -ErrorAction Stop
   }
   foreach (`$mod in @(Get-Module)) {
-    if (`$mod.ModuleBase -and -not `$mod.ModuleBase.StartsWith(`$sys + '\', [StringComparison]::OrdinalIgnoreCase)) { throw ('REFUZ: modul incarcat din afara sistemului: ' + `$mod.Name + ' ' + `$mod.ModuleBase) }
+    # 22.12 (proba reala): in PS 5.1 modulele de baza (Management / Utility / Security) au ModuleBase = dosarul motorului, exact
+    # C:\Windows\System32\WindowsPowerShell\v1.0 (scris de mana, nu din `$PSHOME): acceptat DOAR pentru cele 3 nume; ModuleBase gol = REFUZ.
+    `$motor = [string]::Equals(([string]`$mod.ModuleBase).TrimEnd('\'), 'C:\Windows\System32\WindowsPowerShell\v1.0', [StringComparison]::OrdinalIgnoreCase) -and (@('Microsoft.PowerShell.Management', 'Microsoft.PowerShell.Utility', 'Microsoft.PowerShell.Security') -ccontains `$mod.Name); if (-not `$mod.ModuleBase -or (-not `$mod.ModuleBase.StartsWith(`$sys + '\', [StringComparison]::OrdinalIgnoreCase) -and -not `$motor)) { throw ('REFUZ: modul incarcat din afara sistemului: ' + `$mod.Name + ' ' + `$mod.ModuleBase) }
   }
   `$b = [IO.File]::ReadAllBytes('$Script')
   `$s = [Security.Cryptography.SHA256]::Create()
