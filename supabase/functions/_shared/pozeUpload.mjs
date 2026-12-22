@@ -9,6 +9,11 @@
 //         -> fn_poze_upload_verifica CA UTILIZATORUL (poarta din nou, obiectul ajuns la termen, mărimea, tipul) -> octeții citiți (service_role)
 //            și verificați (mărimea reală, semnătura JPEG) -> copia pe calea FINALĂ, fără suprascriere -> fn_poze_upload_incheie (service_role,
 //            singurul care o poate chema) -> obiectul de așteptare șters DOAR după încheierea scrisă (L02).
+//       { actiune: 'vezi_observatie', id }   (22.12.2026: HR -> Observații, butonul „Vezi poza”; citire, nimic scris)
+//         -> fn_concediu_este_hr CA UTILIZATORUL (predicatul HR unic: owner sau 'hr' editor / admin; aceeași funcție e politica SELECT
+//            a tabelului) = true, APOI rândul observației citit CA UTILIZATORUL (RLS: un rând nevăzut = inexistent) -> URL semnat de
+//            DESCĂRCARE (service_role, DURATA_CITIRE secunde) DOAR pe poza_path a acelui rând, reverificată (forma CHECK-ului tabelului,
+//            fișa rândului); clientul trimite doar id-ul observației (nicio cale, niciun bucket);
 //   * clientul nu trimite NICIO cale / bucket; răspunsul: { ok, stare, poza_id, cale } (calea finală, pentru Probe; id-ul pozei, pentru observație);
 //   * comutatorul POZE_UPLOAD_ACTIV = 'da' (altfel 503, edge inert); CORS doar pentru originile din POZE_UPLOAD_ORIGINE;
 //   * L05: rețea / 5xx / răspuns neașteptat = `necunoscut: true` (clientul reia cu ACEEAȘI cheie); 4xx = refuz sigur;
@@ -37,6 +42,7 @@ const marimeValida = x => Number.isSafeInteger(x) && x >= 1 && x <= MARIME_MAXIM
 export function valideazaCerere(c) {
   if (!c || typeof c !== 'object' || Array.isArray(c)) return null
   const chei = Object.keys(c).sort().join(',')
+  if (c.actiune === 'vezi_observatie') return chei === 'actiune,id' && idValid(c.id) ? { actiune: 'vezi_observatie', id: c.id } : null
   if (typeof c.cheie !== 'string' || !RE_UUID.test(c.cheie)) return null
   if (c.actiune === 'confirma' && chei === 'actiune,cheie') return { actiune: 'confirma', cheie: c.cheie }
   if (c.actiune !== 'cere' || !marimeValida(c.marime)) return null
@@ -216,12 +222,69 @@ async function confirma(cerere, utilizator, server) {
   return raspunsGata(c)
 }
 
+// ── Citirea pozei unei observații (HR -> Observații, „Vezi poza”; 22.12.2026) ──────────────────────────────────────────────────────
+export const BUCKET_OBSERVATII = 'portal-observatii'
+export const DURATA_CITIRE = 300                                           // secunde: URL-ul semnat de descărcare expiră după 5 minute
+const RE_POZA_OBS = /^observatii\/([1-9][0-9]{0,18})\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jpg$/
+
+// Rândul citit CA UTILIZATORUL -> calea pozei, doar în forma CHECK-ului tabelului (portal_observatii_poza_ck: fișa rândului) și doar pentru
+// id-ul cerut. { cale } | { fara: true } (rândul nu are poză) | null (răspuns incoerent: nimic semnat)
+export function pozaDinRand(r, id) {
+  if (!r || typeof r !== 'object' || Array.isArray(r) || r.id !== id || !idValid(r.employee_id)) return null
+  if (r.poza_path === null) return { fara: true }
+  const m = typeof r.poza_path === 'string' ? RE_POZA_OBS.exec(r.poza_path) : null
+  return m && m[1] === String(r.employee_id) ? { cale: r.poza_path } : null
+}
+
+// URL-ul semnat întors de Storage: originea proiectului, calea de semnare EXACT pe bucket-ul și calea cerute, cu token; altfel nimic trimis
+export function urlCitireValid(url, cale, baza) {
+  let u, b
+  try { u = new URL(String(url)); b = new URL(String(baza)) } catch { return false }
+  return u.origin === b.origin && u.pathname === `/storage/v1/object/sign/${BUCKET_OBSERVATII}/${cale}` && !!u.searchParams.get('token') && !u.hash
+}
+
+// storage-js: „obiectul nu există” (404 / not_found / Object not found)
+export function esteLipsa(e) {
+  if (!e || typeof e !== 'object') return false
+  return String(e.statusCode ?? '') === '404' || e.status === 404 || /^not_found$/i.test(String(e.error ?? '')) || /not found/i.test(String(e.message ?? ''))
+}
+
+// eroarea unei citiri (RPC / PostgREST) -> HTTP: fără drept = 403; funcția lipsă = 503; restul = 502 (citire: se poate relua fără risc)
+function eroareCitire(e) {
+  const cod = String(e?.code || '')
+  if (cod === '42501') return { status: 403, corp: { ok: false, eroare: 'POZE_ACCES_REFUZAT' } }
+  if (cod === 'PGRST202' || cod === '42883') return { status: 503, corp: { ok: false, eroare: 'POZE_NEACTIVAT' } }
+  return { status: 502, corp: { ok: false, eroare: 'POZE_EROARE' } }
+}
+
+async function veziObservatie(cerere, utilizator, server, env) {
+  // 1. rolul, verificat în cod cu predicatul HR din BD (o singură definiție, L19): doar `true` trece (false / null / altceva = refuz)
+  const h = await apelSigur(() => utilizator.rpc('fn_concediu_este_hr', {}))
+  if (h.error) return eroareCitire(h.error)
+  if (h.data !== true) return { status: 403, corp: { ok: false, eroare: 'POZE_ACCES_REFUZAT' } }
+  // 2. rândul, citit CA UTILIZATORUL: RLS (aceeași regulă) decide dacă îl vede; inexistent = nevăzut = același răspuns
+  const r = await apelSigur(() => utilizator.citesteObservatie(cerere.id))
+  if (r.error) return eroareCitire(r.error)
+  if (r.data == null) return { status: 404, corp: { ok: false, eroare: 'POZE_NEGASITA' } }
+  const p = pozaDinRand(r.data, cerere.id)
+  if (!p) return { status: 500, corp: { ok: false, eroare: 'POZE_EROARE' } }
+  if (p.fara) return { status: 404, corp: { ok: false, eroare: 'POZE_FARA_POZA' } }
+  // 3. URL semnat de DESCĂRCARE (service_role), scurt, DOAR pe calea rândului
+  let s
+  try { s = await server.semneazaCitire(BUCKET_OBSERVATII, p.cale, DURATA_CITIRE) } catch (e) { s = { data: null, error: e } }
+  if (s?.error) return esteLipsa(s.error) ? { status: 404, corp: { ok: false, eroare: 'POZE_FISIER_LIPSA' } } : { status: 502, corp: { ok: false, eroare: 'POZE_EROARE' } }
+  const url = s?.data?.signedUrl
+  if (!urlCitireValid(url, p.cale, env('SUPABASE_URL'))) return { status: 500, corp: { ok: false, eroare: 'POZE_EROARE' } }
+  return { status: 200, corp: { ok: true, url, expira_in: DURATA_CITIRE } }
+}
+
 /**
  * Handler-ul edge-ului. deps = {
  *   env: k => valoare,
- *   caUtilizator: authorization => { rpc(nume, argumente) }   (cheia anon + JWT-ul cererii: auth.uid() = utilizatorul),
+ *   caUtilizator: authorization => { rpc(nume, argumente), citesteObservatie(id) -> { data: { id, employee_id, poza_path } | null, error } }
+ *                 (cheia anon + JWT-ul cererii: auth.uid() = utilizatorul; citirea trece prin RLS),
  *   server: { rpc(nume, argumente), semneaza(bucket, cale), descarca(bucket, cale) -> { data: Uint8Array, error }, urca(bucket, cale, octeti)
- *             -> { error, exista }, sterge(bucket, cale) }   (service_role)
+ *             -> { error, exista }, sterge(bucket, cale), semneazaCitire(bucket, cale, secunde) -> { data: { signedUrl }, error } }   (service_role)
  * }
  */
 export async function trateaza(req, deps) {
@@ -242,7 +305,8 @@ export async function trateaza(req, deps) {
   if (!cerere) return json(400, { ok: false, eroare: 'POZE_CERERE_INVALIDA' }, cors)
   try {
     const utilizator = deps.caUtilizator(auth)
-    const r = cerere.actiune === 'cere' ? await cere(cerere, utilizator, deps.server) : await confirma(cerere, utilizator, deps.server)
+    const r = cerere.actiune === 'vezi_observatie' ? await veziObservatie(cerere, utilizator, deps.server, env)
+      : cerere.actiune === 'cere' ? await cere(cerere, utilizator, deps.server) : await confirma(cerere, utilizator, deps.server)
     return json(r.status, r.corp, cors)
   } catch {
     return json(500, { ok: false, eroare: 'POZE_EROARE', necunoscut: true }, cors)

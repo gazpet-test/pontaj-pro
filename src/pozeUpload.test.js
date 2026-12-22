@@ -5,7 +5,8 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
-import { trateaza, valideazaCerere, caiAsteptate, caleFinala, esteJpeg, dinEroareRpc, esteDuplicat, BUCKET_INCARCARE, MARIME_MAXIMA } from '../supabase/functions/_shared/pozeUpload.mjs'
+import { trateaza, valideazaCerere, caiAsteptate, caleFinala, esteJpeg, dinEroareRpc, esteDuplicat, pozaDinRand, urlCitireValid, esteLipsa,
+  BUCKET_INCARCARE, BUCKET_OBSERVATII, DURATA_CITIRE, MARIME_MAXIMA } from '../supabase/functions/_shared/pozeUpload.mjs'
 
 const citeste = rel => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8').replace(/\r/g, '')
 const P = '0f4c2a8e-1b2c-4d3e-8f90-123456789abc'
@@ -22,18 +23,25 @@ function jpeg(n = 200, { h = 16, w = 16 } = {}) {
   return b
 }
 const sha = b => createHash('sha256').update(b).digest('hex')
-const ENV = { POZE_UPLOAD_ACTIV: 'da', POZE_UPLOAD_ORIGINE: 'https://app.test' }
+const ENV = { POZE_UPLOAD_ACTIV: 'da', POZE_UPLOAD_ORIGINE: 'https://app.test', SUPABASE_URL: 'https://proiect.supabase.test' }
 
 // dependențe false: înregistrează ordinea apelurilor (L02: ștergerea doar după încheierea scrisă)
-function dep({ user = {}, srv = {}, storage = {} } = {}) {
+function dep({ user = {}, srv = {}, storage = {}, randuri = null } = {}) {
   const jurnal = []
-  const caUtilizator = auth => ({ rpc: async (n, a) => { jurnal.push(['user.rpc', n, a, auth]); const r = user[n]; return typeof r === 'function' ? r(a) : (r ?? { data: null, error: { code: 'PGRST202' } }) } })
+  const caUtilizator = auth => ({
+    rpc: async (n, a) => { jurnal.push(['user.rpc', n, a, auth]); const r = user[n]; return typeof r === 'function' ? r(a) : (r ?? { data: null, error: { code: 'PGRST202' } }) },
+    // citirea rândului ca utilizatorul: `randuri` = funcție id -> răspuns (RLS simulat de test); lipsă = nimic văzut
+    citesteObservatie: async id => { jurnal.push(['user.citeste', id, auth]); return randuri ? randuri(id) : { data: null, error: null } },
+  })
   const server = {
     rpc: async (n, a) => { jurnal.push(['srv.rpc', n, a]); const r = srv[n]; return typeof r === 'function' ? r(a) : (r ?? { data: null, error: { code: 'PGRST202' } }) },
     semneaza: async (b, c) => { jurnal.push(['semneaza', b, c]); return storage.semneaza ? storage.semneaza(b, c) : { data: { token: 'tok-1', signedUrl: 'x' }, error: null } },
     descarca: async (b, c) => { jurnal.push(['descarca', b, c]); return storage.descarca ? storage.descarca(b, c) : { data: jpeg(), error: null } },
     urca: async (b, c, o) => { jurnal.push(['urca', b, c, o.length]); return storage.urca ? storage.urca(b, c, o) : { error: null } },
     sterge: async (b, c) => { jurnal.push(['sterge', b, c]); return storage.sterge ? storage.sterge(b, c) : { error: null } },
+    // forma reală a storage-js createSignedUrl: `${SUPABASE_URL}/storage/v1/object/sign/<bucket>/<cale>?token=...`
+    semneazaCitire: async (b, c, s) => { jurnal.push(['semneazaCitire', b, c, s]); return storage.semneazaCitire ? storage.semneazaCitire(b, c, s)
+      : { data: { signedUrl: `${ENV.SUPABASE_URL}/storage/v1/object/sign/${b}/${c}?token=tok-citire` }, error: null } },
   }
   return { deps: { env: k => ENV[k], caUtilizator, server }, jurnal }
 }
@@ -336,6 +344,155 @@ describe('handler: confirma', () => {
   })
 })
 
+// ── vezi_observatie (HR -> Observații, „Vezi poza”, 22.12.2026) ──
+// Așteptările vin din migrări (L25): predicatul HR (20270304a: owner SAU 'hr' editor / admin), politica SELECT a tabelului pe același predicat și
+// CHECK-ul căii pozei (20270305a: observatii/<fișa rândului>/<uuid>.jpg). „Owner” și „HR” sunt două cazuri ale ACELUIAȘI predicat din BD:
+// edge-ul nu le deosebește (doar `true` de la fn_concediu_este_hr trece), deci testul pe handler = predicatul true / false / eroare.
+describe('vezi_observatie: citire controlată (rolul HR din BD, rândul prin RLS, URL de descărcare doar pe calea rândului)', () => {
+  const ID = 1, EMP = 121
+  const CALE = `observatii/${EMP}/${P}.jpg`
+  const rand = (o = {}) => ({ data: { id: ID, employee_id: EMP, poza_path: CALE, ...o }, error: null })
+  const vezi = { actiune: 'vezi_observatie', id: ID }
+  const HR_DA = { fn_concediu_este_hr: { data: true, error: null } }
+
+  it('sursa independentă: predicatul HR = owner sau hr editor / admin; politica SELECT folosește același predicat; CHECK-ul căii', () => {
+    const m0304 = citeste('supabase/migrations/20270304a_hr_cereri_concediu_securizare.sql')
+    expect(m0304).toContain("EXISTS (SELECT 1 FROM public.profiles pr WHERE pr.id = p_uid AND pr.is_owner IS TRUE)")
+    expect(m0304).toContain("u.module = 'hr' AND u.access_level IN ('editor', 'admin')")
+    expect(m0304).toMatch(/GRANT EXECUTE ON FUNCTION public\.fn_concediu_este_hr\(uuid\) TO authenticated;/)
+    const m0305 = citeste('supabase/migrations/20270305a_portal_f1a_concediu_observatii.sql')
+    expect(m0305).toContain('CREATE POLICY portal_observatii_sel_hr ON public.portal_observatii FOR SELECT TO authenticated USING (public.fn_concediu_este_hr());')
+    expect(m0305).toContain('REVOKE ALL ON public.portal_observatii FROM PUBLIC, anon, authenticated, service_role, teren;')
+    expect(m0305).toContain("OR poza_path ~ ('^observatii/' || employee_id::text || '/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[.]jpg$')")
+    // bucket-ul pozelor e închis clienților (politica restrictivă), deci singura cale de citire e URL-ul semnat de server
+    const m0307c = citeste('supabase/migrations/20270307c_poze_upload.sql')
+    expect(m0307c).toContain("USING (bucket_id IS DISTINCT FROM 'poze-incarcare' AND bucket_id IS DISTINCT FROM 'portal-observatii')")
+  })
+
+  it('cererea: EXACT { actiune, id } cu id întreg pozitiv; orice cale / bucket / cheie în plus = 400, nimic chemat', async () => {
+    expect(valideazaCerere(vezi)).toEqual(vezi)
+    for (const x of [{ ...vezi, cale: CALE }, { ...vezi, bucket: BUCKET_OBSERVATII }, { ...vezi, poza_path: CALE }, { ...vezi, cheie: CHEIE },
+      { actiune: 'vezi_observatie', id: '1' }, { actiune: 'vezi_observatie', id: 0 }, { actiune: 'vezi_observatie', id: -1 }, { actiune: 'vezi_observatie', id: 1.5 },
+      { actiune: 'vezi_observatie' }, { actiune: 'vezi_observatie', id: null }, { actiune: 'vezi', id: 1 }]) expect(valideazaCerere(x)).toBe(null)
+    const d = dep({ user: HR_DA, randuri: () => rand() })
+    const r = await ruleaza({ ...vezi, cale: 'observatii/122/' + P + '.jpg' }, d)
+    expect(r.status).toBe(400)
+    expect(d.jurnal).toEqual([])
+  })
+
+  it('owner / HR (predicatul true): rolul ÎNTÂI, apoi rândul ca utilizatorul, apoi URL de descărcare 5 min DOAR pe calea rândului', async () => {
+    const d = dep({ user: HR_DA, randuri: id => (id === ID ? rand() : { data: null, error: null }) })
+    const r = await ruleaza(vezi, d)
+    expect(r.status).toBe(200)
+    expect(r.corp).toEqual({ ok: true, url: `${ENV.SUPABASE_URL}/storage/v1/object/sign/portal-observatii/${CALE}?token=tok-citire`, expira_in: 300 })
+    expect(DURATA_CITIRE).toBe(300)
+    expect(d.jurnal).toEqual([['user.rpc', 'fn_concediu_este_hr', {}, 'Bearer eyJ.x.y'], ['user.citeste', ID, 'Bearer eyJ.x.y'],
+      ['semneazaCitire', 'portal-observatii', CALE, 300]])
+    expect(r.antete.get('cache-control')).toBe('no-store')
+    // nimic scris: niciun RPC service_role, nicio urcare / ștergere / semnare de încărcare
+    expect(d.jurnal.some(x => ['srv.rpc', 'urca', 'sterge', 'semneaza', 'descarca'].includes(x[0]))).toBe(false)
+  })
+
+  it('alt utilizator (predicatul false / null / altceva) = 403; rândul NU se citește, Storage neatins', async () => {
+    for (const raspuns of [{ data: false, error: null }, { data: null, error: null }, { data: 'true', error: null }, { data: [true], error: null }]) {
+      const d = dep({ user: { fn_concediu_este_hr: raspuns }, randuri: () => rand() })
+      const r = await ruleaza(vezi, d)
+      expect(r.status).toBe(403)
+      expect(r.corp).toEqual({ ok: false, eroare: 'POZE_ACCES_REFUZAT' })
+      expect(d.jurnal.map(x => x[0])).toEqual(['user.rpc'])
+    }
+  })
+
+  it('contul teren / cheia anon (fără EXECUTE pe predicat: 42501) = 403; rețea = 502; funcția lipsă = 503; Storage neatins', async () => {
+    for (const [e, st] of [[{ code: '42501', message: 'permission denied for function fn_concediu_este_hr' }, 403], [{ code: 'PGRST202' }, 503], [{ code: 'XX000', message: 'detaliu' }, 502]]) {
+      const d = dep({ user: { fn_concediu_este_hr: { data: null, error: e } }, randuri: () => rand() })
+      const r = await ruleaza(vezi, d)
+      expect(r.status).toBe(st)
+      expect(JSON.stringify(r.corp)).not.toContain('detaliu')
+      expect(d.jurnal.map(x => x[0])).toEqual(['user.rpc'])
+    }
+    const d = dep({ user: { fn_concediu_este_hr: () => { throw new Error('fetch failed') } } })
+    expect((await ruleaza(vezi, d)).status).toBe(502)
+    expect(d.jurnal.some(x => x[0] === 'semneazaCitire')).toBe(false)
+  })
+
+  it('id inexistent (sau nevăzut prin RLS) = 404 POZE_NEGASITA; citirea refuzată = 403; Storage neatins', async () => {
+    const d = dep({ user: HR_DA, randuri: () => ({ data: null, error: null }) })
+    const r = await ruleaza({ actiune: 'vezi_observatie', id: 999999 }, d)
+    expect(r.status).toBe(404)
+    expect(r.corp).toEqual({ ok: false, eroare: 'POZE_NEGASITA' })
+    expect(d.jurnal.map(x => x[0])).toEqual(['user.rpc', 'user.citeste'])
+    const d2 = dep({ user: HR_DA, randuri: () => ({ data: null, error: { code: '42501', message: 'permission denied for table portal_observatii' } }) })
+    expect((await ruleaza(vezi, d2)).status).toBe(403)
+    expect(d2.jurnal.some(x => x[0] === 'semneazaCitire')).toBe(false)
+    const d3 = dep({ user: HR_DA, randuri: () => { throw new Error('retea') } })
+    expect((await ruleaza(vezi, d3)).status).toBe(502)
+    expect(d3.jurnal.some(x => x[0] === 'semneazaCitire')).toBe(false)
+  })
+
+  it('observația fără poză = 404 POZE_FARA_POZA, nimic semnat', async () => {
+    const d = dep({ user: HR_DA, randuri: () => rand({ poza_path: null }) })
+    const r = await ruleaza(vezi, d)
+    expect(r.status).toBe(404)
+    expect(r.corp.eroare).toBe('POZE_FARA_POZA')
+    expect(d.jurnal.some(x => x[0] === 'semneazaCitire')).toBe(false)
+  })
+
+  it('calea manipulată în rând (altă fișă / alt bucket / traversare / alt rând / formă străină) = 500, NIMIC semnat', async () => {
+    const strica = [{ poza_path: `observatii/122/${P}.jpg` }, { poza_path: `teren/91/${P}.jpg` }, { poza_path: `observatii/${EMP}/../122/${P}.jpg` },
+      { poza_path: `observatii/${EMP}/${P}.jpg/x` }, { poza_path: `/observatii/${EMP}/${P}.jpg` }, { poza_path: `observatii/${EMP}/${P.toUpperCase()}.jpg` },
+      { poza_path: `observatii/${EMP}/${P}.png` }, { poza_path: `poze-incarcare/observatii/${EMP}/${P}.jpg` }, { poza_path: `observatii/0${EMP}/${P}.jpg` },
+      { poza_path: '' }, { poza_path: 5 }, { id: 2 }, { id: '1' }, { employee_id: null }, { employee_id: '121' }]
+    for (const x of strica) {
+      const d = dep({ user: HR_DA, randuri: () => rand(x) })
+      const r = await ruleaza(vezi, d)
+      expect(r.status, JSON.stringify(x)).toBe(500)
+      expect(d.jurnal.some(y => y[0] === 'semneazaCitire'), JSON.stringify(x)).toBe(false)
+    }
+    expect(pozaDinRand(rand().data, ID)).toEqual({ cale: CALE })
+    expect(pozaDinRand([rand().data], ID)).toBe(null)
+  })
+
+  it('Storage: obiectul lipsă = 404 POZE_FISIER_LIPSA; altă eroare / excepție = 502; URL străin întors de Storage = 500, netrimis', async () => {
+    const d = dep({ user: HR_DA, randuri: () => rand(), storage: { semneazaCitire: () => ({ data: null, error: { statusCode: '404', error: 'not_found', message: 'Object not found' } }) } })
+    expect((await ruleaza(vezi, d)).corp).toEqual({ ok: false, eroare: 'POZE_FISIER_LIPSA' })
+    const d2 = dep({ user: HR_DA, randuri: () => rand(), storage: { semneazaCitire: () => ({ data: null, error: { statusCode: '500', message: 'internal' } }) } })
+    expect((await ruleaza(vezi, d2)).status).toBe(502)
+    const d3 = dep({ user: HR_DA, randuri: () => rand(), storage: { semneazaCitire: () => { throw new Error('retea') } } })
+    expect((await ruleaza(vezi, d3)).status).toBe(502)
+    const S = ENV.SUPABASE_URL
+    for (const url of [`https://rau.test/storage/v1/object/sign/portal-observatii/${CALE}?token=t`, `${S}/storage/v1/object/sign/probe-citiri/${CALE}?token=t`,
+      `${S}/storage/v1/object/sign/portal-observatii/observatii/122/${P}.jpg?token=t`, `${S}/storage/v1/object/sign/portal-observatii/${CALE}`,
+      `${S}/storage/v1/object/public/portal-observatii/${CALE}?token=t`, `${S}/storage/v1/object/sign/portal-observatii/${CALE}?token=t#x`, 'nu-e-url', null]) {
+      const dx = dep({ user: HR_DA, randuri: () => rand(), storage: { semneazaCitire: () => ({ data: { signedUrl: url }, error: null }) } })
+      const r = await ruleaza(vezi, dx)
+      expect(r.status, String(url)).toBe(500)
+      expect(JSON.stringify(r.corp)).not.toContain('token')
+    }
+    expect(urlCitireValid(`${S}/storage/v1/object/sign/portal-observatii/${CALE}?token=t`, CALE, S)).toBe(true)
+    expect(urlCitireValid(`${S}/storage/v1/object/sign/portal-observatii/${CALE}?token=t`, CALE, undefined)).toBe(false)
+    expect(esteLipsa({ message: 'Object not found' })).toBe(true)
+    expect(esteLipsa({ statusCode: '500' })).toBe(false)
+  })
+
+  it('comutatorul oprit = 503 și pentru citire, nimic chemat', async () => {
+    const d = dep({ user: HR_DA, randuri: () => rand() })
+    d.deps.env = k => (k === 'POZE_UPLOAD_ACTIV' ? 'nu' : ENV[k])
+    expect((await ruleaza(vezi, d)).status).toBe(503)
+    expect(d.jurnal).toEqual([])
+  })
+
+  it('static: citirea rândului pleacă pe clientul cu JWT-ul cererii (RLS), coloane explicite; semnarea de citire doar în vezi_observatie', () => {
+    const idx = citeste('supabase/functions/poze-upload/index.ts')
+    expect(idx).toContain("citesteObservatie: (id: number) => c.from('portal_observatii').select('id, employee_id, poza_path').eq('id', id).maybeSingle(),")
+    expect(idx).toContain('semneazaCitire: (bucket: string, cale: string, secunde: number) => sb!.storage.from(bucket).createSignedUrl(cale, secunde),')
+    // sb (service_role) nu citește tabele: doar rpc + storage
+    expect(idx).not.toMatch(/sb!\.from\(/)
+    const shared = citeste('supabase/functions/_shared/pozeUpload.mjs')
+    expect([...shared.matchAll(/server\.semneazaCitire\(([^)]*)\)/g)].map(m => m[1])).toEqual(['BUCKET_OBSERVATII, p.cale, DURATA_CITIRE'])
+  })
+})
+
 describe('static: edge-ul, publicarea, secretele', () => {
   const idx = citeste('supabase/functions/poze-upload/index.ts')
   it('verify_jwt implicit (NU în lista NO_JWT); nepublicat; doar nume de variabile', () => {
@@ -348,7 +505,7 @@ describe('static: edge-ul, publicarea, secretele', () => {
   it('RPC-urile cere / verifica pleacă pe clientul cu JWT-ul cererii; service_role doar pentru Storage + încheiere', () => {
     expect(idx).toMatch(/createClient\(URL_SB, ANON, \{ \.\.\.optiuni, global: \{ headers: \{ Authorization: auth \} \} \}\)/)
     const shared = citeste('supabase/functions/_shared/pozeUpload.mjs')
-    expect([...shared.matchAll(/utilizator\.rpc\('([a-z_]+)'/g)].map(m => m[1]).sort()).toEqual(['fn_poze_upload_cere', 'fn_poze_upload_verifica'])
+    expect([...shared.matchAll(/utilizator\.rpc\('([a-z_]+)'/g)].map(m => m[1]).sort()).toEqual(['fn_concediu_este_hr', 'fn_poze_upload_cere', 'fn_poze_upload_verifica'])
     expect([...shared.matchAll(/server\.rpc\('([a-z_]+)'/g)].map(m => m[1])).toEqual(['fn_poze_upload_incheie', 'fn_poze_upload_incheie'])
     expect(shared).not.toMatch(/console\./)
   })
