@@ -51,6 +51,9 @@ Object.defineProperty(Deno, 'Command', { configurable: true, value: class {
 
 const { citesteDocument, proceseazaIngest, clasificaCere, PAUZE, ceas, _mare } = await import(new URL('./ingest.ts', import.meta.url).href)
 PAUZE.edgeMs = 0; PAUZE.edgeNeclarMs = 0
+// pauza după o poartă pe loturi căzută e ținută în memoria modulului, pe licitație: fără 0 aici, un test care o lasă căzută (#7)
+// face ca testul următor pe aceeași licitație să fie sărit în tăcere (ordinea testelor, nu codul)
+PAUZE.poartaLoturiMs = 0
 ceas.dormi = () => Promise.resolve()
 
 const PAG_TEXT = 'Caiet de sarcini: conducta PE100 SDR11 Dn110 montata in sant deschis la adancimea minima de 0.9 m, pe pat de nisip de 10 cm, cu banda avertizoare'
