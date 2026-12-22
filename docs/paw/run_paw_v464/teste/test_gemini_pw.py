@@ -560,7 +560,8 @@ def cu_text_scris(html, interior_nou):
     return html[:i] + interior_nou + interior + html[j:]
 
 
-UMBRE_ZERO = {"shadow_pagina": 0, "shadow_zona": 0, "custom_pagina": 0, "custom_zona": 0}     # r19: pagina reala (citire CDP 23.11)
+UMBRE_ZERO = {"shadow_pagina": 0, "shadow_zona": 0, "custom_pagina": 0, "custom_zona": 0,     # r19: pagina reala (citire CDP 23.11)
+              "fisiere_selectate": 0}                                                            # v4.6.7: 0 campuri de fisier cu fisiere (20.12)
 
 
 # --- r20: instantaneul CDP simulat. DOM.getDocument(depth -1, pierce) intoarce arborele in forma CDP (verificata in Edge 157, sonda_cdp.py):
@@ -5520,7 +5521,7 @@ class TestListaAlbaAtribute(unittest.TestCase):
         self.assertEqual(numar("_atribut_strain"), 2)                 # definitia + apelul din _acceptat
         self.assertEqual(numar("DESCRIERI_CUNOSCUTE"), 2)             # definitia + _motiv_descriere
         self.assertEqual(numar("ATRIBUTE_TINTA_DESCRIERE"), 2)
-        self.assertEqual(numar("ATR_GENERAT"), 2)
+        self.assertEqual(numar("ATR_GENERAT"), 4)                     # v4.6.7: + _doar_generate_goale, _semnatura_incarcator (incarcatorul ascuns)
         self.assertEqual(sum(l.count("_acceptat(") for l in cod), 9)              # definitia + cele 8 apeluri (r17: + clipboard; r18: + p / br)
         self.assertEqual(sum(l.count("_motiv_descriere(") for l in cod), 2)       # definitia + apelul din _necunoscute
         for vechi in ("VALORI_TEXT_CUNOSCUTE", "ATRIBUTE_TEXT", "FRAGMENTE_NUME_TEXT", "FORMA_IDENTIFICATOR", "_atribut_cu_text",
@@ -7010,15 +7011,21 @@ class TestUltimaPazaR18(unittest.TestCase):
         self.assertEqual([l.split("#")[0].rstrip() for l in c],
                          ["    _editor_unic(pg)", "    semn = _semn_locator(pg)", '    verifica_fara_umbre(_umbre_js(pg), "inainte_de_enter")',
                           "    info, umbre = _instantaneu(pg)", '    verifica_umbre_cdp(umbre, "inainte_de_enter")',
-                          '    verifica_fara_atasamente(info, semn, "inainte_de_enter")', LINIA_VERIFICA_R18, "    return info"])
+                          '    verifica_fara_atasamente(info, semn, "inainte_de_enter")',
+                          '    verifica_ua_atasament(umbre, "inainte_de_enter")',                  # v4.6.7b
+                          LINIA_VERIFICA_R18, "    return info"])
         self.assertEqual(sum(l.count("_ultima_paza(") for l in cod), 2)               # definitia + singurul apel (in trimite)
         self.assertFalse(any("_atasamente(pg)" in l for l in cod))                    # vechea paza separata a disparut
         self.assertFalse(any("NEVIZIBILE" in l for l in cod))
         self.assertEqual(sum(l.count("_text_editor(") for l in cod), 2)               # definitia + analizeaza_arbore
         # _necunoscute sare DOAR chip-urile / semnele (numarate si refuzate separat); nicio alta eticheta
+        # v4.6.7: + incarcatorul ascuns, care NU e sarit: subarborele lui trece prin _motive_incarcator (toate motivele blocante)
         c = corp("def _necunoscute(zona, editoare, ids=None):")
-        self.assertEqual([l.split("#")[0].rstrip() for l in c if l.split("#")[0].strip() == "continue"], ["            continue"] * 2)
+        self.assertEqual([l.split("#")[0].rstrip() for l in c if l.split("#")[0].strip() == "continue"], ["            continue"] * 3)
         self.assertIn("        if n.tag == CHIP or _e_semn(n):", c)
+        i_inc = [l.split("#")[0].rstrip() for l in c].index("        if not in_editor and _e_incarcator_ascuns(n):")
+        self.assertEqual([l.split("#")[0].rstrip() for l in c[i_inc + 1:i_inc + 3]],
+                         ["            out.extend(_motive_incarcator(n))", "            continue"])
         self.assertEqual(gp.EDITOR_TAGURI, ("p", "br"))
 
     # ---------- forma Quill a editorului ----------
@@ -7255,13 +7262,13 @@ class TestUmbreR19(unittest.TestCase):
         self.assertIn("    r = pg.evaluate(JS_UMBRE)", cod)
         self.assertEqual(sum(l.count("_instantaneu(") for l in cod), 3)               # definitia + _citeste_ciorna + _ultima_paza
         self.assertEqual(sum(l.count("verifica_fara_umbre(") for l in cod), 4)        # definitia + _paza_ciorna + _ultima_paza + stare
-        self.assertEqual(gp.CHEI_UMBRE, ("shadow_pagina", "shadow_zona", "custom_pagina", "custom_zona"))
+        self.assertEqual(gp.CHEI_UMBRE, ("shadow_pagina", "shadow_zona", "custom_pagina", "custom_zona", "fisiere_selectate"))   # v4.6.7
         js = gp.JS_UMBRE
         for parte in ("const Z = " + json.dumps(gp.ZONA), "E = " + json.dumps(gp.EDITOR),
                       "if (el.shadowRoot) { sp++; if (z) sz++; parcurge(el.shadowRoot, z); }", "parcurge(document, false);",
                       "ce.getName(el.constructor)", "ce.get(el.localName)", "ce.get(el.getAttribute('is'))",
                       "stramosi.has(el) || zone.some((z) => z.contains(el))",
-                      "return { shadow_pagina: sp, shadow_zona: sz, custom_pagina: cp, custom_zona: cz };"):
+                      "return { shadow_pagina: sp, shadow_zona: sz, custom_pagina: cp, custom_zona: cz, fisiere_selectate: fs };"):
             self.assertIn(parte, js)
         self.assertNotIn("outerHTML", js)                                             # r20: HTML-ul nu mai vine din pagina
         self.assertFalse(hasattr(gp, "JS_INSTANTANEU"))
@@ -7381,7 +7388,9 @@ class TestUmbreCdpR20(unittest.TestCase):
             self.assertEqual((i["editoare"], i["atasamente"], i["semne"], i["necunoscute"]), (1, 0, 0, 0), msg=s)
             info, u = self.an_cdp(h, cu_umbra(div_din_zona, "closed"))
             self.assertEqual((info["editoare"], info["atasamente"], info["semne"], info["necunoscute"]), (1, 0, 0, 0), msg=s)
-            self.assertEqual(u, {"deschise": 0, "inchise": 1, "alt_tip": 0, "ua_pagina": 0, "ua_zona": 0, "documente_iframe": 0})
+            self.assertEqual(u, {"deschise": 0, "inchise": 1, "alt_tip": 0, "ua_pagina": 0, "ua_zona": 0, "documente_iframe": 0,
+                                 "ua_incarcator": 0,                                    # v4.6.7: + ua_incarcator
+                                 "ua_atasament": 0, "ua_gazde": []})                    # v4.6.7b
             # prezenta de la inceput: refuz la prima paza, nicio actiune
             self.assertEqual(ruleaza_trimite(gp, FakePg(h, cdp_doc=cu_umbra(div_din_zona, "closed"))), ("ciorna_necunoscuta", []), msg=s)
             # aparuta doar la ultima paza: refuz inainte de Enter, din acelasi instantaneu
@@ -7550,7 +7559,7 @@ class TestUmbreCdpR20(unittest.TestCase):
             a = gp.analizeaza_ciorna(h)
             b, u = self.an_cdp(h)
             self.assertEqual(a, b, msg=h[:80])
-            self.assertEqual(u, dict((k, 0) for k in gp.CHEI_UMBRE_CDP))
+            self.assertEqual(u, dict([(k, 0) for k in gp.CHEI_UMBRE_CDP] + [("ua_gazde", [])]))     # v4.6.7b: + ua_gazde
         # template: continutul (templateContent in CDP) e copil al lui <template>, ca in HTMLParser
         h = html_captura("mediu", extra_zona="<template><span>continut strain arbitrar</span></template>")
         self.assertEqual(self.an_cdp(h)[0], gp.analizeaza_ciorna(h))
@@ -7660,7 +7669,8 @@ class TestUmbreCdpR20(unittest.TestCase):
         self.assertEqual(sum(l.count("analizeaza_arbore(") for l in cod), 3)          # definitia + analizeaza_ciorna + _instantaneu
         self.assertEqual(sum(l.count("verifica_umbre_cdp(") for l in cod), 4)         # definitia + _paza_ciorna + _ultima_paza + stare
         self.assertEqual(gp.LIMITA_TEXT_CDP, 10000)
-        self.assertEqual(gp.CHEI_UMBRE_CDP, ("deschise", "inchise", "alt_tip", "ua_pagina", "ua_zona", "documente_iframe"))
+        self.assertEqual(gp.CHEI_UMBRE_CDP, ("deschise", "inchise", "alt_tip", "ua_pagina", "ua_zona", "documente_iframe",
+                                             "ua_incarcator", "ua_atasament"))         # v4.6.7, v4.6.7b
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------
@@ -9312,6 +9322,753 @@ class TestV466Automat(unittest.TestCase):
             for st in STARI_F5:
                 self.assertEqual(m.analizeaza_ciorna(html_f5b(st))["blocante"], 0, msg=(inl[0][0], st))
 
+
+# --- v4.6.7 (20.12.2026): incarcatorul ascuns al meniului "+" randat de Gemini IN zona casetei (pagina noua: "Nano Banana 3", moduri
+# Neon / Heliu). Literalele sunt GENERATE din capturi reale doar-citire (paw-data\out\paw_v467_calibrare\, tab-ul Gemini din Edge 9333,
+# ciorna goala, nimic atasat, files.length = 0 pe cele 3 campuri; generator claude-tasks\paw_fix_2012\genereaza_fixture_d20.py), aceeasi
+# forma ca CAPTURA_Z23S (zona exterioara input-container, adancime, tag, atribute in ordinea din pagina, textul propriu brut). D20 =
+# captura_d20_gol.json (chat nou, prima vedere, modul Neon); D20B = cap_nou.json (chat nou dupa testul de canal, modul Automat, varianta
+# cu "Alte optiuni de incarcare"). Descendentii editorului NU intra. Nimic completat, nimic dedus.
+CAPTURA_D20 = (
+    (0, 'input-container', (('_ngcontent-ng-c3180497493', ''), ('trace', ''), ('class', 'hide-on-print ng-tns-c2961135276-31 ng-tns-c3180497493-30 input-gradient-overlay edge-to-edge lm-input-redesign grow-input-downwards ng-star-inserted'), ('_nghost-ng-c2961135276', ''), ('style', ''),), ''),
+    (1, 'span', (('_ngcontent-ng-c2961135276', ''), ('aria-atomic', 'true'), ('aria-live', 'polite'), ('role', 'status'), ('class', 'cdk-visually-hidden inline-upgrade-banner-live-region ng-tns-c2961135276-31 ng-star-inserted'),), ''),
+    (1, 'back-to-bottom-fab', (('_ngcontent-ng-c2961135276', ''), ('class', 'back-to-bottom-fab ng-tns-c2961135276-31 ng-star-inserted'), ('_nghost-ng-c2429588410', ''),), ''),
+    (2, 'button', (('_ngcontent-ng-c2429588410', ''), ('type', 'button'), ('aria-label', 'Deruleaz\u0103 \xeen jos'), ('class', 'back-to-bottom-fab'), ('aria-hidden', 'true'), ('tabindex', '-1'), ('jslog', '353361;track:generic_click'),), ''),
+    (3, 'gem-icon', (('_ngcontent-ng-c2429588410', ''), ('fonticonname', 'arrow_downward'), ('size', 'medium'), ('_nghost-ng-c2646729027', ''),), ''),
+    (4, 'mat-icon', (('_ngcontent-ng-c2646729027', ''), ('role', 'img'), ('class', 'mat-icon notranslate lm-icon-m google-symbols mat-ligature-font mat-icon-no-color ng-star-inserted'), ('aria-hidden', 'true'), ('data-mat-icon-type', 'font'), ('data-mat-icon-name', 'arrow_downward'), ('data-mat-icon-namespace', ''), ('fonticon', 'arrow_downward'), ('style', 'font-family: "Google Symbols";'),), ''),
+    (1, 'div', (('_ngcontent-ng-c2961135276', ''), ('class', 'input-area-container ng-tns-c2961135276-31 ng-trigger ng-trigger-inputAreaAnimation ng-star-inserted is-zero-state'), ('style', '--initial-input-half-height: 75px; position: absolute; bottom: 50vh; transform: translateY(var(--input-area-transform-y, calc(100% - var(--initial-input-half-height))));'),), ''),
+    (2, 'file-drop-indicator', (('_ngcontent-ng-c2961135276', ''), ('_nghost-ng-c1686317812', ''), ('class', 'ng-tns-c1686317812-34 ng-tns-c2961135276-31 ng-star-inserted'), ('data-filedrop-id', 'chat-window-input-container'),), ''),
+    (2, 'input-area-v2', (('_ngcontent-ng-c2961135276', ''), ('trace', ''), ('_nghost-ng-c879142643', ''), ('class', 'ng-tns-c879142643-32 ng-tns-c2961135276-31 ui-improvements-phase-1 with-toolbox-drawer input-box-shadow discovery-feed-theme single-line-input lm-input-redesign ng-star-inserted'), ('style', ''),), ''),
+    (3, 'div', (('_ngcontent-ng-c879142643', ''), ('uireadyparent', ''), ('data-node-type', 'input-area'), ('class', 'input-area ng-tns-c879142643-32 children-ready is-zero-state'),), ''),
+    (4, 'auto-suggest', (('_ngcontent-ng-c879142643', ''), ('trace', ''), ('_nghost-ng-c457231812', ''), ('class', 'ng-tns-c457231812-33 ng-tns-c879142643-32 ng-star-inserted'),), ''),
+    (4, 'fieldset', (('_ngcontent-ng-c879142643', ''), ('role', 'none'), ('class', 'input-area-fieldset ng-tns-c879142643-32'),), ''),
+    (5, 'div', (('_ngcontent-ng-c879142643', ''), ('xapfileselectordropzone', ''), ('tooltipanchorposition', 'above-center'), ('class', 'text-input-field ng-tns-c879142643-32 simplified-input-area'), ('jslog', '303810;track:impression'),), ''),
+    (6, 'div', (('_ngcontent-ng-c879142643', ''), ('class', 'leading-actions-wrapper ng-tns-c879142643-32 has-model-picker ng-star-inserted'),), ''),
+    (7, 'simplified-input-menu', (('_ngcontent-ng-c879142643', ''), ('trace', ''), ('class', 'simplified-input-menu ng-tns-c879142643-32 ng-star-inserted'), ('_nghost-ng-c2457828337', ''),), ''),
+    (8, 'div', (('_ngcontent-ng-c2457828337', ''), ('class', 'simplified-input-menu-container'),), ''),
+    (9, 'span', (('_ngcontent-ng-c2457828337', ''), ('cdk-overlay-origin', ''),), ''),
+    (10, 'gem-icon-button', (('_ngcontent-ng-c2457828337', ''), ('theme', 'lm'), ('type', 'onSurface'), ('ariahaspopup', 'menu'), ('arialabel', '\xcenc\u0103rcare \u0219i instrumente'), ('class', 'menu-button gem-menu-button open gem-button gem-button-badge-size-small gem-button-size-small gem-button-type-on-surface lm-enabled ng-star-inserted'), ('_nghost-ng-c1269988307', ''),), ''),
+    (11, 'button', (('_ngcontent-ng-c1269988307', ''), ('matbadgeposition', 'after'), ('maticonbutton', ''), ('class', 'mdc-icon-button mat-mdc-icon-button mat-mdc-button-base mat-badge mat-unthemed mat-badge-overlap mat-badge-above mat-badge-after mat-badge-small mat-badge-hidden ng-star-inserted'), ('mat-ripple-loader-class-name', 'mat-mdc-button-ripple'), ('mat-ripple-loader-centered', ''), ('aria-expanded', 'false'), ('aria-haspopup', 'menu'), ('aria-label', '\xcenc\u0103rcare \u0219i instrumente'), ('jslog', '300142;track:generic_click,impression'), ('aria-disabled', 'false'),), ''),
+    (12, 'span', (('class', 'mat-mdc-button-persistent-ripple mdc-icon-button__ripple'),), ''),
+    (12, 'gem-icon', (('_ngcontent-ng-c1269988307', ''), ('_nghost-ng-c2646729027', ''),), ''),
+    (13, 'mat-icon', (('_ngcontent-ng-c2646729027', ''), ('role', 'img'), ('class', 'mat-icon notranslate lm-icon-l lumi-symbols mat-ligature-font mat-icon-no-color ng-star-inserted'), ('aria-hidden', 'true'), ('data-mat-icon-type', 'font'), ('data-mat-icon-name', 'plus'), ('data-mat-icon-namespace', 'lumi-symbols'), ('fonticon', 'plus'),), ''),
+    (12, 'span', (('class', 'mat-focus-indicator'),), ''),
+    (12, 'span', (('class', 'mat-mdc-button-touch-target'),), ''),
+    (12, 'span', (('class', 'mat-ripple mat-mdc-button-ripple'),), ''),
+    (9, 'toolbox-drawer', (('_ngcontent-ng-c2457828337', ''), ('trace', ''), ('_nghost-ng-c4007716923', ''), ('class', 'ng-tns-c4007716923-35 ng-star-inserted'), ('style', ''),), ''),
+    (10, 'div', (('_ngcontent-ng-c4007716923', ''), ('class', 'ng-tns-c4007716923-35 toolbox-drawer-container ng-trigger ng-trigger-toolboxDrawerEnter'), ('jslog', '251251;track:impression'),), ''),
+    (9, 'div', (('_ngcontent-ng-c2457828337', ''), ('aria-hidden', 'true'), ('class', 'hidden-uploader ng-star-inserted'),), ''),
+    (10, 'uploader', (('_ngcontent-ng-c2457828337', ''), ('trace', ''), ('_nghost-ng-c1126543032', ''),), ''),
+    (11, 'div', (('_ngcontent-ng-c1126543032', ''), ('class', 'simplified-file-uploader ng-star-inserted'),), ''),
+    (12, 'mat-action-list', (('_ngcontent-ng-c1126543032', ''), ('role', 'menu'), ('aria-label', 'Op\u021biuni pentru \xeenc\u0103rcarea fi\u0219ierelor'), ('class', 'mat-mdc-action-list mat-mdc-list-base mdc-list ui-improvements-phase-1 simplified-input-menu ng-star-inserted'), ('jslog', '303812;track:impression'), ('aria-disabled', 'false'),), ''),
+    (13, 'images-files-uploader', (('_ngcontent-ng-c1126543032', ''), ('data-test-id', 'uploader-images-files-button-advanced'), ('_nghost-ng-c3773401387', ''), ('class', 'ng-star-inserted'),), ''),
+    (14, 'button', (('_ngcontent-ng-c3773401387', ''), ('mat-list-item', ''), ('lmmenuitemtheme', ''), ('role', 'menuitem'), ('aria-haspopup', 'dialog'), ('data-test-id', 'local-images-files-uploader-button'), ('class', 'mat-mdc-list-item mdc-list-item mat-mdc-list-item-interactive mdc-list-item--with-leading-icon lm-menu-item-theme mat-mdc-list-item-single-line mdc-list-item--with-one-line ng-star-inserted'), ('type', 'button'), ('aria-label', '\xcencarc\u0103 fi\u0219iere. Documente, date, fi\u0219iere cu cod'), ('jslog', '255324;track:generic_click,impression;BardVeMetadataKey:W251bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLFtdXQ=='), ('aria-disabled', 'false'),), ''),
+    (15, 'gem-icon', (('_ngcontent-ng-c3773401387', ''), ('matlistitemicon', ''), ('size', 'medium'), ('data-test-id', 'local-images-files-uploader-icon'), ('class', 'mat-mdc-list-item-icon menu-icon gem-menu-item-icon mdc-list-item__start ng-star-inserted'), ('_nghost-ng-c2646729027', ''),), ''),
+    (16, 'mat-icon', (('_ngcontent-ng-c2646729027', ''), ('role', 'img'), ('class', 'mat-icon notranslate lm-icon-m lumi-symbols mat-ligature-font mat-icon-no-color ng-star-inserted'), ('aria-hidden', 'true'), ('data-mat-icon-type', 'font'), ('data-mat-icon-name', 'attach_file'), ('data-mat-icon-namespace', 'lumi-symbols'), ('fonticon', 'attach_file'),), ''),
+    (15, 'span', (('class', 'mdc-list-item__content'),), ''),
+    (16, 'span', (('class', 'mat-mdc-list-item-unscoped-content mdc-list-item__primary-text'),), ''),
+    (17, 'div', (('_ngcontent-ng-c3773401387', ''), ('class', 'flex content'),), ''),
+    (18, 'span', (('_ngcontent-ng-c3773401387', ''), ('class', 'item menu-entry-with-badge'),), ''),
+    (19, 'span', (('_ngcontent-ng-c3773401387', ''), ('class', 'menu-text gem-menu-item-label'),), '\xcencarc\u0103 fi\u0219iere'),
+    (15, 'div', (('class', 'mat-focus-indicator'),), ''),
+    (14, 'input', (('_ngcontent-ng-c3773401387', ''), ('multiple', ''), ('type', 'file'), ('class', 'hidden-file-input'), ('accept', '.txt,.pdf,.doc,.docx,.dot,.dotx,.rtf,.hwp,.hwpx,.odt,.pptx,.3dm,.3dml,.appcache,.ascii,.brf,.cnd,.copyright,.csvs,.diff,.dms,.dot,.dsc,.etx,.flt,.flx,.fly,.gcd,.ged,.hans,.hgl,.ics,.ifb,.markdown,.mc2,.md,.miz,.mpf,.pot,.provn,.roff,.rst,.sfv,.soa,.spdx,.srt,.tex,.text,.txt,.vcard,.vcf,.vcs,.vfk,.vtt,.asm,.asset,.bib,.boo,.c,.c++,.cc,.ccc,.clang-format,.class,.cls,.coffee,.conf,.config,.cpp,.cql,.cs,.csh,.css,.cu,.cuh,.curl,.cxx,.d,.dart,.el,.erl,.es,.ets,.flake8,.gitignore,.go,.gv,.h,.h++,.hh,.hpp,.hrl,.hs,.htc,.htm,.html,.hxx,.in,.ini,.ipynb,.jad,.java,.js,.json,.json5,.jsx,.jtd,.kt,.ktm,.lhs,.local,.lsp,.ltx,.lua,.m,.manifest,.map,.md,.meta,.metal,.mjs,.mm,.mo,.n3,.p,.pas,.patch,.php,.pie,.pl,.pm,.po,.properties,.ps1,.py,.r,.rb,.rmd,.rs,.s,.sample,.sass,.sc,.scala,.scm,.scss,.sgm,.sgml,.sh,.shaclc,.shex,.shtml,.si,.sl,.sos,.spo,.sql,.sty,.swift,.symbols,.t,.tag,.tcl,.tk,.tm,.toml,.tr,.ts,.tsx,.ttl,.types,.uri,.uris,.vue,.wgsl,.wml,.wmls,.xml,.yaml,.yml,.zone,.zsh,.csv,.tsv,.xls,.xlsx,.zip'), ('style', ''),), ''),
+    (14, 'div', (('_ngcontent-ng-c3773401387', ''),), ''),
+    (15, 'button', (('_ngcontent-ng-c3773401387', ''), ('xapfileselectortrigger', ''), ('tabindex', '-1'), ('aria-hidden', 'true'), ('class', 'hidden-local-file-image-selector-button'),), ''),
+    (13, 'drive-uploader', (('_ngcontent-ng-c1126543032', ''), ('_nghost-ng-c1310558050', ''), ('class', 'ng-star-inserted'),), ''),
+    (14, 'button', (('_ngcontent-ng-c1310558050', ''), ('mat-list-item', ''), ('lmmenuitemtheme', ''), ('gemtooltipposition', 'right'), ('role', 'menuitem'), ('aria-haspopup', 'dialog'), ('data-test-id', 'uploader-drive-button'), ('class', 'mat-mdc-list-item mdc-list-item mat-mdc-tooltip-trigger mat-mdc-list-item-interactive mdc-list-item--with-leading-icon mat-mdc-tooltip-disabled lm-menu-item-theme mat-mdc-list-item-single-line mdc-list-item--with-one-line ng-star-inserted'), ('type', 'button'), ('aria-label', 'Adaug\u0103 din Drive. Foi de calcul, Documente, Prezent\u0103ri'), ('jslog', '214149;track:generic_click,impression;BardVeMetadataKey:W251bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLFtdXQ=='), ('aria-disabled', 'false'),), ''),
+    (15, 'mat-icon', (('_ngcontent-ng-c1310558050', ''), ('role', 'img'), ('matlistitemicon', ''), ('fonticon', 'drive'), ('class', 'mat-icon notranslate mat-mdc-list-item-icon menu-icon gem-menu-item-icon google-symbols mat-ligature-font mat-icon-no-color mdc-list-item__start ng-star-inserted'), ('aria-hidden', 'true'), ('data-mat-icon-type', 'font'), ('data-mat-icon-name', 'drive'),), ''),
+    (15, 'span', (('class', 'mdc-list-item__content'),), ''),
+    (16, 'span', (('class', 'mat-mdc-list-item-unscoped-content mdc-list-item__primary-text'),), ''),
+    (17, 'div', (('_ngcontent-ng-c1310558050', ''), ('class', 'flex content'),), ''),
+    (18, 'span', (('_ngcontent-ng-c1310558050', ''), ('class', 'item'),), ''),
+    (19, 'div', (('_ngcontent-ng-c1310558050', ''), ('class', 'menu-text gem-menu-item-label menu-entry-with-badge'),), 'Adaug\u0103 din Drive'),
+    (15, 'div', (('class', 'mat-focus-indicator'),), ''),
+    (11, 'input', (('_ngcontent-ng-c1126543032', ''), ('multiple', ''), ('type', 'file'), ('class', 'hidden-file-input ng-star-inserted'), ('accept', 'image/*,video/*'), ('style', ''),), ''),
+    (11, 'input', (('_ngcontent-ng-c1126543032', ''), ('multiple', ''), ('type', 'file'), ('class', 'hidden-file-input ng-star-inserted'), ('accept', '.txt,.pdf,.doc,.docx,.dot,.dotx,.rtf,.hwp,.hwpx,.odt,.pptx,.3dm,.3dml,.appcache,.ascii,.brf,.cnd,.copyright,.csvs,.diff,.dms,.dot,.dsc,.etx,.flt,.flx,.fly,.gcd,.ged,.hans,.hgl,.ics,.ifb,.markdown,.mc2,.md,.miz,.mpf,.pot,.provn,.roff,.rst,.sfv,.soa,.spdx,.srt,.tex,.text,.txt,.vcard,.vcf,.vcs,.vfk,.vtt,.asm,.asset,.bib,.boo,.c,.c++,.cc,.ccc,.clang-format,.class,.cls,.coffee,.conf,.config,.cpp,.cql,.cs,.csh,.css,.cu,.cuh,.curl,.cxx,.d,.dart,.el,.erl,.es,.ets,.flake8,.gitignore,.go,.gv,.h,.h++,.hh,.hpp,.hrl,.hs,.htc,.htm,.html,.hxx,.in,.ini,.ipynb,.jad,.java,.js,.json,.json5,.jsx,.jtd,.kt,.ktm,.lhs,.local,.lsp,.ltx,.lua,.m,.manifest,.map,.md,.meta,.metal,.mjs,.mm,.mo,.n3,.p,.pas,.patch,.php,.pie,.pl,.pm,.po,.properties,.ps1,.py,.r,.rb,.rmd,.rs,.s,.sample,.sass,.sc,.scala,.scm,.scss,.sgm,.sgml,.sh,.shaclc,.shex,.shtml,.si,.sl,.sos,.spo,.sql,.sty,.swift,.symbols,.t,.tag,.tcl,.tk,.tm,.toml,.tr,.ts,.tsx,.ttl,.types,.uri,.uris,.vue,.wgsl,.wml,.wmls,.xml,.yaml,.yml,.zone,.zsh,.csv,.tsv,.xls,.xlsx,.zip'), ('style', ''),), ''),
+    (11, 'button', (('_ngcontent-ng-c1126543032', ''), ('xapfileselectortrigger', ''), ('aria-hidden', 'true'), ('tabindex', '-1'), ('data-test-id', 'hidden-local-image-upload-button'), ('class', 'hidden-local-upload-button'),), ''),
+    (11, 'button', (('_ngcontent-ng-c1126543032', ''), ('xapfileselectortrigger', ''), ('aria-hidden', 'true'), ('tabindex', '-1'), ('data-test-id', 'hidden-local-file-upload-button'), ('class', 'hidden-local-file-upload-button'),), ''),
+    (11, 'button', (('_ngcontent-ng-c1126543032', ''), ('xapfileselectortrigger', ''), ('aria-hidden', 'true'), ('tabindex', '-1'), ('class', 'hidden-local-upload-button hidden-local-images-upload-button'),), ''),
+    (11, 'button', (('_ngcontent-ng-c1126543032', ''), ('xapfileselectortrigger', ''), ('aria-hidden', 'true'), ('tabindex', '-1'), ('class', 'hidden-local-upload-button'),), ''),
+    (6, 'div', (('_ngcontent-ng-c879142643', ''), ('class', 'ng-tns-c879142643-32 ng-star-inserted single-line-format'), ('style', '--chat-container-height: 521;'),), ''),
+    (7, 'div', (('_ngcontent-ng-c879142643', ''), ('class', 'text-input-field-main-area ng-tns-c879142643-32'),), ''),
+    (8, 'div', (('_ngcontent-ng-c879142643', ''), ('data-test-id', 'textarea-inner'), ('class', 'text-input-field_textarea-inner ng-tns-c879142643-32'),), ''),
+    (9, 'div', (('_ngcontent-ng-c879142643', ''), ('data-test-id', 'textarea-wrapper'), ('class', 'ng-tns-c879142643-32 textarea-wrapper'),), ''),
+    (10, 'rich-textarea', (('_ngcontent-ng-c879142643', ''), ('atmentions', ''), ('class', 'text-input-field_textarea ql-container ql-bubble ng-tns-c879142643-32 enterprise simplified-input ng-untouched ng-valid ng-star-inserted ng-pristine'), ('_nghost-ng-c2823646710', ''), ('enterkeyhint', 'send'), ('jslog', '356556;track:generic_click,impression'), ('aria-haspopup', 'menu'), ('dir', 'ltr'), ('style', '--textarea-max-rows: 7; --chat-container-height: 521px;'),), ''),
+    (11, 'div', (('class', 'ql-editor textarea new-input-ui rich-query-formatting-enabled input-url-linkification-enabled inline-chips-enabled ql-blank'), ('data-gramm', 'false'), ('contenteditable', 'true'), ('dir', 'ltr'), ('role', 'textbox'), ('aria-multiline', 'true'), ('aria-label', 'Introdu o solicitare pentru Gemini'), ('data-placeholder', '\xcentreab\u0103 Gemini'), ('style', ''),), ''),
+    (11, 'div', (('class', 'ql-clipboard'), ('contenteditable', 'true'), ('tabindex', '-1'), ('style', ''),), ''),
+    (10, 'at-mentions-menu-v2', (('_nghost-ng-c1212899598', ''), ('class', 'ng-tns-c879142643-32 ng-star-inserted'), ('style', ''),), ''),
+    (6, 'div', (('_ngcontent-ng-c879142643', ''), ('class', 'trailing-actions-wrapper ng-tns-c879142643-32 with-model-picker'),), ''),
+    (7, 'div', (('_ngcontent-ng-c879142643', ''), ('class', 'model-picker-container ng-tns-c879142643-32 ng-star-inserted'), ('style', ''),), ''),
+    (8, 'bard-mode-switcher', (('_ngcontent-ng-c879142643', ''), ('trace', ''), ('tooltipanchorposition', 'above-end'), ('class', 'ng-tns-c879142643-32'), ('_nghost-ng-c2058289974', ''),), ''),
+    (9, 'div', (('_ngcontent-ng-c2058289974', ''), ('role', 'group'), ('class', 'pill-ui-logo-container gem-menu-redesign under-input ng-star-inserted'),), ''),
+    (10, 'button', (('_ngcontent-ng-c2058289974', ''), ('cdkoverlayorigin', ''), ('gemmenutrigger', ''), ('mat-button', ''), ('periodictabletrigger', ''), ('gemtooltipposition', 'below'), ('data-test-id', 'bard-mode-menu-button'), ('class', 'mdc-button mat-mdc-button-base mat-mdc-tooltip-trigger input-area-switch mat-mdc-button mat-unthemed lm-enabled'), ('mat-ripple-loader-class-name', 'mat-mdc-button-ripple'), ('type', 'button'), ('aria-label', 'Deschide selectorul de moduri, momentan Neon'), ('jslog', '206752;track:generic_click,impression;BardVeMetadataKey:W251bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsWyJlNmZhNjA5YzNmYTI1NWMwIl1d;mutable:true'), ('tabindex', '0'), ('aria-disabled', 'false'), ('aria-haspopup', 'true'), ('aria-expanded', 'false'), ('aria-controls', 'ng-menu-a9334-11'), ('aria-describedby', 'cdk-describedby-message-ng-1-57'), ('cdk-describedby-host', 'ng-1'),), ''),
+    (11, 'span', (('class', 'mat-mdc-button-persistent-ripple mdc-button__ripple'),), ''),
+    (11, 'span', (('class', 'mdc-button__label'),), ''),
+    (12, 'div', (('_ngcontent-ng-c2058289974', ''), ('data-test-id', 'logo-pill-label-container'), ('class', 'logo-pill-label-container input-area-switch-label ng-star-inserted'),), ''),
+    (13, 'span', (('_ngcontent-ng-c2058289974', ''), ('class', 'gds-body-m picker-primary-text ng-star-inserted'),), 'Neon'),
+    (13, 'gem-icon', (('_ngcontent-ng-c2058289974', ''), ('fonticonname', 'keyboard_arrow_down'), ('size', 'large'), ('class', 'dropdown-icon ng-star-inserted'), ('_nghost-ng-c2646729027', ''),), ''),
+    (14, 'mat-icon', (('_ngcontent-ng-c2646729027', ''), ('role', 'img'), ('class', 'mat-icon notranslate lm-icon-l lumi-symbols mat-ligature-font mat-icon-no-color ng-star-inserted'), ('aria-hidden', 'true'), ('data-mat-icon-type', 'font'), ('data-mat-icon-name', 'keyboard_arrow_down'), ('data-mat-icon-namespace', 'lumi-symbols'), ('fonticon', 'keyboard_arrow_down'),), ''),
+    (11, 'span', (('class', 'mat-focus-indicator'),), ''),
+    (11, 'span', (('class', 'mat-mdc-button-touch-target'),), ''),
+    (11, 'span', (('class', 'mat-ripple mat-mdc-button-ripple'),), ''),
+    (10, 'gem-popover', (('_ngcontent-ng-c2058289974', ''), ('glassmenutheme', ''), ('_nghost-ng-c1684451392', ''),), ''),
+    (7, 'div', (('_ngcontent-ng-c879142643', ''), ('class', 'input-buttons-wrapper-bottom persistent-mic ng-tns-c879142643-32'),), ''),
+    (8, 'div', (('_ngcontent-ng-c879142643', ''), ('tooltipanchorposition', 'above-end'), ('class', 'mic-button-container persistent-mic ng-tns-c879142643-32 ng-trigger ng-trigger-slide ng-star-inserted'),), ''),
+    (9, 'speech-dictation-mic-button', (('_ngcontent-ng-c879142643', ''), ('class', 'speech-dictation-mic-button ng-tns-c879142643-32 ng-star-inserted'), ('_nghost-ng-c2702447744', ''), ('style', ''),), ''),
+    (10, 'div', (('_ngcontent-ng-c2702447744', ''), ('data-node-type', 'speech_dictation_mic_button'), ('class', 'gem-mic-button-wrapper lm-enabled ng-star-inserted'),), ''),
+    (11, 'gem-icon-button', (('_ngcontent-ng-c2702447744', ''), ('type', 'onSurface'), ('class', 'mat-mdc-tooltip-trigger speech_dictation_mic_button gem-button gem-button-badge-size-small gem-button-size-small gem-button-type-on-surface lm-enabled'), ('_nghost-ng-c1269988307', ''), ('aria-describedby', 'cdk-describedby-message-ng-1-35'), ('cdk-describedby-host', 'ng-1'),), ''),
+    (12, 'button', (('_ngcontent-ng-c1269988307', ''), ('matbadgeposition', 'after'), ('maticonbutton', ''), ('class', 'mdc-icon-button mat-mdc-icon-button mat-mdc-button-base mat-badge mat-unthemed mat-badge-overlap mat-badge-above mat-badge-after mat-badge-small mat-badge-hidden ng-star-inserted'), ('mat-ripple-loader-uninitialized', ''), ('mat-ripple-loader-class-name', 'mat-mdc-button-ripple'), ('mat-ripple-loader-centered', ''), ('aria-label', 'Dicteaz\u0103 (^\u21e7D)'), ('aria-pressed', 'false'), ('jslog', '175863;track:generic_click,impression'), ('aria-disabled', 'false'),), ''),
+    (13, 'span', (('class', 'mat-mdc-button-persistent-ripple mdc-icon-button__ripple'),), ''),
+    (13, 'gem-icon', (('_ngcontent-ng-c1269988307', ''), ('_nghost-ng-c2646729027', ''),), ''),
+    (14, 'mat-icon', (('_ngcontent-ng-c2646729027', ''), ('role', 'img'), ('class', 'mat-icon notranslate lm-icon-l lumi-symbols mat-ligature-font mat-icon-no-color ng-star-inserted'), ('aria-hidden', 'true'), ('data-mat-icon-type', 'font'), ('data-mat-icon-name', 'mic'), ('data-mat-icon-namespace', 'lumi-symbols'), ('fonticon', 'mic'),), ''),
+    (13, 'span', (('class', 'mat-focus-indicator'),), ''),
+    (13, 'span', (('class', 'mat-mdc-button-touch-target'),), ''),
+    (11, 'div', (('_ngcontent-ng-c2702447744', ''), ('class', 'circle-overlay'),), ''),
+    (1, 'hallucination-disclaimer', (('_ngcontent-ng-c2961135276', ''), ('aligntext', 'center'), ('class', 'hallucination-disclaimer ng-tns-c2961135276-31 enable-luminous-disclaimer-updates ng-star-inserted'), ('_nghost-ng-c2314951225', ''),), ''),
+    (2, 'div', (('_ngcontent-ng-c2314951225', ''), ('class', 'capabilities-disclaimer'), ('style', '--align-text: center;'),), ''),
+    (3, 'p', (('_ngcontent-ng-c2314951225', ''), ('data-test-id', 'empty-disclaimer'), ('class', 'gds-body-s empty-disclaimer desktop-spacing ng-star-inserted'), ('style', ''),), ''),
+    (4, 'br', (('_ngcontent-ng-c2314951225', ''), ('class', 'ng-star-inserted'),), ''),
+)
+DESCRIERI_D20 = {'cdk-describedby-message-ng-1-57': 'Schimb\u0103 modelul (^\u21e7M)', 'cdk-describedby-message-ng-1-35': 'Dicteaz\u0103 (^\u21e7D)'}
+CAPTURA_D20B = (
+    (0, 'input-container', (('_ngcontent-ng-c1486428579', ''), ('trace', ''), ('class', 'hide-on-print input-gradient-overlay edge-to-edge lm-input-redesign grow-input-downwards ng-tns-c994061088-2'), ('_nghost-ng-c994061088', ''),), ''),
+    (1, 'span', (('_ngcontent-ng-c994061088', ''), ('aria-atomic', 'true'), ('aria-live', 'polite'), ('role', 'status'), ('class', 'cdk-visually-hidden inline-upgrade-banner-live-region'),), ''),
+    (1, 'back-to-bottom-fab', (('_ngcontent-ng-c994061088', ''), ('class', 'back-to-bottom-fab ng-tns-c994061088-2 ng-star-inserted'), ('_nghost-ng-c3908318682', ''),), ''),
+    (2, 'button', (('_ngcontent-ng-c3908318682', ''), ('type', 'button'), ('aria-label', 'Deruleaz\u0103 \xeen jos'), ('class', 'back-to-bottom-fab'), ('aria-hidden', 'true'), ('tabindex', '-1'), ('jslog', '353361;track:generic_click'),), ''),
+    (3, 'gem-icon', (('_ngcontent-ng-c3908318682', ''), ('fonticonname', 'arrow_downward'), ('size', 'medium'), ('_nghost-ng-c1958749724', ''),), ''),
+    (4, 'mat-icon', (('_ngcontent-ng-c1958749724', ''), ('role', 'img'), ('class', 'mat-icon notranslate lm-icon-m google-symbols mat-ligature-font mat-icon-no-color ng-star-inserted'), ('aria-hidden', 'true'), ('data-mat-icon-type', 'font'), ('data-mat-icon-name', 'arrow_downward'), ('data-mat-icon-namespace', ''), ('fonticon', 'arrow_downward'), ('style', 'font-family: "Google Symbols";'),), ''),
+    (1, 'div', (('_ngcontent-ng-c994061088', ''), ('class', 'input-area-container is-zero-state ng-trigger ng-trigger-inputAreaAnimation'), ('style', '--initial-input-half-height: 32px; position: absolute; bottom: 50vh; transform: translateY(var(--input-area-transform-y, calc(100% - var(--initial-input-half-height))));'),), ''),
+    (2, 'file-drop-indicator', (('_ngcontent-ng-c994061088', ''), ('_nghost-ng-c3308609699', ''), ('class', 'ng-tns-c3308609699-7 ng-tns-c994061088-2 ng-star-inserted'), ('data-filedrop-id', 'chat-window-input-container'),), ''),
+    (2, 'input-area-v2', (('_ngcontent-ng-c994061088', ''), ('trace', ''), ('_nghost-ng-c2862290310', ''), ('class', 'ng-tns-c2862290310-4 ui-improvements-phase-1 with-toolbox-drawer input-box-shadow discovery-feed-theme single-line-input lm-input-redesign'),), ''),
+    (3, 'div', (('_ngcontent-ng-c2862290310', ''), ('uireadyparent', ''), ('data-node-type', 'input-area'), ('class', 'input-area is-zero-state children-ready'),), ''),
+    (4, 'auto-suggest', (('_ngcontent-ng-c2862290310', ''), ('trace', ''), ('_nghost-ng-c2774663599', ''), ('class', 'ng-tns-c2774663599-5 ng-tns-c2862290310-4 ng-star-inserted'),), ''),
+    (4, 'fieldset', (('_ngcontent-ng-c2862290310', ''), ('role', 'none'), ('class', 'input-area-fieldset'),), ''),
+    (5, 'div', (('_ngcontent-ng-c2862290310', ''), ('xapfileselectordropzone', ''), ('tooltipanchorposition', 'above-center'), ('class', 'text-input-field simplified-input-area'), ('jslog', '303810;track:impression'),), ''),
+    (6, 'div', (('_ngcontent-ng-c2862290310', ''), ('class', 'leading-actions-wrapper ng-tns-c2862290310-4 has-model-picker ng-star-inserted'), ('style', ''),), ''),
+    (7, 'simplified-input-menu', (('_ngcontent-ng-c2862290310', ''), ('trace', ''), ('class', 'simplified-input-menu ng-tns-c2862290310-4 ng-star-inserted'), ('_nghost-ng-c1647832774', ''), ('style', ''),), ''),
+    (8, 'div', (('_ngcontent-ng-c1647832774', ''), ('class', 'simplified-input-menu-container'),), ''),
+    (9, 'span', (('_ngcontent-ng-c1647832774', ''), ('cdk-overlay-origin', ''),), ''),
+    (10, 'gem-icon-button', (('_ngcontent-ng-c1647832774', ''), ('theme', 'lm'), ('type', 'onSurface'), ('ariahaspopup', 'menu'), ('arialabel', '\xcenc\u0103rcare \u0219i instrumente'), ('class', 'menu-button gem-menu-button open gem-button gem-button-badge-size-small gem-button-size-small gem-button-type-on-surface lm-enabled ng-star-inserted'), ('_nghost-ng-c2884930320', ''),), ''),
+    (11, 'button', (('_ngcontent-ng-c2884930320', ''), ('matbadgeposition', 'after'), ('maticonbutton', ''), ('class', 'mdc-icon-button mat-mdc-icon-button mat-mdc-button-base mat-badge mat-unthemed mat-badge-overlap mat-badge-above mat-badge-after mat-badge-small mat-badge-hidden ng-star-inserted'), ('mat-ripple-loader-uninitialized', ''), ('mat-ripple-loader-class-name', 'mat-mdc-button-ripple'), ('mat-ripple-loader-centered', ''), ('aria-expanded', 'false'), ('aria-haspopup', 'menu'), ('aria-label', '\xcenc\u0103rcare \u0219i instrumente'), ('jslog', '300142;track:generic_click,impression'), ('aria-disabled', 'false'),), ''),
+    (12, 'span', (('class', 'mat-mdc-button-persistent-ripple mdc-icon-button__ripple'),), ''),
+    (12, 'gem-icon', (('_ngcontent-ng-c2884930320', ''), ('_nghost-ng-c1958749724', ''),), ''),
+    (13, 'mat-icon', (('_ngcontent-ng-c1958749724', ''), ('role', 'img'), ('class', 'mat-icon notranslate lm-icon-l lumi-symbols mat-ligature-font mat-icon-no-color ng-star-inserted'), ('aria-hidden', 'true'), ('data-mat-icon-type', 'font'), ('data-mat-icon-name', 'plus'), ('data-mat-icon-namespace', 'lumi-symbols'), ('fonticon', 'plus'),), ''),
+    (12, 'span', (('class', 'mat-focus-indicator'),), ''),
+    (12, 'span', (('class', 'mat-mdc-button-touch-target'),), ''),
+    (9, 'toolbox-drawer', (('_ngcontent-ng-c1647832774', ''), ('trace', ''), ('_nghost-ng-c850945559', ''), ('class', 'ng-tns-c850945559-8 ng-star-inserted'), ('style', ''),), ''),
+    (10, 'div', (('_ngcontent-ng-c850945559', ''), ('class', 'ng-tns-c850945559-8 toolbox-drawer-container ng-trigger ng-trigger-toolboxDrawerEnter'), ('jslog', '251251;track:impression'),), ''),
+    (9, 'div', (('_ngcontent-ng-c1647832774', ''), ('aria-hidden', 'true'), ('class', 'hidden-uploader ng-star-inserted'),), ''),
+    (10, 'uploader', (('_ngcontent-ng-c1647832774', ''), ('trace', ''), ('_nghost-ng-c2690401048', ''),), ''),
+    (11, 'div', (('_ngcontent-ng-c2690401048', ''), ('class', 'simplified-file-uploader ng-star-inserted'), ('style', ''),), ''),
+    (12, 'mat-action-list', (('_ngcontent-ng-c2690401048', ''), ('role', 'menu'), ('aria-label', 'Op\u021biuni pentru \xeenc\u0103rcarea fi\u0219ierelor'), ('class', 'mat-mdc-action-list mat-mdc-list-base mdc-list ui-improvements-phase-1 simplified-input-menu ng-star-inserted'), ('jslog', '303812;track:impression'), ('aria-disabled', 'false'),), ''),
+    (13, 'images-files-uploader', (('_ngcontent-ng-c2690401048', ''), ('data-test-id', 'uploader-images-files-button-advanced'), ('_nghost-ng-c3239897680', ''), ('class', 'ng-star-inserted'),), ''),
+    (14, 'button', (('_ngcontent-ng-c3239897680', ''), ('mat-list-item', ''), ('lmmenuitemtheme', ''), ('role', 'menuitem'), ('aria-haspopup', 'dialog'), ('data-test-id', 'local-images-files-uploader-button'), ('class', 'mat-mdc-list-item mdc-list-item mat-mdc-list-item-interactive mdc-list-item--with-leading-icon lm-menu-item-theme mat-mdc-list-item-single-line mdc-list-item--with-one-line ng-star-inserted'), ('type', 'button'), ('aria-label', '\xcencarc\u0103 fi\u0219iere. Documente, date, fi\u0219iere cu cod'), ('jslog', '255324;track:generic_click,impression;BardVeMetadataKey:W251bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLFtdXQ=='), ('aria-disabled', 'false'),), ''),
+    (15, 'gem-icon', (('_ngcontent-ng-c3239897680', ''), ('matlistitemicon', ''), ('size', 'medium'), ('data-test-id', 'local-images-files-uploader-icon'), ('class', 'mat-mdc-list-item-icon menu-icon gem-menu-item-icon mdc-list-item__start ng-star-inserted'), ('_nghost-ng-c1958749724', ''),), ''),
+    (16, 'mat-icon', (('_ngcontent-ng-c1958749724', ''), ('role', 'img'), ('class', 'mat-icon notranslate lm-icon-m lumi-symbols mat-ligature-font mat-icon-no-color ng-star-inserted'), ('aria-hidden', 'true'), ('data-mat-icon-type', 'font'), ('data-mat-icon-name', 'attach_file'), ('data-mat-icon-namespace', 'lumi-symbols'), ('fonticon', 'attach_file'),), ''),
+    (15, 'span', (('class', 'mdc-list-item__content'),), ''),
+    (16, 'span', (('class', 'mat-mdc-list-item-unscoped-content mdc-list-item__primary-text'),), ''),
+    (17, 'div', (('_ngcontent-ng-c3239897680', ''), ('class', 'flex content'),), ''),
+    (18, 'span', (('_ngcontent-ng-c3239897680', ''), ('class', 'item menu-entry-with-badge'),), ''),
+    (19, 'span', (('_ngcontent-ng-c3239897680', ''), ('class', 'menu-text gem-menu-item-label'),), '\xcencarc\u0103 fi\u0219iere'),
+    (15, 'div', (('class', 'mat-focus-indicator'),), ''),
+    (14, 'input', (('_ngcontent-ng-c3239897680', ''), ('multiple', ''), ('type', 'file'), ('class', 'hidden-file-input'), ('accept', '.txt,.pdf,.doc,.docx,.dot,.dotx,.rtf,.hwp,.hwpx,.odt,.pptx,.3dm,.3dml,.appcache,.ascii,.brf,.cnd,.copyright,.csvs,.diff,.dms,.dot,.dsc,.etx,.flt,.flx,.fly,.gcd,.ged,.hans,.hgl,.ics,.ifb,.markdown,.mc2,.md,.miz,.mpf,.pot,.provn,.roff,.rst,.sfv,.soa,.spdx,.srt,.tex,.text,.txt,.vcard,.vcf,.vcs,.vfk,.vtt,.asm,.asset,.bib,.boo,.c,.c++,.cc,.ccc,.clang-format,.class,.cls,.coffee,.conf,.config,.cpp,.cql,.cs,.csh,.css,.cu,.cuh,.curl,.cxx,.d,.dart,.el,.erl,.es,.ets,.flake8,.gitignore,.go,.gv,.h,.h++,.hh,.hpp,.hrl,.hs,.htc,.htm,.html,.hxx,.in,.ini,.ipynb,.jad,.java,.js,.json,.json5,.jsx,.jtd,.kt,.ktm,.lhs,.local,.lsp,.ltx,.lua,.m,.manifest,.map,.md,.meta,.metal,.mjs,.mm,.mo,.n3,.p,.pas,.patch,.php,.pie,.pl,.pm,.po,.properties,.ps1,.py,.r,.rb,.rmd,.rs,.s,.sample,.sass,.sc,.scala,.scm,.scss,.sgm,.sgml,.sh,.shaclc,.shex,.shtml,.si,.sl,.sos,.spo,.sql,.sty,.swift,.symbols,.t,.tag,.tcl,.tk,.tm,.toml,.tr,.ts,.tsx,.ttl,.types,.uri,.uris,.vue,.wgsl,.wml,.wmls,.xml,.yaml,.yml,.zone,.zsh,.csv,.tsv,.xls,.xlsx,.zip'),), ''),
+    (14, 'div', (('_ngcontent-ng-c3239897680', ''),), ''),
+    (15, 'button', (('_ngcontent-ng-c3239897680', ''), ('xapfileselectortrigger', ''), ('tabindex', '-1'), ('aria-hidden', 'true'), ('class', 'hidden-local-file-image-selector-button'),), ''),
+    (13, 'drive-uploader', (('_ngcontent-ng-c2690401048', ''), ('_nghost-ng-c1693395139', ''), ('class', 'ng-star-inserted'),), ''),
+    (14, 'button', (('_ngcontent-ng-c1693395139', ''), ('mat-list-item', ''), ('lmmenuitemtheme', ''), ('gemtooltipposition', 'right'), ('role', 'menuitem'), ('aria-haspopup', 'dialog'), ('data-test-id', 'uploader-drive-button'), ('class', 'mat-mdc-list-item mdc-list-item mat-mdc-tooltip-trigger mat-mdc-list-item-interactive mdc-list-item--with-leading-icon mat-mdc-tooltip-disabled lm-menu-item-theme mat-mdc-list-item-single-line mdc-list-item--with-one-line ng-star-inserted'), ('type', 'button'), ('aria-label', 'Adaug\u0103 din Drive. Foi de calcul, Documente, Prezent\u0103ri'), ('jslog', '214149;track:generic_click,impression;BardVeMetadataKey:W251bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLFtdXQ=='), ('aria-disabled', 'false'),), ''),
+    (15, 'mat-icon', (('_ngcontent-ng-c1693395139', ''), ('role', 'img'), ('matlistitemicon', ''), ('fonticon', 'drive'), ('class', 'mat-icon notranslate mat-mdc-list-item-icon menu-icon gem-menu-item-icon google-symbols mat-ligature-font mat-icon-no-color mdc-list-item__start ng-star-inserted'), ('aria-hidden', 'true'), ('data-mat-icon-type', 'font'), ('data-mat-icon-name', 'drive'),), ''),
+    (15, 'span', (('class', 'mdc-list-item__content'),), ''),
+    (16, 'span', (('class', 'mat-mdc-list-item-unscoped-content mdc-list-item__primary-text'),), ''),
+    (17, 'div', (('_ngcontent-ng-c1693395139', ''), ('class', 'flex content'),), ''),
+    (18, 'span', (('_ngcontent-ng-c1693395139', ''), ('class', 'item'),), ''),
+    (19, 'div', (('_ngcontent-ng-c1693395139', ''), ('class', 'menu-text gem-menu-item-label menu-entry-with-badge'),), 'Adaug\u0103 din Drive'),
+    (15, 'div', (('class', 'mat-focus-indicator'),), ''),
+    (12, 'button', (('_ngcontent-ng-c2690401048', ''), ('cdkoverlayorigin', ''), ('lmmenuitemtheme', ''), ('mat-list-item', ''), ('aria-haspopup', 'menu'), ('class', 'mat-mdc-list-item mdc-list-item mat-mdc-list-item-interactive more-upload-button mdc-list-item--with-leading-icon lm-menu-item-theme mat-mdc-list-item-single-line mdc-list-item--with-one-line ng-star-inserted'), ('type', 'button'), ('aria-expanded', 'false'), ('jslog', '308515;track:generic_click,impression'), ('aria-disabled', 'false'),), ''),
+    (13, 'mat-icon', (('_ngcontent-ng-c2690401048', ''), ('role', 'img'), ('matlistitemicon', ''), ('fonticon', 'more_horiz'), ('class', 'mat-icon notranslate mat-mdc-list-item-icon menu-icon gds-icon-l three-dots-icon gem-menu-item-icon google-symbols mat-ligature-font mat-icon-no-color mdc-list-item__start'), ('aria-hidden', 'true'), ('data-mat-icon-type', 'font'), ('data-mat-icon-name', 'more_horiz'),), ''),
+    (13, 'span', (('class', 'mdc-list-item__content'),), ''),
+    (14, 'div', (('_ngcontent-ng-c2690401048', ''), ('matlistitemtitle', ''), ('class', 'mat-mdc-list-item-title mdc-list-item__primary-text more-upload-button-content'),), ''),
+    (15, 'div', (('_ngcontent-ng-c2690401048', ''), ('class', 'label gds-label-l gem-menu-item-label'),), ' Alte op\u021biuni de \xeenc\u0103rcare '),
+    (15, 'gem-icon', (('_ngcontent-ng-c2690401048', ''), ('size', 'medium'), ('class', 'more-icon gem-menu-item-icon ng-star-inserted'), ('_nghost-ng-c1958749724', ''),), ''),
+    (16, 'mat-icon', (('_ngcontent-ng-c1958749724', ''), ('role', 'img'), ('class', 'mat-icon notranslate lm-icon-m lumi-symbols mat-ligature-font mat-icon-no-color ng-star-inserted'), ('aria-hidden', 'true'), ('data-mat-icon-type', 'font'), ('data-mat-icon-name', 'chevron_right'), ('data-mat-icon-namespace', 'lumi-symbols'), ('fonticon', 'chevron_right'),), ''),
+    (14, 'span', (('class', 'mat-mdc-list-item-unscoped-content'),), ''),
+    (13, 'div', (('class', 'mat-focus-indicator'),), ''),
+    (11, 'input', (('_ngcontent-ng-c2690401048', ''), ('multiple', ''), ('type', 'file'), ('class', 'hidden-file-input ng-star-inserted'), ('accept', 'image/*,video/*'), ('style', ''),), ''),
+    (11, 'input', (('_ngcontent-ng-c2690401048', ''), ('multiple', ''), ('type', 'file'), ('class', 'hidden-file-input ng-star-inserted'), ('accept', '.txt,.pdf,.doc,.docx,.dot,.dotx,.rtf,.hwp,.hwpx,.odt,.pptx,.3dm,.3dml,.appcache,.ascii,.brf,.cnd,.copyright,.csvs,.diff,.dms,.dot,.dsc,.etx,.flt,.flx,.fly,.gcd,.ged,.hans,.hgl,.ics,.ifb,.markdown,.mc2,.md,.miz,.mpf,.pot,.provn,.roff,.rst,.sfv,.soa,.spdx,.srt,.tex,.text,.txt,.vcard,.vcf,.vcs,.vfk,.vtt,.asm,.asset,.bib,.boo,.c,.c++,.cc,.ccc,.clang-format,.class,.cls,.coffee,.conf,.config,.cpp,.cql,.cs,.csh,.css,.cu,.cuh,.curl,.cxx,.d,.dart,.el,.erl,.es,.ets,.flake8,.gitignore,.go,.gv,.h,.h++,.hh,.hpp,.hrl,.hs,.htc,.htm,.html,.hxx,.in,.ini,.ipynb,.jad,.java,.js,.json,.json5,.jsx,.jtd,.kt,.ktm,.lhs,.local,.lsp,.ltx,.lua,.m,.manifest,.map,.md,.meta,.metal,.mjs,.mm,.mo,.n3,.p,.pas,.patch,.php,.pie,.pl,.pm,.po,.properties,.ps1,.py,.r,.rb,.rmd,.rs,.s,.sample,.sass,.sc,.scala,.scm,.scss,.sgm,.sgml,.sh,.shaclc,.shex,.shtml,.si,.sl,.sos,.spo,.sql,.sty,.swift,.symbols,.t,.tag,.tcl,.tk,.tm,.toml,.tr,.ts,.tsx,.ttl,.types,.uri,.uris,.vue,.wgsl,.wml,.wmls,.xml,.yaml,.yml,.zone,.zsh,.csv,.tsv,.xls,.xlsx,.zip'), ('style', ''),), ''),
+    (11, 'button', (('_ngcontent-ng-c2690401048', ''), ('xapfileselectortrigger', ''), ('aria-hidden', 'true'), ('tabindex', '-1'), ('data-test-id', 'hidden-local-image-upload-button'), ('class', 'hidden-local-upload-button'),), ''),
+    (11, 'button', (('_ngcontent-ng-c2690401048', ''), ('xapfileselectortrigger', ''), ('aria-hidden', 'true'), ('tabindex', '-1'), ('data-test-id', 'hidden-local-file-upload-button'), ('class', 'hidden-local-file-upload-button'),), ''),
+    (11, 'button', (('_ngcontent-ng-c2690401048', ''), ('xapfileselectortrigger', ''), ('aria-hidden', 'true'), ('tabindex', '-1'), ('class', 'hidden-local-upload-button hidden-local-images-upload-button'),), ''),
+    (11, 'button', (('_ngcontent-ng-c2690401048', ''), ('xapfileselectortrigger', ''), ('aria-hidden', 'true'), ('tabindex', '-1'), ('class', 'hidden-local-upload-button'),), ''),
+    (6, 'div', (('_ngcontent-ng-c2862290310', ''), ('class', 'ng-tns-c2862290310-4 single-line-format ng-star-inserted'), ('style', '--chat-container-height: 521;'),), ''),
+    (7, 'div', (('_ngcontent-ng-c2862290310', ''), ('class', 'text-input-field-main-area ng-tns-c2862290310-4'),), ''),
+    (8, 'div', (('_ngcontent-ng-c2862290310', ''), ('data-test-id', 'textarea-inner'), ('class', 'text-input-field_textarea-inner ng-tns-c2862290310-4'),), ''),
+    (9, 'div', (('_ngcontent-ng-c2862290310', ''), ('data-test-id', 'textarea-wrapper'), ('class', 'ng-tns-c2862290310-4 textarea-wrapper'),), ''),
+    (10, 'rich-textarea', (('_ngcontent-ng-c2862290310', ''), ('atmentions', ''), ('class', 'text-input-field_textarea ql-container ql-bubble ng-tns-c2862290310-4 enterprise simplified-input ng-untouched ng-pristine ng-valid ng-star-inserted'), ('_nghost-ng-c794128917', ''), ('enterkeyhint', 'send'), ('jslog', '356556;track:generic_click,impression'), ('aria-haspopup', 'menu'), ('dir', 'ltr'), ('style', '--textarea-max-rows: 7; --chat-container-height: 521px;'),), ''),
+    (11, 'div', (('class', 'ql-editor ql-blank textarea new-input-ui rich-query-formatting-enabled input-url-linkification-enabled inline-chips-enabled'), ('data-gramm', 'false'), ('contenteditable', 'true'), ('dir', 'ltr'), ('role', 'textbox'), ('aria-multiline', 'true'), ('aria-label', 'Introdu o solicitare pentru Gemini'), ('data-placeholder', '\xcentreab\u0103 Gemini'),), ''),
+    (11, 'div', (('class', 'ql-clipboard'), ('contenteditable', 'true'), ('tabindex', '-1'),), ''),
+    (10, 'at-mentions-menu-v2', (('_nghost-ng-c2166849800', ''), ('class', 'ng-tns-c2862290310-4 ng-star-inserted'), ('style', ''),), ''),
+    (6, 'div', (('_ngcontent-ng-c2862290310', ''), ('class', 'trailing-actions-wrapper with-model-picker'),), ''),
+    (7, 'div', (('_ngcontent-ng-c2862290310', ''), ('class', 'model-picker-container ng-tns-c2862290310-4 ng-star-inserted'), ('style', ''),), ''),
+    (8, 'bard-mode-switcher', (('_ngcontent-ng-c2862290310', ''), ('trace', ''), ('tooltipanchorposition', 'above-end'), ('class', 'ng-tns-c2862290310-4'), ('_nghost-ng-c2938651508', ''),), ''),
+    (9, 'div', (('_ngcontent-ng-c2938651508', ''), ('role', 'group'), ('class', 'pill-ui-logo-container gem-menu-redesign under-input ng-star-inserted'),), ''),
+    (10, 'button', (('_ngcontent-ng-c2938651508', ''), ('cdkoverlayorigin', ''), ('gemmenutrigger', ''), ('mat-button', ''), ('periodictabletrigger', ''), ('gemtooltipposition', 'below'), ('data-test-id', 'bard-mode-menu-button'), ('class', 'mdc-button mat-mdc-button-base mat-mdc-tooltip-trigger input-area-switch mat-mdc-button mat-unthemed lm-enabled'), ('mat-ripple-loader-uninitialized', ''), ('mat-ripple-loader-class-name', 'mat-mdc-button-ripple'), ('type', 'button'), ('aria-label', 'Deschide selectorul de moduri, momentan Automat'), ('jslog', '206752;track:generic_click,impression;BardVeMetadataKey:W251bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsWyI4YzQ2ZTk1YjFhMDdjZWNjIl1d;mutable:true'), ('tabindex', '0'), ('aria-disabled', 'false'), ('aria-haspopup', 'true'), ('aria-expanded', 'false'), ('aria-controls', 'ng-menu-a87708-1'), ('aria-describedby', 'cdk-describedby-message-ng-1-11'), ('cdk-describedby-host', 'ng-1'),), ''),
+    (11, 'span', (('class', 'mat-mdc-button-persistent-ripple mdc-button__ripple'),), ''),
+    (11, 'span', (('class', 'mdc-button__label'),), ''),
+    (12, 'div', (('_ngcontent-ng-c2938651508', ''), ('data-test-id', 'logo-pill-label-container'), ('class', 'logo-pill-label-container input-area-switch-label ng-star-inserted'),), ''),
+    (13, 'span', (('_ngcontent-ng-c2938651508', ''), ('class', 'gds-body-m picker-primary-text ng-star-inserted'),), 'Automat'),
+    (13, 'gem-icon', (('_ngcontent-ng-c2938651508', ''), ('fonticonname', 'keyboard_arrow_down'), ('size', 'large'), ('class', 'dropdown-icon ng-star-inserted'), ('_nghost-ng-c1958749724', ''),), ''),
+    (14, 'mat-icon', (('_ngcontent-ng-c1958749724', ''), ('role', 'img'), ('class', 'mat-icon notranslate lm-icon-l lumi-symbols mat-ligature-font mat-icon-no-color ng-star-inserted'), ('aria-hidden', 'true'), ('data-mat-icon-type', 'font'), ('data-mat-icon-name', 'keyboard_arrow_down'), ('data-mat-icon-namespace', 'lumi-symbols'), ('fonticon', 'keyboard_arrow_down'),), ''),
+    (11, 'span', (('class', 'mat-focus-indicator'),), ''),
+    (11, 'span', (('class', 'mat-mdc-button-touch-target'),), ''),
+    (10, 'gem-popover', (('_ngcontent-ng-c2938651508', ''), ('glassmenutheme', ''), ('_nghost-ng-c784620394', ''),), ''),
+    (7, 'div', (('_ngcontent-ng-c2862290310', ''), ('class', 'input-buttons-wrapper-bottom persistent-mic'),), ''),
+    (8, 'div', (('_ngcontent-ng-c2862290310', ''), ('tooltipanchorposition', 'above-end'), ('class', 'mic-button-container persistent-mic ng-tns-c2862290310-4 ng-trigger ng-trigger-slide ng-star-inserted'), ('style', ''),), ''),
+    (9, 'speech-dictation-mic-button', (('_ngcontent-ng-c2862290310', ''), ('class', 'speech-dictation-mic-button ng-tns-c2862290310-4 ng-star-inserted'), ('_nghost-ng-c845924278', ''), ('style', ''),), ''),
+    (10, 'div', (('_ngcontent-ng-c845924278', ''), ('data-node-type', 'speech_dictation_mic_button'), ('class', 'gem-mic-button-wrapper lm-enabled ng-star-inserted'),), ''),
+    (11, 'gem-icon-button', (('_ngcontent-ng-c845924278', ''), ('type', 'onSurface'), ('class', 'mat-mdc-tooltip-trigger speech_dictation_mic_button gem-button gem-button-badge-size-small gem-button-size-small gem-button-type-on-surface lm-enabled'), ('_nghost-ng-c2884930320', ''), ('aria-describedby', 'cdk-describedby-message-ng-1-2'), ('cdk-describedby-host', 'ng-1'),), ''),
+    (12, 'button', (('_ngcontent-ng-c2884930320', ''), ('matbadgeposition', 'after'), ('maticonbutton', ''), ('class', 'mdc-icon-button mat-mdc-icon-button mat-mdc-button-base mat-badge mat-unthemed mat-badge-overlap mat-badge-above mat-badge-after mat-badge-small mat-badge-hidden ng-star-inserted'), ('mat-ripple-loader-uninitialized', ''), ('mat-ripple-loader-class-name', 'mat-mdc-button-ripple'), ('mat-ripple-loader-centered', ''), ('aria-label', 'Dicteaz\u0103 (^\u21e7D)'), ('aria-pressed', 'false'), ('jslog', '175863;track:generic_click,impression'), ('aria-disabled', 'false'),), ''),
+    (13, 'span', (('class', 'mat-mdc-button-persistent-ripple mdc-icon-button__ripple'),), ''),
+    (13, 'gem-icon', (('_ngcontent-ng-c2884930320', ''), ('_nghost-ng-c1958749724', ''),), ''),
+    (14, 'mat-icon', (('_ngcontent-ng-c1958749724', ''), ('role', 'img'), ('class', 'mat-icon notranslate lm-icon-l lumi-symbols mat-ligature-font mat-icon-no-color ng-star-inserted'), ('aria-hidden', 'true'), ('data-mat-icon-type', 'font'), ('data-mat-icon-name', 'mic'), ('data-mat-icon-namespace', 'lumi-symbols'), ('fonticon', 'mic'),), ''),
+    (13, 'span', (('class', 'mat-focus-indicator'),), ''),
+    (13, 'span', (('class', 'mat-mdc-button-touch-target'),), ''),
+    (11, 'div', (('_ngcontent-ng-c845924278', ''), ('class', 'circle-overlay'),), ''),
+    (1, 'hallucination-disclaimer', (('_ngcontent-ng-c994061088', ''), ('aligntext', 'center'), ('class', 'hallucination-disclaimer ng-tns-c994061088-2 enable-luminous-disclaimer-updates ng-star-inserted'), ('_nghost-ng-c2509506739', ''),), ''),
+    (2, 'div', (('_ngcontent-ng-c2509506739', ''), ('class', 'capabilities-disclaimer'), ('style', '--align-text: center;'),), ''),
+    (3, 'p', (('_ngcontent-ng-c2509506739', ''), ('data-test-id', 'empty-disclaimer'), ('class', 'gds-body-s empty-disclaimer desktop-spacing ng-star-inserted'),), ''),
+    (4, 'br', (('_ngcontent-ng-c2509506739', ''), ('class', 'ng-star-inserted'),), ''),
+)
+DESCRIERI_D20B = {'cdk-describedby-message-ng-1-11': 'Schimb\u0103 modelul (^\u21e7M)', 'cdk-describedby-message-ng-1-2': 'Dicteaz\u0103 (^\u21e7D)'}
+# shadow root-ul user-agent real al unui <input type=file> (Chromium; CDP pierce, 20.12): butonul intern "Choose Files"
+UA_FISIER_INTERIOR = '<input type="button" value="Choose Files" pseudo="-webkit-file-upload-button" id="file-upload-button" aria-hidden="true">'
+INCIDENT_2012 = ("inainte_de_chat_nou: shadow DOM in pagina (CDP: deschise 0, inchise 0, alt tip 0; user-agent in zona 3) - nu trimit")
+LINIE_INCARCATOR = ("incarcator ascuns in zona: 1 | user-agent pe campurile lui de fisier: 3 | campuri de fisier cu fisiere selectate: 0")
+V467_HOOK = "        if not in_editor and _e_incarcator_ascuns(n):"
+V467_UA = "        if z and a is not None and _intrare_fisier_permisa(a) and _in_incarcator(a):"
+V467_SEM = '        if k == "class" or (ATR_GENERAT.fullmatch(k) and v == "") or _style_gol(k, v):'
+# v4.6.6 la aceste doua puncte (incarcatorul neexceptat, user-agent-ul campurilor lui = "in zona") = ce rula pe 20.12
+MUT_V466 = [(V467_HOOK, "        if False:"), (V467_UA, "        if False:")]
+MUT_V466_DOAR_HOOK = [(V467_HOOK, "        if False:")]
+# (elemente, descrieri, modelul din captura)
+D20 = (CAPTURA_D20, DESCRIERI_D20, "Neon")
+D20B = (CAPTURA_D20B, DESCRIERI_D20B, "Automat")
+
+
+def idx_d20(tag, captura=D20, **atr):
+    g = [i for i, (_, t, a, _) in enumerate(captura[0]) if t == tag and all(dict(a).get(k.rstrip("_").replace("_", "-")) == v
+                                                                            for k, v in atr.items())]
+    assert len(g) == 1, (tag, atr, g)
+    return g[0]
+
+
+I_RADACINA = idx_d20("div", class_="hidden-uploader ng-star-inserted")
+I_PARINTE = idx_d20("div", class_="simplified-input-menu-container")
+I_UPLOADER = idx_d20("uploader")
+I_LEADING = idx_d20("div", class_="leading-actions-wrapper ng-tns-c879142643-32 has-model-picker ng-star-inserted")
+I_INTRARE_IMG = idx_d20("input", accept="image/*,video/*")
+I_BUTON_INCARCA = idx_d20("button", data_test_id="local-images-files-uploader-button")
+
+
+def html_d20(model="Automat", inlocuiri=(), interior=(), editor="<p><br></p>", inlocuiri_text=(), captura=D20):
+    # pagina reala 20.12 (captura) + tintele descrierilor in afara zonei; butonul modelului arata `model`.
+    # inlocuiri = (index, atribute noi); interior = (index, html) pus imediat dupa eticheta de deschidere; inlocuiri_text = (vechi, nou)
+    elemente, descrieri, model_captura = captura
+    noi, inauntru = dict(inlocuiri), dict(interior)
+    parti, stiva = [], []
+    for i, (ad, tag, atr, text) in enumerate(elemente):
+        while len(stiva) > ad:
+            parti.append("</%s>" % stiva.pop())
+        atr = noi.get(i, atr)
+        parti.append("<%s%s>" % (tag, "".join(' %s="%s"' % (k, _esc(v)) for k, v in atr)))
+        if text:
+            parti.append(_esc(text))
+        if dict(atr).get("contenteditable") == "true" and dict(atr).get("role") == "textbox":
+            parti.append(editor)
+        parti.append(inauntru.get(i, ""))
+        if tag not in gp.VOIDE:
+            stiva.append(tag)
+    while stiva:
+        parti.append("</%s>" % stiva.pop())
+    tinte = "".join('<div id="%s" role="tooltip">%s</div>' % (k, _esc(v)) for k, v in descrieri.items())
+    h = ('<!DOCTYPE html><html><body><chat-app><main><div class="conversation-container"></div>' + "".join(parti) + "</main></chat-app>"
+         '<div class="cdk-visually-hidden cdk-describedby-message-container" style="visibility: hidden;">' + tinte + "</div></body></html>")
+    a, b = "momentan " + model_captura, ">" + model_captura + "<"
+    assert h.count(a) == 1 and h.count(b) == 1
+    h = h.replace(a, "momentan " + model).replace(b, ">" + model + "<")
+    for v, n in inlocuiri_text:
+        assert h.count(v) == 1, v
+        h = h.replace(v, n)
+    return h
+
+
+def cu_atr_d20(i, *adaos, fara=(), captura=D20):
+    # (index, atributele elementului i din captura fara `fara` + adaos)
+    return (i, tuple((k, v) for k, v in captura[0][i][2] if k not in fara) + tuple(adaos))
+
+
+def ua_pe(gazde):
+    # cdp_doc: shadow root user-agent (interiorul real) pe fiecare element CDP din gazde(doc); + cel de pe poza de profil (in afara zonei)
+    def f(pg, doc):
+        for g in gazde(doc):
+            adauga_umbra(doc, lambda x, g=g: x is g, "user-agent", UA_FISIER_INTERIOR)
+        img = img_in_afara(doc)
+        adauga_umbra(doc, lambda x: x is img, "user-agent")
+        return doc
+    return f
+
+
+def intrari_fisier(doc):
+    return [x for x in noduri_cdp(doc["root"]) if x.get("localName") == "input" and atr_cdp(x).get("type") == "file"]
+
+
+UA_REAL = ua_pe(intrari_fisier)                   # ca pe pagina reala: 3 campuri de fisier + poza de profil = user-agent pagina 4
+
+
+def an_d20(html, cdp=UA_REAL, mod=gp):
+    doc = html_in_cdp(html)
+    if cdp:
+        doc = cdp(None, doc)
+    rad, u, t = mod._arbore_cdp(doc)
+    return mod.analizeaza_arbore(rad, t), u
+
+
+def trimite_d20(mod, h, dupa_scriere=None, cdp=UA_REAL, **kw):
+    pg = FakePg(h, dupa_goto=h, dupa_scriere=dupa_scriere, cdp_doc=cdp, **kw)
+    cod, det, act = trimite_brief(mod, pg, BRIEF_TEST)
+    return cod, act, det, pg
+
+
+TOOLTIP_FISIER = '<div id="d1" role="tooltip">oferta.pdf</div>'
+# semne / elemente noi puse IN incarcator: (descriere, kw pentru html_d20, prefixul motivului, codul refuzului). Lista inchisa (r2): orice
+# element / atribut / valoare / text care nu e in captura = incarcator_element: / incarcator_text:; chip / semn = incarcator_atasament:
+SEMNE_IN_INCARCATOR = (
+    ("chip real", dict(interior=((I_UPLOADER, "<uploader-file-preview><span>x</span></uploader-file-preview>"),)), "incarcator_atasament:", "ciorna_cu_atasamente"),
+    ("semn file-preview", dict(interior=((I_UPLOADER, '<div class="file-preview"></div>'),)), "incarcator_atasament:", "ciorna_cu_atasamente"),
+    # Jakarinos r1 P1-2: reprezentari noi fara semn cunoscut
+    ("attachment-card (r1)", dict(interior=((I_UPLOADER, "<attachment-card>Document</attachment-card>"),)), "incarcator_element:", "ciorna_necunoscuta"),
+    ("data-attachment-id (r1)", dict(interior=((I_UPLOADER, '<span data-attachment-id="123">Document</span>'),)), "incarcator_element:", "ciorna_necunoscuta"),
+    ("text nou in div gol", dict(interior=((I_UPLOADER, "<div>Document</div>"),)), "incarcator_text:", "ciorna_necunoscuta"),
+    ("nume de fisier in div gol", dict(interior=((I_UPLOADER, "<div>oferta.pdf</div>"),)), "incarcator_text:", "ciorna_necunoscuta"),
+    ("eticheta meniului inlocuita", dict(inlocuiri_text=(("\u00cencarc\u0103 fi\u0219iere</span>", "oferta.pdf</span>"),)), "incarcator_text:", "ciorna_necunoscuta"),
+    # Jakarinos r1 P1-1: referinte catre o tinta cu nume de fisier (in afara zonei)
+    ("aria-describedby (r1)", dict(interior=((I_UPLOADER, '<button aria-describedby="d1">Elimina</button>' + TOOLTIP_FISIER),)), "incarcator_element:", "ciorna_necunoscuta"),
+    ("aria-labelledby (r1)", dict(interior=((I_UPLOADER, '<button aria-labelledby="d1"></button>' + TOOLTIP_FISIER),)), "incarcator_element:", "ciorna_necunoscuta"),
+    ("aria-describedby pe butonul real", dict(inlocuiri=(cu_atr_d20(I_BUTON_INCARCA, ("aria-describedby", "cdk-describedby-message-ng-1-2")),)), "incarcator_element:", "ciorna_necunoscuta"),
+    ("img", dict(interior=((I_UPLOADER, '<img src="https://lh3.googleusercontent.com/x">'),)), "incarcator_element:", "ciorna_necunoscuta"),
+    ("canvas", dict(interior=((I_UPLOADER, "<canvas></canvas>"),)), "incarcator_element:", "ciorna_necunoscuta"),
+    ("fundal url(", dict(interior=((I_UPLOADER, '<div style="background: url(/resource/1)"></div>'),)), "incarcator_element:", "ciorna_necunoscuta"),
+    ("href blob:", dict(interior=((I_UPLOADER, '<a href="blob:https://gemini.google.com/abc"></a>'),)), "incarcator_element:", "ciorna_necunoscuta"),
+    ("textarea", dict(interior=((I_UPLOADER, "<textarea></textarea>"),)), "incarcator_element:", "ciorna_necunoscuta"),
+    ("input text", dict(interior=((I_UPLOADER, '<input type="text">'),)), "incarcator_element:", "ciorna_necunoscuta"),
+    ("input fisier cu value", dict(interior=((I_UPLOADER, '<input multiple="" type="file" class="hidden-file-input" accept=".pdf" value="x">'),)), "incarcator_element:", "ciorna_necunoscuta"),
+    ("input fisier accept cu nume", dict(interior=((I_UPLOADER, '<input multiple="" type="file" class="hidden-file-input" accept="oferta.pdf">'),)), "incarcator_element:", "ciorna_necunoscuta"),
+    ("input fisier accept MIME cu punct", dict(interior=((I_UPLOADER, '<input multiple="" type="file" class="hidden-file-input" accept="x/oferta.pdf">'),)), "incarcator_element:", "ciorna_necunoscuta"),
+    ("input fisier fara multiple", dict(interior=((I_UPLOADER, '<input type="file" class="hidden-file-input" accept=".pdf">'),)), "incarcator_element:", "ciorna_necunoscuta"),
+    ("generat cu valoare pe uploader", dict(inlocuiri=(cu_atr_d20(I_UPLOADER, ("_nghost-ng-c1", "x")),)), "incarcator_element:", "ciorna_necunoscuta"),
+    ("style negol pe uploader", dict(inlocuiri=(cu_atr_d20(I_UPLOADER, ("style", "display:block")),)), "incarcator_element:", "ciorna_necunoscuta"),
+    ("data-test-id schimbat", dict(inlocuiri=(cu_atr_d20(I_BUTON_INCARCA, ("data-test-id", "uploaded-file-oferta"), fara=("data-test-id",)),)), "incarcator_", "ciorna_cu_atasamente"),
+    ("aria-label cu fisier", dict(inlocuiri=(cu_atr_d20(I_BUTON_INCARCA, ("aria-label", "Elimina oferta.pdf"), fara=("aria-label",)),)), "incarcator_element:", "ciorna_necunoscuta"),
+)
+# radacina / parintii deformati: incarcatorul NU e recunoscut -> regulile obisnuite (refuz), user-agent-ul campurilor = "in zona"
+RADACINI_DEFORMATE = (
+    ("clasa in plus", lambda: dict(inlocuiri=(cu_atr_d20(I_RADACINA, ("class", "hidden-uploader altceva"), fara=("class",)),))),
+    ("clasa cu sufix", lambda: dict(inlocuiri=(cu_atr_d20(I_RADACINA, ("class", "hidden-uploaderx"), fara=("class",)),))),
+    ("aria-hidden false", lambda: dict(inlocuiri=(cu_atr_d20(I_RADACINA, ("aria-hidden", "false"), fara=("aria-hidden",)),))),
+    ("fara aria-hidden", lambda: dict(inlocuiri=(cu_atr_d20(I_RADACINA, fara=("aria-hidden",)),))),
+    ("atribut in plus", lambda: dict(inlocuiri=(cu_atr_d20(I_RADACINA, ("data-x", "1")),))),
+    ("generat cu valoare", lambda: dict(inlocuiri=(cu_atr_d20(I_RADACINA, ("_ngcontent-ng-c1", "x")),))),
+    ("parinte cu alta clasa", lambda: dict(inlocuiri=(cu_atr_d20(I_PARINTE, ("class", "simplified-input-menu-container x"), fara=("class",)),))),
+    ("bunic redenumit", lambda: dict(inlocuiri_text=(('<simplified-input-menu _ngcontent', '<simplified-input-menu-x _ngcontent'),
+                                                     ("</simplified-input-menu>", "</simplified-input-menu-x>")))),
+    ("contenteditable in el", lambda: dict(interior=((I_RADACINA, '<div contenteditable="true"><p>continut strain</p></div>'),))),
+    ("contenteditable false in el", lambda: dict(interior=((I_RADACINA, '<span contenteditable="false"></span>'),))),
+    ("rich-textarea in el", lambda: dict(interior=((I_RADACINA, "<rich-textarea></rich-textarea>"),))),
+)
+
+
+class TestV467IncarcatorAscuns(unittest.TestCase):
+    """v4.6.7: incarcatorul ascuns din meniul "+" (pagina reala 20.12.2026) - forma EXACTA a radacinii; r2: lista INCHISA a elementelor
+    (semnaturi exacte) si a textelor lui, toate motivele blocante; user-agent DOAR pe campurile lui de fisier exacte; fisierele selectate
+    (files.length) refuzate. Asteptarile sunt scrise de mana."""
+
+    def test_paginile_reale_trec_si_trimit(self):
+        for cap in (D20, D20B):
+            h = html_d20(captura=cap)
+            i, u = an_d20(h)
+            self.assertEqual((i["editoare"], i["zone"], i["atasamente"], i["semne"], i["blocante"], i["incarcatoare"]), (1, 1, 0, 0, 0, 1),
+                             msg=i["blocante_detalii"])
+            self.assertEqual(u, {"deschise": 0, "inchise": 0, "alt_tip": 0, "ua_pagina": 4, "ua_zona": 0, "documente_iframe": 0,
+                                 "ua_incarcator": 3, "ua_atasament": 0, "ua_gazde": []})          # v4.6.7b: + ua_atasament, ua_gazde
+            self.assertFalse([m for m in i["necunoscute_detalii"] if m.startswith("incarcator")], i["necunoscute_detalii"])
+            cod, act, det, pg = trimite_d20(gp, h)
+            self.assertEqual((cod, act), (None, ACTIUNI_TRIMITERE), msg=det)
+            self.assertEqual(_invariant_instantaneu(pg), (True, ""))
+            l = stare_linii(gp, FakePg(h, cdp_doc=UA_REAL))
+            for x in (LINIE_INCARCATOR, "necunoscute in zona: 0", "paza ciorna: OK (trimite ar continua)",
+                      "shadow root CDP: deschise 0 / inchise 0 / alt tip 0 | user-agent: pagina 4 / zona 0 | documente iframe: 0"):
+                self.assertIn(x, l)
+        # varianta D20B are "Alte optiuni de incarcare" (elemente in plus fata de D20, toate in lista)
+        self.assertIn("Alte op\u021biuni de \xeenc\u0103rcare", gp.INCARCATOR_TEXTE)
+        self.assertGreater(len(CAPTURA_D20B), len(CAPTURA_D20))
+
+    def test_pagina_reala_pe_neon_model_gresit(self):
+        # captura (Neon) -> paza trece, dar modelul cerut ramane Automat: model_gresit dupa navigare, fara click / tastatura
+        h = html_d20(model="Neon")
+        self.assertEqual(an_d20(h)[0]["blocante"], 0)
+        pg = FakePg(h, dupa_goto=h, cdp_doc=UA_REAL)
+        pg.model_text = "Neon"
+        self.assertEqual(ruleaza_trimite(gp, pg), ("model_gresit", ["goto"]))
+        for t in ("Neon", "Heliu", "Gemini Neon", "Automat Neon"):
+            self.assertRaises(gp.GemEroare, gp.verifica_model, t)
+
+    def test_incidentul_20_12_reprodus_pe_v466(self):
+        # v4.6.6 la cele doua puncte: exact mesajul din incident, fara nicio actiune; doar fara exceptia incarcatorului: cele 19 semnale
+        h = html_d20()
+        cod, act, det, pg = trimite_d20(mutant(MUT_V466), h)
+        self.assertEqual((cod, act, det), ("ciorna_necunoscuta", [], INCIDENT_2012))
+        cod, act, det, pg = trimite_d20(mutant(MUT_V466_DOAR_HOOK), h, cdp=None)
+        self.assertEqual((cod, act), ("ciorna_necunoscuta", []))
+        self.assertTrue(det.startswith("inainte_de_chat_nou: 19 element(e) nerecunoscute in zona ciornei"), det)
+        self.assertEqual(trimite_d20(gp, h)[:2], (None, ACTIUNI_TRIMITERE))
+
+    def test_semne_si_elemente_noi_in_incarcator_refuz(self):
+        for nume, kw, prefix, cod_asteptat in SEMNE_IN_INCARCATOR:
+            h = html_d20(**kw)
+            i, u = an_d20(h)
+            self.assertTrue(any(m.startswith(prefix) for m in i["blocante_detalii"]), msg=(nume, i["blocante_detalii"]))
+            self.assertEqual(i["incarcatoare"], 1, msg=nume)
+            self.assertEqual(trimite_d20(gp, h)[:2], (cod_asteptat, []), msg=nume)
+            self.assertEqual(trimite_d20(gp, html_d20(), dupa_scriere=h)[:2], (cod_asteptat, ACTIUNI_FARA_ENTER), msg=nume)
+
+    def test_reproducerile_r1_ajungeau_la_enter_pe_r1(self):
+        # codul r1 (reguli pe semne, fara lista inchisa, fara referinte) - reconstituit ca mutant: semnatura si textele neverificate
+        r1 = mutant([("    if sem not in INCARCATOR_ELEMENTE:", "    if False:"),
+                     ('            if b != "" and b not in INCARCATOR_TEXTE:', "            if False:")])
+        for nume in ("attachment-card (r1)", "data-attachment-id (r1)", "aria-describedby (r1)", "aria-labelledby (r1)"):
+            kw = next(x[1] for x in SEMNE_IN_INCARCATOR if x[0] == nume)
+            self.assertEqual(trimite_d20(r1, html_d20(**kw))[:2], (None, ACTIUNI_TRIMITERE), msg=nume)
+            self.assertEqual(trimite_d20(gp, html_d20(**kw))[:2], ("ciorna_necunoscuta", []), msg=nume)
+
+    def test_forma_radacinii_exacta(self):
+        for nume, kw in RADACINI_DEFORMATE:
+            h = html_d20(**kw())
+            i, u = an_d20(h)
+            self.assertEqual(i["incarcatoare"], 0, msg=nume)
+            self.assertGreater(i["blocante"], 0, msg=nume)
+            self.assertEqual(trimite_d20(gp, h)[:2], ("ciorna_necunoscuta", []), msg=nume)
+            self.assertEqual(trimite_d20(gp, html_d20(), dupa_scriere=h)[:2], ("ciorna_necunoscuta", ACTIUNI_FARA_ENTER), msg=nume)
+        self.assertEqual(an_d20(html_d20(**RADACINI_DEFORMATE[2][1]()))[1]["ua_zona"], 3)
+
+    def test_user_agent_doar_pe_campurile_exacte_din_incarcator(self):
+        h = html_d20()
+        for tag in ("button", "uploader", "mat-action-list"):
+            prim = lambda d, tag=tag: [next(x for x in noduri_cdp(_primul(d, "uploader")) if x.get("localName") == tag)]
+            cdp = ua_pe(lambda d, p=prim: intrari_fisier(d) + p(d))
+            i, u = an_d20(h, cdp)
+            self.assertEqual((u["ua_zona"], u["ua_incarcator"]), (1, 3), msg=tag)
+            self.assertEqual(trimite_d20(gp, h, cdp=cdp)[:2], ("ciorna_necunoscuta", []), msg=tag)
+        hz = html_d20(interior=((I_LEADING, '<input multiple="" type="file" class="hidden-file-input" accept=".pdf">'),))
+        i, u = an_d20(hz)
+        self.assertEqual((u["ua_zona"], u["ua_incarcator"]), (1, 3))
+        self.assertEqual(trimite_d20(gp, hz)[:2], ("ciorna_necunoscuta", []))
+        hd = html_d20(inlocuiri=(cu_atr_d20(I_INTRARE_IMG, ("accept", "oferta.pdf"), fara=("accept",)),))
+        i, u = an_d20(hd)
+        self.assertEqual((u["ua_zona"], u["ua_incarcator"]), (1, 2))
+        self.assertEqual(trimite_d20(gp, hd)[:2], ("ciorna_necunoscuta", []))
+        hr = html_d20(**RADACINI_DEFORMATE[0][1]())
+        self.assertEqual(trimite_d20(gp, html_d20(), dupa_scriere=hr)[:2], ("ciorna_necunoscuta", ACTIUNI_FARA_ENTER))
+
+    def test_fisiere_selectate_refuz(self):
+        h = html_d20()
+        pg = FakePg(h, dupa_goto=h, cdp_doc=UA_REAL, umbre=dict(UMBRE_ZERO, fisiere_selectate=1))
+        cod, det, act = trimite_brief(gp, pg, BRIEF_TEST)
+        self.assertEqual((cod, act, det), ("ciorna_cu_atasamente", [],
+                                           "inainte_de_chat_nou: 1 camp(uri) de fisier cu fisiere selectate in pagina - nu trimit"))
+        pg = FakePg(h, dupa_goto=h, cdp_doc=UA_REAL, umbre=lambda pg: dict(UMBRE_ZERO, fisiere_selectate=2 if pg.scris else 0))
+        cod, det, act = trimite_brief(gp, pg, BRIEF_TEST)
+        self.assertEqual((cod, act), ("ciorna_cu_atasamente", ACTIUNI_FARA_ENTER))
+        self.assertTrue(det.startswith("inainte_de_enter: 2 camp(uri)"), det)
+        for rau in (lambda pg, r: {k: v for k, v in r.items() if k != "fisiere_selectate"}, lambda pg, r: dict(r, fisiere_selectate=True),
+                    lambda pg, r: dict(r, fisiere_selectate=-1)):
+            self.assertEqual(ruleaza_trimite(gp, FakePg(h, cdp_doc=UA_REAL, rezultat_evaluate=rau)), ("ciorna_necitibila", []))
+        l = stare_linii(gp, FakePg(h, cdp_doc=UA_REAL, umbre=dict(UMBRE_ZERO, fisiere_selectate=1)))
+        self.assertIn("incarcator ascuns in zona: 1 | user-agent pe campurile lui de fisier: 3 | campuri de fisier cu fisiere selectate: 1", l)
+        self.assertTrue(l[-1].startswith("paza ciorna: REFUZ ciorna_cu_atasamente"), l[-1])
+        self.assertIn("if (el.localName === 'input' && String(el.type).toLowerCase() === 'file' && !(el.files && el.files.length === 0)) fs++;",
+                      gp.JS_UMBRE)
+
+    def test_accept_forma(self):
+        reale = [dict(a)["accept"] for cap in (CAPTURA_D20, CAPTURA_D20B) for _, t, a, _ in cap if t == "input"]
+        self.assertEqual(len(reale), 6)
+        for v in reale + [".pdf", "image/*", ".c++,.clang-format", "application/vnd-ms-excel"]:
+            self.assertTrue(gp.ACCEPT_FORMA.fullmatch(v), v)
+        for v in ("", "oferta.pdf", ".pdf,oferta.docx", "x/oferta.pdf", ".pdf.exe", ".pdf,", ",.pdf", ".pdf, .doc", ".PDF", "*", "image/*;x",
+                  "application/vnd.ms-excel", ".pdf\n", "blob:x", "../x", ".a" + "b" * 32):
+            self.assertFalse(gp.ACCEPT_FORMA.fullmatch(v), v)
+
+    def test_lista_inchisa(self):
+        # forma listelor (scrise de mana: numarul de semnaturi / texte din cele 5 capturi; nicio semnatura cu referinte sau cu media)
+        self.assertEqual(len(gp.INCARCATOR_ELEMENTE), 33)
+        self.assertEqual(gp.INCARCATOR_TEXTE, ("\u00cencarc\u0103 fi\u0219iere", "Adaug\u0103 din Drive", "Alte op\u021biuni de \xeenc\u0103rcare"))
+        for tag, clase, atr in gp.INCARCATOR_ELEMENTE:
+            self.assertNotIn(tag, gp.MEDIA + gp.EDITABILE_TAGURI[:1] + gp.EDITABILE_TAGURI[2:] + (gp.CHIP,))
+            for k, v in atr:
+                self.assertNotIn(k, ("aria-describedby", "aria-labelledby", "contenteditable", "src", "href", "srcset", "style", "value"))
+                self.assertIsNone(gp._nume_fisier(gp._ascii(v)), (tag, k, v))
+                self.assertIsNone(gp.RE_URL_LOCAL.search(gp._ascii(v)), (tag, k, v))
+            if tag == "input":
+                self.assertEqual(dict(atr), {"accept": gp.VALOARE_ACCEPT, "multiple": "", "type": "file"})
+        # semnatura: style="" si generatele goale ignorate; accept doar pe forma
+        n = gp._Nod("input", {"_ngcontent-ng-c1": "", "multiple": "", "type": "file", "class": "hidden-file-input ng-star-inserted",
+                              "accept": ".pdf", "style": ""}, None)
+        self.assertIn(gp._semnatura_incarcator(n), gp.INCARCATOR_ELEMENTE)
+        for k, v in (("accept", "oferta.pdf"), ("style", " "), ("_ngcontent-ng-c1", "x"), ("value", "")):
+            m = gp._Nod("input", dict(n.attrs, **{k: v}), None)
+            self.assertNotIn(gp._semnatura_incarcator(m), gp.INCARCATOR_ELEMENTE, (k, v))
+
+    def test_regula_intr_un_singur_loc(self):
+        with open(os.path.join(AICI, "..", "gemini_pw.py"), "rb") as f:
+            linii = [l.rstrip("\r") for l in f.read().decode("ascii").split("\n")]
+        cod = [l for l in linii if not l.lstrip().startswith("#")]
+        numar = lambda nume: sum(len(re.findall(r"(?<![A-Za-z_])%s(?![A-Za-z_])" % nume, l)) for l in cod)
+        self.assertEqual(numar("_e_incarcator_ascuns"), 4)       # definitia + _in_incarcator + _necunoscute + analizeaza_arbore (afisare)
+        self.assertEqual(numar("_motive_incarcator"), 2)         # definitia + _necunoscute
+        self.assertEqual(numar("_motiv_incarcator_element"), 2)  # definitia + _motive_incarcator
+        self.assertEqual(numar("_semnatura_incarcator"), 2)      # definitia + _motiv_incarcator_element
+        self.assertEqual(numar("INCARCATOR_ELEMENTE"), 2)        # definitia + _motiv_incarcator_element
+        self.assertEqual(numar("INCARCATOR_TEXTE"), 2)           # definitia + _motive_incarcator
+        self.assertEqual(numar("_in_incarcator"), 2)             # definitia + _arbore_cdp
+        self.assertEqual(numar("_intrare_fisier_permisa"), 2)    # definitia + _arbore_cdp
+        self.assertIn(V467_HOOK, linii)
+        self.assertIn(V467_UA, linii)
+        self.assertIn(V467_SEM, linii)
+        self.assertFalse(any(p.startswith("incarcator") for p in gp.MOTIVE_AVERTISMENT))
+        self.assertFalse(any(gp._e_avertisment("incarcator_%s:x" % f) for f in ("atasament", "element", "text")))
+
+    def test_mutantii_v467(self):
+        # fiecare mutant largeste o regula; scenariul lui ajunge la Enter pe mutant, refuz fara actiuni pe cod; paginile reale trec pe toti
+        uploader_buton = ua_pe(lambda d: intrari_fisier(d) + [next(x for x in noduri_cdp(_primul(d, "uploader")) if x.get("localName") == "button")])
+        cazuri = (
+            ("semnatura", [("    if sem not in INCARCATOR_ELEMENTE:", "    if False:")],
+             dict(h=html_d20(interior=((I_UPLOADER, "<attachment-card></attachment-card>"),)))),
+            ("texte", [('            if b != "" and b not in INCARCATOR_TEXTE:', "            if False:")],
+             dict(h=html_d20(interior=((I_UPLOADER, "<div>Document</div>"),)))),
+            ("accept", [('        if k == "accept" and d.tag == "input" and ACCEPT_FORMA.fullmatch(v):', '        if k == "accept" and d.tag == "input":')],
+             dict(h=html_d20(interior=((I_UPLOADER, '<input multiple="" type="file" class="hidden-file-input" accept="oferta.pdf">'),)), cdp=None)),
+            ("generate", [(V467_SEM, '        if k == "class" or ATR_GENERAT.fullmatch(k) or _style_gol(k, v):')],
+             dict(h=html_d20(inlocuiri=(cu_atr_d20(I_UPLOADER, ("_nghost-ng-c1", "x")),)))),
+            ("style", [(V467_SEM, '        if k == "class" or (ATR_GENERAT.fullmatch(k) and v == "") or k == "style":')],
+             dict(h=html_d20(inlocuiri=(cu_atr_d20(I_UPLOADER, ("style", "background: url(/r/1)")),)))),
+            ("aria", [('_clase_proprii(n) != INCARCATOR_CLASE or n.attrs.get("aria-hidden") != "true":', '_clase_proprii(n) != INCARCATOR_CLASE:'),
+                      ("    ('div', ('hidden-uploader',), (('aria-hidden', 'true'),)),", "    ('div', ('hidden-uploader',), (('aria-hidden', 'true'),)),"
+                       + chr(10) + "    ('div', ('hidden-uploader',), (('aria-hidden', 'false'),)),")],
+             dict(h=html_d20(**RADACINI_DEFORMATE[2][1]()))),
+            ("bunic", [("    if p.parinte is None or p.parinte.tag != INCARCATOR_BUNIC:", "    if False:")],
+             dict(h=html_d20(**RADACINI_DEFORMATE[7][1]()))),
+            ("ua_orice", [(V467_UA, "        if z and a is not None and _in_incarcator(a):")], dict(h=html_d20(), cdp=uploader_buton)),
+            ("fisiere", [('    if umbre["fisiere_selectate"]:', "    if False:")],
+             dict(h=html_d20(), umbre=dict(UMBRE_ZERO, fisiere_selectate=1))),
+        )
+        for nume, inl, sc in cazuri:
+            mut = mutant(inl)
+            kw = dict(cdp=sc.get("cdp", UA_REAL))
+            if "umbre" in sc:
+                kw["umbre"] = sc["umbre"]
+            self.assertEqual(trimite_d20(mut, sc["h"], **kw)[:2], (None, ACTIUNI_TRIMITERE), msg=nume)
+            cod, act = trimite_d20(gp, sc["h"], **kw)[:2]
+            self.assertIsNotNone(cod, msg=nume)
+            self.assertEqual(act, [], msg=nume)
+            for cap in (D20, D20B):
+                self.assertEqual(trimite_d20(mut, html_d20(captura=cap))[:2], (None, ACTIUNI_TRIMITERE), msg=nume)
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------
+# v4.6.7b (22.12.2026): testul de canal A4, pasul 5b, pe v4.6.7 instalat - un .txt pus de mana in ciorna: cardul "TXT / test" e recunoscut
+# (atasamente 1), dar aduce un shadow root user-agent IN zona (pagina 4 -> 5, zona 0 -> 1), iar paza CDP refuza inaintea numararii:
+# `ciorna_necunoscuta ... user-agent in zona 1` in loc de `ciorna_cu_atasamente`. Jurnalul real (stare, 5b) are doar numaratorile si
+# etichetele semnelor (uploader-file-preview-container, uploader-file-preview.file-preview-chip), nu si interiorul cardului: CARD_TXT e o
+# forma SINTETICA cu acele doua etichete exacte (interiorul - iconita img, numele, butonul de scoatere - e presupus), pusa in zona paginii
+# reale D20B (Automat). Gazda user-agent-ului e luata pe rand in mai multe locuri din card (img, chip, container, buton), ca regula sa nu
+# depinda de locul exact pana la captura reala. Asteptarile sunt scrise de mana.
+CARD_TXT = ('<uploader-file-preview-container class="uploader-file-preview-container ng-star-inserted">'
+            '<uploader-file-preview class="file-preview-chip ng-star-inserted">'
+            '<div class="file-icon-container"><img class="file-icon" src="https://www.gstatic.com/images/icons/txt.png" alt=""></div>'
+            '<div class="file-name-container"><span class="file-type">TXT</span><span class="file-name">test</span></div>'
+            '<button class="remove-button" aria-label="Elimina fisierul test.txt"><mat-icon>close</mat-icon></button>'
+            '</uploader-file-preview></uploader-file-preview-container>')
+I_MAIN_D20B = idx_d20("div", captura=D20B, class_="text-input-field-main-area ng-tns-c2862290310-4")
+REFUZ_5B_V467 = "inainte_de_chat_nou: shadow DOM in pagina (CDP: deschise 0, inchise 0, alt tip 0; user-agent in zona 1) - nu trimit"
+REFUZ_5C = "inainte_de_chat_nou: 1 atasament(e) in ciorna - nu trimit"       # = $LinieRefuz5c din pas5_test_canal.ps1 (fara prefixul GEM_EROARE)
+V467B_UA = "        elif z and a is not None and _in_card_atasament(a):"
+APELURI_UA_ATAS = ('    verifica_ua_atasament(umbre, moment)\r\n', '    verifica_ua_atasament(umbre, "inainte_de_enter")\r\n',
+                   '        verifica_ua_atasament(umbre, "stare")\r\n')
+MUT_V467_CARD = [(V467B_UA, "        elif False:")]                      # v4.6.7 instalat: user-agent-ul din card = "in zona"
+MUT_FARA_NUMARARE = [('    if info["atasamente"]:', "    if False:"), ('    if info["semne"] or semn_locator:', "    if False:"),
+                     ("    if n_atasamente:", "    if False:")]                # toate numararile cardului oprite (verifica_ciorna inclusa)
+
+
+def html_card(card=CARD_TXT, extra=""):
+    # pagina reala D20B (Automat, ciorna goala) cu cardul pus in zona, deasupra editorului (+ extra, tot in zona, in afara cardului)
+    return html_d20(captura=D20B, interior=((I_MAIN_D20B, card + extra),))
+
+
+def in_card(tag):
+    # gazda CDP: primul `tag` din cardul (uploader-file-preview-container) paginii
+    return lambda d: _primul(d, tag, _primul(d, "uploader-file-preview-container")) if tag != "uploader-file-preview-container" \
+        else _primul(d, tag)
+
+
+def ua_card(*gazde):
+    # ca pe pagina reala (3 campuri de fisier + poza de profil) + un user-agent pe fiecare gazda(doc)
+    return ua_pe(lambda d: intrari_fisier(d) + [g(d) for g in gazde])
+
+
+UA_5B = ua_card(in_card("img"))                                                 # forma presupusa: iconita fisierului
+
+
+class TestV467bCardAtasament(unittest.TestCase):
+    """v4.6.7b: user-agent-ul din cardul fisierului atasat = ua_atasament -> ciorna_cu_atasamente (mesajul de la 5c); orice alt user-agent
+    din zona ramane ciorna_necunoscuta. Nimic nu trece: plasa verifica_ua_atasament e testata separat."""
+
+    def test_5b_reprodus_pe_v467_si_codul_corect_pe_v467b(self):
+        h = html_card()
+        # v4.6.7 (mutant): exact refuzul din jurnalul 5b, fara nicio actiune
+        self.assertEqual(trimite_d20(mutant(MUT_V467_CARD), h, cdp=UA_5B)[:3], ("ciorna_necunoscuta", [], REFUZ_5B_V467))
+        # v4.6.7b: acelasi refuz (nicio actiune), codul cerut de 5b / 5c
+        self.assertEqual(trimite_d20(gp, h, cdp=UA_5B)[:3], ("ciorna_cu_atasamente", [], REFUZ_5C))
+        i, u = an_d20(h, UA_5B)
+        self.assertEqual((i["atasamente"], u["ua_pagina"], u["ua_zona"], u["ua_atasament"], u["ua_incarcator"]), (1, 5, 0, 1, 3))
+        self.assertEqual([x[0] for x in u["ua_gazde"]], ["atasament"])
+        self.assertEqual(u["ua_gazde"][0][1], "img[alt=][src]{file-icon}")              # _semnatura_token: tag[atr=valoare][cheie]{clase}
+
+    def test_gazda_oriunde_in_card(self):
+        for tag in ("img", "uploader-file-preview", "uploader-file-preview-container", "button", "span", "mat-icon"):
+            cdp = ua_card(in_card(tag))
+            i, u = an_d20(html_card(), cdp)
+            self.assertEqual((u["ua_zona"], u["ua_atasament"]), (0, 1), msg=tag)
+            self.assertEqual(trimite_d20(gp, html_card(), cdp=cdp)[:3], ("ciorna_cu_atasamente", [], REFUZ_5C), msg=tag)
+        # doua gazde in card -> ua_atasament 2, acelasi refuz
+        cdp = ua_card(in_card("img"), in_card("button"))
+        self.assertEqual(an_d20(html_card(), cdp)[1]["ua_atasament"], 2)
+        self.assertEqual(trimite_d20(gp, html_card(), cdp=cdp)[:2], ("ciorna_cu_atasamente", []))
+
+    def test_cardul_aparut_doar_la_ultima_paza(self):
+        # ciorna goala la primele paze, cardul (cu user-agent) apare dupa scriere: refuz inainte de Enter, acelasi cod
+        cod, act, det, pg = trimite_d20(gp, html_card(card=""), dupa_scriere=html_card(), cdp=UA_5B_DUPA)
+        self.assertEqual((cod, act, det), ("ciorna_cu_atasamente", ACTIUNI_FARA_ENTER, "inainte_de_enter: 1 atasament(e) in ciorna - nu trimit"))
+        self.assertEqual(_invariant_instantaneu(pg), (True, ""))
+        cod, act, det, pg = trimite_d20(mutant(MUT_V467_CARD), html_card(card=""), dupa_scriere=html_card(), cdp=UA_5B_DUPA)
+        self.assertEqual((cod, act), ("ciorna_necunoscuta", ACTIUNI_FARA_ENTER))
+
+    def test_user_agent_in_afara_cardului_ramane_necunoscuta(self):
+        # (1) fara card: user-agent pe un element din zona (butonul de dictare) = ciorna_necunoscuta, ca in v4.6.7
+        mic = lambda d: _primul(d, "speech-dictation-mic-button")
+        h0 = html_card(card="")
+        self.assertEqual(trimite_d20(gp, h0, cdp=ua_card(mic))[:3], ("ciorna_necunoscuta", [], REFUZ_5B_V467))
+        # (2) card + un user-agent in afara lui: necunoscuta castiga (refuzul CDP vine inaintea numararii)
+        cdp = ua_card(in_card("img"), mic)
+        i, u = an_d20(html_card(), cdp)
+        self.assertEqual((u["ua_zona"], u["ua_atasament"]), (1, 1))
+        self.assertEqual(sorted(x[0] for x in u["ua_gazde"]), ["atasament", "zona"])
+        self.assertEqual(trimite_d20(gp, html_card(), cdp=cdp)[:3], ("ciorna_necunoscuta", [], REFUZ_5B_V467))
+        # (3) doar ETICHETELE cardului conteaza, nu clasele: un div cu clasa "file-preview" (semn dupa _e_semn) in afara cardului = zona
+        extra = '<div class="file-preview-extra"><span>x</span></div>'
+        cdp = ua_card(lambda d: next(x for x in noduri_cdp(d["root"]) if atr_cdp(x).get("class") == "file-preview-extra"))
+        i, u = an_d20(html_card(card="", extra=extra), cdp)
+        self.assertEqual((u["ua_zona"], u["ua_atasament"]), (1, 0))
+        self.assertEqual(trimite_d20(gp, html_card(card="", extra=extra), cdp=cdp)[:2], ("ciorna_necunoscuta", []))
+        # (4) campul de fisier din afara incarcatorului, pus IN card: ramane atasament (refuz), nu incarcator
+        cu_input = CARD_TXT.replace("</uploader-file-preview>", '<input multiple="" type="file" class="hidden-file-input" accept=".pdf">'
+                                    "</uploader-file-preview>")
+        i, u = an_d20(html_card(card=cu_input))
+        self.assertEqual((u["ua_incarcator"], u["ua_atasament"], u["ua_zona"]), (3, 1, 0))
+        self.assertEqual(trimite_d20(gp, html_card(card=cu_input))[:2], ("ciorna_cu_atasamente", []))
+
+    def test_plasa_verifica_ua_atasament(self):
+        # fara numararea atasamentelor / semnelor (mutant), cardul e prins DOAR de verifica_ua_atasament; fara ea, ar ajunge la Enter
+        h = html_card()
+        cod, act, det, pg = trimite_d20(mutant(MUT_FARA_NUMARARE), h, cdp=UA_5B)
+        self.assertEqual((cod, act, det), ("ciorna_cu_atasamente", [],
+                                           "inainte_de_chat_nou: 1 shadow root(uri) user-agent in cardul de atasament - nu trimit"))
+        fara_plasa = mutant(MUT_FARA_NUMARARE + [(x, "") for x in APELURI_UA_ATAS])
+        self.assertEqual(trimite_d20(fara_plasa, h, cdp=UA_5B)[:2], (None, ACTIUNI_TRIMITERE))
+        # si la ultima paza (cardul apare dupa scriere)
+        cod, act = trimite_d20(mutant(MUT_FARA_NUMARARE), html_card(card=""), dupa_scriere=h, cdp=UA_5B_DUPA)[:2]
+        self.assertEqual((cod, act), ("ciorna_cu_atasamente", ACTIUNI_FARA_ENTER))
+        # si in `stare`
+        l = stare_linii(mutant(MUT_FARA_NUMARARE), FakePg(h, cdp_doc=UA_5B))
+        self.assertEqual(l[-1], "paza ciorna: REFUZ ciorna_cu_atasamente stare: 1 shadow root(uri) user-agent in cardul de atasament - nu trimit")
+
+    def test_stare_5b(self):
+        l = stare_linii(gp, FakePg(html_card(), cdp_doc=UA_5B))
+        for x in ("shadow root CDP: deschise 0 / inchise 0 / alt tip 0 | user-agent: pagina 5 / zona 0 | documente iframe: 0",
+                  LINIE_INCARCATOR, "user-agent in cardul de atasament: 1"):
+            self.assertIn(x, l)
+        self.assertEqual([x for x in l if x.startswith("  user-agent ")], ["  user-agent atasament pe img[alt=][src]{file-icon}"])
+        self.assertEqual(l[-1], "paza ciorna: REFUZ ciorna_cu_atasamente " + REFUZ_5C.replace("inainte_de_chat_nou", "stare"))
+        # liniile citite de pas5_test_canal.ps1 (Get-Stare) au ramas in forma v4.6.7 (regex-urile lui, copiate)
+        self.assertTrue(any(re.fullmatch(r"genereaza: (\S+) \| editor: (\d+) \| raspunsuri: (\d+) \| atasamente in ciorna: 1", x) for x in l))
+        self.assertTrue(any(re.match(r"shadow root CDP: .*\| user-agent: pagina (\d+) / zona 0 \|", x) for x in l))
+        self.assertTrue(any(re.fullmatch(r"incarcator ascuns in zona: 1 \| user-agent pe campurile lui de fisier: 3 \| campuri de fisier cu "
+                                         r"fisiere selectate: 0", x) for x in l))
+        self.assertFalse([x for x in l if x.startswith("  necunoscut ")], l)
+        # user-agent in zona in afara cardului: linia "  user-agent zona pe ..." arata gazda
+        l = stare_linii(gp, FakePg(html_card(card=""), cdp_doc=ua_card(lambda d: _primul(d, "speech-dictation-mic-button"))))
+        self.assertIn("user-agent in cardul de atasament: 0", l)
+        self.assertEqual(len([x for x in l if x.startswith("  user-agent zona pe speech-dictation-mic-button")]), 1, l)
+        self.assertTrue(l[-1].startswith("paza ciorna: REFUZ ciorna_necunoscuta"), l[-1])
+        # ciorna goala reala: 0 si nicio linie de gazda; paza OK
+        l = stare_linii(gp, FakePg(html_d20(captura=D20B), cdp_doc=UA_REAL))
+        self.assertIn("user-agent in cardul de atasament: 0", l)
+        self.assertFalse([x for x in l if x.startswith("  user-agent ")], l)
+        self.assertEqual(l[-1], "paza ciorna: OK (trimite ar continua)")
+
+    def test_mutantii_v467b(self):
+        h = html_card()
+        mic = lambda d: _primul(d, "speech-dictation-mic-button")
+        # (a) toata zona = "card": user-agent-ul din afara cardului ar da cu_atasamente (codul gresit; tot refuz, dar locul se pierde)
+        lat = mutant([(V467B_UA, "        elif z and a is not None:")])
+        self.assertEqual(trimite_d20(lat, h, cdp=ua_card(in_card("img"), mic))[:2], ("ciorna_cu_atasamente", []))
+        self.assertEqual(trimite_d20(gp, h, cdp=ua_card(in_card("img"), mic))[:2], ("ciorna_necunoscuta", []))
+        # (b) cardul dupa _e_semn (clase): div.file-preview-extra din afara cardului ar deveni "card"
+        cls = mutant([("        if q.tag in SEMN_TAGURI:", "        if _e_semn(q):")])
+        extra = '<div class="file-preview-extra"><span>x</span></div>'
+        cdp = ua_card(lambda d: next(x for x in noduri_cdp(d["root"]) if atr_cdp(x).get("class") == "file-preview-extra"))
+        self.assertEqual(an_d20(html_card(card="", extra=extra), cdp, mod=cls)[1]["ua_atasament"], 1)
+        self.assertEqual(an_d20(html_card(card="", extra=extra), cdp)[1]["ua_atasament"], 0)
+        # (c) urcarea fara oprire la zona: o eticheta de card DEASUPRA zonei ar trage in "card" tot user-agent-ul din zona
+        sus = mutant([("    while q is not None and not _e_zona(q):", "    while q is not None:")])
+        h_sus = html_card(card="").replace("<main>", "<main><uploader-file-preview-container>", 1).replace(
+            "</main>", "</uploader-file-preview-container></main>", 1)
+        self.assertEqual(an_d20(h_sus, ua_card(mic), mod=sus)[1]["ua_atasament"], 1)
+        self.assertEqual(an_d20(h_sus, ua_card(mic))[1]["ua_atasament"], 0)
+        self.assertEqual(trimite_d20(gp, h_sus, cdp=ua_card(mic))[:2], ("ciorna_necunoscuta", []))
+        # paginile reale (ciorna goala) trec pe toti mutantii si pe cod
+        for m in (lat, cls, sus, gp):
+            for cap in (D20, D20B):
+                self.assertEqual(trimite_d20(m, html_d20(captura=cap))[:2], (None, ACTIUNI_TRIMITERE))
+
+    def test_structural_v467b(self):
+        with open(os.path.join(AICI, "..", "gemini_pw.py"), "rb") as f:
+            src = f.read().decode("ascii")
+        linii = [l.rstrip("\r") for l in src.split("\n")]
+        cod = [l for l in linii if not l.lstrip().startswith("#")]
+        numar = lambda nume: sum(len(re.findall(r"(?<![A-Za-z_])%s(?![A-Za-z_])" % nume, l)) for l in cod)
+        self.assertEqual(numar("verifica_ua_atasament"), 4)       # definitia + _paza_ciorna + _ultima_paza + stare
+        self.assertEqual(numar("_in_card_atasament"), 2)          # definitia + _arbore_cdp
+        for x in APELURI_UA_ATAS:
+            self.assertEqual(src.count(x), 1, x)
+        # fiecare apel vine IMEDIAT dupa verifica_fara_atasamente din acelasi loc (mesajul de la 5c ramane primul)
+        for inainte, apel in (("    r = verifica_fara_atasamente(info, semn, moment)", "    verifica_ua_atasament(umbre, moment)"),
+                              ('    verifica_fara_atasamente(info, semn, "inainte_de_enter")', '    verifica_ua_atasament(umbre, "inainte_de_enter")'),
+                              ('        verifica_fara_atasamente(info, semn, "stare")', '        verifica_ua_atasament(umbre, "stare")')):
+            self.assertEqual(linii[linii.index(inainte) + 1], apel)
+        self.assertIn(V467B_UA, linii)
+        self.assertIn(V467_UA, linii)                              # incarcatorul (v4.6.7) neatins, inaintea cardului
+        self.assertLess(linii.index(V467_UA), linii.index(V467B_UA))
+        self.assertEqual(gp.SEMN_TAGURI, ("uploader-file-preview", "uploader-file-preview-container", "file-preview"))
+
+
+UA_5B_DUPA = lambda pg, doc: UA_5B(pg, doc) if pg.scris else UA_REAL(pg, doc)   # user-agent-ul cardului doar dupa scriere
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
