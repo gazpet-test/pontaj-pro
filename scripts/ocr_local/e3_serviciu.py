@@ -383,6 +383,8 @@ def main(argv=None):
         cfg, proto = json.loads(x.config.read_text(encoding='utf-8')), protocol()
         mod, inactiv_s = config_gpu(cfg)
         models = WslModels(cfg, proto)
+        from .read import fixeaza_varianta
+        fixeaza_varianta(proto['cititor_lighton'])   # config schimbat cat ruleaza = efect la repornire
         lock = GpuLock(proto['gpu_lock'])
         coordinator = Coordinator(lock, models, x.root / 'servicii.json')
         worker = Worker(Edge(citeste_secret()), coordinator, root=x.root)

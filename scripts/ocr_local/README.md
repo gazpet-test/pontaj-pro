@@ -2,6 +2,7 @@
 
 Specificația: `docs/paw/PLAN_OCR_LOCAL_OFERTARE.md`. Adaptarea pipeline-ului Codex 0.1.0 (`Documents\Codex\2026-10-10\git\work\pipeline_ocr_local`)
 de la un cititor (dots, prompt înghețat) la **două cititoare independente**: LightOnOCR-2-1B și MinerU2.5-Pro, ambele în vLLM pe loopback.
+Din 22.12.2026 primul cititor este **LightOnOCR-3-1B** (comutator în config, revenire la LightOn-2 fără cod: secțiunea „LightOn-3” de la final).
 Geometria (`geometry.py`), garda v3 (`guard*.py`) și regulile clientului (IP loopback literal, fără proxy / redirect / reîncercare, 180 s)
 sunt cele din Codex; garda primește tokenizer-ul din `protocol.json` (cale + SHA-256).
 Singura abatere de logică (14.10.2026, rularea r1, `guard_version` `empty-cells-v4-td-consecutive-rawrows`): în regula veche „linie lungă repetată”,
@@ -184,7 +185,7 @@ textul neschimbat (0 eliminări, 0 cifre/semne pierdute). Cele 4 benzi cu base64
 - **Selecția paginilor** (spec §1): doar paginile cerute (`--pagini` = `pagini_necitite`); un strat de text nativ (≥ 200 caractere) e doar
   semnal (`text_nativ_prezent`) — pagina trece oricum prin ambele cititoare (poate fi un OCR ascuns, greșit); planșe / formulare (`grid_form`, `drawing`) și pagini neclasificate → excluse; **orientarea nu se ghicește**: fără
   confirmare (`--clockwise` sau `--orientari`) pagina rămâne `orientare_nerezolvata`.
-- **Greutățile**: la `citeste`, SHA-256 al `model.safetensors` se compară cu `protocol.json`; diferit → refuz (LightOn `cbe12d08…`,
+- **Greutățile**: la `citeste`, SHA-256 al `model.safetensors` se compară cu `protocol.json`; diferit → refuz (LightOn-2 `cbe12d08…`, LightOn-3 `32879861…`,
   MinerU `f2650d91…`, calea existentă din folderul Codex — fără copie).
 - **GPU**: `C:/Users/Public/paw-data/gpu.lock` creat exclusiv la începutul citirii (cu `run_id`), șters la final doar dacă e tot al rulării.
   Lock-ul altcuiva → refuz. **E3 are prioritate** (19.11.2026): înainte de fiecare bandă, o cerere E3 activă (`gpu.cerere`, vezi
@@ -550,6 +551,49 @@ fixture-uri; tabelul așteptat este transcris explicit în `asteptat_tabele.json
 iar cele două payload-uri brute sunt salvate separat. Adjudecarea umană pe poze
 rămâne acceptarea, nu un rezultat pe care testul îl poate certifica singur.
 Testele OpenCV / fus orar se omit explicit dacă dependențele lipsesc.
+
+### LightOn-3 în locul lui LightOn-2 (decizia owner-ului 22.12.2026, după bancul PR #1489)
+
+- **Un singur loc**: `protocol.json` → `variante_lighton` (`lighton2` = protocolul `lighton-mineru-v2`, neschimbat; `lighton3` =
+  `lighton3-mineru-v3`: LightOnOCR-3-1B, revizia `23d544085c886bbdace647bcfab91203299417e2`, apache-2.0, greutățile
+  `C:/Users/Public/paw-data/models/LightOnOCR-3-1B/model.safetensors`, SHA-256 `32879861d5cdc3b2…68b358dbb` = SHA-ul FIȘIERULUI,
+  identic cu ETag-ul de pe Hugging Face; `7a1c577a…` din banc e amprenta setului, nu a fișierului). MinerU neschimbat.
+- **Comutatorul** (fără cod): cheia `"cititor_lighton"` în `C:/Users/Gazpet-Ai/e3_ocr/config.json` (config-ul dat cozii de
+  `scripts/server/ocr_coada_lansator.py` și lui E3). Lipsă = `lighton3`. Altă valoare, JSON stricat sau fișier ilizibil = refuz la orice
+  pas (`read.protocol`); `--config`-ul cozii / E3 cu altă variantă decât comutatorul = `config_cititor`. Planul notează varianta
+  (`versions.cititor_lighton`), fiecare `result.json` poartă protocolul și SHA-ul greutăților.
+- **Memoria plăcii (16 GB)**: coada pornește modelele PE RÂND (`coada.ia_placa`: LightOn, oprit cu dovadă, apoi MinerU), E3 le ține
+  ÎMPREUNĂ (`Coordinator.reconcile`); ambele cu fracțiile din config (0,3 + 0,4; `WslModels` refuză suma > 0,85 și fiecare în afara
+  0,05–0,8), deci 0,3 trebuie să încapă și alături de MinerU. LightOn-3 are exact arhitectura lui LightOn-2 (Qwen3 28 de
+  straturi, 8 capete KV × 128, Pixtral 24 de straturi, 1,006 mld. parametri, 2,01 GB bf16), deci KV-ul pentru `--max-model-len 16384` cu
+  `--max-num-seqs 1` (~1,8 GB) și greutățile încap în aceeași fracție 0,3 ca azi. Cei ~15,9 GB din banc vin din `0.85` (vLLM rezervă
+  toată fracția pentru KV), nu din nevoia modelului. Nu se schimbă nimic în config pentru memorie.
+- **Comutarea** (în ambele sensuri) se face cu coada GOALĂ și oprită (procedura); codul nu o impune, dar o face sigură dacă e încălcată (Jakarinos #1497 r1-r3):
+  - procesele lungi (`coada lucreaza`, `e3 serveste`) își FIXEAZĂ varianta la pornire (`read.fixeaza_varianta`; copilul de citire E3
+    o primește explicit): config-ul schimbat cât rulează are efect abia la repornire, nu la jumătatea unui lot;
+  - la FIECARE lot (`Lucrator.preia_lot`: scanarea planurilor ÎNAINTEA lacătului tranziției, apoi `Coada.preia_lot(admite=...)` admite
+    sub lacăt doar cererile scanate curat și nescrise de atunci — aceeași `versiune`; un rezultat stricat nu oprește coada), o cerere activă cu citiri ale
+    altui protocol (`protocoale_straine`) e AMÂNATĂ: nu intră în lot și nu se atinge (nimic citit / comparat / marcat), deci niciun
+    document ajunge „eșuat” din cauza comutării; cererile compatibile merg mai departe. Semnal: jurnal `comutare_amanata` (cererile și
+    protocoalele, la fiecare schimbare a listei), starea procesului `comutare_amanata` când nu e altceva de făcut. Ieșirea: revii la
+    varianta veche până se termină cererile amânate, apoi comuți. **Limită (ERP)**: o cerere ERP amânată mai mult de 36 h e lăsată de
+    `erp-local` („coada nu a terminat”), iar preluările următoare o lasă imediat (limita veche de 5 preluări din 20270310a) → peste
+    36 h cererea cere intervenție manuală; de aceea comutarea se face cu coada goală, iar amânarea e doar plasa;
+  - o bandă citită cu cealaltă variantă tot nu se refolosește și nu se suprascrie (`interrupted_needs_review`), compararea refuză
+    citirile altui protocol; un vLLM rămas din cealaltă variantă e recunoscut (`radacini_servite`) și oprit cu dovadă la pornire.
+- **Căile vechi** (`client.py` = pilotul D3b, comanda `reconcile`) verifică citirile cu protocolul ACTIV: după comutare refuză
+  rezultatele citite cu cealaltă variantă (fail-closed, nimic scris); pentru ele se pune temporar varianta veche. Arbitrajul și
+  textul din `erp-local` nu revalidează citirile (folosesc ce a produs coada), deci cererile deja `gata` se termină normal.
+- **Proveniența în ERP**: `erp_local.cititori_folositi` → `rezumat.cititori` al cererii (`{"lighton": {"varianta": "lighton3", …}}`,
+  din SHA-ul benzilor, nu din comutator). Producătorul textului rămâne `ocr-local-lighton-mineru…`: e singura gramatică acceptată de
+  `fn_ofertare_ocrl_text_scrie` (20270310a) și de `src/ofertareProvenienta.js` (test de paritate în `test_cititor_lighton.py`).
+- **Proba de calitate** (fără ERP, fără AI plătit): `python -B -m ocr_local.proba_cititor pregateste <plan_vechi> <plan_nou>` →
+  `python -B -m ocr_local coada adauga <plan_nou> --cine erp-proba-lighton3` (prefixul `erp-` = coada nu arbitrează) → după `gata`,
+  `python -B -m ocr_local.proba_cititor compara <plan_vechi> <plan_nou> --iesire <raport.md>`.
+- **Revenirea la LightOn-2**: `coada opreste` (+ `ocr-erp\OPRIT` pentru pasul erp-local; `e3 opreste` dacă E3 rulează) → așteaptă
+  `coada stare` fără cereri active și modelele oprite → în config `"cititor_lighton": "lighton2"` → pornire normală (Task Scheduler;
+  E3 repornit, dacă era pornit). Textele deja scrise rămân, cu
+  `rezumat.cititori` = `lighton3`. Teste: `python -B -m unittest ocr_local.test_cititor_lighton -v`.
 
 ---
 

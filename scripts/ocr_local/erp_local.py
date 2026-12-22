@@ -59,6 +59,33 @@ def producator(are_benzi, aplicate, rez_arb, transcrise):
     return p
 
 
+def cititori_folositi(plan_dir):
+    """Ce cititori au citit EFECTIV benzile planului (decizia owner-ului 22.12.2026: LightOn-3 in locul lui LightOn-2), dupa SHA-ul
+    greutatilor din result.json-ul fiecarei benzi - nu dupa comutatorul de acum (la o revenire textele vechi raman deosebite).
+    {cititor: {'varianta': <nume> | 'amestec' | 'necunoscut', 'benzi': n, 'variante': {nume: n}}}; banda fara rezultat nu se numara,
+    rezultatul ilizibil / SHA nedeclarat = 'necunoscut' (nu ghicit). Fara nicio banda citita = {}. Merge in rezumatul cererii din ERP
+    (ofertare_ocrl_cereri.rezumat); producatorul textului ramane gramatica acceptata azi de fn_ofertare_ocrl_text_scrie."""
+    from .plan import load_plan
+    from .read import protocol_brut, varianta_dupa_greutati
+    p = protocol_brut(); plan_dir = pathlib.Path(plan_dir); doc = load_plan(plan_dir); out = {}
+    for reader in ('lighton', 'mineru'):
+        n = {}
+        for b in doc['bands']:
+            f = plan_dir / ('page%04d' % b['page']) / b['id'] / reader / 'result.json'
+            if not f.exists():
+                continue
+            try:
+                res = json.loads(f.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                res = None
+            v = varianta_dupa_greutati(reader, res.get('weights_sha256') if isinstance(res, dict) else None, p) or 'necunoscut'
+            n[v] = n.get(v, 0) + 1
+        if n:
+            out[reader] = {'varianta': next(iter(n)) if len(n) == 1 else 'amestec', 'benzi': sum(n.values()),
+                           'variante': dict(sorted(n.items()))}
+    return out
+
+
 def cost_persistent(plan_dir, d):
     """Costul cererii din registrele PERSISTENTE (#1486 r9 P2: nu din memoria rularii curente, care la reluare porneste goala):
     arbitrajul = suma cost_usd din decizii.jsonl (deciziile Claude, inclusiv cele „necunoscut” la limita de sus); plasa = pe fiecare cheie,
@@ -851,6 +878,10 @@ class Pas:
                    'arbitraj': {k: rez_arb.get(k) for k in ('stare', 'dezacorduri', 'arbitrate', 'fara_ai', 'needs_human', 'necunoscut',
                                                           'nearbitrate', 'la_om') if isinstance(rez_arb, dict) and k in rez_arb},
                    'aplicate_claude': aplicate, 'cost_usd': cost}
+        try:
+            rezumat['cititori'] = cititori_folositi(plan_dir) if are_benzi else {}
+        except (OSError, ValueError, KeyError, TypeError):
+            rezumat['cititori'] = {'eroare': 'necitibil'}   # proveniența necunoscuta se spune, nu se omite (L18)
         if not self.heartbeat(st, 'scriere', fortat=True):
             return self.pierduta(st, 'heartbeat respins la scriere')
         args = {'cerere_id': st['id'], 'token': st['token'], 'text': text_final, 'pagini_necitite': nec_final,

@@ -11,7 +11,64 @@ from .plan import load_plan, save
 PACKAGE = pathlib.Path(__file__).parent
 READERS = ('lighton', 'mineru')
 
-def protocol(): return json.loads((PACKAGE / 'protocol.json').read_text(encoding='utf-8'))
+def protocol_brut(): return json.loads((PACKAGE / 'protocol.json').read_text(encoding='utf-8'))
+
+def varianta_activa(p, config=None):
+    """Varianta LightOn activa (decizia owner-ului 22.12.2026: LightOn-3 in productie, revenirea la LightOn-2 = un comutator in config,
+    nu cod). Sursa = cheia `comutator.cheie` din config-ul local al cozii / E3 (`comutator.config`, in afara repo-ului). Fisier lipsa
+    (CI, laptop) sau cheie lipsa = `comutator.implicit`. Fisier ilizibil / JSON stricat / alt tip = refuz (L18: necunoscut != implicit);
+    valoarea o valideaza rezolva_protocol (doar variantele declarate)."""
+    c = p['comutator']; cale = pathlib.Path(config or c['config'])
+    try: raw = cale.read_bytes()
+    except FileNotFoundError: return c['implicit']
+    try: cfg = json.loads(raw.decode('utf-8'))
+    except (UnicodeDecodeError, ValueError): raise ValueError('Config-ul OCR local %s nu se poate citi: varianta LightOn necunoscuta - refuz' % cale) from None
+    if not isinstance(cfg, dict): raise ValueError('Config-ul OCR local %s nu e un obiect JSON: varianta LightOn necunoscuta - refuz' % cale)
+    return cfg.get(c['cheie'], c['implicit'])
+
+def rezolva_protocol(p, varianta):
+    """Protocolul efectiv pentru varianta LightOn data: aceeasi forma ca inainte de variante (version + readers.lighton / .mineru), plus
+    `cititor_lighton` (varianta) si `radacini_servite` (TOATE radacinile LightOn declarate, ca un vLLM ramas din cealalta varianta sa fie
+    recunoscut si oprit cu dovada, nu lasat sa tina placa si portul). Varianta nedeclarata = refuz."""
+    var = p['variante_lighton']
+    if not isinstance(varianta, str) or varianta not in var:
+        raise ValueError('Varianta LightOn %r nu e declarata in protocol.json (admise: %s) - refuz' % (varianta, ', '.join(sorted(var))))
+    out = {k: v for k, v in p.items() if k not in ('variante_lighton', 'readers')}
+    out.update(version=var[varianta]['version'], cititor_lighton=varianta,
+               readers={'lighton': dict(var[varianta]['reader']), **{k: dict(v) for k, v in p['readers'].items()}},
+               radacini_servite={'lighton': sorted({v['reader']['served_root'] for v in var.values()}),
+                                 **{k: [v['served_root']] for k, v in p['readers'].items()}})
+    return out
+
+_FIXATA = {}
+
+def fixeaza_varianta(varianta):
+    """Procesele lungi (coada lucreaza, E3 serveste) isi fixeaza varianta LA PORNIRE: o schimbare a config-ului cat ruleaza are efect
+    abia la repornire, nu la jumatatea unui lot (altfel modelul pornit = varianta veche, iar citirea / compararea ar cere varianta noua:
+    refuzuri repetate -> planuri in eroare -> esec definitiv al documentelor ERP). A doua fixare cu alta varianta = refuz."""
+    rezolva_protocol(protocol_brut(), varianta)
+    if _FIXATA.setdefault('v', varianta) != varianta:
+        raise ValueError('Procesul are deja varianta LightOn %r, nu %r - refuz' % (_FIXATA['v'], varianta))
+    return varianta
+
+def varianta_fixata(): return _FIXATA.get('v')
+
+def protocol(varianta=None, config=None):
+    """Protocolul efectiv: varianta data explicit, altfel cea fixata de proces (fixeaza_varianta), altfel cea din comutator."""
+    p = protocol_brut()
+    if varianta is None:
+        varianta = _FIXATA['v'] if 'v' in _FIXATA else varianta_activa(p, config)
+    return rezolva_protocol(p, varianta)
+
+def varianta_dupa_greutati(reader, weights_sha256, p=None):
+    """Proveniența unei citiri deja facute: numele variantei dupa SHA-ul greutatilor scris in result.json (nu dupa comutatorul de acum).
+    MinerU are o singura varianta ('mineru'). SHA necunoscut / lipsa = None (necunoscut, nu ghicit)."""
+    p = p or protocol_brut(); s = (weights_sha256 or '').lower() if isinstance(weights_sha256, str) else ''
+    if not s: return None
+    if reader == 'lighton':
+        return next((k for k, v in sorted(p['variante_lighton'].items()) if v['reader']['weights_sha256'].lower() == s), None)
+    cfg = p['readers'].get(reader)
+    return reader if cfg and cfg['weights_sha256'].lower() == s else None
 
 def endpoint_parts(url):
     p = urllib.parse.urlsplit(url)

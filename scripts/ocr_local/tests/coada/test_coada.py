@@ -1342,6 +1342,156 @@ class CereriInvalideTests(unittest.TestCase):
             self.assertEqual(secret.read_bytes(), inainte)
 
 
+class ComutareCititorTests(unittest.TestCase):
+    """LightOn-2 <-> LightOn-3 (Jakarinos #1497 r1 P1): cererile ACTIVE cu citiri ale altui protocol nu se reiau sub protocolul nou
+    (ar ajunge plan în eroare -> eșec definitiv în ERP): procesul nu pornește, nimic citit / marcat; revenirea la protocolul vechi le termină."""
+    @staticmethod
+    def citit_vechi(s, plan):
+        band = json.loads((plan / 'plan.json').read_text(encoding='utf-8'))['bands'][0]
+        o = plan / 'page0001' / band['id'] / 'lighton'
+        o.mkdir(parents=True)
+        (o / 'raw.txt').write_bytes(b'Text vechi cu 12 m')
+        (o / 'result.json').write_text(json.dumps({
+            'ok': True, 'reader': 'lighton', 'protocol': 'protocol-vechi', 'image_sha256': band['image_sha256'],
+            'raw_sha256': hashlib.sha256(b'Text vechi cu 12 m').hexdigest(),
+            'weights_sha256': s.proto['readers']['lighton']['weights_sha256']}), encoding='utf-8')
+        return band
+
+    def test_cererile_cu_citiri_vechi_amanate_neatinse_celelalte_merg(self):
+        with temporar() as root:
+            s = Sistem(root)
+            a, b, d = fa_plan(root, 'A'), fa_plan(root, 'B'), fa_plan(root, 'D')
+            s.coada.adauga([str(a)], 'erp-ocrl')
+            s.coada.adauga([str(b)], 'chat')
+            band = self.citit_vechi(s, a)
+            self.citit_vechi(s, d)
+            inainte = s.coada.citeste('c000001')
+            adaugat = []
+
+            def lighton(plan, banda, n):
+                # r2 P1: un plan citit partial cu varianta veche, adaugat DUPA pornire, in timpul lotului
+                if not adaugat:
+                    adaugat.append(s.coada.adauga([str(d)], 'erp-ocrl')['id'])
+                return s.text_implicit(plan, banda, n)
+            s.cititori['lighton'] = lighton
+            self.assertEqual(s.lucreaza(), 0)
+            self.assertEqual(s.coada.citeste('c000002')['stare'], 'gata')               # cererea compatibilă nu e blocată (r2 P2)
+            self.assertEqual(s.coada.citeste('c000001'), inainte)                       # amânată și neatinsă: nicio eroare -> nimic definitiv
+            c3 = s.coada.citeste('c000003')
+            self.assertEqual((c3['stare'], c3['motiv']), ('asteapta', None))           # adăugată după pornire: tot amânată, neatinsă
+            self.assertFalse({p for _, p, _ in s.citiri} & {'A', 'D'})
+            ev = s.ev('comutare_amanata')
+            self.assertEqual((ev[0]['cereri'], ev[0]['protocol']), (['c000001'], ['protocol-vechi']))
+            self.assertEqual(ev[-1]['cereri'], ['c000001', 'c000003'])
+            self.assertFalse(s.lacat.exists())
+            # revenirea la varianta citirilor începute: le termină, sărind banda deja citită
+            s.proto['version'] = 'protocol-vechi'
+            s.citiri.clear()
+            self.assertEqual(s.lucreaza(), 0)
+            self.assertNotIn(('lighton', 'A', band['id']), s.citiri)
+            self.assertEqual([s.coada.citeste(i)['stare'] for i in ('c000001', 'c000003')], ['gata', 'gata'])
+            self.assertEqual(s.ev('comutare_amanata')[-1]['cereri'], [])
+
+    def test_starea_procesului_arata_cererile_amanate(self):
+        with temporar() as root:
+            s = Sistem(root)
+            a = fa_plan(root, 'A', n=1)
+            s.coada.adauga([str(a)], 'erp-ocrl')
+            self.citit_vechi(s, a)
+            pasi = []
+
+            def dormi(sec):
+                pasi.append(json.loads((s.dir / 'stare.json').read_text())['faza'])
+                (s.dir / 'opreste').touch()
+            s.w.dormi = dormi
+            with s.mediu():
+                s.w.lucreaza(o_data=False)
+            self.assertIn('comutare_amanata', pasi)
+            self.assertEqual(s.coada.citeste('c000001')['stare'], 'asteapta')
+
+    def test_rezultat_stricat_sau_cerere_terminata_nu_blocheaza(self):
+        with temporar() as root:
+            s = Sistem(root)
+            a, b = fa_plan(root, 'A', n=1), fa_plan(root, 'B', n=1)
+            s.coada.adauga([str(a)], 'chat')
+            c = s.coada.adauga([str(b)], 'chat'); c['stare'] = 'gata'; s.coada.scrie(c)   # terminată: nu contează
+            for plan, continut in ((a, '{stricat'), (b, json.dumps({'ok': True, 'protocol': 'protocol-vechi'}))):
+                o = plan / 'page0001' / 'p0001_b0' / 'mineru'; o.mkdir(parents=True)
+                (o / 'result.json').write_text(continut, encoding='utf-8')
+            with s.mediu():
+                self.assertEqual(s.w.protocoale_straine(s.coada.citeste('c000001')), set())   # stricat = fluxul obișnuit, nu comutare
+
+    def test_rezultat_imbricat_excesiv_nu_opreste_coada(self):
+        # r3 P2: json.loads -> RecursionError în filtru ar fi oprit tot procesul; A stricat merge pe fluxul de pe main, B termină
+        with temporar() as root:
+            s = Sistem(root)
+            a, b = fa_plan(root, 'A', n=1), fa_plan(root, 'B', n=1)
+            s.coada.adauga([str(a)], 'chat')
+            s.coada.adauga([str(b)], 'chat')
+            o = a / 'page0001' / 'p0001_b0' / 'lighton'; o.mkdir(parents=True)
+            (o / 'result.json').write_text('[' * 200000 + ']' * 200000, encoding='utf-8')
+            with s.mediu():
+                self.assertEqual(s.w.protocoale_straine(s.coada.citeste('c000001')), set())
+            self.assertEqual(s.lucreaza(), 0)
+            self.assertEqual(s.coada.citeste('c000002')['stare'], 'gata')
+            self.assertNotIn(s.coada.citeste('c000001')['stare'], ('asteapta',))
+
+    def test_o_data_nu_iese_cu_cereri_nescanate(self):
+        # r4 P2: între scanare și lacăt se anulează cererea precedentă și se adaugă una nouă, de 3 ori (cele 3 treceri epuizate):
+        # lotul iese gol, dar `--o-data` NU iese; ultima cerere (compatibilă) se rescanează și se termină
+        with temporar() as root:
+            s = Sistem(root)
+            planuri = [fa_plan(root, n, n=1) for n in 'PQR']
+            orig, adaugate = s.w.coada.preia_lot, []   # coada PROCESULUI (Lucrator are propriul obiect Coada)
+
+            def preia_lot(admite=None):
+                if len(adaugate) < 3:
+                    if adaugate:
+                        s.coada.anuleaza(adaugate[-1])
+                    adaugate.append(s.coada.adauga([str(planuri[len(adaugate)])], 'chat')['id'])
+                return orig(admite=admite)
+            s.w.coada.preia_lot = preia_lot
+            self.assertEqual(s.lucreaza(), 0)
+            self.assertEqual([s.coada.citeste(i)['stare'] for i in adaugate], ['anulata', 'anulata', 'gata'])
+
+    def test_scanarea_planurilor_in_afara_lacatului_tranzitiei(self):
+        # r3 P2: verificarea sha-urilor imaginilor nu ține lacătul scurt al tranziției (adauga / anuleaza concurente)
+        with temporar() as root:
+            s = Sistem(root)
+            a = fa_plan(root, 'A', n=1)
+            s.coada.adauga([str(a)], 'chat')
+            tinut, scanari = [False], []
+            orig_tr, orig_scan = s.w.coada.tranzitie, s.w.protocoale_straine   # coada PROCESULUI
+
+            @contextlib.contextmanager
+            def tranzitie():
+                with orig_tr():
+                    tinut[0] = True
+                    try:
+                        yield
+                    finally:
+                        tinut[0] = False
+
+            def scan(c):
+                scanari.append(tinut[0])
+                return orig_scan(c)
+            s.w.coada.tranzitie, s.w.protocoale_straine = tranzitie, scan
+            folosit = []
+            orig_admite = s.w.coada.preia_lot
+
+            def preia_lot(admite=None):   # dovada că lacătul instrumentat e chiar cel sub care se admite (testul nu e vacuu)
+                def a(c):
+                    folosit.append(tinut[0])
+                    return admite(c)
+                return orig_admite(admite=a)
+            s.w.coada.preia_lot = preia_lot
+            self.assertEqual(s.lucreaza(), 0)
+            self.assertTrue(scanari)
+            self.assertNotIn(True, scanari)
+            self.assertTrue(folosit and all(folosit))
+            self.assertEqual(s.coada.citeste('c000001')['stare'], 'gata')
+
+
 class ProtocolTests(unittest.TestCase):
     def test_lacatul_altui_detinator_nu_se_preia_nici_vechi(self):
         with temporar() as root:

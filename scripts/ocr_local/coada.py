@@ -683,11 +683,13 @@ class Coada:
         jurnal(self.root, 'anulat', cerere=id)
         return c
 
-    def preia_lot(self):
+    def preia_lot(self, admite=None):
         """Lotul = toate cererile active, în ordinea numerelor. Cele în așteptare trec în `citeste_lighton` sub lacăt
         (CAS pe stare: o cerere anulată între timp nu intră). Cele rămase în lucru după o cădere se reiau.
         O cerere invalidă (ValueError) se izolează ca eroare, cu motiv (r1 P2); o citire eșuată acum (OSError) se sare
-        în lotul acesta și se încearcă la următorul (nu e dovadă că cererea e stricată)."""
+        în lotul acesta și se încearcă la următorul (nu e dovadă că cererea e stricată).
+        `admite(c)` (procesul cozii: varianta LightOn, Jakarinos #1497 r2 P1) = False -> cererea NU intră în lot și NU se
+        atinge (rămâne în starea ei, sub același lacăt al tranziției în care s-a verificat); intră la un lot ulterior când devine admisă."""
         with self.tranzitie():
             lot = []
             for id in self.ids():
@@ -703,6 +705,8 @@ class Coada:
                         self._izolare_esuata.add(id)
                     continue
                 except OSError:
+                    continue
+                if c.get('stare') in ACTIVE and admite is not None and not admite(c):
                     continue
                 if c.get('stare') == 'asteapta':
                     c['stare'] = 'citeste_lighton'
@@ -863,6 +867,7 @@ class Lucrator:
         self.clock, self._sleep, self.pornire_max_s, self.poll_s = clock, sleep, pornire_max_s, poll_s
         # arbitrajul Claude (arbitraj.py, 09.12.2026): OPRIT fără --arbitraj <fișier> cu {"activ": true}; cheia doar din mediu
         self.arbitraj_config, self.arbitraj_http, self.arbitraj_contract = arbitraj_config, arbitraj_http, arbitraj_contract
+        self._amanate, self._amanate_anterior, self._sarite = {}, {}, []   # varianta LightOn: amânate / sărite la ultimul lot (preia_lot)
         self.mediu, self.acum = mediu, acum
         self.pauza = pauza or Pauza(plafon=3600, baza=60)
         self.vram_inainte, self._ultim_esec, self._faza, self._stare_la = None, None, None, float('-inf')
@@ -1243,6 +1248,64 @@ class Lucrator:
                 self.coada.scrie(c)
                 self.compara(c)
 
+    def protocoale_straine(self, c):
+        """Protocoalele (altele decât cel al procesului) ale citirilor deja făcute în planurile cererii. Comutarea LightOn-2 <-> LightOn-3
+        (22.12.2026, Jakarinos #1497 r1-r2 P1): o asemenea cerere, reluată sub protocolul nou, ar ajunge `interrupted_needs_review` /
+        refuzată la comparare -> plan în eroare -> eșec DEFINITIV al documentului în ERP. Doar rezultatele citibile cu alt protocol contează;
+        planurile nevalide / rezultatele stricate rămân pe fluxul obișnuit (pică la citire, ca pe main)."""
+        from .read import protocol
+        versiune, alt = protocol()['version'], set()
+        for p in c.get('planuri') or []:
+            if p.get('eroare'):
+                continue
+            try:
+                d, doc = self._plan_dir(p)
+                for b in doc['bands']:
+                    for r in READERS:
+                        f = d / ('page%04d' % b['page']) / b['id'] / r / 'result.json'
+                        try:
+                            res = json.loads(f.read_text(encoding='utf-8')) if f.exists() else None
+                        except (OSError, ValueError, RecursionError):   # stricat (și imbricat excesiv, r3 P2) = fluxul obișnuit
+                            res = None
+                        if isinstance(res, dict) and isinstance(res.get('protocol'), str) and res['protocol'] != versiune:
+                            alt.add(res['protocol'])
+            except Exception:
+                # orice altă problemă a planului NU oprește coada (r3 P2): planul merge pe fluxul de pe main (încercări limitate, eroare izolată)
+                continue
+        return alt
+
+    def preia_lot(self):
+        """Lotul admis + semnalul cererilor amânate (jurnal doar când mulțimea lor se schimbă; starea procesului le arată mereu).
+        Scanarea planurilor (lentă: arborele + sha-ul imaginilor) se face ÎNAINTEA lacătului tranziției (Jakarinos #1497 r3 P2); sub lacăt
+        intră doar cererile scanate curat și NESCHIMBATE de atunci (aceeași `versiune`); cele adăugate / scrise între timp așteaptă lotul
+        următor, unde se scanează (r2 P1: nicio cerere nu intră nescanată)."""
+        for _ in range(3):   # o cerere scrisă între scanare și lacăt (ex. adăugată) nu golește lotul degeaba: se rescanează
+            self._amanate, curate, sarite = {}, {}, []
+            for c in self.coada.toate():
+                if c.get('stare') not in ACTIVE:
+                    continue
+                alt = self.protocoale_straine(c)
+                if alt:
+                    self._amanate[c['id']] = sorted(alt)
+                else:
+                    curate[c['id']] = c.get('versiune')
+
+            def admite(c, curate=curate, sarite=sarite):
+                ok = c.get('id') in curate and curate[c['id']] == c.get('versiune')
+                if not ok and c.get('id') not in self._amanate:
+                    sarite.append(c.get('id'))
+                return ok
+            lot = self.coada.preia_lot(admite=admite)
+            if lot or not sarite:
+                break
+        # cereri active sărite DOAR pentru că s-au scris după scanare (nici admise, nici amânate): lotul gol NU înseamnă coadă terminată
+        # (r4 P2: `--o-data` nu iese cât ele există; bucla le rescanează la pasul următor)
+        self._sarite = sorted({x for x in sarite if x is not None})
+        if self._amanate != self._amanate_anterior:
+            self.jurnal('comutare_amanata', cereri=sorted(self._amanate), protocol=sorted({v for x in self._amanate.values() for v in x}))
+            self._amanate_anterior = dict(self._amanate)
+        return lot
+
     def lucreaza(self, o_data=False):
         """Procesul unic pe MAȘINĂ: mutex de OS (eliberat și la cădere) pe ocr_coada.instanta.lock de lângă gpu.lock,
         oricare ar fi --root (r1 P1). Înainte: destinațiile din rădăcină și de lângă gpu.lock verificate (fără reparse /
@@ -1263,11 +1326,16 @@ class Lucrator:
                 while True:
                     if self.oprire_ceruta():
                         raise Oprit()
-                    lot = self.coada.preia_lot()
+                    lot = self.preia_lot()   # cererile cu citiri ale altei variante LightOn: amânate, neatinse
                     if not lot:
+                        if self._sarite:
+                            continue   # nescanate încă (scrise între scanare și lacăt): rescanare imediată, și cu --o-data
                         if o_data:
                             break
-                        self.stare('liber')
+                        if self._amanate:
+                            self.stare('comutare_amanata', cereri=sorted(self._amanate))
+                        else:
+                            self.stare('liber')
                         self.dormi(self.poll_s)
                         continue
                     self.jurnal('lot', cereri=[c['id'] for c in lot])
@@ -1325,9 +1393,10 @@ def main(argv=None):
             res = {'opreste': True}
         else:
             from .e3_gpu import WslModels
-            from .read import protocol
+            from .read import protocol, fixeaza_varianta
             cfg, proto = json.loads(x.config.read_text(encoding='utf-8')), protocol()
             models = WslModels(cfg, proto)
+            fixeaza_varianta(proto['cititor_lighton'])   # config schimbat cat ruleaza = efect la repornire, nu la jumatatea lotului
             lock = GpuLock(proto['gpu_lock'], detinator=DETINATOR)
             coord = Coordinator(lock, models, cai_globale(proto['gpu_lock'])['modele'])  # obligația = a plăcii (r1 P1)
             return Lucrator(root, coord, models, gpu_lock_path=proto['gpu_lock'],

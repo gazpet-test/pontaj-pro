@@ -1,21 +1,46 @@
 {
-  "version": "lighton-mineru-v2",
-  "nota": "Pilot OCR local Ofertare (docs/paw/PLAN_OCR_LOCAL_OFERTARE.md, D3c 14.10.2026). Doua cititoare independente pe aceeasi imagine preprocesata, setarile din benchmark-ul 14.10 (runs/17_lightonocr2_vllm, runs/21d_mineru25_pro_vllm). Orice schimbare aici = versiune noua.",
+  "nota": "Pilot OCR local Ofertare (docs/paw/PLAN_OCR_LOCAL_OFERTARE.md, D3c 14.10.2026). Doua cititoare independente pe aceeasi imagine preprocesata, setarile din benchmark-ul 14.10 (runs/17_lightonocr2_vllm, runs/21d_mineru25_pro_vllm). Orice schimbare aici = versiune noua. Versiunea protocolului vine din varianta LightOn ACTIVA (read.protocol): lighton2 = lighton-mineru-v2 (istoric), lighton3 = lighton3-mineru-v3 (decizia owner-ului 22.12.2026 dupa bancul PR #1489).",
   "deadline_seconds": 180,
   "gpu_lock": "C:/Users/Public/paw-data/gpu.lock",
-  "readers": {
-    "lighton": {
-      "model": "lightonai/LightOnOCR-2-1B bf16",
-      "served_model_name": "LightOnOCR2",
-      "served_root": "/mnt/c/Users/Public/paw-data/models/LightOnOCR-2-1B",
-      "endpoint": "http://127.0.0.1:8017",
-      "weights": "C:/Users/Public/paw-data/models/LightOnOCR-2-1B/model.safetensors",
-      "weights_sha256": "cbe12d0831cca119facce91268fc7c5fb72babdf919a6e352e3131bda85c8fbb",
-      "prompt": null,
-      "request_settings": {"temperature": 0, "max_tokens": 8192},
-      "vllm_serve": "vllm serve /mnt/c/Users/Public/paw-data/models/LightOnOCR-2-1B --host 127.0.0.1 --port 8017 --tensor-parallel-size 1 --gpu-memory-utilization 0.85 --max-model-len 16384 --max-num-seqs 8 --served-model-name LightOnOCR2",
-      "guard": "streaming"
+  "comutator": {
+    "nota": "Varianta LightOn activa = cheia `cititor_lighton` din config-ul local al cozii / E3 (in afara repo-ului, fara secrete). Cheie lipsa sau fisier lipsa = `implicit`. Alta valoare decat variantele de mai jos sau fisier stricat = refuz (fail-closed). Revenirea la LightOn-2: \"cititor_lighton\": \"lighton2\" in config, cu coada oprita (docs/PIPELINE_CITIRE_DOCUMENTE.md).",
+    "config": "C:/Users/Gazpet-Ai/e3_ocr/config.json",
+    "cheie": "cititor_lighton",
+    "implicit": "lighton3"
+  },
+  "variante_lighton": {
+    "lighton2": {
+      "version": "lighton-mineru-v2",
+      "reader": {
+        "model": "lightonai/LightOnOCR-2-1B bf16",
+        "served_model_name": "LightOnOCR2",
+        "served_root": "/mnt/c/Users/Public/paw-data/models/LightOnOCR-2-1B",
+        "endpoint": "http://127.0.0.1:8017",
+        "weights": "C:/Users/Public/paw-data/models/LightOnOCR-2-1B/model.safetensors",
+        "weights_sha256": "cbe12d0831cca119facce91268fc7c5fb72babdf919a6e352e3131bda85c8fbb",
+        "prompt": null,
+        "request_settings": {"temperature": 0, "max_tokens": 8192},
+        "vllm_serve": "vllm serve /mnt/c/Users/Public/paw-data/models/LightOnOCR-2-1B --host 127.0.0.1 --port 8017 --tensor-parallel-size 1 --gpu-memory-utilization 0.85 --max-model-len 16384 --max-num-seqs 8 --served-model-name LightOnOCR2",
+        "guard": "streaming"
+      }
     },
+    "lighton3": {
+      "version": "lighton3-mineru-v3",
+      "reader": {
+        "model": "lightonai/LightOnOCR-3-1B bf16 (revizia 23d544085c886bbdace647bcfab91203299417e2, apache-2.0)",
+        "served_model_name": "LightOnOCR3",
+        "served_root": "/mnt/c/Users/Public/paw-data/models/LightOnOCR-3-1B",
+        "endpoint": "http://127.0.0.1:8017",
+        "weights": "C:/Users/Public/paw-data/models/LightOnOCR-3-1B/model.safetensors",
+        "weights_sha256": "32879861d5cdc3b2c3909d3f9a47dc8f7338685d13113c8c98c144f68b358dbb",
+        "prompt": null,
+        "request_settings": {"temperature": 0, "max_tokens": 8192},
+        "vllm_serve": "vllm serve /mnt/c/Users/Public/paw-data/models/LightOnOCR-3-1B --host 127.0.0.1 --port 8017 --tensor-parallel-size 1 --gpu-memory-utilization 0.85 --max-model-len 16384 --max-num-seqs 8 --served-model-name LightOnOCR3",
+        "guard": "streaming"
+      }
+    }
+  },
+  "readers": {
     "mineru": {
       "model": "opendatalab/MinerU2.5-Pro-2604-1.2B bf16 (revizia d3f5e08d073c21466bbabe21c71bb1e9c2e595da)",
       "served_model_name": "MinerU",
