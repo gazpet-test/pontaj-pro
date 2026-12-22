@@ -56,7 +56,9 @@ export async function veziPozaObservatie(client, id, { fetchFn = globalThis.fetc
   }
   if (r.corp?.ok !== true || !urlPozaValid(r.corp.url, baza)) return eroare(MESAJ_RETEA)
   let res
-  try { res = await fetchFn(r.corp.url, { cache: 'no-store', credentials: 'omit' }) } catch { return eroare(MESAJ_RETEA) }
+  // redirect: 'error' = un redirect (spre orice origine) e refuzat de browser; plus verificarea adresei finale (Jakarinos r1, P1)
+  try { res = await fetchFn(r.corp.url, { cache: 'no-store', credentials: 'omit', redirect: 'error' }) } catch { return eroare(MESAJ_RETEA) }
+  if (res?.redirected || (res?.url && !urlPozaValid(res.url, baza))) return eroare(MESAJ_RETEA)
   if (!res?.ok) return eroare(res?.status === 404 ? MESAJE_VEZI.POZE_FISIER_LIPSA : MESAJ_RETEA)
   let blob
   try { blob = await res.blob() } catch { return eroare(MESAJ_RETEA) }

@@ -61,7 +61,7 @@ domObligatoriu('HR > Observații: „Vezi poza” (jsdom + react-dom)', () => {
     await u.apasa(butoanePoza(u)[0])
     await u.pana(() => !!img(u))
     expect(st.edge).toEqual([['poze-upload', { actiune: 'vezi_observatie', id: 2 }]])
-    expect(descarcari).toEqual([[URL_OK, { cache: 'no-store', credentials: 'omit' }]])
+    expect(descarcari).toEqual([[URL_OK, { cache: 'no-store', credentials: 'omit', redirect: 'error' }]])
     expect(img(u).getAttribute('src')).toBe('blob:test-1')
     expect(u.text()).toContain('POPESCU ION')
     expect(st.storage).toEqual([])

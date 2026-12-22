@@ -39,7 +39,7 @@ describe('veziPozaObservatie', () => {
     expect(j).toEqual([['invoke', FUNCTIE, { actiune: ACTIUNE_VEZI, id: 1 }]])
     expect(FUNCTIE).toBe('poze-upload')
     expect(ACTIUNE_VEZI).toBe('vezi_observatie')
-    expect(fx.j).toEqual([[URL_OK, { cache: 'no-store', credentials: 'omit' }]])
+    expect(fx.j).toEqual([[URL_OK, { cache: 'no-store', credentials: 'omit', redirect: 'error' }]])
   })
   it('id invalid = eroare, nimic trimis', async () => {
     for (const id of [0, -1, 1.5, '1', null, undefined, NaN]) {
@@ -141,5 +141,25 @@ describe('veziPozaObservatie', () => {
       const { client } = clientFals(ok({ ok: true, url: URL_OK }))
       expect(await veziPozaObservatie(client, 1, { fetchFn: fetchFals(r).f, baza: BAZA })).toEqual({ stare: 'eroare', mesaj })
     }
+  })
+})
+
+describe('veziPozaObservatie - redirecturi (Jakarinos r1, P1)', () => {
+  it('raspuns redirectionat sau cu adresa finala pe alta origine = eroare, fara imagine', async () => {
+    for (const mod of ['redirected', 'url']) {
+      const { client } = clientFals(ok({ ok: true, url: URL_OK, expira_in: 300 }))
+      const fx = fetchFals(() => {
+        const r = new Response(jpeg(), { status: 200, headers: { 'content-type': 'image/jpeg' } })
+        if (mod === 'redirected') Object.defineProperty(r, 'redirected', { value: true })
+        else Object.defineProperty(r, 'url', { value: 'https://rau.test/x.jpg' })
+        return r
+      })
+      expect(await veziPozaObservatie(client, 1, { fetchFn: fx.f, baza: BAZA }), mod).toEqual({ stare: 'eroare', mesaj: MESAJ_RETEA })
+    }
+  })
+  it('fetch refuza redirectul (redirect: error -> TypeError) = eroare de retea', async () => {
+    const { client } = clientFals(ok({ ok: true, url: URL_OK, expira_in: 300 }))
+    const fx = fetchFals(() => { throw new TypeError('redirect mode is set to error') })
+    expect(await veziPozaObservatie(client, 1, { fetchFn: fx.f, baza: BAZA })).toEqual({ stare: 'eroare', mesaj: MESAJ_RETEA })
   })
 })
