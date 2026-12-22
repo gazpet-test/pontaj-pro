@@ -571,11 +571,18 @@ Testele OpenCV / fus orar se omit explicit dacă dependențele lipsesc.
 - **Comutarea** (în ambele sensuri) se face cu coada GOALĂ și oprită, iar codul o impune (Jakarinos #1497 r1):
   - procesele lungi (`coada lucreaza`, `e3 serveste`) își FIXEAZĂ varianta la pornire (`read.fixeaza_varianta`; copilul de citire E3
     o primește explicit): config-ul schimbat cât rulează are efect abia la repornire, nu la jumătatea unui lot;
-  - `coada lucreaza` NU pornește (cod 2, jurnal `comutare_refuzata`, stare `comutare_refuzata`) cât există cereri active cu citiri ale
-    altui protocol (`Lucrator.citiri_alta_varianta`): nimic citit / comparat / marcat, deci niciun document ERP nu ajunge „eșuat”
-    din cauza comutării; cererile ERP rămân recuperabile. Ieșirea: revii la varianta veche până se golește coada, apoi comuți;
+  - la FIECARE lot (`Lucrator.preia_lot` → `Coada.preia_lot(admite=...)`, sub lacătul tranziției), o cerere activă cu citiri ale
+    altui protocol (`protocoale_straine`) e AMÂNATĂ: nu intră în lot și nu se atinge (nimic citit / comparat / marcat), deci niciun
+    document ajunge „eșuat” din cauza comutării; cererile compatibile merg mai departe. Semnal: jurnal `comutare_amanata` (cererile și
+    protocoalele, la fiecare schimbare a listei), starea procesului `comutare_amanata` când nu e altceva de făcut. Ieșirea: revii la
+    varianta veche până se termină cererile amânate, apoi comuți. **Limită (ERP)**: o cerere ERP amânată mai mult de 36 h e lăsată de
+    `erp-local` („coada nu a terminat”), iar preluările următoare o lasă imediat (limita veche de 5 preluări din 20270310a) → peste
+    36 h cererea cere intervenție manuală; de aceea comutarea se face cu coada goală, iar amânarea e doar plasa;
   - o bandă citită cu cealaltă variantă tot nu se refolosește și nu se suprascrie (`interrupted_needs_review`), compararea refuză
     citirile altui protocol; un vLLM rămas din cealaltă variantă e recunoscut (`radacini_servite`) și oprit cu dovadă la pornire.
+- **Căile vechi** (`client.py` = pilotul D3b, comanda `reconcile`) verifică citirile cu protocolul ACTIV: după comutare refuză
+  rezultatele citite cu cealaltă variantă (fail-closed, nimic scris); pentru ele se pune temporar varianta veche. Arbitrajul și
+  textul din `erp-local` nu revalidează citirile (folosesc ce a produs coada), deci cererile deja `gata` se termină normal.
 - **Proveniența în ERP**: `erp_local.cititori_folositi` → `rezumat.cititori` al cererii (`{"lighton": {"varianta": "lighton3", …}}`,
   din SHA-ul benzilor, nu din comutator). Producătorul textului rămâne `ocr-local-lighton-mineru…`: e singura gramatică acceptată de
   `fn_ofertare_ocrl_text_scrie` (20270310a) și de `src/ofertareProvenienta.js` (test de paritate în `test_cititor_lighton.py`).

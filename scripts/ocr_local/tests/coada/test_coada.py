@@ -1345,33 +1345,69 @@ class CereriInvalideTests(unittest.TestCase):
 class ComutareCititorTests(unittest.TestCase):
     """LightOn-2 <-> LightOn-3 (Jakarinos #1497 r1 P1): cererile ACTIVE cu citiri ale altui protocol nu se reiau sub protocolul nou
     (ar ajunge plan în eroare -> eșec definitiv în ERP): procesul nu pornește, nimic citit / marcat; revenirea la protocolul vechi le termină."""
-    def test_comutare_cu_cereri_incepute_refuzata_fara_scrieri(self):
+    @staticmethod
+    def citit_vechi(s, plan):
+        band = json.loads((plan / 'plan.json').read_text(encoding='utf-8'))['bands'][0]
+        o = plan / 'page0001' / band['id'] / 'lighton'
+        o.mkdir(parents=True)
+        (o / 'raw.txt').write_bytes(b'Text vechi cu 12 m')
+        (o / 'result.json').write_text(json.dumps({
+            'ok': True, 'reader': 'lighton', 'protocol': 'protocol-vechi', 'image_sha256': band['image_sha256'],
+            'raw_sha256': hashlib.sha256(b'Text vechi cu 12 m').hexdigest(),
+            'weights_sha256': s.proto['readers']['lighton']['weights_sha256']}), encoding='utf-8')
+        return band
+
+    def test_cererile_cu_citiri_vechi_amanate_neatinse_celelalte_merg(self):
         with temporar() as root:
             s = Sistem(root)
-            a, b = fa_plan(root, 'A'), fa_plan(root, 'B')
+            a, b, d = fa_plan(root, 'A'), fa_plan(root, 'B'), fa_plan(root, 'D')
             s.coada.adauga([str(a)], 'erp-ocrl')
             s.coada.adauga([str(b)], 'chat')
-            band = json.loads((a / 'plan.json').read_text(encoding='utf-8'))['bands'][0]
-            o = a / 'page0001' / band['id'] / 'lighton'
-            o.mkdir(parents=True)
-            (o / 'raw.txt').write_bytes(b'Text vechi cu 12 m')
-            (o / 'result.json').write_text(json.dumps({
-                'ok': True, 'reader': 'lighton', 'protocol': 'protocol-vechi', 'image_sha256': band['image_sha256'],
-                'raw_sha256': hashlib.sha256(b'Text vechi cu 12 m').hexdigest(),
-                'weights_sha256': s.proto['readers']['lighton']['weights_sha256']}), encoding='utf-8')
-            inainte = {i: s.coada.citeste(i) for i in ('c000001', 'c000002')}
-            self.assertEqual(s.lucreaza(), 2)
-            self.assertEqual((s.citiri, s.modele.jurnal), ([], []))                    # nimic pornit, nimic citit
-            self.assertEqual({i: s.coada.citeste(i) for i in inainte}, inainte)        # cererile neatinse: nicio eroare -> nimic definitiv
-            ev = s.ev('comutare_refuzata')
+            band = self.citit_vechi(s, a)
+            self.citit_vechi(s, d)
+            inainte = s.coada.citeste('c000001')
+            adaugat = []
+
+            def lighton(plan, banda, n):
+                # r2 P1: un plan citit partial cu varianta veche, adaugat DUPA pornire, in timpul lotului
+                if not adaugat:
+                    adaugat.append(s.coada.adauga([str(d)], 'erp-ocrl')['id'])
+                return s.text_implicit(plan, banda, n)
+            s.cititori['lighton'] = lighton
+            self.assertEqual(s.lucreaza(), 0)
+            self.assertEqual(s.coada.citeste('c000002')['stare'], 'gata')               # cererea compatibilă nu e blocată (r2 P2)
+            self.assertEqual(s.coada.citeste('c000001'), inainte)                       # amânată și neatinsă: nicio eroare -> nimic definitiv
+            c3 = s.coada.citeste('c000003')
+            self.assertEqual((c3['stare'], c3['motiv']), ('asteapta', None))           # adăugată după pornire: tot amânată, neatinsă
+            self.assertFalse({p for _, p, _ in s.citiri} & {'A', 'D'})
+            ev = s.ev('comutare_amanata')
             self.assertEqual((ev[0]['cereri'], ev[0]['protocol']), (['c000001'], ['protocol-vechi']))
-            self.assertEqual(json.loads((s.dir / 'stare.json').read_text())['faza'], 'comutare_refuzata')
+            self.assertEqual(ev[-1]['cereri'], ['c000001', 'c000003'])
             self.assertFalse(s.lacat.exists())
-            # revenirea la varianta citirilor începute: coada pornește, sare banda deja citită și termină ambele cereri
+            # revenirea la varianta citirilor începute: le termină, sărind banda deja citită
             s.proto['version'] = 'protocol-vechi'
+            s.citiri.clear()
             self.assertEqual(s.lucreaza(), 0)
             self.assertNotIn(('lighton', 'A', band['id']), s.citiri)
-            self.assertEqual([s.coada.citeste(i)['stare'] for i in inainte], ['gata', 'gata'])
+            self.assertEqual([s.coada.citeste(i)['stare'] for i in ('c000001', 'c000003')], ['gata', 'gata'])
+            self.assertEqual(s.ev('comutare_amanata')[-1]['cereri'], [])
+
+    def test_starea_procesului_arata_cererile_amanate(self):
+        with temporar() as root:
+            s = Sistem(root)
+            a = fa_plan(root, 'A', n=1)
+            s.coada.adauga([str(a)], 'erp-ocrl')
+            self.citit_vechi(s, a)
+            pasi = []
+
+            def dormi(sec):
+                pasi.append(json.loads((s.dir / 'stare.json').read_text())['faza'])
+                (s.dir / 'opreste').touch()
+            s.w.dormi = dormi
+            with s.mediu():
+                s.w.lucreaza(o_data=False)
+            self.assertIn('comutare_amanata', pasi)
+            self.assertEqual(s.coada.citeste('c000001')['stare'], 'asteapta')
 
     def test_rezultat_stricat_sau_cerere_terminata_nu_blocheaza(self):
         with temporar() as root:
@@ -1383,7 +1419,8 @@ class ComutareCititorTests(unittest.TestCase):
                 o = plan / 'page0001' / 'p0001_b0' / 'mineru'; o.mkdir(parents=True)
                 (o / 'result.json').write_text(continut, encoding='utf-8')
             with s.mediu():
-                self.assertEqual(s.w.citiri_alta_varianta(), [])   # stricat = fluxul obișnuit (pică la citire), nu comutare
+                self.assertEqual(s.w.protocoale_straine(s.coada.citeste('c000001')), set())   # stricat = fluxul obișnuit, nu comutare
+                self.assertTrue(s.w.admisa(s.coada.citeste('c000001')))
 
 
 class ProtocolTests(unittest.TestCase):

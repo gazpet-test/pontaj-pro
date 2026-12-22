@@ -683,11 +683,13 @@ class Coada:
         jurnal(self.root, 'anulat', cerere=id)
         return c
 
-    def preia_lot(self):
+    def preia_lot(self, admite=None):
         """Lotul = toate cererile active, în ordinea numerelor. Cele în așteptare trec în `citeste_lighton` sub lacăt
         (CAS pe stare: o cerere anulată între timp nu intră). Cele rămase în lucru după o cădere se reiau.
         O cerere invalidă (ValueError) se izolează ca eroare, cu motiv (r1 P2); o citire eșuată acum (OSError) se sare
-        în lotul acesta și se încearcă la următorul (nu e dovadă că cererea e stricată)."""
+        în lotul acesta și se încearcă la următorul (nu e dovadă că cererea e stricată).
+        `admite(c)` (procesul cozii: varianta LightOn, Jakarinos #1497 r2 P1) = False -> cererea NU intră în lot și NU se
+        atinge (rămâne în starea ei, sub același lacăt al tranziției în care s-a verificat); intră la un lot ulterior când devine admisă."""
         with self.tranzitie():
             lot = []
             for id in self.ids():
@@ -703,6 +705,8 @@ class Coada:
                         self._izolare_esuata.add(id)
                     continue
                 except OSError:
+                    continue
+                if c.get('stare') in ACTIVE and admite is not None and not admite(c):
                     continue
                 if c.get('stare') == 'asteapta':
                     c['stare'] = 'citeste_lighton'
@@ -863,6 +867,7 @@ class Lucrator:
         self.clock, self._sleep, self.pornire_max_s, self.poll_s = clock, sleep, pornire_max_s, poll_s
         # arbitrajul Claude (arbitraj.py, 09.12.2026): OPRIT fără --arbitraj <fișier> cu {"activ": true}; cheia doar din mediu
         self.arbitraj_config, self.arbitraj_http, self.arbitraj_contract = arbitraj_config, arbitraj_http, arbitraj_contract
+        self._amanate, self._amanate_anterior = {}, {}   # cererile cu citiri ale altei variante LightOn (preia_lot / admisa)
         self.mediu, self.acum = mediu, acum
         self.pauza = pauza or Pauza(plafon=3600, baza=60)
         self.vram_inainte, self._ultim_esec, self._faza, self._stare_la = None, None, None, float('-inf')
@@ -1243,37 +1248,48 @@ class Lucrator:
                 self.coada.scrie(c)
                 self.compara(c)
 
-    def citiri_alta_varianta(self):
-        """Comutarea LightOn-2 <-> LightOn-3 (22.12.2026, Jakarinos #1497 r1 P1): o cerere ACTIVĂ cu citiri ale altui protocol (benzi
-        citite înainte de comutare) ar ajunge la reluare `interrupted_needs_review` / refuzată la comparare -> plan în eroare -> eșec
-        DEFINITIV al documentului în ERP. De aceea procesul nu pornește cât există așa ceva: nu se scrie nimic în cereri (cele ERP rămân
-        recuperabile: după termen, o preluare nouă), iar omul revine la varianta veche până se golește coada. Doar rezultatele citibile cu
-        alt protocol contează; planurile nevalide / rezultatele stricate rămân pe fluxul obișnuit (pică la citire, ca până acum)."""
+    def protocoale_straine(self, c):
+        """Protocoalele (altele decât cel al procesului) ale citirilor deja făcute în planurile cererii. Comutarea LightOn-2 <-> LightOn-3
+        (22.12.2026, Jakarinos #1497 r1-r2 P1): o asemenea cerere, reluată sub protocolul nou, ar ajunge `interrupted_needs_review` /
+        refuzată la comparare -> plan în eroare -> eșec DEFINITIV al documentului în ERP. Doar rezultatele citibile cu alt protocol contează;
+        planurile nevalide / rezultatele stricate rămân pe fluxul obișnuit (pică la citire, ca pe main)."""
         from .read import protocol
-        versiune, gasite = protocol()['version'], []
-        for c in self.coada.toate():
-            if c.get('stare') not in ACTIVE:
+        versiune, alt = protocol()['version'], set()
+        for p in c.get('planuri') or []:
+            if p.get('eroare'):
                 continue
-            for p in c.get('planuri') or []:
-                if p.get('eroare'):
-                    continue
-                try:
-                    d, doc = self._plan_dir(p)
-                except (ValueError, OSError, KeyError, TypeError):
-                    continue
-                alt = set()
-                for b in doc['bands']:
-                    for r in READERS:
-                        f = d / ('page%04d' % b['page']) / b['id'] / r / 'result.json'
-                        try:
-                            res = json.loads(f.read_text(encoding='utf-8')) if f.exists() else None
-                        except (OSError, ValueError):
-                            res = None
-                        if isinstance(res, dict) and isinstance(res.get('protocol'), str) and res['protocol'] != versiune:
-                            alt.add(res['protocol'])
-                if alt:
-                    gasite.append({'cerere': c['id'], 'plan': p.get('cale'), 'protocol': sorted(alt)})
-        return gasite
+            try:
+                d, doc = self._plan_dir(p)
+            except (ValueError, OSError, KeyError, TypeError):
+                continue
+            for b in doc['bands']:
+                for r in READERS:
+                    f = d / ('page%04d' % b['page']) / b['id'] / r / 'result.json'
+                    try:
+                        res = json.loads(f.read_text(encoding='utf-8')) if f.exists() else None
+                    except (OSError, ValueError):
+                        res = None
+                    if isinstance(res, dict) and isinstance(res.get('protocol'), str) and res['protocol'] != versiune:
+                        alt.add(res['protocol'])
+        return alt
+
+    def admisa(self, c):
+        """Filtrul fiecărui lot (Coada.preia_lot, sub lacătul tranziției): cererea cu citiri ale altui protocol NU intră și NU se atinge
+        (nimic citit / marcat, deci niciun eșec în ERP); cererile compatibile merg mai departe. Se notează în `self._amanate`."""
+        alt = self.protocoale_straine(c)
+        if alt:
+            self._amanate[c['id']] = sorted(alt)
+            return False
+        return True
+
+    def preia_lot(self):
+        """Lotul admis + semnalul cererilor amânate (jurnal doar când mulțimea lor se schimbă; starea procesului le arată mereu)."""
+        self._amanate = {}
+        lot = self.coada.preia_lot(admite=self.admisa)
+        if self._amanate != self._amanate_anterior:
+            self.jurnal('comutare_amanata', cereri=sorted(self._amanate), protocol=sorted({v for x in self._amanate.values() for v in x}))
+            self._amanate_anterior = dict(self._amanate)
+        return lot
 
     def lucreaza(self, o_data=False):
         """Procesul unic pe MAȘINĂ: mutex de OS (eliberat și la cădere) pe ocr_coada.instanta.lock de lângă gpu.lock,
@@ -1292,20 +1308,17 @@ class Lucrator:
             self.stare('pornire')
             try:
                 self.curata_pornire()
-                alta = self.citiri_alta_varianta()
-                if alta:
-                    # comutare cu cereri începute: nimic citit / comparat / marcat, codul 2 (lansatorul reîncearcă la intervalul lui)
-                    self.jurnal('comutare_refuzata', cereri=sorted({x['cerere'] for x in alta}), protocol=sorted({v for x in alta for v in x['protocol']}))
-                    self.stare('comutare_refuzata', cereri=len({x['cerere'] for x in alta}))
-                    return 2
                 while True:
                     if self.oprire_ceruta():
                         raise Oprit()
-                    lot = self.coada.preia_lot()
+                    lot = self.preia_lot()   # cererile cu citiri ale altei variante LightOn: amânate, neatinse
                     if not lot:
                         if o_data:
                             break
-                        self.stare('liber')
+                        if self._amanate:
+                            self.stare('comutare_amanata', cereri=sorted(self._amanate))
+                        else:
+                            self.stare('liber')
                         self.dormi(self.poll_s)
                         continue
                     self.jurnal('lot', cereri=[c['id'] for c in lot])
