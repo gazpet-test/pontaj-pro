@@ -1,7 +1,7 @@
 // HR → Concedii → Sold zile CO (20270310b): logica ecranului + legătura cu migrarea (numele RPC-ului și al parametrului, coloanele).
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { anCurentRo, normalizeazaSold, sorteazaSold, filtreazaSold, totaluriSold, zileFaraCerere, stareSold, mesajEroareSold, PLAFON_RANDURI } from './concediiSold.js'
+import { anCurentRo, citesteSoldPaginat, normalizeazaSold, sorteazaSold, filtreazaSold, totaluriSold, zileFaraCerere, stareSold, mesajEroareSold } from './concediiSold.js'
 
 const MIG = readFileSync(new URL('../../supabase/migrations/20270310b_concedii_pe_luni_sold.sql', import.meta.url), 'utf8').replace(/\r/g, '')
 const PANOU = readFileSync(new URL('./ConcediiSold.jsx', import.meta.url), 'utf8').replace(/\r/g, '')
@@ -21,7 +21,7 @@ describe('anCurentRo (L17: ora României)', () => {
 describe('normalizeazaSold (L18: lipsă ≠ 0)', () => {
   it('rândurile complete trec, cu exact câmpurile contractului', () => {
     const n = normalizeazaSold([{ ...rand(), extra: 'x' }], 2027)
-    expect(n).toEqual({ randuri: [rand()], invalide: 0, trunchiat: false, eroare: null })
+    expect(n).toEqual({ randuri: [rand()], invalide: 0, eroare: null })
   })
   it('valoare lipsă, null, text sau alt an = rând neclar, nu 0', () => {
     const n = normalizeazaSold([rand({ zile_ramase: null }), rand({ zile_aprobate: '5' }), rand({ an: 2026 }), (({ zile_in_curs, ...r }) => r)(rand()), null,
@@ -34,10 +34,58 @@ describe('normalizeazaSold (L18: lipsă ≠ 0)', () => {
     expect(n.eroare).toBeTruthy()
     expect(n.randuri).toEqual([])
   })
-  it('o listă plină până la plafonul serverului = posibil trunchiată (L23)', () => {
-    const multe = Array.from({ length: PLAFON_RANDURI }, (_, i) => rand({ angajat_id: i + 1 }))
-    expect(normalizeazaSold(multe, 2027).trunchiat).toBe(true)
-    expect(normalizeazaSold(multe.slice(1), 2027).trunchiat).toBe(false)
+})
+
+// server fals: N angajați (id 1..N), plafon de server `plafon` rânduri pe răspuns (ca max-rows din PostgREST), ordine pe angajat_id
+const serverFals = (n, plafon) => {
+  const toti = Array.from({ length: n }, (_, i) => rand({ angajat_id: i + 1 }))
+  const cereri = []
+  const cere = async (dupa, pas) => {
+    cereri.push([dupa, pas])
+    return { data: toti.filter(r => dupa == null || r.angajat_id > dupa).slice(0, Math.min(pas, plafon)), error: null }
+  }
+  return { toti, cereri, cere }
+}
+
+describe('citesteSoldPaginat (L23: keyset până la pagina goală)', () => {
+  it('1.234 de angajați cu plafonul serverului 1000 și pasul 500: toți, o singură dată, în ordine', async () => {
+    const s = serverFals(1234, 1000)
+    const r = await citesteSoldPaginat(s.cere, 500)
+    expect(r.error).toBe(null)
+    expect(r.data.map(x => x.angajat_id)).toEqual(s.toti.map(x => x.angajat_id))
+    expect(s.cereri).toEqual([[null, 500], [500, 500], [1000, 500], [1234, 500]])   // se oprește doar la pagina goală
+  })
+  it('un plafon de server MAI MIC decât pasul (7 < 500) nu taie lista: paginarea continuă până la pagina goală', async () => {
+    const s = serverFals(30, 7)
+    const r = await citesteSoldPaginat(s.cere, 500)
+    expect(r.data.length).toBe(30)
+    expect(s.cereri.length).toBe(6)   // 7 + 7 + 7 + 7 + 2 + pagina goală
+  })
+  it('eroarea unei pagini = eroare (nu lista parțială); excepția la fel', async () => {
+    let k = 0
+    const r = await citesteSoldPaginat(async () => (++k === 2 ? { data: null, error: { message: 'timeout' } } : { data: [rand({ angajat_id: k })], error: null }), 1)
+    expect(r).toEqual({ data: null, error: { message: 'timeout' } })
+    const r2 = await citesteSoldPaginat(async () => { throw new Error('Failed to fetch') })
+    expect(r2.data).toBe(null)
+    expect(r2.error.message).toBe('Failed to fetch')
+  })
+  it('id lipsă, nenumeric sau care nu crește strict (duplicat / neordonat) = eroare, nu buclă și nu listă greșită', async () => {
+    for (const pag of [[rand({ angajat_id: 2 }), rand({ angajat_id: 2 })], [rand({ angajat_id: 3 }), rand({ angajat_id: 1 })], [rand({ angajat_id: null })], [rand({ angajat_id: '4' })]]) {
+      let dat = false
+      const r = await citesteSoldPaginat(async () => { if (dat) return { data: [], error: null }; dat = true; return { data: pag, error: null } })
+      expect(r.data).toBe(null)
+      expect(r.error.message).toMatch(/neordonată sau fără angajat/)
+    }
+  })
+  it('răspuns care nu e listă = eroare', async () => {
+    const r = await citesteSoldPaginat(async () => ({ data: { x: 1 }, error: null }))
+    expect(r.data).toBe(null)
+    expect(r.error.message).toMatch(/nu e o listă/)
+  })
+  it('zero angajați = listă goală reală (o singură cerere), nu eroare', async () => {
+    const s = serverFals(0, 1000)
+    expect(await citesteSoldPaginat(s.cere)).toEqual({ data: [], error: null })
+    expect(s.cereri.length).toBe(1)
   })
 })
 
@@ -89,8 +137,11 @@ describe('mesajEroareSold (L18: refuz ≠ gol)', () => {
 })
 
 describe('legătura ecran ↔ migrarea 20270310b', () => {
-  it('panoul cheamă fn_hr_concediu_sold cu parametrul din semnătura SQL', () => {
-    expect(PANOU).toContain("supabase.rpc('fn_hr_concediu_sold', { p_an: anCerut })")
+  it('panoul cheamă fn_hr_concediu_sold cu parametrul din semnătura SQL, pe pagini keyset pe angajat_id (L23)', () => {
+    expect(PANOU).toContain("supabase.rpc('fn_hr_concediu_sold', { p_an: anCerut }).order('angajat_id', { ascending: true }).limit(pas)")
+    expect(PANOU).toContain("if (dupa != null) q = q.gt('angajat_id', dupa)")
+    expect(PANOU).toContain('const res = await citesteSoldPaginat(')
+    expect(MIG).toContain('     ORDER BY a.e;\nEND $fn$;')   // RPC-ul intoarce un rand pe angajat, ordonat pe id
     expect(MIG).toContain('CREATE FUNCTION public.fn_hr_concediu_sold(p_an integer DEFAULT NULL) RETURNS TABLE(angajat_id integer, an integer, drept_zile integer,')
     for (const c of ['zile_aprobate integer', 'zile_in_curs integer', 'zile_co_pontaj integer', 'zile_co_fara_cerere integer', 'zile_ramase integer']) expect(MIG).toContain(c)
   })
@@ -100,10 +151,16 @@ describe('legătura ecran ↔ migrarea 20270310b', () => {
   })
   it('ecranul Concedii arată panoul doar pentru HR, cu filtrul de angajat', () => {
     expect(TAB).toContain("import ConcediiSold from './hr/ConcediiSold.jsx'")
-    expect(TAB).toContain('{isHR && vederSold && <div style={{ marginBottom:16 }}><ConcediiSold employees={employees} fltEmp={fltEmp} /></div>}')
+    expect(TAB).toContain('{isHR && vederSold && <div style={{ marginBottom:16 }}><ConcediiSold employees={employees} fltEmp={fltEmp} reloadKey={reloadSold} /></div>}')
   })
   it('L24: panoul aplică doar ultima încărcare', () => {
-    expect(PANOU).toMatch(/const g = \+\+genRef\.current[\s\S]{0,300}if \(g !== genRef\.current\) return/)
+    expect(PANOU).toMatch(/const g = \+\+genRef\.current[\s\S]{0,600}if \(g !== genRef\.current\) return/)
+  })
+  it('L24 (review r5): soldul se recitește la fiecare reîncărcare a cererilor (reloadKey), nu doar la schimbarea anului', () => {
+    expect(PANOU).toContain("export default function ConcediiSold({ employees = [], fltEmp = '', reloadKey = 0 })")
+    expect(PANOU).toContain('useEffect(() => { incarca(an) }, [an, incarca, reloadKey])')
+    // loadAll (chemat după creare, ștergere, schimbarea perioadei, semnare, respingere, reasignare, import) crește cheia
+    expect(TAB).toMatch(/const loadAll = useCallback\(async \(\) => \{\n\s+const g = \+\+genRef\.current\n\s+const viu = \(\) => g === genRef\.current\n\s+setLoading\(true\)\n\s+setReloadSold\(k => k \+ 1\)/)
   })
 })
 

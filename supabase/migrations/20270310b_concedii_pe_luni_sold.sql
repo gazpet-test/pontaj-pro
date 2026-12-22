@@ -47,8 +47,23 @@
 --     aprobate / in curs (zile distincte, intersectate cu anul, fn_zile_lucratoare), zile CO din pontaj (zile lucratoare), zile CO din
 --     pontaj fara nicio cerere activa care sa le acopere (r4: diferenta de MULTIMI de zile, nu de totaluri), ramase = drept -
 --     (aprobate + in curs). Reportul din anii trecuti NU exista in schema (nicio coloana / tabel): nu se inventeaza aici (propunere in raport).
--- NU face: nicio schimbare pe fn_hr_cereri_stare / trg_pontaj_co_autogen / fn_concediu_autogen / fn_concediu_este_hr / v_hr_sold_co,
---   pe politici sau drepturi existente, pe user_module_access; nu modifica date la aplicare (cererile se refac la urmatoarea consolidare);
+--   * (r5, L06) public.trg_pontaj_co_autogen() (trigger-ul de salvare a pontajului, invelit de 20270309b): O SINGURA schimbare in corpul
+--     interior, bucla pe angajatii instructiunii primeste ORDINEA COMUNA: "FROM new_rows LOOP" -> "FROM new_rows ORDER BY employee_id
+--     /* 20270310b L06 ... */ LOOP" (crescator, ca bucla consolidarii zilnice si trigger-ul de stergere). Fara ea, o salvare de pontaj pe
+--     angajatii A < B care ii ia in ordinea B, A si consolidarea zilnica (A, B) se blocheaza reciproc (40P01, poate pica salvarea).
+--     Preflight-ul cere corpul interior EXACT cel de azi (dump-ul clonei: textul din supabase/tests/20270309c_pontaj_co_autogen_b_schelet.sql,
+--     comparat cu spatiile normalizate) si invelisul 20270309b intact (marcajele lui, amprenta corpului vechi din antet = corpul interior);
+--     definitia se reconstruieste din pg_get_functiondef (antetul exact al productiei, ca 20270309b), doar corpul primeste inserarea.
+--     Postconditia: corpul nou = corpul vechi + inserarea, o data; atributele (proprietar, DEFINER, configuratie, ACL, comentariu) si
+--     trigger-ele functiei neschimbate; fara ghilimele duble (lantul verificat de fn_hr_cereri_stare, 20270309c, ramane valid: acelasi
+--     PERFORM, aceeasi functie). Revenirea scoate exact inserarea (corpul 20270309b de dinainte, octet cu octet).
+--   * (r5) suprapuneri intre cereri pe care sistemul NU le poate anula (semnate, scanate, depuse de om; de ex. o cerere depusa de angajat in
+--     aceeasi clipa cu cererea automata, apoi cererea automata semnata de MP): consolidarea le SEMNALEAZA la HR (jurnal 'semnalata' /
+--     'suprapunere', o singura notificare pe pereche si pe acelasi interval, index unic), fara sa anuleze nimic. Repararea automata NU e
+--     garantata: o face omul din notificare.
+-- NU face: nicio schimbare pe fn_hr_cereri_stare / fn_concediu_autogen / fn_concediu_este_hr / v_hr_sold_co, pe trigger-ele de pe pontaj
+--   (aceleasi, aceeasi functie; in corpul trg_pontaj_co_autogen doar ordinea buclei, mai sus), pe politici sau drepturi existente, pe
+--   user_module_access; nu modifica date la aplicare (cererile se refac la urmatoarea consolidare);
 --   niciun mail / mesaj in afara notificarii interne catre HR (ca azi).
 -- Consecinta declarata: la PRIMA consolidare dupa aplicare (pontaj salvat de HR / consolidarea zilnica), cererile automate nesemnate din an
 --   care trec peste luna sau nu mai corespund pontajului se anuleaza si se refac (observatii + jurnal). Previzualizare pe clona, dupa aplicare:
@@ -59,6 +74,12 @@
 --   active ale angajatului FOR NO KEY UPDATE (ORDER BY id; r4) -> plan -> creare / anulare (aceleasi randuri, deja blocate) -> jurnalul
 --   automat -> notificarile. Semnarea / scanarea (UPDATE direct pe cerere): randul cererii -> (doar la schimbarea perioadei) lock-ul
 --   persoanei 'portal.persoana', pe care consolidarea NU il ia -> nicio ordine inversa.
+--   (r5) Intre ANGAJATI: toate caile care iau lock-ul angajatului ii parcurg CRESCATOR dupa employee_id, intr-o singura instructiune:
+--   consolidarea globala (ORDER BY x.e), trigger-ul de salvare (ORDER BY employee_id, schimbarea de mai sus), trigger-ul de stergere
+--   (ORDER BY 1); consolidarea pe un angajat ia un singur angajat. Resursele unui angajat (lock-ul consultativ, randurile cererilor lui,
+--   semnalarile lui) nu sunt atinse cand se proceseaza alt angajat -> nicio ordine inversa intre doua instructiuni. Limita declarata: o
+--   tranzactie cu MAI MULTE instructiuni pe pontaj (ex. un script manual: intai angajatul B, apoi A) nu e ordonata de nimic; ecranul si
+--   PostgREST trimit o instructiune pe cerere. Proba cu doua sesiuni si doi angajati: S5 / S6 in supabase/tests/20270310b_concedii_concurenta.sh.
 -- Fisa de securitate a-e: (a) nu citeste continut extern (doar pontajul si cererile); (b) creeaza / anuleaza DOAR cereri automate nesemnate
 --   (sursa 'reconciliere'), scrie jurnalul automat si notificari interne catre HR; nu trimite mailuri / SMS, nu atinge bani / drepturi;
 --   (c) DEFINER postgres (consolidarea, trigger-ul de stergere; ca azi), identitatea = auth.uid() verificata si de fn_hr_cereri_stare;
@@ -66,7 +87,8 @@
 --   (e) aprobarea cererilor ramane la MP / HR; cererile semnate / scanate se schimba doar de om.
 -- Revenire: supabase/revenire/20270310b_concedii_pe_luni_sold_ROLLBACK.sql (corpul vechi VERBATIM, sterge obiectele noi; jurnalul se
 --   pastreaza redenumit daca are randuri; cererile create / anulate intre timp raman, sunt cereri obisnuite, iar jurnalul le arata).
--- IZO_PORTI: nu atinge niciun obiect amprentat de portile Izometrie (fara izo / executie_*, fara SQL dinamic, fara storage ACL).
+-- IZO_PORTI: nu atinge niciun obiect amprentat de portile Izometrie (fara izo / executie_*, fara storage ACL). SQL dinamic: DOAR redefinirea
+--   lui public.trg_pontaj_co_autogen() din blocul $ordine$ (tinta fixa, ca 20270309b); niciun corp de functie nu contine SQL dinamic.
 DO $garda$ BEGIN
   IF current_user IS DISTINCT FROM 'postgres'
      OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270310b_concedii_pe_luni_sold:' || txid_current() THEN
@@ -86,7 +108,8 @@ DO $stare$ BEGIN
   IF to_regclass('public.hr_concediu_auto_jurnal') IS NOT NULL OR to_regprocedure('public.trg_pontaj_co_corectura()') IS NOT NULL
      OR to_regprocedure('public.fn_concediu_plan_auto(integer,date)') IS NOT NULL OR to_regprocedure('public.fn_hr_concediu_sold(integer)') IS NOT NULL
      OR to_regprocedure('public.fn_concediu_auto_modificabila(text,text,text,uuid,timestamp with time zone,uuid,timestamp with time zone,text)') IS NOT NULL
-     OR to_regprocedure('public.fn_concediu_motiv_anulare(integer,bigint,date,date,daterange[],daterange[])') IS NOT NULL THEN
+     OR to_regprocedure('public.fn_concediu_motiv_anulare(integer,bigint,date,date,daterange[],daterange[])') IS NOT NULL
+     OR (SELECT strpos(p.prosrc, '20270310b') FROM pg_proc p WHERE p.oid = to_regprocedure('public.trg_pontaj_co_autogen()')) > 0 THEN
     RAISE EXCEPTION '20270310b: obiectele exista deja (aplicata?)';
   END IF;
   IF to_regclass('public.pontaj_records') IS NULL OR to_regclass('public.hr_cereri_concediu') IS NULL OR to_regclass('public.employees') IS NULL
@@ -107,6 +130,13 @@ DO $pre$
 DECLARE
   v_c oid := to_regprocedure('public.fn_concediu_consolidare(integer,date)');
   v_t oid := to_regprocedure('public.trg_pontaj_co_autogen()');
+  v_ts text; v_a integer; v_b integer; v_int text;
+  -- (r5) corpul INTERIOR de azi al trg_pontaj_co_autogen (cel invelit de 20270309b), cu spatiile normalizate: dump-ul clonei, reprodus in
+  -- supabase/tests/20270309c_pontaj_co_autogen_b_schelet.sql (corpul productiei). Orice abatere = refuz, nimic schimbat.
+  c_trg_interior CONSTANT text := 'DECLARE r record; BEGIN FOR r IN SELECT DISTINCT employee_id FROM new_rows LOOP '
+    || 'PERFORM public.fn_concediu_consolidare(r.employee_id, NULL); END LOOP; RETURN NULL; END';
+  c_m1 CONSTANT text := '  -- 20270309b corpul anterior:' || chr(10);
+  c_m2 CONSTANT text := '  -- 20270309b sfarsitul corpului anterior' || chr(10);
   -- C_PRE inceput
   -- fn_hr_cereri_stare in forma 20270309c (amprenta portii co: corp | DEFINER | proprietar | configuratie | volatilitate)
   c_stare_09c CONSTANT text := 'f719f6639fa86a127f1295f5c12f4c3d';
@@ -215,6 +245,33 @@ BEGIN
       (SELECT string_agg(t.tgname || ':' || t.tgfoid::regprocedure::text || ':' || t.tgtype::text, ',' ORDER BY t.tgname COLLATE "C")
          FROM pg_trigger t WHERE t.tgrelid = 'public.pontaj_records'::regclass AND NOT t.tgisinternal);
   END IF;
+  -- (r5, L06) trg_pontaj_co_autogen: invelisul 20270309b intact si corpul interior EXACT cel revizuit (bucla pe new_rows fara ordine),
+  --   o singura bucla "FROM new_rows ... LOOP" in tot corpul, fara ghilimele duble (lantul 20270309c)
+  SELECT p.prosrc INTO v_ts FROM pg_proc p WHERE p.oid = v_t;
+  v_a := strpos(v_ts, c_m1);
+  v_b := strpos(v_ts, c_m2);
+  IF v_a = 0 OR v_b <= v_a OR strpos(substr(v_ts, v_a + 1), c_m1) > 0 OR strpos(substr(v_ts, v_b + 1), c_m2) > 0 OR strpos(v_ts, '"') > 0 THEN
+    RAISE EXCEPTION '20270310b: trg_pontaj_co_autogen nu are invelisul 20270309b in forma asteptata - nimic schimbat';
+  END IF;
+  v_int := substr(v_ts, v_a + length(c_m1), v_b - v_a - length(c_m1));
+  -- terminatia blocului interior (20270309b): LF ; LF (corp fara ; dupa END) sau LF; corpul vechi = restul, cu amprenta din antetul 20270309b
+  v_int := CASE WHEN right(v_int, 3) = chr(10) || ';' || chr(10) THEN left(v_int, length(v_int) - 3)
+                WHEN right(v_int, 1) = chr(10) THEN left(v_int, length(v_int) - 1) END;
+  IF v_int IS NULL OR md5(v_int) IS DISTINCT FROM substring(v_ts FROM '-- Amprente la aplicare: corp ([0-9a-f]{32}) atribute ') THEN
+    RAISE EXCEPTION '20270310b: corpul interior al trg_pontaj_co_autogen nu mai e cel invelit de 20270309b - nimic schimbat';
+  END IF;
+  IF regexp_replace(btrim(v_int, ' ' || chr(9) || chr(10) || chr(13)), '\s+', ' ', 'g') IS DISTINCT FROM c_trg_interior
+     OR (SELECT count(*) FROM regexp_matches(v_ts, 'FROM new_rows\s+LOOP', 'g')) <> 1 THEN
+    RAISE EXCEPTION '20270310b: corpul interior al trg_pontaj_co_autogen difera de cel revizuit (md5 %: %) - nimic schimbat',
+      md5(v_int), left(regexp_replace(btrim(v_int, ' ' || chr(9) || chr(10) || chr(13)), '\s+', ' ', 'g'), 400);
+  END IF;
+  -- fotografia trigger-ului INAINTE: corpul (revenirea il reface octet cu octet), atributele fara corp (ca 20270309b), trigger-ele lui
+  PERFORM set_config('gazpet.cs_trg_md5', md5(v_ts), true);
+  PERFORM set_config('gazpet.cs_trg_atribute', (SELECT md5(concat_ws('|', p.oid, pg_get_userbyid(p.proowner), p.prosecdef, coalesce(p.proconfig::text, '-'),
+      p.provolatile, p.procost, p.prorows, p.proleakproof, p.proisstrict, p.proparallel, p.prolang, p.prorettype, p.pronargs, p.prokind, p.proretset,
+      coalesce(p.proacl::text, '-'), coalesce(obj_description(p.oid, 'pg_proc'), '-'))) FROM pg_proc p WHERE p.oid = v_t), true);
+  PERFORM set_config('gazpet.cs_trg_triggere', (SELECT md5(string_agg(t.tgrelid::regclass::text || '.' || t.tgname || ':' || t.tgenabled::text || ':'
+      || t.tgtype::text || ':' || pg_get_triggerdef(t.oid), ',' ORDER BY t.tgname COLLATE "C")) FROM pg_trigger t WHERE t.tgfoid = v_t), true);
   -- coloanele citite / scrise (forma de azi)
   IF (SELECT string_agg(a.attname || ':' || format_type(a.atttypid, a.atttypmod), ',' ORDER BY a.attname) FROM pg_attribute a
        WHERE a.attrelid = 'public.hr_cereri_concediu'::regclass AND NOT a.attisdropped AND a.attname IN ('id', 'employee_id', 'an', 'data_start',
@@ -248,7 +305,7 @@ BEGIN
   PERFORM set_config('gazpet.cs_alte', (SELECT md5(string_agg(concat_ws(':', p.oid::regprocedure::text, md5(p.prosrc), p.prosecdef, coalesce(p.proconfig::text, '-'),
         coalesce(p.proacl::text, '-'), pg_get_userbyid(p.proowner), p.provolatile, p.procost, p.prorows, p.proleakproof, p.proisstrict, p.proparallel, p.prokind,
         coalesce(obj_description(p.oid, 'pg_proc'), '-')), ',' ORDER BY p.oid::regprocedure::text COLLATE "C"))
-        FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.oid IS DISTINCT FROM v_c
+        FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.oid IS DISTINCT FROM v_c AND p.oid IS DISTINCT FROM v_t
           AND p.proname NOT IN ('fn_concediu_auto_modificabila', 'fn_concediu_motiv_anulare', 'fn_concediu_plan_auto', 'fn_hr_concediu_sold', 'trg_pontaj_co_corectura'))
     || (SELECT md5(string_agg(concat_ws(':', t.tgrelid::regclass::text || '.' || t.tgname, t.tgtype, t.tgenabled, t.tgfoid::regprocedure::text, pg_get_triggerdef(t.oid)),
         ',' ORDER BY t.tgrelid::regclass::text COLLATE "C", t.tgname COLLATE "C"))
@@ -272,7 +329,9 @@ CREATE TABLE public.hr_concediu_auto_jurnal (
   data_sfarsit date NOT NULL,
   actiune text NOT NULL,
   motiv text NOT NULL,
-  zile date[],                                -- semnalata: zilele lucratoare din cerere pontate cu altceva decat CO
+  zile date[],                                -- semnalata: pontaj_fara_co = zilele lucratoare din cerere pontate cu altceva decat CO;
+                                              --   suprapunere = zilele comune celor doua cereri
+  cerere_pereche bigint,                      -- (r5) suprapunere: cealalta cerere (id mai mic); NULL la celelalte actiuni; fara FK, ca cerere_id
   facut_de uuid,                              -- auth.uid() al celui care a pornit consolidarea; NULL = consolidarea zilnica (fara JWT)
   creat_la timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT hr_concediu_auto_jurnal_pkey PRIMARY KEY (id),
@@ -280,13 +339,15 @@ CREATE TABLE public.hr_concediu_auto_jurnal (
   CONSTRAINT ck_hcaj_motiv CHECK ((actiune = 'creata' AND motiv IN ('perioada', 'zi'))
     OR (actiune = 'anulata' AND motiv IN ('dublura', 'pontaj_alt_cod', 'co_scos', 'retaiere_luna', 'consolidare', 'acoperita', 'perioada_deschisa',
                                           'nepotrivire_plan'))
-    OR (actiune = 'semnalata' AND motiv = 'pontaj_fara_co')),
+    OR (actiune = 'semnalata' AND motiv IN ('pontaj_fara_co', 'suprapunere'))),
   CONSTRAINT ck_hcaj_zile CHECK ((actiune = 'semnalata') = (zile IS NOT NULL AND cardinality(zile) > 0)),
+  CONSTRAINT ck_hcaj_pereche CHECK ((motiv = 'suprapunere') = (cerere_pereche IS NOT NULL) AND (cerere_pereche IS NULL OR cerere_pereche < cerere_id)),
   CONSTRAINT ck_hcaj_perioada CHECK (data_sfarsit >= data_start)
 );
 CREATE INDEX ix_hcaj_cerere ON public.hr_concediu_auto_jurnal (cerere_id, id);
--- L16: o singura semnalare pe cerere si pe acelasi set de zile (consolidarea ruleaza la fiecare salvare de pontaj)
-CREATE UNIQUE INDEX ux_hcaj_semnalata ON public.hr_concediu_auto_jurnal (cerere_id, zile) WHERE actiune = 'semnalata';
+-- L16: o singura semnalare pe cerere, motiv, acelasi set de zile si (la suprapunere) aceeasi pereche (consolidarea ruleaza la fiecare salvare
+-- de pontaj); NULLS NOT DISTINCT: la pontaj_fara_co perechea e NULL si tot o singura semnalare
+CREATE UNIQUE INDEX ux_hcaj_semnalata ON public.hr_concediu_auto_jurnal (cerere_id, motiv, zile, cerere_pereche) NULLS NOT DISTINCT WHERE actiune = 'semnalata';
 ALTER TABLE public.hr_concediu_auto_jurnal ENABLE ROW LEVEL SECURITY;
 CREATE POLICY hcaj_sel_hr ON public.hr_concediu_auto_jurnal FOR SELECT TO authenticated USING ((SELECT public.fn_concediu_este_hr()));
 REVOKE ALL ON TABLE public.hr_concediu_auto_jurnal FROM PUBLIC, anon, authenticated, service_role, teren;
@@ -407,7 +468,8 @@ AS $function$
 -- Planul dorit = public.fn_concediu_plan_auto (o singura definitie); cererea automata nesemnata = public.fn_concediu_auto_modificabila.
 -- Ordinea lock-urilor (L06): lock consultativ pe angajat -> TOATE cererile active ale angajatului FOR NO KEY UPDATE (ORDER BY id), INAINTEA
 -- planului (r4: o semnare / scanare in curs e asteptata, planul o vede) -> jurnalul automat -> notificarile. Motivul anularii =
--- public.fn_concediu_motiv_anulare (verificari explicite).
+-- public.fn_concediu_motiv_anulare (verificari explicite). Intre angajati (r5): CRESCATOR dupa id, ca trigger-ele de pontaj
+-- (trg_pontaj_co_autogen ORDER BY employee_id, trg_pontaj_co_corectura ORDER BY 1); resursele unui angajat se ating doar la randul lui.
 -- Corpul nu contine ghilimele duble, iar INSERT-ul cererii ramane scris direct aici (stiva verificata de fn_hr_cereri_stare, 20270309c).
 DECLARE
   v_natalia uuid := '38d7120e-76be-40f5-9159-47f89b907bcc';
@@ -531,7 +593,7 @@ BEGIN
     LOOP
       INSERT INTO public.hr_concediu_auto_jurnal (cerere_id, employee_id, data_start, data_sfarsit, actiune, motiv, zile, facut_de)
       VALUES (r.id, v_emp, r.ds, r.de, 'semnalata', 'pontaj_fara_co', r.zile, v_uid)
-      ON CONFLICT (cerere_id, zile) WHERE actiune = 'semnalata' DO NOTHING
+      ON CONFLICT (cerere_id, motiv, zile, cerere_pereche) WHERE actiune = 'semnalata' DO NOTHING
       RETURNING id INTO v_jid;
       IF v_jid IS NOT NULL THEN
         INSERT INTO public.notifications (profile_id, type, modul, title, message, link_to)
@@ -539,6 +601,41 @@ BEGIN
                 'Cererea #' || r.id || ' (' || v_nume || ', ' || to_char(r.ds, 'DD.MM.YYYY') || '–' || to_char(r.de, 'DD.MM.YYYY')
                 || ') nu se mai potrivește cu pontajul: în zilele ' || (SELECT string_agg(to_char(d, 'DD.MM'), ', ' ORDER BY d) FROM unnest(r.zile) AS d)
                 || ' pontajul nu mai are CO. Cererea nu se modifică automat (e semnată, scanată sau depusă de angajat): verific-o.', '/hr?tab=concedii');
+      END IF;
+    END LOOP;
+
+    -- (4) r5: doua cereri ACTIVE suprapuse, ambele pe care sistemul NU le poate anula (semnate, scanate, depuse de om - de ex. o cerere depusa
+    --     de angajat in aceeasi clipa cu cea automata, apoi cea automata semnata de MP) = o notificare catre HR, o singura data pe pereche si
+    --     pe acelasi set de zile comune (index unic in jurnal). Nimic nu se anuleaza automat: decide omul. (Dupa pasul 2, o cerere automata
+    --     nesemnata nu mai poate ramane suprapusa cu una protejata cand exista drept de anulare; fara drept, o repara consolidarea zilnica.)
+    FOR r IN
+      SELECT a.id AS id_a, b.id AS id_b, b.data_start AS ds, b.data_sfarsit AS de, a.data_start AS ads, a.data_sfarsit AS ade,
+             array_agg(z.d::date ORDER BY z.d) AS zile
+        FROM public.hr_cereri_concediu a
+        JOIN public.hr_cereri_concediu b ON b.employee_id = a.employee_id AND b.id > a.id AND b.status NOT IN ('respinsa', 'anulata')
+             AND b.data_start <= a.data_sfarsit AND a.data_start <= b.data_sfarsit
+             AND NOT public.fn_concediu_auto_modificabila(b.sursa, b.status, b.semnatura_angajat_path, b.semnat_mp_de, b.semnat_mp_la,
+                                                          b.semnat_hr_de, b.semnat_hr_la, b.scan_path)
+             CROSS JOIN LATERAL generate_series(greatest(a.data_start, b.data_start)::timestamp, least(a.data_sfarsit, b.data_sfarsit)::timestamp,
+                                                interval '1 day') AS z(d)
+       WHERE a.employee_id = v_emp AND a.status NOT IN ('respinsa', 'anulata') AND least(a.data_sfarsit, b.data_sfarsit) >= v_min
+         AND NOT public.fn_concediu_auto_modificabila(a.sursa, a.status, a.semnatura_angajat_path, a.semnat_mp_de, a.semnat_mp_la,
+                                                      a.semnat_hr_de, a.semnat_hr_la, a.scan_path)
+       GROUP BY a.id, b.id, b.data_start, b.data_sfarsit, a.data_start, a.data_sfarsit
+       ORDER BY a.id, b.id
+    LOOP
+      INSERT INTO public.hr_concediu_auto_jurnal (cerere_id, cerere_pereche, employee_id, data_start, data_sfarsit, actiune, motiv, zile, facut_de)
+      VALUES (r.id_b, r.id_a, v_emp, r.ds, r.de, 'semnalata', 'suprapunere', r.zile, v_uid)
+      ON CONFLICT (cerere_id, motiv, zile, cerere_pereche) WHERE actiune = 'semnalata' DO NOTHING
+      RETURNING id INTO v_jid;
+      IF v_jid IS NOT NULL THEN
+        INSERT INTO public.notifications (profile_id, type, modul, title, message, link_to)
+        VALUES (v_natalia, 'warning', 'HR', '⚠️ Concediu: cereri suprapuse',
+                'Cererile #' || r.id_a || ' (' || to_char(r.ads, 'DD.MM.YYYY') || '–' || to_char(r.ade, 'DD.MM.YYYY') || ') și #' || r.id_b
+                || ' (' || to_char(r.ds, 'DD.MM.YYYY') || '–' || to_char(r.de, 'DD.MM.YYYY') || ') ale lui ' || v_nume
+                || ' se suprapun în zilele ' || to_char(r.zile[1], 'DD.MM.YYYY')
+                || CASE WHEN cardinality(r.zile) > 1 THEN '–' || to_char(r.zile[cardinality(r.zile)], 'DD.MM.YYYY') ELSE '' END
+                || '. Niciuna nu se modifică automat (sunt semnate, scanate sau depuse de angajat): anulează cererea în plus.', '/hr?tab=concedii');
       END IF;
     END LOOP;
   END LOOP;
@@ -570,6 +667,40 @@ END $fn$;
 COMMENT ON FUNCTION public.trg_pontaj_co_corectura() IS 'Pontaj: la stergerea unor zile CO reface cererile automate nesemnate ale angajatilor atinsi (fn_concediu_consolidare). 20270310b';
 CREATE TRIGGER trg_pontaj_co_corectura_del AFTER DELETE ON public.pontaj_records REFERENCING OLD TABLE AS old_rows
   FOR EACH STATEMENT EXECUTE FUNCTION public.trg_pontaj_co_corectura();
+
+-- --- 5b. (r5, L06) Trigger-ul de salvare a pontajului parcurge angajatii CRESCATOR (ordinea comuna) --------------------------------
+-- Definitia se reconstruieste din pg_get_functiondef (antetul exact al productiei: semnatura, DEFINER, configuratie), ca 20270309b; corpul
+-- = corpul de azi (verificat in preflight, amprenta gazpet.cs_trg_md5) cu O SINGURA inserare dupa "FROM new_rows". Tinta EXECUTE e fixa.
+DO $ordine$
+DECLARE
+  v_oid oid := to_regprocedure('public.trg_pontaj_co_autogen()');
+  v_src text; v_def text; v_tag text; v_cap text; v_nou text; v_tag_nou text; v_k integer;
+  c_ins CONSTANT text := ' ORDER BY employee_id /* 20270310b L06: angajatii in ordine crescatoare, ca la consolidarea zilnica si la stergere */';
+BEGIN
+  SELECT p.prosrc INTO v_src FROM pg_proc p WHERE p.oid = v_oid;
+  IF md5(v_src) IS DISTINCT FROM current_setting('gazpet.cs_trg_md5', true) THEN
+    RAISE EXCEPTION '20270310b: trg_pontaj_co_autogen s-a schimbat dupa preflight - nimic schimbat';
+  END IF;
+  v_def := pg_get_functiondef(v_oid);
+  -- delimitatorul ales de pg_get_functiondef: $function$ + "x"-uri pana nu mai apare in corp
+  v_k := 0;
+  WHILE strpos(v_src, '$function' || repeat('x', v_k)) > 0 LOOP v_k := v_k + 1; END LOOP;
+  v_tag := '$function' || repeat('x', v_k) || '$';
+  v_cap := left(v_def, length(v_def) - length(v_tag) - length(v_src) - length(v_tag) - 1);
+  IF v_def IS DISTINCT FROM v_cap || v_tag || v_src || v_tag || chr(10) OR right(v_cap, 4) IS DISTINCT FROM chr(10) || 'AS '
+     OR left(v_cap, length('CREATE OR REPLACE FUNCTION public.trg_pontaj_co_autogen()' || chr(10)))
+        IS DISTINCT FROM 'CREATE OR REPLACE FUNCTION public.trg_pontaj_co_autogen()' || chr(10) THEN
+    RAISE EXCEPTION '20270310b: definitia trg_pontaj_co_autogen din catalog nu are forma asteptata (antet / delimitator) - nimic schimbat';
+  END IF;
+  v_nou := regexp_replace(v_src, '(FROM new_rows)(\s+LOOP)', '\1' || c_ins || '\2');
+  IF v_nou = v_src OR replace(v_nou, c_ins, '') IS DISTINCT FROM v_src OR strpos(v_nou, '"') > 0 THEN
+    RAISE EXCEPTION '20270310b: inserarea ordinii in trg_pontaj_co_autogen nu a reusit exact o data - nimic schimbat';
+  END IF;
+  v_k := 0;
+  WHILE strpos(v_nou, '$function' || repeat('x', v_k)) > 0 LOOP v_k := v_k + 1; END LOOP;
+  v_tag_nou := '$function' || repeat('x', v_k) || '$';
+  EXECUTE v_cap || v_tag_nou || v_nou || v_tag_nou;
+END $ordine$;
 
 -- --- 6. Soldul de zile CO (citire HR) -------------------------------------------------------------------------------------------
 CREATE FUNCTION public.fn_hr_concediu_sold(p_an integer DEFAULT NULL) RETURNS TABLE(angajat_id integer, an integer, drept_zile integer,
@@ -638,8 +769,28 @@ DO $post$
 DECLARE
   v_c oid := to_regprocedure('public.fn_concediu_consolidare(integer,date)');
   v_j oid := to_regclass('public.hr_concediu_auto_jurnal');
-  v_dupa text[];
+  v_t oid := to_regprocedure('public.trg_pontaj_co_autogen()');
+  v_dupa text[]; v_ts text;
+  c_ins CONSTANT text := ' ORDER BY employee_id /* 20270310b L06: angajatii in ordine crescatoare, ca la consolidarea zilnica si la stergere */';
 BEGIN
+  -- (r5, L06) trigger-ul de salvare: corpul = cel de dinainte + inserarea ordinii, EXACT o data, in bucla pe new_rows; invelisul 20270309b
+  --   la inceput, fara ghilimele duble; atributele (OID, proprietar, DEFINER, configuratie, ACL, comentariu) si trigger-ele lui neschimbate
+  SELECT p.prosrc INTO v_ts FROM pg_proc p WHERE p.oid = v_t;
+  IF v_ts IS NULL OR md5(replace(v_ts, c_ins, '')) IS DISTINCT FROM current_setting('gazpet.cs_trg_md5', true)
+     OR length(v_ts) - length(replace(v_ts, c_ins, '')) <> length(c_ins)
+     OR (SELECT count(*) FROM regexp_matches(v_ts, 'FROM new_rows ORDER BY employee_id /\* 20270310b L06:[^*]*\*/\s+LOOP', 'g')) <> 1
+     OR strpos(v_ts, '"') > 0 OR left(v_ts, 22) IS DISTINCT FROM chr(10) || '-- 20270309b inceput:' THEN
+    RAISE EXCEPTION '20270310b post: corpul trg_pontaj_co_autogen nu e cel de dinainte + ordinea buclei';
+  END IF;
+  IF (SELECT md5(concat_ws('|', p.oid, pg_get_userbyid(p.proowner), p.prosecdef, coalesce(p.proconfig::text, '-'),
+      p.provolatile, p.procost, p.prorows, p.proleakproof, p.proisstrict, p.proparallel, p.prolang, p.prorettype, p.pronargs, p.prokind, p.proretset,
+      coalesce(p.proacl::text, '-'), coalesce(obj_description(p.oid, 'pg_proc'), '-'))) FROM pg_proc p WHERE p.oid = v_t)
+       IS DISTINCT FROM current_setting('gazpet.cs_trg_atribute', true)
+     OR (SELECT md5(string_agg(t.tgrelid::regclass::text || '.' || t.tgname || ':' || t.tgenabled::text || ':'
+      || t.tgtype::text || ':' || pg_get_triggerdef(t.oid), ',' ORDER BY t.tgname COLLATE "C")) FROM pg_trigger t WHERE t.tgfoid = v_t)
+       IS DISTINCT FROM current_setting('gazpet.cs_trg_triggere', true) THEN
+    RAISE EXCEPTION '20270310b post: atributele / trigger-ele trg_pontaj_co_autogen s-au schimbat';
+  END IF;
   -- consolidarea: corpul nou (marcaj, fara ghilimele duble), aceleasi atribute (OID, proprietar, DEFINER, cale, ACL, comentariu, semnatura)
   IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = v_c AND strpos(p.prosrc, '"') = 0
                    AND left(p.prosrc, 13) = chr(10) || '-- 20270310b') THEN
@@ -715,7 +866,7 @@ BEGIN
   IF (SELECT md5(string_agg(concat_ws(':', p.oid::regprocedure::text, md5(p.prosrc), p.prosecdef, coalesce(p.proconfig::text, '-'),
         coalesce(p.proacl::text, '-'), pg_get_userbyid(p.proowner), p.provolatile, p.procost, p.prorows, p.proleakproof, p.proisstrict, p.proparallel, p.prokind,
         coalesce(obj_description(p.oid, 'pg_proc'), '-')), ',' ORDER BY p.oid::regprocedure::text COLLATE "C"))
-        FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.oid IS DISTINCT FROM v_c
+        FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.oid IS DISTINCT FROM v_c AND p.oid IS DISTINCT FROM v_t
           AND p.proname NOT IN ('fn_concediu_auto_modificabila', 'fn_concediu_motiv_anulare', 'fn_concediu_plan_auto', 'fn_hr_concediu_sold', 'trg_pontaj_co_corectura'))
     || (SELECT md5(string_agg(concat_ws(':', t.tgrelid::regclass::text || '.' || t.tgname, t.tgtype, t.tgenabled, t.tgfoid::regprocedure::text, pg_get_triggerdef(t.oid)),
         ',' ORDER BY t.tgrelid::regclass::text COLLATE "C", t.tgname COLLATE "C"))
@@ -737,4 +888,7 @@ BEGIN
   PERFORM set_config('gazpet.cs_atribute', '', true);
   PERFORM set_config('gazpet.cs_diurna', '', true);
   PERFORM set_config('gazpet.cs_alte', '', true);
+  PERFORM set_config('gazpet.cs_trg_md5', '', true);
+  PERFORM set_config('gazpet.cs_trg_atribute', '', true);
+  PERFORM set_config('gazpet.cs_trg_triggere', '', true);
 END $post$;

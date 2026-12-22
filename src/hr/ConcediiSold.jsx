@@ -2,7 +2,7 @@
 // Datele vin din fn_hr_concediu_sold (doar HR / owner, refuz explicit altfel). Logica (normalizare, sortare, totaluri) în concediiSold.js.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from '../lib/supabase.js'
-import { anCurentRo, normalizeazaSold, sorteazaSold, filtreazaSold, totaluriSold, zileFaraCerere, stareSold, mesajEroareSold } from './concediiSold.js'
+import { anCurentRo, citesteSoldPaginat, normalizeazaSold, sorteazaSold, filtreazaSold, totaluriSold, zileFaraCerere, stareSold, mesajEroareSold } from './concediiSold.js'
 
 const G = {
   surface:'#161B22', card2:'#21262D', text:'#E6EDF3', muted:'#8B949E', dim:'#6E7681', border:'#30363D',
@@ -16,28 +16,34 @@ const S = {
 }
 const CULOARE = { depasit: G.red, putin: G.yellow, ok: G.green }
 
-export default function ConcediiSold({ employees = [], fltEmp = '' }) {
+// reloadKey: crește la fiecare reîncărcare a listei de cereri din ecranul Concedii (creare, ștergere, schimbarea perioadei, semnare...),
+// ca soldul să nu rămână cel vechi (L24, review r5)
+export default function ConcediiSold({ employees = [], fltEmp = '', reloadKey = 0 }) {
   const anAzi = anCurentRo()
   const [an, setAn] = useState(anAzi)
-  const [stare, setStare] = useState({ incarcare: true, eroare: null, randuri: [], invalide: 0, trunchiat: false })
+  const [stare, setStare] = useState({ incarcare: true, eroare: null, randuri: [], invalide: 0 })
   const [ordine, setOrdine] = useState('ramase')
   const [cauta, setCauta] = useState('')
   const genRef = useRef(0)
 
   const numeDupaId = useMemo(() => Object.fromEntries(employees.map(e => [e.id, e.name])), [employees])
 
-  // L24: doar ultima încărcare (anul curent) se aplică; L18: eroarea se arată, nu devine listă goală
+  // L24: doar ultima încărcare (anul curent, ultima reîncărcare cerută) se aplică; L18: eroarea se arată, nu devine listă goală;
+  // L23: pagini keyset pe angajat_id până la pagina goală (citesteSoldPaginat)
   const incarca = useCallback(async (anCerut) => {
     const g = ++genRef.current
     setStare(s => ({ ...s, incarcare: true, eroare: null }))
-    let res
-    try { res = await supabase.rpc('fn_hr_concediu_sold', { p_an: anCerut }) } catch (e) { res = { data: null, error: e } }
+    const res = await citesteSoldPaginat((dupa, pas) => {
+      let q = supabase.rpc('fn_hr_concediu_sold', { p_an: anCerut }).order('angajat_id', { ascending: true }).limit(pas)
+      if (dupa != null) q = q.gt('angajat_id', dupa)
+      return q
+    })
     if (g !== genRef.current) return
-    if (res.error) { setStare({ incarcare: false, eroare: mesajEroareSold(res.error), randuri: [], invalide: 0, trunchiat: false }); return }
+    if (res.error) { setStare({ incarcare: false, eroare: mesajEroareSold(res.error), randuri: [], invalide: 0 }); return }
     const n = normalizeazaSold(res.data, anCerut)
-    setStare({ incarcare: false, eroare: n.eroare, randuri: n.randuri, invalide: n.invalide, trunchiat: n.trunchiat })
+    setStare({ incarcare: false, eroare: n.eroare, randuri: n.randuri, invalide: n.invalide })
   }, [])
-  useEffect(() => { incarca(an) }, [an, incarca])
+  useEffect(() => { incarca(an) }, [an, incarca, reloadKey])
   useEffect(() => () => { genRef.current++ }, [])
 
   const vizibile = useMemo(() => sorteazaSold(
@@ -66,8 +72,6 @@ export default function ConcediiSold({ employees = [], fltEmp = '' }) {
       </div>
       {stare.eroare && <div style={{ padding:'10px 12px', marginBottom:10, color:G.red, background:G.red + '11', border:`1px solid ${G.red}44`, borderRadius:8, fontSize:13 }}>
         {stare.eroare} <button onClick={() => incarca(an)} style={{ ...S.btnS, marginLeft:8 }}>Reîncearcă</button></div>}
-      {!stare.eroare && stare.trunchiat && <div style={{ padding:'8px 12px', marginBottom:10, color:G.yellow, fontSize:12 }}>
-        ⚠️ Lista poate fi incompletă (prea multe rânduri într-un singur răspuns). Spune-i administratorului.</div>}
       {!stare.eroare && stare.invalide > 0 && <div style={{ padding:'8px 12px', marginBottom:10, color:G.yellow, fontSize:12 }}>
         ⚠️ {stare.invalide} rânduri au venit incomplete și nu sunt afișate.</div>}
       {stare.incarcare ? <div style={{ padding:30, textAlign:'center', color:G.muted }}>⏳ Se încarcă...</div> : stare.eroare ? null :

@@ -10,12 +10,34 @@ export function anCurentRo(acum = new Date()) {
 }
 
 const CAMPURI = ['angajat_id', 'an', 'drept_zile', 'zile_aprobate', 'zile_in_curs', 'zile_co_pontaj', 'zile_co_fara_cerere', 'zile_ramase']
-// PostgREST trimite un rezultat de cel mult 1000 de rânduri: o listă plină e posibil trunchiată (L23) → eroare vizibilă, nu listă tăcută
-export const PLAFON_RANDURI = 1000
+
+// L23 (review r5): soldul se citește pe PAGINI keyset (angajat_id crescător, „după ultimul id”) până la pagina GOALĂ — nu „pagina mai mică
+// decât pasul”: un plafon de server (max-rows, implicit 1000, oricât de mic) nu poate tăia lista în tăcere. cerePagina(dupa, pas) întoarce
+// { data, error } (ca supabase-js). Eroare, răspuns care nu e listă sau id lipsă / care nu crește strict = eroare vizibilă, nu listă parțială.
+export const PAS_SOLD = 500
+export async function citesteSoldPaginat(cerePagina, pas = PAS_SOLD) {
+  const tot = []
+  for (let dupa = null; ;) {
+    let res
+    try { res = await cerePagina(dupa, pas) } catch (e) { return { data: null, error: e } }
+    const { data, error } = res || {}
+    if (error) return { data: null, error }
+    if (!Array.isArray(data)) return { data: null, error: { message: 'Răspuns neașteptat de la server (nu e o listă).' } }
+    if (data.length === 0) return { data: tot, error: null }
+    for (const r of data) {
+      const id = r?.angajat_id
+      if (!Number.isInteger(id) || (dupa != null && !(id > dupa))) {
+        return { data: null, error: { message: 'Lista soldului a venit neordonată sau fără angajat (paginare oprită).' } }
+      }
+      dupa = id
+      tot.push(r)
+    }
+  }
+}
 
 // L18: un rând cu valori lipsă / nenumerice nu devine 0 — se numără separat și ecranul îl arată ca neclar
 export function normalizeazaSold(rows, an) {
-  if (!Array.isArray(rows)) return { randuri: [], invalide: 0, trunchiat: false, eroare: 'Răspuns neașteptat de la server.' }
+  if (!Array.isArray(rows)) return { randuri: [], invalide: 0, eroare: 'Răspuns neașteptat de la server.' }
   const randuri = []
   let invalide = 0
   for (const r of rows) {
@@ -23,7 +45,7 @@ export function normalizeazaSold(rows, an) {
     if (ok) randuri.push(Object.fromEntries(CAMPURI.map(k => [k, r[k]])))
     else invalide++
   }
-  return { randuri, invalide, trunchiat: rows.length >= PLAFON_RANDURI, eroare: null }
+  return { randuri, invalide, eroare: null }
 }
 
 // zile CO din pontaj pe care nu le acoperă nicio cerere activă — calculate în BD pe ZILE (diferență de mulțimi), nu din totaluri:

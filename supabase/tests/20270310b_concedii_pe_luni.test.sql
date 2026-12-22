@@ -8,6 +8,8 @@
 -- doar in tranzactia probei; notificarile se numara doar pe cele de semnalare ale angajatului de proba.
 -- r4: motivele anularilor sunt verificate explicit (pontaj_alt_cod in A2, co_scos + perioada_deschisa in A3 / A8). Cursa cu semnarea are
 -- proba ei cu doua sesiuni: supabase/tests/20270310b_concedii_concurenta.sh.
+-- r5: A9 = ordinea comuna a angajatilor in trigger-ul de salvare (L06); A10 = cererea depusa de om + cererea automata semnata de MP,
+-- suprapuse = o singura semnalare HR, nimic anulat. Angajatii 990604..990606.
 BEGIN;
 SELECT set_config('request.jwt.claim.sub', '', true), set_config('request.jwt.claims', '', true);
 CREATE FUNCTION pg_temp.ok(p_et text, p_cond boolean) RETURNS void LANGUAGE plpgsql AS $t$
@@ -43,7 +45,8 @@ SELECT pg_temp.ok('fixture: nicio coloana NOT NULL fara implicit nescrisa de pro
                  ('hr_cereri_concediu', 'data_sfarsit'), ('hr_cereri_concediu', 'nr_zile_lucratoare'), ('hr_cereri_concediu', 'status'),
                  ('hr_cereri_concediu', 'sursa'), ('hr_cereri_concediu', 'observatii'))) x;
 INSERT INTO public.employees (id, name, department, active)
-VALUES (990601, 'T_LUNI_UNU', 'proba 20270310b', true), (990602, 'T_LUNI_DOI', 'proba 20270310b', true), (990603, 'T_LUNI_TREI', 'proba 20270310b', true);
+VALUES (990601, 'T_LUNI_UNU', 'proba 20270310b', true), (990602, 'T_LUNI_DOI', 'proba 20270310b', true), (990603, 'T_LUNI_TREI', 'proba 20270310b', true),
+       (990604, 'T_LUNI_PATRU', 'proba 20270310b', true), (990605, 'T_LUNI_CINCI', 'proba 20270310b', true), (990606, 'T_LUNI_SASE', 'proba 20270310b', true);
 -- Sonda ordinii la DELETE (A3 / A8). Pe schelet (PGlite) functia de diurna ESTE sonda; pe clona / productie corpul real nu scrie gazpet.t_diurna,
 -- deci proba pune, DOAR in aceasta tranzactie (ROLLBACK-ul o scoate), un trigger-sonda de ACELASI tip (AFTER ROW la DELETE): ordinea dovedita
 -- (toate evenimentele AFTER ROW ale instructiunii inaintea celui AFTER STATEMENT al refacerii) e aceeasi pentru orice trigger AFTER ROW.
@@ -191,5 +194,51 @@ SELECT pg_temp.ok('A8 motive explicite 990603: ' || pg_temp.motive(990603),
                 AND j.data_start = '2030-09-01' AND j.data_sfarsit = '2030-09-03'));
 SELECT pg_temp.ok('A8 cererea semnata ramane neschimbata',
   (SELECT to_jsonb(c) FROM public.hr_cereri_concediu c WHERE c.employee_id = 990603 AND c.status = 'aprobata_mp') = (SELECT r FROM t_semnata));
+
+-- A9 (r5, L06). Salvarea pontajului pe DOI angajati intr-o singura instructiune, scrisi in ordinea 990605, 990604: trigger-ul de salvare ii
+--     ia CRESCATOR (ordinea comuna cu consolidarea zilnica si cu stergerea), deci cererea lui 990604 se creeaza INTAI (jurnalul, in ordinea id).
+--     03.06.2030 luni CO, 04.06 N -> cate o cerere de o zi. (Cursa reala cu doua sesiuni: S5 / S6 in 20270310b_concedii_concurenta.sh.)
+INSERT INTO public.pontaj_records (employee_id, date, norma)
+VALUES (990605, '2030-06-03', 'CO'), (990604, '2030-06-03', 'CO'), (990605, '2030-06-04', 'N'), (990604, '2030-06-04', 'N');
+SELECT pg_temp.ok('A9 cate o cerere: ' || pg_temp.active(990604) || ' / ' || pg_temp.active(990605),
+  pg_temp.active(990604) = '06-03..06-03:1' AND pg_temp.active(990605) = '06-03..06-03:1');
+SELECT pg_temp.ok('A9 angajatii procesati crescator: ' || x.o, x.o = '990604,990605')
+  FROM (SELECT string_agg(j.employee_id::text, ',' ORDER BY j.id) AS o FROM public.hr_concediu_auto_jurnal j
+         WHERE j.employee_id IN (990604, 990605) AND j.actiune = 'creata') x;
+SELECT pg_temp.ok('A9 trigger-ul de salvare are ordinea comuna (inserarea 20270310b, o data)',
+  (SELECT (length(p.prosrc) - length(replace(p.prosrc, 'FROM new_rows ORDER BY employee_id /* 20270310b L06:', '')))
+            = length('FROM new_rows ORDER BY employee_id /* 20270310b L06:')
+     FROM pg_proc p WHERE p.oid = to_regprocedure('public.trg_pontaj_co_autogen()')));
+
+-- A10 (r5, review P1 2). Cererea automata si o cerere depusa de om in aceeasi clipa (depunerea nu vede cererile automate:
+--     fn_concediu_suprapunere le exclude), apoi MP semneaza cererea automata INAINTEA urmatoarei consolidari: ambele sunt protejate si
+--     suprapuse. Consolidarea NU anuleaza nimic si le SEMNALEAZA la HR o singura data (jurnal 'semnalata' / 'suprapunere' pe pereche).
+--     11.11.2030 luni, 12.11 marti CO, 13.11 N -> cererea automata 11-12.11 (2 zile).
+CREATE FUNCTION pg_temp.notif_sase() RETURNS bigint LANGUAGE sql AS $t$
+  SELECT count(*) FROM public.notifications n WHERE n.title = '⚠️ Concediu: cereri suprapuse' AND n.message LIKE '% ale lui T_LUNI_SASE %'
+$t$;
+CREATE TEMP TABLE t_notif6 AS SELECT pg_temp.notif_sase() AS n;
+INSERT INTO public.pontaj_records (employee_id, date, norma) VALUES (990606, '2030-11-11', 'CO'), (990606, '2030-11-12', 'CO'), (990606, '2030-11-13', 'N');
+SELECT pg_temp.ok('A10 cererea automata: ' || pg_temp.active(990606), pg_temp.active(990606) = '11-11..11-12:2');
+INSERT INTO public.hr_cereri_concediu (employee_id, an, data_start, data_sfarsit, nr_zile_lucratoare, status, sursa, observatii)
+VALUES (990606, 2030, '2030-11-11', '2030-11-12', 2, 'depusa', 'erp', 'depusa de angajat in aceeasi clipa (proba)');
+UPDATE public.hr_cereri_concediu SET status = 'aprobata_mp', semnat_mp_de = '38d7120e-76be-40f5-9159-47f89b907bcc', semnat_mp_la = now()
+ WHERE employee_id = 990606 AND sursa = 'reconciliere' AND status = 'depusa';
+CREATE TEMP TABLE t_pereche AS SELECT min(c.id) AS id_a, max(c.id) AS id_b, md5(string_agg(to_jsonb(c)::text, ',' ORDER BY c.id)) AS h
+  FROM public.hr_cereri_concediu c WHERE c.employee_id = 990606;
+SELECT pg_temp.ok('A10 consolidarea: nimic creat', public.fn_concediu_consolidare(990606, NULL) = 0);
+SELECT pg_temp.ok('A10 nicio cerere anulata / schimbata (ambele protejate): ' || pg_temp.active(990606),
+  pg_temp.active(990606) = '11-11..11-12:2,11-11..11-12:2'
+  AND (SELECT md5(string_agg(to_jsonb(c)::text, ',' ORDER BY c.id)) FROM public.hr_cereri_concediu c WHERE c.employee_id = 990606) = (SELECT h FROM t_pereche));
+SELECT pg_temp.ok('A10 semnalata o data, pe pereche, cu zilele comune: ' || pg_temp.motive(990606),
+  (SELECT count(*) FROM public.hr_concediu_auto_jurnal j WHERE j.employee_id = 990606 AND j.actiune = 'semnalata') = 1
+  AND EXISTS (SELECT 1 FROM public.hr_concediu_auto_jurnal j, t_pereche p WHERE j.employee_id = 990606 AND j.actiune = 'semnalata'
+                AND j.motiv = 'suprapunere' AND j.cerere_id = p.id_b AND j.cerere_pereche = p.id_a
+                AND j.zile = ARRAY['2030-11-11'::date, '2030-11-12'::date])
+  AND pg_temp.notif_sase() = (SELECT n FROM t_notif6) + 1);
+SELECT pg_temp.ok('A10 a doua consolidare: nicio semnalare / notificare noua',
+  public.fn_concediu_consolidare(990606, NULL) = 0
+  AND (SELECT count(*) FROM public.hr_concediu_auto_jurnal j WHERE j.employee_id = 990606 AND j.actiune = 'semnalata') = 1
+  AND pg_temp.notif_sase() = (SELECT n FROM t_notif6) + 1);
 
 ROLLBACK;

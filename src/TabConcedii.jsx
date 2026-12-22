@@ -156,6 +156,8 @@ export default function TabConcedii({ profile, employees = [], showToast }) {
   const [fltStatus, setFltStatus] = useState('active')
   const [vederArhiva, setVederArhiva] = useState(false)
   const [vederSold, setVederSold] = useState(false)
+  // L24 (review r5): crește la fiecare reîncărcare a cererilor (după creare, ștergere, schimbarea perioadei, semnare...) → soldul se recitește
+  const [reloadSold, setReloadSold] = useState(0)
 
   const empMap = useMemo(() => Object.fromEntries(employees.map(e => [e.id, e])), [employees])
   const isHR = profile?.is_owner || profile?.id === HR_PROFILE_ID || profile?.department === 'HR'
@@ -167,6 +169,7 @@ export default function TabConcedii({ profile, employees = [], showToast }) {
     const g = ++genRef.current
     const viu = () => g === genRef.current
     setLoading(true)
+    setReloadSold(k => k + 1)
     try {
       const [cer, rt, sold, prof, tip] = await Promise.all([
         toatePaginile((dupa, lim) => {
@@ -481,7 +484,7 @@ export default function TabConcedii({ profile, employees = [], showToast }) {
         <button onClick={() => setShowNew(true)} style={S.btnP}>➕ Cerere nouă</button>
       </div>
 
-      {isHR && vederSold && <div style={{ marginBottom:16 }}><ConcediiSold employees={employees} fltEmp={fltEmp} /></div>}
+      {isHR && vederSold && <div style={{ marginBottom:16 }}><ConcediiSold employees={employees} fltEmp={fltEmp} reloadKey={reloadSold} /></div>}
 
       {eroareLista && !loading && <div style={{ padding:'10px 14px', marginBottom:12, color:G.red, background:G.red + '11', border:`1px solid ${G.red}44`, borderRadius:8 }}>
         Lista cererilor nu s-a putut citi complet: {eroareLista} <button onClick={loadAll} style={{ ...S.btnS, marginLeft:8 }}>Reîncearcă</button></div>}

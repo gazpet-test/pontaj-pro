@@ -19,7 +19,12 @@
 // (verde 68/68 pe 0.4.6, instalare curata 22.12.2026, r3; r4: t0-t3,t5,t6 62/62 + t2,t4 23/23; o alta versiune PGlite poate da alta lista
 // information_schema la replay-ul 20270306b). Cursa cu semnarea (doua sesiuni) NU se poate proba pe PGlite (o singura sesiune):
 // supabase/tests/20270310b_concedii_concurenta.sh, pe clona.
+// r5 (review jak r2): preflight-ul pe corpul trigger-ului de salvare (t0, doua refuzuri), ordinea comuna intr-o instructiune pe doi angajati
+// (A9) si suprapunerea a doua cereri protejate (A10) in proba SQL, revenirea pe trigger (t3, trei refuzuri + lantul 10b -> 09c -> 09b),
+// mutanti noi (t4: fara semnalarea suprapunerilor, suprapunerea anuleaza, ordinea descrescatoare; t6: previzualizarea fara suprapuneri).
+// Verde pe 0.4.6 (22.12.2026): t0 28/28; t1,t2,t3,t5,t6 + t3,t4 fara esecuri. Deadlock-ul intre DOUA sesiuni: S5 / S6 pe clona.
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { ROOT, citeste, caRunner, bazaPoze, aplicaMig as aplicaPoze } from './poze_upload_baza.mjs'
 import { P, DATE_IDENTITATI, DATE_PROBE } from './probe_teren_opt_in_date.mjs'
@@ -138,7 +143,7 @@ async function verificaDupa(db) {
     ab.push(`S proba SQL: ${e.message}`)
   }
   c(note.filter(x => /^OK {3}/.test(x)).length >= 20 || ab.length > 0, `S proba SQL: prea putine verificari (${note.length})`)
-  c(Number(await val(db, 'SELECT count(*) FROM public.employees WHERE id BETWEEN 990601 AND 990603')) === 0, 'S proba SQL: a lasat date in urma')
+  c(Number(await val(db, 'SELECT count(*) FROM public.employees WHERE id BETWEEN 990601 AND 990606')) === 0, 'S proba SQL: a lasat date in urma')
 
   // M1. manager fara HR: o zi CO deschisa (04.06.2030 marti, viitor, nepontat) -> cerere de o zi
   r = await ca(db, P.E1, pontaj(600, '2030-06-03', 'CO'))
@@ -246,6 +251,31 @@ const main = async () => {
         `preflight: ${nume} -> refuz cu lista reala (${(et || 'TRECE').slice(0, 220)})`)
       ok(diferente(st, await STARE(dbt)).length === 0, `preflight: ${nume} -> starea identica`)
     }
+    // r5 (L06): preflight pe corpul trigger-ului de salvare (invelit de 20270309b). (a) corpul interior schimbat FARA amprenta 20270309b
+    // refacuta -> refuz pe amprenta; (b) corpul interior altul decat cel revizuit, cu amprenta din antet refacuta (consistent) -> refuz pe text
+    const md5 = s => createHash('md5').update(s, 'utf8').digest('hex')
+    const M1 = '  -- 20270309b corpul anterior:\n', M2 = '  -- 20270309b sfarsitul corpului anterior\n'
+    const TRG_CAZURI = [
+      ['corpul interior schimbat fara amprenta', false, /nu mai e cel invelit de 20270309b/],
+      ['alt corp interior (amprenta refacuta)', true, /corpul interior al trg_pontaj_co_autogen difera de cel revizuit \(md5 [0-9a-f]{32}: DECLARE r record; BEGIN FOR r IN SELECT DISTINCT employee_id FROM new_rows WHERE employee_id > 0 LOOP/],
+    ]
+    for (const [nume, amprenta, asteptat] of TRG_CAZURI) {
+      const dbt = await baza()
+      await dbt.exec('RESET ROLE')
+      const r = (await dbt.query(`SELECT pg_get_functiondef(p.oid) AS d, p.prosrc AS s FROM pg_proc p WHERE p.oid = to_regprocedure('public.trg_pontaj_co_autogen()')`)).rows[0]
+      const a = r.s.indexOf(M1) + M1.length, b = r.s.indexOf(M2)
+      const bloc = r.s.slice(a, b)
+      const interior = bloc.endsWith('\n;\n') ? bloc.slice(0, -3) : bloc.slice(0, -1)
+      const nouInt = interior.replace('FROM new_rows LOOP', 'FROM new_rows WHERE employee_id > 0 LOOP')
+      let s2 = r.s.slice(0, a) + bloc.replace(interior, nouInt) + r.s.slice(b)
+      if (amprenta) s2 = s2.replace(`-- Amprente la aplicare: corp ${md5(interior)} atribute `, `-- Amprente la aplicare: corp ${md5(nouInt)} atribute `)
+      ok(s2 !== r.s && (!amprenta || s2.includes(md5(nouInt))), `preflight trigger: ${nume} - corpul de proba s-a construit`)
+      await dbt.exec(r.d.replace(r.s, s2))
+      const st = await STARE(dbt)
+      const et = await eroare(aplica(dbt))
+      ok(asteptat.test(et || ''), `preflight trigger: ${nume} -> refuz (${(et || 'TRECE').slice(0, 200)})`)
+      ok(diferente(st, await STARE(dbt)).length === 0, `preflight trigger: ${nume} -> starea identica`)
+    }
     const db = await baza()
     // preflight: aceeasi semnatura, corp diferit cu un singur caracter -> refuz, nimic schimbat
     await db.exec('RESET ROLE')
@@ -269,6 +299,11 @@ const main = async () => {
       `aplicare: lista trigger-elor de pe pontaj_records (${await val(db, LISTA)})`)
     const corp = await corpCons(db)
     ok(corp.startsWith('\n-- 20270310b') && !corp.includes('"'), 'corpul nou: marcaj, fara ghilimele duble (garda 20270309c)')
+    // r5: trigger-ul de salvare = corpul de dinainte + ordinea, o data; fara ghilimele duble; invelisul 20270309b la inceput
+    const ORD_INS = " ORDER BY employee_id /* 20270310b L06: angajatii in ordine crescatoare, ca la consolidarea zilnica si la stergere */"
+    const tsrc = await val(db, `SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public.trg_pontaj_co_autogen()')`)
+    ok(tsrc.split(ORD_INS).length === 2 && tsrc.includes('FROM new_rows' + ORD_INS + ' LOOP') && !tsrc.includes('"') && tsrc.startsWith('\n-- 20270309b inceput:'),
+      'trigger-ul de salvare: ordinea comuna inserata o data, invelisul 20270309b intact, fara ghilimele duble')
     const e2 = await eroare(aplica(db))
     ok(/exista deja/.test(e2 || ''), `a doua aplicare refuzata (${(e2 || 'TRECE').slice(0, 80)})`)
   }
@@ -338,6 +373,35 @@ const main = async () => {
     ok((await eroare(aplica(db))) === null, 'reaplicare cu arhiva prezenta')
     const e3 = await eroare(revino(db))
     ok(/arhiva jurnalului exista deja/.test(e3 || ''), `a doua revenire cu arhiva existenta refuzata (${(e3 || 'TRECE').slice(0, 80)})`)
+    // r5: revenirea refuza un trigger de salvare schimbat dupa aplicare (ordinea scoasa de altcineva); apoi lantul complet de reveniri
+    // 20270310b -> 20270309c -> 20270309b trece (amprenta din antetul 20270309b se potriveste din nou dupa scoaterea ordinii)
+    const dbr = await baza()
+    const sR0 = await STARE(dbr)
+    await aplica(dbr)
+    await dbr.exec('RESET ROLE')
+    const tr = (await dbr.query(`SELECT pg_get_functiondef(p.oid) AS d, p.prosrc AS s FROM pg_proc p WHERE p.oid = to_regprocedure('public.trg_pontaj_co_autogen()')`)).rows[0]
+    const ORD_INS = " ORDER BY employee_id /* 20270310b L06: angajatii in ordine crescatoare, ca la consolidarea zilnica si la stergere */"
+    const SCHIMBARI = [
+      ['inserarea de doua ori (a doua intr-un comentariu)', s => s.replace('  RETURN NULL;\n', '  RETURN NULL; --' + ORD_INS + '\n'), /trg_pontaj_co_autogen nu mai e in forma lasata de migrare/],
+      ['un spatiu in plus langa inserare', s => s.replace(ORD_INS, ORD_INS + ' '), /corpul interior al trg_pontaj_co_autogen nu e cel de dinainte \+ ordinea/],
+      ['ordinea scoasa', s => s.replace(ORD_INS, ''), /migrarea nu e aplicata/],
+    ]
+    for (const [nume, f, asteptat] of SCHIMBARI) {
+      await dbr.exec('RESET ROLE')
+      await dbr.exec(tr.d.replace(tr.s, f(tr.s)))
+      const sR1 = await STARE(dbr)
+      const eR = await eroare(revino(dbr))
+      ok(asteptat.test(eR || ''), `revenire refuzata: trigger-ul de salvare schimbat dupa aplicare (${nume}) (${(eR || 'TRECE').slice(0, 120)})`)
+      ok(diferente(sR1, await STARE(dbr)).length === 0, `revenire refuzata (${nume}): starea identica`)
+    }
+    await dbr.exec('RESET ROLE')
+    await dbr.exec(tr.d)
+    ok((await eroare(revino(dbr))) === null, 'revenirea dupa refacerea trigger-ului')
+    const d0 = diferente(sR0, await STARE(dbr))
+    ok(d0.length === 0, `revenire = starea de dinainte, inclusiv trigger-ul de salvare (md5 prosrc)${d0.length ? ': ' + d0.join(' | ') : ''}`)
+    const e09c = await eroare(caRunner(dbr, '20270309c_pontaj_co_autogen_b_ROLLBACK', citeste('supabase/revenire/20270309c_pontaj_co_autogen_b_ROLLBACK.sql')))
+    const e09b = e09c ? 'nerulata' : await eroare(caRunner(dbr, '20270309b_pontaj_co_autogen_fara_blocare_ROLLBACK', citeste('supabase/revenire/20270309b_pontaj_co_autogen_fara_blocare_ROLLBACK.sql')))
+    ok(e09c === null && e09b === null, `lantul de reveniri 20270310b -> 20270309c -> 20270309b trece (${(e09c || e09b || 'ok').slice(0, 160)})`)
   }
   if (ruleaza('t4')) {
     console.log('t4 mutanti')
@@ -347,7 +411,13 @@ const main = async () => {
         'GROUP BY x.e, x.luna, x.g', 'GROUP BY x.e, x.g')],
       ['cererea semnata devine modificabila', t => inloc(t, "SELECT coalesce(p_sursa = 'reconciliere' AND p_status = 'depusa'", "SELECT coalesce(p_sursa = 'reconciliere' OR p_status = 'depusa'")],
       ['managerul incearca anularea', t => inloc(t, 'v_poate_anula := v_uid IS NULL OR public.fn_concediu_este_hr(v_uid) IS TRUE;', 'v_poate_anula := true;')],
-      ['semnalarea fara deduplicare', t => inloc(t, "ON CONFLICT (cerere_id, zile) WHERE actiune = 'semnalata' DO NOTHING\n", '')],
+      ['semnalarea fara deduplicare', t => inloc(t, "ON CONFLICT (cerere_id, motiv, zile, cerere_pereche) WHERE actiune = 'semnalata' DO NOTHING\n", '')],
+      // r5: suprapunerea a doua cereri protejate (A10) si ordinea comuna a angajatilor in trigger-ul de salvare (A9, comportament)
+      ['fara semnalarea suprapunerilor', t => inloc(t, "WHERE a.employee_id = v_emp AND a.status NOT IN ('respinsa', 'anulata')", "WHERE false AND a.employee_id = v_emp AND a.status NOT IN ('respinsa', 'anulata')")],
+      ['suprapunerea anuleaza cererea protejata', t => inloc(t, "RETURNING id INTO v_jid;\n      IF v_jid IS NOT NULL THEN\n        INSERT INTO public.notifications (profile_id, type, modul, title, message, link_to)\n        VALUES (v_natalia, 'warning', 'HR', '⚠️ Concediu: cereri suprapuse',",
+        "RETURNING id INTO v_jid;\n      UPDATE public.hr_cereri_concediu SET status = 'anulata' WHERE id = r.id_b;\n      IF v_jid IS NOT NULL THEN\n        INSERT INTO public.notifications (profile_id, type, modul, title, message, link_to)\n        VALUES (v_natalia, 'warning', 'HR', '⚠️ Concediu: cereri suprapuse',")],
+      ['trigger-ul de salvare in ordine descrescatoare', t => inloc(inloc(t, "c_ins CONSTANT text := ' ORDER BY employee_id /*", "c_ins CONSTANT text := ' ORDER BY employee_id DESC /*"),
+        "'FROM new_rows ORDER BY employee_id /\\* 20270310b L06:", "'FROM new_rows ORDER BY employee_id DESC /\\* 20270310b L06:")],
       ['stergerea nu reface', t => inloc(t, "FROM old_rows o WHERE o.norma = 'CO'", "FROM old_rows o WHERE o.norma = 'XX'")],
       ['stergerea reface doar primul angajat din instructiune', t => inloc(t, "WHERE o.norma = 'CO' ORDER BY 1 LOOP", "WHERE o.norma = 'CO' ORDER BY 1 LIMIT 1 LOOP")],
       ['fara refacere la corectura', t => inloc(t, "AND (NOT (daterange(c.data_start, c.data_sfarsit, '[]') = ANY (v_plan))", "AND (false")],
@@ -479,7 +549,7 @@ const main = async () => {
         (date_trunc('month', (now() AT TIME ZONE 'Europe/Bucharest')) - interval '1 month')::date)::timestamp)::date AS d`))
       await d.exec(`
         ALTER TABLE public.pontaj_records DISABLE TRIGGER USER;
-        INSERT INTO public.employees (id, name, department, active) SELECT g, 'T_PREV_' || g, 'proba 20270310b', true FROM generate_series(990701, 990711) g;
+        INSERT INTO public.employees (id, name, department, active) SELECT g, 'T_PREV_' || g, 'proba 20270310b', true FROM generate_series(990701, 990712) g;
         INSERT INTO public.pontaj_records (employee_id, date, norma)
           SELECT 990701, x::date, 'CO' FROM generate_series('2030-03-27'::timestamp, '2030-04-02'::timestamp, interval '1 day') x UNION ALL SELECT 990701, '2030-04-03', 'N'
           UNION ALL SELECT 990702, x::date, 'CO' FROM generate_series('2030-05-06'::timestamp, '2030-05-08'::timestamp, interval '1 day') x UNION ALL SELECT 990702, '2030-05-09', 'N'
@@ -515,7 +585,12 @@ const main = async () => {
           SELECT 990706, extract(year FROM DATE '${min0}' - 3)::integer, DATE '${min0}' - 3, DATE '${min0}' + 4,
                  public.fn_zile_lucratoare(DATE '${min0}' - 3, DATE '${min0}' + 4), 'depusa', 'reconciliere', 'p';
         INSERT INTO public.hr_cereri_concediu (employee_id, an, data_start, data_sfarsit, nr_zile_lucratoare, status, sursa, scan_path, observatii)
-          VALUES (990708, 2030, '2030-10-07', '2030-10-09', 3, 'depusa', 'import_scanat', 'concedii/990708/scan_t.pdf', 'scan');`)
+          VALUES (990708, 2030, '2030-10-07', '2030-10-09', 3, 'depusa', 'import_scanat', 'concedii/990708/scan_t.pdf', 'scan');
+        -- r5: 990712 = doua cereri protejate suprapuse (automata semnata de MP 02-03.12 + depusa de om 03-04.12), fara pontaj -> o semnalare
+        INSERT INTO public.hr_cereri_concediu (employee_id, an, data_start, data_sfarsit, nr_zile_lucratoare, status, sursa, semnat_mp_de, semnat_mp_la, observatii)
+          VALUES (990712, 2030, '2030-12-02', '2030-12-03', 2, 'aprobata_mp', 'reconciliere', '38d7120e-76be-40f5-9159-47f89b907bcc', '2030-11-20 10:00+02'::timestamptz, 'semnata');
+        INSERT INTO public.hr_cereri_concediu (employee_id, an, data_start, data_sfarsit, nr_zile_lucratoare, status, sursa, observatii)
+          VALUES (990712, 2030, '2030-12-03', '2030-12-04', 2, 'depusa', 'erp', 'depusa de om');`)
       const p0 = await previzualizare(d, prevText)
       const ea = await eroare(aplica(d))
       if (ea) { ab.push('aplicarea: ' + ea.slice(0, 120)); return { ab, p0 } }
@@ -561,8 +636,10 @@ const main = async () => {
       'anulata|990705|dublura|2030-09-02|2030-09-03',
       'creata|990707|zi|2030-06-04|2030-06-04|1',
       'semnalata|990708|pontaj_fara_co|2030-10-07|2030-10-09|2030-10-08',
+      // r5: suprapunerea a doua cereri protejate: randul pe cererea cu id-ul mai mare (03-04.12), zilele comune = 03.12
+      'semnalata|990712|suprapunere|2030-12-03|2030-12-04|2030-12-03',
     ].sort()
-    const reale = s.p0.filter(x => x.sectiune === '1 detaliu' && Number(x.angajat_id) >= 990701 && Number(x.angajat_id) <= 990711 && Number(x.angajat_id) !== 990706).map(scurt).sort()
+    const reale = s.p0.filter(x => x.sectiune === '1 detaliu' && Number(x.angajat_id) >= 990701 && Number(x.angajat_id) <= 990712 && Number(x.angajat_id) !== 990706).map(scurt).sort()
     ok(JSON.stringify(reale) === JSON.stringify(ASTEPT), `asteptarile scrise de mana (${reale.length}/${ASTEPT.length})${JSON.stringify(reale) === JSON.stringify(ASTEPT) ? '' : ': ' + reale.join(' ; ')}`)
     // fereastra extinsa (990706): cererea care incepe cu 3 zile inaintea ferestrei e re-taiata, iar bucata din luna dinainte se creeaza
     const minus3 = new Date(Date.parse(s.min0 + 'T00:00:00Z') - 3 * 86400000).toISOString().slice(0, 10)
@@ -578,6 +655,7 @@ const main = async () => {
       ['planul fara taiere pe luni', t => inloc(inloc(t, "PARTITION BY lb.e, date_trunc('month', lb.d::timestamp) ORDER BY lb.d", 'PARTITION BY lb.e ORDER BY lb.d'),
         'GROUP BY x.e, x.luna, x.g', 'GROUP BY x.e, x.g')],
       ['semnalarea incepe inaintea ferestrei', t => inloc(t, 'generate_series(greatest(c.data_start, f.dl)::timestamp', 'generate_series(c.data_start::timestamp')],
+      ['previzualizarea fara suprapuneri (r5)', t => inloc(t, "WHERE a.status NOT IN ('respinsa', 'anulata') AND NOT a.modif", "WHERE false AND a.status NOT IN ('respinsa', 'anulata') AND NOT a.modif")],
     ]
     for (const [nume, f] of MUTP) {
       let text

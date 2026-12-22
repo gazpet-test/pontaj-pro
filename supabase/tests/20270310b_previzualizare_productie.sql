@@ -12,7 +12,7 @@
 -- Aceeasi inlocuire a predicatului da coloana cereri.modif (folosita de pasii consolidarii). Paritatea textuala (marcajele de aici = migrarea +
 -- inlocuirile) si paritatea de comportament (previzualizarea = jurnalul + notificarile + valoarea intoarsa de consolidare dupa aplicare, pe
 -- aceleasi date sintetice) le verifica scripts/pglite/test_concedii_pe_luni_local.mjs, sectiunea t6. Pasii consolidarii (1) creare, (2) anulare
--- cu motiv, (3) semnalare sunt rescrisi aici ca SELECT din corpul plpgsql al migrarii (linia la care corespund e scrisa langa fiecare CTE).
+-- cu motiv, (3) semnalare, (4) suprapuneri intre cereri protejate (r5) sunt rescrisi aici ca SELECT din corpul plpgsql al migrarii.
 --
 -- Rezultatul (coloana sectiune):
 --   1 detaliu  - fiecare actiune, in forma jurnalului hr_concediu_auto_jurnal (actiune, angajat, cerere, perioada, motiv, zile; zile_lucratoare
@@ -26,7 +26,7 @@
 --     SELECT j.actiune, j.employee_id, j.cerere_id, j.data_start, j.data_sfarsit, j.motiv, j.zile FROM public.hr_concediu_auto_jurnal j ORDER BY 2, 1, 4, 3;
 --   = sectiunea 1 (la 'creata' fara cerere_id), numarul notificarilor noi = 'notificari HR', valoarea intoarsa = 'valoarea intoarsa'.
 --   Previzualizarea descrie PRIMA rulare (jurnalul gol): dupa o rulare, semnalarile raman listate aici, dar functia nu le mai trimite a doua
---   oara (index unic pe cerere + zile in jurnal), iar creari / anulari nu mai apar (idempotenta).
+--   oara (index unic pe cerere + motiv + zile + pereche in jurnal), iar creari / anulari nu mai apar (idempotenta).
 BEGIN TRANSACTION READ ONLY;
 SET LOCAL statement_timeout = '120s';
 WITH RECURSIVE
@@ -169,6 +169,18 @@ semnalare AS (
      AND EXISTS (SELECT 1 FROM public.pontaj_records p WHERE p.employee_id = c.employee_id AND p.date = z.d::date AND coalesce(p.norma, '') <> 'CO')
    GROUP BY c.id, c.employee_id, c.data_start, c.data_sfarsit
 ),
+-- pasul (4) (r5): doua cereri active suprapuse, ambele pe care sistemul nu le schimba; perechea (id mai mic, id mai mare), zilele comune
+--   (pasii 1 / 2 nu schimba cererile protejate, deci perechile se pot calcula pe starea de dinainte)
+suprapunere AS (
+  SELECT a.id AS id_a, b.id, a.employee_id AS emp, b.data_start, b.data_sfarsit, array_agg(z.d::date ORDER BY z.d) AS zile
+    FROM cereri a JOIN f ON f.e = a.employee_id
+    JOIN cereri b ON b.employee_id = a.employee_id AND b.id > a.id AND b.status NOT IN ('respinsa', 'anulata') AND NOT b.modif
+         AND b.data_start <= a.data_sfarsit AND a.data_start <= b.data_sfarsit
+         CROSS JOIN LATERAL generate_series(greatest(a.data_start, b.data_start)::timestamp, least(a.data_sfarsit, b.data_sfarsit)::timestamp,
+                                            interval '1 day') AS z(d)
+   WHERE a.status NOT IN ('respinsa', 'anulata') AND NOT a.modif AND least(a.data_sfarsit, b.data_sfarsit) >= f.dl
+   GROUP BY a.id, b.id, a.employee_id, b.data_start, b.data_sfarsit
+),
 actiuni AS (
   SELECT 'creata'::text AS actiune, cr.emp, NULL::bigint AS cerere_id, cr.data_start, cr.data_sfarsit, cr.nr_zile,
          CASE WHEN cr.data_sfarsit > cr.data_start THEN 'perioada' ELSE 'zi' END AS motiv, NULL::date[] AS zile FROM creare cr
@@ -176,6 +188,8 @@ actiuni AS (
   SELECT 'anulata', an.emp, an.id, an.data_start, an.data_sfarsit, NULL::integer, an.motiv, NULL::date[] FROM anulare an
   UNION ALL
   SELECT 'semnalata', s.emp, s.id, s.data_start, s.data_sfarsit, NULL::integer, 'pontaj_fara_co', s.zile FROM semnalare s
+  UNION ALL
+  SELECT 'semnalata', sp.emp, sp.id, sp.data_start, sp.data_sfarsit, NULL::integer, 'suprapunere', sp.zile FROM suprapunere sp
 ),
 tot AS (
   SELECT count(*) FILTER (WHERE a.actiune = 'creata') AS create_,

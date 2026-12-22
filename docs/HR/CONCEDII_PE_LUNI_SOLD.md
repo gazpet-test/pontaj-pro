@@ -12,6 +12,7 @@ perioadei de CO, fara dubluri cu cererile scanate, refacute cand se scot zile CO
 | Momentul generarii | la inchiderea perioadei (ziua de dupa e trecuta / weekend / sarbatoare / pontata altfel) | la fel |
 | CO scos din pontaj (UPDATE sau DELETE) | cererea automata ramane gresita | cererea automata NESEMNATA se anuleaza si se reface din pontaj (motivul in observatii + jurnal) |
 | Cerere semnata (MP / HR), scanata sau depusa de angajat | - | NU se atinge niciodata automat; daca pontajul nu mai are CO in zilele ei, HR primeste O notificare (o data pe acelasi set de zile) |
+| Doua cereri protejate suprapuse (ex. depusa de angajat + automata semnata de MP) | raman | raman (nu se anuleaza automat); HR primeste O notificare pe pereche |
 | Zile acoperite de o cerere scanata / semnata | nu se mai genereaza | la fel (fara dubluri) |
 | Cereri automate vechi nesemnate peste doua luni | raman | la prima consolidare se anuleaza si se refac pe luni (re-taiere sigura, cu jurnal) |
 | Managerul fara drept HR salveaza pontajul | cererea se genereaza doar daca nu trebuie anulat nimic (altfel tot pasul se anuleaza) | creeaza doar bucatile libere; consolidarea / refacerea o face HR sau consolidarea zilnica |
@@ -33,9 +34,21 @@ perioadei de CO, fara dubluri cu cererile scanate, refacute cand se scot zile CO
   consultativ si INAINTEA planului. O semnare / scanare in curs e asteptata, iar planul o vede (nu se mai creeaza o inlocuitoare peste o
   cerere tocmai semnata); o semnare care incepe dupa asteapta COMMIT-ul si isi reverifica starea. Proba cu doua sesiuni si bariera:
   `supabase/tests/20270310b_concedii_concurenta.sh` (S1 semnare, S2 scanare, S3 ordinea inversa, S4 mutantul fara blocare = prins).
-  Rest declarat: o cerere NOUA depusa de om in aceeasi secunda cu consolidarea nu e blocata de lock-urile de rand (nu exista inca); daca
-  se suprapune, cererea automata se anuleaza la urmatoarea consolidare ca `acoperita` (cererea omului ramane).
-- `hr_concediu_auto_jurnal`: jurnal append-only (creata / anulata / semnalata), citire doar HR.
+  Rest declarat (runda 5, corectat dupa review jak r2): o cerere NOUA depusa de om in aceeasi secunda cu consolidarea nu e blocata de
+  lock-urile de rand (nu exista inca), iar depunerea nu vede cererile automate (`fn_concediu_suprapunere` le exclude). Repararea automata
+  NU e garantata: cererea automata se anuleaza ca `acoperita` la urmatoarea consolidare DOAR cat ramane nesemnata. Daca MP o semneaza
+  intre timp, ambele cereri raman protejate si suprapuse: consolidarea nu anuleaza nimic, dar le SEMNALEAZA la HR (jurnal `semnalata` /
+  `suprapunere`, cu ambele cereri si zilele comune; o singura notificare "Concediu: cereri suprapuse" pe pereche si pe acelasi set de
+  zile, index unic). Decizia (care cerere se anuleaza) ramane la HR. Proba: A10 in proba SQL (scenariul exact din review).
+- Ordinea intre angajati (runda 5, L06): toate caile care iau lock-ul angajatului ii parcurg CRESCATOR dupa id, intr-o singura instructiune:
+  consolidarea zilnica, trigger-ul de stergere si (schimbarea din runda 5) trigger-ul de salvare `trg_pontaj_co_autogen` - bucla lui pe
+  angajatii instructiunii nu avea ORDER BY (o salvare pe angajatii A < B luati in ordinea B, A + consolidarea zilnica = deadlock 40P01, care
+  putea pica salvarea pontajului). Migrarea insereaza `ORDER BY employee_id /* 20270310b L06 ... */` in corpul invelit de 20270309b (o
+  singura schimbare, verificata in preflight pe corpul de azi; revenirea o scoate octet cu octet). Limita declarata: o tranzactie cu MAI
+  MULTE instructiuni pe pontaj (script manual) nu e ordonata. Probe: A9 (proba SQL, o instructiune pe doi angajati) si S5 / S5b / S6
+  (doua sesiuni, doi angajati, poarta pe lock-uri: fara deadlock cu ordinea comuna; mutantul fara ordine = 40P01).
+- `hr_concediu_auto_jurnal`: jurnal append-only (creata / anulata / semnalata), citire doar HR. Semnalarea `suprapunere` are si
+  `cerere_pereche` (cealalta cerere); indexul unic al semnalarilor = (cerere, motiv, zile, pereche), NULLS NOT DISTINCT.
 - `trg_pontaj_co_corectura()` + trigger-ul `trg_pontaj_co_corectura_del` (stergerea zilelor CO din pontaj; AFTER DELETE pe instructiune,
   tgtype 8). Langa trigger-ele de azi de pe `pontaj_records` (lista EXACTA ceruta de preflight, nume : functie : tgtype):
   `tg_pontaj_warn_diurna_retroactiv` -> `fn_pontaj_warn_diurna_retroactiv()` 29 (AFTER ROW la INSERT / UPDATE / DELETE - 29 nu are bitul
@@ -76,6 +89,12 @@ perioadei de CO, fara dubluri cu cererile scanate, refacute cand se scot zile CO
   pe zile. PGlite verde: t0-t3 + t5 + t6 62/62, t2 + t4 23/23 (mutanti noi: fiecare motiv explicit devenit implicit, soldul pe totaluri).
   Pe clona (coordonatoarea): apply -> proba SQL -> `bash supabase/tests/20270310b_concedii_concurenta.sh` (PSQL in mediu) -> rollback ->
   re-apply; previzualizarea pe productie se reface (motivele noi).
+- Runda 5 (22.12.2026, review jak r2): ordinea comuna a angajatilor in trigger-ul de salvare (L06), semnalarea suprapunerilor intre cereri
+  protejate (repararea automata nu mai e declarata garantata), soldul pe pagini keyset pe `angajat_id` pana la pagina goala (L23) si
+  reincarcat dupa fiecare reincarcare a cererilor (`reloadKey`, L24). PGlite: t0 28/28, t1+t2+t3+t5+t6 si t3+t4 verzi (mutanti noi:
+  fara semnalarea suprapunerilor, suprapunerea anuleaza cererea protejata, trigger-ul in ordine descrescatoare, previzualizarea fara
+  suprapuneri); revenirea refuza un trigger schimbat dupa aplicare, iar lantul de reveniri 20270310b -> 20270309c -> 20270309b trece.
+  Pe clona: S5 / S5b / S6 in proba de concurenta (doua sesiuni, doi angajati; S6 = mutantul fara ordine trebuie sa dea 40P01).
 
 ## Previzualizarea pe productie (doar citire)
 
@@ -85,5 +104,5 @@ cererile create (pe angajat si pe luni), cererile anulate cu motivul, semnalaril
 Planul e corpul `fn_concediu_plan_auto` din migrare, copiat VERBATIM cu trei inlocuiri mecanice (parametrii -> fereastra angajatului,
 predicatul `fn_concediu_auto_modificabila` -> corpul lui); la fel motivul (corpul `fn_concediu_motiv_anulare`, marcajele MOTIV, runda 4).
 Paritatea textuala si paritatea cu jurnalul primei consolidari pe date sintetice (toate cele 8 motive, fereastra extinsa, perioada deschisa,
-cereri semnate / scanate) sunt verificate in t6, cu 5 mutanti prinsi. Pe clona:
+cereri semnate / scanate, iar din runda 5 si o pereche de cereri protejate suprapuse = pasul 4) sunt verificate in t6, cu 6 mutanti prinsi. Pe clona:
 previzualizarea inainte de consolidare = cea de pe productie; dupa consolidare, jurnalul = sectiunea "1 detaliu" (comanda in antetul fisierului).
