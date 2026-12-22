@@ -14,10 +14,11 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import * as XLSX from 'https://esm.sh/xlsx@0.18.5'
 import { poartaModul } from '../_shared/poartaModul.ts'
 import { mesajRefuz, textRaspuns } from '../_shared/haiku55.ts'
+import { ID, tarifBaza } from '../_shared/modele.mjs'
 
 const ANTHROPIC_KEY = Deno.env.get('ANTHROPIC_API_KEY') || ''
-const MODEL = 'claude-opus-5'
-const PRICE_IN = 5 / 1e6, PRICE_OUT = 25 / 1e6
+const MODEL = ID.OPUS_5
+const { in: PRICE_IN, out: PRICE_OUT } = tarifBaza(MODEL)  // 5 / 25 $ pe 1M, din _shared/modele.mjs
 
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type', 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Content-Type': 'application/json' }
 

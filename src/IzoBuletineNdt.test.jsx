@@ -61,6 +61,7 @@ vi.mock('./lib/supabase.js', () => {
 import IzoBuletineNdt from './IzoBuletineNdt.jsx'
 import { readFileSync } from 'node:fs'
 import { citesteJsonImport, citireLocalaPentruServer } from './izoNdtImportDosar.js'
+import { MODEL_OPUS, MODEL_SONNET } from '../supabase/functions/_shared/modele.mjs'
 
 let JSDOM = null
 const surse = [import.meta.url, process.env.REDARI_JSDOM_DIR && path.join(process.env.REDARI_JSDOM_DIR, 'package.json')].filter(Boolean)
@@ -540,9 +541,9 @@ dom(numeDom('IzoBuletineNdt — runda 2: încărcarea'), () => {
 const SALVAT = (cod, rez = 'acceptat') => ({ antet: { firma: null, metoda: 'PA-UT', numar: '401', data: '2026-10-28', tronson: 'T12', nr_randuri_tiparit: 1, partial: false, pagini_necitite: [] },
   randuri: [{ cod_raw: cod, rezultat: rez, data_inspectie: '2026-10-28', start_mm: null, end_mm: null, lungime_mm: null, inaltime_mm: null, adancime_mm: null, observatii: null }],
   incerte: [], partial: false, pagini_necitite: [] })
-const CIT = (id, tip, citire, o = {}) => ({ id, buletin_id: 1, proiect_id: 1, tip, model: tip === 'principal' ? 'claude-sonnet-5-5' : 'claude-opus-5-5', stare: 'gata', citire, creat_la: '2026-11-28T09:00:00Z', ...o })
+const CIT = (id, tip, citire, o = {}) => ({ id, buletin_id: 1, proiect_id: 1, tip, model: tip === 'principal' ? MODEL_SONNET : MODEL_OPUS, stare: 'gata', citire, creat_la: '2026-11-28T09:00:00Z', ...o })
 // forma reală a răspunsului edge (handler.ts): cost_usd + cost_cunoscut sunt mereu prezente
-const EDGE_OK = (citire, o = {}) => ({ data: { success: true, salvata: true, citire_id: 31, idempotent: false, model: 'claude-sonnet-5-5', citire, cost_usd: 0.0123, cost_cunoscut: true, ...o }, error: null })
+const EDGE_OK = (citire, o = {}) => ({ data: { success: true, salvata: true, citire_id: 31, idempotent: false, model: MODEL_SONNET, citire, cost_usd: 0.0123, cost_cunoscut: true, ...o }, error: null })
 const NESALVAT = { salvata: false, citire_id: null, avertisment: 'salvare_neconfirmata' }
 const EDGE_ERR = (status, eroare, mesaj = 'm') => () => ({ data: null, error: { name: status ? 'FunctionsHttpError' : 'FunctionsFetchError', message: 'x', context: status ? { status, clone: () => ({ json: () => Promise.resolve({ success: false, eroare, mesaj }) }), json: () => Promise.resolve({}) } : undefined } })
 
@@ -551,7 +552,7 @@ dom(numeDom('IzoBuletineNdt — 20270115b: citirile salvate pe server'), () => {
     const e = await monteaza({ tabele: t => ({ ...t, sud_citiri: [CIT(3, 'principal', SALVAT('T12S125')), CIT(4, 'principal', SALVAT('T12S126')), CIT(5, 'principal', SALVAT('T12S127'), { stare: 'in_curs', citire: null })] }) })
     await e.click(e.randBuletin('401'))
     expect(e.d.querySelectorAll('input[aria-label$="rând 1"]')[0].value).toBe('T12S126')
-    expect(e.text()).toContain('Citirea AI salvată (claude-sonnet-5-5')
+    expect(e.text()).toContain(`Citirea AI salvată (${MODEL_SONNET}`)
     expect(e.text()).toContain('nicio corectură nesalvată')
     expect(e.text()).not.toContain('nu sunt salvate')
     expect(st.edgeApeluri).toEqual([])   // nicio citire nouă, nicio plată
@@ -659,7 +660,7 @@ dom(numeDom('IzoBuletineNdt — PR #1222 r2: cheia păstrată și reluarea salv�
     const cheie = st.edgeApeluri[0][1].cerere
     expect(cheie).toMatch(UUID)
     expect(intrari(e)).toEqual([expect.objectContaining({ cerere: cheie, buletin_id: 1, tip: 'principal', faza: 'nesalvata',
-      raspuns: { citire: SALVAT('T12S126'), cost_usd: 0.0123, cost_cunoscut: true, model: 'claude-sonnet-5-5' } })])
+      raspuns: { citire: SALVAT('T12S126'), cost_usd: 0.0123, cost_cunoscut: true, model: MODEL_SONNET } })])
     expect(e.text()).toContain('Citire nesalvată')
     expect(e.text()).toContain('E păstrată în acest browser')
     // o nouă apăsare pe „Citește” NU pornește un apel plătit cât citirea nesalvată e păstrată
@@ -724,7 +725,7 @@ dom(numeDom('IzoBuletineNdt — PR #1222 r2: cheia păstrată și reluarea salv�
     await e.click(e.randBuletin('401'))
     expect(intrari(e)).toEqual([])
     expect(e.buton('Reia salvarea')).toBeUndefined()
-    expect(e.text()).toContain('Citirea AI salvată (claude-sonnet-5-5')
+    expect(e.text()).toContain(`Citirea AI salvată (${MODEL_SONNET}`)
     expect(rand1(e)).toBe('T12S127')
     expect(st.edgeApeluri).toHaveLength(1)
   })
@@ -749,7 +750,7 @@ dom(numeDom('IzoBuletineNdt — PR #1222 r2: cheia păstrată și reluarea salv�
 
   it('pagină nouă cu o citire nesalvată păstrată: fără rând pe server → în tabel + «Reia salvarea»; citirea serverului picată → intrarea rămâne neatinsă', async () => {
     const intr = { v: 1, cerere: KP, buletin_id: 1, tip: 'principal', faza: 'nesalvata', creat_la: '2026-11-28T10:00:00.000Z',
-      raspuns: { citire: SALVAT('T12S126'), cost_usd: 0.0123, cost_cunoscut: true, model: 'claude-sonnet-5-5' } }
+      raspuns: { citire: SALVAT('T12S126'), cost_usd: 0.0123, cost_cunoscut: true, model: MODEL_SONNET } }
     const e = await monteaza({ stocare: { [PREF + KP]: intr }, rpc: { fn_sud_citire_salveaza: { data: 44, error: null } } })
     await e.click(e.randBuletin('401'))
     expect(rand1(e)).toBe('T12S126')

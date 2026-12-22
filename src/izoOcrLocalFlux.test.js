@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CAUZE_OCR_LOCAL, cauzaOCRLocal, citesteLocal, costEticheta, descrieSursaOCR, esteNoapteOCR } from './izoOcrLocalFlux.js'
+import { MODEL_HAIKU, MODEL_SONNET } from '../supabase/functions/_shared/modele.mjs'
 
 const propunere = { success:true, tip:'aviz_e3', sablon:'aviz_teava', antet:{}, randuri:[{ serie:'001' }], model:'ocr_local:lighton+mineru', cost_usd:0 }
 const ok = raspuns => ({ data:raspuns, error:null })
@@ -123,7 +124,7 @@ describe('E9 — flux local fără efecte asupra formularului', () => {
     const progres = vi.fn()
     const invoke = vi.fn().mockResolvedValueOnce(ceruta())
       .mockResolvedValueOnce(ok({ success:true, stare:'esuata', ramura:'locala', eroare }))
-      .mockResolvedValueOnce(ok({ ...propunere, model:'claude-sonnet-5-5', sursa:{ ramura:'fallback' } }))
+      .mockResolvedValueOnce(ok({ ...propunere, model:MODEL_SONNET, sursa:{ ramura:'fallback' } }))
     const p = start(invoke, { progres })
     await vi.advanceTimersByTimeAsync(1500)
     const rez = await p
@@ -164,28 +165,28 @@ it('noaptea nu trimite cere, merge direct la pilot', async () => {
 })
 it('afișează cele trei proveniențe din contractul B2', () => {
   expect(descrieSursaOCR(propunere)).toBe('Local LightOn+MinerU')
-  expect(descrieSursaOCR({ ...propunere, model:'ocr_local:lighton+mineru+claude-haiku-5-5', sursa:{ dezacorduri:3 } })).toBe('Local + Haiku pe 3 celule')
+  expect(descrieSursaOCR({ ...propunere, model:`ocr_local:lighton+mineru+${MODEL_HAIKU}`, sursa:{ dezacorduri:3 } })).toBe('Local + Haiku pe 3 celule')
   expect(descrieSursaOCR({ sursa:{ ramura:'haiku' } })).toBe('Haiku (fallback local)')
   // 27.10.2026: citirea directă aviz_e3 e pe Sonnet 5.5 — automat (UI pune ramura 'sonnet') sau „Recitește direct cu Sonnet”
-  expect(descrieSursaOCR({ sursa:{ ramura:'sonnet' }, model:'claude-sonnet-5-5' })).toBe('Sonnet (citire directă, automat)')
-  expect(descrieSursaOCR({ model:'claude-sonnet-5-5' })).toBe('Sonnet (citire directă)')
+  expect(descrieSursaOCR({ sursa:{ ramura:'sonnet' }, model:MODEL_SONNET })).toBe('Sonnet (citire directă, automat)')
+  expect(descrieSursaOCR({ model:MODEL_SONNET })).toBe('Sonnet (citire directă)')
   // P2 r2: costul afișat spune al cui e
-  expect(costEticheta({ sursa:{ ramura:'haiku' }, model:'claude-haiku-5-5' })).toBe('Haiku, fallback local')
-  expect(costEticheta({ sursa:{ ramura:'sonnet' }, model:'claude-sonnet-5-5' })).toBe('Sonnet, citire directă')
-  expect(costEticheta({ model:'ocr_local:lighton+mineru+claude-haiku-5-5' })).toBe('Haiku, arbitraj local')
+  expect(costEticheta({ sursa:{ ramura:'haiku' }, model:MODEL_HAIKU })).toBe('Haiku, fallback local')
+  expect(costEticheta({ sursa:{ ramura:'sonnet' }, model:MODEL_SONNET })).toBe('Sonnet, citire directă')
+  expect(costEticheta({ model:`ocr_local:lighton+mineru+${MODEL_HAIKU}` })).toBe('Haiku, arbitraj local')
   expect(costEticheta({ model:'ocr_local:lighton+mineru' })).toBe('local')
 })
 it('24.11.2026: fallback-ul și arbitrajul local sunt pe Sonnet; eticheta vine din modelul efectiv, rezultatele vechi rămân Haiku', () => {
-  const fallback = { ...propunere, model:'claude-sonnet-5-5', sursa:{ ramura:'fallback' } }
+  const fallback = { ...propunere, model:MODEL_SONNET, sursa:{ ramura:'fallback' } }
   expect(descrieSursaOCR(fallback)).toBe('Sonnet (fallback local)')
   expect(costEticheta(fallback)).toBe('Sonnet, fallback local')
-  const arbitrat = { ...propunere, model:'ocr_local:lighton+mineru+claude-sonnet-5-5', sursa:{ dezacorduri:2 } }
+  const arbitrat = { ...propunere, model:`ocr_local:lighton+mineru+${MODEL_SONNET}`, sursa:{ dezacorduri:2 } }
   expect(descrieSursaOCR(arbitrat)).toBe('Local + Sonnet pe 2 celule')
   // modelul arbitrat conține „sonnet”: costul e al arbitrajului local, nu al unei citiri directe
   expect(costEticheta(arbitrat)).toBe('Sonnet, arbitraj local')
   // istoric: rezultatele salvate înainte de schimbare păstrează eticheta Haiku
-  expect(descrieSursaOCR({ sursa:{ ramura:'haiku' }, model:'claude-haiku-5-5' })).toBe('Haiku (fallback local)')
-  expect(descrieSursaOCR({ ...propunere, model:'ocr_local:lighton+mineru+claude-haiku-5-5', sursa:{ dezacorduri:1 } })).toBe('Local + Haiku pe 1 celule')
+  expect(descrieSursaOCR({ sursa:{ ramura:'haiku' }, model:MODEL_HAIKU })).toBe('Haiku (fallback local)')
+  expect(descrieSursaOCR({ ...propunere, model:`ocr_local:lighton+mineru+${MODEL_HAIKU}`, sursa:{ dezacorduri:1 } })).toBe('Local + Haiku pe 1 celule')
 })
 it('503 cu răspuns JSON de la edge la cere → Haiku direct; eroare de transport fără status → fără Haiku (Copilot B4 P1)', async () => {
     const a = vi.fn(async () => refuz(503, 'storage_indisponibil'))

@@ -19,6 +19,7 @@
 
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { supabase } from './lib/supabase.js'
+import { ID } from '../supabase/functions/_shared/modele.mjs'   // ID-urile de model Claude (22.12.2026)
 
 const G = {
   bg:'#0D1117', surface:'#161B22', border:'#21262D', border2:'#30363D',
@@ -490,7 +491,7 @@ export default function OCRValidateBulkModal({ profile, showToast, onClose, onFi
                 padding:'10px 16px', marginBottom:14, fontSize:12, color:G.muted
               }}>
                 💰 Cost total: <strong style={{color:G.green}}>${totalCost.toFixed(4)}</strong> · 
-                Model: <code style={{fontSize:11, color:G.blue}}>{modelAI || 'claude-haiku-4-5'}</code> · 
+                Model: <code style={{fontSize:11, color:G.blue}}>{modelAI || ID.HAIKU_45}</code> · 
                 {allResults.length} alimentări procesate
               </div>
               

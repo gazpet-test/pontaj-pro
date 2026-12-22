@@ -6,6 +6,7 @@ import { registerHooks, stripTypeScriptTypes } from 'node:module'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
 import * as haiku from '../supabase/functions/_shared/haiku55.ts'
+import * as modele from '../supabase/functions/_shared/modele.mjs'   // ID / MODEL_* / tarifBaza (22.12.2026): importurile din sursă sunt scoase mai jos
 import * as core from '../supabase/functions/ofertare-organigrama-spec/core.ts'
 import * as felii from '../supabase/functions/ofertare-document-nou-citeste/felii.ts'
 import * as lucru from '../supabase/functions/ofertare-document-nou-citeste/lucru.ts'
@@ -76,7 +77,7 @@ async function invoca(nume, data, { status = 200, mod = 'text' } = {}) {
     },
   }
   let handler
-  const ctx = { ...haiku, ...core, ...felii, ...lucru, ...sursa, ...obiect, scrieCitireNoi,
+  const ctx = { ...haiku, ...modele, ...core, ...felii, ...lucru, ...sursa, ...obiect, scrieCitireNoi,
     Request, Response, Blob, AbortSignal, Uint8Array, Date, crypto, atob, btoa, console,
     createClient: () => db,
     Deno: { serve: fn => { handler = fn }, env: { get: () => 'intern' } },

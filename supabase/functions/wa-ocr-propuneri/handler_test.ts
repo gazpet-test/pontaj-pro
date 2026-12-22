@@ -9,6 +9,7 @@
 // raportată ca succes și nu marchează mesajul definitiv.
 import { assert, assertEquals } from 'jsr:@std/assert@1'
 import { alegeCandidata, EroareConfigurare, handler, valideazaRaspunsPlacuta, ziLocala } from './handler.ts'
+import { MODEL_HAIKU } from '../_shared/modele.mjs'
 
 const OWNER = 'u-owner', ADMINL = 'u-adminl', ADMINL_FARA = 'u-adminl-fara-modul', SUPER = 'u-super', SANTIER = 'u-santier'
 const PROFILES = [
@@ -253,7 +254,7 @@ Deno.test('admin_logistica cu modul, un mesaj orfan → 200, poza descărcată, 
   const r = await ruleaza({ Authorization: `Bearer ${ADMINL}` }, mediu({ cuPoza: true }))
   assertEquals(r.status, 200); assertEquals(r.corp.summary.total, 1)
   assertEquals(r.n.storage, 1); assertEquals(r.n.ai, 1)
-  assertEquals(r.usage, [{ function_name: 'wa-ocr-propuneri', model: 'claude-haiku-5-5',
+  assertEquals(r.usage, [{ function_name: 'wa-ocr-propuneri', model: MODEL_HAIKU,
     tokens_in: 100, tokens_out: 20, cost_usd: 100 * (0.10 / 1e6) + 20 * (0.50 / 1e6), ref_table: 'whatsapp_messages_processed', ref_id: 1 }])
 })
 

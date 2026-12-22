@@ -17,7 +17,10 @@
 //    aici (costRezervatMaxim), folosită de ecran pentru estimarea afișată înainte de pornire (L19; testul de paritate citește migrarea).
 // Fără temperature: pe modelele 5.5 parametrii de eșantionare ne-impliciți dau 400 (vezi extractorA.ts / extract-talon-ai); stabilitatea vine din
 // schema impusă și din gândirea minimă (between_tools, effort medium — tiparul extractorA.ts pe Sonnet 5.5).
-export const MODEL_AI = 'claude-sonnet-5-5'
+// Fixat pe VERSIUNE (ID.SONNET_55 din _shared/modele.mjs, 22.12.2026), nu pe „Sonnet-ul curent”: jurnalul din BD are
+// CHECK (model = '<acest ID>') în 20261131j → altă versiune cere întâi migrare.
+import { ID } from './modele.mjs'
+export const MODEL_AI = ID.SONNET_55
 export const URL_ANTHROPIC = 'https://api.anthropic.com/v1/messages'
 export const VERSIUNE_API = '2023-06-01'
 export const SECRET_CHEIE_AI = 'ANTHROPIC_API_KEY_REDARI'

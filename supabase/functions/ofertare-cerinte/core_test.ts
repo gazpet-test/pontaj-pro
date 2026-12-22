@@ -1,5 +1,6 @@
 import { deepStrictEqual as assertEquals } from 'node:assert/strict'
 import { extrageCerinte, mapaPozitii, MODELE, modelCerut, verificaPasaj } from './core.ts'
+import { ID, MODEL_FABLE, MODEL_SONNET } from '../_shared/modele.mjs'
 
 const autentic = 'Ofertantul va prezenta personal autorizat pentru toate categoriile de lucrări cerute în documentația de atribuire.'
 const document = `⟦PAGINA 2⟧\n${'Context fără citat. '.repeat(20)}\n⟦PAGINA 7⟧\n${autentic}`
@@ -213,10 +214,10 @@ Deno.test('Poarta loturi (fișa de date): fără excepție în cod — fișa nee
   assertEquals([ok.apeluri.ai, ok.scrise.length, ok.scrise[0].lot_domeniu], [1, 1, 'necunoscut'])
 })
 
-Deno.test('model (17.10.2026): Sonnet 5.5 la 2/10 $; cererile vechi „claude-sonnet-5” merg pe 5.5, nu cad pe Opus; necunoscut → implicit', () => {
-  assertEquals(MODELE['claude-sonnet-5-5'], { in: 2 / 1e6, out: 10 / 1e6 }); assertEquals(MODELE['claude-sonnet-5'], undefined)
-  assertEquals(modelCerut('claude-sonnet-5', 'claude-opus-5'), 'claude-sonnet-5-5')
-  assertEquals(modelCerut('claude-sonnet-5-5', 'claude-opus-5'), 'claude-sonnet-5-5')
-  assertEquals(modelCerut('claude-opus-5', 'claude-opus-5'), 'claude-opus-5')
-  assertEquals([modelCerut(undefined, 'claude-opus-5'), modelCerut('claude-fable-5-1', 'claude-opus-5'), modelCerut('constructor', 'claude-opus-5')], ['claude-opus-5', 'claude-opus-5', 'claude-opus-5'])
+Deno.test('model (17.10.2026): Sonnet 5.5 la 2/10 $; cererile vechi „Sonnet 5” (ID.SONNET_5) merg pe 5.5, nu cad pe Opus; necunoscut → implicit', () => {
+  assertEquals(MODELE[MODEL_SONNET], { in: 2 / 1e6, out: 10 / 1e6 }); assertEquals(MODELE[ID.SONNET_5], undefined)
+  assertEquals(modelCerut(ID.SONNET_5, ID.OPUS_5), MODEL_SONNET)
+  assertEquals(modelCerut(MODEL_SONNET, ID.OPUS_5), MODEL_SONNET)
+  assertEquals(modelCerut(ID.OPUS_5, ID.OPUS_5), ID.OPUS_5)
+  assertEquals([modelCerut(undefined, ID.OPUS_5), modelCerut(MODEL_FABLE, ID.OPUS_5), modelCerut('constructor', ID.OPUS_5)], [ID.OPUS_5, ID.OPUS_5, ID.OPUS_5])
 })
