@@ -23,21 +23,32 @@ export const MESAJE_VEZI = {
 export const MESAJ_RETEA = 'Poza nu a putut fi adusă (legătură slabă sau eroare de server). Încearcă din nou.'
 const RE_CALE = /^\/storage\/v1\/object\/sign\/portal-observatii\/observatii\/[1-9][0-9]*\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jpg$/
 
-// URL-ul de la server: https (sau originea dată), calea de semnare a bucket-ului observațiilor, cu token
-export function urlPozaValid(url, baza = null) {
+export const MESAJ_CONFIG = 'Poza nu poate fi verificată (adresa serverului lipsește din configurare). Spune-i administratorului.'
+
+// originea proiectului Supabase (VITE_SUPABASE_URL): doar https; altfel null
+export function originePoza(baza) {
+  try { const b = new URL(String(baza ?? '')); return b.protocol === 'https:' ? b.origin : null } catch { return null }
+}
+
+// URL-ul de la server: https, ACEEAȘI origine cu proiectul (obligatorie: fără ea nimic nu e valid), calea de semnare a bucket-ului
+// observațiilor, cu token. (Runda 2, 22.12.2026: înainte, fără origine se accepta orice https = fail-open, L18.)
+export function urlPozaValid(url, baza) {
+  const origine = originePoza(baza)
+  if (!origine) return false
   let u
   try { u = new URL(String(url)) } catch { return false }
-  if (baza) { try { if (u.origin !== new URL(String(baza)).origin) return false } catch { return false } }
-  else if (u.protocol !== 'https:') return false
+  if (u.protocol !== 'https:' || u.origin !== origine) return false
   return RE_CALE.test(u.pathname) && !!u.searchParams.get('token') && !u.hash && !u.username && !u.password
 }
 
 const apel = async p => { try { return await p } catch (e) { return { data: null, error: e || new Error('RETEA') } } }
 const eroare = mesaj => ({ stare: 'eroare', mesaj })
 
-/** client = supabase-js al sesiunii ERP; id = id-ul observației; opt.fetchFn / opt.baza = pentru teste (implicit fetch-ul global, fără verificare de origine) */
+/** client = supabase-js al sesiunii ERP; id = id-ul observației; opt.baza = URL-ul proiectului (OBLIGATORIU; lipsă = eroare, nimic cerut);
+ *  opt.fetchFn = pentru teste (implicit fetch-ul global) */
 export async function veziPozaObservatie(client, id, { fetchFn = globalThis.fetch, baza = null } = {}) {
   if (!Number.isSafeInteger(id) || id <= 0) return eroare(MESAJE_VEZI.POZE_CERERE_INVALIDA)
+  if (!originePoza(baza)) return eroare(MESAJ_CONFIG)
   const r = await citesteRaspuns(await apel(client.functions.invoke(FUNCTIE, { body: { actiune: ACTIUNE_VEZI, id } })))
   if (r.status !== 200) {
     const cod = typeof r.corp?.eroare === 'string' ? r.corp.eroare : null

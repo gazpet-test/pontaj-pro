@@ -20,13 +20,14 @@ vi.mock('./lib/supabase.js', () => ({ supabase: {
   storage: { from: b => { st.storage.push(b); throw new Error('Storage atins direct: ' + b) } },
 } }))
 import HrObservatiiPortal from './HrObservatiiPortal.jsx'
-import { MESAJE_VEZI } from './hrObservatiiPoza.js'
+import { MESAJE_VEZI, MESAJ_RETEA, MESAJ_CONFIG } from './hrObservatiiPoza.js'
 import { domObligatoriu, monteaza, curataTot, amana } from './restDecontat/restDecontat.testutil.jsx'
 
 const P = '0f4c2a8e-1b2c-4d3e-8f90-123456789abc'
-// originea cu care ecranul verifică URL-ul: cea a aplicației dacă e configurată, altfel orice https
-const BAZA = import.meta.env.VITE_SUPABASE_URL || 'https://proiect.supabase.test'
-const URL_OK = `${new URL(BAZA).origin}/storage/v1/object/sign/portal-observatii/observatii/121/${P}.jpg?token=tok`
+// originea cu care ecranul verifică URL-ul = VITE_SUPABASE_URL, FIXATĂ în test (vi.stubEnv): rezultatul nu depinde de .env.local
+// (runda 2, 22.12.2026: înainte testul trecea doar cu .env.local; în CI, fără variabilă, ecranul accepta orice https)
+const BAZA = 'https://proiect.supabase.test'
+const URL_OK = `${BAZA}/storage/v1/object/sign/portal-observatii/observatii/121/${P}.jpg?token=tok`
 const ok = data => ({ data, error: null })
 const http = (status, corp) => ({ data: null, error: { name: 'FunctionsHttpError', context: new Response(JSON.stringify(corp), { status }) } })
 const obs = o => ({ id: 2, employee_id: 121, data: '2026-12-20', tip: 'alta', mesaj: 'Test Poza', stare: 'trimisa', raspuns_hr: null, preluat_de: null, preluat_la: null,
@@ -39,6 +40,7 @@ let eliberate = []
 function pregateste({ randuri = [obs(), obs({ id: 1, mesaj: 'Fără poză', poza_path: null })], raspuns = ok({ ok: true, url: URL_OK, expira_in: 300 }) } = {}) {
   Object.assign(st, { randuri, edge: [], raspuns, storage: [] })
   descarcari = []; urlUri = []; eliberate = []
+  vi.stubEnv('VITE_SUPABASE_URL', BAZA)
   vi.stubGlobal('fetch', async (url, opt) => { descarcari.push([url, opt]); return new Response(new Blob([new Uint8Array([0xff, 0xd8, 1, 0xff, 0xd9])], { type: 'image/jpeg' }), { status: 200 }) })
   vi.spyOn(URL, 'createObjectURL').mockImplementation(() => { const u = `blob:test-${urlUri.length + 1}`; urlUri.push(u); return u })
   vi.spyOn(URL, 'revokeObjectURL').mockImplementation(u => { eliberate.push(u) })
@@ -47,7 +49,7 @@ const monteazaEcran = () => monteaza(<HrObservatiiPortal employees={[{ id: 121, 
 const img = u => u.d.querySelector('img')
 const butoanePoza = u => u.butoane().filter(b => b.textContent.includes('Vezi poza'))
 
-afterEach(() => { curataTot(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
+afterEach(() => { curataTot(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks() })
 
 domObligatoriu('HR > Observații: „Vezi poza” (jsdom + react-dom)', () => {
   it('butonul apare DOAR la observația cu poză; clic -> edge cu id-ul -> poza afișată; „Închide” o scoate și eliberează URL-ul local', async () => {
@@ -91,7 +93,20 @@ domObligatoriu('HR > Observații: „Vezi poza” (jsdom + react-dom)', () => {
     await u.apasa(u.buton('Închide'))
     st.raspuns = ok({ ok: true, url: `https://rau.test/storage/v1/object/sign/portal-observatii/observatii/121/${P}.jpg?token=t`, expira_in: 300 })
     await u.apasa(butoanePoza(u)[0])
-    await u.pana(() => u.text().includes('Încearcă din nou'))
+    await u.pana(() => u.text().includes(MESAJ_RETEA))
+    expect(st.edge.length).toBe(2)
+    expect(descarcari).toEqual([])
+    expect(img(u)).toBe(null)
+  })
+
+  it('fără VITE_SUPABASE_URL (originea de comparat lipsește) = mesaj de configurare, nimic cerut / descărcat (fail-closed)', async () => {
+    pregateste({ raspuns: ok({ ok: true, url: `https://rau.test/storage/v1/object/sign/portal-observatii/observatii/121/${P}.jpg?token=t`, expira_in: 300 }) })
+    vi.stubEnv('VITE_SUPABASE_URL', '')
+    const u = await monteazaEcran()
+    await u.pana(() => butoanePoza(u).length === 1)
+    await u.apasa(butoanePoza(u)[0])
+    await u.pana(() => u.text().includes(MESAJ_CONFIG))
+    expect(st.edge).toEqual([])
     expect(descarcari).toEqual([])
     expect(img(u)).toBe(null)
   })
@@ -124,7 +139,7 @@ domObligatoriu('HR > Observații: „Vezi poza” (jsdom + react-dom)', () => {
 it('static: ecranul nu atinge Storage-ul direct; poza trece doar prin ajutorul edge (id-ul observației)', () => {
   const cod = readFileSync(new URL('./HrObservatiiPortal.jsx', import.meta.url), 'utf8').replace(/\r/g, '')
   expect(cod).not.toMatch(/\.storage\b|createSignedUrl|portal-observatii'/)
-  expect(cod).toMatch(/veziPozaObservatie\(supabase, o\.id, \{ baza: import\.meta\.env\.VITE_SUPABASE_URL \|\| null \}\)/)
+  expect(cod).toMatch(/veziPozaObservatie\(supabase, o\.id, \{ baza: import\.meta\.env\.VITE_SUPABASE_URL \}\)/)
   const ajutor = readFileSync(new URL('./hrObservatiiPoza.js', import.meta.url), 'utf8')
   expect(ajutor).toMatch(/client\.functions\.invoke\(FUNCTIE, \{ body: \{ actiune: ACTIUNE_VEZI, id \} \}\)/)
   expect(ajutor).not.toMatch(/\.storage\b|\.rpc\(|\.from\(/)

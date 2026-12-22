@@ -112,7 +112,7 @@ export default function HrObservatiiPortal({ employees = [], showToast }) {
     const g = ++pozaGen.current
     elibereazaPoza()
     setPoza({ id: o.id, obs: o, nume:empMap[o.employee_id] || `#${o.employee_id}`, zi: o.data, stare: 'incarcare' })
-    const r = await veziPozaObservatie(supabase, o.id, { baza: import.meta.env.VITE_SUPABASE_URL || null })
+    const r = await veziPozaObservatie(supabase, o.id, { baza: import.meta.env.VITE_SUPABASE_URL })
     if (!viuRef.current || g !== pozaGen.current) return
     if (r.stare !== 'ok') { setPoza(p => (p && p.id === o.id ? { ...p, stare: 'eroare', mesaj: r.mesaj } : p)); return }
     let src = null

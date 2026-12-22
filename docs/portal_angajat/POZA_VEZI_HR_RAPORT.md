@@ -27,6 +27,19 @@ Fluxul `vezi_observatie` (corp: EXACT `{ actiune, id }`, nicio cale / bucket de 
 4. service_role semneaza un URL de DESCARCARE de 5 minute doar pe calea aceea; URL-ul intors e verificat (originea proiectului, calea de
    semnare pe `portal-observatii`, token) inainte sa plece la client.
 5. Browserul verifica din nou forma URL-ului, descarca poza fara cookie-uri, o arata dintr-un URL local (eliberat la inchidere / demontare).
+   Originea de comparat (`VITE_SUPABASE_URL`) e OBLIGATORIE: daca lipseste din configurare, ecranul arata un mesaj de configurare si nu cere
+   nimic (runda 2; inainte, fara ea se accepta orice adresa https).
+
+## Runda 2 (22.12.2026): testul de ecran picat in CI
+
+- Cauza: nu cazul 404 (acela trecea), ci a doua jumatate, "URL strain". Testul se baza pe `VITE_SUPABASE_URL` din `.env.local`; in CI
+  variabila lipseste, ecranul trimitea `baza = null`, iar ajutorul accepta atunci orice https -> poza de pe adresa straina se afisa
+  (fereastra fara text = imaginea). Defect real de cod (fail-open, L18), nu doar de test.
+- Reparat: ajutorul cere originea proiectului (https) si refuza fara ea; ecranul o trimite fara fallback; testul de ecran fixeaza variabila
+  (`vi.stubEnv`), deci rezultatul nu mai depinde de `.env.local`, plus un caz nou "fara variabila = mesaj, nimic cerut".
+- Forma din browser: test cu clientul REAL supabase-js (versiunea din package-lock, 2.105.x) si fetch fals: la 404 `error` e
+  `FunctionsHttpError`, `error.context` e Response-ul necitit, iar mesajul "Fisierul pozei lipseste" ajunge in ecran (la fel 403; 500 =
+  "incearca din nou").
 
 Nimic nu se scrie (niciun RPC service_role, nicio urcare / stergere). Comutatorul `POZE_UPLOAD_ACTIV` opreste si citirea (503).
 
@@ -42,9 +55,11 @@ Nimic nu se scrie (niciun RPC service_role, nicio urcare / stergere). Comutatoru
 - L07 / L09 / L19: poarta e in BD (predicatul HR + RLS pe rand), apelata ca utilizatorul; calea vine din randul vazut, nu de la client.
 - L08: identitatea = JWT-ul cererii (auth.uid() in BD); niciun parametru de utilizator.
 - L13: forma caii ancorata `^...$`, test pozitiv + negativ (traversare, alta fisa, alt bucket, majuscule, extensie).
-- L18: eroare != gol: refuz 403, inexistent 404, fara poza 404 distinct, fisier lipsa 404 distinct, retea / 5xx = "incearca din nou".
+- L18: eroare != gol: refuz 403, inexistent 404, fara poza 404 distinct, fisier lipsa 404 distinct, retea / 5xx = "incearca din nou";
+  originea lipsa = refuz (fail-closed), nu "orice https".
 - L24: cererea de poza poarta un numar de generatie; fereastra inchisa / alta observatie = raspuns aruncat; URL-ul local eliberat.
-- L25: asteptarile testelor din migrari (20270304a predicatul, 20270305a politica + CHECK, 20270307c politica Storage).
+- L25: asteptarile testelor din migrari (20270304a predicatul, 20270305a politica + CHECK, 20270307c politica Storage); raspunsurile
+  edge-ului trec si prin clientul real supabase-js (nu doar prin forma imitata); testul de ecran nu depinde de mediul local.
 - L01-L06, L10-L12, L14-L17, L20-L23: n/a (citire, fara scrieri / migrari / AI / paginare noua).
 
 ## Inainte de publicare (coordonatoarea)

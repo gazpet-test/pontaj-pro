@@ -2,7 +2,7 @@
 // (functions.invoke -> { data, error }; la non-2xx error.context = Response-ul; la rețea error fără Response) și a storage-js
 // (URL semnat `${SUPABASE_URL}/storage/v1/object/sign/<bucket>/<cale>?token=...`).
 import { describe, it, expect } from 'vitest'
-import { veziPozaObservatie, urlPozaValid, MESAJE_VEZI, MESAJ_RETEA, ACTIUNE_VEZI } from './hrObservatiiPoza.js'
+import { veziPozaObservatie, urlPozaValid, MESAJE_VEZI, MESAJ_RETEA, MESAJ_CONFIG, ACTIUNE_VEZI } from './hrObservatiiPoza.js'
 import { FUNCTIE } from './lib/pozeIncarcare.js'
 
 const P = '0f4c2a8e-1b2c-4d3e-8f90-123456789abc'
@@ -84,12 +84,54 @@ describe('veziPozaObservatie', () => {
     expect((await veziPozaObservatie(client, 1, { fetchFn: fx.f, baza: BAZA })).stare).toBe('eroare')
     expect(fx.j).toEqual([])
   })
-  it('fără originea configurată: doar https pe calea de semnare a observațiilor', () => {
-    expect(urlPozaValid(URL_OK)).toBe(true)
-    expect(urlPozaValid(URL_OK.replace('https:', 'http:'))).toBe(false)
+  it('originea proiectului e OBLIGATORIE (fail-closed): fără ea / http / invalidă nimic nu e valid; cu ea doar aceeași origine https', () => {
+    for (const b of [undefined, null, '', 'nu-e-url', 'http://proiect.supabase.test']) expect(urlPozaValid(URL_OK, b), String(b)).toBe(false)
     expect(urlPozaValid(URL_OK, BAZA)).toBe(true)
+    expect(urlPozaValid(URL_OK, BAZA + '/')).toBe(true)
+    expect(urlPozaValid(URL_OK.replace('https:', 'http:'), BAZA)).toBe(false)
     expect(urlPozaValid(URL_OK, 'https://alt.supabase.test')).toBe(false)
-    expect(urlPozaValid(URL_OK.replace('https://', 'https://u:p@'))).toBe(false)
+    expect(urlPozaValid(URL_OK.replace('https://', 'https://u:p@'), BAZA)).toBe(false)
+  })
+  it('fără originea configurată: mesaj de configurare, NIMIC cerut serverului / descărcat', async () => {
+    for (const baza of [undefined, null, '', 'http://proiect.supabase.test']) {
+      const { client, j } = clientFals(ok({ ok: true, url: `https://rau.test/storage/v1/object/sign/portal-observatii/observatii/121/${P}.jpg?token=t` }))
+      const fx = fetchFals()
+      expect(await veziPozaObservatie(client, 1, { fetchFn: fx.f, baza })).toEqual({ stare: 'eroare', mesaj: MESAJ_CONFIG })
+      expect(j).toEqual([])
+      expect(fx.j).toEqual([])
+    }
+  })
+  // Clientul REAL supabase-js (versiunea din package-lock) cu fetch fals la rețea: la non-2xx, functions-js întoarce
+  // { data: null, error: FunctionsHttpError } cu error.context = Response-ul NECITIT -> mesajul din codul serverului ajunge în ecran
+  it('supabase-js real: 404 POZE_FISIER_LIPSA / 403 / 200 trec prin FunctionsHttpError.context ca în browser', async () => {
+    const { createClient } = await import('@supabase/supabase-js')
+    const { FunctionsHttpError } = await import('@supabase/functions-js')
+    const cereri = []
+    let urm = null
+    const client = createClient(BAZA, 'cheie-anon-test', { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+      global: { fetch: async (url, opt) => { cereri.push([String(url), opt?.body]); return urm() } } })
+    const json = (status, corp) => () => new Response(JSON.stringify(corp), { status, headers: { 'content-type': 'application/json' } })
+    // verificarea formei reale: eroarea e FunctionsHttpError și context-ul e Response-ul
+    urm = json(404, { ok: false, eroare: 'POZE_FISIER_LIPSA' })
+    const brut = await client.functions.invoke(FUNCTIE, { body: { actiune: ACTIUNE_VEZI, id: 7 } })
+    expect(brut.data).toBe(null)
+    expect(brut.error).toBeInstanceOf(FunctionsHttpError)
+    expect(brut.error.context).toBeInstanceOf(Response)
+    expect(brut.error.context.status).toBe(404)
+    for (const [raspuns, asteptat] of [[json(404, { ok: false, eroare: 'POZE_FISIER_LIPSA' }), { stare: 'eroare', mesaj: MESAJE_VEZI.POZE_FISIER_LIPSA }],
+      [json(403, { ok: false, eroare: 'POZE_ACCES_REFUZAT' }), { stare: 'eroare', mesaj: MESAJE_VEZI.POZE_ACCES_REFUZAT }],
+      [json(500, { ok: false, eroare: 'POZE_EROARE' }), { stare: 'eroare', mesaj: MESAJ_RETEA }]]) {
+      urm = raspuns
+      const fx = fetchFals()
+      expect(await veziPozaObservatie(client, 7, { fetchFn: fx.f, baza: BAZA })).toEqual(asteptat)
+      expect(fx.j).toEqual([])
+    }
+    urm = json(200, { ok: true, url: URL_OK, expira_in: 300 })
+    const fx = fetchFals()
+    expect((await veziPozaObservatie(client, 7, { fetchFn: fx.f, baza: BAZA })).stare).toBe('ok')
+    expect(fx.j.map(x => x[0])).toEqual([URL_OK])
+    expect(cereri.every(([u]) => u === `${BAZA}/functions/v1/${FUNCTIE}`)).toBe(true)
+    expect(cereri.map(([, b]) => JSON.parse(b))).toEqual(Array(5).fill({ actiune: ACTIUNE_VEZI, id: 7 }))
   })
   it('descărcarea: 404 = fișier lipsă; altă eroare / rețea / gol / nu e imagine = reîncercare', async () => {
     const cazuri = [[() => new Response('x', { status: 404 }), MESAJE_VEZI.POZE_FISIER_LIPSA], [() => new Response('x', { status: 400 }), MESAJ_RETEA],
