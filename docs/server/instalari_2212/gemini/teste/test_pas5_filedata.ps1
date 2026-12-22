@@ -321,12 +321,12 @@ Caz 'iesiri reale: dosarul + manifestul (paza ef3d511f, toate scenariile, hash-u
   }
   $script:Reale = $r
 }
-# (Caz ruleaza corpul imediat, deci $nume / $ce din bucla sunt cele curente)
-foreach ($nume in @($Scenarii.Keys)) {
-  $ce = $Scenarii[$nume]
-  Caz ("iesiri reale: $nume -> $ce") {
+# (Caz ruleaza corpul imediat, deci $scenariu / $ce din bucla sunt cele curente; NU $nume: Caz are parametrul $Nume, iar PowerShell nu tine cont de majuscule - corpul ar vedea eticheta cazului)
+foreach ($scenariu in @($Scenarii.Keys)) {
+  $ce = $Scenarii[$scenariu]
+  Caz ("iesiri reale: $scenariu -> $ce") {
     if ($null -eq $script:Reale) { throw 'iesirile reale nu s-au incarcat (vezi cazul manifestului)' }
-    $out = $script:Reale[$nume].out
+    $out = $script:Reale[$scenariu].out
     switch -CaseSensitive -Regex ($ce) {
       '^(filedata|cu_atasamente)$' {
         Egal $ce (Assert-StareCuFisiere (Iesire $out) 1 -PermiteFiledata) 'cu -PermiteFiledata'
@@ -337,7 +337,7 @@ foreach ($nume in @($Scenarii.Keys)) {
       '^refuz0$' { Arunca { Assert-StareCuFisiere (Iesire $out) 1 -PermiteFiledata } "atasamente = '0'" }
       '^identic:(.+)$' {
         # LIMITA documentata: `stare` v4.6.7b r2 nu deosebeste scenariul de cazul bun -> niciun validator pe `stare` nu-l poate refuza
-        Egal ($script:Reale[$Matches[1]].hash) ($script:Reale[$nume].hash) "hash fata de $($Matches[1])"
+        Egal ($script:Reale[$Matches[1]].hash) ($script:Reale[$scenariu].hash) "hash fata de $($Matches[1])"
       }
       default { throw "rezultat necunoscut in tabel: $ce" }
     }
