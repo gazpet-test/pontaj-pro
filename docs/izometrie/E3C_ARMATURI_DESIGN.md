@@ -34,9 +34,51 @@ pentru materialele asigurate de beneficiar la stațiile de robinete (exemplu: Lo
 7. Porțile Izometrie: definițiile e3 / e3b se schimbă → PRE verde → schimbare → cele 5 ștampile → POST verde,
    plafon extins + manifest L15, ca la 20270229f / 20270303a.
 
+## r2 (după Jakarinos design r1 NO-GO, 22.12.2026) — contractele care lipseau
+R1. Cantitatea N (P1 confirmare). Un rând de document primit = EXACT o bucată de registru, iar `bucata.cantitate` = cantitatea
+    rândului (1 la rândurile cu serie, ≥ 1 la cele fără). `fn_izo_doc_confirma` reconciliază DOUĂ mărimi, separat:
+    (a) rânduri primite / neconforme = bucăți născute = mișcări, ca azi;
+    (b) suma cantităților rândurilor = suma `cantitate` pe bucățile născute, verificată explicit.
+    Mișcarea rămâne pe `bucata_id` (fără coloană nouă), iar faptul istoric acoperă tot lotul rândului.
+    Cantitatea se dovedește din payload-ul evenimentului, unde intră câmpurile `cantitate_totala` și `randuri`.
+R2. Storno = integral pe rând / document, niciodată parțial. Anularea documentului (E3b) anulează bucata întreagă,
+    cu o mișcare de storno per bucată, ca azi. Nu există ieșire sau consum parțial dintr-un lot `alt` în acest PR.
+R3. PV (P1). `fn_izo_doc_pv` primește harta completă șablon → tip_cod: `aviz_teava` → teava,
+    `lista_ambalare_curbe` → curba, `aviz_armaturi` → alt. Răspunsul are separat `randuri_receptionate` și
+    `cantitate_receptionata`, iar ecranul le afișează pe amândouă.
+R4. Ieșire / tranzit / montaj (P1). Gardă EXPLICITĂ, în acest PR: `tip_cod = 'alt'` e refuzat cu un mesaj clar în
+    `fn_izo_iesire_intern`, în calea cu aviz (`fn_izo_iesire_cu_aviz` / `fn_izo_aviz_iesire_intern`) și în orice RPC de
+    tranzit / montaj care primește o bucată. Fiecare se testează pe clonă cu o bucată `alt` reală. Inventarul RPC-urilor
+    se face din catalogul clonei (toate funcțiile care fac UPDATE pe `magazie_bucati.stare` / `locatie_tip`).
+R5. Hash (P1). Proiecția `e3-doc-v1` rămâne OCTET CU OCTET aceeași pentru `aviz_teava` / `lista_ambalare_curbe`: ramură
+    pe șablon, fără chei noi în obiectul vechi. `aviz_armaturi` are proiecția lui, cu cheile noi, sub prefixul
+    `e3-doc-v1` (cu un câmp `sablon` care deosebește proiecțiile). Aceeași regulă la `fn_izo_doc_instantaneu` (E3b).
+    Proba: hash-urile PERSISTATE ale documentelor confirmate de pe clonă (copie de producție), comparate înainte și după.
+R6. Evenimentul (P1). Tip nou `intrare_aviz_armaturi`. Se schimbă: CHECK-ul tipurilor de eveniment,
+    `ux_magbuc_ev_doc_intrare` (care îl include), `fn_izo_eveniment_asteptat`, `fn_izo_garda_receptie` (E3b), porțile.
+    Nicio ramură `ELSE` nu mai acoperă șabloane necunoscute: orice șablon neprevăzut = excepție.
+R7. Dubla recepție (P1).
+    - Cu serie: cheia este `fn_izo_canon_serie(serie)` + `tip_material_id`, GLOBALĂ (toate proiectele), pe bucățile `alt`
+      care nu sunt anulate. O serie care devine goală după canonizare = refuz. Validarea din `_blocante` și indexul
+      `ux_magbuc_izo_alt` folosesc exact aceeași expresie. Preflight pe date: azi există 0 bucăți `alt`.
+    - Fără serie: limită DECLARATĂ — baza nu poate deosebi același lot venit pe alt document. Atenuare: un avertisment
+      (nu un refuz) în `_avertismente` când pe același proiect există deja un rând `alt` cu același tip + DN + clasă,
+      venit de pe alt document. Gestionarul confirmă știind. (De acceptat de owner.)
+R8. Corecții și carantină (P1). Pentru `alt`, în acest PR NU există corecții E3b; `fn_izo_coloane_corectabile('alt')`
+    rămâne gol. Un rând greșit sau neconform se repară prin anularea documentului (rol administrativ, ca azi) și
+    reintroducerea lui. Carantina (`primit_neconform`) funcționează ca la curbe: bucata intră în `carantina` și iese din
+    ea doar prin PV / anulare. (De acceptat de owner.)
+R9. Validare + ecran (P2). `fn_izo_doc_blocante`, pe `aviz_armaturi`:
+    - tip din lista permisă; serie obligatorie la robinet / electroizolantă (D1);
+    - cantitate ≥ 1; cantitate > 1 doar fără serie;
+    - fără perete / lungime / unghi; DN 6–2000.
+    Validările care depind de șablonul părinte se impun în BD (în garda rândului + `_blocante`), nu doar în ecran.
+    Ecranul: OCR și lipirea din Excel DEZACTIVATE pe `aviz_armaturi` (buton ascuns + refuz în cod), iar totalurile
+    afișează separat rânduri și cantitate. Grant-ul pe coloane pentru `izo_doc_editor` include coloanele noi.
+
 ## Ce NU face (în afara scopului, la cerere separată)
 - Ieșirea armăturilor din depozit spre tronson (avize de ieșire, tranzit, montaj E4): rămân în depozit, `sosit` →
-  `receptionat` (PV). Funcțiile de ieșire / montaj refuză deja tot ce nu e `teava` / `curba` — de probat că refuză curat.
+  `receptionat` (PV). Ieșirea / tranzitul / montajul le REFUZĂ explicit (R4), până la un PR separat.
 - Recepția Gazpet (provenienta `gazpet`) rămâne în Magazie, neschimbată.
 - Nu se schimbă `magazie_tipuri_material` (fără tipuri noi; șaibele / garniturile → `Consumabil`).
 
