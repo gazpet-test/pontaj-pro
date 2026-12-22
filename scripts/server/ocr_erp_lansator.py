@@ -130,7 +130,10 @@ def main(argv):
         k32, job = (None, None) if proba else intra_in_job()
     except OSError as e:
         jurnal('refuz', motiv='job'); print('REFUZ: job', e); return REFUZ
-    e = verifica_cod()
+    try:
+        e = verifica_cod()
+    except (OSError, subprocess.SubprocessError, ValueError):   # git lipsă / fără drept / timeout = refuz explicit, nu excepție netratată
+        e = 'git_executie'
     if e:
         jurnal('refuz', motiv=e); print('REFUZ:', e); return REFUZ
     if not PY_MINERU.is_file():
