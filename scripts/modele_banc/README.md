@@ -4,16 +4,27 @@
 `supabase/functions/_shared/modele.mjs` vs modelul nou dat cu `--nou`) și salvează, pentru fiecare: răspunsul brut, textul, tokenii,
 costul și durata. Nu atinge ERP-ul și baza de date: doar Anthropic API + fișiere locale.
 
-Rezultatele merg în `C:\Users\Public\paw-data\out\modele_56\` (NU în repo): un dosar pe rulare + `rezumat.csv` cumulat.
+Rezultatele merg **doar** în `C:\Users\Public\paw-data\out\modele_56\` (NU în repo): un dosar pe rulare + `rezumat.csv` cumulat +
+registrul de cost. Destinația e fixă, nu există opțiune care s-o schimbe. Scriptul refuză dacă dosarul (sau un dosar din el) e o
+legătură / joncțiune spre altă parte, și nu suprascrie fișiere existente.
 
 ## Siguranță
 
 - Cheia: **doar** din variabila de mediu `ANTHROPIC_API_KEY`, setată de coordonatoare la rulare. Nu se scrie în fișiere, nu se afișează.
-- Înaintea oricărui apel plătit, scriptul numără tokenii (gratuit) și calculează costul **maxim** al rulării. Peste `--plafon-usd`
-  (implicit 1 USD) se oprește fără niciun apel plătit. `--doar-estimare` = doar numărarea și costul maxim.
+- Înaintea oricărui apel plătit, scriptul numără tokenii (gratuit) și calculează costul **maxim** al rulării.
+- **Plafonul e TOTAL, pe toate rulările** (`--plafon-usd`, implicit 1 USD, cel mult 20): `registru_cost.jsonl` din destinație ține
+  fiecare apel plătit (rezervarea la costul maxim, scrisă pe disc ÎNAINTEA apelului, apoi rezultatul). La pornire se adună ce e deja
+  angajat (costurile reale + apelurile fără rezultat sau cu rezultat necunoscut, la costul maxim); deja angajat + maximul rulării peste
+  plafon = oprire fără niciun apel plătit. Plafonul se mărește doar cu acordul pe cheltuială. `--doar-estimare` = doar numărarea,
+  costul maxim și ce e deja angajat.
+- O singură rulare odată: `registru_cost.lock` se creează exclusiv la pornire și se șterge la final (și la Ctrl+C). Dacă a rămas de
+  la o rulare oprită brusc, scriptul refuză până verifici că procesul nu mai rulează și ștergi manual fișierul.
 - Model fără tarif cunoscut (modelul nou nu e încă în `modele.mjs`) = oprire, până dai tariful oficial cu `--pret-nou intrare,iesire`
   ($ pe 1M tokeni, punct zecimal, ex. `2,10`). Tariful se ia de pe pagina oficială de prețuri, nu din mail.
-- Eroare de rețea / timeout / 5xx = rezultat „necunoscut”, **fără reîncercare automată** (costul rămâne necunoscut).
+- Eroare de rețea / timeout / 5xx / oprire bruscă = rezultat „necunoscut”, **fără reîncercare automată**: costul rămâne la maxim în
+  registru și **același apel** (aceeași cerere, același model, aceeași repetare) nu mai pornește până nu îl închide un om, după ce a
+  văzut costul în consola Anthropic:
+  `node scripts/modele_banc/compara_56.mjs --reconciliaza <id rezervare> --cost-real-usd 0.0123` (ID-ul apare în mesaj și în registru).
 - ID-ul modelului nou vine din mailul Anthropic (conținut extern): primul apel îl confirmă; un 404 / 400 pe model = ID greșit.
 
 ## Pași (coordonatoarea)
@@ -39,7 +50,7 @@ node scripts/modele_banc/compara_56.mjs --caz aviz_e3 --doc "C:\cale\aviz.pdf" -
 Opus: `--vechi claude-opus-5-5 --nou claude-opus-5-6`. Haiku nu are 5.6 (nu e nimic de comparat).
 
 Alte opțiuni: `--repetari N` (1–5, aceeași cerere de N ori pe fiecare model, pentru variabilitate), `--loc-prompt system`
-(promptul ca system în loc de text după documente), `--iesire <dosar>`.
+(promptul ca system în loc de text după documente).
 
 ## Ce te uiți în rezultate
 
@@ -65,4 +76,5 @@ documentele și plafoanele de ieșire de acolo.
 
 ## Testele
 
-`npx vitest run scripts/modele_banc/compara_56.test.js` (fără rețea: fetch fals).
+`npx vitest run scripts/modele_banc/compara_56.test.js` (fără rețea: fetch fals; destinația și registrul pe un dosar temporar real,
+lacătul probat și cu două procese Node pornite deodată).

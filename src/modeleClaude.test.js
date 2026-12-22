@@ -2,17 +2,20 @@
 // (1) fixează valorile de azi (sursă independentă: scrise aici de mână, ca text compus din bucăți — vezi `id()`), ca trecerea pe altă
 //     versiune să fie o schimbare deliberată, cu testul actualizat;
 // (2) GARDA: niciun ID de model Claude scris de mână în supabase/functions sau src în afara modele.mjs (cod, teste, comentarii),
-//     cu excepțiile explicite de mai jos (fiecare cu motivul ei și cu lista EXACTĂ de ID-uri permise, toate prezente în ID).
+//     nici scris întreg, nici construit evident din bucăți; excepțiile explicite de mai jos sunt EXACTE pe apariție (fiecare apariție
+//     declarată prin linia ei, cu motivul fișierului; ID-urile folosite trebuie să fie toate în ID).
 import { describe, it, expect } from 'vitest'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, relative, extname } from 'node:path'
 import { ID, MODEL_SONNET, MODEL_HAIKU, MODEL_OPUS, MODEL_FABLE, PRET, tarifBaza } from '../supabase/functions/_shared/modele.mjs'
 
 const ROOT = join(__dirname, '..')
-// ID-ul compus din bucăți, ca acest fișier să nu conțină el însuși un ID întreg (garda îl scanează și pe el)
-const id = (familie, versiune) => ['claude', familie, versiune].join('-')
+// Garda scanează și acest fișier: el nu conține nici ID-uri întregi, nici bucăți literale pe care le caută (TIPAR_PARTI), de aceea
+// prefixul se compune din silabe, iar ID-urile de comparat din prefix + familie + versiune.
+const CL = ['cla', 'ude'].join('')
+const id = (familie, versiune) => [CL, familie, versiune].join('-')
 // Tiparul unui ID de model Claude: familia + cel puțin o cifră de versiune (prinde și formele datate, ex. -4-5-AAAALLZZ).
-const TIPAR = new RegExp(['claude', '(opus|sonnet|haiku|fable)', '[0-9][0-9a-z-]*'].join('-'), 'g')
+const TIPAR = new RegExp([CL, '(opus|sonnet|haiku|fable)', '[0-9][0-9a-z-]*'].join('-'), 'g')
 
 describe('modele.mjs — valorile de azi (22.12.2026)', () => {
   it('ID-urile exacte', () => {
@@ -47,21 +50,72 @@ describe('modele.mjs — valorile de azi (22.12.2026)', () => {
 })
 
 // ── garda ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+// (r2, după NO-GO Jakarinos r1 pe #1490) Excepțiile sunt EXACTE LA NIVEL DE APARIȚIE: fiecare apariție dintr-un fișier exceptat e
+// declarată prin linia ei completă (fără spațiile de la capete), iar multisetul liniilor găsite trebuie să fie IDENTIC cu cel declarat.
+// Un apel nou cu un ID deja permis (altă linie sau aceeași linie încă o dată) pică testul. Pe lângă ID-urile întregi, garda caută și
+// construcțiile evidente din bucăți (TIPAR_PARTI): un text care e doar „claude” / „claude-” / „claude-<familie>[-]” (concatenare,
+// join, replace) și șabloanele în care „claude-” / „claude-<familie>-” e urmat de o interpolare (JS sau f-string Python). Nu e o garanție contra oricărei ascunderi
+// (ex. litere lipite caracter cu caracter), ci contra formelor evidente; abaterile se decid la review.
 const DIRECTOARE = ['supabase/functions', 'src']
 const EXTENSII = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.json', '.sql', '.md', '.html', '.css', '.txt', '.py', '.sh', '.yml', '.yaml'])
 const SINGURA_SURSA = 'supabase/functions/_shared/modele.mjs'
-// Excepții: fișiere care TREBUIE să păstreze ID-ul scris (citite ca text de alte programe sau publicate separat). Lista de ID-uri
-// e cea exactă de azi; un ID nou sau unul dispărut pică testul (se decide conștient). Toate trebuie să fie în ID (paritate).
+const ACEST_FISIER = 'src/modeleClaude.test.js'
+const FAM = '(?:opus|sonnet|haiku|fable)'
+const TIPAR_PARTI = new RegExp(`(['"\`])${CL}(?:-${FAM})?-?\\1|${CL}-(?:${FAM}-?)?\\$?\\{`, 'g')
+
+// Excepții pentru ID-uri întregi: fișiere care TREBUIE să păstreze ID-ul scris (citite ca text de alte programe sau publicate
+// separat). Fiecare element = O apariție, dată prin linia ei exactă. Toate ID-urile folosite trebuie să fie în ID (paritate).
 const EXCEPTII = {
   // scripts/ocr_local/arbitraj.py (workerul de arbitraj OCR) citește ca text `export const SONNET_55 = '…'`
-  'supabase/functions/_shared/gandire.ts': [ID.SONNET_55],
+  'supabase/functions/_shared/gandire.ts': [
+    [ID.SONNET_55, `export const SONNET_55 = '${ID.SONNET_55}'`],
+  ],
   // scripts/ocr_local/tests/coada/test_arbitraj.py verifică ca text tarifele de aici (paritate cu arbitraj.py)
-  'supabase/functions/_shared/ocrLocal.ts': [ID.SONNET_5, ID.SONNET_55, ID.HAIKU_55],
+  'supabase/functions/_shared/ocrLocal.ts': [
+    [ID.SONNET_5, `'${ID.SONNET_5}': { in: 2 / 1e6, out: 10 / 1e6 },     // istoric (arbitrul până la 17.10.2026)`],
+    [ID.SONNET_55, `'${ID.SONNET_55}': { in: 2 / 1e6, out: 10 / 1e6 },   // Sonnet 5.5 (17.10.2026): același preț și tokenizer ca Sonnet 5`],
+    [ID.HAIKU_55, `'${ID.HAIKU_55}': { in: 0.10 / 1e6, out: 0.50 / 1e6, prag: 100_000, peste: { in: 0.50 / 1e6, out: 2.50 / 1e6 } },`],
+  ],
   // scripts/ocr_local/test_ocr_local.py citește ca text MODEL_ARBITRU / MODEL_FILTRU (= protocol.json → modele_admise)
-  'supabase/functions/ofertare-ocr-arbitreaza/prompt.ts': [ID.SONNET_5, ID.SONNET_55, ID.HAIKU_55],
+  'supabase/functions/ofertare-ocr-arbitreaza/prompt.ts': [
+    [ID.HAIKU_55, `export const MODEL_FILTRU = '${ID.HAIKU_55}'`],
+    [ID.SONNET_5, `// Deciziile deja plătite pe '${ID.SONNET_5}' rămân admise la reconciliere (protocol.json → modele_admise, ca istoric).`],
+    [ID.SONNET_55, `export const MODEL_ARBITRU = '${ID.SONNET_55}'`],
+  ],
   // copia sursei funcției publicate process_carte_service_ai (nu e în supabase/functions; testată ca text de
   // scripts/test-regresii-fail-closed.mjs, cu importurile scoase) — se mută pe modele.mjs la mutarea ei în supabase/functions
-  'src/process_carte_service_ai_index.ts': [ID.HAIKU_55, ID.SONNET_45_20250929],
+  'src/process_carte_service_ai_index.ts': [
+    [ID.HAIKU_55, `// 18.10.2026: match pe Haiku 5.5 (${ID.HAIKU_55}). Pe 5.5: gândirea e pornită implicit → o oprim explicit (tool loop scurt,`],
+    [ID.HAIKU_55, `const MODEL_MATCH = '${ID.HAIKU_55}'`],
+    [ID.SONNET_45_20250929, `model: '${ID.SONNET_45_20250929}',  // Sonnet 4.5 - precis la vision`],
+  ],
+}
+// Excepții pentru bucăți (TIPAR_PARTI), tot pe apariție: texte care nu construiesc un ID.
+const EXCEPTII_PARTI = {
+  // afișare: scoate prefixul din ID-ul primit de la server, nu construiește un ID
+  'src/HrAutorizatiiCitire.jsx': [
+    `{p.model && <span style={{ marginLeft:8, fontSize:10.5, color:G.dim }}>{p.model.replace('${CL}-', '')}</span>}`,
+  ],
+  // lista de cuvinte interzise într-un raport printabil (regula „fără AI în ce ajunge la oameni”)
+  'src/uscareRaport.test.js': [
+    `for (const interzis of ['rocky', '${CL}', ' ai ', 'generat', 'pregătit de', 'pregatit de', 'erp', 'aplicați', 'aplicati', 'software', 'xweather', 'paw-data'])`,
+  ],
+}
+
+/** Aparițiile unui tipar într-un text: [{ potrivire, linie (fără spațiile de la capete) }], câte una pe potrivire. */
+function aparitii(text, tipar) {
+  const out = []
+  text.split('\n').forEach((l) => { for (const m of l.matchAll(new RegExp(tipar.source, 'g'))) out.push({ potrivire: m[0], linie: l.trim() }) })
+  return out
+}
+/** Diferența de multiset între aparițiile găsite și cele declarate (chei = text): { lipsa: [...], inPlus: [...] }. */
+function diferentaMultiset(gasite, declarate) {
+  const n = new Map()
+  for (const k of gasite) n.set(k, (n.get(k) || 0) + 1)
+  for (const k of declarate) n.set(k, (n.get(k) || 0) - 1)
+  const lipsa = [], inPlus = []
+  for (const [k, v] of n) { for (let i = 0; i < v; i++) inPlus.push(k); for (let i = 0; i < -v; i++) lipsa.push(k) }
+  return { lipsa, inPlus }
 }
 
 function fisiere(dir) {
@@ -76,31 +130,76 @@ function fisiere(dir) {
 }
 
 describe('garda: ID-urile de model Claude stau doar în _shared/modele.mjs', () => {
-  const gasite = {}
+  const gasite = {}, parti = {}
   for (const d of DIRECTOARE) for (const p of fisiere(join(ROOT, d))) {
     const rel = relative(ROOT, p).split('\\').join('/')
-    const ids = [...new Set(readFileSync(p, 'utf8').match(TIPAR) || [])]
-    if (ids.length) gasite[rel] = ids.sort()
+    const text = readFileSync(p, 'utf8')
+    const a = aparitii(text, TIPAR)
+    if (a.length) gasite[rel] = a
+    // fișierul gărzii definește tiparele: pentru bucăți e scanat doar de controlul de mai jos (fără bucăți literale în el)
+    const b = aparitii(text, TIPAR_PARTI)
+    if (b.length) parti[rel] = b
   }
+  const cheie = (x) => `${x.potrivire}  ⟶  ${x.linie}`
 
-  it('tiparul prinde ID-urile (control pozitiv / negativ)', () => {
+  it('tiparele prind ID-urile și construcțiile evidente (control pozitiv / negativ)', () => {
     for (const v of Object.values(ID)) expect(`model: '${v}'`.match(TIPAR)).toEqual([v])
-    for (const t of ['claude-api', 'claude-code', 'Sonnet 5.5', 'MODEL_SONNET', 'process.env.CLAUDE_MODEL', 'claude-sonnet']) expect(t.match(TIPAR), t).toBeNull()
-    // fișierul central chiar le conține pe toate (altfel garda ar scana în gol)
-    expect(gasite[SINGURA_SURSA]).toEqual([...Object.values(ID)].sort())
+    for (const t of [`${CL}-api`, `${CL}-code`, 'Sonnet 5.5', 'MODEL_SONNET', 'process.env.CLAUDE_MODEL', `${CL}-sonnet`]) expect(t.match(TIPAR), t).toBeNull()
+    // construcțiile din bucăți: join, concatenare, șablon, f-string Python
+    const q = (s, c = "'") => c + s + c
+    for (const t of [
+      `[${q(CL)}, 'sonnet', '5-5'].join('-')`, `${q(CL)} + '-sonnet-5-5'`, `${q(CL + '-')} + fam + '-5-5'`, `${q(CL + '-sonnet-')} + v`,
+      `${q(CL + '-haiku', '"')} + "-5-5"`, '`' + CL + '-${fam}-${v}`', '`' + CL + '-opus-${v}`', `f"${CL}-{fam}-5-5"`, `[${q(CL, '"')}, fam].join("-")`,
+    ]) expect(t.match(TIPAR_PARTI), t).not.toBeNull()
+    for (const t of ['Claude', q('Claude'), q(CL + ' code'), q(CL + '-api'), `${CL}-code`, q(CL + '-sonnet-5-5'), 'claudeX', 'MODEL_SONNET']) {
+      expect(t.match(TIPAR_PARTI), t).toBeNull()
+    }
+    // fișierul central chiar le conține pe toate, exact o dată fiecare (altfel garda ar scana în gol)
+    expect(gasite[SINGURA_SURSA].map((x) => x.potrivire).sort()).toEqual([...Object.values(ID)].sort())
+    expect(gasite[ACEST_FISIER], 'garda nu conține ID-uri întregi').toBeUndefined()
+    expect(parti[ACEST_FISIER], 'garda nu conține bucăți literale (construiește-le din CL)').toBeUndefined()
   })
 
   it('niciun ID scris de mână în afara modele.mjs și a excepțiilor declarate', () => {
-    const abateri = Object.entries(gasite).filter(([f]) => f !== SINGURA_SURSA && !Object.hasOwn(EXCEPTII, f))
+    const abateri = Object.entries(gasite).filter(([f]) => f !== SINGURA_SURSA && !Object.hasOwn(EXCEPTII, f)).map(([f, a]) => [f, a.map(cheie)])
     expect(abateri, 'Folosește constantele din supabase/functions/_shared/modele.mjs (ID / MODEL_* / PRET)').toEqual([])
   })
 
-  it('excepțiile: exact ID-urile declarate, toate cunoscute în ID', () => {
+  it('niciun ID construit din bucăți („claude” + familie prin concatenare / join / șablon) în afara excepțiilor declarate', () => {
+    const abateri = Object.entries(parti).filter(([f]) => !Object.hasOwn(EXCEPTII_PARTI, f)).map(([f, a]) => [f, a.map(cheie)])
+    expect(abateri, 'Folosește constantele din supabase/functions/_shared/modele.mjs (ID / MODEL_*)').toEqual([])
+  })
+
+  it('excepțiile pentru ID-uri: exact aparițiile declarate (linie cu linie, cu multiplicitate), toate ID-urile cunoscute în ID', () => {
     const cunoscute = new Set(Object.values(ID))
-    for (const [f, permise] of Object.entries(EXCEPTII)) {
-      expect(gasite[f], f).toEqual([...new Set(permise)].sort())
-      for (const v of permise) expect(cunoscute.has(v), `${f}: ${v}`).toBe(true)
+    for (const [f, declarate] of Object.entries(EXCEPTII)) {
+      for (const [v] of declarate) expect(cunoscute.has(v), `${f}: ${v}`).toBe(true)
+      const d = diferentaMultiset((gasite[f] || []).map(cheie), declarate.map(([v, l]) => cheie({ potrivire: v, linie: l })))
+      expect(d, f).toEqual({ lipsa: [], inPlus: [] })
     }
+  })
+
+  it('excepțiile pentru bucăți: exact aparițiile declarate (linie cu linie, cu multiplicitate)', () => {
+    for (const [f, declarate] of Object.entries(EXCEPTII_PARTI)) {
+      const d = diferentaMultiset((parti[f] || []).map((x) => x.linie), declarate)
+      expect(d, f).toEqual({ lipsa: [], inPlus: [] })
+    }
+  })
+
+  it('comparația pe apariții prinde un apel NOU cu un ID deja permis (aceeași linie încă o dată sau altă linie)', () => {
+    const f = 'supabase/functions/_shared/gandire.ts'
+    const declarate = EXCEPTII[f].map(([v, l]) => cheie({ potrivire: v, linie: l }))
+    const original = readFileSync(join(ROOT, f), 'utf8')
+    const variante = [
+      original + `\nexport const SONNET_55 = '${ID.SONNET_55}'\n`,                       // aceeași linie, a doua oară
+      original + `\nconst r = await apel({ model: '${ID.SONNET_55}' })\n`,             // utilizare nouă, ID deja permis
+    ]
+    expect(diferentaMultiset(aparitii(original, TIPAR).map(cheie), declarate)).toEqual({ lipsa: [], inPlus: [] })
+    for (const t of variante) expect(diferentaMultiset(aparitii(t, TIPAR).map(cheie), declarate).inPlus).toHaveLength(1)
+    // și o construcție din bucăți adăugată într-un fișier exceptat pentru bucăți
+    const g = 'src/HrAutorizatiiCitire.jsx'
+    const cuJoin = readFileSync(join(ROOT, g), 'utf8') + `\nconst m = ['${CL}', 'sonnet', '5-5'].join('-')\n`
+    expect(diferentaMultiset(aparitii(cuJoin, TIPAR_PARTI).map((x) => x.linie), EXCEPTII_PARTI[g]).inPlus).toHaveLength(1)
   })
 
   it('literalele din excepții = constantele pe care le dublează', () => {

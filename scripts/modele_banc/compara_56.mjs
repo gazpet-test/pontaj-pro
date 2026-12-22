@@ -4,22 +4,34 @@
 //
 // Reguli (docs/paw/LECTII_REVIEW.md):
 //  - cheia vine DOAR din variabila de mediu ANTHROPIC_API_KEY; nu se scrie în fișiere, nu se afișează, nu intră în mesajele de eroare;
+//  - destinația e FIXĂ (DESTINATIE, paw-data\out\modele_56), fără opțiune care s-o schimbe; fiecare cale scrisă se verifică DUPĂ
+//    rezolvare (realpath): legături / joncțiuni, „..”, separatori în nume și fișiere existente = refuz (vezi destinatie());
 //  - L22: înaintea apelului plătit se numără tokenii (count_tokens, gratuit) și se calculează costul MAXIM (intrare + max_tokens ieșire);
-//    peste plafon (--plafon-usd, implicit 1 USD pe toată rularea) = refuz, fără niciun apel plătit; model fără tarif cunoscut = refuz,
-//    până se dă tariful explicit (--pret-nou in,out în $ / 1M tokeni) — nu se inventează;
-//  - L05: timeout / eroare de rețea / 5xx = rezultat „necunoscut” (cost necunoscut), fără reîncercare automată;
+//    plafonul (--plafon-usd, implicit 1 USD) e TOTAL, pe toate rulările: registrul durabil registru_cost.jsonl din destinație
+//    (rezervare scrisă cu fsync ÎNAINTEA fiecărui apel plătit, rezultat după), sub lacăt exclusiv (registru_cost.lock, creat cu O_EXCL,
+//    ținut toată rularea; al doilea proces refuză). La pornire: deja angajat = rezervări fără rezultat + costuri reale + necunoscute
+//    (la costul maxim); deja angajat + maximul rulării peste plafon = refuz, fără niciun apel plătit;
+//    model fără tarif cunoscut = refuz, până se dă tariful explicit (--pret-nou in,out în $ / 1M tokeni) — nu se inventează;
+//  - L05: timeout / eroare de rețea / 5xx / crash = rezultat „necunoscut” (cost necunoscut), fără reîncercare automată: același apel
+//    (identitate = sha256 pe corpul exact al cererii + repetarea) NU mai pornește până nu îl reconciliază un om (--reconciliaza);
 //  - L21: răspunsul se ia după tip (doar blocurile `text`), stop_reason se raportează (max_tokens / refusal = rezultat incomplet).
 // Fără dependențe: Node 20+ (fetch). Tarifele modelelor cunoscute vin din supabase/functions/_shared/modele.mjs.
-import { createHash } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { basename, extname, join, resolve } from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
+import { appendFileSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, statSync,
+  unlinkSync, writeFileSync, writeSync } from 'node:fs'
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { MODEL_SONNET, PRET } from '../../supabase/functions/_shared/modele.mjs'
 
 export const URL_MESAJE = 'https://api.anthropic.com/v1/messages'
 export const URL_NUMARARE = 'https://api.anthropic.com/v1/messages/count_tokens'
 export const VERSIUNE_API = '2023-06-01'
-export const IESIRE_IMPLICITA = 'C:\\Users\\Public\\paw-data\\out\\modele_56'
+// Destinația FIXĂ a rezultatelor (răspunsuri brute, texte extrase din documente, registrul de cost). Nu e în repo și nu se schimbă
+// din linia de comandă.
+export const DESTINATIE = 'C:\\Users\\Public\\paw-data\\out\\modele_56'
+export const REGISTRU = 'registru_cost.jsonl'
+export const LACAT = 'registru_cost.lock'
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export const CAZURI = Object.freeze(['ofertare_scan', 'aviz_e3', 'buletin_ndt', 'cantitati', 'arbitraj_ocr'])
 export const GANDIRE = Object.freeze(['omis', 'between_tools', 'disabled', 'adaptive'])
 const TIP_IMAGINE = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' }
@@ -28,11 +40,21 @@ export const MAX_OCTETI_DOC = 30 * 1024 * 1024
 export const MAX_OCTETI_TOTAL = 30 * 1024 * 1024
 const ID_VALID = /^claude-[a-z0-9-]{1,60}$/
 
-/** Argumentele din linia de comandă → configurație validată (aruncă Error cu mesaj în română la orice abatere). */
+/** Argumentele din linia de comandă → configurație validată (aruncă Error cu mesaj în română la orice abatere).
+ *  Două moduri: bancul (implicit) și `--reconciliaza <id rezervare> --cost-real-usd <x>` (un om închide un apel „necunoscut” cu
+ *  costul văzut în consola Anthropic; fără niciun apel). Destinația NU e argument (DESTINATIE e fixă). */
 export function citesteArgumente(argv) {
-  const c = { docs: [], vechi: MODEL_SONNET, nou: null, caz: null, prompt: null, text: null, maxTokens: 8000, gandire: 'omis',
-    plafonUsd: 1, pretNou: null, repetari: 1, iesire: IESIRE_IMPLICITA, doarEstimare: false, locPrompt: 'user', schema: null }
   const urm = (i, nume) => { if (i + 1 >= argv.length || String(argv[i + 1]).startsWith('--')) throw new Error(`lipsește valoarea pentru ${nume}`); return argv[i + 1] }
+  if (argv[0] === '--reconciliaza') {
+    const r = { mod: 'reconciliere', id: urm(0, '--reconciliaza'), costUsd: null }
+    if (argv[2] !== '--cost-real-usd' || argv.length !== 4) throw new Error('reconciliere: --reconciliaza <id rezervare> --cost-real-usd <cost din consola Anthropic>, nimic altceva')
+    r.costUsd = Number(urm(2, '--cost-real-usd'))
+    if (!UUID.test(r.id)) throw new Error('--reconciliaza: ID de rezervare invalid (UUID din registru_cost.jsonl)')
+    if (!/^[0-9]+(?:\.[0-9]+)?$/.test(argv[3]) || !Number.isFinite(r.costUsd) || r.costUsd > 20) throw new Error('--cost-real-usd: număr ≥ 0 și ≤ 20, cu punct zecimal')
+    return r
+  }
+  const c = { mod: 'banc', docs: [], vechi: MODEL_SONNET, nou: null, caz: null, prompt: null, text: null, maxTokens: 8000, gandire: 'omis',
+    plafonUsd: 1, pretNou: null, repetari: 1, doarEstimare: false, locPrompt: 'user', schema: null }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     switch (a) {
@@ -47,7 +69,6 @@ export function citesteArgumente(argv) {
       case '--plafon-usd': c.plafonUsd = Number(urm(i, a)); i++; break
       case '--pret-nou': c.pretNou = urm(i, a); i++; break
       case '--repetari': c.repetari = Number(urm(i, a)); i++; break
-      case '--iesire': c.iesire = urm(i, a); i++; break
       case '--loc-prompt': c.locPrompt = urm(i, a); i++; break
       case '--schema': c.schema = urm(i, a); i++; break
       case '--doar-estimare': c.doarEstimare = true; break
@@ -188,9 +209,189 @@ const csv = (v) => { const s = v === null || v === undefined ? '' : String(v); r
 export const COLOANE_REZUMAT = ['data', 'caz', 'documente_sha256', 'model', 'repetare', 'stare', 'status_http', 'stop_reason', 'tokeni_in', 'tokeni_out',
   'cost_usd', 'durata_ms', 'caractere_text', 'numere_doar_vechi', 'numere_doar_nou', 'gandire', 'max_tokens', 'dosar']
 
-/** Rularea completă (testabilă: fetch, ceas și sistemul de fișiere vin ca dependențe). Întoarce rezumatul. */
+// ── destinația (P1: scrieri DOAR în dosarul fix, verificate după rezolvarea căii) ───────────────────────────────────────────
+const egaleCai = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b)
+const lstatSauNull = (p) => { try { return lstatSync(p) } catch (e) { if (e?.code === 'ENOENT') return null; throw e } }
+
+/** Scrierile bancului, închise în `radacina` (în producție DOAR DESTINATIE — vezi depProductie). Nu atinge discul până la prima
+ *  operație. Reguli: rădăcina e un dosar obișnuit a cărui cale rezolvată (realpath, cu toate legăturile / joncțiunile / numele
+ *  scurte 8.3 rezolvate) e IDENTICĂ cu cea scrisă; numele sunt simple (fără separatori, „:”, „.”, „..”), cel mult dosar + fișier;
+ *  dosarul părinte al fiecărei căi se reverifică prin realpath; fișierele de rezultat se creează doar noi (O_EXCL); fișierele
+ *  cumulate (rezumat, registru) trebuie să fie fișiere obișnuite, nu legături. */
+export function destinatie(radacina) {
+  const rad = resolve(radacina)
+  let verificata = false
+  function pregateste() {
+    if (verificata) return
+    mkdirSync(rad, { recursive: true })
+    const st = lstatSync(rad)
+    if (st.isSymbolicLink() || !st.isDirectory()) throw new Error(`destinația ${rad} nu e un dosar obișnuit (legătură / joncțiune refuzată)`)
+    const real = realpathSync.native(rad)
+    if (!egaleCai(real, rad)) throw new Error(`destinația ${rad} se rezolvă în altă parte (${real}) — refuz`)
+    verificata = true
+  }
+  function cale(...parti) {
+    pregateste()
+    if (parti.length < 1 || parti.length > 2) throw new Error('cale nepermisă în destinație')
+    for (const x of parti) {
+      if (typeof x !== 'string' || x === '' || x === '.' || x === '..' || /[\\/:\0]/.test(x) || x.length > 120) throw new Error(`nume nepermis în destinație: ${String(x).slice(0, 40)}`)
+    }
+    const p = resolve(rad, ...parti)
+    const rel = relative(rad, p)
+    if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) throw new Error('calea iese din destinație — refuz')
+    const parinte = dirname(p)
+    const st = lstatSync(parinte)
+    if (st.isSymbolicLink() || !st.isDirectory() || !egaleCai(realpathSync.native(parinte), parinte)) throw new Error(`dosarul ${parinte} nu e un dosar obișnuit din destinație — refuz`)
+    return p
+  }
+  const fisierObisnuit = (p) => { const l = lstatSauNull(p); if (l && (l.isSymbolicLink() || !l.isFile())) throw new Error(`${p} nu e un fișier obișnuit — refuz`); return l }
+  return {
+    get radacina() { return rad },
+    /** Dosar NOU direct în destinație (existent = refuz, nu se amestecă rulările). Întoarce calea absolută. */
+    dosarNou(nume) {
+      const p = cale(nume)
+      mkdirSync(p)
+      const st = lstatSync(p)
+      if (st.isSymbolicLink() || !st.isDirectory() || !egaleCai(realpathSync.native(p), p)) throw new Error(`dosarul ${p} nu se rezolvă la el însuși — refuz`)
+      return p
+    },
+    /** Fișier NOU într-un dosar al rulării (existent = refuz, inclusiv o legătură pusă dinainte). */
+    scrieNou(dosar, nume, continut) { writeFileSync(cale(dosar, nume), continut, { flag: 'wx' }) },
+    /** Adaugă la un fișier cumulat din rădăcină; îl creează (cu antet) doar dacă lipsește. */
+    adaugaLa(nume, continut, antet) {
+      const p = cale(nume)
+      if (!fisierObisnuit(p)) writeFileSync(p, antet + continut, { flag: 'wx' })
+      else appendFileSync(p, continut)
+    },
+    /** Textul unui fișier din rădăcină sau null dacă lipsește. */
+    citesteText(nume) { const p = cale(nume); return fisierObisnuit(p) ? readFileSync(p, 'utf8') : null },
+    /** O linie adăugată durabil (fsync înainte de întoarcere). */
+    adaugaDurabil(nume, linie) {
+      const p = cale(nume)
+      fisierObisnuit(p)
+      const fd = openSync(p, 'a')
+      try { writeSync(fd, linie); fsyncSync(fd) } finally { closeSync(fd) }
+    },
+    /** Fișier creat atomic, doar dacă nu există (O_EXCL); existent = Error cu code EEXIST. */
+    creeazaExclusiv(nume, continut) {
+      const fd = openSync(cale(nume), 'wx')
+      try { writeSync(fd, continut); fsyncSync(fd) } finally { closeSync(fd) }
+    },
+    sterge(nume) { const p = cale(nume); if (fisierObisnuit(p)) unlinkSync(p) },
+  }
+}
+
+// ── registrul de cost (P1 / L22: plafon durabil între rulări) ─────────────────────────────────────────────────────────────
+// registru_cost.jsonl, o linie JSON per eveniment, doar adăugări cu fsync:
+//   rezervare  {tip, id, rulare, identitate, caz, model, repetare, cost_maxim_usd, plafon_usd, ora}  — ÎNAINTEA apelului plătit
+//   rezultat   {tip, id, stare: ok|esec|necunoscut, status_http, cost_real_usd|null, ora}             — după apel, o singură dată
+//   reconciliere {tip, id, cost_usd, ora}                                                                — un om, pe un apel nerezolvat
+// Cost angajat pe rezervare: reconciliat = costul dat; fără rezultat (crash / întrerupere) = costul maxim; ok cu usage = costul real;
+// ok fără usage sau „necunoscut” = costul maxim; „esec” (4xx determinist, nefacturat) = 0. Nerezolvat = fără rezultat, „necunoscut”
+// sau ok fără usage, nereconciliat: apelul cu aceeași identitate NU mai pornește. Orice linie stricată / neterminată = refuz.
+const fin = (x) => typeof x === 'number' && Number.isFinite(x)
+
+/** Starea registrului din textul lui: { angajat, nerezolvate: [{ id, identitate, model, repetare, caz, cost_maxim_usd }], intrari }. */
+export function stareRegistru(text) {
+  const intrari = new Map()
+  const s = text ?? ''
+  if (s !== '' && !s.endsWith('\n')) throw new Error(`${REGISTRU}: ultima linie e neterminată (scriere întreruptă) — verificare manuală, niciun apel`)
+  const linii = s === '' ? [] : s.slice(0, -1).split('\n')
+  linii.forEach((l, i) => {
+    const err = (m) => new Error(`${REGISTRU} linia ${i + 1}: ${m} — verificare manuală, niciun apel`)
+    let r
+    try { r = JSON.parse(l) } catch (_) { throw err('nu e JSON') }
+    if (!r || typeof r !== 'object' || typeof r.id !== 'string' || !UUID.test(r.id)) throw err('fără id valid')
+    const e = intrari.get(r.id)
+    if (r.tip === 'rezervare') {
+      if (e) throw err('rezervare dublă')
+      if (typeof r.identitate !== 'string' || !/^[0-9a-f]{64}$/.test(r.identitate) || !fin(r.cost_maxim_usd) || r.cost_maxim_usd <= 0) throw err('rezervare incompletă')
+      intrari.set(r.id, { rezervare: r, rezultat: null, reconciliere: null })
+    } else if (r.tip === 'rezultat') {
+      if (!e) throw err('rezultat fără rezervare')
+      if (e.rezultat || e.reconciliere) throw err('al doilea rezultat pe aceeași rezervare')
+      if (!['ok', 'esec', 'necunoscut'].includes(r.stare)) throw err('stare necunoscută')
+      if (!(r.cost_real_usd === null || (fin(r.cost_real_usd) && r.cost_real_usd >= 0)) || (r.stare !== 'ok' && r.cost_real_usd !== null)) throw err('cost real invalid')
+      e.rezultat = r
+    } else if (r.tip === 'reconciliere') {
+      if (!e) throw err('reconciliere fără rezervare')
+      if (!nerezolvat(e)) throw err('reconciliere pe un apel deja rezolvat')
+      if (!fin(r.cost_usd) || r.cost_usd < 0) throw err('cost reconciliat invalid')
+      e.reconciliere = r
+    } else throw err('tip necunoscut')
+  })
+  let angajat = 0
+  const nerezolvate = []
+  for (const [id, e] of intrari) {
+    angajat += costAngajat(e)
+    if (nerezolvat(e)) {
+      const { identitate, model, repetare, caz, cost_maxim_usd } = e.rezervare
+      nerezolvate.push({ id, identitate, model, repetare, caz, cost_maxim_usd })
+    }
+  }
+  return { angajat, nerezolvate, intrari }
+}
+function nerezolvat(e) {
+  if (e.reconciliere) return false
+  if (!e.rezultat) return true
+  return e.rezultat.stare === 'necunoscut' || (e.rezultat.stare === 'ok' && e.rezultat.cost_real_usd === null)
+}
+function costAngajat(e) {
+  if (e.reconciliere) return e.reconciliere.cost_usd
+  if (!e.rezultat || e.rezultat.stare === 'necunoscut') return e.rezervare.cost_maxim_usd
+  if (e.rezultat.stare === 'esec') return 0
+  return e.rezultat.cost_real_usd === null ? e.rezervare.cost_maxim_usd : e.rezultat.cost_real_usd
+}
+
+/** Registrul de cost din destinație, cu lacăt exclusiv (fișier creat cu O_EXCL). Citirile și scrierile cer lacătul luat. */
+export function deschideRegistru(dest, { acum = () => new Date().toISOString(), pid = process.pid } = {}) {
+  let token = null
+  const tinut = () => { if (!token) throw new Error('registrul de cost nu e sub lacăt') }
+  return {
+    ia() {
+      if (token) throw new Error('lacătul registrului e deja luat de această rulare')
+      const t = randomUUID()
+      try { dest.creeazaExclusiv(LACAT, JSON.stringify({ token: t, pid, luat_la: acum() }) + '\n') } catch (e) {
+        if (e?.code !== 'EEXIST') throw e
+        let info = ''
+        try { const j = JSON.parse(dest.citesteText(LACAT) || ''); info = ` (pid ${Number(j.pid) || '?'}, din ${String(j.luat_la).slice(0, 30)})` } catch (_) { /* lacăt necitibil: doar mesajul general */ }
+        throw new Error(`registrul de cost e ocupat${info}: rulează alt banc sau a rămas lacătul unei rulări oprite brusc. Niciun apel. ` +
+          `Verifică procesul; abia după ce e sigur oprit, șterge manual ${LACAT} din ${dest.radacina}`)
+      }
+      token = t
+    },
+    /** Eliberează DOAR lacătul propriu (tokenul din fișier = al acestei rulări). */
+    elibereaza() {
+      if (!token) return
+      const t = token
+      token = null
+      let j = null
+      try { j = JSON.parse(dest.citesteText(LACAT) || '') } catch (_) { j = null }
+      if (j?.token === t) dest.sterge(LACAT)
+    },
+    stare() { tinut(); return stareRegistru(dest.citesteText(REGISTRU)) },
+    scrie(rec) { tinut(); dest.adaugaDurabil(REGISTRU, JSON.stringify(rec) + '\n') },
+  }
+}
+
+/** Identitatea unui apel: sha256 pe corpul EXACT al cererii (model, prompt, documente, parametri) + numărul repetării. */
+export const identitateApel = (corp, repetare) => createHash('sha256').update(JSON.stringify(corp)).update('\n#' + repetare).digest('hex')
+
+/** Un om închide un apel nerezolvat cu costul real văzut în consola Anthropic (L05: nu se reia orbește, se reconciliază). */
+export function reconciliaza(registru, id, costUsd, acum) {
+  registru.ia()
+  try {
+    const st = registru.stare()
+    if (!st.intrari.has(id)) throw new Error(`rezervarea ${id} nu există în registru`)
+    if (!st.nerezolvate.some((x) => x.id === id)) throw new Error(`rezervarea ${id} nu e nerezolvată (are deja cost real, eșec sau reconciliere)`)
+    registru.scrie({ tip: 'reconciliere', id, cost_usd: costUsd, ora: acum() })
+    return { id, cost_usd: costUsd }
+  } finally { registru.elibereaza() }
+}
+
+/** Rularea completă (testabilă: fetch, ceas, destinația și registrul vin ca dependențe). Întoarce rezumatul. */
 export async function ruleaza(cfg, dep) {
-  const { fetchImpl, cheie, citeste, scrie, adauga, creeazaDosar, acum, log } = dep
+  const { fetchImpl, cheie, citeste, dest, registru, acum, log } = dep
   if (typeof cheie !== 'string' || cheie.trim() === '') throw new Error('ANTHROPIC_API_KEY nu e setată în mediu (scriptul nu citește cheia din fișiere)')
   const prompt = citeste(cfg.prompt).toString('utf8').trim()
   if (!prompt) throw new Error('--prompt: fișierul e gol')
@@ -207,8 +408,8 @@ export async function ruleaza(cfg, dep) {
   const tarife = Object.fromEntries(modele.map((m) => [m, tarif(m, cfg)]))
   for (const m of modele) if (!tarife[m]) throw new Error(`${m}: tarif necunoscut — dă tariful cu --pret-nou in,out ($ / 1M tokeni) înainte de orice apel plătit`)
 
-  // L22: numărare gratuită + costul MAXIM al rulării, comparat cu plafonul, ÎNAINTE de primul apel plătit
-  const numarate = {}
+  // L22: numărare gratuită + costul MAXIM al rulării, ÎNAINTE de primul apel plătit
+  const numarate = {}, ident = {}
   let maxim = 0
   for (const m of modele) {
     const n = await numaraTokeni(fetchImpl, cheie, corp(m))
@@ -216,67 +417,112 @@ export async function ruleaza(cfg, dep) {
     numarate[m] = n.tokeni
     maxim += costMaxim(tarife[m], n.tokeni, cfg.maxTokens) * cfg.repetari
   }
-  log(`Tokeni de intrare: ${modele.map((m) => `${m} ${numarate[m]}`).join(', ')}; cost MAXIM al rulării ${maxim.toFixed(4)} USD (plafon ${cfg.plafonUsd})`)
-  if (maxim > cfg.plafonUsd) throw new Error(`costul maxim ${maxim.toFixed(4)} USD depășește plafonul ${cfg.plafonUsd} USD — niciun apel plătit (mărește --plafon-usd sau scade --max-tokens)`)
-  if (cfg.doarEstimare) return { estimare: true, maxim, numarate }
+  const plan = []
+  for (let rep = 1; rep <= cfg.repetari; rep++) for (const m of modele) {
+    plan.push({ m, rep, identitate: identitateApel(corp(m), rep), costMax: costMaxim(tarife[m], numarate[m], cfg.maxTokens) })
+  }
+  for (const p of plan) ident[`${p.m}#${p.rep}`] = p.identitate
 
-  const ora = acum()
-  const dosar = join(cfg.iesire, `${ora.replace(/[:.]/g, '-')}_${sigur(cfg.caz)}_${sigur(basename(cfg.docs[0]))}`)
-  creeazaDosar(dosar)
-  scrie(join(dosar, 'cerere.json'), JSON.stringify({ caz: cfg.caz, modele, gandire: cfg.gandire, max_tokens: cfg.maxTokens, repetari: cfg.repetari,
-    prompt: cfg.prompt, prompt_sha256: createHash('sha256').update(prompt).digest('hex'), loc_prompt: cfg.locPrompt, schema: cfg.schema,
-    text_suplimentar: cfg.text, documente: amprente, tokeni_numarati: numarate, cost_maxim_usd: maxim, pornit_la: ora }, null, 2))
+  // de aici până la final: sub lacătul registrului (al doilea proces refuză); eliberat și la eroare
+  registru.ia()
+  try {
+    const st = registru.stare()
+    const blocate = st.nerezolvate.filter((e) => plan.some((p) => p.identitate === e.identitate))
+    if (blocate.length) {
+      throw new Error(`apel cu rezultat necunoscut în registru (${blocate.map((e) => `${e.id}: ${e.model} r${e.repetare}`).join('; ')}) — nu se reia automat. ` +
+        'Verifică în consola Anthropic și închide-l cu --reconciliaza <id> --cost-real-usd <cost>. Niciun apel plătit')
+    }
+    log(`Tokeni de intrare: ${modele.map((m) => `${m} ${numarate[m]}`).join(', ')}; deja angajat în registru ${st.angajat.toFixed(4)} USD; ` +
+      `cost MAXIM al rulării ${maxim.toFixed(4)} USD; plafon TOTAL ${cfg.plafonUsd} USD`)
+    if (st.angajat + maxim > cfg.plafonUsd) {
+      throw new Error(`deja angajat ${st.angajat.toFixed(4)} USD + costul maxim al rulării ${maxim.toFixed(4)} USD depășește plafonul total ${cfg.plafonUsd} USD — ` +
+        'niciun apel plătit (plafonul se mărește doar cu acordul pe cheltuială; sau scade --max-tokens)')
+    }
+    if (cfg.doarEstimare) return { estimare: true, maxim, numarate, angajat: st.angajat }
 
-  const rezultate = []
-  for (let rep = 1; rep <= cfg.repetari; rep++) {
-    for (const m of modele) {
+    const ora = acum()
+    const idRulare = randomUUID()
+    const dosar = dest.dosarNou(`${ora.replace(/[:.]/g, '-')}_${idRulare.slice(0, 8)}_${sigur(cfg.caz)}_${sigur(basename(cfg.docs[0]))}`)
+    const numeDosar = basename(dosar)
+    dest.scrieNou(numeDosar, 'cerere.json', JSON.stringify({ rulare: idRulare, caz: cfg.caz, modele, gandire: cfg.gandire, max_tokens: cfg.maxTokens,
+      repetari: cfg.repetari, prompt: cfg.prompt, prompt_sha256: createHash('sha256').update(prompt).digest('hex'), loc_prompt: cfg.locPrompt,
+      schema: cfg.schema, text_suplimentar: cfg.text, documente: amprente, tokeni_numarati: numarate, identitati: ident, cost_maxim_usd: maxim,
+      deja_angajat_usd: st.angajat, plafon_total_usd: cfg.plafonUsd, pornit_la: ora }, null, 2))
+
+    const rezultate = []
+    for (const p of plan) {
+      const { m, rep } = p
+      // reverificare la fiecare apel (registrul se recitește): plafonul total și identitatea încă nerezolvată
+      const s = registru.stare()
+      if (s.nerezolvate.some((e) => e.identitate === p.identitate)) throw new Error(`${m} r${rep}: apel deja nerezolvat în registru — oprire, niciun apel nou`)
+      if (s.angajat + p.costMax > cfg.plafonUsd) throw new Error(`${m} r${rep}: plafonul total ${cfg.plafonUsd} USD ar fi depășit — oprire, niciun apel nou`)
+      const idRez = randomUUID()
+      registru.scrie({ tip: 'rezervare', id: idRez, rulare: idRulare, identitate: p.identitate, caz: cfg.caz, model: m, repetare: rep,
+        cost_maxim_usd: p.costMax, plafon_usd: cfg.plafonUsd, ora: acum() })
       const r = await apeleaza(fetchImpl, cheie, corp(m))
+      const cost = r.stare === 'ok' ? costReal(tarife[m], r.raspuns?.usage) : null
+      registru.scrie({ tip: 'rezultat', id: idRez, stare: r.stare, status_http: r.status ?? null, cost_real_usd: cost, ora: acum() })
       const baza = `${sigur(m)}_r${rep}`
       const text = r.stare === 'ok' ? textRaspuns(r.raspuns) : ''
-      const cost = r.stare === 'ok' ? costReal(tarife[m], r.raspuns?.usage) : null
-      scrie(join(dosar, baza + '.json'), JSON.stringify(r.stare === 'ok' ? r.raspuns : { stare: r.stare, status: r.status, eroare: r.eroare }, null, 2))
-      if (r.stare === 'ok') scrie(join(dosar, baza + '.txt'), text)
+      dest.scrieNou(numeDosar, baza + '.json', JSON.stringify(r.stare === 'ok' ? r.raspuns : { stare: r.stare, status: r.status, eroare: r.eroare }, null, 2))
+      if (r.stare === 'ok') dest.scrieNou(numeDosar, baza + '.txt', text)
       rezultate.push({ model: m, repetare: rep, stare: r.stare, status_http: r.status, stop_reason: r.raspuns?.stop_reason ?? null,
         tokeni_in: r.raspuns?.usage?.input_tokens ?? null, tokeni_out: r.raspuns?.usage?.output_tokens ?? null,
-        cost_usd: cost === null ? null : Number(cost.toFixed(6)), durata_ms: r.durata_ms, caractere_text: text.length, text, eroare: r.eroare ?? null })
-      log(`${m} r${rep}: ${r.stare}${r.status ? ' HTTP ' + r.status : ''}${r.raspuns?.stop_reason ? ', ' + r.raspuns.stop_reason : ''}${cost === null ? ', cost necunoscut' : ', ' + cost.toFixed(4) + ' USD'}`)
-      // L05: necunoscut = nu se reîncearcă automat; rularea continuă cu celelalte apeluri (fiecare e independent), costul rămâne necunoscut
+        cost_usd: cost === null ? null : Number(cost.toFixed(6)), durata_ms: r.durata_ms, caractere_text: text.length, text, eroare: r.eroare ?? null,
+        rezervare: idRez })
+      log(`${m} r${rep}: ${r.stare}${r.status ? ' HTTP ' + r.status : ''}${r.raspuns?.stop_reason ? ', ' + r.raspuns.stop_reason : ''}${cost === null ? `, cost necunoscut (rezervarea ${idRez} rămâne la costul maxim)` : ', ' + cost.toFixed(4) + ' USD'}`)
+      // L05: necunoscut = nu se reîncearcă automat; rularea continuă cu celelalte apeluri (fiecare e independent), costul rămâne la maxim în registru
     }
-  }
-  // comparația grosieră pe numere, pereche cu pereche (aceeași repetare)
-  for (let rep = 1; rep <= cfg.repetari; rep++) {
-    const v = rezultate.find((x) => x.repetare === rep && x.model === cfg.vechi), n = rezultate.find((x) => x.repetare === rep && x.model === cfg.nou)
-    const d = v.stare === 'ok' && n.stare === 'ok' ? diferentaNumere(numere(v.text), numere(n.text)) : { doar_vechi: null, doar_nou: null }
-    for (const x of [v, n]) { x.numere_doar_vechi = d.doar_vechi; x.numere_doar_nou = d.doar_nou }
-  }
-  const sha = amprente.map((a) => a.sha256.slice(0, 16)).join('+')
-  const fisierRez = join(cfg.iesire, 'rezumat.csv')
-  const linii = rezultate.map((x) => COLOANE_REZUMAT.map((k) => csv(({ data: ora, caz: cfg.caz, documente_sha256: sha, gandire: cfg.gandire, max_tokens: cfg.maxTokens, dosar, ...x })[k])).join(','))
-  adauga(fisierRez, linii.join('\n') + '\n', COLOANE_REZUMAT.join(',') + '\n')
-  const rez = { dosar, cost_maxim_usd: maxim, rezultate: rezultate.map(({ text: _t, ...x }) => x) }
-  scrie(join(dosar, 'rezumat.json'), JSON.stringify(rez, null, 2))
-  return rez
+    // comparația grosieră pe numere, pereche cu pereche (aceeași repetare)
+    for (let rep = 1; rep <= cfg.repetari; rep++) {
+      const v = rezultate.find((x) => x.repetare === rep && x.model === cfg.vechi), n = rezultate.find((x) => x.repetare === rep && x.model === cfg.nou)
+      const d = v.stare === 'ok' && n.stare === 'ok' ? diferentaNumere(numere(v.text), numere(n.text)) : { doar_vechi: null, doar_nou: null }
+      for (const x of [v, n]) { x.numere_doar_vechi = d.doar_vechi; x.numere_doar_nou = d.doar_nou }
+    }
+    const sha = amprente.map((a) => a.sha256.slice(0, 16)).join('+')
+    const linii = rezultate.map((x) => COLOANE_REZUMAT.map((k) => csv(({ data: ora, caz: cfg.caz, documente_sha256: sha, gandire: cfg.gandire, max_tokens: cfg.maxTokens, dosar, ...x })[k])).join(','))
+    dest.adaugaLa('rezumat.csv', linii.join('\n') + '\n', COLOANE_REZUMAT.join(',') + '\n')
+    const rez = { dosar, cost_maxim_usd: maxim, deja_angajat_usd: st.angajat, rezultate: rezultate.map(({ text: _t, ...x }) => x) }
+    dest.scrieNou(numeDosar, 'rezumat.json', JSON.stringify(rez, null, 2))
+    return rez
+  } finally { registru.elibereaza() }
 }
 
 // ── pornirea din linia de comandă ─────────────────────────────────────────────────────────────────────────────────────────
+/** Dependențele reale: destinația e ÎNTOTDEAUNA DESTINATIE (nicio opțiune n-o schimbă); nu atinge discul până la rulare. */
+export function depProductie() {
+  const dest = destinatie(DESTINATIE)
+  const acum = () => new Date().toISOString()
+  return {
+    fetchImpl: fetch,
+    cheie: process.env.ANTHROPIC_API_KEY,
+    citeste: (p) => { const a = resolve(p); if (!existsSync(a) || !statSync(a).isFile()) throw new Error(`fișier inexistent: ${p}`); return readFileSync(a) },
+    dest,
+    registru: deschideRegistru(dest, { acum }),
+    acum,
+    log: (s) => console.log(s),
+  }
+}
+
 async function main() {
   let cfg
   try { cfg = citesteArgumente(process.argv.slice(2)) } catch (e) {
     console.error('Eroare: ' + e.message + '\nVezi scripts/modele_banc/README.md'); process.exit(2)
   }
-  const dep = {
-    fetchImpl: fetch,
-    cheie: process.env.ANTHROPIC_API_KEY,
-    citeste: (p) => { const a = resolve(p); if (!existsSync(a) || !statSync(a).isFile()) throw new Error(`fișier inexistent: ${p}`); return readFileSync(a) },
-    scrie: (p, s) => writeFileSync(p, s),
-    adauga: (p, s, antet) => { if (!existsSync(p)) writeFileSync(p, antet); appendFileSync(p, s) },
-    creeazaDosar: (p) => mkdirSync(p, { recursive: true }),
-    acum: () => new Date().toISOString(),
-    log: (s) => console.log(s),
-  }
+  const dep = depProductie()
+  // Ctrl+C: registrul e deja durabil (apelul în zbor rămâne rezervat la costul maxim, nerezolvat) → se eliberează doar lacătul propriu
+  process.once('SIGINT', () => {
+    try { dep.registru.elibereaza() } catch (_) { /* lacătul rămâne: următoarea rulare refuză până la verificarea manuală */ }
+    console.error('Întrerupt: apelul în zbor (dacă era) rămâne „necunoscut” în registru, la costul maxim.'); process.exit(130)
+  })
   try {
+    if (cfg.mod === 'reconciliere') {
+      const r = reconciliaza(dep.registru, cfg.id, cfg.costUsd, dep.acum)
+      console.log(`Reconciliat: ${r.id} = ${r.cost_usd} USD (fără niciun apel).`)
+      return
+    }
     const rez = await ruleaza(cfg, dep)
-    if (rez.estimare) console.log('Doar estimare: niciun apel plătit.')
+    if (rez.estimare) console.log(`Doar estimare: niciun apel plătit (deja angajat ${rez.angajat.toFixed(4)} USD).`)
     else console.log(`Gata. Rezultatele: ${rez.dosar} (și rândurile din rezumat.csv)`)
   } catch (e) { console.error('Oprit: ' + e.message); process.exit(1) }
 }
