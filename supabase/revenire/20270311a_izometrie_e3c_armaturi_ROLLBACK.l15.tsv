@@ -1,0 +1,41 @@
+# L15 v2 - manifestul diferentelor pentru 20270311a_izometrie_e3c_armaturi_ROLLBACK (AMPRENTA_GLOBALA v2); familie TAB eticheta TAB operatie TAB amprenta
+# generat pe clona cu scripts/livrare_l15_manifest.sh (ROLLBACK, nimic comis); migrarea sha256 954dda744f5b4ad4fb9728e377abbadcf40c3e77396c2f81b7cb23ab60c12e14
+# clona: server_version_num 170006, rol postgres
+# clona: GLOBAL inainte d182031ca47d45a3791154232ded0fda (34356 randuri), dupa 2093ea62e591b18ccadea03776dd2d83 (34340 randuri); 37 obiecte
+coloana	coloana public.izo_documente_intrare_randuri.actionare	sters	-
+coloana	coloana public.izo_documente_intrare_randuri.clasa	sters	-
+coloana	coloana public.izo_documente_intrare_randuri.dn	sters	-
+coloana	coloana public.izo_documente_intrare_randuri.serie	schimbat	79006fe24a251062a859f54522a25e76
+coloana	coloana public.izo_documente_intrare_randuri.tip_material_id	sters	-
+constrangere	constrangere tabel public.izo_documente_intrare.izo_documente_intrare_sablon_check	schimbat	83dc777ee7243b22cb7482e0685adae2
+constrangere	constrangere tabel public.izo_documente_intrare_randuri.izo_doc_rand_actionare_check	sters	-
+constrangere	constrangere tabel public.izo_documente_intrare_randuri.izo_doc_rand_cantitate_check	sters	-
+constrangere	constrangere tabel public.izo_documente_intrare_randuri.izo_doc_rand_clasa_check	sters	-
+constrangere	constrangere tabel public.izo_documente_intrare_randuri.izo_doc_rand_dn_check	sters	-
+constrangere	constrangere tabel public.izo_documente_intrare_randuri.izo_doc_rand_o_bucata	creat	c48792a88e7f31cde735b54ae2171a19
+constrangere	constrangere tabel public.izo_documente_intrare_randuri.izo_doc_rand_tip_material_fkey	sters	-
+constrangere	constrangere tabel public.magazie_bucati_evenimente.magazie_bucati_evenimente_tip_check	schimbat	d63470747debe2ff9dfb49db524ca593
+functie	functie public.fn_izo_birou_fapt(bigint,text,text,bigint,integer,uuid,text,timestamp with time zone,text)	schimbat	9104f9f61d4899fcac2c6711379f2e92
+functie	functie public.fn_izo_doc_avertismente(bigint)	schimbat	7569e953620f7ff5812675b4f33c4696
+functie	functie public.fn_izo_doc_blocante(bigint)	schimbat	afa4933d9514d57e844b5727c42b722f
+functie	functie public.fn_izo_doc_bucata_asteptata(bigint,integer)	schimbat	5f24e8bfcae91b8624b59bce1350e8c9
+functie	functie public.fn_izo_doc_confirma(bigint,bigint,text)	schimbat	23350b0995fe1e2c61686373c2488622
+functie	functie public.fn_izo_doc_hash(bigint)	schimbat	32fbf34dc0f3afe965558d8d5b92b038
+functie	functie public.fn_izo_doc_instantaneu(bigint)	schimbat	c966608018450e76f1088619bfb45139
+functie	functie public.fn_izo_doc_pv(bigint,bigint,text,date)	schimbat	c8d7d0182b5ccb6ca1ac659e27396645
+functie	functie public.fn_izo_doc_rand_garda_sablon()	sters	-
+functie	functie public.fn_izo_doc_salveaza(bigint,bigint,jsonb,jsonb,jsonb)	schimbat	42d4768d1e0dbe48eab336900a20c1f9
+functie	functie public.fn_izo_eveniment_asteptat(text,bigint,bigint,text)	schimbat	5efd18967e4f938a4f5b1eea18a5bef9
+functie	functie public.fn_izo_garda_bucati()	schimbat	313ea2d57ad4026476de1e19abf733cc
+functie	functie public.fn_izo_garda_receptie(text,text,jsonb,jsonb)	schimbat	a6ec4a47d83cd97115210f6ebe225097
+functie	functie public.fn_izo_iesire_cu_aviz(uuid,integer,bigint,bigint[],date,integer,text,boolean,integer,text,jsonb)	schimbat	c6c150a6bf8f7e93dc2f955caf941083
+functie	functie public.fn_izo_iesire_intern(uuid,integer,bigint,bigint[],text,date)	schimbat	217abacb3dcf752de06a6e65065e5dd5
+functie	functie public.fn_izo_taiere_fapt(bigint)	schimbat	227645d1c23d3c49a11cad785a98c180
+functie	functie public.fn_izo_tip_armatura(integer)	sters	-
+relatie	relatie public.ux_magbuc_ev_doc_intrare	schimbat	ad8fe877917680167a6edfd1c55ca0d9
+relatie	relatie public.ux_magbuc_izo_alt	sters	-
+trigger	trigger public.izo_documente_intrare_randuri intern izo_doc_rand_tip_material_fkey "RI_FKey_check_ins"() 5	sters	-
+trigger	trigger public.izo_documente_intrare_randuri intern izo_doc_rand_tip_material_fkey "RI_FKey_check_upd"() 17	sters	-
+trigger	trigger public.izo_documente_intrare_randuri.trg_izo_doc_rand_sablon	sters	-
+trigger	trigger public.magazie_tipuri_material intern izo_doc_rand_tip_material_fkey "RI_FKey_noaction_upd"() 17	sters	-
+trigger	trigger public.magazie_tipuri_material intern izo_doc_rand_tip_material_fkey "RI_FKey_restrict_del"() 9	sters	-
