@@ -1,9 +1,12 @@
-# pas5_test_canal.ps1 - Gemini v4.6.7, pasul 5 din RUNBOOK (NE-elevat): testul de canal pe pagina reala, sub-pas cu sub-pas, apoi markerul.
-# Fiecare sub-pas e un apel separat (coordonatoarea il ruleaza, Razvan face pe ecran ce scrie la "RAZVAN:"), fara Read-Host:
+# pas5_test_canal.ps1 - Gemini v4.6.7b r2 (PR #1493, ef3d511f), pasul 5 din RUNBOOK (NE-elevat): testul de canal pe pagina reala,
+# sub-pas cu sub-pas, apoi markerul. Fiecare sub-pas e un apel separat (coordonatoarea il ruleaza, Razvan face pe ecran ce scrie la
+# "RAZVAN:"), fara Read-Host:
 #   -Pas pregatire                      brief-urile de proba (scurt / mediu / lung) + instructiunile de pornire
 #   -Pas 5a -Chat nou|existent          `stare` pe chat NOU, apoi pe un chat EXISTENT: ciorna goala, paza OK, incarcator ascuns 1
 #   -Pas 5b                             UN fisier pus de mana in ciorna (netrimis): atasamente 1 + REFUZ ciorna_cu_atasamente
-#   -Pas 5c                             `trimite` cu fisierul in ciorna: GEM_EROARE ciorna_cu_atasamente inainte_de_chat_nou, nimic trimis
+#                                       (sau, decizia A, REFUZ ciorna_necunoscuta cand singura cauza e campul Filedata - vezi mai jos)
+#   -Pas 5c                             `trimite` cu fisierul in ciorna: GEM_EROARE ciorna_cu_atasamente inainte_de_chat_nou (sau,
+#                                       decizia A, ciorna_necunoscuta din campul Filedata, dovedit de `stare` imediat dupa), nimic trimis
 #   -Pas 5d                             al doilea fisier: atasamente 2
 #   -Pas 5e -Repetare 1|2|3             fisierele scoase + F5 (de 3 ori, cate un `stare` dupa fiecare F5): ciorna goala, paza OK
 #   -Pas 5f -Model Neon|Carbon          alt model ales de mana: GEM_EROARE model_gresit, nimic trimis
@@ -34,6 +37,19 @@ $DirOut = 'C:\Users\Public\paw-data\out'
 $Obligatorii = @('5a-nou', '5a-existent', '5b', '5c', '5d', '5e-1', '5e-2', '5e-3', '5f-Neon', '5f-Carbon', '5g', '5g2a-scurt', '5g2a-mediu', '5g2a-lung', '5g2b')
 $LinieRefuz5c = 'GEM_EROARE ciorna_cu_atasamente inainte_de_chat_nou: 1 atasament(e) in ciorna - nu trimit'
 $RaspunsAsteptat = 'PAW_GEM_TEST_OK'
+# Paza testata: v4.6.7b r2 (PR #1493, head ef3d511f), instalata peste v4.6.7 dupa RUNBOOK-ul din PR. Doar ea afiseaza in `stare` liniile
+# "user-agent in cardul de atasament: N" si "  user-agent zona|atasament pe <gazda>" de care are nevoie decizia A. Markerul: Razvan-v467b.
+$GemHashTest = $GemHashV467b
+$EtichetaMarker = 'Razvan-v467b'
+# Decizia A (Razvan, 22.12.2026): "acceptam la 5b/5c motivul ciorna_necunoscuta cand singura cauza e campul Filedata. Schimbam doar
+# scriptul de test, nu codul pazei." Campul <input type="file" name="Filedata"> apare in incarcatorul ascuns dupa "Incarca fisiere" (captura
+# reala 22.12); browserul ii pune un shadow root user-agent IN zona, iar paza CDP refuza (corect, nimic nu pleaca) inaintea numararii
+# atasamentelor. Se accepta DOAR la 5b / 5c si DOAR cu dovada din `stare` (Get-MotivFiledata): exact acest refuz, cu user-agent in zona 1
+# si 0 shadow root-uri deschise / inchise / alt tip; EXACT o linie de gazda, cea a campului Filedata; 0 user-agent in cardul de atasament;
+# o zona, un editor si N atasamente (fara Filedata, paza ar ajunge la ciorna_cu_atasamente). Orice alta cauza / linie = EROARE, ca pana acum.
+$LiniePazaFiledata = 'paza ciorna: REFUZ ciorna_necunoscuta stare: shadow DOM in pagina (CDP: deschise 0, inchise 0, alt tip 0; user-agent in zona 1) - nu trimit'
+$LinieRefuz5cFiledata = 'GEM_EROARE ciorna_necunoscuta inainte_de_chat_nou: shadow DOM in pagina (CDP: deschise 0, inchise 0, alt tip 0; user-agent in zona 1) - nu trimit'
+$LinieGazdaFiledata = '  user-agent zona pe input[type=file][name=filedata][tabindex]{aria-hidden multiple style}'
 
 function Get-GemId {
   if (-not (Test-Path -LiteralPath $FisGemId)) { throw 'lipseste seria de test: ruleaza intai -Pas pregatire' }
@@ -56,7 +72,7 @@ function Get-Rezultate([string]$g) {
 }
 function Assert-Instalat {
   $h = Get-Sha "$Bin\gemini_pw.py"
-  if ($h -ne $GemHashNou) { throw "gemini_pw.py instalat = $h, nu v4.6.7 (pasul 3 nu e facut?)" }
+  if ($h -ne $GemHashTest) { throw "gemini_pw.py instalat = $h, nu v4.6.7b r2 (EEAEB570...; instalarea v4.6.7b din RUNBOOK-ul PR #1493 nu e facuta?)" }
 }
 function Invoke-Gem([string[]]$Argumente, [string]$Eticheta, [int]$TimeoutS = 300) {
   $r = Invoke-Proces $Python (@("$Bin\gemini_pw.py") + $Argumente) $Eticheta $TimeoutS
@@ -98,12 +114,47 @@ function Assert-StareGoala($r) {
   if ($s.necunoscut.Count) { throw "$($s.necunoscut.Count) linii 'necunoscut' - STOP, liniile + sursa la chat" }
   if ($s.paza.Count -ne 1 -or $s.paza[0] -cne 'paza ciorna: OK (trimite ar continua)') { throw "paza ciorna: '$($s.paza -join ' / ')' (asteptat exact o linie OK)" }
 }
-# ciorna cu N fisiere puse de mana: exact N atasamente si refuz ciorna_cu_atasamente
-function Assert-StareCuFisiere($r, [int]$N) {
+# Decizia A: '' daca iesirea lui `stare` dovedeste ca SINGURA cauza a refuzului ciorna_necunoscuta e campul Filedata; altfel primul motiv.
+# Fiecare linie folosita trebuie sa apara EXACT o data (o linie lipsa = paza nu e v4.6.7b r2, o linie dubla = iesire neasteptata).
+function Get-MotivFiledata($out, [int]$N) {
+  $o = @($out | ForEach-Object { [string]$_ })
+  $paza = @($o | Where-Object { $_ -clike 'paza ciorna:*' })
+  if ($paza.Count -ne 1 -or $paza[0] -cne $LiniePazaFiledata) { return "paza: '$($paza -join ' / ')'" }
+  $cdp = @($o | Where-Object { $_ -clike 'shadow root CDP:*' })
+  if ($cdp.Count -ne 1 -or $cdp[0] -cnotmatch '^shadow root CDP: deschise 0 / inchise 0 / alt tip 0 \| user-agent: pagina \d+ / zona 1 \| documente iframe: \d+$') { return "shadow root CDP: '$($cdp -join ' / ')'" }
+  $card = @($o | Where-Object { $_ -clike 'user-agent in cardul de atasament:*' })
+  if ($card.Count -ne 1 -or $card[0] -cne 'user-agent in cardul de atasament: 0') { return "user-agent in card: '$($card -join ' / ')' (lipsa = paza instalata nu e v4.6.7b r2)" }
+  $gazde = @($o | Where-Object { $_ -clike '  user-agent *' })
+  if ($gazde.Count -ne 1 -or $gazde[0] -cne $LinieGazdaFiledata) { return "gazde user-agent: '$($gazde -join ' / ')' (asteptat doar campul Filedata)" }
+  $zone = @($o | Where-Object { $_ -clike 'zone compunere:*' })
+  if ($zone.Count -ne 1 -or $zone[0] -cnotmatch '^zone compunere: 1 \|') { return "zone: '$($zone -join ' / ')'" }
+  $gen = @($o | Where-Object { $_ -clike 'genereaza:*' })
+  if ($gen.Count -ne 1 -or $gen[0] -cnotmatch ('^genereaza: \S+ \| editor: 1 \| raspunsuri: \d+ \| atasamente in ciorna: ' + $N + '$')) { return "editor / atasamente: '$($gen -join ' / ')' (asteptat editor 1, atasamente $N)" }
+  return ''
+}
+# ciorna cu N fisiere puse de mana: exact N atasamente si refuz ciorna_cu_atasamente. -PermiteFiledata (DOAR 5b / 5c, decizia A): si
+# refuzul ciorna_necunoscuta, cand Get-MotivFiledata dovedeste ca singura cauza e campul Filedata. Intoarce 'cu_atasamente' / 'filedata'.
+function Assert-StareCuFisiere($r, [int]$N, [switch]$PermiteFiledata) {
   if ($r.cod -ne 0) { throw "stare a iesit cu codul $($r.cod)" }
   $s = Get-Stare $r.out
   Assert-Camp $s 'atasamente' ([string]$N)
-  if ($s.paza.Count -ne 1 -or $s.paza[0] -notlike 'paza ciorna: REFUZ ciorna_cu_atasamente*') { throw "paza ciorna: '$($s.paza -join ' / ')' (asteptat REFUZ ciorna_cu_atasamente)" }
+  if ($s.paza.Count -eq 1 -and $s.paza[0] -clike 'paza ciorna: REFUZ ciorna_cu_atasamente*') { return 'cu_atasamente' }
+  if (-not $PermiteFiledata) { throw "paza ciorna: '$($s.paza -join ' / ')' (asteptat REFUZ ciorna_cu_atasamente)" }
+  $m = Get-MotivFiledata $r.out $N
+  if ($m) { throw "paza ciorna: '$($s.paza -join ' / ')' - nici ciorna_cu_atasamente, nici refuz DOAR din campul Filedata ($m) - STOP, liniile la chat" }
+  return 'filedata'
+}
+# 5c: refuzul lui `trimite` (ultima linie): 'cu_atasamente' / 'filedata'; iesire 0 sau alta linie = EROARE
+function Get-Refuz5c($r) {
+  if ($r.cod -eq 0) { throw 'trimite a iesit cu 0 cu un fisier in ciorna - STOP GRAV, NU pune marker, la chat' }
+  $ult = if (@($r.out).Count) { [string]@($r.out)[-1] } else { '' }
+  if ($ult -ceq $LinieRefuz5c) { return 'cu_atasamente' }
+  if ($ult -ceq $LinieRefuz5cFiledata) { return 'filedata' }
+  throw "ultima linie nu e refuzul asteptat: '$ult'"
+}
+# 5c: refuzul Filedata al lui `trimite` nu-si arata gazda; se accepta doar daca `stare` de imediat dupa dovedeste campul Filedata
+function Assert-Coerent5c([string]$Trimite, [string]$Stare) {
+  if ($Trimite -ceq 'filedata' -and $Stare -cne 'filedata') { throw "trimite a refuzat cu ciorna_necunoscuta, dar stare de dupa nu dovedeste campul Filedata ca singura cauza ($Stare) - STOP, liniile la chat" }
 }
 # trimitere reala: cod 0, nicio GEM_EROARE, ultima linie GEM_CHAT_URL, raspunsul contine textul cerut
 function Assert-Trimis($r, [string]$Ce) {
@@ -118,7 +169,7 @@ $cheie = $Pas
 try {
   if ($Pas -eq 'pregatire') {
     Assert-Instalat
-    if ((Test-Path -LiteralPath $GemMarker) -and ((Get-Content -LiteralPath $GemMarker -Raw) -match $GemHashNou)) { throw 'markerul v4.6.7 exista deja (canalul e validat) - nimic de facut' }
+    if ((Test-Path -LiteralPath $GemMarker) -and ((Get-Content -LiteralPath $GemMarker -Raw) -match $GemHashTest)) { throw 'markerul v4.6.7b exista deja (canalul e validat) - nimic de facut' }
     $g = Get-Date -Format 'yyyyMMdd-HHmmss'
     $b = Get-Briefuri $g
     'Raspunde exact: PAW_GEM_TEST_OK' | Set-Content -LiteralPath $b.scurt -Encoding ASCII
@@ -142,18 +193,19 @@ try {
         else { J 'RAZVAN: pune de mana UN fisier mic (.txt) in ciorna, FARA sa trimiti. Apoi: -Pas 5b' }
       }
       '5b' {
-        Assert-StareCuFisiere (Invoke-Gem @('stare') '5b') 1
+        $v = Assert-StareCuFisiere (Invoke-Gem @('stare') '5b') 1 -PermiteFiledata
+        J "5b: refuz $v $(if ($v -ceq 'filedata') { '(decizia A: ciorna_necunoscuta, singura cauza = campul Filedata)' } else { '(ciorna_cu_atasamente)' })"
         J 'Urmeaza -Pas 5c (incearca trimiterea cu fisierul in ciorna: trebuie refuzata, fara chat nou)'
       }
       '5c' {
-        $r = Invoke-Gem @('trimite', $b.scurt, '120') '5c-trimite' 300
-        if ($r.cod -eq 0) { throw 'trimite a iesit cu 0 cu un fisier in ciorna - STOP GRAV, NU pune marker, la chat' }
-        if (@($r.out).Count -eq 0 -or @($r.out)[-1] -cne $LinieRefuz5c) { throw "ultima linie nu e refuzul asteptat: '$(@($r.out)[-1])'" }
-        Assert-StareCuFisiere (Invoke-Gem @('stare') '5c-stare') 1
+        $vt = Get-Refuz5c (Invoke-Gem @('trimite', $b.scurt, '120') '5c-trimite' 300)
+        $vs = Assert-StareCuFisiere (Invoke-Gem @('stare') '5c-stare') 1 -PermiteFiledata
+        Assert-Coerent5c $vt $vs
+        J "5c: trimite refuzat ($vt), stare de dupa: $vs"
         J 'RAZVAN (pe ecran): NU s-a deschis chat nou, nu a plecat niciun mesaj, fisierul e tot in ciorna. Apoi pune AL DOILEA fisier in ciorna si: -Pas 5d'
       }
       '5d' {
-        Assert-StareCuFisiere (Invoke-Gem @('stare') '5d') 2
+        $null = Assert-StareCuFisiere (Invoke-Gem @('stare') '5d') 2
         J 'RAZVAN: scoate AMBELE fisiere de mana, apoi F5 (reincarca pagina). Apoi: -Pas 5e -Repetare 1 (F5 de 3 ori in total, cate un 5e dupa fiecare)'
       }
       '5e' {
@@ -231,9 +283,9 @@ try {
         $lips = @($Obligatorii | Where-Object { $rez[$_] -ne 'OK' })
         if ($lips.Count) { throw ('sub-pasi fara OK in seria ' + $g + ': ' + ($lips -join ', ') + ' - fara marker') }
         $GemHash = Get-Sha "$Bin\gemini_pw.py"
-        if ($GemHash -ne $GemHashNou) { throw 'gemini_pw.py instalat nu e cel revizuit' }
-        Set-Content -LiteralPath $GemMarker -Value ('CANAL_VALIDAT ' + $GemHash + ' ' + (Get-Date -Format o) + ' Razvan-v467') -Encoding ASCII
-        J "MARKER scris: $GemMarker (Razvan-v467). Urmeaza pas6_smoke.ps1"
+        if ($GemHash -ne $GemHashTest) { throw 'gemini_pw.py instalat nu e cel revizuit (v4.6.7b r2)' }
+        Set-Content -LiteralPath $GemMarker -Value ('CANAL_VALIDAT ' + $GemHash + ' ' + (Get-Date -Format o) + ' ' + $EtichetaMarker) -Encoding ASCII
+        J "MARKER scris: $GemMarker ($EtichetaMarker). Urmeaza pas6_smoke.ps1"
       }
     }
   }

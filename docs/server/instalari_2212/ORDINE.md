@@ -38,6 +38,12 @@ Rocky n-a putut rula PowerShell în sesiunea lui (îi cere aprobare), deci prima
 | A4 | N + Răzvan la ecran | `gemini\pas5_test_canal.ps1 -Pas …` în ordinea: `pregatire` · `5a -Chat nou` · `5a -Chat existent` · `5b` · `5c` · `5d` · `5e -Repetare 1` · `5e -Repetare 2` · `5e -Repetare 3` · `5f -Model Neon` · `5f -Model Carbon` · `5g` · `5g2a -Lungime scurt -Faza pregateste` / `-Faza verifica` (la fel `mediu`, `lung`) · `5g2b` · `rezumat` · `marker -ConfirmEcran DA`. Fiecare apel spune pe rândul `RAZVAN:` ce face el pe ecran (alege Automat, pune un fișier .txt, F5, Ctrl+V…). | 20–25 min |
 | A5 | N | `gemini\pas6_smoke.ps1` — gem și jak `PAW_GATA` prin lansator; cop = DOAR refuzul `COP_BLOCAT read_only` (orice altă eroare = STOP). `-FaraCop` = `INCOMPLET` (ieșire 3), nu OK | 3–5 min |
 
+**A4 / A5 după v4.6.7b (22.12.2026).** Testul de canal pe v4.6.7 a picat la 5b (refuz corect, cod diferit). Se instalează întâi v4.6.7b r2 (PR #1493, head `ef3d511f`, `gemini_pw.py` `EEAEB570...`) PESTE v4.6.7, după RUNBOOK-ul din acel PR (pașii 1–4 de acolo, fără marker). Apoi A4 și A5 cu scripturile de aici, care cer acum `gemini_pw.py` = v4.6.7b r2 (`$GemHashV467b` din `variabile_v467.ps1`) și scriu / cer markerul `Razvan-v467b`; A1–A3 și rollback-ul de aici rămân pe v4.6.7. A4 se reia cu o serie nouă (`-Pas pregatire`).
+
+- **Decizia A (Răzvan, 22.12.2026):** la **5b** și **5c** (doar acolo) se acceptă și refuzul `ciorna_necunoscuta`, DOAR când singura cauză e câmpul de fișier `Filedata` al încărcătorului. Dovada o dă `stare`: exact linia `paza ciorna: REFUZ ciorna_necunoscuta stare: shadow DOM in pagina (CDP: deschise 0, inchise 0, alt tip 0; user-agent in zona 1) - nu trimit` cu 0 shadow root deschise / închise / alt tip, EXACT o linie de gazdă = `  user-agent zona pe input[type=file][name=filedata][tabindex]{aria-hidden multiple style}`, `user-agent in cardul de atasament: 0`, o zonă, un editor, N atașamente. La 5c, refuzul `trimite` de această formă trece doar dacă `stare` de imediat după arată aceeași dovadă. Orice altă cauză sau linie = EROARE, ca înainte. `ciorna_cu_atasamente` rămâne acceptat. Codul pazei nu se schimbă.
+- **5d** (al doilea fișier) NU are excepția: dacă `Filedata` apare și acolo, 5d pică (STOP, la chat), iar extinderea la 5d cere decizia lui Răzvan.
+- **Testele deciziei A** (N, înainte de A4, fără Edge / Python): `gemini\teste\test_pas5_filedata.ps1 -GemPw <gemini_pw.py v4.6.7b r2>` → `OK test_pas5_filedata (N cazuri)`. Fără `-GemPw` folosește `gemini_pw.py` instalat în `bin` (deci după instalarea v4.6.7b); înainte de ea, `-GemPw` = copia din commit-ul `ef3d511f`.
+
 **Rollback Gemini:** `gemini\rollback_ADMIN.ps1` (UAC) → `gemini\rollback_marker.ps1` (N) → `gemini\pas4_cdx.ps1 -DupaRollback` (N, verifică versiunea restaurată). Readuce v4.6.6 (care pe pagina nouă refuză tot, sigur).
 
 **Copilot (decizia C):** scos complet din lansator la următoarea versiune a lui `run_paw.ps1`. Acum nu se schimbă nimic la lansator: `cop` refuză clar, nimic nu pleacă.
@@ -84,10 +90,11 @@ Celelalte fișiere (verificate de `verifica_sintaxa.ps1` / pașii 1):
 | `gemini\pas1_livrare.ps1` | `EBEFBB71BC5A35905A06825E369B8E099EB23E14EFC7ECD4912718F3E6B26B7F` |
 | `gemini\pas2_verificari.ps1` | `DD7289BA3EA6F28A6867C7AD4CE7AD87E659CA3C970D71F724A6D57E29F30F0C` |
 | `gemini\pas4_cdx.ps1` | `40ED9EFBD66A9DD783CB92F42F49F821C24037200F48AF327DF170CD8AE1C07D` |
-| `gemini\pas5_test_canal.ps1` | `8C54391A6E9ED2F6070C756B12A9E71E14A8599F88C8468EB40B31339A027882` |
-| `gemini\pas6_smoke.ps1` | `E99A3A8C94997DA24C0AAD859422EF38CA2EC499E1F277DD798DAA262DEEA551` |
+| `gemini\pas5_test_canal.ps1` | `09ABA9717518ED87CF7046619FEB5127704DCBB4D645CFFBD9953A633C8D3643` |
+| `gemini\pas6_smoke.ps1` | `32E8116C754F676D292A32A6DF5DE36E498EF8F2DC6AB1630441A87ABA6BE0F9` |
 | `gemini\rollback_marker.ps1` | `F28347557A2926DF2A792AD8F6282D98EE375F7A7DE391CC9C1576475C0EE887` |
-| `gemini\variabile_v467.ps1` | `7CB423815914930531CF4702AFA6118238C6C6930F4983E52E5042DB1D9207EF` |
+| `gemini\teste\test_pas5_filedata.ps1` | `F9E8B31D00EC55037D89B3A275B8BF005D4F2325A12C3CD2628259366669A87F` |
+| `gemini\variabile_v467.ps1` | `C1B575E18F980DAB60B54BE14CF5879D2B047B9F0CC59ED2DE37FE5341617592` |
 | `pornire\componente.json` | `2EDA30D93B66AB575776E9FDC61AAA75FEAFEC2B90C1AF8881B8EFBACE4CFFDA` |
 | `pornire\dezinstaleaza_sarcina_logare.ps1` | `AC42F08F6CA801D3672DCE848C6AF86AE6BFE68B36945AC0A47CAF7F66C75B81` |
 | `pornire\functii_pornire_N.ps1` | `16FABBD8BE2133760465A76C75D0517E1A7E2F5BB673521F6DD609683313359E` |
