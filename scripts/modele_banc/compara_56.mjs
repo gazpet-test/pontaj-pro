@@ -6,6 +6,8 @@
 //  - cheia vine DOAR din variabila de mediu ANTHROPIC_API_KEY; nu se scrie în fișiere, nu se afișează, nu intră în mesajele de eroare;
 //  - destinația e FIXĂ (DESTINATIE, paw-data\out\modele_56), fără opțiune care s-o schimbe; fiecare cale scrisă se verifică DUPĂ
 //    rezolvare (realpath): legături / joncțiuni, „..”, separatori în nume și fișiere existente = refuz (vezi destinatie());
+//    componentele existente se verifică ÎNAINTEA oricărei creări (se creează doar ultimul nivel); fișierele cumulate cu hard link
+//    (nlink > 1) = refuz, verificat pe handle-ul deschis (r3);
 //  - L22: înaintea apelului plătit se numără tokenii (count_tokens, gratuit) și se calculează costul MAXIM (intrare + max_tokens ieșire);
 //    plafonul (--plafon-usd, implicit 1 USD) e TOTAL, pe toate rulările: registrul durabil registru_cost.jsonl din destinație
 //    (rezervare scrisă cu fsync ÎNAINTEA fiecărui apel plătit, rezultat după), sub lacăt exclusiv (registru_cost.lock, creat cu O_EXCL,
@@ -17,8 +19,8 @@
 //  - L21: răspunsul se ia după tip (doar blocurile `text`), stop_reason se raportează (max_tokens / refusal = rezultat incomplet).
 // Fără dependențe: Node 20+ (fetch). Tarifele modelelor cunoscute vin din supabase/functions/_shared/modele.mjs.
 import { createHash, randomUUID } from 'node:crypto'
-import { appendFileSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, statSync,
-  unlinkSync, writeFileSync, writeSync } from 'node:fs'
+import { closeSync, constants as fsConstants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync,
+  statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { MODEL_SONNET, PRET } from '../../supabase/functions/_shared/modele.mjs'
@@ -212,22 +214,49 @@ export const COLOANE_REZUMAT = ['data', 'caz', 'documente_sha256', 'model', 'rep
 // ── destinația (P1: scrieri DOAR în dosarul fix, verificate după rezolvarea căii) ───────────────────────────────────────────
 const egaleCai = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b)
 const lstatSauNull = (p) => { try { return lstatSync(p) } catch (e) { if (e?.code === 'ENOENT') return null; throw e } }
+const { O_WRONLY, O_APPEND } = fsConstants
+
+/** Dosar obișnuit EXISTENT a cărui cale rezolvată (realpath: toate componentele, cu legături / joncțiuni / nume scurte 8.3
+ *  rezolvate) e identică cu cea scrisă; altfel Error. Nu creează nimic. */
+function verificaDosar(p, ce) {
+  const st = lstatSauNull(p)
+  if (!st) throw new Error(`${ce} ${p} nu există — refuz (nu se creează lanțul de dosare; doar ultimul nivel, după verificare)`)
+  if (st.isSymbolicLink() || !st.isDirectory()) throw new Error(`${ce} ${p} nu e un dosar obișnuit (legătură / joncțiune refuzată)`)
+  const real = realpathSync.native(p)
+  if (!egaleCai(real, p)) throw new Error(`${ce} ${p} se rezolvă în altă parte (${real}) — refuz`)
+}
+
+/** Handle-ul deschis pe calea `p` trebuie să fie un fișier obișnuit cu UN singur nume (nlink = 1: fără hard link spre alt loc),
+ *  același fișier ca intrarea din dosar (lstat după deschidere: nu legătură, același dispozitiv + index). Verificarea e pe handle,
+ *  deci prinde și o înlocuire făcută între verificarea căii și deschidere. */
+export function verificaHandle(fd, p) {
+  const f = fstatSync(fd, { bigint: true })
+  const l = lstatSync(p, { bigint: true })
+  if (!f.isFile() || f.nlink !== 1n || l.isSymbolicLink() || !l.isFile() || l.ino !== f.ino || l.dev !== f.dev) {
+    throw new Error(`${p} nu e un fișier obișnuit cu un singur nume (hard link / legătură / înlocuit) — refuz`)
+  }
+}
 
 /** Scrierile bancului, închise în `radacina` (în producție DOAR DESTINATIE — vezi depProductie). Nu atinge discul până la prima
- *  operație. Reguli: rădăcina e un dosar obișnuit a cărui cale rezolvată (realpath, cu toate legăturile / joncțiunile / numele
- *  scurte 8.3 rezolvate) e IDENTICĂ cu cea scrisă; numele sunt simple (fără separatori, „:”, „.”, „..”), cel mult dosar + fișier;
- *  dosarul părinte al fiecărei căi se reverifică prin realpath; fișierele de rezultat se creează doar noi (O_EXCL); fișierele
- *  cumulate (rezumat, registru) trebuie să fie fișiere obișnuite, nu legături. */
+ *  operație. Reguli: ÎNAINTEA oricărei creări, dosarul părinte al rădăcinii (paw-data\out) trebuie să existe și să fie un dosar
+ *  obișnuit a cărui cale rezolvată (realpath) e IDENTICĂ cu cea scrisă — deci nicio componentă existentă nu e legătură / joncțiune;
+ *  se creează doar ultimul nivel (rădăcina, fără `recursive`), apoi se reverifică; numele sunt simple (fără separatori, „:”, „.”,
+ *  „..”), cel mult dosar + fișier; dosarul părinte al fiecărei căi se reverifică prin realpath; fișierele de rezultat se creează
+ *  doar noi (O_EXCL); fișierele cumulate (rezumat, registru) trebuie să fie fișiere obișnuite cu un singur nume (nlink = 1), nu
+ *  legături, verificate pe handle-ul deschis (verificaHandle). */
 export function destinatie(radacina) {
   const rad = resolve(radacina)
   let verificata = false
   function pregateste() {
     if (verificata) return
-    mkdirSync(rad, { recursive: true })
-    const st = lstatSync(rad)
-    if (st.isSymbolicLink() || !st.isDirectory()) throw new Error(`destinația ${rad} nu e un dosar obișnuit (legătură / joncțiune refuzată)`)
-    const real = realpathSync.native(rad)
-    if (!egaleCai(real, rad)) throw new Error(`destinația ${rad} se rezolvă în altă parte (${real}) — refuz`)
+    const parinte = dirname(rad)
+    if (egaleCai(parinte, rad)) throw new Error(`destinația ${rad} e rădăcina unui disc — refuz`)
+    verificaDosar(parinte, 'dosarul părinte al destinației')      // componentele existente, ÎNAINTEA oricărei creări
+    if (!lstatSauNull(rad)) {
+      try { mkdirSync(rad) } catch (e) { if (e?.code !== 'EEXIST') throw e }   // doar ultimul nivel; EEXIST = reverificat mai jos
+    }
+    verificaDosar(parinte, 'dosarul părinte al destinației')
+    verificaDosar(rad, 'destinația')
     verificata = true
   }
   function cale(...parti) {
@@ -244,7 +273,26 @@ export function destinatie(radacina) {
     if (st.isSymbolicLink() || !st.isDirectory() || !egaleCai(realpathSync.native(parinte), parinte)) throw new Error(`dosarul ${parinte} nu e un dosar obișnuit din destinație — refuz`)
     return p
   }
-  const fisierObisnuit = (p) => { const l = lstatSauNull(p); if (l && (l.isSymbolicLink() || !l.isFile())) throw new Error(`${p} nu e un fișier obișnuit — refuz`); return l }
+  const fisierObisnuit = (p) => {
+    const l = lstatSauNull(p)
+    if (l && (l.isSymbolicLink() || !l.isFile() || l.nlink !== 1)) throw new Error(`${p} nu e un fișier obișnuit cu un singur nume (hard link / legătură) — refuz`)
+    return l
+  }
+  /** Adaugă la un fișier cumulat: deschis FĂRĂ creare (O_WRONLY | O_APPEND) dacă există, altfel creat nou (O_EXCL) cu antetul;
+   *  scrierea are loc doar după verificaHandle pe handle-ul deschis. */
+  function adaugaCumulat(p, continut, antet, durabil) {
+    fisierObisnuit(p)
+    let fd, nou = false
+    try { fd = openSync(p, O_WRONLY | O_APPEND) } catch (e) {
+      if (e?.code !== 'ENOENT') throw e
+      fd = openSync(p, 'wx'); nou = true
+    }
+    try {
+      verificaHandle(fd, p)
+      writeSync(fd, nou && antet ? antet + continut : continut)
+      if (durabil) fsyncSync(fd)
+    } finally { closeSync(fd) }
+  }
   return {
     get radacina() { return rad },
     /** Dosar NOU direct în destinație (existent = refuz, nu se amestecă rulările). Întoarce calea absolută. */
@@ -258,20 +306,13 @@ export function destinatie(radacina) {
     /** Fișier NOU într-un dosar al rulării (existent = refuz, inclusiv o legătură pusă dinainte). */
     scrieNou(dosar, nume, continut) { writeFileSync(cale(dosar, nume), continut, { flag: 'wx' }) },
     /** Adaugă la un fișier cumulat din rădăcină; îl creează (cu antet) doar dacă lipsește. */
-    adaugaLa(nume, continut, antet) {
-      const p = cale(nume)
-      if (!fisierObisnuit(p)) writeFileSync(p, antet + continut, { flag: 'wx' })
-      else appendFileSync(p, continut)
-    },
+    adaugaLa(nume, continut, antet) { adaugaCumulat(cale(nume), continut, antet, false) },
+    /** Verifică dinainte un fișier cumulat (lipsă = bine; altfel fișier obișnuit cu un singur nume), fără să scrie. */
+    verificaCumulat(nume) { fisierObisnuit(cale(nume)) },
     /** Textul unui fișier din rădăcină sau null dacă lipsește. */
     citesteText(nume) { const p = cale(nume); return fisierObisnuit(p) ? readFileSync(p, 'utf8') : null },
     /** O linie adăugată durabil (fsync înainte de întoarcere). */
-    adaugaDurabil(nume, linie) {
-      const p = cale(nume)
-      fisierObisnuit(p)
-      const fd = openSync(p, 'a')
-      try { writeSync(fd, linie); fsyncSync(fd) } finally { closeSync(fd) }
-    },
+    adaugaDurabil(nume, linie) { adaugaCumulat(cale(nume), linie, null, true) },
     /** Fișier creat atomic, doar dacă nu există (O_EXCL); existent = Error cu code EEXIST. */
     creeazaExclusiv(nume, continut) {
       const fd = openSync(cale(nume), 'wx')
@@ -427,7 +468,8 @@ export async function ruleaza(cfg, dep) {
   registru.ia()
   try {
     const st = registru.stare()
-    const blocate = st.nerezolvate.filter((e) => plan.some((p) => p.identitate === e.identitate))
+    dest.verificaCumulat('rezumat.csv')   // r3: rezumatul cu hard link / legătură = refuz ÎNAINTEA apelurilor plătite, nu după
+    const blocate =st.nerezolvate.filter((e) => plan.some((p) => p.identitate === e.identitate))
     if (blocate.length) {
       throw new Error(`apel cu rezultat necunoscut în registru (${blocate.map((e) => `${e.id}: ${e.model} r${e.repetare}`).join('; ')}) — nu se reia automat. ` +
         'Verifică în consola Anthropic și închide-l cu --reconciliaza <id> --cost-real-usd <cost>. Niciun apel plătit')

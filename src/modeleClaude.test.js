@@ -54,8 +54,11 @@ describe('modele.mjs — valorile de azi (22.12.2026)', () => {
 // declarată prin linia ei completă (fără spațiile de la capete), iar multisetul liniilor găsite trebuie să fie IDENTIC cu cel declarat.
 // Un apel nou cu un ID deja permis (altă linie sau aceeași linie încă o dată) pică testul. Pe lângă ID-urile întregi, garda caută și
 // construcțiile evidente din bucăți (TIPAR_PARTI): un text care e doar „claude” / „claude-” / „claude-<familie>[-]” (concatenare,
-// join, replace) și șabloanele în care „claude-” / „claude-<familie>-” e urmat de o interpolare (JS sau f-string Python). Nu e o garanție contra oricărei ascunderi
-// (ex. litere lipite caracter cu caracter), ci contra formelor evidente; abaterile se decid la review.
+// join, replace) și șabloanele în care „claude-” / „claude-<familie>-” e urmat de o interpolare (JS sau f-string Python).
+// LIMITA DECLARATĂ (r3, după Jakarinos r2 P2): e o gardă de DISCIPLINĂ (nimeni nu scrie din greșeală un ID în afara modele.mjs),
+// nu de securitate. Prinde literalele întregi și construcțiile pe părți ÎNTREGI („claude” / „claude-<familie>” + restul); NU prinde
+// bucăți arbitrare de text (ex. „claude-son” + „net-5-5”, litere lipite una câte una, codificări). O asemenea ascundere e
+// intenționată și se oprește la review, nu aici; testul „limita declarată” de mai jos fixează asta ca să nu fie luată drept garanție.
 const DIRECTOARE = ['supabase/functions', 'src']
 const EXTENSII = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.json', '.sql', '.md', '.html', '.css', '.txt', '.py', '.sh', '.yml', '.yaml'])
 const SINGURA_SURSA = 'supabase/functions/_shared/modele.mjs'
@@ -200,6 +203,15 @@ describe('garda: ID-urile de model Claude stau doar în _shared/modele.mjs', () 
     const g = 'src/HrAutorizatiiCitire.jsx'
     const cuJoin = readFileSync(join(ROOT, g), 'utf8') + `\nconst m = ['${CL}', 'sonnet', '5-5'].join('-')\n`
     expect(diferentaMultiset(aparitii(cuJoin, TIPAR_PARTI).map((x) => x.linie), EXCEPTII_PARTI[g]).inPlus).toHaveLength(1)
+  })
+
+  it('limita declarată: bucățile ARBITRARE de text nu sunt prinse (gardă de disciplină, nu de securitate — vezi antetul gărzii)', () => {
+    // Exemplul din Jakarinos r2: „claude-son” + „net-5-5” dă un ID întreg, dar nicio parte nu e „claude” sau „claude-<familie>”.
+    // Dacă garda ajunge vreodată să-l prindă, acest test pică: atunci se actualizează antetul și descrierea PR-ului, nu se șterge.
+    const q = (s) => `'${s}'`
+    const ascuns = `${q(CL + '-son')} + ${q('net-5-5')}`
+    expect(ascuns.match(TIPAR), ascuns).toBeNull()
+    expect(ascuns.match(TIPAR_PARTI), ascuns).toBeNull()
   })
 
   it('literalele din excepții = constantele pe care le dublează', () => {

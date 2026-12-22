@@ -6,7 +6,8 @@ costul și durata. Nu atinge ERP-ul și baza de date: doar Anthropic API + fiși
 
 Rezultatele merg **doar** în `C:\Users\Public\paw-data\out\modele_56\` (NU în repo): un dosar pe rulare + `rezumat.csv` cumulat +
 registrul de cost. Destinația e fixă, nu există opțiune care s-o schimbe. Scriptul refuză dacă dosarul (sau un dosar din el) e o
-legătură / joncțiune spre altă parte, și nu suprascrie fișiere existente.
+legătură / joncțiune spre altă parte, și nu suprascrie fișiere existente. `paw-data\out` trebuie să existe deja: scriptul îl verifică
+ÎNAINTE de a crea ceva și creează doar `modele_56`. `rezumat.csv` și registrul cu hard link (alt nume spre același fișier) = refuz.
 
 ## Siguranță
 
@@ -76,5 +77,6 @@ documentele și plafoanele de ieșire de acolo.
 
 ## Testele
 
-`npx vitest run scripts/modele_banc/compara_56.test.js` (fără rețea: fetch fals; destinația și registrul pe un dosar temporar real,
-lacătul probat și cu două procese Node pornite deodată).
+`npx vitest run scripts/modele_banc/` (fără rețea: fetch fals; destinația și registrul pe un dosar temporar real, lacătul probat și
+cu două procese Node pornite deodată; `compara_56.cursa.test.js` înlocuiește fișierul cumulat cu un hard link între verificare și
+deschidere).

@@ -3,13 +3,14 @@
 // pe disc; lacătul se probează și cu două procese Node separate, pornite deodată (barieră pe fișier).
 import { describe, it, expect, afterAll } from 'vitest'
 import { execFile } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync,
+  writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {
   citesteArgumente, tarif, rata, costMaxim, costReal, construiesteContinut, corpCerere, textRaspuns, numere, diferentaNumere, ruleaza,
-  destinatie, deschideRegistru, stareRegistru, reconciliaza, identitateApel, depProductie,
+  destinatie, deschideRegistru, stareRegistru, reconciliaza, identitateApel, depProductie, verificaHandle,
   URL_MESAJE, URL_NUMARARE, COLOANE_REZUMAT, DESTINATIE, REGISTRU, LACAT,
 } from './compara_56.mjs'
 import { ID, MODEL_SONNET, MODEL_HAIKU } from '../../supabase/functions/_shared/modele.mjs'
@@ -193,6 +194,70 @@ describe('P1 — destinația fixă, verificată după rezolvarea căii', () => {
     symlinkSync(afara, join(rad, REGISTRU), 'junction')
     expect(() => d.adaugaDurabil(REGISTRU, '{}\n')).toThrow(/fișier obișnuit/)
     expect(readdirSync(afara)).toEqual([])
+  })
+})
+
+describe('P1 r3 — nimic creat înaintea verificării; hard link-uri refuzate', () => {
+  it('părintele destinației (paw-data\\out) = joncțiune spre „repo” și modele_56 lipsă: refuz și modele_56 NU apare în repo', () => {
+    const repo = tmp('banc56-repo-'), sus = tmp()
+    symlinkSync(repo, join(sus, 'out'), 'junction')
+    const d = destinatie(join(sus, 'out', 'modele_56'))
+    expect(() => d.dosarNou('r1')).toThrow(/legătură|altă parte/)
+    expect(() => d.creeazaExclusiv(LACAT, 'x')).toThrow(/legătură|altă parte/)
+    expect(() => d.adaugaLa('rezumat.csv', 'x\n', 'a\n')).toThrow(/legătură|altă parte/)
+    expect(readdirSync(repo)).toEqual([])
+  })
+  it('o componentă mai sus = joncțiune (părintele e dosar obișnuit, dar se rezolvă în altă parte): refuz, nimic creat', () => {
+    const repo = tmp('banc56-repo-'), sus = tmp()
+    mkdirSync(join(repo, 'out'))
+    symlinkSync(repo, join(sus, 'paw-data'), 'junction')
+    const d = destinatie(join(sus, 'paw-data', 'out', 'modele_56'))
+    expect(() => d.dosarNou('r1')).toThrow(/altă parte/)
+    expect(readdirSync(join(repo, 'out'))).toEqual([])
+  })
+  it('părintele lipsă = refuz, fără crearea lanțului de dosare; părinte bun + rădăcină lipsă = se creează doar rădăcina', () => {
+    const sus = tmp()
+    expect(() => destinatie(join(sus, 'lipsa', 'modele_56')).dosarNou('r1')).toThrow(/nu există/)
+    expect(readdirSync(sus)).toEqual([])
+    const d = destinatie(join(sus, 'modele_56'))
+    d.dosarNou('r1')
+    expect(readdirSync(sus)).toEqual(['modele_56'])
+    expect(readdirSync(join(sus, 'modele_56'))).toEqual(['r1'])
+  })
+  it('rezumat.csv / registrul = hard link spre un fișier din „repo”: refuz, fișierul din repo rămâne neatins', () => {
+    const rad = tmp(), repo = tmp('banc56-repo-'), d = destinatie(rad)
+    const tinta = join(repo, 'fisier_repo.txt')
+    writeFileSync(tinta, 'original\n')
+    linkSync(tinta, join(rad, 'rezumat.csv'))
+    linkSync(tinta, join(rad, REGISTRU))
+    expect(() => d.adaugaLa('rezumat.csv', 'x\n', 'a\n')).toThrow(/un singur nume/)
+    expect(() => d.adaugaDurabil(REGISTRU, '{}\n')).toThrow(/un singur nume/)
+    expect(() => d.citesteText(REGISTRU)).toThrow(/un singur nume/)
+    expect(() => d.verificaCumulat('rezumat.csv')).toThrow(/un singur nume/)
+    expect(readFileSync(tinta, 'utf8')).toBe('original\n')
+  })
+  it('verificarea e pe handle-ul deschis: fișier cu hard link sau altul decât cel din dosar = refuz; fișierul simplu trece', () => {
+    const rad = tmp(), repo = tmp('banc56-repo-')
+    const simplu = join(rad, 'simplu.txt'), legat = join(repo, 'legat.txt'), altul = join(rad, 'altul.txt')
+    writeFileSync(simplu, 'a'); writeFileSync(legat, 'b'); writeFileSync(altul, 'c')
+    linkSync(legat, join(rad, 'link.txt'))
+    const cu = (p, q, f) => { const fd = openSync(p, 'r'); try { return f(fd, q) } finally { closeSync(fd) } }
+    expect(() => cu(simplu, simplu, verificaHandle)).not.toThrow()
+    expect(() => cu(join(rad, 'link.txt'), join(rad, 'link.txt'), verificaHandle)).toThrow(/un singur nume/)
+    expect(() => cu(altul, simplu, verificaHandle)).toThrow(/înlocuit/)   // handle pe alt fișier decât intrarea verificată
+  })
+  it('rularea cu registrul sau rezumatul = hard link: refuz ÎNAINTEA oricărui apel plătit, fișierul din repo neatins', async () => {
+    for (const nume of [REGISTRU, 'rezumat.csv']) {
+      const rad = tmp(), repo = tmp('banc56-repo-')
+      const tinta = join(repo, 'fisier_repo.txt')
+      writeFileSync(tinta, nume === REGISTRU ? '' : 'original\n')
+      linkSync(tinta, join(rad, nume))
+      const w = lume({ rad })
+      await expect(ruleaza(w.cfg, w.dep), nume).rejects.toThrow(/un singur nume/)
+      expect(w.platite(), nume).toEqual([])
+      expect(readFileSync(tinta, 'utf8'), nume).toBe(nume === REGISTRU ? '' : 'original\n')
+      expect(existsSync(join(rad, LACAT)), nume).toBe(false)
+    }
   })
 })
 
