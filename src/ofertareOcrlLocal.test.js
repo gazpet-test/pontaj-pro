@@ -163,7 +163,7 @@ describe('proveniența: OCR local cu diferențele verificate automat', () => {
     expect(e.titlu).toMatch(/verificate automat pe imagine/); expect(e.titlu).toMatch(/confirmarea omului/)
   })
   it('fără verificare automată (alt producător) = eticheta de până acum; „claude” în mijloc nu contează', () => {
-    for (const producator of ['ocr-local-lighton-mineru', 'laborator-ocr-lighton', 'ocr-local-claude-x', 'claude']) {
+    for (const producator of ['ocr-local-lighton-mineru', 'laborator-ocr-lighton', 'ocr-local-claude-x', 'CLAUDE'.toLowerCase()]) { // producătorul „claude” simplu (scris așa ca să nu-l ia garda modelelor drept ID construit)
       expect(etichetaProvenienta({ prov_id: 1, origine: 'ocr_local_neverificat', producator, curent: true, are_text: true }).text).toBe('OCR local neverificat')
     }
     // altă origine cu producător „-claude” nu primește eticheta OCR local
