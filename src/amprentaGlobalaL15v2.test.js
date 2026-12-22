@@ -357,7 +357,8 @@ describe('manifestul si comparatorul de liste', () => {
 
 describe('runnerul — runda 15', () => {
   it('fara optiunile noi: linia psql veche neschimbata, biblioteca incarcata doar cu optiunile', () => {
-    expect(RUN).toContain('"$PSQL" -X -q -v ON_ERROR_STOP=1 --single-transaction -f "$DIR/0_prolog.sql" -f "$DIR/1_pre.sql" -f "$COPIE" -f "$DIR/3_inreg.sql" "${CONN[@]}"')
+    // runda 21 (garda porților): fotografia după 1_pre, comparația imediat după copie; restul liniei neschimbat (src/portiGarda.test.js)
+    expect(RUN).toContain('"$PSQL" -X -q -v ON_ERROR_STOP=1 --single-transaction -f "$DIR/0_prolog.sql" -f "$DIR/1_pre.sql" -f "$P_INA" -f "$COPIE" -f "$DIR/4_porti_dupa.sql" -f "$DIR/3_inreg.sql" "${CONN[@]}"')
     // runda 18: biblioteca se incarca si cu --plafon-extins (fara optiunile L15 doar la --genereaza-in, pentru generatorul de manifest); runda 20: si cu acordul de zi
     const i = RUN.indexOf('. "$LIB_AG"'), garda = RUN.lastIndexOf('if [ -n "$AG_MD5" ] || [ "$EXTINS" = 1 ] || [ -n "$ZI_ACORD" ]; then', i)
     expect(i > 0 && garda > 0 && RUN.slice(garda, i).split('\nfi').length === 1).toBe(true)
@@ -366,7 +367,7 @@ describe('runnerul — runda 15', () => {
     const a = RUN.indexOf('{ [ -z "$PAS_1" ] || cat "$PAS_1"; cat "$DIR/1_pre.sql"; } > "$DIR/m_rest.sql"'), b = RUN.indexOf('cat "$DIR/2_ag_inainte.sql" >> "$DIR/m_rest.sql"'),
       c = RUN.indexOf('POZ_COPIE="$(lm_octeti "$DIR/m_rest.sql")"')
     expect(a > 0 && b > a && c > b).toBe(true)
-    expect(RUN).toContain('{ cat "$COPIE"; lm_sep; cat "$DIR/3_inreg.sql"; [ -z "$AG_MD5" ] || cat "$DIR/4_ag_dupa.sql"; lm_timp "$NUME"; lm_fin')
+    expect(RUN).toContain('{ cat "$COPIE"; lm_sep; cat "$DIR/4_porti_dupa.sql"; cat "$DIR/3_inreg.sql"; [ -z "$AG_MD5" ] || cat "$DIR/4_ag_dupa.sql"; lm_timp "$NUME"; lm_fin')
   })
   it('17.11.2026: validarile runnerului NESCHIMBATE (trecerea comuna retrasa la review r1-r2); md5-ul pe familii doar unde se tipareste', () => {
     const V = LIB.slice(LIB.indexOf('ag_sql_valid() {'), LIB.indexOf('# ag_tag'))

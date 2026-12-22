@@ -19,6 +19,8 @@ export const SURSE_ADMIN = [
   { id: 'gmail', label: 'Proiecte fără etichetă Gmail', module: 'executie', ownerOnly: true, path: '/executie' },
   // 04.11.2026 (20261130d): soldul SMSLink sub prag / citire veche / eroare — vederea v_sms_sold (din fn_sold_sms_citeste: doar owner, și în BD)
   { id: 'sms_sold', label: 'SMS · sold SMSLink', module: 'sms', ownerOnly: true, path: '/admin?tab=sms' },
+  // 20270309a (refacerea PR #1378): porțile de siguranță ale bazei (Izometrie, portal …) care nu mai sunt verzi — v_porti_alerte, doar owner (și în BD)
+  { id: 'porti', label: 'Porți de siguranță', module: 'admin_alerte', ownerOnly: true, path: '/admin?tab=automatizari' },
 ]
 
 // Cheia transversală este explicită inclusiv pentru owner. Nu moștenește dreptul HR.
@@ -335,6 +337,51 @@ export const SELECT_ADMIN = {
   v_admin_conturi_alerte: 'id,cod,profile_id,email,tip_cont,is_owner,employee_id,employee_name,employee_active,termination_date,banned_until,jurnal_id,inchis_la,candidati,alocari',
   executie_proiecte: 'id,nume,cod_intern,eticheta_gmail,filtru_gmail_from,filtru_gmail_subject,filtru_gmail_query,activ',
   v_sms_sold: 'id,credit,citit_la,eroare,eroare_la,prag,sub_prag,citire_veche,eroare_dupa_citire,alerta,furnizor_ultim,furnizor_la,simulator,monitorizare_oprita,furnizor_neconfigurat',
+  v_porti_alerte: 'id,functie,stare,lipsuri,rosu_din,verificat_la',
+}
+
+// ---- Porți de siguranță (20270309a) ---------------------------------------------------------
+// Starea o decide BD-ul (fn_porti_verifica scrie porti_stare; fn_porti_alerte = doar ce nu e verde + „neverificat”).
+// Aici doar textul. Modulul = partea din nume dintre fn_ și _porti (fn_izo_porti_lipsa → izo).
+const MODULE_PORTI = { izo: 'Izometrie', portal: 'Portal angajat', probe: 'Probe' }
+export function modulPoarta(functie) {
+  const m = /^fn_([a-z0-9]+)_porti/.exec(String(functie || ''))
+  return m ? (MODULE_PORTI[m[1]] || m[1]) : 'necunoscut'
+}
+const MARCAJ = 'PORTI_GARDA:'
+const textLipsa = l => String(l).startsWith(MARCAJ) ? String(l).slice(MARCAJ.length) : String(l)
+export function alertePorti(rows, acum = Date.now()) {
+  return (rows || []).flatMap(r => {
+    const lipsuri = Array.isArray(r.lipsuri) ? r.lipsuri : []
+    if (r.stare === 'neverificat') {
+      const ultima = r.verificat_la && Number.isFinite(Date.parse(r.verificat_la)) ? r.verificat_la : null
+      return [alerta('porti', 'verificare', {
+        title: ultima ? 'Verificarea automată a porților nu a mai rulat de peste 2 ore' : 'Verificarea automată a porților nu rulează încă',
+        reference: ultima ? `Ultima verificare: ${new Date(ultima).toLocaleString('ro-RO', { timeZone: 'Europe/Bucharest', dateStyle: 'short', timeStyle: 'short' })}` : 'Nicio verificare înregistrată',
+        priority: 'missing', timestamp: ultima ? new Date(Math.min(Date.parse(ultima), acum)).toISOString() : null,
+        owner: 'Owner',
+        impact: 'Starea porților e necunoscută: o poartă roșie nu ar apărea aici. Pornește (sau repornește) verificarea periodică.',
+        reason: 'Calculat în BD (fn_porti_alerte) din momentul ultimei verificări. Necunoscut nu înseamnă verde.',
+        locator: 'v_porti_alerte · verificare',
+      })]
+    }
+    if (!['rosu', 'eroare', 'absenta'].includes(r.stare)) return []
+    const modul = modulPoarta(r.functie)
+    const titlu = r.stare === 'absenta' ? `Poarta ${modul} a dispărut din bază (${r.functie})`
+      : r.stare === 'eroare' ? `Poarta ${modul} nu se poate verifica (${r.functie})`
+        : `Poarta ${modul} e roșie (${r.functie}): ${lipsuri.length} ${lipsuri.length === 1 ? 'lipsă' : 'lipsuri'}`
+    const primele = lipsuri.slice(0, 5).map(textLipsa).join(' · ')
+    return [alerta('porti', r.functie, {
+      title: titlu,
+      reference: primele + (lipsuri.length > 5 ? ` · și încă ${lipsuri.length - 5}` : ''),
+      priority: 'critical',
+      timestamp: r.rosu_din && Number.isFinite(Date.parse(r.rosu_din)) ? r.rosu_din : null,
+      owner: 'Owner · modulul porții',
+      impact: 'O protecție a bazei de date nu mai e întreagă. Nu livra migrări pe modul până nu se lămurește; cere analiza lipsurilor.',
+      reason: 'Calculat în BD (fn_porti_verifica): funcția porții întoarce lipsurile găsite. „Din” = prima verificare care a găsit-o roșie, nu momentul exact al defectului.',
+      locator: `v_porti_alerte · ${r.functie}`,
+    })]
+  })
 }
 
 // Proiect activ fără etichetă Gmail: corespondența lui rămâne nesortată (sau ajunge în coada „de repartizat”).
@@ -430,6 +477,7 @@ export async function incarcaSursaAdmin(client, source, profile, { signal, now =
     if (source.id === 'conturi') rows = alerteConturi(await read('v_admin_conturi_alerte'), today)
     if (source.id === 'polite') rows = alertePolite(await read('v_polite_scadente', q => q, 'cheie'))
     if (source.id === 'sms_sold') rows = alerteSmsSold((await read('v_sms_sold'))[0] ?? null, now.getTime())
+    if (source.id === 'porti') rows = alertePorti(await read('v_porti_alerte'), now.getTime())
     if (source.id === 'gmail') rows = alerteGmail(await read('executie_proiecte', q => q.eq('activ', true)))
     if (source.id === 'firma') rows = alerteFirma(await read('documente_firma', q => q.eq('activ', true)), today)
     if (source.id === 'flota') {
