@@ -3,6 +3,9 @@
 -- (ROLLBACK): nu lasa nimic in urma. Baza: scripts/pglite/test_concedii_pe_luni_local.mjs (PGlite) sau clona (coordonatoarea).
 -- Asteptarile sunt scrise din cerere (brief 22.12), cu zilele numarate de mana (2030-03-04 = luni), nu din codul migrarii.
 -- Angajati sintetici 990601..990603, zile in 2030 (viitor: o perioada ramane deschisa pana la o zi pontata cu altceva / weekend).
+-- r3 (proba clonei 22.12.2026): fixture-urile scriu coloanele NOT NULL fara implicit ale schemei reale (employees.department) si o garda le
+-- verifica pe toate inaintea primului INSERT; pe clona (diurna reala, nu sonda) ordinea la DELETE se masoara cu un trigger-sonda AFTER ROW pus
+-- doar in tranzactia probei; notificarile se numara doar pe cele de semnalare ale angajatului de proba.
 BEGIN;
 SELECT set_config('request.jwt.claim.sub', '', true), set_config('request.jwt.claims', '', true);
 CREATE FUNCTION pg_temp.ok(p_et text, p_cond boolean) RETURNS void LANGUAGE plpgsql AS $t$
@@ -22,7 +25,41 @@ $t$;
 
 SELECT pg_temp.ok('calendarul nu are zile pe intervalul probei (altfel numaratorile de mai jos nu se aplica)',
   NOT EXISTS (SELECT 1 FROM public.calendar_days cd WHERE cd.date BETWEEN '2030-03-01' AND '2030-11-30'));
-INSERT INTO public.employees (id, name, active) VALUES (990601, 'T_LUNI_UNU', true), (990602, 'T_LUNI_DOI', true), (990603, 'T_LUNI_TREI', true);
+-- r3 (proba clonei 22.12: employees.department NOT NULL): fixture-urile scriu TOATE coloanele NOT NULL fara valoare implicita ale tabelelor
+-- in care insereaza, dupa schema reala. Garda: orice alta coloana NOT NULL fara implicit (nici identitate / generata) pe aceste tabele = refuz
+-- cu lista completa, inaintea primului INSERT (nu o coloana pe rulare). Coloanele scrise de fixture-uri, pe tabel:
+--   employees: id, name, department, active; pontaj_records: employee_id, date, norma;
+--   hr_cereri_concediu: employee_id, an, data_start, data_sfarsit, nr_zile_lucratoare, status, sursa, observatii (+ scan_path / semnat_mp_*)
+SELECT pg_temp.ok('fixture: nicio coloana NOT NULL fara implicit nescrisa de proba (' || coalesce(x.l, '-') || ')', x.l IS NULL)
+  FROM (SELECT string_agg(c.relname || '.' || a.attname, ', ' ORDER BY c.relname, a.attnum) AS l
+          FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
+         WHERE c.oid IN ('public.employees'::regclass, 'public.pontaj_records'::regclass, 'public.hr_cereri_concediu'::regclass)
+           AND a.attnum > 0 AND NOT a.attisdropped AND a.attnotnull AND NOT a.atthasdef AND a.attidentity = '' AND a.attgenerated = ''
+           AND (c.relname, a.attname) NOT IN (('employees', 'id'), ('employees', 'name'), ('employees', 'department'), ('employees', 'active'),
+                 ('pontaj_records', 'employee_id'), ('pontaj_records', 'date'), ('pontaj_records', 'norma'),
+                 ('hr_cereri_concediu', 'employee_id'), ('hr_cereri_concediu', 'an'), ('hr_cereri_concediu', 'data_start'),
+                 ('hr_cereri_concediu', 'data_sfarsit'), ('hr_cereri_concediu', 'nr_zile_lucratoare'), ('hr_cereri_concediu', 'status'),
+                 ('hr_cereri_concediu', 'sursa'), ('hr_cereri_concediu', 'observatii'))) x;
+INSERT INTO public.employees (id, name, department, active)
+VALUES (990601, 'T_LUNI_UNU', 'proba 20270310b', true), (990602, 'T_LUNI_DOI', 'proba 20270310b', true), (990603, 'T_LUNI_TREI', 'proba 20270310b', true);
+-- Sonda ordinii la DELETE (A3 / A8). Pe schelet (PGlite) functia de diurna ESTE sonda; pe clona / productie corpul real nu scrie gazpet.t_diurna,
+-- deci proba pune, DOAR in aceasta tranzactie (ROLLBACK-ul o scoate), un trigger-sonda de ACELASI tip (AFTER ROW la DELETE): ordinea dovedita
+-- (toate evenimentele AFTER ROW ale instructiunii inaintea celui AFTER STATEMENT al refacerii) e aceeasi pentru orice trigger AFTER ROW.
+DO $t$ BEGIN
+  IF (SELECT strpos(p.prosrc, 'gazpet.t_diurna') FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_pontaj_warn_diurna_retroactiv()')) IS DISTINCT FROM 0 THEN
+    RAISE NOTICE 'sonda ordinii: functia de diurna a scheletului';
+    RETURN;
+  END IF;
+  EXECUTE $s$CREATE FUNCTION public.t_sonda_diurna_20270310b() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+BEGIN
+  PERFORM set_config('gazpet.t_diurna', coalesce(nullif(current_setting('gazpet.t_diurna', true), ''), '') || '[' || OLD.employee_id || ' ' || OLD.date || ' '
+    || coalesce((SELECT string_agg(c.data_start || '..' || c.data_sfarsit, ',' ORDER BY c.data_start, c.id) FROM public.hr_cereri_concediu c
+                  WHERE c.employee_id = OLD.employee_id AND c.status NOT IN ('respinsa', 'anulata')), '-') || ']', true);
+  RETURN OLD;
+END $f$$s$;
+  EXECUTE 'CREATE TRIGGER t_sonda_diurna_20270310b AFTER DELETE ON public.pontaj_records FOR EACH ROW EXECUTE FUNCTION public.t_sonda_diurna_20270310b()';
+  RAISE NOTICE 'sonda ordinii: trigger-sonda AFTER ROW in tranzactia probei (corpul real al diurnei nu e sonda)';
+END $t$;
 
 -- A1. perioada 27.03-02.04 (cu weekendul pontat CO), inchisa de 03.04 pontat N: doua cereri, cate una pe luna
 --     27.03 mi, 28 j, 29 v, 30 s, 31 d -> 3 zile lucratoare; 01.04 l, 02.04 ma -> 2
@@ -60,20 +97,24 @@ SELECT pg_temp.ok('A3 zilele deschise anulate ca CONSOLIDARE (2)',
 INSERT INTO public.hr_cereri_concediu (employee_id, an, data_start, data_sfarsit, nr_zile_lucratoare, status, sursa, scan_path, observatii)
 VALUES (990602, 2030, '2030-05-06', '2030-05-08', 3, 'depusa', 'import_scanat', 'concedii/990602/scan_t.pdf', 'scan de proba');
 CREATE TEMP TABLE t_scan AS SELECT to_jsonb(c) AS r FROM public.hr_cereri_concediu c WHERE c.employee_id = 990602;
-CREATE TEMP TABLE t_notif AS SELECT count(*) AS n FROM public.notifications;
+-- r3: doar notificarile de semnalare ale angajatului de proba (pe clona, trigger-ele reale pot scrie si alte notificari)
+CREATE FUNCTION pg_temp.notif_doi() RETURNS bigint LANGUAGE sql AS $t$
+  SELECT count(*) FROM public.notifications n WHERE n.title = '⚠️ Concediu: cerere diferită de pontaj' AND n.message LIKE '%(T_LUNI_DOI, %'
+$t$;
+CREATE TEMP TABLE t_notif AS SELECT pg_temp.notif_doi() AS n;
 INSERT INTO public.pontaj_records (employee_id, date, norma) VALUES (990602, '2030-05-06', 'CO'), (990602, '2030-05-07', 'N');
 SELECT pg_temp.ok('A4 nicio cerere automata peste cea scanata: ' || pg_temp.active(990602), pg_temp.active(990602) = '05-06..05-08:3');
 SELECT pg_temp.ok('A4 cererea scanata neschimbata',
   (SELECT to_jsonb(c) FROM public.hr_cereri_concediu c WHERE c.employee_id = 990602) = (SELECT r FROM t_scan));
 SELECT pg_temp.ok('A4 semnalata o data (07.05)',
   (SELECT count(*) FROM public.hr_concediu_auto_jurnal j WHERE j.employee_id = 990602 AND j.actiune = 'semnalata' AND j.zile = ARRAY['2030-05-07'::date]) = 1
-  AND (SELECT count(*) FROM public.notifications) = (SELECT n FROM t_notif) + 1);
+  AND pg_temp.notif_doi() = (SELECT n FROM t_notif) + 1);
 UPDATE public.pontaj_records SET norma = 'N' WHERE employee_id = 990602 AND date = '2030-05-07';
-SELECT pg_temp.ok('A4 aceeasi semnalare nu se repeta', (SELECT count(*) FROM public.notifications) = (SELECT n FROM t_notif) + 1);
+SELECT pg_temp.ok('A4 aceeasi semnalare nu se repeta', pg_temp.notif_doi() = (SELECT n FROM t_notif) + 1);
 INSERT INTO public.pontaj_records (employee_id, date, norma) VALUES (990602, '2030-05-08', 'N');
 SELECT pg_temp.ok('A4 set nou de zile = semnalare noua',
   (SELECT count(*) FROM public.hr_concediu_auto_jurnal j WHERE j.employee_id = 990602 AND j.actiune = 'semnalata') = 2
-  AND (SELECT count(*) FROM public.notifications) = (SELECT n FROM t_notif) + 2
+  AND pg_temp.notif_doi() = (SELECT n FROM t_notif) + 2
   AND (SELECT to_jsonb(c) FROM public.hr_cereri_concediu c WHERE c.employee_id = 990602) = (SELECT r FROM t_scan));
 
 -- A5. cerere automata NESEMNATA veche peste doua luni (28.08-03.09) -> re-taiere sigura; cererea SEMNATA peste doua luni ramane

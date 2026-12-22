@@ -55,3 +55,17 @@ perioadei de CO, fara dubluri cu cererile scanate, refacute cand se scot zile CO
   intai ecranul vechi, apoi revenirea BD.
 - Consecinta la prima rulare dupa aplicare: cererile automate nesemnate din an care trec peste luna sau nu mai corespund pontajului se
   anuleaza si se refac (HR primeste o notificare cumulata). De previzualizat pe clona cu planul de mai sus.
+- Runda 3 (22.12.2026, dupa proba clonei): proba SQL scrie `employees.department` (NOT NULL fara implicit pe productie) si refuza din prima,
+  cu lista completa, orice alta coloana NOT NULL fara implicit nescrisa de fixture-uri; pe clona (diurna reala) ordinea la DELETE se masoara
+  cu un trigger-sonda AFTER ROW pus doar in tranzactia probei. Baza PGlite are acum constrangerea productiei (testul de dinainte pica pe ea
+  exact ca pe clona). Verde 68/68 (t5 forma clonei, t6 previzualizarea).
+
+## Previzualizarea pe productie (doar citire)
+
+`supabase/tests/20270310b_previzualizare_productie.sql`: o singura interogare (CTE-uri) intr-o tranzactie READ ONLY anulata la final, fara
+functii / tabele create. Calculeaza pe datele de azi ce face PRIMA consolidare dupa aplicare (`fn_concediu_consolidare(NULL, NULL)` fara JWT):
+cererile create (pe angajat si pe luni), cererile anulate cu motivul, semnalarile catre HR, numarul de notificari si valoarea intoarsa.
+Planul e corpul `fn_concediu_plan_auto` din migrare, copiat VERBATIM cu trei inlocuiri mecanice (parametrii -> fereastra angajatului,
+predicatul `fn_concediu_auto_modificabila` -> corpul lui); paritatea textuala si paritatea cu jurnalul primei consolidari pe date sintetice
+(toate motivele, fereastra extinsa, perioada deschisa, cereri semnate / scanate) sunt verificate in t6, cu 4 mutanti prinsi. Pe clona:
+previzualizarea inainte de consolidare = cea de pe productie; dupa consolidare, jurnalul = sectiunea "1 detaliu" (comanda in antetul fisierului).
