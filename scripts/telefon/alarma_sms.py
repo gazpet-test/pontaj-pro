@@ -249,7 +249,7 @@ class Pregatire:
 # Structura MASURATA pe telefonul real (Google Messages, ecran 1080x2340, deschis cu SENDTO smsto:<numar>; r4). Nodurile se recunosc dupa resource-id
 # (Compose: eticheta de test, cu sau fara prefixul „<pachet>:id/”) si dupa ARBORE (containerul), nu dupa pozitie:
 #   ConversationScreenUi (exact unul)
-#     top_app_bar (exact unul, in ConversationScreenUi) -> sub el se accepta DOAR: butoanele cu descrierile din BUTOANE_ANTET (fiecare cel mult o data,
+#     top_app_bar (exact unul, in ConversationScreenUi) -> sub el se accepta DOAR: butoanele cu descrierile din BUTOANE_ANTET (TOATE, fiecare exact o data,
 #       in afara randului de titlu), top_app_bar_title_row (exact unul, fara text propriu), monogram_test_tag / GlideMonogram (fara text), invelisuri fara
 #       resource-id si fara text, si EXACT UN nod cu text = numele destinatarului (fara resource-id, fara descriere, in randul de titlu).
 #     message_list (cel mult una): mesajele; nu dovedesc nimic.
@@ -332,6 +332,7 @@ def analizeaza_antet(noduri, numar, eticheta):
     bara = bare[0]
     la = _limite(bara)
     if la is None: return "antet_lipsa", None
+    if any(t.strip() for t in _texte(bara)): return "antet_nod_necunoscut", None    # containerul insusi nu are text / descriere (masurat); ar putea numi alt om
     liste = _cu_id(noduri, RID_LISTA)
     if len(liste) > 1: return "ecran_neconversatie", None
     for n in noduri:                                                  # in afara antetului si a listei de mesaje:
@@ -356,7 +357,7 @@ def analizeaza_antet(noduri, numar, eticheta):
         if t and not d and _sub(n, titlu): nume.append(n); continue
         if d and not t and not _sub(n, titlu) and norm_txt(d) in BUTOANE_ANTET: butoane.append(norm_txt(d)); continue
         return "antet_nod_necunoscut", None                            # orice alt text / descriere in antet
-    if len(butoane) != len(set(butoane)): return "antet_nod_necunoscut", None
+    if sorted(butoane) != sorted(BUTOANE_ANTET): return "antet_nod_necunoscut", None   # lipsa sau dublat
     if len(nume) != 1: return ("mai_multi_destinatari" if nume else "destinatar_neconfirmat"), None
     v = nume[0].get("text", "").strip()
     if not _dovedeste(v, tinta, eticheta): return ("mai_multi_destinatari" if RE_MAI_MULTI.search(norm_txt(v)) else "destinatar_neconfirmat"), None

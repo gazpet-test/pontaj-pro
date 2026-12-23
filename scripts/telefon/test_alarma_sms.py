@@ -400,7 +400,7 @@ def arbore(pachet, rad, prefix=""):
 
 def gm(nume=NUME, text=TEXT, buton_desc=DESC_TRIMITE, bule=0, butoane=BUTOANE, nume_noduri=None, titlu_extra=(), antet_extra=(), lista_extra=(),
        jos_extra=(), buton=True, buton_copii=(), fara_ecran=False, fara_antet=False, antet_afara=False, rid_titlu="top_app_bar_title_row",
-       monograma_desc="", in_lista=(), pachet=P_MSG, prefix=""):
+       monograma_desc="", bara_desc="", in_lista=(), pachet=P_MSG, prefix=""):
     """ConversationScreenUi > [message_list > mesaje, top_app_bar > (Inapoi, title_row > (monograma, NUME), Apeleaza, Video, Mai mult),
     compose_message_text, Compose:Draft:Send]. Parametrii strica pe rand cate o bucata."""
     bara = [N(cls="android.widget.Button", desc=butoane[0], bounds="[13,123][139,249]")] if butoane else []
@@ -410,7 +410,7 @@ def gm(nume=NUME, text=TEXT, buton_desc=DESC_TRIMITE, bule=0, butoane=BUTOANE, n
         *titlu_extra]))
     for i, d in enumerate(butoane[1:]):
         bara.append(N(cls="android.widget.Button", desc=d, bounds=f"[{700 + 125 * i},123][{820 + 125 * i},249]"))
-    bara = N("" if fara_antet else "top_app_bar", bounds="[0,0][1080,269]", copii=[*bara, *antet_extra])
+    bara = N("" if fara_antet else "top_app_bar", desc=bara_desc, bounds="[0,0][1080,269]", copii=[*bara, *antet_extra])
     lista = N("message_list", bounds="[0,101][1080,2340]", copii=[
         N("message_text", cls="android.widget.TextView", text="Mesajele sunt criptate", bounds="[100,300][980,360]"),
         *[N("message_text", cls="android.widget.TextView", text=TEXT, bounds=f"[100,{400 + 100 * i}][980,{480 + 100 * i}]") for i in range(bule)],
@@ -556,6 +556,8 @@ class TestTrimitereAdb(unittest.TestCase):
              "antet_nod_necunoscut"),                                                                     # buton (din lista) in randul de titlu
             (dict(ecrane=[ACASA, gm(nume_noduri=[], antet_extra=[txt(NUME)])]), "antet_nod_necunoscut"),   # numele bun, dar in afara randului de titlu
             (dict(ecrane=[ACASA, gm(monograma_desc="Ion Fictiv")]), "antet_nod_necunoscut"),
+            (dict(ecrane=[ACASA, gm(bara_desc=NUME + ", Ion Fictiv")]), "antet_nod_necunoscut"),           # descrierea containerului numeste doi oameni
+            (dict(ecrane=[ACASA, gm(butoane=("Înapoi", "Apelează", "Mai mult"))]), "antet_nod_necunoscut"),   # lipseste un buton (Video)
             (dict(ecrane=[ACASA, gm(nume_noduri=[N(cls="android.widget.TextView", text=NUME, desc="Ion Fictiv", bounds="[296,154][447,217]")])]),
              "antet_nod_necunoscut"),                                                                     # descrierea numelui arata alt om
             (dict(ecrane=[ACASA, gm(nume_noduri=[txt(NUME, rid="conversation_title", bounds="[296,154][447,217]")])]), "antet_nod_necunoscut"),
