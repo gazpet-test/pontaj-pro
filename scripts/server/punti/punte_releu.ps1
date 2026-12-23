@@ -50,6 +50,9 @@ $caleStare = Join-Path $DirStare "$Nume.stare.json"
 $caleUltimele = Join-Path $DirStare "$Nume.ultimele.log"
 $caleIndicator = $TestCaleIndicator
 if (-not $caleIndicator) { $caleIndicator = Get-CaleIndicator ([pscustomobject]@{ Folder = $Folder; ConfigDir = $ConfigDir }) }
+# v4 r3: id-urile cunoscute de la inceput (sesiunea de reatasat + indicatorul ramas de la puntea dinainte), mascate in orice text
+if ($SesiuneId) { Add-IdCunoscute @($SesiuneId) }
+try { Add-IdCunoscuteIndicator (Read-Indicator $caleIndicator) } catch { }
 $eu = Get-Process -Id $PID
 $S = New-StarePunte -Nume $Nume -PidReleu $PID -StartReleu (Get-StartIso $eu) -Acum ((Get-Date).ToUniversalTime())
 if ($SesiuneId) { $S.mod = 'reatasare'; $S.sesiuneReatasare = $SesiuneId }
@@ -65,7 +68,9 @@ $ultimulMesajLa = [datetime]::MinValue
 # ("already served") trebuie sa ramana dupa liniile dinaintea ei si inaintea numaratorii "Exiting in about".
 function Read-StderrPunte([datetime]$Acum) {
   $mesaje = New-Object System.Collections.ArrayList
-  foreach ($ev in @(Get-Event -SourceIdentifier $srcErr -ErrorAction SilentlyContinue | Sort-Object EventIdentifier)) {
+  $evenimente = @(Get-Event -SourceIdentifier $srcErr -ErrorAction SilentlyContinue | Sort-Object EventIdentifier)
+  if ($evenimente.Count -gt 0) { [void](Read-IndicatorReleu) }   # v4 r3: id-urile cunoscute inaintea mascarii textului
+  foreach ($ev in $evenimente) {
     $l = $null
     try { $l = $ev.SourceEventArgs.Data } catch { }
     Remove-Event -EventIdentifier $ev.EventIdentifier -ErrorAction SilentlyContinue
@@ -79,6 +84,14 @@ function Read-StderrPunte([datetime]$Acum) {
     foreach ($ms in @(Update-StareDinStderr -Stare $S -Clasa $ce -Acum $Acum)) { [void]$mesaje.Add($ms) }
   }
   return $mesaje.ToArray()
+}
+
+# Indicatorul CLI-ului citit de releu: id-urile lui (mediu, sesiuni) intra in lista mascata de Format-Sigur (v4 r3, Jakarinos r2
+# P2) inainte ca orice text liber al CLI-ului sa fie mascat si scris. Intoarce indicatorul sau $null.
+function Read-IndicatorReleu {
+  $i = Read-Indicator $caleIndicator
+  Add-IdCunoscuteIndicator $i
+  return $i
 }
 
 function Write-Mesaje([string[]]$Mesaje, [datetime]$Acum) {
@@ -96,7 +109,9 @@ try {
   $psi = New-Object Diagnostics.ProcessStartInfo
   $psi.FileName = $Claude
   $argReale = Get-ArgumentePunte -Afisat $Afisat -Spawn $Spawn -SesiuneId $SesiuneId
-  $S.argumente = Format-Sigur $argReale 200
+  $argAfis = $argReale
+  if ($SesiuneId) { $argAfis = $argAfis.Replace($SesiuneId, (Format-IdMascat $SesiuneId)) }   # v4 r2: id-ul in nicio forma
+  $S.argumente = Format-Sigur $argAfis 200
   if ($TestScriptFals) {
     $psi.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "' + $TestScriptFals + '" ' + ($TestArg -replace '[^0-9]', '')
   } else {
@@ -122,7 +137,7 @@ try {
   Register-ObjectEvent -InputObject $p -EventName ErrorDataReceived -SourceIdentifier $srcErr | Out-Null
   $evInregistrat = $true
   $p.BeginErrorReadLine()
-  if ($SesiuneId) { Write-Jurnal $jurnal ("[{0}] punte de REATASARE pornita pentru sesiunea {1} (releu PID {2}, claude PID {3})" -f $Nume, (Format-Sigur $SesiuneId 60), $PID, $p.Id) }
+  if ($SesiuneId) { Write-Jurnal $jurnal ("[{0}] punte de REATASARE pornita pentru sesiunea {1} (releu PID {2}, claude PID {3})" -f $Nume, (Format-IdMascat $SesiuneId), $PID, $p.Id) }
   else { Write-Jurnal $jurnal ("[{0}] punte pornita (releu PID {1}, claude PID {2})" -f $Nume, $PID, $p.Id) }
 
   $ultimaScriere = [datetime]::UtcNow
@@ -136,6 +151,9 @@ try {
     $c = Get-ClasaLinie $linie
     # diagnostic: primele 40 de linii (mesajele de pornire) + apoi doar evenimentele, fara blocul de stare redesenat
     if ($c.Tip -ne 'gol' -and ($nrLinii -lt 40 -or @('eroare', 'avertizare', 'reconectat', 'sesiune', 'info', 'reconectare') -contains $c.Tip)) {
+      # v4 r3: linia ajunge in jurnal / ultimele.log -> intai id-urile proaspete din indicator (o sesiune noua apare acolo
+      # inainte sa fie pomenita in iesire), apoi mascarea. Tipurile scrise de Update-StareDinLinie sunt toate in lista de mai sus.
+      [void](Read-IndicatorReleu)
       $sig = (Get-Date -Format 'HH:mm:ss') + ' ' + (Format-Sigur $c.Text 200)
       if ($sig.Substring(9) -ne $ultimaSig) {
         $ultimele.Enqueue($sig); $ultimaSig = $sig.Substring(9)
@@ -148,7 +166,7 @@ try {
     Write-Mesaje -Mesaje $mes -Acum $acum
     # indicatorul CLI-ului: la conectare si apoi la fiecare 30 s (e scris de punte dupa inregistrare si reimprospatat cat ruleaza)
     if (($S.stare -eq 'conectat' -and -not $eraConectat) -or ($acum - $ultimIndicator).TotalSeconds -ge 30) {
-      $ind = Read-Indicator $caleIndicator
+      $ind = Read-IndicatorReleu
       if ($null -ne $ind) { $S.indicator = $ind }
       $ultimIndicator = $acum
     }
@@ -162,7 +180,7 @@ try {
   $cod = $p.ExitCode
   $acum = [datetime]::UtcNow
   Write-Mesaje -Mesaje @(Read-StderrPunte -Acum $acum) -Acum $acum
-  $ind = Read-Indicator $caleIndicator
+  $ind = Read-IndicatorReleu
   if ($null -ne $ind) { $S.indicator = $ind }
   $S.stare = 'oprit'
   $S.codIesire = $cod
