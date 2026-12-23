@@ -959,6 +959,27 @@ class Browser(unittest.TestCase):
              "() => { document.getElementById('v').setCustomValidity('contract.pdf: incarcare incompleta'); }",
              '.validitate=customError .mesaj="contract.pdf: incarcare incompleta"'),
         ]
+        # r12 (Jakarinos r11): reguli ADAUGATE doar in foaia de stil (st), DOM neschimbat
+        adauga = "() => { document.getElementById('st').textContent += '%s'; }"
+        for baza, regula, semn in (
+                # P2-1: element fara nod text, cu text doar din ::before
+                ('.status::before { content: "F"; }', '.status::first-letter { background-image: url(%s); }' % GIF,
+                 "{::first-letter background-image=url("),
+                ('.status::before { content: "F"; }', '.status::first-line { background-image: url(%s); }' % GIF,
+                 "{::first-line background-image=url("),
+                # P2-2: controalele de derulare, picker-ul unui select, coloanele
+                ('.l { overflow: auto; height: 20px; }', '.l::scroll-button(right) { content: "contract.pdf"; }',
+                 '{::scroll-button(right) content="contract.pdf"}'),
+                ('.l { overflow: auto; height: 20px; scroll-marker-group: after; }',
+                 '.l > div::scroll-marker { content: "contract.pdf"; }', '{::scroll-marker content="contract.pdf"}'),
+                ('.l { overflow: auto; height: 20px; scroll-marker-group: after; }',
+                 '.l::scroll-marker-group { background-image: url(%s); }' % GIF, "{::scroll-marker-group background-image=url("),
+                ('select { appearance: base-select; }', 'select::picker(select) { background-image: url(%s); }' % GIF,
+                 "{::picker(select) background-image=url("),
+                ('.c { columns: 2; }', '.c::column { background-image: url(%s); }' % GIF, "{::column background-image=url(")):
+            cazuri.append(('<style id="st">%s</style><form><div contenteditable="true"></div><div class="status"></div>'
+                           '<div class="l"><div>a</div><div>b</div></div><select><option>x</option></select>'
+                           '<div class="c">t</div></form>' % baza, adauga % regula.replace("'", "\\'"), semn))
         umbra = ("() => { const n = document.getElementById('n'); if (n) { n.setAttribute('file-id', ''); "
                  "n.setAttributeNS('urn:paw:context', 'file-id', ''); } "
                  "const h = document.getElementById('h'); if (!h) return; const r = h.attachShadow({ mode: 'open' }); "
@@ -1106,6 +1127,12 @@ class Browser(unittest.TestCase):
         # P2-2: un atribut cu namespace si acelasi nume nu tine locul atributului real (gol) -> tot refuz
         self.sc = {"reflectie_ns": True}
         self.refuz_dinamic_si_calibrat("ariaLabelledByElements")
+
+    # --- r12 (Jakarinos r11) ---
+    def test_markere_de_coloana_refuzate(self):
+        # P2-2: ::column::scroll-marker nu se poate citi (stil gol) -> refuz, oricare ar fi calibrarea
+        self.sc = {"css": "#f { columns: 2; overflow: auto; scroll-marker-group: after; }"}
+        self.refuz_dinamic_si_calibrat("::column::scroll-marker")
 
     def test_conversatie_disparuta_la_continuare(self):
         # tinta valida, dar pagina ajunge in alta parte (redirect simulat prin url-ul paginii) -> refuz inainte de scriere

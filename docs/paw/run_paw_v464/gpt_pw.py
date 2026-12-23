@@ -244,19 +244,28 @@ const RE_IMAGINE = /url\(|image\(|image-set\(|gradient\(|element\(|cross-fade\(|
 // unde poate exista (unde nu exista nu se afiseaza nimic): ::before / ::after doar cu `content` (verificat mai jos), ::marker doar
 // pe un list-item, ::first-letter / ::first-line doar pe un element cu text, restul doar pe elementele lor. Pseudo-elementele
 // de evidentiere (::selection, ::target-text, erorile de ortografie) nu pot afisa imagini sau continut (CSS Pseudo 4) si nu se citesc.
+// r12: ::first-letter / ::first-line se citesc MEREU (textul lor poate veni din content-ul CSS al elementului sau al urmasilor,
+// fara niciun nod text); controalele de derulare (::scroll-button in toate directiile, ::scroll-marker-group) pe orice container
+// derulabil, ::scroll-marker pe orice element, ::picker(select) pe select, ::column pe un container cu coloane.
+const DIRECTII = ['up', 'down', 'left', 'right', 'block-start', 'block-end', 'inline-start', 'inline-end'];
 const PSEUDO = ['', '::before', '::after', '::marker', '::first-letter', '::first-line', '::placeholder', '::file-selector-button',
-  '::backdrop', '::details-content', '::checkmark', '::picker-icon'];
-const areText = (el) => el.textContent.trim() !== '';
+  '::backdrop', '::details-content', '::checkmark', '::picker-icon', '::picker(select)', '::scroll-marker',
+  '::scroll-marker-group', '::column'].concat(DIRECTII.map((d) => '::scroll-button(' + d + ')'));
 const potrivire = (el, s) => { try { return el.matches(s); } catch (e) { return false; } };
+const derulant = (el, cs0) => /auto|scroll|hidden|overlay/.test((cs0.overflowX || '') + ' ' + (cs0.overflowY || ''));
+const coloane = (el, cs0) => (cs0.columnCount && cs0.columnCount !== 'auto') || (cs0.columnWidth && cs0.columnWidth !== 'auto');
 const PSEUDO_PE = {
   '::marker': (el, cs0) => /list-item/.test(cs0.display || ''),
-  '::first-letter': areText, '::first-line': areText,
+  '::picker(select)': (el) => el.localName === 'select',
+  '::scroll-marker-group': derulant,
+  '::column': coloane,
   '::placeholder': (el) => el.localName === 'input' || el.localName === 'textarea',
   '::file-selector-button': (el) => el.localName === 'input' && el.type === 'file',
   '::backdrop': (el) => potrivire(el, ':modal') || potrivire(el, ':popover-open') || potrivire(el, ':fullscreen') || potrivire(el, ':open'),
   '::details-content': (el) => el.localName === 'details',
   '::checkmark': (el) => el.localName === 'option' || el.localName === 'input',
   '::picker-icon': (el) => el.localName === 'select'};
+for (const d of DIRECTII) PSEUDO_PE['::scroll-button(' + d + ')'] = derulant;
 // continutul generat si imaginile CSS ale unui element si ale pseudo-elementelor lui. Un `content` calculat din contoare
 // (counter / counters) sau din ghilimele (open-quote / close-quote ...) depinde de stare din afara elementului (counter-reset /
 // counter-increment ale stramosilor, quotes): textul afisat nu se poate citi din DOM, deci se numara in `dinamic` = refuz.
@@ -269,6 +278,9 @@ const MARKER_FIX = ['none', 'disc', 'circle', 'square', 'disclosure-open', 'disc
 const cssGenerat = (el) => {
   const rez = [];
   const cs0 = getComputedStyle(el);
+  // markerele de derulare ale coloanelor (::column::scroll-marker) nu se pot citi (stil gol) = refuz
+  if (coloane(el, cs0) && cs0.scrollMarkerGroup && cs0.scrollMarkerGroup !== 'none')
+    dinamic.push(el.localName + '::column::scroll-marker (scroll-marker-group=' + cs0.scrollMarkerGroup + ')');
   for (const ps of PSEUDO) {
     if (PSEUDO_PE[ps] && !PSEUDO_PE[ps](el, cs0)) continue;
     const cs = ps ? getComputedStyle(el, ps) : cs0;
@@ -279,7 +291,8 @@ const cssGenerat = (el) => {
       rez.push(loc + ' content=' + c);
       if (RE_DINAMIC.test(c)) dinamic.push(el.localName + loc + ' content=' + c);
     }
-    if ((ps === '::before' || ps === '::after') && !areContinut) continue;      // fara content nu exista pseudo-elementul
+    // fara content nu exista pseudo-elementul (::before / ::after / ::scroll-marker / ::scroll-button)
+    if ((ps === '::before' || ps === '::after' || ps === '::scroll-marker' || /^::scroll-button/.test(ps)) && !areContinut) continue;
     if (/list-item/.test(cs.display || '')) {
       const lt = cs.listStyleType;
       rez.push(loc + ' list-item list-style-type=' + lt + ' list-style-position=' + cs.listStylePosition);
