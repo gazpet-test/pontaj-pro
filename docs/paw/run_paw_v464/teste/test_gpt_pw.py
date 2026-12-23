@@ -70,6 +70,8 @@ function tura(rol, continut) {
     a.insertBefore(w, h); w.appendChild(h); w.appendChild(d);
     a.insertAdjacentHTML('beforeend', '<img alt="" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">');
   }
+  // r15: semnul chiar pe containerul turei mari (pe chat nou, pana la raspuns, firul contine doar tura noastra), nimic in urmasi
+  if (rol === 'u' && C.semn_pe_tura) fir.setAttribute('data-testid', 'attachment');
   if (rol === 'u' && C.img_umbra_in_articol) {   // r14: imaginea intr-un shadow root deschis al unui element din tura
     const g = document.createElement('div');
     a.appendChild(g);
@@ -228,7 +230,7 @@ def pagina(sc, cale):
            "slot_manual": sc.get("slot_manual", False), "card_la_focus": sc.get("card_la_focus", False),
            "reflectie": sc.get("reflectie", False), "reflectie_ns": sc.get("reflectie_ns", False),
            "la_stergere": sc.get("la_stergere", ""), "umbra_atas": sc.get("umbra_atas", ""),
-           "img_umbra_in_articol": sc.get("img_umbra_in_articol", False)}
+           "img_umbra_in_articol": sc.get("img_umbra_in_articol", False), "semn_pe_tura": sc.get("semn_pe_tura", False)}
     forma = {"card": ('<div class="card"><svg width="16" height="16"><rect width="16" height="16"></rect></svg><span>contract.pdf</span>'
                       '<button type="button" aria-label="Delete file">x</button></div>'),
              "pastila": '<span class="pill">Coder: Websites, Apps &amp; Agents</span>',
@@ -1181,6 +1183,17 @@ class Browser(unittest.TestCase):
     def test_imagine_in_shadow_root_din_tura_noastra(self):
         # P2: dupa Send, o imagine intr-un shadow root deschis din tura mesajului nostru -> incert, fara succes
         self.sc = {"img_umbra_in_articol": True}
+        url, e, out = self.trimite()
+        self.assertIsNotNone(e, out)
+        self.assertEqual(e.cod, "trimitere_incerta", out)
+        self.assertIn("semne de atasament", e.detaliu)
+        self.assertNotIn("GPT_CHAT_URL", out)
+        self.assertEqual(self.ev.count("send_click"), 1)
+
+    # --- r15 (Jakarinos r14) ---
+    def test_semn_de_atasament_pe_containerul_turei(self):
+        # P2: semnul de atasament doar pe containerul turei noastre (niciun urmas marcat), text exact -> incert, fara succes
+        self.sc = {"semn_pe_tura": True}
         url, e, out = self.trimite()
         self.assertIsNotNone(e, out)
         self.assertEqual(e.cod, "trimitere_incerta", out)

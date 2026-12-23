@@ -209,6 +209,8 @@ const ATAS = 'img, picture, video, audio, canvas, object, embed, iframe, [data-t
 // cautarea semnelor de atasament intra si in shadow root-urile DESCHISE, la orice adancime (querySelectorAll nu intra), r14
 const adanc = (rad, sel) => {
   const rez = [];
+  // si radacina insasi (ex. un semn pus chiar pe containerul turei), r15
+  if (rad.nodeType === 1 && rad.matches(sel)) rez.push(rad);
   const umbla = (r) => {
     for (const x of r.querySelectorAll(sel)) rez.push(x);
     if (r.shadowRoot) umbla(r.shadowRoot);
