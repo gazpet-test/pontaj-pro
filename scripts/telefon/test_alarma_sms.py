@@ -355,12 +355,11 @@ class TestRulare(BazaRulare):
 
 
 # ----------------------------------------------------------------------------------------------------------------------- trimiterea prin adb (fals)
-P_MSG = "com.google.android.apps.messaging"
-BUTON = {"class": "android.widget.ImageView", "content-desc": "Send SMS", "resource-id": f"{P_MSG}:id/send_message_button_icon",
-         "enabled": "true", "bounds": "[900,1800][1000,1900]"}
+P_MSG = al.P_GM
 
 
 def ecran(pachet, *noduri):
+    """Ecran plat (alte aplicatii, ecranul de blocare): noduri frate sub un FrameLayout."""
     x = "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation=\"0\">"
     for n in ({"class": "android.widget.FrameLayout"},) + noduri:
         a = {"text": "", "resource-id": "", "content-desc": "", "enabled": "true", "bounds": "[0,0][1080,2400]", "package": pachet}
@@ -373,21 +372,66 @@ ACASA = ecran("com.android.launcher3", {"text": "Telefon"})
 BLOCAT = ecran("com.android.systemui", {"resource-id": "com.android.systemui:id/keyguard_root_view"})
 
 
-ANTET_ID = f"{P_MSG}:id/conversation_title"
-ANTET_SUS = "[0,100][1080,200]"                 # antetul: deasupra campului de compunere
-CAMP = "[0,1800][880,1900]"
+# ---- arborele REAL masurat pe telefon (Google Messages, 1080x2340; r4), cu nume FICTIV
+NUME = "Ana Fictiv"
+NUMAR_AFISAT = "+40 700 000 001"
+SEND = "[912,2046][1059,2193]"
+TAP = [985, 2119]
+DESC_TRIMITE = "Trimite SMS"
+DESC_VOCAL = "Afișează ecranul pentru înregistrarea unui mesaj vocal"
+BUTOANE = ("Înapoi", "Apelează", "Video", "Mai mult")
 
 
-def compunere(titlu="+40 700 000 001", text=TEXT, buton=BUTON, extra=(), bule=0, antet_id=ANTET_ID, antet_limite=ANTET_SUS):
-    return ecran(P_MSG, {"class": "android.widget.TextView", "text": titlu, "resource-id": antet_id, "bounds": antet_limite},
-                 *([{"class": "android.widget.TextView", "text": TEXT}] * bule),
-                 {"class": "android.widget.EditText", "text": text, "hint": "Text message", "bounds": CAMP}, *([buton] if buton else []), *extra)
+def N(rid="", cls="android.view.View", text="", desc="", bounds="[0,0][1080,2340]", enabled="true", copii=()):
+    """Un nod uiautomator cu copiii lui (arbore, nu lista plata)."""
+    return ({"resource-id": rid, "class": cls, "text": text, "content-desc": desc, "bounds": bounds, "enabled": enabled}, tuple(copii))
 
 
-def dupa_trimitere(bule=1, extra=(), titlu="+40 700 000 001"):
-    return ecran(P_MSG, {"class": "android.widget.TextView", "text": titlu, "resource-id": ANTET_ID, "bounds": ANTET_SUS},
-                 *([{"class": "android.widget.TextView", "text": TEXT}] * bule),
-                 {"class": "android.widget.EditText", "text": "", "hint": "Text message", "bounds": CAMP}, BUTON, *extra)
+def arbore(pachet, rad, prefix=""):
+    def scrie(n):
+        atr, copii = n
+        a = {"index": "0", "package": pachet, "clickable": "false"}
+        a.update(atr)
+        if a["resource-id"]: a["resource-id"] = prefix + a["resource-id"]
+        s = "<node " + " ".join(f"{k}={quoteattr(v)}" for k, v in a.items())
+        return s + (">" + "".join(scrie(c) for c in copii) + "</node>" if copii else " />")
+    return "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation=\"0\">" + scrie(rad) + "</hierarchy>"
+
+
+def gm(nume=NUME, text=TEXT, buton_desc=DESC_TRIMITE, bule=0, butoane=BUTOANE, nume_noduri=None, titlu_extra=(), antet_extra=(), lista_extra=(),
+       jos_extra=(), buton=True, buton_copii=(), fara_ecran=False, fara_antet=False, antet_afara=False, rid_titlu="top_app_bar_title_row",
+       monograma_desc="", in_lista=(), pachet=P_MSG, prefix=""):
+    """ConversationScreenUi > [message_list > mesaje, top_app_bar > (Inapoi, title_row > (monograma, NUME), Apeleaza, Video, Mai mult),
+    compose_message_text, Compose:Draft:Send]. Parametrii strica pe rand cate o bucata."""
+    bara = [N(cls="android.widget.Button", desc=butoane[0], bounds="[13,123][139,249]")] if butoane else []
+    bara.append(N(rid_titlu, bounds="[159,122][447,248]", copii=[
+        N("monogram_test_tag", desc=monograma_desc, bounds="[159,133][264,238]", copii=[N("GlideMonogram", bounds="[159,133][264,238]")]),
+        *(nume_noduri if nume_noduri is not None else [N(cls="android.widget.TextView", text=nume, bounds="[296,154][447,217]")]),
+        *titlu_extra]))
+    for i, d in enumerate(butoane[1:]):
+        bara.append(N(cls="android.widget.Button", desc=d, bounds=f"[{700 + 125 * i},123][{820 + 125 * i},249]"))
+    bara = N("" if fara_antet else "top_app_bar", bounds="[0,0][1080,269]", copii=[*bara, *antet_extra])
+    lista = N("message_list", bounds="[0,101][1080,2340]", copii=[
+        N("message_text", cls="android.widget.TextView", text="Mesajele sunt criptate", bounds="[100,300][980,360]"),
+        *[N("message_text", cls="android.widget.TextView", text=TEXT, bounds=f"[100,{400 + 100 * i}][980,{480 + 100 * i}]") for i in range(bule)],
+        *lista_extra])
+    jos = [N("compose_message_text", cls="android.widget.EditText", text=text, bounds="[150,2060][900,2180]")]
+    if buton: jos.append(N("Compose:Draft:Send", cls="android.widget.Button", desc=buton_desc, bounds=SEND, copii=buton_copii))
+    mutate = [n for i, n in enumerate(jos) if ("compunere", "buton")[i] in in_lista]           # compunerea / butonul mutate in lista de mesaje
+    jos = [n for n in jos if not any(n is m for m in mutate)]
+    lista = (lista[0], lista[1] + tuple(mutate))
+    in_ecran = [lista, *([] if antet_afara else [bara]), *jos, *jos_extra]
+    ecr = N("" if fara_ecran else "ConversationScreenUi", copii=in_ecran)
+    return arbore(pachet, N(cls="android.widget.FrameLayout", copii=[ecr, *([bara] if antet_afara else [])]), prefix)
+
+
+def dupa(bule=1, **kw):
+    """Dupa apasare: caseta goala (aplicatia arata „Mesaj text”), butonul devine cel de mesaj vocal, o bula noua."""
+    return gm(text="Mesaj text", buton_desc=DESC_VOCAL, bule=bule, **kw)
+
+
+def txt(text="", desc="", bounds="[500,140][700,220]", rid="", cls="android.widget.TextView"):
+    return N(rid, cls=cls, text=text, desc=desc, bounds=bounds)
 
 
 class TestTrimitereAdb(unittest.TestCase):
@@ -405,7 +449,7 @@ class TestTrimitereAdb(unittest.TestCase):
             else: os.environ[k] = v
         self.tmp.cleanup()
 
-    def trimite(self, ecrane, putere="Awake", eticheta=None, stare_tel="device", am_rc=0):
+    def trimite(self, ecrane, putere="Awake", eticheta=NUME, stare_tel="device", am_rc=0):
         with open(self.spec, "w", encoding="utf-8") as f:
             json.dump({"stare": stare_tel, "fisiere": [], "putere": putere, "ecrane": ecrane, "am_rc": am_rc}, f)
         t = al.TrimitereAdb(tc.Adb(ADB_FALS, None, 20, verifica=al.verifica_sms), eticheta, dormi=lambda s: None)
@@ -421,122 +465,167 @@ class TestTrimitereAdb(unittest.TestCase):
     def am_start(self):
         return [a for a in self.apeluri() if a[0] == "shell" and a[1].startswith("am start")]
 
-    def test_drumul_bun(self):
-        self.assertEqual(self.trimite([ACASA, compunere(), compunere(), dupa_trimitere()]), ("trimis", "predat_aplicatiei_de_mesaje"))
+    def bun(self, ecrane, **kw):
+        if os.path.exists(self.jurnal): os.remove(self.jurnal)
+        self.assertEqual(self.trimite(ecrane, **kw), ("trimis", "predat_aplicatiei_de_mesaje"))
+        self.assertEqual(self.apasari()[-1], TAP)
+
+    def test_drumul_bun_arborele_real(self):
+        self.bun([ACASA, gm(), gm(), dupa()])
         self.assertEqual(len([a for a in self.apeluri() if a[0] == "exec-out"]), 4)   # inainte, compunere, REVERIFICARE, dupa apasare
-        self.assertEqual(self.apasari(), [[950, 1850]])
+        self.assertEqual(self.apasari(), [TAP])
         (am,) = self.am_start()
         self.assertEqual(shlex.split(am[1]), ["am", "start", "-a", "android.intent.action.SENDTO", "-d", f"smsto:{NUMAR}", "--es", "sms_body", TEXT])
         for a in self.apeluri():   # asteptare independenta: doar pasii alarmei
             self.assertIn(a[0], ("get-state", "shell", "exec-out"))
             if a[0] == "shell": self.assertIn(shlex.split(a[1])[0], ("dumpsys", "am", "input"))
 
-    def test_bule_vechi_cu_acelasi_text(self):
-        self.assertEqual(self.trimite([ACASA, compunere(bule=2), compunere(bule=2), dupa_trimitere(bule=3)])[0], "trimis")
-        self.assertEqual(self.trimite([ACASA, compunere(bule=2), compunere(bule=2), dupa_trimitere(bule=2)]), ("necunoscut", "bula_noua_neconfirmata"))
+    def test_variante_acceptate(self):
+        N0 = dict(nume=NUMAR_AFISAT)
+        self.bun([ACASA, gm(**N0), gm(**N0), dupa(**N0)], eticheta=None)                 # necontact: numarul normalizat
+        self.bun([ACASA, gm(**N0), gm(**N0), dupa(**N0)])                                # eticheta data, aplicatia arata totusi numarul
+        P = dict(prefix=P_MSG + ":id/")
+        self.bun([ACASA, gm(**P), gm(**P), dupa(**P)])                                   # id-uri cu prefixul pachetului
+        D = dict(butoane=("Inapoi", "APELEAZA", "Video", "Mai  mult"), nume="ANA  fictiv")
+        self.bun([ACASA, gm(**D), gm(**D), dupa(**D)])                                   # diacritice / majuscule / spatii: dupa normalizare
+        S = dict(nume="Ștefan Țăran")                                                    # virgula dedesubt pe ecran, sedila in configurare
+        self.bun([ACASA, gm(**S), gm(**S), dupa(**S)], eticheta="Ştefan Ţăran")
+        F = dict(butoane=())
+        self.bun([ACASA, gm(**F), gm(**F), dupa(**F)])                                   # butoanele antetului nu sunt obligatorii
+        self.bun([ACASA, gm(bule=2), gm(bule=2), dupa(bule=3)])                          # bule vechi cu acelasi text
 
-    def test_esuari_sigure_fara_apasare(self):
-        cazuri = [
-            (dict(ecrane=[ACASA, compunere()], putere="Asleep"), "ecran_stins"),
-            (dict(ecrane=[ACASA, compunere()], putere="Dozing"), "ecran_stins"),
-            (dict(ecrane=[BLOCAT, compunere()]), "ecran_blocat"),
-            (dict(ecrane=[ACASA, BLOCAT]), "ecran_blocat"),
-            (dict(ecrane=[ACASA, ecran("android", {"text": "Open with"})]), "aplicatie_neasteptata"),
-            (dict(ecrane=[ACASA, ecran("com.whatsapp", {"class": "android.widget.EditText", "text": TEXT})]), "aplicatie_neasteptata"),
-            (dict(ecrane=[ACASA, compunere(text=TEXT + " ciorna veche")]), "text_diferit_in_compunere"),
-            (dict(ecrane=[ACASA, compunere(titlu="+40 700 000 002")]), "alt_numar_pe_ecran"),
-            (dict(ecrane=[ACASA, compunere(titlu="Cineva")]), "destinatar_neconfirmat"),
-            (dict(ecrane=[ACASA, compunere(extra=[{"class": "android.widget.TextView", "text": "0700 000 002"}])]), "alt_numar_pe_ecran"),
-            (dict(ecrane=[ACASA, compunere(buton=None)]), "buton_trimite_neunic"),
-            (dict(ecrane=[ACASA, compunere(extra=[dict(BUTON, bounds="[0,0][10,10]")])]), "buton_trimite_neunic"),
-            (dict(ecrane=[ACASA, compunere(buton=dict(BUTON, enabled="false"))]), "buton_trimite_inactiv"),
-            (dict(ecrane=[ACASA, compunere(buton=dict(BUTON, bounds="[900,1800][900,1900]"))]), "buton_fara_limite"),
-            (dict(ecrane=[ACASA]), "inainte_de_apasare: EcranIlizibil"),
-            (dict(ecrane=[ACASA, "<?xml version='1.0'?><!DOCTYPE x [<!ENTITY a 'b'>]><hierarchy><node package=\"x\"/></hierarchy>"]),
-             "inainte_de_apasare: EcranIlizibil"),
-            (dict(ecrane=[ACASA, compunere()], stare_tel="unauthorized"), "telefon_absent"),
-            (dict(ecrane=[ACASA, compunere()], am_rc=1), "intent_esuat"),
-            # P1 r1: destinatarul se dovedeste DOAR din antet / campul destinatarului
-            (dict(ecrane=[ACASA, compunere(titlu="Cineva", extra=[{"class": "android.widget.TextView", "text": "+40 700 000 001"}])]),
-             "destinatar_neconfirmat"),                                                  # numarul doar intr-un mesaj din lista
-            (dict(ecrane=[ACASA, compunere(titlu="Cineva", extra=[{"class": "android.widget.TextView", "text": "Birou"}])], eticheta="Birou"),
-             "destinatar_neconfirmat"),                                                  # eticheta doar intr-un mesaj din lista
-            (dict(ecrane=[ACASA, compunere(antet_id=f"{P_MSG}:id/alt_titlu")]), "antet_necunoscut"),            # structura necunoscuta
-            (dict(ecrane=[ACASA, compunere(antet_id="")]), "antet_necunoscut"),
-            (dict(ecrane=[ACASA, compunere(antet_limite="[0,1950][1080,2000]")]), "antet_in_afara_zonei"),       # „antet” sub campul de compunere
-            (dict(ecrane=[ACASA, compunere(antet_limite="")]), "antet_in_afara_zonei"),
-            (dict(ecrane=[ACASA, compunere(titlu="+40 700 000 001, +40 700 000 003")]), "mai_multi_destinatari"),
-            (dict(ecrane=[ACASA, compunere(titlu="Birou, Ana")], eticheta="Birou"), "mai_multi_destinatari"),
-            (dict(ecrane=[ACASA, compunere(titlu="0700000001 0700000003")]), "destinatar_neconfirmat"),
-            (dict(ecrane=[ACASA, compunere(extra=[{"resource-id": f"{P_MSG}:id/group_avatar"}])]), "conversatie_de_grup"),
-            (dict(ecrane=[ACASA, compunere(extra=[{"resource-id": f"{P_MSG}:id/participant_count", "text": "3"}])]), "conversatie_de_grup"),
-            (dict(ecrane=[ACASA, compunere(extra=[{"resource-id": f"{P_MSG}:id/recipient_chip", "text": "Cineva", "bounds": "[0,200][500,260]"}])]),
-             "destinatar_neconfirmat"),                                                  # al doilea camp de destinatar, alt om
-            (dict(ecrane=[ACASA, compunere(extra=[{"resource-id": f"{P_MSG}:id/recipient_chip", "text": "+40 700 000 001",
-                                                   "bounds": "[0,1950][500,2000]"}])]), "antet_in_afara_zonei"),
-            # Jakarinos r2: TOATE nodurile cu text / descriere din zona antetului recunoscute (destinatarul unic + butoane din lista fixa)
-            (dict(ecrane=[ACASA, compunere(extra=[{"resource-id": f"{P_MSG}:id/recipient_chip_2", "text": "Ion Popescu", "bounds": "[500,100][900,200]"}])]),
-             "antet_nod_necunoscut"),                                                    # al doilea chip, alt id, nume in loc de numar
-            (dict(ecrane=[ACASA, compunere(extra=[{"resource-id": f"{P_MSG}:id/contact_chip", "content-desc": "Ion Popescu",
-                                                   "bounds": "[0,600][400,660]"}])]), "antet_nod_necunoscut"),   # chip cu alt id, chiar sub antet
-            (dict(ecrane=[ACASA, compunere(extra=[{"class": "android.widget.TextView", "resource-id": f"{P_MSG}:id/conversation_subtitle",
-                                                   "text": "Ion Popescu", "bounds": "[0,150][600,195]"}])]), "antet_nod_necunoscut"),
-            (dict(ecrane=[ACASA, compunere(extra=[{"class": "android.widget.TextView", "text": "si inca 1", "bounds": "[0,120][300,160]"}])]),
-             "antet_nod_necunoscut"),                                                    # nod fara id in banda antetului
-            (dict(ecrane=[ACASA, compunere(extra=[{"class": "android.widget.ImageButton", "content-desc": "Add people", "bounds": "[980,100][1080,200]"}])]),
-             "antet_nod_necunoscut"),                                                    # buton care nu e in lista fixa
-            (dict(ecrane=[ACASA, compunere(extra=[{"class": "android.widget.TextView", "text": "Ion Popescu", "bounds": ""}])]), "antet_nod_necunoscut"),
-            (dict(ecrane=[ACASA, ecran(P_MSG, {"class": "android.widget.TextView", "text": "+40 700 000 001", "content-desc": "Ion Popescu",
-                                               "resource-id": ANTET_ID, "bounds": ANTET_SUS},
-                                       {"class": "android.widget.EditText", "text": TEXT, "bounds": CAMP}, BUTON)]),
-             "destinatar_neconfirmat"),                                                  # descrierea antetului arata alt om
-            (dict(ecrane=[ACASA, compunere(), compunere(extra=[{"resource-id": f"{P_MSG}:id/recipient_chip_2", "text": "Ion Popescu",
-                                                                 "bounds": "[500,100][900,200]"}])]), "reverificare: antet_nod_necunoscut"),
-            # P1 r1: reverificarea integrala imediat inainte de apasare
-            (dict(ecrane=[ACASA, compunere()]), "inainte_de_apasare: EcranIlizibil"),
-            (dict(ecrane=[ACASA, compunere(), compunere(titlu="+40 700 000 002")]), "reverificare: alt_numar_pe_ecran"),
-            (dict(ecrane=[ACASA, compunere(), compunere(titlu="Cineva")]), "reverificare: destinatar_neconfirmat"),
-            (dict(ecrane=[ACASA, compunere(), compunere(text=TEXT + " x")]), "reverificare: text_diferit_in_compunere"),
-            (dict(ecrane=[ACASA, compunere(), ACASA]), "reverificare: aplicatie_neasteptata"),
-            (dict(ecrane=[ACASA, compunere(), BLOCAT]), "reverificare: ecran_blocat"),
-            (dict(ecrane=[ACASA, compunere(), compunere(buton=dict(BUTON, bounds="[700,1800][800,1900]"))]), "ecran_schimbat_inainte_de_apasare"),
-            (dict(ecrane=[ACASA, compunere(), compunere(bule=1)]), "ecran_schimbat_inainte_de_apasare"),
-            (dict(ecrane=[ACASA, compunere(titlu="Birou"), compunere()], eticheta="Birou"), "ecran_schimbat_inainte_de_apasare"),   # alt antet
-        ]
+    def test_normalizare(self):
+        self.assertEqual(al.norm_txt("  Afişează   ECRANUL "), "afiseaza ecranul")
+        self.assertEqual(al.norm_txt("Înapoi"), al.norm_txt("Inapoi"))
+        self.assertEqual(al.norm_txt("Ș ș Ş ş Ț ț Ţ ţ Ă â Î"), "s s s s t t t t a a i")
+
+    def esueaza(self, cazuri):
         for kw, motiv in cazuri:
             if os.path.exists(self.jurnal): os.remove(self.jurnal)
             self.assertEqual(self.trimite(**kw), ("esuat", motiv), motiv)
             self.assertEqual(self.apasari(), [], motiv)
             self.assertFalse([a for a in self.apeluri() if a[0] == "shell" and a[1].startswith("input")], motiv)
 
+    def test_esuari_generale(self):
+        self.esueaza([
+            (dict(ecrane=[ACASA, gm()], putere="Asleep"), "ecran_stins"),
+            (dict(ecrane=[ACASA, gm()], putere="Dozing"), "ecran_stins"),
+            (dict(ecrane=[BLOCAT, gm()]), "ecran_blocat"),
+            (dict(ecrane=[ACASA, BLOCAT]), "ecran_blocat"),
+            (dict(ecrane=[ACASA, ecran("android", {"text": "Open with"})]), "aplicatie_neasteptata"),
+            (dict(ecrane=[ACASA, gm(pachet="com.samsung.android.messaging")]), "aplicatie_neasteptata"),   # structura nemasurata
+            (dict(ecrane=[ACASA, ecran("com.whatsapp", {"class": "android.widget.EditText", "text": TEXT})]), "aplicatie_neasteptata"),
+            (dict(ecrane=[ACASA]), "inainte_de_apasare: EcranIlizibil"),
+            (dict(ecrane=[ACASA, "<?xml version='1.0'?><!DOCTYPE x [<!ENTITY a 'b'>]><hierarchy><node package=\"x\"/></hierarchy>"]),
+             "inainte_de_apasare: EcranIlizibil"),
+            (dict(ecrane=[ACASA, gm()], stare_tel="unauthorized"), "telefon_absent"),
+            (dict(ecrane=[ACASA, gm()], am_rc=1), "intent_esuat"),
+            (dict(ecrane=[ACASA, gm(lista_extra=[txt("0700 000 002", bounds="[100,600][900,660]")])]), "alt_numar_pe_ecran"),
+            (dict(ecrane=[ACASA, gm(nume="+40 700 000 002")], eticheta=None), "alt_numar_pe_ecran"),
+        ])
+
+    def test_esuari_antet(self):
+        self.esueaza([
+            # containerele
+            (dict(ecrane=[ACASA, gm(fara_ecran=True)]), "ecran_neconversatie"),                          # lipsa ConversationScreenUi
+            (dict(ecrane=[ACASA, gm(fara_antet=True)]), "antet_lipsa"),                                  # lipsa top_app_bar
+            (dict(ecrane=[ACASA, gm(antet_afara=True)]), "antet_lipsa"),                                 # top_app_bar in afara ConversationScreenUi
+            (dict(ecrane=[ACASA, gm(rid_titlu="")]), "antet_nod_necunoscut"),                            # fara top_app_bar_title_row
+            # numele din titlu
+            (dict(ecrane=[ACASA, gm(nume="Ion Fictiv")]), "destinatar_neconfirmat"),
+            (dict(ecrane=[ACASA, gm()], eticheta=None), "destinatar_neconfirmat"),                       # nume fara eticheta in configurare
+            (dict(ecrane=[ACASA, gm(nume="Ana Fictiv 2")]), "destinatar_neconfirmat"),
+            (dict(ecrane=[ACASA, gm(nume="Ana Fictiv, Ion Fictiv")]), "mai_multi_destinatari"),          # titlu cu al doilea destinatar
+            (dict(ecrane=[ACASA, gm(nume="Ana Fictiv și Ion Fictiv")]), "mai_multi_destinatari"),
+            (dict(ecrane=[ACASA, gm(nume="+40 700 000 001, +40 700 000 001")], eticheta=None), "mai_multi_destinatari"),
+            (dict(ecrane=[ACASA, gm(nume_noduri=[txt(NUME, bounds="[296,154][447,217]"), txt("Ion Fictiv", bounds="[296,217][447,247]")])]),
+             "mai_multi_destinatari"),                                                                    # doua nume in titlu
+            (dict(ecrane=[ACASA, gm(nume_noduri=[txt(NUME, bounds="[296,154][447,217]"), txt(NUME, bounds="[296,217][447,247]")])]),
+             "mai_multi_destinatari"),                                                                    # acelasi nume de doua ori
+            (dict(ecrane=[ACASA, gm(nume_noduri=[])]), "destinatar_neconfirmat"),
+            (dict(ecrane=[ACASA, gm(nume_noduri=[txt(NUME, bounds="[296,1500][447,1560]")])]), "antet_in_afara_zonei"),
+            (dict(ecrane=[ACASA, gm(nume_noduri=[txt(NUME, bounds="")])]), "antet_in_afara_zonei"),
+            # orice text / descriere / id in plus in top_app_bar
+            (dict(ecrane=[ACASA, gm(antet_extra=[txt("si inca 1")])]), "antet_nod_necunoscut"),
+            (dict(ecrane=[ACASA, gm(antet_extra=[txt(NUME)])]), "antet_nod_necunoscut"),                 # al doilea nume, in antet dar in afara titlului
+            (dict(ecrane=[ACASA, gm(titlu_extra=[txt("Ion Fictiv", rid="conversation_subtitle")])]), "antet_nod_necunoscut"),
+            (dict(ecrane=[ACASA, gm(antet_extra=[N("subtitle", bounds="[500,140][700,220]")])]), "antet_nod_necunoscut"),   # id necunoscut, fara text
+            (dict(ecrane=[ACASA, gm(antet_extra=[txt(desc="Adaugă persoane", cls="android.widget.Button")])]), "antet_nod_necunoscut"),
+            (dict(ecrane=[ACASA, gm(antet_extra=[txt(desc="Video", cls="android.widget.Button")])]), "antet_nod_necunoscut"),   # buton dublat
+            (dict(ecrane=[ACASA, gm(butoane=BUTOANE[:3], titlu_extra=[txt(desc="Mai mult", cls="android.widget.Button")])]),
+             "antet_nod_necunoscut"),                                                                     # buton (din lista) in randul de titlu
+            (dict(ecrane=[ACASA, gm(nume_noduri=[], antet_extra=[txt(NUME)])]), "antet_nod_necunoscut"),   # numele bun, dar in afara randului de titlu
+            (dict(ecrane=[ACASA, gm(monograma_desc="Ion Fictiv")]), "antet_nod_necunoscut"),
+            (dict(ecrane=[ACASA, gm(nume_noduri=[N(cls="android.widget.TextView", text=NUME, desc="Ion Fictiv", bounds="[296,154][447,217]")])]),
+             "antet_nod_necunoscut"),                                                                     # descrierea numelui arata alt om
+            (dict(ecrane=[ACASA, gm(nume_noduri=[txt(NUME, rid="conversation_title", bounds="[296,154][447,217]")])]), "antet_nod_necunoscut"),
+            # pozitia nu ajunge: text in afara top_app_bar dar peste el (nu in lista de mesaje)
+            (dict(ecrane=[ACASA, gm(jos_extra=[txt("Ion Fictiv", bounds="[500,140][700,220]")])]), "antet_nod_necunoscut"),
+            # campuri de destinatari oriunde: chip, „Catre”, ecranul „conversatie noua”, grup
+            (dict(ecrane=[ACASA, gm(jos_extra=[txt("Ion Fictiv", rid="recipient_chip", bounds="[0,1900][500,1950]")])]), "camp_destinatari"),
+            (dict(ecrane=[ACASA, gm(jos_extra=[N("contact_chip_2", bounds="[0,1900][500,1950]")])]), "camp_destinatari"),
+            (dict(ecrane=[ACASA, gm(jos_extra=[txt(desc="Către:", bounds="[0,1900][500,1950]", cls="android.widget.EditText")])]), "camp_destinatari"),
+            (dict(ecrane=[ACASA, gm(jos_extra=[txt("Conversație nouă", bounds="[0,1900][500,1950]")])]), "camp_destinatari"),
+            (dict(ecrane=[ACASA, arbore(P_MSG, N(cls="android.widget.FrameLayout", copii=[N("NewConversationScreen", copii=[
+                txt("Conversație nouă", bounds="[159,122][600,248]"), txt(desc="Către", bounds="[0,300][1080,400]", cls="android.widget.EditText"),
+                N("compose_message_text", cls="android.widget.EditText", text=TEXT, bounds="[150,2060][900,2180]"),
+                N("Compose:Draft:Send", cls="android.widget.Button", desc=DESC_TRIMITE, bounds=SEND)])]))]), "ecran_neconversatie"),
+            (dict(ecrane=[ACASA, gm(jos_extra=[N("group_avatar", bounds="[0,1900][100,1950]")])]), "conversatie_de_grup"),
+            (dict(ecrane=[ACASA, gm(antet_extra=[txt("3", rid="participant_count")])]), "conversatie_de_grup"),
+            # lista de mesaje nu dovedeste nimic
+            (dict(ecrane=[ACASA, gm(nume="Ion Fictiv", lista_extra=[txt(NUMAR_AFISAT, bounds="[100,600][900,660]")])], eticheta=None),
+             "destinatar_neconfirmat"),
+            (dict(ecrane=[ACASA, gm(nume="Ion Fictiv", lista_extra=[txt(NUME, bounds="[100,600][900,660]")])]), "destinatar_neconfirmat"),
+        ])
+
+    def test_esuari_compunere_si_buton(self):
+        self.esueaza([
+            (dict(ecrane=[ACASA, gm(text=TEXT + " ciorna veche")]), "text_diferit_in_compunere"),
+            (dict(ecrane=[ACASA, gm(text="Mesaj text")]), "text_diferit_in_compunere"),
+            (dict(ecrane=[ACASA, gm(text="")]), "text_diferit_in_compunere"),
+            (dict(ecrane=[ACASA, gm(jos_extra=[N("compose_message_text", text=TEXT, bounds="[150,1900][900,2000]")])]),
+             "compunere_neunica"),
+            (dict(ecrane=[ACASA, gm(jos_extra=[N(cls="android.widget.EditText", bounds="[0,1900][500,1950]")])]), "alt_camp_de_text"),
+            (dict(ecrane=[ACASA, gm(buton_desc=DESC_VOCAL)]), "buton_mesaj_vocal"),                      # buton vocal
+            (dict(ecrane=[ACASA, gm(buton_desc="Record voice message")]), "buton_mesaj_vocal"),
+            (dict(ecrane=[ACASA, gm(buton_desc="", buton_copii=[N(cls="android.widget.ImageView", desc="Afişează ecranul pentru înregistrarea unui mesaj vocal",
+                                                                    bounds=SEND)])]), "buton_mesaj_vocal"),   # descrierea pe copil, cu sedila
+            (dict(ecrane=[ACASA, gm(in_lista=("compunere",))]), "compunere_in_afara_zonei"),              # containerul conteaza, nu pozitia
+            (dict(ecrane=[ACASA, gm(in_lista=("buton",))]), "buton_in_afara_zonei"),
+            (dict(ecrane=[ACASA, gm(buton=False)]), "buton_trimite_neunic"),
+            (dict(ecrane=[ACASA, gm(jos_extra=[N("Compose:Draft:Send", cls="android.widget.Button", desc=DESC_TRIMITE, bounds="[0,2046][100,2193]")])]),
+             "buton_trimite_neunic"),
+            (dict(ecrane=[ACASA, gm(antet_extra=[N("Compose:Draft:Send", cls="android.widget.Button", bounds="[900,123][1000,249]")], buton=False)]),
+             "antet_nod_necunoscut"),                                                                     # „trimite” mutat in antet
+            # reverificarea integrala imediat inainte de apasare
+            (dict(ecrane=[ACASA, gm()]), "inainte_de_apasare: EcranIlizibil"),
+            (dict(ecrane=[ACASA, gm(), gm(nume="Ion Fictiv")]), "reverificare: destinatar_neconfirmat"),
+            (dict(ecrane=[ACASA, gm(), gm(antet_extra=[txt("Ion Fictiv")])]), "reverificare: antet_nod_necunoscut"),
+            (dict(ecrane=[ACASA, gm(), gm(buton_desc=DESC_VOCAL)]), "reverificare: buton_mesaj_vocal"),
+            (dict(ecrane=[ACASA, gm(), gm(text=TEXT + " x")]), "reverificare: text_diferit_in_compunere"),
+            (dict(ecrane=[ACASA, gm(), ACASA]), "reverificare: aplicatie_neasteptata"),
+            (dict(ecrane=[ACASA, gm(), BLOCAT]), "reverificare: ecran_blocat"),
+            (dict(ecrane=[ACASA, gm(), gm(bule=1)]), "ecran_schimbat_inainte_de_apasare"),
+            (dict(ecrane=[ACASA, gm(nume=NUMAR_AFISAT), gm()]), "ecran_schimbat_inainte_de_apasare"),        # alt antet (numar -> nume)
+        ])
+
     def test_blocat_inainte_nu_deschide_nimic(self):
-        self.trimite([BLOCAT, compunere()])
+        self.trimite([BLOCAT, gm()])
         self.assertEqual(self.am_start(), [])
-        self.trimite([ACASA, compunere()], putere="Asleep")
+        self.trimite([ACASA, gm()], putere="Asleep")
         self.assertEqual(self.am_start(), [])
-
-    def test_antet_cu_butoane_din_lista_fixa(self):
-        nav = [{"class": "android.widget.ImageButton", "content-desc": "Navigate up", "bounds": "[0,100][100,200]"},
-               {"class": "android.widget.ImageButton", "content-desc": "Apelați", "bounds": "[880,100][980,200]"},
-               {"class": "android.widget.ImageView", "content-desc": "More options", "bounds": "[980,100][1080,200]"},
-               {"class": "android.widget.TextView", "text": "Ion Popescu", "bounds": "[0,600][600,660]"}]   # text in lista de mesaje: in afara antetului
-        C = compunere(extra=nav)
-        self.assertEqual(self.trimite([ACASA, C, C, dupa_trimitere(extra=nav)])[0], "trimis")
-
-    def test_eticheta_de_contact(self):
-        B = compunere(titlu="Birou")
-        self.assertEqual(self.trimite([ACASA, B, B, dupa_trimitere(titlu="Birou")], eticheta="Birou")[0], "trimis")
-        self.assertEqual(self.trimite([ACASA, compunere(titlu="Birou 2"), B, dupa_trimitere()], eticheta="Birou"), ("esuat", "destinatar_neconfirmat"))
 
     def test_dupa_apasare_neclar_necunoscut(self):
-        C = compunere()
+        C = gm()
         cazuri = [
             ([ACASA, C, C, C], "textul_a_ramas_in_compunere"),
             ([ACASA, C, C], "dupa_apasare: EcranIlizibil"),
-            ([ACASA, C, C, dupa_trimitere(extra=[{"class": "android.widget.TextView", "text": "Not sent. Tap to retry."}])], "semn_de_esec_pe_ecran"),
+            ([ACASA, C, C, dupa(lista_extra=[txt("Netrimis. Atingeți pentru a reîncerca.", bounds="[100,900][900,960]")])], "semn_de_esec_pe_ecran"),
             ([ACASA, C, C, ACASA], "ecran_schimbat_dupa_apasare"),
-            ([ACASA, C, C, dupa_trimitere(bule=0)], "bula_noua_neconfirmata"),
-            ([ACASA, C, C, dupa_trimitere(titlu="Cineva")], "antet_schimbat_dupa_apasare"),
+            ([ACASA, C, C, dupa(bule=0)], "bula_noua_neconfirmata"),
+            ([ACASA, C, C, dupa(nume="Ion Fictiv")], "antet_schimbat_dupa_apasare"),
+            ([ACASA, C, C, dupa(antet_extra=[txt("Ion Fictiv")])], "antet_schimbat_dupa_apasare"),
+            ([ACASA, C, C, dupa(fara_antet=True)], "antet_schimbat_dupa_apasare"),
         ]
         for ecrane, motiv in cazuri:
             self.assertEqual(self.trimite(ecrane), ("necunoscut", motiv), motiv)
@@ -560,7 +649,8 @@ class TestCapAlCap(BazaRulare):
     def test_cap_la_cap(self):
         spec = os.path.join(self.dir, "telefon.json")
         with open(spec, "w", encoding="utf-8") as f:
-            json.dump({"stare": "device", "fisiere": [], "putere": "Awake", "ecrane": [ACASA, compunere(), compunere(), dupa_trimitere()]}, f)
+            json.dump({"stare": "device", "fisiere": [], "putere": "Awake", "ecrane": [ACASA, gm(), gm(), dupa()]}, f)
+        self.scrie_config({"destinatar": NUMAR, "eticheta_ecran": NUME})              # numele contactului din antet, ca pe telefonul real
         vechi = os.environ.get("ADB_FALS_TELEFON")
         os.environ["ADB_FALS_TELEFON"] = spec
         try:
@@ -577,7 +667,7 @@ class TestCapAlCap(BazaRulare):
             else: os.environ["ADB_FALS_TELEFON"] = vechi
         self.assertEqual(cod, 0)
         self.assertEqual([m["stare"] for m in self.stare_scrisa()["sms"]], ["trimis"])
-        with open(spec, encoding="utf-8") as f: self.assertEqual(json.load(f)["apasari"], [[950, 1850]])
+        with open(spec, encoding="utf-8") as f: self.assertEqual(json.load(f)["apasari"], [TAP])
 
 
 if __name__ == "__main__":

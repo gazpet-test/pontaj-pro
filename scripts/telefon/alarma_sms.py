@@ -12,11 +12,11 @@
 # planificatorului, repornirea sau curatarea istoricului NU il inchid. Dupa o incercare „in_curs” / „trimis” / „necunoscut” incidentul e „anuntat”: nicio alta
 # trimitere pana se inchide (un SMS pe incident). Doar „esuat” sigur (nimic apasat) il lasa neanuntat (se reincearca in plafoane).
 # Incercarea se scrie („in_curs”, impreuna cu marcajul incidentului) INAINTE de trimitere; o rulare intrerupta = „necunoscut”.
-# Destinatarul se dovedeste DOAR din antetul conversatiei / campul destinatarului din ecranul de compunere (niciodata din lista de mesaje): exact un
-# destinatar, altfel refuz; ecranul se citeste de doua ori si se apasa doar daca a doua citire da EXACT acelasi rezultat.
+# Destinatarul se dovedeste DOAR din top_app_bar-ul conversatiei Google Messages, pe structura masurata pe telefonul real (niciodata din lista de mesaje):
+# exact un nume = eticheta / numarul din configurare, nimic altceva in antet, niciun camp de destinatari; altfel refuz; ecranul se citeste de doua ori si se apasa doar daca a doua citire da EXACT acelasi rezultat.
 # Coduri de iesire: 0 nimic de trimis / trimis / simulat | 2 configurare sau argumente | 3 stare corupta (nu se trimite) | 4 SMS esuat sigur (nimic apasat)
 #                   | 5 rezultat necunoscut (nu se retrimite) | 6 alta instanta ruleaza.
-import os, re, sys, json, time, socket, secrets, argparse, datetime
+import os, re, sys, json, time, socket, secrets, argparse, datetime, unicodedata
 import xml.etree.ElementTree as ET
 
 AICI = os.path.dirname(os.path.abspath(__file__))
@@ -184,10 +184,9 @@ def decide(s, acum):
 
 
 # ----------------------------------------------------------------------------------------------------------------------- trimiterea prin adb
-APLICATII_SMS = ("com.google.android.apps.messaging", "com.samsung.android.messaging", "com.android.mms", "com.android.messaging")
+P_GM = "com.google.android.apps.messaging"
+APLICATII_SMS = (P_GM,)            # DOAR Google Messages: singura structura masurata pe telefonul real (r4); alta aplicatie = refuz
 PACHET_BLOCARE = "com.android.systemui"
-DESC_TRIMITE = ("send", "send sms", "send message", "send mms", "trimite", "trimite sms", "trimite mesajul", "trimiteți", "trimiteți sms")
-ID_TRIMITE = (":id/send_message_button_icon", ":id/send_message_button", ":id/send_button")
 TEXTE_ESEC = ("not sent", "failed", "nu s-a trimis", "netrimis", "eroare", "error")
 RE_FORMA_NUMAR = re.compile(r"[+0][0-9 ()\-.\u00a0]{8,24}")   # arata a numar de telefon: incepe cu + sau 0 (o data „23.12.2026” nu)
 RE_LIMITE = re.compile(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]")
@@ -213,15 +212,26 @@ class EcranIlizibil(Exception):
     pass
 
 
+class Nod(dict):
+    """Un nod din dump: atributele (dict) + parintele in arbore (Nod sau None). Containerul se dovedeste din arbore, nu din pozitie (r4)."""
+    __slots__ = ("parinte",)
+
+
 def citeste_ecran(raw):
-    """Iesirea `uiautomator dump /dev/tty` -> lista de noduri (dict cu atributele). Continut extern: fara DOCTYPE / ENTITY, doar <hierarchy>."""
+    """Iesirea `uiautomator dump /dev/tty` -> lista de noduri Nod, in ordinea documentului. Continut extern: fara DOCTYPE / ENTITY, doar <hierarchy>.
+    Parcurgere fara recursie (un arbore foarte adanc nu poate opri scriptul cu RecursionError)."""
     t = raw.decode("utf-8", "replace")
     if "<!DOCTYPE" in t or "<!ENTITY" in t: raise EcranIlizibil("dump cu DOCTYPE / ENTITY")
     i, j = t.find("<hierarchy"), t.find("</hierarchy>")
     if i < 0 or j < 0: raise EcranIlizibil("dump fara <hierarchy>")
     try: rad = ET.fromstring(t[i:j + len("</hierarchy>")])
     except ET.ParseError: raise EcranIlizibil("dump XML invalid")
-    noduri = [dict(n.attrib) for n in rad.iter("node")]
+    noduri, stiva = [], [(c, None) for c in reversed(list(rad))]
+    while stiva:
+        el, p = stiva.pop()
+        if el.tag != "node": continue
+        n = Nod(el.attrib); n.parinte = p; noduri.append(n)
+        stiva.extend((c, n) for c in reversed(list(el)))
     if not noduri: raise EcranIlizibil("dump fara noduri")
     return noduri
 
@@ -230,30 +240,57 @@ def _texte(n):
     return [x for x in (n.get("text", ""), n.get("content-desc", "")) if x]
 
 
-def _e_trimite(n):
-    d = n.get("content-desc", "").strip().lower()
-    rid = n.get("resource-id", "")
-    return d in DESC_TRIMITE or any(rid.endswith(x) for x in ID_TRIMITE)
-
-
 class Pregatire:
     def __init__(self, ok, motiv, x=None, y=None, bule=0, amprenta=None, antet=None):
         self.ok, self.motiv, self.x, self.y, self.bule, self.amprenta, self.antet = ok, motiv, x, y, bule, amprenta, antet
         self.id_uri = []
 
 
-# Antetul conversatiei / campul destinatarului: noduri recunoscute DOAR dupa resource-id (lista de mai jos, de confirmat pe telefonul real cu --proba-ecran;
-# un id necunoscut = refuz „antet_necunoscut”, se adauga in cod printr-un PR). Lista de mesaje nu dovedeste niciodata destinatarul.
-ID_ANTET = (":id/conversation_title", ":id/toolbar_title", ":id/action_bar_title", ":id/recipient_chip", ":id/recipient_text_view")
-ID_GRUP = ("group", "participant")                  # bucati de resource-id care arata o conversatie de grup / o lista de participanti = refuz
-RE_MAI_MULTI = re.compile(r"[,;&]|\s(?:and|si|și)\s", re.I)
-# Zona antetului: tot ce sta in banda de sus pana la marginea de jos a celui mai de jos nod de antet (fara containerele care coboara pana la compunere).
-# Acolo, ORICE nod cu text / descriere trebuie sa fie recunoscut: un nod de antet care dovedeste destinatarul sau un buton din lista fixa de mai jos
-# (descrieri, comparate fara majuscule). Un nod necunoscut (alt chip, alt nume, un subtitlu) = refuz „antet_nod_necunoscut”; un id cu „recipient” / „chip”
-# oriunde pe ecran care nu e in ID_ANTET = la fel. Lista se completeaza doar printr-un PR, dupa --proba-ecran pe telefonul real.
-BUTOANE_ANTET = ("navigate up", "back", "înapoi", "inapoi", "navigați în sus", "navigati in sus", "more options", "mai multe opțiuni",
-                 "mai multe optiuni", "call", "apelați", "apelati", "apel", "video call", "apel video", "search", "căutați", "cautati")
-ID_DESTINATARI = ("recipient", "chip")
+# Structura MASURATA pe telefonul real (Google Messages, ecran 1080x2340, deschis cu SENDTO smsto:<numar>; r4). Nodurile se recunosc dupa resource-id
+# (Compose: eticheta de test, cu sau fara prefixul „<pachet>:id/”) si dupa ARBORE (containerul), nu dupa pozitie:
+#   ConversationScreenUi (exact unul)
+#     top_app_bar (exact unul, in ConversationScreenUi) -> sub el se accepta DOAR: butoanele cu descrierile din BUTOANE_ANTET (fiecare cel mult o data,
+#       in afara randului de titlu), top_app_bar_title_row (exact unul, fara text propriu), monogram_test_tag / GlideMonogram (fara text), invelisuri fara
+#       resource-id si fara text, si EXACT UN nod cu text = numele destinatarului (fara resource-id, fara descriere, in randul de titlu).
+#     message_list (cel mult una): mesajele; nu dovedesc nimic.
+#     compose_message_text (exact unul, in afara antetului si a listei): textul fix, exact.
+#     Compose:Draft:Send (exact unul, in afara antetului si a listei): fara descrierea de mesaj VOCAL (cu caseta goala, acelasi loc inregistreaza vocal).
+# Orice id / text / descriere in plus in top_app_bar, orice camp de destinatari oriunde (ecran „conversatie noua”, chip, „Catre”), lipsa
+# ConversationScreenUi / top_app_bar = refuz. Textele se compara dupa normalizare (fara diacritice, fara majuscule, spatii unice).
+# Lista se schimba doar printr-un PR, dupa --proba-ecran pe telefonul real (ieseste lista id-urilor, fara texte).
+RID_ECRAN, RID_ANTET, RID_LISTA, RID_TITLU = "ConversationScreenUi", "top_app_bar", "message_list", "top_app_bar_title_row"
+RID_MONOGRAMA = ("monogram_test_tag", "GlideMonogram")
+RID_COMPUNERE, RID_TRIMITE = "compose_message_text", "Compose:Draft:Send"
+BUTOANE_ANTET = ("inapoi", "apeleaza", "video", "mai mult")          # normalizate (masurat: „Înapoi”, „Apelează”, „Video”, „Mai mult”)
+SEMNE_VOCAL = ("vocal", "voice", "inregistr", "record", "audio")    # normalizate: butonul de trimitere arata inregistrarea unui mesaj vocal
+ID_GRUP = ("group", "participant")                                  # bucati de resource-id: conversatie de grup / lista de participanti = refuz
+ID_DESTINATARI = ("recipient", "chip", "contact_pick", "to_field")  # bucati de resource-id: camp / chip de destinatari, oriunde = refuz
+TEXTE_DESTINATARI = ("catre", "to", "conversatie noua", "new conversation", "incepe conversatia", "start chat")   # normalizate, fara „:” final
+RE_MAI_MULTI = re.compile(r"[,;&]|\s(?:and|si)\s", re.I)
+
+
+def norm_txt(x):
+    """Comparatia textelor de pe ecran: NFKD, fara semne diacritice (Mn: ă/â/î/ș/ş/ț/ţ -> litera de baza), fara majuscule, spatii unice."""
+    d = unicodedata.normalize("NFKD", x or "")
+    return " ".join("".join(c for c in d if unicodedata.category(c) != "Mn").casefold().split())
+
+
+def _rid(n):
+    r = n.get("resource-id", "")
+    return r[len(P_GM) + 4:] if r.startswith(P_GM + ":id/") else r
+
+
+def _sub(n, stramos):
+    """n e descendent (strict) al lui `stramos` in arborele dump-ului."""
+    p = getattr(n, "parinte", None)
+    while p is not None:
+        if p is stramos: return True
+        p = getattr(p, "parinte", None)
+    return False
+
+
+def _cu_id(noduri, rid):
+    return [n for n in noduri if _rid(n) == rid]
 
 
 def _valoare(n):
@@ -269,84 +306,121 @@ def _limite(n):
     return (x1, y1, x2, y2) if x2 > x1 and y2 > y1 else None
 
 
+def _cuprins(a, b):
+    return b[0] <= a[0] and b[1] <= a[1] and a[2] <= b[2] and a[3] <= b[3]
+
+
 def _e_numar(x):
     return bool(RE_FORMA_NUMAR.fullmatch(x)) and sum(ch.isdigit() for ch in x) >= 9
 
 
 def _dovedeste(valoare, tinta, eticheta):
-    """Valoarea INTREAGA a antetului e exact un destinatar = cel din configurare: eticheta exacta sau UN numar care se normalizeaza la tinta."""
-    if eticheta is not None and valoare == eticheta: return True
+    """Valoarea INTREAGA a titlului e exact un destinatar = cel din configurare: eticheta (dupa normalizare) sau UN numar care se normalizeaza la tinta."""
+    if eticheta is not None and norm_txt(valoare) == norm_txt(eticheta): return True
     return _e_numar(valoare) and tc.norm_numar(valoare) == tinta
 
 
-def analizeaza_antet(noduri, numar, eticheta, sus_de):
-    """Destinatarul din antet / campul destinatarului. (motiv de refuz sau None, [(resource-id, valoare, limite)]).
-    Fiecare nod de antet trebuie sa dovedeasca singur exact destinatarul si sa stea deasupra liniei `sus_de` (marginea de sus a campului de compunere)."""
+def analizeaza_antet(noduri, numar, eticheta):
+    """Destinatarul din top_app_bar (structura masurata, vezi sus). (motiv de refuz sau None, (nume, limitele numelui, limitele antetului) sau None)."""
     tinta = tc.norm_numar(numar)
-    if any(g in n.get("resource-id", "").lower() for n in noduri for g in ID_GRUP): return "conversatie_de_grup", []
-    antet = [n for n in noduri if n.get("resource-id", "").endswith(ID_ANTET)]
-    if not antet: return "antet_necunoscut", []
-    valori = []
-    for n in antet:
-        v, l = _valoare(n), _limite(n)
-        if l is None or l[3] > sus_de: return "antet_in_afara_zonei", []
-        for x in [v] + [t.strip() for t in _texte(n)]:                # textul SI descrierea nodului de antet dovedesc fiecare destinatarul
-            if not _dovedeste(x, tinta, eticheta):
-                return ("mai_multi_destinatari" if RE_MAI_MULTI.search(x) else "destinatar_neconfirmat"), []
-        valori.append((n.get("resource-id", ""), v, l))
-    zona_jos = max(l[3] for _, _, l in valori)
-    for n in noduri:
-        if any(n is a for a in antet) or _e_trimite(n): continue      # butonul Trimite are poarta lui (exact unul, verificat mai jos)
-        texte = [t.strip() for t in _texte(n) if t.strip()]
+    if any(g in _rid(n).lower() for n in noduri for g in ID_GRUP): return "conversatie_de_grup", None
+    if any(k in _rid(n).lower() for n in noduri for k in ID_DESTINATARI): return "camp_destinatari", None
+    ecr = _cu_id(noduri, RID_ECRAN)
+    if len(ecr) != 1: return "ecran_neconversatie", None
+    bare = _cu_id(noduri, RID_ANTET)
+    if len(bare) != 1 or not _sub(bare[0], ecr[0]): return "antet_lipsa", None
+    bara = bare[0]
+    la = _limite(bara)
+    if la is None: return "antet_lipsa", None
+    liste = _cu_id(noduri, RID_LISTA)
+    if len(liste) > 1: return "ecran_neconversatie", None
+    for n in noduri:                                                  # in afara antetului si a listei de mesaje:
+        if n is bara or _sub(n, bara) or any(n is l or _sub(n, l) for l in liste): continue
+        texte = [t for t in _texte(n) if t.strip()]
         if not texte: continue
-        if any(k in n.get("resource-id", "").lower() for k in ID_DESTINATARI): return "antet_nod_necunoscut", []
+        if any(norm_txt(t).rstrip(":").strip() in TEXTE_DESTINATARI for t in texte): return "camp_destinatari", None   # „Catre”, „conversatie noua”
         l = _limite(n)
-        if l is None: return "antet_nod_necunoscut", []                 # nod cu text fara pozitie: nu se poate dovedi ca e in afara antetului
-        if l[1] < zona_jos and l[3] <= sus_de and not all(t.lower() in BUTOANE_ANTET for t in texte):
-            return "antet_nod_necunoscut", []
-    return None, valori
+        if l is None or l[1] < la[3]: return "antet_nod_necunoscut", None              # text in afara containerului, dar peste banda antetului
+    titluri = _cu_id(noduri, RID_TITLU)
+    if len(titluri) != 1 or not _sub(titluri[0], bara): return "antet_nod_necunoscut", None
+    titlu = titluri[0]
+    nume, butoane = [], []
+    for n in noduri:
+        if not _sub(n, bara): continue
+        r, t, d = _rid(n), n.get("text", "").strip(), n.get("content-desc", "").strip()
+        if r == RID_TITLU or r in RID_MONOGRAMA:
+            if t or d: return "antet_nod_necunoscut", None             # randul titlului / monograma: fara text propriu (masurat)
+            continue
+        if r: return "antet_nod_necunoscut", None                       # alt resource-id sub antet (chip, subtitlu, ...)
+        if not t and not d: continue                                  # invelis fara text
+        if t and not d and _sub(n, titlu): nume.append(n); continue
+        if d and not t and not _sub(n, titlu) and norm_txt(d) in BUTOANE_ANTET: butoane.append(norm_txt(d)); continue
+        return "antet_nod_necunoscut", None                            # orice alt text / descriere in antet
+    if len(butoane) != len(set(butoane)): return "antet_nod_necunoscut", None
+    if len(nume) != 1: return ("mai_multi_destinatari" if nume else "destinatar_neconfirmat"), None
+    v = nume[0].get("text", "").strip()
+    if not _dovedeste(v, tinta, eticheta): return ("mai_multi_destinatari" if RE_MAI_MULTI.search(norm_txt(v)) else "destinatar_neconfirmat"), None
+    ln = _limite(nume[0])
+    if ln is None or not _cuprins(ln, la): return "antet_in_afara_zonei", None
+    return None, (v, ln, la)
+
+
+def _in_afara(n, noduri):
+    """Nodul nu sta in antet si nici in lista de mesaje."""
+    return not any(_sub(n, c) for c in noduri if _rid(c) in (RID_ANTET, RID_LISTA))
+
+
+def _bule(noduri, text):
+    return sum(1 for n in noduri if _rid(n) != RID_COMPUNERE and n.get("class") != "android.widget.EditText" and n.get("text") == text)
 
 
 def analizeaza_compunere(noduri, numar, text, eticheta=None):
     """Ecranul de dupa SENDTO, INAINTE de orice apasare. Pregatire(ok, motiv, x, y, bule, amprenta). Orice nepotrivire = ok False (nu se apasa nimic).
-    amprenta = tot ce a decis apasarea (aplicatia, antetul, campul, butonul, bulele): a doua citire trebuie sa dea exact aceeasi amprenta."""
+    amprenta = tot ce a decis apasarea (aplicatia, numele din antet, campul, butonul, bulele): a doua citire trebuie sa dea exact aceeasi amprenta."""
     pachet = noduri[0].get("package", "")
     if pachet == PACHET_BLOCARE: return Pregatire(False, "ecran_blocat")
     if pachet not in APLICATII_SMS: return Pregatire(False, "aplicatie_neasteptata")
     if any(n.get("package", "") != pachet for n in noduri): return Pregatire(False, "ecran_amestecat")
-    campuri = [n for n in noduri if n.get("class") == "android.widget.EditText"]
-    if [n.get("text") for n in campuri].count(text) != 1: return Pregatire(False, "text_diferit_in_compunere")
-    if any(n.get("text") not in ("", text) and n.get("text") != n.get("hint") for n in campuri): return Pregatire(False, "alt_text_in_campuri")
-    lc = _limite([n for n in campuri if n.get("text") == text][0])
-    if lc is None: return Pregatire(False, "compunere_fara_limite")
     tinta = tc.norm_numar(numar)
     for n in noduri:                                                  # aparare suplimentara: alt numar oriunde pe ecran = refuz (NU dovedeste nimic)
         for x in _texte(n):
             if _e_numar(x.strip()) and tc.norm_numar(x) not in (None, tinta): return Pregatire(False, "alt_numar_pe_ecran")
-    motiv, antet = analizeaza_antet(noduri, numar, eticheta, lc[1])
+    motiv, antet = analizeaza_antet(noduri, numar, eticheta)
     if motiv: return Pregatire(False, motiv)
-    butoane = [n for n in noduri if _e_trimite(n)]
+    nume, ln, la = antet
+    campuri = _cu_id(noduri, RID_COMPUNERE)
+    if len(campuri) != 1: return Pregatire(False, "compunere_neunica")
+    c = campuri[0]
+    if c.get("text") != text: return Pregatire(False, "text_diferit_in_compunere")
+    if any(n.get("class") == "android.widget.EditText" and n is not c for n in noduri): return Pregatire(False, "alt_camp_de_text")
+    lc = _limite(c)
+    if lc is None or not _in_afara(c, noduri) or lc[1] < la[3]: return Pregatire(False, "compunere_in_afara_zonei")
+    butoane = _cu_id(noduri, RID_TRIMITE)
     if len(butoane) != 1: return Pregatire(False, "buton_trimite_neunic")
     b = butoane[0]
+    if any(s in norm_txt(t) for m in [b] + [n for n in noduri if _sub(n, b)] for t in _texte(m) for s in SEMNE_VOCAL):
+        return Pregatire(False, "buton_mesaj_vocal")                  # caseta „goala” pentru aplicatie: apasarea ar inregistra un mesaj vocal
     if b.get("enabled") != "true": return Pregatire(False, "buton_trimite_inactiv")
     lb = _limite(b)
     if lb is None: return Pregatire(False, "buton_fara_limite")
+    if not _in_afara(b, noduri) or lb[1] < la[3]: return Pregatire(False, "buton_in_afara_zonei")
     x1, y1, x2, y2 = lb
-    bule = sum(1 for n in noduri if n.get("class") != "android.widget.EditText" and n.get("text") == text)
-    amprenta = (pachet, tuple(antet), lc, lb, bule)
-    return Pregatire(True, "gata", (x1 + x2) // 2, (y1 + y2) // 2, bule, amprenta, tuple((r, v) for r, v, _ in antet))
+    bule = _bule(noduri, text)
+    amprenta = (pachet, nume, ln, la, lc, lb, bule)
+    return Pregatire(True, "gata", (x1 + x2) // 2, (y1 + y2) // 2, bule, amprenta, nume)
 
 
-def rezultat_dupa_apasare(noduri, pachet_inainte, text, bule_inainte, antet_inainte=None):
-    """„trimis” DOAR daca: aceeasi aplicatie, acelasi antet, campul de compunere gol, exact o bula noua cu textul si niciun text de esec.
-    Altfel „necunoscut”."""
+def rezultat_dupa_apasare(noduri, pachet_inainte, text, bule_inainte, antet_inainte=None, numar=None, eticheta=None):
+    """„trimis” DOAR daca: aceeasi aplicatie, acelasi destinatar dovedit in antet (aceeasi structura), campul de compunere fara textul nostru, exact o
+    bula noua cu textul si niciun text de esec. Altfel „necunoscut”."""
     if not noduri or noduri[0].get("package") != pachet_inainte: return "necunoscut", "ecran_schimbat_dupa_apasare"
     if antet_inainte is not None:
-        dupa = tuple((n.get("resource-id", ""), _valoare(n)) for n in noduri if n.get("resource-id", "").endswith(ID_ANTET))
-        if dupa != antet_inainte: return "necunoscut", "antet_schimbat_dupa_apasare"
-    if any(n.get("class") == "android.widget.EditText" and n.get("text") == text for n in noduri): return "necunoscut", "textul_a_ramas_in_compunere"
+        motiv, antet = analizeaza_antet(noduri, numar, eticheta)
+        if motiv or antet[0] != antet_inainte: return "necunoscut", "antet_schimbat_dupa_apasare"
+    if any((_rid(n) == RID_COMPUNERE or n.get("class") == "android.widget.EditText") and n.get("text") == text for n in noduri):
+        return "necunoscut", "textul_a_ramas_in_compunere"
     if any(e in x.lower() for n in noduri for x in _texte(n) for e in TEXTE_ESEC): return "necunoscut", "semn_de_esec_pe_ecran"
-    bule = sum(1 for n in noduri if n.get("class") != "android.widget.EditText" and n.get("text") == text)
+    bule = _bule(noduri, text)
     if bule != bule_inainte + 1: return "necunoscut", "bula_noua_neconfirmata"
     return "trimis", "predat_aplicatiei_de_mesaje"
 
@@ -402,7 +476,7 @@ class TrimitereAdb:
             noduri = self._ecran()
         except (tc.AdbEroare, EcranIlizibil) as e:
             return "necunoscut", f"dupa_apasare: {type(e).__name__}"
-        return rezultat_dupa_apasare(noduri, pachet, text, p.bule, p.antet)
+        return rezultat_dupa_apasare(noduri, pachet, text, p.bule, p.antet, numar, self.eticheta)
 
 
 # ----------------------------------------------------------------------------------------------------------------------- rulare

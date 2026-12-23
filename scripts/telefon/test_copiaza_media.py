@@ -581,11 +581,12 @@ class TestDestinatie(Baza):
         self.assertEqual(self.fisiere_manifest(), [])
 
     def test_dosar_inlocuit_cu_junction_inainte_de_redenumire(self):
-        orig, afara = cm.dosar_sigur, self.afara()
+        orig, afara, schimbate = cm.dosar_sigur, self.afara(), []
 
         def schimba(rad, rad_real, *niv):                                                # dupa verificarea de la creare, inainte de redenumire
             d = orig(rad, rad_real, *niv)
-            os.rmdir(d); self.legatura(afara, d)
+            if niv != (cm.PARTI,):        # doar <zi>\<tip> al fisierului: .parti ramane dosar real (r4: altfel refuzul venea din poarta .parti, nu din plaseaza)
+                os.rmdir(d); self.legatura(afara, d); schimbate.append(niv)
             return d
         cm.dosar_sigur = schimba
         try:
@@ -593,9 +594,12 @@ class TestDestinatie(Baza):
             cod = self.ruleaza()
         finally:
             cm.dosar_sigur = orig
+        self.assertEqual(schimbate, [("2026-12-20", "imagini")])                         # schimbarea chiar s-a facut, intre creare si redenumire
         self.assertEqual(cod, cm.COD_PARTIAL)
-        self.assertEqual(os.listdir(afara), [])
-        self.assertEqual(self.fisiere_manifest(), [])
+        self.assertEqual(os.listdir(afara), [])                                          # nimic in afara radacinii
+        self.assertEqual(self.fisiere_manifest(), [])                                    # nimic in manifest
+        self.assertTrue(any("radacinii" in o.get("eroare", "") for o in self.iesire))
+        self.assertEqual(os.listdir(os.path.join(self.dest, cm.PARTI)) if os.path.isdir(os.path.join(self.dest, cm.PARTI)) else [], [])
 
     def test_parti_junction_refuzat_inainte_de_orice(self):
         os.makedirs(self.dest)
