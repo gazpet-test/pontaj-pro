@@ -281,6 +281,12 @@ const cssGenerat = (el) => {
   // markerele de derulare ale coloanelor (::column::scroll-marker) nu se pot citi (stil gol) = refuz
   if (coloane(el, cs0) && cs0.scrollMarkerGroup && cs0.scrollMarkerGroup !== 'none')
     dinamic.push(el.localName + '::column::scroll-marker (scroll-marker-group=' + cs0.scrollMarkerGroup + ')');
+  // r13: pseudo-elementele IMBRICATE (::details-content::before / ::after / ::marker, ::picker(select)::before / ::after /
+  // ::backdrop / ::first-letter ...) nu se citesc fiabil: orice <details> si orice select personalizat (appearance:
+  // base-select) din formular = refuz
+  if (el.localName === 'details') dinamic.push('details (pseudo-elemente imbricate in ::details-content)');
+  if (el.localName === 'select' && /base-select/.test(cs0.appearance || ''))
+    dinamic.push('select appearance=' + cs0.appearance + ' (pseudo-elemente imbricate in ::picker(select))');
   for (const ps of PSEUDO) {
     if (PSEUDO_PE[ps] && !PSEUDO_PE[ps](el, cs0)) continue;
     const cs = ps ? getComputedStyle(el, ps) : cs0;

@@ -1134,6 +1134,19 @@ class Browser(unittest.TestCase):
         self.sc = {"css": "#f { columns: 2; overflow: auto; scroll-marker-group: after; }"}
         self.refuz_dinamic_si_calibrat("::column::scroll-marker")
 
+    # --- r13 (Jakarinos r12) ---
+    def test_details_si_select_personalizat_refuzate(self):
+        # P2: pseudo-elementele imbricate (::details-content::after, ::picker(select)::before ...) nu se citesc -> refuz,
+        # oricare ar fi calibrarea (exemplul exact din verdict + regula lui din foaia de stil)
+        for extra, css, semn in (
+                ('<details open><summary>Stare</summary><p>Documente</p></details>',
+                 'details::details-content::after { content: "contract.pdf"; }', "details (pseudo-elemente imbricate"),
+                ('<select><option>x</option></select>', 'select { appearance: base-select; }', "appearance=base-select")):
+            with self.subTest(semn=semn):
+                self.ev.clear()
+                self.sc = {"fisier": '<input type="file" hidden>' + extra, "css": css}
+                self.refuz_dinamic_si_calibrat(semn)
+
     def test_conversatie_disparuta_la_continuare(self):
         # tinta valida, dar pagina ajunge in alta parte (redirect simulat prin url-ul paginii) -> refuz inainte de scriere
         self.sc = {}
