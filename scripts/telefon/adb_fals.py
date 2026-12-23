@@ -3,7 +3,8 @@
 # Comenzile shell sunt desfacute cu shlex (POSIX), ca sh-ul telefonului: un nume citat gresit ajunge altfel aici si testul pica.
 # Forma telefonului:
 #   {"stare": "device", "fisiere": [{"cale": "...", "cale_hex": "<octeti hex, pentru nume ne-UTF-8>", "continut": "text" | {"repeta": "ab", "ori": 10},
-#    "mtime": 1766500000, "mtime_ns": 0, "ctime": <implicit mtime>, "inode": <implicit din cale, nenul>}], "stat_fara_ns": false,
+#    "mtime": 1766500000, "mtime_ns": 0, "ctime": <implicit mtime>, "ctime_ns": 0, "inode": <implicit din cale, nenul>}], "stat_fara_ns": false,
+#    "stat_fara_ns_ctime": false,
 #    "efecte": {"pull_schimba": [cale], "pull_corupt": [cale], "pull_dormi": sec, "sha_esueaza": [cale], "find_rc": 0,
 #    "stat_lot_rc": 0, "dispare_la_stat": [cale], "dispare_dupa_pull": [cale]}, "putere": "Awake", "ecrane": ["<xml>", ...], "ecran_index": 0, "am_rc": 0}
 import os, sys, json, time, shlex, hashlib, datetime
@@ -36,13 +37,20 @@ def gaseste(s, cale):
     return None
 
 
+def _lizibil(t, ns):
+    y = datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    return (y if ns is None else y + f".{ns:09d}") + " +0000"
+
+
 def linie_stat(s, f):
-    """Ca toybox `stat -c '%s %Y %Z %i %y'`: marime, mtime, ctime, inode, mtime lizibil cu nanosecunde (fara ele daca stat_fara_ns)."""
+    """Ca toybox `stat -c '%s %Y %Z %i %y|%z'`: marime, mtime, ctime, inode, mtime lizibil | ctime lizibil, cu nanosecunde
+    (fara ele pe mtime daca stat_fara_ns, pe ctime daca stat_fara_ns_ctime)."""
     m = f["mtime"]
+    c = f.get("ctime", m)
     inode = f["inode"] if "inode" in f else (int(hashlib.sha256(cale_octeti(f)).hexdigest()[:8], 16) | 1)
-    y = datetime.datetime.fromtimestamp(m, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-    if not s.get("stat_fara_ns"): y += f".{f.get('mtime_ns', 0):09d}"
-    return f"{len(continut(f))} {m} {f.get('ctime', m)} {inode} {y} +0000"
+    y = _lizibil(m, None if s.get("stat_fara_ns") else f.get("mtime_ns", 0))
+    z = _lizibil(c, None if s.get("stat_fara_ns_ctime") else f.get("ctime_ns", 0))
+    return f"{len(continut(f))} {m} {c} {inode} {y}|{z}"
 
 
 def iesi(rc, out=b"", err=b""):
@@ -61,7 +69,7 @@ def shell(s, cmd, ef):
         if ef.get("find_rc"): iesi(ef["find_rc"], b"", b"find: eroare simulata\n")
         if not cai: iesi(1, b"", b"find: " + t[1].encode() + b": No such file or directory\n")
         iesi(0, b"".join(c + b"\x00" for c in cai))
-    if v == "stat" and t[1:4] == ["-c", "%s %Y %Z %i %y", "--"]:
+    if v == "stat" and t[1:4] == ["-c", "%s %Y %Z %i %y|%z", "--"]:
         cai = t[4:]
         if len(cai) > 1 and ef.get("stat_lot_rc"): iesi(ef["stat_lot_rc"], b"", b"stat: eroare simulata\n")
         out, err, rc = b"", b"", 0

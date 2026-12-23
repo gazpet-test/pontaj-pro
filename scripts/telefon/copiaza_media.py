@@ -9,9 +9,10 @@
 # .copiaza_media.lacat (o singura instanta), .parti\ (copii in curs). Fluxul unui fisier: stat (din listare) -> sha256 pe telefon -> pull in .part ->
 # marime + sha256 local = telefon -> stat din nou pe telefon (neschimbat) -> redenumire atomica fara suprascriere -> rand in manifest.
 # Fisierul schimbat pe parcurs NU intra in manifest: se reia la rularea urmatoare.
-# Identitatea unui fisier deja copiat (L03 / L16): (sursa, marime, mtime, nanosecundele mtime, ctime, inode). Un fisier inlocuit pe telefon primeste alt ctime
-# (scrierea il muta la „acum”, nu se poate pune inapoi ca mtime-ul) si de regula alt inode. In plus, fisierele din ultimele --reverifica-zile zile si cele cu
-# identitate incompleta (fara nanosecunde / ctime sau inode 0) se reverifica prin sha256 pe telefon: alt continut = copiat ca versiune noua.
+# Identitatea unui fisier deja copiat (L03 / L16): (sursa, marime, mtime + nanosecunde, ctime + nanosecunde, inode). Un fisier inlocuit pe telefon primeste
+# alt ctime (scrierea il muta la „acum”, nu se poate pune inapoi ca mtime-ul); cu nanosecunde, si o inlocuire in aceeasi secunda cu copierea se vede.
+# In plus, fisierele din ultimele --reverifica-zile zile si cele cu identitate incompleta (fara nanosecunde pe mtime SAU pe ctime, ctime / inode 0)
+# se reverifica prin sha256 pe telefon: alt continut = copiat ca versiune noua.
 # Destinatia REALA (dupa rezolvarea legaturilor / junction-urilor) trebuie sa fie sub radacina rezolvata: verificat la crearea fiecarui dosar si chiar inainte
 # de redenumire; un nivel care e legatura / junction = refuz (nimic scris in afara).
 # Fisier disparut intre listare si stat / copiere = numarat, jurnalizat, cod 4.
@@ -42,8 +43,9 @@ CALE_MAX = 259           # MAX_PATH (260) fara NUL, in unitati UTF-16
 VITEZA_MIN = 1 << 20     # pull: timeout = timeout-adb + marime / 1 MiB/s
 REVERIFICA_ZILE = 7      # fisierele cu mtime din ultimele N zile: sha256 pe telefon chiar daca identitatea din stat e aceeasi
 REVERIFICA_MAX = 3650
-# stat: marime, mtime (s), ctime (s), inode, mtime lizibil (pentru nanosecunde: toybox / coreutils il scriu „AAAA-LL-ZZ HH:MM:SS.nnnnnnnnn +ZZZZ”)
-FORMAT_STAT = "%s %Y %Z %i %y"
+# stat: marime, mtime (s), ctime (s), inode, mtime lizibil | ctime lizibil (pentru nanosecunde: toybox / coreutils le scriu „AAAA-LL-ZZ HH:MM:SS.nnnnnnnnn +ZZZZ”;
+# masurat pe telefonul real 23.12.2026: ambele campuri vin cu nanosecunde)
+FORMAT_STAT = "%s %Y %Z %i %y|%z"
 
 # ----------------------------------------------------------------------------------------------------------------------- poarta: doar citire
 # Formele EXACTE de comanda shell pe care le produce scriptul (nimic in plus: fara -delete / -exec / redirectari / ;). Q = un argument citat de citeaza_sh.
@@ -239,21 +241,26 @@ class Telefon:
         if r.rc != 0: raise Eroare(f"pull a esuat (rc={r.rc})")
 
 
-RE_STAT = re.compile(r"^(\d+) (\d+) (\d+) (\d+) \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.(\d{1,9}))?(?: [+-]\d{4})?$")
+_DATA = r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.(\d{1,9}))?(?: [+-]\d{4})?"
+RE_STAT = re.compile(r"^(\d+) (\d+) (\d+) (\d+) " + _DATA + r"\|" + _DATA + "$")
 RE_SHA = re.compile(r"^\\?([0-9a-f]{64}) [ *]")
 
 
+def _ns(g):
+    return int(g.ljust(9, "0")) if g else None
+
+
 def _stat_linie(l):
-    """Un rand stat -> (marime, mtime, mtime_ns, ctime, inode); mtime_ns = None cand telefonul nu da fractiunea. Alta forma = None."""
+    """Un rand stat -> (marime, mtime, mtime_ns, ctime, ctime_ns, inode); *_ns = None cand telefonul nu da fractiunea. Alta forma = None."""
     m = RE_STAT.match(l)
     if not m: return None
-    ns = int(m.group(5).ljust(9, "0")) if m.group(5) else None
-    return (int(m.group(1)), int(m.group(2)), ns, int(m.group(3)), int(m.group(4)))
+    return (int(m.group(1)), int(m.group(2)), _ns(m.group(5)), int(m.group(3)), _ns(m.group(6)), int(m.group(4)))
 
 
 def identitate_completa(x):
-    """Identitatea din stat e completa doar cu nanosecunde, ctime si inode nenule; altfel fisierul se reverifica mereu prin sha256."""
-    return x[2] is not None and x[3] > 0 and x[4] > 0
+    """Identitatea din stat e completa doar cu nanosecunde pe mtime SI pe ctime, ctime si inode nenule; altfel fisierul se reverifica mereu prin sha256
+    (ctime in secunde nu deosebeste o inlocuire facuta in aceeasi secunda cu copierea precedenta)."""
+    return x[2] is not None and x[4] is not None and x[3] > 0 and x[5] > 0
 
 
 def cheie(sursa, x):
@@ -262,7 +269,7 @@ def cheie(sursa, x):
 
 
 # ----------------------------------------------------------------------------------------------------------------------- manifest
-CAMPURI_ID = ("marime", "mtime", "mtime_ns", "ctime", "inode")
+CAMPURI_ID = ("marime", "mtime", "mtime_ns", "ctime", "ctime_ns", "inode")
 
 
 def citeste_manifest(cale):
@@ -279,9 +286,9 @@ def citeste_manifest(cale):
             o = json.loads(l.decode("utf-8"))
             if o.get("rand") == "fisier":
                 x = tuple(o[c] for c in CAMPURI_ID)
-                marime, mtime, ns, ctime, inode = x
+                marime, mtime, ns, ctime, cns, inode = x
                 if not isinstance(o["sursa"], str) or not all(type(v) is int for v in (marime, mtime, ctime, inode)): raise ValueError
-                if not (ns is None or type(ns) is int): raise ValueError
+                if not all(v is None or type(v) is int for v in (ns, cns)): raise ValueError
                 sha = o["sha256"]
                 if not (isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{64}", sha)): raise ValueError
                 chei.add(cheie(o["sursa"], x))                        # ACEEASI functie ca la listare (L19)
@@ -404,8 +411,9 @@ def copiaza_unul(tel, f, dest, rad_real, parti, harta, sha_tel=None):
     finally:
         if os.path.exists(part): _sterge(part)
     conv, legare = leaga(harta, sha_tel)
-    marime, mtime, ns, ctime, inode = f["id"]
-    return {"rand": "fisier", "sursa": f["sursa"], "tip": f["tip"], "marime": marime, "mtime": mtime, "mtime_ns": ns, "ctime": ctime, "inode": inode,
+    marime, mtime, ns, ctime, cns, inode = f["id"]
+    return {"rand": "fisier", "sursa": f["sursa"], "tip": f["tip"], "marime": marime, "mtime": mtime, "mtime_ns": ns, "ctime": ctime, "ctime_ns": cns,
+            "inode": inode,
             "sha256": sha_tel, "cale_locala": final, "copiat_la": tc.iso_ro(tc.acum_utc()), "conversatie": conv, "legare": legare, "plasare": cum,
             "reverificat": f["reverifica"]}
 

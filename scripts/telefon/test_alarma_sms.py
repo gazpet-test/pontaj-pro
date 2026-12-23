@@ -474,6 +474,24 @@ class TestTrimitereAdb(unittest.TestCase):
              "destinatar_neconfirmat"),                                                  # al doilea camp de destinatar, alt om
             (dict(ecrane=[ACASA, compunere(extra=[{"resource-id": f"{P_MSG}:id/recipient_chip", "text": "+40 700 000 001",
                                                    "bounds": "[0,1950][500,2000]"}])]), "antet_in_afara_zonei"),
+            # Jakarinos r2: TOATE nodurile cu text / descriere din zona antetului recunoscute (destinatarul unic + butoane din lista fixa)
+            (dict(ecrane=[ACASA, compunere(extra=[{"resource-id": f"{P_MSG}:id/recipient_chip_2", "text": "Ion Popescu", "bounds": "[500,100][900,200]"}])]),
+             "antet_nod_necunoscut"),                                                    # al doilea chip, alt id, nume in loc de numar
+            (dict(ecrane=[ACASA, compunere(extra=[{"resource-id": f"{P_MSG}:id/contact_chip", "content-desc": "Ion Popescu",
+                                                   "bounds": "[0,600][400,660]"}])]), "antet_nod_necunoscut"),   # chip cu alt id, chiar sub antet
+            (dict(ecrane=[ACASA, compunere(extra=[{"class": "android.widget.TextView", "resource-id": f"{P_MSG}:id/conversation_subtitle",
+                                                   "text": "Ion Popescu", "bounds": "[0,150][600,195]"}])]), "antet_nod_necunoscut"),
+            (dict(ecrane=[ACASA, compunere(extra=[{"class": "android.widget.TextView", "text": "si inca 1", "bounds": "[0,120][300,160]"}])]),
+             "antet_nod_necunoscut"),                                                    # nod fara id in banda antetului
+            (dict(ecrane=[ACASA, compunere(extra=[{"class": "android.widget.ImageButton", "content-desc": "Add people", "bounds": "[980,100][1080,200]"}])]),
+             "antet_nod_necunoscut"),                                                    # buton care nu e in lista fixa
+            (dict(ecrane=[ACASA, compunere(extra=[{"class": "android.widget.TextView", "text": "Ion Popescu", "bounds": ""}])]), "antet_nod_necunoscut"),
+            (dict(ecrane=[ACASA, ecran(P_MSG, {"class": "android.widget.TextView", "text": "+40 700 000 001", "content-desc": "Ion Popescu",
+                                               "resource-id": ANTET_ID, "bounds": ANTET_SUS},
+                                       {"class": "android.widget.EditText", "text": TEXT, "bounds": CAMP}, BUTON)]),
+             "destinatar_neconfirmat"),                                                  # descrierea antetului arata alt om
+            (dict(ecrane=[ACASA, compunere(), compunere(extra=[{"resource-id": f"{P_MSG}:id/recipient_chip_2", "text": "Ion Popescu",
+                                                                 "bounds": "[500,100][900,200]"}])]), "reverificare: antet_nod_necunoscut"),
             # P1 r1: reverificarea integrala imediat inainte de apasare
             (dict(ecrane=[ACASA, compunere()]), "inainte_de_apasare: EcranIlizibil"),
             (dict(ecrane=[ACASA, compunere(), compunere(titlu="+40 700 000 002")]), "reverificare: alt_numar_pe_ecran"),
@@ -496,6 +514,14 @@ class TestTrimitereAdb(unittest.TestCase):
         self.assertEqual(self.am_start(), [])
         self.trimite([ACASA, compunere()], putere="Asleep")
         self.assertEqual(self.am_start(), [])
+
+    def test_antet_cu_butoane_din_lista_fixa(self):
+        nav = [{"class": "android.widget.ImageButton", "content-desc": "Navigate up", "bounds": "[0,100][100,200]"},
+               {"class": "android.widget.ImageButton", "content-desc": "Apelați", "bounds": "[880,100][980,200]"},
+               {"class": "android.widget.ImageView", "content-desc": "More options", "bounds": "[980,100][1080,200]"},
+               {"class": "android.widget.TextView", "text": "Ion Popescu", "bounds": "[0,600][600,660]"}]   # text in lista de mesaje: in afara antetului
+        C = compunere(extra=nav)
+        self.assertEqual(self.trimite([ACASA, C, C, dupa_trimitere(extra=nav)])[0], "trimis")
 
     def test_eticheta_de_contact(self):
         B = compunere(titlu="Birou")

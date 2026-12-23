@@ -247,6 +247,13 @@ class Pregatire:
 ID_ANTET = (":id/conversation_title", ":id/toolbar_title", ":id/action_bar_title", ":id/recipient_chip", ":id/recipient_text_view")
 ID_GRUP = ("group", "participant")                  # bucati de resource-id care arata o conversatie de grup / o lista de participanti = refuz
 RE_MAI_MULTI = re.compile(r"[,;&]|\s(?:and|si|și)\s", re.I)
+# Zona antetului: tot ce sta in banda de sus pana la marginea de jos a celui mai de jos nod de antet (fara containerele care coboara pana la compunere).
+# Acolo, ORICE nod cu text / descriere trebuie sa fie recunoscut: un nod de antet care dovedeste destinatarul sau un buton din lista fixa de mai jos
+# (descrieri, comparate fara majuscule). Un nod necunoscut (alt chip, alt nume, un subtitlu) = refuz „antet_nod_necunoscut”; un id cu „recipient” / „chip”
+# oriunde pe ecran care nu e in ID_ANTET = la fel. Lista se completeaza doar printr-un PR, dupa --proba-ecran pe telefonul real.
+BUTOANE_ANTET = ("navigate up", "back", "înapoi", "inapoi", "navigați în sus", "navigati in sus", "more options", "mai multe opțiuni",
+                 "mai multe optiuni", "call", "apelați", "apelati", "apel", "video call", "apel video", "search", "căutați", "cautati")
+ID_DESTINATARI = ("recipient", "chip")
 
 
 def _valoare(n):
@@ -283,9 +290,20 @@ def analizeaza_antet(noduri, numar, eticheta, sus_de):
     for n in antet:
         v, l = _valoare(n), _limite(n)
         if l is None or l[3] > sus_de: return "antet_in_afara_zonei", []
-        if not _dovedeste(v, tinta, eticheta):
-            return ("mai_multi_destinatari" if RE_MAI_MULTI.search(v) else "destinatar_neconfirmat"), []
+        for x in [v] + [t.strip() for t in _texte(n)]:                # textul SI descrierea nodului de antet dovedesc fiecare destinatarul
+            if not _dovedeste(x, tinta, eticheta):
+                return ("mai_multi_destinatari" if RE_MAI_MULTI.search(x) else "destinatar_neconfirmat"), []
         valori.append((n.get("resource-id", ""), v, l))
+    zona_jos = max(l[3] for _, _, l in valori)
+    for n in noduri:
+        if any(n is a for a in antet) or _e_trimite(n): continue      # butonul Trimite are poarta lui (exact unul, verificat mai jos)
+        texte = [t.strip() for t in _texte(n) if t.strip()]
+        if not texte: continue
+        if any(k in n.get("resource-id", "").lower() for k in ID_DESTINATARI): return "antet_nod_necunoscut", []
+        l = _limite(n)
+        if l is None: return "antet_nod_necunoscut", []                 # nod cu text fara pozitie: nu se poate dovedi ca e in afara antetului
+        if l[1] < zona_jos and l[3] <= sus_de and not all(t.lower() in BUTOANE_ANTET for t in texte):
+            return "antet_nod_necunoscut", []
     return None, valori
 
 

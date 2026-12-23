@@ -101,7 +101,7 @@ def F(rel, continut="x", mtime=T0):
 
 
 # ----------------------------------------------------------------------------------------------------------------------- doar citire
-FS = "'%s %Y %Z %i %y'"   # formatul stat asteptat, scris de mana
+FS = "'%s %Y %Z %i %y|%z'"   # formatul stat asteptat, scris de mana
 
 
 class TestDoarCitire(Baza):
@@ -300,7 +300,7 @@ class TestManifest(Baza):
         os.makedirs(self.dest)
         p = os.path.join(self.dest, cm.MANIFEST)
         sursa_a = f"{M}/WhatsApp Documents/a.pdf"
-        bun = {"rand": "fisier", "sursa": sursa_a, "marime": 1, "mtime": T0, "mtime_ns": 0, "ctime": T0, "sha256": sha(b"a"), "tip": "documente",
+        bun = {"rand": "fisier", "sursa": sursa_a, "marime": 1, "mtime": T0, "mtime_ns": 0, "ctime": T0, "ctime_ns": 0, "sha256": sha(b"a"), "tip": "documente",
                "inode": int(sha(sursa_a.encode())[:8], 16) | 1}                    # identitatea pe care o raporteaza telefonul fals
         with open(p, "wb") as f:
             f.write((json.dumps({"rand": "pornire", "de_la": "2026-12-01"}) + "\n" + json.dumps(bun) + "\n").encode() + b'{"rand": "fisier", "sur')
@@ -451,15 +451,38 @@ class TestIdentitate(Baza):
         return [a for a in self.apeluri() if a[0] == "pull" or "sha256sum" in a[-1]]
 
     def test_stat_identitate_parsata(self):
-        self.assertEqual(cm._stat_linie("5 1766 1767 42 2026-12-20 10:00:00.123 +0000"), (5, 1766, 123000000, 1767, 42))
-        self.assertEqual(cm._stat_linie("5 1766 1767 42 2026-12-20 10:00:00.000000001 +0200"), (5, 1766, 1, 1767, 42))
-        self.assertEqual(cm._stat_linie("5 1766 1767 42 2026-12-20 10:00:00 +0000"), (5, 1766, None, 1767, 42))
-        self.assertEqual(cm._stat_linie("5 1766 1767 42 2026-12-20 10:00:00.5"), (5, 1766, 500000000, 1767, 42))
-        for rau in ("5 1766", "5 1766 1767 42", "5 1766 1767 42 ieri", "-5 1766 1767 42 2026-12-20 10:00:00 +0000",
-                    "5 1766 1767 42 2026-12-20 10:00:00.1234567890 +0000", "5 1766 1767 42 2026-12-20 10:00:00 +0000 x"):
+        Z = "2026-12-20 10:00:01.752896175 +0200"                                         # forma masurata pe telefonul real (23.12.2026)
+        self.assertEqual(cm._stat_linie(f"5 1766 1767 42 2026-12-20 10:00:00.123 +0000|{Z}"), (5, 1766, 123000000, 1767, 752896175, 42))
+        self.assertEqual(cm._stat_linie("5 1766 1767 42 2026-12-20 10:00:00.000000001 +0200|2026-12-20 10:00:01.5"), (5, 1766, 1, 1767, 500000000, 42))
+        self.assertEqual(cm._stat_linie(f"5 1766 1767 42 2026-12-20 10:00:00 +0000|{Z}"), (5, 1766, None, 1767, 752896175, 42))
+        self.assertEqual(cm._stat_linie("5 1766 1767 42 2026-12-20 10:00:00.5|2026-12-20 10:00:01 +0000"), (5, 1766, 500000000, 1767, None, 42))
+        for rau in ("5 1766", "5 1766 1767 42", "5 1766 1767 42 ieri", f"-5 1766 1767 42 2026-12-20 10:00:00 +0000|{Z}",
+                    "5 1766 1767 42 2026-12-20 10:00:00 +0000",                                # fara ctime lizibil (formatul vechi)
+                    f"5 1766 1767 42 2026-12-20 10:00:00.1234567890 +0000|{Z}", f"5 1766 1767 42 2026-12-20 10:00:00 +0000|{Z} x",
+                    "5 1766 1767 42 2026-12-20 10:00:00 +0000|2026-12-20 10:00:01.1234567890 +0000"):
             self.assertIsNone(cm._stat_linie(rau), rau)
-        self.assertTrue(cm.identitate_completa((5, 1, 0, 1, 1)))
-        for slab in ((5, 1, None, 1, 1), (5, 1, 0, 0, 1), (5, 1, 0, 1, 0)): self.assertFalse(cm.identitate_completa(slab), slab)
+        self.assertTrue(cm.identitate_completa((5, 1, 0, 1, 0, 1)))
+        for slab in ((5, 1, None, 1, 0, 1), (5, 1, 0, 1, None, 1), (5, 1, 0, 0, 0, 1), (5, 1, 0, 1, 0, 0)):
+            self.assertFalse(cm.identitate_completa(slab), slab)
+
+    def test_inlocuit_aceeasi_secunda_alt_ctime_ns_recopiat(self):
+        # Jakarinos r2: acelasi inode, ctime in aceeasi secunda, aceeasi marime, mtime (si nanosecundele lui) restabilit; difera doar nanosecundele ctime
+        self.telefon([dict(F(D, "AAAA", T_VECHI), ctime=T_VECHI + 60, ctime_ns=711000000, inode=4242)])
+        self.assertEqual(self.ruleaza(de_la="2020-01-01"), 0)
+        os.remove(self.jurnal)
+        self.telefon([dict(F(D, "BBBB", T_VECHI), ctime=T_VECHI + 60, ctime_ns=752896175, inode=4242)])
+        self.assertEqual(self.ruleaza(de_la=None, reverifica="0"), 0)
+        self.assertEqual(self.shauri(), [sha(b"AAAA"), sha(b"BBBB")])
+        self.assertEqual(self.fisiere_manifest()[1]["ctime_ns"], 752896175)
+        self.assertEqual(self.citeste(self.fisiere_manifest()[1]["cale_locala"]), b"BBBB")
+
+    def test_neschimbat_cu_ctime_ns_sarit_fara_sha(self):
+        self.telefon([dict(F(D, "AAAA", T_VECHI), ctime=T_VECHI + 60, ctime_ns=711000000, inode=4242)])
+        self.assertEqual(self.ruleaza(de_la="2020-01-01"), 0)
+        os.remove(self.jurnal)
+        self.assertEqual(self.ruleaza(de_la=None, reverifica="0"), 0)
+        self.assertEqual(self.apeluri_sha_pull(), [])
+        self.assertEqual(len(self.fisiere_manifest()), 1)
 
     def test_inlocuit_alt_ctime_recopiat(self):
         self.telefon([F(D, "AAAA", T_VECHI)])
@@ -524,6 +547,9 @@ class TestIdentitate(Baza):
 
     def test_identitate_fara_nanosecunde_mereu_reverificata(self):
         self._incompleta({}, {"stat_fara_ns": True})
+
+    def test_identitate_ctime_fara_nanosecunde_mereu_reverificata(self):
+        self._incompleta({}, {"stat_fara_ns_ctime": True})
 
     def test_identitate_inode_0_mereu_reverificata(self):
         self._incompleta({"inode": 0}, {})
