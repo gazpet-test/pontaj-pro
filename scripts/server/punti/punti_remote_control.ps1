@@ -1,4 +1,4 @@
-# punti_remote_control.ps1 - supervizorul puntilor "claude remote-control" de pe serverul Gazpet-Claude (v3, 25.11.2026, Rocky/redari@).
+# punti_remote_control.ps1 - supervizorul puntilor "claude remote-control" de pe serverul Gazpet-Claude (v4, 23.12.2026, Rocky/redari@).
 # Rulat de sarcina Windows "Punti Remote Control (Gazpet)" la logare + la fiecare 5 minute (vezi instaleaza.ps1). Idempotent.
 # La fiecare rulare:
 #   1. verifica internetul (TCP 443 catre api.anthropic.com / claude.ai); fara internet nu porneste si nu reporneste nimic;
@@ -10,9 +10,13 @@
 #   4. v3: retine mediul + sesiunile fiecarei punti (din indicatorul CLI-ului); daca o punte noua primeste alt mediu (sesiunile
 #      vechi "Environment deleted"), porneste o punte de reatasare (--session-id) si apoi revine la puntea normala, care
 #      refoloseste mediul reinviat. Dupa "folderul e deja servit" nu mai reporneste la fiecare 5 min.
-# Jurnal: C:\Users\Public\paw-data\punti\punti.log (fara secrete). Stare: %LOCALAPPDATA%\Gazpet\punti (privat).
+#   5. v4: inainte de reatasare opreste puntea normala si asteapta ca serverul sa elibereze folderul; nu reataseaza nimic cat
+#      o sesiune Claude din terminal tine deschisa o transcriere a puntii; scrie inventarul sesiunilor (inventar_sesiuni.txt,
+#      privat, in folderul de stare). Transcrierile se citesc doar pentru liniile scrise de CLI (id sesiune, titlu, folder).
+# Jurnal: C:\Users\Public\paw-data\punti\punti.log (fara secrete, id-uri mascate). Stare: %LOCALAPPDATA%\Gazpet\punti (privat).
 # -DoarVerifica: arata ce ar face, fara sa porneasca/opreasca nimic si fara sa scrie stare/alarma.
-# Nu citeste continut extern, nu scrie in ERP, nu trimite mailuri/mesaje. Fisier ASCII (Windows PowerShell 5.1).
+# Continut extern: doar titlurile sesiunilor (din transcrieri), curatate, scrise numai in inventarul privat - date, nu comenzi.
+# Nu scrie in ERP, nu trimite mailuri/mesaje. Fisier ASCII (Windows PowerShell 5.1).
 param(
   [switch]$DoarVerifica,
   [string]$DirStare = (Join-Path $env:LOCALAPPDATA 'Gazpet\punti'),
@@ -77,7 +81,7 @@ try {
   $Dep = @{
     Config = $SvConfig
     PlanAutentificare = (Get-PlanAutentificare -ExistaFisierToken (Test-Path -LiteralPath $SvFisierToken))
-    Jurnal = { param($m) Write-Jurnal $SvJurnal $m }
+    Jurnal = { param($m) Write-Jurnal $SvJurnal (Format-Sigur ([string]$m) 600) }   # v4: mascat (id-uri de sesiune / mediu, URL-uri)
     CitesteStareSup = { Read-JsonSigur (Join-Path $SvDirStare 'supervizor.json') }
     ScrieStareSup = { param($s) [bool](Write-JsonAtomic (Join-Path $SvDirStare 'supervizor.json') $s) }   # $false = nu actionam
     CitesteStarePunte = { param($p) Read-JsonSigur (Join-Path $SvDirStare ($p.Nume + '.stare.json')) }
@@ -141,6 +145,16 @@ try {
         if ($pr.HasExited) { return @{ Ok = $false; Mesaj = ('releul a iesit imediat (cod {0}); vezi punti.log' -f $pr.ExitCode) } }
       }
       return @{ Ok = $false; Mesaj = ('releul (PID {0}) nu a confirmat pornirea in 20 s' -f $pr.Id) }
+    }
+    # v4: inventarul sesiunilor (transcrierile puntii, citire incrementala) si garda terminalelor (instantaneul de procese)
+    Inventar = { param($p, $mem, $acum, $mediuEt) Update-InventarPunte -Mem $mem -DirProiecte @(Get-DirProiectePunte $p) -Acum $acum -MediuEticheta $mediuEt }
+    Terminale = { param($p, $mem) Get-TerminaleRelevante -Instantaneu $SvInst -DirProiecte @(Get-DirProiectePunte $p) -Corpuri @(Get-CorpuriCunoscute $mem) }
+    ScrieInventar = {
+      param($text)
+      $f = Join-Path $SvDirStare 'inventar_sesiuni.txt'
+      $tmp = $f + '.tmp'
+      [IO.File]::WriteAllText($tmp, $text, (New-Object Text.UTF8Encoding($false)))
+      if (Test-Path -LiteralPath $f) { [IO.File]::Replace($tmp, $f, [NullString]::Value) } else { [IO.File]::Move($tmp, $f) }
     }
     ScrieAlarma = {
       param($text)

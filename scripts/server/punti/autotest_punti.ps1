@@ -1,10 +1,13 @@
-# autotest_punti.ps1 - teste FARA retea pentru puntile v3 (08.11.2026 / 25.11.2026, Rocky/redari@).
+# autotest_punti.ps1 - teste FARA retea pentru puntile v4 (08.11.2026 / 25.11.2026 / 23.12.2026, Rocky/redari@).
 # Ruleaza: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\server\punti\autotest_punti.ps1
 # Acopera: detectia "deconectat > 10 min", limita de reporniri, lipsa tokenului / mediul curatat, internet picat, login + alarma,
 #          punte veche (fara dubluri), mascarea textelor, plus un test de integrare cu procese reale (releu + punte FALSA,
 #          fara claude.exe, fara retea) si doi relee concurente pe acelasi mutex. -FaraProcese sare peste partea cu procese.
 #          v3: clasificarea stderr-ului ("deja servit", "sesiune negasita", "mediu pierdut"), indicatorul CLI-ului
 #          (bridge-pointer.json), reatasarea dupa ID (lume falsa + releu real), id lipsa/invalid -> comportamentul de azi.
+#          v4: textele "deja servit" din 23.12.2026 (+ sursa: aplicatie / terminal / alt calculator), oprire -> eliberarea
+#          folderului -> reatasare, asteptarea crescatoare la "deja servit", garda terminalelor (claude --resume), inventarul
+#          sesiunilor (T18) si rejucarea zilei de 23.12 in lumea falsa.
 # Liniile de test sunt copiate din iesirea reala a CLI 2.1.319 (log-urile puntilor de pe server, cu id-uri inlocuite) si
 # din textele CLI-ului ("Reconnecting . retrying in X . disconnected Y", "Error: ... claude remote-control ..."), nu generate de codul testat (L25).
 # Fisier ASCII: caracterele speciale se construiesc cu [char].
@@ -249,6 +252,28 @@ Verifica 'avertismentul "Could not reuse" -> mediu-pierdut' ($c.Tip -eq 'mediu-p
 $c = Get-ClasaStderr 'Error: Could not reach the server to look up session session_01X. Check your network or run `claude /login`, then try again.'
 Verifica 'alta eroare -> altceva (negativ: nu e sesiune-negasita)' ($c.Tip -eq 'altceva') $c.Tip
 $c = Get-ClasaStderr '   '; Verifica 'linie goala -> gol' ($c.Tip -eq 'gol')
+# v4: texte VERBATIM de pe 23.12.2026 (CLI 2.1.357; le trimite serverul, nu sunt in binar) + sursa
+$c = Get-ClasaStderr 'Error: This folder is already served by a terminal `claude remote-control` on this device. Stop it first.'
+Verifica 'v4 (23.12): "already served by a terminal `claude remote-control`" -> deja-servit, sursa terminal' ($c.Tip -eq 'deja-servit' -and $c.Sursa -eq 'terminal' -and $null -eq $c.PidStrain) "$($c.Tip) $($c.Sursa)"
+$c = Get-ClasaStderr 'Error: This folder is already served by the Claude app on this device. Turn Remote Control off for it there first.'
+Verifica 'v4 (23.12): "already served by the Claude app" -> deja-servit, sursa aplicatie' ($c.Tip -eq 'deja-servit' -and $c.Sursa -eq 'aplicatie') "$($c.Tip) $($c.Sursa)"
+$c = Get-ClasaStderr 'Error: This folder is already served by another Claude Code on this device. Stop it first.'
+Verifica 'v4: textul vechi (2.1.319) -> deja-servit, sursa claude-code' ($c.Tip -eq 'deja-servit' -and $c.Sursa -eq 'claude-code') "$($c.Tip) $($c.Sursa)"
+$c = Get-ClasaStderr 'Error: Another `claude remote-control` instance (pid 36424) is already running in this directory. Exiting to avoid a split-brain conflict.'
+Verifica 'v4: alta instanta in folder -> sursa terminal + pid' ($c.Sursa -eq 'terminal' -and $c.PidStrain -eq 36424) "$($c.Sursa) $($c.PidStrain)"
+$c = Get-ClasaStderr 'Error: Remote control may still be running in this folder on another computer or container. You can stop it there, or try again in 2 hours.'
+Verifica 'v4: "may still be running ... another computer" -> deja-servit, sursa alt-calculator' ($c.Tip -eq 'deja-servit' -and $c.Sursa -eq 'alt-calculator') "$($c.Tip) $($c.Sursa)"
+$c = Get-ClasaStderr 'Error: This folder is already being served by a desktop session on this device (pid 812). Close it first.'
+Verifica 'v4: varianta viitoare ("already being served by", alta formulare) -> tot deja-servit, cu pid' ($c.Tip -eq 'deja-servit' -and $c.PidStrain -eq 812) "$($c.Tip) $($c.PidStrain)"
+$c = Get-ClasaStderr 'Warning: Another remote control server is using the environment kept for this folder. This run gets its own, which is removed when it stops.'
+Verifica 'v4: "Another remote control server is using the environment kept" -> mediu-pierdut' ($c.Tip -eq 'mediu-pierdut') $c.Tip
+$c = Get-ClasaStderr 'Error: The served model is not available right now.'
+Verifica 'v4 negativ: "served" fara "already ... by" -> nu e deja-servit' ($c.Tip -eq 'altceva') $c.Tip
+$c = Get-ClasaStderr 'Error: Session session_01X is already archived.'
+Verifica 'v4 negativ: "already archived" -> nu e deja-servit' ($c.Tip -ne 'deja-servit') $c.Tip
+$s1 = New-StarePunte -Nume 'chat' -PidReleu 1 -StartReleu (Get-DataIso $T0) -Acum $T0
+$m = @(Update-StareDinStderr $s1 (Get-ClasaStderr 'Error: This folder is already served by the Claude app on this device. Turn Remote Control off for it there first.') $T0)
+Verifica 'v4 stare: dejaServitSursa = aplicatie, mesajul numeste aplicatia' ($s1.dejaServit -and $s1.dejaServitSursa -eq 'aplicatie' -and ($m -join '|') -match 'aplicatia Claude') ($m -join '|')
 $s0 = New-StarePunte -Nume 'chat' -PidReleu 1 -StartReleu (Get-DataIso $T0) -Acum $T0
 $m = @(Update-StareDinStderr $s0 (Get-ClasaStderr 'Error: This folder is already served by another Claude Code on this device. Stop it first.') $T0)
 $m2 = @(Update-StareDinStderr $s0 (Get-ClasaStderr 'Exiting in about 50 seconds.') $T0.AddSeconds(1))
@@ -314,19 +339,39 @@ $m = @(Update-Reatasare -Mem $mem -Stare (StNorm 'env_01B') -Vie $true -Acum $T0
 Verifica 'mediu diferit la puntea noastra -> reatasare ceruta pentru sesiunea principala' ($mem.reatasare -and $mem.reatasare.pas -eq 'cerut' -and $mem.reatasare.sesiune -eq 'session_01S1' -and $mem.reatasare.mediuVechi -eq 'env_01A' -and $mem.reatasare.mediuNou -eq 'env_01B' -and ($m -join '|') -match 'Environment deleted') ($m -join '|')
 Verifica 'memoria pastreaza mediul vechi pana la reatasare' ($mem.mediu -eq 'env_01A')
 $d = Get-DecizieSupraveghere -Punte $Chat -Stare (StNorm 'env_01B') -ReleuViu $true -ClaudeViu $true -Veche '' -InternetOk $true -InternetStabilMin 30 -LoginValid $true -LoginRevalidatLa $null -Istoric @() -Acum $T0.AddMinutes(10) -Mem $mem -Strain ''
-Verifica 'decizie: punte normala vie + reatasare ceruta -> reporneste in mod reatasare cu sesiunea' ($d.Actiune -eq 'reporneste' -and $d.Mod -eq 'reatasare' -and $d.Sesiune -eq 'session_01S1') "$($d.Actiune) $($d.Mod)"
+Verifica 'v4: punte normala vie + reatasare ceruta -> INTAI opreste (eliberarea folderului), fara pornire in aceeasi rulare' ($d.Actiune -eq 'opreste' -and $d.Mod -eq 'normal' -and $d.Motiv -match 'opresc puntea normala') "$($d.Actiune) $($d.Mod) $($d.Motiv)"
 $d = Get-DecizieSupraveghere -Punte $Chat -Stare (StNorm 'env_01B') -ReleuViu $true -ClaudeViu $true -Veche '' -InternetOk $false -InternetStabilMin 0 -LoginValid $true -LoginRevalidatLa $null -Istoric @() -Acum $T0.AddMinutes(10) -Mem $mem -Strain ''
-Verifica 'reatasarea respecta "fara internet"' ($d.Actiune -eq 'asteapta' -and $d.Motiv -match 'internet')
+Verifica 'reatasarea respecta "fara internet" (nici oprirea nu se face)' ($d.Actiune -eq 'asteapta' -and $d.Motiv -match 'internet')
 $d = Get-DecizieSupraveghere -Punte $Chat -Stare (StNorm 'env_01B') -ReleuViu $true -ClaudeViu $true -Veche '' -InternetOk $true -InternetStabilMin 30 -LoginValid $true -LoginRevalidatLa $null -Istoric $ist3 -Acum $T0 -Mem $mem -Strain ''
-Verifica 'reatasarea respecta limita de 3 porniri/ora' ($d.Actiune -eq 'asteapta' -and $d.LimitaAtinsa)
+Verifica 'v4: oprirea pentru eliberare nu e pornire: cu 3 porniri recente tot opreste' ($d.Actiune -eq 'opreste' -and -not $d.LimitaAtinsa) "$($d.Actiune) $($d.Motiv)"
+# pornirea reatasarii (puntea oprita, folderul eliberat): plafonul 3/ora cu bugetul dus-intors
+$stOprit = StNorm 'env_01B' 1 'oprit'
+$d = Get-DecizieSupraveghere -Punte $Chat -Stare $stOprit -ReleuViu $false -ClaudeViu $false -Veche '' -InternetOk $true -InternetStabilMin 30 -LoginValid $true -LoginRevalidatLa $null -Istoric $ist3 -Acum $T0 -Mem $mem -Strain ''
+Verifica 'pornirea reatasarii respecta limita de 3 porniri/ora' ($d.Actiune -eq 'asteapta' -and $d.LimitaAtinsa)
 $ist2 = @((Get-DataIso $T0.AddMinutes(-30)), (Get-DataIso $T0.AddMinutes(-5)))
-$d = Get-DecizieSupraveghere -Punte $Chat -Stare (StNorm 'env_01B') -ReleuViu $true -ClaudeViu $true -Veche '' -InternetOk $true -InternetStabilMin 30 -LoginValid $true -LoginRevalidatLa $null -Istoric $ist2 -Acum $T0 -Mem $mem -Strain ''
+$d = Get-DecizieSupraveghere -Punte $Chat -Stare $stOprit -ReleuViu $false -ClaudeViu $false -Veche '' -InternetOk $true -InternetStabilMin 30 -LoginValid $true -LoginRevalidatLa $null -Istoric $ist2 -Acum $T0 -Mem $mem -Strain ''
 Verifica 'bugetul dus-intors: cu 2 porniri recente reatasarea (2 porniri) e amanata' ($d.Actiune -eq 'asteapta' -and $d.LimitaAtinsa -and $d.Motiv -match 'cere 2 porniri') $d.Motiv
-$d = Get-DecizieSupraveghere -Punte $Chat -Stare (StNorm 'env_01B') -ReleuViu $true -ClaudeViu $true -Veche '' -InternetOk $true -InternetStabilMin 30 -LoginValid $true -LoginRevalidatLa $null -Istoric @($ist2[0]) -Acum $T0 -Mem $mem -Strain ''
-Verifica 'cu 1 pornire recenta: reatasarea incape (1 + 2 <= 3)' ($d.Actiune -eq 'reporneste' -and $d.Mod -eq 'reatasare')
+$d = Get-DecizieSupraveghere -Punte $Chat -Stare $stOprit -ReleuViu $false -ClaudeViu $false -Veche '' -InternetOk $true -InternetStabilMin 30 -LoginValid $true -LoginRevalidatLa $null -Istoric @($ist2[0]) -Acum $T0 -Mem $mem -Strain ''
+Verifica 'cu 1 pornire recenta: reatasarea incape (1 + 2 <= 3), porneste cu sesiunea' ($d.Actiune -eq 'porneste' -and $d.Mod -eq 'reatasare' -and $d.Sesiune -eq 'session_01S1') "$($d.Actiune) $($d.Mod)"
 $mem.rezervareRevenire = $ist2[1]   # jetonul = una din intrarile din fereastra
-$d = Get-DecizieSupraveghere -Punte $Chat -Stare (StNorm 'env_01B') -ReleuViu $true -ClaudeViu $true -Veche '' -InternetOk $true -InternetStabilMin 30 -LoginValid $true -LoginRevalidatLa $null -Istoric $ist2 -Acum $T0 -Mem $mem -Strain ''
-Verifica 'intoarcerea deja rezervata (jeton in fereastra): o noua incercare de reatasare cere doar 1 (2 + 1 <= 3)' ($d.Actiune -eq 'reporneste' -and $d.Mod -eq 'reatasare')
+$d = Get-DecizieSupraveghere -Punte $Chat -Stare $stOprit -ReleuViu $false -ClaudeViu $false -Veche '' -InternetOk $true -InternetStabilMin 30 -LoginValid $true -LoginRevalidatLa $null -Istoric $ist2 -Acum $T0 -Mem $mem -Strain ''
+Verifica 'intoarcerea deja rezervata (jeton in fereastra): o noua incercare de reatasare cere doar 1 (2 + 1 <= 3)' ($d.Actiune -eq 'porneste' -and $d.Mod -eq 'reatasare')
+# v4: garda terminalelor - cu un proces Claude din terminal pe o sesiune a puntii nu se face niciun pas (nici oprirea)
+$d = Get-DecizieSupraveghere -Punte $Chat -Stare (StNorm 'env_01B') -ReleuViu $true -ClaudeViu $true -Veche '' -InternetOk $true -InternetStabilMin 30 -LoginValid $true -LoginRevalidatLa $null -Istoric @() -Acum $T0 -Mem $mem -Strain '' -Terminale @('claude PID 9001: reia o transcriere a puntii (--resume)')
+Verifica 'v4 garda: terminal pe o sesiune a puntii -> asteapta, NU opreste puntea normala' ($d.Actiune -eq 'asteapta' -and $d.Terminal -and $d.Motiv -match 'PID 9001' -and $d.Motiv -match 'inchide') $d.Motiv
+$d = Get-DecizieSupraveghere -Punte $Chat -Stare $stOprit -ReleuViu $false -ClaudeViu $false -Veche '' -InternetOk $true -InternetStabilMin 30 -LoginValid $true -LoginRevalidatLa $null -Istoric @() -Acum $T0 -Mem $mem -Strain '' -Terminale @('claude PID 9001: --continue')
+Verifica 'v4 garda: terminal + punte oprita -> NU porneste reatasarea' ($d.Actiune -eq 'asteapta' -and $d.Terminal -and $d.Mod -eq 'normal') "$($d.Actiune) $($d.Mod)"
+$d = Get-DecizieSupraveghere -Punte $Chat -Stare $stOprit -ReleuViu $false -ClaudeViu $false -Veche '' -InternetOk $true -InternetStabilMin 30 -LoginValid $true -LoginRevalidatLa $null -Istoric @() -Acum $T0 -Mem @{ reatasare = $null } -Strain '' -Terminale @('claude PID 9001: --continue')
+Verifica 'v4 garda: fara reatasare, terminalul nu blocheaza pornirea normala' ($d.Actiune -eq 'porneste' -and $d.Mod -eq 'normal') "$($d.Actiune) $($d.Motiv)"
+# v4: eliberarea - puntea oprita, astept pana la nuInainte, apoi pornesc reatasarea
+$mem.reatasare.pas = 'eliberare'; $mem.reatasare.nuInainte = Get-DataIso $T0.AddMinutes(10)
+$d = Get-DecizieSupraveghere -Punte $Chat -Stare $stOprit -ReleuViu $false -ClaudeViu $false -Veche '' -InternetOk $true -InternetStabilMin 30 -LoginValid $true -LoginRevalidatLa $null -Istoric @() -Acum $T0.AddMinutes(5) -Mem $mem -Strain ''
+Verifica 'v4 eliberare: inainte de nuInainte -> asteapta (Eliberare), fara pornire' ($d.Actiune -eq 'asteapta' -and $d.Eliberare -and $d.Motiv -match 'elibereze folderul') $d.Motiv
+$d = Get-DecizieSupraveghere -Punte $Chat -Stare $stOprit -ReleuViu $false -ClaudeViu $false -Veche '' -InternetOk $true -InternetStabilMin 30 -LoginValid $true -LoginRevalidatLa $null -Istoric @() -Acum $T0.AddMinutes(10) -Mem $mem -Strain ''
+Verifica 'v4 eliberare: la nuInainte -> porneste reatasarea' ($d.Actiune -eq 'porneste' -and $d.Mod -eq 'reatasare' -and $d.Sesiune -eq 'session_01S1') "$($d.Actiune) $($d.Mod)"
+$d = Get-DecizieSupraveghere -Punte $Chat -Stare (StNorm 'env_01B') -ReleuViu $false -ClaudeViu $true -Veche '' -InternetOk $true -InternetStabilMin 30 -LoginValid $true -LoginRevalidatLa $null -Istoric @() -Acum $T0.AddMinutes(10) -Mem $mem -Strain ''
+Verifica 'v4 eliberare: punte orfana inca vie -> opreste (nu porneste langa ea)' ($d.Actiune -eq 'opreste') $d.Actiune
+$mem.reatasare.pas = 'cerut'; $mem.reatasare.nuInainte = $null
 Verifica 'Test-JetonPrezent: prezent in fereastra, absent cand a expirat / lipseste' ((Test-JetonPrezent -Mem $mem -Istoric $ist2) -and -not (Test-JetonPrezent -Mem $mem -Istoric @($ist2[0])) -and -not (Test-JetonPrezent -Mem @{ rezervareRevenire = $null } -Istoric $ist2))
 $stRv = StNorm 'env_01A' 2 'conectat'; $stRv.mod = 'reatasare'; $stRv.sesiuneReatasare = $mem.reatasare.sesiune
 $mem.reatasare.pas = 'conectata'
@@ -382,7 +427,8 @@ $mem = Get-MemoriePunte -Sup @{} -Nume 'chat'; $mem.mediu = 'env_01A'; $mem.sesi
 $mem.reatasare = @{ sesiune = 'session_01S1'; mediuVechi = 'env_01A'; mediuNou = 'env_01B'; pas = 'in-curs'; incercari = 0; candidati = 0; deLa = 'x'; mediuReatasat = $null }
 $stN = StNorm '' 6 'oprit'; $stN.mod = 'reatasare'; $stN.sesiuneReatasare = 'session_01S1'; $stN.sesiuneNegasita = $true; $stN.codIesire = 1
 $m = @(Update-Reatasare -Mem $mem -Stare $stN -Vie $false -Acum $T0.AddMinutes(50))
-Verifica 'sesiunea negasita -> trec la urmatoarea candidata' ($mem.reatasare.sesiune -eq 'session_01S2' -and $mem.reatasare.pas -eq 'cerut' -and $mem.negasite.ContainsKey('session_01S1')) ($m -join '|')
+# v4: puntea e oprita si nicio punte inregistrata nu s-a oprit inainte (opritaNoiLa gol, puntea negasita nu s-a conectat) -> eliberare fara asteptare
+Verifica 'sesiunea negasita -> trec la urmatoarea candidata (v4: pas eliberare, nuInainte = acum)' ($mem.reatasare.sesiune -eq 'session_01S2' -and $mem.reatasare.pas -eq 'eliberare' -and $mem.reatasare.nuInainte -eq (Get-DataIso $T0.AddMinutes(50)) -and $mem.negasite.ContainsKey('session_01S1')) (($m -join '|') + ' ' + ($mem.reatasare | ConvertTo-Json -Compress))
 $m = @(Update-Reatasare -Mem $mem -Stare $stN -Vie $false -Acum $T0.AddMinutes(52))
 Verifica 'aceeasi iesire citita din nou (ex. astept plafonul): nu mai arde o candidata' ($m.Count -eq 0 -and $mem.reatasare.sesiune -eq 'session_01S2' -and -not $mem.negasite.ContainsKey('session_01S2'))
 $stN.sesiuneReatasare = 'session_01S2'; $stN.pidClaude = 61; $stN.iesitLa = Get-DataIso $T0.AddMinutes(54)
@@ -391,19 +437,44 @@ Verifica 'nicio candidata ramasa -> fara reatasare, retin mediul nou' ($null -eq
 # puntea de reatasare a iesit fara sa se conecteze (alt motiv) -> incercare esuata, nu renunt la prima
 $mem.reatasare = @{ sesiune = 'session_01S3'; mediuVechi = 'env_01A'; mediuNou = 'env_01B'; pas = 'in-curs'; incercari = 0; candidati = 0; deLa = 'x'; mediuReatasat = $null }
 $stE = StNorm '' 7 'oprit'; $stE.mod = 'reatasare'; $stE.sesiuneReatasare = 'session_01S3'; $stE.codIesire = 1; $stE.iesitLa = Get-DataIso $T0.AddMinutes(59)
+$mem.opritaNoiLa = Get-DataIso $T0.AddMinutes(55)   # ultima oprire fortata a unei punti a noastre (lease-ul curge de atunci)
 $m = @(Update-Reatasare -Mem $mem -Stare $stE -Vie $false -Acum $T0.AddMinutes(60))
-Verifica 'iesire fara conectare -> incercare esuata, cerut din nou' ($mem.reatasare.pas -eq 'cerut' -and $mem.reatasare.incercari -eq 1)
+Verifica 'iesire fara conectare -> incercare esuata, cerut din nou (v4: eliberare pana la oprirea noastra + 10 min)' ($mem.reatasare.pas -eq 'eliberare' -and $mem.reatasare.incercari -eq 1 -and $mem.reatasare.nuInainte -eq (Get-DataIso $T0.AddMinutes(65))) ($mem.reatasare | ConvertTo-Json -Compress)
 $mem.reatasare.pas = 'in-curs'
 $m = @(Update-Reatasare -Mem $mem -Stare $stE -Vie $false -Acum $T0.AddMinutes(60.5))
 Verifica 'aceeasi iesire recitita: incercarea NU se numara a doua oara' ($mem.reatasare.incercari -eq 1 -and $m.Count -eq 0)
-# "deja servit" la iesire: reatasarea ramane ceruta; decizia asteapta 60 min (fara bucla)
-$stE.dejaServit = $true; $stE.iesitLa = Get-DataIso $T0.AddMinutes(60); $mem.reatasare.pas = 'in-curs'
+# v4: "deja servit" la iesirea puntii de reatasare (23.12.2026: lease-ul puntii oprite cu taskkill) = asteptare crescatoare,
+# NU incercare esuata: 10, 20, 40 min, apoi renunt; textele sunt cele trimise de server pe 23.12.2026
+$stE.dejaServit = $true; $stE.dejaServitSursa = 'terminal'; $stE.iesitLa = Get-DataIso $T0.AddMinutes(60); $mem.reatasare.pas = 'in-curs'
 $m = @(Update-Reatasare -Mem $mem -Stare $stE -Vie $false -Acum $T0.AddMinutes(61))
-Verifica 'deja servit la iesirea puntii de reatasare -> ramane ceruta, fara incercare numarata' ($mem.reatasare.pas -eq 'cerut' -and $mem.reatasare.incercari -eq 1)
+Verifica 'deja servit (1) -> eliberare 10 min, incercarea NU se numara' ($mem.reatasare.pas -eq 'eliberare' -and $mem.reatasare.incercari -eq 1 -and $mem.reatasare.asteptariLease -eq 1 -and $mem.reatasare.nuInainte -eq (Get-DataIso $T0.AddMinutes(71)) -and ($m -join '|') -match 'inca servit de o punte claude remote-control') (($m -join '|') + ' ' + ($mem.reatasare | ConvertTo-Json -Compress))
 $d = Get-DecizieSupraveghere -Punte $Chat -Stare $stE -ReleuViu $false -ClaudeViu $false -Veche '' -InternetOk $true -InternetStabilMin 30 -LoginValid $true -LoginRevalidatLa $null -Istoric @() -Acum $T0.AddMinutes(70) -Mem $mem -Strain ''
-Verifica 'deja servit de 10 min -> asteapta (nu pornesc dublura)' ($d.Actiune -eq 'asteapta' -and $d.DejaServit) $d.Motiv
-$d = Get-DecizieSupraveghere -Punte $Chat -Stare $stE -ReleuViu $false -ClaudeViu $false -Veche '' -InternetOk $true -InternetStabilMin 30 -LoginValid $true -LoginRevalidatLa $null -Istoric @() -Acum $T0.AddMinutes(125) -Mem $mem -Strain ''
-Verifica 'deja servit de 65 min -> porneste (in mod reatasare, cerut)' ($d.Actiune -eq 'porneste' -and $d.Mod -eq 'reatasare' -and $d.Sesiune -eq 'session_01S3') "$($d.Actiune) $($d.Mod)"
+Verifica 'deja servit, inainte de termen -> asteapta eliberarea (nu pornesc)' ($d.Actiune -eq 'asteapta' -and $d.Eliberare) $d.Motiv
+$d = Get-DecizieSupraveghere -Punte $Chat -Stare $stE -ReleuViu $false -ClaudeViu $false -Veche '' -InternetOk $true -InternetStabilMin 30 -LoginValid $true -LoginRevalidatLa $null -Istoric @() -Acum $T0.AddMinutes(71) -Mem $mem -Strain ''
+Verifica 'la termen -> porneste reatasarea (vechiul blocaj de 60 min pentru deja servit NU se aplica reatasarii)' ($d.Actiune -eq 'porneste' -and $d.Mod -eq 'reatasare' -and $d.Sesiune -eq 'session_01S3') "$($d.Actiune) $($d.Mod) $($d.Motiv)"
+$mem.reatasare.pas = 'in-curs'; $stE.pidClaude = 71; $stE.iesitLa = Get-DataIso $T0.AddMinutes(72)
+[void](Update-Reatasare -Mem $mem -Stare $stE -Vie $false -Acum $T0.AddMinutes(73))
+Verifica 'deja servit (2) -> 20 min' ($mem.reatasare.asteptariLease -eq 2 -and $mem.reatasare.nuInainte -eq (Get-DataIso $T0.AddMinutes(93)) -and $mem.reatasare.incercari -eq 1)
+$mem.reatasare.pas = 'in-curs'; $stE.pidClaude = 72; $stE.iesitLa = Get-DataIso $T0.AddMinutes(94)
+[void](Update-Reatasare -Mem $mem -Stare $stE -Vie $false -Acum $T0.AddMinutes(95))
+Verifica 'deja servit (3) -> 40 min' ($mem.reatasare.asteptariLease -eq 3 -and $mem.reatasare.nuInainte -eq (Get-DataIso $T0.AddMinutes(135)))
+$mem.reatasare.pas = 'in-curs'; $stE.pidClaude = 73; $stE.iesitLa = Get-DataIso $T0.AddMinutes(136)
+$m = @(Update-Reatasare -Mem $mem -Stare $stE -Vie $false -Acum $T0.AddMinutes(137))
+Verifica 'deja servit (4) -> renunt la reatasare (sesiunea NU e marcata: se poate relua manual), sfat in jurnal' ($null -eq $mem.reatasare -and -not $mem.renuntari.ContainsKey('session_01S3') -and ($m -join '|') -match 'renunt la reatasarea sesiunii session_01S3 - inchide puntea') ($m -join '|')
+# sursa "aplicatia Claude" -> 60 min (omul trebuie sa opreasca Remote Control acolo)
+$mem.reatasare = @{ sesiune = 'session_01S3'; mediuVechi = 'env_01A'; mediuNou = 'env_01B'; pas = 'in-curs'; incercari = 0; candidati = 0; deLa = 'x'; mediuReatasat = $null; asteptariLease = 0; nuInainte = $null }
+$stE.dejaServitSursa = 'aplicatie'; $stE.pidClaude = 74; $stE.iesitLa = Get-DataIso $T0.AddMinutes(140)
+$m = @(Update-Reatasare -Mem $mem -Stare $stE -Vie $false -Acum $T0.AddMinutes(141))
+Verifica 'deja servit de aplicatia Claude -> 60 min, mesajul numeste aplicatia' ($mem.reatasare.nuInainte -eq (Get-DataIso $T0.AddMinutes(201)) -and ($m -join '|') -match 'aplicatia Claude') ($m -join '|')
+# vechiul blocaj (deja servit la o pornire NORMALA, fara reatasare) ramane: 60 min
+$stN2 = StNorm '' 75 'oprit'; $stN2.dejaServit = $true; $stN2.iesitLa = Get-DataIso $T0.AddMinutes(140)
+$d = Get-DecizieSupraveghere -Punte $Chat -Stare $stN2 -ReleuViu $false -ClaudeViu $false -Veche '' -InternetOk $true -InternetStabilMin 30 -LoginValid $true -LoginRevalidatLa $null -Istoric @() -Acum $T0.AddMinutes(150) -Mem @{ reatasare = $null } -Strain ''
+Verifica 'deja servit la pornirea normala -> asteapta 60 min (ca in v3)' ($d.Actiune -eq 'asteapta' -and $d.DejaServit) $d.Motiv
+# conversia cerut -> eliberare: baza = iesirea unei punti care se conectase (lease) sau oprirea noastra, cea mai recenta
+$mem = Get-MemoriePunte -Sup @{} -Nume 'chat'; $mem.mediu = 'env_01A'; $mem.sesiune = 'session_01S1'; $mem.opritaNoiLa = Get-DataIso $T0
+$stC = StNorm 'env_01A' 76 'oprit'; $stC.aFostConectat = $true; $stC.iesitLa = Get-DataIso $T0.AddMinutes(3); $stC.mediuPierdutLa = Get-DataIso $T0.AddMinutes(2)
+[void](Update-Reatasare -Mem $mem -Stare $stC -Vie $false -Acum $T0.AddMinutes(5))
+Verifica 'v4: pierdere de mediu vazuta la o punte oprita -> eliberare pana la iesirea ei + 10 min' ($mem.reatasare -and $mem.reatasare.pas -eq 'eliberare' -and $mem.reatasare.nuInainte -eq (Get-DataIso $T0.AddMinutes(13))) ($mem.reatasare | ConvertTo-Json -Compress)
 # fara sesiuni cunoscute (id lipsa / invalid): mediu nou -> doar retinut, comportamentul de azi
 $mem = Get-MemoriePunte -Sup @{} -Nume 'chat'; $mem.mediu = 'env_01A'; $mem.sesiune = 'nu e id'; $mem.sesiuniActive = @('a b')
 $m = @(Update-Reatasare -Mem $mem -Stare (StNorm 'env_01B' 8 'conectat' $null) -Vie $true -Acum $T0)
@@ -420,6 +491,95 @@ Verifica 'acelasi avertisment la rularea urmatoare -> nu porneste a doua reatasa
 $stV2 = @{ stare = 'conectat'; pidClaude = 1; pornitLa = (Get-DataIso $T0) }
 $m = @(Update-Reatasare -Mem (Get-MemoriePunte -Sup @{} -Nume 'chat') -Stare $stV2 -Vie $true -Acum $T0)
 Verifica 'stare v2 (fara mod/indicator) -> nimic' ($m.Count -eq 0)
+
+# ---------------------------------------------------------------------------------------------------------------------------
+Write-Output 'T18 v4: garda terminalelor (procese Claude in afara puntilor) si inventarul sesiunilor (transcrieri)'
+$dirProi = Join-Path $Tmp 'projects\C--Users-Gazpet-Ai-gazpet-erp-chat'
+New-Item -ItemType Directory -Path $dirProi -Force | Out-Null
+$uTr = '0b1e2c3d-4e5f-5a6b-8c7d-9e0f1a2b3c4d'   # transcriere a puntii (v5, ca la sesiunile pornite de punte)
+$uAlt = '11111111-2222-4333-8444-555555555555'  # uuid fara transcriere in proiectul puntii
+Set-Content -Path (Join-Path $dirProi ($uTr + '.jsonl')) -Value '{"type":"x"}' -Encoding ASCII
+Verifica 'linie de comanda: --resume <uuid> (forma lui Razvan din 23.12)' ((Get-ReluareDinComanda ('"C:\x\claude.exe" --resume ' + $uTr + ' --remote-control "Chat - server AI"')).Tip -eq 'uuid')
+Verifica 'linie de comanda: -r <UUID> / --resume=<uuid> -> uuid in litere mici' (((Get-ReluareDinComanda ('claude -r ' + $uTr.ToUpper())).Valoare -eq $uTr) -and ((Get-ReluareDinComanda ('claude --resume=' + $uTr)).Tip -eq 'uuid'))
+Verifica 'linie de comanda: --continue / -c -> continua' (((Get-ReluareDinComanda 'claude --continue').Tip -eq 'continua') -and ((Get-ReluareDinComanda 'claude.exe -c').Tip -eq 'continua'))
+Verifica 'linie de comanda: --resume fara id / cu text de cautare -> reia-fara-id' (((Get-ReluareDinComanda 'claude --resume').Tip -eq 'reia-fara-id') -and ((Get-ReluareDinComanda 'claude --resume coordonatoare').Tip -eq 'reia-fara-id') -and ((Get-ReluareDinComanda 'claude --resume --model x').Tip -eq 'reia-fara-id'))
+Verifica 'linie de comanda: --resume session_<corp> -> id-sesiune (corpul)' ((Get-ReluareDinComanda 'claude --resume session_01TESTSESIUNE0001').Valoare -eq '01TESTSESIUNE0001')
+Verifica 'linie de comanda: sesiune noua (fara reluare) -> nimic; -C (majuscula) nu e --continue' (((Get-ReluareDinComanda 'claude').Tip -eq 'nimic') -and ((Get-ReluareDinComanda 'claude -p "salut" --model x').Tip -eq 'nimic') -and ((Get-ReluareDinComanda 'claude -C x').Tip -eq 'nimic'))
+$pr = {
+  param([int]$Id, [int]$Par, [string]$Nume, [string]$Cmd, [int]$Min)
+  [pscustomobject]@{ ProcessId = $Id; ParentProcessId = $Par; Name = $Nume; CommandLine = $Cmd; CreationDate = $T0.AddMinutes($Min) }
+}
+$instT = @(
+  (& $pr 100 1 'powershell.exe' 'powershell -File punte_releu.ps1' 0)
+  (& $pr 101 100 'claude.exe' '"C:\x\claude.exe" remote-control --name "Chat - server AI"' 1)                 # puntea
+  (& $pr 102 101 'claude.exe' ('"C:\x\claude.exe" --print --resume ' + $uTr + ' --sdk-url x') 2)            # copil al puntii: al ei
+  (& $pr 200 1 'cmd.exe' 'cmd /k claude' 3)
+  (& $pr 201 200 'claude.exe' ('"C:\x\claude.exe" --resume ' + $uTr + ' --remote-control "Chat - server AI"') 4)   # terminal (23.12)
+  (& $pr 300 1 'claude.exe' ('"C:\x\claude.exe" --resume ' + $uAlt) 5)                                       # alt proiect
+  (& $pr 301 1 'claude.exe' 'claude -p "rezuma"' 6)                                                          # sesiune noua
+  (& $pr 302 1 'notepad.exe' ('notepad --resume ' + $uTr) 7)                                                 # nu e claude
+)
+$tr = @(Get-TerminaleRelevante -Instantaneu $instT -DirProiecte @($dirProi) -Corpuri @())
+Verifica 'garda: terminalul cu --resume pe transcrierea puntii -> relevant (PID 201), copilul puntii si restul nu' ($tr.Count -eq 1 -and $tr[0] -match 'PID 201' -and $tr[0] -notmatch $uTr) ($tr -join ' | ')
+$tr = @(Get-TerminaleRelevante -Instantaneu @($instT | Where-Object { $_.ProcessId -ne 201 }) -DirProiecte @($dirProi) -Corpuri @())
+Verifica 'garda: terminalul inchis -> nimic relevant (reatasarea poate continua)' ($tr.Count -eq 0) ($tr -join ' | ')
+$tr = @(Get-TerminaleRelevante -Instantaneu @((& $pr 400 1 'claude.exe' $null 1)) -DirProiecte @($dirProi) -Corpuri @())
+Verifica 'garda fail-closed: linie de comanda invizibila -> relevant' ($tr.Count -eq 1 -and $tr[0] -match 'nu se vede') ($tr -join ' | ')
+$tr = @(Get-TerminaleRelevante -Instantaneu @((& $pr 401 1 'claude.exe' 'claude --continue' 1), (& $pr 402 1 'claude.exe' 'claude --resume' 1)) -DirProiecte @($dirProi) -Corpuri @())
+Verifica 'garda fail-closed: --continue si --resume fara id -> relevante' ($tr.Count -eq 2) ($tr -join ' | ')
+$tr = @(Get-TerminaleRelevante -Instantaneu @((& $pr 403 1 'claude.exe' 'claude --resume cse_01TESTSESIUNE0001' 1), (& $pr 404 1 'claude.exe' 'claude --resume cse_01ALTASESIUNE0009' 1)) -DirProiecte @($dirProi) -Corpuri @('01TESTSESIUNE0001'))
+Verifica 'garda: --resume cu id de sesiune cunoscut -> relevant; necunoscut -> nu' ($tr.Count -eq 1 -and $tr[0] -match 'PID 403') ($tr -join ' | ')
+$tr = @(Get-TerminaleRelevante -Instantaneu @((& $pr 405 1 'node.exe' ('node C:\npm\node_modules\@anthropic-ai\claude-code\cli.js --resume ' + $uTr) 1)) -DirProiecte @($dirProi) -Corpuri @())
+Verifica 'garda: CLI pornit prin node (pachetul npm) -> recunoscut' ($tr.Count -eq 1) ($tr -join ' | ')
+$memK = @{ sesiune = 'session_01AAAAAA1'; sesiuniActive = @('cse_01BBBBBB2', 'nu e id'); transcrieri = @{ x = @{ corp = '01CCCCCC3' } } }
+Verifica 'corpurile cunoscute: din indicator, lista activa si inventar, fara prefix' (((@(Get-CorpuriCunoscute $memK) | Sort-Object) -join ',') -eq '01AAAAAA1,01BBBBBB2,01CCCCCC3') ((@(Get-CorpuriCunoscute $memK)) -join ',')
+$cfgW = Join-Path $Tmp 'cfgw'; New-Item -ItemType Directory -Path (Join-Path $cfgW 'projects\C--a'), (Join-Path $cfgW 'projects\C--b') -Force | Out-Null
+$redW = [pscustomobject]@{ Nume = 'redari'; Folder = 'C:\x'; ConfigDir = $cfgW; Spawn = 'worktree' }
+Verifica 'folderele proiectelor: puntea worktree (config propriu) = toate proiectele config-ului' (@(Get-DirProiectePunte $redW).Count -eq 2) ((@(Get-DirProiectePunte $redW)) -join ',')
+Verifica 'folderele proiectelor: cont implicit = exact cheia folderului puntii' (((@(Get-DirProiectePunte $Chat -DirConfigImplicit 'C:\cfg')) -join ',') -eq 'C:\cfg\projects\C--Users-Gazpet-Ai-gazpet-erp-chat')
+
+# inventarul: transcrieri reale ca forma (liniile CLI 2.1.357, id-uri de test); mesajele utilizatorului contin textul fals, escapat
+$Q = [string][char]34; $BS = [string][char]92
+$corp1 = '01TESTINVENTAR0001'; $corp2 = '01TESTINVENTAR0002'
+$fTr = Join-Path $dirProi ($uTr + '.jsonl')
+$liniiTr = @(
+  ('{"parentUuid":null,"type":"user","message":{"role":"user","content":"incearca ' + $BS + $Q + 'type' + $BS + $Q + ':' + $BS + $Q + 'bridge-session' + $BS + $Q + ',' + $BS + $Q + 'sessionId' + $BS + $Q + ':' + $BS + $Q + $uTr + $BS + $Q + ',' + $BS + $Q + 'bridgeSessionId' + $BS + $Q + ':' + $BS + $Q + 'cse_01FALSDINMESAJ99' + $BS + $Q + '"},"cwd":"C:\\Users\\Gazpet-Ai\\gazpet-erp-chat","sessionId":"' + $uTr + '"}')
+  ('{"type":"bridge-session","sessionId":"' + $uTr + '","bridgeSessionId":"cse_' + $corp1 + '","lastSequenceNum":0}')
+  ('{"type":"custom-title","customTitle":"!Sesiune de test ' + $BS + $Q + 'X' + $BS + $Q + '","sessionId":"' + $uTr + '"}')
+)
+[IO.File]::WriteAllText($fTr, (($liniiTr -join "`n") + "`n"), (New-Object Text.UTF8Encoding($false)))
+$memI = Get-MemoriePunte -Sup @{} -Nume 'chat'
+$acumI = (Get-Item -LiteralPath $fTr).LastWriteTimeUtc.AddMinutes(1)
+Update-InventarPunte -Mem $memI -DirProiecte @($dirProi, (Join-Path $Tmp 'nu-exista')) -Acum $acumI -MediuEticheta 'env_01TESTMEDIU00001'
+$eI = $memI.transcrieri[$uTr]
+Verifica 'inventar: linia bridge-session -> id-ul sesiunii (corpul), NU textul fals din mesaj' ($eI -and $eI.corp -eq $corp1) ($memI.transcrieri | ConvertTo-Json -Compress -Depth 4)
+Verifica 'inventar: titlul (curatat) si folderul din cwd' ($eI.titlu -match '^!Sesiune de test' -and $eI.folder -eq 'C:\Users\Gazpet-Ai\gazpet-erp-chat') "$($eI.titlu) | $($eI.folder)"
+Verifica 'inventar: eticheta mediului la prima vedere + pozitia de citire = lungimea fisierului' ($eI.mediu -eq 'env_01TESTMEDIU00001' -and [long]$eI.lung -eq (Get-Item -LiteralPath $fTr).Length) "$($eI.mediu) $($eI.lung)"
+Verifica 'inventar: fisierul fara linie bridge-session (uTr e singurul .jsonl cu ea) -> o intrare' (@($memI.transcrieri.Keys).Count -eq 1)
+# a doua atasare (alt id, alt mediu) + o linie inca nescrisa complet (fara \n la capat): se citeste doar partea completa
+$adaos = '{"type":"bridge-session","sessionId":"' + $uTr + '","bridgeSessionId":"cse_' + $corp2 + '","lastSequenceNum":0}' + "`n" + '{"type":"bridge-session","sessionId":"' + $uTr + '","bridgeSessionId":"cse_01NETERMINAT0003'
+[IO.File]::AppendAllText($fTr, $adaos, (New-Object Text.UTF8Encoding($false)))
+Update-InventarPunte -Mem $memI -DirProiecte @($dirProi) -Acum $acumI.AddMinutes(1) -MediuEticheta $null
+$eI = $memI.transcrieri[$uTr]
+Verifica 'inventar incremental: noua atasare citita, linia incompleta NU; eticheta necunoscuta (null) pentru noul id' ($eI.corp -eq $corp2 -and $null -eq $eI.mediu -and [long]$eI.lung -lt (Get-Item -LiteralPath $fTr).Length) ($eI | ConvertTo-Json -Compress)
+Verifica 'inventar: titlul ramane din citirea anterioara' ($eI.titlu -match '^!Sesiune de test')
+# candidatii: doar sesiunile vazute in mediul pierdut
+$memI.mediu = 'env_01TESTMEDIU00001'; $memI.sesiune = 'session_01PRINCIPALA01'
+$memI.transcrieri['22222222-3333-4444-8555-666666666666'] = @{ corp = '01VECHEMEDIU0005'; mediu = 'env_01TESTMEDIU00001'; scrisLa = (Get-DataIso $T0) }
+$memI.transcrieri['33333333-3333-4444-8555-666666666666'] = @{ corp = '01NOUAMEDIU0006'; mediu = 'env_01ALTMEDIU00002'; scrisLa = (Get-DataIso $T0.AddMinutes(5)) }
+$memI.transcrieri['44444444-3333-4444-8555-666666666666'] = @{ corp = '01RECENTA00007'; mediu = 'env_01TESTMEDIU00001'; scrisLa = (Get-DataIso $T0.AddMinutes(9)) }
+Verifica 'candidati v4: principala, apoi inventarul mediului pierdut (cele mai recente intai), fara alte medii' ((@(Get-SesiuniDeReatasat $memI 'env_01TESTMEDIU00001') -join ',') -eq 'session_01PRINCIPALA01,session_01RECENTA00007,session_01VECHEMEDIU0005') ((@(Get-SesiuniDeReatasat $memI 'env_01TESTMEDIU00001')) -join ',')
+Verifica 'candidati: indicator cu cse_ si inventar cu acelasi corp -> fara dubluri' ((@(Get-SesiuniDeReatasat @{ sesiune = 'cse_01RECENTA00007'; sesiuniActive = @(); transcrieri = $memI.transcrieri; negasite = @{}; renuntari = @{} } 'env_01TESTMEDIU00001') -join ',') -eq 'session_01RECENTA00007,session_01VECHEMEDIU0005')
+$supI = @{ punti = @{ chat = $memI } }
+$txtI = Get-TextInventar -Config @($Chat) -Sup $supI -Acum $T0
+Verifica 'textul inventarului: id, uuid, titlu, comenzile B (punte, cu conector) si C (terminal)' ($txtI -match ('session_' + $corp2 + '  ' + $uTr) -and $txtI -match ('B: claude remote-control --session-id session_' + $corp2) -and $txtI -match ('claude --resume ' + $uTr) -and $txtI -match '!Sesiune de test') $txtI
+# fisierul rescris (mai scurt) -> citire de la capat; transcrierile mai vechi de 7 zile ies din inventar
+[IO.File]::WriteAllText($fTr, ('{"type":"bridge-session","sessionId":"' + $uTr + '","bridgeSessionId":"cse_' + $corp1 + '"}' + "`n"), (New-Object Text.UTF8Encoding($false)))
+Update-InventarPunte -Mem $memI -DirProiecte @($dirProi) -Acum $acumI.AddMinutes(2) -MediuEticheta $null
+Verifica 'fisier rescris mai scurt -> recitit de la capat' ($memI.transcrieri[$uTr].corp -eq $corp1) ($memI.transcrieri[$uTr] | ConvertTo-Json -Compress)
+Verifica 'intrarile fara fisier (cele de test) ies din inventar' (@($memI.transcrieri.Keys).Count -eq 1)
+Update-InventarPunte -Mem $memI -DirProiecte @($dirProi) -Acum $acumI.AddDays(8) -MediuEticheta $null
+Verifica 'transcriere mai veche de 7 zile -> scoasa din inventar' (@($memI.transcrieri.Keys).Count -eq 0)
 
 # ---------------------------------------------------------------------------------------------------------------------------
 Write-Output 'T10 o rulare completa a supervizorului cu dependente false (internet picat -> revine; login; limita)'
@@ -465,7 +625,13 @@ $Dp = @{
     }
     $script:W.Stari[$p.Nume] = $n
     @{ Ok = $true; Mesaj = 'fals' } }
-  Opreste = { param($p, $st) [void]$script:W.Opriri.Add($p.Nume); -not $script:W.OprireEsueaza }
+  # v4: o oprire reusita lasa puntea moarta (ca taskkill): fara pornire dupa ea, starea ramane "oprit" (decizia "opreste")
+  Opreste = { param($p, $st)
+    [void]$script:W.Opriri.Add($p.Nume)
+    if ($script:W.OprireEsueaza) { return $false }
+    $script:W.Vii[$p.Nume] = $false
+    if ($st -is [hashtable]) { $st.stare = 'oprit'; $st.codIesire = 1; $st.iesitLa = Get-DataIso $script:AcumTest }
+    $true }
   ScrieAlarma = { param($t) $script:W.Alarma = $t; if ($t) { 'scris' } else { 'nimic' } }
 }
 function Ruleaza([int]$Min, [switch]$Dv) { $script:AcumTest = $T0.AddMinutes($Min); Invoke-Supervizor -Dep $Dp -Acum $script:AcumTest -DoarVerifica:$Dv }
@@ -570,20 +736,29 @@ $W.MediuUrmator['chat'] = 'env_01BBBB'; $W.SesiuneIndicator['chat'] = 'session_0
 $p0 = $W.Porniri.Count
 [void](Ruleaza 1070)
 Verifica 'puntea cazuta e pornita normal (memoria ramane pe mediul A: indicatorul de dinainte era al mediului A)' (($W.Porniri.Count - $p0) -eq 1 -and $W.PorniriMod[$W.PorniriMod.Count - 1] -eq 'chat:normal:' -and $W.Sup.punti['chat'].mediu -eq 'env_01AAAA') ($W.PorniriMod -join ' ')
+$o0 = $W.Opriri.Count; $j0 = $W.Jurnal.Count
 [void](Ruleaza 1075)
-Verifica 'mediul nou (B) != cel cunoscut (A) -> oprire + punte de REATASARE cu sesiunea A1' (($W.Porniri.Count - $p0) -eq 2 -and $W.PorniriMod[$W.PorniriMod.Count - 1] -eq 'chat:reatasare:session_01AAAA1' -and $W.Sup.punti['chat'].reatasare.pas -eq 'in-curs') ($W.PorniriMod -join ' ')
-Verifica 'jurnal: mediul s-a schimbat, reatasez' ((Jurnal-Numar '\[chat\] mediul puntii s-a schimbat .*reatasez sesiunea <session-id>|\[chat\] mediul puntii s-a schimbat .*reatasez sesiunea session_01AAAA1') -eq 1) (($W.Jurnal | Select-Object -Last 4) -join ' || ')
-$W.MediuUrmator['chat'] = 'env_01AAAA'   # puntea normala va refolosi mediul reinviat
+# v4 (23.12.2026): oprirea si pornirea reatasarii in aceeasi rulare dadeau 409 "deja servit" (lease-ul puntii oprite cu taskkill)
+Verifica 'v4: mediul nou (B) != cel cunoscut (A) -> DOAR oprire, pas eliberare (nuInainte = +10 min), fara pornire' (($W.Porniri.Count - $p0) -eq 1 -and ($W.Opriri.Count - $o0) -eq 1 -and $W.Sup.punti['chat'].reatasare.pas -eq 'eliberare' -and $W.Sup.punti['chat'].reatasare.nuInainte -eq (Get-DataIso $T0.AddMinutes(1085)) -and $W.Sup.punti['chat'].opritaNoiLa -eq (Get-DataIso $T0.AddMinutes(1075))) ($W.Sup.punti['chat'].reatasare | ConvertTo-Json -Compress)
+Verifica 'jurnal: mediul s-a schimbat; opresc puntea, reatasarea dupa ora data' ((Jurnal-Numar '\[chat\] mediul puntii s-a schimbat .*reatasez sesiunea') -eq 1 -and (Jurnal-Numar '\[chat\] opresc puntea: .*reatasarea porneste dupa') -eq 1) (($W.Jurnal | Select-Object -Skip $j0) -join ' || ')
+Verifica 'oprirea nu intra in istoricul de porniri' (@($W.Sup.istoric['chat']).Count -eq 1) (@($W.Sup.istoric['chat']) -join ',')
 [void](Ruleaza 1080)
+Verifica 'inainte de termen: nicio pornire, o linie "astept ... elibereze folderul"' (($W.Porniri.Count - $p0) -eq 1 -and (Jurnal-Numar '\[chat\] astept: reatasare: astept ca serverul sa elibereze folderul') -eq 1)
+[void](Ruleaza 1082)
+Verifica 'tot inainte de termen: linia nu se repeta' ((Jurnal-Numar '\[chat\] astept: reatasare: astept ca serverul sa elibereze folderul') -eq 1)
+[void](Ruleaza 1085)
+Verifica 'la termen: punte de REATASARE cu sesiunea A1' (($W.Porniri.Count - $p0) -eq 2 -and $W.PorniriMod[$W.PorniriMod.Count - 1] -eq 'chat:reatasare:session_01AAAA1' -and $W.Sup.punti['chat'].reatasare.pas -eq 'in-curs') ($W.PorniriMod -join ' ')
+$W.MediuUrmator['chat'] = 'env_01AAAA'   # puntea normala va refolosi mediul reinviat
+[void](Ruleaza 1090)
 Verifica 'puntea de reatasare conectata -> inlocuita cu puntea normala; pasul "revenire" cu mediul reatasat' (($W.Porniri.Count - $p0) -eq 3 -and $W.PorniriMod[$W.PorniriMod.Count - 1] -eq 'chat:normal:' -and $W.Sup.punti['chat'].reatasare.pas -eq 'revenire' -and $W.Sup.punti['chat'].reatasare.mediuReatasat -eq 'env_01AAAA') ($W.Sup.punti['chat'].reatasare | ConvertTo-Json -Compress)
 Verifica 'jurnal: puntea de reatasare s-a conectat' ((Jurnal-Numar '\[chat\] reatasare: puntea cu sesiunea .* s-a conectat') -eq 1)
-[void](Ruleaza 1085)
+[void](Ruleaza 1095)
 Verifica 'puntea normala pe mediul reatasat -> reatasare incheiata, memoria pe mediul A, fara alte porniri' ($null -eq $W.Sup.punti['chat'].reatasare -and $W.Sup.punti['chat'].mediu -eq 'env_01AAAA' -and ($W.Porniri.Count - $p0) -eq 3 -and (Jurnal-Numar '\[chat\] reatasare incheiata') -eq 1) (($W.Jurnal | Select-Object -Last 3) -join ' || ')
 # puntea normala noua si-a creat sesiunea ei (B0, din indicator): devine principala, iar A1 ramane cunoscuta (rezerva)
 Verifica 'memoria: sesiunea principala = cea din indicatorul puntii noi; cea veche ramane in lista' ($W.Sup.punti['chat'].sesiune -eq 'session_01BBBB0' -and (@($W.Sup.punti['chat'].sesiuniActive) -contains 'session_01AAAA1') -and (@($W.Sup.punti['chat'].sesiuniActive) -contains 'session_01AAAA2')) ($W.Sup.punti['chat'] | ConvertTo-Json -Compress -Depth 3)
 $sesEsec = 'session_01BBBB0'
-Cade 'chat' 1075
-[void](Ruleaza 1090)
+Cade 'chat' 1085
+[void](Ruleaza 1100)
 Verifica 'cele 3 porniri ale reatasarii intra in plafonul de 3/ora: a patra asteapta' (($W.Porniri.Count - $p0) -eq 3 -and (Jurnal-Numar 'AVERTISMENT \[chat\].*limita') -ge 1)
 $W.Stari['chat'].stare = 'conectat'; $W.Stari['chat'].pidClaude = 1; $W.Stari['chat'].indicator = $W.Indicatoare['chat']
 # esec: dupa reatasare, puntea normala primeste alt mediu (D) de doua ori -> renunt la sesiune, raman pe mediul nou
@@ -593,15 +768,21 @@ $W.Stari['chat'].indicator = @{ mediu = 'env_01CCCC'; sesiune = 'session_01CCCC0
 $W.Indicatoare['chat'] = $W.Stari['chat'].indicator
 $p0 = $W.Porniri.Count
 [void](Ruleaza 1205)
-Verifica 'mediu schimbat la o punte vie -> reatasare (1) cu sesiunea principala curenta' (($W.Porniri.Count - $p0) -eq 1 -and $W.PorniriMod[$W.PorniriMod.Count - 1] -eq ('chat:reatasare:' + $sesEsec)) ($W.PorniriMod[$W.PorniriMod.Count - 1])
+Verifica 'mediu schimbat la o punte vie -> v4: intai oprirea (eliberare pana la 1215), fara pornire' (($W.Porniri.Count - $p0) -eq 0 -and $W.Sup.punti['chat'].reatasare.pas -eq 'eliberare' -and $W.Sup.punti['chat'].reatasare.sesiune -eq $sesEsec)
+[void](Ruleaza 1210)
+[void](Ruleaza 1215)
+Verifica 'reatasare (1) cu sesiunea principala curenta, dupa eliberare' (($W.Porniri.Count - $p0) -eq 1 -and $W.PorniriMod[$W.PorniriMod.Count - 1] -eq ('chat:reatasare:' + $sesEsec)) ($W.PorniriMod[$W.PorniriMod.Count - 1])
 Verifica 'reatasarea a rezervat 2 porniri (dus + intors) in istoric' (@($W.Sup.istoric['chat']).Count -eq 2 -and $W.Sup.punti['chat'].rezervareRevenire) (@($W.Sup.istoric['chat']) -join ',')
 $W.MediuUrmator['chat'] = 'env_01DDDD'
-[void](Ruleaza 1210)
-Verifica 'revenire la normal (2) pe jetonul rezervat: istoricul ramane la 2, jetonul mutat la ora reala a intoarcerii' (($W.Porniri.Count - $p0) -eq 2 -and $W.PorniriMod[$W.PorniriMod.Count - 1] -eq 'chat:normal:' -and @($W.Sup.istoric['chat']).Count -eq 2 -and (@($W.Sup.istoric['chat']) -contains (Get-DataIso $T0.AddMinutes(1210))) -and $W.Sup.punti['chat'].rezervareRevenire -eq (Get-DataIso $T0.AddMinutes(1210)) -and $W.Sup.punti['chat'].revenirePornita) (@($W.Sup.istoric['chat']) -join ',')
-[void](Ruleaza 1215)
-Verifica 'puntea normala pe alt mediu (D) -> incercarea 1 esuata; a doua reatasare (2 porniri) nu mai incape in ora -> amanata, fara pornire' (($W.Porniri.Count - $p0) -eq 2 -and $W.Sup.punti['chat'].reatasare.pas -eq 'cerut' -and (Jurnal-Numar '\[chat\] reatasare: .*incerc din nou') -eq 1 -and (Jurnal-Numar 'AVERTISMENT \[chat\].*reatasarea cere 2 porniri') -eq 1) (($W.Jurnal | Select-Object -Last 3) -join ' || ')
-Verifica 'dupa ce intoarcerea a pornit efectiv, jetonul e uitat (intrarea ramane ca pornire reala)' (-not $W.Sup.punti['chat'].rezervareRevenire -and @($W.Sup.istoric['chat']).Count -eq 2)
 [void](Ruleaza 1220)
+Verifica 'revenire la normal (2) pe jetonul rezervat: istoricul ramane la 2, jetonul mutat la ora reala a intoarcerii' (($W.Porniri.Count - $p0) -eq 2 -and $W.PorniriMod[$W.PorniriMod.Count - 1] -eq 'chat:normal:' -and @($W.Sup.istoric['chat']).Count -eq 2 -and (@($W.Sup.istoric['chat']) -contains (Get-DataIso $T0.AddMinutes(1220))) -and $W.Sup.punti['chat'].rezervareRevenire -eq (Get-DataIso $T0.AddMinutes(1220)) -and $W.Sup.punti['chat'].revenirePornita) (@($W.Sup.istoric['chat']) -join ',')
+$o0 = $W.Opriri.Count
+[void](Ruleaza 1225)
+Verifica 'puntea normala pe alt mediu (D) -> incercarea 1 esuata; puntea oprita pentru eliberare (oprirea nu cere loc in plafon)' (($W.Porniri.Count - $p0) -eq 2 -and ($W.Opriri.Count - $o0) -eq 1 -and $W.Sup.punti['chat'].reatasare.pas -eq 'eliberare' -and (Jurnal-Numar '\[chat\] reatasare: .*incerc din nou') -eq 1) (($W.Jurnal | Select-Object -Last 3) -join ' || ')
+Verifica 'dupa ce intoarcerea a pornit efectiv, jetonul e uitat (intrarea ramane ca pornire reala)' (-not $W.Sup.punti['chat'].rezervareRevenire -and @($W.Sup.istoric['chat']).Count -eq 2)
+[void](Ruleaza 1235)
+Verifica 'dupa eliberare: a doua reatasare (2 porniri) nu mai incape in ora -> amanata, fara pornire' (($W.Porniri.Count - $p0) -eq 2 -and (Jurnal-Numar 'AVERTISMENT \[chat\].*reatasarea cere 2 porniri') -eq 1) (($W.Jurnal | Select-Object -Last 3) -join ' || ')
+[void](Ruleaza 1240)
 Verifica 'tot amanata (avertismentul nu se repeta in ora)' (($W.Porniri.Count - $p0) -eq 2 -and (Jurnal-Numar 'AVERTISMENT \[chat\].*reatasarea cere 2 porniri') -eq 1)
 [void](Ruleaza 1275)
 Verifica 'dupa ora: a doua reatasare (3)' (($W.Porniri.Count - $p0) -eq 3 -and $W.PorniriMod[$W.PorniriMod.Count - 1] -eq ('chat:reatasare:' + $sesEsec))
@@ -619,16 +800,19 @@ $W.Indicatoare['chat'] = $W.Stari['chat'].indicator
 $W.ReatasareConecteaza = $false; $W.MediuReatasare['chat'] = $null
 $p0 = $W.Porniri.Count
 [void](Ruleaza 1405)
-Verifica 'reatasare ceruta pentru D1' (($W.Porniri.Count - $p0) -eq 1 -and $W.PorniriMod[$W.PorniriMod.Count - 1] -eq 'chat:reatasare:session_01DDDD1')
-$W.Vii['chat'] = $false; $W.Stari['chat'].stare = 'oprit'; $W.Stari['chat'].codIesire = 1; $W.Stari['chat'].sesiuneNegasita = $true; $W.Stari['chat'].iesitLa = Get-DataIso $T0.AddMinutes(1406)
 [void](Ruleaza 1410)
-Verifica 'D1 negasita -> urmatoarea candidata D2' (($W.Porniri.Count - $p0) -eq 2 -and $W.PorniriMod[$W.PorniriMod.Count - 1] -eq 'chat:reatasare:session_01DDDD2' -and (Jurnal-Numar '\[chat\] reatasare: sesiunea .* nu mai exista .*incerc sesiunea') -eq 1)
-$W.Vii['chat'] = $false; $W.Stari['chat'].stare = 'oprit'; $W.Stari['chat'].codIesire = 1; $W.Stari['chat'].sesiuneNegasita = $true; $W.Stari['chat'].iesitLa = Get-DataIso $T0.AddMinutes(1411)
-$W.MediuUrmator['chat'] = 'env_01EEEE'
 [void](Ruleaza 1415)
+Verifica 'reatasare ceruta pentru D1 (v4: oprire la 1405, pornire dupa eliberare la 1415)' (($W.Porniri.Count - $p0) -eq 1 -and $W.PorniriMod[$W.PorniriMod.Count - 1] -eq 'chat:reatasare:session_01DDDD1') ($W.PorniriMod -join ' ')
+$W.Vii['chat'] = $false; $W.Stari['chat'].stare = 'oprit'; $W.Stari['chat'].codIesire = 1; $W.Stari['chat'].sesiuneNegasita = $true; $W.Stari['chat'].iesitLa = Get-DataIso $T0.AddMinutes(1416)
+[void](Ruleaza 1420)
+# puntea negasita nu s-a inregistrat (fara lease nou); eliberarea de la oprirea din 1405 a trecut -> urmatoarea candidata imediat
+Verifica 'D1 negasita -> urmatoarea candidata D2, fara asteptare noua' (($W.Porniri.Count - $p0) -eq 2 -and $W.PorniriMod[$W.PorniriMod.Count - 1] -eq 'chat:reatasare:session_01DDDD2' -and (Jurnal-Numar '\[chat\] reatasare: sesiunea .* nu mai exista .*incerc sesiunea') -eq 1) ($W.PorniriMod -join ' ')
+$W.Vii['chat'] = $false; $W.Stari['chat'].stare = 'oprit'; $W.Stari['chat'].codIesire = 1; $W.Stari['chat'].sesiuneNegasita = $true; $W.Stari['chat'].iesitLa = Get-DataIso $T0.AddMinutes(1421)
+$W.MediuUrmator['chat'] = 'env_01EEEE'
+[void](Ruleaza 1425)
 Verifica 'D2 negasita -> nu mai am alta: punte normala, fara reatasare' (($W.Porniri.Count - $p0) -eq 3 -and $W.PorniriMod[$W.PorniriMod.Count - 1] -eq 'chat:normal:' -and $null -eq $W.Sup.punti['chat'].reatasare -and (Jurnal-Numar '\[chat\] reatasare: .*nu mai am alta') -eq 1) ($W.PorniriMod -join ' ')
 Verifica 'rezervarea intoarcerii eliberata (3 porniri reale = 3 intrari in istoric, nu 4)' (@($W.Sup.istoric['chat']).Count -eq 3 -and -not $W.Sup.punti['chat'].rezervareRevenire) (@($W.Sup.istoric['chat']) -join ',')
-[void](Ruleaza 1420)
+[void](Ruleaza 1430)
 Verifica 'mediul E adoptat; fara alte porniri' ($W.Sup.punti['chat'].mediu -eq 'env_01EEEE' -and ($W.Porniri.Count - $p0) -eq 3)
 $W.ReatasareConecteaza = $true
 # indicator strain cu ALT mediu, lasat de o punte oprita, cand memoria are sesiuni: NU se adopta (Jakarinos r1 P1); puntea noua il
@@ -642,9 +826,11 @@ $p0 = $W.Porniri.Count
 [void](Ruleaza 1505)
 Verifica 'indicator strain cu alt mediu + sesiuni cunoscute: NU e adoptat, punte normala pornita, rand in jurnal' (($W.Porniri.Count - $p0) -eq 1 -and $W.Sup.punti['chat'].mediu -eq 'env_01EEEE' -and (Jurnal-Numar '\[chat\] indicatorul folderului arata alt mediu .*nu il adopt') -eq 1) ($W.Sup.punti['chat'] | ConvertTo-Json -Compress -Depth 3)
 [void](Ruleaza 1510)
-Verifica 'mediul F != E cunoscut -> reatasarea sesiunii E1 (reconciliere prin server)' (($W.Porniri.Count - $p0) -eq 2 -and $W.PorniriMod[$W.PorniriMod.Count - 1] -eq 'chat:reatasare:session_01EEEE1')
 [void](Ruleaza 1515)
 [void](Ruleaza 1520)
+Verifica 'mediul F != E cunoscut -> reatasarea sesiunii E1 (reconciliere prin server; v4: oprire 1510, pornire 1520)' (($W.Porniri.Count - $p0) -eq 2 -and $W.PorniriMod[$W.PorniriMod.Count - 1] -eq 'chat:reatasare:session_01EEEE1') ($W.PorniriMod -join ' ')
+[void](Ruleaza 1525)
+[void](Ruleaza 1530)
 Verifica 'serverul a pus E1 pe F -> puntea normala pe F, reatasare incheiata, memoria pe F cu E1 pastrata' (($W.Porniri.Count - $p0) -eq 3 -and $null -eq $W.Sup.punti['chat'].reatasare -and $W.Sup.punti['chat'].mediu -eq 'env_01FFFF' -and (@(Get-SesiuniDeReatasat $W.Sup.punti['chat']) -contains 'session_01EEEE1')) ($W.Sup.punti['chat'] | ConvertTo-Json -Compress -Depth 3)
 # punte v2 inca vie la upgrade: starea ei nu are "indicator"; supervizorul ia indicatorul citit de el (pid = puntea) si memoreaza (Jakarinos r1 P2)
 [void](Ruleaza 1600)
@@ -665,7 +851,8 @@ $W.Stari['ofertare'].pidClaude = 1; $W.Stari['ofertare'].stare = 'conectat'; $W.
 $W.Indicatoare['ofertare'] = $W.Stari['ofertare'].indicator
 $p0 = $W.Porniri.Count
 [void](Ruleaza 1705)
-Verifica '2 porniri recente: reatasarea (care cere 2) e amanata, puntea normala ramane' (($W.Porniri.Count - $p0) -eq 0 -and $W.Sup.punti['ofertare'].reatasare.pas -eq 'cerut' -and (Jurnal-Numar 'AVERTISMENT \[ofertare\].*reatasarea cere 2 porniri') -eq 1)
+[void](Ruleaza 1715)
+Verifica '2 porniri recente: dupa oprire si eliberare, reatasarea (care cere 2) e amanata de plafon' (($W.Porniri.Count - $p0) -eq 0 -and $W.Sup.punti['ofertare'].reatasare.pas -eq 'eliberare' -and (Jurnal-Numar 'AVERTISMENT \[ofertare\].*reatasarea cere 2 porniri') -eq 1)
 $W.MediuReatasare['ofertare'] = 'env_01OOOO'; $W.MediuUrmator['ofertare'] = 'env_01OOOO'
 [void](Ruleaza 1760)
 Verifica 'cand incap: reatasarea porneste' (($W.Porniri.Count - $p0) -eq 1 -and $W.PorniriMod[$W.PorniriMod.Count - 1] -eq 'ofertare:reatasare:session_01OOOO1')
@@ -673,11 +860,12 @@ Verifica 'cand incap: reatasarea porneste' (($W.Porniri.Count - $p0) -eq 1 -and 
 Verifica 'dus-intors incheiat' (($W.Porniri.Count - $p0) -eq 2 -and $null -eq $W.Sup.punti['ofertare'].reatasare -and $W.Sup.punti['ofertare'].mediu -eq 'env_01OOOO' -and -not $W.Sup.punti['ofertare'].rezervareRevenire)
 # intoarcere INTARZIATA (Jakarinos r2 P2): plecare la 1905, fara internet pana la 1950 -> intoarcerea la 1955 muta jetonul la 1955;
 # la 1970 plecarea a expirat, dar intoarcerea (1955) conteaza inca -> cel mult 2 porniri noi pana la 2015, nu 3
-[void](Ruleaza 1900)
+[void](Ruleaza 1890)
 $W.Sup.punti['ofertare'].mediu = 'env_01OOOO'; $W.Sup.punti['ofertare'].sesiune = 'session_01OOOO1'
 $W.Stari['ofertare'].indicator = @{ mediu = 'env_01QQQQ'; sesiune = $null; sesiuniActive = @(); pid = 1; startIso = $null }; $W.Indicatoare['ofertare'] = $W.Stari['ofertare'].indicator
 $W.MediuReatasare['ofertare'] = 'env_01OOOO'; $W.MediuUrmator['ofertare'] = 'env_01OOOO'
 $p0 = $W.Porniri.Count
+[void](Ruleaza 1895)   # v4: oprirea pentru eliberare (fara pornire); plecarea la 1905
 [void](Ruleaza 1905)
 Verifica 'plecare (reatasare) la 1905: 2 intrari' (($W.Porniri.Count - $p0) -eq 1 -and @($W.Sup.istoric['ofertare']).Count -eq 2) (@($W.Sup.istoric['ofertare']) -join ',')
 $W.Net = $false
@@ -742,7 +930,46 @@ $W.Stari['redari'].indicator = @{ mediu = 'env_01SSSS'; sesiune = $null; sesiuni
 $W.Indicatoare['redari'] = $W.Stari['redari'].indicator
 $opDv = $W.Opriri.Count; $jDv = $W.Jurnal.Count
 $act = Ruleaza 2415 -Dv
-Verifica '-DoarVerifica: "redari: reporneste [reatasare]" fara efecte' ((@($act) -join '|') -match 'redari: reporneste \[reatasare\]' -and $W.Opriri.Count -eq $opDv -and $W.Jurnal.Count -eq $jDv) (@($act) -join '|')
+Verifica '-DoarVerifica: "redari: opreste" (v4: intai eliberarea folderului) fara efecte' ((@($act) -join '|') -match 'redari: opreste \(mediul sesiunilor vechi s-a pierdut' -and $W.Opriri.Count -eq $opDv -and $W.Jurnal.Count -eq $jDv) (@($act) -join '|')
+
+# v4: rejucarea zilei de 23.12.2026 in lumea falsa - terminalul deschis blocheaza reatasarea; dupa /exit: oprire, eliberare,
+# "deja servit" (lease-ul inca activ) = asteptare 10 min fara incercare numarata, apoi reatasarea reuseste; inventarul se scrie
+$W.Stari['redari'].indicator = @{ mediu = 'env_01RRRR'; sesiune = 'session_01RRRR1'; sesiuniActive = @(); pid = 1; startIso = $null }   # redari: inapoi pe mediul R (fara reatasare)
+$W.Indicatoare['redari'] = $W.Stari['redari'].indicator
+[void](Ruleaza 2500)
+function Numar-Chat($Lista) { return @(@($Lista) | Where-Object { [string]$_ -eq 'chat' -or [string]$_ -like 'chat:*' }).Count }
+$W.Vii['chat'] = $true
+$W.Terminale = @{}; $W.InventarScris = $null; $W.InventarApeluri = 0
+$Dp.Terminale = { param($p, $mem) @($script:W.Terminale[$p.Nume]) | Where-Object { $_ } }
+$Dp.Inventar = { param($p, $mem, $acum, $et) $script:W.InventarApeluri++ }
+$Dp.ScrieInventar = { param($t) $script:W.InventarScris = $t }
+$W.Sup.punti['chat'].mediu = 'env_01FFFF'; $W.Sup.punti['chat'].sesiune = 'session_01COORD0001'; $W.Sup.punti['chat'].sesiuniActive = @()
+$W.Stari['chat'].stare = 'conectat'; $W.Stari['chat'].pidClaude = 1
+$W.Stari['chat'].indicator = @{ mediu = 'env_01GGGG'; sesiune = 'session_01NOUA00001'; sesiuniActive = @(); pid = 1; startIso = $null }
+$W.Indicatoare['chat'] = $W.Stari['chat'].indicator
+$W.Terminale['chat'] = 'claude PID 9001: reia o transcriere a puntii (--resume)'
+$p0 = Numar-Chat $W.PorniriMod; $o0 = Numar-Chat $W.Opriri; $j0 = $W.Jurnal.Count
+[void](Ruleaza 2505); [void](Ruleaza 2510); [void](Ruleaza 2515)
+Verifica '23.12: terminal cu sesiunea coordonatoare -> NICIO oprire/pornire (nu se dubleaza), un AVERTISMENT pe ora' (((Numar-Chat $W.PorniriMod) - $p0) -eq 0 -and ((Numar-Chat $W.Opriri) - $o0) -eq 0 -and $W.Sup.punti['chat'].reatasare.pas -eq 'cerut' -and (@($W.Jurnal | Select-Object -Skip $j0 | Where-Object { $_ -match 'AVERTISMENT \[chat\] reatasare amanata .*PID 9001' }).Count) -eq 1) (($W.Jurnal | Select-Object -Skip $j0) -join ' || ')
+Verifica 'inventarul actualizat la fiecare rulare si scris (fisierul privat)' ($W.InventarApeluri -ge 12 -and $W.InventarScris -match 'INVENTAR SESIUNI PUNTI' -and $W.InventarScris -match '== chat') "$($W.InventarApeluri)"
+$W.Terminale['chat'] = $null   # Razvan inchide terminalul (/exit)
+[void](Ruleaza 2520)
+Verifica 'terminal inchis -> oprire pentru eliberare' (((Numar-Chat $W.Opriri) - $o0) -eq 1 -and $W.Sup.punti['chat'].reatasare.pas -eq 'eliberare' -and ((Numar-Chat $W.PorniriMod) - $p0) -eq 0)
+[void](Ruleaza 2530)
+Verifica 'dupa 10 min: punte de reatasare pentru sesiunea coordonatoare' (((Numar-Chat $W.PorniriMod) - $p0) -eq 1 -and $W.PorniriMod[$W.PorniriMod.Count - 1] -eq 'chat:reatasare:session_01COORD0001')
+# serverul tine inca folderul (lease mai lung de 10 min): 409 cu textul din 23.12, puntea iese dupa numaratoare
+$stX = $W.Stari['chat']; $W.Vii['chat'] = $false; $stX.stare = 'oprit'; $stX.codIesire = 1; $stX.aFostConectat = $false; $stX.iesitLa = Get-DataIso $T0.AddMinutes(2531)
+[void](Update-StareDinStderr $stX (Get-ClasaStderr 'Error: This folder is already served by a terminal `claude remote-control` on this device. Stop it first.') $T0.AddMinutes(2530))
+[void](Ruleaza 2535)
+Verifica '409 la reatasare -> asteptare 10 min, incercarea NU se numara, fara pornire' (((Numar-Chat $W.PorniriMod) - $p0) -eq 1 -and $W.Sup.punti['chat'].reatasare.pas -eq 'eliberare' -and [int]$W.Sup.punti['chat'].reatasare.incercari -eq 0 -and [int]$W.Sup.punti['chat'].reatasare.asteptariLease -eq 1 -and (Jurnal-Numar '\[chat\] reatasare: folderul e inca servit de o punte') -eq 1) ($W.Sup.punti['chat'].reatasare | ConvertTo-Json -Compress)
+[void](Ruleaza 2540)
+Verifica 'in asteptare: fara pornire' (((Numar-Chat $W.PorniriMod) - $p0) -eq 1)
+$W.MediuReatasare['chat'] = 'env_01FFFF'; $W.MediuUrmator['chat'] = 'env_01FFFF'
+[void](Ruleaza 2545)
+Verifica 'dupa asteptare: a doua punte de reatasare (jetonul intoarcerii refolosit: 1 pornire)' (((Numar-Chat $W.PorniriMod) - $p0) -eq 2 -and $W.PorniriMod[$W.PorniriMod.Count - 1] -eq 'chat:reatasare:session_01COORD0001' -and @($W.Sup.istoric['chat']).Count -eq 3) (@($W.Sup.istoric['chat']) -join ',')
+[void](Ruleaza 2550); [void](Ruleaza 2555)
+Verifica 'reatasare conectata, intoarcere la puntea normala pe jeton, incheiata pe mediul F' (((Numar-Chat $W.PorniriMod) - $p0) -eq 3 -and $null -eq $W.Sup.punti['chat'].reatasare -and $W.Sup.punti['chat'].mediu -eq 'env_01FFFF') (($W.Jurnal | Select-Object -Last 4) -join ' || ')
+$Dp.Remove('Terminale'); $Dp.Remove('Inventar'); $Dp.Remove('ScrieInventar')
 
 Write-Output 'T11 fisierul de stare: dus-intors JSON (Windows PowerShell 5.1)'
 $f = Join-Path $Tmp 'sup.json'
@@ -806,7 +1033,7 @@ if (-not $FaraProcese) {
   Verifica 'stare: mod normal, argumente retinute, aFostConectat' ($st -and $st.mod -eq 'normal' -and $st.argumente -match '--name' -and $st.aFostConectat -eq $true)
   $jt = ''; if (Test-Path (Join-Path $dirJ 'punti.log')) { $jt = [IO.File]::ReadAllText((Join-Path $dirJ 'punti.log')) }
   Verifica 'jurnal: pornita, conectata, deconectata, oprita cu cauza reala + marcaj deja servit' ($jt -match 'punte pornita' -and $jt -match '\] conectata' -and $jt -match 'deconectata' -and $jt -match 's-a oprit \(cod 3\): .*already served.*\[deja servit') $jt
-  Verifica 'jurnal: linia "folderul e deja servit" o singura data' (@([regex]::Matches($jt, 'folderul e deja servit de alta punte')).Count -eq 1)
+  Verifica 'jurnal: linia "folderul e deja servit" o singura data' (@([regex]::Matches($jt, 'folderul e deja servit de')).Count -eq 1)
   Verifica 'tokenul din mediu NU a ajuns la punte' ($jt -notmatch 'TOKEN MOSTENIT')
   Verifica 'CLAUDE_CONFIG_DIR nu a ajuns la puntea cu config implicit' ($jt -notmatch 'Info: config')
   Verifica 'jurnal fara URL-uri, tokenuri, id-uri' ($jt -notmatch 'https://' -and $jt -notmatch 'oat01' -and $jt -notmatch 'TEST0123456789')
@@ -847,6 +1074,6 @@ if (-not $FaraProcese) {
 
 Remove-Item -LiteralPath $Tmp -Recurse -Force -ErrorAction SilentlyContinue
 Write-Output ''
-Write-Output ("AUTOTEST punti v3: {0} ok, {1} esuate" -f $script:ok, $script:esec)
+Write-Output ("AUTOTEST punti v4: {0} ok, {1} esuate" -f $script:ok, $script:esec)
 if ($script:esec -gt 0) { exit 1 }
 exit 0
