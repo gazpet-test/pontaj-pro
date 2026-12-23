@@ -490,8 +490,6 @@ class TestTrimitereAdb(unittest.TestCase):
         self.bun([ACASA, gm(**D), gm(**D), dupa(**D)])                                   # diacritice / majuscule / spatii: dupa normalizare
         S = dict(nume="Ștefan Țăran")                                                    # virgula dedesubt pe ecran, sedila in configurare
         self.bun([ACASA, gm(**S), gm(**S), dupa(**S)], eticheta="Ştefan Ţăran")
-        F = dict(butoane=())
-        self.bun([ACASA, gm(**F), gm(**F), dupa(**F)])                                   # butoanele antetului nu sunt obligatorii
         self.bun([ACASA, gm(bule=2), gm(bule=2), dupa(bule=3)])                          # bule vechi cu acelasi text
 
     def test_normalizare(self):
@@ -558,6 +556,7 @@ class TestTrimitereAdb(unittest.TestCase):
             (dict(ecrane=[ACASA, gm(monograma_desc="Ion Fictiv")]), "antet_nod_necunoscut"),
             (dict(ecrane=[ACASA, gm(bara_desc=NUME + ", Ion Fictiv")]), "antet_nod_necunoscut"),           # descrierea containerului numeste doi oameni
             (dict(ecrane=[ACASA, gm(butoane=("Înapoi", "Apelează", "Mai mult"))]), "antet_nod_necunoscut"),   # lipseste un buton (Video)
+            (dict(ecrane=[ACASA, gm(butoane=())]), "antet_nod_necunoscut"),                               # fara niciun buton
             (dict(ecrane=[ACASA, gm(nume_noduri=[N(cls="android.widget.TextView", text=NUME, desc="Ion Fictiv", bounds="[296,154][447,217]")])]),
              "antet_nod_necunoscut"),                                                                     # descrierea numelui arata alt om
             (dict(ecrane=[ACASA, gm(nume_noduri=[txt(NUME, rid="conversation_title", bounds="[296,154][447,217]")])]), "antet_nod_necunoscut"),
