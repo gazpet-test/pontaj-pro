@@ -41,6 +41,7 @@ CANON = [
 ]
 
 SVG = '<svg width="16" height="16"><path d="M0 0h16v16H0z"></path></svg>'
+GIF = "data:image/gif;base64,R0lGODlhAQABAAAAACw="
 CSS = (".sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);"
        "white-space:nowrap;border-width:0}")
 
@@ -48,7 +49,7 @@ PAGINA_NOUA = """<!DOCTYPE html><html><head><style>%(css)s</style></head><body>
 <header><span>Titlu conversatie</span><button type="button">Share</button>%(model)s%(login)s</header>
 <main><div id="fir"></div>
 <form id="f" %(form_attr)s>%(atasament)s<div id="ed" class="ProseMirror" role="textbox" style="white-space:pre-wrap" %(ed_attr)s>%(ciorna)s</div>
-<button type="button" aria-label="Send" id="send">%(svg)s</button>%(stop)s<input type="file" hidden></form>
+<button type="button" aria-label="Send" id="send">%(svg_send)s</button>%(stop)s%(fisier)s</form>
 %(extra)s<div>ChatGPT can make mistakes. Check important info.</div></main>
 <script>
 const C = %(config)s;
@@ -92,8 +93,10 @@ ed.addEventListener('input', () => {
   raport('input');
   if (C.trunchiaza && ed.innerText.length > C.trunchiaza) ed.textContent = ed.innerText.slice(0, C.trunchiaza);
   if (C.aplatizeaza) ed.textContent = ed.innerText.replace(/\\n+/g, ' ');
-  if (C.ascuns && !ed.querySelector('.ascuns')) ed.insertAdjacentHTML('beforeend', '<p class="ascuns" style="display:none">ADAOS ASCUNS</p>');
+  if (C.ascuns && !ed.querySelector('.ascuns')) ed.insertAdjacentHTML('beforeend', '<p class="ascuns">ADAOS ASCUNS</p>');
   if (C.pastila_editor && !ed.querySelector('[contenteditable=false]')) ed.insertAdjacentHTML('afterbegin', '<span contenteditable="false">Coder</span>');
+  if (C.editor_card) ed.setAttribute('data-file-id', 'uploaded-123');      // r6: atasamentul pe radacina casetei, dupa scriere
+  if (C.atr_in_caseta && !ed.querySelector('[data-file-id]')) ed.insertAdjacentHTML('beforeend', '<span data-file-id="uploaded-123"></span>');
   vizSend();
 });
 send.addEventListener('click', () => {
@@ -167,7 +170,8 @@ def pagina(sc, cale):
            "restrans": sc.get("restrans", False), "aplatizeaza": sc.get("aplatizeaza", False), "ascuns": sc.get("ascuns", False),
            "pastila_editor": sc.get("pastila_editor", False), "login_dupa": sc.get("login_dupa", False),
            "alta_conv": UUID_VECHI if sc.get("alta_conv") else "", "svg": SVG, "intarziere": sc.get("intarziere", 200),
-           "panou_vecin": sc.get("panou_vecin", False), "img_in_articol": sc.get("img_in_articol", False)}
+           "panou_vecin": sc.get("panou_vecin", False), "img_in_articol": sc.get("img_in_articol", False),
+           "editor_card": sc.get("editor_card", False), "atr_in_caseta": sc.get("atr_in_caseta", False)}
     forma = {"card": ('<div class="card"><svg width="16" height="16"><rect width="16" height="16"></rect></svg><span>contract.pdf</span>'
                       '<button type="button" aria-label="Delete file">x</button></div>'),
              "pastila": '<span class="pill">Coder: Websites, Apps &amp; Agents</span>',
@@ -189,9 +193,13 @@ def pagina(sc, cale):
                                'background-image: url("data:image/gif;base64,R0lGODlhAQABAAAAACw="); }</style><div class="file-card"></div>'),
              # r5 (P1-2): atasamentul pe radacina formularului (atribute + ::before); vezi form_attr mai jos
              "pe_radacina": '<style>form.file-card::before { content: attr(aria-label); }</style>',
+             "div_id": '<div id="uploaded-123" class="file-card"></div>',
+             "desen_css": '<div class="doc" style="width:20px;height:26px;border:1px solid #000;box-shadow:2px 2px #888"></div>',
              "fundal": '<div style="width:16px;height:16px;background-image:url(data:image/gif;base64,R0lGODlhAQABAAAAACw=)"></div>'}
     return PAGINA_NOUA % {
-        "css": CSS, "model": m, "svg": SVG,
+        "css": CSS + sc.get("css", ""), "model": m, "svg": SVG,
+        "svg_send": sc.get("svg_send", SVG),
+        "fisier": sc.get("fisier", '<input type="file" hidden>'),
         "login": '<button type="button">Log in</button>' if sc.get("login") else "",
         "form_attr": 'inert=""' if ro else ('class="file-card" data-file-id="uploaded-123" aria-label="contract.pdf"'
                                              if sc.get("forma") == "pe_radacina" else ""),
@@ -215,10 +223,38 @@ class Browser(unittest.TestCase):
         except Exception:
             cls.pw.stop()
             raise
+        cls.amprente = cls.calibreaza()
         cls.timpi = [mock.patch.object(gp, k, v) for k, v in
-                     (("PAS_MS", 100), ("PAS_SCURT_MS", 100), ("PAGINA_S", 2), ("TEXT_S", 1), ("CONFIRMARE_S", 2))]
+                     (("PAS_MS", 100), ("PAS_SCURT_MS", 100), ("PAGINA_S", 2), ("TEXT_S", 1), ("CONFIRMARE_S", 2),
+                      ("AMPRENTE_FORM", cls.amprente))]
         for t in cls.timpi:
             t.start()
+
+    @classmethod
+    def calibreaza(cls):
+        # ca pasul 0 al RUNBOOK-ului: `stare` pe pagina (falsa) implicita, cu caseta goala si cu un text scris, pe chat nou si pe o
+        # conversatie; amprentele rezultate sunt "calibrarea" paginii false. Formatul amprentei e fixat separat, scris de mana.
+        ctx = cls.b.new_context()
+        rez, sc = [], {"ture": [["u", "x"], ["a", "<p>y</p>"]]}
+        ctx.route("**/*", lambda r: r.fulfill(status=200, content_type="text/html; charset=utf-8",
+                                              body=pagina(sc, urlparse(r.request.url).path))
+                  if urlparse(r.request.url).hostname == "chatgpt.com" else r.abort())
+        try:
+            for ciorna in ("<p><br></p>", "<p>scris de mana, netrimis</p>"):      # caseta goala / cu o ciorna a operatorului
+                sc["ciorna"] = ciorna
+                for url in ("https://chatgpt.com/", "https://chatgpt.com/c/" + UUID_VECHI):
+                    pg = ctx.new_page()
+                    pg.goto(url)
+                    pg.wait_for_selector("#ed")
+                    rez.append(pg.evaluate(gp.JS_STARE, MODEL)["amprenta"])
+                    assert pg.evaluate(gp.JS_SCRIE, "calibrare\nrandul 2") == ""     # si dupa ce scriem noi
+                    pg.wait_for_timeout(200)
+                    rez.append(pg.evaluate(gp.JS_STARE, MODEL)["amprenta"])
+                    pg.close()
+        finally:
+            ctx.close()
+        assert all(rez), "calibrarea paginii false: amprenta goala"
+        return sorted(set(rez))
 
     @classmethod
     def tearDownClass(cls):
@@ -331,7 +367,8 @@ class Browser(unittest.TestCase):
         self.assertNotIn("send_click", self.ev)
 
     def test_text_ascuns_in_caseta_refuzat(self):
-        self.sc = {"ascuns": True}
+        # ascuns prin foaia de stil (clasa e permisa in caseta): trece de verificarea structurii, il prinde textul intreg
+        self.sc = {"ascuns": True, "css": ".ascuns { display: none; }"}
         e = self.refuz_fara_trimitere("text_neintrat", "ascuns")
         self.assertIn("input", self.ev)
 
@@ -343,18 +380,18 @@ class Browser(unittest.TestCase):
         # r2 (P1-3): card de fisier fara semnele stiute (div + svg + "Delete file", fara data-testid / img / input cu fisiere)
         self.sc = {"forma": "card"}
         e = self.refuz_fara_trimitere("forma_necunoscuta")
-        for x in ("pictograma:svg", "text:contract.pdf", "control:Delete file"):
+        for x in ('div class="card"', '#text "contract.pdf"', 'aria-label="Delete file"'):
             self.assertIn(x, e.detaliu)
         self.assertNotIn("input", self.ev)
 
     def test_pastila_in_formular_refuzata(self):
         self.sc = {"forma": "pastila"}
-        e = self.refuz_fara_trimitere("forma_necunoscuta", "text:Coder: Websites, Apps & Agents")
+        e = self.refuz_fara_trimitere("forma_necunoscuta", '#text "Coder: Websites, Apps & Agents"')
 
     def test_buton_necalibrat_in_formular_refuzat(self):
         # un buton nevazut inca pe pagina reala (chiar daca pare inofensiv) = refuz pana la calibrare
         self.sc = {"forma": "buton"}
-        self.refuz_fara_trimitere("forma_necunoscuta", "control:Add files and more")
+        self.refuz_fara_trimitere("forma_necunoscuta", 'aria-label="Add files and more"')
 
     # --- refuzuri INAINTE de orice trimitere ---
     def test_dom_vechi(self):
@@ -519,24 +556,23 @@ class Browser(unittest.TestCase):
         # P1-2: cardul de fisier e ascuns (display:none), dar ramane in formular -> inventarul il vede, refuz, nimic scris
         self.sc = {"forma": "card_ascuns"}
         e = self.refuz_fara_trimitere("forma_necunoscuta")
-        for x in ("control:Delete file (ascuns)", "text:contract.pdf (ascuns)", "pictograma:svg"):
+        for x in ('style="display:none"', '#text "contract.pdf"', 'aria-label="Delete file"'):
             self.assertIn(x, e.detaliu)
         self.assertNotIn("input", self.ev)
 
     def test_text_fara_dreptunghi_propriu_refuzat(self):
         # P1-2: <span style="display:contents"> nu are dreptunghi propriu, dar textul se afiseaza
         self.sc = {"forma": "contents"}
-        self.refuz_fara_trimitere("forma_necunoscuta", "text:contract.pdf")
+        self.refuz_fara_trimitere("forma_necunoscuta", '#text "contract.pdf"')
 
     def test_eticheta_permisa_nu_acopera_continutul_butonului(self):
         # P1-2: un buton "Stop" (eticheta permisa, ascuns -> nu e "ocupat") cu un nume de fisier inauntru = continut necunoscut
         self.sc = {"forma": "stop_cu_text"}
-        e = self.refuz_fara_trimitere("forma_necunoscuta", "text:contract.pdf (ascuns)")
-        self.assertNotIn("control:Stop", e.detaliu)
+        e = self.refuz_fara_trimitere("forma_necunoscuta", '#text "contract.pdf"')
 
     def test_imagine_de_fundal_in_formular_refuzata(self):
         self.sc = {"forma": "fundal"}
-        self.refuz_fara_trimitere("forma_necunoscuta", "fundal:div")
+        self.refuz_fara_trimitere("forma_necunoscuta", "element imagine=url(")
 
     def test_cod_cu_buton_in_pre_pastreaza_structura(self):
         # P1-3: nod text direct in <pre>, langa butonul "Copy code": randurile, indentarea si spatiile duble raman exact
@@ -621,25 +657,25 @@ class Browser(unittest.TestCase):
         # P1-1, fixtura exacta din verdict: numele fisierului afisat prin ::before { content: attr(aria-label) }, id in data-file-id
         self.sc = {"forma": "card_css"}
         e = self.refuz_fara_trimitere("forma_necunoscuta")
-        for x in ("atribut:div[data-file-id]", "atribut:div[aria-label=contract.pdf]", "pseudo:div.file-card"):
+        for x in ('data-file-id="uploaded-123"', 'aria-label="contract.pdf"', '{::before content="contract.pdf"}'):
             self.assertIn(x, e.detaliu)
         self.assertNotIn("input", self.ev)
 
     def test_continut_doar_din_css_refuzat(self):
         self.sc = {"forma": "doar_pseudo"}
-        self.refuz_fara_trimitere("forma_necunoscuta", 'pseudo:div.chip::after="contract.pdf"')
+        self.refuz_fara_trimitere("forma_necunoscuta", '{::after content="contract.pdf"}')
 
     def test_atribut_de_date_refuzat(self):
         self.sc = {"forma": "doar_date"}
-        self.refuz_fara_trimitere("forma_necunoscuta", "atribut:div[data-file-id]")
+        self.refuz_fara_trimitere("forma_necunoscuta", 'div data-file-id="uploaded-123"')
 
     def test_element_propriu_refuzat(self):
         self.sc = {"forma": "element_propriu"}
-        self.refuz_fara_trimitere("forma_necunoscuta", "element_propriu:file-chip")
+        self.refuz_fara_trimitere("forma_necunoscuta", " file-chip")
 
     def test_masca_refuzata(self):
         self.sc = {"forma": "masca"}
-        self.refuz_fara_trimitere("forma_necunoscuta", "fundal:div")
+        self.refuz_fara_trimitere("forma_necunoscuta", "element imagine=url(")
 
     def test_atasament_in_tura_in_afara_blocului_de_text(self):
         # P1-2, structura exacta din verdict: article > div(titlu, mesaj) + img; raspunsul intr-o tura separata dupa articol.
@@ -656,14 +692,111 @@ class Browser(unittest.TestCase):
     # --- r5 (Jakarinos r4) ---
     def test_miniatura_pe_pseudo_element_cu_content_gol_refuzata(self):
         self.sc = {"forma": "pseudo_fundal"}
-        e = self.refuz_fara_trimitere("forma_necunoscuta", "fundal:div.file-card::before")
+        e = self.refuz_fara_trimitere("forma_necunoscuta", "{::before imagine=url(")
         self.assertNotIn("input", self.ev)
 
     def test_atasament_pe_radacina_formularului_refuzat(self):
         self.sc = {"forma": "pe_radacina"}
         e = self.refuz_fara_trimitere("forma_necunoscuta")
-        for x in ("atribut:form[data-file-id]", "atribut:form[aria-label=contract.pdf]", "pseudo:form.file-card[aria-label=contract.pdf]::before="):
+        for x in ('0 form aria-label="contract.pdf"', 'data-file-id="uploaded-123"', '{::before content="contract.pdf"}'):
             self.assertIn(x, e.detaliu)
+        self.assertNotIn("input", self.ev)
+
+    # --- r6 (Jakarinos r5): structura exacta calibrata ---
+    def amprenta_pe(self, html, pregateste=""):
+        pg = self.ctx.new_page()
+        pg.set_content("<html><head><style>" + CSS + "</style></head><body>" + html + "</body></html>")
+        if pregateste:
+            pg.evaluate(pregateste)
+        a = pg.evaluate(gp.JS_AMPRENTA)
+        pg.close()
+        return a
+
+    def test_amprenta_forma_scrisa_de_mana(self):
+        # formatul amprentei, asteptat scris de mana: atribute sortate cu valorile lor, referintele generate -> <id>, cifrele din
+        # style -> #, svg integral, texte, continutul casetei inlocuit cu un marcaj
+        html = ('<form id="x" data-a="1"><div contenteditable="true" class="ed"><p>abc</p></div>'
+                '<button type="button" aria-label="Send" style="height:12px"><svg width="16"><path d="M0 0"></path></svg></button>'
+                '<span id=":r5:" aria-labelledby=":r5: lbl">text</span></form>')
+        asteptat = "\n".join([
+            '0 form data-a="1" id="x"',
+            '1 div class="ed" contenteditable="true"',
+            '2 [continutul casetei]',
+            '1 button aria-label="Send" style="height:#px" type="button"',
+            '2 svg width="16"',
+            '3 path d="M0 0"',
+            '1 span aria-labelledby="<id> lbl" id="<id>"',
+            '2 #text "text"'])
+        self.assertEqual(self.amprenta_pe(html), asteptat)
+
+    def test_amprenta_proprietati_template_umbra_pseudo(self):
+        # P1-4: ce nu e atribut si nici nod text schimba totusi amprenta: .value, fisierele, <template>, shadow root, un
+        # pseudo-element cu content "" (existenta lui) adaugat din foaia de stil
+        baza = ('<form><div contenteditable="true"></div><input id="iv" type="text" aria-label="Send">'
+                '<input id="fi" type="file" hidden><template id="t"></template><div id="g"></div><button id="b">x</button></form>')
+        a0 = self.amprenta_pe(baza)
+        for js, semn in (
+                ("() => { document.getElementById('iv').value = 'contract.pdf'; }", '.value="contract.pdf"'),
+                ("() => { const d = new DataTransfer(); d.items.add(new File(['x'], 'a.txt')); document.getElementById('fi').files = d.files; }",
+                 ".fisiere=1"),
+                ("() => { document.getElementById('t').innerHTML = '<div data-file-id=\"u1\">contract.pdf</div>'; }", "template="),
+                ("() => { document.getElementById('g').attachShadow({ mode: 'open' }).innerHTML = '<span>contract.pdf</span>'; }", "shadow="),
+                ("() => { const s = document.createElement('style'); s.textContent = '#b::after { content: \"\"; border: 1px solid; }'; "
+                 "document.head.appendChild(s); }", '{::after content=""}')):
+            a1 = self.amprenta_pe(baza, js)
+            self.assertNotEqual(a1, a0, semn)
+            self.assertIn(semn, a1)
+
+    def test_atasament_pe_radacina_casetei_dupa_scriere_refuzat(self):
+        # P1-1: radacina casetei primeste un id de fisier si o miniatura pe ::before, care raman dupa scriere -> refuz la poarta
+        # (separat: atributul aparut dupa scriere; miniatura pe ::before al radacinii, din foaia de stil)
+        self.sc = {"editor_card": True}
+        self.refuz_fara_trimitere("forma_necunoscuta", 'data-file-id="uploaded-123"')
+        self.assertIn("input", self.ev)                              # scris, dar nimic trimis
+        self.ev.clear()
+        self.sc = {"css": ".ProseMirror::before { content: \"\"; display: block; width: 64px; height: 64px; "
+                          "background-image: url('%s'); }" % GIF}
+        self.refuz_fara_trimitere("forma_necunoscuta", "{::before c")
+
+    def test_atribut_in_continutul_casetei_refuzat(self):
+        self.sc = {"atr_in_caseta": True}
+        self.refuz_fara_trimitere("editor_continut_necunoscut", "data-file-id")
+
+    def test_svg_cu_imagine_si_text_in_butonul_send_refuzat(self):
+        # P1-2: svg-ul unui buton permis nu mai e "desen" acceptat implicit: <image> si <text> schimba structura
+        self.sc = {"svg_send": '<svg width="64" height="64"><image href="%s" width="64" height="64"></image>'
+                               '<text y="60">contract.pdf</text></svg>' % GIF}
+        e = self.refuz_fara_trimitere("forma_necunoscuta", '#text "contract.pdf"')
+        self.assertIn(" image ", e.detaliu)
+
+    def test_camp_de_fisier_gol_cu_date_refuzat(self):
+        # P1-3: campul de fisier gol, dar cu id, nume si miniatura
+        self.sc = {"fisier": '<input type="file" hidden data-file-id="uploaded-123" aria-label="contract.pdf" '
+                             'style="background-image:url(%s)">' % GIF}
+        self.refuz_fara_trimitere("forma_necunoscuta", 'data-file-id="uploaded-123"')
+
+    def test_element_de_asezare_cu_id_refuzat(self):
+        self.sc = {"forma": "div_id"}
+        self.refuz_fara_trimitere("forma_necunoscuta", 'id="uploaded-123"')
+
+    def test_desen_din_chenare_refuzat(self):
+        self.sc = {"forma": "desen_css"}
+        self.refuz_fara_trimitere("forma_necunoscuta", 'div class="doc"')
+
+    def test_css_din_foaia_de_stil_pe_elemente_existente(self):
+        # fara niciun element nou: miniatura pe ::before al butonului Send, masca pe formular, content pe ::before al formularului
+        for css, semn in (("#send::before { content: \"\"; display: block; width: 64px; height: 64px; background-image: url('%s'); }" % GIF,
+                           "{::before imagine=url("),
+                          ("#f { -webkit-mask-image: url('%s'); }" % GIF, "{element imagine=url("),
+                          ("#f::before { content: 'contract.pdf'; }", '{::before content="contract.pdf"}')):
+            with self.subTest(semn=semn):
+                self.ev.clear()
+                self.sc = {"css": css}
+                self.refuz_fara_trimitere("forma_necunoscuta", semn)
+
+    def test_fara_calibrare_totul_e_refuzat(self):
+        with mock.patch.object(gp, "AMPRENTE_FORM", []):
+            e = self.refuz_fara_trimitere("forma_necunoscuta", "(0 calibrate)")
         self.assertNotIn("input", self.ev)
 
     def test_conversatie_disparuta_la_continuare(self):

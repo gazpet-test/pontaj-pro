@@ -18,13 +18,14 @@
 #   sau daca raspunsul e complet; in rest (inclusiv o eroare chiar in apelul care apasa Send) ramane deschis (GPT_TAB_PASTRAT).
 # - inainte de orice scriere in caseta: autentificat, pagina noua (nu cea veche), conversatia ceruta (URL), o singura caseta,
 #   conversatia primeste mesaje, modelul afisat = MODEL_CERUT (alt model / alt efort = refuz, nimic trimis), ChatGPT nu scrie,
-#   fara atasamente, iar formularul casetei contine DOAR elemente cunoscute (lista alba ETICHETE_FORM / TEXTE_FORM /
-#   PICTOGRAME_FORM / ATRIBUTE_FORM / PSEUDO_FORM, calibrata pe pagina reala), VIZIBILE SAU ASCUNSE, pe TOATE canalele prin care
-#   un element poarta continut (text, atribut de text / de date, continut CSS generat, imagine, pictograma, control, element
-#   propriu): orice necunoscut = forma_necunoscuta (un atasament de o forma noua, sau ascuns dupa upload, nu trece doar pentru ca
-#   nu seamana cu cele stiute); eticheta unui buton permis nu acopera restul continutului lui. Limite ramase: un atasament tinut
-#   DOAR in memoria aplicatiei (fara niciun element in pagina) sau intr-un shadow root INCHIS al unui element obisnuit nu se vede
-#   (proba manuala de la calibrare + verificarea de dupa Send: tura mesajului nostru nu are semne de atasament).
+#   fara atasamente, iar formularul casetei are EXACT o structura calibrata pe pagina reala (AMPRENTE_FORM; JS `amprenta`:
+#   formularul si tot subarborele lui, vizibil sau ascuns, cu atribute, proprietati, CSS generat, imagini CSS, shadow root
+#   deschis, template, texte; fara continutul casetei): orice diferenta = forma_necunoscuta (criteriul e "structura cunoscuta",
+#   nu "n-am gasit semne de atasament"). Continutul casetei: doar P / BR / SPAN / DIV editabile, iar dupa scriere fara alte
+#   atribute decat class / dir si fara CSS generat. Limite ramase: un atasament tinut DOAR in memoria aplicatiei (fara niciun
+#   element in pagina), intr-un shadow root INCHIS, in AFARA elementului form, sau o restilizare din foile de stil a elementelor
+#   existente (fara schimbare de structura / clase / atribute) nu se vad; proba manuala cu fisier de la calibrare + verificarea
+#   de dupa Send (tura mesajului nostru nu are semne de atasament).
 # - textul intra intreg si cu structura lui: forma canonica a casetei (randuri, indentare, spatii interioare; doar randurile goale
 #   si spatiile de la capat de rand se ignora, innerText pune randuri goale intre paragrafe) = forma canonica a brief-ului, iar
 #   tot textul casetei (textContent, inclusiv ce e ascuns) fara spatii albe = brief-ul fara spatii albe. In caseta: doar P / BR /
@@ -42,7 +43,7 @@
 # - o singura definitie a regulilor de refuz: functia JavaScript `refuz` (JS_BAZA), folosita si la verificarile dinainte, si in
 #   poarta atomica de la Send. Forma canonica are doua implementari (JS `canon`, Python `canonic`): test de paritate.
 # ASCII only.
-import os, re, sys, time
+import hashlib, json, os, re, sys, time
 from urllib.parse import urlparse
 
 CDP = "http://127.0.0.1:9333"
@@ -50,6 +51,10 @@ GAZDA = "chatgpt.com"
 TINTA_NOU = "https://chatgpt.com/"
 RE_CONV = re.compile(r"https://chatgpt\.com/c/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 MODEL_CERUT = "6.3 Astra Extra High"      # forma acceptata: [ChatGPT ]6.3 Astra Extra High (spatiile normalizate); orice altceva = refuz
+# amprentele EXACTE ale formularului casetei (JS `amprenta`), calibrate pe pagina reala: RUNBOOK pasul 0, liniile AMPRENTA_JSON din
+# `stare`, pe chat nou si pe o conversatie, cu caseta goala si cu un text scris de mana (netrimis). Se adauga DOAR prin PR, ca
+# json.loads pe textul ASCII din AMPRENTA_JSON. Lista goala = orice formular e refuzat (forma_necunoscuta) pana la calibrare.
+AMPRENTE_FORM = []
 BRIEF_ROOTS = [r"C:\Users\Public\paw-data\brief", r"C:\Users\Public\erp_review"]
 MAX_CAR = 200000          # ca la gem
 PAS_MS = 2000             # o citire a raspunsului la 2 s
@@ -152,12 +157,7 @@ def url_final(real, tinta):
 # --- JavaScript: o singura definitie pentru citirea paginii si pentru regulile de refuz ---
 JS_BAZA = r"""
 const U = 'You said:', A = 'ChatGPT said:', NOU = 'https://chatgpt.com/';
-// lista alba a formularului casetei (in afara editorului), din constatarile 23.12; orice altceva vizibil = forma_necunoscuta.
-// Se completeaza DOAR dupa calibrare pe pagina reala (`stare` afiseaza inventarul formularului).
-const ETICHETE_FORM = ['Send', 'Stop', 'Select ChatGPT model'];
-const TEXTE_FORM = [];
 const TAGURI_EDITOR = ['P', 'BR', 'SPAN', 'DIV'];
-const CONTROALE = 'button, [role="button"], a[href], input, select, textarea, [role="link"], [role="menuitem"], [role="option"]';
 // in textul unei ture nu intra butoanele si barele de unelte (Copy / Retry / Show more / "Thought for ..." etc.)
 const EXCLUS = 'button, [role="button"], [role="toolbar"], [role="menu"], [role="menubar"], [role="dialog"], [role="tooltip"]';
 const norm = (t) => (t || '').replace(/[ \t\n\r\f]+/g, ' ').replace(/^ | $/g, '');
@@ -203,96 +203,84 @@ const ATAS = 'img, picture, video, audio, canvas, object, embed, iframe, [data-t
 const semn = (el) => el.tagName.toLowerCase() + (el.getAttribute('class') ? '.' + el.getAttribute('class').trim().split(/\s+/).join('.') : '') +
   (el.getAttribute('aria-label') ? '[aria-label=' + el.getAttribute('aria-label') + ']' : '') +
   (el.getAttribute('data-testid') ? '[data-testid=' + el.getAttribute('data-testid') + ']' : '');
-const eticheta = (el) => norm(el.getAttribute('aria-label') || el.innerText || el.getAttribute('title') || el.getAttribute('value') || '');
-// pictogramele din afara controalelor, calibrate (semn); goala pana la calibrare
-const PICTOGRAME_FORM = [];
-// atributele elementelor din formular, calibrate: 'tag[atribut=valoare]' (atribute de text) / 'tag[data-x]' (atribute de date)
-const ATRIBUTE_FORM = [];
-// continutul generat prin CSS (::before / ::after), calibrat: semn + '::before=' + content
-const PSEUDO_FORM = [];
-const SVG_NS = 'http://www.w3.org/2000/svg';
-// atributele care poarta TEXT (inventariate cu valoarea); atributele data-* se inventariaza dupa nume (pot purta orice: id de fisier)
-const ATR_TEXT = ['aria-label', 'title', 'alt', 'aria-description', 'aria-roledescription', 'aria-valuetext', 'aria-placeholder',
-  'placeholder', 'value', 'label'];
-// inventarul formularului (in afara editorului): formularul INSUSI si TOATE elementele lui, vizibile SAU ascunse (un card de fisier ascuns dupa upload ramane
-// in pagina si se trimite). Inventarul acopera TOATE canalele prin care un element poate purta continut: nod text, atribut de text /
-// de date, continut CSS generat, imagine (de fundal / masca / lista / chenar; img / video / canvas / iframe sunt la ATAS),
-// pictograma svg, control, element propriu (custom element / shadow root, al carui continut nu se vede de aici). Un element fara
-// niciunul (ex. un div simplu de asezare) nu poarta nimic si nu produce intrare. Fiecare intrare { fel, val, ok }:
-//   control (orice CONTROALE, si cele din interiorul altor controale)   ok = eticheta in ETICHETE_FORM
-//   pictograma (svg)                                                   ok = in interiorul unui control permis, sau in PICTOGRAME_FORM
-//   text (orice nod text nevid)                                        ok = in TEXTE_FORM; in interiorul unui control permis doar eticheta
-//                                                                           lui, iar la butonul modelului doar cuvintele modelului cerut
-//   atribut (ATR_TEXT cu valoarea, data-* dupa nume)                   ok = in ATRIBUTE_FORM (la un control: eticheta lui e deja verificata)
-//   pseudo (content pe element / ::before / ::after / ::marker)        ok = in PSEUDO_FORM
-//   fundal (background / mask / list-style / border-image, pe element  niciodata ok (miniatura unei imagini atasate)
-//          SI pe ::before / ::after / ::marker, oricare ar fi content)
-//   element_propriu (tag cu "-" sau shadow root)                       niciodata ok
-// Exceptiile, delimitate explicit: interiorul unui svg (desenul pictogramei), selectorul de fisiere GOL (input[type=file] fara fisiere),
-// textul din <script> / <style> (nu se afiseaza). Eticheta unui control permis NU acopera restul subarborelui lui.
-const inventar = (f, ed, model) => {
+// --- structura formularului casetei: AMPRENTA exacta, comparata cu cele calibrate pe pagina reala (r6, Jakarinos r5) ---
+// Criteriul e "structura cunoscuta si verificata", nu "n-am gasit un canal de continut": amprenta cuprinde formularul INSUSI si
+// TOT subarborele lui (vizibil sau ascuns), in afara continutului casetei: fiecare element cu tagul, TOATE atributele cu valorile
+// lor (sortate), proprietatile campurilor (.value / .checked / numarul de fisiere), continutul generat (content pe element si pe
+// ::before / ::after / ::marker, inclusiv "" - existenta unui pseudo-element) si imaginile CSS de pe ele, shadow root-ul deschis
+// (innerHTML), continutul unui <template>; fiecare nod text nevid (si din svg / style / script) cu textul lui. Interiorul svg-urilor
+// intra integral (desenul e parte din structura). Orice diferenta fata de TOATE amprentele calibrate = forma_necunoscuta.
+// Doar doua normalizari, explicite: referintele generate la fiecare incarcare (React useId ":r1:", Radix) in id / for / aria-*
+// devin "<id>", iar cifrele din atributul style devin "#" (inaltimi calculate dupa text). Caseta: radacina ei intra in amprenta
+// (atribute, CSS), continutul ei se verifica separat (editorStrain).
+const ATR_REF = ['id', 'for', 'aria-controls', 'aria-labelledby', 'aria-describedby', 'aria-owns', 'aria-activedescendant'];
+const idVolatil = (x) => /^:r[0-9a-z]+:$/.test(x) || /^radix-/.test(x) || x.charCodeAt(0) === 171;
+const valAtr = (n, v) => {
+  if (ATR_REF.indexOf(n) >= 0) return v.split(/\s+/).map((x) => (idVolatil(x) ? '<id>' : x)).join(' ');
+  if (n === 'style') return v.replace(/[0-9]+(\.[0-9]+)?/g, '#');
+  return v;
+};
+// continutul generat si imaginile CSS ale unui element si ale pseudo-elementelor lui
+const cssGenerat = (el) => {
   const rez = [];
-  if (!f) return rez;
-  const inEd = (el) => ed && (ed === el || ed.contains(el));
-  const ctrl = (el) => { const c = el.parentElement ? el.parentElement.closest(CONTROALE) : null; return c && f.contains(c) ? c : null; };
-  const permis = (c) => !!c && ETICHETE_FORM.indexOf(eticheta(c)) >= 0;
-  const cuvinte = ('ChatGPT ' + (model || '')).split(' ');
-  const asc = (el) => (vizibil(el) ? '' : ' (ascuns)');
-  // radacina formularului intra si ea (atributele / CSS-ul ei pot purta un atasament), apoi toti descendentii
-  for (const el of [f].concat(Array.from(f.querySelectorAll('*')))) {
-    if (inEd(el)) continue;
-    if (el.namespaceURI === SVG_NS && el.localName !== 'svg') continue;
-    if (el.matches('input[type=file]') && !(el.files && el.files.length)) continue;
-    const eCtrl = el.matches(CONTROALE);
-    if (eCtrl) {
-      rez.push({ fel: 'control', val: eticheta(el) + asc(el), ok: ETICHETE_FORM.indexOf(eticheta(el)) >= 0 });
-    } else if (el.localName === 'svg') {
-      rez.push({ fel: 'pictograma', val: semn(el) + asc(el), ok: permis(ctrl(el)) || PICTOGRAME_FORM.indexOf(semn(el)) >= 0 });
+  for (const ps of ['', '::before', '::after', '::marker']) {
+    const cs = getComputedStyle(el, ps || null);
+    const c = cs.content;
+    if (c && c !== 'none' && c !== 'normal') rez.push((ps || 'element') + ' content=' + c);
+    for (const x of [cs.backgroundImage, cs.maskImage, cs.webkitMaskImage, cs.listStyleImage, cs.borderImageSource]) {
+      if (x && x !== 'none') rez.push((ps || 'element') + ' imagine=' + x);
     }
-    for (const at of Array.from(el.attributes)) {
-      let v = null;
-      if (ATR_TEXT.indexOf(at.name) >= 0) {
-        if (eCtrl && (at.name === 'aria-label' || at.name === 'title') && norm(at.value) === eticheta(el)) continue;
-        v = el.localName + '[' + at.name + '=' + norm(at.value) + ']';
-      } else if (at.name.indexOf('data-') === 0) {
-        v = el.localName + '[' + at.name + ']';
-      } else {
-        continue;
-      }
-      rez.push({ fel: 'atribut', val: v.slice(0, 80) + asc(el), ok: ATRIBUTE_FORM.indexOf(v) >= 0 });
-    }
-    // elementul insusi si pseudo-elementele lui, fiecare cu: continut generat (content; la element `content: url()` il inlocuieste
-    // cu o imagine) si imagini CSS - verificate INDEPENDENT (un ::before cu content "" poate purta o miniatura de fundal)
-    for (const ps of ['', '::before', '::after', '::marker']) {
-      const cs = getComputedStyle(el, ps || null);
-      const c = cs.content;
-      if (c && c !== 'none' && c !== 'normal' && c !== '""') {
-        const v = semn(el) + ps + '=' + c;
-        rez.push({ fel: 'pseudo', val: v.slice(0, 80) + asc(el), ok: PSEUDO_FORM.indexOf(v) >= 0 });
-      }
-      if ([cs.backgroundImage, cs.maskImage, cs.webkitMaskImage, cs.listStyleImage, cs.borderImageSource].some((x) => x && x !== 'none')) {
-        rez.push({ fel: 'fundal', val: semn(el) + ps + asc(el), ok: false });
-      }
-    }
-    if (el.localName.indexOf('-') >= 0 || el.shadowRoot) rez.push({ fel: 'element_propriu', val: semn(el) + asc(el), ok: false });
-  }
-  const w = document.createTreeWalker(f, NodeFilter.SHOW_TEXT);
-  for (let n = w.nextNode(); n; n = w.nextNode()) {
-    const p = n.parentElement;
-    const t = norm(n.data);
-    if (!t || !p || inEd(p) || p.closest('svg, script, style')) continue;
-    const c = p.matches(CONTROALE) && f.contains(p) ? p : ctrl(p);
-    let ok = TEXTE_FORM.indexOf(t) >= 0;
-    if (!ok && permis(c)) {
-      ok = eticheta(c) === 'Select ChatGPT model' ? t.split(' ').every((x) => cuvinte.indexOf(x) >= 0) : t === eticheta(c);
-    }
-    rez.push({ fel: 'text', val: t + asc(p), ok: ok });
   }
   return rez;
 };
-// in editor: doar taguri de text editabile; o "pastila" (contenteditable=false), imagine, lista etc. = continut necunoscut
-const straineEditor = (ed) => ed ? Array.from(ed.querySelectorAll('*'))
-  .filter((x) => TAGURI_EDITOR.indexOf(x.tagName) < 0 || !x.isContentEditable).map(semn) : [];
+const amprentaEl = (el) => {
+  const p = [el.localName];
+  for (const n of Array.from(el.attributes).map((x) => x.name).sort()) p.push(n + '=' + JSON.stringify(valAtr(n, el.getAttribute(n))));
+  if (el.matches('input, textarea, select')) {
+    p.push('.value=' + JSON.stringify(el.type === 'file' ? '' : String(el.value)));
+    if (el.type === 'file') p.push('.fisiere=' + (el.files ? el.files.length : 0));
+    if (el.type === 'checkbox' || el.type === 'radio') p.push('.checked=' + el.checked);
+  }
+  for (const x of cssGenerat(el)) p.push('{' + x + '}');
+  if (el.shadowRoot) p.push('shadow=' + JSON.stringify(el.shadowRoot.innerHTML));
+  if (el.localName === 'template') p.push('template=' + JSON.stringify(el.innerHTML));
+  return p.join(' ');
+};
+// un rand pe nod: adancimea, apoi elementul / textul. Continutul casetei se inlocuieste cu un marcaj.
+const amprenta = (f, ed) => {
+  if (!f) return '';
+  const linii = [];
+  const umbla = (n, d) => {
+    if (n.nodeType === 3) {
+      const t = norm(n.data);
+      if (t) linii.push(d + ' #text ' + JSON.stringify(t));
+      return;
+    }
+    if (n.nodeType !== 1) return;
+    linii.push(d + ' ' + amprentaEl(n));
+    if (ed && n === ed) { linii.push((d + 1) + ' [continutul casetei]'); return; }
+    for (const c of n.childNodes) umbla(c, d + 1);
+  };
+  umbla(f, 0);
+  return linii.join('\n');
+};
+// continutul casetei: doar P / BR / SPAN / DIV editabile; dupa scriere (verificarea textului) si STRICT: atribute doar class / dir,
+// fara continut generat sau imagini CSS, fara shadow root (o "pastila", un id de fisier sau o miniatura in caseta = refuz)
+const ATR_EDITOR = ['class', 'dir'];
+const editorStrain = (ed, strict) => {
+  if (!ed) return [];
+  const rez = [];
+  for (const x of Array.from(ed.querySelectorAll('*'))) {
+    if (TAGURI_EDITOR.indexOf(x.tagName) < 0 || !x.isContentEditable) { rez.push(semn(x)); continue; }
+    if (!strict) continue;
+    const atr = Array.from(x.attributes).map((a) => a.name).filter((n) => ATR_EDITOR.indexOf(n) < 0);
+    if (atr.length) rez.push(semn(x) + '[' + atr.join(',') + ']');
+    const css = cssGenerat(x);
+    if (css.length) rez.push(semn(x) + '{' + css[0] + '}');
+    if (x.shadowRoot) rez.push(semn(x) + '[shadow]');
+  }
+  return rez;
+};
 // regula spatiilor albe a elementului (CSS white-space-collapse; la browserele vechi din white-space)
 const colaps = (el) => {
   const cs = getComputedStyle(el);
@@ -406,10 +394,9 @@ const stare = (model) => {
   const fis = f ? Array.from(f.querySelectorAll('input[type=file]')).filter((x) => x.files && x.files.length > 0) : [];
   s.atasamente = at.length + fis.length;
   s.atasamente_detalii = at.concat(fis).slice(0, 5).map(semn);
-  const inv = inventar(f, eds.length === 1 ? eds[0] : null, model);
-  s.inventar = inv.map((x) => (x.ok ? '' : '!') + x.fel + ':' + x.val.slice(0, 60));
-  s.necunoscute = inv.filter((x) => !x.ok).map((x) => x.fel + ':' + x.val.slice(0, 60));
-  s.straine_editor = straineEditor(eds.length === 1 ? eds[0] : null).slice(0, 5);
+  s.amprenta = amprenta(f, eds.length === 1 ? eds[0] : null);
+  s.straine_editor = editorStrain(eds.length === 1 ? eds[0] : null, false).slice(0, 5);
+  s.straine_editor_strict = editorStrain(eds.length === 1 ? eds[0] : null, true).slice(0, 5);
   s.login = location.pathname.indexOf('/auth') === 0 || !!document.querySelector('[data-testid="login-button"]') ||
     Array.from(document.querySelectorAll('button, a')).some((b) => vizibil(b) && /^log in$/i.test((b.innerText || '').trim()));
   s.dom_vechi = !!document.querySelector('#prompt-textarea, [data-testid="send-button"], [data-testid="stop-button"], [data-message-author-role]');
@@ -457,8 +444,16 @@ const refuz = (s, a) => {
   }
   if (s.stop_n > 0) return ['gpt_ocupat', 'ChatGPT inca scrie (buton Stop)'];
   if (s.atasamente > 0) return ['ciorna_cu_atasamente', s.atasamente + ' semne de atasament: ' + s.atasamente_detalii.join(' ')];
-  if (s.necunoscute.length) return ['forma_necunoscuta', s.necunoscute.length + ' elemente necunoscute in formular: ' + s.necunoscute.slice(0, 5).join(' | ')];
-  if (s.straine_editor.length) return ['editor_continut_necunoscut', 'in caseta: ' + s.straine_editor.join(' ')];
+  if (!a.amprente || a.amprente.indexOf(s.amprenta) < 0) {
+    // diagnostic: randurile amprentei care nu apar in nicio amprenta calibrata (primele 6)
+    const stiute = {};
+    for (const x of (a.amprente || [])) for (const l of x.split('\n')) stiute[l] = 1;
+    const noi = s.amprenta.split('\n').filter((l) => !stiute[l]);
+    return ['forma_necunoscuta', 'structura formularului casetei nu e una calibrata (' + (a.amprente || []).length +
+      ' calibrate); randuri noi: ' + noi.length + (noi.length ? ' | ' + noi.slice(0, 6).map((l) => l.slice(0, 140)).join(' | ') : ' (lipsesc randuri)')];
+  }
+  const strain = a.text !== null && a.text !== undefined ? s.straine_editor_strict : s.straine_editor;
+  if (strain.length) return ['editor_continut_necunoscut', 'in caseta: ' + strain.join(' ')];
   if (a.user_n >= 0 && (s.user_n !== a.user_n || s.asist_n !== a.asist_n)) {
     return ['pagina_schimbata', 'ture ' + s.user_n + '/' + s.asist_n + ', asteptat ' + a.user_n + '/' + a.asist_n];
   }
@@ -481,6 +476,9 @@ const refuz = (s, a) => {
 JS_STARE = "(model) => {" + JS_BAZA + "\nreturn stare(model)[0];\n}"
 JS_VERIFICA = "(a) => {" + JS_BAZA + "\nconst s = stare(a.model)[0];\nreturn { s: s, r: refuz(s, a) };\n}"
 JS_CANON = "(t) => {" + JS_BAZA + "\nreturn [canon(t), compact(t)];\n}"      # doar pentru testul de paritate
+# doar pentru testul formatului amprentei (primul formular din pagina, prima caseta editabila din el)
+JS_AMPRENTA = ("() => {" + JS_BAZA + "\nconst f = document.querySelector('form');\n"
+               "return amprenta(f, f.querySelector('[contenteditable=true]'));\n}")
 # scrierea: selecteaza tot continutul casetei, il sterge si insereaza brief-ul (o singura operatie insertText)
 JS_SCRIE = "(t) => {" + JS_BAZA + r"""
 const eds = editoare();
@@ -518,7 +516,7 @@ return { n: b.length, s: s };
 
 
 def asteptari(model, text=None, user_n=-1, asist_n=-1, faza="inainte", url=None):
-    return {"model": model, "url": url, "text": None if text is None else canonic(text),
+    return {"model": model, "url": url, "amprente": list(AMPRENTE_FORM), "text": None if text is None else canonic(text),
             "compact": None if text is None else compact(text), "user_n": user_n, "asist_n": asist_n, "faza": faza}
 
 
@@ -786,10 +784,12 @@ def stare(pg):
           "| DOM vechi:", s["dom_vechi"])
     spune("Send vizibile:", s["send_n"], "(activ: %s)" % s["send_activ"], "| Stop vizibile:", s["stop_n"],
           "| semne de atasament:", s["atasamente"], " ".join(ascii_(x, 120) for x in s["atasamente_detalii"]))
-    spune("formular (in afara casetei; '!' = necunoscut, refuz):", len(s["inventar"]), "elemente")
-    for x in s["inventar"]:
-        spune("  ", ascii_(x, 80))
-    spune("in caseta, elemente necunoscute:", " ".join(ascii_(x, 80) for x in s["straine_editor"]) or "-")
+    am = s["amprenta"] or ""
+    spune("structura formularului casetei:", len(am.split("\n")) if am else 0, "randuri | sha256",
+          hashlib.sha256(am.encode("utf-8")).hexdigest().upper(), "| calibrata:", am in AMPRENTE_FORM)
+    spune("AMPRENTA_JSON", json.dumps(am))          # ASCII (json.dumps scapa tot ce nu e ASCII); se lipeste in calibrare
+    spune("in caseta, elemente necunoscute:", " ".join(ascii_(x, 80) for x in s["straine_editor"]) or "-",
+          "| dupa scriere (strict):", " ".join(ascii_(x, 80) for x in s["straine_editor_strict"]) or "-")
     spune("ture (titluri ascunse): You said:", s["user_n"], "/ ChatGPT said:", s["asist_n"], "| titluri VIZIBILE ignorate:",
           s["vizibile_u"], "/", s["vizibile_a"], "| ultima tura:", s["ultim_rol"] or "-")
     spune("semnatura titlu You said:", ascii_(s["semn_u"], 160) or "-")

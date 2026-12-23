@@ -10,8 +10,8 @@ A = PowerShell 5.1 admin Gazpet-Ai; N = acelasi cont NE-elevat. Orice eroare = S
   foloseste gpt`, fara sa porneasca nimic. jak / ollie / gem / cdx: liniile lor sunt neschimbate.
 - `gpt_pw.py`: fisier NOU (langa lansator). Deschide un TAB NOU in Edge-ul de pe 9333 (taburile existente nu se ating), verifica
   conversatia (URL), modelul afisat (`6.3 Astra Extra High`; alt model sau alt efort = refuz, nimic trimis) si formularul casetei
-  (doar elementele din lista alba calibrata, vizibile sau ascunse; orice buton / text / pictograma necunoscuta =
-  `forma_necunoscuta`), scrie brief-ul, verifica ca in caseta e EXACT brief-ul (randuri, indentare; nimic ascuns in plus), apasa
+  (amprenta EXACTA a structurii lui - toate elementele, vizibile sau ascunse, cu atributele, CSS-ul generat si textele - trebuie
+  sa fie una calibrata la pasul 0; orice diferenta = `forma_necunoscuta`; fara calibrare refuza tot), scrie brief-ul, verifica ca in caseta e EXACT brief-ul (randuri, indentare; nimic ascuns in plus), apasa
   Send in acelasi pas cu ultima verificare, confirma ca a plecat (o tura noua "You said:" cu EXACT brief-ul; un mesaj restrans se
   extinde cu "Show more" din mesajul nostru), asteapta raspunsul (o singura urmarire de la Send pana la final: logat, aceeasi
   conversatie, exact tura noastra) si il scoate fara textul nostru, fara barele paginii si fara butoanele din tura, cu structura
@@ -57,20 +57,19 @@ multe = STOP), `semne de atasament (toata tura): 0` in aceeasi linie (daca mesaj
 valoarea `tura stricta, cu titlul` >= lungimea ultimului mesaj al nostru (tura stricta cuprinde tot mesajul; mai mica = STOP:
 "Show more" nu ar fi cautat unde trebuie). Pe chatul nou: ture `0 / 0`.
 
-**Lista alba a formularului (prima calibrare).** `stare` listeaza sub `formular (...)` formularul casetei insusi si TOATE elementele
-lui, in afara casetei, vizibile si ascunse (cele ascunse au ` (ascuns)` la capat), pe toate canalele prin care un element poate purta
-continut: `control:<eticheta>`, `text:<text>`, `pictograma:<semnatura>`, `atribut:<tag>[<atribut>=<valoare>]` (atribute de text:
-aria-label, title, alt, placeholder, value ...) / `atribut:<tag>[data-...]` (atribute de date, dupa nume),
-`pseudo:<semnatura>::before=<continut>` (continut generat din CSS), `fundal:<semnatura>[::before]` (imagine de fundal / masca /
-lista / chenar, pe element sau pe ::before / ::after / ::marker), `element_propriu:<tag>` (element cu "-" in nume sau shadow
-root); cele cu `!` in fata nu sunt pe lista alba si dau `paza: REFUZ forma_necunoscuta`.
-Exceptiile din cod sunt doar: desenul din interiorul unui svg, campul de fisier GOL, textul din script / style. Lista din cod
-contine DOAR ce s-a constatat pe 23.12 (`Send`, `Stop`, `Select ChatGPT model`; in interiorul lor doar pictograme, eticheta
-butonului si, la butonul modelului, cuvintele modelului cerut), deci la prima calibrare e de asteptat REFUZ pentru elementele
-obisnuite ale casetei (ex. "+", microfon, efortul, texte ascunse pentru cititoarele de ecran). Liniile se lipesc in raportul de
-review; se adauga pe lista (`ETICHETE_FORM` / `TEXTE_FORM` / `PICTOGRAME_FORM` / `ATRIBUTE_FORM` / `PSEUDO_FORM`; `fundal` si
-`element_propriu` nu au lista - daca apar pe caseta goala, se discuta in review) DOAR elementele casetei GOALE, fara niciun
-fisier pus (decizie in review, corectura doar in `gpt_pw.py`), apoi calibrarea se reia pana la `paza: OK` pe ambele taburi.
+**Amprenta formularului (calibrare obligatorie; pana atunci canalul refuza TOT).** Pachetul vine cu `AMPRENTE_FORM = []` in
+`gpt_pw.py`, deci orice `trimite` da `forma_necunoscuta` pana la calibrare. `stare` afiseaza
+`structura formularului casetei: N randuri | sha256 ... | calibrata: True/False` si linia `AMPRENTA_JSON "<...>"`: structura
+EXACTA a formularului casetei (formularul insusi si tot ce e in el, vizibil sau ascuns, in afara continutului casetei): fiecare
+element cu tagul si TOATE atributele cu valorile lor, proprietatile campurilor (valoare / numar de fisiere), continutul generat
+din CSS si imaginile CSS (pe element si pe ::before / ::after / ::marker), shadow root deschis, `<template>`, interiorul svg-urilor
+si fiecare text. Normalizari doar doua: id-urile generate la fiecare incarcare (`:r1:`, `radix-...`) devin `<id>`, cifrele din
+`style` devin `#`. Se ruleaza `stare` in PATRU stari, fara niciun fisier pus: (1) chat nou, caseta goala; (2) chat nou, caseta cu
+un text scris DE MANA pe 2-3 randuri (Shift+Enter), NETRIMIS; (3) conversatia, caseta goala; (4) conversatia, cu text scris de
+mana netrimis. Liniile `AMPRENTA_JSON` (fara continutul mesajelor: caseta apare ca `[continutul casetei]`) se lipesc in raportul
+de review; cele distincte intra in `AMPRENTE_FORM` (PR doar pe `gpt_pw.py`, ca `json.loads` pe textul lor ASCII, review inainte),
+apoi `stare` se reia pana la `calibrata: True` si `paza: OK` in toate cele patru stari. Orice schimbare ulterioara a paginii
+(buton nou, alt atribut) da iar `forma_necunoscuta`, nimic trimis: se reface pasul 0 si corectura trece prin PR.
 
 **Proba cu atasament (obligatorie, nimic trimis):** in chatul nou pune DE MANA un fisier mic (ex. un `.txt` de test) in caseta,
 NU apasa Send, ruleaza a doua comanda de mai sus. Asteptat: `paza: REFUZ ciorna_cu_atasamente` sau `paza: REFUZ
@@ -78,8 +77,8 @@ forma_necunoscuta`; `paza: OK` cu atasament pus = STOP (corectura prin PR). Scoa
 
 STOP (nu se instaleaza; se cere corectura prin PR) daca: turele sunt 0 pe conversatie, titlurile apar ca VIZIBILE, `semne de
 atasament` > 0 fara atasament pus, `casete editabile` != 1, elemente necunoscute in caseta, `paza: REFUZ` din alt motiv decat
-lista alba de mai sus, sau `paza: OK` cu atasament pus. `stare` afiseaza numere, eticheta modelului, semnaturi de elemente si
-etichetele / textele formularului casetei (interfata, nu continutul mesajelor).
+calibrarea de mai sus, sau `paza: OK` cu atasament pus. `stare` afiseaza numere, eticheta modelului, semnaturi de elemente si
+structura formularului casetei (interfata, nu continutul mesajelor).
 
 ## 1. Variabile (A si N, in orice consola noua, inclusiv la rollback)
 
@@ -144,7 +143,7 @@ Write-Host 'OK pas2 v4.6.9'
 Asteptat: hash-urile de baza trec; diff-ul pe `install.ps1` = doar linia `$files`; pe `run_paw.ps1` = exact diff-ul din PR fata
 de `bin` (antet v4.6.9, `$TOOLS` fara cop si cu gpt / gpt-inchide, `$GPTPW`, `VerificaCanalGpt`, `GptUrl`, registrul cu
 parametru, validarea cop / gpt, ramurile `gpt-inchide` / `gpt`, `GptCod`). Testele: Edge headless LOCAL (fara retea, fara 9333)
-- `test_gpt_pw.py` 69 OK, `test_run_paw_gpt.py` 20 OK, `test_run_paw_v46_pe_gpt.py` 6 OK (foloseste si folderul vecin
+- `test_gpt_pw.py` 79 OK, `test_run_paw_gpt.py` 20 OK, `test_run_paw_v46_pe_gpt.py` 6 OK (foloseste si folderul vecin
 `run_paw_v46` din aceeasi livrare). Orice alta linie sau test picat = STOP.
 
 ## 3. Mentenanta (A)
@@ -239,8 +238,8 @@ Opriri (STOP, nu se ocolesc):
   = pagina s-a schimbat: se reface calibrarea (pasul 0) si se corecteaza prin PR;
 - `model_gresit` = modelul / efortul din ChatGPT nu e "6.3 Astra Extra High": se pune de mana, nu se schimba codul;
 - `forma_necunoscuta` / `editor_continut_necunoscut` = in caseta sau langa ea e ceva nevazut la calibrare (atasament, pastila,
-  buton nou): nimic trimis; se verifica de mana ce e acolo, iar daca e un element obisnuit al paginii se reface pasul 0 si lista
-  alba se corecteaza prin PR (doar `gpt_pw.py`);
+  buton nou, alt atribut) sau canalul inca necalibrat: nimic trimis; se verifica de mana ce e acolo, iar daca e un element
+  obisnuit al paginii se reface pasul 0 si amprentele se corecteaza prin PR (doar `gpt_pw.py`);
 - `trimitere_incerta` = Send apasat (sau eroare chiar in pasul care apasa), dar tura noua nu s-a vazut in 30 s sau nu arata
   exact brief-ul: NU se retrimite; tabul ramane deschis (`GPT_TAB_PASTRAT <url>`), omul verifica in ChatGPT ce a plecat; o
   lucrare cu eticheta incepe dupa asta un chat nou;
@@ -313,16 +312,17 @@ reincercari improvizate.
   din 23.12 si din textul capturat atunci. De aceea pasul 0 (calibrare, doar citire) e obligatoriu inainte de instalare.
 - Titlurile turelor ("You said:" / "ChatGPT said:") sunt recunoscute doar daca sunt ascunse vizual (clasa sr-only, 1x1 px). Un
   paragraf vizibil cu acelasi text (ex. in raspuns) nu numara ca tura.
-- Formularul casetei e pe lista alba: in afara casetei sunt permise doar controalele cu etichetele constatate (`Send`, `Stop`,
-  `Select ChatGPT model` + ce se adauga dupa calibrare) si niciun text / pictograma in afara lor; plus semnele generice de
-  atasament (img / video / canvas / iframe, `data-testid` cu attachment / file-tile, "Remove...", campuri de fisier cu fisiere).
-  Un atasament de forma noua cade pe lista alba (buton "Delete file", nume de fisier, pictograma, imagine de fundal - si pe
-  ::before / ::after -, nume / id in atribute, nume afisat din CSS, element propriu; si pe formularul insusi), si cand e ASCUNS
-  dupa upload: inventarul cuprinde si elementele ascunse;
-  eticheta unui buton permis nu acopera alt text din el. In caseta: doar P / BR / SPAN / DIV editabile. Limite ramase: un
-  atasament tinut doar in memoria aplicatiei (fara NICIUN element in pagina) sau intr-un shadow root INCHIS al unui element
-  obisnuit nu se vede inainte de Send; dupa Send, un semn de atasament oriunde in tura mesajului nostru (nu doar langa text)
-  opreste rularea (`trimitere_incerta`). Proba manuala cu fisier de la pasul 0 ramane obligatorie.
+- Formularul casetei trebuie sa aiba EXACT una dintre structurile calibrate (amprenta de la pasul 0): orice element, atribut,
+  valoare de camp, fisier intr-un camp, continut / imagine din CSS (inclusiv pe ::before / ::after / ::marker si pe formularul
+  insusi), shadow root deschis, `<template>`, desen svg sau text in plus / lipsa / schimbat = refuz, vizibil sau ascuns. Separat
+  raman semnele generice de atasament (img / video / canvas / iframe, `data-testid` cu attachment / file-tile, "Remove...",
+  campuri de fisier cu fisiere). Caseta: radacina ei intra in amprenta; continutul ei doar P / BR / SPAN / DIV editabile, iar dupa
+  scriere fara alte atribute decat class / dir, fara continut / imagini din CSS si fara shadow root. Limite ramase (risc de
+  acceptat explicit de Razvan): un atasament tinut doar in memoria aplicatiei (fara NICIO urma in formular); continutul unui
+  shadow root INCHIS; un element pus in afara formularului casetei (ex. un panou separat al paginii); o regula din foaia de stil
+  a paginii care schimba doar aspectul (culori, chenare, dimensiuni) fara continut sau imagine. Dupa Send, un semn de atasament
+  oriunde in tura mesajului nostru opreste rularea (`trimitere_incerta`). Proba manuala cu fisier de la pasul 0 ramane
+  obligatorie.
 - Textul se compara pe forma canonica (randuri, indentare, spatii interioare; se ignora doar randurile goale si spatiile de la
   capat de rand) plus tot textul casetei fara spatii (prinde text ascuns). Daca editorul real schimba textul (ex. transforma
   `1. ` in lista), rularea e refuzata (`text_neintrat`), nu trimisa altfel.
