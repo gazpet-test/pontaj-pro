@@ -1,0 +1,41 @@
+{
+  "versiune": 2,
+  "edge_exe": "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+  "dosar_lacat_wa": "C:\\Users\\Public\\paw-data\\wa_lacat",
+  "fisier_wa_manual": "C:\\Users\\CONT\\claude-tasks\\wa\\.wa_manual",
+  "jurnal": "C:\\Users\\Public\\paw-data\\pornire\\porneste_tot.log",
+  "reluari": 5,
+  "pauza_reluare_s": 300,
+  "componente": [
+    { "id": "retea", "tip": "retea", "obligatoriu": true, "tinte": ["api.anthropic.com:443", "claude.ai:443"], "asteptare_max_s": 600 },
+    { "id": "tailscale", "tip": "serviciu", "obligatoriu": true, "serviciu": "Tailscale" },
+    { "id": "edge9333", "tip": "edge", "obligatoriu": true, "port": 9333, "profil": "C:\\Users\\CONT\\edge-cdp",
+      "argumente_extra": ["--disable-sync"], "lacat_wa": "owner",
+      "taburi": [
+        { "id": "whatsapp_owner", "gazda": "web.whatsapp.com", "url": "https://web.whatsapp.com/", "minim": 1, "maxim": 1 },
+        { "id": "gemini", "gazda": "gemini.google.com", "url": "https://gemini.google.com/app", "minim": 1, "maxim": 1 },
+        { "id": "copilot_conv_a", "gazda": "chatgpt.com", "cale_contine": "/c/CONVERSATIE", "url": "https://chatgpt.com/c/CONVERSATIE", "minim": 1, "maxim": 1 }
+      ] },
+    { "id": "edge9334", "tip": "edge", "obligatoriu": true, "port": 9334, "profil": "C:\\Users\\CONT\\edge-milmoi", "lacat_wa": "asistent",
+      "taburi": [ { "id": "whatsapp_asistent", "gazda": "web.whatsapp.com", "url": "https://web.whatsapp.com/", "minim": 1, "maxim": 1 } ] },
+    { "id": "edge9335", "tip": "edge", "obligatoriu": true, "port": 9335, "profil": "C:\\Users\\CONT\\edge-cowork-9335",
+      "taburi": [ { "id": "claude_code", "gazda": "claude.ai", "url": "https://claude.ai/code", "minim": 1, "maxim": 0 } ] },
+    { "id": "desktop_commander", "tip": "proces", "obligatoriu": true, "nume_proces": "node.exe",
+      "potrivire_comanda": "desktop-commander\\S*\\s+remote\\s*$", "sarcina": "\\Desktop Commander remote (Gazpet)" },
+    { "id": "ollama", "tip": "port", "obligatoriu": true, "port": 11434, "nume_proces": "ollama.exe", "sarcina": "\\Ollama serve (Gazpet)" },
+    { "id": "punti", "tip": "punti", "obligatoriu": true, "sarcina": "\\Punti Remote Control (Gazpet)",
+      "nume": ["Chat - server AI", "Module ERP - server AI", "Ofertare - server AI", "Redari - server AI"] },
+    { "id": "sarcini_workeri", "tip": "sarcini", "obligatoriu": true, "prospetime_min": 30,
+      "nume": ["\\Punti Remote Control (Gazpet)", "\\Grafic automat worker (Gazpet)", "\\Intrebari tehnice worker (Gazpet)",
+               "\\OCR coada arbitraj (Gazpet)", "\\WA colector (Gazpet)"] },
+    { "id": "sarcini_zilnice", "tip": "sarcini", "obligatoriu": true, "prospetime_min": 1500,
+      "nume": ["\\Gazpet Export handoff"] },
+    { "id": "sarcini_rapoarte", "tip": "sarcini", "obligatoriu": false,
+      "nume": ["\\Monitor limite AI (Gazpet)", "\\Gazpet\\Egress colector Supabase", "\\Gazpet Rezumat Razvan - dimineata",
+               "\\Gazpet Rezumat Razvan - seara", "\\Gazpet Dialog TGZ", "\\Tura de noapte (Gazpet)", "\\Gazpet\\BMW CarData zilnic",
+               "\\Gazpet\\Diag UDP porturi"] },
+    { "id": "nas_z", "tip": "cale", "obligatoriu": true, "cale": "Z:\\" },
+    { "id": "drive_g", "tip": "cale", "obligatoriu": true, "cale": "G:\\" },
+    { "id": "clona_pg", "tip": "port", "obligatoriu": false, "port": 5434 }
+  ]
+}
