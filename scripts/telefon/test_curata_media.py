@@ -839,6 +839,8 @@ class TestFormeCale(Baza):
         self.scrie_text(os.path.join(self.rad, "pastreaza.txt"), "# c\nz/POZALU~1.JPG\n")
         self.assertEqual(self.ruleaza("--aplica"), 2)
         self.assertTrue(any("randul 2" in o.get("eroare", "") and "8.3" in o["eroare"] for o in self.iesire))
+        self.scrie_text(os.path.join(self.rad, "pastreaza.txt"), "z/x/../LIPSA~1    /a.jpg")                  # spatii finale in componenta
+        self.assertEqual(self.ruleaza("--aplica"), 2)
         os.remove(os.path.join(self.rad, "pastreaza.txt"))
         self.scrie_text(self.folosite, os.path.join(os.path.dirname(a), "POZALU~1.JPG") + "\n")
         self.assertEqual(self.ruleaza("--aplica"), 2)

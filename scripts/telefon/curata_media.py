@@ -428,7 +428,7 @@ def scurt_nerezolvat(cale):
     for p in coada.split(os.sep):
         if not p: continue
         cur = os.path.join(cur, p)
-        if RE_SCURT.fullmatch(p) and not os.path.lexists(cur): return True
+        if RE_SCURT.fullmatch(_fara_final(p)) and not os.path.lexists(cur): return True
     return False
 
 
