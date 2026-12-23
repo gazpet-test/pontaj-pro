@@ -833,6 +833,19 @@ class TestFormeCale(Baza):
         self.assertTrue(os.path.isfile(a))
 
 
+    def test_nume_scurt_disparut_refuz_in_ambele_liste(self):
+        """Fisierul a plecat deja in cos: numele lui scurt nu se mai rezolva -> refuz cu randul, nu protectie tacuta pierduta."""
+        a = self.scrie("z/a.jpg", b"A", 400)
+        self.scrie_text(os.path.join(self.rad, "pastreaza.txt"), "# c\nz/POZALU~1.JPG\n")
+        self.assertEqual(self.ruleaza("--aplica"), 2)
+        self.assertTrue(any("randul 2" in o.get("eroare", "") and "8.3" in o["eroare"] for o in self.iesire))
+        os.remove(os.path.join(self.rad, "pastreaza.txt"))
+        self.scrie_text(self.folosite, os.path.join(os.path.dirname(a), "POZALU~1.JPG") + "\n")
+        self.assertEqual(self.ruleaza("--aplica"), 2)
+        self.assertTrue(any("randul 1" in o.get("eroare", "") and "8.3" in o["eroare"] for o in self.iesire))
+        self.assertTrue(os.path.isfile(a))
+
+
 # ----------------------------------------------------------------------------------------------------------------------- plafon
 class TestPlafon(Baza):
     def test_constantele_regulii(self):

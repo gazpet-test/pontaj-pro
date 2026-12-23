@@ -69,6 +69,7 @@ SUFIXE_NEATINSE = (".lacat", ".part")
 RE_SHA = re.compile(r"[0-9a-fA-F]{64}")
 RE_SHA_JURNAL = re.compile(r"[0-9a-f]{64}")
 RE_INTERZISE = re.compile(r'[<>"|?*\x00-\x1f]')
+RE_SCURT = re.compile(r'[^.~]{1,6}~\d{1,6}(\.[^.]{0,3})?')   # forma unui nume scurt Windows 8.3
 OPERATII = ("mutare", "stergere", "restaurare")
 RANDURI_JURNAL = ("rulare", "intrare_cos", "reconciliere") + OPERATII
 REZULTATE = ("mutat", "nemutat", "sters", "nesters", "neclar")
@@ -419,6 +420,18 @@ def _rand_lista(l):
     return s
 
 
+def scurt_nerezolvat(cale):
+    """O componenta cu forma de nume scurt 8.3 care NU exista acum pe disc (ex. fisierul e deja in cos): numele lung nu se mai poate afla, deci randul
+    nu ar proteja nimic, pe tacute. Un prefix scurt care exista (dosarul utilizatorului) se rezolva normal."""
+    cap, coada = os.path.splitdrive(cale)
+    cur = cap + os.sep
+    for p in coada.split(os.sep):
+        if not p: continue
+        cur = os.path.join(cur, p)
+        if RE_SCURT.fullmatch(p) and not os.path.lexists(cur): return True
+    return False
+
+
 def citeste_folosite(cale):
     """Lista de folosite: (chei de cale, sha256-uri, randuri) sau None daca lipseste. Cate un rand: cale completa (orice forma Windows) sau
     SHA-256; gol / „#” = sarit. Ilizibila sau rand care nu e nici cale completa interpretabila, nici SHA-256 = ValueError cu numarul randului."""
@@ -432,6 +445,7 @@ def citeste_folosite(cale):
         if RE_SHA.fullmatch(s): shauri.add(s.lower()); continue
         f = forma_cale(s)
         if f is None: raise ValueError(f"lista de folosite: randul {i} nu e nici cale completa interpretabila, nici SHA-256")
+        if scurt_nerezolvat(f): raise ValueError(f"lista de folosite: randul {i} are un nume scurt 8.3 care nu mai exista pe disc; scrie numele lung")
         cai |= chei_cale(f)
     return cai, shauri, n
 
@@ -449,6 +463,8 @@ def citeste_lista_pastrare(r):
         if os.path.isabs(n) or os.path.splitdrive(n)[0] or n.startswith(os.sep) or n in (".", "..") or n.startswith(".." + os.sep) \
                 or RE_INTERZISE.search(n) or ":" in n or any(p not in (".", "..") and not _fara_final(p) for p in n.split(os.sep)):
             raise ValueError(f"pastreaza.txt: randul {i} nu e o cale relativa interpretabila sub radacina")
+        if scurt_nerezolvat(os.path.join(os.path.abspath(r.cale), n)):
+            raise ValueError(f"pastreaza.txt: randul {i} are un nume scurt 8.3 care nu mai exista pe disc; scrie numele lung")
         rez.extend(sorted(chei_rel(r, n)))
     return rez
 

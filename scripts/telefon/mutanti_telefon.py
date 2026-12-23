@@ -222,6 +222,8 @@ MUTANTI = [
                                                              "    try: t = citeste_text(cale)\n    except (FileNotFoundError, ValueError, OSError): return None")]),
     ("C folosite: rand nevalid ignorat", C, CU, [("if f is None: raise ValueError(f\"lista de folosite: randul {i} nu e nici cale completa interpretabila, nici SHA-256\")",
                                                  "if f is None: continue")]),
+    ("C r4 folosite: nume scurt disparut acceptat", C, CU, [("        if scurt_nerezolvat(f): raise", "        if False: raise")]),
+    ("C r4 pastreaza: nume scurt disparut acceptat", C, CU, [("        if scurt_nerezolvat(os.path.join(os.path.abspath(r.cale), n)):", "        if False:")]),
     # --- C, runda 2 (Jakarinos r1): forma completa a cailor
     ("C r2 cai: prefixul \\\\?\\ nescos", C, CU, [(r'''    elif s[:4] in ("\\\\?\\", "\\??\\"): s = s[4:]''', "    elif False: pass")]),
     ("C r2 cai: dispozitivele \\\\.\\ acceptate", C, CU, [(r'''    elif s[:4] == "\\\\.\\": return None''', "    elif False: pass")]),
