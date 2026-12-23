@@ -52,19 +52,24 @@ Asteptat pe conversatie: `model afisat: 6.3 Astra Extra High` (sau `ChatGPT 6.3 
 `casete editabile: 1`, `blocaj: -`, `login cerut: False`, `DOM vechi: False`, `Stop vizibile: 0`, `semne de atasament: 0`,
 `in caseta, elemente necunoscute: -`, `ture (titluri ascunse): You said: N / ChatGPT said: N` cu N >= 1,
 `titluri VIZIBILE ignorate: 0 / 0`, semnaturile titlurilor (ex. `h5.sr-only`, `h6.sr-only`), `lungimi` > 0; daca ultimul
-mesaj al nostru e lung si afisat restrans: `ultima tura a noastra (stricta): butoane 'Show more': 1` (altfel 0; 2 sau mai multe
-= STOP), `semne de atasament: 0` in aceeasi linie, iar in linia `lungimi` valoarea `tura stricta, cu titlul` >= lungimea
-ultimului mesaj al nostru (tura stricta cuprinde tot mesajul; mai mica = STOP: "Show more" si atasamentele mesajului nu ar fi
-cautate unde trebuie). Pe chatul nou: ture `0 / 0`.
+mesaj al nostru e lung si afisat restrans: `ultima tura a noastra: butoane 'Show more' (tura stricta): 1` (altfel 0; 2 sau mai
+multe = STOP), `semne de atasament (toata tura): 0` in aceeasi linie (daca mesajul nu avea fisier), iar in linia `lungimi`
+valoarea `tura stricta, cu titlul` >= lungimea ultimului mesaj al nostru (tura stricta cuprinde tot mesajul; mai mica = STOP:
+"Show more" nu ar fi cautat unde trebuie). Pe chatul nou: ture `0 / 0`.
 
 **Lista alba a formularului (prima calibrare).** `stare` listeaza sub `formular (...)` TOATE elementele din formularul casetei, in
-afara casetei, vizibile si ascunse (cele ascunse au ` (ascuns)` la capat): `control:<eticheta>`, `text:<text>`,
-`pictograma:<semnatura>`, `fundal:<semnatura>`; cele cu `!` in fata nu sunt pe lista alba si dau `paza: REFUZ forma_necunoscuta`.
+afara casetei, vizibile si ascunse (cele ascunse au ` (ascuns)` la capat), pe toate canalele prin care un element poate purta
+continut: `control:<eticheta>`, `text:<text>`, `pictograma:<semnatura>`, `atribut:<tag>[<atribut>=<valoare>]` (atribute de text:
+aria-label, title, alt, placeholder, value ...) / `atribut:<tag>[data-...]` (atribute de date, dupa nume),
+`pseudo:<semnatura>::before=<continut>` (continut generat din CSS), `fundal:<semnatura>` (imagine de fundal / masca / lista /
+chenar), `element_propriu:<tag>` (element cu "-" in nume sau shadow root); cele cu `!` in fata nu sunt pe lista alba si dau
+`paza: REFUZ forma_necunoscuta`.
 Exceptiile din cod sunt doar: desenul din interiorul unui svg, campul de fisier GOL, textul din script / style. Lista din cod
 contine DOAR ce s-a constatat pe 23.12 (`Send`, `Stop`, `Select ChatGPT model`; in interiorul lor doar pictograme, eticheta
 butonului si, la butonul modelului, cuvintele modelului cerut), deci la prima calibrare e de asteptat REFUZ pentru elementele
 obisnuite ale casetei (ex. "+", microfon, efortul, texte ascunse pentru cititoarele de ecran). Liniile se lipesc in raportul de
-review; se adauga pe lista (`ETICHETE_FORM` / `TEXTE_FORM` / `PICTOGRAME_FORM`) DOAR elementele casetei GOALE, fara niciun
+review; se adauga pe lista (`ETICHETE_FORM` / `TEXTE_FORM` / `PICTOGRAME_FORM` / `ATRIBUTE_FORM` / `PSEUDO_FORM`; `fundal` si
+`element_propriu` nu au lista - daca apar pe caseta goala, se discuta in review) DOAR elementele casetei GOALE, fara niciun
 fisier pus (decizie in review, corectura doar in `gpt_pw.py`), apoi calibrarea se reia pana la `paza: OK` pe ambele taburi.
 
 **Proba cu atasament (obligatorie, nimic trimis):** in chatul nou pune DE MANA un fisier mic (ex. un `.txt` de test) in caseta,
@@ -139,7 +144,7 @@ Write-Host 'OK pas2 v4.6.9'
 Asteptat: hash-urile de baza trec; diff-ul pe `install.ps1` = doar linia `$files`; pe `run_paw.ps1` = exact diff-ul din PR fata
 de `bin` (antet v4.6.9, `$TOOLS` fara cop si cu gpt / gpt-inchide, `$GPTPW`, `VerificaCanalGpt`, `GptUrl`, registrul cu
 parametru, validarea cop / gpt, ramurile `gpt-inchide` / `gpt`, `GptCod`). Testele: Edge headless LOCAL (fara retea, fara 9333)
-- `test_gpt_pw.py` 61 OK, `test_run_paw_gpt.py` 20 OK, `test_run_paw_v46_pe_gpt.py` 6 OK (foloseste si folderul vecin
+- `test_gpt_pw.py` 67 OK, `test_run_paw_gpt.py` 20 OK, `test_run_paw_v46_pe_gpt.py` 6 OK (foloseste si folderul vecin
 `run_paw_v46` din aceeasi livrare). Orice alta linie sau test picat = STOP.
 
 ## 3. Mentenanta (A)
@@ -311,11 +316,12 @@ reincercari improvizate.
 - Formularul casetei e pe lista alba: in afara casetei sunt permise doar controalele cu etichetele constatate (`Send`, `Stop`,
   `Select ChatGPT model` + ce se adauga dupa calibrare) si niciun text / pictograma in afara lor; plus semnele generice de
   atasament (img / video / canvas / iframe, `data-testid` cu attachment / file-tile, "Remove...", campuri de fisier cu fisiere).
-  Un atasament de forma noua cade pe lista alba (buton "Delete file", nume de fisier, pictograma, imagine de fundal), si cand e
-  ASCUNS dupa upload: inventarul cuprinde si elementele ascunse; eticheta unui buton permis nu acopera alt text din el. In caseta:
-  doar P / BR / SPAN / DIV editabile. Limita ramasa: un atasament tinut doar in memoria aplicatiei, fara NICIUN element in
-  pagina, nu se vede inainte de Send; dupa Send, un semn de atasament in mesajul nostru opreste rularea (`trimitere_incerta`).
-  Proba manuala cu fisier de la pasul 0 ramane obligatorie.
+  Un atasament de forma noua cade pe lista alba (buton "Delete file", nume de fisier, pictograma, imagine de fundal, nume / id in
+  atribute, nume afisat din CSS, element propriu), si cand e ASCUNS dupa upload: inventarul cuprinde si elementele ascunse;
+  eticheta unui buton permis nu acopera alt text din el. In caseta: doar P / BR / SPAN / DIV editabile. Limite ramase: un
+  atasament tinut doar in memoria aplicatiei (fara NICIUN element in pagina) sau intr-un shadow root INCHIS al unui element
+  obisnuit nu se vede inainte de Send; dupa Send, un semn de atasament oriunde in tura mesajului nostru (nu doar langa text)
+  opreste rularea (`trimitere_incerta`). Proba manuala cu fisier de la pasul 0 ramane obligatorie.
 - Textul se compara pe forma canonica (randuri, indentare, spatii interioare; se ignora doar randurile goale si spatiile de la
   capat de rand) plus tot textul casetei fara spatii (prinde text ascuns). Daca editorul real schimba textul (ex. transforma
   `1. ` in lista), rularea e refuzata (`text_neintrat`), nu trimisa altfel.
@@ -330,7 +336,7 @@ reincercari improvizate.
   element bloc sta pe randul lui. Antetul "Thought / Worked for ..." de pe prima linie se scoate; pastilele de surse (ex.
   `cnsc.ro +1`) raman daca nu sunt butoane.
 - "Show more" se apasa doar in tura STRICTA a mesajului nostru (cel mai mic bloc care contine titlul si mesajul), o singura data,
-  in acelasi apel cu verificarea conversatiei si a turelor.
+  in acelasi apel cu verificarea conversatiei si a turelor. Atasamentele mesajului se cauta pe toata tura lui, nu doar acolo.
 - Ultima verificare si click-ul pe Send sunt in acelasi apel JavaScript; intre ele nu ruleaza nimic din pagina. Dupa click,
   confirmarea vine doar din pagina (tura noua); ChatGPT poate totusi respinge mesajul ulterior (ex. limita de mesaje) - atunci
   raspunsul nu vine si rularea se termina cu `timeout_raspuns`, fara retrimitere.

@@ -64,6 +64,11 @@ function tura(rol, continut) {
   const d = document.createElement('div');
   if (rol === 'u') { d.style.whiteSpace = 'pre-wrap'; d.textContent = continut; } else { d.innerHTML = continut; }
   a.appendChild(d);
+  if (rol === 'u' && C.img_in_articol) {   // atasamentul mesajului IN AFARA blocului de text (titlu + mesaj intr-un div propriu)
+    const w = document.createElement('div');
+    a.insertBefore(w, h); w.appendChild(h); w.appendChild(d);
+    a.insertAdjacentHTML('beforeend', '<img alt="" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">');
+  }
   if (rol === 'u') {
     // mesajul nostru: bara cu butoane text (Copy / Edit message) in aceeasi tura; un mesaj lung poate fi afisat restrans
     const bara = document.createElement('div');
@@ -162,7 +167,7 @@ def pagina(sc, cale):
            "restrans": sc.get("restrans", False), "aplatizeaza": sc.get("aplatizeaza", False), "ascuns": sc.get("ascuns", False),
            "pastila_editor": sc.get("pastila_editor", False), "login_dupa": sc.get("login_dupa", False),
            "alta_conv": UUID_VECHI if sc.get("alta_conv") else "", "svg": SVG, "intarziere": sc.get("intarziere", 200),
-           "panou_vecin": sc.get("panou_vecin", False)}
+           "panou_vecin": sc.get("panou_vecin", False), "img_in_articol": sc.get("img_in_articol", False)}
     forma = {"card": ('<div class="card"><svg width="16" height="16"><rect width="16" height="16"></rect></svg><span>contract.pdf</span>'
                       '<button type="button" aria-label="Delete file">x</button></div>'),
              "pastila": '<span class="pill">Coder: Websites, Apps &amp; Agents</span>',
@@ -172,6 +177,13 @@ def pagina(sc, cale):
                              '</svg><span>contract.pdf</span><button type="button" aria-label="Delete file">x</button></div>'),
              "contents": '<span style="display:contents">contract.pdf</span>',
              "stop_cu_text": '<button type="button" aria-label="Stop" style="display:none"><span>contract.pdf</span></button>',
+             # r4 (Jakarinos r3 P1-1): continut purtat prin atribute / CSS, fara nod text, control, svg sau imagine
+             "card_css": ('<style>.file-card::before { content: attr(aria-label); }</style>'
+                          '<div class="file-card" data-file-id="uploaded-123" aria-label="contract.pdf"></div>'),
+             "doar_pseudo": '<style>.chip::after { content: "contract.pdf"; }</style><div class="chip"></div>',
+             "doar_date": '<div data-file-id="uploaded-123"></div>',
+             "element_propriu": '<file-chip></file-chip>',
+             "masca": '<div style="width:16px;height:16px;-webkit-mask-image:url(data:image/gif;base64,R0lGODlhAQABAAAAACw=)"></div>',
              "fundal": '<div style="width:16px;height:16px;background-image:url(data:image/gif;base64,R0lGODlhAQABAAAAACw=)"></div>'}
     return PAGINA_NOUA % {
         "css": CSS, "model": m, "svg": SVG,
@@ -596,6 +608,43 @@ class Browser(unittest.TestCase):
             url, e, out = self.trimite()
         self.assertEqual(e.cod, "trimitere_incerta", out)
         self.assertNotIn("extinde", self.ev)
+        self.assertEqual(self.ev.count("send_click"), 1)
+
+    # --- r4 (Jakarinos r3) ---
+    def test_card_purtat_de_atribute_si_css_refuzat(self):
+        # P1-1, fixtura exacta din verdict: numele fisierului afisat prin ::before { content: attr(aria-label) }, id in data-file-id
+        self.sc = {"forma": "card_css"}
+        e = self.refuz_fara_trimitere("forma_necunoscuta")
+        for x in ("atribut:div[data-file-id]", "atribut:div[aria-label=contract.pdf]", "pseudo:div.file-card"):
+            self.assertIn(x, e.detaliu)
+        self.assertNotIn("input", self.ev)
+
+    def test_continut_doar_din_css_refuzat(self):
+        self.sc = {"forma": "doar_pseudo"}
+        self.refuz_fara_trimitere("forma_necunoscuta", 'pseudo:div.chip::after="contract.pdf"')
+
+    def test_atribut_de_date_refuzat(self):
+        self.sc = {"forma": "doar_date"}
+        self.refuz_fara_trimitere("forma_necunoscuta", "atribut:div[data-file-id]")
+
+    def test_element_propriu_refuzat(self):
+        self.sc = {"forma": "element_propriu"}
+        self.refuz_fara_trimitere("forma_necunoscuta", "element_propriu:file-chip")
+
+    def test_masca_refuzata(self):
+        self.sc = {"forma": "masca"}
+        self.refuz_fara_trimitere("forma_necunoscuta", "fundal:div")
+
+    def test_atasament_in_tura_in_afara_blocului_de_text(self):
+        # P1-2, structura exacta din verdict: article > div(titlu, mesaj) + img; raspunsul intr-o tura separata dupa articol.
+        # Tura stricta = div-ul fara imagine; atasamentele se cauta pe tura mare -> oprit, fara GPT_CHAT_URL
+        self.sc = {"img_in_articol": True}
+        url, e, out = self.trimite()
+        self.assertIsNotNone(e, out)
+        self.assertEqual(e.cod, "trimitere_incerta", out)
+        self.assertIn("semne de atasament", e.detaliu)
+        self.assertNotIn("GPT_CHAT_URL", out)
+        self.assertNotIn("=== RASPUNS", out)
         self.assertEqual(self.ev.count("send_click"), 1)
 
     def test_conversatie_disparuta_la_continuare(self):

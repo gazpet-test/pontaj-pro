@@ -19,11 +19,12 @@
 # - inainte de orice scriere in caseta: autentificat, pagina noua (nu cea veche), conversatia ceruta (URL), o singura caseta,
 #   conversatia primeste mesaje, modelul afisat = MODEL_CERUT (alt model / alt efort = refuz, nimic trimis), ChatGPT nu scrie,
 #   fara atasamente, iar formularul casetei contine DOAR elemente cunoscute (lista alba ETICHETE_FORM / TEXTE_FORM /
-#   PICTOGRAME_FORM, calibrata pe pagina reala), VIZIBILE SAU ASCUNSE: orice buton / text / pictograma / imagine de fundal
-#   necunoscuta in formular = forma_necunoscuta (un atasament de o forma noua, sau ascuns dupa upload, nu trece doar pentru ca nu
-#   seamana cu cele stiute); eticheta unui buton permis nu acopera restul continutului lui. Limita ramasa: un atasament tinut
-#   DOAR in memoria aplicatiei, fara niciun element in pagina, nu se vede (proba manuala de la calibrare + verificarea de dupa
-#   Send: mesajul nostru nu are semne de atasament).
+#   PICTOGRAME_FORM / ATRIBUTE_FORM / PSEUDO_FORM, calibrata pe pagina reala), VIZIBILE SAU ASCUNSE, pe TOATE canalele prin care
+#   un element poarta continut (text, atribut de text / de date, continut CSS generat, imagine, pictograma, control, element
+#   propriu): orice necunoscut = forma_necunoscuta (un atasament de o forma noua, sau ascuns dupa upload, nu trece doar pentru ca
+#   nu seamana cu cele stiute); eticheta unui buton permis nu acopera restul continutului lui. Limite ramase: un atasament tinut
+#   DOAR in memoria aplicatiei (fara niciun element in pagina) sau intr-un shadow root INCHIS al unui element obisnuit nu se vede
+#   (proba manuala de la calibrare + verificarea de dupa Send: tura mesajului nostru nu are semne de atasament).
 # - textul intra intreg si cu structura lui: forma canonica a casetei (randuri, indentare, spatii interioare; doar randurile goale
 #   si spatiile de la capat de rand se ignora, innerText pune randuri goale intre paragrafe) = forma canonica a brief-ului, iar
 #   tot textul casetei (textContent, inclusiv ce e ascuns) fara spatii albe = brief-ul fara spatii albe. In caseta: doar P / BR /
@@ -205,14 +206,27 @@ const semn = (el) => el.tagName.toLowerCase() + (el.getAttribute('class') ? '.' 
 const eticheta = (el) => norm(el.getAttribute('aria-label') || el.innerText || el.getAttribute('title') || el.getAttribute('value') || '');
 // pictogramele din afara controalelor, calibrate (semn); goala pana la calibrare
 const PICTOGRAME_FORM = [];
+// atributele elementelor din formular, calibrate: 'tag[atribut=valoare]' (atribute de text) / 'tag[data-x]' (atribute de date)
+const ATRIBUTE_FORM = [];
+// continutul generat prin CSS (::before / ::after), calibrat: semn + '::before=' + content
+const PSEUDO_FORM = [];
 const SVG_NS = 'http://www.w3.org/2000/svg';
+// atributele care poarta TEXT (inventariate cu valoarea); atributele data-* se inventariaza dupa nume (pot purta orice: id de fisier)
+const ATR_TEXT = ['aria-label', 'title', 'alt', 'aria-description', 'aria-roledescription', 'aria-valuetext', 'aria-placeholder',
+  'placeholder', 'value', 'label'];
 // inventarul formularului (in afara editorului): TOATE elementele, vizibile SAU ascunse (un card de fisier ascuns dupa upload ramane
-// in pagina si se trimite), fiecare intrare { fel, val, ok }:
+// in pagina si se trimite). Inventarul acopera TOATE canalele prin care un element poate purta continut: nod text, atribut de text /
+// de date, continut CSS generat, imagine (de fundal / masca / lista / chenar; img / video / canvas / iframe sunt la ATAS),
+// pictograma svg, control, element propriu (custom element / shadow root, al carui continut nu se vede de aici). Un element fara
+// niciunul (ex. un div simplu de asezare) nu poarta nimic si nu produce intrare. Fiecare intrare { fel, val, ok }:
 //   control (orice CONTROALE, si cele din interiorul altor controale)   ok = eticheta in ETICHETE_FORM
 //   pictograma (svg)                                                   ok = in interiorul unui control permis, sau in PICTOGRAME_FORM
 //   text (orice nod text nevid)                                        ok = in TEXTE_FORM; in interiorul unui control permis doar eticheta
 //                                                                           lui, iar la butonul modelului doar cuvintele modelului cerut
-//   fundal (background-image)                                          niciodata ok (miniatura unei imagini atasate)
+//   atribut (ATR_TEXT cu valoarea, data-* dupa nume)                   ok = in ATRIBUTE_FORM (la un control: eticheta lui e deja verificata)
+//   pseudo (::before / ::after cu content)                             ok = in PSEUDO_FORM
+//   fundal (background / mask / list-style / border-image)             niciodata ok (miniatura unei imagini atasate)
+//   element_propriu (tag cu "-" sau shadow root)                       niciodata ok
 // Exceptiile, delimitate explicit: interiorul unui svg (desenul pictogramei), selectorul de fisiere GOL (input[type=file] fara fisiere),
 // textul din <script> / <style> (nu se afiseaza). Eticheta unui control permis NU acopera restul subarborelui lui.
 const inventar = (f, ed, model) => {
@@ -227,12 +241,35 @@ const inventar = (f, ed, model) => {
     if (inEd(el)) continue;
     if (el.namespaceURI === SVG_NS && el.localName !== 'svg') continue;
     if (el.matches('input[type=file]') && !(el.files && el.files.length)) continue;
-    if (el.matches(CONTROALE)) {
+    const eCtrl = el.matches(CONTROALE);
+    if (eCtrl) {
       rez.push({ fel: 'control', val: eticheta(el) + asc(el), ok: ETICHETE_FORM.indexOf(eticheta(el)) >= 0 });
     } else if (el.localName === 'svg') {
       rez.push({ fel: 'pictograma', val: semn(el) + asc(el), ok: permis(ctrl(el)) || PICTOGRAME_FORM.indexOf(semn(el)) >= 0 });
     }
-    if (getComputedStyle(el).backgroundImage !== 'none') rez.push({ fel: 'fundal', val: semn(el) + asc(el), ok: false });
+    for (const at of Array.from(el.attributes)) {
+      let v = null;
+      if (ATR_TEXT.indexOf(at.name) >= 0) {
+        if (eCtrl && (at.name === 'aria-label' || at.name === 'title') && norm(at.value) === eticheta(el)) continue;
+        v = el.localName + '[' + at.name + '=' + norm(at.value) + ']';
+      } else if (at.name.indexOf('data-') === 0) {
+        v = el.localName + '[' + at.name + ']';
+      } else {
+        continue;
+      }
+      rez.push({ fel: 'atribut', val: v.slice(0, 80) + asc(el), ok: ATRIBUTE_FORM.indexOf(v) >= 0 });
+    }
+    for (const ps of ['::before', '::after']) {
+      const c = getComputedStyle(el, ps).content;
+      if (!c || c === 'none' || c === 'normal' || c === '""') continue;
+      const v = semn(el) + ps + '=' + c;
+      rez.push({ fel: 'pseudo', val: v.slice(0, 80) + asc(el), ok: PSEUDO_FORM.indexOf(v) >= 0 });
+    }
+    const cs = getComputedStyle(el);
+    if ([cs.backgroundImage, cs.maskImage, cs.webkitMaskImage, cs.listStyleImage, cs.borderImageSource].some((x) => x && x !== 'none')) {
+      rez.push({ fel: 'fundal', val: semn(el) + asc(el), ok: false });
+    }
+    if (el.localName.indexOf('-') >= 0 || el.shadowRoot) rez.push({ fel: 'element_propriu', val: semn(el) + asc(el), ok: false });
   }
   const w = document.createTreeWalker(f, NodeFilter.SHOW_TEXT);
   for (let n = w.nextNode(); n; n = w.nextNode()) {
@@ -327,8 +364,8 @@ const tura = (h, toate, rad, ed) => {
   return c;
 };
 // tura STRICTA = cel mai mic stramos al titlului care are si alt text decat titlul (mesajul insusi), in limitele turei de mai sus.
-// Delimiteaza "Show more" si atasamentele mesajului nostru: un container larg (primul mesaj, inca fara raspuns) poate cuprinde si
-// panouri vecine, care nu sunt ale mesajului.
+// Delimiteaza DOAR butonul "Show more" pe care il apasam: un container larg (primul mesaj, inca fara raspuns) poate cuprinde si
+// panouri vecine, care nu sunt ale mesajului. Atasamentele mesajului se cauta pe tura mare (pot sta in afara blocului de text).
 const turaStricta = (h, toate, rad, ed) => {
   const mare = tura(h, toate, rad, ed);
   const n = compact(h.textContent).length;
@@ -385,8 +422,11 @@ const stare = (model) => {
   s.semn_a = ult && ult.rol === 'a' ? semn(ult.el) : '';
   const turaU = ultU ? turaStricta(ultU.el, m.rez, rad, ed) : null;
   s.show_more = showMore(turaU).length;
-  // semne de atasament in mesajul nostru (tura stricta); dupa confirmare, ultima tura "You said:" e a noastra
-  s.atasamente_u = turaU ? turaU.querySelectorAll(ATAS).length : 0;
+  // semne de atasament in mesajul nostru: pe tura MARE (tot ce tine de mesaj, inclusiv atasamentele de langa blocul de text; tura
+  // stricta delimiteaza doar "Show more"); dupa confirmare, ultima tura "You said:" e a noastra. Un container prea larg da cel mult
+  // un refuz in plus (partea sigura), niciodata un atasament scapat.
+  const turaMareU = ultU ? tura(ultU.el, m.rez, rad, ed) : null;
+  s.atasamente_u = turaMareU ? turaMareU.querySelectorAll(ATAS).length : 0;
   // pentru calibrare: textul turei stricte (cu titlul) trebuie sa cuprinda tot mesajul nostru
   s.lung_user_stricta = turaU ? canon(textFara(turaU)).length : 0;
   return [s, { send: send.length === 1 ? send[0] : null, ultU: turaU }];
@@ -749,7 +789,8 @@ def stare(pg):
           s["vizibile_u"], "/", s["vizibile_a"], "| ultima tura:", s["ultim_rol"] or "-")
     spune("semnatura titlu You said:", ascii_(s["semn_u"], 160) or "-")
     spune("semnatura titlu ChatGPT said:", ascii_(s["semn_a"], 160) or "-")
-    spune("ultima tura a noastra (stricta): butoane 'Show more':", s["show_more"], "| semne de atasament:", s["atasamente_u"])
+    spune("ultima tura a noastra: butoane 'Show more' (tura stricta):", s["show_more"], "| semne de atasament (toata tura):",
+          s["atasamente_u"])
     spune("lungimi (fara text): ultimul mesaj al nostru", len(canonic(s["text_user"])), "car. canonice (tura stricta, cu titlul:",
           s["lung_user_stricta"], ") | ultimul raspuns", len(curata_raspuns(s["raspuns"])), "car. | caseta",
           len(canonic(s["text_editor"])), "car. canonice")
