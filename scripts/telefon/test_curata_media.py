@@ -36,7 +36,26 @@ def _k32():
     k.CloseHandle.restype = wintypes.BOOL
     k.GetShortPathNameW.argtypes = (wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD)
     k.GetShortPathNameW.restype = wintypes.DWORD
+    k.GetFileInformationByHandle.argtypes = (wintypes.HANDLE, ctypes.c_void_p)
+    k.GetFileInformationByHandle.restype = wintypes.BOOL
     return ctypes, wintypes, k
+
+
+def id_fisier(p):
+    """[volum, file id] al fisierului p, calculat in test independent de curata_media: Windows = GetFileInformationByHandle (BY_HANDLE_FILE_INFORMATION
+    ca 13 DWORD: [7] volum, [11] index sus, [12] index jos); in rest os.lstat (st_dev, st_ino)."""
+    if not WIN:
+        st = os.lstat(p)
+        return [st.st_dev, st.st_ino]
+    ctypes, wintypes, k = _k32()
+    h = k.CreateFileW(p, 0x80, 7, None, 3, 0x00200000, None)              # FILE_READ_ATTRIBUTES, partajare totala, OPEN_EXISTING, fara legaturi
+    if h is None or h == ctypes.c_void_p(-1).value: raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        b = (wintypes.DWORD * 13)()
+        if not k.GetFileInformationByHandle(h, ctypes.byref(b)): raise ctypes.WinError(ctypes.get_last_error())
+        return [b[7], (b[11] << 32) | b[12]]
+    finally:
+        k.CloseHandle(h)
 
 
 def seteaza_creare(p, ts):
@@ -118,17 +137,19 @@ class Baza(unittest.TestCase):
         self.rand_jurnal({"rand": "rulare", "ora": ora.isoformat()}, rad)
 
     def in_cos(self, rel, continut=b"x", zi="2027-02-01", rad=None, ora=None):
-        """Fisier mutat in cos de o rulare anterioara: <rad>\\.cos\\<zi>\\<rel> + randul „mutare gata” din jurnal (cale din cos + SHA-256)."""
+        """Fisier mutat in cos de o rulare anterioara: <rad>\\.cos\\<zi>\\<rel> + randul „mutare gata” din jurnal (cale din cos + identitatea
+        fisierului + SHA-256)."""
         p = self.scrie(f".cos/{zi}/{rel}", continut, baza=rad)
         self.rand_jurnal({"rand": "mutare", "op": uuid.uuid4().hex, "stare": "gata", "treapta": 1, "cale": os.path.join(*rel.split("/")),
-                          "cos": os.path.join(".cos", zi, *rel.split("/")), "marime": len(continut), "sha256": sha(continut), "tip": "poze",
-                          "ora": ora or f"{zi}T10:00:00+00:00"}, rad)
+                          "cos": os.path.join(".cos", zi, *rel.split("/")), "marime": len(continut), "sha256": sha(continut),
+                          "id_fisier": id_fisier(p), "tip": "poze", "ora": ora or f"{zi}T10:00:00+00:00"}, rad)
         return p
 
     def inceput(self, tip, cale, cos, continut, op="op1", ora="2027-02-28T10:00:00+00:00"):
-        """Randul „inceput” al unei operatii intrerupte (fara „gata”)."""
+        """Randul „inceput” al unei operatii intrerupte (fara „gata”); identitatea = a fisierului existent (sursa sau destinatia), altfel una fictiva."""
+        ex = [p for p in (os.path.join(self.rad, *cale.split("/")), os.path.join(self.rad, *cos.split("/"))) if os.path.isfile(p)]
         self.rand_jurnal({"rand": tip, "op": op, "stare": "inceput", "cale": os.path.join(*cale.split("/")), "cos": os.path.join(*cos.split("/")),
-                          "marime": len(continut), "sha256": sha(continut), "ora": ora})
+                          "marime": len(continut), "sha256": sha(continut), "id_fisier": id_fisier(ex[0]) if ex else [1, 1], "ora": ora})
 
     def ruleaza(self, *argv, acum=A0, dupa_plan=None, radacini=None):
         out = io.StringIO()
@@ -304,10 +325,17 @@ class TestCos(Baza):
 
     def test_jurnal_cu_rand_strain_refuz(self):
         p = self.scrie("z/a.jpg", b"a", 400)
+        bun = {"rand": "mutare", "ora": "2027-02-28T10:00:00+00:00", "op": "x", "stare": "gata", "cale": os.path.join("z", "a.jpg"),
+               "cos": os.path.join(".cos", "2027-02-28", "z", "a.jpg"), "sha256": sha(b"a"), "id_fisier": [1, 2]}
+        self.scrie_text(os.path.join(self.rad, cc.JURNAL), json.dumps(bun) + "\n")
+        self.assertEqual(self.ruleaza(), 0)                                    # martor: randul complet e acceptat
+        # format necunoscut (punctul 4, r3): fara „op” / fara „id_fisier” / id gresit = refuz, nu migrare (versiunea veche n-a rulat pe dosarele reale)
         for rand in ({"rand": "altceva", "ora": "2027-02-28T10:00:00+00:00"},
-                     {"rand": "intrare_cos", "ora": "2027-02-28T10:00:00+00:00", "cos": "..\\afara\\a.jpg", "sha256": sha(b"a")},
-                     {"rand": "mutare", "ora": "2027-02-28T10:00:00+00:00", "op": "x", "stare": "gata", "cale": "z\\a.jpg",
-                      "cos": ".cos\\nu-e-zi\\z\\a.jpg", "sha256": sha(b"a")}):
+                     dict(bun, rand="intrare_cos", cos="..\\afara\\a.jpg"),
+                     dict(bun, cos=".cos\\nu-e-zi\\z\\a.jpg"),
+                     {k: v for k, v in bun.items() if k != "op"},
+                     {k: v for k, v in bun.items() if k != "id_fisier"},
+                     dict(bun, id_fisier=[1]), dict(bun, id_fisier=[1, -2]), dict(bun, id_fisier=[1, True]), dict(bun, id_fisier="1-2")):
             self.scrie_text(os.path.join(self.rad, cc.JURNAL), json.dumps(rand) + "\n")
             self.assertEqual(self.ruleaza("--aplica"), 2, rand)
         self.assertTrue(os.path.isfile(p))
@@ -352,25 +380,89 @@ class TestCosInregistrare(Baza):
     def test_inregistrarea_cea_mai_recenta_conteaza(self):
         c = self.in_cos("z/a.jpg", b"a", ora="2027-02-01T10:00:00+00:00")
         self.rand_jurnal({"rand": "intrare_cos", "cos": os.path.join(".cos", "2027-02-01", "z", "a.jpg"), "sha256": sha(b"a"),
-                          "ora": "2027-02-25T10:00:00+00:00"})       # reinregistrat pe 25.02: sters abia de pe 05.03
+                          "id_fisier": id_fisier(c), "ora": "2027-02-25T10:00:00+00:00"})       # reinregistrat pe 25.02: sters abia de pe 05.03
         self.assertEqual(self.ruleaza("--aplica"), 0)
         self.assertEqual(self.citeste(c), b"a")
         self.assertEqual(self.ruleaza("--aplica", acum=A0 + 4 * O_ZI), 0)
         self.assertFalse(os.path.exists(c))
 
+    # --- r3, punctul 2: inregistrarea e a UNUI fisier (identitate + SHA-256), valabila o singura data
+    def asteapta_7_zile_de_la(self, c, ziua):
+        """c sta in cos pana la ziua+7 inclusiv si e sters in ziua+8 (zile fata de A0)."""
+        self.assertEqual(self.ruleaza("--aplica", acum=A0 + (ziua + 7) * O_ZI), 0)
+        self.assertEqual(self.citeste(c), b"a")
+        self.assertEqual(self.ruleaza("--aplica", acum=A0 + (ziua + 8) * O_ZI), 0)
+        self.assertFalse(os.path.exists(c))
+
+    def test_alt_fisier_cu_acelasi_continut_la_aceeasi_cale_asteapta(self):
+        c = self.in_cos("z/a.jpg", b"a")                           # inregistrat pe 01.02 pentru ACEST fisier: gata de sters pe 01.03
+        nou = self.scrie("nou.jpg", b"a", baza=self.dir)           # alt fisier (alt file id, ambele exista deodata), acelasi continut
+        os.replace(nou, c)
+        self.assertEqual(self.ruleaza("--aplica"), 0)
+        self.assertEqual(self.citeste(c), b"a")
+        self.assertEqual((self.rezumat()["cos_fara_inregistrare"], self.rezumat()["treapta2"]["fisiere"]), (1, 0))
+        (i,) = [r for r in self.jurnal() if r["rand"] == "intrare_cos"]
+        self.assertEqual((i["sha256"], i["id_fisier"]), (sha(b"a"), id_fisier(c)))
+        self.asteapta_7_zile_de_la(c, 0)
+
+    def test_reaparut_dupa_stergere_cu_acelasi_file_id_asteapta(self):
+        """Inregistrarea se inchide la stergere: acelasi fisier (aceeasi identitate, prin legatura tare) adus inapoi la aceeasi cale = inregistrare noua."""
+        c = self.in_cos("z/a.jpg", b"a")
+        tare = os.path.join(self.dir, "legatura_tare.jpg")          # in afara radacinii: al doilea nume al aceluiasi fisier
+        os.link(c, tare)
+        self.assertEqual(id_fisier(tare), id_fisier(c))
+        self.assertEqual(self.ruleaza("--aplica"), 0)
+        self.assertFalse(os.path.exists(c))
+        self.assertEqual(self.rezumat()["treapta2"]["efectuate"], 1)
+        os.makedirs(os.path.dirname(c), exist_ok=True)
+        os.rename(tare, c)                                          # acelasi file id + acelasi continut, inapoi in cos
+        self.assertEqual(self.ruleaza("--aplica", acum=A0 + O_ZI), 0)
+        self.assertEqual(self.citeste(c), b"a")
+        self.assertEqual(self.rezumat()["cos_fara_inregistrare"], 1)
+        self.asteapta_7_zile_de_la(c, 1)
+
+    def test_reaparut_dupa_restaurare_asteapta(self):
+        """Inregistrarea se inchide la restaurare: fisierul restaurat (acelasi file id, acelasi continut) pus inapoi in cos de mana = inregistrare noua."""
+        c = self.in_cos("z/a.jpg", b"a")
+        orig = os.path.join(self.rad, "z", "a.jpg")
+        self.assertEqual(self.ruleaza("--restaureaza", c, "--aplica", acum=A0 - 10 * O_ZI), 0)
+        self.assertEqual(self.citeste(orig), b"a"); self.assertFalse(os.path.exists(c))
+        os.makedirs(os.path.dirname(c), exist_ok=True)
+        os.rename(orig, c)
+        self.assertEqual(self.ruleaza("--aplica"), 0)
+        self.assertEqual(self.citeste(c), b"a")
+        self.assertEqual(self.rezumat()["cos_fara_inregistrare"], 1)
+        self.asteapta_7_zile_de_la(c, 0)
+
+    def test_mutarea_noastra_inregistreaza_identitatea(self):
+        p = self.scrie("z/a.jpg", b"a", 400)
+        id_inainte = id_fisier(p)
+        self.assertEqual(self.ruleaza("--aplica"), 0)
+        (m,) = [r for r in self.jurnal() if r["rand"] == "mutare" and r["stare"] == "gata"]
+        self.assertEqual((m["id_fisier"], m["sha256"]), (id_inainte, sha(b"a")))
+        self.assertEqual(id_fisier(self.cos("z/a.jpg")), id_inainte)          # redenumirea pastreaza fisierul (acelasi file id)
+        c = self.cos("z/a.jpg")
+        self.asteapta_7_zile_de_la(c, 0)
+
 
 # ----------------------------------------------------------------------------------------------------------------------- neatinse
 class TestNeatinse(Baza):
     def test_fisierele_scripturilor_radacina_si_ascunsele_neatinse(self):
-        neatinse = [self.scrie(r, b"s", 400) for r in (
-            "manifest.jsonl", ".copiaza_media.lacat", ".parti/x.part", "alarma_sms_stare.json", "radacina.jpg", "pastreaza.txt",
-            "2026-01-01/imagini/manifest.jsonl", "2026-01-01/imagini/y.lacat", "2026-01-01/imagini/z.part", "2026-01-01/imagini/.ascuns.jpg",
-            ".alt/poza.jpg")]
+        # r3: manifestul din radacina e un manifest VALID (randul lui a.jpg). In r2 testul punea „s” in manifest.jsonl, adica un rand nevalid, iar
+        # regula din r2 (manifest cu randuri nevalide = fisierele fara rand valid nu se muta) oprea corect mutarea lui a.jpg: testul era gresit.
         p = self.scrie("2026-01-01/imagini/a.jpg", b"a", 400)
+        man = (json.dumps({"rand": "fisier", "cale_locala": p, "copiat_la": (A0 - 400 * O_ZI).isoformat()}) + "\n").encode("utf-8")
+        continut = {r: b"s" for r in (
+            ".copiaza_media.lacat", ".parti/x.part", "alarma_sms_stare.json", "radacina.jpg", "pastreaza.txt",
+            "2026-01-01/imagini/manifest.jsonl", "2026-01-01/imagini/y.lacat", "2026-01-01/imagini/z.part", "2026-01-01/imagini/.ascuns.jpg",
+            ".alt/poza.jpg")}
+        continut["manifest.jsonl"] = man
+        neatinse = {self.scrie(r, c, 400): c for r, c in continut.items()}
         self.assertEqual(self.ruleaza("--aplica"), 0)
-        for n in neatinse: self.assertEqual(self.citeste(n), b"s", n)
+        for n, c in neatinse.items(): self.assertEqual(self.citeste(n), c, n)
         self.assertFalse(os.path.exists(p))
-        self.assertEqual(self.rezumat()["treapta1"]["efectuate"], 1)
+        rez = self.rezumat()
+        self.assertEqual((rez["treapta1"]["efectuate"], rez["manifest_randuri_nevalide"], rez["fara_dovada_copiere"]), (1, 0, 0))
 
 
 # ----------------------------------------------------------------------------------------------------------------------- proba implicita
@@ -705,6 +797,32 @@ class TestFormeCale(Baza):
         self.scrie_text(self.folosite, s + "\n")
         self.assertEqual(self.ruleaza("--aplica"), 0)
         self.assertTrue(os.path.isfile(a))
+
+    # --- r3, punctul 3: pastreaza.txt si marcajul PASTREAZA.txt cu aceeasi normalizare completa ca folosite.txt
+    def test_pastreaza_txt_cu_nume_scurte_8_3(self):
+        a = self.scrie("dosar cu nume foarte lung/poza cu nume lung.jpeg", b"A", 400)
+        d = self.scrie("alt dosar cu nume lung/sub/x.pdf", b"D", 400)
+        c = self.scrie("al treilea dosar lung/c.jpg", b"C", 400)                  # nelistat: mutat
+        sr, sa, sd = nume_scurt(self.rad), nume_scurt(a), nume_scurt(os.path.join(self.rad, "alt dosar cu nume lung"))
+        ra, rd = (os.path.relpath(x, sr) if sr and x else "" for x in (sa, sd))
+        if "~" not in ra or "~" not in rd: self.skipTest("numele scurte 8.3 sunt oprite pe acest volum")
+        self.scrie_text(os.path.join(self.rad, "pastreaza.txt"), ra + "\n" + rd.replace("\\", "/") + "/\n")   # fisier + dosar, ambele 8.3
+        self.assertEqual(self.ruleaza("--aplica"), 0)
+        self.assertTrue(os.path.isfile(a)); self.assertTrue(os.path.isfile(d)); self.assertFalse(os.path.exists(c))
+        self.assertEqual(self.rezumat()["protejate"]["lista_pastreaza"], 2)
+
+    def test_marcaj_pastreaza_cu_punct_final(self):
+        """PASTREAZA.txt. (creat cu \\\\?\\, punctul final ramane in nume) e tot marcajul: normalizat ca in liste."""
+        a = self.scrie("proiect/a.jpg", b"a", 400)
+        m = "\\\\?\\" + os.path.join(os.path.abspath(self.rad), "proiect", "PASTREAZA.txt.")
+        with open(m, "wb"): pass
+        try:
+            self.assertEqual(self.ruleaza("--aplica"), 0)
+            self.assertTrue(os.path.isfile(a))
+            self.assertEqual(self.rezumat()["protejate"]["dosar_pastreaza"], 1)
+        finally:
+            try: os.remove(m)                                                  # numele cu punct final nu se sterge prin calea obisnuita
+            except OSError: pass
 
     def test_rand_neinterpretabil_refuz_cu_numarul_randului(self):
         a = self.scrie("z/a.jpg", b"A", 400)

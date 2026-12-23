@@ -12,12 +12,15 @@
 #   (manifest.jsonl, daca exista randul), mtime local, data crearii fisierului pe server si data unei restaurari (jurnal). Daca manifestul unei
 #   radacini are randuri nevalide, fisierele fara rand valid din acea radacina NU se muta (numarate: fara_dovada_copiere).
 # - doua trepte: (1) expirat -> mutat in <radacina>\.cos\AAAA-LL-ZZ\<cale relativa>; (2) dupa 7 zile intregi in cos (de la a 8-a zi calendaristica)
-#   -> sters definitiv. Varsta in cos = data INTRARII din jurnalul nostru pentru acel fisier (cale din cos + SHA-256), nu numele dosarului: un fisier
-#   din cos fara inregistrare (sau cu alt continut decat cel inregistrat) nu se sterge, primeste acum o inregistrare si asteapta 7 zile intregi.
+#   -> sters definitiv. Varsta in cos = data INTRARII din jurnalul nostru pentru ACEL fisier (cale din cos + identitate volum / file id + SHA-256),
+#   nu numele dosarului: un fisier din cos fara inregistrare (sau alt fisier / alt continut decat cel inregistrat) nu se sterge, primeste acum o
+#   inregistrare si asteapta 7 zile intregi. Inregistrarea se inchide la stergerea sau restaurarea fisierului (jurnal): un fisier reaparut la aceeasi
+#   cale, chiar cu acelasi continut, primeste inregistrare noua.
 # - nu se ating: fisierele din radacina (manifest.jsonl, jurnalul, pastreaza.txt, starea alarmei SMS), tot ce incepe cu „.” (.cos, .parti, lacatele,
 #   fisiere ascunse), *.lacat, *.part, manifest.jsonl / PASTREAZA.txt oriunde, dosarele cu PASTREAZA.txt (tot subarborele), caile din
 #   <radacina>\pastreaza.txt (relative; fisier sau dosar), fisierele a caror cale completa sau SHA-256 e in lista de folosite (FOLOSITE).
-#   Caile se compara dupa normalizare completa (\\?\, UNC, / sau \, majuscule, punct / spatiu final, nume scurte 8.3 prin calea reala).
+#   Caile se compara dupa normalizare completa (\\?\, UNC, / sau \, majuscule, punct / spatiu final, nume scurte 8.3 prin calea reala), la fel
+#   in folosite.txt, in <radacina>\pastreaza.txt (cai relative: forma textuala + calea reala cand exista) si la numele marcajului PASTREAZA.txt.
 #   Lista de folosite lipsa = fara protectie suplimentara (spus in rezumat); ilizibila / rand neinterpretabil = refuz cu numarul randului.
 # - legaturile (symlink / junction / alt punct de reparare) nu se urmeaza: sarite si raportate. Operatia: fisierul se DESCHIDE fara urmarirea
 #   legaturilor, cu drept de stergere si fara partajare la scriere / stergere (nimeni nu-l poate schimba, muta sau sterge cat e deschis); se
@@ -27,7 +30,8 @@
 # - ceas: in urma fata de ultima rulare (jurnal) / ultima copiere (manifest) / o zi de cos din viitor, sau sarit cu peste 45 de zile de la ultima
 #   rulare = refuz (nimic schimbat).
 # - jurnal append-only <radacina>\curatare_jurnal.jsonl (rulare / mutare / stergere / restaurare / intrare_cos / reconciliere). Operatiile au un id
-#   („op”); randul „inceput” se scrie INAINTE de operatie, „gata” dupa. La pornire, operatiile ramase „inceput” se reconciliaza cu discul
+#   („op”) si identitatea fisierului („id_fisier” = [volum, file id]); randul „inceput” se scrie INAINTE de operatie, „gata” dupa. Un rand fara
+#   „op” / „id_fisier” (sau cu alta forma) = format necunoscut: refuz, nimic atins. La pornire, operatiile ramase „inceput” se reconciliaza cu discul
 #   (mutat / nemutat / sters / nesters / neclar), rezultatul se scrie in jurnal si in rezumat; „neclar” nu se reia automat (fisierul cu acel
 #   continut ramane neatins, numarat in neclare_blocate). Fara jurnal nu se face nimic (scriere esuata = oprire).
 # - o singura instanta: lacat <radacina>\.curata_media.lacat + lacatul copierii (.copiaza_media.lacat) unde exista copierea.
@@ -181,6 +185,21 @@ def cheie_rel(r):
     return os.sep.join(_fara_final(p) for p in n.split(os.sep)).casefold()
 
 
+def cheie_nume(n):
+    """Cheia unui NUME de fisier (marcajul PASTREAZA.txt, fisierele scripturilor): fara punct / spatiu final, majuscule ignorate."""
+    return _fara_final(n).casefold()
+
+
+def chei_rel(r, rel):
+    """Cheile unei cai RELATIVE la radacina r: forma textuala + forma reala (os.path.realpath din radacina: nume scurte 8.3 rezolvate cand calea
+    sau o parte din ea exista), daca ramane sub radacina reala. Aceeasi functie pentru randurile din pastreaza.txt si pentru fisierele comparate (L19)."""
+    k = {cheie_rel(rel)}
+    try: rr = os.path.relpath(os.path.realpath(os.path.join(r.cale, rel)), r.real)
+    except (OSError, ValueError): return k
+    if not (os.path.isabs(rr) or rr in (".", "..") or rr.startswith(".." + os.sep)): k.add(cheie_rel(rr))
+    return k
+
+
 def verifica_cale(r, cale):
     """Verificarea ieftina pe cale (inainte de deschiderea handle-ului): calea sta sub radacina, nicio componenta (de la radacina la fisier) nu e
     legatura / junction, iar calea rezolvata sta sub radacina rezolvata. Altfel Eroare (nimic atins)."""
@@ -194,9 +213,9 @@ def verifica_cale(r, cale):
     if not cm.sub_radacina(r.real, cale): raise Eroare("cale reala in afara radacinii: nimic atins")
 
 
-def in_lista(rel, lista):
-    k = cheie_rel(rel)
-    return any(k == p or k.startswith(p + os.sep) for p in lista)
+def in_lista(r, rel):
+    """Calea relativa rel (fisier) e in <radacina>\\pastreaza.txt (ca fisier sau sub un dosar listat), pe oricare dintre cheile ei."""
+    return any(k == p or k.startswith(p + os.sep) for k in chei_rel(r, rel) for p in r.lista)
 
 
 def e_legatura(cale):
@@ -417,9 +436,10 @@ def citeste_folosite(cale):
     return cai, shauri, n
 
 
-def citeste_lista_pastrare(cale):
-    """<radacina>\\pastreaza.txt: cai RELATIVE la radacina (fisier sau dosar). Lipsa = []. Cale completa / „..” / caractere interzise / ilizibila
-    = ValueError cu numarul randului (refuz)."""
+def citeste_lista_pastrare(r):
+    """<radacina>\\pastreaza.txt: cai RELATIVE la radacina (fisier sau dosar) -> cheile lor (chei_rel: textuala + reala). Lipsa = [].
+    Cale completa / „..” / caractere interzise / ilizibila = ValueError cu numarul randului (refuz)."""
+    cale = os.path.join(r.cale, LISTA_PASTRARE)
     if not os.path.lexists(cale): return []
     rez = []
     for i, l in enumerate(citeste_text(cale).splitlines(), 1):
@@ -429,7 +449,7 @@ def citeste_lista_pastrare(cale):
         if os.path.isabs(n) or os.path.splitdrive(n)[0] or n.startswith(os.sep) or n in (".", "..") or n.startswith(".." + os.sep) \
                 or RE_INTERZISE.search(n) or ":" in n or any(p not in (".", "..") and not _fara_final(p) for p in n.split(os.sep)):
             raise ValueError(f"pastreaza.txt: randul {i} nu e o cale relativa interpretabila sub radacina")
-        rez.append(cheie_rel(n))
+        rez.extend(sorted(chei_rel(r, n)))
     return rez
 
 
@@ -467,6 +487,12 @@ def _rel_jurnal(s, din_cos):
     elif len(p) < 2 or p[0].startswith("."): raise ValueError
 
 
+def _id_jurnal(v):
+    """Identitatea fisierului din jurnal: [volum, file id], intregi nenegativi -> tuplu (forma comparata cu identitate(cale)[:2]). Altfel ValueError."""
+    if not (isinstance(v, list) and len(v) == 2 and all(type(x) is int and x >= 0 for x in v)): raise ValueError
+    return tuple(v)
+
+
 def _valideaza_rand(o):
     """Forma unui rand din jurnal; ora (ts). Alta forma = ValueError / KeyError / TypeError."""
     if not isinstance(o, dict) or o.get("rand") not in RANDURI_JURNAL: raise ValueError
@@ -474,6 +500,7 @@ def _valideaza_rand(o):
     if o["rand"] == "rulare": return t
     _rel_jurnal(o["cos"], True)
     if not (isinstance(o["sha256"], str) and RE_SHA_JURNAL.fullmatch(o["sha256"])): raise ValueError
+    _id_jurnal(o["id_fisier"])
     if o["rand"] == "intrare_cos": return t
     _rel_jurnal(o["cale"], False)
     if not (isinstance(o["op"], str) and o["op"]): raise ValueError
@@ -483,19 +510,29 @@ def _valideaza_rand(o):
     return t
 
 
-def _intrare_cos(r, cos, ts, sha):
-    """Inregistrarea de intrare in cos: pe cale (cheie_rel), cea mai recenta castiga."""
+def _intrare_cos(r, cos, ts, sha, idf):
+    """Inregistrarea de intrare in cos pentru UN fisier: cale din cos (cheie_rel) -> (ts, sha256, (volum, file id)). Randurile se citesc in ordinea
+    jurnalului: o inregistrare noua pe aceeasi cale o inlocuieste pe cea veche (pentru acelasi fisier si acelasi continut ramane cea mai recenta ora)."""
     k = cheie_rel(cos)
-    if k not in r.intrari_cos or ts >= r.intrari_cos[k][0]: r.intrari_cos[k] = (ts, sha)
+    v = r.intrari_cos.get(k)
+    if v is not None and v[1:] == (sha, idf): ts = max(ts, v[0])
+    r.intrari_cos[k] = (ts, sha, idf)
 
 
-def aplica_reconciliere(r, tip, cale, cos, sha, rezultat, ts):
+def _inchide_cos(r, cos):
+    """Fisierul a iesit din cos prin noi (sters / restaurat): inregistrarea caii se inchide; ce reapare acolo primeste inregistrare noua."""
+    r.intrari_cos.pop(cheie_rel(cos), None)
+
+
+def aplica_reconciliere(r, tip, cale, cos, sha, idf, rezultat, ts):
     """Efectul unui rezultat de reconciliere (din jurnal sau de acum; aceeasi functie: L19): mutat in cos = intrare in cos la `ts`; restaurat =
-    termen nou; neclar = continutul nu se mai atinge automat pe niciuna dintre cele doua cai."""
-    if rezultat == "mutat" and tip == "mutare": _intrare_cos(r, cos, ts, sha)
+    termen nou + inregistrarea din cos inchisa; sters = inregistrarea inchisa; neclar = continutul nu se mai atinge automat pe niciuna dintre cai."""
+    if rezultat == "mutat" and tip == "mutare": _intrare_cos(r, cos, ts, sha, idf)
     if rezultat == "mutat" and tip == "restaurare":
         k = cheie_rel(cale)
         r.restaurari[k] = max(r.restaurari.get(k, ts), ts)
+        _inchide_cos(r, cos)
+    if rezultat == "sters" and tip == "stergere": _inchide_cos(r, cos)
     if rezultat == "neclar":
         for p in (cale, cos): r.neclare.setdefault(cheie_rel(p), set()).add(sha)
 
@@ -522,15 +559,16 @@ def citeste_jurnal(r):
         if rand in OPERATII:
             if o["stare"] == "inceput": inceputuri.setdefault(o["op"], o)
             else: inchise.add(o["op"])
-            if rand == "mutare" and o["stare"] == "gata": _intrare_cos(r, o["cos"], t, o["sha256"])
+            if rand == "mutare" and o["stare"] == "gata": _intrare_cos(r, o["cos"], t, o["sha256"], _id_jurnal(o["id_fisier"]))
+            if rand in ("stergere", "restaurare") and o["stare"] == "gata": _inchide_cos(r, o["cos"])
             if rand == "restaurare":
                 k = cheie_rel(o["cale"])
                 r.restaurari[k] = max(r.restaurari.get(k, t), t)
         elif rand == "intrare_cos":
-            _intrare_cos(r, o["cos"], t, o["sha256"])
+            _intrare_cos(r, o["cos"], t, o["sha256"], _id_jurnal(o["id_fisier"]))
         elif rand == "reconciliere":
             inchise.add(o["op"])
-            aplica_reconciliere(r, o["tip"], o["cale"], o["cos"], o["sha256"], o["rezultat"], t)
+            aplica_reconciliere(r, o["tip"], o["cale"], o["cos"], o["sha256"], _id_jurnal(o["id_fisier"]), o["rezultat"], t)
     r.deschise = [o for op, o in inceputuri.items() if op not in inchise]
 
 
@@ -560,7 +598,7 @@ def reconciliaza(r, o):
 
 def rand_reconciliere(o, rezultat, ora):
     return {"rand": "reconciliere", "op": o["op"], "tip": o["rand"], "cale": o["cale"], "cos": o["cos"], "sha256": o["sha256"],
-            "rezultat": rezultat, "ora": ora}
+            "id_fisier": o["id_fisier"], "rezultat": rezultat, "ora": ora}
 
 
 # ----------------------------------------------------------------------------------------------------------------------- radacini
@@ -593,10 +631,10 @@ def verifica_radacina(cale):
 def incarca(r):
     """Listele si istoricul radacinii, citite SUB lacat. Ilizibile = Refuz."""
     try:
-        r.lista = citeste_lista_pastrare(os.path.join(r.cale, LISTA_PASTRARE))
+        r.lista = citeste_lista_pastrare(r)
         r.copiat_la, r.manifest_nevalide = date_copiere(os.path.join(r.cale, cm.MANIFEST))
         citeste_jurnal(r)
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError) as e:                               # include randurile fara „op” / „id_fisier”: format necunoscut
         raise Refuz(COD_ARGUMENTE, f"{r.cale}: {type(e).__name__}: {e}")
 
 
@@ -622,7 +660,7 @@ def parcurge(baza, rez, e_radacina):
             with os.scandir(dosar) as it: intrari = sorted(it, key=lambda e: e.name)
         except OSError as e:
             rez["erori"] += 1; cm._afis({"eroare": f"dosar necitit: {type(e).__name__}", "dosar": dosar}); continue
-        if (rel or not e_radacina) and any(e.name.casefold() == MARCAJ for e in intrari): marcat = True
+        if (rel or not e_radacina) and any(cheie_nume(e.name) == MARCAJ for e in intrari): marcat = True
         for e in intrari:
             r = os.path.join(rel, e.name) if rel else e.name
             if e.name.startswith("."):
@@ -634,7 +672,7 @@ def parcurge(baza, rez, e_radacina):
                 stiva.append((e.path, r, marcat)); continue
             if not e.is_file(follow_symlinks=False): continue
             if e_radacina and not rel: continue                       # fisierele din radacina: niciodata
-            n = e.name.casefold()
+            n = cheie_nume(e.name)
             if n in NEATINSE or n.endswith(SUFIXE_NEATINSE): continue
             yield e.path, r, marcat
 
@@ -646,7 +684,7 @@ def marcat_in_original(r, rel):
         cur = os.path.join(cur, p)
         if e_legatura(cur) or not os.path.isdir(cur): return False
         try:
-            if any(n.casefold() == MARCAJ for n in os.listdir(cur)): return True
+            if any(cheie_nume(n) == MARCAJ for n in os.listdir(cur)): return True
         except OSError:
             return True
     return False
@@ -655,7 +693,7 @@ def marcat_in_original(r, rel):
 def protejat(r, rel, marcat, fol, cai):
     """Motivul de pastrare (fara SHA) sau None."""
     if marcat: return "dosar_pastreaza"
-    if in_lista(rel, r.lista): return "lista_pastreaza"
+    if in_lista(r, rel): return "lista_pastreaza"
     if fol is not None and any(k in fol[0] for c in cai for k in chei_cale(c)): return "folosite"
     return None
 
@@ -727,7 +765,11 @@ def scaneaza_treapta2(r, azi, fol, rez, plan, viitor):
             try: st = os.lstat(cale)
             except OSError as e:
                 rez["erori"] += 1; cm._afis({"eroare": f"stat: {type(e).__name__}", "cale": cale}); continue
-            inreg = r.intrari_cos.get(cheie_rel(cos_rel))                # (ts, sha) din jurnal: varsta in cos, NU numele dosarului
+            inreg = r.intrari_cos.get(cheie_rel(cos_rel))                # (ts, sha, id) din jurnal: varsta in cos, NU numele dosarului
+            try: id_acum = identitate(cale)[:2]
+            except (OSError, Eroare) as e:
+                rez["erori"] += 1; cm._afis({"eroare": f"fisier necitit: {type(e).__name__}", "cale": cale}); continue
+            if inreg is not None and inreg[2] != id_acum: inreg = None       # alt fisier la aceeasi cale: inregistrarea nu e a lui
             if inreg is not None and not gata_de_sters(azi, zi_din_ts(inreg[0])):
                 rez["cos_in_asteptare"]["fisiere"] += 1; rez["cos_in_asteptare"]["octeti"] += st.st_size; continue
             orig = os.path.join(r.cale, rel)
@@ -737,11 +779,12 @@ def scaneaza_treapta2(r, azi, fol, rez, plan, viitor):
                 cm._afis({"avertisment": "in cos, dar marcat de pastrat: nesters (restaureaza-l cu --restaureaza)", "cale": cale}); continue
             idf, h = _sha_id(cale, rez)
             if h is None: continue
-            if inreg is None or inreg[1] != h:                            # fara inregistrare / alt continut: inregistrat acum, asteapta 7 zile
+            if inreg is None or inreg[1:] != (h, idf[:2]):                # fara inregistrare / alt fisier / alt continut: inregistrat acum, 7 zile
                 rez["cos_fara_inregistrare"] += 1
                 rez["cos_in_asteptare"]["fisiere"] += 1; rez["cos_in_asteptare"]["octeti"] += st.st_size
-                r.intrari_noi.append({"cos": cos_rel, "sha256": h, "marime": st.st_size})
-                cm._afis({"avertisment": "in cos fara inregistrare de intrare (sau cu alt continut): nesters, asteapta 7 zile de acum", "cale": cale})
+                r.intrari_noi.append({"cos": cos_rel, "sha256": h, "id_fisier": list(idf[:2]), "marime": st.st_size})
+                cm._afis({"avertisment": "in cos fara inregistrare de intrare (sau alt fisier / alt continut): nesters, asteapta 7 zile de acum",
+                          "cale": cale})
                 continue
             if fol is not None and h in fol[1]:
                 rez["protejate"]["folosite"] += 1
@@ -810,7 +853,7 @@ def _op_cu_reconciliere(r, inceput, ora, rez, operatie):
 
 
 def inregistreaza_reconciliere(r, o, rezultat, ora, rez, scrie):
-    aplica_reconciliere(r, o["rand"], o["cale"], o["cos"], o["sha256"], rezultat, tc.din_iso(ora).timestamp())
+    aplica_reconciliere(r, o["rand"], o["cale"], o["cos"], o["sha256"], _id_jurnal(o["id_fisier"]), rezultat, tc.din_iso(ora).timestamp())
     rez["reconciliate"][rezultat] += 1
     rand = rand_reconciliere(o, rezultat, ora)
     if scrie: _jurnal(r, rand)
@@ -823,7 +866,7 @@ def executa(x, azi, ora, rez):
     r = x["rad"]
     rand = "mutare" if x["treapta"] == 1 else "stergere"
     baza = {"op": uuid.uuid4().hex, "treapta": x["treapta"], "cale": x["rel"], "cos": x["cos"], "marime": x["marime"], "sha256": x["sha256"],
-            "tip": x["tip"], "ora": ora}
+            "id_fisier": list(x["id"][:2]), "tip": x["tip"], "ora": ora}
     if x["treapta"] == 1:
         def operatie(inainte): muta_verificat(r, x["rel_rad"], x["cos"].split(os.sep), x["id"], inainte)
     else:
@@ -1039,7 +1082,7 @@ def _restaureaza_sub_lacat(r, c, parti, acum, rez, proba):
         try:
             idf = identitate(cale)
             baza = {"rand": "restaurare", "op": uuid.uuid4().hex, "cale": rel, "cos": cos_rel, "marime": os.lstat(cale).st_size,
-                    "sha256": cm.sha_local(cale), "ora": ora}
+                    "sha256": cm.sha_local(cale), "id_fisier": list(idf[:2]), "ora": ora}
             cm.repara_coada_manifest(r.jurnal)
             _op_cu_reconciliere(r, dict(baza, stare="inceput"), ora, {"reconciliate": {k: 0 for k in REZULTATE}},
                                 lambda inainte: muta_verificat(r, cos_rel, rp, idf, inainte))
