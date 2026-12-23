@@ -70,6 +70,11 @@ function tura(rol, continut) {
     a.insertBefore(w, h); w.appendChild(h); w.appendChild(d);
     a.insertAdjacentHTML('beforeend', '<img alt="" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">');
   }
+  if (rol === 'u' && C.img_umbra_in_articol) {   // r14: imaginea intr-un shadow root deschis al unui element din tura
+    const g = document.createElement('div');
+    a.appendChild(g);
+    g.attachShadow({ mode: 'open' }).innerHTML = '<img alt="" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">';
+  }
   if (rol === 'u') {
     // mesajul nostru: bara cu butoane text (Copy / Edit message) in aceeasi tura; un mesaj lung poate fi afisat restrans
     const bara = document.createElement('div');
@@ -110,6 +115,13 @@ if (C.reflectie_ns) {        // r11: atribut cu namespace si acelasi nume, pus i
   f.appendChild(d);
   d.lastChild.setAttributeNS('urn:paw:test', 'aria-labelledby', 'masca');
   d.lastChild.ariaLabelledByElements = [d.children[1]];
+}
+if (C.umbra_atas) {          // r14: canvas / iframe gol intr-un shadow root deschis IMBRICAT din formular
+  const g = document.createElement('div');
+  f.appendChild(g);
+  const r1 = g.attachShadow({ mode: 'open' });
+  r1.innerHTML = '<div></div>';
+  r1.firstChild.attachShadow({ mode: 'open' }).innerHTML = C.umbra_atas;
 }
 // r11: handlerul `input` al stergerii reconstruieste sincron caseta (card / alt text) si selecteaza tot continutul
 if (C.la_stergere) ed.addEventListener('input', (e) => {
@@ -215,7 +227,8 @@ def pagina(sc, cale):
            "umbra_rand": sc.get("umbra_rand", False), "umbra_caseta": sc.get("umbra_caseta", False),
            "slot_manual": sc.get("slot_manual", False), "card_la_focus": sc.get("card_la_focus", False),
            "reflectie": sc.get("reflectie", False), "reflectie_ns": sc.get("reflectie_ns", False),
-           "la_stergere": sc.get("la_stergere", "")}
+           "la_stergere": sc.get("la_stergere", ""), "umbra_atas": sc.get("umbra_atas", ""),
+           "img_umbra_in_articol": sc.get("img_umbra_in_articol", False)}
     forma = {"card": ('<div class="card"><svg width="16" height="16"><rect width="16" height="16"></rect></svg><span>contract.pdf</span>'
                       '<button type="button" aria-label="Delete file">x</button></div>'),
              "pastila": '<span class="pill">Coder: Websites, Apps &amp; Agents</span>',
@@ -1146,6 +1159,34 @@ class Browser(unittest.TestCase):
                 self.ev.clear()
                 self.sc = {"fisier": '<input type="file" hidden>' + extra, "css": css}
                 self.refuz_dinamic_si_calibrat(semn)
+
+    # --- r14 (Jakarinos r13) ---
+    def test_canvas_sau_iframe_in_shadow_root_imbricat_refuzat(self):
+        # P2: canvas / iframe gol intr-un shadow root deschis imbricat din formular; forma paginii e adaugata la calibrare, deci
+        # refuzul vine din cautarea semnelor de atasament (care intra acum si in shadow root-uri)
+        for html, semn in (("<canvas></canvas>", "canvas"), ("<iframe></iframe>", "iframe")):
+            with self.subTest(semn=semn):
+                self.ev.clear()
+                self.sc = {"umbra_atas": html}
+                pg = self.ctx.new_page()
+                pg.goto("https://chatgpt.com/")
+                pg.wait_for_selector("#ed")
+                am = pg.evaluate(gp.JS_STARE, MODEL)["amprenta"]
+                pg.close()
+                self.ev.clear()
+                with mock.patch.object(gp, "AMPRENTE_FORM", self.amprente + [am]):
+                    self.refuz_fara_trimitere("ciorna_cu_atasamente", semn)
+                self.assertNotIn("input", self.ev)
+
+    def test_imagine_in_shadow_root_din_tura_noastra(self):
+        # P2: dupa Send, o imagine intr-un shadow root deschis din tura mesajului nostru -> incert, fara succes
+        self.sc = {"img_umbra_in_articol": True}
+        url, e, out = self.trimite()
+        self.assertIsNotNone(e, out)
+        self.assertEqual(e.cod, "trimitere_incerta", out)
+        self.assertIn("semne de atasament", e.detaliu)
+        self.assertNotIn("GPT_CHAT_URL", out)
+        self.assertEqual(self.ev.count("send_click"), 1)
 
     def test_conversatie_disparuta_la_continuare(self):
         # tinta valida, dar pagina ajunge in alta parte (redirect simulat prin url-ul paginii) -> refuz inainte de scriere

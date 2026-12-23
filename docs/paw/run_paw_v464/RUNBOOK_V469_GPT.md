@@ -82,7 +82,8 @@ Pasul de scriere repeta TOATA verificarea dupa ce pune cursorul in caseta, in ac
 data DUPA stergerea ciornei, inainte de inserare (caseta trebuie sa fie goala, de forma calibrata, cu cursorul in ea); o
 legatura setata prin proprietate conteaza doar cu atributul real (fara namespace) completat. Markerele de derulare ale
 coloanelor (`::column::scroll-marker`, necitibile), orice `<details>` si orice select personalizat (`appearance:
-base-select`; pseudo-elementele lor imbricate nu se pot citi) = refuz mereu.
+base-select`; pseudo-elementele lor imbricate nu se pot citi) = refuz mereu. Semnele de atasament (imagine, canvas,
+iframe ...) se cauta si in shadow root-urile deschise, la orice adancime, in formular si in tura mesajului nostru.
 Se ruleaza `stare` in PATRU stari, fara niciun fisier pus: (1) chat nou, caseta goala; (2) chat nou, caseta cu un text LIPIT
 de mana (Ctrl+V; cateva randuri, un rand gol, un rand indentat cu spatii), NETRIMIS; (3) conversatia, caseta goala; (4)
 conversatia, cu acelasi text lipit, netrimis; in starile (2) si (4) se ruleaza `stare` si dupa ce textul e sters de mana
@@ -166,7 +167,7 @@ Write-Host 'OK pas2 v4.6.9'
 Asteptat: hash-urile de baza trec; diff-ul pe `install.ps1` = doar linia `$files`; pe `run_paw.ps1` = exact diff-ul din PR fata
 de `bin` (antet v4.6.9, `$TOOLS` fara cop si cu gpt / gpt-inchide, `$GPTPW`, `VerificaCanalGpt`, `GptUrl`, registrul cu
 parametru, validarea cop / gpt, ramurile `gpt-inchide` / `gpt`, `GptCod`). Testele: Edge headless LOCAL (fara retea, fara 9333)
-- `test_gpt_pw.py` 101 OK, `test_run_paw_gpt.py` 20 OK, `test_run_paw_v46_pe_gpt.py` 6 OK (foloseste si folderul vecin
+- `test_gpt_pw.py` 103 OK, `test_run_paw_gpt.py` 20 OK, `test_run_paw_v46_pe_gpt.py` 6 OK (foloseste si folderul vecin
 `run_paw_v46` din aceeasi livrare). Orice alta linie sau test picat = STOP.
 
 ## 3. Mentenanta (A)

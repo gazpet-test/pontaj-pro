@@ -206,6 +206,17 @@ const blocaj = (ed) => {
 };
 const ATAS = 'img, picture, video, audio, canvas, object, embed, iframe, [data-testid*="attachment" i], ' +
   '[data-testid*="file-tile" i], [aria-label^="Remove" i]';
+// cautarea semnelor de atasament intra si in shadow root-urile DESCHISE, la orice adancime (querySelectorAll nu intra), r14
+const adanc = (rad, sel) => {
+  const rez = [];
+  const umbla = (r) => {
+    for (const x of r.querySelectorAll(sel)) rez.push(x);
+    if (r.shadowRoot) umbla(r.shadowRoot);
+    for (const h of r.querySelectorAll('*')) if (h.shadowRoot) umbla(h.shadowRoot);
+  };
+  umbla(rad);
+  return rez;
+};
 const semn = (el) => el.tagName.toLowerCase() + (el.getAttribute('class') ? '.' + el.getAttribute('class').trim().split(/\s+/).join('.') : '') +
   (el.getAttribute('aria-label') ? '[aria-label=' + el.getAttribute('aria-label') + ']' : '') +
   (el.getAttribute('data-testid') ? '[data-testid=' + el.getAttribute('data-testid') + ']' : '');
@@ -527,8 +538,8 @@ const stare = (model) => {
   s.send_n = send.length;
   s.send_activ = send.length === 1 && !send[0].disabled && send[0].getAttribute('aria-disabled') !== 'true';
   s.stop_n = Array.from((f || document).querySelectorAll('button[aria-label^="Stop"]')).filter(vizibil).length;
-  const at = f ? Array.from(f.querySelectorAll(ATAS)) : [];
-  const fis = f ? Array.from(f.querySelectorAll('input[type=file]')).filter((x) => x.files && x.files.length > 0) : [];
+  const at = f ? adanc(f, ATAS) : [];
+  const fis = f ? adanc(f, 'input[type=file]').filter((x) => x.files && x.files.length > 0) : [];
   s.atasamente = at.length + fis.length;
   s.atasamente_detalii = at.concat(fis).slice(0, 5).map(semn);
   dinamic = [];
@@ -558,7 +569,7 @@ const stare = (model) => {
   // stricta delimiteaza doar "Show more"); dupa confirmare, ultima tura "You said:" e a noastra. Un container prea larg da cel mult
   // un refuz in plus (partea sigura), niciodata un atasament scapat.
   const turaMareU = ultU ? tura(ultU.el, m.rez, rad, ed) : null;
-  s.atasamente_u = turaMareU ? turaMareU.querySelectorAll(ATAS).length : 0;
+  s.atasamente_u = turaMareU ? adanc(turaMareU, ATAS).length : 0;
   // pentru calibrare: textul turei stricte (cu titlul) trebuie sa cuprinda tot mesajul nostru
   s.lung_user_stricta = turaU ? canon(textFara(turaU)).length : 0;
   return [s, { send: send.length === 1 ? send[0] : null, ultU: turaU }];
