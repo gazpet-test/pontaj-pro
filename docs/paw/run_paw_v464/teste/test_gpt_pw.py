@@ -93,10 +93,11 @@ ed.addEventListener('input', () => {
   raport('input');
   if (C.trunchiaza && ed.innerText.length > C.trunchiaza) ed.textContent = ed.innerText.slice(0, C.trunchiaza);
   if (C.aplatizeaza) ed.textContent = ed.innerText.replace(/\\n+/g, ' ');
-  if (C.ascuns && !ed.querySelector('.ascuns')) ed.insertAdjacentHTML('beforeend', '<p class="ascuns">ADAOS ASCUNS</p>');
+  if (C.ascuns && !C.ascuns_pus) { C.ascuns_pus = 1; ed.insertAdjacentHTML('beforeend', '<p>ADAOS ASCUNS</p>'); }
   if (C.pastila_editor && !ed.querySelector('[contenteditable=false]')) ed.insertAdjacentHTML('afterbegin', '<span contenteditable="false">Coder</span>');
   if (C.editor_card) ed.setAttribute('data-file-id', 'uploaded-123');      // r6: atasamentul pe radacina casetei, dupa scriere
   if (C.atr_in_caseta && !ed.querySelector('[data-file-id]')) ed.insertAdjacentHTML('beforeend', '<span data-file-id="uploaded-123"></span>');
+  if (C.clasa_in_caseta && !ed.querySelector('.uploaded-file-123')) ed.insertAdjacentHTML('beforeend', '<span class="uploaded-file-123"></span>');
   vizSend();
 });
 send.addEventListener('click', () => {
@@ -171,7 +172,8 @@ def pagina(sc, cale):
            "pastila_editor": sc.get("pastila_editor", False), "login_dupa": sc.get("login_dupa", False),
            "alta_conv": UUID_VECHI if sc.get("alta_conv") else "", "svg": SVG, "intarziere": sc.get("intarziere", 200),
            "panou_vecin": sc.get("panou_vecin", False), "img_in_articol": sc.get("img_in_articol", False),
-           "editor_card": sc.get("editor_card", False), "atr_in_caseta": sc.get("atr_in_caseta", False)}
+           "editor_card": sc.get("editor_card", False), "atr_in_caseta": sc.get("atr_in_caseta", False),
+           "clasa_in_caseta": sc.get("clasa_in_caseta", False)}
     forma = {"card": ('<div class="card"><svg width="16" height="16"><rect width="16" height="16"></rect></svg><span>contract.pdf</span>'
                       '<button type="button" aria-label="Delete file">x</button></div>'),
              "pastila": '<span class="pill">Coder: Websites, Apps &amp; Agents</span>',
@@ -223,10 +225,10 @@ class Browser(unittest.TestCase):
         except Exception:
             cls.pw.stop()
             raise
-        cls.amprente = cls.calibreaza()
+        cls.amprente, cls.elemente = cls.calibreaza()
         cls.timpi = [mock.patch.object(gp, k, v) for k, v in
                      (("PAS_MS", 100), ("PAS_SCURT_MS", 100), ("PAGINA_S", 2), ("TEXT_S", 1), ("CONFIRMARE_S", 2),
-                      ("AMPRENTE_FORM", cls.amprente))]
+                      ("AMPRENTE_FORM", cls.amprente), ("ELEMENTE_CASETA", cls.elemente))]
         for t in cls.timpi:
             t.start()
 
@@ -235,7 +237,7 @@ class Browser(unittest.TestCase):
         # ca pasul 0 al RUNBOOK-ului: `stare` pe pagina (falsa) implicita, cu caseta goala si cu un text scris, pe chat nou si pe o
         # conversatie; amprentele rezultate sunt "calibrarea" paginii false. Formatul amprentei e fixat separat, scris de mana.
         ctx = cls.b.new_context()
-        rez, sc = [], {"ture": [["u", "x"], ["a", "<p>y</p>"]]}
+        rez, el, sc = [], set(), {"ture": [["u", "x"], ["a", "<p>y</p>"]]}
         ctx.route("**/*", lambda r: r.fulfill(status=200, content_type="text/html; charset=utf-8",
                                               body=pagina(sc, urlparse(r.request.url).path))
                   if urlparse(r.request.url).hostname == "chatgpt.com" else r.abort())
@@ -247,14 +249,17 @@ class Browser(unittest.TestCase):
                     pg.goto(url)
                     pg.wait_for_selector("#ed")
                     rez.append(pg.evaluate(gp.JS_STARE, MODEL)["amprenta"])
-                    assert pg.evaluate(gp.JS_SCRIE, "calibrare\nrandul 2") == ""     # si dupa ce scriem noi
+                    # si dupa ce scriem noi: mai multe randuri, un rand gol, un rand indentat (ca textul lipit de mana)
+                    assert pg.evaluate(gp.JS_SCRIE, "calibrare\n\nrandul 2\n    indentat") == ""
                     pg.wait_for_timeout(200)
-                    rez.append(pg.evaluate(gp.JS_STARE, MODEL)["amprenta"])
+                    st = pg.evaluate(gp.JS_STARE, MODEL)
+                    rez.append(st["amprenta"])
+                    el.update(st["elemente_caseta"])
                     pg.close()
         finally:
             ctx.close()
-        assert all(rez), "calibrarea paginii false: amprenta goala"
-        return sorted(set(rez))
+        assert all(rez) and el, "calibrarea paginii false: amprenta / elementele casetei goale"
+        return sorted(set(rez)), sorted(el)
 
     @classmethod
     def tearDownClass(cls):
@@ -367,14 +372,20 @@ class Browser(unittest.TestCase):
         self.assertNotIn("send_click", self.ev)
 
     def test_text_ascuns_in_caseta_refuzat(self):
-        # ascuns prin foaia de stil (clasa e permisa in caseta): trece de verificarea structurii, il prinde textul intreg
-        self.sc = {"ascuns": True, "css": ".ascuns { display: none; }"}
+        # un paragraf obisnuit (element calibrat), ascuns din foaia de stil: trece de verificarea structurii, il prinde textul intreg
+        self.sc = {"ascuns": True, "css": "#ed > p:last-child:not(:first-child) { display: none; }"}
         e = self.refuz_fara_trimitere("text_neintrat", "ascuns")
         self.assertIn("input", self.ev)
 
     def test_pastila_in_caseta_refuzata(self):
         self.sc = {"pastila_editor": True}
         self.refuz_fara_trimitere("editor_continut_necunoscut", "span")
+
+    def test_pastila_in_ciorna_refuzata_inainte_de_scriere(self):
+        # o "pastila" needitabila deja in caseta: refuz INAINTE de orice scriere (verificarea pe taguri / editabil)
+        self.sc = {"ciorna": '<p><span contenteditable="false">Coder</span></p>'}
+        self.refuz_fara_trimitere("editor_continut_necunoscut", "span")
+        self.assertNotIn("input", self.ev)
 
     def test_card_de_fisier_necunoscut_refuzat(self):
         # r2 (P1-3): card de fisier fara semnele stiute (div + svg + "Delete file", fara data-testid / img / input cu fisiere)
@@ -572,7 +583,7 @@ class Browser(unittest.TestCase):
 
     def test_imagine_de_fundal_in_formular_refuzata(self):
         self.sc = {"forma": "fundal"}
-        self.refuz_fara_trimitere("forma_necunoscuta", "element imagine=url(")
+        self.refuz_fara_trimitere("forma_necunoscuta", "element background-image=url(")
 
     def test_cod_cu_buton_in_pre_pastreaza_structura(self):
         # P1-3: nod text direct in <pre>, langa butonul "Copy code": randurile, indentarea si spatiile duble raman exact
@@ -675,7 +686,7 @@ class Browser(unittest.TestCase):
 
     def test_masca_refuzata(self):
         self.sc = {"forma": "masca"}
-        self.refuz_fara_trimitere("forma_necunoscuta", "element imagine=url(")
+        self.refuz_fara_trimitere("forma_necunoscuta", "mask-image=url(")
 
     def test_atasament_in_tura_in_afara_blocului_de_text(self):
         # P1-2, structura exacta din verdict: article > div(titlu, mesaj) + img; raspunsul intr-o tura separata dupa articol.
@@ -692,7 +703,7 @@ class Browser(unittest.TestCase):
     # --- r5 (Jakarinos r4) ---
     def test_miniatura_pe_pseudo_element_cu_content_gol_refuzata(self):
         self.sc = {"forma": "pseudo_fundal"}
-        e = self.refuz_fara_trimitere("forma_necunoscuta", "{::before imagine=url(")
+        e = self.refuz_fara_trimitere("forma_necunoscuta", "{::before background-image=url(")
         self.assertNotIn("input", self.ev)
 
     def test_atasament_pe_radacina_formularului_refuzat(self):
@@ -722,10 +733,10 @@ class Browser(unittest.TestCase):
             '0 form data-a="1" id="x"',
             '1 div class="ed" contenteditable="true"',
             '2 [continutul casetei]',
-            '1 button aria-label="Send" style="height:#px" type="button"',
+            '1 button aria-label="Send" style="height:12px" type="button"',
             '2 svg width="16"',
             '3 path d="M0 0"',
-            '1 span aria-labelledby="<id> lbl" id="<id>"',
+            '1 span aria-labelledby="<id1> lbl" id="<id1>"',
             '2 #text "text"'])
         self.assertEqual(self.amprenta_pe(html), asteptat)
 
@@ -740,7 +751,8 @@ class Browser(unittest.TestCase):
                 ("() => { const d = new DataTransfer(); d.items.add(new File(['x'], 'a.txt')); document.getElementById('fi').files = d.files; }",
                  ".fisiere=1"),
                 ("() => { document.getElementById('t').innerHTML = '<div data-file-id=\"u1\">contract.pdf</div>'; }", "template="),
-                ("() => { document.getElementById('g').attachShadow({ mode: 'open' }).innerHTML = '<span>contract.pdf</span>'; }", "shadow="),
+                ("() => { document.getElementById('g').attachShadow({ mode: 'open' }).innerHTML = '<span>contract.pdf</span>'; }",
+                 "#shadow-root open"),
                 ("() => { const s = document.createElement('style'); s.textContent = '#b::after { content: \"\"; border: 1px solid; }'; "
                  "document.head.appendChild(s); }", '{::after content=""}')):
             a1 = self.amprenta_pe(baza, js)
@@ -786,8 +798,8 @@ class Browser(unittest.TestCase):
     def test_css_din_foaia_de_stil_pe_elemente_existente(self):
         # fara niciun element nou: miniatura pe ::before al butonului Send, masca pe formular, content pe ::before al formularului
         for css, semn in (("#send::before { content: \"\"; display: block; width: 64px; height: 64px; background-image: url('%s'); }" % GIF,
-                           "{::before imagine=url("),
-                          ("#f { -webkit-mask-image: url('%s'); }" % GIF, "{element imagine=url("),
+                           "{::before background-image=url("),
+                          ("#f { -webkit-mask-image: url('%s'); }" % GIF, "{element mask-image=url("),
                           ("#f::before { content: 'contract.pdf'; }", '{::before content="contract.pdf"}')):
             with self.subTest(semn=semn):
                 self.ev.clear()
@@ -798,6 +810,66 @@ class Browser(unittest.TestCase):
         with mock.patch.object(gp, "AMPRENTE_FORM", []):
             e = self.refuz_fara_trimitere("forma_necunoscuta", "(0 calibrate)")
         self.assertNotIn("input", self.ev)
+
+    # --- r7 (Jakarinos r6): probe DIFERENTIALE - doua stari distincte trebuie sa dea amprente diferite ---
+    def test_amprenta_deosebeste_starile_r6(self):
+        cazuri = [
+            # P1-1: style exact (proprietati personalizate, dimensiuni, chenar)
+            ('<form><div contenteditable="true"></div><div id="d" style="--file-id:0;width:0px;height:0px;border:0px solid"></div></form>',
+             "() => { document.getElementById('d').setAttribute('style', '--file-id:123;width:20px;height:26px;border:1px solid'); }",
+             "--file-id:123"),
+            # P1-1: relatia dintre referinta si tinta se pastreaza (alt id generat = alta amprenta)
+            ('<form><div contenteditable="true"></div><span id=":r1:">Send</span><span id=":r2:">contract.pdf</span>'
+             '<button id="b" aria-labelledby=":r1:">x</button></form>',
+             "() => { document.getElementById('b').setAttribute('aria-labelledby', ':r2:'); }", 'aria-labelledby="<id2>"'),
+            # P1-1: texte exacte (spatii in pre / in date JSON)
+            ('<form><div contenteditable="true"></div><pre id="p">a b</pre></form>',
+             "() => { document.getElementById('p').textContent = 'a  b'; }", '#text "a  b"'),
+            ('<form><div contenteditable="true"></div><script type="application/json" id="j">{"f": "a b"}</script></form>',
+             "() => { document.getElementById('j').textContent = '{\"f\": \"a  b\"}'; }", 'a  b'),
+            # P1-2: shadow root deschis, markup constant, starea unui camp din el (si imbricat)
+            ('<form><div contenteditable="true"></div><div id="h"></div></form>',
+             "() => { const r = document.getElementById('h').shadowRoot; r.querySelector('input').value = 'contract.pdf'; }",
+             '.value="contract.pdf"'),
+            ('<form><div contenteditable="true"></div><div id="h"></div></form>',
+             "() => { const r = document.getElementById('h').shadowRoot.querySelector('div').shadowRoot; "
+             "r.querySelector('input').checked = true; }", ".checked=true"),
+            # P1-4: selectia intreaga a unui select multiple
+            ('<form><div contenteditable="true"></div><select id="s" multiple><option value="a" selected>a</option>'
+             '<option value="b">b</option></select></form>',
+             "() => { document.getElementById('s').options[1].selected = true; }", ".selected=true"),
+            # P2-5: aceeasi resursa mutata din background-image in border-image-source
+            ('<form><div contenteditable="true"></div><div id="i" style="width:10px;height:10px;border:2px solid;'
+             'background-image:url(%s)"></div></form>' % GIF,
+             "() => { const e = document.getElementById('i'); e.style.backgroundImage = 'none'; "
+             "e.style.borderImageSource = 'url(%s)'; }" % GIF, "border-image-source=url("),
+        ]
+        umbra = ("() => { const h = document.getElementById('h'); if (!h) return; const r = h.attachShadow({ mode: 'open' }); "
+                 "r.innerHTML = '<input type=\"text\"><div></div>'; "
+                 "r.querySelector('div').attachShadow({ mode: 'open' }).innerHTML = '<input type=\"checkbox\">'; }")
+        for html, schimba, semn in cazuri:
+            with self.subTest(semn=semn):
+                a0 = self.amprenta_pe(html, umbra)
+                pg = self.ctx.new_page()
+                pg.set_content("<html><head><style>" + CSS + "</style></head><body>" + html + "</body></html>")
+                pg.evaluate(umbra)
+                self.assertEqual(pg.evaluate(gp.JS_AMPRENTA), a0)            # aceeasi stare = aceeasi amprenta
+                pg.evaluate(schimba)
+                a1 = pg.evaluate(gp.JS_AMPRENTA)
+                pg.close()
+                self.assertNotEqual(a1, a0)
+                self.assertIn(semn, a1)
+
+    def test_clasa_noua_in_caseta_dupa_scriere_refuzata(self):
+        # P1-3: un element permis (span editabil) cu o clasa necalibrata, adaugat de aplicatie la scriere -> refuz, nimic trimis
+        self.sc = {"clasa_in_caseta": True}
+        self.refuz_fara_trimitere("editor_continut_necunoscut", "uploaded-file-123")
+        self.assertIn("input", self.ev)
+
+    def test_fara_calibrarea_casetei_textul_scris_e_refuzat(self):
+        with mock.patch.object(gp, "ELEMENTE_CASETA", []):
+            self.refuz_fara_trimitere("editor_continut_necunoscut", "(0 calibrate)")
+        self.assertIn("input", self.ev)
 
     def test_conversatie_disparuta_la_continuare(self):
         # tinta valida, dar pagina ajunge in alta parte (redirect simulat prin url-ul paginii) -> refuz inainte de scriere
