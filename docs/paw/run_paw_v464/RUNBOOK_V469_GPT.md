@@ -10,11 +10,12 @@ A = PowerShell 5.1 admin Gazpet-Ai; N = acelasi cont NE-elevat. Orice eroare = S
   foloseste gpt`, fara sa porneasca nimic. jak / ollie / gem / cdx: liniile lor sunt neschimbate.
 - `gpt_pw.py`: fisier NOU (langa lansator). Deschide un TAB NOU in Edge-ul de pe 9333 (taburile existente nu se ating), verifica
   conversatia (URL), modelul afisat (`6.3 Astra Extra High`; alt model sau alt efort = refuz, nimic trimis) si formularul casetei
-  (doar elementele din lista alba calibrata; orice buton / text / pictograma necunoscuta = `forma_necunoscuta`), scrie brief-ul,
-  verifica ca in caseta e EXACT brief-ul (randuri, indentare; nimic ascuns in plus), apasa Send in acelasi pas cu ultima
-  verificare, confirma ca a plecat (o tura noua "You said:" cu EXACT brief-ul; un mesaj restrans se extinde cu "Show more"),
-  asteapta raspunsul (la fiecare citire: logat, aceeasi conversatie) si il scoate fara textul nostru, fara barele paginii si fara
-  butoanele din tura. Orice incertitudine dupa apasarea pe Send (inclusiv o eroare chiar in pasul care apasa) =
+  (doar elementele din lista alba calibrata, vizibile sau ascunse; orice buton / text / pictograma necunoscuta =
+  `forma_necunoscuta`), scrie brief-ul, verifica ca in caseta e EXACT brief-ul (randuri, indentare; nimic ascuns in plus), apasa
+  Send in acelasi pas cu ultima verificare, confirma ca a plecat (o tura noua "You said:" cu EXACT brief-ul; un mesaj restrans se
+  extinde cu "Show more" din mesajul nostru), asteapta raspunsul (o singura urmarire de la Send pana la final: logat, aceeasi
+  conversatie, exact tura noastra) si il scoate fara textul nostru, fara barele paginii si fara butoanele din tura, cu structura
+  textului pastrata. Orice incertitudine dupa apasarea pe Send (inclusiv o eroare chiar in pasul care apasa) =
   `trimitere_incerta`: NU se retrimite, tabul ramane deschis.
 - `install.ps1`: doar lista `$files` (+ `gpt_pw.py`). `SHA256.json`: 13 fisiere (+ `gpt_pw.py`; `run_paw.ps1`, `install.ps1` noi).
 - Neschimbate, octet cu octet = instalate acum: `run_paw.cmd`, `cdx.ps1`, `cdx_security.ps1`, `certifica_cdx.ps1`, `cdx_wfp.ps1`,
@@ -51,15 +52,20 @@ Asteptat pe conversatie: `model afisat: 6.3 Astra Extra High` (sau `ChatGPT 6.3 
 `casete editabile: 1`, `blocaj: -`, `login cerut: False`, `DOM vechi: False`, `Stop vizibile: 0`, `semne de atasament: 0`,
 `in caseta, elemente necunoscute: -`, `ture (titluri ascunse): You said: N / ChatGPT said: N` cu N >= 1,
 `titluri VIZIBILE ignorate: 0 / 0`, semnaturile titlurilor (ex. `h5.sr-only`, `h6.sr-only`), `lungimi` > 0; daca ultimul
-mesaj al nostru e lung si afisat restrans: `butoane 'Show more' in ultima tura a noastra: 1` (altfel 0; 2 sau mai multe = STOP).
-Pe chatul nou: ture `0 / 0`.
+mesaj al nostru e lung si afisat restrans: `ultima tura a noastra (stricta): butoane 'Show more': 1` (altfel 0; 2 sau mai multe
+= STOP), `semne de atasament: 0` in aceeasi linie, iar in linia `lungimi` valoarea `tura stricta, cu titlul` >= lungimea
+ultimului mesaj al nostru (tura stricta cuprinde tot mesajul; mai mica = STOP: "Show more" si atasamentele mesajului nu ar fi
+cautate unde trebuie). Pe chatul nou: ture `0 / 0`.
 
-**Lista alba a formularului (prima calibrare).** `stare` listeaza sub `formular (...)` fiecare element din formularul casetei, in
-afara casetei: `control:<eticheta>`, `text:<text>`, `pictograma:<semnatura>`; cele cu `!` in fata nu sunt pe lista alba si dau
-`paza: REFUZ forma_necunoscuta`. Lista din cod contine DOAR ce s-a constatat pe 23.12 (`Send`, `Stop`, `Select ChatGPT model`),
-deci la prima calibrare e de asteptat REFUZ pentru butoanele obisnuite ale casetei (ex. "+", microfon, efortul). Liniile se
-lipesc in raportul de review; se adauga pe lista DOAR elementele obisnuite ale casetei goale (decizie in review, corectura doar
-in `gpt_pw.py`), apoi calibrarea se reia pana la `paza: OK` pe ambele taburi.
+**Lista alba a formularului (prima calibrare).** `stare` listeaza sub `formular (...)` TOATE elementele din formularul casetei, in
+afara casetei, vizibile si ascunse (cele ascunse au ` (ascuns)` la capat): `control:<eticheta>`, `text:<text>`,
+`pictograma:<semnatura>`, `fundal:<semnatura>`; cele cu `!` in fata nu sunt pe lista alba si dau `paza: REFUZ forma_necunoscuta`.
+Exceptiile din cod sunt doar: desenul din interiorul unui svg, campul de fisier GOL, textul din script / style. Lista din cod
+contine DOAR ce s-a constatat pe 23.12 (`Send`, `Stop`, `Select ChatGPT model`; in interiorul lor doar pictograme, eticheta
+butonului si, la butonul modelului, cuvintele modelului cerut), deci la prima calibrare e de asteptat REFUZ pentru elementele
+obisnuite ale casetei (ex. "+", microfon, efortul, texte ascunse pentru cititoarele de ecran). Liniile se lipesc in raportul de
+review; se adauga pe lista (`ETICHETE_FORM` / `TEXTE_FORM` / `PICTOGRAME_FORM`) DOAR elementele casetei GOALE, fara niciun
+fisier pus (decizie in review, corectura doar in `gpt_pw.py`), apoi calibrarea se reia pana la `paza: OK` pe ambele taburi.
 
 **Proba cu atasament (obligatorie, nimic trimis):** in chatul nou pune DE MANA un fisier mic (ex. un `.txt` de test) in caseta,
 NU apasa Send, ruleaza a doua comanda de mai sus. Asteptat: `paza: REFUZ ciorna_cu_atasamente` sau `paza: REFUZ
@@ -133,7 +139,7 @@ Write-Host 'OK pas2 v4.6.9'
 Asteptat: hash-urile de baza trec; diff-ul pe `install.ps1` = doar linia `$files`; pe `run_paw.ps1` = exact diff-ul din PR fata
 de `bin` (antet v4.6.9, `$TOOLS` fara cop si cu gpt / gpt-inchide, `$GPTPW`, `VerificaCanalGpt`, `GptUrl`, registrul cu
 parametru, validarea cop / gpt, ramurile `gpt-inchide` / `gpt`, `GptCod`). Testele: Edge headless LOCAL (fara retea, fara 9333)
-- `test_gpt_pw.py` 51 OK, `test_run_paw_gpt.py` 20 OK, `test_run_paw_v46_pe_gpt.py` 6 OK (foloseste si folderul vecin
+- `test_gpt_pw.py` 61 OK, `test_run_paw_gpt.py` 20 OK, `test_run_paw_v46_pe_gpt.py` 6 OK (foloseste si folderul vecin
 `run_paw_v46` din aceeasi livrare). Orice alta linie sau test picat = STOP.
 
 ## 3. Mentenanta (A)
@@ -305,15 +311,26 @@ reincercari improvizate.
 - Formularul casetei e pe lista alba: in afara casetei sunt permise doar controalele cu etichetele constatate (`Send`, `Stop`,
   `Select ChatGPT model` + ce se adauga dupa calibrare) si niciun text / pictograma in afara lor; plus semnele generice de
   atasament (img / video / canvas / iframe, `data-testid` cu attachment / file-tile, "Remove...", campuri de fisier cu fisiere).
-  Un atasament de forma noua cade pe lista alba (buton "Delete file", nume de fisier, pictograma). In caseta: doar P / BR / SPAN /
-  DIV editabile. Elementele ASCUNSE din formular nu sunt inventariate (doar semnele de atasament si campurile cu fisiere).
+  Un atasament de forma noua cade pe lista alba (buton "Delete file", nume de fisier, pictograma, imagine de fundal), si cand e
+  ASCUNS dupa upload: inventarul cuprinde si elementele ascunse; eticheta unui buton permis nu acopera alt text din el. In caseta:
+  doar P / BR / SPAN / DIV editabile. Limita ramasa: un atasament tinut doar in memoria aplicatiei, fara NICIUN element in
+  pagina, nu se vede inainte de Send; dupa Send, un semn de atasament in mesajul nostru opreste rularea (`trimitere_incerta`).
+  Proba manuala cu fisier de la pasul 0 ramane obligatorie.
 - Textul se compara pe forma canonica (randuri, indentare, spatii interioare; se ignora doar randurile goale si spatiile de la
   capat de rand) plus tot textul casetei fara spatii (prinde text ascuns). Daca editorul real schimba textul (ex. transforma
   `1. ` in lista), rularea e refuzata (`text_neintrat`), nu trimisa altfel.
-- Raspunsul se considera gata dupa 5 citiri identice CONSECUTIVE la 2 s, toate fara buton Stop, logat si pe aceeasi conversatie.
-  Din tura se scot butoanele si barele de unelte (Copy / Retry / "Show more" / "Thought for ..."); la granita cu un buton scos,
-  bucatile de text se unesc cu un rand nou. Antetul "Thought / Worked for ..." de pe prima linie se scoate; pastilele de surse
-  (ex. `cnsc.ro +1`) raman daca nu sunt butoane.
+- De la Send pana la rezultat, o singura urmarire verifica fiecare citire: logat, aceeasi conversatie (la chat nou prima
+  `/c/<uuid>` vazuta dupa Send, apoi doar aceea), exact tura noastra, cel mult un raspuns nou, fara atasamente in mesajul nostru.
+  Raspunsul se considera gata dupa 5 citiri identice CONSECUTIVE la 2 s, toate fara buton Stop, urmate de o verificare finala
+  (mesajul nostru arata tot brief-ul, raspunsul neschimbat, aceeasi conversatie). Limita: la chat nou, daca aplicatia ar muta
+  pagina pe ALTA conversatie inainte sa apara url-ul celei noi, iar aceea ar avea exact un mesaj identic cu brief-ul, cele doua
+  nu se pot deosebi.
+- Din tura se scot butoanele si barele de unelte (Copy / Retry / "Show more" / "Thought for ..."). Unde un buton sta langa text,
+  textul se citeste dupa regulile de afisare ale browserului: in `pre` / cod randurile, indentarea si spatiile raman exact; un
+  element bloc sta pe randul lui. Antetul "Thought / Worked for ..." de pe prima linie se scoate; pastilele de surse (ex.
+  `cnsc.ro +1`) raman daca nu sunt butoane.
+- "Show more" se apasa doar in tura STRICTA a mesajului nostru (cel mai mic bloc care contine titlul si mesajul), o singura data,
+  in acelasi apel cu verificarea conversatiei si a turelor.
 - Ultima verificare si click-ul pe Send sunt in acelasi apel JavaScript; intre ele nu ruleaza nimic din pagina. Dupa click,
   confirmarea vine doar din pagina (tura noua); ChatGPT poate totusi respinge mesajul ulterior (ex. limita de mesaje) - atunci
   raspunsul nu vine si rularea se termina cu `timeout_raspuns`, fara retrimitere.
