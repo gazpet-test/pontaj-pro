@@ -219,9 +219,45 @@ function Remove-Ansi([string]$Text) {
   return $t
 }
 
+# v4 r3 (Jakarinos r2 P2): valorile EXACTE ale id-urilor cunoscute (sesiunea de reatasat, mediul si sesiunile din indicatorul
+# citit), mascate oriunde apar in textul liber al CLI-ului: Test-IdSigur accepta si id-uri fara prefix, pe care tiparele din
+# Format-Sigur nu le recunosc. Pentru un id cu prefix (session_/cse_/env_/sess_) se mascheaza si corpul fara prefix (CLI-ul
+# scrie aceeasi sesiune ca session_X sau cse_X). Lista doar creste cat traieste procesul (releul). Recunoasterea motivelor
+# (Get-ClasaStderr / Get-ClasaLinie) se face pe textul BRUT; mascarea se aplica doar textului scris.
+$script:IdCunoscute = New-Object System.Collections.Generic.List[string]
+$script:RxIdCunoscute = $null
+function Add-IdCunoscute([string[]]$Id) {
+  $schimbat = $false
+  foreach ($x in @($Id)) {
+    $v = [string]$x
+    if (-not (Test-IdSigur $v)) { continue }
+    $forme = @($v)
+    $m = [regex]::Match($v, '^(?i:session|cse|env|sess)_(?<c>[A-Za-z0-9_-]{6,})$')
+    if ($m.Success) { $forme += $m.Groups['c'].Value }
+    foreach ($f in $forme) {
+      if (-not $script:IdCunoscute.Contains($f)) { $script:IdCunoscute.Add($f); $schimbat = $true }
+    }
+  }
+  if ($schimbat) {
+    # cele mai lungi intai: un corp nu taie o forma mai lunga care il contine
+    $alt = (@($script:IdCunoscute | Sort-Object -Property Length -Descending | ForEach-Object { [regex]::Escape($_) }) -join '|')
+    $script:RxIdCunoscute = [regex]::new('(?:' + $alt + ')', [Text.RegularExpressions.RegexOptions]::IgnoreCase)
+  }
+}
+
+# Id-urile din indicatorul CLI-ului (mediu, sesiunea principala, sesiunile active).
+function Add-IdCunoscuteIndicator($Ind) {
+  if ($null -eq $Ind) { return }
+  Add-IdCunoscute (@([string]$Ind.mediu, [string]$Ind.sesiune) + @($Ind.sesiuniActive | ForEach-Object { [string]$_ }))
+}
+
+# DOAR autotest: goleste lista (testele ruleaza in acelasi proces).
+function Clear-IdCunoscute { $script:IdCunoscute.Clear(); $script:RxIdCunoscute = $null }
+
 function Format-Sigur([string]$Text, [int]$Max = 300) {
   if (-not $Text) { return '' }
   $t = Remove-Ansi $Text
+  if ($null -ne $script:RxIdCunoscute) { $t = $script:RxIdCunoscute.Replace($t, '<id>') }   # inaintea celorlalte tipare
   $t = [regex]::Replace($t, 'https?://\S+', '<url>')
   # v4 r2 (Jakarinos r1 P2): UUID-uri (transcrieri, --resume) si id-uri cu prefix de ORICE lungime (Test-IdSigur primeste si scurte)
   $t = [regex]::Replace($t, '(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b', '<uuid>')
@@ -685,7 +721,7 @@ function Update-ReatasarePasi([hashtable]$Mem, [hashtable]$Stare, [bool]$Vie, [d
       $R.candidati = [int]$R.candidati + 1
       $urm = @(Get-SesiuniDeReatasat $Mem ([string]$R.mediuVechi) | Select-Object -First 1)
       if ($urm.Count -gt 0 -and $R.candidati -lt $script:MaxCandidatiReatasare) {
-        [void]$mes.Add(('reatasare: sesiunea {0} nu mai exista (arhivata/expirata); incerc urmatoarea sesiune cunoscuta {1}' -f (Format-IdMascat $R.sesiune), (Format-IdMascat $urm[0])))
+        [void]$mes.Add(('reatasare: sesiunea {0} nu mai exista (arhivata/expirata); incerc sesiunea {1}' -f (Format-IdMascat $R.sesiune), (Format-IdMascat $urm[0])))
         $R.sesiune = $urm[0]; $R.pas = 'cerut'; $R.incercari = 0
       } else {
         [void]$mes.Add(('reatasare: sesiunea {0} nu mai exista (arhivata/expirata) si nu mai am alta de incercat; retin mediul nou' -f (Format-IdMascat $R.sesiune)))

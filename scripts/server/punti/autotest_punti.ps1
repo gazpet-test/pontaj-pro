@@ -172,6 +172,23 @@ Verifica 'mascheaza UUID (orice litere) si id-uri cu prefix de orice lungime' ($
 $idsSigure = @('session_01AB', 'env_01ZZ', 'abcd', 'X1y2Z3', $uM, '01HQZ9-fara-prefix_ok')
 $scap = @($idsSigure | Where-Object { (Test-IdSigur $_) -and ((Format-IdMascat $_) -match [regex]::Escape($_) -or (Format-IdMascat $_ 'env') -match [regex]::Escape($_)) })
 Verifica 'Format-IdMascat: niciun id acceptat de Test-IdSigur (cu/fara prefix, UUID) nu apare in mesaj' ($scap.Count -eq 0 -and (@($idsSigure | Where-Object { Test-IdSigur $_ })).Count -eq $idsSigure.Count -and (Format-IdMascat 'abcd') -eq '<session-id>' -and (Format-IdMascat '') -eq '-') ($scap -join ',')
+# v4 r3 (Jakarinos r2 P2): id-urile CUNOSCUTE (sesiunea, mediul, indicatorul citit) mascate ca text exact in textul liber al CLI-ului
+Clear-IdCunoscute
+$liber = 'Error: Session Q7fakeNOPREFIX42 not found; mediul Zx9EnvFaraPrefix ; cse_01CorpCunoscut99 ; 01CorpCunoscut99 ; q7FAKEnoprefix42'
+$t0 = Format-Sigur $liber
+Verifica 'control: fara lista, un id fara prefix trece de tiparele Format-Sigur (de aceea lista)' ($t0 -match 'Q7fakeNOPREFIX42' -and $t0 -match 'Zx9EnvFaraPrefix') $t0
+Add-IdCunoscute @('Q7fakeNOPREFIX42')
+Add-IdCunoscuteIndicator @{ mediu = 'Zx9EnvFaraPrefix'; sesiune = 'session_01CorpCunoscut99'; sesiuniActive = @('Q7fakeNOPREFIX42', 'a b') }
+$t1 = Format-Sigur $liber
+Verifica 'id-uri cunoscute fara prefix (sesiune, mediu din indicator) mascate oriunde, si cu alte majuscule' ($t1 -notmatch '(?i)Q7fakeNOPREFIX42' -and $t1 -notmatch 'Zx9EnvFaraPrefix' -and @([regex]::Matches($t1, '<id>')).Count -ge 3) $t1
+Verifica 'id cunoscut cu prefix: si corpul fara prefix e mascat (session_X / cse_X / X)' ($t1 -notmatch 'CorpCunoscut99') $t1
+$g = Get-ClasaStderr ('Error: Session Q7fakeNOPREFIX42 not found. It may have been archived or expired.')
+Verifica 'recunoasterea motivului pe textul BRUT, mascarea doar in Text' ($g.Tip -eq 'sesiune-negasita' -and $g.Text -notmatch 'Q7fake' -and $g.Text -match '<id>') ($g.Tip + ' ' + $g.Text)
+$g = Get-ClasaStderr 'Error: This folder is already served by a terminal `claude remote-control` on this device. Stop it first.'
+Verifica 'deja servit recunoscut si cu lista activa' ($g.Tip -eq 'deja-servit' -and $g.Sursa -eq 'terminal' -and $g.Text -match 'already served') $g.Text
+Verifica 'id nesigur (cu spatiu) nu intra in lista' (-not $script:IdCunoscute.Contains('a b'))
+Clear-IdCunoscute
+Verifica 'Clear-IdCunoscute: lista goala, textul neschimbat' ((Format-Sigur 'abc Q7fakeNOPREFIX42') -match 'Q7fakeNOPREFIX42')
 
 # ---------------------------------------------------------------------------------------------------------------------------
 Write-Output 'T8 login si alarma'
@@ -1055,9 +1072,9 @@ if (-not $FaraProcese) {
   Set-Content -Path $fals -Value $continut -Encoding ASCII
   $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
   $releu = Join-Path $PSScriptRoot 'punte_releu.ps1'
-  function Start-ReleuTest([string]$Nume, [string]$Asteapta = '0', [string]$Extra = '') {
+  function Start-ReleuTest([string]$Nume, [string]$Asteapta = '0', [string]$Extra = '', [string]$Fals = $fals) {
     $a = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -Nume {1} -Folder "{2}" -Afisat "Test punte" -DirStare "{3}" -DirJurnal "{4}" -Claude "{5}" -TestScriptFals "{6}" -TestArg {7} {8}' -f `
-         $releu, $Nume, $folder, $dirSt, $dirJ, $ps, $fals, $Asteapta, $Extra
+         $releu, $Nume, $folder, $dirSt, $dirJ, $ps, $Fals, $Asteapta, $Extra
     Start-Process -FilePath $ps -ArgumentList $a -WindowStyle Hidden -PassThru
   }
   $env:CLAUDE_CODE_OAUTH_TOKEN = $PrefixTok + 'TESTNUTREBUIESAAJUNGA'
@@ -1082,9 +1099,22 @@ if (-not $FaraProcese) {
 
   Write-Output 'T12b releu in mod REATASARE (--session-id) + indicatorul CLI-ului citit in stare'
   $fInd = Join-Path $Tmp 'indicator_test.json'
-  Set-Content -Path $fInd -Value '{"sessionId":"session_01TESTREATASARE01","environmentId":"env_01TESTMEDIU00001","source":"standalone","pid":1,"procStart":"134401117631176444"}' -Encoding ASCII
+  Set-Content -Path $fInd -Value '{"sessionId":"session_01TESTREATASARE01","environmentId":"env_01TESTMEDIU00001","activeSessionIds":["session_01TESTREATASARE01","Q7fakeNOPREFIX42"],"source":"standalone","pid":1,"procStart":"134401117631176444"}' -Encoding ASCII
+  # v4 r3 (Jakarinos r2 P2): puntea falsa scrie in textul liber (stdout + stderr) un id FARA prefix din indicator si corpul
+  # fara prefix al sesiunii de reatasat; niciunul nu are voie in jurnal, ultimele.log sau starea releului
+  $falsId = Join-Path $Tmp 'punte_falsa_id.ps1'
+  $continutId = @(
+    '[Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)'
+    'function L($t) { [Console]::Out.WriteLine($t); [Console]::Out.Flush(); Start-Sleep -Milliseconds 30 }'
+    'L "Connected pontaj-pro main"'
+    'L "[23:10:04] Error: Session Q7fakeNOPREFIX42 failed to resume (corp 01TESTREATASARE01)"'
+    'L "[23:10:05] Session completed (q7fakenoprefix42)"'
+    '[Console]::Error.WriteLine("Error: test stderr id liber Q7fakeNOPREFIX42")'
+    'exit 3'
+  )
+  Set-Content -Path $falsId -Value $continutId -Encoding ASCII
   $numeR = 'autotest-' + [guid]::NewGuid().ToString('N').Substring(0, 6)
-  $rR = Start-ReleuTest $numeR '0' ('-SesiuneId session_01TESTREATASARE01 -TestCaleIndicator "' + $fInd + '"')
+  $rR = Start-ReleuTest $numeR '0' ('-SesiuneId session_01TESTREATASARE01 -TestCaleIndicator "' + $fInd + '"') $falsId
   $iesitR = $rR.WaitForExit(60000)
   $stR = $null; if ($iesitR) { $stR = Read-JsonSigur (Join-Path $dirSt "$numeR.stare.json") }
   Verifica 'releul de reatasare se termina' $iesitR
@@ -1092,6 +1122,9 @@ if (-not $FaraProcese) {
   Verifica 'indicatorul CLI-ului citit in stare (mediu, sesiune, pid, startIso)' ($stR -and $stR.indicator -and $stR.indicator.mediu -eq 'env_01TESTMEDIU00001' -and $stR.indicator.sesiune -eq 'session_01TESTREATASARE01' -and $stR.indicator.pid -eq 1 -and $stR.indicator.startIso -eq '2026-11-25T20:22:43.1176444Z') ($stR.indicator | ConvertTo-Json -Compress)
   $jt2 = [IO.File]::ReadAllText((Join-Path $dirJ 'punti.log'))
   Verifica 'jurnal: "punte de REATASARE pornita pentru sesiunea <session-id>" (id mascat)' ($jt2 -match 'punte de REATASARE pornita pentru sesiunea <session-id>' -and $jt2 -notmatch 'TESTREATASARE01')
+  $ulR = ''; if (Test-Path (Join-Path $dirSt "$numeR.ultimele.log")) { $ulR = [IO.File]::ReadAllText((Join-Path $dirSt "$numeR.ultimele.log")) }
+  Verifica 'r3: liniile CLI cu id-ul fara prefix au ajuns in jurnal, mascate (stdout + stderr)' ($jt2 -match 'EROARE punte: .*Session <id> failed' -and $jt2 -match 'stderr punte: Error: test stderr id liber <id>' -and $jt2 -match 'sesiune: .*Session completed \(<id>\)') $jt2
+  Verifica 'r3: id-ul fara prefix din indicator si corpul sesiunii: in niciun text scris (jurnal, ultimele.log, ultimaEroare / stderrUltimele)' ($jt2 -notmatch 'Q7fakeNOPREFIX42' -and $jt2 -notmatch 'TESTREATASARE01' -and $ulR -match '<id>' -and $ulR -notmatch 'Q7fakeNOPREFIX42' -and $ulR -notmatch 'TESTREATASARE01' -and $stR -and [string]$stR.ultimaEroare -notmatch 'Q7fake' -and (@($stR.stderrUltimele) -join '|') -notmatch 'Q7fake') ($ulR + ' | ' + [string]$stR.ultimaEroare)
   $rI = Start-ReleuTest ('autotest-' + [guid]::NewGuid().ToString('N').Substring(0, 6)) '0' '-SesiuneId "a b"'
   $iesitI = $rI.WaitForExit(30000)
   Verifica 'id de sesiune nesigur -> releul refuza (cod 2), fara punte' ($iesitI -and $rI.ExitCode -eq 2) "cod $($rI.ExitCode)"
