@@ -175,13 +175,13 @@ Verifica 'Format-IdMascat: niciun id acceptat de Test-IdSigur (cu/fara prefix, U
 # v4 r3 (Jakarinos r2 P2): id-urile CUNOSCUTE (sesiunea, mediul, indicatorul citit) mascate ca text exact in textul liber al CLI-ului
 Clear-IdCunoscute
 $liber = 'Error: Session Q7fakeNOPREFIX42 not found; mediul Zx9EnvFaraPrefix ; cse_01CorpCunoscut99 ; 01CorpCunoscut99 ; q7FAKEnoprefix42'
-$t0 = Format-Sigur $liber
-Verifica 'control: fara lista, un id fara prefix trece de tiparele Format-Sigur (de aceea lista)' ($t0 -match 'Q7fakeNOPREFIX42' -and $t0 -match 'Zx9EnvFaraPrefix') $t0
+$txFara = Format-Sigur $liber
+Verifica 'control: fara lista, un id fara prefix trece de tiparele Format-Sigur (de aceea lista)' ($txFara -match 'Q7fakeNOPREFIX42' -and $txFara -match 'Zx9EnvFaraPrefix') $txFara
 Add-IdCunoscute @('Q7fakeNOPREFIX42')
 Add-IdCunoscuteIndicator @{ mediu = 'Zx9EnvFaraPrefix'; sesiune = 'session_01CorpCunoscut99'; sesiuniActive = @('Q7fakeNOPREFIX42', 'a b') }
-$t1 = Format-Sigur $liber
-Verifica 'id-uri cunoscute fara prefix (sesiune, mediu din indicator) mascate oriunde, si cu alte majuscule' ($t1 -notmatch '(?i)Q7fakeNOPREFIX42' -and $t1 -notmatch 'Zx9EnvFaraPrefix' -and @([regex]::Matches($t1, '<id>')).Count -ge 3) $t1
-Verifica 'id cunoscut cu prefix: si corpul fara prefix e mascat (session_X / cse_X / X)' ($t1 -notmatch 'CorpCunoscut99') $t1
+$txCu = Format-Sigur $liber
+Verifica 'id-uri cunoscute fara prefix (sesiune, mediu din indicator) mascate oriunde, si cu alte majuscule' ($txCu -notmatch '(?i)Q7fakeNOPREFIX42' -and $txCu -notmatch 'Zx9EnvFaraPrefix' -and @([regex]::Matches($txCu, '<id>')).Count -ge 3) $txCu
+Verifica 'id cunoscut cu prefix: si corpul fara prefix e mascat (session_X / cse_X / X)' ($txCu -notmatch 'CorpCunoscut99') $txCu
 $g = Get-ClasaStderr ('Error: Session Q7fakeNOPREFIX42 not found. It may have been archived or expired.')
 Verifica 'recunoasterea motivului pe textul BRUT, mascarea doar in Text' ($g.Tip -eq 'sesiune-negasita' -and $g.Text -notmatch 'Q7fake' -and $g.Text -match '<id>') ($g.Tip + ' ' + $g.Text)
 $g = Get-ClasaStderr 'Error: This folder is already served by a terminal `claude remote-control` on this device. Stop it first.'
