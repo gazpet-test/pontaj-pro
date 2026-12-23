@@ -98,7 +98,7 @@ def main():
         with tempfile.TemporaryDirectory() as tmp:
             tel = copie(tmp)
             cale = os.path.join(tel, fisier)
-            with open(cale, "rb") as h: src = h.read().decode("utf-8")
+            with open(cale, "rb") as h: src = h.read().decode("utf-8").replace("\r\n", "\n")   # checkout cu CRLF (autocrlf) -> aceleasi texte
             invalid = False
             for vechi, nou in inlocuiri:
                 if src.count(vechi) != 1:

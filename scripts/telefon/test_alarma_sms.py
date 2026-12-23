@@ -84,6 +84,10 @@ class TestDecizie(unittest.TestCase):
         # 22.12 22:30 UTC = 23.12 00:30 RO: e AZI in Romania (desi e ieri in UTC)
         noaptea = [(datetime.datetime(2026, 12, 22, 22, 30, tzinfo=UTC), "esuat")] + trei[:2]
         self.assertEqual(self.d(stare(acum, PATRU, sms=noaptea), acum), (False, "plafon_zi"))
+        # aceeasi ora scrisa cu fusul UTC in stare (forma acceptata de citire): ziua se calculeaza tot in Romania
+        s = stare(acum, PATRU, sms=noaptea)
+        s["sms"][0]["ora"] = "2026-12-22T22:30:00+00:00"
+        self.assertEqual(self.d(s, acum), (False, "plafon_zi"))
 
     def test_necunoscut_nu_se_retrimite_in_acelasi_incident(self):
         acum = ZI + 7 * ORA
