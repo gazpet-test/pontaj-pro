@@ -64,7 +64,9 @@ valoarea `tura stricta, cu titlul` >= lungimea ultimului mesaj al nostru (tura s
 EXACTA a formularului casetei (formularul insusi si tot ce e in el, vizibil sau ascuns, inclusiv interiorul shadow root-urilor
 deschise, in afara continutului casetei): fiecare element cu tagul si TOATE atributele cu valorile lor exacte (inclusiv `style`),
 starea campurilor (valoare, numar de fisiere, bifat, optiunile selectate), continutul generat din CSS si fiecare proprietate de
-imagine CSS cu numele ei (pe element si pe ::before / ::after / ::marker), `<template>`, interiorul svg-urilor si fiecare text,
+imagine CSS cu numele ei (pe element si pe pseudo-elementele lui: ::before / ::after / ::marker / ::first-letter /
+::first-line / ::placeholder / ::file-selector-button ...; in plus orice alta proprietate CSS cu imagine / url in valoare,
+ex. `cursor`), starea nativa de validare a campurilor (mesajul exact), `<template>`, interiorul svg-urilor si fiecare text,
 exact. O singura normalizare: id-urile generate la fiecare incarcare (`:r1:`, `radix-...`) devin `<id1>`, `<id2>` ... in
 ordinea aparitiei, cu aceeasi numerotare in formular si in caseta (legaturile dintre ele raman). Un `content` CSS calculat din
 contoare sau ghilimele = refuz mereu (textul afisat nu se poate citi). Separat, linia `CASETA_JSON` = formele de RAND ale casetei
@@ -75,10 +77,13 @@ mana intra si ele in calibrare. In caseta nu sunt permise niciodata shadow root,
 In formular, refuz mereu si: distribuirea manuala in sloturi (`slotAssignment=manual`) si markerele de lista numerotate
 (textul lor vine din contor), markerul unui pseudo-element si legaturile dintre elemente setate prin proprietati (fara id-uri in
 atribut); comentariile, atributele cu namespace si imaginile de pe ::first-letter / ::first-line intra in amprenta exact.
-Pasul de scriere repeta TOATA verificarea dupa ce pune cursorul in caseta, in acelasi apel cu stergerea ciornei.
+Pasul de scriere repeta TOATA verificarea dupa ce pune cursorul in caseta, in acelasi apel cu stergerea ciornei, si inca o
+data DUPA stergerea ciornei, inainte de inserare (caseta trebuie sa fie goala, de forma calibrata, cu cursorul in ea); o
+legatura setata prin proprietate conteaza doar cu atributul real (fara namespace) completat.
 Se ruleaza `stare` in PATRU stari, fara niciun fisier pus: (1) chat nou, caseta goala; (2) chat nou, caseta cu un text LIPIT
 de mana (Ctrl+V; cateva randuri, un rand gol, un rand indentat cu spatii), NETRIMIS; (3) conversatia, caseta goala; (4)
-conversatia, cu acelasi text lipit, netrimis. Liniile `AMPRENTA_JSON` si `CASETA_JSON` (fara continutul mesajelor: caseta apare
+conversatia, cu acelasi text lipit, netrimis; in starile (2) si (4) se ruleaza `stare` si dupa ce textul e sters de mana
+(Ctrl+A, Delete; caseta golita trebuie sa dea o forma deja calibrata). Liniile `AMPRENTA_JSON` si `CASETA_JSON` (fara continutul mesajelor: caseta apare
 ca `[continutul casetei]`, iar `CASETA_JSON` are doar tagurile, atributele si `#t` in locul textului) se lipesc in raportul de review; cele distincte intra
 in `AMPRENTE_FORM` / `LINII_CASETA` (PR doar pe `gpt_pw.py`, ca `json.loads` pe textul lor ASCII, review inainte), apoi `stare`
 se reia pana la `calibrata: True`, `toate calibrate: True` si `paza: OK` in toate cele patru stari. Daca singura diferenta
@@ -158,7 +163,7 @@ Write-Host 'OK pas2 v4.6.9'
 Asteptat: hash-urile de baza trec; diff-ul pe `install.ps1` = doar linia `$files`; pe `run_paw.ps1` = exact diff-ul din PR fata
 de `bin` (antet v4.6.9, `$TOOLS` fara cop si cu gpt / gpt-inchide, `$GPTPW`, `VerificaCanalGpt`, `GptUrl`, registrul cu
 parametru, validarea cop / gpt, ramurile `gpt-inchide` / `gpt`, `GptCod`). Testele: Edge headless LOCAL (fara retea, fara 9333)
-- `test_gpt_pw.py` 96 OK, `test_run_paw_gpt.py` 20 OK, `test_run_paw_v46_pe_gpt.py` 6 OK (foloseste si folderul vecin
+- `test_gpt_pw.py` 99 OK, `test_run_paw_gpt.py` 20 OK, `test_run_paw_v46_pe_gpt.py` 6 OK (foloseste si folderul vecin
 `run_paw_v46` din aceeasi livrare). Orice alta linie sau test picat = STOP.
 
 ## 3. Mentenanta (A)

@@ -104,6 +104,21 @@ if (C.reflectie) {
   f.appendChild(d);
   d.lastChild.ariaLabelledByElements = [d.children[1]];
 }
+if (C.reflectie_ns) {        // r11: atribut cu namespace si acelasi nume, pus inaintea celui real (gol, creat de setter)
+  const d = document.createElement('div');
+  d.innerHTML = '<span>Fara fisier</span><span>contract.pdf</span><div></div>';
+  f.appendChild(d);
+  d.lastChild.setAttributeNS('urn:paw:test', 'aria-labelledby', 'masca');
+  d.lastChild.ariaLabelledByElements = [d.children[1]];
+}
+// r11: handlerul `input` al stergerii reconstruieste sincron caseta (card / alt text) si selecteaza tot continutul
+if (C.la_stergere) ed.addEventListener('input', (e) => {
+  if (C.la_stergere_pus || !/^delete/.test(e.inputType)) return;
+  C.la_stergere_pus = 1;
+  ed.innerHTML = C.la_stergere;
+  const r = document.createRange(); r.selectNodeContents(ed);
+  const s = window.getSelection(); s.removeAllRanges(); s.addRange(r);
+});
 if (C.umbra_caseta) ed.attachShadow({ mode: 'open' }).innerHTML = '<slot></slot><input type="hidden">';
 const vizSend = () => { send.style.display = (ed.innerText || '').trim() ? '' : 'none'; };
 vizSend();
@@ -199,7 +214,8 @@ def pagina(sc, cale):
            "clasa_in_caseta": sc.get("clasa_in_caseta", False), "span_in_rand": sc.get("span_in_rand", False),
            "umbra_rand": sc.get("umbra_rand", False), "umbra_caseta": sc.get("umbra_caseta", False),
            "slot_manual": sc.get("slot_manual", False), "card_la_focus": sc.get("card_la_focus", False),
-           "reflectie": sc.get("reflectie", False)}
+           "reflectie": sc.get("reflectie", False), "reflectie_ns": sc.get("reflectie_ns", False),
+           "la_stergere": sc.get("la_stergere", "")}
     forma = {"card": ('<div class="card"><svg width="16" height="16"><rect width="16" height="16"></rect></svg><span>contract.pdf</span>'
                       '<button type="button" aria-label="Delete file">x</button></div>'),
              "pastila": '<span class="pill">Coder: Websites, Apps &amp; Agents</span>',
@@ -926,6 +942,22 @@ class Browser(unittest.TestCase):
             ('<form><div contenteditable="true"></div><span id="s0">x</span></form>',
              "() => { const a = document.getElementById('s0'); const b = document.createElementNS(null, 'span'); "
              "b.setAttribute('id', 's0'); b.textContent = 'x'; a.replaceWith(b); }", "{}span"),
+            # r11 (Jakarinos r10 P2-3): imagine pe butonul unui input file gol, doar din foaia de stil
+            ('<style id="st"></style><form><div contenteditable="true"></div><input type="file"></form>',
+             "() => { document.getElementById('st').textContent = 'input::file-selector-button { background-image: url(%s); }'; }" % GIF,
+             "{::file-selector-button background-image=url("),
+            # r11 (P2-3): imagine pe ::placeholder-ul unui camp existent
+            ('<style id="st"></style><form><div contenteditable="true"></div><input placeholder="Mesaj"></form>',
+             "() => { document.getElementById('st').textContent = 'input::placeholder { background-image: url(%s); }'; }" % GIF,
+             "{::placeholder background-image=url("),
+            # r11 (P2-3): cursor cu imagine (proprietate care nu era in lista)
+            ('<style id="st"></style><form><div contenteditable="true"></div><span id="c">x</span></form>',
+             "() => { document.getElementById('st').textContent = '#c { cursor: url(\"contract.png\"), auto; }'; }",
+             "{element cursor=url("),
+            # r11 (P2-4): starea nativa de validare (setCustomValidity), fara alta schimbare
+            ('<form><div contenteditable="true"></div><input id="v" type="text"></form>',
+             "() => { document.getElementById('v').setCustomValidity('contract.pdf: incarcare incompleta'); }",
+             '.validitate=customError .mesaj="contract.pdf: incarcare incompleta"'),
         ]
         umbra = ("() => { const n = document.getElementById('n'); if (n) { n.setAttribute('file-id', ''); "
                  "n.setAttributeNS('urn:paw:context', 'file-id', ''); } "
@@ -1054,6 +1086,26 @@ class Browser(unittest.TestCase):
         # P2-3: ::before afisat ca list-item: markerul lui (::before::marker) nu se poate citi -> refuz, oricare ar fi calibrarea
         self.sc = {"css": '#f::before { content: ""; display: list-item; list-style-type: none; }'}
         self.refuz_dinamic_si_calibrat("marker pe pseudo-element")
+
+    # --- r11 (Jakarinos r10) ---
+    def test_card_aparut_la_stergere_nu_se_sterge(self):
+        # P1-1: handlerul `input` al stergerii pune un card in caseta si selecteaza tot: verificarea de dupa stergere refuza,
+        # insertText nu mai ruleaza (un singur eveniment input = cel al stergerii), nimic trimis
+        self.sc = {"ciorna": "<p>ciorna ramasa de la operator</p>",
+                   "la_stergere": '<p>x<span data-file-id="uploaded-123">contract.pdf</span>y</p>'}
+        self.refuz_fara_trimitere("editor_continut_necunoscut", "data-file-id")
+        self.assertEqual(self.ev.count("input"), 1, self.ev)
+
+    def test_text_aparut_la_stergere_nu_se_inlocuieste(self):
+        # P1-1: acelasi handler pune un rand de forma calibrata (text) si il selecteaza: caseta nu e goala -> refuz, nimic inserat
+        self.sc = {"ciorna": "<p>ciorna ramasa de la operator</p>", "la_stergere": "<p>alt text pus de pagina</p>"}
+        self.refuz_fara_trimitere("editor_continut_necunoscut", "nu e goala")
+        self.assertEqual(self.ev.count("input"), 1, self.ev)
+
+    def test_legatura_prin_proprietate_cu_atribut_in_namespace_refuzata(self):
+        # P2-2: un atribut cu namespace si acelasi nume nu tine locul atributului real (gol) -> tot refuz
+        self.sc = {"reflectie_ns": True}
+        self.refuz_dinamic_si_calibrat("ariaLabelledByElements")
 
     def test_conversatie_disparuta_la_continuare(self):
         # tinta valida, dar pagina ajunge in alta parte (redirect simulat prin url-ul paginii) -> refuz inainte de scriere

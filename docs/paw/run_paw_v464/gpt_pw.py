@@ -214,8 +214,9 @@ const semn = (el) => el.tagName.toLowerCase() + (el.getAttribute('class') ? '.' 
 // TOT subarborele lui (vizibil sau ascuns), in afara continutului casetei, INCLUSIV interiorul shadow root-urilor deschise (la orice
 // adancime, cu aceleasi verificari): fiecare element cu tagul, TOATE atributele cu valorile lor exacte (sortate), starea
 // campurilor (.value, numarul de fisiere, .checked / .indeterminate, .selected pe fiecare optiune - deci selectia intreaga a
-// unui select multiple), continutul generat (content pe element si pe ::before / ::after / ::marker, inclusiv "" - existenta pseudo-elementului)
-// si fiecare proprietate de imagine CSS cu NUMELE ei, continutul unui <template>, interiorul svg-urilor si fiecare nod text cu
+// unui select multiple), starea nativa de validare, continutul generat (content pe element si pe pseudo-elementele lui,
+// inclusiv "" - existenta pseudo-elementului) si fiecare proprietate CSS cu imagine / url, cu NUMELE ei (vezi PSEUDO si
+// RE_IMAGINE mai jos), continutul unui <template>, interiorul svg-urilor si fiecare nod text cu
 // textul lui EXACT (spatiile incluse). Orice diferenta fata de TOATE amprentele calibrate = forma_necunoscuta.
 // O singura normalizare: id-urile generate la fiecare incarcare (React ":r1:" / U+00AB...U+00BB, Radix "radix-...") din id / for /
 // aria-* de referinta devin "<idN>", N = ordinea primei aparitii in amprenta; relatiile dintre referinte si tinte raman (un
@@ -233,9 +234,29 @@ const valAtr = (n, v, ids) => {
     return ids.get(x);
   }).join('');
 };
-// proprietatile CSS prin care un element / pseudo-element poate afisa o imagine; fiecare intra cu numele ei
+// proprietatile CSS de imagine: oricare valoare diferita de none intra cu numele ei; in plus, ORICE alta proprietate calculata
+// (toate, din lista browserului) a carei valoare contine o imagine / url (cursor, filter, clip-path ...) intra cu numele ei (r11)
 const IMAGINI_CSS = ['background-image', 'mask-image', '-webkit-mask-image', 'mask-border-source', '-webkit-mask-box-image-source',
   'list-style-image', 'border-image-source', 'shape-outside'];
+const RE_IMAGINE = /url\(|image\(|image-set\(|gradient\(|element\(|cross-fade\(|paint\(/i;
+// pseudo-elementele citite: pe langa cele cu continut generat, si cele care pot purta imagini CSS (butonul unui input file,
+// placeholderul ...); unul nesuportat de browser intoarce un stil gol (nimic in amprenta). Fiecare se citeste doar pe elementele
+// unde poate exista (unde nu exista nu se afiseaza nimic): ::before / ::after doar cu `content` (verificat mai jos), ::marker doar
+// pe un list-item, ::first-letter / ::first-line doar pe un element cu text, restul doar pe elementele lor. Pseudo-elementele
+// de evidentiere (::selection, ::target-text, erorile de ortografie) nu pot afisa imagini sau continut (CSS Pseudo 4) si nu se citesc.
+const PSEUDO = ['', '::before', '::after', '::marker', '::first-letter', '::first-line', '::placeholder', '::file-selector-button',
+  '::backdrop', '::details-content', '::checkmark', '::picker-icon'];
+const areText = (el) => el.textContent.trim() !== '';
+const potrivire = (el, s) => { try { return el.matches(s); } catch (e) { return false; } };
+const PSEUDO_PE = {
+  '::marker': (el, cs0) => /list-item/.test(cs0.display || ''),
+  '::first-letter': areText, '::first-line': areText,
+  '::placeholder': (el) => el.localName === 'input' || el.localName === 'textarea',
+  '::file-selector-button': (el) => el.localName === 'input' && el.type === 'file',
+  '::backdrop': (el) => potrivire(el, ':modal') || potrivire(el, ':popover-open') || potrivire(el, ':fullscreen') || potrivire(el, ':open'),
+  '::details-content': (el) => el.localName === 'details',
+  '::checkmark': (el) => el.localName === 'option' || el.localName === 'input',
+  '::picker-icon': (el) => el.localName === 'select'};
 // continutul generat si imaginile CSS ale unui element si ale pseudo-elementelor lui. Un `content` calculat din contoare
 // (counter / counters) sau din ghilimele (open-quote / close-quote ...) depinde de stare din afara elementului (counter-reset /
 // counter-increment ale stramosilor, quotes): textul afisat nu se poate citi din DOM, deci se numara in `dinamic` = refuz.
@@ -247,14 +268,18 @@ const RE_DINAMIC = /counters?\(|open-quote|close-quote/;
 const MARKER_FIX = ['none', 'disc', 'circle', 'square', 'disclosure-open', 'disclosure-closed'];
 const cssGenerat = (el) => {
   const rez = [];
-  for (const ps of ['', '::before', '::after', '::marker', '::first-letter', '::first-line']) {
-    const cs = getComputedStyle(el, ps || null);
+  const cs0 = getComputedStyle(el);
+  for (const ps of PSEUDO) {
+    if (PSEUDO_PE[ps] && !PSEUDO_PE[ps](el, cs0)) continue;
+    const cs = ps ? getComputedStyle(el, ps) : cs0;
     const loc = ps || 'element';
     const c = cs.content;
-    if (c && c !== 'none' && c !== 'normal') {
+    const areContinut = c && c !== 'none' && c !== 'normal';
+    if (areContinut) {
       rez.push(loc + ' content=' + c);
       if (RE_DINAMIC.test(c)) dinamic.push(el.localName + loc + ' content=' + c);
     }
+    if ((ps === '::before' || ps === '::after') && !areContinut) continue;      // fara content nu exista pseudo-elementul
     if (/list-item/.test(cs.display || '')) {
       const lt = cs.listStyleType;
       rez.push(loc + ' list-item list-style-type=' + lt + ' list-style-position=' + cs.listStylePosition);
@@ -262,9 +287,11 @@ const cssGenerat = (el) => {
       // markerul unui pseudo-element (::before::marker) nu se poate citi separat = refuz
       if (ps === '::before' || ps === '::after') dinamic.push(el.localName + loc + ' list-item (marker pe pseudo-element)');
     }
-    for (const p of IMAGINI_CSS) {
+    for (let i = 0; i < cs.length; i++) {
+      const p = cs[i];
+      if (p === 'content') continue;
       const x = cs.getPropertyValue(p);
-      if (x && x !== 'none') rez.push(loc + ' ' + p + '=' + x);
+      if (IMAGINI_CSS.indexOf(p) >= 0 ? (x && x !== 'none') : RE_IMAGINE.test(x)) rez.push(loc + ' ' + p + '=' + x);
     }
   }
   return rez;
@@ -287,14 +314,22 @@ const amprentaEl = (el, ids) => {
     if (el.type === 'file') p.push('.fisiere=' + (el.files ? el.files.length : 0));
   }
   if (t === 'input') p.push('.checked=' + el.checked + ' .indeterminate=' + el.indeterminate);
-  if (t === 'option') p.push('.selected=' + el.selected);
-  // legaturi intre elemente setate prin PROPRIETATI (fara id-uri in atribut): tinta nu se vede in atribute = refuz ("dinamic")
+  if (t === 'option') p.push('.selected=' + el.selected);      // selectia intreaga a unui select = .selected pe fiecare optiune
+  // starea nativa de validare (setCustomValidity, required ...): steagurile adevarate + mesajul exact (r11); starea implicita
+  // (valid, fara mesaj) nu se scrie
+  if (el.validity && typeof el.validationMessage === 'string' && (!el.validity.valid || el.validationMessage !== '')) {
+    const st = [];
+    for (const k in el.validity) if (el.validity[k] === true) st.push(k);
+    p.push('.validitate=' + st.join(',') + ' .mesaj=' + JSON.stringify(el.validationMessage));
+  }
+  // legaturi intre elemente setate prin PROPRIETATI (fara id-uri in atribut): tinta nu se vede in atribute = refuz ("dinamic").
+  // Reflexia citeste atributul FARA namespace (un atribut cu acelasi nume intr-un namespace nu conteaza)
   for (const [prop, atrNume] of REFLECTII) {
     if (!(prop in el)) continue;
     const v = el[prop];
     const are = Array.isArray(v) ? v.length > 0 : !!v;
-    if (are && !(el.getAttribute(atrNume) || '').trim()) dinamic.push(el.localName + ' .' + prop + ' fara atributul ' + atrNume);
-  }      // selectia intreaga a unui select = .selected pe fiecare optiune
+    if (are && !(el.getAttributeNS(null, atrNume) || '').trim()) dinamic.push(el.localName + ' .' + prop + ' fara atributul ' + atrNume);
+  }
   for (const x of cssGenerat(el)) p.push('{' + x + '}');
   return p.join(' ');
 };
@@ -596,7 +631,21 @@ const rg = document.createRange();
 rg.selectNodeContents(ed);
 sel.removeAllRanges();
 sel.addRange(rg);
-if (norm(ed.innerText) !== '') document.execCommand('delete', false);
+if (norm(ed.innerText) !== '') {
+  document.execCommand('delete', false);
+  // stergerea declanseaza sincron handlerele `input` ale paginii (execCommand nu emite beforeinput, deci acesta e singurul
+  // interval in care pagina poate schimba caseta inaintea inserarii): inainte de insertText se reface verificarea completa
+  // (aceeasi `refuz`, aceleasi asteptari: caseta golita = forma calibrata a casetei goale), aceeasi tinta, iar cursorul trebuie
+  // sa fie un punct (selectie colapsata) in caseta - altfel insertText ar inlocui ce a pus pagina acolo (r11)
+  const eds2 = editoare();
+  if (eds2.length !== 1 || eds2[0] !== ed) return { r: ['editor_continut_necunoscut', 'caseta s-a schimbat la stergerea ciornei'], e: '' };
+  const r2 = refuz(stare(x.a.model)[0], x.a);
+  if (r2) return { r: r2, e: '' };
+  if (norm(ed.innerText) !== '') return { r: ['editor_continut_necunoscut', 'caseta nu e goala dupa stergerea ciornei'], e: '' };
+  const s2 = window.getSelection();
+  if (s2.rangeCount !== 1 || !s2.isCollapsed || !ed.contains(s2.anchorNode) || document.activeElement !== ed)
+    return { r: ['editor_continut_necunoscut', 'cursorul nu e in caseta golita'], e: '' };
+}
 if (!document.execCommand('insertText', false, t)) return { r: null, e: 'insertText refuzat de pagina' };
 return { r: null, e: '' };
 }"""
