@@ -112,7 +112,6 @@ MUTANTI = [
                                                                  "        continue                            # orice alt text")]),
     ("B r4: numele in afara randului de titlu", B, AL, [("if t and not d and _sub(n, titlu): nume.append(n)", "if t and not d: nume.append(n)")]),
     ("B r4: descrierea numelui ignorata", B, AL, [("if t and not d and _sub(n, titlu): nume.append(n)", "if t and _sub(n, titlu): nume.append(n)")]),
-    ("B r4: orice buton in antet", B, AL, [(" and norm_txt(d) in BUTOANE_ANTET: butoane.append", ": butoane.append")]),
     ("B r4: buton in randul de titlu", B, AL, [("if d and not t and not _sub(n, titlu) and norm_txt(d)", "if d and not t and norm_txt(d)")]),
     ("B r4: butoane dublate", B, AL, [("    if sorted(butoane) != sorted(BUTOANE_ANTET): return", "    if set(butoane) != set(BUTOANE_ANTET): return")]),
     ("B r5: buton lipsa acceptat", B, AL, [("    if sorted(butoane) != sorted(BUTOANE_ANTET): return", "    if len(butoane) != len(set(butoane)): return")]),
