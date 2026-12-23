@@ -12,7 +12,7 @@ A = PowerShell 5.1 admin Gazpet-Ai; N = acelasi cont NE-elevat. Orice eroare = S
   conversatia (URL), modelul afisat (`6.3 Astra Extra High`; alt model sau alt efort = refuz, nimic trimis) si formularul casetei
   (amprenta EXACTA a structurii lui - toate elementele, vizibile sau ascunse, cu atributele, CSS-ul generat si textele - trebuie
   sa fie una calibrata la pasul 0; orice diferenta = `forma_necunoscuta`; fara calibrare refuza tot), scrie brief-ul (dupa
-  scriere, fiecare element din caseta = unul calibrat), verifica ca in caseta e EXACT brief-ul (randuri, indentare; nimic ascuns in plus), apasa
+  scriere, fiecare rand din caseta are o forma calibrata), verifica ca in caseta e EXACT brief-ul (randuri, indentare; nimic ascuns in plus), apasa
   Send in acelasi pas cu ultima verificare, confirma ca a plecat (o tura noua "You said:" cu EXACT brief-ul; un mesaj restrans se
   extinde cu "Show more" din mesajul nostru), asteapta raspunsul (o singura urmarire de la Send pana la final: logat, aceeasi
   conversatie, exact tura noastra) si il scoate fara textul nostru, fara barele paginii si fara butoanele din tura, cu structura
@@ -66,13 +66,16 @@ deschise, in afara continutului casetei): fiecare element cu tagul si TOATE atri
 starea campurilor (valoare, numar de fisiere, bifat, optiunile selectate), continutul generat din CSS si fiecare proprietate de
 imagine CSS cu numele ei (pe element si pe ::before / ::after / ::marker), `<template>`, interiorul svg-urilor si fiecare text,
 exact. O singura normalizare: id-urile generate la fiecare incarcare (`:r1:`, `radix-...`) devin `<id1>`, `<id2>` ... in
-ordinea aparitiei (legaturile dintre ele raman). Separat, linia `CASETA_JSON` = elementele din caseta (tag + atribute + clase
-exacte); dupa ce scriem, fiecare element din caseta trebuie sa fie unul calibrat (`ELEMENTE_CASETA`, si ea goala in pachet).
+ordinea aparitiei, cu aceeasi numerotare in formular si in caseta (legaturile dintre ele raman). Un `content` CSS calculat din
+contoare sau ghilimele = refuz mereu (textul afisat nu se poate citi). Separat, linia `CASETA_JSON` = formele de RAND ale casetei
+(fiecare paragraf cu tot ce e in el, in ordine: tag + atribute + clase exacte; textul apare doar ca `#t`); dupa ce scriem, fiecare
+rand trebuie sa aiba o forma calibrata (`LINII_CASETA`, si ea goala in pachet = orice text scris e refuzat). In caseta nu sunt
+permise niciodata shadow root sau `<template>`.
 Se ruleaza `stare` in PATRU stari, fara niciun fisier pus: (1) chat nou, caseta goala; (2) chat nou, caseta cu un text LIPIT
 de mana (Ctrl+V; cateva randuri, un rand gol, un rand indentat cu spatii), NETRIMIS; (3) conversatia, caseta goala; (4)
 conversatia, cu acelasi text lipit, netrimis. Liniile `AMPRENTA_JSON` si `CASETA_JSON` (fara continutul mesajelor: caseta apare
-ca `[continutul casetei]`, iar `CASETA_JSON` are doar tagurile si atributele) se lipesc in raportul de review; cele distincte intra
-in `AMPRENTE_FORM` / `ELEMENTE_CASETA` (PR doar pe `gpt_pw.py`, ca `json.loads` pe textul lor ASCII, review inainte), apoi `stare`
+ca `[continutul casetei]`, iar `CASETA_JSON` are doar tagurile, atributele si `#t` in locul textului) se lipesc in raportul de review; cele distincte intra
+in `AMPRENTE_FORM` / `LINII_CASETA` (PR doar pe `gpt_pw.py`, ca `json.loads` pe textul lor ASCII, review inainte), apoi `stare`
 se reia pana la `calibrata: True`, `toate calibrate: True` si `paza: OK` in toate cele patru stari. Daca singura diferenta
 intre stari e o dimensiune din `style` (ex. inaltimea casetei dupa numarul de randuri), NU se normalizeaza automat: decizia
 (ce proprietate exact) se ia in review si intra in acelasi PR. Orice schimbare ulterioara a paginii (buton nou, alt atribut,
@@ -150,7 +153,7 @@ Write-Host 'OK pas2 v4.6.9'
 Asteptat: hash-urile de baza trec; diff-ul pe `install.ps1` = doar linia `$files`; pe `run_paw.ps1` = exact diff-ul din PR fata
 de `bin` (antet v4.6.9, `$TOOLS` fara cop si cu gpt / gpt-inchide, `$GPTPW`, `VerificaCanalGpt`, `GptUrl`, registrul cu
 parametru, validarea cop / gpt, ramurile `gpt-inchide` / `gpt`, `GptCod`). Testele: Edge headless LOCAL (fara retea, fara 9333)
-- `test_gpt_pw.py` 83 OK, `test_run_paw_gpt.py` 20 OK, `test_run_paw_v46_pe_gpt.py` 6 OK (foloseste si folderul vecin
+- `test_gpt_pw.py` 88 OK, `test_run_paw_gpt.py` 20 OK, `test_run_paw_v46_pe_gpt.py` 6 OK (foloseste si folderul vecin
 `run_paw_v46` din aceeasi livrare). Orice alta linie sau test picat = STOP.
 
 ## 3. Mentenanta (A)
