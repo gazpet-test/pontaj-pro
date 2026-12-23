@@ -3,12 +3,18 @@
 # (verifica_doar_citire). Numele de fisiere sunt CONTINUT EXTERN: trec in shell-ul telefonului doar citate (citeaza_sh), local doar prin nume_sigur().
 #
 #   python -X utf8 scripts/telefon/copiaza_media.py --de-la 2026-12-01 [--dest <dosar>] [--limita-mb 500] [--adb <cale>] [--serial <id>]
-#          [--timeout-adb 120] [--leaga <arhiva.jsonl>] [--proba]
+#          [--timeout-adb 120] [--leaga <arhiva.jsonl>] [--reverifica-zile 7] [--proba]
 #
 # Destinatia: <dest>\AAAA-LL-ZZ\<tip>\<nume> (ziua = data modificarii pe telefon, ora Romaniei). In <dest>: manifest.jsonl (append-only),
 # .copiaza_media.lacat (o singura instanta), .parti\ (copii in curs). Fluxul unui fisier: stat (din listare) -> sha256 pe telefon -> pull in .part ->
 # marime + sha256 local = telefon -> stat din nou pe telefon (neschimbat) -> redenumire atomica fara suprascriere -> rand in manifest.
 # Fisierul schimbat pe parcurs NU intra in manifest: se reia la rularea urmatoare.
+# Identitatea unui fisier deja copiat (L03 / L16): (sursa, marime, mtime, nanosecundele mtime, ctime, inode). Un fisier inlocuit pe telefon primeste alt ctime
+# (scrierea il muta la „acum”, nu se poate pune inapoi ca mtime-ul) si de regula alt inode. In plus, fisierele din ultimele --reverifica-zile zile si cele cu
+# identitate incompleta (fara nanosecunde / ctime sau inode 0) se reverifica prin sha256 pe telefon: alt continut = copiat ca versiune noua.
+# Destinatia REALA (dupa rezolvarea legaturilor / junction-urilor) trebuie sa fie sub radacina rezolvata: verificat la crearea fiecarui dosar si chiar inainte
+# de redenumire; un nivel care e legatura / junction = refuz (nimic scris in afara).
+# Fisier disparut intre listare si stat / copiere = numarat, jurnalizat, cod 4.
 # Coduri de iesire: 0 ok | 2 argumente / configurare | 3 telefon absent | 4 eroare partiala | 5 limita pe rulare atinsa | 6 alta instanta ruleaza.
 # Prioritate cand apar mai multe: 3 > 4 > 5.
 import os, re, sys, json, shutil, hashlib, argparse, datetime
@@ -34,12 +40,16 @@ PARTI = ".parti"
 LOT_STAT = 100
 CALE_MAX = 259           # MAX_PATH (260) fara NUL, in unitati UTF-16
 VITEZA_MIN = 1 << 20     # pull: timeout = timeout-adb + marime / 1 MiB/s
+REVERIFICA_ZILE = 7      # fisierele cu mtime din ultimele N zile: sha256 pe telefon chiar daca identitatea din stat e aceeasi
+REVERIFICA_MAX = 3650
+# stat: marime, mtime (s), ctime (s), inode, mtime lizibil (pentru nanosecunde: toybox / coreutils il scriu „AAAA-LL-ZZ HH:MM:SS.nnnnnnnnn +ZZZZ”)
+FORMAT_STAT = "%s %Y %Z %i %y"
 
 # ----------------------------------------------------------------------------------------------------------------------- poarta: doar citire
 # Formele EXACTE de comanda shell pe care le produce scriptul (nimic in plus: fara -delete / -exec / redirectari / ;). Q = un argument citat de citeaza_sh.
 Q = r"'(?:[^']|'\\'')*'"
 RE_CMD_FIND = re.compile("find " + re.escape(tc.citeaza_sh(MEDIA)) + " -type f -print0")
-RE_CMD_STAT = re.compile(r"stat -c '%s %Y' --((?: " + Q + ")+)")
+RE_CMD_STAT = re.compile("stat -c " + re.escape(tc.citeaza_sh(FORMAT_STAT)) + r" --((?: " + Q + ")+)")
 RE_CMD_SHA = re.compile(r"sha256sum -- (" + Q + ")")
 RE_ARG = re.compile(" (" + Q + ")")
 
@@ -54,7 +64,7 @@ def _sub_media(t):
 
 def verifica_doar_citire(args):
     """Poarta pe FIECARE apel adb al acestui script (Adb.ruleaza o cheama inainte de subprocess). Permise, exact:
-    get-state | pull <sursa sub MEDIA> <local> | shell "find '<MEDIA>' -type f -print0" | shell "stat -c '%s %Y' -- '<f>'..." | shell "sha256sum -- '<f>'"
+    get-state | pull <sursa sub MEDIA> <local> | shell "find '<MEDIA>' -type f -print0" | shell "stat -c '<FORMAT_STAT>' -- '<f>'..." | shell "sha256sum -- '<f>'"
     cu fisierele sub MEDIA. Orice altceva (push, rm, mv, input, am, find -delete, ...) = AdbRefuzat, procesul nu porneste."""
     if not args or not all(isinstance(x, str) for x in args): raise tc.AdbRefuzat("apel adb gol / nevalid")
     v = args[0]
@@ -115,6 +125,39 @@ def in_dosar(dosar, cale):
     return os.path.dirname(os.path.abspath(cale)) == os.path.abspath(dosar)
 
 
+# ----------------------------------------------------------------------------------------------------------------------- destinatia reala
+def e_legatura(cale):
+    """Legatura simbolica sau junction (punct de reparare NTFS): nu se urmeaza niciodata in destinatie."""
+    if os.path.islink(cale): return True
+    j = getattr(os.path, "isjunction", None)   # Python 3.12+
+    return bool(j and j(cale))
+
+
+def sub_radacina(rad_real, cale):
+    """Calea REZOLVATA (legaturi / junction-uri urmate de realpath) sta strict sub radacina rezolvata."""
+    r = os.path.realpath(cale)
+    try: return os.path.normcase(os.path.commonpath([rad_real, r])) == os.path.normcase(rad_real) and os.path.normcase(r) != os.path.normcase(rad_real)
+    except ValueError: return False                                   # alt disc
+
+
+def verifica_nivel(rad_real, cale):
+    """Un nivel existent din destinatie: dosar real (nu legatura / junction) si, rezolvat, sub radacina. Altfel Eroare."""
+    if e_legatura(cale) or not os.path.isdir(cale) or not sub_radacina(rad_real, cale):
+        raise Eroare("destinatie in afara radacinii (legatura / junction sau nu e dosar): nimic scris")
+
+
+def dosar_sigur(rad, rad_real, *niveluri):
+    """rad\\n1\\n2...: creat nivel cu nivel; fiecare nivel e verificat IMEDIAT dupa creare / gasire, inainte sa se creeze ceva in el
+    (o legatura la <zi> nu poate duce la crearea lui <tip> in afara radacinii). rad = calea data (apare in manifest), rad_real = realpath(rad)."""
+    cur = rad
+    for n in niveluri:
+        cur = os.path.join(cur, n)
+        try: os.mkdir(cur)
+        except FileExistsError: pass
+        verifica_nivel(rad_real, cur)
+    return cur
+
+
 # ----------------------------------------------------------------------------------------------------------------------- surse
 def clasifica(cale):
     """Calea de pe telefon -> (tip, sursa) sau None. Doar sub cele 4 surse; sar Sent / Private (oriunde dedesubt) si tot ce e ascuns (componenta cu „.”)."""
@@ -165,9 +208,9 @@ class Telefon:
         return cai, nevalide
 
     def stat_lot(self, cai):
-        """[(marime, mtime) sau None (disparut)] in ordinea cailor. Lotul intreg intr-un apel; orice nepotrivire -> pe rand."""
+        """[identitate (vezi _stat_linie) sau None (disparut)] in ordinea cailor. Lotul intreg intr-un apel; orice nepotrivire -> pe rand."""
         if not cai: return []
-        r = self._shell("stat -c '%s %Y' -- " + " ".join(tc.citeaza_sh(c) for c in cai))
+        r = self._shell(f"stat -c {tc.citeaza_sh(FORMAT_STAT)} -- " + " ".join(tc.citeaza_sh(c) for c in cai))
         if r.rc == 0:
             linii = r.text().rstrip("\n").split("\n")
             if len(linii) == len(cai):
@@ -176,7 +219,7 @@ class Telefon:
         return [self.stat_unu(c) for c in cai]
 
     def stat_unu(self, cale):
-        r = self._shell("stat -c '%s %Y' -- " + tc.citeaza_sh(cale))
+        r = self._shell(f"stat -c {tc.citeaza_sh(FORMAT_STAT)} -- " + tc.citeaza_sh(cale))
         if r.rc != 0:
             if "No such file" in r.eroare(): return None
             raise Eroare(f"stat a esuat (rc={r.rc})")
@@ -196,21 +239,37 @@ class Telefon:
         if r.rc != 0: raise Eroare(f"pull a esuat (rc={r.rc})")
 
 
-RE_STAT = re.compile(r"^(\d+) (\d+)$")
+RE_STAT = re.compile(r"^(\d+) (\d+) (\d+) (\d+) \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.(\d{1,9}))?(?: [+-]\d{4})?$")
 RE_SHA = re.compile(r"^\\?([0-9a-f]{64}) [ *]")
 
 
 def _stat_linie(l):
+    """Un rand stat -> (marime, mtime, mtime_ns, ctime, inode); mtime_ns = None cand telefonul nu da fractiunea. Alta forma = None."""
     m = RE_STAT.match(l)
-    return (int(m.group(1)), int(m.group(2))) if m else None
+    if not m: return None
+    ns = int(m.group(5).ljust(9, "0")) if m.group(5) else None
+    return (int(m.group(1)), int(m.group(2)), ns, int(m.group(3)), int(m.group(4)))
+
+
+def identitate_completa(x):
+    """Identitatea din stat e completa doar cu nanosecunde, ctime si inode nenule; altfel fisierul se reverifica mereu prin sha256."""
+    return x[2] is not None and x[3] > 0 and x[4] > 0
+
+
+def cheie(sursa, x):
+    """Cheia de dedup: sursa + TOATA identitatea din stat (aceeasi functie pentru manifest si pentru listare)."""
+    return (sursa,) + tuple(x)
 
 
 # ----------------------------------------------------------------------------------------------------------------------- manifest
+CAMPURI_ID = ("marime", "mtime", "mtime_ns", "ctime", "inode")
+
+
 def citeste_manifest(cale):
-    """(chei copiate {(sursa, marime, mtime)}, ultima data de pornire sau None, avertismente). Lipsa = gol. Un rand invalid NU opreste rularea:
-    efectul e doar o recopiere (dedup pe sha la destinatie), dar e numarat si spus (nimic tacit)."""
-    chei, de_la, avert = set(), None, []
-    if not os.path.exists(cale): return chei, de_la, avert
+    """(chei copiate {(sursa, marime, mtime, mtime_ns, ctime, inode)}, sha-uri copiate pe sursa {sursa: set(sha)}, ultima data de pornire sau None,
+    avertismente). Lipsa = gol. Un rand invalid NU opreste rularea: efectul e doar o recopiere (dedup pe sha la destinatie), dar e numarat si spus."""
+    chei, sha_sursa, de_la, avert = set(), {}, None, []
+    if not os.path.exists(cale): return chei, sha_sursa, de_la, avert
     with open(cale, "rb") as f: date = f.read()
     linii = date.split(b"\n")
     if linii and linii[-1] == b"": linii.pop()
@@ -219,16 +278,21 @@ def citeste_manifest(cale):
         try:
             o = json.loads(l.decode("utf-8"))
             if o.get("rand") == "fisier":
-                k = (o["sursa"], o["marime"], o["mtime"])
-                if not (isinstance(k[0], str) and type(k[1]) is int and type(k[2]) is int): raise ValueError
-                chei.add(k)
+                x = tuple(o[c] for c in CAMPURI_ID)
+                marime, mtime, ns, ctime, inode = x
+                if not isinstance(o["sursa"], str) or not all(type(v) is int for v in (marime, mtime, ctime, inode)): raise ValueError
+                if not (ns is None or type(ns) is int): raise ValueError
+                sha = o["sha256"]
+                if not (isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{64}", sha)): raise ValueError
+                chei.add(cheie(o["sursa"], x))                        # ACEEASI functie ca la listare (L19)
+                sha_sursa.setdefault(o["sursa"], set()).add(sha)
             elif o.get("rand") == "pornire":
                 de_la = tc.data_strict(o["de_la"])
             else: raise ValueError
         except (ValueError, KeyError, TypeError, AttributeError, UnicodeDecodeError):
             if i == len(linii) and not date.endswith(b"\n"): continue
             avert.append(f"rand {i} din manifest nevalid: ignorat")
-    return chei, de_la, avert
+    return chei, sha_sursa, de_la, avert
 
 
 def repara_coada_manifest(cale):
@@ -287,32 +351,42 @@ def _sterge(cale):
     except FileNotFoundError: pass
 
 
-def plaseaza(part, dosar, nume, sha):
-    """Muta .part in dosar sub un nume sigur, fara sa suprascrie nimic. Rezultat: (cale finala, „nou” | „exista_identic”).
-    Coliziune cu alt continut = sufix cu primele 8 din sha; acelasi continut deja acolo (rulare intrerupta inainte de manifest) = refolosit."""
-    os.makedirs(dosar, exist_ok=True)
+def _identic_local(final, sha):
+    """Un fisier OBISNUIT (nu legatura / junction) cu acelasi continut deja la destinatie."""
+    return not e_legatura(final) and os.path.isfile(final) and sha_local(final) == sha
+
+
+def plaseaza(part, dest, rad_real, zi, tip, nume, sha):
+    """Muta .part in <dest>\\<zi>\\<tip> sub un nume sigur, fara sa suprascrie nimic. Rezultat: (cale finala, „nou” | „exista_identic”).
+    Coliziune cu alt continut = sufix cu primele 8 din sha; acelasi continut deja acolo (rulare intrerupta inainte de manifest) = refolosit.
+    Dosarul e creat nivel cu nivel si verificat (dosar_sigur); chiar inainte de redenumire se reverifica dosarul si calea finala rezolvata."""
+    dosar = dosar_sigur(dest, rad_real, zi, tip)
     baza = potriveste_lungimea(dosar, nume_sigur(nume), rezerva=9)
     stem, ext = _imparte(baza)
     for cand in (baza, nume_sigur(f"{stem}_{sha[:8]}{ext}")):
         final = os.path.join(dosar, cand)
         if not in_dosar(dosar, final): raise Eroare("nume local in afara dosarului")
         if lung_utf16(os.path.abspath(final)) > CALE_MAX: raise Eroare("cale locala prea lunga")
-        if os.path.exists(final):
-            if os.path.isfile(final) and sha_local(final) == sha:
+        if os.path.lexists(final):                                    # lexists: si legatura fara tinta e „ocupat”
+            if _identic_local(final, sha):
                 _sterge(part); return final, "exista_identic"
             continue
+        verifica_nivel(rad_real, dosar)                               # IMEDIAT inainte de redenumire (L03: nu pe ce s-a vazut la creare)
+        if not sub_radacina(rad_real, final): raise Eroare("destinatie in afara radacinii: nimic scris")
         try:
             _muta_fara_suprascriere(part, final); return final, "nou"
         except FileExistsError:
-            if os.path.isfile(final) and sha_local(final) == sha:
+            if _identic_local(final, sha):
                 _sterge(part); return final, "exista_identic"
             continue
     raise Eroare("coliziune de nume nerezolvata")
 
 
-def copiaza_unul(tel, f, dest, parti, harta):
-    """Un fisier. Rezultat: randul de manifest (copiat) sau None (schimbat pe parcurs: se reia data viitoare). Eroare = esec al fisierului."""
-    sha_tel = tel.sha256(f["sursa"], f["marime"])
+def copiaza_unul(tel, f, dest, rad_real, parti, harta, sha_tel=None):
+    """Un fisier. Rezultat: randul de manifest (copiat) sau None (schimbat pe parcurs: se reia data viitoare). Eroare = esec al fisierului
+    (inclusiv fisier disparut de pe telefon in timpul copierii). sha_tel = deja calculat la reverificare."""
+    if sha_tel is None: sha_tel = tel.sha256(f["sursa"], f["marime"])
+    verifica_nivel(rad_real, parti)                                   # .part-ul se scrie doar intr-un dosar real sub radacina
     part = os.path.join(parti, hashlib.sha256(f["sursa"].encode("utf-8")).hexdigest()[:24] + ".part")
     _sterge(part)
     try:
@@ -321,17 +395,19 @@ def copiaza_unul(tel, f, dest, parti, harta):
         if os.path.getsize(part) != f["marime"] or sha_local(part) != sha_tel:
             _sterge(part); return None                                 # schimbat in timpul copierii (sau intre listare si sha)
         dupa = tel.stat_unu(f["sursa"])
-        if dupa != (f["marime"], f["mtime"]):
+        if dupa is None: raise Eroare("fisier disparut de pe telefon in timpul copierii")
+        if dupa != f["id"]:
             _sterge(part); return None
         try: os.utime(part, (f["mtime"], f["mtime"]))
         except OSError: pass
-        dosar = os.path.join(dest, f["zi"], f["tip"])
-        final, cum = plaseaza(part, dosar, f["nume"], sha_tel)
+        final, cum = plaseaza(part, dest, rad_real, f["zi"], f["tip"], f["nume"], sha_tel)
     finally:
         if os.path.exists(part): _sterge(part)
     conv, legare = leaga(harta, sha_tel)
-    return {"rand": "fisier", "sursa": f["sursa"], "tip": f["tip"], "marime": f["marime"], "mtime": f["mtime"], "sha256": sha_tel,
-            "cale_locala": final, "copiat_la": tc.iso_ro(tc.acum_utc()), "conversatie": conv, "legare": legare, "plasare": cum}
+    marime, mtime, ns, ctime, inode = f["id"]
+    return {"rand": "fisier", "sursa": f["sursa"], "tip": f["tip"], "marime": marime, "mtime": mtime, "mtime_ns": ns, "ctime": ctime, "inode": inode,
+            "sha256": sha_tel, "cale_locala": final, "copiat_la": tc.iso_ro(tc.acum_utc()), "conversatie": conv, "legare": legare, "plasare": cum,
+            "reverificat": f["reverifica"]}
 
 
 def _afis(o):
@@ -347,11 +423,14 @@ def ruleaza(argv=None):
     ap.add_argument("--serial")
     ap.add_argument("--timeout-adb", type=int, default=120)
     ap.add_argument("--leaga")
+    ap.add_argument("--reverifica-zile", dest="reverifica_zile", type=int, default=REVERIFICA_ZILE)
     ap.add_argument("--proba", action="store_true")
     try: a = ap.parse_args(argv)
     except SystemExit as e: return COD_ARGUMENTE if e.code else COD_OK
     if a.limita_mb <= 0 or a.timeout_adb <= 0:
         _afis({"eroare": "limita si timeout trebuie sa fie pozitive"}); return COD_ARGUMENTE
+    if not 0 <= a.reverifica_zile <= REVERIFICA_MAX:
+        _afis({"eroare": f"--reverifica-zile intre 0 si {REVERIFICA_MAX}"}); return COD_ARGUMENTE
     try: de_la_arg = tc.data_strict(a.de_la) if a.de_la is not None else None
     except ValueError as e: _afis({"eroare": str(e)}); return COD_ARGUMENTE
     harta = None
@@ -364,6 +443,11 @@ def ruleaza(argv=None):
     adb = tc.Adb(a.adb, a.serial, a.timeout_adb, verifica=verifica_doar_citire)
     if a.proba:
         return _ruleaza_sub_lacat(a, adb, dest, manifest, de_la_arg, harta)
+    if os.path.lexists(dest) and (e_legatura(dest) and not os.path.isdir(dest)):
+        _afis({"eroare": "--dest e o legatura fara dosar tinta"}); return COD_ARGUMENTE
+    for x in (LACAT, MANIFEST, PARTI):                                # fisierele proprii din radacina nu pot fi legaturi spre altundeva
+        if e_legatura(os.path.join(dest, x)):
+            _afis({"eroare": f"{x} din destinatie e legatura / junction: refuz (nimic scris)"}); return COD_ARGUMENTE
     try:
         with tc.Lacat(os.path.join(dest, LACAT)):
             return _ruleaza_sub_lacat(a, adb, dest, manifest, de_la_arg, harta)
@@ -372,7 +456,7 @@ def ruleaza(argv=None):
 
 
 def _ruleaza_sub_lacat(a, adb, dest, manifest, de_la_arg, harta):
-    chei, de_la_man, avert = citeste_manifest(manifest)
+    chei, sha_sursa, de_la_man, avert = citeste_manifest(manifest)
     for x in avert: _afis({"avertisment": x})
     de_la = de_la_arg or de_la_man
     if de_la is None:
@@ -390,31 +474,57 @@ def _ruleaza_sub_lacat(a, adb, dest, manifest, de_la_arg, harta):
         erori += nevalide; _afis({"eroare": f"{nevalide} nume de fisier care nu sunt UTF-8 valid: necopiate"})
     alese = [(c, clasifica(c)) for c in sorted(cai)]
     alese = [(c, k) for c, k in alese if k]
-    fisiere = []
+    fisiere, disparute, prag_recent = [], 0, tc.acum_utc().timestamp() - a.reverifica_zile * 86400
     for i in range(0, len(alese), LOT_STAT):
         lot = alese[i:i + LOT_STAT]
         try: st = tel.stat_lot([c for c, _ in lot])
         except (Eroare, tc.AdbEroare) as e:
             erori += len(lot); _afis({"eroare": f"stat: {e}"}); continue
         for (c, (tip, _s)), x in zip(lot, st):
-            if x is None: continue                                    # disparut intre listare si stat
-            marime, mtime = x
+            if x is None:                                             # disparut intre listare si stat: numarat, spus, cod 4 (L12 / L18)
+                disparute += 1; erori += 1; _afis({"eroare": "fisier disparut intre listare si stat (necopiat)", "sursa": c}); continue
+            marime, mtime = x[0], x[1]
             zi = tc.zi_ro(datetime.datetime.fromtimestamp(mtime, tc.UTC))
             if zi < de_la: continue
-            if (c, marime, mtime) in chei: continue
-            fisiere.append({"sursa": c, "tip": tip, "marime": marime, "mtime": mtime, "zi": zi.isoformat(), "nume": c.rsplit("/", 1)[1]})
+            reverifica = False
+            if cheie(c, x) in chei:
+                if identitate_completa(x) and mtime < prag_recent: continue    # identitate completa, mai vechi de N zile: sarit fara sha
+                reverifica = True                                     # recent sau identitate incompleta: sha256 pe telefon
+            fisiere.append({"sursa": c, "tip": tip, "id": x, "marime": marime, "mtime": mtime, "zi": zi.isoformat(), "nume": c.rsplit("/", 1)[1],
+                            "reverifica": reverifica})
     fisiere.sort(key=lambda f: (f["mtime"], f["sursa"]))
     limita = a.limita_mb * (1 << 20)
-    copiat, limita_atinsa, copiate, reluate = 0, False, 0, 0
+    copiat, limita_atinsa, copiate, reluate, neschimbate = 0, False, 0, 0, 0
     if not a.proba:
         os.makedirs(dest, exist_ok=True)
+        rad_real = os.path.realpath(dest)
         parti = os.path.join(dest, PARTI)
-        if os.path.isdir(parti): shutil.rmtree(parti)                 # resturi ale unei rulari intrerupte (sub lacat: sunt ale noastre)
-        os.makedirs(parti)
+        try:
+            if e_legatura(parti): raise Eroare(f"{PARTI} e legatura / junction")
+            if os.path.isdir(parti): shutil.rmtree(parti)             # resturi ale unei rulari intrerupte (sub lacat: sunt ale noastre)
+            dosar_sigur(dest, rad_real, PARTI)
+            if e_legatura(manifest) or (os.path.lexists(manifest) and not os.path.isfile(manifest)) or not sub_radacina(rad_real, manifest):
+                raise Eroare("manifestul nu e fisier obisnuit sub radacina")
+        except Eroare as e:
+            _afis({"eroare": f"destinatie: {e} (nimic scris)"}); return COD_ARGUMENTE
         repara_coada_manifest(manifest)
         if de_la_arg is not None and de_la_arg != de_la_man:
             tc.adauga_jsonl(manifest, {"rand": "pornire", "de_la": de_la_arg.isoformat(), "ora": tc.iso_ro(tc.acum_utc())})
     for f in fisiere:
+        if a.proba and f["reverifica"]:
+            _afis({"ar_reverifica": f["sursa"], "motiv": "deja copiat; recent sau identitate incompleta: sha256 pe telefon la rularea reala"})
+            continue
+        sha_tel = None
+        if f["reverifica"]:
+            try: sha_tel = tel.sha256(f["sursa"], f["marime"])
+            except (Eroare, tc.AdbEroare) as e:
+                erori += 1; _afis({"eroare": f"reverificare: {type(e).__name__}: {e}", "sursa": f["sursa"]})
+                if not adb.prezent():
+                    _afis({"eroare": "telefonul a disparut in timpul rularii"}); return COD_TELEFON_ABSENT
+                continue
+            if sha_tel in sha_sursa.get(f["sursa"], ()):
+                neschimbate += 1; continue                            # acelasi continut ca o copie deja facuta
+            _afis({"avertisment": "fisier deja copiat, dar cu alt continut acum (aceeasi identitate din stat): copiat ca versiune noua", "sursa": f["sursa"]})
         if f["marime"] > limita:
             limita_atinsa = True; _afis({"limita": "fisier mai mare decat limita pe rulare (mareste --limita-mb)", "sursa": f["sursa"], "marime": f["marime"]})
             continue
@@ -425,7 +535,7 @@ def _ruleaza_sub_lacat(a, adb, dest, manifest, de_la_arg, harta):
             _afis({"ar_copia": f["sursa"], "tip": f["tip"], "marime": f["marime"], "zi": f["zi"], "nume_propus": nume_sigur(f["nume"])})
             continue
         try:
-            rand = copiaza_unul(tel, f, dest, parti, harta)
+            rand = copiaza_unul(tel, f, dest, rad_real, parti, harta, sha_tel)
         except (Eroare, tc.AdbEroare, OSError, ValueError) as e:
             erori += 1; _afis({"eroare": f"{type(e).__name__}: {e}", "sursa": f["sursa"]})
             if not adb.prezent():
@@ -437,10 +547,10 @@ def _ruleaza_sub_lacat(a, adb, dest, manifest, de_la_arg, harta):
         tc.adauga_jsonl(manifest, rand)
         copiate += 1
         _afis({"copiat": f["sursa"], "cale_locala": rand["cale_locala"], "legare": rand["legare"]})
-    if not a.proba and os.path.isdir(os.path.join(dest, PARTI)):
+    if not a.proba and os.path.isdir(os.path.join(dest, PARTI)) and not e_legatura(os.path.join(dest, PARTI)):
         shutil.rmtree(os.path.join(dest, PARTI), ignore_errors=True)
-    _afis({"rezumat": {"de_copiat": len(fisiere), "copiate": copiate, "reluate": reluate, "erori": erori, "octeti": copiat,
-                       "limita_atinsa": limita_atinsa, "proba": a.proba}})
+    _afis({"rezumat": {"de_copiat": len(fisiere), "copiate": copiate, "reluate": reluate, "reverificate_neschimbate": neschimbate,
+                       "disparute": disparute, "erori": erori, "octeti": copiat, "limita_atinsa": limita_atinsa, "proba": a.proba}})
     if erori: return COD_PARTIAL
     if limita_atinsa: return COD_LIMITA
     return COD_OK

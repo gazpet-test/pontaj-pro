@@ -23,12 +23,19 @@ def iso(dt):
     return tc.iso_ro(dt)
 
 
-def stare(acum, cazute_min=(), ok_min=(), sms=()):
-    """verificari la acum - m minute; sms = [(moment, stare)]."""
+def stare(acum, cazute_min=(), ok_min=(), sms=(), anuntat=None):
+    """verificari la acum - m minute; sms = [(moment, stare)]. Incidentul e calculat aici, independent de cod: deschis la prima verificare cazuta dupa
+    ultima reusita (pauzele NU il inchid); anuntat = starea incercarii care l-a anuntat (sau None)."""
     v = [(acum - m * MIN, True) for m in cazute_min] + [(acum - m * MIN, False) for m in ok_min]
     v.sort(key=lambda x: x[0])
-    return {"versiune": 1, "verificari": [{"ora": iso(o), "cazut": c, "tinte": [not c] * 3} for o, c in v],
-            "sms": [{"cheie": f"k{i}", "ora": iso(o), "cod": "INTERNET_CAZUT", "stare": st, "motiv": "", "incident": None} for i, (o, st) in enumerate(sms)]}
+    inc = None
+    for o, c in v:
+        if not c: inc = None
+        elif inc is None: inc = {"inceput": iso(o), "anuntat": None}
+    if inc is not None and anuntat: inc["anuntat"] = {"cheie": "k0", "stare": anuntat}
+    return {"versiune": 2, "verificari": [{"ora": iso(o), "cazut": c, "tinte": [not c] * 3} for o, c in v],
+            "sms": [{"cheie": f"k{i}", "ora": iso(o), "cod": "INTERNET_CAZUT", "stare": st, "motiv": "", "incident": None} for i, (o, st) in enumerate(sms)],
+            "incident": inc}
 
 
 PATRU = (15, 10, 5, 0)   # patru verificari cazute la 5 minute: prima acum 15 minute
@@ -92,10 +99,20 @@ class TestDecizie(unittest.TestCase):
     def test_necunoscut_nu_se_retrimite_in_acelasi_incident(self):
         acum = ZI + 7 * ORA
         cazute = tuple(range(7 * 60 + 15, -1, -5))                                      # seria tine de 7 ore si 15 minute
-        s = stare(acum, cazute, sms=[(ZI, "necunoscut")])
+        s = stare(acum, cazute, sms=[(ZI, "necunoscut")], anuntat="necunoscut")
         self.assertEqual(self.d(s, acum), (False, "necunoscut_nu_se_retrimite"))
         s = stare(acum, PATRU, ok_min=(30,), sms=[(ZI, "necunoscut")])                  # internetul a revenit intre timp: incident nou
         self.assertEqual(self.d(s, acum), (True, "internet_cazut"))
+
+    def test_incident_anuntat_blocheaza_si_peste_pauze(self):
+        # P1 r1: o pauza a planificatorului (> 7 min) rupe SERIA, dar nu incidentul; dupa 7 ore seria e iar completa, plafonul de 6 ore a trecut
+        acum = ZI + 7 * ORA
+        cazute = tuple(range(7 * 60 + 15, 300, -5)) + tuple(range(240, -1, -5))       # gaura de 60 de minute la mijloc, internetul tot cazut
+        for st, motiv in (("necunoscut", "necunoscut_nu_se_retrimite"), ("in_curs", "necunoscut_nu_se_retrimite"),
+                          ("trimis", "incident_deja_anuntat"), ("simulat", "incident_deja_anuntat")):
+            s = stare(acum, cazute, sms=[(ZI, st)], anuntat=st)
+            self.assertEqual(self.d(s, acum), (False, motiv), st)
+        self.assertEqual(self.d(stare(acum, cazute, sms=[(ZI, "esuat")]), acum), (True, "internet_cazut"))   # esuat sigur: incidentul nu e anuntat
 
     def test_ceas_dat_inapoi_blocheaza(self):
         self.assertEqual(self.d(stare(ZI, PATRU, sms=[(ZI + 2 * ORA, "trimis")])), (False, "plafon_6_ore"))
@@ -197,7 +214,7 @@ class TestRulare(BazaRulare):
         self.assertEqual([m["stare"] for m in s["sms"]], ["trimis"])
         for i in range(1, 12): self.ruleaza("--activ", acum=ZI + 5 * i * MIN, trimitator=t)
         self.assertEqual(len(t.apeluri), 1)
-        self.assertEqual(self.iesire[0]["motiv"], "plafon_6_ore")
+        self.assertEqual(self.iesire[0]["motiv"], "incident_deja_anuntat")
 
     def test_o_tinta_raspunde_internetul_merge(self):
         t = TrimitatorFals()
@@ -216,6 +233,7 @@ class TestRulare(BazaRulare):
         def verifica():
             s = self.stare_scrisa()
             self.assertEqual(s["sms"][-1]["stare"], "in_curs")
+            self.assertEqual(s["incident"]["anuntat"], {"cheie": s["sms"][-1]["cheie"], "stare": "in_curs"})
         t = TrimitatorFals(verifica=verifica)
         self.assertEqual(self.serie(t), 0)
         self.assertEqual(len(t.apeluri), 1)
@@ -236,12 +254,59 @@ class TestRulare(BazaRulare):
         acum = ZI + 7 * ORA
         s = stare(acum, tuple(range(7 * 60 + 15, 4, -5)))                             # serie cazuta continua de 7 ore, pana acum 5 minute
         s["sms"].append({"cheie": "k", "ora": iso(ZI), "cod": "INTERNET_CAZUT", "stare": "in_curs", "motiv": "", "incident": None})
+        s["incident"]["anuntat"] = {"cheie": "k", "stare": "in_curs"}                  # asa scrie codul intentia (o singura scriere atomica)
         with open(self.cale_stare, "w", encoding="utf-8") as f: json.dump(s, f)
         t = TrimitatorFals()
         self.assertEqual(self.ruleaza("--activ", acum=acum, trimitator=t), 0)
         self.assertEqual(self.iesire[0]["motiv"], "necunoscut_nu_se_retrimite")
         self.assertEqual(t.apeluri, [])
         self.assertEqual(self.stare_scrisa()["sms"][0]["stare"], "necunoscut")
+        self.assertEqual(self.stare_scrisa()["incident"]["anuntat"], {"cheie": "k", "stare": "necunoscut"})
+
+    # ---- P1 r1: un singur SMS pe incident; incidentul se inchide DOAR cand internetul revine dovedit
+    def test_pauza_planificator_dupa_necunoscut_fara_al_doilea_sms(self):
+        t = TrimitatorFals(("necunoscut", "x"))
+        self.assertEqual(self.serie(t), al.COD_NECUNOSCUT)                            # SMS la ZI, rezultat necunoscut
+        t.rezultat = ("trimis", "ok")
+        momente = [ZI + 30 * MIN] + [ZI + 60 * MIN + 5 * i * MIN for i in range(0, 12 * 7)]   # pauza de 30 min, apoi la 5 min inca 7 ore, tot cazut
+        for m in momente: self.ruleaza("--activ", acum=m, trimitator=t)
+        self.assertEqual(len(t.apeluri), 1)
+        self.assertEqual(self.iesire[0]["motiv"], "necunoscut_nu_se_retrimite")
+        self.assertEqual(self.stare_scrisa()["incident"]["anuntat"]["stare"], "necunoscut")
+
+    def test_trimis_un_sms_pe_incident_apoi_incident_nou_dupa_revenire(self):
+        t = TrimitatorFals()
+        self.assertEqual(self.serie(t), 0)
+        momente = [ZI + 20 * MIN, ZI + 2 * ORA] + [ZI + 2 * ORA + 5 * i * MIN for i in range(1, 12 * 6)]   # pauze, apoi 6 ore la 5 minute, tot cazut
+        for m in momente: self.ruleaza("--activ", acum=m, trimitator=t)
+        self.assertEqual(len(t.apeluri), 1)
+        self.assertEqual(self.iesire[0]["motiv"], "incident_deja_anuntat")
+        self.assertEqual(self.ruleaza("--activ", acum=ZI + 8 * ORA + 5 * MIN, cazut=False, trimitator=t), 0)   # internetul revine: incident inchis
+        self.assertIsNone(self.stare_scrisa()["incident"])
+        self.assertEqual(self.iesire[0]["incident"], "inchis")
+        self.serie(t, pana_la=ZI + 8 * ORA + 30 * MIN)                                # incident nou, aceleasi porti
+        self.assertEqual(len(t.apeluri), 2)
+
+    def test_curatarea_nu_sterge_incidentul_deschis(self):
+        t = TrimitatorFals(("necunoscut", "x"))
+        self.serie(t)
+        t.rezultat = ("trimis", "ok")
+        for h in range(2, 10 * 24, 2): self.ruleaza("--activ", acum=ZI + h * ORA, trimitator=t)   # 10 zile cazut, verificari la 2 ore
+        self.serie(t, pana_la=ZI + 10 * 24 * ORA + 30 * MIN)                          # ziua, serie completa, plafoane trecute
+        self.assertEqual(len(t.apeluri), 1)
+        s = self.stare_scrisa()
+        self.assertIsNotNone(s["incident"])
+        self.assertEqual(s["incident"]["anuntat"]["stare"], "necunoscut")
+        self.assertEqual(s["incident"]["inceput"], iso(ZI - 15 * MIN))
+        self.assertEqual([m["cheie"] for m in s["sms"]], [s["incident"]["anuntat"]["cheie"]])   # randul anuntului ramas, desi are 10 zile
+
+    def test_esuat_sigur_nu_anunta_incidentul(self):
+        t = TrimitatorFals(("esuat", "ecran_blocat"))
+        self.assertEqual(self.serie(t), al.COD_ESUAT)
+        self.assertIsNone(self.stare_scrisa()["incident"]["anuntat"])
+        t.rezultat = ("trimis", "ok")
+        for i in range(1, 12 * 7): self.ruleaza("--activ", acum=ZI + 5 * i * MIN, trimitator=t)
+        self.assertEqual(len(t.apeluri), 2)                                           # reincercat dupa plafonul de 6 ore, o singura data
 
     def test_esuat_sigur_cod_4_si_plafon(self):
         t = TrimitatorFals(("esuat", "ecran_blocat"))
@@ -256,8 +321,18 @@ class TestRulare(BazaRulare):
         self.assertEqual(self.iesire[0]["motiv"], "noapte")
 
     def test_stare_corupta(self):
-        for rau in ("{", '{"versiune": 2, "verificari": [], "sms": []}', '{"versiune": 1, "verificari": [{"ora": "2026-12-23T10:00:00", "cazut": true}], "sms": []}',
-                    '{"versiune": 1, "verificari": [], "sms": [{"cheie": "k", "ora": "2026-12-23T10:00:00+02:00", "cod": "LIBER", "stare": "trimis"}]}'):
+        v_cazut = '{"ora": "2026-12-23T10:00:00+02:00", "cazut": true}'
+        for rau in ("{", '{"versiune": 1, "verificari": [], "sms": []}', '{"versiune": 3, "verificari": [], "sms": [], "incident": null}',
+                    '{"versiune": 2, "verificari": [], "sms": []}',
+                    '{"versiune": 2, "verificari": [{"ora": "2026-12-23T10:00:00", "cazut": true}], "sms": [], "incident": null}',
+                    '{"versiune": 2, "verificari": [], "sms": [{"cheie": "k", "ora": "2026-12-23T10:00:00+02:00", "cod": "LIBER", "stare": "trimis"}], "incident": null}',
+                    # incidentul nepotrivit cu ultima verificare / cu forma gresita
+                    '{"versiune": 2, "verificari": [' + v_cazut + '], "sms": [], "incident": null}',
+                    '{"versiune": 2, "verificari": [{"ora": "2026-12-23T10:00:00+02:00", "cazut": false}], "sms": [], '
+                    '"incident": {"inceput": "2026-12-23T10:00:00+02:00", "anuntat": null}}',
+                    '{"versiune": 2, "verificari": [' + v_cazut + '], "sms": [], "incident": {"inceput": "2026-12-23T10:00:00+02:00", '
+                    '"anuntat": {"cheie": "k", "stare": "esuat"}}}',
+                    '{"versiune": 2, "verificari": [' + v_cazut + '], "sms": [], "incident": {"inceput": "2026-12-23T10:00:00", "anuntat": null}}'):
             with open(self.cale_stare, "w", encoding="utf-8") as f: f.write(rau)
             t = TrimitatorFals()
             self.assertEqual(self.ruleaza("--activ", trimitator=t), al.COD_STARE, rau)
@@ -298,16 +373,21 @@ ACASA = ecran("com.android.launcher3", {"text": "Telefon"})
 BLOCAT = ecran("com.android.systemui", {"resource-id": "com.android.systemui:id/keyguard_root_view"})
 
 
-def compunere(titlu="+40 700 000 001", text=TEXT, buton=BUTON, extra=(), bule=0):
-    return ecran(P_MSG, {"class": "android.widget.TextView", "text": titlu},
-                 *([{"class": "android.widget.TextView", "text": TEXT}] * bule),
-                 {"class": "android.widget.EditText", "text": text, "hint": "Text message"}, *([buton] if buton else []), *extra)
+ANTET_ID = f"{P_MSG}:id/conversation_title"
+ANTET_SUS = "[0,100][1080,200]"                 # antetul: deasupra campului de compunere
+CAMP = "[0,1800][880,1900]"
 
 
-def dupa_trimitere(bule=1, extra=()):
-    return ecran(P_MSG, {"class": "android.widget.TextView", "text": "+40 700 000 001"},
+def compunere(titlu="+40 700 000 001", text=TEXT, buton=BUTON, extra=(), bule=0, antet_id=ANTET_ID, antet_limite=ANTET_SUS):
+    return ecran(P_MSG, {"class": "android.widget.TextView", "text": titlu, "resource-id": antet_id, "bounds": antet_limite},
                  *([{"class": "android.widget.TextView", "text": TEXT}] * bule),
-                 {"class": "android.widget.EditText", "text": "", "hint": "Text message"}, BUTON, *extra)
+                 {"class": "android.widget.EditText", "text": text, "hint": "Text message", "bounds": CAMP}, *([buton] if buton else []), *extra)
+
+
+def dupa_trimitere(bule=1, extra=(), titlu="+40 700 000 001"):
+    return ecran(P_MSG, {"class": "android.widget.TextView", "text": titlu, "resource-id": ANTET_ID, "bounds": ANTET_SUS},
+                 *([{"class": "android.widget.TextView", "text": TEXT}] * bule),
+                 {"class": "android.widget.EditText", "text": "", "hint": "Text message", "bounds": CAMP}, BUTON, *extra)
 
 
 class TestTrimitereAdb(unittest.TestCase):
@@ -342,7 +422,8 @@ class TestTrimitereAdb(unittest.TestCase):
         return [a for a in self.apeluri() if a[0] == "shell" and a[1].startswith("am start")]
 
     def test_drumul_bun(self):
-        self.assertEqual(self.trimite([ACASA, compunere(), dupa_trimitere()]), ("trimis", "predat_aplicatiei_de_mesaje"))
+        self.assertEqual(self.trimite([ACASA, compunere(), compunere(), dupa_trimitere()]), ("trimis", "predat_aplicatiei_de_mesaje"))
+        self.assertEqual(len([a for a in self.apeluri() if a[0] == "exec-out"]), 4)   # inainte, compunere, REVERIFICARE, dupa apasare
         self.assertEqual(self.apasari(), [[950, 1850]])
         (am,) = self.am_start()
         self.assertEqual(shlex.split(am[1]), ["am", "start", "-a", "android.intent.action.SENDTO", "-d", f"smsto:{NUMAR}", "--es", "sms_body", TEXT])
@@ -351,8 +432,8 @@ class TestTrimitereAdb(unittest.TestCase):
             if a[0] == "shell": self.assertIn(shlex.split(a[1])[0], ("dumpsys", "am", "input"))
 
     def test_bule_vechi_cu_acelasi_text(self):
-        self.assertEqual(self.trimite([ACASA, compunere(bule=2), dupa_trimitere(bule=3)])[0], "trimis")
-        self.assertEqual(self.trimite([ACASA, compunere(bule=2), dupa_trimitere(bule=2)]), ("necunoscut", "bula_noua_neconfirmata"))
+        self.assertEqual(self.trimite([ACASA, compunere(bule=2), compunere(bule=2), dupa_trimitere(bule=3)])[0], "trimis")
+        self.assertEqual(self.trimite([ACASA, compunere(bule=2), compunere(bule=2), dupa_trimitere(bule=2)]), ("necunoscut", "bula_noua_neconfirmata"))
 
     def test_esuari_sigure_fara_apasare(self):
         cazuri = [
@@ -375,6 +456,34 @@ class TestTrimitereAdb(unittest.TestCase):
              "inainte_de_apasare: EcranIlizibil"),
             (dict(ecrane=[ACASA, compunere()], stare_tel="unauthorized"), "telefon_absent"),
             (dict(ecrane=[ACASA, compunere()], am_rc=1), "intent_esuat"),
+            # P1 r1: destinatarul se dovedeste DOAR din antet / campul destinatarului
+            (dict(ecrane=[ACASA, compunere(titlu="Cineva", extra=[{"class": "android.widget.TextView", "text": "+40 700 000 001"}])]),
+             "destinatar_neconfirmat"),                                                  # numarul doar intr-un mesaj din lista
+            (dict(ecrane=[ACASA, compunere(titlu="Cineva", extra=[{"class": "android.widget.TextView", "text": "Birou"}])], eticheta="Birou"),
+             "destinatar_neconfirmat"),                                                  # eticheta doar intr-un mesaj din lista
+            (dict(ecrane=[ACASA, compunere(antet_id=f"{P_MSG}:id/alt_titlu")]), "antet_necunoscut"),            # structura necunoscuta
+            (dict(ecrane=[ACASA, compunere(antet_id="")]), "antet_necunoscut"),
+            (dict(ecrane=[ACASA, compunere(antet_limite="[0,1950][1080,2000]")]), "antet_in_afara_zonei"),       # „antet” sub campul de compunere
+            (dict(ecrane=[ACASA, compunere(antet_limite="")]), "antet_in_afara_zonei"),
+            (dict(ecrane=[ACASA, compunere(titlu="+40 700 000 001, +40 700 000 003")]), "mai_multi_destinatari"),
+            (dict(ecrane=[ACASA, compunere(titlu="Birou, Ana")], eticheta="Birou"), "mai_multi_destinatari"),
+            (dict(ecrane=[ACASA, compunere(titlu="0700000001 0700000003")]), "destinatar_neconfirmat"),
+            (dict(ecrane=[ACASA, compunere(extra=[{"resource-id": f"{P_MSG}:id/group_avatar"}])]), "conversatie_de_grup"),
+            (dict(ecrane=[ACASA, compunere(extra=[{"resource-id": f"{P_MSG}:id/participant_count", "text": "3"}])]), "conversatie_de_grup"),
+            (dict(ecrane=[ACASA, compunere(extra=[{"resource-id": f"{P_MSG}:id/recipient_chip", "text": "Cineva", "bounds": "[0,200][500,260]"}])]),
+             "destinatar_neconfirmat"),                                                  # al doilea camp de destinatar, alt om
+            (dict(ecrane=[ACASA, compunere(extra=[{"resource-id": f"{P_MSG}:id/recipient_chip", "text": "+40 700 000 001",
+                                                   "bounds": "[0,1950][500,2000]"}])]), "antet_in_afara_zonei"),
+            # P1 r1: reverificarea integrala imediat inainte de apasare
+            (dict(ecrane=[ACASA, compunere()]), "inainte_de_apasare: EcranIlizibil"),
+            (dict(ecrane=[ACASA, compunere(), compunere(titlu="+40 700 000 002")]), "reverificare: alt_numar_pe_ecran"),
+            (dict(ecrane=[ACASA, compunere(), compunere(titlu="Cineva")]), "reverificare: destinatar_neconfirmat"),
+            (dict(ecrane=[ACASA, compunere(), compunere(text=TEXT + " x")]), "reverificare: text_diferit_in_compunere"),
+            (dict(ecrane=[ACASA, compunere(), ACASA]), "reverificare: aplicatie_neasteptata"),
+            (dict(ecrane=[ACASA, compunere(), BLOCAT]), "reverificare: ecran_blocat"),
+            (dict(ecrane=[ACASA, compunere(), compunere(buton=dict(BUTON, bounds="[700,1800][800,1900]"))]), "ecran_schimbat_inainte_de_apasare"),
+            (dict(ecrane=[ACASA, compunere(), compunere(bule=1)]), "ecran_schimbat_inainte_de_apasare"),
+            (dict(ecrane=[ACASA, compunere(titlu="Birou"), compunere()], eticheta="Birou"), "ecran_schimbat_inainte_de_apasare"),   # alt antet
         ]
         for kw, motiv in cazuri:
             if os.path.exists(self.jurnal): os.remove(self.jurnal)
@@ -389,16 +498,19 @@ class TestTrimitereAdb(unittest.TestCase):
         self.assertEqual(self.am_start(), [])
 
     def test_eticheta_de_contact(self):
-        self.assertEqual(self.trimite([ACASA, compunere(titlu="Birou"), dupa_trimitere()], eticheta="Birou")[0], "trimis")
-        self.assertEqual(self.trimite([ACASA, compunere(titlu="Birou 2"), dupa_trimitere()], eticheta="Birou"), ("esuat", "destinatar_neconfirmat"))
+        B = compunere(titlu="Birou")
+        self.assertEqual(self.trimite([ACASA, B, B, dupa_trimitere(titlu="Birou")], eticheta="Birou")[0], "trimis")
+        self.assertEqual(self.trimite([ACASA, compunere(titlu="Birou 2"), B, dupa_trimitere()], eticheta="Birou"), ("esuat", "destinatar_neconfirmat"))
 
     def test_dupa_apasare_neclar_necunoscut(self):
+        C = compunere()
         cazuri = [
-            ([ACASA, compunere(), compunere()], "textul_a_ramas_in_compunere"),
-            ([ACASA, compunere()], "dupa_apasare: EcranIlizibil"),
-            ([ACASA, compunere(), dupa_trimitere(extra=[{"class": "android.widget.TextView", "text": "Not sent. Tap to retry."}])], "semn_de_esec_pe_ecran"),
-            ([ACASA, compunere(), ACASA], "ecran_schimbat_dupa_apasare"),
-            ([ACASA, compunere(), dupa_trimitere(bule=0)], "bula_noua_neconfirmata"),
+            ([ACASA, C, C, C], "textul_a_ramas_in_compunere"),
+            ([ACASA, C, C], "dupa_apasare: EcranIlizibil"),
+            ([ACASA, C, C, dupa_trimitere(extra=[{"class": "android.widget.TextView", "text": "Not sent. Tap to retry."}])], "semn_de_esec_pe_ecran"),
+            ([ACASA, C, C, ACASA], "ecran_schimbat_dupa_apasare"),
+            ([ACASA, C, C, dupa_trimitere(bule=0)], "bula_noua_neconfirmata"),
+            ([ACASA, C, C, dupa_trimitere(titlu="Cineva")], "antet_schimbat_dupa_apasare"),
         ]
         for ecrane, motiv in cazuri:
             self.assertEqual(self.trimite(ecrane), ("necunoscut", motiv), motiv)
@@ -422,7 +534,7 @@ class TestCapAlCap(BazaRulare):
     def test_cap_la_cap(self):
         spec = os.path.join(self.dir, "telefon.json")
         with open(spec, "w", encoding="utf-8") as f:
-            json.dump({"stare": "device", "fisiere": [], "putere": "Awake", "ecrane": [ACASA, compunere(), dupa_trimitere()]}, f)
+            json.dump({"stare": "device", "fisiere": [], "putere": "Awake", "ecrane": [ACASA, compunere(), compunere(), dupa_trimitere()]}, f)
         vechi = os.environ.get("ADB_FALS_TELEFON")
         os.environ["ADB_FALS_TELEFON"] = spec
         try:

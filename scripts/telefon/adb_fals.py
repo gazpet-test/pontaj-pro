@@ -3,9 +3,10 @@
 # Comenzile shell sunt desfacute cu shlex (POSIX), ca sh-ul telefonului: un nume citat gresit ajunge altfel aici si testul pica.
 # Forma telefonului:
 #   {"stare": "device", "fisiere": [{"cale": "...", "cale_hex": "<octeti hex, pentru nume ne-UTF-8>", "continut": "text" | {"repeta": "ab", "ori": 10},
-#    "mtime": 1766500000}], "efecte": {"pull_schimba": [cale], "pull_corupt": [cale], "pull_dormi": sec, "sha_esueaza": [cale], "find_rc": 0,
-#    "stat_lot_rc": 0}, "putere": "Awake", "ecrane": ["<xml>", ...], "ecran_index": 0, "am_rc": 0}
-import os, sys, json, time, shlex, hashlib
+#    "mtime": 1766500000, "mtime_ns": 0, "ctime": <implicit mtime>, "inode": <implicit din cale, nenul>}], "stat_fara_ns": false,
+#    "efecte": {"pull_schimba": [cale], "pull_corupt": [cale], "pull_dormi": sec, "sha_esueaza": [cale], "find_rc": 0,
+#    "stat_lot_rc": 0, "dispare_la_stat": [cale], "dispare_dupa_pull": [cale]}, "putere": "Awake", "ecrane": ["<xml>", ...], "ecran_index": 0, "am_rc": 0}
+import os, sys, json, time, shlex, hashlib, datetime
 
 SPEC = os.environ.get("ADB_FALS_TELEFON")
 JURNAL = os.environ.get("ADB_FALS_JURNAL")
@@ -35,6 +36,15 @@ def gaseste(s, cale):
     return None
 
 
+def linie_stat(s, f):
+    """Ca toybox `stat -c '%s %Y %Z %i %y'`: marime, mtime, ctime, inode, mtime lizibil cu nanosecunde (fara ele daca stat_fara_ns)."""
+    m = f["mtime"]
+    inode = f["inode"] if "inode" in f else (int(hashlib.sha256(cale_octeti(f)).hexdigest()[:8], 16) | 1)
+    y = datetime.datetime.fromtimestamp(m, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    if not s.get("stat_fara_ns"): y += f".{f.get('mtime_ns', 0):09d}"
+    return f"{len(continut(f))} {m} {f.get('ctime', m)} {inode} {y} +0000"
+
+
 def iesi(rc, out=b"", err=b""):
     sys.stdout.buffer.write(out); sys.stdout.buffer.flush()
     sys.stderr.buffer.write(err); sys.stderr.buffer.flush()
@@ -51,14 +61,14 @@ def shell(s, cmd, ef):
         if ef.get("find_rc"): iesi(ef["find_rc"], b"", b"find: eroare simulata\n")
         if not cai: iesi(1, b"", b"find: " + t[1].encode() + b": No such file or directory\n")
         iesi(0, b"".join(c + b"\x00" for c in cai))
-    if v == "stat" and t[1:4] == ["-c", "%s %Y", "--"]:
+    if v == "stat" and t[1:4] == ["-c", "%s %Y %Z %i %y", "--"]:
         cai = t[4:]
         if len(cai) > 1 and ef.get("stat_lot_rc"): iesi(ef["stat_lot_rc"], b"", b"stat: eroare simulata\n")
         out, err, rc = b"", b"", 0
         for c in cai:
             f = gaseste(s, c)
-            if f is None: err += f"stat: '{c}': No such file or directory\n".encode(); rc = 1; continue
-            out += f"{len(continut(f))} {f['mtime']}\n".encode()
+            if f is None or c in ef.get("dispare_la_stat", []): err += f"stat: '{c}': No such file or directory\n".encode(); rc = 1; continue
+            out += (linie_stat(s, f) + "\n").encode()
         iesi(rc, out, err)
     if v == "sha256sum" and t[1] == "--" and len(t) == 3:
         f = gaseste(s, t[2])
@@ -104,7 +114,9 @@ def main():
         if a[1] in ef.get("pull_corupt", []): date = date[:-1] + b"X" if date else b"X"
         with open(a[2], "wb") as o: o.write(date)
         if a[1] in ef.get("pull_schimba", []):
-            f["continut"] = (continut(f) + b"+").decode("utf-8"); f["mtime"] += 7; salveaza(s)
+            f["continut"] = (continut(f) + b"+").decode("utf-8"); f["mtime"] += 7; f["ctime"] = f["mtime"]; salveaza(s)
+        if a[1] in ef.get("dispare_dupa_pull", []):
+            s["fisiere"].remove(f); salveaza(s)
         iesi(0, f"{a[1]}: 1 file pulled.\n".encode())
     iesi(1, b"", f"adb: comanda necunoscuta in adb-ul fals: {a[0]}\n".encode())
 

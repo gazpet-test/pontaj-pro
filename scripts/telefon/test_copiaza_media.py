@@ -36,12 +36,27 @@ class Baza(unittest.TestCase):
         os.environ["ADB_FALS_JURNAL"] = self.jurnal
         os.environ.pop("TELEFON_ADB", None)
         self.telefon([])
+        self.legaturi = []
 
     def tearDown(self):
         for k, v in self._env.items():
             if v is None: os.environ.pop(k, None)
             else: os.environ[k] = v
+        for l in reversed(self.legaturi):                     # legaturile se scot INAINTE de stergerea dosarului (nu se urmeaza la curatare)
+            try: os.rmdir(l) if os.name == "nt" else os.unlink(l)
+            except OSError: pass
         self.tmp.cleanup()
+
+    def legatura(self, tinta, cale):
+        """Junction (Windows, fara drepturi speciale) sau legatura simbolica (in rest) de la `cale` spre dosarul `tinta`."""
+        os.makedirs(tinta, exist_ok=True)
+        os.makedirs(os.path.dirname(cale), exist_ok=True)
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(tinta, cale)
+        else:
+            os.symlink(tinta, cale, target_is_directory=True)
+        self.legaturi.append(cale)
 
     def telefon(self, fisiere, **alte):
         s = {"stare": "device", "fisiere": fisiere}
@@ -51,8 +66,9 @@ class Baza(unittest.TestCase):
     def spec_curent(self):
         with open(self.spec, encoding="utf-8") as f: return json.load(f)
 
-    def ruleaza(self, *extra, de_la="2026-12-01", dest=None):
-        argv = ["--adb", ADB_FALS, "--dest", dest or self.dest, "--timeout-adb", "30"]
+    def ruleaza(self, *extra, de_la="2026-12-01", dest=None, reverifica="0"):
+        # implicit --reverifica-zile 0: rezultatul nu depinde de ziua in care ruleaza testul; testele de reverificare dau valoarea explicit
+        argv = ["--adb", ADB_FALS, "--dest", dest or self.dest, "--timeout-adb", "30", "--reverifica-zile", reverifica]
         if de_la: argv += ["--de-la", de_la]
         out = io.StringIO()
         with contextlib.redirect_stdout(out): cod = cm.ruleaza(argv + list(extra))
@@ -85,12 +101,15 @@ def F(rel, continut="x", mtime=T0):
 
 
 # ----------------------------------------------------------------------------------------------------------------------- doar citire
+FS = "'%s %Y %Z %i %y'"   # formatul stat asteptat, scris de mana
+
+
 class TestDoarCitire(Baza):
     PERMISE = [
         ["get-state"],
         ["pull", f"{M}/WhatsApp Images/a.jpg", r"C:\x\y.part"],
         ["shell", f"find '{M}' -type f -print0"],
-        ["shell", f"stat -c '%s %Y' -- '{M}/WhatsApp Images/a.jpg' '{M}/WhatsApp Video/it'\\''s.mp4'"],
+        ["shell", f"stat -c {FS} -- '{M}/WhatsApp Images/a.jpg' '{M}/WhatsApp Video/it'\\''s.mp4'"],
         ["shell", f"sha256sum -- '{M}/WhatsApp Images/a.jpg'"],
     ]
     REFUZATE = [
@@ -102,14 +121,16 @@ class TestDoarCitire(Baza):
         ["shell", f"find '{M}' -type f -print0 -delete"],
         ["shell", f"find '{M}' -type f -exec rm {{}} +"],
         ["shell", f"find '{M}' -type f -print0; rm -rf /sdcard"],
-        ["shell", f"stat -c '%s %Y' -- '{M}/a'; rm '{M}/a'"],
-        ["shell", f"stat -c '%s %Y' -- '{M}/a' > '{M}/b'"],
+        ["shell", f"stat -c {FS} -- '{M}/a'; rm '{M}/a'"],
+        ["shell", f"stat -c {FS} -- '{M}/a' > '{M}/b'"],
         ["shell", f"sha256sum -- '{M}/a' && rm '{M}/a'"],
         ["shell", f"sha256sum -- '{M}/a'\nrm '{M}/a'"],
         ["shell", "sha256sum -- '/sdcard/DCIM/a.jpg'"],
-        ["shell", "stat -c '%s %Y' -- '/sdcard/DCIM/a.jpg'"],
-        ["shell", f"stat -c '%s %Y' -- '{M}/a' '/sdcard/DCIM/b.jpg'"],
-        ["shell", f"stat -c '%s %Y' -- $(rm -rf /sdcard)"],
+        ["shell", f"stat -c {FS} -- '/sdcard/DCIM/a.jpg'"],
+        ["shell", f"stat -c {FS} -- '{M}/a' '/sdcard/DCIM/b.jpg'"],
+        ["shell", f"stat -c {FS} -- $(rm -rf /sdcard)"],
+        ["shell", f"stat -c '%s %Y' -- '{M}/a'"],                                     # alt format decat cel al scriptului
+        ["shell", f"stat -c '%s %Y %Z %i %y; rm x' -- '{M}/a'"],
         ["pull", "/sdcard/DCIM/a.jpg", r"C:\x"],
         ["shell", f"find '{M}' -type f -print0", "extra"],
         ["install", "x.apk"], ["uninstall", "com.whatsapp"], ["reboot"], ["root"], ["exec-out", "screencap"], [],
@@ -278,7 +299,9 @@ class TestManifest(Baza):
     def test_rand_incomplet_la_final(self):
         os.makedirs(self.dest)
         p = os.path.join(self.dest, cm.MANIFEST)
-        bun = {"rand": "fisier", "sursa": f"{M}/WhatsApp Documents/a.pdf", "marime": 1, "mtime": T0, "sha256": sha(b"a"), "tip": "documente"}
+        sursa_a = f"{M}/WhatsApp Documents/a.pdf"
+        bun = {"rand": "fisier", "sursa": sursa_a, "marime": 1, "mtime": T0, "mtime_ns": 0, "ctime": T0, "sha256": sha(b"a"), "tip": "documente",
+               "inode": int(sha(sursa_a.encode())[:8], 16) | 1}                    # identitatea pe care o raporteaza telefonul fals
         with open(p, "wb") as f:
             f.write((json.dumps({"rand": "pornire", "de_la": "2026-12-01"}) + "\n" + json.dumps(bun) + "\n").encode() + b'{"rand": "fisier", "sur')
         self.telefon([F("WhatsApp Documents/a.pdf", "a"), F("WhatsApp Documents/b.pdf", "b")])
@@ -287,6 +310,16 @@ class TestManifest(Baza):
         self.assertEqual([r["sursa"].rsplit("/", 1)[1] for r in self.fisiere_manifest()], ["a.pdf", "b.pdf"])   # a.pdf NU recopiat
         with open(p, "rb") as f: linii = f.read().split(b"\n")
         json.loads(linii[-2])   # ultimul rand adaugat e intreg, nu lipit de cel taiat
+
+    def test_manifest_cu_cheia_veche_nevalid_dar_spus(self):
+        os.makedirs(self.dest)
+        vechi = {"rand": "fisier", "sursa": f"{M}/WhatsApp Documents/a.pdf", "marime": 1, "mtime": T0, "sha256": sha(b"a"), "tip": "documente"}
+        with open(os.path.join(self.dest, cm.MANIFEST), "w", encoding="utf-8") as f:
+            f.write(json.dumps({"rand": "pornire", "de_la": "2026-12-01"}) + "\n" + json.dumps(vechi) + "\n")
+        self.telefon([F("WhatsApp Documents/a.pdf", "a")])
+        self.assertEqual(self.ruleaza(de_la=None), 0)
+        self.assertTrue(any("rand 2 din manifest nevalid" in o.get("avertisment", "") for o in self.iesire))
+        self.assertEqual(self.fisiere_manifest()[-1]["plasare"], "nou")
 
     def test_rulare_intrerupta_dupa_redenumire_refoloseste_fisierul(self):
         d = os.path.join(self.dest, "2026-12-20", "imagini")
@@ -401,6 +434,178 @@ class TestRulare(Baza):
             for d in ds: rez[os.path.join(r, d)] = "dir"
             for f in fs: rez[os.path.join(r, f)] = self.citeste(os.path.join(r, f))
         return rez
+
+
+# ----------------------------------------------------------------------------------------------------------------------- identitate (P1 r1)
+T_VECHI = ts(2020, 6, 1, 10, 0)   # mult mai vechi decat orice fereastra de reverificare
+D = "WhatsApp Documents/d.pdf"
+
+
+class TestIdentitate(Baza):
+    """Fisier inlocuit pe telefon cu alt continut, de aceeasi marime si cu acelasi mtime: NU e sarit tacit."""
+
+    def shauri(self):
+        return [r["sha256"] for r in self.fisiere_manifest()]
+
+    def apeluri_sha_pull(self):
+        return [a for a in self.apeluri() if a[0] == "pull" or "sha256sum" in a[-1]]
+
+    def test_stat_identitate_parsata(self):
+        self.assertEqual(cm._stat_linie("5 1766 1767 42 2026-12-20 10:00:00.123 +0000"), (5, 1766, 123000000, 1767, 42))
+        self.assertEqual(cm._stat_linie("5 1766 1767 42 2026-12-20 10:00:00.000000001 +0200"), (5, 1766, 1, 1767, 42))
+        self.assertEqual(cm._stat_linie("5 1766 1767 42 2026-12-20 10:00:00 +0000"), (5, 1766, None, 1767, 42))
+        self.assertEqual(cm._stat_linie("5 1766 1767 42 2026-12-20 10:00:00.5"), (5, 1766, 500000000, 1767, 42))
+        for rau in ("5 1766", "5 1766 1767 42", "5 1766 1767 42 ieri", "-5 1766 1767 42 2026-12-20 10:00:00 +0000",
+                    "5 1766 1767 42 2026-12-20 10:00:00.1234567890 +0000", "5 1766 1767 42 2026-12-20 10:00:00 +0000 x"):
+            self.assertIsNone(cm._stat_linie(rau), rau)
+        self.assertTrue(cm.identitate_completa((5, 1, 0, 1, 1)))
+        for slab in ((5, 1, None, 1, 1), (5, 1, 0, 0, 1), (5, 1, 0, 1, 0)): self.assertFalse(cm.identitate_completa(slab), slab)
+
+    def test_inlocuit_alt_ctime_recopiat(self):
+        self.telefon([F(D, "AAAA", T_VECHI)])
+        self.assertEqual(self.ruleaza(de_la="2020-01-01"), 0)
+        self.telefon([dict(F(D, "BBBB", T_VECHI), ctime=T_VECHI + 900)])                  # aceeasi marime, acelasi mtime (si nanosecunde), alt ctime
+        self.assertEqual(self.ruleaza(de_la=None), 0)
+        self.assertEqual(self.shauri(), [sha(b"AAAA"), sha(b"BBBB")])
+        self.assertEqual(self.citeste(self.fisiere_manifest()[1]["cale_locala"]), b"BBBB")
+
+    def test_inlocuit_alt_inode_recopiat(self):
+        self.telefon([F(D, "AAAA", T_VECHI)])
+        self.assertEqual(self.ruleaza(de_la="2020-01-01"), 0)
+        self.telefon([dict(F(D, "BBBB", T_VECHI), inode=777)])
+        self.assertEqual(self.ruleaza(de_la=None), 0)
+        self.assertEqual(self.shauri(), [sha(b"AAAA"), sha(b"BBBB")])
+
+    def test_inlocuit_alte_nanosecunde_recopiat(self):
+        self.telefon([F(D, "AAAA", T_VECHI)])
+        self.assertEqual(self.ruleaza(de_la="2020-01-01"), 0)
+        self.telefon([dict(F(D, "BBBB", T_VECHI), mtime_ns=5)])
+        self.assertEqual(self.ruleaza(de_la=None), 0)
+        self.assertEqual(self.shauri(), [sha(b"AAAA"), sha(b"BBBB")])
+
+    def test_identitate_identica_recent_prins_prin_sha(self):
+        self.telefon([F(D, "AAAA", T0)])
+        self.assertEqual(self.ruleaza(reverifica="3650"), 0)
+        self.telefon([F(D, "BBBB", T0)])                                                  # TOATA identitatea din stat e aceeasi
+        self.assertEqual(self.ruleaza(de_la=None, reverifica="3650"), 0)
+        self.assertEqual(self.shauri(), [sha(b"AAAA"), sha(b"BBBB")])
+        self.assertTrue(self.fisiere_manifest()[1]["reverificat"])
+        self.assertTrue(any("alt continut" in o.get("avertisment", "") for o in self.iesire))
+
+    def test_recent_neschimbat_reverificat_fara_copiere(self):
+        self.telefon([F(D, "AAAA", T0)])
+        self.assertEqual(self.ruleaza(reverifica="3650"), 0)
+        os.remove(self.jurnal)
+        self.assertEqual(self.ruleaza(de_la=None, reverifica="3650"), 0)
+        self.assertEqual(len(self.fisiere_manifest()), 1)
+        self.assertEqual([a[0] for a in self.apeluri_sha_pull()], ["shell"])               # doar sha256sum, fara pull
+        (rez,) = [o["rezumat"] for o in self.iesire if "rezumat" in o]
+        self.assertEqual(rez["reverificate_neschimbate"], 1)
+
+    def test_vechi_identitate_completa_sarit_fara_sha_limita_documentata(self):
+        self.telefon([F(D, "AAAA", T_VECHI)])
+        self.assertEqual(self.ruleaza(de_la="2020-01-01"), 0)
+        os.remove(self.jurnal)
+        self.telefon([F(D, "BBBB", T_VECHI)])                                             # identitate identica, mai vechi de N zile: limita din README
+        self.assertEqual(self.ruleaza(de_la=None, reverifica="7"), 0)
+        self.assertEqual(self.apeluri_sha_pull(), [])
+        self.assertEqual(self.shauri(), [sha(b"AAAA")])
+
+    def _incompleta(self, spec_fis, spec_tel):
+        self.telefon([dict(F(D, "AAAA", T_VECHI), **spec_fis)], **spec_tel)
+        self.assertEqual(self.ruleaza(de_la="2020-01-01"), 0)
+        os.remove(self.jurnal)
+        self.assertEqual(self.ruleaza(de_la=None), 0)                                     # neschimbat: sha256sum, fara pull, fara rand nou
+        self.assertEqual([a[0] for a in self.apeluri_sha_pull()], ["shell"])
+        self.assertEqual(len(self.fisiere_manifest()), 1)
+        self.telefon([dict(F(D, "BBBB", T_VECHI), **spec_fis)], **spec_tel)               # inlocuit, aceeasi identitate (incompleta), vechi
+        self.assertEqual(self.ruleaza(de_la=None), 0)
+        self.assertEqual(self.shauri(), [sha(b"AAAA"), sha(b"BBBB")])
+
+    def test_identitate_fara_nanosecunde_mereu_reverificata(self):
+        self._incompleta({}, {"stat_fara_ns": True})
+
+    def test_identitate_inode_0_mereu_reverificata(self):
+        self._incompleta({"inode": 0}, {})
+
+    def test_identitate_ctime_0_mereu_reverificata(self):
+        self._incompleta({"ctime": 0}, {})
+
+
+# ----------------------------------------------------------------------------------------------------------------------- destinatia reala (P2 r1)
+class TestDestinatie(Baza):
+    def afara(self):
+        return os.path.join(self.dir, "afara")
+
+    def test_junction_la_zi(self):
+        os.makedirs(self.dest)
+        self.legatura(self.afara(), os.path.join(self.dest, "2026-12-20"))
+        self.telefon([F("WhatsApp Images/a.jpg", "a"), F("WhatsApp Documents/b.pdf", "b", T0 + 86400)])
+        self.assertEqual(self.ruleaza(), cm.COD_PARTIAL)
+        self.assertEqual(os.listdir(self.afara()), [])                                   # nimic creat dincolo (nici dosarul „imagini”)
+        self.assertEqual([r["sursa"].rsplit("/", 1)[1] for r in self.fisiere_manifest()], ["b.pdf"])
+        self.assertTrue(any("radacinii" in o.get("eroare", "") for o in self.iesire))
+
+    def test_junction_la_tip(self):
+        os.makedirs(os.path.join(self.dest, "2026-12-20"))
+        self.legatura(self.afara(), os.path.join(self.dest, "2026-12-20", "imagini"))
+        self.telefon([F("WhatsApp Images/a.jpg", "a")])
+        self.assertEqual(self.ruleaza(), cm.COD_PARTIAL)
+        self.assertEqual(os.listdir(self.afara()), [])
+        self.assertEqual(self.fisiere_manifest(), [])
+
+    def test_dosar_inlocuit_cu_junction_inainte_de_redenumire(self):
+        orig, afara = cm.dosar_sigur, self.afara()
+
+        def schimba(rad, rad_real, *niv):                                                # dupa verificarea de la creare, inainte de redenumire
+            d = orig(rad, rad_real, *niv)
+            os.rmdir(d); self.legatura(afara, d)
+            return d
+        cm.dosar_sigur = schimba
+        try:
+            self.telefon([F("WhatsApp Images/a.jpg", "a")])
+            cod = self.ruleaza()
+        finally:
+            cm.dosar_sigur = orig
+        self.assertEqual(cod, cm.COD_PARTIAL)
+        self.assertEqual(os.listdir(afara), [])
+        self.assertEqual(self.fisiere_manifest(), [])
+
+    def test_parti_junction_refuzat_inainte_de_orice(self):
+        os.makedirs(self.dest)
+        self.legatura(self.afara(), os.path.join(self.dest, cm.PARTI))
+        with open(os.path.join(self.afara(), "nu_se_atinge.txt"), "wb") as f: f.write(b"x")
+        self.telefon([F("WhatsApp Images/a.jpg", "a")])
+        self.assertEqual(self.ruleaza(), cm.COD_ARGUMENTE)
+        self.assertEqual(os.listdir(self.afara()), ["nu_se_atinge.txt"])
+        self.assertEqual(self.apeluri(), [])
+
+    def test_sub_radacina(self):
+        rad = os.path.realpath(self.dir)
+        self.assertTrue(cm.sub_radacina(rad, os.path.join(self.dir, "a", "b")))
+        self.assertFalse(cm.sub_radacina(rad, self.dir))
+        self.assertFalse(cm.sub_radacina(rad, os.path.join(self.dir, "..", "x")))
+        self.assertFalse(cm.sub_radacina(rad, self.dir + "x"))                            # prefix de text, alt dosar
+
+
+# ----------------------------------------------------------------------------------------------------------------------- fisiere disparute (P2 r1)
+class TestDisparute(Baza):
+    def test_disparut_intre_listare_si_stat(self):
+        c = f"{M}/WhatsApp Images/dus.jpg"
+        self.telefon([F("WhatsApp Images/dus.jpg", "d"), F("WhatsApp Images/ok.jpg", "o")], efecte={"dispare_la_stat": [c]})
+        self.assertEqual(self.ruleaza(), cm.COD_PARTIAL)
+        self.assertEqual([r["sursa"].rsplit("/", 1)[1] for r in self.fisiere_manifest()], ["ok.jpg"])
+        self.assertTrue(any(o.get("sursa") == c and "disparut" in o.get("eroare", "") for o in self.iesire))
+        (rez,) = [o["rezumat"] for o in self.iesire if "rezumat" in o]
+        self.assertEqual((rez["disparute"], rez["erori"]), (1, 1))
+
+    def test_disparut_in_timpul_copierii(self):
+        c = f"{M}/WhatsApp Video/v.mp4"
+        self.telefon([F("WhatsApp Video/v.mp4", "vvv")], efecte={"dispare_dupa_pull": [c]})
+        self.assertEqual(self.ruleaza(), cm.COD_PARTIAL)
+        self.assertEqual(self.fisiere_manifest(), [])
+        self.assertFalse(os.path.exists(os.path.join(self.dest, "2026-12-20", "video", "v.mp4")))
+        self.assertTrue(any("disparut" in o.get("eroare", "") for o in self.iesire))
 
 
 # ----------------------------------------------------------------------------------------------------------------------- legare
