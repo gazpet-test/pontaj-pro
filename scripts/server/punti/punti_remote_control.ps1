@@ -148,7 +148,13 @@ try {
     }
     # v4: inventarul sesiunilor (transcrierile puntii, citire incrementala) si garda terminalelor (instantaneul de procese)
     Inventar = { param($p, $mem, $acum, $mediuEt) Update-InventarPunte -Mem $mem -DirProiecte @(Get-DirProiectePunte $p) -Acum $acum -MediuEticheta $mediuEt }
-    Terminale = { param($p, $mem) Get-TerminaleRelevante -Instantaneu $SvInst -DirProiecte @(Get-DirProiectePunte $p) -Corpuri @(Get-CorpuriCunoscute $mem) }
+    # v4 r2: exclus din garda e doar un remote-control dovedit al NOSTRU (PID + ora din starea oricarui releu, in arborele lui)
+    Terminale = {
+      param($p, $mem)
+      $stari = @($SvConfig | ForEach-Object { Read-JsonSigur (Join-Path $SvDirStare ($_.Nume + '.stare.json')) } | Where-Object { $null -ne $_ })
+      $dov = @(Get-PuntiDovedite -Instantaneu $SvInst -Stari $stari)
+      Get-TerminaleRelevante -Instantaneu $SvInst -DirProiecte @(Get-DirProiectePunte $p) -Corpuri @(Get-CorpuriCunoscute $mem) -PuntiDovedite $dov
+    }
     ScrieInventar = {
       param($text)
       $f = Join-Path $SvDirStare 'inventar_sesiuni.txt'

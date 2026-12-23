@@ -96,7 +96,9 @@ try {
   $psi = New-Object Diagnostics.ProcessStartInfo
   $psi.FileName = $Claude
   $argReale = Get-ArgumentePunte -Afisat $Afisat -Spawn $Spawn -SesiuneId $SesiuneId
-  $S.argumente = Format-Sigur $argReale 200
+  $argAfis = $argReale
+  if ($SesiuneId) { $argAfis = $argAfis.Replace($SesiuneId, (Format-IdMascat $SesiuneId)) }   # v4 r2: id-ul in nicio forma
+  $S.argumente = Format-Sigur $argAfis 200
   if ($TestScriptFals) {
     $psi.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "' + $TestScriptFals + '" ' + ($TestArg -replace '[^0-9]', '')
   } else {
@@ -122,7 +124,7 @@ try {
   Register-ObjectEvent -InputObject $p -EventName ErrorDataReceived -SourceIdentifier $srcErr | Out-Null
   $evInregistrat = $true
   $p.BeginErrorReadLine()
-  if ($SesiuneId) { Write-Jurnal $jurnal ("[{0}] punte de REATASARE pornita pentru sesiunea {1} (releu PID {2}, claude PID {3})" -f $Nume, (Format-Sigur $SesiuneId 60), $PID, $p.Id) }
+  if ($SesiuneId) { Write-Jurnal $jurnal ("[{0}] punte de REATASARE pornita pentru sesiunea {1} (releu PID {2}, claude PID {3})" -f $Nume, (Format-IdMascat $SesiuneId), $PID, $p.Id) }
   else { Write-Jurnal $jurnal ("[{0}] punte pornita (releu PID {1}, claude PID {2})" -f $Nume, $PID, $p.Id) }
 
   $ultimaScriere = [datetime]::UtcNow

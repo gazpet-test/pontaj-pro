@@ -165,6 +165,13 @@ Write-Output 'T7 mascarea textelor (fara secrete in jurnal)'
 $t = Format-Sigur ("[23:10:01] Error: token $($PrefixTok)AbC_dEf-123 pentru test.user@example.com la https://claude.ai/code/session_01ABCDEFGHIJ?x=1 cse_01TESTTESTTESTTEST0000 " + ('Z' * 50))
 Verifica 'mascheaza token, email, URL, id sesiune, sir lung' ($t -notmatch 'AbC_dEf' -and $t -notmatch 'example\.com' -and $t -notmatch 'https' -and $t -notmatch 'TESTTESTTEST' -and $t -notmatch 'ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ') $t
 Verifica 'scurteaza la 300 + ...' ((Format-Sigur ('a ' * 400)).Length -le 303)
+# v4 r2 (Jakarinos r1 P2): UUID-uri si id-uri cu prefix SCURTE (Test-IdSigur le accepta de la 4 caractere)
+$uM = '0B1E2C3D-4e5f-5a6b-8c7d-9e0f1a2b3c4d'
+$t = Format-Sigur ("claude --resume $uM ; session_01AB ; env_x9 ; cse_A-b_c ; " + $uM.ToLower())
+Verifica 'mascheaza UUID (orice litere) si id-uri cu prefix de orice lungime' ($t -notmatch '0b1e2c3d' -and $t -notmatch '01AB' -and $t -notmatch 'x9' -and $t -notmatch 'A-b_c' -and $t -match '<uuid>' -and $t -match '<session-id>' -and $t -match '<env-id>') $t
+$idsSigure = @('session_01AB', 'env_01ZZ', 'abcd', 'X1y2Z3', $uM, '01HQZ9-fara-prefix_ok')
+$scap = @($idsSigure | Where-Object { (Test-IdSigur $_) -and ((Format-IdMascat $_) -match [regex]::Escape($_) -or (Format-IdMascat $_ 'env') -match [regex]::Escape($_)) })
+Verifica 'Format-IdMascat: niciun id acceptat de Test-IdSigur (cu/fara prefix, UUID) nu apare in mesaj' ($scap.Count -eq 0 -and (@($idsSigure | Where-Object { Test-IdSigur $_ })).Count -eq $idsSigure.Count -and (Format-IdMascat 'abcd') -eq '<session-id>' -and (Format-IdMascat '') -eq '-') ($scap -join ',')
 
 # ---------------------------------------------------------------------------------------------------------------------------
 Write-Output 'T8 login si alarma'
@@ -460,7 +467,7 @@ $mem.reatasare.pas = 'in-curs'; $stE.pidClaude = 72; $stE.iesitLa = Get-DataIso 
 Verifica 'deja servit (3) -> 40 min' ($mem.reatasare.asteptariLease -eq 3 -and $mem.reatasare.nuInainte -eq (Get-DataIso $T0.AddMinutes(135)))
 $mem.reatasare.pas = 'in-curs'; $stE.pidClaude = 73; $stE.iesitLa = Get-DataIso $T0.AddMinutes(136)
 $m = @(Update-Reatasare -Mem $mem -Stare $stE -Vie $false -Acum $T0.AddMinutes(137))
-Verifica 'deja servit (4) -> renunt la reatasare (sesiunea NU e marcata: se poate relua manual), sfat in jurnal' ($null -eq $mem.reatasare -and -not $mem.renuntari.ContainsKey('session_01S3') -and ($m -join '|') -match 'renunt la reatasarea sesiunii session_01S3 - inchide puntea') ($m -join '|')
+Verifica 'deja servit (4) -> renunt la reatasare (sesiunea NU e marcata: se poate relua manual), sfat in jurnal' ($null -eq $mem.reatasare -and -not $mem.renuntari.ContainsKey('session_01S3') -and ($m -join '|') -match 'renunt la reatasarea sesiunii <session-id> - inchide puntea' -and ($m -join '|') -notmatch '01S3') ($m -join '|')
 # sursa "aplicatia Claude" -> 60 min (omul trebuie sa opreasca Remote Control acolo)
 $mem.reatasare = @{ sesiune = 'session_01S3'; mediuVechi = 'env_01A'; mediuNou = 'env_01B'; pas = 'in-curs'; incercari = 0; candidati = 0; deLa = 'x'; mediuReatasat = $null; asteptariLease = 0; nuInainte = $null }
 $stE.dejaServitSursa = 'aplicatie'; $stE.pidClaude = 74; $stE.iesitLa = Get-DataIso $T0.AddMinutes(140)
@@ -519,10 +526,42 @@ $instT = @(
   (& $pr 301 1 'claude.exe' 'claude -p "rezuma"' 6)                                                          # sesiune noua
   (& $pr 302 1 'notepad.exe' ('notepad --resume ' + $uTr) 7)                                                 # nu e claude
 )
-$tr = @(Get-TerminaleRelevante -Instantaneu $instT -DirProiecte @($dirProi) -Corpuri @())
+# starea releului (punte_releu.ps1): PID + ora pornirii releului si ale claude.exe-ului lui
+$stDov = @{ pidReleu = 100; startReleu = (Get-DataIso $T0); pidClaude = 101; startClaude = (Get-DataIso $T0.AddMinutes(1)) }
+$dovT = @(Get-PuntiDovedite -Instantaneu $instT -Stari @($stDov))
+Verifica 'punti dovedite: claude.exe cu PID + ora din starea releului, copil direct al releului' ($dovT.Count -eq 1 -and $dovT[0] -eq 101) ($dovT -join ',')
+$tr = @(Get-TerminaleRelevante -Instantaneu $instT -DirProiecte @($dirProi) -Corpuri @() -PuntiDovedite $dovT)
 Verifica 'garda: terminalul cu --resume pe transcrierea puntii -> relevant (PID 201), copilul puntii si restul nu' ($tr.Count -eq 1 -and $tr[0] -match 'PID 201' -and $tr[0] -notmatch $uTr) ($tr -join ' | ')
-$tr = @(Get-TerminaleRelevante -Instantaneu @($instT | Where-Object { $_.ProcessId -ne 201 }) -DirProiecte @($dirProi) -Corpuri @())
+$tr = @(Get-TerminaleRelevante -Instantaneu @($instT | Where-Object { $_.ProcessId -ne 201 }) -DirProiecte @($dirProi) -Corpuri @() -PuntiDovedite $dovT)
 Verifica 'garda: terminalul inchis -> nimic relevant (reatasarea poate continua)' ($tr.Count -eq 0) ($tr -join ' | ')
+# v4 r2 (Jakarinos r1 P1): remote-control exclus DOAR daca e puntea noastra dovedita
+$instF = @($instT | Where-Object { $_.ProcessId -ne 201 })
+$tr = @(Get-TerminaleRelevante -Instantaneu $instF -DirProiecte @($dirProi) -Corpuri @())
+Verifica 'garda r2: fara dovada din starea releului, remote-control-ul (chiar cu numele puntii) = relevant' (@($tr | Where-Object { $_ -match 'PID 101: remote-control care nu e o punte' }).Count -eq 1) ($tr -join ' | ')
+$instS = @($instF) + @((& $pr 599 1 'cmd.exe' 'cmd /k' 8), (& $pr 600 599 'claude.exe' '"C:\x\claude.exe" remote-control --name "Chat - server AI" --spawn=same-dir' 9))
+$tr = @(Get-TerminaleRelevante -Instantaneu $instS -DirProiecte @($dirProi) -Corpuri @() -PuntiDovedite @(Get-PuntiDovedite -Instantaneu $instS -Stari @($stDov)))
+Verifica 'garda r2: proces strain cu remote-control (pornit de mana) -> relevant, puntea dovedita si copiii ei nu' ($tr.Count -eq 1 -and $tr[0] -match 'PID 600' -and $tr[0] -match 'remote-control') ($tr -join ' | ')
+$stRef = @{ pidReleu = 100; startReleu = (Get-DataIso $T0); pidClaude = 101; startClaude = (Get-DataIso $T0.AddMinutes(30)) }   # PID refolosit: alta ora
+$stPar = @{ pidReleu = 599; startReleu = (Get-DataIso $T0.AddMinutes(8)); pidClaude = 600; startClaude = (Get-DataIso $T0.AddMinutes(9)) }   # parintele nu e releu
+$instR = @($instF | Where-Object { $_.ProcessId -ne 100 }) + @((& $pr 100 1 'powershell.exe' 'powershell -File alt_script.ps1' 0))
+$dovX = @(@(Get-PuntiDovedite -Instantaneu $instS -Stari @($stRef, $stPar)) + @(Get-PuntiDovedite -Instantaneu $instR -Stari @($stDov)))
+Verifica 'punti dovedite r2: ora diferita (PID refolosit), parinte care nu e releul, releu cu alta linie de comanda -> nimic dovedit' ($dovX.Count -eq 0) ($dovX -join ',')
+# v4 r2 (Jakarinos r1 P1): gazde node/bun cu linia de comanda necitibila = "nu stiu" -> relevante; cele citibile straine nu
+$instN = @(
+  (& $pr 650 1 'explorer.exe' 'explorer.exe' 0)
+  (& $pr 700 650 'node.exe' $null 5)                                                                                  # elevat: linia nu se vede
+  (& $pr 701 650 'node.exe' 'node C:\Users\x\AppData\Local\ms-playwright-go\cli.js run-driver' 5)                     # Playwright
+  (& $pr 702 650 'node.exe' 'node C:\npm\node_modules\@wonderwhy-er\desktop-commander\dist\index.js' 5)               # Desktop Commander (MCP)
+  (& $pr 703 1 'NODE.EXE' '   ' 6)                                                                                    # linie goala = necitibila
+  (& $pr 704 1 'bun.exe' $null 6)                                                                                     # alta gazda posibila
+)
+$tr = @(Get-TerminaleRelevante -Instantaneu $instN -DirProiecte @($dirProi) -Corpuri @())
+Verifica 'garda r2: node/bun necitibil -> "nu stiu" (relevant, cu nume, parinte, ora); node citibil strain -> nu' ($tr.Count -eq 3 -and @($tr | Where-Object { $_ -match 'nu stiu daca e Claude' }).Count -eq 3 -and ($tr -join '|') -match 'node\.exe PID 700 \(parinte explorer\.exe PID 650, pornit ' -and ($tr -join '|') -notmatch 'PID 70[12]') ($tr -join ' | ')
+$instC = @($instT | Where-Object { $_.ProcessId -ne 201 }) + @((& $pr 710 102 'node.exe' $null 3))   # MCP elevat al unei sesiuni a puntii noastre
+$tr = @(Get-TerminaleRelevante -Instantaneu $instC -DirProiecte @($dirProi) -Corpuri @() -PuntiDovedite @(Get-PuntiDovedite -Instantaneu $instC -Stari @($stDov)))
+Verifica 'garda r2: node necitibil in arborele puntii dovedite -> al ei, nu conteaza' ($tr.Count -eq 0) ($tr -join ' | ')
+$d = Get-DecizieSupraveghere -Punte $Chat -Stare (StNorm 'env_01B') -ReleuViu $true -ClaudeViu $true -Veche '' -InternetOk $true -InternetStabilMin 30 -LoginValid $true -LoginRevalidatLa $null -Istoric @() -Acum $T0 -Mem @{ reatasare = @{ sesiune = 'abcd'; pas = 'cerut' } } -Strain '' -Terminale @('node.exe PID 700 (parinte explorer.exe PID 650, pornit 08.11 14:05): linia de comanda nu se vede (proces elevat sau al altui utilizator) - nu stiu daca e Claude')
+Verifica 'decizie r2: node "nu stiu" -> reatasarea amanata (asteapta, terminal), id-ul fara prefix nu apare in motiv' ($d.Actiune -eq 'asteapta' -and $d.Terminal -and $d.Motiv -match 'nu stiu daca e Claude' -and $d.Motiv -notmatch 'abcd' -and $d.Motiv -match '<session-id>') $d.Motiv
 $tr = @(Get-TerminaleRelevante -Instantaneu @((& $pr 400 1 'claude.exe' $null 1)) -DirProiecte @($dirProi) -Corpuri @())
 Verifica 'garda fail-closed: linie de comanda invizibila -> relevant' ($tr.Count -eq 1 -and $tr[0] -match 'nu se vede') ($tr -join ' | ')
 $tr = @(Get-TerminaleRelevante -Instantaneu @((& $pr 401 1 'claude.exe' 'claude --continue' 1), (& $pr 402 1 'claude.exe' 'claude --resume' 1)) -DirProiecte @($dirProi) -Corpuri @())
@@ -947,10 +986,12 @@ $W.Sup.punti['chat'].mediu = 'env_01FFFF'; $W.Sup.punti['chat'].sesiune = 'sessi
 $W.Stari['chat'].stare = 'conectat'; $W.Stari['chat'].pidClaude = 1
 $W.Stari['chat'].indicator = @{ mediu = 'env_01GGGG'; sesiune = 'session_01NOUA00001'; sesiuniActive = @(); pid = 1; startIso = $null }
 $W.Indicatoare['chat'] = $W.Stari['chat'].indicator
-$W.Terminale['chat'] = 'claude PID 9001: reia o transcriere a puntii (--resume)'
+$W.Terminale['chat'] = @('claude PID 9001: reia o transcriere a puntii (--resume)', 'node.exe PID 9002 (parinte explorer.exe PID 650, pornit 23.12 09:00): linia de comanda nu se vede (proces elevat sau al altui utilizator) - nu stiu daca e Claude')
 $p0 = Numar-Chat $W.PorniriMod; $o0 = Numar-Chat $W.Opriri; $j0 = $W.Jurnal.Count
 [void](Ruleaza 2505); [void](Ruleaza 2510); [void](Ruleaza 2515)
-Verifica '23.12: terminal cu sesiunea coordonatoare -> NICIO oprire/pornire (nu se dubleaza), un AVERTISMENT pe ora' (((Numar-Chat $W.PorniriMod) - $p0) -eq 0 -and ((Numar-Chat $W.Opriri) - $o0) -eq 0 -and $W.Sup.punti['chat'].reatasare.pas -eq 'cerut' -and (@($W.Jurnal | Select-Object -Skip $j0 | Where-Object { $_ -match 'AVERTISMENT \[chat\] reatasare amanata .*PID 9001' }).Count) -eq 1) (($W.Jurnal | Select-Object -Skip $j0) -join ' || ')
+Verifica '23.12: terminal cu sesiunea coordonatoare -> NICIO oprire/pornire (nu se dubleaza), un AVERTISMENT pe ora' (((Numar-Chat $W.PorniriMod) - $p0) -eq 0 -and ((Numar-Chat $W.Opriri) - $o0) -eq 0 -and $W.Sup.punti['chat'].reatasare.pas -eq 'cerut' -and (@($W.Jurnal | Select-Object -Skip $j0 | Where-Object { $_ -match 'AVERTISMENT \[chat\] reatasare amanata .*PID 9001.*nu stiu daca e Claude' }).Count) -eq 1) (($W.Jurnal | Select-Object -Skip $j0) -join ' || ')
+Verifica 'r2: amanarea (inclusiv "nu stiu") NU consuma limita de porniri (nicio intrare noua in istoric)' (@(@($W.Sup.istoric['chat']) | Where-Object { (ConvertFrom-DataIso $_) -ge $T0.AddMinutes(2505) }).Count -eq 0) (@($W.Sup.istoric['chat']) -join ',')
+Verifica 'r2: in jurnal nu apare niciun id de sesiune / mediu (nici UUID)' (@($W.Jurnal | Where-Object { $_ -match 'session_|cse_|env_|[0-9a-f]{8}-[0-9a-f]{4}-' }).Count -eq 0) (@($W.Jurnal | Where-Object { $_ -match 'session_|cse_|env_|[0-9a-f]{8}-[0-9a-f]{4}-' } | Select-Object -First 3) -join ' || ')
 Verifica 'inventarul actualizat la fiecare rulare si scris (fisierul privat)' ($W.InventarApeluri -ge 12 -and $W.InventarScris -match 'INVENTAR SESIUNI PUNTI' -and $W.InventarScris -match '== chat') "$($W.InventarApeluri)"
 $W.Terminale['chat'] = $null   # Razvan inchide terminalul (/exit)
 [void](Ruleaza 2520)

@@ -223,7 +223,9 @@ function Format-Sigur([string]$Text, [int]$Max = 300) {
   if (-not $Text) { return '' }
   $t = Remove-Ansi $Text
   $t = [regex]::Replace($t, 'https?://\S+', '<url>')
-  $t = [regex]::Replace($t, '\b(cse|session|env|sess|org|user|toolu|msg)_[A-Za-z0-9]{6,}', '<$1-id>')
+  # v4 r2 (Jakarinos r1 P2): UUID-uri (transcrieri, --resume) si id-uri cu prefix de ORICE lungime (Test-IdSigur primeste si scurte)
+  $t = [regex]::Replace($t, '(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b', '<uuid>')
+  $t = [regex]::Replace($t, '\b(cse|session|env|sess|org|user|toolu|msg)_[A-Za-z0-9_-]+', '<$1-id>')
   $t = [regex]::Replace($t, 'sk-ant-[A-Za-z0-9_-]+', '<token>')
   $t = [regex]::Replace($t, '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}', '<email>')
   $t = [regex]::Replace($t, '\b[A-Za-z0-9_-]{40,}\b', '<lung>')
@@ -231,6 +233,14 @@ function Format-Sigur([string]$Text, [int]$Max = 300) {
   $t = ([regex]::Replace($t, '\s+', ' ')).Trim()
   if ($t.Length -gt $Max) { $t = $t.Substring(0, $Max) + '...' }
   return $t
+}
+
+# Id de sesiune / mediu in mesajele de jurnal (v4 r2, Jakarinos r1 P2): NICIODATA valoarea, oricare ar fi forma ei (Test-IdSigur
+# accepta si id-uri fara prefix, pe care Format-Sigur nu le poate recunoaste in text liber). Id-ul complet sta doar in fisierele
+# private (inventar_sesiuni.txt, starea supervizorului). Fara id -> '-'.
+function Format-IdMascat($Id, [string]$Eticheta = 'session') {
+  if ([string]::IsNullOrWhiteSpace([string]$Id)) { return '-' }
+  return ('<' + $Eticheta + '-id>')
 }
 
 # "1m 30s" / "45s" / "2h 3m" / "500ms" / "12 minutes" -> secunde; $null daca nu recunoaste nimic (L13: necunoscut != 0).
@@ -585,12 +595,12 @@ function Set-EsecReatasare([hashtable]$Mem, [hashtable]$R, [string]$Iso, [string
   $R.incercari = [int]$R.incercari + 1
   if ($R.incercari -lt $script:MaxIncercariReatasare) {
     $R.pas = 'cerut'
-    return ('reatasare: {0}; incerc din nou sesiunea {1} ({2}/{3})' -f $Motiv, $R.sesiune, $R.incercari, $script:MaxIncercariReatasare)
+    return ('reatasare: {0}; incerc din nou sesiunea {1} ({2}/{3})' -f $Motiv, (Format-IdMascat $R.sesiune), $R.incercari, $script:MaxIncercariReatasare)
   }
   $Mem.renuntari[[string]$R.sesiune] = $Iso
   $Mem.reatasare = $null
   $Mem.mediu = $null   # mediul curent al puntii normale va fi adoptat la urmatoarea rulare
-  return ('reatasare: {0}; renunt dupa {1} incercari - sesiunea {2} ramane de verificat in aplicatie; retin mediul nou' -f $Motiv, $R.incercari, $R.sesiune)
+  return ('reatasare: {0}; renunt dupa {1} incercari - sesiunea {2} ramane de verificat in aplicatie; retin mediul nou' -f $Motiv, $R.incercari, (Format-IdMascat $R.sesiune))
 }
 
 # v4: puntea de reatasare a primit "deja servit" (serverul inca tine folderul). NU e o incercare esuata a sesiunii: astept si
@@ -603,7 +613,7 @@ function Set-AsteptareDejaServit([hashtable]$Mem, [hashtable]$R, [hashtable]$Sta
     $sfat = 'verifica cine serveste folderul (aplicatia Claude, un terminal cu claude remote-control)'
     if ($sursa -eq 'aplicatie') { $sfat = 'opreste Remote Control pentru acest folder in aplicatia Claude de pe server' }
     elseif ($sursa -eq 'terminal') { $sfat = 'inchide puntea / terminalul cu claude remote-control pornit in acest folder' }
-    $ses = $R.sesiune
+    $ses = Format-IdMascat $R.sesiune
     $Mem.reatasare = $null
     $Mem.mediu = $null   # mediul puntii normale va fi adoptat la urmatoarea rulare
     return ('reatasare: folderul e tot servit de {0} dupa {1} asteptari; renunt la reatasarea sesiunii {2} - {3}, apoi o poti relua manual (inventar_sesiuni.txt)' -f $cine, $script:MaxAsteptariLease, $ses, $sfat)
@@ -613,7 +623,7 @@ function Set-AsteptareDejaServit([hashtable]$Mem, [hashtable]$R, [hashtable]$Sta
   else { $min = $script:PragLeaseMin * [math]::Pow(2, $R.asteptariLease - 1) }
   $R.pas = 'eliberare'
   $R.nuInainte = Get-DataIso ($Acum.AddMinutes($min))
-  return ('reatasare: folderul e inca servit de {0}; astept {1:N0} min si reincerc sesiunea {2} ({3}/{4}; nu se numara ca incercare esuata)' -f $cine, $min, $R.sesiune, $R.asteptariLease, $script:MaxAsteptariLease)
+  return ('reatasare: folderul e inca servit de {0}; astept {1:N0} min si reincerc sesiunea {2} ({3}/{4}; nu se numara ca incercare esuata)' -f $cine, $min, (Format-IdMascat $R.sesiune), $R.asteptariLease, $script:MaxAsteptariLease)
 }
 
 # Reatasarea: actualizeaza memoria dupa starea curenta a puntii (scrisa de releu); intoarce mesajele (mascate) pentru jurnal.
@@ -652,7 +662,7 @@ function Update-ReatasarePasi([hashtable]$Mem, [hashtable]$Stare, [bool]$Vie, [d
       if ($Stare.stare -eq 'conectat' -or $Stare.aFostConectat) {
         if ($R.pas -ne 'conectata') {
           $R.pas = 'conectata'; $R.conectataLa = $iso
-          [void]$mes.Add(('reatasare: puntea cu sesiunea {0} s-a conectat (mediul ei e din nou viu); la rularea urmatoare revin la puntea normala, cu toate sesiunile' -f $R.sesiune))
+          [void]$mes.Add(('reatasare: puntea cu sesiunea {0} s-a conectat (mediul ei e din nou viu); la rularea urmatoare revin la puntea normala, cu toate sesiunile' -f (Format-IdMascat $R.sesiune)))
         }
       } elseif ($R.pas -eq 'in-curs') {
         $min = Get-MinuteDeLa $Stare.pornitLa $Acum
@@ -675,10 +685,10 @@ function Update-ReatasarePasi([hashtable]$Mem, [hashtable]$Stare, [bool]$Vie, [d
       $R.candidati = [int]$R.candidati + 1
       $urm = @(Get-SesiuniDeReatasat $Mem ([string]$R.mediuVechi) | Select-Object -First 1)
       if ($urm.Count -gt 0 -and $R.candidati -lt $script:MaxCandidatiReatasare) {
-        [void]$mes.Add(('reatasare: sesiunea {0} nu mai exista (arhivata/expirata); incerc sesiunea {1}' -f $R.sesiune, $urm[0]))
+        [void]$mes.Add(('reatasare: sesiunea {0} nu mai exista (arhivata/expirata); incerc urmatoarea sesiune cunoscuta {1}' -f (Format-IdMascat $R.sesiune), (Format-IdMascat $urm[0])))
         $R.sesiune = $urm[0]; $R.pas = 'cerut'; $R.incercari = 0
       } else {
-        [void]$mes.Add(('reatasare: sesiunea {0} nu mai exista (arhivata/expirata) si nu mai am alta de incercat; retin mediul nou' -f $R.sesiune))
+        [void]$mes.Add(('reatasare: sesiunea {0} nu mai exista (arhivata/expirata) si nu mai am alta de incercat; retin mediul nou' -f (Format-IdMascat $R.sesiune)))
         $Mem.reatasare = $null; $Mem.mediu = $null
       }
     } elseif ($Stare.dejaServit) {
@@ -710,7 +720,7 @@ function Update-ReatasarePasi([hashtable]$Mem, [hashtable]$Stare, [bool]$Vie, [d
           if (-not $R.mediuReatasat -or [string]$ind.mediu -eq [string]$R.mediuReatasat) {
             Set-MemorieDinIndicator $Mem $ind $Acum
             $Mem.reatasare = $null
-            [void]$mes.Add(('reatasare incheiata: sesiunea {0} e servita din nou, puntea normala refoloseste mediul ei' -f $R.sesiune))
+            [void]$mes.Add(('reatasare incheiata: sesiunea {0} e servita din nou, puntea normala refoloseste mediul ei' -f (Format-IdMascat $R.sesiune)))
           } else {
             [void]$mes.Add((Set-EsecReatasare $Mem $R $iso 'puntea normala a primit alt mediu decat cel reatasat'))
           }
@@ -736,7 +746,7 @@ function Update-ReatasarePasi([hashtable]$Mem, [hashtable]$Stare, [bool]$Vie, [d
     if ($cand.Count -gt 0 -and (Test-IdSigur ([string]$Mem.mediu))) {
       $Mem.reatasare = @{ sesiune = $cand[0]; mediuVechi = $Mem.mediu; mediuNou = $nou; pas = 'cerut'; incercari = 0; candidati = 0; deLa = $iso; mediuReatasat = $null
                           asteptariLease = 0; nuInainte = $null }
-      [void]$mes.Add(('mediul puntii s-a schimbat ({0} -> {1}): sesiunile vechi nu se mai pot conecta ("Environment deleted" in aplicatie); reatasez sesiunea {2}' -f $Mem.mediu, $nou, $cand[0]))
+      [void]$mes.Add(('mediul puntii s-a schimbat ({0} -> {1}): sesiunile vechi nu se mai pot conecta ("Environment deleted" in aplicatie); reatasez sesiunea {2}' -f (Format-IdMascat $Mem.mediu 'env'), $(if ($alNostru) { Format-IdMascat $nou 'env' } else { 'necunoscut' }), (Format-IdMascat $cand[0])))
     } else {
       if ($alNostru) { Set-MemorieDinIndicator $Mem $ind $Acum }
       [void]$mes.Add('mediul puntii s-a schimbat, dar nu stiu nicio sesiune de reatasat; retin mediul nou')
@@ -777,6 +787,8 @@ function Get-DecizieSupraveghere {
   if ($Strain) { $d.Motiv = "$Strain; nu pornesc dublura"; return [pscustomobject]$d }
   $R = $null
   if ($Mem -and $Mem.reatasare -is [hashtable]) { $R = $Mem.reatasare }
+  $sesM = '-'
+  if ($R) { $sesM = Format-IdMascat $R.sesiune }   # motivele ajung in jurnal: id-ul niciodata (v4 r2, Jakarinos r1 P2)
   $modStare = 'normal'
   if ($Stare -and $Stare.mod) { $modStare = [string]$Stare.mod }
   $vie = $ReleuViu -and $ClaudeViu
@@ -789,26 +801,26 @@ function Get-DecizieSupraveghere {
     # Reatasarea ar reinvia mediul si sesiunile lui -> aceeasi sesiune servita de doua procese (doua "coordonatoare"). Nu oprim
     # nici puntea normala: ea serveste in continuare sesiunile noi. Fail-closed: ce nu se poate dovedi conteaza ca terminal.
     $d.Actiune = 'asteapta'; $d.Terminal = $true
-    $d.Motiv = ('reatasare amanata (sesiunea {0}): {1} proces(e) Claude din terminal pot tine deschise sesiuni ale puntii ({2}); reatasarea le-ar dubla - inchide-le (/exit), supervizorul continua singur' -f $R.sesiune, $term.Count, (($term | Select-Object -First 2) -join '; '))
+    $d.Motiv = ('reatasare amanata (sesiunea {0}): {1} proces(e) Claude din terminal pot tine deschise sesiuni ale puntii ({2}); reatasarea le-ar dubla - inchide-le (/exit), supervizorul continua singur' -f $sesM, $term.Count, (($term | Select-Object -First 2) -join '; '))
     return [pscustomobject]$d
   }
   if ($vrea -and ($ReleuViu -or $ClaudeViu)) {
     # puntea (normala sau o reatasare ramasa) tine folderul: o opresc, fara pornire in aceeasi rulare (fara intrare in istoric)
     $tinta = 'opreste'
-    if ($modStare -eq 'reatasare') { $d.Motiv = ('reatasare: opresc puntea de reatasare ramasa; reincerc sesiunea {0} dupa eliberarea folderului' -f $R.sesiune) }
-    else { $d.Motiv = ('mediul sesiunilor vechi s-a pierdut; opresc puntea normala ca serverul sa elibereze folderul (~{0} min), apoi reatasez sesiunea {1}' -f $script:PragLeaseMin, $R.sesiune) }
+    if ($modStare -eq 'reatasare') { $d.Motiv = ('reatasare: opresc puntea de reatasare ramasa; reincerc sesiunea {0} dupa eliberarea folderului' -f $sesM) }
+    else { $d.Motiv = ('mediul sesiunilor vechi s-a pierdut; opresc puntea normala ca serverul sa elibereze folderul (~{0} min), apoi reatasez sesiunea {1}' -f $script:PragLeaseMin, $sesM) }
   } elseif ($vrea) {
     $nu = ConvertFrom-DataIso $R.nuInainte
     if ($null -ne $nu -and $Acum.ToUniversalTime() -lt $nu) {
       $d.Actiune = 'asteapta'; $d.Eliberare = $true
-      $d.Motiv = ('reatasare: astept ca serverul sa elibereze folderul (lease-ul puntii oprite) pana la {0} ora serverului, apoi reatasez sesiunea {1}' -f $nu.ToLocalTime().ToString('HH:mm'), $R.sesiune)
+      $d.Motiv = ('reatasare: astept ca serverul sa elibereze folderul (lease-ul puntii oprite) pana la {0} ora serverului, apoi reatasez sesiunea {1}' -f $nu.ToLocalTime().ToString('HH:mm'), $sesM)
       return [pscustomobject]$d
     }
     $tinta = 'porneste'; $d.Mod = 'reatasare'; $d.Sesiune = [string]$R.sesiune
-    $d.Motiv = ('reatasez sesiunea {0} (mediul ei s-a pierdut; folderul ar trebui sa fie eliberat la server)' -f $R.sesiune)
+    $d.Motiv = ('reatasez sesiunea {0} (mediul ei s-a pierdut; folderul ar trebui sa fie eliberat la server)' -f $sesM)
   } elseif ($vie) {
     if ($modStare -eq 'reatasare') {
-      if ($R -and $R.pas -eq 'conectata') { $d.Motiv = ('reatasare: sesiunea {0} e servita din nou; revin la puntea normala (toate sesiunile)' -f $R.sesiune); $tinta = 'reporneste'; $d.Revenire = $true }
+      if ($R -and $R.pas -eq 'conectata') { $d.Motiv = ('reatasare: sesiunea {0} e servita din nou; revin la puntea normala (toate sesiunile)' -f $sesM); $tinta = 'reporneste'; $d.Revenire = $true }
       elseif ($null -eq $R) { $d.Motiv = 'punte de reatasare fara reatasare in memorie; revin la puntea normala'; $tinta = 'reporneste' }
       else { return [pscustomobject]$d }   # in-curs: astept conectarea (cel mult PragReatasareMin, apoi Update-Reatasare o declara esuata)
     } else {
@@ -835,7 +847,7 @@ function Get-DecizieSupraveghere {
         return [pscustomobject]$d
       }
     }
-    if ($R -and $R.pas -eq 'conectata' -and $modStare -eq 'reatasare') { $d.Revenire = $true; $d.Motiv += ('; reatasare: revin la puntea normala pentru sesiunea {0}' -f $R.sesiune) }
+    if ($R -and $R.pas -eq 'conectata' -and $modStare -eq 'reatasare') { $d.Revenire = $true; $d.Motiv += ('; reatasare: revin la puntea normala pentru sesiunea {0}' -f $sesM) }
   }
   if (-not $InternetOk) { $d.Actiune = 'asteapta'; $d.Motiv += '; fara internet'; return [pscustomobject]$d }
   if ($d.CereInternetStabil -and $InternetStabilMin -lt $script:InternetStabilMin) {
@@ -1182,34 +1194,96 @@ function Get-ReluareDinComanda([string]$Linie) {
   return @{ Tip = 'nimic'; Valoare = $null }
 }
 
-# Procesul e CLI-ul Claude Code (claude.exe, sau node cu pachetul @anthropic-ai/claude-code)?
+# Gazdele prin care poate rula CLI-ul ca pachet (npm: node; bun) - fara linia de comanda nu se poate sti ce script ruleaza.
+$script:GazdeCli = @('node.exe', 'bun.exe')
+
+# Procesul e CLI-ul Claude Code (claude.exe, sau o gazda cu pachetul @anthropic-ai/claude-code pe linia de comanda CITITA)?
 function Test-ProcesClaude($P) {
   if ($null -eq $P) { return $false }
   if ([string]$P.Name -eq 'claude.exe') { return $true }
-  return [bool]([string]$P.Name -eq 'node.exe' -and ([string]$P.CommandLine) -match '(?i)@anthropic-ai[\\/]+claude-code')
+  return [bool]((@($script:GazdeCli) -contains ([string]$P.Name).ToLowerInvariant()) -and ([string]$P.CommandLine) -match '(?i)@anthropic-ai[\\/]+claude-code')
 }
 
-# Procesele Claude care pot tine deschisa o sesiune a puntii, in afara puntilor si a copiilor lor (sesiunile pornite de o
-# punte sunt ale ei). $DirProiecte = folderele de transcrieri ale puntii; $Corpuri = corpurile id-urilor de sesiune cunoscute.
-# Fail-closed: linie de comanda invizibila (alt utilizator / administrator), --continue sau --resume fara id = relevant.
-# Intoarce descrieri (PID + motiv), fara id-uri de sesiune.
-function Get-TerminaleRelevante($Instantaneu, [string[]]$DirProiecte, [string[]]$Corpuri) {
+# Gazda posibila a CLI-ului (node.exe / bun.exe) a carei linie de comanda NU se poate citi (proces elevat sau al altui
+# utilizator, vazut din supervizorul neelevat) -> "nu stiu" daca e Claude (v4 r2, Jakarinos r1 P1).
+function Test-GazdaNecitibila($P) {
+  if ($null -eq $P) { return $false }
+  return [bool]((@($script:GazdeCli) -contains ([string]$P.Name).ToLowerInvariant()) -and [string]::IsNullOrWhiteSpace([string]$P.CommandLine))
+}
+
+# Ora de pornire a unui rand Win32_Process = ora din starea releului (+-2 s, ca Get-ProcesVerificat)? Necunoscut = nu.
+function Test-OraCim($P, $Iso) {
+  $asteptat = ConvertFrom-DataIso $Iso
+  if ($null -eq $asteptat -or $null -eq $P -or $null -eq $P.CreationDate) { return $false }
+  try { $real = ([datetime]$P.CreationDate).ToUniversalTime() } catch { return $false }
+  return ([math]::Abs(($real - $asteptat).TotalSeconds) -le 2)
+}
+
+# Puntile NOASTRE dovedite (v4 r2, Jakarinos r1 P1): claude.exe cu PID-ul si ora pornirii din starea unui releu (pidClaude /
+# startClaude), copil DIRECT al releului (powershell.exe cu pidReleu / startReleu din aceeasi stare; linia lui, cand se vede,
+# contine punte_releu.ps1). Linia de comanda a puntii nu conteaza. Orice alt remote-control nu e dovedit. Intoarce PID-urile.
+function Get-PuntiDovedite($Instantaneu, $Stari) {
+  $harta = @{}
+  foreach ($p in @($Instantaneu)) { $harta[[int]$p.ProcessId] = $p }
+  $rez = New-Object System.Collections.ArrayList
+  foreach ($st in @($Stari)) {
+    if ($null -eq $st) { continue }
+    $pc = 0; $pr = 0
+    if (-not [int]::TryParse([string]$st.pidClaude, [ref]$pc) -or -not [int]::TryParse([string]$st.pidReleu, [ref]$pr)) { continue }
+    if ($pc -le 0 -or $pr -le 0 -or -not $harta.ContainsKey($pc) -or -not $harta.ContainsKey($pr)) { continue }
+    $c = $harta[$pc]; $r = $harta[$pr]
+    if ([string]$c.Name -ne 'claude.exe' -or [int]$c.ParentProcessId -ne $pr) { continue }
+    if ([string]$r.Name -ne 'powershell.exe') { continue }
+    if (-not (Test-OraCim $c $st.startClaude) -or -not (Test-OraCim $r $st.startReleu)) { continue }
+    $rcl = [string]$r.CommandLine
+    if (-not [string]::IsNullOrWhiteSpace($rcl) -and $rcl -notmatch '(?i)punte_releu\.ps1') { continue }
+    if (-not $rez.Contains($pc)) { [void]$rez.Add($pc) }
+  }
+  return $rez.ToArray()   # apelantii folosesc @(...)
+}
+
+# Descrierea citibila fara elevare a unui proces (nume, parinte, ora pornirii) - pentru "nu stiu".
+function Get-DescriereProces($P, $Harta) {
+  $par = 'parinte necunoscut'
+  $pp = [int]$P.ParentProcessId
+  if ($pp -gt 0) {
+    $par = 'parinte PID {0}' -f $pp
+    if ($Harta.ContainsKey($pp)) { $par = 'parinte {0} PID {1}' -f [string]$Harta[$pp].Name, $pp }
+  }
+  $ora = 'ora pornirii necunoscuta'
+  if ($P.CreationDate) { try { $ora = 'pornit ' + ([datetime]$P.CreationDate).ToLocalTime().ToString('dd.MM HH:mm') } catch { } }
+  return ('{0} PID {1} ({2}, {3})' -f [string]$P.Name, [int]$P.ProcessId, $par, $ora)
+}
+
+# Procesele Claude care pot tine deschisa o sesiune a puntii, in afara puntilor NOASTRE DOVEDITE si a copiilor lor (sesiunile
+# pornite de o punte sunt ale ei). $DirProiecte = folderele de transcrieri ale puntii; $Corpuri = corpurile id-urilor de sesiune
+# cunoscute; $PuntiDovedite = Get-PuntiDovedite (PID + ora din starea releelor). Fail-closed (relevant): linie de comanda
+# invizibila (claude.exe sau gazda node/bun: "nu stiu"), remote-control nedovedit (punte straina / pornita de mana),
+# --continue sau --resume fara id. Gazdele cu linia CITITA care nu e Claude nu conteaza. Descrieri fara id-uri de sesiune.
+function Get-TerminaleRelevante($Instantaneu, [string[]]$DirProiecte, [string[]]$Corpuri, [int[]]$PuntiDovedite = @()) {
   $rez = New-Object System.Collections.ArrayList
   $toate = @($Instantaneu)
+  $harta = @{}
+  foreach ($p in $toate) { $harta[[int]$p.ProcessId] = $p }
   $punti = @{}
+  foreach ($x in @($PuntiDovedite)) { if ($harta.ContainsKey([int]$x)) { $punti[[int]$x] = $true } }
   foreach ($p in $toate) {
-    if ((Test-ProcesClaude $p) -and ([string]$p.CommandLine) -match '(?i)\sremote-control(\s|$)') { $punti[[int]$p.ProcessId] = $true }
-  }
-  foreach ($p in $toate) {
-    if (-not (Test-ProcesClaude $p)) { continue }
+    $necitibil = Test-GazdaNecitibila $p
+    if (-not $necitibil -and -not (Test-ProcesClaude $p)) { continue }
     $idp = [int]$p.ProcessId
     if ($punti.ContainsKey($idp)) { continue }
     $copil = $false
     foreach ($s in @(Get-Stramosi -Id $idp -Instantaneu $toate)) { if ($punti.ContainsKey([int]$s.ProcessId)) { $copil = $true; break } }
     if ($copil) { continue }
+    if ($necitibil) {
+      [void]$rez.Add(('{0}: linia de comanda nu se vede (proces elevat sau al altui utilizator) - nu stiu daca e Claude' -f (Get-DescriereProces $p $harta))); continue
+    }
     $cl = [string]$p.CommandLine
     if ([string]::IsNullOrWhiteSpace($cl)) {
       [void]$rez.Add(('claude PID {0}: linia de comanda nu se vede (alt utilizator sau administrator), nu pot dovedi ca nu e o sesiune a puntii' -f $idp)); continue
+    }
+    if ($cl -match '(?i)\sremote-control(\s|$)') {
+      [void]$rez.Add(('claude PID {0}: remote-control care nu e o punte a supervizorului (pornit de mana sau din afara releelor) - poate servi sesiuni ale puntii' -f $idp)); continue
     }
     $rl = Get-ReluareDinComanda $cl
     switch ($rl.Tip) {
@@ -1701,7 +1775,8 @@ function Invoke-Supervizor([hashtable]$Dep, [datetime]$Acum, [switch]$DoarVerifi
       if (-not (Test-IdSigur ([string]$mem.mediu)) -or $cand.Count -eq 0 -or [string]$i.Indicator.mediu -eq [string]$mem.mediu) {
         Set-MemorieDinIndicator $mem $i.Indicator $acumU
       } else {
-        & $jurnal ("[{0}] indicatorul folderului arata alt mediu ({1}) decat cel cunoscut ({2}, cu {3} sesiuni); nu il adopt - puntea noua il va verifica prin reatasare" -f $p.Nume, $i.Indicator.mediu, $mem.mediu, $cand.Count)
+        # id-urile nu ajung in jurnal (v4 r2, Jakarinos r1 P2): valorile sunt in starea supervizorului (fisier privat)
+        & $jurnal ("[{0}] indicatorul folderului arata alt mediu ({1}) decat cel cunoscut ({2}, cu {3} sesiuni); nu il adopt - puntea noua il va verifica prin reatasare" -f $p.Nume, (Format-IdMascat $i.Indicator.mediu 'env'), (Format-IdMascat $mem.mediu 'env'), $cand.Count)
       }
     }
     if ($d.Actiune -eq 'reporneste') { $mem.opritaNoiLa = Get-DataIso $acumU }   # v4: oprirea fortata porneste lease-ul la server
