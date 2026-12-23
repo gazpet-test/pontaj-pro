@@ -237,8 +237,12 @@ const IMAGINI_CSS = ['background-image', 'mask-image', '-webkit-mask-image', 'ma
 // continutul generat si imaginile CSS ale unui element si ale pseudo-elementelor lui. Un `content` calculat din contoare
 // (counter / counters) sau din ghilimele (open-quote / close-quote ...) depinde de stare din afara elementului (counter-reset /
 // counter-increment ale stramosilor, quotes): textul afisat nu se poate citi din DOM, deci se numara in `dinamic` = refuz.
+// Un element / pseudo-element afisat ca list-item are un marker cu text din list-style-type (si cu `content: normal`): tipul
+// intra in amprenta (un sir = text exact); un tip calculat din contorul list-item (decimal, roman ...) = `dinamic` = refuz;
+// doar simbolurile fixe (disc / circle / square / disclosure-*) si none sunt acceptate ca atare.
 let dinamic = [];
 const RE_DINAMIC = /counters?\(|open-quote|close-quote/;
+const MARKER_FIX = ['none', 'disc', 'circle', 'square', 'disclosure-open', 'disclosure-closed'];
 const cssGenerat = (el) => {
   const rez = [];
   for (const ps of ['', '::before', '::after', '::marker']) {
@@ -249,6 +253,11 @@ const cssGenerat = (el) => {
       rez.push(loc + ' content=' + c);
       if (RE_DINAMIC.test(c)) dinamic.push(el.localName + loc + ' content=' + c);
     }
+    if (/list-item/.test(cs.display || '')) {
+      const lt = cs.listStyleType;
+      rez.push(loc + ' list-item list-style-type=' + lt + ' list-style-position=' + cs.listStylePosition);
+      if (MARKER_FIX.indexOf(lt) < 0 && lt[0] !== '"') dinamic.push(el.localName + loc + ' marker list-style-type=' + lt);
+    }
     for (const p of IMAGINI_CSS) {
       const x = cs.getPropertyValue(p);
       if (x && x !== 'none') rez.push(loc + ' ' + p + '=' + x);
@@ -256,9 +265,13 @@ const cssGenerat = (el) => {
   }
   return rez;
 };
+const NS = { 'http://www.w3.org/1999/xhtml': '', 'http://www.w3.org/2000/svg': 'svg:', 'http://www.w3.org/1998/Math/MathML': 'math:' };
+const numeNs = (ns, nume) => (ns === null ? '' : (Object.prototype.hasOwnProperty.call(NS, ns) ? NS[ns] : '{' + ns + '}')) + nume;
 const amprentaEl = (el, ids) => {
-  const p = [el.localName];
-  for (const n of Array.from(el.attributes).map((x) => x.name).sort()) p.push(n + '=' + JSON.stringify(valAtr(n, el.getAttribute(n), ids)));
+  const p = [numeNs(el.namespaceURI, el.localName)];
+  const atr = Array.from(el.attributes).map((a) => [(a.namespaceURI ? '{' + a.namespaceURI + '}' : '') + a.name, a])
+    .sort((x, y) => (x[0] < y[0] ? -1 : (x[0] > y[0] ? 1 : 0)));
+  for (const [k, a] of atr) p.push(k + '=' + JSON.stringify(a.namespaceURI ? a.value : valAtr(a.name, a.value, ids)));
   const t = el.localName;
   if (t === 'input' || t === 'textarea' || t === 'select') {
     p.push('.value=' + JSON.stringify(el.type === 'file' ? '' : String(el.value)));
@@ -278,12 +291,13 @@ const amprenta = (f, ed, ids) => {
   const linii = [];
   ids = ids || new Map();
   const umbla = (n, d) => {
-    if (n.nodeType === 3) { linii.push(d + ' #text ' + JSON.stringify(n.data)); return; }
-    if (n.nodeType !== 1) return;
+    if (n.nodeType !== 1) { linii.push(d + ' ' + n.nodeName + ' ' + JSON.stringify(n.nodeValue)); return; }
     linii.push(d + ' ' + amprentaEl(n, ids));
     if (ed && n === ed) { linii.push((d + 1) + ' [continutul casetei]'); return; }
     if (n.shadowRoot) {
-      linii.push((d + 1) + ' #shadow-root ' + n.shadowRoot.mode);
+      // distribuirea MANUALA in sloturi (slot.assign) schimba continutul afisat fara urma in arbore = refuz
+      if (n.shadowRoot.slotAssignment === 'manual') dinamic.push(n.localName + ' #shadow-root slotAssignment=manual');
+      linii.push((d + 1) + ' #shadow-root ' + n.shadowRoot.mode + ' ' + n.shadowRoot.slotAssignment);
       for (const c of n.shadowRoot.childNodes) umbla(c, d + 2);
     }
     if (n.localName === 'template' && n.content) {
@@ -295,8 +309,9 @@ const amprenta = (f, ed, ids) => {
   umbla(f, 0);
   return linii.join('\n');
 };
-// continutul casetei (gramatica): (1) fiecare element = P / BR / SPAN / DIV editabil, fara shadow root (nici pe radacina casetei;
-// orice shadow root sau <template> in caseta = `straine`, refuz mereu); (2) dupa scriere (faza cu text), fiecare COPIL DIRECT al
+// continutul casetei (gramatica): (1) fiecare element = P / BR / SPAN / DIV editabil, fara shadow root (nici pe radacina casetei),
+// fara id / referinte / atribute cu namespace, fara comentarii sau alte noduri (orice abatere = `straine`, refuz mereu); (2) MEREU
+// (inainte si dupa scriere), fiecare COPIL DIRECT al
 // casetei (un "rand": paragraf, sau text direct in radacina) are o forma = scheletul lui intreg - elementele cu toate atributele
 // si valorile lor, starea si CSS-ul generat, in ordine, cu copiii in ordine si fiecare nod text inlocuit cu "#t" - care trebuie sa
 // fie una calibrata (LINII_CASETA, pasul 0: text lipit de mana pe mai multe randuri, cu rand gol si indentat). Numarul de randuri
@@ -321,7 +336,12 @@ const caseta = (ed, ids) => {
   for (const x of Array.from(ed.querySelectorAll('*'))) {
     if (TAGURI_EDITOR.indexOf(x.tagName) < 0 || !x.isContentEditable) rez.straine.push(semn(x));
     if (x.shadowRoot) rez.straine.push(semn(x) + '[shadow]');
+    // id-uri / referinte in caseta: legaturi formular <-> randuri pe care forma randurilor nu le poate lega de pozitie = refuz
+    if (Array.from(x.attributes).some((a) => a.namespaceURI || ATR_REF.indexOf(a.name) >= 0)) rez.straine.push(semn(x) + '[id]');
   }
+  // orice nod din caseta care nu e element sau text (comentariu, instructiune) = refuz
+  const w = document.createTreeWalker(ed, NodeFilter.SHOW_ALL);
+  for (let n = w.nextNode(); n; n = w.nextNode()) if (n.nodeType !== 1 && n.nodeType !== 3) rez.straine.push(n.nodeName);
   for (const c of ed.childNodes) {
     const l = schelet(c, ids);
     if (l && rez.linii.indexOf(l) < 0) rez.linii.push(l);
@@ -507,13 +527,14 @@ const refuz = (s, a) => {
       ' calibrate); randuri noi: ' + noi.length + (noi.length ? ' | ' + noi.slice(0, 6).map((l) => l.slice(0, 140)).join(' | ') : ' (lipsesc randuri)')];
   }
   if (s.straine_editor.length) return ['editor_continut_necunoscut', 'in caseta: ' + s.straine_editor.join(' ')];
-  if (a.text !== null && a.text !== undefined) {
-    // dupa scriere: calibrarea casetei e obligatorie (si cand textul sta direct in radacina), iar fiecare rand = o forma calibrata
+  {
+    // MEREU (si inainte de scriere: o ciorna de forma necunoscuta nu se sterge, se refuza): calibrarea casetei e obligatorie, iar
+    // fiecare rand (si cand textul sta direct in radacina) = o forma calibrata (caseta goala, ciorna scrisa de mana, dupa scriere)
     const cal = a.linii_caseta || [];
     if (!cal.length) return ['editor_continut_necunoscut', 'caseta necalibrata (0 calibrate): nu se scrie nimic pana la pasul 0'];
     const noi = s.linii_caseta.filter((x) => cal.indexOf(x) < 0);
     if (noi.length) {
-      return ['editor_continut_necunoscut', 'dupa scriere, randuri de forma necalibrata in caseta (' + cal.length +
+      return ['editor_continut_necunoscut', 'randuri de forma necalibrata in caseta (' + cal.length +
         ' calibrate): ' + noi.length + ' | ' + noi.slice(0, 4).map((l) => l.slice(0, 160)).join(' | ')];
     }
   }
