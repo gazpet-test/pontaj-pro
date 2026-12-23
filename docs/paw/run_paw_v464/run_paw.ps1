@@ -681,6 +681,10 @@ function ScrieGemLucrari($rows) {
  } finally {if(Test-Path -LiteralPath $tmp){Remove-Item -LiteralPath $tmp -Force}}
 }
 
+# v4.6.9: Copilot (custom GPT) nu mai functioneaza din 05.12.2026; canalul e retras. Refuzul vine inaintea ORICAREI alte
+# verificari (inclusiv bariera de instalare), ca mesajul sa fie mereu acesta; nimic nu porneste, niciun fisier nu e atins.
+if ($Cine -ceq "cop") { Eroare "validare: canal retras 23.12.2026, foloseste gpt" }
+
 # Global barrier is held until process exit on ALL channels, before loading helpers.
 # Installer owns the same inode exclusively, and rechecks active launchers after locking.
 try {
@@ -695,8 +699,6 @@ try {
 
 # --- validari ---
 try {
-  # v4.6.9: Copilot (custom GPT) nu mai functioneaza din 05.12.2026; canalul e retras, nimic nu porneste
-  if ($Cine -ceq "cop") { throw "canal retras 23.12.2026, foloseste gpt" }
   if (@($TOOLS.Keys) -cnotcontains $Cine) { throw "cine necunoscut '$Cine' (permis: jak, ollie, gem, gpt, cdx)" }
   $T = $TOOLS[$Cine]
   if ($Cine -cnotin @("cdx","gem","gem-inchide","gpt","gpt-inchide") -and $T.modele -cnotcontains $Model) { throw "model/tinta nepermis(a) '$Model' pentru $Cine (permis: " + (($T.modele | Where-Object { $_ }) -join ", ") + ")" }

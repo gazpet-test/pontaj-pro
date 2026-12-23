@@ -14,18 +14,26 @@
 #
 # Reguli:
 # - un TAB NOU pentru fiecare trimitere (in contextul existent al Edge-ului, deci aceeasi sesiune logata); taburile lui Razvan nu
-#   se ating. Nu se inchide Edge, nu se da reload. Tabul se inchide la final daca nimic n-a plecat sau daca raspunsul e complet;
-#   dupa o trimitere incerta / incompleta ramane deschis, ca omul sa vada ce s-a intamplat (GPT_TAB_PASTRAT).
-# - inainte de orice scriere in caseta: autentificat, pagina noua (nu cea veche), o singura caseta, conversatia primeste mesaje,
-#   modelul afisat = MODEL_CERUT (alt model sau alt efort = refuz, nimic trimis), ChatGPT nu scrie, fara atasamente.
-# - textul intra intreg: caseta, dupa normalizarea spatiilor albe HTML, este EXACT brief-ul (nimic lipsa, nimic in plus).
-# - ultima verificare si apasarea pe Send se fac in ACELASI apel JavaScript (nicio alta operatie intre ele).
-# - dupa Send: trimiterea e confirmata doar de aparitia UNEI ture noi "You said:"; altfel GPT_EROARE trimitere_incerta, iar
-#   nimic nu se retrimite (nici aici, nici in lansator).
-# - raspunsul = textul ultimei ture "ChatGPT said:", fara titlul ei, fara mesajul nostru si fara barele paginii; gata dupa
-#   CITIRI_IDENTICE citiri identice consecutive fara buton Stop.
+#   se ating. Nu se inchide Edge, nu se da reload. Tabul se inchide la final DOAR daca nimic n-a plecat (refuz explicit al portii)
+#   sau daca raspunsul e complet; in rest (inclusiv o eroare chiar in apelul care apasa Send) ramane deschis (GPT_TAB_PASTRAT).
+# - inainte de orice scriere in caseta: autentificat, pagina noua (nu cea veche), conversatia ceruta (URL), o singura caseta,
+#   conversatia primeste mesaje, modelul afisat = MODEL_CERUT (alt model / alt efort = refuz, nimic trimis), ChatGPT nu scrie,
+#   fara atasamente, iar formularul casetei contine DOAR elemente cunoscute (lista alba ETICHETE_FORM / TEXTE_FORM, calibrata pe
+#   pagina reala): orice buton / text / pictograma necunoscuta in formular = forma_necunoscuta (un atasament de o forma noua nu
+#   trece doar pentru ca nu seamana cu cele stiute).
+# - textul intra intreg si cu structura lui: forma canonica a casetei (randuri, indentare, spatii interioare; doar randurile goale
+#   si spatiile de la capat de rand se ignora, innerText pune randuri goale intre paragrafe) = forma canonica a brief-ului, iar
+#   tot textul casetei (textContent, inclusiv ce e ascuns) fara spatii albe = brief-ul fara spatii albe. In caseta: doar P / BR /
+#   SPAN / DIV editabile (o "pastila" needitabila = editor_continut_necunoscut).
+# - ultima verificare (inclusiv URL-ul) si apasarea pe Send se fac in ACELASI apel JavaScript (nicio alta operatie intre ele).
+# - dupa Send: trimiterea e confirmata doar de aparitia UNEI ture noi "You said:" cu EXACT brief-ul (forma canonica; un mesaj
+#   restrans se extinde cu butonul lui "Show more"); altfel GPT_EROARE trimitere_incerta, iar nimic nu se retrimite (nici aici,
+#   nici in lansator).
+# - raspunsul = textul ultimei ture "ChatGPT said:", fara titlul ei, fara mesajul nostru, fara barele paginii si fara textul
+#   butoanelor / barelor de unelte din tura; gata dupa CITIRI_IDENTICE citiri identice CONSECUTIVE fara buton Stop, cu pagina
+#   autentificata si pe aceeasi conversatie la FIECARE citire.
 # - o singura definitie a regulilor de refuz: functia JavaScript `refuz` (JS_BAZA), folosita si la verificarile dinainte, si in
-#   poarta atomica de la Send.
+#   poarta atomica de la Send. Forma canonica are doua implementari (JS `canon`, Python `canonic`): test de paritate.
 # ASCII only.
 import os, re, sys, time
 from urllib.parse import urlparse
@@ -38,13 +46,14 @@ MODEL_CERUT = "6.3 Astra Extra High"      # forma acceptata: [ChatGPT ]6.3 Astra
 BRIEF_ROOTS = [r"C:\Users\Public\paw-data\brief", r"C:\Users\Public\erp_review"]
 MAX_CAR = 200000          # ca la gem
 PAS_MS = 2000             # o citire a raspunsului la 2 s
-CITIRI_IDENTICE = 5       # raspunsul e gata dupa 5 citiri identice consecutive si fara buton Stop
+CITIRI_IDENTICE = 5       # raspunsul e gata dupa 5 citiri identice consecutive, toate fara buton Stop
 PAGINA_S = 60             # cat asteptam caseta + butonul modelului dupa deschiderea paginii
-TEXT_S = 5                # cat asteptam ca editorul sa arate textul scris
+TEXT_S = 5                # cat asteptam ca editorul / tura noastra sa arate textul scris
 CONFIRMARE_S = 30         # cat asteptam tura noua "You said:" dupa Send
 PAS_SCURT_MS = 500
-RE_GANDIRE = re.compile(r"(?:Thought|Reasoned) for [0-9][0-9a-z ]{0,20}")   # antetul ingropat al rationamentului ("Thought for 12s")
+RE_GANDIRE = re.compile(r"(?:Thought|Reasoned|Worked) for [0-9][0-9a-z ]{0,20}")   # antetul ingropat al rationamentului
 SPATII = re.compile("[ \t\n\r\f]+")
+DEFINITIVE = ("login_cerut", "dom_vechi", "editor_multiplu", "url_invalid")
 
 
 class GptEroare(Exception):
@@ -63,10 +72,16 @@ def ascii_(s, n=200):
     return (s or "").encode("ascii", "replace").decode("ascii")[:n]
 
 
-def normalizeaza(t):
-    # aceeasi regula ca `norm` din JS_BAZA: orice sir de spatii albe HTML (spatiu, \t, \n, \r, \f) -> un spatiu, capetele fara el.
-    # Nimic altceva nu se elimina (NBSP, caractere fara latime etc. se compara exact).
-    return SPATII.sub(" ", t or "").strip(" ")
+def canonic(t):
+    # aceeasi regula ca `canon` din JS_BAZA (test de paritate): CR / CRLF -> LF; randurile goale (doar spatii / taburi) dispar;
+    # spatiile / taburile de la CAPATUL fiecarui rand dispar. Indentarea, spatiile interioare si ordinea randurilor raman exact.
+    linii = (t or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    return "\n".join(l.rstrip(" \t") for l in linii if l.strip(" \t"))
+
+
+def compact(t):
+    # aceeasi regula ca `compact` din JS_BAZA: tot textul fara spatii albe HTML (spatiu, \t, \n, \r, \f)
+    return SPATII.sub("", t or "")
 
 
 def citeste_brief(cale, roots=None):
@@ -129,14 +144,26 @@ def url_final(real, tinta):
 
 # --- JavaScript: o singura definitie pentru citirea paginii si pentru regulile de refuz ---
 JS_BAZA = r"""
-const U = 'You said:', A = 'ChatGPT said:';
+const U = 'You said:', A = 'ChatGPT said:', NOU = 'https://chatgpt.com/';
+// lista alba a formularului casetei (in afara editorului), din constatarile 23.12; orice altceva vizibil = forma_necunoscuta.
+// Se completeaza DOAR dupa calibrare pe pagina reala (`stare` afiseaza inventarul formularului).
+const ETICHETE_FORM = ['Send', 'Stop', 'Select ChatGPT model'];
+const TEXTE_FORM = [];
+const TAGURI_EDITOR = ['P', 'BR', 'SPAN', 'DIV'];
+const CONTROALE = 'button, [role="button"], a[href], input, select, textarea, [role="link"], [role="menuitem"], [role="option"]';
+// in textul unei ture nu intra butoanele si barele de unelte (Copy / Retry / Show more / "Thought for ..." etc.)
+const EXCLUS = 'button, [role="button"], [role="toolbar"], [role="menu"], [role="menubar"], [role="dialog"], [role="tooltip"]';
 const norm = (t) => (t || '').replace(/[ \t\n\r\f]+/g, ' ').replace(/^ | $/g, '');
+const canon = (t) => (t || '').replace(/\r\n?/g, '\n').split('\n').map((l) => l.replace(/[ \t]+$/, ''))
+  .filter((l) => l.replace(/[ \t]/g, '') !== '').join('\n');
+const compact = (t) => (t || '').replace(/[ \t\n\r\f]+/g, '');
 const normModel = (t) => (t || '').replace(/\s+/g, ' ').trim();
 const vizibil = (el) => {
   if (!el) return false;
   const b = el.getBoundingClientRect();
   return b.width > 0 && b.height > 0 && getComputedStyle(el).visibility === 'visible';
 };
+const randat = (el) => (el.checkVisibility ? el.checkVisibility() : el.getClientRects().length > 0);
 // titlul unei ture e ascuns VIZUAL (clasa sr-only: randat, 1x1 px). Un paragraf vizibil cu acelasi text (ex. in raspuns) nu e titlu.
 const srAscuns = (el) => {
   if (!el.getClientRects().length) return false;
@@ -169,6 +196,47 @@ const ATAS = 'img, picture, video, audio, canvas, object, embed, iframe, [data-t
 const semn = (el) => el.tagName.toLowerCase() + (el.getAttribute('class') ? '.' + el.getAttribute('class').trim().split(/\s+/).join('.') : '') +
   (el.getAttribute('aria-label') ? '[aria-label=' + el.getAttribute('aria-label') + ']' : '') +
   (el.getAttribute('data-testid') ? '[data-testid=' + el.getAttribute('data-testid') + ']' : '');
+const eticheta = (el) => norm(el.getAttribute('aria-label') || el.innerText || el.getAttribute('title') || el.getAttribute('value') || '');
+// inventarul formularului (in afara editorului): controale vizibile, pictograme vizibile in afara controalelor, texte vizibile in
+// afara controalelor. Fiecare intrare: { fel, val, ok }.
+const inventar = (f, ed) => {
+  const rez = [];
+  if (!f) return rez;
+  const inEd = (el) => ed && (ed === el || ed.contains(el));
+  for (const el of f.querySelectorAll(CONTROALE)) {
+    if (inEd(el) || !vizibil(el)) continue;
+    if (el.parentElement && el.parentElement.closest(CONTROALE) && f.contains(el.parentElement.closest(CONTROALE))) continue;
+    const v = eticheta(el);
+    rez.push({ fel: 'control', val: v, ok: ETICHETE_FORM.indexOf(v) >= 0 });
+  }
+  for (const el of f.querySelectorAll('svg')) {
+    if (inEd(el) || el.closest(CONTROALE) || !vizibil(el)) continue;
+    rez.push({ fel: 'pictograma', val: semn(el), ok: false });
+  }
+  const w = document.createTreeWalker(f, NodeFilter.SHOW_TEXT);
+  for (let n = w.nextNode(); n; n = w.nextNode()) {
+    const p = n.parentElement;
+    const t = norm(n.data);
+    if (!t || !p || inEd(p) || p.closest(CONTROALE) || p.closest('svg') || !vizibil(p)) continue;
+    rez.push({ fel: 'text', val: t, ok: TEXTE_FORM.indexOf(t) >= 0 });
+  }
+  return rez;
+};
+// in editor: doar taguri de text editabile; o "pastila" (contenteditable=false), imagine, lista etc. = continut necunoscut
+const straineEditor = (ed) => ed ? Array.from(ed.querySelectorAll('*'))
+  .filter((x) => TAGURI_EDITOR.indexOf(x.tagName) < 0 || !x.isContentEditable).map(semn) : [];
+// textul unui element fara butoane / bare de unelte. Subarborii fara astfel de elemente se citesc cu innerText (regulile exacte
+// ale browserului); doar la granita cu un control excluse bucatile se unesc cu un rand nou. Ce nu e randat nu intra.
+const textFara = (el) => {
+  if (el.matches(EXCLUS)) return '';
+  if (!el.querySelector(EXCLUS)) return el.innerText || '';
+  const parti = [];
+  for (const c of el.childNodes) {
+    if (c.nodeType === 3) { const t = norm(c.data); if (t) parti.push(t); }
+    else if (c.nodeType === 1 && randat(c)) { const t = textFara(c); if (t.replace(/[ \t\n\r\f]/g, '')) parti.push(t); }
+  }
+  return parti.join('\n');
+};
 const marcaje = (rad, ed) => {
   const rez = [], vizibile = { u: 0, a: 0 };
   const w = document.createTreeWalker(rad, NodeFilter.SHOW_TEXT);
@@ -198,8 +266,11 @@ const tura = (h, toate, rad, ed) => {
   }
   return c;
 };
+// butoanele "Show more" ale unei ture a noastre (vizibile, in afara formularului)
+const showMore = (t) => t ? Array.from(t.querySelectorAll('button, [role="button"]'))
+  .filter((x) => vizibil(x) && !x.closest('form') && norm(x.innerText) === 'Show more') : [];
 const textTura = (h, toate, rad, ed, marcaj) => {
-  const t = tura(h, toate, rad, ed).innerText || '';
+  const t = textFara(tura(h, toate, rad, ed));
   const i = t.indexOf(marcaj);
   return i >= 0 ? t.slice(i + marcaj.length) : t;
 };
@@ -208,8 +279,9 @@ const stare = () => {
   const ed = candidat(eds);
   const f = ed ? ed.closest('form') : null;
   const rad = document.querySelector('main') || document.body;
-  const s = { url: location.href, editoare: eds.length, blocaj: blocaj(ed),
-              text_editor: eds.length === 1 ? (eds[0].innerText || '') : null };
+  const s = { url: location.href, origine: location.origin, cale: location.pathname, editoare: eds.length, blocaj: blocaj(ed),
+              text_editor: eds.length === 1 ? (eds[0].innerText || '') : null,
+              text_editor_tot: eds.length === 1 ? (eds[0].textContent || '') : null };
   const mb = Array.from(document.querySelectorAll('button[aria-label="Select ChatGPT model"]')).filter(vizibil);
   s.model_n = mb.length;
   s.model_text = mb.length === 1 ? (mb[0].innerText || '') : '';
@@ -221,6 +293,10 @@ const stare = () => {
   const fis = f ? Array.from(f.querySelectorAll('input[type=file]')).filter((x) => x.files && x.files.length > 0) : [];
   s.atasamente = at.length + fis.length;
   s.atasamente_detalii = at.concat(fis).slice(0, 5).map(semn);
+  const inv = inventar(f, eds.length === 1 ? eds[0] : null);
+  s.inventar = inv.map((x) => (x.ok ? '' : '!') + x.fel + ':' + x.val.slice(0, 60));
+  s.necunoscute = inv.filter((x) => !x.ok).map((x) => x.fel + ':' + x.val.slice(0, 60));
+  s.straine_editor = straineEditor(eds.length === 1 ? eds[0] : null).slice(0, 5);
   s.login = location.pathname.indexOf('/auth') === 0 || !!document.querySelector('[data-testid="login-button"]') ||
     Array.from(document.querySelectorAll('button, a')).some((b) => vizibil(b) && /^log in$/i.test((b.innerText || '').trim()));
   s.dom_vechi = !!document.querySelector('#prompt-textarea, [data-testid="send-button"], [data-testid="stop-button"], [data-message-author-role]');
@@ -236,11 +312,18 @@ const stare = () => {
   s.raspuns = ult && ult.rol === 'a' ? textTura(ult.el, m.rez, rad, ed, A) : null;
   s.semn_u = ultU ? semn(ultU.el) : '';
   s.semn_a = ult && ult.rol === 'a' ? semn(ult.el) : '';
-  return [s, { send: send.length === 1 ? send[0] : null }];
+  const turaU = ultU ? tura(ultU.el, m.rez, rad, ed) : null;
+  s.show_more = showMore(turaU).length;
+  return [s, { send: send.length === 1 ? send[0] : null, ultU: turaU }];
 };
-// a = { model, text (normalizat sau null = nu se compara), user_n / asist_n (-1 = nu se compara), faza ('inainte' | 'trimite') }
+// a = { model, url (null = nu se compara), text / compact (null = nu se compara), user_n / asist_n (-1 = nu se compara),
+//       faza ('inainte' | 'trimite') }
 const refuz = (s, a) => {
   if (s.login) return ['login_cerut', 'pagina cere autentificare in ChatGPT'];
+  if (a.url !== null && a.url !== undefined) {
+    const ok = a.url === NOU ? (s.origine === 'https://chatgpt.com' && s.cale === '/') : s.url === a.url;
+    if (!ok) return ['url_invalid', 'pagina nu mai e pe conversatia ceruta'];
+  }
   if (s.dom_vechi) return ['dom_vechi', 'pagina are elementele de dinainte de 23.12 (#prompt-textarea / send-button / data-message-author-role)'];
   if (s.editoare > 1) return ['editor_multiplu', s.editoare + ' casete editabile - nu stiu care e ciorna'];
   if (s.blocaj) return ['conversatie_blocata', s.blocaj];
@@ -252,16 +335,19 @@ const refuz = (s, a) => {
   }
   if (s.stop_n > 0) return ['gpt_ocupat', 'ChatGPT inca scrie (buton Stop)'];
   if (s.atasamente > 0) return ['ciorna_cu_atasamente', s.atasamente + ' semne de atasament: ' + s.atasamente_detalii.join(' ')];
+  if (s.necunoscute.length) return ['forma_necunoscuta', s.necunoscute.length + ' elemente necunoscute in formular: ' + s.necunoscute.slice(0, 5).join(' | ')];
+  if (s.straine_editor.length) return ['editor_continut_necunoscut', 'in caseta: ' + s.straine_editor.join(' ')];
   if (a.user_n >= 0 && (s.user_n !== a.user_n || s.asist_n !== a.asist_n)) {
     return ['pagina_schimbata', 'ture ' + s.user_n + '/' + s.asist_n + ', asteptat ' + a.user_n + '/' + a.asist_n];
   }
-  if (a.text !== null) {
-    const t = norm(s.text_editor);
+  if (a.text !== null && a.text !== undefined) {
+    const t = canon(s.text_editor);
     if (t !== a.text) {
       let i = 0;
       while (i < t.length && i < a.text.length && t[i] === a.text[i]) i++;
-      return ['text_neintrat', 'caseta difera de brief (' + t.length + '/' + a.text.length + ' car. normalizate, prima diferenta la ' + i + ')'];
+      return ['text_neintrat', 'caseta difera de brief (' + t.length + '/' + a.text.length + ' car. canonice, prima diferenta la ' + i + ')'];
     }
+    if (compact(s.text_editor_tot) !== a.compact) return ['text_neintrat', 'caseta are text in plus fata de cel afisat (ascuns)'];
   }
   if (a.faza === 'trimite') {
     if (s.send_n !== 1) return ['buton_trimite', 'butoane "Send" vizibile: ' + s.send_n];
@@ -272,6 +358,7 @@ const refuz = (s, a) => {
 """
 JS_STARE = "() => {" + JS_BAZA + "\nreturn stare()[0];\n}"
 JS_VERIFICA = "(a) => {" + JS_BAZA + "\nconst s = stare()[0];\nreturn { s: s, r: refuz(s, a) };\n}"
+JS_CANON = "(t) => {" + JS_BAZA + "\nreturn [canon(t), compact(t)];\n}"      # doar pentru testul de paritate
 # scrierea: selecteaza tot continutul casetei, il sterge si insereaza brief-ul (o singura operatie insertText)
 JS_SCRIE = "(t) => {" + JS_BAZA + r"""
 const eds = editoare();
@@ -287,7 +374,7 @@ if (norm(ed.innerText) !== '') document.execCommand('delete', false);
 if (!document.execCommand('insertText', false, t)) return 'insertText refuzat de pagina';
 return '';
 }"""
-# poarta atomica: ultima verificare (aceeasi functie `refuz`) si click pe Send in acelasi apel, fara nimic intre ele
+# poarta atomica: ultima verificare (aceeasi functie `refuz`, inclusiv URL-ul) si click pe Send in acelasi apel, fara nimic intre ele
 JS_TRIMITE = "(a) => {" + JS_BAZA + r"""
 const [s, el] = stare();
 const r = refuz(s, a);
@@ -295,10 +382,19 @@ if (r) return { r: r, trimis: false };
 el.send.click();
 return { r: null, trimis: true };
 }"""
+# dupa confirmare: un mesaj lung al nostru poate fi afisat restrans; singurul click permis = butonul "Show more" din ULTIMA tura
+# "You said:" (in afara formularului). Intoarce cate astfel de butoane a gasit; apasa doar daca e exact unul.
+JS_EXTINDE = "() => {" + JS_BAZA + r"""
+const [s, el] = stare();
+const b = showMore(el.ultU);
+if (b.length === 1) b[0].click();
+return b.length;
+}"""
 
 
-def asteptari(model, text=None, user_n=-1, asist_n=-1, faza="inainte"):
-    return {"model": model, "text": text, "user_n": user_n, "asist_n": asist_n, "faza": faza}
+def asteptari(model, text=None, user_n=-1, asist_n=-1, faza="inainte", url=None):
+    return {"model": model, "url": url, "text": None if text is None else canonic(text),
+            "compact": None if text is None else compact(text), "user_n": user_n, "asist_n": asist_n, "faza": faza}
 
 
 def verifica(pg, a):
@@ -315,7 +411,7 @@ def asteapta_pagina(pg, a, secunde=None, ceas=time.monotonic):
         s, r = verifica(pg, a)
         if not r:
             return s
-        if r[0] in ("login_cerut", "dom_vechi", "editor_multiplu") or ceas() - t0 >= secunde:
+        if r[0] in DEFINITIVE or ceas() - t0 >= secunde:
             raise GptEroare(r[0], r[1])
         pg.wait_for_timeout(PAS_SCURT_MS)
 
@@ -338,32 +434,75 @@ def confirma_trimiterea(citeste, asteapta, inainte_user, secunde=None, ceas=time
                     % (secunde, n, inainte_user))
 
 
-def asteapta_raspuns(citeste, asteapta, inainte_asist, maxs, ceas=time.monotonic):
-    """citeste() -> starea paginii (dict din JS_STARE); intoarce (text, complet). Raspunsul nou = o tura "ChatGPT said:" in plus fata
-    de inainte de trimitere, ultima tura a paginii; complet = CITIRI_IDENTICE citiri identice consecutive (nevide), fara buton Stop."""
+def confirma_textul(citeste, asteapta, extinde, text, secunde=None, ceas=time.monotonic):
+    """Tura noua "You said:" trebuie sa arate EXACT brief-ul (forma canonica). Un mesaj restrans se extinde o singura data
+    (extinde() = cate butoane "Show more" are tura; apasa doar daca e unul). Diferenta = trimitere_incerta, fara retrimitere."""
+    secunde = TEXT_S if secunde is None else secunde
+    tinta = canonic(text)
+    s = citeste()
+    if canonic(s["text_user"]) == tinta:
+        return s
+    n = extinde()
+    t0 = ceas()
+    while n == 1 and ceas() - t0 < secunde:
+        asteapta(PAS_SCURT_MS)
+        s = citeste()
+        if canonic(s["text_user"]) == tinta:
+            return s
+    afisat = canonic(s["text_user"])
+    i = 0
+    while i < len(afisat) and i < len(tinta) and afisat[i] == tinta[i]:
+        i += 1
+    raise GptEroare("trimitere_incerta", "mesajul afisat difera de brief (%d/%d car. canonice, prima diferenta la %d, butoane "
+                    "'Show more': %d) - a plecat altceva sau nu se poate verifica; nu retrimit" % (len(afisat), len(tinta), i, n))
+
+
+def asteapta_raspuns(citeste, asteapta, inainte_asist, maxs, ceas=time.monotonic, tinta=TINTA_NOU):
+    """citeste() -> starea paginii (dict din JS_STARE); intoarce (text, complet, url_conversatie). Raspunsul nou = o tura
+    "ChatGPT said:" in plus fata de inainte de trimitere, ultima tura a paginii; complet = CITIRI_IDENTICE citiri identice
+    CONSECUTIVE (nevide), toate fara buton Stop si cu o singura caseta. La FIECARE citire: pagina autentificata si pe aceeasi
+    conversatie (la chat nou: "/" pana apare /c/<uuid>, apoi doar acel url); altfel raspuns_necitit (mesajul a plecat)."""
     t0 = ceas()
     ultim = None
+    ultim_text = ""
     identice = 0
+    conv = tinta if tinta != TINTA_NOU else None
     while ceas() - t0 < maxs:
         asteapta(PAS_MS)
         s = citeste()
+        if s.get("login"):
+            raise GptEroare("raspuns_necitit", "pagina cere autentificare in timpul raspunsului (mesajul a plecat)")
+        u = s.get("url") or ""
+        if RE_CONV.fullmatch(u):
+            if conv is None:
+                conv = u
+            elif u != conv:
+                raise GptEroare("raspuns_necitit", "conversatia s-a schimbat in timpul raspunsului (mesajul a plecat)")
+        elif not (conv is None and u == TINTA_NOU):
+            raise GptEroare("raspuns_necitit", "pagina a parasit conversatia in timpul raspunsului (mesajul a plecat)")
         if s["asist_n"] <= inainte_asist or s["ultim_rol"] != "a":
-            identice = 0
+            identice, ultim = 0, None
             continue
         cur = curata_raspuns(s["raspuns"])
+        if cur:
+            ultim_text = cur
+        if s["stop_n"] or s.get("editoare", 1) != 1:
+            identice, ultim = 0, None             # citirile cu Stop (sau fara caseta unica) nu numara si rup sirul
+            continue
         if cur and cur == ultim:
             identice += 1
         else:
             identice = 1 if cur else 0
         ultim = cur
-        if identice >= CITIRI_IDENTICE and s["stop_n"] == 0:
-            return cur, True
-    return (ultim or ""), False
+        if identice >= CITIRI_IDENTICE:
+            return cur, True, conv
+    return ultim_text, False, conv
 
 
 def trimite(pg, text, maxs, tinta=TINTA_NOU, model=MODEL_CERUT, faza=None):
     """faza: lista cu un element, actualizata pe parcurs ('inainte' -> 'trimis' -> 'confirmat'), ca apelantul sa stie ce s-a
-    intamplat daca apare o exceptie (inainte = nimic plecat)."""
+    intamplat daca apare o exceptie (inainte = nimic plecat). Devine 'trimis' INAINTE de apelul care apasa Send si revine la
+    'inainte' doar la refuzul explicit al portii."""
     faza = faza if faza is not None else ["inainte"]
     if not tinta_valida(tinta):
         raise GptEroare("url_invalid", "tinta refuzata")
@@ -377,7 +516,7 @@ def trimite(pg, text, maxs, tinta=TINTA_NOU, model=MODEL_CERUT, faza=None):
             raise GptEroare("url_invalid", "chatul nou a ajuns la alt url")
     verifica_url()
     try:
-        s = asteapta_pagina(pg, asteptari(model))
+        s = asteapta_pagina(pg, asteptari(model, url=tinta))
     except GptEroare:
         verifica_url()              # un url schimbat explica mai bine refuzul (ex. caseta lipsa pe pagina de eroare)
         raise
@@ -386,11 +525,10 @@ def trimite(pg, text, maxs, tinta=TINTA_NOU, model=MODEL_CERUT, faza=None):
         if s["user_n"] or s["asist_n"]:
             raise GptEroare("pagina_schimbata", "chatul nou are deja mesaje")
     inainte_user, inainte_asist = s["user_n"], s["asist_n"]
-    norm = normalizeaza(text)
     r = pg.evaluate(JS_SCRIE, text)
     if r:
         raise GptEroare("text_neintrat", r)
-    a = asteptari(model, norm, inainte_user, inainte_asist, "trimite")
+    a = asteptari(model, text, inainte_user, inainte_asist, "trimite", tinta)
     t0 = time.monotonic()
     while True:                     # editorul poate aplica textul cu o mica intarziere
         pg.wait_for_timeout(PAS_SCURT_MS)
@@ -399,25 +537,29 @@ def trimite(pg, text, maxs, tinta=TINTA_NOU, model=MODEL_CERUT, faza=None):
             break
     if r:
         raise GptEroare(r[0], r[1])
+    faza[0] = "trimis"              # de aici incolo orice exceptie = stare necunoscuta (click-ul poate sa se fi produs)
     rez = pg.evaluate(JS_TRIMITE, a)
-    if not rez.get("trimis"):
-        r = rez.get("r") or ["pagina_schimbata", "poarta de trimitere a refuzat"]
-        raise GptEroare(r[0], r[1])
-    faza[0] = "trimis"
+    if not isinstance(rez, dict) or rez.get("trimis") is not True:
+        r = rez.get("r") if isinstance(rez, dict) else None
+        if isinstance(rez, dict) and rez.get("trimis") is False and r:
+            faza[0] = "inainte"     # refuz explicit al portii: click-ul NU s-a facut
+            raise GptEroare(r[0], r[1])
+        raise GptEroare("trimitere_incerta", "raspuns neasteptat de la poarta de trimitere - nu retrimit")
     spune("GPT_MODEL:", ascii_(s["model_text"].strip(), 80))
     spune("TRIMIS (%d car.); astept confirmarea si raspunsul..." % len(text))
-    sc = confirma_trimiterea(lambda: pg.evaluate(JS_STARE), pg.wait_for_timeout, inainte_user)
+    confirma_trimiterea(lambda: pg.evaluate(JS_STARE), pg.wait_for_timeout, inainte_user)
+    confirma_textul(lambda: pg.evaluate(JS_STARE), pg.wait_for_timeout, lambda: pg.evaluate(JS_EXTINDE), text)
     faza[0] = "confirmat"
-    if normalizeaza(sc["text_user"]) != norm:
-        spune("GPT_AVERTISMENT text_afisat_diferit: tura noua are %d car. normalizate, brief-ul %d (mesajul a plecat; se continua)"
-              % (len(normalizeaza(sc["text_user"])), len(norm)))
     t1 = time.monotonic()
-    rasp, complet = asteapta_raspuns(lambda: pg.evaluate(JS_STARE), pg.wait_for_timeout, inainte_asist, maxs)
+    rasp, complet, conv = asteapta_raspuns(lambda: pg.evaluate(JS_STARE), pg.wait_for_timeout, inainte_asist, maxs, tinta=tinta)
     spune("=== RASPUNS (%d car., %ds) ===" % (len(rasp), int(time.monotonic() - t1)))
     spune(rasp)
     if not complet:
         raise GptEroare("timeout_raspuns", "raspuns incomplet dupa %ds (partial mai sus)" % maxs)
-    return url_final(pg.url, tinta)
+    url = url_final(pg.url, tinta)
+    if url != conv:
+        raise GptEroare("url_invalid", "url-ul final difera de conversatia urmarita")
+    return url
 
 
 def ruleaza_trimite(ctx, text, maxs, tinta=TINTA_NOU, model=MODEL_CERUT):
@@ -438,7 +580,7 @@ def ruleaza_trimite(ctx, text, maxs, tinta=TINTA_NOU, model=MODEL_CERUT):
     except Exception as e:
         det = (type(e).__name__ + ": " + str(e)).splitlines()[0][:300] if str(e) else type(e).__name__
         if faza[0] == "trimis":
-            raise GptEroare("trimitere_incerta", "eroare dupa Send, inainte de confirmare (" + det + ") - nu retrimit")
+            raise GptEroare("trimitere_incerta", "eroare la / dupa Send, inainte de confirmare (" + det + ") - nu retrimit")
         if faza[0] == "confirmat":
             raise GptEroare("raspuns_necitit", "mesajul a plecat, raspunsul nu a putut fi citit (" + det + ")")
         raise GptEroare("eroare_playwright", det)
@@ -464,12 +606,17 @@ def stare(pg):
           "| DOM vechi:", s["dom_vechi"])
     spune("Send vizibile:", s["send_n"], "(activ: %s)" % s["send_activ"], "| Stop vizibile:", s["stop_n"],
           "| semne de atasament:", s["atasamente"], " ".join(ascii_(x, 120) for x in s["atasamente_detalii"]))
+    spune("formular (in afara casetei; '!' = necunoscut, refuz):", len(s["inventar"]), "elemente")
+    for x in s["inventar"]:
+        spune("  ", ascii_(x, 80))
+    spune("in caseta, elemente necunoscute:", " ".join(ascii_(x, 80) for x in s["straine_editor"]) or "-")
     spune("ture (titluri ascunse): You said:", s["user_n"], "/ ChatGPT said:", s["asist_n"], "| titluri VIZIBILE ignorate:",
           s["vizibile_u"], "/", s["vizibile_a"], "| ultima tura:", s["ultim_rol"] or "-")
     spune("semnatura titlu You said:", ascii_(s["semn_u"], 160) or "-")
     spune("semnatura titlu ChatGPT said:", ascii_(s["semn_a"], 160) or "-")
-    spune("lungimi (fara text): ultimul mesaj al nostru", len(s["text_user"] or ""), "car. | ultimul raspuns",
-          len(curata_raspuns(s["raspuns"])), "car. | caseta", len(s["text_editor"] or ""), "car.")
+    spune("butoane 'Show more' in ultima tura a noastra:", s["show_more"])
+    spune("lungimi (fara text): ultimul mesaj al nostru", len(canonic(s["text_user"])), "car. canonice | ultimul raspuns",
+          len(curata_raspuns(s["raspuns"])), "car. | caseta", len(canonic(s["text_editor"])), "car. canonice")
     if r:
         spune("paza: REFUZ", r[0], ascii_(r[1], 300))
     else:

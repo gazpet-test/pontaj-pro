@@ -15,7 +15,7 @@ spec.loader.exec_module(gp)
 
 UUID = "6a1b2c3d-4e5f-4a6b-8c7d-0e1f2a3b4c5d"
 UUID_VECHI = "0f0e0d0c-0b0a-4909-8807-060504030201"
-MODEL = gp.MODEL_CERUT
+MODEL = "6.3 Astra Extra High"            # valoarea contractuala din decizia owner-ului, scrisa aici (nu luata din cod)
 # brief "ca in realitate": mai multe linii, linii goale, markdown, diacritice (prin chr, fara escape-uri in sursa), ~20 mii de caractere
 DIACRITICE = "".join(map(chr, (0x103, 0xee, 0x219, 0x21b, 0xe2)))
 BRIEF = ("# REVIEW (test)\n\nContext: " + DIACRITICE + " - linia 1\n- punct A\n- punct B\n\n```\ncod x = 1\n```\n"
@@ -26,13 +26,27 @@ PARTI = ["<p>VERDICT: GO</p>", "<p>Motiv: totul e in regula.</p>",
 # asteptat scris de mana dupa regulile innerText (rand gol intre paragrafe <p>, rand simplu intre <li>), nu din codul testat
 RASPUNS = "VERDICT: GO\n\nMotiv: totul e in regula.\n\nYou said:\n\nChatGPT said:\n\npunct 1\npunct 2"
 
+# forma canonica: asteptari scrise de mana (randuri goale si spatii de la capat ignorate; indentarea / spatiile interioare / NBSP /
+# ordinea randurilor pastrate). Aceeasi tabela verifica si paritatea JS `canon` <-> Python `canonic`.
+CANON = [
+    ("a\n\n\nb", "a\nb"),
+    ("a  \t\nb\t", "a\nb"),
+    ("\r\n  x\r\n\ty  z\r", "  x\n\ty  z"),
+    ("def f():\n    return 1", "def f():\n    return 1"),
+    ("def f(): return 1", "def f(): return 1"),
+    ("a" + chr(0xa0) + "\nb", "a" + chr(0xa0) + "\nb"),
+    ("  \n \t \n", ""),
+    ("x\fy\n\f", "x\fy\n\f"),
+    ("", ""),
+]
+
 CSS = (".sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);"
        "white-space:nowrap;border-width:0}")
 
 PAGINA_NOUA = """<!DOCTYPE html><html><head><style>%(css)s</style></head><body>
 <header><span>Titlu conversatie</span><button type="button">Share</button>%(model)s%(login)s</header>
 <main><div id="fir"></div>
-<form id="f" %(form_attr)s>%(atasament)s<div id="ed" class="ProseMirror" role="textbox" %(ed_attr)s>%(ciorna)s</div>
+<form id="f" %(form_attr)s>%(atasament)s<div id="ed" class="ProseMirror" role="textbox" style="white-space:pre-wrap" %(ed_attr)s>%(ciorna)s</div>
 <button type="button" aria-label="Send" id="send">&uarr;</button>%(stop)s</form>
 %(extra)s<div>ChatGPT can make mistakes. Check important info.</div></main>
 <script>
@@ -49,6 +63,19 @@ function tura(rol, continut) {
   const d = document.createElement('div');
   if (rol === 'u') { d.style.whiteSpace = 'pre-wrap'; d.textContent = continut; } else { d.innerHTML = continut; }
   a.appendChild(d);
+  if (rol === 'u') {
+    // mesajul nostru: bara cu butoane text (Copy / Edit message) in aceeasi tura; un mesaj lung poate fi afisat restrans
+    const bara = document.createElement('div');
+    bara.innerHTML = '<button type="button">Copy</button><button type="button">Edit message</button>';
+    a.appendChild(bara);
+    if (C.restrans && continut.length > 400) {
+      d.textContent = continut.slice(0, 400);
+      const b = document.createElement('button');
+      b.type = 'button'; b.textContent = 'Show more';
+      b.addEventListener('click', () => { raport('extinde'); d.textContent = continut; b.textContent = 'Show less'; });
+      a.appendChild(b);
+    }
+  }
   fir.appendChild(a);
   return d;
 }
@@ -58,6 +85,9 @@ vizSend();
 ed.addEventListener('input', () => {
   raport('input');
   if (C.trunchiaza && ed.innerText.length > C.trunchiaza) ed.textContent = ed.innerText.slice(0, C.trunchiaza);
+  if (C.aplatizeaza) ed.textContent = ed.innerText.replace(/\\n+/g, ' ');
+  if (C.ascuns && !ed.querySelector('.ascuns')) ed.insertAdjacentHTML('beforeend', '<p class="ascuns" style="display:none">ADAOS ASCUNS</p>');
+  if (C.pastila_editor && !ed.querySelector('[contenteditable=false]')) ed.insertAdjacentHTML('afterbegin', '<span contenteditable="false">Coder</span>');
   vizSend();
 });
 send.addEventListener('click', () => {
@@ -72,14 +102,24 @@ send.addEventListener('click', () => {
   stop.type = 'button'; stop.setAttribute('aria-label', 'Stop'); stop.textContent = 'x';
   f.appendChild(stop);
   setTimeout(() => {
-    const d = tura('a', '<div><button type="button">Thought for 3s</button></div><div class="markdown"></div>');
+    // tura raspunsului: antetul rationamentului (buton), continutul si bara de unelte cu butoane TEXT (Copy / Good response / Retry)
+    const d = tura('a', '<div><button type="button">Thought for 3s</button></div><div class="markdown"></div>' +
+      '<div><button type="button">Copy</button><button type="button">Good response</button><button type="button">Retry</button></div>');
     const md = d.querySelector('.markdown');
     let k = 0;
     const pas = () => {
       k++;
       md.innerHTML = C.parti.slice(0, k).join('');
+      if (C.login_dupa) {                 // sesiunea expira dupa prima bucata: apare "Log in", Stop dispare, textul ramane
+        document.querySelector('header').insertAdjacentHTML('beforeend', '<button type="button">Log in</button>');
+        stop.remove();
+        return;
+      }
       if (k < C.parti.length) setTimeout(pas, 150);
-      else if (!C.stop_mereu) { stop.remove(); }
+      else {
+        if (!C.stop_mereu) stop.remove();
+        if (C.alta_conv) history.replaceState({}, '', '/c/' + C.alta_conv);
+      }
     };
     pas();
   }, 200);
@@ -111,7 +151,14 @@ def pagina(sc, cale):
     ro = sc.get("read_only")
     cfg = {"ture": sc.get("ture", []) if cale != "/" else [], "trunchiaza": sc.get("trunchiaza", 0),
            "trimite": sc.get("trimite", "ok"), "uuid": UUID, "parti": sc.get("parti", PARTI),
-           "stop_mereu": sc.get("stop_mereu", False), "user_afisat": sc.get("user_afisat", ""), "redirect": sc.get("redirect", False)}
+           "stop_mereu": sc.get("stop_mereu", False), "user_afisat": sc.get("user_afisat", ""), "redirect": sc.get("redirect", False),
+           "restrans": sc.get("restrans", False), "aplatizeaza": sc.get("aplatizeaza", False), "ascuns": sc.get("ascuns", False),
+           "pastila_editor": sc.get("pastila_editor", False), "login_dupa": sc.get("login_dupa", False),
+           "alta_conv": UUID_VECHI if sc.get("alta_conv") else ""}
+    forma = {"card": ('<div class="card"><svg width="16" height="16"><rect width="16" height="16"></rect></svg><span>contract.pdf</span>'
+                      '<button type="button" aria-label="Delete file">x</button></div>'),
+             "pastila": '<span class="pill">Coder: Websites, Apps &amp; Agents</span>',
+             "buton": '<button type="button" aria-label="Add files and more">+</button>'}
     return PAGINA_NOUA % {
         "css": CSS, "model": m,
         "login": '<button type="button">Log in</button>' if sc.get("login") else "",
@@ -119,7 +166,7 @@ def pagina(sc, cale):
         "ed_attr": ('contenteditable="false" aria-label="This conversation is read-only."' if ro else 'contenteditable="true"'),
         "ciorna": sc.get("ciorna", "<p><br></p>"),
         "atasament": ('<div data-testid="composer-attachment"><img alt="" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">'
-                      '<button type="button" aria-label="Remove file 1">x</button></div>') if sc.get("atasament") else "",
+                      '<button type="button" aria-label="Remove file 1">x</button></div>') if sc.get("atasament") else forma.get(sc.get("forma"), ""),
         "stop": '<button type="button" aria-label="Stop">x</button>' if sc.get("ocupat") else "",
         "extra": '<div contenteditable="true">document editabil</div>' if sc.get("doua_casete") else "",
         "config": json.dumps(cfg),
@@ -195,7 +242,8 @@ class Browser(unittest.TestCase):
         self.assertIn("GPT_MODEL: " + MODEL, out)
         r = out.split("=== RASPUNS", 1)[1].split("\n", 1)[1].rstrip("\n")
         self.assertEqual(r, RASPUNS)                                 # exact raspunsul, cu paragrafele "You said:" vizibile
-        for strain in ("Rand 0001", "FINAL", "Share", "Titlu conversatie", "can make mistakes", "Thought for", "Astra"):
+        for strain in ("Rand 0001", "FINAL", "Share", "Titlu conversatie", "can make mistakes", "Thought for", "Astra",
+                       "Copy", "Good response", "Retry", "Edit message"):
             self.assertNotIn(strain, r)
         self.assertNotIn("GPT_AVERTISMENT", out)
         self.assertEqual(self.ctx.pages, [])                         # complet -> tabul se inchide
@@ -217,11 +265,64 @@ class Browser(unittest.TestCase):
         self.assertEqual(r, RASPUNS)
         self.assertNotIn("raspuns vechi", out)
 
-    def test_text_afisat_diferit_e_doar_avertisment(self):
+    def test_text_afisat_diferit_e_trimitere_incerta(self):
+        # r2 (Jakarinos r1 P1-4): tura noua nu arata brief-ul -> a plecat altceva sau nu se poate verifica: incert, fara retrimitere
         self.sc = {"user_afisat": "text scurtat de pagina"}
         url, e, out = self.trimite()
+        self.assertEqual(e.cod, "trimitere_incerta", out)
+        self.assertIn("mesajul afisat difera de brief", e.detaliu)
+        self.assertEqual(self.ev.count("send_click"), 1)
+        self.assertNotIn("=== RASPUNS", out)
+        self.assertIn("GPT_TAB_PASTRAT", out)
+        self.assertEqual(len(self.ctx.pages), 1)
+
+    def test_mesaj_restrans_se_extinde_si_se_verifica(self):
+        # mesajul nostru lung e afisat restrans (400 car. + "Show more"): se apasa o data "Show more", apoi textul intreg = brief-ul
+        self.sc = {"restrans": True}
+        url, e, out = self.trimite()
         self.assertIsNone(e, out)
-        self.assertIn("GPT_AVERTISMENT text_afisat_diferit", out)
+        self.assertEqual(self.ev.count("extinde"), 1)
+        self.assertEqual(self.ev.count("send_click"), 1)
+
+    def test_brief_cu_indentare_trece(self):
+        # structura semnificativa (indentare, spatii interioare, randuri) se pastreaza in caseta pre-wrap -> trimis
+        cod = "def f(x):\n    if x:\n        return  x\n    return 0"
+        url, e, out = self.trimite(text="Verifica:\n\n" + cod)
+        self.assertIsNone(e, out)
+
+    def test_caseta_aplatizata_refuzata(self):
+        # r2 (P1-4): editorul uneste randurile (cod / YAML aplatizat) -> aceleasi cuvinte, alt sens -> refuz, nimic trimis
+        self.sc = {"aplatizeaza": True}
+        cod = "def f(x):\n    if x:\n        return  x\n    return 0"
+        url, e, out = self.trimite(text="Verifica:\n\n" + cod)
+        self.assertEqual(e.cod, "text_neintrat", out)
+        self.assertNotIn("send_click", self.ev)
+
+    def test_text_ascuns_in_caseta_refuzat(self):
+        self.sc = {"ascuns": True}
+        e = self.refuz_fara_trimitere("text_neintrat", "ascuns")
+        self.assertIn("input", self.ev)
+
+    def test_pastila_in_caseta_refuzata(self):
+        self.sc = {"pastila_editor": True}
+        self.refuz_fara_trimitere("editor_continut_necunoscut", "span")
+
+    def test_card_de_fisier_necunoscut_refuzat(self):
+        # r2 (P1-3): card de fisier fara semnele stiute (div + svg + "Delete file", fara data-testid / img / input cu fisiere)
+        self.sc = {"forma": "card"}
+        e = self.refuz_fara_trimitere("forma_necunoscuta")
+        for x in ("pictograma:svg", "text:contract.pdf", "control:Delete file"):
+            self.assertIn(x, e.detaliu)
+        self.assertNotIn("input", self.ev)
+
+    def test_pastila_in_formular_refuzata(self):
+        self.sc = {"forma": "pastila"}
+        e = self.refuz_fara_trimitere("forma_necunoscuta", "text:Coder: Websites, Apps & Agents")
+
+    def test_buton_necalibrat_in_formular_refuzat(self):
+        # un buton nevazut inca pe pagina reala (chiar daca pare inofensiv) = refuz pana la calibrare
+        self.sc = {"forma": "buton"}
+        self.refuz_fara_trimitere("forma_necunoscuta", "control:Add files and more")
 
     # --- refuzuri INAINTE de orice trimitere ---
     def test_dom_vechi(self):
@@ -288,11 +389,60 @@ class Browser(unittest.TestCase):
             self.refuz_fara_trimitere("text_neintrat")
         self.assertEqual(stare["n"], 1)
 
+    def schimba_url_dupa_verificare(self, cale):
+        orig = gp.verifica
+        stare = {"n": 0}
+
+        def verifica_si_muta(pg, a):
+            s, r = orig(pg, a)
+            if a["faza"] == "trimite" and not r and stare["n"] == 0:
+                stare["n"] = 1
+                pg.evaluate("(c) => history.replaceState({}, '', c)", cale)
+            return s, r
+        return verifica_si_muta, stare
+
+    def test_poarta_atomica_verifica_conversatia_chat_nou(self):
+        # r2 (P1-2): dupa ultima verificare aplicatia muta pagina pe ALTA conversatie (model, text, ture identice): poarta refuza
+        f, stare = self.schimba_url_dupa_verificare("/c/" + UUID_VECHI)
+        with mock.patch.object(gp, "verifica", f):
+            self.refuz_fara_trimitere("url_invalid", "conversatia ceruta")
+        self.assertEqual(stare["n"], 1)
+
+    def test_poarta_atomica_verifica_conversatia_la_continuare(self):
+        self.sc = {"ture": [["u", "intrebarea 1"], ["a", "<p>raspuns vechi 1</p>"]]}
+        f, stare = self.schimba_url_dupa_verificare("/c/" + UUID)
+        with mock.patch.object(gp, "verifica", f):
+            url, e, out = self.trimite(tinta="https://chatgpt.com/c/" + UUID_VECHI)
+        self.assertEqual(stare["n"], 1)
+        self.assertEqual(e.cod, "url_invalid", out)
+        self.assertNotIn("send_click", self.ev)
+        self.assertEqual(self.ctx.pages, [])
+
+    def test_eroare_in_apelul_care_apasa_send_e_incerta(self):
+        # r2 (P1-1): click-ul s-a produs, dar rezultatul apelului nu ajunge in Python (context distrus): incert, tab pastrat
+        js = gp.JS_TRIMITE.replace("return { r: null, trimis: true };", "throw new Error('context distrus simulat');")
+        self.assertNotEqual(js, gp.JS_TRIMITE)
+        with mock.patch.object(gp, "JS_TRIMITE", js):
+            url, e, out = self.trimite()
+        self.assertEqual(e.cod, "trimitere_incerta", out)
+        self.assertEqual(self.ev.count("send_click"), 1)
+        self.assertIn("GPT_TAB_PASTRAT", out)
+        self.assertEqual(len(self.ctx.pages), 1)
+
+    def test_paritate_forma_canonica_js_python(self):
+        # L19: doua implementari (JS `canon` / `compact` in pagina, Python `canonic` / `compact`) pe aceeasi tabela
+        pg = self.ctx.new_page()
+        pg.set_content("<html><body></body></html>")
+        for t, asteptat in CANON + [(BRIEF, gp.canonic(BRIEF))]:
+            self.assertEqual(pg.evaluate(gp.JS_CANON, t), [asteptat, gp.compact(t)], repr(t[:40]))
+        pg.close()
+
     # --- dupa Send ---
     def test_trimitere_neconfirmata_e_incerta_si_nu_se_retrimite(self):
         self.sc = {"trimite": "nimic"}
         url, e, out = self.trimite()
         self.assertEqual(e.cod, "trimitere_incerta", out)
+        self.assertIn("nicio tura noua", e.detaliu)                   # oprit de confirmarea turei, nu abia de compararea textului
         self.assertEqual(self.ev.count("send_click"), 1)              # un singur click, fara reincercare
         self.assertIn("GPT_TAB_PASTRAT", out)
         self.assertEqual(len(self.ctx.pages), 1)                     # tabul ramane pentru om
@@ -303,6 +453,34 @@ class Browser(unittest.TestCase):
         self.assertEqual(e.cod, "timeout_raspuns", out)
         self.assertEqual(self.ev.count("send_click"), 1)
         self.assertEqual(len(self.ctx.pages), 1)
+
+    def test_login_expirat_in_timpul_raspunsului(self):
+        # r2 (P1-6): dupa prima bucata apare "Log in", Stop dispare, textul partial ramane stabil -> NU e succes
+        self.sc = {"login_dupa": True}
+        url, e, out = self.trimite(maxs=5)
+        self.assertEqual(e.cod, "raspuns_necitit", out)
+        self.assertIn("autentificare", e.detaliu)
+        self.assertNotIn("GPT_CHAT_URL", out)
+        self.assertEqual(self.ev.count("send_click"), 1)
+        self.assertEqual(len(self.ctx.pages), 1)
+
+    def test_conversatia_se_schimba_in_timpul_raspunsului(self):
+        self.sc = {"alta_conv": True}
+        url, e, out = self.trimite(maxs=5)
+        self.assertEqual(e.cod, "raspuns_necitit", out)
+        self.assertIn("conversatia s-a schimbat", e.detaliu)
+        self.assertEqual(len(self.ctx.pages), 1)
+
+    def test_butoanele_din_bloc_de_cod_nu_intra_in_raspuns(self):
+        # r2 (P1-5): butoane TEXT in interiorul continutului (bloc de cod cu "Copy code") si bara de unelte a turei
+        parti = ["<p>Inainte.</p>", "<pre><div><span>python</span><button type=\"button\">Copy code</button></div>"
+                 "<code>x = 1</code></pre>", "<p>Dupa.</p>"]
+        self.sc = {"parti": parti}
+        url, e, out = self.trimite()
+        self.assertIsNone(e, out)
+        r = out.split("=== RASPUNS", 1)[1].split("\n", 1)[1].rstrip("\n")
+        # asteptat scris de mana: blocurile fara butoane cu regulile innerText, granita cu un buton exclus = un rand nou
+        self.assertEqual(r, "Inainte.\npython\nx = 1\nDupa.")
 
     def test_conversatie_disparuta_la_continuare(self):
         # tinta valida, dar pagina ajunge in alta parte (redirect simulat prin url-ul paginii) -> refuz inainte de scriere
@@ -327,16 +505,21 @@ class Browser(unittest.TestCase):
         self.sc = {"redirect": True}
         url, e, out = self.trimite(tinta="https://chatgpt.com/c/" + UUID_VECHI)
         self.assertEqual(e.cod, "url_invalid", out)
+        self.assertIn("nu mai e disponibila", e.detaliu)              # verificarea din Python (strat separat de poarta JS)
         self.assertNotIn("send_click", self.ev)
         self.assertNotIn("input", self.ev)
         self.assertEqual(self.ctx.pages, [])
 
 
 class FaraBrowser(unittest.TestCase):
-    def test_normalizeaza(self):
-        self.assertEqual(gp.normalizeaza(" a\r\n\n b\t\fc  "), "a b c")
-        self.assertEqual(gp.normalizeaza("a" + chr(0xa0) + "b"), "a" + chr(0xa0) + "b")   # NBSP nu e spatiu alb HTML
-        self.assertEqual(gp.normalizeaza("a" + chr(0x200b) + "b"), "a" + chr(0x200b) + "b")
+    def test_model_contractual(self):
+        self.assertEqual(gp.MODEL_CERUT, "6.3 Astra Extra High")
+
+    def test_canonic(self):
+        for t, asteptat in CANON:
+            self.assertEqual(gp.canonic(t), asteptat, repr(t))
+        self.assertEqual(gp.compact(" a\r\n\n b\t\fc  "), "abc")
+        self.assertEqual(gp.compact("a" + chr(0xa0) + "b"), "a" + chr(0xa0) + "b")
 
     def test_tinte(self):
         self.assertTrue(gp.tinta_valida("https://chatgpt.com/"))
@@ -405,27 +588,73 @@ class FaraBrowser(unittest.TestCase):
             t[0] += ms / 1000.0
         return (lambda: t[0]), asteapta
 
-    def s(self, user_n=1, asist_n=1, rol="a", rasp="x", stop=0):
-        return {"user_n": user_n, "asist_n": asist_n, "ultim_rol": rol, "raspuns": rasp, "stop_n": stop}
+    def s(self, user_n=1, asist_n=1, rol="a", rasp="x", stop=0, url="https://chatgpt.com/c/" + UUID, login=False, editoare=1):
+        return {"user_n": user_n, "asist_n": asist_n, "ultim_rol": rol, "raspuns": rasp, "stop_n": stop, "url": url,
+                "login": login, "editoare": editoare}
+
+    def test_asteapta_raspuns_stop_rupe_sirul(self):
+        # r2 (P1-6): 5 citiri identice CU Stop + o singura citire fara Stop nu inseamna "gata"
+        ceas, asteapta = self.ceas()
+        sec = [self.s(rasp="GO", stop=1)] * 5 + [self.s(rasp="GO")] + [self.s(rasp="GO", stop=1)]
+        r, complet, conv = gp.asteapta_raspuns(self.stari(*sec), asteapta, 0, 60, ceas)
+        self.assertFalse(complet)
+        self.assertEqual(r, "GO")
+
+    def test_asteapta_raspuns_login_sau_alta_conversatie(self):
+        nou = "https://chatgpt.com/c/" + UUID
+        for sec, tinta, motiv in (
+                ([self.s(rasp="GO")] * 2 + [self.s(rasp="GO", login=True)], gp.TINTA_NOU, "autentificare"),
+                ([self.s(rasp="GO")] * 2 + [self.s(rasp="GO", url="https://chatgpt.com/c/" + UUID_VECHI)], gp.TINTA_NOU, "s-a schimbat"),
+                ([self.s(rasp="GO", url="https://chatgpt.com/c/" + UUID_VECHI)], nou, "s-a schimbat"),
+                ([self.s(rasp="GO")] * 2 + [self.s(rasp="GO", url="https://chatgpt.com/")], gp.TINTA_NOU, "a parasit"),
+                ([self.s(rasp="GO", url="https://chatgpt.com/auth/login")], gp.TINTA_NOU, "a parasit")):
+            ceas, asteapta = self.ceas()
+            with self.assertRaises(gp.GptEroare) as c:
+                gp.asteapta_raspuns(self.stari(*sec), asteapta, 0, 600, ceas, tinta)
+            self.assertEqual(c.exception.cod, "raspuns_necitit")
+            self.assertIn(motiv, c.exception.detaliu)
+
+    def test_asteapta_raspuns_chat_nou_inainte_de_url(self):
+        # la chat nou, "/" e acceptat doar pana apare url-ul conversatiei; apoi doar acela
+        ceas, asteapta = self.ceas()
+        sec = [self.s(1, 0, "u", None, 1, url=gp.TINTA_NOU)] + [self.s(rasp="GO")] * 5
+        r, complet, conv = gp.asteapta_raspuns(self.stari(*sec), asteapta, 0, 600, ceas)
+        self.assertTrue(complet)
+        self.assertEqual(conv, "https://chatgpt.com/c/" + UUID)
+
+    def test_confirma_textul(self):
+        ceas, asteapta = self.ceas()
+        apasari = []
+        s = gp.confirma_textul(self.stari({"text_user": "\nA  \n\nB"}), asteapta, lambda: apasari.append(1) or 0, "A\nB", 5, ceas)
+        self.assertEqual(s["text_user"], "\nA  \n\nB")
+        self.assertEqual(apasari, [])                                   # egal din prima: nimic apasat
+        ceas, asteapta = self.ceas()
+        s = gp.confirma_textul(self.stari({"text_user": "A"}, {"text_user": "A\nB"}), asteapta, lambda: 1, "A\nB", 5, ceas)
+        self.assertEqual(s["text_user"], "A\nB")
+        for sec, extinde in ((({"text_user": "A B"},), 0), (({"text_user": "A"},), 1), (({"text_user": "A"},), 2)):
+            ceas, asteapta = self.ceas()
+            with self.assertRaises(gp.GptEroare) as c:
+                gp.confirma_textul(self.stari(*sec), asteapta, lambda: extinde, "A\nB", 5, ceas)
+            self.assertEqual(c.exception.cod, "trimitere_incerta")
 
     def test_asteapta_raspuns_complet(self):
         ceas, asteapta = self.ceas()
         sec = [self.s(1, 0, "u", None, 1), self.s(1, 1, "a", "Thought for 2s\nVER", 1), self.s(rasp="Thought for 2s\nVERDICT", stop=1)] + \
               [self.s(rasp="Thought for 2s\nVERDICT: GO", stop=1)] * 3 + [self.s(rasp="Thought for 2s\nVERDICT: GO")] * 5
-        r, complet = gp.asteapta_raspuns(self.stari(*sec), asteapta, 0, 600, ceas)
+        r, complet, _ = gp.asteapta_raspuns(self.stari(*sec), asteapta, 0, 600, ceas)
         self.assertTrue(complet)
         self.assertEqual(r, "VERDICT: GO")
 
     def test_asteapta_raspuns_cu_stop_nu_e_gata(self):
         ceas, asteapta = self.ceas()
-        r, complet = gp.asteapta_raspuns(self.stari(self.s(rasp="A", stop=1)), asteapta, 0, 60, ceas)
+        r, complet, _ = gp.asteapta_raspuns(self.stari(self.s(rasp="A", stop=1)), asteapta, 0, 60, ceas)
         self.assertFalse(complet)
         self.assertEqual(r, "A")
 
     def test_asteapta_raspuns_ignora_raspunsul_vechi(self):
         # inainte de trimitere existau 2 raspunsuri; cat timp nu apare al treilea (ultima tura e a noastra), nimic nu e "gata"
         ceas, asteapta = self.ceas()
-        r, complet = gp.asteapta_raspuns(self.stari(self.s(3, 2, "u", None), self.s(3, 2, "a", "vechi")), asteapta, 2, 60, ceas)
+        r, complet, _ = gp.asteapta_raspuns(self.stari(self.s(3, 2, "u", None), self.s(3, 2, "a", "vechi")), asteapta, 2, 60, ceas)
         self.assertFalse(complet)
         self.assertEqual(r, "")
 
@@ -465,8 +694,17 @@ class FaraBrowser(unittest.TestCase):
         self.assertEqual(src.count("const refuz = "), 1)
         self.assertIn("const r = refuz(s, a);\nif (r) return { r: r, trimis: false };\nel.send.click();", gp.JS_TRIMITE)
         self.assertEqual(gp.JS_TRIMITE.count(".click()"), 1)
-        for js in (gp.JS_STARE, gp.JS_VERIFICA):                   # citirile nu scriu si nu apasa nimic
-            for interzis in (".click(", "execCommand", ".focus(", "dispatchEvent", "innerHTML =", "textContent =", "setAttribute"):
+        self.assertEqual(src.count("const canon = "), 1)
+        self.assertEqual(src.count("def canonic("), 1)
+        # singurul alt click: "Show more" din ultima tura a noastra, in afara formularului, doar daca e exact unul
+        self.assertEqual(gp.JS_EXTINDE.count(".click()"), 1)
+        self.assertEqual(gp.JS_BAZA.count("norm(x.innerText) === 'Show more'"), 1)
+        self.assertIn("!x.closest('form') && norm(x.innerText) === 'Show more'", gp.JS_BAZA)
+        self.assertIn("const b = showMore(el.ultU);", gp.JS_EXTINDE)
+        self.assertIn("if (b.length === 1) b[0].click();", gp.JS_EXTINDE)
+        for js in (gp.JS_STARE, gp.JS_VERIFICA, gp.JS_CANON):      # citirile nu scriu si nu apasa nimic
+            for interzis in (".click(", "execCommand", ".focus(", "dispatchEvent", "innerHTML =", "textContent =", "setAttribute",
+                             "appendChild", ".remove(", "insertAdjacent", "replaceState", "pushState"):
                 self.assertNotIn(interzis, js)
 
 

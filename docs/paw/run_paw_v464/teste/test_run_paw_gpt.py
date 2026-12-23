@@ -153,6 +153,18 @@ class Lansator(unittest.TestCase):
             ultima, log = self.eroare("cop", self.brief("STUB_OK"), model, contine="canal retras 23.12.2026, foloseste gpt")
             self.assertFalse(self.stub_pornit())
 
+    def test_cop_retras_inaintea_barierei_de_instalare(self):
+        # r2 (Jakarinos r1): fara install.lock (bariera indisponibila) cop primeste tot mesajul de retragere, nu install_barrier;
+        # celelalte canale raman oprite de bariera
+        lock = os.path.join(self.bin, "install.lock")
+        os.rename(lock, lock + ".x")
+        try:
+            self.eroare("cop", self.brief("STUB_OK"), "6ae06a05", contine="validare: canal retras 23.12.2026, foloseste gpt")
+            self.eroare("gpt", self.brief("STUB_OK"), None, contine="install_barrier")
+            self.assertFalse(self.stub_pornit())
+        finally:
+            os.rename(lock + ".x", lock)
+
     def test_cine_necunoscut_listeaza_gpt(self):
         self.eroare("COP", self.brief("x"), contine="cine necunoscut 'COP' (permis: jak, ollie, gem, gpt, cdx)")
         self.eroare("GPT", self.brief("x"), contine="cine necunoscut")
