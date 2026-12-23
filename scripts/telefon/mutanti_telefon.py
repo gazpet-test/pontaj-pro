@@ -5,8 +5,8 @@ import os, sys, shutil, tempfile, subprocess
 
 AICI = os.path.dirname(os.path.abspath(__file__))
 WA_JURNAL = os.path.join(os.path.dirname(AICI), "wa", "wa_jurnal.py")
-A, B = "test_copiaza_media.py", "test_alarma_sms.py"
-CM, AL, TC = "copiaza_media.py", "alarma_sms.py", "telefon_comun.py"
+A, B, C = "test_copiaza_media.py", "test_alarma_sms.py", "test_curata_media.py"
+CM, AL, TC, CU = "copiaza_media.py", "alarma_sms.py", "telefon_comun.py", "curata_media.py"
 
 MUTANTI = [
     # --- A: doar citire pe telefon
@@ -139,6 +139,70 @@ MUTANTI = [
     ("B dupa apasare: semn de esec ignorat", B, AL, [("for e in TEXTE_ESEC): return \"necunoscut\"", "for e in ()): return \"necunoscut\"")]),
     ("B poarta: text liber in sms_body", B, AL, [("if m and m.group(2)[1:-1].replace(\"'\\\\''\", \"'\") in MESAJE.values(): return", "if m: return")]),
     ("B poarta: input oarecare", B, AL, [("        if RE_CMD_TAP.fullmatch(args[1]): return", "        if args[1].startswith(\"input \"): return")]),
+    # --- C: curata_media.py (regula de stergere, 23.12.2026), cate un mutant pe fiecare poarta
+    ("C termen: poze 31 de zile", C, CU, [("ZILE_MEDIA, ZILE_DOCUMENTE, ZILE_COS = 30, 90, 7", "ZILE_MEDIA, ZILE_DOCUMENTE, ZILE_COS = 31, 90, 7")]),
+    ("C termen: documente 30 de zile", C, CU, [("ZILE_MEDIA, ZILE_DOCUMENTE, ZILE_COS = 30, 90, 7", "ZILE_MEDIA, ZILE_DOCUMENTE, ZILE_COS = 30, 30, 7")]),
+    ("C termen: acelasi termen pe toate tipurile", C, CU, [("return (ZILE_DOCUMENTE if cat == \"documente\" else ZILE_MEDIA) * ZI", "return ZILE_MEDIA * ZI")]),
+    ("C termen: extensie necunoscuta tratata ca poza", C, CU, [("return \"documente\"            # EXT_DOCUMENTE", "return \"poze\"            # EXT_DOCUMENTE")]),
+    ("C termen: extensia cu majuscule nerecunoscuta", C, CU, [("ext = os.path.splitext(nume)[1][1:].lower()", "ext = os.path.splitext(nume)[1][1:]")]),
+    ("C termen: expirat chiar la limita (>=)", C, CU, [("return acum_ts - ref_ts > termen(cat)", "return acum_ts - ref_ts >= termen(cat)")]),
+    ("C varsta: data copierii din manifest ignorata", C, CU, [("r.copiat_la.get(cheie_cale(cale), st.st_mtime)", "st.st_mtime")]),
+    ("C varsta: restaurarea ignorata", C, CU, [("r.restaurari.get(cheie_rel(rel), st.st_mtime)", "st.st_mtime")]),
+    ("C cos: 6 zile in loc de 7", C, CU, [("ZILE_MEDIA, ZILE_DOCUMENTE, ZILE_COS = 30, 90, 7", "ZILE_MEDIA, ZILE_DOCUMENTE, ZILE_COS = 30, 90, 6")]),
+    ("C cos: sters in a 7-a zi (>=)", C, CU, [("return (azi - zi_cos).days > ZILE_COS", "return (azi - zi_cos).days >= ZILE_COS")]),
+    ("C cos: stergere directa in loc de mutare", C, CU, [("cm._muta_fara_suprascriere(x[\"cale\"], dest)", "os.unlink(x[\"cale\"])")]),
+    ("C cos: zi in asteptare planificata la stergere", C, CU, [("        sterge = gata_de_sters(azi, zi)\n", "        sterge = True\n")]),
+    ("C cos: coliziune suprascrisa", C, CU, [("if os.path.lexists(dest): raise Eroare(\"exista deja in cos: nesuprascris\")", "pass"),
+                                             ("cm._muta_fara_suprascriere(x[\"cale\"], dest)", "os.replace(x[\"cale\"], dest)")]),
+    ("C radacini: argument liber pentru radacina", C, CU, [("    ap.add_argument(\"--confirma\")\n", "    ap.add_argument(\"--confirma\")\n    ap.add_argument(\"--radacina\")\n")]),
+    ("C radacini: radacina legatura acceptata", C, CU, [("if e_legatura(c) or not os.path.isdir(c): raise Refuz", "if not os.path.isdir(c): raise Refuz")]),
+    ("C radacini: .cos / jurnal / lacat ca legatura acceptate", C, CU, [("        if e_legatura(os.path.join(c, x)): raise Refuz(", "        if False: raise Refuz(")]),
+    ("C restaurare: cale care nu e sub o zi a cosului", C, CU, [("except ValueError: raise Refuz(COD_ARGUMENTE, \"calea trebuie sa fie sub o zi a cosului (AAAA-LL-ZZ)\")",
+                                                               "except ValueError: pass")]),
+    ("C restaurare: suprascriere", C, CU, [("        if os.path.lexists(orig):\n            rez[\"erori\"] += 1; cm._afis({\"eroare\": \"exista deja la calea originala",
+                                            "        if False:\n            rez[\"erori\"] += 1; cm._afis({\"eroare\": \"exista deja la calea originala"),
+                                           ("            if os.path.lexists(orig): raise Eroare(\"exista deja la calea originala: nesuprascris\")", "            pass"),
+                                           ("cm._muta_fara_suprascriere(cale, orig)", "os.replace(cale, orig)")]),
+    ("C legaturi: parcurgerea urmeaza junction-urile", C, CU, [("            if e_legatura(e.path):\n", "            if False:\n")]),
+    ("C legaturi: zi din cos ca junction urmata", C, CU, [("        if e_legatura(z.path):\n", "        if False:\n")]),
+    ("C legaturi: componenta legatura nereverificata", C, CU, [("        if e_legatura(cur): raise Eroare(\"legatura / junction pe cale: nimic atins\")", "        pass")]),
+    ("C legaturi: fara reverificare inainte de stergere", C, CU, [("    verifica_cale(r, x[\"cale\"])\n    st = os.lstat(x[\"cale\"])", "    st = os.lstat(x[\"cale\"])")]),
+    ("C schimbat: identitatea necomparata inainte de operatie", C, CU, [("if not stat.S_ISREG(st.st_mode) or _id(st) != x[\"id\"]: raise Schimbat()", "pass")]),
+    ("C pastrare: marcajul PASTREAZA.txt ignorat", C, CU, [("    if marcat: return \"dosar_pastreaza\"", "    pass")]),
+    ("C pastrare: marcajul cautat doar cu numele exact", C, CU, [("any(e.name.casefold() == MARCAJ for e in intrari)", "any(e.name == MARCAJ for e in intrari)")]),
+    ("C pastrare: marcajul din dosarul original ignorat la cos", C, CU, [("            if any(n.casefold() == MARCAJ for n in os.listdir(cur)): return True",
+                                                                        "            if False: return True")]),
+    ("C pastrare: lista din radacina ignorata", C, CU, [("    if in_lista(rel, r.lista): return \"lista_pastreaza\"", "    pass")]),
+    ("C pastrare: lista pe prefix de text", C, CU, [("return any(k == p or k.startswith(p + os.sep) for p in lista)", "return any(k.startswith(p) for p in lista)")]),
+    ("C pastrare: cale completa / .. acceptata in lista", C, CU,
+     [("if os.path.isabs(n) or os.path.splitdrive(n)[0] or n.startswith(os.sep) or n in (\".\", \"..\") or n.startswith(\"..\" + os.sep):", "if False:")]),
+    ("C folosite: calea completa ignorata", C, CU, [("if fol is not None and any(cheie_cale(c) in fol[0] for c in cai): return \"folosite\"", "if False: return \"folosite\"")]),
+    ("C folosite: SHA ignorat la mutare", C, CU, [("if fol is not None and h in fol[1]:\n            rez[\"protejate\"][\"folosite\"] += 1; continue",
+                                                  "if False:\n            rez[\"protejate\"][\"folosite\"] += 1; continue")]),
+    ("C folosite: SHA ignorat la stergerea din cos", C, CU, [("if fol is not None and h in fol[1]:\n                rez[\"protejate\"][\"folosite\"] += 1\n",
+                                                             "if False:\n                rez[\"protejate\"][\"folosite\"] += 1\n")]),
+    ("C folosite: lista ilizibila tratata ca lipsa", C, CU, [("    try: t = citeste_text(cale)\n    except FileNotFoundError: return None",
+                                                             "    try: t = citeste_text(cale)\n    except (FileNotFoundError, ValueError, OSError): return None")]),
+    ("C folosite: rand nevalid ignorat", C, CU, [("else: raise ValueError(f\"lista de folosite: randul {i} nu e nici cale completa, nici SHA-256\")", "else: continue")]),
+    ("C plafon scos", C, CU, [("if n > PLAFON_FISIERE or o > PLAFON_OCTETI:", "if False:")]),
+    ("C plafon: 500 refuzat (>=)", C, CU, [("if n > PLAFON_FISIERE or", "if n >= PLAFON_FISIERE or")]),
+    ("C plafon pe octeti scos", C, CU, [("or o > PLAFON_OCTETI:", "or False:")]),
+    ("C plafon doar pe treapta 1", C, CU, [("    for t in (1, 2):\n        p = [x for x in plan", "    for t in (1,):\n        p = [x for x in plan")]),
+    ("C confirmare cu orice amprenta", C, CU, [("if a.confirma != amp:", "if not a.confirma:")]),
+    ("C ceas in urma ignorat", C, CU, [("if ultime and acum_ts < max(ultime):", "if False:")]),
+    ("C ceas sarit ignorat", C, CU, [("if ultime and acum_ts - max(ultime) > SALT_CEAS_MAX:", "if False:")]),
+    ("C ceas: salt permis 60 de zile", C, CU, [("SALT_CEAS_MAX = 45 * ZI", "SALT_CEAS_MAX = 60 * ZI")]),
+    ("C ceas: copiere din viitor ignorata", C, CU, [("if copieri and acum_ts < max(copieri):", "if False:")]),
+    ("C ceas: zi de cos din viitor ignorata", C, CU, [("    if viitor:\n        ref.append", "    if False:\n        ref.append")]),
+    ("C proba: --aplica implicit", C, CU, [("ap.add_argument(\"--aplica\", action=\"store_true\")", "ap.add_argument(\"--aplica\", action=\"store_true\", default=True)")]),
+    ("C lacat scos", C, CU, [("            lacate(stiva, rads)\n", "            pass\n")]),
+    ("C lacatul copierii ignorat", C, CU, [("            stiva.enter_context(tc.Lacat(os.path.join(r.cale, cm.LACAT)))", "            pass")]),
+    ("C neatinse: fisierele din radacina", C, CU, [("if e_radacina and not rel: continue", "if False: continue")]),
+    ("C neatinse: manifest / lacat / part in subdosare", C, CU, [("if n in NEATINSE or n.endswith(SUFIXE_NEATINSE): continue", "pass")]),
+    ("C neatinse: numele ascunse", C, CU, [("            if e.name.startswith(\".\"):\n", "            if False:\n")]),
+    ("C erori: eroare de operatie nenumarata", C, CU, [("rez[t][\"erori\"] += 1; rez[\"erori\"] += 1\n            cm._afis({\"eroare\": f\"{type(e).__name__}",
+                                                       "pass\n            cm._afis({\"eroare\": f\"{type(e).__name__}")]),
+    ("C jurnal: rand strain acceptat", C, CU, [("raise ValueError(f\"jurnalul are randul {i} nevalid\")", "continue")]),
 ]
 
 
@@ -160,7 +224,7 @@ def main():
     rau = 0
     with tempfile.TemporaryDirectory() as tmp:
         tel = copie(tmp)
-        for f in (A, B):
+        for f in (A, B, C):
             ok, out = suita(tel, f)
             print(f"martor {f}: {'trece' if ok else 'PICA'}", flush=True)
             if not ok: print(out[-3000:]); rau += 1

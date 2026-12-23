@@ -7,9 +7,10 @@ Testele folosesc un **adb fals** (`adb_fals.py`): nu ating telefonul și nu porn
 |---|---|
 | `copiaza_media.py` | copiază pe server fișierele primite pe WhatsApp (calitatea originală), **doar citire** pe telefon |
 | `alarma_sms.py` | trimite un SMS de rezervă unui singur destinatar când serverul nu are internet |
+| `curata_media.py` | curăță pe server fișierele WhatsApp vechi (coș de 7 zile, apoi ștergere), după regula aprobată de owner pe 23.12.2026 |
 | `telefon_comun.py` | apelul adb cu timeout și listă albă, citarea pentru shell-ul telefonului, lacătul, scrierea atomică; ora României vine din `scripts/wa/wa_jurnal.py` (același ajutător, nemodificat) |
 | `adb_fals.py` | telefonul simulat pentru teste (JSON + jurnal al apelurilor) |
-| `test_copiaza_media.py`, `test_alarma_sms.py` | testele unittest |
+| `test_copiaza_media.py`, `test_alarma_sms.py`, `test_curata_media.py` | testele unittest |
 | `mutanti_telefon.py` | strică pe rând fiecare poartă (pe o copie) și verifică că testele pică |
 
 Adb-ul real se dă cu `--adb <cale către adb.exe>` sau prin variabila `TELEFON_ADB` (implicit `adb` din PATH); `--serial <id>` când sunt mai multe telefoane.
@@ -87,8 +88,38 @@ Ce rămâne neacoperit (risc acceptat, de știut): între a doua citire și apă
 
 Ce NU e documentat oficial (verificat pe paginile developer.android.com): cheia `sms_body`, comanda `input` și `uiautomator dump`. Sunt convenții folosite pe scară largă, dar trebuie probate pe telefonul real (mai jos). „Trimis” înseamnă predat aplicației de mesaje, nu livrat.
 
+## C. `curata_media.py` (regula de ștergere, aprobată de owner 23.12.2026)
+
+```
+python -X utf8 scripts/telefon/curata_media.py                                  # PROBĂ (implicit): listează ce ar muta / șterge, nu schimbă nimic
+python -X utf8 scripts/telefon/curata_media.py --aplica                         # mută în coș / șterge definitiv din coș
+python -X utf8 scripts/telefon/curata_media.py --restaureaza <cale din coș>     # listează ce ar pune înapoi; cu --aplica pune înapoi
+   [--confirma <amprentă>]   (doar după un refuz de plafon / ceas, cu amprenta afișată de refuz)
+```
+
+- **Rădăcini (listă fixă în cod, fără argument)**: `C:\Users\Public\paw-data\telefon_miloi` și `C:\Users\Public\paw-data\wa_descarcari`. O rădăcină lipsă e spusă în rezumat și nu e creată. Rădăcina ca legătură / junction = refuz (cod 2).
+- **Termen**: poze / filme / vocale 30 de zile; documente (pdf, doc, docx, xls, xlsx, ppt, pptx, csv, txt, zip, rar, 7z, dwg, dxf, xml) și orice extensie necunoscută sau lipsă 90 de zile. Tipul vine din extensie (o poză trimisă ca document are tot 30 de zile). Vârsta = cea mai recentă dintre: data copierii din `manifest.jsonl` (dacă există rândul), mtime-ul local și data unei restaurări (din jurnal). Expirat = strict după termen, pe momentul exact.
+- **Două trepte, fără ștergere directă**: (1) expirat → mutat în `<rădăcină>\.cos\AAAA-LL-ZZ\<cale relativă>` (ziua mutării, ora României), fără suprascriere; (2) după 7 zile întregi în coș (de la a 8-a zi calendaristică) → șters definitiv. Dosarele rămase goale în ziua din coș se scot.
+- **Nu se ating niciodată**: fișierele aflate direct în rădăcină (`manifest.jsonl`, jurnalul, `pastreaza.txt`, starea alarmei SMS etc.), tot ce începe cu „.” (`.cos`, `.parti`, lacătele, fișiere ascunse), `*.lacat`, `*.part`, `manifest.jsonl` și `PASTREAZA.txt` oriunde.
+- **De păstrat**:
+  - un fișier `PASTREAZA.txt` (orice majuscule) într-un dosar = tot dosarul, cu subdosare, rămâne; în coș, un fișier al cărui dosar original are `PASTREAZA.txt` nu se șterge;
+  - `<rădăcină>\pastreaza.txt` = listă de căi RELATIVE la rădăcină (fișier sau dosar; `/` sau `\`; rândurile goale și cele cu `#` sunt sărite); o cale completă, cu `..` sau un fișier ilizibil = refuz (cod 2);
+  - lista de folosite `C:\Users\Gazpet-Ai\claude-tasks\telefon\folosite.txt`: câte un rând, cale completă (și cu ghilimele, ca la „Copiază ca cale”) sau SHA-256; un fișier cu acea cale (originală sau din coș) sau cu acel SHA-256 nu se mută și nu se șterge. Lista lipsă = fără protecție suplimentară (`"folosite": "lipsa"` în rezumat, plus avertisment); ilizibilă sau cu un rând care nu e nici cale completă, nici SHA-256 = refuz (cod 2).
+  - Un fișier din coș marcat între timp de păstrat rămâne în coș, cu avertisment: se pune înapoi cu `--restaureaza`.
+- **Legături** (symlink, junction, alt punct de reparare NTFS): nu se urmează, sunt sărite și numărate (`legaturi_sarite`). Imediat înainte de fiecare mutare și ștergere se reverifică: nicio componentă a căii nu e legătură, calea rezolvată stă sub rădăcina rezolvată, iar fișierul e același din plan (mărime, mtime, inode); altfel nu se atinge.
+- **Plafon pe rulare**, pe fiecare treaptă: peste 500 de fișiere sau peste 2 GB (2.000.000.000 de octeți) = refuz (cod 3), nimic mutat sau șters, cu cifrele în rezumat. Plafonul e și pe treapta 1 (mutarea în coș), ca un ceas greșit să nu golească totul nici în coș.
+- **Ceas**: refuz (cod 5) dacă ora e în urma ultimei rulări (jurnal), a ultimei copieri (manifest) sau a unei zile din coș, ori dacă a sărit cu peste 45 de zile față de ultima rulare. Doar rulările cu `--aplica` se scriu în jurnal (proba nu scrie nimic).
+- **`--confirma <amprentă>`** (de confirmat de owner, vezi PR): un refuz de plafon sau de ceas afișează o amprentă calculată din motive, zi și planul exact (căi, mărimi, SHA-256). Omul verifică cifrele și ceasul, apoi rulează `--aplica --confirma <amprentă>`: trece doar dacă planul și ziua sunt identice. Fără ea, un server oprit 46 de zile sau o primă curățare cu peste 500 de fișiere ar rămâne blocate definitiv.
+- **Jurnal** `<rădăcină>\curatare_jurnal.jsonl`, doar adăugare: `rulare`, `mutare`, `stergere`, `restaurare` (ora, treapta, cale, coș, mărime, SHA-256); rândul `inceput` se scrie ÎNAINTE de operație, `gata` după. Dacă jurnalul nu poate fi scris, rularea se oprește (fără jurnal nu se face nimic). Un rând tăiat (scriere întreruptă) e numărat (`jurnal_randuri_taiate`); un rând JSON străin = refuz.
+- **`--restaureaza <cale>`**: un fișier sau un dosar (o zi întreagă) din `.cos`, pus înapoi la calea originală, fără suprascriere (dacă originalul există deja: eroare, ambele rămân). Fișierul restaurat primește termen nou de la restaurare.
+- **O singură instanță**: lacăt `<rădăcină>\.curata_media.lacat` + lacătul copierii (`.copiaza_media.lacat`) unde există copierea; ocupat = cod 6 (și copierea pornită în timpul curățării se oprește cu codul ei 6, se reia la rularea următoare).
+- **Erori pe fișier** (blocat, drepturi, coliziune în coș): numărate, restul continuă, cod 4.
+- **Rezumatul JSON** (ultimul rând, `{"rezumat": …}`), pentru raportul de vineri: `treapta1` (mutate în coș) și `treapta2` (șterse definitiv) cu `fisiere`, `octeti`, `efectuate`, `erori`; `pe_tip` (poze / filme / vocale / documente × treaptă); `cos_in_asteptare`; `protejate` (`dosar_pastreaza`, `lista_pastreaza`, `folosite`); `in_termen`, `legaturi_sarite`, `ascunse_sarite`, `schimbate`, `erori`, `radacini`, `folosite`, `refuz` (motive + amprentă), `confirmat`, `proba`.
+- **Copierea nu reface ce s-a șters**: `copiaza_media.py` decide după `manifest.jsonl` (identitatea de pe telefon și SHA-256), nu după fișierele locale; testul `TestNuSeRecopiaza` o arată și cu reverificarea prin SHA-256 pornită.
+- **Coduri de ieșire**: `0` ok · `2` argumente / configurare / listă ilizibilă / rădăcină legătură · `3` refuz de plafon · `4` eroare parțială · `5` refuz de ceas · `6` altă instanță.
+
 ## Oprire
-- Ambele scripturi fac o singură trecere și se opresc singure. Oprirea definitivă = dezactivarea sarcinii programate (dacă omul a creat-o).
+- Toate scripturile fac o singură trecere și se opresc singure. Oprirea definitivă = dezactivarea sarcinii programate (dacă omul a creat-o).
 - Alarma: fără `--activ` nu atinge telefonul. Ștergerea fișierului de configurare o oprește complet (refuz, cod 2).
 - Un proces agățat se poate opri oricând: lacătul se eliberează singur, iar o încercare SMS întreruptă rămâne „necunoscut” (nu se retrimite).
 
@@ -102,5 +133,6 @@ Ce NU e documentat oficial (verificat pe paginile developer.android.com): cheia 
 ## Teste
 ```
 python -X utf8 -m unittest discover -s scripts/telefon -p "test_*.py" -v
-python -X utf8 scripts/telefon/mutanti_telefon.py      # cod 0 = martorii trec și toți mutanții sunt prinși
+python -X utf8 scripts/telefon/mutanti_telefon.py      # cod 0 = martorii trec și toți mutanții sunt prinși (A, B și C = curățarea)
 ```
+Testele curățării lucrează doar pe dosare temporare: rădăcinile și lista de folosite se dau prin parametrii funcției `ruleaza`, ceasul e fix.
