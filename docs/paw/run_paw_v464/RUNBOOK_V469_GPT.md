@@ -73,7 +73,9 @@ rand trebuie sa aiba o forma calibrata (`LINII_CASETA`, si ea goala in pachet = 
 INAINTE de scriere (o ciorna de forma necunoscuta se refuza, nu se sterge), deci formele casetei goale si ale ciornei scrise de
 mana intra si ele in calibrare. In caseta nu sunt permise niciodata shadow root, `<template>`, comentarii, id-uri / referinte.
 In formular, refuz mereu si: distribuirea manuala in sloturi (`slotAssignment=manual`) si markerele de lista numerotate
-(textul lor vine din contor); comentariile si atributele cu namespace intra in amprenta exact.
+(textul lor vine din contor), markerul unui pseudo-element si legaturile dintre elemente setate prin proprietati (fara id-uri in
+atribut); comentariile, atributele cu namespace si imaginile de pe ::first-letter / ::first-line intra in amprenta exact.
+Pasul de scriere repeta TOATA verificarea dupa ce pune cursorul in caseta, in acelasi apel cu stergerea ciornei.
 Se ruleaza `stare` in PATRU stari, fara niciun fisier pus: (1) chat nou, caseta goala; (2) chat nou, caseta cu un text LIPIT
 de mana (Ctrl+V; cateva randuri, un rand gol, un rand indentat cu spatii), NETRIMIS; (3) conversatia, caseta goala; (4)
 conversatia, cu acelasi text lipit, netrimis. Liniile `AMPRENTA_JSON` si `CASETA_JSON` (fara continutul mesajelor: caseta apare
@@ -156,7 +158,7 @@ Write-Host 'OK pas2 v4.6.9'
 Asteptat: hash-urile de baza trec; diff-ul pe `install.ps1` = doar linia `$files`; pe `run_paw.ps1` = exact diff-ul din PR fata
 de `bin` (antet v4.6.9, `$TOOLS` fara cop si cu gpt / gpt-inchide, `$GPTPW`, `VerificaCanalGpt`, `GptUrl`, registrul cu
 parametru, validarea cop / gpt, ramurile `gpt-inchide` / `gpt`, `GptCod`). Testele: Edge headless LOCAL (fara retea, fara 9333)
-- `test_gpt_pw.py` 92 OK, `test_run_paw_gpt.py` 20 OK, `test_run_paw_v46_pe_gpt.py` 6 OK (foloseste si folderul vecin
+- `test_gpt_pw.py` 96 OK, `test_run_paw_gpt.py` 20 OK, `test_run_paw_v46_pe_gpt.py` 6 OK (foloseste si folderul vecin
 `run_paw_v46` din aceeasi livrare). Orice alta linie sau test picat = STOP.
 
 ## 3. Mentenanta (A)

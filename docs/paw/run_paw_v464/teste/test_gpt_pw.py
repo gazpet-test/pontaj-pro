@@ -95,6 +95,15 @@ if (C.slot_manual) {
   r.innerHTML = '<slot></slot>';
   r.querySelector('slot').assign(h.firstChild);
 }
+if (C.card_la_focus) ed.addEventListener('focus', () => {
+  if (!ed.querySelector('[data-file-id]')) ed.insertAdjacentHTML('beforeend', '<p><span data-file-id="uploaded-123">contract.pdf</span></p>');
+});
+if (C.reflectie) {
+  const d = document.createElement('div');
+  d.innerHTML = '<span>Fara fisier</span><span>contract.pdf</span><div></div>';
+  f.appendChild(d);
+  d.lastChild.ariaLabelledByElements = [d.children[1]];
+}
 if (C.umbra_caseta) ed.attachShadow({ mode: 'open' }).innerHTML = '<slot></slot><input type="hidden">';
 const vizSend = () => { send.style.display = (ed.innerText || '').trim() ? '' : 'none'; };
 vizSend();
@@ -189,7 +198,8 @@ def pagina(sc, cale):
            "editor_card": sc.get("editor_card", False), "atr_in_caseta": sc.get("atr_in_caseta", False),
            "clasa_in_caseta": sc.get("clasa_in_caseta", False), "span_in_rand": sc.get("span_in_rand", False),
            "umbra_rand": sc.get("umbra_rand", False), "umbra_caseta": sc.get("umbra_caseta", False),
-           "slot_manual": sc.get("slot_manual", False)}
+           "slot_manual": sc.get("slot_manual", False), "card_la_focus": sc.get("card_la_focus", False),
+           "reflectie": sc.get("reflectie", False)}
     forma = {"card": ('<div class="card"><svg width="16" height="16"><rect width="16" height="16"></rect></svg><span>contract.pdf</span>'
                       '<button type="button" aria-label="Delete file">x</button></div>'),
              "pastila": '<span class="pill">Coder: Websites, Apps &amp; Agents</span>',
@@ -231,6 +241,12 @@ def pagina(sc, cale):
     }
 
 
+# scrierea "de mana" a calibrarii (pasul 0 al operatorului): selectie + insertText, fara poarta canalului
+SCRIE_DE_MANA = """(t) => { const ed = document.getElementById('ed'); ed.focus(); const r = document.createRange();
+  r.selectNodeContents(ed); const s = window.getSelection(); s.removeAllRanges(); s.addRange(r);
+  document.execCommand('delete', false); document.execCommand('insertText', false, t); }"""
+
+
 class Browser(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -268,7 +284,7 @@ class Browser(unittest.TestCase):
                     rez.append(st0["amprenta"])
                     el.update(st0["linii_caseta"])
                     # si dupa ce scriem noi: mai multe randuri, un rand gol, un rand indentat (ca textul lipit de mana)
-                    assert pg.evaluate(gp.JS_SCRIE, "calibrare\n\nrandul 2\n    indentat") == ""
+                    pg.evaluate(SCRIE_DE_MANA, "calibrare\n\nrandul 2\n    indentat")
                     pg.wait_for_timeout(200)
                     st = pg.evaluate(gp.JS_STARE, MODEL)
                     rez.append(st["amprenta"])
@@ -755,13 +771,13 @@ class Browser(unittest.TestCase):
                 '<button type="button" aria-label="Send" style="height:12px"><svg width="16"><path d="M0 0"></path></svg></button>'
                 '<span id=":r5:" aria-labelledby=":r5: lbl">text</span></form>')
         asteptat = "\n".join([
-            '0 form data-a="1" id="x"',
+            '0 form data-a="1" id="=x"',
             '1 div class="ed" contenteditable="true"',
             '2 [continutul casetei]',
             '1 button aria-label="Send" style="height:12px" type="button"',
             '2 svg:svg width="16"',
             '3 svg:path d="M0 0"',
-            '1 span aria-labelledby="<id1> lbl" id="<id1>"',
+            '1 span aria-labelledby="<id1> =lbl" id="<id1>"',
             '2 #text "text"',
             '== caseta',
             'p (#t)'])
@@ -816,7 +832,7 @@ class Browser(unittest.TestCase):
 
     def test_element_de_asezare_cu_id_refuzat(self):
         self.sc = {"forma": "div_id"}
-        self.refuz_fara_trimitere("forma_necunoscuta", 'id="uploaded-123"')
+        self.refuz_fara_trimitere("forma_necunoscuta", 'id="=uploaded-123"')
 
     def test_desen_din_chenare_refuzat(self):
         self.sc = {"forma": "desen_css"}
@@ -898,6 +914,18 @@ class Browser(unittest.TestCase):
              '<div id="m"></div></form>',
              "() => { document.getElementById('st').textContent = '#m { display: list-item; list-style-type: \"contract.pdf\"; }'; }",
              'list-style-type="contract.pdf"'),
+            # r10 (Jakarinos r9 P2-3): imagine pe ::first-letter doar din foaia de stil
+            ('<style id="st"></style><form><div contenteditable="true"></div><p id="q">Status</p></form>',
+             "() => { document.getElementById('st').textContent = '#q::first-letter { background-image: url(%s); }'; }" % GIF,
+             "{::first-letter background-image=url("),
+            # r10 (P2-4): referinta mutata de pe un id generat pe un id LITERAL "<id1>"
+            ('<form><div contenteditable="true"></div><span id=":r1:">a</span><span id="&lt;id1&gt;">b</span>'
+             '<div id="g" aria-labelledby=":r1:"></div></form>',
+             "() => { document.getElementById('g').setAttribute('aria-labelledby', '<id1>'); }", 'aria-labelledby="=<id1>"'),
+            # r10 (P2-5): element HTML inlocuit cu unul cu namespace nul (acelasi nume, aceleasi atribute si text)
+            ('<form><div contenteditable="true"></div><span id="s0">x</span></form>',
+             "() => { const a = document.getElementById('s0'); const b = document.createElementNS(null, 'span'); "
+             "b.setAttribute('id', 's0'); b.textContent = 'x'; a.replaceWith(b); }", "{}span"),
         ]
         umbra = ("() => { const n = document.getElementById('n'); if (n) { n.setAttribute('file-id', ''); "
                  "n.setAttributeNS('urn:paw:context', 'file-id', ''); } "
@@ -997,6 +1025,35 @@ class Browser(unittest.TestCase):
         # P2-5: un marker din contorul list-item (decimal) nu se poate citi din DOM -> refuz, oricare ar fi calibrarea
         self.sc = {"css": "#f { display: list-item; list-style-type: decimal; }"}
         self.refuz_dinamic_si_calibrat("marker list-style-type=decimal")
+
+    # --- r10 (Jakarinos r9) ---
+    def test_card_aparut_la_focus_nu_se_sterge(self):
+        # P1-1: ciorna se schimba chiar la focus (inainte de stergere): poarta din pasul de scriere refuza, nimic sters / scris
+        self.sc = {"card_la_focus": True}
+        self.refuz_fara_trimitere("editor_continut_necunoscut", "data-file-id")
+        self.assertNotIn("input", self.ev)
+
+    def test_scrierea_are_poarta_proprie(self):
+        # P1-1: ciorna necunoscuta aparuta DUPA verificarea de dinainte: JS_SCRIE singur refuza si nu atinge ciorna
+        self.sc = {"ciorna": '<p><span data-file-id="uploaded-123">contract.pdf</span></p>'}
+        pg = self.ctx.new_page()
+        pg.goto("https://chatgpt.com/")
+        pg.wait_for_selector("#ed")
+        w = pg.evaluate(gp.JS_SCRIE, {"t": BRIEF, "a": gp.asteptari(MODEL, None, 0, 0, "inainte", gp.TINTA_NOU)})
+        self.assertEqual(w["r"][0], "editor_continut_necunoscut", w)
+        self.assertIn("data-file-id", pg.evaluate("() => document.getElementById('ed').innerHTML"))
+        pg.close()
+        self.assertNotIn("input", self.ev)
+
+    def test_legatura_setata_prin_proprietate_refuzata(self):
+        # P2-2: ariaLabelledByElements fara id-uri in atribut: tinta nu se vede in amprenta -> refuz, oricare ar fi calibrarea
+        self.sc = {"reflectie": True}
+        self.refuz_dinamic_si_calibrat("ariaLabelledByElements")
+
+    def test_marker_pe_pseudo_element_refuzat(self):
+        # P2-3: ::before afisat ca list-item: markerul lui (::before::marker) nu se poate citi -> refuz, oricare ar fi calibrarea
+        self.sc = {"css": '#f::before { content: ""; display: list-item; list-style-type: none; }'}
+        self.refuz_dinamic_si_calibrat("marker pe pseudo-element")
 
     def test_conversatie_disparuta_la_continuare(self):
         # tinta valida, dar pagina ajunge in alta parte (redirect simulat prin url-ul paginii) -> refuz inainte de scriere

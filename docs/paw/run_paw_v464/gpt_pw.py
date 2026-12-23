@@ -225,8 +225,10 @@ const ATR_REF = ['id', 'for', 'aria-controls', 'aria-labelledby', 'aria-describe
 const idVolatil = (x) => /^:r[0-9a-z]+:$/.test(x) || /^radix-/.test(x) || (x.charCodeAt(0) === 171 && x.charCodeAt(x.length - 1) === 187);
 const valAtr = (n, v, ids) => {
   if (ATR_REF.indexOf(n) < 0) return v;
+  // literalul primeste "=" in fata (un id literal "<id1>" devine "=<id1>"), deci nu se confunda cu un id normalizat
   return v.split(/(\s+)/).map((x) => {
-    if (!idVolatil(x)) return x;
+    if (x === '' || /^\s+$/.test(x)) return x;
+    if (!idVolatil(x)) return '=' + x;
     if (!ids.has(x)) ids.set(x, '<id' + (ids.size + 1) + '>');
     return ids.get(x);
   }).join('');
@@ -245,7 +247,7 @@ const RE_DINAMIC = /counters?\(|open-quote|close-quote/;
 const MARKER_FIX = ['none', 'disc', 'circle', 'square', 'disclosure-open', 'disclosure-closed'];
 const cssGenerat = (el) => {
   const rez = [];
-  for (const ps of ['', '::before', '::after', '::marker']) {
+  for (const ps of ['', '::before', '::after', '::marker', '::first-letter', '::first-line']) {
     const cs = getComputedStyle(el, ps || null);
     const loc = ps || 'element';
     const c = cs.content;
@@ -257,6 +259,8 @@ const cssGenerat = (el) => {
       const lt = cs.listStyleType;
       rez.push(loc + ' list-item list-style-type=' + lt + ' list-style-position=' + cs.listStylePosition);
       if (MARKER_FIX.indexOf(lt) < 0 && lt[0] !== '"') dinamic.push(el.localName + loc + ' marker list-style-type=' + lt);
+      // markerul unui pseudo-element (::before::marker) nu se poate citi separat = refuz
+      if (ps === '::before' || ps === '::after') dinamic.push(el.localName + loc + ' list-item (marker pe pseudo-element)');
     }
     for (const p of IMAGINI_CSS) {
       const x = cs.getPropertyValue(p);
@@ -265,8 +269,13 @@ const cssGenerat = (el) => {
   }
   return rez;
 };
+const REFLECTII = [['ariaLabelledByElements', 'aria-labelledby'], ['ariaDescribedByElements', 'aria-describedby'],
+  ['ariaControlsElements', 'aria-controls'], ['ariaOwnsElements', 'aria-owns'], ['ariaFlowToElements', 'aria-flowto'],
+  ['ariaDetailsElements', 'aria-details'], ['ariaErrorMessageElements', 'aria-errormessage'],
+  ['ariaActiveDescendantElement', 'aria-activedescendant'], ['popoverTargetElement', 'popovertarget'],
+  ['commandForElement', 'commandfor']];
 const NS = { 'http://www.w3.org/1999/xhtml': '', 'http://www.w3.org/2000/svg': 'svg:', 'http://www.w3.org/1998/Math/MathML': 'math:' };
-const numeNs = (ns, nume) => (ns === null ? '' : (Object.prototype.hasOwnProperty.call(NS, ns) ? NS[ns] : '{' + ns + '}')) + nume;
+const numeNs = (ns, nume) => (ns === null ? '{}' : (Object.prototype.hasOwnProperty.call(NS, ns) ? NS[ns] : '{' + ns + '}')) + nume;
 const amprentaEl = (el, ids) => {
   const p = [numeNs(el.namespaceURI, el.localName)];
   const atr = Array.from(el.attributes).map((a) => [(a.namespaceURI ? '{' + a.namespaceURI + '}' : '') + a.name, a])
@@ -278,7 +287,14 @@ const amprentaEl = (el, ids) => {
     if (el.type === 'file') p.push('.fisiere=' + (el.files ? el.files.length : 0));
   }
   if (t === 'input') p.push('.checked=' + el.checked + ' .indeterminate=' + el.indeterminate);
-  if (t === 'option') p.push('.selected=' + el.selected);      // selectia intreaga a unui select = .selected pe fiecare optiune
+  if (t === 'option') p.push('.selected=' + el.selected);
+  // legaturi intre elemente setate prin PROPRIETATI (fara id-uri in atribut): tinta nu se vede in atribute = refuz ("dinamic")
+  for (const [prop, atrNume] of REFLECTII) {
+    if (!(prop in el)) continue;
+    const v = el[prop];
+    const are = Array.isArray(v) ? v.length > 0 : !!v;
+    if (are && !(el.getAttribute(atrNume) || '').trim()) dinamic.push(el.localName + ' .' + prop + ' fara atributul ' + atrNume);
+  }      // selectia intreaga a unui select = .selected pe fiecare optiune
   for (const x of cssGenerat(el)) p.push('{' + x + '}');
   return p.join(' ');
 };
@@ -564,20 +580,25 @@ JS_CANON = "(t) => {" + JS_BAZA + "\nreturn [canon(t), compact(t)];\n}"      # d
 JS_AMPRENTA = ("() => {" + JS_BAZA + "\nconst f = document.querySelector('form');\n"
                "const [a, c] = structura(f, f.querySelector('[contenteditable=true]'));\n"
                "return a + '\\n== caseta' + c.straine.map((x) => '\\n! ' + x).join('') + c.linii.map((x) => '\\n' + x).join('');\n}")
-# scrierea: selecteaza tot continutul casetei, il sterge si insereaza brief-ul (o singura operatie insertText)
-JS_SCRIE = "(t) => {" + JS_BAZA + r"""
+# scrierea: focus pe caseta, apoi IN ACELASI APEL verificarea completa (aceeasi functie `refuz`, cu asteptarile dinainte de
+# scriere: conversatia, formularul, forma ciornei, turele) - o ciorna aparuta intre verificari sau la focus nu se sterge -, apoi
+# selecteaza tot continutul casetei, il sterge si insereaza brief-ul (o singura operatie insertText). x = { t: text, a: asteptari }
+JS_SCRIE = "(x) => {" + JS_BAZA + r"""
 const eds = editoare();
-if (eds.length !== 1) return 'casete editabile: ' + eds.length;
+if (eds.length !== 1) return { r: null, e: 'casete editabile: ' + eds.length };
 const ed = eds[0];
 ed.focus();
+const r = refuz(stare(x.a.model)[0], x.a);
+if (r) return { r: r, e: '' };
+const t = x.t;
 const sel = window.getSelection();
 const rg = document.createRange();
 rg.selectNodeContents(ed);
 sel.removeAllRanges();
 sel.addRange(rg);
 if (norm(ed.innerText) !== '') document.execCommand('delete', false);
-if (!document.execCommand('insertText', false, t)) return 'insertText refuzat de pagina';
-return '';
+if (!document.execCommand('insertText', false, t)) return { r: null, e: 'insertText refuzat de pagina' };
+return { r: null, e: '' };
 }"""
 # poarta atomica: ultima verificare (aceeasi functie `refuz`, inclusiv URL-ul) si click pe Send in acelasi apel, fara nimic intre ele
 JS_TRIMITE = "(a) => {" + JS_BAZA + r"""
@@ -769,9 +790,11 @@ def trimite(pg, text, maxs, tinta=TINTA_NOU, model=MODEL_CERUT, faza=None):
         if s["user_n"] or s["asist_n"]:
             raise GptEroare("pagina_schimbata", "chatul nou are deja mesaje")
     inainte_user, inainte_asist = s["user_n"], s["asist_n"]
-    r = pg.evaluate(JS_SCRIE, text)
-    if r:
-        raise GptEroare("text_neintrat", r)
+    w = pg.evaluate(JS_SCRIE, {"t": text, "a": asteptari(model, None, inainte_user, inainte_asist, "inainte", tinta)})
+    if w["r"]:
+        raise GptEroare(w["r"][0], w["r"][1])       # nimic scris: poarta din pasul de scriere a refuzat
+    if w["e"]:
+        raise GptEroare("text_neintrat", w["e"])
     a = asteptari(model, text, inainte_user, inainte_asist, "trimite", tinta)
     t0 = time.monotonic()
     while True:                     # editorul poate aplica textul cu o mica intarziere
