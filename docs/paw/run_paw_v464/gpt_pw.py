@@ -214,7 +214,7 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 // atributele care poarta TEXT (inventariate cu valoarea); atributele data-* se inventariaza dupa nume (pot purta orice: id de fisier)
 const ATR_TEXT = ['aria-label', 'title', 'alt', 'aria-description', 'aria-roledescription', 'aria-valuetext', 'aria-placeholder',
   'placeholder', 'value', 'label'];
-// inventarul formularului (in afara editorului): TOATE elementele, vizibile SAU ascunse (un card de fisier ascuns dupa upload ramane
+// inventarul formularului (in afara editorului): formularul INSUSI si TOATE elementele lui, vizibile SAU ascunse (un card de fisier ascuns dupa upload ramane
 // in pagina si se trimite). Inventarul acopera TOATE canalele prin care un element poate purta continut: nod text, atribut de text /
 // de date, continut CSS generat, imagine (de fundal / masca / lista / chenar; img / video / canvas / iframe sunt la ATAS),
 // pictograma svg, control, element propriu (custom element / shadow root, al carui continut nu se vede de aici). Un element fara
@@ -224,8 +224,9 @@ const ATR_TEXT = ['aria-label', 'title', 'alt', 'aria-description', 'aria-rolede
 //   text (orice nod text nevid)                                        ok = in TEXTE_FORM; in interiorul unui control permis doar eticheta
 //                                                                           lui, iar la butonul modelului doar cuvintele modelului cerut
 //   atribut (ATR_TEXT cu valoarea, data-* dupa nume)                   ok = in ATRIBUTE_FORM (la un control: eticheta lui e deja verificata)
-//   pseudo (::before / ::after cu content)                             ok = in PSEUDO_FORM
-//   fundal (background / mask / list-style / border-image)             niciodata ok (miniatura unei imagini atasate)
+//   pseudo (content pe element / ::before / ::after / ::marker)        ok = in PSEUDO_FORM
+//   fundal (background / mask / list-style / border-image, pe element  niciodata ok (miniatura unei imagini atasate)
+//          SI pe ::before / ::after / ::marker, oricare ar fi content)
 //   element_propriu (tag cu "-" sau shadow root)                       niciodata ok
 // Exceptiile, delimitate explicit: interiorul unui svg (desenul pictogramei), selectorul de fisiere GOL (input[type=file] fara fisiere),
 // textul din <script> / <style> (nu se afiseaza). Eticheta unui control permis NU acopera restul subarborelui lui.
@@ -237,7 +238,8 @@ const inventar = (f, ed, model) => {
   const permis = (c) => !!c && ETICHETE_FORM.indexOf(eticheta(c)) >= 0;
   const cuvinte = ('ChatGPT ' + (model || '')).split(' ');
   const asc = (el) => (vizibil(el) ? '' : ' (ascuns)');
-  for (const el of f.querySelectorAll('*')) {
+  // radacina formularului intra si ea (atributele / CSS-ul ei pot purta un atasament), apoi toti descendentii
+  for (const el of [f].concat(Array.from(f.querySelectorAll('*')))) {
     if (inEd(el)) continue;
     if (el.namespaceURI === SVG_NS && el.localName !== 'svg') continue;
     if (el.matches('input[type=file]') && !(el.files && el.files.length)) continue;
@@ -259,15 +261,18 @@ const inventar = (f, ed, model) => {
       }
       rez.push({ fel: 'atribut', val: v.slice(0, 80) + asc(el), ok: ATRIBUTE_FORM.indexOf(v) >= 0 });
     }
-    for (const ps of ['::before', '::after']) {
-      const c = getComputedStyle(el, ps).content;
-      if (!c || c === 'none' || c === 'normal' || c === '""') continue;
-      const v = semn(el) + ps + '=' + c;
-      rez.push({ fel: 'pseudo', val: v.slice(0, 80) + asc(el), ok: PSEUDO_FORM.indexOf(v) >= 0 });
-    }
-    const cs = getComputedStyle(el);
-    if ([cs.backgroundImage, cs.maskImage, cs.webkitMaskImage, cs.listStyleImage, cs.borderImageSource].some((x) => x && x !== 'none')) {
-      rez.push({ fel: 'fundal', val: semn(el) + asc(el), ok: false });
+    // elementul insusi si pseudo-elementele lui, fiecare cu: continut generat (content; la element `content: url()` il inlocuieste
+    // cu o imagine) si imagini CSS - verificate INDEPENDENT (un ::before cu content "" poate purta o miniatura de fundal)
+    for (const ps of ['', '::before', '::after', '::marker']) {
+      const cs = getComputedStyle(el, ps || null);
+      const c = cs.content;
+      if (c && c !== 'none' && c !== 'normal' && c !== '""') {
+        const v = semn(el) + ps + '=' + c;
+        rez.push({ fel: 'pseudo', val: v.slice(0, 80) + asc(el), ok: PSEUDO_FORM.indexOf(v) >= 0 });
+      }
+      if ([cs.backgroundImage, cs.maskImage, cs.webkitMaskImage, cs.listStyleImage, cs.borderImageSource].some((x) => x && x !== 'none')) {
+        rez.push({ fel: 'fundal', val: semn(el) + ps + asc(el), ok: false });
+      }
     }
     if (el.localName.indexOf('-') >= 0 || el.shadowRoot) rez.push({ fel: 'element_propriu', val: semn(el) + asc(el), ok: false });
   }

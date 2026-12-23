@@ -57,13 +57,13 @@ multe = STOP), `semne de atasament (toata tura): 0` in aceeasi linie (daca mesaj
 valoarea `tura stricta, cu titlul` >= lungimea ultimului mesaj al nostru (tura stricta cuprinde tot mesajul; mai mica = STOP:
 "Show more" nu ar fi cautat unde trebuie). Pe chatul nou: ture `0 / 0`.
 
-**Lista alba a formularului (prima calibrare).** `stare` listeaza sub `formular (...)` TOATE elementele din formularul casetei, in
-afara casetei, vizibile si ascunse (cele ascunse au ` (ascuns)` la capat), pe toate canalele prin care un element poate purta
+**Lista alba a formularului (prima calibrare).** `stare` listeaza sub `formular (...)` formularul casetei insusi si TOATE elementele
+lui, in afara casetei, vizibile si ascunse (cele ascunse au ` (ascuns)` la capat), pe toate canalele prin care un element poate purta
 continut: `control:<eticheta>`, `text:<text>`, `pictograma:<semnatura>`, `atribut:<tag>[<atribut>=<valoare>]` (atribute de text:
 aria-label, title, alt, placeholder, value ...) / `atribut:<tag>[data-...]` (atribute de date, dupa nume),
-`pseudo:<semnatura>::before=<continut>` (continut generat din CSS), `fundal:<semnatura>` (imagine de fundal / masca / lista /
-chenar), `element_propriu:<tag>` (element cu "-" in nume sau shadow root); cele cu `!` in fata nu sunt pe lista alba si dau
-`paza: REFUZ forma_necunoscuta`.
+`pseudo:<semnatura>::before=<continut>` (continut generat din CSS), `fundal:<semnatura>[::before]` (imagine de fundal / masca /
+lista / chenar, pe element sau pe ::before / ::after / ::marker), `element_propriu:<tag>` (element cu "-" in nume sau shadow
+root); cele cu `!` in fata nu sunt pe lista alba si dau `paza: REFUZ forma_necunoscuta`.
 Exceptiile din cod sunt doar: desenul din interiorul unui svg, campul de fisier GOL, textul din script / style. Lista din cod
 contine DOAR ce s-a constatat pe 23.12 (`Send`, `Stop`, `Select ChatGPT model`; in interiorul lor doar pictograme, eticheta
 butonului si, la butonul modelului, cuvintele modelului cerut), deci la prima calibrare e de asteptat REFUZ pentru elementele
@@ -144,7 +144,7 @@ Write-Host 'OK pas2 v4.6.9'
 Asteptat: hash-urile de baza trec; diff-ul pe `install.ps1` = doar linia `$files`; pe `run_paw.ps1` = exact diff-ul din PR fata
 de `bin` (antet v4.6.9, `$TOOLS` fara cop si cu gpt / gpt-inchide, `$GPTPW`, `VerificaCanalGpt`, `GptUrl`, registrul cu
 parametru, validarea cop / gpt, ramurile `gpt-inchide` / `gpt`, `GptCod`). Testele: Edge headless LOCAL (fara retea, fara 9333)
-- `test_gpt_pw.py` 67 OK, `test_run_paw_gpt.py` 20 OK, `test_run_paw_v46_pe_gpt.py` 6 OK (foloseste si folderul vecin
+- `test_gpt_pw.py` 69 OK, `test_run_paw_gpt.py` 20 OK, `test_run_paw_v46_pe_gpt.py` 6 OK (foloseste si folderul vecin
 `run_paw_v46` din aceeasi livrare). Orice alta linie sau test picat = STOP.
 
 ## 3. Mentenanta (A)
@@ -316,8 +316,9 @@ reincercari improvizate.
 - Formularul casetei e pe lista alba: in afara casetei sunt permise doar controalele cu etichetele constatate (`Send`, `Stop`,
   `Select ChatGPT model` + ce se adauga dupa calibrare) si niciun text / pictograma in afara lor; plus semnele generice de
   atasament (img / video / canvas / iframe, `data-testid` cu attachment / file-tile, "Remove...", campuri de fisier cu fisiere).
-  Un atasament de forma noua cade pe lista alba (buton "Delete file", nume de fisier, pictograma, imagine de fundal, nume / id in
-  atribute, nume afisat din CSS, element propriu), si cand e ASCUNS dupa upload: inventarul cuprinde si elementele ascunse;
+  Un atasament de forma noua cade pe lista alba (buton "Delete file", nume de fisier, pictograma, imagine de fundal - si pe
+  ::before / ::after -, nume / id in atribute, nume afisat din CSS, element propriu; si pe formularul insusi), si cand e ASCUNS
+  dupa upload: inventarul cuprinde si elementele ascunse;
   eticheta unui buton permis nu acopera alt text din el. In caseta: doar P / BR / SPAN / DIV editabile. Limite ramase: un
   atasament tinut doar in memoria aplicatiei (fara NICIUN element in pagina) sau intr-un shadow root INCHIS al unui element
   obisnuit nu se vede inainte de Send; dupa Send, un semn de atasament oriunde in tura mesajului nostru (nu doar langa text)

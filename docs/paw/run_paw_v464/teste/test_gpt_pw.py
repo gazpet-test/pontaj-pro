@@ -184,11 +184,17 @@ def pagina(sc, cale):
              "doar_date": '<div data-file-id="uploaded-123"></div>',
              "element_propriu": '<file-chip></file-chip>',
              "masca": '<div style="width:16px;height:16px;-webkit-mask-image:url(data:image/gif;base64,R0lGODlhAQABAAAAACw=)"></div>',
+             # r5 (Jakarinos r4 P1-1): miniatura pe ::before cu content "" (fixtura exacta din verdict)
+             "pseudo_fundal": ('<style>.file-card::before { content: ""; display: block; width: 64px; height: 64px; '
+                               'background-image: url("data:image/gif;base64,R0lGODlhAQABAAAAACw="); }</style><div class="file-card"></div>'),
+             # r5 (P1-2): atasamentul pe radacina formularului (atribute + ::before); vezi form_attr mai jos
+             "pe_radacina": '<style>form.file-card::before { content: attr(aria-label); }</style>',
              "fundal": '<div style="width:16px;height:16px;background-image:url(data:image/gif;base64,R0lGODlhAQABAAAAACw=)"></div>'}
     return PAGINA_NOUA % {
         "css": CSS, "model": m, "svg": SVG,
         "login": '<button type="button">Log in</button>' if sc.get("login") else "",
-        "form_attr": 'inert=""' if ro else "",
+        "form_attr": 'inert=""' if ro else ('class="file-card" data-file-id="uploaded-123" aria-label="contract.pdf"'
+                                             if sc.get("forma") == "pe_radacina" else ""),
         "ed_attr": ('contenteditable="false" aria-label="This conversation is read-only."' if ro else 'contenteditable="true"'),
         "ciorna": sc.get("ciorna", "<p><br></p>"),
         "atasament": ('<div data-testid="composer-attachment"><img alt="" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">'
@@ -646,6 +652,19 @@ class Browser(unittest.TestCase):
         self.assertNotIn("GPT_CHAT_URL", out)
         self.assertNotIn("=== RASPUNS", out)
         self.assertEqual(self.ev.count("send_click"), 1)
+
+    # --- r5 (Jakarinos r4) ---
+    def test_miniatura_pe_pseudo_element_cu_content_gol_refuzata(self):
+        self.sc = {"forma": "pseudo_fundal"}
+        e = self.refuz_fara_trimitere("forma_necunoscuta", "fundal:div.file-card::before")
+        self.assertNotIn("input", self.ev)
+
+    def test_atasament_pe_radacina_formularului_refuzat(self):
+        self.sc = {"forma": "pe_radacina"}
+        e = self.refuz_fara_trimitere("forma_necunoscuta")
+        for x in ("atribut:form[data-file-id]", "atribut:form[aria-label=contract.pdf]", "pseudo:form.file-card[aria-label=contract.pdf]::before="):
+            self.assertIn(x, e.detaliu)
+        self.assertNotIn("input", self.ev)
 
     def test_conversatie_disparuta_la_continuare(self):
         # tinta valida, dar pagina ajunge in alta parte (redirect simulat prin url-ul paginii) -> refuz inainte de scriere
