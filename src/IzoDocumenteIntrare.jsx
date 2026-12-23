@@ -9,6 +9,8 @@
 // motiv („Anulează ciorna”); un document CONFIRMAT se anulează doar administrativ (Răzvan) — fără buton aici.
 // Fără migrarea 20261103b ecranul spune doar „Modulul de recepție e în pregătire” (doar la sonda inițială: lista);
 // erorile acțiunilor se arată brut și draftul din editor rămâne.
+// E3c (20270311a): al treilea șablon, 🔩 aviz armături / fitinguri — pe cantitate, tipul din lista Magaziei (doar tipurile permise), seria
+// opțională (obligatorie la robinete / îmbinări electroizolante). Pe el NU există citire AI, lipire din Excel și mod telefon (R9).
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from './lib/supabase.js'
 import { imageToPdf } from './CitesteOricePanel.jsx'
@@ -22,6 +24,8 @@ import {
   pregatesteScan, ataseazaScanSigur, stergeScanObiect, linkScan,
   randPoatePrimiBulk, problemeDeVerificat, avertismentVerificare, descriereProbleme, codCuValoare,
   geometrieRotatie, limiteCrop, rotesteCrop,
+  esteArmatura, esteTeava, sablonOCR, tipuriArmaturi, TIPURI_ARMATURI, fmtCantitate, titluPv, totalListaArmaturi, eroareBruta,
+  MESAJ_FARA_AI_ARMATURI, MESAJ_FARA_EXCEL_ARMATURI,
 } from './izoDocumenteLogica.js'
 
 const G = {
@@ -46,7 +50,9 @@ const DECIZIE_CULOARE = { primit:G.green, primit_neconform:G.orange, refuzat_la_
 const IZOLATIE_LABEL = { neizolata:'neizolată', PEHD:'PEHD', GRP:'GRP' }
 const LATIME = { nr_crt:44, serie:118, sarja:92, lot:58, lungime_doc:74, lungime_masurata:74, greutate_kg:66, perete_mm:56, diametru_mm:56, specificatie:150,
   cod:250, item:56, unghi_doc:62, unghi_masurat:66, standard:92, cantitate:42, pachet_nr:54, dimensiuni_cm:100, net_kg:64, brut_kg:64,
-  dimensiune:100, grad_otel:80, izolatie:104 }
+  dimensiune:100, grad_otel:80, izolatie:104, tip_material_id:190, dn:56, clasa:96, actionare:110 }
+// pe armături cantitatea e mărimea principală (sute / mii de bucăți), iar codul articolului e scurt
+const LATIME_ARMATURI = { ...LATIME, cantitate:74, cod:130 }
 // câmpul din validare (valori tipizate) → câmpul editorului
 const CAMP_EDITOR = { lungime_doc_mm:'lungime_doc', lungime_masurata_mm:'lungime_masurata' }
 const aziLocal = () => { const d = new Date(); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10) }
@@ -103,6 +109,9 @@ export default function IzoDocumenteIntrare() {
   const [pv, setPv] = useState(null)          // { nr, data }
   const [anulare, setAnulare] = useState(null) // { motiv }
   const [rezultat, setRezultat] = useState(null) // { titlu, avertismente } — după confirmare / PV
+  // E3c: tipurile permise pe aviz_armaturi — lista: null = încă neîncărcată / eroare (≠ [] = zero tipuri active); eroare = textul ei (L18)
+  const [tipuri, setTipuri] = useState({ lista:null, eroare:null })
+  const cerereTipuri = useRef(0)  // ultima încărcare a tipurilor (doar ea se aplică)
   const ultima = useRef(0)       // ultima cerere de listă (doar ea se aplică)
   const listaPid = useRef(null)  // proiectul listei afișate (lista altui proiect nu rămâne sub selector)
   const sondaGata = useRef(false) // după prima listă încărcată, „în pregătire” nu mai e permis: erorile se arată brut (review #826 r1)
@@ -167,6 +176,25 @@ export default function IzoDocumenteIntrare() {
   }, [inPregatire])
   useEffect(() => { incarca() }, [incarca])
 
+  // ── E3c: tipurile de material pentru aviz_armaturi (doar citire; separat de sondă, ca o eroare aici să nu oprească țeava / curbele).
+  // Eroarea se arată în editorul de armături, cu „Reîncearcă” — nu devine listă goală (L18); se aplică doar ultima cerere. Filtrele (activ + cheile
+  // permise, TIPURI_ARMATURI = oglinda lui fn_izo_tip_armatura) stau pe SERVER, iar citirea e paginată pe cheie până la pagina goală (L23) ──
+  const incarcaTipuri = useCallback(async () => {
+    const c = ++cerereTipuri.current
+    setTipuri({ lista:null, eroare:null })
+    try {
+      const data = await citestePaginat(() => supabase.from('magazie_tipuri_material').select('id, nume, cheie, um_implicit, activ')
+        .eq('activ', true).in('cheie', TIPURI_ARMATURI), 'id')
+      const lista = tipuriArmaturi(data)
+      if (c === cerereTipuri.current) setTipuri({ lista, eroare:null })
+    } catch (e) {
+      console.error(e)
+      if (c === cerereTipuri.current) setTipuri({ lista:null, eroare:eroareBruta(e) || 'eroare necunoscută' })
+    }
+  }, [])
+  // la demontare generația avansează: o cerere încă în zbor nu mai aplică nimic (L24)
+  useEffect(() => { incarcaTipuri(); return () => { cerereTipuri.current++ } }, [incarcaTipuri])
+
   // ── lista documentelor proiectului: doar ultima cerere se aplică; „în pregătire” doar la PRIMA listă (sonda), apoi erorile se arată
   // brut; la schimbarea proiectului / la eșec lista veche dispare (nu rămân documentele proiectului A sub selectorul proiectului B) ──
   const golesteLista = () => { setDocs([]); setStatDocs({}); listaPid.current = null }
@@ -181,11 +209,14 @@ export default function IzoDocumenteIntrare() {
       data.sort((a, b) => String(b.data_document || '').localeCompare(String(a.data_document || '')) || b.id - a.id)
       const ids = data.map(d => d.id), stat = {}
       for (let i = 0; i < ids.length; i += 100) {     // statisticile pe bucăți de 100 de id-uri (URL scurt), paginate pe cheie
-        const rr = await citestePaginat(() => supabase.from('izo_documente_intrare_randuri').select('id, document_id, decizie').in('document_id', ids.slice(i, i + 100)), 'id')
+        const rr = await citestePaginat(() => supabase.from('izo_documente_intrare_randuri').select('id, document_id, decizie, cantitate').in('document_id', ids.slice(i, i + 100)), 'id')
         if (c !== ultima.current) return
         for (const r of rr) {
-          const s = stat[r.document_id] || (stat[r.document_id] = { n:0, primit:0, primit_neconform:0, refuzat_la_receptie:0 })
+          const s = stat[r.document_id] || (stat[r.document_id] = { n:0, primit:0, primit_neconform:0, refuzat_la_receptie:0, cantitate:0, cantitate_lipsa:0 })
           s.n++; s[r.decizie] = (s[r.decizie] || 0) + 1
+          // E3c: suma cantităților (coloana de total a avizului de armături); un rând fără cantitate se numără separat, nu ca 0
+          const q = r.cantitate == null ? NaN : Number(r.cantitate)
+          if (Number.isFinite(q)) s.cantitate += q; else s.cantitate_lipsa++
         }
       }
       setDocs(data); setStatDocs(stat); listaPid.current = pid; sondaGata.current = true
@@ -230,7 +261,8 @@ export default function IzoDocumenteIntrare() {
   const scrie = useCallback((pid, did) => poateScrie({ owner:eu.owner, nivelMagazie:eu.nivelMagazie, atribuiri:eu.atribuiri, proiectId:pid, depozitId:did, azi:aziLocal() }), [eu])
   const depoziteScriere = useMemo(() => depoziteProiect.filter(d => scrie(proiectId, d.id)), [depoziteProiect, scrie, proiectId])
   const gestionarFaraModul = !eu.owner && !['editor', 'admin'].includes(eu.nivelMagazie) && eu.atribuiri.some(a => a.rol === 'gestionar' && a.proiect_id === proiectId)
-  const val = useMemo(() => (ed ? validareDocument(ed) : null), [ed])
+  // pe aviz_armaturi validarea cere tipurile permise (neîncărcate = tipul nu se poate verifica = blocant); pe celelalte șabloane nu contează
+  const val = useMemo(() => (ed ? validareDocument(ed, { tipuri:tipuri.lista }) : null), [ed, tipuri.lista])
   // documentele anulate care se pot înlocui (încă neînlocuite de alt document; serverul verifică oricum ținta și dreptul pe ea)
   const anulate = useMemo(() => {
     const inlocuite = new Set(docs.map(d => d.inlocuieste_document_id).filter(Boolean).map(Number))
@@ -338,10 +370,15 @@ export default function IzoDocumenteIntrare() {
 
   const confirma = async () => {
     if (!poateConfirma) return
-    const t = val.totaluri, curba = esteCurba(ed.sablon), id = ed.id
+    const t = val.totaluri, curba = esteCurba(ed.sablon), arm = esteArmatura(ed.sablon), id = ed.id
+    // E3c: pe armături rândurile ȘI cantitatea, separat (un rând = o înregistrare de registru cu cantitatea lui)
+    const cant = q => (arm ? ` rânduri · cantitate ${fmtCantitate(q)}` : '')
     const linii = [`Confirmi recepția documentului ${ed.antet.nr_document} (${ed.antet.furnizor})?`, '',
-      `Intră în registru, disponibile în depozit: ${t.primit} ${curba ? 'curbe' : `țevi · ${fmtM(t.m_real_mm / 1000)} m`}`,
-      t.neconform ? `În carantină (nedisponibile): ${t.neconform}` : null, t.refuzat ? `Refuzate (nu intră în registru): ${t.refuzat}` : null, '',
+      arm ? `Intră în registru, disponibile în depozit: ${t.primit}${cant(t.cantitate_primit)}`
+        : `Intră în registru, disponibile în depozit: ${t.primit} ${curba ? 'curbe' : `țevi · ${fmtM(t.m_real_mm / 1000)} m`}`,
+      t.neconform ? `În carantină (nedisponibile): ${t.neconform}${cant(t.cantitate_neconform)}` : null,
+      arm && t.neconform ? 'Pe armături carantina nu se eliberează prin PV: un rând neconform iese doar prin anularea documentului (administrativ).' : null,
+      t.refuzat ? `Refuzate (nu intră în registru): ${t.refuzat}${cant(t.cantitate_refuzat)}` : null, '',
       'După confirmare documentul nu se mai poate modifica; anularea lui e doar administrativă (Răzvan).'].filter(x => x !== null)
     if (!window.confirm(linii.join('\n'))) return
     setBusy(true)
@@ -351,7 +388,9 @@ export default function IzoDocumenteIntrare() {
       if (error) { if (e40001(error)) await deschide(id); throw error }
       const reincarcat = await deschide(id); incarcaDocs(proiectId)
       const r = normalizeazaConfirmare(data, id)
-      const titlu = `Recepție confirmată: ${r.bucati.length} bucăți în registru${r.idempotent ? ' (era deja confirmată)' : ''}. Le vezi în 🧱 Țeavă proiecte.`
+      const titlu = arm
+        ? `Recepție confirmată: ${r.bucati.length} rânduri de armături / fitinguri în registru${r.idempotent ? ' (era deja confirmată)' : ''}.`
+        : `Recepție confirmată: ${r.bucati.length} bucăți în registru${r.idempotent ? ' (era deja confirmată)' : ''}. Le vezi în 🧱 Țeavă proiecte.`
       setRezultat({ titlu, avertismente:r.avertismente })
       if (reincarcat) flash('ok', titlu)
     } catch (e) { console.error(e); flash('err', 'Confirmare eșuată: ' + mesajEroareDoc(e)) } finally { setBusy(false) }
@@ -360,15 +399,16 @@ export default function IzoDocumenteIntrare() {
   const punePv = async () => {
     const err = eroriPv(pv?.nr, pv?.data)
     if (err.length) { flash('err', err.join(' ')); return }
-    const id = ed.id
+    const id = ed.id, sablon = ed.sablon
     setBusy(true)
     try {
       const { data, error } = await supabase.rpc('fn_izo_doc_pv', argumentePv(ed, pv.nr, pv.data))
       if (error) { if (e40001(error)) { setPv(null); await deschide(id) } throw error }
       const nrPv = pv.nr.trim()
       setPv(null); const reincarcat = await deschide(id); incarcaDocs(proiectId)
-      const r = normalizeazaPv(data, id)
-      const titlu = `PV ${nrPv} pus: ${r.bucati_receptionate} bucăți trecute în „recepționat”${r.idempotent ? ' (era deja pus)' : ''}.`
+      // E3c (R3''): rândurile și cantitatea, separat (pe armături ambele se afișează; pe țeavă / curbe textul de azi)
+      const r = normalizeazaPv(data, id, { sablon })
+      const titlu = titluPv(sablon, nrPv, r)
       setRezultat({ titlu, avertismente:r.avertismente })
       if (reincarcat) flash('ok', titlu)
     } catch (e) { console.error(e); flash('err', 'PV eșuat: ' + mesajEroareDoc(e)) } finally { setBusy(false) }
@@ -446,7 +486,17 @@ export default function IzoDocumenteIntrare() {
     catch (e) { flash('err', 'Scanul nu se poate deschide: ' + (e.message || e)) }
   }
 
+  // R9 (E3c): pe avizul de armături citirea cu AI și lipirea din Excel sunt oprite — butoanele sunt ascunse, iar funcțiile refuză explicit
+  // (flash de eroare, niciun apel): o cale uitată nu poate aduce în registru rânduri cu tip / cantitate ghicite
+  const refuzaArmaturi = ce => {
+    if (!esteArmatura(edRef.current?.sablon)) return false
+    flash('err', ce === 'excel' ? MESAJ_FARA_EXCEL_ARMATURI : MESAJ_FARA_AI_ARMATURI)
+    return true
+  }
+  const deschideLipire = () => { if (!refuzaArmaturi('excel')) setLipire({ text:'', inlocuieste:false }) }
+
   const aplicaLipire = () => {
+    if (refuzaArmaturi('excel')) { setLipire(null); return }
     const goala = ed.randuri.length === 1 && !String(ed.randuri[0].serie || '').trim()
     const inloc = lipire.inlocuieste || goala
     const rez = randuriDinLipire(lipire.text, ed.sablon, { nrStart: inloc ? 1 : nrMax(ed) + 1 })
@@ -457,6 +507,7 @@ export default function IzoDocumenteIntrare() {
   }
 
   const pregatesteAI = async fisier => {
+    if (refuzaArmaturi('ai')) return
     if (!fisier || aiLock.current || busy) return
     aiLock.current = true; setAiBusy(true)
     const context = contextAI(), seq = ++fisierSeq.current
@@ -474,6 +525,7 @@ export default function IzoDocumenteIntrare() {
     finally { aiLock.current = false; setAiBusy(false) }
   }
   const refaceImagine = async opt => {
+    if (refuzaArmaturi('ai')) return
     if (!imagineAI || busy || aiLock.current || aiAplicat) return   // scanul citit rămâne cel aplicat (Jak ux2 P1)
     aiLock.current = true; setAiBusy(true)
     const context = contextAI(), seq = ++fisierSeq.current
@@ -487,6 +539,7 @@ export default function IzoDocumenteIntrare() {
     finally { aiLock.current = false; setAiBusy(false) }
   }
   const citesteAI = async (model = 'local') => {
+    if (refuzaArmaturi('ai')) return
     if (!pdfAI || busy || aiLock.current || !edScrie || !edRol || opritScriere(ed)) return
     aiLock.current = true; setAiBusy(true); setPropunere(null); setAiMeta(null); setAiProgres('Se pregătește citirea…')
     const context = contextAI(), seq = fisierSeq.current
@@ -502,7 +555,7 @@ export default function IzoDocumenteIntrare() {
       if (!Number.isSafeInteger(proiectId) || proiectId <= 0 || !Number.isSafeInteger(depozitId) || depozitId <= 0) {
         flash('err', 'Alege proiectul și depozitul înainte de citirea AI.'); return
       }
-      const sablon = esteCurba(ed.sablon) ? 'lista_curbe' : 'aviz_teava'
+      const sablon = sablonOCR(ed.sablon)   // doar țeava / curbele; pe armături (R9) aruncă — a doua barieră după refuzaArmaturi
       const invoke = (nume, opt) => supabase.functions.invoke(nume, opt)
       // Un singur aiLock pe întreaga operație. Citirea directă nu reintră în citesteAI (R3-7).
       // Calea directă aviz_e3 rulează pe Sonnet 5.5 (decizia Răzvan 27.10.2026); serverul ignoră `model`, îl trimitem doar explicit.
@@ -530,7 +583,7 @@ export default function IzoDocumenteIntrare() {
           : status === 422 ? 'PDF invalid sau citire refuzată de AI. Alege alt scan ori completează manual.'
           : 'Citirea AI a eșuat. Încearcă din nou sau completează manual.')
       }
-      if (raspuns.tip !== 'aviz_e3' || raspuns.sablon !== (esteCurba(ed.sablon) ? 'lista_curbe' : 'aviz_teava')
+      if (raspuns.tip !== 'aviz_e3' || raspuns.sablon !== sablon
         || !raspuns.antet || !Array.isArray(raspuns.randuri) || raspuns.randuri.some(r => !r || typeof r !== 'object' || Array.isArray(r)))
         throw new Error('Răspuns AI incompatibil cu documentul. Completează manual.')
       if ([90, 180, 270].includes(raspuns.rotatie_grade)) {
@@ -563,6 +616,7 @@ export default function IzoDocumenteIntrare() {
   // PDF-ul din care s-a aplicat propunerea: doar el poate fi atașat ca „scan citit” (Jak ux2 r2 P1)
   const pdfAplicat = useRef(null)
   const aplicaAI = mod => {
+    if (refuzaArmaturi('ai')) { setPropunere(null); return }
     if (!propunere || busy || aiLock.current || !edScrie || opritScriere(ed)) return
     if (propunere.context !== contextAI()) { setPropunere(null); flash('err', 'Propunerea a expirat: formularul s-a schimbat. Citește din nou documentul.'); return }
     // garda serie repetată (aviz COMTECH P 0160, 27.10.2026): aplicarea cere confirmare explicită; rândurile dublate rămân
@@ -576,6 +630,7 @@ export default function IzoDocumenteIntrare() {
     flash('ok', 'Propunere aplicată. Verifică datele și alege decizia pentru fiecare bucată înainte de salvare.')
   }
   const ataseazaCitit = async () => {
+    if (refuzaArmaturi('ai')) return
     if (!pdfAI || pdfAI !== pdfAplicat.current || busy || aiLock.current || !edScrie || opritScriere(ed)) return
     aiLock.current = true; setAiBusy(true)
     try {
@@ -633,6 +688,7 @@ export default function IzoDocumenteIntrare() {
         </div>
         <div style={{ flexBasis:'100%', fontSize:12, color:G.muted }}>
           Avizele de țeavă și listele de ambalare ale curbelor. După „Confirmă recepția” bucățile intră în registru și apar în 🧱 Țeavă proiecte.
+          {' '}🔩 Avizele de armături / fitinguri (robinete, teuri, flanșe, prezoane …) se introduc pe cantitate, rând cu rând.
         </div>
       </div>
       {mesaj}
@@ -649,9 +705,10 @@ export default function IzoDocumenteIntrare() {
             {!incarcDocs && !docs.length && <tr><td colSpan={9} style={{ ...S.td, padding:14, color:G.dim, textAlign:'center' }}>Niciun document de intrare pe acest proiect.</td></tr>}
             {!incarcDocs && docs.map(d => {
               const s = SABLOANE[d.sablon] || { emoji:'📄', label:d.sablon }, sm = STARE_META[d.stare] || { label:d.stare, color:G.muted }, k = statDocs[d.id]
-              const tot = esteCurba(d.sablon)
-                ? `${d.total_bucati ?? '—'} buc · ${d.total_pachete ?? '—'} pachete · net ${fmtNr(d.total_net_kg, 0)} kg`
-                : `${fmtM(d.total_m)} m · ${fmtNr(d.total_kg, 0)} kg`
+              // E3c: avizul de armături n-are totaluri de document → rândurile + cantitatea din rânduri (nu metri); fiecare șablon explicit
+              const tot = esteArmatura(d.sablon) ? totalListaArmaturi(k)
+                : esteCurba(d.sablon) ? `${d.total_bucati ?? '—'} buc · ${d.total_pachete ?? '—'} pachete · net ${fmtNr(d.total_net_kg, 0)} kg`
+                : esteTeava(d.sablon) ? `${fmtM(d.total_m)} m · ${fmtNr(d.total_kg, 0)} kg` : '—'
               const pvTxt = d.pv_data || d.pv_nr_canon || d.pv_nr ? `${d.pv_nr ?? d.pv_nr_canon ?? ''} · ${fmtData(d.pv_data)}` : '—'
               return (
                 <tr key={d.id} style={{ opacity: d.stare === 'anulat' ? .55 : 1, cursor:'pointer' }} onClick={() => deschideDinLista(d.id)}>
@@ -681,7 +738,8 @@ export default function IzoDocumenteIntrare() {
     <div style={{ ...S.card, padding:20, color:G.red }}>Șablon necunoscut: „{String(ed.sablon)}”. <button style={{ ...S.btnS, marginLeft:10 }} onClick={() => setEd(null)}>← Lista</button></div>
   )
   const sab = SABLOANE[ed.sablon], curba = esteCurba(ed.sablon), sm = STARE_META[ed.stare] || { label:ed.stare, color:G.muted }
-  const cols = COLOANE[ed.sablon]
+  const teava = esteTeava(ed.sablon), armatura = esteArmatura(ed.sablon)   // fiecare șablon explicit (nu „altfel decât curba = țeavă”)
+  const cols = COLOANE[ed.sablon], latime = armatura ? LATIME_ARMATURI : LATIME
   const t = val.totaluri
   const optDep = ed.id ? [{ id:ed.depozit_id }] : depoziteScriere
   const avertBd = listaServer(ed.bd?.avertismente)
@@ -697,7 +755,8 @@ export default function IzoDocumenteIntrare() {
   const fmtCmp = (c, x) => (x == null ? '—' : c.fmt === 'm' ? fmtM(x) : c.fmt === 'kg' ? fmtNr(x, Number.isInteger(x) ? 0 : 1) : String(x))
   const docInlocuit = ed.inlocuieste_document_id ? docs.find(d => Number(d.id) === Number(ed.inlocuieste_document_id)) : null
 
-  const panouAI = edScrie && !ed.conflict && (
+  // R9 (E3c): pe avizul de armături panoul AI (fotografiere / alegere fișier / citire / aplicare) nu apare deloc
+  const panouAI = edScrie && !ed.conflict && !armatura && (
     <div style={{ ...S.card, padding:14, marginBottom:12, overflowWrap:'anywhere' }}>
       <b>Citește documentul cu AI</b>
       <div style={{ display:'flex', gap:8, flexWrap:'wrap', marginTop:10 }}>
@@ -751,7 +810,10 @@ export default function IzoDocumenteIntrare() {
     </div>
   )
 
-  if (mobil && edScrie) return <IzoAvizMobil ed={ed} proiecte={proiecte.filter(p => p.id === ed.proiect_id || depozite.some(d => d.site_id === p.site_id && d.activ === true && scrie(p.id, d.id)))} depozite={optDep} depNume={depNume} mesaj={mesaj}
+  // Modul telefon NU e disponibil pe avizul de armături (E3c): fluxul lui e fotografie → citire AI → aplicare → verificare, iar pe armături
+  // citirea AI e oprită (R9), deci pasul de rânduri n-ar apărea niciodată. Pe telefon armăturile se completează în ecranul complet (tabelul
+  // derulează orizontal); butonul „Mod telefon” e ascuns pe acest șablon, iar un ecran îngust nu mai comută automat aici.
+  if (mobil && edScrie && !armatura) return <IzoAvizMobil ed={ed} proiecte={proiecte.filter(p => p.id === ed.proiect_id || depozite.some(d => d.site_id === p.site_id && d.activ === true && scrie(p.id, d.id)))} depozite={optDep} depNume={depNume} mesaj={mesaj}
     panouAI={panouAI} busy={busy || aiBusy} val={val} aiAplicat={aiAplicat} salvat={mobilSalvat}
     inchide={inchide} complet={() => setMobilFortat(false)} setRand={setRand} modifica={modifica} salveaza={salveazaMobil} toatePrimite={toatePrimite}
     schimbaProiect={id => { resetAI(); setProiectId(id); modifica(x => ({ ...x, proiect_id:id, depozit_id:'' })) }}
@@ -761,7 +823,7 @@ export default function IzoDocumenteIntrare() {
     <div>
       <div style={{ display:'flex', gap:10, alignItems:'center', flexWrap:'wrap', marginBottom:12 }}>
         <button style={S.btnS} onClick={inchide} disabled={busy}>← Lista</button>
-        {edScrie && <button style={S.btnS} disabled={busy || aiBusy} onClick={() => setMobilFortat(true)}>Mod telefon</button>}
+        {edScrie && !armatura && <button style={S.btnS} disabled={busy || aiBusy} onClick={() => setMobilFortat(true)}>Mod telefon</button>}
         <div style={{ fontSize:17, fontWeight:800 }}>{sab.emoji} {sab.label} {ed.antet.nr_document || (ed.id ? '' : '(nou)')}</div>
         <span style={{ fontSize:12, fontWeight:700, color:sm.color, border:`1px solid ${sm.color}66`, borderRadius:6, padding:'2px 8px' }}>{sm.label}</span>
         {ed.versiune != null && <span style={{ fontSize:11.5, color:G.dim }}>versiunea {ed.versiune}</span>}
@@ -771,6 +833,15 @@ export default function IzoDocumenteIntrare() {
       </div>
       {mesaj}
       {panouAI}
+      {/* E3c: lista tipurilor de material — eroarea se vede (cu „Reîncearcă”), nu devine o listă goală tăcută (L18) */}
+      {armatura && (tipuri.eroare || tipuri.lista?.length === 0) && (
+        <div style={{ ...S.card, padding:'10px 14px', marginBottom:12, fontSize:12.5, color:tipuri.eroare ? G.red : G.yellow, borderColor:(tipuri.eroare ? G.red : G.yellow) + '66', display:'flex', gap:10, alignItems:'center', flexWrap:'wrap' }}>
+          <div style={{ flex:1 }}>⚠️ {tipuri.eroare
+            ? `Tipurile de material nu s-au putut încărca — tipul rândurilor nu se poate alege sau verifica (confirmarea rămâne oprită): ${tipuri.eroare}`
+            : 'Niciun tip de armătură / fitinguri activ în Magazie (robinet, teu, flanșă, prezoane …) — rândurile nu se pot completa; anunță-l pe Răzvan.'}</div>
+          {tipuri.eroare && <button style={S.btnS} onClick={() => incarcaTipuri()} disabled={busy}>🔄 Reîncearcă</button>}
+        </div>
+      )}
       {ed.stale && (
         <div style={{ ...S.card, padding:'10px 14px', marginBottom:12, fontSize:12.5, color:G.yellow, borderColor:G.yellow + '66', display:'flex', gap:10, alignItems:'center', flexWrap:'wrap' }}>
           <div style={{ flex:1 }}>⚠️ Documentul nu s-a putut reîncărca după ultima operație — ce vezi poate fi vechi. Salvarea și confirmarea sunt oprite până la reîncărcare.</div>
@@ -853,8 +924,31 @@ export default function IzoDocumenteIntrare() {
         ))}
       </div>
 
+      {/* E3c: avizul de armături n-are totaluri de document — rândurile și cantitatea, separat, din rânduri (pe decizii) */}
+      {armatura && (
+        <div style={{ ...S.card, padding:14, marginBottom:12 }}>
+          <div style={{ fontSize:12.5, fontWeight:700, color:G.muted, marginBottom:8 }}>Totaluri din rânduri (avizul de armături n-are totaluri de document de comparat; rândurile refuzate intră în sumă)</div>
+          <div style={{ display:'flex', gap:10, flexWrap:'wrap' }}>
+            <div style={{ border:`1px solid ${G.border2}`, borderRadius:10, padding:'8px 12px', minWidth:170, flex:1 }}>
+              <label style={S.lbl}>Rânduri</label>
+              <div style={{ fontSize:16, fontWeight:800 }}>{t.randuri}</div>
+            </div>
+            <div style={{ border:`1px solid ${(t.cantitate_lipsa ? G.red : G.border2)}${t.cantitate_lipsa ? '66' : ''}`, borderRadius:10, padding:'8px 12px', minWidth:170, flex:1 }}>
+              <label style={S.lbl}>Cantitate (suma rândurilor)</label>
+              <div style={{ fontSize:16, fontWeight:800 }}>{fmtCantitate(t.cantitate)}</div>
+              {t.cantitate_lipsa > 0 && <div style={{ fontSize:12, color:G.red, marginTop:4 }}>+ {t.cantitate_lipsa} rânduri fără cantitate validă (nu intră în sumă)</div>}
+            </div>
+          </div>
+          <div style={{ fontSize:12.5, color:G.muted, marginTop:10 }}>
+            <b style={{ color:G.green }}>{t.primit} primite · cantitate {fmtCantitate(t.cantitate_primit)}</b>
+            {t.neconform ? <> · <b style={{ color:G.orange }}>{t.neconform} neconforme → carantină · cantitate {fmtCantitate(t.cantitate_neconform)}</b></> : null}
+            {t.refuzat ? <> · <b style={{ color:G.red }}>{t.refuzat} refuzate · cantitate {fmtCantitate(t.cantitate_refuzat)}</b></> : null}
+          </div>
+        </div>
+      )}
+
       {/* totalurile: de pe document (introduse) lângă cele calculate din rânduri */}
-      <div style={{ ...S.card, padding:14, marginBottom:12 }}>
+      {!armatura && <div style={{ ...S.card, padding:14, marginBottom:12 }}>
         <div style={{ fontSize:12.5, fontWeight:700, color:G.muted, marginBottom:8 }}>Totaluri — documentul față de rânduri (rândurile refuzate intră în sumă; verificare locală, serverul le recalculează)</div>
         <div style={{ display:'flex', gap:10, flexWrap:'wrap' }}>
           {t.comparatii.map(c => {
@@ -873,9 +967,9 @@ export default function IzoDocumenteIntrare() {
         </div>
         <div style={{ fontSize:12.5, color:G.muted, marginTop:10 }}>
           {t.randuri} rânduri: <b style={{ color:G.green }}>{t.primit} primite</b>{t.neconform ? <> · <b style={{ color:G.orange }}>{t.neconform} neconforme → carantină</b></> : null}{t.refuzat ? <> · <b style={{ color:G.red }}>{t.refuzat} refuzate</b></> : null}
-          {!curba && <> · în registru, disponibil: <b>{fmtM(t.m_primit_mm / 1000)} m</b> după aviz{t.m_real_mm !== t.m_primit_mm ? <> (<b>{fmtM(t.m_real_mm / 1000)} m</b> cu lungimile măsurate — lungimea bucății = măsurat, altfel aviz)</> : null}</>}
+          {teava && <> · în registru, disponibil: <b>{fmtM(t.m_primit_mm / 1000)} m</b> după aviz{t.m_real_mm !== t.m_primit_mm ? <> (<b>{fmtM(t.m_real_mm / 1000)} m</b> cu lungimile măsurate — lungimea bucății = măsurat, altfel aviz)</> : null}</>}
         </div>
-      </div>
+      </div>}
 
       {/* rândurile */}
       <div style={{ ...S.card, padding:0, marginBottom:12 }}>
@@ -885,10 +979,17 @@ export default function IzoDocumenteIntrare() {
           <div style={{ flex:1 }} />
           {edScrie && <>
             <button style={S.btnS} onClick={toatePrimite} disabled={busy || aiBusy}>Toate primite (fara cele de verificat)</button>
-            <button style={S.btnS} onClick={() => setLipire({ text:'', inlocuieste:false })} disabled={busy}>📋 Lipește din Excel</button>
+            {/* R9 (E3c): fără lipire din Excel pe armături (deschideLipire refuză oricum) */}
+            {!armatura && <button style={S.btnS} onClick={deschideLipire} disabled={busy}>📋 Lipește din Excel</button>}
             <button style={S.btnS} onClick={adaugaRand} disabled={busy}>+ Rând</button>
           </>}
         </div>
+        {armatura && ed.stare === 'draft' && (
+          <div style={{ padding:'8px 12px 0', fontSize:12, color:G.muted }}>
+            Un rând = o înregistrare în registru, cu cantitatea lui. Cantitatea mai mare de 1 doar pe rândurile fără serie (prezoane, piulițe, garnituri …);
+            seria e obligatorie la robinete și îmbinări electroizolante (câte un rând pe bucată, cantitatea 1).
+          </div>
+        )}
         <RezumatProbleme ed={ed} val={val} />
         <div style={{ overflowX:'auto' }}>
           <table style={{ borderCollapse:'collapse', minWidth:'100%' }}>
@@ -907,12 +1008,19 @@ export default function IzoDocumenteIntrare() {
                     {cols.map(([c, , tip]) => (
                       <td key={c} style={S.td}>
                         {tip === 'izolatie'
-                          ? <select style={{ ...S.cel, width:LATIME[c], ...stilCamp(c) }} value={r[c] ?? ''} onChange={e => setRand(i, c, e.target.value)} disabled={!edScrie || busy}>
+                          ? <select style={{ ...S.cel, width:latime[c], ...stilCamp(c) }} value={r[c] ?? ''} onChange={e => setRand(i, c, e.target.value)} disabled={!edScrie || busy}>
                               <option value="">—</option>
                               {IZOLATII.map(z => <option key={z} value={z}>{IZOLATIE_LABEL[z]}</option>)}
                               {r[c] && !IZOLATII.includes(r[c]) && <option value={r[c]}>{r[c]} (necunoscut)</option>}
                             </select>
-                          : <input style={{ ...S.cel, width:LATIME[c] || 80, ...stilCamp(c), fontFamily: c === 'serie' || c === 'sarja' ? 'monospace' : 'inherit' }}
+                          : tip === 'tip'
+                          // E3c: doar tipurile permise (tipuriArmaturi); un id din document care nu e în listă rămâne vizibil ca „#id”, nu dispare tăcut
+                          ? <select style={{ ...S.cel, width:latime[c], ...stilCamp(c) }} value={r[c] ?? ''} onChange={e => setRand(i, c, e.target.value)} disabled={!edScrie || busy}>
+                              <option value="">{tipuri.eroare ? '⚠ tipurile nu s-au încărcat' : tipuri.lista ? '— alege tipul —' : 'se încarcă…'}</option>
+                              {(tipuri.lista || []).map(x => <option key={x.id} value={String(x.id)}>{x.nume}{x.um_implicit ? ` (${x.um_implicit})` : ''}</option>)}
+                              {r[c] && !(tipuri.lista || []).some(x => String(x.id) === String(r[c])) && <option value={r[c]}>#{r[c]} ({tipuri.lista ? 'nepermis / inactiv' : 'neverificat'})</option>}
+                            </select>
+                          : <input style={{ ...S.cel, width:latime[c] || 80, ...stilCamp(c), fontFamily: c === 'serie' || c === 'sarja' ? 'monospace' : 'inherit' }}
                               value={r[c] ?? ''} onChange={e => setRand(i, c, e.target.value)} disabled={!edScrie || busy} />}
                       </td>
                     ))}
@@ -937,7 +1045,7 @@ export default function IzoDocumenteIntrare() {
                   ),
                 ]
               })}
-              {!ed.randuri.length && <tr><td colSpan={cols.length + 4} style={{ ...S.td, padding:14, color:G.dim, textAlign:'center' }}>Niciun rând. Adaugă rânduri sau lipește-le din Excel.</td></tr>}
+              {!ed.randuri.length && <tr><td colSpan={cols.length + 4} style={{ ...S.td, padding:14, color:G.dim, textAlign:'center' }}>Niciun rând. Adaugă rânduri{armatura ? '' : ' sau lipește-le din Excel'}.</td></tr>}
             </tbody>
           </table>
         </div>
@@ -999,8 +1107,8 @@ export default function IzoDocumenteIntrare() {
         {ed.stare === 'confirmat' && <span style={{ fontSize:11.5, color:G.dim }}>Un document confirmat se anulează doar administrativ (Răzvan).</span>}
       </div>
 
-      {/* lipirea din Excel */}
-      {lipire && (() => {
+      {/* lipirea din Excel (nu pe armături: randuriDinLipire refuză acolo — R9) */}
+      {lipire && !armatura && (() => {
         const goala = ed.randuri.length === 1 && !String(ed.randuri[0].serie || '').trim()
         const rez = randuriDinLipire(lipire.text, ed.sablon, { nrStart: lipire.inlocuieste || goala ? 1 : nrMax(ed) + 1 })
         const etCol = Object.fromEntries([...cols.map(([c, et]) => [c, et]), ['decizie', 'Decizie'], ['motiv', 'Motiv'], ['observatie', 'Observație']])
@@ -1033,7 +1141,9 @@ export default function IzoDocumenteIntrare() {
         <div style={S.modal} onClick={() => !busy && setPv(null)}>
           <div style={{ ...S.card, width:'min(420px,100%)', padding:18 }} onClick={e => e.stopPropagation()}>
             <div style={{ fontSize:16, fontWeight:800, marginBottom:4 }}>📝 PV de recepție</div>
-            <div style={{ fontSize:12, color:G.muted, marginBottom:12 }}>Bucățile primite conform ale documentului trec din „sosit” în „recepționat”. Cele din carantină rămân în carantină.</div>
+            <div style={{ fontSize:12, color:G.muted, marginBottom:12 }}>{armatura
+              ? 'Rândurile primite conform ale documentului (cu cantitatea lor) trec din „sosit” în „recepționat”. Cele neconforme rămân în carantină — pe armături ies doar prin anularea documentului.'
+              : 'Bucățile primite conform ale documentului trec din „sosit” în „recepționat”. Cele din carantină rămân în carantină.'}</div>
             <label style={S.lbl}>Nr. PV *</label>
             <input autoFocus style={{ ...S.input, marginBottom:10 }} value={pv.nr} maxLength={80} onChange={e => setPv(x => ({ ...x, nr:e.target.value }))} />
             <label style={S.lbl}>Data PV *</label>
@@ -1109,6 +1219,7 @@ function IzoAvizMobil({ ed, proiecte, depozite, depNume, mesaj, panouAI, busy, v
   const buton = { ...S.btnS, minHeight:44 }, input = { ...S.input, minHeight:44, boxSizing:'border-box' }
   const probleme = i => val.randuri[i].filter(v => v.camp !== 'decizie')
   const coloane = COLOANE[ed.sablon].filter(([k]) => !['lungime_masurata', 'unghi_masurat'].includes(k))
+  const campMasurat = esteCurba(ed.sablon) ? 'unghi_masurat' : esteTeava(ed.sablon) ? 'lungime_masurata' : null
   return <div style={{ width:'100%', maxWidth:720, margin:'0 auto', overflowWrap:'anywhere', boxSizing:'border-box' }}>
     <div style={{ display:'flex', flexWrap:'wrap', gap:8, marginBottom:12 }}>
       <button style={buton} disabled={busy} onClick={inchide}>← Lista</button>
@@ -1132,7 +1243,8 @@ function IzoAvizMobil({ ed, proiecte, depozite, depNume, mesaj, panouAI, busy, v
         </select>
         <label style={S.lbl}>Șablon</label>
         <select style={input} value={ed.sablon} disabled={!!ed.id || busy} onChange={e => schimbaSablon(e.target.value)}>
-          {Object.entries(SABLOANE).map(([k, s]) => <option key={k} value={k}>{s.label}</option>)}
+          {/* E3c: fără avizul de armături aici — n-are citire AI (R9); se completează în ecranul complet (butonul din listă) */}
+          {Object.entries(SABLOANE).filter(([k]) => !esteArmatura(k)).map(([k, s]) => <option key={k} value={k}>{s.label}</option>)}
         </select>
       </div>
       <div style={{ color:G.muted, marginBottom:8 }}>2–4. Fotografie / PDF → citește → verifică propunerea → aplică</div>
@@ -1163,10 +1275,11 @@ function IzoAvizMobil({ ed, proiecte, depozite, depNume, mesaj, panouAI, busy, v
               background:r.decizie === d.cheie ? G.green + '22' : G.bg }} onClick={() => setRand(i, 'decizie', d.cheie)}>{d.label}</button>)}
           </div>
           {!r.decizie && <div style={{ color:G.yellow }}>Alege decizia</div>}
-          <label style={S.lbl}>{esteCurba(ed.sablon) ? 'Unghi măsurat (°), opțional' : 'Lungime măsurată (m), opțional'}
-            <input style={input} disabled={busy} inputMode="decimal" value={r[esteCurba(ed.sablon) ? 'unghi_masurat' : 'lungime_masurata']}
-              onChange={e => setRand(i, esteCurba(ed.sablon) ? 'unghi_masurat' : 'lungime_masurata', e.target.value)} />
-          </label>
+          {/* măsurătoarea doar pe țeavă (lungime) / curbe (unghi), explicit; armăturile nu ajung în modul telefon (vezi IzoDocumenteIntrare) */}
+          {campMasurat && <label style={S.lbl}>{campMasurat === 'unghi_masurat' ? 'Unghi măsurat (°), opțional' : 'Lungime măsurată (m), opțional'}
+            <input style={input} disabled={busy} inputMode="decimal" value={r[campMasurat]}
+              onChange={e => setRand(i, campMasurat, e.target.value)} />
+          </label>}
           {r.decizie && r.decizie !== 'primit' && <label style={S.lbl}>Motiv (obligatoriu)<input style={input} disabled={busy} value={r.motiv} onChange={e => setRand(i, 'motiv', e.target.value)} /></label>}
           <label style={S.lbl}>Observație<input style={input} disabled={busy} value={r.observatie} onChange={e => setRand(i, 'observatie', e.target.value)} /></label>
         </div>)}

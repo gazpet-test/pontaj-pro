@@ -277,3 +277,7 @@ src/hr/concediiSold.test.js text eol=lf
 src/hr/ConcediiSold.jsx text eol=lf
 src/hr/ConcediiSold.dom.test.jsx text eol=lf
 docs/HR/CONCEDII_PE_LUNI_SOLD.md text eol=lf
+supabase/migrations/20270311a_izometrie_e3c_armaturi.sql text eol=lf
+supabase/revenire/20270311a_izometrie_e3c_armaturi_ROLLBACK.sql text eol=lf
+supabase/tests/20270311a_* text eol=lf
+scripts/probe/proba_20270311a_* text eol=lf
