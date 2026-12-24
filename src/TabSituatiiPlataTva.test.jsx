@@ -134,6 +134,34 @@ dom(numeDom('EmiteFacturaModal: cota 0 rămâne 0'), () => {
     expect(f.payload.articole.map(a => a.tva_pct)).toEqual([21])
   })
 
+  it('cotă salvată în afara listei (5,5%) → selectorul o arată, iar factura o păstrează', async () => {
+    const srv = serverFals([{ ...RETINERI_BD[0], valoare: 2000, tva_pct: 5.5 }])
+    const m = await monteaza(srv.client)
+    const [sel] = m.coteTva()
+    expect(sel.value).toBe('5.5')
+    expect(sel.options[sel.selectedIndex].textContent).toBe('5,5% TVA')
+    expect(m.total('TVA 5,5%')).toBe(lei(110))
+    await m.emite()
+    const [f] = srv.scrieri('facturi_emise', 'insert')
+    expect(f.payload.articole.map(a => a.tva_pct)).toEqual([5.5])
+    expect(f.payload.tva).toBeCloseTo(110, 9)
+  })
+
+  it('doar rânduri cu 0% → TVA 0, avertismentul de rând cu 0% apare, emiterea merge', async () => {
+    const srv = serverFals([{ ...RETINERI_BD[0], valoare: 3000, tva_pct: 0 }, { ...RETINERI_BD[1], valoare: 1000, tva_pct: '0' }])
+    const m = await monteaza(srv.client)
+    expect(m.total('TVA 0%')).toBe(lei(0))
+    expect(m.total('TOTAL de plată')).toBe(lei(4000))
+    const avert = m.d.querySelector('[data-avert-tva]')
+    expect(avert).not.toBeNull()
+    expect(avert.textContent).toContain('Cel puțin un rând are TVA 0%')
+    await m.emite()
+    const [f] = srv.scrieri('facturi_emise', 'insert')
+    expect(f.payload.articole.map(a => a.tva_pct)).toEqual([0, 0])
+    expect(f.payload.tva).toBe(0)
+    expect(f.payload.total).toBe(4000)
+  })
+
   it('linii noi cu 0% → scrise cu 0, reîncărcarea lor dă aceeași factură', async () => {
     const srv = serverFals([])   // fără linii în BD → generate din situație (bază 8.000, 21%)
     const m = await monteaza(srv.client)

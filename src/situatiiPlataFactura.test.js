@@ -23,7 +23,7 @@ describe('citesteCotaTva: 0 rămâne 0, lipsa / necitibilul dă implicitul', () 
     expect(Object.is(citesteCotaTva(v), asteptat)).toBe(true)
   })
   it.each([
-    [undefined], [null], [''], ['   '], ['abc'], ['0abc'], ['0,5'], ['1e1'], ['-0'], [-1], [101], [NaN], [Infinity], [{}], [[0]], [true], [false],
+    [undefined], [null], [''], ['   '], ['abc'], ['0abc'], ['5abc'], ['21.'], ['0,5'], ['1e1'], ['-0'], [-1], [101], [NaN], [Infinity], [{}], [[0]], [true], [false],
   ])('cota %j → implicit 21', v => {
     expect(citesteCotaTva(v)).toBe(TVA_IMPLICIT)
   })
