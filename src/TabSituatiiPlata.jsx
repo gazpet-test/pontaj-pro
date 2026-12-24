@@ -17,6 +17,8 @@ import * as XLSX from 'xlsx-js-style'
 
 import { instrumenteazaStorageRls } from './lib/storageRls.js'
 import { optiuniClient } from './lib/sesiuneCereri.js'
+import { TVA_IMPLICIT, analizeazaCoteTva, textConfirmareTva } from './facturaCoteTva.js'
+import { liniiDinBD, articoleDinLinii, totaluriArticole, liniiPentruBD, etichetaTva } from './situatiiPlataFactura.js'
 
 const supabase = instrumenteazaStorageRls(createClient(
   import.meta.env.VITE_SUPABASE_URL,
@@ -409,9 +411,9 @@ function parseBorderouAjustatXLS(file) {
 }
 
 // ══════════════════════════════════════════════════════════
-// MODAL EMITERE FACTURĂ DIN SL
+// MODAL EMITERE FACTURĂ DIN SL (exportat pentru testul de componentă TabSituatiiPlataTva.test.jsx)
 // ══════════════════════════════════════════════════════════
-function EmiteFacturaModal({ sl, proiectDate, onClose, onSuccess, showToast }) {
+export function EmiteFacturaModal({ sl, proiectDate, onClose, onSuccess, showToast }) {
   const [benef, setBenef] = useState(null)
   const [loadingBenef, setLoadingBenef] = useState(true)
   const [linii, setLinii] = useState([])
@@ -455,12 +457,8 @@ function EmiteFacturaModal({ sl, proiectDate, onClose, onSuccess, showToast }) {
           .select('*').eq('sl_id', sl.id).order('ord')
 
         if (data && data.length > 0) {
-          setLinii(data.map(l => ({
-            ...l,
-            denumire: l.denumire,
-            valoare: parseFloat(l.valoare),
-            tva_pct: parseFloat(l.tva_pct || 21),
-          })))
+          // Cota citită cu citesteCotaTva: 0 rămâne 0 (rețineri GBE / CAR), lipsa → implicit
+          setLinii(liniiDinBD(data))
         } else {
           // Auto-generate din câmpurile SL
           const autoLinii = []
@@ -494,15 +492,14 @@ function EmiteFacturaModal({ sl, proiectDate, onClose, onSuccess, showToast }) {
     fetchLinii()
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const totals = useMemo(() => {
-    const neta = linii.reduce((s,l) => s + (parseFloat(l.valoare)||0), 0)
-    const tva = linii.reduce((s,l) => {
-      const val = parseFloat(l.valoare) || 0
-      const pct = parseFloat(l.tva_pct) || 21
-      return s + val * pct / 100
-    }, 0)
-    return { neta, tva, total: neta + tva }
-  }, [linii])
+  // Totalurile din ecran = cele scrise în factură: aceleași articole, aceeași citire a cotei (situatiiPlataFactura.js)
+  const articoleCalc = useMemo(() => articoleDinLinii(linii), [linii])
+  const totals = useMemo(() => totaluriArticole(articoleCalc), [articoleCalc])
+  // Avertisment informativ (nu blochează): cote diferite / rând cu 0% — aceeași analiză ca la factura din Financiar
+  const avertTva = useMemo(() => {
+    const an = analizeazaCoteTva(articoleCalc, TVA_IMPLICIT)
+    return an.necesitaConfirmare ? textConfirmareTva(an) : null
+  }, [articoleCalc])
 
   const updateLinie = (idx, field, val) => {
     setLinii(prev => {
@@ -537,16 +534,9 @@ function EmiteFacturaModal({ sl, proiectDate, onClose, onSuccess, showToast }) {
       if (errNr) throw errNr
       const nr_complet = `${serie} ${nrFinal}`
 
-      // 2. Articole pentru facturi_emise
-      const articole = linii.map((l, i) => ({
-        nr: i + 1,
-        denumire: l.denumire.trim(),
-        um: l.um || 'buc',
-        cantitate: parseFloat(l.cantitate) || 1,
-        pret_unitar: parseFloat(l.valoare),
-        valoare: parseFloat(l.valoare),
-        tva_pct: parseFloat(l.tva_pct) || 21,
-      }))
+      // 2. Articole pentru facturi_emise + totalurile din EXACT aceste articole (aceleași funcții ca ecranul)
+      const articole = articoleDinLinii(linii)
+      const tot = totaluriArticole(articole)
 
       // 3. INSERT factură
       const payload = {
@@ -560,10 +550,10 @@ function EmiteFacturaModal({ sl, proiectDate, onClose, onSuccess, showToast }) {
         beneficiar_banca: benef?.banca || null,
         beneficiar_sediu: benef?.sediu || null,
         articole,
-        tva_pct: 21,
-        valoare_neta: totals.neta,
-        tva: totals.tva,
-        total: totals.total,
+        tva_pct: TVA_IMPLICIT,
+        valoare_neta: tot.neta,
+        tva: tot.tva,
+        total: tot.total,
         mod_plata: 'OP',
         termen_plata_zile: parseInt(termen),
         proiect_id: proiectDate?.id ? parseInt(proiectDate.id) : null,
@@ -588,14 +578,7 @@ function EmiteFacturaModal({ sl, proiectDate, onClose, onSuccess, showToast }) {
 
       // 5. Salvează linii în BD dacă nu existau deja
       if (linii.length > 0 && !linii[0].id) {
-        await supabase.from('executie_situatii_plata_linii').insert(
-          linii.map((l, i) => ({
-            sl_id: sl.id, ord: i + 1, tip: l.tip || 'lucr_cm',
-            denumire: l.denumire.trim(), valoare: parseFloat(l.valoare),
-            um: l.um || 'buc', cantitate: 1, tva_pct: parseFloat(l.tva_pct) || 21,
-            sl_ref_nr: l.sl_ref_nr || null, sursa: 'manual',
-          }))
-        )
+        await supabase.from('executie_situatii_plata_linii').insert(liniiPentruBD(linii, sl.id))
       }
 
       showToast(`✅ Factura ${nr_complet} emisă!`, 'ok')
@@ -718,11 +701,15 @@ function EmiteFacturaModal({ sl, proiectDate, onClose, onSuccess, showToast }) {
                       />
                     </div>
                     <div>
-                      <select value={l.tva_pct} onChange={e=>updateLinie(i,'tva_pct',parseFloat(e.target.value))}
+                      <select value={articoleCalc[i].tva_pct} onChange={e=>updateLinie(i,'tva_pct',parseFloat(e.target.value))}
                         style={{...S.input,fontSize:12}}>
                         <option value={21}>21% TVA</option>
                         <option value={0}>0% TVA</option>
                         <option value={5}>5% TVA</option>
+                        {/* O cotă salvată în afara listei se arată așa cum e (altfel lista ar afișa 21% și calculul altă cotă) */}
+                        {![21, 0, 5].includes(articoleCalc[i].tva_pct) && (
+                          <option value={articoleCalc[i].tva_pct}>{String(articoleCalc[i].tva_pct).replace('.', ',')}% TVA</option>
+                        )}
                       </select>
                     </div>
                     <div style={{fontSize:11,color:G.dim,display:'flex',alignItems:'center',justifyContent:'flex-end'}}>
@@ -742,12 +729,26 @@ function EmiteFacturaModal({ sl, proiectDate, onClose, onSuccess, showToast }) {
             </div>
           </div>
 
+          {/* Cote TVA diferite / rând cu 0%: doar informare, emiterea rămâne permisă (facturaCoteTva.js) */}
+          {avertTva && (
+            <div data-avert-tva="1" style={{background:G.yellow+'11',border:`1px solid ${G.yellow}44`,
+              borderRadius:8,padding:'10px 14px',fontSize:12,display:'flex',flexDirection:'column',gap:4}}>
+              <div style={{color:G.yellow,fontWeight:700,fontSize:13}}>⚠️ {avertTva.titlu}</div>
+              <div style={{color:G.text}}>{avertTva.explicatie}</div>
+              {avertTva.randuri.map(r => (
+                <div key={r.nr} style={{color:r.diferitDeFactura?G.yellow:G.muted}}>{r.text}</div>
+              ))}
+              <div style={{color:G.text}}>{avertTva.tvaAcum} · {avertTva.tvaCuCota}</div>
+              <div style={{color:G.muted}}>{avertTva.intrebare}</div>
+            </div>
+          )}
+
           {/* Totaluri */}
           <div style={{background:G.card,borderRadius:8,padding:'12px 16px',
             display:'flex',flexDirection:'column',gap:4}}>
             {[
               {label:'Valoare netă', value:totals.neta, color:G.text},
-              {label:'TVA 21%', value:totals.tva, color:G.muted},
+              {label:etichetaTva(articoleCalc), value:totals.tva, color:G.muted},
               {label:'TOTAL de plată', value:totals.total, color:G.green, bold:true},
             ].map((r,i)=>(
               <div key={i} style={{display:'flex',justifyContent:'space-between',

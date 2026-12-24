@@ -1,0 +1,167 @@
+// Test de componentă pentru EmiteFacturaModal (TabSituatiiPlata.jsx): cota 0 a reținerilor rămâne 0 de la încărcare la factură.
+// (1) linii salvate cu 0 (număr și text) → ecranul arată TVA doar pe brut, factura scrisă are EXACT totalurile din ecran,
+//     iar avertismentul de cote diferite apare fără să blocheze emiterea;
+// (2) linii noi (generate din situație + una adăugată cu 0%) → rândurile scrise în BD păstrează 0, iar reîncărcarea
+//     exact a acelor rânduri dă aceeași factură.
+// Modalul real montat cu react-dom în jsdom, client Supabase FALS. Sume inventate.
+// jsdom nu e dependență a proiectului: se caută în node_modules sau în REDARI_JSDOM_DIR; fără el suita e SĂRITĂ VIZIBIL.
+import React from 'react'
+import { afterEach, describe, it, expect, vi } from 'vitest'
+import { createRequire } from 'node:module'
+import path from 'node:path'
+
+const h = vi.hoisted(() => ({ client: null }))
+vi.mock('@supabase/supabase-js', () => ({
+  createClient: () => ({ from: (...a) => h.client.from(...a), rpc: (...a) => h.client.rpc(...a) }),
+}))
+vi.mock('./lib/storageRls.js', () => ({ instrumenteazaStorageRls: c => c }))
+vi.mock('./lib/sesiuneCereri.js', () => ({ optiuniClient: () => ({}) }))
+vi.mock('react-router-dom', () => ({ useNavigate: () => () => {} }))
+import { EmiteFacturaModal } from './TabSituatiiPlata.jsx'
+
+let JSDOM = null
+const surse = [import.meta.url, process.env.REDARI_JSDOM_DIR && path.join(process.env.REDARI_JSDOM_DIR, 'package.json')].filter(Boolean)
+for (const s of surse) { try { JSDOM = createRequire(s)('jsdom').JSDOM; break } catch { /* următoarea sursă */ } }
+const MOTIV_SARIT = 'SĂRIT: lipsește jsdom (nu e dependență a proiectului; rulează cu REDARI_JSDOM_DIR=<dir cu jsdom instalat>)'
+if (!JSDOM) console.warn(`[TabSituatiiPlataTva.test] ${MOTIV_SARIT}`)
+const dom = JSDOM ? describe : describe.skip
+const numeDom = t => (JSDOM ? t : `${t} — ${MOTIV_SARIT}`)
+
+// Formatul banilor din ecran (RON, 2 zecimale), refăcut independent în test
+const lei = v => new Intl.NumberFormat('ro-RO', { style: 'currency', currency: 'RON', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(v)
+
+const SL = { id: 31, nr_situatie: 'SL TEST 1', luna: 11, an: 2026, valoare_baza_lei: 8000, valoare_ajustare_lei: 0, certificat_plata_valoare: 0 }
+const PROIECT = { id: 501, beneficiar: 'BENEFICIAR TEST SA', cod_intern: 'TEST' }
+
+// Serverul fals: liniiBD = rândurile întoarse de executie_situatii_plata_linii; reține fiecare scriere
+function serverFals(liniiBD) {
+  const st = { cereri: [] }
+  const client = {
+    from: tabel => {
+      const c = { tabel, filtre: {}, op: 'select' }
+      const q = {
+        select: () => q, order: () => q, single: () => q,
+        eq: (k, v) => { c.filtre[k] = v; return q },
+        insert: p => { c.op = 'insert'; c.payload = p; return q },
+        update: p => { c.op = 'update'; c.payload = p; return q },
+        then: (res, rej) => {
+          st.cereri.push(c)
+          let r = { data: null, error: null, status: 204 }
+          if (c.op === 'select' && tabel === 'executie_situatii_plata_linii') r = { data: liniiBD, error: null, status: 200 }
+          else if (tabel === 'facturi_emise' && c.op === 'insert') r = { data: { id: 77 }, error: null, status: 201 }
+          return Promise.resolve(r).then(res, rej)
+        },
+      }
+      return q
+    },
+    rpc: fn => { st.cereri.push({ rpc: fn }); return Promise.resolve({ data: 9002, error: null }) },
+  }
+  return { client, st, scrieri: (tabel, op) => st.cereri.filter(c => c.tabel === tabel && c.op === op) }
+}
+
+let curata = []
+afterEach(() => { curata.splice(0).reverse().forEach(f => f()) })
+
+async function monteaza(client) {
+  h.client = client
+  const j = new JSDOM('<!doctype html><div id="r"></div>', { pretendToBeVisual: true })
+  const vechi = { window: globalThis.window, document: globalThis.document }
+  Object.assign(globalThis, { window: j.window, document: j.window.document })
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  const { createRoot } = await import('react-dom/client')
+  const act = React.act || (await import('react-dom/test-utils')).act
+  const root = createRoot(j.window.document.getElementById('r'))
+  const d = j.window.document
+  const toast = vi.fn(), onSuccess = vi.fn()
+  const asteapta = async () => { await act(async () => { for (let i = 0; i < 60; i++) await Promise.resolve() }) }
+  await act(async () => {
+    root.render(<EmiteFacturaModal sl={SL} proiectDate={PROIECT} onClose={() => {}} onSuccess={onSuccess} showToast={toast} />)
+  })
+  await asteapta()
+  curata.push(() => { act(() => root.unmount()); Object.assign(globalThis, vechi) })
+  const buton = text => [...d.querySelectorAll('button')].find(x => x.textContent.includes(text)) || null
+  // Rândul de totaluri cu eticheta dată → textul sumei
+  const total = eticheta => {
+    const rand = [...d.querySelectorAll('div')].find(x => x.children.length === 2 && x.children[0].textContent === eticheta)
+    return rand ? rand.children[1].textContent : null
+  }
+  // Schimbare de valoare ca de la tastatură (setter-ul nativ + evenimentul ferestrei jsdom, ca React să-l vadă)
+  const seteaza = async (el, valoare, ev) => {
+    const proto = el.tagName === 'SELECT' ? j.window.HTMLSelectElement.prototype : j.window.HTMLInputElement.prototype
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, String(valoare))
+    await act(async () => { el.dispatchEvent(new j.window.Event(ev, { bubbles: true })) })
+  }
+  const emite = async () => { await act(async () => { buton('📄 Emite').click() }); await asteapta() }
+  const coteTva = () => [...d.querySelectorAll('select')].filter(s => s.textContent.includes('% TVA'))   // fără selectorul de serie
+  const apasa = async text => { await act(async () => { buton(text).click() }) }
+  return { d, buton, total, seteaza, emite, apasa, coteTva, toast, onSuccess }
+}
+
+const RETINERI_BD = [
+  { id: 1, sl_id: 31, ord: 1, tip: 'lucr_cm', denumire: 'Prestări servicii test', valoare: 100000, um: 'buc', cantitate: 1, tva_pct: 21, sursa: 'xls' },
+  { id: 2, sl_id: 31, ord: 2, tip: 'retinere', denumire: 'Reținere GBE test', valoare: -5000, um: 'buc', cantitate: 1, tva_pct: 0, sursa: 'xls' },
+  { id: 3, sl_id: 31, ord: 3, tip: 'retinere', denumire: 'Reținere CAR test', valoare: -300, um: 'buc', cantitate: 1, tva_pct: '0', sursa: 'xls' },
+]
+
+dom(numeDom('EmiteFacturaModal: cota 0 rămâne 0'), () => {
+  it('linii salvate cu 0 → TVA doar pe brut, factura scrisă = ecranul, avertisment fără blocare', async () => {
+    const srv = serverFals(RETINERI_BD)
+    const m = await monteaza(srv.client)
+    const tvaAsteptat = 100000 * 21 / 100, netaAsteptata = 100000 - 5000 - 300
+    expect(m.total('TVA (cote diferite)')).toBe(lei(tvaAsteptat))
+    expect(m.total('TOTAL de plată')).toBe(lei(netaAsteptata + tvaAsteptat))
+    expect(m.coteTva().map(s => s.value)).toEqual(['21', '0', '0'])
+    expect(m.d.querySelector('[data-avert-tva]')).not.toBeNull()
+    await m.emite()
+    const [f] = srv.scrieri('facturi_emise', 'insert')
+    expect(f).toBeTruthy()
+    expect(f.payload.articole.map(a => a.tva_pct)).toEqual([21, 0, 0])
+    expect(f.payload.tva).toBeCloseTo(tvaAsteptat, 6)
+    expect(f.payload.valoare_neta).toBeCloseTo(netaAsteptata, 6)
+    expect(lei(f.payload.total)).toBe(m.total('TOTAL de plată'))   // totalul salvat = totalul afișat
+    expect(srv.scrieri('executie_situatii_plata_linii', 'insert')).toHaveLength(0)   // liniile existau deja
+    expect(m.onSuccess).toHaveBeenCalledTimes(1)
+  })
+
+  it('toate 21% → fără avertisment, TVA ca înainte', async () => {
+    const srv = serverFals([{ ...RETINERI_BD[0] }])
+    const m = await monteaza(srv.client)
+    expect(m.d.querySelector('[data-avert-tva]')).toBeNull()
+    expect(m.total('TVA 21%')).toBe(lei(21000))
+    await m.emite()
+    const [f] = srv.scrieri('facturi_emise', 'insert')
+    expect(f.payload.tva).toBeCloseTo(21000, 6)
+    expect(f.payload.articole.map(a => a.tva_pct)).toEqual([21])
+  })
+
+  it('linii noi cu 0% → scrise cu 0, reîncărcarea lor dă aceeași factură', async () => {
+    const srv = serverFals([])   // fără linii în BD → generate din situație (bază 8.000, 21%)
+    const m = await monteaza(srv.client)
+    await m.apasa('＋ Adaugă')
+    const inputuri = [...m.d.querySelectorAll('input')]
+    const denumiri = inputuri.filter(x => x.placeholder === 'Denumire articol...')
+    const valori = inputuri.filter(x => x.placeholder === 'Valoare RON')
+    await m.seteaza(denumiri[1], 'Reținere test', 'input')
+    await m.seteaza(valori[1], '-400', 'input')
+    await m.seteaza(m.coteTva()[1], '0', 'change')
+    const tvaAsteptat = 8000 * 21 / 100
+    expect(m.total('TVA (cote diferite)')).toBe(lei(tvaAsteptat))
+    await m.emite()
+    const [f1] = srv.scrieri('facturi_emise', 'insert')
+    expect(f1.payload.tva).toBeCloseTo(tvaAsteptat, 6)
+    const [linii] = srv.scrieri('executie_situatii_plata_linii', 'insert')
+    expect(linii.payload.map(r => r.tva_pct)).toEqual([21, 0])
+    expect(linii.payload.map(r => r.valoare)).toEqual([8000, -400])
+
+    // reîncărcare: exact rândurile scrise, cu id-uri date de BD
+    const srv2 = serverFals(linii.payload.map((r, i) => ({ ...r, id: 200 + i })))
+    const m2 = await monteaza(srv2.client)
+    expect(m2.coteTva().map(s => s.value)).toEqual(['21', '0'])
+    expect(m2.total('TOTAL de plată')).toBe(lei(8000 - 400 + tvaAsteptat))
+    await m2.emite()
+    const [f2] = srv2.scrieri('facturi_emise', 'insert')
+    expect(f2.payload.articole.map(a => [a.valoare, a.tva_pct])).toEqual(f1.payload.articole.map(a => [a.valoare, a.tva_pct]))
+    expect(f2.payload.tva).toBe(f1.payload.tva)
+    expect(f2.payload.total).toBe(f1.payload.total)
+  })
+})
