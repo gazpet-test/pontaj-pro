@@ -13,6 +13,7 @@ import { creeazaClientRecuperare } from './clientRecuperare.js'
 import {
   MESAJE, recuperarePreluata, cerereDinChat, uitaRecuperarea, clasificaVerificare, mesajVerificare,
   valideazaParolaNoua, clasificaSalvare, esteContTeren, adresaIntrareDupa,
+  scoateNotificarile,
 } from './parolaLogica.js'
 
 const navigheazaImplicit = url => { window.location.replace(url) }
@@ -89,7 +90,7 @@ export default function ParolaNouaPagina({ client = null, clientPrincipal = null
     const v = valideazaParolaNoua(p1, p2)
     if (v) { setEroare(v); return }
     operatieRef.current = 'salvare'
-    const parola = p1
+    const parola = p1, uidCont = sesiuneRef.current?.id
     setEroare(''); setLucreaza(true)
     let r = null, ex = null
     try { r = await rc().auth.updateUser({ password: parola }) } catch (x) { ex = x || new Error('necunoscut') }
@@ -104,6 +105,7 @@ export default function ParolaNouaPagina({ client = null, clientPrincipal = null
         // iar dacă nici ea nu are răspuns, măcar cea locală.
         sesiuneRef.current = null
         if (s.stare === 'necunoscut') {
+          await scoateNotificarile(rc(), uidCont)
           let iesit = false
           try { const o = await rc().auth.signOut({ scope: 'global' }); iesit = !o?.error } catch { iesit = false }
           if (!iesit) { try { await rc().auth.signOut({ scope: 'local' }) } catch { /* nimic */ } }
@@ -119,6 +121,7 @@ export default function ParolaNouaPagina({ client = null, clientPrincipal = null
     // parola e schimbată: ies toate dispozitivele (inclusiv sesiunea de recuperare); o reîncercare dacă prima nu are răspuns.
     // Se face și dacă pagina a fost între timp demontată (operatieRef rămâne 'salvare': nimic nu mai poate închide sesiunea înainte).
     salvatRef.current = true
+    await scoateNotificarile(rc(), uidCont)   // cât sesiunea de recuperare mai e valabilă
     let iesireGlobala = false
     for (let i = 0; i < 2 && !iesireGlobala; i++) {
       try { const o = await rc().auth.signOut({ scope: 'global' }); iesireGlobala = !o?.error } catch { iesireGlobala = false }
