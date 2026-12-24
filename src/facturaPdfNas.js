@@ -96,9 +96,15 @@ export async function urcaSiLeagaPdf(client, { idFactura, an, numeFisier, blob, 
     up = { error: e || { message: 'fără răspuns' } }
   }
   if (!up || up.error) {
-    // Fișierul poate exista sau nu (răspuns pierdut): nu e legat de factură, deci nu schimbă nimic din ce vede utilizatorul.
-    const m = (up && up.error && up.error.message) || 'fără răspuns'
-    return { ok: false, etapa: 'upload', necunoscut: false, cale, mesaj: `PDF-ul NU a fost urcat (${m}). Factura a rămas cu PDF-ul de dinainte; emailul NU a fost trimis.` }
+    // Doar 4xx = refuz sigur (L05); rețea / 5xx / fără status = necunoscut (fișierul poate exista). În ambele cazuri
+    // nu se leagă și nu se șterge nimic: obiectul, dacă există, nu e legat de factură.
+    const e = (up && up.error) || {}
+    const st = Number.isInteger(e.status) ? e.status : parseInt(e.statusCode, 10)
+    const cert = Number.isInteger(st) && st >= 400 && st < 500
+    const m = e.message || 'fără răspuns'
+    return { ok: false, etapa: 'upload', necunoscut: !cert, cale, mesaj: cert
+      ? `PDF-ul NU a fost urcat (${m}). Factura a rămas cu PDF-ul de dinainte; emailul NU a fost trimis.`
+      : `Urcarea PDF-ului nu a fost confirmată (${m}); legarea de factură nu a fost încercată. Factura a rămas cu PDF-ul de dinainte; emailul NU a fost trimis.` }
   }
   const leg = await legaPdfDeFactura(client, idFactura, cale, versiune)
   if (leg.ok) return { ok: true, cale }

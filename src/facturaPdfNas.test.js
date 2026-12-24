@@ -233,16 +233,34 @@ describe('urcaSiLeagaPdf', () => {
     const cale = `2026/${ID_A}/${NUME}`
     const { client, st } = serverStare({ row: rand(), obiecte: new Map([[cale, 'existent']]) })
     const rez = await urcaSiLeagaPdf(client, { idFactura: 42, an: 2026, numeFisier: NUME, blob: 'nou', versiune: V, idGen: ID_A })
-    expect(rez).toMatchObject({ ok: false, etapa: 'upload' })
+    expect(rez).toMatchObject({ ok: false, etapa: 'upload', necunoscut: false })   // 409 = refuz sigur
     expect(rez.mesaj).toContain('NU a fost urcat')
     expect(st.obiecte.get(cale)).toBe('existent')
     expect(st.legari).toHaveLength(0)
     expect(st.sterse).toEqual([])
     expect(st.row.pdf_path).toBe(VECHI)
-    const { client: c2, st: s2 } = serverStare({ row: rand() })
-    c2.storage.from('facturi-emise').upload = async () => { throw new Error('Failed to fetch') }
-    expect(await urcaSiLeagaPdf(c2, { idFactura: 42, an: 2026, numeFisier: NUME, blob: 'b', versiune: V, idGen: ID_A })).toMatchObject({ ok: false, etapa: 'upload' })
-    expect(s2.legari).toHaveLength(0)
+    // rețea (excepție) / 5xx / fără status = NECUNOSCUT (L05): „nu a fost confirmată”, fără legare, fără ștergere
+    const variante = [
+      async () => { throw new Error('Failed to fetch') },
+      async () => ({ data: null, error: { message: 'gateway', statusCode: '504' } }),
+      async () => ({ data: null, error: { message: 'internal', status: 500 } }),
+      async () => ({ data: null, error: { message: 'fără status' } }),
+      async () => null,
+    ]
+    for (const upload of variante) {
+      const { client: c2, st: s2 } = serverStare({ row: rand() })
+      c2.storage.from('facturi-emise').upload = upload
+      const r2 = await urcaSiLeagaPdf(c2, { idFactura: 42, an: 2026, numeFisier: NUME, blob: 'b', versiune: V, idGen: ID_A })
+      expect(r2).toMatchObject({ ok: false, etapa: 'upload', necunoscut: true })
+      expect(r2.mesaj).toContain('nu a fost confirmată')
+      expect(r2.mesaj).toContain('emailul NU a fost trimis')
+      expect(s2.legari).toHaveLength(0)
+      expect(s2.sterse).toEqual([])
+    }
+    // 403 cu status numeric = refuz sigur
+    const { client: c3 } = serverStare({ row: rand() })
+    c3.storage.from('facturi-emise').upload = async () => ({ data: null, error: { message: 'denied', status: 403 } })
+    expect(await urcaSiLeagaPdf(c3, { idFactura: 42, an: 2026, numeFisier: NUME, blob: 'b', versiune: V, idGen: ID_A })).toMatchObject({ etapa: 'upload', necunoscut: false })
   })
 
   it('fără id factură / versiune / cale validă → nu urcă nimic', async () => {
