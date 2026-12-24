@@ -444,8 +444,7 @@ MUTANTI_GRUP = [
     # test_marcaj_doar_din_textul_brut ramane ca verificare DEFENSIVA. „marcajul pe textele curatate” (de fapt: doar pe frunze, fara compuse) ramane
     # comportamental: forma reala a marcajului e un element COMPUS, prezent doar in `brute` (test_marcaj_compus_forma_extractorului).
     ("grup (jak r2): instantaneul cu panou_grup ca texte brute", "grup_din_panou(s.get(\"panou_grup\"), titlu, s.get(\"panou_grup_brut\"))", "grup_din_panou(s.get(\"panou_grup\"), titlu, s.get(\"panou_grup\"))"),
-    ("grup (jak r2): lista bruta lipsa acceptata", "if not t or not isinstance(texte, list) or not isinstance(brute, list): return False", "if not t or not isinstance(texte, list): return False\n    brute = brute if isinstance(brute, list) else texte"),
-    ("marcaj (jak r2): fara limita de lungime", "if not isinstance(brut, str) or len(brut) > LIMITA_MARCAJ: return False", "if not isinstance(brut, str): return False"),
+    # „lista bruta lipsa acceptata” si „fara limita de lungime” MUTATI in MUTANTI_GRUP_DEFENSIVI (jak #1503 r4 P2)
     ("marcaj (jak r2): textul taiat inainte (strip)", "    t = []\n    for ch in brut:", "    t = []\n    for ch in brut.strip():"),
     ("grup: alt expeditor tratat ca strain", "if not grup and et and et not in ETICHETE_EU", "if et and et not in ETICHETE_EU"),
     ("grup: expeditorul din pre ca semnal de directie", "if exp is not None and not grup:", "if exp is not None:"),
@@ -487,7 +486,7 @@ MUTANTI_GRUP = [
     # jak #1503 r2 P2: antetul fiecarei capturi fata de titlul confirmat, pe grup = titlu_comparabil (in instantaneu_confirmat)
     ("titlu (jak #1503 r2): antetul grupului din captura comparat exact", "if (not self._grup and c.get(\"titlu\") != self._titlu) or not instantaneu_confirmat(",
      "if c.get(\"titlu\") != self._titlu or not instantaneu_confirmat("),
-    ("titlu (jak #1503 r1): frunza lunga participa la titlu", " if isinstance(x, str) and len(x) <= LIMITA_MARCAJ]", " if isinstance(x, str)]"),
+    # „frunza lunga participa la titlu” MUTAT in MUTANTI_GRUP_DEFENSIVI (jak #1503 r4 P2)
     ("titlu (jak #1503 r1): frunzele cu Cf scos inainte", "    curate = [titlu_comparabil(x) for x in texte if isinstance(x, str) and len(x) <= LIMITA_MARCAJ]",
      "    curate = [titlu_comparabil(re.sub(r\"[\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u206f\\ufeff]\", \"\", x)) for x in texte if isinstance(x, str) and len(x) <= LIMITA_MARCAJ]"),
     ("titlu: instantaneul de grup comparat exact", "        if titlu_comparabil(s[\"titlu\"]) != titlu_comparabil(titlu) or not titlu_comparabil(titlu): return False",
@@ -501,6 +500,16 @@ MUTANTI_GRUP = [
     ("titlu: titluComparabil neinlocuit in _JS_ADUCE", ".replace(\"__JS_CANDIDATI_PANOU__\", _JS_CANDIDATI_PANOU).replace(\"__JS_TITLU_COMPARABIL__\", _JS_TITLU_COMPARABIL)\n# extinderea",
      ".replace(\"__JS_CANDIDATI_PANOU__\", _JS_CANDIDATI_PANOU)\n# extinderea"),
     ("titlu: lista spatiilor din browser diferita", "8201, 8202, 8232, 8233, 8239, 8287, 12288]", "8201, 8202, 8232, 8233, 8239, 8287]"),
+]
+
+# jak #1503 r4 P2: garzi DEFENSIVE — diferentele lor apar doar pe intrari pe care extractorul (wa_extrage_rand.js) nu le produce: frunza peste 120
+# de puncte de cod vine ca null, compusele peste 120 sunt excluse / „<lung>”, iar panou_grup_brut e mereu lista (si fara panou). Pe fluxul
+# extractor -> Python sunt ECHIVALENTE, deci NU intra in numaratoarea comportamentala; se ruleaza separat (prinse de testele negative din
+# test_wa_grupuri.py, care apeleaza functiile direct) ca gardurile sa nu dispara neobservat.
+MUTANTI_GRUP_DEFENSIVI = [
+    ("grup (jak r2): lista bruta lipsa acceptata", "if not t or not isinstance(texte, list) or not isinstance(brute, list): return False", "if not t or not isinstance(texte, list): return False\n    brute = brute if isinstance(brute, list) else texte"),
+    ("marcaj (jak r2): fara limita de lungime", "if not isinstance(brut, str) or len(brut) > LIMITA_MARCAJ: return False", "if not isinstance(brut, str): return False"),
+    ("titlu (jak #1503 r1): frunza lunga participa la titlu", " if isinstance(x, str) and len(x) <= LIMITA_MARCAJ]", " if isinstance(x, str)]"),
 ]
 # 20270216a: „Info grup” in extractor (wa_extrage_rand.js) si ramura de grup din _JS_ADUCE / _JS_EXTINDE, prinsi de sectiunea 8 din test_wa_extrage_rand.mjs
 MUTANTI_GRUP_EXTRACTOR = [
@@ -708,6 +717,8 @@ def main():
         rau += mutanti(os.path.join(AICI, "wa_lista_propunere.py"), os.path.join(lucru, "wa_lista_propunere.py"), MUTANTI_LISTA,
                        lambda: ruleaza(lucru, "test_wa_lista_propunere"), "lista")
         rau += mutanti(os.path.join(AICI, "wa_colector.py"), os.path.join(lucru, "wa_colector.py"), MUTANTI_GRUP, lambda: ruleaza(lucru, "test_wa_grupuri"), "grupuri")
+        rau += mutanti(os.path.join(AICI, "wa_colector.py"), os.path.join(lucru, "wa_colector.py"), MUTANTI_GRUP_DEFENSIVI, lambda: ruleaza(lucru, "test_wa_grupuri"),
+                       "grupuri — garzi DEFENSIVE (intrari pe care extractorul nu le produce; in afara numaratorii comportamentale)")
         rau += mutanti(os.path.join(AICI, "wa_urmarire_erp.py"), os.path.join(lucru, "wa_urmarire_erp.py"), MUTANTI_URMARIRE,
                        lambda: ruleaza(lucru, "test_wa_urmarire_erp"), "urmarire")
         # marcajul de grup in browser (jak #1359 r1): proba Node fara jsdom; martorul intai

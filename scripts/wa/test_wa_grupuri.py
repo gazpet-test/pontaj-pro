@@ -360,6 +360,7 @@ class TitluComparabil(unittest.TestCase):
         self.assertTrue(g([TG.replace("  ", "\t"), MARCAJ], TG)); self.assertTrue(g([TG.replace("  ", " \n "), MARCAJ], TG))
         self.assertFalse(g(["Grup\tde proba - Lot2", MARCAJ], TG))
         y120, y121 = "y" * C.LIMITA_MARCAJ, "y" * (C.LIMITA_MARCAJ + 1)
+        # y121 ca text: verificare DEFENSIVA (jak #1503 r4) — extractorul trimite null pentru frunza lunga; vezi MUTANTI_GRUP_DEFENSIVI
         self.assertTrue(g([y120, MARCAJ], y120)); self.assertFalse(g([y121, MARCAJ], y121))
         self.assertFalse(g([None, MARCAJ], "<lung>")); self.assertFalse(g([None, MARCAJ], "None"))
 
