@@ -100,6 +100,9 @@ describe('preluarea din adresă (înaintea clienților Supabase și a Sentry)', 
     expect(a.acum()).toBe('/chat/')
     const b = adresa(`${ERP}/chat/c/12#mesaj-5`)
     expect(recuperareSpreParolaNoua(b.loc, b.hist)).toBeNull()
+    // pe adresa proprie a chat-ului: direct pe domeniul ERP, cu fragmentul întreg (o a doua mutare l-ar pierde)
+    const c = { loc: { hostname: 'chat.gazpet.ro', pathname: '/chat/', search: '', hash: `#token_hash=${TH}&type=recovery` }, hist: { state: null, replaceState() {} } }
+    expect(recuperareSpreParolaNoua(c.loc, c.hist)).toBe(`${ERP}/parola-noua?din=chat#token_hash=${TH}&type=recovery`)
     expect(b.apeluri).toEqual([])
   })
 })

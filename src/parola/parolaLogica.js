@@ -120,7 +120,9 @@ export function recuperareSpreParolaNoua(loc = globalThis.location, hist = globa
     if (!loc) return null
     const sursa = iaAdresaPastrata(fereastra) || loc
     if (!citesteFragmentRecuperare(sursa.hash, false)) { repuneAdresa(sursa, loc, hist); return null }
-    const tinta = `${CALE_PAROLA_NOUA}?din=chat${sursa.hash}`
+    // pe adresa proprie a chat-ului se merge direct pe domeniul ERP: a doua mutare (main.jsx) ar pierde fragmentul deja preluat
+    const peChat = !!normalHost(HOST_CHAT) && normalHost(loc.hostname) === normalHost(HOST_CHAT)
+    const tinta = `${peChat ? ORIGINE_ERP : ''}${CALE_PAROLA_NOUA}?din=chat${sursa.hash}`
     if (hist && typeof hist.replaceState === 'function') hist.replaceState(hist.state ?? null, '', String(sursa.pathname || '/') + String(sursa.search || ''))
     return tinta
   } catch { return null }

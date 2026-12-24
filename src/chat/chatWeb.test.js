@@ -4,7 +4,7 @@ import { describe, it, expect, vi } from 'vitest'
 vi.mock('../lib/supabase.js', () => ({ supabase: {} }))
 import { readFileSync, existsSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { esteHostChat, tintaRadacinaHostChat, legaturaChat, legaturaErp, HOST_CHAT, CALE_CHAT } from './chatHost.js'
+import { esteHostChat, tintaRadacinaHostChat, tintaErpDeLaHostChat, tintaChatDeLaErp, legaturaChat, legaturaErp, HOST_CHAT, CALE_CHAT } from './chatHost.js'
 import { laEvenimentAuthChat, confirmaIesireChat, numaraNetrimiseChat } from './chatSesiune.js'
 import { temaInitiala, CHEIE_TEMA } from './chatTema.jsx'
 import { titluFila, idDinRuta } from './ChatWebPagina.jsx'
@@ -20,13 +20,35 @@ const loc = (hostname, pathname = '/', search = '', hash = '') => ({ hostname, p
 const H = 'chat.exemplu.test'
 
 describe('adresa proprie a chat-ului (chatHost.js)', () => {
-  it('nealeasă încă: HOST_CHAT gol → nimic nu se redirecționează, legăturile rămân pe aceeași adresă', () => {
-    expect(HOST_CHAT).toBe('')
+  const ERP = new URL(ORIGINE_ERP).hostname
+  it('adresa aleasă e chat.gazpet.ro; pe alt host (previzualizare, local) nimic nu se redirecționează', () => {
+    expect(HOST_CHAT).toBe('chat.gazpet.ro')
     expect(CALE_CHAT).toBe('/chat/')
-    expect(esteHostChat(loc('oricare.test'))).toBe(false)
-    expect(tintaRadacinaHostChat(loc('oricare.test'))).toBeNull()
-    expect(legaturaChat()).toBe('/chat/')
-    expect(legaturaErp(loc('oricare.test'))).toBe('/')
+    expect(legaturaChat(loc(ERP, '/hr', '?t=1'))).toBe('https://chat.gazpet.ro/chat/')
+    expect(legaturaChat(loc(ERP), '')).toBe('/chat/')
+    expect(legaturaChat(null)).toBe('/chat/')
+    for (const h of ['pontaj-abc-proiect.vercel.app', 'localhost']) for (const c of ['/', '/hr', '/chat/', '/chat/c/4']) {
+      expect(tintaRadacinaHostChat(loc(h, c))).toBeNull()
+      expect(tintaErpDeLaHostChat(loc(h, c))).toBeNull()
+      expect(tintaChatDeLaErp(loc(h, c))).toBeNull()
+      expect(legaturaErp(loc(h, c))).toBe('/')
+      expect(legaturaChat(loc(h, c))).toBe('/chat/')
+    }
+  })
+  it('chat-ul deschis pe domeniul ERP → aceeași conversație pe adresa proprie; fără adresă aleasă rămâne pe loc', () => {
+    expect(tintaChatDeLaErp(loc(ERP, '/chat/c/4', '?a=1', '#x'))).toBe('https://chat.gazpet.ro/chat/c/4?a=1#x')
+    for (const c of ['/chat', '/chat/', '/chat.html']) expect(tintaChatDeLaErp(loc(ERP, c))).toBe('https://chat.gazpet.ro/chat/')
+    expect(tintaChatDeLaErp(loc(ERP, '/chat/'), '')).toBeNull()
+    expect(tintaChatDeLaErp(null)).toBeNull()
+  })
+  it('căile ERP-ului pe adresa chat-ului → domeniul principal; căile chat-ului rămân; fără buclă între cele două', () => {
+    expect(tintaErpDeLaHostChat(loc(HOST_CHAT, '/hr', '?t=2', '#y'))).toBe(`${ORIGINE_ERP}/hr?t=2#y`)
+    expect(tintaErpDeLaHostChat(loc(HOST_CHAT, '/chatarie'))).toBe(`${ORIGINE_ERP}/chatarie`)
+    for (const c of ['/', '/chat', '/chat.html', '/chat/', '/chat/c/4']) {
+      expect(tintaErpDeLaHostChat(loc(HOST_CHAT, c))).toBeNull()
+      expect(tintaChatDeLaErp(loc(HOST_CHAT, c))).toBeNull()
+    }
+    expect(tintaErpDeLaHostChat(loc(ERP, '/hr'))).toBeNull()
   })
   it('cu adresa aleasă: „/” (cu query / fragment) → /chat/; restul căilor nu se ating; alt host nu e afectat', () => {
     expect(tintaRadacinaHostChat(loc(H, '/'), H)).toBe('/chat/')
@@ -38,14 +60,24 @@ describe('adresa proprie a chat-ului (chatHost.js)', () => {
     expect(tintaRadacinaHostChat(null, H)).toBeNull()
   })
   it('legăturile: din ERP spre chat pe adresa proprie; din chat spre ERP pe domeniul principal', () => {
-    expect(legaturaChat(H)).toBe(`https://${H}/chat/`)
+    expect(legaturaChat(loc(ERP), H)).toBe(`https://${H}/chat/`)
     expect(legaturaErp(loc(H, '/chat/'), H)).toBe(`${ORIGINE_ERP}/`)
     expect(legaturaErp(loc('erp.exemplu.test', '/chat/'), H)).toBe('/')
   })
   it('main.jsx folosește garda înainte să pornească ERP-ul', () => {
     const m = readFileSync(rad('src/main.jsx'), 'utf8')
-    expect(m).toContain("import { tintaRadacinaHostChat } from './chat/chatHost.js'")
-    expect(m).toContain('const tintaErp = tintaRedirectHostPublic(window.location) || tintaRadacinaHostChat(window.location)')
+    expect(m).toContain("import { tintaRadacinaHostChat, tintaErpDeLaHostChat } from './chat/chatHost.js'")
+    expect(m).toContain('const tintaErp = tintaRedirectHostPublic(window.location) || tintaHostChat')
+    // codul portalului / tokenul semnăturii: ținta se ia înainte de curățarea adresei, altfel s-ar pierde la mutare
+    const t = m.indexOf('const tintaHostChat = tintaRadacinaHostChat(window.location) || tintaErpDeLaHostChat(window.location)')
+    expect(t).toBeGreaterThan(0)
+    expect(t).toBeLessThan(m.indexOf('\npreiaCodDinAdresa('))
+    expect(t).toBeLessThan(m.indexOf('\npreiaTokenSemnatura('))
+    expect(tintaErpDeLaHostChat(loc(HOST_CHAT, '/portal', '', '#cod=abc'))).toBe(`${ORIGINE_ERP}/portal#cod=abc`)
+    expect(tintaErpDeLaHostChat(loc(HOST_CHAT, '/s', '', '#tok'))).toBe(`${ORIGINE_ERP}/s#tok`)
+    const c = readFileSync(rad('src/chat/chatMain.jsx'), 'utf8')
+    expect(c.indexOf('tintaChatDeLaErp(window.location)')).toBeGreaterThan(0)
+    expect(c.indexOf('tintaChatDeLaErp(window.location)')).toBeLessThan(c.indexOf('ReactDOM.createRoot'))
     expect(m.indexOf('const tintaErp')).toBeLessThan(m.indexOf('ReactDOM.createRoot'))
   })
 })
@@ -217,9 +249,17 @@ describe('aplicația proprie: chat.html, Vite, vercel.json, manifest, iconițe',
   it('panoul din ERP folosește aceleași componente și are legătura spre Chat Web', () => {
     const p = readFileSync(rad('src/InternalChat.jsx'), 'utf8')
     expect(p).toContain('<CorpConversatie ')
-    expect(p).toContain('href={legaturaChat()}')
+    expect(p).toContain('href={legaturaChat(window.location)}')
     // pagina nu montează panoul ERP
     expect(readFileSync(rad('src/chat/ChatWebPagina.jsx'), 'utf8')).not.toContain('InternalChat')
     expect(readFileSync(rad('src/chat/chatMain.jsx'), 'utf8')).not.toMatch(/\/App\.jsx|InternalChat/)
+  })
+})
+
+describe('iPhone: pagina nu se mărește singură la atingerea unui câmp', () => {
+  it('chat.html dă câmpurilor de scris cel puțin 16px pe ecrane tactile, fără să blocheze mărirea făcută de om', () => {
+    const h = readFileSync(rad('chat.html'), 'utf8')
+    expect(h).toMatch(/@media \(pointer: coarse\) \{ input, textarea, select \{ font-size: 16px !important; \} \}/)
+    expect(h).not.toMatch(/user-scalable\s*=\s*no|maximum-scale/i)
   })
 })
