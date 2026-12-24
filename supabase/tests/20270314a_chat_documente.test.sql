@@ -146,6 +146,8 @@ SELECT pg_temp.egal(pg_temp.urca(upper(pg_temp.ob('cx', 8, 'pdf')), 'c314a000-00
 SELECT pg_temp.egal(pg_temp.urca(pg_temp.g('cx') || '/sub/e314a000-0000-4000-8000-000000000008.pdf', 'c314a000-0000-4000-8000-000000000002', pg_temp.meta(1, pg_temp.g('mime_pdf'))), '42501', 'I subdosar = refuz');
 SELECT pg_temp.egal(pg_temp.urca('0' || pg_temp.ob('cx', 8, 'pdf'), 'c314a000-0000-4000-8000-000000000002', pg_temp.meta(1, pg_temp.g('mime_pdf'))), '42501', 'I chat cu 0 in fata = refuz');
 SELECT pg_temp.egal(pg_temp.urca(pg_temp.ob('cz', 8, 'pdf'), 'c314a000-0000-4000-8000-000000000002', pg_temp.meta(1, pg_temp.g('mime_pdf'))), '42501', 'I in chat-ul altora (Z) = refuz');
+SELECT pg_temp.ca('c314a000-0000-4000-8000-000000000003', 'authenticated');
+SELECT pg_temp.egal(pg_temp.urca(pg_temp.ob('cx', 11, 'pdf'), 'c314a000-0000-4000-8000-000000000003', pg_temp.meta(100, pg_temp.g('mime_pdf'))), '00000', 'I B (membru) incarca un pdf (ramane netrimis)');
 SELECT pg_temp.ca('c314a000-0000-4000-8000-000000000004', 'authenticated');
 SELECT pg_temp.egal(pg_temp.urca(pg_temp.ob('cx', 9, 'pdf'), 'c314a000-0000-4000-8000-000000000004', pg_temp.meta(1, pg_temp.g('mime_pdf'))), '42501', 'I nemembrul nu incarca in X');
 SELECT pg_temp.ca(NULL, 'anon');
@@ -196,9 +198,15 @@ SELECT pg_temp.egal((SELECT m.chat_id::text || '|' || m.sender_id::text || '|' |
 SELECT pg_temp.egal((SELECT d.chat_id::text || '|' || d.cale || '|' || d.nume || '|' || d.extensie || '|' || d.mime || '|' || d.marime::text
   FROM public.chat_documente d WHERE d.mesaj_id = pg_temp.g('m1')::bigint),
   pg_temp.g('cx') || '|' || pg_temp.ob('cx', 1, 'pdf') || '|Raport final.pdf|pdf|application/pdf|1234', 'T documentul: nume curatat, tip si marime din Storage');
--- cheia refolosita
+-- cheia refolosita (L04: aceeasi cheie + aceeasi cerere canonica = acelasi mesaj; orice camp semantic diferit = 23505)
 SELECT pg_temp.ca('c314a000-0000-4000-8000-000000000002', 'authenticated');
-SELECT pg_temp.egal(pg_temp.trimite('cx', pg_temp.ob('cx', 1, 'pdf'), 'alt nume.pdf', 'f314a000-0000-4000-8000-000000000011'), pg_temp.g('m1'), 'T aceeasi cheie + acelasi document = acelasi mesaj');
+SELECT pg_temp.egal(pg_temp.trimite('cx', pg_temp.ob('cx', 1, 'pdf'), 'C:' || chr(92) || 'Users' || chr(92) || 'x' || chr(92) || 'Raport  final' || chr(8238) || '.pdf',
+  'f314a000-0000-4000-8000-000000000011'), pg_temp.g('m1'), 'T reluarea identica = acelasi mesaj');
+SELECT pg_temp.egal(pg_temp.trimite('cx', pg_temp.ob('cx', 1, 'pdf'), 'Raport final.pdf', 'f314a000-0000-4000-8000-000000000011'), pg_temp.g('m1'),
+  'T reluarea cu acelasi nume dupa curatare = acelasi mesaj');
+SELECT pg_temp.egal(pg_temp.trimite('cx', pg_temp.ob('cx', 1, 'pdf'), 'alt nume.pdf', 'f314a000-0000-4000-8000-000000000011'), 'EROARE 23505', 'T aceeasi cheie, alt nume = 23505');
+SELECT pg_temp.egal(pg_temp.trimite('cx', pg_temp.ob('cx', 1, 'pdf'), 'Raport final.pdf', 'f314a000-0000-4000-8000-000000000011', pg_temp.g('my')), 'EROARE 23505',
+  'T aceeasi cheie, alt citat = 23505');
 SELECT pg_temp.egal(pg_temp.trimite('cx', pg_temp.ob('cx', 5, 'pdf'), 'b.pdf', 'f314a000-0000-4000-8000-000000000011'), 'EROARE 23505', 'T aceeasi cheie, alt document = 23505');
 SELECT pg_temp.egal(pg_temp.trimite('cx', pg_temp.ob('cx', 1, 'pdf'), 'a.pdf', 'f314a000-0000-4000-8000-000000000012'), 'EROARE 23505', 'T alt mesaj cu fisierul deja trimis = 23505');
 SELECT pg_temp.egal(pg_temp.trimite('cx', pg_temp.ob('cx', 5, 'pdf'), 'b.pdf', 'f314a000-0000-4000-8000-000000000013', pg_temp.g('my')), 'EROARE 23503', 'T citat din alt chat = 23503');
@@ -213,6 +221,28 @@ SELECT pg_temp.tine('m7', pg_temp.trimite('cx', pg_temp.ob('cx', 7, 'zip'), 'arh
 SELECT pg_temp.ca(NULL, 'postgres');
 SELECT pg_temp.egal((SELECT d.nume || '|' || m.reply_to_id::text FROM public.chat_documente d JOIN public.chat_messages m ON m.id = d.mesaj_id WHERE d.mesaj_id = pg_temp.g('m2')::bigint),
   'Situație lucrări – martie.xlsx|' || pg_temp.g('m1'), 'T diacriticele raman; citatul din acelasi chat merge');
+-- amprenta cererii, calculata independent: chat | cale | numele curatat | citatul cerut (pastrata pe document, nu citita din mesaj)
+SELECT pg_temp.egal((SELECT d.cerere_md5 FROM public.chat_documente d WHERE d.mesaj_id = pg_temp.g('m2')::bigint),
+  md5(pg_temp.g('cx') || '|' || pg_temp.ob('cx', 2, 'xlsx') || '|Situație lucrări – martie.xlsx|' || pg_temp.g('m1')), 'T amprenta cererii pe document');
+SELECT pg_temp.egal((SELECT d.cerere_md5 FROM public.chat_documente d WHERE d.mesaj_id = pg_temp.g('m1')::bigint),
+  md5(pg_temp.g('cx') || '|' || pg_temp.ob('cx', 1, 'pdf') || '|Raport final.pdf|'), 'T amprenta cererii fara citat');
+SELECT pg_temp.ca('c314a000-0000-4000-8000-000000000002', 'authenticated');
+SELECT pg_temp.egal(pg_temp.trimite('cx', pg_temp.ob('cx', 2, 'xlsx'), 'Situație lucrări – martie.xlsx', 'f314a000-0000-4000-8000-000000000021', pg_temp.g('m1')), pg_temp.g('m2'),
+  'T reluarea identica cu citat = acelasi mesaj');
+SELECT pg_temp.egal(pg_temp.trimite('cx', pg_temp.ob('cx', 2, 'xlsx'), 'Situație lucrări – martie.xlsx', 'f314a000-0000-4000-8000-000000000021'), 'EROARE 23505',
+  'T reluarea fara citatul cerut initial = 23505');
+SELECT pg_temp.ca(NULL, 'postgres');
+-- lacatul comun trimitere / stergere (L01 / L06): luat pe calea exacta (aceeasi forma in fn_chatdoc_trimite si fn_chatdoc_permis); tinut pana la
+-- finalul tranzactiei testului. Concurenta reala (doua sesiuni) = scriptul de clona.
+SELECT pg_temp.egal((SELECT count(*)::text FROM pg_locks l WHERE l.locktype = 'advisory' AND l.pid = pg_backend_pid() AND l.objsubid = 2
+  AND l.classid::bigint = (hashtext('chat-documente')::bigint & 4294967295) AND l.objid::bigint = (hashtext(pg_temp.ob('cx', 2, 'xlsx'))::bigint & 4294967295)), '1',
+  'T trimiterea ia lacatul caii');
+SELECT pg_temp.egal((SELECT count(*)::text FROM pg_locks l WHERE l.locktype = 'advisory' AND l.pid = pg_backend_pid() AND l.objsubid = 2
+  AND l.classid::bigint = (hashtext('chat-documente')::bigint & 4294967295) AND l.objid::bigint = (hashtext(pg_temp.ob('cx', 77, 'pdf'))::bigint & 4294967295)), '0',
+  'T fara trimitere / stergere pe o cale = fara lacat (control)');
+SELECT pg_temp.egal((SELECT string_agg(p.proname::text || ':' || p.provolatile::text, ',' ORDER BY p.proname) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
+  AND p.proname IN ('fn_chatdoc_permis', 'fn_chatdoc_trimite')), 'fn_chatdoc_permis:v,fn_chatdoc_trimite:v',
+  'T functiile cu lacat sunt VOLATILE (instantaneu nou dupa asteptare)');
 SELECT pg_temp.egal((SELECT char_length(d.nume)::text || '|' || (SELECT d2.nume FROM public.chat_documente d2 WHERE d2.mesaj_id = pg_temp.g('m6')::bigint)
   FROM public.chat_documente d WHERE d.mesaj_id = pg_temp.g('m5')::bigint), '200|Plan.DWG', 'T 200 de caractere trec; extensia cu majuscule in nume e aceeasi');
 
@@ -234,7 +264,7 @@ SELECT pg_temp.egal(pg_temp.v(format('SELECT public.fn_chatdoc_permis(%L, NULL, 
 
 -- ================================================================ W: fara scrieri ale clientilor; CHECK-urile ======================================
 SELECT pg_temp.ca('c314a000-0000-4000-8000-000000000002', 'authenticated');
-SELECT pg_temp.egal(pg_temp.st(format($q$INSERT INTO public.chat_documente (chat_id, mesaj_id, cale, nume, extensie, mime, marime) VALUES (%s, NULL, %L, 'x.pdf', 'pdf', 'application/pdf', 1)$q$,
+SELECT pg_temp.egal(pg_temp.st(format($q$INSERT INTO public.chat_documente (chat_id, mesaj_id, cale, nume, extensie, mime, marime, cerere_md5) VALUES (%s, NULL, %L, 'x.pdf', 'pdf', 'application/pdf', 1, md5('x'))$q$,
   pg_temp.g('cx'), pg_temp.ob('cx', 30, 'pdf'))), '42501', 'W clientul nu insereaza documente');
 SELECT pg_temp.egal(pg_temp.nr(format($q$UPDATE public.chat_documente SET nume = 'schimbat.pdf' WHERE mesaj_id = %s$q$, pg_temp.g('m1'))), 'EROARE 42501', 'W clientul nu schimba documente');
 SELECT pg_temp.egal(pg_temp.nr(format('DELETE FROM public.chat_documente WHERE mesaj_id = %s', pg_temp.g('m1'))), 'EROARE 42501', 'W clientul nu sterge documente');
@@ -247,25 +277,32 @@ SELECT pg_temp.egal((SELECT string_agg(r || ':' || p, ',' ORDER BY r, p) FROM un
   'authenticated:SELECT,service_role:SELECT', 'W drepturile pe chat_documente: doar citire (authenticated, service_role)');
 SELECT pg_temp.egal((SELECT string_agg(r || ':' || p, ',' ORDER BY r, p) FROM unnest(ARRAY['anon', 'authenticated', 'service_role']) r,
   unnest(ARRAY['SELECT', 'UPDATE', 'USAGE']) p WHERE has_sequence_privilege(r, 'public.chat_documente_id_seq', p)), NULL, 'W secventa: niciun drept pentru clienti');
-SELECT pg_temp.egal(pg_temp.st(format($q$INSERT INTO public.chat_documente (chat_id, mesaj_id, cale, nume, extensie, mime, marime) VALUES (%s, NULL, %L, ' x.pdf', 'pdf', 'application/pdf', 1)$q$,
+SELECT pg_temp.egal(pg_temp.st(format($q$INSERT INTO public.chat_documente (chat_id, mesaj_id, cale, nume, extensie, mime, marime, cerere_md5) VALUES (%s, NULL, %L, ' x.pdf', 'pdf', 'application/pdf', 1, md5('x'))$q$,
   pg_temp.g('cx'), pg_temp.ob('cx', 31, 'pdf'))), '23514', 'W CHECK: numele necuratat');
-SELECT pg_temp.egal(pg_temp.st(format($q$INSERT INTO public.chat_documente (chat_id, mesaj_id, cale, nume, extensie, mime, marime) VALUES (%s, NULL, %L, 'x.pdf', 'pdf', 'application/pdf', 0)$q$,
+SELECT pg_temp.egal(pg_temp.st(format($q$INSERT INTO public.chat_documente (chat_id, mesaj_id, cale, nume, extensie, mime, marime, cerere_md5) VALUES (%s, NULL, %L, 'x.pdf', 'pdf', 'application/pdf', 0, md5('x'))$q$,
   pg_temp.g('cx'), pg_temp.ob('cx', 31, 'pdf'))), '23514', 'W CHECK: marimea 0');
-SELECT pg_temp.egal(pg_temp.st(format($q$INSERT INTO public.chat_documente (chat_id, mesaj_id, cale, nume, extensie, mime, marime) VALUES (%s, NULL, %L, 'x.pdf', 'pdf', 'text/html', 1)$q$,
+SELECT pg_temp.egal(pg_temp.st(format($q$INSERT INTO public.chat_documente (chat_id, mesaj_id, cale, nume, extensie, mime, marime, cerere_md5) VALUES (%s, NULL, %L, 'x.pdf', 'pdf', 'text/html', 1, md5('x'))$q$,
   pg_temp.g('cx'), pg_temp.ob('cx', 31, 'pdf'))), '23514', 'W CHECK: tipul altul decat al extensiei');
-SELECT pg_temp.egal(pg_temp.st(format($q$INSERT INTO public.chat_documente (chat_id, mesaj_id, cale, nume, extensie, mime, marime) VALUES (%s, NULL, %L, 'x.exe', 'exe', 'application/zip', 1)$q$,
+SELECT pg_temp.egal(pg_temp.st(format($q$INSERT INTO public.chat_documente (chat_id, mesaj_id, cale, nume, extensie, mime, marime, cerere_md5) VALUES (%s, NULL, %L, 'x.exe', 'exe', 'application/zip', 1, md5('x'))$q$,
   pg_temp.g('cx'), pg_temp.ob('cx', 31, 'exe'))), '23514', 'W CHECK: extensie nepermisa');
-SELECT pg_temp.egal(pg_temp.st(format($q$INSERT INTO public.chat_documente (chat_id, mesaj_id, cale, nume, extensie, mime, marime) VALUES (%s, NULL, %L, 'x.pdf', 'pdf', 'application/pdf', 1)$q$,
+SELECT pg_temp.egal(pg_temp.st(format($q$INSERT INTO public.chat_documente (chat_id, mesaj_id, cale, nume, extensie, mime, marime, cerere_md5) VALUES (%s, NULL, %L, 'x.pdf', 'pdf', 'application/pdf', 1, md5('x'))$q$,
   pg_temp.g('cx'), pg_temp.ob('cy', 31, 'pdf'))), '23514', 'W CHECK: calea altui chat');
-SELECT pg_temp.egal(pg_temp.st(format($q$INSERT INTO public.chat_documente (chat_id, mesaj_id, cale, nume, extensie, mime, marime) VALUES (%s, %s, %L, 'x.pdf', 'pdf', 'application/pdf', 1)$q$,
+SELECT pg_temp.egal(pg_temp.st(format($q$INSERT INTO public.chat_documente (chat_id, mesaj_id, cale, nume, extensie, mime, marime, cerere_md5) VALUES (%s, %s, %L, 'x.pdf', 'pdf', 'application/pdf', 1, md5('x'))$q$,
   pg_temp.g('cx'), pg_temp.g('my'), pg_temp.ob('cx', 31, 'pdf'))), '23503', 'W FK: documentul (X) si mesajul (Y) in chat-uri diferite');
-SELECT pg_temp.egal(pg_temp.st(format($q$INSERT INTO public.chat_documente (chat_id, mesaj_id, cale, nume, extensie, mime, marime) VALUES (%s, %s, %L, 'x.pdf', 'pdf', 'application/pdf', 1)$q$,
+SELECT pg_temp.egal(pg_temp.st(format($q$INSERT INTO public.chat_documente (chat_id, mesaj_id, cale, nume, extensie, mime, marime, cerere_md5) VALUES (%s, %s, %L, 'x.pdf', 'pdf', 'application/pdf', 1, md5('x'))$q$,
   pg_temp.g('cx'), pg_temp.g('m1'), pg_temp.ob('cx', 31, 'pdf'))), '23505', 'W un singur document pe mesaj');
+SELECT pg_temp.egal(pg_temp.st(format($q$INSERT INTO public.chat_documente (chat_id, mesaj_id, cale, nume, extensie, mime, marime, cerere_md5) VALUES (%s, NULL, %L, 'x.pdf', 'pdf', 'application/pdf', 1, 'nu-e-md5')$q$,
+  pg_temp.g('cx'), pg_temp.ob('cx', 31, 'pdf'))), '23514', 'W CHECK: amprenta cererii in forma md5');
 
 -- ================================================================ D: stergeri ===================================================================
 SELECT pg_temp.ca('c314a000-0000-4000-8000-000000000002', 'authenticated');
 SELECT pg_temp.egal(pg_temp.sterge(pg_temp.ob('cx', 1, 'pdf')), '0', 'D A nu sterge fisierul unui mesaj existent');
 SELECT pg_temp.egal(pg_temp.sterge(pg_temp.ob('cx', 3, 'pdf')), '1', 'D A sterge propriul fisier netrimis');
+SELECT pg_temp.ca(NULL, 'postgres');
+SELECT pg_temp.egal((SELECT count(*)::text FROM pg_locks l WHERE l.locktype = 'advisory' AND l.pid = pg_backend_pid() AND l.objsubid = 2
+  AND l.classid::bigint = (hashtext('chat-documente')::bigint & 4294967295) AND l.objid::bigint = (hashtext(pg_temp.ob('cx', 3, 'pdf'))::bigint & 4294967295)), '1',
+  'D stergerea ia lacatul caii (acelasi cu trimiterea)');
+SELECT pg_temp.ca('c314a000-0000-4000-8000-000000000002', 'authenticated');
 SELECT pg_temp.ca('c314a000-0000-4000-8000-000000000003', 'authenticated');
 SELECT pg_temp.egal(pg_temp.sterge(pg_temp.ob('cx', 4, 'pdf')), '0', 'D B nu sterge fisierul netrimis al lui A');
 SELECT pg_temp.egal(pg_temp.sterge(pg_temp.ob('cx', 1, 'pdf')), '0', 'D B nu sterge fisierul trimis de A');
@@ -297,6 +334,8 @@ DELETE FROM public.chat_members WHERE chat_id = pg_temp.g('cx')::bigint AND user
 SELECT pg_temp.ca('c314a000-0000-4000-8000-000000000003', 'authenticated');
 SELECT pg_temp.egal(pg_temp.vede(pg_temp.ob('cx', 1, 'pdf')), '0', 'D membrul scos nu mai vede fisierul');
 SELECT pg_temp.egal(pg_temp.v(format('SELECT count(*)::text FROM public.chat_documente WHERE chat_id = %s', pg_temp.g('cx'))), '0', 'D membrul scos nu mai vede documentele');
+SELECT pg_temp.egal(pg_temp.vede(pg_temp.ob('cx', 11, 'pdf')), '0', 'D membrul scos nu-si mai vede fisierul netrimis');
+SELECT pg_temp.egal(pg_temp.sterge(pg_temp.ob('cx', 11, 'pdf')), '0', 'D membrul scos nu-si mai sterge fisierul netrimis');
 
 -- ================================================================ S: modificare, politica larga, alt bucket ======================================
 SELECT pg_temp.ca('c314a000-0000-4000-8000-000000000002', 'authenticated');
@@ -319,17 +358,22 @@ SELECT pg_temp.egal(pg_temp.nr(format('UPDATE storage.objects SET name = %L WHER
 SELECT pg_temp.ca(NULL, 'anon');
 SELECT pg_temp.egal(pg_temp.v($$SELECT count(*)::text FROM storage.objects WHERE bucket_id = 'chat-documente'$$), '0', 'S larga: anon tot nu vede');
 -- o stergere FARA WHERE nu cere dreptul de citire (politica SELECT nu se aplica): o decide doar regula de stergere. Ruleaza in tranzactia
--- testului (anulata la final): fisierele chat-ului X trebuie sa ramana toate 7
+-- testului (anulata la final): fisierele chat-ului X trebuie sa ramana toate 8
 SELECT pg_temp.ca('c314a000-0000-4000-8000-000000000004', 'authenticated');
 SELECT pg_temp.ok(pg_temp.nr('DELETE FROM storage.objects') NOT LIKE 'EROARE%', 'S larga: stergerea fara WHERE a nemembrului ruleaza (anulata la final)');
 SELECT pg_temp.ca(NULL, 'postgres');
-SELECT pg_temp.egal((SELECT count(*)::text FROM storage.objects WHERE bucket_id = 'chat-documente' AND name LIKE pg_temp.g('cx') || '/%'), '7',
+SELECT pg_temp.egal((SELECT count(*)::text FROM storage.objects WHERE bucket_id = 'chat-documente' AND name LIKE pg_temp.g('cx') || '/%'), '8',
   'S larga: nemembrul n-a sters niciun fisier al chat-ului (nici netrimisele altuia)');
+SELECT pg_temp.ca('c314a000-0000-4000-8000-000000000003', 'authenticated');
+SELECT pg_temp.ok(pg_temp.nr('DELETE FROM storage.objects') NOT LIKE 'EROARE%', 'S larga: stergerea fara WHERE a fostului membru ruleaza (anulata la final)');
+SELECT pg_temp.ca(NULL, 'postgres');
+SELECT pg_temp.egal((SELECT count(*)::text FROM storage.objects WHERE bucket_id = 'chat-documente' AND name = pg_temp.ob('cx', 11, 'pdf')), '1',
+  'S larga: fostul membru nu-si sterge fisierul netrimis nici fara WHERE');
 SELECT pg_temp.ca('c314a000-0000-4000-8000-000000000002', 'authenticated');
 SELECT pg_temp.ok(pg_temp.nr('DELETE FROM storage.objects') NOT LIKE 'EROARE%', 'S larga: stergerea fara WHERE a autorului ruleaza (anulata la final)');
 SELECT pg_temp.ca(NULL, 'postgres');
 SELECT pg_temp.egal((SELECT string_agg(right(name, 8), ',' ORDER BY name) FROM storage.objects WHERE bucket_id = 'chat-documente' AND name LIKE pg_temp.g('cx') || '/%'),
-  '0001.pdf,002.xlsx,0005.pdf,0006.dwg,0007.zip',
+  '0001.pdf,002.xlsx,0005.pdf,0006.dwg,0007.zip,0011.pdf',
   'S larga: dupa stergerile fara WHERE raman doar fisierele trimise (si cele ale mesajelor sterse); netrimisele autorului (4, 10) au plecat');
 DROP POLICY test_314a_larga ON storage.objects;
 -- stergerea unui chat (owner, cale de azi): documentele lui pleaca odata cu el

@@ -129,8 +129,8 @@ if (ruleaza('t2')) {
     for (const [nume, sql, undo, re] of [
       ['fisier in bucket', `INSERT INTO storage.objects (bucket_id, name, owner_id) VALUES ('chat-documente', '1/e0000000-0000-4000-8000-000000000001.pdf', 'd0000000-0000-4000-8000-000000000002')`,
         `SELECT set_config('storage.allow_delete_query', 'true', false); DELETE FROM storage.objects WHERE bucket_id = 'chat-documente'; SELECT set_config('storage.allow_delete_query', 'false', false)`, /fisiere in bucket/],
-      ['document trimis', `INSERT INTO public.chat_documente (chat_id, mesaj_id, cale, nume, extensie, mime, marime)
-          SELECT 1, min(id), '1/e0000000-0000-4000-8000-000000000002.pdf', 'a.pdf', 'pdf', 'application/pdf', 1 FROM public.chat_messages WHERE chat_id = 1`,
+      ['document trimis', `INSERT INTO public.chat_documente (chat_id, mesaj_id, cale, nume, extensie, mime, marime, cerere_md5)
+          SELECT 1, min(id), '1/e0000000-0000-4000-8000-000000000002.pdf', 'a.pdf', 'pdf', 'application/pdf', 1, md5('x') FROM public.chat_messages WHERE chat_id = 1`,
         'DELETE FROM public.chat_documente', /documente trimise/],
       ['politica Storage scoasa', 'DROP POLICY chat_documente_r_citire ON storage.objects',
         `CREATE POLICY chat_documente_r_citire ON storage.objects AS RESTRICTIVE FOR SELECT TO anon, authenticated USING ((bucket_id IS DISTINCT FROM 'chat-documente'::text) OR public.fn_chatdoc_permis(name, owner_id, 'select'))`, /deriva/],
@@ -205,8 +205,16 @@ const MUTANTI = [
   ['Storage citire si pentru mesaj sters', () => inloc(fn('fn_chatdoc_permis'), 'AND EXISTS (SELECT 1 FROM public.chat_messages m WHERE m.id = v_doc.mesaj_id AND m.deleted = false)', '')],
   ['Storage citire pentru orice autentificat', () => inloc(fn('fn_chatdoc_permis'), "AND (coalesce(public.fn_is_chat_member(v_chat, v_uid), false) OR coalesce(public.fn_is_app_owner(v_uid), false));", ';')],
   ['Storage netrimis vizibil tuturor membrilor', () => inloc(fn('fn_chatdoc_permis'), 'RETURN p_owner_id IS NOT NULL AND p_owner_id = v_uid::text AND coalesce(public.fn_is_chat_member(v_chat, v_uid), false);', 'RETURN coalesce(public.fn_is_chat_member(v_chat, v_uid), false);')],
-  ['Storage stergere si a fisierelor trimise', () => inloc(fn('fn_chatdoc_permis'), 'AND NOT FOUND;', ';')],
-  ['Storage stergere de oricine', () => inloc(fn('fn_chatdoc_permis'), 'RETURN p_owner_id IS NOT NULL AND p_owner_id = v_uid::text AND NOT FOUND;', 'RETURN NOT FOUND;')],
+  ['Storage stergere si a fisierelor trimise', () => inloc(fn('fn_chatdoc_permis'), 'RETURN NOT EXISTS (SELECT 1 FROM public.chat_documente d WHERE d.cale = p_name);', 'RETURN true;')],
+  ['Storage stergere de oricine', () => inloc(fn('fn_chatdoc_permis'), 'IF p_owner_id IS NULL OR p_owner_id IS DISTINCT FROM v_uid::text OR NOT coalesce(', 'IF NOT coalesce(')],
+  ['Storage stergere si de fostul membru', () => inloc(fn('fn_chatdoc_permis'), ' OR NOT coalesce(public.fn_is_chat_member(v_chat, v_uid), false) THEN\n      RETURN false;', ' THEN\n      RETURN false;')],
+  ['Storage stergere fara lacatul caii', () => inloc(fn('fn_chatdoc_permis'), "    PERFORM pg_advisory_xact_lock(hashtext('chat-documente'), hashtext(p_name));\n", '')],
+  ['Storage functia politicii STABLE (instantaneul vechi dupa asteptare)', () => inloc(fn('fn_chatdoc_permis'), 'LANGUAGE plpgsql VOLATILE SECURITY DEFINER', 'LANGUAGE plpgsql STABLE SECURITY DEFINER')],
+  ['trimite fara lacatul caii', () => inloc(fn('fn_chatdoc_trimite'), "  PERFORM pg_advisory_xact_lock(hashtext('chat-documente'), hashtext(p_cale));\n", '')],
+  ['trimite cu lacatul pe alta cheie decat stergerea', () => inloc(fn('fn_chatdoc_trimite'), "hashtext('chat-documente'), hashtext(p_cale));", "hashtext('chat-documente'), hashtext(p_cale || '#'));")],
+  ['amprenta cererii fara nume', () => inloc(fn('fn_chatdoc_trimite'), " || '|' || public.fn_chatdoc_nume_curat(p_nume)", '')],
+  ['amprenta cererii fara citat', () => inloc(fn('fn_chatdoc_trimite'), " || '|' || coalesce(p_reply_to_id::text, '')", '')],
+  ['amprenta cererii fara CHECK de forma', () => 'ALTER TABLE public.chat_documente DROP CONSTRAINT chat_documente_cerere_forma'],
   ['Storage fara stratul restrictiv de citire', () => 'DROP POLICY chat_documente_r_citire ON storage.objects'],
   ['Storage fara stratul restrictiv de incarcare', () => 'DROP POLICY chat_documente_r_incarcare ON storage.objects'],
   ['Storage fara stratul restrictiv de modificare', () => 'DROP POLICY chat_documente_r_modificare ON storage.objects'],
@@ -218,7 +226,7 @@ const MUTANTI = [
   ['trimite fara marimea obligatorie in metadate', () => inloc(fn('fn_chatdoc_trimite'), "IF jsonb_typeof(v_meta -> 'size') IS DISTINCT FROM 'number' OR (v_meta ->> 'size') !~ '^[0-9]{1,12}$' THEN", "IF false THEN") .replace('v_marime := (v_meta ->> \'size\')::bigint;', "v_marime := coalesce((v_meta ->> 'size')::bigint, 1);")],
   ['trimite cu numele din client (necuratat)', () => inloc(fn('fn_chatdoc_trimite'), 'v_nume := public.fn_chatdoc_nume_curat(p_nume);', 'v_nume := p_nume;')],
   ['trimite fara extensia numelui', () => inloc(fn('fn_chatdoc_trimite'), " OR lower(substring(v_nume FROM '[.]([A-Za-z0-9]{1,10})$')) IS DISTINCT FROM v_ext THEN", ' THEN') + '; ALTER TABLE public.chat_documente DROP CONSTRAINT chat_documente_nume_forma'],
-  ['trimite: cheia refolosita intoarce mesajul vechi si pentru alt document', () => inloc(fn('fn_chatdoc_trimite'), 'IF v_vechi.chat_id = p_chat_id AND v_vechi.cale IS NOT DISTINCT FROM p_cale THEN', 'IF true THEN')],
+  ['trimite: cheia refolosita intoarce mesajul vechi si pentru alt document', () => inloc(fn('fn_chatdoc_trimite'), 'IF v_vechi.cerere_md5 IS NOT DISTINCT FROM v_cerere THEN', 'IF true THEN')],
   ['trimite: calea fara chat-ul', () => inloc(fn('fn_chatdoc_trimite'), "IF p_cale !~ ('^' || p_chat_id::text || '/", "IF p_cale !~ ('^[0-9]+/")
     + '; ALTER TABLE public.chat_documente DROP CONSTRAINT chat_documente_cale_forma'],
   ['fisierul in doua mesaje', () => inloc(fn('fn_chatdoc_trimite'), 'IF EXISTS (SELECT 1 FROM public.chat_documente d WHERE d.cale = p_cale) THEN', 'IF false THEN') + '; ALTER TABLE public.chat_documente DROP CONSTRAINT chat_documente_cale_key'],

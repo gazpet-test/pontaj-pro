@@ -14,19 +14,23 @@
 --   2. fn_chatdoc_trimite(p_chat_id, p_cale, p_nume, p_client_id, p_reply_to_id): ATOMIC (L02) mesajul + documentul. Verifica: JWT, membru
 --      ACTUAL al chat-ului, calea in forma exacta a chat-ului, fisierul EXISTA in bucket si e incarcat de apelant (owner_id), marimea si tipul
 --      din metadatele Storage (nu din client) = lista pozitiva, numele curatat cu aceeasi extensie. Mesajul are textul "<agrafa> <nume>" (lista
---      de conversatii, notificarile si ecranele vechi il arata asa). Idempotenta (L04): aceeasi cheie client_id + acelasi document = acelasi
---      mesaj (id-ul lui); aceeasi cheie cu alt continut = 23505.
---   3. Storage chat-documente (bucket NOU, privat, 25 MiB, lista pozitiva de tipuri; fara html, svg, js, exe, macro-uri): citire = membrii actuali
+--      de conversatii, notificarile si ecranele vechi il arata asa). Idempotenta (L04): aceeasi cheie client_id + aceeasi cerere (amprenta
+--      cerere_md5: chat, cale, numele curatat, citatul) = acelasi mesaj (id-ul lui); aceeasi cheie cu alta cerere = 23505. Trimiterea si
+--      stergerea fisierului se serializeaza pe acelasi lacat consultativ al caii (un mesaj nu ramane fara fisier).
+--   3. Storage chat-documente (bucket NOU, privat, 25 MiB, lista pozitiva de tipuri dupa EXTENSIE: fara html, svg, js, exe, docm / xlsm; continutul
+--      fisierului NU se poate inspecta din baza de date - risc declarat in docs, decizie separata): citire = membrii actuali
 --      (+ owner-ul) pentru documentele mesajelor nesterse; un fisier inca netrimis il vede doar cel care l-a incarcat (cat e membru); incarcare =
---      membrii, doar in dosarul chat-ului, calea exacta; stergere = autorul, DOAR un fisier netrimis;
+--      membrii, doar in dosarul chat-ului, calea exacta; stergere = autorul, membru actual, DOAR un fisier netrimis;
 --      fara modificare / mutare; straturi RESTRICTIVE pentru anon / authenticated (o politica permisiva larga a altui modul nu deschide bucket-ul).
 --   4. Functiile: fn_chatdoc_mime (lista pozitiva extensie -> tip, O singura definitie L19: CHECK, RPC, bucket, testul de paritate cu ecranul),
 --      fn_chatdoc_nume_curat (curatarea numelui, aceeasi regula ca ecranul - test de paritate), fn_chatdoc_permis (politicile Storage),
 --      fn_chatdoc_trimite (RPC). Numele NU incep cu fn_chat_ (ca sa ramana in afara amprentei 20270312a).
 -- Identitate (L08): auth.uid(); NULL = refuz. Coloanele randului (cale, nume, tip, marime, chat, mesaj) le scrie DOAR serverul.
 -- Ordinea lock-urilor (L06): migrarea / revenirea: chat_messages -> internal_chats (SHARE ROW EXCLUSIVE, pentru FK-uri) -> storage.objects
---   (ACCESS EXCLUSIVE, politicile) -> storage.buckets (doar randul nou; PK-ul prinde o creare concurenta). fn_chatdoc_trimite: randul mesajului (INSERT; KEY SHARE pe chat / cont /
---   mesajul citat) -> randul documentului (INSERT; KEY SHARE pe chat / mesaj); obiectul Storage doar citit.
+--   (ACCESS EXCLUSIVE, politicile) -> storage.buckets (doar randul nou; PK-ul prinde o creare concurenta). fn_chatdoc_trimite: lacatul
+--   consultativ al caii -> randul mesajului (INSERT; KEY SHARE pe chat / cont / mesajul citat) -> randul documentului (INSERT; KEY SHARE pe
+--   chat / mesaj); obiectul Storage doar citit. Stergerea unui fisier: politica ia lacatul caii inaintea randului Storage (lock-ul randului
+--   il ia DELETE-ul dupa ce politica a trecut) -> aceeasi ordine, fara ciclu.
 -- Revenire: supabase/revenire/20270314a_chat_documente_ROLLBACK.sql (refuza daca exista documente sau fisiere in bucket = date scrise dupa
 --   aplicare, si la orice deriva fata de forma livrata).
 -- IZO_PORTI: ritualul complet (PRE verde, schimbarea, cele 5 stampile calculate, POST verde): politicile noi pe storage.objects.
@@ -203,6 +207,7 @@ CREATE TABLE public.chat_documente (
   extensie text NOT NULL,
   mime text NOT NULL,
   marime bigint NOT NULL,
+  cerere_md5 text NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT chat_documente_pkey PRIMARY KEY (id),
   CONSTRAINT chat_documente_cale_key UNIQUE (cale),
@@ -214,7 +219,8 @@ CREATE TABLE public.chat_documente (
   CONSTRAINT chat_documente_tip CHECK (public.fn_chatdoc_mime(extensie) IS NOT NULL AND mime = public.fn_chatdoc_mime(extensie)),
   CONSTRAINT chat_documente_nume_forma CHECK (char_length(nume) BETWEEN 1 AND 200 AND nume = public.fn_chatdoc_nume_curat(nume)
                                               AND lower(substring(nume FROM '[.]([A-Za-z0-9]{1,10})$')) = extensie),
-  CONSTRAINT chat_documente_marime_limite CHECK (marime BETWEEN 1 AND 26214400)
+  CONSTRAINT chat_documente_marime_limite CHECK (marime BETWEEN 1 AND 26214400),
+  CONSTRAINT chat_documente_cerere_forma CHECK (cerere_md5 ~ '^[0-9a-f]{32}$')
 );
 CREATE INDEX idx_chat_documente_chat ON public.chat_documente USING btree (chat_id, mesaj_id);
 ALTER TABLE public.chat_documente ENABLE ROW LEVEL SECURITY;
@@ -233,10 +239,14 @@ CREATE POLICY chat_documente_citire ON public.chat_documente FOR SELECT TO authe
 --   insert: calea exacta, extensie permisa, membru ACTUAL al chat-ului;
 --   select: document trimis -> mesajul exista si nu e sters, iar apelantul e membru ACTUAL (sau owner-ul); document sters definitiv (mesaj_id
 --           NULL) -> nimeni; fisier inca netrimis -> doar cine l-a incarcat, cat e membru (incarcarea il citeste inapoi);
---   delete: doar cine l-a incarcat si doar un fisier NETRIMIS (fara rand in chat_documente). Fisierul unui mesaj sters (logic sau definitiv)
---           ramane in bucket, necitibil pentru oricine (curatarea lui = decizie separata, pe calea server).
+--   delete: doar cine l-a incarcat, cat e membru ACTUAL, si doar un fisier NETRIMIS (fara rand in chat_documente). Fisierul unui mesaj sters
+--           (logic sau definitiv) ramane in bucket, necitibil pentru oricine (curatarea lui = decizie separata, pe calea server).
+-- Serializarea stergere / trimitere (L01 / L06): ACELASI lacat consultativ pe cale, luat de stergere INAINTEA verificarii "netrimis" si de
+--   fn_chatdoc_trimite INAINTEA citirii obiectului: o trimitere in curs face stergerea sa astepte si apoi sa vada documentul (refuz); o stergere
+--   in curs face trimiterea sa astepte si apoi sa nu mai gaseasca fisierul (PT409). VOLATILE: dupa asteptare, interogarea urmatoare are
+--   instantaneu nou (vede ce s-a comis intre timp); cu STABLE ar folosi instantaneul de dinaintea asteptarii.
 CREATE FUNCTION public.fn_chatdoc_permis(p_name text, p_owner_id text, p_op text) RETURNS boolean
-LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
 DECLARE v_uid uuid := auth.uid(); v_seg text; v_chat bigint; v_doc record;
 BEGIN
   IF v_uid IS NULL OR p_name IS NULL OR p_op IS NULL THEN
@@ -251,8 +261,8 @@ BEGIN
   IF p_op = 'insert' THEN
     RETURN coalesce(public.fn_is_chat_member(v_chat, v_uid), false);
   END IF;
-  SELECT d.chat_id, d.mesaj_id INTO v_doc FROM public.chat_documente d WHERE d.cale = p_name;
   IF p_op = 'select' THEN
+    SELECT d.chat_id, d.mesaj_id INTO v_doc FROM public.chat_documente d WHERE d.cale = p_name;
     IF FOUND THEN
       RETURN v_doc.mesaj_id IS NOT NULL AND v_doc.chat_id = v_chat
              AND EXISTS (SELECT 1 FROM public.chat_messages m WHERE m.id = v_doc.mesaj_id AND m.deleted = false)
@@ -260,7 +270,11 @@ BEGIN
     END IF;
     RETURN p_owner_id IS NOT NULL AND p_owner_id = v_uid::text AND coalesce(public.fn_is_chat_member(v_chat, v_uid), false);
   ELSIF p_op = 'delete' THEN
-    RETURN p_owner_id IS NOT NULL AND p_owner_id = v_uid::text AND NOT FOUND;
+    IF p_owner_id IS NULL OR p_owner_id IS DISTINCT FROM v_uid::text OR NOT coalesce(public.fn_is_chat_member(v_chat, v_uid), false) THEN
+      RETURN false;
+    END IF;
+    PERFORM pg_advisory_xact_lock(hashtext('chat-documente'), hashtext(p_name));
+    RETURN NOT EXISTS (SELECT 1 FROM public.chat_documente d WHERE d.cale = p_name);
   END IF;
   RETURN false;
 END $fn$;
@@ -298,7 +312,7 @@ CREATE FUNCTION public.fn_chatdoc_trimite(p_chat_id bigint, p_cale text, p_nume 
 RETURNS bigint
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
 DECLARE
-  v_uid uuid := auth.uid(); v_ext text; v_nume text; v_owner text; v_meta jsonb; v_marime bigint; v_mesaj bigint; v_vechi record;
+  v_uid uuid := auth.uid(); v_ext text; v_nume text; v_owner text; v_meta jsonb; v_marime bigint; v_mesaj bigint; v_vechi record; v_cerere text;
 BEGIN
   IF v_uid IS NULL THEN
     RAISE EXCEPTION 'CHAT_ACCES_REFUZAT' USING ERRCODE = '42501';
@@ -306,22 +320,27 @@ BEGIN
   IF p_chat_id IS NULL OR p_chat_id <= 0 OR p_client_id IS NULL OR p_cale IS NULL THEN
     RAISE EXCEPTION 'CHAT_DOC_INVALID' USING ERRCODE = 'PT400';
   END IF;
-  -- L04: aceeasi cheie (expeditor, client_id) -> acelasi mesaj, doar pentru acelasi document; alt continut = 23505 (nu alt mesaj)
-  SELECT m.id, m.chat_id, d.cale INTO v_vechi
+  -- calea: exact "<chat_id>/<uuid>.<ext>" (verificata inaintea lacatului: nimeni nu blocheaza cai in afara formei)
+  IF p_cale !~ ('^' || p_chat_id::text || '/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[.][a-z0-9]{1,10}$') THEN
+    RAISE EXCEPTION 'CHAT_DOC_CALE_INVALIDA' USING ERRCODE = 'PT400';
+  END IF;
+  -- L01 / L06: lacatul pe cale (acelasi cu stergerea din fn_chatdoc_permis) INAINTEA oricarei citiri: doua trimiteri ale aceluiasi fisier si
+  --   trimiterea fata de stergere se serializeaza; fiecare citire de dupa el are instantaneu nou (functie VOLATILE, READ COMMITTED)
+  PERFORM pg_advisory_xact_lock(hashtext('chat-documente'), hashtext(p_cale));
+  -- L04: amprenta cererii canonice (chat, cale, numele curatat, citatul cerut), pastrata pe randul documentului: aceeasi cheie (expeditor,
+  --   client_id) + aceeasi cerere = acelasi mesaj (si dupa stergerea citatului); aceeasi cheie cu alta cerere = 23505 (nu alt mesaj)
+  v_cerere := md5(p_chat_id::text || '|' || p_cale || '|' || public.fn_chatdoc_nume_curat(p_nume) || '|' || coalesce(p_reply_to_id::text, ''));
+  SELECT m.id, d.cerere_md5 INTO v_vechi
     FROM public.chat_messages m LEFT JOIN public.chat_documente d ON d.mesaj_id = m.id
    WHERE m.sender_id = v_uid AND m.client_id = p_client_id;
   IF FOUND THEN
-    IF v_vechi.chat_id = p_chat_id AND v_vechi.cale IS NOT DISTINCT FROM p_cale THEN
+    IF v_vechi.cerere_md5 IS NOT DISTINCT FROM v_cerere THEN
       RETURN v_vechi.id;
     END IF;
     RAISE EXCEPTION 'CHAT_CHEIE_REFOLOSITA' USING ERRCODE = '23505';
   END IF;
   IF NOT coalesce(public.fn_is_chat_member(p_chat_id, v_uid), false) THEN
     RAISE EXCEPTION 'CHAT_ACCES_REFUZAT' USING ERRCODE = '42501';
-  END IF;
-  -- calea: exact "<chat_id>/<uuid>.<ext>", extensie din lista pozitiva
-  IF p_cale !~ ('^' || p_chat_id::text || '/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[.][a-z0-9]{1,10}$') THEN
-    RAISE EXCEPTION 'CHAT_DOC_CALE_INVALIDA' USING ERRCODE = 'PT400';
   END IF;
   v_ext := split_part(p_cale, '.', 2);
   IF public.fn_chatdoc_mime(v_ext) IS NULL THEN
@@ -357,8 +376,8 @@ BEGIN
   INSERT INTO public.chat_messages (chat_id, sender_id, content, client_id, reply_to_id)
   VALUES (p_chat_id, v_uid, chr(128206) || ' ' || v_nume, p_client_id, p_reply_to_id)
   RETURNING id INTO v_mesaj;
-  INSERT INTO public.chat_documente (chat_id, mesaj_id, cale, nume, extensie, mime, marime)
-  VALUES (p_chat_id, v_mesaj, p_cale, v_nume, v_ext, public.fn_chatdoc_mime(v_ext), v_marime);
+  INSERT INTO public.chat_documente (chat_id, mesaj_id, cale, nume, extensie, mime, marime, cerere_md5)
+  VALUES (p_chat_id, v_mesaj, p_cale, v_nume, v_ext, public.fn_chatdoc_mime(v_ext), v_marime, v_cerere);
   RETURN v_mesaj;
 END $fn$;
 

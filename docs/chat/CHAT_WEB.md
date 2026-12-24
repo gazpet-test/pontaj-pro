@@ -96,7 +96,9 @@ Cererea: la agrafa, pe langa poza, documente (PDF, Word, Excel etc.). v1 = un do
 2. Trimiterea: `rpc('fn_chatdoc_trimite', { p_chat_id, p_cale, p_nume, p_client_id, p_reply_to_id })` -> id-ul mesajului. Serverul verifica
    ca fisierul exista, e incarcat de autor in acel chat, are marimea si tipul permise; scrie mesajul (`📎 nume`, apare asa in lista de
    chat-uri, notificari si clientii vechi) si randul documentului in aceeasi tranzactie.
-   Reluarea cu aceeasi cheie `client_id` si acelasi fisier intoarce acelasi mesaj (idempotent).
+   Reluarea cu aceeasi cheie `client_id` si aceeasi cerere (chat, fisier, numele curatat, citatul) intoarce acelasi mesaj (idempotent);
+   aceeasi cheie cu alta cerere = 23505. Amprenta cererii sta pe randul documentului (`cerere_md5`).
+   Trimiterea si stergerea aceluiasi fisier se asteapta una pe alta (lacat pe cale): un mesaj nu ramane fara fisier.
 3. Citirea: `chat_documente` filtrat pe `mesaj_id`; descarcarea = link semnat scurt, cerut la apasare.
 
 Erori: `42501 CHAT_ACCES_REFUZAT` (nu e membru / fisierul nu e al lui), `PT400 CHAT_DOC_*` (cale, tip, nume, marime invalide;
@@ -112,7 +114,7 @@ sau `CHAT_DOC_DEJA_TRIMIS` (fisierul e deja intr-un mesaj). Fara functie / tabel
 | Trimitere mesaj cu document | autorul fisierului, membru curent (prin `fn_chatdoc_trimite`; tabelul nu are drept de scriere pentru clienti) |
 | Citire rand / fisier trimis | membrii curenti + owner-ul aplicatiei (ca la poze); mesaj sters = fisier inaccesibil |
 | Citire fisier netrimis | doar cel care l-a incarcat, cat e membru |
-| Stergere fisier | doar cel care l-a incarcat si doar cat NU e trimis (anulare) |
+| Stergere fisier | doar cel care l-a incarcat, cat e membru curent, si doar cat NU e trimis (anulare) |
 | Modificare fisier | nimeni |
 
 ### Probe
@@ -124,7 +126,7 @@ sau `CHAT_DOC_DEJA_TRIMIS` (fisierul e deja intr-un mesaj). Fara functie / tabel
 - Statice: `npx vitest run supabase/tests/20270314a_chat_documente_migrare.test.js`.
 - Clona prin runner (CRLF nu conteaza, iesirea psql e curatata de CR): `CHATDOC_CLONA=da supabase/tests/20270314a_chat_documente_clona.sh
   <dosar_jurnal> <system_identifier> [host] [port]` (aplicare, test, a doua aplicare = 11, revenire = starea de pornire, reaplicare,
-  doua sesiuni simultane pe aceeasi cheie si pe acelasi fisier, curatare). Starea: `supabase/tests/20270314a_chat_documente_stare.sql`.
+  doua sesiuni simultane: aceeasi cheie, acelasi fisier, trimitere fata de stergere in ambele ordini; curatare). Starea: `supabase/tests/20270314a_chat_documente_stare.sql`.
 
 ### Ordinea
 
@@ -136,5 +138,9 @@ bucket (decizie separata de curatare) si se face inaintea revenirii 20270312a.
 - Fisierele mesajelor sterse raman in bucket, necitibile; curatarea lor e o decizie separata.
 - Linkurile semnate deja emise raman valabile pana expira (scurte, cerute la apasare).
 - Owner-ul aplicatiei poate citi documentele (ca la poze).
-- Daca autorul isi sterge fisierul exact in timp ce trimite, mesajul poate ramane fara fisier (doar la el).
+- Tipul se verifica dupa EXTENSIE si dupa tipul declarat la incarcare, nu dupa continut: baza de date nu poate citi continutul
+  fisierului. Un fisier cu macro-uri redenumit (ex. .docm -> .docx) sau un .doc / .xls vechi cu macro-uri, ori o arhiva .zip cu orice in ea,
+  trec. Atenuari: descarcarea e mereu ca fisier (cu numele original), Office blocheaza implicit macro-urile din fisierele descarcate si
+  refuza un .docx care are de fapt macro-uri. O verificare de continut pe server (functie separata, cu fisierul tinut „in carantina”
+  pana trece) e o decizie separata (cere deploy).
 - O incarcare intrerupta se reia de la zero (fara incarcare pe bucati in v1).

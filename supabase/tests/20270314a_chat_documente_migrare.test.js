@@ -112,6 +112,18 @@ describe('20270314a documente: forma pentru runner', () => {
     expect(faraComentarii(MIG)).not.toMatch(/p_user|request\.jwt|set_config\('request/)
     expect(MIG).toContain('v_uid uuid := auth.uid();')
   })
+  it('L01 / L06: acelasi lacat pe cale in trimitere si in stergere, inaintea citirilor; functiile VOLATILE', () => {
+    const corp = nume => { const a = MIG.indexOf(`CREATE FUNCTION public.${nume}(`); return MIG.slice(a, MIG.indexOf('$fn$;', a)) }
+    const t = corp('fn_chatdoc_trimite'), p = corp('fn_chatdoc_permis')
+    const lacat = v => `PERFORM pg_advisory_xact_lock(hashtext('chat-documente'), hashtext(${v}));`
+    expect(t.split(lacat('p_cale')).length).toBe(2)
+    expect(p.split(lacat('p_name')).length).toBe(2)
+    // trimiterea: lacatul inaintea cautarii dupa cheie si a citirii obiectului; stergerea: inaintea verificarii „netrimis”
+    expect(t.indexOf(lacat('p_cale'))).toBeLessThan(t.indexOf('FROM public.chat_messages m LEFT JOIN'))
+    expect(t.indexOf(lacat('p_cale'))).toBeLessThan(t.indexOf('FROM storage.objects o'))
+    expect(p.indexOf(lacat('p_name'))).toBeLessThan(p.indexOf('RETURN NOT EXISTS (SELECT 1 FROM public.chat_documente d WHERE d.cale = p_name);'))
+    for (const c of [t, p]) expect(c).toMatch(/LANGUAGE plpgsql VOLATILE SECURITY DEFINER/)
+  })
   it('revenirea scoate exact ce adauga migrarea', () => {
     const pol = [...MIG.matchAll(/CREATE POLICY (chat_documente\w+) ON storage\.objects/g)].map(m => m[1]).sort()
     const scoase = [...REV.matchAll(/DROP POLICY (chat_documente\w+) ON storage\.objects;/g)].map(m => m[1]).sort()
