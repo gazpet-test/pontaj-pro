@@ -1,0 +1,78 @@
+# Chat Web Gazpet: structura si drepturile (baza de date)
+
+Migrarea `supabase/migrations/20270312a_chat_web_baza.sql` (NEAPLICATA pana la acordul owner-ului), revenirea in
+`supabase/revenire/20270312a_chat_web_baza_ROLLBACK.sql`. Datele existente (chat-uri, membri, mesaje, poze) nu se ating.
+
+## Tabele
+
+| Tabel | Ce tine | Ce e nou |
+|---|---|---|
+| `internal_chats` | grupurile (nume, descriere, emoji, arhivat) | crearea directa doar owner-ul (ca azi: ecranul vechi pica deja la ceilalti); ceilalti prin `fn_chat_creeaza` |
+| `chat_members` | cine e in grup, rolul (admin / member), citit pana la, sunet | garda `tg_chat_members_garda`; adaugarile si promovarile la admin din acelasi grup se fac pe rand |
+| `chat_messages` | mesajele (text, poza, sters logic) | `client_id`, `reply_to_id`, drepturi pe coloane, garda `tg_chat_messages_garda` |
+| `v_chat_list` | lista grupurilor mele cu necititele | neschimbata (security_invoker; necititele = mesajele altora, nesterse) |
+| Storage `chat-imagini` | pozele, calea `<chat_id>/<nume>.<ext>` | doar membrii, 8 MiB, doar poze |
+
+## Contractul cu ecranul
+
+- **Trimitere fara dubluri**: ecranul pune un `client_id` (uuid) nou pe fiecare mesaj. Retrimiterea cu acelasi `client_id`
+  da `23505` = mesajul e deja trimis (nu se mai trimite). Unicitatea e pe (expeditor, client_id).
+- **Raspuns**: `reply_to_id` arata doar spre un mesaj din ACELASI chat (altfel `23503`). Daca mesajul citat e sters definitiv,
+  raspunsul ramane, fara citat.
+- **Paginare**: ultimele 50, cursor `(created_at, id)` descrescator; indexul `(chat_id, created_at DESC, id DESC)`.
+- **Grup nou**: `fn_chat_creeaza(p_nume, p_descriere, p_emoji, p_membri uuid[]) -> id`. Atomic; creatorul devine admin.
+  Nume 1-100 caractere, descriere pana la 500, emoji pana la 16 (gol = 💬), cel mult 200 de membri cu tot cu creatorul, toti
+  cu cont activ. Erori: `42501` (fara cont / cont blocat), `PT400` (date invalide, nimic creat).
+- **Citit**: `fn_chat_mark_read(chat_id)` nu muta citirea inapoi in timp; un nemembru primeste `42501`.
+- **"Ocupat, incearca din nou" = `55P03`** (nimic schimbat): la adaugarea unui membru si la promovarea la admin, daca in acelasi grup
+  se adauga / promoveaza cineva chiar atunci (`CHAT_MEMBRI_OCUPAT`); la `fn_chat_creeaza`, daca un cont din lista e chiar atunci in
+  curs de stergere / modificare (nu asteapta mai mult de 200 ms). Plafonul de 3 admini (de azi) da `P0001`.
+- **Inainte de migrare** ecranul trebuie sa mearga si fara coloanele / functia noua (lucrarea B).
+
+## Cine ce poate
+
+| Actiune | Membru | Admin grup | Owner ERP | Nemembru | Neautentificat |
+|---|---|---|---|---|---|
+| Citeste mesajele / membrii / pozele | da | da | da (tot, ca azi) | nu | nu |
+| Scrie mesaj | da, in numele lui | da | doar in grupurile lui | nu | nu |
+| Editeaza / sterge logic mesaj | doar ale lui | doar ale lui | orice (moderare) | nu | nu |
+| Schimba autorul, chat-ul, data, cheia unui mesaj | nu | nu | nu | nu | nu |
+| Adauga membri | nu | da (cont activ, max 200) | da (cont activ, max 200) | nu | nu |
+| Schimba rolul unui membru | nu | da | da | nu | nu |
+| Sunet / notificari | doar ale lui | doar ale lui | doar ale lui | - | - |
+| Iese din grup | da | da / scoate pe altii | da | - | - |
+| Urca poza | in grupurile lui | in grupurile lui | doar in grupurile lui | nu | nu |
+| Sterge poza | doar pozele lui | doar pozele lui | doar pozele lui | nu | nu |
+
+"Cont activ" = are profil in ERP, nu e sters si nu e blocat acum (`banned_until` in viitor, ca la inchiderea conturilor).
+Calea server (functiile ERP, `service_role`) nu trece prin garzile clientului.
+
+## Probe
+
+- Test SQL (roluri reale, tranzactie anulata): `supabase/tests/20270312a_chat_web.test.sql`. Pe clona, ca postgres:
+  `psql -X -v ON_ERROR_STOP=1 -c "SET clona.da = 'da'" -f supabase/tests/20270312a_chat_web.test.sql`.
+- Proba locala (fara baza reala): `node supabase/tests/pglite/20270312a_chat_web_local.mjs` (aplicare + test, revenire, refuzuri, mutanti).
+- Verificari statice: `npx vitest run supabase/tests/20270312a_chat_web_migrare.test.js`.
+- Proba pe clona prin runner-ul real (aplicare, a doua aplicare refuzata, test, revenire = starea de dinainte, reaplicare, doua sesiuni
+  simultane pe plafonul de 200, promovari, upsert si crearea fata de o stergere de cont, revenire finala; nu scrie nimic daca tinta nu
+  e clona ceruta; sterge doar randurile rularii; starea comparata = `supabase/tests/20270312a_chat_web_stare.sql`; secventele pot
+  ramane avansate):
+  `CHAT312A_CLONA=da supabase/tests/20270312a_chat_web_clona.sh <dosar_jurnal> <system_identifier> [host] [port]`.
+  Inainte de orice scriere verifica drepturile lui postgres cu care scrie si curata (`auth.users` SELECT / INSERT / DELETE etc.;
+  lipsa = mesaj clar, iesire 1). Ultima linie a jurnalului poarta codul: `[iesire 0]` verde, `[iesire 1]` picat cu clona la loc,
+  `[iesire 3]` clona NU e la loc; codul fiecarei rulari a runner-ului apare in jurnal (`[runner ... -> cod N]`).
+- Functiile de azi ale chat-ului: definitiile EXACTE din productie (`pg_get_functiondef`, base64, cu spatiile de la final de rand) stau in
+  `supabase/tests/fixtures/20270312a_chat_functii_exact.txt`. Scheletul de test le creeaza din ele, amprentele migrarii / revenirii vin din
+  ele (testul static le compara), migrarea le cere identice octet cu octet, iar revenirea reface `fn_chat_mark_read` din ele si verifica
+  toate cele 7, octet cu octet. Amprenta salvata de migrare cuprinde definitia completa a tuturor functiilor chat-ului, deci revenirea
+  refuza (nimic schimbat) si o schimbare facuta dupa aplicare doar in antetul unei functii (ex. COST).
+- Fara dosar de jurnal utilizabil, scriptul de clona scrie motivul doar la consola (stderr), tot cu `[iesire 1]`.
+- Migrarea si revenirea refuza (nimic schimbat) daca RLS-ul nu e activ pe tabelele chat-ului si pe `storage.objects`.
+- Dupa o revenire pe productie, runner-ul refuza aceeasi versiune: o reaplicare acolo cere o versiune noua (decizie separata).
+
+## Riscuri ramase (stiute)
+
+- Un mesaj scris cu cateva secunde inaintea unui "citit" care se salveaza mai tarziu poate sa nu apara ca necitit.
+- `fn_chat_creeaza` nu are cheie anti-dublura: un dublu click poate crea doua grupuri (ecranul blocheaza butonul).
+- Fara limita de ritm la crearea grupurilor; textul mesajelor sterse logic ramane citibil pentru membri prin API.
+- Linkurile semnate deja emise pentru poze raman valabile pana expira (1 ora).
