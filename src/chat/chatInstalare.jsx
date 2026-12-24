@@ -7,7 +7,7 @@
 // Banda din listă („Instalează Chat Web Gazpet”) se ascunde cu X pentru 14 zile pe dispozitiv (iconița din antet rămâne) și nu apare
 // când chat-ul e deschis ca aplicație sau a fost instalat de pe acest dispozitiv.
 // ════════════════════════════════════════════════════════════════════════════
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState, useCallback, useRef } from 'react'
 
 export const CHEIE_AMANARE = 'gazpetChatInstalareAmanata'   // momentul (ms) apăsării X-ului
 export const CHEIE_INSTALATA = 'gazpetChatInstalata'        // instalată de pe acest dispozitiv (evenimentul appinstalled)
@@ -19,13 +19,18 @@ const stocareImplicita = () => { try { return globalThis.localStorage || null } 
 const citeste = (stocare, cheie) => { try { return stocare?.getItem(cheie) ?? null } catch { return null } }
 const scrie = (stocare, cheie, v) => { try { if (v == null) stocare?.removeItem(cheie); else stocare?.setItem(cheie, v); return !!stocare } catch { return false } }
 
-/** banda e amânată („mai târziu”) dacă X-ul a fost apăsat acum mai puțin de 14 zile; valoare lipsă / stricată / din viitor = neamânată */
-export function bandaAmanata(stocare, acum = Date.now()) {
+export const DURATA_AMANARE = ZILE_AMANARE * MS_ZI
+/** amânarea începută la momentul t (ms) e încă în vigoare la `acum`: mai puțin de 14 zile, nu din viitor (o singură definiție, L19) */
+export const amanareActiva = (t, acum = Date.now()) => Number.isSafeInteger(t) && t <= acum && acum - t < DURATA_AMANARE
+/** momentul X-ului salvat pe dispozitiv, dacă e valid (cifre, întreg sigur); altfel null */
+export function momentAmanare(stocare) {
   const v = citeste(stocare, CHEIE_AMANARE)
-  if (typeof v !== 'string' || !/^\d{1,15}$/.test(v)) return false
+  if (typeof v !== 'string' || !/^\d{1,15}$/.test(v)) return null
   const t = Number(v)
-  return Number.isSafeInteger(t) && t <= acum && acum - t < ZILE_AMANARE * MS_ZI
+  return Number.isSafeInteger(t) ? t : null
 }
+/** banda e amânată („mai târziu”) dacă X-ul a fost apăsat acum mai puțin de 14 zile; valoare lipsă / stricată / din viitor = neamânată */
+export const bandaAmanata = (stocare, acum = Date.now()) => { const t = momentAmanare(stocare); return t != null && amanareActiva(t, acum) }
 export const amanaBanda = (stocare, acum = Date.now()) => scrie(stocare, CHEIE_AMANARE, String(acum))
 export const instalataPeDispozitiv = stocare => citeste(stocare, CHEIE_INSTALATA) === '1'
 
@@ -57,7 +62,7 @@ export function situatieInstalare(ua = '', atingeri = 0) {
 }
 
 export const PASI_INSTALARE = {
-  edge: { titlu: 'Edge pe calculator', pasi: ['Meniul ⋯ din dreapta sus → Aplicații → „Instalați acest site ca aplicație”', 'Apasă „Instalare”', 'În fereastra de după bifează „Creează comandă rapidă pe desktop” (și, dacă vrei, „Fixează pe bara de activități”), apoi confirmă'] },
+  edge: { titlu: 'Edge pe calculator', pasi: ['Meniul ⋯ din dreapta sus → „Mai multe instrumente” → „Aplicații” → „Instalați acest site ca aplicație” (în versiunile mai vechi „Aplicații” e direct în meniul ⋯)', 'Apasă „Instalare”', 'În fereastra de după bifează „Creează comandă rapidă pe desktop” (și, dacă vrei, „Fixează pe bara de activități”), apoi confirmă'] },
   chrome: { titlu: 'Chrome pe calculator', pasi: ['Meniul ⋮ din dreapta sus → „Transmiteți, salvați și distribuiți” → „Instalați pagina ca aplicație…”', 'Apasă „Instalează”. Iconița apare pe desktop și în meniul Start'] },
   // filele deschise din altă aplicație (custom tab) au același userAgent ca Chrome: nu se pot recunoaște, deci se spune în pași
   android: { titlu: 'Telefon Android (Chrome)', pasi: ['Meniul ⋮ din dreapta sus → „Adaugă pe ecranul de pornire” (sau „Instalează aplicația”)', 'Alege „Instalează” și confirmă. Iconița apare pe ecran'],
@@ -89,36 +94,56 @@ export function useInstalare() {
   const [caAplicatie] = useState(deschisaCaAplicatie)
   const [instalataAcum, setInstalataAcum] = useState(false)
   const [marcata, setMarcata] = useState(() => instalataPeDispozitiv(stocareImplicita()))
-  const [amanata, setAmanata] = useState(() => bandaAmanata(stocareImplicita()))
+  // momentul X-ului (ms) cât amânarea e în vigoare; ținut și în memorie, ca X-ul să meargă și fără stocare (cât e deschisă pagina)
+  const [amanatLa, setAmanatLa] = useState(() => { const t = momentAmanare(stocareImplicita()); return t != null && amanareActiva(t) ? t : null })
+  const [verificare, setVerificare] = useState(0)
   const [gata, setGata] = useState(false)
+  // generația propunerii browserului: un rezultat (userChoice) al unei propuneri vechi sau sosit după demontare nu mai schimbă nimic (L24)
+  const generatie = useRef(0)
   useEffect(() => {
     const laPropunere = e => {
-      e.preventDefault(); setEveniment(e)
-      // browserul propune instalarea = nu e instalată (dezinstalată între timp): banda poate reveni
-      scrie(stocareImplicita(), CHEIE_INSTALATA, null); setMarcata(false)
+      e.preventDefault(); generatie.current++; setEveniment(e)
+      // browserul propune instalarea = nu e instalată (dezinstalată între timp): banda, iconița și butoanele revin
+      scrie(stocareImplicita(), CHEIE_INSTALATA, null); setMarcata(false); setInstalataAcum(false); setGata(false)
     }
     const laInstalare = () => {
+      generatie.current++
       setInstalataAcum(true); setEveniment(null); setGata(true)
       scrie(stocareImplicita(), CHEIE_INSTALATA, '1'); setMarcata(true)
     }
     window.addEventListener('beforeinstallprompt', laPropunere)
     window.addEventListener('appinstalled', laInstalare)
-    return () => { window.removeEventListener('beforeinstallprompt', laPropunere); window.removeEventListener('appinstalled', laInstalare) }
+    return () => { generatie.current++; window.removeEventListener('beforeinstallprompt', laPropunere); window.removeEventListener('appinstalled', laInstalare) }
   }, [])
+  // amânarea expiră și cu pagina deschisă: temporizator până la termen + reverificare la revenirea paginii (după somnul calculatorului
+  // temporizatoarele întârzie); la fiecare trezire se compară cu ceasul, nu se presupune expirarea
+  useEffect(() => {
+    if (amanatLa == null) return undefined
+    if (!amanareActiva(amanatLa)) { setAmanatLa(null); return undefined }
+    const reverifica = () => setVerificare(v => v + 1)
+    const t = setTimeout(reverifica, Math.min(amanatLa + DURATA_AMANARE - Date.now() + 1000, 2 ** 31 - 1))
+    const laVizibil = () => { if (document.visibilityState !== 'hidden') reverifica() }
+    window.addEventListener('focus', reverifica)
+    document.addEventListener('visibilitychange', laVizibil)
+    return () => { clearTimeout(t); window.removeEventListener('focus', reverifica); document.removeEventListener('visibilitychange', laVizibil) }
+  }, [amanatLa, verificare])
   const instaleaza = async () => {
     const ev = eveniment
     if (!ev) return false
+    const g = generatie.current
     setEveniment(null)   // fereastra browserului se poate deschide o singură dată pe eveniment
     try {
       await ev.prompt()
       const r = await ev.userChoice
+      if (g !== generatie.current) return true   // între timp: altă propunere, instalare sau demontare
       if (r?.outcome === 'accepted') { setInstalataAcum(true); setGata(true); scrie(stocareImplicita(), CHEIE_INSTALATA, '1'); setMarcata(true) }
     } catch { return false }
     return true
   }
-  const amana = useCallback(() => { amanaBanda(stocareImplicita()); setAmanata(true) }, [])   // fără stocare: ascunsă cât e deschisă pagina
+  const amana = useCallback(() => { const t = Date.now(); amanaBanda(stocareImplicita(), t); setAmanatLa(t) }, [])
   const inchideGata = useCallback(() => setGata(false), [])   // stabilă: temporizatorul mesajului nu repornește la fiecare randare
   const instalata = caAplicatie || instalataAcum
+  const amanata = amanatLa != null && amanareActiva(amanatLa)
   return { poate: !!eveniment, instalata, arataBanda: !instalata && !marcata && !amanata, gata, instaleaza, amana, inchideGata }
 }
 
@@ -152,13 +177,28 @@ export function MesajGata({ T, onInchide }) {
   )
 }
 
-function DeschideInBrowser({ T, situatie, platforma }) {
+/** adresa chat-ului + „Copiază” (copierea refuzată = adresa rămâne selectată, cu explicația; nu „copiat”) */
+function CopiereAdresa({ T }) {
   const adresa = adresaChat(window.location)
+  const camp = useRef(null)
   const [copiat, setCopiat] = useState(null)   // null | 'ok' | 'manual'
-  const copiaza = async e => {
-    const camp = e.currentTarget.parentElement.querySelector('input')
-    try { await window.navigator.clipboard.writeText(adresa); setCopiat('ok') } catch { camp?.select(); setCopiat('manual') }
+  const copiaza = async () => {
+    try { await window.navigator.clipboard.writeText(adresa); setCopiat('ok') } catch { camp.current?.select(); setCopiat('manual') }
   }
+  return (
+    <>
+      <div style={{ display: 'flex', gap: 6 }}>
+        <input ref={camp} readOnly value={adresa} aria-label="Adresa chat-ului" onFocus={e => e.target.select()}
+          style={{ flex: 1, minWidth: 0, background: T.caseta, border: `1px solid ${T.border}`, color: T.text, borderRadius: 8, padding: '7px 10px', fontSize: 13, fontFamily: 'inherit' }} />
+        <button type="button" onClick={copiaza}
+          style={{ background: T.accent, color: T.accentText, border: 'none', borderRadius: 8, padding: '7px 12px', fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit', flexShrink: 0 }}>Copiază</button>
+      </div>
+      {copiat && <div role="status" style={{ fontSize: 12.5, color: T.muted, marginTop: 6 }}>{copiat === 'ok' ? 'Adresa e copiată.' : 'Adresa e selectată: copiaz-o (ține apăsat → Copiază).'}</div>}
+    </>
+  )
+}
+
+function DeschideInBrowser({ T, situatie, platforma }) {
   const browsere = situatie === 'aplicatie' && platforma === 'iphone' ? 'Safari (sau Chrome / Edge)' : 'Chrome / Edge'
   return (
     <div data-test="deschide-in-browser" style={{ border: `1px solid ${T.accent}`, borderRadius: 10, padding: '10px 12px', marginBottom: 8 }}>
@@ -166,23 +206,29 @@ function DeschideInBrowser({ T, situatie, platforma }) {
       <div style={{ fontSize: 13, color: T.muted, marginBottom: 8 }}>
         {situatie === 'aplicatie' ? 'Pagina e deschisă în browserul altei aplicații, care nu poate instala.' : 'Browserul acesta nu instalează aplicații.'} Copiază adresa și deschide-o în {browsere}, apoi apasă din nou „Instalează”.
       </div>
-      <div style={{ display: 'flex', gap: 6 }}>
-        <input readOnly value={adresa} aria-label="Adresa chat-ului" onFocus={e => e.target.select()}
-          style={{ flex: 1, minWidth: 0, background: T.caseta, border: `1px solid ${T.border}`, color: T.text, borderRadius: 8, padding: '7px 10px', fontSize: 13, fontFamily: 'inherit' }} />
-        <button type="button" onClick={copiaza}
-          style={{ background: T.accent, color: T.accentText, border: 'none', borderRadius: 8, padding: '7px 12px', fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit', flexShrink: 0 }}>Copiază</button>
-      </div>
-      {copiat && <div role="status" style={{ fontSize: 12.5, color: T.muted, marginTop: 6 }}>{copiat === 'ok' ? 'Adresa e copiată.' : 'Adresa e selectată: copiaz-o (ține apăsat → Copiază).'}</div>}
+      <CopiereAdresa T={T} />
     </div>
   )
 }
 
-function BlocPasi({ T, k, principal }) {
+// cuAdresa: telefon cu browser obișnuit — fila deschisă din WhatsApp / mail (custom tab) arată ca Chrome / Safari și nu se poate
+// recunoaște, deci omul primește opțiunea „am deschis din altă aplicație”, cu adresa de copiat
+function BlocPasi({ T, k, principal, cuAdresa }) {
+  const P = PASI_INSTALARE[k]
   return (
     <div data-platforma={k} style={{ border: `1px solid ${principal ? T.accent : T.border}`, borderRadius: 10, padding: '10px 12px', marginBottom: 8 }}>
-      <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 4 }}>{PASI_INSTALARE[k].titlu}{principal && <span style={{ color: T.accent, fontWeight: 600, fontSize: 12 }}> · browserul tău</span>}</div>
-      <ol style={{ margin: 0, paddingLeft: 20, fontSize: 13.5, lineHeight: 1.5 }}>{PASI_INSTALARE[k].pasi.map(p => <li key={p}>{p}</li>)}</ol>
-      {PASI_INSTALARE[k].nota && <div style={{ fontSize: 12.5, color: T.muted, marginTop: 6, lineHeight: 1.45 }}>{PASI_INSTALARE[k].nota}</div>}
+      <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 4 }}>{P.titlu}{principal && <span style={{ color: T.accent, fontWeight: 600, fontSize: 12 }}> · browserul tău</span>}</div>
+      <ol style={{ margin: 0, paddingLeft: 20, fontSize: 13.5, lineHeight: 1.5 }}>{P.pasi.map(p => <li key={p}>{p}</li>)}</ol>
+      {P.nota && !cuAdresa && <div style={{ fontSize: 12.5, color: T.muted, marginTop: 6, lineHeight: 1.45 }}>{P.nota}</div>}
+      {P.nota && cuAdresa && (
+        <details data-test="din-alta-aplicatie" style={{ marginTop: 8 }}>
+          <summary style={{ cursor: 'pointer', fontSize: 12.5, color: T.accent, fontWeight: 700 }}>Ai deschis linkul din WhatsApp sau din mail?</summary>
+          <div style={{ fontSize: 12.5, color: T.muted, margin: '6px 0 8px', lineHeight: 1.45 }}>
+            {P.nota} Sau copiază adresa și deschide-o în {k === 'iphone' ? 'Safari' : 'Chrome / Edge'}, apoi apasă din nou „Instalează”.
+          </div>
+          <CopiereAdresa T={T} />
+        </details>
+      )}
     </div>
   )
 }
@@ -210,7 +256,7 @@ export function PasiInstalare({ onInchide, T }) {
         </div>
         <div style={{ fontSize: 13, color: T.muted, marginBottom: 12 }}>Chat-ul primește iconița lui și se deschide ca o aplicație separată, fără bara browserului.</div>
         {(situatie === 'aplicatie' || situatie === 'faraSuport') && <DeschideInBrowser T={T} situatie={situatie} platforma={platforma} />}
-        {prima && <BlocPasi T={T} k={prima} principal={situatie !== 'aplicatie'} />}
+        {prima && <BlocPasi T={T} k={prima} principal={situatie !== 'aplicatie'} cuAdresa={situatie === 'android' || situatie === 'iphone'} />}
         {/* ERP-ul instalat (scope „/” include „/chat/”) poate opri fereastra browserului; meniul browserului merge tot */}
         {['edge', 'chrome', 'android'].includes(situatie) && (
           <div data-test="nota-erp" style={{ fontSize: 12.5, color: T.muted, margin: '2px 0 10px', lineHeight: 1.45 }}>

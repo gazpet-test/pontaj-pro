@@ -16,6 +16,7 @@ import { CHEIE_AMANARE, CHEIE_INSTALATA } from './chatInstalare.jsx'
 
 const UA_EDGE = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36 Edg/131.0'
 const UA_WEBVIEW = 'Mozilla/5.0 (Linux; Android 14; SM-A546B Build/UP1A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0 Mobile Safari/537.36'
+const UA_ANDROID = 'Mozilla/5.0 (Linux; Android 14; SM-A546B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36'
 const UA_IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1'
 
 let stocare
@@ -359,6 +360,88 @@ domObligatoriu('Chat Web Gazpet · pagina pe tot ecranul (jsdom + react-dom)', (
     curataTot()
     const { u: u3 } = await scena(serverFals(), { ua: UA_EDGE, stocareData: stocare })
     await u3.pana(() => !!banda(u3))
+  })
+
+  it('amânarea expiră cu pagina DESCHISĂ (fără remontare): la termen (temporizator) și la revenirea în fereastră după somn (ceasul sărit)', async () => {
+    const s = serverFals(); s.adaugaChat({ name: 'Grup' })
+    // (1) X apăsat acum 14 zile minus 300 ms: banda ascunsă la deschidere, revine singură la termen
+    const st0 = stocareMemorie()
+    st0.setItem(CHEIE_AMANARE, String(Date.now() - 14 * 86400000 + 300))
+    const { u } = await scena(s, { ua: UA_EDGE, stocareData: st0 })
+    await u.pana(() => !!u.d.querySelector('[data-test="bun-venit"]'))
+    expect(banda(u)).toBeNull()
+    await u.pana(() => !!banda(u), 3000)
+    // (2) X acum; ceasul sare 15 zile (calculatorul a dormit, temporizatorul n-a apucat): revenirea în fereastră o reverifică
+    await u.apasa(banda(u).querySelector('[aria-label="Mai târziu"]'))
+    expect(banda(u)).toBeNull()
+    const real = Date.now.bind(Date)
+    const ceas = vi.spyOn(Date, 'now').mockImplementation(() => real() + 15 * 86400000)
+    try {
+      await u.act(async () => { u.j.window.dispatchEvent(new u.j.window.Event('focus')) })
+      await u.asteapta()
+      expect(banda(u)).not.toBeNull()
+    } finally { ceas.mockRestore() }
+  })
+
+  it('instalată, apoi browserul o propune din nou în ACEEAȘI pagină (dezinstalată): banda, iconița și butonul revin, mesajul vechi dispare', async () => {
+    const s = serverFals(); s.adaugaChat({ name: 'Grup' })
+    const { u } = await scena(s, { ua: UA_EDGE })
+    await u.pana(() => !!banda(u))
+    await u.act(async () => { u.j.window.dispatchEvent(new u.j.window.Event('appinstalled')) })
+    await u.asteapta()
+    expect(banda(u)).toBeNull()
+    expect(u.d.querySelector('[data-test="instalare-gata"]')).not.toBeNull()
+    const cereri = []
+    const ev = new u.j.window.Event('beforeinstallprompt', { cancelable: true })
+    ev.prompt = async () => { cereri.push('prompt') }; ev.userChoice = Promise.resolve({ outcome: 'dismissed' })
+    await u.act(async () => { u.j.window.dispatchEvent(ev) })
+    await u.asteapta()
+    expect(banda(u)).not.toBeNull()
+    expect(u.d.querySelector('[aria-label="Instalează pe calculator / telefon"]')).not.toBeNull()
+    expect(u.d.querySelector('[data-test="instalare-gata"]')).toBeNull()
+    expect(stocare.getItem(CHEIE_INSTALATA)).toBeNull()
+    await u.apasa([...banda(u).querySelectorAll('button')].find(x => x.textContent === 'Instalează'))
+    expect(cereri).toEqual(['prompt'])
+  })
+
+  it('răspunsul întârziat al unei propuneri VECHI („accepted” sosit după o propunere nouă) nu ascunde banda și nu arată „Gata”', async () => {
+    const s = serverFals(); s.adaugaChat({ name: 'Grup' })
+    const { u } = await scena(s, { ua: UA_EDGE })
+    await u.pana(() => !!banda(u))
+    let raspunde
+    const ev = new u.j.window.Event('beforeinstallprompt', { cancelable: true })
+    ev.prompt = async () => {}; ev.userChoice = new Promise(r => { raspunde = r })
+    await u.act(async () => { u.j.window.dispatchEvent(ev) })
+    await u.asteapta()
+    await u.apasa([...banda(u).querySelectorAll('button')].find(x => x.textContent === 'Instalează'))
+    const ev2 = new u.j.window.Event('beforeinstallprompt', { cancelable: true })
+    ev2.prompt = async () => {}; ev2.userChoice = Promise.resolve({ outcome: 'dismissed' })
+    await u.act(async () => { u.j.window.dispatchEvent(ev2) })
+    await u.asteapta()
+    await u.act(async () => { raspunde({ outcome: 'accepted' }) })
+    await u.asteapta()
+    expect(banda(u)).not.toBeNull()
+    expect(u.d.querySelector('[data-test="instalare-gata"]')).toBeNull()
+    expect(stocare.getItem(CHEIE_INSTALATA)).toBeNull()
+  })
+
+  it('Android cu Chrome obișnuit (poate fi o filă deschisă din WhatsApp): „Ai deschis linkul din WhatsApp…” are adresa de copiat', async () => {
+    const s = serverFals(); s.adaugaChat({ name: 'Grup' })
+    const { u } = await scena(s, { latime: 360, ua: UA_ANDROID })
+    await u.pana(() => !!banda(u))
+    const copiate = []
+    Object.defineProperty(u.j.window.navigator, 'clipboard', { value: { writeText: async t => { copiate.push(t) } }, configurable: true })
+    await u.apasa([...banda(u).querySelectorAll('button')].find(x => x.textContent === 'Instalează'))
+    const d = dialogInstalare(u)
+    expect(d.querySelector('[data-test="deschide-in-browser"]')).toBeNull()        // Chrome obișnuit nu e tratat ca WebView
+    const bloc = d.querySelector('[data-platforma]')
+    expect(bloc.getAttribute('data-platforma')).toBe('android')
+    const opt = bloc.querySelector('[data-test="din-alta-aplicatie"]')
+    expect(opt.textContent).toContain('Ai deschis linkul din WhatsApp sau din mail?')
+    expect(opt.textContent).toContain('„Deschide în Chrome”')
+    expect(opt.querySelector('input[aria-label="Adresa chat-ului"]').value).toBe(`${u.j.window.location.origin}/chat/`)
+    await u.apasa([...opt.querySelectorAll('button')].find(x => x.textContent === 'Copiază'))
+    expect(copiate).toEqual([`${u.j.window.location.origin}/chat/`])
   })
 
   it('deschisă ca aplicație (display-mode standalone): nici banda, nici iconița din antet', async () => {

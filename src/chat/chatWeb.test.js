@@ -121,6 +121,8 @@ describe('pagina: titlu, rută, temă, instalare', () => {
   it('pașii Edge: iconița pe desktop („Creează comandă rapidă pe desktop”); Chrome: din meniu (merge și cu ERP-ul deja instalat)', () => {
     expect(PASI_INSTALARE.edge.pasi.join(' ')).toContain('bifează „Creează comandă rapidă pe desktop”')
     expect(PASI_INSTALARE.edge.pasi[0]).toContain('„Instalați acest site ca aplicație”')
+    // meniul actual Edge: ⋯ → Mai multe instrumente → Aplicații (ghidul Microsoft „Install, manage, or uninstall apps in Microsoft Edge”)
+    expect(PASI_INSTALARE.edge.pasi[0]).toMatch(/^Meniul ⋯ din dreapta sus → „Mai multe instrumente” → „Aplicații” → /)
     expect(PASI_INSTALARE.chrome.pasi[0]).toContain('„Instalați pagina ca aplicație…”')
     // fila deschisă din WhatsApp pe Android (custom tab) are userAgent de Chrome: pasul „Deschide în Chrome” e scris în pași
     expect(PASI_INSTALARE.android.nota).toContain('„Deschide în Chrome”')
