@@ -3,7 +3,8 @@
 //   - ordinea mesajelor: (created_at, id), cu timpul citit la microsecundă (serverul și Realtime pot scrie timpul în formate diferite);
 //   - combinarea listelor (paginare, Realtime, reconciliere) fără dubluri, cu mesajele șterse scoase;
 //   - coada de trimitere pe utilizator (doar text) și ciornele pe conversație, în localStorage, citite / scrise mereu din stocare
-//     (mai multe file ale aceluiași om lucrează pe aceeași coadă);
+//     (mai multe file ale aceluiași om lucrează pe aceeași coadă: fiecare mesaj stă pe CHEIA LUI, ca o filă să nu suprascrie
+//     adăugările alteia printr-un citește → modifică → scrie pe o listă comună);
 //   - clasificarea erorilor la trimitere: refuz sigur (4xx) ≠ necunoscut (rețea, 5xx, timp depășit) ≠ duplicat (23505) ≠ coloană lipsă
 //     (migrarea chat-ului încă neaplicată).
 // Contractul cu baza (chat_comun.md): client_id uuid unic pe (sender_id, client_id); ultimele 50, cursor (created_at, id) descrescător.
@@ -14,9 +15,13 @@ export const LUNGIME_MAXIMA = 4000          // CHECK chat_messages_content_check
 export const COLOANE = 'id, chat_id, sender_id, content, imagine_path, created_at, edited_at, deleted'
 export const COLOANE_CU_CLIENT = COLOANE + ', client_id'
 export const PREFIX_STOCARE = 'gazpet_chat_'
-export const cheieCoada = uid => `${PREFIX_STOCARE}coada:${uid}`
+/** prefixul cheilor cozii unui utilizator; un mesaj = cheieCoada(uid) + client_id */
+export const cheieCoada = uid => `${PREFIX_STOCARE}coada:${uid}:`
+export const cheieElement = (uid, clientId) => cheieCoada(uid) + clientId
 export const cheieCiorne = uid => `${PREFIX_STOCARE}ciorne:${uid}`
 export const cheieLacat = uid => `${PREFIX_STOCARE}lacat:${uid}`
+/** stările unui mesaj din coadă: în așteptare (se trimite singur) · eșuat (refuz sigur) · necunoscut (poate a plecat: decide omul) */
+export const STARI_COADA = ['asteptare', 'esuat', 'necunoscut']
 
 // ─── timp ───────────────────────────────────────────────────────────────────
 const RE_TS = /^(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d):(\d\d)(?:\.(\d{1,9}))?(Z|[+-]\d\d(?::?\d\d)?)?$/i
@@ -176,18 +181,41 @@ const eUuid = s => typeof s === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4
 export function elementCoadaValid(x) {
   return !!x && eUuid(x.client_id) && Number.isSafeInteger(Number(x.chat_id)) && Number(x.chat_id) > 0
     && typeof x.content === 'string' && x.content.trim().length > 0 && x.content.length <= LUNGIME_MAXIMA
-    && (x.stare === 'asteptare' || x.stare === 'esuat') && Number.isFinite(microsDin(x.creat_local))
-    && (x.dupa_id == null || (Number.isSafeInteger(Number(x.dupa_id)) && Number(x.dupa_id) >= 0))
+    && STARI_COADA.includes(x.stare) && Number.isFinite(microsDin(x.creat_local))
+    && (x.tab == null || typeof x.tab === 'string')
 }
+/** cheile stocării (copie: lista se poate schimba cât o parcurgem) */
+function cheiStocare(stocare) {
+  const chei = []
+  try { for (let i = 0; i < stocare.length; i++) { const k = stocare.key(i); if (k) chei.push(k) } } catch { /* stocare inaccesibilă */ }
+  return chei
+}
+function citesteElement(stocare, uid, clientId) {
+  const x = citesteJson(stocare, cheieElement(uid, clientId), null)
+  return elementCoadaValid(x) && x.client_id === clientId ? x : null
+}
+/** coada unui utilizator: un element pe cheie, în ordinea scrierii (ce nu e valid sau nu corespunde cheii se ignoră, nu se trimite) */
 export function citesteCoada(stocare, uid) {
-  const v = citesteJson(stocare, cheieCoada(uid), [])
-  return Array.isArray(v) ? v.filter(elementCoadaValid) : []
+  const p = cheieCoada(uid)
+  return cheiStocare(stocare).filter(k => k.startsWith(p)).map(k => citesteElement(stocare, uid, k.slice(p.length))).filter(Boolean)
+    .sort((a, b) => microsDin(a.creat_local) - microsDin(b.creat_local) || (a.client_id < b.client_id ? -1 : 1))
 }
-/** citește → fn(listă) → scrie; întoarce { lista, ok } (ok = false: stocarea a refuzat scrierea) */
-export function modificaCoada(stocare, uid, fn) {
-  const lista = fn(citesteCoada(stocare, uid)).filter(elementCoadaValid)
-  const ok = lista.length ? scrieJson(stocare, cheieCoada(uid), lista) : (() => { try { stocare.removeItem(cheieCoada(uid)); return true } catch { return false } })()
-  return { lista, ok }
+/** un element nou (sau rescris întreg); false = stocarea a refuzat scrierea */
+export function scrieElement(stocare, uid, el) {
+  if (!elementCoadaValid(el)) return false
+  return scrieJson(stocare, cheieElement(uid, el.client_id), el)
+}
+/**
+ * Modifică UN element, doar dacă încă există (confirmat / șters de altă filă = nimic de făcut): fn(element) → element nou sau null (scos).
+ * Întoarce { el, ok }: el = rezultatul (null = nu mai e în coadă), ok = false dacă stocarea a refuzat scrierea.
+ */
+export function modificaElement(stocare, uid, clientId, fn) {
+  const x = citesteElement(stocare, uid, clientId)
+  if (!x) return { el: null, ok: true }
+  const nou = fn(x)
+  if (nou == null) { try { stocare.removeItem(cheieElement(uid, clientId)); return { el: null, ok: true } } catch { return { el: x, ok: false } } }
+  if (!elementCoadaValid(nou) || nou.client_id !== clientId) return { el: x, ok: true }
+  return { el: nou, ok: scrieJson(stocare, cheieElement(uid, clientId), nou) }
 }
 export function citesteCiorne(stocare, uid) {
   const v = citesteJson(stocare, cheieCiorne(uid), {})
@@ -204,11 +232,11 @@ export function scrieCiorna(stocare, uid, chatId, text) {
 /** la ieșirea din cont: șterge coada, ciornele și lacătul chat-ului (pastreazaUid = utilizatorul care rămâne logat, dacă e cazul) */
 export function curataChatLocal(stocare, pastreazaUid = null) {
   if (!stocare) return 0
-  const chei = []
-  try { for (let i = 0; i < stocare.length; i++) { const k = stocare.key(i); if (k && k.startsWith(PREFIX_STOCARE)) chei.push(k) } } catch { return 0 }
+  const chei = cheiStocare(stocare).filter(k => k.startsWith(PREFIX_STOCARE))
   let n = 0
   for (const k of chei) {
-    if (pastreazaUid && k.endsWith(':' + pastreazaUid)) continue
+    // forma cheilor: gazpet_chat_<tip>:<uid>[:<client_id>]
+    if (pastreazaUid && k.slice(PREFIX_STOCARE.length).split(':')[1] === pastreazaUid) continue
     try { stocare.removeItem(k); n++ } catch { /* continuă cu restul */ }
   }
   return n
@@ -234,6 +262,22 @@ export function areNecitite(chat, mesaje, uid) {
   const cit = microsDin(chat.last_read_at)
   return (mesaje || []).some(m => !m.local && m.sender_id !== uid && (!Number.isFinite(cit) || microsDin(m.created_at) > cit))
 }
+
+/**
+ * Conversația e „la zi” (se poate marca citită): mesajele aduse CONTINUU din server (până la ancoră = cel mai nou rând citit fără
+ * gol) acoperă tot ce se știe mai nou: rândurile venite prin Realtime (pot avea un gol înaintea lor) și ultimul mesaj din listă.
+ */
+export function laZi(ancora, chat, mesaje) {
+  if (!chat) return false
+  const ultimLista = microsDin(chat.last_message_at)
+  const ultimMesaj = (mesaje || []).filter(m => !m.local).reduce((a, m) => (!a || comparaMesaje(m, a) > 0 ? m : a), null)
+  if (!ancora) return !ultimMesaj && !Number.isFinite(ultimLista)
+  if (ultimMesaj && comparaMesaje(ultimMesaj, ancora) > 0) return false
+  return !Number.isFinite(ultimLista) || ultimLista <= microsDin(ancora.created_at)
+}
+
+/** cel mai nou rând dintr-o listă, în ordinea (created_at, id); null dacă lista e goală */
+export const celMaiNou = (...liste) => liste.flat().filter(x => x && x.id != null).reduce((a, m) => (!a || comparaMesaje(m, a) > 0 ? m : a), null)
 
 /** notificare doar pentru: mesaj al altcuiva, într-o conversație din lista mea, fără „fără sunet”, care nu e chiar sub ochii omului */
 export function trebuieNotificat({ mesaj, chat, uid, conversatieVizibila, chatDeschisId, fereastraActiva }) {

@@ -134,11 +134,30 @@ export function ListaConversatii({ st, activId, onAlege, mobil, T = PALETA_INCHI
 function StareMesaj({ m, propriu, T }) {
   if (!propriu) return null
   if (m.local && m.stare === 'esuat') return <span title="Netrimis" style={{ color: T.red, marginLeft: 4 }}>❗</span>
+  if (m.local && m.stare === 'necunoscut') return <span title="Nu știm dacă a ajuns" style={{ color: T.yellow, marginLeft: 4 }}>⚠️</span>
   if (m.local) return <span title="În așteptare" style={{ marginLeft: 4 }}>🕓</span>
   return <span title="Trimis" style={{ marginLeft: 4 }}>✓</span>
 }
 
-function Bula({ m, propriu, numeExpeditor, aratExpeditor, url, motor, T }) {
+/** mesajul nu a plecat sigur: eșuat (refuz), necunoscut (fără confirmare: decide omul), sau în așteptarea altei ferestre */
+export function ActiuniMesaj({ m, strain, motor, T }) {
+  if (!m.local) return null
+  let text = null, culoare = T.red, trimite = 'Reîncearcă'
+  if (m.stare === 'esuat') text = `Netrimis${m.motiv ? `: ${m.motiv}` : ''}`
+  else if (m.stare === 'necunoscut') { text = 'Nu știm dacă a ajuns (serverul n-a confirmat). Verifică mai sus: dacă nu apare, trimite-l din nou.'; culoare = T.yellow; trimite = 'Trimite din nou' }
+  else if (strain) { text = 'Așteaptă să plece din altă fereastră.'; culoare = T.muted; trimite = 'Trimite de aici' }
+  if (!text) return null
+  const btn = c => ({ background: 'transparent', border: `1px solid ${c}88`, color: c, borderRadius: 6, padding: '2px 8px', fontSize: 12, cursor: 'pointer', fontFamily: 'inherit' })
+  return (
+    <div role="alert" style={{ fontSize: 12, color: culoare, marginTop: 3, display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+      <span>{text}</span>
+      <button onClick={() => motor?.reincearca(m.client_id)} style={btn(culoare)}>{trimite}</button>
+      {m.stare !== 'asteptare' && <button onClick={() => motor?.renunta(m.client_id)} style={btn(T.muted)}>Șterge</button>}
+    </div>
+  )
+}
+
+function Bula({ m, propriu, numeExpeditor, aratExpeditor, url, motor, strain, T }) {
   const sursaPoza = m.local ? m.previzualizare : url
   return (
     <div style={{ maxWidth: '70%', display: 'flex', flexDirection: 'column', alignItems: propriu ? 'flex-end' : 'flex-start' }}>
@@ -160,13 +179,7 @@ function Bula({ m, propriu, numeExpeditor, aratExpeditor, url, motor, T }) {
         {m.edited_at && <span style={{ marginLeft: 4 }}>· editat</span>}
         <StareMesaj m={m} propriu={propriu} T={T} />
       </div>
-      {m.local && m.stare === 'esuat' && (
-        <div role="alert" style={{ fontSize: 12, color: T.red, marginTop: 3, display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-          <span>Netrimis{m.motiv ? `: ${m.motiv}` : ''}</span>
-          <button onClick={() => motor?.reincearca(m.client_id)} style={{ background: 'transparent', border: `1px solid ${T.red}88`, color: T.red, borderRadius: 6, padding: '2px 8px', fontSize: 12, cursor: 'pointer', fontFamily: 'inherit' }}>Reîncearcă</button>
-          <button onClick={() => motor?.renunta(m.client_id)} style={{ background: 'transparent', border: `1px solid ${T.border2}`, color: T.muted, borderRadius: 6, padding: '2px 8px', fontSize: 12, cursor: 'pointer', fontFamily: 'inherit' }}>Șterge</button>
-        </div>
-      )}
+      <ActiuniMesaj m={m} strain={strain} motor={motor} T={T} />
     </div>
   )
 }
@@ -235,7 +248,8 @@ export function MesajeConversatie({ motor, st, uid, onlineIds, T = PALETA_INCHIS
                   <div style={{ width: 38, flexShrink: 0 }}>
                     {aratExpeditor && !m.local && <Avatar name={nume} userId={m.sender_id} size={38} online={onlineIds?.has(m.sender_id)} T={T} />}
                   </div>
-                  <Bula m={m} propriu={propriu} numeExpeditor={nume} aratExpeditor={aratExpeditor} url={m.imagine_path ? st.urlImagini[m.imagine_path]?.url : null} motor={motor} T={T} />
+                  <Bula m={m} propriu={propriu} numeExpeditor={nume} aratExpeditor={aratExpeditor} url={m.imagine_path ? st.urlImagini[m.imagine_path]?.url : null} motor={motor}
+                    strain={!!(m.local && !m.imagine && st.preluareManuala && m.stare === 'asteptare' && m.tab !== st.tabId)} T={T} />
                 </div>
               </div>
             )
@@ -302,6 +316,8 @@ export function BandaStare({ st, T = PALETA_INCHISA }) {
   const inAsteptare = st.coada.filter(x => x.stare === 'asteptare').length + st.imagini.filter(x => x.stare === 'asteptare').length
   const randuri = []
   if (!st.online) randuri.push(`Fără internet${inAsteptare ? `: ${inAsteptare} ${inAsteptare === 1 ? 'mesaj pleacă' : 'mesaje pleacă'} singure când revine` : ''}.`)
+  const necunoscute = st.coada.filter(x => x.stare === 'necunoscut').length
+  if (necunoscute) randuri.push(`${necunoscute === 1 ? 'Un mesaj nu a fost confirmat' : `${necunoscute} mesaje nu au fost confirmate`} de server: verifică-le în conversație.`)
   if (st.coadaDoarInMemorie) randuri.push('Mesajele netrimise nu se pot păstra pe acest dispozitiv: nu închide fereastra până nu pleacă.')
   if (st.eroareCitit) randuri.push(`Conversația nu s-a putut marca citită: ${st.eroareCitit}`)
   if (!randuri.length) return null

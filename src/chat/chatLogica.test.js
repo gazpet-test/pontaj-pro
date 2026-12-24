@@ -84,18 +84,43 @@ describe('clasificarea erorilor la trimitere', () => {
 })
 
 describe('coada și ciornele locale', () => {
-  const el = (extra = {}) => ({ client_id: '00000000-0000-4000-8000-000000000009', chat_id: 3, content: 'x', creat_local: '2026-12-24T10:00:00.000Z', stare: 'asteptare', incercari: 0, ...extra })
-  it('se citește doar ce e valid (cheie uuid, chat, text 1..4000, stare cunoscută); stocarea stricată nu aruncă', () => {
+  const CID = '00000000-0000-4000-8000-000000000009'
+  const el = (extra = {}) => ({ client_id: CID, chat_id: 3, content: 'x', creat_local: '2026-12-24T10:00:00.000Z', stare: 'asteptare', incercari: 0, ...extra })
+  const pune = (s, uid, x) => s.setItem(L.cheieElement(uid, x.client_id), JSON.stringify(x))
+  it('se citește doar ce e valid (cheie uuid = cheia stocării, chat, text 1..4000, stare cunoscută); stocarea stricată nu aruncă', () => {
     const s = stocareMemorie()
-    s.setItem(L.cheieCoada('u1'), JSON.stringify([el(), el({ client_id: 'nu-e-uuid' }), el({ content: '   ' }), el({ stare: 'trimis' }), el({ content: 'y'.repeat(4001) }), el({ chat_id: -1 }), el({ dupa_id: 'abc' }), null]))
-    expect(L.citesteCoada(s, 'u1')).toHaveLength(1)
-    s.setItem(L.cheieCoada('u1'), '{stricat')
+    const id = n => `00000000-0000-4000-8000-00000000001${n}`
+    pune(s, 'u1', el())
+    pune(s, 'u1', el({ client_id: id(1), stare: 'necunoscut' }))
+    s.setItem(L.cheieElement('u1', 'nu-e-uuid'), JSON.stringify(el({ client_id: 'nu-e-uuid' })))
+    for (const [i, rau] of [{ content: '   ' }, { stare: 'trimis' }, { content: 'y'.repeat(4001) }, { chat_id: -1 }, { tab: 5 }].entries()) pune(s, 'u1', el({ client_id: id(2 + i), ...rau }))
+    s.setItem(L.cheieElement('u1', id(8)), JSON.stringify(el({ client_id: id(9) })))   // conținutul nu corespunde cheii
+    s.setItem(L.cheieElement('u1', id(7)), '{stricat')
+    expect(L.citesteCoada(s, 'u1').map(x => x.client_id)).toEqual([CID, id(1)])
+  })
+  it('un mesaj pe cheie: două „file” care adaugă intercalat (citire → scriere) nu-și pierd mesajele', () => {
+    const s = stocareMemorie()
+    // fila A citește coada (goală), fila B adaugă, fila A adaugă: cu o listă comună A ar suprascrie mesajul lui B
+    const vazutA = L.citesteCoada(s, 'u1')
+    expect(L.scrieElement(s, 'u1', el({ client_id: '00000000-0000-4000-8000-0000000000b1', content: 'din B' }))).toBe(true)
+    expect(vazutA).toEqual([])
+    expect(L.scrieElement(s, 'u1', el({ client_id: '00000000-0000-4000-8000-0000000000a1', content: 'din A', creat_local: '2026-12-24T10:00:01Z' }))).toBe(true)
+    expect(L.citesteCoada(s, 'u1').map(x => x.content)).toEqual(['din B', 'din A'])
+  })
+  it('modificaElement: doar dacă mesajul încă există (confirmat de altă filă = nimic, nu-l readuce); null = scos', () => {
+    const s = stocareMemorie()
+    expect(L.modificaElement(s, 'u1', CID, x => ({ ...x, incercari: 1 }))).toEqual({ el: null, ok: true })
+    expect(s.length).toBe(0)
+    L.scrieElement(s, 'u1', el())
+    expect(L.modificaElement(s, 'u1', CID, x => ({ ...x, incercari: 2 })).el.incercari).toBe(2)
+    expect(L.modificaElement(s, 'u1', CID, x => ({ ...x, client_id: '00000000-0000-4000-8000-000000000001' })).el.client_id).toBe(CID)   // cheia nu se schimbă
+    expect(L.modificaElement(s, 'u1', CID, () => null)).toEqual({ el: null, ok: true })
     expect(L.citesteCoada(s, 'u1')).toEqual([])
   })
   it('coada e pe utilizator; ieșirea din cont șterge coada, ciornele și lacătul (și doar ale chat-ului)', () => {
     const s = stocareMemorie({ altceva: '1' })
-    L.modificaCoada(s, 'u1', l => [...l, el()])
-    L.modificaCoada(s, 'u2', l => [...l, el()])
+    L.scrieElement(s, 'u1', el())
+    L.scrieElement(s, 'u2', el())
     L.scrieCiorna(s, 'u1', 3, 'ciornă')
     expect(L.citesteCoada(s, 'u2')).toHaveLength(1)
     expect(L.curataChatLocal(s, 'u2')).toBe(2)          // alt cont intră: rămâne doar al lui
@@ -105,9 +130,28 @@ describe('coada și ciornele locale', () => {
     expect(s.length).toBe(1)
     expect(s.getItem('altceva')).toBe('1')
   })
-  it('stocarea care refuză scrierea e raportată (ok = false), nu ignorată', () => {
-    const s = stocareMemorie(); s.setItem = () => { throw new Error('QuotaExceededError') }
-    expect(L.modificaCoada(s, 'u1', l => [...l, el()]).ok).toBe(false)
+  it('stocarea care refuză scrierea e raportată (false / ok = false), nu ignorată', () => {
+    const s = stocareMemorie(); L.scrieElement(s, 'u1', el()); s.setItem = () => { throw new Error('QuotaExceededError') }
+    expect(L.scrieElement(s, 'u1', el({ client_id: '00000000-0000-4000-8000-000000000001' }))).toBe(false)
+    expect(L.modificaElement(s, 'u1', CID, x => ({ ...x, incercari: 1 })).ok).toBe(false)
+  })
+})
+
+describe('la zi (se poate marca citit)', () => {
+  const chat = (last_message_at) => ({ id: 1, last_message_at })
+  it('ancora acoperă ultimul mesaj din listă și tot ce a venit prin Realtime; altfel nu', () => {
+    const a = M(10, '2026-12-24T10:00:10Z')
+    expect(L.laZi(a, chat('2026-12-24T10:00:10Z'), [a])).toBe(true)
+    expect(L.laZi(a, chat('2026-12-24T10:00:11Z'), [a])).toBe(false)                         // lista știe ceva mai nou
+    expect(L.laZi(a, chat('2026-12-24T10:00:10Z'), [a, M(30, '2026-12-24T10:00:30Z')])).toBe(false)   // Realtime peste un posibil gol
+    expect(L.laZi(a, chat(null), [a, { id: 'loc:x', local: true, created_at: '2026-12-24T11:00:00Z' }])).toBe(true)   // netrimisele mele nu contează
+    expect(L.laZi(null, chat(null), [])).toBe(true)
+    expect(L.laZi(null, chat('2026-12-24T10:00:00Z'), [])).toBe(false)
+    expect(L.laZi(a, undefined, [a])).toBe(false)
+  })
+  it('celMaiNou: ordinea (created_at, id), indiferent de forma timpului', () => {
+    expect(L.celMaiNou([M(2, '2026-12-24T10:00:00.5+00:00'), M(1, '2026-12-24T10:00:00.500001Z')], []).id).toBe(1)
+    expect(L.celMaiNou([])).toBe(null)
   })
 })
 

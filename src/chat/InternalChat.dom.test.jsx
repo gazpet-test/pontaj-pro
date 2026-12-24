@@ -9,7 +9,7 @@ import InternalChat from '../InternalChat.jsx'
 import { domObligatoriu, monteaza, curataTot } from '../restDecontat/restDecontat.testutil.jsx'
 import { serverFals, clientFals, U1, U2 } from './chatFals.testutil.js'
 import { stocareMemorie } from './chatMotor.js'
-import { cheieCoada } from './chatLogica.js'
+import { citesteCoada } from './chatLogica.js'
 
 let stocare
 afterEach(() => { curataTot(); ref.client = null })
@@ -63,12 +63,12 @@ domObligatoriu('Chat · panoul din ERP (jsdom + react-dom)', () => {
     await u.scrie(caseta(), 'de pe șantier')
     await enter()
     await u.pana(() => !!u.d.querySelector('[data-mesaj="local"]'))
-    expect(JSON.parse(stocare.getItem(cheieCoada(U1))).map(x => x.content)).toEqual(['de pe șantier'])
+    expect(citesteCoada(stocare, U1).map(x => x.content)).toEqual(['de pe șantier'])
     s.offline = false
     await u.act(async () => { u.j.window.dispatchEvent(new u.j.window.Event('online')) })
     await u.pana(() => !u.d.querySelector('[data-mesaj="local"]'))
     expect(s.chat_messages.map(x => [x.chat_id, x.content])).toEqual([[chat, 'de pe șantier']])
-    expect(stocare.getItem(cheieCoada(U1))).toBeNull()
+    expect(citesteCoada(stocare, U1)).toEqual([])
   })
 
   it('refuz sigur: „Netrimis” cu Reîncearcă / Șterge; peste 4000 de caractere = mesaj clar, nimic trimis', async () => {

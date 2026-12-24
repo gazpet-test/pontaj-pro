@@ -2,6 +2,7 @@
 // chat_schema_prod_2412), v_chat_list calculată pe utilizator, RLS simplificat (mesajele / membrii doar pentru membri), unicitatea
 // (sender_id, client_id) din contract (23505), CHECK-ul pe conținut, Realtime (INSERT / UPDATE doar către membri), Storage (chat-imagini).
 // Comutatoare: areClientId = false → migrarea chat-ului NEaplicată (PGRST204 la scriere, 42703 la citire), areFnCreeaza = false;
+// politicaStergere = false (ca azi în producție: bucketul nu are politică DELETE → remove nu șterge nimic, fără eroare);
 // offline = orice cerere întoarce status 0 fără efect; pierdeConfirmari = câte scrieri se fac în bază dar răspunsul se pierde (status 0);
 // opreste(tabel) = următoarea citire din tabel așteaptă până o eliberezi (răspuns întârziat).
 import { microsDin, isoDinMicros } from './chatLogica.js'
@@ -16,12 +17,14 @@ export function serverFals({ areClientId = true, areFnCreeaza = true, start = '2
   let us = microsDin(start)
   const ceas = () => { us += 1000; return isoDinMicros(us) }
   const s = {
-    areClientId, areFnCreeaza, offline: false, pierdeConfirmari: 0,
+    areClientId, areFnCreeaza, offline: false, pierdeConfirmari: 0, politicaStergere: false,
     internal_chats: [], chat_members: [], chat_messages: [], profiles: [],
     fisiere: new Map(), semnate: 0, idMesaj: 1000, idChat: 10,
-    canale: [], realtimeOprit: false, opriri: new Map(), cereri: [], rpc: [],
+    canale: [], realtimeOprit: false, opriri: new Map(), cereri: [], rpc: [], stergeri: [],
   }
   s.ceas = ceas
+  s.ascAuth = new Set()
+  s.emiteAuth = ev => { for (const f of [...s.ascAuth]) f(ev, null) }
   s.membru = (chatId, uid) => s.chat_members.some(m => m.chat_id === Number(chatId) && m.user_id === uid)
   s.adaugaChat = ({ id, name, members = [U1, U2], muted = {} } = {}) => {
     const cid = id ?? ++s.idChat
@@ -60,9 +63,10 @@ export function serverFals({ areClientId = true, areFnCreeaza = true, start = '2
 
 /** client pentru un utilizator (o filă = un client; două file = doi clienți pe același server) */
 export function clientFals(s, uid) {
-  const raspunde = async (tabel, fn) => {
-    // o oprire prinde O SINGURĂ cerere (prima care ajunge); următoarele trec
-    if (s.opriri.has(tabel)) { const p = s.opriri.get(tabel); s.opriri.delete(tabel); await p }
+  const raspunde = async (tabel, fn, op = null) => {
+    // o oprire prinde O SINGURĂ cerere (prima care ajunge); următoarele trec. opreste('tabel:op') prinde doar operația aceea
+    const k = op && s.opriri.has(`${tabel}:${op}`) ? `${tabel}:${op}` : tabel
+    if (s.opriri.has(k)) { const p = s.opriri.get(k); s.opriri.delete(k); await p }
     if (s.offline) return { data: null, error: { message: 'TypeError: Failed to fetch', code: '' }, status: 0 }
     return fn()
   }
@@ -146,7 +150,7 @@ export function clientFals(s, uid) {
         }
         if (lipsaCitire()) return { data: null, error: { code: '42703', message: 'column chat_messages.client_id does not exist' }, status: 400 }
         return fin(filtreaza(s.chat_messages.filter(m => s.membru(m.chat_id, uid))))
-      })
+      }, f.op)
     }
     return q
   }
@@ -180,7 +184,14 @@ export function clientFals(s, uid) {
           if (s.fisiere.has(cale)) return { data: null, error: { statusCode: '409', error: 'Duplicate', message: 'The resource already exists' } }
           s.fisiere.set(cale, { proprietar: uid, marime: fisier?.size }); return { data: { path: cale }, error: null }
         }),
-        remove: async cai => raspunde('storage', () => { cai.forEach(x => s.fisiere.delete(x)); return { data: cai, error: null } }),
+        // ca în producție: fără politică DELETE pe bucket, ștergerea întoarce o listă GOALĂ, fără eroare (nimic șters);
+        // cu politicaStergere = true, fiecare își poate șterge propriile fișiere
+        remove: async cai => raspunde('storage', () => {
+          s.stergeri.push(...cai)
+          const sterse = s.politicaStergere ? cai.filter(x => s.fisiere.get(x)?.proprietar === uid) : []
+          sterse.forEach(x => s.fisiere.delete(x))
+          return { data: sterse.map(x => ({ name: x })), error: null }
+        }),
         createSignedUrls: async (cai, sec) => raspunde('storage', () => ({ data: cai.map(p => ({ path: p, signedUrl: `https://fals.local/${p}?t=${++s.semnate}&e=${sec}`, error: null })), error: null })),
       }),
     },
@@ -191,7 +202,8 @@ export function clientFals(s, uid) {
       return o
     },
     removeChannel: o => { const i = s.canale.indexOf(o?._canal); if (i >= 0) s.canale.splice(i, 1) },
-    auth: { onAuthStateChange: () => ({ data: { subscription: { unsubscribe() {} } } }) },
+    // evenimentele de sesiune (SIGNED_OUT etc.) se trimit din test cu s.emiteAuth(ev)
+    auth: { onAuthStateChange: cb => { s.ascAuth.add(cb); return { data: { subscription: { unsubscribe() { s.ascAuth.delete(cb) } } } } } },
   }
   return c
 }

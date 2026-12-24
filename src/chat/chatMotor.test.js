@@ -127,14 +127,15 @@ describe('offline → online și reîncărcarea paginii', () => {
   it('mesajele scrise fără internet rămân în coadă după reîncărcare și pleacă în ordine la revenirea internetului', async () => {
     const s = serverFals(); const chat = s.adaugaChat()
     const stocare = stocareMemorie()
+    const locks = lacateComune()
     s.offline = true
-    const a = motor(s, { stocare, mediu: mediuFals({ onLine: false }) })
+    const a = motor(s, { stocare, mediu: mediuFals({ onLine: false, locks }) })
     a.m.trimiteText(chat, 'primul'); a.m.trimiteText(chat, 'al doilea')
     await asteapta()
-    expect(citesteCoada(stocare, U1).map(x => x.content)).toEqual(['primul', 'al doilea'])
+    expect(citesteCoada(stocare, U1).map(x => [x.content, x.incercari])).toEqual([['primul', 0], ['al doilea', 0]])   // fără internet nu pleacă nimic
     expect(s.chat_messages).toHaveLength(0)
     a.m.opreste()                                                              // fila se închide / pagina se reîncarcă
-    const b = motor(s, { stocare, mediu: mediuFals({ onLine: false }) })
+    const b = motor(s, { stocare, mediu: mediuFals({ onLine: false, locks }) })
     b.m.porneste()
     await asteapta()
     expect(b.m.stare().coada.map(x => [x.content, x.stare])).toEqual([['primul', 'asteptare'], ['al doilea', 'asteptare']])
@@ -149,32 +150,114 @@ describe('offline → online și reîncărcarea paginii', () => {
 
 describe('două file ale aceluiași om', () => {
   for (const cuLacate of [true, false]) {
-    it(`golesc aceeași coadă fără dubluri (${cuLacate ? 'Web Locks' : 'lacăt în stocare'}, inclusiv fără migrare)`, async () => {
+    it(`golesc aceeași coadă fără dubluri (${cuLacate ? 'Web Locks' : 'fără Web Locks: fiecare filă trimite ce a scris'}, cu și fără migrare)`, async () => {
       for (const areClientId of [true, false]) {
         const s = serverFals({ areClientId }); const chat = s.adaugaChat()
         const stocare = stocareMemorie()
         const locks = cuLacate ? lacateComune() : null
-        s.offline = true
-        const a = motor(s, { stocare, mediu: mediuFals({ locks }) })
-        const b = motor(s, { stocare, mediu: mediuFals({ locks }) })
+        const a = motor(s, { stocare, mediu: mediuFals({ locks, onLine: false }) })
+        const b = motor(s, { stocare, mediu: mediuFals({ locks, onLine: false }) })
         a.m.porneste(); b.m.porneste()
-        a.m.trimiteText(chat, 'unu'); a.m.trimiteText(chat, 'doi'); b.m.trimiteText(chat, 'trei')
+        // adăugări intercalate din cele două file: fiecare mesaj pe cheia lui, niciunul nu se pierde
+        a.m.trimiteText(chat, 'unu'); b.m.trimiteText(chat, 'trei'); a.m.trimiteText(chat, 'doi')
         await asteapta()
-        expect(citesteCoada(stocare, U1)).toHaveLength(3)
-        s.offline = false
+        expect(citesteCoada(stocare, U1).map(x => x.content)).toEqual(['unu', 'trei', 'doi'])
+        expect(b.m.stare().coada).toHaveLength(3)
         // ambele file revin online în același timp
+        for (const f of [a, b]) f.mediu.navigatorul.onLine = true
         a.mediu.fereastra.dispatchEvent(new Event('online'))
         b.mediu.fereastra.dispatchEvent(new Event('online'))
         await pana(() => citesteCoada(stocare, U1).length === 0)
         await asteapta()
         expect(s.chat_messages.map(x => x.content).sort()).toEqual(['doi', 'trei', 'unu'])
+        // fiecare mesaj o singură dată în bază. Cu Web Locks: o singură cerere pe mesaj (fără migrare, fiecare filă află o dată că lipsește
+        // coloana: acea cerere n-a scris nimic). Fără Web Locks, cu client_id dovedit, ambele file pot încerca: serverul refuză dublura (23505)
+        const scrieri = s.cereri.filter(q => q.op === 'insert' && (areClientId || !('client_id' in q.rand)))
+        if (cuLacate || !areClientId) expect(scrieri).toHaveLength(3)
+        else expect(new Set(scrieri.map(q => q.rand.client_id)).size).toBe(3)
+        if (areClientId) expect(new Set(s.chat_messages.map(x => x.client_id)).size).toBe(3)
         // cealaltă filă află din evenimentul de stocare
-        b.m._intern.laStocare({ key: cheieCoada(U1) })
+        b.m._intern.laStocare({ key: cheieCoada(U1) + 'x' })
         expect(b.m.stare().coada).toEqual([])
         a.m.opreste(); b.m.opreste()
       }
     })
   }
+  it('fără Web Locks și fără migrare: mesajul rămas de la o filă închisă nu pleacă singur; omul îl preia cu „Trimite de aici”', async () => {
+    const s = serverFals({ areClientId: false }); const chat = s.adaugaChat()
+    const stocare = stocareMemorie()
+    const a = motor(s, { stocare, mediu: mediuFals({ onLine: false }) })
+    a.m.trimiteText(chat, 'rămas')
+    await asteapta()
+    a.m.opreste()
+    const b = motor(s, { stocare })
+    b.m.porneste()
+    await b.m.deschideConversatie(chat)
+    await asteapta()
+    expect(s.chat_messages).toHaveLength(0)
+    expect(b.m.stare().preluareManuala).toBe(true)
+    const el = b.m.stare().coada[0]
+    expect(el.tab).not.toBe(b.m.stare().tabId)
+    expect(b.ceas.in_asteptare()).not.toContain(2000)                       // nicio reîncercare în buclă pe un mesaj străin
+    b.m.reincearca(el.client_id)
+    await pana(() => b.m.stare().coada.length === 0)
+    expect(s.chat_messages.map(x => x.content)).toEqual(['rămas'])
+  })
+  it('lacăt ocupat de altă filă: nimic nu se trimite de aici, se reîncearcă mai târziu', async () => {
+    const s = serverFals(); const chat = s.adaugaChat()
+    const stocare = stocareMemorie()
+    const locks = lacateComune()
+    let elib
+    const tinut = locks.request('gazpet_chat_lacat:' + U1, {}, () => new Promise(r => { elib = r }))   // fila A trimite chiar acum
+    const b = motor(s, { stocare, mediu: mediuFals({ locks }) })
+    b.m.trimiteText(chat, 'aștept rândul')
+    await asteapta()
+    expect(s.chat_messages).toHaveLength(0)
+    expect(b.ceas.in_asteptare()).toContain(10000)
+    elib(); await tinut
+    b.ceas.ruleaza()
+    await pana(() => b.m.stare().coada.length === 0)
+    expect(s.chat_messages.map(x => x.content)).toEqual(['aștept rândul'])
+  })
+})
+
+describe('ieșirea din cont (SIGNED_OUT) cât o trimitere e în drum', () => {
+  it('INSERT în drum: după logout nimic nu mai scrie în stocare și nu mai pleacă nicio cerere', async () => {
+    const s = serverFals(); const chat = s.adaugaChat()
+    const { m, stocare } = motor(s)
+    m.porneste(); await asteapta()
+    s.realtimeOprit = true
+    const elib = s.opreste('chat_messages:insert')
+    m.trimiteText(chat, 'pleacă?')
+    await asteapta(3)
+    s.emiteAuth('SIGNED_OUT')
+    expect(stocare.length).toBe(0)
+    const n = s.cereri.length
+    elib(); await asteapta()
+    expect(stocare.length).toBe(0)                            // confirmarea întârziată nu readuce coada
+    expect(s.cereri.length).toBe(n)
+  })
+  it('citirea după 23505 în drum: după logout nu reface coada și nu mai trimite', async () => {
+    const s = serverFals(); const chat = s.adaugaChat()
+    const { m, stocare, ceas } = motor(s)
+    m.porneste(); await asteapta()
+    s.realtimeOprit = true
+    s.pierdeConfirmari = 1
+    m.trimiteText(chat, 'dublu?')
+    await asteapta()
+    expect(citesteCoada(stocare, U1)).toHaveLength(1)
+    const elib = s.opreste('chat_messages:select')           // a doua încercare: INSERT → 23505, apoi citirea după cheie se agață
+    ceas.ruleaza()
+    await pana(() => s.cereri.filter(q => q.op === 'insert').length === 2)
+    await asteapta(3)
+    s.emiteAuth('SIGNED_OUT')
+    expect(stocare.length).toBe(0)
+    const n = s.cereri.length
+    elib(); await asteapta()
+    expect(stocare.length).toBe(0)
+    expect(s.cereri.length).toBe(n)
+    expect(m.stare().coada).toEqual([])
+  })
 })
 
 describe('schimbare rapidă de chat', () => {
@@ -199,8 +282,7 @@ describe('migrarea chat-ului NEaplicată (comportamentul de azi, fără eroare v
   it('citire, trimitere, confirmare pierdută, crearea unui grup: toate merg fără client_id și fără fn_chat_creeaza', async () => {
     const s = serverFals({ areClientId: false, areFnCreeaza: false }); const chat = s.adaugaChat()
     s.adaugaMesaj({ chat_id: chat, content: 'vechi' })
-    // ceasul telefonului cu o zi înaintea serverului: căutarea „deja trimis” nu depinde de el
-    const { m, ceas } = motor(s, { acum: () => Date.parse('2026-12-21T08:00:00Z') })
+    const { m, ceas } = motor(s)
     await m.deschideConversatie(chat)
     expect(m.stare().conv.eroare).toBeNull()
     expect(m.stare().conv.mesaje.map(x => x.content)).toEqual(['vechi'])
@@ -208,14 +290,20 @@ describe('migrarea chat-ului NEaplicată (comportamentul de azi, fără eroare v
     m.trimiteText(chat, 'nou')
     await pana(() => m.stare().coada.length === 0)
     expect(s.chat_messages.map(x => x.content)).toEqual(['vechi', 'nou'])
-    // confirmare pierdută fără client_id: la reluare se găsește mesajul identic, nu se dublează
+    // confirmare pierdută fără client_id: nu se poate dovedi că a ajuns → „necunoscut”, fără retrimitere singură (nicio dublură);
+    // omul vede rândul în conversație și șterge copia locală
     s.realtimeOprit = true
     s.pierdeConfirmari = 1
-    m.trimiteText(chat, 'fără dublură')
+    const r2 = m.trimiteText(chat, 'fără dublură')
     await asteapta()
-    expect(m.stare().coada).toHaveLength(1)
+    expect(m.stare().coada).toMatchObject([{ stare: 'asteptare', incercari: 1 }])
     ceas.ruleaza()
-    await pana(() => m.stare().coada.length === 0)
+    await pana(() => m.stare().coada[0]?.stare === 'necunoscut')
+    await asteapta()
+    expect(s.chat_messages.filter(x => x.content === 'fără dublură')).toHaveLength(1)
+    expect(ceas.in_asteptare()).not.toContain(5000)                          // nu se mai reia singur
+    await m.renunta(r2.client_id)
+    expect(m.stare().coada).toEqual([])
     expect(s.chat_messages.filter(x => x.content === 'fără dublură')).toHaveLength(1)
     // grupul nou: calea de azi (două scrieri)
     const r = await m.creeazaChat({ nume: 'Grup nou', emoji: '🚛' })
@@ -223,6 +311,26 @@ describe('migrarea chat-ului NEaplicată (comportamentul de azi, fără eroare v
     expect(s.chat_members.find(x => x.chat_id === r.id && x.user_id === U1)?.member_role).toBe('admin')
     expect(m.stare().chats.some(c => c.id === r.id)).toBe(true)
     expect(m.stare().chatsEroare).toBeNull()
+  })
+  it('fără migrare, un text identic trimis de pe ALT dispozitiv nu e luat drept confirmarea mesajului local; omul decide', async () => {
+    const s = serverFals({ areClientId: false }); const chat = s.adaugaChat()
+    const { m, ceas } = motor(s)
+    await m.deschideConversatie(chat)                                       // află că lipsește coloana client_id
+    s.realtimeOprit = true
+    s.offline = true                                                         // cererea pleacă, răspunsul nu vine (n-a scris nimic)
+    const r = m.trimiteText(chat, 'DA')
+    await asteapta()
+    expect(m.stare().coada).toMatchObject([{ stare: 'asteptare', incercari: 1 }])
+    s.offline = false
+    s.adaugaMesaj({ chat_id: chat, sender_id: U1, content: 'DA' })           // același om, alt dispozitiv, ALT mesaj
+    ceas.ruleaza()
+    await pana(() => m.stare().coada[0]?.stare === 'necunoscut')
+    await asteapta()
+    expect(s.chat_messages.filter(x => x.content === 'DA')).toHaveLength(1)  // nimic retrimis singur, nimic „confirmat” după conținut
+    expect(afisate(m).at(-1)).toMatchObject({ local: true, stare: 'necunoscut', content: 'DA' })
+    m.reincearca(r.client_id)                                                // omul a verificat: al lui nu e acolo
+    await pana(() => m.stare().coada.length === 0)
+    expect(s.chat_messages.filter(x => x.content === 'DA')).toHaveLength(2)
   })
   it('cu migrarea aplicată, grupul se creează printr-un singur apel atomic', async () => {
     const s = serverFals(); const { m } = motor(s)
@@ -257,6 +365,27 @@ describe('reconcilierea după pierderea Realtime (conversația deschisă, nu doa
     expect(c).not.toContain('vechi59')
     expect(c.slice(0, 2)).toEqual(['vechi10', 'vechi11'])
   })
+  it('un mesaj Realtime recent NU devine cursor: golul dinaintea lui se recuperează (122 pe server, toate accesibile)', async () => {
+    const s = serverFals(); const chat = s.adaugaChat()
+    s.adaugaMesaj({ chat_id: chat, content: 'm0' })
+    const { m } = motor(s)
+    m.porneste()
+    await m.deschideConversatie(chat)
+    await asteapta()
+    expect(m.stare().conv.areMaiVechi).toBe(false)
+    s.realtimeOprit = true                                // evenimentele se pierd fără ca canalul să-și fi schimbat încă starea
+    for (let i = 1; i <= 120; i++) s.adaugaMesaj({ chat_id: chat, content: `m${i}` })
+    s.realtimeOprit = false
+    s.emite('INSERT', s.adaugaMesaj({ chat_id: chat, content: 'm121' }))
+    expect(m.stare().conv.mesaje.map(x => x.content)).toEqual(['m0', 'm121'])
+    m._intern.laRevenire()                                 // fereastra revine / reconectare
+    await pana(() => m.stare().conv.mesaje.length === 122)
+    await asteapta()
+    const asteptate = [...s.chat_messages].sort((a, b) => a.id - b.id).map(x => x.content)
+    expect(m.stare().conv.mesaje.map(x => x.content)).toEqual(asteptate)
+    expect(m.stare().conv.areMaiVechi).toBe(false)
+    expect(m.stare().conv.ancora.content).toBe('m121')
+  })
   it('Realtime aduce mesajele și ștergerile pe loc', async () => {
     const s = serverFals(); const chat = s.adaugaChat()
     const { m } = motor(s)
@@ -289,6 +418,32 @@ describe('citit, notificări, legături poze, ciorne', () => {
     await pana(() => s.rpc.filter(x => x.fn === 'fn_chat_mark_read').length === 1)
     expect(m.stare().chats[0].unread_count).toBe(0)
     expect(m.stare().totalNecitite).toBe(0)
+  })
+
+  it('Realtime căzut: lista (polling) vede un necitit nou → NU se marchează citit până nu e adus pe ecran; reconcilierea eșuată nu marchează', async () => {
+    const s = serverFals(); const chat = s.adaugaChat()
+    s.adaugaMesaj({ chat_id: chat, content: 'primul' })
+    const { m } = motor(s)
+    m.porneste()
+    await m.incarcaChats()
+    await m.deschideConversatie(chat)
+    m.seteazaVizibil(true)
+    await pana(() => s.rpc.filter(x => x.fn === 'fn_chat_mark_read').length === 1)
+    await asteapta()
+    s.realtimeOprit = true
+    s.adaugaMesaj({ chat_id: chat, content: 'nevăzut' })
+    const elib = s.opreste('chat_messages')                 // reconcilierea rămâne agățată
+    await m.incarcaChats()                                  // polling-ul listei: 1 necitit, mai nou decât ce e pe ecran
+    await asteapta()
+    expect(m.stare().chats[0].unread_count).toBe(1)
+    expect(s.rpc.filter(x => x.fn === 'fn_chat_mark_read')).toHaveLength(1)
+    s.offline = true; elib(); await asteapta()               // reconcilierea eșuează
+    expect(m.stare().conv.mesaje.map(x => x.content)).toEqual(['primul'])
+    expect(s.rpc.filter(x => x.fn === 'fn_chat_mark_read')).toHaveLength(1)
+    s.offline = false
+    await m.sincronizeaza()                                  // următoarea reconciliere reușește: mesajul e pe ecran, abia apoi citit
+    await pana(() => s.rpc.filter(x => x.fn === 'fn_chat_mark_read').length === 2)
+    expect(m.stare().conv.mesaje.map(x => x.content)).toEqual(['primul', 'nevăzut'])
   })
 
   it('notificarea respectă „fără sunet” și nu apare pentru conversația deschisă sub ochii omului', async () => {
@@ -360,13 +515,32 @@ describe('poze', () => {
     expect(s.chat_messages.filter(x => x.imagine_path === `${chat}/${r.client_id}.jpg`)).toHaveLength(1)
     expect(afisate(m).filter(x => x.imagine_path)).toHaveLength(1)
   })
-  it('refuz sigur după încărcare: fișierul se șterge (nu rămâne orfan), poza apare „eșuată”', async () => {
+  it('refuz sigur după încărcare, cu drept de ștergere: fișierul se șterge (confirmat), poza apare „eșuată”', async () => {
     const s = serverFals(); const chat = s.adaugaChat({ members: [U2] })
+    s.politicaStergere = true
     const { m } = motor(s)
     m.trimiteImagine(chat, poza())
     await pana(() => m.stare().imagini[0]?.stare === 'esuat')
     expect(s.fisiere.size).toBe(0)
     expect(m.stare().imagini[0].incarcat).toBe(false)
+  })
+  it('refuz sigur după încărcare, FĂRĂ drept de ștergere (ca azi): fișierul rămas e știut, iar „Șterge” încearcă din nou ștergerea', async () => {
+    const s = serverFals(); const chat = s.adaugaChat({ members: [U2] })
+    const { m } = motor(s)
+    const r = m.trimiteImagine(chat, poza())
+    await pana(() => m.stare().imagini[0]?.stare === 'esuat')
+    const cale = `${chat}/${r.client_id}.jpg`
+    expect([...s.fisiere.keys()]).toEqual([cale])                // serverul n-a șters nimic (listă goală, fără eroare)
+    expect(m.stare().imagini[0].incarcat).toBe(true)             // nu se pretinde că a fost șters
+    expect(s.stergeri).toEqual([cale])
+    await m.renunta(r.client_id)
+    expect(s.stergeri).toEqual([cale, cale])                     // „Șterge” a încercat din nou
+    expect(m.stare().imagini).toEqual([])
+    // cu dreptul de ștergere (după lucrarea A) aceeași cale reușește
+    s.politicaStergere = true
+    const r2 = m.trimiteImagine(chat, poza())
+    await pana(() => m.stare().imagini[0]?.stare === 'esuat')
+    expect(s.fisiere.has(`${chat}/${r2.client_id}.jpg`)).toBe(false)
   })
   it('doar imagini, cel mult 8 MB', () => {
     const s = serverFals(); const chat = s.adaugaChat(); const { m } = motor(s)
