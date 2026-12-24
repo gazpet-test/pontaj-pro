@@ -51,15 +51,21 @@ for (const k of [10, 13, 0, 9, 0x1C, 0x7F, 0x85, 0x2028, 0x2029]) {
 }
 ok(ctrl, 'control / separator de rand in textul BRUT (in interior si la capete) = <control>, deci niciun marcaj')
 const CANDIDATI = sursaPy('_JS_CANDIDATI_PANOU')
-ok(extractorSrc.split('  const textPanou = ' + TEXT_PANOU + LF).length === 2 && extractorSrc.includes('const s = textPanou(e.textContent)')
+ok(extractorSrc.split('  const textPanou = ' + TEXT_PANOU + LF).length === 2
   && !!CANDIDATI && extractorSrc.split('    const candidatiPanou = ' + CANDIDATI + LF).length === 2 && extractorSrc.includes('const cand = candidatiPanou(pEl, textPanou)'),
   'extractorul (wa_extrage_rand.js) foloseste EXACT acelasi textPanou')
+// jak #1503 r1 P1: textPanou doar ALEGE frunzele (in candidatiPanou); titlul pleaca spre Python BRUT (null peste 120 de puncte de cod), fara santinele
+ok(extractorSrc.split('textPanou(e.textContent)').length === 2 && extractorSrc.includes("const b = String(e.textContent || ''), lung = [...b].length > 120\n")
+  && extractorSrc.includes('panouGrup.push(lung ? null : b); panouGrupBrut.push(lung ? \'<lung>\' : b)'),
+  'extractorul: titlul din panou = textContent BRUT al frunzei (null peste 120), textPanou folosit doar la alegerea frunzelor')
 for (const nume of ['_JS_ADUCE', '_JS_EXTINDE']) {
   const s = sursaPy(nume) || ''
   ok(s.split('const textPanou = __JS_TEXT_PANOU__, marcajGrup = __JS_MARCAJ_GRUP__, candidatiPanou = __JS_CANDIDATI_PANOU__').length === 2
     && s.includes('const cand = candidatiPanou(pEl, textPanou)') && s.split('![...cand.frunze, ...cand.compuse].some((e) => marcajGrup(e.textContent))').length === 2
-    && !s.includes('fr.some(') && !s.includes('toate.some(') && !s.includes('tx.some(') && !s.includes("normalize('NFD')"),
-  `${nume}: regula comuna (o data), titlul pe textPanou, marcajul pe textContent BRUT (jak #1359 r2), fara normalizarea veche`)
+    && !s.includes('fr.some(') && !s.includes('toate.some(') && !s.includes('tx.some(') && !s.includes("normalize('NFD')")
+    && s.includes('    const tc = titluComparabil(a.titlu)\n') && s.includes(".map((e) => String(e.textContent || '')).filter((b) => [...b].length <= 120).map(titluComparabil)\n")
+    && !s.includes('textPanou(e.textContent)') && !s.includes("'<lung>'") && !s.includes("'<control>'"),
+  `${nume}: regula comuna (o data), titlul pe textul BRUT cu titluComparabil (jak #1503 r1), marcajul pe textContent BRUT (jak #1359 r2), fara normalizarea veche`)
 }
 ok(pySrc.split('.replace("__JS_TEXT_PANOU__", _JS_TEXT_PANOU).replace("__JS_MARCAJ_GRUP__", _JS_MARCAJ_GRUP).replace("__JS_CANDIDATI_PANOU__", _JS_CANDIDATI_PANOU).replace("__JS_TITLU_COMPARABIL__", _JS_TITLU_COMPARABIL)').length === 3, 'inlocuirea marcajelor in ambele functii JS')
 
@@ -167,6 +173,13 @@ for (const [antet, panou] of [[TGN, TGN], [TGN, TG], [TG, TGN], [TGN, TG1], [ch(
 for (const [antet, panou] of [[TGN, 'Grup' + NB + NB + 'de proba - Lot2'], [TGN, TG.split(' ').join('')], [TGN, TG + ' x'], [NB + NB, NB]]) {
   ok(traseuTitlu(antet, panou) === false, `traseul browser: antet ${J_(antet)} / panou ${J_(panou)} = alt titlu (nimic derulat / apasat)`)
 }
+// jak #1503 r1 P1 / P2: titlul pe textul BRUT (fara \p{Cf} scos inainte), tab / rand nou = spatiu, santinelele nu sunt titluri, frunza lunga nu participa
+const ZW = ch(0x200B), TGZ = 'Grup' + ZW + '  de proba - Lot1', Y130 = 'y'.repeat(130)
+const perechiT = [[TGZ, TG, false], [TG, TGZ, false], [TGZ, TGZ, true], [TGZ, ch(0x202A) + TGZ.split('  ').join(NB) + ch(0x202C), true],
+  [TG, TG.split('  ').join(ch(9)), true], [TG, TG.split('  ').join(' ' + LF + ' '), true], [TG, TG.split('  ').join(ch(0x2028)), true],
+  [TG, 'Grup' + ch(9) + 'de proba - Lot2', false], ['<lung>', Y130, false], ['<control>', 'A' + ch(9) + 'B', false], [Y130, Y130, false],
+  [TG, ch(0xFEFF) + TG, false], [ch(0xFEFF) + TG, ch(0xFEFF) + TG, true]]
+for (const [antet, panou, exp] of perechiT) ok(traseuTitlu(antet, panou) === exp, `traseul browser (titlu brut): antet ${J_(antet.length > 40 ? antet.slice(0, 8) + '…' : antet)} / panou ${J_(panou.length > 40 ? panou.slice(0, 8) + '…' : panou)} = ${exp ? 'acelasi grup' : 'respins'}`)
 // comparatia directa cu Python (titlu_comparabil) pe intrari generate din spatii, marcaje, invizibile care raman si litere
 const bucT = ['a', 'B', '-', '1', ch(0x103), ch(0x219), ch(0x1F600), ch(0x200B), ch(0x200D), ch(0xFEFF), ch(0xAD), ch(0x180E), ch(0x2060),
   ...[9, 10, 11, 12, 13, 28, 29, 30, 31, 32, 0x85, 0xA0, 0x1680, 0x2000, 0x2005, 0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000].map((k) => ch(k)),
@@ -183,6 +196,18 @@ if (!Array.isArray(pT) || pT.length !== intrariT.length) {
 } else {
   const difT = intrariT.filter((s, i) => pT[i] !== titluComparabil(s))
   ok(difT.length === 0, `titlu: aceleasi forme JS / Python pe ${intrariT.length} intrari` + (difT.length ? ` (diferente: ${difT.length}, ex. ${difT.slice(0, 3).map(J_).join(' ')})` : ''))
+  // jak #1503 r1 P1: decizia pe TITLU cap-coada — traseul real din browser (antet + frunza BRUTA) = grup_din_panou din Python pe ce ii trimite extractorul
+  // (aceleasi frunze: cele cu textPanou nevid, textul brut), pe perechi generate (alt text / acelasi cu NBSP + tab / acelasi cu ZWSP in fata) + perechiT
+  const perechiP = intrariT.map((s, i) => [s, i % 3 === 0 ? intrariT[(i + 1) % intrariT.length] : i % 3 === 1 ? s.split(' ').join(NB + ch(9)) : ZW + s]).concat(perechiT.map(([a, b]) => [a, b]))
+  const intrareP = perechiP.map(([a, p]) => [a, [p, REALM].filter((x) => textPanou(x) !== '').map((x) => ([...x].length > 120 ? null : x)), [p, REALM]])
+  const codP = ['import sys, json', 'sys.path.insert(0, sys.argv[1])', 'import wa_colector as C', 'print(json.dumps([C.grup_din_panou(t, a, b) for a, t, b in json.load(sys.stdin)]))'].join(LF)
+  const rpP = spawnSync(py, ['-X', 'utf8', '-c', codP, AICI], { input: JSON.stringify(intrareP), encoding: 'utf8', maxBuffer: 1 << 24 })
+  let pP = null
+  try { if (!rpP.error && rpP.status === 0) pP = JSON.parse(rpP.stdout) } catch (e) { pP = null }
+  const jP = perechiP.map(([a, p]) => traseuTitlu(a, p))
+  const difP = Array.isArray(pP) && pP.length === perechiP.length ? perechiP.filter((x, i) => jP[i] !== pP[i]) : null
+  ok(difP !== null && difP.length === 0 && jP.filter((x) => x === true).length > 500 && jP.filter((x) => x === false).length > 500,
+    `titlu cap-coada: traseul browser = grup_din_panou (Python) pe ${perechiP.length} perechi (${jP.filter((x) => x === true).length} acelasi grup)` + (difP && difP.length ? ` (diferente: ${difP.length}, ex. ${difP.slice(0, 2).map(J_).join(' ')})` : ''))
 }
 
 console.log(esec ? `${esec} verificări picate (${nrOk} trecute)` : `toate cele ${nrOk} verificări au trecut`)

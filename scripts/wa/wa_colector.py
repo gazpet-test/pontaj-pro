@@ -61,8 +61,8 @@ PE_CHEI = ("trunchiate", "compuse", "conflicte", "discontinuu", "nerezolvate", "
            "extinse_prea_lungi", "sterse", "afisare_unica", "autor_necunoscut")
 # grupurile (20270216a, decizia owner-ului 10.12.2026): id-ul grupului din stocarea WhatsApp Web; marcajul „Info grup” (forma reala, sonda 10.12.2026:
 # „Grup · Membri: 19”, un singur element; si „Grup · 12 membri”), verificat de marcaj_grup (Python) si _JS_MARCAJ_GRUP (browser) cu ACEEASI regula
-# (jak #1359 r1, r2): (0) DOAR pe textul BRUT al elementului (textContent, fara \p{Cf} scos / trim inainte; forma curatata a extractorului serveste numai
-# titlului), cel mult LIMITA_MARCAJ puncte de cod; (1) orice caracter de control / separator de rand in textul BRUT (U+0000-U+001F, U+007F-U+009F, U+2028, U+2029) = respins, inainte de
+# (jak #1359 r1, r2): (0) DOAR pe textul BRUT al elementului (textContent, fara \p{Cf} scos / trim inainte; titlul se compara tot pe textul brut, cu
+# titlu_comparabil), cel mult LIMITA_MARCAJ puncte de cod; (1) orice caracter de control / separator de rand in textul BRUT (U+0000-U+001F, U+007F-U+009F, U+2028, U+2029) = respins, inainte de
 # orice transformare; (2) scoase doar marcajele invizibile din _GRUP_INVIZIBILE; (3) spatiu / NBSP / NNBSP -> spatiu, comprimate, taiate la capete;
 # (4) A-Z -> a-z si DOAR diacriticele romanesti (ă â î ș ş ț ţ, mari si mici) -> ASCII; orice alt caracter ramane si pica la RE_GRUP_PANOU (ex. „Mémbri”).
 # Cazurile comune (rulate si in Python, si in Node): wa_marcaj_grup_cazuri.json
@@ -71,7 +71,7 @@ RE_GRUP_PANOU = re.compile(r"(grup|group) ?" + chr(0xB7) + r" ?(?:[0-9]{1,4} (?:
                            r"|(?:membri|members|participanti|participants) ?: ?[0-9]{1,4})")   # chr(0xB7) = „·”; folosit DOAR cu fullmatch
 _GRUP_INVIZIBILE = frozenset((0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2060, 0x2066, 0x2067, 0x2068, 0x2069, 0xFEFF))
 _GRUP_SPATII = frozenset((0x20, 0xA0, 0x202F))
-LIMITA_MARCAJ = 120        # puncte de cod ale textului BRUT; acelasi prag in _JS_MARCAJ_GRUP si in extractor (peste = '<lung>')
+LIMITA_MARCAJ = 120        # puncte de cod ale textului BRUT; acelasi prag in _JS_MARCAJ_GRUP si in extractor (peste = '<lung>'; titlul: frunza exclusa)
 _GRUP_DIACRITICE = {0x103: "a", 0x102: "a", 0xE2: "a", 0xC2: "a", 0xEE: "i", 0xCE: "i", 0x219: "s", 0x218: "s", 0x15F: "s", 0x15E: "s",
                     0x21B: "t", 0x21A: "t", 0x163: "t", 0x162: "t"}
 RE_NUMAR_AFISAT = re.compile(r"^\+?[0-9][0-9 ()\-.]{7,29}$")
@@ -395,13 +395,15 @@ def marcaj_grup(brut):
 
 
 def grup_din_panou(texte, titlu, brute):
-    """„Info grup” (deschis) arata grupul cerut DOAR daca printre textele panoului (fara listele de membri) e EXACT titlul confirmat (`texte` = textele
-    curatate de extractor, textPanou) si un marcaj de grup in textele BRUTE (`brute` = textContent neprelucrat al frunzelor + al elementelor compuse scurte,
-    forma reala 10.12.2026: „Grup  · Membri: 19” e un span cu copii; jak #1359 r2: marcajul nu se valideaza niciodata pe forma curatata). Lista lipsa / goala / alt titlu / fara marcaj in `brute` = False (fail-closed).
-    Titlul se compara pe titlu_comparabil (24.12.2026: NBSP / spatii multiple in antet sau in panou = acelasi titlu; unicitatea e verificata la deschidere)."""
+    """„Info grup” (deschis) arata grupul cerut DOAR daca printre textele panoului (fara listele de membri) e titlul confirmat (`texte` = textContent BRUT
+    al frunzelor, trimis de extractor; null = frunza peste LIMITA_MARCAJ puncte de cod, exclusa) si un marcaj de grup in textele BRUTE (`brute` = textContent
+    neprelucrat al frunzelor + al elementelor compuse scurte, forma reala 10.12.2026: „Grup  · Membri: 19” e un span cu copii; jak #1359 r2: marcajul nu se
+    valideaza niciodata pe forma curatata). Lista lipsa / goala / alt titlu / fara marcaj in `brute` = False (fail-closed).
+    Titlul se compara pe titlu_comparabil, ambele parti BRUTE (24.12.2026: NBSP / spatii multiple / tab in antet sau in panou = acelasi titlu; jak #1503 r1
+    P1: aceeasi forma ca _JS_ADUCE / _JS_EXTINDE, fara \\p{Cf} scos inainte; unicitatea e verificata la deschidere)."""
     t = titlu_comparabil(titlu)
     if not t or not isinstance(texte, list) or not isinstance(brute, list): return False
-    curate = [titlu_comparabil(x) for x in texte if isinstance(x, str)]
+    curate = [titlu_comparabil(x) for x in texte if isinstance(x, str) and len(x) <= LIMITA_MARCAJ]
     return t in curate and any(marcaj_grup(x) for x in brute)
 
 
@@ -945,8 +947,9 @@ _JS_DERULARE = r"""() => {
   return null
 }"""
 # „Info grup” in browser (jak #1359 r1): textul unei frunze a panoului, ACELASI ca in extractor (wa_extrage_rand.js, `const textPanou = ...`, verificat
-# textual de test_wa_marcaj_grup.mjs): \p{Cf} scos + taiat; gol = ''; orice caracter de control / separator de rand in textul BRUT = '<control>' (Python
-# nu primeste niciodata o forma „curatata” a unui astfel de text). textPanou serveste DOAR comparatiei cu titlul; marcajul = _JS_MARCAJ_GRUP pe textContent
+# textual de test_wa_marcaj_grup.mjs): \p{Cf} scos + taiat; gol = ''; orice caracter de control / separator de rand in textul BRUT = '<control>'.
+# textPanou serveste DOAR alegerii frunzelor candidate (text nevid); TITLUL se compara pe textul BRUT al frunzei cu titluComparabil (jak #1503 r1 P1: nici
+# \p{Cf} scos, nici santinele — '<control>' / '<lung>' — in comparatie; frunzele peste 120 de puncte de cod nu participa); marcajul = _JS_MARCAJ_GRUP pe textContent
 # BRUT al oricarui element al panoului in afara listelor (frunza sau compus: forma reala 10.12.2026 e <span><span>Grup</span>  · <button>Membri: 19</button>
 # </span>; jak #1359 r2), aceeasi regula ca marcaj_grup (RE_GRUP_PANOU), integral, peste 120 de puncte de cod = respins.
 _JS_TEXT_PANOU = r"""(b) => {
@@ -1010,10 +1013,10 @@ _JS_ADUCE = r"""(a) => {
   if (!pEl) return false
   if (a.grup) {
     const titluComparabil = __JS_TITLU_COMPARABIL__
-    const tc = titluComparabil(String(a.titlu || '').replace(/\p{Cf}/gu, ''))
+    const tc = titluComparabil(a.titlu)
     const textPanou = __JS_TEXT_PANOU__, marcajGrup = __JS_MARCAJ_GRUP__, candidatiPanou = __JS_CANDIDATI_PANOU__
     const cand = candidatiPanou(pEl, textPanou)
-    const tx = cand.frunze.map((e) => { const s = textPanou(e.textContent); return s.length > 120 ? '<lung>' : titluComparabil(s) })
+    const tx = cand.frunze.map((e) => String(e.textContent || '')).filter((b) => [...b].length <= 120).map(titluComparabil)
     if (!tc || !tx.includes(tc) || ![...cand.frunze, ...cand.compuse].some((e) => marcajGrup(e.textContent))) return false
   } else {
     const nr = [...pEl.querySelectorAll('[data-testid="contact-info-secondary-title"] span, [data-testid="contact-info-secondary-title"] div, [data-testid="container_with_separator"] [data-testid="selectable-text"], [data-testid="container_with_separator"] [data-testid="selectable-text"] span')]
@@ -1039,10 +1042,10 @@ _JS_EXTINDE = r"""(a) => {
   if (!pEl) return { apasat: false, motiv: 'PANOU' }
   if (a.grup) {
     const titluComparabil = __JS_TITLU_COMPARABIL__
-    const tc = titluComparabil(String(a.titlu || '').replace(/\p{Cf}/gu, ''))
+    const tc = titluComparabil(a.titlu)
     const textPanou = __JS_TEXT_PANOU__, marcajGrup = __JS_MARCAJ_GRUP__, candidatiPanou = __JS_CANDIDATI_PANOU__
     const cand = candidatiPanou(pEl, textPanou)
-    const tx = cand.frunze.map((e) => { const s = textPanou(e.textContent); return s.length > 120 ? '<lung>' : titluComparabil(s) })
+    const tx = cand.frunze.map((e) => String(e.textContent || '')).filter((b) => [...b].length <= 120).map(titluComparabil)
     if (!tc || !tx.includes(tc) || ![...cand.frunze, ...cand.compuse].some((e) => marcajGrup(e.textContent))) return { apasat: false, motiv: 'GRUP' }
   } else {
     const nr = [...pEl.querySelectorAll('[data-testid="contact-info-secondary-title"] span, [data-testid="contact-info-secondary-title"] div, [data-testid="container_with_separator"] [data-testid="selectable-text"], [data-testid="container_with_separator"] [data-testid="selectable-text"] span')]

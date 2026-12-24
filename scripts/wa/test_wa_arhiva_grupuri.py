@@ -147,6 +147,16 @@ class Identitate(unittest.TestCase):
             with self.subTest(t=t): self.assertEqual(A.rezolva_grup(s, t), (JID, tgn, None))
         doua = stocare(chat=[{"id": JID, "name": TG}, {"id": JID2, "name": tgn}], gm=[{"id": JID, "subject": TG}, {"id": JID2, "subject": tgn}])
         self.assertIn("2 conversatii", A.rezolva_grup(doua, TG)[2])                                  # difera doar prin spatii = ambiguu
+        # jak #1503 r1 P2-3: ACELASI grup cu doua forme in surse diferite (chat.name cu doua spatii, gm.subject cu doua NBSP) = o singura identitate,
+        # forma aleasa determinist (cele mai putine spatii ne-ASCII), oricare ar fi ordinea surselor si forma din lista
+        tab = TG.replace("  ", "\t ")
+        for chat_n, gm_s, ales in ((TG, tgn, TG), (tgn, TG, TG), (tab, tgn, tab), (tgn, tab, tab)):
+            amest = stocare(chat=[{"id": JID, "name": chat_n}], gm=[{"id": JID, "subject": gm_s}])
+            for t in (TG, TG.replace("  ", " "), tgn):
+                with self.subTest(chat=chat_n, gm=gm_s, t=t): self.assertEqual(A.rezolva_grup(amest, t), (JID, ales, None))
+        # doua grupuri, fiecare cu forme amestecate = tot ambiguu
+        doua_am = stocare(chat=[{"id": JID, "name": TG}, {"id": JID2, "name": TG.replace("  ", " ")}], gm=[{"id": JID, "subject": tgn}, {"id": JID2, "subject": tgn}])
+        self.assertIn("2 conversatii", A.rezolva_grup(doua_am, TG)[2])
         for x in ("A" + nb * 2 + "B", chr(0x202A) + " A  B " + chr(0x202C), "A" + chr(0x200B) + "B", None, 5):
             with self.subTest(x=x): self.assertEqual(A.comprima(x), C.titlu_comparabil(x))
         self.assertEqual(A.comprima("A" + nb * 2 + "B"), "A B")

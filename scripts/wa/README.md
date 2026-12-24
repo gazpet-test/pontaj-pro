@@ -23,7 +23,8 @@ aici e doar ce pot chema ele ca să scrie / citească starea în BD, plus colect
 - `test_wa_marcaj_grup.mjs` — marcajul de grup din „Info grup” („Grup · Membri: 19”): aceeași regulă în Python și în browser, pe tabelul comun
   `wa_marcaj_grup_cazuri.json` (rulat și de `test_wa_grupuri.py`) + comparație directă cu Python pe intrări generate; Node simplu, fără jsdom:
   `node scripts/wa/test_wa_marcaj_grup.mjs` (vitest îl pornește prin `wa_marcaj_grup.test.mjs`). Marcajul se verifică DOAR pe textul BRUT al frunzei
-  (`textContent`, fără Cf scos / trim înainte; extractorul îl trimite în `panou_grup_brut`, iar `panou_grup` curățat servește doar titlului); tabelul
+  (`textContent`, fără Cf scos / trim înainte; extractorul îl trimite în `panou_grup_brut`); titlul se compară tot pe textul BRUT al frunzelor
+  (`panou_grup`, null peste 120 de puncte de cod), cu `titlu_comparabil` / `_JS_TITLU_COMPARABIL` (tabelul comun `wa_titlu_cazuri.json`); tabelul
   rulează și prin traseul real: `_JS_ADUCE` / `_JS_EXTINDE` întregi aici, extractor → Python în `test_wa_extrage_rand.mjs`.
 - `mutanti_wa_colector.py` — mutanții legării (antet, număr, cheie, direcție, schelete, ore deduse, citire, extindere), ai extractorului, ai apăsării și ai
   propunerii listei, pe o copie temporară:

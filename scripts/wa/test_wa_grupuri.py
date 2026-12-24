@@ -336,6 +336,20 @@ class TitluComparabil(unittest.TestCase):
         p = C.planifica([ig([criptare(), rg(1)], titlu=TGN, panou_grup=[TGN, MARCAJ])], None, TGN, ACUM, None, grup=True)
         self.assertTrue(p["curat"]); self.assertEqual(len(p["lot"]), 1); self.assertEqual(p["numar"]["antet_nepotrivit"], 0)
 
+    def test_info_grup_pe_textul_brut(self):
+        """jak #1503 r1 P1 / P2: frunzele vin BRUTE de la extractor (null peste LIMITA_MARCAJ) si se compara cu titlu_comparabil, ca in browser:
+        ZWSP ramane parte din titlu (nu se scoate \\p{Cf} inainte), tab / rand nou = spatiu, frunza peste limita nu participa (nici trimisa ca text)."""
+        zw = chr(0x200B)
+        tgz = TG.replace("  ", zw + "  ")
+        g = lambda texte, titlu: C.grup_din_panou(texte, titlu, list(t for t in texte if isinstance(t, str)))
+        self.assertTrue(g([tgz, MARCAJ], tgz)); self.assertTrue(g([chr(0x202A) + tgz + chr(0x202C), MARCAJ], tgz))
+        self.assertFalse(g([tgz, MARCAJ], TG)); self.assertFalse(g([TG, MARCAJ], tgz))
+        self.assertTrue(g([TG.replace("  ", "\t"), MARCAJ], TG)); self.assertTrue(g([TG.replace("  ", " \n "), MARCAJ], TG))
+        self.assertFalse(g(["Grup\tde proba - Lot2", MARCAJ], TG))
+        y120, y121 = "y" * C.LIMITA_MARCAJ, "y" * (C.LIMITA_MARCAJ + 1)
+        self.assertTrue(g([y120, MARCAJ], y120)); self.assertFalse(g([y121, MARCAJ], y121))
+        self.assertFalse(g([None, MARCAJ], "<lung>")); self.assertFalse(g([None, MARCAJ], "None"))
+
 
 class PlanGrup(unittest.TestCase):
     def test_lot_cu_autor_si_necunoscut(self):
@@ -459,7 +473,8 @@ class CititorRealGrup(unittest.TestCase):
                 capturi = [ig([criptare(), rg(1), rg(2, out=True)], titlu=TGN, panou_grup=[TGN, MARCAJ])]
                 c = cititor_grup(capturi, rezultate={"sectiuni": ["conv"], "rezultate": [{"sectiune": "conv", "titlu": TGN}]},
                                  main_dupa={"titlu": TGN, "ids": [cheie(2000)]})
-                t = c.deschide_grup("asistent", et, JID)
+                try: t = c.deschide_grup("asistent", et, JID)
+                except RuntimeError as e: self.fail(f"grupul cu NBSP refuzat la deschidere: {str(e)[:60]}")       # refuzul = verificare picata, nu eroare
                 self.assertEqual(t, TGN); self.assertTrue(c.grup_verificat); self.assertEqual(c.mod_deschidere, "cautare")
                 self.assertEqual(c.page.umpleri[0], et); self.assertEqual(len(c.page.clic_rezultat), 1); self.assertEqual(c.page.clic_rezultat[0]["titlu"], TGN)
                 r = c.mesaje(40)
@@ -494,7 +509,9 @@ class CititorRealGrup(unittest.TestCase):
         """Conversatia tinta era deja deschisa (antetul cu NBSP, aceleasi randuri dupa clic): acceptata dupa PASI_ACTIV (activ = antet_confirma pe grup)."""
         c = cititor_grup([ig([criptare(), rg(1)], titlu=TGN, panou_grup=[TGN, MARCAJ])], rezultate={"sectiuni": ["conv"], "rezultate": [{"sectiune": "conv", "titlu": TGN}]},
                          main_inainte={"titlu": TGN, "ids": [cheie(2000)]}, main_dupa={"titlu": TGN, "ids": [cheie(2000)]})
-        self.assertEqual(c.deschide_grup("asistent", TG, JID), TGN); self.assertTrue(c.grup_verificat)
+        try: t = c.deschide_grup("asistent", TG, JID)
+        except RuntimeError as e: self.fail(f"grupul deja deschis (antet cu NBSP) refuzat: {str(e)[:60]}")
+        self.assertEqual(t, TGN); self.assertTrue(c.grup_verificat)
 
     def test_info_grup_cu_alt_titlu_nu_verifica(self):
         c = cititor_grup([ig([rg(1)], titlu=TGN, panou_grup=["Grup de proba - Lot2", MARCAJ])], rezultate={"sectiuni": ["conv"], "rezultate": [{"sectiune": "conv", "titlu": TGN}]},
