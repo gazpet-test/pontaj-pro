@@ -131,14 +131,21 @@ describe('o trimitere', () => {
 
 describe('coada (modul intern)', () => {
   // BD falsa: randurile de preluat pe loturi, rezultatele primite
-  function bdFalsa(loturi, { eroarePreia = false, eroareRez = false, aplicate = null } = {}) {
-    const preluari = [], rezultate = []
+  // verifica(id) -> true / false / 'eroare' / 'arunca' (implicit true: inca de trimis)
+  function bdFalsa(loturi, { eroarePreia = false, eroareRez = false, aplicate = null, verifica = () => true } = {}) {
+    const preluari = [], rezultate = [], verificari = []
     const rpc = async (n, a) => {
       if (n === 'fn_chat_push_preia') { preluari.push(a); if (eroarePreia) return { data: null, error: { code: 'XX' } }; return { data: loturi.shift() || [], error: null } }
+      if (n === 'fn_chat_push_verifica') {
+        verificari.push(a)
+        const v = verifica(a.p_id)
+        if (v === 'arunca') throw new TypeError('fetch failed')
+        return v === 'eroare' ? { data: null, error: { code: 'XX' } } : { data: v, error: null }
+      }
       if (n === 'fn_chat_push_rezultate') { rezultate.push(a); if (eroareRez) return { data: null, error: { code: 'XX' } }; return { data: aplicate ?? a.p_rezultate.length, error: null } }
       throw new Error('rpc neasteptat ' + n)
     }
-    return { rpc, preluari, rezultate }
+    return { rpc, preluari, rezultate, verificari }
   }
   const rand = (id, ep = EP, chat = 7) => ({ coada_id: id, ab_endpoint: ep, ab_p256dh: 'k'.repeat(87), ab_auth: 'a'.repeat(22), continut: { v: 1, c: chat, m: 100 + id, t: 'Santier', b: 'Mesaj nou de la ION', n: 1 } })
   it('loturi pana la golire; tokenul rularii si cheia publica la preluare; rezultatele pe id', async () => {
@@ -183,6 +190,42 @@ describe('coada (modul intern)', () => {
     expect((await proceseazaCoada({ rpc: bdFalsa([[rand(1)]], { eroareRez: true }).rpc, vapid: VAPID, detalii: detaliiFalse(), fetchFn, token: 't' })).eroare).toBe('rezultate')
     expect((await proceseazaCoada({ rpc: bdFalsa([[rand(1), rand(2)]], { aplicate: 1 }).rpc, vapid: VAPID, detalii: detaliiFalse(), fetchFn: fetchFals(201), token: 't' })).neinregistrate).toBe(1)
   })
+  it('fiecare sarcina se verifica in BD chiar inainte de cererea ei (tokenul rularii, id-ul, cheia); false = nicio cerere, nimic raportat', async () => {
+    const bd = bdFalsa([[rand(1), rand(2), rand(3)]], { verifica: id => id !== 2 })
+    const fetchFn = fetchFals(201)
+    const t = await proceseazaCoada({ rpc: bd.rpc, vapid: VAPID, detalii: detaliiFalse(), fetchFn, token: 'tok' })
+    expect(bd.verificari).toEqual([1, 2, 3].map(id => ({ p_token: 'tok', p_id: id, p_cheie: PUB })))
+    expect(fetchFn.cereri).toHaveLength(2)
+    expect(bd.rezultate[0].p_rezultate.map(r => r.id)).toEqual([1, 3])
+    expect(t).toMatchObject({ trimise: 2, anulate: 1 })
+  })
+  it('mesaj sters DUPA preluare, cat sarcina asteapta un loc: verificarea de la momentul trimiterii o opreste', async () => {
+    // 3 sarcini, o singura cerere deodata; mesajul sarcinii 3 se sterge cat ruleaza cererea 1
+    const sterse = new Set()
+    const bd = bdFalsa([[rand(1), rand(2), rand(3)]], { verifica: id => !sterse.has(id) })
+    const fetchFn = async (u, o) => { if (fetchFn.n++ === 0) sterse.add(3); return { status: 201, headers: { get: () => null } } }
+    fetchFn.n = 0
+    await proceseazaCoada({ rpc: bd.rpc, vapid: VAPID, detalii: detaliiFalse(), fetchFn, token: 't', paralel: 1 })
+    expect(fetchFn.n).toBe(2)
+    expect(bd.rezultate[0].p_rezultate.map(r => r.id)).toEqual([1, 2])
+  })
+  it('verificarea esuata (eroare BD / retea) = reluare, fara cerere', async () => {
+    for (const v of ['eroare', 'arunca']) {
+      const bd = bdFalsa([[rand(1)]], { verifica: () => v })
+      const fetchFn = fetchFals(201)
+      await proceseazaCoada({ rpc: bd.rpc, vapid: VAPID, detalii: detaliiFalse(), fetchFn, token: 't' })
+      expect(fetchFn.cereri).toHaveLength(0)
+      expect(bd.rezultate[0].p_rezultate).toEqual([{ id: 1, rezultat: 'reia', cod: 'verificare' }])
+    }
+  })
+  it('lot scurt = oprire (preluarea a inchis deja tot ce nu mai e de trimis); lot plin = inca o preluare', async () => {
+    let bd = bdFalsa([[rand(1), rand(2)], [rand(3)]])
+    await proceseazaCoada({ rpc: bd.rpc, vapid: VAPID, detalii: detaliiFalse(), fetchFn: fetchFals(201), token: 't', lot: 3 })
+    expect(bd.preluari).toHaveLength(1)
+    bd = bdFalsa([[rand(1), rand(2), rand(3)], [rand(4)]])
+    await proceseazaCoada({ rpc: bd.rpc, vapid: VAPID, detalii: detaliiFalse(), fetchFn: fetchFals(201), token: 't', lot: 3 })
+    expect(bd.preluari).toHaveLength(2)
+  })
   it('randPreluat / inParalel', async () => {
     expect(randPreluat({ coada_id: 0 })).toBe(null)
     expect(randPreluat(rand(3)).topic).toBe('c7')
@@ -197,6 +240,7 @@ describe('intrarea (trateaza)', () => {
       apeluri.push(['server', n, a])
       if (n === 'fn_verifica_secret') return { data: secretBun && a.p_nume === 'CHAT_PUSH_SECRET' && a.p_secret === SECRET, error: null }
       if (n === 'fn_chat_push_preia') return { data: loturi.shift() || [], error: null }
+      if (n === 'fn_chat_push_verifica') return { data: true, error: null }
       if (n === 'fn_chat_push_rezultate') return { data: a.p_rezultate.length, error: null }
       throw new Error('rpc ' + n)
     } }
@@ -225,7 +269,7 @@ describe('intrarea (trateaza)', () => {
     const c = await corpJson(r)
     expect(c).toMatchObject({ ok: true, trimise: 1 })
     expect(JSON.stringify(c)).not.toMatch(/fcm|Mesaj|ab_/)
-    expect(d.apeluri.filter(a => a[0] === 'server').map(a => a[1])).toEqual(['fn_verifica_secret', 'fn_chat_push_preia', 'fn_chat_push_rezultate'])
+    expect(d.apeluri.filter(a => a[0] === 'server').map(a => a[1])).toEqual(['fn_verifica_secret', 'fn_chat_push_preia', 'fn_chat_push_verifica', 'fn_chat_push_rezultate'])
   })
   it('intern: fara cheile VAPID = 503 (coada ramane pentru plasa)', async () => {
     const d = deps({ envO: { ...ENV, VAPID_PRIVATE_KEY: '' } })

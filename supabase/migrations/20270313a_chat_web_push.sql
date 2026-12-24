@@ -389,10 +389,11 @@ END $fn$;
 -- Trigger-ul mesajelor noi (pe instructiune, cu tabelul randurilor inserate): sarcinile de notificare in ACEEASI tranzactie cu mesajul.
 -- Trimiterea esuata nu blocheaza NICIODATA mesajul: orice eroare (inclusiv un abonament blocat mai mult de 200 ms) e prinsa intr-un
 -- sub-bloc, mesajul ramane, doar notificarea lipseste (avertisment in jurnalul BD, doar codul erorii).
+-- Apelul spre edge e in ALT sub-bloc: daca el pica (Vault / pg_net), sarcinile deja puse raman in coada si le trimite plasa (la un minut).
 -- L06: randurile noi din coada (KEY SHARE pe abonamente si pe mesajul propriu); fara alte lock-uri.
 CREATE FUNCTION public.trg_chat_push_mesaj_nou() RETURNS trigger
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp SET lock_timeout = '200ms' AS $fn$
-DECLARE v_n integer;
+DECLARE v_n integer := 0;
 BEGIN
   BEGIN
     INSERT INTO public.chat_push_coada (mesaj_id, abonament_id)
@@ -405,12 +406,17 @@ BEGIN
      ORDER BY m.id, a.id
     ON CONFLICT (mesaj_id, abonament_id) DO NOTHING;
     GET DIAGNOSTICS v_n = ROW_COUNT;
-    IF v_n > 0 THEN
-      PERFORM public.fn_chat_push_cheama('mesaj');
-    END IF;
   EXCEPTION WHEN OTHERS THEN
+    v_n := 0;
     RAISE WARNING 'chat_push: notificarea nu s-a pus in coada (%)', SQLSTATE;
   END;
+  IF v_n > 0 THEN
+    BEGIN
+      PERFORM public.fn_chat_push_cheama('mesaj');
+    EXCEPTION WHEN OTHERS THEN
+      RAISE WARNING 'chat_push: apelul spre edge ramane pe plasa (%)', SQLSTATE;
+    END;
+  END IF;
   RETURN NULL;
 END $fn$;
 CREATE TRIGGER tg_chat_push_mesaj_nou AFTER INSERT ON public.chat_messages REFERENCING NEW TABLE AS noi
@@ -494,43 +500,59 @@ BEGIN
   END IF;
 END $fn$;
 
+-- De ce o sarcina NU mai trebuie trimisa (NULL = trebuie): mesajul sters / disparut, abonamentul expirat / disparut, cheia VAPID schimbata,
+-- destinatarul nu mai e destinatar. L19: o singura definitie, folosita la preluare SI chiar inainte de trimitere (fn_chat_push_verifica).
+-- Plafonul de incercari NU e aici (la verificare, incercarea curenta e deja numarata): il aplica doar preluarea.
+CREATE FUNCTION public.fn_chat_push_motiv(p_coada_id bigint, p_cheie text) RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
+  SELECT CASE
+      WHEN m.id IS NULL OR m.deleted IS DISTINCT FROM false THEN 'mesaj_sters'
+      WHEN a.id IS NULL OR a.expirat_la IS NOT NULL THEN 'abonament_expirat'
+      WHEN a.cheie_vapid IS DISTINCT FROM p_cheie THEN 'cheie_veche'
+      WHEN public.fn_chat_push_destinatar(m.chat_id, a.user_id, m.sender_id) IS NOT TRUE THEN 'nu_mai_e_destinatar'
+    END
+    FROM public.chat_push_coada q
+    LEFT JOIN public.chat_push_abonamente a ON a.id = q.abonament_id
+    LEFT JOIN public.chat_messages m ON m.id = q.mesaj_id
+   WHERE q.id = p_coada_id
+$fn$;
+
 -- Preluarea unui lot de catre edge (service_role): lease cu tokenul edge-ului; un lease mai vechi de 2 minute (edge oprit la mijloc) se
 -- preia din nou (L05: poate fi deja livrat -> notificarea a doua o inlocuieste pe prima pe dispozitiv, aceeasi eticheta pe chat).
--- Inainte de trimitere se verifica DIN NOU: incercarile (cel mult 5), mesajul (exista, nesters), cheia VAPID curenta, destinatarul.
--- L06: doar randurile cozii (FOR UPDATE OF q SKIP LOCKED); mesajele, abonamentele, membrii doar citite.
+-- 1. TOATE sarcinile scadente care nu mai trebuie trimise (motivul de mai sus sau 5 incercari) se inchid intai, nu doar primele p_limita:
+--    astfel un lot mai scurt decat p_limita inseamna ca nu mai e nimic scadent de trimis (in afara randurilor tinute de alta preluare).
+-- 2. Lotul: doar sarcini de trimis. Ce devine netrimisibil dupa preluare (mesaj sters, destinatar iesit...) opreste fn_chat_push_verifica,
+--    chemata de edge chiar inainte de fiecare cerere.
+-- L06: doar randurile cozii (FOR UPDATE OF ... SKIP LOCKED, in ordinea id-urilor la pasul 1); mesajele, abonamentele, membrii doar citite.
 CREATE FUNCTION public.fn_chat_push_preia(p_token uuid, p_limita integer, p_cheie text)
 RETURNS TABLE (coada_id bigint, ab_endpoint text, ab_p256dh text, ab_auth text, continut jsonb)
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
-DECLARE r record; v_motiv text;
+DECLARE r record;
 BEGIN
   IF p_token IS NULL OR p_limita IS NULL OR p_limita NOT BETWEEN 1 AND 200 OR p_cheie IS NULL OR p_cheie !~ '^[A-Za-z0-9_-]{87}$' THEN
     RAISE EXCEPTION 'CHAT_PUSH_PARAMETRI_INVALIZI' USING ERRCODE = 'PT400';
   END IF;
+  UPDATE public.chat_push_coada q
+     SET stare = CASE WHEN x.motiv = 'prea_multe_incercari' THEN 'esuat' ELSE 'anulat' END, rezultat = x.motiv,
+         token = NULL, preluat_la = NULL, terminat_la = now()
+    FROM (SELECT y.id, CASE WHEN y.incercari >= 5 THEN 'prea_multe_incercari' ELSE public.fn_chat_push_motiv(y.id, p_cheie) END AS motiv
+            FROM public.chat_push_coada y
+           WHERE ((y.stare = 'de_trimis' AND y.urmatoarea_la <= now()) OR (y.stare = 'in_lucru' AND y.preluat_la < now() - interval '2 minutes'))
+             AND (y.incercari >= 5 OR public.fn_chat_push_motiv(y.id, p_cheie) IS NOT NULL)
+           ORDER BY y.id
+             FOR UPDATE OF y SKIP LOCKED) x
+   WHERE q.id = x.id;
   FOR r IN
-    SELECT q.id AS qid, q.mesaj_id AS q_mesaj, q.incercari AS q_incercari, a.user_id AS a_user, a.endpoint AS a_endpoint, a.p256dh AS a_p256dh,
-           a.auth AS a_auth, a.cheie_vapid AS a_cheie, a.expirat_la AS a_expirat, m.chat_id AS m_chat, m.sender_id AS m_autor, m.deleted AS m_sters
+    SELECT q.id AS qid, q.mesaj_id AS q_mesaj, a.user_id AS a_user, a.endpoint AS a_endpoint, a.p256dh AS a_p256dh, a.auth AS a_auth
       FROM public.chat_push_coada q
       JOIN public.chat_push_abonamente a ON a.id = q.abonament_id
-      LEFT JOIN public.chat_messages m ON m.id = q.mesaj_id
-     WHERE (q.stare = 'de_trimis' AND q.urmatoarea_la <= now())
-        OR (q.stare = 'in_lucru' AND q.preluat_la < now() - interval '2 minutes')
+     WHERE ((q.stare = 'de_trimis' AND q.urmatoarea_la <= now()) OR (q.stare = 'in_lucru' AND q.preluat_la < now() - interval '2 minutes'))
+       AND q.incercari < 5
+       AND public.fn_chat_push_motiv(q.id, p_cheie) IS NULL
      ORDER BY q.urmatoarea_la, q.id
      LIMIT p_limita
      FOR UPDATE OF q SKIP LOCKED
   LOOP
-    v_motiv := CASE
-      WHEN r.q_incercari >= 5 THEN 'prea_multe_incercari'
-      WHEN r.m_sters IS DISTINCT FROM false THEN 'mesaj_sters'
-      WHEN r.a_expirat IS NOT NULL THEN 'abonament_expirat'
-      WHEN r.a_cheie IS DISTINCT FROM p_cheie THEN 'cheie_veche'
-      WHEN public.fn_chat_push_destinatar(r.m_chat, r.a_user, r.m_autor) IS NOT TRUE THEN 'nu_mai_e_destinatar'
-    END;
-    IF v_motiv IS NOT NULL THEN
-      UPDATE public.chat_push_coada q SET stare = CASE WHEN v_motiv = 'prea_multe_incercari' THEN 'esuat' ELSE 'anulat' END, rezultat = v_motiv,
-             token = NULL, preluat_la = NULL, terminat_la = now()
-       WHERE q.id = r.qid;
-      CONTINUE;
-    END IF;
     UPDATE public.chat_push_coada q SET stare = 'in_lucru', token = p_token, preluat_la = now(), incercari = q.incercari + 1
      WHERE q.id = r.qid;
     coada_id := r.qid; ab_endpoint := r.a_endpoint; ab_p256dh := r.a_p256dh; ab_auth := r.a_auth;
@@ -539,11 +561,37 @@ BEGIN
   END LOOP;
 END $fn$;
 
+-- Chiar inainte de trimitere (edge-ul, cand are loc pentru urmatoarea cerere): sarcina e inca a acestei rulari (token) si inca de trimis?
+-- Daca intre preluare si trimitere mesajul a fost sters, destinatarul a iesit, abonamentul a expirat / disparut sau cheia s-a schimbat,
+-- sarcina se inchide aici (anulat + motivul) si raspunsul e false: edge-ul nu mai trimite. O cerere deja plecata nu se mai poate opri.
+-- L03 / L06: doar randul cozii, CAS pe token (FOR UPDATE).
+CREATE FUNCTION public.fn_chat_push_verifica(p_token uuid, p_id bigint, p_cheie text) RETURNS boolean
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
+DECLARE v_motiv text;
+BEGIN
+  IF p_token IS NULL OR p_id IS NULL OR p_cheie IS NULL OR p_cheie !~ '^[A-Za-z0-9_-]{87}$' THEN
+    RAISE EXCEPTION 'CHAT_PUSH_PARAMETRI_INVALIZI' USING ERRCODE = 'PT400';
+  END IF;
+  PERFORM 1 FROM public.chat_push_coada q WHERE q.id = p_id AND q.stare = 'in_lucru' AND q.token = p_token FOR UPDATE;
+  IF NOT FOUND THEN
+    RETURN false;
+  END IF;
+  v_motiv := public.fn_chat_push_motiv(p_id, p_cheie);
+  IF v_motiv IS NULL THEN
+    RETURN true;
+  END IF;
+  UPDATE public.chat_push_coada q SET stare = 'anulat', rezultat = v_motiv, token = NULL, preluat_la = NULL, terminat_la = now()
+   WHERE q.id = p_id;
+  RETURN false;
+END $fn$;
+
 -- Rezultatele unui lot (service_role), CAS pe tokenul propriu (L03): un rand preluat intre timp de alta rulare nu se atinge.
---   trimis -> trimis; abonament_expirat (404 / 410) -> esuat + abonamentul marcat expirat (plasa il sterge); reia (429 / 5xx / timeout /
---   retea) -> din nou de trimis, dupa 30 s / 2 / 10 / 30 / 60 min (sau Retry-After, cel mult 1 ora) daca mai sunt incercari, altfel esuat;
---   esuat (alte 4xx, cripare) -> esuat. Un element invalid e sarit, restul lotului merge (L21). Intoarce cate randuri s-au inchis / reprogramat.
--- L06: randul cozii (CAS, FOR UPDATE) -> abonamentul (NOWAIT: ocupat = abonamentul se marcheaza la urmatorul 404 / 410).
+--   trimis -> trimis; abonament_expirat (404 / 410) -> esuat cu rezultatul 'abonament_expirat' + abonamentul marcat expirat (plasa il
+--   sterge); reia (429 / 5xx / timeout / retea) -> din nou de trimis, dupa 30 s / 2 / 10 / 30 / 60 min (sau Retry-After, cel mult 1 ora)
+--   daca mai sunt incercari, altfel esuat; esuat (alte 4xx, criptare) -> esuat. Un element invalid e sarit, restul lotului merge (L21).
+--   Intoarce cate randuri s-au inchis / reprogramat.
+-- L06: randul cozii (CAS, FOR UPDATE) -> abonamentul (NOWAIT: ocupat = marcajul ramane de facut; sarcina 'esuat / abonament_expirat' e
+--   dovada durabila, iar plasa sterge abonamentul daca nu a fost reinnoit dupa ea).
 CREATE FUNCTION public.fn_chat_push_rezultate(p_token uuid, p_rezultate jsonb) RETURNS integer
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
 DECLARE e jsonb; v_id bigint; v_rez text; v_cod text; v_dupa integer; v_ab bigint; v_inc integer; v_n integer := 0;
@@ -568,7 +616,8 @@ BEGIN
              urmatoarea_la = now() + make_interval(secs => greatest(v_dupa, (ARRAY[30, 120, 600, 1800, 3600])[greatest(1, least(v_inc, 5))]))
        WHERE q.id = v_id;
     ELSE
-      UPDATE public.chat_push_coada q SET stare = 'esuat', rezultat = v_cod, token = NULL, preluat_la = NULL, terminat_la = now() WHERE q.id = v_id;
+      UPDATE public.chat_push_coada q SET stare = 'esuat', rezultat = CASE WHEN v_rez = 'abonament_expirat' THEN 'abonament_expirat' ELSE v_cod END,
+             token = NULL, preluat_la = NULL, terminat_la = now() WHERE q.id = v_id;
       IF v_rez = 'abonament_expirat' THEN
         BEGIN
           PERFORM 1 FROM public.chat_push_abonamente a WHERE a.id = v_ab FOR UPDATE NOWAIT;
@@ -584,6 +633,9 @@ BEGIN
 END $fn$;
 
 -- Plasa (pg_cron, la un minut, ca postgres): curata coada si abonamentele, apoi cheama edge-ul DOAR daca a ramas ceva de trimis.
+-- Abonamentele sterse: expirate, ale conturilor inactive si cele cu un 404 / 410 inregistrat (sarcina 'esuat / abonament_expirat') DUPA
+-- ultima reinnoire (aboneaza muta actualizat_la: un abonament reinnoit dupa 410 ramane). Abonamentele se sterg INAINTEA cozii vechi, ca
+-- dovada 404 / 410 sa nu dispara inainte de folosire.
 -- Curatenia nu asteapta pe nimeni (lock_timeout 200 ms, abonamentele SKIP LOCKED); daca pica, se reia peste un minut; chemarea merge oricum.
 -- L06: abonamentele (SKIP LOCKED) -> coada (CASCADE); randurile cozii, separat.
 CREATE FUNCTION public.fn_chat_push_plasa() RETURNS integer
@@ -591,13 +643,16 @@ LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp SET
 DECLARE v_n integer;
 BEGIN
   BEGIN
-    DELETE FROM public.chat_push_coada q
-     WHERE (q.stare IN ('trimis', 'esuat', 'anulat') AND q.terminat_la < now() - interval '3 days')
-        OR (q.stare IN ('de_trimis', 'in_lucru') AND q.creat_la < now() - interval '1 day');
     DELETE FROM public.chat_push_abonamente a
      WHERE a.id IN (SELECT x.id FROM public.chat_push_abonamente x
                      WHERE x.expirat_la IS NOT NULL OR public.fn_chat_utilizator_activ(x.user_id) IS NOT TRUE
+                        OR EXISTS (SELECT 1 FROM public.chat_push_coada e
+                                    WHERE e.abonament_id = x.id AND e.stare = 'esuat' AND e.rezultat = 'abonament_expirat'
+                                      AND e.terminat_la >= x.actualizat_la)
                      ORDER BY x.id FOR UPDATE SKIP LOCKED);
+    DELETE FROM public.chat_push_coada q
+     WHERE (q.stare IN ('trimis', 'esuat', 'anulat') AND q.terminat_la < now() - interval '3 days')
+        OR (q.stare IN ('de_trimis', 'in_lucru') AND q.creat_la < now() - interval '1 day');
   EXCEPTION WHEN OTHERS THEN
     RAISE WARNING 'chat_push: curatenia amanata (%)', SQLSTATE;
   END;
@@ -613,11 +668,13 @@ END $fn$;
 REVOKE ALL ON FUNCTION public.fn_chat_push_destinatar(bigint, uuid, uuid), public.fn_chat_push_prenume(text), public.fn_chat_push_necitite(uuid),
   public.fn_chat_push_continut(bigint, uuid), public.fn_chat_push_cheama(text), public.trg_chat_push_mesaj_nou(),
   public.fn_chat_push_aboneaza(text, text, text, text), public.fn_chat_push_setari(boolean), public.fn_chat_push_proba(text),
-  public.fn_chat_push_preia(uuid, integer, text), public.fn_chat_push_rezultate(uuid, jsonb), public.fn_chat_push_plasa()
+  public.fn_chat_push_preia(uuid, integer, text), public.fn_chat_push_rezultate(uuid, jsonb), public.fn_chat_push_plasa(),
+  public.fn_chat_push_motiv(bigint, text), public.fn_chat_push_verifica(uuid, bigint, text)
   FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_chat_push_aboneaza(text, text, text, text), public.fn_chat_push_setari(boolean),
   public.fn_chat_push_proba(text) TO authenticated;
-GRANT EXECUTE ON FUNCTION public.fn_chat_push_preia(uuid, integer, text), public.fn_chat_push_rezultate(uuid, jsonb) TO service_role;
+GRANT EXECUTE ON FUNCTION public.fn_chat_push_preia(uuid, integer, text), public.fn_chat_push_rezultate(uuid, jsonb),
+  public.fn_chat_push_verifica(uuid, bigint, text) TO service_role;
 
 -- --- 6. Plasa: pg_cron la un minut (ca postgres) -------------------------------------------------------------------------------------------------
 SELECT cron.schedule('chat_push_plasa', '* * * * *', 'SELECT public.fn_chat_push_plasa()');
@@ -636,13 +693,14 @@ BEGIN
        OR v_acl IS DISTINCT FROM (CASE
             WHEN s IN ('fn_chat_push_aboneaza(text,text,text,text)', 'fn_chat_push_setari(boolean)', 'fn_chat_push_proba(text)')
               THEN ARRAY['authenticated|EXECUTE', 'postgres|EXECUTE']
-            WHEN s IN ('fn_chat_push_preia(uuid,integer,text)', 'fn_chat_push_rezultate(uuid,jsonb)') THEN ARRAY['postgres|EXECUTE', 'service_role|EXECUTE']
+            WHEN s IN ('fn_chat_push_preia(uuid,integer,text)', 'fn_chat_push_rezultate(uuid,jsonb)', 'fn_chat_push_verifica(uuid,bigint,text)')
+              THEN ARRAY['postgres|EXECUTE', 'service_role|EXECUTE']
             ELSE ARRAY['postgres|EXECUTE'] END)::text[] THEN
       RAISE EXCEPTION '20270313a post: proprietarul / drepturile lui % nu sunt cele declarate (%)', s, v_acl;
     END IF;
   END LOOP;
-  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname ~ '^(fn_chat_push_|trg_chat_push_)') <> 12 THEN
-    RAISE EXCEPTION '20270313a post: numarul functiilor push nu e 12';
+  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname ~ '^(fn_chat_push_|trg_chat_push_)') <> 14 THEN
+    RAISE EXCEPTION '20270313a post: numarul functiilor push nu e 14';
   END IF;
   -- tabelele: RLS activ, drepturile exacte (clientul: SELECT + DELETE pe abonamente, SELECT pe setari; coada: nimeni)
   IF (SELECT count(*) FROM pg_class c WHERE c.oid IN ('public.chat_push_abonamente'::regclass, 'public.chat_push_setari'::regclass,

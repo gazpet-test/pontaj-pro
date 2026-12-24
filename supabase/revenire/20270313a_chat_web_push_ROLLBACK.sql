@@ -1,5 +1,5 @@
 -- Revenire pentru 20270313a_chat_web_push (NU e migrare; o ruleaza runner-ul ca versiune separata, doar cu acordul owner-ului).
--- Reface EXACT forma lasata de 20270312a: scoate jobul cron chat_push_plasa, trigger-ul tg_chat_push_mesaj_nou, cele 12 functii push si cele
+-- Reface EXACT forma lasata de 20270312a: scoate jobul cron chat_push_plasa, trigger-ul tg_chat_push_mesaj_nou, cele 14 functii push si cele
 -- 3 tabele (coada, setari, abonamente). Edge-ul chat-push se retrage / opreste separat (fara el, nimic nu mai trimite; cu el, nu mai are coada).
 -- Refuza (nimic schimbat): fara marcajul runner-ului; migrarea neaplicata; orice deriva fata de forma livrata (amprenta salvata la aplicare);
 --   date scrise dupa aplicare (L14): orice abonament, setare sau rand in coada. Ca sa revii dupa folosire: intai stergerea abonamentelor si
@@ -181,7 +181,9 @@ DROP TRIGGER tg_chat_push_mesaj_nou ON public.chat_messages;
 DROP FUNCTION public.trg_chat_push_mesaj_nou();
 DROP FUNCTION public.fn_chat_push_plasa();
 DROP FUNCTION public.fn_chat_push_rezultate(uuid, jsonb);
+DROP FUNCTION public.fn_chat_push_verifica(uuid, bigint, text);
 DROP FUNCTION public.fn_chat_push_preia(uuid, integer, text);
+DROP FUNCTION public.fn_chat_push_motiv(bigint, text);
 DROP FUNCTION public.fn_chat_push_proba(text);
 DROP FUNCTION public.fn_chat_push_setari(boolean);
 DROP FUNCTION public.fn_chat_push_aboneaza(text, text, text, text);

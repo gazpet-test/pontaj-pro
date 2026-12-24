@@ -123,6 +123,11 @@ SELECT pg_temp.ok(NOT has_function_privilege('authenticated', 'public.fn_chat_pu
   AND NOT has_function_privilege('authenticated', 'public.fn_chat_push_plasa()', 'EXECUTE') AND NOT has_function_privilege('service_role', 'public.fn_chat_push_plasa()', 'EXECUTE')
   AND NOT has_function_privilege('authenticated', 'public.fn_chat_push_continut(bigint,uuid)', 'EXECUTE') AND NOT has_function_privilege('authenticated', 'public.fn_chat_push_destinatar(bigint,uuid,uuid)', 'EXECUTE')
   AND NOT has_function_privilege('anon', 'public.fn_chat_push_necitite(uuid)', 'EXECUTE'), 'D functiile interne: nimeni din API');
+SELECT pg_temp.ok(has_function_privilege('service_role', 'public.fn_chat_push_verifica(uuid,bigint,text)', 'EXECUTE')
+  AND NOT has_function_privilege('authenticated', 'public.fn_chat_push_verifica(uuid,bigint,text)', 'EXECUTE')
+  AND NOT has_function_privilege('anon', 'public.fn_chat_push_verifica(uuid,bigint,text)', 'EXECUTE')
+  AND NOT has_function_privilege('service_role', 'public.fn_chat_push_motiv(bigint,text)', 'EXECUTE')
+  AND NOT has_function_privilege('authenticated', 'public.fn_chat_push_motiv(bigint,text)', 'EXECUTE'), 'D verifica: doar edge-ul (service_role); motiv: nimeni din API');
 SELECT pg_temp.ca('c313a000-0000-4000-8000-000000000003', 'authenticated');
 SELECT pg_temp.egal(pg_temp.st($$INSERT INTO public.chat_push_abonamente (user_id, endpoint, p256dh, auth, cheie_vapid) VALUES (auth.uid(), 'https://fcm.googleapis.com/fcm/send/test313a-direct', repeat('A', 87), repeat('a', 22), repeat('K', 87))$$), '42501', 'D clientul nu scrie direct un abonament');
 SELECT pg_temp.egal(pg_temp.st($$INSERT INTO public.chat_push_setari (user_id, arata_text) VALUES (auth.uid(), true)$$), '42501', 'D clientul nu scrie direct setarea');
@@ -229,6 +234,19 @@ SELECT pg_temp.egal((SELECT count(*)::text FROM public.chat_push_coada q JOIN pu
 SELECT pg_temp.egal(pg_temp.apeluri(pg_temp.g('r3')::bigint), '0:-:-', 'T fara secret: niciun apel');
 SELECT vault.update_secret(pg_temp.g('sec_nume')::uuid, new_name => 'CHAT_PUSH_SECRET');
 SELECT pg_temp.egal((SELECT count(*)::text FROM vault.decrypted_secrets WHERE name = 'CHAT_PUSH_SECRET' AND decrypted_secret ~ '^[0-9a-f]{64}$'), '1', 'T secretul refacut');
+-- apelul spre edge ARUNCA o eroare (Vault / pg_net): sarcinile raman in coada (le ia plasa), mesajul ramane. Functia de apel se inlocuieste doar in
+-- aceasta tranzactie si se reface apoi EXACT (definitia salvata).
+SELECT pg_temp.tine('cheama_def', pg_get_functiondef('public.fn_chat_push_cheama(text)'::regprocedure));
+CREATE OR REPLACE FUNCTION public.fn_chat_push_cheama(p_mod text) RETURNS boolean LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+BEGIN RAISE EXCEPTION 'test313a: apelul spre edge indisponibil' USING ERRCODE = 'XX000'; END $f$;
+SELECT pg_temp.tine('r3b', pg_temp.reper()::text);
+SELECT pg_temp.ca('c313a000-0000-4000-8000-000000000002', 'authenticated');
+SELECT pg_temp.egal(pg_temp.st(format($$INSERT INTO public.chat_messages (chat_id, sender_id, content) VALUES (%s, auth.uid(), 'apel picat')$$, pg_temp.g('k1'))), '00000', 'T apelul spre edge pica: mesajul clientului trece');
+SELECT pg_temp.ca(NULL, 'postgres');
+SELECT pg_temp.egal((SELECT count(*)::text FROM public.chat_push_coada q JOIN public.chat_messages m ON m.id = q.mesaj_id WHERE m.content = 'apel picat'), '3', 'T apelul spre edge pica: sarcinile raman in coada (plasa le ia)');
+SELECT pg_temp.egal(pg_temp.apeluri(pg_temp.g('r3b')::bigint), '0:-:-', 'T apelul spre edge pica: nicio cerere');
+DO $refa$ BEGIN EXECUTE pg_temp.g('cheama_def'); END $refa$;
+SELECT pg_temp.egal(md5(pg_get_functiondef('public.fn_chat_push_cheama(text)'::regprocedure)), md5(pg_temp.g('cheama_def')), 'T functia de apel refacuta exact');
 -- o eroare a cozii NU strica mesajul (o constrangere temporara, doar in aceasta tranzactie, face ca orice rand nou in coada sa pice)
 ALTER TABLE public.chat_push_coada ADD CONSTRAINT test313a_blocheaza CHECK (mesaj_id < 0) NOT VALID;
 SELECT pg_temp.ca('c313a000-0000-4000-8000-000000000002', 'authenticated');
@@ -353,7 +371,7 @@ SELECT pg_temp.ca(NULL, 'service_role');
 SELECT pg_temp.egal(pg_temp.v(format($$SELECT public.fn_chat_push_rezultate(%L, '[{"id": %s, "rezultat": "abonament_expirat", "cod": "http_410"}]')::text$$, pg_temp.g('tok3'), pg_temp.g('qe'))), '1', 'R 410 aplicat');
 SELECT pg_temp.ca(NULL, 'postgres');
 SELECT pg_temp.egal((SELECT q.stare || '/' || q.rezultat || '/' || (a.expirat_la IS NOT NULL)::text FROM public.chat_push_coada q JOIN public.chat_push_abonamente a ON a.id = q.abonament_id WHERE q.id = pg_temp.g('qe')::bigint),
-  'esuat/http_410/true', 'R 410: sarcina esuata, abonamentul marcat expirat');
+  'esuat/abonament_expirat/true', 'R 410: sarcina esuata (abonament_expirat), abonamentul marcat expirat');
 
 -- ================================================================ L: plasa ============================================================
 SELECT pg_temp.tine('r4', pg_temp.reper()::text);
@@ -370,6 +388,27 @@ SELECT pg_temp.egal(public.fn_chat_push_plasa()::text, '1', 'L o sarcina de trim
 SELECT pg_temp.egal(pg_temp.apeluri(pg_temp.g('r5')::bigint), '1:secret_ok:plasa', 'L un apel spre edge, mod "plasa"');
 SELECT pg_temp.egal((SELECT count(*)::text FROM public.chat_push_coada WHERE id IN (pg_temp.g('qd')::bigint, pg_temp.g('qc')::bigint)), '0', 'L curatenie: terminate > 3 zile si netrimise > 1 zi sterse');
 SELECT pg_temp.egal((SELECT count(*)::text FROM public.chat_push_coada WHERE id = (SELECT min(coada_id) FROM t_lot1)), '1', 'L curatenie: cele terminate recent raman (abonament activ)');
+-- 404 / 410 cand abonamentul era ocupat (marcajul n-a putut fi pus): sarcina 'esuat / abonament_expirat' ajunge ca dovada; un abonament
+-- reinnoit dupa ea ramane; alt esec (400) nu sterge; un abonament doar marcat expirat (fara sarcini) se sterge
+SELECT pg_temp.ca('c313a000-0000-4000-8000-000000000003', 'authenticated');
+SELECT pg_temp.tine('l2a', pg_temp.v($$SELECT public.fn_chat_push_aboneaza('https://fcm.googleapis.com/fcm/send/test313a-L2a', repeat('A', 87), repeat('a', 22), repeat('K', 87))::text$$));
+SELECT pg_temp.tine('l2b', pg_temp.v($$SELECT public.fn_chat_push_aboneaza('https://fcm.googleapis.com/fcm/send/test313a-L2b', repeat('A', 87), repeat('a', 22), repeat('K', 87))::text$$));
+SELECT pg_temp.tine('l2c', pg_temp.v($$SELECT public.fn_chat_push_aboneaza('https://fcm.googleapis.com/fcm/send/test313a-L2c', repeat('A', 87), repeat('a', 22), repeat('K', 87))::text$$));
+SELECT pg_temp.tine('l2d', pg_temp.v($$SELECT public.fn_chat_push_aboneaza('https://fcm.googleapis.com/fcm/send/test313a-L2d', repeat('A', 87), repeat('a', 22), repeat('K', 87))::text$$));
+SELECT pg_temp.ca(NULL, 'postgres');
+INSERT INTO public.chat_push_coada (mesaj_id, abonament_id, stare, rezultat, terminat_la) VALUES
+  (pg_temp.g('m1')::bigint, pg_temp.g('l2a')::bigint, 'esuat', 'abonament_expirat', now() - interval '1 minute'),
+  (pg_temp.g('m1')::bigint, pg_temp.g('l2b')::bigint, 'esuat', 'http_400', now() - interval '1 minute'),
+  (pg_temp.g('m1')::bigint, pg_temp.g('l2c')::bigint, 'esuat', 'abonament_expirat', now() - interval '1 minute');
+UPDATE public.chat_push_abonamente SET actualizat_la = now() - interval '10 minutes' WHERE id IN (pg_temp.g('l2a')::bigint, pg_temp.g('l2b')::bigint);
+UPDATE public.chat_push_abonamente SET expirat_la = now() WHERE id = pg_temp.g('l2d')::bigint;
+SELECT pg_temp.egal((SELECT count(*)::text FROM public.chat_push_abonamente WHERE id IN (pg_temp.g('l2a')::bigint, pg_temp.g('l2b')::bigint, pg_temp.g('l2c')::bigint) AND expirat_la IS NULL), '3',
+  'L2 pregatire: trei abonamente nemarcate');
+SELECT public.fn_chat_push_plasa();
+SELECT pg_temp.egal((SELECT count(*)::text FROM public.chat_push_abonamente WHERE id = pg_temp.g('l2a')::bigint), '0', 'L2 410 inregistrat, abonament nereinnoit dupa el: sters de plasa');
+SELECT pg_temp.egal((SELECT count(*)::text FROM public.chat_push_abonamente WHERE id = pg_temp.g('l2b')::bigint), '1', 'L2 alt esec (400): abonamentul ramane');
+SELECT pg_temp.egal((SELECT count(*)::text FROM public.chat_push_abonamente WHERE id = pg_temp.g('l2c')::bigint), '1', 'L2 abonament reinnoit dupa 410: ramane');
+SELECT pg_temp.egal((SELECT count(*)::text FROM public.chat_push_abonamente WHERE id = pg_temp.g('l2d')::bigint), '0', 'L2 abonament marcat expirat (fara sarcini): sters de plasa');
 
 -- ================================================================ X: proba ============================================================
 SELECT pg_temp.ca('c313a000-0000-4000-8000-000000000003', 'authenticated');
@@ -397,6 +436,63 @@ SELECT pg_temp.ca(NULL, 'postgres');
 SELECT pg_temp.ok(pg_temp.g('f_pe_b1') <> pg_temp.g('b1'), 'A2 acelasi browser, alt cont: rand nou');
 SELECT pg_temp.egal((SELECT count(*)::text FROM public.chat_push_coada WHERE abonament_id = pg_temp.g('b1')::bigint), '0', 'A2 sarcinile vechi (ale lui B) au disparut cu randul vechi');
 SELECT pg_temp.egal((SELECT user_id::text FROM public.chat_push_abonamente WHERE endpoint = 'https://fcm.googleapis.com/fcm/send/test313a-B1'), 'c313a000-0000-4000-8000-000000000007', 'A2 endpoint-ul e acum al lui F');
+
+-- ================================================================ P2: lot scurt = nimic de trimis; verificarea chiar inainte de trimitere =====
+-- un chat nou cu A (autor) si B (un singur dispozitiv); celelalte sarcini scadente se pun deoparte (in aceeasi tranzactie)
+SELECT pg_temp.ca(NULL, 'postgres');
+DELETE FROM public.chat_push_abonamente WHERE user_id = 'c313a000-0000-4000-8000-000000000003';
+UPDATE public.chat_push_coada q SET urmatoarea_la = now() + interval '1 year' WHERE q.stare = 'de_trimis';
+WITH x AS (INSERT INTO public.internal_chats (name, chat_type, created_by) VALUES ('TEST-CHAT-313A-lot', 'group', 'c313a000-0000-4000-8000-000000000002') RETURNING id) SELECT pg_temp.tine('k4', (SELECT id::text FROM x));
+INSERT INTO public.chat_members (chat_id, user_id, member_role) SELECT pg_temp.g('k4')::bigint, u::uuid, 'member'
+  FROM unnest(ARRAY['c313a000-0000-4000-8000-000000000002', 'c313a000-0000-4000-8000-000000000003']) u;
+SELECT pg_temp.ca('c313a000-0000-4000-8000-000000000003', 'authenticated');
+SELECT pg_temp.tine('p2', pg_temp.v($$SELECT public.fn_chat_push_aboneaza('https://fcm.googleapis.com/fcm/send/test313a-P2', repeat('A', 87), repeat('a', 22), repeat('K', 87))::text$$));
+SELECT pg_temp.ca(NULL, 'postgres');
+-- 55 de mesaje (primele in ordinea cozii) sterse inainte de trimitere, apoi unul bun
+INSERT INTO public.chat_messages (chat_id, sender_id, content) SELECT pg_temp.g('k4')::bigint, 'c313a000-0000-4000-8000-000000000002', 'p2 ' || lpad(i::text, 2, '0') FROM generate_series(1, 55) i;
+INSERT INTO public.chat_messages (chat_id, sender_id, content) VALUES (pg_temp.g('k4')::bigint, 'c313a000-0000-4000-8000-000000000002', 'p2 bun');
+UPDATE public.chat_messages SET deleted = true WHERE chat_id = pg_temp.g('k4')::bigint AND content <> 'p2 bun';
+SELECT pg_temp.egal((SELECT count(*)::text FROM public.chat_push_coada WHERE abonament_id = pg_temp.g('p2')::bigint AND stare = 'de_trimis'), '56', 'P2 pregatire: 56 de sarcini de trimis');
+SELECT pg_temp.ca(NULL, 'service_role');
+SELECT pg_temp.tine('tok5', gen_random_uuid()::text);
+CREATE TEMP TABLE t_lot5 ON COMMIT DROP AS SELECT * FROM public.fn_chat_push_preia(pg_temp.g('tok5')::uuid, 50, repeat('K', 87));
+GRANT SELECT ON t_lot5 TO postgres;
+SELECT pg_temp.ca(NULL, 'postgres');
+SELECT pg_temp.egal((SELECT string_agg(m.content, ',') FROM t_lot5 x JOIN public.chat_messages m ON m.id = (x.continut ->> 'm')::bigint), 'p2 bun',
+  'P2 primele 55 de sarcini (mesaje sterse) nu ascund sarcina buna: e in lotul de 50');
+SELECT pg_temp.egal((SELECT count(*)::text FROM public.chat_push_coada WHERE abonament_id = pg_temp.g('p2')::bigint AND stare = 'anulat' AND rezultat = 'mesaj_sters'), '55',
+  'P2 toate cele 55 inchise la preluare (nu doar primele 50): un lot scurt = nimic scadent ramas');
+SELECT pg_temp.tine('q5', (SELECT coada_id::text FROM t_lot5));
+-- verificarea dinaintea trimiterii (edge-ul, cand are loc pentru cerere)
+SELECT pg_temp.ca(NULL, 'service_role');
+SELECT pg_temp.egal(pg_temp.st($$SELECT public.fn_chat_push_verifica(NULL, 1, repeat('K', 87))$$), 'PT400', 'P2 verifica fara token refuzata');
+SELECT pg_temp.egal(pg_temp.v(format($$SELECT public.fn_chat_push_verifica(gen_random_uuid(), %s, repeat('K', 87))::text$$, pg_temp.g('q5'))), 'false', 'P2 verifica cu alt token: false (nu e a acestei rulari)');
+SELECT pg_temp.egal(pg_temp.v(format($$SELECT public.fn_chat_push_verifica(%L, %s, repeat('K', 87))::text$$, pg_temp.g('tok5'), pg_temp.g('q5'))), 'true', 'P2 verifica: inca de trimis');
+SELECT pg_temp.egal(pg_temp.v(format($$SELECT public.fn_chat_push_verifica(%L, %s, repeat('Q', 87))::text$$, pg_temp.g('tok5'), pg_temp.g('q5'))), 'false', 'P2 verifica cu cheia VAPID schimbata: false');
+SELECT pg_temp.ca(NULL, 'postgres');
+SELECT pg_temp.egal((SELECT q.stare || '/' || q.rezultat FROM public.chat_push_coada q WHERE q.id = pg_temp.g('q5')::bigint), 'anulat/cheie_veche', 'P2 cheia schimbata intre preluare si trimitere: anulat');
+-- mesaj sters intre preluare si trimitere
+INSERT INTO public.chat_messages (chat_id, sender_id, content) VALUES (pg_temp.g('k4')::bigint, 'c313a000-0000-4000-8000-000000000002', 'p2 sters dupa preluare');
+SELECT pg_temp.ca(NULL, 'service_role');
+SELECT pg_temp.tine('tok6', gen_random_uuid()::text);
+SELECT pg_temp.tine('q6', (SELECT string_agg(x.coada_id::text, ',') FROM public.fn_chat_push_preia(pg_temp.g('tok6')::uuid, 50, repeat('K', 87)) x));
+SELECT pg_temp.ca(NULL, 'postgres');
+UPDATE public.chat_messages SET deleted = true WHERE content = 'p2 sters dupa preluare';
+SELECT pg_temp.ca(NULL, 'service_role');
+SELECT pg_temp.egal(pg_temp.v(format($$SELECT public.fn_chat_push_verifica(%L, %s, repeat('K', 87))::text$$, pg_temp.g('tok6'), pg_temp.g('q6'))), 'false', 'P2 mesaj sters dupa preluare: verifica = false (nu se mai trimite)');
+SELECT pg_temp.ca(NULL, 'postgres');
+SELECT pg_temp.egal((SELECT q.stare || '/' || q.rezultat || '/' || (q.token IS NULL)::text FROM public.chat_push_coada q WHERE q.id = pg_temp.g('q6')::bigint), 'anulat/mesaj_sters/true', 'P2 mesaj sters dupa preluare: anulat');
+-- destinatarul iese intre preluare si trimitere
+INSERT INTO public.chat_messages (chat_id, sender_id, content) VALUES (pg_temp.g('k4')::bigint, 'c313a000-0000-4000-8000-000000000002', 'p2 iese');
+SELECT pg_temp.ca(NULL, 'service_role');
+SELECT pg_temp.tine('tok7', gen_random_uuid()::text);
+SELECT pg_temp.tine('q7', (SELECT string_agg(x.coada_id::text, ',') FROM public.fn_chat_push_preia(pg_temp.g('tok7')::uuid, 50, repeat('K', 87)) x));
+SELECT pg_temp.ca(NULL, 'postgres');
+DELETE FROM public.chat_members WHERE chat_id = pg_temp.g('k4')::bigint AND user_id = 'c313a000-0000-4000-8000-000000000003';
+SELECT pg_temp.ca(NULL, 'service_role');
+SELECT pg_temp.egal(pg_temp.v(format($$SELECT public.fn_chat_push_verifica(%L, %s, repeat('K', 87))::text$$, pg_temp.g('tok7'), pg_temp.g('q7'))), 'false', 'P2 destinatarul a iesit dupa preluare: verifica = false');
+SELECT pg_temp.ca(NULL, 'postgres');
+SELECT pg_temp.egal((SELECT q.stare || '/' || q.rezultat FROM public.chat_push_coada q WHERE q.id = pg_temp.g('q7')::bigint), 'anulat/nu_mai_e_destinatar', 'P2 destinatarul a iesit: anulat');
 
 -- ================================================================ N: necitite + prenume ============================================================
 SELECT pg_temp.ca('c313a000-0000-4000-8000-000000000003', 'authenticated');

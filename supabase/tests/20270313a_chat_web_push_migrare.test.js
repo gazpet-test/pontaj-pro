@@ -23,7 +23,8 @@ const bloc = (t, nume) => {
 }
 const FUNCTII = ['fn_chat_push_destinatar(bigint, uuid, uuid)', 'fn_chat_push_prenume(text)', 'fn_chat_push_necitite(uuid)', 'fn_chat_push_continut(bigint, uuid)',
   'fn_chat_push_cheama(text)', 'trg_chat_push_mesaj_nou()', 'fn_chat_push_aboneaza(text, text, text, text)', 'fn_chat_push_setari(boolean)',
-  'fn_chat_push_proba(text)', 'fn_chat_push_preia(uuid, integer, text)', 'fn_chat_push_rezultate(uuid, jsonb)', 'fn_chat_push_plasa()']
+  'fn_chat_push_proba(text)', 'fn_chat_push_preia(uuid, integer, text)', 'fn_chat_push_rezultate(uuid, jsonb)', 'fn_chat_push_plasa()',
+  'fn_chat_push_motiv(bigint, text)', 'fn_chat_push_verifica(uuid, bigint, text)']
 const antet = nume => { const i = MIG.indexOf(`CREATE FUNCTION public.${nume}(`); if (i < 0) throw new Error('lipsa ' + nume); return MIG.slice(i, MIG.indexOf(' AS $fn$', i) + 1) }
 const corp = nume => { const i = MIG.indexOf(`CREATE FUNCTION public.${nume}(`); const a = MIG.indexOf('AS $fn$', i) + 7; return MIG.slice(a, MIG.indexOf('$fn$;', a)) }
 
@@ -70,7 +71,7 @@ describe('20270313a chat push: forma pentru runner', () => {
 })
 
 describe('20270313a chat push: obiecte si drepturi', () => {
-  it('migrarea creeaza exact cele 12 functii; revenirea le sterge pe toate, plus trigger-ul, tabelele si jobul cron', () => {
+  it('migrarea creeaza exact cele 14 functii; revenirea le sterge pe toate, plus trigger-ul, tabelele si jobul cron', () => {
     const create = [...MIG.matchAll(/^CREATE FUNCTION public\.([a-z_]+)\(/gm)].map(m => m[1]).sort()
     expect(create).toEqual(FUNCTII.map(f => f.split('(')[0]).sort())
     for (const f of FUNCTII) expect(REV, f).toContain(`DROP FUNCTION public.${f};`)
@@ -88,8 +89,10 @@ describe('20270313a chat push: obiecte si drepturi', () => {
       'GRANT SELECT, DELETE ON public.chat_push_abonamente TO authenticated;',
       'GRANT SELECT ON public.chat_push_setari TO authenticated;',
       'GRANT EXECUTE ON FUNCTION public.fn_chat_push_aboneaza(text, text, text, text), public.fn_chat_push_setari(boolean),',
-      'GRANT EXECUTE ON FUNCTION public.fn_chat_push_preia(uuid, integer, text), public.fn_chat_push_rezultate(uuid, jsonb) TO service_role;'])
+      'GRANT EXECUTE ON FUNCTION public.fn_chat_push_preia(uuid, integer, text), public.fn_chat_push_rezultate(uuid, jsonb),'])
     expect(MIG).toContain('  public.fn_chat_push_proba(text) TO authenticated;')
+    expect(MIG).toContain('  public.fn_chat_push_verifica(uuid, bigint, text) TO service_role;')
+    expect(MIG).toContain('  public.fn_chat_push_motiv(bigint, text), public.fn_chat_push_verifica(uuid, bigint, text)\n  FROM PUBLIC, anon, authenticated, service_role;')
     expect(MIG).toContain('CREATE POLICY chat_push_abonamente_citire ON public.chat_push_abonamente FOR SELECT TO authenticated USING (user_id = auth.uid());')
     expect(MIG).toContain('CREATE POLICY chat_push_abonamente_stergere ON public.chat_push_abonamente FOR DELETE TO authenticated USING (user_id = auth.uid());')
     expect(MIG).toContain('CREATE POLICY chat_push_setari_citire ON public.chat_push_setari FOR SELECT TO authenticated USING (user_id = auth.uid());')
@@ -116,6 +119,11 @@ describe('20270313a chat push: obiecte si drepturi', () => {
     // avertismentul nu cuprinde textul erorii (poate contine date), doar codul
     expect(c).toContain("RAISE WARNING 'chat_push: notificarea nu s-a pus in coada (%)', SQLSTATE;")
     expect(c).not.toContain('SQLERRM')
+    // apelul spre edge in ALT sub-bloc, dupa cel al cozii: daca pica, sarcinile raman (le ia plasa)
+    const coada = c.indexOf('INSERT INTO public.chat_push_coada'), primulEnd = c.indexOf('  END;', coada), apel = c.indexOf("PERFORM public.fn_chat_push_cheama('mesaj');")
+    expect(coada).toBeGreaterThan(0)
+    expect(apel).toBeGreaterThan(primulEnd)
+    expect(c.slice(apel)).toContain("RAISE WARNING 'chat_push: apelul spre edge ramane pe plasa (%)', SQLSTATE;")
   })
   it('apelul spre edge: URL-ul proiectului, antetul secret din Vault CHAT_PUSH_SECRET, doar cele doua moduri', () => {
     const c = corp('fn_chat_push_cheama')
@@ -135,7 +143,8 @@ describe('20270313a chat push: obiecte si drepturi', () => {
     expect(corp('fn_chat_push_rezultate')).toContain('ARRAY[30, 120, 600, 1800, 3600]')
     expect(corp('fn_chat_push_rezultate')).toContain("least((e ->> 'reia_dupa_s')::integer, 3600)")
     expect(corp('fn_chat_push_rezultate')).toContain("v_rez = 'reia' AND v_inc < 5")
-    expect(corp('fn_chat_push_preia')).toContain("WHEN r.q_incercari >= 5 THEN 'prea_multe_incercari'")
+    expect(corp('fn_chat_push_preia')).toContain("CASE WHEN y.incercari >= 5 THEN 'prea_multe_incercari' ELSE public.fn_chat_push_motiv(y.id, p_cheie) END")
+    expect(corp('fn_chat_push_preia')).toContain('AND q.incercari < 5')
     expect(corp('fn_chat_push_preia')).toContain('FOR UPDATE OF q SKIP LOCKED')
   })
 })
@@ -150,5 +159,31 @@ describe.skipIf(!py || !existsSync(VALIDATOR))('20270313a chat push: validatorul
         { encoding: 'utf8', env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' } })
       expect(r.status, f + ': ' + r.stdout + r.stderr).toBe(0)
     }
+  })
+})
+
+// scriptul de clona (il ruleaza coordonatoarea): sintaxa bash + pasii de concurenta ceruti la review
+const F_CLONA = 'supabase/tests/20270313a_chat_web_push_clona.sh', CLONA = brut(F_CLONA)
+const bash = (() => { try { return spawnSync('bash', ['--version'], { encoding: 'utf8' }).status === 0 } catch { return false } })()
+describe('20270313a chat push: scriptul de clona', () => {
+  it.skipIf(!bash)('bash -n trece', () => {
+    const r = spawnSync('bash', ['-n', fileURLToPath(new URL('../../' + F_CLONA, import.meta.url))], { encoding: 'utf8' })
+    expect(r.status, r.stderr).toBe(0)
+  })
+  it('2b pe sarcini COMISE: A ia T1, B ia exact T2 fara asteptare, controlul 55P03 pe T1; plasa oprita si repornita', () => {
+    expect(CLONA).toContain('cron.alter_job($JOB, active := false)')
+    expect(CLONA).toContain('fn_chat_push_preia(gen_random_uuid(), 1, ')
+    expect(CLONA).toContain('grep -qx "B_IA $T2"')
+    expect(CLONA).toContain("grep -q '^PAS_CTL 55P03'")
+    expect(CLONA.split('cron.alter_job($JOB, active := true)').length).toBe(3) // la 2c si in curatare
+    expect(CLONA.indexOf('PLASA_OPRITA = 1 ]')).toBeLessThan(CLONA.indexOf('"$(run $R $VR)" = 0 ] && [ "$(aplicata)" = false ] && [ "$(stare)" = "$S0" ]; then'))
+  })
+  it('2c: 410 comis cat abonamentul e blocat, dovada in coada, plasa sterge abonamentul; urmele citesc abonamentele doar dupa aplicare', () => {
+    expect(CLONA).toContain('B_FINAL=COMMIT b_ruleaza 2c')
+    expect(CLONA).toContain('"true esuat/abonament_expirat"')
+    expect(CLONA).toContain('SELECT public.fn_chat_push_plasa()')
+    expect(CLONA).not.toMatch(/^urme\(\)[^\n]*chat_push_abonamente/m)
+    expect(CLONA).toContain('case "$(aplicata)" in')
+    expect(CLONA.includes(CR)).toBe(false)
   })
 })

@@ -186,7 +186,14 @@ const fn = nume => {
   const a = MIG.indexOf(`CREATE FUNCTION public.${nume}(`); if (a < 0) throw new Error('functie lipsa ' + nume)
   const b = MIG.indexOf('$fn$;', a); return MIG.slice(a, b + 5).replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION')
 }
-const inloc = (t, vechi, nou) => { const k = t.split(vechi).length - 1; if (k !== 1) throw new Error(`mutant: "${vechi.slice(0, 60)}" apare de ${k} ori`); return t.replace(vechi, nou) }
+const inloc = (t, vechi, nou) => { const k = t.split(vechi).length - 1; if (k !== 1) throw new Error(`mutant: "${vechi.slice(0, 60)}" apare de ${k} ori`); return t.split(vechi).join(nou) }
+// scoate textul de la `de` pana la `pana` inclusiv (fiecare o singura data)
+const taie = (t, de, pana) => {
+  for (const s of [de, pana]) { const k = t.split(s).length - 1; if (k !== 1) throw new Error(`mutant: "${s.slice(0, 60)}" apare de ${k} ori`) }
+  const a = t.indexOf(de), b = t.indexOf(pana, a)
+  if (b < 0) throw new Error('mutant: capetele in ordine gresita')
+  return t.slice(0, a) + t.slice(b + pana.length)
+}
 const MUTANTI = [
   ['destinatar si cu "fara sunet"', () => inloc(fn('fn_chat_push_destinatar'), 'cm.muted IS FALSE AND ', '')],
   ['destinatar si cu notificarile oprite', () => inloc(fn('fn_chat_push_destinatar'), ' AND cm.notifications_enabled IS TRUE', '')],
@@ -198,7 +205,14 @@ const MUTANTI = [
     'AND c.archived IS FALSE)', 'AND c.archived IS FALSE))') + ';\n' +
     inloc(fn('trg_chat_push_mesaj_nou'), 'JOIN public.chat_members cm ON cm.chat_id = m.chat_id\n      JOIN public.chat_push_abonamente a ON a.user_id = cm.user_id AND a.expirat_la IS NULL',
       'JOIN public.chat_push_abonamente a ON a.expirat_la IS NULL CROSS JOIN LATERAL (SELECT a.user_id) cm')],
-  ['trigger fara sub-bloc (eroarea strica mesajul)', () => inloc(fn('trg_chat_push_mesaj_nou'), "  EXCEPTION WHEN OTHERS THEN\n    RAISE WARNING 'chat_push: notificarea nu s-a pus in coada (%)', SQLSTATE;\n", '')],
+  ['trigger fara sub-bloc (eroarea strica mesajul)', () => inloc(fn('trg_chat_push_mesaj_nou'), "  EXCEPTION WHEN OTHERS THEN\n    v_n := 0;\n    RAISE WARNING 'chat_push: notificarea nu s-a pus in coada (%)', SQLSTATE;\n", '')],
+  // apelul spre edge in ACELASI sub-bloc cu coada: o eroare a apelului anuleaza si sarcinile (constatarea r1)
+  ['trigger: apelul in sub-blocul cozii', () => inloc(inloc(fn('trg_chat_push_mesaj_nou'), '    GET DIAGNOSTICS v_n = ROW_COUNT;\n',
+    "    GET DIAGNOSTICS v_n = ROW_COUNT;\n    IF v_n > 0 THEN PERFORM public.fn_chat_push_cheama('mesaj'); END IF;\n"),
+    "  IF v_n > 0 THEN\n    BEGIN\n      PERFORM public.fn_chat_push_cheama('mesaj');\n    EXCEPTION WHEN OTHERS THEN\n      RAISE WARNING 'chat_push: apelul spre edge ramane pe plasa (%)', SQLSTATE;\n    END;\n  END IF;\n", '')],
+  ['trigger: apelul fara sub-bloc propriu', () => inloc(fn('trg_chat_push_mesaj_nou'),
+    "    BEGIN\n      PERFORM public.fn_chat_push_cheama('mesaj');\n    EXCEPTION WHEN OTHERS THEN\n      RAISE WARNING 'chat_push: apelul spre edge ramane pe plasa (%)', SQLSTATE;\n    END;\n",
+    "    PERFORM public.fn_chat_push_cheama('mesaj');\n")],
   ['trigger si pe abonamente expirate', () => inloc(fn('trg_chat_push_mesaj_nou'), ' AND a.expirat_la IS NULL', '')],
   ['trigger si pe mesaje sterse', () => inloc(fn('trg_chat_push_mesaj_nou'), 'WHERE m.deleted IS FALSE\n       AND ', 'WHERE ')],
   ['trigger cheama si fara sarcini', () => inloc(fn('trg_chat_push_mesaj_nou'), 'IF v_n > 0 THEN', 'IF v_n >= 0 THEN')],
@@ -207,13 +221,25 @@ const MUTANTI = [
   ['abonare fara cheie VAPID verificata', () => inloc(fn('fn_chat_push_aboneaza'), "\n     OR p_cheie IS NULL OR p_cheie !~ '^[A-Za-z0-9_-]{87}$'", '').replace('VALUES (v_uid, p_endpoint, p_p256dh, p_auth, p_cheie)', "VALUES (v_uid, p_endpoint, p_p256dh, p_auth, coalesce(p_cheie, repeat('K', 87)))")],
   ['endpoint-ul altuia preluat cu tot cu sarcini', () => inloc(fn('fn_chat_push_aboneaza'), 'IF FOUND AND v_user IS DISTINCT FROM v_uid THEN', 'IF false THEN')],
   ['abonare fara plafon', () => inloc(fn('fn_chat_push_aboneaza'), 'OFFSET 19', 'OFFSET 1000')],
-  ['preluare si pe mesaj sters', () => inloc(fn('fn_chat_push_preia'), "WHEN r.m_sters IS DISTINCT FROM false THEN 'mesaj_sters'", "WHEN false THEN 'mesaj_sters'")],
-  ['preluare fara destinatarul reverificat', () => inloc(fn('fn_chat_push_preia'), 'WHEN public.fn_chat_push_destinatar(r.m_chat, r.a_user, r.m_autor) IS NOT TRUE', 'WHEN false')],
-  ['preluare cu cheia veche', () => inloc(fn('fn_chat_push_preia'), 'WHEN r.a_cheie IS DISTINCT FROM p_cheie', 'WHEN false')],
-  ['preluare fara plafonul de incercari', () => inloc(fn('fn_chat_push_preia'), 'WHEN r.q_incercari >= 5', 'WHEN r.q_incercari >= 50')],
-  ['preluare si pe abonament expirat', () => inloc(fn('fn_chat_push_preia'), 'WHEN r.a_expirat IS NOT NULL', 'WHEN false')],
-  ['preluare fara lease (ia ce e in lucru)', () => inloc(fn('fn_chat_push_preia'), "q.preluat_la < now() - interval '2 minutes'", "q.preluat_la < now() + interval '1 minute'")],
-  ['preluare fara lease expirat (nu mai reia)', () => inloc(fn('fn_chat_push_preia'), "OR (q.stare = 'in_lucru' AND q.preluat_la < now() - interval '2 minutes')", '')],
+  ['motiv: mesajul sters tot de trimis', () => inloc(fn('fn_chat_push_motiv'), "WHEN m.id IS NULL OR m.deleted IS DISTINCT FROM false THEN 'mesaj_sters'", "WHEN m.id IS NULL THEN 'mesaj_sters'")],
+  ['motiv: fara destinatarul reverificat', () => inloc(fn('fn_chat_push_motiv'), 'WHEN public.fn_chat_push_destinatar(m.chat_id, a.user_id, m.sender_id) IS NOT TRUE', 'WHEN false')],
+  ['motiv: cheia veche acceptata', () => inloc(fn('fn_chat_push_motiv'), 'WHEN a.cheie_vapid IS DISTINCT FROM p_cheie', 'WHEN false')],
+  ['motiv: abonamentul expirat acceptat', () => inloc(fn('fn_chat_push_motiv'), 'WHEN a.id IS NULL OR a.expirat_la IS NOT NULL', 'WHEN a.id IS NULL')],
+  ['preluare fara plafonul de incercari', () => inloc(inloc(inloc(fn('fn_chat_push_preia'), 'CASE WHEN y.incercari >= 5', 'CASE WHEN y.incercari >= 50'),
+    'AND (y.incercari >= 5 OR', 'AND (y.incercari >= 50 OR'), 'AND q.incercari < 5', 'AND q.incercari < 50')],
+  ['preluare fara lease (ia ce e in lucru)', () => inloc(fn('fn_chat_push_preia'), "(q.stare = 'in_lucru' AND q.preluat_la < now() - interval '2 minutes')", "(q.stare = 'in_lucru' AND q.preluat_la < now() + interval '1 minute')")],
+  ['preluare fara lease expirat (nu mai reia)', () => inloc(fn('fn_chat_push_preia'), " OR (q.stare = 'in_lucru' AND q.preluat_la < now() - interval '2 minutes')", '')],
+  // pasul 1 lipsa: doar candidatii din lot se inchid, un lot scurt nu mai inseamna coada goala (constatarea r1)
+  ['preluare fara inchiderea tuturor scadentelor', () => taie(fn('fn_chat_push_preia'), '  UPDATE public.chat_push_coada q\n     SET stare = CASE WHEN x.motiv', '   WHERE q.id = x.id;\n')],
+  // (filtrul motivului din pasul 2 e echivalent cu pasul 1 intr-o singura sesiune; schimbarile dintre preluare si trimitere le opreste verifica)
+  // verificarea dinaintea trimiterii (constatarea r1)
+  ['verifica mereu da', () => inloc(fn('fn_chat_push_verifica'), '  v_motiv := public.fn_chat_push_motiv(p_id, p_cheie);', '  v_motiv := NULL;')],
+  ['verifica fara CAS pe token', () => inloc(fn('fn_chat_push_verifica'), " AND q.stare = 'in_lucru' AND q.token = p_token FOR UPDATE;", " AND q.stare = 'in_lucru' FOR UPDATE;")],
+  ['verifica data clientului', () => 'GRANT EXECUTE ON FUNCTION public.fn_chat_push_verifica(uuid, bigint, text) TO authenticated'],
+  // 404 / 410 cu abonamentul ocupat (constatarea r1)
+  ['plasa fara dovada 410 din coada', () => taie(fn('fn_chat_push_plasa'), '\n                        OR EXISTS (SELECT 1 FROM public.chat_push_coada e', 'AND e.terminat_la >= x.actualizat_la)')],
+  ['plasa sterge si abonamentul reinnoit dupa 410', () => inloc(fn('fn_chat_push_plasa'), '\n                                      AND e.terminat_la >= x.actualizat_la)', ')')],
+  ['rezultate: 410 fara dovada in coada', () => inloc(fn('fn_chat_push_rezultate'), "rezultat = CASE WHEN v_rez = 'abonament_expirat' THEN 'abonament_expirat' ELSE v_cod END", 'rezultat = v_cod')],
   ['rezultate fara CAS pe token', () => inloc(fn('fn_chat_push_rezultate'), " AND q.token = p_token FOR UPDATE", ' FOR UPDATE')],
   ['rezultate fara pauza la reluare', () => inloc(fn('fn_chat_push_rezultate'), 'urmatoarea_la = now() + make_interval', 'urmatoarea_la = now() + 0 * make_interval')],
   ['rezultate fara Retry-After', () => inloc(fn('fn_chat_push_rezultate'), 'greatest(v_dupa, ', 'greatest(0, ')],

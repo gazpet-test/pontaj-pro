@@ -122,9 +122,13 @@ export function randPreluat(x) {
 }
 
 // modul intern: loturi pana se goleste coada sau se termina timpul. Intoarce numaratoarea (fara date ale oamenilor).
+// Contractul cu fn_chat_push_preia: preluarea inchide INTAI toate sarcinile scadente care nu mai trebuie trimise, deci un lot mai scurt decat
+// `lot` inseamna ca nu mai e nimic scadent (randurile tinute de alta rulare le trimite aceea). Fiecare sarcina se verifica DIN NOU in BD
+// (fn_chat_push_verifica) chiar inainte de cererea ei: mesaj sters / destinatar iesit / abonament expirat / cheie schimbata intre timp = nu
+// se mai trimite (BD o inchide); verificare esuata = reluare mai tarziu, fara trimitere. O cerere deja plecata nu se mai poate opri.
 export async function proceseazaCoada({ rpc, vapid, detalii, fetchFn, token, acum = () => Date.now(), timpMaximMs = TIMP_MAXIM_MS, lot = LOT, paralel = PARALEL, timeoutMs = TIMEOUT_MS }) {
   const start = acum()
-  const total = { loturi: 0, trimise: 0, reluate: 0, esuate: 0, expirate: 0, neinregistrate: 0 }
+  const total = { loturi: 0, trimise: 0, reluate: 0, esuate: 0, expirate: 0, anulate: 0, neinregistrate: 0 }
   while (acum() - start + timeoutMs < timpMaximMs) {
     const { data, error } = await rpc('fn_chat_push_preia', { p_token: token, p_limita: lot, p_cheie: vapid.publica })
     if (error) { total.eroare = 'preia'; break }
@@ -134,6 +138,10 @@ export async function proceseazaCoada({ rpc, vapid, detalii, fetchFn, token, acu
     const rezultate = await inParalel(randuri, paralel, async x => {
       const r = randPreluat(x)
       if (!r) return Number.isSafeInteger(Number(x?.coada_id)) && Number(x.coada_id) > 0 ? { id: Number(x.coada_id), rezultat: 'esuat', cod: 'continut_invalid' } : null
+      let v
+      try { v = await rpc('fn_chat_push_verifica', { p_token: token, p_id: r.id, p_cheie: vapid.publica }) } catch { v = { error: true } }
+      if (v?.error) return { id: r.id, rezultat: 'reia', cod: 'verificare' }
+      if (v?.data !== true) { total.anulate++; return null }   // inchisa deja in BD (sau nu mai e a acestei rulari)
       return { id: r.id, ...(await trimiteUnul(r, { vapid, detalii, fetchFn, timeoutMs, acum })) }
     })
     const lista = rezultate.filter(Boolean).map(r => ({ id: r.id, rezultat: r.rezultat, cod: RE_COD.test(r.cod || '') ? r.cod : r.rezultat,
