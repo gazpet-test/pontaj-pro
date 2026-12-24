@@ -300,6 +300,55 @@ describe('chatPush: operații suprapuse, ieșirea din cont, necunoscut (r1 Jakar
     expect(b.abonamente).toEqual([])
     expect(s.jurnal.filter(x => x.fn === 'fn_chat_push_aboneaza')).toEqual([])
   })
+  it('„Oprește” când stocarea refuză scrierea: abonamentul și rândul tot se scot, iar oprirea e ținută minte în pagină (r3)', async () => {
+    const st = stocareMemorie()
+    const b = browserFals({ permisiune: 'granted', stocare: st })
+    const s = serverPushFals()
+    const c = clientPush(s, U1)
+    await porneste(b.m, { client: c, uid: U1, cheie: CHEIE_A })
+    expect(s.abonamente.length).toBe(1)
+    st.setItem = () => { throw new Error('QuotaExceededError') }
+    st.removeItem = () => { throw new Error('SecurityError') }
+    const r = await opreste(b.m, { client: c, uid: U1 }, 500)
+    expect(r.stare).toBe(STARE.OPRIT)
+    expect(b.abonamente.filter(x => !x.anulat)).toEqual([])
+    expect(s.abonamente).toEqual([])
+    expect(opriteExplicit(b.m.stocare, U1)).toBe(true)
+    expect(paginaPoateNotifica(b.m, U1, { stare: STARE.OPRIT })).toBe(false)
+  })
+  it('oprirea întârziată (fără lacăt) nu anulează o pornire făcută între timp în altă filă (r3)', async () => {
+    const b = browserFals({ permisiune: 'granted' })
+    const t2 = b.fila2()
+    const s = serverPushFals()
+    const c1 = clientPush(s, U1), c2 = clientPush(s, U1)
+    await porneste(b.m, { client: c1, uid: U1, cheie: CHEIE_A })
+    // fila 2 își ține lacătul: o probă care așteaptă serverul
+    const inv2 = c2.functions.invoke
+    const blocat = amanare()
+    c2.functions.invoke = (...x) => blocat.p.then(() => inv2(...x))
+    const proba = trimiteProba(t2, { client: c2, uid: U1 })
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+    // citirea abonamentului de către oprirea fără lacăt întârzie
+    const reg = await b.m.nav.serviceWorker.ready
+    const get = reg.pushManager.getSubscription
+    const poarta = amanare()
+    let opritaLaPoarta = false, prinde = true
+    reg.pushManager.getSubscription = async () => { if (prinde) { prinde = false; opritaLaPoarta = true; await poarta.p } return get() }
+    const op = opreste(t2, { client: c2, uid: U1 }, 300)
+    const t0 = Date.now()
+    while (!opritaLaPoarta && Date.now() - t0 < 3000) await new Promise(r => setTimeout(r, 10))
+    expect(opritaLaPoarta).toBe(true)
+    // între timp omul repornește din fila 1
+    const r = await porneste(b.m, { client: c1, uid: U1, cheie: CHEIE_A })
+    expect(r.stare).toBe(STARE.PORNIT)
+    poarta.elib()
+    await op
+    blocat.elib()
+    await proba
+    expect(b.curent && !b.curent.anulat).toBe(true)
+    expect(s.abonamente.map(a => a.endpoint)).toEqual([b.curent.endpoint])
+    expect(opriteExplicit(b.m.stocare, U1)).toBe(false)
+  })
   it('fără Web Locks: operațiile aceleiași file merg pe rând (proba așteaptă sincronizarea în curs)', async () => {
     const b = browserFals({ permisiune: 'granted' })
     const s = serverPushFals()

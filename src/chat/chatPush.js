@@ -41,12 +41,34 @@ export function cuTermen(p, ms, rezerva = undefined) {
 // ─── marcajul local „le-am pornit eu, pe acest dispozitiv” (pe cont) ───
 // valori: '1' = pornite de om pe acest dispozitiv; '0' = oprite EXPLICIT de om („Oprește”: nici notificările paginii deschise); lipsă = nealese
 export const cheieMarcaj = uid => 'gazpet-chat-push:' + uid
-const valoareMarcaj = (stocare, uid) => { try { return uid ? stocare?.getItem(cheieMarcaj(uid)) ?? null : null } catch { return null } }
+// stocarea care refuză scrierea (plină / blocată): intenția rămâne în memoria paginii și are întâietate (r3 Jakarinos)
+const faraStocare = {}
+const marcajeMemorie = new WeakMap()
+const memorie = stocare => {
+  const k = stocare && typeof stocare === 'object' ? stocare : faraStocare
+  if (!marcajeMemorie.has(k)) marcajeMemorie.set(k, new Map())
+  return marcajeMemorie.get(k)
+}
+const valoareMarcaj = (stocare, uid) => {
+  if (!uid) return null
+  const mem = memorie(stocare)
+  if (mem.has(uid)) return mem.get(uid)
+  try { return stocare?.getItem(cheieMarcaj(uid)) ?? null } catch { return null }
+}
 export const citesteMarcaj = (stocare, uid) => valoareMarcaj(stocare, uid) === '1'
 export const opriteExplicit = (stocare, uid) => valoareMarcaj(stocare, uid) === '0'
-function scrieMarcaj(stocare, uid) { try { if (uid) stocare?.setItem(cheieMarcaj(uid), '1') } catch { /* fără stocare: rămâne doar rândul din BD */ } }
-function scrieOprit(stocare, uid) { try { if (uid) stocare?.setItem(cheieMarcaj(uid), '0') } catch { /* nimic */ } }
-function stergeMarcaj(stocare, uid) { try { if (uid) stocare?.removeItem(cheieMarcaj(uid)) } catch { /* nimic */ } }
+function puneMarcaj(stocare, uid, v) {
+  if (!uid) return
+  const mem = memorie(stocare)
+  try {
+    if (!stocare) throw new Error('fără stocare')
+    if (v === null) stocare.removeItem(cheieMarcaj(uid)); else stocare.setItem(cheieMarcaj(uid), v)
+    mem.delete(uid)
+  } catch { mem.set(uid, v) }
+}
+const scrieMarcaj = (stocare, uid) => puneMarcaj(stocare, uid, '1')
+const scrieOprit = (stocare, uid) => puneMarcaj(stocare, uid, '0')
+const stergeMarcaj = (stocare, uid) => puneMarcaj(stocare, uid, null)
 
 // ─── platforma ───
 /** versiunea iOS din userAgent ([major, minor]) sau null */
@@ -161,6 +183,8 @@ export function invalideaza(m) {
   fila(m).epoca++
   try { m?.stocare?.setItem(CHEIE_EPOCA, Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10)) } catch { /* doar fila curentă */ }
 }
+/** intenția curentă: true cât nu a venit altă intenție (pornire / oprire / ieșire) în această filă sau în alta */
+const intentiaCurenta = m => { const F = fila(m), e = F.epoca, ec = epocaComuna(m); return () => e === F.epoca && ec === epocaComuna(m) }
 function cuLacat(m, f, viu = null) {
   const F = fila(m)
   const e = F.epoca, ec = epocaComuna(m)
@@ -286,6 +310,7 @@ export async function porneste(m, { client, uid, cheie = null, viu = null }) {
   }
   if (perm === 'denied') return { stare: STARE.BLOCAT }
   if (perm !== 'granted') return { stare: STARE.OPRIT, mesaj: 'Nu ai permis notificările. Apasă din nou când vrei.' }
+  invalideaza(m)   // intenție nouă: o oprire întârziată (fără lacăt, în orice filă) nu mai atinge abonamentul care urmează
   return cuLacat(m, async ok => {
     const k = cheie || (await citesteConfig(client)).cheie
     if (!ok()) return OPRITA
@@ -304,11 +329,13 @@ export async function porneste(m, { client, uid, cheie = null, viu = null }) {
 }
 
 // rândul meu șters + abonamentul browserului anulat, ÎN PARALEL (anularea locală nu așteaptă rețeaua). Nu aruncă.
-async function scoate(m, client, msRetea) {
+// ok(): intenția oprii e tot cea curentă (verificat după așteptări, înaintea efectelor; și pe calea fără lacăt)
+async function scoate(m, client, msRetea, ok = () => true) {
   if (!suportaPush(m)) return
   const reg = await asteaptaSw(m.nav, Math.min(msRetea, 1500))
+  if (!ok()) return
   const sub = await cuTermen(abonamentBrowser(reg), 1000, null)
-  if (!sub) return
+  if (!sub || !ok()) return
   const ctl = typeof AbortController === 'function' ? new AbortController() : null
   const sterge = (async () => {
     let q = client.from('chat_push_abonamente').delete().eq('endpoint', sub.endpoint)
@@ -327,19 +354,20 @@ async function anuleazaLocal(m) {
 
 /** „Oprește pe acest dispozitiv”: oprirea e ținută minte (nici notificările paginii deschise nu mai apar) până la o nouă pornire */
 export async function opreste(m, { client, uid }, msMax = 4000) {
-  scrieOprit(m.stocare, uid)        // ÎNTÂI intenția: orice operație în curs, în orice filă, se oprește la pasul următor
+  scrieOprit(m.stocare, uid)        // ÎNTÂI intenția (stocare refuzată: în memoria paginii): orice operație în curs se oprește la pasul următor
   invalideaza(m)
+  const ok = intentiaCurenta(m)     // o pornire ulterioară (în orice filă) schimbă epoca: oprirea nu mai atinge abonamentul ei
   const t0 = Date.now()
   let gata = false
   try {
     await cuTermen(cuLacat(m, async () => {
       // lacătul venit după termen sau după o nouă pornire: nu mai atinge nimic (scoaterea s-a făcut fără lacăt / omul a repornit)
-      if (Date.now() - t0 >= msMax || !opriteExplicit(m.stocare, uid)) return
-      await scoate(m, client, Math.max(300, msMax - 500 - (Date.now() - t0)))
+      if (Date.now() - t0 >= msMax || !ok()) return
+      await scoate(m, client, Math.max(300, msMax - 500 - (Date.now() - t0)), ok)
       gata = true
     }), msMax)
   } catch { /* mai jos */ }
-  if (!gata && opriteExplicit(m.stocare, uid)) { try { await cuTermen(scoate(m, client, 1500), 2500) } catch { /* nimic */ } }
+  if (!gata && ok()) { try { await cuTermen(scoate(m, client, 1500, ok), 2500) } catch { /* nimic */ } }
   return { stare: stareLocala(m) || STARE.OPRIT }
 }
 

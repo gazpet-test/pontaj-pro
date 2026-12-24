@@ -105,6 +105,7 @@ export function serverPushFals({ aplicat = true, cheie = CHEIE_A } = {}) {
         if (!s.aplicat || nume !== 'chat-push') return raspunsEdge(404, { code: 'NOT_FOUND', message: 'Requested function was not found' })
         if (body.actiune === 'config') return s.cheie ? { data: { ok: true, cheie_publica: s.cheie }, error: null } : raspunsEdge(503, { ok: false, eroare: 'CHAT_PUSH_NECONFIGURAT' })
         if (body.actiune === 'proba') {
+          if (s.probaAgatata) await s.probaAgatata   // proba rămasă în așteptare (rețea blocată)
           if (s.raspunsProba) { const r = s.raspunsProba; s.raspunsProba = null; return raspunsEdge(r.status, r.corp) }
           const ab = s.abonamente.find(a => a.endpoint === body.endpoint && a.user_id === uid)
           if (!ab) return raspunsEdge(404, { ok: false, eroare: 'ABONAMENT_LIPSA' })

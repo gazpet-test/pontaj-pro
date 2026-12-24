@@ -662,6 +662,53 @@ domObligatoriu('Chat Web Gazpet · pagina pe tot ecranul (jsdom + react-dom)', (
     expect(clopotel(u).textContent).toBe('🔕')
   })
 
+  it('proba rămasă în așteptare: „Oprește” se poate apăsa și oprește notificările (r3 Jakarinos)', async () => {
+    const s = serverFals(); s.adaugaChat({ name: 'Grup' })
+    const b = browserFals({ ua: UA_EDGE })
+    const sp = serverPushFals()
+    const { u } = await scena(s, { push: { b, sp }, ua: UA_EDGE })
+    await u.pana(() => !!clopotel(u))
+    await u.apasa(clopotel(u))
+    await u.pana(() => !!panou(u)?.querySelector('[data-test="porneste-notificari"]'))
+    await u.apasa(panou(u).querySelector('[data-test="porneste-notificari"]'))
+    await u.pana(() => stareP(u) === 'pornit')
+    let elib
+    sp.probaAgatata = new Promise(r => { elib = r })
+    await u.apasa(panou(u).querySelector('[data-test="proba-notificari"]'))
+    expect(panou(u).querySelector('[data-test="proba-notificari"]').disabled).toBe(true)
+    const opr = panou(u).querySelector('[data-test="opreste-notificari"]')
+    expect(opr.disabled).toBe(false)
+    await u.apasa(opr)
+    await u.pana(() => stareP(u) === 'oprit', 8000)
+    expect(b.abonamente.filter(x => !x.anulat)).toEqual([])
+    expect(sp.abonamente).toEqual([])
+    elib()
+    await u.asteapta()
+    await new Promise(r => setTimeout(r, 50))
+    expect(stareP(u)).toBe('oprit')                                   // proba eliberată târziu nu readuce „pornite”
+    expect(b.abonamente.filter(x => !x.anulat)).toEqual([])
+  }, 15000)
+
+  it('probă întreruptă de o repornire din altă filă: pagina nu arată „oprite” din greșeală (r3 Jakarinos)', async () => {
+    const s = serverFals(); s.adaugaChat({ name: 'Grup' })
+    const b = browserFals({ ua: UA_EDGE })
+    const sp = serverPushFals()
+    const { u } = await scena(s, { push: { b, sp }, ua: UA_EDGE })
+    await u.pana(() => !!clopotel(u))
+    await u.apasa(clopotel(u))
+    await u.pana(() => !!panou(u)?.querySelector('[data-test="porneste-notificari"]'))
+    await u.apasa(panou(u).querySelector('[data-test="porneste-notificari"]'))
+    await u.pana(() => stareP(u) === 'pornit')
+    let elib
+    sp.probaAgatata = new Promise(r => { elib = r })
+    await u.apasa(panou(u).querySelector('[data-test="proba-notificari"]'))
+    await u.act(async () => { await porneste(b.fila2(), { client: sp.decoreaza({}, U1), uid: U1, cheie: CHEIE_A }) })
+    sp.probaAgatata = null
+    elib()
+    await u.pana(() => panou(u).querySelector('[data-test="proba-notificari"]').disabled === false)
+    expect(stareP(u)).toBe('pornit')
+  })
+
   it('blocate din browser: starea + cum se deblochează (calculator)', async () => {
     const s = serverFals(); s.adaugaChat({ name: 'Grup' })
     const b = browserFals({ ua: UA_EDGE, permisiune: 'denied' })

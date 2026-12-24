@@ -31,7 +31,9 @@ export function usePushChat({ uid, client, m, idDeschis, deschide, necitite }) {
     try { r = await f() } catch { r = { stare: STARE.OPRIT, mesaj: 'Ceva nu a mers. Încearcă din nou.' } }
     if (!viu.current || g !== gen.current) return null
     if (r.cheie) cheie.current = r.cheie
-    setS(v => ({ stare: r.stare, mesaj: r.mesaj, neconfirmat: r.pastreazaConfirmarea ? !!v.neconfirmat : !!r.neconfirmat }))
+    // operația a fost întreruptă de altă intenție (altă filă / ieșire): starea o aduce resincronizarea declanșată de acea intenție
+    if (r.intrerupta) { setLucreaza(false); return r }
+    setS(v =>({ stare: r.stare, mesaj: r.mesaj, neconfirmat: r.pastreazaConfirmarea ? !!v.neconfirmat : !!r.neconfirmat }))
     setLucreaza(false)
     return r
   }, [])
@@ -148,7 +150,8 @@ export function PanouNotificari({ T, push, onInchide, onInstaleaza, m }) {
         {stare === STARE.PORNIT && (
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <Buton T={T} principal onClick={push.proba} dezactivat={lucreaza} test="proba-notificari">Trimite o notificare de probă</Buton>
-            <Buton T={T} onClick={push.opreste} dezactivat={lucreaza} test="opreste-notificari">Oprește pe acest dispozitiv</Buton>
+            {/* „Oprește” rămâne apăsabil și cât o probă / o setare așteaptă serverul: oprirea nu așteaptă operația blocată (r3 Jakarinos) */}
+            <Buton T={T} onClick={push.opreste} test="opreste-notificari">Oprește pe acest dispozitiv</Buton>
           </div>
         )}
         {stare === STARE.PORNIT && (
