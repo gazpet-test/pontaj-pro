@@ -101,8 +101,10 @@ describe('preluarea din adresă (înaintea clienților Supabase și a Sentry)', 
     const b = adresa(`${ERP}/chat/c/12#mesaj-5`)
     expect(recuperareSpreParolaNoua(b.loc, b.hist)).toBeNull()
     // pe adresa proprie a chat-ului: direct pe domeniul ERP, cu fragmentul întreg (o a doua mutare l-ar pierde)
-    const c = { loc: { hostname: 'chat.gazpet.ro', pathname: '/chat/', search: '', hash: `#token_hash=${TH}&type=recovery` }, hist: { state: null, replaceState() {} } }
-    expect(recuperareSpreParolaNoua(c.loc, c.hist)).toBe(`${ERP}/parola-noua?din=chat#token_hash=${TH}&type=recovery`)
+    for (const cale of ['/chat/', '/parola-noua', '/']) for (const frag of [`#token_hash=${TH}&type=recovery`, '#access_token=aaa.bbb.ccc&refresh_token=rrr&type=recovery']) {
+      const c = { loc: { hostname: 'chat.gazpet.ro', pathname: cale, search: '', hash: frag }, hist: { state: null, replaceState() {} } }
+      expect(recuperareSpreParolaNoua(c.loc, c.hist)).toBe(`${ERP}/parola-noua?din=chat${frag}`)
+    }
     expect(b.apeluri).toEqual([])
   })
 })
@@ -186,7 +188,7 @@ describe('scriptul din <head>: index.html și chat.html', () => {
 describe('ordinea de pornire', () => {
   it('main.jsx: preluarea e PRIMUL import (înaintea App.jsx și Sentry); chatMain.jsx la fel', () => {
     const imp = f => [...readFileSync(rad(f), 'utf8').matchAll(/^import\s.*$/gm)].map(m => m[0])
-    expect(imp('src/main.jsx')[0]).toBe("import './parola/parolaPreluareTimpurie.js'")
+    expect(imp('src/main.jsx')[0]).toBe("import { tintaRecuperareHostChat } from './parola/parolaPreluareTimpurie.js'")
     expect(imp('src/chat/chatMain.jsx')[0]).toBe("import { tintaRecuperareChat } from '../parola/chatPreluareTimpurie.js'")
   })
   it('parolaLogica.js nu încarcă niciun client Supabase (altfel l-ar crea înaintea preluării)', () => {

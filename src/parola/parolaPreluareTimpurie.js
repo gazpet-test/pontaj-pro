@@ -3,6 +3,11 @@
 // clientul Supabase într-un pachet comun evaluat înaintea pachetului de intrare, deci ordinea importurilor nu ajunge singură. El mută
 // fragmentul în window.__gazpetLinkParola; aici se decide (link de recuperare → memorie + /parola-noua; altceva → fragmentul înapoi).
 // Fără script (de ex. testele), aceeași funcție citește direct adresa.
-import { preiaRecuperareDinAdresa } from './parolaLogica.js'
+// Pe adresa proprie a chat-ului pagina ERP doar redirecționează (main.jsx): linkul nu se consumă în memorie (s-ar pierde la mutare), ci devine
+// ținta absolută de pe domeniul ERP, cu fragmentul întreg.
+import { preiaRecuperareDinAdresa, recuperareSpreParolaNoua } from './parolaLogica.js'
+import { esteHostChat } from '../chat/chatHost.js'
 
-if (typeof window !== 'undefined') preiaRecuperareDinAdresa(window.location, window.history, window)
+const peHostChat = typeof window !== 'undefined' && esteHostChat(window.location)
+export const tintaRecuperareHostChat = peHostChat ? recuperareSpreParolaNoua(window.location, window.history, window) : null
+if (typeof window !== 'undefined' && !peHostChat) preiaRecuperareDinAdresa(window.location, window.history, window)

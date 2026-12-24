@@ -1,7 +1,7 @@
 // „Am uitat parola”: PRIMUL import (modulele se evaluează în ordinea importurilor). Linkul din mail (#token_hash=… / #access_token=…
 // &type=recovery) se ține în memorie și se șterge din adresă ÎNAINTE ca App.jsx să creeze clienții Supabase (care l-ar folosi ca sesiune
 // și ar deschide ERP-ul) și înaintea Sentry.init. Vezi src/parola/parolaLogica.js.
-import './parola/parolaPreluareTimpurie.js'
+import { tintaRecuperareHostChat } from './parola/parolaPreluareTimpurie.js'
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import { BrowserRouter } from 'react-router-dom'
@@ -51,7 +51,7 @@ Sentry.init({
 
 // A doua barieră după regula din vercel.json: cale ERP pe host-ul public → domeniul principal, fără să pornească aplicația.
 // Pe adresa chat-ului: ținta calculată sus, tot fără să pornească ERP-ul.
-const tintaErp = tintaRedirectHostPublic(window.location) || tintaHostChat
+const tintaErp = tintaRedirectHostPublic(window.location) || tintaRecuperareHostChat || tintaHostChat
 const pePublic = window.location.hostname.toLowerCase() === HOST_PUBLIC_REDARI
 
 // PWA: service worker doar în producție (în dev ar încurca hot-reload-ul); nu pe host-ul public Redări
