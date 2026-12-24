@@ -105,6 +105,15 @@ jobs:
           if ! grep -nE '^[[:space:]]*NO_JWT=' .github/workflows/deploy-edge-function.yml | grep -q ' ofertare-ocrl '; then
             echo "::error::ofertare-ocrl are poarta în cod (secretul OCR local) și se publică cu verify_jwt=false: lipsește din NO_JWT"; exit 1
           fi
+      # 24.12.2026 (Chat Web, notificări push, 20270313a): chat-push — tipurile entrypoint-ului (web-push fixat la 3.6.7), logica testată cu
+      # vitest (src/chatPushEdge.test.js); publicată cu verify_jwt=false (trebuie să fie în NO_JWT, poarta e secretul verificat în BD)
+      - name: chat-push — tipuri, în NO_JWT
+        run: |
+          set -euo pipefail
+          deno check --node-modules-dir=none supabase/functions/chat-push/index.ts
+          if ! grep -nE '^[[:space:]]*NO_JWT=' .github/workflows/deploy-edge-function.yml | grep -q ' chat-push '; then
+            echo "::error::chat-push are poarta în cod (secretul CHAT_PUSH_SECRET) și se publică cu verify_jwt=false: lipsește din NO_JWT"; exit 1
+          fi
       # 09.12.2026 (F04 / F05, audit edge): limita pe PIN-uri greșite + rezervarea încercării, comune paginilor QR; mutanții scriu DOAR în _shared (temporar)
       - name: deno test limita PIN comună (_shared/qrPinLimita.ts)
         run: deno test --node-modules-dir=none --allow-read=supabase/functions/_shared --allow-write=supabase/functions/_shared supabase/functions/_shared/p1_qrPinLimita_test.ts

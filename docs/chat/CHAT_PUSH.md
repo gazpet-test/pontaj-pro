@@ -1,0 +1,86 @@
+# Chat Web Gazpet — notificări cu aplicația închisă (Web Push)
+
+Pasul 3 al Chat-ului Web. Când cineva scrie în chat, colegii primesc o notificare pe telefon / calculator chiar dacă aplicația e închisă.
+Două livrări: **A** = baza de date (migrarea `20270313a`, NEAPLICATĂ) + funcția edge `chat-push` (NEPUBLICATĂ); **B** = clientul
+(butonul de notificări, `public/sw.js`). B merge și fără A: butonul spune „indisponibil deocamdată”, fără eroare.
+
+## Cum funcționează
+
+1. Clientul cere permisiunea DOAR la apăsarea clopoțelului, se abonează la serviciul de push al browserului și trimite abonamentul prin
+   `fn_chat_push_aboneaza` (un rând pe dispozitiv; endpoint unic; cel mult 20 de dispozitive pe cont).
+2. La un mesaj nou, trigger-ul `tg_chat_push_mesaj_nou` (pe instrucțiune) pune în `chat_push_coada` câte o sarcină pe (mesaj, abonament) —
+   în ACEEAȘI tranzacție cu mesajul — și cheamă funcția edge prin `pg_net` (pleacă doar după COMMIT). Orice eroare a cozii e prinsă: mesajul
+   se scrie ORICUM, doar notificarea lipsește.
+3. Edge-ul preia loturi (`fn_chat_push_preia`, lease cu token, `SKIP LOCKED`), trimite notificările criptate (Web Push standard, `aes128gcm`
+   + VAPID, biblioteca `web-push@3.6.7`, doar pe server) și scrie rezultatele (`fn_chat_push_rezultate`, CAS pe token).
+4. Plasa: `pg_cron` la un minut (`chat_push_plasa`) curăță coada și abonamentele expirate / ale conturilor inactive și cheamă edge-ul doar
+   dacă a rămas ceva de trimis.
+
+**Destinatari**: membrii ACTUALI ai chat-ului, fără autor, fără cei cu „fără sunet” (`muted`) sau `notifications_enabled = false`, chat
+nearhivat, cont activ (`fn_chat_utilizator_activ`). Owner-ul ERP care nu e membru NU primește. Aceeași regulă (o singură funcție,
+`fn_chat_push_destinatar`) se aplică la punerea în coadă ȘI din nou la trimitere (cine a ieșit între timp nu mai primește).
+
+**Conținutul** (minim): titlul = numele chat-ului; textul = „Mesaj nou de la <prenume>”, FĂRĂ textul mesajului. Opțiunea pe utilizator
+„arată textul” (`fn_chat_push_setari`) pune începutul mesajului (cel mult 160 de caractere). Plus numărul de necitite pentru iconiță.
+
+**Reluări**: 429 / 5xx / timeout / rețea = din nou după 30 s, 2, 10, 30, 60 min (sau `Retry-After`, cel mult 1 oră), cel mult 5 încercări;
+404 / 410 = abonamentul expirat (șters de plasă); alte 4xx = eșuat. Mesaj șters înainte de trimitere = nu se mai trimite. Coada se curăță
+(terminate > 3 zile, netrimise > 1 zi). Unicitate (mesaj, abonament).
+
+## Ce pune owner-ul (DOAR nume aici; valorile le generează el)
+
+| Ce | Unde | Comanda de generare |
+|---|---|---|
+| `CHAT_PUSH_SECRET` | Vault (înainte de migrare; migrarea refuză fără el) | `select vault.create_secret(encode(extensions.gen_random_bytes(32), 'hex'), 'CHAT_PUSH_SECRET', 'apelul BD -> edge chat-push');` |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | Edge Secrets | `npx web-push@3.6.7 generate-vapid-keys --json` (publicKey -> PUBLIC, privateKey -> PRIVATE) |
+| `VAPID_SUBJECT` | Edge Secrets | o adresă de contact a firmei, forma `mailto:adresa@domeniu` |
+| `CHAT_PUSH_ORIGINE` | Edge Secrets | originea aplicației (adresa ERP-ului), pentru CORS; listă separată prin virgulă |
+
+Cheia publică VAPID ajunge la client prin edge (`{ actiune: 'config' }`), fără rebuild. La schimbarea cheilor VAPID, clientul se reabonează
+singur la pornire (abonamentele cu cheia veche sunt anulate la trimitere, `cheie_veche`). Rotirea `CHAT_PUSH_SECRET`: ca la celelalte
+secrete interne (`_VECHI` acceptat de `fn_verifica_secret` doar pe durata rotirii).
+
+## Ordinea de aplicare
+
+1. Secretele de mai sus (Vault + Edge Secrets).
+2. Proba pe clonă: `CHAT313A_CLONA=da supabase/tests/20270313a_chat_web_push_clona.sh <jurnal> <system_identifier>` (cere 20270312a aplicată
+   și un `CHAT_PUSH_SECRET` DE PROBĂ pe clonă; nicio cerere HTTP nu pleacă).
+3. Migrarea `20270313a` prin runner (`scripts/livrare_migrare.sh`, versiunea 20270313100000). Revenirea:
+   `supabase/revenire/20270313a_chat_web_push_ROLLBACK.sql` (refuză dacă există abonamente / setări / sarcini: se golesc întâi, cu „da”).
+4. Publicarea edge-ului `chat-push` (workflow-ul de deploy, verify_jwt = false — e în `NO_JWT`).
+5. Livrarea B (clientul). Fără 1–4, clientul arată „indisponibil deocamdată”.
+
+## Fișa de securitate (CLAUDE.md pct. 7)
+
+- **(a) Conținut extern citit**: textul mesajelor (scris de colegi) — intră în notificare DOAR dacă destinatarul a pornit „arată textul”, nu e
+  interpretat. Răspunsurile serviciilor de push: doar codul HTTP și `Retry-After`.
+- **(b) Ce poate scrie / face**: trimite notificări DOAR spre serviciile de push ale browserelor (listă fixă: Google, Mozilla, Microsoft,
+  Apple — aceeași regulă în BD și în edge, verificată de teste); scrie doar starea cozii și marcarea abonamentelor expirate. Fără mail / SMS,
+  fără bani, fără drepturi.
+- **(c) Identitate**: trigger-ul și plasa rulează ca proprietarul funcțiilor (DEFINER, `search_path` fix); edge-ul folosește service_role
+  DOAR pentru `fn_verifica_secret`, `fn_chat_push_preia`, `fn_chat_push_rezultate` (EXECUTE doar service_role). Abonarea, setarea și proba
+  rulează cu JWT-ul omului (`auth.uid()`, niciodată un id din parametri); clientul vede / șterge doar abonamentele LUI (RLS).
+- **(d) Cine o poate porni**: BD-ul, cu secretul din Vault (comparat în BD, fail closed — `verify_jwt` nu e poartă, cheia anon e și ea un
+  JWT valid); un utilizator logat doar pentru `config` și o notificare de probă spre propriul dispozitiv (cel mult una la 30 s).
+- **(e) Confirmare umană**: nu e nevoie — notificarea spune doar că a venit un mesaj; textul apare doar la cererea destinatarului.
+
+Rând nou în `automatizari` / `registru_automatizari` (sesiunea care aplică): trigger `tg_chat_push_mesaj_nou`, cron `chat_push_plasa`,
+edge `chat-push`, secretele de mai sus (doar numele).
+
+## Limite cunoscute
+
+- iPhone / iPad: notificările merg doar după „Adaugă pe ecranul principal” (iOS 16.4+); clientul spune asta.
+- Android: economisirea bateriei poate întârzia notificările; clientul dă indiciul.
+- `Topic` = chat-ul: dacă telefonul e offline, serviciul de push păstrează doar ultima notificare a fiecărui chat (TTL 1 zi).
+- O preluare reluată după un lease expirat (edge oprit la mijloc) poate livra de două ori; pe dispozitiv a doua înlocuiește prima (aceeași
+  etichetă pe chat).
+
+## Teste
+
+- `supabase/tests/20270313a_chat_web_push.test.sql` — drepturi, abonare, destinatari, trigger (inclusiv coada stricată), preluare,
+  rezultate, plasă, probă, setări, necitite (rulat local pe PGlite și pe clonă).
+- `supabase/tests/pglite/20270313a_chat_web_push_local.mjs` — aplicare + test, revenire = starea de dinainte, refuzuri, reaplicare,
+  mutanți (fiecare regulă slăbită pe rând trebuie să pice testul).
+- `supabase/tests/20270313a_chat_web_push_migrare.test.js` — forma pentru runner, blocurile comune cu 20270312a, drepturile declarate.
+- `src/chatPushEdge.test.js` — edge-ul cu rețeaua înlocuită: 201, 404, 410, 429 (+ `Retry-After`), 5xx, timeout, rețea, secretul, proba.
+- `supabase/tests/20270313a_chat_web_push_clona.sh` — proba prin runner-ul real + concurență (abonament blocat, preluare concurentă).
