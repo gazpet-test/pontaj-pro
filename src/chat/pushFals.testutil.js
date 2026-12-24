@@ -67,7 +67,9 @@ export function browserFals({ ua = UA.edge, permisiune = 'default', raspunsPermi
   const win = faWin()
   b.m = { nav, win, Notif, stocare }
   /** a doua filă a aceluiași browser: aceeași stocare, același service worker / abonament, același lacăt; alt navigator (altă „epocă”) */
-  b.fila2 = () => ({ nav: { ...nav }, win: faWin(), Notif, stocare })
+  // stocarea e aceeași (localStorage comun), dar obiectul e altul: ca în browser, fiecare filă are memoria ei (modulul încărcat separat)
+  const vedere = st => ({ getItem: k => st.getItem(k), setItem: (k, v) => st.setItem(k, v), removeItem: k => st.removeItem(k), get length() { return st.length }, key: i => st.key(i) })
+  b.fila2 = () => ({ nav: { ...nav }, win: faWin(), Notif, stocare: vedere(stocare) })
   /** Web Locks fals cu excludere REALĂ (o cerere așteaptă eliberarea celei de dinainte), comun filelor */
   b.cuLacatReal = () => {
     let coada = Promise.resolve()
@@ -124,6 +126,7 @@ export function serverPushFals({ aplicat = true, cheie = CHEIE_A } = {}) {
           if (s.offline) return retea()
           if (!s.aplicat) return lipsa('PGRST202', 404)
           if (fn === 'fn_chat_push_aboneaza') {
+            if (s.aboneazaAgatat) await s.aboneazaAgatat   // înregistrarea rămasă în așteptare (ajunge târziu la server)
             if (s.eroareAboneaza) { const e = s.eroareAboneaza; s.eroareAboneaza = null; return { data: null, error: e, status: 400 } }
             const vechi = s.abonamente.find(a => a.endpoint === args.p_endpoint)
             if (vechi && vechi.user_id !== uid) s.abonamente.splice(s.abonamente.indexOf(vechi), 1)

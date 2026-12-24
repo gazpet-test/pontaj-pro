@@ -5,7 +5,7 @@ import { describe, it, expect } from 'vitest'
 import {
   STARE, sincronizeaza, pregateste, porneste, opreste, dezleaga, dezleagaLocal, trimiteProba, citesteArataText, seteazaArataText,
   ascultaServiceWorker, stareInitiala, stareLocala, cheieMarcaj, aceeasiCheie, versiuneIos, MESAJ_SW_VIZIBIL, MESAJ_SW_DESCHIDE, opriteExplicit, paginaPoateNotifica,
-  CHEIE_EPOCA,
+  CHEIE_EPOCA, citesteMarcaj,
 } from './chatPush.js'
 import { browserFals, serverPushFals, clientPush, CHEIE_A, CHEIE_B, UA } from './pushFals.testutil.js'
 import { stocareMemorie } from './chatMotor.js'
@@ -348,6 +348,106 @@ describe('chatPush: operații suprapuse, ieșirea din cont, necunoscut (r1 Jakar
     expect(b.curent && !b.curent.anulat).toBe(true)
     expect(s.abonamente.map(a => a.endpoint)).toEqual([b.curent.endpoint])
     expect(opriteExplicit(b.m.stocare, U1)).toBe(false)
+  })
+  it('pornire cu stocarea indisponibilă, apoi oprire din altă filă după revenirea stocării: prima filă nu reface abonamentul (r4)', async () => {
+    const st = stocareMemorie()
+    const set = st.setItem
+    let refuza = false
+    st.setItem = (k, v) => { if (refuza) throw new Error('QuotaExceededError'); return set(k, v) }
+    const b = browserFals({ permisiune: 'granted', stocare: st })
+    const t2 = b.fila2()                                   // altă filă: aceeași stocare, memoria ei
+    const s = serverPushFals()
+    const c1 = clientPush(s, U1), c2 = clientPush(s, U1)
+    refuza = true
+    expect((await porneste(b.m, { client: c1, uid: U1, cheie: CHEIE_A })).stare).toBe(STARE.PORNIT)
+    expect(citesteMarcaj(b.m.stocare, U1)).toBe(true)      // ținut în memoria filei 1
+    expect(st.getItem(cheieMarcaj(U1))).toBe(null)
+    refuza = false
+    await opreste(t2, { client: c2, uid: U1 }, 500)
+    expect(opriteExplicit(t2.stocare, U1)).toBe(true)
+    const r = await sincronizeaza(b.m, { client: c1, uid: U1 })   // fila 1 se resincronizează (evenimentul storage)
+    expect(r.stare).toBe(STARE.OPRIT)
+    expect(opriteExplicit(b.m.stocare, U1)).toBe(true)
+    expect(b.abonamente.filter(x => !x.anulat)).toEqual([])
+    expect(s.abonamente).toEqual([])
+  })
+  it('cu lacăt comun real: proba agățată nu ține pe loc „Oprește” și nici „Pornește” de după (r4)', async () => {
+    const b = browserFals({ permisiune: 'granted' })
+    b.cuLacatReal()
+    const s = serverPushFals()
+    const c = clientPush(s, U1)
+    await porneste(b.m, { client: c, uid: U1, cheie: CHEIE_A })
+    let elib
+    s.probaAgatata = new Promise(r => { elib = r })
+    const proba = trimiteProba(b.m, { client: c, uid: U1 })
+    await new Promise(r => setTimeout(r, 30))
+    expect(b.lacat.tinut).toBe(1)
+    const t0 = Date.now()
+    await opreste(b.m, { client: c, uid: U1 })
+    expect(Date.now() - t0).toBeLessThan(1500)              // fără așteptarea termenului de 4 s
+    expect(b.abonamente.filter(x => !x.anulat)).toEqual([])
+    expect(s.abonamente).toEqual([])
+    s.probaAgatata = null
+    const rp = await Promise.race([porneste(b.m, { client: c, uid: U1, cheie: CHEIE_A }), new Promise(r => setTimeout(() => r('blocat'), 2000))])
+    expect(rp).not.toBe('blocat')
+    expect(rp.stare).toBe(STARE.PORNIT)
+    expect((await proba).intrerupta).toBe(true)
+    expect(b.lacat.maxTinut).toBe(1)
+    expect(s.abonamente.length).toBe(1)
+    expect(citesteMarcaj(b.m.stocare, U1)).toBe(true)
+    elib()
+  })
+  it('cu lacăt comun real: înregistrarea agățată nu ține „Oprește”; rândul sosit târziu la server se șterge după sosire (r4)', async () => {
+    const b = browserFals({ permisiune: 'granted' })
+    b.cuLacatReal()
+    const s = serverPushFals()
+    const c = clientPush(s, U1)
+    let elib
+    s.aboneazaAgatat = new Promise(r => { elib = r })
+    const pornire = porneste(b.m, { client: c, uid: U1, cheie: CHEIE_A })
+    await new Promise(r => setTimeout(r, 30))
+    expect(b.lacat.tinut).toBe(1)
+    const t0 = Date.now()
+    await opreste(b.m, { client: c, uid: U1 })
+    expect(Date.now() - t0).toBeLessThan(1500)
+    expect((await pornire).intrerupta).toBe(true)
+    expect(b.abonamente.filter(x => !x.anulat)).toEqual([])
+    s.aboneazaAgatat = null
+    elib()                                                  // cererea ajunge acum la server și scrie rândul
+    await new Promise(r => setTimeout(r, 50))
+    expect(s.abonamente).toEqual([])                        // … care se șterge imediat după
+    expect(opriteExplicit(b.m.stocare, U1)).toBe(true)
+  })
+  it('cu lacăt comun real ținut de browserul care nu răspunde (nu de rețea): „Oprește” din altă filă se face în termen (r4)', async () => {
+    const b = browserFals({ permisiune: 'granted' })
+    b.cuLacatReal()
+    const s = serverPushFals()
+    const c1 = clientPush(s, U1)
+    await porneste(b.m, { client: c1, uid: U1, cheie: CHEIE_A })
+    const t2 = b.fila2()
+    const reg = await b.m.nav.serviceWorker.ready
+    const get = reg.pushManager.getSubscription
+    let prima = true
+    reg.pushManager.getSubscription = () => { if (prima) { prima = false; return new Promise(() => {}) } return get() }
+    sincronizeaza(b.m, { client: c1, uid: U1 })
+    await new Promise(r => setTimeout(r, 30))
+    expect(b.lacat.tinut).toBe(1)
+    const r = await Promise.race([opreste(t2, { client: clientPush(s, U1), uid: U1 }, 300), new Promise(res => setTimeout(() => res('blocat'), 3000))])
+    expect(r).not.toBe('blocat')
+    expect(b.abonamente.filter(x => !x.anulat)).toEqual([])
+    expect(s.abonamente).toEqual([])
+  })
+  it('stocarea refuză doar marcajul: epoca scrisă chiar de filă nu șterge intenția din memorie (ieșire, apoi același cont)', async () => {
+    const st = stocareMemorie()
+    const set = st.setItem
+    st.setItem = (k, v) => { if (k === cheieMarcaj(U1)) throw new Error('QuotaExceededError'); return set(k, v) }
+    const b = browserFals({ permisiune: 'granted', stocare: st })
+    const s = serverPushFals()
+    const c = clientPush(s, U1)
+    expect((await porneste(b.m, { client: c, uid: U1, cheie: CHEIE_A })).stare).toBe(STARE.PORNIT)
+    await dezleaga({ client: c }, b.m, 500)
+    expect(citesteMarcaj(b.m.stocare, U1)).toBe(true)      // la o nouă intrare a aceluiași cont, notificările repornesc
+    expect((await sincronizeaza(b.m, { client: c, uid: U1 })).stare).toBe(STARE.PORNIT)
   })
   it('fără Web Locks: operațiile aceleiași file merg pe rând (proba așteaptă sincronizarea în curs)', async () => {
     const b = browserFals({ permisiune: 'granted' })

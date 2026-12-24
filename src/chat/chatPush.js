@@ -41,7 +41,8 @@ export function cuTermen(p, ms, rezerva = undefined) {
 // ─── marcajul local „le-am pornit eu, pe acest dispozitiv” (pe cont) ───
 // valori: '1' = pornite de om pe acest dispozitiv; '0' = oprite EXPLICIT de om („Oprește”: nici notificările paginii deschise); lipsă = nealese
 export const cheieMarcaj = uid => 'gazpet-chat-push:' + uid
-// stocarea care refuză scrierea (plină / blocată): intenția rămâne în memoria paginii și are întâietate (r3 Jakarinos)
+// stocarea care refuză scrierea (plină / blocată): intenția rămâne în memoria paginii (r3 Jakarinos), legată de starea stocării comune
+// de la acel moment (marcajul + epoca); orice intenție ulterioară scrisă de altă filă (marcaj sau epocă schimbate) o înlocuiește (r4)
 const faraStocare = {}
 const marcajeMemorie = new WeakMap()
 const memorie = stocare => {
@@ -49,11 +50,17 @@ const memorie = stocare => {
   if (!marcajeMemorie.has(k)) marcajeMemorie.set(k, new Map())
   return marcajeMemorie.get(k)
 }
+const dinStocare = (stocare, k) => { try { return stocare?.getItem(k) ?? null } catch { return null } }
+const bazaComuna = (stocare, uid) => dinStocare(stocare, cheieMarcaj(uid)) + '|' + dinStocare(stocare, CHEIE_EPOCA)
 const valoareMarcaj = (stocare, uid) => {
   if (!uid) return null
   const mem = memorie(stocare)
-  if (mem.has(uid)) return mem.get(uid)
-  try { return stocare?.getItem(cheieMarcaj(uid)) ?? null } catch { return null }
+  const e = mem.get(uid)
+  if (e) {
+    if (e.baza === bazaComuna(stocare, uid)) return e.v
+    mem.delete(uid)   // altă filă a scris o intenție mai nouă
+  }
+  return dinStocare(stocare, cheieMarcaj(uid))
 }
 export const citesteMarcaj = (stocare, uid) => valoareMarcaj(stocare, uid) === '1'
 export const opriteExplicit = (stocare, uid) => valoareMarcaj(stocare, uid) === '0'
@@ -64,7 +71,12 @@ function puneMarcaj(stocare, uid, v) {
     if (!stocare) throw new Error('fără stocare')
     if (v === null) stocare.removeItem(cheieMarcaj(uid)); else stocare.setItem(cheieMarcaj(uid), v)
     mem.delete(uid)
-  } catch { mem.set(uid, v) }
+  } catch { mem.set(uid, { v, baza: bazaComuna(stocare, uid) }) }
+}
+// epoca scrisă chiar de această filă nu e „intenția altei file”: baza intențiilor din memorie se actualizează
+function rebazeaza(stocare) {
+  const mem = memorie(stocare)
+  for (const [uid, e] of mem) e.baza = bazaComuna(stocare, uid)
 }
 const scrieMarcaj = (stocare, uid) => puneMarcaj(stocare, uid, '1')
 const scrieOprit = (stocare, uid) => puneMarcaj(stocare, uid, '0')
@@ -181,8 +193,25 @@ const epocaComuna = m => { try { return m?.stocare?.getItem(CHEIE_EPOCA) ?? null
 /** ieșirea din cont / oprirea: operațiile în curs se opresc la următorul pas, în această filă și în celelalte (stocarea comună) */
 export function invalideaza(m) {
   fila(m).epoca++
-  try { m?.stocare?.setItem(CHEIE_EPOCA, Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10)) } catch { /* doar fila curentă */ }
+  try {
+    m?.stocare?.setItem(CHEIE_EPOCA, Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10))
+    rebazeaza(m.stocare)
+  } catch { /* doar fila curentă */ }
 }
+// așteptarea unei cereri de rețea SUB LACĂT: se abandonează când intenția s-a schimbat (oprire / pornire / ieșire, în orice filă) sau după
+// termen, ca lacătul să se elibereze (r4 Jakarinos: o probă agățată ținea pe loc „Pornește”). Cererea poate sosi mai târziu: vezi aboneaza.
+const RENUNTAT = Symbol('renuntat')
+const TIMP_RETEA_MS = 20000
+function cuRenuntare(p, ok, ms = TIMP_RETEA_MS) {
+  let t, iv
+  const gata = new Promise(res => {
+    iv = setInterval(() => { if (!ok()) res(RENUNTAT) }, 100)
+    t = setTimeout(() => res(RENUNTAT), ms)
+  })
+  return Promise.race([Promise.resolve(p), gata]).finally(() => { clearInterval(iv); clearTimeout(t) })
+}
+/** ca cuRenuntare, dar cererea abandonată = `rezerva` (necunoscut); apelantul verifică apoi ok() */
+const asteaptaRetea = async (p, ok, rezerva) => { const r = await cuRenuntare(p, ok); return r === RENUNTAT ? rezerva : r }
 /** intenția curentă: true cât nu a venit altă intenție (pornire / oprire / ieșire) în această filă sau în alta */
 const intentiaCurenta = m => { const F = fila(m), e = F.epoca, ec = epocaComuna(m); return () => e === F.epoca && ec === epocaComuna(m) }
 function cuLacat(m, f, viu = null) {
@@ -214,7 +243,8 @@ async function aboneaza(m, { client, uid, reg, cheie, nou = false, ok }) {
     let bun = aceeasiCheie(sub, cheie)
     if (bun === null) {
       // browserul nu spune cheia: decide rândul de pe server; o citire eșuată = NECUNOSCUT, abonamentul rămâne (L05 / L18)
-      const r = await randulMeu(client, sub.endpoint)
+      const r = await asteaptaRetea(randulMeu(client, sub.endpoint), ok, { eroare: true })
+      if (!ok()) return OPRITA
       if (r.lipsa) return { stare: STARE.INDISPONIBIL }
       if (r.eroare) return { stare: STARE.PORNIT, neconfirmat: true, mesaj: MESAJ_NECONFIRMAT }
       bun = !!r.rand && r.rand.cheie_vapid === cheie
@@ -229,16 +259,25 @@ async function aboneaza(m, { client, uid, reg, cheie, nou = false, ok }) {
   // ieșirea a venit între timp (sau sesiunea nu e a contului): abonamentul, chiar dacă tocmai creat, se anulează
   if (!(await sesiuneaContului(client, uid)) || !ok()) { await anuleaza(sub); return OPRITA }
   const j = typeof sub.toJSON === 'function' ? sub.toJSON() : {}
-  let error
-  try { ({ error } = await client.rpc('fn_chat_push_aboneaza', { p_endpoint: j.endpoint, p_p256dh: j.keys?.p256dh, p_auth: j.keys?.auth, p_cheie: cheie })) }
-  catch (e) { error = { message: String(e?.message || e), code: '' } }
-  // oprirea / ieșirea a venit cât aștepta răspunsul: abonamentul se anulează și rândul abia scris se șterge (dacă sesiunea e tot a contului;
-  // altfel rândul rămas primește 410 și îl șterge plasa serverului)
+  const cerere = (async () => {
+    try { return (await client.rpc('fn_chat_push_aboneaza', { p_endpoint: j.endpoint, p_p256dh: j.keys?.p256dh, p_auth: j.keys?.auth, p_cheie: cheie })).error || null }
+    catch (e) { return { message: String(e?.message || e), code: '' } }
+  })()
+  const rez = await cuRenuntare(cerere, ok)
+  // oprirea / ieșirea a venit cât aștepta răspunsul: abonamentul se anulează și rândul abia scris se șterge DUPĂ ce cererea s-a încheiat,
+  // chiar dacă sosește târziu (dacă sesiunea e tot a contului; altfel rândul rămas primește 410 și îl șterge plasa serverului).
+  // Lacătul nu așteaptă o cerere agățată (r4).
   if (!ok()) {
     await anuleaza(sub)
-    if (await sesiuneaContului(client, uid)) await cuTermen(Promise.resolve(client.from('chat_push_abonamente').delete().eq('endpoint', j.endpoint)).catch(() => {}), 2000)
+    const sterge = cerere.then(async () => {
+      if (await sesiuneaContului(client, uid)) await client.from('chat_push_abonamente').delete().eq('endpoint', j.endpoint)
+    }).catch(() => {})
+    if (rez !== RENUNTAT) await cuTermen(sterge, 2000)
     return OPRITA
   }
+  // termen depășit fără răspuns: NECUNOSCUT (L05), intenția rămâne
+  if (rez === RENUNTAT) return { stare: STARE.PORNIT, neconfirmat: true, mesaj: MESAJ_NECONFIRMAT }
+  const error = rez
   if (!error) return { stare: STARE.PORNIT }
   if (lipsaServer(error)) return { stare: STARE.INDISPONIBIL }
   if (error.code === 'PT400') {
@@ -277,7 +316,7 @@ async function sincronizeazaSub(m, { client, uid, ok }) {
     if (sub) await anuleaza(sub)
     return { stare: STARE.OPRIT }
   }
-  const cfg = await citesteConfig(client)
+  const cfg = await asteaptaRetea(citesteConfig(client), ok, { necunoscut: true })
   if (!ok()) return OPRITA
   if (cfg.lipsa) return { stare: STARE.INDISPONIBIL }
   if (!cfg.cheie) return { stare: STARE.PORNIT, neconfirmat: true, mesaj: MESAJ_NECONFIRMAT }
@@ -312,7 +351,7 @@ export async function porneste(m, { client, uid, cheie = null, viu = null }) {
   if (perm !== 'granted') return { stare: STARE.OPRIT, mesaj: 'Nu ai permis notificările. Apasă din nou când vrei.' }
   invalideaza(m)   // intenție nouă: o oprire întârziată (fără lacăt, în orice filă) nu mai atinge abonamentul care urmează
   return cuLacat(m, async ok => {
-    const k = cheie || (await citesteConfig(client)).cheie
+    const k = cheie || (await asteaptaRetea(citesteConfig(client), ok, { necunoscut: true })).cheie
     if (!ok()) return OPRITA
     if (!k) return { stare: STARE.INDISPONIBIL }
     const reg = await asteaptaSw(m.nav)
@@ -404,11 +443,12 @@ export function trimiteProba(m, { client, uid, viu = null }) {
     if (!ok()) return OPRITA
     if (!sub) return sincronizeazaSub(m, { client, uid, ok })
     let res
-    try { res = await client.functions.invoke(EDGE, { body: { actiune: 'proba', endpoint: sub.endpoint } }) } catch { res = { error: {} } }
+    // cererea agățată nu ține lacătul: „Oprește” / „Pornește” / ieșirea o abandonează (r4)
+    try { res = await asteaptaRetea(client.functions.invoke(EDGE, { body: { actiune: 'proba', endpoint: sub.endpoint } }), ok, { error: {} }) } catch { res = { error: {} } }
     if (!ok()) return OPRITA
     if (!res?.error) return { stare: STARE.PORNIT, mesaj: 'Proba a plecat: notificarea ar trebui să apară în câteva secunde.' }
     const s = statusEroare(res.error)
-    const corp = await corpEroare(res.error)
+    const corp = await asteaptaRetea(corpEroare(res.error), ok, null)
     if (s === 429) return { stare: STARE.PORNIT, mesaj: 'Ai cerut o probă acum câteva secunde. Mai încearcă peste jumătate de minut.' }
     if (s === 503 || (s === 404 && corp?.eroare !== 'ABONAMENT_LIPSA')) return { stare: STARE.INDISPONIBIL }
     if (s === 403) return { stare: STARE.OPRIT, mesaj: 'Contul nu poate primi notificări.' }
@@ -416,7 +456,7 @@ export function trimiteProba(m, { client, uid, viu = null }) {
       // 404 = înregistrarea a dispărut; 409 = cheile serverului s-au schimbat; 410 = abonamentul browserului a expirat (abonament nou)
       if (!ok()) return OPRITA   // „Oprește” venit cât se citea răspunsul: marcajul „oprite” nu se rescrie
       scrieMarcaj(m.stocare, uid)
-      const cfg = await citesteConfig(client)
+      const cfg = await asteaptaRetea(citesteConfig(client), ok, { necunoscut: true })
       if (!ok()) return OPRITA
       if (!cfg.cheie) return cfg.lipsa ? { stare: STARE.INDISPONIBIL } : { stare: STARE.PORNIT, neconfirmat: true, mesaj: MESAJ_NECONFIRMAT }
       let r
