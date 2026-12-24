@@ -1,7 +1,7 @@
 // Teste pentru verificarea cotelor de TVA pe facturile emise (facturaCoteTva.js).
 // Valorile așteptate sunt calculate de mână (L25), nu cu funcțiile testate. Date fictive.
 import { describe, it, expect } from 'vitest'
-import { cotaRand, cotaFactura, cotaComunaRanduri, articoleCuCota, analizeazaCoteTva, textConfirmareTva, fmtLeiTva } from './facturaCoteTva.js'
+import { cotaRand, cotaFactura, cotaComunaRanduri, cotaFacturaDeSalvat, articoleCuCota, analizeazaCoteTva, textConfirmareTva, fmtLeiTva } from './facturaCoteTva.js'
 
 const r = (valoare, tva_pct, denumire = 'Poziție test') => ({ denumire, um: 'buc', cantitate: 1, pret_unitar: valoare, valoare, tva_pct })
 
@@ -44,6 +44,25 @@ describe('cotaComunaRanduri (eticheta din ecran și PDF)', () => {
   it('fără rânduri cu valoare → cota facturii (0 rămâne 0)', () => {
     expect(cotaComunaRanduri([r('', 21)], 0)).toBe(0)
     expect(cotaComunaRanduri([], undefined)).toBe(21)
+  })
+})
+
+describe('cotaFacturaDeSalvat (cota generală scrisă în BD, afișată de email lângă TVA)', () => {
+  it('o singură cotă pe rândurile cu valoare → acea cotă (0 rămâne 0)', () => {
+    expect(cotaFacturaDeSalvat([r('100', 0), r('50', '0'), r('20', undefined)], 0)).toBe(0)
+    expect(cotaFacturaDeSalvat([r('1000', 21)], 0)).toBe(21)               // factura 0, singurul rând 21 → 21 (= ecran / PDF)
+    expect(cotaFacturaDeSalvat([r('100', 0), r('50', 0)], 21)).toBe(0)     // factura 21, toate rândurile 0 → 0
+    expect(cotaFacturaDeSalvat([r('100', 21), r('0', 0)], 21)).toBe(21)
+    expect(cotaFacturaDeSalvat([r('100', 5.5)], 21)).toBe(5.5)
+  })
+  it('cote diferite → cota facturii, neschimbată (0 rămâne 0)', () => {
+    expect(cotaFacturaDeSalvat([r('100', 21), r('-5', 0)], 21)).toBe(21)
+    expect(cotaFacturaDeSalvat([r('100', 21), r('-5', 0)], 0)).toBe(0)
+    expect(cotaFacturaDeSalvat([r('100', 21), r('-5', 0)], undefined)).toBe(21)
+  })
+  it('fără rânduri cu valoare → cota facturii', () => {
+    expect(cotaFacturaDeSalvat([r('', 21)], 0)).toBe(0)
+    expect(cotaFacturaDeSalvat([], 'abc')).toBe(21)
   })
 })
 
@@ -124,13 +143,9 @@ describe('analizeazaCoteTva', () => {
     expect(an.tvaAcum).toBeCloseTo(42, 6)                 // 200 × 21%
     expect(an.tvaCuCotaFacturii).toBe(0)
   })
-  it('cota facturii 0 și toate rândurile 21 → avertisment „cota facturii diferită”', () => {
-    const an = analizeazaCoteTva([r('100', 21), r('200', '21')], 0)
-    expect(an.motive).toEqual(['cota_factura_diferita'])
-    expect(textConfirmareTva(an).explicatie).toBe('Toate rândurile au TVA 21%, dar cota facturii este 0%.')
-  })
-  it('cota facturii 21 și toate rândurile 9 → avertisment „cota facturii diferită”; toate 21 → nimic', () => {
-    expect(analizeazaCoteTva([r('100', 9), r('200', 9)], 21).motive).toEqual(['cota_factura_diferita'])
+  it('o singură cotă pe rânduri, alta decât a facturii (fără 0 sub o cotă > 0) → fără confirmare, ca în #1504', () => {
+    expect(analizeazaCoteTva([r('100', 21), r('200', '21')], 0).motive).toEqual([])
+    expect(analizeazaCoteTva([r('100', 9), r('200', 9)], 21).motive).toEqual([])
     expect(analizeazaCoteTva([r('100', 21), r('200', 21)], 21).motive).toEqual([])
   })
 

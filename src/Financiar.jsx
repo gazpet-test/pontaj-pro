@@ -19,7 +19,7 @@ import GarantiiRegistru from './GarantiiRegistru.jsx'
 import AtaseazaPdfFacturi from './AtaseazaPdfFacturi.jsx'
 import { norm } from './lib/diacritice.js'
 import { grupeazaSlFaraFactura, sorteazaCronologic, decidePrecompletare, citesteDateGenerareSL } from './financiarSlGrupare.js'
-import { TVA_IMPLICIT, citesteCotaTva, cotaRand, cotaFactura, cotaComunaRanduri, articoleCuCota, valoareRand, fmtCota, analizeazaCoteTva, textConfirmareTva } from './facturaCoteTva.js'
+import { TVA_IMPLICIT, citesteCotaTva, cotaRand, cotaFactura, cotaComunaRanduri, cotaFacturaDeSalvat, articoleCuCota, valoareRand, fmtCota, analizeazaCoteTva, textConfirmareTva } from './facturaCoteTva.js'
 import { urcaSiLeagaPdf, versiuneSalvata } from './facturaPdfNas.js'
 import * as XLSX from 'xlsx-js-style'
 
@@ -663,7 +663,7 @@ export function FacturaModal({ item, proiectDefault, slDefault, grupDefault, ben
         contact_email:   form.contact_email.trim() || null,
         contact_telefon: form.contact_telefon.trim() || null,
         articole: articoleCuCota(form.articole, form.tva_pct),   // fiecare rând cu cota folosită în totaluri (emailul o citește din BD)
-        tva_pct: cotaFactura(form.tva_pct),                      // 0 rămâne 0 (înainte `|| 21`)
+        tva_pct: cotaFacturaDeSalvat(form.articole, form.tva_pct), // 0 rămâne 0 (înainte `|| 21`); = eticheta din ecran / PDF / email
         valoare_neta: totals.neta,
         tva: totals.tva,
         total: totals.total,

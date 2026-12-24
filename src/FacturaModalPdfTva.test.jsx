@@ -11,14 +11,16 @@ import React from 'react'
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import { createRequire } from 'node:module'
 import path from 'node:path'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 
-const h = vi.hoisted(() => ({ client: null, html: [] }))   // html = conținutul fiecărui PDF randat (ce primește html2canvas)
+const h = vi.hoisted(() => ({ client: null, html: [], invoke: null }))   // html = conținutul fiecărui PDF randat (ce primește html2canvas)
 vi.mock('./lib/supabase.js', () => ({
   supabase: {
     from: (...a) => h.client.from(...a), rpc: (...a) => h.client.rpc(...a),
     storage: { from: (...a) => h.client.storage(...a) },
     auth: { getSession: () => Promise.resolve({ data: { session: { access_token: 'tok-test' } } }) },
-    functions: { invoke: () => Promise.resolve({ data: null, error: null }) },
+    functions: { invoke: (...a) => (h.invoke ? h.invoke(...a) : Promise.resolve({ data: null, error: null })) },
   },
 }))
 vi.mock('jspdf', () => ({ jsPDF: class { addImage() {} output() { return new Blob(['%PDF-test'], { type: 'application/pdf' }) } } }))
@@ -91,6 +93,7 @@ afterEach(() => { curata.splice(0).reverse().forEach(f => f()) })
 async function monteaza(client, item) {
   h.client = client
   h.html = []
+  h.invoke = null
   const j = new JSDOM('<!doctype html><div id="r"></div>', { pretendToBeVisual: true })
   const vechi = { window: globalThis.window, document: globalThis.document, raf: globalThis.requestAnimationFrame, fetch: globalThis.fetch }
   const fetch = vi.fn(async () => ({ ok: true, json: async () => ({ destinatari: ['test@exemplu.ro'] }) }))
@@ -360,7 +363,74 @@ function pdf(d, html) {
   return { cote: randuri.map(r => r[6]), tva: randuri.map(r => r[7]), eticheta: tot ? tot.textContent.trim() : null, sumaTva: tot ? tot.nextElementSibling.textContent.trim() : null }
 }
 
+// Emailul automat (supabase/functions/send-factura-email, neatins aici) construiește cotele DIN RÂNDUL SALVAT: `${a.tva_pct}%`
+// pe fiecare rând și `TVA ${f.tva_pct}%:` lângă totalul TVA. Le luăm din sursa reală (dacă șablonul se schimbă, testul pică)
+// și le aplicăm exact pe payload-ul salvat → ce ar scrie emailul.
+const SURSA_EMAIL = readFileSync(fileURLToPath(new URL('../supabase/functions/send-factura-email/index.ts', import.meta.url)), 'utf8')
+function email(payload) {
+  const nr = s => SURSA_EMAIL.split(s).length - 1
+  if (nr('<td style="padding:8px;text-align:center">${a.tva_pct}%</td>') !== 1) throw new Error('șablonul rândului din email s-a schimbat')
+  if (nr('<td style="padding:6px 12px;color:#666">TVA ${f.tva_pct}%:</td>') !== 1) throw new Error('eticheta TVA din email s-a schimbat')
+  return { cote: payload.articole.map(a => `${a.tva_pct}%`), eticheta: `TVA ${payload.tva_pct}%:` }
+}
+// Cota din eticheta ecranului / PDF-ului („TVA 0% (neimpozabil):” → „0”), null dacă nu e o singură cotă
+const cotaDinEticheta = t => { const m = /^TVA (\d+(?:,\d+)?)%/.exec(t || ''); return m ? m[1] : null }
+
 dom(numeDom('FacturaModal: cota generală 0 rămâne 0 (jsdom + react-dom)'), () => {
+  it('cazul din review: factură cu cota 0 și un singur rând 21% → ecran = PDF = email (TVA 21%: 210 lei)', async () => {
+    const { client, st } = serverFals()
+    const u = await monteaza(client, { ...FACTURA, tva_pct: 0, articole: [art('1000.00', 21, 'Lucrări test A')] })
+    expect(ecran(u.d)).toMatchObject({ eticheta: 'TVA 21%:', tva: leiEcran(210) })
+    await u.apasa(u.buton('Salvează + PDF'))
+    const [s] = u.salvari(st)
+    expect(s.payload.tva).toBeCloseTo(210, 9)
+    expect(s.payload.tva_pct).toBe(21)
+    expect(email(s.payload)).toEqual({ cote: ['21%'], eticheta: 'TVA 21%:' })
+    expect(pdf(u.d, h.html[0])).toMatchObject({ cote: ['21,00%'], eticheta: 'TVA 21%:', sumaTva: `${nr2(210)} RON` })
+  })
+
+  it('toate rândurile 0 pe o factură cu cota 21 → salvată cu cota 0: emailul nu mai scrie „TVA 21%” lângă 0 lei', async () => {
+    const { client, st } = serverFals()
+    const u = await monteaza(client, { ...FACTURA, articole: [art('1000.00', 0, 'Poziție test A'), art('500.00', 0, 'Poziție test B')] })
+    await u.apasa(u.buton('💾 Salvează'))
+    await u.apasa(u.buton('Continui așa'))                                  // #1504: rând 0 sub cota 21 → confirmare
+    const [s] = u.salvari(st)
+    expect(s.payload.tva_pct).toBe(0)
+    expect(email(s.payload).eticheta).toBe('TVA 0%:')
+    expect(cotaDinEticheta(ecran(u.d).eticheta)).toBe('0')
+  })
+
+  it('cote diferite → emailul arată cota facturii (limita funcției de email, neschimbată); ecranul „(mixt)”, PDF fără cotă', async () => {
+    const { client, st } = serverFals()
+    const u = await monteaza(client, MIXTA)
+    await u.apasa(u.buton('💾 Salvează'))
+    await u.apasa(u.buton('Continui așa'))
+    const [s] = u.salvari(st)
+    expect(s.payload.tva_pct).toBe(21)
+    expect(email(s.payload)).toEqual({ cote: ['21%', '0%'], eticheta: 'TVA 21%:' })
+    expect(ecran(u.d).eticheta).toBe('TVA (mixt):')
+  })
+
+  it('„Aplică liniile din borderou” pe o factură cu cota 0: cota lipsă / necitibilă → 0 (cota facturii), cotele date rămân', async () => {
+    const { client, st } = serverFals()
+    const u = await monteaza(client, { ...ZERO, situatie_plata_ids: [31] })
+    const cereri = []
+    h.invoke = (fn, opt) => {
+      cereri.push({ fn, body: opt.body })
+      return Promise.resolve({ data: { incredere: 'test', total_fara_tva: 0, tva: 0, total_cu_tva: 0, diferente: [], linii: [
+        { denumire: 'Linie test 1', valoare: 100 }, { denumire: 'Linie test 2', valoare: 50, tva_pct: 'abc' },
+        { denumire: 'Linie test 3', valoare: 20, tva_pct: 21 }, { denumire: 'Linie test 4', valoare: 10, tva_pct: '0' },
+      ] }, error: null })
+    }
+    await u.apasa(u.buton('Verifică cu borderoul'))
+    expect(cereri).toHaveLength(1)
+    expect(cereri[0].body.articole.map(a => a.tva_pct)).toEqual([0, 0, 0])      // cererea trimite cota efectivă, nu „lipsă”
+    await u.apasa(u.buton('Aplică liniile din borderou'))
+    expect(ecran(u.d).coteRand).toEqual(['TVA 0%', 'TVA 0%', 'TVA 21%', 'TVA 0%'])
+    expect(ecran(u.d).tva).toBe(leiEcran(4.2))
+    expect(u.scrieri(st)).toBe(0)
+  })
+
   it('factură toată 0: deschidere → salvare → PDF → redeschidere → salvare + PDF rămân 0, fără alarmă', async () => {
     const { client, st } = serverFals()
     const u = await monteaza(client, ZERO)
@@ -374,6 +444,7 @@ dom(numeDom('FacturaModal: cota generală 0 rămâne 0 (jsdom + react-dom)'), ()
     expect(s1.payload.total).toBeCloseTo(1750, 9)
     expect(pdf(u.d, h.html[0])).toEqual({ cote: ['0,00%', '0,00%', '0,00%'], tva: ['0,00', '0,00', '0,00'], eticheta: 'TVA 0% (neimpozabil):', sumaTva: '0,00 RON' })
     expect(u.fetch).toHaveBeenCalledTimes(1)                                 // emailul pleacă (citește din BD exact rândul salvat)
+    expect(email(s1.payload)).toEqual({ cote: ['0%', '0%', '0%'], eticheta: 'TVA 0%:' })
 
     // redeschidere: rândul așa cum l-a scris salvarea
     const { client: c2, st: st2 } = serverFals()
@@ -406,6 +477,7 @@ dom(numeDom('FacturaModal: cota generală 0 rămâne 0 (jsdom + react-dom)'), ()
     expect(s.payload.articole.map(a => a.tva_pct)).toEqual([21, 21])
     expect(s.payload.tva).toBeCloseTo(315, 9)                                // 1500 × 21%
     expect(pdf(u.d, h.html[0])).toEqual({ cote: ['21,00%', '21,00%'], tva: [nr2(210), nr2(105)], eticheta: 'TVA 21%:', sumaTva: `${nr2(315)} RON` })
+    expect(email(s.payload)).toEqual({ cote: ['21%', '21%'], eticheta: 'TVA 21%:' })
   })
 
   it('mixt pe o factură cu cota 0 (un rând 21) → avertisment „cote diferite”; „Continui așa” păstrează cotele', async () => {

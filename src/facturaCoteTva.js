@@ -1,7 +1,6 @@
 // Facturi emise: verificarea cotelor de TVA pe rânduri, înainte de salvare / PDF (logică pură, fără React, fără BD).
 // Cazul care a cerut-o: o factură cu mai multe rânduri a plecat cu TVA 0 pe un rând și 21 pe celelalte, fără niciun semn în ecran.
-// Regula: dacă rândurile CU VALOARE au cote diferite SAU un rând are 0 cât cota facturii e > 0 SAU toate au aceeași cotă,
-// alta decât a facturii → confirmare
+// Regula: dacă rândurile CU VALOARE au cote diferite SAU un rând are 0 cât cota facturii e > 0 → confirmare
 // („Continui așa” / „Mă întorc să corectez”). Nu schimbă nicio valoare și nu blochează: există facturi corecte cu cote
 // diferite (rețineri GBE/CAR fără TVA, poziții neimpozabile, taxare inversă).
 
@@ -45,6 +44,15 @@ export function cotaComunaRanduri(articole, tvaFactura) {
   return cote.length === 1 ? cote[0] : null
 }
 
+// Cota generală SALVATĂ (facturi_emise.tva_pct): emailul de server o afișează lângă totalul TVA („TVA X%”), deci trebuie să
+// fie aceeași cu eticheta din ecran și PDF. Toate rândurile cu valoare au aceeași cotă → acea cotă (0 rămâne 0);
+// cote diferite → cota facturii, neschimbată (emailul nu are formă pentru „cote diferite”; limită a funcției de email).
+// Nu schimbă nicio cotă de rând și niciun total: după articoleCuCota fiecare rând are cota lui explicită.
+export function cotaFacturaDeSalvat(articole, tvaFactura) {
+  const c = cotaComunaRanduri(articole, tvaFactura)
+  return c === null ? cotaFactura(tvaFactura) : c
+}
+
 // Articolele așa cum se salvează: fiecare rând primește explicit cota cu care a fost calculat (cotaRand), ca factura
 // salvată, PDF-ul și emailul (care citește cota rândului din BD) să arate aceeași cotă. Cotele valide puse de om rămân
 // neschimbate (inclusiv 0); se completează doar rândurile fără cotă / cu cotă necitibilă, cu cota folosită deja în totaluri.
@@ -70,9 +78,6 @@ export function analizeazaCoteTva(articole, tvaFactura) {
   const motive = []
   if (cote.length > 1) motive.push('cote_diferite')
   if (cf > 0 && randuri.some(r => r.cota === 0)) motive.push('rand_zero')
-  // Toate rândurile au aceeași cotă, dar alta decât cota facturii (ex. factură cu cota 0 și rânduri cu 21): emailul
-  // afișează cota facturii lângă TVA → omul trebuie să vadă diferența înainte de salvare.
-  if (cote.length === 1 && cote[0] !== cf && !motive.includes('rand_zero')) motive.push('cota_factura_diferita')
   // Sumele pe TOATE rândurile (cele cu valoare 0 adaugă 0) — exact ca totalurile din ecran
   const tvaAcum = toate.reduce((s, r) => s + r.tvaAcum, 0)
   const tvaCuCotaFacturii = toate.reduce((s, r) => s + r.tvaCuCotaFacturii, 0)
@@ -92,7 +97,6 @@ export function textConfirmareTva(an) {
   const explicatie = []
   if (an.motive.includes('cote_diferite')) explicatie.push('Rândurile cu valoare au cote de TVA diferite.')
   if (an.motive.includes('rand_zero')) explicatie.push(`Cel puțin un rând are TVA 0%, deși cota facturii este ${cf}.`)
-  if (an.motive.includes('cota_factura_diferita')) explicatie.push(`Toate rândurile au TVA ${fmtCota(an.randuri[0].cota)}, dar cota facturii este ${cf}.`)
   const randuri = an.randuri.map(r => {
     const dif = r.cota !== an.cotaFactura ? ` (cu ${cf}: ${fmtLeiTva(r.tvaCuCotaFacturii)})` : ''
     return {

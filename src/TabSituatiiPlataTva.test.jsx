@@ -35,7 +35,12 @@ const PROIECT = { id: 501, beneficiar: 'BENEFICIAR TEST SA', cod_intern: 'TEST' 
 
 // Serverul fals: liniiBD = rândurile întoarse de executie_situatii_plata_linii; reține fiecare scriere
 // insertLinii(c) = răspunsul la scrierea rândurilor situației după emitere (implicit reușită; poate întoarce o eroare sau respinge)
-function serverFals(liniiBD, { insertLinii = () => ({ data: null, error: null, status: 201 }) } = {}) {
+// insertFactura(n) / updateSL() = răspunsurile la scrierea facturii (a n-a încercare) și la trecerea situației în „facturată”
+function serverFals(liniiBD, {
+  insertLinii = () => ({ data: null, error: null, status: 201 }),
+  insertFactura = () => ({ data: { id: 77 }, error: null, status: 201 }),
+  updateSL = () => ({ data: null, error: null, status: 204 }),
+} = {}) {
   const st = { cereri: [] }
   const client = {
     from: tabel => {
@@ -49,7 +54,8 @@ function serverFals(liniiBD, { insertLinii = () => ({ data: null, error: null, s
           st.cereri.push(c)
           let r = { data: null, error: null, status: 204 }
           if (c.op === 'select' && tabel === 'executie_situatii_plata_linii') r = { data: liniiBD, error: null, status: 200 }
-          else if (tabel === 'facturi_emise' && c.op === 'insert') r = { data: { id: 77 }, error: null, status: 201 }
+          else if (tabel === 'facturi_emise' && c.op === 'insert') r = insertFactura(st.cereri.filter(x => x.tabel === 'facturi_emise' && x.op === 'insert').length)
+          else if (tabel === 'executie_situatii_plata' && c.op === 'update') r = updateSL()
           else if (tabel === 'executie_situatii_plata_linii' && c.op === 'insert') r = insertLinii(c)
           return Promise.resolve(r).then(res, rej)
         },
@@ -98,7 +104,8 @@ async function monteaza(client) {
   const emite = async () => { await act(async () => { buton('📄 Emite').click() }); await asteapta() }
   const coteTva = () => [...d.querySelectorAll('select')].filter(s => s.textContent.includes('% TVA'))   // fără selectorul de serie
   const apasa = async text => { await act(async () => { buton(text).click() }) }
-  return { d, buton, total, seteaza, emite, apasa, coteTva, toast, onSuccess, alert }
+  const apasaDeDouaOri = async b => { await act(async () => { b.click(); b.click() }); await asteapta() }
+  return { d, buton, total, seteaza, emite, apasa, apasaDeDouaOri, coteTva, toast, onSuccess, alert }
 }
 
 const RETINERI_BD = [
@@ -162,6 +169,7 @@ dom(numeDom('EmiteFacturaModal: cota 0 rămâne 0'), () => {
     await m.emite()
     const [f] = srv.scrieri('facturi_emise', 'insert')
     expect(f.payload.articole.map(a => a.tva_pct)).toEqual([0, 0])
+    expect(f.payload.tva_pct).toBe(0)                                       // cota generală = cota rândurilor (emailul o afișează)
     expect(f.payload.tva).toBe(0)
     expect(f.payload.total).toBe(4000)
   })
@@ -238,5 +246,64 @@ dom(numeDom('EmiteFacturaModal: rândurile situației nesalvate după emitere'),
     expect(tip).toBe('err')
     expect(mesaj).toContain('nu știm dacă rândurile situației de plată s-au salvat (Failed to fetch)')
     expect(m.onSuccess.mock.calls[0]).toEqual(['GAZ 9002', mesaj])
+  })
+})
+
+// O singură emitere pe fereastră: după ce factura a fost (sau poate fi) scrisă, a doua apăsare nu mai emite altă factură
+dom(numeDom('EmiteFacturaModal: fără a doua factură din aceeași fereastră'), () => {
+  const facturi = srv => srv.scrieri('facturi_emise', 'insert').length
+  const numere = srv => srv.st.cereri.filter(c => c.rpc === 'fn_get_next_nr_factura').length
+
+  it('rândurile situației nesalvate, fereastra încă deschisă → a doua apăsare nu emite', async () => {
+    const srv = serverFals([], { insertLinii: () => ({ data: null, error: { message: 'refuzat' }, status: 403 }) })
+    const m = await monteaza(srv.client)
+    await m.emite()
+    await m.emite()
+    expect(facturi(srv)).toBe(1)
+    expect(numere(srv)).toBe(1)
+    expect(m.toast.mock.calls.at(-1)).toEqual(['Factura GAZ 9002 a fost deja emisă din această fereastră. Închide fereastra și verifică situația.', 'err'])
+  })
+
+  it('situația nu trece în „facturată” după ce factura s-a scris → mesaj „a fost emisă”, fără onSuccess, fără a doua factură', async () => {
+    const srv = serverFals(RETINERI_BD, { updateSL: () => ({ data: null, error: { message: 'refuzat test' }, status: 403 }) })
+    const m = await monteaza(srv.client)
+    await m.emite()
+    expect(m.toast.mock.calls.at(-1)).toEqual(['Factura GAZ 9002 a fost emisă, dar un pas de după nu s-a terminat (refuzat test). Nu emite din nou: închide fereastra și verifică situația.', 'err'])
+    expect(m.onSuccess).not.toHaveBeenCalled()
+    await m.emite()
+    expect(facturi(srv)).toBe(1)
+  })
+
+  it.each([
+    ['răspuns pierdut', () => Promise.reject(new Error('Failed to fetch'))],
+    ['eroare 5xx', () => ({ data: null, error: { message: 'eroare server test' }, status: 503 })],
+  ])('scrierea facturii: %s → „nu știm”, a doua apăsare nu emite', async (_, raspuns) => {
+    const srv = serverFals(RETINERI_BD, { insertFactura: raspuns })
+    const m = await monteaza(srv.client)
+    await m.emite()
+    expect(m.toast.mock.calls.at(-1)[0]).toMatch(/^Nu știm dacă factura GAZ 9002 s-a scris \(.+\)\. Nu emite din nou/)
+    await m.emite()
+    expect(facturi(srv)).toBe(1)
+    expect(numere(srv)).toBe(1)
+    expect(m.toast.mock.calls.at(-1)).toEqual(['Nu știm dacă factura GAZ 9002 s-a scris. Nu emite din nou: închide fereastra și verifică lista de facturi.', 'err'])
+  })
+
+  it('scrierea facturii refuzată cert (4xx) → se poate reîncerca, a doua oară reușește', async () => {
+    const srv = serverFals(RETINERI_BD, { insertFactura: n => (n === 1 ? { data: null, error: { message: 'refuzat test' }, status: 409 } : { data: { id: 78 }, error: null, status: 201 }) })
+    const m = await monteaza(srv.client)
+    await m.emite()
+    expect(m.toast.mock.calls.at(-1)).toEqual(['Eroare: refuzat test', 'err'])
+    await m.emite()
+    expect(facturi(srv)).toBe(2)
+    expect(m.onSuccess).toHaveBeenCalledTimes(1)
+  })
+
+  it('două apăsări în același tick → o singură factură', async () => {
+    const srv = serverFals(RETINERI_BD)
+    const m = await monteaza(srv.client)
+    const b = m.buton('📄 Emite')
+    await m.apasaDeDouaOri(b)
+    expect(facturi(srv)).toBe(1)
+    expect(numere(srv)).toBe(1)
   })
 })
