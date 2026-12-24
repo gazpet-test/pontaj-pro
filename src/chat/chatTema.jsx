@@ -36,13 +36,14 @@ export function useTema() {
   return { tema, T, comuta }
 }
 
+// numele produsului: „Chat Web Gazpet” (încape în antet și pe 360 px; la nevoie se taie cu „…”, nu împinge butoanele)
 export function Marca({ T, mare }) {
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-      <img src="/chat/icon-192.png" alt="" width={mare ? 44 : 30} height={mare ? 44 : 30} style={{ borderRadius: mare ? 12 : 8, flexShrink: 0 }} />
+    <div data-test="marca" style={{ display: 'flex', alignItems: 'center', gap: mare ? 10 : 7, minWidth: 0 }}>
+      <img src="/chat/icon-192.png" alt="" width={mare ? 44 : 28} height={mare ? 44 : 28} style={{ borderRadius: mare ? 12 : 7, flexShrink: 0 }} />
       <div style={{ lineHeight: 1.1, minWidth: 0 }}>
-        <div style={{ fontWeight: 800, fontSize: mare ? 20 : 15, letterSpacing: mare ? 2 : 1, color: T.text, whiteSpace: 'nowrap' }}>
-          <span style={{ color: T.accent }}>GAZPET</span> <span style={{ fontWeight: 400 }}>Chat</span>
+        <div data-test="marca-nume" style={{ fontWeight: 800, fontSize: mare ? 22 : 15, color: T.text, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+          Chat Web <span style={{ color: T.accent }}>Gazpet</span>
         </div>
         {mare && <div style={{ fontSize: 12, color: T.muted, marginTop: 4 }}>Mesageria internă Gazpet Instal</div>}
       </div>

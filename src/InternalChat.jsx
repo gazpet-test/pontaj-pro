@@ -107,7 +107,7 @@ export default function InternalChat({ profile }) {
             <div style={{ padding: '12px 14px', borderBottom: `1px solid ${G.border}`, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <div style={{ fontSize: 17, fontWeight: 800, color: G.text }}>Chat-uri</div>
               <div style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
-                <a href={legaturaChat()} target="_blank" rel="noopener" title="Deschide Chat Web Gazpet (pe tot ecranul, se poate instala ca aplicație)"
+                <a href={legaturaChat(window.location)} target="_blank" rel="noopener" title="Deschide Chat Web Gazpet (pe tot ecranul, se poate instala ca aplicație)"
                   style={{ color: G.blue, fontSize: 12, fontWeight: 700, textDecoration: 'none', border: `1px solid ${G.border}`, borderRadius: 6, padding: '4px 7px', whiteSpace: 'nowrap' }}>Chat Web ↗</a>
                 {isMobile &&<button onClick={() => setOpen(false)} title="Închide" style={{ background: 'transparent', border: 'none', color: G.muted, fontSize: 24, cursor: 'pointer', lineHeight: 1, padding: '0 4px', order: 9 }}>×</button>}
                 <button onClick={() => setShowNewChatModal(true)} title="Chat nou"
