@@ -2,6 +2,8 @@
 // Chat Web Gazpet: intrarea paginii /chat/ (chat.html). Aplicație separată de ERP (alt pachet, alt manifest), cu aceeași sesiune
 // Supabase (pe chat.gazpet.ro: intrare separată de ERP, o dată pe dispozitiv) și același motor de chat ca panoul din ERP. Panoul ERP NU se montează aici.
 // ════════════════════════════════════════════════════════════════════════════
+// PRIMUL import: un link „Am uitat parola” ajuns aici se scoate din adresă înaintea clientului Supabase / Sentry și merge la /parola-noua
+import { tintaRecuperareChat } from '../parola/chatPreluareTimpurie.js'
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import { BrowserRouter } from 'react-router-dom'
@@ -36,7 +38,9 @@ if (import.meta.env.PROD && !pePublic && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => { navigator.serviceWorker.register('/sw.js').catch(() => {}) })
 }
 
-if (tinta) window.location.replace(tinta)
+// linkul „Am uitat parola” are întâietate: a plecat deja spre /parola-noua (chatPreluareTimpurie.js), cu tot cu fragmentul lui
+if (tintaRecuperareChat) { /* nu pornește chat-ul și nu se schimbă ținta */ }
+else if (tinta) window.location.replace(tinta)
 else ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>
     <BrowserRouter basename="/chat">
