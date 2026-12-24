@@ -8,7 +8,7 @@ import { esteHostChat, tintaRadacinaHostChat, legaturaChat, legaturaErp, HOST_CH
 import { laEvenimentAuthChat, confirmaIesireChat, numaraNetrimiseChat } from './chatSesiune.js'
 import { temaInitiala, CHEIE_TEMA } from './chatTema.jsx'
 import { titluFila, idDinRuta } from './ChatWebPagina.jsx'
-import { platformaInstalare, PASI_INSTALARE } from './chatInstalare.jsx'
+import { platformaInstalare, PASI_INSTALARE, bandaAmanata, amanaBanda, CHEIE_AMANARE, browserInAplicatie, situatieInstalare, adresaChat } from './chatInstalare.jsx'
 import { esteRutaChat } from '../../vite.config.js'
 import { stocareMemorie } from './chatMotor.js'
 import { scrieElement, cheieCiorne } from './chatLogica.js'
@@ -114,7 +114,56 @@ describe('pagina: titlu, rută, temă, instalare', () => {
     expect(platformaInstalare('Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0 Safari/537.36 Edg/131.0')).toBe('edge')
     expect(platformaInstalare('Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0 Safari/537.36')).toBe('chrome')
     expect(platformaInstalare('Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0')).toBe('alt')
-    for (const k of ['edge', 'chrome', 'android', 'iphone']) expect(PASI_INSTALARE[k].pasi.length).toBeGreaterThan(1)
+    for (const k of ['edge', 'chrome', 'android', 'iphone', 'mac']) expect(PASI_INSTALARE[k].pasi.length).toBeGreaterThan(1)
+    expect(platformaInstalare('Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15')).toBe('mac')
+    expect(platformaInstalare('Mozilla/5.0 (Macintosh; Intel Mac OS X 14.5; rv:133.0) Gecko/20100101 Firefox/133.0')).toBe('alt')
+  })
+  it('pașii Edge: iconița pe desktop („Creează comandă rapidă pe desktop”); Chrome: din meniu (merge și cu ERP-ul deja instalat)', () => {
+    expect(PASI_INSTALARE.edge.pasi.join(' ')).toContain('bifează „Creează comandă rapidă pe desktop”')
+    expect(PASI_INSTALARE.edge.pasi[0]).toContain('„Instalați acest site ca aplicație”')
+    expect(PASI_INSTALARE.chrome.pasi[0]).toContain('„Instalați pagina ca aplicație…”')
+    // fila deschisă din WhatsApp pe Android (custom tab) are userAgent de Chrome: pasul „Deschide în Chrome” e scris în pași
+    expect(PASI_INSTALARE.android.nota).toContain('„Deschide în Chrome”')
+    expect(PASI_INSTALARE.iphone.nota).toContain('„Deschide în Safari”')
+  })
+  it('banda „mai târziu”: ascunsă exact 14 zile de la X; lipsă / stricată / din viitor / stocare care refuză = vizibilă', () => {
+    const ZI = 86400000, t0 = Date.UTC(2026, 11, 24, 10, 0, 0)
+    const s = stocareMemorie()
+    expect(bandaAmanata(s, t0)).toBe(false)
+    expect(amanaBanda(s, t0)).toBe(true)
+    expect(s.getItem(CHEIE_AMANARE)).toBe(String(t0))
+    expect(bandaAmanata(s, t0)).toBe(true)
+    expect(bandaAmanata(s, t0 + 13 * ZI)).toBe(true)
+    expect(bandaAmanata(s, t0 + 14 * ZI - 1)).toBe(true)
+    expect(bandaAmanata(s, t0 + 14 * ZI)).toBe(false)          // a 14-a zi împlinită: banda revine
+    expect(bandaAmanata(s, t0 - 1)).toBe(false)                // momentul din viitor (ceas dat înapoi) nu ascunde la nesfârșit
+    for (const v of ['', 'abc', '-5', '1.5', '1e12', ' 123', '9'.repeat(16)]) { s.setItem(CHEIE_AMANARE, v); expect(bandaAmanata(s, t0), v).toBe(false) }
+    const refuz = { getItem() { throw new Error('refuz') }, setItem() { throw new Error('refuz') } }
+    expect(bandaAmanata(refuz, t0)).toBe(false)
+    expect(amanaBanda(refuz, t0)).toBe(false)
+    expect(bandaAmanata(null, t0)).toBe(false)
+  })
+  it('browserul din altă aplicație: „Deschide în Chrome / Edge”; Firefox pe calculator: fără suport', () => {
+    const da = [
+      'Mozilla/5.0 (Linux; Android 14; SM-A546B Build/UP1A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0 Mobile Safari/537.36',
+      'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36 [FB_IAB/FB4A;FBAV/490.0]',
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Instagram 350.0',
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148',
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) GSA/340.0 Mobile/15E148 Safari/604.1',
+    ]
+    const nu = [
+      'Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36',
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1',
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0 Mobile/15E148 Safari/604.1',
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36 Edg/131.0',
+      'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36 Wvx',
+    ]
+    for (const ua of da) { expect(browserInAplicatie(ua), ua).toBe(true); expect(situatieInstalare(ua), ua).toBe('aplicatie') }
+    for (const ua of nu) expect(browserInAplicatie(ua), ua).toBe(false)
+    expect(situatieInstalare('Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0')).toBe('faraSuport')
+    expect(situatieInstalare(nu[3])).toBe('edge')
+    expect(situatieInstalare(nu[0])).toBe('android')
+    expect(adresaChat({ origin: 'https://exemplu.test' })).toBe('https://exemplu.test/chat/')
   })
 })
 

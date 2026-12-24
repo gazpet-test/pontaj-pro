@@ -12,6 +12,11 @@ import { domObligatoriu, monteaza, curataTot } from '../restDecontat/restDeconta
 import { serverFals, clientFals, U1, U2, U3 } from './chatFals.testutil.js'
 import { citesteCoada } from './chatLogica.js'
 import { CHEIE_TEMA } from './chatTema.jsx'
+import { CHEIE_AMANARE, CHEIE_INSTALATA } from './chatInstalare.jsx'
+
+const UA_EDGE = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36 Edg/131.0'
+const UA_WEBVIEW = 'Mozilla/5.0 (Linux; Android 14; SM-A546B Build/UP1A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0 Mobile Safari/537.36'
+const UA_IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1'
 
 let stocare
 afterEach(() => { curataTot() })
@@ -35,12 +40,19 @@ function clientCuAuth(s, uid, { logat = true } = {}) {
   return c
 }
 
-async function scena(s, { cale = '/', logat = true, latime = 1280 } = {}) {
+/** pregătește fereastra jsdom (userAgent, display-mode) ÎNAINTEA randării paginii: componenta-părinte se randează prima */
+function Fereastra({ ua, moduri = [], children }) {
+  if (ua) Object.defineProperty(window.navigator, 'userAgent', { value: ua, configurable: true })
+  window.matchMedia = q => ({ matches: moduri.some(m => q === `(display-mode: ${m})`), media: q, addEventListener() {}, removeEventListener() {} })
+  return children
+}
+
+async function scena(s, { cale = '/', logat = true, latime = 1280, stocareData = null, ua = null, moduri = [] } = {}) {
   s.profiles.push({ id: U1, name: 'TEST UNU' }, { id: U2, name: 'TEST DOI' }, { id: U3, name: 'TEST TREI' })
   const client = clientCuAuth(s, U1, { logat })
-  stocare = stocareMemorie()
+  stocare = stocareData || stocareMemorie()
   Object.defineProperty(globalThis, 'localStorage', { value: stocare, configurable: true, writable: true })
-  const u = await monteaza(<MemoryRouter initialEntries={[cale]}><ChatWebApp client={client} /></MemoryRouter>)
+  const u = await monteaza(<Fereastra ua={ua} moduri={moduri}><MemoryRouter initialEntries={[cale]}><ChatWebApp client={client} /></MemoryRouter></Fereastra>)
   if (latime !== 1024) {
     Object.defineProperty(u.j.window, 'innerWidth', { value: latime, configurable: true })
     await u.act(async () => { u.j.window.dispatchEvent(new u.j.window.Event('resize')) })
@@ -221,5 +233,183 @@ domObligatoriu('Chat Web Gazpet · pagina pe tot ecranul (jsdom + react-dom)', (
     await u.pana(() => client.iesiri())
     await u.pana(() => !!u.d.querySelector('input[type="password"]'))
     expect(citesteCoada(stocare, U1)).toEqual([])
+  })
+
+  // ─── instalarea (banda din listă, pașii, „mai târziu”, după instalare) ───
+  const banda = u => u.d.querySelector('[data-test="banda-instalare"]')
+  const dialogInstalare = u => u.d.querySelector('[role="dialog"][aria-label="Instalează Chat Web Gazpet"]')
+
+  it('marca: „Chat Web Gazpet” în antet și pe pagina goală (nu „GAZPET Chat”)', async () => {
+    const s = serverFals(); s.adaugaChat({ name: 'Unu' })
+    const { u, coloana } = await scena(s)
+    await u.pana(() => !!u.d.querySelector('[data-test="bun-venit"]'))
+    const marci = [...u.d.querySelectorAll('[data-test="marca-nume"]')]
+    expect(marci).toHaveLength(2)
+    for (const m of marci) expect(m.textContent).toBe('Chat Web Gazpet')
+    expect(coloana('lista').contains(marci[0])).toBe(true)
+    expect(u.text()).not.toContain('GAZPET Chat')
+  })
+
+  it('calculator: banda sub căutare, lista rămâne; fără fereastra browserului → pașii Edge primii (iconița pe desktop) + nota ERP; Escape închide', async () => {
+    const s = serverFals(); const A = s.adaugaChat({ name: 'Grup banda' })
+    const { u, coloana } = await scena(s, { ua: UA_EDGE })
+    await u.pana(() => !!u.d.querySelector(`[data-chat-id="${A}"]`))
+    const b = banda(u)
+    expect(b).not.toBeNull()
+    expect(b.textContent).toContain('Instalează Chat Web Gazpet')
+    expect(b.textContent).toContain('Iconiță pe calculator și pe telefon')
+    expect(coloana('lista').contains(b)).toBe(true)
+    // ordinea în pagină: căutarea, apoi banda, apoi conversațiile
+    const cautare = u.d.querySelector('input[aria-label="Caută o conversație"]')
+    const conv = u.d.querySelector(`[data-chat-id="${A}"]`)
+    expect(cautare.compareDocumentPosition(b) & u.j.window.Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(b.compareDocumentPosition(conv) & u.j.window.Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    await u.apasa([...b.querySelectorAll('button')].find(x => x.textContent === 'Instalează'))
+    const d = dialogInstalare(u)
+    expect(d).not.toBeNull()
+    const blocuri = [...d.querySelectorAll('[data-platforma]')]
+    expect(blocuri[0].getAttribute('data-platforma')).toBe('edge')
+    expect(blocuri[0].textContent).toContain('browserul tău')
+    expect(blocuri[0].textContent).toContain('bifează „Creează comandă rapidă pe desktop”')
+    expect(d.querySelector('[data-test="nota-erp"]').textContent).toContain('Ai deja ERP-ul instalat')
+    expect(d.querySelector('[data-test="deschide-in-browser"]')).toBeNull()
+    await u.act(async () => { u.j.window.dispatchEvent(new u.j.window.KeyboardEvent('keydown', { key: 'Escape' })) })
+    await u.asteapta()
+    expect(dialogInstalare(u)).toBeNull()
+    expect(banda(u)).not.toBeNull()
+  })
+
+  it('cu fereastra browserului (beforeinstallprompt): „Instalează” o deschide, fără pași; appinstalled → „Gata, iconița e pe ecran”, banda dispare și nu revine', async () => {
+    const s = serverFals(); s.adaugaChat({ name: 'Grup' })
+    const { u } = await scena(s, { ua: UA_EDGE })
+    await u.pana(() => !!banda(u))
+    const cereri = []
+    const ev = new u.j.window.Event('beforeinstallprompt', { cancelable: true })
+    ev.prompt = async () => { cereri.push('prompt') }
+    ev.userChoice = Promise.resolve({ outcome: 'dismissed' })
+    await u.act(async () => { u.j.window.dispatchEvent(ev) })
+    await u.asteapta()
+    expect(ev.defaultPrevented).toBe(true)
+    await u.apasa([...banda(u).querySelectorAll('button')].find(x => x.textContent === 'Instalează'))
+    expect(cereri).toEqual(['prompt'])
+    expect(dialogInstalare(u)).toBeNull()                      // fereastra browserului, nu pașii noștri
+    expect(banda(u)).not.toBeNull()                            // refuzată în fereastra browserului: banda rămâne
+    // a doua apăsare: evenimentul s-a consumat → pașii
+    await u.apasa([...banda(u).querySelectorAll('button')].find(x => x.textContent === 'Instalează'))
+    expect(cereri).toEqual(['prompt'])
+    expect(dialogInstalare(u)).not.toBeNull()
+    // instalată (din meniu sau fereastra browserului): mesajul scurt, pașii și banda dispar, iconița din antet la fel
+    await u.act(async () => { u.j.window.dispatchEvent(new u.j.window.Event('appinstalled')) })
+    await u.asteapta()
+    expect(u.d.querySelector('[data-test="instalare-gata"]')?.textContent).toContain('Gata, iconița e pe ecran')
+    expect(dialogInstalare(u)).toBeNull()
+    expect(banda(u)).toBeNull()
+    expect(u.d.querySelector('[aria-label="Instalează pe calculator / telefon"]')).toBeNull()
+    expect(stocare.getItem(CHEIE_INSTALATA)).toBe('1')
+    // reîncărcată în browser pe același dispozitiv: banda nu mai apare (iconița din antet rămâne, pentru alt browser)
+    curataTot()
+    const { u: u2 } = await scena(serverFals(), { ua: UA_EDGE, stocareData: stocare })
+    await u2.pana(() => !!u2.d.querySelector('[data-test="bun-venit"]'))
+    expect(banda(u2)).toBeNull()
+    expect(u2.d.querySelector('[aria-label="Instalează pe calculator / telefon"]')).not.toBeNull()
+    // browserul o propune din nou (dezinstalată): banda revine
+    const ev2 = new u2.j.window.Event('beforeinstallprompt', { cancelable: true })
+    ev2.prompt = async () => {}; ev2.userChoice = Promise.resolve({ outcome: 'dismissed' })
+    await u2.act(async () => { u2.j.window.dispatchEvent(ev2) })
+    await u2.asteapta()
+    expect(banda(u2)).not.toBeNull()
+    expect(stocare.getItem(CHEIE_INSTALATA)).toBeNull()
+  })
+
+  it('acceptată în fereastra browserului → „Gata” și banda dispare (fără să mai aștepte appinstalled)', async () => {
+    const s = serverFals(); s.adaugaChat({ name: 'Grup' })
+    const { u } = await scena(s, { ua: UA_EDGE })
+    await u.pana(() => !!banda(u))
+    const ev = new u.j.window.Event('beforeinstallprompt', { cancelable: true })
+    ev.prompt = async () => {}; ev.userChoice = Promise.resolve({ outcome: 'accepted' })
+    await u.act(async () => { u.j.window.dispatchEvent(ev) })
+    await u.asteapta()
+    await u.apasa([...banda(u).querySelectorAll('button')].find(x => x.textContent === 'Instalează'))
+    await u.pana(() => !banda(u))
+    expect(u.d.querySelector('[data-test="instalare-gata"]')).not.toBeNull()
+    expect(dialogInstalare(u)).toBeNull()
+  })
+
+  it('X („mai târziu”): banda dispare 14 zile pe dispozitiv, iconița din antet rămâne și deschide pașii; după 14 zile revine', async () => {
+    const s = serverFals(); s.adaugaChat({ name: 'Grup' })
+    const { u } = await scena(s, { ua: UA_EDGE })
+    await u.pana(() => !!banda(u))
+    const inainte = Date.now()
+    await u.apasa(banda(u).querySelector('[aria-label="Mai târziu"]'))
+    expect(banda(u)).toBeNull()
+    const t = Number(stocare.getItem(CHEIE_AMANARE))
+    expect(t).toBeGreaterThanOrEqual(inainte)
+    expect(t).toBeLessThanOrEqual(Date.now())
+    const icon = u.d.querySelector('[aria-label="Instalează pe calculator / telefon"]')
+    expect(icon).not.toBeNull()
+    await u.apasa(icon)
+    expect(dialogInstalare(u)).not.toBeNull()
+    // reîncărcată: tot ascunsă
+    curataTot()
+    const { u: u2 } = await scena(serverFals(), { ua: UA_EDGE, stocareData: stocare })
+    await u2.pana(() => !!u2.d.querySelector('[data-test="bun-venit"]'))
+    expect(banda(u2)).toBeNull()
+    // X apăsat acum 15 zile: revine
+    stocare.setItem(CHEIE_AMANARE, String(Date.now() - 15 * 86400000))
+    curataTot()
+    const { u: u3 } = await scena(serverFals(), { ua: UA_EDGE, stocareData: stocare })
+    await u3.pana(() => !!banda(u3))
+  })
+
+  it('deschisă ca aplicație (display-mode standalone): nici banda, nici iconița din antet', async () => {
+    const s = serverFals(); const A = s.adaugaChat({ name: 'Grup app' })
+    const { u } = await scena(s, { ua: UA_EDGE, moduri: ['standalone'] })
+    await u.pana(() => !!u.d.querySelector(`[data-chat-id="${A}"]`))
+    expect(banda(u)).toBeNull()
+    expect(u.d.querySelector('[aria-label="Instalează pe calculator / telefon"]')).toBeNull()
+    expect(u.text()).not.toContain('Instalează pe calculator')
+  })
+
+  it('telefon, ambele teme: banda sub căutare, lista vizibilă; din WhatsApp (WebView) → „Deschide în Chrome / Edge” cu adresa de copiat', async () => {
+    const s = serverFals(); const A = s.adaugaChat({ name: 'Grup telefon' })
+    const { u, coloana } = await scena(s, { latime: 360, ua: UA_WEBVIEW })
+    await u.pana(() => !!u.d.querySelector(`[data-chat-id="${A}"]`))
+    for (let i = 0; i < 2; i++) {
+      expect(banda(u)).not.toBeNull()
+      expect(coloana('lista').contains(u.d.querySelector(`[data-chat-id="${A}"]`))).toBe(true)
+      const pagina = u.d.querySelector('[data-test="chat-web"]')
+      const tema = pagina.getAttribute('data-tema')
+      await u.apasa(u.d.querySelector(tema === 'inchisa' ? '[aria-label="Temă deschisă"]' : '[aria-label="Temă închisă"]'))
+      expect(pagina.getAttribute('data-tema')).not.toBe(tema)
+    }
+    const copiate = []
+    Object.defineProperty(u.j.window.navigator, 'clipboard', { value: { writeText: async t => { copiate.push(t) } }, configurable: true })
+    await u.apasa([...banda(u).querySelectorAll('button')].find(x => x.textContent === 'Instalează'))
+    const d = dialogInstalare(u)
+    const bloc = d.querySelector('[data-test="deschide-in-browser"]')
+    expect(bloc.textContent).toContain('Deschide în Chrome / Edge')
+    const adresa = bloc.querySelector('input[aria-label="Adresa chat-ului"]')
+    expect(adresa.value).toBe(`${u.j.window.location.origin}/chat/`)
+    await u.apasa(u.buton('Copiază'))
+    expect(copiate).toEqual([adresa.value])
+    expect(bloc.textContent).toContain('Adresa e copiată.')
+    // apoi pașii pentru Chrome pe Android (unde se deschide)
+    expect(d.querySelector('[data-platforma]').getAttribute('data-platforma')).toBe('android')
+    expect(d.querySelector('[data-test="nota-erp"]')).toBeNull()       // aici nu instalează nimic: întâi alt browser
+    // copierea refuzată de browser: adresa rămâne selectată, cu explicația
+    Object.defineProperty(u.j.window.navigator, 'clipboard', { value: { writeText: async () => { throw new Error('refuz') } }, configurable: true })
+    await u.apasa(u.buton('Copiază'))
+    expect(bloc.textContent).toContain('Adresa e selectată')
+  })
+
+  it('iPhone în Safari: pașii iPhone primii (Distribuie → ecranul principal), fără blocul „Deschide în”', async () => {
+    const s = serverFals(); s.adaugaChat({ name: 'Grup' })
+    const { u } = await scena(s, { latime: 390, ua: UA_IPHONE })
+    await u.pana(() => !!banda(u))
+    await u.apasa([...banda(u).querySelectorAll('button')].find(x => x.textContent === 'Instalează'))
+    const d = dialogInstalare(u)
+    expect(d.querySelector('[data-platforma]').getAttribute('data-platforma')).toBe('iphone')
+    expect(d.querySelector('[data-platforma]').textContent).toContain('„Adaugă pe ecranul principal”')
+    expect(d.querySelector('[data-test="deschide-in-browser"]')).toBeNull()
   })
 })
