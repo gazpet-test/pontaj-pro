@@ -2,6 +2,9 @@
 <html lang="ro">
   <head>
     <meta charset="UTF-8" />
+    <!-- „Am uitat parola” (src/parola/parolaLogica.js): ÎNAINTEA oricărui modul, un fragment care poate fi link de recuperare iese din adresă
+         (clientul Supabase nu-l mai vede ca sesiune, telemetria nu-l vede deloc); modulul decide apoi și repune ce nu e link de recuperare. -->
+    <script data-gazpet="parola">(function(){try{var w=window,l=w.location,h=l.hash||'';if(h.length<2)return;var d=h;try{d=decodeURIComponent(h)}catch(e){}if(!/^\/parola-noua\/*$/i.test(l.pathname)&&!/recovery|token_hash/i.test(d))return;w.__gazpetLinkParola={pathname:l.pathname,search:l.search,hash:h};w.history.replaceState(w.history.state,'',l.pathname+l.search)}catch(e){}})()</script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>PontajPRO</title>
     <link rel="icon" type="image/png" href="/icon-192.png" />

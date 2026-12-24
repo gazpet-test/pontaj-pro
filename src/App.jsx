@@ -6,6 +6,9 @@ import { supabase } from './lib/supabase.js'
 import { pornestePolling, eEroareSesiune } from './lib/sesiuneCereri.js'
 import { logoutProtejat } from './lib/izoLogoutBrowser.js'
 import { laEvenimentAuthChat, confirmaIesireChat } from './chat/chatSesiune.js'
+// „Am uitat parola” (src/parola/): cererea linkului de pe ecranul de intrare + pagina /parola-noua; regulile parolei comune cu „Schimbă parola”
+import AmUitatParola, { LegaturaAmUitat, MesajParolaSchimbata } from './parola/AmUitatParola.jsx'
+import { valideazaParolaNoua, mesajDupaSchimbare } from './parola/parolaLogica.js'
 import { poateCreaSantier, mesajRefuzSantier, creeazaSantier, mesajSantier } from './lib/santiereDrept.js'
 import { creeazaDependentePontaj, creeazaControlorZi, randulZilei, propuneSantier, treceFiltrulSantier, nealocati, arataSpinner, valoriAfisate, stareRand } from './pontajSantierImplicit.js'
 import { esteAbsentaPlanificata, numaraPlanificate } from './pontajPlanificat.js'
@@ -87,6 +90,7 @@ const TvSantier = lazy(() => import('./tv/TvSantier.jsx'))   // 📺 dashboard T
 // 🌴 Concedii de aprobat (portal angajat F1b, 20270305a): managerul de proiect aprobă cererile atribuite lui. FĂRĂ cheie de modul: ruta cere
 // doar login, cartea apare dacă fn_concediu_mp_este_aprobator() = true, iar lista / decizia le filtrează serverul pe auth.uid()
 const ConcediiDeAprobat = lazy(() => import('./ConcediiDeAprobat.jsx'))
+const ParolaNouaPagina = lazy(() => import('./parola/ParolaNouaPagina.jsx'))   // /parola-noua: linkul „Am uitat parola” (fără cont, sesiune doar în memorie)
 const AuthContext = createContext(null)
 const useAuth = () => useContext(AuthContext)
 
@@ -384,8 +388,8 @@ function ChangePasswordModal({ onClose }) {
     e?.preventDefault()
     setErr('')
     if (!oldPwd) { setErr('Completează parola veche'); return }
-    if (newPwd.length < 8) { setErr('Parola nouă trebuie minim 8 caractere'); return }
-    if (newPwd !== confirmPwd) { setErr('Parolele nu se potrivesc'); return }
+    const regula = valideazaParolaNoua(newPwd, confirmPwd)   // minim 8 + potrivire: aceleași reguli ca pagina /parola-noua
+    if (regula) { setErr(regula); return }
     if (newPwd === oldPwd) { setErr('Parola nouă trebuie să fie diferită de cea veche'); return }
     
     setSaving(true)
@@ -1272,12 +1276,18 @@ function LoginPage() {
   const { signIn, session } = useAuth()
   const loginLoc = useLocation()
   const [email,setEmail]=useState(''); const [pass,setPass]=useState(''); const [load,setLoad]=useState(false); const [err,setErr]=useState('')
+  // „Am uitat parola”: formularul de cerere în aceeași casetă; după schimbare, /login?parola=schimbata arată mesajul o dată (adresa se curăță)
+  const [uitat,setUitat]=useState(false)
+  const [mesajParola]=useState(() => mesajDupaSchimbare(loginLoc.search))
+  useEffect(() => { if (mesajParola) { try { window.history.replaceState(window.history.state, '', '/login') } catch { /* nimic */ } } }, [mesajParola])
   if (session) { const f = loginLoc.state?.from; return <Navigate to={f ? (f.pathname||'/') + (f.search||'') + (f.hash||'') : '/'} replace/> }
   const go = async e => { e.preventDefault(); setLoad(true); setErr(''); const {error}=await signIn(email,pass); if(error) setErr('Email sau parolă incorectă'); setLoad(false) }
+  const culoriUitat = { text:G.text, muted:G.muted, dim:G.dim, accent:'#1F6FEB', accentText:'#FFFFFF', legatura:G.blue, red:G.red, green:G.green, caseta:G.bg, border2:G.border2 }
   return (
-    <div style={{...S.page,display:'flex',alignItems:'center',justifyContent:'center',minHeight:'100vh'}}><style>{css}</style>
+    <div style={{...S.page,display:'flex',alignItems:'center',justifyContent:'center',minHeight:'100vh',padding:16,boxSizing:'border-box'}}><style>{css}</style>
       <div style={{position:'absolute',inset:0,background:'radial-gradient(ellipse at 30% 40%,#1F6FEB08 0%,transparent 60%)'}}/>
-      <div style={{...S.card,padding:38,width:420,position:'relative'}}>
+      {/* telefon (360 px): caseta se strânge (lățime maximă 420, ca înainte pe calculator) */}
+      <div style={{...S.card,padding:'clamp(22px, 7vw, 38px)',width:'100%',maxWidth:420,boxSizing:'border-box',position:'relative'}}>
         <div style={{textAlign:'center',marginBottom:26}}>
           <div style={{fontSize:24,fontWeight:800,letterSpacing:'3px',color:G.text,marginBottom:4}}>
             <span style={{color:'#1F6FEB'}}>GAZPET</span>
@@ -1289,12 +1299,16 @@ function LoginPage() {
           <div style={{fontSize:18,fontWeight:700}}>PontajPRO</div>
           <div style={{color:G.muted,fontSize:12,marginTop:3}}>Sistem de evidență a prezenței</div>
         </div>
+        {uitat ? <AmUitatParola culori={culoriUitat} emailInitial={email} onInapoi={()=>setUitat(false)} /> : <>
+        <MesajParolaSchimbata culori={culoriUitat} text={mesajParola} />
         <form onSubmit={go}>
-          <div style={{marginBottom:13}}><Lbl>Email</Lbl><input style={S.input} type="email" placeholder="email@gazpet.ro" value={email} onChange={e=>setEmail(e.target.value)} required autoFocus/></div>
-          <div style={{marginBottom:18}}><Lbl>Parolă</Lbl><input style={S.input} type="password" placeholder="••••••••" value={pass} onChange={e=>setPass(e.target.value)} required/></div>
+          <div style={{marginBottom:13}}><Lbl>Email</Lbl><input style={{...S.input,boxSizing:'border-box'}} type="email" placeholder="email@gazpet.ro" value={email} onChange={e=>setEmail(e.target.value)} required autoFocus/></div>
+          <div style={{marginBottom:18}}><Lbl>Parolă</Lbl><input style={{...S.input,boxSizing:'border-box'}} type="password" placeholder="••••••••" value={pass} onChange={e=>setPass(e.target.value)} required/></div>
           {err&&<div style={{background:G.redDim,color:G.red,border:`1px solid ${G.red}33`,borderRadius:8,padding:'8px 12px',fontSize:12,marginBottom:12}}>⚠ {err}</div>}
           <button style={{...S.btnP,width:'100%',display:'flex',alignItems:'center',justifyContent:'center',gap:7}} type="submit" disabled={load}>{load?<><div className="sp"/>...</>:'→ Conectare'}</button>
         </form>
+        <LegaturaAmUitat culori={culoriUitat} onClick={()=>setUitat(true)} />
+        </>}
         <div style={{textAlign:'center',marginTop:16,fontSize:11,color:G.dim}}>Contactați administratorul pentru acces</div>
         <div style={{textAlign:'center',marginTop:8,fontSize:11,color:'#E53935',fontWeight:700}}>Made by Trusu Razvan - Administrator Gazpet Instal</div>
       </div>
@@ -9084,6 +9098,8 @@ export default function App() {
     <AuthProvider>
       <Routes>
         <Route path="/login" element={<LoginPage/>}/>
+        {/* Route PUBLIC „Am uitat parola”: linkul din mail (preluat din adresă în main.jsx, înaintea clienților Supabase) — FĂRĂ cont ERP */}
+        <Route path="/parola-noua" element={<Suspense fallback={<LoadingScreen/>}><ParolaNouaPagina clientPrincipal={supabase}/></Suspense>}/>
         {/* Route PUBLIC pentru QR scan utilaj - FĂRĂ ProtectedRoute, accesibil pentru șoferi fără cont */}
         <Route path="/q/:id" element={<QrUtilajPage/>}/>
         {/* Route PUBLIC cerere concediu mobil (token personal) — FĂRĂ cont, pt. toți angajații */}
