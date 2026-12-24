@@ -10,8 +10,9 @@
 // ════════════════════════════════════════════════════════════════════════════
 import { useState, useEffect } from 'react'
 import { useMotorChat, usePrezenta } from './chat/useMotorChat.js'
-import { ListaConversatii, MesajeConversatie, Compozitor, BandaStare, PALETA_INCHISA } from './chat/ChatComponente.jsx'
+import { ListaConversatii, CorpConversatie, PALETA_INCHISA } from './chat/ChatComponente.jsx'
 import { AdminChatModal, NewChatModal } from './chat/ChatModale.jsx'
+import { legaturaChat } from './chat/chatHost.js'
 
 const G = PALETA_INCHISA
 
@@ -104,7 +105,9 @@ export default function InternalChat({ profile }) {
             <div style={{ padding: '12px 14px', borderBottom: `1px solid ${G.border}`, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <div style={{ fontSize: 17, fontWeight: 800, color: G.text }}>Chat-uri</div>
               <div style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
-                {isMobile && <button onClick={() => setOpen(false)} title="Închide" style={{ background: 'transparent', border: 'none', color: G.muted, fontSize: 24, cursor: 'pointer', lineHeight: 1, padding: '0 4px', order: 9 }}>×</button>}
+                <a href={legaturaChat()} target="_blank" rel="noopener" title="Deschide Chat Web Gazpet (pe tot ecranul, se poate instala ca aplicație)"
+                  style={{ color: G.blue, fontSize: 12, fontWeight: 700, textDecoration: 'none', border: `1px solid ${G.border}`, borderRadius: 6, padding: '4px 7px', whiteSpace: 'nowrap' }}>Chat Web ↗</a>
+                {isMobile &&<button onClick={() => setOpen(false)} title="Închide" style={{ background: 'transparent', border: 'none', color: G.muted, fontSize: 24, cursor: 'pointer', lineHeight: 1, padding: '0 4px', order: 9 }}>×</button>}
                 <button onClick={() => setShowNewChatModal(true)} title="Chat nou"
                   style={{ background: G.primary + '22', border: `1px solid ${G.primary}55`, color: G.blue, borderRadius: 6, padding: '4px 9px', fontSize: 13, fontWeight: 700, cursor: 'pointer' }}>➕</button>
                 <button onClick={requestNotificationPermission} title={notifyEnabled ? 'Notificări active' : 'Activează notificări browser'}
@@ -146,9 +149,8 @@ export default function InternalChat({ profile }) {
                   )}
                   <button onClick={() => setOpen(false)} title="Închide" style={{ background: 'transparent', border: 'none', color: G.muted, fontSize: 26, cursor: 'pointer', lineHeight: 1, padding: 0, width: 30 }}>×</button>
                 </div>
-                <BandaStare st={st} T={G} />
-                <MesajeConversatie motor={motor} st={st} uid={currentUserId} onlineIds={onlineIds} T={G} />
-                <Compozitor motor={motor} chatId={activeChatId} mobil={isMobile} T={G} />
+                <CorpConversatie motor={motor} st={st} uid={currentUserId} T={G} mobil={isMobile}
+                  inGrup={!!activeChat.is_general || (activeChat.total_members || 0) > 2} />
               </>
             ) : (
               <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: G.muted, fontSize: 14, padding: 40, textAlign: 'center' }}>

@@ -5,7 +5,7 @@ import { tintaRedirectHostPublic } from './redari/domeniuPublic.js'
 import { supabase } from './lib/supabase.js'
 import { pornestePolling, eEroareSesiune } from './lib/sesiuneCereri.js'
 import { logoutProtejat } from './lib/izoLogoutBrowser.js'
-import { curataChatLocal, citesteCoada } from './chat/chatLogica.js'
+import { laEvenimentAuthChat, confirmaIesireChat } from './chat/chatSesiune.js'
 import { poateCreaSantier, mesajRefuzSantier, creeazaSantier, mesajSantier } from './lib/santiereDrept.js'
 import { creeazaDependentePontaj, creeazaControlorZi, randulZilei, propuneSantier, treceFiltrulSantier, nealocati, arataSpinner, valoriAfisate, stareRand } from './pontajSantierImplicit.js'
 import { esteAbsentaPlanificata, numaraPlanificate } from './pontajPlanificat.js'
@@ -90,10 +90,6 @@ const ConcediiDeAprobat = lazy(() => import('./ConcediiDeAprobat.jsx'))
 const AuthContext = createContext(null)
 const useAuth = () => useContext(AuthContext)
 
-// Chat: coada locală (src/chat/chatLogica.js) — localStorage poate lipsi / refuza (navigare privată): nimic nu blochează autentificarea
-function curataChatLocalSigur(pastreaza) { try { curataChatLocal(window.localStorage, pastreaza) } catch { /* fără stocare locală */ } }
-function numaraNetrimiseChat(uid) { try { return uid ? citesteCoada(window.localStorage, uid).length : 0 } catch { return 0 } }
-
 function AuthProvider({ children }) {
   const [session, setSession] = useState(undefined)
   const [profile, setProfile] = useState(null)
@@ -104,10 +100,8 @@ function AuthProvider({ children }) {
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => { setSession(session); if (session) fetchProfile(session.user.id); else setProfileReady(true) })
     const { data: { subscription } } = supabase.auth.onAuthStateChange((ev, session) => {
-      // Chat: coada de mesaje netrimise și ciornele sunt ale contului logat; la ieșire (SIGNED_OUT explicit) se golesc, la intrarea altui
-      // cont rămân doar ale lui. O sesiune doar ne-restaurată încă (ex. telefon fără internet la pornire) NU golește coada.
-      if (ev === 'SIGNED_OUT') curataChatLocalSigur(null)
-      else if (session?.user?.id) curataChatLocalSigur(session.user.id)
+      // Chat: coada de mesaje netrimise și ciornele sunt ale contului logat (regula comună cu pagina Chat Web: src/chat/chatSesiune.js)
+      laEvenimentAuthChat(ev, session)
       setSession(session); if (session) fetchProfile(session.user.id); else { setProfile(null); setProfileReady(true) }
     })
     return () => subscription.unsubscribe()
@@ -149,8 +143,7 @@ function AuthProvider({ children }) {
   const signIn = (email, password) => supabase.auth.signInWithPassword({ email, password })
   const signOut = () => {
     // Chat: mesajele încă netrimise se pierd la ieșire (coada e a contului) → omul confirmă
-    const netrimise = numaraNetrimiseChat(session?.user?.id)
-    if (netrimise > 0 && !window.confirm(`Ai ${netrimise} ${netrimise === 1 ? 'mesaj netrimis' : 'mesaje netrimise'} în chat. Dacă ieși acum, se pierd. Ieși oricum?`)) return
+    if (!confirmaIesireChat(session?.user?.id)) return
     return logoutProtejat(session?.user?.id, () => supabase.auth.signOut())
   }
   return <AuthContext.Provider value={{ session, profile, profileReady, signIn, signOut, fetchProfile }}>{children}</AuthContext.Provider>

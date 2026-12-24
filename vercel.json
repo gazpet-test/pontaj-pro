@@ -60,6 +60,14 @@
   ],
   "rewrites": [
     {
+      "source": "/chat",
+      "destination": "/chat.html"
+    },
+    {
+      "source": "/chat/:path*",
+      "destination": "/chat.html"
+    },
+    {
       "source": "/((?!api/).*)",
       "destination": "/index.html"
     }

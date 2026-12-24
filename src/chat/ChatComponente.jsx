@@ -1,43 +1,61 @@
 // ════════════════════════════════════════════════════════════════════════════
 // Chat Web Gazpet: componentele de AFIȘARE comune (panoul din ERP și pagina /chat/). Nu fac cereri: citesc starea motorului
-// (chatMotor.js) și cheamă acțiunile lui. Stil inline, paleta primită ca T (aceleași chei ca G din ERP).
+// (chatMotor.js) și cheamă acțiunile lui. Stil inline, paleta primită ca T (tema închisă / deschisă, identitatea Gazpet).
+// Obiceiuri ca la WhatsApp Web (așezare, nu aspect copiat): bule stânga / dreapta, numele colorat al expeditorului în grup, ora și
+// starea în bulă, separator de zi, „N mesaje necitite”, buton de salt jos, Enter trimite / Shift+Enter rând nou, Ctrl+V sau tragerea
+// unei poze = previzualizare cu text, poza mare la click.
 // ════════════════════════════════════════════════════════════════════════════
 import { useState, useRef, useEffect, useLayoutEffect } from 'react'
-import { mesajeAfisate } from './chatLogica.js'
+import { mesajeAfisate, microsDin, LUNGIME_MAXIMA } from './chatLogica.js'
 
-export const PALETA_INCHISA = {
+// ─── teme ───────────────────────────────────────────────────────────────────
+const BAZA_INCHISA = {
   bg: '#0D1117', surface: '#161B22', border: '#21262D', border2: '#30363D',
   text: '#E6EDF3', muted: '#8B949E', dim: '#6E7681',
   blue: '#58A6FF', green: '#3FB950', red: '#F85149', yellow: '#D29922',
   purple: '#BC8CFF', orange: '#F0883E', primary: '#1F6FEB',
 }
+export const PALETA_INCHISA = {
+  ...BAZA_INCHISA, nume: 'inchisa',
+  antet: '#161B22', fundalLista: '#0D1117', selectat: '#1F6FEB22', hover: '#1C2128',
+  fundalConv: '#0B1016', modelConv: 'radial-gradient(#ffffff0a 1px, transparent 1px)',
+  bulaMea: '#173B6C', textBulaMea: '#E6EDF3', bulaAlta: '#1C2430', textBulaAlta: '#E6EDF3', metaBula: '#9FB0C3',
+  accent: '#1F6FEB', accentText: '#FFFFFF', badge: '#1F6FEB', badgeText: '#FFFFFF', caseta: '#1C2128',
+  umbra: '0 1px 1px rgba(0,0,0,.35)', separator: '#1C2430',
+  culoriNume: ['#58A6FF', '#F0883E', '#BC8CFF', '#3FB950', '#EC6CB9', '#3FB6E2', '#E3B341', '#FF7B72', '#7EE787', '#D2A8FF'],
+}
+export const PALETA_DESCHISA = {
+  bg: '#F3F5F8', surface: '#FFFFFF', border: '#E3E7ED', border2: '#CBD3DD',
+  text: '#1B2430', muted: '#5B6676', dim: '#8A94A3',
+  blue: '#1F6FEB', green: '#1A7F37', red: '#CF222E', yellow: '#9A6700',
+  purple: '#8250DF', orange: '#BC4C00', primary: '#1F6FEB', nume: 'deschisa',
+  antet: '#F7F8FA', fundalLista: '#FFFFFF', selectat: '#E8F0FE', hover: '#F3F5F8',
+  fundalConv: '#EEF2F7', modelConv: 'radial-gradient(#0b1f3a0d 1px, transparent 1px)',
+  bulaMea: '#D6E6FF', textBulaMea: '#10233F', bulaAlta: '#FFFFFF', textBulaAlta: '#1B2430', metaBula: '#5B6676',
+  accent: '#1F6FEB', accentText: '#FFFFFF', badge: '#1F6FEB', badgeText: '#FFFFFF', caseta: '#FFFFFF',
+  umbra: '0 1px 1px rgba(11,31,58,.12)', separator: '#E1E8F2',
+  culoriNume: ['#0B5CD5', '#B4470B', '#7A3EC8', '#1A7F37', '#B3246C', '#0A7EA4', '#8A6100', '#C62828', '#2E7D32', '#6A1B9A'],
+}
 
 // ─── formatare ──────────────────────────────────────────────────────────────
-export function formatTime(d) {
-  if (!d) return ''
-  const date = new Date(d), now = new Date()
-  const ora = date.toLocaleTimeString('ro-RO', { hour: '2-digit', minute: '2-digit' })
-  if (date.toDateString() === now.toDateString()) return ora
-  const yest = new Date(now); yest.setDate(yest.getDate() - 1)
-  if (date.toDateString() === yest.toDateString()) return 'ieri ' + ora
-  return date.toLocaleDateString('ro-RO', { day: '2-digit', month: 'short' }) + ' ' + ora
-}
-// ora pentru lista de conversații (ca WhatsApp): azi → HH:MM, ieri → „ieri”, altfel data
+const zi = d => new Date(d).toDateString()
+export function oraScurta(d) { return d ? new Date(d).toLocaleTimeString('ro-RO', { hour: '2-digit', minute: '2-digit' }) : '' }
+// ora pentru lista de conversații: azi → HH:MM, ieri → „ieri”, altfel data
 export function oraLista(d) {
   if (!d) return ''
-  const date = new Date(d), now = new Date()
-  if (date.toDateString() === now.toDateString()) return date.toLocaleTimeString('ro-RO', { hour: '2-digit', minute: '2-digit' })
+  const now = new Date()
+  if (zi(d) === now.toDateString()) return oraScurta(d)
   const y = new Date(now); y.setDate(y.getDate() - 1)
-  if (date.toDateString() === y.toDateString()) return 'ieri'
-  return date.toLocaleDateString('ro-RO', { day: '2-digit', month: '2-digit' })
+  if (zi(d) === y.toDateString()) return 'ieri'
+  return new Date(d).toLocaleDateString('ro-RO', { day: '2-digit', month: '2-digit', year: '2-digit' })
 }
 // eticheta separatorului de zi din conversație
 export function etichetaZi(d) {
-  const date = new Date(d), now = new Date()
-  if (date.toDateString() === now.toDateString()) return 'Azi'
+  const now = new Date()
+  if (zi(d) === now.toDateString()) return 'Azi'
   const y = new Date(now); y.setDate(y.getDate() - 1)
-  if (date.toDateString() === y.toDateString()) return 'Ieri'
-  return date.toLocaleDateString('ro-RO', { day: 'numeric', month: 'long', year: 'numeric' })
+  if (zi(d) === y.toDateString()) return 'Ieri'
+  return new Date(d).toLocaleDateString('ro-RO', { day: 'numeric', month: 'long', year: 'numeric' })
 }
 export function getInitials(name) {
   if (!name) return '?'
@@ -45,14 +63,11 @@ export function getInitials(name) {
   if (parts.length === 1) return parts[0][0].toUpperCase()
   return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase()
 }
-const CULORI = ['#1F6FEB', '#BC8CFF', '#F0883E', '#3FB950', '#EC6CB9', '#3FB6E2', '#A371F7', '#D29922']
-export function colorFromId(id) {
-  if (!id) return '#8B949E'
-  let hash = 0
-  const s = String(id)
-  for (let i = 0; i < s.length; i++) { hash = ((hash << 5) - hash) + s.charCodeAt(i); hash = hash & hash }
-  return CULORI[Math.abs(hash) % CULORI.length]
-}
+const hashId = id => { let h = 0; const s = String(id || ''); for (let i = 0; i < s.length; i++) { h = ((h << 5) - h) + s.charCodeAt(i); h = h & h } return Math.abs(h) }
+const CULORI_AVATAR = ['#1F6FEB', '#8250DF', '#BC4C00', '#1A7F37', '#B3246C', '#0A7EA4', '#8A6100', '#C62828']
+export const colorFromId = id => (id ? CULORI_AVATAR[hashId(id) % CULORI_AVATAR.length] : '#8B949E')
+/** culoarea numelui expeditorului în grup (stabilă pe om, lizibilă în tema curentă) */
+export const culoareNume = (id, T) => T.culoriNume[hashId(id) % T.culoriNume.length]
 
 export function Avatar({ name, userId, size = 36, online, T = PALETA_INCHISA }) {
   return (
@@ -64,6 +79,10 @@ export function Avatar({ name, userId, size = 36, online, T = PALETA_INCHISA }) 
     </div>
   )
 }
+export function AvatarChat({ chat, size = 46, T = PALETA_INCHISA }) {
+  return <div style={{ width: size, height: size, borderRadius: '50%', background: chat?.is_general ? T.accent : T.purple + '33', display: 'flex', alignItems: 'center',
+    justifyContent: 'center', fontSize: Math.round(size * 0.5), flexShrink: 0 }}>{chat?.avatar_emoji || '💬'}</div>
+}
 
 // ─── lista conversațiilor (căutare + Toate / Necitite) ───────────────────────
 export function ListaConversatii({ st, activId, onAlege, mobil, T = PALETA_INCHISA }) {
@@ -71,22 +90,23 @@ export function ListaConversatii({ st, activId, onAlege, mobil, T = PALETA_INCHI
   const [filtru, setFiltru] = useState('toate')
   const q = cautare.trim().toLowerCase()
   const vizibile = st.chats
-    .filter(c => !q || (c.name || '').toLowerCase().includes(q))
+    .filter(c => !q || (c.name || '').toLowerCase().includes(q) || (c.last_message || '').toLowerCase().includes(q))
     .filter(c => filtru !== 'necitite' || (c.unread_count || 0) > 0)
     .sort((a, b) => new Date(b.last_message_at || b.created_at || 0) - new Date(a.last_message_at || a.created_at || 0))
   return (
     <>
-      <div style={{ padding: '8px 10px 6px', display: 'flex', flexDirection: 'column', gap: 8 }}>
-        <input value={cautare} onChange={e => setCautare(e.target.value)} placeholder="🔍 Caută o conversație..." aria-label="Caută o conversație"
-          style={{ width: '100%', boxSizing: 'border-box', background: T.surface, border: `1px solid ${T.border2}`, color: T.text, borderRadius: 18, padding: '9px 14px', fontSize: 14, fontFamily: 'inherit', outline: 'none' }} />
+      <div style={{ padding: '8px 12px 6px', display: 'flex', flexDirection: 'column', gap: 8, background: T.fundalLista }}>
+        <input value={cautare} onChange={e => setCautare(e.target.value)} placeholder="🔍 Caută sau începe o conversație" aria-label="Caută o conversație"
+          style={{ width: '100%', boxSizing: 'border-box', background: T.caseta, border: `1px solid ${T.border}`, color: T.text, borderRadius: 10, padding: '9px 14px', fontSize: 14, fontFamily: 'inherit', outline: 'none' }} />
         <div style={{ display: 'flex', gap: 6 }}>
           {[['toate', 'Toate'], ['necitite', `Necitite${st.totalNecitite ? ` ${st.totalNecitite}` : ''}`]].map(([k, t]) => (
-            <button key={k} onClick={() => setFiltru(k)} style={{ background: filtru === k ? T.green + '26' : 'transparent', border: `1px solid ${filtru === k ? T.green : T.border2}`,
-              color: filtru === k ? T.green : T.muted, borderRadius: 16, padding: '4px 13px', fontSize: 12.5, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>{t}</button>
+            <button key={k} onClick={() => setFiltru(k)} aria-pressed={filtru === k}
+              style={{ background: filtru === k ? T.selectat : 'transparent', border: `1px solid ${filtru === k ? T.accent : T.border}`, color: filtru === k ? T.accent : T.muted,
+                borderRadius: 16, padding: '4px 13px', fontSize: 12.5, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>{t}</button>
           ))}
         </div>
       </div>
-      <div style={{ flex: 1, overflowY: 'auto', position: 'relative' }}>
+      <div style={{ flex: 1, overflowY: 'auto', position: 'relative', background: T.fundalLista }}>
         {st.chatsEroare && (
           <div role="alert" style={{ margin: 10, padding: '8px 10px', borderRadius: 8, border: `1px solid ${T.red}55`, background: T.red + '14', color: T.red, fontSize: 12.5 }}>
             Lista conversațiilor nu s-a putut citi: {st.chatsEroare}
@@ -98,25 +118,25 @@ export function ListaConversatii({ st, activId, onAlege, mobil, T = PALETA_INCHI
           </div>
         ) : vizibile.map(c => {
           const activ = !mobil && activId === c.id
+          const necitite = (c.unread_count || 0) > 0
           return (
-            <button key={c.id} onClick={() => onAlege(c.id)} data-chat-id={c.id}
-              style={{ width: '100%', background: activ ? T.primary + '22' : 'transparent', border: 'none', borderLeft: activ ? `3px solid ${T.primary}` : '3px solid transparent',
-                color: T.text, textAlign: 'left', padding: mobil ? '14px 14px' : '13px 14px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 12,
-                borderBottom: `1px solid ${T.border}44`, fontFamily: 'inherit' }}>
-              <div style={{ width: 46, height: 46, borderRadius: '50%', background: c.is_general ? T.primary : T.purple + '44', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 24, flexShrink: 0 }}>{c.avatar_emoji || '💬'}</div>
-              <div style={{ flex: 1, minWidth: 0 }}>
+            <button key={c.id} onClick={() => onAlege(c.id)} data-chat-id={c.id} aria-current={activ ? 'true' : undefined}
+              onMouseEnter={e => { if (!activ) e.currentTarget.style.background = T.hover }} onMouseLeave={e => { if (!activ) e.currentTarget.style.background = 'transparent' }}
+              style={{ width: '100%', background: activ ? T.selectat : 'transparent', border: 'none', color: T.text, textAlign: 'left', padding: '0 0 0 12px', cursor: 'pointer',
+                display: 'flex', alignItems: 'center', gap: 12, fontFamily: 'inherit', minHeight: 72 }}>
+              <AvatarChat chat={c} size={49} T={T} />
+              <div style={{ flex: 1, minWidth: 0, borderBottom: `1px solid ${T.border}`, padding: '12px 14px 12px 0', alignSelf: 'stretch', display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <span style={{ flex: 1, fontSize: 15.5, fontWeight: 700, color: T.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {c.name}{c.my_role === 'admin' && <span style={{ fontSize: 11, color: T.yellow, marginLeft: 5 }}>👑</span>}{c.muted && <span title="Fără sunet" style={{ fontSize: 11, marginLeft: 5 }}>🔕</span>}
-                  </span>
-                  <span style={{ fontSize: 12, color: c.unread_count > 0 ? T.green : T.dim, fontWeight: c.unread_count > 0 ? 700 : 400, flexShrink: 0 }}>{oraLista(c.last_message_at)}</span>
+                  <span style={{ flex: 1, fontSize: 16, fontWeight: necitite ? 800 : 600, color: T.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.name}</span>
+                  <span style={{ fontSize: 12, color: necitite && !c.muted ? T.accent : T.dim, fontWeight: necitite ? 700 : 400, flexShrink: 0 }}>{oraLista(c.last_message_at)}</span>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 3 }}>
-                  <span style={{ flex: 1, fontSize: 13, color: T.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  <span style={{ flex: 1, fontSize: 13.5, color: T.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {c.last_message || (c.last_message_at ? '🖼️ Poză' : 'Niciun mesaj încă')}
                   </span>
-                  {c.unread_count > 0 && (
-                    <span style={{ background: c.muted ? T.dim : T.green, color: '#0D1117', borderRadius: 11, padding: '1px 7px', fontSize: 12, fontWeight: 800, minWidth: 21, textAlign: 'center', flexShrink: 0 }}>
+                  {c.muted && <span title="Fără sunet" style={{ fontSize: 12, color: T.dim }}>🔕</span>}
+                  {necitite && (
+                    <span aria-label={`${c.unread_count} necitite`} style={{ background: c.muted ? T.dim : T.badge, color: T.badgeText, borderRadius: 11, padding: '1px 7px', fontSize: 12, fontWeight: 800, minWidth: 20, textAlign: 'center', flexShrink: 0 }}>
                       {c.unread_count > 99 ? '99+' : c.unread_count}
                     </span>
                   )}
@@ -131,12 +151,11 @@ export function ListaConversatii({ st, activId, onAlege, mobil, T = PALETA_INCHI
 }
 
 // ─── bula unui mesaj ────────────────────────────────────────────────────────
-function StareMesaj({ m, propriu, T }) {
-  if (!propriu) return null
-  if (m.local && m.stare === 'esuat') return <span title="Netrimis" style={{ color: T.red, marginLeft: 4 }}>❗</span>
-  if (m.local && m.stare === 'necunoscut') return <span title="Nu știm dacă a ajuns" style={{ color: T.yellow, marginLeft: 4 }}>⚠️</span>
-  if (m.local) return <span title="În așteptare" style={{ marginLeft: 4 }}>🕓</span>
-  return <span title="Trimis" style={{ marginLeft: 4 }}>✓</span>
+function StareMesaj({ m, T }) {
+  if (m.local && m.stare === 'esuat') return <span title="Netrimis" aria-label="Netrimis" style={{ color: T.red, marginLeft: 4 }}>❗</span>
+  if (m.local && m.stare === 'necunoscut') return <span title="Nu știm dacă a ajuns" aria-label="Nu știm dacă a ajuns" style={{ color: T.yellow, marginLeft: 4 }}>⚠️</span>
+  if (m.local) return <span title="În așteptare" aria-label="În așteptare" style={{ marginLeft: 4 }}>🕓</span>
+  return <span title="Trimis" aria-label="Trimis" style={{ marginLeft: 4 }}>✓</span>
 }
 
 /** mesajul nu a plecat sigur: eșuat (refuz), necunoscut (fără confirmare: decide omul), sau în așteptarea altei ferestre */
@@ -157,111 +176,157 @@ export function ActiuniMesaj({ m, strain, motor, T }) {
   )
 }
 
-function Bula({ m, propriu, numeExpeditor, aratExpeditor, url, motor, strain, T }) {
+function Bula({ m, propriu, numeExpeditor, aratExpeditor, inGrup, url, motor, strain, T, onDeschidePoza }) {
   const sursaPoza = m.local ? m.previzualizare : url
+  const arePoza = !!(m.imagine_path || m.imagine)
   return (
-    <div style={{ maxWidth: '70%', display: 'flex', flexDirection: 'column', alignItems: propriu ? 'flex-end' : 'flex-start' }}>
-      {aratExpeditor && !propriu && <div style={{ fontSize: 13, color: T.muted, marginBottom: 4, marginLeft: 4, fontWeight: 600 }}>{numeExpeditor}</div>}
-      <div data-mesaj={m.local ? 'local' : 'server'} style={{ padding: '8px 13px', borderRadius: 12, background: propriu ? T.primary : T.bg, color: propriu ? '#fff' : T.text,
-        border: propriu ? 'none' : `1px solid ${T.border}`, fontSize: 18, lineHeight: 1.45, whiteSpace: 'pre-wrap', wordBreak: 'break-word',
-        opacity: m.local && m.stare === 'asteptare' ? 0.75 : 1 }}>
-        {m.imagine_path || m.imagine ? (
-          sursaPoza ? (
-            <img src={sursaPoza} alt="imagine" onClick={() => { if (url) window.open(url, '_blank', 'noopener') }}
-              onError={() => { if (!m.local && m.imagine_path) motor?.reinnoiesteUrl(m.imagine_path) }}
-              style={{ maxWidth: 'min(300px, 100%)', maxHeight: 280, borderRadius: 8, cursor: url ? 'pointer' : 'default', display: 'block', margin: m.content ? '2px 0 8px' : '2px 0' }} />
-          ) : <div style={{ fontSize: 13, color: propriu ? '#ffffffaa' : T.dim, padding: '14px 22px' }}>🖼️ se încarcă…</div>
-        ) : null}
-        {m.content}
-      </div>
-      <div style={{ fontSize: 11, color: T.dim, marginTop: 3, padding: '0 4px' }}>
-        {formatTime(m.created_at)}
-        {m.edited_at && <span style={{ marginLeft: 4 }}>· editat</span>}
-        <StareMesaj m={m} propriu={propriu} T={T} />
+    // pe ecran îngust bula poate ocupa mai mult (65% din 340 px ar fi prea puțin)
+    <div style={{ maxWidth: 'min(max(65%, 280px), 92%, 560px)', display: 'flex', flexDirection: 'column', alignItems: propriu ? 'flex-end' : 'flex-start' }}>
+      <div data-mesaj={m.local ? 'local' : 'server'} style={{ position: 'relative', padding: arePoza ? 4 : '6px 9px 8px', borderRadius: 8,
+        borderTopRightRadius: propriu && aratExpeditor ? 0 : 8, borderTopLeftRadius: !propriu && aratExpeditor ? 0 : 8,
+        background: propriu ? T.bulaMea : T.bulaAlta, color: propriu ? T.textBulaMea : T.textBulaAlta, boxShadow: T.umbra,
+        fontSize: 15, lineHeight: 1.4, whiteSpace: 'pre-wrap', wordBreak: 'break-word', opacity: m.local && m.stare === 'asteptare' ? 0.8 : 1 }}>
+        {aratExpeditor && !propriu && inGrup && (
+          <div data-expeditor style={{ fontSize: 13, fontWeight: 700, color: culoareNume(m.sender_id, T), marginBottom: 2, padding: arePoza ? '2px 5px 0' : 0 }}>{numeExpeditor}</div>
+        )}
+        {arePoza && (sursaPoza ? (
+          <img src={sursaPoza} alt="poză trimisă" onClick={() => { if (sursaPoza) onDeschidePoza?.(sursaPoza, m) }}
+            onError={() => { if (!m.local && m.imagine_path) motor?.reinnoiesteUrl(m.imagine_path) }}
+            style={{ maxWidth: 'min(330px, 100%)', maxHeight: 330, borderRadius: 6, cursor: 'zoom-in', display: 'block' }} />
+        ) : <div style={{ fontSize: 13, color: T.metaBula, padding: '30px 50px' }}>🖼️ se încarcă…</div>)}
+        <span data-text style={{ padding: arePoza && m.content ? '4px 5px 0' : 0, display: arePoza ? 'block' : 'inline' }}>{m.content}</span>
+        {/* ora și starea, în bulă (jos-dreapta) */}
+        <span data-meta style={{ float: 'right', fontSize: 11, color: T.metaBula, margin: arePoza ? '2px 5px 0 10px' : '6px 0 -4px 10px', whiteSpace: 'nowrap', userSelect: 'none' }}>
+          {m.edited_at && 'editat · '}{oraScurta(m.created_at)}{propriu && <StareMesaj m={m} T={T} />}
+        </span>
       </div>
       <ActiuniMesaj m={m} strain={strain} motor={motor} T={T} />
     </div>
   )
 }
 
-// ─── mesajele conversației (paginare în sus, derulare care nu sare) ─────────
-export function MesajeConversatie({ motor, st, uid, onlineIds, T = PALETA_INCHISA }) {
+const Separator = ({ children, T, ...rest }) => (
+  <div style={{ textAlign: 'center', margin: '10px 0 6px' }} {...rest}>
+    <span style={{ background: T.separator, color: T.muted, fontSize: 12, fontWeight: 700, padding: '4px 12px', borderRadius: 8, boxShadow: T.umbra }}>{children}</span>
+  </div>
+)
+
+/** indexul primului mesaj necitit (al altcuiva, mai nou decât ultima citire de la deschidere) și câte sunt */
+export function primulNecitit(afisate, citDinainte, uid) {
+  const cit = microsDin(citDinainte)
+  if (!Number.isFinite(cit)) return { index: -1, numar: 0 }
+  let index = -1, numar = 0
+  afisate.forEach((m, i) => { if (!m.local && m.sender_id !== uid && microsDin(m.created_at) > cit) { numar++; if (index < 0) index = i } })
+  return { index, numar }
+}
+
+// ─── mesajele conversației (paginare în sus, derulare care nu sare, salt jos) ─
+export function MesajeConversatie({ motor, st, uid, T = PALETA_INCHISA, onDeschidePoza, inGrup = true }) {
   const ref = useRef(null)
-  const prev = useRef({ chatId: null, primul: null, ultim: null, inaltime: 0, sus: 0, jos: true })
+  const sepRef = useRef(null)
+  const prev = useRef({ chatId: null, incarcat: false, primul: null, ultim: null, inaltime: 0, sus: 0, jos: true })
+  const [departe, setDeparte] = useState(false)
+  const [noiSub, setNoiSub] = useState(0)
   const conv = st.conv
   const afisate = mesajeAfisate(conv.mesaje, [...st.coada, ...st.imagini], conv.chatId)
   const membri = new Map(st.membri.map(m => [m.user_id, m]))
   const primul = afisate[0]?.id ?? null, ultim = afisate[afisate.length - 1]?.id ?? null
+  const necitite = primulNecitit(afisate, conv.citDinainte, uid)
 
   useLayoutEffect(() => {
     const el = ref.current
     if (!el) return
     const p = prev.current
     const ultimMsg = afisate[afisate.length - 1]
-    if (p.chatId !== conv.chatId) el.scrollTop = el.scrollHeight
-    else if (primul !== p.primul && ultim === p.ultim && p.inaltime) el.scrollTop = el.scrollHeight - p.inaltime + p.sus     // mai vechi, adăugate sus
-    else if (ultim !== p.ultim && (p.jos || ultimMsg?.local || ultimMsg?.sender_id === uid)) el.scrollTop = el.scrollHeight
-    prev.current = { chatId: conv.chatId, primul, ultim, inaltime: el.scrollHeight, sus: el.scrollTop, jos: el.scrollHeight - el.scrollTop - el.clientHeight < 80 }
+    const initial = p.chatId !== conv.chatId || (conv.incarcat && !p.incarcat)
+    if (initial) {
+      // la deschidere: la primul necitit (ca WhatsApp), altfel jos
+      if (sepRef.current) el.scrollTop = Math.max(0, sepRef.current.offsetTop - 80)
+      else el.scrollTop = el.scrollHeight
+      setNoiSub(0)
+    } else if (primul !== p.primul && ultim === p.ultim && p.inaltime) {
+      el.scrollTop = el.scrollHeight - p.inaltime + p.sus           // mesaje mai vechi adăugate sus: rămâi pe loc
+    } else if (ultim !== p.ultim) {
+      if (p.jos || ultimMsg?.local || ultimMsg?.sender_id === uid) el.scrollTop = el.scrollHeight
+      else setNoiSub(n => n + 1)
+    }
+    const jos = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+    prev.current = { chatId: conv.chatId, incarcat: conv.incarcat, primul, ultim, inaltime: el.scrollHeight, sus: el.scrollTop, jos }
+    if (jos && departe) setDeparte(false)
   })
   const laDerulare = () => {
     const el = ref.current
     if (!el) return
-    prev.current = { ...prev.current, inaltime: el.scrollHeight, sus: el.scrollTop, jos: el.scrollHeight - el.scrollTop - el.clientHeight < 80 }
+    const jos = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+    prev.current = { ...prev.current, inaltime: el.scrollHeight, sus: el.scrollTop, jos }
+    setDeparte(!jos && el.scrollHeight - el.scrollTop - el.clientHeight > 300)
+    if (jos) setNoiSub(0)
     if (el.scrollTop < 40 && conv.areMaiVechi && !conv.incarcaVechi) motor?.incarcaMaiVechi()
   }
+  const saltJos = () => { const el = ref.current; if (el) { el.scrollTop = el.scrollHeight; setNoiSub(0); setDeparte(false) } }
 
   return (
-    <div ref={ref} onScroll={laDerulare} data-test="mesaje" style={{ flex: 1, overflowY: 'auto', padding: '14px 18px', display: 'flex', flexDirection: 'column', gap: 8 }}>
-      {conv.eroare ? (
-        <div role="alert" style={{ textAlign: 'center', color: T.red, fontSize: 14, marginTop: 40 }}>
-          Mesajele nu s-au putut încărca: {conv.eroare}
-          <div><button onClick={() => motor?.deschideConversatie(conv.chatId, { fortat: true })} style={{ marginTop: 10, background: 'transparent', border: `1px solid ${T.border2}`, color: T.text, borderRadius: 8, padding: '6px 14px', cursor: 'pointer', fontFamily: 'inherit' }}>Reîncearcă</button></div>
-        </div>
-      ) : !conv.incarcat && !afisate.length ? (
-        <div style={{ textAlign: 'center', color: T.muted, fontSize: 15, marginTop: 50 }}>Se încarcă…</div>
-      ) : (
-        <>
-          {conv.areMaiVechi && (
-            <div style={{ textAlign: 'center' }}>
-              <button onClick={() => motor?.incarcaMaiVechi()} disabled={conv.incarcaVechi}
-                style={{ background: T.surface, border: `1px solid ${T.border2}`, color: T.muted, borderRadius: 14, padding: '5px 14px', fontSize: 12.5, cursor: 'pointer', fontFamily: 'inherit' }}>
-                {conv.incarcaVechi ? 'Se încarcă…' : '⬆ Mesaje mai vechi'}
-              </button>
-              {conv.eroareVechi && <div role="alert" style={{ color: T.red, fontSize: 12, marginTop: 4 }}>Nu s-au putut încărca: {conv.eroareVechi}</div>}
-            </div>
-          )}
-          {afisate.length === 0 && <div style={{ textAlign: 'center', color: T.muted, fontSize: 17, marginTop: 50 }}>Niciun mesaj încă. Începe conversația! 👋</div>}
-          {afisate.map((m, idx) => {
-            const propriu = !!m.local || m.sender_id === uid
-            const precedent = afisate[idx - 1]
-            const aratExpeditor = !precedent || precedent.sender_id !== m.sender_id || !!precedent.local !== !!m.local
-            const ziNoua = !precedent || new Date(precedent.created_at).toDateString() !== new Date(m.created_at).toDateString()
-            const nume = membri.get(m.sender_id)?.name || 'Necunoscut'
-            return (
-              <div key={m.id}>
-                {ziNoua && (
-                  <div style={{ textAlign: 'center', margin: '10px 0 8px' }}>
-                    <span style={{ background: T.surface, border: `1px solid ${T.border}`, color: T.muted, fontSize: 11.5, fontWeight: 700, padding: '3px 12px', borderRadius: 12 }}>{etichetaZi(m.created_at)}</span>
-                  </div>
-                )}
-                <div style={{ display: 'flex', flexDirection: propriu ? 'row-reverse' : 'row', alignItems: 'flex-start', gap: 8, marginTop: aratExpeditor ? 4 : 0 }}>
-                  <div style={{ width: 38, flexShrink: 0 }}>
-                    {aratExpeditor && !m.local && <Avatar name={nume} userId={m.sender_id} size={38} online={onlineIds?.has(m.sender_id)} T={T} />}
-                  </div>
-                  <Bula m={m} propriu={propriu} numeExpeditor={nume} aratExpeditor={aratExpeditor} url={m.imagine_path ? st.urlImagini[m.imagine_path]?.url : null} motor={motor}
-                    strain={!!(m.local && !m.imagine && st.preluareManuala && m.stare === 'asteptare' && m.tab !== st.tabId)} T={T} />
-                </div>
+    <div style={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex' }}>
+      <div ref={ref} onScroll={laDerulare} data-test="mesaje"
+        style={{ flex: 1, overflowY: 'auto', padding: '12px 6%', display: 'flex', flexDirection: 'column', gap: 2,
+          background: T.fundalConv, backgroundImage: T.modelConv, backgroundSize: '18px 18px' }}>
+        {conv.eroare ? (
+          <div role="alert" style={{ textAlign: 'center', color: T.red, fontSize: 14, marginTop: 40 }}>
+            Mesajele nu s-au putut încărca: {conv.eroare}
+            <div><button onClick={() => motor?.deschideConversatie(conv.chatId, { fortat: true })} style={{ marginTop: 10, background: T.surface, border: `1px solid ${T.border2}`, color: T.text, borderRadius: 8, padding: '6px 14px', cursor: 'pointer', fontFamily: 'inherit' }}>Reîncearcă</button></div>
+          </div>
+        ) : !conv.incarcat && !afisate.length ? (
+          <div style={{ textAlign: 'center', color: T.muted, fontSize: 15, marginTop: 50 }}>Se încarcă…</div>
+        ) : (
+          <>
+            {conv.areMaiVechi && (
+              <div style={{ textAlign: 'center', margin: '4px 0 8px' }}>
+                <button onClick={() => motor?.incarcaMaiVechi()} disabled={conv.incarcaVechi}
+                  style={{ background: T.surface, border: `1px solid ${T.border}`, color: T.muted, borderRadius: 14, padding: '5px 14px', fontSize: 12.5, cursor: 'pointer', fontFamily: 'inherit', boxShadow: T.umbra }}>
+                  {conv.incarcaVechi ? 'Se încarcă…' : '⬆ Mesaje mai vechi'}
+                </button>
+                {conv.eroareVechi && <div role="alert" style={{ color: T.red, fontSize: 12, marginTop: 4 }}>Nu s-au putut încărca: {conv.eroareVechi}</div>}
               </div>
-            )
-          })}
-        </>
+            )}
+            {afisate.length === 0 && <div style={{ textAlign: 'center', color: T.muted, fontSize: 15, marginTop: 50 }}>Niciun mesaj încă. Începe conversația! 👋</div>}
+            {afisate.map((m, idx) => {
+              const propriu = !!m.local || m.sender_id === uid
+              const precedent = afisate[idx - 1]
+              const ziNoua = !precedent || zi(precedent.created_at) !== zi(m.created_at)
+              const aratExpeditor = ziNoua || idx === necitite.index || !precedent || precedent.sender_id !== m.sender_id || !!precedent.local !== !!m.local
+              const nume = membri.get(m.sender_id)?.name || 'Necunoscut'
+              return (
+                <div key={m.id}>
+                  {ziNoua && <Separator T={T}>{etichetaZi(m.created_at)}</Separator>}
+                  {idx === necitite.index && (
+                    <div ref={sepRef} data-test="separator-necitite" style={{ textAlign: 'center', margin: '8px -6%', padding: '5px 0', background: T.separator + 'cc' }}>
+                      <span style={{ color: T.accent, fontSize: 12.5, fontWeight: 700 }}>{necitite.numar === 1 ? '1 mesaj necitit' : `${necitite.numar} mesaje necitite`}</span>
+                    </div>
+                  )}
+                  <div style={{ display: 'flex', justifyContent: propriu ? 'flex-end' : 'flex-start', marginTop: aratExpeditor ? 8 : 1 }}>
+                    <Bula m={m} propriu={propriu} numeExpeditor={nume} aratExpeditor={aratExpeditor} inGrup={inGrup}
+                      url={m.imagine_path ? st.urlImagini[m.imagine_path]?.url : null} motor={motor} T={T} onDeschidePoza={onDeschidePoza}
+                      strain={!!(m.local && !m.imagine && st.preluareManuala && m.stare === 'asteptare' && m.tab !== st.tabId)} />
+                  </div>
+                </div>
+              )
+            })}
+          </>
+        )}
+      </div>
+      {(departe || noiSub > 0) && (
+        <button onClick={saltJos} aria-label="Salt la ultimul mesaj" title="Salt la ultimul mesaj"
+          style={{ position: 'absolute', right: 18, bottom: 14, width: 42, height: 42, borderRadius: '50%', border: `1px solid ${T.border}`, background: T.surface, color: T.muted,
+            fontSize: 20, cursor: 'pointer', boxShadow: '0 2px 6px rgba(0,0,0,.25)' }}>
+          ⌄{noiSub > 0 && <span style={{ position: 'absolute', top: -6, right: -4, background: T.badge, color: T.badgeText, borderRadius: 10, fontSize: 11, fontWeight: 800, padding: '1px 6px' }}>{noiSub}</span>}
+        </button>
       )}
     </div>
   )
 }
 
-// ─── compozitorul (ciornă pe conversație, Enter trimite, Shift+Enter rând nou, Ctrl+V poză) ──
-export function Compozitor({ motor, chatId, mobil, T = PALETA_INCHISA, autoFocus = true }) {
+// ─── compozitorul (ciornă pe conversație, Enter trimite, Shift+Enter rând nou, Ctrl+V poză → previzualizare) ──
+export function Compozitor({ motor, chatId, mobil, T = PALETA_INCHISA, autoFocus = true, onPoza }) {
   const [text, setText] = useState(() => (motor ? motor.ciorna(chatId) : ''))
   const [eroare, setEroare] = useState(null)
   const inputRef = useRef(null)
@@ -271,6 +336,13 @@ export function Compozitor({ motor, chatId, mobil, T = PALETA_INCHISA, autoFocus
     setEroare(null)
     if (autoFocus) setTimeout(() => inputRef.current?.focus(), 50)
   }, [motor, chatId, autoFocus])
+  // caseta crește cu textul (cel mult ~6 rânduri)
+  useLayoutEffect(() => {
+    const el = inputRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = Math.min(el.scrollHeight || 0, 150) + 'px'
+  }, [text])
   const schimba = v => { setText(v); setEroare(null); motor?.scrieCiorna(chatId, v) }
   const trimite = () => {
     if (!motor || chatId == null) return
@@ -278,35 +350,96 @@ export function Compozitor({ motor, chatId, mobil, T = PALETA_INCHISA, autoFocus
     if (r.ok) { setText(''); motor.scrieCiorna(chatId, '') } else if (r.motiv !== 'gol') setEroare(r.motiv)
     inputRef.current?.focus()
   }
-  const trimitePoza = fisier => {
-    if (!motor || chatId == null || !fisier) return
-    const r = motor.trimiteImagine(chatId, fisier, text)
-    if (!r.ok) { setEroare(r.motiv); return }
-    if (text) { setText(''); motor.scrieCiorna(chatId, '') }
+  const poza = fisier => {
+    if (!fisier) return
+    if (!String(fisier.type || '').startsWith('image/')) { setEroare('Se pot trimite doar imagini.'); return }
+    if (onPoza) { onPoza(fisier); return }
+    const r = motor?.trimiteImagine(chatId, fisier, '')
+    if (r && !r.ok) setEroare(r.motiv)
   }
   const poateTrimite = !!text.trim()
+  const peste = text.trim().length > LUNGIME_MAXIMA
   return (
-    <div style={{ padding: '10px 14px', paddingBottom: mobil ? 'calc(10px + env(safe-area-inset-bottom))' : 10, borderTop: `1px solid ${T.border}`, background: T.bg }}>
-      {eroare && <div role="alert" style={{ color: T.red, fontSize: 12.5, marginBottom: 6 }}>{eroare}</div>}
+    <div style={{ padding: '8px 12px', paddingBottom: mobil ? 'calc(8px + env(safe-area-inset-bottom))' : 8, background: T.antet, borderTop: `1px solid ${T.border}` }}>
+      {(eroare || peste) && <div role="alert" style={{ color: T.red, fontSize: 12.5, marginBottom: 6 }}>{eroare || `Mesajul are ${text.trim().length} caractere; se pot trimite cel mult ${LUNGIME_MAXIMA}.`}</div>}
       <div style={{ display: 'flex', gap: 8, alignItems: 'flex-end' }}>
-        <input ref={fisierRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={e => { const f = e.target.files?.[0]; if (f) trimitePoza(f); e.target.value = '' }} />
-        <button onClick={() => fisierRef.current?.click()} title="Trimite o poză (sau lipește cu Ctrl+V direct în mesaj)"
-          style={{ background: T.surface, border: `1px solid ${T.border2}`, color: T.muted, borderRadius: 8, minHeight: 48, padding: '0 13px', fontSize: 20, cursor: 'pointer' }}>🖼️</button>
+        <input ref={fisierRef} type="file" accept="image/*" style={{ display: 'none' }} aria-label="Alege o poză"
+          onChange={e => { const f = e.target.files?.[0]; if (f) poza(f); e.target.value = '' }} />
+        <button onClick={() => fisierRef.current?.click()} title="Trimite o poză (sau lipește cu Ctrl+V / trage-o aici)" aria-label="Atașează o poză"
+          style={{ background: 'transparent', border: 'none', color: T.muted, borderRadius: 20, width: 42, height: 42, fontSize: 21, cursor: 'pointer', flexShrink: 0 }}>📎</button>
         <textarea ref={inputRef} value={text} aria-label="Mesaj"
           onChange={e => schimba(e.target.value)}
           onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent?.isComposing) { e.preventDefault(); trimite() } }}
           onPaste={e => {
             const item = [...(e.clipboardData?.items || [])].find(i => i.type?.startsWith('image/'))
-            if (item) { e.preventDefault(); const f = item.getAsFile(); if (f) trimitePoza(f) }
+            if (item) { e.preventDefault(); const f = item.getAsFile(); if (f) poza(f) }
           }}
-          placeholder="Scrie un mesaj..." rows={1}
-          style={{ flex: 1, background: T.surface, border: `1px solid ${T.border2}`, color: T.text, borderRadius: 8, padding: '12px 16px', fontSize: 18, fontFamily: 'inherit',
-            resize: 'none', minHeight: 48, maxHeight: 120, outline: 'none', lineHeight: 1.4, boxSizing: 'border-box' }} />
-        <button onClick={trimite} disabled={!poateTrimite} aria-label="Trimite"
-          style={{ background: poateTrimite ? T.primary : T.border2, color: '#fff', border: 'none', borderRadius: 8, padding: '12px 20px', fontSize: 19, fontWeight: 800,
-            cursor: poateTrimite ? 'pointer' : 'default', whiteSpace: 'nowrap', minHeight: 48 }}>➤</button>
+          placeholder="Scrie un mesaj" rows={1}
+          style={{ flex: 1, background: T.caseta, border: `1px solid ${T.border}`, color: T.text, borderRadius: 10, padding: '10px 14px', fontSize: 15, fontFamily: 'inherit',
+            resize: 'none', minHeight: 42, maxHeight: 150, outline: 'none', lineHeight: 1.4, boxSizing: 'border-box' }} />
+        <button onClick={trimite} disabled={!poateTrimite} aria-label="Trimite" title="Trimite (Enter)"
+          style={{ background: poateTrimite ? T.accent : T.border, color: T.accentText, border: 'none', borderRadius: '50%', width: 42, height: 42, fontSize: 18, fontWeight: 800,
+            cursor: poateTrimite ? 'pointer' : 'default', flexShrink: 0 }}>➤</button>
       </div>
-      <div style={{ fontSize: 11, color: T.dim, marginTop: 6, textAlign: 'center' }}>Enter = trimite · Shift+Enter = linie nouă</div>
+    </div>
+  )
+}
+
+// ─── poza înainte de trimitere (Ctrl+V, tragere, 📎): previzualizare + text ──
+export function PrevizualizarePoza({ fisier, onTrimite, onRenunta, T = PALETA_INCHISA }) {
+  const [text, setText] = useState('')
+  const [url, setUrl] = useState(null)
+  const inputRef = useRef(null)
+  useEffect(() => {
+    let u = null
+    try { u = URL.createObjectURL(fisier) } catch { u = null }
+    setUrl(u)
+    setTimeout(() => inputRef.current?.focus(), 30)
+    return () => { try { if (u) URL.revokeObjectURL(u) } catch { /* nimic */ } }
+  }, [fisier])
+  useEffect(() => {
+    const k = e => { if (e.key === 'Escape') onRenunta() }
+    window.addEventListener('keydown', k)
+    return () => window.removeEventListener('keydown', k)
+  }, [onRenunta])
+  const trimite = () => onTrimite(text)
+  return (
+    <div role="dialog" aria-label="Trimite poza" style={{ position: 'absolute', inset: 0, zIndex: 20, background: T.antet, display: 'flex', flexDirection: 'column' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 14px', borderBottom: `1px solid ${T.border}` }}>
+        <button onClick={onRenunta} aria-label="Renunță" title="Renunță (Esc)" style={{ background: 'transparent', border: 'none', color: T.muted, fontSize: 24, cursor: 'pointer' }}>×</button>
+        <div style={{ color: T.text, fontWeight: 700 }}>Previzualizare</div>
+        <div style={{ color: T.dim, fontSize: 12.5, marginLeft: 'auto' }}>{fisier?.name || 'poză lipită'} · {Math.max(1, Math.round((fisier?.size || 0) / 1024))} KB</div>
+      </div>
+      <div style={{ flex: 1, minHeight: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16, background: T.fundalConv }}>
+        {url ? <img src={url} alt="previzualizare" style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', borderRadius: 6, boxShadow: T.umbra }} /> : <div style={{ color: T.muted }}>Previzualizarea nu e disponibilă</div>}
+      </div>
+      <div style={{ display: 'flex', gap: 8, padding: '10px 14px', borderTop: `1px solid ${T.border}`, alignItems: 'center' }}>
+        <input ref={inputRef} value={text} onChange={e => setText(e.target.value)} aria-label="Text pentru poză" placeholder="Adaugă un text (opțional)"
+          onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); trimite() } }}
+          style={{ flex: 1, background: T.caseta, border: `1px solid ${T.border}`, color: T.text, borderRadius: 10, padding: '10px 14px', fontSize: 15, fontFamily: 'inherit', outline: 'none' }} />
+        <button onClick={trimite} aria-label="Trimite poza" style={{ background: T.accent, color: T.accentText, border: 'none', borderRadius: '50%', width: 46, height: 46, fontSize: 19, cursor: 'pointer' }}>➤</button>
+      </div>
+    </div>
+  )
+}
+
+// ─── poza mare ──────────────────────────────────────────────────────────────
+export function PozaMare({ url, onInchide }) {
+  useEffect(() => {
+    const k = e => { if (e.key === 'Escape') onInchide() }
+    window.addEventListener('keydown', k)
+    return () => window.removeEventListener('keydown', k)
+  }, [onInchide])
+  return (
+    <div role="dialog" aria-label="Poza mare" onClick={onInchide}
+      style={{ position: 'fixed', inset: 0, zIndex: 10010, background: 'rgba(5,10,18,.92)', display: 'flex', flexDirection: 'column' }}>
+      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 12, padding: 12 }}>
+        <a href={url} target="_blank" rel="noopener noreferrer" onClick={e => e.stopPropagation()} style={{ color: '#E6EDF3', fontSize: 14, textDecoration: 'none', padding: '6px 10px', border: '1px solid #30363D', borderRadius: 8 }}>Deschide originalul ↗</a>
+        <button onClick={onInchide} aria-label="Închide" style={{ background: 'transparent', border: 'none', color: '#E6EDF3', fontSize: 28, cursor: 'pointer', lineHeight: 1 }}>×</button>
+      </div>
+      <div style={{ flex: 1, minHeight: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '0 20px 20px' }}>
+        <img src={url} alt="poză mărită" onClick={e => e.stopPropagation()} style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />
+      </div>
     </div>
   )
 }
@@ -322,8 +455,49 @@ export function BandaStare({ st, T = PALETA_INCHISA }) {
   if (st.eroareCitit) randuri.push(`Conversația nu s-a putut marca citită: ${st.eroareCitit}`)
   if (!randuri.length) return null
   return (
-    <div role="status" style={{ padding: '6px 12px', background: T.yellow + '1f', borderBottom: `1px solid ${T.yellow}55`, color: T.yellow, fontSize: 12.5 }}>
+    <div role="status" style={{ padding: '6px 14px', background: T.yellow + '1f', borderBottom: `1px solid ${T.yellow}55`, color: T.yellow, fontSize: 12.5 }}>
       {randuri.map((r, i) => <div key={i}>{r}</div>)}
+    </div>
+  )
+}
+
+// ─── corpul conversației: mesaje + compozitor + poză (previzualizare / mare) + tragere ──
+const arePozeTrase = e => [...(e.dataTransfer?.items || [])].some(i => i.kind === 'file' && String(i.type || '').startsWith('image/'))
+  || [...(e.dataTransfer?.types || [])].includes('Files')
+export function CorpConversatie({ motor, st, uid, T = PALETA_INCHISA, mobil, inGrup = true }) {
+  const [poza, setPoza] = useState(null)
+  const [pozaMare, setPozaMare] = useState(null)
+  const [trage, setTrage] = useState(false)
+  const [eroare, setEroare] = useState(null)
+  const chatId = st.conv.chatId
+  useEffect(() => { setPoza(null); setPozaMare(null); setTrage(false); setEroare(null) }, [chatId])
+  const alegePoza = f => {
+    if (!f) return
+    if (!String(f.type || '').startsWith('image/')) { setEroare('Se pot trimite doar imagini.'); return }
+    setEroare(null); setPoza(f)
+  }
+  const trimitePoza = text => {
+    const r = motor?.trimiteImagine(chatId, poza, text)
+    if (r && !r.ok) { setEroare(r.motiv); return }
+    setPoza(null)
+  }
+  return (
+    <div style={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}
+      onDragEnter={e => { if (arePozeTrase(e)) { e.preventDefault(); setTrage(true) } }}
+      onDragOver={e => { if (arePozeTrase(e)) { e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy' } }}
+      onDragLeave={e => { if (!e.relatedTarget || !e.currentTarget.contains(e.relatedTarget)) setTrage(false) }}
+      onDrop={e => { e.preventDefault(); setTrage(false); const f = [...(e.dataTransfer?.files || [])][0]; if (f) alegePoza(f) }}>
+      <BandaStare st={st} T={T} />
+      {eroare && <div role="alert" style={{ padding: '6px 14px', color: T.red, fontSize: 12.5, background: T.red + '12' }}>{eroare}</div>}
+      <MesajeConversatie motor={motor} st={st} uid={uid} T={T} inGrup={inGrup} onDeschidePoza={url => setPozaMare(url)} />
+      <Compozitor motor={motor} chatId={chatId} mobil={mobil} T={T} onPoza={alegePoza} />
+      {trage && (
+        <div data-test="zona-tragere" style={{ position: 'absolute', inset: 0, zIndex: 15, background: T.antet + 'ee', border: `3px dashed ${T.accent}`, display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none' }}>
+          <div style={{ color: T.accent, fontSize: 18, fontWeight: 700 }}>Lasă poza aici</div>
+        </div>
+      )}
+      {poza && <PrevizualizarePoza fisier={poza} T={T} onTrimite={trimitePoza} onRenunta={() => setPoza(null)} />}
+      {pozaMare && <PozaMare url={pozaMare} onInchide={() => setPozaMare(null)} />}
     </div>
   )
 }

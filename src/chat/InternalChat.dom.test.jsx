@@ -23,7 +23,7 @@ async function scena(s, { uid = U1 } = {}) {
   const deschide = async () => { await u.act(async () => { u.j.window.dispatchEvent(new u.j.window.CustomEvent('gazpet:chat-toggle', { detail: { open: true } })) }); await u.asteapta() }
   const caseta = () => u.d.querySelector('textarea[aria-label="Mesaj"]')
   const enter = async () => { await u.act(async () => { caseta().dispatchEvent(new u.j.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) }); await u.asteapta() }
-  const bule = () => [...u.d.querySelectorAll('[data-mesaj]')].map(x => x.textContent)
+  const bule = () => [...u.d.querySelectorAll('[data-mesaj] [data-text]')].map(x => x.textContent)
   const alegeChat = async id => u.apasa(u.d.querySelector(`[data-chat-id="${id}"]`))
   return { u, deschide, caseta, enter, bule, alegeChat }
 }
@@ -46,7 +46,7 @@ domObligatoriu('Chat · panoul din ERP (jsdom + react-dom)', () => {
     await enter()
     expect(caseta().value).toBe('')
     await u.pana(() => u.text().includes('salut echipa'))
-    expect(u.d.querySelector('[data-mesaj="local"]')?.textContent).toBe('salut echipa')
+    expect(u.d.querySelector('[data-mesaj="local"] [data-text]')?.textContent).toBe('salut echipa')
     expect(u.d.querySelector('[title="În așteptare"]')).not.toBeNull()
     elib()
     await u.pana(() => !u.d.querySelector('[data-mesaj="local"]'))
