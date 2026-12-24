@@ -148,6 +148,7 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     if (id !== null && !(Number.isSafeInteger(id) && id > 0)) return
     if (!fortat && id === st.conv.chatId && id !== null && (st.conv.incarcat || incarcInCurs === genConv)) { sincronizeaza(); return }
     const gen = ++genConv
+    reluariGol = 0
     const chat = st.chats.find(c => c.id === id)
     set({ conv: { ...CONV_GOALA, chatId: id, citDinainte: chat ? (chat.last_read_at ?? null) : null }, membri: [], membriChatId: id, membriEroare: null })
     if (id === null) return
@@ -181,7 +182,8 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
   }
 
   // reconcilierea conversației deschise cu serverul (după Realtime pierdut, internet revenit, fereastră revenită, periodic)
-  let sincInCurs = false, sincIar = false
+  let sincInCurs = false, sincIar = false, reluariGol = 0
+  const RELUARI_GOL_MAX = 3
   async function sincronizeaza() {
     if (oprit || st.conv.chatId == null || !st.conv.incarcat) return
     if (sincInCurs) { sincIar = true; return }
@@ -224,6 +226,10 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
       // reconcilierea se reia, ca golul să se citească pe pagini
       const ancora = st.conv.ancora
       const continua = !plin || (ancora && f.length && L.comparaMesaje([...f].sort(L.comparaMesaje)[0], ancora) <= 0)
+      // limită globală: dacă și la a treia reluare la rând golul nu se închide (trafic mai rapid decât citirea), conversația se
+      // reîncarcă de la capăt (ultimele 50, continue prin construcție; restul prin „mesaje mai vechi”) și bucla se oprește
+      if (!continua && ++reluariGol >= RELUARI_GOL_MAX) { reluariGol = 0; sincInCurs = false; await deschideConversatie(chatId, { fortat: true }); return }
+      if (continua) reluariGol = 0
       set({ conv: { ...st.conv, mesaje: L.aplicaFereastra(st.conv.mesaje, f, { plin, cunoscuteLaCerere: cunoscute }),
         ...(continua ? { ancora: L.celMaiNou(ancora ? [ancora] : [], f) } : {}),
         ...(plin ? {} : { areMaiVechi: false }) } })

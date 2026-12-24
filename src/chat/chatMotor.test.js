@@ -423,6 +423,28 @@ describe('reconcilierea după pierderea Realtime (conversația deschisă, nu doa
     expect(m.stare().conv.areMaiVechi).toBe(false)
     expect(m.stare().conv.ancora.content).toBe('m120')
   })
+  it('trafic mai rapid decât reconcilierea (60 de mesaje între pași la fiecare rundă): bucla se oprește, conversația se reîncarcă de la capăt', async () => {
+    const s = serverFals(); const chat = s.adaugaChat()
+    s.adaugaMesaj({ chat_id: chat, content: 'm0' })
+    const { m } = motor(s)
+    await m.deschideConversatie(chat)
+    s.realtimeOprit = true
+    let n = 0, runde = 0
+    s.laCerere = q => {
+      if (q.tabel === 'chat_messages' && q.in && runde < 1000) { runde++; for (let i = 0; i < 60; i++) s.adaugaMesaj({ chat_id: chat, content: `t${++n}` }) }
+    }
+    const inainte = s.cereri.length
+    await m.sincronizeaza()
+    await asteapta(60)
+    s.laCerere = null
+    expect(runde).toBeLessThanOrEqual(3)                                      // cel mult 3 reluări, apoi reîncărcare
+    expect(s.cereri.length - inainte).toBeLessThan(40)
+    const toate = [...s.chat_messages].sort((a, b) => a.id - b.id).map(x => x.content)
+    expect(m.stare().conv.mesaje.map(x => x.content)).toEqual(toate.slice(-50))   // ultimele 50, continue
+    expect(m.stare().conv.areMaiVechi).toBe(true)
+    for (let i = 0; i < 10 && m.stare().conv.areMaiVechi; i++) await m.incarcaMaiVechi()
+    expect(m.stare().conv.mesaje.map(x => x.content)).toEqual(toate)          // tot istoricul accesibil, fără găuri
+  })
   it('Realtime aduce mesajele și ștergerile pe loc', async () => {
     const s = serverFals(); const chat = s.adaugaChat()
     const { m } = motor(s)
