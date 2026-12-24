@@ -24,6 +24,8 @@ Migrarea `supabase/migrations/20270312a_chat_web_baza.sql` (NEAPLICATA pana la a
   Nume 1-100 caractere, descriere pana la 500, emoji pana la 16 (gol = 💬), cel mult 200 de membri cu tot cu creatorul, toti
   cu cont activ. Erori: `42501` (fara cont / cont blocat), `PT400` (date invalide, nimic creat).
 - **Citit**: `fn_chat_mark_read(chat_id)` nu muta citirea inapoi in timp; un nemembru primeste `42501`.
+- **Promovare la admin** (UPDATE `member_role`): daca in acelasi grup se adauga sau se promoveaza cineva chiar atunci, raspunsul e
+  `55P03` (`CHAT_MEMBRI_OCUPAT`, nimic schimbat) - ecranul spune "incearca din nou". Plafonul de 3 admini (de azi) da `P0001`.
 - **Inainte de migrare** ecranul trebuie sa mearga si fara coloanele / functia noua (lucrarea B).
 
 ## Cine ce poate
@@ -51,7 +53,8 @@ Calea server (functiile ERP, `service_role`) nu trece prin garzile clientului.
 - Proba locala (fara baza reala): `node supabase/tests/pglite/20270312a_chat_web_local.mjs` (aplicare + test, revenire, refuzuri, mutanti).
 - Verificari statice: `npx vitest run supabase/tests/20270312a_chat_web_migrare.test.js`.
 - Proba pe clona prin runner-ul real (aplicare, a doua aplicare refuzata, test, revenire = starea de dinainte, reaplicare, doua sesiuni
-  simultane pe plafonul de 200 de membri si pe cel de 3 admini, revenire finala):
+  simultane pe plafonul de 200 de membri si pe promovari, revenire finala; nu scrie nimic daca tinta nu e clona ceruta; secventele pot
+  ramane avansate):
   `CHAT312A_CLONA=da supabase/tests/20270312a_chat_web_clona.sh <dosar_jurnal> <system_identifier> [host] [port]`.
 - Migrarea si revenirea refuza (nimic schimbat) daca RLS-ul nu e activ pe tabelele chat-ului si pe `storage.objects`.
 - Dupa o revenire pe productie, runner-ul refuza aceeasi versiune: o reaplicare acolo cere o versiune noua (decizie separata).

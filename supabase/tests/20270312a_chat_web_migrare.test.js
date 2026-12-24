@@ -108,4 +108,12 @@ describe('20270312a chat web: forma pentru runner', () => {
       expect(MIG.slice(i, MIG.indexOf('AS $fn$', i))).toMatch(/SECURITY DEFINER SET search_path = public, pg_temp $/)
     }
   })
+  it('L06: promovarea ia lacatul membrilor DUPA rand, deci fara asteptare (ocupat = 55P03); adaugarea il asteapta (nu are randuri blocate)', () => {
+    const g = corpNou('trg_chat_members_garda'), v = corpNou('fn_chat_membru_nou_verifica')
+    const lacat = c => `hashtextextended('chat.membri:' || ${c}::text, 0)`
+    expect(g).toContain(`AND NOT pg_try_advisory_xact_lock(${lacat('OLD.chat_id')}) THEN` + NL + "    RAISE EXCEPTION 'CHAT_MEMBRI_OCUPAT' USING ERRCODE = '55P03';")
+    expect(g).not.toMatch(/pg_advisory(_xact)?_lock\(/)
+    expect(v).toContain(`PERFORM pg_advisory_xact_lock(${lacat('p_chat_id')});`)
+    expect(v).not.toContain('pg_try_advisory')
+  })
 })

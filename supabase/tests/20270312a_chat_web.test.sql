@@ -1,6 +1,7 @@
 -- Proba migrarii 20270312a (Chat Web Gazpet, baza de date): ca rolurile reale (authenticated cu JWT - sub in request.jwt.claim.sub SI in claims -,
 --   anon, service_role, postgres), pe o baza cu 20270312a APLICATA: clona (PostgreSQL 17) sau proba locala PGlite (supabase/tests/pglite/20270312a_chat_web_local.mjs).
--- DOAR PE CLONA / LOCAL. O singura tranzactie terminata cu ROLLBACK: nimic nu ramane. Date SINTETICE: conturi noi (auth.users + profiles,
+-- DOAR PE CLONA / LOCAL. O singura tranzactie terminata cu ROLLBACK: niciun rand nu ramane (secventele avanseaza, ca la orice
+--   tranzactie anulata; gaurile in id-uri sunt normale). Date SINTETICE: conturi noi (auth.users + profiles,
 --   e-mailuri @example.invalid, id-uri c312a000-*), chat-uri noi (nume TEST-CHAT-312A-*), mesaje si fisiere in ele; filtrele citesc doar
 --   id-urile sintetice (nicio citire de date reale).
 -- Fara meta-comenzi psql (acelasi fisier ruleaza si in proba locala). Rulare pe clona, ca postgres:

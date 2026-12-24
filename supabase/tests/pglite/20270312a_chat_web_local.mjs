@@ -209,7 +209,7 @@ const MUTANTI = [
   ['implicitele membrului nou neimpuse', () => inloc(fn('trg_chat_members_garda'), 'NEW.muted := false;', 'NULL;')],
   ['adaugare fara cont activ', () => inloc(fn('fn_chat_membru_nou_verifica'), "RAISE EXCEPTION 'CHAT_MEMBRU_INVALID' USING ERRCODE = 'PT400';", 'NULL;')],
   ['adaugare fara lacat (L01)', () => inloc(fn('fn_chat_membru_nou_verifica'), "PERFORM pg_advisory_xact_lock(hashtextextended('chat.membri:' || p_chat_id::text, 0));", 'NULL;')],
-  ['promovare fara lacat (L01)', () => inloc(fn('trg_chat_members_garda'), "PERFORM pg_advisory_xact_lock(hashtextextended('chat.membri:' || OLD.chat_id::text, 0));", 'NULL;')],
+  ['promovare fara lacat (L01)', () => inloc(fn('trg_chat_members_garda'), "AND NOT pg_try_advisory_xact_lock(hashtextextended('chat.membri:' || OLD.chat_id::text, 0)) THEN", 'AND false THEN')],
   ['adaugare fara plafon', () => inloc(fn('fn_chat_membru_nou_verifica'), '>= 200', '>= 100000')],
   ['adaugare de catre orice membru', () => {
     const t = fn('fn_chat_membru_nou_verifica'), v = 'NOT (public.fn_is_chat_admin(p_chat_id, v_uid) OR public.fn_is_app_owner(v_uid))'
