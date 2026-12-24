@@ -58,6 +58,13 @@ Calea server (functiile ERP, `service_role`) nu trece prin garzile clientului.
   e clona ceruta; sterge doar randurile rularii; starea comparata = `supabase/tests/20270312a_chat_web_stare.sql`; secventele pot
   ramane avansate):
   `CHAT312A_CLONA=da supabase/tests/20270312a_chat_web_clona.sh <dosar_jurnal> <system_identifier> [host] [port]`.
+  Inainte de orice scriere verifica drepturile lui postgres cu care scrie si curata (`auth.users` SELECT / INSERT / DELETE etc.;
+  lipsa = mesaj clar, iesire 1). Ultima linie a jurnalului poarta codul: `[iesire 0]` verde, `[iesire 1]` picat cu clona la loc,
+  `[iesire 3]` clona NU e la loc; codul fiecarei rulari a runner-ului apare in jurnal (`[runner ... -> cod N]`).
+- Functiile de azi ale chat-ului: definitiile EXACTE din productie (`pg_get_functiondef`, base64, cu spatiile de la final de rand) stau in
+  `supabase/tests/fixtures/20270312a_chat_functii_exact.txt`. Scheletul de test le creeaza din ele, amprentele migrarii / revenirii vin din
+  ele (testul static le compara), migrarea le cere identice octet cu octet, iar revenirea reface `fn_chat_mark_read` din ele si verifica
+  toate cele 7, octet cu octet.
 - Migrarea si revenirea refuza (nimic schimbat) daca RLS-ul nu e activ pe tabelele chat-ului si pe `storage.objects`.
 - Dupa o revenire pe productie, runner-ul refuza aceeasi versiune: o reaplicare acolo cere o versiune noua (decizie separata).
 

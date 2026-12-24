@@ -7,6 +7,7 @@
 //   t3  mutanti peste starea migrata (fiecare slabeste O regula); testul SQL trebuie sa pice pe fiecare. Un mutant care nu se poate aplica = INVALID
 //   t4  comparatia de stare a probei pe clona (20270312a_chat_web_stare.sql): fiecare categorie declarata schimbata -> alt md5
 // Iesire: linii "OK ..." / "NU ..." si la final "VERDICT ... esec=<n>"; cod 1 la orice esec.
+import { createHash } from 'node:crypto'
 import { ROOT, citeste, bazaChat, aplica, revino, caRunner, F_MIG, F_REV, F_TEST, NUME } from './20270312a_chat_web_baza.mjs'
 
 // o eroare neasteptata: doar mesajul (fara textul uriase al interogarii), cod 1
@@ -17,6 +18,18 @@ const ruleaza = t => alese.length === 0 || alese.includes(t)
 let esec = 0, n = 0
 const ok = (c, m) => { n++; if (c) console.log('OK  ' + m); else { esec++; console.log('NU  ' + m) } }
 const MIG = citeste(F_MIG), REV = citeste(F_REV), TEST = citeste(F_TEST)
+const md5 = s => createHash('md5').update(s, 'utf8').digest('hex')
+const b64 = s => Buffer.from(s, 'utf8').toString('base64')
+// definitiile EXACTE de azi (pg_get_functiondef din productie, fixture-ul): semnatura -> text; comparate octet cu octet
+const EXACT = Object.fromEntries(citeste('supabase/tests/fixtures/20270312a_chat_functii_exact.txt').split('\n').filter(Boolean)
+  .map(l => l.split(' ')).map(([s, , , b]) => [s, Buffer.from(b, 'base64').toString('utf8')]))
+const SEMN = Object.keys(EXACT)
+// semnaturile ale caror definitii difera de export (lista goala = toate identice, octet cu octet)
+const defDiferite = async db => {
+  await db.exec('RESET ROLE')
+  const r = (await db.query(`SELECT ${SEMN.map((s, i) => `pg_get_functiondef(to_regprocedure('public.${s}')) AS f${i}`).join(', ')}`)).rows[0]
+  return SEMN.filter((s, i) => r['f' + i] !== EXACT[s])
+}
 
 // date "de azi" (sintetice, NU reale): 3 chat-uri, 20 de membri, 23 de mesaje, 2 poze; un owner
 const DATE_AZI = `
@@ -55,6 +68,8 @@ async function stare(db) {
     (SELECT string_agg(p.proname || '=' || coalesce(obj_description(p.oid, 'pg_proc'), '-'), ' | ' ORDER BY p.proname) FROM pg_proc p WHERE p.proname LIKE 'fn_izo_porti%') AS iz,
     (SELECT string_agg(row(b.*)::text, ' | ' ORDER BY b.id) FROM storage.buckets b) AS bk,
     (SELECT string_agg(p.proname, ',' ORDER BY p.proname) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace) AS fn,
+    (SELECT string_agg(pg_get_functiondef(p.oid), chr(30) ORDER BY p.oid::regprocedure::text COLLATE "C") FROM pg_proc p
+      WHERE p.oid IN (${SEMN.map(s => `to_regprocedure('public.${s}')`).join(', ')})) AS def,
     public.fn_izo_porti_lipsa()::text AS lipsa`)).rows[0]
   await db.exec('DROP FUNCTION pg_temp.chat_web_amprenta(); DROP FUNCTION pg_temp.chat_web_piese(); DROP FUNCTION pg_temp.chat_web_date(); RESET search_path')
   return r
@@ -79,6 +94,7 @@ if (ruleaza('t1')) {
   console.log('--- t1: aplicare + test SQL')
   const db = await bazaCuDate()
   const inainte = await stare(db)
+  ok((await defDiferite(db)).length === 0, 't1 scheletul: cele 7 functii de azi = exportul exact, octet cu octet (pg_get_functiondef)')
   // ecranul vechi INAINTE de migrare (forma de azi): crearea directa a unui grup cu RETURNING pica deja pentru un cont care nu e owner
   // (randul nou nu trece politica de citire: nu e inca membru); pentru owner merge. Migrarea nu strica deci o cale care merge azi.
   const creareVeche = async uid => {
@@ -98,6 +114,8 @@ if (ruleaza('t1')) {
   ok(dupa.d === inainte.d, 't1 datele de azi neatinse (3 chat-uri, 20 membri, 23 mesaje, pozele)')
   ok(inainte.d.startsWith('3:') && /\| 20:/.test(inainte.d) && /\| 23:/.test(inainte.d), 't1 datele sintetice de azi au formele asteptate: ' + inainte.d.replace(/:[0-9a-f]{32}/g, ''))
   ok(dupa.lipsa === '{}', 't1 portile Izometrie verzi dupa')
+  const dif1 = await defDiferite(db)
+  ok(JSON.stringify(dif1) === JSON.stringify(['fn_chat_mark_read(bigint)']), 't1 dupa aplicare: doar fn_chat_mark_read schimbata, celelalte 6 = exportul exact (' + dif1.join(', ') + ')')
   const r = await testSql(db)
   for (const x of r.nu) console.log('    ' + x)
   if (r.eroare) console.log('    eroare: ' + r.eroare)
@@ -117,6 +135,8 @@ if (ruleaza('t2')) {
     await revino(db)
     const rev = await stare(db)
     for (const k of Object.keys(inainte)) ok(rev[k] === inainte[k], `t2 dupa revenire ${k} = starea de dinainte`)
+    const dif2 = await defDiferite(db)
+    ok(dif2.length === 0, 't2 dupa revenire: cele 7 functii de azi = exportul exact, octet cu octet' + (dif2.length ? ' (difera: ' + dif2.join(', ') + ')' : ''))
     // a doua revenire: refuzata (migrarea nu mai e aplicata), nimic schimbat
     await asteaptaRefuz(revino(db), /20270312a revenire/, 't2 a doua revenire refuzata')
     ok(JSON.stringify(await stare(db)) === JSON.stringify(rev), 't2 a doua revenire n-a schimbat nimic')
@@ -155,11 +175,26 @@ if (ruleaza('t2')) {
       await db.exec(undo || `COMMENT ON FUNCTION public.fn_chat_creeaza(text, text, text, uuid[]) IS '${comentariu.replace(/'/g, "''")}'`)
       ok(JSON.stringify(await stare(db)) === JSON.stringify(s0), `t2 deriva (${nume}): starea refacuta pentru pasul urmator`)
     }
+    // o revenire care ar reface fn_chat_mark_read altfel decat exportul (fara spatiul de la final de rand = exportul vechi; sau alt antet cu
+    // acelasi corp, pe care piesele nu-l vad): POST-ul o refuza, nimic schimbat
+    {
+      const bun = EXACT['fn_chat_mark_read(bigint)']
+      const unic = (t, v, n) => { const k = t.split(v).length - 1; if (k !== 1) throw new Error(`t2: "${v.slice(0, 40)}" apare de ${k} ori`); return t.replace(v, n) }
+      for (const [nume, rau, re] of [['corpul fara spatiul de la final de rand', bun.replace(/ +\n/g, '\n'), /revenire post: functii/],
+        ['acelasi corp, alt antet (COST)', unic(bun, ' SECURITY DEFINER\n', ' SECURITY DEFINER\n COST 5\n'), /revenire post: definitiile functiilor de azi/]]) {
+        ok(rau !== bun, `t2 revenirea mutata (${nume}): definitia e alta`)
+        const R2 = unic(unic(REV, b64(bun), b64(rau)), `IF md5(v_def) <> '${md5(bun)}'`, `IF md5(v_def) <> '${md5(rau)}'`)
+        const s0 = await stare(db)
+        await asteaptaRefuz(revino(db, R2), re, `t2 revenirea mutata (${nume}): refuzata`)
+        ok(JSON.stringify(await stare(db)) === JSON.stringify(s0), `t2 revenirea mutata (${nume}): nimic schimbat`)
+      }
+    }
     // revenirea fara marcaj = refuzata
     await asteaptaRefuz(revino(db, REV, { marcaj: false }), /garda start/, 't2 revenirea fara marcaj refuzata')
     await revino(db)
     const fin = await stare(db)
     for (const k of Object.keys(inainte)) ok(fin[k] === inainte[k], `t2 revenirea finala: ${k} = starea de dinainte` + (fin[k] === inainte[k] ? '' : ` (gasit ${String(fin[k]).slice(0, 200)}; astepta ${String(inainte[k]).slice(0, 200)})`))
+    ok((await defDiferite(db)).length === 0, 't2 revenirea finala: cele 7 functii de azi = exportul exact, octet cu octet')
     if (fin.d !== inainte.d) console.log((await db.query(`SELECT string_agg(row(c.*)::text, ' # ' ORDER BY c.id) AS c, (SELECT string_agg(row(o.id, o.name, o.owner_id, o.metadata)::text, ' # ') FROM storage.objects o) AS o FROM public.internal_chats c`)).rows[0])
     await db.close()
   }
@@ -172,7 +207,12 @@ if (ruleaza('t2')) {
     ok(JSON.stringify(await stare(db)) === JSON.stringify(s0), 't2 refuzurile garzii n-au schimbat nimic')
     await db.close()
     for (const [nume, sql, re] of [
-      ['corpul fn_chat_mark_read altul', `CREATE OR REPLACE FUNCTION public.fn_chat_mark_read(p_chat_id bigint) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path TO 'public', 'pg_temp' AS $f$ BEGIN NULL; END $f$`, /functii|fn_chat_mark_read/],
+      // defectul gasit la proba pe clona: corpurile de azi fara spatiile de la final de rand (exportul vechi, prin afisare text)
+      ['cele 4 functii cu corpul exportului vechi (fara spatiile de la final de rand)', ['fn_chat_total_unread()', 'fn_enforce_max_3_admins()',
+        'fn_is_chat_admin(bigint,uuid)', 'fn_is_chat_member(bigint,uuid)'].map(s => EXACT[s].replace(/ +\n/g, '\n')).join(';\n'), /functii nu are forma de azi/],
+      ['fn_is_chat_member cu un singur spatiu final scos', EXACT['fn_is_chat_member(bigint,uuid)'].replace('chat_members \n', 'chat_members\n'), /functii nu are forma de azi/],
+      ['fn_is_app_owner: acelasi corp, alt COST (doar definitia completa il vede)', 'ALTER FUNCTION public.fn_is_app_owner(uuid) COST 5', /definitiile complete ale functiilor de azi/],
+      ['corpul fn_chat_mark_read altul',`CREATE OR REPLACE FUNCTION public.fn_chat_mark_read(p_chat_id bigint) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path TO 'public', 'pg_temp' AS $f$ BEGIN NULL; END $f$`, /functii|fn_chat_mark_read/],
       ['alta politica Storage numeste chat-imagini', `CREATE POLICY strain_chat ON storage.objects FOR SELECT TO authenticated USING (bucket_id = 'chat-imagini')`, /alta politica Storage/],
       ['bucket-ul are deja limite', `UPDATE storage.buckets SET file_size_limit = 1 WHERE id = 'chat-imagini'`, /bucket/],
       ['o politica a chat-ului schimbata', `DROP POLICY chats_insert_authenticated ON public.internal_chats; CREATE POLICY chats_insert_authenticated ON public.internal_chats FOR INSERT TO authenticated WITH CHECK (true)`, /politici/],

@@ -1,8 +1,10 @@
 // Chat Web Gazpet, lucrarea A (20270312a): verificari statice ale livrarii (fara baza de date).
 // (1) Blocurile PIESE_CHAT / AMPRENTA_CHAT / DATE_CHAT identice octet cu octet in migrare si in revenire (aceeasi definitie a "formei").
 // (2) Constantele: C_INAINTE si C_DUPA identice in migrare si in revenire; md5-urile corpurilor din C_DUPA = md5-ul corpurilor scrise in
-//     migrare (o functie editata fara constante regenerate = vazuta aici, nu abia la aplicare); corpul de azi al fn_chat_mark_read (exportul,
-//     cu spatiul de la final de rand) = constanta din migrare = cea din C_INAINTE = cea din revenire.
+//     migrare (o functie editata fara constante regenerate = vazuta aici, nu abia la aplicare). Functiile de azi: TOATE amprentele (C_INAINTE,
+//     C_DUPA pentru cele neatinse, c_mark_read_vechi, DEF_CHAT) si definitia refacuta de revenire vin din fixture-ul cu definitiile EXACTE din
+//     productie (supabase/tests/fixtures/20270312a_chat_functii_exact.txt, pg_get_functiondef in base64); scheletul de test le creeaza din
+//     aceleasi randuri. (Defectul gasit la proba pe clona: exportul vechi, prin afisare text, pierduse spatiile de la final de rand.)
 // (3) Forma fisierelor pentru runner (scripts/livrare_migrare.sh + livrare_validator.py): fara CR, fara BOM, fara backslash, fara BEGIN / COMMIT,
 //     garda pe marcajul cu numele exact, SET LOCAL search_path in forma acceptata; ritualul portilor Izometrie (cele 5 stampile + PRE / POST).
 // Comportamentul pe BD (roluri, mesaje, membri, fisiere, revenire, mutanti): supabase/tests/pglite/20270312a_chat_web_local.mjs + supabase/tests/20270312a_chat_web.test.sql.
@@ -38,13 +40,85 @@ const corpMarkReadNou = () => {
   const a = MIG.indexOf('AS $function$', i) + 'AS $function$'.length
   return MIG.slice(a, MIG.indexOf('$function$;', a))
 }
-// corpul de azi (exportul productiei 24.12.2026): randul UPDATE se termina cu un spatiu
-const CORP_AZI = [NL + 'BEGIN', '  UPDATE public.chat_members ', '  SET last_read_at = now()', '  WHERE chat_id = p_chat_id AND user_id = auth.uid();', 'END;', ''].join(NL)
-const functii = c => Object.fromEntries(c.functii.split(/,(?=[a-z_]+\()/).map(x => { const [sem, h] = x.split(':'); return [sem, h] }))
+// cifrele intra in nume (fn_enforce_max_3_admins); o semnatura nedespartita = cheie lipsa, deci comparatiile de mai jos cer si cheile
+const functii = c => Object.fromEntries(c.functii.split(/,(?=[a-z0-9_]+\()/).map(x => { const [sem, h] = x.split(':'); return [sem, h] }))
+// definitiile EXACTE de azi: pg_get_functiondef din productie (exportul coordonatoarei 24.12.2026, octet cu octet, base64), copiate ca fixture
+// (doar definitii de functii, fara date). Randul: <semnatura> <md5 corp fara CR> <are CR> <base64>
+const F_FIX = 'supabase/tests/fixtures/20270312a_chat_functii_exact.txt', F_SCH = 'supabase/tests/20270312a_chat_web_schelet.sql'
+const FIX_TEXT = brut(F_FIX), SCH = brut(F_SCH)
+const FIX = FIX_TEXT.split(NL).filter(Boolean).map(l => {
+  const [sem, h, cr, b64, ...rest] = l.split(' ')
+  const def = Buffer.from(b64, 'base64').toString('utf8')
+  // prosrc = textul dintre AS $function$ si $function$ (pg_get_functiondef)
+  const m = /\nAS \$function\$([\s\S]*)\$function\$\n$/.exec(def)
+  return { sem, h, cr, b64, rest, def, corp: m ? m[1] : null }
+})
+const EXACT = Object.fromEntries(FIX.map(x => [x.sem, x]))
+const SEMN_AZI = ['fn_chat_mark_read(bigint)', 'fn_chat_total_unread()', 'fn_chat_touch_on_message()', 'fn_enforce_max_3_admins()', 'fn_is_app_owner(uuid)',
+  'fn_is_chat_admin(bigint,uuid)', 'fn_is_chat_member(bigint,uuid)']
+const NEATINSE = SEMN_AZI.filter(s => s !== 'fn_chat_mark_read(bigint)')
+
+describe('20270312a chat web: definitiile exacte de azi (fixture)', () => {
+  it('fixture-ul: 7 functii, fara CR, md5-ul corpului = cel calculat din definitie, base64 = definitia', () => {
+    expect(FIX_TEXT.includes(CR)).toBe(false)
+    expect(FIX.map(x => x.sem).sort()).toEqual([...SEMN_AZI].sort())
+    for (const x of FIX) {
+      expect(x.rest, x.sem).toEqual([])
+      expect(x.cr, x.sem).toBe('false')
+      expect(x.def.includes(CR), x.sem).toBe(false)
+      expect(x.corp, x.sem).not.toBeNull()
+      expect(md5(x.corp.split(CR).join('')), x.sem).toBe(x.h)
+      expect(Buffer.from(x.def, 'utf8').toString('base64'), x.sem).toBe(x.b64)
+      expect(x.def.startsWith('CREATE OR REPLACE FUNCTION public.' + x.sem.split('(')[0] + '('), x.sem).toBe(true)
+    }
+    // corpurile de productie au spatii la final de rand (de aici defectul exportului vechi, prin afisare text)
+    for (const s of ['fn_chat_mark_read(bigint)', 'fn_chat_total_unread()', 'fn_enforce_max_3_admins()', 'fn_is_chat_admin(bigint,uuid)', 'fn_is_chat_member(bigint,uuid)']) {
+      expect(/ \n/.test(EXACT[s].corp), s).toBe(true)
+    }
+  })
+  it('C_INAINTE (migrare + revenire): md5-ul fiecarui corp de azi = fixture-ul', () => {
+    for (const t of [MIG, REV]) {
+      const f = functii(constanta(t, 'c_inainte'))
+      expect(Object.keys(f).sort()).toEqual([...SEMN_AZI].sort())
+      for (const s of SEMN_AZI) expect(f[s], s).toBe(EXACT[s].h)
+    }
+  })
+  it('C_DUPA (migrare + revenire): functiile neatinse au md5-ul din fixture', () => {
+    for (const t of [MIG, REV]) {
+      const f = functii(constanta(t, 'c_dupa'))
+      for (const s of NEATINSE) expect(f[s], s).toBe(EXACT[s].h)
+    }
+  })
+  it('migrarea: c_mark_read_vechi = md5-ul corpului de azi din fixture', () => {
+    expect(MIG).toContain(`c_mark_read_vechi CONSTANT text := '${EXACT['fn_chat_mark_read(bigint)'].h}';`)
+  })
+  it('DEF_CHAT (identic in migrare si revenire): constanta = md5(pg_get_functiondef) al fiecarei definitii din fixture, in ordinea C', () => {
+    expect(bloc(REV, 'DEF_CHAT v1')).toBe(bloc(MIG, 'DEF_CHAT v1'))
+    const b = bloc(MIG, 'DEF_CHAT v1')
+    const lista = [...b.slice(b.indexOf('ARRAY[') + 6, b.indexOf(']::text[]')).matchAll(/'([^']*)'/g)].map(x => x[1])
+    const asteptat = [...SEMN_AZI].sort((a, c) => (a < c ? -1 : a > c ? 1 : 0)).map(s => s + ':' + md5(EXACT[s].def))
+    expect(lista).toEqual(asteptat)
+  })
+  it('revenirea reface fn_chat_mark_read din definitia exacta (acelasi base64, garda pe md5-ul definitiei)', () => {
+    const x = EXACT['fn_chat_mark_read(bigint)']
+    expect(REV).toContain(`v_def text := convert_from(decode('${x.b64}', 'base64'), 'UTF8');`)
+    expect(REV).toContain(`IF md5(v_def) <> '${md5(x.def)}' THEN`)
+    expect(REV).toContain('  EXECUTE v_def;')
+    // POST: toate cele 7, octet cu octet
+    expect(REV).toContain('IF pg_temp.chat_web_def() IS DISTINCT FROM pg_temp.chat_web_def_azi() THEN')
+    expect(MIG).toContain('IF pg_temp.chat_web_def() IS DISTINCT FROM pg_temp.chat_web_def_azi() THEN')
+  })
+  it('scheletul: cele 7 functii vin din aceleasi randuri ale fixture-ului (nu scrise de mana)', () => {
+    for (const x of FIX) expect(SCH, x.sem).toContain(`('${x.sem}', '${x.h}', '${x.b64}')`)
+    expect(SCH.split(`convert_from(decode(x.b, 'base64'), 'UTF8') AS def FROM (VALUES`).length - 1).toBe(1)
+    expect(SCH).toContain('OR pg_get_functiondef(to_regprocedure(' + "'public.' || r.sig)) IS DISTINCT FROM r.def THEN")
+    for (const s of SEMN_AZI) expect(SCH, s).not.toContain('FUNCTION public.' + s.split('(')[0] + '(')
+  })
+})
 
 describe('20270312a chat web: blocuri si constante', () => {
-  it('PIESE / AMPRENTA / DATE identice in migrare si revenire', () => {
-    for (const b of ['PIESE_CHAT v1', 'AMPRENTA_CHAT v1', 'DATE_CHAT v1']) expect(bloc(REV, b)).toBe(bloc(MIG, b))
+  it('PIESE / AMPRENTA / DATE / DEF identice in migrare si revenire', () => {
+    for (const b of ['PIESE_CHAT v1', 'AMPRENTA_CHAT v1', 'DATE_CHAT v1', 'DEF_CHAT v1']) expect(bloc(REV, b)).toBe(bloc(MIG, b))
   })
   it('C_INAINTE si C_DUPA identice in migrare si revenire, cu aceleasi chei', () => {
     expect(constanta(REV, 'c_inainte')).toEqual(constanta(MIG, 'c_inainte'))
@@ -64,17 +138,10 @@ describe('20270312a chat web: blocuri si constante', () => {
     // functiile de azi neatinse: acelasi md5 inainte si dupa
     const i = functii(constanta(MIG, 'c_inainte'))
     for (const sem of ['fn_chat_total_unread()', 'fn_chat_touch_on_message()', 'fn_enforce_max_3_admins()', 'fn_is_app_owner(uuid)', 'fn_is_chat_admin(bigint,uuid)', 'fn_is_chat_member(bigint,uuid)']) {
+      expect(f[sem], sem).toMatch(/^[0-9a-f]{32}$/)
       expect(f[sem], sem).toBe(i[sem])
     }
-  })
-  it('corpul de azi al fn_chat_mark_read: exportul = constanta migrarii = C_INAINTE = revenirea', () => {
-    const h = md5(CORP_AZI)
-    expect(h).toBe('19081ee69be75e3949a3c6b1cfd23cb1')
-    expect(MIG).toContain(`c_mark_read_vechi CONSTANT text := '${h}';`)
-    expect(functii(constanta(MIG, 'c_inainte'))['fn_chat_mark_read(bigint)']).toBe(h)
-    expect(REV).toContain(`IF md5(v_corp) <> '${h}' THEN`)
-    // revenirea il construieste cu chr(32) la finalul randului UPDATE (un editor nu-l poate taia in tacere)
-    expect(REV).toContain("|| '  UPDATE public.chat_members' || chr(32) || chr(10)")
+    expect(Object.keys(f)).toHaveLength(13)
   })
 })
 

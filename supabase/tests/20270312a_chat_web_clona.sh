@@ -3,7 +3,9 @@
 # CHAT312A_CLONA=da obligatoriu; system_identifier dat ca argument si verificat INAINTE de orice scriere si de armarea curatarii. Clona e
 # folosita EXCLUSIV de proba cat ruleaza (nicio alta sesiune nu scrie in chat / auth / storage); proba nu se bazeaza pe asta pentru stergeri.
 # Ruleaza din radacina repo-ului, ca postgres.
-#   P. pre-verificari (nimic scris): clona corecta, migrarea neaplicata, istoricul runner-ului fara 20270312*; un identificator unic al
+#   P. pre-verificari (nimic scris): clona corecta, drepturile lui postgres cu care proba scrie si curata (auth.users SELECT / INSERT /
+#      DELETE, profiles, grupuri, membri, istoricul runner-ului; lipsa = mesaj clar, iesire 1), migrarea neaplicata, istoricul runner-ului
+#      fara 20270312*; un identificator unic al
 #      rularii RUN (6 hex) intra in id-urile conturilor (c312a000-0000-4000-8002-<RUN>xxxxxx), in e-mailuri, in numele si descrierea
 #      grupurilor si in numele aplicatiei sesiunilor; zero urme cu RUN; abia apoi se armeaza curatarea;
 #   0. starea de azi: crearea veche a unui grup (insert direct + RETURNING) pica deja pentru un cont care nu e owner (tranzactie anulata);
@@ -28,9 +30,10 @@
 # Reaplicarea dupa o revenire pe PRODUCTIE: runner-ul refuza versiunea deja inregistrata (11) -> versiune noua, decizie separata.
 # Utilizare: CHAT312A_CLONA=da supabase/tests/20270312a_chat_web_clona.sh <dir_jurnal> <system_identifier> [host] [port]
 # Iesire: 0 = PROBA VERDE; 1 = proba picata, clona la loc; 3 = clona NU e la loc (vezi jurnalul).
+# Codul de iesire e scris si in jurnal, pe ultima linie ("... [iesire N]"), pe orice cale (pre-verificari, picare, verde, intrerupere).
 set -u
 J=${1:?dir jurnal}; SIST=${2:?system_identifier al clonei}; H=${3:-127.0.0.1}; P=${4:-5434}
-[ "${CHAT312A_CLONA:-}" = da ] || { echo "PICAT: seteaza CHAT312A_CLONA=da (doar pe clona)"; exit 1; }
+[ "${CHAT312A_CLONA:-}" = da ] || { echo "PICAT: seteaza CHAT312A_CLONA=da (doar pe clona) [iesire 1]"; exit 1; }
 mkdir -p "$J"; LOG="$J/proba_20270312a.log"; : > "$LOG"
 unset PGPASSWORD; export PGCLIENTENCODING=UTF8
 Q="psql -X -q -At -v ON_ERROR_STOP=1 -h $H -p $P -U postgres -d postgres"
@@ -38,8 +41,12 @@ M=supabase/migrations/20270312a_chat_web_baza.sql; R=supabase/revenire/20270312a
 F_STARE=supabase/tests/20270312a_chat_web_stare.sql
 VM=20270312100000; VR=20270312100001
 log(){ echo "[$(date +%H:%M:%S)] $*" | tee -a "$LOG"; }
+# iesirea: ultima linie a jurnalului poarta codul (0 = verde, 1 = picat cu clona la loc, 3 = clona NU e la loc)
+iesi(){ local c=$1; shift; log "$* [iesire $c]"; exit "$c"; }
+# runner-ul: codul lui intra in jurnal (vizibil la orice pas), apoi e intors apelantului
 run(){ bash scripts/livrare_migrare.sh --migrare "$1" --sha256 "$(sha256sum "$1" | cut -d' ' -f1)" --versiune "$2" --tinta-db postgres --tinta-sistem "$SIST" \
-    --tinta-host "$H" --tinta-port "$P" --user postgres >>"$LOG" 2>&1; echo $?; }
+    --tinta-host "$H" --tinta-port "$P" --user postgres >>"$LOG" 2>&1; local rc=$?
+  echo "[runner ${1##*/} v$2 -> cod $rc]" >> "$LOG"; echo $rc; }
 istoric(){ $Q -c "SELECT count(*) FROM supabase_migrations.schema_migrations WHERE version IN ('$VM','$VR')"; }
 aplicata(){ $Q -c "SELECT (to_regprocedure('public.fn_chat_creeaza(text,text,text,uuid[])') IS NOT NULL)::text"; }
 stare(){ $Q -f "$F_STARE"; }
@@ -49,11 +56,21 @@ testsql(){ psql -X -q -v ON_ERROR_STOP=1 -h "$H" -p "$P" -U postgres -d postgres
   [ $rc -eq 0 ] && grep -qE 'TEST 20270312a: verificari=[0-9]+ esec=0' "$J/test_$1.out"; }
 
 # ---------- P. pre-verificari: NIMIC scris, curatarea inca nearmata ----------
-[ "$($Q -c "SELECT system_identifier FROM pg_control_system()")" = "$SIST" ] || { log "PICAT: nu e clona ceruta ($SIST) - nimic atins"; exit 1; }
-[ "$(aplicata)" = false ] || { log "PICAT: 20270312a e deja aplicata pe clona - nimic atins"; exit 1; }
-[ "$(istoric)" = 0 ] || { log "PICAT: istoricul runner-ului are deja $VM / $VR - nimic atins"; exit 1; }
+[ "$($Q -c "SELECT system_identifier FROM pg_control_system()")" = "$SIST" ] || iesi 1 "PICAT: nu e clona ceruta ($SIST) - nimic atins"
+# drepturile cu care proba scrie si curata ca postgres (fixture-ul sintetic: conturi, profiluri, grupuri, membri; curatarea istoricului runner-ului).
+# Pe productie postgres le are; pe o clona pot lipsi (auth.users e al altui rol). Fiecare drept verificat SEPARAT (o lista in
+# has_table_privilege = oricare dintre ele); interogarea picata = refuz, nu "fara lipsuri".
+LIPSA=$($Q -c "SELECT coalesce(string_agg(x.t || ' ' || x.p, ', ' ORDER BY x.t, x.p), '') FROM (VALUES
+    ('auth.users', 'SELECT'), ('auth.users', 'INSERT'), ('auth.users', 'DELETE'),
+    ('public.profiles', 'SELECT'), ('public.profiles', 'INSERT'), ('public.profiles', 'UPDATE'), ('public.profiles', 'DELETE'),
+    ('public.internal_chats', 'INSERT'), ('public.internal_chats', 'DELETE'), ('public.chat_members', 'INSERT'),
+    ('supabase_migrations.schema_migrations', 'SELECT'), ('supabase_migrations.schema_migrations', 'DELETE')) x(t, p)
+  WHERE CASE WHEN to_regclass(x.t) IS NULL THEN true ELSE NOT has_table_privilege(x.t, x.p) END" 2>>"$LOG") || iesi 1 "PICAT: drepturile lui postgres nu se pot citi - nimic atins"
+[ -z "$LIPSA" ] || iesi 1 "PICAT: postgres nu are pe clona drepturile cu care proba scrie si curata: $LIPSA (pe productie le are; pe clona se dau lui postgres inainte de proba) - nimic atins"
+[ "$(aplicata)" = false ] || iesi 1 "PICAT: 20270312a e deja aplicata pe clona - nimic atins"
+[ "$(istoric)" = 0 ] || iesi 1 "PICAT: istoricul runner-ului are deja $VM / $VR - nimic atins"
 RUN=$($Q -c "SELECT substr(md5(random()::text || clock_timestamp()::text || pg_backend_pid()::text), 1, 6)")
-[[ "$RUN" =~ ^[0-9a-f]{6}$ ]] || { log "PICAT: identificatorul rularii - nimic atins"; exit 1; }
+[[ "$RUN" =~ ^[0-9a-f]{6}$ ]] || iesi 1 "PICAT: identificatorul rularii - nimic atins"
 CONC="c312a000-0000-4000-8002-$RUN"; TOKEN="proba 312a $RUN"
 N200="TEST-CHAT-312A-$RUN-200"; NADM="TEST-CHAT-312A-$RUN-ADM"; NVECHI="TEST-CHAT-312A-$RUN-vechi"; NCREARE="TEST-CHAT-312A-$RUN-creare"
 APP_A="c312a_a_$RUN"; APP_B="c312a_b_$RUN"; APP_S="c312a_s_$RUN"
@@ -63,8 +80,8 @@ MAIL="c312a-$RUN-%@example.invalid"
 urme(){ $Q -c "SELECT (SELECT count(*) FROM auth.users WHERE id::text LIKE '${CONC}%' OR email LIKE '$MAIL')
   + (SELECT count(*) FROM public.profiles WHERE id::text LIKE '${CONC}%')
   + (SELECT count(*) FROM public.internal_chats WHERE name LIKE 'TEST-CHAT-312A-$RUN-%' OR description = '$TOKEN')"; }
-[ "$(urme)" = 0 ] || { log "PICAT: exista deja randuri cu identificatorul $RUN - nimic atins"; exit 1; }
-S0=$(stare); [[ "$S0" =~ ^[0-9a-f]{32}$ ]] || { log "PICAT: starea de pornire nu se poate citi - nimic atins"; exit 1; }
+[ "$(urme)" = 0 ] || iesi 1 "PICAT: exista deja randuri cu identificatorul $RUN - nimic atins"
+S0=$(stare); [[ "$S0" =~ ^[0-9a-f]{32}$ ]] || iesi 1 "PICAT: starea de pornire nu se poate citi - nimic atins"
 log "rularea $RUN; starea de pornire: $S0"
 
 # ---------- curatarea unica (armata doar dupa pre-verificari) ----------
@@ -97,10 +114,10 @@ curata(){
     log "ATENTIE: dupa curatare: urme=$(urme) istoric=$(istoric), starea $(stare) (pornire $S0); clona NU e la loc"; rc=3
   fi
   if [ $rc = 0 ] && [ $VERDE = 1 ]; then
-    log "PROBA VERDE 20270312a (rularea $RUN: starea comparata = cea de pornire, zero urme, istoricul curatat; secventele pot fi avansate)"; exit 0
+    iesi 0 "PROBA VERDE 20270312a (rularea $RUN: starea comparata = cea de pornire, zero urme, istoricul curatat; secventele pot fi avansate)"
   fi
-  [ $rc = 0 ] && { log "proba PICATA, clona la loc"; exit 1; }
-  exit $rc
+  [ $rc = 0 ] && iesi 1 "proba PICATA, clona la loc"
+  iesi "$rc" "proba PICATA, clona NU e la loc (vezi ATENTIE mai sus)"
 }
 pica(){ log "PICAT: $*"; curata; }
 trap 'curata' EXIT

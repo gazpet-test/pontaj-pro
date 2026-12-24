@@ -5,7 +5,8 @@
 --   * auth.users (doar coloanele citite: id, email, deleted_at, banned_until) si public.profiles (id, email, name, role, is_owner);
 --   * internal_chats / chat_members / chat_messages + secventele, triggerele tg_max_3_admins / tg_chat_touch_on_message, v_chat_list;
 --   * functiile fn_is_app_owner / fn_is_chat_admin / fn_is_chat_member / fn_chat_mark_read / fn_chat_total_unread / fn_chat_touch_on_message /
---     fn_enforce_max_3_admins - corpurile VERBATIM din export (fara CR);
+--     fn_enforce_max_3_admins - definitiile EXACTE (pg_get_functiondef din productie, base64, cu spatiile de la final de rand; fixture-ul
+--     supabase/tests/fixtures/20270312a_chat_functii_exact.txt), verificate octet cu octet la creare;
 --   * politicile de azi pe cele 3 tabele si pe storage.objects (chat_imagini_read / chat_imagini_upload: doar autentificare);
 --   * Storage in forma Supabase (forma din supabase/tests/20270307c_poze_upload_schelet.sql): storage.buckets, storage.objects (cu owner_id),
 --     cheia (bucket_id, name), RLS activ pe ambele, clientii cu drepturi pe tabele (politicile decid), garda protect_delete; bucket-ul
@@ -21,16 +22,6 @@ CREATE TABLE public.profiles (id uuid PRIMARY KEY REFERENCES auth.users(id) ON D
   is_owner boolean NOT NULL DEFAULT false);
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 CREATE POLICY profiles_select_autentificat ON public.profiles FOR SELECT TO authenticated USING (auth.uid() IS NOT NULL);
-
--- --- functiile de azi (VERBATIM din export) ------------------------------------------------------------------------------------------------
-CREATE OR REPLACE FUNCTION public.fn_is_app_owner(p_user_id uuid)
- RETURNS boolean
- LANGUAGE sql
- STABLE SECURITY DEFINER
- SET search_path TO 'public', 'pg_temp'
-AS $function$
-  SELECT EXISTS (SELECT 1 FROM public.profiles WHERE id = p_user_id AND is_owner = true);
-$function$;
 
 -- --- tabelele chat-ului ------------------------------------------------------------------------------------------------------------------
 CREATE SEQUENCE public.internal_chats_id_seq;
@@ -91,96 +82,27 @@ ALTER SEQUENCE public.chat_messages_id_seq OWNED BY public.chat_messages.id;
 CREATE INDEX idx_chat_messages_chat_created ON public.chat_messages USING btree (chat_id, created_at DESC);
 CREATE INDEX idx_chat_messages_sender ON public.chat_messages USING btree (sender_id);
 
-CREATE OR REPLACE FUNCTION public.fn_chat_touch_on_message()
- RETURNS trigger
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO 'public', 'pg_temp'
-AS $function$
+-- --- functiile de azi: definitiile EXACTE din productie (pg_get_functiondef, base64; sursa: supabase/tests/fixtures/20270312a_chat_functii_exact.txt,
+-- aceleasi randuri; testul supabase/tests/20270312a_chat_web_migrare.test.js le compara). Corpurile au spatii la final de rand (nu se scriu de mana).
+-- Fiecare functie creata = verificata octet cu octet: pg_get_functiondef identic cu exportul si md5-ul corpului (fara CR) = cel din fixture.
+DO $exact$
+DECLARE r record;
 BEGIN
-  UPDATE public.internal_chats SET updated_at = now() WHERE id = NEW.chat_id;
-  RETURN NEW;
-END;
-$function$;
-
-CREATE OR REPLACE FUNCTION public.fn_enforce_max_3_admins()
- RETURNS trigger
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO 'public', 'pg_temp'
-AS $function$
-DECLARE
-  v_admin_count INT;
-BEGIN
-  IF NEW.member_role = 'admin' THEN
-    SELECT COUNT(*) INTO v_admin_count
-    FROM public.chat_members
-    WHERE chat_id = NEW.chat_id
-      AND member_role = 'admin'
-      AND id <> COALESCE(NEW.id, -1);
-
-    IF v_admin_count >= 3 THEN
-      RAISE EXCEPTION 'Max 3 admini per chat. Chat % are deja 3 admini.', NEW.chat_id;
+  FOR r IN SELECT x.sig, x.h, convert_from(decode(x.b, 'base64'), 'UTF8') AS def FROM (VALUES
+    ('fn_chat_mark_read(bigint)', '19081ee69be75e3949a3c6b1cfd23cb1', 'Q1JFQVRFIE9SIFJFUExBQ0UgRlVOQ1RJT04gcHVibGljLmZuX2NoYXRfbWFya19yZWFkKHBfY2hhdF9pZCBiaWdpbnQpCiBSRVRVUk5TIHZvaWQKIExBTkdVQUdFIHBscGdzcWwKIFNFQ1VSSVRZIERFRklORVIKIFNFVCBzZWFyY2hfcGF0aCBUTyAncHVibGljJywgJ3BnX3RlbXAnCkFTICRmdW5jdGlvbiQKQkVHSU4KICBVUERBVEUgcHVibGljLmNoYXRfbWVtYmVycyAKICBTRVQgbGFzdF9yZWFkX2F0ID0gbm93KCkKICBXSEVSRSBjaGF0X2lkID0gcF9jaGF0X2lkIEFORCB1c2VyX2lkID0gYXV0aC51aWQoKTsKRU5EOwokZnVuY3Rpb24kCg=='),
+    ('fn_chat_total_unread()', 'fff032de23e6d23816101a0de32ef9cc', 'Q1JFQVRFIE9SIFJFUExBQ0UgRlVOQ1RJT04gcHVibGljLmZuX2NoYXRfdG90YWxfdW5yZWFkKCkKIFJFVFVSTlMgaW50ZWdlcgogTEFOR1VBR0Ugc3FsCiBTVEFCTEUgU0VDVVJJVFkgREVGSU5FUgogU0VUIHNlYXJjaF9wYXRoIFRPICdwdWJsaWMnLCAncGdfdGVtcCcKQVMgJGZ1bmN0aW9uJAogIFNFTEVDVCBDT0FMRVNDRShTVU0oCiAgICAoU0VMRUNUIENPVU5UKCopIEZST00gcHVibGljLmNoYXRfbWVzc2FnZXMgbSAKICAgICBXSEVSRSBtLmNoYXRfaWQgPSBjbS5jaGF0X2lkIAogICAgICAgQU5EIG0uY3JlYXRlZF9hdCA+IGNtLmxhc3RfcmVhZF9hdAogICAgICAgQU5EIG0uc2VuZGVyX2lkIDw+IGF1dGgudWlkKCkKICAgICAgIEFORCBtLmRlbGV0ZWQgPSBmYWxzZSkKICApLCAwKTo6SU5UCiAgRlJPTSBwdWJsaWMuY2hhdF9tZW1iZXJzIGNtCiAgSU5ORVIgSk9JTiBwdWJsaWMuaW50ZXJuYWxfY2hhdHMgYyBPTiBjLmlkID0gY20uY2hhdF9pZCBBTkQgYy5hcmNoaXZlZCA9IGZhbHNlCiAgV0hFUkUgY20udXNlcl9pZCA9IGF1dGgudWlkKCkgQU5EIGNtLm11dGVkID0gZmFsc2U7CiRmdW5jdGlvbiQK'),
+    ('fn_chat_touch_on_message()', '1c55aad6c55f759be8f02abff36ad327', 'Q1JFQVRFIE9SIFJFUExBQ0UgRlVOQ1RJT04gcHVibGljLmZuX2NoYXRfdG91Y2hfb25fbWVzc2FnZSgpCiBSRVRVUk5TIHRyaWdnZXIKIExBTkdVQUdFIHBscGdzcWwKIFNFQ1VSSVRZIERFRklORVIKIFNFVCBzZWFyY2hfcGF0aCBUTyAncHVibGljJywgJ3BnX3RlbXAnCkFTICRmdW5jdGlvbiQKQkVHSU4KICBVUERBVEUgcHVibGljLmludGVybmFsX2NoYXRzIFNFVCB1cGRhdGVkX2F0ID0gbm93KCkgV0hFUkUgaWQgPSBORVcuY2hhdF9pZDsKICBSRVRVUk4gTkVXOwpFTkQ7CiRmdW5jdGlvbiQK'),
+    ('fn_enforce_max_3_admins()', 'defb661b0127e22e498e3a08ca167aae', 'Q1JFQVRFIE9SIFJFUExBQ0UgRlVOQ1RJT04gcHVibGljLmZuX2VuZm9yY2VfbWF4XzNfYWRtaW5zKCkKIFJFVFVSTlMgdHJpZ2dlcgogTEFOR1VBR0UgcGxwZ3NxbAogU0VDVVJJVFkgREVGSU5FUgogU0VUIHNlYXJjaF9wYXRoIFRPICdwdWJsaWMnLCAncGdfdGVtcCcKQVMgJGZ1bmN0aW9uJApERUNMQVJFCiAgdl9hZG1pbl9jb3VudCBJTlQ7CkJFR0lOCiAgSUYgTkVXLm1lbWJlcl9yb2xlID0gJ2FkbWluJyBUSEVOCiAgICBTRUxFQ1QgQ09VTlQoKikgSU5UTyB2X2FkbWluX2NvdW50CiAgICBGUk9NIHB1YmxpYy5jaGF0X21lbWJlcnMKICAgIFdIRVJFIGNoYXRfaWQgPSBORVcuY2hhdF9pZCAKICAgICAgQU5EIG1lbWJlcl9yb2xlID0gJ2FkbWluJwogICAgICBBTkQgaWQgPD4gQ09BTEVTQ0UoTkVXLmlkLCAtMSk7CiAgICAKICAgIElGIHZfYWRtaW5fY291bnQgPj0gMyBUSEVOCiAgICAgIFJBSVNFIEVYQ0VQVElPTiAnTWF4IDMgYWRtaW5pIHBlciBjaGF0LiBDaGF0ICUgYXJlIGRlamEgMyBhZG1pbmkuJywgTkVXLmNoYXRfaWQ7CiAgICBFTkQgSUY7CiAgRU5EIElGOwogIFJFVFVSTiBORVc7CkVORDsKJGZ1bmN0aW9uJAo='),
+    ('fn_is_app_owner(uuid)', '8d335ed3fe345d3bf95ef0f1b2f8850a', 'Q1JFQVRFIE9SIFJFUExBQ0UgRlVOQ1RJT04gcHVibGljLmZuX2lzX2FwcF9vd25lcihwX3VzZXJfaWQgdXVpZCkKIFJFVFVSTlMgYm9vbGVhbgogTEFOR1VBR0Ugc3FsCiBTVEFCTEUgU0VDVVJJVFkgREVGSU5FUgogU0VUIHNlYXJjaF9wYXRoIFRPICdwdWJsaWMnLCAncGdfdGVtcCcKQVMgJGZ1bmN0aW9uJAogIFNFTEVDVCBFWElTVFMgKFNFTEVDVCAxIEZST00gcHVibGljLnByb2ZpbGVzIFdIRVJFIGlkID0gcF91c2VyX2lkIEFORCBpc19vd25lciA9IHRydWUpOwokZnVuY3Rpb24kCg=='),
+    ('fn_is_chat_admin(bigint,uuid)', 'f8137593e1289b683edf83d17ea8ae24', 'Q1JFQVRFIE9SIFJFUExBQ0UgRlVOQ1RJT04gcHVibGljLmZuX2lzX2NoYXRfYWRtaW4ocF9jaGF0X2lkIGJpZ2ludCwgcF91c2VyX2lkIHV1aWQpCiBSRVRVUk5TIGJvb2xlYW4KIExBTkdVQUdFIHNxbAogU1RBQkxFIFNFQ1VSSVRZIERFRklORVIKIFNFVCBzZWFyY2hfcGF0aCBUTyAncHVibGljJywgJ3BnX3RlbXAnCkFTICRmdW5jdGlvbiQKICBTRUxFQ1QgRVhJU1RTICgKICAgIFNFTEVDVCAxIEZST00gcHVibGljLmNoYXRfbWVtYmVycyAKICAgIFdIRVJFIGNoYXRfaWQgPSBwX2NoYXRfaWQgQU5EIHVzZXJfaWQgPSBwX3VzZXJfaWQgQU5EIG1lbWJlcl9yb2xlID0gJ2FkbWluJwogICk7CiRmdW5jdGlvbiQK'),
+    ('fn_is_chat_member(bigint,uuid)', '07ad8f2d9ba90478c933ada7f1f24710', 'Q1JFQVRFIE9SIFJFUExBQ0UgRlVOQ1RJT04gcHVibGljLmZuX2lzX2NoYXRfbWVtYmVyKHBfY2hhdF9pZCBiaWdpbnQsIHBfdXNlcl9pZCB1dWlkKQogUkVUVVJOUyBib29sZWFuCiBMQU5HVUFHRSBzcWwKIFNUQUJMRSBTRUNVUklUWSBERUZJTkVSCiBTRVQgc2VhcmNoX3BhdGggVE8gJ3B1YmxpYycsICdwZ190ZW1wJwpBUyAkZnVuY3Rpb24kCiAgU0VMRUNUIEVYSVNUUyAoCiAgICBTRUxFQ1QgMSBGUk9NIHB1YmxpYy5jaGF0X21lbWJlcnMgCiAgICBXSEVSRSBjaGF0X2lkID0gcF9jaGF0X2lkIEFORCB1c2VyX2lkID0gcF91c2VyX2lkCiAgKTsKJGZ1bmN0aW9uJAo=')) x(sig, h, b) LOOP
+    EXECUTE r.def;
+    IF (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = to_regprocedure('public.' || r.sig)) IS DISTINCT FROM r.h
+       OR pg_get_functiondef(to_regprocedure('public.' || r.sig)) IS DISTINCT FROM r.def THEN
+      RAISE EXCEPTION 'schelet 20270312a: % nu e identica cu exportul exact', r.sig;
     END IF;
-  END IF;
-  RETURN NEW;
-END;
-$function$;
-
-CREATE OR REPLACE FUNCTION public.fn_chat_mark_read(p_chat_id bigint)
- RETURNS void
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO 'public', 'pg_temp'
-AS $function$
-BEGIN
-  UPDATE public.chat_members 
-  SET last_read_at = now()
-  WHERE chat_id = p_chat_id AND user_id = auth.uid();
-END;
-$function$;
-
-CREATE OR REPLACE FUNCTION public.fn_chat_total_unread()
- RETURNS integer
- LANGUAGE sql
- STABLE SECURITY DEFINER
- SET search_path TO 'public', 'pg_temp'
-AS $function$
-  SELECT COALESCE(SUM(
-    (SELECT COUNT(*) FROM public.chat_messages m
-     WHERE m.chat_id = cm.chat_id
-       AND m.created_at > cm.last_read_at
-       AND m.sender_id <> auth.uid()
-       AND m.deleted = false)
-  ), 0)::INT
-  FROM public.chat_members cm
-  INNER JOIN public.internal_chats c ON c.id = cm.chat_id AND c.archived = false
-  WHERE cm.user_id = auth.uid() AND cm.muted = false;
-$function$;
-
-CREATE OR REPLACE FUNCTION public.fn_is_chat_admin(p_chat_id bigint, p_user_id uuid)
- RETURNS boolean
- LANGUAGE sql
- STABLE SECURITY DEFINER
- SET search_path TO 'public', 'pg_temp'
-AS $function$
-  SELECT EXISTS (
-    SELECT 1 FROM public.chat_members
-    WHERE chat_id = p_chat_id AND user_id = p_user_id AND member_role = 'admin'
-  );
-$function$;
-
-CREATE OR REPLACE FUNCTION public.fn_is_chat_member(p_chat_id bigint, p_user_id uuid)
- RETURNS boolean
- LANGUAGE sql
- STABLE SECURITY DEFINER
- SET search_path TO 'public', 'pg_temp'
-AS $function$
-  SELECT EXISTS (
-    SELECT 1 FROM public.chat_members
-    WHERE chat_id = p_chat_id AND user_id = p_user_id
-  );
-$function$;
+  END LOOP;
+END $exact$;
 
 CREATE TRIGGER tg_max_3_admins BEFORE INSERT OR UPDATE ON public.chat_members FOR EACH ROW EXECUTE FUNCTION fn_enforce_max_3_admins();
 CREATE TRIGGER tg_chat_touch_on_message AFTER INSERT ON public.chat_messages FOR EACH ROW EXECUTE FUNCTION fn_chat_touch_on_message();
