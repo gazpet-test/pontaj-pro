@@ -105,15 +105,19 @@ describe('20270312a chat web: forma pentru runner', () => {
     // functiile DEFINER: search_path fix
     for (const nume of ['fn_chat_creeaza', 'fn_chat_imagine_permis', 'fn_chat_membru_nou_verifica', 'fn_chat_utilizator_activ']) {
       const i = MIG.indexOf(`CREATE FUNCTION public.${nume}(`)
-      expect(MIG.slice(i, MIG.indexOf('AS $fn$', i))).toMatch(/SECURITY DEFINER SET search_path = public, pg_temp $/)
+      expect(MIG.slice(i, MIG.indexOf('AS $fn$', i))).toMatch(/SECURITY DEFINER SET search_path = public, pg_temp (SET lock_timeout = '200ms' )?$/)
     }
   })
-  it('L06: promovarea ia lacatul membrilor DUPA rand, deci fara asteptare (ocupat = 55P03); adaugarea il asteapta (nu are randuri blocate)', () => {
+  it('L06: lacatul membrilor se ia FARA asteptare pe ambele cai (adaugare, promovare): ocupat = 55P03; nicio asteptare de lacat consultativ', () => {
     const g = corpNou('trg_chat_members_garda'), v = corpNou('fn_chat_membru_nou_verifica')
     const lacat = c => `hashtextextended('chat.membri:' || ${c}::text, 0)`
     expect(g).toContain(`AND NOT pg_try_advisory_xact_lock(${lacat('OLD.chat_id')}) THEN` + NL + "    RAISE EXCEPTION 'CHAT_MEMBRI_OCUPAT' USING ERRCODE = '55P03';")
-    expect(g).not.toMatch(/pg_advisory(_xact)?_lock\(/)
-    expect(v).toContain(`PERFORM pg_advisory_xact_lock(${lacat('p_chat_id')});`)
-    expect(v).not.toContain('pg_try_advisory')
+    expect(v).toContain(`IF NOT pg_try_advisory_xact_lock(${lacat('p_chat_id')}) THEN` + NL + "    RAISE EXCEPTION 'CHAT_MEMBRI_OCUPAT' USING ERRCODE = '55P03';")
+    // nicio forma care asteapta (pg_advisory_lock / pg_advisory_xact_lock / variantele shared) in tot fisierul migrarii
+    expect(MIG).not.toMatch(/pg_advisory_(xact_)?lock(_shared)?\(/)
+  })
+  it('L06: fn_chat_creeaza nu asteapta lacate de cheie peste 200 ms (sub deadlock_timeout)', () => {
+    const i = MIG.indexOf('CREATE FUNCTION public.fn_chat_creeaza(')
+    expect(MIG.slice(i, MIG.indexOf('AS $fn$', i))).toMatch(/SECURITY DEFINER SET search_path = public, pg_temp SET lock_timeout = '200ms' $/)
   })
 })

@@ -5,6 +5,7 @@
 //   t2  revenirea: starea completa (forma, drepturi, politicile Storage, stampilele, datele) = cea de dinainte; refuzurile revenirii (date noi in
 //       client_id / reply_to_id, deriva); reaplicarea + testul din nou; refuzurile migrarii (a doua aplicare, fara marcaj, forma de azi alta)
 //   t3  mutanti peste starea migrata (fiecare slabeste O regula); testul SQL trebuie sa pice pe fiecare. Un mutant care nu se poate aplica = INVALID
+//   t4  comparatia de stare a probei pe clona (20270312a_chat_web_stare.sql): fiecare categorie declarata schimbata -> alt md5
 // Iesire: linii "OK ..." / "NU ..." si la final "VERDICT ... esec=<n>"; cod 1 la orice esec.
 import { ROOT, citeste, bazaChat, aplica, revino, caRunner, F_MIG, F_REV, F_TEST, NUME } from './20270312a_chat_web_baza.mjs'
 
@@ -208,7 +209,7 @@ const MUTANTI = [
   ['membru mutat in alt chat', () => inloc(fn('trg_chat_members_garda'), "RAISE EXCEPTION 'CHAT_MEMBRU_CAMP_IMUABIL' USING ERRCODE = '42501';", 'NULL;')],
   ['implicitele membrului nou neimpuse', () => inloc(fn('trg_chat_members_garda'), 'NEW.muted := false;', 'NULL;')],
   ['adaugare fara cont activ', () => inloc(fn('fn_chat_membru_nou_verifica'), "RAISE EXCEPTION 'CHAT_MEMBRU_INVALID' USING ERRCODE = 'PT400';", 'NULL;')],
-  ['adaugare fara lacat (L01)', () => inloc(fn('fn_chat_membru_nou_verifica'), "PERFORM pg_advisory_xact_lock(hashtextextended('chat.membri:' || p_chat_id::text, 0));", 'NULL;')],
+  ['adaugare fara lacat (L01)', () => inloc(fn('fn_chat_membru_nou_verifica'), "IF NOT pg_try_advisory_xact_lock(hashtextextended('chat.membri:' || p_chat_id::text, 0)) THEN", 'IF false THEN')],
   ['promovare fara lacat (L01)', () => inloc(fn('trg_chat_members_garda'), "AND NOT pg_try_advisory_xact_lock(hashtextextended('chat.membri:' || OLD.chat_id::text, 0)) THEN", 'AND false THEN')],
   ['adaugare fara plafon', () => inloc(fn('fn_chat_membru_nou_verifica'), '>= 200', '>= 100000')],
   ['adaugare de catre orice membru', () => {
@@ -265,6 +266,66 @@ if (ruleaza('t3')) {
   const r = await testSql(db)
   try { await db.exec('ROLLBACK') } catch { /* */ }
   ok(!r.eroare && r.esecuri === 0, `t3 control (fara mutant, aceeasi forma): verificari=${r.verificari} esec=${r.esecuri}`)
+  await db.close()
+}
+
+// t4: comparatia de stare a probei pe clona (supabase/tests/20270312a_chat_web_stare.sql) vede FIECARE categorie declarata in antetul ei;
+// fiecare schimbare ruleaza intr-o tranzactie anulata, pe forma de azi cu datele sintetice
+const SCHIMBARI_STARE = [
+  ['politica: expresia', `ALTER POLICY chat_imagini_read ON storage.objects USING (false)`],
+  ['politica: rolurile', `ALTER POLICY chat_imagini_read ON storage.objects TO authenticated, anon`],
+  ['politica: noua pe storage.buckets', `CREATE POLICY t4_x ON storage.buckets FOR SELECT TO authenticated USING (true)`],
+  ['politica: pe un tabel al chat-ului', `ALTER POLICY chats_select_member ON public.internal_chats USING (true)`],
+  ['functie: corpul', `CREATE OR REPLACE FUNCTION public.fn_chat_mark_read(p_chat_id bigint) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path TO 'public', 'pg_temp' AS $x$BEGIN END$x$`],
+  ['functie: configuratia', `ALTER FUNCTION public.fn_is_app_owner(uuid) SET work_mem = '1MB'`],
+  ['functie: DEFINER', `ALTER FUNCTION public.fn_is_app_owner(uuid) SECURITY INVOKER`],
+  ['functie: volatilitatea', `ALTER FUNCTION public.fn_is_app_owner(uuid) VOLATILE`],
+  ['functie: ACL', `GRANT EXECUTE ON FUNCTION public.fn_is_app_owner(uuid) TO service_role WITH GRANT OPTION`],
+  ['coloana: tipul', `ALTER TABLE public.chat_messages ALTER COLUMN imagine_path TYPE varchar(600)`],
+  ['coloana: noua', `ALTER TABLE public.chat_members ADD COLUMN t4 integer`],
+  ['coloana: implicitul', `ALTER TABLE public.chat_members ALTER COLUMN muted SET DEFAULT true`],
+  ['coloana: NOT NULL', `ALTER TABLE public.internal_chats ALTER COLUMN name DROP NOT NULL`],
+  ['coloana: ACL', `GRANT UPDATE (muted) ON public.chat_members TO anon`],
+  ['coloana: a vederii (ACL)', `DO $x$ BEGIN EXECUTE format('GRANT SELECT (%I) ON public.v_chat_list TO anon WITH GRANT OPTION',
+     (SELECT attname FROM pg_attribute WHERE attrelid = 'public.v_chat_list'::regclass AND attnum = 1)); END $x$`],
+  ['constrangere', `ALTER TABLE public.chat_messages ADD CONSTRAINT t4_c CHECK (true)`],
+  ['index', `CREATE INDEX t4_i ON public.chat_messages (deleted)`],
+  ['trigger: activarea', `ALTER TABLE public.chat_messages DISABLE TRIGGER tg_chat_touch_on_message`],
+  ['RLS oprit pe chat_messages', `ALTER TABLE public.chat_messages DISABLE ROW LEVEL SECURITY`],
+  ['RLS oprit pe storage.objects', `ALTER TABLE storage.objects DISABLE ROW LEVEL SECURITY`],
+  ['FORCE RLS', `ALTER TABLE public.chat_members FORCE ROW LEVEL SECURITY`],
+  ['ACL tabel', `REVOKE SELECT ON public.chat_members FROM authenticated`],
+  ['ACL secventa', `GRANT USAGE ON SEQUENCE public.chat_messages_id_seq TO anon WITH GRANT OPTION`],
+  ['ACL storage.buckets', `GRANT SELECT ON storage.buckets TO anon WITH GRANT OPTION`],
+  ['vederea: optiunile', `ALTER VIEW public.v_chat_list SET (security_invoker = off)`],
+  ['vederea: ACL', `REVOKE SELECT ON public.v_chat_list FROM authenticated`],
+  ['vederea: definitia', `DO $x$ BEGIN EXECUTE 'CREATE OR REPLACE VIEW public.v_chat_list WITH (security_invoker = on) AS ' || rtrim(rtrim(pg_get_viewdef('public.v_chat_list'::regclass)), ';') || ' LIMIT 1000000'; END $x$`],
+  ['bucket: limita', `UPDATE storage.buckets SET file_size_limit = 1 WHERE id = 'chat-imagini'`],
+  ['bucket: public', `UPDATE storage.buckets SET public = true WHERE id = 'chat-imagini'`],
+  ['date: internal_chats', `UPDATE public.internal_chats SET archived = true WHERE id = 1`],
+  ['date: chat_members', `UPDATE public.chat_members SET muted = true WHERE id = (SELECT min(id) FROM public.chat_members)`],
+  ['date: chat_messages', `UPDATE public.chat_messages SET deleted = NOT deleted WHERE id = (SELECT min(id) FROM public.chat_messages)`],
+  ['date: metadata unui obiect din bucket', `UPDATE storage.objects SET metadata = '{"x": 1}' WHERE bucket_id = 'chat-imagini' AND name LIKE '3/%'`],
+  ['date: obiect nou in bucket', `INSERT INTO storage.objects (bucket_id, name, owner_id) VALUES ('chat-imagini', '2/t4.jpg', 'd0000000-0000-4000-8000-000000000002')`],
+]
+if (ruleaza('t4')) {
+  console.log('--- t4: comparatia de stare a probei pe clona (' + SCHIMBARI_STARE.length + ' schimbari)')
+  const STARE = citeste('supabase/tests/20270312a_chat_web_stare.sql')
+  const db = await bazaCuDate()
+  await db.exec('RESET ROLE')
+  const h = async () => (await db.query(STARE)).rows[0].stare_312a
+  const s0 = await h()
+  ok(/^[0-9a-f]{32}$/.test(s0) && s0 === await h(), 't4 starea se citeste si e stabila')
+  for (const [nume, sql] of SCHIMBARI_STARE) {
+    let s1 = null
+    try { await db.exec('BEGIN'); await db.exec(sql); s1 = await h() } catch (e) { ok(false, `t4 schimbare INVALIDA (${nume}): ${e.message.slice(0, 120)}`) }
+    try { await db.exec('ROLLBACK') } catch { /* */ }
+    if (s1 !== null) ok(s1 !== s0, `t4 vazut: ${nume}`)
+  }
+  ok(await h() === s0, 't4 starea refacuta dupa schimbari (anulate)')
+  // ce NU intra (declarat): valoarea secventelor
+  await db.exec(`SELECT nextval('public.chat_messages_id_seq')`)
+  ok(await h() === s0, 't4 secventa avansata nu schimba starea (declarat)')
   await db.close()
 }
 
