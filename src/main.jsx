@@ -11,7 +11,7 @@ import { tintaRedirectHostPublic, HOST_PUBLIC_REDARI } from './redari/domeniuPub
 // Portal angajat F1d: preluarea codului de activare din adresa QR (vezi mai jos, înaintea Sentry.init)
 import { preiaCodDinAdresa } from './portal/portalIntrareLogica.js'
 import { preiaTokenSemnatura } from './semnaturaPreluare.js'
-import { tintaRadacinaHostChat } from './chat/chatHost.js'
+import { tintaRadacinaHostChat, tintaErpDeLaHostChat } from './chat/chatHost.js'
 
 // Portal angajat F1d: codul de activare din adresa QR (/portal#cod=…) se preia în memorie și se ȘTERGE din adresă ÎNAINTEA telemetriei
 // (Sentry.init de mai jos vede deja adresa curată: codul nu ajunge în tranzacții, breadcrumb-uri, istoric sau Referer)
@@ -41,8 +41,9 @@ Sentry.init({
 })
 
 // A doua barieră după regula din vercel.json: cale ERP pe host-ul public → domeniul principal, fără să pornească aplicația.
-// Chat Web Gazpet: pe adresa proprie a chat-ului (src/chat/chatHost.js, HOST_CHAT), „/” duce la /chat/ fără să pornească ERP-ul.
-const tintaErp = tintaRedirectHostPublic(window.location) || tintaRadacinaHostChat(window.location)
+// Chat Web Gazpet: pe adresa proprie a chat-ului (src/chat/chatHost.js, HOST_CHAT), „/” duce la /chat/, iar căile ERP-ului pe domeniul principal,
+// fără să pornească ERP-ul.
+const tintaErp = tintaRedirectHostPublic(window.location) || tintaRadacinaHostChat(window.location) || tintaErpDeLaHostChat(window.location)
 const pePublic = window.location.hostname.toLowerCase() === HOST_PUBLIC_REDARI
 
 // PWA: service worker doar în producție (în dev ar încurca hot-reload-ul); nu pe host-ul public Redări

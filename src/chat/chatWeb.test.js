@@ -4,7 +4,7 @@ import { describe, it, expect, vi } from 'vitest'
 vi.mock('../lib/supabase.js', () => ({ supabase: {} }))
 import { readFileSync, existsSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { esteHostChat, tintaRadacinaHostChat, legaturaChat, legaturaErp, HOST_CHAT, CALE_CHAT } from './chatHost.js'
+import { esteHostChat, tintaRadacinaHostChat, tintaErpDeLaHostChat, tintaChatDeLaErp, legaturaChat, legaturaErp, HOST_CHAT, CALE_CHAT } from './chatHost.js'
 import { laEvenimentAuthChat, confirmaIesireChat, numaraNetrimiseChat } from './chatSesiune.js'
 import { temaInitiala, CHEIE_TEMA } from './chatTema.jsx'
 import { titluFila, idDinRuta } from './ChatWebPagina.jsx'
@@ -20,13 +20,33 @@ const loc = (hostname, pathname = '/', search = '', hash = '') => ({ hostname, p
 const H = 'chat.exemplu.test'
 
 describe('adresa proprie a chat-ului (chatHost.js)', () => {
-  it('nealeasă încă: HOST_CHAT gol → nimic nu se redirecționează, legăturile rămân pe aceeași adresă', () => {
-    expect(HOST_CHAT).toBe('')
+  const ERP = new URL(ORIGINE_ERP).hostname
+  it('adresa aleasă e chat.gazpet.ro; pe alt host (previzualizare, local) nimic nu se redirecționează', () => {
+    expect(HOST_CHAT).toBe('chat.gazpet.ro')
     expect(CALE_CHAT).toBe('/chat/')
-    expect(esteHostChat(loc('oricare.test'))).toBe(false)
-    expect(tintaRadacinaHostChat(loc('oricare.test'))).toBeNull()
-    expect(legaturaChat()).toBe('/chat/')
-    expect(legaturaErp(loc('oricare.test'))).toBe('/')
+    expect(legaturaChat()).toBe('https://chat.gazpet.ro/chat/')
+    expect(legaturaChat('')).toBe('/chat/')
+    for (const h of ['pontaj-abc-proiect.vercel.app', 'localhost']) for (const c of ['/', '/hr', '/chat/', '/chat/c/4']) {
+      expect(tintaRadacinaHostChat(loc(h, c))).toBeNull()
+      expect(tintaErpDeLaHostChat(loc(h, c))).toBeNull()
+      expect(tintaChatDeLaErp(loc(h, c))).toBeNull()
+      expect(legaturaErp(loc(h, c))).toBe('/')
+    }
+  })
+  it('chat-ul deschis pe domeniul ERP → aceeași conversație pe adresa proprie; fără adresă aleasă rămâne pe loc', () => {
+    expect(tintaChatDeLaErp(loc(ERP, '/chat/c/4', '?a=1', '#x'))).toBe('https://chat.gazpet.ro/chat/c/4?a=1#x')
+    for (const c of ['/chat', '/chat/', '/chat.html']) expect(tintaChatDeLaErp(loc(ERP, c))).toBe('https://chat.gazpet.ro/chat/')
+    expect(tintaChatDeLaErp(loc(ERP, '/chat/'), '')).toBeNull()
+    expect(tintaChatDeLaErp(null)).toBeNull()
+  })
+  it('căile ERP-ului pe adresa chat-ului → domeniul principal; căile chat-ului rămân; fără buclă între cele două', () => {
+    expect(tintaErpDeLaHostChat(loc(HOST_CHAT, '/hr', '?t=2', '#y'))).toBe(`${ORIGINE_ERP}/hr?t=2#y`)
+    expect(tintaErpDeLaHostChat(loc(HOST_CHAT, '/chatarie'))).toBe(`${ORIGINE_ERP}/chatarie`)
+    for (const c of ['/', '/chat', '/chat.html', '/chat/', '/chat/c/4']) {
+      expect(tintaErpDeLaHostChat(loc(HOST_CHAT, c))).toBeNull()
+      expect(tintaChatDeLaErp(loc(HOST_CHAT, c))).toBeNull()
+    }
+    expect(tintaErpDeLaHostChat(loc(ERP, '/hr'))).toBeNull()
   })
   it('cu adresa aleasă: „/” (cu query / fragment) → /chat/; restul căilor nu se ating; alt host nu e afectat', () => {
     expect(tintaRadacinaHostChat(loc(H, '/'), H)).toBe('/chat/')
@@ -44,8 +64,11 @@ describe('adresa proprie a chat-ului (chatHost.js)', () => {
   })
   it('main.jsx folosește garda înainte să pornească ERP-ul', () => {
     const m = readFileSync(rad('src/main.jsx'), 'utf8')
-    expect(m).toContain("import { tintaRadacinaHostChat } from './chat/chatHost.js'")
-    expect(m).toContain('const tintaErp = tintaRedirectHostPublic(window.location) || tintaRadacinaHostChat(window.location)')
+    expect(m).toContain("import { tintaRadacinaHostChat, tintaErpDeLaHostChat } from './chat/chatHost.js'")
+    expect(m).toContain('const tintaErp = tintaRedirectHostPublic(window.location) || tintaRadacinaHostChat(window.location) || tintaErpDeLaHostChat(window.location)')
+    const c = readFileSync(rad('src/chat/chatMain.jsx'), 'utf8')
+    expect(c.indexOf('tintaChatDeLaErp(window.location)')).toBeGreaterThan(0)
+    expect(c.indexOf('tintaChatDeLaErp(window.location)')).toBeLessThan(c.indexOf('ReactDOM.createRoot'))
     expect(m.indexOf('const tintaErp')).toBeLessThan(m.indexOf('ReactDOM.createRoot'))
   })
 })
