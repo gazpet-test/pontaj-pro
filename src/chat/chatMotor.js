@@ -681,13 +681,17 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     } finally { ids.forEach(id => docInfoInCurs.delete(id)) }
   }
 
-  function trimiteDocument(chatId, fisier) {
+  /** trimiterea unui document: verificările locale (tip, mărime, nume, conținut) ÎNAINTE de orice încărcare; apoi coada documentelor */
+  async function trimiteDocument(chatId, fisier) {
     if (oprit) return { ok: false, motiv: 'Chat-ul s-a închis.' }
     const id = Number(chatId)
     if (!(Number.isSafeInteger(id) && id > 0)) return { ok: false, motiv: 'Nicio conversație aleasă.' }
     if (st.docSuport === false) return { ok: false, motiv: 'Documentele nu sunt încă disponibile.' }
     const v = D.verificaDocument(fisier)               // prea mare / tip nepermis: spus ÎNAINTE de încărcare
     if (!v.ok) return v
+    const c = await D.verificaContinut(fisier, v.extensie)
+    if (!c.ok) return c
+    if (oprit) return { ok: false, motiv: 'Chat-ul s-a închis.' }
     const cid = String(uuid()).toLowerCase()
     const el = { client_id: cid, chat_id: id, content: D.continutDocument(v.nume), creat_local: isoAcum(), stare: 'asteptare', faza: 'coada',
       incercari: 0, document: true, fisier, cale: `${id}/${cid}.${v.extensie}`, nume: v.nume, extensie: v.extensie, mime: v.mime,
@@ -1011,7 +1015,7 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
       const sub = client.auth?.onAuthStateChange?.(ev => {
         if (ev === 'SIGNED_IN' || ev === 'TOKEN_REFRESHED') { esecuriLaRand = 0; golesteCoada() }
         // ieșire din cont: motorul se oprește PE LOC (nicio scriere ulterioară în stocare) și golește coada / ciornele
-        if (ev === 'SIGNED_OUT') { opreste(); L.curataChatLocal(stocare); st = { ...st, coada: [], imagini: [] } }
+        if (ev === 'SIGNED_OUT') { opreste(); L.curataChatLocal(stocare); st = { ...st, coada: [], imagini: [], documente: [], docInfo: {} } }
       })
       const s = sub?.data?.subscription
       if (s) dezabAuth = () => s.unsubscribe()
@@ -1024,6 +1028,7 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     timerUrl = sI(() => { if (st.conv.chatId != null) asiguraUrlImagini(st.conv.mesaje.map(m => m.imagine_path)) }, 120000)
     loadChats()
     golesteCoada()
+    verificaDocumente()
   }
   function opreste() {
     if (oprit) return
@@ -1072,9 +1077,10 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     porneste, opreste,
     incarcaChats: loadChats, deschideConversatie, incarcaMaiVechi, sincronizeaza, reincarcaMembri,
     trimiteText, trimiteImagine, reincearca, renunta, golesteCoada,
+    trimiteDocument, anuleazaDocument, linkDocument, verificaDocumente,
     seteazaVizibil, poateMarcaCitit, asiguraUrlImagini, reinnoiesteUrl,
     ciorna, scrieCiorna, creeazaChat,
     // doar pentru teste / diagnostic
-    _intern: { tabId, laMesajNou, laMesajModificat, laStareCanal, laRevenire, laStocare },
+    _intern: { tabId, laMesajNou, laMesajModificat, laStareCanal, laRevenire, laStocare, asiguraDocumente },
   }
 }

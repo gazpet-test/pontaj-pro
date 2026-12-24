@@ -106,6 +106,44 @@ export function verificaDocument(fisier) {
   return { ok: true, nume, extensie: ext, mime, marime }
 }
 
+// ─── conținutul (doar o plasă pentru greșeli de bună-credință; serverul nu vede conținutul, iar un client modificat o poate ocoli) ───
+const OCTETI = s => [...s].map(c => c.charCodeAt(0))
+const UTF16 = s => [...s].flatMap(c => [c.charCodeAt(0), 0])
+const SEMNATURI = {
+  pdf: [OCTETI('%PDF-')],
+  zip: [[0x50, 0x4B, 0x03, 0x04], [0x50, 0x4B, 0x05, 0x06]],          // arhivă ZIP (și cea goală)
+  ole: [[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]],          // Office vechi (doc / xls / ppt)
+  dwg: [OCTETI('AC10')],
+}
+const FAMILIE = { pdf: 'pdf', docx: 'zip', xlsx: 'zip', pptx: 'zip', odt: 'zip', ods: 'zip', zip: 'zip', doc: 'ole', xls: 'ole', ppt: 'ole', dwg: 'dwg' }
+const MACRO_OOXML = OCTETI('vbaProject.bin')          // numele părții cu macro-uri dintr-un docx / xlsx / pptx (lista de fișiere a arhivei)
+const MACRO_OLE = UTF16('_VBA_PROJECT')               // fluxul proiectului VBA dintr-un doc / xls / ppt vechi
+function incepeCu(b, sig) { if (b.length < sig.length) return false; for (let i = 0; i < sig.length; i++) if (b[i] !== sig[i]) return false; return true }
+export function contine(b, sig) {
+  const n = sig.length, p = sig[0]
+  for (let i = b.indexOf(p); i >= 0 && i <= b.length - n; i = b.indexOf(p, i + 1)) {
+    let k = 1
+    while (k < n && b[i + k] === sig[k]) k++
+    if (k === n) return true
+  }
+  return false
+}
+/**
+ * Verificarea conținutului ÎNAINTE de încărcare: începutul fișierului se potrivește cu extensia (un .pdf e PDF, un .docx e arhivă Office),
+ * iar documentele Office nu au macro-uri. Fișierele text (txt, csv, dxf) nu au semnătură. Fără citire posibilă = nu oprește (serverul decide).
+ */
+export async function verificaContinut(fisier, ext) {
+  const fam = FAMILIE[ext]
+  if (!fam || typeof fisier?.arrayBuffer !== 'function') return { ok: true }
+  let b
+  try { b = new Uint8Array(await fisier.arrayBuffer()) } catch { return { ok: true } }
+  if (!SEMNATURI[fam].some(s => incepeCu(b, s))) return { ok: false, motiv: `Fișierul nu pare a fi un .${ext} adevărat (conținutul nu se potrivește cu extensia).` }
+  if ((ext === 'odt' || ext === 'ods') && contine(b, OCTETI('Basic/'))) return { ok: false, motiv: 'Documentul conține macro-uri; salvează-l fără macro-uri și trimite-l din nou.' }
+  if (fam === 'zip' && ext !== 'zip' && contine(b, MACRO_OOXML)) return { ok: false, motiv: 'Documentul conține macro-uri; salvează-l fără macro-uri și trimite-l din nou.' }
+  if (fam === 'ole' && contine(b, MACRO_OLE)) return { ok: false, motiv: 'Documentul conține macro-uri; salvează-l fără macro-uri (ex. ca .docx / .xlsx) și trimite-l din nou.' }
+  return { ok: true }
+}
+
 /** fișierul tras / ales e un document (nu o poză): pozele merg pe calea pozelor */
 export const ePoza = f => String(f?.type || '').startsWith('image/')
 
