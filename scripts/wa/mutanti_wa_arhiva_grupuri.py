@@ -30,6 +30,9 @@ MUTANTI = [
      [RA, FL + "test_marcaj_neatins_la_500_e_gol_semnalat"]),
     ("identitate: doua conversatii cu acelasi nume acceptate", 'if len(cand) > 1: return None, None, f"titlul apare', 'if False: return None, None, f"titlul apare',
      [ID, FL + "test_identitate_ambigua_nimic_citit_nimic_scris"]),
+    # 24.12.2026: comprima = C.titlu_comparabil (o singura regula cu deschiderea grupului din colector)
+    ("identitate: comprima fara spatiile comprimate", "    return C.titlu_comparabil(s)\n", '    return C.fara_marcaje(s if isinstance(s, str) else "")\n', [ID]),
+    ("identitate: comprima fara NBSP", "    return C.titlu_comparabil(s)\n", '    return " ".join(C.fara_marcaje(s if isinstance(s, str) else "").split(" "))\n', [ID]),
     ("identitate: grup schimbat acceptat", 'if stare["jid"] is not None and stare["jid"] != jid:', "if False:", [FL + "test_grup_schimbat_si_stare_stricata"]),
     ("identitate: grup neverificat acceptat", 'if getattr(cititor, "grup_verificat", False) is not True or', "if False or",
      [FL + "test_captura_altui_grup_sau_grup_neverificat"]),

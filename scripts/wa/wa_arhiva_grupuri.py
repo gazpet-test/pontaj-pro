@@ -51,8 +51,9 @@ BOM = chr(0xFEFF)
 
 # ----------------------------------------------------------------------------------------------------------------------- logica pura (testabila)
 def comprima(s):
-    """Textul fara marcajele invizibile de directie, cu spatiile comprimate (lista e scrisa de mana; WhatsApp poate avea doua spatii in nume)."""
-    return " ".join(C.fara_marcaje(s if isinstance(s, str) else "").split())
+    """Textul fara marcajele invizibile de directie, cu spatiile comprimate (lista e scrisa de mana; WhatsApp poate avea doua spatii in nume, NBSP in title /
+    antet). ACEEASI regula ca deschiderea grupului din colector (C.titlu_comparabil, 24.12.2026; egala cu vechiul " ".join(fara_marcaje(s).split()))."""
+    return C.titlu_comparabil(s)
 
 
 def slug(titlu):

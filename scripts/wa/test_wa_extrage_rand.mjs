@@ -187,6 +187,7 @@ const pySrc = readFileSync(join(ROOT, 'scripts/wa/wa_colector.py'), 'utf8')
 const sursaPy = (nume) => { const i = pySrc.indexOf(nume + ' = r"""'); return i >= 0 ? pySrc.slice(i + nume.length + 7, pySrc.indexOf('"""', i + nume.length + 7)) : null }
 // _JS_ADUCE / _JS_EXTINDE primesc in Python textul lui _JS_TEXT_PANOU si _JS_MARCAJ_GRUP in locul marcajelor __JS_...__ (aceeasi inlocuire aici)
 const cuGrup = (s) => s === null ? null : s.split('__JS_TEXT_PANOU__').join(sursaPy('_JS_TEXT_PANOU')).split('__JS_MARCAJ_GRUP__').join(sursaPy('_JS_MARCAJ_GRUP')).split('__JS_CANDIDATI_PANOU__').join(sursaPy('_JS_CANDIDATI_PANOU'))
+  .split('__JS_TITLU_COMPARABIL__').join(sursaPy('_JS_TITLU_COMPARABIL'))
 const aduceSrc = cuGrup(sursaPy('_JS_ADUCE'))
 ok(aduceSrc !== null && aduceSrc.trim().startsWith('(a) =>'), '_JS_ADUCE găsit în wa_colector.py')
 const NRP = `<div data-testid="drawer-right"><div data-testid="chat-info-drawer"><span data-testid="contact-info-secondary-title"><span>${ch(0x202A)}+40 710 000 001${ch(0x202C)}</span></span></div></div>`
@@ -513,8 +514,8 @@ ok(pyg && pyg.nepotrivit === 1, 'aceeași captură fără marcajul de grup în p
 ok(pyg && pyg.nepotrivit_brut === 1 && J_(capG.panou_grup_brut.slice(0, capG.panou_grup.length)) === J_(capG.panou_grup.map((s) => (s === TG ? ch(0x202A) + TG + ch(0x202C) : s)))
   && capG.panou_grup_brut.slice(capG.panou_grup.length).every((s) => [...s].length <= 120 && !/710 000 009|Ion Pop/.test(s)),
   'marcajul DOAR în textele curățate (panou_grup_brut fără el) = nepotrivit; textele brute = întâi aceleași frunze (marcajele de direcție păstrate), apoi compusele scurte, fără membri' + ` (${J_(capG.panou_grup_brut)})`)
-const pgG = ({ panou = PG(), randuri = r0a(41) + r0a(42) } = {}) => {
-  const w = new JSDOM(`<!doctype html><div id="main"><header><span data-testid="conversation-info-header-chat-title">${TG}</span></header><div data-testid="conversation-panel-messages">${randuri}</div></div>${panou}`, { runScripts: 'outside-only' }).window
+const pgG = ({ panou = PG(), randuri = r0a(41) + r0a(42), antet = TG } = {}) => {
+  const w = new JSDOM(`<!doctype html><div id="main"><header><span data-testid="conversation-info-header-chat-title">${antet}</span></header><div data-testid="conversation-panel-messages">${randuri}</div></div>${panou}`, { runScripts: 'outside-only' }).window
   const derulate = []
   w.Element.prototype.scrollIntoView = function () { derulate.push(this) }
   return { aduce: w.eval('(' + aduceSrc + ')'), ext: w.eval('(' + extSrc + ')'), derulate, w }
@@ -526,8 +527,21 @@ g = pgG({ panou: PG(TG, 'Grup') })
 ok(g.aduce(argG(42)) === false && g.derulate.length === 0, '_JS_ADUCE pe grup: panoul fără marcajul „N membri” = nimic derulat')
 g = pgG({ panou: PG('Grup  de proba - Lot2') })
 ok(g.aduce(argG(42)) === false && g.derulate.length === 0, '_JS_ADUCE pe grup: panoul altui grup = nimic derulat')
+// 24.12.2026: titlul de grup comparat pe titluComparabil (= titlu_comparabil din Python): spațiile strânse / NBSP în panou sau în antet = ACELAȘI titlu
+// (înainte: respins); alt text = alt titlu. a.titlu = textContent-ul antetului (cititorul îl trimite exact cum l-a citit)
+const NBG = ch(0xA0), TGN = TG.split('  ').join(NBG + NBG)
 g = pgG({ panou: PG(TG.replace('  ', ' ')) })
-ok(g.aduce(argG(42)) === false, '_JS_ADUCE pe grup: titlul cu spațiile strânse NU e același titlu')
+ok(g.aduce(argG(42)) === true && g.derulate.length === 1, '_JS_ADUCE pe grup: titlul din panou cu spațiile strânse = același titlu')
+for (const [antet, panou] of [[TGN, TGN], [TGN, TG], [TG, TGN]]) {
+  g = pgG({ antet, panou: PG(panou), randuri: rRestr(43) + r0a(44) })
+  const a1 = g.aduce({ ...argG(44), titlu: antet }), d1 = g.derulate.length, e1 = g.ext({ ...argG(43), titlu: antet })
+  ok(a1 === true && d1 === 1 && e1?.apasat === true, `_JS_ADUCE / _JS_EXTINDE pe grup: antet ${J_(antet)} / panou ${J_(panou)} = același grup` + ` (${J_(e1)})`)
+}
+g = pgG({ antet: TGN, panou: PG('Grup' + NBG + NBG + 'de proba - Lot2'), randuri: rRestr(43) + r0a(44) })
+ok(g.aduce({ ...argG(44), titlu: TGN }) === false && g.derulate.length === 0 && J_(g.ext({ ...argG(43), titlu: TGN })) === J_({ apasat: false, motiv: 'GRUP' }),
+  '_JS_ADUCE / _JS_EXTINDE pe grup: antet cu NBSP, panoul altui grup (tot cu NBSP) = nimic derulat / apăsat')
+g = pgG({ antet: TGN, panou: PG(TGN) })
+ok(g.aduce(argG(42)) === false && g.derulate.length === 0, '_JS_ADUCE pe grup: antetul (NBSP) diferit de a.titlu (spații) = nimic derulat (antetul se compară exact cu el însuși)')
 g = pgG({ panou: '' })
 ok(g.aduce(argG(42)) === false, '_JS_ADUCE pe grup: „Info grup” închis = nimic derulat')
 g = pgG({ panou: NRP })

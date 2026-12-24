@@ -11,6 +11,9 @@ import wa_colector as C
 from test_wa_colector import FakeBaza, FakePage, rand, criptare, cheie, inst, ACUM, NUMAR, T, LISTA, TACUT, EU
 
 TG = "Grup  de proba - Lot1"                                          # titlul EXACT (doua spatii pastrate)
+NBSP = chr(0xA0)
+TGN = TG.replace("  ", NBSP * 2)                                     # forma reala din title-ul rezultatului cautarii / antet (24.12.2026): doua NBSP
+TG1 = TG.replace("  ", " ")                                          # acelasi titlu cu un singur spatiu
 JID = "120363000000000001@g.us"
 MARCAJ = "Grup " + chr(0xB7) + " 12 membri"
 PANOU_G = [TG, MARCAJ, "Creat de cineva"]
@@ -157,9 +160,13 @@ class IdentitateGrup(unittest.TestCase):
         self.assertTrue(gp([TG, "Grup " + chr(0xB7) + " Membri: 19"], TG))
         self.assertFalse(gp([TG, "Grup " + chr(0xB7) + " Membri 19"], TG))
         self.assertFalse(gp([TG, "Grup " + chr(0xB7) + " Membri: "], TG))
-        for texte, titlu in (([TG], TG), ([MARCAJ], TG), (["Grup  de proba - Lot2", MARCAJ], TG), ([TG.replace("  ", " "), MARCAJ], TG),
-                             ([TG, "Grup " + chr(0xB7) + " 12 membri activi"], TG), ([TG, "12 membri"], TG), (None, TG), ([TG, MARCAJ], ""), ([TG, MARCAJ], None)):
+        for texte, titlu in (([TG], TG), ([MARCAJ], TG), (["Grup  de proba - Lot2", MARCAJ], TG), ([TG.replace(" ", ""), MARCAJ], TG),
+                             ([TG, "Grup " + chr(0xB7) + " 12 membri activi"], TG), ([TG, "12 membri"], TG), (None, TG), ([TG, MARCAJ], ""), ([TG, MARCAJ], None),
+                             ([TG, MARCAJ], NBSP * 2), ([NBSP, MARCAJ], NBSP)):
             with self.subTest(texte=texte): self.assertFalse(gp(texte, titlu))
+        # 24.12.2026: titlul din panou comparat pe titlu_comparabil — spatiile stranse / NBSP in panou sau in antet = ACELASI titlu (inainte: respins)
+        for texte, titlu in (([TG.replace("  ", " "), MARCAJ], TG), ([TGN, MARCAJ], TG), ([TG, MARCAJ], TGN), ([chr(0x202A) + TGN + chr(0x202C), MARCAJ], TG.replace("  ", " "))):
+            with self.subTest(texte=texte): self.assertTrue(gp(texte, titlu))
 
     def test_marcaj_doar_din_textul_brut(self):
         """jak #1359 r2: marcajul se verifica DOAR pe textele BRUTE; forma curatata (textPanou: Cf scos + trim) serveste numai titlului."""
@@ -224,6 +231,110 @@ class IdentitateGrup(unittest.TestCase):
         self.assertFalse(C.grup_unic_in_stocare({"eroare": "FARA_MODEL_STORAGE"}, TG, JID)[0])
         self.assertFalse(C.grup_unic_in_stocare(None, TG, JID)[0])
         self.assertFalse(C.grup_unic_in_stocare(stocare(), TG, "120363@c.us")[0])
+
+
+def bucati(parti):
+    """Lista de bucati din wa_titlu_cazuri.json -> text (sir = text ASCII, numar = punct de cod)."""
+    return "".join(p if isinstance(p, str) else chr(p) for p in parti)
+
+
+def cazuri_titlu():
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "wa_titlu_cazuri.json"), encoding="utf-8") as f: return json.load(f)["cazuri"]
+
+
+class TitluComparabil(unittest.TestCase):
+    """24.12.2026: lista arata „A  B” (doua spatii), title-ul rezultatului cautarii si antetul „A” + NBSP + NBSP + „B”. O singura forma de comparare
+    (titlu_comparabil) pe ramura de GRUP; unicitatea pe aceeasi forma; persoanele neschimbate."""
+
+    def test_tabel_comun(self):
+        """Acelasi tabel ca test_wa_marcaj_grup.mjs (Node, _JS_TITLU_COMPARABIL); asteptarile sunt scrise de mana in JSON."""
+        cz = cazuri_titlu()
+        self.assertGreaterEqual(len(cz), 40)
+        for c in cz:
+            with self.subTest(caz=c["caz"]): self.assertEqual(C.titlu_comparabil(bucati(c["text"])), bucati(c["comparabil"]))
+        for x in (None, 5, b"Grup", ["Grup"]):
+            with self.subTest(tip=type(x).__name__): self.assertEqual(C.titlu_comparabil(x), "")
+
+    def test_spatiile_si_marcajele_aceleasi_in_browser(self):
+        """Spatiile = EXACT str.isspace() pe Python-ul curent; marcajele = _MARCAJE (ca fara_marcaje); browserul (_JS_TITLU_COMPARABIL) are aceleasi coduri."""
+        self.assertEqual(C._SPATII_TITLU, frozenset(k for k in range(0x110000) if chr(k).isspace()))
+        import re as _re
+        js = C._JS_TITLU_COMPARABIL
+        lista = lambda nume: frozenset(int(x) for x in _re.search(r"const " + nume + r" = \[([0-9, ]+)\]", js).group(1).split(","))
+        self.assertEqual(lista("spatii"), C._SPATII_TITLU)
+        self.assertEqual(lista("marcaje"), frozenset(ord(ch) for ch in C._MARCAJE))
+
+    def test_echivalent_cu_comprima_vechi(self):
+        """Forma comparabila = vechiul `comprima` al arhivei (" ".join(fara_marcaje(s).split())) pe intrari generate determinist; deci orice pereche egala
+        dupa vechea comparatie exacta a grupurilor (fara_marcaje) ramane egala (cele 9 grupuri care mergeau nu se schimba)."""
+        import random
+        alfabet = ["a", "B", "-", "1", chr(0x103), chr(0x219)] + [chr(k) for k in sorted(C._SPATII_TITLU)] + list(C._MARCAJE) + [chr(0x200B), chr(0x200D), chr(0xFEFF), chr(0xAD), chr(0x180E)]
+        r = random.Random(2412)
+        for _ in range(3000):
+            s = "".join(r.choice(alfabet) for _ in range(r.randint(0, 12)))
+            self.assertEqual(C.titlu_comparabil(s), " ".join(C.fara_marcaje(s).split()), repr(s))
+            t = s + r.choice(["", " ", NBSP, chr(0x202A)])
+            if C.fara_marcaje(s) == C.fara_marcaje(t): self.assertEqual(C.titlu_comparabil(s), C.titlu_comparabil(t), repr((s, t)))
+
+    def test_antet_grup(self):
+        for titlu, et in ((TGN, TG), (TGN, TG1), (TG, TGN), (TG1, TG), (chr(0x202A) + TGN + chr(0x202C), TG), (NBSP + TGN + " ", TG)):
+            with self.subTest(titlu=titlu, et=et): self.assertTrue(C.antet_confirma(titlu, None, et, grup=True))
+        for titlu, et in (("Grup de proba - Lot2", TG), (TG.replace(" ", ""), TG), (None, TG), ("", TG), (TGN, None), (TGN, ""), ("", ""), (NBSP, " "),
+                          (NBSP + NBSP, NBSP), ("+40 710 000 001", "Alt grup")):
+            with self.subTest(titlu=titlu, et=et): self.assertFalse(C.antet_confirma(titlu, None, et, grup=True))
+        # un grup nu are ramura numerica: titlul numeric nu confirma nimic pe calea grupului, nici cu numarul dat
+        self.assertFalse(C.antet_confirma("+40 710 000 001", NUMAR, "Alt grup", grup=True))
+
+    def test_persoanele_neschimbate(self):
+        """Ramura persoanei (grup=False, implicit) compara EXACT eticheta, ca inainte: NBSP / spatiile stranse NU confirma o persoana."""
+        self.assertTrue(C.antet_confirma(TG, NUMAR, TG)); self.assertTrue(C.antet_confirma(chr(0x202A) + TG + chr(0x202C), NUMAR, TG))
+        for titlu in (TGN, TG1):
+            with self.subTest(titlu=titlu): self.assertFalse(C.antet_confirma(titlu, NUMAR, TG)); self.assertFalse(C.antet_confirma(titlu, NUMAR, TG, grup=False))
+        self.assertTrue(C.antet_confirma("+40 710 000 001", NUMAR, "Alt nume"))                       # ramura numerica a persoanei: neschimbata
+        conv = lambda t: {"sectiune": "conv", "titlu": t}
+        self.assertEqual(C.alege_rezultat([conv(TGN)], NUMAR, TG), (None, "niciun rezultat potrivit in Conversatii"))
+        self.assertEqual(C.alege_rezultat([conv(TGN), conv(TG)], NUMAR, TG), (1, None))                 # persoana: doar eticheta exacta, deci unic
+        c = C.CititorCdp("9999", "asistent", tempfile.mkdtemp()); c._titlu = T; c._numar = NUMAR
+        self.assertEqual(c._arg_rand(cheie(1)), {"id": cheie(1), "titlu": T, "cifre": NUMAR})
+
+    def test_alege_rezultat_grup(self):
+        conv = lambda t, sec="conv": {"sectiune": sec, "titlu": t}
+        self.assertEqual(C.alege_rezultat([conv(TGN)], None, TG, grup=True), (0, None))               # cazul real: NBSP dublu in title, lista cu doua spatii
+        self.assertEqual(C.alege_rezultat([conv(TGN)], None, TG1, grup=True), (0, None))              # eticheta cu un spatiu
+        self.assertEqual(C.alege_rezultat([conv("Alt grup"), conv(TGN, "mesaje"), conv(TGN)], None, TG, grup=True), (2, None))
+        # doua rezultate care difera DOAR prin spatii = ambiguu (nimic apasat)
+        for rez in ([conv(TGN), conv(TG)], [conv(TG1), conv(TGN)], [conv(TGN), conv(chr(0x202A) + TG1 + chr(0x202C))]):
+            with self.subTest(rez=rez): self.assertIn("ambiguu", C.alege_rezultat(rez, None, TG, grup=True)[1])
+        for rez in ([conv("Grup de proba - Lot2")], [conv(TGN, "mesaje")], [conv(TGN, "contacte")], [conv(TGN, None)], []):
+            with self.subTest(rez=rez): self.assertEqual(C.alege_rezultat(rez, None, TG, grup=True), (None, "niciun rezultat potrivit in Conversatii"))
+        self.assertIsNone(C.alege_rezultat([conv(TGN)], None, TG)[0])                                   # fara grup=True: comparatia exacta de dinainte
+
+    def test_stocarea_pe_titlul_comparabil(self):
+        self.assertEqual(C.grup_unic_in_stocare(stocare(chat=[{"id": JID, "name": TGN}], gm=[{"id": JID, "subject": TGN}]), TG, JID), (True, None))
+        self.assertEqual(C.grup_unic_in_stocare(stocare(), TGN, JID), (True, None))
+        self.assertEqual(C.grup_unic_in_stocare(stocare(), TG1, JID), (True, None))
+        # doua grupuri care difera DOAR prin spatii = acelasi titlu comparabil = refuz (nimic citit)
+        alt = "120363000000000009@g.us"
+        for nume2 in (TG1, TGN, TG + " "):
+            dublu = stocare(chat=[{"id": JID, "name": TG}, {"id": alt, "name": nume2}], gm=[{"id": JID, "subject": TG}, {"id": alt, "subject": nume2}])
+            with self.subTest(nume2=nume2): self.assertEqual(C.grup_unic_in_stocare(dublu, TG, JID), (False, "titlul apare la 2 conversatii"))
+        # o persoana salvata cu numele grupului (cu NBSP) = tot doua conversatii
+        persoana = stocare(contact=[{"id": "40710000001@c.us", "name": TGN, "phoneNumber": "40710000001@c.us"}])
+        self.assertEqual(C.grup_unic_in_stocare(persoana, TG, JID), (False, "titlul apare la 2 conversatii"))
+        self.assertEqual(C.grup_unic_in_stocare(stocare(), "Grup de proba - Lot2", JID), (False, "titlul nu apare in stocare"))
+        self.assertEqual(C.grup_unic_in_stocare(stocare(), NBSP * 2, JID), (False, "titlu / id invalid"))
+
+    def test_instantaneu_cu_nbsp_in_antet_si_in_info_grup(self):
+        for antet, panou in ((TGN, [TGN, MARCAJ]), (TGN, [TG, MARCAJ]), (TG, [TGN, MARCAJ]), (TG1, [TGN, MARCAJ])):
+            with self.subTest(antet=antet, panou=panou):
+                s = ig([], titlu=antet, panou_grup=panou)
+                self.assertTrue(C.instantaneu_confirmat(s, TG, None, grup=True)); self.assertTrue(C.instantaneu_confirmat(s, TGN, None, grup=True))
+        self.assertFalse(C.instantaneu_confirmat(ig([], titlu=TGN, panou_grup=["Grup de proba - Lot2", MARCAJ]), TG, None, grup=True))
+        self.assertFalse(C.instantaneu_confirmat(ig([], titlu="Grup de proba - Lot2", panou_grup=[TGN, MARCAJ]), TG, None, grup=True))
+        self.assertFalse(C.instantaneu_confirmat(ig([], titlu=TGN, panou_grup=[TGN, "Detalii"]), TG, None, grup=True))     # marcajul ramane obligatoriu
+        # planifica pe ramura de grup cu titlul confirmat cu NBSP (cititorul intoarce antetul asa cum e)
+        p = C.planifica([ig([criptare(), rg(1)], titlu=TGN, panou_grup=[TGN, MARCAJ])], None, TGN, ACUM, None, grup=True)
+        self.assertTrue(p["curat"]); self.assertEqual(len(p["lot"]), 1); self.assertEqual(p["numar"]["antet_nepotrivit"], 0)
 
 
 class PlanGrup(unittest.TestCase):
@@ -340,9 +451,60 @@ class CititorRealGrup(unittest.TestCase):
         c.deschide_grup("asistent", TG, JID)
         self.assertFalse(c.grup_verificat)
 
+    def test_titlu_cu_nbsp_in_cautare_antet_si_info_grup(self):
+        """Cazul real (24.12.2026): eticheta din lista cu doua spatii, title-ul rezultatului si antetul cu doua NBSP, „Info grup” cu NBSP. Inainte:
+        ABORT_CAUTARE (niciun rezultat potrivit in Conversatii). Acum: deschis, verificat, citit; in caseta se scrie eticheta, nu forma comparabila."""
+        for et in (TG, TG1):
+            with self.subTest(eticheta=et):
+                capturi = [ig([criptare(), rg(1), rg(2, out=True)], titlu=TGN, panou_grup=[TGN, MARCAJ])]
+                c = cititor_grup(capturi, rezultate={"sectiuni": ["conv"], "rezultate": [{"sectiune": "conv", "titlu": TGN}]},
+                                 main_dupa={"titlu": TGN, "ids": [cheie(2000)]})
+                t = c.deschide_grup("asistent", et, JID)
+                self.assertEqual(t, TGN); self.assertTrue(c.grup_verificat); self.assertEqual(c.mod_deschidere, "cautare")
+                self.assertEqual(c.page.umpleri[0], et); self.assertEqual(len(c.page.clic_rezultat), 1); self.assertEqual(c.page.clic_rezultat[0]["titlu"], TGN)
+                r = c.mesaje(40)
+                self.assertFalse(r["incomplet"])
+                p = C.planifica(r["instantanee"], None, t, ACUM, None, grup=True)
+                self.assertTrue(p["curat"]); self.assertEqual(len(p["lot"]), 2)
+                self.assertEqual(c._arg_rand(cheie(1)), {"id": cheie(1), "titlu": TGN, "cifre": None, "grup": True})   # browserul compara antetul cu el insusi
+
+    def test_doua_rezultate_care_difera_doar_prin_spatii(self):
+        for rez in ([{"sectiune": "conv", "titlu": TGN}, {"sectiune": "conv", "titlu": TG}], [{"sectiune": "conv", "titlu": TG1}, {"sectiune": "conv", "titlu": TGN}]):
+            with self.subTest(rez=rez):
+                c = cititor_grup([ig([rg(1)], titlu=TGN)], rezultate={"sectiuni": ["conv"], "rezultate": rez})
+                with self.assertRaisesRegex(RuntimeError, "ABORT_CAUTARE .*ambiguu"): c.deschide_grup("asistent", TG, JID)
+                self.assertEqual(c.page.clic_rezultat, []); self.assertFalse(c.grup_verificat)
+
+    def test_alt_grup_in_cautare_sau_in_antet(self):
+        c = cititor_grup([ig([rg(1)])], rezultate={"sectiuni": ["conv"], "rezultate": [{"sectiune": "conv", "titlu": "Grup" + NBSP * 2 + "de proba - Lot2"}]})
+        with self.assertRaisesRegex(RuntimeError, "ABORT_CAUTARE .*niciun rezultat"): c.deschide_grup("asistent", TG, JID)
+        self.assertEqual(c.page.clic_rezultat, [])
+        # rezultatul potrivit, dar dupa clic antetul arata alt grup: ABORT_WRONG_CHAT (asteptarea schimbarii conversatiei), nimic citit
+        c = cititor_grup([ig([rg(1)], titlu="Grup de proba - Lot2")], rezultate={"sectiuni": ["conv"], "rezultate": [{"sectiune": "conv", "titlu": TGN}]},
+                         main_dupa={"titlu": "Grup de proba - Lot2", "ids": [cheie(2000)]})
+        with self.assertRaisesRegex(RuntimeError, "ABORT_WRONG_CHAT"): c.deschide_grup("asistent", TG, JID)
+        self.assertFalse(c.grup_verificat)
+        # #main confirmat, dar captura de dupa are alt antet: tot ABORT_WRONG_CHAT (verificarea antetului din deschide_grup)
+        c = cititor_grup([ig([rg(1)], titlu="Grup de proba - Lot2")], rezultate={"sectiuni": ["conv"], "rezultate": [{"sectiune": "conv", "titlu": TGN}]},
+                         main_dupa={"titlu": TGN, "ids": [cheie(2000)]})
+        with self.assertRaisesRegex(RuntimeError, "ABORT_WRONG_CHAT"): c.deschide_grup("asistent", TG, JID)
+        self.assertFalse(c.grup_verificat)
+
+    def test_grupul_deja_deschis_cu_nbsp_in_antet(self):
+        """Conversatia tinta era deja deschisa (antetul cu NBSP, aceleasi randuri dupa clic): acceptata dupa PASI_ACTIV (activ = antet_confirma pe grup)."""
+        c = cititor_grup([ig([criptare(), rg(1)], titlu=TGN, panou_grup=[TGN, MARCAJ])], rezultate={"sectiuni": ["conv"], "rezultate": [{"sectiune": "conv", "titlu": TGN}]},
+                         main_inainte={"titlu": TGN, "ids": [cheie(2000)]}, main_dupa={"titlu": TGN, "ids": [cheie(2000)]})
+        self.assertEqual(c.deschide_grup("asistent", TG, JID), TGN); self.assertTrue(c.grup_verificat)
+
+    def test_info_grup_cu_alt_titlu_nu_verifica(self):
+        c = cititor_grup([ig([rg(1)], titlu=TGN, panou_grup=["Grup de proba - Lot2", MARCAJ])], rezultate={"sectiuni": ["conv"], "rezultate": [{"sectiune": "conv", "titlu": TGN}]},
+                         main_dupa={"titlu": TGN, "ids": [cheie(2000)]})
+        c.deschide_grup("asistent", TG, JID)
+        self.assertFalse(c.grup_verificat)
+
     def test_argumente_invalide(self):
         c = cititor_grup([ig([])])
-        for et, jid in ((TG, "120363@c.us"), ("", JID), (None, JID), (TG, None)):
+        for et, jid in ((TG, "120363@c.us"), ("", JID), (None, JID), (TG, None), (NBSP * 2, JID), (chr(0x202A) + " " + chr(0x202C), JID)):
             with self.subTest(et=et, jid=jid), self.assertRaisesRegex(RuntimeError, "ABORT_GRUP_INVALID"): c.deschide_grup("asistent", et, jid)
 
     def test_aducerea_si_extinderea_poarta_identitatea_grupului(self):

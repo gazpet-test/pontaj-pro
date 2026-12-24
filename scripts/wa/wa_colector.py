@@ -130,6 +130,23 @@ def fara_marcaje(s):
     return (s or "").translate({ord(ch): None for ch in _MARCAJE}).strip()
 
 
+# spatiile unui TITLU DE GRUP comparat (24.12.2026: lista arata „A  B” cu doua spatii, atributul title din rezultatele cautarii si antetul pot avea „A” + NBSP
+# + NBSP + „B”): EXACT multimea str.isspace() (aceeasi ca str.split() din vechiul `comprima` al arhivei; test_wa_grupuri o verifica pe Python-ul curent),
+# scrisa explicit ca sa fie ACEEASI in browser (_JS_TITLU_COMPARABIL: aceleasi coduri, verificate de test)
+_SPATII_TITLU = frozenset((0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x1C, 0x1D, 0x1E, 0x1F, 0x20, 0x85, 0xA0, 0x1680) + tuple(range(0x2000, 0x200B))
+                          + (0x2028, 0x2029, 0x202F, 0x205F, 0x3000))
+_TAB_TITLU = dict([(ord(ch), None) for ch in _MARCAJE] + [(k, " ") for k in _SPATII_TITLU])
+
+
+def titlu_comparabil(s):
+    """O SINGURA forma de comparare a titlurilor de GRUP (eticheta din lista / numele din stocare / titlul rezultatului cautarii / antetul / „Info grup”):
+    marcajele de directie scoase (ca fara_marcaje), orice sir de spatii Unicode (NBSP, NNBSP, U+2000..U+200A, tab, rand nou ...) -> UN spatiu, capetele
+    taiate. Ce nu e text = "". Identitatea NU slabeste: unicitatea (stocarea, rezultatele din „Conversatii”) se verifica pe ACEEASI forma, deci doua grupuri
+    care difera doar prin spatii = ambiguu = refuz. Persoanele (identitate = numarul) nu o folosesc; ce se scrie (fisiere, stare, „CHAT: ...”) ramane eticheta."""
+    if not isinstance(s, str): return ""
+    return " ".join(x for x in s.translate(_TAB_TITLU).split(" ") if x)
+
+
 def este_rand_sistem(brut):
     """Rand de sistem recunoscut POZITIV (separator de data, anunt de criptare, „N mesaje necitite”); orice alt rand fara continut = nerecunoscut."""
     t = (brut or "").strip()
@@ -380,22 +397,23 @@ def marcaj_grup(brut):
 def grup_din_panou(texte, titlu, brute):
     """„Info grup” (deschis) arata grupul cerut DOAR daca printre textele panoului (fara listele de membri) e EXACT titlul confirmat (`texte` = textele
     curatate de extractor, textPanou) si un marcaj de grup in textele BRUTE (`brute` = textContent neprelucrat al frunzelor + al elementelor compuse scurte,
-    forma reala 10.12.2026: „Grup  · Membri: 19” e un span cu copii; jak #1359 r2: marcajul nu se valideaza niciodata pe forma curatata). Lista lipsa / goala / alt titlu / fara marcaj in `brute` = False (fail-closed)."""
-    t = fara_marcaje(titlu) if isinstance(titlu, str) else ""
+    forma reala 10.12.2026: „Grup  · Membri: 19” e un span cu copii; jak #1359 r2: marcajul nu se valideaza niciodata pe forma curatata). Lista lipsa / goala / alt titlu / fara marcaj in `brute` = False (fail-closed).
+    Titlul se compara pe titlu_comparabil (24.12.2026: NBSP / spatii multiple in antet sau in panou = acelasi titlu; unicitatea e verificata la deschidere)."""
+    t = titlu_comparabil(titlu)
     if not t or not isinstance(texte, list) or not isinstance(brute, list): return False
-    curate = [fara_marcaje(x) for x in texte if isinstance(x, str)]
+    curate = [titlu_comparabil(x) for x in texte if isinstance(x, str)]
     return t in curate and any(marcaj_grup(x) for x in brute)
 
 
 def grup_unic_in_stocare(stocare, titlu, jid):
-    """(ok, motiv): in stocarea locala a WhatsApp Web, titlul EXACT (fara marcaje) e numele a EXACT unei conversatii (grup, individuala — numele salvat —,
-    canal) si aceea e grupul cu id-ul cerut. Altfel (stocare ilizibila, titlu absent, doua conversatii cu acelasi nume, alt id) = (False, motiv): DOM-ul nu
-    poate deosebi doua conversatii cu acelasi titlu, deci nimic nu se citeste."""
-    t = fara_marcaje(titlu) if isinstance(titlu, str) else ""
+    """(ok, motiv): in stocarea locala a WhatsApp Web, titlul (titlu_comparabil: fara marcaje, spatiile comprimate) e numele a EXACT unei conversatii (grup,
+    individuala — numele salvat —, canal) si aceea e grupul cu id-ul cerut. Altfel (stocare ilizibila, titlu absent, doua conversatii cu acelasi nume — si
+    doua care difera DOAR prin spatii —, alt id) = (False, motiv): DOM-ul nu poate deosebi doua conversatii cu acelasi titlu, deci nimic nu se citeste."""
+    t = titlu_comparabil(titlu)
     if not t or not (isinstance(jid, str) and RE_GRUP_JID.match(jid)): return False, "titlu / id invalid"
     try: conv = _conversatii_stocare(stocare)
     except _StocareIlizibila as e: return False, str(e)[:80]
-    cand = [c for c in conv if any(fara_marcaje(x) == t for x in c["nume"])]
+    cand = [c for c in conv if any(titlu_comparabil(x) == t for x in c["nume"])]
     if len(cand) != 1: return False, ("titlul nu apare in stocare" if not cand else f"titlul apare la {len(cand)} conversatii")
     if cand[0]["tip"] != "grup" or cand[0]["id"] != jid: return False, "titlul e al altei conversatii decat grupul cerut"
     return True, None
@@ -405,10 +423,10 @@ def instantaneu_confirmat(s, titlu, numar, grup=False):
     """Un instantaneu apartine conversatiei contactului DOAR daca, in aceeasi captura: titlul = titlul confirmat la deschidere SI „Detalii contact” (deschis)
     arata exact numarul. Titlul nu e identitate, nici cand arata ca un numar (doua contacte pot avea acelasi nume salvat; un nume poate fi „40710000001”).
     GRUP (20270216a): titlul = cel confirmat SI „Info grup” (deschis) arata acelasi titlu si marcajul de grup (grup_din_panou); unicitatea titlului si id-ul
-    grupului sunt verificate in stocarea WhatsApp Web la deschidere (grup_unic_in_stocare)."""
+    grupului sunt verificate in stocarea WhatsApp Web la deschidere (grup_unic_in_stocare). Titlurile de grup se compara pe titlu_comparabil (24.12.2026)."""
     if grup:
         if titlu is None or not isinstance(s, dict) or s.get("titlu") is None: return False
-        if fara_marcaje(s["titlu"]) != fara_marcaje(titlu) or not fara_marcaje(titlu): return False
+        if titlu_comparabil(s["titlu"]) != titlu_comparabil(titlu) or not titlu_comparabil(titlu): return False
         return s.get("panou") is True and grup_din_panou(s.get("panou_grup"), titlu, s.get("panou_grup_brut"))
     if titlu is None or J.norm_numar(numar) is None or not isinstance(s, dict) or s.get("titlu") is None: return False
     if fara_marcaje(s["titlu"]) != fara_marcaje(titlu) or not fara_marcaje(titlu): return False
@@ -632,9 +650,13 @@ def nota_numar(n):
     return ("; " + ", ".join(parti)) if parti else ""
 
 
-def antet_confirma(titlu, numar, eticheta=None):
+def antet_confirma(titlu, numar, eticheta=None, grup=False):
     """Conversatia deschisa e cea ceruta DOAR daca titlul antetului (elementul de identitate, nu toate liniile) este exact eticheta asteptata SAU este un numar
-    de telefon (doar cifre / + / spatii / paranteze / cratime / marcaje de directie) al carui numar canonic COMPLET = numarul cerut. Altfel False (neconcludent = refuz)."""
+    de telefon (doar cifre / + / spatii / paranteze / cratime / marcaje de directie) al carui numar canonic COMPLET = numarul cerut. Altfel False (neconcludent = refuz).
+    GRUP (24.12.2026): doar titlul, comparat pe titlu_comparabil (NBSP / spatii multiple = acelasi titlu), fara ramura numerica; persoanele: neschimbat."""
+    if grup:
+        e = titlu_comparabil(eticheta)
+        return bool(e) and titlu_comparabil(titlu) == e
     t = fara_marcaje(titlu)
     if not t: return False
     if eticheta and t == eticheta.strip(): return True
@@ -650,13 +672,14 @@ def text_cautare(numar):
     return J.norm_numar(numar)
 
 
-def alege_rezultat(rezultate, numar, eticheta=None):
+def alege_rezultat(rezultate, numar, eticheta=None, grup=False):
     """Indexul rezultatului de deschis din lista citita de _JS_CAUTARE: exact UN rezultat din sectiunea „Conversatii” (conv) al carui titlu confirma
-    conversatia (antet_confirma: eticheta exacta sau numarul canonic complet); rezultatele din „Mesaje” / „Contacte” / sectiuni necunoscute nu se apasa
+    conversatia (antet_confirma: eticheta exacta sau numarul canonic complet; GRUP: titlu_comparabil, deci si unicitatea e pe titlul comparabil — doua
+    rezultate care difera doar prin spatii = ambiguu); rezultatele din „Mesaje” / „Contacte” / sectiuni necunoscute nu se apasa
     niciodata (un rezultat din „Mesaje” ar deschide conversatia la un mesaj vechi). (index, None) sau (None, motiv)."""
     if not isinstance(rezultate, list): return None, "rezultate ilizibile"
     cand = [i for i, x in enumerate(rezultate) if isinstance(x, dict) and x.get("sectiune") == "conv" and isinstance(x.get("titlu"), str)
-            and antet_confirma(x["titlu"], numar, eticheta)]
+            and antet_confirma(x["titlu"], numar, eticheta, grup)]
     if len(cand) != 1: return None, ("niciun rezultat potrivit in Conversatii" if not cand else f"{len(cand)} rezultate potrivite in Conversatii (ambiguu)")
     return cand[0], None
 
@@ -963,6 +986,20 @@ _JS_MARCAJ_GRUP = r"""(s) => {
     t = t.replace(/ +/g, ' ').replace(/^ | $/g, '')
     return /^(grup|group) ?· ?(?:[0-9]{1,4} (?:membri|membru|members|member|participanti|participants)|(?:membri|members|participanti|participants) ?: ?[0-9]{1,4})$/.test(t)
   }"""
+# titlu_comparabil in browser (24.12.2026), ACEEASI regula: marcajele de directie (_MARCAJE) scoase, orice sir de spatii din _SPATII_TITLU -> un spatiu,
+# capetele taiate; aceleasi coduri ca in Python (verificat de test_wa_grupuri) si acelasi tabel de cazuri (wa_titlu_cazuri.json, Python + Node)
+_JS_TITLU_COMPARABIL = r"""(s) => {
+    if (typeof s !== 'string') return ''
+    const marcaje = [8206, 8207, 8234, 8235, 8236, 8237, 8238, 8294, 8295, 8296, 8297]
+    const spatii = [9, 10, 11, 12, 13, 28, 29, 30, 31, 32, 133, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288]
+    let t = ''
+    for (const ch of s) {
+      const k = ch.codePointAt(0)
+      if (marcaje.includes(k)) continue
+      t += spatii.includes(k) ? ' ' : ch
+    }
+    return t.split(' ').filter((x) => x !== '').join(' ')
+  }"""
 # pasul de completare: aduce in ecran randul cu EXACT acest data-id (comparatie pe atribut, nu selector construit din text, doar in #main, unic); doar
 # derulare, niciun click. In ACELASI apel, inainte de derulare: titlul antetului = cel confirmat si „Detalii contact” deschis cu numerele = exact numarul
 # (jak r1 P2: identitatea dovedita in momentul derularii, nu doar in captura de dupa). Intoarce true doar daca a derulat. Proba: test_wa_extrage_rand.mjs.
@@ -972,10 +1009,11 @@ _JS_ADUCE = r"""(a) => {
   const pEl = document.querySelector(a.grup ? '[data-testid="chat-info-drawer"], [data-testid="group-info-drawer"]' : '[data-testid="chat-info-drawer"]')
   if (!pEl) return false
   if (a.grup) {
-    const tc = String(a.titlu || '').replace(/\p{Cf}/gu, '').trim()
+    const titluComparabil = __JS_TITLU_COMPARABIL__
+    const tc = titluComparabil(String(a.titlu || '').replace(/\p{Cf}/gu, ''))
     const textPanou = __JS_TEXT_PANOU__, marcajGrup = __JS_MARCAJ_GRUP__, candidatiPanou = __JS_CANDIDATI_PANOU__
     const cand = candidatiPanou(pEl, textPanou)
-    const tx = cand.frunze.map((e) => { const s = textPanou(e.textContent); return s.length > 120 ? '<lung>' : s })
+    const tx = cand.frunze.map((e) => { const s = textPanou(e.textContent); return s.length > 120 ? '<lung>' : titluComparabil(s) })
     if (!tc || !tx.includes(tc) || ![...cand.frunze, ...cand.compuse].some((e) => marcajGrup(e.textContent))) return false
   } else {
     const nr = [...pEl.querySelectorAll('[data-testid="contact-info-secondary-title"] span, [data-testid="contact-info-secondary-title"] div, [data-testid="container_with_separator"] [data-testid="selectable-text"], [data-testid="container_with_separator"] [data-testid="selectable-text"] span')]
@@ -988,7 +1026,7 @@ _JS_ADUCE = r"""(a) => {
   const r = e[0].closest('[role="row"]') || e[0]
   r.scrollIntoView({ block: 'center' })
   return true
-}""".replace("__JS_TEXT_PANOU__", _JS_TEXT_PANOU).replace("__JS_MARCAJ_GRUP__", _JS_MARCAJ_GRUP).replace("__JS_CANDIDATI_PANOU__", _JS_CANDIDATI_PANOU)
+}""".replace("__JS_TEXT_PANOU__", _JS_TEXT_PANOU).replace("__JS_MARCAJ_GRUP__", _JS_MARCAJ_GRUP).replace("__JS_CANDIDATI_PANOU__", _JS_CANDIDATI_PANOU).replace("__JS_TITLU_COMPARABIL__", _JS_TITLU_COMPARABIL)
 # extinderea unui mesaj restrans (runda 3, decizia owner-ului 09.12.2026): apasa DOAR butonul „Afiseaza mai mult” al mesajului cu EXACT acest data-id, in
 # ACELASI apel cu verificarea identitatii (titlu + numarul din „Detalii contact”, ca _JS_ADUCE). Butonul (forma reala 09.12.2026: DIV role=button
 # data-testid=caption-read-more-button, fara copii, in msg-container, langa textul trunchiat cu „…”) trebuie sa fie UNIC in elementul cu data-id, in
@@ -1000,10 +1038,11 @@ _JS_EXTINDE = r"""(a) => {
   const pEl = document.querySelector(a.grup ? '[data-testid="chat-info-drawer"], [data-testid="group-info-drawer"]' : '[data-testid="chat-info-drawer"]')
   if (!pEl) return { apasat: false, motiv: 'PANOU' }
   if (a.grup) {
-    const tc = String(a.titlu || '').replace(/\p{Cf}/gu, '').trim()
+    const titluComparabil = __JS_TITLU_COMPARABIL__
+    const tc = titluComparabil(String(a.titlu || '').replace(/\p{Cf}/gu, ''))
     const textPanou = __JS_TEXT_PANOU__, marcajGrup = __JS_MARCAJ_GRUP__, candidatiPanou = __JS_CANDIDATI_PANOU__
     const cand = candidatiPanou(pEl, textPanou)
-    const tx = cand.frunze.map((e) => { const s = textPanou(e.textContent); return s.length > 120 ? '<lung>' : s })
+    const tx = cand.frunze.map((e) => { const s = textPanou(e.textContent); return s.length > 120 ? '<lung>' : titluComparabil(s) })
     if (!tc || !tx.includes(tc) || ![...cand.frunze, ...cand.compuse].some((e) => marcajGrup(e.textContent))) return { apasat: false, motiv: 'GRUP' }
   } else {
     const nr = [...pEl.querySelectorAll('[data-testid="contact-info-secondary-title"] span, [data-testid="contact-info-secondary-title"] div, [data-testid="container_with_separator"] [data-testid="selectable-text"], [data-testid="container_with_separator"] [data-testid="selectable-text"] span')]
@@ -1024,7 +1063,7 @@ _JS_EXTINDE = r"""(a) => {
     popup: document.querySelectorAll('[data-animate-modal-popup]').length }
   x.click()
   return { apasat: true, efecte }
-}""".replace("__JS_TEXT_PANOU__", _JS_TEXT_PANOU).replace("__JS_MARCAJ_GRUP__", _JS_MARCAJ_GRUP).replace("__JS_CANDIDATI_PANOU__", _JS_CANDIDATI_PANOU)
+}""".replace("__JS_TEXT_PANOU__", _JS_TEXT_PANOU).replace("__JS_MARCAJ_GRUP__", _JS_MARCAJ_GRUP).replace("__JS_CANDIDATI_PANOU__", _JS_CANDIDATI_PANOU).replace("__JS_TITLU_COMPARABIL__", _JS_TITLU_COMPARABIL)
 _JS_EFECTE = r"""() => ({ adresa: location.href, dialoguri: document.querySelectorAll('[role="dialog"]').length, meniuri: document.querySelectorAll('[role="menu"]').length,
   popup: document.querySelectorAll('[data-animate-modal-popup]').length })"""
 # aducerea conversatiei la mesajele RECENTE inaintea citirii (jak r2 P1: conversatia tinta deja deschisa poate fi ramasa derulata in istoric de trecerea
@@ -1296,9 +1335,10 @@ class CititorCdp:
         a WhatsApp Web (aceeasi citire readonly ca wa_lista_propunere): titlul EXACT apare la o SINGURA conversatie si ea e grupul cu id-ul cerut (altfel
         ABORT_GRUP_IDENTITATE — doua conversatii cu acelasi nume nu se pot deosebi in DOM), (2) cautarea dupa titlu in bara laterala si rezultatul UNIC din
         „Conversatii” cu titlul exact (fara rezerva prin navigare: un grup nu are numar), (3) antetul = titlul exact, (4) „Info grup” deschis si tinut deschis:
-        fiecare instantaneu arata titlul si marcajul de grup (grup_din_panou). grup_verificat = prima captura confirmata."""
+        fiecare instantaneu arata titlul si marcajul de grup (grup_din_panou). grup_verificat = prima captura confirmata. Titlul = eticheta comparata pe
+        titlu_comparabil (24.12.2026: lista cu doua spatii, title / antet cu NBSP) la TOATE comparatiile de mai sus; in caseta se scrie eticheta (fara marcaje)."""
         page = self.page
-        if not (isinstance(eticheta, str) and fara_marcaje(eticheta)) or not (isinstance(jid, str) and RE_GRUP_JID.match(jid)):
+        if not (isinstance(eticheta, str) and titlu_comparabil(eticheta)) or not (isinstance(jid, str) and RE_GRUP_JID.match(jid)):
             raise RuntimeError("ABORT_GRUP_INVALID (titlul sau id-ul grupului lipsesc / au alta forma)")
         self._grup = True; self.grup_verificat = False; self._jid = jid; self.numar_verificat = False
         self._titlu = None; self._numar = None; self._eticheta = eticheta; self._prima = None; self._panou = False
@@ -1316,7 +1356,7 @@ class CititorCdp:
         self.mod_deschidere = "cautare"; self.deschideri["cautare"] += 1
         page.wait_for_timeout(1500)
         titlu = self._captura().get("titlu")
-        if not isinstance(titlu, str) or fara_marcaje(titlu) != fara_marcaje(eticheta): raise RuntimeError("ABORT_WRONG_CHAT")
+        if not antet_confirma(titlu, None, eticheta, grup=True): raise RuntimeError("ABORT_WRONG_CHAT")
         btn = page.locator('#main header [data-testid="conversation-info-header-button"]')
         if btn.count() != 1: raise RuntimeError("ABORT_DETALII_INDISPONIBILE")
         btn.first.click(timeout=15000); self._panou = True
@@ -1431,25 +1471,28 @@ class CititorCdp:
                 if recunoscut: raise RuntimeError("ABORT_CAUTARE (rezultatele nu s-au stabilizat)")
                 rezerva = "CAUTARE_NERECUNOSCUTA"
                 return rezerva
-            i, motiv = alege_rezultat(stabil["rezultate"], numar, eticheta)
+            # grup (self._grup, pus de deschide / deschide_grup inainte de cautare): titlurile comparate pe titlu_comparabil, unicitatea la fel (24.12.2026)
+            grup = self._grup is True
+            i, motiv = alege_rezultat(stabil["rezultate"], numar, eticheta, grup)
             if i is None: raise RuntimeError(f"ABORT_CAUTARE ({motiv})")
             m = page.evaluate(_JS_MAIN)
             inainte = {x for x in (m.get("ids") if isinstance(m, dict) and isinstance(m.get("ids"), list) else []) if isinstance(x, str)}
-            activ = isinstance(m, dict) and isinstance(m.get("titlu"), str) and antet_confirma(m["titlu"], numar, eticheta)
+            activ = isinstance(m, dict) and isinstance(m.get("titlu"), str) and antet_confirma(m["titlu"], numar, eticheta, grup)
             # randul de apasat si lista recitita vin din ACELASI apel JS; lista trebuie sa fie identica cu cea stabila pe care s-a decis (aceeasi regula
-            # alege_rezultat, nu una mai slaba in JS; jak r1 P2-3), altfel nimic apasat
+            # alege_rezultat, nu una mai slaba in JS; jak r1 P2-3), altfel nimic apasat. In JS titlul randului se compara EXACT cu atributul title citit
+            # (aceeasi sursa) si unicitatea pe forma bruta; unicitatea pe titlul comparabil (grup) o impune aici alege_rezultat pe lista recitita.
             h = page.evaluate_handle(_JS_CAUTARE, {"index": i, "titlu": stabil["rezultate"][i]["titlu"], "caseta": q})
             hr = hi = None
             try:
                 hr, hi = h.get_property("rand"), h.get_property("info")
                 info, el = hi.json_value(), hr.as_element()
-                if el is None or info != stabil or alege_rezultat(info.get("rezultate"), numar, eticheta) != (i, None):
+                if el is None or info != stabil or alege_rezultat(info.get("rezultate"), numar, eticheta, grup) != (i, None):
                     raise RuntimeError("ABORT_CAUTARE (rezultatul s-a schimbat inainte de clic)")
                 el.click(timeout=15000)
             finally:
                 for x in (hr, hi, h):
                     if x is not None: x.dispose()
-            self._asteapta_conversatia(numar, eticheta, inainte, activ)
+            self._asteapta_conversatia(numar, eticheta, inainte, activ, grup)
         except Exception as e:
             eroare = e; raise
         finally:
@@ -1460,15 +1503,15 @@ class CititorCdp:
                     raise RuntimeError("ABORT_CAUTARE_NEGOLITA (caseta de cautare nu s-a golit" + (f"; dupa: {str(eroare)[:120]})" if eroare else ")")) from eroare
         return None
 
-    def _asteapta_conversatia(self, numar, eticheta, inainte, activ=False):
+    def _asteapta_conversatia(self, numar, eticheta, inainte, activ=False, grup=False):
         """Dupa clic: antetul confirma contactul (antet_confirma) SI niciun rand al conversatiei de dinainte nu mai e in #main (cu randuri incarcate, daca
         inainte era o conversatie cu randuri: doua contacte cu acelasi nume salvat au acelasi titlu). activ = inainte de clic antetul confirma deja contactul
         (conversatia tinta poate fi chiar cea deschisa: randurile nu se schimba; jak r1 P1-1): se asteapta schimbarea randurilor cel mult PASI_ACTIV, apoi
         se accepta — identitatea o decide, ca la orice deschidere, numarul din „Detalii contact” (alt contact omonim = numar_verificat False, nimic citit).
-        Altfel, dupa PASI_SCHIMBARE, ABORT_WRONG_CHAT."""
+        Altfel, dupa PASI_SCHIMBARE, ABORT_WRONG_CHAT. grup = titlul comparat pe titlu_comparabil (antet_confirma)."""
         for pas in range(self.PASI_SCHIMBARE):
             s = self.page.evaluate(_JS_MAIN)
-            if isinstance(s, dict) and isinstance(s.get("titlu"), str) and antet_confirma(s["titlu"], numar, eticheta):
+            if isinstance(s, dict) and isinstance(s.get("titlu"), str) and antet_confirma(s["titlu"], numar, eticheta, grup):
                 ids = {x for x in (s.get("ids") if isinstance(s.get("ids"), list) else []) if isinstance(x, str)}
                 if not inainte or (ids and not ids & inainte): return
                 if activ and pas + 1 >= self.PASI_ACTIV: return
