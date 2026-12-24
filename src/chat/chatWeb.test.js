@@ -67,7 +67,7 @@ describe('adresa proprie a chat-ului (chatHost.js)', () => {
   it('main.jsx folosește garda înainte să pornească ERP-ul', () => {
     const m = readFileSync(rad('src/main.jsx'), 'utf8')
     expect(m).toContain("import { tintaRadacinaHostChat, tintaErpDeLaHostChat } from './chat/chatHost.js'")
-    expect(m).toContain('const tintaErp = tintaRedirectHostPublic(window.location) || tintaHostChat')
+    expect(m).toContain('const tintaErp = tintaRedirectHostPublic(window.location) || tintaRecuperareHostChat || tintaHostChat')
     // codul portalului / tokenul semnăturii: ținta se ia înainte de curățarea adresei, altfel s-ar pierde la mutare
     const t = m.indexOf('const tintaHostChat = tintaRadacinaHostChat(window.location) || tintaErpDeLaHostChat(window.location)')
     expect(t).toBeGreaterThan(0)

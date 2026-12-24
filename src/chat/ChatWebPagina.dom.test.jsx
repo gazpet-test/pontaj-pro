@@ -13,6 +13,8 @@ import { serverFals, clientFals, U1, U2, U3 } from './chatFals.testutil.js'
 import { citesteCoada } from './chatLogica.js'
 import { CHEIE_TEMA } from './chatTema.jsx'
 import { CHEIE_AMANARE, CHEIE_INSTALATA } from './chatInstalare.jsx'
+import { browserFals, serverPushFals, CHEIE_A } from './pushFals.testutil.js'
+import { porneste, cheieMarcaj } from './chatPush.js'
 
 const UA_EDGE = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36 Edg/131.0'
 const UA_WEBVIEW = 'Mozilla/5.0 (Linux; Android 14; SM-A546B Build/UP1A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0 Mobile Safari/537.36'
@@ -48,12 +50,13 @@ function Fereastra({ ua, moduri = [], children }) {
   return children
 }
 
-async function scena(s, { cale = '/', logat = true, latime = 1280, stocareData = null, ua = null, moduri = [] } = {}) {
+async function scena(s, { cale = '/', logat = true, latime = 1280, stocareData = null, ua = null, moduri = [], push = null } = {}) {
   s.profiles.push({ id: U1, name: 'TEST UNU' }, { id: U2, name: 'TEST DOI' }, { id: U3, name: 'TEST TREI' })
   const client = clientCuAuth(s, U1, { logat })
+  if (push) push.sp.decoreaza(client, U1)                 // partea livrării A (edge chat-push, chat_push_*) + browserul cu Web Push
   stocare = stocareData || stocareMemorie()
   Object.defineProperty(globalThis, 'localStorage', { value: stocare, configurable: true, writable: true })
-  const u = await monteaza(<Fereastra ua={ua} moduri={moduri}><MemoryRouter initialEntries={[cale]}><ChatWebApp client={client} /></MemoryRouter></Fereastra>)
+  const u = await monteaza(<Fereastra ua={ua} moduri={moduri}><MemoryRouter initialEntries={[cale]}><ChatWebApp client={client} mediuPush={push?.b.m} /></MemoryRouter></Fereastra>)
   if (latime !== 1024) {
     Object.defineProperty(u.j.window, 'innerWidth', { value: latime, configurable: true })
     await u.act(async () => { u.j.window.dispatchEvent(new u.j.window.Event('resize')) })
@@ -494,5 +497,243 @@ domObligatoriu('Chat Web Gazpet · pagina pe tot ecranul (jsdom + react-dom)', (
     expect(d.querySelector('[data-platforma]').getAttribute('data-platforma')).toBe('iphone')
     expect(d.querySelector('[data-platforma]').textContent).toContain('„Adaugă pe ecranul principal”')
     expect(d.querySelector('[data-test="deschide-in-browser"]')).toBeNull()
+  })
+
+  // ─── notificările cu aplicația închisă (Web Push), cu browserul și serverul livrării A FALSE (pushFals.testutil.js) ───
+  const clopotel = u => u.d.querySelector('button[aria-label="Notificări"], button[aria-label="Notificări pornite"]')
+  const panou = u => u.d.querySelector('[data-test="panou-notificari"]')
+  const stareP = u => panou(u)?.getAttribute('data-stare')
+
+  it('înainte ca livrarea A să fie aplicată: pagina nu cere nimic serverului; clopoțelul spune „indisponibile deocamdată”, fără erori în consolă', async () => {
+    const erori = []
+    const ce = console.error, cw = console.warn
+    console.error = (...a) => { erori.push(a.join(' ')); ce(...a) }
+    console.warn = (...a) => { erori.push(a.join(' ')); cw(...a) }
+    try {
+      const s = serverFals(); s.adaugaChat({ name: 'Grup' })
+      const b = browserFals({ ua: UA_EDGE, permisiune: 'granted' })
+      const sp = serverPushFals({ aplicat: false })
+      const { u } = await scena(s, { push: { b, sp }, ua: UA_EDGE })
+      await u.pana(() => !!clopotel(u))
+      await u.asteapta()
+      expect(sp.jurnal).toEqual([])                                     // fără notificări pornite: nicio cerere la deschidere
+      await u.apasa(clopotel(u))
+      await u.pana(() => stareP(u) === 'indisponibil')
+      expect(panou(u).textContent).toContain('Indisponibile deocamdată')
+      expect(b.cereriPermisiune).toBe(0)                                // permisiunea doar la „Pornește”
+      expect(panou(u).querySelector('[data-test="porneste-notificari"]')).toBeNull()
+      expect(erori).toEqual([])
+    } finally { console.error = ce; console.warn = cw }
+  })
+
+  it('Android: pornire din clopoțel (permisiunea la apăsare), probă, „arată textul”, indiciul pentru baterie; ieșirea dezleagă ÎNAINTE de signOut', async () => {
+    const s = serverFals(); s.adaugaChat({ name: 'Grup' })
+    const b = browserFals({ ua: UA_ANDROID })
+    const sp = serverPushFals()
+    const { u, client } = await scena(s, { push: { b, sp }, ua: UA_ANDROID, latime: 390 })
+    const iesire = client.auth.signOut
+    client.auth.signOut = async () => { sp.jurnal.push({ tip: 'signOut' }); return iesire() }
+    await u.pana(() => !!clopotel(u))
+    expect(clopotel(u).textContent).toBe('🔕')
+    await u.apasa(clopotel(u))
+    await u.pana(() => stareP(u) === 'oprit' && !!panou(u).querySelector('[data-test="porneste-notificari"]'))
+    expect(b.cereriPermisiune).toBe(0)
+    await u.apasa(panou(u).querySelector('[data-test="porneste-notificari"]'))
+    await u.pana(() => stareP(u) === 'pornit')
+    expect(b.cereriPermisiune).toBe(1)
+    expect(sp.abonamente).toMatchObject([{ user_id: U1, endpoint: b.curent.endpoint }])
+    expect(panou(u).querySelector('[data-test="indiciu-android"]').textContent).toContain('economisirea bateriei')
+    await u.pana(() => !panou(u).querySelector('[data-test="arata-text"]').disabled)
+    expect(panou(u).querySelector('[data-test="arata-text"]').checked).toBe(false)
+    await u.apasa(panou(u).querySelector('[data-test="arata-text"]'))
+    await u.pana(() => sp.setari.get(U1) === true)
+    await u.apasa(panou(u).querySelector('[data-test="proba-notificari"]'))
+    await u.pana(() => (panou(u).querySelector('[data-test="mesaj-notificari"]')?.textContent || '').includes('a plecat'))
+    await u.apasa(panou(u).querySelector('[aria-label="Închide"]'))
+    expect(panou(u)).toBeNull()
+    expect(clopotel(u).textContent).toBe('🔔')
+    // ieșirea: rândul de abonament șters și abonamentul anulat ÎNAINTE de signOut
+    const ab = b.curent
+    u.j.window.confirm = () => true
+    await u.apasa(u.d.querySelector('[aria-label="Ieși din cont"]'))
+    await u.pana(() => client.iesiri())
+    const pasi = sp.jurnal.map(x => (x.tip === 'tabel' ? `${x.op}:${x.tabel}` : x.tip === 'signOut' ? 'signOut' : null)).filter(Boolean)
+    expect(pasi.indexOf('delete:chat_push_abonamente')).toBeGreaterThan(-1)
+    expect(pasi.indexOf('delete:chat_push_abonamente')).toBeLessThan(pasi.indexOf('signOut'))
+    expect(ab.anulat).toBe(true)
+    expect(sp.abonamente).toEqual([])
+  })
+
+  it('ieșirea fără internet: abonamentul se anulează local oricum, iar ieșirea se face', async () => {
+    const s = serverFals(); s.adaugaChat({ name: 'Grup' })
+    const b = browserFals({ ua: UA_EDGE })
+    const sp = serverPushFals()
+    const { u, client } = await scena(s, { push: { b, sp }, ua: UA_EDGE })
+    await u.pana(() => !!clopotel(u))
+    await u.apasa(clopotel(u))
+    await u.pana(() => !!panou(u)?.querySelector('[data-test="porneste-notificari"]'))
+    await u.apasa(panou(u).querySelector('[data-test="porneste-notificari"]'))
+    await u.pana(() => stareP(u) === 'pornit')
+    await u.apasa(panou(u).querySelector('[aria-label="Închide"]'))
+    const ab = b.curent
+    sp.offline = true
+    u.j.window.confirm = () => true
+    await u.apasa(u.d.querySelector('[aria-label="Ieși din cont"]'))
+    await u.pana(() => client.iesiri(), 6000)
+    expect(ab.anulat).toBe(true)
+  })
+
+  it('iPhone în Safari (neinstalat): clopoțelul spune că merge doar din iconița de pe ecran și arată pașii; nicio permisiune cerută', async () => {
+    const s = serverFals(); s.adaugaChat({ name: 'Grup' })
+    const b = browserFals({ ua: UA_IPHONE })
+    const sp = serverPushFals()
+    const { u } = await scena(s, { push: { b, sp }, ua: UA_IPHONE, latime: 390 })
+    await u.pana(() => !!clopotel(u))
+    await u.apasa(clopotel(u))
+    await u.pana(() => stareP(u) === 'iphone_neinstalat')
+    expect(panou(u).textContent).toContain('Adaugă pe ecranul principal')
+    expect(panou(u).textContent).toContain('iOS 16.4')
+    await u.apasa(panou(u).querySelector('[data-test="pasi-iphone"]'))
+    expect(panou(u)).toBeNull()
+    expect(dialogInstalare(u)).not.toBeNull()
+    expect(b.cereriPermisiune).toBe(0)
+    expect(sp.jurnal).toEqual([])
+  })
+
+  it('notificările paginii: apar cât push-ul nu e ales; cu push pornit le face doar sw-ul; după „Oprește” nu mai apar deloc (r1 Jakarinos)', async () => {
+    const s = serverFals()
+    const A = s.adaugaChat({ name: 'Alfa' })
+    const B = s.adaugaChat({ name: 'Beta' })
+    const b = browserFals({ ua: UA_EDGE, permisiune: 'granted' })
+    const sp = serverPushFals()
+    const { u } = await scena(s, { cale: `/c/${A}`, push: { b, sp }, ua: UA_EDGE })
+    await u.pana(() => !!clopotel(u))
+    u.d.hasFocus = () => false                                           // fereastra în fundal
+    const vine = async text => { await u.act(async () => { s.emite('INSERT', s.adaugaMesaj({ chat_id: B, sender_id: U2, content: text })) }); await u.asteapta() }
+    await vine('unu')
+    await u.pana(() => (b.notificariPagina || []).length === 1)
+    expect(b.notificariPagina[0].tag).toBe(`chat-${B}`)                 // aceeași etichetă ca notificarea din sw.js
+    await u.apasa(clopotel(u))
+    await u.pana(() => !!panou(u)?.querySelector('[data-test="porneste-notificari"]'))
+    await u.apasa(panou(u).querySelector('[data-test="porneste-notificari"]'))
+    await u.pana(() => stareP(u) === 'pornit')
+    await vine('doi')
+    expect(b.notificariPagina).toHaveLength(1)                           // pornite: doar service worker-ul
+    await u.apasa(panou(u).querySelector('[data-test="opreste-notificari"]'))
+    await u.pana(() => stareP(u) === 'oprit')
+    await u.apasa(panou(u).querySelector('[aria-label="Închide"]'))
+    await vine('trei')
+    expect(b.notificariPagina).toHaveLength(1)                           // oprite explicit: nici pagina
+  })
+
+  it('pornite în ALTĂ filă: fila aceasta nu mai face notificări de pagină și își recitește starea (clopoțelul devine 🔔) (r2 Jakarinos)', async () => {
+    const s = serverFals()
+    const A = s.adaugaChat({ name: 'Alfa' })
+    const B = s.adaugaChat({ name: 'Beta' })
+    const b = browserFals({ ua: UA_EDGE, permisiune: 'granted' })
+    const sp = serverPushFals()
+    const { u } = await scena(s, { cale: `/c/${A}`, push: { b, sp }, ua: UA_EDGE })
+    await u.pana(() => !!clopotel(u))
+    expect(clopotel(u).textContent).toBe('🔕')
+    u.d.hasFocus = () => false
+    // cealaltă filă pornește notificările (aceeași stocare, același abonament); evenimentul „storage” încă n-a ajuns
+    await porneste(b.fila2(), { client: sp.decoreaza({}, U1), uid: U1, cheie: CHEIE_A })
+    await u.act(async () => { s.emite('INSERT', s.adaugaMesaj({ chat_id: B, sender_id: U2, content: 'unu' })) }); await u.asteapta()
+    expect(b.notificariPagina || []).toEqual([])                          // regula e citită la afișare, nu din starea veche a filei
+    await u.act(async () => { b.m.win.emiteStorage(cheieMarcaj(U1)) })
+    await u.pana(() => clopotel(u).textContent === '🔔')
+  })
+
+  it('înregistrare neconfirmată (fără internet), apoi probă tot fără internet: rămâne „neconfirmate” (r2 Jakarinos)', async () => {
+    const s = serverFals(); s.adaugaChat({ name: 'Grup' })
+    const b = browserFals({ ua: UA_EDGE })
+    const sp = serverPushFals()
+    const { u } = await scena(s, { push: { b, sp }, ua: UA_EDGE })
+    await u.pana(() => !!clopotel(u))
+    await u.apasa(clopotel(u))
+    await u.pana(() => !!panou(u)?.querySelector('[data-test="porneste-notificari"]'))
+    sp.offline = true
+    await u.apasa(panou(u).querySelector('[data-test="porneste-notificari"]'))
+    await u.pana(() => stareP(u) === 'pornit')
+    expect(panou(u).querySelector('[data-test="stare-notificari"]').textContent).toContain('neconfirmate')
+    await u.apasa(panou(u).querySelector('[data-test="proba-notificari"]'))
+    await u.pana(() => (panou(u).querySelector('[data-test="mesaj-notificari"]')?.textContent || '').includes('fără internet'))
+    expect(panou(u).querySelector('[data-test="stare-notificari"]').textContent).toContain('neconfirmate')
+    expect(clopotel(u).textContent).toBe('🔕')
+  })
+
+  it('proba rămasă în așteptare: „Oprește” se poate apăsa și oprește notificările (r3 Jakarinos)', async () => {
+    const s = serverFals(); s.adaugaChat({ name: 'Grup' })
+    const b = browserFals({ ua: UA_EDGE })
+    const sp = serverPushFals()
+    const { u } = await scena(s, { push: { b, sp }, ua: UA_EDGE })
+    await u.pana(() => !!clopotel(u))
+    await u.apasa(clopotel(u))
+    await u.pana(() => !!panou(u)?.querySelector('[data-test="porneste-notificari"]'))
+    await u.apasa(panou(u).querySelector('[data-test="porneste-notificari"]'))
+    await u.pana(() => stareP(u) === 'pornit')
+    let elib
+    sp.probaAgatata = new Promise(r => { elib = r })
+    await u.apasa(panou(u).querySelector('[data-test="proba-notificari"]'))
+    expect(panou(u).querySelector('[data-test="proba-notificari"]').disabled).toBe(true)
+    const opr = panou(u).querySelector('[data-test="opreste-notificari"]')
+    expect(opr.disabled).toBe(false)
+    await u.apasa(opr)
+    await u.pana(() => stareP(u) === 'oprit', 8000)
+    expect(b.abonamente.filter(x => !x.anulat)).toEqual([])
+    expect(sp.abonamente).toEqual([])
+    elib()
+    await u.asteapta()
+    await new Promise(r => setTimeout(r, 50))
+    expect(stareP(u)).toBe('oprit')                                   // proba eliberată târziu nu readuce „pornite”
+    expect(b.abonamente.filter(x => !x.anulat)).toEqual([])
+  }, 15000)
+
+  it('probă întreruptă de o repornire din altă filă: pagina nu arată „oprite” din greșeală (r3 Jakarinos)', async () => {
+    const s = serverFals(); s.adaugaChat({ name: 'Grup' })
+    const b = browserFals({ ua: UA_EDGE })
+    const sp = serverPushFals()
+    const { u } = await scena(s, { push: { b, sp }, ua: UA_EDGE })
+    await u.pana(() => !!clopotel(u))
+    await u.apasa(clopotel(u))
+    await u.pana(() => !!panou(u)?.querySelector('[data-test="porneste-notificari"]'))
+    await u.apasa(panou(u).querySelector('[data-test="porneste-notificari"]'))
+    await u.pana(() => stareP(u) === 'pornit')
+    let elib
+    sp.probaAgatata = new Promise(r => { elib = r })
+    await u.apasa(panou(u).querySelector('[data-test="proba-notificari"]'))
+    await u.act(async () => { await porneste(b.fila2(), { client: sp.decoreaza({}, U1), uid: U1, cheie: CHEIE_A }) })
+    sp.probaAgatata = null
+    elib()
+    await u.pana(() => panou(u).querySelector('[data-test="proba-notificari"]').disabled === false)
+    expect(stareP(u)).toBe('pornit')
+  })
+
+  it('blocate din browser: starea + cum se deblochează (calculator)', async () => {
+    const s = serverFals(); s.adaugaChat({ name: 'Grup' })
+    const b = browserFals({ ua: UA_EDGE, permisiune: 'denied' })
+    const { u } = await scena(s, { push: { b, sp: serverPushFals() }, ua: UA_EDGE })
+    await u.pana(() => !!clopotel(u))
+    await u.apasa(clopotel(u))
+    await u.pana(() => stareP(u) === 'blocat')
+    expect(panou(u).querySelector('[data-test="deblocare"]').textContent).toContain('lacătul')
+  })
+
+  it('legătura din ERP (?notificari=1) deschide fereastra notificărilor; clic pe notificare (mesajul service worker-ului) deschide conversația', async () => {
+    const s = serverFals()
+    const A = s.adaugaChat({ name: 'Șantier test' })
+    s.adaugaMesaj({ chat_id: A, sender_id: U2, content: 'salut' })
+    const b = browserFals({ ua: UA_EDGE })
+    const sp = serverPushFals()
+    const { u, bule } = await scena(s, { cale: '/?notificari=1', push: { b, sp }, ua: UA_EDGE })
+    await u.pana(() => stareP(u) === 'oprit')
+    expect(b.cereriPermisiune).toBe(0)
+    await u.apasa(panou(u).querySelector('[aria-label="Închide"]'))
+    // sw.js întreabă dacă o conversație e pe ecran (nu e) și cere deschiderea ei
+    expect(await b.mesajSw({ tip: 'gazpet-chat-vizibil', chatId: A })).toEqual({ chatId: A, vizibil: false })
+    let raspuns
+    await u.act(async () => { raspuns = await b.mesajSw({ tip: 'gazpet-chat-deschide', chatId: A }) })
+    expect(raspuns).toEqual({ chatId: A, deschis: true })
+    await u.pana(() => bule().includes('salut'))
   })
 })
