@@ -263,6 +263,14 @@ export function MesajeConversatie({ motor, st, uid, T = PALETA_INCHISA, onDeschi
     if (jos) setNoiSub(0)
     if (el.scrollTop < 40 && conv.areMaiVechi && !conv.incarcaVechi) motor?.incarcaMaiVechi()
   }
+  // tastatura / rotirea telefonului schimbă înălțimea: cine era la ultimul mesaj rămâne la ultimul mesaj
+  useEffect(() => {
+    const el = ref.current
+    if (!el || typeof ResizeObserver === 'undefined') return undefined
+    const o = new ResizeObserver(() => { if (prev.current.jos) el.scrollTop = el.scrollHeight })
+    o.observe(el)
+    return () => o.disconnect()
+  }, [])
   const saltJos = () => { const el = ref.current; if (el) { el.scrollTop = el.scrollHeight; setNoiSub(0); setDeparte(false) } }
 
   return (

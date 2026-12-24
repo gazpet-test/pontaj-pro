@@ -13,6 +13,7 @@ import { useMotorChat, usePrezenta } from './chat/useMotorChat.js'
 import { ListaConversatii, CorpConversatie, PALETA_INCHISA } from './chat/ChatComponente.jsx'
 import { AdminChatModal, NewChatModal } from './chat/ChatModale.jsx'
 import { legaturaChat } from './chat/chatHost.js'
+import { useZonaVizibila, stilZona } from './chat/zonaVizibila.js'
 
 const G = PALETA_INCHISA
 
@@ -26,6 +27,7 @@ export default function InternalChat({ profile }) {
   // Mobil: chat pe tot ecranul ca WhatsApp — listă → conversație cu ← înapoi
   const [isMobile, setIsMobile] = useState(() => window.innerWidth < 720)
   const [mobilePane, setMobilePane] = useState('list')  // 'list' | 'conv'
+  const zona = useZonaVizibila(open && isMobile)   // telefon: panoul stă deasupra tastaturii
   const [showAdminModal, setShowAdminModal] = useState(false)
   const [showNewChatModal, setShowNewChatModal] = useState(false)
 
@@ -92,7 +94,7 @@ export default function InternalChat({ profile }) {
     <>
       {open && (
         <div data-test="panou-chat" style={isMobile ? {
-          position: 'fixed', inset: 0, width: '100%', height: '100dvh', background: G.surface, display: 'flex', zIndex: 10001, overflow: 'hidden',
+          position: 'fixed', inset: 0, width: '100%', height: '100dvh', background: G.surface, display: 'flex', zIndex: 10001, overflow: 'hidden', ...stilZona(zona),
         } : {
           position: 'fixed', top: 64, right: 12, width: 'min(820px, calc(100vw - 24px))',
           // -180: lasă liber colțul din dreapta-jos (Nenicu + butonul Tichet)

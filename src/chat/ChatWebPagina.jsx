@@ -12,6 +12,7 @@ import { AdminChatModal, NewChatModal } from './ChatModale.jsx'
 import { useInstalare, PasiInstalare } from './chatInstalare.jsx'
 import { legaturaErp } from './chatHost.js'
 import { Marca } from './chatTema.jsx'
+import { useZonaVizibila, stilZona } from './zonaVizibila.js'
 import { supabase } from '../lib/supabase.js'
 
 export const LATIME_MOBIL = 760
@@ -62,6 +63,7 @@ export default function ChatWebPagina({ uid, nume, T, tema, comutaTema, onIesire
   const [chatNou, setChatNou] = useState(false)
   const [pasi, setPasi] = useState(false)
   const instalare = useInstalare()
+  const zona = useZonaVizibila(mobil)   // telefon: deasupra tastaturii
 
   // motorul deschide doar o conversație care există în listă (răspunsurile întârziate ale celei părăsite le ignoră motorul)
   useEffect(() => { if (motor) motor.deschideConversatie(idDeschis) }, [motor, idDeschis])
@@ -101,7 +103,7 @@ export default function ChatWebPagina({ uid, nume, T, tema, comutaTema, onIesire
   const legErp = legaturaErp(window.location)
 
   return (
-    <div data-test="chat-web" data-tema={tema} style={{ height: '100dvh', display: 'flex', background: T.bg, color: T.text, overflow: 'hidden' }}>
+    <div data-test="chat-web" data-tema={tema} style={{ height: '100dvh', display: 'flex', background: T.bg, color: T.text, overflow: 'hidden', ...(mobil ? stilZona(zona) : {}) }}>
       {/* ─── stânga: lista ─── */}
       {arataLista && (
         <div data-test="coloana-lista" style={{ width: mobil ? '100%' : 'clamp(350px, 30vw, 400px)', flexShrink: 0, display: 'flex', flexDirection: 'column', background: T.fundalLista,
