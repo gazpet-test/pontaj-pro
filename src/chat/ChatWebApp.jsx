@@ -7,6 +7,7 @@ import { useState, useEffect, useCallback } from 'react'
 import { supabase as clientImplicit } from '../lib/supabase.js'
 import { logoutProtejat } from '../lib/izoLogoutBrowser.js'
 import { laEvenimentAuthChat, confirmaIesireChat } from './chatSesiune.js'
+import { dezleaga, dezleagaLocal, mediu as mediuImplicit } from './chatPush.js'
 import { useTema, Marca } from './chatTema.jsx'
 import ChatWebPagina from './ChatWebPagina.jsx'
 
@@ -43,19 +44,22 @@ function Intrare({ T, client }) {
   )
 }
 
-export default function ChatWebApp({ client = clientImplicit }) {
+export default function ChatWebApp({ client = clientImplicit, mediuPush = null }) {
   const { tema, T, comuta } = useTema()
   const [session, setSession] = useState(undefined)
   const [nume, setNume] = useState('')
+  const [mPush] = useState(() => mediuPush || mediuImplicit())
   useEffect(() => {
     let viu = true
     client.auth.getSession().then(({ data }) => { if (viu) setSession(s => (s === undefined ? data?.session ?? null : s)) }, () => { if (viu) setSession(s => (s === undefined ? null : s)) })
     const { data: { subscription } } = client.auth.onAuthStateChange((ev, s) => {
       laEvenimentAuthChat(ev, s)
+      // sesiunea s-a încheiat (și fără butonul „Ieși”: altă filă, sesiune expirată): abonamentul push al browserului se anulează local
+      if (ev === 'SIGNED_OUT') dezleagaLocal(mPush)
       if (viu) setSession(s ?? null)
     })
     return () => { viu = false; subscription.unsubscribe() }
-  }, [client])
+  }, [client, mPush])
   const uid = session?.user?.id || null
   // numele omului (doar pentru afișare); lipsa lui nu blochează nimic
   useEffect(() => {
@@ -68,10 +72,11 @@ export default function ChatWebApp({ client = clientImplicit }) {
   }, [uid, client])
   const iesire = useCallback(() => {
     if (!confirmaIesireChat(uid)) return undefined
-    return logoutProtejat(uid, () => client.auth.signOut())
-  }, [uid, client])
+    // notificările push se dezleagă ÎNAINTEA signOut (ștergerea rândului cere încă sesiunea); fără rețea, abonamentul se anulează local
+    return logoutProtejat(uid, async () => { await dezleaga({ client }, mPush); return client.auth.signOut() })
+  }, [uid, client, mPush])
 
   if (session === undefined) return <div style={{ minHeight: '100dvh', background: T.bg, color: T.muted, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>Se încarcă…</div>
   if (!uid) return <Intrare T={T} client={client} />
-  return <ChatWebPagina key={uid} uid={uid} nume={nume} T={T} tema={tema} comutaTema={comuta} onIesire={iesire} client={client} />
+  return <ChatWebPagina key={uid} uid={uid} nume={nume} T={T} tema={tema} comutaTema={comuta} onIesire={iesire} client={client} mediuPush={mPush} />
 }

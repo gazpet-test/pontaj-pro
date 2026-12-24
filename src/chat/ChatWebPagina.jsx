@@ -5,7 +5,7 @@
 // Același motor (chatMotor.js) și aceleași componente (ChatComponente.jsx) ca panoul din ERP.
 // ════════════════════════════════════════════════════════════════════════════
 import { useState, useEffect, useCallback } from 'react'
-import { useMatch, useNavigate, Navigate } from 'react-router-dom'
+import { useMatch, useNavigate, useLocation, Navigate } from 'react-router-dom'
 import { useMotorChat, usePrezenta } from './useMotorChat.js'
 import { ListaConversatii, CorpConversatie, AvatarChat, Avatar } from './ChatComponente.jsx'
 import { AdminChatModal, NewChatModal } from './ChatModale.jsx'
@@ -14,6 +14,8 @@ import { legaturaErp } from './chatHost.js'
 import { Marca } from './chatTema.jsx'
 import { useZonaVizibila, stilZona } from './zonaVizibila.js'
 import { supabase } from '../lib/supabase.js'
+import { STARE as STARE_PUSH, mediu as mediuImplicit, etichetaChat } from './chatPush.js'
+import { usePushChat, PanouNotificari } from './chatPushPanou.jsx'
 
 export const LATIME_MOBIL = 760
 export const TITLU = 'Chat Web Gazpet'
@@ -45,7 +47,7 @@ function ButonIcon({ T, titlu, onClick, children, activ, href }) {
   return <button type="button" onClick={onClick} title={titlu} aria-label={titlu} style={st}>{children}</button>
 }
 
-export default function ChatWebPagina({ uid, nume, T, tema, comutaTema, onIesire, client = supabase }) {
+export default function ChatWebPagina({ uid, nume, T, tema, comutaTema, onIesire, client = supabase, mediuPush = null }) {
   const { motor, st } = useMotorChat(uid, { client })
   const onlineIds = usePrezenta(uid, client)
   const mobil = useLatime()
@@ -58,7 +60,10 @@ export default function ChatWebPagina({ uid, nume, T, tema, comutaTema, onIesire
   // (lista necitită / în eroare nu dovedește lipsa: atunci rămâne „Se încarcă…” și eroarea listei se vede în stânga)
   const inexistenta = !!potrivire && (idRuta == null || (st.chatsIncarcat && !st.chatsEroare && !chatActiv))
   const idDeschis = chatActiv ? chatActiv.id : null
-  const [notificari, setNotificari] = useState(() => typeof Notification !== 'undefined' && Notification.permission === 'granted')
+  const [mPush] = useState(() => mediuPush || mediuImplicit())
+  const push = usePushChat({ uid, client, m: mPush, idDeschis, deschide: id => navigate(`/c/${id}`), necitite: st.totalNecitite })
+  const [panouPush, setPanouPush] = useState(false)
+  const locatie = useLocation()
   const [admin, setAdmin] = useState(false)
   const [chatNou, setChatNou] = useState(false)
   const [pasi, setPasi] = useState(false)
@@ -74,24 +79,31 @@ export default function ChatWebPagina({ uid, nume, T, tema, comutaTema, onIesire
   useEffect(() => { document.title = titluFila(st.totalNecitite) }, [st.totalNecitite])
   useEffect(() => () => { document.title = TITLU }, [])
 
-  // notificările browserului (cât pagina e deschisă); motorul decide dacă e cazul („fără sunet”, conversația deja pe ecran)
+  // notificările făcute de pagina deschisă (motorul decide dacă e cazul: „fără sunet”, conversația deja pe ecran). Cu notificările
+  // push pornite și confirmate pe acest dispozitiv le face DOAR service worker-ul (fără dublură); aceeași etichetă pe conversație oricum.
+  const pushActiv = push.stare === STARE_PUSH.PORNIT && !push.neconfirmat
   useEffect(() => {
     if (!motor) return undefined
     return motor.laEveniment(ev => {
-      if (ev.tip !== 'notificare' || !notificari || typeof Notification === 'undefined' || Notification.permission !== 'granted') return
+      if (ev.tip !== 'notificare' || pushActiv) return
+      const N = mPush.Notif
+      if (typeof N !== 'function' || N.permission !== 'granted') return
       if (document.hasFocus() && document.visibilityState === 'visible') return
       try {
-        const n = new Notification(ev.titlu, { body: ev.corp, icon: '/chat/icon-192.png', tag: 'gazpet-chat-' + ev.mesajId })
+        const n = new N(ev.titlu, { body: ev.corp, icon: '/chat/icon-192.png', tag: etichetaChat(ev.chatId) })
         n.onclick = () => { window.focus(); navigate(`/c/${ev.chatId}`); n.close() }
         setTimeout(() => n.close(), 8000)
       } catch { /* notificările nu sunt esențiale */ }
     })
-  }, [motor, notificari, navigate])
-  const cereNotificari = async () => {
-    if (typeof Notification === 'undefined') return
-    if (Notification.permission === 'granted') { setNotificari(n => !n); return }
-    if (Notification.permission !== 'denied') setNotificari((await Notification.requestPermission()) === 'granted')
-  }
+  }, [motor, pushActiv, navigate, mPush])
+  const deschidePanouPush = () => { setPanouPush(true); push.deschisa() }
+  const inchidePanouPush = useCallback(() => setPanouPush(false), [])
+  // legătura din ERP („Pornește notificările în Chat Web”) vine cu ?notificari=1: se deschide fereastra (permisiunea doar la apăsare)
+  useEffect(() => {
+    if (new URLSearchParams(locatie.search).get('notificari') !== '1') return
+    setPanouPush(true); push.deschisa()
+    navigate({ pathname: locatie.pathname, search: '' }, { replace: true })
+  }, [locatie.search]) // eslint-disable-line react-hooks/exhaustive-deps
   const instaleaza = async () => { if (!(instalare.poate && await instalare.instaleaza())) setPasi(true) }
   const inchidePasi = useCallback(() => setPasi(false), [])
   // instalată (appinstalled / acceptată): pașii nu mai au rost, rămâne doar mesajul „Gata”
@@ -114,7 +126,7 @@ export default function ChatWebPagina({ uid, nume, T, tema, comutaTema, onIesire
           <div style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '10px 10px 10px 14px', paddingTop: mobil ? 'calc(10px + env(safe-area-inset-top))' : 10, background: T.antet, borderBottom: `1px solid ${T.border}` }}>
             <div style={{ flex: 1, minWidth: 0 }}><Marca T={T} /></div>
             <ButonIcon T={T} titlu="Chat nou" onClick={() => setChatNou(true)}>➕</ButonIcon>
-            <ButonIcon T={T} titlu={notificari ? 'Notificări pornite (oprește)' : 'Pornește notificările'} onClick={cereNotificari} activ={notificari}>{notificari ? '🔔' : '🔕'}</ButonIcon>
+            <ButonIcon T={T} titlu={pushActiv ? 'Notificări pornite' : 'Notificări'} onClick={deschidePanouPush} activ={pushActiv}>{pushActiv ? '🔔' : '🔕'}</ButonIcon>
             <ButonIcon T={T} titlu={tema === 'inchisa' ? 'Temă deschisă' : 'Temă închisă'} onClick={comutaTema}>{tema === 'inchisa' ? '☀️' : '🌙'}</ButonIcon>
             {!instalare.instalata && <ButonIcon T={T} titlu="Instalează pe calculator / telefon" onClick={instaleaza}>📲</ButonIcon>}
           </div>
@@ -193,6 +205,7 @@ export default function ChatWebPagina({ uid, nume, T, tema, comutaTema, onIesire
       {chatNou && (
         <NewChatModal motor={motor} onClose={() => setChatNou(false)} onCreated={id => { setChatNou(false); navigate(`/c/${id}`) }} />
       )}
+      {panouPush && <PanouNotificari T={T} push={push} m={mPush} onInchide={inchidePanouPush} onInstaleaza={() => { setPanouPush(false); setPasi(true) }} />}
       {pasi && <PasiInstalare T={T} onInchide={inchidePasi} />}
       {instalare.gata && <MesajGata T={T} onInchide={instalare.inchideGata} />}
     </div>
