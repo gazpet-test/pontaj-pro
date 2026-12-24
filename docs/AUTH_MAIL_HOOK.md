@@ -74,8 +74,9 @@ Teste: `src/parola/authMail.test.js` (vitest; semnături calculate independent c
 - **Oprirea tuturor mailurilor de resetare, cu hook-ul activ (recomandat la incident)**: Edge Functions → Secrets → se șterge
   `SEND_EMAIL_HOOK_SECRET`. Funcția răspunde imediat `500 Configurare incompletă` și nu mai trimite nimic; în ERP omul vede mesajul neutru.
   Repornire: se pune înapoi secretul din hook (sau Generate secret nou → secret actualizat → hook salvat).
-- **Oprirea integrării** (Authentication → Auth Hooks → Send Email hook → **Disable**): NU oprește neapărat toate mailurile. Cu providerul
-  Email activ și fără SMTP propriu, Supabase revine la serviciul lui implicit de mail (limitat la membrii echipei proiectului și la foarte
-  puține mailuri pe oră), cu șablonul din Dashboard, fără filtrele de aici (teren / dezactivat). Se folosește doar împreună cu pasul
-  de mai sus sau când se revine la alt mecanism. `RESEND_API_KEY` NU se șterge (o folosesc și alte funcții).
+  Pentru ca blocarea să țină, hook-ul RĂMÂNE ACTIV: dezactivarea lui anulează această blocare (funcția nu mai e chemată deloc).
+- **Dezactivarea hook-ului** (Authentication → Auth Hooks → Send Email hook → **Disable**) NU este o oprire: cu providerul Email activ și
+  fără SMTP propriu, Supabase revine la serviciul lui implicit de mail (limitat la membrii echipei proiectului și la foarte puține mailuri
+  pe oră), cu șablonul din Dashboard, fără filtrele de aici (teren / dezactivat). Se folosește DOAR când revenirea la mecanismul de mail
+  al Supabase (sau la un SMTP propriu) este intenționată. `RESEND_API_KEY` NU se șterge (o folosesc și alte funcții).
 - Rotirea secretului: Generate secret nou în hook → actualizat `SEND_EMAIL_HOOK_SECRET` → salvat hook-ul (între cei doi pași cererile primesc 401).
