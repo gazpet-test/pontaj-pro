@@ -1,3 +1,7 @@
+// „Am uitat parola”: PRIMUL import (modulele se evaluează în ordinea importurilor). Linkul din mail (#token_hash=… / #access_token=…
+// &type=recovery) se ține în memorie și se șterge din adresă ÎNAINTE ca App.jsx să creeze clienții Supabase (care l-ar folosi ca sesiune
+// și ar deschide ERP-ul) și înaintea Sentry.init. Vezi src/parola/parolaLogica.js.
+import './parola/parolaPreluareTimpurie.js'
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import { BrowserRouter } from 'react-router-dom'
