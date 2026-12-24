@@ -56,7 +56,7 @@ function serverFals({
   salvare = c => (c.op === 'insert' ? { data: { id: 77, updated_at: V_SRV }, error: null, status: 201 } : { data: [{ id: c.filtre.id, updated_at: V_SRV }], error: null, status: 200 }),
   legare = c => ({ data: c.filtre.updated_at === V_SRV ? [{ id: c.filtre.id }] : [], error: null, status: 200 }),
 } = {}) {
-  const st = { cereri: [], upload: [] }
+  const st = { cereri: [], upload: [], sterse: [] }
   const client = {
     from: tabel => {
       const c = { tabel, filtre: {}, op: 'select' }
@@ -77,7 +77,10 @@ function serverFals({
       return q
     },
     rpc: fn => { st.cereri.push({ rpc: fn }); return Promise.resolve({ data: 9002, error: null }) },
-    storage: bucket => ({ upload: (p, blob, opt) => { st.upload.push({ bucket, path: p, opt }); return Promise.resolve({ data: { path: p }, error: null }) } }),
+    storage: bucket => ({
+      upload: (p, blob, opt) => { st.upload.push({ bucket, path: p, opt }); return Promise.resolve({ data: { path: p }, error: null }) },
+      remove: cai => { st.sterse.push(...cai.map(p => ({ bucket, path: p }))); return Promise.resolve({ data: cai.map(name => ({ name })), error: null }) },
+    }),
   }
   return { client, st }
 }
@@ -159,8 +162,11 @@ dom(numeDom('FacturaModal: PDF refăcut → NAS + confirmarea cotelor TVA (jsdom
     expect(lg[0].select).toBe('id')
     expect(st.upload).toHaveLength(1)
     expect(st.upload[0].bucket).toBe('facturi-emise')
-    expect(st.upload[0].path).toMatch(/^2026\/Factura_GAZPET_GAZ-9001_.*\.pdf$/)
-    expect(u.descarcari).toEqual([st.upload[0].path.slice('2026/'.length)])
+    // cale unică per generare: <an>/<UUID>/<numele de până acum>; fără suprascriere
+    expect(st.upload[0].path).toMatch(/^2026\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/Factura_GAZPET_GAZ-9001_BENEFICIAR_TEST_01\.12\.2026\.pdf$/)
+    expect(st.upload[0].opt).toEqual({ contentType: 'application/pdf', upsert: false })
+    expect(u.descarcari).toEqual(['Factura_GAZPET_GAZ-9001_BENEFICIAR_TEST_01.12.2026.pdf'])   // numele descărcat = numele de pe NAS, neschimbat
+    expect(st.sterse).toEqual([])
     expect(u.fetch).toHaveBeenCalledTimes(1)
     expect(String(u.fetch.mock.calls[0][0])).toContain('send-factura-email')
     expect(JSON.parse(u.fetch.mock.calls[0][1].body)).toMatchObject({ factura_id: 42 })
@@ -190,6 +196,9 @@ dom(numeDom('FacturaModal: PDF refăcut → NAS + confirmarea cotelor TVA (jsdom
     expect(u.mesaje().some(m => m.startsWith('PDF generat'))).toBe(false)
     expect(u.mesaje().some(m => m.includes('NU a fost actualizată') && m.includes('Emailul NU a fost trimis'))).toBe(true)
     expect(u.alert).toHaveBeenCalledTimes(1)
+    // se șterge (best-effort) DOAR fișierul urcat acum; PDF-ul legat înainte (FACTURA.pdf_path) nu se atinge
+    expect(st.sterse).toEqual([{ bucket: 'facturi-emise', path: st.upload[0].path }])
+    expect(st.sterse.some(s => s.path === FACTURA.pdf_path)).toBe(false)
   })
 
   it('versiunea s-a schimbat între salvare și legare (altă fereastră a salvat) → 0 rânduri = conflict, fără email', async () => {
@@ -202,14 +211,16 @@ dom(numeDom('FacturaModal: PDF refăcut → NAS + confirmarea cotelor TVA (jsdom
     expect(u.descarcari).toEqual([])
     expect(u.mesaje().some(m => m.includes('modificată între timp'))).toBe(true)
     expect(u.mesaje().some(m => m.startsWith('PDF generat'))).toBe(false)
+    expect(st.sterse.map(s => s.path)).toEqual([st.upload[0].path])
   })
 
-  it('răspuns pierdut (excepție de rețea) la legare → „nu știm”, fără email', async () => {
-    const { client } = serverFals({ legare: () => Promise.reject(new Error('Failed to fetch')) })
+  it('răspuns pierdut (excepție de rețea) la legare → „nu știm”, fără email, fișierul NU se șterge', async () => {
+    const { client, st } = serverFals({ legare: () => Promise.reject(new Error('Failed to fetch')) })
     const u = await monteaza(client, FACTURA)
     await u.apasa(u.buton('Salvează + PDF'))
     expect(u.fetch).not.toHaveBeenCalled()
     expect(u.mesaje().some(m => m.includes('nu știm dacă'))).toBe(true)
+    expect(st.sterse).toEqual([])
   })
 
   it('salvarea nu atinge niciun rând → eroare, fără PDF, fără email (nu mai apare „Factură salvată!” fals)', async () => {
@@ -320,5 +331,126 @@ dom(numeDom('FacturaModal: PDF refăcut → NAS + confirmarea cotelor TVA (jsdom
     expect(u.legari(st)).toHaveLength(0)
     expect(st.upload).toHaveLength(0)
     expect(u.fetch).not.toHaveBeenCalled()
+  })
+})
+
+// ── Două generări concurente ale ACELEIAȘI facturi, din două ferestre (review #1504 r2 P1) ────────────────────────────
+// Server fals CU STARE: rândul facturii (fiecare salvare = versiune nouă, legarea = CAS pe versiune) + bucketul
+// (upsert:false refuză o cale existentă, upsert:true suprascrie — ca Storage). Upload-ul ferestrei A e ținut la poartă.
+function serverCuStare({ row, obiecte, poartaUpload }) {
+  const st = { row, obiecte, upload: [], sterse: [], nrVersiune: 0 }
+  const client = {
+    from: tabel => {
+      const c = { tabel, filtre: {}, op: 'select' }
+      const q = {
+        select: s => { if (c.op !== 'select') c.select = s; return q }, order: () => q, limit: () => q, neq: () => q, in: () => q,
+        eq: (k, v) => { c.filtre[k] = v; return q }, single: () => q, maybeSingle: () => q,
+        insert: p => { c.op = 'insert'; c.payload = p; return q },
+        update: p => { c.op = 'update'; c.payload = p; return q },
+        then: (res, rej) => {
+          let r = { data: [], error: null, status: 200 }
+          if (c.tabel === 'facturi_emise' && c.op === 'update' && 'pdf_path' in c.payload) {
+            const ok = st.row.id === c.filtre.id && st.row.updated_at === c.filtre.updated_at
+            if (ok) Object.assign(st.row, c.payload)
+            r = { data: ok ? [{ id: st.row.id }] : [], error: null, status: 200 }
+          } else if (c.tabel === 'facturi_emise' && c.op === 'update') {
+            st.row.updated_at = `2026-12-24T07:00:0${++st.nrVersiune}.000001+00:00`   // versiunea scrisă de server
+            r = { data: [{ id: st.row.id, updated_at: st.row.updated_at }], error: null, status: 200 }
+          } else if (c.op !== 'select') r = { data: null, error: null, status: 204 }
+          return Promise.resolve(r).then(res, rej)
+        },
+      }
+      return q
+    },
+    rpc: () => Promise.resolve({ data: null, error: null }),
+    storage: () => ({
+      upload: async (cale, blob, opt) => {
+        st.upload.push({ cale, blob, opt })
+        const p = poartaUpload(st.upload.length); if (p) await p
+        if (st.obiecte.has(cale) && !opt?.upsert) return { data: null, error: { message: 'The resource already exists', statusCode: '409' } }
+        st.obiecte.set(cale, blob)
+        return { data: { path: cale }, error: null }
+      },
+      remove: async cai => { st.sterse.push(...cai); return { data: cai.filter(c => st.obiecte.delete(c)).map(name => ({ name })), error: null } },
+    }),
+  }
+  return { client, st }
+}
+
+dom(numeDom('FacturaModal: două generări concurente ale aceleiași facturi (jsdom + react-dom)'), () => {
+  it('A salvează, B salvează + leagă + trimite; upload-ul întârziat al lui A termină ultimul → pdf_path = PDF-ul lui B, conținut neatins, fără email pentru A', async () => {
+    const poartaA = amana()
+    const { client, st } = serverCuStare({
+      row: { ...FACTURA }, obiecte: new Map([[FACTURA.pdf_path, 'PDF legat inainte']]),
+      poartaUpload: n => (n === 1 ? poartaA.p : null),     // primul upload = al ferestrei A
+    })
+    h.client = client
+    const j = new JSDOM('<!doctype html><div id="a"></div><div id="b"></div>', { pretendToBeVisual: true })
+    const vechi = { window: globalThis.window, document: globalThis.document, raf: globalThis.requestAnimationFrame, fetch: globalThis.fetch }
+    const fetch = vi.fn(async () => ({ ok: true, json: async () => ({ destinatari: ['test@exemplu.ro'] }) }))
+    const alert = vi.fn()
+    const descarcari = []
+    j.window.alert = alert
+    j.window.HTMLAnchorElement.prototype.click = function () { descarcari.push(this.download) }
+    Object.assign(globalThis, { window: j.window, document: j.window.document, requestAnimationFrame: cb => Promise.resolve().then(cb), fetch })
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true
+    const { createRoot } = await import('react-dom/client')
+    const act = React.act || (await import('react-dom/test-utils')).act
+    const d = j.window.document
+    const f = {}
+    for (const k of ['a', 'b']) {
+      f[k] = { el: d.getElementById(k), toast: vi.fn(), onSaved: vi.fn(), root: createRoot(d.getElementById(k)) }
+      await act(async () => {
+        f[k].root.render(<FacturaModal item={FACTURA} beneficiariLista={[]} profileId={null} onClose={() => {}} onSaved={f[k].onSaved} showToast={f[k].toast} />)
+      })
+    }
+    const liber = k => ![...f[k].el.querySelectorAll('button')].some(b => b.textContent.includes('⏳'))
+    curata.push(() => {
+      for (const k of ['a', 'b']) act(() => f[k].root.unmount())
+      Object.assign(globalThis, { window: vechi.window, document: vechi.document, requestAnimationFrame: vechi.raf, fetch: vechi.fetch })
+    })
+    const asteaptaPana = async (pana, ms = 5000) => {
+      const t0 = Date.now()
+      for (;;) {
+        await act(async () => { await new Promise(r => setTimeout(r, 5)) })
+        if (pana()) return
+        if (Date.now() - t0 > ms) throw new Error('timp depășit la așteptare')
+      }
+    }
+    const apasaPdf = async k => {
+      const b = [...f[k].el.querySelectorAll('button')].find(x => x.textContent.includes('Salvează + PDF'))
+      await act(async () => { b.dispatchEvent(new j.window.MouseEvent('click', { bubbles: true })) })
+    }
+    const mesaje = k => f[k].toast.mock.calls.map(c => c[0])
+
+    // 1) A: salvează (versiunea 1) și începe upload-ul, care rămâne la poartă
+    await apasaPdf('a')
+    await asteaptaPana(() => st.upload.length === 1)
+    // 2) B: salvează (versiunea 2), urcă, leagă, descarcă, trimite emailul — totul cât A încă urcă
+    await apasaPdf('b')
+    await asteaptaPana(() => fetch.mock.calls.length === 1 && liber('b'))
+    const caleB = st.upload[1].cale, blobB = st.upload[1].blob
+    expect(st.row.pdf_path).toBe(caleB)
+    // 3) abia acum termină upload-ul lui A (date vechi)
+    await act(async () => { poartaA.res() })
+    await asteaptaPana(() => liber('a') && f.a.onSaved.mock.calls.length > 0)
+
+    const caleA = st.upload[0].cale
+    expect(caleA).not.toBe(caleB)                                          // fiecare generare are obiectul ei
+    expect(caleA.split('/').pop()).toBe(caleB.split('/').pop())            // același nume de fișier (= numele de pe NAS)
+    expect(st.upload.every(u => u.opt?.upsert === false)).toBe(true)
+    expect(st.row.pdf_path).toBe(caleB)                                    // rândul arată PDF-ul bun
+    expect(st.row.nas_synced).toBe(false)                                  // și îl trimite din nou pe NAS
+    expect(st.obiecte.get(caleB)).toBe(blobB)                              // conținutul PDF-ului bun: neatins
+    expect(st.obiecte.has(caleA)).toBe(false)                              // fișierul generării vechi: șters (best-effort)
+    expect(st.sterse).toEqual([caleA])                                     // și numai el
+    expect(st.obiecte.get(FACTURA.pdf_path)).toBe('PDF legat inainte')    // PDF-ul legat înainte de ambele: neatins
+    expect(fetch).toHaveBeenCalledTimes(1)                                 // un singur email: al lui B
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toMatchObject({ factura_id: 42 })
+    expect(descarcari).toEqual([caleB.split('/').pop()])                   // descărcare doar la B
+    expect(mesaje('b').some(m => m.startsWith('PDF generat'))).toBe(true)
+    expect(mesaje('a').some(m => m.startsWith('PDF generat'))).toBe(false)
+    expect(mesaje('a').some(m => m.includes('modificată între timp') && m.includes('Emailul NU a fost trimis'))).toBe(true)
+    expect(alert).toHaveBeenCalledTimes(1)
   })
 })

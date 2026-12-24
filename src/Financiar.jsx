@@ -20,7 +20,7 @@ import AtaseazaPdfFacturi from './AtaseazaPdfFacturi.jsx'
 import { norm } from './lib/diacritice.js'
 import { grupeazaSlFaraFactura, sorteazaCronologic, decidePrecompletare, citesteDateGenerareSL } from './financiarSlGrupare.js'
 import { cotaRand, analizeazaCoteTva, textConfirmareTva } from './facturaCoteTva.js'
-import { legaPdfDeFactura, versiuneSalvata } from './facturaPdfNas.js'
+import { urcaSiLeagaPdf, versiuneSalvata } from './facturaPdfNas.js'
 import * as XLSX from 'xlsx-js-style'
 
 const G = {
@@ -745,17 +745,16 @@ export function FacturaModal({ item, proiectDefault, slDefault, grupDefault, ben
         ? `Factura_GAZPET_${nrComplet}_${proiectClean ? proiectClean + '_' : ''}${benef}_${titlu}_${dataFmt}.pdf`
         : `Factura_GAZPET_${nrComplet}_${proiectClean ? proiectClean + '_' : ''}${benef}_${dataFmt}.pdf`
       const anFolder = parseInt(fData.an || form.an) || new Date().getFullYear()
-      const path = `${anFolder}/${fileName}`
-      const { error: upErr } = await supabase.storage.from('facturi-emise').upload(path, pdfBlob, { contentType:'application/pdf', upsert:true })
-      if (upErr) throw upErr
-      // PDF (re)generat → nas_synced:false, ca sincronizarea NAS să-l scrie din nou (facturaPdfNas.js).
-      // Rândul neactualizat (eroare / 0 rânduri / răspuns pierdut) = fără „PDF generat”, fără descărcare, fără email automat.
-      const leg = await legaPdfDeFactura(supabase, facturaId || item?.id, path, versiune)
+      // Fiecare generare urcă la <an>/<id unic>/<fileName>, fără suprascriere, și leagă rândul de calea ei (CAS pe versiune);
+      // pe NAS ajunge tot fileName (containerul ia doar numele). PDF (re)generat → nas_synced:false (facturaPdfNas.js).
+      // Nereușit (upload / legare refuzată / răspuns pierdut) = fără „PDF generat”, fără descărcare, fără email automat.
+      const leg = await urcaSiLeagaPdf(supabase, { idFactura: facturaId || item?.id, an: anFolder, numeFisier: fileName, blob: pdfBlob, versiune })
       if (!leg.ok) {
         showToast(leg.mesaj, 'err')
         if (typeof window !== 'undefined' && typeof window.alert === 'function') window.alert(leg.mesaj)   // toast-ul dispare în 4 s, modalul se închide
         return
       }
+      const path = leg.cale
       setPdfUrl(path)
       showToast(`PDF generat: ${fileName}`, 'ok')
       // Descărcare locală
