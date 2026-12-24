@@ -25,6 +25,7 @@
 // ════════════════════════════════════════════════════════════════════════════
 import { pornestePolling, eEroareSesiune } from '../lib/sesiuneCereri.js'
 import * as L from './chatLogica.js'
+import * as D from './chatDocumente.js'
 
 // ancora = cel mai nou rând adus din server FĂRĂ gol înaintea lui (citirea inițială, golul, fereastra); Realtime nu o mută
 export const CONV_GOALA = Object.freeze({ chatId: null, mesaje: [], incarcat: false, eroare: null, areMaiVechi: false, incarcaVechi: false, eroareVechi: null, citDinainte: null, ancora: null })
@@ -33,6 +34,9 @@ export const STARE_GOALA = Object.freeze({
   conv: CONV_GOALA, coada: [], imagini: [], urlImagini: {}, membri: [], membriChatId: null, membriEroare: null,
   suportClientId: null, vizibil: false, realtime: 'pornire', online: true, eroareCitit: null, coadaDoarInMemorie: false,
   tabId: null, preluareManuala: false,
+  // documentele: cele în zbor (în memoria filei), rândurile chat_documente pe id-ul mesajului (null = mesajul nu are document),
+  // disponibilitatea (null = încă nu se știe, false = migrarea 20270314a neaplicată → „Document: indisponibil deocamdată”)
+  documente: [], docInfo: {}, docSuport: null,
 })
 const MARIME_MAXIMA_POZA = 8 * 1024 * 1024
 const BUCKET = 'chat-imagini'
@@ -163,6 +167,7 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     // ce a adus Realtime cât se încărca rămâne (combinare, nu înlocuire); ancora = cel mai nou rând CITIT (nu cel venit prin Realtime)
     set({ conv: { ...st.conv, mesaje: L.combinaMesaje(st.conv.mesaje, randuri), incarcat: true, eroare: null, areMaiVechi: randuri.length >= L.PAGINA, ancora: L.celMaiNou(randuri) } })
     asiguraUrlImagini(st.conv.mesaje.map(m => m.imagine_path))
+    asiguraDocumente(st.conv.mesaje)
     poateMarcaCitit()
   }
   async function incarcaMaiVechi() {
@@ -179,6 +184,7 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     const randuri = r.data || []
     set({ conv: { ...st.conv, mesaje: L.combinaMesaje(st.conv.mesaje, randuri), incarcaVechi: false, areMaiVechi: randuri.length >= L.PAGINA } })
     asiguraUrlImagini(randuri.map(m => m.imagine_path))
+    asiguraDocumente(randuri)
   }
 
   // reconcilierea conversației deschise cu serverul (după Realtime pierdut, internet revenit, fereastră revenită, periodic)
@@ -211,6 +217,7 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
         if (!randuri.length) break
         set({ conv: { ...st.conv, mesaje: L.combinaMesaje(st.conv.mesaje, randuri), ancora: L.celMaiNou(randuri) } })
         asiguraUrlImagini(randuri.map(m => m.imagine_path))
+        asiguraDocumente(randuri)
       }
       // 2) mesajele cunoscute dinaintea golului, recitite după id (și cele șterse între timp): editări, ștergeri logice sau definitive
       if (cunoscuteInainte.length) {
@@ -239,6 +246,7 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
         ...(plin ? {} : { areMaiVechi: false }) } })
       if (!continua) sincIar = true
       asiguraUrlImagini(f.map(m => m.imagine_path))
+      asiguraDocumente(f)
       poateMarcaCitit()
     } finally {
       sincInCurs = false
@@ -452,6 +460,7 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
         })
       }
       if (oprit) return
+      trimiteDocumente()      // documentele au firul lor (o încărcare mare nu ține pe loc textele)
       const rezImg = await trimiteImagini()
       if (rez === 'gata' && rezImg === 'opreste') rez = 'opreste'
     } finally {
@@ -478,6 +487,8 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     if (oprit) return
     const img = st.imagini.find(x => x.client_id === clientId)
     if (img) { if (img.stare === 'esuat') actualizeazaImagine(clientId, { stare: 'asteptare', motiv: null }); esecuriLaRand = 0; golesteCoada(); return }
+    const dc = st.documente.find(x => x.client_id === clientId)
+    if (dc) { if (dc.stare === 'esuat') actualizeazaDocument(clientId, { stare: 'asteptare', motiv: null }); esecuriDoc = 0; trimiteDocumente(); return }
     modificaElement(clientId, x => {
       if (x.stare === 'esuat' || x.stare === 'necunoscut') return { ...x, stare: 'asteptare', motiv: null, incercari: 0, tab: tabId }
       if (x.stare === 'asteptare' && x.tab !== tabId) return { ...x, tab: tabId }
@@ -489,6 +500,7 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
   /** renunță la un mesaj EȘUAT sau NECUNOSCUT (decizia omului); cele în așteptare nu se pot scoate (poate pleacă chiar acum) */
   async function renunta(clientId) {
     if (oprit) return
+    if (st.documente.some(x => x.client_id === clientId)) return anuleazaDocument(clientId)
     const img = st.imagini.find(x => x.client_id === clientId)
     if (img) {
       if (img.stare !== 'esuat' || inZbor.has(clientId)) return
@@ -612,6 +624,287 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     } finally { inZbor.delete(cid) }
   }
 
+  // ─── documente (PDF, Word, Excel…; în memoria filei, ca pozele) ───
+  // Pașii: verificarea locală (tip din lista pozitivă, mărime, nume) → încărcarea DIRECTĂ în Storage cu XHR (progres, anulare; tipul
+  // canonic al extensiei, nu ce spune browserul) → fn_chatdoc_trimite cu client_id: serverul verifică fișierul și scrie mesajul +
+  // rândul documentului împreună; reluarea cu aceeași cheie întoarce același mesaj (L04 / L05). Rețea / 5xx / timp = NECUNOSCUT: se
+  // reia singur (încărcarea de la capăt; fișierul deja urcat răspunde „există” și merge mai departe). Refuz sigur = „eșuat”
+  // (Reîncearcă / Șterge). Anularea: doar până la trimiterea mesajului; fișierul urcat se șterge (dreptul există doar cât e netrimis).
+  // Documentele au firul lor: o încărcare de 25 MB nu ține pe loc textele și pozele.
+  const docZbor = new Set()            // documentele în lucru aici (încărcare sau trimitere)
+  const incarcari = new Map()          // client_id -> { anuleaza(motiv) } pentru încărcarea în curs
+  const docInfoInCurs = new Set()
+  let docInCurs = false, docIar = false, esecuriDoc = 0, timerDoc = null
+  const xhrNou = mediu.xhr || (() => new XMLHttpRequest())
+  const actualizeazaDocument = (cid, patch) => set({ documente: st.documente.map(x => (x.client_id === cid ? { ...x, ...(typeof patch === 'function' ? patch(x) : patch) } : x)) })
+  const scoateDocument = cid => { if (st.documente.some(x => x.client_id === cid)) set({ documente: st.documente.filter(x => x.client_id !== cid) }) }
+  const seteazaDocSuport = v => { if (st.docSuport !== v) set({ docSuport: v }) }
+  const docEl = cid => st.documente.find(x => x.client_id === cid)
+
+  /** documentele sunt disponibile? (tabelul chat_documente există): o întrebare scurtă, repetată doar cât nu se știe sigur că da */
+  let verifInCurs = null
+  function verificaDocumente() {
+    if (oprit || st.docSuport === true) return Promise.resolve(st.docSuport)
+    if (verifInCurs) return verifInCurs
+    verifInCurs = (async () => {
+      try {
+        const r = await cuTimp(client.from('chat_documente').select('mesaj_id').limit(1))
+        if (oprit) return st.docSuport
+        if (D.eLipsaDocumente(r?.error)) seteazaDocSuport(false)
+        else if (r && !r.error) seteazaDocSuport(true)      // altă eroare (rețea): rămâne „nu se știe”, se întreabă iar
+        return st.docSuport
+      } finally { verifInCurs = null }
+    })()
+    return verifInCurs
+  }
+
+  /** rândurile chat_documente ale mesajelor „📎 …” (pe id; null = mesajul nu are document). Eroarea NU se notează ca „fără document” */
+  async function asiguraDocumente(mesaje) {
+    if (oprit || st.docSuport === false) return
+    const ids = [...new Set((mesaje || []).filter(D.poateFiDocument).map(m => Number(m.id)))]
+      .filter(id => Number.isSafeInteger(id) && id > 0 && !(id in st.docInfo) && !docInfoInCurs.has(id))
+    if (!ids.length) return
+    ids.forEach(id => docInfoInCurs.add(id))
+    try {
+      for (let i = 0; i < ids.length; i += 100) {
+        const parte = ids.slice(i, i + 100)
+        const r = await cuTimp(client.from('chat_documente').select('mesaj_id, chat_id, cale, nume, extensie, mime, marime').in('mesaj_id', parte))
+        if (oprit) return
+        if (D.eLipsaDocumente(r?.error)) { seteazaDocSuport(false); return }
+        if (!r || r.error) return                         // se reia la următoarea citire a mesajelor
+        seteazaDocSuport(true)
+        const adaug = {}
+        for (const id of parte) adaug[id] = null
+        for (const d of r.data || []) if (d && d.mesaj_id != null) adaug[Number(d.mesaj_id)] = d
+        set({ docInfo: { ...st.docInfo, ...adaug } })
+      }
+    } finally { ids.forEach(id => docInfoInCurs.delete(id)) }
+  }
+
+  function trimiteDocument(chatId, fisier) {
+    if (oprit) return { ok: false, motiv: 'Chat-ul s-a închis.' }
+    const id = Number(chatId)
+    if (!(Number.isSafeInteger(id) && id > 0)) return { ok: false, motiv: 'Nicio conversație aleasă.' }
+    if (st.docSuport === false) return { ok: false, motiv: 'Documentele nu sunt încă disponibile.' }
+    const v = D.verificaDocument(fisier)               // prea mare / tip nepermis: spus ÎNAINTE de încărcare
+    if (!v.ok) return v
+    const cid = String(uuid()).toLowerCase()
+    const el = { client_id: cid, chat_id: id, content: D.continutDocument(v.nume), creat_local: isoAcum(), stare: 'asteptare', faza: 'coada',
+      incercari: 0, document: true, fisier, cale: `${id}/${cid}.${v.extensie}`, nume: v.nume, extensie: v.extensie, mime: v.mime,
+      marime: v.marime, incarcat: false, progres: 0, motiv: null, anulat: false, trimitereIncercata: false }
+    set({ documente: [...st.documente, el] })
+    trimiteDocumente()
+    return { ok: true, client_id: cid }
+  }
+
+  async function trimiteDocumente() {
+    if (oprit) return
+    if (docInCurs) { docIar = true; return }
+    docInCurs = true
+    let rez = 'gata'
+    try {
+      const incercate = new Set()
+      for (;;) {
+        if (oprit) return
+        const urm = st.documente.find(x => x.stare === 'asteptare' && !docZbor.has(x.client_id) && !incercate.has(x.client_id))
+        if (!urm) break
+        incercate.add(urm.client_id)
+        if ((await trimiteUnDocument(urm.client_id)) === 'opreste') { rez = 'opreste'; break }
+      }
+    } finally {
+      docInCurs = false
+      if (!oprit) { if (docIar) { docIar = false; trimiteDocumente() } else programeazaDoc(rez) }
+    }
+  }
+  function programeazaDoc(rez) {
+    if (timerDoc) { cT(timerDoc); timerDoc = null }
+    if (oprit || !st.documente.some(x => x.stare === 'asteptare' && !docZbor.has(x.client_id))) { esecuriDoc = 0; return }
+    timerDoc = sT(() => { timerDoc = null; trimiteDocumente() }, rez === 'opreste' ? L.pauzaReincercare(esecuriDoc++) : 2000)
+  }
+
+  // progresul se scrie doar la schimbarea procentului (nu la fiecare eveniment)
+  function progresDocument(cid, p) {
+    const el = docEl(cid)
+    const v = Math.max(0, Math.min(1, Number(p) || 0))
+    if (el && Math.floor(v * 100) !== Math.floor((el.progres || 0) * 100)) actualizeazaDocument(cid, { progres: v })
+  }
+
+  /** încărcarea fișierului cu XHR (supabase-js nu dă progres și nici anulare): { tip: ok | anulat | refuz | sesiune | necunoscut, motiv } */
+  function incarcaDocument(el) {
+    return new Promise(resolve => {
+      let gata = false, xhr = null, timerPaza = null, ultimSemn = acum()
+      const termina = rez => {
+        if (gata) return
+        gata = true
+        if (timerPaza) cT(timerPaza)
+        incarcari.delete(el.client_id)
+        resolve(rez)
+      }
+      // anularea omului = „anulat”; oprirea motorului (ieșire din cont) = necunoscut (nimic nu se mai scrie oricum)
+      incarcari.set(el.client_id, { anuleaza: motiv => { try { xhr?.abort() } catch { /* nimic */ } termina({ tip: motiv === 'oprit' ? 'necunoscut' : 'anulat' }) } })
+      ;(async () => {
+        let token = null
+        try { const s = await client.auth.getSession(); token = s?.data?.session?.access_token || null } catch { token = null }
+        if (gata) return
+        if (!token) { termina({ tip: 'sesiune' }); return }
+        const baza = String(mediu.urlServer || client.supabaseUrl || '').replace(/\/+$/, '')
+        if (!baza) { termina({ tip: 'refuz', motiv: 'Adresa serverului lipsește.' }); return }
+        try {
+          xhr = xhrNou()
+          // calea are doar cifre, uuid și extensie (verificate): nimic de codat
+          xhr.open('POST', `${baza}/storage/v1/object/${D.BUCKET_DOCUMENTE}/${el.cale}`)
+          xhr.setRequestHeader('authorization', `Bearer ${token}`)
+          if (client.supabaseKey) xhr.setRequestHeader('apikey', client.supabaseKey)
+          xhr.setRequestHeader('content-type', el.mime)
+          xhr.setRequestHeader('x-upsert', 'false')
+          xhr.setRequestHeader('cache-control', 'max-age=3600')
+          if (xhr.upload) xhr.upload.onprogress = e => { ultimSemn = acum(); if (e?.lengthComputable && e.total > 0) progresDocument(el.client_id, e.loaded / e.total) }
+          xhr.onload = () => {
+            const t = D.clasificaIncarcare(xhr.status, xhr.responseText)
+            if (t === 'ok' || t === 'exista') termina({ tip: 'ok' })
+            else termina({ tip: t, motiv: t === 'refuz' ? D.textRefuzIncarcare(xhr.status, xhr.responseText) : null })
+          }
+          xhr.onerror = () => termina({ tip: 'necunoscut' })
+          xhr.ontimeout = () => termina({ tip: 'necunoscut' })
+          xhr.onabort = () => termina({ tip: 'necunoscut' })    // anularea omului a terminat deja cu „anulat”
+          xhr.send(el.fisier)
+          // legătură blocată (niciun semn 60 s): necunoscut, se reia
+          const paza = () => {
+            if (gata) return
+            if (acum() - ultimSemn > 60000) { try { xhr.abort() } catch { /* nimic */ } termina({ tip: 'necunoscut' }); return }
+            timerPaza = sT(paza, 10000)
+          }
+          timerPaza = sT(paza, 10000)
+        } catch { termina({ tip: 'necunoscut' }) }
+      })()
+    })
+  }
+
+  async function trimiteUnDocument(cid) {
+    docZbor.add(cid)
+    try {
+      if (oprit) return 'opreste'
+      let el = docEl(cid)
+      if (!el || el.stare !== 'asteptare') return 'sari'
+      if (el.anulat) { await curataAnulat(cid); return 'ok' }
+      if (nav?.onLine === false) return 'opreste'
+      actualizeazaDocument(cid, x => ({ incercari: (x.incercari || 0) + 1, motiv: null }))
+      if (!el.incarcat) {
+        actualizeazaDocument(cid, { faza: 'incarcare', progres: 0 })
+        const up = await incarcaDocument(el)
+        if (oprit) return 'opreste'
+        el = docEl(cid)
+        if (!el) return 'sari'
+        if (up.tip === 'anulat' || el.anulat) { await curataAnulat(cid); return 'ok' }
+        if (up.tip === 'sesiune' || up.tip === 'necunoscut') { actualizeazaDocument(cid, { faza: 'coada' }); return 'opreste' }
+        if (up.tip === 'refuz') {
+          actualizeazaDocument(cid, { stare: 'esuat', faza: 'coada', progres: 0, motiv: up.motiv })
+          verificaDocumente()                              // bucketul lipsă (migrarea neaplicată) → opțiunea devine „indisponibil”
+          return 'ok'
+        }
+        actualizeazaDocument(cid, { incarcat: true, progres: 1 })
+      }
+      el = docEl(cid)
+      if (!el) return 'sari'
+      if (el.anulat) { await curataAnulat(cid); return 'ok' }
+      // de aici mesajul poate pleca: anularea nu mai e posibilă până la răspuns
+      actualizeazaDocument(cid, { faza: 'trimitere', trimitereIncercata: true })
+      const r = await cuTimp(client.rpc('fn_chatdoc_trimite', { p_chat_id: el.chat_id, p_cale: el.cale, p_nume: el.nume, p_client_id: el.client_id }))
+      if (oprit) return 'opreste'
+      const mid = Number(r?.data)
+      if (r && !r.error && Number.isSafeInteger(mid) && mid > 0) {
+        seteazaDocSuport(true)
+        set({ docInfo: { ...st.docInfo, [mid]: { mesaj_id: mid, chat_id: el.chat_id, cale: el.cale, nume: el.nume, extensie: el.extensie, mime: el.mime, marime: el.marime } } })
+        const rand = await citesteDupaCheie(el.client_id)      // rândul mesajului (ora serverului); lipsa lui = se aduce la sincronizare
+        if (oprit) return 'opreste'
+        confirmaDocument(cid, rand || null)
+        return 'ok'
+      }
+      const lipsa = D.eLipsaDocumente(r?.error)
+      if (lipsa) seteazaDocSuport(false)
+      const tip = lipsa ? 'refuz' : L.clasificaEroare(r?.error, r?.status)
+      if (tip === 'sesiune' || tip === 'necunoscut') { actualizeazaDocument(cid, { faza: 'coada' }); return 'opreste' }
+      if (tip === 'duplicat') {
+        // fișierul e deja într-un mesaj: dacă e al meu (aceeași cale, unică), e trimis
+        const g = await cautaDocDupaCale(el.cale)
+        if (oprit) return 'opreste'
+        if (g === undefined) { actualizeazaDocument(cid, { faza: 'coada' }); return 'opreste' }
+        if (g) { await confirmaDocumentDinRand(cid, g); return 'ok' }
+      }
+      // refuz sigur: mesajul NU s-a scris → fișierul urcat se șterge; „incarcat” rămâne adevărat până când ștergerea e CONFIRMATĂ
+      const neincarcat = String(r?.error?.message || '').includes('CHAT_DOC_NEINCARCAT')
+      const sters = neincarcat || lipsa ? false : await stergeDocFisier(el.cale)
+      if (oprit) return 'opreste'
+      actualizeazaDocument(cid, { stare: 'esuat', faza: 'coada', incarcat: neincarcat ? false : lipsa ? el.incarcat : !sters,
+        progres: 0, motiv: D.textEroareDocument(r?.error) })
+      return 'ok'
+    } finally { docZbor.delete(cid) }
+  }
+
+  /** documentul trimis (rândul din chat_documente, căutat după calea unică) sau null; undefined = căutarea n-a mers */
+  async function cautaDocDupaCale(cale) {
+    const r = await cuTimp(client.from('chat_documente').select('mesaj_id, chat_id, cale, nume, extensie, mime, marime').eq('cale', cale).limit(1))
+    if (oprit || !r || r.error) return undefined
+    const d = (r.data || [])[0] || null
+    return d && d.mesaj_id != null ? d : null
+  }
+  /** șterge fișierul unui document NETRIMIS; true doar dacă serverul confirmă ștergerea */
+  async function stergeDocFisier(cale) {
+    const r = await cuTimpPromisiune(client.storage.from(D.BUCKET_DOCUMENTE).remove([cale]))
+    return !r?.error && Array.isArray(r?.data) && r.data.length > 0
+  }
+  function confirmaDocument(cid, rand) {
+    if (oprit) return
+    scoateDocument(cid)
+    if (rand) confirma(null, rand)
+    else { programeazaChats(); sincronizeaza() }
+  }
+  async function confirmaDocumentDinRand(cid, d) {
+    const mid = Number(d.mesaj_id)
+    set({ docInfo: { ...st.docInfo, [mid]: d } })
+    const r = await cuTimp(client.from('chat_messages').select(coloaneMesaj()).eq('id', mid).maybeSingle())
+    if (oprit) return
+    confirmaDocument(cid, r && !r.error ? r.data || null : null)
+  }
+  /** după anulare: dacă o trimitere anterioară cu rezultat necunoscut a scris totuși mesajul, el rămâne (e trimis); altfel fișierul se șterge */
+  async function curataAnulat(cid) {
+    const el = docEl(cid)
+    if (!el) return
+    if (el.trimitereIncercata) {
+      const g = await cautaDocDupaCale(el.cale)
+      if (oprit) return
+      if (g === undefined) { actualizeazaDocument(cid, { anulat: false, stare: 'esuat', faza: 'coada', motiv: 'Nu s-a putut anula acum (fără legătură cu serverul); încearcă din nou.' }); return }
+      if (g) { await confirmaDocumentDinRand(cid, g); return }
+    }
+    if (el.incarcat || el.incercari > 0) {
+      const sters = await stergeDocFisier(el.cale)
+      if (oprit) return
+      if (!sters && el.incarcat) console.warn('chat: fișierul documentului anulat nu s-a putut șterge de pe server')
+    }
+    scoateDocument(cid)
+  }
+  /** anularea omului: în așteptare / în încărcare / eșuat; NU în timpul trimiterii mesajului (poate pleca chiar acum) */
+  async function anuleazaDocument(cid) {
+    if (oprit) return
+    const el = docEl(cid)
+    if (!el || el.faza === 'trimitere') return
+    actualizeazaDocument(cid, { anulat: true })
+    const inc = incarcari.get(cid)
+    if (inc) { inc.anuleaza('om'); return }                 // trimiteUnDocument curăță după încărcarea oprită
+    if (docZbor.has(cid)) return                             // între pași: trimiteUnDocument vede „anulat” înaintea trimiterii
+    docZbor.add(cid)
+    try { await curataAnulat(cid) } finally { docZbor.delete(cid) }
+  }
+
+  /** legătură semnată SCURTĂ (2 min), cerută la apăsare; descarca = cu numele original (Content-Disposition: attachment) */
+  async function linkDocument(cale, nume, { descarca = true } = {}) {
+    if (oprit) return { ok: false, motiv: 'Chat-ul s-a închis.' }
+    const r = await cuTimpPromisiune(client.storage.from(D.BUCKET_DOCUMENTE).createSignedUrl(cale, 120, descarca ? { download: nume || true } : undefined))
+    if (oprit) return { ok: false, motiv: 'Chat-ul s-a închis.' }
+    if (r?.error || !r?.data?.signedUrl) return { ok: false, motiv: `Documentul nu s-a putut deschide${r?.error ? `: ${L.textEroare(r.error)}` : '.'}` }
+    return { ok: true, url: r.data.signedUrl }
+  }
+
   // ─── legăturile semnate ale pozelor (expiră după o oră → se cer din nou înainte) ───
   const urlInCurs = new Set()
   const ultimaFortare = new Map()
@@ -664,10 +957,13 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     if (m.sender_id === userId && m.client_id) {
       if (L.citesteCoada(stocare, userId).some(x => x.client_id === m.client_id)) modificaElement(m.client_id, () => null)
       if (st.imagini.some(x => x.client_id === m.client_id) && !inZbor.has(m.client_id)) confirmaImagine(m.client_id, null)
+      // documentul trimis de altă filă / confirmare pierdută: rândul a ajuns, elementul local pleacă (nu și cât e în zbor aici)
+      if (st.documente.some(x => x.client_id === m.client_id) && !docZbor.has(m.client_id)) scoateDocument(m.client_id)
     }
     if (st.conv.chatId != null && Number(m.chat_id) === st.conv.chatId && !m.deleted) {
       set({ conv: { ...st.conv, mesaje: L.combinaMesaje(st.conv.mesaje, [m]) } })
       if (m.imagine_path) asiguraUrlImagini([m.imagine_path])
+      asiguraDocumente([m])
       poateMarcaCitit()
     }
     programeazaChats()
@@ -692,7 +988,7 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
   }
 
   // ─── evenimentele ferestrei ───
-  const laRevenire = () => { if (oprit) return; set({ online: nav?.onLine !== false }); esecuriLaRand = 0; golesteCoada(); sincronizeaza(); poateMarcaCitit() }
+  const laRevenire = () => { if (oprit) return; set({ online: nav?.onLine !== false }); esecuriLaRand = 0; esecuriDoc = 0; golesteCoada(); sincronizeaza(); poateMarcaCitit() }
   const laOffline = () => set({ online: false })
   const laVizibilitate = () => { if (docVizibil()) laRevenire() }
   const laStocare = e => {
@@ -740,9 +1036,10 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     fer?.removeEventListener?.('focus', laRevenire)
     fer?.removeEventListener?.('storage', laStocare)
     doc?.removeEventListener?.('visibilitychange', laVizibilitate)
-    for (const t of [timerChats, timerReincercare]) if (t) cT(t)
+    for (const t of [timerChats, timerReincercare, timerDoc]) if (t) cT(t)
     if (timerUrl) cI(timerUrl)
     for (const x of st.imagini) urlObiect.elibereaza(x.previzualizare)
+    for (const c of [...incarcari.values()]) { try { c.anuleaza('oprit') } catch { /* nimic */ } }
     abonati.clear(); ascultatoriEv.clear()
   }
 
