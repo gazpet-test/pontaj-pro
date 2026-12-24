@@ -9,7 +9,7 @@ import vm from 'node:vm'
 import {
   MESAJE, CALE_PAROLA_NOUA, PAUZA_MS, CHEIE_ULTIMA_CERERE, citesteFragmentRecuperare, preiaRecuperareDinAdresa, recuperarePreluata, cerereDinChat,
   uitaRecuperarea, reseteazaPreluarea, recuperareSpreParolaNoua, origineRedirect, redirectParolaNoua, emailValid, esteEmailTeren, clasificaCerere,
-  mesajCerere, ultimaCerere, noteazaCerere, secundePauza, reseteazaPauza, clasificaVerificare, mesajVerificare, valideazaParolaNoua, clasificaSalvare,
+  mesajCerere, ultimaCerere, noteazaCerere, secundePauza, reseteazaPauza, creeazaPauza, clasificaVerificare, mesajVerificare, valideazaParolaNoua, clasificaSalvare,
   esteContTeren, mesajDupaSchimbare, adresaIntrareDupa, CHEIE_FEREASTRA,
 } from './parolaLogica.js'
 import { optiuniRecuperare, CHEIE_STOCARE_RECUPERARE } from './clientRecuperare.js'
@@ -266,14 +266,45 @@ describe('cererea linkului: răspunsul afișat', () => {
   it('după reîncărcare (doar stocarea): rămâne restul pauzei; o oră din viitor (ceas dat înapoi) e normalizată o dată → cel mult o pauză', () => {
     const s = stoc()
     s.m.set(CHEIE_ULTIMA_CERERE, '1000000')
-    expect(secundePauza(s, 1_010_000)).toBe(50)
-    expect(secundePauza(s, 1_060_000)).toBe(0)
+    expect(secundePauza(s, 1_010_000, 100)).toBe(50)
+    expect(secundePauza(s, 1_060_000, 50_100)).toBe(0)
     s.m.set(CHEIE_ULTIMA_CERERE, '10000000')                       // cerută „la ora 10.000.000”, apoi ceasul dat înapoi o oră
-    expect(secundePauza(s, 6_400_000)).toBe(60)
+    expect(secundePauza(s, 6_400_000, 60_000)).toBe(60)
     expect(s.m.get(CHEIE_ULTIMA_CERERE)).toBe('6400000')          // normalizată
-    expect(secundePauza(s, 6_460_000)).toBe(0)                    // după 60 s reale: deblocat (înainte rămânea blocat o oră)
-    s.m.set(CHEIE_ULTIMA_CERERE, 'abc'); expect(secundePauza(s, 5)).toBe(0)
-    expect(secundePauza(stricata, 5)).toBe(0)
+    expect(secundePauza(s, 6_460_000, 120_000)).toBe(0)           // după 60 s reale: deblocat (înainte rămânea blocat o oră)
+    s.m.set(CHEIE_ULTIMA_CERERE, 'abc'); expect(secundePauza(s, 5, 120_001)).toBe(0)
+    expect(secundePauza(stricata, 5, 120_002)).toBe(0)
+  })
+  it('pauza restaurată din stocare trece pe ceasul monoton: ceasul telefonului mutat în timpul paginii nu o schimbă (r2 P2-1)', () => {
+    const s = stoc()
+    s.m.set(CHEIE_ULTIMA_CERERE, '1000000')
+    expect(secundePauza(s, 1_010_000, 100)).toBe(50)
+    expect(secundePauza(s, 1_010_000 - 3_600_000, 30_100)).toBe(20)   // ceas dat înapoi o oră: tot 20 s rămase
+    expect(secundePauza(s, 1_010_000 + 3_600_000, 40_100)).toBe(10)   // ceas dat înainte: tot 10 s, nu 0
+    expect(secundePauza(s, 0, 50_100)).toBe(0)
+  })
+  it('data din viitor cu stocare care citește dar nu scrie: o singură pauză de 60 s, apoi deblocat (r2 P2-1)', () => {
+    const doarCitire = { getItem: () => '10000000', setItem() { throw new Error('plin') } }
+    expect(secundePauza(doarCitire, 6_400_000, 0)).toBe(60)
+    expect(secundePauza(doarCitire, 6_430_000, 30_000)).toBe(30)
+    expect(secundePauza(doarCitire, 6_460_000, 60_000)).toBe(0)
+    expect(secundePauza(doarCitire, 6_500_000, 100_000)).toBe(0)     // aceeași valoare nu se mai procesează
+  })
+  it('două file cu memorie separată și stocare comună: cererea din cealaltă filă pornește pauza și aici (r2 P2-2)', () => {
+    const s = stoc()
+    const A = creeazaPauza(), B = creeazaPauza()
+    expect(A.secunde(s, 1_000_000, 0)).toBe(0)
+    expect(B.secunde(s, 1_000_000, 0)).toBe(0)                       // memoria lui B e deja „pornită”
+    A.noteaza(s, 1_000_000, 0)
+    expect(A.secunde(s, 1_005_000, 5_000)).toBe(55)
+    expect(B.secunde(s, 1_005_000, 5_000)).toBe(55)                  // B vede cererea nouă din A
+    expect(B.secunde(s, 1_005_000 - 3_600_000, 35_000)).toBe(25)     // și o ține pe ceasul lui monoton
+    expect(B.secunde(s, 1_061_000, 61_000)).toBe(0)
+    A.noteaza(s, 1_070_000, 70_000)                                  // a doua cerere din A (marcaj nou)
+    expect(B.secunde(s, 1_070_500, 70_500)).toBe(60)
+    expect(B.secunde(s, 1_131_000, 131_000)).toBe(0)                 // marcajul deja procesat nu mai repornește pauza
+    B.noteaza(s, 1_140_000, 140_000)
+    expect(A.secunde(s, 1_141_000, 141_000)).toBe(59)
   })
 })
 

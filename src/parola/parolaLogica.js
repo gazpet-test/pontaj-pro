@@ -169,31 +169,46 @@ export function clasificaCerere(rezultat, exceptie) {
 export const mesajCerere = c => (c === 'ritm' ? MESAJE.RITM : c === 'retea' ? MESAJE.RETEA_CERERE : MESAJE.TRIMIS)
 
 // ── Pauza de 60 s între cereri (Jakarinos r1 P2-4 / P2-5) ──
-// În pagina deschisă: termen în MEMORIE, pe ceasul monoton (nu depinde de stocare și nu e mișcat de ceasul telefonului dat înapoi).
-// Între reîncărcări: ora ultimei cereri în localStorage; una din viitor (ceas dat înapoi) se normalizează O DATĂ la „acum” → cel mult o pauză.
-let pauzaMemorie = null   // { monoton } al ultimei cereri din această pagină
+// Termenul pauzei stă în MEMORIA paginii, pe ceasul monoton (ceasul telefonului mutat nu-l schimbă; merge și fără stocare).
+// localStorage e doar canalul între reîncărcări și file: o valoare NOUĂ găsită acolo (cererea din altă filă / de dinaintea reîncărcării) se
+// transformă O DATĂ în termen monoton (restul pauzei; una din viitor = ceas dat înapoi = o pauză întreagă) și se ține minte ca văzută.
+// Jakarinos r2 P2-1 / P2-2: termenul monoton se ia și la restaurare, iar cererile altor file se citesc la fiecare verificare.
 export const ceasMonoton = () => (globalThis.performance && typeof globalThis.performance.now === 'function' ? globalThis.performance.now() : Date.now())
 export function ultimaCerere(stocare) {
   try { const v = Number(stocare?.getItem(CHEIE_ULTIMA_CERERE)); return Number.isFinite(v) && v > 0 ? v : 0 } catch { return 0 }
 }
-export function noteazaCerere(stocare, acum, monoton = ceasMonoton()) {
-  pauzaMemorie = { monoton }
-  try { stocare?.setItem(CHEIE_ULTIMA_CERERE, String(acum)) } catch { /* fără stocare: rămâne pauza din memorie */ }
-}
-/** secunde rămase din pauză (0 = poate cere) */
-export function secundePauza(stocare, acum, monoton = ceasMonoton()) {
-  const sec = ms => (ms > 0 ? Math.ceil(ms / 1000) : 0)
-  if (pauzaMemorie) return sec(Math.min(PAUZA_MS, PAUZA_MS - (monoton - pauzaMemorie.monoton)))
-  const ultima = ultimaCerere(stocare)
-  if (!ultima || !Number.isFinite(acum)) return 0
-  if (ultima > acum) {   // ceas dat înapoi: normalizat o dată (altfel ar bloca până ajunge ceasul din nou acolo)
-    try { stocare?.setItem(CHEIE_ULTIMA_CERERE, String(acum)) } catch { /* nimic */ }
-    return sec(PAUZA_MS)
+/** o pauză (o pagină); creeazaPauza() separat = altă filă, pentru teste */
+export function creeazaPauza() {
+  let termen = -Infinity   // termenul pauzei pe ceasul monoton
+  let vazut = 0            // ultima valoare din stocare deja transformată în termen
+  const prelungeste = t => { if (t > termen) termen = t }
+  return {
+    noteaza(stocare, acum, monoton = ceasMonoton()) {
+      prelungeste(monoton + PAUZA_MS)
+      vazut = acum
+      try { stocare?.setItem(CHEIE_ULTIMA_CERERE, String(acum)) } catch { /* fără stocare: rămâne termenul din memorie */ }
+    },
+    secunde(stocare, acum, monoton = ceasMonoton()) {
+      const ultima = ultimaCerere(stocare)
+      if (ultima && ultima !== vazut && Number.isFinite(acum)) {
+        vazut = ultima
+        const ramas = ultima > acum ? PAUZA_MS : PAUZA_MS - (acum - ultima)
+        if (ramas > 0) prelungeste(monoton + Math.min(PAUZA_MS, ramas))
+        if (ultima > acum) {   // ceas dat înapoi: normalizat în stocare (la reîncărcare nu mai blochează); dacă scrierea pică, ajunge termenul din memorie
+          try { stocare?.setItem(CHEIE_ULTIMA_CERERE, String(acum)); vazut = acum } catch { /* nimic */ }
+        }
+      }
+      const ms = termen - monoton
+      return ms > 0 ? Math.ceil(Math.min(PAUZA_MS, ms) / 1000) : 0
+    },
   }
-  return sec(PAUZA_MS - (acum - ultima))
 }
+let pauzaPagina = creeazaPauza()
+export const noteazaCerere = (stocare, acum, monoton) => pauzaPagina.noteaza(stocare, acum, monoton)
+/** secunde rămase din pauză (0 = poate cere) */
+export const secundePauza = (stocare, acum, monoton) => pauzaPagina.secunde(stocare, acum, monoton)
 /** doar pentru teste */
-export function reseteazaPauza() { pauzaMemorie = null }
+export function reseteazaPauza() { pauzaPagina = creeazaPauza() }
 
 // ── Verificarea linkului și parola nouă ─────────────────────────────────────────────────────────────────────────────────────
 /** eroarea de la verifyOtp / setSession → 'expirat' | 'inactiv' | 'retea' | 'altul' */

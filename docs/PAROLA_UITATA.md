@@ -10,7 +10,8 @@ din `<head>` al `index.html` / `chat.html`.
    - `redirectTo` = `ORIGINE_ERP/parola-noua` (cu `?din=chat` când cererea vine din chat); pe preview / local = originea curentă.
    - Răspunsul afișat e MEREU același: „Dacă adresa are cont, primești un mail în câteva minute. Uită-te și în Spam.” Excepții: limita
      de ritm (429) și internetul căzut (fără răspuns: „nu știm dacă a ajuns”). Orice altă eroare a serverului = același text neutru.
-   - Pauză de 60 s între cereri pe același dispozitiv (păstrată și la reîncărcare). Conturile de portal (`@teren.gazpet.ro`, PIN) primesc
+   - Pauză de 60 s între cereri pe același dispozitiv (păstrată la reîncărcare și între file; numărată pe ceasul intern al paginii,
+     deci nu o schimbă mutarea orei telefonului; merge și fără stocare în browser). Conturile de portal (`@teren.gazpet.ro`, PIN) primesc
      un mesaj că intră cu PIN; nu se trimite nimic.
 2. **Linkul din mail** duce la `/parola-noua#token_hash=…&type=recovery`.
    - Fragmentul (`#…`) nu ajunge la server, în jurnalele Vercel sau în antetul Referer.

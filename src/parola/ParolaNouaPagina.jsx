@@ -97,7 +97,21 @@ export default function ParolaNouaPagina({ client = null, clientPrincipal = null
     if (s.stare !== 'ok') {
       operatieRef.current = null
       if (s.stare === 'necunoscut') necunoscutaRef.current = parola
-      if (!viu.current) return
+      if (!viu.current) {
+        // pagina a fost părăsită cât se salva: curățarea amânată de la demontare se face acum (Jakarinos r2 P2-3).
+        // Refuz / link expirat = parola NU s-a schimbat → închidem doar sesiunea de recuperare.
+        // Rezultat necunoscut = parola poate fi schimbată și nu mai există ecran pentru reîncercare → ieșire globală (ca la succes),
+        // iar dacă nici ea nu are răspuns, măcar cea locală.
+        sesiuneRef.current = null
+        if (s.stare === 'necunoscut') {
+          let iesit = false
+          try { const o = await rc().auth.signOut({ scope: 'global' }); iesit = !o?.error } catch { iesit = false }
+          if (!iesit) { try { await rc().auth.signOut({ scope: 'local' }) } catch { /* nimic */ } }
+        } else {
+          try { await rc().auth.signOut({ scope: 'local' }) } catch { /* nimic */ }
+        }
+        return
+      }
       if (s.stare === 'expirat') { sesiuneRef.current = null; setEtapa('eroare_link'); setMesaj(s.mesaj) } else setEroare(s.mesaj)
       setLucreaza(false)
       return

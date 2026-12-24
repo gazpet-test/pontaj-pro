@@ -328,6 +328,42 @@ domObligatoriu('„Am uitat parola” · pagina /parola-noua', () => {
     expect(a.f.apeluri.slice(1)).toEqual([['updateUser', { password: 'Parola-Noua-1' }], ['signOut', { scope: 'global' }]])
     expect(a.nav).toEqual([])
   })
+  it('demontare → refuz (422 parolă slabă / 401 link expirat) → sesiunea de recuperare se închide local, nu global (r2 P2-3)', async () => {
+    for (const eroare of [{ name: 'AuthWeakPasswordError', status: 422, code: 'weak_password' }, { name: 'AuthApiError', status: 401, code: 'bad_jwt' }]) {
+      reseteazaPreluarea()
+      let elibereaza
+      const a = pagina({ f: clientFals({ updateUser: () => new Promise(r => { elibereaza = () => r({ data: null, error: eroare }) }) }), extra: { preluare: { tip: 'cod', tokenHash: TH } } })
+      const u = await monteaza(a.el)
+      await u.apasa(u.d.querySelector('[data-test="continua"]'))
+      await u.scrie(u.d.querySelector('#parola-noua-1'), 'Parola-Noua-1'); await u.scrie(u.d.querySelector('#parola-noua-2'), 'Parola-Noua-1')
+      await u.apasa(u.d.querySelector('[data-test="salveaza"]'))
+      curataTot()
+      expect(a.f.apeluri.slice(1)).toEqual([['updateUser', { password: 'Parola-Noua-1' }]])
+      elibereaza()
+      for (let i = 0; i < 20; i++) await new Promise(r => setTimeout(r, 0))
+      expect(a.f.apeluri.slice(1)).toEqual([['updateUser', { password: 'Parola-Noua-1' }], ['signOut', { scope: 'local' }]])
+      expect(a.nav).toEqual([])
+    }
+  })
+  it('demontare → rezultat necunoscut (500) → ieșire globală (parola poate fi schimbată); fără răspuns la ea → măcar locală', async () => {
+    for (const [semnOut, asteptat] of [
+      [() => ({ error: null }), [['signOut', { scope: 'global' }]]],
+      [o => (o?.scope === 'global' ? { error: { name: 'AuthRetryableFetchError', status: 0 } } : { error: null }), [['signOut', { scope: 'global' }], ['signOut', { scope: 'local' }]]],
+    ]) {
+      reseteazaPreluarea()
+      let elibereaza
+      const a = pagina({ f: clientFals({ updateUser: () => new Promise(r => { elibereaza = () => r({ data: null, error: { name: 'AuthApiError', status: 500, code: 'unexpected_failure' } }) }), signOut: semnOut }), extra: { preluare: { tip: 'cod', tokenHash: TH } } })
+      const u = await monteaza(a.el)
+      await u.apasa(u.d.querySelector('[data-test="continua"]'))
+      await u.scrie(u.d.querySelector('#parola-noua-1'), 'Parola-Noua-1'); await u.scrie(u.d.querySelector('#parola-noua-2'), 'Parola-Noua-1')
+      await u.apasa(u.d.querySelector('[data-test="salveaza"]'))
+      curataTot()
+      elibereaza()
+      for (let i = 0; i < 20; i++) await new Promise(r => setTimeout(r, 0))
+      expect(a.f.apeluri.slice(1)).toEqual([['updateUser', { password: 'Parola-Noua-1' }], ...asteptat])
+      expect(a.nav).toEqual([])
+    }
+  })
   it('salvare cu răspuns 500: „nu știm” (nu „nu s-a schimbat”), apoi reluarea reconciliază (r1 P1-2)', async () => {
     let n = 0
     const a = pagina({ f: clientFals({ updateUser: () => { n++; return n === 1 ? { data: null, error: { name: 'AuthApiError', status: 500, code: 'unexpected_failure' } } : { data: null, error: { name: 'AuthApiError', status: 422, code: 'same_password' } } } }), extra: { preluare: { tip: 'cod', tokenHash: TH } } })
