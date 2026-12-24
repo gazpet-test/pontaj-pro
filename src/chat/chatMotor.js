@@ -36,7 +36,8 @@ export const STARE_GOALA = Object.freeze({
   tabId: null, preluareManuala: false,
   // documentele: cele în zbor (în memoria filei), rândurile chat_documente pe id-ul mesajului (null = mesajul nu are document),
   // disponibilitatea (null = încă nu se știe, false = migrarea 20270314a neaplicată → „Document: indisponibil deocamdată”)
-  documente: [], docInfo: {}, docSuport: null,
+  // docEroare: id-urile mesajelor „📎 …” a căror citire de document a dat eroare (≠ „fără document”; se reia la sincronizare / Reîncearcă)
+  documente: [], docInfo: {}, docSuport: null, docEroare: {},
 })
 const MARIME_MAXIMA_POZA = 8 * 1024 * 1024
 const BUCKET = 'chat-imagini'
@@ -246,7 +247,8 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
         ...(plin ? {} : { areMaiVechi: false }) } })
       if (!continua) sincIar = true
       asiguraUrlImagini(f.map(m => m.imagine_path))
-      asiguraDocumente(f)
+      // toate mesajele încărcate (și cele mai vechi decât fereastra): cele deja știute se sar, cele necitite din cauza unei erori se reiau
+      asiguraDocumente(st.conv.mesaje)
       poateMarcaCitit()
     } finally {
       sincInCurs = false
@@ -672,15 +674,26 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
         const r = await cuTimp(client.from('chat_documente').select('mesaj_id, chat_id, cale, nume, extensie, mime, marime').in('mesaj_id', parte))
         if (oprit) return
         if (D.eLipsaDocumente(r?.error)) { seteazaDocSuport(false); return }
-        if (!r || r.error) return                         // se reia la următoarea citire a mesajelor
+        if (!r || r.error) {
+          // L18: eroarea ≠ „fără document”: mesajele rămase se notează „necitite” (ecranul spune și oferă Reîncearcă); sincronizarea
+          // le reia pe TOATE mesajele încărcate, nu doar pe ultima fereastră
+          const er = { ...st.docEroare }
+          for (const id of ids.slice(i)) er[id] = true
+          set({ docEroare: er })
+          return
+        }
         seteazaDocSuport(true)
         const adaug = {}
         for (const id of parte) adaug[id] = null
         for (const d of r.data || []) if (d && d.mesaj_id != null) adaug[Number(d.mesaj_id)] = d
-        set({ docInfo: { ...st.docInfo, ...adaug } })
+        const er = { ...st.docEroare }
+        for (const id of parte) delete er[id]
+        set({ docInfo: { ...st.docInfo, ...adaug }, docEroare: er })
       }
     } finally { ids.forEach(id => docInfoInCurs.delete(id)) }
   }
+  /** Reîncearcă (din ecran): documentele necitite ale conversației deschise */
+  function reincarcaDocumente() { if (!oprit) return asiguraDocumente(st.conv.mesaje) }
 
   /** trimiterea unui document: verificările locale (tip, mărime, nume, conținut) ÎNAINTE de orice încărcare; apoi coada documentelor */
   async function trimiteDocument(chatId, fisier) {
@@ -812,8 +825,11 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
       el = docEl(cid)
       if (!el) return 'sari'
       if (el.anulat) { await curataAnulat(cid); return 'ok' }
-      // de aici mesajul poate pleca: anularea nu mai e posibilă până la răspuns
-      actualizeazaDocument(cid, { faza: 'trimitere', trimitereIncercata: true })
+      // de aici mesajul poate pleca: anularea nu mai e posibilă până la un răspuns SIGUR al serverului pe această cheie (rpcNecunoscut).
+      // O citire goală NU dovedește nimic (cererea anterioară poate fi încă în lucru și comite mai târziu): după un rezultat necunoscut
+      // documentul se reconciliază doar prin reapelul cu ACEEAȘI cheie (L05). Răspunsul sigur e concludent: RPC-ul ia lacătul pe cale
+      // înaintea căutării cheii, deci așteaptă orice cerere anterioară ajunsă la server și îi vede rezultatul.
+      actualizeazaDocument(cid, { faza: 'trimitere', trimitereIncercata: true, rpcNecunoscut: true })
       const r = await cuTimp(client.rpc('fn_chatdoc_trimite', { p_chat_id: el.chat_id, p_cale: el.cale, p_nume: el.nume, p_client_id: el.client_id }))
       if (oprit) return 'opreste'
       const mid = Number(r?.data)
@@ -839,7 +855,7 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
       // refuz sigur: mesajul NU s-a scris. Fișierul urcat rămâne pe server (clienții nu șterg fișiere din bucket; curățarea = serverul);
       // „Reîncearcă” refolosește același fișier, doar CHAT_DOC_NEINCARCAT (fișierul nu e acolo) cere o încărcare nouă
       const neincarcat = String(r?.error?.message || '').includes('CHAT_DOC_NEINCARCAT')
-      actualizeazaDocument(cid, { stare: 'esuat', faza: 'coada', incarcat: neincarcat ? false : el.incarcat,
+      actualizeazaDocument(cid, { stare: 'esuat', faza: 'coada', incarcat: neincarcat ? false : el.incarcat, rpcNecunoscut: false,
         progres: 0, motiv: D.textEroareDocument(r?.error) })
       return 'ok'
     } finally { docZbor.delete(cid) }
@@ -865,24 +881,21 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     if (oprit) return
     confirmaDocument(cid, r && !r.error ? r.data || null : null)
   }
-  /** după anulare: dacă o trimitere anterioară cu rezultat necunoscut a scris totuși mesajul, el rămâne (e trimis); altfel elementul local
-   *  dispare. Fișierul deja urcat rămâne pe server, necitibil pentru ceilalți (clienții nu șterg fișiere; curățarea = serverul) */
+  /** după anulare: elementul local dispare DOAR dacă niciun mesaj nu poate fi încă scris (nicio trimitere, sau ultima trimitere a primit
+   *  un refuz sigur pe aceeași cheie). După un rezultat necunoscut anularea nu se confirmă: documentul rămâne în coadă și se reconciliază
+   *  prin reapel cu aceeași cheie. Fișierul deja urcat rămâne pe server, necitibil pentru ceilalți (clienții nu șterg fișiere) */
   async function curataAnulat(cid) {
     const el = docEl(cid)
     if (!el) return
-    if (el.trimitereIncercata) {
-      const g = await cautaDocDupaCale(el.cale)
-      if (oprit) return
-      if (g === undefined) { actualizeazaDocument(cid, { anulat: false, stare: 'esuat', faza: 'coada', motiv: 'Nu s-a putut anula acum (fără legătură cu serverul); încearcă din nou.' }); return }
-      if (g) { await confirmaDocumentDinRand(cid, g); return }
-    }
+    if (el.rpcNecunoscut) { actualizeazaDocument(cid, { anulat: false }); return }
     scoateDocument(cid)
   }
-  /** anularea omului: în așteptare / în încărcare / eșuat; NU în timpul trimiterii mesajului (poate pleca chiar acum) */
+  /** anularea omului: în așteptare / în încărcare / eșuat; NU în timpul trimiterii mesajului și NU după o trimitere cu rezultat necunoscut
+   *  (mesajul poate fi scris chiar acum: se așteaptă răspunsul sigur pe aceeași cheie) */
   async function anuleazaDocument(cid) {
     if (oprit) return
     const el = docEl(cid)
-    if (!el || el.faza === 'trimitere') return
+    if (!el || el.faza === 'trimitere' || el.rpcNecunoscut) return
     actualizeazaDocument(cid, { anulat: true })
     const inc = incarcari.get(cid)
     if (inc) { inc.anuleaza('om'); return }                 // trimiteUnDocument curăță după încărcarea oprită
@@ -1068,7 +1081,7 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     porneste, opreste,
     incarcaChats: loadChats, deschideConversatie, incarcaMaiVechi, sincronizeaza, reincarcaMembri,
     trimiteText, trimiteImagine, reincearca, renunta, golesteCoada,
-    trimiteDocument, anuleazaDocument, linkDocument, verificaDocumente,
+    trimiteDocument, anuleazaDocument, linkDocument, verificaDocumente, reincarcaDocumente,
     seteazaVizibil, poateMarcaCitit, asiguraUrlImagini, reinnoiesteUrl,
     ciorna, scrieCiorna, creeazaChat,
     // doar pentru teste / diagnostic

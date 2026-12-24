@@ -3,7 +3,9 @@
 // idempotența pe cheie + cerere, 23505 pe altă cerere), bucketul chat-documente FĂRĂ drept de ștergere pentru clienți (ca migrarea
 // 20270314a), legăturile semnate și o încărcare XHR falsă (progres, întrerupere, blocare, refuz, 409 „există”).
 // Comutatoare pe server: docAplicata (false = migrarea neaplicată: PGRST205 / PGRST202), incarcareMod (ok | cade | blocat | refuz),
-// pierdeRaspunsDoc (câte trimiteri se scriu dar răspunsul se pierde), refuzDoc (următoarea trimitere refuzată cu eroarea dată).
+// pierdeRaspunsDoc (câte trimiteri se scriu dar răspunsul se pierde), refuzDoc (următoarea trimitere refuzată cu eroarea dată),
+// amanaCommitDoc (câte trimiteri expiră la client ÎNAINTE să se scrie; scrierea lor stă în commituriAmanate și se face la cerere),
+// eroareCitireDoc (câte citiri chat_documente pe id-urile mesajelor dau 503), amanaSemnare (legăturile semnate așteaptă elibereazaSemnari()).
 import { clientFals, asteapta } from './chatFals.testutil.js'
 
 export const AGRAFA = String.fromCodePoint(0x1F4CE) + ' '
@@ -12,7 +14,9 @@ const LIPSA_FN = { code: 'PGRST202', message: 'Could not find the function publi
 const COL_DOC = ['mesaj_id', 'chat_id', 'cale', 'nume', 'extensie', 'mime', 'marime']
 
 export function cuDocumente(s, { aplicata = true } = {}) {
-  Object.assign(s, { docAplicata: aplicata, chat_documente: [], docFisiere: new Map(), xhr: [], semnateDoc: [], pierdeRaspunsDoc: 0, refuzDoc: null, incarcareMod: 'ok' })
+  Object.assign(s, { docAplicata: aplicata, chat_documente: [], docFisiere: new Map(), xhr: [], semnateDoc: [], pierdeRaspunsDoc: 0, refuzDoc: null, incarcareMod: 'ok',
+    amanaCommitDoc: 0, commituriAmanate: [], eroareCitireDoc: 0, amanaSemnare: false, semnariAmanate: [] })
+  s.elibereazaSemnari = () => { const l = s.semnariAmanate.splice(0); l.forEach(f => f()); return l.length }
   return s
 }
 
@@ -63,6 +67,7 @@ export function clientDoc(s, uid, baza = null) {
       s.cereri.push({ tabel, op: 'select', ...f })
       if (s.offline) return { data: null, error: { message: 'TypeError: Failed to fetch', code: '' }, status: 0 }
       if (!s.docAplicata) return { data: null, error: LIPSA_TABEL, status: 404 }
+      if (f.in && s.eroareCitireDoc > 0) { s.eroareCitireDoc--; return { data: null, error: { message: 'upstream unavailable', code: '' }, status: 503 } }
       let r = s.chat_documente.filter(d => s.membru(d.chat_id, uid) && s.chat_messages.some(m => m.id === d.mesaj_id && !m.deleted))
       r = r.filter(d => f.eq.every(([k, v]) => String(d[k]) === String(v)))
       if (f.in) r = r.filter(d => f.in[1].map(String).includes(String(d[f.in[0]])))
@@ -74,7 +79,13 @@ export function clientDoc(s, uid, baza = null) {
   }
   c.rpc = (fn, args) => {
     if (fn !== 'fn_chatdoc_trimite') return rpcVechi(fn, args)
-    return thenabil(() => { s.rpc.push({ fn, args, uid }); return s.offline ? { data: null, error: { message: 'TypeError: Failed to fetch' }, status: 0 } : trimiteFals(s, uid, args) })
+    return thenabil(() => {
+      s.rpc.push({ fn, args, uid })
+      if (s.offline) return { data: null, error: { message: 'TypeError: Failed to fetch' }, status: 0 }
+      // cererea a plecat, clientul a renunțat s-o aștepte (timp depășit), serverul o scrie MAI TÂRZIU
+      if (s.amanaCommitDoc > 0) { s.amanaCommitDoc--; s.commituriAmanate.push(() => trimiteFals(s, uid, args)); return { data: null, error: { message: 'Timp depășit', code: '' }, status: 0 } }
+      return trimiteFals(s, uid, args)
+    })
   }
   c.storage.from = bucket => {
     const b = storageVechi(bucket)
@@ -85,6 +96,7 @@ export function clientDoc(s, uid, baza = null) {
       remove: async cai => { s.stergeri.push(...cai); return { data: [], error: null } },
       createSignedUrl: async (cale, sec, opt) => {
         s.semnateDoc.push({ cale, sec, opt, uid })
+        if (s.amanaSemnare) await new Promise(res => s.semnariAmanate.push(res))
         const d = s.chat_documente.find(x => x.cale === cale)
         if (!d || !s.membru(d.chat_id, uid)) return { data: null, error: { statusCode: '400', message: 'Object not found' } }
         return { data: { signedUrl: `https://fals.local/doc/${cale}?e=${sec}` }, error: null }

@@ -191,14 +191,24 @@ function deschideLegatura(url, filaNoua, fereastra) {
 export function CardDocument({ doc, local, motor, T = PALETA_INCHISA }) {
   const [eroare, setEroare] = useState(null)
   const [lucru, setLucru] = useState(false)
+  // L24: generația cardului: crește la demontare (alt chat, panou închis) și la schimbarea documentului; un link venit după aceea
+  // nu mai deschide / descarcă nimic (și fila provizorie a PDF-ului se închide)
+  const gen = useRef(0)
+  useEffect(() => { const g = gen; return () => { g.current++ } }, [doc.cale])
   const ext = String(doc.extensie || '').toLowerCase()
   const deschide = async descarca => {
     if (lucru || !motor) return
+    const g = gen.current, cale = doc.cale, chatDoc = doc.chat_id
     setEroare(null); setLucru(true)
     // fila nouă se deschide ÎN apăsare (altfel blocată ca fereastră nedorită), apoi primește legătura
     let fereastra = null
     if (!descarca) { try { fereastra = window.open('', '_blank') } catch { fereastra = null } }
-    const r = await motor.linkDocument(doc.cale, doc.nume, { descarca })
+    const r = await motor.linkDocument(cale, doc.nume, { descarca })
+    const chatAcum = motor.stare?.()?.conv?.chatId
+    if (g !== gen.current || (chatDoc != null && chatAcum != null && Number(chatAcum) !== Number(chatDoc))) {
+      try { fereastra?.close() } catch { /* nimic */ }
+      return
+    }
     setLucru(false)
     if (!r?.ok) { try { fereastra?.close() } catch { /* nimic */ } setEroare(r?.motiv || 'Documentul nu s-a putut deschide.'); return }
     deschideLegatura(r.url, !descarca, fereastra)
@@ -224,9 +234,11 @@ export function CardDocument({ doc, local, motor, T = PALETA_INCHISA }) {
           )}
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, flexWrap: 'wrap' }}>
             <span data-test="document-stare" style={{ opacity: 0.8 }}>
-              {doc.stare !== 'asteptare' ? '' : doc.faza === 'incarcare' ? `Se încarcă ${procent}%` : doc.faza === 'trimitere' ? 'Se trimite…' : 'În așteptare'}
+              {doc.stare !== 'asteptare' ? '' : doc.faza === 'incarcare' ? `Se încarcă ${procent}%` : doc.faza === 'trimitere' ? 'Se trimite…'
+                : doc.rpcNecunoscut ? 'Se verifică dacă a ajuns…' : 'În așteptare'}
             </span>
-            {doc.stare === 'asteptare' && doc.faza !== 'trimitere' && (
+            {/* după o trimitere fără răspuns sigur mesajul poate fi deja scris: nu se mai poate anula, se verifică */}
+            {doc.stare === 'asteptare' && doc.faza !== 'trimitere' && !doc.rpcNecunoscut && (
               <button onClick={() => motor?.anuleazaDocument(doc.client_id)} style={{ ...btn, color: T.muted, borderColor: T.border2 }}>Anulează</button>
             )}
           </div>
@@ -242,7 +254,7 @@ export function CardDocument({ doc, local, motor, T = PALETA_INCHISA }) {
   )
 }
 
-function Bula({ m, propriu, numeExpeditor, aratExpeditor, inGrup, url, doc, motor, strain, T, onDeschidePoza }) {
+function Bula({ m, propriu, numeExpeditor, aratExpeditor, inGrup, url, doc, docEroare, motor, strain, T, onDeschidePoza }) {
   const sursaPoza = m.local ? m.previzualizare : url
   const arePoza = !doc && !!(m.imagine_path || m.imagine)
   // textul „📎 nume” al documentului nu se mai repetă sub card
@@ -259,6 +271,14 @@ function Bula({ m, propriu, numeExpeditor, aratExpeditor, inGrup, url, doc, moto
           <div data-expeditor style={{ fontSize: 13, fontWeight: 700, color: culoareNume(m.sender_id, T), marginBottom: 2, padding: areAtasament ? '2px 5px 0' : 0 }}>{numeExpeditor}</div>
         )}
         {doc && <CardDocument doc={doc} local={!!m.local} motor={motor} T={T} />}
+        {/* L18: citirea documentului a dat eroare (≠ mesaj fără document): se spune și se poate relua */}
+        {!doc && docEroare && (
+          <div role="alert" data-test="document-eroare" style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 12, padding: '4px 5px 0', color: T.yellow }}>
+            <span>Documentul nu s-a putut încărca.</span>
+            <button onClick={() => motor?.reincarcaDocumente?.()} style={{ background: 'transparent', border: `1px solid ${T.yellow}88`, color: T.yellow,
+              borderRadius: 6, padding: '2px 8px', fontSize: 12, cursor: 'pointer', fontFamily: 'inherit' }}>Reîncearcă</button>
+          </div>
+        )}
         {arePoza && (sursaPoza ? (
           <img src={sursaPoza} alt="poză trimisă" onClick={() => { if (sursaPoza) onDeschidePoza?.(sursaPoza, m) }}
             onError={() => { if (!m.local && m.imagine_path) motor?.reinnoiesteUrl(m.imagine_path) }}
@@ -390,6 +410,7 @@ export function MesajeConversatie({ motor, st, uid, T = PALETA_INCHISA, onDeschi
                     <Bula m={m} propriu={propriu} numeExpeditor={nume} aratExpeditor={aratExpeditor} inGrup={inGrup}
                       url={m.imagine_path ? st.urlImagini[m.imagine_path]?.url : null} motor={motor} T={T} onDeschidePoza={onDeschidePoza}
                       doc={m.local ? (m.document ? m : null) : (st.docInfo?.[m.id] || null)}
+                      docEroare={!m.local && !!st.docEroare?.[m.id]}
                       strain={!!(m.local && !m.imagine && !m.document && st.preluareManuala && m.stare === 'asteptare' && m.tab !== st.tabId)} />
                   </div>
                 </div>

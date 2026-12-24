@@ -157,4 +157,56 @@ domObligatoriu('Chat · documente la agrafă (panoul din ERP, jsdom)', () => {
     expect(u.d.querySelector('button[aria-label="Descarcă Situație lucrări.xlsx"]')).not.toBeNull()
     expect(u.d.querySelector('button[aria-label="Deschide Situație lucrări.xlsx"]')).toBeNull()
   })
+
+  it('linkul vine după ce omul a trecut în alt chat: nicio descărcare și nicio deschidere; fila provizorie a PDF-ului se închide', async () => {
+    const s = cuDocumente(serverFals()); const a = s.adaugaChat({ name: 'Chat A' }); const b = s.adaugaChat({ name: 'Chat B' })
+    adaugaDocument(s, { chat_id: a, sender_id: U2, nume: 'Proces-verbal.pdf' })
+    const { u, deschide, carduri } = await scena(s)
+    await deschide()
+    await u.pana(() => !!u.d.querySelector(`[data-chat-id="${a}"]`))
+    await u.apasa(u.d.querySelector(`[data-chat-id="${a}"]`))
+    await u.pana(() => carduri().length === 1 && !!u.d.querySelector('button[aria-label="Descarcă Proces-verbal.pdf"]'))
+    const deschise = []
+    u.j.window.HTMLAnchorElement.prototype.click = function () { deschise.push(this.href) }
+    const file = []
+    u.j.window.open = () => { const f = { closed: false, location: {}, close() { this.closed = true } }; file.push(f); return f }
+    s.amanaSemnare = true
+    await u.apasa(u.d.querySelector('button[aria-label="Descarcă Proces-verbal.pdf"]'))
+    await u.apasa(u.d.querySelector('button[aria-label="Deschide Proces-verbal.pdf"]'))
+    await u.pana(() => s.semnateDoc.length >= 1 && s.semnariAmanate.length >= 1)
+    await u.apasa(u.d.querySelector(`[data-chat-id="${b}"]`))
+    await u.pana(() => carduri().length === 0)
+    await u.act(async () => { s.elibereazaSemnari() })
+    await u.asteapta()
+    await u.act(async () => { s.elibereazaSemnari() })
+    await u.asteapta()
+    expect(deschise).toEqual([])
+    file.forEach(f => { expect(f.closed).toBe(true); expect(f.location.href).toBeUndefined() })
+  })
+
+  it('citirea documentului dă eroare: mesaj clar cu Reîncearcă (nu un mesaj „fără document”), apoi cardul apare', async () => {
+    const s = cuDocumente(serverFals()); const chat = s.adaugaChat()
+    adaugaDocument(s, { chat_id: chat, sender_id: U2, nume: 'Situație.xlsx' })
+    s.eroareCitireDoc = 1
+    const { u, deschide, carduri } = await scena(s)
+    await deschide()
+    await u.pana(() => !!u.d.querySelector('[data-test="document-eroare"]'))
+    expect(u.d.querySelector('[data-test="document-eroare"]').textContent).toContain('Documentul nu s-a putut încărca.')
+    expect(carduri()).toHaveLength(0)
+    await u.apasa(u.buton('Reîncearcă'))
+    await u.pana(() => carduri().length === 1)
+    expect(u.d.querySelector('[data-test="document-eroare"]')).toBeNull()
+  })
+
+  it('trimitere fără răspuns sigur: cardul spune „Se verifică dacă a ajuns…” și nu mai oferă Anulează', async () => {
+    const s = cuDocumente(serverFals()); s.adaugaChat()
+    s.amanaCommitDoc = 1
+    const { u, deschide, intrareDoc, carduri } = await scena(s)
+    await deschide()
+    await u.pana(() => !!intrareDoc())
+    await u.alegeFisier(intrareDoc(), pdfFals('Deviz.pdf'))
+    await u.pana(() => /Se verifică dacă a ajuns/.test(carduri()[0]?.textContent || ''))
+    expect([...carduri()[0].querySelectorAll('button')].map(x => x.textContent)).not.toContain('Anulează')
+    expect(s.chat_messages.filter(m => m.content === AGRAFA + 'Deviz.pdf')).toHaveLength(0)
+  })
 })

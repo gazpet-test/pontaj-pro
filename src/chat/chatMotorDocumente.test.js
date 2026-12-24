@@ -5,7 +5,7 @@ import { describe, it, expect, afterEach } from 'vitest'
 import { creeazaMotorChat, stocareMemorie } from './chatMotor.js'
 import { mesajeAfisate } from './chatLogica.js'
 import { serverFals, mediuFals, asteapta, pana, U1, U2, U3 } from './chatFals.testutil.js'
-import { AGRAFA, cuDocumente, clientDoc, xhrFals, pdfFals as pdf } from './chatDocumenteFals.testutil.js'
+import { AGRAFA, cuDocumente, clientDoc, xhrFals, adaugaDocument, pdfFals as pdf } from './chatDocumenteFals.testutil.js'
 
 function ceasManual() {
   let n = 0
@@ -166,19 +166,96 @@ describe('documente: trimiterea', () => {
     expect(s.stergeri).toEqual([])
     expect(s.chat_messages.filter(z => z.client_id === r.client_id)).toHaveLength(0)
   })
-  it('anularea după o trimitere cu rezultat necunoscut care totuși a scris mesajul: mesajul rămâne (e trimis)', async () => {
+  it('după o trimitere cu rezultat necunoscut anularea NU se confirmă: documentul rămâne și se reconciliază cu aceeași cheie', async () => {
     const s = cuDocumente(serverFals()); const chat = s.adaugaChat()
-    const { m } = motor(s)
+    const { m, ceas } = motor(s)
     await m.deschideConversatie(chat)
     s.pierdeRaspunsDoc = 1
     const r = await m.trimiteDocument(chat, pdf())
     await pana(() => s.rpc.filter(x => x.fn === 'fn_chatdoc_trimite').length === 1 && m.stare().documente[0]?.faza === 'coada')
+    expect(m.stare().documente[0]).toMatchObject({ stare: 'asteptare', rpcNecunoscut: true })
     await m.anuleazaDocument(r.client_id)
+    await asteapta(5)
+    // elementul e tot acolo (sau a fost scos DOAR pentru că mesajul a sosit), nu „anulat”
+    const ramas = m.stare().documente.find(x => x.client_id === r.client_id)
+    if (ramas) expect(ramas.anulat).toBe(false)
+    ceas.ruleaza()
     await pana(() => m.stare().documente.length === 0)
-    const mesaj = s.chat_messages.find(z => z.client_id === r.client_id)
-    expect(mesaj).toBeTruthy()
+    const mesaje = s.chat_messages.filter(z => z.client_id === r.client_id)
+    expect(mesaje).toHaveLength(1)
+    expect(m.stare().docInfo[mesaje[0].id]).toMatchObject({ nume: 'Raport.pdf' })
+    expect(afisate(m).filter(z => z.id === mesaje[0].id)).toHaveLength(1)
+  })
+  it('trimitere expirată la client care se scrie MAI TÂRZIU: anularea nu scoate nimic, iar reluarea cu aceeași cheie dă un singur mesaj', async () => {
+    const s = cuDocumente(serverFals()); const chat = s.adaugaChat()
+    const { m, ceas } = motor(s)
+    await m.deschideConversatie(chat)
+    s.amanaCommitDoc = 1
+    const r = await m.trimiteDocument(chat, pdf())
+    await pana(() => s.rpc.filter(x => x.fn === 'fn_chatdoc_trimite').length === 1 && m.stare().documente[0]?.faza === 'coada')
+    // la acest moment o citire după cale ar fi GOALĂ (nimic scris încă): anularea totuși nu are voie să scoată documentul
+    expect(s.chat_documente).toHaveLength(0)
+    await m.anuleazaDocument(r.client_id)
+    await asteapta(5)
+    expect(m.stare().documente).toHaveLength(1)
+    expect(m.stare().documente[0]).toMatchObject({ client_id: r.client_id, stare: 'asteptare', anulat: false, rpcNecunoscut: true })
+    // tranzacția întârziată comite acum
+    s.commituriAmanate.shift()()
+    expect(s.chat_messages.filter(z => z.client_id === r.client_id)).toHaveLength(1)
+    ceas.ruleaza()
+    await pana(() => m.stare().documente.length === 0)
+    const apeluri = s.rpc.filter(x => x.fn === 'fn_chatdoc_trimite')
+    apeluri.forEach(a => expect(a.args).toEqual(apeluri[0].args))
+    expect(s.chat_messages.filter(z => z.client_id === r.client_id)).toHaveLength(1)
+    expect(s.chat_documente).toHaveLength(1)
+    expect(s.stergeri).toEqual([])
+  })
+  it('necunoscut, apoi refuz SIGUR pe aceeași cheie: abia atunci „Șterge” scoate documentul (nimic scris)', async () => {
+    const s = cuDocumente(serverFals()); const chat = s.adaugaChat()
+    const { m, ceas } = motor(s)
+    await m.deschideConversatie(chat)
+    s.amanaCommitDoc = 1
+    const r = await m.trimiteDocument(chat, pdf())
+    await pana(() => s.rpc.filter(x => x.fn === 'fn_chatdoc_trimite').length === 1 && m.stare().documente[0]?.faza === 'coada')
+    s.commituriAmanate.length = 0                       // cererea expirată nu ajunge niciodată la server
+    s.refuzDoc = { code: '42501', message: 'CHAT_ACCES_REFUZAT' }
+    ceas.ruleaza()
+    await pana(() => m.stare().documente[0]?.stare === 'esuat')
+    expect(m.stare().documente[0].rpcNecunoscut).toBe(false)
+    await m.renunta(r.client_id)
+    await pana(() => m.stare().documente.length === 0)
+    expect(s.chat_messages.filter(z => z.client_id === r.client_id)).toHaveLength(0)
+    expect(s.stergeri).toEqual([])
+  })
+})
+
+describe('documente: eroarea la citirea documentelor (≠ „fără document”)', () => {
+  it('document mai vechi decât ultima pagină, citire cu eroare: notat „necitit”, recuperat la sincronizare fără redeschidere', async () => {
+    const s = cuDocumente(serverFals()); const chat = s.adaugaChat({ members: [U1, U2] })
+    const { mesaj } = adaugaDocument(s, { chat_id: chat, sender_id: U2, nume: 'Vechi.pdf' })
+    for (let i = 0; i < 55; i++) s.adaugaMesaj({ chat_id: chat, sender_id: U2, content: 'm' + i })
+    const { m } = motor(s)
+    await m.deschideConversatie(chat)
+    expect(m.stare().conv.mesaje.some(x => x.id === mesaj.id)).toBe(false)
+    s.eroareCitireDoc = 1
+    await m.incarcaMaiVechi()
+    await pana(() => m.stare().docEroare[mesaj.id] === true)
+    expect(mesaj.id in m.stare().docInfo).toBe(false)
+    await m.sincronizeaza()
+    await pana(() => m.stare().docInfo[mesaj.id])
+    expect(m.stare().docInfo[mesaj.id]).toMatchObject({ nume: 'Vechi.pdf' })
+    expect(m.stare().docEroare[mesaj.id]).toBeUndefined()
+  })
+  it('„Reîncearcă” (reincarcaDocumente) recitește documentele necitite ale conversației', async () => {
+    const s = cuDocumente(serverFals()); const chat = s.adaugaChat({ members: [U1, U2] })
+    const { mesaj } = adaugaDocument(s, { chat_id: chat, sender_id: U2 })
+    s.eroareCitireDoc = 1
+    const { m } = motor(s)
+    await m.deschideConversatie(chat)
+    await pana(() => m.stare().docEroare[mesaj.id] === true)
+    await m.reincarcaDocumente()
     expect(m.stare().docInfo[mesaj.id]).toMatchObject({ nume: 'Raport.pdf' })
-    expect(afisate(m).filter(z => z.id === mesaj.id)).toHaveLength(1)
+    expect(m.stare().docEroare[mesaj.id]).toBeUndefined()
   })
 })
 
