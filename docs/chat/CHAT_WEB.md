@@ -1,0 +1,60 @@
+# Chat Web Gazpet: structura si drepturile (baza de date)
+
+Migrarea `supabase/migrations/20270312a_chat_web_baza.sql` (NEAPLICATA pana la acordul owner-ului), revenirea in
+`supabase/revenire/20270312a_chat_web_baza_ROLLBACK.sql`. Datele existente (chat-uri, membri, mesaje, poze) nu se ating.
+
+## Tabele
+
+| Tabel | Ce tine | Ce e nou |
+|---|---|---|
+| `internal_chats` | grupurile (nume, descriere, emoji, arhivat) | crearea directa doar owner-ul; ceilalti prin `fn_chat_creeaza` |
+| `chat_members` | cine e in grup, rolul (admin / member), citit pana la, sunet | garda `tg_chat_members_garda` |
+| `chat_messages` | mesajele (text, poza, sters logic) | `client_id`, `reply_to_id`, drepturi pe coloane, garda `tg_chat_messages_garda` |
+| `v_chat_list` | lista grupurilor mele cu necititele | neschimbata (security_invoker; necititele = mesajele altora, nesterse) |
+| Storage `chat-imagini` | pozele, calea `<chat_id>/<nume>.<ext>` | doar membrii, 8 MiB, doar poze |
+
+## Contractul cu ecranul
+
+- **Trimitere fara dubluri**: ecranul pune un `client_id` (uuid) nou pe fiecare mesaj. Retrimiterea cu acelasi `client_id`
+  da `23505` = mesajul e deja trimis (nu se mai trimite). Unicitatea e pe (expeditor, client_id).
+- **Raspuns**: `reply_to_id` arata doar spre un mesaj din ACELASI chat (altfel `23503`). Daca mesajul citat e sters definitiv,
+  raspunsul ramane, fara citat.
+- **Paginare**: ultimele 50, cursor `(created_at, id)` descrescator; indexul `(chat_id, created_at DESC, id DESC)`.
+- **Grup nou**: `fn_chat_creeaza(p_nume, p_descriere, p_emoji, p_membri uuid[]) -> id`. Atomic; creatorul devine admin.
+  Nume 1-100 caractere, descriere pana la 500, emoji pana la 16 (gol = 💬), cel mult 200 de membri cu tot cu creatorul, toti
+  cu cont activ. Erori: `42501` (fara cont / cont blocat), `PT400` (date invalide, nimic creat).
+- **Citit**: `fn_chat_mark_read(chat_id)` nu muta citirea inapoi in timp; un nemembru primeste `42501`.
+- **Inainte de migrare** ecranul trebuie sa mearga si fara coloanele / functia noua (lucrarea B).
+
+## Cine ce poate
+
+| Actiune | Membru | Admin grup | Owner ERP | Nemembru | Neautentificat |
+|---|---|---|---|---|---|
+| Citeste mesajele / membrii / pozele | da | da | da (tot, ca azi) | nu | nu |
+| Scrie mesaj | da, in numele lui | da | doar in grupurile lui | nu | nu |
+| Editeaza / sterge logic mesaj | doar ale lui | doar ale lui | orice (moderare) | nu | nu |
+| Schimba autorul, chat-ul, data, cheia unui mesaj | nu | nu | nu | nu | nu |
+| Adauga membri | nu | da (cont activ, max 200) | da (cont activ, max 200) | nu | nu |
+| Schimba rolul unui membru | nu | da | da | nu | nu |
+| Sunet / notificari | doar ale lui | doar ale lui | doar ale lui | - | - |
+| Iese din grup | da | da / scoate pe altii | da | - | - |
+| Urca poza | in grupurile lui | in grupurile lui | doar in grupurile lui | nu | nu |
+| Sterge poza | doar pozele lui | doar pozele lui | doar pozele lui | nu | nu |
+
+"Cont activ" = are profil in ERP, nu e sters si nu e blocat acum (`banned_until` in viitor, ca la inchiderea conturilor).
+Calea server (functiile ERP, `service_role`) nu trece prin garzile clientului.
+
+## Probe
+
+- Test SQL (roluri reale, tranzactie anulata): `supabase/tests/20270312a_chat_web.test.sql`. Pe clona, ca postgres:
+  `psql -X -v ON_ERROR_STOP=1 -c "SET clona.da = 'da'" -f supabase/tests/20270312a_chat_web.test.sql`.
+- Proba locala (fara baza reala): `node supabase/tests/pglite/20270312a_chat_web_local.mjs` (aplicare + test, revenire, refuzuri, mutanti).
+- Verificari statice: `npx vitest run supabase/tests/20270312a_chat_web_migrare.test.js`.
+
+## Riscuri ramase (stiute)
+
+- Un mesaj scris cu cateva secunde inaintea unui "citit" care se salveaza mai tarziu poate sa nu apara ca necitit.
+- `fn_chat_creeaza` nu are cheie anti-dublura: un dublu click poate crea doua grupuri (ecranul blocheaza butonul).
+- Fara limita de ritm la crearea grupurilor; textul mesajelor sterse logic ramane citibil pentru membri prin API.
+- Plafonul de 3 admini (trigger-ul de azi) poate fi depasit de doua promovari simultane (problema veche, neschimbata).
+- Linkurile semnate deja emise pentru poze raman valabile pana expira (1 ora).
