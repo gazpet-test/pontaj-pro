@@ -599,6 +599,32 @@ domObligatoriu('Chat Web Gazpet · pagina pe tot ecranul (jsdom + react-dom)', (
     expect(sp.jurnal).toEqual([])
   })
 
+  it('notificările paginii: apar cât push-ul nu e ales; cu push pornit le face doar sw-ul; după „Oprește” nu mai apar deloc (r1 Jakarinos)', async () => {
+    const s = serverFals()
+    const A = s.adaugaChat({ name: 'Alfa' })
+    const B = s.adaugaChat({ name: 'Beta' })
+    const b = browserFals({ ua: UA_EDGE, permisiune: 'granted' })
+    const sp = serverPushFals()
+    const { u } = await scena(s, { cale: `/c/${A}`, push: { b, sp }, ua: UA_EDGE })
+    await u.pana(() => !!clopotel(u))
+    u.d.hasFocus = () => false                                           // fereastra în fundal
+    const vine = async text => { await u.act(async () => { s.emite('INSERT', s.adaugaMesaj({ chat_id: B, sender_id: U2, content: text })) }); await u.asteapta() }
+    await vine('unu')
+    await u.pana(() => (b.notificariPagina || []).length === 1)
+    expect(b.notificariPagina[0].tag).toBe(`chat-${B}`)                 // aceeași etichetă ca notificarea din sw.js
+    await u.apasa(clopotel(u))
+    await u.pana(() => !!panou(u)?.querySelector('[data-test="porneste-notificari"]'))
+    await u.apasa(panou(u).querySelector('[data-test="porneste-notificari"]'))
+    await u.pana(() => stareP(u) === 'pornit')
+    await vine('doi')
+    expect(b.notificariPagina).toHaveLength(1)                           // pornite: doar service worker-ul
+    await u.apasa(panou(u).querySelector('[data-test="opreste-notificari"]'))
+    await u.pana(() => stareP(u) === 'oprit')
+    await u.apasa(panou(u).querySelector('[aria-label="Închide"]'))
+    await vine('trei')
+    expect(b.notificariPagina).toHaveLength(1)                           // oprite explicit: nici pagina
+  })
+
   it('blocate din browser: starea + cum se deblochează (calculator)', async () => {
     const s = serverFals(); s.adaugaChat({ name: 'Grup' })
     const b = browserFals({ ua: UA_EDGE, permisiune: 'denied' })

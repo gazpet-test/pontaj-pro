@@ -4,7 +4,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   STARE, sincronizeaza, pregateste, porneste, opreste, dezleaga, dezleagaLocal, trimiteProba, citesteArataText, seteazaArataText,
-  ascultaServiceWorker, stareInitiala, stareLocala, cheieMarcaj, aceeasiCheie, versiuneIos, MESAJ_SW_VIZIBIL, MESAJ_SW_DESCHIDE,
+  ascultaServiceWorker, stareInitiala, stareLocala, cheieMarcaj, aceeasiCheie, versiuneIos, MESAJ_SW_VIZIBIL, MESAJ_SW_DESCHIDE, opriteExplicit,
 } from './chatPush.js'
 import { browserFals, serverPushFals, clientPush, CHEIE_A, CHEIE_B, UA } from './pushFals.testutil.js'
 
@@ -172,7 +172,7 @@ describe('chatPush: oprire, ieșire din cont, alt cont', () => {
     expect((await opreste(b.m, { client, uid: U1 })).stare).toBe(STARE.OPRIT)
     expect(ab.anulat).toBe(true)
     expect(s.abonamente).toEqual([])
-    expect(b.m.stocare.getItem(cheieMarcaj(U1))).toBe(null)
+    expect(b.m.stocare.getItem(cheieMarcaj(U1))).toBe('0')          // oprite explicit (nu doar „nealese”)
   })
   it('ieșirea din cont: rândul șters + abonamentul anulat; marcajul rămâne (la revenirea aceluiași cont repornesc singure)', async () => {
     const { b, s, client } = await pornit()
@@ -219,6 +219,126 @@ describe('chatPush: oprire, ieșire din cont, alt cont', () => {
     await dezleagaLocal(b.m)
     expect(ab.anulat).toBe(true)
     expect(s.jurnal.length).toBe(n)
+  })
+})
+
+describe('chatPush: operații suprapuse, ieșirea din cont, necunoscut (r1 Jakarinos)', () => {
+  const amanare = () => { let elib; const p = new Promise(r => { elib = r }); return { p, elib } }
+  it('sincronizarea de la deschidere (încă în lucru) nu anulează o pornire făcută între timp: operațiile rulează pe rând', async () => {
+    const b = browserFals({ permisiune: 'granted' })
+    const s = serverPushFals()
+    const c = clientPush(s, U1)
+    const reg = await b.m.nav.serviceWorker.ready
+    const orig = reg.pushManager.getSubscription
+    const a = amanare()
+    let prima = true
+    reg.pushManager.getSubscription = () => (prima ? ((prima = false), a.p.then(() => orig())) : orig())
+    const sync = sincronizeaza(b.m, { client: c, uid: U1 })
+    const start = porneste(b.m, { client: c, uid: U1, cheie: CHEIE_A })
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+    a.elib()
+    await sync
+    expect((await start).stare).toBe(STARE.PORNIT)
+    expect(b.curent).not.toBe(null)
+    expect(b.curent.anulat).toBe(false)
+    expect(s.abonamente.map(x => x.endpoint)).toEqual([b.curent.endpoint])
+  })
+  it('„Oprește” apăsat cât sincronizarea de la deschidere așteaptă serverul: rămân OPRITE (sincronizarea nu reabonează după oprire)', async () => {
+    const { b, s, client } = await pornit()
+    const inv = client.functions.invoke
+    const a = amanare()
+    client.functions.invoke = (...x) => a.p.then(() => inv(...x))
+    const sync = sincronizeaza(b.m, { client, uid: U1 })
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+    const stop = opreste(b.m, { client, uid: U1 })
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+    a.elib()
+    await sync
+    expect((await stop).stare).toBe(STARE.OPRIT)
+    expect(b.curent).toBe(null)
+    expect(s.abonamente).toEqual([])
+  })
+  it('ieșirea din cont cât o sincronizare așteaptă serverul: după ieșire nu se mai abonează și nu se mai înregistrează nimic', async () => {
+    const b = browserFals({ permisiune: 'granted' })
+    const s = serverPushFals()
+    const c = clientPush(s, U1)
+    b.m.stocare.setItem(cheieMarcaj(U1), '1')
+    const inv = c.functions.invoke
+    const a = amanare()
+    c.functions.invoke = (...x) => a.p.then(() => inv(...x))
+    const sync = sincronizeaza(b.m, { client: c, uid: U1 })
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+    const t0 = Date.now()
+    await dezleaga({ client: c }, b.m, 300)
+    expect(Date.now() - t0).toBeLessThan(1500)                 // lacătul ocupat nu ține ieșirea peste termen
+    a.elib()
+    expect((await sync).intrerupta).toBe(true)
+    await new Promise(r => setTimeout(r, 20))
+    expect(b.curent).toBe(null)
+    expect(b.abonamente).toEqual([])
+    expect(s.abonamente).toEqual([])
+    expect(s.jurnal.filter(x => x.fn === 'fn_chat_push_aboneaza')).toEqual([])
+  })
+  it('abonament creat chiar în timpul ieșirii (sesiunea închisă în altă filă) → anulat, neînregistrat', async () => {
+    const b = browserFals({ permisiune: 'granted' })
+    const s = serverPushFals()
+    const c = clientPush(s, U1)
+    const reg = await b.m.nav.serviceWorker.ready
+    const sub = reg.pushManager.subscribe
+    const a = amanare()
+    reg.pushManager.subscribe = o => a.p.then(() => sub(o))
+    const start = porneste(b.m, { client: c, uid: U1, cheie: CHEIE_A })
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+    const iesire = dezleagaLocal(b.m, 200)
+    a.elib()
+    await iesire
+    expect((await start).intrerupta).toBe(true)
+    expect(b.abonamente.every(x => x.anulat)).toBe(true)
+    expect(s.jurnal.filter(x => x.fn === 'fn_chat_push_aboneaza')).toEqual([])
+  })
+  it('sesiunea clientului e a ALTUI cont (s-a schimbat între timp) → nicio înregistrare, abonamentul anulat (L08)', async () => {
+    const b = browserFals()
+    const s = serverPushFals()
+    const c = clientPush(s, U1)
+    c.auth = { getSession: async () => ({ data: { session: { user: { id: U2 } } }, error: null }) }
+    const r = await porneste(b.m, { client: c, uid: U1, cheie: CHEIE_A })
+    expect(r.intrerupta).toBe(true)
+    expect(b.abonamente[0].anulat).toBe(true)
+    expect(s.jurnal.filter(x => x.fn === 'fn_chat_push_aboneaza')).toEqual([])
+    c.auth = { getSession: async () => ({ data: { session: { user: { id: U1 } } }, error: null }) }
+    expect((await porneste(b.m, { client: c, uid: U1, cheie: CHEIE_A })).stare).toBe(STARE.PORNIT)
+  })
+  it('browserul nu spune cheia și citirea rândului pică (rețea) → NECUNOSCUT: abonamentul existent rămâne neatins (L05 / L18)', async () => {
+    const { b, s, client } = await pornit()
+    const vechi = b.curent
+    delete vechi.options
+    s.offline = true
+    const inv = client.functions.invoke
+    client.functions.invoke = async (...x) => { s.offline = false; const r = await inv(...x); s.offline = true; return r }
+    const r = await sincronizeaza(b.m, { client, uid: U1 })
+    expect(r).toMatchObject({ stare: STARE.PORNIT, neconfirmat: true })
+    expect(vechi.anulat).toBe(false)
+    expect(b.curent).toBe(vechi)
+  })
+  it('„Oprește” e ținut minte (oprite explicit); o nouă pornire îl șterge; lacătul comun filelor (Web Locks) e folosit când există', async () => {
+    const { b, client } = await pornit()
+    const cereri = []
+    b.m.nav.locks = { request: (nume, f) => { cereri.push(nume); return Promise.resolve().then(f) } }
+    await opreste(b.m, { client, uid: U1 })
+    expect(opriteExplicit(b.m.stocare, U1)).toBe(true)
+    expect(stareInitiala(b.m, U1)).toBe(STARE.OPRIT)
+    expect((await sincronizeaza(b.m, { client, uid: U1 })).stare).toBe(STARE.OPRIT)
+    await porneste(b.m, { client, uid: U1 })
+    expect(opriteExplicit(b.m.stocare, U1)).toBe(false)
+    expect(cereri.length).toBeGreaterThanOrEqual(3)
+    expect(new Set(cereri)).toEqual(new Set(['gazpet-chat-push']))
+  })
+  it('pagina închisă (viu = fals) înainte de pas: operația nu mai atinge abonamentul', async () => {
+    const b = browserFals({ permisiune: 'granted' })
+    const strain = b.puneAbonament(CHEIE_A)
+    const r = await sincronizeaza(b.m, { client: clientPush(serverPushFals(), U1), uid: U1, viu: () => false })
+    expect(r.intrerupta).toBe(true)
+    expect(strain.anulat).toBe(false)
   })
 })
 

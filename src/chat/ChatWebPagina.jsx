@@ -82,10 +82,11 @@ export default function ChatWebPagina({ uid, nume, T, tema, comutaTema, onIesire
   // notificările făcute de pagina deschisă (motorul decide dacă e cazul: „fără sunet”, conversația deja pe ecran). Cu notificările
   // push pornite și confirmate pe acest dispozitiv le face DOAR service worker-ul (fără dublură); aceeași etichetă pe conversație oricum.
   const pushActiv = push.stare === STARE_PUSH.PORNIT && !push.neconfirmat
+  const opritePush = push.opriteExplicit     // „Oprește pe acest dispozitiv” = nici notificările paginii
   useEffect(() => {
     if (!motor) return undefined
     return motor.laEveniment(ev => {
-      if (ev.tip !== 'notificare' || pushActiv) return
+      if (ev.tip !== 'notificare' || pushActiv || opritePush) return
       const N = mPush.Notif
       if (typeof N !== 'function' || N.permission !== 'granted') return
       if (document.hasFocus() && document.visibilityState === 'visible') return
@@ -95,7 +96,7 @@ export default function ChatWebPagina({ uid, nume, T, tema, comutaTema, onIesire
         setTimeout(() => n.close(), 8000)
       } catch { /* notificările nu sunt esențiale */ }
     })
-  }, [motor, pushActiv, navigate, mPush])
+  }, [motor, pushActiv, opritePush, navigate, mPush])
   const deschidePanouPush = () => { setPanouPush(true); push.deschisa() }
   const inchidePanouPush = useCallback(() => setPanouPush(false), [])
   // legătura din ERP („Pornește notificările în Chat Web”) vine cu ?notificari=1: se deschide fereastra (permisiunea doar la apăsare)

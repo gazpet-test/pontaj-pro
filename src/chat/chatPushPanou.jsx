@@ -6,7 +6,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import {
   STARE, stareInitiala, sincronizeaza, pregateste, porneste, opreste, trimiteProba, citesteArataText, seteazaArataText,
-  ascultaServiceWorker, peEcran, insigna, platforma,
+  ascultaServiceWorker, peEcran, insigna, platforma, opriteExplicit,
 } from './chatPush.js'
 
 /** starea notificărilor pe acest dispozitiv + acțiunile; `m` = mediul (navigator, Notification, localStorage), dat de teste */
@@ -16,6 +16,8 @@ export function usePushChat({ uid, client, m, idDeschis, deschide, necitite }) {
   const [arataText, setArataText] = useState(undefined)   // undefined = se citește; null = necunoscut (eroare)
   const gen = useRef(0)
   const viu = useRef(true)
+  // operațiile pe abonament se opresc (înaintea efectului următor) când pagina contului se închide; vezi cuLacat în chatPush.js
+  const esteViu = useCallback(() => viu.current, [])
   const cheie = useRef(null)
   const idRef = useRef(idDeschis)
   const deschideRef = useRef(deschide)
@@ -37,9 +39,9 @@ export function usePushChat({ uid, client, m, idDeschis, deschide, necitite }) {
   // la deschiderea paginii: fără marcajul contului, nicio cerere la server (vezi chatPush.js)
   useEffect(() => {
     viu.current = true
-    ruleaza(() => sincronizeaza(m, { client, uid }), { arataLucru: false })
+    ruleaza(() => sincronizeaza(m, { client, uid, viu: esteViu }), { arataLucru: false })
     return () => { viu.current = false }
-  }, [m, client, uid, ruleaza])
+  }, [m, client, uid, ruleaza, esteViu])
 
   // service worker-ul întreabă dacă o conversație e pe ecran și cere deschiderea ei la clic pe notificare
   useEffect(() => ascultaServiceWorker({
@@ -57,19 +59,19 @@ export function usePushChat({ uid, client, m, idDeschis, deschide, necitite }) {
   }, [client, uid])
 
   return {
-    ...s, lucreaza, arataText,
+    ...s, lucreaza, arataText, opriteExplicit: opriteExplicit(m.stocare, uid),
     // clic pe clopoțel: cheia serverului (ca „Pornește” să ceară permisiunea și să se aboneze imediat) sau setarea „arată textul”
     deschisa: () => {
       if (s.stare === STARE.PORNIT) { incarcaArataText(); return }
       if (s.stare === STARE.OPRIT || s.stare === STARE.INDISPONIBIL) ruleaza(() => pregateste(m, { client }))
     },
     porneste: () => ruleaza(async () => {
-      const r = await porneste(m, { client, uid, cheie: cheie.current })
+      const r = await porneste(m, { client, uid, cheie: cheie.current, viu: esteViu })
       if (r.stare === STARE.PORNIT) incarcaArataText()
       return r
     }),
-    opreste: () => ruleaza(() => opreste(m, { client, uid })),
-    proba: () => ruleaza(() => trimiteProba(m, { client, uid })),
+    opreste: () => ruleaza(() => opreste(m, { client, uid, viu: esteViu })),
+    proba: () => ruleaza(() => trimiteProba(m, { client, uid, viu: esteViu })),
     comutaText: () => ruleaza(async () => {
       const r = await seteazaArataText(client, arataText !== true)
       if (!r.eroare) setArataText(r.arataText)

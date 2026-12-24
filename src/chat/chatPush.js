@@ -11,6 +11,8 @@
 //     o altă filă deschisă între timp nu anulează abonamentul în lucru), se șterge la „Oprește” sau la un refuz sigur;
 //   * un abonament găsit în browser fără marcajul contului logat (rămas de la alt cont sau fără stăpân) se ANULEAZĂ, nu se preia;
 //   * la pornire, cu marcaj: reînregistrare idempotentă; dacă s-a schimbat cheia serverului, abonament nou;
+//   * operațiile pe abonament rulează pe rând, sub un lacăt comun filelor; ieșirea din cont le oprește („epoca”), vezi cuLacat;
+//   * „Oprește” e ținut minte: nici notificările făcute de pagina deschisă nu mai apar până la o nouă pornire;
 //   * la ieșirea din cont (înainte de signOut): rândul propriu șters ȘI abonamentul browserului anulat, în paralel, cu termen scurt;
 //     fără rețea abonamentul se anulează oricum local (serviciul de push răspunde apoi 410 și serverul șterge rândul);
 //   * nimic de aici nu aruncă spre ecran: fiecare funcție întoarce { stare, mesaj?, neconfirmat? }; eroare ≠ gol ≠ necunoscut (L18).
@@ -37,9 +39,13 @@ export function cuTermen(p, ms, rezerva = undefined) {
 }
 
 // ─── marcajul local „le-am pornit eu, pe acest dispozitiv” (pe cont) ───
+// valori: '1' = pornite de om pe acest dispozitiv; '0' = oprite EXPLICIT de om („Oprește”: nici notificările paginii deschise); lipsă = nealese
 export const cheieMarcaj = uid => 'gazpet-chat-push:' + uid
-export function citesteMarcaj(stocare, uid) { try { return !!uid && stocare?.getItem(cheieMarcaj(uid)) === '1' } catch { return false } }
+const valoareMarcaj = (stocare, uid) => { try { return uid ? stocare?.getItem(cheieMarcaj(uid)) ?? null : null } catch { return null } }
+export const citesteMarcaj = (stocare, uid) => valoareMarcaj(stocare, uid) === '1'
+export const opriteExplicit = (stocare, uid) => valoareMarcaj(stocare, uid) === '0'
 function scrieMarcaj(stocare, uid) { try { if (uid) stocare?.setItem(cheieMarcaj(uid), '1') } catch { /* fără stocare: rămâne doar rândul din BD */ } }
+function scrieOprit(stocare, uid) { try { if (uid) stocare?.setItem(cheieMarcaj(uid), '0') } catch { /* nimic */ } }
 function stergeMarcaj(stocare, uid) { try { if (uid) stocare?.removeItem(cheieMarcaj(uid)) } catch { /* nimic */ } }
 
 // ─── platforma ───
@@ -132,21 +138,65 @@ async function randulMeu(client, endpoint) {
 }
 
 const MESAJ_NECONFIRMAT = 'Pornite pe acest dispozitiv, dar nu am putut confirma cu serverul (fără internet?). Se reîncearcă la următoarea deschidere.'
+const OPRITA = Object.freeze({ stare: STARE.OPRIT, intrerupta: true })   // operația a fost oprită (ieșire din cont / pagina închisă)
+
+// ─── serializarea operațiilor pe dispozitiv (r1 Jakarinos) ───
+// Toate operațiile care ating abonamentul (pornire, sincronizare, oprire, probă, ieșire) rulează pe rând, sub un lacăt comun TUTUROR filelor
+// (Web Locks; fără el: o coadă în fila curentă), iar starea (marcajul, abonamentul) se citește abia după ce lacătul e luat.
+// „Epoca” crește la ieșirea din cont: o operație pornită înainte nu mai face nimic după aceea (verificată înaintea FIECĂRUI efect: anulare,
+// abonare, înregistrare), iar un abonament creat chiar atunci e anulat. Înainte de înregistrare se verifică și că sesiunea e a contului (L08).
+const NUME_LACAT = 'gazpet-chat-push'
+let epoca = 0
+let coadaLocala = Promise.resolve()
+/** ieșirea din cont (sau sesiunea încheiată): operațiile în curs se opresc la următorul pas */
+export const invalideaza = () => { epoca++ }
+function cuLacat(m, f, viu = null) {
+  const e = epoca
+  const ok = () => e === epoca && (typeof viu !== 'function' || viu() === true)
+  const ruleaza = () => (ok() ? f(ok) : OPRITA)
+  const locks = m?.nav?.locks
+  if (locks && typeof locks.request === 'function') {
+    try { return Promise.resolve(locks.request(NUME_LACAT, ruleaza)) } catch { /* coada locală */ }
+  }
+  const p = coadaLocala.then(ruleaza, ruleaza)
+  coadaLocala = p.catch(() => {})
+  return p
+}
+/** sesiunea clientului e chiar a contului pentru care lucrăm (clientul fără auth, din teste: da) */
+async function sesiuneaContului(client, uid) {
+  if (typeof client?.auth?.getSession !== 'function') return true
+  try { const { data } = await client.auth.getSession(); return !!uid && data?.session?.user?.id === uid } catch { return false }
+}
 
 // abonamentul browserului (nou dacă lipsește sau are altă cheie) + înregistrarea lui pe cont (idempotentă). Marcajul e deja scris.
-async function aboneaza(m, { client, uid, reg, cheie, nou = false }) {
+async function aboneaza(m, { client, uid, reg, cheie, nou = false, ok }) {
   let sub = await abonamentBrowser(reg)
+  if (!ok()) return OPRITA
   if (sub && nou) { await anuleaza(sub); sub = null }
   if (sub) {
     let bun = aceeasiCheie(sub, cheie)
-    if (bun === null) { const r = await randulMeu(client, sub.endpoint); bun = r.rand?.cheie_vapid === cheie }
+    if (bun === null) {
+      // browserul nu spune cheia: decide rândul de pe server; o citire eșuată = NECUNOSCUT, abonamentul rămâne (L05 / L18)
+      const r = await randulMeu(client, sub.endpoint)
+      if (r.lipsa) return { stare: STARE.INDISPONIBIL }
+      if (r.eroare) return { stare: STARE.PORNIT, neconfirmat: true, mesaj: MESAJ_NECONFIRMAT }
+      bun = !!r.rand && r.rand.cheie_vapid === cheie
+    }
+    if (!ok()) return OPRITA
     if (!bun) { await anuleaza(sub); sub = null }
   }
-  if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: dinBase64Url(cheie) })
+  if (!sub) {
+    if (!ok()) return OPRITA
+    sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: dinBase64Url(cheie) })
+  }
+  // ieșirea a venit între timp (sau sesiunea nu e a contului): abonamentul, chiar dacă tocmai creat, se anulează
+  if (!(await sesiuneaContului(client, uid)) || !ok()) { await anuleaza(sub); return OPRITA }
   const j = typeof sub.toJSON === 'function' ? sub.toJSON() : {}
   let error
   try { ({ error } = await client.rpc('fn_chat_push_aboneaza', { p_endpoint: j.endpoint, p_p256dh: j.keys?.p256dh, p_auth: j.keys?.auth, p_cheie: cheie })) }
   catch (e) { error = { message: String(e?.message || e), code: '' } }
+  // ieșirea a venit cât aștepta răspunsul: abonamentul se anulează (rândul rămas primește 410 și îl șterge plasa serverului)
+  if (!ok()) { await anuleaza(sub); return OPRITA }
   if (!error) return { stare: STARE.PORNIT }
   if (lipsaServer(error)) return { stare: STARE.INDISPONIBIL }
   if (error.code === 'PT400') {
@@ -164,15 +214,17 @@ async function aboneaza(m, { client, uid, reg, cheie, nou = false }) {
   return { stare: STARE.PORNIT, neconfirmat: true, mesaj: MESAJ_NECONFIRMAT }
 }
 
-/** la deschiderea paginii: starea reală. Fără marcajul contului: nicio cerere la server (abonamentul străin se anulează local). */
-export async function sincronizeaza(m, { client, uid }) {
+async function sincronizeazaSub(m, { client, uid, ok }) {
   const loc = stareLocala(m)
   if (loc) return { stare: loc }
-  const marcaj = citesteMarcaj(m.stocare, uid)
   const reg = await asteaptaSw(m.nav)
+  if (!ok()) return OPRITA
+  // marcajul se citește sub lacăt, după așteptare (o pornire terminată între timp în altă filă se vede)
+  const marcaj = citesteMarcaj(m.stocare, uid)
   if (!reg) return { stare: marcaj ? STARE.PORNIT : STARE.OPRIT, neconfirmat: marcaj, mesaj: marcaj ? MESAJ_NECONFIRMAT : undefined }
   const sub = await abonamentBrowser(reg)
-  if (!marcaj) {
+  if (!ok()) return OPRITA
+  if (!citesteMarcaj(m.stocare, uid)) {
     // abonament rămas de la alt cont (sau fără stăpân) pe acest dispozitiv: nu se preia
     if (sub) await anuleaza(sub)
     return { stare: STARE.OPRIT }
@@ -184,10 +236,16 @@ export async function sincronizeaza(m, { client, uid }) {
     return { stare: STARE.OPRIT }
   }
   const cfg = await citesteConfig(client)
+  if (!ok()) return OPRITA
   if (cfg.lipsa) return { stare: STARE.INDISPONIBIL }
   if (!cfg.cheie) return { stare: STARE.PORNIT, neconfirmat: true, mesaj: MESAJ_NECONFIRMAT }
-  try { return { ...(await aboneaza(m, { client, uid, reg, cheie: cfg.cheie })), cheie: cfg.cheie } }
+  try { return { ...(await aboneaza(m, { client, uid, reg, cheie: cfg.cheie, ok })), cheie: cfg.cheie } }
   catch { return { stare: STARE.PORNIT, neconfirmat: true, mesaj: MESAJ_NECONFIRMAT, cheie: cfg.cheie } }
+}
+
+/** la deschiderea paginii: starea reală. Fără marcajul contului: nicio cerere la server (abonamentul străin se anulează local). */
+export function sincronizeaza(m, { client, uid, viu = null }) {
+  return cuLacat(m, ok => sincronizeazaSub(m, { client, uid, ok }), viu)
 }
 
 /** la deschiderea ferestrei de notificări (clic pe clopoțel): cheia serverului, ca abonarea să urmeze imediat după permisiune */
@@ -200,8 +258,8 @@ export async function pregateste(m, { client }) {
   return { stare: STARE.OPRIT, cheie: cfg.cheie }
 }
 
-/** butonul „Pornește”: permisiunea ÎNTÂI (în gestul omului), apoi marcajul (intenția), abonarea și înregistrarea */
-export async function porneste(m, { client, uid, cheie = null }) {
+/** butonul „Pornește”: permisiunea ÎNTÂI (în gestul omului, înaintea lacătului), apoi sub lacăt marcajul (intenția), abonarea, înregistrarea */
+export async function porneste(m, { client, uid, cheie = null, viu = null }) {
   const loc = stareLocala(m)
   if (loc) return { stare: loc }
   let perm = m.Notif.permission
@@ -210,17 +268,21 @@ export async function porneste(m, { client, uid, cheie = null }) {
   }
   if (perm === 'denied') return { stare: STARE.BLOCAT }
   if (perm !== 'granted') return { stare: STARE.OPRIT, mesaj: 'Nu ai permis notificările. Apasă din nou când vrei.' }
-  const k = cheie || (await citesteConfig(client)).cheie
-  if (!k) return { stare: STARE.INDISPONIBIL }
-  const reg = await asteaptaSw(m.nav)
-  if (!reg) return { stare: STARE.NESUPORTAT, mesaj: 'Pagina nu e gata pentru notificări. Reîncarcă pagina și încearcă din nou.' }
-  scrieMarcaj(m.stocare, uid)
-  try { return { ...(await aboneaza(m, { client, uid, reg, cheie: k })), cheie: k } }
-  catch {
-    // abonarea browserului a eșuat (serviciul de push indisponibil / refuz): nimic înregistrat
-    stergeMarcaj(m.stocare, uid)
-    return { stare: STARE.OPRIT, cheie: k, mesaj: 'Abonarea nu a reușit. Încearcă din nou peste un minut.' }
-  }
+  return cuLacat(m, async ok => {
+    const k = cheie || (await citesteConfig(client)).cheie
+    if (!ok()) return OPRITA
+    if (!k) return { stare: STARE.INDISPONIBIL }
+    const reg = await asteaptaSw(m.nav)
+    if (!ok()) return OPRITA
+    if (!reg) return { stare: STARE.NESUPORTAT, mesaj: 'Pagina nu e gata pentru notificări. Reîncarcă pagina și încearcă din nou.' }
+    scrieMarcaj(m.stocare, uid)
+    try { return { ...(await aboneaza(m, { client, uid, reg, cheie: k, ok })), cheie: k } }
+    catch {
+      // abonarea browserului a eșuat (serviciul de push indisponibil / refuz): nimic înregistrat
+      stergeMarcaj(m.stocare, uid)
+      return { stare: STARE.OPRIT, cheie: k, mesaj: 'Abonarea nu a reușit. Încearcă din nou peste un minut.' }
+    }
+  }, viu)
 }
 
 // rândul meu șters + abonamentul browserului anulat, ÎN PARALEL (anularea locală nu așteaptă rețeaua). Nu aruncă.
@@ -238,54 +300,77 @@ async function scoate(m, client, msRetea) {
   await Promise.all([cuTermen(sterge, msRetea), cuTermen(anuleaza(sub), 1500)])
   try { ctl?.abort() } catch { /* nimic */ }
 }
-
-/** „Oprește pe acest dispozitiv” */
-export async function opreste(m, { client, uid }) {
-  stergeMarcaj(m.stocare, uid)
-  try { await scoate(m, client, 5000) } catch { /* nimic */ }
-  return { stare: stareLocala(m) || STARE.OPRIT }
+// doar anularea locală (fără server), cu termen
+async function anuleazaLocal(m) {
+  if (!suportaPush(m)) return
+  const reg = await asteaptaSw(m.nav, 1000)
+  await cuTermen(anuleaza(await cuTermen(abonamentBrowser(reg), 1000, null)), 1000)
 }
 
-/** la ieșirea din cont, ÎNAINTEA signOut (ștergerea rândului cere încă sesiunea). Marcajul contului rămâne: la o nouă intrare a ACELUIAȘI
- *  cont notificările repornesc singure; alt cont nu are marcajul și nu primește nimic. Nu aruncă, nu durează mai mult de ~msMax. */
+/** „Oprește pe acest dispozitiv”: oprirea e ținută minte (nici notificările paginii deschise nu mai apar) până la o nouă pornire */
+export function opreste(m, { client, uid, viu = null }) {
+  return cuLacat(m, async () => {
+    scrieOprit(m.stocare, uid)
+    try { await scoate(m, client, 5000) } catch { /* nimic */ }
+    return { stare: stareLocala(m) || STARE.OPRIT }
+  }, viu)
+}
+
+/** la ieșirea din cont, ÎNAINTEA signOut (ștergerea rândului cere încă sesiunea). Operațiile în curs se opresc; marcajul contului rămâne:
+ *  la o nouă intrare a ACELUIAȘI cont notificările repornesc singure; alt cont nu are marcajul și nu primește nimic.
+ *  Nu aruncă, nu durează mai mult de ~msMax: dacă lacătul nu se eliberează la timp, abonamentul se anulează local, fără lacăt. */
 export async function dezleaga({ client }, m = mediu(), msMax = 3000) {
-  try { await cuTermen(scoate(m, client, msMax - 500), msMax) } catch { /* ieșirea merge oricum */ }
+  invalideaza()
+  const t0 = Date.now()
+  let gata = false
+  try {
+    await cuTermen(cuLacat(m, async () => {
+      if (Date.now() - t0 >= msMax) return   // lacătul a venit după termen: ieșirea s-a făcut deja, nu mai atingem nimic pe server
+      await scoate(m, client, Math.max(300, msMax - 500 - (Date.now() - t0)))
+      gata = true
+    }), msMax)
+  } catch { /* ieșirea merge oricum */ }
+  if (!gata) { try { await anuleazaLocal(m) } catch { /* nimic */ } }
 }
 
-/** sesiunea s-a încheiat fără butonul „Ieși” (alt tab, sesiune expirată): abonamentul browserului se anulează local */
-export async function dezleagaLocal(m = mediu()) {
-  try {
-    if (!suportaPush(m)) return
-    const reg = await asteaptaSw(m.nav, 1500)
-    await anuleaza(await abonamentBrowser(reg))
-  } catch { /* nimic */ }
+/** sesiunea s-a încheiat fără butonul „Ieși” (alt tab, sesiune expirată): operațiile se opresc, abonamentul browserului se anulează local */
+export async function dezleagaLocal(m = mediu(), msMax = 3000) {
+  invalideaza()
+  let gata = false
+  try { await cuTermen(cuLacat(m, async () => { await anuleazaLocal(m); gata = true }), msMax) } catch { /* nimic */ }
+  if (!gata) { try { await anuleazaLocal(m) } catch { /* nimic */ } }
 }
 
 /** „Trimite o notificare de probă” */
-export async function trimiteProba(m, { client, uid }) {
-  const reg = await asteaptaSw(m.nav)
-  const sub = await abonamentBrowser(reg)
-  if (!sub) return sincronizeaza(m, { client, uid })
-  let res
-  try { res = await client.functions.invoke(EDGE, { body: { actiune: 'proba', endpoint: sub.endpoint } }) } catch { res = { error: {} } }
-  if (!res?.error) return { stare: STARE.PORNIT, mesaj: 'Proba a plecat: notificarea ar trebui să apară în câteva secunde.' }
-  const s = statusEroare(res.error)
-  const corp = await corpEroare(res.error)
-  if (s === 429) return { stare: STARE.PORNIT, mesaj: 'Ai cerut o probă acum câteva secunde. Mai încearcă peste jumătate de minut.' }
-  if (s === 503 || (s === 404 && corp?.eroare !== 'ABONAMENT_LIPSA')) return { stare: STARE.INDISPONIBIL }
-  if (s === 403) return { stare: STARE.OPRIT, mesaj: 'Contul nu poate primi notificări.' }
-  if (s === 404 || s === 409 || s === 410) {
-    // 404 = înregistrarea a dispărut; 409 = cheile serverului s-au schimbat; 410 = abonamentul browserului a expirat (abonament nou)
-    scrieMarcaj(m.stocare, uid)
-    const cfg = await citesteConfig(client)
-    if (!cfg.cheie) return cfg.lipsa ? { stare: STARE.INDISPONIBIL } : { stare: STARE.PORNIT, neconfirmat: true, mesaj: MESAJ_NECONFIRMAT }
-    let r
-    try { r = await aboneaza(m, { client, uid, reg, cheie: cfg.cheie, nou: s === 410 }) }
-    catch { r = { stare: STARE.OPRIT, mesaj: 'Reînnoirea abonamentului nu a reușit. Oprește și pornește din nou notificările.' } }
-    return { ...r, cheie: cfg.cheie, mesaj: r.stare === STARE.PORNIT && !r.neconfirmat ? 'Am reînnoit înregistrarea dispozitivului. Apasă din nou „Trimite o probă”.' : r.mesaj }
-  }
-  if (s === 502) return { stare: STARE.PORNIT, mesaj: 'Serviciul de notificări al browserului nu a primit proba. Mai încearcă peste un minut.' }
-  return { stare: STARE.PORNIT, mesaj: 'Proba nu a putut fi trimisă (fără internet?). Încearcă din nou.' }
+export function trimiteProba(m, { client, uid, viu = null }) {
+  return cuLacat(m, async ok => {
+    const reg = await asteaptaSw(m.nav)
+    const sub = await abonamentBrowser(reg)
+    if (!ok()) return OPRITA
+    if (!sub) return sincronizeazaSub(m, { client, uid, ok })
+    let res
+    try { res = await client.functions.invoke(EDGE, { body: { actiune: 'proba', endpoint: sub.endpoint } }) } catch { res = { error: {} } }
+    if (!ok()) return OPRITA
+    if (!res?.error) return { stare: STARE.PORNIT, mesaj: 'Proba a plecat: notificarea ar trebui să apară în câteva secunde.' }
+    const s = statusEroare(res.error)
+    const corp = await corpEroare(res.error)
+    if (s === 429) return { stare: STARE.PORNIT, mesaj: 'Ai cerut o probă acum câteva secunde. Mai încearcă peste jumătate de minut.' }
+    if (s === 503 || (s === 404 && corp?.eroare !== 'ABONAMENT_LIPSA')) return { stare: STARE.INDISPONIBIL }
+    if (s === 403) return { stare: STARE.OPRIT, mesaj: 'Contul nu poate primi notificări.' }
+    if (s === 404 || s === 409 || s === 410) {
+      // 404 = înregistrarea a dispărut; 409 = cheile serverului s-au schimbat; 410 = abonamentul browserului a expirat (abonament nou)
+      scrieMarcaj(m.stocare, uid)
+      const cfg = await citesteConfig(client)
+      if (!ok()) return OPRITA
+      if (!cfg.cheie) return cfg.lipsa ? { stare: STARE.INDISPONIBIL } : { stare: STARE.PORNIT, neconfirmat: true, mesaj: MESAJ_NECONFIRMAT }
+      let r
+      try { r = await aboneaza(m, { client, uid, reg, cheie: cfg.cheie, nou: s === 410, ok }) }
+      catch { r = { stare: STARE.OPRIT, mesaj: 'Reînnoirea abonamentului nu a reușit. Oprește și pornește din nou notificările.' } }
+      return { ...r, cheie: cfg.cheie, mesaj: r.stare === STARE.PORNIT && !r.neconfirmat ? 'Am reînnoit înregistrarea dispozitivului. Apasă din nou „Trimite o probă”.' : r.mesaj }
+    }
+    if (s === 502) return { stare: STARE.PORNIT, mesaj: 'Serviciul de notificări al browserului nu a primit proba. Mai încearcă peste un minut.' }
+    return { stare: STARE.PORNIT, mesaj: 'Proba nu a putut fi trimisă (fără internet?). Încearcă din nou.' }
+  }, viu)
 }
 
 // ─── „arată textul mesajului” ───
