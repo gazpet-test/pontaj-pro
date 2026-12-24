@@ -102,6 +102,9 @@ Cererea: la agrafa, pe langa poza, documente (PDF, Word, Excel etc.). v1 = un do
    Clientii NU sterg fisiere din bucket (nici cele netrimise): odata incarcat, un fisier nu poate disparea de sub un mesaj. Serviciul
    Storage verifica dreptul de stergere separat de stergerea efectiva, deci o regula de stergere „doar daca nu e trimis” nu s-ar putea
    tine sigur; „Anuleaza” pe ecran doar opreste trimiterea, fisierul incarcat ramane (necitibil pentru ceilalti).
+   La trimitere serverul pastreaza amprenta metadatelor fisierului (`obiect_md5`); fisierul se citeste doar cat are EXACT acele
+   metadate. Daca e inlocuit dupa trimitere (pe orice cale a serviciului, inclusiv una care scrie ca administrator), devine
+   necitibil: mesajul nu poate arata alt continut decat cel verificat.
 3. Citirea: `chat_documente` filtrat pe `mesaj_id`; descarcarea = link semnat scurt, cerut la apasare.
 
 Erori: `42501 CHAT_ACCES_REFUZAT` (nu e membru / fisierul nu e al lui), `PT400 CHAT_DOC_*` (cale, tip, nume, marime invalide;
@@ -115,7 +118,7 @@ sau `CHAT_DOC_DEJA_TRIMIS` (fisierul e deja intr-un mesaj). Fara functie / tabel
 |---|---|
 | Incarcare fisier | membru curent al chat-ului |
 | Trimitere mesaj cu document | autorul fisierului, membru curent (prin `fn_chatdoc_trimite`; tabelul nu are drept de scriere pentru clienti) |
-| Citire rand / fisier trimis | membrii curenti + owner-ul aplicatiei (ca la poze); mesaj sters = fisier inaccesibil |
+| Citire rand / fisier trimis | membrii curenti + owner-ul aplicatiei (ca la poze); mesaj sters sau fisier inlocuit dupa trimitere = fisier inaccesibil |
 | Citire fisier netrimis | doar cel care l-a incarcat, cat e membru |
 | Stergere fisier | niciun client (nici autorul); curatarea = calea server, decizie separata |
 | Modificare fisier | nimeni |
@@ -141,7 +144,8 @@ bucket (decizie separata de curatare) si se face inaintea revenirii 20270312a.
 - Fisierele mesajelor sterse si cele incarcate dar netrimise (anulate, refuzate) raman in bucket, necitibile pentru ceilalti; curatarea
   lor (job pe server, ex. netrimise mai vechi de o zi) e o decizie separata. Pana atunci ocupa spatiu, si revenirea migrarii refuza cat
   exista fisiere in bucket.
-- Linkurile semnate deja emise raman valabile pana expira (scurte, cerute la apasare).
+- Linkurile semnate deja emise raman valabile pana expira (2 minute, cerute la apasare); un fisier inlocuit in acele 2 minute
+  poate fi descarcat prin linkul deja emis.
 - Owner-ul aplicatiei poate citi documentele (ca la poze).
 - Tipul se verifica dupa EXTENSIE si dupa tipul declarat la incarcare, nu dupa continut: baza de date nu poate citi continutul
   fisierului. Un fisier cu macro-uri redenumit (ex. .docm -> .docx) sau un .doc / .xls vechi cu macro-uri, ori o arhiva .zip cu orice in ea,

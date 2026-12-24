@@ -115,7 +115,7 @@ DROP POLICY chat_documente_r_modificare ON storage.objects;
 DROP POLICY chat_documente_r_stergere ON storage.objects;
 DROP TABLE public.chat_documente;
 DROP FUNCTION public.fn_chatdoc_trimite(bigint, text, text, uuid, bigint);
-DROP FUNCTION public.fn_chatdoc_permis(text, text, text);
+DROP FUNCTION public.fn_chatdoc_permis(text, text, text, jsonb);
 DROP FUNCTION public.fn_chatdoc_nume_curat(text);
 DROP FUNCTION public.fn_chatdoc_mime(text);
 -- bucket-ul (gol, verificat sub lock): stergerea directa e permisa doar cu marcajul Storage, in aceasta tranzactie

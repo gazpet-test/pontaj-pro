@@ -101,7 +101,7 @@ describe('20270314a documente: forma pentru runner', () => {
     expect(MIG).toContain('REVOKE ALL ON TABLE public.chat_documente FROM PUBLIC, anon, authenticated, service_role;')
     expect(MIG).toContain('GRANT SELECT ON TABLE public.chat_documente TO authenticated, service_role;')
     expect(MIG).toContain('GRANT EXECUTE ON FUNCTION public.fn_chatdoc_trimite(bigint, text, text, uuid, bigint) TO authenticated;')
-    expect(MIG).toContain('GRANT EXECUTE ON FUNCTION public.fn_chatdoc_permis(text, text, text) TO anon, authenticated;')
+    expect(MIG).toContain('GRANT EXECUTE ON FUNCTION public.fn_chatdoc_permis(text, text, text, jsonb) TO anon, authenticated;')
     expect(MIG.match(/GRANT /g)).toHaveLength(3)
     for (const nume of ['fn_chatdoc_permis', 'fn_chatdoc_trimite']) {
       const i = MIG.indexOf(`CREATE FUNCTION public.${nume}(`)
@@ -134,7 +134,7 @@ describe('20270314a documente: forma pentru runner', () => {
     const pol = [...MIG.matchAll(/CREATE POLICY (chat_documente\w+) ON storage\.objects/g)].map(m => m[1]).sort()
     const scoase = [...REV.matchAll(/DROP POLICY (chat_documente\w+) ON storage\.objects;/g)].map(m => m[1]).sort()
     expect(scoase).toEqual(pol)
-    for (const f of ['fn_chatdoc_trimite(bigint, text, text, uuid, bigint)', 'fn_chatdoc_permis(text, text, text)', 'fn_chatdoc_nume_curat(text)', 'fn_chatdoc_mime(text)']) {
+    for (const f of ['fn_chatdoc_trimite(bigint, text, text, uuid, bigint)', 'fn_chatdoc_permis(text, text, text, jsonb)', 'fn_chatdoc_nume_curat(text)', 'fn_chatdoc_mime(text)']) {
       expect(REV).toContain(`DROP FUNCTION public.${f};`)
     }
     expect(REV).toContain('DROP TABLE public.chat_documente;')

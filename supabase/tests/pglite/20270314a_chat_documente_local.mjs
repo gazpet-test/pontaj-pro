@@ -129,11 +129,11 @@ if (ruleaza('t2')) {
     for (const [nume, sql, undo, re] of [
       ['fisier in bucket', `INSERT INTO storage.objects (bucket_id, name, owner_id) VALUES ('chat-documente', '1/e0000000-0000-4000-8000-000000000001.pdf', 'd0000000-0000-4000-8000-000000000002')`,
         `SELECT set_config('storage.allow_delete_query', 'true', false); DELETE FROM storage.objects WHERE bucket_id = 'chat-documente'; SELECT set_config('storage.allow_delete_query', 'false', false)`, /fisiere in bucket/],
-      ['document trimis', `INSERT INTO public.chat_documente (chat_id, mesaj_id, cale, nume, extensie, mime, marime, cerere_md5)
-          SELECT 1, min(id), '1/e0000000-0000-4000-8000-000000000002.pdf', 'a.pdf', 'pdf', 'application/pdf', 1, md5('x') FROM public.chat_messages WHERE chat_id = 1`,
+      ['document trimis', `INSERT INTO public.chat_documente (chat_id, mesaj_id, cale, nume, extensie, mime, marime, cerere_md5, obiect_md5)
+          SELECT 1, min(id), '1/e0000000-0000-4000-8000-000000000002.pdf', 'a.pdf', 'pdf', 'application/pdf', 1, md5('x'), md5('o') FROM public.chat_messages WHERE chat_id = 1`,
         'DELETE FROM public.chat_documente', /documente trimise/],
       ['politica Storage scoasa', 'DROP POLICY chat_documente_r_citire ON storage.objects',
-        `CREATE POLICY chat_documente_r_citire ON storage.objects AS RESTRICTIVE FOR SELECT TO anon, authenticated USING ((bucket_id IS DISTINCT FROM 'chat-documente'::text) OR public.fn_chatdoc_permis(name, owner_id, 'select'))`, /deriva/],
+        `CREATE POLICY chat_documente_r_citire ON storage.objects AS RESTRICTIVE FOR SELECT TO anon, authenticated USING ((bucket_id IS DISTINCT FROM 'chat-documente'::text) OR public.fn_chatdoc_permis(name, owner_id, 'select', metadata))`, /deriva/],
       ['drept de scriere dat', 'GRANT INSERT ON public.chat_documente TO authenticated', 'REVOKE INSERT ON public.chat_documente FROM authenticated', /deriva/],
       ['antet schimbat (COST)', 'ALTER FUNCTION public.fn_chatdoc_trimite(bigint, text, text, uuid, bigint) COST 5', 'ALTER FUNCTION public.fn_chatdoc_trimite(bigint, text, text, uuid, bigint) COST 100', /deriva/],
       ['dependenta schimbata (fn_is_chat_member COST)', 'ALTER FUNCTION public.fn_is_chat_member(bigint, uuid) COST 5', 'ALTER FUNCTION public.fn_is_chat_member(bigint, uuid) COST 100', /deriva/],
@@ -213,6 +213,9 @@ const MUTANTI = [
   ['amprenta cererii fara nume', () => inloc(fn('fn_chatdoc_trimite'), " || '|' || public.fn_chatdoc_nume_curat(p_nume)", '')],
   ['amprenta cererii fara citat', () => inloc(fn('fn_chatdoc_trimite'), " || '|' || coalesce(p_reply_to_id::text, '')", '')],
   ['amprenta cererii fara CHECK de forma', () => 'ALTER TABLE public.chat_documente DROP CONSTRAINT chat_documente_cerere_forma'],
+  ['citire fara amprenta obiectului (obiect inlocuit dupa trimitere)', () => inloc(fn('fn_chatdoc_permis'), ' AND p_meta IS NOT NULL AND md5(p_meta::text) = v_doc.obiect_md5', '')],
+  ['amprenta obiectului fara CHECK de forma', () => 'ALTER TABLE public.chat_documente DROP CONSTRAINT chat_documente_obiect_forma'],
+  ['trimite cu amprenta obiectului constanta', () => inloc(fn('fn_chatdoc_trimite'), 'md5(v_meta::text));', "md5(''));")],
   ['Storage fara stratul restrictiv de citire', () => 'DROP POLICY chat_documente_r_citire ON storage.objects'],
   ['Storage fara stratul restrictiv de incarcare', () => 'DROP POLICY chat_documente_r_incarcare ON storage.objects'],
   ['Storage fara stratul restrictiv de modificare', () => 'DROP POLICY chat_documente_r_modificare ON storage.objects'],
