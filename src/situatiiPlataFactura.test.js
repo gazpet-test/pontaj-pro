@@ -31,6 +31,13 @@ describe('citesteCotaTva: 0 rămâne 0, lipsa / necitibilul dă implicitul', () 
     expect(citesteCotaTva(null, 19)).toBe(19)
     expect(citesteCotaTva(0, 19)).toBe(0)
   })
+  // Cu un implicit diferit de 21, respingerea se vede (cu implicitul 21, „21.” ar trece la fel de acceptat sau respins)
+  it.each([['21.'], ['21abc'], ['5abc'], [' 21 x'], ['21,0']])('text necitibil %j → implicitul dat (99), nu cifrele de la început', v => {
+    expect(citesteCotaTva(v, 99)).toBe(99)
+  })
+  it.each([['21', 21], [' 21 ', 21], ['5.5', 5.5], ['0', 0]])('text valid %j cu implicit 99 → %j', (v, asteptat) => {
+    expect(citesteCotaTva(v, 99)).toBe(asteptat)
+  })
 })
 
 describe('reținere negativă cu 0%: TVA doar pe brut', () => {
