@@ -33,7 +33,9 @@ BEGIN
     RAISE EXCEPTION 'TEST 20270312a: 20270312a nu e aplicata';
   END IF;
   IF EXISTS (SELECT 1 FROM auth.users WHERE id::text LIKE 'c312a000-%') OR EXISTS (SELECT 1 FROM public.profiles WHERE id::text LIKE 'c312a000-%')
-     OR EXISTS (SELECT 1 FROM public.internal_chats WHERE name LIKE 'TEST-CHAT-312A-%') THEN
+     OR EXISTS (SELECT 1 FROM public.internal_chats WHERE name LIKE 'TEST-CHAT-312A-%')
+     OR EXISTS (SELECT 1 FROM storage.buckets WHERE id = 'test-312a-alt')
+     OR EXISTS (SELECT 1 FROM pg_policy WHERE polrelid = 'storage.objects'::regclass AND polname LIKE 'test_312a%') THEN
     RAISE EXCEPTION 'TEST 20270312a: datele sintetice exista deja (alta rulare neterminata?)';
   END IF;
 END $garda$;
@@ -72,8 +74,13 @@ BEGIN
   IF p_v IS NULL OR p_v LIKE 'EROARE%' THEN RAISE EXCEPTION 'TEST 20270312a: pasul de pregatire % a esuat: %', p_k, coalesce(p_v, 'NULL'); END IF;
   PERFORM set_config('t.' || p_k, p_v, true); RETURN p_v;
 END $f$;
+-- lacatul consultativ al membrilor unui chat ('chat.membri:<id>'), tinut de sesiunea curenta: 1 = luat, 0 = nu
+CREATE FUNCTION pg_temp.lacat(p_chat text) RETURNS text LANGUAGE sql AS $f$
+  SELECT count(*)::text FROM pg_locks l WHERE l.locktype = 'advisory' AND l.pid = pg_backend_pid() AND l.granted AND l.objsubid = 1
+     AND ((l.classid::bigint << 32) | l.objid::bigint) = hashtextextended('chat.membri:' || p_chat, 0)
+$f$;
 GRANT EXECUTE ON FUNCTION pg_temp.ca(uuid, text), pg_temp.st(text), pg_temp.v(text), pg_temp.nr(text), pg_temp.ok(boolean, text),
-  pg_temp.egal(text, text, text), pg_temp.g(text), pg_temp.tine(text, text) TO authenticated, anon, service_role;
+  pg_temp.egal(text, text, text), pg_temp.g(text), pg_temp.tine(text, text), pg_temp.lacat(text) TO authenticated, anon, service_role;
 
 -- --- conturi sintetice ----------------------------------------------------------------------------------------------------------------------
 -- OW owner, A admin, M membru, N nemembru, BAN blocat, DEL sters, NOP fara profil; 205 conturi active pentru plafon (8001-*)
@@ -155,6 +162,11 @@ SELECT pg_temp.ca('c312a000-0000-4000-8000-000000000001', 'authenticated');
 SELECT pg_temp.egal(pg_temp.st($$INSERT INTO public.internal_chats (name, created_by) VALUES ('TEST-CHAT-312A-directx', 'c312a000-0000-4000-8000-000000000002')$$), '42501', 'C owner cu created_by altcuiva refuzat');
 SELECT pg_temp.tine('c0', pg_temp.v($$INSERT INTO public.internal_chats (name, created_by) VALUES ('TEST-CHAT-312A-gol', 'c312a000-0000-4000-8000-000000000001') RETURNING id::text$$));
 SELECT pg_temp.egal(pg_temp.st(format('SELECT public.fn_chat_creeaza(%L, NULL, NULL, %L)', 'TEST-CHAT-312A-ow', '{}')), '00000', 'C owner creeaza si prin functie');
+-- fluxul ecranului vechi (src/InternalChat.jsx): insert direct cu RETURNING, apoi creatorul ca admin - merge in continuare pentru owner
+SELECT pg_temp.tine('cv', pg_temp.v($$INSERT INTO public.internal_chats (name, description, chat_type, is_general, avatar_emoji, created_by)
+  VALUES ('TEST-CHAT-312A-vechi', NULL, 'group', false, '💬', 'c312a000-0000-4000-8000-000000000001') RETURNING id::text$$));
+SELECT pg_temp.egal(pg_temp.st(format('INSERT INTO public.chat_members (chat_id, user_id, member_role) VALUES (%s, %L, %L)', pg_temp.g('cv'), 'c312a000-0000-4000-8000-000000000001', 'admin')),
+  '00000', 'C ecranul vechi: owner-ul se adauga admin in grupul creat direct');
 
 -- ================================================================ B: membri =====================================================================
 -- vizibilitate
@@ -181,7 +193,9 @@ SELECT pg_temp.egal(pg_temp.st(format('INSERT INTO public.chat_members (chat_id,
 SELECT pg_temp.egal(pg_temp.st(format('SELECT public.fn_chat_membru_nou_verifica(%s, %L)', pg_temp.g('c1'), 'c312a000-0000-4000-8001-000000000001')), '42501', 'B verificarea chemata direct de un membru simplu');
 -- adminul
 SELECT pg_temp.ca('c312a000-0000-4000-8000-000000000002', 'authenticated');
+SELECT pg_temp.egal(pg_temp.lacat(pg_temp.g('c1')), '0', 'B inainte de promovare: lacatul membrilor c1 nu e luat (refuzurile de mai sus nu-l iau)');
 SELECT pg_temp.egal(pg_temp.nr(format('UPDATE public.chat_members SET member_role = %L WHERE chat_id = %s AND user_id = %L', 'admin', pg_temp.g('c1'), 'c312a000-0000-4000-8000-000000000003')), '1', 'B adminul promoveaza');
+SELECT pg_temp.egal(pg_temp.lacat(pg_temp.g('c1')), '1', 'B promovarea ia lacatul membrilor c1 (plafonul de 3 admini numara sub lacat)');
 SELECT pg_temp.egal(pg_temp.nr(format('UPDATE public.chat_members SET member_role = %L WHERE chat_id = %s AND user_id = %L', 'member', pg_temp.g('c1'), 'c312a000-0000-4000-8000-000000000003')), '1', 'B adminul retrogradeaza');
 SELECT pg_temp.egal(pg_temp.nr(format('UPDATE public.chat_members SET muted = false WHERE chat_id = %s AND user_id = %L', pg_temp.g('c1'), 'c312a000-0000-4000-8000-000000000003')), 'EROARE 42501', 'B adminul nu atinge setarile altuia');
 SELECT pg_temp.egal(pg_temp.nr(format('UPDATE public.chat_members SET user_id = %L WHERE chat_id = %s AND user_id = %L', 'c312a000-0000-4000-8001-000000000002', pg_temp.g('c1'), 'c312a000-0000-4000-8000-000000000003')),
@@ -195,7 +209,9 @@ SELECT pg_temp.egal(pg_temp.st(format('INSERT INTO public.chat_members (chat_id,
 SELECT pg_temp.egal(pg_temp.st(format('INSERT INTO public.chat_members (chat_id, user_id) VALUES (%s, %L)', pg_temp.g('c200'), 'c312a000-0000-4000-8001-0000000000c8')), 'PT400', 'B plafonul de 200 (adminul)');
 SELECT pg_temp.ca('c312a000-0000-4000-8000-000000000001', 'authenticated');
 SELECT pg_temp.egal(pg_temp.st(format('INSERT INTO public.chat_members (chat_id, user_id) VALUES (%s, %L)', pg_temp.g('c200'), 'c312a000-0000-4000-8001-0000000000c8')), 'PT400', 'B plafonul de 200 (owner-ul)');
+SELECT pg_temp.egal(pg_temp.lacat(pg_temp.g('c0')), '0', 'B inainte de adaugare: lacatul membrilor c0 nu e luat');
 SELECT pg_temp.egal(pg_temp.st(format('INSERT INTO public.chat_members (chat_id, user_id) VALUES (%s, %L)', pg_temp.g('c0'), 'c312a000-0000-4000-8000-000000000004')), '00000', 'B owner-ul adauga pe chat-ul gol');
+SELECT pg_temp.egal(pg_temp.lacat(pg_temp.g('c0')), '1', 'B adaugarea ia lacatul membrilor c0 (plafonul de 200 numara sub lacat)');
 SELECT pg_temp.egal(pg_temp.nr(format('UPDATE public.chat_members SET muted = true WHERE chat_id = %s AND user_id = %L', pg_temp.g('c1'), 'c312a000-0000-4000-8000-000000000002')), 'EROARE 42501', 'B owner-ul nu atinge setarile altuia');
 SELECT pg_temp.ca(NULL, 'postgres');
 SELECT pg_temp.egal((SELECT muted::text || '|' || (last_read_at = now())::text || '|' || (joined_at = now())::text || '|' || notifications_enabled::text
@@ -330,7 +346,9 @@ SELECT pg_temp.egal(pg_temp.v(format('SELECT count(*)::text FROM public.v_chat_l
 SELECT pg_temp.ca(NULL, 'postgres');
 SELECT pg_temp.egal((SELECT public::text || '|' || file_size_limit::text || '|' || array_to_string(allowed_mime_types, ',') FROM storage.buckets WHERE id = 'chat-imagini'),
   'false|8388608|image/jpeg,image/png,image/webp,image/gif,image/heic,image/heif,image/avif', 'S bucket-ul: privat, 8 MiB, doar poze');
-SELECT pg_temp.egal((SELECT coalesce(file_size_limit::text, '-') || '|' || coalesce(allowed_mime_types::text, '-') FROM storage.buckets WHERE id = 'alt-bucket'), '-|-', 'S alt bucket neatins');
+-- bucket-ul altui modul, SINTETIC (creat aici, anulat la ROLLBACK), cu politica lui permisiva: straturile chat-ului nu trebuie sa-l atinga
+INSERT INTO storage.buckets (id, name, public) VALUES ('test-312a-alt', 'test-312a-alt', false);
+CREATE POLICY test_312a_alt ON storage.objects FOR ALL TO authenticated USING (bucket_id = 'test-312a-alt'::text) WITH CHECK (bucket_id = 'test-312a-alt'::text);
 -- un fisier "de azi" (incarcat inainte de migrare, numele vechi) al adminului in c1; c2 a fost sters, deci un chat strain = c0 (owner + N)
 INSERT INTO storage.objects (bucket_id, name, owner_id) VALUES ('chat-imagini', pg_temp.g('c1') || '/1735000000000_ab12cd.jpg', 'c312a000-0000-4000-8000-000000000002');
 INSERT INTO storage.objects (bucket_id, name, owner_id) VALUES ('chat-imagini', pg_temp.g('c0') || '/strain.jpg', 'c312a000-0000-4000-8000-000000000004');
@@ -374,8 +392,9 @@ SELECT pg_temp.egal(pg_temp.st(format('INSERT INTO storage.objects (bucket_id, n
 SELECT pg_temp.egal(pg_temp.v(format('SELECT public.fn_chat_imagine_permis(%L, NULL, %L)::text', pg_temp.g('c1') || '/x.jpg', 'select')), 'false', 'S functia de decizie: anon = false');
 -- alt bucket: neatins de straturile chat-ului
 SELECT pg_temp.ca('c312a000-0000-4000-8000-000000000003', 'authenticated');
-SELECT pg_temp.egal(pg_temp.st($$INSERT INTO storage.objects (bucket_id, name, owner_id) VALUES ('alt-bucket', 'oriunde/fisier.pdf', 'c312a000-0000-4000-8000-000000000003')$$), '00000', 'S alt bucket: politica lui merge');
-SELECT pg_temp.egal(pg_temp.nr($$UPDATE storage.objects SET bucket_id = 'chat-imagini' WHERE bucket_id = 'alt-bucket' AND name = 'oriunde/fisier.pdf'$$), 'EROARE 42501', 'S mutarea din alt bucket in chat refuzata');
+SELECT pg_temp.egal(pg_temp.st($$INSERT INTO storage.objects (bucket_id, name, owner_id) VALUES ('test-312a-alt', 'oriunde/fisier.pdf', 'c312a000-0000-4000-8000-000000000003')$$), '00000', 'S alt bucket: politica lui merge');
+SELECT pg_temp.egal(pg_temp.nr($$UPDATE storage.objects SET name = 'oriunde/redenumit.pdf' WHERE bucket_id = 'test-312a-alt' AND name = 'oriunde/fisier.pdf'$$), '1', 'S alt bucket: modificarea in el merge');
+SELECT pg_temp.egal(pg_temp.nr($$UPDATE storage.objects SET bucket_id = 'chat-imagini' WHERE bucket_id = 'test-312a-alt' AND name = 'oriunde/redenumit.pdf'$$), 'EROARE 42501', 'S mutarea din alt bucket in chat refuzata');
 -- o politica permisiva larga (alt modul, viitor) NU deschide bucket-ul chat-ului
 SELECT pg_temp.ca(NULL, 'postgres');
 CREATE POLICY test_312a_larga ON storage.objects FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);

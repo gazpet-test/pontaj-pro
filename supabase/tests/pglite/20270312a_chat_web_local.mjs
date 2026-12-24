@@ -78,6 +78,19 @@ if (ruleaza('t1')) {
   console.log('--- t1: aplicare + test SQL')
   const db = await bazaCuDate()
   const inainte = await stare(db)
+  // ecranul vechi INAINTE de migrare (forma de azi): crearea directa a unui grup cu RETURNING pica deja pentru un cont care nu e owner
+  // (randul nou nu trece politica de citire: nu e inca membru); pentru owner merge. Migrarea nu strica deci o cale care merge azi.
+  const creareVeche = async uid => {
+    await db.exec('BEGIN')
+    await db.exec(`SELECT set_config('request.jwt.claim.sub', '${uid}', true), set_config('request.jwt.claims', '{"sub":"${uid}","role":"authenticated"}', true); SET LOCAL ROLE authenticated`)
+    let cod = '00000'
+    try { await db.query(`INSERT INTO public.internal_chats (name, chat_type, is_general, avatar_emoji, created_by) VALUES ('vechi', 'group', false, '💬', '${uid}') RETURNING id`) } catch (e) { cod = e.code }
+    await db.exec('ROLLBACK'); await db.exec('RESET ROLE')
+    return cod
+  }
+  ok(await creareVeche('d0000000-0000-4000-8000-000000000003') === '42501', 't1 azi (inainte de migrare): crearea veche cu RETURNING pica deja pentru un cont care nu e owner (42501)')
+  ok(await creareVeche('d0000000-0000-4000-8000-000000000001') === '00000', 't1 azi (inainte de migrare): crearea veche merge pentru owner')
+  ok(JSON.stringify(await stare(db)) === JSON.stringify(inainte), 't1 probele de azi n-au lasat nimic')
   const jurnal = await aplica(db)
   ok(true, 't1 migrarea s-a aplicat (NOTICE: ' + jurnal.length + ')')
   const dupa = await stare(db)
@@ -130,7 +143,8 @@ if (ruleaza('t2')) {
         `CREATE POLICY chat_imagini_r_citire ON storage.objects AS RESTRICTIVE FOR SELECT TO anon, authenticated USING ((bucket_id IS DISTINCT FROM 'chat-imagini'::text) OR public.fn_chat_imagine_permis(name, owner_id, 'select'))`],
       ['drept de tabel redat', 'GRANT UPDATE ON public.chat_messages TO authenticated', 'REVOKE UPDATE ON public.chat_messages FROM authenticated; GRANT UPDATE (content, edited_at, deleted) ON public.chat_messages TO authenticated'],
       ['EXECUTE dat lui anon', 'GRANT EXECUTE ON FUNCTION public.fn_chat_creeaza(text, text, text, uuid[]) TO anon', 'REVOKE EXECUTE ON FUNCTION public.fn_chat_creeaza(text, text, text, uuid[]) FROM anon'],
-      ['comentariul amprentei sters', 'COMMENT ON FUNCTION public.fn_chat_creeaza(text, text, text, uuid[]) IS NULL', null]]) {
+      ['comentariul amprentei sters', 'COMMENT ON FUNCTION public.fn_chat_creeaza(text, text, text, uuid[]) IS NULL', null],
+      ['RLS oprit pe chat_messages', 'ALTER TABLE public.chat_messages DISABLE ROW LEVEL SECURITY', 'ALTER TABLE public.chat_messages ENABLE ROW LEVEL SECURITY']]) {
       const comentariu = (await db.query(`SELECT obj_description('public.fn_chat_creeaza(text,text,text,uuid[])'::regprocedure, 'pg_proc') AS c`)).rows[0].c
       const s0 = await stare(db)
       await db.exec(sql)
@@ -162,7 +176,9 @@ if (ruleaza('t2')) {
       ['bucket-ul are deja limite', `UPDATE storage.buckets SET file_size_limit = 1 WHERE id = 'chat-imagini'`, /bucket/],
       ['o politica a chat-ului schimbata', `DROP POLICY chats_insert_authenticated ON public.internal_chats; CREATE POLICY chats_insert_authenticated ON public.internal_chats FOR INSERT TO authenticated WITH CHECK (true)`, /politici/],
       ['drepturi pe coloane deja date', 'GRANT UPDATE (content) ON public.chat_messages TO anon', /drepturile authenticated/],
-      ['portile Izometrie rosii', `COMMENT ON FUNCTION public.fn_izo_porti_definitii() IS 'porti=x'`, /portile Izometrie/]]) {
+      ['portile Izometrie rosii', `COMMENT ON FUNCTION public.fn_izo_porti_definitii() IS 'porti=x'`, /portile Izometrie/],
+      ['RLS oprit pe chat_messages', 'ALTER TABLE public.chat_messages DISABLE ROW LEVEL SECURITY', /RLS-ul nu e activ/],
+      ['RLS oprit pe internal_chats', 'ALTER TABLE public.internal_chats DISABLE ROW LEVEL SECURITY', /RLS-ul nu e activ/]]) {
       const dbx = await bazaCuDate()
       await dbx.exec(sql)
       const s1 = await stare(dbx)
@@ -192,6 +208,8 @@ const MUTANTI = [
   ['membru mutat in alt chat', () => inloc(fn('trg_chat_members_garda'), "RAISE EXCEPTION 'CHAT_MEMBRU_CAMP_IMUABIL' USING ERRCODE = '42501';", 'NULL;')],
   ['implicitele membrului nou neimpuse', () => inloc(fn('trg_chat_members_garda'), 'NEW.muted := false;', 'NULL;')],
   ['adaugare fara cont activ', () => inloc(fn('fn_chat_membru_nou_verifica'), "RAISE EXCEPTION 'CHAT_MEMBRU_INVALID' USING ERRCODE = 'PT400';", 'NULL;')],
+  ['adaugare fara lacat (L01)', () => inloc(fn('fn_chat_membru_nou_verifica'), "PERFORM pg_advisory_xact_lock(hashtextextended('chat.membri:' || p_chat_id::text, 0));", 'NULL;')],
+  ['promovare fara lacat (L01)', () => inloc(fn('trg_chat_members_garda'), "PERFORM pg_advisory_xact_lock(hashtextextended('chat.membri:' || OLD.chat_id::text, 0));", 'NULL;')],
   ['adaugare fara plafon', () => inloc(fn('fn_chat_membru_nou_verifica'), '>= 200', '>= 100000')],
   ['adaugare de catre orice membru', () => {
     const t = fn('fn_chat_membru_nou_verifica'), v = 'NOT (public.fn_is_chat_admin(p_chat_id, v_uid) OR public.fn_is_app_owner(v_uid))'

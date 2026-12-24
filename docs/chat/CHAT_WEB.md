@@ -7,8 +7,8 @@ Migrarea `supabase/migrations/20270312a_chat_web_baza.sql` (NEAPLICATA pana la a
 
 | Tabel | Ce tine | Ce e nou |
 |---|---|---|
-| `internal_chats` | grupurile (nume, descriere, emoji, arhivat) | crearea directa doar owner-ul; ceilalti prin `fn_chat_creeaza` |
-| `chat_members` | cine e in grup, rolul (admin / member), citit pana la, sunet | garda `tg_chat_members_garda` |
+| `internal_chats` | grupurile (nume, descriere, emoji, arhivat) | crearea directa doar owner-ul (ca azi: ecranul vechi pica deja la ceilalti); ceilalti prin `fn_chat_creeaza` |
+| `chat_members` | cine e in grup, rolul (admin / member), citit pana la, sunet | garda `tg_chat_members_garda`; adaugarile si promovarile la admin din acelasi grup se fac pe rand |
 | `chat_messages` | mesajele (text, poza, sters logic) | `client_id`, `reply_to_id`, drepturi pe coloane, garda `tg_chat_messages_garda` |
 | `v_chat_list` | lista grupurilor mele cu necititele | neschimbata (security_invoker; necititele = mesajele altora, nesterse) |
 | Storage `chat-imagini` | pozele, calea `<chat_id>/<nume>.<ext>` | doar membrii, 8 MiB, doar poze |
@@ -50,11 +50,15 @@ Calea server (functiile ERP, `service_role`) nu trece prin garzile clientului.
   `psql -X -v ON_ERROR_STOP=1 -c "SET clona.da = 'da'" -f supabase/tests/20270312a_chat_web.test.sql`.
 - Proba locala (fara baza reala): `node supabase/tests/pglite/20270312a_chat_web_local.mjs` (aplicare + test, revenire, refuzuri, mutanti).
 - Verificari statice: `npx vitest run supabase/tests/20270312a_chat_web_migrare.test.js`.
+- Proba pe clona prin runner-ul real (aplicare, a doua aplicare refuzata, test, revenire = starea de dinainte, reaplicare, doua sesiuni
+  simultane pe plafonul de 200 de membri si pe cel de 3 admini, revenire finala):
+  `CHAT312A_CLONA=da supabase/tests/20270312a_chat_web_clona.sh <dosar_jurnal> <system_identifier> [host] [port]`.
+- Migrarea si revenirea refuza (nimic schimbat) daca RLS-ul nu e activ pe tabelele chat-ului si pe `storage.objects`.
+- Dupa o revenire pe productie, runner-ul refuza aceeasi versiune: o reaplicare acolo cere o versiune noua (decizie separata).
 
 ## Riscuri ramase (stiute)
 
 - Un mesaj scris cu cateva secunde inaintea unui "citit" care se salveaza mai tarziu poate sa nu apara ca necitit.
 - `fn_chat_creeaza` nu are cheie anti-dublura: un dublu click poate crea doua grupuri (ecranul blocheaza butonul).
 - Fara limita de ritm la crearea grupurilor; textul mesajelor sterse logic ramane citibil pentru membri prin API.
-- Plafonul de 3 admini (trigger-ul de azi) poate fi depasit de doua promovari simultane (problema veche, neschimbata).
 - Linkurile semnate deja emise pentru poze raman valabile pana expira (1 ora).
