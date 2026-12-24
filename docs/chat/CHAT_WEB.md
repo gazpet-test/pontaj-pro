@@ -144,8 +144,13 @@ bucket (decizie separata de curatare) si se face inaintea revenirii 20270312a.
 - Fisierele mesajelor sterse si cele incarcate dar netrimise (anulate, refuzate) raman in bucket, necitibile pentru ceilalti; curatarea
   lor (job pe server, ex. netrimise mai vechi de o zi) e o decizie separata. Pana atunci ocupa spatiu, si revenirea migrarii refuza cat
   exista fisiere in bucket.
-- Linkurile semnate deja emise raman valabile pana expira (2 minute, cerute la apasare); un fisier inlocuit in acele 2 minute
-  poate fi descarcat prin linkul deja emis.
+- Linkurile semnate deja emise raman valabile pana expira. Ecranul cere linkuri de 2 minute, la apasare, dar durata o alege cel care
+  cere linkul: un membru isi poate cere singur, direct, un link mai lung cat fisierul e neschimbat. Daca autorul inlocuieste apoi
+  fisierul (link semnat de incarcare cu suprascriere), linkul acela serveste continutul nou pana expira. Linkurile cerute dupa inlocuire
+  sunt refuzate. Inchiderea completa = descarcare printr-o functie pe server cu durata impusa (deploy, decizie separata).
+- Amprenta obiectului compara reprezentarea serializata a metadatelor (`metadata::text`), nu egalitatea jsonb: o rescriere a
+  metadatelor fara reincarcare (ex. `1` scris ca `1.0`) ar face documentul inaccesibil (fals pozitiv de disponibilitate, nu alt
+  continut). Serviciul de fisiere nu rescrie metadatele la citire; proba pe versiunea instalata o face coordonatoarea pe clona.
 - Owner-ul aplicatiei poate citi documentele (ca la poze).
 - Tipul se verifica dupa EXTENSIE si dupa tipul declarat la incarcare, nu dupa continut: baza de date nu poate citi continutul
   fisierului. Un fisier cu macro-uri redenumit (ex. .docm -> .docx) sau un .doc / .xls vechi cu macro-uri, ori o arhiva .zip cu orice in ea,
