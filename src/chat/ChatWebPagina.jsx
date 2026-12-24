@@ -150,8 +150,20 @@ export default function ChatWebPagina({ uid, nume, T, tema, comutaTema, onIesire
               <div style={{ fontSize: 16, color: T.text, fontWeight: 700 }}>Conversația nu există sau nu mai faci parte din ea.</div>
               <button type="button" onClick={() => navigate('/')} style={{ background: T.accent, color: T.accentText, border: 'none', borderRadius: 10, padding: '9px 18px', fontSize: 14, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>Înapoi la conversații</button>
             </div>
+          ) : potrivire && st.chatsEroare ? (
+            // lista nu s-a putut citi: pe telefon lista (cu eroarea ei) e ascunsă → eroarea, reîncercarea și ieșirea stau aici
+            <div role="alert" data-test="lista-eroare" style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 14, padding: 30, textAlign: 'center' }}>
+              <div style={{ fontSize: 15, color: T.red }}>Lista conversațiilor nu s-a putut citi: {st.chatsEroare}</div>
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', justifyContent: 'center' }}>
+                <button type="button" onClick={() => motor?.incarcaChats()} style={{ background: T.accent, color: T.accentText, border: 'none', borderRadius: 10, padding: '9px 18px', fontSize: 14, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>Reîncearcă</button>
+                <button type="button" onClick={() => navigate('/')} style={{ background: 'transparent', color: T.text, border: `1px solid ${T.border2}`, borderRadius: 10, padding: '9px 18px', fontSize: 14, cursor: 'pointer', fontFamily: 'inherit' }}>Înapoi la conversații</button>
+              </div>
+            </div>
           ) : potrivire ? (
-            <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: T.muted }}>Se încarcă…</div>
+            <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 12, color: T.muted }}>
+              Se încarcă…
+              {mobil && <button type="button" onClick={() => navigate('/')} style={{ background: 'transparent', color: T.accent, border: 'none', fontSize: 14, cursor: 'pointer', fontFamily: 'inherit' }}>← Înapoi la conversații</button>}
+            </div>
           ) : (
             <div data-test="bun-venit" style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 16, padding: 30, textAlign: 'center', borderBottom: `6px solid ${T.accent}` }}>
               <Marca T={T} mare />

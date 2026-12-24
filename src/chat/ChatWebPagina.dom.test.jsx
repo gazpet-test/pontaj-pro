@@ -110,6 +110,54 @@ domObligatoriu('Chat Web Gazpet · pagina pe tot ecranul (jsdom + react-dom)', (
     expect(coloana('conv')).toBeNull()
   })
 
+  it('telefon, /c/<id> deschis direct cu lista în eroare: eroarea + Reîncearcă + Înapoi (nu „Se încarcă” fără ieșire)', async () => {
+    const s = serverFals(); const A = s.adaugaChat({ name: 'Grup direct' }); s.adaugaMesaj({ chat_id: A, content: 'după reîncercare' })
+    s.offline = true
+    const { u, bule } = await scena(s, { cale: `/c/${A}`, latime: 400 })
+    await u.pana(() => !!u.d.querySelector('[data-test="lista-eroare"]'))
+    expect(u.d.querySelector('[data-test="coloana-lista"]')).toBeNull()        // pe telefon lista e ascunsă: eroarea e aici
+    expect(u.d.querySelector('[data-test="conv-inexistenta"]')).toBeNull()     // lista necitită nu dovedește că lipsește
+    s.offline = false
+    await u.apasa(u.buton('Reîncearcă'))
+    await u.pana(() => bule().includes('după reîncercare'))
+    // și ieșirea spre listă merge din aceeași stare
+    s.offline = true
+    const { u: u2 } = await scena(s, { cale: `/c/${A}`, latime: 400 })
+    await u2.pana(() => !!u2.d.querySelector('[data-test="lista-eroare"]'))
+    await u2.apasa(u2.buton('Înapoi la conversații'))
+    await u2.pana(() => !!u2.d.querySelector('[data-test="coloana-lista"]'))
+  })
+
+  it('poza cu text prea lung: refuzul se vede ÎN previzualizare, nimic nu pleacă; textul scurtat trimite', async () => {
+    const s = serverFals(); const A = s.adaugaChat({ name: 'Poze lungi' })
+    const { u, caseta } = await scena(s, { cale: `/c/${A}` })
+    await u.pana(() => u.text().includes('Niciun mesaj încă'))
+    const fisier = new u.j.window.File([new Uint8Array([137, 80, 78, 71])], 'captura.png', { type: 'image/png' })
+    const ev = new u.j.window.Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(ev, 'clipboardData', { value: { items: [{ kind: 'file', type: 'image/png', getAsFile: () => fisier }] } })
+    await u.act(async () => { caseta().dispatchEvent(ev) })
+    await u.asteapta()
+    const dialog = () => u.d.querySelector('[role="dialog"][aria-label="Trimite poza"]')
+    await u.scrie(u.d.querySelector('input[aria-label="Text pentru poză"]'), 'x'.repeat(4001))
+    await u.apasa(u.d.querySelector('button[aria-label="Trimite poza"]'))
+    expect(dialog()).not.toBeNull()
+    expect(dialog().querySelector('[role="alert"]')?.textContent).toMatch(/4000/)
+    expect(s.fisiere.size).toBe(0)
+    expect(s.chat_messages).toHaveLength(0)
+    await u.scrie(u.d.querySelector('input[aria-label="Text pentru poză"]'), 'scurt')
+    await u.apasa(u.d.querySelector('button[aria-label="Trimite poza"]'))
+    await u.pana(() => s.chat_messages.some(x => x.content === 'scurt' && x.imagine_path))
+    expect(dialog()).toBeNull()
+    // alt refuz al motorului (fișier gol): tot în previzualizare
+    const gol = new u.j.window.File([], 'gol.png', { type: 'image/png' })
+    const ev2 = new u.j.window.Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(ev2, 'clipboardData', { value: { items: [{ kind: 'file', type: 'image/png', getAsFile: () => gol }] } })
+    await u.act(async () => { caseta().dispatchEvent(ev2) })
+    await u.asteapta()
+    await u.apasa(u.d.querySelector('button[aria-label="Trimite poza"]'))
+    expect(dialog()?.querySelector('[role="alert"]')?.textContent).toBe('Fișierul e gol.')
+  })
+
   it('Ctrl+V cu o poză → previzualizare cu text → trimisă în bucket la <chat_id>/<uuid>.<ext>, cu textul ei', async () => {
     const s = serverFals(); const A = s.adaugaChat({ name: 'Poze' })
     const { u, caseta } = await scena(s, { cale: `/c/${A}` })

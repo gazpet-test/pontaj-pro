@@ -386,7 +386,7 @@ export function Compozitor({ motor, chatId, mobil, T = PALETA_INCHISA, autoFocus
 }
 
 // ─── poza înainte de trimitere (Ctrl+V, tragere, 📎): previzualizare + text ──
-export function PrevizualizarePoza({ fisier, onTrimite, onRenunta, T = PALETA_INCHISA }) {
+export function PrevizualizarePoza({ fisier, onTrimite, onRenunta, eroare = null, T = PALETA_INCHISA }) {
   const [text, setText] = useState('')
   const [url, setUrl] = useState(null)
   const inputRef = useRef(null)
@@ -413,6 +413,12 @@ export function PrevizualizarePoza({ fisier, onTrimite, onRenunta, T = PALETA_IN
       <div style={{ flex: 1, minHeight: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16, background: T.fundalConv }}>
         {url ? <img src={url} alt="previzualizare" style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', borderRadius: 6, boxShadow: T.umbra }} /> : <div style={{ color: T.muted }}>Previzualizarea nu e disponibilă</div>}
       </div>
+      {/* refuzul trimiterii (ex. text prea lung) se vede AICI: previzualizarea acoperă restul conversației */}
+      {(eroare || text.trim().length > LUNGIME_MAXIMA) && (
+        <div role="alert" style={{ padding: '6px 14px', color: T.red, fontSize: 12.5, background: T.red + '12' }}>
+          {eroare || `Textul are ${text.trim().length} caractere; se pot trimite cel mult ${LUNGIME_MAXIMA}.`}
+        </div>
+      )}
       <div style={{ display: 'flex', gap: 8, padding: '10px 14px', borderTop: `1px solid ${T.border}`, alignItems: 'center' }}>
         <input ref={inputRef} value={text} onChange={e => setText(e.target.value)} aria-label="Text pentru poză" placeholder="Adaugă un text (opțional)"
           onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); trimite() } }}
@@ -469,17 +475,18 @@ export function CorpConversatie({ motor, st, uid, T = PALETA_INCHISA, mobil, inG
   const [pozaMare, setPozaMare] = useState(null)
   const [trage, setTrage] = useState(false)
   const [eroare, setEroare] = useState(null)
+  const [eroarePoza, setEroarePoza] = useState(null)   // refuzul trimiterii pozei: arătat ÎN previzualizare (care acoperă restul)
   const chatId = st.conv.chatId
-  useEffect(() => { setPoza(null); setPozaMare(null); setTrage(false); setEroare(null) }, [chatId])
+  useEffect(() => { setPoza(null); setPozaMare(null); setTrage(false); setEroare(null); setEroarePoza(null) }, [chatId])
   const alegePoza = f => {
     if (!f) return
     if (!String(f.type || '').startsWith('image/')) { setEroare('Se pot trimite doar imagini.'); return }
-    setEroare(null); setPoza(f)
+    setEroare(null); setEroarePoza(null); setPoza(f)
   }
   const trimitePoza = text => {
     const r = motor?.trimiteImagine(chatId, poza, text)
-    if (r && !r.ok) { setEroare(r.motiv); return }
-    setPoza(null)
+    if (r && !r.ok) { setEroarePoza(r.motiv || 'Poza nu s-a putut trimite.'); return }
+    setEroarePoza(null); setPoza(null)
   }
   return (
     <div style={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}
@@ -496,7 +503,7 @@ export function CorpConversatie({ motor, st, uid, T = PALETA_INCHISA, mobil, inG
           <div style={{ color: T.accent, fontSize: 18, fontWeight: 700 }}>Lasă poza aici</div>
         </div>
       )}
-      {poza && <PrevizualizarePoza fisier={poza} T={T} onTrimite={trimitePoza} onRenunta={() => setPoza(null)} />}
+      {poza && <PrevizualizarePoza fisier={poza} T={T} eroare={eroarePoza} onTrimite={trimitePoza} onRenunta={() => { setEroarePoza(null); setPoza(null) }} />}
       {pozaMare && <PozaMare url={pozaMare} onInchide={() => setPozaMare(null)} />}
     </div>
   )

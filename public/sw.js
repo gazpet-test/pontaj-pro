@@ -7,7 +7,8 @@ const VER = 'pontajpro-v2'
 const SHELL_ERP = '/index.html'
 const SHELL_CHAT = '/chat.html'
 
-const esteCaleChat = p => p === '/chat' || p.startsWith('/chat/')
+// și /chat.html deschis direct e pagina chat-ului (altfel HTML-ul lui ar ajunge shell-ul ERP-ului)
+const esteCaleChat = p => p === '/chat' || p === SHELL_CHAT || p.startsWith('/chat/')
 const bunDePastrat = r => !!r && r.ok && r.status === 200 && r.type === 'basic' && !r.redirected
 const esteHtml = r => /^text\/html\b/i.test(r.headers.get('content-type') || '')
 const pastreaza = (cheie, r) => { const c = r.clone(); return caches.open(VER).then(x => x.put(cheie, c)).catch(() => {}) }

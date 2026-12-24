@@ -62,6 +62,19 @@ describe('service worker (public/sw.js)', () => {
     expect((await m.cere('/', { mode: 'navigate' })).r.corp).toBe('<erp>')
     expect((await m.cere('/chatbot', { mode: 'navigate' })).r.corp).toBe('<erp>')
   })
+  it('/chat.html deschis direct e tot chat-ul: nu suprascrie shell-ul ERP (offline „/” rămâne ERP-ul)', async () => {
+    const m = mediu()
+    m.seteazaRetea(() => Promise.resolve(new Raspuns('<erp>')))
+    await m.cere('/', { mode: 'navigate' })
+    m.seteazaRetea(() => Promise.resolve(new Raspuns('<chat>')))
+    await m.cere('/chat.html', { mode: 'navigate' })
+    await m.cere('/chat.html?x=1', { mode: 'navigate' })
+    expect(m.cache.get('/index.html').corp).toBe('<erp>')
+    expect(m.cache.get('/chat.html').corp).toBe('<chat>')
+    m.seteazaRetea(() => Promise.reject(new TypeError('Failed to fetch')))
+    expect((await m.cere('/', { mode: 'navigate' })).r.corp).toBe('<erp>')
+    expect((await m.cere('/chat.html', { mode: 'navigate' })).r.corp).toBe('<chat>')
+  })
   it('un răspuns eșuat / redirecționat / care nu e HTML NU devine shell (offline rămâne ultima pagină bună)', async () => {
     const m = mediu({ cacheInitial: { '/chat.html': new Raspuns('<bun>') } })
     for (const r of [new Raspuns('<500>', { status: 500 }), new Raspuns('<404>', { status: 404 }), new Raspuns('<redir>', { redirected: true }),
