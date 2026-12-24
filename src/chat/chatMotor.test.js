@@ -445,6 +445,27 @@ describe('reconcilierea după pierderea Realtime (conversația deschisă, nu doa
     for (let i = 0; i < 10 && m.stare().conv.areMaiVechi; i++) await m.incarcaMaiVechi()
     expect(m.stare().conv.mesaje.map(x => x.content)).toEqual(toate)          // tot istoricul accesibil, fără găuri
   })
+  it('limita nu se ocolește printr-o reluare deja cerută: fereastra revine (focus) în FIECARE rundă, tot cel mult 3 runde', async () => {
+    const s = serverFals(); const chat = s.adaugaChat()
+    s.adaugaMesaj({ chat_id: chat, content: 'm0' })
+    const { m } = motor(s)
+    await m.deschideConversatie(chat)
+    s.realtimeOprit = true
+    let n = 0, runde = 0
+    s.laCerere = q => {
+      if (q.tabel === 'chat_messages' && q.in && runde < 1000) {
+        runde++
+        for (let i = 0; i < 60; i++) s.adaugaMesaj({ chat_id: chat, content: `t${++n}` })
+        m._intern.laRevenire()                                                 // eveniment în timpul rundei → reluare cerută
+      }
+    }
+    await m.sincronizeaza()
+    await asteapta(60)
+    s.laCerere = null
+    expect(runde).toBeLessThanOrEqual(3)
+    const toate = [...s.chat_messages].sort((a, b) => a.id - b.id).map(x => x.content)
+    expect(m.stare().conv.mesaje.map(x => x.content)).toEqual(toate.slice(-50))
+  })
   it('Realtime aduce mesajele și ștergerile pe loc', async () => {
     const s = serverFals(); const chat = s.adaugaChat()
     const { m } = motor(s)

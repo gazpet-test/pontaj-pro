@@ -191,11 +191,15 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     const gen = genConv, chatId = st.conv.chatId
     // ultimele PAGINA mesaje cunoscute ÎNAINTEA golului (editările / ștergerile lor se recitesc după id, la pasul 2)
     const cunoscuteInainte = st.conv.mesaje.slice(-L.PAGINA).map(m => m.id)
+    // reîncărcarea de la capăt ÎNLOCUIEȘTE reconcilierea: consumă și reluarea deja cerută (un eveniment venit în timpul rundei), altfel
+    // finally ar porni imediat altă rundă și limita s-ar ocoli. Cât se reîncarcă, conversația nu e „încărcată” → nicio rundă paralelă.
+    let reincarcat = false
+    const reincarca = async () => { reincarcat = true; sincIar = false; sincInCurs = false; await deschideConversatie(chatId, { fortat: true }) }
     try {
       // 1) golul: tot ce e mai nou decât ANCORA (cel mai nou rând citit fără gol; un rând Realtime recent NU e cursor, altfel mesajele
       //    dintre ancoră și el s-ar sări), pe pagini, până la pagina goală (L23). Fără ancoră (conversația era goală): de la început.
       for (let pag = 0; ; pag++) {
-        if (pag >= 40) { sincInCurs = false; await deschideConversatie(chatId, { fortat: true }); return }   // > 2000 lipsă: de la capăt
+        if (pag >= 40) { await reincarca(); return }   // > 2000 lipsă: de la capăt
         const ancora = st.conv.ancora
         const r = await citesteMesaje(col => {
           let q = client.from('chat_messages').select(col).eq('chat_id', chatId).eq('deleted', false)
@@ -228,7 +232,7 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
       const continua = !plin || (ancora && f.length && L.comparaMesaje([...f].sort(L.comparaMesaje)[0], ancora) <= 0)
       // limită globală: dacă și la a treia reluare la rând golul nu se închide (trafic mai rapid decât citirea), conversația se
       // reîncarcă de la capăt (ultimele 50, continue prin construcție; restul prin „mesaje mai vechi”) și bucla se oprește
-      if (!continua && ++reluariGol >= RELUARI_GOL_MAX) { reluariGol = 0; sincInCurs = false; await deschideConversatie(chatId, { fortat: true }); return }
+      if (!continua && ++reluariGol >= RELUARI_GOL_MAX) { reluariGol = 0; await reincarca(); return }
       if (continua) reluariGol = 0
       set({ conv: { ...st.conv, mesaje: L.aplicaFereastra(st.conv.mesaje, f, { plin, cunoscuteLaCerere: cunoscute }),
         ...(continua ? { ancora: L.celMaiNou(ancora ? [ancora] : [], f) } : {}),
@@ -238,6 +242,7 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
       poateMarcaCitit()
     } finally {
       sincInCurs = false
+      if (reincarcat) sincIar = false
       if (sincIar && !oprit) { sincIar = false; sincronizeaza() }
     }
   }
