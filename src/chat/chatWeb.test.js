@@ -249,7 +249,7 @@ describe('aplicația proprie: chat.html, Vite, vercel.json, manifest, iconițe',
   it('panoul din ERP folosește aceleași componente și are legătura spre Chat Web', () => {
     const p = readFileSync(rad('src/InternalChat.jsx'), 'utf8')
     expect(p).toContain('<CorpConversatie ')
-    expect(p).toContain('href={legaturaChat()}')
+    expect(p).toContain('href={legaturaChat(window.location)}')
     // pagina nu montează panoul ERP
     expect(readFileSync(rad('src/chat/ChatWebPagina.jsx'), 'utf8')).not.toContain('InternalChat')
     expect(readFileSync(rad('src/chat/chatMain.jsx'), 'utf8')).not.toMatch(/\/App\.jsx|InternalChat/)
