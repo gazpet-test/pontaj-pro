@@ -29,13 +29,14 @@ def rg(k, autor="Ion Pop", out=False, **extra):
 
 
 def ig(randuri, titlu=TG, panou_grup=None, panou=True, panou_grup_brut=None):
-    """Instantaneu de grup; textele BRUTE (pentru marcaj) = aceleasi ca cele curatate, daca nu sunt date separat (ca la extractor pe un text fara Cf / spatii)."""
+    """Instantaneu de grup; panou_grup = textele BRUTE ale frunzelor (titlul), panou_grup_brut (marcajul) = aceleasi daca nu sunt date separat — ca la
+    extractor dupa jak #1503 r1 (frunzele scurte, brute, in ambele liste; compusele doar in panou_grup_brut)."""
     pg = PANOU_G if panou_grup is None else panou_grup
     return {"titlu": titlu, "panou": panou, "numere": [], "panou_grup": pg, "panou_grup_brut": pg if panou_grup_brut is None else panou_grup_brut, "randuri": randuri}
 
 
 def gp(texte, titlu, brute=0):
-    """grup_din_panou cu textele brute = cele curatate (implicit)."""
+    """grup_din_panou cu aceleasi texte in ambele liste (implicit; forma extractorului pentru frunze)."""
     return C.grup_din_panou(texte, titlu, texte if brute == 0 else brute)
 
 
@@ -169,22 +170,34 @@ class IdentitateGrup(unittest.TestCase):
             with self.subTest(texte=texte): self.assertTrue(gp(texte, titlu))
 
     def test_marcaj_doar_din_textul_brut(self):
-        """jak #1359 r2: marcajul se verifica DOAR pe textele BRUTE; forma curatata (textPanou: Cf scos + trim) serveste numai titlului."""
+        """jak #1359 r2: marcajul se verifica DOAR pe `brute` (panou_grup_brut). Din jak #1503 r1 extractorul pune in `texte` tot textul BRUT al frunzelor
+        (titlul), deci combinatiile de mai jos cu liste diferite NU le produce extractorul: sunt verificari DEFENSIVE pentru intrari inconsistente
+        (fail-closed), nu dovada unui traseu real (traseul real: test_wa_extrage_rand.mjs, extractor -> Python)."""
         R = "Grup " + chr(0xB7) + " Membri: 19"
         for brut in (R + chr(0xAD), "Grup " + chr(0xB7) + " Me" + chr(0xAD) + "mbri: 19", chr(0x2003) + R, R + chr(0x3000), "<control>", "<lung>"):
             with self.subTest(brut=brut):
-                # textul curatat ARATA valid, dar cel brut nu: respins
+                # marcajul valid doar in `texte`, cel din `brute` nu: respins (defensiv)
                 self.assertFalse(C.grup_din_panou([TG, R], TG, [TG, brut]))
         self.assertTrue(C.grup_din_panou([TG, R], TG, [TG, chr(0x202A) + R + chr(0x202C)]))
-        # marcajul doar in lista curatata / lista bruta lipsa sau de alt tip = respins (fail-closed)
+        # marcajul doar in `texte` / lista bruta lipsa sau de alt tip = respins (fail-closed)
         for brute in ([TG], [], None, "x", {"0": R}):
             with self.subTest(brute=brute): self.assertFalse(C.grup_din_panou([TG, R], TG, brute))
-        # titlul se cauta in lista CURATATA, nu in cea bruta
+        # titlul se cauta in `texte` (frunzele), nu in `brute` (care are si compusele)
         self.assertFalse(C.grup_din_panou([R], TG, [TG, R]))
         self.assertTrue(C.instantaneu_confirmat(ig([], panou_grup=[TG, R], panou_grup_brut=[TG, R]), TG, None, grup=True))
         self.assertFalse(C.instantaneu_confirmat(ig([], panou_grup=[TG, R], panou_grup_brut=[TG, R + chr(0xAD)]), TG, None, grup=True))
         s = ig([], panou_grup=[TG, R]); del s["panou_grup_brut"]
         self.assertFalse(C.instantaneu_confirmat(s, TG, None, grup=True))
+
+    def test_marcaj_compus_forma_extractorului(self):
+        """Forma REALA (sonda 10.12.2026): marcajul e un element COMPUS (<span><span>Grup</span>  · <button>Membri: 19</button></span>). Extractorul pune
+        frunzele scurte (titlul, „Grup”, „Membri: 19”) brute in AMBELE liste si compusul DOAR in panou_grup_brut -> acceptat; aceeasi captura fara
+        compus -> refuz (frunzele singure nu formeaza marcajul). Traseu real, nu intrare inconsistenta (jak #1503 r3)."""
+        frunze, compus = [TG, "Grup", "Membri: 19"], "Grup  " + chr(0xB7) + " Membri: 19"
+        self.assertTrue(C.grup_din_panou(frunze, TG, frunze + [compus]))
+        self.assertTrue(C.instantaneu_confirmat(ig([], panou_grup=frunze, panou_grup_brut=frunze + [compus]), TG, None, grup=True))
+        self.assertFalse(C.grup_din_panou(frunze, TG, frunze))
+        self.assertFalse(C.instantaneu_confirmat(ig([], panou_grup=frunze, panou_grup_brut=list(frunze)), TG, None, grup=True))
 
     def test_marcaj_cazuri_comune(self):
         """jak #1359 r1: ACELASI tabel ca test_wa_marcaj_grup.mjs (Node, _JS_MARCAJ_GRUP), aceleasi asteptari; si prin grup_din_panou (langa titlu)."""
@@ -194,7 +207,7 @@ class IdentitateGrup(unittest.TestCase):
             with self.subTest(caz=c["caz"], text=c["text"]):
                 self.assertIs(C.marcaj_grup(c["text"]), c["valid"])
                 self.assertIs(gp([TG, c["text"]], TG), c["valid"])
-                # traseul real: titlul din lista curatata, marcajul din textele brute (alaturi de un text curatat care ar fi trecut)
+                # marcajul doar din `brute` (defensiv: un marcaj valid in `texte` nu compenseaza unul invalid in `brute`)
                 self.assertIs(C.grup_din_panou([TG, "Grup " + chr(0xB7) + " Membri: 19"], TG, [TG, c["text"]]), c["valid"])
         for x in (None, 19, b"Grup", ["Grup " + chr(0xB7) + " Membri: 19"]):
             with self.subTest(tip=type(x).__name__): self.assertFalse(C.marcaj_grup(x))

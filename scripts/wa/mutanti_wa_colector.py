@@ -439,7 +439,10 @@ MUTANTI_GRUP = [
     ("grup: instantaneul fara Info grup acceptat", "return s.get(\"panou\") is True and grup_din_panou(s.get(\"panou_grup\"), titlu, s.get(\"panou_grup_brut\"))", "return s.get(\"panou\") is True"),
     # jak #1359 r2: marcajul DOAR pe textele brute
     ("grup (jak r2): marcajul pe textele curatate", "return t in curate and any(marcaj_grup(x) for x in brute)", "return t in curate and any(marcaj_grup(x) for x in texte)"),
-    ("grup (jak r2): marcajul pe orice lista", "return t in curate and any(marcaj_grup(x) for x in brute)", "return t in curate and any(marcaj_grup(x) for x in list(texte) + list(brute or []))"),
+    # „marcajul pe orice lista” RETRAS (jak #1503 r3 P2: echivalent pe capturile extractorului — `texte` = frunzele brute scurte, deja in `brute`,
+    # null pentru cele lungi, iar marcaj_grup(None) = False; prindea doar intrari inconsistente pe care extractorul nu le produce). Testul
+    # test_marcaj_doar_din_textul_brut ramane ca verificare DEFENSIVA. „marcajul pe textele curatate” (de fapt: doar pe frunze, fara compuse) ramane
+    # comportamental: forma reala a marcajului e un element COMPUS, prezent doar in `brute` (test_marcaj_compus_forma_extractorului).
     ("grup (jak r2): instantaneul cu panou_grup ca texte brute", "grup_din_panou(s.get(\"panou_grup\"), titlu, s.get(\"panou_grup_brut\"))", "grup_din_panou(s.get(\"panou_grup\"), titlu, s.get(\"panou_grup\"))"),
     ("grup (jak r2): lista bruta lipsa acceptata", "if not t or not isinstance(texte, list) or not isinstance(brute, list): return False", "if not t or not isinstance(texte, list): return False\n    brute = brute if isinstance(brute, list) else texte"),
     ("marcaj (jak r2): fara limita de lungime", "if not isinstance(brut, str) or len(brut) > LIMITA_MARCAJ: return False", "if not isinstance(brut, str): return False"),
