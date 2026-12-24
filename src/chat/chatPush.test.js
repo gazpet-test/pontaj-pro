@@ -4,9 +4,11 @@
 import { describe, it, expect } from 'vitest'
 import {
   STARE, sincronizeaza, pregateste, porneste, opreste, dezleaga, dezleagaLocal, trimiteProba, citesteArataText, seteazaArataText,
-  ascultaServiceWorker, stareInitiala, stareLocala, cheieMarcaj, aceeasiCheie, versiuneIos, MESAJ_SW_VIZIBIL, MESAJ_SW_DESCHIDE, opriteExplicit,
+  ascultaServiceWorker, stareInitiala, stareLocala, cheieMarcaj, aceeasiCheie, versiuneIos, MESAJ_SW_VIZIBIL, MESAJ_SW_DESCHIDE, opriteExplicit, paginaPoateNotifica,
+  CHEIE_EPOCA,
 } from './chatPush.js'
 import { browserFals, serverPushFals, clientPush, CHEIE_A, CHEIE_B, UA } from './pushFals.testutil.js'
+import { stocareMemorie } from './chatMotor.js'
 
 const U1 = '00000000-0000-4000-8000-000000000001'
 const U2 = '00000000-0000-4000-8000-000000000002'
@@ -279,6 +281,49 @@ describe('chatPush: operații suprapuse, ieșirea din cont, necunoscut (r1 Jakar
     expect(s.abonamente).toEqual([])
     expect(s.jurnal.filter(x => x.fn === 'fn_chat_push_aboneaza')).toEqual([])
   })
+  it('ieșirea oprește sincronizarea în curs și când stocarea comună refuză scrierea (epoca filei)', async () => {
+    const st = stocareMemorie()
+    const set = st.setItem
+    st.setItem = (k, v) => { if (k === CHEIE_EPOCA) throw new Error('QuotaExceededError'); return set(k, v) }
+    const b = browserFals({ permisiune: 'granted', stocare: st })
+    const s = serverPushFals()
+    const c = clientPush(s, U1)
+    b.m.stocare.setItem(cheieMarcaj(U1), '1')
+    const inv = c.functions.invoke
+    const a = amanare()
+    c.functions.invoke = (...x) => a.p.then(() => inv(...x))
+    const sync = sincronizeaza(b.m, { client: c, uid: U1 })
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+    await dezleaga({ client: c }, b.m, 300)
+    a.elib()
+    expect((await sync).intrerupta).toBe(true)
+    expect(b.abonamente).toEqual([])
+    expect(s.jurnal.filter(x => x.fn === 'fn_chat_push_aboneaza')).toEqual([])
+  })
+  it('fără Web Locks: operațiile aceleiași file merg pe rând (proba așteaptă sincronizarea în curs)', async () => {
+    const b = browserFals({ permisiune: 'granted' })
+    const s = serverPushFals()
+    const c = clientPush(s, U1)
+    await porneste(b.m, { client: c, uid: U1, cheie: CHEIE_A })
+    expect(b.m.nav.locks).toBe(undefined)
+    let citiri = 0
+    const reg = await b.m.nav.serviceWorker.ready
+    const get = reg.pushManager.getSubscription
+    reg.pushManager.getSubscription = async () => { citiri++; return get() }
+    const inv = c.functions.invoke
+    const a = amanare()
+    c.functions.invoke = (...x) => a.p.then(() => inv(...x))
+    const sync = sincronizeaza(b.m, { client: c, uid: U1 })
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+    const inainte = citiri
+    const proba = trimiteProba(b.m, { client: c, uid: U1 })
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+    expect(citiri).toBe(inainte)                     // proba nu a început cât sincronizarea ține rândul
+    a.elib()
+    expect((await sync).stare).toBe(STARE.PORNIT)
+    expect((await proba).stare).toBe(STARE.PORNIT)
+    expect(citiri).toBeGreaterThan(inainte)
+  })
   it('abonament creat chiar în timpul ieșirii (sesiunea închisă în altă filă) → anulat, neînregistrat', async () => {
     const b = browserFals({ permisiune: 'granted' })
     const s = serverPushFals()
@@ -339,6 +384,132 @@ describe('chatPush: operații suprapuse, ieșirea din cont, necunoscut (r1 Jakar
     const r = await sincronizeaza(b.m, { client: clientPush(serverPushFals(), U1), uid: U1, viu: () => false })
     expect(r.intrerupta).toBe(true)
     expect(strain.anulat).toBe(false)
+  })
+})
+
+describe('chatPush: două file și oprirea fără așteptare (r2 Jakarinos)', () => {
+  const amanare = () => { let elib; const p = new Promise(r => { elib = r }); return { p, elib } }
+  it('lacătul fals exclude cu adevărat: două operații din file diferite nu rulează deodată', async () => {
+    const b = browserFals({ permisiune: 'granted' })
+    b.cuLacatReal()
+    const t2 = b.fila2()
+    const s = serverPushFals()
+    await Promise.all([porneste(b.m, { client: clientPush(s, U1), uid: U1, cheie: CHEIE_A }), sincronizeaza(t2, { client: clientPush(s, U1), uid: U1 }),
+      sincronizeaza(b.m, { client: clientPush(s, U1), uid: U1 })])
+    expect(b.lacat.maxTinut).toBe(1)
+    expect(b.curent.anulat).toBe(false)
+    expect(s.abonamente).toHaveLength(1)
+  })
+  it('„Oprește” în fila 2 cât fila 1 ține lacătul așteptând serverul: oprirea se face în termen, iar fila 1 nu reabonează după aceea', async () => {
+    const b = browserFals({ permisiune: 'granted' })
+    b.cuLacatReal()
+    const t2 = b.fila2()
+    const s = serverPushFals()
+    const c1 = clientPush(s, U1), c2 = clientPush(s, U1)
+    await porneste(b.m, { client: c1, uid: U1, cheie: CHEIE_A })
+    const primul = b.curent
+    s.cheie = CHEIE_B                                                   // fila 1 ar face abonament NOU după ce primește cheia
+    const inv = c1.functions.invoke
+    const a = amanare()
+    c1.functions.invoke = (...x) => a.p.then(() => inv(...x))
+    const sync = sincronizeaza(b.m, { client: c1, uid: U1 })
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+    expect(b.lacat.tinut).toBe(1)
+    const t0 = Date.now()
+    const r = await opreste(t2, { client: c2, uid: U1 }, 300)
+    expect(Date.now() - t0).toBeLessThan(2500)                          // nu a așteptat cererea agățată
+    expect(r.stare).toBe(STARE.OPRIT)
+    expect(opriteExplicit(b.m.stocare, U1)).toBe(true)
+    expect(primul.anulat).toBe(true)
+    expect(s.abonamente).toEqual([])
+    a.elib()
+    expect((await sync).intrerupta).toBe(true)
+    await new Promise(x => setTimeout(x, 20))
+    expect(b.curent).toBe(null)
+    expect(b.abonamente.filter(x => !x.anulat)).toEqual([])
+    expect(s.abonamente).toEqual([])
+  })
+  it('„Oprește” în altă filă cât fila 1 aștepta răspunsul înregistrării: abonamentul abia creat e anulat și rândul șters', async () => {
+    const b = browserFals()
+    const t2 = b.fila2()
+    const s = serverPushFals()
+    const c1 = clientPush(s, U1)
+    const rpc = c1.rpc
+    const a = amanare()
+    c1.rpc = (fn, x) => ({ then: (ok, nu) => a.p.then(() => rpc(fn, x)).then(ok, nu) })
+    const start = porneste(b.m, { client: c1, uid: U1, cheie: CHEIE_A })
+    for (let i = 0; i < 40; i++) await Promise.resolve()
+    const opr = opreste(t2, { client: clientPush(s, U1), uid: U1 }, 300)
+    a.elib()
+    await opr
+    expect((await start).intrerupta).toBe(true)
+    await new Promise(x => setTimeout(x, 20))
+    expect(b.abonamente.every(x => x.anulat)).toBe(true)
+    expect(s.abonamente).toEqual([])
+  })
+  it('o probă în curs în fila 1 (care ar reînregistra la 404) nu rescrie „pornite” peste „Oprește” din fila 2', async () => {
+    const b = browserFals()
+    const t2 = b.fila2()
+    const s = serverPushFals()
+    const c1 = clientPush(s, U1)
+    await porneste(b.m, { client: c1, uid: U1, cheie: CHEIE_A })
+    s.raspunsProba = { status: 404, corp: { ok: false, eroare: 'ABONAMENT_LIPSA' } }
+    const inv = c1.functions.invoke
+    const a = amanare()
+    c1.functions.invoke = (...x) => a.p.then(() => inv(...x))
+    const proba = trimiteProba(b.m, { client: c1, uid: U1 })
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+    await opreste(t2, { client: clientPush(s, U1), uid: U1 }, 300)
+    a.elib()
+    expect((await proba).intrerupta).toBe(true)
+    expect(opriteExplicit(b.m.stocare, U1)).toBe(true)
+    expect(s.abonamente).toEqual([])
+    expect(b.abonamente.filter(x => !x.anulat)).toEqual([])
+  })
+  it('„Oprește” venit cât proba citește răspunsul 404 nu e rescris în „pornite”', async () => {
+    const b = browserFals()
+    const t2 = b.fila2()
+    const s = serverPushFals()
+    const c1 = clientPush(s, U1)
+    await porneste(b.m, { client: c1, uid: U1, cheie: CHEIE_A })
+    s.raspunsProba = { status: 404, corp: { ok: false, eroare: 'ABONAMENT_LIPSA' } }
+    const inv = c1.functions.invoke
+    const a = amanare()
+    c1.functions.invoke = async (...x) => {
+      const r = await inv(...x)
+      const ctx = r.error.context
+      r.error.context = { status: ctx.status, headers: ctx.headers, clone: () => ({ json: () => a.p.then(() => ctx.clone().json()) }) }
+      return r
+    }
+    const proba = trimiteProba(b.m, { client: c1, uid: U1 })
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+    await opreste(t2, { client: clientPush(s, U1), uid: U1 }, 300)
+    a.elib()
+    expect((await proba).intrerupta).toBe(true)
+    expect(opriteExplicit(b.m.stocare, U1)).toBe(true)
+    expect(b.abonamente.filter(x => !x.anulat)).toEqual([])
+  })
+  it('proba fără rețea păstrează „neconfirmat” (nu dovedește înregistrarea); proba reușită o confirmă', async () => {
+    const b = browserFals()
+    const s = serverPushFals()
+    const c = clientPush(s, U1)
+    s.offline = true
+    expect(await porneste(b.m, { client: c, uid: U1, cheie: CHEIE_A })).toMatchObject({ stare: STARE.PORNIT, neconfirmat: true })
+    const r = await trimiteProba(b.m, { client: c, uid: U1 })
+    expect(r).toMatchObject({ stare: STARE.PORNIT, pastreazaConfirmarea: true })
+    expect(r.neconfirmat).toBeUndefined()
+  })
+  it('notificările paginii, citite la afișare: nealese → da; oprite → nu; pornite (chiar dacă fila are starea veche „oprit”) → nu; neconfirmate / server lipsă → da', () => {
+    const b = browserFals()
+    expect(paginaPoateNotifica(b.m, U1, { stare: STARE.OPRIT })).toBe(true)
+    b.m.stocare.setItem(cheieMarcaj(U1), '0')
+    expect(paginaPoateNotifica(b.m, U1, { stare: STARE.OPRIT })).toBe(false)
+    b.m.stocare.setItem(cheieMarcaj(U1), '1')
+    expect(paginaPoateNotifica(b.m, U1, { stare: STARE.OPRIT })).toBe(false)
+    expect(paginaPoateNotifica(b.m, U1, { stare: STARE.PORNIT, neconfirmat: false })).toBe(false)
+    expect(paginaPoateNotifica(b.m, U1, { stare: STARE.PORNIT, neconfirmat: true })).toBe(true)
+    expect(paginaPoateNotifica(b.m, U1, { stare: STARE.INDISPONIBIL })).toBe(true)
+    expect(paginaPoateNotifica(b.m, U2, { stare: STARE.OPRIT })).toBe(true)          // marcajul altui cont nu contează
   })
 })
 

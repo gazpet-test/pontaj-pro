@@ -13,7 +13,8 @@ import { serverFals, clientFals, U1, U2, U3 } from './chatFals.testutil.js'
 import { citesteCoada } from './chatLogica.js'
 import { CHEIE_TEMA } from './chatTema.jsx'
 import { CHEIE_AMANARE, CHEIE_INSTALATA } from './chatInstalare.jsx'
-import { browserFals, serverPushFals } from './pushFals.testutil.js'
+import { browserFals, serverPushFals, CHEIE_A } from './pushFals.testutil.js'
+import { porneste, cheieMarcaj } from './chatPush.js'
 
 const UA_EDGE = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36 Edg/131.0'
 const UA_WEBVIEW = 'Mozilla/5.0 (Linux; Android 14; SM-A546B Build/UP1A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0 Mobile Safari/537.36'
@@ -623,6 +624,42 @@ domObligatoriu('Chat Web Gazpet · pagina pe tot ecranul (jsdom + react-dom)', (
     await u.apasa(panou(u).querySelector('[aria-label="Închide"]'))
     await vine('trei')
     expect(b.notificariPagina).toHaveLength(1)                           // oprite explicit: nici pagina
+  })
+
+  it('pornite în ALTĂ filă: fila aceasta nu mai face notificări de pagină și își recitește starea (clopoțelul devine 🔔) (r2 Jakarinos)', async () => {
+    const s = serverFals()
+    const A = s.adaugaChat({ name: 'Alfa' })
+    const B = s.adaugaChat({ name: 'Beta' })
+    const b = browserFals({ ua: UA_EDGE, permisiune: 'granted' })
+    const sp = serverPushFals()
+    const { u } = await scena(s, { cale: `/c/${A}`, push: { b, sp }, ua: UA_EDGE })
+    await u.pana(() => !!clopotel(u))
+    expect(clopotel(u).textContent).toBe('🔕')
+    u.d.hasFocus = () => false
+    // cealaltă filă pornește notificările (aceeași stocare, același abonament); evenimentul „storage” încă n-a ajuns
+    await porneste(b.fila2(), { client: sp.decoreaza({}, U1), uid: U1, cheie: CHEIE_A })
+    await u.act(async () => { s.emite('INSERT', s.adaugaMesaj({ chat_id: B, sender_id: U2, content: 'unu' })) }); await u.asteapta()
+    expect(b.notificariPagina || []).toEqual([])                          // regula e citită la afișare, nu din starea veche a filei
+    await u.act(async () => { b.m.win.emiteStorage(cheieMarcaj(U1)) })
+    await u.pana(() => clopotel(u).textContent === '🔔')
+  })
+
+  it('înregistrare neconfirmată (fără internet), apoi probă tot fără internet: rămâne „neconfirmate” (r2 Jakarinos)', async () => {
+    const s = serverFals(); s.adaugaChat({ name: 'Grup' })
+    const b = browserFals({ ua: UA_EDGE })
+    const sp = serverPushFals()
+    const { u } = await scena(s, { push: { b, sp }, ua: UA_EDGE })
+    await u.pana(() => !!clopotel(u))
+    await u.apasa(clopotel(u))
+    await u.pana(() => !!panou(u)?.querySelector('[data-test="porneste-notificari"]'))
+    sp.offline = true
+    await u.apasa(panou(u).querySelector('[data-test="porneste-notificari"]'))
+    await u.pana(() => stareP(u) === 'pornit')
+    expect(panou(u).querySelector('[data-test="stare-notificari"]').textContent).toContain('neconfirmate')
+    await u.apasa(panou(u).querySelector('[data-test="proba-notificari"]'))
+    await u.pana(() => (panou(u).querySelector('[data-test="mesaj-notificari"]')?.textContent || '').includes('fără internet'))
+    expect(panou(u).querySelector('[data-test="stare-notificari"]').textContent).toContain('neconfirmate')
+    expect(clopotel(u).textContent).toBe('🔕')
   })
 
   it('blocate din browser: starea + cum se deblochează (calculator)', async () => {

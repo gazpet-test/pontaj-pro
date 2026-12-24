@@ -6,7 +6,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import {
   STARE, stareInitiala, sincronizeaza, pregateste, porneste, opreste, trimiteProba, citesteArataText, seteazaArataText,
-  ascultaServiceWorker, peEcran, insigna, platforma, opriteExplicit,
+  ascultaServiceWorker, peEcran, insigna, platforma, opriteExplicit, cheieMarcaj, CHEIE_EPOCA,
 } from './chatPush.js'
 
 /** starea notificărilor pe acest dispozitiv + acțiunile; `m` = mediul (navigator, Notification, localStorage), dat de teste */
@@ -31,7 +31,7 @@ export function usePushChat({ uid, client, m, idDeschis, deschide, necitite }) {
     try { r = await f() } catch { r = { stare: STARE.OPRIT, mesaj: 'Ceva nu a mers. Încearcă din nou.' } }
     if (!viu.current || g !== gen.current) return null
     if (r.cheie) cheie.current = r.cheie
-    setS({ stare: r.stare, mesaj: r.mesaj, neconfirmat: !!r.neconfirmat })
+    setS(v => ({ stare: r.stare, mesaj: r.mesaj, neconfirmat: r.pastreazaConfirmarea ? !!v.neconfirmat : !!r.neconfirmat }))
     setLucreaza(false)
     return r
   }, [])
@@ -41,6 +41,15 @@ export function usePushChat({ uid, client, m, idDeschis, deschide, necitite }) {
     viu.current = true
     ruleaza(() => sincronizeaza(m, { client, uid, viu: esteViu }), { arataLucru: false })
     return () => { viu.current = false }
+  }, [m, client, uid, ruleaza, esteViu])
+
+  // altă filă a pornit / oprit notificările sau a ieșit din cont (stocarea comună): starea se recitește (fără rețea dacă nu sunt pornite)
+  useEffect(() => {
+    const w = m.win
+    if (!w || typeof w.addEventListener !== 'function') return undefined
+    const h = e => { if (e?.key === cheieMarcaj(uid) || e?.key === CHEIE_EPOCA) ruleaza(() => sincronizeaza(m, { client, uid, viu: esteViu }), { arataLucru: false }) }
+    w.addEventListener('storage', h)
+    return () => w.removeEventListener('storage', h)
   }, [m, client, uid, ruleaza, esteViu])
 
   // service worker-ul întreabă dacă o conversație e pe ecran și cere deschiderea ei la clic pe notificare
@@ -70,7 +79,7 @@ export function usePushChat({ uid, client, m, idDeschis, deschide, necitite }) {
       if (r.stare === STARE.PORNIT) incarcaArataText()
       return r
     }),
-    opreste: () => ruleaza(() => opreste(m, { client, uid, viu: esteViu })),
+    opreste: () => ruleaza(() => opreste(m, { client, uid })),
     proba: () => ruleaza(() => trimiteProba(m, { client, uid, viu: esteViu })),
     comutaText: () => ruleaza(async () => {
       const r = await seteazaArataText(client, arataText !== true)

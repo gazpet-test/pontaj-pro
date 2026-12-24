@@ -4,7 +4,7 @@
 // dreapta conversația; sub 760 px o singură coloană (lista SAU conversația, cu ← înapoi).
 // Același motor (chatMotor.js) și aceleași componente (ChatComponente.jsx) ca panoul din ERP.
 // ════════════════════════════════════════════════════════════════════════════
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { useMatch, useNavigate, useLocation, Navigate } from 'react-router-dom'
 import { useMotorChat, usePrezenta } from './useMotorChat.js'
 import { ListaConversatii, CorpConversatie, AvatarChat, Avatar } from './ChatComponente.jsx'
@@ -14,7 +14,7 @@ import { legaturaErp } from './chatHost.js'
 import { Marca } from './chatTema.jsx'
 import { useZonaVizibila, stilZona } from './zonaVizibila.js'
 import { supabase } from '../lib/supabase.js'
-import { STARE as STARE_PUSH, mediu as mediuImplicit, etichetaChat } from './chatPush.js'
+import { STARE as STARE_PUSH, mediu as mediuImplicit, etichetaChat, paginaPoateNotifica } from './chatPush.js'
 import { usePushChat, PanouNotificari } from './chatPushPanou.jsx'
 
 export const LATIME_MOBIL = 760
@@ -82,11 +82,13 @@ export default function ChatWebPagina({ uid, nume, T, tema, comutaTema, onIesire
   // notificările făcute de pagina deschisă (motorul decide dacă e cazul: „fără sunet”, conversația deja pe ecran). Cu notificările
   // push pornite și confirmate pe acest dispozitiv le face DOAR service worker-ul (fără dublură); aceeași etichetă pe conversație oricum.
   const pushActiv = push.stare === STARE_PUSH.PORNIT && !push.neconfirmat
-  const opritePush = push.opriteExplicit     // „Oprește pe acest dispozitiv” = nici notificările paginii
+  // starea push a filei, pentru regula notificărilor paginii (citită în momentul afișării, nu la ultima randare)
+  const stareFila = useRef({})
+  stareFila.current = { stare: push.stare, neconfirmat: push.neconfirmat }
   useEffect(() => {
     if (!motor) return undefined
     return motor.laEveniment(ev => {
-      if (ev.tip !== 'notificare' || pushActiv || opritePush) return
+      if (ev.tip !== 'notificare' || !paginaPoateNotifica(mPush, uid, stareFila.current)) return
       const N = mPush.Notif
       if (typeof N !== 'function' || N.permission !== 'granted') return
       if (document.hasFocus() && document.visibilityState === 'visible') return
@@ -96,7 +98,7 @@ export default function ChatWebPagina({ uid, nume, T, tema, comutaTema, onIesire
         setTimeout(() => n.close(), 8000)
       } catch { /* notificările nu sunt esențiale */ }
     })
-  }, [motor, pushActiv, opritePush, navigate, mPush])
+  }, [motor, navigate, mPush, uid])
   const deschidePanouPush = () => { setPanouPush(true); push.deschisa() }
   const inchidePanouPush = useCallback(() => setPanouPush(false), [])
   // legătura din ERP („Pornește notificările în Chat Web”) vine cu ?notificari=1: se deschide fereastra (permisiunea doar la apăsare)

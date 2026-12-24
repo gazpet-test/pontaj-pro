@@ -140,26 +140,38 @@ async function randulMeu(client, endpoint) {
 const MESAJ_NECONFIRMAT = 'Pornite pe acest dispozitiv, dar nu am putut confirma cu serverul (fără internet?). Se reîncearcă la următoarea deschidere.'
 const OPRITA = Object.freeze({ stare: STARE.OPRIT, intrerupta: true })   // operația a fost oprită (ieșire din cont / pagina închisă)
 
-// ─── serializarea operațiilor pe dispozitiv (r1 Jakarinos) ───
-// Toate operațiile care ating abonamentul (pornire, sincronizare, oprire, probă, ieșire) rulează pe rând, sub un lacăt comun TUTUROR filelor
+// ─── serializarea operațiilor pe dispozitiv (r1–r2 Jakarinos) ───
+// Toate operațiile care ating abonamentul (pornire, sincronizare, probă, ieșire) rulează pe rând, sub un lacăt comun TUTUROR filelor
 // (Web Locks; fără el: o coadă în fila curentă), iar starea (marcajul, abonamentul) se citește abia după ce lacătul e luat.
-// „Epoca” crește la ieșirea din cont: o operație pornită înainte nu mai face nimic după aceea (verificată înaintea FIECĂRUI efect: anulare,
-// abonare, înregistrare), iar un abonament creat chiar atunci e anulat. Înainte de înregistrare se verifică și că sesiunea e a contului (L08).
+// Oprirea și ieșirea NU așteaptă lacătul peste un termen scurt: scriu întâi intenția și „epoca” în stocarea comună filelor, apoi anulează
+// abonamentul local (și rândul de pe server), cu sau fără lacăt. O operație în curs (în orice filă) verifică înaintea FIECĂRUI efect
+// (anulare, abonare, înregistrare) și după RPC: epoca filei, epoca comună, pagina vie și — la abonare — intenția „pornite” a contului;
+// altfel se oprește, iar un abonament creat între timp e anulat. Înainte de înregistrare se verifică și că sesiunea e a contului (L08).
 const NUME_LACAT = 'gazpet-chat-push'
-let epoca = 0
-let coadaLocala = Promise.resolve()
-/** ieșirea din cont (sau sesiunea încheiată): operațiile în curs se opresc la următorul pas */
-export const invalideaza = () => { epoca++ }
+export const CHEIE_EPOCA = 'gazpet-chat-push-epoca'
+const epociFila = new WeakMap()       // pe fila (navigator): epoca locală + coada de rezervă
+const fila = m => {
+  const k = m?.nav && typeof m.nav === 'object' ? m.nav : fila
+  if (!epociFila.has(k)) epociFila.set(k, { epoca: 0, coada: Promise.resolve() })
+  return epociFila.get(k)
+}
+const epocaComuna = m => { try { return m?.stocare?.getItem(CHEIE_EPOCA) ?? null } catch { return null } }
+/** ieșirea din cont / oprirea: operațiile în curs se opresc la următorul pas, în această filă și în celelalte (stocarea comună) */
+export function invalideaza(m) {
+  fila(m).epoca++
+  try { m?.stocare?.setItem(CHEIE_EPOCA, Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10)) } catch { /* doar fila curentă */ }
+}
 function cuLacat(m, f, viu = null) {
-  const e = epoca
-  const ok = () => e === epoca && (typeof viu !== 'function' || viu() === true)
+  const F = fila(m)
+  const e = F.epoca, ec = epocaComuna(m)
+  const ok = () => e === F.epoca && ec === epocaComuna(m) && (typeof viu !== 'function' || viu() === true)
   const ruleaza = () => (ok() ? f(ok) : OPRITA)
   const locks = m?.nav?.locks
   if (locks && typeof locks.request === 'function') {
     try { return Promise.resolve(locks.request(NUME_LACAT, ruleaza)) } catch { /* coada locală */ }
   }
-  const p = coadaLocala.then(ruleaza, ruleaza)
-  coadaLocala = p.catch(() => {})
+  const p = F.coada.then(ruleaza, ruleaza)
+  F.coada = p.catch(() => {})
   return p
 }
 /** sesiunea clientului e chiar a contului pentru care lucrăm (clientul fără auth, din teste: da) */
@@ -170,6 +182,7 @@ async function sesiuneaContului(client, uid) {
 
 // abonamentul browserului (nou dacă lipsește sau are altă cheie) + înregistrarea lui pe cont (idempotentă). Marcajul e deja scris.
 async function aboneaza(m, { client, uid, reg, cheie, nou = false, ok }) {
+  // ok(): „Oprește” / ieșirea din ORICE filă (epoca din stocarea comună) opresc abonarea la pasul următor (cuLacat)
   let sub = await abonamentBrowser(reg)
   if (!ok()) return OPRITA
   if (sub && nou) { await anuleaza(sub); sub = null }
@@ -195,8 +208,13 @@ async function aboneaza(m, { client, uid, reg, cheie, nou = false, ok }) {
   let error
   try { ({ error } = await client.rpc('fn_chat_push_aboneaza', { p_endpoint: j.endpoint, p_p256dh: j.keys?.p256dh, p_auth: j.keys?.auth, p_cheie: cheie })) }
   catch (e) { error = { message: String(e?.message || e), code: '' } }
-  // ieșirea a venit cât aștepta răspunsul: abonamentul se anulează (rândul rămas primește 410 și îl șterge plasa serverului)
-  if (!ok()) { await anuleaza(sub); return OPRITA }
+  // oprirea / ieșirea a venit cât aștepta răspunsul: abonamentul se anulează și rândul abia scris se șterge (dacă sesiunea e tot a contului;
+  // altfel rândul rămas primește 410 și îl șterge plasa serverului)
+  if (!ok()) {
+    await anuleaza(sub)
+    if (await sesiuneaContului(client, uid)) await cuTermen(Promise.resolve(client.from('chat_push_abonamente').delete().eq('endpoint', j.endpoint)).catch(() => {}), 2000)
+    return OPRITA
+  }
   if (!error) return { stare: STARE.PORNIT }
   if (lipsaServer(error)) return { stare: STARE.INDISPONIBIL }
   if (error.code === 'PT400') {
@@ -308,19 +326,28 @@ async function anuleazaLocal(m) {
 }
 
 /** „Oprește pe acest dispozitiv”: oprirea e ținută minte (nici notificările paginii deschise nu mai apar) până la o nouă pornire */
-export function opreste(m, { client, uid, viu = null }) {
-  return cuLacat(m, async () => {
-    scrieOprit(m.stocare, uid)
-    try { await scoate(m, client, 5000) } catch { /* nimic */ }
-    return { stare: stareLocala(m) || STARE.OPRIT }
-  }, viu)
+export async function opreste(m, { client, uid }, msMax = 4000) {
+  scrieOprit(m.stocare, uid)        // ÎNTÂI intenția: orice operație în curs, în orice filă, se oprește la pasul următor
+  invalideaza(m)
+  const t0 = Date.now()
+  let gata = false
+  try {
+    await cuTermen(cuLacat(m, async () => {
+      // lacătul venit după termen sau după o nouă pornire: nu mai atinge nimic (scoaterea s-a făcut fără lacăt / omul a repornit)
+      if (Date.now() - t0 >= msMax || !opriteExplicit(m.stocare, uid)) return
+      await scoate(m, client, Math.max(300, msMax - 500 - (Date.now() - t0)))
+      gata = true
+    }), msMax)
+  } catch { /* mai jos */ }
+  if (!gata && opriteExplicit(m.stocare, uid)) { try { await cuTermen(scoate(m, client, 1500), 2500) } catch { /* nimic */ } }
+  return { stare: stareLocala(m) || STARE.OPRIT }
 }
 
 /** la ieșirea din cont, ÎNAINTEA signOut (ștergerea rândului cere încă sesiunea). Operațiile în curs se opresc; marcajul contului rămâne:
  *  la o nouă intrare a ACELUIAȘI cont notificările repornesc singure; alt cont nu are marcajul și nu primește nimic.
  *  Nu aruncă, nu durează mai mult de ~msMax: dacă lacătul nu se eliberează la timp, abonamentul se anulează local, fără lacăt. */
 export async function dezleaga({ client }, m = mediu(), msMax = 3000) {
-  invalideaza()
+  invalideaza(m)
   const t0 = Date.now()
   let gata = false
   try {
@@ -335,7 +362,7 @@ export async function dezleaga({ client }, m = mediu(), msMax = 3000) {
 
 /** sesiunea s-a încheiat fără butonul „Ieși” (alt tab, sesiune expirată): operațiile se opresc, abonamentul browserului se anulează local */
 export async function dezleagaLocal(m = mediu(), msMax = 3000) {
-  invalideaza()
+  invalideaza(m)
   let gata = false
   try { await cuTermen(cuLacat(m, async () => { await anuleazaLocal(m); gata = true }), msMax) } catch { /* nimic */ }
   if (!gata) { try { await anuleazaLocal(m) } catch { /* nimic */ } }
@@ -359,6 +386,7 @@ export function trimiteProba(m, { client, uid, viu = null }) {
     if (s === 403) return { stare: STARE.OPRIT, mesaj: 'Contul nu poate primi notificări.' }
     if (s === 404 || s === 409 || s === 410) {
       // 404 = înregistrarea a dispărut; 409 = cheile serverului s-au schimbat; 410 = abonamentul browserului a expirat (abonament nou)
+      if (!ok()) return OPRITA   // „Oprește” venit cât se citea răspunsul: marcajul „oprite” nu se rescrie
       scrieMarcaj(m.stocare, uid)
       const cfg = await citesteConfig(client)
       if (!ok()) return OPRITA
@@ -369,7 +397,8 @@ export function trimiteProba(m, { client, uid, viu = null }) {
       return { ...r, cheie: cfg.cheie, mesaj: r.stare === STARE.PORNIT && !r.neconfirmat ? 'Am reînnoit înregistrarea dispozitivului. Apasă din nou „Trimite o probă”.' : r.mesaj }
     }
     if (s === 502) return { stare: STARE.PORNIT, mesaj: 'Serviciul de notificări al browserului nu a primit proba. Mai încearcă peste un minut.' }
-    return { stare: STARE.PORNIT, mesaj: 'Proba nu a putut fi trimisă (fără internet?). Încearcă din nou.' }
+    // rețea / răspuns ilizibil: nu dovedește nimic despre înregistrare → confirmarea de dinainte rămâne (L05 / L18)
+    return { stare: STARE.PORNIT, pastreazaConfirmarea: true, mesaj: 'Proba nu a putut fi trimisă (fără internet?). Încearcă din nou.' }
   }, viu)
 }
 
@@ -426,6 +455,16 @@ export function insigna(n, nav = globalThis.navigator) {
     if (Number.isFinite(n) && n > 0 && typeof nav?.setAppBadge === 'function') return void Promise.resolve(nav.setAppBadge(Math.min(n, 999))).catch(() => {})
     if (typeof nav?.clearAppBadge === 'function') Promise.resolve(nav.clearAppBadge()).catch(() => {})
   } catch { /* nimic */ }
+}
+
+/** pagina deschisă poate face ea notificarea unui mesaj nou? Citit în MOMENTUL afișării (stocarea e comună filelor):
+ *  oprite explicit → nu; nealese → da (ca înainte); pornite → doar dacă fila asta știe că push-ul nu e sigur (neconfirmat / server lipsă);
+ *  o filă rămasă în urmă (stare veche „oprit”) nu dublează notificarea service worker-ului. */
+export function paginaPoateNotifica(m, uid, { stare, neconfirmat } = {}) {
+  const v = valoareMarcaj(m?.stocare, uid)
+  if (v === '0') return false
+  if (v !== '1') return true
+  return stare === STARE.INDISPONIBIL || (stare === STARE.PORNIT && neconfirmat === true)
 }
 
 /** eticheta notificării unei conversații: aceeași în sw.js și în notificările paginii (una o înlocuiește pe cealaltă, nu se dublează) */

@@ -56,9 +56,28 @@ export function browserFals({ ua = UA.edge, permisiune = 'default', raspunsPermi
     setAppBadge: async n => { b.insigne.push(n) },
     clearAppBadge: async () => { b.insigne.push(0) },
   }
-  const win = { matchMedia: q => ({ matches: instalata && q === '(display-mode: standalone)' }) }
-  if (!faraPush) win.PushManager = function PushManager() {}
+  const faWin = () => {
+    const asc = new Set()
+    const w = { matchMedia: q => ({ matches: instalata && q === '(display-mode: standalone)' }),
+      addEventListener: (t, f) => { if (t === 'storage') asc.add(f) }, removeEventListener: (t, f) => { if (t === 'storage') asc.delete(f) } }
+    w.emiteStorage = key => { for (const f of [...asc]) f({ key }) }
+    if (!faraPush) w.PushManager = function PushManager() {}
+    return w
+  }
+  const win = faWin()
   b.m = { nav, win, Notif, stocare }
+  /** a doua filă a aceluiași browser: aceeași stocare, același service worker / abonament, același lacăt; alt navigator (altă „epocă”) */
+  b.fila2 = () => ({ nav: { ...nav }, win: faWin(), Notif, stocare })
+  /** Web Locks fals cu excludere REALĂ (o cerere așteaptă eliberarea celei de dinainte), comun filelor */
+  b.cuLacatReal = () => {
+    let coada = Promise.resolve()
+    b.lacat = { tinut: 0, maxTinut: 0 }
+    nav.locks = { request: (nume, f) => {
+      const p = coada.then(async () => { b.lacat.tinut++; b.lacat.maxTinut = Math.max(b.lacat.maxTinut, b.lacat.tinut); try { return await f() } finally { b.lacat.tinut-- } })
+      coada = p.catch(() => {})
+      return p
+    } }
+  }
   /** mesaj de la service worker spre pagină; întoarce răspunsul pe port (sau null) */
   b.mesajSw = async data => {
     let raspuns = null
