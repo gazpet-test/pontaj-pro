@@ -203,6 +203,24 @@ describe('două file ale aceluiași om', () => {
     await pana(() => b.m.stare().coada.length === 0)
     expect(s.chat_messages.map(x => x.content)).toEqual(['rămas'])
   })
+  it('fără Web Locks, mesajul altei file pleacă SINGUR îndată ce serverul dovedește client_id (nu rămâne blocat fără buton)', async () => {
+    const s = serverFals(); const chat = s.adaugaChat()
+    const stocare = stocareMemorie()
+    const a = motor(s, { stocare, mediu: mediuFals({ onLine: false }) })
+    a.m.trimiteText(chat, 'de la fila închisă')
+    await asteapta()
+    a.m.opreste()
+    const b = motor(s, { stocare })
+    b.m.porneste()
+    await asteapta()
+    expect(b.m.stare().suportClientId).toBe(null)                           // încă nedovedit: „Trimite de aici” e vizibil
+    expect(b.m.stare().preluareManuala).toBe(true)
+    expect(s.chat_messages).toHaveLength(0)
+    await b.m.deschideConversatie(chat)                                     // citirea dovedește coloana client_id
+    await pana(() => b.m.stare().coada.length === 0)
+    expect(b.m.stare().preluareManuala).toBe(false)
+    expect(s.chat_messages.map(x => x.content)).toEqual(['de la fila închisă'])
+  })
   it('lacăt ocupat de altă filă: nimic nu se trimite de aici, se reîncearcă mai târziu', async () => {
     const s = serverFals(); const chat = s.adaugaChat()
     const stocare = stocareMemorie()
@@ -385,6 +403,25 @@ describe('reconcilierea după pierderea Realtime (conversația deschisă, nu doa
     expect(m.stare().conv.mesaje.map(x => x.content)).toEqual(asteptate)
     expect(m.stare().conv.areMaiVechi).toBe(false)
     expect(m.stare().conv.ancora.content).toBe('m121')
+  })
+  it('mesaje sosite ÎNTRE pașii reconcilierii (fără Realtime): fereastra nu mută ancora peste gol; reconcilierea se reia și îl închide', async () => {
+    const s = serverFals(); const chat = s.adaugaChat()
+    s.adaugaMesaj({ chat_id: chat, content: 'm0' })
+    const { m } = motor(s)
+    await m.deschideConversatie(chat)
+    s.realtimeOprit = true
+    let adaugat = false
+    // după golul gol (pasul 1), chiar la recitirea după id (pasul 2), sosesc 120 de mesaje; fereastra (pasul 3) vede doar ultimele 50
+    s.laCerere = q => {
+      if (q.tabel === 'chat_messages' && q.in && !adaugat) { adaugat = true; for (let i = 1; i <= 120; i++) s.adaugaMesaj({ chat_id: chat, content: `m${i}` }) }
+    }
+    await m.sincronizeaza()
+    await pana(() => m.stare().conv.mesaje.length === 121)
+    await asteapta()
+    const asteptate = [...s.chat_messages].sort((a, b) => a.id - b.id).map(x => x.content)
+    expect(m.stare().conv.mesaje.map(x => x.content)).toEqual(asteptate)
+    expect(m.stare().conv.areMaiVechi).toBe(false)
+    expect(m.stare().conv.ancora.content).toBe('m120')
   })
   it('Realtime aduce mesajele și ștergerile pe loc', async () => {
     const s = serverFals(); const chat = s.adaugaChat()

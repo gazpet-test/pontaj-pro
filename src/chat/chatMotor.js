@@ -100,7 +100,13 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     } finally { if (t) cT(t) }
   }
   // „Trimite de aici” e nevoie doar fără Web Locks și fără client_id dovedit (atunci două file ar putea trimite același mesaj)
-  const seteazaSuport = v => { if (st.suportClientId !== v) set({ suportClientId: v, preluareManuala: !lacateMerg && v !== true }) }
+  const seteazaSuport = v => {
+    if (st.suportClientId === v) return
+    set({ suportClientId: v, preluareManuala: !lacateMerg && v !== true })
+    // fără Web Locks, client_id dovedit face trimisibile și mesajele altor file (serverul oprește dublura): golirea pornește acum,
+    // nu la următorul eveniment (altfel ar sta „în așteptare” fără buton și fără temporizare)
+    if (v === true && !lacateMerg && !oprit) golesteCoada()
+  }
   // citire de mesaje: cu client_id când există coloana; coloana lipsă (migrarea neaplicată) = aceeași citire fără ea, fără eroare
   async function citesteMesaje(construieste) {
     if (st.suportClientId !== false) {
@@ -213,9 +219,15 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
       if (oprit || gen !== genConv || r2.error) return
       const f = r2.data || []
       const plin = f.length >= L.PAGINA
-      // fereastra e citită după golul închis (pasul 1): e continuă cu ce era deja adus, deci poate muta ancora
-      set({ conv: { ...st.conv, mesaje: L.aplicaFereastra(st.conv.mesaje, f, { plin, cunoscuteLaCerere: cunoscute }), ancora: L.celMaiNou(st.conv.ancora ? [st.conv.ancora] : [], f),
+      // fereastra mută ancora DOAR dacă e continuă cu ea (cel mai vechi rând al ferestrei nu e mai nou decât ancora, sau fereastra nu e plină
+      // = tot istoricul). Mesaje sosite între pași (fără Realtime) pot lăsa un gol între ancoră și fereastră: ancora rămâne pe loc și
+      // reconcilierea se reia, ca golul să se citească pe pagini
+      const ancora = st.conv.ancora
+      const continua = !plin || (ancora && f.length && L.comparaMesaje([...f].sort(L.comparaMesaje)[0], ancora) <= 0)
+      set({ conv: { ...st.conv, mesaje: L.aplicaFereastra(st.conv.mesaje, f, { plin, cunoscuteLaCerere: cunoscute }),
+        ...(continua ? { ancora: L.celMaiNou(ancora ? [ancora] : [], f) } : {}),
         ...(plin ? {} : { areMaiVechi: false }) } })
+      if (!continua) sincIar = true
       asiguraUrlImagini(f.map(m => m.imagine_path))
       poateMarcaCitit()
     } finally {

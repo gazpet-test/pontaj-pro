@@ -124,6 +124,7 @@ export function clientFals(s, uid) {
     }
     async function executa() {
       s.cereri.push({ tabel, op: f.op, ...f })
+      s.laCerere?.({ tabel, ...f })              // testul poate schimba datele chiar înaintea răspunsului (ex. mesaje sosite între doi pași)
       return raspunde(tabel, () => {
         if (tabel === 'v_chat_list') return fin(s.vedereChats(uid))
         if (tabel === 'profiles') return fin(filtreaza(s.profiles))
