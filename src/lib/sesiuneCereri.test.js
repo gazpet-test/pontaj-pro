@@ -250,8 +250,11 @@ describe('locurile din interfață', () => {
     expect(app.split('pornestePolling(').length - 1).toBe(3)
     expect(app).not.toMatch(/setInterval\(loadNotifs/)
     expect(c('DeAprobatButton.jsx')).toContain('pornestePolling(load, 60000, { client: supabase })')
-    expect(c('InternalChat.jsx')).toContain('pornestePolling(loadChats, 60000, { client: supabase, imediat: false })')
-    expect(c('InternalChat.jsx')).toContain('if (eEroareSesiune(error, status)) return { error, status }')
+    // chat-ul (Chat Web Gazpet PR 1): polling-ul listei stă în motorul comun (src/chat/chatMotor.js), clientul e cel dat motorului (supabase)
+    expect(c('chat/chatMotor.js')).toContain('pornestePolling(async () => { const r = await loadChats(); if (st.vizibil) sincronizeaza(); return r }, 60000, { client, imediat: false })')
+    expect(c('chat/chatMotor.js')).toContain('if (eEroareSesiune(error, status)) return { error, status }')
+    expect(c('chat/useMotorChat.js')).toContain('client = supabase')
+    expect(c('InternalChat.jsx')).not.toMatch(/setInterval|pornestePolling/)
   })
   it('optiuniClient dă exact fetch-ul cu gardă', () => {
     expect(typeof optiuniClient(ANON).global.fetch).toBe('function')
