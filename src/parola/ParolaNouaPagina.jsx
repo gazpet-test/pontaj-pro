@@ -96,8 +96,9 @@ export default function ParolaNouaPagina({ client = null, clientPrincipal = null
     try { r = await rc().auth.updateUser({ password: parola }) } catch (x) { ex = x || new Error('necunoscut') }
     const s = clasificaSalvare(r, ex, { parolaNecunoscuta: necunoscutaRef.current, parola })
     if (s.stare !== 'ok') {
+      // rezultat necunoscut = parola poate fi schimbată deja: notificările se scot și acum, indiferent dacă omul mai încearcă sau renunță
+      if (s.stare === 'necunoscut') { necunoscutaRef.current = parola; await scoateNotificarile(rc(), uidCont) }
       operatieRef.current = null
-      if (s.stare === 'necunoscut') necunoscutaRef.current = parola
       if (!viu.current) {
         // pagina a fost părăsită cât se salva: curățarea amânată de la demontare se face acum (Jakarinos r2 P2-3).
         // Refuz / link expirat = parola NU s-a schimbat → închidem doar sesiunea de recuperare.
@@ -105,7 +106,6 @@ export default function ParolaNouaPagina({ client = null, clientPrincipal = null
         // iar dacă nici ea nu are răspuns, măcar cea locală.
         sesiuneRef.current = null
         if (s.stare === 'necunoscut') {
-          await scoateNotificarile(rc(), uidCont)
           let iesit = false
           try { const o = await rc().auth.signOut({ scope: 'global' }); iesit = !o?.error } catch { iesit = false }
           if (!iesit) { try { await rc().auth.signOut({ scope: 'local' }) } catch { /* nimic */ } }

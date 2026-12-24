@@ -215,6 +215,19 @@ domObligatoriu('„Am uitat parola” · pagina /parola-noua', () => {
       expect(a.nav).toEqual(['/login?parola=schimbata'])
     }
   })
+  it('răspuns pierdut la salvare (parola poate fi schimbată): notificările se scot imediat, pagina rămâne; refuzul clar nu le atinge', async () => {
+    for (const [eroare, scoase] of [[{ name: 'AuthRetryableFetchError', status: 0 }, 1], [{ name: 'AuthWeakPasswordError', status: 422, code: 'weak_password' }, 0]]) {
+      const a = pagina({ f: clientFals({ push: () => ({ error: null }), updateUser: () => ({ data: null, error: eroare }) }), extra: { preluare: { tip: 'cod', tokenHash: TH } } })
+      const u = await monteaza(a.el)
+      await u.apasa(u.d.querySelector('[data-test="continua"]'))
+      const [p1, p2] = u.d.querySelectorAll('input[autocomplete="new-password"]')
+      await u.scrie(p1, 'Parola-Noua-1'); await u.scrie(p2, 'Parola-Noua-1')
+      await u.apasa(u.d.querySelector('[data-test="salveaza"]'))
+      expect(a.f.nume().filter(n => n === 'push')).toHaveLength(scoase)
+      expect(u.d.querySelector('[data-test="eroare-parola"]')).not.toBeNull()
+      expect(a.nav).toEqual([])
+    }
+  })
   it('alt cont deschis în ERP pe acest dispozitiv: nu e scos; din chat → /chat/?parola=schimbata', async () => {
     const p = principalFals('alt-cont')
     const a = pagina({ principal: p, extra: { preluare: { tip: 'cod', tokenHash: TH }, dinChat: true } })
