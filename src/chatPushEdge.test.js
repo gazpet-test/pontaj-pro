@@ -295,7 +295,9 @@ describe('intrarea (trateaza)', () => {
     const r = await trateaza(cerere({ actiune: 'proba', endpoint: EP }, { authorization: JWT }), d)
     expect(r.status).toBe(200)
     expect(d.apeluri).toEqual([['utilizator', 'fn_chat_push_proba', { p_endpoint: EP }, JWT]])
-    expect(JSON.parse(d.detalii.apeluri[0].text)).toMatchObject({ v: 1, proba: true })
+    expect(JSON.parse(d.detalii.apeluri[0].text)).toMatchObject({ v: 1, proba: true, u: '/chat/' })
+    // calea e relativa (fara domeniu): sw.js o deschide pe originea lui (chat.gazpet.ro sau ERP-ul)
+    expect(d.detalii.apeluri[0].text).not.toMatch(/https?:|gazpet|\/\//)
     expect(d.fetchFn.cereri[0].url).toBe(EP)
   })
   it('utilizator: proba refuzata de BD -> 429 / 404 / 403 / 503 (migrare neaplicata); cheie schimbata -> 409; endpoint interzis -> 400', async () => {

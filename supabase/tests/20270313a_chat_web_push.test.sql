@@ -297,7 +297,9 @@ SELECT pg_temp.egal((SELECT string_agg(DISTINCT x.continut ->> 'b', ',') FROM t_
   'Mesaj nou de la MARIA', 'P A (implicit): "Mesaj nou de la <prenume>", FARA textul');
 SELECT pg_temp.egal((SELECT string_agg(DISTINCT (jsonb_typeof(x.continut -> 'n') = 'number' AND (x.continut ->> 'n')::int >= 1)::text, ',') FROM t_lot1 x), 'true', 'P n = numarul de necitite (numar >= 1)');
 SELECT pg_temp.egal((SELECT string_agg(k, ',' ORDER BY k) FROM t_lot1 x, jsonb_object_keys(x.continut) k WHERE (x.continut ->> 'm')::bigint = pg_temp.g('m1')::bigint AND right(x.ab_endpoint, 4) = 'a-B1'),
-  'b,c,m,n,t,v', 'P continutul minim: v, c, m, t, b, n');
+  'b,c,m,n,t,u,v', 'P continutul minim: v, c, m, u, t, b, n');
+SELECT pg_temp.egal((SELECT string_agg(DISTINCT (x.continut ->> 'u' = '/chat/c/' || (x.continut ->> 'c'))::text, ',') FROM t_lot1 x), 'true',
+  'P u = calea relativa /chat/c/<chat> (fara domeniu), pe fiecare notificare');
 SELECT pg_temp.egal((SELECT q.stare || '/' || q.rezultat FROM public.chat_push_coada q WHERE q.mesaj_id = pg_temp.g('m1')::bigint AND q.abonament_id = pg_temp.g('g1')::bigint),
   'anulat/nu_mai_e_destinatar', 'P G iesit din chat: sarcina anulata');
 SELECT pg_temp.egal((SELECT string_agg(DISTINCT q.stare || '/' || q.rezultat, ',') FROM public.chat_push_coada q JOIN public.chat_messages m ON m.id = q.mesaj_id WHERE m.content = 'lot 3'),
@@ -412,6 +414,32 @@ SELECT pg_temp.egal((SELECT count(*)::text FROM public.chat_push_abonamente WHER
 SELECT pg_temp.egal((SELECT count(*)::text FROM public.chat_push_abonamente WHERE id = pg_temp.g('l2b')::bigint), '1', 'L2 alt esec (400): abonamentul ramane');
 SELECT pg_temp.egal((SELECT count(*)::text FROM public.chat_push_abonamente WHERE id = pg_temp.g('l2c')::bigint), '1', 'L2 abonament reinnoit dupa 410: ramane');
 SELECT pg_temp.egal((SELECT count(*)::text FROM public.chat_push_abonamente WHERE id = pg_temp.g('l2d')::bigint), '0', 'L2 abonament marcat expirat (fara sarcini): sters de plasa');
+-- L3 (constatarea r2): abonament SARIT de plasa (pe clona: blocat de alta sesiune, SKIP LOCKED; aici, intr-o singura sesiune, un trigger de
+-- proba BEFORE DELETE care refuza in tacere stergerea lui) cu o dovada 404 / 410 mai veche de 3 zile: dovada ramane; dupa ce abonamentul nu
+-- mai e sarit, plasa il sterge pe baza ei. Trigger-ul e doar in tranzactia testului (ROLLBACK la final).
+SELECT pg_temp.ca('c313a000-0000-4000-8000-000000000003', 'authenticated');
+SELECT pg_temp.tine('l3', pg_temp.v($$SELECT public.fn_chat_push_aboneaza('https://fcm.googleapis.com/fcm/send/test313a-L3', repeat('A', 87), repeat('a', 22), repeat('K', 87))::text$$));
+SELECT pg_temp.ca(NULL, 'postgres');
+CREATE FUNCTION pg_temp.t313a_sare() RETURNS trigger LANGUAGE plpgsql AS $t$
+BEGIN
+  IF OLD.id::text = current_setting('c313a.sare', true) THEN RETURN NULL; END IF;
+  RETURN OLD;
+END $t$;
+CREATE TRIGGER t313a_sare BEFORE DELETE ON public.chat_push_abonamente FOR EACH ROW EXECUTE FUNCTION pg_temp.t313a_sare();
+SELECT set_config('c313a.sare', pg_temp.g('l3'), true);
+UPDATE public.chat_push_abonamente SET actualizat_la = now() - interval '5 days' WHERE id = pg_temp.g('l3')::bigint;
+INSERT INTO public.chat_push_coada (mesaj_id, abonament_id, stare, rezultat, terminat_la) VALUES
+  (pg_temp.g('m1')::bigint, pg_temp.g('l3')::bigint, 'esuat', 'abonament_expirat', now() - interval '4 days');
+SELECT public.fn_chat_push_plasa();
+SELECT pg_temp.egal((SELECT count(*)::text FROM public.chat_push_abonamente WHERE id = pg_temp.g('l3')::bigint)
+  || '/' || (SELECT count(*)::text FROM public.chat_push_coada WHERE abonament_id = pg_temp.g('l3')::bigint AND stare = 'esuat' AND rezultat = 'abonament_expirat'),
+  '1/1', 'L3 abonament sarit de plasa: dovada 404 / 410 de 4 zile ramane in coada');
+SELECT set_config('c313a.sare', '', true);
+SELECT public.fn_chat_push_plasa();
+SELECT pg_temp.egal((SELECT count(*)::text FROM public.chat_push_abonamente WHERE id = pg_temp.g('l3')::bigint)
+  || '/' || (SELECT count(*)::text FROM public.chat_push_coada WHERE abonament_id = pg_temp.g('l3')::bigint),
+  '0/0', 'L3 la rularea urmatoare: abonamentul sters pe baza dovezii (dovada pleaca odata cu el)');
+DROP TRIGGER t313a_sare ON public.chat_push_abonamente;
 
 -- ================================================================ X: proba ============================================================
 SELECT pg_temp.ca('c313a000-0000-4000-8000-000000000003', 'authenticated');

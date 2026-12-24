@@ -347,10 +347,11 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
 $fn$;
 
 -- Continutul notificarii pentru (mesaj, destinatar): minim. v = versiunea formei; c = chat; m = mesaj; t = titlul (numele chat-ului);
--- b = textul ("Mesaj nou de la <prenume>" sau, doar cu setarea pornita, "<prenume>: <inceputul mesajului>"); n = necitite (iconita).
+-- b = textul ("Mesaj nou de la <prenume>" sau, doar cu setarea pornita, "<prenume>: <inceputul mesajului>"); n = necitite (iconita);
+-- u = calea RELATIVA a conversatiei (/chat/c/<id>), fara domeniu: sw.js o deschide pe originea lui (chat.gazpet.ro sau ERP-ul).
 CREATE FUNCTION public.fn_chat_push_continut(p_mesaj_id bigint, p_user uuid) RETURNS jsonb
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
-  SELECT jsonb_build_object('v', 1, 'c', m.chat_id, 'm', m.id,
+  SELECT jsonb_build_object('v', 1, 'c', m.chat_id, 'm', m.id, 'u', '/chat/c/' || m.chat_id::text,
     't', left(coalesce(nullif(btrim(c.name), ''), 'Chat Web Gazpet'), 80),
     'b', CASE WHEN coalesce(s.arata_text, false)
               THEN left(public.fn_chat_push_prenume(p.name) || ': '

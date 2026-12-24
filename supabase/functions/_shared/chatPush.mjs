@@ -161,7 +161,8 @@ export async function proceseazaCoada({ rpc, vapid, detalii, fetchFn, token, acu
   return total
 }
 
-const CONTINUT_PROBA = { v: 1, proba: true, t: 'Chat Gazpet', b: 'Notificările merg pe acest dispozitiv.', n: 0 }
+// u = calea relativa (fara domeniu): sw.js o deschide pe originea lui, ca la mesaje (/chat/c/<id>)
+const CONTINUT_PROBA = { v: 1, proba: true, u: '/chat/', t: 'Chat Gazpet', b: 'Notificările merg pe acest dispozitiv.', n: 0 }
 
 // intrarea: deps = { env, server: { rpc } (service_role), caUtilizator(auth) -> { rpc }, detalii, fetchFn, uuid, acum }
 export async function trateaza(req, deps) {

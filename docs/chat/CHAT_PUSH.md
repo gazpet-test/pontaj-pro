@@ -25,7 +25,9 @@ nearhivat, cont activ (`fn_chat_utilizator_activ`). Owner-ul ERP care nu e membr
 `fn_chat_push_destinatar`) se aplică la punerea în coadă ȘI din nou la trimitere (cine a ieșit între timp nu mai primește).
 
 **Conținutul** (minim): titlul = numele chat-ului; textul = „Mesaj nou de la <prenume>”, FĂRĂ textul mesajului. Opțiunea pe utilizator
-„arată textul” (`fn_chat_push_setari`) pune începutul mesajului (cel mult 160 de caractere). Plus numărul de necitite pentru iconiță.
+„arată textul” (`fn_chat_push_setari`) pune începutul mesajului (cel mult 160 de caractere). Plus numărul de necitite pentru iconiță și
+calea RELATIVĂ a conversației (`u` = `/chat/c/<id>`, fără domeniu): `sw.js` o deschide pe originea lui (chat.gazpet.ro sau ERP-ul).
+Forma (v = 1): `{ v, c: chat, m: mesaj, u, t: titlu, b: text, n: necitite }`; proba: `{ v, proba: true, u: '/chat/', t, b, n: 0 }`.
 
 **Reluări**: 429 / 5xx / timeout / rețea = din nou după 30 s, 2, 10, 30, 60 min (sau `Retry-After`, cel mult 1 oră), cel mult 5 încercări;
 404 / 410 = abonamentul expirat: sarcina rămâne „eșuat / abonament_expirat” (dovada), abonamentul e marcat dacă nu e ocupat și oricum șters
@@ -39,8 +41,8 @@ cu JWT-ul omului, doar versiunea testată) și clientul primește 410 (își fac
 |---|---|---|
 | `CHAT_PUSH_SECRET` | Vault (înainte de migrare; migrarea refuză fără el) | `select vault.create_secret(encode(extensions.gen_random_bytes(32), 'hex'), 'CHAT_PUSH_SECRET', 'apelul BD -> edge chat-push');` |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | Edge Secrets | `npx web-push@3.6.7 generate-vapid-keys --json` (publicKey -> PUBLIC, privateKey -> PRIVATE) |
-| `VAPID_SUBJECT` | Edge Secrets | o adresă de contact a firmei, forma `mailto:adresa@domeniu` |
-| `CHAT_PUSH_ORIGINE` | Edge Secrets | originea aplicației (adresa ERP-ului), pentru CORS; listă separată prin virgulă |
+| `VAPID_SUBJECT` | Edge Secrets | contactul serviciului (NU o adresă personală): `https://chat.gazpet.ro` (sau o căsuță generică a firmei, `mailto:...`) |
+| `CHAT_PUSH_ORIGINE` | Edge Secrets | originile din care clientul cheamă edge-ul (CORS), separate prin virgulă: `https://chat.gazpet.ro,https://pontaj-pro-sooty.vercel.app` |
 
 Cheia publică VAPID ajunge la client prin edge (`{ actiune: 'config' }`), fără rebuild. La schimbarea cheilor VAPID, clientul se reabonează
 singur la pornire (abonamentele cu cheia veche sunt anulate la trimitere, `cheie_veche`). Rotirea `CHAT_PUSH_SECRET`: ca la celelalte

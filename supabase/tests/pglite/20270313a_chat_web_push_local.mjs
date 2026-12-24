@@ -259,7 +259,8 @@ const MUTANTI = [
   ['proba_expirat pe abonamentul altuia', () => inloc(fn('fn_chat_push_proba_expirat'), 'WHERE a.id = p_id AND a.user_id = v_uid AND', 'WHERE a.id = p_id AND')],
   ['proba_expirat fara versiune', () => inloc(fn('fn_chat_push_proba_expirat'), ' AND a.actualizat_la = p_versiune;', ';')],
   ['proba_expirat data edge-ului (service_role)', () => 'GRANT EXECUTE ON FUNCTION public.fn_chat_push_proba_expirat(bigint, timestamptz) TO service_role'],
-  // (plasa care curata si o dovada 404 / 410 inca valabila: intr-o singura sesiune abonamentul e sters inainte -> se dovedeste pe clona, 2c)
+  // plasa care curata si o dovada 404 / 410 inca valabila (constatarea r2): testul SQL L3 simuleaza abonamentul sarit cu un trigger de proba
+  ['plasa curata dovada 404 / 410 inca valabila', () => taie(fn('fn_chat_push_plasa'), "\n       AND NOT (q.stare = 'esuat' AND q.rezultat = 'abonament_expirat'", 'q.terminat_la >= x.actualizat_la))')],
   ['setare NULL acceptata', () => inloc(fn('fn_chat_push_setari'), 'IF p_arata_text IS NULL THEN', 'IF false THEN').replace('VALUES (v_uid, p_arata_text)', 'VALUES (v_uid, coalesce(p_arata_text, false))')],
   ['prenume = tot numele', () => inloc(fn('fn_chat_push_prenume'), "CASE WHEN strpos(x.n, ' ') > 0 THEN substr(x.n, strpos(x.n, ' ') + 1) ELSE x.n END", 'x.n')],
   ['coada citita de authenticated', () => 'GRANT SELECT ON public.chat_push_coada TO authenticated'],
