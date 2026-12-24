@@ -4,12 +4,12 @@
 // dreapta conversația; sub 760 px o singură coloană (lista SAU conversația, cu ← înapoi).
 // Același motor (chatMotor.js) și aceleași componente (ChatComponente.jsx) ca panoul din ERP.
 // ════════════════════════════════════════════════════════════════════════════
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { useMatch, useNavigate, Navigate } from 'react-router-dom'
 import { useMotorChat, usePrezenta } from './useMotorChat.js'
 import { ListaConversatii, CorpConversatie, AvatarChat, Avatar } from './ChatComponente.jsx'
 import { AdminChatModal, NewChatModal } from './ChatModale.jsx'
-import { useInstalare, PasiInstalare } from './chatInstalare.jsx'
+import { useInstalare, PasiInstalare, BandaInstalare, MesajGata } from './chatInstalare.jsx'
 import { legaturaErp } from './chatHost.js'
 import { Marca } from './chatTema.jsx'
 import { useZonaVizibila, stilZona } from './zonaVizibila.js'
@@ -93,6 +93,9 @@ export default function ChatWebPagina({ uid, nume, T, tema, comutaTema, onIesire
     if (Notification.permission !== 'denied') setNotificari((await Notification.requestPermission()) === 'granted')
   }
   const instaleaza = async () => { if (!(instalare.poate && await instalare.instaleaza())) setPasi(true) }
+  const inchidePasi = useCallback(() => setPasi(false), [])
+  // instalată (appinstalled / acceptată): pașii nu mai au rost, rămâne doar mesajul „Gata”
+  useEffect(() => { if (instalare.gata) setPasi(false) }, [instalare.gata])
 
   if (!potrivire && !peRadacina) return <Navigate to="/" replace />
 
@@ -115,7 +118,8 @@ export default function ChatWebPagina({ uid, nume, T, tema, comutaTema, onIesire
             <ButonIcon T={T} titlu={tema === 'inchisa' ? 'Temă deschisă' : 'Temă închisă'} onClick={comutaTema}>{tema === 'inchisa' ? '☀️' : '🌙'}</ButonIcon>
             {!instalare.instalata && <ButonIcon T={T} titlu="Instalează pe calculator / telefon" onClick={instaleaza}>📲</ButonIcon>}
           </div>
-          <ListaConversatii st={st} activId={idDeschis} mobil={mobil} T={T} onAlege={id => navigate(`/c/${id}`)} />
+          <ListaConversatii st={st} activId={idDeschis} mobil={mobil} T={T} onAlege={id => navigate(`/c/${id}`)}
+            subCautare={instalare.arataBanda ? <BandaInstalare T={T} onInstaleaza={instaleaza} onAmana={instalare.amana} /> : null} />
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px', paddingBottom: mobil ? 'calc(8px + env(safe-area-inset-bottom))' : 8, borderTop: `1px solid ${T.border}`, background: T.antet }}>
             <Avatar name={nume || '?'} userId={uid} size={30} T={T} />
             <div style={{ flex: 1, minWidth: 0, fontSize: 13, color: T.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{nume || 'Contul tău'}</div>
@@ -189,7 +193,8 @@ export default function ChatWebPagina({ uid, nume, T, tema, comutaTema, onIesire
       {chatNou && (
         <NewChatModal motor={motor} onClose={() => setChatNou(false)} onCreated={id => { setChatNou(false); navigate(`/c/${id}`) }} />
       )}
-      {pasi && <PasiInstalare T={T} onInchide={() => setPasi(false)} />}
+      {pasi && <PasiInstalare T={T} onInchide={inchidePasi} />}
+      {instalare.gata && <MesajGata T={T} onInchide={instalare.inchideGata} />}
     </div>
   )
 }

@@ -86,7 +86,8 @@ export function AvatarChat({ chat, size = 46, T = PALETA_INCHISA }) {
 }
 
 // ─── lista conversațiilor (căutare + Toate / Necitite) ───────────────────────
-export function ListaConversatii({ st, activId, onAlege, mobil, T = PALETA_INCHISA }) {
+// subCautare: element opțional sub căutare și filtre (pagina Chat Web pune aici banda „Instalează”; panoul ERP nu-l folosește)
+export function ListaConversatii({ st, activId, onAlege, mobil, T = PALETA_INCHISA, subCautare = null }) {
   const [cautare, setCautare] = useState('')
   const [filtru, setFiltru] = useState('toate')
   const q = cautare.trim().toLowerCase()
@@ -106,6 +107,7 @@ export function ListaConversatii({ st, activId, onAlege, mobil, T = PALETA_INCHI
                 borderRadius: 16, padding: '4px 13px', fontSize: 12.5, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>{t}</button>
           ))}
         </div>
+        {subCautare}
       </div>
       <div style={{ flex: 1, overflowY: 'auto', position: 'relative', background: T.fundalLista }}>
         {st.chatsEroare && (
