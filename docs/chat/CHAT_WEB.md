@@ -76,3 +76,65 @@ Calea server (functiile ERP, `service_role`) nu trece prin garzile clientului.
 - `fn_chat_creeaza` nu are cheie anti-dublura: un dublu click poate crea doua grupuri (ecranul blocheaza butonul).
 - Fara limita de ritm la crearea grupurilor; textul mesajelor sterse logic ramane citibil pentru membri prin API.
 - Linkurile semnate deja emise pentru poze raman valabile pana expira (1 ora).
+
+## Documente la agrafa (migrarea 20270314a, NEAPLICATA)
+
+Cererea: la agrafa, pe langa poza, documente (PDF, Word, Excel etc.). v1 = un document pe mesaj; pozele raman neatinse.
+
+- **Alegerea: tabel separat `public.chat_documente`** (nu coloane noi pe `chat_messages`): `chat_messages` si functiile `fn_chat_*`
+  raman exact ca dupa 20270312a, deci 20270314a nu schimba amprenta pe care o cere 20270313a (notificarile) si cele doua se pot
+  aplica in orice ordine. Randul: `chat_id`, `mesaj_id` (unic), `cale` (unica), `nume` (curatat, 1..200), `extensie`, `mime`, `marime`.
+- **Bucket privat `chat-documente`**, maxim 25 MB, lista POZITIVA: pdf, doc, docx, xls, xlsx, ppt, pptx, odt, ods, csv, txt, dwg, dxf,
+  zip (tipul MIME e cel canonic al extensiei, `fn_chatdoc_mime`). Nu: html, svg, js, exe, docm / xlsm etc. Calea: `<chat_id>/<uuid>.<ext>`.
+- **Numele**: text simplu, fara cai (se pastreaza ce e dupa ultimul `/` sau `\`), fara caractere de control sau de directie (bidi),
+  fara `<>:"|?*`, spatii comasate, maxim 200; extensia numelui = extensia fisierului. Cazurile comune JS / SQL: `src/chat/chatDocumente.cazuri.js`.
+
+### Contractul cu ecranul
+
+1. Incarcarea: fisierul brut, cu `Content-Type` = tipul canonic al extensiei, in `chat-documente/<chat_id>/<uuid>.<ext>` (doar membrii
+   chat-ului pot incarca; fisierul e al celui care il incarca).
+2. Trimiterea: `rpc('fn_chatdoc_trimite', { p_chat_id, p_cale, p_nume, p_client_id, p_reply_to_id })` -> id-ul mesajului. Serverul verifica
+   ca fisierul exista, e incarcat de autor in acel chat, are marimea si tipul permise; scrie mesajul (`📎 nume`, apare asa in lista de
+   chat-uri, notificari si clientii vechi) si randul documentului in aceeasi tranzactie.
+   Reluarea cu aceeasi cheie `client_id` si acelasi fisier intoarce acelasi mesaj (idempotent).
+3. Citirea: `chat_documente` filtrat pe `mesaj_id`; descarcarea = link semnat scurt, cerut la apasare.
+
+Erori: `42501 CHAT_ACCES_REFUZAT` (nu e membru / fisierul nu e al lui), `PT400 CHAT_DOC_*` (cale, tip, nume, marime invalide;
+`CHAT_DOC_PREA_MARE`), `PT409 CHAT_DOC_NEINCARCAT` (fisierul nu e in bucket), `23505 CHAT_CHEIE_REFOLOSITA` (aceeasi cheie pe alt fisier)
+sau `CHAT_DOC_DEJA_TRIMIS` (fisierul e deja intr-un mesaj). Fara functie / tabel (migrarea neaplicata) ecranul arata
+„Document: indisponibil deocamdata”.
+
+### Cine ce poate (documente)
+
+| Actiune | Cine |
+|---|---|
+| Incarcare fisier | membru curent al chat-ului |
+| Trimitere mesaj cu document | autorul fisierului, membru curent (prin `fn_chatdoc_trimite`; tabelul nu are drept de scriere pentru clienti) |
+| Citire rand / fisier trimis | membrii curenti + owner-ul aplicatiei (ca la poze); mesaj sters = fisier inaccesibil |
+| Citire fisier netrimis | doar cel care l-a incarcat, cat e membru |
+| Stergere fisier | doar cel care l-a incarcat si doar cat NU e trimis (anulare) |
+| Modificare fisier | nimeni |
+
+### Probe
+
+- Test SQL (roluri reale, tranzactie anulata, peste 80 de verificari): `supabase/tests/20270314a_chat_documente.test.sql`, pe clona cu
+  `SET clona.da = 'da'`.
+- Proba locala (PGlite): `node supabase/tests/pglite/20270314a_chat_documente_local.mjs` (aplicare + test + amprenta 312a neschimbata,
+  revenire / refuzuri / reaplicare, mutanti, paritate JS / SQL).
+- Statice: `npx vitest run supabase/tests/20270314a_chat_documente_migrare.test.js`.
+- Clona prin runner (CRLF nu conteaza, iesirea psql e curatata de CR): `CHATDOC_CLONA=da supabase/tests/20270314a_chat_documente_clona.sh
+  <dosar_jurnal> <system_identifier> [host] [port]` (aplicare, test, a doua aplicare = 11, revenire = starea de pornire, reaplicare,
+  doua sesiuni simultane pe aceeasi cheie si pe acelasi fisier, curatare). Starea: `supabase/tests/20270314a_chat_documente_stare.sql`.
+
+### Ordinea
+
+20270312a aplicata -> 20270313a si 20270314a in orice ordine. Revenirea 20270314a refuza daca exista documente trimise sau fisiere in
+bucket (decizie separata de curatare) si se face inaintea revenirii 20270312a.
+
+### Riscuri ramase (documente)
+
+- Fisierele mesajelor sterse raman in bucket, necitibile; curatarea lor e o decizie separata.
+- Linkurile semnate deja emise raman valabile pana expira (scurte, cerute la apasare).
+- Owner-ul aplicatiei poate citi documentele (ca la poze).
+- Daca autorul isi sterge fisierul exact in timp ce trimite, mesajul poate ramane fara fisier (doar la el).
+- O incarcare intrerupta se reia de la zero (fara incarcare pe bucati in v1).
