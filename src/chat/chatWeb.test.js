@@ -24,13 +24,15 @@ describe('adresa proprie a chat-ului (chatHost.js)', () => {
   it('adresa aleasă e chat.gazpet.ro; pe alt host (previzualizare, local) nimic nu se redirecționează', () => {
     expect(HOST_CHAT).toBe('chat.gazpet.ro')
     expect(CALE_CHAT).toBe('/chat/')
-    expect(legaturaChat()).toBe('https://chat.gazpet.ro/chat/')
-    expect(legaturaChat('')).toBe('/chat/')
+    expect(legaturaChat(loc(ERP, '/hr', '?t=1'))).toBe('https://chat.gazpet.ro/chat/')
+    expect(legaturaChat(loc(ERP), '')).toBe('/chat/')
+    expect(legaturaChat(null)).toBe('/chat/')
     for (const h of ['pontaj-abc-proiect.vercel.app', 'localhost']) for (const c of ['/', '/hr', '/chat/', '/chat/c/4']) {
       expect(tintaRadacinaHostChat(loc(h, c))).toBeNull()
       expect(tintaErpDeLaHostChat(loc(h, c))).toBeNull()
       expect(tintaChatDeLaErp(loc(h, c))).toBeNull()
       expect(legaturaErp(loc(h, c))).toBe('/')
+      expect(legaturaChat(loc(h, c))).toBe('/chat/')
     }
   })
   it('chat-ul deschis pe domeniul ERP → aceeași conversație pe adresa proprie; fără adresă aleasă rămâne pe loc', () => {
@@ -58,14 +60,23 @@ describe('adresa proprie a chat-ului (chatHost.js)', () => {
     expect(tintaRadacinaHostChat(null, H)).toBeNull()
   })
   it('legăturile: din ERP spre chat pe adresa proprie; din chat spre ERP pe domeniul principal', () => {
-    expect(legaturaChat(H)).toBe(`https://${H}/chat/`)
+    expect(legaturaChat(loc(ERP), H)).toBe(`https://${H}/chat/`)
     expect(legaturaErp(loc(H, '/chat/'), H)).toBe(`${ORIGINE_ERP}/`)
     expect(legaturaErp(loc('erp.exemplu.test', '/chat/'), H)).toBe('/')
   })
   it('main.jsx folosește garda înainte să pornească ERP-ul', () => {
     const m = readFileSync(rad('src/main.jsx'), 'utf8')
     expect(m).toContain("import { tintaRadacinaHostChat, tintaErpDeLaHostChat } from './chat/chatHost.js'")
-    expect(m).toContain('const tintaErp = tintaRedirectHostPublic(window.location) || tintaRadacinaHostChat(window.location) || tintaErpDeLaHostChat(window.location)')
+    expect(m).toContain('const tintaErp = tintaRedirectHostPublic(window.location) || tintaHostChat')
+    // codul portalului / tokenul semnăturii: ținta se ia înainte de curățarea adresei, altfel s-ar pierde la mutare
+    const t = m.indexOf('const tintaHostChat = tintaRadacinaHostChat(window.location) || tintaErpDeLaHostChat(window.location)')
+    expect(t).toBeGreaterThan(0)
+    expect(t).toBeLessThan(m.indexOf('
+preiaCodDinAdresa('))
+    expect(t).toBeLessThan(m.indexOf('
+preiaTokenSemnatura('))
+    expect(tintaErpDeLaHostChat(loc(HOST_CHAT, '/portal', '', '#cod=abc'))).toBe(`${ORIGINE_ERP}/portal#cod=abc`)
+    expect(tintaErpDeLaHostChat(loc(HOST_CHAT, '/s', '', '#tok'))).toBe(`${ORIGINE_ERP}/s#tok`)
     const c = readFileSync(rad('src/chat/chatMain.jsx'), 'utf8')
     expect(c.indexOf('tintaChatDeLaErp(window.location)')).toBeGreaterThan(0)
     expect(c.indexOf('tintaChatDeLaErp(window.location)')).toBeLessThan(c.indexOf('ReactDOM.createRoot'))

@@ -13,6 +13,11 @@ import { preiaCodDinAdresa } from './portal/portalIntrareLogica.js'
 import { preiaTokenSemnatura } from './semnaturaPreluare.js'
 import { tintaRadacinaHostChat, tintaErpDeLaHostChat } from './chat/chatHost.js'
 
+// Chat Web Gazpet: pe adresa proprie a chat-ului (src/chat/chatHost.js, HOST_CHAT), „/” duce la /chat/, iar căile ERP-ului pe domeniul
+// principal. Ținta se calculează AICI, înainte ca preluările de mai jos să șteargă codul / tokenul din adresă (altfel s-ar pierde la mutare);
+// rămâne doar în memorie, iar mutarea se face mai jos, cu adresa curată pentru telemetrie.
+const tintaHostChat = tintaRadacinaHostChat(window.location) || tintaErpDeLaHostChat(window.location)
+
 // Portal angajat F1d: codul de activare din adresa QR (/portal#cod=…) se preia în memorie și se ȘTERGE din adresă ÎNAINTEA telemetriei
 // (Sentry.init de mai jos vede deja adresa curată: codul nu ajunge în tranzacții, breadcrumb-uri, istoric sau Referer)
 preiaCodDinAdresa(window.location, window.history)
@@ -41,9 +46,8 @@ Sentry.init({
 })
 
 // A doua barieră după regula din vercel.json: cale ERP pe host-ul public → domeniul principal, fără să pornească aplicația.
-// Chat Web Gazpet: pe adresa proprie a chat-ului (src/chat/chatHost.js, HOST_CHAT), „/” duce la /chat/, iar căile ERP-ului pe domeniul principal,
-// fără să pornească ERP-ul.
-const tintaErp = tintaRedirectHostPublic(window.location) || tintaRadacinaHostChat(window.location) || tintaErpDeLaHostChat(window.location)
+// Pe adresa chat-ului: ținta calculată sus, tot fără să pornească ERP-ul.
+const tintaErp = tintaRedirectHostPublic(window.location) || tintaHostChat
 const pePublic = window.location.hostname.toLowerCase() === HOST_PUBLIC_REDARI
 
 // PWA: service worker doar în producție (în dev ar încurca hot-reload-ul); nu pe host-ul public Redări

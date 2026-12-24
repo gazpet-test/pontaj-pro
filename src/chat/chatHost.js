@@ -39,8 +39,8 @@ export function tintaChatDeLaErp(loc, host = HOST_CHAT) {
   return `https://${normal(host)}${cale}${coada(loc)}`
 }
 
-/** legătura din panoul ERP spre chat: pe adresa proprie dacă există, altfel /chat/ pe aceeași adresă */
-export const legaturaChat = (host = HOST_CHAT) => (normal(host) ? `https://${normal(host)}${CALE_CHAT}` : CALE_CHAT)
+/** legătura din panoul ERP spre chat: din ERP-ul de producție pe adresa proprie; din previzualizare / local /chat/ pe aceeași adresă */
+export const legaturaChat = (loc, host = HOST_CHAT) => tintaChatDeLaErp({ hostname: loc?.hostname, pathname: CALE_CHAT }, host) || CALE_CHAT
 
 /** legătura din chat spre ERP: pe adresa proprie a chat-ului ERP-ul e pe domeniul principal; altfel „/” pe aceeași adresă */
 export const legaturaErp = (loc, host = HOST_CHAT) => (esteHostChat(loc, host) ? `${ORIGINE_ERP}/` : '/')
