@@ -109,7 +109,6 @@ END $pre$;
 
 DROP POLICY chat_documente_obiecte_citire ON storage.objects;
 DROP POLICY chat_documente_obiecte_incarcare ON storage.objects;
-DROP POLICY chat_documente_obiecte_stergere ON storage.objects;
 DROP POLICY chat_documente_r_citire ON storage.objects;
 DROP POLICY chat_documente_r_incarcare ON storage.objects;
 DROP POLICY chat_documente_r_modificare ON storage.objects;

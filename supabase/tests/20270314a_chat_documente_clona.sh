@@ -15,9 +15,9 @@
 #          exact un mesaj si un document;
 #      2b. acelasi fisier, alta cheie: A trimite si tine; B trimite acelasi fisier cu alta cheie -> asteapta; A comite -> B = 23505, iar
 #          mesajul lui B NU ramane (totul intr-o tranzactie);
-#      2c. trimitere, apoi stergere: A trimite si tine; B sterge fisierul (DELETE prin politici, ca Storage) -> asteapta; A comite -> B sterge
-#          0 randuri, fisierul ramane (mesajul nu ramane fara fisier);
-#      2d. stergere, apoi trimitere: A sterge fisierul netrimis si tine; B il trimite -> asteapta; A comite -> B = PT409, niciun mesaj nou.
+#      2c. clientii nu sterg fisiere: autorul, ca authenticated (cu permisiunea de stergere a sesiunii, ca Storage), incearca sa stearga un
+#          fisier trimis si unul netrimis -> 0 randuri, ambele raman (nicio politica de stergere; serializarea trimitere / stergere nu mai e
+#          necesara, iar stergerea efectiva din serviciul Storage nu poate trece pe langa un lacat).
 #   3. curatarea (aceeasi functie si la eroare / intrerupere): opreste sesiunile proprii, sterge DOAR randurile cu RUN (documente, mesaje, fisiere,
 #      chat, conturi), revine daca migrarea e aplicata si sterge istoricul DOAR dupa o revenire verificata (cod 0, tabelul disparut, starea de
 #      pornire). Revenire picata = istoricul ramane, iesire 3.
@@ -160,7 +160,6 @@ sterge(){ echo "SELECT set_config('storage.allow_delete_query', 'true', true) \\
 WITH d AS (DELETE FROM storage.objects WHERE bucket_id = 'chat-documente' AND name = '$CX/$1.pdf' RETURNING 1) SELECT 'STERSE ' || count(*) FROM d;"; }
 exista(){ q -c "SELECT count(*) FROM storage.objects WHERE bucket_id = 'chat-documente' AND name = '$CX/$1.pdf'"; }
 b_rand(){ curat "$J/b_$1.out" | grep -m1 "^$2 " | cut -d' ' -f2; }
-K4="f314a000-0000-4000-8002-${RUN}000004"; K5="f314a000-0000-4000-8002-${RUN}000005"
 a_porneste(){ coproc SA { PGAPPNAME=$APP_A psql -X -q -At -v ON_ERROR_STOP=0 -h "$H" -p "$P" -U postgres -d postgres -f - 2>&1 1>>"$J/a.out"; }
   AIN=${SA[1]}; AOUT=${SA[0]}; APID=$SA_PID; PIDS+=("$APID"); }
 a_trimite(){ local m=$1 l; shift; REZ=TIMEOUT; printf '%s\n' "$@" '\warn '"$m"' :SQLSTATE' >&"$AIN"
@@ -200,31 +199,15 @@ wait "$BPID"; PIDS=("${PIDS[@]/$BPID}"); curat "$J/b_2b.out" >> "$LOG"
 [ "$(q -c "SELECT count(*) FROM public.chat_messages WHERE client_id = '$K3'")" = 0 ] || pica "2b: mesajul lui B a ramas"
 log "   ok 2b: 23505, mesajul lui B anulat; 2 mesaje / 2 documente"
 
-log "2c. trimitere tinuta, apoi stergerea fisierului: stergerea asteapta si nu sterge nimic"
-a_porneste; a_trimite PAS_A5 "BEGIN;" "$CA" "$(trimite "$F3" "$K4")"
-[ "$REZ" = 00000 ] || pica "2c: A nu a trimis ($REZ)"
-b_ruleaza 2c "$(sterge "$F3")" & BPID=$!; PIDS+=("$BPID")
-asteapta_b || pica "2c: stergerea lui B nu asteapta lacatul caii"
-a_trimite PAS_A6 "COMMIT;"; [ "$REZ" = 00000 ] || pica "2c: COMMIT-ul lui A ($REZ)"
-a_inchide
-wait "$BPID"; PIDS=("${PIDS[@]/$BPID}"); curat "$J/b_2c.out" >> "$LOG"
-[ "$(b_cod 2c)" = 00000 ] && [ "$(b_rand 2c STERSE)" = 0 ] || pica "2c: B: cod $(b_cod 2c), sterse $(b_rand 2c STERSE); asteptat 00000 si 0"
-[ "$(exista "$F3")" = 1 ] || pica "2c: fisierul mesajului trimis a disparut"
-[ "$(numara)" = 3/3 ] || pica "2c: mesaje / documente = $(numara), asteptat 3/3"
-log "   ok 2c: 0 sterse, fisierul ramane; 3 mesaje / 3 documente"
-
-log "2d. stergere tinuta, apoi trimiterea fisierului: trimiterea asteapta si primeste PT409"
-a_porneste; a_trimite PAS_A7 "BEGIN;" "$CA" "$(sterge "$F4")"
-[ "$REZ" = 00000 ] || pica "2d: A nu a sters ($REZ)"
-b_ruleaza 2d "$(trimite "$F4" "$K5")" & BPID=$!; PIDS+=("$BPID")
-asteapta_b || pica "2d: trimiterea lui B nu asteapta lacatul caii"
-a_trimite PAS_A8 "COMMIT;"; [ "$REZ" = 00000 ] || pica "2d: COMMIT-ul lui A ($REZ)"
-a_inchide
-curat "$J/a.out" | grep -q '^STERSE 1$' || pica "2d: stergerea lui A nu a sters fisierul"
-wait "$BPID"; PIDS=("${PIDS[@]/$BPID}"); curat "$J/b_2d.out" >> "$LOG"
-[ "$(b_cod 2d)" = PT409 ] || pica "2d: B a primit $(b_cod 2d), asteptat PT409"
-[ "$(exista "$F4")" = 0 ] && [ "$(numara)" = 3/3 ] || pica "2d: fisier $(exista "$F4"), mesaje / documente $(numara); asteptat 0 si 3/3"
-log "   ok 2d: PT409, niciun mesaj fara fisier; 3 mesaje / 3 documente"
+log "2c. clientii nu sterg fisiere: autorul nu sterge nici fisierul trimis, nici pe cel netrimis"
+b_ruleaza 2c1 "$(sterge "$F1")"
+b_ruleaza 2c2 "$(sterge "$F3")"
+curat "$J/b_2c1.out" >> "$LOG"; curat "$J/b_2c2.out" >> "$LOG"
+[ "$(b_cod 2c1)" = 00000 ] && [ "$(b_rand 2c1 STERSE)" = 0 ] || pica "2c: fisierul trimis: cod $(b_cod 2c1), sterse $(b_rand 2c1 STERSE); asteptat 00000 si 0"
+[ "$(b_cod 2c2)" = 00000 ] && [ "$(b_rand 2c2 STERSE)" = 0 ] || pica "2c: fisierul netrimis: cod $(b_cod 2c2), sterse $(b_rand 2c2 STERSE); asteptat 00000 si 0"
+[ "$(exista "$F1")" = 1 ] && [ "$(exista "$F3")" = 1 ] && [ "$(exista "$F4")" = 1 ] || pica "2c: un fisier a disparut ($(exista "$F1") / $(exista "$F3") / $(exista "$F4"))"
+[ "$(numara)" = 2/2 ] || pica "2c: mesaje / documente = $(numara), asteptat 2/2"
+log "   ok 2c: 0 sterse, fisierele raman; 2 mesaje / 2 documente"
 
 # ---------- 3. curatarea (fixture, revenire verificata, apoi istoricul) ----------
 log "3. curatarea: fixture, revenire, istoric"
