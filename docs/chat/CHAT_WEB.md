@@ -64,7 +64,9 @@ Calea server (functiile ERP, `service_role`) nu trece prin garzile clientului.
 - Functiile de azi ale chat-ului: definitiile EXACTE din productie (`pg_get_functiondef`, base64, cu spatiile de la final de rand) stau in
   `supabase/tests/fixtures/20270312a_chat_functii_exact.txt`. Scheletul de test le creeaza din ele, amprentele migrarii / revenirii vin din
   ele (testul static le compara), migrarea le cere identice octet cu octet, iar revenirea reface `fn_chat_mark_read` din ele si verifica
-  toate cele 7, octet cu octet.
+  toate cele 7, octet cu octet. Amprenta salvata de migrare cuprinde definitia completa a tuturor functiilor chat-ului, deci revenirea
+  refuza (nimic schimbat) si o schimbare facuta dupa aplicare doar in antetul unei functii (ex. COST).
+- Fara dosar de jurnal utilizabil, scriptul de clona scrie motivul doar la consola (stderr), tot cu `[iesire 1]`.
 - Migrarea si revenirea refuza (nimic schimbat) daca RLS-ul nu e activ pe tabelele chat-ului si pe `storage.objects`.
 - Dupa o revenire pe productie, runner-ul refuza aceeasi versiune: o reaplicare acolo cere o versiune noua (decizie separata).
 

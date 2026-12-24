@@ -118,7 +118,9 @@ describe('20270312a chat web: definitiile exacte de azi (fixture)', () => {
 
 describe('20270312a chat web: blocuri si constante', () => {
   it('PIESE / AMPRENTA / DATE / DEF identice in migrare si revenire', () => {
-    for (const b of ['PIESE_CHAT v1', 'AMPRENTA_CHAT v1', 'DATE_CHAT v1', 'DEF_CHAT v1']) expect(bloc(REV, b)).toBe(bloc(MIG, b))
+    for (const b of ['PIESE_CHAT v1', 'AMPRENTA_CHAT v2', 'DATE_CHAT v1', 'DEF_CHAT v1']) expect(bloc(REV, b)).toBe(bloc(MIG, b))
+    // amprenta salvata de migrare (si ceruta de revenire) cuprinde definitia completa a TUTUROR functiilor chat-ului (antetul: COST etc.)
+    expect(bloc(MIG, 'AMPRENTA_CHAT v2')).toContain(`(SELECT string_agg(p.oid::regprocedure::text || ':' || md5(pg_get_functiondef(p.oid)), ',' ORDER BY p.oid::regprocedure::text COLLATE "C")`)
   })
   it('C_INAINTE si C_DUPA identice in migrare si revenire, cu aceleasi chei', () => {
     expect(constanta(REV, 'c_inainte')).toEqual(constanta(MIG, 'c_inainte'))

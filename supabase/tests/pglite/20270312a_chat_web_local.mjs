@@ -61,7 +61,7 @@ async function bazaCuDate() { const db = await bazaChat(); await db.exec(DATE_AZ
 // starea completa: amprenta (piese + drepturi + proprietari), datele, TOATE politicile Storage, stampilele portilor, bucket-urile
 async function stare(db) {
   await db.exec('RESET ROLE'); await db.exec('SET search_path = public, pg_temp')
-  await db.exec(bloc(MIG, 'PIESE_CHAT v1') + bloc(MIG, 'AMPRENTA_CHAT v1') + bloc(MIG, 'DATE_CHAT v1'))
+  await db.exec(bloc(MIG, 'PIESE_CHAT v1') + bloc(MIG, 'AMPRENTA_CHAT v2') + bloc(MIG, 'DATE_CHAT v1'))
   const r = (await db.query(`SELECT pg_temp.chat_web_amprenta() AS a, pg_temp.chat_web_date() AS d,
     (SELECT string_agg(polname || ':' || polcmd::text || ':' || polpermissive::text || ':' || coalesce(pg_get_expr(polqual, polrelid), '-') || ':' || coalesce(pg_get_expr(polwithcheck, polrelid), '-'), ' | ' ORDER BY polname)
        FROM pg_policy WHERE polrelid IN ('storage.objects'::regclass, 'storage.buckets'::regclass)) AS ps,
@@ -159,18 +159,22 @@ if (ruleaza('t2')) {
     // mesajele de proba au atins updated_at al chat-ului 1 (trigger-ul de azi tg_chat_touch_on_message): se reface valoarea din DATE_AZI
     await db.exec(`DELETE FROM public.chat_messages WHERE content = 'raspuns'; UPDATE public.internal_chats SET updated_at = '2026-12-01' WHERE id = 1`)
     // deriva dupa aplicare: o politica scoasa / o functie schimbata / un drept dat = revenirea refuza
-    for (const [nume, sql, undo] of [
+    for (const [nume, sql, undo, re = /20270312a revenire/] of [
       ['politica Storage scoasa', 'DROP POLICY chat_imagini_r_citire ON storage.objects',
         `CREATE POLICY chat_imagini_r_citire ON storage.objects AS RESTRICTIVE FOR SELECT TO anon, authenticated USING ((bucket_id IS DISTINCT FROM 'chat-imagini'::text) OR public.fn_chat_imagine_permis(name, owner_id, 'select'))`],
       ['drept de tabel redat', 'GRANT UPDATE ON public.chat_messages TO authenticated', 'REVOKE UPDATE ON public.chat_messages FROM authenticated; GRANT UPDATE (content, edited_at, deleted) ON public.chat_messages TO authenticated'],
       ['EXECUTE dat lui anon', 'GRANT EXECUTE ON FUNCTION public.fn_chat_creeaza(text, text, text, uuid[]) TO anon', 'REVOKE EXECUTE ON FUNCTION public.fn_chat_creeaza(text, text, text, uuid[]) FROM anon'],
-      ['comentariul amprentei sters', 'COMMENT ON FUNCTION public.fn_chat_creeaza(text, text, text, uuid[]) IS NULL', null],
+      // deriva doar de antet (corpul, limbajul, DEFINER, volatilitatea si configuratia raman - piesele n-o vad): amprenta cu definitiile complete
+      ['antet schimbat (COST) pe fn_chat_mark_read', 'ALTER FUNCTION public.fn_chat_mark_read(bigint) COST 5', 'ALTER FUNCTION public.fn_chat_mark_read(bigint) COST 100', /definitiile functiilor chat-ului s-au schimbat/],
+      ['antet schimbat (COST) pe o functie de azi neatinsa', 'ALTER FUNCTION public.fn_is_app_owner(uuid) COST 5', 'ALTER FUNCTION public.fn_is_app_owner(uuid) COST 100', /definitiile functiilor chat-ului s-au schimbat/],
+      ['antet schimbat (COST) pe o functie noua', 'ALTER FUNCTION public.fn_chat_creeaza(text, text, text, uuid[]) COST 5', 'ALTER FUNCTION public.fn_chat_creeaza(text, text, text, uuid[]) COST 100', /definitiile functiilor chat-ului s-au schimbat/],
+      ['comentariul amprentei sters','COMMENT ON FUNCTION public.fn_chat_creeaza(text, text, text, uuid[]) IS NULL', null],
       ['RLS oprit pe chat_messages', 'ALTER TABLE public.chat_messages DISABLE ROW LEVEL SECURITY', 'ALTER TABLE public.chat_messages ENABLE ROW LEVEL SECURITY']]) {
       const comentariu = (await db.query(`SELECT obj_description('public.fn_chat_creeaza(text,text,text,uuid[])'::regprocedure, 'pg_proc') AS c`)).rows[0].c
       const s0 = await stare(db)
       await db.exec(sql)
       const s1 = await stare(db)
-      await asteaptaRefuz(revino(db), /20270312a revenire/, `t2 deriva (${nume}): revenirea refuza`)
+      await asteaptaRefuz(revino(db), re, `t2 deriva (${nume}): revenirea refuza`)
       ok(JSON.stringify(await stare(db)) === JSON.stringify(s1), `t2 deriva (${nume}): nimic schimbat`)
       await db.exec(undo || `COMMENT ON FUNCTION public.fn_chat_creeaza(text, text, text, uuid[]) IS '${comentariu.replace(/'/g, "''")}'`)
       ok(JSON.stringify(await stare(db)) === JSON.stringify(s0), `t2 deriva (${nume}): starea refacuta pentru pasul urmator`)

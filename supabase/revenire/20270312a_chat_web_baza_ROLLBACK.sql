@@ -66,9 +66,10 @@ CREATE OR REPLACE FUNCTION pg_temp.chat_web_piese() RETURNS jsonb LANGUAGE sql S
 $piese$;
 -- <<< PIESE_CHAT v1
 
--- >>> AMPRENTA_CHAT v1 (identic in migrare si in revenire)
--- Piesele + drepturile si proprietarii (tabele, vedere, secvente, coloane, functii): md5-ul de dinainte si cel de dupa raman in comentariul
--- lui fn_chat_creeaza; revenirea cere starea "dupa" (fara deriva) si reface EXACT starea "inainte".
+-- >>> AMPRENTA_CHAT v2 (identic in migrare si in revenire)
+-- Piesele + drepturile si proprietarii (tabele, vedere, secvente, coloane, functii) + definitiile COMPLETE ale functiilor chat-ului (md5 al
+-- pg_get_functiondef: antetul intreg - COST, STRICT, ROWS, PARALLEL etc. -, nu doar corpul din piese): md5-ul de dinainte si cel de dupa
+-- raman in comentariul lui fn_chat_creeaza; revenirea cere starea "dupa" (fara deriva, nici de antet) si reface EXACT starea "inainte".
 CREATE OR REPLACE FUNCTION pg_temp.chat_web_amprenta() RETURNS text LANGUAGE sql STABLE AS $amprenta$
   SELECT md5(concat_ws(chr(10), pg_temp.chat_web_piese()::text,
     (SELECT string_agg(c.oid::regclass::text || ':' || c.relkind::text || ':' || pg_get_userbyid(c.relowner) || ':' || c.relrowsecurity::text || ':'
@@ -89,9 +90,12 @@ CREATE OR REPLACE FUNCTION pg_temp.chat_web_amprenta() RETURNS text LANGUAGE sql
                       || a.privilege_type || '/' || a.is_grantable::text AS x
                  FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a) y), '-'), ',' ORDER BY p.oid::regprocedure::text)
        FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
+        AND (p.proname ~ '^(fn_chat_|fn_is_chat_|trg_chat_)' OR p.proname IN ('fn_is_app_owner', 'fn_enforce_max_3_admins'))),
+    (SELECT string_agg(p.oid::regprocedure::text || ':' || md5(pg_get_functiondef(p.oid)), ',' ORDER BY p.oid::regprocedure::text COLLATE "C")
+       FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.prokind = 'f'
         AND (p.proname ~ '^(fn_chat_|fn_is_chat_|trg_chat_)' OR p.proname IN ('fn_is_app_owner', 'fn_enforce_max_3_admins')))))
 $amprenta$;
--- <<< AMPRENTA_CHAT v1
+-- <<< AMPRENTA_CHAT v2
 
 -- >>> DATE_CHAT v1 (identic in migrare si in revenire)
 -- Continutul complet al randurilor de azi (coloanele de dinaintea migrarii) + obiectele din bucket-ul chat-imagini: nimic nu se scrie.
@@ -157,7 +161,7 @@ BEGIN
     RAISE EXCEPTION '20270312a revenire: comentariul cu amprentele migrarii lipseste sau e schimbat - nimic schimbat';
   END IF;
   IF pg_temp.chat_web_amprenta() IS DISTINCT FROM v_dupa THEN
-    RAISE EXCEPTION '20270312a revenire: drepturile / proprietarii obiectelor chat-ului s-au schimbat dupa aplicare - nimic schimbat';
+    RAISE EXCEPTION '20270312a revenire: drepturile / proprietarii / definitiile functiilor chat-ului s-au schimbat dupa aplicare - nimic schimbat';
   END IF;
   -- L14 (dupa lock): datele scrise dupa aplicare in coloanele noi s-ar pierde
   IF EXISTS (SELECT 1 FROM public.chat_messages m WHERE m.client_id IS NOT NULL OR m.reply_to_id IS NOT NULL) THEN
@@ -272,7 +276,7 @@ BEGIN
     RAISE EXCEPTION '20270312a revenire post: definitiile functiilor de azi nu sunt cele din productie: %', pg_temp.chat_web_def();
   END IF;
   IF pg_temp.chat_web_amprenta() IS DISTINCT FROM current_setting('gazpet.chat_web_rev_inainte', true) THEN
-    RAISE EXCEPTION '20270312a revenire post: drepturile / proprietarii nu sunt cei de dinaintea migrarii';
+    RAISE EXCEPTION '20270312a revenire post: drepturile / proprietarii / definitiile functiilor nu sunt cele de dinaintea migrarii';
   END IF;
   IF pg_temp.chat_web_date() IS DISTINCT FROM current_setting('gazpet.chat_web_rev_date', true) THEN
     RAISE EXCEPTION '20270312a revenire post: datele chat-ului s-au schimbat';

@@ -30,19 +30,25 @@
 # Reaplicarea dupa o revenire pe PRODUCTIE: runner-ul refuza versiunea deja inregistrata (11) -> versiune noua, decizie separata.
 # Utilizare: CHAT312A_CLONA=da supabase/tests/20270312a_chat_web_clona.sh <dir_jurnal> <system_identifier> [host] [port]
 # Iesire: 0 = PROBA VERDE; 1 = proba picata, clona la loc; 3 = clona NU e la loc (vezi jurnalul).
-# Codul de iesire e scris si in jurnal, pe ultima linie ("... [iesire N]"), pe orice cale (pre-verificari, picare, verde, intrerupere).
+# Codul de iesire e scris si in jurnal, pe ultima linie ("... [iesire N]"), pe orice cale (argumente, pre-verificari, picare, verde,
+# intrerupere). Singura exceptie: fara un dosar de jurnal utilizabil (argumentul lipsa / nu se poate scrie) nu exista jurnal - atunci
+# mesajul, cu acelasi marcaj "[iesire 1]", apare DOAR la consola (stderr).
 set -u
-J=${1:?dir jurnal}; SIST=${2:?system_identifier al clonei}; H=${3:-127.0.0.1}; P=${4:-5434}
-[ "${CHAT312A_CLONA:-}" = da ] || { echo "PICAT: seteaza CHAT312A_CLONA=da (doar pe clona) [iesire 1]"; exit 1; }
-mkdir -p "$J"; LOG="$J/proba_20270312a.log"; : > "$LOG"
+J=${1:-}; SIST=${2:-}; H=${3:-127.0.0.1}; P=${4:-5434}
+[ -n "$J" ] || { echo "PICAT: lipseste <dir_jurnal> (fara jurnal: mesaj doar la consola) [iesire 1]" >&2; exit 1; }
+{ mkdir -p "$J" && LOG="$J/proba_20270312a.log" && : > "$LOG"; } 2>/dev/null \
+  || { echo "PICAT: dosarul de jurnal '$J' nu se poate scrie (fara jurnal: mesaj doar la consola) [iesire 1]" >&2; exit 1; }
+log(){ echo "[$(date +%H:%M:%S)] $*" | tee -a "$LOG"; }
+# iesirea: ultima linie a jurnalului poarta codul (0 = verde, 1 = picat cu clona la loc, 3 = clona NU e la loc)
+iesi(){ local c=$1; shift; log "$* [iesire $c]"; exit "$c"; }
+[ "${CHAT312A_CLONA:-}" = da ] || iesi 1 "PICAT: seteaza CHAT312A_CLONA=da (doar pe clona) - nimic atins"
+[[ "$SIST" =~ ^[0-9]+$ ]] || iesi 1 "PICAT: lipseste sau nu e numeric <system_identifier> al clonei - nimic atins"
+[[ "$P" =~ ^[0-9]+$ ]] || iesi 1 "PICAT: portul '$P' nu e numeric - nimic atins"
 unset PGPASSWORD; export PGCLIENTENCODING=UTF8
 Q="psql -X -q -At -v ON_ERROR_STOP=1 -h $H -p $P -U postgres -d postgres"
 M=supabase/migrations/20270312a_chat_web_baza.sql; R=supabase/revenire/20270312a_chat_web_baza_ROLLBACK.sql; T=supabase/tests/20270312a_chat_web.test.sql
 F_STARE=supabase/tests/20270312a_chat_web_stare.sql
 VM=20270312100000; VR=20270312100001
-log(){ echo "[$(date +%H:%M:%S)] $*" | tee -a "$LOG"; }
-# iesirea: ultima linie a jurnalului poarta codul (0 = verde, 1 = picat cu clona la loc, 3 = clona NU e la loc)
-iesi(){ local c=$1; shift; log "$* [iesire $c]"; exit "$c"; }
 # runner-ul: codul lui intra in jurnal (vizibil la orice pas), apoi e intors apelantului
 run(){ bash scripts/livrare_migrare.sh --migrare "$1" --sha256 "$(sha256sum "$1" | cut -d' ' -f1)" --versiune "$2" --tinta-db postgres --tinta-sistem "$SIST" \
     --tinta-host "$H" --tinta-port "$P" --user postgres >>"$LOG" 2>&1; local rc=$?
