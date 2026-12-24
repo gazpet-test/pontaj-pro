@@ -116,6 +116,35 @@ describe('auth-mail: semnătura', () => {
   })
 })
 
+// corp livrat ca flux: 'lent' = nu sosește niciodată, 'eroare' = fluxul cade, 'cancelAgatat' = lent + anularea nu se termină niciodată
+function cerereFlux(fel) {
+  const sursa = {
+    pull: c => (fel === 'eroare' ? c.error(new Error('flux rupt')) : new Promise(() => {})),
+    cancel: () => (fel === 'cancelAgatat' ? new Promise(() => {}) : undefined),
+  }
+  return new Request('https://x.supabase.co/functions/v1/auth-mail', { method: 'POST', body: new ReadableStream(sursa), duplex: 'half',
+    headers: { 'webhook-id': 'msg_1', 'webhook-timestamp': String(Math.floor(ACUM / 1000)), 'webhook-signature': 'v1,' + 'A'.repeat(44) } })
+}
+
+describe('auth-mail: corpul cererii', () => {
+  for (const fel of ['lent', 'eroare', 'cancelAgatat']) {
+    it(`corp ${fel} → 400 în forma Supabase, repede, nimic trimis`, async () => {
+      const t0 = Date.now()
+      const r = await ruleaza(cerereFlux(fel))
+      expect(Date.now() - t0).toBeLessThan(M.TIMP_CORP_MS + 500)
+      expect(r.status).toBe(400)
+      expect(r.body).toEqual({ error: { http_code: 400, message: 'Cerere invalidă' } })
+      expect(r.apeluri).toHaveLength(0)
+    }, 5000)
+  }
+  it('excepție neprevăzută → 500 generic în forma Supabase', async () => {
+    const req = cerere()
+    const res = await M.trateaza(req, { env: () => { throw new Error('secret: x@y.ro') }, fetcher: async () => { throw new Error('nu') }, acum: () => ACUM, log: () => {} })
+    expect(res.status).toBe(500)
+    expect(await res.json()).toEqual({ error: { http_code: 500, message: 'Eroare internă' } })
+  })
+})
+
 describe('auth-mail: tipuri, destinatar, conturi excluse', () => {
   for (const tip of ['signup', 'invite', 'magiclink', 'email_change', 'email', 'reauthentication', 'password_changed_notification', '', null]) {
     it(`tipul ${JSON.stringify(tip)} → refuz clar 400, nimic trimis, jurnal fără date personale`, async () => {
@@ -226,11 +255,13 @@ describe('auth-mail: Resend', () => {
     expect(r.apeluri).toHaveLength(2)
     expect(r.status).toBe(503)
     expect(r.body).toEqual({ error: { http_code: 503, message: 'Mailul nu a putut fi trimis acum' } })
+    expect(r.headers.get('retry-after')).toBe('1') // Supabase reia doar 429 / 503 cu Retry-After nevid
   })
-  it('4xx (cerere refuzată) → fără reluare, 500', async () => {
+  it('4xx (cerere refuzată) → fără reluare, 500 fără Retry-After', async () => {
     const r = await ruleaza(cerere(), { raspunsuri: [422, 200] })
     expect(r.apeluri).toHaveLength(1)
     expect(r.status).toBe(500)
+    expect(r.headers.get('retry-after')).toBe(null)
   })
   it('reluarea nu pornește dacă nu mai încape în timp', async () => {
     let t = ACUM
@@ -298,6 +329,15 @@ const SONDE = {
   corpMare: async m => (await ruleaza(cerere({ corp: JSON.stringify(payload({}, { user_metadata: { x: 'y'.repeat(M.CORP_MAX) } })) }), { mod: m })).status === 413,
   idempotenta: async m => (await ruleaza(cerere({ id: 'msg_q' }), { mod: m })).apeluri[0]?.init.headers['Idempotency-Key'] === 'auth-mail/msg_q',
   fara4xxReluare: async m => (await ruleaza(cerere(), { mod: m, raspunsuri: [400, 200] })).apeluri.length === 1,
+  retryAfter: async m => (await ruleaza(cerere(), { mod: m, raspunsuri: [503, 503] })).headers.get('retry-after') === '1',
+  corpLent: async m => {
+    const r = await Promise.race([ruleaza(cerereFlux('lent'), { mod: m }), new Promise(res => setTimeout(() => res(null), 2500))])
+    return r !== null && r.status === 400
+  },
+  corpCancelAgatat: async m => {
+    const r = await Promise.race([ruleaza(cerereFlux('cancelAgatat'), { mod: m }), new Promise(res => setTimeout(() => res(null), 2500))])
+    return r !== null && r.status === 400
+  },
   jurnalCurat: async m => { const r = await ruleaza(cerere(), { mod: m }); const j = r.jurnal.join('\n'); return !j.includes(TOKEN_HASH) && !j.includes('ion.popescu') },
 }
 const MUTANTI = [
@@ -314,13 +354,16 @@ const MUTANTI = [
   ['fără plafon de corp', 'if (total > max) {', 'if (false) {'],
   ['fără cheie de idempotență', "'Idempotency-Key': cheieIdem", "'X-Nimic': cheieIdem"],
   ['reluare și la 4xx', 'const reluabil = status === 429 || status >= 500', 'const reluabil = true'],
+  ['fără Retry-After la 503', "http_code === 429 || http_code === 503 ? { ...JSON_H, 'Retry-After': '1' } : JSON_H", 'JSON_H'],
+  ['citirea corpului fără termen', 'const pas = await Promise.race([reader.read(), expira])', 'const pas = await reader.read()'],
+  ['anularea corpului așteptată', 'if (pas === EXPIRAT) { anuleaza(); return undefined }', 'if (pas === EXPIRAT) { await reader.cancel(); return undefined }'],
   ['adresa întreagă în jurnal', "log({ ev: 'auth_mail_trimitere', tip, domeniu,", "log({ ev: 'auth_mail_trimitere', tip, domeniu, email: user.email, link,"],
 ]
 
 describe('auth-mail: mutanți pe porțile de securitate', () => {
   it('sursa reală trece toate sondele', async () => {
     for (const [nume, s] of Object.entries(SONDE)) expect([nume, await s(M)]).toEqual([nume, true])
-  })
+  }, 30000)
   it('fiecare mutant e prins de cel puțin o sondă', async () => {
     const sursa = readFileSync(SURSA, 'utf8')
     mkdirSync(join(ROOT, '.tmp'), { recursive: true })
@@ -338,5 +381,5 @@ describe('auth-mail: mutanți pe porțile de securitate', () => {
       }
     } finally { rmSync(dir, { recursive: true, force: true }) }
     expect(scapati).toEqual([])
-  })
+  }, 180000)
 })

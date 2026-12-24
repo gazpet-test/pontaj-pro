@@ -23,10 +23,13 @@ Teste: `src/parola/authMail.test.js` (vitest; semnături calculate independent c
    = varianta implicită; gazda nu vine niciodată din payload. `token_hash` în afara formei `[A-Za-z0-9_-]{8,256}` = `400`, nimic trimis.
 6. Mailul (română, HTML simplu + text): subiect „Resetarea parolei contului Gazpet”, ce e, butonul „Alege parola nouă”, linkul în clar,
    „merge o singură dată și expiră după o oră”, „dacă nu ai cerut tu, ignoră mailul”. Destinatar = exact `user.email` din payload.
-7. Resend: `Idempotency-Key = auth-mail/<webhook-id>` (o reluare a hook-ului cu același id nu dublează mailul), încercare de cel mult
-   2,5 s, totul în cel mult 4 s (Supabase așteaptă hook-ul 5 s). O singură reluare, doar la 429 / 5xx și doar dacă mai încape.
-   Timeout / rețea = rezultat necunoscut, fără reluare din funcție. Răspuns: `200 {}` la trimis; altfel `{"error":{"http_code","message"}}`
-   (`503` necunoscut / reîncercabil, `500` refuzat de furnizor).
+7. Resend: `Idempotency-Key = auth-mail/<webhook-id>` (Resend deduplică aceeași cheie 24 h; o cerere nouă de resetare = alt
+   webhook-id = alt mail, ca înainte), încercare de cel mult 2,5 s, trimiterea în cel mult 4 s de la sosirea cererii. Corpul cererii
+   trebuie să sosească în 1 s (altfel `400`, fără să aștepte anularea fluxului). O singură reluare, doar la 429 / 5xx și doar dacă mai
+   încape. Timeout / rețea = rezultat necunoscut, fără reluare din funcție. Răspuns: `200 {}` la trimis; altfel
+   `{"error":{"http_code","message"}}`: `503` + `Retry-After: 1` = necunoscut / reîncercabil, `500` = refuzat de furnizor sau eroare
+   internă. Supabase reia un hook HTTP doar la 429 / 503 cu `Retry-After` (până la 3 ori, cu pauză), dar în ACELAȘI buget total de 5 s:
+   după o trimitere care a consumat ~4 s, reluarea Supabase practic nu mai încape, iar omul vede mesajul neutru și poate cere alt link.
 8. Jurnal (Edge Functions → `auth-mail` → Logs): `ev`, `motiv`, `tip`, `domeniu` (doar domeniul adresei), `rezultat`, `status`,
    `incercari`. Fără token, fără cod OTP, fără adresa întreagă, fără corpul furnizorului.
 
@@ -68,6 +71,11 @@ Teste: `src/parola/authMail.test.js` (vitest; semnături calculate independent c
 
 ## Oprirea
 
-- Dashboard → Authentication → Auth Hooks → Send Email hook → **Disable** (imediat; mailurile de cont nu mai pleacă deloc, cât timp SMTP-ul
-  propriu rămâne oprit). Secretul `SEND_EMAIL_HOOK_SECRET` se poate șterge după; `RESEND_API_KEY` NU (o folosesc și alte funcții).
+- **Oprirea tuturor mailurilor de resetare, cu hook-ul activ (recomandat la incident)**: Edge Functions → Secrets → se șterge
+  `SEND_EMAIL_HOOK_SECRET`. Funcția răspunde imediat `500 Configurare incompletă` și nu mai trimite nimic; în ERP omul vede mesajul neutru.
+  Repornire: se pune înapoi secretul din hook (sau Generate secret nou → secret actualizat → hook salvat).
+- **Oprirea integrării** (Authentication → Auth Hooks → Send Email hook → **Disable**): NU oprește neapărat toate mailurile. Cu providerul
+  Email activ și fără SMTP propriu, Supabase revine la serviciul lui implicit de mail (limitat la membrii echipei proiectului și la foarte
+  puține mailuri pe oră), cu șablonul din Dashboard, fără filtrele de aici (teren / dezactivat). Se folosește doar împreună cu pasul
+  de mai sus sau când se revine la alt mecanism. `RESEND_API_KEY` NU se șterge (o folosesc și alte funcții).
 - Rotirea secretului: Generate secret nou în hook → actualizat `SEND_EMAIL_HOOK_SECRET` → salvat hook-ul (între cei doi pași cererile primesc 401).

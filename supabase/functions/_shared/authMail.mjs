@@ -30,6 +30,8 @@ export const TIMEOUT_INCERCARE_MS = 2500
 export const MARJA_MS = 300
 export const PAUZA_RELUARE_MS = 250
 export const MIN_RELUARE_MS = 1000       // reluarea pornește doar dacă mai are cel puțin atât
+export const TIMP_CORP_MS = 1000         // corpul (~1–2 KB) trebuie să sosească în cel mult atât
+const EXPIRAT = Symbol('expirat')
 
 const RX_TOKEN_HASH = /^[A-Za-z0-9_-]{8,256}$/  // la fel ca citesteFragmentRecuperare din parolaLogica.js
 const RX_WEBHOOK_ID = /^[A-Za-z0-9_.:-]{1,200}$/
@@ -38,8 +40,11 @@ const RX_TIMESTAMP = /^[0-9]{1,12}$/
 // ── Răspunsuri în forma cerută de Supabase ───────────────────────────────────
 const JSON_H = { 'Content-Type': 'application/json' }
 export const ok = () => new Response('{}', { status: 200, headers: JSON_H })
+// Supabase reia un hook HTTP doar la 429 / 503 CU antet Retry-After nevid (în același buget total de 5 s)
 export const eroare = (http_code, message) =>
-  new Response(JSON.stringify({ error: { http_code, message } }), { status: http_code, headers: JSON_H })
+  new Response(JSON.stringify({ error: { http_code, message } }), {
+    status: http_code, headers: http_code === 429 || http_code === 503 ? { ...JSON_H, 'Retry-After': '1' } : JSON_H,
+  })
 
 // ── Jurnal fără date personale ───────────────────────────────────────────────
 export function domeniuEmail(email) {
@@ -48,21 +53,32 @@ export function domeniuEmail(email) {
   return i > 0 ? s.slice(i + 1).toLowerCase().slice(0, 100) : '?'
 }
 
-// ── Corpul, citit cu plafon (Content-Length poate lipsi sau minți) ─────────────
-export async function citesteCorp(req, max = CORP_MAX) {
+// ── Corpul, citit cu plafon de mărime ȘI de timp (Content-Length poate lipsi sau minți; un corp lent nu ține funcția peste termen) ──
+// rezultat: textul | null (prea mare / nu e UTF-8) | undefined (lent, întrerupt sau eroare de flux)
+export async function citesteCorp(req, max = CORP_MAX, termenMs = TIMP_CORP_MS) {
   const cl = req.headers.get('content-length')
   if (cl !== null && (!/^[0-9]{1,12}$/.test(cl) || Number(cl) > max)) return null
   if (!req.body) return ''
-  const reader = req.body.getReader()
+  let reader
+  try { reader = req.body.getReader() } catch { return undefined }
+  // anularea nu se așteaptă (poate rămâne agățată); eventuala ei eroare e înghițită
+  const anuleaza = () => { try { Promise.resolve(reader.cancel()).catch(() => {}) } catch { /* nimic */ } }
+  let timer
+  const expira = new Promise(res => { timer = setTimeout(() => res(EXPIRAT), termenMs) })
   const bucati = []
   let total = 0
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    total += value.byteLength
-    if (total > max) { try { await reader.cancel() } catch { /* nimic */ } return null }
-    bucati.push(value)
-  }
+  try {
+    for (;;) {
+      const pas = await Promise.race([reader.read(), expira])
+      if (pas === EXPIRAT) { anuleaza(); return undefined }
+      const { done, value } = pas
+      if (done) break
+      if (!(value instanceof Uint8Array)) { anuleaza(); return undefined }
+      total += value.byteLength
+      if (total > max) { anuleaza(); return null }
+      bucati.push(value)
+    }
+  } catch { anuleaza(); return undefined } finally { clearTimeout(timer) }
   const tot = new Uint8Array(total)
   let p = 0
   for (const b of bucati) { tot.set(b, p); p += b.byteLength }
@@ -221,13 +237,25 @@ export async function trimiteResend({ fetcher, cheieApi, webhookId, mesaj, start
  * @param {{ env: (k:string)=>string|undefined, fetcher: typeof fetch, acum?: ()=>number, log?: (o:object)=>void }} dep
  */
 export async function trateaza(req, dep) {
-  const acum = dep.acum || (() => Date.now())
   const log = dep.log || (o => console.log(JSON.stringify(o)))
+  try {
+    return await trateazaIntern(req, { ...dep, log })
+  } catch {
+    // orice excepție neprevăzută = răspuns generic în forma Supabase, fără detalii (nimic nu s-a trimis după un throw înaintea fetch-ului)
+    try { log({ ev: 'auth_mail_eroare', motiv: 'exceptie' }) } catch { /* nimic */ }
+    return eroare(500, 'Eroare internă')
+  }
+}
+
+async function trateazaIntern(req, dep) {
+  const acum = dep.acum || (() => Date.now())
+  const log = dep.log
   const startMs = acum()
   if (req.method !== 'POST') return eroare(405, 'Metodă nepermisă')
 
   const corp = await citesteCorp(req)
   if (corp === null) { log({ ev: 'auth_mail_refuz', motiv: 'corp_prea_mare' }); return eroare(413, 'Cerere prea mare') }
+  if (corp === undefined) { log({ ev: 'auth_mail_refuz', motiv: 'corp_necitit' }); return eroare(400, 'Cerere invalidă') }
 
   const cheie = cheieDinSecret(dep.env('SEND_EMAIL_HOOK_SECRET'))
   if (!cheie) { log({ ev: 'auth_mail_eroare', motiv: 'secret_hook_lipsa' }); return eroare(500, 'Configurare incompletă') }
