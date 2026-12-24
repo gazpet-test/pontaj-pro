@@ -8,6 +8,7 @@ AICI = os.path.dirname(os.path.abspath(__file__))
 T = "test_wa_colector_lansator."
 F, M, I = T + "Fereastra", T + "LucruManualSiLacat", T + "Integrare."
 FI = T + "Filtru"
+OA = T + "OreleArhivei"
 MUTANTI = [
     # fereastra 07:00-22:00 (ora Romaniei, fara tzdata)
     ("fereastra: de la 06:00", "return 7 <= local.hour < 22", "return 6 <= local.hour < 22", [F]),
@@ -29,14 +30,15 @@ MUTANTI = [
      [I + "test_lacatul_tab_ului_si_uneltele_in_lucru"]),
     ("unelte: pid-ul exclus numarat", "$_.ProcessId -ne \" + str(int(exclus)) + \" -and", "$_.ProcessId -ne -1 -and", [T + "EnumerareaUneltelor"]),
     # jurnalul: doar numaratori
-    ("jurnal: textele trec prin filtru", "elif k in ('progres', 'eroare', 'eroare_recitire', 'cod', 'lista_alba', 'lacate_expirate', 'inchidere_detalii') and _cod_din(v): out[k] = _cod_din(v)",
+    ("jurnal: textele trec prin filtru", "elif k in ('progres', 'eroare', 'eroare_recitire', 'cod', 'lista_alba', 'lacate_expirate', 'inchidere_detalii', 'tab', 'motiv') and _cod_din(v): out[k] = _cod_din(v)",
      "elif isinstance(v, str): out[k] = v", [FI, I + "test_rulare_normala_mediu_argumente_si_jurnal_filtrat"]),
     ("jurnal: apasari nefiltrate", "            out[k] = {a: b for a, b in v.items() if", "            out[k] = v or {a: b for a, b in v.items() if", [FI]),
     ("jurnal: linia bruta", "        f = filtreaza_linie(l)\n", "        f = {'linie': l}\n", [I + "test_rulare_normala_mediu_argumente_si_jurnal_filtrat"]),
     # mediul si comanda colectorului
     ("mediu: mostenit", "m = {k: sursa[k] for k in pastrate if k in sursa}", "m = dict(sursa)", [FI, I + "test_rulare_normala_mediu_argumente_si_jurnal_filtrat"]),
     ("mediu: PATH mostenit", "m['PATH'] = sist + ';' + sursa.get('SystemRoot', r'C:\\Windows')", "m['PATH'] = sursa.get('PATH', '')", [FI]),
-    ("comanda: fara -I", "return [PYTHON, '-I', '-B', '-X', 'utf8',", "return [PYTHON, '-B', '-X', 'utf8',", [FI, I + "test_rulare_normala_mediu_argumente_si_jurnal_filtrat"]),
+    ("comanda: fara -I", "return [PYTHON, '-I', '-B', '-X', 'utf8', os.path.join(str(cod), *COLECTOR.split('/'))]",
+     "return [PYTHON, '-B', '-X', 'utf8', os.path.join(str(cod), *COLECTOR.split('/'))]", [FI, I + "test_rulare_normala_mediu_argumente_si_jurnal_filtrat"]),
     ("comanda: ambele conturi", "ARGUMENTE = ['--o-data', '--n', '40', '--doar-cont', CONT]", "ARGUMENTE = ['--o-data', '--n', '40']", [FI]),
     # codul executat si perimetrul
     ("cod: neverificat", "        commit = cod_verificat()\n", "        commit = 'neverificat'\n", [I + "test_deriva_codului"]),
@@ -49,11 +51,11 @@ MUTANTI = [
     # limita de timp si lacatul tab-ului lasat in urma
     ("limita: ignorata", "iesire, erori = p.communicate(timeout=limita_s)", "iesire, erori = p.communicate()", [I + "test_limita_de_timp_opreste_tot_si_elibereaza_lacatul_copilului"]),
     ("limita: doar copilul direct oprit", "        opreste_restul_jobului(job)\n        ramase =", "        p.kill(); p.wait()\n        ramase =", [I + "test_limita_de_timp_opreste_tot_si_elibereaza_lacatul_copilului"]),
-    ("lacat: eliberat fara verificarea pid-ului", "if not lacat_al_copilului(buf.raw[:citit.value].decode('utf-8', 'replace'), pid): return", "if False: return",
+    ("lacat: eliberat fara verificarea pid-ului", "if not lacat_al_copilului(buf.raw[:citit.value].decode('utf-8', 'replace'), pid, unealta): return", "if False: return",
      [I + "test_lacatul_altui_proces_ramane", T + "EliberareAtomica"]),
-    ("lacat: unealta neverificata", " and o.get('unealta') == 'wa_colector'", "", [M]),
-    ("lacat: neeliberat dupa oprire / cadere", "    r = elibereaza_lacat_atomic(os.path.join(lacat_dir, f'wa_tab_{CONT}.lock'), p.pid)\n", "    r = None\n",
-     [I + "test_limita_de_timp_opreste_tot_si_elibereaza_lacatul_copilului", I + "test_lacatul_lasat_de_colectorul_cazut"]),
+    ("lacat: unealta neverificata", " and o.get('unealta') == unealta", "", [M]),
+    ("lacat: neeliberat dupa oprire / cadere", "    r = elibereaza_lacat_atomic(os.path.join(lacat_dir, f'wa_tab_{CONT}.lock'), p.pid, unealta)\n", "    r = None\n",
+     [I + "test_limita_de_timp_opreste_tot_si_elibereaza_lacatul_copilului", I + "test_lacatul_lasat_de_colectorul_cazut", I + "test_lacatul_lasat_de_arhiva_cazuta"]),
     # jak r4-r1: enumerarea, reverificarea inainte de pornire, eliberarea atomica, --proba cu lucru manual
     ("enumerare (P1-1): stderr ignorat", "if cod != 0 or (erori or '').strip(): return None", "if cod != 0: return None", [T + "EnumerareInterpretata"]),
     ("enumerare: iesirea pe subsir", "m = re.fullmatch(r'NUMAR=([0-9]+)', (iesire or '').strip())", "m = re.search(r'NUMAR=([0-9]+)', (iesire or '').strip())", [T + "EnumerareInterpretata"]),
@@ -70,6 +72,26 @@ MUTANTI = [
      [FI, I + "test_rulare_normala_mediu_argumente_si_jurnal_filtrat"]),
     ("manual: prag diferit de colector", "MANUAL_PROASPAT_S = 15 * 60", "MANUAL_PROASPAT_S = 15 * 60 + 1", [T + "ParitateManual"]),
     ("job: lansatorul in afara jobului", "        job = intra_in_job()  # INAINTEA", "        job = None  # INAINTEA", [I + "test_limita_de_timp_opreste_tot_si_elibereaza_lacatul_copilului"]),
+    # arhiva grupurilor (punctul 13, 22.12.2026)
+    ("arhiva: slotul de ieri uitat", "    for zile in (0, 1):\n", "    for zile in (0,):\n", [OA]),
+    ("arhiva: slotul fara ora de vara", "        if offset_romania(m) == off: return m\n", "", [OA]),
+    ("arhiva: slotul vechi in stare acceptat", "if not isinstance(s, dict) or s.get('slot') != slot: return True, slot, 0", "if not isinstance(s, dict): return True, slot, 0",
+     [OA, I + "test_arhiva_la_ora_ei_in_locul_colectorului"]),
+    ("arhiva: fara limita de incercari", "return inc < incercari_max, slot, inc", "return True, slot, inc", [OA, I + "test_arhiva_esuata_se_reia_de_cel_mult_3_ori"]),
+    ("arhiva: reusita ignorata", "if s.get('reusita') is True: return False, slot, inc", "pass", [OA, I + "test_arhiva_la_ora_ei_in_locul_colectorului"]),
+    ("arhiva: incercari ciudate reluate orbeste", "inc >= 0): inc = incercari_max", "inc >= 0): inc = 0", [OA]),
+    ("arhiva: mediul cu BD", "    for k in ('WA_DB_DSN', 'WA_PSQL'): m.pop(k, None)\n", "", [OA, I + "test_arhiva_la_ora_ei_in_locul_colectorului"]),
+    ("arhiva: pornita si din codul neverificat", "    are_arhiva = (COD / ARHIVA).is_file()\n", "    are_arhiva = True\n", [I + "test_arhiva_la_ora_ei_in_locul_colectorului"]),
+    ("arhiva: fara pretinderea incercarii inainte de pornire", "                scrie_stare_arhiva(STARE_ARHIVA, slot, inc + 1, False)      # incercarea pretinsa INAINTE de pornire\n", "",
+     [I + "test_arhiva_amanata_nu_consuma_incercari_si_starea_nescriibila"]),
+    ("arhiva: reusita pe orice cod", "reusita = not depasit and p.returncode in (0, 4)", "reusita = True",
+     [I + "test_arhiva_esuata_se_reia_de_cel_mult_3_ori", I + "test_lacatul_lasat_de_arhiva_cazuta"]),
+    ("arhiva: lacatul copilului pe numele colectorului", "mediu_arhiva(os.environ, lacat_dir, manual), 'wa_arhiva', 'arhiva', 'arhiva'",
+     "mediu_arhiva(os.environ, lacat_dir, manual), 'wa_colector', 'arhiva', 'arhiva'", [I + "test_lacatul_lasat_de_arhiva_cazuta"]),
+    ("arhiva (jak r1 P2-2): UTF-8 invalid blocheaza", "except (OSError, ValueError): return ''", "except OSError: return ''",
+     [I + "test_arhiva_amanata_nu_consuma_incercari_si_starea_nescriibila"]),
+    ("arhiva: temporarul starii ramas", "        if os.path.exists(tmp):\n            try: os.unlink(tmp)\n            except OSError: pass\n", "        pass\n",
+     [OA, I + "test_arhiva_amanata_nu_consuma_incercari_si_starea_nescriibila"]),
 ]
 
 

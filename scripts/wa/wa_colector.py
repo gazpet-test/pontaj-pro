@@ -1189,7 +1189,8 @@ class CititorCdp:
     # caseta de cautare: DOAR in bara laterala (#side); caseta de scris mesaje e in #main (footer) si nu poate fi atinsa de acest selector
     SEL_CAUTARE = '#side [contenteditable="true"][role="textbox"], #side input[type="text"]'
 
-    def __init__(self, port, cont, dosar_lacat):
+    def __init__(self, port, cont, dosar_lacat, unealta="wa_colector"):
+        # unealta = numele scris in lacatul tab-ului (arhiva grupurilor: „wa_arhiva”; lansatorul elibereaza dupa o cadere DOAR lacatul uneltei pornite de el)
         if not str(port).isdigit(): raise ValueError("portul CDP trebuie sa fie numeric")
         self.port = str(port); self._p = None; self.page = None; self._titlu = None; self._numar = None; self._eticheta = None
         self._prima = None; self.numar_verificat = False; self._panou = False; self._zi0 = None
@@ -1202,7 +1203,7 @@ class CititorCdp:
         self._pregatit = None; self.mod_deschidere = None; self._cautare_scrisa = False
         self._t_capat = None; self.capat_final = None             # momentul aducerii la capat (deschidere) + rezultatul verificarii de dupa citire
         self.deschideri = {"cautare": 0, "rezerva": 0, "incarcari": 0}
-        self._lacat = J.LacatTab(dosar_lacat, cont, "wa_colector")
+        self._lacat = J.LacatTab(dosar_lacat, cont, unealta)
 
     @staticmethod
     def _extinderi_zero():
