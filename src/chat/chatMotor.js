@@ -629,7 +629,8 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
   // canonic al extensiei, nu ce spune browserul) → fn_chatdoc_trimite cu client_id: serverul verifică fișierul și scrie mesajul +
   // rândul documentului împreună; reluarea cu aceeași cheie întoarce același mesaj (L04 / L05). Rețea / 5xx / timp = NECUNOSCUT: se
   // reia singur (încărcarea de la capăt; fișierul deja urcat răspunde „există” și merge mai departe). Refuz sigur = „eșuat”
-  // (Reîncearcă / Șterge). Anularea: doar până la trimiterea mesajului; fișierul urcat se șterge (dreptul există doar cât e netrimis).
+  // (Reîncearcă / Șterge). Anularea: doar până la trimiterea mesajului; fișierul deja urcat RĂMÂNE pe server, necitibil pentru ceilalți
+  // (clienții nu au drept de ștergere în bucket: un fișier trimis nu poate dispărea de sub mesaj; curățarea = serverul).
   // Documentele au firul lor: o încărcare de 25 MB nu ține pe loc textele și pozele.
   const docZbor = new Set()            // documentele în lucru aici (încărcare sau trimitere)
   const incarcari = new Map()          // client_id -> { anuleaza(motiv) } pentru încărcarea în curs
@@ -835,11 +836,10 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
         if (g === undefined) { actualizeazaDocument(cid, { faza: 'coada' }); return 'opreste' }
         if (g) { await confirmaDocumentDinRand(cid, g); return 'ok' }
       }
-      // refuz sigur: mesajul NU s-a scris → fișierul urcat se șterge; „incarcat” rămâne adevărat până când ștergerea e CONFIRMATĂ
+      // refuz sigur: mesajul NU s-a scris. Fișierul urcat rămâne pe server (clienții nu șterg fișiere din bucket; curățarea = serverul);
+      // „Reîncearcă” refolosește același fișier, doar CHAT_DOC_NEINCARCAT (fișierul nu e acolo) cere o încărcare nouă
       const neincarcat = String(r?.error?.message || '').includes('CHAT_DOC_NEINCARCAT')
-      const sters = neincarcat || lipsa ? false : await stergeDocFisier(el.cale)
-      if (oprit) return 'opreste'
-      actualizeazaDocument(cid, { stare: 'esuat', faza: 'coada', incarcat: neincarcat ? false : lipsa ? el.incarcat : !sters,
+      actualizeazaDocument(cid, { stare: 'esuat', faza: 'coada', incarcat: neincarcat ? false : el.incarcat,
         progres: 0, motiv: D.textEroareDocument(r?.error) })
       return 'ok'
     } finally { docZbor.delete(cid) }
@@ -851,11 +851,6 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     if (oprit || !r || r.error) return undefined
     const d = (r.data || [])[0] || null
     return d && d.mesaj_id != null ? d : null
-  }
-  /** șterge fișierul unui document NETRIMIS; true doar dacă serverul confirmă ștergerea */
-  async function stergeDocFisier(cale) {
-    const r = await cuTimpPromisiune(client.storage.from(D.BUCKET_DOCUMENTE).remove([cale]))
-    return !r?.error && Array.isArray(r?.data) && r.data.length > 0
   }
   function confirmaDocument(cid, rand) {
     if (oprit) return
@@ -870,7 +865,8 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     if (oprit) return
     confirmaDocument(cid, r && !r.error ? r.data || null : null)
   }
-  /** după anulare: dacă o trimitere anterioară cu rezultat necunoscut a scris totuși mesajul, el rămâne (e trimis); altfel fișierul se șterge */
+  /** după anulare: dacă o trimitere anterioară cu rezultat necunoscut a scris totuși mesajul, el rămâne (e trimis); altfel elementul local
+   *  dispare. Fișierul deja urcat rămâne pe server, necitibil pentru ceilalți (clienții nu șterg fișiere; curățarea = serverul) */
   async function curataAnulat(cid) {
     const el = docEl(cid)
     if (!el) return
@@ -879,11 +875,6 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
       if (oprit) return
       if (g === undefined) { actualizeazaDocument(cid, { anulat: false, stare: 'esuat', faza: 'coada', motiv: 'Nu s-a putut anula acum (fără legătură cu serverul); încearcă din nou.' }); return }
       if (g) { await confirmaDocumentDinRand(cid, g); return }
-    }
-    if (el.incarcat || el.incercari > 0) {
-      const sters = await stergeDocFisier(el.cale)
-      if (oprit) return
-      if (!sters && el.incarcat) console.warn('chat: fișierul documentului anulat nu s-a putut șterge de pe server')
     }
     scoateDocument(cid)
   }
