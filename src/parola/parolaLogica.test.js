@@ -9,7 +9,7 @@ import vm from 'node:vm'
 import {
   MESAJE, CALE_PAROLA_NOUA, PAUZA_MS, CHEIE_ULTIMA_CERERE, citesteFragmentRecuperare, preiaRecuperareDinAdresa, recuperarePreluata, cerereDinChat,
   uitaRecuperarea, reseteazaPreluarea, recuperareSpreParolaNoua, origineRedirect, redirectParolaNoua, emailValid, esteEmailTeren, clasificaCerere,
-  mesajCerere, ultimaCerere, noteazaCerere, secundeRamase, clasificaVerificare, mesajVerificare, valideazaParolaNoua, clasificaSalvare,
+  mesajCerere, ultimaCerere, noteazaCerere, secundePauza, reseteazaPauza, clasificaVerificare, mesajVerificare, valideazaParolaNoua, clasificaSalvare,
   esteContTeren, mesajDupaSchimbare, adresaIntrareDupa, CHEIE_FEREASTRA,
 } from './parolaLogica.js'
 import { optiuniRecuperare, CHEIE_STOCARE_RECUPERARE } from './clientRecuperare.js'
@@ -35,7 +35,7 @@ function adresa(url) {
   return { loc, hist, apeluri, acum: () => loc.pathname + loc.search + loc.hash }
 }
 
-beforeEach(() => { reseteazaPreluarea() })
+beforeEach(() => { reseteazaPreluarea(); reseteazaPauza() })
 
 describe('linkul din mail: citirea fragmentului', () => {
   it('șablonul nou (token_hash), șablonul implicit Supabase (sesiune în adresă), erori, alte fragmente', () => {
@@ -220,7 +220,11 @@ describe('cererea linkului: răspunsul afișat', () => {
       [{ data: null, error: { name: 'AuthApiError', status: 429, code: 'over_email_send_rate_limit' } }, null, 'ritm'],
       [{ data: null, error: { name: 'AuthApiError', status: 429, code: 'over_request_rate_limit' } }, null, 'ritm'],
       [{ data: null, error: { name: 'AuthRetryableFetchError', status: 0, message: 'Failed to fetch' } }, null, 'retea'],
-      [{ data: null, error: { name: 'AuthRetryableFetchError', status: 504 } }, null, 'retea'],
+      // porțile 502–504 sunt TOT răspunsuri ale serverului (r1 P1-1): același text neutru
+      [{ data: null, error: { name: 'AuthRetryableFetchError', status: 502 } }, null, 'trimis'],
+      [{ data: null, error: { name: 'AuthRetryableFetchError', status: 503 } }, null, 'trimis'],
+      [{ data: null, error: { name: 'AuthRetryableFetchError', status: 504 } }, null, 'trimis'],
+      [{ data: null, error: { name: 'AuthUnknownError', message: 'Unexpected token <' } }, null, 'trimis'],
       [null, new TypeError('Failed to fetch'), 'retea'],
     ]
     for (const [r, ex, asteptat] of C) expect(clasificaCerere(r, ex), JSON.stringify(r)).toBe(asteptat)
@@ -237,22 +241,39 @@ describe('cererea linkului: răspunsul afișat', () => {
     expect(esteContTeren({ app_metadata: {}, email: 't9@teren.gazpet.ro' })).toBe(true)
     expect(esteContTeren({ app_metadata: { tip_cont: 'intern' }, email: 'ion@gazpet.ro' })).toBe(false)
   })
-  it('pauza de 60 s: păstrată în stocare, ceasul dat înapoi nu o prelungește peste o pauză, stocarea stricată nu blochează', () => {
+  const stoc = () => { const m = new Map(); return { m, getItem: k => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)) } }
+  const stricata = { getItem() { throw new Error('x') }, setItem() { throw new Error('x') } }
+  it('pauza de 60 s în pagina deschisă: pe ceasul monoton (ceasul telefonului dat înapoi / înainte nu contează)', () => {
     expect(PAUZA_MS).toBe(60000)
-    const m = new Map(); const s = { getItem: k => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)) }
-    expect(ultimaCerere(s)).toBe(0)
-    noteazaCerere(s, 1_000_000)
-    expect(m.get(CHEIE_ULTIMA_CERERE)).toBe('1000000')
-    expect(secundeRamase(ultimaCerere(s), 1_000_000)).toBe(60)
-    expect(secundeRamase(ultimaCerere(s), 1_000_001)).toBe(60)
-    expect(secundeRamase(ultimaCerere(s), 1_059_001)).toBe(1)
-    expect(secundeRamase(ultimaCerere(s), 1_060_000)).toBe(0)
-    expect(secundeRamase(ultimaCerere(s), 999_000)).toBe(60)        // ceas dat înapoi
-    expect(secundeRamase(0, 5)).toBe(0)
-    const stricata = { getItem() { throw new Error('x') }, setItem() { throw new Error('x') } }
+    const s = stoc()
+    expect(secundePauza(s, 1_000_000, 500)).toBe(0)
+    noteazaCerere(s, 1_000_000, 500)
+    expect(s.m.get(CHEIE_ULTIMA_CERERE)).toBe('1000000')
+    expect(secundePauza(s, 1_000_000, 500)).toBe(60)
+    expect(secundePauza(s, 1_000_001, 501)).toBe(60)
+    expect(secundePauza(s, 1_059_001, 59_501)).toBe(1)
+    expect(secundePauza(s, 1_060_000, 60_500)).toBe(0)
+    // ceasul de perete dat înapoi cu o oră: după 60 s monotone, gata (r1 P2-5)
+    expect(secundePauza(s, 1_000_000 - 3_600_000 + 60_000, 60_500)).toBe(0)
+    expect(secundePauza(s, 1_000_000 + 3_600_000, 10_500)).toBe(50)   // înainte cu o oră: tot 50 s rămase
+  })
+  it('fără stocare funcțională: pauza rămâne în memorie (două cereri la rând nu trec; r1 P2-4)', () => {
+    expect(() => noteazaCerere(stricata, 1_000_000, 100)).not.toThrow()
     expect(ultimaCerere(stricata)).toBe(0)
-    expect(() => noteazaCerere(stricata, 1)).not.toThrow()
-    m.set(CHEIE_ULTIMA_CERERE, 'abc'); expect(ultimaCerere(s)).toBe(0)
+    expect(secundePauza(stricata, 1_000_001, 101)).toBe(60)
+    expect(secundePauza(stricata, 1_030_000, 30_100)).toBe(30)
+  })
+  it('după reîncărcare (doar stocarea): rămâne restul pauzei; o oră din viitor (ceas dat înapoi) e normalizată o dată → cel mult o pauză', () => {
+    const s = stoc()
+    s.m.set(CHEIE_ULTIMA_CERERE, '1000000')
+    expect(secundePauza(s, 1_010_000)).toBe(50)
+    expect(secundePauza(s, 1_060_000)).toBe(0)
+    s.m.set(CHEIE_ULTIMA_CERERE, '10000000')                       // cerută „la ora 10.000.000”, apoi ceasul dat înapoi o oră
+    expect(secundePauza(s, 6_400_000)).toBe(60)
+    expect(s.m.get(CHEIE_ULTIMA_CERERE)).toBe('6400000')          // normalizată
+    expect(secundePauza(s, 6_460_000)).toBe(0)                    // după 60 s reale: deblocat (înainte rămânea blocat o oră)
+    s.m.set(CHEIE_ULTIMA_CERERE, 'abc'); expect(secundePauza(s, 5)).toBe(0)
+    expect(secundePauza(stricata, 5)).toBe(0)
   })
 })
 
@@ -290,7 +311,10 @@ describe('verificarea linkului și parola nouă', () => {
     expect(clasificaSalvare({ error: { name: 'AuthWeakPasswordError', status: 422, code: 'weak_password' } }).mesaj).toBe(MESAJE.PAROLA_SLABA)
     expect(clasificaSalvare({ error: { status: 401, code: 'bad_jwt' } }).stare).toBe('expirat')
     expect(clasificaSalvare({ error: { status: 403, code: 'user_banned' } })).toEqual({ stare: 'expirat', mesaj: MESAJE.CONT_INACTIV })
-    expect(clasificaSalvare({ error: { status: 500, code: 'unexpected_failure' } }).stare).toBe('refuz')
+    // 5xx / corp neinterpretabil = rezultat necunoscut (r1 P1-2), nu eșec sigur; alt 4xx = refuz
+    for (const e of [{ status: 500, code: 'unexpected_failure' }, { name: 'AuthRetryableFetchError', status: 503 }, { name: 'AuthUnknownError' }]) expect(clasificaSalvare({ error: e }).stare, JSON.stringify(e)).toBe('necunoscut')
+    expect(clasificaSalvare({ error: { status: 500 } }, null, { parolaNecunoscuta: null, parola: 'x' }).mesaj).toBe(MESAJE.SALVARE_RETEA)
+    expect(clasificaSalvare({ error: { status: 400, code: 'validation_failed' } }).stare).toBe('refuz')
   })
   it('întoarcerea la intrare și mesajul de acolo', () => {
     expect(adresaIntrareDupa({ dinChat: false, iesireGlobala: true })).toBe('/login?parola=schimbata')
@@ -322,6 +346,24 @@ describe('clientul recuperării (biblioteca reală, rețea falsă)', () => {
     const o = optiuniRecuperare('cheie-falsa')
     expect(o.auth).toEqual({ persistSession: false, autoRefreshToken: false, detectSessionInUrl: false, flowType: 'implicit', storageKey: CHEIE_STOCARE_RECUPERARE })
     expect(typeof o.global.fetch).toBe('function')
+  })
+  it('erorile REALE ale bibliotecii: orice răspuns HTTP (500/502/503/504, corp HTML) = text neutru la cerere și „necunoscut” la salvare; fără răspuns = rețea', async () => {
+    const client = fetch => createClient('https://fals.supabase.co', 'cheie-falsa', { ...optiuniRecuperare('cheie-falsa'), global: { fetch } })
+    for (const status of [500, 502, 503, 504]) {
+      const f = async () => new Response(JSON.stringify({ code: 'unexpected_failure', msg: 'x' }), { status, headers: { 'Content-Type': 'application/json', 'X-Supabase-Api-Version': '2024-01-01' } })
+      const r = await client(f).auth.resetPasswordForEmail('a@exemplu.ro')
+      expect(r.error, String(status)).toBeTruthy()
+      expect(clasificaCerere(r), String(status)).toBe('trimis')
+      expect(clasificaSalvare(r).stare, String(status)).toBe('necunoscut')
+    }
+    const html = await client(async () => new Response('<html>eroare</html>', { status: 500, headers: { 'Content-Type': 'text/html' } })).auth.resetPasswordForEmail('a@exemplu.ro')
+    expect(clasificaCerere(html)).toBe('trimis')
+    const ritm = await client(async () => new Response(JSON.stringify({ code: 'over_email_send_rate_limit', msg: 'x' }), { status: 429, headers: { 'Content-Type': 'application/json', 'X-Supabase-Api-Version': '2024-01-01' } })).auth.resetPasswordForEmail('a@exemplu.ro')
+    expect(clasificaCerere(ritm)).toBe('ritm')
+    const cazut = await client(async () => { throw new TypeError('Failed to fetch') }).auth.resetPasswordForEmail('a@exemplu.ro')
+    expect(cazut.error.name).toBe('AuthRetryableFetchError')
+    expect(clasificaCerere(cazut)).toBe('retea')
+    expect(clasificaSalvare(cazut).stare).toBe('necunoscut')
   })
   it('cerere → verificare cu codul → parolă nouă → ieșire globală: corpurile cererilor și NIMIC scris în localStorage', async () => {
     const scrieri = []

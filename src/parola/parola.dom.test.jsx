@@ -8,7 +8,7 @@ import { domObligatoriu, monteaza, curataTot } from '../restDecontat/restDeconta
 import AmUitatParola from './AmUitatParola.jsx'
 import ParolaNouaPagina from './ParolaNouaPagina.jsx'
 import ChatWebApp from '../chat/ChatWebApp.jsx'
-import { MESAJE, CHEIE_ULTIMA_CERERE, reseteazaPreluarea, preiaRecuperareDinAdresa, recuperarePreluata } from './parolaLogica.js'
+import { MESAJE, CHEIE_ULTIMA_CERERE, reseteazaPreluarea, reseteazaPauza, preiaRecuperareDinAdresa, recuperarePreluata } from './parolaLogica.js'
 import { CHEIE_TEMA } from '../chat/chatTema.jsx'
 import { PALETA_INCHISA } from '../chat/ChatComponente.jsx'
 
@@ -42,7 +42,7 @@ const C_TEST = PALETA_INCHISA
 
 let ls
 beforeEach(() => {
-  reseteazaPreluarea()
+  reseteazaPreluarea(); reseteazaPauza()
   ls = stocare()
   Object.defineProperty(globalThis, 'localStorage', { value: ls, configurable: true, writable: true })
 })
@@ -67,7 +67,8 @@ domObligatoriu('„Am uitat parola” · formularul de cerere', () => {
     expect(f.apeluri.length).toBe(1)
   })
   it('același text pentru adresă fără cont (200) și pentru o eroare a serverului care apare doar la conturi existente (500)', async () => {
-    for (const r of [{ data: {}, error: null }, { data: null, error: { name: 'AuthApiError', status: 500, code: 'unexpected_failure', message: 'Error sending recovery email' } }]) {
+    for (const r of [{ data: {}, error: null }, { data: null, error: { name: 'AuthApiError', status: 500, code: 'unexpected_failure', message: 'Error sending recovery email' } }, { data: null, error: { name: 'AuthRetryableFetchError', status: 503, message: 'x' } }]) {
+      reseteazaPauza()
       const f = clientFals({ recover: () => r })
       const u = await monteaza(<AmUitatParola culori={C_TEST} client={f.c} stocare={stocare()} emailInitial="a@exemplu.ro" />)
       await u.apasa(u.d.querySelector('[data-test="parola-uitata-trimite"]'))
@@ -79,6 +80,7 @@ domObligatoriu('„Am uitat parola” · formularul de cerere', () => {
   it('429 = mesaj de ritm; rețea căzută (excepție) = alt mesaj; ambele ca alertă', async () => {
     const cazuri = [[() => ({ data: null, error: { name: 'AuthApiError', status: 429, code: 'over_email_send_rate_limit' } }), MESAJE.RITM], [() => { throw new TypeError('Failed to fetch') }, MESAJE.RETEA_CERERE]]
     for (const [recover, asteptat] of cazuri) {
+      reseteazaPauza()
       const f = clientFals({ recover })
       const u = await monteaza(<AmUitatParola culori={C_TEST} client={f.c} stocare={stocare()} emailInitial="a@exemplu.ro" />)
       await u.apasa(u.d.querySelector('[data-test="parola-uitata-trimite"]'))
@@ -108,6 +110,22 @@ domObligatoriu('„Am uitat parola” · formularul de cerere', () => {
     await u.act(async () => { u.d.querySelector('form').dispatchEvent(new u.j.window.Event('submit', { bubbles: true, cancelable: true })) })
     await u.asteapta()
     expect(f.apeluri).toEqual([])
+  })
+  it('browser care refuză stocarea: după prima cerere, a doua e blocată (pauza din memorie), inclusiv într-un formular redeschis', async () => {
+    const f = clientFals(); const blocata = { getItem() { throw new Error('refuzat') }, setItem() { throw new Error('refuzat') } }
+    let u = await monteaza(<AmUitatParola culori={C_TEST} client={f.c} stocare={blocata} emailInitial="a@exemplu.ro" />)
+    await u.apasa(u.d.querySelector('[data-test="parola-uitata-trimite"]'))
+    expect(u.d.querySelector('[data-test="parola-uitata-mesaj"]').textContent).toBe(TEXT_NEUTRU)
+    await u.act(async () => { u.d.querySelector('form').dispatchEvent(new u.j.window.Event('submit', { bubbles: true, cancelable: true })) })
+    await u.asteapta()
+    expect(f.apeluri.length).toBe(1)
+    expect(u.d.querySelector('[data-test="parola-uitata-trimite"]').textContent).toMatch(/^Poți cere alt link peste (59|60) s$/)
+    curataTot()
+    u = await monteaza(<AmUitatParola culori={C_TEST} client={f.c} stocare={blocata} emailInitial="a@exemplu.ro" />)
+    expect(u.d.querySelector('[data-test="parola-uitata-trimite"]').disabled).toBe(true)
+    await u.act(async () => { u.d.querySelector('form').dispatchEvent(new u.j.window.Event('submit', { bubbles: true, cancelable: true })) })
+    await u.asteapta()
+    expect(f.apeluri.length).toBe(1)
   })
   it('două trimiteri rapide (dublu clic) = o singură cerere', async () => {
     let elibereaza; const f = clientFals({ recover: () => new Promise(r => { elibereaza = () => r({ data: {}, error: null }) }) })
@@ -280,6 +298,46 @@ domObligatoriu('„Am uitat parola” · pagina /parola-noua', () => {
     curataTot()   // demontare (tasta înapoi în aplicație)
     await new Promise(r => setTimeout(r, 0))
     expect(b.f.apeluri.slice(1)).toEqual([['signOut', { scope: 'local' }]])
+  })
+  it('„Renunță” apăsat cât salvarea e în zbor: dezactivat și ignorat; ieșirea globală pleacă (r1 P1-3)', async () => {
+    let elibereaza
+    const a = pagina({ f: clientFals({ updateUser: () => new Promise(r => { elibereaza = () => r({ data: { user: U }, error: null }) }) }), extra: { preluare: { tip: 'cod', tokenHash: TH } } })
+    const u = await monteaza(a.el)
+    await u.apasa(u.d.querySelector('[data-test="continua"]'))
+    await u.scrie(u.d.querySelector('#parola-noua-1'), 'Parola-Noua-1'); await u.scrie(u.d.querySelector('#parola-noua-2'), 'Parola-Noua-1')
+    await u.apasa(u.d.querySelector('[data-test="salveaza"]'))
+    const r = u.d.querySelector('[data-test="renunta"]')
+    // butonul e dezactivat (React nu mai cheamă onClick); garda din renunta() rămâne a doua barieră
+    expect(r.disabled).toBe(true)
+    await u.apasa(r)
+    expect(a.nav).toEqual([])
+    await u.act(async () => { elibereaza() }); await u.asteapta()
+    expect(a.f.apeluri.slice(1)).toEqual([['updateUser', { password: 'Parola-Noua-1' }], ['signOut', { scope: 'global' }]])
+    expect(a.nav).toEqual(['/login?parola=schimbata'])
+  })
+  it('pagina părăsită (demontată) cât salvarea e în zbor: nu închide sesiunea local; după salvare, ieșirea globală tot pleacă', async () => {
+    let elibereaza
+    const a = pagina({ f: clientFals({ updateUser: () => new Promise(r => { elibereaza = () => r({ data: { user: U }, error: null }) }) }), extra: { preluare: { tip: 'cod', tokenHash: TH } } })
+    const u = await monteaza(a.el)
+    await u.apasa(u.d.querySelector('[data-test="continua"]'))
+    await u.scrie(u.d.querySelector('#parola-noua-1'), 'Parola-Noua-1'); await u.scrie(u.d.querySelector('#parola-noua-2'), 'Parola-Noua-1')
+    await u.apasa(u.d.querySelector('[data-test="salveaza"]'))
+    curataTot()
+    elibereaza()
+    for (let i = 0; i < 20; i++) await new Promise(r => setTimeout(r, 0))
+    expect(a.f.apeluri.slice(1)).toEqual([['updateUser', { password: 'Parola-Noua-1' }], ['signOut', { scope: 'global' }]])
+    expect(a.nav).toEqual([])
+  })
+  it('salvare cu răspuns 500: „nu știm” (nu „nu s-a schimbat”), apoi reluarea reconciliază (r1 P1-2)', async () => {
+    let n = 0
+    const a = pagina({ f: clientFals({ updateUser: () => { n++; return n === 1 ? { data: null, error: { name: 'AuthApiError', status: 500, code: 'unexpected_failure' } } : { data: null, error: { name: 'AuthApiError', status: 422, code: 'same_password' } } } }), extra: { preluare: { tip: 'cod', tokenHash: TH } } })
+    const u = await monteaza(a.el)
+    await u.apasa(u.d.querySelector('[data-test="continua"]'))
+    await u.scrie(u.d.querySelector('#parola-noua-1'), 'Parola-Noua-1'); await u.scrie(u.d.querySelector('#parola-noua-2'), 'Parola-Noua-1')
+    await u.apasa(u.d.querySelector('[data-test="salveaza"]'))
+    expect(u.d.querySelector('[data-test="eroare-parola"]').textContent).toBe('⚠ ' + MESAJE.SALVARE_RETEA)
+    await u.apasa(u.d.querySelector('[data-test="salveaza"]'))
+    expect(a.nav).toEqual(['/login?parola=schimbata'])
   })
   it('ambele teme: urmează alegerea păstrată (închisă / deschisă) și butonul o comută', async () => {
     ls.setItem(CHEIE_TEMA, 'inchisa')

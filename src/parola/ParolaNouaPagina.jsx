@@ -30,6 +30,9 @@ export default function ParolaNouaPagina({ client = null, clientPrincipal = null
   const clientRef = useRef(client)
   const sesiuneRef = useRef(null)        // utilizatorul recuperat (doar în memorie)
   const salvatRef = useRef(false)
+  // operația în curs pe clientul recuperării ('verificare' | 'salvare' | null). Jakarinos r1 P1-3: „Renunță” / plecarea de pe pagină NU pot
+  // închide sesiunea cât o salvare e în zbor (ieșirea locală ar consuma sesiunea înaintea ieșirii globale, care atunci nu mai pleacă)
+  const operatieRef = useRef(null)
   const necunoscutaRef = useRef(null)    // parola unei încercări fără răspuns (L05)
   const viu = useRef(true)
   const linkRef = useRef(preluare)
@@ -40,7 +43,7 @@ export default function ParolaNouaPagina({ client = null, clientPrincipal = null
     return () => {
       viu.current = false
       // pagina părăsită cu sesiunea de recuperare încă deschisă (fără parolă salvată): o închidem (doar ea, doar aici)
-      if (sesiuneRef.current && !salvatRef.current) { try { Promise.resolve(rc().auth.signOut({ scope: 'local' })).catch(() => {}) } catch { /* nimic */ } }
+      if (sesiuneRef.current && !salvatRef.current && operatieRef.current !== 'salvare') { try { Promise.resolve(rc().auth.signOut({ scope: 'local' })).catch(() => {}) } catch { /* nimic */ } }
     }
   }, [])  // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -48,7 +51,8 @@ export default function ParolaNouaPagina({ client = null, clientPrincipal = null
 
   const continua = async () => {
     const link = linkRef.current
-    if (lucreaza || !link || link.tip === 'eroare') return
+    if (operatieRef.current || !link || link.tip === 'eroare') return
+    operatieRef.current = 'verificare'
     setLucreaza(true); setMesaj('')
     let r = null, ex = null
     try {
@@ -56,7 +60,12 @@ export default function ParolaNouaPagina({ client = null, clientPrincipal = null
         ? await rc().auth.verifyOtp({ token_hash: link.tokenHash, type: 'recovery' })
         : await rc().auth.setSession({ access_token: link.accessToken, refresh_token: link.refreshToken })
     } catch (x) { ex = x || new Error('necunoscut') }
-    if (!viu.current) return
+    operatieRef.current = null
+    if (!viu.current) {
+      // pagina a fost părăsită în timpul verificării: o sesiune apărută între timp se închide (doar ea)
+      if (r?.data?.session) { try { Promise.resolve(rc().auth.signOut({ scope: 'local' })).catch(() => {}) } catch { /* nimic */ } }
+      return
+    }
     setLucreaza(false)
     const c = clasificaVerificare(r?.error, ex)
     const user = r?.data?.user || r?.data?.session?.user || null
@@ -76,18 +85,25 @@ export default function ParolaNouaPagina({ client = null, clientPrincipal = null
 
   const salveaza = async e => {
     e?.preventDefault?.()
-    if (lucreaza) return
+    if (operatieRef.current || salvatRef.current) return
     const v = valideazaParolaNoua(p1, p2)
     if (v) { setEroare(v); return }
+    operatieRef.current = 'salvare'
+    const parola = p1
     setEroare(''); setLucreaza(true)
     let r = null, ex = null
-    try { r = await rc().auth.updateUser({ password: p1 }) } catch (x) { ex = x || new Error('necunoscut') }
-    if (!viu.current) return
-    const s = clasificaSalvare(r, ex, { parolaNecunoscuta: necunoscutaRef.current, parola: p1 })
-    if (s.stare === 'necunoscut') { necunoscutaRef.current = p1; setEroare(s.mesaj); setLucreaza(false); return }
-    if (s.stare === 'refuz') { setEroare(s.mesaj); setLucreaza(false); return }
-    if (s.stare === 'expirat') { sesiuneRef.current = null; setEtapa('eroare_link'); setMesaj(s.mesaj); setLucreaza(false); return }
-    // parola e schimbată: ies toate dispozitivele (inclusiv sesiunea de recuperare); o reîncercare dacă prima nu are răspuns
+    try { r = await rc().auth.updateUser({ password: parola }) } catch (x) { ex = x || new Error('necunoscut') }
+    const s = clasificaSalvare(r, ex, { parolaNecunoscuta: necunoscutaRef.current, parola })
+    if (s.stare !== 'ok') {
+      operatieRef.current = null
+      if (s.stare === 'necunoscut') necunoscutaRef.current = parola
+      if (!viu.current) return
+      if (s.stare === 'expirat') { sesiuneRef.current = null; setEtapa('eroare_link'); setMesaj(s.mesaj) } else setEroare(s.mesaj)
+      setLucreaza(false)
+      return
+    }
+    // parola e schimbată: ies toate dispozitivele (inclusiv sesiunea de recuperare); o reîncercare dacă prima nu are răspuns.
+    // Se face și dacă pagina a fost între timp demontată (operatieRef rămâne 'salvare': nimic nu mai poate închide sesiunea înainte).
     salvatRef.current = true
     let iesireGlobala = false
     for (let i = 0; i < 2 && !iesireGlobala; i++) {
@@ -101,10 +117,11 @@ export default function ParolaNouaPagina({ client = null, clientPrincipal = null
       }
     } catch { /* contul de aici iese oricum când expiră tokenul */ }
     sesiuneRef.current = null
-    navigheaza(adresaIntrareDupa({ dinChat, iesireGlobala }))
+    if (viu.current) navigheaza(adresaIntrareDupa({ dinChat, iesireGlobala }))
   }
 
   const renunta = async () => {
+    if (operatieRef.current || salvatRef.current) return   // salvare / verificare în zbor: „Renunță” e și dezactivat
     if (sesiuneRef.current) { try { await rc().auth.signOut({ scope: 'local' }) } catch { /* nimic */ } sesiuneRef.current = null }
     laIntrare()
   }
@@ -131,7 +148,7 @@ export default function ParolaNouaPagina({ client = null, clientPrincipal = null
             <div style={{ fontSize: 13.5, color: T.muted, marginBottom: 16, lineHeight: 1.45 }}>Apasă „Continuă” ca să alegi parola nouă a contului tău.</div>
             {mesaj && <div role="alert" style={{ color: T.red, fontSize: 13, marginBottom: 12, lineHeight: 1.45 }}>⚠ {mesaj}</div>}
             <button type="button" onClick={continua} disabled={lucreaza} data-test="continua" style={btnP}>{lucreaza ? 'Se verifică…' : 'Continuă'}</button>
-            <button type="button" onClick={laIntrare} style={btnText}>← Înapoi la intrare</button>
+            <button type="button" onClick={() => { if (!operatieRef.current) laIntrare() }} disabled={lucreaza} style={{ ...btnText, opacity: lucreaza ? 0.5 : 1 }}>← Înapoi la intrare</button>
           </div>
         )}
 
@@ -149,7 +166,7 @@ export default function ParolaNouaPagina({ client = null, clientPrincipal = null
             </label>
             {eroare && <div role="alert" data-test="eroare-parola" style={{ color: T.red, fontSize: 13, marginBottom: 12, lineHeight: 1.45 }}>⚠ {eroare}</div>}
             <button type="submit" disabled={lucreaza} data-test="salveaza" style={btnP}>{lucreaza ? 'Se salvează…' : 'Salvează parola'}</button>
-            <button type="button" onClick={renunta} style={btnText}>Renunță</button>
+            <button type="button" onClick={renunta} disabled={lucreaza} data-test="renunta" style={{ ...btnText, opacity: lucreaza ? 0.5 : 1, cursor: lucreaza ? 'default' : 'pointer' }}>Renunță</button>
           </form>
         )}
 

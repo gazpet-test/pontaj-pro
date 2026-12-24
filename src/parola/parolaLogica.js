@@ -150,33 +150,50 @@ export const normalizeazaEmail = e => String(e || '').trim()
 export const emailValid = e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizeazaEmail(e))
 export const esteEmailTeren = e => normalizeazaEmail(e).toLowerCase().endsWith('@' + DOMENIU_TEREN)
 
+/** cererea a rămas fără niciun răspuns HTTP (rețea căzută / întreruptă): supabase-js dă AuthRetryableFetchError cu status 0 */
+const faraRaspuns = e => Number(e?.status) === 0 && e?.name !== 'AuthApiError'
+
 /**
- * Răspunsul cererii → ce afișăm. 'trimis' (inclusiv orice eroare a serverului: ea poate apărea doar pentru o adresă cu cont, de ex.
- * mailul nu a plecat, deci afișarea ei ar spune că adresa există), 'ritm' (429) sau 'retea' (nu știm dacă a ajuns: fără răspuns / poartă căzută).
+ * Răspunsul cererii → ce afișăm. 'ritm' (429), 'retea' (NICIUN răspuns HTTP: nu știm dacă a ajuns) sau 'trimis' pentru ORICE alt răspuns
+ * al serverului, inclusiv 5xx / porți 502–504 / corp neinterpretabil (Jakarinos r1 P1-1): o eroare care ar apărea doar pentru o adresă cu cont
+ * (de ex. mailul nu a plecat) nu se deosebește pe ecran de „adresa nu are cont”.
  */
 export function clasificaCerere(rezultat, exceptie) {
   if (exceptie) return 'retea'
   const e = rezultat?.error
   if (!e) return 'trimis'
-  const status = Number(e.status)
-  if (status === 429 || /rate_limit/i.test(String(e.code || ''))) return 'ritm'
-  if (e.name === 'AuthRetryableFetchError' || !Number.isFinite(status) || status === 0) return 'retea'
+  if (Number(e.status) === 429 || /rate_limit/i.test(String(e.code || ''))) return 'ritm'
+  if (faraRaspuns(e)) return 'retea'
   return 'trimis'
 }
 export const mesajCerere = c => (c === 'ritm' ? MESAJE.RITM : c === 'retea' ? MESAJE.RETEA_CERERE : MESAJE.TRIMIS)
 
-// pauza de 60 s între cereri (pe dispozitiv; reîncărcarea nu o ocolește). Stocare lipsă / stricată = fără pauză păstrată.
+// ── Pauza de 60 s între cereri (Jakarinos r1 P2-4 / P2-5) ──
+// În pagina deschisă: termen în MEMORIE, pe ceasul monoton (nu depinde de stocare și nu e mișcat de ceasul telefonului dat înapoi).
+// Între reîncărcări: ora ultimei cereri în localStorage; una din viitor (ceas dat înapoi) se normalizează O DATĂ la „acum” → cel mult o pauză.
+let pauzaMemorie = null   // { monoton } al ultimei cereri din această pagină
+export const ceasMonoton = () => (globalThis.performance && typeof globalThis.performance.now === 'function' ? globalThis.performance.now() : Date.now())
 export function ultimaCerere(stocare) {
   try { const v = Number(stocare?.getItem(CHEIE_ULTIMA_CERERE)); return Number.isFinite(v) && v > 0 ? v : 0 } catch { return 0 }
 }
-export function noteazaCerere(stocare, acum) { try { stocare?.setItem(CHEIE_ULTIMA_CERERE, String(acum)) } catch { /* fără stocare */ } }
-/** secunde rămase din pauză (0 = poate cere); un ceas dat înapoi (ultima în viitor) nu blochează mai mult de o pauză */
-export function secundeRamase(ultima, acum) {
-  if (!ultima || !Number.isFinite(acum)) return 0
-  const trecut = acum - ultima
-  if (trecut < 0) return Math.ceil(PAUZA_MS / 1000)
-  return trecut >= PAUZA_MS ? 0 : Math.ceil((PAUZA_MS - trecut) / 1000)
+export function noteazaCerere(stocare, acum, monoton = ceasMonoton()) {
+  pauzaMemorie = { monoton }
+  try { stocare?.setItem(CHEIE_ULTIMA_CERERE, String(acum)) } catch { /* fără stocare: rămâne pauza din memorie */ }
 }
+/** secunde rămase din pauză (0 = poate cere) */
+export function secundePauza(stocare, acum, monoton = ceasMonoton()) {
+  const sec = ms => (ms > 0 ? Math.ceil(ms / 1000) : 0)
+  if (pauzaMemorie) return sec(Math.min(PAUZA_MS, PAUZA_MS - (monoton - pauzaMemorie.monoton)))
+  const ultima = ultimaCerere(stocare)
+  if (!ultima || !Number.isFinite(acum)) return 0
+  if (ultima > acum) {   // ceas dat înapoi: normalizat o dată (altfel ar bloca până ajunge ceasul din nou acolo)
+    try { stocare?.setItem(CHEIE_ULTIMA_CERERE, String(acum)) } catch { /* nimic */ }
+    return sec(PAUZA_MS)
+  }
+  return sec(PAUZA_MS - (acum - ultima))
+}
+/** doar pentru teste */
+export function reseteazaPauza() { pauzaMemorie = null }
 
 // ── Verificarea linkului și parola nouă ─────────────────────────────────────────────────────────────────────────────────────
 /** eroarea de la verifyOtp / setSession → 'expirat' | 'inactiv' | 'retea' | 'altul' */
@@ -201,15 +218,15 @@ export function valideazaParolaNoua(nou, confirmare) {
 
 /**
  * Răspunsul updateUser → { stare: 'ok' | 'necunoscut' | 'refuz' | 'expirat', mesaj }.
- * L05: o încercare fără răspuns e „necunoscut” (parola poate fi deja schimbată). La reluare, „aceeași parolă ca cea veche” pentru EXACT
- * parola încercată atunci înseamnă că încercarea de atunci a reușit.
+ * L05: o încercare fără răspuns SAU cu răspuns 5xx / neinterpretabil e „necunoscut” (parola poate fi deja schimbată; Jakarinos r1 P1-2).
+ * La reluare, „aceeași parolă ca cea veche” pentru EXACT parola încercată atunci înseamnă că încercarea de atunci a reușit.
  */
 export function clasificaSalvare(rezultat, exceptie, { parolaNecunoscuta = null, parola = null } = {}) {
   if (exceptie) return { stare: 'necunoscut', mesaj: MESAJE.SALVARE_RETEA }
   const e = rezultat?.error
   if (!e) return { stare: 'ok', mesaj: '' }
   const cod = String(e.code || '').toLowerCase(), status = Number(e.status)
-  if (e.name === 'AuthRetryableFetchError' || status === 0) return { stare: 'necunoscut', mesaj: MESAJE.SALVARE_RETEA }
+  if (e.name === 'AuthRetryableFetchError' || e.name === 'AuthUnknownError' || !Number.isFinite(status) || status === 0 || status >= 500) return { stare: 'necunoscut', mesaj: MESAJE.SALVARE_RETEA }
   if (cod === 'same_password') {
     if (parolaNecunoscuta != null && parola === parolaNecunoscuta) return { stare: 'ok', mesaj: '' }
     return { stare: 'refuz', mesaj: MESAJE.PAROLA_LA_FEL }
@@ -217,7 +234,7 @@ export function clasificaSalvare(rezultat, exceptie, { parolaNecunoscuta = null,
   if (cod === 'weak_password' || e.name === 'AuthWeakPasswordError') return { stare: 'refuz', mesaj: MESAJE.PAROLA_SLABA }
   if (cod === 'user_banned') return { stare: 'expirat', mesaj: MESAJE.CONT_INACTIV }
   if (status === 401 || status === 403 || cod === 'session_not_found' || cod === 'bad_jwt' || e.name === 'AuthSessionMissingError') return { stare: 'expirat', mesaj: MESAJE.LINK_EXPIRAT }
-  return { stare: 'refuz', mesaj: MESAJE.SALVARE_EROARE }
+  return { stare: 'refuz', mesaj: MESAJE.SALVARE_EROARE }   // alt 4xx: refuz sigur (parola NU s-a schimbat)
 }
 
 /** contul recuperat e unul de portal (intră cu PIN): nu i se pune parolă de aici */

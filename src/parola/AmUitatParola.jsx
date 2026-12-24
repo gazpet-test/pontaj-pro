@@ -5,20 +5,21 @@ import { useState, useEffect, useRef } from 'react'
 import { creeazaClientRecuperare } from './clientRecuperare.js'
 import {
   MESAJE, emailValid, normalizeazaEmail, esteEmailTeren, clasificaCerere, mesajCerere,
-  ultimaCerere, noteazaCerere, secundeRamase, redirectParolaNoua,
+  noteazaCerere, secundePauza, ceasMonoton, redirectParolaNoua,
 } from './parolaLogica.js'
 
 const stocareImplicita = () => { try { return globalThis.localStorage || null } catch { return null } }
+const acumImplicit = () => Date.now()   // aceeași funcție la fiecare randare: numărătoarea nu repornește la fiecare secundă
 
 /**
  * culori: { text, muted, dim, accent, accentText, red, green, caseta, border2 } (paleta ecranului care îl găzduiește)
  * client: clientul Supabase pentru cerere (implicit: clientul separat al recuperării); stocare / acum / loc: pentru teste
  */
-export default function AmUitatParola({ culori: C, emailInitial = '', dinChat = false, onInapoi = null, client = null, stocare = stocareImplicita(), acum = () => Date.now(), loc = globalThis.location, titlu = 'Ai uitat parola?' }) {
+export default function AmUitatParola({ culori: C, emailInitial = '', dinChat = false, onInapoi = null, client = null, stocare = stocareImplicita(), acum = acumImplicit, monoton = ceasMonoton, loc = globalThis.location, titlu = 'Ai uitat parola?' }) {
   const [email, setEmail] = useState(emailInitial || '')
   const [lucreaza, setLucreaza] = useState(false)
   const [rezultat, setRezultat] = useState(null)   // { tip: 'info' | 'eroare', text }
-  const [secunde, setSecunde] = useState(() => secundeRamase(ultimaCerere(stocare), acum()))
+  const [secunde, setSecunde] = useState(() => secundePauza(stocare, acum(), monoton()))
   const viu = useRef(true)
   const inZbor = useRef(false)
   const clientRef = useRef(client)
@@ -26,14 +27,14 @@ export default function AmUitatParola({ culori: C, emailInitial = '', dinChat = 
   // numărătoarea pauzei (se oprește singură la 0 și la demontare)
   useEffect(() => {
     if (secunde <= 0) return undefined
-    const t = setInterval(() => { if (viu.current) setSecunde(secundeRamase(ultimaCerere(stocare), acum())) }, 1000)
+    const t = setInterval(() => { if (viu.current) setSecunde(secundePauza(stocare, acum(), monoton())) }, 1000)
     return () => clearInterval(t)
-  }, [secunde > 0, stocare, acum])  // eslint-disable-line react-hooks/exhaustive-deps
+  }, [secunde > 0, stocare, acum, monoton])  // eslint-disable-line react-hooks/exhaustive-deps
 
   const trimite = async e => {
     e?.preventDefault?.()
     if (inZbor.current) return
-    const ramase = secundeRamase(ultimaCerere(stocare), acum())
+    const ramase = secundePauza(stocare, acum(), monoton())
     if (ramase > 0) { setSecunde(ramase); return }
     const adresa = normalizeazaEmail(email)
     if (!emailValid(adresa)) { setRezultat({ tip: 'eroare', text: MESAJE.EMAIL_INVALID }); return }
@@ -41,7 +42,7 @@ export default function AmUitatParola({ culori: C, emailInitial = '', dinChat = 
     inZbor.current = true
     setLucreaza(true); setRezultat(null)
     // pauza începe ÎNAINTE de trimitere: o cerere întreruptă (fără răspuns) poate să fi plecat deja
-    noteazaCerere(stocare, acum())
+    noteazaCerere(stocare, acum(), monoton())
     let r = null, ex = null
     try {
       if (!clientRef.current) clientRef.current = creeazaClientRecuperare()
@@ -51,7 +52,7 @@ export default function AmUitatParola({ culori: C, emailInitial = '', dinChat = 
     if (!viu.current) return
     const c = clasificaCerere(r, ex)
     setRezultat({ tip: c === 'trimis' ? 'info' : 'eroare', text: mesajCerere(c) })
-    setSecunde(secundeRamase(ultimaCerere(stocare), acum()))
+    setSecunde(secundePauza(stocare, acum(), monoton()))
     setLucreaza(false)
   }
 
