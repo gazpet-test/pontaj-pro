@@ -371,6 +371,50 @@ describe('chatPush: operații suprapuse, ieșirea din cont, necunoscut (r1 Jakar
     expect(b.abonamente.filter(x => !x.anulat)).toEqual([])
     expect(s.abonamente).toEqual([])
   })
+  // stocarea nu se poate nici citi, nici scrie cât `cazuta.v` (r5: „nu știu” nu e intenția altei file)
+  const cuStocareCazuta = async () => {
+    const st = stocareMemorie(), get = st.getItem, set = st.setItem, sterge = st.removeItem, cazuta = { v: false }
+    const p = () => { if (cazuta.v) throw new Error('SecurityError') }
+    st.getItem = k => { p(); return get(k) }; st.setItem = (k, v) => { p(); return set(k, v) }; st.removeItem = k => { p(); return sterge(k) }
+    const b = browserFals({ permisiune: 'granted', stocare: st }), s = serverPushFals(), c = clientPush(s, U1)
+    return { st, b, s, c, cazuta }
+  }
+  it('oprit cât stocarea e căzută cu totul: revenirea ei cu vechiul „pornit” nu repornește, iar oprirea se scrie la loc (r5)', async () => {
+    const { st, b, s, c, cazuta } = await cuStocareCazuta()
+    await porneste(b.m, { client: c, uid: U1, cheie: CHEIE_A })
+    cazuta.v = true
+    await opreste(b.m, { client: c, uid: U1 }, 500)
+    expect(opriteExplicit(st, U1)).toBe(true)
+    cazuta.v = false
+    expect((await sincronizeaza(b.m, { client: c, uid: U1 })).stare).toBe(STARE.OPRIT)
+    expect(b.abonamente.filter(x => !x.anulat)).toEqual([])
+    expect(s.abonamente).toEqual([])
+    expect(st.getItem(cheieMarcaj(U1))).toBe('0')          // și după reîncărcarea paginii rămâne oprit
+  })
+  it('oprit cu stocarea bună, apoi citirea cade o clipă: intenția rămâne; pornirea din altă filă de după e respectată (r5)', async () => {
+    const { st, b, s, c, cazuta } = await cuStocareCazuta()
+    const t2 = b.fila2()
+    await porneste(b.m, { client: c, uid: U1, cheie: CHEIE_A })
+    cazuta.v = true
+    await opreste(b.m, { client: c, uid: U1 }, 500)
+    cazuta.v = false
+    expect(opriteExplicit(st, U1)).toBe(true)
+    cazuta.v = true
+    expect(opriteExplicit(st, U1)).toBe(true)
+    cazuta.v = false
+    expect((await porneste(t2, { client: clientPush(s, U1), uid: U1, cheie: CHEIE_A })).stare).toBe(STARE.PORNIT)
+    expect(citesteMarcaj(st, U1)).toBe(true)
+  })
+  it('pornit cât stocarea e căzută, oprire scrisă de altă filă înainte de prima citire: câștigă oprirea (r5)', async () => {
+    const { st, b, c, cazuta } = await cuStocareCazuta()
+    cazuta.v = true
+    await porneste(b.m, { client: c, uid: U1, cheie: CHEIE_A })
+    expect(citesteMarcaj(st, U1)).toBe(true)
+    cazuta.v = false
+    st.setItem(cheieMarcaj(U1), '0')
+    expect(citesteMarcaj(st, U1)).toBe(false)
+    expect(opriteExplicit(st, U1)).toBe(true)
+  })
   it('cu lacăt comun real: proba agățată nu ține pe loc „Oprește” și nici „Pornește” de după (r4)', async () => {
     const b = browserFals({ permisiune: 'granted' })
     b.cuLacatReal()

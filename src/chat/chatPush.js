@@ -51,13 +51,24 @@ const memorie = stocare => {
   return marcajeMemorie.get(k)
 }
 const dinStocare = (stocare, k) => { try { return stocare?.getItem(k) ?? null } catch { return null } }
-const bazaComuna = (stocare, uid) => dinStocare(stocare, cheieMarcaj(uid)) + '|' + dinStocare(stocare, CHEIE_EPOCA)
+// starea stocării comune, sau null când nu se poate CITI: „nu știu” nu e „lipsă”, deci nici dovada unei intenții din altă filă (r5)
+const bazaComuna = (stocare, uid) => {
+  try { return stocare ? (stocare.getItem(cheieMarcaj(uid)) ?? null) + '|' + (stocare.getItem(CHEIE_EPOCA) ?? null) : null } catch { return null }
+}
 const valoareMarcaj = (stocare, uid) => {
   if (!uid) return null
   const mem = memorie(stocare)
   const e = mem.get(uid)
   if (e) {
-    if (e.baza === bazaComuna(stocare, uid)) return e.v
+    const acum = bazaComuna(stocare, uid)
+    if (acum === null || acum === e.baza) return e.v
+    // intenția a fost luată cât stocarea nu se putea citi: revenirea ei singură nu o anulează; doar o oprire găsită acolo câștigă (sigur)
+    if (e.baza === null && dinStocare(stocare, cheieMarcaj(uid)) !== '0') {
+      // oprirea se scrie acum și în stocare, ca reîncărcarea paginii să nu găsească vechiul „pornit”
+      if (e.v === '0') try { stocare.setItem(cheieMarcaj(uid), '0') } catch { /* rămâne în memorie */ }
+      e.baza = bazaComuna(stocare, uid)
+      return e.v
+    }
     mem.delete(uid)   // altă filă a scris o intenție mai nouă
   }
   return dinStocare(stocare, cheieMarcaj(uid))
