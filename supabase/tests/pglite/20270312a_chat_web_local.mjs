@@ -302,10 +302,21 @@ const SCHIMBARI_STARE = [
   ['vederea: definitia', `DO $x$ BEGIN EXECUTE 'CREATE OR REPLACE VIEW public.v_chat_list WITH (security_invoker = on) AS ' || rtrim(rtrim(pg_get_viewdef('public.v_chat_list'::regclass)), ';') || ' LIMIT 1000000'; END $x$`],
   ['bucket: limita', `UPDATE storage.buckets SET file_size_limit = 1 WHERE id = 'chat-imagini'`],
   ['bucket: public', `UPDATE storage.buckets SET public = true WHERE id = 'chat-imagini'`],
+  ['bucket: tipurile', `UPDATE storage.buckets SET allowed_mime_types = ARRAY['image/png'] WHERE id = 'chat-imagini'`],
+  ['bucket: avif_autodetection', `UPDATE storage.buckets SET avif_autodetection = NOT coalesce(avif_autodetection, false) WHERE id = 'chat-imagini'`],
+  ['bucket: owner_id', `UPDATE storage.buckets SET owner_id = 't4' WHERE id = 'chat-imagini'`],
+  ['bucket: owner', `UPDATE storage.buckets SET owner = 'd0000000-0000-4000-8000-000000000003' WHERE id = 'chat-imagini'`],
+  ['bucket: name', `UPDATE storage.buckets SET name = 'chat-imagini-t4' WHERE id = 'chat-imagini'`],
+  ['bucket: created_at', `UPDATE storage.buckets SET created_at = created_at - interval '1 day' WHERE id = 'chat-imagini'`],
+  ['bucket: updated_at', `UPDATE storage.buckets SET updated_at = updated_at + interval '1 day' WHERE id = 'chat-imagini'`],
   ['date: internal_chats', `UPDATE public.internal_chats SET archived = true WHERE id = 1`],
   ['date: chat_members', `UPDATE public.chat_members SET muted = true WHERE id = (SELECT min(id) FROM public.chat_members)`],
   ['date: chat_messages', `UPDATE public.chat_messages SET deleted = NOT deleted WHERE id = (SELECT min(id) FROM public.chat_messages)`],
   ['date: metadata unui obiect din bucket', `UPDATE storage.objects SET metadata = '{"x": 1}' WHERE bucket_id = 'chat-imagini' AND name LIKE '3/%'`],
+  ['date: user_metadata unui obiect', `UPDATE storage.objects SET user_metadata = '{"t4": 1}' WHERE bucket_id = 'chat-imagini' AND name LIKE '3/%'`],
+  ['date: updated_at unui obiect', `UPDATE storage.objects SET updated_at = updated_at + interval '1 day' WHERE bucket_id = 'chat-imagini' AND name LIKE '3/%'`],
+  ['date: owner unui obiect', `UPDATE storage.objects SET owner = 'd0000000-0000-4000-8000-000000000003' WHERE bucket_id = 'chat-imagini' AND name LIKE '3/%'`],
+  ['date: updated_at unui chat', `UPDATE public.internal_chats SET updated_at = updated_at + interval '1 second' WHERE id = 2`],
   ['date: obiect nou in bucket', `INSERT INTO storage.objects (bucket_id, name, owner_id) VALUES ('chat-imagini', '2/t4.jpg', 'd0000000-0000-4000-8000-000000000002')`],
 ]
 if (ruleaza('t4')) {
@@ -326,6 +337,11 @@ if (ruleaza('t4')) {
   // ce NU intra (declarat): valoarea secventelor
   await db.exec(`SELECT nextval('public.chat_messages_id_seq')`)
   ok(await h() === s0, 't4 secventa avansata nu schimba starea (declarat)')
+  // ce face proba pe clona: aplicare -> alta stare; revenire -> exact starea de pornire (fara verde fals / rosu fals)
+  await aplica(db); await db.exec('RESET ROLE')
+  ok(await h() !== s0, 't4 dupa aplicare starea difera')
+  await revino(db); await db.exec('RESET ROLE')
+  ok(await h() === s0, 't4 aplicare + revenire = exact starea de pornire (fisierul folosit pe clona)')
   await db.close()
 }
 

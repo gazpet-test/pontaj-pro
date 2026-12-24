@@ -4,7 +4,9 @@
 -- rolurile, USING, WITH CHECK); (2) functiile chat-ului din public (semnatura, md5 corp, limbaj, DEFINER, volatilitate, configuratie,
 -- proprietar, ACL); (3) coloanele celor 3 tabele si ale vederii v_chat_list (tip, NOT NULL, implicit, ACL pe coloana); (4) constrangeri;
 -- (5) indecsi; (6) trigger-e (definitie + activare); (7) relatiile (3 tabele, vederea, secventele lor, storage.objects, storage.buckets):
--- proprietar, RLS, FORCE RLS, ACL, optiuni; (8) definitia vederii; (9) randul bucket-ului chat-imagini; (10) datele: randurile complete din
+-- proprietar, RLS, FORCE RLS, ACL, optiuni; (8) definitia vederii; (9) randul COMPLET al bucket-ului chat-imagini (toate coloanele, inclusiv
+-- datele de creare / modificare: migrarea si revenirea scriu doar limita si tipurile; un trigger care ar atinge updated_at ar iesi rosu,
+-- nu verde); (10) datele: randurile complete din
 -- cele 3 tabele si obiectele din bucket-ul chat-imagini (inclusiv metadata). NU intra: valorile secventelor (avanseaza si la tranzactii
 -- anulate), alte scheme / tabele.
 SELECT md5(concat_ws(chr(10),
@@ -45,7 +47,7 @@ SELECT md5(concat_ws(chr(10),
                       'public.internal_chats_id_seq'::regclass, 'public.chat_members_id_seq'::regclass, 'public.chat_messages_id_seq'::regclass,
                       'storage.objects'::regclass, 'storage.buckets'::regclass)) s),
   (SELECT md5(pg_get_viewdef('public.v_chat_list'::regclass))),
-  (SELECT row(b.id, b.name, b.owner, b.public, b.file_size_limit, b.allowed_mime_types)::text FROM storage.buckets b WHERE b.id = 'chat-imagini'),
+  (SELECT row(b.*)::text FROM storage.buckets b WHERE b.id = 'chat-imagini'),
   (SELECT count(*)::text || ':' || md5(coalesce(string_agg(row(c.*)::text, chr(30) ORDER BY c.id), '')) FROM public.internal_chats c),
   (SELECT count(*)::text || ':' || md5(coalesce(string_agg(row(m.*)::text, chr(30) ORDER BY m.id), '')) FROM public.chat_members m),
   (SELECT count(*)::text || ':' || md5(coalesce(string_agg(row(m.*)::text, chr(30) ORDER BY m.id), '')) FROM public.chat_messages m),
