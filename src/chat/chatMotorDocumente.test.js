@@ -210,6 +210,46 @@ describe('documente: trimiterea', () => {
     expect(s.chat_documente).toHaveLength(1)
     expect(s.stergeri).toEqual([])
   })
+  it.each([
+    ['schema veche (PGRST202)', { code: 'PGRST202', message: 'Could not find the function public.fn_chatdoc_trimite(p_cale, p_chat_id, p_client_id, p_nume) in the schema cache' }],
+    ['drept lipsă (42501 fără CHAT_)', { code: '42501', message: 'permission denied for function fn_chatdoc_trimite' }],
+    ['cale refuzată înaintea lacătului', { code: 'PT400', message: 'CHAT_DOC_CALE_INVALIDA' }],
+  ])('necunoscut, apoi refuz de DINAINTEA funcției (%s): incertitudinea rămâne; commit-ul întârziat se vede la reluare', async (_n, eroare) => {
+    const s = cuDocumente(serverFals()); const chat = s.adaugaChat()
+    const { m, ceas } = motor(s)
+    await m.deschideConversatie(chat)
+    s.amanaCommitDoc = 1
+    const r = await m.trimiteDocument(chat, pdf())
+    await pana(() => s.rpc.filter(x => x.fn === 'fn_chatdoc_trimite').length === 1 && m.stare().documente[0]?.faza === 'coada')
+    s.refuzDoc = eroare
+    ceas.ruleaza()
+    await pana(() => s.rpc.filter(x => x.fn === 'fn_chatdoc_trimite').length === 2 && m.stare().documente[0]?.faza === 'coada')
+    expect(m.stare().documente[0]).toMatchObject({ client_id: r.client_id, stare: 'asteptare', rpcNecunoscut: true })
+    await m.renunta(r.client_id)
+    await m.anuleazaDocument(r.client_id)
+    await asteapta(5)
+    expect(m.stare().documente).toHaveLength(1)
+    // prima tranzacție comite abia acum
+    s.commituriAmanate.shift()()
+    ceas.ruleaza()
+    await pana(() => m.stare().documente.length === 0)
+    const apeluri = s.rpc.filter(x => x.fn === 'fn_chatdoc_trimite')
+    expect(apeluri).toHaveLength(3)
+    apeluri.forEach(a => expect(a.args).toEqual(apeluri[0].args))
+    expect(s.chat_messages.filter(z => z.client_id === r.client_id)).toHaveLength(1)
+    expect(s.stergeri).toEqual([])
+  })
+  it('fără încercare necunoscută înainte, un refuz de dinaintea funcției e eșec obișnuit (nimic nu putea fi scris)', async () => {
+    const s = cuDocumente(serverFals()); const chat = s.adaugaChat()
+    const { m } = motor(s)
+    await m.deschideConversatie(chat)
+    s.refuzDoc = { code: 'PT400', message: 'CHAT_DOC_CALE_INVALIDA' }
+    const r = await m.trimiteDocument(chat, pdf())
+    await pana(() => m.stare().documente[0]?.stare === 'esuat')
+    expect(m.stare().documente[0].rpcNecunoscut).toBe(false)
+    await m.renunta(r.client_id)
+    await pana(() => m.stare().documente.length === 0)
+  })
   it('necunoscut, apoi refuz SIGUR pe aceeași cheie: abia atunci „Șterge” scoate documentul (nimic scris)', async () => {
     const s = cuDocumente(serverFals()); const chat = s.adaugaChat()
     const { m, ceas } = motor(s)

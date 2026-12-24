@@ -158,30 +158,32 @@ domObligatoriu('Chat · documente la agrafă (panoul din ERP, jsdom)', () => {
     expect(u.d.querySelector('button[aria-label="Deschide Situație lucrări.xlsx"]')).toBeNull()
   })
 
-  it('linkul vine după ce omul a trecut în alt chat: nicio descărcare și nicio deschidere; fila provizorie a PDF-ului se închide', async () => {
+  it.each([
+    ['Descarcă', true], ['Deschide', false],
+  ])('linkul („%s”) vine după ce omul a trecut în alt chat: nicio descărcare / navigare; fila provizorie a PDF-ului se închide', async (buton, descarca) => {
     const s = cuDocumente(serverFals()); const a = s.adaugaChat({ name: 'Chat A' }); const b = s.adaugaChat({ name: 'Chat B' })
     adaugaDocument(s, { chat_id: a, sender_id: U2, nume: 'Proces-verbal.pdf' })
     const { u, deschide, carduri } = await scena(s)
     await deschide()
     await u.pana(() => !!u.d.querySelector(`[data-chat-id="${a}"]`))
     await u.apasa(u.d.querySelector(`[data-chat-id="${a}"]`))
-    await u.pana(() => carduri().length === 1 && !!u.d.querySelector('button[aria-label="Descarcă Proces-verbal.pdf"]'))
+    await u.pana(() => carduri().length === 1 && !!u.d.querySelector(`button[aria-label="${buton} Proces-verbal.pdf"]`))
     const deschise = []
     u.j.window.HTMLAnchorElement.prototype.click = function () { deschise.push(this.href) }
     const file = []
     u.j.window.open = () => { const f = { closed: false, location: {}, close() { this.closed = true } }; file.push(f); return f }
     s.amanaSemnare = true
-    await u.apasa(u.d.querySelector('button[aria-label="Descarcă Proces-verbal.pdf"]'))
-    await u.apasa(u.d.querySelector('button[aria-label="Deschide Proces-verbal.pdf"]'))
-    await u.pana(() => s.semnateDoc.length >= 1 && s.semnariAmanate.length >= 1)
+    await u.apasa(u.d.querySelector(`button[aria-label="${buton} Proces-verbal.pdf"]`))
+    await u.pana(() => s.semnateDoc.length === 1 && s.semnariAmanate.length === 1)
+    expect(s.semnateDoc[0].opt).toEqual(descarca ? { download: 'Proces-verbal.pdf' } : undefined)
+    // Deschide (PDF) creează fila ÎN apăsare; Descarcă nu
+    expect(file).toHaveLength(descarca ? 0 : 1)
     await u.apasa(u.d.querySelector(`[data-chat-id="${b}"]`))
     await u.pana(() => carduri().length === 0)
-    await u.act(async () => { s.elibereazaSemnari() })
-    await u.asteapta()
-    await u.act(async () => { s.elibereazaSemnari() })
+    await u.act(async () => { expect(s.elibereazaSemnari()).toBe(1) })
     await u.asteapta()
     expect(deschise).toEqual([])
-    file.forEach(f => { expect(f.closed).toBe(true); expect(f.location.href).toBeUndefined() })
+    if (!descarca) expect([file[0].closed, file[0].location.href]).toEqual([true, undefined])
   })
 
   it('citirea documentului dă eroare: mesaj clar cu Reîncearcă (nu un mesaj „fără document”), apoi cardul apare', async () => {

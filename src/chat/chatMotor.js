@@ -827,8 +827,9 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
       if (el.anulat) { await curataAnulat(cid); return 'ok' }
       // de aici mesajul poate pleca: anularea nu mai e posibilă până la un răspuns SIGUR al serverului pe această cheie (rpcNecunoscut).
       // O citire goală NU dovedește nimic (cererea anterioară poate fi încă în lucru și comite mai târziu): după un rezultat necunoscut
-      // documentul se reconciliază doar prin reapelul cu ACEEAȘI cheie (L05). Răspunsul sigur e concludent: RPC-ul ia lacătul pe cale
-      // înaintea căutării cheii, deci așteaptă orice cerere anterioară ajunsă la server și îi vede rezultatul.
+      // documentul se reconciliază doar prin reapelul cu ACEEAȘI cheie (L05). Concludente: succesul (același mesaj) și refuzurile funcției
+      // de DUPĂ lacătul pe cale (D.refuzDupaLacat): RPC-ul ia lacătul înaintea căutării cheii, deci a așteptat orice cerere anterioară
+      // ajunsă la server și i-a văzut rezultatul. Un refuz de dinaintea funcției nu stinge incertitudinea (mai jos).
       actualizeazaDocument(cid, { faza: 'trimitere', trimitereIncercata: true, rpcNecunoscut: true })
       const r = await cuTimp(client.rpc('fn_chatdoc_trimite', { p_chat_id: el.chat_id, p_cale: el.cale, p_nume: el.nume, p_client_id: el.client_id }))
       if (oprit) return 'opreste'
@@ -852,6 +853,10 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
         if (g === undefined) { actualizeazaDocument(cid, { faza: 'coada' }); return 'opreste' }
         if (g) { await confirmaDocumentDinRand(cid, g); return 'ok' }
       }
+      // după o încercare anterioară cu rezultat necunoscut (el = starea dinaintea acestui apel), doar un refuz al funcției de DUPĂ lacăt
+      // e concludent; un refuz de dinaintea ei (schema veche PGRST202, drept, cale) lasă incertitudinea: documentul rămâne „Se verifică…”
+      // și se reapelează cu aceeași cheie (cu pauze), fără „eșuat” și fără posibilitatea de a-l scoate
+      if (el.rpcNecunoscut && !D.refuzDupaLacat(r?.error)) { actualizeazaDocument(cid, { faza: 'coada' }); return 'opreste' }
       // refuz sigur: mesajul NU s-a scris. Fișierul urcat rămâne pe server (clienții nu șterg fișiere din bucket; curățarea = serverul);
       // „Reîncearcă” refolosește același fișier, doar CHAT_DOC_NEINCARCAT (fișierul nu e acolo) cere o încărcare nouă
       const neincarcat = String(r?.error?.message || '').includes('CHAT_DOC_NEINCARCAT')

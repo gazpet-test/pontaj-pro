@@ -178,6 +178,20 @@ const MESAJE_SERVER = {
   CHAT_DOC_DEJA_TRIMIS: 'Fișierul a fost deja trimis.',
   CHAT_CHEIE_REFOLOSITA: 'Documentul nu s-a putut trimite (cheie folosită deja).',
 }
+// refuzurile ridicate de fn_chatdoc_trimite DUPĂ lacătul pe cale (mesajul exact + codul SQL exact). Doar ele sunt concludente după un
+// rezultat necunoscut: funcția a rulat, a așteptat orice încercare anterioară ajunsă la server și a căutat cheia (o încercare care a
+// comis ar fi dat același mesaj, nu refuz). Refuzurile de dinaintea funcției (PGRST202 schema veche, drept lipsă, 401) și cele de
+// dinaintea lacătului (CHAT_DOC_INVALID, CHAT_DOC_CALE_INVALIDA) NU dovedesc nimic despre încercările anterioare.
+// CHAT_ACCES_REFUZAT apare și înaintea lacătului, dar doar pentru auth.uid() NULL sub rolul authenticated (dreptul de execuție e doar al
+// lui), adică un token fără utilizator, pe care clientul nu îl are.
+const REFUZ_DUPA_LACAT = {
+  CHAT_CHEIE_REFOLOSITA: '23505', CHAT_ACCES_REFUZAT: '42501', CHAT_DOC_TIP_NEPERMIS: 'PT400', CHAT_DOC_NUME_INVALID: 'PT400',
+  CHAT_DOC_NEINCARCAT: 'PT409', CHAT_DOC_MARIME_NECUNOSCUTA: 'PT400', CHAT_DOC_PREA_MARE: 'PT400', CHAT_DOC_DEJA_TRIMIS: '23505',
+}
+export function refuzDupaLacat(error) {
+  const m = String(error?.message ?? '').trim()
+  return Object.prototype.hasOwnProperty.call(REFUZ_DUPA_LACAT, m) && error?.code === REFUZ_DUPA_LACAT[m]
+}
 export function textEroareDocument(error) {
   const m = String(error?.message || '')
   for (const k of Object.keys(MESAJE_SERVER)) if (m.includes(k)) return MESAJE_SERVER[k]

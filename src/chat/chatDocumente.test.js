@@ -145,6 +145,27 @@ describe('mesajele documentelor și erorile', () => {
     expect(D.textEroareDocument({ code: '42501', message: 'CHAT_ACCES_REFUZAT' })).toMatch(/membru/)
     expect(D.textEroareDocument({ code: 'PT409', message: 'CHAT_DOC_NEINCARCAT' })).toMatch(/nu a ajuns/)
   })
+  // așteptările: din corpul fn_chatdoc_trimite (migrarea 20270314a, PR A): RAISE-urile de după pg_advisory_xact_lock, cu ERRCODE-ul lor
+  it.each([
+    ['CHAT_CHEIE_REFOLOSITA', '23505', true], ['CHAT_ACCES_REFUZAT', '42501', true], ['CHAT_DOC_TIP_NEPERMIS', 'PT400', true],
+    ['CHAT_DOC_NUME_INVALID', 'PT400', true], ['CHAT_DOC_NEINCARCAT', 'PT409', true], ['CHAT_DOC_MARIME_NECUNOSCUTA', 'PT400', true],
+    ['CHAT_DOC_PREA_MARE', 'PT400', true], ['CHAT_DOC_DEJA_TRIMIS', '23505', true],
+    // înaintea lacătului sau înaintea funcției: neconcludente
+    ['CHAT_DOC_INVALID', 'PT400', false], ['CHAT_DOC_CALE_INVALIDA', 'PT400', false],
+    ['Could not find the function public.fn_chatdoc_trimite(p_cale, p_chat_id, p_client_id, p_nume) in the schema cache', 'PGRST202', false],
+    ['permission denied for function fn_chatdoc_trimite', '42501', false],
+    ['duplicate key value violates unique constraint "chat_documente_cale_key"', '23505', false],
+    ['JWT expired', 'PGRST303', false],
+    // mesajul potrivit cu alt cod, sau doar conținut în alt text: neconcludent
+    ['CHAT_DOC_NEINCARCAT', 'PT400', false], ['CHAT_ACCES_REFUZAT', 'PGRST202', false], ['x CHAT_DOC_PREA_MARE', 'PT400', false],
+  ])('refuz după lacăt: %s / %s -> %s', (message, code, asteptat) => {
+    expect(D.refuzDupaLacat({ message, code })).toBe(asteptat)
+  })
+  it('refuz după lacăt: fără eroare / eroare goală -> neconcludent', () => {
+    expect(D.refuzDupaLacat(null)).toBe(false)
+    expect(D.refuzDupaLacat({})).toBe(false)
+    expect(D.refuzDupaLacat({ message: 'hasOwnProperty', code: undefined })).toBe(false)
+  })
   it.each([
     [200, '', 'ok'], [201, '{}', 'ok'],
     [409, '{"statusCode":"409","error":"Duplicate","message":"The resource already exists"}', 'exista'],
