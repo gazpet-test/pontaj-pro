@@ -6,6 +6,20 @@
 
 export const TVA_IMPLICIT = 21
 
+// Citirea cotei unui rând când lipsa ei înseamnă cota implicită (emiterea din Situații de plată).
+// 0 (număr sau text „0”) RĂMÂNE 0 — reținerile GBE / CAR au intenționat TVA 0, iar `x || 21` le transforma în 21.
+// Lipsă / gol / necitibil (text care nu e un număr zecimal simplu, NaN, negativ, peste 100) → cota implicită.
+// Diferența față de cotaRand (mai jos): acolo o cotă completată dar necitibilă dă 0 (regula totalurilor din FacturaModal);
+// aici dă implicitul. Față de vechiul `parseFloat(x) || 21` al acestui flux: un text doar început cu cifre („5abc”) nu mai
+// trece drept 5, ci dă implicitul. Pentru 0 și cotele valide cele două funcții coincid.
+export function citesteCotaTva(v, implicit = TVA_IMPLICIT) {
+  let n = NaN
+  if (typeof v === 'number') n = v
+  else if (typeof v === 'string' && /^\d+(\.\d+)?$/.test(v.trim())) n = Number(v.trim())
+  if (!Number.isFinite(n) || n < 0 || n > 100) return implicit
+  return n === 0 ? 0 : n   // -0 → 0
+}
+
 // Cota efectivă a unui rând — ACEEAȘI regulă ca totalurile din FacturaModal (o singură definiție, L19):
 // cota rândului dacă e completată, altfel cota facturii (sau 21); necitibil (NaN) → 0, ca `cota || 0` din totaluri.
 export function cotaRand(a, tvaFactura) {
