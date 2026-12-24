@@ -17,7 +17,7 @@ MUTANTI = [
     ("identitate (jak r2 P1): titlul numeric = dovada numarului", "return s.get(\"panou\") is True and numar_din_detalii(s.get(\"numere\"), numar)",
      "return antet_confirma(s[\"titlu\"], numar, None) or (s.get(\"panou\") is True and numar_din_detalii(s.get(\"numere\"), numar))"),
     ("identitate: panou inchis acceptat", "return s.get(\"panou\") is True and numar_din_detalii(", "return numar_din_detalii("),
-    ("identitate: cititorul nu mai verifica numarul pe instantaneu", "if c.get(\"titlu\") != self._titlu or not instantaneu_confirmat(c, self._titlu, self._numar, self._grup): raise",
+    ("identitate: cititorul nu mai verifica numarul pe instantaneu", "if (not self._grup and c.get(\"titlu\") != self._titlu) or not instantaneu_confirmat(c, self._titlu, self._numar, self._grup): raise",
      "if c.get(\"titlu\") != self._titlu: raise"),
     ("identitate: numarul la deschidere presupus verificat", "self.numar_verificat = instantaneu_confirmat(c, titlu, self._numar)", "self.numar_verificat = True"),
     ("identitate: numarul neverificat acceptat", "if not grup and (getattr(cititor, \"numar_verificat\", False) is not True or not isinstance(titlu, str)",
@@ -188,7 +188,7 @@ MUTANTI = [
     # deschiderea fara reincarcare (09.12.2026): cautarea in bara laterala, rezerva = navigarea o singura data
     ("cautare: ambiguu = primul rezultat", "if len(cand) != 1: return None, (", "if not cand: return None, ("),
     ("cautare: si rezultatele din Mesaje / Contacte", "and x.get(\"sectiune\") == \"conv\" and isinstance(x.get(\"titlu\"), str)", "and isinstance(x.get(\"titlu\"), str)"),
-    ("cautare: titlul rezultatului neverificat", "            and antet_confirma(x[\"titlu\"], numar, eticheta)]", "            and True]"),
+    ("cautare: titlul rezultatului neverificat", "            and antet_confirma(x[\"titlu\"], numar, eticheta, grup)]", "            and True]"),
     ("cautare: antete nerecunoscute acceptate", "            and any(s in SECTIUNI_CAUTARE for s in r[\"sectiuni\"]))", "            )"),
     ("cautare: caseta cu alt text acceptata", "return (isinstance(r, dict) and r.get(\"caseta\") == q and", "return (isinstance(r, dict) and"),
     ("cautare: prima citire, fara stabilitate", "if r == prec: stabil = r; break", "stabil = r; break"),
@@ -218,7 +218,7 @@ MUTANTI = [
      "if False: raise RuntimeError(\"ABORT_CAUTARE (rezultatele nu s-au stabilizat)\")"),
     ("cautare: caseta negolita la final", "            try: golita = self._goleste_cautarea()\n            except Exception: golita = False\n", "            golita = True\n"),
     ("cautare: fara golirea initiala", "if r[\"caseta\"] != \"\" and not self._goleste_cautarea(): return \"CAUTARE_NEGOLITA_LA_INCEPUT\"", "pass"),
-    ("schimbare: titlul neverificat dupa clic", "if isinstance(s, dict) and isinstance(s.get(\"titlu\"), str) and antet_confirma(s[\"titlu\"], numar, eticheta):", "if isinstance(s, dict):"),
+    ("schimbare: titlul neverificat dupa clic", "if isinstance(s, dict) and isinstance(s.get(\"titlu\"), str) and antet_confirma(s[\"titlu\"], numar, eticheta, grup):", "if isinstance(s, dict):"),
     ("schimbare: randurile conversatiei anterioare ignorate", "if not inainte or (ids and not ids & inainte): return", "return"),
     ("schimbare: fara randuri noi acceptat", "if not inainte or (ids and not ids & inainte): return", "if not inainte or not ids & inainte: return"),
     ("rezerva: interfata lipsa = abandon", ": return \"CAUTARE_LIPSA\"", ": raise RuntimeError(\"ABORT_CAUTARE (lipsa)\")"),
@@ -298,7 +298,10 @@ def _bloc_nr(refuz, sel=_SEL_NR, filtru="!e.children.length && !e.closest('[role
 
 
 MUTANTI_ADUCE = [
-    ("aduce: titlul neverificat", "if (!t || String(t.textContent || '') !== a.titlu) return false", "if (!t) return false"),
+    ("aduce: titlul neverificat", "if (!t || (a.grup ? titluComparabil(String(t.textContent || '')) !== titluComparabil(a.titlu) : String(t.textContent || '') !== a.titlu)) return false",
+     "if (!t) return false"),
+    # jak #1503 r2: persoanele raman pe antetul EXACT (doar grupurile pe titluComparabil)
+    ("aduce (jak #1503 r2): persoana pe titluComparabil", ": String(t.textContent || '') !== a.titlu)) return false", ": titluComparabil(String(t.textContent || '')) !== titluComparabil(a.titlu))) return false"),
     ("aduce: numarul neverificat", "if (!nr.length || nr.some((x) => x !== a.cifre)) return false", "if (false) return false"),
     ("aduce: un numar bun ajunge", "nr.some((x) => x !== a.cifre)) return false", "!nr.includes(a.cifre)) return false"),
     ("aduce: si in afara #main", "document.querySelectorAll('#main [data-id]')].filter((x) => x.getAttribute('data-id') === a.id)\n  if (e.length !== 1) return false",
@@ -306,7 +309,10 @@ MUTANTI_ADUCE = [
     ("aduce: primul din mai multe", "if (e.length !== 1) return false", "if (!e.length) return false"),
     ("aduce: potrivire pe prefix", "x.getAttribute('data-id') === a.id)\n  if (e.length !== 1) return false", "(x.getAttribute('data-id') || '').startsWith(a.id))\n  if (e.length !== 1) return false"),
     # runda 3: apasarea „Afiseaza mai mult” (_JS_EXTINDE / _JS_EFECTE), prinsi de sectiunea 4 a probei jsdom
-    ("extinde: titlul neverificat", "if (!t || String(t.textContent || '') !== a.titlu) return { apasat: false, motiv: 'TITLU' }", "if (!t) return { apasat: false, motiv: 'TITLU' }"),
+    ("extinde: titlul neverificat", "if (!t || (a.grup ? titluComparabil(String(t.textContent || '')) !== titluComparabil(a.titlu) : String(t.textContent || '') !== a.titlu)) return { apasat: false, motiv: 'TITLU' }",
+     "if (!t) return { apasat: false, motiv: 'TITLU' }"),
+    ("extinde (jak #1503 r2): persoana pe titluComparabil", ": String(t.textContent || '') !== a.titlu)) return { apasat: false, motiv: 'TITLU' }",
+     ": titluComparabil(String(t.textContent || '')) !== titluComparabil(a.titlu))) return { apasat: false, motiv: 'TITLU' }"),
     ("extinde: numarul neverificat", "if (!nr.length || nr.some((x) => x !== a.cifre)) return { apasat: false, motiv: 'NUMAR' }", "if (false) return { apasat: false, motiv: 'NUMAR' }"),
     ("extinde: un numar bun ajunge", "nr.some((x) => x !== a.cifre)) return { apasat: false, motiv: 'NUMAR' }", "!nr.includes(a.cifre)) return { apasat: false, motiv: 'NUMAR' }"),
     ("extinde: si in afara #main", "document.querySelectorAll('#main [data-id]')].filter((x) => x.getAttribute('data-id') === a.id)\n  if (e.length !== 1) return { apasat",
@@ -433,10 +439,12 @@ MUTANTI_GRUP = [
     ("grup: instantaneul fara Info grup acceptat", "return s.get(\"panou\") is True and grup_din_panou(s.get(\"panou_grup\"), titlu, s.get(\"panou_grup_brut\"))", "return s.get(\"panou\") is True"),
     # jak #1359 r2: marcajul DOAR pe textele brute
     ("grup (jak r2): marcajul pe textele curatate", "return t in curate and any(marcaj_grup(x) for x in brute)", "return t in curate and any(marcaj_grup(x) for x in texte)"),
-    ("grup (jak r2): marcajul pe orice lista", "return t in curate and any(marcaj_grup(x) for x in brute)", "return t in curate and any(marcaj_grup(x) for x in list(texte) + list(brute or []))"),
+    # „marcajul pe orice lista” RETRAS (jak #1503 r3 P2: echivalent pe capturile extractorului — `texte` = frunzele brute scurte, deja in `brute`,
+    # null pentru cele lungi, iar marcaj_grup(None) = False; prindea doar intrari inconsistente pe care extractorul nu le produce). Testul
+    # test_marcaj_doar_din_textul_brut ramane ca verificare DEFENSIVA. „marcajul pe textele curatate” (de fapt: doar pe frunze, fara compuse) ramane
+    # comportamental: forma reala a marcajului e un element COMPUS, prezent doar in `brute` (test_marcaj_compus_forma_extractorului).
     ("grup (jak r2): instantaneul cu panou_grup ca texte brute", "grup_din_panou(s.get(\"panou_grup\"), titlu, s.get(\"panou_grup_brut\"))", "grup_din_panou(s.get(\"panou_grup\"), titlu, s.get(\"panou_grup\"))"),
-    ("grup (jak r2): lista bruta lipsa acceptata", "if not t or not isinstance(texte, list) or not isinstance(brute, list): return False", "if not t or not isinstance(texte, list): return False\n    brute = brute if isinstance(brute, list) else texte"),
-    ("marcaj (jak r2): fara limita de lungime", "if not isinstance(brut, str) or len(brut) > LIMITA_MARCAJ: return False", "if not isinstance(brut, str): return False"),
+    # „lista bruta lipsa acceptata” si „fara limita de lungime” MUTATI in MUTANTI_GRUP_DEFENSIVI (jak #1503 r4 P2)
     ("marcaj (jak r2): textul taiat inainte (strip)", "    t = []\n    for ch in brut:", "    t = []\n    for ch in brut.strip():"),
     ("grup: alt expeditor tratat ca strain", "if not grup and et and et not in ETICHETE_EU", "if et and et not in ETICHETE_EU"),
     ("grup: expeditorul din pre ca semnal de directie", "if exp is not None and not grup:", "if exp is not None:"),
@@ -454,29 +462,109 @@ MUTANTI_GRUP = [
     ("grup: grupul neverificat citit", "if grup and (getattr(cititor, \"grup_verificat\", False) is not True or", "if grup and ("),
     ("grup: cautarea pe grup cu rezerva prin navigare", "raise RuntimeError(f\"ABORT_CAUTARE_GRUP ({motiv}; un grup nu se deschide prin navigare)\")",
      "self.page.goto(self.URL_APLICATIE)"),
+    # 24.12.2026: titlul de grup comparat pe titlu_comparabil (lista cu doua spatii, title / antet / „Info grup” cu NBSP); unicitatea pe aceeasi forma
+    ("titlu: NBSP nu e spatiu", "0x1F, 0x20, 0x85, 0xA0, 0x1680)", "0x1F, 0x20, 0x85, 0x1680)"),
+    ("titlu: doar categoria Zs (fara tab / rand nou / U+001C..U+001F / NEL)", "_SPATII_TITLU = frozenset((0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x1C, 0x1D, 0x1E, 0x1F, 0x20, 0x85, 0xA0, 0x1680)",
+     "_SPATII_TITLU = frozenset((0x20, 0xA0, 0x1680)"),
+    ("titlu: spatiile multiple pastrate", "    return \" \".join(x for x in s.translate(_TAB_TITLU).split(\" \") if x)", "    return s.translate(_TAB_TITLU).strip(\" \")"),
+    ("titlu: marcajele de directie pastrate", "_TAB_TITLU = dict([(ord(ch), None) for ch in _MARCAJE] + [(k, \" \") for k in _SPATII_TITLU])", "_TAB_TITLU = dict([(k, \" \") for k in _SPATII_TITLU])"),
+    ("titlu: orice invizibil scos (ZWSP / ZWJ / BOM)", "_TAB_TITLU = dict([(ord(ch), None) for ch in _MARCAJE] + [(k, \" \") for k in _SPATII_TITLU])",
+     "_TAB_TITLU = dict([(k, None) for k in _GRUP_INVIZIBILE] + [(k, \" \") for k in _SPATII_TITLU])"),
+    ("titlu: antetul grupului comparat exact", "        return bool(e) and titlu_comparabil(titlu) == e", "        return bool(e) and fara_marcaje(titlu) == fara_marcaje(eticheta)"),
+    # „eticheta goala confirma” si „grupul cade pe ramura numerica” MUTATI in MUTANTI_GRUP_DEFENSIVI (jak #1503 r5 P2)
+    ("titlu: persoanele comparate pe titlul comparabil", "    if grup:\n        e = titlu_comparabil(eticheta)", "    if grup or (numar is not None and eticheta):\n        e = titlu_comparabil(eticheta)"),
+    ("titlu: rezultatele cautarii comparate exact (grup ignorat)", "            and antet_confirma(x[\"titlu\"], numar, eticheta, grup)]", "            and antet_confirma(x[\"titlu\"], numar, eticheta)]"),
+    ("titlu: rezultate care difera doar prin spatii = primul", "if len(cand) != 1: return None, (", "if not cand: return None, ("),
+    ("titlu: stocarea comparata exact", "    cand = [c for c in conv if any(titlu_comparabil(x) == t for x in c[\"nume\"])]",
+     "    cand = [c for c in conv if any(fara_marcaje(x) == fara_marcaje(titlu) for x in c[\"nume\"])]"),
+    ("titlu: stocarea prefera potrivirea exacta (unicitatea slabita)", "    cand = [c for c in conv if any(titlu_comparabil(x) == t for x in c[\"nume\"])]",
+     "    cand = [c for c in conv if any(fara_marcaje(x) == fara_marcaje(titlu) for x in c[\"nume\"])] or [c for c in conv if any(titlu_comparabil(x) == t for x in c[\"nume\"])]"),
+    ("titlu: Info grup comparat exact", "    curate = [titlu_comparabil(x) for x in texte if isinstance(x, str) and len(x) <= LIMITA_MARCAJ]",
+     "    curate = [fara_marcaje(x) for x in texte if isinstance(x, str) and len(x) <= LIMITA_MARCAJ]"),
+    # jak #1503 r1 P1 / P2: frunza peste LIMITA_MARCAJ nu participa la titlu (ca in browser); Cf nescos inainte
+    # jak #1503 r2 P2: antetul fiecarei capturi fata de titlul confirmat, pe grup = titlu_comparabil (in instantaneu_confirmat)
+    ("titlu (jak #1503 r2): antetul grupului din captura comparat exact", "if (not self._grup and c.get(\"titlu\") != self._titlu) or not instantaneu_confirmat(",
+     "if c.get(\"titlu\") != self._titlu or not instantaneu_confirmat("),
+    # „frunza lunga participa la titlu” MUTAT in MUTANTI_GRUP_DEFENSIVI (jak #1503 r4 P2)
+    ("titlu (jak #1503 r1): frunzele cu Cf scos inainte", "    curate = [titlu_comparabil(x) for x in texte if isinstance(x, str) and len(x) <= LIMITA_MARCAJ]",
+     "    curate = [titlu_comparabil(re.sub(r\"[\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u206f\\ufeff]\", \"\", x)) for x in texte if isinstance(x, str) and len(x) <= LIMITA_MARCAJ]"),
+    ("titlu: instantaneul de grup comparat exact", "        if titlu_comparabil(s[\"titlu\"]) != titlu_comparabil(titlu) or not titlu_comparabil(titlu): return False",
+     "        if fara_marcaje(s[\"titlu\"]) != fara_marcaje(titlu) or not fara_marcaje(titlu): return False"),
+    ("titlu: antetul de dupa deschidere comparat exact", "        if not antet_confirma(titlu, None, eticheta, grup=True): raise RuntimeError(\"ABORT_WRONG_CHAT\")",
+     "        if not isinstance(titlu, str) or fara_marcaje(titlu) != fara_marcaje(eticheta): raise RuntimeError(\"ABORT_WRONG_CHAT\")"),
+    ("titlu: cautarea nu stie ca e grup", "            grup = self._grup is True\n", "            grup = False\n"),
+    ("titlu: lista recitita la clic comparata exact", "alege_rezultat(info.get(\"rezultate\"), numar, eticheta, grup) != (i, None)", "alege_rezultat(info.get(\"rezultate\"), numar, eticheta) != (i, None)"),
+    ("titlu: grupul deja deschis nerecunoscut (activ)", "and antet_confirma(m[\"titlu\"], numar, eticheta, grup)", "and antet_confirma(m[\"titlu\"], numar, eticheta)"),
+    ("titlu: asteptarea schimbarii compara exact", "self._asteapta_conversatia(numar, eticheta, inainte, activ, grup)", "self._asteapta_conversatia(numar, eticheta, inainte, activ)"),
+    ("titlu: titluComparabil neinlocuit in _JS_ADUCE", ".replace(\"__JS_CANDIDATI_PANOU__\", _JS_CANDIDATI_PANOU).replace(\"__JS_TITLU_COMPARABIL__\", _JS_TITLU_COMPARABIL)\n# extinderea",
+     ".replace(\"__JS_CANDIDATI_PANOU__\", _JS_CANDIDATI_PANOU)\n# extinderea"),
+    ("titlu: lista spatiilor din browser diferita", "8201, 8202, 8232, 8233, 8239, 8287, 12288]", "8201, 8202, 8232, 8233, 8239, 8287]"),
+]
+
+# jak #1503 r4 P2: garzi DEFENSIVE — diferentele lor apar doar pe intrari pe care extractorul (wa_extrage_rand.js) nu le produce: frunza peste 120
+# de puncte de cod vine ca null, compusele peste 120 sunt excluse / „<lung>”, iar panou_grup_brut e mereu lista (si fara panou). Pe fluxul
+# extractor -> Python sunt ECHIVALENTE, deci NU intra in numaratoarea comportamentala; se ruleaza separat (prinse de testele negative din
+# test_wa_grupuri.py, care apeleaza functiile direct) ca gardurile sa nu dispara neobservat.
+MUTANTI_GRUP_DEFENSIVI = [
+    ("grup (jak r2): lista bruta lipsa acceptata", "if not t or not isinstance(texte, list) or not isinstance(brute, list): return False", "if not t or not isinstance(texte, list): return False\n    brute = brute if isinstance(brute, list) else texte"),
+    ("marcaj (jak r2): fara limita de lungime", "if not isinstance(brut, str) or len(brut) > LIMITA_MARCAJ: return False", "if not isinstance(brut, str): return False"),
+    ("titlu (jak #1503 r1): frunza lunga participa la titlu", " if isinstance(x, str) and len(x) <= LIMITA_MARCAJ]", " if isinstance(x, str)]"),
+    # jak #1503 r5 P2: antet_confirma pe grup — deschide_grup refuza eticheta cu forma comparabila goala inaintea cautarii si trimite numar=None,
+    # deci eticheta goala si ramura numerica nu apar pe fluxul real (test_antet_grup le verifica prin apeluri directe)
+    ("titlu: eticheta goala confirma", "        return bool(e) and titlu_comparabil(titlu) == e", "        return titlu_comparabil(titlu) == e"),
+    ("titlu: grupul cade pe ramura numerica", "        return bool(e) and titlu_comparabil(titlu) == e", "        if bool(e) and titlu_comparabil(titlu) == e: return True"),
 ]
 # 20270216a: „Info grup” in extractor (wa_extrage_rand.js) si ramura de grup din _JS_ADUCE / _JS_EXTINDE, prinsi de sectiunea 8 din test_wa_extrage_rand.mjs
 MUTANTI_GRUP_EXTRACTOR = [
-    ("grup js: membrii grupului in textele panoului", "if (e.children.length || e.closest('[role=\"listitem\"], [role=\"list\"], [data-testid=\"chat-subtitle\"], svg')) continue",
-     "if (e.children.length) continue"),
+    # forma de dupa jak #1360 (candidatiPanou); pana la #1503 r1 primul mutant arata forma veche (INVALID)
+    ("grup js: membrii grupului in textele panoului", "      if (e.closest(ex)) continue\n      if (!e.children.length) { if (frunze.length < 60", "      if (!e.children.length) { if (frunze.length < 60"),
     ("grup js: panoul de grup necapturat", "|| d.querySelector('[data-testid=\"group-info-drawer\"]')", ""),
-    ("grup js: titlul panoului cu spatiile stranse", "if (s) { panouGrup.push(s.length > 120 ? '<lung>' : s);", "if (s) { panouGrup.push(s.replace(/\\s+/g, ' '));"),
+    # jak #1503 r1 P1 / P2: titlul din panou trimis BRUT (fara \p{Cf} scos, fara santinele); frunza lunga = null (mutantul vechi „spatiile stranse”
+    # e acum regula insasi — titlu_comparabil —, deci retras)
+    ("grup js (jak #1503 r1): titlul din panou curatat de textPanou", "panouGrup.push(lung ? null : b)", "panouGrup.push(lung ? null : textPanou(b))"),
+    ("grup js (jak #1503 r1): frunza lunga trimisa ca santinela", "panouGrup.push(lung ? null : b)", "panouGrup.push(lung ? '<lung>' : b)"),
+    ("grup js (jak #1503 r2): frunzele alese fara textPanou", "if (frunze.length < 60 && textPanou(e.textContent)) frunze.push(e)", "if (frunze.length < 60 && String(e.textContent || '').trim()) frunze.push(e)"),
     # jak #1359 r2: textele BRUTE ale frunzelor (panou_grup_brut) trimise colectorului
-    ("grup js (jak r2): textul brut = cel curatat", "const b = String(e.textContent || ''); panouGrupBrut.push(", "const b = s; panouGrupBrut.push("),
-    ("grup js (jak r2): textul brut taiat", "const b = String(e.textContent || ''); panouGrupBrut.push(", "const b = String(e.textContent || '').trim(); panouGrupBrut.push("),
+    ("grup js (jak r2): textul brut = cel curatat", "panouGrupBrut.push(lung ? '<lung>' : b)", "panouGrupBrut.push(lung ? '<lung>' : textPanou(b))"),
+    ("grup js (jak r2): textul brut taiat", "const b = String(e.textContent || ''), lung = ", "const b = String(e.textContent || '').trim(), lung = "),
     ("grup js (jak r2): textele brute netrimise", "panou_grup_brut: panouGrupBrut, ", ""),
-    ("grup js (jak r2): textul brut lung netaiat", "panouGrupBrut.push([...b].length > 120 ? '<lung>' : b)", "panouGrupBrut.push(b)"),
+    ("grup js (jak r2): textul brut lung netaiat", "panouGrupBrut.push(lung ? '<lung>' : b)", "panouGrupBrut.push(b)"),
 ]
+# 24.12.2026 + jak #1503 r1: titlul de grup in _JS_ADUCE / _JS_EXTINDE = titluComparabil pe textul BRUT (antet si frunze), frunzele peste 120 excluse;
+# aceeasi lista in MUTANTI_GRUP_JS (prinsi de sectiunea 8, jsdom, cap-coada cu Python) si in MUTANTI_MARCAJ_JS (prinsi de proba Node, sectiunea 4)
+_TX_A = "    const tx = cand.frunze.map((e) => String(e.textContent || '')).filter((b) => [...b].length <= 120).map(titluComparabil)\n    if (!tc || !tx.includes(tc) || ![...cand.frunze, ...cand.compuse].some((e) => marcajGrup(e.textContent))) return false"
+_TX_E = "    const tx = cand.frunze.map((e) => String(e.textContent || '')).filter((b) => [...b].length <= 120).map(titluComparabil)\n    if (!tc || !tx.includes(tc) || ![...cand.frunze, ...cand.compuse].some((e) => marcajGrup(e.textContent))) return { apasat: false, motiv: 'GRUP' }"
+_TC_A = "  if (!pEl) return false\n  if (a.grup) {\n    const tc = titluComparabil(a.titlu)\n"
+_TC_E = "  if (!pEl) return { apasat: false, motiv: 'PANOU' }\n  if (a.grup) {\n    const tc = titluComparabil(a.titlu)\n"
+_ANTET = "if (!t || (a.grup ? titluComparabil(String(t.textContent || '')) !== titluComparabil(a.titlu) : String(t.textContent || '') !== a.titlu)) return "
+_MUTANTI_TITLU_JS = []
+for _f, _tc, _tx, _rf in (("aducerea", _TC_A, _TX_A, "false"), ("extinderea", _TC_E, _TX_E, "{ apasat: false, motiv: 'TITLU' }")):
+    _MUTANTI_TITLU_JS += [
+        # jak #1503 r2 P2: antetul curent fata de titlul confirmat, pe grup = titluComparabil (forma spatiilor se poate schimba intre capturi)
+        (f"titlu js (jak #1503 r2): {_f} cu antetul grupului comparat exact", _ANTET + _rf, "if (!t || String(t.textContent || '') !== a.titlu) return " + _rf),
+        (f"titlu js (jak #1503 r2): {_f} cu antetul grupului neverificat", _ANTET + _rf, "if (!t || (!a.grup && String(t.textContent || '') !== a.titlu)) return " + _rf),
+        (f"titlu js: {_f} cu titlul din antet necomparabil", _tc, _tc.replace("titluComparabil(a.titlu)", "String(a.titlu || '').replace(/\\p{Cf}/gu, '').trim()")),
+        (f"titlu js (jak #1503 r1): {_f} cu Cf scos din antet", _tc, _tc.replace("titluComparabil(a.titlu)", "titluComparabil(String(a.titlu || '').replace(/\\p{Cf}/gu, ''))")),
+        (f"titlu js: {_f} cu titlul din panou necomparabil", _tx, _tx.replace(".map(titluComparabil)\n", "\n")),
+        (f"titlu js (jak #1503 r1): {_f} cu frunzele prin textPanou", _tx, _tx.replace("String(e.textContent || '')).filter", "textPanou(e.textContent)).filter")),
+        (f"titlu js (jak #1503 r1): {_f} cu frunza lunga", _tx, _tx.replace(".filter((b) => [...b].length <= 120)", "")),
+    ]
 MUTANTI_GRUP_JS = [
-    ("grup js: aducerea fara marcajul de grup", "if (!tc || !tx.includes(tc) || !fr.some((e) => marcajGrup(e.textContent))) return false", "if (!tc || !tx.includes(tc)) return false"),
-    ("grup js: aducerea fara titlul din panou", "if (!tc || !tx.includes(tc) || !fr.some((e) => marcajGrup(e.textContent))) return false",
-     "if (!tc || !fr.some((e) => marcajGrup(e.textContent))) return false"),
-    ("grup js: extinderea fara marcajul de grup", "!fr.some((e) => marcajGrup(e.textContent))) return { apasat: false, motiv: 'GRUP' }", "false) return { apasat: false, motiv: 'GRUP' }"),
+    # forma de dupa jak #1360 (candidatii: frunze + compuse); pana la 24.12.2026 mutantii de mai jos aratau inca forma veche `fr.some(` (INVALIZI)
+    ("grup js: aducerea fara marcajul de grup", "if (!tc || !tx.includes(tc) || ![...cand.frunze, ...cand.compuse].some((e) => marcajGrup(e.textContent))) return false", "if (!tc || !tx.includes(tc)) return false"),
+    ("grup js: aducerea fara titlul din panou", "if (!tc || !tx.includes(tc) || ![...cand.frunze, ...cand.compuse].some((e) => marcajGrup(e.textContent))) return false",
+     "if (!tc || ![...cand.frunze, ...cand.compuse].some((e) => marcajGrup(e.textContent))) return false"),
+    ("grup js: extinderea fara marcajul de grup", "![...cand.frunze, ...cand.compuse].some((e) => marcajGrup(e.textContent))) return { apasat: false, motiv: 'GRUP' }", "false) return { apasat: false, motiv: 'GRUP' }"),
     # jak #1359 r2: marcajul pe textul curatat de textPanou (Cf scos + trim) in loc de textContent brut
-    ("grup js (jak r2): aducerea cu marcajul pe textul curatat", "!fr.some((e) => marcajGrup(e.textContent))) return false", "!tx.some((s) => marcajGrup(s))) return false"),
-    ("grup js (jak r2): extinderea cu marcajul pe textul curatat", "!fr.some((e) => marcajGrup(e.textContent))) return { apasat: false, motiv: 'GRUP' }",
+    ("grup js (jak r2): aducerea cu marcajul pe textul curatat", "![...cand.frunze, ...cand.compuse].some((e) => marcajGrup(e.textContent))) return false", "!tx.some((s) => marcajGrup(s))) return false"),
+    ("grup js (jak r2): extinderea cu marcajul pe textul curatat", "![...cand.frunze, ...cand.compuse].some((e) => marcajGrup(e.textContent))) return { apasat: false, motiv: 'GRUP' }",
      "!tx.some((s) => marcajGrup(s))) return { apasat: false, motiv: 'GRUP' }"),
-    ("grup js (jak r2): aducerea cu marcajul pe textul taiat", "!fr.some((e) => marcajGrup(e.textContent))) return false", "!fr.some((e) => marcajGrup(e.textContent.trim()))) return false"),
+    ("grup js (jak r2): aducerea cu marcajul pe textul taiat", "![...cand.frunze, ...cand.compuse].some((e) => marcajGrup(e.textContent))) return false",
+     "![...cand.frunze, ...cand.compuse].some((e) => marcajGrup(e.textContent.trim()))) return false"),
+    # 24.12.2026 + jak #1503 r1: titlul de grup comparat pe titluComparabil, pe textul BRUT (antet si frunze), prinsi de sectiunea 8 (jsdom)
+    *_MUTANTI_TITLU_JS,
+    # jak #1503 r2: textPanou alege frunzele (frunzele doar cu marcaje invizibile nu ocupa cele 60 de locuri), prins comportamental de sectiunea 8
+    ("grup js (jak #1503 r2): frunzele alese fara textPanou", "if (frunze.length < 60 && textPanou(e.textContent)) frunze.push(e)", "if (frunze.length < 60 && String(e.textContent || '').trim()) frunze.push(e)"),
     ("grup js: aducerea pe grup accepta panoul persoanei", "const pEl = document.querySelector(a.grup ? '[data-testid=\"chat-info-drawer\"], [data-testid=\"group-info-drawer\"]' : '[data-testid=\"chat-info-drawer\"]')\n  if (!pEl) return false\n  if (a.grup) {",
      "const pEl = document.querySelector(a.grup ? '[data-testid=\"chat-info-drawer\"], [data-testid=\"group-info-drawer\"]' : '[data-testid=\"chat-info-drawer\"]')\n  if (!pEl) return false\n  if (a.grup && false) {"),
 ]
@@ -499,19 +587,31 @@ MUTANTI_MARCAJ_JS = [
     ("marcaj js: spatiile la capete pastrate", ".replace(/^ | $/g, '')", ""),
     ("marcaj js: prefix / sufix acceptat", "return /^(grup|group) ?", "return /(grup|group) ?"),
     ("marcaj js: Membru: acceptat", "|(?:membri|members|participanti|participants) ?: ?[0-9]{1,4})$/.test(t)", "|(?:membri|membru|members|participanti|participants) ?: ?[0-9]{1,4})$/.test(t)"),
-    ("marcaj js: textPanou fara verificarea controlului", "    for (let i = 0; i < b.length; i++) { const k = b.charCodeAt(i); if (k < 32 || (k > 126 && k < 160) || k === 8232 || k === 8233) return '<control>' }\n    return s\n  }\"\"\"",
-     "    return s\n  }\"\"\""),
+    # „textPanou fara verificarea controlului” RETRAS (jak #1503 r2 P2: echivalent comportamental — textPanou doar alege frunzele nevide, iar
+    # '<control>' si textul brut aleg aceleasi frunze; titlul si marcajul se valideaza pe textul brut). Mutantii care schimba selectia raman.
     ("marcaj js (jak r2): fara limita de lungime", "    if ([...s].length > 120) return false\n", ""),
-    ("marcaj js (jak r2): aducerea cu marcajul pe textul curatat", "!fr.some((e) => marcajGrup(e.textContent))) return false", "!tx.some((s) => marcajGrup(s))) return false"),
-    ("marcaj js (jak r2): extinderea cu marcajul pe textul curatat", "!fr.some((e) => marcajGrup(e.textContent))) return { apasat: false, motiv: 'GRUP' }",
+    # forma de dupa jak #1360 (pana la 24.12.2026 aratau forma veche `fr.some(`: INVALIZI)
+    ("marcaj js (jak r2): aducerea cu marcajul pe textul curatat", "![...cand.frunze, ...cand.compuse].some((e) => marcajGrup(e.textContent))) return false", "!tx.some((s) => marcajGrup(s))) return false"),
+    ("marcaj js (jak r2): extinderea cu marcajul pe textul curatat", "![...cand.frunze, ...cand.compuse].some((e) => marcajGrup(e.textContent))) return { apasat: false, motiv: 'GRUP' }",
      "!tx.some((s) => marcajGrup(s))) return { apasat: false, motiv: 'GRUP' }"),
-    ("marcaj js (jak r2): textul taiat inainte (trim)", "    for (const ch of s) {\n      const k = ch.codePointAt(0)", "    for (const ch of s.trim()) {\n      const k = ch.codePointAt(0)"),
-    ("marcaj js: o singura functie primeste regula", "}\"\"\".replace(\"__JS_TEXT_PANOU__\", _JS_TEXT_PANOU).replace(\"__JS_MARCAJ_GRUP__\", _JS_MARCAJ_GRUP)\n# extinderea",
-     "}\"\"\".replace(\"__JS_TEXT_PANOU__\", _JS_TEXT_PANOU)\n# extinderea"),
+    ("marcaj js (jak r2): textul taiat inainte (trim)", "    for (const ch of s) {\n      const k = ch.codePointAt(0)\n      if (k < 32", "    for (const ch of s.trim()) {\n      const k = ch.codePointAt(0)\n      if (k < 32"),
+    ("marcaj js: o singura functie primeste regula", ".replace(\"__JS_MARCAJ_GRUP__\", _JS_MARCAJ_GRUP).replace(\"__JS_CANDIDATI_PANOU__\", _JS_CANDIDATI_PANOU).replace(\"__JS_TITLU_COMPARABIL__\", _JS_TITLU_COMPARABIL)\n# extinderea",
+     ".replace(\"__JS_CANDIDATI_PANOU__\", _JS_CANDIDATI_PANOU).replace(\"__JS_TITLU_COMPARABIL__\", _JS_TITLU_COMPARABIL)\n# extinderea"),
+    # 24.12.2026: titluComparabil (_JS_TITLU_COMPARABIL) pe tabelul comun cu Python (wa_titlu_cazuri.json) + traseul _JS_ADUCE / _JS_EXTINDE cu NBSP
+    ("titlu js: NBSP nu e spatiu", "const spatii = [9, 10, 11, 12, 13, 28, 29, 30, 31, 32, 133, 160, 5760,", "const spatii = [9, 10, 11, 12, 13, 28, 29, 30, 31, 32, 133, 5760,"),
+    ("titlu js: U+001C..U+001F si NEL nu sunt spatii (alta multime decat Python)", "const spatii = [9, 10, 11, 12, 13, 28, 29, 30, 31, 32, 133, 160, 5760,", "const spatii = [9, 10, 11, 12, 13, 32, 160, 5760,"),
+    ("titlu js: spatiile multiple pastrate", "    return t.split(' ').filter((x) => x !== '').join(' ')\n", "    return t.trim()\n"),
+    ("titlu js: spatiile la capete pastrate", "    return t.split(' ').filter((x) => x !== '').join(' ')\n", "    return t.replace(/ +/g, ' ')\n"),
+    ("titlu js: marcajele pastrate", "      if (marcaje.includes(k)) continue\n      t += spatii", "      t += spatii"),
+    ("titlu js: orice Cf scos (si ZWSP / ZWJ / BOM)", "      if (marcaje.includes(k)) continue\n      t += spatii", "      if (marcaje.includes(k) || /\\p{Cf}/u.test(ch)) continue\n      t += spatii"),
+    ("titlu js: litere mici", "      t += spatii.includes(k) ? ' ' : ch\n", "      t += spatii.includes(k) ? ' ' : ch.toLowerCase()\n"),
+    *_MUTANTI_TITLU_JS,
 ]
 MUTANTI_MARCAJ_EXTRACTOR = [
-    ("marcaj extractor: textPanou fara verificarea controlului", "    for (let i = 0; i < b.length; i++) { const k = b.charCodeAt(i); if (k < 32 || (k > 126 && k < 160) || k === 8232 || k === 8233) return '<control>' }\n", ""),
-    ("marcaj extractor: frunzele panoului fara textPanou", "const s = textPanou(e.textContent)", "const s = String(e.textContent || '').replace(/\\p{Cf}/gu, '').trim()"),
+    # „textPanou fara verificarea controlului” RETRAS (jak #1503 r2 P2: echivalent comportamental, vezi MUTANTI_MARCAJ_JS)
+    # forma de dupa jak #1503 r1: textPanou doar alege frunzele (candidatiPanou); titlul pleaca BRUT (verificat textual de proba Node)
+    ("marcaj extractor: frunzele alese fara textPanou", "if (frunze.length < 60 && textPanou(e.textContent)) frunze.push(e)", "if (frunze.length < 60 && String(e.textContent || '').trim()) frunze.push(e)"),
+    ("marcaj extractor (jak #1503 r1): titlul din panou curatat", "panouGrup.push(lung ? null : b)", "panouGrup.push(lung ? null : textPanou(b))"),
 ]
 
 
@@ -620,6 +720,8 @@ def main():
         rau += mutanti(os.path.join(AICI, "wa_lista_propunere.py"), os.path.join(lucru, "wa_lista_propunere.py"), MUTANTI_LISTA,
                        lambda: ruleaza(lucru, "test_wa_lista_propunere"), "lista")
         rau += mutanti(os.path.join(AICI, "wa_colector.py"), os.path.join(lucru, "wa_colector.py"), MUTANTI_GRUP, lambda: ruleaza(lucru, "test_wa_grupuri"), "grupuri")
+        rau += mutanti(os.path.join(AICI, "wa_colector.py"), os.path.join(lucru, "wa_colector.py"), MUTANTI_GRUP_DEFENSIVI, lambda: ruleaza(lucru, "test_wa_grupuri"),
+                       "grupuri — garzi DEFENSIVE (intrari pe care fluxul real nu le produce; in afara numaratorii comportamentale)")
         rau += mutanti(os.path.join(AICI, "wa_urmarire_erp.py"), os.path.join(lucru, "wa_urmarire_erp.py"), MUTANTI_URMARIRE,
                        lambda: ruleaza(lucru, "test_wa_urmarire_erp"), "urmarire")
         # marcajul de grup in browser (jak #1359 r1): proba Node fara jsdom; martorul intai

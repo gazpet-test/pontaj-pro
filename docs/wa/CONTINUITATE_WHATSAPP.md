@@ -219,6 +219,16 @@ Decizia: un SINGUR proces deschide WhatsApp-ul asistentului (colectorul); grupur
   DOM-ul nu le poate deosebi); (2) căutarea titlului în bara laterală, rezultatul UNIC din „Conversaţii” cu titlul exact (fără rezervă prin navigare);
   (3) antetul = titlul exact; (4) „Info grup” deschis și ținut deschis: FIECARE instantaneu (și aducerea în ecran / extinderea, în același apel JS) arată
   titlul exact și marcajul de grup („Grup · N membri”). Altfel `IDENTITATE` / `ABORT_GRUP_IDENTITATE` / `ABORT_CAUTARE_GRUP`, nimic citit.
+  „Titlul exact” = titlul COMPARABIL (24.12.2026: lista avea „A  B” cu două spații, iar atributul `title` din rezultatele căutării și antetul aveau
+  „A” + NBSP + NBSP + „B” → `ABORT_CAUTARE`): o singură regulă, `titlu_comparabil` (Python) = `_JS_TITLU_COMPARABIL` (browser) — marcajele de direcție
+  scoase, orice șir de spații Unicode (`str.isspace()`: NBSP, NNBSP, U+2000..U+200A, tab, rând nou …) = un spațiu, capetele tăiate; tabelul comun
+  `scripts/wa/wa_titlu_cazuri.json`. Unicitatea (stocare, „Conversaţii”) e pe ACEEAȘI formă: două grupuri care diferă doar prin spații = refuz.
+  Regula se aplică pe textele BRUTE (antetul și frunzele din „Info grup”, pe ambele trasee: extractor → Python și aducerea / extinderea din browser):
+  alte caractere invizibile (ZWSP, ZWJ, BOM) rămân parte din titlu, nimic nu se „curăță” înainte; frunzele peste 120 de caractere nu participă.
+  Tot pe forma comparabilă se compară, la grupuri, și antetul fiecărei capturi cu titlul confirmat la deschidere (forma spațiilor se poate schimba
+  între capturi); la persoane antetul rămâne comparat exact.
+  Arhiva grupurilor: formele aceluiași grup din stocare (ex. numele chatului cu spații, subiectul cu NBSP) = o singură identitate; textul căutat e
+  ales determinist (cele mai puține spații ne-ASCII). Persoanele (identitate = numărul) și ce se scrie (fișiere, stare, „CHAT: …”) rămân pe eticheta din listă.
 - **Rândurile într-un grup**: orice expeditor e permis (nu mai e „străin”); direcția din aceleași semnale, fără expeditorul din `data-pre-plain-text`
   (numele propriu al contului nu e cunoscut): eticheta „Tu:” = trimis, eticheta altcuiva = primit, bifele, coada, așezarea. Autorul = expeditorul din
   `data-pre-plain-text`, altfel eticheta („<nume>:”, doar primul mesaj dintr-o serie); un număr afișat = `autor_numar`; nimic / peste 100 de caractere =

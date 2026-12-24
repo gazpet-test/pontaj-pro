@@ -51,8 +51,9 @@ BOM = chr(0xFEFF)
 
 # ----------------------------------------------------------------------------------------------------------------------- logica pura (testabila)
 def comprima(s):
-    """Textul fara marcajele invizibile de directie, cu spatiile comprimate (lista e scrisa de mana; WhatsApp poate avea doua spatii in nume)."""
-    return " ".join(C.fara_marcaje(s if isinstance(s, str) else "").split())
+    """Textul fara marcajele invizibile de directie, cu spatiile comprimate (lista e scrisa de mana; WhatsApp poate avea doua spatii in nume, NBSP in title /
+    antet). ACEEASI regula ca deschiderea grupului din colector (C.titlu_comparabil, 24.12.2026; egala cu vechiul " ".join(fara_marcaje(s).split()))."""
+    return C.titlu_comparabil(s)
 
 
 def slug(titlu):
@@ -81,8 +82,10 @@ def titluri_din_lista(text):
 
 def rezolva_grup(stocare, titlu):
     """(id, numele exact, None) sau (None, None, motiv): in stocarea WhatsApp Web EXACT o conversatie are un nume egal cu titlul din lista (comparat cu
-    `comprima`) si ea e un GRUP cu id valid (cifre@g.us). Zero / mai multe conversatii (doua grupuri cu acelasi nume nu se pot deosebi in DOM) / alt tip /
-    doua forme ale numelui = refuz. Numele EXACT (din stocare) e cel cautat apoi in bara laterala si verificat in antet."""
+    `comprima`) si ea e un GRUP cu id valid (cifre@g.us). Zero / mai multe conversatii (doua grupuri cu acelasi nume nu se pot deosebi in DOM) / alt tip =
+    refuz. Numele EXACT (din stocare) e cel cautat apoi in bara laterala si verificat in antet (pe titlu_comparabil). Formele aceluiasi grup (ex. chat.name cu
+    doua spatii si gm.subject cu doua NBSP; jak #1503 r1 P2-3) au toate acelasi `comprima` (o singura identitate) -> se alege DETERMINIST forma cu cele mai
+    putine spatii ne-ASCII, apoi cea mai mica lexicografic (textul scris in caseta de cautare)."""
     t = comprima(titlu)
     if not t: return None, None, "titlu gol"
     try: conv = _conversatii_stocare(stocare)
@@ -95,8 +98,7 @@ def rezolva_grup(stocare, titlu):
     if len(cand) > 1: return None, None, f"titlul apare la {len(cand)} conversatii"
     c, nume = cand[0]
     if c.get("tip") != "grup" or not (isinstance(c.get("id"), str) and C.RE_GRUP_JID.match(c["id"])): return None, None, "conversatia cu acest titlu nu e un grup"
-    if len(nume) != 1: return None, None, "grupul are mai multe forme ale numelui"
-    return c["id"], nume[0], None
+    return c["id"], min(nume, key=lambda x: (sum(1 for ch in x if ch != " " and ch.isspace()), x)), None
 
 
 def moment(iso):

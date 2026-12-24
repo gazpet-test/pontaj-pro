@@ -138,16 +138,17 @@
   // doar subtitlul contactului (contul personal) si cardul „despre si numar” al conturilor DE AFACERI (container_with_separator > selectable-text, DOM-ul
   // real 09.12.2026), fara listele de grupuri comune (listitem / chat-subtitle), doar forma „+cifre…”: datele / numaratorile din panou nu sunt numere
   // „Info grup” (20270216a, conversatiile de GRUP): acelasi panou din dreapta (sonda 10.12.2026: chat-info-drawer, cu group-info-drawer-body in el; ambele
-  // nume acceptate), colectorul cere oricum titlul exact + marcajul „Grup · Membri: N” / „Grup · N membri” in textele panoului, altfel IDENTITATE
+  // nume acceptate), colectorul cere oricum titlul (titlu_comparabil) + marcajul „Grup · Membri: N” / „Grup · N membri” in textele panoului, altfel IDENTITATE
   const pEl = d.querySelector('[data-testid="chat-info-drawer"]') || d.querySelector('[data-testid="group-info-drawer"]')
   const numere = []
-  // textele panoului (elementele frunza), FARA listele de membri / grupuri comune si fara iconite: titlul si marcajul de grup (colectorul le compara)
+  // textele panoului pentru TITLU (elementele frunza, FARA listele de membri / grupuri comune si fara iconite): textContent BRUT, null peste 120 de puncte
+  // de cod (jak #1503 r1 P1: colectorul le compara cu titlu_comparabil, ca _JS_ADUCE / _JS_EXTINDE; nici \p{Cf} scos, nici santinele in comparatie)
   const panouGrup = []
-  // textele BRUTE ale ACELORASI frunze (textContent neprelucrat, peste 120 de puncte de cod = '<lung>'): DOAR din ele verifica colectorul marcajul de grup
-  // (jak #1359 r2: nici \p{Cf} scos, nici trim inainte); panouGrup (curatat) serveste numai comparatiei cu titlul
+  // textele BRUTE ale ACELORASI frunze (textContent neprelucrat, peste 120 de puncte de cod = '<lung>') + compusele scurte: DOAR din ele verifica
+  // colectorul marcajul de grup (jak #1359 r2: nici \p{Cf} scos, nici trim inainte)
   const panouGrupBrut = []
-  // textul unei frunze = ACELASI ca _JS_TEXT_PANOU din wa_colector.py (verificat textual de test_wa_marcaj_grup.mjs): un text cu caractere de control /
-  // separatoare de rand in forma BRUTA ajunge la colector ca '<control>' (marcajul de grup nu poate fi „curatat” peste granite de rand; jak #1359 r1)
+  // textPanou = ACELASI ca _JS_TEXT_PANOU din wa_colector.py (verificat textual de test_wa_marcaj_grup.mjs); serveste DOAR alegerii frunzelor candidate
+  // (text nevid dupa \p{Cf} scos + trim; un text cu caractere de control in forma BRUTA = '<control>', tot candidat; jak #1359 r1)
   const textPanou = (b) => {
     const s = String(b || '').replace(/\p{Cf}/gu, '').trim()
     if (!s) return ''
@@ -177,8 +178,8 @@
   }
     const cand = candidatiPanou(pEl, textPanou)
     for (const e of cand.frunze) {
-      const s = textPanou(e.textContent)
-      panouGrup.push(s.length > 120 ? '<lung>' : s); const b = String(e.textContent || ''); panouGrupBrut.push([...b].length > 120 ? '<lung>' : b)
+      const b = String(e.textContent || ''), lung = [...b].length > 120
+      panouGrup.push(lung ? null : b); panouGrupBrut.push(lung ? '<lung>' : b)
     }
     for (const e of cand.compuse) panouGrupBrut.push(String(e.textContent || ''))
   }

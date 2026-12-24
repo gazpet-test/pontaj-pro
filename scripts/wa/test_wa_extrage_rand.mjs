@@ -187,6 +187,7 @@ const pySrc = readFileSync(join(ROOT, 'scripts/wa/wa_colector.py'), 'utf8')
 const sursaPy = (nume) => { const i = pySrc.indexOf(nume + ' = r"""'); return i >= 0 ? pySrc.slice(i + nume.length + 7, pySrc.indexOf('"""', i + nume.length + 7)) : null }
 // _JS_ADUCE / _JS_EXTINDE primesc in Python textul lui _JS_TEXT_PANOU si _JS_MARCAJ_GRUP in locul marcajelor __JS_...__ (aceeasi inlocuire aici)
 const cuGrup = (s) => s === null ? null : s.split('__JS_TEXT_PANOU__').join(sursaPy('_JS_TEXT_PANOU')).split('__JS_MARCAJ_GRUP__').join(sursaPy('_JS_MARCAJ_GRUP')).split('__JS_CANDIDATI_PANOU__').join(sursaPy('_JS_CANDIDATI_PANOU'))
+  .split('__JS_TITLU_COMPARABIL__').join(sursaPy('_JS_TITLU_COMPARABIL'))
 const aduceSrc = cuGrup(sursaPy('_JS_ADUCE'))
 ok(aduceSrc !== null && aduceSrc.trim().startsWith('(a) =>'), '_JS_ADUCE găsit în wa_colector.py')
 const NRP = `<div data-testid="drawer-right"><div data-testid="chat-info-drawer"><span data-testid="contact-info-secondary-title"><span>${ch(0x202A)}+40 710 000 001${ch(0x202C)}</span></span></div></div>`
@@ -208,6 +209,11 @@ pg = pagina({ randuri: r0a(1), afara: `<div id="lateral">${r0a(2)}</div>` })
 ok(pg.aduce(arg(2)) === false && pg.derulate.length === 0, 'id-ul doar în afara #main: nimic derulat')
 pg = pagina({ titlu: 'Alt Contact' })
 ok(pg.aduce(arg(2)) === false && pg.derulate.length === 0, 'alt titlu în antet: nimic derulat')
+// jak #1503 r2: PERSOANELE rămân pe antetul EXACT (doar grupurile compară pe titluComparabil): NBSP / două spații față de titlul confirmat = refuz
+for (const tv of ['Contact' + ch(0xA0) + 'Unu', 'Contact  Unu', ' Contact Unu']) {
+  pg = pagina({ titlu: tv })
+  ok(pg.aduce(arg(2)) === false && pg.derulate.length === 0, `persoana: antetul ${JSON.stringify(tv)} față de ${JSON.stringify(T)} = nimic derulat (comparație exactă)`)
+}
 pg = pagina({ panouNr: '' })
 ok(pg.aduce(arg(2)) === false && pg.derulate.length === 0, '„Detalii contact” închis: nimic derulat')
 pg = pagina({ panouNr: NRP.replace('001', '002') })
@@ -261,6 +267,7 @@ refuz('butonul într-un câmp editabil', 'FORMA', { randuri: rRestr(7, { b: '<di
 refuz('butonul cu copii', 'FORMA', { randuri: rRestr(7, { b: `<div role="button" data-testid="caption-read-more-button"><span>${BUT}</span></div>` }) })
 refuz('butonul fără role=button', 'FORMA', { randuri: rRestr(7, { b: `<div data-testid="caption-read-more-button">${BUT}</div>` }) })
 refuz('alt titlu în antet', 'TITLU', { titlu: 'Alt Contact' })
+refuz('persoana: antetul cu NBSP față de titlul confirmat (comparație exactă; jak #1503 r2)', 'TITLU', { titlu: 'Contact' + ch(0xA0) + 'Unu' })
 refuz('„Detalii contact” închis', 'PANOU', { panouNr: '' })
 refuz('alt număr în „Detalii contact”', 'NUMAR', { panouNr: NRP.replace('001', '002') })
 refuz('două numere în panou', 'NUMAR', { panouNr: NRP.replace('</span></span>', '</span><span>+40 710 000 002</span></span>') })
@@ -486,9 +493,9 @@ wg.Element.prototype.getBoundingClientRect = function () {
   return zeroG
 }
 const capG = extractor(wg.document)
-ok(capG.panou === true && J_(capG.numere) === '[]' && capG.panou_grup.includes(TG) && capG.panou_grup.includes(MARCAJ)
+ok(capG.panou === true && J_(capG.numere) === '[]' && capG.panou_grup.includes(ch(0x202A) + TG + ch(0x202C)) && capG.panou_grup.includes(MARCAJ)
   && !capG.panou_grup.some((s) => /710 000 009|Ion Pop/.test(s)) && !capG.panou_grup.includes('x'),
-  '„Info grup”: titlul EXACT (spațiile păstrate, marcajele de direcție scoase) și marcajul, fără lista membrilor și fără iconițe' + ` (${J_(capG.panou_grup)})`)
+  '„Info grup”: titlul BRUT (spațiile și marcajele de direcție păstrate; colectorul compară cu titlu_comparabil) și marcajul, fără lista membrilor și fără iconițe' + ` (${J_(capG.panou_grup)})`)
 const PYG = `
 import sys, json, datetime
 sys.path.insert(0, sys.argv[1])
@@ -510,11 +517,11 @@ ok(pyg && pyg.curat === true && lotG[id(31)]?.autor_nume === 'Ion Pop' && lotG[i
   && lotG[id(32)]?.autor_nume === undefined && lotG[id(33)]?.directie === 'trimis' && lotG[id(33)]?.autor_nume === undefined,
   'cap-coadă (Python, grup): autorii pe mesajele primite (nume / număr), mesajul propriu fără autor, nimic „străin”' + ` (${J_(pyg?.lot?.map((m) => [m.directie, m.autor_nume, m.autor_numar]))})`)
 ok(pyg && pyg.nepotrivit === 1, 'aceeași captură fără marcajul de grup în panou = instantaneu nepotrivit (nimic legat)')
-ok(pyg && pyg.nepotrivit_brut === 1 && J_(capG.panou_grup_brut.slice(0, capG.panou_grup.length)) === J_(capG.panou_grup.map((s) => (s === TG ? ch(0x202A) + TG + ch(0x202C) : s)))
+ok(pyg && pyg.nepotrivit_brut === 1 && J_(capG.panou_grup_brut.slice(0, capG.panou_grup.length)) === J_(capG.panou_grup.map((s) => (s === null ? '<lung>' : s)))
   && capG.panou_grup_brut.slice(capG.panou_grup.length).every((s) => [...s].length <= 120 && !/710 000 009|Ion Pop/.test(s)),
   'marcajul DOAR în textele curățate (panou_grup_brut fără el) = nepotrivit; textele brute = întâi aceleași frunze (marcajele de direcție păstrate), apoi compusele scurte, fără membri' + ` (${J_(capG.panou_grup_brut)})`)
-const pgG = ({ panou = PG(), randuri = r0a(41) + r0a(42) } = {}) => {
-  const w = new JSDOM(`<!doctype html><div id="main"><header><span data-testid="conversation-info-header-chat-title">${TG}</span></header><div data-testid="conversation-panel-messages">${randuri}</div></div>${panou}`, { runScripts: 'outside-only' }).window
+const pgG = ({ panou = PG(), randuri = r0a(41) + r0a(42), antet = TG } = {}) => {
+  const w = new JSDOM(`<!doctype html><div id="main"><header><span data-testid="conversation-info-header-chat-title">${antet}</span></header><div data-testid="conversation-panel-messages">${randuri}</div></div>${panou}`, { runScripts: 'outside-only' }).window
   const derulate = []
   w.Element.prototype.scrollIntoView = function () { derulate.push(this) }
   return { aduce: w.eval('(' + aduceSrc + ')'), ext: w.eval('(' + extSrc + ')'), derulate, w }
@@ -526,8 +533,56 @@ g = pgG({ panou: PG(TG, 'Grup') })
 ok(g.aduce(argG(42)) === false && g.derulate.length === 0, '_JS_ADUCE pe grup: panoul fără marcajul „N membri” = nimic derulat')
 g = pgG({ panou: PG('Grup  de proba - Lot2') })
 ok(g.aduce(argG(42)) === false && g.derulate.length === 0, '_JS_ADUCE pe grup: panoul altui grup = nimic derulat')
+// 24.12.2026: titlul de grup comparat pe titluComparabil (= titlu_comparabil din Python): spațiile strânse / NBSP în panou sau în antet = ACELAȘI titlu
+// (înainte: respins); alt text = alt titlu. a.titlu = textContent-ul antetului (cititorul îl trimite exact cum l-a citit)
+const NBG = ch(0xA0), TGN = TG.split('  ').join(NBG + NBG)
 g = pgG({ panou: PG(TG.replace('  ', ' ')) })
-ok(g.aduce(argG(42)) === false, '_JS_ADUCE pe grup: titlul cu spațiile strânse NU e același titlu')
+ok(g.aduce(argG(42)) === true && g.derulate.length === 1, '_JS_ADUCE pe grup: titlul din panou cu spațiile strânse = același titlu')
+for (const [antet, panou] of [[TGN, TGN], [TGN, TG], [TG, TGN]]) {
+  g = pgG({ antet, panou: PG(panou), randuri: rRestr(43) + r0a(44) })
+  const a1 = g.aduce({ ...argG(44), titlu: antet }), d1 = g.derulate.length, e1 = g.ext({ ...argG(43), titlu: antet })
+  ok(a1 === true && d1 === 1 && e1?.apasat === true, `_JS_ADUCE / _JS_EXTINDE pe grup: antet ${J_(antet)} / panou ${J_(panou)} = același grup` + ` (${J_(e1)})`)
+}
+g = pgG({ antet: TGN, panou: PG('Grup' + NBG + NBG + 'de proba - Lot2'), randuri: rRestr(43) + r0a(44) })
+ok(g.aduce({ ...argG(44), titlu: TGN }) === false && g.derulate.length === 0 && J_(g.ext({ ...argG(43), titlu: TGN })) === J_({ apasat: false, motiv: 'GRUP' }),
+  '_JS_ADUCE / _JS_EXTINDE pe grup: antet cu NBSP, panoul altui grup (tot cu NBSP) = nimic derulat / apăsat')
+// jak #1503 r2 P2: forma spațiilor din antet se poate schimba între capturi (titlul confirmat „A  B”, antetul acum „A”+NBSP+NBSP+„B”) = același grup;
+// un antet efectiv diferit de titlul confirmat = refuz TITLU, chiar dacă panoul arată titlul confirmat
+g = pgG({ antet: TGN, panou: PG(TGN), randuri: rRestr(43) + r0a(44) })
+ok(g.aduce(argG(44)) === true && g.derulate.length === 1 && g.ext(argG(43))?.apasat === true,
+  '_JS_ADUCE / _JS_EXTINDE pe grup: antetul acum cu NBSP, titlul confirmat cu spații = același grup (titluComparabil, nu egalitate exactă)')
+g = pgG({ antet: 'Grup  de proba - Lot2', panou: PG(TG), randuri: rRestr(43) + r0a(44) })
+ok(g.aduce(argG(44)) === false && g.derulate.length === 0 && J_(g.ext(argG(43))) === J_({ apasat: false, motiv: 'TITLU' }),
+  '_JS_ADUCE / _JS_EXTINDE pe grup: antetul altui grup față de titlul confirmat = nimic derulat / apăsat (TITLU)')
+// jak #1503 r1 P1 / P2: titlul se compară pe textul BRUT (antet și frunze), cu titluComparabil, pe AMBELE trasee — extractor -> Python și _JS_ADUCE /
+// _JS_EXTINDE —, cu ACEEAȘI decizie: \p{Cf} nescos înainte (ZWSP rămâne parte din titlu), tab / rând nou în frunză = spațiu, santinelele '<lung>' /
+// '<control>' nu sunt titluri, frunzele peste 120 de puncte de cod nu participă
+const escH = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+const domGrupA = (antet, panou) => {
+  const w = new JSDOM(`<!doctype html><div id="main"><header><span data-testid="conversation-info-header-chat-title">${escH(antet)}</span></header>` +
+    `<div data-testid="conversation-panel-messages">${randuriGrup}</div></div>${panou}`).window
+  w.Element.prototype.getBoundingClientRect = wg.Element.prototype.getBoundingClientRect
+  return w
+}
+const PYT = (cap, titlu) => { try { return JSON.parse(execFileSync('bash', ['-c', 'exec "$1" -X utf8 -c "$2" "$3" "$4"', '_', process.env.WA_PROBA_PYTHON || 'python3', PYG, join(ROOT, 'scripts/wa'), titlu],
+  { input: JSON.stringify(cap), encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] })) } catch (e) { if (e && (e.code || e.status === 127)) infra('procesul Python nu a pornit'); return null } }
+const TGZ = 'Grup' + ch(0x200B) + '  de proba - Lot1', LUNG = 'y'.repeat(130)
+for (const [et, antet, panou, exp] of [
+  ['ZWSP în antet, nu și în panou', TGZ, PG(TG), false],
+  ['ZWSP în panou, nu și în antet', TG, PG(TGZ), false],
+  ['ZWSP în antet și în panou (același titlu)', TGZ, PG(TGZ), true],
+  ['ZWJ în antet și în panou (același titlu)', TG.replace('-', '-' + ch(0x200D)), PG(TG.replace('-', '-' + ch(0x200D))), true],
+  ['tab în frunza titlului', TG, PG(TG.replace('  ', '\t')), true],
+  ['rând nou în frunza titlului', TG, PG(TG.replace('  ', ' ' + ch(10) + ' ')), true],
+  ['tab în frunza ALTUI titlu', TG, PG('Grup\tde proba - Lot2'), false],
+  ['antetul „<lung>”, frunza titlului de 130 de caractere', '<lung>', PG(LUNG), false],
+  ['antetul „<control>”, frunza titlului cu tab', '<control>', PG('A\tB'), false],
+  ['antet și frunză identice de 130 de caractere (frunza lungă nu participă)', LUNG, PG(LUNG), false]]) {
+  const py = PYT(extractor(domGrupA(antet, panou).document), antet)
+  const gg = pgG({ antet: escH(antet), panou, randuri: rRestr(43) + r0a(44) })
+  const d = { py: !!(py && py.curat === true && py.lot.length === 3), aduce: gg.aduce({ ...argG(44), titlu: antet }) === true, ext: gg.ext({ ...argG(43), titlu: antet })?.apasat === true }
+  ok(d.py === exp && d.aduce === exp && d.ext === exp, `titlu brut, paritate extractor -> Python / _JS_ADUCE / _JS_EXTINDE: ${et} = ${exp ? 'acceptat' : 'respins'} pe toate trei` + ` (${J_(d)})`)
+}
 g = pgG({ panou: '' })
 ok(g.aduce(argG(42)) === false, '_JS_ADUCE pe grup: „Info grup” închis = nimic derulat')
 g = pgG({ panou: NRP })
@@ -603,13 +658,24 @@ for (const [et, corp, asteptat] of [
   const exp = asteptat === null ? false : asteptat
   ok(d.py === exp && d.aduce === exp && d.ext === exp, `paritate extractor -> Python / _JS_ADUCE / _JS_EXTINDE: ${et} = ${exp ? 'acceptat' : 'respins'} pe toate trei` + ` (${J_(d)})`)
 }
+// jak #1503 r2: textPanou alege frunzele candidate (text nevid dupa \p{Cf} scos): frunzele DOAR cu marcaje invizibile nu ocupa locurile celor 60 de
+// candidate, deci titlul de dupa ele e gasit pe toate trei traseele
+{
+  const html = `<div data-testid="drawer-right"><div data-testid="chat-info-drawer">${('<span>' + ch(0x200E) + '</span>').repeat(60)}<div><span dir="auto">${TG}</span></div>` +
+    `<div><span>${MB}<button>Membri: 19</button></span></div></div></div>`
+  const w = domGrup(html); w.Element.prototype.getBoundingClientRect = wg.Element.prototype.getBoundingClientRect
+  const py = PYC(extractor(w.document)); const gg = pgG({ panou: html, randuri: rRestr(43) + r0a(44) })
+  const d = { py: !!(py && py.curat === true && py.lot.length === 3), aduce: gg.aduce(argG(44)) === true, ext: gg.ext(argG(43))?.apasat === true }
+  ok(d.py && d.aduce && d.ext, '60 de frunze doar cu marcaje invizibile înaintea titlului: nu sunt candidate, titlul e găsit pe toate trei' + ` (${J_(d)})`)
+}
 const brL = extractor(domGrup(PGR(TG, '<span dir="auto">Grup</span> <span>' + 'x'.repeat(130) + '</span>')).document).panou_grup_brut
 ok(brL.includes('<lung>') && !brL.some((s) => s.includes('x'.repeat(130))), 'compusele peste 120 de puncte de cod nu intră (frunza lungă ajunge doar ca <lung>)')
 const wR = domGrup(PG(TG, 'Grup ' + ch(0xB7) + ' Membri:' + ch(10) + '19'))
 wR.Element.prototype.getBoundingClientRect = wg.Element.prototype.getBoundingClientRect
 const capR = extractor(wR.document)
-ok(capR.panou_grup.includes(TG) && capR.panou_grup.includes('<control>') && !capR.panou_grup.some((s) => s.includes('Membri')),
-  'extractor: marcajul cu rând nou ajunge la colector ca <control> (nu în forma „curățată”)' + ` (${J_(capR.panou_grup)})`)
+ok(capR.panou_grup.includes(ch(0x202A) + TG + ch(0x202C)) && capR.panou_grup.includes('Grup ' + ch(0xB7) + ' Membri:' + ch(10) + '19') && !capR.panou_grup.includes('<control>')
+  && capR.panou_grup_brut.includes('Grup ' + ch(0xB7) + ' Membri:' + ch(10) + '19'),
+  'extractor: frunza cu rând nou ajunge la colector BRUTĂ (fără santinela <control>; marcajul îl respinge marcaj_grup pe textul brut)' + ` (${J_(capR.panou_grup)})`)
 // jak #1359 r2: TOT tabelul comun (wa_marcaj_grup_cazuri.json) pe traseul REAL extractor -> Python (instantaneu_confirmat pe ramura de grup). Textul de
 // probat e pus ca textContent (prin DOM, nu prin HTML: parserul ar schimba CR / NUL), deci ajunge în extractor exact cum îl dă WhatsApp Web.
 const cazuriM = JSON.parse(readFileSync(join(ROOT, 'scripts/wa/wa_marcaj_grup_cazuri.json'), 'utf8')).cazuri
@@ -621,7 +687,7 @@ const capturiM = cazuriM.map((c) => {
   sp[0].textContent = c.text
   return extractor(w.document)
 })
-ok(capturiM.every((cp, i) => cp.panou_grup.includes(TG) && (cazuriM[i].text === '' || cp.panou_grup_brut.includes([...cazuriM[i].text].length > 120 ? '<lung>' : cazuriM[i].text))),
+ok(capturiM.every((cp, i) => cp.panou_grup.includes(ch(0x202A) + TG + ch(0x202C)) && (cazuriM[i].text === '' || cp.panou_grup_brut.includes([...cazuriM[i].text].length > 120 ? '<lung>' : cazuriM[i].text))),
   `extractor: textul BRUT al frunzei ajunge neschimbat în panou_grup_brut (${cazuriM.length} cazuri; peste 120 de puncte de cod = <lung>)`)
 const PYM = `
 import sys, json
@@ -636,8 +702,9 @@ try {
 } catch (e) { if (e && (e.code || e.status === 127)) infra('procesul Python nu a pornit'); pym = null }
 ok(Array.isArray(pym) && pym.length === cazuriM.length, 'cap-coadă (Python): un verdict pe fiecare captură')
 for (const [i, c] of cazuriM.entries()) ok(pym?.[i] === c.valid, `extractor -> Python ${c.valid ? 'valid' : 'respins'}: ${c.caz} ${J_(c.text)}`)
-// cazurile pe care forma curățată (panou_grup) le-ar fi lăsat să treacă: respinse pentru că marcajul se citește DOAR din panou_grup_brut
-const curatateM = cazuriM.map((c, i) => [c, capturiM[i]]).filter(([c, cp]) => !c.valid && cp.panou_grup.some((s) => /^Grup · (Membri: 19|12 membri)$/.test(s.replace(/ +/g, ' '))))
+// cazurile pe care o formă curățată (\p{Cf} scos + trim, ca textPanou) le-ar fi lăsat să treacă: respinse pentru că marcajul se citește DOAR din textul brut
+const curatateM = cazuriM.map((c, i) => [c, capturiM[i]]).filter(([c, cp]) => !c.valid && cp.panou_grup.some((s) => typeof s === 'string'
+  && /^Grup · (Membri: 19|12 membri)$/.test(s.replace(/\p{Cf}/gu, '').trim().replace(/ +/g, ' '))))
 ok(curatateM.length >= 8 && curatateM.every(([c]) => pym?.[cazuriM.indexOf(c)] === false),
   `extractor -> Python: ${curatateM.length} marcaje „curățate” valide în panou_grup, respinse pe textul brut (${curatateM.slice(0, 3).map(([c]) => c.caz).join('; ')}…)`)
 
