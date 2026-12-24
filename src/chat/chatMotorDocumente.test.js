@@ -1,13 +1,11 @@
 // Motorul chat-ului, documentele de la agrafă, pe un server FALS (date inventate, fără rețea): serverul fals de bază (chatFals.testutil.js)
-// + tabelul chat_documente, funcția fn_chatdoc_trimite (regulile contractului din docs/chat/CHAT_WEB.md: membru, fișierul autorului,
-// idempotența pe cheie + cererea, 23505 pe altă cerere), bucketul chat-documente FĂRĂ drept de ștergere pentru clienți și o încărcare
-// XHR falsă (progres, întrerupere, anulare, 409 „există”). Valorile așteptate vin din serverul fals, nu din motor.
+// + documentele (chatDocumenteFals.testutil.js: chat_documente, fn_chatdoc_trimite, bucketul fără ștergere, încărcarea XHR falsă).
+// Valorile așteptate vin din serverul fals, nu din motor.
 import { describe, it, expect, afterEach } from 'vitest'
 import { creeazaMotorChat, stocareMemorie } from './chatMotor.js'
 import { mesajeAfisate } from './chatLogica.js'
-import { serverFals, clientFals, mediuFals, asteapta, pana, U1, U2, U3 } from './chatFals.testutil.js'
-
-const AGRAFA = String.fromCodePoint(0x1F4CE) + ' '
+import { serverFals, mediuFals, asteapta, pana, U1, U2, U3 } from './chatFals.testutil.js'
+import { AGRAFA, cuDocumente, clientDoc, xhrFals, pdfFals as pdf } from './chatDocumenteFals.testutil.js'
 
 function ceasManual() {
   let n = 0
@@ -20,107 +18,6 @@ function ceasManual() {
   }
 }
 
-// ─── serverul documentelor (fals) ───
-function cuDocumente(s, { aplicata = true } = {}) {
-  Object.assign(s, { docAplicata: aplicata, chat_documente: [], docFisiere: new Map(), xhr: [], semnateDoc: [], pierdeRaspunsDoc: 0, refuzDoc: null, incarcareMod: 'ok' })
-  return s
-}
-const LIPSA_TABEL = { code: 'PGRST205', message: "Could not find the table 'public.chat_documente' in the schema cache" }
-const LIPSA_FN = { code: 'PGRST202', message: 'Could not find the function public.fn_chatdoc_trimite(p_cale, p_chat_id, p_client_id, p_nume, p_reply_to_id) in the schema cache' }
-const COL_DOC = ['mesaj_id', 'chat_id', 'cale', 'nume', 'extensie', 'mime', 'marime']
-
-function trimiteFals(s, uid, a) {
-  if (!s.docAplicata) return { data: null, error: LIPSA_FN, status: 404 }
-  if (s.refuzDoc) { const e = s.refuzDoc; s.refuzDoc = null; return { data: null, error: e, status: 400 } }
-  const cerere = [a.p_chat_id, a.p_cale, a.p_nume, a.p_reply_to_id ?? ''].join('|')
-  const vechi = s.chat_messages.find(m => m.sender_id === uid && m.client_id === a.p_client_id)
-  if (vechi) {
-    const d = s.chat_documente.find(x => x.mesaj_id === vechi.id)
-    return d && d.cerere === cerere ? { data: vechi.id, error: null, status: 200 } : { data: null, error: { code: '23505', message: 'CHAT_CHEIE_REFOLOSITA' }, status: 409 }
-  }
-  if (!s.membru(a.p_chat_id, uid)) return { data: null, error: { code: '42501', message: 'CHAT_ACCES_REFUZAT' }, status: 403 }
-  const f = s.docFisiere.get(a.p_cale)
-  if (!f) return { data: null, error: { code: 'PT409', message: 'CHAT_DOC_NEINCARCAT' }, status: 409 }
-  if (f.proprietar !== uid) return { data: null, error: { code: '42501', message: 'CHAT_ACCES_REFUZAT' }, status: 403 }
-  if (s.chat_documente.some(x => x.cale === a.p_cale)) return { data: null, error: { code: '23505', message: 'CHAT_DOC_DEJA_TRIMIS' }, status: 409 }
-  const ext = a.p_cale.split('.').pop()
-  const rand = { id: ++s.idMesaj, chat_id: Number(a.p_chat_id), sender_id: uid, content: AGRAFA + a.p_nume, imagine_path: null, created_at: s.ceas(), edited_at: null, deleted: false, client_id: a.p_client_id, reply_to_id: a.p_reply_to_id ?? null }
-  s.chat_messages.push(rand)
-  s.chat_documente.push({ mesaj_id: rand.id, chat_id: rand.chat_id, cale: a.p_cale, nume: a.p_nume, extensie: ext, mime: f.mime, marime: f.marime, cerere })
-  s.emite('INSERT', rand)
-  if (s.pierdeRaspunsDoc > 0) { s.pierdeRaspunsDoc--; return { data: null, error: { message: 'TypeError: Failed to fetch', code: '' }, status: 0 } }
-  return { data: rand.id, error: null, status: 200 }
-}
-
-function clientDoc(s, uid) {
-  const c = clientFals(s, uid)
-  const fromVechi = c.from, rpcVechi = c.rpc, storageVechi = c.storage.from
-  c.supabaseUrl = 'https://fals.local'; c.supabaseKey = 'cheie-anon'
-  c.auth.getSession = async () => ({ data: { session: { access_token: 'tok-' + uid } } })
-  const thenabil = fn => { const q = { abortSignal: () => q, then: (res, rej) => Promise.resolve().then(fn).then(res, rej) }; return q }
-  c.from = tabel => {
-    if (tabel !== 'chat_documente') return fromVechi(tabel)
-    const f = { in: null, eq: [], lim: null }
-    const q = thenabil(() => {
-      s.cereri.push({ tabel, op: 'select', ...f })
-      if (s.offline) return { data: null, error: { message: 'TypeError: Failed to fetch', code: '' }, status: 0 }
-      if (!s.docAplicata) return { data: null, error: LIPSA_TABEL, status: 404 }
-      let r = s.chat_documente.filter(d => s.membru(d.chat_id, uid) && s.chat_messages.some(m => m.id === d.mesaj_id && !m.deleted))
-      r = r.filter(d => f.eq.every(([k, v]) => String(d[k]) === String(v)))
-      if (f.in) r = r.filter(d => f.in[1].map(String).includes(String(d[f.in[0]])))
-      if (f.lim != null) r = r.slice(0, f.lim)
-      return { data: r.map(d => Object.fromEntries(COL_DOC.map(k => [k, d[k]]))), error: null, status: 200 }
-    })
-    Object.assign(q, { select: () => q, in: (k, v) => { f.in = [k, v]; return q }, eq: (k, v) => { f.eq.push([k, v]); return q }, limit: n => { f.lim = n; return q } })
-    return q
-  }
-  c.rpc = (fn, args) => {
-    if (fn !== 'fn_chatdoc_trimite') return rpcVechi(fn, args)
-    return thenabil(() => { s.rpc.push({ fn, args, uid }); return s.offline ? { data: null, error: { message: 'TypeError: Failed to fetch' }, status: 0 } : trimiteFals(s, uid, args) })
-  }
-  c.storage.from = bucket => {
-    const b = storageVechi(bucket)
-    if (bucket !== 'chat-documente') return b
-    return {
-      ...b,
-      // clienții NU au drept de ștergere în bucket (ca migrarea): orice cerere = listă goală, nimic șters
-      remove: async cai => { s.stergeri.push(...cai); return { data: [], error: null } },
-      createSignedUrl: async (cale, sec, opt) => { s.semnateDoc.push({ cale, sec, opt, uid }); return { data: { signedUrl: `https://fals.local/doc/${cale}?e=${sec}` }, error: null } },
-    }
-  }
-  return c
-}
-
-// XHR fals: încărcarea în bucket (ca serviciul Storage: doar membrii, 409 dacă există); s.incarcareMod: ok | cade | blocat | refuz
-function xhrFals(s, uid) {
-  return () => {
-    const x = { antete: {}, upload: {}, status: 0, responseText: '', abort() { this.abortat = true; this.onabort?.() } }
-    x.open = (metoda, url) => { x.metoda = metoda; x.url = url }
-    x.setRequestHeader = (k, v) => { x.antete[k.toLowerCase()] = v }
-    x.send = corp => {
-      s.xhr.push(x)
-      x.corp = corp
-      const mod = s.incarcareMod
-      Promise.resolve().then(async () => {
-        await asteapta(1)
-        if (x.abortat) return
-        x.upload.onprogress?.({ lengthComputable: true, loaded: Math.floor(corp.size / 2), total: corp.size })
-        await asteapta(1)
-        if (x.abortat || mod === 'blocat') return
-        if (mod === 'cade' || s.offline) { x.onerror?.(); return }
-        const cale = decodeURIComponent(x.url.split('/storage/v1/object/chat-documente/')[1] || '')
-        const chat = Number(cale.split('/')[0])
-        if (mod === 'refuz' || !s.membru(chat, uid)) { x.status = 400; x.responseText = JSON.stringify({ statusCode: '403', error: 'Unauthorized', message: 'new row violates row-level security policy' }); x.onload?.(); return }
-        if (s.docFisiere.has(cale)) { x.status = 400; x.responseText = JSON.stringify({ statusCode: '409', error: 'Duplicate', message: 'The resource already exists' }); x.onload?.(); return }
-        s.docFisiere.set(cale, { proprietar: uid, marime: corp.size, mime: x.antete['content-type'] })
-        x.upload.onprogress?.({ lengthComputable: true, loaded: corp.size, total: corp.size })
-        x.status = 200; x.responseText = JSON.stringify({ Key: 'chat-documente/' + cale }); x.onload?.()
-      })
-    }
-    return x
-  }
-}
-
 const motoare = []
 afterEach(() => { motoare.splice(0).forEach(m => m.opreste()) })
 let nUuid = 0
@@ -130,7 +27,6 @@ function motor(s, { uid = U1, ceas = ceasManual(), mediu = mediuFals() } = {}) {
   motoare.push(m)
   return { m, ceas }
 }
-const pdf = (nume = 'Raport.pdf', n = 64) => new File([new Uint8Array([...'%PDF-1.7\n'].map(c => c.charCodeAt(0)).concat(new Array(n).fill(32)))], nume, { type: 'application/pdf' })
 const afisate = m => { const st = m.stare(); return mesajeAfisate(st.conv.mesaje, [...st.coada, ...st.imagini, ...st.documente], st.conv.chatId) }
 
 describe('documente: migrarea neaplicată', () => {

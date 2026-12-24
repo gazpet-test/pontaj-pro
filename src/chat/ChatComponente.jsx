@@ -609,7 +609,7 @@ export function BandaStare({ st, T = PALETA_INCHISA }) {
 }
 
 // ─── corpul conversației: mesaje + compozitor + poză (previzualizare / mare) + tragere ──
-const arePozeTrase = e => [...(e.dataTransfer?.items || [])].some(i => i.kind === 'file' && String(i.type || '').startsWith('image/'))
+const areFisiereTrase = e => [...(e.dataTransfer?.items || [])].some(i => i.kind === 'file' && String(i.type || '').startsWith('image/'))
   || [...(e.dataTransfer?.types || [])].includes('Files')
 export function CorpConversatie({ motor, st, uid, T = PALETA_INCHISA, mobil, inGrup = true }) {
   const [poza, setPoza] = useState(null)
@@ -649,8 +649,8 @@ export function CorpConversatie({ motor, st, uid, T = PALETA_INCHISA, mobil, inG
   }
   return (
     <div style={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}
-      onDragEnter={e => { if (arePozeTrase(e)) { e.preventDefault(); setTrage(true) } }}
-      onDragOver={e => { if (arePozeTrase(e)) { e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy' } }}
+      onDragEnter={e => { if (areFisiereTrase(e)) { e.preventDefault(); setTrage(true) } }}
+      onDragOver={e => { if (areFisiereTrase(e)) { e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy' } }}
       onDragLeave={e => { if (!e.relatedTarget || !e.currentTarget.contains(e.relatedTarget)) setTrage(false) }}
       onDrop={e => { e.preventDefault(); setTrage(false); lasaFisiere([...(e.dataTransfer?.files || [])]) }}>
       <BandaStare st={st} T={T} />
