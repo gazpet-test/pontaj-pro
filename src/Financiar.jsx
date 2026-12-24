@@ -19,6 +19,8 @@ import GarantiiRegistru from './GarantiiRegistru.jsx'
 import AtaseazaPdfFacturi from './AtaseazaPdfFacturi.jsx'
 import { norm } from './lib/diacritice.js'
 import { grupeazaSlFaraFactura, sorteazaCronologic, decidePrecompletare, citesteDateGenerareSL } from './financiarSlGrupare.js'
+import { cotaRand, analizeazaCoteTva, textConfirmareTva } from './facturaCoteTva.js'
+import { urcaSiLeagaPdf, versiuneSalvata } from './facturaPdfNas.js'
 import * as XLSX from 'xlsx-js-style'
 
 const G = {
@@ -545,10 +547,8 @@ export function FacturaModal({ item, proiectDefault, slDefault, grupDefault, ben
   const totals = useMemo(() => {
     const neta = form.articole.reduce((s,a) => s + (parseFloat(a.valoare)||0), 0)
     // TVA pe BRUT: se calculează PER LINIE. Reținerile GBE/CAR au tva_pct:0 → NU reduc baza de TVA.
-    const tvaV = form.articole.reduce((s,a) => {
-      const cota = (a.tva_pct !== undefined && a.tva_pct !== '' && a.tva_pct !== null) ? parseFloat(a.tva_pct) : (parseFloat(form.tva_pct)||21)
-      return s + (parseFloat(a.valoare)||0) * (cota||0) / 100
-    }, 0)
+    // Cota rândului = cotaRand (facturaCoteTva.js): aceeași regulă ca până acum, o singură definiție cu verificarea TVA de la salvare
+    const tvaV = form.articole.reduce((s,a) => s + (parseFloat(a.valoare)||0) * cotaRand(a, form.tva_pct) / 100, 0)
     return { neta, tva: tvaV, total: neta + tvaV }
   }, [form.articole, form.tva_pct])
 
@@ -588,11 +588,24 @@ export function FacturaModal({ item, proiectDefault, slDefault, grupDefault, ben
   const grupInLucru = !!(grupSL && grupStare && !grupStare.gata)   // TKT-2026-0363: nu se salvează înainte de precompletare
   const formBlocat = grupInLucru || generareInCurs                 // review #1188 P2: câmpuri + Regenerează blocate
   const salvareBlocata = formBlocat || !!genEroare                 // review #1188 P1: după o citire eșuată, doar regenerarea reușită deblochează
-  const handleSave = async (andPDF = false) => {
-    if (formBlocat) return
+  // Cote TVA diferite / rând cu 0 sub cota facturii → confirmare înainte de salvare și PDF (facturaCoteTva.js).
+  // tvaConfirmat = semnătura analizei văzute de om: valabilă doar dacă rândurile, valorile și cotele sunt aceleași.
+  const [confTva, setConfTva] = useState(null)   // { analiza, text, andPDF }
+  // Review #1504 r1: o singură acțiune odată (salvare / PDF / email automat / email manual) — ref sincron, nu doar starea
+  // React (două apăsări în același tick văd aceeași stare). Eliberat abia după ce lanțul s-a terminat.
+  const actiuneRef = useRef(false)
+  const actiuneInCurs = saving || genPDF || sendingEmail || !!confTva
+  const handleSave = async (andPDF = false, tvaConfirmat = null) => {
+    if (formBlocat || actiuneRef.current) return
     if (genEroare) { showToast(genEroare, 'err'); return }
     if (!form.beneficiar_nume.trim()) { showToast('Beneficiarul este obligatoriu', 'err'); return }
     if (form.articole.some(a => !a.denumire.trim())) { showToast('Completați denumirea articolelor', 'err'); return }
+    const analizaTva = analizeazaCoteTva(form.articole, form.tva_pct)
+    if (analizaTva.necesitaConfirmare && tvaConfirmat !== analizaTva.semnatura) {
+      setConfTva({ analiza: analizaTva, text: textConfirmareTva(analizaTva), andPDF })
+      return
+    }
+    actiuneRef.current = true
     setSaving(true)
     try {
       let nrFinal = form.nr
@@ -654,19 +667,24 @@ export function FacturaModal({ item, proiectDefault, slDefault, grupDefault, ben
       }
       let savedId = item?.id
       let err
+      let versiune = null   // updated_at întors de server după salvare: PDF-ul se leagă doar de această versiune (CAS, facturaPdfNas.js)
       if (isNew) {
         if (profileId) payload.created_by = profileId
-        let res = await supabase.from('facturi_emise').insert(payload).select('id').single()
+        let res = await supabase.from('facturi_emise').insert(payload).select('id, updated_at').single()
         // TKT-2026-0281: alt coleg a emis între timp același număr → cu numerotare automată luăm următorul liber
         for (let i = 0; nrAuto && res.error?.code === '23505' && i < 3; i++) {
           const { data: nou } = await supabase.rpc('fn_get_next_nr_factura', { p_serie: form.serie })
           nrFinal = nou; payload.nr = parseInt(nou)
-          res = await supabase.from('facturi_emise').insert(payload).select('id').single()
+          res = await supabase.from('facturi_emise').insert(payload).select('id, updated_at').single()
         }
         if (res.error?.code === '23505') throw new Error(`Numărul ${form.serie}-${payload.nr} este deja folosit de altă factură. Lasă câmpul „Nr." gol ca să primești automat următorul număr liber.`)
-        err = res.error; savedId = res.data?.id
+        err = res.error; savedId = res.data?.id; versiune = versiuneSalvata(res.data)
       } else {
-        ({ error: err } = await supabase.from('facturi_emise').update(payload).eq('id', item.id))
+        const res = await supabase.from('facturi_emise').update(payload).eq('id', item.id).select('id, updated_at')
+        err = res.error
+        // 0 rânduri = nimic salvat (ștearsă / fără drept): nu mai raportăm „Factură salvată!” fals (L18)
+        if (!err && (!Array.isArray(res.data) || res.data.length !== 1)) throw new Error('Factura nu a fost salvată: nu mai există sau nu ai drept s-o modifici. Reîncarcă lista.')
+        versiune = versiuneSalvata(res.data)
       }
       if (err) throw err
       // SL-urile legate trec automat în „facturata" la emiterea facturii
@@ -677,13 +695,13 @@ export function FacturaModal({ item, proiectDefault, slDefault, grupDefault, ben
           .neq('status', 'facturata')
       }
       showToast(isNew ? 'Factură creată!' : 'Factură salvată!', 'ok')
-      if (andPDF && savedId) await handleGenPDF(savedId, { ...payload, id: savedId, nr: nrFinal, an: parseInt(form.an) || new Date().getFullYear() })
-      onSaved()
+      if (andPDF && savedId) await handleGenPDF(savedId, { ...payload, id: savedId, nr: nrFinal, an: parseInt(form.an) || new Date().getFullYear() }, versiune)
+      onSaved()   // închide modalul și reîncarcă lista: după un rezultat incert, starea reală se vede la redeschidere
     } catch(e) { showToast('Eroare: ' + e.message, 'err') }
-    finally { setSaving(false) }
+    finally { actiuneRef.current = false; setSaving(false) }
   }
 
-  const handleGenPDF = async (facturaId, facturaData) => {
+  const handleGenPDF = async (facturaId, facturaData, versiune) => {
     setGenPDF(true)
     try {
       const { jsPDF } = await import('jspdf')
@@ -727,19 +745,24 @@ export function FacturaModal({ item, proiectDefault, slDefault, grupDefault, ben
         ? `Factura_GAZPET_${nrComplet}_${proiectClean ? proiectClean + '_' : ''}${benef}_${titlu}_${dataFmt}.pdf`
         : `Factura_GAZPET_${nrComplet}_${proiectClean ? proiectClean + '_' : ''}${benef}_${dataFmt}.pdf`
       const anFolder = parseInt(fData.an || form.an) || new Date().getFullYear()
-      const path = `${anFolder}/${fileName}`
-      const { error: upErr } = await supabase.storage.from('facturi-emise').upload(path, pdfBlob, { contentType:'application/pdf', upsert:true })
-      if (!upErr) {
-        await supabase.from('facturi_emise').update({ pdf_path: path, status:'emisa' }).eq('id', facturaId || item?.id)
-        setPdfUrl(path)
-        showToast(`PDF generat: ${fileName}`, 'ok')
-        // Descărcare locală
-        const url = URL.createObjectURL(pdfBlob)
-        const a = document.createElement('a'); a.href=url; a.download=fileName; a.click()
-        URL.revokeObjectURL(url)
-        // Trimitere AUTOMATĂ pe email la emitere (Marilena + Mirela + Razvan, mereu)
-        await trimiteEmailFactura(facturaId || item?.id, true)
-      } else throw upErr
+      // Fiecare generare urcă la <an>/<id unic>/<fileName>, fără suprascriere, și leagă rândul de calea ei (CAS pe versiune);
+      // pe NAS ajunge tot fileName (containerul ia doar numele). PDF (re)generat → nas_synced:false (facturaPdfNas.js).
+      // Nereușit (upload / legare refuzată / răspuns pierdut) = fără „PDF generat”, fără descărcare, fără email automat.
+      const leg = await urcaSiLeagaPdf(supabase, { idFactura: facturaId || item?.id, an: anFolder, numeFisier: fileName, blob: pdfBlob, versiune })
+      if (!leg.ok) {
+        showToast(leg.mesaj, 'err')
+        if (typeof window !== 'undefined' && typeof window.alert === 'function') window.alert(leg.mesaj)   // toast-ul dispare în 4 s, modalul se închide
+        return
+      }
+      const path = leg.cale
+      setPdfUrl(path)
+      showToast(`PDF generat: ${fileName}`, 'ok')
+      // Descărcare locală
+      const url = URL.createObjectURL(pdfBlob)
+      const a = document.createElement('a'); a.href=url; a.download=fileName; a.click()
+      URL.revokeObjectURL(url)
+      // Trimitere AUTOMATĂ pe email la emitere (Marilena + Mirela + Razvan, mereu)
+      await trimiteEmailFactura(facturaId || item?.id, true)
     } catch(e) { showToast('Eroare PDF: ' + e.message, 'err') }
     finally { setGenPDF(false) }
   }
@@ -762,7 +785,12 @@ export function FacturaModal({ item, proiectDefault, slDefault, grupDefault, ben
     } catch(e) { showToast('Eroare email: ' + e.message, 'err') }
     finally { setSendingEmail(false) }
   }
-  const handleSendEmail = () => trimiteEmailFactura(item?.id)
+  // Emailul manual: nu cât rulează salvarea / PDF-ul / alt email (review #1504 r1 P1) — gardă sincronă + buton dezactivat
+  const handleSendEmail = async () => {
+    if (actiuneRef.current) return
+    actiuneRef.current = true
+    try { await trimiteEmailFactura(item?.id) } finally { actiuneRef.current = false }
+  }
 
   const fieldStyle = { ...S.input }
 
@@ -957,10 +985,10 @@ export function FacturaModal({ item, proiectDefault, slDefault, grupDefault, ben
                     <input type="number" value={a.valoare} onChange={e=>setArticol(i,'valoare',e.target.value)} style={{...fieldStyle,color:G.green,fontWeight:600}} step="0.01" />
                   </div>
                   {/* TKT-2026-0284: valoarea TVA pe poziție (calculată, aceeași regulă ca totals) */}
-                  {(() => { const cota = (a.tva_pct !== undefined && a.tva_pct !== '' && a.tva_pct !== null) ? parseFloat(a.tva_pct) : (parseFloat(form.tva_pct)||21)
+                  {(() => { const cota = cotaRand(a, form.tva_pct)
                     return <div>
-                      <label style={S.lbl}>TVA {cota||0}%</label>
-                      <div style={{...fieldStyle,color:G.yellow,fontFamily:'monospace'}}>{fmtLei((parseFloat(a.valoare)||0)*(cota||0)/100)}</div>
+                      <label style={S.lbl}>TVA {cota}%</label>
+                      <div style={{...fieldStyle,color:G.yellow,fontFamily:'monospace'}}>{fmtLei((parseFloat(a.valoare)||0)*cota/100)}</div>
                     </div> })()}
                   {/* TKT-2026-0280/0129: bifă TVA 0 / neimpozabil pe poziție (ex. refacturare poliță) — se salvează ca tva_pct:0 în articole */}
                   <label style={{display:'flex',alignItems:'center',gap:4,fontSize:11,color:G.muted,cursor:'pointer',whiteSpace:'nowrap',paddingBottom:8}} title="Poziție neimpozabilă (ex. refacturare poliță de asigurare/garanție)">
@@ -1061,19 +1089,49 @@ export function FacturaModal({ item, proiectDefault, slDefault, grupDefault, ben
         {/* Footer butoane */}
         <div style={{padding:'14px 22px',borderTop:`1px solid ${G.border}`,display:'flex',gap:10,flexWrap:'wrap',justifyContent:'flex-end',background:G.bg,position:'sticky',bottom:0}}>
           <button onClick={onClose} style={S.btnS}>Anulează</button>
-          <button onClick={()=>handleSave(false)} disabled={saving||salvareBlocata} style={{...S.btnS, opacity:(saving||salvareBlocata)?0.6:1}}>
+          <button onClick={()=>handleSave(false)} disabled={actiuneInCurs||salvareBlocata} style={{...S.btnS, opacity:(actiuneInCurs||salvareBlocata)?0.6:1}}>
             {saving ? '⏳...' : '💾 Salvează'}
           </button>
-          <button onClick={()=>handleSave(true)} disabled={saving||genPDF||salvareBlocata} style={{...S.btnP, background:G.purple, opacity:(saving||genPDF||salvareBlocata)?0.6:1}}>
+          <button onClick={()=>handleSave(true)} disabled={actiuneInCurs||salvareBlocata} style={{...S.btnP, background:G.purple, opacity:(actiuneInCurs||salvareBlocata)?0.6:1}}>
             {genPDF ? '⏳ Generez PDF...' : '📄 Salvează + PDF'}
           </button>
           {!isNew && (
-            <button onClick={handleSendEmail} disabled={sendingEmail} style={{...S.btnP, background:G.blue, opacity:sendingEmail?0.6:1}}>
+            <button onClick={handleSendEmail} disabled={actiuneInCurs} style={{...S.btnP, background:G.blue, opacity:actiuneInCurs?0.6:1}}>
               {sendingEmail ? '⏳ Trimit...' : '📧 Trimite email'}
             </button>
           )}
         </div>
       </div>
+
+      {/* Confirmare cote TVA (facturaCoteTva.js): nu schimbă nimic automat; „Continui așa” reia salvarea doar pentru aceleași rânduri */}
+      {confTva && (
+        <div data-confirmare-tva="1" role="dialog" aria-modal="true"
+          style={{position:'fixed',inset:0,background:'rgba(0,0,0,.6)',zIndex:1020,display:'flex',alignItems:'center',justifyContent:'center',padding:20}}
+          onClick={e => { e.stopPropagation(); if (e.target===e.currentTarget) setConfTva(null) }}>
+          <div style={{background:G.surface,border:`1px solid ${G.yellow}88`,borderRadius:12,width:'100%',maxWidth:640,maxHeight:'85vh',overflow:'auto',padding:'18px 22px',color:G.text}}>
+            <div style={{fontSize:15,fontWeight:800,color:G.yellow,marginBottom:8}}>⚠️ {confTva.text.titlu}</div>
+            <div style={{fontSize:13,marginBottom:10,lineHeight:1.5}}>{confTva.text.explicatie}</div>
+            <div style={{display:'flex',flexDirection:'column',gap:4,marginBottom:12}}>
+              {confTva.text.randuri.map(r => (
+                <div key={r.nr} data-rand-tva={r.nr} style={{fontSize:12,padding:'6px 10px',borderRadius:6,lineHeight:1.4,
+                  background: r.diferitDeFactura ? G.yellow+'1A' : G.card2, border:`1px solid ${r.diferitDeFactura ? G.yellow+'66' : G.border}`}}>
+                  {r.text}
+                </div>
+              ))}
+            </div>
+            <div style={{fontSize:13,lineHeight:1.6,marginBottom:10}}>
+              <div style={{fontWeight:700}}>{confTva.text.tvaAcum}</div>
+              <div>{confTva.text.tvaCuCota}</div>
+              <div style={{color:G.muted}}>{confTva.text.diferenta}</div>
+            </div>
+            <div style={{fontSize:12,color:G.muted,marginBottom:14,lineHeight:1.5}}>{confTva.text.intrebare}</div>
+            <div style={{display:'flex',gap:10,justifyContent:'flex-end',flexWrap:'wrap'}}>
+              <button onClick={()=>setConfTva(null)} style={{...S.btnP}}>↩ Mă întorc să corectez</button>
+              <button onClick={()=>{ const c = confTva; setConfTva(null); handleSave(c.andPDF, c.analiza.semnatura) }} style={{...S.btnS}}>Continui așa</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

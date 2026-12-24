@@ -1,0 +1,77 @@
+// Facturi emise: verificarea cotelor de TVA pe rânduri, înainte de salvare / PDF (logică pură, fără React, fără BD).
+// Cazul care a cerut-o: o factură cu mai multe rânduri a plecat cu TVA 0 pe un rând și 21 pe celelalte, fără niciun semn în ecran.
+// Regula: dacă rândurile CU VALOARE au cote diferite SAU un rând are 0 cât cota facturii e > 0 → confirmare
+// („Continui așa” / „Mă întorc să corectez”). Nu schimbă nicio valoare și nu blochează: există facturi corecte cu cote
+// diferite (rețineri GBE/CAR fără TVA, poziții neimpozabile, taxare inversă).
+
+export const TVA_IMPLICIT = 21
+
+// Cota efectivă a unui rând — ACEEAȘI regulă ca totalurile din FacturaModal (o singură definiție, L19):
+// cota rândului dacă e completată, altfel cota facturii (sau 21); necitibil (NaN) → 0, ca `cota || 0` din totaluri.
+export function cotaRand(a, tvaFactura) {
+  const areCota = !!a && a.tva_pct !== undefined && a.tva_pct !== '' && a.tva_pct !== null
+  const c = areCota ? parseFloat(a.tva_pct) : (parseFloat(tvaFactura) || TVA_IMPLICIT)
+  return c || 0
+}
+
+// Valoarea netă a unui rând, ca în totaluri (parseFloat, necitibil → 0)
+export const valoareRand = a => parseFloat(a && a.valoare) || 0
+
+// Cota facturii, ca în payload-ul salvat (parseFloat(form.tva_pct) || 21)
+export const cotaFactura = tvaFactura => parseFloat(tvaFactura) || TVA_IMPLICIT
+
+const rot2 = v => Math.round(v * 100) / 100
+
+// articole: liniile din formular; tvaFactura: form.tva_pct.
+// Întoarce { necesitaConfirmare, motive[], cotaFactura, randuri[], tvaAcum, tvaCuCotaFacturii, semnatura }.
+// randuri = DOAR rândurile cu valoare (≠ 0), cu poziția lor în factură (nr = index + 1).
+export function analizeazaCoteTva(articole, tvaFactura) {
+  const lista = Array.isArray(articole) ? articole : []
+  const cf = cotaFactura(tvaFactura)
+  const toate = lista.map((a, i) => {
+    const valoare = valoareRand(a)
+    const cota = cotaRand(a, tvaFactura)
+    return { nr: i + 1, denumire: String((a && a.denumire) || '').trim(), valoare, cota,
+      tvaAcum: valoare * cota / 100, tvaCuCotaFacturii: valoare * cf / 100 }
+  })
+  const randuri = toate.filter(r => r.valoare !== 0)
+  const cote = [...new Set(randuri.map(r => r.cota))]
+  const motive = []
+  if (cote.length > 1) motive.push('cote_diferite')
+  if (cf > 0 && randuri.some(r => r.cota === 0)) motive.push('rand_zero')
+  // Sumele pe TOATE rândurile (cele cu valoare 0 adaugă 0) — exact ca totalurile din ecran
+  const tvaAcum = toate.reduce((s, r) => s + r.tvaAcum, 0)
+  const tvaCuCotaFacturii = toate.reduce((s, r) => s + r.tvaCuCotaFacturii, 0)
+  // Semnătura a ceea ce a văzut omul: confirmarea e valabilă doar pentru aceleași rânduri, cote și cota facturii
+  const semnatura = JSON.stringify([cf, toate.map(r => [r.nr, rot2(r.valoare), r.cota])])
+  return { necesitaConfirmare: motive.length > 0, motive, cotaFactura: cf, randuri, tvaAcum, tvaCuCotaFacturii, semnatura }
+}
+
+const fmtNr = new Intl.NumberFormat('ro-RO', { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: true })
+export const fmtLeiTva = v => `${fmtNr.format(rot2(v) || 0)} lei`
+export const fmtCota = c => `${String(c).replace('.', ',')}%`
+const scurt = (s, n = 70) => (s.length > n ? s.slice(0, n - 1) + '…' : s) || '(fără denumire)'
+
+// Textul confirmării (română, fără termeni tehnici). Întoarce { titlu, explicatie, randuri[], tvaAcum, tvaCuCota, diferenta, intrebare }.
+export function textConfirmareTva(an) {
+  const cf = fmtCota(an.cotaFactura)
+  const explicatie = []
+  if (an.motive.includes('cote_diferite')) explicatie.push('Rândurile cu valoare au cote de TVA diferite.')
+  if (an.motive.includes('rand_zero')) explicatie.push(`Cel puțin un rând are TVA 0%, deși cota facturii este ${cf}.`)
+  const randuri = an.randuri.map(r => {
+    const dif = r.cota !== an.cotaFactura ? ` (cu ${cf}: ${fmtLeiTva(r.tvaCuCotaFacturii)})` : ''
+    return {
+      nr: r.nr, diferitDeFactura: r.cota !== an.cotaFactura,
+      text: `Rândul ${r.nr} · ${scurt(r.denumire)} · valoare ${fmtLeiTva(r.valoare)} · TVA ${fmtCota(r.cota)} = ${fmtLeiTva(r.tvaAcum)}${dif}`,
+    }
+  })
+  return {
+    titlu: 'Verifică cotele de TVA înainte să continui',
+    explicatie: explicatie.join(' '),
+    randuri,
+    tvaAcum: `TVA calculat acum: ${fmtLeiTva(an.tvaAcum)}`,
+    tvaCuCota: `TVA dacă toate rândurile ar avea ${cf}: ${fmtLeiTva(an.tvaCuCotaFacturii)}`,
+    diferenta: `Diferență: ${fmtLeiTva(an.tvaCuCotaFacturii - an.tvaAcum)}`,
+    intrebare: 'Unele facturi sunt corecte așa (rețineri fără TVA, poziții neimpozabile, taxare inversă). Nu se schimbă nimic automat: alegi tu.',
+  }
+}
