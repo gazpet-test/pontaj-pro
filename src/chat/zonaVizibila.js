@@ -13,6 +13,12 @@ export function zonaVizibila(win) {
 /** stilul cadrului pe tot ecranul (telefon) */
 export const stilZona = z => (z ? { position: 'fixed', left: 0, right: 0, top: z.sus, bottom: 'auto', height: z.inaltime } : {})
 
+/**
+ * Conversația era la ultimul mesaj ÎNAINTE de schimbarea înălțimii (tastatură, rotire)? Atunci rămâne la ultimul mesaj.
+ * p = starea de la randarea dinainte { jos, vizibil }; „jos” nu se recalculează pe înălțimea nouă înainte de întrebarea asta.
+ */
+export const ramaneJos = (p, inaltimeAcum) => !!p?.jos && p.vizibil > 0 && p.vizibil !== inaltimeAcum
+
 export function useZonaVizibila(activ) {
   const [zona, setZona] = useState(() => (activ ? zonaVizibila(window) : null))
   useEffect(() => {

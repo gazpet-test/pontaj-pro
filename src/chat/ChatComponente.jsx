@@ -6,6 +6,7 @@
 // unei poze = previzualizare cu text, poza mare la click.
 // ════════════════════════════════════════════════════════════════════════════
 import { useState, useRef, useEffect, useLayoutEffect } from 'react'
+import { ramaneJos } from './zonaVizibila.js'
 import { mesajeAfisate, microsDin, LUNGIME_MAXIMA } from './chatLogica.js'
 
 // ─── teme ───────────────────────────────────────────────────────────────────
@@ -224,7 +225,7 @@ export function primulNecitit(afisate, citDinainte, uid) {
 export function MesajeConversatie({ motor, st, uid, T = PALETA_INCHISA, onDeschidePoza, inGrup = true }) {
   const ref = useRef(null)
   const sepRef = useRef(null)
-  const prev = useRef({ chatId: null, incarcat: false, primul: null, ultim: null, inaltime: 0, sus: 0, jos: true })
+  const prev = useRef({ chatId: null, incarcat: false, primul: null, ultim: null, inaltime: 0, sus: 0, jos: true, vizibil: 0 })
   const [departe, setDeparte] = useState(false)
   const [noiSub, setNoiSub] = useState(0)
   const conv = st.conv
@@ -249,16 +250,17 @@ export function MesajeConversatie({ motor, st, uid, T = PALETA_INCHISA, onDeschi
     } else if (ultim !== p.ultim) {
       if (p.jos || ultimMsg?.local || ultimMsg?.sender_id === uid) el.scrollTop = el.scrollHeight
       else setNoiSub(n => n + 1)
-    }
+    } else if (ramaneJos(p, el.clientHeight)) el.scrollTop = el.scrollHeight   // tastatura a schimbat înălțimea în aceeași randare
     const jos = el.scrollHeight - el.scrollTop - el.clientHeight < 80
-    prev.current = { chatId: conv.chatId, incarcat: conv.incarcat, primul, ultim, inaltime: el.scrollHeight, sus: el.scrollTop, jos }
+    prev.current = { chatId: conv.chatId, incarcat: conv.incarcat, primul, ultim, inaltime: el.scrollHeight, sus: el.scrollTop, jos, vizibil: el.clientHeight }
     if (jos && departe) setDeparte(false)
   })
   const laDerulare = () => {
     const el = ref.current
     if (!el) return
+    if (ramaneJos(prev.current, el.clientHeight)) el.scrollTop = el.scrollHeight
     const jos = el.scrollHeight - el.scrollTop - el.clientHeight < 80
-    prev.current = { ...prev.current, inaltime: el.scrollHeight, sus: el.scrollTop, jos }
+    prev.current = { ...prev.current, inaltime: el.scrollHeight, sus: el.scrollTop, jos, vizibil: el.clientHeight }
     setDeparte(!jos && el.scrollHeight - el.scrollTop - el.clientHeight > 300)
     if (jos) setNoiSub(0)
     if (el.scrollTop < 40 && conv.areMaiVechi && !conv.incarcaVechi) motor?.incarcaMaiVechi()
@@ -267,7 +269,11 @@ export function MesajeConversatie({ motor, st, uid, T = PALETA_INCHISA, onDeschi
   useEffect(() => {
     const el = ref.current
     if (!el || typeof ResizeObserver === 'undefined') return undefined
-    const o = new ResizeObserver(() => { if (prev.current.jos) el.scrollTop = el.scrollHeight })
+    const o = new ResizeObserver(() => {
+      if (!ramaneJos(prev.current, el.clientHeight)) return
+      el.scrollTop = el.scrollHeight
+      prev.current = { ...prev.current, sus: el.scrollTop, vizibil: el.clientHeight }
+    })
     o.observe(el)
     return () => o.disconnect()
   }, [])
