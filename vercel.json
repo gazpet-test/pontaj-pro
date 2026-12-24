@@ -64,7 +64,7 @@
       "destination": "/chat.html"
     },
     {
-      "source": "/chat/:path*",
+      "source": "/chat/(.*)",
       "destination": "/chat.html"
     },
     {

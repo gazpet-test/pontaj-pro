@@ -126,7 +126,11 @@ describe('aplicația proprie: chat.html, Vite, vercel.json, manifest, iconițe',
   it('vercel.json: /chat și /chat/... → chat.html ÎNAINTEA rewrite-ului ERP, care rămâne neschimbat și ultimul; /api neatins', () => {
     const v = JSON.parse(readFileSync(rad('vercel.json'), 'utf8'))
     const rw = v.rewrites
-    expect(rw.slice(0, 2)).toEqual([{ source: '/chat', destination: '/chat.html' }, { source: '/chat/:path*', destination: '/chat.html' }])
+    expect(rw.slice(0, 2)).toEqual([{ source: '/chat', destination: '/chat.html' }, { source: '/chat/(.*)', destination: '/chat.html' }])
+    // „/chat/:path*” NU prinde „/chat/” (start_url) pe Vercel: ajungea la ERP (văzut pe preview, 24.12.2026); „(.*)” prinde și șirul gol
+    const prinde = cale => rw.find(r => new RegExp(`^${r.source}$`).test(cale))?.destination
+    for (const u of ['/chat', '/chat/', '/chat/c/12']) expect(prinde(u), u).toBe('/chat.html')
+    for (const u of ['/', '/hr', '/chatbot']) expect(prinde(u), u).toBe('/index.html')
     expect(rw.at(-1)).toEqual({ source: '/((?!api/).*)', destination: '/index.html' })
     expect(rw).toHaveLength(3)
     expect(rw.some(r => /^\/api/.test(r.source))).toBe(false)
