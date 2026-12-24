@@ -20,7 +20,7 @@ import AtaseazaPdfFacturi from './AtaseazaPdfFacturi.jsx'
 import { norm } from './lib/diacritice.js'
 import { grupeazaSlFaraFactura, sorteazaCronologic, decidePrecompletare, citesteDateGenerareSL } from './financiarSlGrupare.js'
 import { cotaRand, analizeazaCoteTva, textConfirmareTva } from './facturaCoteTva.js'
-import { legaPdfDeFactura } from './facturaPdfNas.js'
+import { legaPdfDeFactura, versiuneSalvata } from './facturaPdfNas.js'
 import * as XLSX from 'xlsx-js-style'
 
 const G = {
@@ -591,8 +591,12 @@ export function FacturaModal({ item, proiectDefault, slDefault, grupDefault, ben
   // Cote TVA diferite / rând cu 0 sub cota facturii → confirmare înainte de salvare și PDF (facturaCoteTva.js).
   // tvaConfirmat = semnătura analizei văzute de om: valabilă doar dacă rândurile, valorile și cotele sunt aceleași.
   const [confTva, setConfTva] = useState(null)   // { analiza, text, andPDF }
+  // Review #1504 r1: o singură acțiune odată (salvare / PDF / email automat / email manual) — ref sincron, nu doar starea
+  // React (două apăsări în același tick văd aceeași stare). Eliberat abia după ce lanțul s-a terminat.
+  const actiuneRef = useRef(false)
+  const actiuneInCurs = saving || genPDF || sendingEmail || !!confTva
   const handleSave = async (andPDF = false, tvaConfirmat = null) => {
-    if (formBlocat) return
+    if (formBlocat || actiuneRef.current) return
     if (genEroare) { showToast(genEroare, 'err'); return }
     if (!form.beneficiar_nume.trim()) { showToast('Beneficiarul este obligatoriu', 'err'); return }
     if (form.articole.some(a => !a.denumire.trim())) { showToast('Completați denumirea articolelor', 'err'); return }
@@ -601,6 +605,7 @@ export function FacturaModal({ item, proiectDefault, slDefault, grupDefault, ben
       setConfTva({ analiza: analizaTva, text: textConfirmareTva(analizaTva), andPDF })
       return
     }
+    actiuneRef.current = true
     setSaving(true)
     try {
       let nrFinal = form.nr
@@ -662,19 +667,24 @@ export function FacturaModal({ item, proiectDefault, slDefault, grupDefault, ben
       }
       let savedId = item?.id
       let err
+      let versiune = null   // updated_at întors de server după salvare: PDF-ul se leagă doar de această versiune (CAS, facturaPdfNas.js)
       if (isNew) {
         if (profileId) payload.created_by = profileId
-        let res = await supabase.from('facturi_emise').insert(payload).select('id').single()
+        let res = await supabase.from('facturi_emise').insert(payload).select('id, updated_at').single()
         // TKT-2026-0281: alt coleg a emis între timp același număr → cu numerotare automată luăm următorul liber
         for (let i = 0; nrAuto && res.error?.code === '23505' && i < 3; i++) {
           const { data: nou } = await supabase.rpc('fn_get_next_nr_factura', { p_serie: form.serie })
           nrFinal = nou; payload.nr = parseInt(nou)
-          res = await supabase.from('facturi_emise').insert(payload).select('id').single()
+          res = await supabase.from('facturi_emise').insert(payload).select('id, updated_at').single()
         }
         if (res.error?.code === '23505') throw new Error(`Numărul ${form.serie}-${payload.nr} este deja folosit de altă factură. Lasă câmpul „Nr." gol ca să primești automat următorul număr liber.`)
-        err = res.error; savedId = res.data?.id
+        err = res.error; savedId = res.data?.id; versiune = versiuneSalvata(res.data)
       } else {
-        ({ error: err } = await supabase.from('facturi_emise').update(payload).eq('id', item.id))
+        const res = await supabase.from('facturi_emise').update(payload).eq('id', item.id).select('id, updated_at')
+        err = res.error
+        // 0 rânduri = nimic salvat (ștearsă / fără drept): nu mai raportăm „Factură salvată!” fals (L18)
+        if (!err && (!Array.isArray(res.data) || res.data.length !== 1)) throw new Error('Factura nu a fost salvată: nu mai există sau nu ai drept s-o modifici. Reîncarcă lista.')
+        versiune = versiuneSalvata(res.data)
       }
       if (err) throw err
       // SL-urile legate trec automat în „facturata" la emiterea facturii
@@ -685,13 +695,13 @@ export function FacturaModal({ item, proiectDefault, slDefault, grupDefault, ben
           .neq('status', 'facturata')
       }
       showToast(isNew ? 'Factură creată!' : 'Factură salvată!', 'ok')
-      if (andPDF && savedId) await handleGenPDF(savedId, { ...payload, id: savedId, nr: nrFinal, an: parseInt(form.an) || new Date().getFullYear() })
-      onSaved()
+      if (andPDF && savedId) await handleGenPDF(savedId, { ...payload, id: savedId, nr: nrFinal, an: parseInt(form.an) || new Date().getFullYear() }, versiune)
+      onSaved()   // închide modalul și reîncarcă lista: după un rezultat incert, starea reală se vede la redeschidere
     } catch(e) { showToast('Eroare: ' + e.message, 'err') }
-    finally { setSaving(false) }
+    finally { actiuneRef.current = false; setSaving(false) }
   }
 
-  const handleGenPDF = async (facturaId, facturaData) => {
+  const handleGenPDF = async (facturaId, facturaData, versiune) => {
     setGenPDF(true)
     try {
       const { jsPDF } = await import('jspdf')
@@ -740,7 +750,7 @@ export function FacturaModal({ item, proiectDefault, slDefault, grupDefault, ben
       if (upErr) throw upErr
       // PDF (re)generat → nas_synced:false, ca sincronizarea NAS să-l scrie din nou (facturaPdfNas.js).
       // Rândul neactualizat (eroare / 0 rânduri / răspuns pierdut) = fără „PDF generat”, fără descărcare, fără email automat.
-      const leg = await legaPdfDeFactura(supabase, facturaId || item?.id, path)
+      const leg = await legaPdfDeFactura(supabase, facturaId || item?.id, path, versiune)
       if (!leg.ok) {
         showToast(leg.mesaj, 'err')
         if (typeof window !== 'undefined' && typeof window.alert === 'function') window.alert(leg.mesaj)   // toast-ul dispare în 4 s, modalul se închide
@@ -776,7 +786,12 @@ export function FacturaModal({ item, proiectDefault, slDefault, grupDefault, ben
     } catch(e) { showToast('Eroare email: ' + e.message, 'err') }
     finally { setSendingEmail(false) }
   }
-  const handleSendEmail = () => trimiteEmailFactura(item?.id)
+  // Emailul manual: nu cât rulează salvarea / PDF-ul / alt email (review #1504 r1 P1) — gardă sincronă + buton dezactivat
+  const handleSendEmail = async () => {
+    if (actiuneRef.current) return
+    actiuneRef.current = true
+    try { await trimiteEmailFactura(item?.id) } finally { actiuneRef.current = false }
+  }
 
   const fieldStyle = { ...S.input }
 
@@ -1075,14 +1090,14 @@ export function FacturaModal({ item, proiectDefault, slDefault, grupDefault, ben
         {/* Footer butoane */}
         <div style={{padding:'14px 22px',borderTop:`1px solid ${G.border}`,display:'flex',gap:10,flexWrap:'wrap',justifyContent:'flex-end',background:G.bg,position:'sticky',bottom:0}}>
           <button onClick={onClose} style={S.btnS}>Anulează</button>
-          <button onClick={()=>handleSave(false)} disabled={saving||salvareBlocata||!!confTva} style={{...S.btnS, opacity:(saving||salvareBlocata||confTva)?0.6:1}}>
+          <button onClick={()=>handleSave(false)} disabled={actiuneInCurs||salvareBlocata} style={{...S.btnS, opacity:(actiuneInCurs||salvareBlocata)?0.6:1}}>
             {saving ? '⏳...' : '💾 Salvează'}
           </button>
-          <button onClick={()=>handleSave(true)} disabled={saving||genPDF||salvareBlocata||!!confTva} style={{...S.btnP, background:G.purple, opacity:(saving||genPDF||salvareBlocata||confTva)?0.6:1}}>
+          <button onClick={()=>handleSave(true)} disabled={actiuneInCurs||salvareBlocata} style={{...S.btnP, background:G.purple, opacity:(actiuneInCurs||salvareBlocata)?0.6:1}}>
             {genPDF ? '⏳ Generez PDF...' : '📄 Salvează + PDF'}
           </button>
           {!isNew && (
-            <button onClick={handleSendEmail} disabled={sendingEmail} style={{...S.btnP, background:G.blue, opacity:sendingEmail?0.6:1}}>
+            <button onClick={handleSendEmail} disabled={actiuneInCurs} style={{...S.btnP, background:G.blue, opacity:actiuneInCurs?0.6:1}}>
               {sendingEmail ? '⏳ Trimit...' : '📧 Trimite email'}
             </button>
           )}
