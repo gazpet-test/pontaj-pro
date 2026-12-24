@@ -5,6 +5,7 @@ import { tintaRedirectHostPublic } from './redari/domeniuPublic.js'
 import { supabase } from './lib/supabase.js'
 import { pornestePolling, eEroareSesiune } from './lib/sesiuneCereri.js'
 import { logoutProtejat } from './lib/izoLogoutBrowser.js'
+import { laEvenimentAuthChat, confirmaIesireChat } from './chat/chatSesiune.js'
 import { poateCreaSantier, mesajRefuzSantier, creeazaSantier, mesajSantier } from './lib/santiereDrept.js'
 import { creeazaDependentePontaj, creeazaControlorZi, randulZilei, propuneSantier, treceFiltrulSantier, nealocati, arataSpinner, valoriAfisate, stareRand } from './pontajSantierImplicit.js'
 import { esteAbsentaPlanificata, numaraPlanificate } from './pontajPlanificat.js'
@@ -98,7 +99,11 @@ function AuthProvider({ children }) {
   const fetchingRef = useRef(null)
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => { setSession(session); if (session) fetchProfile(session.user.id); else setProfileReady(true) })
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_, session) => { setSession(session); if (session) fetchProfile(session.user.id); else { setProfile(null); setProfileReady(true) } })
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((ev, session) => {
+      // Chat: coada de mesaje netrimise și ciornele sunt ale contului logat (regula comună cu pagina Chat Web: src/chat/chatSesiune.js)
+      laEvenimentAuthChat(ev, session)
+      setSession(session); if (session) fetchProfile(session.user.id); else { setProfile(null); setProfileReady(true) }
+    })
     return () => subscription.unsubscribe()
   }, [])
   const fetchProfile = async (userId) => {
@@ -136,7 +141,11 @@ function AuthProvider({ children }) {
     finally { if (fetchingRef.current === userId) fetchingRef.current = null }
   }
   const signIn = (email, password) => supabase.auth.signInWithPassword({ email, password })
-  const signOut = () => logoutProtejat(session?.user?.id, () => supabase.auth.signOut())
+  const signOut = () => {
+    // Chat: mesajele încă netrimise se pierd la ieșire (coada e a contului) → omul confirmă
+    if (!confirmaIesireChat(session?.user?.id)) return
+    return logoutProtejat(session?.user?.id, () => supabase.auth.signOut())
+  }
   return <AuthContext.Provider value={{ session, profile, profileReady, signIn, signOut, fetchProfile }}>{children}</AuthContext.Provider>
 }
 
