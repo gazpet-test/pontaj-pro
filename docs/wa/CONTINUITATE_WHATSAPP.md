@@ -225,6 +225,8 @@ Decizia: un SINGUR proces deschide WhatsApp-ul asistentului (colectorul); grupur
   `scripts/wa/wa_titlu_cazuri.json`. Unicitatea (stocare, „Conversaţii”) e pe ACEEAȘI formă: două grupuri care diferă doar prin spații = refuz.
   Regula se aplică pe textele BRUTE (antetul și frunzele din „Info grup”, pe ambele trasee: extractor → Python și aducerea / extinderea din browser):
   alte caractere invizibile (ZWSP, ZWJ, BOM) rămân parte din titlu, nimic nu se „curăță” înainte; frunzele peste 120 de caractere nu participă.
+  Tot pe forma comparabilă se compară, la grupuri, și antetul fiecărei capturi cu titlul confirmat la deschidere (forma spațiilor se poate schimba
+  între capturi); la persoane antetul rămâne comparat exact.
   Arhiva grupurilor: formele aceluiași grup din stocare (ex. numele chatului cu spații, subiectul cu NBSP) = o singură identitate; textul căutat e
   ales determinist (cele mai puține spații ne-ASCII). Persoanele (identitate = numărul) și ce se scrie (fișiere, stare, „CHAT: …”) rămân pe eticheta din listă.
 - **Rândurile într-un grup**: orice expeditor e permis (nu mai e „străin”); direcția din aceleași semnale, fără expeditorul din `data-pre-plain-text`

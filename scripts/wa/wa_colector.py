@@ -1007,12 +1007,13 @@ _JS_TITLU_COMPARABIL = r"""(s) => {
 # derulare, niciun click. In ACELASI apel, inainte de derulare: titlul antetului = cel confirmat si „Detalii contact” deschis cu numerele = exact numarul
 # (jak r1 P2: identitatea dovedita in momentul derularii, nu doar in captura de dupa). Intoarce true doar daca a derulat. Proba: test_wa_extrage_rand.mjs.
 _JS_ADUCE = r"""(a) => {
+  const titluComparabil = __JS_TITLU_COMPARABIL__
   const t = document.querySelector('#main header [data-testid="conversation-info-header-chat-title"]')
-  if (!t || String(t.textContent || '') !== a.titlu) return false
+  // persoana: antetul EXACT cel confirmat; grup: pe titluComparabil (forma spatiilor se poate schimba intre capturi; jak #1503 r2 P2)
+  if (!t || (a.grup ? titluComparabil(String(t.textContent || '')) !== titluComparabil(a.titlu) : String(t.textContent || '') !== a.titlu)) return false
   const pEl = document.querySelector(a.grup ? '[data-testid="chat-info-drawer"], [data-testid="group-info-drawer"]' : '[data-testid="chat-info-drawer"]')
   if (!pEl) return false
   if (a.grup) {
-    const titluComparabil = __JS_TITLU_COMPARABIL__
     const tc = titluComparabil(a.titlu)
     const textPanou = __JS_TEXT_PANOU__, marcajGrup = __JS_MARCAJ_GRUP__, candidatiPanou = __JS_CANDIDATI_PANOU__
     const cand = candidatiPanou(pEl, textPanou)
@@ -1036,12 +1037,13 @@ _JS_ADUCE = r"""(a) => {
 # msg-container-ul lui, fara link / text selectabil / camp editabil deasupra, cu eticheta cunoscuta. Intoarce {apasat: true, efecte} (efecte = adresa +
 # dialogurile / meniurile deschise inainte de apasare, comparate de cititor dupa) sau {apasat: false, motiv}. Nimic altceva nu e apasat. Proba: test_wa_extrage_rand.mjs.
 _JS_EXTINDE = r"""(a) => {
+  const titluComparabil = __JS_TITLU_COMPARABIL__
   const t = document.querySelector('#main header [data-testid="conversation-info-header-chat-title"]')
-  if (!t || String(t.textContent || '') !== a.titlu) return { apasat: false, motiv: 'TITLU' }
+  // persoana: antetul EXACT cel confirmat; grup: pe titluComparabil (forma spatiilor se poate schimba intre capturi; jak #1503 r2 P2)
+  if (!t || (a.grup ? titluComparabil(String(t.textContent || '')) !== titluComparabil(a.titlu) : String(t.textContent || '') !== a.titlu)) return { apasat: false, motiv: 'TITLU' }
   const pEl = document.querySelector(a.grup ? '[data-testid="chat-info-drawer"], [data-testid="group-info-drawer"]' : '[data-testid="chat-info-drawer"]')
   if (!pEl) return { apasat: false, motiv: 'PANOU' }
   if (a.grup) {
-    const titluComparabil = __JS_TITLU_COMPARABIL__
     const tc = titluComparabil(a.titlu)
     const textPanou = __JS_TEXT_PANOU__, marcajGrup = __JS_MARCAJ_GRUP__, candidatiPanou = __JS_CANDIDATI_PANOU__
     const cand = candidatiPanou(pEl, textPanou)
@@ -1523,7 +1525,9 @@ class CititorCdp:
 
     def _instantaneu(self):
         c = self._captura()
-        if c.get("titlu") != self._titlu or not instantaneu_confirmat(c, self._titlu, self._numar, self._grup): raise RuntimeError("ABORT_CONVERSATIA_SCHIMBATA")
+        # persoana: antetul EXACT cel confirmat; grup: pe titlu_comparabil, in instantaneu_confirmat (forma spatiilor din antet se poate schimba intre
+        # capturi, ex. „A  B” -> „A”+NBSP+NBSP+„B”; jak #1503 r2 P2), alt titlu = refuz
+        if (not self._grup and c.get("titlu") != self._titlu) or not instantaneu_confirmat(c, self._titlu, self._numar, self._grup): raise RuntimeError("ABORT_CONVERSATIA_SCHIMBATA")
         return c
 
     def _arg_rand(self, k):

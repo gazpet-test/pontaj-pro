@@ -179,6 +179,15 @@ const perechiT = [[TGZ, TG, false], [TG, TGZ, false], [TGZ, TGZ, true], [TGZ, ch
   [TG, TG.split('  ').join(ch(9)), true], [TG, TG.split('  ').join(' ' + LF + ' '), true], [TG, TG.split('  ').join(ch(0x2028)), true],
   [TG, 'Grup' + ch(9) + 'de proba - Lot2', false], ['<lung>', Y130, false], ['<control>', 'A' + ch(9) + 'B', false], [Y130, Y130, false],
   [TG, ch(0xFEFF) + TG, false], [ch(0xFEFF) + TG, ch(0xFEFF) + TG, true]]
+// jak #1503 r2 P2: antetul CURENT cu alta forma a spatiilor decat titlul confirmat (a.titlu) = acelasi grup; antetul altui grup / cu ZWSP in plus = TITLU
+const antetSchimbat = (antet, conf, panou) => {
+  const p = paginaFalsa(REALM, panou, antet), x = aduce(p, { ...argG, titlu: conf }), y = extinde(paginaFalsa(REALM, panou, antet), { ...argG, titlu: conf })
+  return [x, p.derulate.length, y && y.motiv]
+}
+ok(J_(antetSchimbat(TGN, TG, TG)) === J_([true, 1, 'FARA_BUTON']) && J_(antetSchimbat(TG1, TGN, TGN)) === J_([true, 1, 'FARA_BUTON']),
+  'traseul browser: antetul curent cu NBSP / spatii stranse fata de titlul confirmat = acelasi grup')
+ok(J_(antetSchimbat('Grup  de proba - Lot2', TG, TG)) === J_([false, 0, 'TITLU']) && J_(antetSchimbat(ZW + TG, TG, TG)) === J_([false, 0, 'TITLU']),
+  'traseul browser: antetul altui grup / cu ZWSP in plus fata de titlul confirmat = refuz TITLU, chiar cu panoul bun')
 for (const [antet, panou, exp] of perechiT) ok(traseuTitlu(antet, panou) === exp, `traseul browser (titlu brut): antet ${J_(antet.length > 40 ? antet.slice(0, 8) + '…' : antet)} / panou ${J_(panou.length > 40 ? panou.slice(0, 8) + '…' : panou)} = ${exp ? 'acelasi grup' : 'respins'}`)
 // comparatia directa cu Python (titlu_comparabil) pe intrari generate din spatii, marcaje, invizibile care raman si litere
 const bucT = ['a', 'B', '-', '1', ch(0x103), ch(0x219), ch(0x1F600), ch(0x200B), ch(0x200D), ch(0xFEFF), ch(0xAD), ch(0x180E), ch(0x2060),

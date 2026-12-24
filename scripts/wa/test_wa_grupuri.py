@@ -513,6 +513,22 @@ class CititorRealGrup(unittest.TestCase):
         except RuntimeError as e: self.fail(f"grupul deja deschis (antet cu NBSP) refuzat: {str(e)[:60]}")
         self.assertEqual(t, TGN); self.assertTrue(c.grup_verificat)
 
+    def test_forma_spatiilor_din_antet_schimbata_intre_capturi(self):
+        """jak #1503 r2 P2: titlul confirmat la deschidere „A  B”, capturile urmatoare cu antetul (si „Info grup”) „A”+NBSP+NBSP+„B” = acelasi grup,
+        citirea continua; un antet efectiv diferit intre capturi = ABORT_CONVERSATIA_SCHIMBATA (persoanele raman pe antetul exact: test_wa_colector)."""
+        rez = {"sectiuni": ["conv"], "rezultate": [{"sectiune": "conv", "titlu": TG}]}
+        c = cititor_grup([ig([criptare(), rg(1)]), ig([criptare(), rg(1), rg(2, out=True)], titlu=TGN, panou_grup=[TGN, MARCAJ])], rezultate=rez,
+                         main_dupa={"titlu": TG, "ids": [cheie(2000)]})
+        try: t = c.deschide_grup("asistent", TG, JID); r = c.mesaje(40)
+        except RuntimeError as e: self.fail(f"forma spatiilor schimbata in antet refuzata: {str(e)[:60]}")
+        self.assertEqual(t, TG); self.assertTrue(c.grup_verificat); self.assertFalse(r["incomplet"])
+        self.assertTrue(all(i["titlu"] == TGN for i in r["instantanee"]))
+        c = cititor_grup([ig([criptare(), rg(1)]), ig([criptare(), rg(1), rg(2, out=True)], titlu="Grup  de proba - Lot2", panou_grup=[TG, MARCAJ])],
+                         rezultate=rez, main_dupa={"titlu": TG, "ids": [cheie(2000)]})
+        c.deschide_grup("asistent", TG, JID)
+        with self.assertRaises(RuntimeError) as cm: c.mesaje(40)
+        self.assertIn("ABORT_CONVERSATIA_SCHIMBATA", str(cm.exception))
+
     def test_info_grup_cu_alt_titlu_nu_verifica(self):
         c = cititor_grup([ig([rg(1)], titlu=TGN, panou_grup=["Grup de proba - Lot2", MARCAJ])], rezultate={"sectiuni": ["conv"], "rezultate": [{"sectiune": "conv", "titlu": TGN}]},
                          main_dupa={"titlu": TGN, "ids": [cheie(2000)]})

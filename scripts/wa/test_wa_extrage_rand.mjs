@@ -209,6 +209,11 @@ pg = pagina({ randuri: r0a(1), afara: `<div id="lateral">${r0a(2)}</div>` })
 ok(pg.aduce(arg(2)) === false && pg.derulate.length === 0, 'id-ul doar în afara #main: nimic derulat')
 pg = pagina({ titlu: 'Alt Contact' })
 ok(pg.aduce(arg(2)) === false && pg.derulate.length === 0, 'alt titlu în antet: nimic derulat')
+// jak #1503 r2: PERSOANELE rămân pe antetul EXACT (doar grupurile compară pe titluComparabil): NBSP / două spații față de titlul confirmat = refuz
+for (const tv of ['Contact' + ch(0xA0) + 'Unu', 'Contact  Unu', ' Contact Unu']) {
+  pg = pagina({ titlu: tv })
+  ok(pg.aduce(arg(2)) === false && pg.derulate.length === 0, `persoana: antetul ${JSON.stringify(tv)} față de ${JSON.stringify(T)} = nimic derulat (comparație exactă)`)
+}
 pg = pagina({ panouNr: '' })
 ok(pg.aduce(arg(2)) === false && pg.derulate.length === 0, '„Detalii contact” închis: nimic derulat')
 pg = pagina({ panouNr: NRP.replace('001', '002') })
@@ -262,6 +267,7 @@ refuz('butonul într-un câmp editabil', 'FORMA', { randuri: rRestr(7, { b: '<di
 refuz('butonul cu copii', 'FORMA', { randuri: rRestr(7, { b: `<div role="button" data-testid="caption-read-more-button"><span>${BUT}</span></div>` }) })
 refuz('butonul fără role=button', 'FORMA', { randuri: rRestr(7, { b: `<div data-testid="caption-read-more-button">${BUT}</div>` }) })
 refuz('alt titlu în antet', 'TITLU', { titlu: 'Alt Contact' })
+refuz('persoana: antetul cu NBSP față de titlul confirmat (comparație exactă; jak #1503 r2)', 'TITLU', { titlu: 'Contact' + ch(0xA0) + 'Unu' })
 refuz('„Detalii contact” închis', 'PANOU', { panouNr: '' })
 refuz('alt număr în „Detalii contact”', 'NUMAR', { panouNr: NRP.replace('001', '002') })
 refuz('două numere în panou', 'NUMAR', { panouNr: NRP.replace('</span></span>', '</span><span>+40 710 000 002</span></span>') })
@@ -540,8 +546,14 @@ for (const [antet, panou] of [[TGN, TGN], [TGN, TG], [TG, TGN]]) {
 g = pgG({ antet: TGN, panou: PG('Grup' + NBG + NBG + 'de proba - Lot2'), randuri: rRestr(43) + r0a(44) })
 ok(g.aduce({ ...argG(44), titlu: TGN }) === false && g.derulate.length === 0 && J_(g.ext({ ...argG(43), titlu: TGN })) === J_({ apasat: false, motiv: 'GRUP' }),
   '_JS_ADUCE / _JS_EXTINDE pe grup: antet cu NBSP, panoul altui grup (tot cu NBSP) = nimic derulat / apăsat')
-g = pgG({ antet: TGN, panou: PG(TGN) })
-ok(g.aduce(argG(42)) === false && g.derulate.length === 0, '_JS_ADUCE pe grup: antetul (NBSP) diferit de a.titlu (spații) = nimic derulat (antetul se compară exact cu el însuși)')
+// jak #1503 r2 P2: forma spațiilor din antet se poate schimba între capturi (titlul confirmat „A  B”, antetul acum „A”+NBSP+NBSP+„B”) = același grup;
+// un antet efectiv diferit de titlul confirmat = refuz TITLU, chiar dacă panoul arată titlul confirmat
+g = pgG({ antet: TGN, panou: PG(TGN), randuri: rRestr(43) + r0a(44) })
+ok(g.aduce(argG(44)) === true && g.derulate.length === 1 && g.ext(argG(43))?.apasat === true,
+  '_JS_ADUCE / _JS_EXTINDE pe grup: antetul acum cu NBSP, titlul confirmat cu spații = același grup (titluComparabil, nu egalitate exactă)')
+g = pgG({ antet: 'Grup  de proba - Lot2', panou: PG(TG), randuri: rRestr(43) + r0a(44) })
+ok(g.aduce(argG(44)) === false && g.derulate.length === 0 && J_(g.ext(argG(43))) === J_({ apasat: false, motiv: 'TITLU' }),
+  '_JS_ADUCE / _JS_EXTINDE pe grup: antetul altui grup față de titlul confirmat = nimic derulat / apăsat (TITLU)')
 // jak #1503 r1 P1 / P2: titlul se compară pe textul BRUT (antet și frunze), cu titluComparabil, pe AMBELE trasee — extractor -> Python și _JS_ADUCE /
 // _JS_EXTINDE —, cu ACEEAȘI decizie: \p{Cf} nescos înainte (ZWSP rămâne parte din titlu), tab / rând nou în frunză = spațiu, santinelele '<lung>' /
 // '<control>' nu sunt titluri, frunzele peste 120 de puncte de cod nu participă
@@ -645,6 +657,16 @@ for (const [et, corp, asteptat] of [
   })() : decizii(corp2)
   const exp = asteptat === null ? false : asteptat
   ok(d.py === exp && d.aduce === exp && d.ext === exp, `paritate extractor -> Python / _JS_ADUCE / _JS_EXTINDE: ${et} = ${exp ? 'acceptat' : 'respins'} pe toate trei` + ` (${J_(d)})`)
+}
+// jak #1503 r2: textPanou alege frunzele candidate (text nevid dupa \p{Cf} scos): frunzele DOAR cu marcaje invizibile nu ocupa locurile celor 60 de
+// candidate, deci titlul de dupa ele e gasit pe toate trei traseele
+{
+  const html = `<div data-testid="drawer-right"><div data-testid="chat-info-drawer">${('<span>' + ch(0x200E) + '</span>').repeat(60)}<div><span dir="auto">${TG}</span></div>` +
+    `<div><span>${MB}<button>Membri: 19</button></span></div></div></div>`
+  const w = domGrup(html); w.Element.prototype.getBoundingClientRect = wg.Element.prototype.getBoundingClientRect
+  const py = PYC(extractor(w.document)); const gg = pgG({ panou: html, randuri: rRestr(43) + r0a(44) })
+  const d = { py: !!(py && py.curat === true && py.lot.length === 3), aduce: gg.aduce(argG(44)) === true, ext: gg.ext(argG(43))?.apasat === true }
+  ok(d.py && d.aduce && d.ext, '60 de frunze doar cu marcaje invizibile înaintea titlului: nu sunt candidate, titlul e găsit pe toate trei' + ` (${J_(d)})`)
 }
 const brL = extractor(domGrup(PGR(TG, '<span dir="auto">Grup</span> <span>' + 'x'.repeat(130) + '</span>')).document).panou_grup_brut
 ok(brL.includes('<lung>') && !brL.some((s) => s.includes('x'.repeat(130))), 'compusele peste 120 de puncte de cod nu intră (frunza lungă ajunge doar ca <lung>)')
