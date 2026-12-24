@@ -24,7 +24,7 @@ const bloc = (t, nume) => {
 const FUNCTII = ['fn_chat_push_destinatar(bigint, uuid, uuid)', 'fn_chat_push_prenume(text)', 'fn_chat_push_necitite(uuid)', 'fn_chat_push_continut(bigint, uuid)',
   'fn_chat_push_cheama(text)', 'trg_chat_push_mesaj_nou()', 'fn_chat_push_aboneaza(text, text, text, text)', 'fn_chat_push_setari(boolean)',
   'fn_chat_push_proba(text)', 'fn_chat_push_preia(uuid, integer, text)', 'fn_chat_push_rezultate(uuid, jsonb)', 'fn_chat_push_plasa()',
-  'fn_chat_push_motiv(bigint, text)', 'fn_chat_push_verifica(uuid, bigint, text)']
+  'fn_chat_push_motiv(bigint, text)', 'fn_chat_push_verifica(uuid, bigint, text)', 'fn_chat_push_proba_expirat(bigint, timestamptz)']
 const antet = nume => { const i = MIG.indexOf(`CREATE FUNCTION public.${nume}(`); if (i < 0) throw new Error('lipsa ' + nume); return MIG.slice(i, MIG.indexOf(' AS $fn$', i) + 1) }
 const corp = nume => { const i = MIG.indexOf(`CREATE FUNCTION public.${nume}(`); const a = MIG.indexOf('AS $fn$', i) + 7; return MIG.slice(a, MIG.indexOf('$fn$;', a)) }
 
@@ -71,7 +71,7 @@ describe('20270313a chat push: forma pentru runner', () => {
 })
 
 describe('20270313a chat push: obiecte si drepturi', () => {
-  it('migrarea creeaza exact cele 14 functii; revenirea le sterge pe toate, plus trigger-ul, tabelele si jobul cron', () => {
+  it('migrarea creeaza exact cele 15 functii; revenirea le sterge pe toate, plus trigger-ul, tabelele si jobul cron', () => {
     const create = [...MIG.matchAll(/^CREATE FUNCTION public\.([a-z_]+)\(/gm)].map(m => m[1]).sort()
     expect(create).toEqual(FUNCTII.map(f => f.split('(')[0]).sort())
     for (const f of FUNCTII) expect(REV, f).toContain(`DROP FUNCTION public.${f};`)
@@ -90,9 +90,9 @@ describe('20270313a chat push: obiecte si drepturi', () => {
       'GRANT SELECT ON public.chat_push_setari TO authenticated;',
       'GRANT EXECUTE ON FUNCTION public.fn_chat_push_aboneaza(text, text, text, text), public.fn_chat_push_setari(boolean),',
       'GRANT EXECUTE ON FUNCTION public.fn_chat_push_preia(uuid, integer, text), public.fn_chat_push_rezultate(uuid, jsonb),'])
-    expect(MIG).toContain('  public.fn_chat_push_proba(text) TO authenticated;')
+    expect(MIG).toContain('  public.fn_chat_push_proba(text), public.fn_chat_push_proba_expirat(bigint, timestamptz) TO authenticated;')
     expect(MIG).toContain('  public.fn_chat_push_verifica(uuid, bigint, text) TO service_role;')
-    expect(MIG).toContain('  public.fn_chat_push_motiv(bigint, text), public.fn_chat_push_verifica(uuid, bigint, text)\n  FROM PUBLIC, anon, authenticated, service_role;')
+    expect(MIG).toContain('  public.fn_chat_push_motiv(bigint, text), public.fn_chat_push_verifica(uuid, bigint, text), public.fn_chat_push_proba_expirat(bigint, timestamptz)\n  FROM PUBLIC, anon, authenticated, service_role;')
     expect(MIG).toContain('CREATE POLICY chat_push_abonamente_citire ON public.chat_push_abonamente FOR SELECT TO authenticated USING (user_id = auth.uid());')
     expect(MIG).toContain('CREATE POLICY chat_push_abonamente_stergere ON public.chat_push_abonamente FOR DELETE TO authenticated USING (user_id = auth.uid());')
     expect(MIG).toContain('CREATE POLICY chat_push_setari_citire ON public.chat_push_setari FOR SELECT TO authenticated USING (user_id = auth.uid());')
@@ -105,7 +105,7 @@ describe('20270313a chat push: obiecte si drepturi', () => {
       if (n === 'fn_chat_push_prenume') { expect(antet(n)).toContain('IMMUTABLE SET search_path = public, pg_temp'); continue }
       expect(antet(n), n).toMatch(/SECURITY DEFINER SET search_path = public, pg_temp( SET lock_timeout = '(200ms|2s)')? $/)
     }
-    for (const n of ['fn_chat_push_aboneaza', 'fn_chat_push_setari', 'fn_chat_push_proba']) {
+    for (const n of ['fn_chat_push_aboneaza', 'fn_chat_push_setari', 'fn_chat_push_proba', 'fn_chat_push_proba_expirat']) {
       expect(corp(n), n).toContain('v_uid uuid := auth.uid();')
       expect(antet(n), n).not.toMatch(/p_user|p_uid/)
     }
@@ -147,6 +147,12 @@ describe('20270313a chat push: obiecte si drepturi', () => {
     expect(corp('fn_chat_push_preia')).toContain('AND q.incercari < 5')
     expect(corp('fn_chat_push_preia')).toContain('FOR UPDATE OF q SKIP LOCKED')
   })
+  it('dovada 404 / 410: plasa sterge abonamentele INAINTEA cozii si nu curata o dovada inca valabila; proba marcheaza doar versiunea testata', () => {
+    const p = corp('fn_chat_push_plasa')
+    expect(p.indexOf('DELETE FROM public.chat_push_abonamente')).toBeLessThan(p.indexOf('DELETE FROM public.chat_push_coada'))
+    expect(p).toContain("AND NOT (q.stare = 'esuat' AND q.rezultat = 'abonament_expirat'")
+    expect(corp('fn_chat_push_proba_expirat')).toContain('WHERE a.id = p_id AND a.user_id = v_uid AND a.actualizat_la = p_versiune;')
+  })
 })
 
 // validatorul real al runner-ului (daca exista Python pe masina); iesirea in UTF-8 (consola Windows pica pe diacritice)
@@ -185,5 +191,16 @@ describe('20270313a chat push: scriptul de clona', () => {
     expect(CLONA).not.toMatch(/^urme\(\)[^\n]*chat_push_abonamente/m)
     expect(CLONA).toContain('case "$(aplicata)" in')
     expect(CLONA.includes(CR)).toBe(false)
+    // dovada veche de 4 zile pastrata cat abonamentul e blocat, apoi folosita
+    expect(CLONA).toContain("SET terminat_la = now() - interval '4 days' WHERE id = $T3")
+    expect(CLONA).toContain('|| pica "2c: cu abonamentul blocat, plasa trebuia sa-l sara si sa pastreze dovada"')
+  })
+  it('curatarea fixture-urilor = fisierul SQL separat (rulat pe PGlite in t4), parametri prin setarile sesiunii, fara SQL lipit in EXECUTE', () => {
+    expect(CLONA).toContain('-f "$F_CURATA"')
+    expect(CLONA).toContain("set_config('c313a.ep', '$EP', false)")
+    expect(CLONA).not.toMatch(/EXECUTE '[^']*\$UIDS/)
+    const cur = brut('supabase/tests/20270313a_chat_web_push_clona_curata.sql')
+    expect(cur).toContain("EXECUTE 'DELETE FROM public.chat_push_abonamente WHERE endpoint = $1' USING v_ep;")
+    expect(cur).toContain("EXECUTE 'DELETE FROM public.chat_push_setari WHERE user_id = ANY ($1)' USING v_u;")
   })
 })

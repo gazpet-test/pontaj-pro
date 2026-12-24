@@ -15,8 +15,9 @@
 #          in < 2 s (lock_timeout 200 ms al trigger-ului, eroarea prinsa), fara sarcina in coada; B anuleaza; A anuleaza;
 #      2b. plasa oprita (cron.alter_job), doua sarcini COMISE T1 < T2: A preia cu limita 1 -> T1 si tine; B preia cu limita 2 -> exact T2,
 #          in < 2 s (SKIP LOCKED); control: B cere T1 FOR UPDATE cu lock_timeout 500 ms -> 55P03 (T1 chiar e blocata); mesajele se sterg;
-#      2c. sarcina comisa in lucru (token cunoscut), A blocheaza abonamentul: B scrie rezultatul 410 si COMITE in < 2 s (1 rand), abonamentul
-#          ramane neexpirat, sarcina 'esuat / abonament_expirat'; A anuleaza; plasa (fara sarcini de trimis) sterge abonamentul; plasa repornita;
+#      2c. sarcina comisa in lucru (token cunoscut), abonament nereinnoit de 5 zile, A il blocheaza: B scrie rezultatul 410 si COMITE in < 2 s
+#          (1 rand), abonamentul ramane neexpirat, sarcina 'esuat / abonament_expirat'; dovada facuta veche de 4 zile; plasa cu abonamentul
+#          inca blocat il sare si PASTREAZA dovada; A anuleaza; plasa (fara sarcini de trimis) sterge abonamentul pe baza ei; plasa repornita;
 #   3. curatarea (aceeasi functie si la eroare / intrerupere): opreste sesiunile proprii, sterge DOAR randurile cu RUN, reporneste plasa doar
 #      fara sarcini de trimis ramase, revine daca migrarea e aplicata si sterge istoricul DOAR dupa o revenire verificata. Revenire picata sau
 #      plasa ramasa oprita = istoricul ramane, iesire 3.
@@ -38,7 +39,7 @@ iesi(){ local c=$1; shift; log "$* [iesire $c]"; exit "$c"; }
 unset PGPASSWORD; export PGCLIENTENCODING=UTF8
 Q="psql -X -q -At -v ON_ERROR_STOP=1 -h $H -p $P -U postgres -d postgres"
 M=supabase/migrations/20270313a_chat_web_push.sql; R=supabase/revenire/20270313a_chat_web_push_ROLLBACK.sql; T=supabase/tests/20270313a_chat_web_push.test.sql
-F_STARE=supabase/tests/20270312a_chat_web_stare.sql
+F_STARE=supabase/tests/20270312a_chat_web_stare.sql; F_CURATA=supabase/tests/20270313a_chat_web_push_clona_curata.sql
 VM=20270313100000; VR=20270313100001
 run(){ bash scripts/livrare_migrare.sh --migrare "$1" --sha256 "$(sha256sum "$1" | cut -d' ' -f1)" --versiune "$2" --tinta-db postgres --tinta-sistem "$SIST" \
     --tinta-host "$H" --tinta-port "$P" --user postgres >>"$LOG" 2>&1; local rc=$?
@@ -111,13 +112,11 @@ curata(){
   $Q -c "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE $SES" >/dev/null 2>&1
   until [ "$($Q -c "SELECT count(*) FROM pg_stat_activity WHERE $SES")" = 0 ] || [ $t -gt 200 ]; do sleep 0.05; t=$((t+1)); done
   if [ $FIX != 0 ]; then
-    # DOAR randurile rularii: abonamentul (endpoint-ul RUN), grupul (numele RUN), conturile (id generat SI e-mail RUN)
-    $Q -c "DO \$c\$ BEGIN IF to_regclass('public.chat_push_abonamente') IS NOT NULL THEN
-          EXECUTE 'DELETE FROM public.chat_push_abonamente WHERE endpoint = ''$EP'''; EXECUTE 'DELETE FROM public.chat_push_setari WHERE user_id IN $UIDS'; END IF; END \$c\$;
-      DELETE FROM public.chat_messages WHERE chat_id IN (SELECT c.id FROM public.internal_chats c WHERE c.name = '$NGRUP');
-      DELETE FROM public.internal_chats WHERE name = '$NGRUP';
-      DELETE FROM public.profiles p USING auth.users u WHERE p.id = u.id AND u.id IN $UIDS AND u.email LIKE '$MAIL';
-      DELETE FROM auth.users WHERE id IN $UIDS AND email LIKE '$MAIL'" >>"$LOG" 2>&1 || log "ATENTIE: stergerea fixture-urilor a picat"
+    # DOAR randurile rularii: abonamentul (endpoint-ul RUN), grupul (numele RUN), conturile (id generat SI e-mail RUN); SQL-ul e in fisierul
+    # de curatare (testat pe PGlite), parametrii prin setarile sesiunii
+    $Q -c "SELECT set_config('c313a.ep', '$EP', false), set_config('c313a.u1', '$(uid 1)', false), set_config('c313a.u2', '$(uid 2)', false),
+             set_config('c313a.grup', '$NGRUP', false), set_config('c313a.mail', '$MAIL', false)" -f "$F_CURATA" >>"$LOG" 2>&1 \
+      || log "ATENTIE: stergerea fixture-urilor a picat"
   fi
   # plasa oprita la 2b: repornita DOAR fara sarcini de trimis ramase (altfel ar chema edge-ul); oprita = revenirea refuza (amprenta jobului)
   if [ $PLASA_OPRITA = 1 ]; then
@@ -249,6 +248,8 @@ log "2c. 404 / 410 cat abonamentul e blocat: rezultatul se scrie fara asteptare,
 TOK=$($Q -c "SELECT gen_random_uuid()")
 read -r T3 REST <<< "$(comise 1 "'in_lucru', '$TOK'::uuid, now(), 1")"
 [[ "$T3" =~ ^[0-9]+$ && -z "$REST" ]] || pica "2c: sarcina comisa ($T3 $REST)"
+# abonamentul nereinnoit de 5 zile (dovada de mai jos ramane valabila si dupa ce o facem veche de 4 zile)
+$Q -c "UPDATE public.chat_push_abonamente SET actualizat_la = now() - interval '5 days' WHERE id = $AB" >/dev/null || pica "2c: varsta abonamentului"
 a_porneste; a_trimite PAS_A5 "BEGIN;" "SELECT 1 FROM public.chat_push_abonamente WHERE id = $AB FOR UPDATE;"
 [ "$REZ" = 00000 ] || pica "2c: A nu a blocat abonamentul ($REZ)"
 B_FINAL=COMMIT b_ruleaza 2c "SET LOCAL ROLE service_role;" \
@@ -259,10 +260,16 @@ rcb=$?
 [ "$DUR_MS" -lt 2000 ] || pica "2c: rezultatul a asteptat $DUR_MS ms"
 [ "$($Q -c "SELECT (a.expirat_la IS NULL)::text || ' ' || q.stare || '/' || q.rezultat FROM public.chat_push_coada q JOIN public.chat_push_abonamente a ON a.id = q.abonament_id WHERE q.id = $T3")" = "true esuat/abonament_expirat" ] \
   || pica "2c: sarcina / abonamentul dupa rezultat"
+# dovada veche de 4 zile (peste retentia de 3 zile a cozii) cat abonamentul e INCA blocat: plasa il sare (SKIP LOCKED) si NU curata dovada
+$Q -c "UPDATE public.chat_push_coada SET terminat_la = now() - interval '4 days' WHERE id = $T3" >/dev/null || pica "2c: varsta dovezii"
+[ "$(nescadente)" = 0 ] || pica "2c: sarcini de trimis inainte de plasa (ar chema edge-ul)"
+[ "$($Q -c "SELECT public.fn_chat_push_plasa()")" = 0 ] || pica "2c: plasa cu abonamentul blocat"
+[ "$($Q -c "SELECT (SELECT count(*) FROM public.chat_push_abonamente WHERE id = $AB) || ' ' || (SELECT count(*) FROM public.chat_push_coada WHERE id = $T3)")" = "1 1" ] \
+  || pica "2c: cu abonamentul blocat, plasa trebuia sa-l sara si sa pastreze dovada"
 a_trimite PAS_A6 "ROLLBACK;"; a_inchide
 [ "$(nescadente)" = 0 ] || pica "2c: sarcini de trimis inainte de plasa (ar chema edge-ul)"
 [ "$($Q -c "SELECT public.fn_chat_push_plasa()")" = 0 ] || pica "2c: plasa"
-[ "$($Q -c "SELECT count(*) FROM public.chat_push_abonamente WHERE id = $AB")" = 0 ] || pica "2c: plasa nu a sters abonamentul cu 410 inregistrat"
+[ "$($Q -c "SELECT count(*) FROM public.chat_push_abonamente WHERE id = $AB")" = 0 ] || pica "2c: plasa nu a sters abonamentul pe baza dovezii pastrate"
 sterge_mesaje || pica "2c: stergerea mesajelor"
 $Q -c "SELECT cron.alter_job($JOB, active := true)" >/dev/null && PLASA_OPRITA=0 || pica "2c: repornirea plasei"
 log "   ok 2c: 410 inregistrat in $DUR_MS ms cu abonamentul blocat, abonamentul sters de plasa pe baza lui, plasa repornita"

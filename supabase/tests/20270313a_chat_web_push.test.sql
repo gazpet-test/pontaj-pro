@@ -128,6 +128,9 @@ SELECT pg_temp.ok(has_function_privilege('service_role', 'public.fn_chat_push_ve
   AND NOT has_function_privilege('anon', 'public.fn_chat_push_verifica(uuid,bigint,text)', 'EXECUTE')
   AND NOT has_function_privilege('service_role', 'public.fn_chat_push_motiv(bigint,text)', 'EXECUTE')
   AND NOT has_function_privilege('authenticated', 'public.fn_chat_push_motiv(bigint,text)', 'EXECUTE'), 'D verifica: doar edge-ul (service_role); motiv: nimeni din API');
+SELECT pg_temp.ok(has_function_privilege('authenticated', 'public.fn_chat_push_proba_expirat(bigint,timestamptz)', 'EXECUTE')
+  AND NOT has_function_privilege('anon', 'public.fn_chat_push_proba_expirat(bigint,timestamptz)', 'EXECUTE')
+  AND NOT has_function_privilege('service_role', 'public.fn_chat_push_proba_expirat(bigint,timestamptz)', 'EXECUTE'), 'D proba_expirat: doar cu JWT-ul omului (authenticated)');
 SELECT pg_temp.ca('c313a000-0000-4000-8000-000000000003', 'authenticated');
 SELECT pg_temp.egal(pg_temp.st($$INSERT INTO public.chat_push_abonamente (user_id, endpoint, p256dh, auth, cheie_vapid) VALUES (auth.uid(), 'https://fcm.googleapis.com/fcm/send/test313a-direct', repeat('A', 87), repeat('a', 22), repeat('K', 87))$$), '42501', 'D clientul nu scrie direct un abonament');
 SELECT pg_temp.egal(pg_temp.st($$INSERT INTO public.chat_push_setari (user_id, arata_text) VALUES (auth.uid(), true)$$), '42501', 'D clientul nu scrie direct setarea');
@@ -412,11 +415,40 @@ SELECT pg_temp.egal((SELECT count(*)::text FROM public.chat_push_abonamente WHER
 
 -- ================================================================ X: proba ============================================================
 SELECT pg_temp.ca('c313a000-0000-4000-8000-000000000003', 'authenticated');
-SELECT pg_temp.egal(pg_temp.v($$SELECT ab_id::text || '/' || ab_cheie FROM public.fn_chat_push_proba('https://fcm.googleapis.com/fcm/send/test313a-B1')$$), pg_temp.g('b1') || '/' || repeat('K', 87), 'X B: proba pe abonamentul lui');
+-- versiunea de dinaintea probei, mai veche (testul e o singura tranzactie: now() nu avanseaza, iar reabonarea de mai jos trebuie sa dea alta)
+SELECT pg_temp.ca(NULL, 'postgres');
+UPDATE public.chat_push_abonamente SET actualizat_la = now() - interval '1 minute' WHERE id = pg_temp.g('b1')::bigint;
+SELECT pg_temp.ca('c313a000-0000-4000-8000-000000000003', 'authenticated');
+SELECT pg_temp.tine('px', pg_temp.v($$SELECT ab_id::text || '/' || ab_cheie || '|' || ab_versiune::text FROM public.fn_chat_push_proba('https://fcm.googleapis.com/fcm/send/test313a-B1')$$));
+SELECT pg_temp.egal(split_part(pg_temp.g('px'), '|', 1), pg_temp.g('b1') || '/' || repeat('K', 87), 'X B: proba pe abonamentul lui');
 SELECT pg_temp.egal(pg_temp.st($$SELECT public.fn_chat_push_proba('https://fcm.googleapis.com/fcm/send/test313a-B1')$$), 'PT429', 'X B: a doua proba in 30 s refuzata');
 SELECT pg_temp.egal(pg_temp.st($$SELECT public.fn_chat_push_proba('https://fcm.googleapis.com/fcm/send/test313a-F1')$$), 'PT404', 'X B: abonamentul altcuiva = inexistent');
 SELECT pg_temp.ca(NULL, 'anon');
 SELECT pg_temp.egal(pg_temp.st($$SELECT public.fn_chat_push_proba('https://fcm.googleapis.com/fcm/send/test313a-B1')$$), '42501', 'X anon refuzat');
+-- proba a primit 404 / 410: fn_chat_push_proba_expirat marcheaza DOAR abonamentul omului si DOAR versiunea testata
+SELECT pg_temp.ca(NULL, 'postgres');
+SELECT pg_temp.egal((SELECT actualizat_la::text FROM public.chat_push_abonamente WHERE id = pg_temp.g('b1')::bigint), split_part(pg_temp.g('px'), '|', 2),
+  'X proba intoarce versiunea abonamentului (actualizat_la)');
+SELECT pg_temp.tine('f1v', (SELECT actualizat_la::text FROM public.chat_push_abonamente WHERE id = pg_temp.g('f1')::bigint));
+SELECT pg_temp.ca('c313a000-0000-4000-8000-000000000003', 'authenticated');
+SELECT pg_temp.egal(pg_temp.v(format($$SELECT public.fn_chat_push_proba_expirat(%s, %L)::text$$, pg_temp.g('f1'), pg_temp.g('f1v'))), 'false', 'X proba_expirat pe abonamentul altuia: nimic');
+SELECT pg_temp.egal(pg_temp.v(format($$SELECT public.fn_chat_push_proba_expirat(%s, '2001-01-01 00:00:00+00')::text$$, pg_temp.g('b1'))), 'false', 'X proba_expirat cu alta versiune: nimic');
+SELECT pg_temp.egal(pg_temp.st($$SELECT public.fn_chat_push_proba_expirat(NULL, now())$$), 'PT400', 'X proba_expirat fara id: refuzata');
+SELECT pg_temp.ca(NULL, 'anon');
+SELECT pg_temp.egal(pg_temp.st(format($$SELECT public.fn_chat_push_proba_expirat(%s, %L)$$, pg_temp.g('b1'), split_part(pg_temp.g('px'), '|', 2))), '42501', 'X proba_expirat: anon refuzat');
+SELECT pg_temp.ca(NULL, 'postgres');
+SELECT pg_temp.egal((SELECT count(*)::text FROM public.chat_push_abonamente WHERE id IN (pg_temp.g('b1')::bigint, pg_temp.g('f1')::bigint) AND expirat_la IS NULL), '2',
+  'X dupa incercarile refuzate: niciun abonament marcat');
+SELECT pg_temp.ca('c313a000-0000-4000-8000-000000000003', 'authenticated');
+SELECT pg_temp.egal(pg_temp.v(format($$SELECT public.fn_chat_push_proba_expirat(%s, %L)::text$$, pg_temp.g('b1'), split_part(pg_temp.g('px'), '|', 2))), 'true', 'X proba_expirat pe abonamentul lui, versiunea testata: marcat');
+SELECT pg_temp.ca(NULL, 'postgres');
+SELECT pg_temp.egal((SELECT (expirat_la IS NOT NULL)::text FROM public.chat_push_abonamente WHERE id = pg_temp.g('b1')::bigint), 'true', 'X B1 marcat expirat (plasa il sterge)');
+-- reabonarea (versiune noua) il readuce; versiunea veche nu-l mai poate marca
+SELECT pg_temp.ca('c313a000-0000-4000-8000-000000000003', 'authenticated');
+SELECT pg_temp.egal(pg_temp.v($$SELECT public.fn_chat_push_aboneaza('https://fcm.googleapis.com/fcm/send/test313a-B1', repeat('A', 87), repeat('a', 22), repeat('K', 87))::text$$), pg_temp.g('b1'), 'X B1 reabonat (acelasi rand)');
+SELECT pg_temp.egal(pg_temp.v(format($$SELECT public.fn_chat_push_proba_expirat(%s, %L)::text$$, pg_temp.g('b1'), split_part(pg_temp.g('px'), '|', 2))), 'false', 'X proba_expirat cu versiunea de dinaintea reabonarii: nimic');
+SELECT pg_temp.ca(NULL, 'postgres');
+SELECT pg_temp.egal((SELECT (expirat_la IS NULL)::text FROM public.chat_push_abonamente WHERE id = pg_temp.g('b1')::bigint), 'true', 'X B1 reabonat ramane activ');
 -- dezlegarea la iesirea din cont: clientul sterge abonamentul lui; o stergere fara filtru (fara WHERE: doar politica de stergere decide) atinge
 -- DOAR randurile lui
 SELECT pg_temp.ca(NULL, 'postgres');

@@ -478,9 +478,10 @@ BEGIN
 END $fn$;
 
 -- Notificarea de proba (edge-ul o cere cu JWT-ul omului): DOAR un abonament al lui, cel mult una la 30 de secunde pe dispozitiv (CAS pe
--- proba_la). Intoarce datele de trimitere ale abonamentului (sunt ale propriului browser).
+-- proba_la). Intoarce datele de trimitere ale abonamentului (sunt ale propriului browser) si versiunea lui (actualizat_la), pentru
+-- fn_chat_push_proba_expirat.
 CREATE FUNCTION public.fn_chat_push_proba(p_endpoint text)
-RETURNS TABLE (ab_id bigint, ab_endpoint text, ab_p256dh text, ab_auth text, ab_cheie text)
+RETURNS TABLE (ab_id bigint, ab_endpoint text, ab_p256dh text, ab_auth text, ab_cheie text, ab_versiune timestamptz)
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
 DECLARE v_uid uuid := auth.uid();
 BEGIN
@@ -491,13 +492,31 @@ BEGIN
     UPDATE public.chat_push_abonamente a SET proba_la = now()
      WHERE a.user_id = v_uid AND a.endpoint = p_endpoint AND a.expirat_la IS NULL
        AND (a.proba_la IS NULL OR a.proba_la < now() - interval '30 seconds')
-    RETURNING a.id, a.endpoint, a.p256dh, a.auth, a.cheie_vapid;
+    RETURNING a.id, a.endpoint, a.p256dh, a.auth, a.cheie_vapid, a.actualizat_la;
   IF NOT FOUND THEN
     IF EXISTS (SELECT 1 FROM public.chat_push_abonamente a WHERE a.user_id = v_uid AND a.endpoint = p_endpoint AND a.expirat_la IS NULL) THEN
       RAISE EXCEPTION 'CHAT_PUSH_PROBA_PREA_DES' USING ERRCODE = 'PT429';
     END IF;
     RAISE EXCEPTION 'CHAT_PUSH_ABONAMENT_LIPSA' USING ERRCODE = 'PT404';
   END IF;
+END $fn$;
+
+-- Proba a primit 404 / 410 de la serviciul de push (edge-ul, cu JWT-ul omului): abonamentul testat se marcheaza expirat (plasa il sterge)
+-- DOAR daca e tot al lui SI tot versiunea testata (actualizat_la intors de fn_chat_push_proba: o reabonare intre timp il pastreaza).
+-- Intoarce true daca l-a marcat. L01: identitatea din auth.uid(); L06: doar randul abonamentului (lock_timeout 2 s).
+CREATE FUNCTION public.fn_chat_push_proba_expirat(p_id bigint, p_versiune timestamptz) RETURNS boolean
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp SET lock_timeout = '2s' AS $fn$
+DECLARE v_uid uuid := auth.uid();
+BEGIN
+  IF v_uid IS NULL OR public.fn_chat_utilizator_activ(v_uid) IS NOT TRUE THEN
+    RAISE EXCEPTION 'CHAT_ACCES_REFUZAT' USING ERRCODE = '42501';
+  END IF;
+  IF p_id IS NULL OR p_versiune IS NULL THEN
+    RAISE EXCEPTION 'CHAT_PUSH_PARAMETRI_INVALIZI' USING ERRCODE = 'PT400';
+  END IF;
+  UPDATE public.chat_push_abonamente a SET expirat_la = coalesce(a.expirat_la, now())
+   WHERE a.id = p_id AND a.user_id = v_uid AND a.actualizat_la = p_versiune;
+  RETURN FOUND;
 END $fn$;
 
 -- De ce o sarcina NU mai trebuie trimisa (NULL = trebuie): mesajul sters / disparut, abonamentul expirat / disparut, cheia VAPID schimbata,
@@ -634,8 +653,9 @@ END $fn$;
 
 -- Plasa (pg_cron, la un minut, ca postgres): curata coada si abonamentele, apoi cheama edge-ul DOAR daca a ramas ceva de trimis.
 -- Abonamentele sterse: expirate, ale conturilor inactive si cele cu un 404 / 410 inregistrat (sarcina 'esuat / abonament_expirat') DUPA
--- ultima reinnoire (aboneaza muta actualizat_la: un abonament reinnoit dupa 410 ramane). Abonamentele se sterg INAINTEA cozii vechi, ca
--- dovada 404 / 410 sa nu dispara inainte de folosire.
+-- ultima reinnoire (aboneaza muta actualizat_la: un abonament reinnoit dupa 410 ramane). Abonamentele se sterg INAINTEA cozii vechi, iar
+-- o dovada 404 / 410 inca valabila (abonamentul exista si nu a fost reinnoit dupa ea) NU se curata oricat de veche ar fi: un abonament
+-- sarit (blocat) se sterge la o rulare urmatoare; dovada pleaca odata cu el (CASCADE) sau, dupa o reinnoire, cu curatenia obisnuita.
 -- Curatenia nu asteapta pe nimeni (lock_timeout 200 ms, abonamentele SKIP LOCKED); daca pica, se reia peste un minut; chemarea merge oricum.
 -- L06: abonamentele (SKIP LOCKED) -> coada (CASCADE); randurile cozii, separat.
 CREATE FUNCTION public.fn_chat_push_plasa() RETURNS integer
@@ -651,8 +671,10 @@ BEGIN
                                       AND e.terminat_la >= x.actualizat_la)
                      ORDER BY x.id FOR UPDATE SKIP LOCKED);
     DELETE FROM public.chat_push_coada q
-     WHERE (q.stare IN ('trimis', 'esuat', 'anulat') AND q.terminat_la < now() - interval '3 days')
-        OR (q.stare IN ('de_trimis', 'in_lucru') AND q.creat_la < now() - interval '1 day');
+     WHERE ((q.stare IN ('trimis', 'esuat', 'anulat') AND q.terminat_la < now() - interval '3 days')
+            OR (q.stare IN ('de_trimis', 'in_lucru') AND q.creat_la < now() - interval '1 day'))
+       AND NOT (q.stare = 'esuat' AND q.rezultat = 'abonament_expirat'
+                AND EXISTS (SELECT 1 FROM public.chat_push_abonamente x WHERE x.id = q.abonament_id AND q.terminat_la >= x.actualizat_la));
   EXCEPTION WHEN OTHERS THEN
     RAISE WARNING 'chat_push: curatenia amanata (%)', SQLSTATE;
   END;
@@ -669,10 +691,10 @@ REVOKE ALL ON FUNCTION public.fn_chat_push_destinatar(bigint, uuid, uuid), publi
   public.fn_chat_push_continut(bigint, uuid), public.fn_chat_push_cheama(text), public.trg_chat_push_mesaj_nou(),
   public.fn_chat_push_aboneaza(text, text, text, text), public.fn_chat_push_setari(boolean), public.fn_chat_push_proba(text),
   public.fn_chat_push_preia(uuid, integer, text), public.fn_chat_push_rezultate(uuid, jsonb), public.fn_chat_push_plasa(),
-  public.fn_chat_push_motiv(bigint, text), public.fn_chat_push_verifica(uuid, bigint, text)
+  public.fn_chat_push_motiv(bigint, text), public.fn_chat_push_verifica(uuid, bigint, text), public.fn_chat_push_proba_expirat(bigint, timestamptz)
   FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_chat_push_aboneaza(text, text, text, text), public.fn_chat_push_setari(boolean),
-  public.fn_chat_push_proba(text) TO authenticated;
+  public.fn_chat_push_proba(text), public.fn_chat_push_proba_expirat(bigint, timestamptz) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.fn_chat_push_preia(uuid, integer, text), public.fn_chat_push_rezultate(uuid, jsonb),
   public.fn_chat_push_verifica(uuid, bigint, text) TO service_role;
 
@@ -691,7 +713,8 @@ BEGIN
        WHERE p.oid = to_regprocedure(s)) q;
     IF (SELECT pg_get_userbyid(p.proowner) FROM pg_proc p WHERE p.oid = to_regprocedure(s)) IS DISTINCT FROM 'postgres'
        OR v_acl IS DISTINCT FROM (CASE
-            WHEN s IN ('fn_chat_push_aboneaza(text,text,text,text)', 'fn_chat_push_setari(boolean)', 'fn_chat_push_proba(text)')
+            WHEN s IN ('fn_chat_push_aboneaza(text,text,text,text)', 'fn_chat_push_setari(boolean)', 'fn_chat_push_proba(text)',
+                       'fn_chat_push_proba_expirat(bigint,timestamp with time zone)')
               THEN ARRAY['authenticated|EXECUTE', 'postgres|EXECUTE']
             WHEN s IN ('fn_chat_push_preia(uuid,integer,text)', 'fn_chat_push_rezultate(uuid,jsonb)', 'fn_chat_push_verifica(uuid,bigint,text)')
               THEN ARRAY['postgres|EXECUTE', 'service_role|EXECUTE']
@@ -699,8 +722,8 @@ BEGIN
       RAISE EXCEPTION '20270313a post: proprietarul / drepturile lui % nu sunt cele declarate (%)', s, v_acl;
     END IF;
   END LOOP;
-  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname ~ '^(fn_chat_push_|trg_chat_push_)') <> 14 THEN
-    RAISE EXCEPTION '20270313a post: numarul functiilor push nu e 14';
+  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname ~ '^(fn_chat_push_|trg_chat_push_)') <> 15 THEN
+    RAISE EXCEPTION '20270313a post: numarul functiilor push nu e 15';
   END IF;
   -- tabelele: RLS activ, drepturile exacte (clientul: SELECT + DELETE pe abonamente, SELECT pe setari; coada: nimeni)
   IF (SELECT count(*) FROM pg_class c WHERE c.oid IN ('public.chat_push_abonamente'::regclass, 'public.chat_push_setari'::regclass,

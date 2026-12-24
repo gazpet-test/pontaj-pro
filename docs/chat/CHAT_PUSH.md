@@ -17,7 +17,8 @@ Două livrări: **A** = baza de date (migrarea `20270313a`, NEAPLICATĂ) + func�
    netrimisibil între timp se anulează și nu mai pleacă. Trimite notificările criptate (Web Push standard, `aes128gcm` + VAPID, biblioteca
    `web-push@3.6.7`, doar pe server) și scrie rezultatele (`fn_chat_push_rezultate`, CAS pe token).
 4. Plasa: `pg_cron` la un minut (`chat_push_plasa`) șterge abonamentele expirate, ale conturilor inactive și pe cele cu un 404 / 410
-   înregistrat în coadă după ultima reabonare, apoi curăță coada și cheamă edge-ul doar dacă a rămas ceva de trimis.
+   înregistrat în coadă după ultima reabonare, apoi curăță coada și cheamă edge-ul doar dacă a rămas ceva de trimis. O dovadă 404 / 410 încă
+   valabilă nu se curăță oricât de veche ar fi (un abonament ocupat la o rulare se șterge la următoarea).
 
 **Destinatari**: membrii ACTUALI ai chat-ului, fără autor, fără cei cu „fără sunet” (`muted`) sau `notifications_enabled = false`, chat
 nearhivat, cont activ (`fn_chat_utilizator_activ`). Owner-ul ERP care nu e membru NU primește. Aceeași regulă (o singură funcție,
@@ -28,7 +29,8 @@ nearhivat, cont activ (`fn_chat_utilizator_activ`). Owner-ul ERP care nu e membr
 
 **Reluări**: 429 / 5xx / timeout / rețea = din nou după 30 s, 2, 10, 30, 60 min (sau `Retry-After`, cel mult 1 oră), cel mult 5 încercări;
 404 / 410 = abonamentul expirat: sarcina rămâne „eșuat / abonament_expirat” (dovada), abonamentul e marcat dacă nu e ocupat și oricum șters
-de plasă pe baza dovezii; alte 4xx = eșuat. Mesaj șters înainte de trimitere = nu se mai trimite. Coada se curăță
+de plasă pe baza dovezii; alte 4xx = eșuat. Și notificarea de probă: 404 / 410 marchează abonamentul testat (`fn_chat_push_proba_expirat`,
+cu JWT-ul omului, doar versiunea testată) și clientul primește 410 (își face abonament nou). Mesaj șters înainte de trimitere = nu se mai trimite. Coada se curăță
 (terminate > 3 zile, netrimise > 1 zi). Unicitate (mesaj, abonament).
 
 ## Ce pune owner-ul (DOAR nume aici; valorile le generează el)
@@ -62,7 +64,7 @@ secrete interne (`_VECHI` acceptat de `fn_verifica_secret` doar pe durata rotiri
   Apple — aceeași regulă în BD și în edge, verificată de teste); scrie doar starea cozii și marcarea abonamentelor expirate. Fără mail / SMS,
   fără bani, fără drepturi.
 - **(c) Identitate**: trigger-ul și plasa rulează ca proprietarul funcțiilor (DEFINER, `search_path` fix); edge-ul folosește service_role
-  DOAR pentru `fn_verifica_secret`, `fn_chat_push_preia`, `fn_chat_push_verifica`, `fn_chat_push_rezultate` (EXECUTE doar service_role). Abonarea, setarea și proba
+  DOAR pentru `fn_verifica_secret`, `fn_chat_push_preia`, `fn_chat_push_verifica`, `fn_chat_push_rezultate` (EXECUTE doar service_role). Abonarea, setarea, proba și marcarea după o probă cu 404 / 410
   rulează cu JWT-ul omului (`auth.uid()`, niciodată un id din parametri); clientul vede / șterge doar abonamentele LUI (RLS).
 - **(d) Cine o poate porni**: BD-ul, cu secretul din Vault (comparat în BD, fail closed — `verify_jwt` nu e poartă, cheia anon e și ea un
   JWT valid); un utilizator logat doar pentru `config` și o notificare de probă spre propriul dispozitiv (cel mult una la 30 s).
@@ -93,4 +95,5 @@ edge `chat-push`, secretele de mai sus (doar numele).
 - `src/chatPushEdge.test.js` — edge-ul cu rețeaua înlocuită: 201, 404, 410, 429 (+ `Retry-After`), 5xx, timeout, rețea, secretul, proba,
   verificarea dinaintea fiecărei cereri.
 - `supabase/tests/20270313a_chat_web_push_clona.sh` — proba prin runner-ul real + concurență pe două sesiuni: abonament blocat la mesaj nou,
-  preluare concurentă pe sarcini comise (`SKIP LOCKED`, cu control 55P03), 410 cu abonamentul blocat (dovada din coadă, ștergerea de plasă).
+  preluare concurentă pe sarcini comise (`SKIP LOCKED`, cu control 55P03), 410 cu abonamentul blocat (dovada din coadă păstrată și când e
+  veche, ștergerea de plasă). Curățarea ei e în `supabase/tests/20270313a_chat_web_push_clona_curata.sql`, rulată și pe PGlite (t4).

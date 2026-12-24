@@ -1,10 +1,11 @@
 // Proba locala a migrarii 20270313a (Chat Web Gazpet, notificari Web Push) pe PGlite - NU atinge nicio baza reala.
-// Rulare: node supabase/tests/pglite/20270313a_chat_web_push_local.mjs [t1|t2|t3 ...]   (fara argumente = toate)
+// Rulare: node supabase/tests/pglite/20270313a_chat_web_push_local.mjs [t1|t2|t3|t4 ...]   (fara argumente = toate)
 // PGlite: in .tmp/pglite (npm install --prefix .tmp/pglite @electric-sql/pglite@0.4.6; .tmp e ignorat de git) sau PGLITE_DIR=<folder>.
 //   t1  aplicarea (ca runner-ul) peste 20270312a + date "de azi" sintetice, apoi testul supabase/tests/20270313a_chat_web_push.test.sql
 //   t2  revenirea = starea de dinainte; refuzurile revenirii (date in tabelele noi, deriva, fara marcaj, 20270312a schimbata); reaplicarea + testul;
 //       refuzurile migrarii (a doua aplicare, fara marcaj, fara secret / secret rau / _VECHI, fn_verifica_secret alta, job cron existent, chat schimbat)
 //   t3  mutanti peste starea migrata (fiecare slabeste O regula); testul SQL trebuie sa pice pe fiecare. Un mutant care nu se poate aplica = INVALID
+//   t4  SQL-ul probei pe clona (fixture-ul din heredoc, sarcinile comise, fisierul de curatare) pe PostgreSQL, migrarea aplicata si revenita
 // Iesire: linii "OK ..." / "NU ..." si la final "VERDICT ... esec=<n>"; cod 1 la orice esec.
 import { citeste, bazaPush, aplica, revino, caRunner, F_MIG, F_REV, F_TEST, NUME, SECRET_PROBA } from './20270313a_chat_web_push_baza.mjs'
 
@@ -255,6 +256,10 @@ const MUTANTI = [
   ['necitite si din chat-uri "fara sunet"', () => inloc(fn('fn_chat_push_necitite'), ' AND cm.muted = false', '')],
   ['proba fara pauza de 30 s', () => inloc(fn('fn_chat_push_proba'), "AND (a.proba_la IS NULL OR a.proba_la < now() - interval '30 seconds')", '')],
   ['proba pe abonamentul altuia', () => inloc(fn('fn_chat_push_proba'), 'WHERE a.user_id = v_uid AND a.endpoint = p_endpoint AND a.expirat_la IS NULL\n       AND', 'WHERE a.endpoint = p_endpoint AND a.expirat_la IS NULL\n       AND')],
+  ['proba_expirat pe abonamentul altuia', () => inloc(fn('fn_chat_push_proba_expirat'), 'WHERE a.id = p_id AND a.user_id = v_uid AND', 'WHERE a.id = p_id AND')],
+  ['proba_expirat fara versiune', () => inloc(fn('fn_chat_push_proba_expirat'), ' AND a.actualizat_la = p_versiune;', ';')],
+  ['proba_expirat data edge-ului (service_role)', () => 'GRANT EXECUTE ON FUNCTION public.fn_chat_push_proba_expirat(bigint, timestamptz) TO service_role'],
+  // (plasa care curata si o dovada 404 / 410 inca valabila: intr-o singura sesiune abonamentul e sters inainte -> se dovedeste pe clona, 2c)
   ['setare NULL acceptata', () => inloc(fn('fn_chat_push_setari'), 'IF p_arata_text IS NULL THEN', 'IF false THEN').replace('VALUES (v_uid, p_arata_text)', 'VALUES (v_uid, coalesce(p_arata_text, false))')],
   ['prenume = tot numele', () => inloc(fn('fn_chat_push_prenume'), "CASE WHEN strpos(x.n, ' ') > 0 THEN substr(x.n, strpos(x.n, ' ') + 1) ELSE x.n END", 'x.n')],
   ['coada citita de authenticated', () => 'GRANT SELECT ON public.chat_push_coada TO authenticated'],
@@ -290,6 +295,64 @@ if (ruleaza('t3')) {
   const r = await testSql(db)
   try { await db.exec('ROLLBACK') } catch { /* */ }
   ok(!r.eroare && r.esecuri === 0, `t3 control (fara mutant, aceeasi forma): verificari=${r.verificari} esec=${r.esecuri}`)
+  await db.close()
+}
+
+// t4: SQL-ul scriptului de clona rulat pe PostgreSQL (PGlite), cu variabilele inlocuite ca in bash: fixture-ul (heredoc), sarcinile comise
+// fara apel spre edge (comise) si fisierul de curatare - cu migrarea aplicata si dupa revenire (tabelele push absente)
+if (ruleaza('t4')) {
+  console.log('--- t4: SQL-ul probei pe clona (fixture, sarcini comise, curatare)')
+  const CLONA = citeste('supabase/tests/20270313a_chat_web_push_clona.sh')
+  const CURATA = citeste('supabase/tests/20270313a_chat_web_push_clona_curata.sql')
+  const heredoc = dupa => { const i = CLONA.indexOf(dupa); if (i < 0) throw new Error('heredoc lipsa: ' + dupa); const a = CLONA.indexOf('\n', i) + 1; return CLONA.slice(a, CLONA.indexOf('\nSQL\n', a)) }
+  const RUN = 'abc123', CONC = 'c313a000-0000-4000-8003-' + RUN
+  const uid = k => CONC + k.toString(16).padStart(6, '0')
+  const V = { '$(uid 1)': uid(1), '$(uid 2)': uid(2), '$UIDS': `('${uid(1)}'::uuid, '${uid(2)}'::uuid)`, '$NGRUP': 'TEST-CHAT-313A-' + RUN,
+    '$EP': 'https://fcm.googleapis.com/fcm/send/c313a-' + RUN, '$RUN': RUN }
+  const inlocuieste = (t, extra = {}) => {
+    let s = t
+    for (const [k, v] of Object.entries({ ...V, ...extra })) s = s.split(k).join(v)
+    if (s.includes('$')) throw new Error('variabila neinlocuita: ' + s.slice(s.indexOf('$'), s.indexOf('$') + 20))
+    return s
+  }
+  // valoarea ultimului SELECT (ca psql -At la "-f -": ultima linie tiparita); COMMIT-ul de la final nu are coloane
+  const val = async sql => { const u = (await db.exec(sql)).filter(x => x.fields && x.fields.length).pop(); return u && u.rows.length ? Object.values(u.rows[0])[0] : null }
+  const nr = async sql => Number((await db.query(sql)).rows[0].n)
+  const curata = async (grup = V.$NGRUP) => {
+    await db.exec(`SELECT set_config('c313a.ep', '${V.$EP}', false), set_config('c313a.u1', '${uid(1)}', false), set_config('c313a.u2', '${uid(2)}', false),
+      set_config('c313a.grup', '${grup}', false), set_config('c313a.mail', 'c313a-${RUN}-%@example.invalid', false)`)
+    await db.exec(CURATA)
+  }
+  const urme = async push => (await nr(`SELECT ((SELECT count(*) FROM auth.users WHERE id IN ('${uid(1)}', '${uid(2)}')) + (SELECT count(*) FROM public.profiles WHERE id IN ('${uid(1)}', '${uid(2)}'))
+    + (SELECT count(*) FROM public.internal_chats WHERE name = '${V.$NGRUP}')
+    + (SELECT count(*) FROM public.chat_messages m JOIN public.internal_chats c ON c.id = m.chat_id WHERE c.name = '${V.$NGRUP}')`
+    + (push ? ` + (SELECT count(*) FROM public.chat_push_abonamente WHERE endpoint = '${V.$EP}') + (SELECT count(*) FROM public.chat_push_setari WHERE user_id IN ('${uid(1)}', '${uid(2)}'))
+    + (SELECT count(*) FROM public.chat_push_coada)` : '') + ')::int AS n'))
+  const db = await bazaCuDate()
+  await aplica(db)
+  const s0 = await stare(db)
+  const FIX = heredoc('IDS=$($Q -1 -f - <<SQL'), COMISE = heredoc('comise(){ $Q -1 -f - <<SQL')
+  const [cg, ab] = String(await val('BEGIN; ' + inlocuieste(FIX) + ' COMMIT;')).split(' ')
+  ok(/^[0-9]+$/.test(cg) && /^[0-9]+$/.test(ab), `t4 fixture-ul scriptului (heredoc) pe PostgreSQL: grup ${cg}, abonament ${ab}`)
+  await db.exec(`INSERT INTO public.chat_push_setari (user_id, arata_text) VALUES ('${uid(2)}', true)`)
+  const ids = await val('BEGIN; ' + inlocuieste(COMISE, { $CG: cg, $AB: ab, $1: '2', $2: "'de_trimis', NULL::uuid, NULL::timestamptz, 0" }) + ' COMMIT;')
+  ok(/^[0-9]+ [0-9]+$/.test(String(ids)), 't4 comise: doua sarcini comise -> ' + ids)
+  ok(await nr('SELECT count(*)::int AS n FROM net.http_request_queue') === 0, 't4 comise: niciun apel spre edge (abonamentul expirat doar in tranzactia mesajelor)')
+  ok(await nr(`SELECT count(*)::int AS n FROM public.chat_push_abonamente WHERE id = ${ab} AND expirat_la IS NULL`) === 1, 't4 comise: abonamentul ramane activ dupa tranzactie')
+  ok(await urme(true) > 0, 't4 urmele rularii exista inainte de curatare')
+  await asteaptaRefuz(curata('General'), /parametrii rularii/, 't4 curatarea refuza un grup care nu e al rularii')
+  ok(await urme(true) > 0, 't4 refuzul nu a sters nimic')
+  await curata()
+  ok(await urme(true) === 0, 't4 curatarea (migrarea aplicata): zero urme ale rularii, coada goala')
+  ok(egalStare(await stare(db), s0), 't4 curatarea nu a atins altceva (starea = cea de dupa aplicare)')
+  // dupa revenire (tabelele push absente): fixture-ul fara liniile push, apoi aceeasi curatare
+  await revino(db)
+  const s1 = await stare(db)
+  await db.exec('BEGIN; ' + inlocuieste(FIX.split('\n').filter(l => !l.includes('chat_push')).join('\n')) + ' COMMIT;')
+  ok(await urme(false) > 0, 't4 fixture fara push (migrarea revenita)')
+  await curata()
+  ok(await urme(false) === 0, 't4 curatarea cu migrarea revenita: zero urme, fara eroare')
+  ok(egalStare(await stare(db), s1), 't4 curatarea (revenita) nu a atins altceva')
   await db.close()
 }
 

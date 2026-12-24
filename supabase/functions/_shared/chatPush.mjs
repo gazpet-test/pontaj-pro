@@ -215,6 +215,13 @@ export async function trateaza(req, deps) {
     if (ab.ab_cheie !== vapid.publica) return json(409, { ok: false, eroare: 'CHEIE_SCHIMBATA' }, cors)
     const rez = await trimiteUnul({ endpoint: ab.ab_endpoint, p256dh: ab.ab_p256dh, auth: ab.ab_auth, continut: CONTINUT_PROBA, topic: 'proba' },
       { vapid, detalii: deps.detalii, fetchFn: deps.fetchFn, acum: deps.acum })
+    if (rez.rezultat === 'abonament_expirat') {
+      // 404 / 410: abonamentul testat se marcheaza expirat (doar al omului, doar versiunea testata; plasa il sterge). Un esec aici nu schimba
+      // raspunsul: clientul se reaboneaza oricum (abonament nou), iar abonamentul vechi primeste 404 / 410 si la urmatorul mesaj.
+      let marcat = false
+      try { const m = await deps.caUtilizator(auth).rpc('fn_chat_push_proba_expirat', { p_id: ab.ab_id, p_versiune: ab.ab_versiune }); marcat = !m.error && m.data === true } catch { marcat = false }
+      return json(410, { ok: false, eroare: 'ABONAMENT_EXPIRAT', rezultat: rez.rezultat, cod: rez.cod, marcat }, cors)
+    }
     return json(rez.rezultat === 'trimis' ? 200 : 502, { ok: rez.rezultat === 'trimis', rezultat: rez.rezultat, cod: rez.cod }, cors)
   }
   return json(400, { ok: false, eroare: 'CERERE_INVALIDA' }, cors)

@@ -234,7 +234,8 @@ describe('coada (modul intern)', () => {
 })
 
 describe('intrarea (trateaza)', () => {
-  function deps({ secretBun = true, envO = ENV, proba = null, fetchR = 201, loturi = [] } = {}) {
+  const VERS = '2027-03-13T10:00:00.123456+00:00'
+  function deps({ secretBun = true, envO = ENV, proba = null, fetchR = 201, loturi = [], expirat = async () => ({ data: true, error: null }) } = {}) {
     const apeluri = []
     const server = { rpc: async (n, a) => {
       apeluri.push(['server', n, a])
@@ -244,7 +245,12 @@ describe('intrarea (trateaza)', () => {
       if (n === 'fn_chat_push_rezultate') return { data: a.p_rezultate.length, error: null }
       throw new Error('rpc ' + n)
     } }
-    const caUtilizator = auth => ({ rpc: async (n, a) => { apeluri.push(['utilizator', n, a, auth]); return proba ?? { data: [{ ab_id: 1, ab_endpoint: a.p_endpoint, ab_p256dh: 'k'.repeat(87), ab_auth: 'a'.repeat(22), ab_cheie: PUB }], error: null } } })
+    const caUtilizator = auth => ({ rpc: async (n, a) => {
+      apeluri.push(['utilizator', n, a, auth])
+      if (n === 'fn_chat_push_proba_expirat') return expirat(a)
+      if (n !== 'fn_chat_push_proba') throw new Error('rpc ' + n)
+      return proba ?? { data: [{ ab_id: 1, ab_endpoint: a.p_endpoint, ab_p256dh: 'k'.repeat(87), ab_auth: 'a'.repeat(22), ab_cheie: PUB, ab_versiune: VERS }], error: null }
+    } })
     const detalii = detaliiFalse(), fetchFn = fetchFals(fetchR)
     return { env: env(envO), server, caUtilizator, detalii, fetchFn, uuid: () => 'u-1', acum: () => Date.now(), apeluri }
   }
@@ -301,10 +307,28 @@ describe('intrarea (trateaza)', () => {
     expect(await cu({ data: [{ ab_id: 1, ab_endpoint: EP, ab_p256dh: 'k'.repeat(87), ab_auth: 'a'.repeat(22), ab_cheie: 'C'.repeat(87) }], error: null })).toBe(409)
     expect(await cu(null, 'https://evil.example/x')).toBe(400)
   })
-  it('utilizator: proba cu 410 de la serviciu -> spune clientului (se reaboneaza)', async () => {
-    const r = await trateaza(cerere({ actiune: 'proba', endpoint: EP }, { authorization: JWT }), deps({ fetchR: 410 }))
-    expect(r.status).toBe(502)
-    expect(await corpJson(r)).toMatchObject({ ok: false, rezultat: 'abonament_expirat' })
+  it('utilizator: proba cu 404 / 410 de la serviciu -> abonamentul testat marcat expirat (cu JWT-ul lui, versiunea testata) + 410 la client', async () => {
+    for (const cod of [404, 410]) {
+      const d = deps({ fetchR: cod })
+      const r = await trateaza(cerere({ actiune: 'proba', endpoint: EP }, { authorization: JWT }), d)
+      expect(r.status).toBe(410)
+      expect(await corpJson(r)).toEqual({ ok: false, eroare: 'ABONAMENT_EXPIRAT', rezultat: 'abonament_expirat', cod: 'http_' + cod, marcat: true })
+      expect(d.apeluri).toEqual([['utilizator', 'fn_chat_push_proba', { p_endpoint: EP }, JWT],
+        ['utilizator', 'fn_chat_push_proba_expirat', { p_id: 1, p_versiune: VERS }, JWT]])
+      expect(d.apeluri.some(a => a[0] === 'server')).toBe(false)
+    }
+    // marcarea picata / aruncata: clientul afla tot 410 (se reaboneaza), marcat = false
+    for (const expirat of [async () => ({ data: null, error: { code: '57014' } }), async () => { throw new Error('retea') }, async () => ({ data: false, error: null })]) {
+      const r = await trateaza(cerere({ actiune: 'proba', endpoint: EP }, { authorization: JWT }), deps({ fetchR: 410, expirat }))
+      expect(r.status).toBe(410)
+      expect((await corpJson(r)).marcat).toBe(false)
+    }
+    // alte esecuri NU marcheaza nimic
+    for (const cod of [400, 429, 500]) {
+      const d = deps({ fetchR: cod })
+      expect((await trateaza(cerere({ actiune: 'proba', endpoint: EP }, { authorization: JWT }), d)).status).toBe(502)
+      expect(d.apeluri.map(a => a[1])).toEqual(['fn_chat_push_proba'])
+    }
   })
   it('metoda / corp / CORS', async () => {
     expect((await trateaza(cerere(null, {}, 'GET'), deps())).status).toBe(405)
