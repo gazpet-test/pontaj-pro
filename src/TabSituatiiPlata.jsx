@@ -17,8 +17,8 @@ import * as XLSX from 'xlsx-js-style'
 
 import { instrumenteazaStorageRls } from './lib/storageRls.js'
 import { optiuniClient } from './lib/sesiuneCereri.js'
-import { TVA_IMPLICIT, analizeazaCoteTva, textConfirmareTva } from './facturaCoteTva.js'
-import { liniiDinBD, articoleDinLinii, totaluriArticole, liniiPentruBD, etichetaTva } from './situatiiPlataFactura.js'
+import { TVA_IMPLICIT, analizeazaCoteTva, textConfirmareTva, cotaFacturaDeSalvat } from './facturaCoteTva.js'
+import { liniiDinBD, articoleDinLinii, totaluriArticole, liniiPentruBD, etichetaTva, salveazaLiniiDupaEmitere } from './situatiiPlataFactura.js'
 
 const supabase = instrumenteazaStorageRls(createClient(
   import.meta.env.VITE_SUPABASE_URL,
@@ -422,6 +422,12 @@ export function EmiteFacturaModal({ sl, proiectDate, onClose, onSuccess, showToa
   const [dataFact, setDataFact] = useState(new Date().toISOString().slice(0,10))
   const [termen, setTermen] = useState(30)
   const [emiting, setEmiting] = useState(false)
+  // O singură emitere pe fereastră: în zbor (apăsări în același tick) sau factura deja scrisă (chiar dacă un pas de după a
+  // eșuat: situația netrecută în „facturată”, rândurile nesalvate) → a doua apăsare NU mai emite altă factură.
+  const emitereRef = useRef({ inCurs: false, emisa: null })   // emisa = { nr, sigur } (sigur:false = răspuns pierdut / 5xx)
+  const mesajDejaEmisa = e => e.sigur
+    ? `Factura ${e.nr} a fost deja emisă din această fereastră. Închide fereastra și verifică situația.`
+    : `Nu știm dacă factura ${e.nr} s-a scris. Nu emite din nou: închide fereastra și verifică lista de facturi.`
 
   const luna = sl.luna ? LUNI_FULL[sl.luna-1] : ''
   const an = sl.an || ''
@@ -526,7 +532,10 @@ export function EmiteFacturaModal({ sl, proiectDate, onClose, onSuccess, showToa
     }
     if (linii.length === 0) { showToast('Adaugă cel puțin un articol', 'err'); return }
     if (linii.some(l => !l.denumire.trim())) { showToast('Completează denumirea tuturor articolelor', 'err'); return }
+    if (emitereRef.current.inCurs) return
+    if (emitereRef.current.emisa) { showToast(mesajDejaEmisa(emitereRef.current.emisa), 'err'); return }
 
+    emitereRef.current.inCurs = true
     setEmiting(true)
     try {
       // 1. Nr factură atomic
@@ -550,7 +559,7 @@ export function EmiteFacturaModal({ sl, proiectDate, onClose, onSuccess, showToa
         beneficiar_banca: benef?.banca || null,
         beneficiar_sediu: benef?.sediu || null,
         articole,
-        tva_pct: TVA_IMPLICIT,
+        tva_pct: cotaFacturaDeSalvat(articole, TVA_IMPLICIT),   // = eticheta din ecran (emailul o afișează lângă TVA); cote diferite → 21 ca înainte
         valoare_neta: tot.neta,
         tva: tot.tva,
         total: tot.total,
@@ -562,9 +571,15 @@ export function EmiteFacturaModal({ sl, proiectDate, onClose, onSuccess, showToa
         titlu_scurt: sl.nr_situatie,
       }
 
-      const { data: factData, error: errFact } = await supabase
+      // Din clipa trimiterii factura POATE exista: doar un refuz cert (4xx) redeschide emiterea; 5xx / răspuns pierdut = nu știm (L05)
+      emitereRef.current.emisa = { nr: nr_complet, sigur: false }
+      const { data: factData, error: errFact, status: stFact } = await supabase
         .from('facturi_emise').insert(payload).select('id').single()
-      if (errFact) throw errFact
+      if (errFact) {
+        if (Number.isInteger(stFact) && stFact >= 400 && stFact < 500) emitereRef.current.emisa = null
+        throw errFact
+      }
+      emitereRef.current.emisa = { nr: nr_complet, sigur: true }   // factura există: de aici nicio reemitere din această fereastră
 
       // 4. UPDATE SL
       const { error: errSL } = await supabase.from('executie_situatii_plata')
@@ -576,16 +591,25 @@ export function EmiteFacturaModal({ sl, proiectDate, onClose, onSuccess, showToa
         }).eq('id', sl.id)
       if (errSL) throw errSL
 
-      // 5. Salvează linii în BD dacă nu existau deja
+      // 5. Salvează linii în BD dacă nu existau deja. Factura e deja emisă: o eroare aici NU o anulează și nu repornește
+      //    emiterea (altfel a doua apăsare ar emite altă factură); omul află că rândurile situației nu s-au salvat (L18).
+      let avertismentLinii = null
       if (linii.length > 0 && !linii[0].id) {
-        await supabase.from('executie_situatii_plata_linii').insert(liniiPentruBD(linii, sl.id))
+        avertismentLinii = await salveazaLiniiDupaEmitere(supabase, liniiPentruBD(linii, sl.id), nr_complet)
       }
 
-      showToast(`✅ Factura ${nr_complet} emisă!`, 'ok')
-      onSuccess(nr_complet)
+      if (avertismentLinii) {
+        showToast(avertismentLinii, 'err')
+        if (typeof window !== 'undefined' && typeof window.alert === 'function') window.alert(avertismentLinii)   // toast-ul dispare în 4 s
+      } else showToast(`✅ Factura ${nr_complet} emisă!`, 'ok')
+      onSuccess(nr_complet, avertismentLinii)
     } catch(e) {
-      showToast('Eroare: ' + e.message, 'err')
+      const emisa = emitereRef.current.emisa
+      showToast(!emisa ? 'Eroare: ' + e.message
+        : emisa.sigur ? `Factura ${emisa.nr} a fost emisă, dar un pas de după nu s-a terminat (${e.message}). Nu emite din nou: închide fereastra și verifică situația.`
+        : `Nu știm dacă factura ${emisa.nr} s-a scris (${e.message}). Nu emite din nou: închide fereastra și verifică lista de facturi.`, 'err')
     } finally {
+      emitereRef.current.inCurs = false
       setEmiting(false)
     }
   }
@@ -2079,7 +2103,7 @@ export default function TabSituatiiPlata({ proiectId: proiectIdProp }) {
           sl={emiteModal}
           proiectDate={proiectDate}
           onClose={()=>setEmiteModal(null)}
-          onSuccess={(nrFactura)=>{ setEmiteModal(null); loadLista(); showToast(`✅ Factură ${nrFactura} emisă și salvată!`, 'ok') }}
+          onSuccess={(nrFactura, avertismentLinii)=>{ setEmiteModal(null); loadLista(); showToast(avertismentLinii || `✅ Factură ${nrFactura} emisă și salvată!`, avertismentLinii ? 'err' : 'ok') }}
           showToast={showToast}
         />
       )}

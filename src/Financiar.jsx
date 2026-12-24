@@ -19,7 +19,7 @@ import GarantiiRegistru from './GarantiiRegistru.jsx'
 import AtaseazaPdfFacturi from './AtaseazaPdfFacturi.jsx'
 import { norm } from './lib/diacritice.js'
 import { grupeazaSlFaraFactura, sorteazaCronologic, decidePrecompletare, citesteDateGenerareSL } from './financiarSlGrupare.js'
-import { cotaRand, analizeazaCoteTva, textConfirmareTva } from './facturaCoteTva.js'
+import { TVA_IMPLICIT, citesteCotaTva, cotaRand, cotaFactura, cotaComunaRanduri, cotaFacturaDeSalvat, articoleCuCota, valoareRand, fmtCota, analizeazaCoteTva, textConfirmareTva } from './facturaCoteTva.js'
 import { urcaSiLeagaPdf, versiuneSalvata } from './facturaPdfNas.js'
 import * as XLSX from 'xlsx-js-style'
 
@@ -44,7 +44,7 @@ const S = {
 }
 
 const SERII = ['GAZ','PH','PX']
-const TVA_DEFAULT = 21
+const TVA_DEFAULT = TVA_IMPLICIT   // 21 = cota rândurilor de lucrări; citirea oricărei cote salvate (0 rămâne 0) = facturaCoteTva.js
 
 const STATUS_FACTURA = {
   in_pregatire: { label:'În pregătire', color:G.muted,  bg:G.border2,      icon:'📝' },
@@ -97,7 +97,7 @@ function objLinesToArticole(objLinii, startNr) {
     const val = Number(o.valoare) || 0
     linii.push({ nr:_nr++, denumire:o.denumire, um:o.um || 'buc', cantitate:Number(o.cantitate) || 1,
       pret_unitar:val.toFixed(2), valoare:val.toFixed(2),
-      tva_pct:(o.tva_pct != null && o.tva_pct !== '' ? Number(o.tva_pct) : TVA_DEFAULT) })
+      tva_pct:citesteCotaTva(o.tva_pct) })   // 0 rămâne 0; lipsă / necitibil → 21
   }
   return { linii, nextNr:_nr }
 }
@@ -105,6 +105,19 @@ function objLinesToArticole(objLinii, startNr) {
 // ===========================================================================
 // INVOICE PDF TEMPLATE — HTML offscreen pentru html2canvas
 // ===========================================================================
+// Eticheta cotei lângă totalul TVA: cota comună a rândurilor cu valoare (0 → „neimpozabil”), altfel „mixt” (ecran) / nimic (PDF)
+function etichetaCotaEcran(articole, tvaFactura) {
+  const c = cotaComunaRanduri(articole, tvaFactura)
+  return c === null ? ' (mixt)' : c === 0 ? ' 0% (neimpozabil)' : ` ${fmtCota(c)}`
+}
+function etichetaCotaPdf(articole, tvaFactura) {
+  const c = cotaComunaRanduri(articole, tvaFactura)
+  return c === null ? '' : c === 0 ? '0% (neimpozabil)' : fmtCota(c)
+}
+// Debifarea „TVA 0” pe un rând: cota facturii dacă e > 0, altfel 21 (la o factură cu cota 0, debifarea trebuie să dea o cotă ≠ 0)
+const cotaDebifare = tvaFactura => { const c = cotaFactura(tvaFactura); return c > 0 ? c : TVA_IMPLICIT }
+
+// Cota fiecărui rând și eticheta totalului: aceeași regulă ca ecranul și totalurile salvate (cotaRand, facturaCoteTva.js)
 function buildInvoiceHTML(f) {
   const fmt2 = v => (v||0).toLocaleString('ro-RO',{minimumFractionDigits:2,maximumFractionDigits:2})
   const fmtD = d => d ? new Date(d).toLocaleDateString('ro-RO') : ''
@@ -116,8 +129,8 @@ function buildInvoiceHTML(f) {
       <td style="padding:7px 8px;text-align:right">${a.cantitate||1}</td>
       <td style="padding:7px 8px;text-align:right;font-family:monospace">${fmt2(a.pret_unitar)}</td>
       <td style="padding:7px 8px;text-align:right;font-family:monospace;font-weight:600">${fmt2(a.valoare)}</td>
-      <td style="padding:7px 8px;text-align:right">${fmt2(a.tva_pct!==undefined&&a.tva_pct!==''&&a.tva_pct!==null?a.tva_pct:TVA_DEFAULT)}%</td>
-      <td style="padding:7px 8px;text-align:right;font-family:monospace">${fmt2((parseFloat(a.valoare)||0)*(parseFloat(a.tva_pct!==undefined&&a.tva_pct!==''&&a.tva_pct!==null?a.tva_pct:TVA_DEFAULT)||0)/100)}</td>
+      <td style="padding:7px 8px;text-align:right">${fmt2(cotaRand(a, f.tva_pct))}%</td>
+      <td style="padding:7px 8px;text-align:right;font-family:monospace">${fmt2(valoareRand(a)*cotaRand(a, f.tva_pct)/100)}</td>
     </tr>`).join('')
   return `<div style="width:794px;background:#fff;color:#000;font-family:Arial,sans-serif;font-size:11px;padding:28px">
   <table style="width:100%;border-collapse:collapse;margin-bottom:10px">
@@ -172,7 +185,7 @@ function buildInvoiceHTML(f) {
   </table>
   <table style="width:260px;margin-left:auto;border-collapse:collapse;font-size:11px;margin-bottom:12px">
     <tr><td style="padding:5px 10px;color:#555">Valoare netă:</td><td style="padding:5px 10px;text-align:right;font-family:monospace">${fmt2(f.valoare_neta)} RON</td></tr>
-    <tr><td style="padding:5px 10px;color:#555">TVA ${(parseFloat(f.tva)||0)===0 ? '0% (neimpozabil)' : ((f.articole||[]).some(a=>parseFloat(a.tva_pct)===0) ? '' : (f.tva_pct||TVA_DEFAULT)+'%')}:</td><td style="padding:5px 10px;text-align:right;font-family:monospace">${fmt2(f.tva)} RON</td></tr>
+    <tr><td style="padding:5px 10px;color:#555">TVA ${etichetaCotaPdf(f.articole, f.tva_pct)}:</td><td style="padding:5px 10px;text-align:right;font-family:monospace">${fmt2(f.tva)} RON</td></tr>
     <tr style="background:#E8F4FD;border-top:2px solid #1F6FEB">
       <td style="padding:8px 10px;font-weight:800;font-size:12px">TOTAL PLATĂ RON:</td>
       <td style="padding:8px 10px;text-align:right;font-weight:900;font-size:14px;color:#1F6FEB;font-family:monospace">${fmt2(f.total)}</td>
@@ -220,8 +233,8 @@ export function FacturaModal({ item, proiectDefault, slDefault, grupDefault, ben
     contact_nume:    item?.contact_nume || '',
     contact_email:   item?.contact_email || '',
     contact_telefon: item?.contact_telefon || '',
-    articole:    item?.articole || [{ nr:1, denumire:'', um:'buc', cantitate:1, pret_unitar:'', valoare:'', tva_pct:TVA_DEFAULT }],
-    tva_pct:     item?.tva_pct || TVA_DEFAULT,
+    articole:    item?.articole || [{ nr:1, denumire:'', um:'buc', cantitate:1, pret_unitar:'', valoare:'', tva_pct:cotaFactura(item?.tva_pct) }],
+    tva_pct:     cotaFactura(item?.tva_pct),   // cota generală 0 rămâne 0 la deschidere (înainte `|| 21`)
     mod_plata:   item?.mod_plata || 'OP',
     delegat_nume: item?.delegat_nume || 'TRUSU RAZVAN MIHAIL',
     delegat_awb:  item?.delegat_awb || '',
@@ -565,7 +578,7 @@ export function FacturaModal({ item, proiectDefault, slDefault, grupDefault, ben
 
   const addArticol = () => setForm(f => ({
     ...f,
-    articole: [...f.articole, { nr: f.articole.length+1, denumire:'', um:'buc', cantitate:1, pret_unitar:'', valoare:'', tva_pct:TVA_DEFAULT }]
+    articole: [...f.articole, { nr: f.articole.length+1, denumire:'', um:'buc', cantitate:1, pret_unitar:'', valoare:'', tva_pct:cotaFactura(f.tva_pct) }]   // rând nou = cota facturii
   }))
   const removeArticol = i => setForm(f => ({ ...f, articole: f.articole.filter((_,idx)=>idx!==i) }))
 
@@ -649,8 +662,8 @@ export function FacturaModal({ item, proiectDefault, slDefault, grupDefault, ben
         contact_nume:    form.contact_nume.trim() || null,
         contact_email:   form.contact_email.trim() || null,
         contact_telefon: form.contact_telefon.trim() || null,
-        articole: form.articole,
-        tva_pct: parseFloat(form.tva_pct) || TVA_DEFAULT,
+        articole: articoleCuCota(form.articole, form.tva_pct),   // fiecare rând cu cota folosită în totaluri (emailul o citește din BD)
+        tva_pct: cotaFacturaDeSalvat(form.articole, form.tva_pct), // 0 rămâne 0 (înainte `|| 21`); = eticheta din ecran / PDF / email
         valoare_neta: totals.neta,
         tva: totals.tva,
         total: totals.total,
@@ -929,7 +942,7 @@ export function FacturaModal({ item, proiectDefault, slDefault, grupDefault, ben
                     // prinde dublarea provizoriu+recalculat, baza lipsă, rețineri (cazul Tigveni SL3).
                     setVerifBusy(true); setVerifRez(null)
                     const { data, error } = await supabase.functions.invoke('financiar-verifica-factura',
-                      { body: { sl_id: form.situatie_plata_ids[0], articole: form.articole.map(a=>({denumire:a.denumire, valoare:parseFloat(a.valoare||0), tva_pct:a.tva_pct})) } })
+                      { body: { sl_id: form.situatie_plata_ids[0], articole: form.articole.map(a=>({denumire:a.denumire, valoare:parseFloat(a.valoare||0), tva_pct:cotaRand(a, form.tva_pct)})) } })
                     setVerifBusy(false)
                     if (error || data?.error) { showToast('Verificare eșuată: ' + (data?.error || error.message), 'err'); return }
                     setVerifRez(data)
@@ -953,7 +966,7 @@ export function FacturaModal({ item, proiectDefault, slDefault, grupDefault, ben
                 {verifRez.observatii && <div style={{fontSize:11,color:G.dim,marginBottom:8}}>{verifRez.observatii}</div>}
                 {(verifRez.linii||[]).length > 0 && (
                   <button onClick={()=>{
-                    setForm(f=>({ ...f, articole: verifRez.linii.map((l,i)=>({ nr:i+1, denumire:l.denumire, um:'buc', cantitate:1, pret_unitar:Number(l.valoare).toFixed(2), valoare:Number(l.valoare).toFixed(2), tva_pct:(l.tva_pct ?? TVA_DEFAULT) })) }))
+                    setForm(f=>({ ...f, articole: verifRez.linii.map((l,i)=>({ nr:i+1, denumire:l.denumire, um:'buc', cantitate:1, pret_unitar:Number(l.valoare).toFixed(2), valoare:Number(l.valoare).toFixed(2), tva_pct:citesteCotaTva(l.tva_pct, cotaFactura(f.tva_pct)) })) }))   // lipsă / necitibil → cota facturii
                     showToast(`✓ ${verifRez.linii.length} linii aplicate din borderou`)
                   }} style={{padding:'6px 14px',background:G.purple,border:'none',borderRadius:6,color:'#fff',fontSize:12,cursor:'pointer',fontWeight:700}}>
                     ⤵ Aplică liniile din borderou ({verifRez.linii.length})
@@ -992,8 +1005,8 @@ export function FacturaModal({ item, proiectDefault, slDefault, grupDefault, ben
                     </div> })()}
                   {/* TKT-2026-0280/0129: bifă TVA 0 / neimpozabil pe poziție (ex. refacturare poliță) — se salvează ca tva_pct:0 în articole */}
                   <label style={{display:'flex',alignItems:'center',gap:4,fontSize:11,color:G.muted,cursor:'pointer',whiteSpace:'nowrap',paddingBottom:8}} title="Poziție neimpozabilă (ex. refacturare poliță de asigurare/garanție)">
-                    <input type="checkbox" checked={a.tva_pct !== undefined && a.tva_pct !== '' && a.tva_pct !== null && parseFloat(a.tva_pct) === 0}
-                      onChange={e=>setArticol(i,'tva_pct', e.target.checked ? 0 : (parseFloat(form.tva_pct)||TVA_DEFAULT))} />
+                    <input type="checkbox" checked={cotaRand(a, form.tva_pct) === 0}
+                      onChange={e=>setArticol(i,'tva_pct', e.target.checked ? 0 : cotaDebifare(form.tva_pct))} />
                     TVA 0 / neimpozabil
                   </label>
                   {form.articole.length > 1 && (
@@ -1006,7 +1019,7 @@ export function FacturaModal({ item, proiectDefault, slDefault, grupDefault, ben
             <div style={{background:G.card2,borderRadius:8,padding:'12px 14px',border:`1px solid ${G.financiar}33`}}>
               <div style={{display:'flex',justifyContent:'flex-end',gap:24,fontSize:13}}>
                 <div style={{color:G.muted}}>Valoare netă: <strong style={{color:G.text,fontFamily:'monospace'}}>{fmtLei(totals.neta)}</strong></div>
-                <div style={{color:G.muted}}>TVA{(totals.tva===0 && totals.neta!==0) ? ' 0% (neimpozabil)' : (form.articole.some(a=>parseFloat(a.tva_pct)===0) ? ' (mixt)' : ` ${form.tva_pct}%`)}: <strong style={{color:G.yellow,fontFamily:'monospace'}}>{fmtLei(totals.tva)}</strong></div>
+                <div style={{color:G.muted}}>TVA{etichetaCotaEcran(form.articole, form.tva_pct)}: <strong style={{color:G.yellow,fontFamily:'monospace'}}>{fmtLei(totals.tva)}</strong></div>
                 <div style={{color:G.muted}}>TOTAL: <strong style={{color:G.financiar,fontSize:15,fontFamily:'monospace'}}>{fmtLei(totals.total)}</strong></div>
               </div>
             </div>

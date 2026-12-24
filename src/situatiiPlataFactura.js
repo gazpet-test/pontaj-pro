@@ -1,4 +1,5 @@
-// Emiterea facturii din Situații de plată (EmiteFacturaModal din TabSituatiiPlata.jsx): logică pură, fără React, fără BD.
+// Emiterea facturii din Situații de plată (EmiteFacturaModal din TabSituatiiPlata.jsx): logică pură, fără React
+// (singurul acces la BD, salveazaLiniiDupaEmitere, primește clientul ca parametru).
 // Regula: cota unui rând se citește DOAR cu citesteCotaTva (facturaCoteTva.js) — 0 rămâne 0 (rețineri GBE / CAR),
 // lipsa / necitibilul dă cota implicită. Totalurile din ecran și cele scrise în factură vin din ACELEAȘI articole,
 // deci TVA-ul afișat = TVA-ul salvat (TVA pe valoarea brută: reținerile negative cu 0% nu micșorează baza de TVA).
@@ -37,6 +38,26 @@ export const liniiPentruBD = (linii, slId) => (linii || []).map((l, i) => ({
   um: l.um || 'buc', cantitate: 1, tva_pct: citesteCotaTva(l.tva_pct),
   sl_ref_nr: l.sl_ref_nr || null, sursa: 'manual',
 }))
+
+// Scrierea rândurilor situației DUPĂ ce factura a fost emisă (un singur insert = toate sau nimic).
+// Întoarce null la reușită, altfel mesajul pentru om: factura rămâne emisă, rândurile situației nu s-au salvat / nu se știe.
+// Refuz cert (răspuns 4xx) = nu s-au salvat; 5xx / fără stare / excepție (rețea, răspuns pierdut) = nu se știe (L05).
+// În toate cazurile NU se reîncearcă automat și NU se emite altă factură.
+export async function salveazaLiniiDupaEmitere(client, randuri, nrFactura) {
+  const fact = `Factura ${nrFactura} a fost emisă și rămâne emisă`
+  const nuStim = motiv => `${fact}, dar nu știm dacă rândurile situației de plată s-au salvat (${motiv}). Nu emite din nou factura: redeschide situația și verifică rândurile.`
+  try {
+    const { error, status } = await client.from('executie_situatii_plata_linii').insert(randuri)
+    if (!error) return null
+    const motiv = error.message || 'eroare necunoscută'
+    if (Number.isInteger(status) && status >= 400 && status < 500) {
+      return `${fact}, dar rândurile situației de plată NU s-au salvat (${motiv}). Nu emite din nou factura: rândurile sunt în factură, doar situația a rămas fără ele.`
+    }
+    return nuStim(motiv)
+  } catch (e) {
+    return nuStim((e && e.message) || 'conexiune întreruptă')
+  }
+}
 
 // Eticheta rândului de TVA din totaluri: o singură cotă pe rândurile cu valoare → „TVA 21%”, altfel „TVA (cote diferite)”
 export function etichetaTva(articole) {

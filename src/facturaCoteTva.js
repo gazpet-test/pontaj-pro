@@ -20,19 +20,44 @@ export function citesteCotaTva(v, implicit = TVA_IMPLICIT) {
   return n === 0 ? 0 : n   // -0 → 0
 }
 
-// Cota efectivă a unui rând — ACEEAȘI regulă ca totalurile din FacturaModal (o singură definiție, L19):
-// cota rândului dacă e completată, altfel cota facturii (sau 21); necitibil (NaN) → 0, ca `cota || 0` din totaluri.
+// Cota generală a facturii (facturi_emise.tva_pct) — la deschidere, salvare, PDF și totaluri, prin citesteCotaTva:
+// 0 (număr sau „0”) RĂMÂNE 0; lipsă / necitibil → 21. Înainte era `parseFloat(x) || 21`, care făcea din 0 un 21.
+export const cotaFactura = tvaFactura => citesteCotaTva(tvaFactura)
+
+// Cota efectivă a unui rând — ACEEAȘI regulă în totaluri, ecran, confirmare, salvare și PDF (o singură definiție, L19):
+// cota rândului dacă e citibilă (0 rămâne 0), altfel (lipsă / gol / necitibil) cota moștenită de la factură.
+// Schimbare față de #1504: o cotă de rând necitibilă („abc”) nu mai dă 0 în totaluri, ci cota facturii; cota facturii 0
+// nu mai devine 21 pentru rândurile fără cotă.
 export function cotaRand(a, tvaFactura) {
-  const areCota = !!a && a.tva_pct !== undefined && a.tva_pct !== '' && a.tva_pct !== null
-  const c = areCota ? parseFloat(a.tva_pct) : (parseFloat(tvaFactura) || TVA_IMPLICIT)
-  return c || 0
+  return citesteCotaTva(a ? a.tva_pct : undefined, cotaFactura(tvaFactura))
 }
 
 // Valoarea netă a unui rând, ca în totaluri (parseFloat, necitibil → 0)
 export const valoareRand = a => parseFloat(a && a.valoare) || 0
 
-// Cota facturii, ca în payload-ul salvat (parseFloat(form.tva_pct) || 21)
-export const cotaFactura = tvaFactura => parseFloat(tvaFactura) || TVA_IMPLICIT
+// Cota afișată în eticheta totalurilor (ecran + PDF): cota comună a rândurilor CU VALOARE; null = cote diferite.
+// Fără niciun rând cu valoare → cota facturii.
+export function cotaComunaRanduri(articole, tvaFactura) {
+  const lista = Array.isArray(articole) ? articole : []
+  const cote = [...new Set(lista.filter(a => valoareRand(a) !== 0).map(a => cotaRand(a, tvaFactura)))]
+  if (cote.length === 0) return cotaFactura(tvaFactura)
+  return cote.length === 1 ? cote[0] : null
+}
+
+// Cota generală SALVATĂ (facturi_emise.tva_pct): emailul de server o afișează lângă totalul TVA („TVA X%”), deci trebuie să
+// fie aceeași cu eticheta din ecran și PDF. Toate rândurile cu valoare au aceeași cotă → acea cotă (0 rămâne 0);
+// cote diferite → cota facturii, neschimbată (emailul nu are formă pentru „cote diferite”; limită a funcției de email).
+// Nu schimbă nicio cotă de rând și niciun total: după articoleCuCota fiecare rând are cota lui explicită.
+export function cotaFacturaDeSalvat(articole, tvaFactura) {
+  const c = cotaComunaRanduri(articole, tvaFactura)
+  return c === null ? cotaFactura(tvaFactura) : c
+}
+
+// Articolele așa cum se salvează: fiecare rând primește explicit cota cu care a fost calculat (cotaRand), ca factura
+// salvată, PDF-ul și emailul (care citește cota rândului din BD) să arate aceeași cotă. Cotele valide puse de om rămân
+// neschimbate (inclusiv 0); se completează doar rândurile fără cotă / cu cotă necitibilă, cu cota folosită deja în totaluri.
+export const articoleCuCota = (articole, tvaFactura) =>
+  (Array.isArray(articole) ? articole : []).map(a => ({ ...a, tva_pct: cotaRand(a, tvaFactura) }))
 
 const rot2 = v => Math.round(v * 100) / 100
 
