@@ -223,3 +223,11 @@ describe('aplicația proprie: chat.html, Vite, vercel.json, manifest, iconițe',
     expect(readFileSync(rad('src/chat/chatMain.jsx'), 'utf8')).not.toMatch(/\/App\.jsx|InternalChat/)
   })
 })
+
+describe('iPhone: pagina nu se mărește singură la atingerea unui câmp', () => {
+  it('chat.html dă câmpurilor de scris cel puțin 16px pe ecrane tactile, fără să blocheze mărirea făcută de om', () => {
+    const h = readFileSync(rad('chat.html'), 'utf8')
+    expect(h).toMatch(/@media \(pointer: coarse\) \{ input, textarea, select \{ font-size: 16px !important; \} \}/)
+    expect(h).not.toMatch(/user-scalable\s*=\s*no|maximum-scale/i)
+  })
+})
