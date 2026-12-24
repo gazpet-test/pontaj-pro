@@ -34,7 +34,8 @@ const SL = { id: 31, nr_situatie: 'SL TEST 1', luna: 11, an: 2026, valoare_baza_
 const PROIECT = { id: 501, beneficiar: 'BENEFICIAR TEST SA', cod_intern: 'TEST' }
 
 // Serverul fals: liniiBD = rândurile întoarse de executie_situatii_plata_linii; reține fiecare scriere
-function serverFals(liniiBD) {
+// insertLinii(c) = răspunsul la scrierea rândurilor situației după emitere (implicit reușită; poate întoarce o eroare sau respinge)
+function serverFals(liniiBD, { insertLinii = () => ({ data: null, error: null, status: 201 }) } = {}) {
   const st = { cereri: [] }
   const client = {
     from: tabel => {
@@ -49,6 +50,7 @@ function serverFals(liniiBD) {
           let r = { data: null, error: null, status: 204 }
           if (c.op === 'select' && tabel === 'executie_situatii_plata_linii') r = { data: liniiBD, error: null, status: 200 }
           else if (tabel === 'facturi_emise' && c.op === 'insert') r = { data: { id: 77 }, error: null, status: 201 }
+          else if (tabel === 'executie_situatii_plata_linii' && c.op === 'insert') r = insertLinii(c)
           return Promise.resolve(r).then(res, rej)
         },
       }
@@ -66,6 +68,8 @@ async function monteaza(client) {
   h.client = client
   const j = new JSDOM('<!doctype html><div id="r"></div>', { pretendToBeVisual: true })
   const vechi = { window: globalThis.window, document: globalThis.document }
+  const alert = vi.fn()
+  j.window.alert = alert
   Object.assign(globalThis, { window: j.window, document: j.window.document })
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
   const { createRoot } = await import('react-dom/client')
@@ -94,7 +98,7 @@ async function monteaza(client) {
   const emite = async () => { await act(async () => { buton('📄 Emite').click() }); await asteapta() }
   const coteTva = () => [...d.querySelectorAll('select')].filter(s => s.textContent.includes('% TVA'))   // fără selectorul de serie
   const apasa = async text => { await act(async () => { buton(text).click() }) }
-  return { d, buton, total, seteaza, emite, apasa, coteTva, toast, onSuccess }
+  return { d, buton, total, seteaza, emite, apasa, coteTva, toast, onSuccess, alert }
 }
 
 const RETINERI_BD = [
@@ -191,5 +195,48 @@ dom(numeDom('EmiteFacturaModal: cota 0 rămâne 0'), () => {
     expect(f2.payload.articole.map(a => [a.valoare, a.tva_pct])).toEqual(f1.payload.articole.map(a => [a.valoare, a.tva_pct]))
     expect(f2.payload.tva).toBe(f1.payload.tva)
     expect(f2.payload.total).toBe(f1.payload.total)
+  })
+})
+
+// Rândurile situației se scriu DUPĂ emiterea facturii: o eroare acolo nu mai e ignorată (raportat la #1505)
+dom(numeDom('EmiteFacturaModal: rândurile situației nesalvate după emitere'), () => {
+  it('reușită → mesajul obișnuit, onSuccess fără avertisment', async () => {
+    const srv = serverFals([])
+    const m = await monteaza(srv.client)
+    await m.emite()
+    expect(srv.scrieri('executie_situatii_plata_linii', 'insert')).toHaveLength(1)
+    expect(m.toast.mock.calls.map(c => c[1])).toEqual(['ok'])
+    expect(m.onSuccess).toHaveBeenCalledTimes(1)
+    expect(m.onSuccess.mock.calls[0][1]).toBeNull()
+    expect(m.alert).not.toHaveBeenCalled()
+  })
+
+  it('serverul refuză rândurile → factura rămâne emisă, mesaj clar (toast + alertă), fără a doua factură', async () => {
+    const srv = serverFals([], { insertLinii: () => ({ data: null, error: { message: 'permission denied for table' }, status: 403 }) })
+    const m = await monteaza(srv.client)
+    await m.emite()
+    expect(srv.scrieri('facturi_emise', 'insert')).toHaveLength(1)
+    expect(srv.scrieri('executie_situatii_plata', 'update')).toHaveLength(1)
+    const [mesaj, tip] = m.toast.mock.calls.at(-1)
+    expect(tip).toBe('err')
+    expect(mesaj).toContain('Factura GAZ 9002 a fost emisă și rămâne emisă')
+    expect(mesaj).toContain('rândurile situației de plată NU s-au salvat (permission denied for table)')
+    expect(mesaj).toContain('Nu emite din nou factura')
+    expect(m.toast.mock.calls.some(c => c[1] === 'ok')).toBe(false)          // fără „✅ emisă” care ar acoperi eroarea
+    expect(m.alert).toHaveBeenCalledWith(mesaj)
+    expect(m.onSuccess).toHaveBeenCalledTimes(1)                             // modalul se închide: emiterea nu se poate repeta
+    expect(m.onSuccess.mock.calls[0]).toEqual(['GAZ 9002', mesaj])
+  })
+
+  it('răspuns pierdut (excepție de rețea) → „nu știm dacă” rândurile s-au salvat, fără reîncercare', async () => {
+    const srv = serverFals([], { insertLinii: () => Promise.reject(new Error('Failed to fetch')) })
+    const m = await monteaza(srv.client)
+    await m.emite()
+    expect(srv.scrieri('executie_situatii_plata_linii', 'insert')).toHaveLength(1)
+    expect(srv.scrieri('facturi_emise', 'insert')).toHaveLength(1)
+    const [mesaj, tip] = m.toast.mock.calls.at(-1)
+    expect(tip).toBe('err')
+    expect(mesaj).toContain('nu știm dacă rândurile situației de plată s-au salvat (Failed to fetch)')
+    expect(m.onSuccess.mock.calls[0]).toEqual(['GAZ 9002', mesaj])
   })
 })

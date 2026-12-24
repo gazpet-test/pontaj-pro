@@ -18,7 +18,7 @@ import * as XLSX from 'xlsx-js-style'
 import { instrumenteazaStorageRls } from './lib/storageRls.js'
 import { optiuniClient } from './lib/sesiuneCereri.js'
 import { TVA_IMPLICIT, analizeazaCoteTva, textConfirmareTva } from './facturaCoteTva.js'
-import { liniiDinBD, articoleDinLinii, totaluriArticole, liniiPentruBD, etichetaTva } from './situatiiPlataFactura.js'
+import { liniiDinBD, articoleDinLinii, totaluriArticole, liniiPentruBD, etichetaTva, salveazaLiniiDupaEmitere } from './situatiiPlataFactura.js'
 
 const supabase = instrumenteazaStorageRls(createClient(
   import.meta.env.VITE_SUPABASE_URL,
@@ -576,13 +576,18 @@ export function EmiteFacturaModal({ sl, proiectDate, onClose, onSuccess, showToa
         }).eq('id', sl.id)
       if (errSL) throw errSL
 
-      // 5. Salvează linii în BD dacă nu existau deja
+      // 5. Salvează linii în BD dacă nu existau deja. Factura e deja emisă: o eroare aici NU o anulează și nu repornește
+      //    emiterea (altfel a doua apăsare ar emite altă factură); omul află că rândurile situației nu s-au salvat (L18).
+      let avertismentLinii = null
       if (linii.length > 0 && !linii[0].id) {
-        await supabase.from('executie_situatii_plata_linii').insert(liniiPentruBD(linii, sl.id))
+        avertismentLinii = await salveazaLiniiDupaEmitere(supabase, liniiPentruBD(linii, sl.id), nr_complet)
       }
 
-      showToast(`✅ Factura ${nr_complet} emisă!`, 'ok')
-      onSuccess(nr_complet)
+      if (avertismentLinii) {
+        showToast(avertismentLinii, 'err')
+        if (typeof window !== 'undefined' && typeof window.alert === 'function') window.alert(avertismentLinii)   // toast-ul dispare în 4 s
+      } else showToast(`✅ Factura ${nr_complet} emisă!`, 'ok')
+      onSuccess(nr_complet, avertismentLinii)
     } catch(e) {
       showToast('Eroare: ' + e.message, 'err')
     } finally {
@@ -2079,7 +2084,7 @@ export default function TabSituatiiPlata({ proiectId: proiectIdProp }) {
           sl={emiteModal}
           proiectDate={proiectDate}
           onClose={()=>setEmiteModal(null)}
-          onSuccess={(nrFactura)=>{ setEmiteModal(null); loadLista(); showToast(`✅ Factură ${nrFactura} emisă și salvată!`, 'ok') }}
+          onSuccess={(nrFactura, avertismentLinii)=>{ setEmiteModal(null); loadLista(); showToast(avertismentLinii || `✅ Factură ${nrFactura} emisă și salvată!`, avertismentLinii ? 'err' : 'ok') }}
           showToast={showToast}
         />
       )}

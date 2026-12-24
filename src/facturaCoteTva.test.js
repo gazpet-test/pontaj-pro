@@ -1,24 +1,59 @@
 // Teste pentru verificarea cotelor de TVA pe facturile emise (facturaCoteTva.js).
 // Valorile așteptate sunt calculate de mână (L25), nu cu funcțiile testate. Date fictive.
 import { describe, it, expect } from 'vitest'
-import { cotaRand, analizeazaCoteTva, textConfirmareTva, fmtLeiTva } from './facturaCoteTva.js'
+import { cotaRand, cotaFactura, cotaComunaRanduri, articoleCuCota, analizeazaCoteTva, textConfirmareTva, fmtLeiTva } from './facturaCoteTva.js'
 
 const r = (valoare, tva_pct, denumire = 'Poziție test') => ({ denumire, um: 'buc', cantitate: 1, pret_unitar: valoare, valoare, tva_pct })
 
-describe('cotaRand = regula veche a totalurilor (paritate)', () => {
-  // Formula copiată din FacturaModal înainte de schimbare (sursa independentă a parității)
+describe('cotaRand = regula veche a totalurilor, în afara cazurilor reparate (paritate)', () => {
+  // Formula copiată din FacturaModal înainte de #1504 (sursa independentă a parității)
   const vechi = (a, tvaF) => { const cota = (a.tva_pct !== undefined && a.tva_pct !== '' && a.tva_pct !== null) ? parseFloat(a.tva_pct) : (parseFloat(tvaF) || 21); return cota || 0 }
   const cazuri = [
     [{ tva_pct: 21 }, 21], [{ tva_pct: 0 }, 21], [{ tva_pct: '0' }, 21], [{ tva_pct: '' }, 21], [{ tva_pct: null }, 21],
-    [{}, 21], [{}, 19], [{}, ''], [{}, 0], [{ tva_pct: 'abc' }, 21], [{ tva_pct: '5.5' }, 21], [{ tva_pct: 9 }, '19'],
-    [{ tva_pct: undefined }, undefined], [{ tva_pct: -0 }, 21],
+    [{}, 21], [{}, 19], [{}, ''], [{ tva_pct: '5.5' }, 21], [{ tva_pct: 9 }, '19'],
+    [{ tva_pct: undefined }, undefined], [{ tva_pct: -0 }, 21], [{ tva_pct: 0 }, 0], [{ tva_pct: 21 }, 0], [{ tva_pct: '21' }, '0'],
   ]
   it.each(cazuri)('%j cu cota facturii %j', (a, tvaF) => { expect(cotaRand(a, tvaF)).toBe(vechi(a, tvaF)) })
   it('valori explicite', () => {
     expect(cotaRand({ tva_pct: 0 }, 21)).toBe(0)
     expect(cotaRand({ tva_pct: '' }, 21)).toBe(21)
     expect(cotaRand({}, '')).toBe(21)
-    expect(cotaRand({ tva_pct: 'abc' }, 21)).toBe(0)
+  })
+  // Cazurile schimbate intenționat (cota facturii 0 nu mai devine 21; cota de rând necitibilă = cota moștenită de la factură)
+  it.each([
+    [{}, 0, 0, 21], [{ tva_pct: '' }, '0', 0, 21], [{ tva_pct: null }, 0, 0, 21], [{ tva_pct: undefined }, '0.00', 0, 21],
+    [{ tva_pct: 'abc' }, 21, 21, 0], [{ tva_pct: 'abc' }, 0, 0, 0], [{ tva_pct: '5abc' }, 21, 21, 5], [{ tva_pct: -5 }, 9, 9, -5],
+  ])('reparat: %j cu cota facturii %j → %j (înainte %j)', (a, tvaF, acum, inainte) => {
+    expect(cotaRand(a, tvaF)).toBe(acum)
+    expect(vechi(a, tvaF)).toBe(inainte)
+  })
+})
+
+describe('cotaFactura: cota generală 0 rămâne 0', () => {
+  it.each([[0, 0], ['0', 0], ['0.00', 0], [21, 21], ['21', 21], [5.5, 5.5], [9, 9]])('%j → %j', (v, e) => { expect(cotaFactura(v)).toBe(e) })
+  it.each([[undefined], [null], [''], ['abc'], [-1], [101], [NaN]])('lipsă / necitibil %j → 21', v => { expect(cotaFactura(v)).toBe(21) })
+})
+
+describe('cotaComunaRanduri (eticheta din ecran și PDF)', () => {
+  it('toate rândurile cu valoare au aceeași cotă → acea cotă', () => {
+    expect(cotaComunaRanduri([r('100', 21), r('50', '21'), r('', 0)], 21)).toBe(21)
+    expect(cotaComunaRanduri([r('100', 0), r('50', '0')], 0)).toBe(0)
+    expect(cotaComunaRanduri([r('100', undefined), r('50', null)], 0)).toBe(0)      // moștenesc cota facturii 0
+  })
+  it('cote diferite → null', () => { expect(cotaComunaRanduri([r('100', 21), r('-5', 0)], 21)).toBeNull() })
+  it('fără rânduri cu valoare → cota facturii (0 rămâne 0)', () => {
+    expect(cotaComunaRanduri([r('', 21)], 0)).toBe(0)
+    expect(cotaComunaRanduri([], undefined)).toBe(21)
+  })
+})
+
+describe('articoleCuCota (rândurile salvate)', () => {
+  it('cotele valide puse de om rămân (inclusiv 0); lipsa / necitibilul primesc cota folosită în totaluri', () => {
+    const intrare = [r('100', 21), r('50', 0), r('20', '0'), r('10', undefined), r('5', ''), r('1', 'abc'), r('2', 9)]
+    expect(articoleCuCota(intrare, 0).map(a => a.tva_pct)).toEqual([21, 0, 0, 0, 0, 0, 9])
+    expect(articoleCuCota(intrare, 21).map(a => a.tva_pct)).toEqual([21, 0, 0, 21, 21, 21, 9])
+    expect(articoleCuCota(intrare, 21).map(a => a.valoare)).toEqual(intrare.map(a => a.valoare))
+    expect(intrare[3].tva_pct).toBeUndefined()            // intrarea nu e modificată
   })
 })
 
@@ -66,9 +101,37 @@ describe('analizeazaCoteTva', () => {
     expect(an.tvaCuCotaFacturii).toBeCloseTo(304.5, 6)
   })
 
-  it('cotă necitibilă pe rând = 0 în totaluri → semnalată', () => {
+  it('cotă necitibilă pe rând = cota facturii (nu mai e 0 ca înainte)', () => {
     const an = analizeazaCoteTva([r('100', 21), r('100', 'abc')], 21)
-    expect(an.motive).toEqual(['cote_diferite', 'rand_zero'])
+    expect(an.motive).toEqual([])
+    expect(an.tvaAcum).toBeCloseTo(42, 6)                 // 200 × 21%
+  })
+
+  // Factura cu cota generală 0 (cerința 24.12.2026)
+  it('cota facturii 0, toate rândurile 0 (număr, „0”, fără cotă) → fără alarmă, TVA 0', () => {
+    const an = analizeazaCoteTva([r('100', 0), r('50', '0'), r('25', undefined)], 0)
+    expect(an.cotaFactura).toBe(0)
+    expect(an.necesitaConfirmare).toBe(false)
+    expect(an.tvaAcum).toBe(0)
+    expect(an.randuri.map(x => x.cota)).toEqual([0, 0, 0])
+  })
+  it('cota facturii 0 ca text „0” → la fel, fără alarmă', () => {
+    expect(analizeazaCoteTva([r('100', 0)], '0').necesitaConfirmare).toBe(false)
+  })
+  it('cota facturii 0 și un rând cu 21 → avertisment „cote diferite”', () => {
+    const an = analizeazaCoteTva([r('100', 0), r('200', 21)], 0)
+    expect(an.motive).toEqual(['cote_diferite'])
+    expect(an.tvaAcum).toBeCloseTo(42, 6)                 // 200 × 21%
+    expect(an.tvaCuCotaFacturii).toBe(0)
+  })
+  it('cota facturii 0 și toate rândurile 21 → avertisment „cota facturii diferită”', () => {
+    const an = analizeazaCoteTva([r('100', 21), r('200', '21')], 0)
+    expect(an.motive).toEqual(['cota_factura_diferita'])
+    expect(textConfirmareTva(an).explicatie).toBe('Toate rândurile au TVA 21%, dar cota facturii este 0%.')
+  })
+  it('cota facturii 21 și toate rândurile 9 → avertisment „cota facturii diferită”; toate 21 → nimic', () => {
+    expect(analizeazaCoteTva([r('100', 9), r('200', 9)], 21).motive).toEqual(['cota_factura_diferita'])
+    expect(analizeazaCoteTva([r('100', 21), r('200', 21)], 21).motive).toEqual([])
   })
 
   it('rând fără cotă moștenește cota facturii', () => {

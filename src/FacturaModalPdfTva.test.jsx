@@ -12,7 +12,7 @@ import { afterEach, describe, it, expect, vi } from 'vitest'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 
-const h = vi.hoisted(() => ({ client: null }))
+const h = vi.hoisted(() => ({ client: null, html: [] }))   // html = conținutul fiecărui PDF randat (ce primește html2canvas)
 vi.mock('./lib/supabase.js', () => ({
   supabase: {
     from: (...a) => h.client.from(...a), rpc: (...a) => h.client.rpc(...a),
@@ -22,7 +22,7 @@ vi.mock('./lib/supabase.js', () => ({
   },
 }))
 vi.mock('jspdf', () => ({ jsPDF: class { addImage() {} output() { return new Blob(['%PDF-test'], { type: 'application/pdf' }) } } }))
-vi.mock('html2canvas', () => ({ default: async () => ({ width: 794, height: 1123, toDataURL: () => 'data:image/jpeg;base64,AA==' }) }))
+vi.mock('html2canvas', () => ({ default: async div => { h.html.push(div.innerHTML); return { width: 794, height: 1123, toDataURL: () => 'data:image/jpeg;base64,AA==' } } }))
 vi.mock('./ConsumuriBonuriTab.jsx', () => ({ default: () => null }))
 vi.mock('./CitesteOricePanel.jsx', () => ({ default: () => null }))
 vi.mock('./GbeEvidenta.jsx', () => ({ GbeTabel: () => null }))
@@ -90,6 +90,7 @@ afterEach(() => { curata.splice(0).reverse().forEach(f => f()) })
 
 async function monteaza(client, item) {
   h.client = client
+  h.html = []
   const j = new JSDOM('<!doctype html><div id="r"></div>', { pretendToBeVisual: true })
   const vechi = { window: globalThis.window, document: globalThis.document, raf: globalThis.requestAnimationFrame, fetch: globalThis.fetch }
   const fetch = vi.fn(async () => ({ ok: true, json: async () => ({ destinatari: ['test@exemplu.ro'] }) }))
@@ -331,6 +332,133 @@ dom(numeDom('FacturaModal: PDF refăcut → NAS + confirmarea cotelor TVA (jsdom
     expect(u.legari(st)).toHaveLength(0)
     expect(st.upload).toHaveLength(0)
     expect(u.fetch).not.toHaveBeenCalled()
+  })
+})
+
+// ── Cota generală a facturii 0 (cerința 24.12.2026): ecran = salvat = PDF, la deschidere, salvare și redeschidere ──────
+// Valorile așteptate sunt scrise de mână / formatate independent (L25), nu cu funcțiile testate.
+const nr2 = v => new Intl.NumberFormat('ro-RO', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(v)
+const leiEcran = v => new Intl.NumberFormat('ro-RO', { style: 'currency', currency: 'RON', maximumFractionDigits: 2 }).format(v)
+const ZERO = { ...FACTURA, tva_pct: 0, articole: [art('1000.00', 0, 'Poziție test A'), art('500.00', '0', 'Poziție test B'), art('250.00', undefined, 'Poziție test C')] }
+
+// Ce arată ecranul: eticheta + suma din caseta de totaluri, cota fiecărui rând, bifele „TVA 0”
+function ecran(d) {
+  const tot = [...d.querySelectorAll('div')].find(x => /^TVA[^:]*:/.test(x.textContent) && x.querySelector('strong') && x.children.length === 1)
+  return {
+    eticheta: tot ? tot.textContent.slice(0, tot.textContent.indexOf(':') + 1) : null,
+    tva: tot ? tot.querySelector('strong').textContent : null,
+    coteRand: [...d.querySelectorAll('label')].map(l => l.textContent.trim()).filter(t => /^TVA [^ ]+%$/.test(t)),
+    bife: [...d.querySelectorAll('label')].filter(l => l.textContent.includes('TVA 0 / neimpozabil')).map(l => l.querySelector('input').checked),
+  }
+}
+// Ce scrie PDF-ul (HTML-ul dat lui html2canvas): cota și TVA-ul fiecărui rând + eticheta totalului TVA
+function pdf(d, html) {
+  const el = d.createElement('div'); el.innerHTML = html
+  // tabelul articolelor = singurul cu antet
+  const randuri = [...el.querySelector('thead').parentElement.querySelectorAll('tbody tr')].map(tr => [...tr.children].map(td => td.textContent.trim()))
+  const tot = [...el.querySelectorAll('td')].find(td => /^TVA[^:]*:$/.test(td.textContent.trim()))
+  return { cote: randuri.map(r => r[6]), tva: randuri.map(r => r[7]), eticheta: tot ? tot.textContent.trim() : null, sumaTva: tot ? tot.nextElementSibling.textContent.trim() : null }
+}
+
+dom(numeDom('FacturaModal: cota generală 0 rămâne 0 (jsdom + react-dom)'), () => {
+  it('factură toată 0: deschidere → salvare → PDF → redeschidere → salvare + PDF rămân 0, fără alarmă', async () => {
+    const { client, st } = serverFals()
+    const u = await monteaza(client, ZERO)
+    expect(ecran(u.d)).toEqual({ eticheta: 'TVA 0% (neimpozabil):', tva: leiEcran(0), coteRand: ['TVA 0%', 'TVA 0%', 'TVA 0%'], bife: [true, true, true] })
+    await u.apasa(u.buton('Salvează + PDF'))
+    expect(u.dialog()).toBeNull()                                            // toate rândurile 0 = fără alarmă falsă
+    const [s1] = u.salvari(st)
+    expect(s1.payload.tva_pct).toBe(0)
+    expect(s1.payload.articole.map(a => a.tva_pct)).toEqual([0, 0, 0])
+    expect(s1.payload.tva).toBe(0)
+    expect(s1.payload.total).toBeCloseTo(1750, 9)
+    expect(pdf(u.d, h.html[0])).toEqual({ cote: ['0,00%', '0,00%', '0,00%'], tva: ['0,00', '0,00', '0,00'], eticheta: 'TVA 0% (neimpozabil):', sumaTva: '0,00 RON' })
+    expect(u.fetch).toHaveBeenCalledTimes(1)                                 // emailul pleacă (citește din BD exact rândul salvat)
+
+    // redeschidere: rândul așa cum l-a scris salvarea
+    const { client: c2, st: st2 } = serverFals()
+    const u2 = await monteaza(c2, { ...ZERO, ...s1.payload, id: 42 })
+    expect(ecran(u2.d)).toEqual({ eticheta: 'TVA 0% (neimpozabil):', tva: leiEcran(0), coteRand: ['TVA 0%', 'TVA 0%', 'TVA 0%'], bife: [true, true, true] })
+    await u2.apasa(u2.buton('Salvează + PDF'))
+    expect(u2.dialog()).toBeNull()
+    const [s2] = u2.salvari(st2)
+    expect(s2.payload.tva_pct).toBe(0)
+    expect(s2.payload.articole.map(a => a.tva_pct)).toEqual([0, 0, 0])
+    expect([s2.payload.valoare_neta, s2.payload.tva, s2.payload.total]).toEqual([s1.payload.valoare_neta, s1.payload.tva, s1.payload.total])
+    expect(pdf(u2.d, h.html[0]).eticheta).toBe('TVA 0% (neimpozabil):')
+  })
+
+  it('cota generală 0 ca text „0” → la fel 0 (salvată ca număr)', async () => {
+    const { client, st } = serverFals()
+    const u = await monteaza(client, { ...ZERO, tva_pct: '0' })
+    await u.apasa(u.buton('💾 Salvează'))
+    expect(u.dialog()).toBeNull()
+    expect(u.salvari(st)[0].payload.tva_pct).toBe(0)
+  })
+
+  it('toate 21 → neschimbat: eticheta, cotele, TVA-ul salvat și PDF-ul', async () => {
+    const { client, st } = serverFals()
+    const u = await monteaza(client, FACTURA)
+    expect(ecran(u.d)).toEqual({ eticheta: 'TVA 21%:', tva: leiEcran(315), coteRand: ['TVA 21%', 'TVA 21%'], bife: [false, false] })
+    await u.apasa(u.buton('Salvează + PDF'))
+    const [s] = u.salvari(st)
+    expect(s.payload.tva_pct).toBe(21)
+    expect(s.payload.articole.map(a => a.tva_pct)).toEqual([21, 21])
+    expect(s.payload.tva).toBeCloseTo(315, 9)                                // 1500 × 21%
+    expect(pdf(u.d, h.html[0])).toEqual({ cote: ['21,00%', '21,00%'], tva: [nr2(210), nr2(105)], eticheta: 'TVA 21%:', sumaTva: `${nr2(315)} RON` })
+  })
+
+  it('mixt pe o factură cu cota 0 (un rând 21) → avertisment „cote diferite”; „Continui așa” păstrează cotele', async () => {
+    const { client, st } = serverFals()
+    const u = await monteaza(client, { ...FACTURA, tva_pct: 0, articole: [art('1000.00', 21, 'Lucrări test A'), art('400.00', 0, 'Poziție test fără TVA')] })
+    expect(ecran(u.d).eticheta).toBe('TVA (mixt):')
+    await u.apasa(u.buton('Salvează + PDF'))
+    expect(u.dialog().textContent).toContain('Rândurile cu valoare au cote de TVA diferite.')
+    expect(u.dialog().textContent).not.toContain('Cel puțin un rând are TVA 0%')
+    expect(u.scrieri(st)).toBe(0)
+    await u.apasa(u.buton('Continui așa'))
+    const [s] = u.salvari(st)
+    expect(s.payload.tva_pct).toBe(0)
+    expect(s.payload.articole.map(a => a.tva_pct)).toEqual([21, 0])
+    expect(s.payload.tva).toBeCloseTo(210, 9)
+    expect(pdf(u.d, h.html[0])).toEqual({ cote: ['21,00%', '0,00%'], tva: [nr2(210), '0,00'], eticheta: 'TVA :', sumaTva: `${nr2(210)} RON` })
+  })
+
+  it('lipsa cotei generale (null / necitibilă) → 21, iar rândurile fără cotă o moștenesc', async () => {
+    for (const lipsa of [null, undefined, '', 'abc']) {
+      const { client, st } = serverFals()
+      const u = await monteaza(client, { ...FACTURA, tva_pct: lipsa, articole: [art('1000.00', undefined, 'Lucrări test A'), art('500.00', null, 'Lucrări test B')] })
+      expect(ecran(u.d).eticheta).toBe('TVA 21%:')
+      await u.apasa(u.buton('💾 Salvează'))
+      expect(u.dialog()).toBeNull()
+      const [s] = u.salvari(st)
+      expect(s.payload.tva_pct).toBe(21)
+      expect(s.payload.articole.map(a => a.tva_pct)).toEqual([21, 21])
+      expect(s.payload.tva).toBeCloseTo(315, 9)
+    }
+  })
+
+  it('factură cu cota 0: linia nouă primește 0', async () => {
+    const { client, st } = serverFals()
+    const u = await monteaza(client, { ...ZERO, articole: [art('1000.00', 0, 'Poziție test A')] })
+    await u.apasa(u.buton('＋ Adaugă linie'))
+    expect(ecran(u.d).coteRand).toEqual(['TVA 0%', 'TVA 0%'])
+    expect(ecran(u.d).bife).toEqual([true, true])
+    expect(u.scrieri(st)).toBe(0)
+  })
+
+  it('factură cu cota 0: debifarea „TVA 0” dă 21 (nu rămâne bifat), iar salvarea cere confirmare', async () => {
+    const { client, st } = serverFals()
+    const u = await monteaza(client, { ...ZERO, articole: [art('1000.00', 0, 'Poziție test A'), art('500.00', 0, 'Poziție test B')] })
+    const bifa = [...u.d.querySelectorAll('label')].find(l => l.textContent.includes('TVA 0 / neimpozabil')).querySelector('input')
+    await u.act(async () => { u.click(bifa) })
+    expect(ecran(u.d)).toMatchObject({ coteRand: ['TVA 21%', 'TVA 0%'], bife: [false, true], tva: leiEcran(210), eticheta: 'TVA (mixt):' })
+    await u.apasa(u.buton('💾 Salvează'))
+    expect(u.dialog().textContent).toContain('Rândurile cu valoare au cote de TVA diferite.')
+    expect(u.scrieri(st)).toBe(0)
+    await u.apasa(u.buton('Continui așa'))
+    expect(u.salvari(st)[0].payload.articole.map(a => a.tva_pct)).toEqual([21, 0])
+    expect(u.salvari(st)[0].payload.tva_pct).toBe(0)
   })
 })
 

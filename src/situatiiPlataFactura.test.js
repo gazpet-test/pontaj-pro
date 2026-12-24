@@ -4,7 +4,7 @@
 // Toate sumele sunt inventate.
 import { describe, it, expect } from 'vitest'
 import { citesteCotaTva, analizeazaCoteTva, TVA_IMPLICIT } from './facturaCoteTva.js'
-import { liniiDinBD, articoleDinLinii, totaluriArticole, liniiPentruBD, etichetaTva } from './situatiiPlataFactura.js'
+import { liniiDinBD, articoleDinLinii, totaluriArticole, liniiPentruBD, etichetaTva, salveazaLiniiDupaEmitere } from './situatiiPlataFactura.js'
 
 // O situație tip IPC, ca la import (_parseHabauIPC): brut 21% + rețineri negative 0%
 const BRUT = 100000, GBE = -5000, CAR = -300
@@ -118,5 +118,32 @@ describe('eticheta TVA din totaluri', () => {
     expect(etichetaTva(articoleDinLinii([{ valoare: 10, tva_pct: 0 }]))).toBe('TVA 0%')
     expect(etichetaTva(articoleDinLinii([{ valoare: 10, tva_pct: 5.5 }, { valoare: 0, tva_pct: 21 }]))).toBe('TVA 5,5%')
     expect(etichetaTva([])).toBe('TVA 21%')
+  })
+})
+
+describe('salveazaLiniiDupaEmitere: rândurile situației după emiterea facturii', () => {
+  const client = raspuns => {
+    const cereri = []
+    return { cereri, from: t => ({ insert: p => { cereri.push({ t, p }); return typeof raspuns === 'function' ? raspuns() : Promise.resolve(raspuns) } }) }
+  }
+  const RANDURI = [{ sl_id: 31, ord: 1, valoare: 100, tva_pct: 0 }]
+  it('reușită → null (fără mesaj), un singur insert pe tabelul rândurilor', async () => {
+    const c = client({ data: null, error: null, status: 201 })
+    expect(await salveazaLiniiDupaEmitere(c, RANDURI, 'GAZ 1')).toBeNull()
+    expect(c.cereri).toEqual([{ t: 'executie_situatii_plata_linii', p: RANDURI }])
+  })
+  it('eroare întoarsă de server → mesaj „NU s-au salvat”, factura rămâne emisă', async () => {
+    const m = await salveazaLiniiDupaEmitere(client({ data: null, error: { message: 'refuzat test' }, status: 403 }), RANDURI, 'GAZ 1')
+    expect(m).toBe('Factura GAZ 1 a fost emisă și rămâne emisă, dar rândurile situației de plată NU s-au salvat (refuzat test). Nu emite din nou factura: rândurile sunt în factură, doar situația a rămas fără ele.')
+  })
+  it.each([[500], [503], [undefined], [0]])('eroare cu starea %j (5xx / fără stare) → „nu știm dacă”, nu „NU s-au salvat”', async status => {
+    const m = await salveazaLiniiDupaEmitere(client({ data: null, error: { message: 'eroare test' }, status }), RANDURI, 'GAZ 1')
+    expect(m).toBe('Factura GAZ 1 a fost emisă și rămâne emisă, dar nu știm dacă rândurile situației de plată s-au salvat (eroare test). Nu emite din nou factura: redeschide situația și verifică rândurile.')
+  })
+  it('excepție (răspuns pierdut) → „nu știm dacă”, fără reîncercare', async () => {
+    const c = client(() => Promise.reject(new Error('Failed to fetch')))
+    const m = await salveazaLiniiDupaEmitere(c, RANDURI, 'GAZ 1')
+    expect(m).toContain('nu știm dacă rândurile situației de plată s-au salvat (Failed to fetch)')
+    expect(c.cereri).toHaveLength(1)
   })
 })
