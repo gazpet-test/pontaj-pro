@@ -471,8 +471,7 @@ MUTANTI_GRUP = [
     ("titlu: orice invizibil scos (ZWSP / ZWJ / BOM)", "_TAB_TITLU = dict([(ord(ch), None) for ch in _MARCAJE] + [(k, \" \") for k in _SPATII_TITLU])",
      "_TAB_TITLU = dict([(k, None) for k in _GRUP_INVIZIBILE] + [(k, \" \") for k in _SPATII_TITLU])"),
     ("titlu: antetul grupului comparat exact", "        return bool(e) and titlu_comparabil(titlu) == e", "        return bool(e) and fara_marcaje(titlu) == fara_marcaje(eticheta)"),
-    ("titlu: eticheta goala confirma", "        return bool(e) and titlu_comparabil(titlu) == e", "        return titlu_comparabil(titlu) == e"),
-    ("titlu: grupul cade pe ramura numerica", "        return bool(e) and titlu_comparabil(titlu) == e", "        if bool(e) and titlu_comparabil(titlu) == e: return True"),
+    # „eticheta goala confirma” si „grupul cade pe ramura numerica” MUTATI in MUTANTI_GRUP_DEFENSIVI (jak #1503 r5 P2)
     ("titlu: persoanele comparate pe titlul comparabil", "    if grup:\n        e = titlu_comparabil(eticheta)", "    if grup or (numar is not None and eticheta):\n        e = titlu_comparabil(eticheta)"),
     ("titlu: rezultatele cautarii comparate exact (grup ignorat)", "            and antet_confirma(x[\"titlu\"], numar, eticheta, grup)]", "            and antet_confirma(x[\"titlu\"], numar, eticheta)]"),
     ("titlu: rezultate care difera doar prin spatii = primul", "if len(cand) != 1: return None, (", "if not cand: return None, ("),
@@ -510,6 +509,10 @@ MUTANTI_GRUP_DEFENSIVI = [
     ("grup (jak r2): lista bruta lipsa acceptata", "if not t or not isinstance(texte, list) or not isinstance(brute, list): return False", "if not t or not isinstance(texte, list): return False\n    brute = brute if isinstance(brute, list) else texte"),
     ("marcaj (jak r2): fara limita de lungime", "if not isinstance(brut, str) or len(brut) > LIMITA_MARCAJ: return False", "if not isinstance(brut, str): return False"),
     ("titlu (jak #1503 r1): frunza lunga participa la titlu", " if isinstance(x, str) and len(x) <= LIMITA_MARCAJ]", " if isinstance(x, str)]"),
+    # jak #1503 r5 P2: antet_confirma pe grup — deschide_grup refuza eticheta cu forma comparabila goala inaintea cautarii si trimite numar=None,
+    # deci eticheta goala si ramura numerica nu apar pe fluxul real (test_antet_grup le verifica prin apeluri directe)
+    ("titlu: eticheta goala confirma", "        return bool(e) and titlu_comparabil(titlu) == e", "        return titlu_comparabil(titlu) == e"),
+    ("titlu: grupul cade pe ramura numerica", "        return bool(e) and titlu_comparabil(titlu) == e", "        if bool(e) and titlu_comparabil(titlu) == e: return True"),
 ]
 # 20270216a: „Info grup” in extractor (wa_extrage_rand.js) si ramura de grup din _JS_ADUCE / _JS_EXTINDE, prinsi de sectiunea 8 din test_wa_extrage_rand.mjs
 MUTANTI_GRUP_EXTRACTOR = [
@@ -718,7 +721,7 @@ def main():
                        lambda: ruleaza(lucru, "test_wa_lista_propunere"), "lista")
         rau += mutanti(os.path.join(AICI, "wa_colector.py"), os.path.join(lucru, "wa_colector.py"), MUTANTI_GRUP, lambda: ruleaza(lucru, "test_wa_grupuri"), "grupuri")
         rau += mutanti(os.path.join(AICI, "wa_colector.py"), os.path.join(lucru, "wa_colector.py"), MUTANTI_GRUP_DEFENSIVI, lambda: ruleaza(lucru, "test_wa_grupuri"),
-                       "grupuri — garzi DEFENSIVE (intrari pe care extractorul nu le produce; in afara numaratorii comportamentale)")
+                       "grupuri — garzi DEFENSIVE (intrari pe care fluxul real nu le produce; in afara numaratorii comportamentale)")
         rau += mutanti(os.path.join(AICI, "wa_urmarire_erp.py"), os.path.join(lucru, "wa_urmarire_erp.py"), MUTANTI_URMARIRE,
                        lambda: ruleaza(lucru, "test_wa_urmarire_erp"), "urmarire")
         # marcajul de grup in browser (jak #1359 r1): proba Node fara jsdom; martorul intai
