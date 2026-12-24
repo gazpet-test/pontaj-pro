@@ -212,6 +212,24 @@ export const secundePauza = (stocare, acum, monoton) => pauzaPagina.secunde(stoc
 /** doar pentru teste */
 export function reseteazaPauza() { pauzaPagina = creeazaPauza() }
 
+// ── Notificările Chat Web după schimbarea parolei ──
+/**
+ * Un abonament push nu depinde de sesiune: un telefon pierdut ar primi notificări și după ieșirea de pe toate dispozitivele. La parola nouă se
+ * șterg abonamentele contului (RLS: doar ale lui), înaintea ieșirii. Cel mult două încercări, cu termen; nu blochează schimbarea parolei.
+ */
+export async function scoateNotificarile(client, uid, ms = 4000) {
+  if (!uid) return false
+  for (let i = 0; i < 2; i++) {
+    let t
+    try {
+      const cerere = Promise.resolve(client.from('chat_push_abonamente').delete().eq('user_id', uid)).catch(() => null)
+      const r = await Promise.race([cerere, new Promise(res => { t = setTimeout(() => res(null), ms) })])
+      if (r && !r.error) return true
+    } catch { return false } finally { clearTimeout(t) }
+  }
+  return false
+}
+
 // ── Verificarea linkului și parola nouă ─────────────────────────────────────────────────────────────────────────────────────
 /** eroarea de la verifyOtp / setSession → 'expirat' | 'inactiv' | 'retea' | 'altul' */
 export function clasificaVerificare(error, exceptie) {

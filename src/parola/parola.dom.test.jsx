@@ -32,7 +32,9 @@ function clientFals(over = {}) {
     updateUser: rasp('updateUser', { data: { user: U }, error: null }),
     signOut: rasp('signOut', { error: null }),
   }
-  return { c: { auth }, apeluri, nume: () => apeluri.map(a => a[0]) }
+  // abonamentele push: doar când testul le urmărește (fără `push`, clientul nu are tabele: parola se schimbă oricum)
+  const from = over.push && (tabel => ({ delete: () => ({ eq: async (col, v) => { apeluri.push(['push', tabel, col, v]); return over.push() } }) }))
+  return { c: { auth, ...(from ? { from } : {}) }, apeluri, nume: () => apeluri.map(a => a[0]) }
 }
 function principalFals(uid) {
   const apeluri = []
@@ -199,6 +201,32 @@ domObligatoriu('„Am uitat parola” · pagina /parola-noua', () => {
     expect(a.f.apeluri.slice(1)).toEqual([['updateUser', { password: 'Parola-Noua-1' }], ['signOut', { scope: 'global' }]])
     expect(p.apeluri).toEqual([{ scope: 'local' }])     // ERP-ul deschis pe ACELAȘI cont iese și pe acest dispozitiv
     expect(a.nav).toEqual(['/login?parola=schimbata'])
+  })
+  it('parola nouă scoate și notificările contului de pe toate dispozitivele, înaintea ieșirii globale; un eșec nu oprește schimbarea', async () => {
+    const PUSH = ['push', 'chat_push_abonamente', 'user_id', U.id]
+    for (const [raspuns, asteptat] of [[() => ({ error: null }), [PUSH]], [() => ({ error: { code: '500' } }), [PUSH, PUSH]]]) {
+      const a = pagina({ f: clientFals({ push: raspuns }), extra: { preluare: { tip: 'cod', tokenHash: TH } } })
+      const u = await monteaza(a.el)
+      await u.apasa(u.d.querySelector('[data-test="continua"]'))
+      const [p1, p2] = u.d.querySelectorAll('input[autocomplete="new-password"]')
+      await u.scrie(p1, 'Parola-Noua-1'); await u.scrie(p2, 'Parola-Noua-1')
+      await u.apasa(u.d.querySelector('[data-test="salveaza"]'))
+      expect(a.f.apeluri.slice(1)).toEqual([['updateUser', { password: 'Parola-Noua-1' }], ...asteptat, ['signOut', { scope: 'global' }]])
+      expect(a.nav).toEqual(['/login?parola=schimbata'])
+    }
+  })
+  it('răspuns pierdut la salvare (parola poate fi schimbată): notificările se scot imediat, pagina rămâne; refuzul clar nu le atinge', async () => {
+    for (const [eroare, scoase] of [[{ name: 'AuthRetryableFetchError', status: 0 }, 1], [{ name: 'AuthWeakPasswordError', status: 422, code: 'weak_password' }, 0]]) {
+      const a = pagina({ f: clientFals({ push: () => ({ error: null }), updateUser: () => ({ data: null, error: eroare }) }), extra: { preluare: { tip: 'cod', tokenHash: TH } } })
+      const u = await monteaza(a.el)
+      await u.apasa(u.d.querySelector('[data-test="continua"]'))
+      const [p1, p2] = u.d.querySelectorAll('input[autocomplete="new-password"]')
+      await u.scrie(p1, 'Parola-Noua-1'); await u.scrie(p2, 'Parola-Noua-1')
+      await u.apasa(u.d.querySelector('[data-test="salveaza"]'))
+      expect(a.f.nume().filter(n => n === 'push')).toHaveLength(scoase)
+      expect(u.d.querySelector('[data-test="eroare-parola"]')).not.toBeNull()
+      expect(a.nav).toEqual([])
+    }
   })
   it('alt cont deschis în ERP pe acest dispozitiv: nu e scos; din chat → /chat/?parola=schimbata', async () => {
     const p = principalFals('alt-cont')

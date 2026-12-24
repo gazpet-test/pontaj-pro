@@ -133,4 +133,21 @@ domObligatoriu('Chat · panoul din ERP (jsdom + react-dom)', () => {
     await u.pana(() => !u.d.querySelector('[data-mesaj="local"]'))
     expect(u.d.querySelectorAll('[role="alert"]')).toHaveLength(0)
   })
+
+  it('notificările cu aplicația închisă NU se pornesc din ERP: clopoțelul e o legătură spre Chat Web (?notificari=1), fără cerere de permisiune', async () => {
+    const s = serverFals(); s.adaugaChat()
+    let cereri = 0
+    Object.defineProperty(globalThis, 'Notification', { value: { permission: 'default', requestPermission: async () => { cereri++; return 'granted' } }, configurable: true, writable: true })
+    try {
+      const { u, deschide } = await scena(s)
+      await deschide()
+      const l = u.d.querySelector('[data-test="legatura-notificari"]')
+      expect(l.tagName).toBe('A')
+      expect(l.getAttribute('aria-label')).toBe('Pornește notificările în Chat Web')
+      expect(l.getAttribute('href')).toMatch(/\/chat\/\?notificari=1$/)
+      expect(l.getAttribute('target')).toBe('_blank')
+      await u.apasa(l)
+      expect(cereri).toBe(0)
+    } finally { delete globalThis.Notification }
+  })
 })
