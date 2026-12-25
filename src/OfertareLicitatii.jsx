@@ -4076,7 +4076,7 @@ function LicitatieDetailModal({ licitatie: l, profile, echipa = [], onChanged, o
             {/* Pasul 1 din reproiectare: aceleași date, dar cerința și dovada pe același rând, cu
                 proveniența pe ambele părți. Stă ca tab separat cât se compară cu vederea veche. */}
             {tab === 'perechi' && <CerinteAcoperirePerechi licitatie={l} />}
-            {tab === 'triere' && <OfertareTriere licitatie={l} profile={profile} showToast={showToast} onChanged={onChanged} onProceseaza={() => setTab('documente')} />}
+            {tab === 'triere' && <OfertareTriere licitatie={l} profile={profile} showToast={showToast} onChanged={onChanged} onProceseaza={() => setTab('documente')} onMergiLaDocumente={() => setTab('documente')} />}
             {tab === 'triere' && <ClauzeContractSection licitatie={l} profile={profile} showToast={showToast} />}
             {/* Eroarea PF apare DOAR în tab-ul PF; PGRST202 (migrare lipsă) e ignorat de hook. */}
             {tab === 'pf' && <OfertarePF key={l.id} licitatieId={l.id} acces={accesPF} />}
