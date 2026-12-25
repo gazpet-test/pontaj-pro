@@ -115,18 +115,20 @@ export function CostAI({ licitatieId, refresh = 0 }) {
   )
 }
 
-export default function OfertareTriere({ licitatie, profile, showToast = null, onChanged = null, onProceseaza = null }) {
+export default function OfertareTriere({ licitatie, profile, showToast = null, onChanged = null, onProceseaza = null, onMergiLaDocumente = null }) {
   const [tr, setTr] = useState(undefined)   // undefined = se încarcă, null = nu există
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState(null)
   const [tick, setTick] = useState(0)
   const [areFisa, setAreFisa] = useState(null)
+  const [nrDocs, setNrDocs] = useState(null)   // câte documente are licitația (0 = documentația din SEAP nu e adusă deloc)
   const load = async () => {
-    const [{ data }, { data: f }] = await Promise.all([
+    const [{ data }, { data: f }, { count }] = await Promise.all([
       supabase.from('ofertare_triere').select('*, autor:profiles!ofertare_triere_created_by_fkey(name)').eq('licitatie_id', licitatie.id).maybeSingle(),
       supabase.from('ofertare_documente_atribuire').select('id, nume_original').eq('licitatie_id', licitatie.id).eq('tip', 'fisa_date').not('fisier_path', 'like', '%/neincarcat/%').limit(1),
+      supabase.from('ofertare_documente_atribuire').select('id', { count:'exact', head:true }).eq('licitatie_id', licitatie.id),
     ])
-    setTr(data || null); setAreFisa(f?.[0] || null)
+    setTr(data || null); setAreFisa(f?.[0] || null); setNrDocs(count ?? null)
   }
   useEffect(() => { load() }, [licitatie.id])
 
@@ -153,7 +155,9 @@ export default function OfertareTriere({ licitatie, profile, showToast = null, o
         <span style={{ fontSize:11.5, color:G.muted }}>un singur apel pe fișa de date (~0,3 USD) — fără caiete, planșe sau formulare</span>
         <div style={{ marginLeft:'auto', display:'flex', gap:8, alignItems:'center' }}>
           <CostAI licitatieId={licitatie.id} refresh={tick} />
-          {rez && <button style={S.btn} onClick={() => exportTriereXlsx(licitatie, rez)} title="Excel în formatul folosit de colegi (cerință / ce cere / cine acoperă)">📊 Excel</button>}
+          {/* TKT-2026-0423: butonul Excel e vizibil mereu; până la triere e inactiv și spune de ce */}
+          <button style={{ ...S.btn, ...(rez ? {} : { opacity:.5, cursor:'not-allowed' }) }} disabled={!rez} onClick={() => rez && exportTriereXlsx(licitatie, rez)}
+            title={rez ? 'Excel în formatul folosit de colegi (cerință / ce cere / cine acoperă)' : 'Excel-ul cu cerințele se face după triere. Pașii: 1) Adu din SEAP  2) Triere din Fișa de date  3) Excel'}>📊 Excel</button>
           {!busy && <button style={{ ...S.btnP, background: rez ? G.surface : G.ofertare, color: rez ? G.text : '#0D1117', border: rez ? `1px solid ${G.border2}` : 'none' }} onClick={ruleaza}
             disabled={areFisa === null}
             title={areFisa === null ? 'Nu există Fișa de date în documentație — apasă „Adu din SEAP" (doar descarcă) sau urcă fișa' : 'Citește DOAR fișa de date și scoate fișa de triere'}>
@@ -164,12 +168,22 @@ export default function OfertareTriere({ licitatie, profile, showToast = null, o
       </div>
       {err && <div style={{ color:G.red, fontSize:12.5, marginBottom:8 }}>⚠️ {err}</div>}
       {areFisa === null && tr !== undefined && (
-        <div style={{ fontSize:12.5, color:G.orange, marginBottom:8 }}>
-          Licitația nu are încă Fișa de date. „⬇️ Adu din SEAP" doar descarcă documentația (gratis) — nu o citește. După descărcare, apasă trierea aici.
+        <div style={{ padding:'12px 14px', borderRadius:10, border:`1px solid ${G.orange}88`, background:G.orange + '14', marginBottom:10 }}>
+          <div style={{ fontSize:13.5, fontWeight:800, color:G.orange, marginBottom:6 }}>
+            {nrDocs === 0 ? '📭 Licitația nu are încă documentația din SEAP' : '📄 În documentație nu s-a găsit Fișa de date'} — de aceea nu se poate face încă Excel-ul cu cerințele.
+          </div>
+          <div style={{ fontSize:12.5, lineHeight:1.6 }}>
+            <div><b>1.</b> {nrDocs === 0 ? <>Apasă <b>„⬇️ Adu din SEAP”</b> (în fila Documente). Doar descarcă documentația, gratis — nu o citește.</> : <>Verifică în fila Documente că fișa de date e acolo; dacă lipsește, apasă <b>„⬇️ Adu din SEAP”</b> sau urc-o cu <b>„📁 Urcă folder”</b>.</>}</div>
+            <div><b>2.</b> Revino aici și apasă <b>„⚡ Triere din Fișa de date”</b> (~1 minut).</div>
+            <div><b>3.</b> Apasă <b>„📊 Excel”</b> — se descarcă tabelul cu cerințele de participare.</div>
+          </div>
+          {onMergiLaDocumente && (
+            <button style={{ ...S.btnP, marginTop:10, padding:'7px 12px', fontSize:12 }} onClick={onMergiLaDocumente}>⬇️ Mergi la Documente → Adu din SEAP</button>
+          )}
         </div>
       )}
       {areFisa && !rez && !busy && (
-        <div style={{ fontSize:12.5, color:G.muted }}>Fișa de date găsită: <b style={{ color:G.text }}>{areFisa.nume_original.split('/').pop()}</b>. Apasă „Triere" ca să vezi în ~1 minut dacă merită să mergem mai departe.</div>
+        <div style={{ fontSize:12.5, color:G.muted }}>Fișa de date găsită: <b style={{ color:G.text }}>{areFisa.nume_original.split('/').pop()}</b>. Apasă „Triere" ca să vezi în ~1 minut dacă merită să mergem mai departe. După triere apare Excel-ul cu cerințele (butonul „📊 Excel”).</div>
       )}
 
       {rez && (
