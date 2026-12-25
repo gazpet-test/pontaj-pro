@@ -315,9 +315,14 @@ describe('documente: citirea și descărcarea', () => {
     expect(s.semnateDoc).toHaveLength(0)
     const l = await m.linkDocument(s.chat_documente[0].cale, 'Plan șantier.pdf')
     expect(l.ok).toBe(true)
-    expect(s.semnateDoc).toEqual([{ cale: s.chat_documente[0].cale, sec: 120, opt: { download: 'Plan șantier.pdf' }, uid: U1 }])
+    expect(s.semnateDoc).toEqual([{ cale: s.chat_documente[0].cale, sec: 120, opt: undefined, uid: U1 }])
+    // numele codificat exact O dată (serverul îl decodifică și îl pune în Content-Disposition); „&” / „#” din nume nu rup adresa
+    expect(l.url).toBe(`https://fals.local/doc/${s.chat_documente[0].cale}?e=120&download=Plan%20%C8%99antier.pdf`)
+    expect(new URL((await m.linkDocument(s.chat_documente[0].cale, 'A & B #1 50%.pdf')).url).searchParams.get('download')).toBe('A & B #1 50%.pdf')
+    s.semnateDoc.length = 1
     const v = await m.linkDocument(s.chat_documente[0].cale, 'Plan șantier.pdf', { descarca: false })
     expect(v.ok).toBe(true)
+    expect(v.url).not.toContain('download')
     expect(s.semnateDoc[1].opt).toBeUndefined()
   })
   it('un mesaj „📎 …” fără document (text scris de mână) rămâne mesaj obișnuit; nemembrul nu vede rândul', async () => {

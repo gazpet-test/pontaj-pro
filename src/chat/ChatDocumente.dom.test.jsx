@@ -95,8 +95,8 @@ domObligatoriu('Chat · documente la agrafă (panoul din ERP, jsdom)', () => {
     u.j.window.HTMLAnchorElement.prototype.click = function () { deschise.push([this.href, this.target]) }
     await u.apasa(u.d.querySelector('button[aria-label="Descarcă Ofertă finală – lot 2.pdf"]'))
     await u.pana(() => s.semnateDoc.length === 1 && deschise.length === 1)
-    expect(s.semnateDoc[0]).toMatchObject({ sec: 120, opt: { download: 'Ofertă finală – lot 2.pdf' } })
-    expect(deschise[0]).toEqual([`https://fals.local/doc/${s.chat_documente[0].cale}?e=120`, ''])   // descărcarea, în aceeași filă
+    expect(s.semnateDoc[0]).toMatchObject({ sec: 120, opt: undefined })
+    expect(deschise[0]).toEqual([`https://fals.local/doc/${s.chat_documente[0].cale}?e=120&download=${encodeURIComponent('Ofertă finală – lot 2.pdf')}`, ''])   // descărcarea, în aceeași filă
     expect(u.d.querySelector('button[aria-label="Deschide Ofertă finală – lot 2.pdf"]')).not.toBeNull()
     // lista de conversații arată „📎 nume” (se reîmprospătează la scurt timp după trimitere)
     await u.pana(() => u.d.querySelector(`[data-chat-id="${chat}"]`).textContent.includes(AGRAFA + 'Ofertă finală – lot 2.pdf'))
@@ -175,7 +175,7 @@ domObligatoriu('Chat · documente la agrafă (panoul din ERP, jsdom)', () => {
     s.amanaSemnare = true
     await u.apasa(u.d.querySelector(`button[aria-label="${buton} Proces-verbal.pdf"]`))
     await u.pana(() => s.semnateDoc.length === 1 && s.semnariAmanate.length === 1)
-    expect(s.semnateDoc[0].opt).toEqual(descarca ? { download: 'Proces-verbal.pdf' } : undefined)
+    expect(s.semnateDoc[0].opt).toBeUndefined()
     // Deschide (PDF) creează fila ÎN apăsare; Descarcă nu
     expect(file).toHaveLength(descarca ? 0 : 1)
     await u.apasa(u.d.querySelector(`[data-chat-id="${b}"]`))
