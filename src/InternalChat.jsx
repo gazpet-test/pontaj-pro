@@ -23,7 +23,8 @@ export default function InternalChat({ profile }) {
   const onlineIds = usePrezenta(currentUserId)
   const [open, setOpen] = useState(false)
   const [activeChatId, setActiveChatId] = useState(null)
-  const [notifyEnabled, setNotifyEnabled] = useState(() => typeof Notification !== 'undefined' && Notification.permission === 'granted')
+  // notificările paginii ERP deschise (ca până acum, dacă browserul le-a permis deja); cele cu aplicația închisă se pornesc din Chat Web
+  const [notifyEnabled] = useState(() => typeof Notification !== 'undefined' && Notification.permission === 'granted')
   // Mobil: chat pe tot ecranul ca WhatsApp — listă → conversație cu ← înapoi
   const [isMobile, setIsMobile] = useState(() => window.innerWidth < 720)
   const [mobilePane, setMobilePane] = useState('list')  // 'list' | 'conv'
@@ -58,12 +59,6 @@ export default function InternalChat({ profile }) {
       } catch (e) { console.warn('Notification error:', e) }
     })
   }, [motor, notifyEnabled])
-
-  const requestNotificationPermission = async () => {
-    if (typeof Notification === 'undefined') return
-    if (Notification.permission === 'granted') { setNotifyEnabled(true); return }
-    if (Notification.permission !== 'denied') setNotifyEnabled((await Notification.requestPermission()) === 'granted')
-  }
 
   useEffect(() => {
     const onResize = () => setIsMobile(window.innerWidth < 720)
@@ -112,10 +107,10 @@ export default function InternalChat({ profile }) {
                 {isMobile &&<button onClick={() => setOpen(false)} title="Închide" style={{ background: 'transparent', border: 'none', color: G.muted, fontSize: 24, cursor: 'pointer', lineHeight: 1, padding: '0 4px', order: 9 }}>×</button>}
                 <button onClick={() => setShowNewChatModal(true)} title="Chat nou"
                   style={{ background: G.primary + '22', border: `1px solid ${G.primary}55`, color: G.blue, borderRadius: 6, padding: '4px 9px', fontSize: 13, fontWeight: 700, cursor: 'pointer' }}>➕</button>
-                <button onClick={requestNotificationPermission} title={notifyEnabled ? 'Notificări active' : 'Activează notificări browser'}
-                  style={{ background: notifyEnabled ? G.green + '22' : 'transparent', border: `1px solid ${notifyEnabled ? G.green : G.border}`, color: notifyEnabled ? G.green : G.muted, borderRadius: 6, padding: '4px 7px', fontSize: 12, cursor: 'pointer' }}>
-                  {notifyEnabled ? '🔔' : '🔕'}
-                </button>
+                {/* notificările cu aplicația închisă se pornesc DOAR din Chat Web (un singur abonament pe dispozitiv, nu două) */}
+                <a href={legaturaChat(window.location) + '?notificari=1'} target="_blank" rel="noopener" data-test="legatura-notificari"
+                  title="Pornește notificările în Chat Web (primești mesajele și cu aplicația închisă)" aria-label="Pornește notificările în Chat Web"
+                  style={{ color: G.muted, fontSize: 12, textDecoration: 'none', border: `1px solid ${G.border}`, borderRadius: 6, padding: '4px 7px', whiteSpace: 'nowrap' }}>🔔</a>
               </div>
             </div>
             <ListaConversatii st={st} activId={activeChatId} mobil={isMobile} T={G}
