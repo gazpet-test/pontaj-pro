@@ -912,10 +912,14 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
   /** legătură semnată SCURTĂ (2 min), cerută la apăsare; descarca = cu numele original (Content-Disposition: attachment) */
   async function linkDocument(cale, nume, { descarca = true } = {}) {
     if (oprit) return { ok: false, motiv: 'Chat-ul s-a închis.' }
-    const r = await cuTimpPromisiune(client.storage.from(D.BUCKET_DOCUMENTE).createSignedUrl(cale, 120, descarca ? { download: nume || true } : undefined))
+    const r = await cuTimpPromisiune(client.storage.from(D.BUCKET_DOCUMENTE).createSignedUrl(cale, 120))
     if (oprit) return { ok: false, motiv: 'Chat-ul s-a închis.' }
     if (r?.error || !r?.data?.signedUrl) return { ok: false, motiv: `Documentul nu s-a putut deschide${r?.error ? `: ${L.textEroare(r.error)}` : '.'}` }
-    return { ok: true, url: r.data.signedUrl }
+    if (!descarca) return { ok: true, url: r.data.signedUrl }
+    // numele se pune aici, codificat O dată: opțiunea `download` a bibliotecii (storage-js 2.105) îl codifică de două ori și fișierul cu
+    // diacritice s-ar salva „Prob%C4%83.pdf” (probat pe Storage real 25.12.2026)
+    const url = r.data.signedUrl
+    return { ok: true, url: `${url}${url.includes('?') ? '&' : '?'}download=${encodeURIComponent(nume || '')}` }
   }
 
   // ─── legăturile semnate ale pozelor (expiră după o oră → se cer din nou înainte) ───
