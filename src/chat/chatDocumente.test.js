@@ -186,6 +186,15 @@ describe('mesajele documentelor și erorile', () => {
     expect(D.textRefuzIncarcare(404, '{"error":"Bucket not found","message":"Bucket not found"}')).toMatch(/nu sunt încă disponibile/)
     expect(D.textRefuzIncarcare(403, '{"message":"new row violates row-level security policy"}')).toMatch(/drept/)
   })
+  it('imaginea aleasă prin „Document” devine poză; tipul lipsă se ia din extensie; restul rămân documente', () => {
+    const jpg = fisier('Felicitare.JPG', 'x', 'image/jpeg')
+    expect(D.imagineCaPoza(jpg)).toBe(jpg)
+    for (const [nume, tip, mime] of [['a.jpg', '', 'image/jpeg'], ['a.PNG', 'application/octet-stream', 'image/png'], ['poză.heic', '', 'image/heic']]) {
+      const r = D.imagineCaPoza(fisier(nume, 'abc', tip))
+      expect([r.name, r.type, r.size]).toEqual([nume, mime, 3])
+    }
+    for (const f of [fisier('a.svg', 'x', 'image/svg+xml'), fisier('a.pdf', 'x', 'application/pdf'), fisier('a.jpg', 'x', 'text/html'), fisier('jpg', 'x'), null]) expect(D.imagineCaPoza(f)).toBeNull()
+  })
   it('mărimea afișată și iconița', () => {
     expect(D.formatMarime(512)).toBe('512 B')
     expect(D.formatMarime(2048)).toBe('2 KB')

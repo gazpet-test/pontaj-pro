@@ -116,6 +116,18 @@ domObligatoriu('Chat · documente la agrafă (panoul din ERP, jsdom)', () => {
     expect(carduri()).toHaveLength(0)
   })
 
+  it('un JPG ales din „Document”: previzualizarea pozei, fără mesaj de tip nepermis și fără încărcare ca document', async () => {
+    const s = cuDocumente(serverFals()); s.adaugaChat()
+    const { u, deschide, intrareDoc, carduri } = await scena(s)
+    await deschide()
+    await u.pana(() => !!intrareDoc())
+    await u.alegeFisier(intrareDoc(), { name: 'Felicitare.jpg', size: 2000, type: 'image/jpeg' })
+    await u.pana(() => !!u.d.querySelector('input[aria-label="Text pentru poză"]'))
+    expect(u.d.body.textContent).not.toMatch(/nepermis/)
+    expect(s.xhr).toHaveLength(0)
+    expect(carduri()).toHaveLength(0)
+  })
+
   it('tragerea unui fișier pe conversație îl trimite ca document', async () => {
     const s = cuDocumente(serverFals()); s.adaugaChat()
     const { u, deschide, numeCarduri } = await scena(s)

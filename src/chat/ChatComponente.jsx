@@ -8,7 +8,7 @@
 import { useState, useRef, useEffect, useLayoutEffect } from 'react'
 import { ramaneJos } from './zonaVizibila.js'
 import { mesajeAfisate, microsDin, LUNGIME_MAXIMA } from './chatLogica.js'
-import { ACCEPT_DOCUMENTE, PREFIX_DOCUMENT, ePoza, formatMarime, iconitaDocument } from './chatDocumente.js'
+import { ACCEPT_DOCUMENTE, PREFIX_DOCUMENT, ePoza, imagineCaPoza, formatMarime, iconitaDocument } from './chatDocumente.js'
 
 // ─── teme ───────────────────────────────────────────────────────────────────
 const BAZA_INCHISA = {
@@ -478,7 +478,8 @@ export function Compozitor({ motor, chatId, mobil, T = PALETA_INCHISA, autoFocus
   }
   const document_ = fisier => {
     if (!fisier) return
-    if (ePoza(fisier) && !onDocument) { poza(fisier); return }
+    const imagine = imagineCaPoza(fisier)          // jpg / png… ales din „Document”: pleacă pe calea pozelor, cu previzualizare
+    if (imagine || !onDocument) { poza(imagine || fisier); return }
     onDocument?.(fisier)
   }
   useEffect(() => {
