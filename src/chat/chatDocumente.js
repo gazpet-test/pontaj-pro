@@ -147,6 +147,21 @@ export async function verificaContinut(fisier, ext) {
 /** fișierul tras / ales e un document (nu o poză): pozele merg pe calea pozelor */
 export const ePoza = f => String(f?.type || '').startsWith('image/')
 
+// tipurile primite de bucket-ul pozelor (migrarea 20270312a); extensia contează doar când telefonul nu dă tipul fișierului
+const MIME_POZE = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', heic: 'image/heic', heif: 'image/heif', avif: 'image/avif' }
+/**
+ * Imaginea aleasă prin „Document” (cerere Răzvan 25.12.2026): se trimite ca poză, nu se refuză. Întoarce fișierul gata de trimis ca poză
+ * (cu tipul completat din extensie, dacă lipsea) sau null = nu e o imagine primită la poze (ex. svg: rămâne pe regulile documentelor).
+ */
+export function imagineCaPoza(f) {
+  if (!f) return null
+  const tip = String(f.type || '').toLowerCase()
+  if (Object.values(MIME_POZE).includes(tip)) return f
+  if (tip && tip !== 'application/octet-stream') return null
+  const mime = MIME_POZE[(/\.([a-z0-9]+)$/i.exec(String(f.name || ''))?.[1] || '').toLowerCase()]
+  return mime ? new File([f], f.name, { type: mime, lastModified: f.lastModified }) : null
+}
+
 /** conținutul mesajului unui document */
 export const continutDocument = nume => PREFIX_DOCUMENT + nume
 /** mesajul poate fi al unui document (conținutul începe cu „📎 ”, fără poză); confirmarea vine din chat_documente */
