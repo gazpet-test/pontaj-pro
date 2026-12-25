@@ -76,3 +76,85 @@ Calea server (functiile ERP, `service_role`) nu trece prin garzile clientului.
 - `fn_chat_creeaza` nu are cheie anti-dublura: un dublu click poate crea doua grupuri (ecranul blocheaza butonul).
 - Fara limita de ritm la crearea grupurilor; textul mesajelor sterse logic ramane citibil pentru membri prin API.
 - Linkurile semnate deja emise pentru poze raman valabile pana expira (1 ora).
+
+## Documente la agrafa (migrarea 20270314a, NEAPLICATA)
+
+Cererea: la agrafa, pe langa poza, documente (PDF, Word, Excel etc.). v1 = un document pe mesaj; pozele raman neatinse.
+
+- **Alegerea: tabel separat `public.chat_documente`** (nu coloane noi pe `chat_messages`): `chat_messages` si functiile `fn_chat_*`
+  raman exact ca dupa 20270312a, deci 20270314a nu schimba amprenta pe care o cere 20270313a (notificarile) si cele doua se pot
+  aplica in orice ordine. Randul: `chat_id`, `mesaj_id` (unic), `cale` (unica), `nume` (curatat, 1..200), `extensie`, `mime`, `marime`.
+- **Bucket privat `chat-documente`**, maxim 25 MB, lista POZITIVA: pdf, doc, docx, xls, xlsx, ppt, pptx, odt, ods, csv, txt, dwg, dxf,
+  zip (tipul MIME e cel canonic al extensiei, `fn_chatdoc_mime`). Nu: html, svg, js, exe, docm / xlsm etc. Calea: `<chat_id>/<uuid>.<ext>`.
+- **Numele**: text simplu, fara cai (se pastreaza ce e dupa ultimul `/` sau `\`), fara caractere de control sau de directie (bidi),
+  fara `<>:"|?*`, spatii comasate, maxim 200; extensia numelui = extensia fisierului. Cazurile comune JS / SQL: `src/chat/chatDocumente.cazuri.js`.
+
+### Contractul cu ecranul
+
+1. Incarcarea: fisierul brut, cu `Content-Type` = tipul canonic al extensiei, in `chat-documente/<chat_id>/<uuid>.<ext>` (doar membrii
+   chat-ului pot incarca; fisierul e al celui care il incarca).
+2. Trimiterea: `rpc('fn_chatdoc_trimite', { p_chat_id, p_cale, p_nume, p_client_id, p_reply_to_id })` -> id-ul mesajului. Serverul verifica
+   ca fisierul exista, e incarcat de autor in acel chat, are marimea si tipul permise; scrie mesajul (`📎 nume`, apare asa in lista de
+   chat-uri, notificari si clientii vechi) si randul documentului in aceeasi tranzactie.
+   Reluarea cu aceeasi cheie `client_id` si aceeasi cerere (chat, fisier, numele curatat, citatul) intoarce acelasi mesaj (idempotent);
+   aceeasi cheie cu alta cerere = 23505. Amprenta cererii sta pe randul documentului (`cerere_md5`).
+   Doua trimiteri ale aceluiasi fisier se asteapta una pe alta (lacat pe cale): a doua primeste acelasi mesaj sau 23505.
+   Clientii NU sterg fisiere din bucket (nici cele netrimise): odata incarcat, un fisier nu poate disparea de sub un mesaj. Serviciul
+   Storage verifica dreptul de stergere separat de stergerea efectiva, deci o regula de stergere „doar daca nu e trimis” nu s-ar putea
+   tine sigur; „Anuleaza” pe ecran doar opreste trimiterea, fisierul incarcat ramane (necitibil pentru ceilalti).
+   La trimitere serverul pastreaza amprenta metadatelor fisierului (`obiect_md5`); fisierul se citeste doar cat are EXACT acele
+   metadate. Daca e inlocuit dupa trimitere (pe orice cale a serviciului, inclusiv una care scrie ca administrator), devine
+   necitibil: mesajul nu poate arata alt continut decat cel verificat.
+3. Citirea: `chat_documente` filtrat pe `mesaj_id`; descarcarea = link semnat scurt, cerut la apasare.
+
+Erori: `42501 CHAT_ACCES_REFUZAT` (nu e membru / fisierul nu e al lui), `PT400 CHAT_DOC_*` (cale, tip, nume, marime invalide;
+`CHAT_DOC_PREA_MARE`), `PT409 CHAT_DOC_NEINCARCAT` (fisierul nu e in bucket), `23505 CHAT_CHEIE_REFOLOSITA` (aceeasi cheie pe alt fisier)
+sau `CHAT_DOC_DEJA_TRIMIS` (fisierul e deja intr-un mesaj). Fara functie / tabel (migrarea neaplicata) ecranul arata
+„Document: indisponibil deocamdata”.
+
+### Cine ce poate (documente)
+
+| Actiune | Cine |
+|---|---|
+| Incarcare fisier | membru curent al chat-ului |
+| Trimitere mesaj cu document | autorul fisierului, membru curent (prin `fn_chatdoc_trimite`; tabelul nu are drept de scriere pentru clienti) |
+| Citire rand / fisier trimis | membrii curenti + owner-ul aplicatiei (ca la poze); mesaj sters sau fisier inlocuit dupa trimitere = fisier inaccesibil |
+| Citire fisier netrimis | doar cel care l-a incarcat, cat e membru |
+| Stergere fisier | niciun client (nici autorul); curatarea = calea server, decizie separata |
+| Modificare fisier | nimeni |
+
+### Probe
+
+- Test SQL (roluri reale, tranzactie anulata, peste 80 de verificari): `supabase/tests/20270314a_chat_documente.test.sql`, pe clona cu
+  `SET clona.da = 'da'`.
+- Proba locala (PGlite): `node supabase/tests/pglite/20270314a_chat_documente_local.mjs` (aplicare + test + amprenta 312a neschimbata,
+  revenire / refuzuri / reaplicare, mutanti, paritate JS / SQL).
+- Statice: `npx vitest run supabase/tests/20270314a_chat_documente_migrare.test.js`.
+- Clona prin runner (CRLF nu conteaza, iesirea psql e curatata de CR): `CHATDOC_CLONA=da supabase/tests/20270314a_chat_documente_clona.sh
+  <dosar_jurnal> <system_identifier> [host] [port]` (aplicare, test, a doua aplicare = 11, revenire = starea de pornire, reaplicare,
+  doua sesiuni simultane: aceeasi cheie, acelasi fisier cu alta cheie; autorul nu poate sterge fisiere; curatare). Starea: `supabase/tests/20270314a_chat_documente_stare.sql`.
+
+### Ordinea
+
+20270312a aplicata -> 20270313a si 20270314a in orice ordine. Revenirea 20270314a refuza daca exista documente trimise sau fisiere in
+bucket (decizie separata de curatare) si se face inaintea revenirii 20270312a.
+
+### Riscuri ramase (documente)
+
+- Fisierele mesajelor sterse si cele incarcate dar netrimise (anulate, refuzate) raman in bucket, necitibile pentru ceilalti; curatarea
+  lor (job pe server, ex. netrimise mai vechi de o zi) e o decizie separata. Pana atunci ocupa spatiu, si revenirea migrarii refuza cat
+  exista fisiere in bucket.
+- Linkurile semnate deja emise raman valabile pana expira. Ecranul cere linkuri de 2 minute, la apasare, dar durata o alege cel care
+  cere linkul: un membru isi poate cere singur, direct, un link mai lung cat fisierul e neschimbat. Daca autorul inlocuieste apoi
+  fisierul (link semnat de incarcare cu suprascriere), linkul acela serveste continutul nou pana expira. Linkurile cerute dupa inlocuire
+  sunt refuzate. Inchiderea completa = descarcare printr-o functie pe server cu durata impusa (deploy, decizie separata).
+- Amprenta obiectului compara reprezentarea serializata a metadatelor (`metadata::text`), nu egalitatea jsonb: o rescriere a
+  metadatelor fara reincarcare (ex. `1` scris ca `1.0`) ar face documentul inaccesibil (fals pozitiv de disponibilitate, nu alt
+  continut). Serviciul de fisiere nu rescrie metadatele la citire; proba pe versiunea instalata o face coordonatoarea pe clona.
+- Owner-ul aplicatiei poate citi documentele (ca la poze).
+- Tipul se verifica dupa EXTENSIE si dupa tipul declarat la incarcare, nu dupa continut: baza de date nu poate citi continutul
+  fisierului. Un fisier cu macro-uri redenumit (ex. .docm -> .docx) sau un .doc / .xls vechi cu macro-uri, ori o arhiva .zip cu orice in ea,
+  trec. Atenuari: descarcarea e mereu ca fisier (cu numele original), Office blocheaza implicit macro-urile din fisierele descarcate si
+  refuza un .docx care are de fapt macro-uri. O verificare de continut pe server (functie separata, cu fisierul tinut „in carantina”
+  pana trece) e o decizie separata (cere deploy).
+- O incarcare intrerupta se reia de la zero (fara incarcare pe bucati in v1).
