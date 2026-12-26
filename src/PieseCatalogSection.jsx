@@ -13,6 +13,7 @@
 
 import { useState, useEffect, useMemo, useCallback } from 'react'
 import { supabase } from './lib/supabase.js'
+import { citesteToate } from './citireToate.js'
 
 // ─── Theme (sincron cu ServiceTab.jsx) ──────────────────────────────────────
 const G = {
@@ -245,13 +246,20 @@ export default function PieseCatalogSection({ canEdit, showToast }) {
   const [addModalOpen, setAddModalOpen] = useState(false)
 
   // ─── Încărcare date ───────────────────────────────────────────────────────
+  // audit 26.12: istoricul are peste 1.000 de rânduri (plafonul serverului) → toate tabelele se citesc pe pagini (keyset pe id);
+  // o citire picată = mesaj vizibil + listă goală, nu o listă tăiată prezentată drept completă
+  const [eroareIncarcare, setEroareIncarcare] = useState('')
   const loadAll = useCallback(async () => {
     setLoading(true)
+    const toate = (tabel, coloane, filtre) => citesteToate(supabase, tabel, coloane, filtre)
+      .then(data => ({ data, error: null }), error => ({ data: null, error }))
     const [catRes, istRes, actRes] = await Promise.all([
-      supabase.from('logistica_piese_catalog').select('*').eq('activ', true).order('cod'),
-      supabase.from('logistica_piese_istoric').select('id, active_id, piesa_cod_id, denumire, cod_piesa, cantitate, data_service, locatie_service, km_service'),
-      supabase.from('logistica_active').select('id, cod_intern, nr_inmatriculare, marca, model'),
+      toate('logistica_piese_catalog', '*', q => q.eq('activ', true)),
+      toate('logistica_piese_istoric', 'id, active_id, piesa_cod_id, denumire, cod_piesa, cantitate, data_service, locatie_service, km_service'),
+      toate('logistica_active', 'id, cod_intern, nr_inmatriculare, marca, model'),
     ])
+    setEroareIncarcare([catRes.error && 'catalogul', istRes.error && 'istoricul montărilor', actRes.error && 'utilajele'].filter(Boolean).join(', '))
+    if (catRes.data) catRes.data.sort((a, b) => String(a.cod ?? '').localeCompare(String(b.cod ?? '')))
     if (catRes.error) showToast(`Eroare catalog: ${catRes.error.message}`, 'error')
     if (istRes.error) showToast(`Eroare istoric: ${istRes.error.message}`, 'error')
     if (actRes.error) showToast(`Eroare active: ${actRes.error.message}`, 'error')
@@ -413,6 +421,11 @@ export default function PieseCatalogSection({ canEdit, showToast }) {
 
   return (
     <>
+      {eroareIncarcare && (
+        <div style={{...S.card, padding:12, marginBottom:14, border:`1px solid ${G.red}66`, color:G.red, fontSize:13, fontWeight:700}}>
+          ⛔ Nu s-a putut citi: {eroareIncarcare}. Lista de mai jos e incompletă — reîncarcă pagina.
+        </div>
+      )}
       {/* KPI Header */}
       <div style={{display:'flex', gap:12, marginBottom:14, flexWrap:'wrap'}}>
         <KPIMic icon="🔑" label="Coduri în catalog" value={kpi.totCatalog} color={G.green}
