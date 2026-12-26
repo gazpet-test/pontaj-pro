@@ -579,8 +579,9 @@ dom('pagina QR — Rezervor șantier', () => {
     expect(p.buton(/Trimite alimentarea/)).toBeTruthy()
   })
 
-  it('T4 Rompetrol: răspuns 5xx / fără JSON = necunoscut (nu „refuzat”), tot în formular', async () => {
-    const p = await monteaza([{ status: 502, corp: null }])
+  // un 4xx fără corp JSON (pagină de eroare a unui proxy) nu e un refuz al funcției noastre: tot necunoscut (review r1 P2)
+  for (const status of [502, 403]) it(`T4 Rompetrol: răspuns ${status} fără JSON = necunoscut (nu „refuzat”), tot în formular`, async () => {
+    const p = await monteaza([{ status, corp: null }])
     await pana_la_sursa(p)
     await p.apasa(/Rompetrol \(CARD GAZPET\)/)
     await p.apasa(/Doar acest utilaj/)
@@ -588,6 +589,7 @@ dom('pagina QR — Rezervor șantier', () => {
     await p.scrie('input[placeholder="0"]', '50')
     await p.apasa(/Trimite alimentarea/)
     expect(p.text()).toMatch(/nu știm dacă alimentarea s-a înregistrat/)
+    expect(p.text()).not.toMatch(/refuzată/)
     expect(p.buton(/^Închide$/)).toBeFalsy()
     expect(p.d.querySelector('input[placeholder="0"]').value).toBe('50')
   })

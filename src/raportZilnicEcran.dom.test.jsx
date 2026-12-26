@@ -51,7 +51,7 @@ function bd({ rapoarte = {}, pontaj = [], eroriPontaj = [], semnatePicate = [], 
     sites: sites.map(s => ({ ...s, proiect_id: null, adresa: null, active: true })),
     v_pontaj_personal_santier: pontaj, v_active_santier_recent: [], logistica_active: [], tichete: [], tichete_asignati: [], logistica_probleme: [], logistica_probleme_jurnal: [],
   }
-  const st = { t, cereri: [], salvari: [], urcari: [], urcate: new Set(), eroriPontaj: [...eroriPontaj], raspUrcari: [...urcari] }
+  const st = { t, cereri: [], salvari: [], urcari: [], urcate: new Set(), eroriPontaj: [...eroriPontaj], raspUrcari: [...urcari], poarta: null }
   const executa = (tabel, f) => {
     st.cereri.push(`${tabel}:${f.op}`)
     if (tabel === 'v_pontaj_personal_santier' && st.eroriPontaj.length) { const e = st.eroriPontaj.shift(); if (e) return { data: null, error: e, status: 500 } }
@@ -88,6 +88,7 @@ function bd({ rapoarte = {}, pontaj = [], eroriPontaj = [], semnatePicate = [], 
       if (fn === 'fn_raport_zilnic_citeste') { const r = args.p_data === AZI ? rapoarte[args.p_site] || null : null; return { data: { versiune: r ? 3 : 0, linii: [], raport: r, distributie: [] }, error: null } }
       if (fn === 'fn_raport_zilnic_salveaza') {
         st.salvari.push(args)
+        if (st.poarta) await st.poarta                                   // serverul „ține” răspunsul până îl eliberează testul
         const v = (args.p_versiune || 0) + 1
         return { data: { ok: true, raport_id: rapoarte[args.p_site]?.id ?? 500 + Number(args.p_site), versiune: v, versiune_curenta: v, duplicat: false }, error: null }
       }
@@ -237,6 +238,33 @@ domObligatoriu('/m raport zilnic: reparațiile din auditul de teren (26.12.2026)
     expect(m.text()).not.toContain('Am reluat')
   })
 
+  it('T3: ce se scrie cât serverul mai confirmă salvarea NU se pierde: rămâne ciornă față de ce s-a salvat și e reluat la redeschidere (review r1 P1)', async () => {
+    const storage = storageFals()
+    ref.bd = bd({ pontaj: [{ site_id: 1, data: AZI, sudori: 1, lacatusi: 0, operatori: 0, soferi: 0, necalificati: 0, tesa: 0, altii: 0 }] })
+    let elibereaza
+    ref.bd.st.poarta = new Promise(r => { elibereaza = r })
+    let m = await monteazaM(storage)
+    await deschide(m, 1)
+    await alegePoze(m, [poza('p1.jpg', 1), poza('p2.jpg', 2), poza('p3.jpg', 3), poza('p4.jpg', 4)])
+    await m.scrie(lucrari(m), 'textul A')
+    await m.apasa(butonTrimite(m))
+    await m.pana(() => ref.bd.st.salvari.length === 1)                      // RPC-ul a plecat cu A, răspunsul încă nu a venit
+    await m.scrie(lucrari(m), 'textul A și completarea B')                   // omul scrie mai departe
+    elibereaza()                                                              // confirmarea pentru A sosește imediat (ciorna cu B încă așteaptă să fie scrisă)
+    await m.pana(() => !m.text().includes('Se trimite'))
+    await new Promise(r => setTimeout(r, 400)); await m.asteapta()
+    expect(ref.bd.st.salvari[0].p_antet.lucrari_efectuate).toBe('textul A')
+    expect(storage.length).toBe(1)                                            // B nu s-a pierdut
+    expect(JSON.parse(storage.getItem(storage.key(0))).continut.lucrari).toBe('textul A și completarea B')
+    curataTot()
+    ref.bd.st.poarta = null
+    ref.bd.st.t.v_pontaj_personal_santier.length = 0
+    m = await monteazaM(storage)
+    await deschide(m, 1)
+    expect(lucrari(m).value).toBe('textul A și completarea B')
+    expect(m.text()).toMatch(/Am reluat ce scriseseși/)
+  })
+
   it('T3: „Renunț la ciornă” aruncă textul păstrat și reia ce e pe server', async () => {
     const storage = storageFals()
     ref.bd = bd({ rapoarte: { 1: RAPORT_A } })
@@ -277,17 +305,23 @@ domObligatoriu('/m raport zilnic: reparațiile din auditul de teren (26.12.2026)
     expect(m.d.querySelector('input[type="number"]').value).toBe('0')
   })
 
-  it('T8: la 00:30 ora României (22:30 UTC) ziua raportului propusă e ziua NOUĂ, nu cea de ieri', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] })
-    vi.setSystemTime(new Date('2026-12-26T22:30:00Z'))
-    ref.bd = bd()
-    const m = await monteazaM()
-    await deschide(m, 1)
-    const data = m.d.querySelector('input[type="date"]')
-    expect(data.value).toBe('2026-12-27')
-    expect(data.max).toBe('2026-12-27')
-    expect(data.min).toBe('2026-12-20')
-    expect(m.text()).toContain('27.12.2026')
+  it('T8: la 00:30 ora României (22:30 UTC) ziua raportului propusă e ziua NOUĂ, nu cea de ieri; limita de 7 zile e calendaristică și la schimbarea orei', async () => {
+    const cazuri = [
+      ['2026-12-26T22:30:00Z', '2026-12-27', '2026-12-20', '27.12.2026'],   // 27.12, 00:30 ora României (iarnă)
+      ['2026-03-29T21:30:00Z', '2026-03-30', '2026-03-23', '30.03.2026'],   // 30.03, 00:30, chiar după trecerea la ora de vară (review r1 P2)
+      ['2026-10-25T21:30:00Z', '2026-10-25', '2026-10-18', '25.10.2026'],   // 25.10, 23:30, chiar după revenirea la ora de iarnă
+    ]
+    for (const [acum, zi, minim, afisat] of cazuri) {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(new Date(acum))
+      ref.bd = bd()
+      const m = await monteazaM()
+      await deschide(m, 1)
+      const data = m.d.querySelector('input[type="date"]')
+      expect([data.value, data.max, data.min]).toEqual([zi, zi, minim])
+      expect(m.text()).toContain(afisat)
+      curataTot(); vi.useRealTimers()
+    }
   })
 
   it('T6: „Cerere transport” duce la fila transporturilor din Logistică, nu la lista flotei', async () => {

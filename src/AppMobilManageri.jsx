@@ -59,7 +59,8 @@ const fmtDate = (d) => d ? new Date(d).toLocaleDateString('ro-RO', { day: '2-dig
 const azi = () => aziBucuresti()
 // TKT-0135: cat de departe in urma se poate face un raport (zile)
 const ZILE_INAPOI = 7
-const minData = () => aziBucuresti(Date.now() - ZILE_INAPOI * 86400000)
+// limita de ZILE_INAPOI zile se scade CALENDARISTIC din ziua României (o scădere de durată ar da altă zi la schimbarea orei: review r1 P2)
+const minData = () => { const [a, l, z] = azi().split('-').map(Number); return new Date(Date.UTC(a, l - 1, z - ZILE_INAPOI)).toISOString().slice(0, 10) }
 // localStorage-ul telefonului (ciorna): lipsă / blocat (mod privat) = fără ciornă, ecranul merge ca înainte
 const storageCiorna = () => { try { return window.localStorage || null } catch { return null } }
 // Storage: a doua urcare a aceleiași poze pe aceeași cale (după un răspuns pierdut) = „există deja” → poza E urcată (L05)
@@ -603,6 +604,8 @@ function RaportZilnic({ profile, sites, onBack }) {
     setSaving(true); setMsg(null)
     // formularul pentru care se salvează (L24): un rezultat întârziat nu se aplică peste altă lucrare / altă zi încărcată între timp
     const genSalvare = genRef.current
+    // ce pleacă acum spre server (valorile din formular la apăsare): după confirmare, ciorna se șterge DOAR dacă formularul mai e tot așa
+    const continutTrimis = continutCurent()
     try {
       // aceeași intenție (nimic schimbat în formular după o eroare de rețea) = aceeași cheie și același conținut, fără a reurca pozele (L04 / L05)
       const semn = JSON.stringify({ siteId, dataRaport, versiune, lucrari, utilaje, personal, masini, probleme, subcontractori, aprovizionare, planMaine,
@@ -624,6 +627,8 @@ function RaportZilnic({ profile, sites, onBack }) {
           const { error } = await supabase.storage.from(BUCKET).upload(u.path, f, { contentType: f.type || 'image/jpeg', upsert: false })
           if (!error || eDejaUrcata(error)) u.gata = true; else picate.push(f)
         } catch { picate.push(f) }
+        // L24: ecranul s-a închis sau s-a încărcat altă lucrare / altă zi cât urca poza → nu se mai urcă nimic și nu se salvează
+        if (!montatRef.current || genSalvare !== genRef.current) return
       }
       if (picate.length) {
         if (montatRef.current && genSalvare === genRef.current) setMsg({ ok: false, text: `${picate.length} din ${poze.length} poze nu au urcat (semnal slab). Raportul NU s-a salvat. Când ai semnal, apasă din nou „Trimite”: se urcă doar pozele rămase, apoi raportul.` })
@@ -638,6 +643,7 @@ function RaportZilnic({ profile, sites, onBack }) {
         // TKT-0135: meteo_cache tine DOAR vremea curenta — pe un raport backdatat ar fi o dovada falsa, deci il sarim.
         if (dataRaport === azi())
         try { const { data: mc } = await supabase.from('meteo_cache').select('curent, alerte, actualizat_la').eq('site_id', siteId).maybeSingle(); if (mc?.curent) meteoSnap = { ...mc.curent, alerte: (mc.alerte || []).map(a => a.titlu), sursa_la: mc.actualizat_la } } catch { /* fără meteo */ }
+        if (!montatRef.current || genSalvare !== genRef.current) return   // L24
         intentie = {
           semn, cheie: crypto.randomUUID(), site: siteId, data: dataRaport, versiune,
           antet: {
@@ -681,9 +687,17 @@ function RaportZilnic({ profile, sites, onBack }) {
         throw new Error('Salvarea fusese deja înregistrată, dar între timp altcineva a modificat raportul. L-am reîncărcat: verifică și completează.')
       }
       if (genSalvare === genRef.current) { setVersiune(rs.versiune); setExistingId(rs.raport_id) }
-      // T3: salvarea e confirmată de server → ciorna de pe telefon nu mai e necesară (ce e în formular e acum baza)
-      if (uid) { stergeCiorna(storageCiorna(), cheiaCiorna(uid, intentie.site, intentie.data)); ultimRef.current = null }
-      if (genSalvare === genRef.current && bazaRef.current) bazaRef.current = { ...bazaRef.current, continut: { lucrari, masini, probleme, subcontractori, aprovizionare, planMaine, personal, blocuri } }
+      // T3: salvarea e confirmată de server → ce s-a trimis e noua bază. Ciorna se șterge DOAR dacă nu s-a scris nimic altceva între apăsare
+      // și confirmare (review r1 P1): ce aștepta să fie scris (ultimRef) sau ce e deja pe telefon și diferă de ce s-a trimis RĂMÂNE ciornă,
+      // față de noua bază (la redeschidere se reia cu notă); altfel confirmarea unui text vechi ar șterge textul mai nou.
+      if (uid) {
+        const cheieSalv = cheiaCiorna(uid, intentie.site, intentie.data), st = storageCiorna()
+        const inAsteptare = ultimRef.current?.cheie === cheieSalv ? ultimRef.current : null
+        const ulterior = inAsteptare ? inAsteptare.continut : citesteCiorna(st, cheieSalv)?.continut
+        if (!ulterior || egalCiorna(ulterior, continutTrimis)) { stergeCiorna(st, cheieSalv); if (inAsteptare) ultimRef.current = null }
+        else if (inAsteptare) ultimRef.current = { ...inAsteptare, baza: continutTrimis }
+      }
+      if (genSalvare === genRef.current && bazaRef.current) bazaRef.current = { ...bazaRef.current, continut: continutTrimis }
       // (distribuția gaze s-a salvat deja, în aceeași tranzacție cu antetul și cantitățile)
       // ── Tichetele automate: utilaj defect → Logistica + mecanic + Probleme Parc; aprovizionare → Achiziții (src/raportZilnicTichete.js) ──
       // Din conținutul SALVAT (intenția), nu din formularul de acum. Raportul e deja salvat: o eroare aici NU îl blochează, dar se spune pe

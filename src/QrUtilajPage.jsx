@@ -431,7 +431,8 @@ export default function QrUtilajPage() {
       // corectezi și trimiți; rețea / 5xx / răspuns fără JSON = NECUNOSCUT: fără cheie de cerere pe aceste surse, o a doua trimitere poate
       // dubla alimentarea, deci mesajul spune asta (cheia pe server e partea de funcție, descrisă separat).
       const res = raspuns.corp
-      const felSursa = clasificaRaspuns({ status: raspuns.status, corp: res, eroareRetea: raspuns.eroareRetea })
+      // fără corp JSON (proxy / pagină de eroare, chiar și cu 4xx) nu e un refuz al funcției noastre: NECUNOSCUT (review r1 P2)
+      const felSursa = res == null ? 'necunoscut' : clasificaRaspuns({ status: raspuns.status, corp: res, eroareRetea: raspuns.eroareRetea })
       if (felSursa === 'ok') { setResult(res); setStep('success'); return }
       if (felSursa === 'refuz' && eRefuzTronson(raspuns.status, res)) { await reincarcaTronsoane(gen); return }
       if (felSursa === 'refuz') { setEroareRezervor({ text: res?.error || 'Alimentarea a fost refuzată. Corectează datele sau contactează biroul.', necunoscut: false }); return }
