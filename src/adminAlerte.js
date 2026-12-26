@@ -116,10 +116,29 @@ export function alerteFirma(rows, today) {
   })).filter(Boolean)
 }
 
+/**
+ * Audit 26.12.2026 D12: pe fiecare (entitate, activ, tip) rămâne UN singur document — cel cu data de expirare cea mai târzie — ca reînnoirea
+ * (rând nou, rândul vechi rămâne) să nu lase ITP-ul / RCA-ul vechi să strige „Expirat de N zile” pe veci. Un document marcat de om
+ * „fără expirare” pe acea pereche închide alertele perechii; un document fără dată rămâne doar dacă perechea n-are niciun document datat
+ * (atunci alerta „valabilitatea nu poate fi stabilită” are sens).
+ */
+export function ultimulDocumentPeTip(docs) {
+  const perechi = new Map()
+  for (const d of docs || []) {
+    const cheie = `${d.entitate_tip || 'activ'}|${d.active_id ?? d.entitate_id}|${d.tip_id}`
+    const cur = perechi.get(cheie)
+    if (!cur) { perechi.set(cheie, d); continue }
+    if (cur.fara_expirare) continue
+    if (d.fara_expirare) { perechi.set(cheie, d); continue }
+    if (!cur.data_expirare || (d.data_expirare && d.data_expirare > cur.data_expirare)) perechi.set(cheie, d)
+  }
+  return [...perechi.values()]
+}
+
 export function alerteFlota(docs, assets, types, today) {
   const byAsset = new Map(assets.map(a => [String(a.id), a]))
   const byType = new Map(types.map(t => [String(t.id), t.nume]))
-  return docs.flatMap(row => {
+  return ultimulDocumentPeTip(docs).flatMap(row => {
     if (row.fara_expirare || (row.entitate_tip && row.entitate_tip !== 'activ')) return []
     const asset = byAsset.get(String(row.active_id || row.entitate_id))
     // activ nefuncțional / în service: documentele lui nu sunt alerte cât stă (aceeași regulă ca în Logistică)

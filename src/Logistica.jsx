@@ -16,6 +16,7 @@ import { citesteTronsoane, cheieTronson, aplicaTronsonFisa, textRespinseTronson,
 import LitriTronsonLuna from './LitriTronsonLuna.jsx'
 import LogisticaAlocari from './logisticaAlocari/LogisticaAlocari.jsx'  // 13.12: alocări utilaje pe șantier (prelungire în masă, alocare, închidere, anulare)
 import { paginareKeyset } from './hrDeciziiUtil.js'
+import { citesteToateRange, mesajCitireIncompleta } from './lib/citireCompleta.js'   // audit 26.12.2026 D14: auditul split ANAF citit până la capăt
 import { STATUS_DESCHIS, FILTRU_BLOCATE, esteTransportBlocat, incarcaTransporturi, filtreazaTransporturi, cautaTransporturi } from './lib/logisticaTransporturi.js'
 import { ziBucuresti } from './adminAlerte.js'
 import { ziUtc, adunaZile, dataRo, litri as fmtLitri, litriCuSemn, lipsesteFactura, avizDinObservatii, dataFacturiiDinObservatii, observatiiLibere, observatiiCuAviz, filtruDubluriServer, cautaDubluri, textAvertizareDubluri, valideazaFactura, construiesteCompletare, aplicaCas, ordoneazaIntrari, MESAJ_RAND_SCHIMBAT } from './lib/intrariVrac.js'  // 10.12.2026: intrările vrac + factura pe același rând
@@ -10396,12 +10397,13 @@ function AuditAnafSplitPage({ profile, showToast }) {
     let cancelled = false
     async function loadStatii() {
       const oneYearAgo = new Date(Date.now() - 365*24*3600*1000).toISOString().slice(0,10)
-      const { data } = await supabase
-        .from('v_audit_split_detail')
-        .select('statie_combustibil')
-        .gte('data_op', oneYearAgo)
-        .limit(1000)
-      if (cancelled || !data) return
+      // audit 26.12.2026 D14: toate operațiunile anului (paginat pe poziție, ordine totală — vederea n-are id), nu primele 1000
+      let data
+      try {
+        data = await citesteToateRange(() => supabase.from('v_audit_split_detail').select('statie_combustibil, sursa_record, record_id')
+          .gte('data_op', oneYearAgo).order('statie_combustibil', { nullsFirst: false }).order('sursa_record').order('record_id'))
+      } catch (e) { if (!cancelled) showToast?.(mesajCitireIncompleta('Lista stațiilor', e), 'error'); return }
+      if (cancelled) return
       const setS = new Set()
       data.forEach(r => r.statie_combustibil && setS.add(r.statie_combustibil))
       setStatiiList([...setS].sort())
@@ -10483,16 +10485,15 @@ function AuditAnafSplitPage({ profile, showToast }) {
       
       // SHEET 2: Detaliu cu toate operațiunile (cu filtru stație opțional)
       const earliest = rows.length > 0 ? (rows[rows.length-1].luna || rows[rows.length-1].trimestru || rows[rows.length-1].an) : new Date().toISOString().slice(0,10)
-      let detailQuery = supabase.from('v_audit_split_detail')
-        .select('*')
-        .gte('data_op', earliest)
-        .order('data_op', { ascending: false })
-        .limit(5000)
-      if (statieFilter !== 'Toate') {
-        detailQuery = detailQuery.eq('statie_combustibil', statieFilter)
-      }
-      const { data: detail } = await detailQuery
-      
+      // audit 26.12.2026 D14: TOATE operațiunile perioadei (paginat pe poziție, ordine totală: data_op desc, sursă, record_id — vederea n-are id);
+      // .limit(5000) nu trecea de plafonul PostgREST (1000) și foaia Detaliu nu mai bătea cu Centralizatorul. Eroare = fără fișier (se aruncă → catch).
+      const detail = await citesteToateRange(() => {
+        let q = supabase.from('v_audit_split_detail').select('*').gte('data_op', earliest)
+          .order('data_op', { ascending: false }).order('sursa_record').order('record_id')
+        if (statieFilter !== 'Toate') q = q.eq('statie_combustibil', statieFilter)
+        return q
+      })
+
       if (detail && detail.length > 0) {
         const detailRows = [
           ['Data', 'Sursa', 'Categorie ANAF', 'Stație', 'Vehicul/Subcontractor', 'Nr înmatr', 'Litri', 'Preț/L', 'Valoare Lei', 'Nr factură', 'Observații']

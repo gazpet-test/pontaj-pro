@@ -13,6 +13,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from './lib/supabase.js'
 import { ID } from '../supabase/functions/_shared/modele.mjs'   // ID-urile de model Claude (22.12.2026)
+import { citesteToate, mesajCitireIncompleta } from './lib/citireCompleta.js'   // audit 26.12.2026 D5
 
 const G = {
   bg:'#0D1117', surface:'#161B22', card:'#161B22', text:'#E6EDF3', muted:'#8B949E', dim:'#6E7681',
@@ -61,20 +62,22 @@ export default function HrAutorizatiiCitire({ profile, canEdit, showToast }) {
 
   const reload = useCallback(async () => {
     setLoad(true)
-    const [dRes, pRes, aRes] = await Promise.all([
-      supabase.from('hr_documente_personale')
-        .select('id, employee_id, numar_document, emitent, data_emitere, observatii, fisier_path, fisier_mime, tip:hr_documente_personale_tipuri(cod, denumire), emp:employees(name)')
-        .eq('activ', true).is('deleted_at', null).order('id').limit(6000),
-      supabase.from('hr_autorizatii_propuneri')
-        .select('*, doc:hr_documente_personale(id, observatii, fisier_path, tip:hr_documente_personale_tipuri(denumire)), emp:employees(name), aut:hr_autorizatii!hr_autorizatii_propuneri_autorizatie_potrivita_id_fkey(id, numar_autorizatie, tip:hr_autorizatii_tipuri(denumire))')
-        .order('id', { ascending: false }).limit(3000),
-      supabase.from('hr_autorizatii').select('document_personal_id').is('deleted_at', null).not('document_personal_id', 'is', null).limit(5000),
-    ])
-    const err = [dRes, pRes, aRes].find(r => r.error)?.error
-    if (err) { showToast?.('Eroare la încărcare: ' + err.message, 'error'); setLoad(false); return }
-    setDocs(dRes.data || [])
-    setProp(pRes.data || [])
-    setLegate(new Set((aRes.data || []).map(r => r.document_personal_id)))
+    try {
+      // audit 26.12.2026 D5: citire COMPLETĂ pe pagini — .limit(6000) nu trecea de plafonul PostgREST (1000): veneau cele mai VECHI 1000 de
+      // documente, deci documentele noi nu ajungeau niciodată la „necitite”. La fel propunerile și legăturile (o legătură necitită = document
+      // recitit pe bani). Eroare = nimic afișat, cu mesaj (L18).
+      const [docs, prop, legaturi] = await Promise.all([
+        citesteToate(() => supabase.from('hr_documente_personale')
+          .select('id, employee_id, numar_document, emitent, data_emitere, observatii, fisier_path, fisier_mime, tip:hr_documente_personale_tipuri(cod, denumire), emp:employees(name)')
+          .eq('activ', true).is('deleted_at', null)),
+        citesteToate(() => supabase.from('hr_autorizatii_propuneri')
+          .select('*, doc:hr_documente_personale(id, observatii, fisier_path, tip:hr_documente_personale_tipuri(denumire)), emp:employees(name), aut:hr_autorizatii!hr_autorizatii_propuneri_autorizatie_potrivita_id_fkey(id, numar_autorizatie, tip:hr_autorizatii_tipuri(denumire))')),
+        citesteToate(() => supabase.from('hr_autorizatii').select('id, document_personal_id').is('deleted_at', null).not('document_personal_id', 'is', null)),
+      ])
+      setDocs(docs)
+      setProp(prop.sort((a, b) => b.id - a.id))   // cele mai noi primele, ca înainte
+      setLegate(new Set(legaturi.map(r => r.document_personal_id)))
+    } catch (err) { showToast?.(mesajCitireIncompleta('Documentele și propunerile', err), 'error') }
     setLoad(false)
   }, [showToast])
   useEffect(() => { reload() }, [reload])

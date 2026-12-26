@@ -22,6 +22,9 @@ import { confirmaNrContractNou } from './lib/contracteNrDuplicat.js'
 // Polițe 20261205a: citirea documentului la încărcare (propunere de confirmat) + salvarea confirmată
 import PolitaCitire, { stilCampPropus } from './PolitaCitire.jsx'
 import { formDinPropunere, mesajEroare, aplicaPropunere, esecDeterminist } from './polite.js'
+import { expirareEfectivaPolita, zilePolita } from './lib/alerteBirou.js'   // audit 26.12.2026 D4: expirarea cu acte adiționale, o singură regulă
+import { zileRamase } from './adminAlerte.js'
+import { aziBucuresti } from './hrDeciziiUtil.js'
 
 const G = {
   bg:'#0D1117', surface:'#161B22', border:'#21262D', border2:'#30363D',
@@ -163,7 +166,8 @@ export default function ContracteTertiTab() {
       supabase.from('contracte_terti').select('*')
         .order('data_semnare', { ascending: false, nullsFirst: false })
         .order('id', { ascending: false }),
-      supabase.from('contracte_polite').select('id, contract_id, tip, status, data_expirare'),
+      // D4: și actele adiționale — insigna din listă se calculează pe expirarea EFECTIVĂ (prelungită), ca panoul poliței și alertele din BD
+      supabase.from('contracte_polite').select('id, contract_id, tip, status, data_expirare, contracte_polite_acte(data_expirare_noua)'),
       supabase.from('v_gbe_per_contract').select('contract_id, gbe_retinut'),
       // valoarea cu acte adiționale (calculată în view) — lista folosea coloana
       // `valoare_actuala_lei` care nu se populează, deci arăta doar valoarea de bază
@@ -401,15 +405,18 @@ function ContracteSubTab({ contracte, beneficiari, canWrite, isOwner, onAdd, onG
     if (c.sens !== 'incasare' || c.status !== 'activ') return []
     const ps = politeMap[c.id] || []
     const out = []
-    const azi = new Date()
+    const azi = aziBucuresti()
     const areGbePolita   = ps.some(p => p.tip === 'GBE' && p.status === 'activa')
     const areGbeRetinere = c.gbe_tip === 'retinere' || Number(gbeRetinutMap[c.id] || 0) > 0
     if (areGbeRetinere && !areGbePolita) out.push({ txt: 'GBE prin reținere', sev: 'green' })
     else if (!areGbePolita)              out.push({ txt: 'fără GBE', sev: 'red' })
     if (!ps.some(p => p.tip === 'CAR' && p.status === 'activa')) out.push({ txt: 'fără CAR', sev: 'orange' })
     for (const p of ps) {
-      if (p.status !== 'activa' || !p.data_expirare) continue
-      const zile = Math.ceil((new Date(p.data_expirare) - azi) / 86400000)
+      if (p.status !== 'activa') continue
+      // audit 26.12.2026 D4: expirarea EFECTIVĂ (cea mai târzie dată din actele adiționale), pe zi calendaristică în România —
+      // polița prelungită prin act nu mai apare „EXPIRATĂ”, iar ziua expirării nu mai devine „expirat” după-amiaza
+      const zile = zilePolita(p, azi)
+      if (zile == null) continue
       if (zile < 0) out.push({ txt: `${p.tip} EXPIRATĂ`, sev: 'red' })
       else if (zile <= 30) out.push({ txt: `${p.tip} expiră în ${zile}z`, sev: 'orange' })
     }
@@ -1707,11 +1714,9 @@ function PoliteSection({ contractId, canWrite }) {
     show('✓ Act șters'); load()
   }
 
-  const getExpEf = p => {
-    const acte = p.contracte_polite_acte || []
-    return acte.length > 0 ? acte.reduce((mx,a)=>(!mx||(a.data_expirare_noua&&a.data_expirare_noua>mx))?a.data_expirare_noua:mx, null)||p.data_expirare : p.data_expirare
-  }
-  const getZile = p => { const d=getExpEf(p); return d ? Math.round((new Date(d)-new Date())/86400000) : null }
+  // D4: aceeași regulă ca insigna din listă (lib/alerteBirou.js) — expirarea efectivă cu acte, zile pe calendar (ziua expirării = 0, nu -1 după-amiaza)
+  const getExpEf = expirareEfectivaPolita
+  const getZile = p => zilePolita(p, aziBucuresti())
   const zileColor = z => z===null?G.dim:z<0?G.red:z<=30?G.red:z<=60?G.yellow:G.green
 
   return (
@@ -1763,7 +1768,7 @@ function PoliteSection({ contractId, canWrite }) {
                       <div style={{flex:1,fontSize:11,color:G.muted}}>
                         {act.descriere&&<span>{act.descriere}</span>}
                         {act.valoare_noua_lei&&<span> · {fmtLei(act.valoare_noua_lei)}</span>}
-                        {act.data_expirare_noua&&<span> · exp: <span style={{color:zileColor(Math.round((new Date(act.data_expirare_noua)-new Date())/86400000)),fontWeight:600}}>{fmtDate(act.data_expirare_noua)}</span></span>}
+                        {act.data_expirare_noua&&<span> · exp: <span style={{color:zileColor(zileRamase(act.data_expirare_noua, aziBucuresti())),fontWeight:600}}>{fmtDate(act.data_expirare_noua)}</span></span>}
                       </div>
                       {act.pdf_path&&<button onClick={async()=>{const{data}=await supabase.storage.from('contracte-terti').createSignedUrl(act.pdf_path,600);if(data?.signedUrl)window.open(data.signedUrl,'_blank')}} style={{...S.btnS,padding:'2px 7px',fontSize:10}}>📄</button>}
                       {canWrite&&<><button onClick={()=>setEditAct(act)} style={{...S.btnS,padding:'2px 7px',fontSize:10}}>✏️</button><button onClick={()=>delAct(act)} style={{...S.btnD,padding:'2px 7px',fontSize:10}}>🗑</button></>}

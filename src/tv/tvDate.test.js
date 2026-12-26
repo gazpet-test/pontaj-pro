@@ -76,12 +76,16 @@ describe('alerte', () => {
   })
   it('documente: ITP expirat = roșu; expiră în 20 de zile = nu întrerupe', () => {
     const active = [{ id: 5, nr_inmatriculare: 'PH-05' }]
-    const r = alerteDinDocumente([
+    const tipuri = [{ id: 1, nume: 'ITP' }, { id: 2, nume: 'RCA' }]
+    const docs = [
       { id: 1, active_id: 5, tip_id: 1, data_expirare: '2026-12-01' },
       { id: 2, active_id: 5, tip_id: 2, data_expirare: '2026-12-31' },
-      { id: 3, active_id: 5, tip_id: 2, data_expirare: '2027-06-01' },
-    ], active, [{ id: 1, nume: 'ITP' }, { id: 2, nume: 'RCA' }], '2026-12-11')
+    ]
+    const r = alerteDinDocumente(docs, active, tipuri, '2026-12-11')
     expect(r.map(a => [a.titlu, a.prioritate])).toEqual([['ITP · PH-05', 'critical'], ['RCA · PH-05', 'attention']])
+    // D12: RCA reînnoit (document nou pe același activ + tip) → doar ultimul document contează, cel vechi nu mai strigă
+    const reinnoit = alerteDinDocumente([...docs, { id: 3, active_id: 5, tip_id: 2, data_expirare: '2027-06-01' }], active, tipuri, '2026-12-11')
+    expect(reinnoit.map(a => [a.titlu, a.prioritate])).toEqual([['ITP · PH-05', 'critical']])
   })
   it('meteo: avertizarea apare, dar nu întrerupe rotația', () => {
     const r = alerteDinMeteo({ alerte: [{ titlu: 'Cod galben vânt' }] })

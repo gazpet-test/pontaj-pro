@@ -9,6 +9,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from './lib/supabase.js'
 import { detectDocumentType, potrivesteAngajat, detectDate } from '../api/_hr_clasificare.js'
+import { citesteToate } from './lib/citireCompleta.js'   // audit 26.12.2026 D8: lista anti-dublură completă (nu primele 1000)
 
 // Theme consistent cu TabDocumentePersonale.jsx
 const G = {
@@ -61,32 +62,30 @@ export default function DocumenteBulkImportModal({ employees, tipuri, onClose, o
   const [rows, setRows] = useState([])  // { id, file, employeeId, tipId, dataEmitere, dataExpirare, faraExpirare, action, confidenceEmp, confidenceTip, isDuplicate }
   const [importing, setImporting] = useState(false)
   const [progress, setProgress] = useState({ done: 0, total: 0, errors: [] })
-  const [existingDocs, setExistingDocs] = useState(new Set())  // key: `${employee_id}::${fisier_nume}`
+  const [existingDocs, setExistingDocs] = useState(new Set())  // key: `${employee_id}::${fisier_nume}`; null = lista nu s-a putut citi → importul e oprit
   const [loadingExisting, setLoadingExisting] = useState(true)
-  
-  // Fetch documente existente la mount pentru anti-dublură check
+  const [eroareExisting, setEroareExisting] = useState(null)
+
+  // Fetch documente existente la mount pentru anti-dublură check. Audit 26.12.2026 D8: citire COMPLETĂ pe pagini — plafonul PostgREST (1000)
+  // lăsa lista anti-dublură fără documentele vechi, deci reimportul le dubla; o citire picată nu mai înseamnă „nu există dubluri”, ci import oprit.
   useEffect(() => {
     ;(async () => {
       setLoadingExisting(true)
-      const { data, error } = await supabase
-        .from('hr_documente_personale')
-        .select('employee_id, fisier_nume')
-      if (!error && data) {
-        const set = new Set()
-        for (const d of data) {
-          set.add(`${d.employee_id}::${d.fisier_nume}`)
-        }
-        setExistingDocs(set)
-      }
+      try {
+        const data = await citesteToate(() => supabase.from('hr_documente_personale').select('id, employee_id, fisier_nume'))
+        setExistingDocs(new Set(data.map(d => `${d.employee_id}::${d.fisier_nume}`)))
+        setEroareExisting(null)
+      } catch (e) { setExistingDocs(null); setEroareExisting(e?.message || String(e)) }
       setLoadingExisting(false)
     })()
   }, [])
-  
-  // Helper: verifică dacă un rând e duplicat
+
+  // Helper: verifică dacă un rând e duplicat (lista necitită = necunoscut, dar importul e oricum blocat)
   const checkDuplicate = (employeeId, fileName) => {
-    if (!employeeId || !fileName) return false
+    if (!employeeId || !fileName || !existingDocs) return false
     return existingDocs.has(`${employeeId}::${fileName}`)
   }
+  const importBlocat = loadingExisting || existingDocs == null
   
   // Auto-process la upload
   const processFiles = (files) => {
@@ -196,6 +195,7 @@ export default function DocumenteBulkImportModal({ employees, tipuri, onClose, o
   }), [rows])
   
   const doImport = async () => {
+    if (importBlocat) return   // D8: fără lista anti-dublură completă nu se importă nimic (butonul e și el dezactivat)
     const toImport = rows.filter(r => r.action === 'ready' && r.statusFinal !== 'success')
     if (toImport.length === 0) { showToast('Niciun fișier gata de import', 'warn'); return }
     
@@ -327,6 +327,8 @@ export default function DocumenteBulkImportModal({ employees, tipuri, onClose, o
               PDF, JPG, PNG, WEBP · max 10 MB per fișier · {rows.length} fișiere selectate
               {loadingExisting ? (
                 <span style={{marginLeft:8, color:G.yellow}}>⏳ încarc lista anti-dublură...</span>
+              ) : existingDocs == null ? (
+                <span style={{marginLeft:8, color:G.red}}>⛔ lista anti-dublură nu s-a putut citi complet ({eroareExisting}) — importul e oprit; închide și reîncearcă</span>
               ) : (
                 <span style={{marginLeft:8, color:G.green}}>🛡 anti-dublură activă ({existingDocs.size} docs în BD)</span>
               )}
@@ -498,8 +500,9 @@ export default function DocumenteBulkImportModal({ employees, tipuri, onClose, o
             <button onClick={onClose} disabled={importing} style={{...S.btnS, opacity: importing ? 0.4 : 1}}>
               {stats.success > 0 ? 'Închide' : 'Anulează'}
             </button>
-            <button onClick={doImport} disabled={importing || stats.ready === 0}
-              style={{...S.btnP, opacity: (importing || stats.ready === 0) ? 0.4 : 1}}>
+            <button onClick={doImport} disabled={importing || stats.ready === 0 || importBlocat}
+              title={importBlocat ? 'Lista anti-dublură nu e citită complet — importul e oprit' : undefined}
+              style={{...S.btnP, opacity: (importing || stats.ready === 0 || importBlocat) ? 0.4 : 1}}>
               {importing ? `⏳ Import... (${progress.done}/${progress.total})` : `📥 Import ${stats.ready} fișiere`}
             </button>
           </div>

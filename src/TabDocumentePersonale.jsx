@@ -8,6 +8,9 @@ import { useEffect, useMemo, useState } from 'react'
 import { supabase } from './lib/supabase.js'
 import DocumenteBulkImportModal from './DocumenteBulkImportModal.jsx'
 import { compressFileBeforeUpload } from './utils/compressFile'
+import { citesteToate, mesajCitireIncompleta } from './lib/citireCompleta.js'   // audit 26.12.2026 D8: lista completă, nu ultimele 1000
+import { statusDocumentPersonal } from './lib/alerteBirou.js'                   // D8: ziua expirării ca în Alertele din Administrare
+import { aziBucuresti } from './hrDeciziiUtil.js'
 
 // Theme (consistent cu HR.jsx)
 const G = {
@@ -712,6 +715,7 @@ function ModalEditTip({ tip, isNew, onClose, onSaved, showToast }) {
 
 export default function TabDocumentePersonale({ employees, canAccessPersonal, showToast }) {
   const [documente, setDocumente] = useState([])
+  const [eroareLista, setEroareLista] = useState(null)   // D8: citirea completă a picat → lista nu e de încredere, se spune
   const [tipuri, setTipuri] = useState([])
   const [loading, setLoading] = useState(false)
   const [showInactive, setShowInactive] = useState(false)
@@ -731,37 +735,27 @@ export default function TabDocumentePersonale({ employees, canAccessPersonal, sh
   
   const loadAll = async () => {
     setLoading(true)
-    const [docsRes, tipuriRes] = await Promise.all([
-      // Listing — folosim tabelul direct pentru a vedea și inactive (view filtrează activ=true)
-      supabase.from('hr_documente_personale')
+    // Listing — tabelul direct, ca să vedem și inactivele (view-ul filtrează activ=true). Audit 26.12.2026 D8: citire COMPLETĂ pe pagini —
+    // plafonul PostgREST de 1000 lăsa doar cele mai noi 1000 din ~3.400 de documente: acte vechi „dispărute”, „documente obligatorii lipsă”
+    // false, expirări neanunțate. Ordinea veche (uploadat_la desc) se dă în client. O citire picată = listă goală + mesaj, nu listă parțială.
+    let listaDocs = []
+    try {
+      listaDocs = (await citesteToate(() => supabase.from('hr_documente_personale')
         .select('*, tip:hr_documente_personale_tipuri(cod, denumire, categorie, are_expirare), employee:employees(name, functie, departament_hr, cetatenie, cetatenie_secundara)')
-        .is('deleted_at', null)
-        .order('uploadat_la', { ascending: false }),
-      supabase.from('hr_documente_personale_tipuri').select('*').order('ordine'),
-    ])
-    
-    // Flatten join + calc status pe client (consistent cu view-ul)
-    const docs = (docsRes.data || []).map(d => {
+        .is('deleted_at', null)))
+        .sort((a, b) => String(b.uploadat_la || '').localeCompare(String(a.uploadat_la || '')) || b.id - a.id)
+      setEroareLista(null)
+    } catch (e) { setEroareLista(mesajCitireIncompleta('Lista documentelor personale', e)) }
+    const tipuriRes = await supabase.from('hr_documente_personale_tipuri').select('*').order('ordine')
+
+    // Flatten join + calc status pe client (consistent cu view-ul); zilele = ziua României, ca în Alertele din Administrare (zileRamase):
+    // în ziua expirării documentul e „expiră azi”, nu „EXPIRAT” din zori (D8)
+    const azi = aziBucuresti()
+    const docs = listaDocs.map(d => {
       const tip = d.tip || {}
       const emp = d.employee || {}
-      const today = new Date()
-      const exp = d.data_expirare ? new Date(d.data_expirare) : null
-      let status = 'fara_data'
-      let zile = null
-      
-      if (d.fara_expirare || !tip.are_expirare) {
-        status = 'fara_exp'
-      } else if (!exp) {
-        status = 'fara_data'
-      } else {
-        const diffMs = exp - today
-        zile = Math.floor(diffMs / (1000 * 60 * 60 * 24))
-        if (zile < 0) status = 'expirat'
-        else if (zile < 30) status = 'expira_30z'
-        else if (zile < 60) status = 'expira_60z'
-        else status = 'valid'
-      }
-      
+      const { status, zile } = statusDocumentPersonal(d, tip.are_expirare, azi)
+
       return {
         ...d,
         employee_name: emp.name || '—',
@@ -965,6 +959,10 @@ export default function TabDocumentePersonale({ employees, canAccessPersonal, sh
               })}
             </div>}
       </div>
+
+      {eroareLista && <div style={{padding:'10px 14px', marginBottom:14, background:G.redDim, border:`1px solid ${G.red}55`, borderRadius:8, fontSize:12, color:G.red}}>
+        ⚠ {eroareLista} Lista și cifrele de mai jos NU sunt complete. <button onClick={loadAll} style={{marginLeft:8, padding:'3px 10px', fontSize:11, background:G.surface, color:G.text, border:`1px solid ${G.border}`, borderRadius:6, cursor:'pointer'}}>↻ Reîncarcă</button>
+      </div>}
 
       {/* KPI Bar */}
       <div style={{display:'grid', gridTemplateColumns:'repeat(auto-fit, minmax(170px, 1fr))', gap:12, marginBottom:14}}>

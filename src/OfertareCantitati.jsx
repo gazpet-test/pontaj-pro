@@ -11,6 +11,7 @@ import { useState, useEffect } from 'react'
 import { supabase } from './lib/supabase.js'
 import { aplicaRegulaAprobare, aplicaRegulaUnitate, citestePaginat, descrieSchimbari, referinteDinIstoric } from './ofertareCantitatiInvalidare.js'
 import { ruleazaExtragere, mesajExtragere, reluareDupa } from './ofertareExtragereCantitati.js'
+import { citesteToate, ordineCantitati, mesajCitireIncompleta } from './lib/citireCompleta.js'   // audit 26.12.2026 D3
 
 const G = {
   bg:'#0D1117', surface:'#161B22', card:'#1C2128', border:'#30363D', border2:'#21262D',
@@ -48,14 +49,20 @@ export default function CantitatiPanel({ licitatii, profile, showToast, initialL
 
   const load = async () => {
     if (!licId) return
-    const [{ data: c }, { count: nq }] = await Promise.all([
-      // .limit explicit: fără el PostgREST taie tăcut la 1000 de rânduri, iar Domnești
-      // are 1069 de poziții — 69 dispăreau din ecran fără niciun semn.
-      supabase.from('ofertare_cantitati').select('*').eq('licitatie_id', licId).order('ordine', { nullsFirst: false }).order('id').limit(20000),
-      supabase.from('ofertare_clarificari').select('id', { count: 'exact', head: true }).eq('licitatie_id', licId),
-    ])
-    // _orig = rândul cum e în BD (regula aprobării compară cu el; updated_at = garda de concurență)
-    setCant((c || []).map(x => ({ ...x, _orig: x }))); setNrClar(nq ?? 0)
+    try {
+      const [c, { count: nq, error: eClar }] = await Promise.all([
+        // audit 26.12.2026 D3: citire COMPLETĂ pe pagini — plafonul PostgREST de 1000 nu ține cont de .limit(20000): Domnești are 1069
+        // de poziții și 69 lipseau din ecran (dar apăreau în Grafic / Propunere, care citesc paginat). Ordinea veche (ordine, NULL la sfârșit,
+        // apoi id) se dă în client.
+        citesteToate(() => supabase.from('ofertare_cantitati').select('*').eq('licitatie_id', licId)),
+        supabase.from('ofertare_clarificari').select('id', { count: 'exact', head: true }).eq('licitatie_id', licId),
+      ])
+      if (eClar) throw eClar
+      // _orig = rândul cum e în BD (regula aprobării compară cu el; updated_at = garda de concurență)
+      setCant(c.sort(ordineCantitati).map(x => ({ ...x, _orig: x }))); setNrClar(nq ?? 0)
+    } catch (e) {   // L18: eroare ≠ listă goală — lista rămâne „se încarcă”, omul vede mesajul și reîncarcă
+      setCant(null); setNrClar(null); showToast?.(mesajCitireIncompleta('Lista de cantități', e), 'error')
+    }
   }
   useEffect(() => { load() }, [licId])
 
