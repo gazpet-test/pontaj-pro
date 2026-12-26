@@ -27,7 +27,7 @@ function facebook(over: Record<string, Raspuns> = {}) {
     'GET /v22.0/me/permissions': () => ok({ data: [{ permission: 'pages_manage_posts', status: 'granted' }, { permission: 'pages_read_engagement', status: 'granted' }] }),
     'POST /v22.0/pg/photos': () => ok({ id: `ph${Math.random().toString(36).slice(2, 7)}` }),
     'POST /v22.0/pg/feed': () => ok({ id: 'pg_123' }),
-    'GET /v22.0/pg_123': () => ok({ permalink_url: 'https://fb.test/p/123' }),
+    'GET /v22.0/pg_123': () => ok({ permalink_url: 'https://www.facebook.com/p/123' }),
     'POST /v22.0/pg/videos': () => ok({ id: 'v1' }),
     'GET /v22.0/v1': () => ok({ status: { video_status: 'processing', publishing_phase: { status: 'not_started' } }, permalink_url: '/pg/videos/v1/' }),
     'GET /v22.0/pg/posts': () => ok({ data: [] }),
@@ -36,7 +36,7 @@ function facebook(over: Record<string, Raspuns> = {}) {
   const harta = { ...implicit, ...over }
   return (url: URL, init: { method?: string }) => {
     if (url.hostname !== 'graph.facebook.com') return url.hostname === 'api.anthropic.com' ? ok({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'Text AI' }] }) : null
-    const r = harta[`${init.method || 'GET'} ${url.pathname}`]
+    const r = harta[`${init.method || 'GET'} ${url.pathname}`] ?? harta[`${init.method || 'GET'} *`]
     if (!r) throw new TypeError(`Facebook simulat: cale neprevăzută ${init.method} ${url.pathname}`)
     return typeof r === 'function' ? r() : r
   }
@@ -87,7 +87,7 @@ Deno.test('poze: reușită → publicata, o singură cerere /feed, id de încerc
   assert.equal(r.status, 200, JSON.stringify(r.j)); assert.equal(r.j.stare, 'publicata'); assert.equal(r.j.poze, 2)
   assert.equal(apeluri(j, 'POST /v22.0/pg/feed'), 1); assert.equal(apeluri(j, 'POST /v22.0/pg/photos'), 2)
   const p = post(10)
-  assert.equal(p.status, 'publicata'); assert.equal(p.fb_post_id, 'pg_123'); assert.equal(p.fb_permalink, 'https://fb.test/p/123')
+  assert.equal(p.status, 'publicata'); assert.equal(p.fb_post_id, 'pg_123'); assert.equal(p.fb_permalink, 'https://www.facebook.com/p/123')
   assert.equal(p.publicat_de, 'u-apr'); assert.match(String(p.publicare_incercare), /^[0-9a-f-]{36}$/)
   // pozele șantierului vin din rapoarte-zilnice
   assert.ok(j.storage.every((s) => s.bucket === 'rapoarte-zilnice'))
@@ -101,6 +101,29 @@ Deno.test('poze: refuz CLAR de la Facebook la /feed (400) → eroare, se poate r
   const r = await corp(await publica(10))
   assert.equal(r.j.stare, 'eroare'); assert.equal(post(10).status, 'eroare'); assert.match(post(10).eroare, /Invalid parameter/)
   assert.equal(apeluri(j, 'POST /v22.0/pg/feed'), 1)
+})
+
+// r1 Jakarinos P1-1: un 4xx fără cod determinist din lista albă NU dovedește că nu s-a publicat
+Deno.test('poze: 4xx fără refuz determinist (fără cod, cod tranzitoriu, limită de apeluri, is_transient) → de_verificat', async () => {
+  for (const [nume, rasp] of [
+    ['eroare text', () => ok({ error: 'gateway' }, 400)],
+    ['obiect fără cod', () => ok({ error: { message: 'x' } }, 400)],
+    ['cod necunoscut 1', () => ok({ error: { message: 'An unknown error', code: 1 } }, 400)],
+    ['limită de apeluri 4', () => ok({ error: { message: 'Application request limit reached', code: 4 } }, 400)],
+    ['cod 100 dar tranzitoriu', () => ok({ error: { message: 'x', code: 100, is_transient: true } }, 400)],
+    ['cod ca text', () => ok({ error: { message: 'x', code: '100' } }, 400)],
+    ['429', () => ok({ error: { message: 'Too many', code: 32 } }, 429)],
+  ] as [string, () => Response][]) {
+    const j = pregateste(baza({ extern: facebook({ 'POST /v22.0/pg/feed': rasp }) }))
+    const r = await corp(await publica(10))
+    assert.equal(r.j.stare, 'de_verificat', nume); assert.equal(post(10).status, 'de_verificat', nume)
+    assert.equal(apeluri(j, 'POST /v22.0/pg/feed'), 1, nume)
+  }
+  // refuzurile deterministe din lista albă → eroare
+  for (const cod of [10, 100, 190, 200, 368, 506]) {
+    pregateste(baza({ extern: facebook({ 'POST /v22.0/pg/feed': () => ok({ error: { message: `refuz ${cod}`, code: cod } }, 400) }) }))
+    assert.equal((await corp(await publica(10))).j.stare, 'eroare', String(cod))
+  }
 })
 
 Deno.test('poze: timp depășit la /feed → de_verificat (NU eroare), al doilea click = 409 fără nicio cerere la Facebook', async () => {
@@ -217,20 +240,73 @@ Deno.test('clip: „Verifică acum” → gata → publicata cu linkul complet; 
   r = await corp(await h(cerere({ actiune: 'verifica', postare_id: 20 }, bearer('tok-apr'))))
   assert.equal(r.j.stare, 'eroare'); assert.match(post(20).eroare, /codec/)
 })
-Deno.test('clip: timp depășit la /videos → de_verificat; verificarea găsește clipul după text → fără a doua trimitere', async () => {
-  const s = baza({ extern: facebook({ 'POST /v22.0/pg/videos': timeout }) })
-  let j = pregateste(s)
+const oraGraph = (iso: string, plusMs: number) => new Date(Date.parse(iso) + plusMs).toISOString().replace(/\.\d+Z$/, '+0000')
+// r1 Jakarinos P1-2: textul + ora dau doar CANDIDAȚI; legarea o face omul („confirma”), cu re-căutare pe server
+Deno.test('clip: timp depășit la /videos → de_verificat; „verifica” arată candidatul FĂRĂ să-l lege; „confirma” îl leagă, fără a doua trimitere', async () => {
+  let j = pregateste(baza({ extern: facebook({ 'POST /v22.0/pg/videos': timeout }) }))
   assert.equal((await corp(await publica(20))).j.stare, 'de_verificat')
   const inceput = post(20).publicare_inceput_la
   // a doua stare a lumii: Facebook a primit totuși clipul
-  const sub = tabele()
-  j = pregateste({ ...baza(), tabele: sub, extern: facebook({
-    'GET /v22.0/pg/videos': () => ok({ data: [{ id: 'v9', description: 'Sarbatori fericite!', created_time: new Date(Date.parse(inceput) + 5000).toISOString().replace('Z', '+0000').replace(/\.\d+/, ''), permalink_url: '/pg/videos/v9/' }] }),
-    'GET /v22.0/v9': () => ok({ status: { video_status: 'ready', publishing_phase: { status: 'complete' } }, permalink_url: '/pg/videos/v9/' }),
-  }) })
-  const r = await corp(await h(cerere({ actiune: 'verifica', postare_id: 20 }, bearer('tok-apr'))))
-  assert.equal(r.j.stare, 'publicata', JSON.stringify(r.j)); assert.equal(post(20).fb_video_id, 'v9')
+  const lume = facebook({
+    'GET /v22.0/pg/videos': () => ok({ data: [{ id: '9009', description: 'Sarbatori fericite!', created_time: oraGraph(inceput, 5000), permalink_url: '/pg/videos/9009/' }] }),
+    'GET /v22.0/9009': () => ok({ status: { video_status: 'ready', publishing_phase: { status: 'complete' } }, permalink_url: '/pg/videos/9009/' }),
+  })
+  j = pregateste({ ...baza(), tabele: tabele(), extern: lume })
+  let r = await corp(await h(cerere({ actiune: 'verifica', postare_id: 20 }, bearer('tok-apr'))))
+  assert.equal(r.j.stare, 'de_verificat', JSON.stringify(r.j)); assert.equal(post(20).status, 'de_verificat')
+  assert.deepEqual(r.j.candidati.map((c: any) => [c.id, c.legata_de, c.permalink]), [['9009', null, 'https://www.facebook.com/pg/videos/9009/']])
+  r = await corp(await h(cerere({ actiune: 'confirma', postare_id: 20, fb_id: '9009' }, bearer('tok-apr'))))
+  assert.equal(r.j.stare, 'publicata', JSON.stringify(r.j)); assert.equal(post(20).fb_video_id, '9009'); assert.equal(post(20).status, 'publicata')
   assert.equal(apeluri(j, 'POST /v22.0/pg/videos'), 0)
+  // un id care nu e printre candidați (sau nu are forma unui id Graph) → refuz, nimic schimbat
+  j = pregateste({ ...baza(), tabele: tabele(), extern: lume })
+  Object.assign(post(20), { status: 'de_verificat', fb_video_id: null, fb_post_id: null })
+  for (const fb_id of ['8008', 'javascript:x', '']) {
+    const rr = await corp(await h(cerere({ actiune: 'confirma', postare_id: 20, fb_id }, bearer('tok-apr'))))
+    assert.ok(rr.status === 409 || rr.status === 400, fb_id); assert.equal(post(20).status, 'de_verificat', fb_id)
+  }
+})
+Deno.test('A publicată, B (același text) cu răspuns neclar: postarea lui A apare la B ca „deja legată” și NU se poate confirma pe B', async () => {
+  const s = baza()
+  Object.assign(s.tabele.marketing_postari[0], { status: 'publicata', text_postare: 'Acelasi text', fb_post_id: '111_222', publicat_la: T0 })
+  s.tabele.marketing_postari.push({ ...baza0, id: 11, tip: 'santier', site_id: 7, status: 'de_verificat', text_postare: 'Acelasi text', poze: ['r/3.jpg'],
+    publicare_incercare: 'i-b', publicare_inceput_la: '2026-12-01T10:01:00+00:00', eroare: 'neclar' })
+  s.extern = facebook({ 'GET /v22.0/pg/posts': () => ok({ data: [{ id: '111_222', message: 'Acelasi text', created_time: '2026-12-01T10:00:30+0000', permalink_url: 'https://www.facebook.com/111/posts/222' }] }) })
+  pregateste(s)
+  let r = await corp(await h(cerere({ actiune: 'verifica', postare_id: 11 }, bearer('tok-apr'))))
+  assert.equal(r.j.candidati[0].legata_de, 10); assert.match(r.j.mesaj, /Nu am găsit/)
+  r = await corp(await h(cerere({ actiune: 'confirma', postare_id: 11, fb_id: '111_222' }, bearer('tok-apr'))))
+  assert.equal(r.status, 409); assert.equal(post(11).status, 'de_verificat'); assert.equal(post(11).fb_post_id, null)
+})
+Deno.test('confirma: viewer / editor neaprobator → 403; postare care nu e „de verificat” → 409', async () => {
+  for (const t of ['tok-viewer', 'tok-editor']) {
+    pregateste(baza())
+    assert.equal((await corp(await h(cerere({ actiune: 'confirma', postare_id: 10, fb_id: '1' }, bearer(t))))).status, 403, t)
+  }
+  pregateste(baza())
+  assert.equal((await corp(await h(cerere({ actiune: 'confirma', postare_id: 10, fb_id: '1' }, bearer('tok-apr'))))).status, 409)
+})
+// r1 Jakarinos P2-4: rezultatul unei încercări vechi nu rămâne pe rând
+Deno.test('reîncercare cu poze după un clip refuzat la prelucrare: id-ul vechi de clip și statisticile vechi se golesc', async () => {
+  const s = baza(); Object.assign(s.tabele.marketing_postari[2], { fb_video_id: '7007', fb_post_id: '7007', fb_permalink: 'https://www.facebook.com/x', fb_reach: 9, publicat_la: T0 })
+  pregateste(s)
+  assert.equal((await corp(await publica(21))).j.stare, 'publicata')
+  const p = post(21)
+  assert.equal(p.fb_video_id, null); assert.equal(p.fb_post_id, 'pg_123'); assert.equal(p.fb_reach, null)
+})
+// r1 Jakarinos P2-5: rotația — un clip verificat fără rezultat trece la coada listei, al 21-lea ajunge la rând
+Deno.test('cron: peste 20 de clipuri în prelucrare → al doilea tick le verifică pe cele rămase (rotație pe updated_at)', async () => {
+  const s = baza()
+  for (let i = 0; i < 21; i++) {
+    s.tabele.marketing_postari.push({ ...baza0, id: 100 + i, tip: 'libera', site_id: null, titlu: 't', status: 'in_procesare', text_postare: 'x', poze: [], clip: CLIP,
+      fb_video_id: `vv${i}`, fb_post_id: `vv${i}`, publicare_incercare: `i-${i}`, publicare_inceput_la: T0, updated_at: `2026-12-01T09:${String(10 + i).padStart(2, '0')}:00+00:00` })
+  }
+  s.extern = facebook({ 'GET *': () => ok({ status: { video_status: 'processing' } }) })
+  pregateste(s)
+  let r = await corp(await h(cerere({ actiune: 'publica_programate' }, CRON)))
+  assert.equal(r.j.verificate.length, 20); assert.equal(r.j.verificate.some((v: any) => v.id === 120), false)
+  r = await corp(await h(cerere({ actiune: 'publica_programate' }, CRON)))
+  assert.equal(r.j.verificate.some((v: any) => v.id === 120), true, 'al 21-lea clip e verificat la al doilea tick')
 })
 Deno.test('de_verificat negăsit pe pagină → rămâne de_verificat (decide omul), nimic trimis', async () => {
   const s = baza(); Object.assign(s.tabele.marketing_postari[0], { status: 'de_verificat', publicare_incercare: 'i-2', publicare_inceput_la: T0, eroare: 'x' })
@@ -310,8 +386,11 @@ Deno.test('verifica / publica: viewer și editor neaprobator → 403 fără Face
   const d = (o: Partial<Drepturi>): Drepturi => ({ cron: false, owner: false, nivel: null, aprobator: false, ...o })
   assert.equal(decideActiune('verifica', d({ nivel: 'editor', aprobator: true })).ok, true)
   assert.equal(decideActiune('verifica', d({ cron: true })).ok, false)
-  assert.equal(raspunsSigurRefuzat(400, true), true); assert.equal(raspunsSigurRefuzat(400, false), false)
-  assert.equal(raspunsSigurRefuzat(500, true), false); assert.equal(raspunsSigurRefuzat(200, true), false)
+  assert.equal(raspunsSigurRefuzat(400, { code: 100 }), true); assert.equal(raspunsSigurRefuzat(403, { code: 230 }), true)
+  assert.equal(raspunsSigurRefuzat(400, {}), false); assert.equal(raspunsSigurRefuzat(400, 'gateway'), false); assert.equal(raspunsSigurRefuzat(400, null), false)
+  assert.equal(raspunsSigurRefuzat(400, [{ code: 100 }]), false); assert.equal(raspunsSigurRefuzat(400, { code: 100.5 }), false)
+  assert.equal(raspunsSigurRefuzat(500, { code: 100 }), false); assert.equal(raspunsSigurRefuzat(200, { code: 100 }), false)
+  assert.equal(decideActiune('confirma', d({ nivel: 'editor', aprobator: true })).ok, true); assert.equal(decideActiune('confirma', d({ nivel: 'viewer', aprobator: true })).ok, false)
 })
 
 // ── mutanți: fiecare apărare scoasă face să pice cazul ei ──
@@ -323,7 +402,7 @@ Deno.test('mutanți: fără condiția de rezervare / timpul depășit tratat ca 
     for (const r of rs) await r.body?.cancel()
     assert.equal(apeluri(j, 'POST /v22.0/pg/feed'), 2, 'mutantul fără rezervare publică de două ori')
   })
-  await cuSursaModificata(ENTRY, [['raspunsSigurRefuzat(r.status, !!j?.error)', 'true']], async (u) => {
+  await cuSursaModificata(ENTRY, [['raspunsSigurRefuzat(r.status, j?.error)', 'true']], async (u) => {
     const hm = await incarcaEntrypoint(u, { ANTHROPIC_API_KEY: 'cheie-ai-test' })
     pregateste(baza({ extern: facebook({ 'POST /v22.0/pg/feed': () => ok({ error: { message: 'x', code: 1 } }, 500) }) }))
     await (await hm(cerere({ actiune: 'publica', postare_id: 10 }, bearer('tok-apr')))).body?.cancel()
@@ -341,5 +420,38 @@ Deno.test('mutanți: fără condiția de rezervare / timpul depășit tratat ca 
     pregateste(baza({ extern: facebook({ 'POST /v22.0/pg/videos': timeout }) }))
     await (await hm(cerere({ actiune: 'publica', postare_id: 20 }, bearer('tok-apr')))).body?.cancel()
     assert.equal(post(20).status, 'eroare', 'mutantul trece clipul cu timp depășit în eroare')
+  })
+})
+Deno.test('mutanți r1: confirmare fără verificarea legăturii / rezervare fără golirea rezultatului vechi / verificare fără rotație', async () => {
+  await cuSursaModificata(ENTRY, [['const c = cand.find((x) => x.id === fbId && x.legata_de == null);', 'const c = cand.find((x) => x.id === fbId);']], async (u) => {
+    const hm = await incarcaEntrypoint(u, { ANTHROPIC_API_KEY: 'cheie-ai-test' })
+    const s = baza()
+    Object.assign(s.tabele.marketing_postari[0], { status: 'publicata', text_postare: 'Acelasi text', fb_post_id: '111_222', publicat_la: T0 })
+    s.tabele.marketing_postari.push({ ...baza0, id: 11, tip: 'santier', site_id: 7, status: 'de_verificat', text_postare: 'Acelasi text', poze: ['r/3.jpg'],
+      publicare_incercare: 'i-b', publicare_inceput_la: '2026-12-01T10:01:00+00:00', eroare: 'neclar' })
+    s.extern = facebook({ 'GET /v22.0/pg/posts': () => ok({ data: [{ id: '111_222', message: 'Acelasi text', created_time: '2026-12-01T10:00:30+0000', permalink_url: 'https://www.facebook.com/111/posts/222' }] }) })
+    pregateste(s)
+    await (await hm(cerere({ actiune: 'confirma', postare_id: 11, fb_id: '111_222' }, bearer('tok-apr')))).body?.cancel()
+    assert.equal(post(11).fb_post_id, '111_222', 'mutantul leagă postarea lui A de B')
+  })
+  await cuSursaModificata(ENTRY, [['updated_at: acum, ...fara })', 'updated_at: acum })']], async (u) => {
+    const hm = await incarcaEntrypoint(u, { ANTHROPIC_API_KEY: 'cheie-ai-test' })
+    const s = baza(); Object.assign(s.tabele.marketing_postari[2], { fb_video_id: '7007', fb_reach: 9 })
+    pregateste(s)
+    await (await hm(cerere({ actiune: 'publica', postare_id: 21 }, bearer('tok-apr')))).body?.cancel()
+    assert.equal(post(21).fb_reach, 9, 'mutantul păstrează statisticile încercării vechi')
+  })
+  await cuSursaModificata(ENTRY, [["await cas('in_procesare', {});   // doar updated_at", '//']], async (u) => {
+    const hm = await incarcaEntrypoint(u, { ANTHROPIC_API_KEY: 'cheie-ai-test' })
+    const s = baza()
+    for (let i = 0; i < 21; i++) {
+      s.tabele.marketing_postari.push({ ...baza0, id: 100 + i, tip: 'libera', site_id: null, titlu: 't', status: 'in_procesare', text_postare: 'x', poze: [], clip: CLIP,
+        fb_video_id: `vv${i}`, fb_post_id: `vv${i}`, publicare_incercare: `i-${i}`, publicare_inceput_la: T0, updated_at: `2026-12-01T09:${String(10 + i).padStart(2, '0')}:00+00:00` })
+    }
+    s.extern = facebook({ 'GET *': () => ok({ status: { video_status: 'processing' } }) })
+    pregateste(s)
+    await (await hm(cerere({ actiune: 'publica_programate' }, CRON))).body?.cancel()
+    const r = await corp(await hm(cerere({ actiune: 'publica_programate' }, CRON)))
+    assert.equal(r.j.verificate.some((v: any) => v.id === 120), false, 'mutantul fără rotație nu ajunge la al 21-lea clip')
   })
 })

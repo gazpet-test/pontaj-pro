@@ -100,9 +100,10 @@ BEGIN
   IF pg_temp.mk_amprenta() IS DISTINCT FROM v_dupa THEN
     RAISE EXCEPTION '20270315a revenire: forma Marketing s-a schimbat dupa aplicare (deriva) - nimic schimbat';
   END IF;
-  -- L14 (dupa lock): date scrise dupa aplicare = refuz
-  IF EXISTS (SELECT 1 FROM public.marketing_postari p WHERE p.tip <> 'santier' OR p.status NOT IN ('ciorna', 'aprobata', 'publicata', 'eroare', 'anulata')
-               OR p.clip IS NOT NULL OR p.titlu IS NOT NULL OR p.fb_video_id IS NOT NULL OR p.publicare_incercare IS NOT NULL) THEN
+  -- L14 (dupa lock): date scrise dupa aplicare = refuz; TOATE coloanele noi (orice valoare in afara implicitului = data noua)
+  IF EXISTS (SELECT 1 FROM public.marketing_postari p WHERE p.tip IS DISTINCT FROM 'santier' OR p.status NOT IN ('ciorna', 'aprobata', 'publicata', 'eroare', 'anulata')
+               OR p.titlu IS NOT NULL OR p.clip IS NOT NULL OR p.clip_durata_sec IS NOT NULL OR p.fb_video_id IS NOT NULL
+               OR p.publicare_incercare IS NOT NULL OR p.publicare_inceput_la IS NOT NULL) THEN
     RAISE EXCEPTION '20270315a revenire: exista postari libere / clipuri / incercari de publicare (date noi) - nimic schimbat';
   END IF;
   IF EXISTS (SELECT 1 FROM storage.objects o WHERE o.bucket_id = 'marketing-media') THEN
@@ -141,6 +142,8 @@ DROP POLICY marketing_santiere_citire ON public.marketing_santiere;
 DROP POLICY marketing_santiere_creare ON public.marketing_santiere;
 DROP POLICY marketing_santiere_modificare ON public.marketing_santiere;
 DROP POLICY marketing_aprobatori_citire ON public.marketing_aprobatori;
+DROP INDEX public.marketing_postari_fb_post_id_unic;
+DROP INDEX public.marketing_postari_fb_video_id_unic;
 ALTER TABLE public.marketing_postari
   DROP CONSTRAINT marketing_postari_tip_lista,
   DROP CONSTRAINT marketing_postari_status_lista,

@@ -198,6 +198,10 @@ BEGIN
   IF EXISTS (SELECT 1 FROM public.marketing_postari p WHERE p.site_id IS NULL) THEN
     RAISE EXCEPTION '20270315a: exista % postari fara santier (decizie separata) - nimic schimbat', (SELECT count(*) FROM public.marketing_postari p WHERE p.site_id IS NULL);
   END IF;
+  -- indexul unic nou pe fb_post_id (L16): aceeasi postare Facebook legata de doua randuri = decizie separata, nu o ghicim
+  IF EXISTS (SELECT 1 FROM public.marketing_postari p WHERE p.fb_post_id IS NOT NULL GROUP BY p.fb_post_id HAVING count(*) > 1) THEN
+    RAISE EXCEPTION '20270315a: aceeasi postare Facebook e legata de mai multe randuri - nimic schimbat';
+  END IF;
   PERFORM set_config('gazpet.mk_inainte', pg_temp.mk_amprenta(), true);
   IF public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[] THEN
     RAISE EXCEPTION '20270315a: portile Izometrie nu sunt verzi inainte: %', public.fn_izo_porti_lipsa();
@@ -317,6 +321,9 @@ ALTER TABLE public.marketing_postari
   ADD CONSTRAINT marketing_postari_incercare_forma CHECK (status NOT IN ('in_publicare', 'in_procesare', 'de_verificat')
     OR (publicare_incercare IS NOT NULL AND publicare_inceput_la IS NOT NULL)),
   ADD CONSTRAINT marketing_postari_procesare_video CHECK (status <> 'in_procesare' OR fb_video_id IS NOT NULL);
+-- un rezultat Facebook (postare / clip) se leaga de cel mult o postare din ERP (si la confirmarea omului "aceasta e postarea", L16)
+CREATE UNIQUE INDEX marketing_postari_fb_post_id_unic ON public.marketing_postari (fb_post_id) WHERE fb_post_id IS NOT NULL;
+CREATE UNIQUE INDEX marketing_postari_fb_video_id_unic ON public.marketing_postari (fb_video_id) WHERE fb_video_id IS NOT NULL;
 
 -- --- 4. Regulile pe scriere (trigger INVOKER: deosebeste clientul de server; L07 / L08) -------------------------------------------------------
 -- Erori: 42501 = fara drept / camp al serverului / trecere nepermisa; PT400 = date invalide (santier nepostabil, text gol, fisiere); PT409 =
@@ -338,9 +345,16 @@ BEGIN
     IF NEW.id IS DISTINCT FROM OLD.id THEN
       RAISE EXCEPTION 'MARKETING_CAMP_SERVER' USING ERRCODE = '42501';
     END IF;
-    -- orice cale: continut schimbat pe o postare aprobata (sau aprobare + continut in aceeasi scriere) = aprobarea si programarea cad
-    IF v_continut AND NEW.status = 'aprobata' THEN
-      NEW.status := 'ciorna'; NEW.aprobat_de := NULL; NEW.aprobat_la := NULL; NEW.programat_la := NULL; NEW.programat_de := NULL;
+    -- orice cale (si serverul): continutul se schimba DOAR pe ciorna / eroare / aprobata. Pe o postare aprobata (sau aprobare + continut in
+    -- aceeasi scriere) aprobarea si programarea cad (inapoi in ciorna); continut + orice alta stare noua (ex. pornirea publicarii) = refuz;
+    -- pe o postare in publicare / la Facebook / publicata / anulata continutul nu se mai schimba.
+    IF v_continut THEN
+      IF OLD.status NOT IN ('ciorna', 'eroare', 'aprobata') OR NEW.status NOT IN ('ciorna', 'eroare', 'aprobata') THEN
+        RAISE EXCEPTION 'MARKETING_POSTARE_BLOCATA' USING ERRCODE = 'PT409';
+      END IF;
+      IF OLD.status = 'aprobata' OR NEW.status = 'aprobata' THEN
+        NEW.status := 'ciorna'; NEW.aprobat_de := NULL; NEW.aprobat_la := NULL; NEW.programat_la := NULL; NEW.programat_de := NULL;
+      END IF;
     END IF;
   ELSE
     v_media := NEW.tip = 'libera' AND (cardinality(NEW.poze) > 0 OR NEW.clip IS NOT NULL);

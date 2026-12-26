@@ -53,13 +53,19 @@ Valoarea curentă nu a putut fi citită din sesiunea de cod: de verificat la apl
    - succes la poze → `publicata` (id + link);
    - clip acceptat → `in_procesare` (id-ul clipului); „Verifică acum” sau cron-ul citesc `GET /{video-id}?fields=status,permalink_url`:
      gata → `publicata` cu linkul; eroare de prelucrare → `eroare`;
-   - refuz **clar** de la Facebook (HTTP 4xx cu obiect de eroare) → `eroare` (se poate reaproba);
-   - **fără răspuns clar** după ce cererea finală a plecat (timp depășit, rețea, 5xx, răspuns de necitit) → `de_verificat`:
-     NU se retrimite. „Verifică acum” caută pe pagină o postare / un clip cu exact același text apărut după începutul
-     încercării; găsit → `publicata` / `in_procesare`; negăsit → rămâne `de_verificat` și decide omul („Nu a apărut” =
-     `eroare`, după care se poate aproba din nou).
+   - refuz **determinist** de la Facebook (HTTP 4xx + obiect de eroare cu `code` din lista albă: 10, 100, 102, 104, 190,
+     200–299, 368, 506, fără `is_transient`) → `eroare` (se poate reaproba);
+   - **orice alt răspuns** după ce cererea finală a plecat (timp depășit, rețea, 5xx, corp de necitit, eroare fără cod, cod
+     tranzitoriu / necunoscut, limită de apeluri) → `de_verificat`: NU se retrimite. „Verifică acum” arată **candidații** de pe
+     pagină (exact același text, apăruți în fereastra încercării: −2 min … +60 min), fiecare cu linkul și cu postarea din ERP de
+     care e deja legat; nu leagă nimic singur. Omul deschide linkul și apasă „Da, asta e” (acțiunea `confirma`: candidatul se
+     caută din nou pe server și nu poate fi deja legat de alt rând) sau „Nu a apărut” (= `eroare`, apoi se poate aproba din nou).
    - o încercare rămasă `in_publicare` peste 15 minute (funcția oprită la jumătate) trece în `de_verificat` la verificare.
-5. Fiecare scriere după rezervare e condiționată de id-ul încercării (o încercare veche nu poate suprascrie una nouă).
+5. Fiecare scriere după rezervare e condiționată de id-ul încercării (o încercare veche nu poate suprascrie una nouă); rezervarea
+   golește rezultatul unei încercări vechi (id-uri Facebook, link, statistici).
+6. Baza are index unic pe `fb_post_id` și pe `fb_video_id`: o postare / un clip de pe pagină se leagă de cel mult un rând.
+7. Cron-ul verifică întâi clipurile verificate cel mai demult (o verificare fără rezultat mută `updated_at`), deci niciun clip nu
+   rămâne ignorat; o eroare de citire se raportează (nu „nimic de verificat”).
 
 ## Facebook (Graph v22.0) — de confirmat în documentația Meta
 

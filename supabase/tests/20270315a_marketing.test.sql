@@ -245,6 +245,16 @@ SELECT pg_temp.egal(pg_temp.upd('p2', 'text_postare = ''scris de server'''), '1'
 SELECT pg_temp.ca(NULL, 'postgres');
 SELECT pg_temp.egal(pg_temp.col('p2', 'status') || '/' || coalesce(pg_temp.col('p2', 'aprobat_de'), '-') || '/' || coalesce(pg_temp.col('p2', 'programat_la'), '-'),
   'ciorna/-/-', 'S si pe calea serverului aprobarea si programarea cad');
+-- r1 Jakarinos P1-3: serverul nu schimba continutul si nu porneste publicarea in aceeasi scriere (aprobarea veche nu acopera textul nou)
+SELECT pg_temp.cu(5);
+SELECT pg_temp.egal(pg_temp.upd('p2', 'status = ''aprobata'''), '1', 'S reaprobata (4)');
+SELECT pg_temp.ca(NULL, 'service_role');
+SELECT pg_temp.egal(pg_temp.upd('p2', 'text_postare = ''alt text'', status = ''in_publicare'', publicare_incercare = ''e315a000-0000-4000-8000-0000000000ab'', publicare_inceput_la = now()'),
+  'EROARE PT409', 'S serverul: continut + pornirea publicarii in aceeasi scriere = refuz');
+SELECT pg_temp.ca(NULL, 'postgres');
+SELECT pg_temp.egal(pg_temp.col('p2', 'status') || '/' || pg_temp.col('p2', 'text_postare'), 'aprobata/scris de server', 'S refuzul n-a schimbat nimic');
+SELECT pg_temp.cu(4);
+SELECT pg_temp.egal(pg_temp.upd('p2', 'status = ''ciorna'''), '1', 'S inapoi in ciorna (4)');
 -- (E6) inapoi in ciorna (payload: status ciorna, programat_la null)
 SELECT pg_temp.cu(5);
 SELECT pg_temp.egal(pg_temp.upd('p2', 'status = ''aprobata'''), '1', 'E6 reaprobata');
@@ -274,6 +284,7 @@ SELECT pg_temp.egal(pg_temp.upd('p2', 'status = ''in_publicare'''), 'EROARE 2351
 SELECT pg_temp.egal(pg_temp.upd('p2', 'status = ''in_publicare'', publicare_incercare = ''e315a000-0000-4000-8000-0000000000aa'', publicare_inceput_la = now()'), '1',
   'B serverul porneste publicarea');
 SELECT pg_temp.egal(pg_temp.upd('p2', 'status = ''inventata'''), 'EROARE 23514', 'B stare in afara listei = refuz');
+SELECT pg_temp.egal(pg_temp.upd('p2', 'text_postare = ''server in publicare'''), 'EROARE PT409', 'B in publicare: nici serverul nu schimba textul');
 SELECT pg_temp.cu(5);
 SELECT pg_temp.egal(pg_temp.upd('p2', 'text_postare = ''in timpul publicarii'''), 'EROARE PT409', 'B in publicare: textul nu se schimba');
 SELECT pg_temp.egal(pg_temp.upd('p2', 'status = ''ciorna'''), 'EROARE PT409', 'B in publicare: nu se intoarce in ciorna');
@@ -289,7 +300,11 @@ SELECT pg_temp.egal(pg_temp.upd('p2', 'status = ''eroare'''), '1', 'B AE confirm
 SELECT pg_temp.ca(NULL, 'postgres');
 SELECT pg_temp.egal(pg_temp.col('p2', 'status') || '/' || pg_temp.col('p2', 'eroare'), 'eroare/Verificat de om: postarea nu a aparut pe pagina.', 'B mesajul pus de server');
 SELECT pg_temp.ca(NULL, 'service_role');
-SELECT pg_temp.egal(pg_temp.upd('p2', 'status = ''publicata'', fb_post_id = ''1_2'', publicat_la = now()'), '1', 'B serverul marcheaza publicata');
+SELECT pg_temp.egal(pg_temp.upd('p2', 'status = ''publicata'', fb_post_id = ''315000_1'', publicat_la = now()'), '1', 'B serverul marcheaza publicata');
+-- r1 Jakarinos P1-2 / L16: aceeasi postare / acelasi clip Facebook nu se leaga de doua randuri
+SELECT pg_temp.egal(pg_temp.upd('p1', 'fb_post_id = ''315000_1'''), 'EROARE 23505', 'B acelasi id Facebook pe alt rand = refuz (unic)');
+SELECT pg_temp.egal(pg_temp.upd('p2', 'fb_video_id = ''v_unic'''), '1', 'B id de clip pe un rand');
+SELECT pg_temp.egal(pg_temp.upd('p1', 'fb_video_id = ''v_unic'''), 'EROARE 23505', 'B acelasi clip pe alt rand = refuz (unic)');
 SELECT pg_temp.cu(1);
 SELECT pg_temp.egal(pg_temp.upd('p2', 'text_postare = ''dupa publicare'''), 'EROARE PT409', 'B publicata: nici owner-ul nu schimba textul');
 SELECT pg_temp.egal(pg_temp.upd('p2', 'fb_post_id = NULL'), 'EROARE PT409', 'B publicata: legatura cu Facebook nu se sterge din client');
