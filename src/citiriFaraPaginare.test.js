@@ -5,7 +5,7 @@
 // (fiecare intrare = fișier + tabel + semnătura exactă a lanțului + motiv). O citire nouă nepaginată pe un tabel mare pică testul.
 // Scanerul: scripts/citiriNepaginate.mjs (`node scripts/citiriNepaginate.mjs` = inventarul complet, cu clasificarea fiecărei citiri).
 import { describe, it, expect } from 'vitest'
-import { citiriNepaginate, lantDeLa, clasifica, normalizeaza, TABELE_MARI } from '../scripts/citiriNepaginate.mjs'
+import { citiriNepaginate, lantDeLa, clasifica, normalizeaza, inAjutor, TABELE_MARI } from '../scripts/citiriNepaginate.mjs'
 import { LISTA_ALBA } from './citiriFaraPaginareListaAlba.js'
 
 const permis = (c, intrare) => intrare.fisier === c.fisier && (intrare.tabel === '*' || (intrare.tabel === c.tabel && intrare.semn === c.semn))
@@ -25,6 +25,22 @@ describe('citiri fără paginare pe tabelele mari (plafonul PostgREST de 1000 de
     expect(clasifica(".from('t').insert({ a: 1 }).select()", '')).toBe('scriere')
     expect(clasifica(".from('t').select('*').order('x')", 'const { data } = await supabase')).toBe('nepaginat')
     expect(TABELE_MARI).toContain('pontaj_records')
+  })
+
+  it('„paginat prin ajutor” doar dacă .from stă ÎN apelul ajutorului; un ajutor chemat și închis mai devreme în același enunț nu contează (review r1 P2)', () => {
+    expect(inAjutor('const r = await citesteToate(() => supabase')).toBe(true)
+    expect(inAjutor('const r = await citesteToateRange(() => supabase.from("x").select("a")')).toBe(true)   // alt .from, tot în ajutor
+    expect(inAjutor('const a = await citesteToate(() => q(1)), b = await supabase')).toBe(false)      // ajutorul s-a închis
+    expect(inAjutor('const r = await altceva(() => supabase')).toBe(false)
+    expect(clasifica(".from('t').select('*')", 'const a = await citesteToate(() => q(1)), b = await supabase')).toBe('nepaginat')
+  })
+
+  it('LIMITE documentate (teste negative): ce scanerul NU vede — tabel din variabilă, .rpc, listă de id-uri oricât de mare', () => {
+    // tabelul dintr-o variabilă nu e găsit deloc (RE_FROM cere literal) — garda e o plasă, nu o dovadă
+    const text = "const t = 'pontaj_records'; const { data } = await supabase.from(t).select('*')"
+    expect([...text.matchAll(/\.from\(\s*['"]([A-Za-z_][\w]*)['"]\s*\)/g)]).toHaveLength(0)
+    // .in('id', ids) e „delimitat” indiferent de mărimea listei (peste 1000 de id-uri ar fi și ea plafonată — se trimite pe bucăți)
+    expect(clasifica(".from('t').select('*').in('id', ids)", '')).toBe('delimitat')
   })
 
   it('nicio citire nepaginată pe un tabel mare în afara listei albe', () => {

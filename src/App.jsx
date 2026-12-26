@@ -1491,9 +1491,11 @@ function DashboardPage() {
     // Angajati fara pontaj 3 zile LUCRĂTOARE consecutive — audit 26.12.2026 D2: se merge înapoi peste weekend și peste sărbătorile legale
     // din calendar_days (alerta veche se calcula doar joi–sâmbătă și număra sărbătorile ca absențe)
     try {
-      const { data: libere, error: eLib } = await supabase.from('calendar_days').select('date,type').gte('date', adunaZile(azi, -30)).lt('date', azi)
+      // fereastra calendarului = cât merge înapoi căutarea (60 de zile), ca o sărbătoare din afara ei să nu treacă drept zi lucrătoare
+      const { data: libere, error: eLib } = await supabase.from('calendar_days').select('date,type').gte('date', adunaZile(azi, -60)).lt('date', azi)
       if (eLib) throw eLib
-      const last3 = zileLucratoareInapoi(azi, 3, new Set((libere||[]).filter(d=>d.type==='legal').map(d=>d.date)))
+      const last3 = zileLucratoareInapoi(azi, 3, new Set((libere||[]).filter(d=>d.type==='legal').map(d=>d.date)), 60)
+      if (last3.length < 3) throw new Error('nu s-au găsit 3 zile lucrătoare în ultimele 60 de zile')
       const last3Recs = await citesteToate(() => supabase.from('pontaj_records').select('id,employee_id,date,check_in,norma').in('date',last3).in('employee_id',empIds))
       setAbsent3(absentiInZilele(emps, last3Recs, last3))
     } catch (e) { setAbsent3([]); erori.push(mesajCitireIncompleta('Pontajul ultimelor 3 zile lucrătoare', e)) }
@@ -1526,9 +1528,11 @@ function DashboardPage() {
     // Contracte care expiră în 30 de zile SAU deja expirate (angajat încă activ) — superadmin + contabilitate + hr.
     // Audit 26.12.2026 D13: alerta veche uita contractul a doua zi după expirare și arăta și oamenii plecați (contracteDeAlertat filtrează activii).
     if(profile?.is_owner === true || ['contabilitate','hr'].includes(profile?.role)){
-      const {data:expiring, error:eExp}=await supabase.from('employee_salaries').select('*,employees(name,active)').not('contract_expiry','is',null).lte('contract_expiry',adunaZile(azi, 30))
-      if (eExp) { setExpiringContracts([]); erori.push(mesajCitireIncompleta('Contractele cu termen', eExp)) }
-      else setExpiringContracts(contracteDeAlertat(expiring, azi))
+      // citire paginată (un rând pe angajat, dar numărul total nu e garantat sub plafon — review #1530 r1 P2)
+      try {
+        const expiring = await citesteToate(() => supabase.from('employee_salaries').select('*,employees(name,active)').not('contract_expiry','is',null).lte('contract_expiry',adunaZile(azi, 30)))
+        setExpiringContracts(contracteDeAlertat(expiring, azi))
+      } catch (eExp) { setExpiringContracts([]); erori.push(mesajCitireIncompleta('Contractele cu termen', eExp)) }
     }
     setPanouErori(erori)
   }
@@ -4517,6 +4521,8 @@ function ReportsPage() {
 
   const loadReport=async()=>{
     setLoad(true)
+    // review #1530 r1 P1: raportul vechi se golește ÎNAINTE de citire — o citire picată / filtre schimbate nu lasă exportul Brut activ pe datele lunii trecute
+    setData([]); setDetailed([])
     const {y,m,from,to,days}=getRange()
     
     // 1. Fetch TOATE pontaj_records în perioada (paginat) — INVERSARE LOGICĂ

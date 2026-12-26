@@ -7,7 +7,7 @@
 // Regula fluxului (Razvan, 28.08): tranșa 1 RFQ pe cantitățile certe,
 // tranșa 2 după răspunsurile la clarificări.
 // ════════════════════════════════════════════════════════════════
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { supabase } from './lib/supabase.js'
 import { aplicaRegulaAprobare, aplicaRegulaUnitate, citestePaginat, descrieSchimbari, referinteDinIstoric } from './ofertareCantitatiInvalidare.js'
 import { ruleazaExtragere, mesajExtragere, reluareDupa } from './ofertareExtragereCantitati.js'
@@ -47,8 +47,12 @@ export default function CantitatiPanel({ licitatii, profile, showToast, initialL
     }
   }, [licitatii])
 
+  // generația încărcării: răspunsul unei licitații părăsite între timp nu suprascrie lista celei curente (review #1530 r1 P2)
+  const genLoad = useRef(0)
   const load = async () => {
     if (!licId) return
+    const g = ++genLoad.current
+    setCant(null); setNrClar(null)
     try {
       const [c, { count: nq, error: eClar }] = await Promise.all([
         // audit 26.12.2026 D3: citire COMPLETĂ pe pagini — plafonul PostgREST de 1000 nu ține cont de .limit(20000): Domnești are 1069
@@ -58,18 +62,22 @@ export default function CantitatiPanel({ licitatii, profile, showToast, initialL
         supabase.from('ofertare_clarificari').select('id', { count: 'exact', head: true }).eq('licitatie_id', licId),
       ])
       if (eClar) throw eClar
+      if (g !== genLoad.current) return
       // _orig = rândul cum e în BD (regula aprobării compară cu el; updated_at = garda de concurență)
       setCant(c.sort(ordineCantitati).map(x => ({ ...x, _orig: x }))); setNrClar(nq ?? 0)
     } catch (e) {   // L18: eroare ≠ listă goală — lista rămâne „se încarcă”, omul vede mesajul și reîncarcă
+      if (g !== genLoad.current) return
       setCant(null); setNrClar(null); showToast?.(mesajCitireIncompleta('Lista de cantități', e), 'error')
     }
   }
+  // actualizările pe rânduri tolerează lista nulă (încărcare / eroare): nu aruncă și nu transformă „necunoscut” în „gol”
+  const peRanduri = f => setCant(cs => cs && cs.map(f))
   useEffect(() => { load() }, [licId])
 
   const lic = active.find(l => l.id === licId)
 
   // ── cantități ──
-  const setC = (id, k, v) => setCant(cs => cs.map(c => c.id === id ? { ...c, [k]: v, _mod: true } : c))
+  const setC = (id, k, v) => peRanduri(c => c.id === id ? { ...c, [k]: v, _mod: true } : c)
   // R5 (Copilot 26.09.2026, condiția 1): pe un rând VALIDAT, o schimbare relevantă (unitate, Dn / material / SDR în denumire sau
   // specificații, obiect = tronson / etapă, categorie, sursă, cifră) face aprobarea veche nevalabilă => rândul trece pe ⚠ diferență,
   // cu aprobarea veche numită în notă (în BD, trigger-ul propus o păstrează și în istoric). Omul e întrebat ÎNAINTE; refuzul
@@ -80,7 +88,7 @@ export default function CantitatiPanel({ licitatii, profile, showToast, initialL
     const { data: f } = await supabase.from('ofertare_cantitati').select('*').eq('id', id).maybeSingle()
     if (!f) { await load(); return }
     // doar câmpurile scrise de server (statusul, nota, cifra din planșă, categoria din dicționar); editările în curs rămân
-    setCant(cs => cs.map(x => x.id === id ? { ...x, status: f.status, diferenta_nota: f.diferenta_nota, cantitate_plansa: f.cantitate_plansa, categorie: f.categorie, updated_at: f.updated_at, _orig: f } : x))
+    peRanduri(x => x.id === id ? { ...x, status: f.status, diferenta_nota: f.diferenta_nota, cantitate_plansa: f.cantitate_plansa, categorie: f.categorie, updated_at: f.updated_at, _orig: f } : x)
   }
   // R5 runda 5 (verificator, MAJOR 2): pragul se măsoară față de valoarea APROBATĂ (de la ultima validare, din istoric), nu față de
   // valoarea de dinainte: altfel 5 editări de câte 0,99 m mutau cifra fără ca rândul să iasă din „validat”. Istoric indisponibil
@@ -110,20 +118,20 @@ export default function CantitatiPanel({ licitatii, profile, showToast, initialL
     const ra = o.status === 'validat' ? await referintaAprobare(c.id) : { ref: null, eroare: null }
     if (ra.eroare && !window.confirm(`Nu putem verifica valoarea APROBATĂ a rândului (istoricul aprobărilor indisponibil: ${ra.eroare}).\n\n` +
       'Compar modificarea cu rândul de acum; în baza de date regula se aplică oricum față de valoarea aprobată. Salvezi totuși?')) {
-      setCant(cs => cs.map(x => x.id === c.id ? { ...o, _orig: o } : x)); return
+      peRanduri(x => x.id === c.id ? { ...o, _orig: o } : x); return
     }
     const r = aplicaRegulaAprobare(o, aplicaRegulaUnitate(o, patch).patch, ra.ref)
     if (r.invalidat && !window.confirm(`Rândul e VALIDAT. Modificarea schimbă ce s-a aprobat: ${descrieSchimbari(r.schimbari)}.
 
 ` +
       'Aprobarea veche nu mai e valabilă: rândul trece pe ⚠ diferență și trebuie revalidat (✓). Valoarea veche rămâne în notă (și în istoric). Continui?')) {
-      setCant(cs => cs.map(x => x.id === c.id ? { ...o, _orig: o } : x)); return
+      peRanduri(x => x.id === c.id ? { ...o, _orig: o } : x); return
     }
     const { data, error } = await cuGarda(supabase.from('ofertare_cantitati').update({ ...r.patch, updated_at: new Date().toISOString() })
       .eq('id', c.id), o).select('id')
     if (error) { showToast('Eroare la salvare: ' + error.message, 'err'); return }
     if (!data?.length) { showToast('Rândul s-a schimbat între timp (transfer din planșă sau alt utilizator) — l-am reîncărcat; refă modificarea.', 'err'); await load(); return }
-    setCant(cs => cs.map(x => x.id === c.id ? { ...x, _mod: false } : x))
+    peRanduri(x => x.id === c.id ? { ...x, _mod: false } : x)
     await reimprospateaza(c.id)
     if (r.invalidat) showToast('Rândul a ieșit din „validat”: revalidează-l (✓) după verificare.', 'err')
   }

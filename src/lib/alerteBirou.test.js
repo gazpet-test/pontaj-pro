@@ -7,6 +7,7 @@ import {
   expirareEfectivaPolita, zilePolita, statusDocumentPersonal,
 } from './alerteBirou.js'
 import { alerteFlota, ultimulDocumentPeTip } from '../adminAlerte.js'
+import { marcheazaDubluri, MSG_DUBLURA } from './hrImportDubluri.js'
 
 const sursa = cale => readFileSync(new URL(cale, import.meta.url), 'utf8').replace(/\r\n?/g, '\n')
 
@@ -62,9 +63,37 @@ describe('D13 — contractele cu termen pe Panou', () => {
   it('sursa Panoului nu mai exclude expiratele și citește și `active`', () => {
     const app = sursa('../App.jsx')
     expect(app).not.toMatch(/\.gte\('contract_expiry'/)
-    expect(app).toMatch(/employees\(name,active\)'\)\.not\('contract_expiry','is',null\)\.lte\('contract_expiry',adunaZile\(azi, 30\)\)/)
+    expect(app).toMatch(/citesteToate\(\(\) => supabase\.from\('employee_salaries'\)\.select\('\*,employees\(name,active\)'\)\.not\('contract_expiry','is',null\)\.lte\('contract_expiry',adunaZile\(azi, 30\)\)\)/)
     expect(app).toMatch(/setExpiringContracts\(contracteDeAlertat\(expiring, azi\)\)/)
-    expect(app).toMatch(/zileLucratoareInapoi\(azi, 3, new Set\(/)
+  })
+  it('D2 pe Panou: calendarul citit acoperă toată căutarea (60 de zile) și fără 3 zile lucrătoare alerta nu se calculează (review r1 P2)', () => {
+    const app = sursa('../App.jsx')
+    expect(app).toMatch(/from\('calendar_days'\)\.select\('date,type'\)\.gte\('date', adunaZile\(azi, -60\)\)\.lt\('date', azi\)/)
+    expect(app).toMatch(/zileLucratoareInapoi\(azi, 3, new Set\([^\n]*\), 60\)\n\s*if \(last3\.length < 3\) throw new Error/)
+  })
+  it('Raport Lunar: raportul vechi se golește înaintea citirii — o citire picată nu lasă exportul activ pe luna trecută (review r1 P1)', () => {
+    const app = sursa('../App.jsx')
+    expect(app).toMatch(/const loadReport=async\(\)=>\{\n\s*setLoad\(true\)\n\s*\/\/[^\n]*\n\s*setData\(\[\]\); setDetailed\(\[\]\)\n/)
+  })
+})
+
+describe('D8 — anti-dublura importului în masă se reverifică pe lista COMPLETĂ (review r1 P1)', () => {
+  const rand = (id, employeeId, nume, extra = {}) => ({ id, employeeId, tipId: 2, file: { name: nume }, action: 'ready', isDuplicate: false, errorMsg: null, statusFinal: null, ...extra })
+  it('fișierele alese cât lista se încărca devin „skip” când lista ajunge; cele deja importate nu se ating; lista necitită = neschimbat', () => {
+    const rows = [rand(1, 7, 'ci.pdf'), rand(2, 7, 'nou.pdf'), rand(3, 8, 'ci.pdf', { statusFinal: 'success' })]
+    expect(marcheazaDubluri(rows, null)).toBe(rows)
+    const dupa = marcheazaDubluri(rows, new Set(['7::ci.pdf', '8::ci.pdf']))
+    expect(dupa.map(r => [r.id, r.action, r.isDuplicate, r.errorMsg])).toEqual([[1, 'skip', true, MSG_DUBLURA], [2, 'ready', false, null], [3, 'ready', false, null]])
+    expect(marcheazaDubluri(dupa, new Set(['7::ci.pdf', '8::ci.pdf']))).toBe(dupa)   // nimic nou = același tablou (fără re-randare)
+  })
+  it('un rând marcat dublură greșit (angajat schimbat) revine pe „ready” / „review”', () => {
+    const rows = [rand(1, 9, 'ci.pdf', { action: 'skip', isDuplicate: true, errorMsg: MSG_DUBLURA }), rand(2, 9, 'x.pdf', { tipId: '', action: 'skip', isDuplicate: true, errorMsg: MSG_DUBLURA })]
+    expect(marcheazaDubluri(rows, new Set(['7::ci.pdf'])).map(r => [r.action, r.isDuplicate, r.errorMsg])).toEqual([['ready', false, null], ['review', false, null]])
+  })
+  it('ecranul remarchează la sosirea listei și încă o dată înaintea importului', () => {
+    const m = sursa('../DocumenteBulkImportModal.jsx')
+    expect(m).toMatch(/useEffect\(\(\) => \{ if \(existingDocs\) setRows\(prev => marcheazaDubluri\(prev, existingDocs\)\) \}, \[existingDocs\]\)/)
+    expect(m).toMatch(/const verificate = marcheazaDubluri\(rows, existingDocs\)\n[^\n]*\n\s*const toImport = verificate\.filter\(/)
   })
 })
 
@@ -128,13 +157,24 @@ describe('D12 — documentele flotei', () => {
     expect(ultimulDocumentPeTip(docs).map(d => d.id).sort()).toEqual([2, 3])
     expect(alerteFlota(docs, activ, tipuri, azi).map(a => a.id)).toEqual(['flota:3'])
   })
-  it('document fără dată: alertă „de stabilit” doar dacă perechea n-are niciun document datat; „fără expirare” (om) închide perechea', () => {
+  it('document fără dată: alertă „de stabilit” doar dacă perechea n-are niciun document datat', () => {
     const faraData = [{ id: 1, active_id: 7, tip_id: 4, data_expirare: null, fara_expirare: false }]
     expect(alerteFlota(faraData, activ, tipuri, azi).map(a => [a.id, a.priority])).toEqual([['flota:1', 'missing']])
     const cuDatat = [...faraData, { id: 2, active_id: 7, tip_id: 4, data_expirare: '2027-12-01' }]
     expect(alerteFlota(cuDatat, activ, tipuri, azi)).toEqual([])
-    const cuFaraExp = [{ id: 1, active_id: 7, tip_id: 4, data_expirare: '2020-01-01' }, { id: 2, active_id: 7, tip_id: 4, data_expirare: null, fara_expirare: true }]
-    expect(alerteFlota(cuFaraExp, activ, tipuri, azi)).toEqual([])
+  })
+  it('flagul „fără expirare” (pus automat de codul vechi la dată necitită) NU ascunde un document datat (review r1 P1); bate doar documentele fără dată', () => {
+    const rcaExpirat = { id: 1, active_id: 7, tip_id: 4, data_expirare: '2026-12-20' }
+    const vechiFaraData = { id: 2, active_id: 7, tip_id: 4, data_expirare: null, fara_expirare: true }
+    expect(ultimulDocumentPeTip([rcaExpirat, vechiFaraData]).map(d => d.id)).toEqual([1])
+    expect(ultimulDocumentPeTip([vechiFaraData, rcaExpirat]).map(d => d.id)).toEqual([1])
+    expect(alerteFlota([vechiFaraData, rcaExpirat], activ, tipuri, azi).map(a => [a.id, a.priority])).toEqual([['flota:1', 'critical']])
+    // fără niciun document datat: „fără expirare” bate „fără dată” → perechea tace (ca înainte), nu strigă „de stabilit”
+    const doarFaraData = [{ id: 3, active_id: 7, tip_id: 4, data_expirare: null, fara_expirare: false }, vechiFaraData]
+    expect(ultimulDocumentPeTip(doarFaraData).map(d => d.id)).toEqual([2])
+    expect(alerteFlota(doarFaraData, activ, tipuri, azi)).toEqual([])
+    // două datate: data cea mai târzie, indiferent de ordinea rândurilor
+    expect(ultimulDocumentPeTip([{ id: 5, active_id: 7, tip_id: 4, data_expirare: '2027-01-01' }, rcaExpirat]).map(d => d.id)).toEqual([5])
   })
   it('„Citește orice” nu mai transformă data lipsă în „fără expirare” (codul vechi: fara_expirare: !dataExp → documentul tăcea pe veci)', () => {
     const s = sursa('../CitesteOricePanel.jsx')

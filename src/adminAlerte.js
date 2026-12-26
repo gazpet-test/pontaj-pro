@@ -118,19 +118,21 @@ export function alerteFirma(rows, today) {
 
 /**
  * Audit 26.12.2026 D12: pe fiecare (entitate, activ, tip) rămâne UN singur document — cel cu data de expirare cea mai târzie — ca reînnoirea
- * (rând nou, rândul vechi rămâne) să nu lase ITP-ul / RCA-ul vechi să strige „Expirat de N zile” pe veci. Un document marcat de om
- * „fără expirare” pe acea pereche închide alertele perechii; un document fără dată rămâne doar dacă perechea n-are niciun document datat
- * (atunci alerta „valabilitatea nu poate fi stabilită” are sens).
+ * (rând nou, rândul vechi rămâne) să nu lase ITP-ul / RCA-ul vechi să strige „Expirat de N zile” pe veci.
+ * Rangul: un document DATAT bate orice document fără dată (între cele datate câștigă data cea mai târzie); „fără expirare” bate doar
+ * documentele fără dată. Flagul `fara_expirare` NU închide perechea peste un document datat: până la 26.12.2026 „Citește orice” îl punea
+ * automat când nu citea data (review #1530 r1 P1), deci nu e dovadă că un om a confirmat „fără termen”. Un document fără dată și fără flag
+ * rămâne doar dacă perechea n-are nimic mai bun (atunci alerta „valabilitatea nu poate fi stabilită” are sens).
  */
+const rangDocument = d => d.data_expirare ? 2 : d.fara_expirare ? 1 : 0
 export function ultimulDocumentPeTip(docs) {
   const perechi = new Map()
   for (const d of docs || []) {
     const cheie = `${d.entitate_tip || 'activ'}|${d.active_id ?? d.entitate_id}|${d.tip_id}`
     const cur = perechi.get(cheie)
     if (!cur) { perechi.set(cheie, d); continue }
-    if (cur.fara_expirare) continue
-    if (d.fara_expirare) { perechi.set(cheie, d); continue }
-    if (!cur.data_expirare || (d.data_expirare && d.data_expirare > cur.data_expirare)) perechi.set(cheie, d)
+    const rd = rangDocument(d), rc = rangDocument(cur)
+    if (rd > rc || (rd === 2 && rc === 2 && d.data_expirare > cur.data_expirare)) perechi.set(cheie, d)
   }
   return [...perechi.values()]
 }

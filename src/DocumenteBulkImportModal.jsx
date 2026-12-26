@@ -10,6 +10,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from './lib/supabase.js'
 import { detectDocumentType, potrivesteAngajat, detectDate } from '../api/_hr_clasificare.js'
 import { citesteToate } from './lib/citireCompleta.js'   // audit 26.12.2026 D8: lista anti-dublură completă (nu primele 1000)
+import { marcheazaDubluri, MSG_DUBLURA } from './lib/hrImportDubluri.js'
 
 // Theme consistent cu TabDocumentePersonale.jsx
 const G = {
@@ -79,6 +80,8 @@ export default function DocumenteBulkImportModal({ employees, tipuri, onClose, o
       setLoadingExisting(false)
     })()
   }, [])
+  // lista completă a ajuns → rândurile alese între timp se remarchează (dublurile devin „skip”)
+  useEffect(() => { if (existingDocs) setRows(prev => marcheazaDubluri(prev, existingDocs)) }, [existingDocs])
 
   // Helper: verifică dacă un rând e duplicat (lista necitită = necunoscut, dar importul e oricum blocat)
   const checkDuplicate = (employeeId, fileName) => {
@@ -100,7 +103,7 @@ export default function DocumenteBulkImportModal({ employees, tipuri, onClose, o
       let errorMsg = null
       if (isDuplicate) {
         action = 'skip'
-        errorMsg = '🔁 Duplicat — există deja în BD'
+        errorMsg = MSG_DUBLURA
       } else if (!tip || !emp) {
         action = 'review'
       } else if (tipConf < 70 || empConf < 50) {
@@ -149,8 +152,8 @@ export default function DocumenteBulkImportModal({ employees, tipuri, onClose, o
       if (patch.employeeId !== undefined) {
         updated.isDuplicate = checkDuplicate(updated.employeeId, updated.file.name)
         if (updated.isDuplicate) {
-          updated.errorMsg = '🔁 Duplicat — există deja în BD'
-        } else if (updated.errorMsg === '🔁 Duplicat — există deja în BD') {
+          updated.errorMsg = MSG_DUBLURA
+        } else if (updated.errorMsg === MSG_DUBLURA) {
           updated.errorMsg = null
         }
       }
@@ -196,7 +199,10 @@ export default function DocumenteBulkImportModal({ employees, tipuri, onClose, o
   
   const doImport = async () => {
     if (importBlocat) return   // D8: fără lista anti-dublură completă nu se importă nimic (butonul e și el dezactivat)
-    const toImport = rows.filter(r => r.action === 'ready' && r.statusFinal !== 'success')
+    // ultima reverificare a dublurilor pe lista completă, chiar înaintea importului (nu pe ce a decis rândul la alegerea fișierului)
+    const verificate = marcheazaDubluri(rows, existingDocs)
+    if (verificate !== rows) setRows(verificate)
+    const toImport = verificate.filter(r => r.action === 'ready' && r.statusFinal !== 'success')
     if (toImport.length === 0) { showToast('Niciun fișier gata de import', 'warn'); return }
     
     setImporting(true)

@@ -29,7 +29,19 @@ export const AJUTOARE = [
   'pagini', 'citesteSoldPaginat', 'citesteOTrecere', 'citesteArhivaCompleta', 'citesteCompletDupaId', 'citesteOTrecereDupaId', 'incarcaTransporturi',
   'incarcaFiseService', 'incarcaDateService', 'citesteRezervoare', 'citesteQrRezervor', 'incarcaPinuri', 'inBucati',
 ]
-const RE_AJUTOR = new RegExp(`\\b(${AJUTOARE.join('|')})\\s*\\(`)
+const RE_AJUTOR = new RegExp(`\\b(${AJUTOARE.join('|')})\\s*\\(`, 'g')
+/**
+ * Adevărat dacă `.from` stă ÎN INTERIORUL unui apel la un ajutor de paginare: ultimul apel de ajutor din `inainte` are paranteza încă
+ * deschisă la capătul textului. Un ajutor chemat și închis mai devreme în același enunț nu contează (review #1530 r1 P2).
+ */
+export function inAjutor(inainte) {
+  let ultim = -1
+  for (const m of inainte.matchAll(RE_AJUTOR)) ultim = m.index + m[0].length - 1   // poziția lui `(`
+  if (ultim < 0) return false
+  let adanc = 0
+  for (let i = ultim; i < inainte.length; i++) { if (inainte[i] === '(') adanc++; else if (inainte[i] === ')') adanc-- }
+  return adanc > 0
+}
 
 export const LUNGIME_SEMN = 200
 export const normalizeaza = s => s.replace(/\s+/g, ' ').trim()
@@ -93,9 +105,12 @@ export function clasifica(lant, inainte) {
   if (limita && Number(limita[1]) <= 1000) return 'delimitat'
   if (metode.includes('range')) return 'paginat'
   if (/\.(gt|lt)\(\s*['"]id['"]/.test(lant)) return 'paginat'
-  if (RE_AJUTOR.test(inainte)) return 'paginat'
+  if (inAjutor(inainte)) return 'paginat'
   return 'nepaginat'
 }
+// LIMITE (documentate, verificate de teste negative în src/citiriFaraPaginare.test.js): scanerul vede doar `.from('literal')` — tabelul
+// dintr-o variabilă, `.rpc(...)` și lanțurile rupte în mai multe enunțuri nu sunt clasificate; `.eq/.in('id', …)` e „delimitat” indiferent de
+// mărimea listei (o listă de peste 1000 de id-uri ar fi și ea plafonată — se trimite pe bucăți). Garda e o plasă, nu o dovadă.
 
 /** Toate citirile pe tabele mari din `radacina`, cu clasificarea; `doarNepaginate` = doar cele problematice. */
 export function citiriTabeleMari(radacina = SRC, tabele = new Set(TABELE_MARI), doarNepaginate = true) {
