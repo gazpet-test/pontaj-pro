@@ -31,7 +31,8 @@ vi.mock('./MeteoZiXweather.jsx', () => ({ default: () => null }))
 import AppMobilManageri from './AppMobilManageri.jsx'
 
 const UID = '00000000-0000-4000-8000-000000000700', MIT = '00000000-0000-4000-8000-000000000701', KOS = '00000000-0000-4000-8000-000000000702'
-const AZI = new Date().toISOString().slice(0, 10)
+// ziua României (ecranul lucrează în Europe/Bucharest, T8 audit teren 26.12.2026): după 00:00 ora României data UTC e încă ziua de ieri
+const AZI = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Bucharest', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
 const b64u = o => Buffer.from(JSON.stringify(o)).toString('base64url')
 const TOKEN = `${b64u({ alg: 'HS256' })}.${b64u({ sub: UID, role: 'authenticated' })}.semnatura-test`
 // utilajul de pe șantier (alimentat azi → apare în raportul nou), funcțional în Logistica

@@ -77,7 +77,7 @@ export function scrieTrimis(storage, cheieCiorna, id, continut, la = Date.now())
   try { storage.setItem(cheiaTrimis(cheieCiorna), JSON.stringify({ la, id: String(id), continut: continutCiorna(continut) })); return true } catch { return false }
 }
 
-/** Marcajul trimiterii în curs: { la, id, continut, expirat } sau null (lipsă / stricat — cel stricat se șterge). */
+/** Marcajul trimiterii în curs: { la, id, continut, expirat, esuat } sau null (lipsă / stricat — cel stricat se șterge). */
 export function citesteTrimis(storage, cheieCiorna, acum = Date.now()) {
   if (!storage) return null
   const k = cheiaTrimis(cheieCiorna)
@@ -87,8 +87,21 @@ export function citesteTrimis(storage, cheieCiorna, acum = Date.now()) {
   try {
     const j = JSON.parse(brut)
     if (!j || typeof j !== 'object' || !Number.isFinite(j.la) || typeof j.id !== 'string' || !j.continut || typeof j.continut !== 'object') throw new Error('formă')
-    return { la: j.la, id: j.id, continut: continutCiorna(j.continut), expirat: acum - j.la > MINUTE_TRIMIS * 60000 }
+    return { la: j.la, id: j.id, continut: continutCiorna(j.continut), expirat: acum - j.la > MINUTE_TRIMIS * 60000, esuat: j.esuat === true }
   } catch { stergeTrimis(storage, cheieCiorna); return null }
+}
+
+/**
+ * Trimiterea a picat într-un ecran deja închis: marcajul (doar dacă e al aceleiași trimiteri) rămâne cu `esuat`, ca ecranul redeschis între
+ * timp — care a pornit din conținutul trimis — să afle că baza lui nu s-a salvat și să revină la ce e pe server. Întoarce true dacă l-a marcat.
+ */
+export function marcheazaEsuat(storage, cheieCiorna, id) {
+  if (!storage) return false
+  try {
+    const j = JSON.parse(storage.getItem(cheiaTrimis(cheieCiorna)) || 'null')
+    if (!j || j.id !== String(id)) return false
+    storage.setItem(cheiaTrimis(cheieCiorna), JSON.stringify({ ...j, esuat: true })); return true
+  } catch { return false }
 }
 
 /** Șterge marcajul; cu `id` dat, doar dacă e al aceleiași trimiteri (o trimitere mai nouă din alt ecran nu e atinsă). */
