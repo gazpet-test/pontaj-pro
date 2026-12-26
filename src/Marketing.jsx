@@ -286,8 +286,16 @@ export default function Marketing() {
   }
   const nuAAparut = async (p) => {
     if (!window.confirm('Ai verificat pagina de Facebook și postarea NU apare acolo? Abia după asta o poți aproba și publica din nou.')) return
+    if (!p.publicare_incercare) { showToast('Postarea nu are o publicare de verificat; reîncarcă pagina.', 'err'); return }
     setVerif(null)
-    if (await upd(p.id, { status: 'eroare' })) showToast('Notat: nu a apărut. O poți aproba din nou.')
+    // doar pentru încercarea văzută (altă încercare pornită între timp nu se marchează din acest ecran)
+    let q = supabase.from('marketing_postari').update({ status: 'eroare', updated_at: new Date().toISOString() })
+      .eq('id', p.id).eq('status', 'de_verificat').eq('publicare_incercare', p.publicare_incercare)
+    q = p.updated_at ? q.eq('updated_at', p.updated_at) : q.is('updated_at', null)
+    const { data, error } = await q.select('id')
+    if (error) { showToast('Eroare: ' + mesajBaza(error), 'err'); await load(); return }
+    if (!data?.length) { showToast('Postarea s-a schimbat între timp (poate o nouă publicare). Am reîncărcat-o: verifică din nou.', 'err'); await load(); return }
+    showToast('Notat: nu a apărut. O poți aproba din nou.'); await load()
   }
   const regenereaza = async (p, indicatii) => {
     setBusy('AI rescrie textul…'); setBusyDetaliu('10–30 secunde.')

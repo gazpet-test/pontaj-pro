@@ -210,6 +210,35 @@ domObligatoriu('Marketing › ecran (postări libere, clip, publicare o singură
     expect(m.d.querySelectorAll('[aria-label="Poze sau clip"] img').length).toBe(1)
   })
 
+  it('cât se verifică o alegere nouă, lotul vechi nu mai poate fi urcat (butonul dispare, nimic trimis)', async () => {
+    const m = await deschide({ postari: [pL()] })
+    await m.apasa(m.buton('Adaugă poze sau clip'))
+    await m.alegeFisier(intrare(m, 'Alege fișierele'), fisier(JPG, 'a.jpg', 'image/jpeg'))
+    await m.pana(() => m.butoane().some((b) => b.textContent.includes('Urcă fișierul')))
+    let elibereaza
+    const blocat = new Promise((r) => { elibereaza = r })
+    const real = fisier(JPG, 'b.jpg', 'image/jpeg')
+    const lent = { name: 'b.jpg', type: 'image/jpeg', size: real.size, lastModified: 2, slice: (a, b) => ({ arrayBuffer: async () => { await blocat; return real.slice(a, b).arrayBuffer() } }) }
+    await m.alegeFisier(intrare(m, 'Alege fișierele'), lent)
+    expect(m.text()).toContain('Verific fișierele')
+    expect(m.butoane().some((b) => b.textContent.includes('Urcă'))).toBe(false)
+    expect(B.urcari.size).toBe(0)
+    elibereaza(); await m.pana(() => m.butoane().some((b) => b.textContent.includes('Urcă fișierul')))
+  })
+
+  it('„Nu a apărut” scrie doar pentru încercarea văzută; altă încercare pornită între timp → mesaj, nimic marcat', async () => {
+    const I = 'bbbbbbbb-0000-4000-8000-000000000001'
+    const p = pL({ status: 'de_verificat', poze: ['20/a.jpg'], publicare_incercare: I })
+    let m = await deschide({ postari: [p] })
+    await m.apasa(m.buton('Nu a apărut pe pagină'))
+    await m.pana(() => scrieriPostari('update').length === 1)
+    expect(scrieriPostari('update')[0].f).toEqual(expect.arrayContaining([['eq', 'id', 20], ['eq', 'status', 'de_verificat'], ['eq', 'publicare_incercare', I], ['eq', 'updated_at', T0]]))
+    curataTot()
+    m = await deschide({ postari: [p], conflictUpdate: (q) => (q.f.some((f) => f[1] === 'publicare_incercare') ? { data: [], error: null } : null) })
+    await m.apasa(m.buton('Nu a apărut pe pagină'))
+    await m.pana(() => m.text().includes('s-a schimbat între timp'))
+  })
+
   it('clip .mov → mesaj clar, nimic urcat; clip .mp4 → urcat și atașat cu durata', async () => {
     const m = await deschide({ postari: [pL()] })
     await m.apasa(m.buton('Adaugă poze sau clip'))
@@ -279,7 +308,7 @@ domObligatoriu('Marketing › ecran (postări libere, clip, publicare o singură
 
   it('de verificat: „Verifică acum” arată ce e pe pagină; „Da, asta e” trimite încercarea văzută; „Nu a apărut” trece în eroare', async () => {
     const I = 'bbbbbbbb-0000-4000-8000-000000000001'
-    const p = pL({ status: 'de_verificat', poze: ['20/0f0e0d0c-0b0a-4908-8706-050403020100.jpg'], eroare: 'neclar' })
+    const p = pL({ status: 'de_verificat', poze: ['20/0f0e0d0c-0b0a-4908-8706-050403020100.jpg'], eroare: 'neclar', publicare_incercare: I })
     const m = await deschide({ postari: [p], invoke: {
       verifica: () => ({ data: { ok: true, stare: 'de_verificat', incercare: I, incompleta: false, mesaj: 'Am găsit pe pagină o postare cu același text.',
         candidati: [{ id: '555_1', video: false, permalink: 'https://www.facebook.com/555/posts/1', la: T0, legata_de: null }, { id: '555_2', video: false, permalink: 'https://www.facebook.com/555/posts/2', la: T0, legata_de: 10 }] }, error: null }),

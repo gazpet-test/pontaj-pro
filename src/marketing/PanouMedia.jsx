@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react'
 import { G, S } from './marketingTema.js'
 import { BUCKET_MEDIA, cheieUrcare, curataUrcariVechi, formatDurata, formatMarime, uitaUrcare, urcaReluabil, verificaFisiere, caleMedia } from './marketingMedia.js'
 
+const previzualizare = (f) => { try { return URL.createObjectURL(f) } catch { return null } }   // fără previzualizare dacă browserul nu poate
 const uuid = () => (globalThis.crypto?.randomUUID ? globalThis.crypto.randomUUID() : null)
 
 export default function PanouMedia({ postare, fisiereInitiale, porneste, ctxUrcare, salveaza, laInchidere, stocare }) {
@@ -21,49 +22,59 @@ export default function PanouMedia({ postare, fisiereInitiale, porneste, ctxUrca
   useEffect(() => { viu.current = true; curataUrcariVechi(st); return () => { viu.current = false; ctrl.current?.abort(); el.current.forEach((x) => x.url && URL.revokeObjectURL?.(x.url)) } }, [])
   const seteaza = (lista) => { el.current = lista; if (viu.current) setElemente([...lista]) }
 
-  const generatie = useRef(0)   // fiecare alegere are numărul ei: rezultatul unei verificări depășite se ignoră
+  // fiecare alegere are numărul ei: lotul anterior se invalidează imediat (nu mai poate fi urcat), iar rezultatul unei verificări
+  // depășite se ignoră; cât se verifică, urcarea e oprită
+  const generatie = useRef(0)
+  const [validez, setValidez] = useState(false)
+  const validezRef = useRef(false)
   const alege = async (lista) => {
     const g = ++generatie.current
-    setMesaj(null)
+    setMesaj(null); setAlegere(null)
     el.current.forEach((x) => x.url && URL.revokeObjectURL?.(x.url))
+    seteaza([])
+    validezRef.current = true; setValidez(true)
     const r = await verificaFisiere(lista)
     if (!viu.current || g !== generatie.current) return null
+    validezRef.current = false; setValidez(false)
     setAlegere(r)
     if (!r.ok) { seteaza([]); return null }
     const noi = []
     for (const e of r.elemente) {
       const u = uuid()
       if (!u) { setAlegere({ ok: false, erori: ['Browserul nu poate pregăti urcarea. Folosește un browser actualizat.'] }); seteaza([]); return null }
-      noi.push({ ...e, cale: caleMedia(postare.id, e.ext, u), urcat: 0, total: e.fisier.size, stare: 'asteapta', url: URL.createObjectURL?.(e.fisier) || null })
+      noi.push({ ...e, cale: caleMedia(postare.id, e.ext, u), urcat: 0, total: e.fisier.size, stare: 'asteapta', url: previzualizare(e.fisier) })
     }
     seteaza(noi)
     return noi
   }
 
   const urca = async () => {
-    if (lucreaza || !el.current.length) return
+    if (lucreaza || validezRef.current || !el.current.length) return
+    // lotul validat și generația lui se iau ÎMPREUNĂ, în același moment
     const g = generatie.current
+    const lot = el.current
+    const arata = () => { if (g === generatie.current) seteaza(lot) }
     setLucreaza(true); setMesaj(null)
     const c = new AbortController(); ctrl.current = c
     try {
       const ctx = await ctxUrcare()
-      for (const x of el.current) {
+      for (const x of lot) {
+        if (g !== generatie.current) return
         if (x.stare === 'gata') continue
-        x.stare = 'urca'; seteaza(el.current)
+        x.stare = 'urca'; arata()
         try {
           x.cale = await urcaReluabil({
             ...ctx, bucket: BUCKET_MEDIA, fisier: x.fisier, cale: x.cale, contentType: x.contentType, cheie: cheieUrcare(postare.id, x.fisier),
-            stocare: st, semnal: c.signal, laProgres: (a, t) => { x.urcat = a; x.total = t; seteaza(el.current) },
+            stocare: st, semnal: c.signal, laProgres: (a, t) => { x.urcat = a; x.total = t; arata() },
           })
-          x.stare = 'gata'; x.urcat = x.total; seteaza(el.current)
+          x.stare = 'gata'; x.urcat = x.total; arata()
         } catch (e) {
-          x.stare = e?.oprita ? 'oprit' : 'eroare'; seteaza(el.current)
-          if (viu.current) setMesaj(e?.oprita ? { tip: 'ok', text: 'Urcarea e oprită. Apasă „Continuă” când vrei; merge și după ce închizi pagina (alegi aceleași fișiere).' } : { tip: 'err', text: e?.message || 'Urcarea nu a mers.' })
+          x.stare = e?.oprita ? 'oprit' : 'eroare'; arata()
+          if (viu.current && g === generatie.current) setMesaj(e?.oprita ? { tip: 'ok', text: 'Urcarea e oprită. Apasă „Continuă” când vrei; merge și după ce închizi pagina (alegi aceleași fișiere).' } : { tip: 'err', text: e?.message || 'Urcarea nu a mers.' })
           return
         }
       }
       if (g !== generatie.current) return   // între timp s-a ales altceva: nu atașăm lotul vechi
-      const lot = el.current
       const tip = lot[0]?.ext === 'mp4' ? 'clip' : 'poze'
       const patch = tip === 'clip' ? { clip: lot[0].cale, clip_durata_sec: lot[0].durataSec, poze: [] } : { poze: lot.map((x) => x.cale), clip: null, clip_durata_sec: null }
       const ok = await salveaza(patch)
@@ -110,6 +121,7 @@ export default function PanouMedia({ postare, fisiereInitiale, porneste, ctxUrca
         {!lucreaza && oprit && <button type="button" style={S.btnP} onClick={urca}>▶ Continuă</button>}
         <button type="button" style={{ ...S.btnS, marginLeft: 'auto' }} onClick={renunta}>Renunță</button>
       </div>
+      {validez && <div style={{ fontSize: 12, color: G.muted }}>Verific fișierele…</div>}
       {alegere && !alegere.ok && <div role="alert" style={{ color: G.red, fontSize: 12.5, display: 'grid', gap: 3 }}>{alegere.erori.map((e) => <div key={e}>• {e}</div>)}</div>}
       {clip && (
         <div style={{ display: 'grid', gap: 4 }}>
