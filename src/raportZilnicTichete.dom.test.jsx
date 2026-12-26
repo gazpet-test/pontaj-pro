@@ -535,6 +535,76 @@ domObligatoriu('/m raport zilnic: tichetele automate după salvare', () => {
     expect(m.text()).not.toMatch(/NU au plecat|Neconfirmate|una nouă/)
   })
 
+  // ── Jakarinos r2 (runda 2 pe 70da6ae2): reperul = momentul declarării (nu ziua); „In service” nu e rescris; CAS pe descrierea cererii;
+  //    utilajul manual se ia din raportul salvat ──
+  it('avaria veche închisă AZI dimineața, alta declarată la prânz cu prima trimitere picată; redeschiderea trimite avaria nouă (tichetul închis e dinaintea declarării)', async () => {
+    ref.bd = bd({ erori: { 'logistica_active:update': [ERR_403], 'tichete:insert': [ERR_403] },
+      tichete: [tichetAvarie({ status: 'rezolvat', data_rezolvare: new Date(Date.now() - 60e3).toISOString() })] })   // închis acum un minut, azi
+    let m = await deschideRaport()
+    await bifeazaDefect(m, 'alt defect: pompa')
+    await trimite(m)
+    expect(tichete('avarie_utilaj')).toHaveLength(1)                 // nimic nou (a picat)
+    expect(m.text()).toMatch(/NU au plecat/)
+    curataTot()
+    m = await deschideRaport()
+    expect(m.text()).toContain('Actualizează raportul')
+    await trimite(m)
+    expect(tichete('avarie_utilaj')).toHaveLength(2)
+    expect(tichete('avarie_utilaj')[1].descriere).toContain('alt defect: pompa')
+    expect(ref.bd.st.t.logistica_active[0].stare).toBe('Nefunctional')
+    expect(ref.bd.st.salvari[0].p_antet.utilaje_snapshot[0].declarat_la).toMatch(/^\d{4}-\d{2}-\d{2}T/)   // momentul declarării, salvat
+    expect(m.text()).not.toMatch(/NU au plecat|Neconfirmate|între timp/)
+  })
+
+  it('re-editarea raportului de ieri: utilajul e „In service” în Logistica (fără tichet) → tichetul pleacă, dar starea mecanicului NU e rescrisă', async () => {
+    ref.bd = bd({ raport: raportIeri(), alimentari: [], active: [{ id: 7, stare: 'In service' }] })
+    const m = await deschideRaport()
+    await alegeZiua(m, IERI)
+    await trimite(m)
+    expect(tichete('avarie_utilaj')).toHaveLength(1)
+    expect(ref.bd.st.t.logistica_active[0].stare).toBe('In service')
+    expect(ref.bd.st.cereri).not.toContain('logistica_active:update')
+    expect(m.text()).toContain('starea din Logistica rămâne a mecanicului')
+    expect(m.text()).not.toMatch(/NU au plecat|Neconfirmate/)
+  })
+
+  it('două telefoane actualizează cererea deodată: A citește necesarul vechi, B salvează 80 kg și scrie cererea, A nu suprascrie (CAS pe descriere)', async () => {
+    let elibereaza
+    const raport = { id: RAPORT_ID, aprovizionare: 'electrozi 40 kg', personal_snapshot: {}, utilaje_snapshot: [], poze: [] }
+    ref.bd = bd({ raport, alimentari: [], amanari: { 'tichete:update': new Promise(r => { elibereaza = r }) },
+      tichete: [{ id: 901, numar_tichet: 'TKT-2026-0901', departament: 'comercial', subcategorie: 'aprovizionare_santier', entitate_tip: 'raport_aprovizionare', entitate_id: RAPORT_ID,
+        status: 'atribuit', persoana_responsabila: KOS, descriere: 'Cerere de aprovizionare din raportul zilnic (X):\n\nelectrozi 40 kg' }],
+      asignati: [{ id: 2, tichet_id: 901, profile_id: KOS }] })
+    const m = await deschideRaport()
+    await scrieAprov(m, 'electrozi 50 kg')
+    await m.apasa(m.buton('Actualizează raportul'))                    // A: raportul salvat (50), cererea citită (40), scrierea ei în zbor
+    await m.pana(() => ref.bd.st.cereri.filter(c => c === 'tichete:select').length >= 1)
+    // B, între timp: raportul salvat cu 80 kg și cererea actualizată de el
+    Object.assign(ref.bd.st.t.rapoarte_zilnice[0], { aprovizionare: 'electrozi 80 kg', versiune_salvare: 9 })
+    ref.bd.st.t.tichete[0].descriere = 'Cerere de aprovizionare din raportul zilnic (B):\n\nelectrozi 80 kg'
+    elibereaza()
+    await m.pana(() => !m.text().includes('Se trimite'))
+    expect(ref.bd.st.t.tichete).toHaveLength(1)
+    expect(ref.bd.st.t.tichete[0].descriere).toContain('electrozi 80 kg')                        // necesarul mai nou rămâne
+    expect(ref.bd.st.t.tichete[0].descriere).not.toContain('50 kg')
+    expect(m.text()).toContain('schimbată între timp de altă salvare')
+    expect(m.text()).not.toMatch(/NU au plecat|Neconfirmate/)
+  })
+
+  it('reluarea după ce ALT telefon a adăugat un utilaj manual defect → avertizarea pentru el vine din raportul salvat', async () => {
+    ref.bd = bd({ alimentari: [], erori: { 'tichete:insert': [ERR_403] } })
+    const m = await deschideRaport()
+    await scrieAprov(m, 'geotextil 200 mp')
+    await trimite(m)
+    expect(m.text()).toMatch(/NU au plecat: cererea de aprovizionare/)
+    ref.bd.st.t.rapoarte_zilnice[0].utilaje_snapshot = [{ active_id: null, cod: '', nume: 'Compresor închiriat', stare: 'nefunctional', motiv: 'nu pornește' }]
+    await m.apasa(m.buton('Reîncearcă tichetele'))
+    await m.pana(() => !m.text().includes('Se trimite'))
+    expect(tichete('aprovizionare_santier')).toHaveLength(1)
+    expect(m.text()).toMatch(/Compresor închiriat: introdus manual, fără fișă în Logistică/)
+    expect(m.text()).toContain('Gata: tichetele raportului sunt trimise')
+  })
+
   it('reluarea fără sesiune → „Neconfirmate” (nu se știe ce a plecat data trecută), nu „NU au plecat”', async () => {
     ref.bd = bd({ alimentari: [], erori: { 'tichete:insert': [ERR_403] } })
     const m = await deschideRaport()

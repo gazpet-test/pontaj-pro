@@ -398,7 +398,8 @@ function RaportZilnic({ profile, sites, onBack }) {
       setPersonal({ sudori: ps.sudori || 0, lacatusi: ps.lacatusi || 0, operatori: ps.operatori || 0, soferi: ps.soferi || 0, necalificati: ps.necalificati || 0, tesa: ps.tesa || 0, altii: ps.altii || 0 })
       // stareInitiala = starea din raportul SALVAT: la re-editare, un utilaj rămas „nefuncțional” nu e o avarie declarată acum (dacă între
       // timp a fost reparat, tichetele nu se redeschid — src/raportZilnicTichete.js); doar trecerea ✓ → ✕ făcută acum e declarație nouă
-      setUtilaje((existing.utilaje_snapshot || []).map(u => ({ active_id: u.active_id ?? null, cod: u.cod || '', inmatriculare: u.inmatriculare || '', nume: u.nume || '', tip: u.tip || null, ore: u.ore ?? null, km: u.km ?? null, ultima_alimentare: null, stare: u.stare || 'functional', motiv: u.motiv || '', alimentat: !!u.alimentat, manual: !u.cod && !u.active_id, stareInitiala: u.stare === 'nefunctional' ? 'nefunctional' : 'functional' })))
+      setUtilaje((existing.utilaje_snapshot || []).map(u => ({ active_id: u.active_id ?? null, cod: u.cod || '', inmatriculare: u.inmatriculare || '', nume: u.nume || '', tip: u.tip || null, ore: u.ore ?? null, km: u.km ?? null, ultima_alimentare: null, stare: u.stare || 'functional', motiv: u.motiv || '', alimentat: !!u.alimentat, manual: !u.cod && !u.active_id,
+        stareInitiala: u.stare === 'nefunctional' ? 'nefunctional' : 'functional', declarat_la: u.declarat_la || null })))
       const urls = []
       for (const p of (existing.poze || [])) {
         const { data: s } = await supabase.storage.from(BUCKET).createSignedUrl(p, 3600)
@@ -556,6 +557,10 @@ function RaportZilnic({ profile, sites, onBack }) {
           if (!error) pozePaths.push(path)
         }
         const totalPers = PERSONAL_CAT.reduce((s, c) => s + (personal?.[c.key] || 0), 0)
+        // momentul declarării unei avarii (✓ → ✕ sau ✕ apăsat din nou la această salvare) rămâne în snapshot: după el se judecă, la orice
+        // re-editare / reluare, dacă un tichet închis înseamnă „reparat între timp” (src/raportZilnicTichete.js); altfel se păstrează cel salvat
+        const acumIso = new Date().toISOString()
+        const declaratLa = u => (u.stare !== 'nefunctional' ? null : (u.stareInitiala !== 'nefunctional' || u.declaratAcum === true) ? acumIso : (u.declarat_la || null))
         // vremea la momentul raportului (din meteo_cache, Xweather) — dovadă pentru zilele nelucrate pe motive meteo
         let meteoSnap = null
         // TKT-0135: meteo_cache tine DOAR vremea curenta — pe un raport backdatat ar fi o dovada falsa, deci il sarim.
@@ -566,7 +571,7 @@ function RaportZilnic({ profile, sites, onBack }) {
           antet: {
             sef_santier: profile?.name || null,
             lucrari_efectuate: lucrari.trim() || null,
-            utilaje_snapshot: utilaje.map(u => ({ active_id: u.active_id ?? null, cod: u.cod, inmatriculare: u.inmatriculare || null, nume: u.nume, tip: u.tip || null, ore: u.ore ?? null, km: u.km ?? null, stare: u.stare, motiv: u.motiv || null, alimentat: !!u.alimentat })),
+            utilaje_snapshot: utilaje.map(u => ({ active_id: u.active_id ?? null, cod: u.cod, inmatriculare: u.inmatriculare || null, nume: u.nume, tip: u.tip || null, ore: u.ore ?? null, km: u.km ?? null, stare: u.stare, motiv: u.motiv || null, alimentat: !!u.alimentat, declarat_la: declaratLa(u) })),
             personal_snapshot: { ...personal, total: totalPers },
             masini: masini.trim() || null,
             probleme: probleme.trim() || null,
@@ -578,11 +583,6 @@ function RaportZilnic({ profile, sites, onBack }) {
             // ștergea — audit teren 26.12.2026); vremea se scrie doar când există una de azi
             ...(meteoSnap ? { meteo: meteoSnap } : {}),
             ...(distributie ? { distributie_antet: dAntet.trim() || null } : {}),
-          },
-          // pentru tichetele automate: care avarii sunt declarate ACUM (✓ → ✕ la această salvare), nu doar re-trimise din raportul salvat
-          tichete: {
-            utilaje: utilaje.map(u => ({ active_id: u.active_id ?? null, cod: u.cod, inmatriculare: u.inmatriculare || null, nume: u.nume, stare: u.stare, motiv: u.motiv || null,
-              declarat: u.stare === 'nefunctional' && (u.stareInitiala !== 'nefunctional' || u.declaratAcum === true) })),
           },
           // proiect cu activități: liniile se înlocuiesc; altfel nu se ating (null)
           linii: proiectId && deSalvat ? deSalvat.linii : null,
@@ -619,8 +619,7 @@ function RaportZilnic({ profile, sites, onBack }) {
         raportId: rs.raport_id, dataRaport: intentie.data,
         numeSite: sites.find(s => s.id === intentie.site)?.name || '',
         autor: intentie.antet.sef_santier || null,
-        utilaje: intentie.tichete?.utilaje || [], aprovizionare: intentie.antet.aprovizionare || '',
-        salvatLa: new Date().toISOString(),   // o reparație (tichet închis) de după acest moment nu e anulată de „Reîncearcă tichetele”
+        utilaje: intentie.antet.utilaje_snapshot || [], aprovizionare: intentie.antet.aprovizionare || '',
       }
       const actualizat = !!existingId
       const rez = await trimiteTicheteRaport(supabase, ctxTichete)
