@@ -7,8 +7,9 @@
 -- rescrie / sterge orb. Oid-ul, proprietarul si drepturile ceasului raman (CREATE OR REPLACE), verificate dupa.
 -- Datele NU se ating. Dupa revenire, un clip ramas 'in_procesare' se verifica iar doar cu "Verifica acum" sau cand exista o postare
 -- programata scadenta (problema de dinainte). Revenirea nu depinde de versiunea functiei meta-publish.
--- Ordinea lock-urilor (L06): DROP TRIGGER ia SHARE ROW EXCLUSIVE pe marketing_postari (lock_timeout 2 s: ocupat = revenirea pica intreaga,
---   nimic schimbat, se reia); ordinea: functia ceasului (pg_proc) -> tabela (trigger) -> functia trigger (pg_proc).
+-- Ordinea lock-urilor (L06): DROP TRIGGER ia ACCESS EXCLUSIVE pe marketing_postari (asteapta si citirile din tranzactii deschise; lock_timeout
+--   2 s: ocupat = revenirea pica intreaga, nimic schimbat, se reia); ordinea: functia ceasului (pg_proc) -> tabela (trigger) -> functia
+--   trigger (pg_proc).
 DO $garda$
 DECLARE
   -- C_REV inceput (md5 pe prosrc fara CR al corpurilor livrate de 20270318a: ceasul, apoi functia trigger)

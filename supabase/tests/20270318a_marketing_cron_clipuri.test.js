@@ -287,7 +287,13 @@ describe('20270318a: forma pentru runner si perimetrul', () => {
     expect(CONCURENTA.includes(CR)).toBe(false)
     expect(CONCURENTA.startsWith('#!/usr/bin/env bash')).toBe(true)
     expect(CONCURENTA).toContain('set -euo pipefail'); expect(CONCURENTA).toContain('trap curata EXIT INT TERM')
-    expect(CONCURENTA).toContain('DROP SCHEMA IF EXISTS mk318_proba CASCADE')
+    // schema de proba e a rularii (nume unic), creata inainte de a fi marcata pentru stergere, si doar ea e stearsa (r5 Jakarinos P2)
+    expect(CONCURENTA).toContain('SCH="mk318_proba_$$_$(date +%s)"')
+    expect(CONCURENTA).toContain('"${PSQL[@]}" -c "CREATE SCHEMA $SCH"' + NL + 'SCHEMA_CREATA=1')
+    expect(CONCURENTA).toContain('"DROP SCHEMA IF EXISTS $SCH CASCADE"')
+    expect(CONCURENTA).not.toMatch(/mk318_proba[^_]/)   // nicio referire la o schema cu nume fix
+    expect(CONCURENTA).toContain(`IF v_sch !~ '^mk318_proba_[0-9]+_[0-9]+$' THEN RAISE EXCEPTION`)
+    expect(fara(REV)).toContain('DROP TRIGGER ia ACCESS EXCLUSIVE pe marketing_postari')
     expect(CONCURENTA).not.toMatch(/SELECT public\.marketing_cron_tick|PERFORM public\.marketing_cron_tick/)
     expect(CONCURENTA.split('FROM vault.').length - 1).toBe(1)   // doar textul cautat in corp
     expect(CONCURENTA).not.toMatch(/net\.http_post\(\s*url/)   // apelul real nu e scris nicaieri
@@ -298,7 +304,7 @@ describe('20270318a: forma pentru runner si perimetrul', () => {
     expect(CONCURENTA).not.toMatch(/(INSERT INTO|UPDATE|DELETE FROM)\s+public\.marketing_postari/)
     // curatenia nu tace: schema de proba e verificata ca a disparut, iar codul de iesire al rularii se pastreaza (fara "|| true" pe verdict)
     expect(CONCURENTA).toContain('local rc=$? ramasa')
-    expect(CONCURENTA).toContain(`ramasa=$("\${PSQL[@]}" -At -c "SELECT count(*) FROM pg_namespace WHERE nspname = 'mk318_proba'" 2>/dev/null || echo necunoscut)`)
+    expect(CONCURENTA).toContain(`ramasa=$("\${PSQL[@]}" -At -c "SELECT count(*) FROM pg_namespace WHERE nspname = '$SCH'" 2>/dev/null || echo necunoscut)`)
     expect(CONCURENTA).toContain('[ "$rc" = 0 ] && rc=1'); expect(CONCURENTA).toContain('exit "$rc"'); expect(CONCURENTA).toContain('PROBA_CONCURENTA_ATENTIE')
   })
 })

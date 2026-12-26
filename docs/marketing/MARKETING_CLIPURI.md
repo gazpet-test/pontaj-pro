@@ -154,7 +154,8 @@ Testele folosesc doar un Facebook simulat (`supabase/functions/meta-publish/p1_c
   apel HTTP și fără secretul real, inclusiv un lot de 230 de încercări expirate, un rând refuzat, coada care pică și garda din bază cu
   un cont sintetic, totul anulat la final) și proba de concurență cu două sesiuni
   `supabase/tests/20270318a_marketing_cron_clipuri_concurenta.sh` (rând blocat de altă tranzacție → sărit, nu așteptat; mutantul fără
-  `SKIP LOCKED` așteaptă și pică; schema de probă verificată că a dispărut); pe clonă le rulează coordonatoarea.
+  `SKIP LOCKED` așteaptă și pică; schema de probă e proprie rulării, ștearsă doar de rularea care a creat-o și verificată că a dispărut);
+  pe clonă le rulează coordonatoarea.
 
 ## Rămâne de probat cu un om de față (după aplicare)
 
