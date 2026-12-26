@@ -302,6 +302,8 @@ function RaportZilnic({ profile, sites, onBack }) {
     setLoadingData(true)
     setMsg(null)
     setRaportSalvat(null)
+    // altă lucrare / altă zi: aprovizionarea scrisă și utilajele bifate de om NU trec în raportul nou (ar pleca tichete pe alt șantier)
+    setAprovizionare(''); setUtilaje([])
     // ── Activitățile proiectului legat de lucrare (Faza 5 pas 3) ──
     const { data: siteRow } = await supabase.from('sites').select('proiect_id, name, adresa').eq('id', sid).maybeSingle()
     if (!viu()) return
@@ -591,20 +593,33 @@ function RaportZilnic({ profile, sites, onBack }) {
       if (genSalvare === genRef.current) { setVersiune(rs.versiune); setExistingId(rs.raport_id) }
       const rz = { id: rs.raport_id }
       // (distribuția gaze s-a salvat deja, în aceeași tranzacție cu antetul și cantitățile)
-      // ── Utilaje defecte → Logistica + tichet la Mitrache (decizie Razvan 04.08.2026) ──
-      // Eroarea aici NU blochează raportul (deja salvat) — doar anunță.
+      // ── Tichetele automate: utilaj defect → Logistica + tichet la Mitrache + Probleme Parc; aprovizionare → tichet la Kostas ──
+      // DOAR din raportul zilei de azi: reeditarea unei zile trecute nu deschide / nu modifică tichete și nu schimbă starea utilajelor.
+      // Raportul e deja salvat: o eroare aici NU îl blochează, dar se SPUNE pe ecran (ce n-a plecat), nu doar în consolă.
       let tichetInfo = ''
+      const esecuri = []
+      const aprov = aprovizionare.trim()
+      const defecte = utilaje.filter(u => u.active_id && u.stare === 'nefunctional')
+      // autorul tichetelor = contul logat (lipsea din #1046: numele rămăsese nedeclarat, eroarea era înghițită de try/catch și nimic nu pleca)
+      let user = null
+      if (dataRaport === azi() && (defecte.length || aprov)) {
+        try { user = (await supabase.auth.getUser()).data?.user || null } catch { /* fără cont: scrierile de mai jos sunt refuzate și raportate */ }
+      }
+      if (dataRaport !== azi()) {
+        if (defecte.length || aprov) tichetInfo = ' ℹ️ Zi anterioară: tichetele automate (utilaje, aprovizionare) se trimit doar din raportul de azi.'
+      } else {
       try {
-        const defecte = utilaje.filter(u => u.active_id && u.stare === 'nefunctional')
         if (defecte.length) {
           const ids = defecte.map(u => u.active_id)
           const numeSite = sites.find(s => s.id === siteId)?.name || ''
           const ticheteNoi = {}   // activ_id → tichet_id creat acum (se leagă la problema de parc)
-          await supabase.from('logistica_active').update({ stare: 'Nefunctional' }).in('id', ids)
-          // dedup: nu deschidem alt tichet dacă există deja unul deschis pe activ
-          const { data: deschise } = await supabase.from('tichete')
+          const { error: stErr } = await supabase.from('logistica_active').update({ stare: 'Nefunctional' }).in('id', ids)
+          if (stErr) esecuri.push(`starea „Nefuncțional” în Logistica (${stErr.message})`)
+          // dedup: nu deschidem alt tichet dacă există deja unul deschis pe activ (citire eșuată = nu deschidem nimic, ca să nu dublăm)
+          const { data: deschise, error: dErr } = await supabase.from('tichete')
             .select('entitate_id').eq('departament', 'logistica').eq('entitate_tip', 'activ')
             .in('entitate_id', ids).in('status', ['deschis', 'in_analiza', 'atribuit', 'in_lucru'])
+          if (dErr) throw dErr
           const areTichet = new Set((deschise || []).map(t => t.entitate_id))
           const deDeschis = defecte.filter(u => !areTichet.has(u.active_id))
           if (deDeschis.length) {
@@ -628,11 +643,12 @@ function RaportZilnic({ profile, sites, onBack }) {
                 atribuit_de: mit?.id ? (user?.id || null) : null,
                 data_atribuire: mit?.id ? new Date().toISOString() : null,
               }).select('id').single()
-              if (tErr) { console.error('Tichet utilaj defect:', tErr.message) }
+              const eticheta = u.cod || u.inmatriculare || u.nume
+              if (tErr) esecuri.push(`tichetul către mecanic pentru ${eticheta} (${tErr.message})`)
               else {
                 create += 1
                 ticheteNoi[u.active_id] = t.id
-                if (mit?.id) await supabase.from('tichete_asignati').insert({ tichet_id: t.id, profile_id: mit.id }).then(({ error: aErr }) => { if (aErr) console.error('Asignare tichet:', aErr.message) })
+                if (mit?.id) await supabase.from('tichete_asignati').insert({ tichet_id: t.id, profile_id: mit.id }).then(({ error: aErr }) => { if (aErr) esecuri.push(`atribuirea către mecanic a tichetului pentru ${eticheta} (${aErr.message})`) })
               }
             }
             if (create) tichetInfo = ` 🎫 ${create} tichet${create > 1 ? 'e' : ''} deschis${create > 1 ? 'e' : ''} la Logistică pt. utilaje defecte.`
@@ -641,23 +657,27 @@ function RaportZilnic({ profile, sites, onBack }) {
           // ── Probleme Parc (19.08): aceleași utilaje intră și în fluxul mecanicilor ──
           // Dedup: dacă utilajul are deja o problemă nerezolvată, doar notăm în jurnal
           // (o singură dată pe zi — upsert-ul raportului poate rula de mai multe ori).
-          const { data: prDeschise } = await supabase.from('logistica_probleme')
+          const { data: prDeschise, error: pErr } = await supabase.from('logistica_probleme')
             .select('id, activ_id').in('activ_id', ids)
             .in('status', ['deschisa', 'in_lucru', 'asteapta_piese', 'asteapta_service'])
+          if (pErr) throw pErr
           const prMap = Object.fromEntries((prDeschise || []).map(p => [p.activ_id, p.id]))
           let prNoi = 0
           for (const u of defecte) {
             const motiv = (u.motiv || '').trim()
+            const eticheta = u.cod || u.inmatriculare || u.nume
             if (prMap[u.active_id]) {
-              const { data: dejaAzi } = await supabase.from('logistica_probleme_jurnal')
+              const { data: dejaAzi, error: jErr } = await supabase.from('logistica_probleme_jurnal')
                 .select('id').eq('problema_id', prMap[u.active_id]).eq('data', dataRaport)
                 .like('text', 'Semnalat din raportul zilnic%').limit(1)
+              if (jErr) { esecuri.push(`nota în Probleme Parc pentru ${eticheta} (${jErr.message})`); continue }
               if (!dejaAzi?.length) {
-                await supabase.from('logistica_probleme_jurnal').insert({
+                const { error: nErr } = await supabase.from('logistica_probleme_jurnal').insert({
                   problema_id: prMap[u.active_id], data: dataRaport,
                   text: `Semnalat din raportul zilnic${numeSite ? ' — ' + numeSite : ''}${motiv ? ': ' + motiv : ''}`,
                   created_by: user?.id || null,
                 })
+                if (nErr) esecuri.push(`nota în Probleme Parc pentru ${eticheta} (${nErr.message})`)
               }
             } else {
               const { error: prErr } = await supabase.from('logistica_probleme').insert({
@@ -669,26 +689,27 @@ function RaportZilnic({ profile, sites, onBack }) {
                 tichet_id: ticheteNoi[u.active_id] || null,
                 data_deschidere: azi(), created_by: user?.id || null,
               })
-              if (prErr) console.error('Problema parc:', prErr.message)
+              if (prErr) esecuri.push(`problema în Probleme Parc pentru ${eticheta} (${prErr.message})`)
               else prNoi += 1
             }
           }
           if (prNoi) tichetInfo += ` 🔧 ${prNoi} ${prNoi > 1 ? 'probleme noi' : 'problemă nouă'} în Probleme Parc.`
         }
-      } catch (e) { console.error('Sync utilaje defecte:', e?.message || e) }
+      } catch (e) { esecuri.push(`tichetele pentru utilajele defecte (${e?.message || e})`) }
       // ── Aprovizionare materiale → tichet la Kostas, Comercial (todo #982) ──
       // Un singur tichet per raport/zi: la re-editare se actualizează descrierea.
       try {
-        const aprov = aprovizionare.trim()
         if (aprov && rz?.id) {
           const numeSite = sites.find(s => s.id === siteId)?.name || ''
           const descr = `Cerere de aprovizionare din raportul zilnic ${dataRaport}${numeSite ? ' — șantier ' + numeSite : ''} (${profile?.name || '?'}):\n\n${aprov}`
-          const { data: tExist } = await supabase.from('tichete')
+          const { data: tExist, error: exErr } = await supabase.from('tichete')
             .select('id, status').eq('entitate_tip', 'raport_aprovizionare').eq('entitate_id', rz.id)
             .limit(1).maybeSingle()
+          if (exErr) throw exErr
           if (tExist && !['rezolvat', 'confirmat', 'inchis', 'respins'].includes(tExist.status)) {
-            await supabase.from('tichete').update({ descriere: descr }).eq('id', tExist.id)
-            tichetInfo += ' 🛒 Cererea de aprovizionare a fost actualizată la Kostas.'
+            const { error: uErr } = await supabase.from('tichete').update({ descriere: descr }).eq('id', tExist.id)
+            if (uErr) esecuri.push(`actualizarea cererii de aprovizionare la Kostas (${uErr.message})`)
+            else tichetInfo += ' 🛒 Cererea de aprovizionare a fost actualizată la Kostas.'
           } else if (!tExist) {
             const { data: kos } = await supabase.from('profiles').select('id').ilike('name', '%kostas%').limit(1).maybeSingle()
             const { data: ultim } = await supabase.from('tichete').select('numar_tichet').order('id', { ascending: false }).limit(1).maybeSingle()
@@ -706,14 +727,20 @@ function RaportZilnic({ profile, sites, onBack }) {
               atribuit_de: kos?.id ? (user?.id || null) : null,
               data_atribuire: kos?.id ? new Date().toISOString() : null,
             }).select('id').single()
-            if (tErr) console.error('Tichet aprovizionare:', tErr.message)
+            if (tErr) esecuri.push(`cererea de aprovizionare către Kostas (${tErr.message})`)
             else {
-              if (kos?.id) await supabase.from('tichete_asignati').insert({ tichet_id: t.id, profile_id: kos.id }).then(({ error: aErr }) => { if (aErr) console.error('Asignare tichet aprovizionare:', aErr.message) })
+              if (kos?.id) await supabase.from('tichete_asignati').insert({ tichet_id: t.id, profile_id: kos.id }).then(({ error: aErr }) => { if (aErr) esecuri.push(`atribuirea cererii de aprovizionare către Kostas (${aErr.message})`) })
               tichetInfo += ' 🛒 Cererea de aprovizionare a plecat la Kostas (Achiziții).'
             }
           }
         }
-      } catch (e) { console.error('Tichet aprovizionare:', e?.message || e) }
+      } catch (e) { esecuri.push(`cererea de aprovizionare (${e?.message || e})`) }
+      }
+      if (esecuri.length) {
+        // ecranul rămâne deschis (fără întoarcerea automată), ca omul să citească ce lipsește și să sune
+        setMsg({ ok: false, text: `⚠️ Raportul e SALVAT, dar NU au plecat: ${esecuri.join('; ')}. Sună la mecanic (utilaje) / la Achiziții (materiale) și spune-le ce ai raportat.${tichetInfo}` })
+        return
+      }
       setMsg({ ok: true, text: (existingId ? '✅ Raport actualizat!' : '✅ Raport trimis cu succes!') + tichetInfo })
       setTimeout(onBack, 1200)
     } catch (e) {
