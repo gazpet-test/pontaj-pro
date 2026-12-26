@@ -1,11 +1,11 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import {
-  verificaSerii, rezultatInsert, bucatiPeComanda, cheieSerie, intentieNoua, intentiiDeschise, reconciliaza, trimiteIntentie,
-  PREFIX_REGISTRU, FEREASTRA_MS,
+  verificaSerii, rezultatInsert, bucatiPeComanda, cheieSerie, intentiiDeschise, controlerReceptie,
+  PREFIX_REGISTRU, FEREASTRA_RENUNTARE_MS,
 } from './receptieBucatiGarda.js'
 
-// registru local fals (API-ul localStorage)
+// registru local fals (API-ul localStorage), comun „taburilor” care îl primesc
 function registru({ stricat = false } = {}) {
   const m = new Map()
   return {
@@ -18,19 +18,41 @@ function registru({ stricat = false } = {}) {
   }
 }
 
-// baza falsă pentru magazie_bucati: INSERT-uri (cu un răspuns pierdut la cerere) + numărătoarea după cheia intenției
-function baza({ pierdeRaspunsul = 0 } = {}) {
+// lacăte false cu semantica Web Locks: exclusiv pe nume, coadă FIFO, eliberat la terminarea funcției
+function lacate() {
+  const cozi = new Map()
+  let maxSimultan = 0, active = 0
+  return {
+    get maxSimultan() { return maxSimultan },
+    request(nume, opt, fn) {
+      const prev = cozi.get(nume) || Promise.resolve()
+      const run = prev.then(async () => {
+        active++; maxSimultan = Math.max(maxSimultan, active)
+        try { return await fn() } finally { active-- }
+      })
+      cozi.set(nume, run.catch(() => {}))
+      return run
+    },
+  }
+}
+
+// baza falsă pentru magazie_bucati: INSERT-uri (cu răspuns pierdut / întârziat la cerere) + numărătoarea după cheia intenției
+function baza({ pierdeRaspunsul = 0, nuAjunge = 0 } = {}) {
   const randuri = []
-  let deFacutPierderi = pierdeRaspunsul
+  let pierderi = pierdeRaspunsul, neajunse = nuAjunge, inserturi = 0
   return {
     randuri,
+    get inserturi() { return inserturi },
     from: () => {
       const st = { cheie: null }
       const q = {
-        insert: rs => {
+        insert: async rs => {
+          inserturi++
+          await new Promise(r => setTimeout(r, 5))   // timp de zbor: un alt tab ar putea intra aici fără lacăt
+          if (neajunse > 0) { neajunse--; return { data: null, error: { message: 'Failed to fetch' }, status: 0 } }
           randuri.push(...rs.map(r => ({ ...r })))   // serverul SCRIE
-          if (deFacutPierderi > 0) { deFacutPierderi--; return Promise.resolve({ data: null, error: { message: 'Failed to fetch' }, status: 0 }) }
-          return Promise.resolve({ data: null, error: null, status: 201 })
+          if (pierderi > 0) { pierderi--; return { data: null, error: { message: 'Failed to fetch' }, status: 0 } }
+          return { data: null, error: null, status: 201 }
         },
         select: () => q,
         eq: (c, v) => { if (c === 'atribute->>receptie_cheie') st.cheie = v; return q },
@@ -42,52 +64,123 @@ function baza({ pierdeRaspunsul = 0 } = {}) {
 }
 
 const RAND = { proiect_id: 5, comanda_furnizor_id: 77, tip_material_id: 1, serie: null, sarja: null, cantitate: 1 }
-const T0 = '2026-12-26T10:00:00.000Z'
+const T0 = Date.parse('2026-12-26T10:00:00.000Z')
+let nr = 0
+const ctl = (o) => controlerReceptie({ comandaId: 77, proiectId: 5, acum: () => T0, cheieNoua: () => 'k-' + (++nr), ...o })
 
-describe('recepția de bucăți: reluare idempotentă după un rezultat necunoscut (review r1 P1)', () => {
-  it('INSERT scris în server, răspuns pierdut → la redeschidere reconcilierea găsește rândurile; NU se mai scrie nimic', async () => {
-    const reg = registru(), db = baza({ pierdeRaspunsul: 1 })
-    const it1 = intentieNoua({ cheie: 'k-1', comandaId: 77, proiectId: 5, randuri: [RAND, RAND, RAND], acum: T0 })   // fără serii
-    expect((await trimiteIntentie(db, reg, it1)).stare).toBe('necunoscut')
+describe('recepția de bucăți: rezultat necunoscut fără retrimitere (review r2 P1)', () => {
+  it('răspuns pierdut, rândurile SCRISE → reconcilierea dă „salvata”, intenția iese; o salvare nouă din formularul vechi nu mai scrie', async () => {
+    const storage = registru(), locks = lacate(), db = baza({ pierdeRaspunsul: 1 })
+    const c = ctl({ supabase: db, storage, locks })
+    const r1 = await c.salveaza([RAND, RAND, RAND])
+    expect(r1.stare).toBe('necunoscut')
+    expect(intentiiDeschise(storage, 77, 5)).toHaveLength(1)
+    // „Verifică din nou” / redeschidere
+    const l = await c.lamureste()
+    expect(l.stare).toBe('salvata')
+    expect(l.n).toBe(3)
+    expect(intentiiDeschise(storage, 77, 5)).toEqual([])
     expect(db.randuri).toHaveLength(3)
-    // redeschidere: intenția e în registru, se reconciliază
-    const deschise = intentiiDeschise(reg, 77, 5)
-    expect(deschise.map(x => x.cheie)).toEqual(['k-1'])
-    const r = await reconciliaza(db, reg, deschise[0], Date.parse(T0) + 10_000)
-    expect(r.stare).toBe('salvata')
-    expect(intentiiDeschise(reg, 77, 5)).toEqual([])
-    expect(db.randuri).toHaveLength(3)   // nicio a doua scriere
+    // ecranul închide formularul pe „salvata” (setSalvat + linii goale), deci nu mai există o a doua salvare
+    const src = readFileSync(new URL('./ReceptieBucatiModal.jsx', import.meta.url), 'utf8')
+    const ap = src.slice(src.indexOf('const aplicaLamurire'), src.indexOf('const lamuresteNeconfirmate'))
+    expect(ap).toMatch(/r\.stare === 'salvata'[\s\S]*setSalvat\(true\)[\s\S]*setLinii\(\[\]\)/)
   })
 
-  it('nimic în bază: în fereastră = așteaptă; după fereastră = se retrimite ACEEAȘI cerere (aceeași cheie, aceleași rânduri)', async () => {
-    const reg = registru(), db = baza()
-    const it1 = intentieNoua({ cheie: 'k-2', comandaId: 77, proiectId: 5, randuri: [RAND], acum: T0 })
-    reg.setItem(PREFIX_REGISTRU + 'k-2', JSON.stringify(it1))   // trimisă, dar cererea nu a ajuns
-    expect((await reconciliaza(db, reg, it1, Date.parse(T0) + 30_000)).stare).toBe('asteapta')
-    expect((await reconciliaza(db, reg, it1, Date.parse(T0) + FEREASTRA_MS + 1)).stare).toBe('retrimite')
-    expect((await trimiteIntentie(db, reg, it1)).stare).toBe('ok')
-    expect(db.randuri.map(r => r.atribute.receptie_cheie)).toEqual(['k-2'])
-    expect(intentiiDeschise(reg, 77, 5)).toEqual([])
+  it('cerere neajunsă: fereastra se măsoară de la TRIMITERE; în fereastră „asteapta”, după ea „nelamurita”; nimic nu se retrimite', async () => {
+    const storage = registru(), locks = lacate(), db = baza({ nuAjunge: 1 })
+    let t = T0
+    const c = ctl({ supabase: db, storage, locks, acum: () => t })
+    expect((await c.salveaza([RAND])).stare).toBe('necunoscut')
+    t = T0 + FEREASTRA_RENUNTARE_MS - 1
+    expect((await c.lamureste()).stare).toBe('asteapta')
+    expect((await c.salveaza([RAND])).stare).toBe('asteapta')     // salvarea nouă e oprită
+    expect((await c.renunta('k-' + nr)).stare).toBe('asteapta')   // renunțarea nu e permisă în fereastră
+    t = T0 + FEREASTRA_RENUNTARE_MS
+    const l = await c.lamureste()
+    expect(l.stare).toBe('nelamurita')
+    expect(db.inserturi).toBe(1)                                   // nicio retrimitere automată
+    expect((await c.renunta('alta-cheie')).stare).toBe('nelamurita')
+    expect((await c.renunta(l.cheie)).stare).toBe('liber')
+    expect(intentiiDeschise(storage, 77, 5)).toEqual([])
+    expect((await c.salveaza([RAND])).stare).toBe('ok')
+    expect(db.randuri).toHaveLength(1)
+  })
+
+  it('renunțarea e refuzată dacă, între timp, rândurile au apărut (recepția s-a salvat)', async () => {
+    const storage = registru(), locks = lacate(), db = baza({ pierdeRaspunsul: 1 })
+    let t = T0
+    const c = ctl({ supabase: db, storage, locks, acum: () => t })
+    const r1 = await c.salveaza([RAND])
+    t = T0 + FEREASTRA_RENUNTARE_MS + 1
+    expect((await c.renunta(r1.cheie)).stare).toBe('salvata')
+    expect(db.randuri).toHaveLength(1)
+  })
+
+  it('două taburi pe aceeași comandă: lacăt exclusiv, al doilea vede intenția primului și nu scrie', async () => {
+    const storage = registru(), locks = lacate(), db = baza({ pierdeRaspunsul: 1 })
+    const tabA = ctl({ supabase: db, storage, locks }), tabB = ctl({ supabase: db, storage, locks })
+    const [a, b] = await Promise.all([tabA.salveaza([RAND, RAND]), tabB.salveaza([RAND, RAND])])
+    expect(a.stare).toBe('necunoscut')
+    expect(b.stare).toBe('salvata')   // B a reconciliat intenția lui A (rândurile erau scrise), fără să scrie ale lui
+    expect(db.inserturi).toBe(1)
+    expect(db.randuri).toHaveLength(2)
+    expect(locks.maxSimultan).toBe(1)
+    // tabul A, „Verifică din nou” după ce B a lămurit intenția: află din bază că e SALVATĂ (nu „liber”, care i-ar redeschide formularul)
+    expect((await tabA.lamureste()).stare).toBe('liber')
+    const la = await tabA.lamureste(a.cheie)
+    expect(la.stare).toBe('salvata')
+    expect(la.n).toBe(2)
+  })
+
+  it('ecranul ține cheia proprie la rezultat necunoscut și o dă la verificare', () => {
+    const src = readFileSync(new URL('./ReceptieBucatiModal.jsx', import.meta.url), 'utf8')
+    expect(src).toMatch(/if \(r\.stare === 'necunoscut'\) \{\r?\n\s*cheieProprie\.current = r\.cheie/)
+    expect(src).toMatch(/controler\(\)\.lamureste\(cheieProprie\.current\)/)
+  })
+
+  it('două taburi cu aceleași serii: verificarea sub lacăt (recitire) oprește al doilea', async () => {
+    const storage = registru(), locks = lacate(), db = baza()
+    const linie = { ...RAND, serie: 'S1' }
+    const verifica = async () => verificaSerii([linie], db.randuri.map(r => ({ ...r, stare: 'sosit' }))).eroare
+    const tabA = ctl({ supabase: db, storage, locks }), tabB = ctl({ supabase: db, storage, locks })
+    const [a, b] = await Promise.all([tabA.salveaza([linie], verifica), tabB.salveaza([linie], verifica)])
+    expect(a.stare).toBe('ok')
+    expect(b.stare).toBe('refuz')
+    expect(db.randuri).toHaveLength(1)
+  })
+
+  it('fără lacăte în browser = nu se salvează nimic (fail-closed)', async () => {
+    const db = baza()
+    await expect(ctl({ supabase: db, storage: registru(), locks: undefined }).salveaza([RAND])).rejects.toThrow(/blocarea între taburi/)
+    expect(db.inserturi).toBe(0)
   })
 
   it('registrul nu poate fi scris → nu se trimite nimic', async () => {
     const db = baza()
-    const it1 = intentieNoua({ cheie: 'k-3', comandaId: 77, proiectId: 5, randuri: [RAND], acum: T0 })
-    await expect(trimiteIntentie(db, registru({ stricat: true }), it1)).rejects.toThrow(/registrul/)
-    expect(db.randuri).toEqual([])
+    await expect(ctl({ supabase: db, storage: registru({ stricat: true }), locks: lacate() }).salveaza([RAND])).rejects.toThrow(/registrul/)
+    expect(db.inserturi).toBe(0)
   })
 
-  it('cheia stă pe fiecare rând; intențiile altei comenzi / intrările străine nu se amestecă', () => {
+  it('cheia stă pe fiecare rând (atributele existente păstrate); 4xx = eșec sigur și intenția iese', async () => {
+    const storage = registru(), db = baza()
+    const r = await ctl({ supabase: db, storage, locks: lacate() }).salveaza([RAND, { ...RAND, atribute: { x: 1 } }])
+    expect(r.stare).toBe('ok')
+    expect(db.randuri.map(x => x.atribute.receptie_cheie)).toEqual([r.cheie, r.cheie])
+    expect(db.randuri[1].atribute.x).toBe(1)
+    expect(intentiiDeschise(storage, 77, 5)).toEqual([])
+  })
+
+  it('intențiile altei comenzi / intrările străine nu se amestecă și nu se șterg', () => {
     const reg = registru()
-    const a = intentieNoua({ cheie: 'k-a', comandaId: 77, proiectId: 5, randuri: [RAND, { ...RAND, atribute: { x: 1 } }], acum: T0 })
-    expect(a.randuri.map(r => r.atribute.receptie_cheie)).toEqual(['k-a', 'k-a'])
-    expect(a.randuri[1].atribute.x).toBe(1)
-    reg.setItem(PREFIX_REGISTRU + 'k-a', JSON.stringify(a))
-    reg.setItem(PREFIX_REGISTRU + 'k-b', JSON.stringify(intentieNoua({ cheie: 'k-b', comandaId: 78, proiectId: 5, randuri: [RAND], acum: T0 })))
+    const v = (cheie, tinta) => JSON.stringify({ cheie, tinta, trimisLa: '2026-12-26T10:00:00.000Z', nrRanduri: 1 })
+    reg.setItem(PREFIX_REGISTRU + 'k-a', v('k-a', 'c77'))
+    reg.setItem(PREFIX_REGISTRU + 'k-b', v('k-b', 'c78'))
     reg.setItem(PREFIX_REGISTRU + 'k-c', '{stricat')
-    reg.setItem(PREFIX_REGISTRU + 'k-d', JSON.stringify({ ...a, cheie: 'alta' }))
+    reg.setItem(PREFIX_REGISTRU + 'k-d', v('alta', 'c77'))
+    reg.setItem(PREFIX_REGISTRU + 'k-e', JSON.stringify({ cheie: 'k-e', tinta: 'c77' }))   // fără nrRanduri
     expect(intentiiDeschise(reg, 77, 5).map(x => x.cheie)).toEqual(['k-a'])
-    expect(reg._m.has(PREFIX_REGISTRU + 'k-c')).toBe(true)   // nu se șterge ce nu e al nostru
+    expect(reg._m.has(PREFIX_REGISTRU + 'k-c')).toBe(true)
   })
 
   it('rezultatul INSERT: 4xx = eșec sigur, rețea / 5xx / fără status = necunoscut', () => {
@@ -135,19 +228,21 @@ describe('recepția de bucăți: seriile deja recepționate (review r1 P2)', () 
   })
 })
 
-describe('ecranul recepției folosește intenția și reconcilierea', () => {
+describe('ecranul recepției folosește controlerul (lacăt + reconciliere, fără retrimitere)', () => {
   const src = readFileSync(new URL('./ReceptieBucatiModal.jsx', import.meta.url), 'utf8')
-  it('blocare din primul click, după succes și cât există o intenție nelămurită', () => {
+  it('blocare din primul click, după succes și cât există o intenție nelămurită; salvarea trece prin controler, cu verificarea seriilor sub lacăt', () => {
     const save = src.slice(src.indexOf('const handleSave = async'), src.indexOf('if (!open) return null'))
     expect(save).toMatch(/if \(inZbor\.current \|\| salvat \|\| neconf\) return/)
     expect(save).toMatch(/inZbor\.current = true/)
     expect(save).toMatch(/if \(!\(await lamuresteNeconfirmate\(\)\)\) return/)
-    expect(save).toMatch(/intentieNoua\(\{ cheie: crypto\.randomUUID\(\)/)
+    expect(save).toMatch(/controler\(\)\.salveaza\(rows, async \(\) =>[\s\S]*verificaSerii\(linii, await bucatiPeComanda\(supabase, comandaFurnizorId\)\)\.eroare/)
     expect(save).not.toMatch(/from\('magazie_bucati'\)\.insert/)
+    expect(src).not.toMatch(/Retrimite/)
     expect(src).toMatch(/disabled=\{blocat\}/)
     expect(src).toMatch(/const blocat = saving \|\| salvat \|\| !!neconf \|\| verifNeconf/)
   })
-  it('la deschidere intențiile neconfirmate se reconciliază', () => {
+  it('la deschidere intențiile neconfirmate se reconciliază; controlerul primește lacătele browserului', () => {
     expect(src).toMatch(/useEffect\(\(\) => \{ if \(open\) lamuresteNeconfirmate\(\) \}, \[open, lamuresteNeconfirmate\]\)/)
+    expect(src).toMatch(/locks: typeof navigator !== 'undefined' \? navigator\.locks : undefined/)
   })
 })

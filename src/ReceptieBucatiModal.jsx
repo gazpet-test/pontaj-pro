@@ -18,7 +18,7 @@
 
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { supabase } from './lib/supabase.js'
-import { verificaSerii, bucatiPeComanda, intentiiDeschise, intentieNoua, reconciliaza, trimiteIntentie } from './receptieBucatiGarda.js'
+import { verificaSerii, bucatiPeComanda, controlerReceptie } from './receptieBucatiGarda.js'
 
 const G = {
   bg:'#0D1117', surface:'#161B22', border:'#21262D', border2:'#30363D',
@@ -89,12 +89,17 @@ export default function ReceptieBucatiModal({
   // e o intenție cu cheie (registru local scris înainte + cheia pe rânduri); un rezultat necunoscut se RECONCILIAZĂ cu baza la
   // redeschidere și blochează orice recepție nouă pe comandă / proiect până se lămurește (receptieBucatiGarda.js)
   const inZbor = useRef(false)
+  const cheieProprie = useRef(null)   // intenția trimisă din acest formular cu rezultat necunoscut (o lămurește și alt tab)
   const [salvat, setSalvat] = useState(false)
-  const [neconf, setNeconf] = useState(null)        // { intentie, stare, mesaj } — intenție nelămurită (blochează salvarea nouă)
+  const [neconf, setNeconf] = useState(null)        // { stare, cheie, mesaj } — intenție nelămurită (blochează salvarea nouă)
   const [verifNeconf, setVerifNeconf] = useState(false)
   const [existente, setExistente] = useState(null)   // null = necitit / eroare; [] = nimic pe comandă
   const [existenteErr, setExistenteErr] = useState('')
-  const reg = () => window.localStorage
+  // controlerul pe comanda / proiectul curent (registrul local + lacătul comun tuturor taburilor)
+  const controler = useCallback(() => controlerReceptie({
+    supabase, storage: window.localStorage, locks: typeof navigator !== 'undefined' ? navigator.locks : undefined,
+    comandaId: comandaFurnizorId, proiectId: Number(pid), cheieNoua: () => crypto.randomUUID(),
+  }), [comandaFurnizorId, pid])
 
   const tipuriMap = useMemo(() => Object.fromEntries(tipuri.map(t => [t.id, t])), [tipuri])
   const proiecteMap = useMemo(() => Object.fromEntries(proiecte.map(p => [p.id, p])), [proiecte])
@@ -139,39 +144,42 @@ export default function ReceptieBucatiModal({
       data_receptie: todayISO(), locatie_tip: 'sediu', fara_packing_list: false,
     })
     setLinii([]); setMtcPath(null); setOcrInfo(null)
-    setSalvat(false); setNeconf(null); setExistente(null); setExistenteErr('')
+    setSalvat(false); setNeconf(null); setExistente(null); setExistenteErr(''); cheieProprie.current = null
   }, [open, proiectId, defaultProvenienta])
 
-  // intențiile neconfirmate ale acestei comenzi / acestui proiect: reconciliate cu baza ÎNAINTE de orice salvare nouă.
-  // Întoarce true dacă se poate salva o recepție nouă.
+  // intențiile neconfirmate ale acestei comenzi / acestui proiect: reconciliate cu baza ÎNAINTE de orice salvare nouă (review r2):
+  // găsită în bază = recepția S-A SALVAT → formularul se închide (nu mai poate fi trimis încă o dată); 0 rânduri = blocat
+  const aplicaLamurire = useCallback((r) => {
+    if (r.stare === 'salvata') {
+      setNeconf(null); setSalvat(true); setLinii([])
+      flash('ok', r.mesaj); onSuccess?.(r.n)
+      setTimeout(() => onClose?.(), 1500)
+      return false
+    }
+    if (r.stare === 'liber') { setNeconf(null); cheieProprie.current = null; return true }   // nicio intenție deschisă, a noastră nu e în bază (renunțată)
+    setNeconf(r); return false
+  }, [flash, onSuccess, onClose])
   const lamuresteNeconfirmate = useCallback(async () => {
     if (!comandaFurnizorId && !pid) return true
     setVerifNeconf(true)
-    try {
-      const lista = intentiiDeschise(reg(), comandaFurnizorId, Number(pid))
-      for (const it of lista) {
-        const r = await reconciliaza(supabase, reg(), it, Date.now())
-        if (r.stare === 'salvata') { flash('ok', r.mesaj); continue }
-        setNeconf({ intentie: it, ...r }); return false
-      }
-      setNeconf(null); return true
-    } catch (e) {
+    try { return aplicaLamurire(await controler().lamureste(cheieProprie.current)) }
+    catch (e) {
       console.error(e)
-      setNeconf({ intentie: null, stare: 'eroare', mesaj: 'Nu pot verifica o recepție trimisă anterior fără răspuns (conexiune). Încearcă din nou; nu salva altă recepție până atunci.' })
+      setNeconf({ stare: 'eroare', mesaj: 'Nu pot verifica o recepție trimisă anterior fără răspuns: ' + (e?.message || 'conexiune') + '. Nu salva altă recepție până atunci.' })
       return false
     } finally { setVerifNeconf(false) }
-  }, [comandaFurnizorId, pid, flash])
+  }, [comandaFurnizorId, pid, controler, aplicaLamurire])
   useEffect(() => { if (open) lamuresteNeconfirmate() }, [open, lamuresteNeconfirmate])
 
-  // ce e deja recepționat pe comandă (avertisment vizibil înainte de a reintroduce același packing list)
-  useEffect(() => {
-    if (!open || !comandaFurnizorId) return
-    let alive = true
-    bucatiPeComanda(supabase, comandaFurnizorId)
-      .then(r => { if (alive) setExistente(r) })
-      .catch(e => { console.error(e); if (alive) setExistenteErr('Nu am putut citi bucățile deja recepționate pe comandă.') })
-    return () => { alive = false }
-  }, [open, comandaFurnizorId])
+  // renunțarea EXPLICITĂ la o recepție care nu apare în bază (doar după fereastra de la trimitere; verificată din nou sub lacăt)
+  const renuntaLaNeconfirmata = async () => {
+    if (neconf?.stare !== 'nelamurita' || !neconf.cheie) return
+    if (!window.confirm('Recepția trimisă anterior nu apare în bază. Renunți la ea și o refaci?\nDacă totuși ajunge mai târziu, bucățile vor apărea de două ori.')) return
+    setVerifNeconf(true)
+    try { aplicaLamurire(await controler().renunta(neconf.cheie)) }
+    catch (e) { console.error(e); flash('err', 'Nu am putut verifica: ' + (e?.message || 'conexiune')) }
+    finally { setVerifNeconf(false) }
+  }
 
   // ── OCR packing list ──────────────────────────────────────────────
   const handleFilePick = () => fileRef.current?.click()
@@ -248,37 +256,6 @@ export default function ReceptieBucatiModal({
     return null
   }
 
-  // trimiterea unei intenții (nouă sau retrimiterea identică); rezultatul necunoscut rămâne în registru, pentru reconciliere
-  const trimite = async (intentie) => {
-    const r = await trimiteIntentie(supabase, reg(), intentie)
-    if (r.stare === 'necunoscut') {
-      setNeconf({ intentie, stare: 'asteapta', mesaj: 'Nu știu dacă recepția s-a salvat (conexiune / server). NU o reintroduce: redeschide recepția peste două minute — se verifică singură în bază.' })
-      return false
-    }
-    if (r.stare === 'esec') throw r.error
-    setSalvat(true)
-    return true
-  }
-
-  const retrimiteNeconfirmata = async () => {
-    if (inZbor.current || neconf?.stare !== 'retrimite' || !neconf.intentie) return
-    inZbor.current = true
-    setSaving(true)
-    try {
-      // reconciliere proaspătă chiar înainte (alt tab o poate fi retrimis între timp)
-      const r = await reconciliaza(supabase, reg(), neconf.intentie, Date.now())
-      if (r.stare !== 'retrimite') { setNeconf(r.stare === 'salvata' ? null : { intentie: neconf.intentie, ...r }); flash(r.stare === 'salvata' ? 'ok' : 'err', r.mesaj); return }
-      if (await trimite(neconf.intentie)) {
-        setNeconf(null)
-        flash('ok', `${neconf.intentie.randuri.length} bucăți recepționate (retrimiterea aceleiași cereri).`)
-        onSuccess?.(neconf.intentie.randuri.length)
-      }
-    } catch (e) {
-      console.error(e)
-      flash('err', 'Retrimitere eșuată: ' + (e?.message || 'eroare necunoscută'))
-    } finally { inZbor.current = false; setSaving(false) }
-  }
-
   const handleSave = async () => {
     if (inZbor.current || salvat || neconf) return
     const err = validare()
@@ -333,9 +310,20 @@ export default function ReceptieBucatiModal({
         }
       })
 
-      // intenția: cheie UUID pe fiecare rând + registrul local scris și recitit ÎNAINTE de trimitere (eșec = nu se trimite nimic)
-      const intentie = intentieNoua({ cheie: crypto.randomUUID(), comandaId: comandaFurnizorId, proiectId: Number(pid), randuri: rows, acum: new Date().toISOString() })
-      if (!(await trimite(intentie))) return
+      // intenția: sub lacătul comun taburilor se relămuresc intențiile deschise, apoi cheie UUID pe fiecare rând + registrul local
+      // scris și recitit ÎNAINTE de INSERT (eșec = nu se trimite nimic); rezultat necunoscut = blocat, fără retrimitere
+      const r = await controler().salveaza(rows, async () => (
+        comandaFurnizorId ? verificaSerii(linii, await bucatiPeComanda(supabase, comandaFurnizorId)).eroare : ''
+      ))
+      if (r.stare === 'refuz') { flash('err', r.mesaj); return }
+      if (r.stare === 'necunoscut') {
+        cheieProprie.current = r.cheie
+        setNeconf({ stare: 'asteapta', cheie: r.cheie, mesaj: 'Nu știu dacă recepția s-a salvat (conexiune / server). NU o reintroduce: apasă „Verifică din nou” peste câteva minute — se caută singură în bază.' })
+        return
+      }
+      if (r.stare === 'esec') throw r.error
+      if (r.stare !== 'ok') { aplicaLamurire(r); return }
+      setSalvat(true)
 
       // Dacă recepția vine dintr-o comandă furnizor și am un packing list uploadat,
       // îl atașăm și pe comandă (câmp comenzi_furnizor.packing_list_path).
@@ -392,9 +380,10 @@ export default function ReceptieBucatiModal({
         {neconf && (
           <div style={{ margin:'12px 20px 0', padding:'10px 12px', borderRadius:10, border:`1px solid ${G.red}66`, background:G.red + '14', color:G.red, fontSize:13, fontWeight:700, display:'flex', gap:10, alignItems:'center', flexWrap:'wrap' }}>
             <span style={{ flex:1, minWidth:240 }}>⛔ {neconf.mesaj}</span>
-            {neconf.stare === 'retrimite'
-              ? <button onClick={retrimiteNeconfirmata} disabled={saving} style={{ ...S.btnS, padding:'6px 12px' }}>🔁 Retrimite aceeași cerere</button>
-              : neconf.stare !== 'partial' && <button onClick={lamuresteNeconfirmate} disabled={verifNeconf || saving} style={{ ...S.btnS, padding:'6px 12px' }}>{verifNeconf ? 'Se verifică…' : 'Verifică din nou'}</button>}
+            {neconf.stare === 'nelamurita'
+              ? <button onClick={renuntaLaNeconfirmata} disabled={verifNeconf || saving} style={{ ...S.btnS, padding:'6px 12px' }}>Renunț la ea</button>
+              : null}
+            {neconf.stare !== 'partial' && <button onClick={lamuresteNeconfirmate} disabled={verifNeconf || saving} style={{ ...S.btnS, padding:'6px 12px' }}>{verifNeconf ? 'Se verifică…' : 'Verifică din nou'}</button>}
           </div>
         )}
         {/* ce e deja recepționat pe comandă: avertisment înainte de a reintroduce același packing list (audit 26.12) */}

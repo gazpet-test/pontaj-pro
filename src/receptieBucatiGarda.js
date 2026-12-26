@@ -2,14 +2,15 @@
 // Logică testată separat; ecranul (ReceptieBucatiModal) o folosește la deschidere și la salvare.
 //  - fiecare salvare = o INTENȚIE cu cheie UUID (L04), scrisă pe fiecare rând în `atribute.receptie_cheie` (coloană existentă, permisă pe
 //    rândurile Gazpet) și în registrul local ÎNAINTE de trimitere (scris + recitit; eșec = nu se trimite, L05);
-//  - rezultat necunoscut (rețea / 5xx) → intenția rămâne în registru; la redeschidere se RECONCILIAZĂ cu baza după cheie:
-//    rândurile găsite = recepția e salvată (nimic de retrimis); negăsite = se poate retrimite DOAR aceeași cerere (aceeași cheie, aceleași
-//    rânduri), și doar după ce a trecut fereastra în care cererea veche mai putea ajunge la server;
-//  - cât există o intenție neconfirmată pe comandă / proiect, o recepție NOUĂ e blocată.
+//  - rezultat necunoscut (rețea / 5xx) → intenția rămâne în registru și NU se retrimite; se RECONCILIAZĂ cu baza după cheie
+//    (controlerReceptie, mai jos): rândurile găsite = recepția e salvată (formularul se închide); negăsite = blocat până la renunțarea
+//    explicită a omului, permisă doar după o fereastră de la trimitere;
+//  - cât există o intenție neconfirmată pe comandă / proiect, o recepție NOUĂ e blocată, în toate taburile (lacăt exclusiv).
+// Limita (fără migrare): bucățile fără serie trimise din DOUĂ browsere diferite nu se văd între ele; o cheie unică în bază pe
+// atribute.receptie_cheie ar închide și cazul acesta (propusă separat, necesită aprobare).
 import { paginareKeyset } from './hrDeciziiUtil.js'
 
 export const PREFIX_REGISTRU = 'gazpet.receptieBucati.'
-export const FEREASTRA_MS = 2 * 60 * 1000   // după 2 min o cerere veche nu mai poate ajunge la server (timeout-urile client / server sunt mai mici)
 const STARI_IGNORATE = new Set(['anulata'])   // o bucată anulată nu blochează recepția corectă a aceleiași bucăți
 
 /** Forma de comparație a unei serii, ca `serie_canon` din bază: fără spații . _ / -, majuscule. Gol → null. */
@@ -61,7 +62,13 @@ export async function bucatiPeComanda(supabase, comandaId) {
   })
 }
 
-// ─── registrul local al intențiilor (o intrare pe cheie UUID, nu o listă comună) ─────────────────────────────────────────────
+// ─── registrul local al intențiilor + controlerul (review r2: fără retrimitere ambiguă, exclusiv între taburi) ───────────────────
+// Fără o cheie unică în bază (ar cere migrare), o operație cu rezultat necunoscut NU se retrimite din ecran: se reconciliază cu baza.
+//  - toate rândurile găsite → recepția e salvată: intenția iese, formularul se închide (nimic de retrimis);
+//  - 0 rânduri → rămâne blocată; abia după FEREASTRA_RENUNTARE de la TRIMITERE, omul poate „renunța” explicit (apoi poate reface recepția);
+//  - toate pașii (citirea registrului, reconcilierea, scrierea intenției + INSERT-ul, renunțarea) rulează sub un lacăt EXCLUSIV pe
+//    comandă / proiect, comun tuturor taburilor browserului (Web Locks); fără lacăte în browser = nu se salvează (fail-closed).
+export const FEREASTRA_RENUNTARE_MS = 10 * 60 * 1000
 const tinta = (comandaId, proiectId) => (comandaId ? `c${comandaId}` : `p${proiectId}`)
 
 /** Scrie intenția și o recitește; aruncă dacă registrul nu poate fi scris (atunci NU se trimite nimic). */
@@ -81,16 +88,10 @@ export function intentiiDeschise(storage, comandaId, proiectId) {
     if (!k || !k.startsWith(PREFIX_REGISTRU)) continue
     try {
       const v = JSON.parse(storage.getItem(k))
-      if (v && v.tinta === t && typeof v.cheie === 'string' && PREFIX_REGISTRU + v.cheie === k && Array.isArray(v.randuri)) r.push(v)
+      if (v && v.tinta === t && typeof v.cheie === 'string' && PREFIX_REGISTRU + v.cheie === k && Number.isInteger(v.nrRanduri)) r.push(v)
     } catch { /* formă străină: nu o folosim și nu o ștergem */ }
   }
   return r
-}
-
-/** Intenția unei salvări: cheia se pune pe fiecare rând (atribute.receptie_cheie), rândurile se păstrează pentru retrimiterea identică. */
-export function intentieNoua({ cheie, comandaId, proiectId, randuri, acum }) {
-  const marcate = randuri.map(r => ({ ...r, atribute: { ...(r.atribute || {}), receptie_cheie: cheie } }))
-  return { cheie, tinta: tinta(comandaId, proiectId), creatLa: acum, randuri: marcate }
 }
 
 /** Câte rânduri cu cheia intenției există în bază (eroarea se aruncă: necunoscut ≠ 0). */
@@ -102,34 +103,79 @@ export async function randuriCuCheia(supabase, cheie) {
   return count
 }
 
-/**
- * Reconcilierea unei intenții neconfirmate → { stare, mesaj }:
- *  'salvata'   toate rândurile există → intenția iese din registru, nimic de retrimis
- *  'retrimite' niciun rând și fereastra a trecut → se poate retrimite ACEEAȘI cerere
- *  'asteapta'  niciun rând, dar cererea veche mai poate ajunge → nimic de făcut încă
- *  'partial'   alt număr de rânduri decât intenția → oprire, verifică un om (un INSERT e atomic: nu ar trebui să apară)
- */
-export async function reconciliaza(supabase, storage, intentie, acum) {
-  const n = await randuriCuCheia(supabase, intentie.cheie)
-  if (n === intentie.randuri.length) {
-    stergeIntentie(storage, intentie.cheie)
-    return { stare: 'salvata', mesaj: `Recepția de ${n} rânduri din ${String(intentie.creatLa).slice(0, 16).replace('T', ' ')} S-A SALVAT. Nu o reintroduce.` }
-  }
-  if (n > 0) return { stare: 'partial', mesaj: `Recepția neconfirmată are ${n} din ${intentie.randuri.length} rânduri în bază. Nu salva nimic; cere verificarea în Magazie.` }
-  if (acum - Date.parse(intentie.creatLa) < FEREASTRA_MS) {
-    return { stare: 'asteapta', mesaj: 'O recepție trimisă adineauri nu are încă răspuns. Redeschide recepția peste două minute.' }
-  }
-  return { stare: 'retrimite', mesaj: `Recepția de ${intentie.randuri.length} rânduri NU a ajuns în bază. O poți retrimite (aceeași cerere).` }
-}
+const ora = iso => String(iso || '').slice(0, 16).replace('T', ' ')
 
 /**
- * Trimiterea unei intenții (prima dată sau retrimiterea identică): registrul se scrie ÎNAINTE (eșec = nu se trimite);
- * 'ok' → intenția iese; 'esec' (4xx) → intenția iese, nimic scris; 'necunoscut' → intenția rămâne pentru reconciliere.
+ * Controlerul recepției pentru o comandă / un proiect (testabil: supabase, storage și locks se dau din afară).
+ * locks = navigator.locks (sau un fals în teste); acum = () => ms.
  */
-export async function trimiteIntentie(supabase, storage, intentie) {
-  scrieIntentie(storage, intentie)
-  const rez = await supabase.from('magazie_bucati').insert(intentie.randuri)
-  const stare = rezultatInsert(rez)
-  if (stare !== 'necunoscut') stergeIntentie(storage, intentie.cheie)
-  return { stare, error: rez.error }
+export function controlerReceptie({ supabase, storage, locks, comandaId, proiectId, acum = () => Date.now(), cheieNoua }) {
+  const numeLacat = 'gazpet-receptie-bucati-' + tinta(comandaId, proiectId)
+  const subLacat = fn => {
+    if (!locks || typeof locks.request !== 'function') {
+      return Promise.reject(new Error('Browserul nu permite blocarea între taburi: folosește un browser actualizat (Chrome / Edge / Firefox / Safari).'))
+    }
+    return locks.request(numeLacat, { mode: 'exclusive' }, fn)
+  }
+
+  // reconcilierea tuturor intențiilor deschise (sub lacăt); prima nelămurită oprește
+  async function lamuresteSubLacat() {
+    let salvate = 0
+    for (const it of intentiiDeschise(storage, comandaId, proiectId)) {
+      const n = await randuriCuCheia(supabase, it.cheie)
+      if (n === it.nrRanduri) { stergeIntentie(storage, it.cheie); salvate += n; continue }
+      if (n > 0) return { stare: 'partial', cheie: it.cheie, mesaj: `Recepția trimisă la ${ora(it.trimisLa)} are ${n} din ${it.nrRanduri} rânduri în bază. Nu salva nimic; cere verificarea în Magazie.` }
+      const poateRenunta = acum() - Date.parse(it.trimisLa) >= FEREASTRA_RENUNTARE_MS
+      return {
+        stare: poateRenunta ? 'nelamurita' : 'asteapta', cheie: it.cheie,
+        mesaj: poateRenunta
+          ? `Recepția de ${it.nrRanduri} rânduri trimisă la ${ora(it.trimisLa)} NU apare în bază. Nu se retrimite singură. Dacă ești sigur că trebuie refăcută, apasă „Renunț la ea” și reia recepția.`
+          : `Recepția de ${it.nrRanduri} rânduri trimisă la ${ora(it.trimisLa)} nu are încă răspuns. NU o reintroduce: verifică din nou peste câteva minute.`,
+      }
+    }
+    return salvate ? { stare: 'salvata', n: salvate, mesaj: `Recepția trimisă anterior (${salvate} rânduri) S-A SALVAT. Nu o reintroduce.` } : { stare: 'liber' }
+  }
+
+  return {
+    /**
+     * → { stare: 'liber' | 'salvata' | 'asteapta' | 'nelamurita' | 'partial', mesaj } (eroarea de citire se aruncă)
+     * cheieProprie = intenția trimisă din ACEST formular: dacă alt tab a lămurit-o între timp (a ieșit din registru), formularul
+     * află tot din bază dacă e salvată (atunci se închide), nu doar „liber”.
+     */
+    lamureste: cheieProprie => subLacat(async () => {
+      const l = await lamuresteSubLacat()
+      if (l.stare !== 'liber' || !cheieProprie) return l
+      const n = await randuriCuCheia(supabase, cheieProprie)
+      return n > 0 ? { stare: 'salvata', n, mesaj: `Recepția trimisă din acest formular (${n} rânduri) S-A SALVAT. Nu o reintroduce.` } : l
+    }),
+
+    /**
+     * Recepție NOUĂ: sub lacăt, întâi se lămuresc intențiile deschise (orice nelămurită / salvată = nu se scrie nimic nou), apoi intenția
+     * (cheie pe fiecare rând + registrul scris și recitit ÎNAINTE de INSERT) și INSERT-ul.
+     * verificaSubLacat = async () => '' | mesaj de refuz (ex. seriile recitite din bază), rulat SUB lacăt, după reconciliere: alt tab
+     * poate fi salvat aceleași serii între verificarea din formular și lacăt.
+     * → { stare: 'ok' | 'esec' | 'necunoscut' | 'refuz' | <starea reconcilierii care a oprit>, error?, mesaj? }
+     */
+    salveaza: (randuri, verificaSubLacat) => subLacat(async () => {
+      const l = await lamuresteSubLacat()
+      if (l.stare !== 'liber') return l
+      const refuz = verificaSubLacat ? await verificaSubLacat() : ''
+      if (refuz) return { stare: 'refuz', mesaj: refuz }
+      const cheie = cheieNoua()
+      const marcate = randuri.map(r => ({ ...r, atribute: { ...(r.atribute || {}), receptie_cheie: cheie } }))
+      scrieIntentie(storage, { cheie, tinta: tinta(comandaId, proiectId), trimisLa: new Date(acum()).toISOString(), nrRanduri: marcate.length })
+      const rez = await supabase.from('magazie_bucati').insert(marcate)
+      const stare = rezultatInsert(rez)
+      if (stare !== 'necunoscut') stergeIntentie(storage, cheie)
+      return { stare, error: rez.error, cheie }
+    }),
+
+    /** Renunțarea EXPLICITĂ la o intenție nelămurită: doar dacă, reconciliată acum, are 0 rânduri și fereastra a trecut. */
+    renunta: cheie => subLacat(async () => {
+      const l = await lamuresteSubLacat()
+      if (l.stare !== 'nelamurita' || l.cheie !== cheie) return l
+      stergeIntentie(storage, cheie)
+      return { stare: 'liber' }
+    }),
+  }
 }
