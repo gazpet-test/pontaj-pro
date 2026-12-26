@@ -18,7 +18,7 @@
 
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { supabase } from './lib/supabase.js'
-import { verificaSerii, bucatiPeComanda, controlerReceptie } from './receptieBucatiGarda.js'
+import { verificaSerii, bucatiPeComanda, semnReceptii, verificaInainteDeScriere, controlerReceptie } from './receptieBucatiGarda.js'
 
 const G = {
   bg:'#0D1117', surface:'#161B22', border:'#21262D', border2:'#30363D',
@@ -171,6 +171,16 @@ export default function ReceptieBucatiModal({
   }, [comandaFurnizorId, pid, controler, aplicaLamurire])
   useEffect(() => { if (open) lamuresteNeconfirmate() }, [open, lamuresteNeconfirmate])
 
+  // ce e deja recepționat pe comandă (avertisment vizibil înainte de a reintroduce același packing list)
+  useEffect(() => {
+    if (!open || !comandaFurnizorId) return
+    let alive = true
+    bucatiPeComanda(supabase, comandaFurnizorId)
+      .then(r => { if (alive) setExistente(r) })
+      .catch(e => { console.error(e); if (alive) setExistenteErr('Nu am putut citi bucățile deja recepționate pe comandă.') })
+    return () => { alive = false }
+  }, [open, comandaFurnizorId])
+
   // renunțarea EXPLICITĂ la o recepție care nu apare în bază (doar după fereastra de la trimitere; verificată din nou sub lacăt)
   const renuntaLaNeconfirmata = async () => {
     if (neconf?.stare !== 'nelamurita' || !neconf.cheie) return
@@ -266,8 +276,9 @@ export default function ReceptieBucatiModal({
       // o recepție anterioară fără răspuns pe aceeași comandă / proiect se lămurește întâi (poate e deja în bază)
       if (!(await lamuresteNeconfirmate())) return
       // seriile repetate în formular sau deja recepționate pe comandă = refuz; recitire proaspătă, nu lista de la deschidere
-      let deja = []
-      if (comandaFurnizorId) deja = await bucatiPeComanda(supabase, comandaFurnizorId)
+      // ce e deja recepționat (pe comandă: lista; fără comandă: pe proiect) = starea pe care omul o confirmă; sub lacăt se recompară
+      const s0 = await semnReceptii(supabase, comandaFurnizorId, Number(pid))
+      const deja = s0.bucati
       const ser = verificaSerii(linii, deja)
       if (ser.eroare) { flash('err', ser.eroare); return }
       if (deja.length && !window.confirm(`Pe această comandă sunt deja ${deja.length} bucăți recepționate.\nSalvezi încă ${linii.length} rânduri (o recepție NOUĂ, nu aceeași)?`)) return
@@ -312,9 +323,9 @@ export default function ReceptieBucatiModal({
 
       // intenția: sub lacătul comun taburilor se relămuresc intențiile deschise, apoi cheie UUID pe fiecare rând + registrul local
       // scris și recitit ÎNAINTE de INSERT (eșec = nu se trimite nimic); rezultat necunoscut = blocat, fără retrimitere
-      const r = await controler().salveaza(rows, async () => (
-        comandaFurnizorId ? verificaSerii(linii, await bucatiPeComanda(supabase, comandaFurnizorId)).eroare : ''
-      ))
+      const r = await controler().salveaza(rows, () => verificaInainteDeScriere(supabase, {
+        comandaId: comandaFurnizorId, proiectId: Number(pid), linii, semnConfirmat: s0.semn,
+      }))
       if (r.stare === 'refuz') { flash('err', r.mesaj); return }
       if (r.stare === 'necunoscut') {
         cheieProprie.current = r.cheie

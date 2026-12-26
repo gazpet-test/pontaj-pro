@@ -6,8 +6,10 @@
 //    (controlerReceptie, mai jos): rândurile găsite = recepția e salvată (formularul se închide); negăsite = blocat până la renunțarea
 //    explicită a omului, permisă doar după o fereastră de la trimitere;
 //  - cât există o intenție neconfirmată pe comandă / proiect, o recepție NOUĂ e blocată, în toate taburile (lacăt exclusiv).
-// Limita (fără migrare): bucățile fără serie trimise din DOUĂ browsere diferite nu se văd între ele; o cheie unică în bază pe
-// atribute.receptie_cheie ar închide și cazul acesta (propusă separat, necesită aprobare).
+//  - sub lacăt, chiar înainte de INSERT, ce e recepționat pe comandă / proiect se recompară cu ce a confirmat omul (review r3): orice
+//    recepție nouă între timp (alt tab, alt coleg) = refuz, nimic scris.
+// Limita (fără migrare): două calculatoare diferite care salvează în aceeași fracțiune de secundă (după recomparare, înainte de INSERT)
+// nu se văd între ele; închiderea completă cere o regulă în bază, proiectată separat (necesită aprobare).
 import { paginareKeyset } from './hrDeciziiUtil.js'
 
 export const PREFIX_REGISTRU = 'gazpet.receptieBucati.'
@@ -60,6 +62,36 @@ export async function bucatiPeComanda(supabase, comandaId) {
     if (dupa != null) q = q.gt('id', dupa)
     return q
   })
+}
+
+/**
+ * Ce e deja recepționat acolo unde se salvează (review r3): pe comandă = toate bucățile ei; fără comandă = bucățile proiectului fără
+ * comandă (doar numărul și ultimul id). semn = „număr:ultimul id”: orice recepție nouă între citire și scriere îl schimbă.
+ * → { semn, bucati } (bucati = lista comenzii, pentru verificarea seriilor; [] fără comandă). Eroarea se aruncă.
+ */
+export async function semnReceptii(supabase, comandaId, proiectId) {
+  if (comandaId) {
+    const bucati = await bucatiPeComanda(supabase, comandaId)
+    const max = bucati.reduce((m, r) => Math.max(m, Number(r.id) || 0), 0)
+    return { semn: `${bucati.length}:${max}`, bucati }
+  }
+  const { data, count, error } = await supabase.from('magazie_bucati').select('id', { count: 'exact' })
+    .eq('proiect_id', proiectId).is('comanda_furnizor_id', null).order('id', { ascending: false }).limit(1)
+  if (error) throw error
+  if (!Number.isInteger(count)) throw new Error('numărătoarea bucăților lipsește')
+  return { semn: `${count}:${data?.[0]?.id ?? 0}`, bucati: [] }
+}
+
+/**
+ * Verificarea rulată SUB lacăt, chiar înainte de INSERT: dacă între timp s-a recepționat ceva acolo (alt tab / alt utilizator),
+ * omul n-a confirmat starea nouă → refuz, recitește și decide din nou; apoi seriile, pe lista proaspătă. → '' | mesaj
+ */
+export async function verificaInainteDeScriere(supabase, { comandaId, proiectId, linii, semnConfirmat }) {
+  const s = await semnReceptii(supabase, comandaId, proiectId)
+  if (s.semn !== semnConfirmat) {
+    return `Între timp s-au recepționat alte bucăți pe ${comandaId ? 'această comandă' : 'acest proiect'} (alt tab sau alt coleg). Nu am salvat nimic: verifică lista și salvează din nou dacă recepția ta e alta.`
+  }
+  return verificaSerii(linii, s.bucati).eroare
 }
 
 // ─── registrul local al intențiilor + controlerul (review r2: fără retrimitere ambiguă, exclusiv între taburi) ───────────────────
@@ -170,9 +202,16 @@ export function controlerReceptie({ supabase, storage, locks, comandaId, proiect
       return { stare, error: rez.error, cheie }
     }),
 
-    /** Renunțarea EXPLICITĂ la o intenție nelămurită: doar dacă, reconciliată acum, are 0 rânduri și fereastra a trecut. */
+    /**
+     * Renunțarea EXPLICITĂ la o intenție nelămurită: doar dacă, reconciliată acum, are 0 rânduri și fereastra a trecut.
+     * Dacă intenția a ieșit între timp din registru (alt tab a lămurit-o), cheia se caută în bază: rânduri găsite = „salvata” (review r3).
+     */
     renunta: cheie => subLacat(async () => {
       const l = await lamuresteSubLacat()
+      if (l.stare === 'liber') {
+        const n = await randuriCuCheia(supabase, cheie)
+        return n > 0 ? { stare: 'salvata', n, mesaj: `Recepția trimisă din acest formular (${n} rânduri) S-A SALVAT. Nu o reintroduce.` } : l
+      }
       if (l.stare !== 'nelamurita' || l.cheie !== cheie) return l
       stergeIntentie(storage, cheie)
       return { stare: 'liber' }

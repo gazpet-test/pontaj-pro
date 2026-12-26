@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import {
-  verificaSerii, rezultatInsert, bucatiPeComanda, cheieSerie, intentiiDeschise, controlerReceptie,
+  verificaSerii, rezultatInsert, bucatiPeComanda, cheieSerie, intentiiDeschise, controlerReceptie, semnReceptii, verificaInainteDeScriere,
   PREFIX_REGISTRU, FEREASTRA_RENUNTARE_MS,
 } from './receptieBucatiGarda.js'
 
@@ -44,19 +44,29 @@ function baza({ pierdeRaspunsul = 0, nuAjunge = 0 } = {}) {
     randuri,
     get inserturi() { return inserturi },
     from: () => {
-      const st = { cheie: null }
+      const st = { cheie: null, eq: {}, isNull: [], gt: null, lim: null, desc: false, count: false }
       const q = {
         insert: async rs => {
           inserturi++
           await new Promise(r => setTimeout(r, 5))   // timp de zbor: un alt tab ar putea intra aici fără lacăt
           if (neajunse > 0) { neajunse--; return { data: null, error: { message: 'Failed to fetch' }, status: 0 } }
-          randuri.push(...rs.map(r => ({ ...r })))   // serverul SCRIE
+          randuri.push(...rs.map(r => ({ ...r, id: randuri.length + 1, stare: r.stare || 'sosit' })))   // serverul SCRIE (id-uri crescătoare)
           if (pierderi > 0) { pierderi--; return { data: null, error: { message: 'Failed to fetch' }, status: 0 } }
           return { data: null, error: null, status: 201 }
         },
-        select: () => q,
-        eq: (c, v) => { if (c === 'atribute->>receptie_cheie') st.cheie = v; return q },
-        then: (ok, ko) => Promise.resolve({ count: randuri.filter(r => r.atribute?.receptie_cheie === st.cheie).length, error: null }).then(ok, ko),
+        select: (c, o) => { st.count = !!o?.count; return q },
+        eq: (c, v) => { if (c === 'atribute->>receptie_cheie') st.cheie = v; else st.eq[c] = v; return q },
+        is: (c, v) => { if (v === null) st.isNull.push(c); return q },
+        order: (c, o) => { st.desc = o?.ascending === false; return q },
+        limit: n => { st.lim = Math.min(n, 1000); return q },
+        gt: (c, v) => { st.gt = v; return q },
+        then: (ok, ko) => {
+          if (st.cheie != null) return Promise.resolve({ count: randuri.filter(r => r.atribute?.receptie_cheie === st.cheie).length, error: null }).then(ok, ko)
+          let d = randuri.filter(r => Object.entries(st.eq).every(([c, v]) => r[c] === v) && st.isNull.every(c => r[c] == null))
+          const count = d.length
+          d = d.filter(r => st.gt == null || r.id > st.gt).sort((a, b) => (st.desc ? b.id - a.id : a.id - b.id)).slice(0, st.lim ?? undefined)
+          return Promise.resolve({ data: d.map(r => ({ ...r })), count: st.count ? count : null, error: null }).then(ok, ko)
+        },
       }
       return q
     },
@@ -150,6 +160,51 @@ describe('recepția de bucăți: rezultat necunoscut fără retrimitere (review 
     expect(db.randuri).toHaveLength(1)
   })
 
+  it('r3: două taburi, ambele cu succes normal, fără serii: al doilea e refuzat sub lacăt (starea confirmată s-a schimbat)', async () => {
+    const storage = registru(), locks = lacate(), db = baza()
+    // ambele formulare citesc comanda goală și confirmă starea aceea
+    const s0a = await semnReceptii(db, 77, 5), s0b = await semnReceptii(db, 77, 5)
+    expect(s0a.semn).toBe(s0b.semn)
+    const v = s0 => () => verificaInainteDeScriere(db, { comandaId: 77, proiectId: 5, linii: [RAND, RAND], semnConfirmat: s0.semn })
+    const tabA = ctl({ supabase: db, storage, locks }), tabB = ctl({ supabase: db, storage, locks })
+    const [a, b] = await Promise.all([tabA.salveaza([RAND, RAND], v(s0a)), tabB.salveaza([RAND, RAND], v(s0b))])
+    expect(a.stare).toBe('ok')
+    expect(b.stare).toBe('refuz')
+    expect(b.mesaj).toMatch(/Între timp s-au recepționat/)
+    expect(db.inserturi).toBe(1)
+    expect(db.randuri).toHaveLength(2)
+  })
+
+  it('r3: fără comandă (din Magazie, pe proiect): aceeași gardă pe bucățile proiectului fără comandă', async () => {
+    const storage = registru(), locks = lacate(), db = baza()
+    const R = { ...RAND, comanda_furnizor_id: null }
+    const s0a = await semnReceptii(db, null, 5), s0b = await semnReceptii(db, null, 5)
+    expect(s0a.semn).toBe('0:0')
+    const v = s0 => () => verificaInainteDeScriere(db, { comandaId: null, proiectId: 5, linii: [R], semnConfirmat: s0.semn })
+    const c = o => controlerReceptie({ comandaId: null, proiectId: 5, acum: () => T0, cheieNoua: () => 'p-' + (++nr), ...o })
+    const [a, b] = await Promise.all([c({ supabase: db, storage, locks }).salveaza([R], v(s0a)), c({ supabase: db, storage, locks }).salveaza([R], v(s0b))])
+    expect([a.stare, b.stare]).toEqual(['ok', 'refuz'])
+    expect((await semnReceptii(db, null, 5)).semn).toBe('1:1')
+    // o recepție NOUĂ, după ce omul vede starea nouă și confirmă din nou, trece
+    const s1 = await semnReceptii(db, null, 5)
+    expect((await c({ supabase: db, storage, locks }).salveaza([R], v(s1))).stare).toBe('ok')
+  })
+
+  it('r3: „Renunț la ea” după ce alt tab a găsit rândurile = „salvata”, formularul nu se redeschide', async () => {
+    const storage = registru(), locks = lacate(), db = baza({ pierdeRaspunsul: 1 })
+    let t = T0
+    const tabA = ctl({ supabase: db, storage, locks, acum: () => t }), tabB = ctl({ supabase: db, storage, locks, acum: () => t })
+    const a = await tabA.salveaza([RAND])
+    expect(a.stare).toBe('necunoscut')
+    t = T0 + FEREASTRA_RENUNTARE_MS + 1
+    expect((await tabB.lamureste()).stare).toBe('salvata')          // B lămurește și scoate intenția din registru
+    const r = await tabA.renunta(a.cheie)                           // A apasă „Renunț la ea” pe ecranul vechi
+    expect(r.stare).toBe('salvata')
+    expect(db.randuri).toHaveLength(1)
+    // renunțarea la o cheie care chiar nu e în bază și nici în registru = „liber” (nimic de lămurit)
+    expect((await tabA.renunta('fara-randuri')).stare).toBe('liber')
+  })
+
   it('fără lacăte în browser = nu se salvează nimic (fail-closed)', async () => {
     const db = baza()
     await expect(ctl({ supabase: db, storage: registru(), locks: undefined }).salveaza([RAND])).rejects.toThrow(/blocarea între taburi/)
@@ -235,7 +290,6 @@ describe('ecranul recepției folosește controlerul (lacăt + reconciliere, făr
     expect(save).toMatch(/if \(inZbor\.current \|\| salvat \|\| neconf\) return/)
     expect(save).toMatch(/inZbor\.current = true/)
     expect(save).toMatch(/if \(!\(await lamuresteNeconfirmate\(\)\)\) return/)
-    expect(save).toMatch(/controler\(\)\.salveaza\(rows, async \(\) =>[\s\S]*verificaSerii\(linii, await bucatiPeComanda\(supabase, comandaFurnizorId\)\)\.eroare/)
     expect(save).not.toMatch(/from\('magazie_bucati'\)\.insert/)
     expect(src).not.toMatch(/Retrimite/)
     expect(src).toMatch(/disabled=\{blocat\}/)
@@ -244,5 +298,19 @@ describe('ecranul recepției folosește controlerul (lacăt + reconciliere, făr
   it('la deschidere intențiile neconfirmate se reconciliază; controlerul primește lacătele browserului', () => {
     expect(src).toMatch(/useEffect\(\(\) => \{ if \(open\) lamuresteNeconfirmate\(\) \}, \[open, lamuresteNeconfirmate\]\)/)
     expect(src).toMatch(/locks: typeof navigator !== 'undefined' \? navigator\.locks : undefined/)
+  })
+  it('r3: la deschidere se citesc bucățile deja recepționate pe comandă (banda de avertisment)', () => {
+    const ef = src.slice(src.indexOf('// ce e deja recepționat pe comandă'), src.indexOf('// ── OCR packing list'))
+    expect(ef).toMatch(/if \(!open \|\| !comandaFurnizorId\) return/)
+    expect(ef).toMatch(/bucatiPeComanda\(supabase, comandaFurnizorId\)[\s\S]*setExistente\(r\)[\s\S]*setExistenteErr\(/)
+    expect(src).toMatch(/comandaFurnizorId && \(existenteErr \|\| existente\?\.length > 0\)/)
+  })
+  it('r3: starea confirmată de om (semnul) se recompară sub lacăt, înainte de INSERT', () => {
+    const save = src.slice(src.indexOf('const handleSave = async'), src.indexOf('if (!open) return null'))
+    const iSemn = save.indexOf('const s0 = await semnReceptii(supabase, comandaFurnizorId, Number(pid))')
+    const iConf = save.indexOf('window.confirm(')
+    expect(iSemn).toBeGreaterThan(0)
+    expect(iConf).toBeGreaterThan(iSemn)
+    expect(save).toMatch(/controler\(\)\.salveaza\(rows, \(\) => verificaInainteDeScriere\(supabase, \{\s*comandaId: comandaFurnizorId, proiectId: Number\(pid\), linii, semnConfirmat: s0\.semn,/)
   })
 })
