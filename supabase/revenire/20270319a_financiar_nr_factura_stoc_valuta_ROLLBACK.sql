@@ -26,6 +26,9 @@ DECLARE
   -- C_REV inceput (md5 pe prosrc fara CR ale corpurilor livrate de 20270319a)
   c_numar CONSTANT text := 'bc58d8d5a1ddccccb24259f95e74b7cd';
   c_stoc_nou CONSTANT text := 'e0a386ea68d351d0065f99433dda0df4';
+  -- C_REV_CONTOR: amprenta corpului de azi al fn_get_next_nr_factura, aceeasi ca in migrare (c_contor_azi): functia redenumita trebuie
+  -- sa fie EXACT corpul revizuit, altfel nu i se da numele si drepturile inapoi
+  c_contor_azi CONSTANT text := 'DE_COMPLETAT_DUPA_REVIZUIREA_DEFINITIEI';
   -- C_REV sfarsit
   v_contor oid := to_regprocedure('public.fn_get_next_nr_factura_contor(text)');
   v_nr oid := to_regprocedure('public.fn_get_next_nr_factura(text)');
@@ -34,6 +37,10 @@ DECLARE
 BEGIN
   IF v_contor IS NULL OR v_nr IS NULL OR v_stoc IS NULL THEN
     RAISE EXCEPTION '20270319a revenire: functiile livrate de 20270319a lipsesc; nimic schimbat';
+  END IF;
+  IF c_contor_azi !~ '^[0-9a-f]{32}$'
+     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = v_contor) IS DISTINCT FROM c_contor_azi THEN
+    RAISE EXCEPTION '20270319a revenire: fn_get_next_nr_factura_contor nu are corpul de dinainte (amprenta revizuita); nimic schimbat';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = v_nr
                    AND md5(replace(p.prosrc, chr(13), '')) = c_numar

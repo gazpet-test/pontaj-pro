@@ -99,6 +99,19 @@ describe('20270319a: numerotarea facturilor', () => {
       expect(MIG).toContain(`IF position(',${r}|EXECUTE|false,' in ',' || current_setting('gazpet.f319_benef', true) || ',') > 0 THEN GRANT EXECUTE ON FUNCTION public.fn_get_next_nr_factura(text) TO ${r}; END IF;`)
     }
   })
+  it('amprenta corpului de azi (revizuit din productie): aceeasi in migrare si revenire; necompletata = refuz in ambele', () => {
+    const v = t => [...t.matchAll(/c_contor_azi CONSTANT text := '([^']*)'/g)].map(m => m[1])
+    expect(v(MIG)).toHaveLength(1)
+    expect(v(REV)).toEqual(v(MIG))
+    expect(MIG).toContain("IF c_contor_azi !~ '^[0-9a-f]{32}$' THEN")
+    expect(MIG).toContain('md5(replace(p.prosrc, chr(13), \'\')) = c_contor_azi')
+    expect(REV).toMatch(/IF c_contor_azi !~ '\^\[0-9a-f\]\{32\}\$'\n\s*OR \(SELECT md5\(replace\(p\.prosrc, chr\(13\), ''\)\) FROM pg_proc p WHERE p\.oid = v_contor\) IS DISTINCT FROM c_contor_azi THEN/)
+  })
+  it('unicitatea: contorul pe serie si facturile pe (serie, nr), doar indexuri valide / gata / vii, fara expresii', () => {
+    expect(MIG.match(/i\.indisvalid AND i\.indisready AND i\.indislive AND i\.indexprs IS NULL/g)).toHaveLength(2)
+    expect(MIG).toContain("i.indrelid = to_regclass('public.facturi_emise')")
+    expect(MIG).toContain("= ARRAY['nr', 'serie']")
+  })
   it('revenirea: sterge functia livrata si redenumeste la loc functia de azi, in ordinea asta', () => {
     const iDrop = REV.indexOf('DROP FUNCTION public.fn_get_next_nr_factura(text);')
     const iRen = REV.indexOf('ALTER FUNCTION public.fn_get_next_nr_factura_contor(text) RENAME TO fn_get_next_nr_factura;')

@@ -75,6 +75,32 @@ BEGIN
   RAISE NOTICE 'OK A2 contor inainte: %', current_setting('proba.n3');
 END $a2$;
 
+-- A4. utilizator FARA drepturi (nu owner, rol in afara celor cu facturi): refuz, contorul neschimbat
+DO $a4$
+DECLARE v_u text; v_inainte integer; v_ok boolean := false;
+BEGIN
+  SELECT p.id::text INTO v_u FROM public.profiles p
+   WHERE p.is_owner IS NOT TRUE AND coalesce(p.role, '') NOT IN ('superadmin', 'admin_logistica', 'contabilitate', 'admin') ORDER BY p.id LIMIT 1;
+  IF v_u IS NULL THEN RAISE NOTICE 'NEACOPERIT A4: niciun utilizator fara drepturi pe clona'; RETURN; END IF;
+  SELECT last_nr INTO v_inainte FROM public.facturi_serii_counter WHERE serie = current_setting('proba.serie');
+  PERFORM set_config('request.jwt.claim.sub', v_u, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('role', 'authenticated', 'sub', v_u)::text, true);
+  BEGIN
+    SET LOCAL ROLE authenticated;
+    PERFORM public.fn_get_next_nr_factura(current_setting('proba.serie'));
+    v_ok := true;
+  EXCEPTION WHEN OTHERS THEN
+    RAISE NOTICE 'OK A4 refuz pentru utilizator fara drepturi (%)', SQLSTATE;
+  END;
+  RESET ROLE;
+  PERFORM set_config('request.jwt.claim.sub', current_setting('proba.owner'), true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('role', 'authenticated', 'sub', current_setting('proba.owner'))::text, true);
+  IF v_ok THEN RAISE EXCEPTION 'PROBA A4: utilizatorul fara drepturi a primit un numar'; END IF;
+  IF (SELECT last_nr FROM public.facturi_serii_counter WHERE serie = current_setting('proba.serie')) IS DISTINCT FROM v_inainte THEN
+    RAISE EXCEPTION 'PROBA A4: contorul s-a schimbat dupa refuz';
+  END IF;
+END $a4$;
+
 -- B. intrarea in stoc: o linie EUR si (daca exista) o linie RON gata de intrare, cate 0.001 din cantitatea primita neintrata
 DO $b$
 DECLARE v_l record; v_r jsonb; v_m record; v_moneda text;

@@ -42,6 +42,11 @@ DO $pre$
 DECLARE
   -- C_PRE inceput (md5 pe prosrc fara CR; scripts/financiar/20270319a_corpuri.mjs)
   c_stoc_vechi CONSTANT text := 'ff1eb257aab2118afe9a34dfd0250d67';
+  -- Corpul de azi al fn_get_next_nr_factura NU e in repo: amprenta lui (md5(replace(prosrc, chr(13), ''))) o completeaza coordonatoarea
+  -- DUPA ce revizuieste definitia din productie (pg_get_functiondef) si confirma contractul: incrementeaza facturi_serii_counter.last_nr
+  -- pe aceeasi serie (aceeasi forma a seriei) si intoarce noul numar. Fara amprenta completata, migrarea refuza (nimic schimbat).
+  -- Aceeasi valoare in revenire (C_REV_CONTOR).
+  c_contor_azi CONSTANT text := 'DE_COMPLETAT_DUPA_REVIZUIREA_DEFINITIEI';
   -- C_PRE sfarsit
   v_nr oid := to_regprocedure('public.fn_get_next_nr_factura(text)');
   v_stoc oid := to_regprocedure('public.fn_cf_intra_stoc(uuid, bigint, numeric, boolean)');
@@ -54,8 +59,11 @@ BEGIN
      OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = 'fn_get_next_nr_factura_contor') THEN
     RAISE EXCEPTION '20270319a: fn_get_next_nr_factura are mai multe forme sau fn_get_next_nr_factura_contor exista deja - nimic schimbat';
   END IF;
-  -- A: functia de azi (corp necunoscut in repo): DEFINER, intoarce integer, un parametru, proprietar postgres, search_path
-  IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = v_nr
+  -- A: functia de azi = exact corpul revizuit (amprenta de mai sus), DEFINER, intoarce integer, un parametru, proprietar postgres, search_path
+  IF c_contor_azi !~ '^[0-9a-f]{32}$' THEN
+    RAISE EXCEPTION '20270319a: amprenta corpului de azi al fn_get_next_nr_factura nu e completata (se completeaza dupa revizuirea definitiei din productie) - nimic schimbat';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = v_nr AND md5(replace(p.prosrc, chr(13), '')) = c_contor_azi
                    AND p.prosecdef AND p.prokind = 'f' AND p.prorettype = 'integer'::regtype AND NOT p.proretset AND p.pronargs = 1
                    AND pg_get_userbyid(p.proowner) = 'postgres' AND p.proconfig = ARRAY['search_path=public, pg_temp']) THEN
     RAISE EXCEPTION '20270319a: fn_get_next_nr_factura nu e in forma asteptata (DEFINER / integer / proprietar / search_path) - nimic schimbat';
@@ -95,12 +103,23 @@ BEGIN
      IS DISTINCT FROM 'comenzi_furnizor.moneda:text,comenzi_furnizor_linii.pret_unitar:numeric,comenzi_furnizor_linii.um:text,facturi_emise.nr:integer,facturi_emise.serie:text,facturi_serii_counter.last_nr:integer,facturi_serii_counter.serie:text,stocuri_miscari.motiv:text,stocuri_miscari.pret_unitar:numeric' THEN
     RAISE EXCEPTION '20270319a: coloanele facturi / contor / comenzi / stoc nu sunt cele asteptate - nimic schimbat';
   END IF;
-  -- contorul: un singur rand pe serie (index unic exact pe serie, nepartial), iar postgres il vede si il scrie (RLS nu e FORCE)
+  -- contorul: un singur rand pe serie (index unic exact pe serie, nepartial, fara expresii, VALID / gata / viu), iar postgres il vede si
+  -- il scrie (RLS nu e FORCE)
   IF NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = to_regclass('public.facturi_serii_counter') AND i.indisunique AND i.indpred IS NULL
+                   AND i.indisvalid AND i.indisready AND i.indislive AND i.indexprs IS NULL
                    AND i.indnkeyatts = 1 AND i.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = i.indrelid AND a.attname = 'serie'))
      OR NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('public.facturi_serii_counter') AND NOT c.relforcerowsecurity
                    AND (pg_get_userbyid(c.relowner) = 'postgres' OR EXISTS (SELECT 1 FROM pg_roles r WHERE r.rolname = 'postgres' AND r.rolbypassrls))) THEN
     RAISE EXCEPTION '20270319a: facturi_serii_counter nu are unicitate pe serie sau postgres nu-l vede integral - nimic schimbat';
+  END IF;
+  -- facturile: un numar o singura data pe serie (index unic VALID pe exact (serie, nr), nepartial, fara expresii). Lipsa lui = refuz:
+  -- introducerea lui e o schimbare separata, cu aprobare (o factura cu numar scris de mana, concurenta, ar putea primi acelasi numar).
+  IF NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = to_regclass('public.facturi_emise') AND i.indisunique AND i.indpred IS NULL
+                   AND i.indisvalid AND i.indisready AND i.indislive AND i.indexprs IS NULL AND i.indnkeyatts = 2
+                   AND (SELECT array_agg(a.attname::text ORDER BY a.attname::text) FROM pg_attribute a
+                         WHERE a.attrelid = i.indrelid AND a.attnum IN (i.indkey[0], i.indkey[1])) = ARRAY['nr', 'serie']
+                   AND i.indkey[0] <> 0 AND i.indkey[1] <> 0) THEN
+    RAISE EXCEPTION '20270319a: facturi_emise nu are unicitate valida pe (serie, nr) - nimic schimbat';
   END IF;
   -- fotografia INAINTE (postconditiile o compara)
   PERFORM set_config('gazpet.f319_nr_oid', v_nr::text, true);
