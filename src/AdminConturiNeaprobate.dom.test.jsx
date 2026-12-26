@@ -75,6 +75,22 @@ domObligatoriu('Administrare > Conturi de aprobat (jsdom + react-dom)', () => {
     expect(aprobat).toBe(1)
   })
 
+  it('cont suspendat (ban activ): confirmarea si mesajul de dupa aprobare NU promit logarea', async () => {
+    const b = baza([rand({ suspendat: true })]), tt = toasturi()
+    const u = await monteaza(<Pagina client={b.client} showToast={tt.f} />)
+    await u.pana(() => u.text().includes('POPESCU ION'))
+    await u.apasa(u.buton('Aprobă'))
+    const dlg = u.d.querySelector('[role="dialog"]').textContent
+    expect(dlg).toMatch(/suspendat.*NU îl deblochează/)
+    expect(dlg).not.toMatch(/se poate loga în ERP/)
+    await u.apasa(u.buton('Da, aprobă'))
+    await u.pana(() => tt.t.length > 0)
+    expect(b.aprobari()).toEqual([['fn_cont_aproba_erp', { p_auth_user_id: 'u-a', p_rol: 'manager_santier' }]])
+    expect(tt.t.at(-1)[0]).toBe('warning')
+    expect(tt.t.at(-1)[1]).toMatch(/dar e suspendat: nu se poate loga/)
+    expect(tt.t.at(-1)[1]).not.toMatch(/Se poate loga acum/)
+  })
+
   for (const [caz, aprobatTotusi, asteptat] of [['raspuns pierdut, contul inca neaprobat', false, /apare tot neaprobat/], ['raspuns pierdut, aprobarea a trecut', true, /aprobarea a trecut/]]) {
     it(`rezultat necunoscut (${caz}): se reciteste lista, NU se retrimite`, async () => {
       const b = baza([rand()], () => ({ data: null, error: { message: 'TypeError: Failed to fetch' }, status: 0, aprobatTotusi }))

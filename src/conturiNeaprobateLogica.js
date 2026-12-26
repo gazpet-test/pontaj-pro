@@ -68,9 +68,17 @@ export function textConfirmare(r, rol) {
   const linii = [`Aprobi contul lui ${nume}${r?.email && r?.nume ? ` (${r.email})` : ''} cu rolul „${etichetaRol(rol)}”?`]
   if (r?.rol && r.rol !== rol) linii.push(`Rolul de azi („${etichetaRol(r.rol)}”) va fi înlocuit cu „${etichetaRol(rol)}”.`)
   else linii.push('Rolul rămâne cel de azi.')
-  if (suspendat(r)) linii.push('Atenție: contul e suspendat. Aprobarea NU îl deblochează.')
-  linii.push('După aprobare omul se poate loga în ERP.')
+  // Aprobarea pune doar clasificarea și rolul; NU ridică suspendarea (Jakarinos r1 P2): promisiunea de logare doar pentru contul nesuspendat.
+  if (suspendat(r)) linii.push('Atenție: contul e suspendat. Aprobarea NU îl deblochează: nici după aprobare nu se poate loga până nu e deblocat.')
+  else linii.push('După aprobare omul se poate loga în ERP.')
   return linii.join('\n')
+}
+// Mesajul de după aprobare (aceeași regulă: contul suspendat rămâne fără logare).
+export function textAprobat(r, rol) {
+  const nume = r?.nume || r?.email || 'contul ales'
+  return suspendat(r)
+    ? `Contul lui ${nume} a fost aprobat cu rolul „${etichetaRol(rol)}”, dar e suspendat: nu se poate loga până nu e deblocat.`
+    : `Contul lui ${nume} a fost aprobat cu rolul „${etichetaRol(rol)}”. Se poate loga acum.`
 }
 
 // Codurile întoarse de fn_cont_aproba_erp (mesaj pentru om).

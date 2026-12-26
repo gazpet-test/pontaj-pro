@@ -8,7 +8,7 @@
 // ═══════════════════════════════════════════════════════════════════════════
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ROLURI_APROBARE, etichetaRol, rolImplicit, citireLista, MOTIVE_LISTA, suspendat, motivBlocat, textConfirmare, mesajAprobare,
-  rezultatAprobare, dupaNecunoscut } from './conturiNeaprobateLogica.js'
+  rezultatAprobare, dupaNecunoscut, textAprobat } from './conturiNeaprobateLogica.js'
 
 const G = {
   surface:'#161B22', card:'#1C2128', card2:'#21262D', text:'#E6EDF3', muted:'#8B949E', dim:'#6E7681', border:'#30363D',
@@ -67,7 +67,7 @@ export default function AdminConturiNeaprobate({ client, showToast, lista, reinc
     if (!viu.current) return
     setBusy(null)
     if (rz === 'ok') {
-      showToast?.(`Contul lui ${nume} a fost aprobat cu rolul „${etichetaRol(d.rol)}”. Se poate loga acum.`, 'success')
+      showToast?.(textAprobat(d.rand, d.rol), suspendat(d.rand) ? 'warning' : 'success')
       onAprobat?.()
     } else if (rz === 'refuz') {
       showToast?.(mesajAprobare(res.error), 'error')

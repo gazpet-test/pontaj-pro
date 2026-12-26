@@ -164,6 +164,20 @@ console.log('t4 revenire')
   await db3.exec("CREATE OR REPLACE FUNCTION public.fn_conturi_neaprobate() RETURNS TABLE(auth_user_id uuid, nume text, email text, rol text, creat_la timestamptz, ultima_intrare timestamptz, suspendat boolean, inchis boolean, are_profil boolean, clasificat boolean, aprobabil boolean) LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path TO 'public', 'pg_temp' AS $x$ BEGIN RETURN; END $x$")
   const rv = await revino(db3)
   ok(!rv.ok && /nu e cea livrata/.test(rv.err), 'functie schimbata intre timp = revenirea refuza, nimic sters')
+  // deriva de drepturi (Jakarinos r1 P2): fiecare = revenirea refuza, functia ramane
+  const DERIVE = [
+    ['PUBLIC in locul lui authenticated', 'REVOKE EXECUTE ON FUNCTION public.fn_conturi_neaprobate() FROM authenticated; GRANT EXECUTE ON FUNCTION public.fn_conturi_neaprobate() TO PUBLIC;'],
+    ['PUBLIC in plus', 'GRANT EXECUTE ON FUNCTION public.fn_conturi_neaprobate() TO PUBLIC;'],
+    ['authenticated cu optiune de transmitere', 'GRANT EXECUTE ON FUNCTION public.fn_conturi_neaprobate() TO authenticated WITH GRANT OPTION;'],
+    ['anon in plus', 'GRANT EXECUTE ON FUNCTION public.fn_conturi_neaprobate() TO anon;'],
+    ['authenticated scos', 'REVOKE EXECUTE ON FUNCTION public.fn_conturi_neaprobate() FROM authenticated;']
+  ]
+  for (const [nume, sql] of DERIVE) {
+    const d = await baza(); await aplica(d); await d.exec(sql)
+    const r = await revino(d)
+    const ramane = (await d.query("SELECT to_regprocedure('public.fn_conturi_neaprobate()') IS NOT NULL AS e")).rows[0].e
+    ok(!r.ok && /nu e cea livrata/.test(r.err) && ramane, `deriva ACL (${nume}) = revenirea refuza, functia ramane`)
+  }
   const m = MIG.slice(MIG.indexOf('AS $fn$') + 7, MIG.indexOf('$fn$;', MIG.indexOf('AS $fn$') + 7))
   ok(REV.includes(createHash('md5').update(m).digest('hex')), 'amprenta din revenire = md5 corpului din migrare')
 }
@@ -177,6 +191,7 @@ const MUTANTI = [
   ['aprobabil fara conditia de rol', s => s.replace("(p.id IS NOT NULL AND (p.role IS NOT DISTINCT FROM 'in_asteptare' OR t.tip IS NOT DISTINCT FROM 'neaprobat'))", '(p.id IS NOT NULL)')],
   ['aprobabil cu = (NULL in loc de false)', s => s.replace("(p.role IS NOT DISTINCT FROM 'in_asteptare' OR t.tip IS NOT DISTINCT FROM 'neaprobat')", "(p.role = 'in_asteptare' OR t.tip = 'neaprobat')")],
   ['EXECUTE pentru PUBLIC', s => s.replace('GRANT EXECUTE ON FUNCTION public.fn_conturi_neaprobate() TO authenticated;', 'GRANT EXECUTE ON FUNCTION public.fn_conturi_neaprobate() TO authenticated, PUBLIC;')],
+  ['EXECUTE cu optiune de transmitere', s => s.replace('GRANT EXECUTE ON FUNCTION public.fn_conturi_neaprobate() TO authenticated;', 'GRANT EXECUTE ON FUNCTION public.fn_conturi_neaprobate() TO authenticated WITH GRANT OPTION;')],
   ['INVOKER in loc de DEFINER', s => s.replace('LANGUAGE plpgsql STABLE SECURITY DEFINER', 'LANGUAGE plpgsql STABLE SECURITY INVOKER')]
 ]
 for (const [nume, f] of MUTANTI) {

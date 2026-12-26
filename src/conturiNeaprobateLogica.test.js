@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ROLURI_APROBARE, etichetaRol, rolImplicit, citireLista, PLAFON, textNumar, motivBlocat, textConfirmare, mesajAprobare,
-  rezultatAprobare, dupaNecunoscut, MESAJ_DE_APROBAT, ETICHETA_TAB, MOTIVE_LISTA } from './conturiNeaprobateLogica.js'
+  rezultatAprobare, dupaNecunoscut, MESAJ_DE_APROBAT, ETICHETA_TAB, MOTIVE_LISTA, textAprobat } from './conturiNeaprobateLogica.js'
 
 const ROOT = join(__dirname, '..')
 const citeste = f => readFileSync(join(ROOT, f), 'utf8').replace(/\r/g, '')
@@ -70,6 +70,14 @@ describe('aprobarea', () => {
     expect(textConfirmare(rand(), 'manager_santier')).toMatch(/Rolul rămâne cel de azi/)
     expect(textConfirmare(rand({ suspendat: true }), 'hr')).toMatch(/suspendat.*NU îl deblochează/)
     expect(textConfirmare(rand({ inchis: true }), 'hr')).toMatch(/suspendat/)
+    // suspendat (ban sau inchidere): nicio promisiune de logare (Jakarinos r1 P2)
+    for (const s of [{ suspendat: true }, { inchis: true }]) {
+      expect(textConfirmare(rand(s), 'hr')).not.toMatch(/se poate loga în ERP/)
+      expect(textAprobat(rand(s), 'hr')).toMatch(/dar e suspendat: nu se poate loga/)
+      expect(textAprobat(rand(s), 'hr')).not.toMatch(/Se poate loga acum/)
+    }
+    expect(textConfirmare(rand(), 'hr')).toMatch(/După aprobare omul se poate loga în ERP/)
+    expect(textAprobat(rand(), 'gestionar')).toBe('Contul lui POPESCU ION a fost aprobat cu rolul „Gestionar”. Se poate loga acum.')
     expect(textConfirmare(rand({ nume: null }), 'hr')).toMatch(/contul lui ion@gazpet\.ro cu rolul/)
   })
   it('rezultatul: ok / refuz cert (4xx) / necunoscut (retea, 5xx, 408, 429)', () => {

@@ -81,8 +81,11 @@ DO $post$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = 'public.fn_conturi_neaprobate()'::regprocedure
                    AND p.prosecdef AND p.provolatile = 's' AND pg_get_userbyid(p.proowner) = 'postgres'
                    AND p.proconfig = ARRAY['search_path=public, pg_temp'])
-     OR EXISTS (SELECT 1 FROM pg_proc p, aclexplode(p.proacl) a WHERE p.oid = 'public.fn_conturi_neaprobate()'::regprocedure
-                  AND a.privilege_type = 'EXECUTE' AND (a.grantee = 0 OR pg_get_userbyid(a.grantee) IN ('anon', 'service_role', 'teren')))
+     -- ACL EXACT: doar owner-ul postgres si authenticated, fara PUBLIC si fara optiune de transmitere (aceeasi forma ca in revenire)
+     OR (SELECT array_agg(g.x ORDER BY g.x COLLATE "C") FROM (SELECT pg_get_userbyid(a.grantor) || '>'
+             || CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END || ':' || a.privilege_type || ':' || a.is_grantable AS x
+           FROM pg_proc p, aclexplode(p.proacl) a WHERE p.oid = 'public.fn_conturi_neaprobate()'::regprocedure) g)
+        IS DISTINCT FROM ARRAY['postgres>authenticated:EXECUTE:false', 'postgres>postgres:EXECUTE:false']
      OR NOT has_function_privilege('authenticated', 'public.fn_conturi_neaprobate()', 'EXECUTE')
      OR has_function_privilege('anon', 'public.fn_conturi_neaprobate()', 'EXECUTE')
      OR has_function_privilege('teren', 'public.fn_conturi_neaprobate()', 'EXECUTE') THEN

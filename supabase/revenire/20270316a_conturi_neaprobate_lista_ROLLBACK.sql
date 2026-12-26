@@ -20,9 +20,12 @@ DO $garda$ BEGIN
                    AND p.prosecdef AND p.provolatile = 's' AND pg_get_userbyid(p.proowner) = 'postgres'
                    AND p.proconfig = ARRAY['search_path=public, pg_temp']
                    AND pg_get_function_result(p.oid) = 'TABLE(auth_user_id uuid, nume text, email text, rol text, creat_la timestamp with time zone, ultima_intrare timestamp with time zone, suspendat boolean, inchis boolean, are_profil boolean, clasificat boolean, aprobabil boolean)')
-     OR (SELECT count(*) FROM pg_proc p, aclexplode(p.proacl) a WHERE p.oid = 'public.fn_conturi_neaprobate()'::regprocedure
-           AND a.privilege_type = 'EXECUTE' AND pg_get_userbyid(a.grantee) <> 'postgres') <> 1
-     OR NOT has_function_privilege('authenticated', 'public.fn_conturi_neaprobate()', 'EXECUTE') THEN
+     -- ACL EXACT (Jakarinos r1 P2): exact doi beneficiari (owner-ul postgres si authenticated), fara PUBLIC, fara optiune de transmitere,
+     -- acordate de postgres; orice alt grant (inclusiv PUBLIC in locul lui authenticated) = deriva, nu se sterge orb
+     OR (SELECT array_agg(g.x ORDER BY g.x COLLATE "C") FROM (SELECT pg_get_userbyid(a.grantor) || '>'
+             || CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END || ':' || a.privilege_type || ':' || a.is_grantable AS x
+           FROM pg_proc p, aclexplode(p.proacl) a WHERE p.oid = 'public.fn_conturi_neaprobate()'::regprocedure) g)
+        IS DISTINCT FROM ARRAY['postgres>authenticated:EXECUTE:false', 'postgres>postgres:EXECUTE:false'] THEN
     RAISE EXCEPTION '20270316a revenire: functia nu e cea livrata de 20270316a; nimic schimbat';
   END IF;
 END $garda$;
