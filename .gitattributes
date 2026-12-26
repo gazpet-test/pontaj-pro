@@ -295,3 +295,5 @@ supabase/migrations/20270313a_chat_web_push.sql text eol=lf
 supabase/revenire/20270313a_chat_web_push_ROLLBACK.sql text eol=lf
 supabase/tests/20270313a_* text eol=lf
 supabase/tests/pglite/20270313a_* text eol=lf
+supabase/migrations/20270316a_conturi_neaprobate_lista.sql text eol=lf
+supabase/revenire/20270316a_conturi_neaprobate_lista_ROLLBACK.sql text eol=lf
